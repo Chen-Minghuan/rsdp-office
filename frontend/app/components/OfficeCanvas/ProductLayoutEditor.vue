@@ -96,11 +96,15 @@ async function clearLayout() {
   message.value = '已清空当前空间排版，可撤销'
 }
 async function addModule(module: OfficeModuleTemplate) {
-  if (!zone.value || !await guard.gateFurnitureEdit(zone.value.id)) return
+  if (!zone.value) return
+  const zoneId = zone.value.id
+  const tasks = useLayoutReferenceStore()
+  tasks.ensureHydrated()
+  if (tasks.runningTaskFor(zoneId) && !await guard.gateFurnitureEdit(zoneId)) return
   selectedCatalogId.value = module.id
   selectedId.value = null
   replacementMode.value = false
-  const started = store.beginFurniturePlacement(zone.value.id, module.id, module.widthMm, module.depthMm, { ...OFFICE_LAYOUT_SPACING })
+  const started = store.beginFurniturePlacement(zoneId, module.id, module.widthMm, module.depthMm, { ...OFFICE_LAYOUT_SPACING })
   message.value = started ? '' : '当前空间或模块尺寸无法用于摆放'
 }
 function chooseModule(module: OfficeModuleTemplate) {
@@ -121,7 +125,11 @@ function beginReplacement() {
 }
 function startModuleDrag(module: OfficeModuleTemplate, event: DragEvent) {
   if (!zone.value || !event.dataTransfer) return
-  addModule(module)
+  const tasks = useLayoutReferenceStore()
+  tasks.ensureHydrated()
+  const needsConfirmation = !!tasks.runningTaskFor(zone.value.id)
+  void addModule(module)
+  if (needsConfirmation) { event.preventDefault(); return }
   if (store.furniturePlacement?.template.id !== module.id) { event.preventDefault(); return }
   event.dataTransfer.effectAllowed = 'copy'
   event.dataTransfer.setData(OFFICE_MODULE_DRAG_TYPE, module.id)
