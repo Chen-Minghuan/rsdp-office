@@ -99,9 +99,10 @@ function confirmAndRecommend() {
   activePage.value = 'recommendations'
 }
 async function clearAutomaticLayout() {
-  if (!zone.value || !await guard.gateFurnitureEdit(zone.value.id)) return
-  store.clearFurniture(zone.value.id)
-  store.unconfirmLayout(zone.value.id)
+  const zoneId = zone.value?.id
+  if (!zoneId || !await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId) return
+  store.clearFurniture(zoneId)
+  store.unconfirmLayout(zoneId)
   selectedCategories.value = []
   selectedCatalogId.value = ''
   automaticModuleId.value = ''

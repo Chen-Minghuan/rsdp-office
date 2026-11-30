@@ -89,18 +89,20 @@ function removeSelected() {
   }
 }
 async function clearLayout() {
-  if (!zone.value || !await guard.gateFurnitureEdit(zone.value.id)) return
-  store.clearFurniture(zone.value.id)
-  store.unconfirmLayout(zone.value.id)
+  const zoneId = zone.value?.id
+  if (!zoneId || !await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId) return
+  store.clearFurniture(zoneId)
+  store.unconfirmLayout(zoneId)
   selectedId.value = null
   message.value = '已清空当前空间排版，可撤销'
 }
 async function addModule(module: OfficeModuleTemplate) {
-  if (!zone.value || !await guard.gateFurnitureEdit(zone.value.id)) return
+  const zoneId = zone.value?.id
+  if (!zoneId || !await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId) return
   selectedCatalogId.value = module.id
   selectedId.value = null
   replacementMode.value = false
-  const started = store.beginFurniturePlacement(zone.value.id, module.id, module.widthMm, module.depthMm, { ...OFFICE_LAYOUT_SPACING })
+  const started = store.beginFurniturePlacement(zoneId, module.id, module.widthMm, module.depthMm, { ...OFFICE_LAYOUT_SPACING })
   message.value = started ? '' : '当前空间或模块尺寸无法用于摆放'
 }
 function chooseModule(module: OfficeModuleTemplate) {

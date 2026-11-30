@@ -307,8 +307,13 @@ function undoModuleDeletion() {
 
 async function addToCanvas() {
   if (store.furniturePlacement) { store.cancelFurniturePlacement(); return }
-  if (!zone.value || !await guard.gateFurnitureEdit(zone.value.id)) return
-  if (!store.beginFurniturePlacement(zone.value.id, selectedModule.value.id, unitW.value, unitD.value, { ...spacing })) {
+  const zoneId = zone.value?.id
+  const moduleId = selectedModule.value.id
+  const width = unitW.value
+  const depth = unitD.value
+  const placementSpacing = { ...spacing }
+  if (!zoneId || !await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId || selectedModule.value.id !== moduleId) return
+  if (!store.beginFurniturePlacement(zoneId, moduleId, width, depth, placementSpacing)) {
     applicationMessage.value = '请检查当前空间、模块尺寸和间距后再添加'
   }
 }
@@ -320,9 +325,12 @@ async function applyLayout() {
     applicationMessage.value = '请先显示并核对当前方案预览，再应用'
     return
   }
-  if (!await guard.gateFurnitureEdit(zone.value.id)) return
+  const zoneId = zone.value.id
+  const proposalSnapshot = proposal.value
+  const preferencesSnapshot = request.value.preferences
+  if (!await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId || proposal.value !== proposalSnapshot || props.currentPreview !== live) return
   // 当前预览就是用户确认的几何快照，包含画布上的手动位置调整。
-  const applied = store.applyLayoutProposal(zone.value.id, { ...proposal.value, furniture: live.furniture, replaceIds: live.replaceIds }, request.value.preferences)
+  const applied = store.applyLayoutProposal(zoneId, { ...proposalSnapshot, furniture: live.furniture, replaceIds: live.replaceIds }, preferencesSnapshot)
   if (!applied) { applicationMessage.value = '预览已过期或存在越界、重叠、约束冲突，请重新生成或调整'; return }
   showPreview.value = false
   nextTick(() => { applicationMessage.value = `已应用当前预览：${live.furniture.length} 件${live.manuallyAdjusted ? '，包含手动位置调整' : ''}，保留 ${proposal.value?.retainedIds.length || 0} 件` })
