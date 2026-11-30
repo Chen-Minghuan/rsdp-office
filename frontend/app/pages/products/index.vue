@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import type { CatalogBrowseFacets, CatalogBrowseRow, CatalogFacets, CatalogProductFilters, ImportedProduct } from '~/types/imported-products'
+import type { CatalogSelectionSlot } from '~/utils/catalogSelection'
+import { matchCatalogCategoryOption } from '~/utils/catalogSelection'
 import { cloneProductFilters, countProductFilters, emptyProductFilters, FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId, localProductReference } from '~/utils/catalogProductReference'
 
@@ -73,6 +75,20 @@ const collectionPanel = ref<HTMLElement | null>(null)
 const selectedCollection = ref<'project' | 'personal'>()
 const favoriteDialog = ref<{ open: (product: ImportedProduct, section?: 'project' | 'personal') => Promise<void> } | null>(null)
 const bundlePanel = ref<{ addProduct: (product: ImportedProduct) => Promise<void> } | null>(null)
+const {
+  active: selectionActive,
+  ready: selectionReady,
+  loadError: selectionLoadError,
+  slots: selectionSlots,
+  activeSlot: selectionActiveSlot,
+  category: selectionCategory,
+  ensureCanvas: ensureSelectionCanvas,
+  productLinkQuery,
+  selectSlot: selectSelectionSlot,
+  backToScheme,
+} = useCatalogSelection()
+
+onMounted(() => { if (selectionActive.value) void ensureSelectionCanvas() })
 
 function addToBundle(product: ImportedProduct) {
   collectionOpen.value = true
@@ -104,6 +120,49 @@ const categories = computed(() => [
   ...(catalogFacets.value?.sharedCategories ?? []).map(label => ({ value: 'shared:' + label, label })),
 ].sort((a, b) => a.label.localeCompare(b.label, 'zh-CN')))
 const colors = computed(() => [...(catalogFacets.value?.colors ?? [])].sort((a, b) => a.localeCompare(b, 'zh-CN')))
+
+function selectionCategoryOption(requested: string) {
+  return matchCatalogCategoryOption(requested, categories.value)
+}
+
+const selectionCategoryFallback = ref('')
+function applySelectionFilters(slot: CatalogSelectionSlot | null = selectionActiveSlot.value) {
+  const requested = slot?.category || selectionCategory.value
+  const option = requested ? selectionCategoryOption(requested) : null
+  category.value = option?.value || ''
+  search.value = ''
+  status.value = 'active'
+  selectionCategoryFallback.value = requested && !option ? slot?.label || requested : ''
+}
+
+const selectionSlotKey = computed(() => selectionActiveSlot.value?.key || '')
+let appliedSelectionSlot = ''
+watch([categories, selectionSlotKey, selectionActive], () => {
+  if (!selectionActive.value) {
+    appliedSelectionSlot = ''
+    selectionCategoryFallback.value = ''
+    return
+  }
+  // 画布尚未加载时先按 URL 中的品类预筛选，槽位就绪后再按槽位校正。
+  if (!selectionSlotKey.value) {
+    if (appliedSelectionSlot) return
+    applySelectionFilters(null)
+    if (!selectionCategory.value || selectionCategoryOption(selectionCategory.value)) appliedSelectionSlot = 'query'
+    return
+  }
+  if (appliedSelectionSlot === selectionSlotKey.value) return
+  applySelectionFilters()
+  const requested = selectionCategory.value
+  if (!requested || selectionCategoryOption(requested)) appliedSelectionSlot = selectionSlotKey.value
+}, { immediate: true })
+
+/** 单击槽位立即切换筛选，同时把目标写回 URL 供详情页继续选品。 */
+function handleSelectionSlot(slot: CatalogSelectionSlot) {
+  appliedSelectionSlot = slot.key
+  applySelectionFilters(slot)
+  void selectSelectionSlot(slot)
+}
+
 const filtersApplied = computed(() => !!(search.value || status.value || category.value || color.value || smartSearch.value) || countProductFilters(appliedFilters.value) > 0)
 
 function clearSmartSearch() {
@@ -199,17 +258,20 @@ const pageProducts = computed<ImportedProduct[]>(() => serverProducts.value.flat
 }))
 const pageStart = computed(() => resultTotal.value ? (currentPage.value - 1) * pageSize.value + 1 : 0)
 const pageEnd = computed(() => Math.min(currentPage.value * pageSize.value, resultTotal.value))
+/** 省略号页码：在首尾与当前页附近保留页号。 */
 const paginationItems = computed<Array<number | 'ellipsis'>>(() => {
   const total = pageCount.value
   const current = currentPage.value
   if (total <= 7) return Array.from({ length: total }, (_, index) => index + 1)
   const pages = new Set([1, total, current, current - 1, current + 1])
   const sorted = [...pages].filter(page => page >= 1 && page <= total).sort((a, b) => a - b)
-  const items: Array<number | 'ellipsis'> = []
-  sorted.forEach((page, index) => {
-    if (index > 0 && page - sorted[index - 1] > 1) items.push('ellipsis')
+  if (!sorted.length) return []
+  const items: Array<number | 'ellipsis'> = [sorted[0]!]
+  for (let index = 1; index < sorted.length; index++) {
+    const page = sorted[index]!
+    if (page - sorted[index - 1]! > 1) items.push('ellipsis')
     items.push(page)
-  })
+  }
   return items
 })
 watch(search, (value, _, onCleanup) => {
@@ -601,6 +663,7 @@ onMounted(loadCatalogContext)
 </script>
 
 <template>
+  <div class="flex min-h-full min-w-0 flex-col">
   <div class="grid min-w-0 content-start gap-4 p-3 sm:p-4">
     <header class="flex flex-wrap items-center justify-between gap-3">
       <h1 class="text-2xl font-bold tracking-tight">商品库</h1>
@@ -634,6 +697,10 @@ onMounted(loadCatalogContext)
       <span v-if="favoriteStatusError" class="text-red-800">收藏状态加载失败 <button type="button" class="font-semibold underline" @click="loadFavoriteProductIds">重试</button></span>
       <span v-if="projectFavoriteStatusError" class="text-red-800">项目收藏状态加载失败 <button type="button" class="font-semibold underline" @click="loadProjectFavoriteProductIds()">重试</button></span>
     </div>
+    <p v-if="selectionCategoryFallback" role="status" data-testid="catalog-selection-category-fallback"
+      class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
+      没有匹配到「{{ selectionCategoryFallback }}」对应的商品品类，已显示全部在售商品；可手动选择分类或搜索商品。
+    </p>
 
     <p v-if="sharedUnavailable && !listError && !isLoading" role="status" class="text-sm text-amber-800">
       公共库暂时无法加载，当前显示本地商品。
@@ -748,6 +815,7 @@ onMounted(loadCatalogContext)
             :project-favorite="projectFavoriteProductIds.has(product.rspuId)"
             :project-available="!!workspace.currentProjectId"
             :bundle-available="bundlesAvailable"
+            :link-query="selectionActive ? productLinkQuery() : undefined"
             @personal="togglePersonalFavorite(product)" @project="openFavorites(product, 'project')" @bundle="addToBundle(product)"
           />
         </ProductCatalogGrid>
@@ -833,6 +901,11 @@ onMounted(loadCatalogContext)
     </dialog>
 
     </template>
+  </div>
+  <OfficeCanvasCatalogSelectionTray v-if="selectionActive" mode="catalog" class="sticky bottom-0 z-30 mt-auto"
+    :slots="selectionSlots" :active-key="selectionActiveSlot?.key || null"
+    :loading="!selectionReady && !selectionLoadError" :error="selectionLoadError"
+    @select="handleSelectionSlot" @action="backToScheme" />
   </div>
 </template>
 
