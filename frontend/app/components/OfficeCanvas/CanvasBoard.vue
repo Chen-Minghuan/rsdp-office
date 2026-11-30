@@ -500,6 +500,26 @@ function placeBoard() {
   board.value.style.transform = `translate(calc(-50% + ${store.panX}px), calc(-50% + ${store.panY}px)) rotate(${viewRotation.value}deg) scale(${store.zoom})`
 }
 
+const fittedZoom = ref(1)
+const zoomPercent = computed(() => Math.round(store.zoom / Math.max(0.00001, fittedZoom.value) * 100))
+
+function setZoom(next: number) {
+  const zoom = Math.max(0.00001, Math.min(8, next))
+  const ratio = zoom / Math.max(0.00001, store.zoom)
+  store.panX *= ratio
+  store.panY *= ratio
+  store.zoom = zoom
+  placeBoard()
+}
+
+function zoomBy(factor: number) {
+  setZoom(store.zoom * factor)
+}
+
+function setZoomPercent(percent: number) {
+  if (Number.isFinite(percent)) setZoom(fittedZoom.value * percent / 100)
+}
+
 function fitBoard() {
   if (mode.value === 'design' && designZone.value) {
     fitZone(designZone.value)
@@ -509,6 +529,7 @@ function fitBoard() {
   if (!v || !v.clientWidth || !v.clientHeight) return
   const b = worldBounds.value
   store.zoom = Math.min(0.84, (v.clientWidth - 30) / b.width, (v.clientHeight - 30) / b.height)
+  fittedZoom.value = store.zoom
   store.panX = 0
   store.panY = 0
   placeBoard()
@@ -519,6 +540,7 @@ function fitZone(z: Parameters<typeof fitCanvasZone>[0], padding = 80) {
   if (!v || !v.clientWidth || !v.clientHeight) return
   const camera = fitCanvasZone(z, worldBounds.value, Math.max(80, v.clientWidth - 110), Math.max(80, v.clientHeight - 110), padding, viewRotation.value)
   store.zoom = camera.zoom
+  fittedZoom.value = camera.zoom
   store.panX = camera.panX
   store.panY = camera.panY
   placeBoard()
@@ -695,8 +717,7 @@ function chooseTool(t: string) {
 
 function onWheel(e: WheelEvent) {
   e.preventDefault()
-  store.zoom = Math.max(0.00001, Math.min(2.3, store.zoom * (e.deltaY < 0 ? 1.09 : 1 / 1.09)))
-  placeBoard()
+  zoomBy(e.deltaY < 0 ? 1.09 : 1 / 1.09)
 }
 
 function onChannelPointerDown(channel: LayoutChannel, e: PointerEvent) {
@@ -1813,7 +1834,7 @@ function onDoubleClick() {
   if (sketchActive.value && sketchPoints.value.length) finishSketch()
 }
 
-defineExpose({ fitBoard, rotateView })
+defineExpose({ fitBoard, rotateView, zoomBy, setZoomPercent, zoomPercent })
 
 function objectStyle(o: OfficeObject) {
   const base: Record<string, string> = { position: 'absolute', left: o.x + 'px', top: o.y + 'px' }

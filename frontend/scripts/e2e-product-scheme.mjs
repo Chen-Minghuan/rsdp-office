@@ -158,6 +158,13 @@ try {
   const schemeUrl = baseUrl + '/canvas?mode=design&view=products&zoneId=ROOM&floorId=' + floorId
   await page.goto(schemeUrl)
   await page.getByTestId('product-scheme').waitFor()
+  const schemeZoom = page.getByTestId('canvas-zoom-control')
+  const schemeZoomSlider = schemeZoom.getByRole('slider', { name: '画布缩放百分比' })
+  await schemeZoomSlider.waitFor()
+  await schemeZoom.getByRole('button', { name: '适屏', exact: true }).click()
+  assert.equal((await schemeZoom.getByRole('status').textContent())?.trim(), '100%', '产品方案适屏后应以 100% 为基准')
+  await schemeZoomSlider.fill('150')
+  assert.equal((await schemeZoom.getByRole('status').textContent())?.trim(), '150%', '产品方案滑块应更新适屏相对倍率')
   const schemeAccent = await backgroundOf(page.getByRole('button', { name: '选择', exact: true }))
   assert.equal(schemeAccent, spaceAccent, '两个设计页的选中工具应使用同一颜色')
   const schemeOutput = page.locator('.scheme-output')
