@@ -41,9 +41,9 @@
 - Produces: `CanvasZoomControl` props `percent`, `min`, `max`, `step`; events `zoomOut`, `zoomIn`, `update:percent`, `fit`.
 - Produces: `CanvasBoard` exposed methods `fitBoard()`, `setZoomPercent(percent)` and getter-style exposed state `zoomPercent`.
 
-- [ ] Add a product-scheme UI assertion that requires the range slider, 100% after fit, and a changed value after slider input; run it and observe failure because the shared control is absent.
-- [ ] Add `CanvasZoomControl.vue` and replace the embedded space-review markup while preserving its adapter and hint.
-- [ ] Track the fitted zoom in `CanvasBoard`, implement center-preserving percentage changes, and expose the percentage adapter.
-- [ ] Replace the toolbar's fixed buttons with the shared control and wire events through `canvas.vue`.
-- [ ] Run the targeted product-scheme and space-review UI tests until green.
-- [ ] Run `pnpm build`, inspect `git diff --check`, and review the scoped diff.
+- [x] Add a product-scheme UI assertion that requires the range slider, 100% after fit, and a changed value after slider input; run it and observe failure because the shared control is absent.
+- [x] Add `CanvasZoomControl.vue` and replace the embedded space-review markup while preserving its adapter and hint.
+- [x] Track the fitted zoom in `CanvasBoard`, implement center-preserving percentage changes, and expose the percentage adapter.
+- [x] Replace the toolbar's fixed buttons with the shared control and wire events through `canvas.vue`.
+- [x] Run the targeted product-scheme and space-review UI tests until green.
+- [x] Run `pnpm build`, inspect `git diff --check`, and review the scoped diff.
