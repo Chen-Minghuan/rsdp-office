@@ -32,7 +32,9 @@ public class ConfirmProjectQuotationRequest {
         private String zoneName;
         private String productId;
         private Integer qty;
-        /** 手填成交单价；为空时按口径用出厂价重算。 */
+        /** 手填成交单价；为空时按当前商品来源重算。 */
         private BigDecimal unitPrice;
+        private BigDecimal expectedLocalReferencePrice;
+        private BigDecimal expectedDisplayPrice;
     }
 }

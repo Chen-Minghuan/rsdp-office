@@ -109,8 +109,14 @@ class ProjectQuotationDraftBuilder {
             row.setImageUrl(product.getImageUrl());
         }
         if (row.getIssue() == null) {
+            var suggested = pricedProduct.suggestedUnitPrice(pricing);
+            var expected = pricedProduct.local() ? line.getExpectedLocalReferencePrice() : line.getExpectedDisplayPrice();
+            if (pricedProduct.requiresPriceVerification() && (expected != null
+                    ? suggested.compareTo(expected) != 0 : line.getUnitPrice() != null)) {
+                throw new BusinessException("商品「" + row.getProductName() + "」报价来源价格需核对，请重新试算");
+            }
             BigDecimal unitPrice = line.getUnitPrice() != null
-                ? line.getUnitPrice() : pricing.unitPrice(pricedProduct.factoryPrice());
+                ? line.getUnitPrice() : suggested;
             if (unitPrice.signum() < 0) {
                 throw new BusinessException("成交单价不能为负数");
             }

@@ -9,6 +9,7 @@ import type {
   ZoneType,
   CanvasMode,
   Product,
+  ProductCatalogStatus,
   ProductCombo,
 } from '~/types/office'
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
@@ -56,8 +57,17 @@ const STORAGE_KEY = 'rsdp-office-v01'
 const LEGACY_STORAGE_KEY = 'rsdp-office-demo-v01'
 const LEGACY_WORKSPACE_ID = 'OFFICE-PROJECT-001'
 const CANVAS_HISTORY_LIMIT = 20
+/** 会改变空间几何或语义、必须重新确认排版的字段。 */
+const ZONE_GEOMETRY_KEYS = ['polygon', 'x', 'y', 'w', 'h', 'zoneType', 'pixelToMeter', 'obstacles'] as const
+/** 会改变空间模板指纹的字段：几何字段，外加只影响模板的名称与实测尺寸。 */
+const ZONE_TEMPLATE_KEYS = [...ZONE_GEOMETRY_KEYS, 'name', 'actualWidthMm', 'actualDepthMm'] as const
+
+function zonePatchHits(patch: Partial<OfficeObject>, keys: readonly string[]) {
+  return keys.some(key => key in patch)
+}
 let cartMutationQueue = Promise.resolve()
 const cartLineIdAliases = new Map<string, string>()
+const catalogRequests = new WeakMap<object, symbol>()
 
 function canEditFloor(floorId: string) {
   if (!authEnabled) return true
@@ -135,6 +145,7 @@ interface OfficeState {
   panX: number
   panY: number
   products: Product[]
+  catalogStatus: ProductCatalogStatus
   combos: ProductCombo[]
   apiReady: boolean
   loading: boolean
@@ -143,6 +154,8 @@ interface OfficeState {
   floorPlanLoading: boolean
   floorPlanError: string | null
   spaceTemplate: SpaceTemplate | null
+  /** 删除/合并/重识别等真实空间修改后标记模板失效；区别于重新加载导致的内存模板缺失。 */
+  spaceTemplateDirty: boolean
   customModules: CustomOfficeModule[]
   furniturePlacement: OfficeFurniturePlacement | null
   /** Session-only signal: the user manually edited furniture in a zone (delete/clear/move/place); the design sidebar pauses the proposal preview so the canvas shows only what is actually placed. */
@@ -179,6 +192,7 @@ function defaultState(): OfficeState {
     panX: 0,
     panY: 0,
     products: [],
+    catalogStatus: 'idle',
     combos: [],
     apiReady: false,
     loading: false,
@@ -187,6 +201,7 @@ function defaultState(): OfficeState {
     floorPlanLoading: false,
     floorPlanError: null,
     spaceTemplate: null,
+    spaceTemplateDirty: false,
     customModules: [],
     furniturePlacement: null,
     lastManualFurnitureEdit: null,
@@ -233,7 +248,7 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     } else if (workspaceId === LEGACY_WORKSPACE_ID && !authEnabled) {
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
-    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, ...rest } = parsed
+    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, ...rest } = parsed
     return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null }
   } catch {
     return {}
@@ -327,11 +342,11 @@ export const useOfficeStore = defineStore('office', {
       if (canEditFloor(workspaceId)) this.$patch(loadLocalState(workspaceId))
       this.loading = true
       const api = useOfficeApi()
+      void this.loadProductCatalog()
       try {
-        const [canvasResult, cart, products] = await Promise.all([
+        const [canvasResult, cart] = await Promise.all([
           api.loadCanvas().then(canvas => ({ available: true, canvas })).catch(() => ({ available: false, canvas: null })),
           api.loadCart().catch(() => null),
-          api.loadProducts().catch(() => [] as Product[]),
         ])
         if (this.workspaceId !== workspaceId || storageScope !== useAuth().storageScope.value) return
 
@@ -350,13 +365,11 @@ export const useOfficeStore = defineStore('office', {
         if (cart && (schemeChanged || cart.length)) {
           this.cart = cart
         }
-        this.products = products.length ? products : SAMPLE_PRODUCTS
         this.combos = SAMPLE_COMBOS
       } catch (e) {
         if (this.workspaceId !== workspaceId || storageScope !== useAuth().storageScope.value) return
         console.warn('后端不可用，使用本地演示数据', e)
         this.apiReady = false
-        this.products = SAMPLE_PRODUCTS
         this.combos = SAMPLE_COMBOS
       }
       const migratedZoneIds = [...new Set([...migrateLegacyDoorClearances(this.objects), ...migrateLayoutExclusions(this.objects)])]
@@ -383,6 +396,31 @@ export const useOfficeStore = defineStore('office', {
       this.initialized = true
     },
 
+    async loadProductCatalog() {
+      const workspace = useWorkspaceStore()
+      const floorId = this.workspaceId
+      if (!floorId || workspace.currentFloorId !== floorId || this.catalogStatus === 'loading' || this.catalogStatus === 'ready') return
+      const { storageScope } = useAuth()
+      const scope = storageScope.value
+      const token = Symbol()
+      catalogRequests.set(this, token)
+      this.catalogStatus = 'loading'
+      const isCurrent = () => catalogRequests.get(this) === token && this.catalogStatus === 'loading'
+        && this.workspaceId === floorId && workspace.currentFloorId === floorId && storageScope.value === scope
+      try {
+        const products = await useOfficeApi().loadProducts()
+        if (!isCurrent()) return
+        const available = products.length || authEnabled ? products : SAMPLE_PRODUCTS
+        const byId = new Map(available.map(product => [product.id, product]))
+        // 保留等待期间用户新选的、已经由后端核验过的商品。
+        for (const product of this.products) byId.set(product.id, product)
+        this.products = [...byId.values()]
+        this.catalogStatus = 'ready'
+      } catch {
+        if (isCurrent()) this.catalogStatus = 'error'
+      }
+    },
+
     async activateFloor(workspaceId: string) {
       if (this.workspaceId === workspaceId && this.initialized) return
       this.saveLocal()
@@ -397,7 +435,7 @@ export const useOfficeStore = defineStore('office', {
 
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
-      const { furniturePlacement, syncState, syncError, lastManualFurnitureEdit, reviewFocusZoneId, redoStack, ...persisted } = this.$state
+      const { furniturePlacement, syncState, syncError, lastManualFurnitureEdit, reviewFocusZoneId, redoStack, products, catalogStatus, ...persisted } = this.$state
       const payload = { ...persisted, undoStack: [] }
       localStorage.setItem(storageKey(this.workspaceId), JSON.stringify(payload))
     },
@@ -541,6 +579,7 @@ export const useOfficeStore = defineStore('office', {
       this.floorPlan = null
       this.floorPlanError = null
       this.spaceTemplate = null
+      this.spaceTemplateDirty = true
       this.cart = []
       this.activeZoneId = null
       this.blank = true
@@ -586,7 +625,11 @@ export const useOfficeStore = defineStore('office', {
       if (idx === -1) return
       this.objectUpdate(() => {
         Object.assign(this.objects[idx], patch)
-        if (this.objects[idx].kind === 'zone' && ['polygon', 'x', 'y', 'w', 'h', 'zoneType', 'pixelToMeter', 'obstacles'].some(key => key in patch)) {
+        if (this.objects[idx].kind === 'zone' && zonePatchHits(patch, ZONE_TEMPLATE_KEYS)) {
+          // 模板尚在恢复中（如刷新后）时也要记录真实修改，避免 enterDesign 复用旧模板 ID。
+          this.spaceTemplateDirty = true
+        }
+        if (this.objects[idx].kind === 'zone' && zonePatchHits(patch, ZONE_GEOMETRY_KEYS)) {
           const zone = this.objects[idx] as ZoneObject
           zone.confirmed = false
           zone.confirmedAt = undefined
@@ -627,6 +670,7 @@ export const useOfficeStore = defineStore('office', {
         this.objects = remaining
         this.cart = this.cart.filter(item => item.zoneId !== id)
         this.spaceTemplate = null
+        this.spaceTemplateDirty = true
         // An empty canvas is an intentional user decision. Persist it so a
         // route carrying analysisId does not silently re-import deleted rooms.
         this.blank = !remaining.some(object => object.kind === 'zone')
@@ -676,6 +720,7 @@ export const useOfficeStore = defineStore('office', {
         this.cart.forEach(item => { if (item.zoneId === dropId) item.zoneId = keepId })
         this.objects = this.objects.filter(object => !(object.kind === 'zone' && object.id === dropId))
         this.spaceTemplate = null
+        this.spaceTemplateDirty = true
         if (this.activeZoneId === dropId) this.activeZoneId = keepId
         this.invalidateZoneLayout(keepId)
         this.zones.filter(other => other.id !== keepId && ringsOverlap(ring, zoneRing(other))).forEach(other => {
@@ -712,6 +757,7 @@ export const useOfficeStore = defineStore('office', {
         target.confirmed = false
         target.confirmedAt = undefined
         this.spaceTemplate = null
+        this.spaceTemplateDirty = true
         this.invalidateZoneLayout(targetId)
       })
       return null
@@ -1062,7 +1108,22 @@ export const useOfficeStore = defineStore('office', {
     },
     enterDesign(zoneId: string) {
       if (this.layoutEntryBlocker || !this.zones.some(zone => zone.id === zoneId)) return false
-      if (!this.spaceTemplateCurrent) this.spaceTemplate = this.captureSpaceTemplate()
+      if (!this.spaceTemplateCurrent) {
+        // 空间仍统一绑定某模板、而内存模板缺失或指向其他模板时，内容并未因此变化：
+        // 重建内存模板但沿用原 ID，避免无意义的 UUID 轮换改变方案确认指纹。
+        const sharedId = this.zones.length && this.zones.every(zone => zone.spaceTemplateId && zone.spaceTemplateId === this.zones[0]!.spaceTemplateId)
+          ? this.zones[0]!.spaceTemplateId! : null
+        const previousId = this.spaceTemplate?.templateId
+        const captured = this.captureSpaceTemplate()
+        if (captured) {
+          if (sharedId && !this.spaceTemplateDirty && previousId !== sharedId) {
+            captured.templateId = sharedId
+            captured.scene.sceneId = sharedId
+          }
+          this.spaceTemplate = captured
+        }
+      }
+      this.spaceTemplateDirty = false
       this.zones.forEach(zone => { zone.spaceTemplateId = this.spaceTemplate!.templateId; zone.templateSpaceId = zone.id })
       this.canvasMode = 'design'
       this.designZoneId = zoneId
@@ -1548,6 +1609,7 @@ export const useOfficeStore = defineStore('office', {
         this.objects.forEach(object => { if (object.kind === 'furniture') object.layoutConfirmed = false })
         this.objects.push(...newZones)
         this.spaceTemplate = null
+        this.spaceTemplateDirty = true
         this.activeZoneId = null
         this.canvasMode = 'overview'
         this.designZoneId = null

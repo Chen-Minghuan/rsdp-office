@@ -174,7 +174,19 @@ public class VisionImagePreparer {
         }
     }
 
-    private BufferedImage readImage(byte[] bytes, int maxEdge) throws IOException {
+    public static byte[] catalogEmbeddingJpeg(byte[] image) {
+        try {
+            int maxEdge = 1024;
+            BufferedImage sampled = resize(readImage(image, maxEdge), maxEdge);
+            var output = new ByteArrayOutputStream();
+            if (!ImageIO.write(sampled, "jpeg", output)) throw new IOException("未找到 JPEG 编码器");
+            return output.toByteArray();
+        } catch (IOException error) {
+            throw new BusinessException("参考图无法读取，请检查图片是否完整");
+        }
+    }
+
+    private static BufferedImage readImage(byte[] bytes, int maxEdge) throws IOException {
         try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
             Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
             if (!readers.hasNext()) throw new BusinessException("无法读取图片，请上传 PNG、JPG 或 PDF");
@@ -195,7 +207,7 @@ public class VisionImagePreparer {
         }
     }
 
-    private BufferedImage resize(BufferedImage source, int maxEdge) {
+    private static BufferedImage resize(BufferedImage source, int maxEdge) {
         double scale = Math.min(1.0, maxEdge / (double) Math.max(source.getWidth(), source.getHeight()));
         int width = Math.max(1, (int) Math.round(source.getWidth() * scale));
         int height = Math.max(1, (int) Math.round(source.getHeight() * scale));

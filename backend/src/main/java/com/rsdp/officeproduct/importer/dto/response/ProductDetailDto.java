@@ -43,6 +43,7 @@ public class ProductDetailDto {
         private String dimensions;
         private String dimensionsText;
         private BigDecimal widthMm;
+        private BigDecimal retailPrice;
         private String productLevel;
         private Integer packageCount;
         private BigDecimal packageVolumeCbm;

@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import type { RouteLocationRaw } from 'vue-router'
+
 defineProps<{
   name?: string | null
-  backTo: string
+  backTo: RouteLocationRaw
   images: { id: string, url: string, primary: boolean }[]
   loading: boolean
   error?: string | null

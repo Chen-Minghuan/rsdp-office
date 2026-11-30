@@ -94,8 +94,10 @@ class ProjectQuotationPreviewBuilder {
                 QuotationLineDto line = buildLine(entry.getKey(), entry.getValue(), prices.get(entry.getKey()), pricing);
                 space.getLines().add(line);
                 if (line.getIssue() == null) {
-                    BigDecimal factoryTotal = line.getFactoryPrice().multiply(BigDecimal.valueOf(entry.getValue()));
-                    space.setFactoryTotal(space.getFactoryTotal().add(factoryTotal));
+                    if (line.getFactoryPrice() != null) {
+                        var factoryTotal = line.getFactoryPrice().multiply(BigDecimal.valueOf(entry.getValue()));
+                        space.setFactoryTotal(space.getFactoryTotal().add(factoryTotal));
+                    }
                     space.setDealTotal(space.getDealTotal().add(line.getSubtotal()));
                 }
             }
@@ -113,6 +115,7 @@ class ProjectQuotationPreviewBuilder {
         line.setQty(Math.max(quantity, 1));
         line.setProductName(pricedProduct.productName());
         line.setIssue(pricedProduct.issue());
+        line.setRequiresPriceVerification(pricedProduct.requiresPriceVerification());
         OfficeProductDto product = pricedProduct.product();
         if (product != null) {
             line.setRspuId(product.getRspuId());
@@ -120,7 +123,7 @@ class ProjectQuotationPreviewBuilder {
             line.setVariant(product.getVariant());
         }
         if (line.getIssue() == null) {
-            BigDecimal unitPrice = pricing.unitPrice(pricedProduct.factoryPrice());
+            BigDecimal unitPrice = pricedProduct.suggestedUnitPrice(pricing);
             line.setFactoryPrice(pricedProduct.factoryPrice());
             line.setUnitPrice(unitPrice);
             line.setSubtotal(QuotationPricing.subtotal(unitPrice, line.getQty()));
