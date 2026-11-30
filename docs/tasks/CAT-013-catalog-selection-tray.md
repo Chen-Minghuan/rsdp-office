@@ -68,7 +68,7 @@
 修复与新增（后端未改）：
 
 - `catalogSelection.ts`：槽位派生 `selectedItems/unselectedItems`（`productId` 或 `productSelection` 判定，与服务端「待选品」口径一致）；`slotDefaultTargetIds` 默认目标——部分已选只带未选子集，全未选/全已选为整组；`catalogSelectionQuery` 支持显式 targetIds 覆盖；`sameSlotTargets` 改为非空子集匹配，单件与补选子集都能定位所属槽位；`slotItemBadge` 生成「组号-子序号」（组号=槽位顺序）。
-- 画布「去选品」落到第一个仍有未选家具的槽位（不再被 `slot.product` 跳过）；商品库槽位点击走同一默认目标，部分已选只补选未选。`CatalogSelectionTray` 部分已选槽位显示「已选 n/m 件」，汇总只统计全部已选槽位。
+- 画布「去选品」落到第一个仍有未选家具的槽位（不再被 `slot.product` 跳过）；商品库槽位点击走同一默认目标，部分已选只补选未选。`CatalogSelectionTray` 部分已选槽位显示「已选 n/m 件」，汇总只统计全部已选槽位；提示行（操作说明与排版未确认门禁）改为绝对定位浮在底部栏上方，不再占底部栏内部高度。
 - `CanvasBoard` 新增同组角标独立覆盖层：`1-1、1-2` 统一位于家具内部中心（中心点不随家具自身旋转/镜像移动），仅抵消画布视角旋转，字号与尺寸按 `1/zoom`，`nowrap` 防止靠右家具角标被挤压换行；单件组不标，预览隐藏的家具不留角标。
 - `canvas.vue` footer：单选家具显示「单独选品（仅此把）」，targetIds 只带该家具，排版未确认时禁用；多选时不显示。
 - 详情页目标组多件时提供「整组 / 仅换此把」应用范围：URL 多件默认整批（补选子集不扩大为整组）；URL 单件默认仅换此把，显式选整组才扩为完整槽位；子项下拉按组号-子序号并标注已选/未选。提交请求与返回商品库的 query 都携带实际应用范围（`productLinkQuery` 支持覆盖），核验中禁用范围控件。
