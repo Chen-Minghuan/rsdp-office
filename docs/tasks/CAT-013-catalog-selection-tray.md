@@ -38,4 +38,25 @@
 - `node scripts/e2e-single-space.mjs` 通过（底部栏分组选择、双击换品等回归；选择器改为槽位 testid）。
 - `MOCK_API=1 node scripts/e2e-smoke.mjs` 通过。
 - `node scripts/e2e-workflows.mjs`、`node scripts/e2e-product-filters.mjs`、`node scripts/e2e-scheme-render-entries.mjs` 通过。
-- 未执行真实后端联调与真实商品数据验收；改动未提交。
+- 未执行真实后端联调与真实商品数据验收；本段记录时的改动已提交并推送为 `feature/catalog-product-bind`（PR #35），后续评审修复见下节。
+
+## 2026-11-30 评审修复：选品响应绑定发起楼层
+
+评审指出：在商品详情点「选择该商品」后立即切换楼层，迟到的一层选品响应会覆盖二层画布；随后切层触发的保存又把一层对象写进二层的保存接口。
+
+原因：`api.recommendModule` / `api.selectModuleProduct` 在发请求时按当前 `workspace.currentFloorId` 解析楼层，`applyModuleProductSelection` 又无条件写入「当前」store，请求与写回都不认发起时的楼层。
+
+修复（后端未改）：
+
+- `useModuleProductBinding.ts`：发起时固定 `{ floorId, zoneId, targetIds, canvasRevision, schemeToken }`，草稿保存后、推荐返回后、选品返回后各校验一次；任一不匹配即清空推荐与上下文，并提示「楼层或方案已变化，本次选品结果未写入当前楼层，请重新进入选品。」
+- `useOfficeApi.ts`：`recommendModule(body, floorId)` 显式接收楼层；`selectModuleProduct(body, { floorId, schemeToken })` 显式传楼层与方案 token（显式 `null` 也照传），不再在调用时读当前 store。
+- `useRecommendationDraft.ts`：草稿保存接收发起楼层，楼层已切换时直接报错，不写当前楼层的本地缓存。
+- `moduleProductSelection.ts`：`applyModuleProductSelection(store, response, expected?)` 传入发起上下文时，楼层、修订号、方案 token 任一变化即返回 `false`，不写对象、修订号、商品缓存与选品清单。
+- 服务端一层仍会在迟到响应到达后完成绑定，前端只是不把它写进二层。
+
+验证（2026-11-30 本机）：
+
+- `corepack pnpm build` 通过。
+- `node scripts/e2e-catalog-floor-race.mjs`（新增 `e2e:catalog-floor-race`）通过：一层 `module-products` 延迟 1200 ms，响应等待期间切到二层——页面提示楼层或方案已变化，二层 store 与本地缓存都不含一层对象，切回一层触发的二层保存请求也不含一层对象，服务端一层仍完成选品。反向验证：临时去掉后置校验后该脚本在「提示未出现」处失败，恢复后通过。
+- `node scripts/e2e-catalog-selection.mjs` 通过（选品底部栏回归不受影响）。
+- 本次修复代码未提交。

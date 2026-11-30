@@ -20,6 +20,7 @@ const {
   ready: selectionReady,
   loadError: selectionLoadError,
   activeSlot: selectionActiveSlot,
+  floorId: selectionFloorId,
   zoneId: selectionZoneId,
   targetIds: selectionTargetIds,
   ensureCanvas: ensureSelectionCanvas,
@@ -35,6 +36,7 @@ const {
   matchingCandidates,
   choose: chooseCandidate,
 } = useModuleProductBinding({
+  floorId: () => selectionFloorId.value,
   zoneId: () => selectionZoneId.value,
   targetIds: () => selectionTargetIds.value,
   rspuId: () => rspuId,

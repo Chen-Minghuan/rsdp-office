@@ -94,6 +94,7 @@ export function useCatalogSelection() {
   }
 
   return {
+    floorId,
     zoneId,
     targetIds,
     category,
