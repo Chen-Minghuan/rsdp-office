@@ -42,6 +42,29 @@
 - `deleteFloor` 顺序调整为：权限/项目存在性检查 → `lockProject(projectId)` → **锁内**重新核验楼层归属与末层计数 → `lockWorkspace(floorId)` → 清理。锁顺序固定为项目锁 → 楼层锁，无其他路径先持楼层锁再取项目锁，不构成死锁环。
 - `createFloor` 不加项目锁：创建只增加楼层数，不威胁"至少一层"不变量。
 
+## 前端列表竞态修复（2026-11-30）
+
+`refreshProjects()` 响应到达后整体替换 `projects` 数组，原实现没有请求版本保护，与删除并发时有两个竞态：先于删除发出的重取响应晚到会把含已删楼层的旧快照写回（楼层"复活"）；`deleteFloor` 在 `await` 前缓存的 `project` 引用可能已被替换，过滤赋值落到脱离 store 的旧对象上（删除静默失效）。修复：
+
+- store 模块级 `projectListVersion` 计数器：本地增删改（`createProject`/`addFloor`/`deleteFloor`）成功后递增；`refreshProjects` 请求前记录版本，响应到达时版本不一致即整体丢弃（与 `withStatusOverrides` 的 status 字段级保护互补）。
+- `deleteFloor` 对齐 `updateProjectName` 范式：`await` 前只取 `projectId`，API 成功后重新 `find` 当前 project 对象再过滤 `floors`，切换剩余首层也基于重新查找的结果。
+- 回归：`e2e-project-floors.mjs` 新增延迟旧快照用例——删除 2F 前触发 `refreshProjects` 并挂起在删除前快照上，响应晚于删除到达，断言已删楼层不复活、选中记录保持 `OFLR-1`。
+
+## 切换中删除目标楼层竞态修复（2026-11-30）
+
+`activateFloor` 在加载开始前就设置 `currentFloorId` 与 `switching`；此时经设置对话框删除该目标楼层，接管调用 `activateFloor(剩余楼层)` 会被在途 `switching` 短路，且原切换继续加载已被删除的楼层，留下指向已删除楼层的失效选中状态。修复（`workspace` store）：
+
+- 删除 API 发出前，若 `activeFloorTransition` 指向目标楼层则先 `await` 其落定——切换期间楼层仍存在，加载不接触已删数据，落定后 `switching=false`，接管不再被短路。
+- 模块级 `pendingFloorDeletions` 集合：删除 API 在途期间（楼层仍在列表中）`activateFloor` 对该楼层直接放弃，封闭"切换落定 → 楼层移除"之间的窗口。
+- 接管逻辑不变：`currentFloorId === floorId` 时 `$reset` office 并激活同项目剩余首层；此时不存在指向其他楼层的在途切换（切换会先行改写 `currentFloorId`）。
+- 回归：`e2e-project-floors.mjs` 新增用例——挂起目标楼层购物车读取使切换停在加载中，此时经对话框删除该楼层，断言删除请求在切换落定前不发出，释放后接管到剩余楼层（URL、`currentFloorId`、office `workspaceId` 一致）。
+
+## 验证记录（2026-11-30 前端竞态修复，本机）
+
+- `pnpm build` 通过。
+- `pnpm e2e:project-floors`（含新增竞态回归）通过；反向验证：未做版本递增的实现下该用例如期失败（旧快照恢复 `['OFLR-1','OFLR-2','OFLR-3']`）。
+- `pnpm e2e:workflows`、`pnpm e2e:project-status`（含既有延迟响应回归）、`pnpm e2e:project-refresh` 通过。Playwright 浏览器未安装，经 `PLAYWRIGHT_EXECUTABLE_PATH` 指向本机 Chrome 执行，均为 mock 拦截，未做真实后端联调。
+
 ## 验证记录（2026-11-30 并发修复，本机）
 
 - `mvn -f backend/pom.xml test`（JDK 21，配置 `RSDP_TEST_POSTGRES_URL`/`RSDP_TEST_DATABASE_URL` 指向开发库）：527 项、0 失败、0 错误、0 跳过——PostgreSQL 门控测试本次全部实际执行。
