@@ -386,11 +386,10 @@ async function importTemplate() {
           {{ search.trim() ? '没有找到匹配的本地商品' : '当前工作区暂无本地商品' }}
         </p>
         <ProductCatalogGrid v-else>
-          <ProductCatalogTile v-for="row in rows" :key="row.id" :name="row.name" :code="row.factoryModel"
+          <ProductCatalogTile v-for="row in rows" :key="row.id" :name="row.name"
             :image-url="row.primaryImageId ? api.localProductImagePath(row.primaryImageId) : undefined"
             :to="{ path: `/products/local/${encodeURIComponent(row.id)}` }">
             <template #metadata>
-              <span class="truncate text-xs text-neutral-600">{{ categoryLabel(row.categoryCode) }}</span>
               <span class="mt-auto pt-1 text-xs tabular-nums" :class="row.minReferencePrice == null ? 'text-muted' : 'font-semibold text-accent-ink'">
                 {{ row.minReferencePrice == null ? '' : '参考价 ' }}{{ localReferencePrice(row.minReferencePrice, row.multipleVariants) }}
               </span>

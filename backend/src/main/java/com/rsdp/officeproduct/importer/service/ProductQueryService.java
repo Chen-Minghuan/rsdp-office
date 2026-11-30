@@ -8,6 +8,7 @@ import com.rsdp.officeproduct.importer.dto.response.ProductDetailDto;
 import com.rsdp.officeproduct.importer.dto.response.ProductListItemDto;
 import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import com.rsdp.officeproduct.importer.office.product.LocalProductService;
+import com.rsdp.officeproduct.importer.office.service.CurrentUserService;
 import com.rsdp.officeproduct.importer.office.service.OfficeCatalogAccess;
 import com.rsdp.officeproduct.importer.office.service.SharedCatalogService;
 import lombok.RequiredArgsConstructor;
@@ -29,6 +30,7 @@ public class ProductQueryService {
     private final SharedCatalogService sharedCatalogService;
     private final OfficeCatalogAccess access;
     private final LocalProductService localProducts;
+    private final CurrentUserService users;
 
     public List<ProductListItemDto> listProducts(boolean managed) {
         String view = resolveView(managed);
@@ -56,7 +58,14 @@ public class ProductQueryService {
             || !rsdpCatalogGateway.inView(rspuId, "full"))) {
             throw new AccessDeniedException("当前工作区无权查看该商品");
         }
-        return rsdpCatalogGateway.getProductDetail(rspuId);
+        ProductDetailDto detail = rsdpCatalogGateway.getProductDetail(rspuId);
+        // 商品记录只对经销商主号和获授权录入员开放；列表行已不再下发时间戳，这里是唯一出口。
+        if (!LocalProductService.canWrite(users.currentUser())) {
+            detail.setCreatedAt(null);
+            detail.setUpdatedAt(null);
+            detail.setDeletedAt(null);
+        }
+        return detail;
     }
 
     public void requireVisibleCollectionProduct(String reference) {

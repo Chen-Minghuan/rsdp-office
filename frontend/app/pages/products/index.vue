@@ -9,7 +9,6 @@ const { storageScope } = useAuth()
 const serverProducts = ref<CatalogBrowseRow[]>([])
 const resultTotal = ref(0)
 const catalogTotal = ref(0)
-const activeCount = ref(0)
 const catalogFacets = ref<CatalogBrowseFacets | null>(null)
 const facets = computed(() => catalogFacets.value?.advanced ?? null)
 const appliedFilters = ref<CatalogProductFilters>(emptyProductFilters())
@@ -38,7 +37,6 @@ const actionError = ref<string | null>(null)
 const actionMessage = ref<string | null>(null)
 const search = ref('')
 const submittedSearch = ref('')
-const status = ref('')
 const category = ref('')
 const color = ref('')
 const currentPage = ref(1)
@@ -93,7 +91,7 @@ const categories = computed(() => [
   ...(catalogFacets.value?.sharedCategories ?? []).map(label => ({ value: 'shared:' + label, label })),
 ].sort((a, b) => a.label.localeCompare(b.label, 'zh-CN')))
 const colors = computed(() => [...(catalogFacets.value?.colors ?? [])].sort((a, b) => a.localeCompare(b, 'zh-CN')))
-const filtersApplied = computed(() => !!(search.value || status.value || category.value || color.value) || countProductFilters(appliedFilters.value) > 0)
+const filtersApplied = computed(() => !!(search.value || category.value || color.value) || countProductFilters(appliedFilters.value) > 0)
 
 function localCategoryLabel(code: string) {
   const label = localCategoryLabels.value.get(code)
@@ -132,8 +130,6 @@ const pageProducts = computed<ImportedProduct[]>(() => serverProducts.value.flat
     minReferencePrice: item.minReferencePrice,
     multipleVariants: item.multipleVariants,
     status: 'active',
-    createdAt: '',
-    updatedAt: '',
   }]
 }))
 const pageStart = computed(() => resultTotal.value ? (currentPage.value - 1) * pageSize.value + 1 : 0)
@@ -156,18 +152,17 @@ watch(search, (value, _, onCleanup) => {
   onCleanup(() => clearTimeout(timeout))
 })
 watch(currentPage, value => { pageInput.value = value })
-watch([submittedSearch, status, category, color, pageSize], () => {
+watch([submittedSearch, category, color, pageSize], () => {
   currentPage.value = 1
   pageInput.value = 1
 }, { flush: 'sync' })
-watch([submittedSearch, status, category, color, pageSize, currentPage, catalogStatusReady, localOnly], () => {
+watch([submittedSearch, category, color, pageSize, currentPage, catalogStatusReady, localOnly], () => {
   void loadProducts()
   void loadFacets()
 })
 watch(localOnly, () => {
   listRequest++
   isLoading.value = true
-  status.value = ''
   invalidateFacets()
   currentPage.value = 1
 }, { flush: 'sync' })
@@ -185,13 +180,12 @@ async function loadProducts() {
   try {
     const result = await api.browseProductCatalog({
       page: currentPage.value, size: pageSize.value, search: submittedSearch.value,
-      status: status.value, category: category.value, color: color.value, filters,
+      category: category.value, color: color.value, filters,
     })
     if (request !== listRequest) return
     serverProducts.value = result.rows
     resultTotal.value = result.total
     catalogTotal.value = result.catalogTotal
-    activeCount.value = result.activeTotal
     appliedFilters.value = cloneProductFilters(filters)
     advancedError.value = ''
     localTotal.value = result.localTotal
@@ -270,7 +264,7 @@ watch(appliedFilters, () => {
 onBeforeUnmount(() => window.removeEventListener('resize', measureDrawerTop))
 
 function currentFacetKey() {
-  return JSON.stringify([storageScope.value, localOnly.value, submittedSearch.value, status.value])
+  return JSON.stringify([storageScope.value, localOnly.value, submittedSearch.value])
 }
 
 async function loadFacets(force: boolean | Event = false) {
@@ -283,7 +277,7 @@ async function loadFacets(force: boolean | Event = false) {
   facetLoading.value = true
   facetError.value = ''
   try {
-    const facets = await api.browseProductFacets({ search: submittedSearch.value, status: status.value })
+    const facets = await api.browseProductFacets({ search: submittedSearch.value })
     if (request === facetRequest && key === currentFacetKey()) {
       catalogFacets.value = facets
       loadedFacetKey = key
@@ -358,9 +352,8 @@ async function toggleWorkspaceSharedCatalog() {
 }
 
 function resetFilters() {
-  const queryChanged = submittedSearch.value !== '' || status.value !== '' || category.value !== '' || color.value !== ''
+  const queryChanged = submittedSearch.value !== '' || category.value !== '' || color.value !== ''
   search.value = ''
-  status.value = ''
   submittedSearch.value = ''
   category.value = ''
   color.value = ''
@@ -556,7 +549,6 @@ onMounted(loadCatalogContext)
     <div class="flex flex-none flex-wrap items-center gap-x-6 gap-y-2 text-xs text-muted" aria-live="polite">
       <span>商品总数 <strong class="ml-1 text-sm text-ink">{{ statsAvailable ? catalogTotal : '—' }}</strong></span>
       <span>本地商品 <strong class="ml-1 text-sm text-ink">{{ statsAvailable ? localTotal : '—' }}</strong></span>
-      <span v-if="!localOnly">在售商品 <strong class="ml-1 text-sm text-green">{{ statsAvailable ? activeCount : '—' }}</strong></span>
       <span v-if="favoriteStatusError" class="text-red-800">收藏状态加载失败 <button type="button" class="font-semibold underline" @click="loadFavoriteProductIds">重试</button></span>
       <span v-if="projectFavoriteStatusError" class="text-red-800">项目收藏状态加载失败 <button type="button" class="font-semibold underline" @click="loadProjectFavoriteProductIds()">重试</button></span>
     </div>
@@ -586,12 +578,6 @@ onMounted(loadCatalogContext)
             <select v-model="color" aria-label="筛选商品颜色" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" :disabled="!statsAvailable || !catalogTotal">
               <option value="">全部颜色</option>
               <option v-for="value in colors" :key="value" :value="value">{{ value }}</option>
-            </select>
-          </label>
-          <label v-if="!localOnly" class="grid min-w-0 gap-1 text-xs font-medium text-neutral-700">
-            在售状态
-            <select v-model="status" aria-label="筛选商品状态" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" :disabled="!statsAvailable">
-              <option value="">全部状态</option><option value="active">在售</option><option value="other">非在售</option>
             </select>
           </label>
           <div class="flex flex-wrap items-center gap-2">
@@ -644,7 +630,6 @@ onMounted(loadCatalogContext)
 
         <ProductCatalogGrid v-else>
           <ProductCatalogCard v-for="product in pageProducts" :key="product.rspuId" :product="product"
-            :local-category="product.categoryPath?.[0]"
             :personal-favorite="favoriteProductIds.has(product.rspuId)"
             :project-favorite="projectFavoriteProductIds.has(product.rspuId)"
             :project-available="!!workspace.currentProjectId"

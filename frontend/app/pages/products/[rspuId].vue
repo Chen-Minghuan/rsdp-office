@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { ProductDetail } from '~/types/imported-products'
-import { catalogSourceLabel } from '~/utils/catalogSource'
 
 const route = useRoute()
 const api = useOfficeApi()
@@ -73,10 +72,7 @@ onMounted(loadProduct)
     :images="galleryImages" :loading="isLoading" :error="error" @retry="loadProduct">
     <template v-if="product" #badges>
       <span class="border border-accent-line bg-accent-tint px-2 py-1 text-xs font-semibold text-accent-ink">RSDP 商品</span>
-      <span v-if="product.status" class="px-2 py-1 text-xs font-semibold"
-        :class="product.status === 'active' ? 'bg-green/10 text-green' : 'bg-white text-muted'">
-        {{ product.status === 'active' ? '在售' : '非在售' }}
-      </span>
+      <span v-if="product.status === 'active'" class="bg-green/10 px-2 py-1 text-xs font-semibold text-green">在售</span>
     </template>
     <template v-if="product?.retailPrice != null" #price>
       <span class="text-lg font-bold text-accent-ink tabular-nums sm:text-xl">{{ formatPrice(product.retailPrice) }}</span>
@@ -94,10 +90,6 @@ onMounted(loadProduct)
         <dt class="text-xs text-muted">主色</dt>
         <dd class="mt-1 break-words text-sm font-medium">{{ product.colorPrimaryName || '—' }}</dd>
       </div>
-      <div class="min-w-0">
-        <dt class="text-xs text-muted">商品来源</dt>
-        <dd class="mt-1 break-words text-sm font-medium">{{ catalogSourceLabel(product.sourceChannel, product.sourceFactoryName || product.ownerFactoryCode) }}</dd>
-      </div>
       <div v-if="productMaterial" class="col-span-2 min-w-0">
         <dt class="text-xs text-muted">材质</dt>
         <dd class="mt-1 break-words text-sm font-medium">{{ productMaterial }}</dd>
@@ -107,14 +99,14 @@ onMounted(loadProduct)
         <dd class="mt-1 whitespace-pre-wrap break-words text-sm leading-6">{{ product.description }}</dd>
       </div>
     </template>
-    <ProductsCatalogProductSpecifications :variants="specifications" :has-product-material="Boolean(productMaterial)" />
-    <template v-if="product" #more>
+    <ProductsCatalogProductSpecifications :variants="specifications" :product-material="productMaterial" />
+    <template v-if="product?.createdAt || product?.updatedAt" #more>
       <details class="border border-line bg-white">
         <summary class="cursor-pointer px-4 py-3 text-sm font-semibold sm:px-5">商品记录</summary>
         <div class="border-t border-line p-4 sm:p-5">
           <dl class="grid grid-cols-2 gap-4">
-            <div><dt class="text-xs text-muted">创建时间</dt><dd class="mt-1 text-sm tabular-nums">{{ formatDate(product.createdAt) }}</dd></div>
-            <div><dt class="text-xs text-muted">更新时间</dt><dd class="mt-1 text-sm tabular-nums">{{ formatDate(product.updatedAt) }}</dd></div>
+            <div v-if="product.createdAt"><dt class="text-xs text-muted">创建时间</dt><dd class="mt-1 text-sm tabular-nums">{{ formatDate(product.createdAt) }}</dd></div>
+            <div v-if="product.updatedAt"><dt class="text-xs text-muted">更新时间</dt><dd class="mt-1 text-sm tabular-nums">{{ formatDate(product.updatedAt) }}</dd></div>
           </dl>
         </div>
       </details>

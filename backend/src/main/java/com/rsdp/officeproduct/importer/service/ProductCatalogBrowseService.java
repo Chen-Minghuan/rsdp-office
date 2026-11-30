@@ -27,6 +27,8 @@ import java.util.stream.Stream;
 public class ProductCatalogBrowseService {
     private static final String LOCAL_CATEGORY = "local:";
     private static final String SHARED_CATEGORY = "shared:";
+    /** 商品库只展示在售公共商品；下架可用性校验仍由选品、组合和报价路径各自执行。 */
+    private static final String SHARED_STATUS = "active";
     private final CurrentUserService users;
     private final SharedCatalogService visibility;
     private final LocalCatalogReader local;
@@ -35,24 +37,23 @@ public class ProductCatalogBrowseService {
     private SharedSnapshot sharedSnapshot;
 
     public record Row(CatalogItem local, ProductListItemDto shared) {}
-    public record Page(long total, long catalogTotal, long activeTotal, long localTotal, boolean canManageLocal, boolean sharedUnavailable,
+    public record Page(long total, long catalogTotal, long localTotal, boolean canManageLocal, boolean sharedUnavailable,
                        List<Row> rows) {}
     public record Facets(List<String> localCategories, List<String> sharedCategories, List<String> colors,
                          boolean sharedUnavailable, CatalogFacetsDto advanced) {}
-    private record SharedWindow(long total, long catalogTotal, long activeTotal, boolean unavailable,
+    private record SharedWindow(long total, long catalogTotal, boolean unavailable,
                                 List<ProductListItemDto> rows) {
         private static SharedWindow empty(boolean unavailable) {
-            return new SharedWindow(0, 0, 0, unavailable, List.of());
+            return new SharedWindow(0, 0, unavailable, List.of());
         }
     }
     private record SharedSnapshot(long expiresAt, List<ProductListItemDto> products) {}
 
-    public Page page(int page, int size, String search, String status, String category, String color,
+    public Page page(int page, int size, String search, String category, String color,
                      CatalogProductPageRequest advanced) {
         boolean advancedActive = advanced.hasAdvancedFilters();
         if (advancedActive) advanced.validate();
         if (page < 1 || size < 1 || size > 100 || search.length() > 120 || category.length() > 1000 || color.length() > 256
-                || !List.of("", "active", "other").contains(status)
                 || !(category.isEmpty() || category.startsWith(LOCAL_CATEGORY) || category.startsWith(SHARED_CATEGORY))) {
             throw new BusinessException("商品目录分页或筛选参数无效");
         }
@@ -60,13 +61,13 @@ public class ProductCatalogBrowseService {
         String workspace = user == null ? null : user.getWorkspaceId();
         String keyword = search.strip();
         String localCategory = category.startsWith(LOCAL_CATEGORY) ? category.substring(LOCAL_CATEGORY.length()) : "";
-        boolean matchLocal = status.isEmpty() && !category.startsWith(SHARED_CATEGORY) && !advancedActive;
+        boolean matchLocal = !category.startsWith(SHARED_CATEGORY) && !advancedActive;
         LocalCatalogReader.Counts localCounts = workspace == null ? new LocalCatalogReader.Counts(0, 0)
             : local.counts(workspace, keyword, localCategory, color);
         long localMatches = matchLocal ? localCounts.matching() : 0;
         long start = (page - 1L) * size;
         SharedWindow shared = visibility.canViewSharedCatalog(user)
-            ? sharedWindow(start, size, localMatches, keyword, status, category, color,
+            ? sharedWindow(start, size, localMatches, keyword, category, color,
                 advancedActive ? advanced.toFilter() : null) : SharedWindow.empty(false);
         long total = localMatches + shared.total();
         long end = Math.min(start + size, total);
@@ -74,11 +75,11 @@ public class ProductCatalogBrowseService {
         int localLimit = (int) (localBefore(end, localMatches, shared.total()) - localStart);
         List<CatalogItem> localRows = localLimit > 0
             ? local.rows(workspace, keyword, localCategory, color, localStart, localLimit) : List.of();
-        return new Page(total, localCounts.total() + shared.catalogTotal(), shared.activeTotal(), localCounts.total(),
+        return new Page(total, localCounts.total() + shared.catalogTotal(), localCounts.total(),
             LocalProductService.canWrite(user), shared.unavailable(), merge(localRows, shared.rows(), start));
     }
 
-    public Facets facets(String search, String status) {
+    public Facets facets(String search) {
         OfficeUser user = users.currentUser();
         String workspace = user == null ? null : user.getWorkspaceId();
         List<String> localCategories = workspace == null ? List.of() : local.categories(workspace);
@@ -96,7 +97,7 @@ public class ProductCatalogBrowseService {
                 .filter(value -> !value.isEmpty()).distinct().toList();
             CatalogProductPageRequest scoped = new CatalogProductPageRequest();
             scoped.setSearch(search == null ? "" : search);
-            scoped.setStatus(status == null ? "" : status);
+            scoped.setStatus(SHARED_STATUS);
             return new Facets(localCategories, sharedCategories, colors, false,
                 advancedFilters.facets("full", scoped, false));
         } catch (BusinessException | AccessDeniedException error) {
@@ -105,15 +106,15 @@ public class ProductCatalogBrowseService {
     }
 
     private SharedWindow sharedWindow(long start, int size, long localMatches, String search,
-                                      String status, String category, String color, ProductFilter filter) {
+                                      String category, String color, ProductFilter filter) {
         try {
             if (filter != null || !category.isEmpty() || !color.isEmpty()) {
-                return filteredSharedWindow(start, size, localMatches, search, status, category, color, filter);
+                return filteredSharedWindow(start, size, localMatches, search, category, color, filter);
             }
 
             // Start with the likely downstream page. If the requested window crosses its boundary, read one more page.
             long estimatedStart = start - Math.min(localMatches, (start + 1) / 2);
-            CatalogProductPageDto seed = rsdp.pageProducts("full", (int) (estimatedStart / size) + 1, size, search, status, null);
+            CatalogProductPageDto seed = rsdp.pageProducts("full", (int) (estimatedStart / size) + 1, size, search, SHARED_STATUS, null);
             long end = Math.min(start + size, localMatches + seed.total());
             long sharedStart = sharedBefore(Math.min(start, end), localMatches, seed.total());
             long sharedEnd = sharedBefore(end, localMatches, seed.total());
@@ -121,7 +122,7 @@ public class ProductCatalogBrowseService {
             for (long offset = sharedStart; offset < sharedEnd;) {
                 int sourcePage = (int) (offset / size) + 1;
                 List<ProductListItemDto> pageRows = sourcePage == seed.page() ? seed.rows()
-                    : rsdp.pageProducts("full", sourcePage, size, search, status, null).rows();
+                    : rsdp.pageProducts("full", sourcePage, size, search, SHARED_STATUS, null).rows();
                 int from = (int) (offset % size);
                 int to = Math.min(pageRows.size(), from + (int) (sharedEnd - offset));
                 if (to <= from) break;
@@ -129,23 +130,22 @@ public class ProductCatalogBrowseService {
                 offset += to - from;
                 if (to < size) break;
             }
-            return new SharedWindow(seed.total(), seed.catalogTotal(), seed.activeTotal(), false, rows);
+            return new SharedWindow(seed.total(), seed.catalogTotal(), false, rows);
         } catch (BusinessException | AccessDeniedException error) {
             return SharedWindow.empty(true);
         }
     }
 
     private SharedWindow filteredSharedWindow(long start, int size, long localMatches, String search,
-                                              String status, String category, String color, ProductFilter filter) {
+                                              String category, String color, ProductFilter filter) {
         List<ProductListItemDto> all = filter == null ? sharedProducts()
             : rsdp.listFilterProducts("full", false).stream()
                 .filter(row -> ProductFilterSupport.attributes(toSource(row)).matches(filter))
                 .map(CatalogFilterProduct::summary).toList();
-        long active = all.stream().filter(row -> "active".equals(row.getStatus())).count();
         String keyword = search.toLowerCase(Locale.ROOT);
         String sharedCategory = category.startsWith(SHARED_CATEGORY) ? category.substring(SHARED_CATEGORY.length()) : "";
         List<ProductListItemDto> matches = category.startsWith(LOCAL_CATEGORY) ? List.of() : all.stream()
-            .filter(row -> status.isEmpty() || "active".equals(status) == "active".equals(row.getStatus()))
+            .filter(row -> SHARED_STATUS.equals(row.getStatus()))
             .filter(row -> sharedCategory.isEmpty() || sharedCategory.equals(categoryPath(row)))
             .filter(row -> color.isEmpty() || row.getColorPrimaryName() != null && color.equals(row.getColorPrimaryName().strip()))
             .filter(row -> keyword.isEmpty() || Stream.of(row.getProductName(), row.getRspuCode(), row.getExternalCode(), row.getRspuId())
@@ -154,7 +154,7 @@ public class ProductCatalogBrowseService {
         long end = Math.min(start + size, localMatches + matches.size());
         int from = (int) sharedBefore(Math.min(start, end), localMatches, matches.size());
         int to = (int) sharedBefore(end, localMatches, matches.size());
-        return new SharedWindow(matches.size(), all.size(), active, false, matches.subList(from, to));
+        return new SharedWindow(matches.size(), all.size(), false, matches.subList(from, to));
     }
 
     private synchronized List<ProductListItemDto> sharedProducts() {
