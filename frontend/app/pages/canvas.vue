@@ -336,16 +336,16 @@ watch(() => store.canEnterLayout, (confirmed) => {
         <button v-for="style in renderStyles" :key="style" type="button" :aria-pressed="style === renderStyle" @click="renderStyle = style">{{ style }}</button>
       </div>
       <button type="button" :disabled="!schemeRoom" @click="showWhiteModel = true">3D 白模</button>
-      <button type="button" @click="openRenderPreview()">AI 效果图</button>
+      <button v-if="canEditScheme" type="button" @click="openRenderPreview()">AI 效果图</button>
       <button v-if="canEditScheme && currentConfirmation" class="scheme-generate" type="button" @click="openRenderPreview(undefined, true)">生成方案效果图</button>
       <NuxtLink v-else-if="canEditScheme" class="scheme-generate" :to="proposalRoute">去项目清单确认</NuxtLink>
-      <button type="button" @click="openRenderPreview()">生成记录</button>
+      <button type="button" @click="openRenderPreview(undefined, true)">生成记录</button>
       <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.style + '效果图'" @click="openRenderPreview(image.previewId, true)">
         <img :src="renderFiles.imageUrl(image.imageUrl)" :alt="image.style" :class="{ 'opacity-50': image.stale }">
       </button>
     </footer>
 
-    <OfficeCanvasRenderPreviewDialog v-model:show="showRenderPreview" :formal="renderFormal"
+    <OfficeCanvasRenderPreviewDialog v-model:show="showRenderPreview" :formal="renderFormal" :can-generate="canEditScheme"
       :confirmation-id="renderFormal && canEditScheme ? currentConfirmation : undefined" :initial-style="isProductScheme ? renderStyle : undefined" :initial-preview-id="selectedRenderId" />
     <OfficeCanvasWhiteModelPreview v-model:show="showWhiteModel" :readonly="isProductScheme && !canEditScheme" @ai-render="openRenderPreview()" @locate="onLocateFrom3d" />
     <OfficeCanvasFurnitureSizeDialog v-if="store.designZoneId" v-model:show="showSizeDialog" :item="sizeDialogItem" :item-ids="sizeDialogItemIds" :anchor="sizeDialogAnchor" @applied="onSizeApplied" />
