@@ -183,7 +183,7 @@ try {
   // 底部家具栏回归：按 label+w+h 分组，单击切换全选，取消选择不打开换品
   const strip = page.getByTestId('canvas-furniture-strip')
   await strip.waitFor()
-  const groups = strip.locator('> div > div')
+  const groups = strip.locator('[data-testid^="furniture-strip-item-"]')
   assert.equal(await groups.count(), 3, '底部栏按 label+w+h 显示 3 组')
 
   await groups.first().click()
