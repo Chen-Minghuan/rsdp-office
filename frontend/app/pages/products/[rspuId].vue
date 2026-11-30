@@ -3,12 +3,50 @@ import type { ProductDetail } from '~/types/imported-products'
 import { catalogSourceLabel } from '~/utils/catalogSource'
 
 const route = useRoute()
+const router = useRouter()
 const api = useOfficeApi()
 const rspuId = route.params.rspuId as string
 
 const isLoading = ref(true)
 const error = ref<string | null>(null)
 const product = ref<ProductDetail | null>(null)
+const selectedVariantId = ref('')
+
+const {
+  active: selectionActive,
+  ready: selectionReady,
+  loadError: selectionLoadError,
+  activeSlot: selectionActiveSlot,
+  zoneId: selectionZoneId,
+  targetIds: selectionTargetIds,
+  ensureCanvas: ensureSelectionCanvas,
+  productLinkQuery,
+} = useCatalogSelection()
+const selectedVariant = computed(() => product.value?.variants.find(variant => variant.variantId === selectedVariantId.value)
+  || product.value?.variants[0] || null)
+const {
+  loading: bindingLoading,
+  applying: bindingApplying,
+  error: bindingError,
+  prepare: prepareBinding,
+  matchingCandidates,
+  choose: chooseCandidate,
+} = useModuleProductBinding({
+  zoneId: () => selectionZoneId.value,
+  targetIds: () => selectionTargetIds.value,
+  rspuId: () => rspuId,
+  variantId: () => selectedVariant.value?.variantId || '',
+  productName: () => product.value?.productName || '',
+})
+
+const choosing = computed(() => bindingLoading.value || bindingApplying.value)
+const canChoose = computed(() => selectionActive.value && !!product.value && product.value.status === 'active')
+const positionLabel = computed(() => selectionActiveSlot.value?.label || '当前目标')
+const chooseLabel = computed(() => {
+  if (bindingApplying.value) return '正在填入…'
+  if (bindingLoading.value) return '正在核验…'
+  return product.value && product.value.status !== 'active' ? '非在售商品不可选择' : '选择该商品'
+})
 
 const galleryImages = computed(() => {
   const current = product.value
@@ -41,11 +79,31 @@ async function loadProduct() {
   try {
     product.value = await api.getProduct(rspuId)
     if (!product.value) error.value = '商品不存在或已删除'
+    selectedVariantId.value = product.value?.variants.find(variant => variant.status === 'active')?.variantId
+      || product.value?.variants[0]?.variantId || ''
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载商品失败'
   } finally {
     isLoading.value = false
   }
+}
+
+async function chooseProduct() {
+  if (!canChoose.value || choosing.value) return
+  const loaded = selectionReady.value || await ensureSelectionCanvas()
+  if (!loaded) {
+    bindingError.value = selectionLoadError.value || '选品清单加载失败，请从产品选型重新进入'
+    return
+  }
+  const recommendation = await prepareBinding()
+  if (!recommendation) return
+  const candidates = matchingCandidates()
+  if (!candidates.length) {
+    bindingError.value = `「${product.value?.productName || '该商品'}」的可选规格不符合当前位置的尺寸或品类，请更换规格或其他商品。`
+    return
+  }
+  const candidate = candidates.find(item => item.tier === 'CLOSE') || candidates[0]!
+  if (await chooseCandidate(candidate)) await router.push({ path: '/products', query: productLinkQuery() })
 }
 
 function formatPrice(price: number | null) {
@@ -57,10 +115,14 @@ function formatDate(date: string) {
   return Number.isNaN(ts.getTime()) ? '—' : ts.toLocaleDateString('zh-CN')
 }
 
-onMounted(loadProduct)
+onMounted(() => {
+  void loadProduct()
+  if (selectionActive.value) void ensureSelectionCanvas()
+})
 </script>
 
 <template>
+  <div class="min-h-full">
   <ProductsCatalogProductDetails :name="product ? product.productName || '未命名商品' : undefined" back-to="/products"
     :images="galleryImages" :loading="isLoading" :error="error" @retry="loadProduct">
     <template v-if="product" #badges>
@@ -91,7 +153,7 @@ onMounted(loadProduct)
         <dd class="mt-1 break-words text-sm font-medium">{{ catalogSourceLabel(product.sourceChannel, product.sourceFactoryName || product.ownerFactoryCode) }}</dd>
       </div>
     </template>
-    <ProductsCatalogProductSpecifications :variants="specifications" />
+    <ProductsCatalogProductSpecifications v-model:selected-id="selectedVariantId" :variants="specifications" />
     <template v-if="product" #more>
       <details class="border border-line bg-white">
         <summary class="cursor-pointer px-4 py-3 text-sm font-semibold sm:px-5">说明与记录</summary>
@@ -106,4 +168,18 @@ onMounted(loadProduct)
       </details>
     </template>
   </ProductsCatalogProductDetails>
+  <div v-if="selectionActive" class="fixed bottom-5 right-5 z-40 w-[min(380px,calc(100vw-2.5rem))]">
+    <div class="border border-line bg-white p-3 shadow-[0_12px_32px_rgba(15,23,42,0.18)]">
+      <p class="text-xs leading-5 text-muted">
+        将填入「<strong class="text-ink">{{ positionLabel }}</strong>」位置<template v-if="selectionTargetIds.length"> · 同组 {{ selectionTargetIds.length }} 件</template>
+      </p>
+      <p v-if="bindingError" role="alert" class="mt-2 border border-red-100 bg-red-50 px-2 py-1.5 text-xs leading-5 text-red-800">{{ bindingError }}</p>
+      <div class="mt-2 flex items-center gap-2">
+        <NuxtLink :to="{ path: '/products', query: productLinkQuery() }" class="text-xs font-semibold text-accent-ink hover:underline">返回商品库</NuxtLink>
+        <button type="button" class="ml-auto bg-bronze px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-bronze-dark disabled:opacity-50"
+          :disabled="!canChoose || choosing" data-testid="catalog-select-product" @click="chooseProduct">{{ chooseLabel }}</button>
+      </div>
+    </div>
+  </div>
+  </div>
 </template>

@@ -1,0 +1,138 @@
+import type { FurnitureObject, Product } from '~/types/office'
+import { furnitureById } from '~/utils/manualFurniture'
+
+/** 底部选品栏的一个槽位：同一模块（同名称、尺寸、模板）的所有家具共用一个槽位。 */
+export interface CatalogSelectionSlot {
+  key: string
+  label: string
+  category: string
+  widthMm: number
+  depthMm: number
+  heightMm: number | null
+  glyphTemplateId: string
+  items: FurnitureObject[]
+  product: Product | null
+}
+
+export interface CatalogSelectionQueryOptions {
+  floorId?: string | null
+  zoneId: string
+}
+
+export interface CatalogCategoryOption {
+  value: string
+  label: string
+}
+
+/**
+ * 家具分类与商品库分类路径的用词并不一致（如「高管桌」对应「班台/大班台」）。
+ * 这里只做选品入口的预筛选提示，最终仍由商品库分类筛选和手动筛选决定。
+ */
+const CATALOG_CATEGORY_ALIASES: Record<string, string[]> = {
+  '职员桌': ['职员桌', '办公桌', '职员台', '职员直线桌', '电脑桌', '写字桌', '书桌', '工位', '屏风卡位', '屏风桌', '办公工位', '工作站', '卡位'],
+  '主管桌': ['主管桌', '主管台', '主管直线桌', '经理桌', '高管桌', '大班台', '班台', '老板桌'],
+  '高管桌': ['高管桌', '高管直线桌', '高管台', '大班台', '班台', '老板桌', '经理桌', '主管桌'],
+  '前台': ['前台', '接待台', '迎宾台'],
+  '座椅': ['座椅', '椅子', '办公椅', '办公转椅', '职员椅', '电脑椅', '转椅', '总裁椅', '高管椅', '主管椅', '经理椅', '老板椅', '班椅', '会议椅', '洽谈椅', '访客椅', '接待椅', '宾客椅', '休闲椅', '休闲单椅', '扶手椅', '单椅', '吧椅', '吧凳', '高脚椅', '餐椅'],
+  '会议与洽谈': ['会议桌', '会议台', '洽谈桌', '谈判桌', '会议', '洽谈'],
+  '收纳': ['收纳柜', '文件柜', '柜子', '储物柜', '茶水柜', '矮柜', '高柜', '边柜', '斗柜', '书柜', '活动柜', '底抽柜', '移动柜', '三抽柜', '推柜'],
+  '接待休闲': ['沙发', '茶几', '咖啡几', '咖啡桌', '边几', '角几', '侧几', '边桌', '圆几', '方几', '休闲椅', '接待'],
+  '设备辅助': ['白板', '绿植', '盆栽', '设备'],
+}
+
+function categorySegments(label: string) {
+  return label.split('/').map(part => part.trim()).filter(Boolean)
+}
+
+/** 在商品库分类选项中找与家具分类最接近的一个；无匹配时返回 null。 */
+export function matchCatalogCategoryOption(requested: string, options: CatalogCategoryOption[]) {
+  const keyword = requested.trim()
+  if (!keyword) return null
+  const aliases = [...new Set([keyword, ...(CATALOG_CATEGORY_ALIASES[keyword] ?? [])])]
+  let best: { option: CatalogCategoryOption; score: number; depth: number } | null = null
+  for (const option of options) {
+    const segments = categorySegments(option.label)
+    let score = 0
+    if (option.value === keyword || option.label === keyword) score = 100
+    else if (option.value.endsWith(':' + keyword)) score = 96
+    else if (segments.some(segment => aliases.includes(segment))) score = 80
+    else if (segments.some(segment => aliases.some(alias => segment.includes(alias) || alias.includes(segment)))) score = 60
+    if (!score) continue
+    if (!best || score > best.score
+      || (score === best.score && segments.length < best.depth)
+      || (score === best.score && segments.length === best.depth && option.label.length < best.option.label.length)) {
+      best = { option, score, depth: segments.length }
+    }
+  }
+  return best?.option ?? null
+}
+
+export function catalogSelectionGroupKey(item: FurnitureObject) {
+  return [
+    item.label,
+    item.w,
+    item.h,
+    item.furnitureTemplateId || '',
+    item.heightMm ?? '',
+    JSON.stringify(item.moduleSnapshot || null),
+  ].join('\u0000')
+}
+
+export function catalogSelectionCategory(item: FurnitureObject) {
+  return item.moduleSnapshot?.category
+    || furnitureById.get(item.moduleSnapshot?.glyphTemplateId || item.furnitureTemplateId || '')?.category
+    || ''
+}
+
+/** 槽位已选商品优先取家具上保存的选品快照，其次回退到本地商品缓存。 */
+function selectedProduct(items: FurnitureObject[], products: Product[]) {
+  for (const item of items) {
+    const snapshot = item.productSelection?.product
+    if (snapshot) return snapshot
+    const cached = item.productId ? products.find(product => product.id === item.productId) : null
+    if (cached) return cached
+  }
+  return null
+}
+
+export function catalogSelectionSlots(items: FurnitureObject[], products: Product[] = []): CatalogSelectionSlot[] {
+  const result: CatalogSelectionSlot[] = []
+  for (const item of items) {
+    const key = catalogSelectionGroupKey(item)
+    const existing = result.find(slot => slot.key === key)
+    if (existing) existing.items.push(item)
+    else result.push({
+      key,
+      label: item.label || '未命名家具',
+      category: catalogSelectionCategory(item),
+      widthMm: item.w,
+      depthMm: item.h,
+      heightMm: item.heightMm ?? null,
+      glyphTemplateId: item.moduleSnapshot?.glyphTemplateId || item.furnitureTemplateId || 'desk-straight',
+      items: [item],
+      product: null,
+    })
+  }
+  return result.map(slot => ({ ...slot, product: selectedProduct(slot.items, products) }))
+}
+
+/** 去选品/切换槽位共用的地址参数；没有品类时不带搜索条件，避免用家具名误筛商品。 */
+export function catalogSelectionQuery(slot: CatalogSelectionSlot, options: CatalogSelectionQueryOptions) {
+  const query: Record<string, string> = {
+    selectFor: '1',
+    zoneId: options.zoneId,
+    targetIds: slot.items.map(item => item.id).join(','),
+  }
+  if (options.floorId) query.floorId = options.floorId
+  if (slot.category) query.category = slot.category
+  return query
+}
+
+export function slotTargetIds(slot: CatalogSelectionSlot) {
+  return slot.items.map(item => item.id)
+}
+
+export function sameSlotTargets(slot: CatalogSelectionSlot, targetIds: string[]) {
+  const ids = slotTargetIds(slot)
+  return ids.length === targetIds.length && ids.every((id, index) => id === targetIds[index])
+}

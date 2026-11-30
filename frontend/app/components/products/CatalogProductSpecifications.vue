@@ -13,7 +13,7 @@ const props = defineProps<{
   }[]
 }>()
 
-const selectedId = ref('')
+const selectedId = defineModel<string>('selectedId', { default: '' })
 const selected = computed(() => props.variants.find(variant => variant.id === selectedId.value) ?? props.variants[0])
 const singleName = computed(() => {
   const variant = selected.value
