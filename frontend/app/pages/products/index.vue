@@ -132,7 +132,7 @@ function applySelectionFilters(slot: CatalogSelectionSlot | null = selectionActi
   const option = requested ? selectionCategoryOption(requested) : null
   category.value = option?.value || ''
   search.value = ''
-  status.value = 'active'
+  status.value = option?.value.startsWith('shared:') ? 'active' : ''
   selectionCategoryFallback.value = requested && !option ? slot?.label || requested : ''
 }
 
@@ -268,6 +268,9 @@ watch(search, (value, _, onCleanup) => {
 })
 watch(smartScope, () => { clearSmartSearch() }, { flush: 'sync' })
 watch(currentPage, value => { pageInput.value = value })
+watch(category, value => {
+  if (selectionActive.value && value.startsWith('local:')) status.value = ''
+}, { flush: 'sync' })
 watch([effectiveKeyword, searchId, status, category, color, pageSize], () => {
   currentPage.value = 1
   pageInput.value = 1
@@ -686,7 +689,7 @@ onMounted(loadCatalogContext)
     </div>
     <p v-if="selectionCategoryFallback" role="status" data-testid="catalog-selection-category-fallback"
       class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
-      没有匹配到「{{ selectionCategoryFallback }}」对应的商品品类，已显示全部在售商品；可手动选择分类或搜索商品。
+      没有匹配到「{{ selectionCategoryFallback }}」对应的商品品类，已显示当前可浏览的商品。可手动选择分类或搜索商品。
     </p>
 
     <p v-if="sharedUnavailable && !listError && !isLoading" role="status" class="text-sm text-amber-800">
