@@ -30,14 +30,25 @@ try {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
   const reviewMock = createReviewConfirmMock()
+  const defaultProject = {
+    projectId: 'OFFICE-PROJECT-001', name: '默认办公项目', customerRequirements: '', requirementsRevision: 1,
+    leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+    floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
+  }
   await context.route('**/api/v1/**', route => {
     if (fulfillReviewConfirm(reviewMock, route)) return
-    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: null }) })
+    const { pathname } = new URL(route.request().url())
+    const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, message: '成功', data }) })
+    if (pathname === '/api/v1/office/projects' && route.request().method() === 'GET') return respond([defaultProject])
+    return respond(pathname.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
-  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01')))
+  const stored = () => page.evaluate(() => {
+    const key = Object.keys(localStorage).find(item => item.startsWith('rsdp-office-v01'))
+    return key ? JSON.parse(localStorage.getItem(key)) : null
+  })
   const zoneState = () => stored().then(state => state.objects.find(item => item.id === 'ROOM-001'))
   const regions = () => zoneState().then(zone => zone.layoutRegions || [])
   const facilities = () => zoneState().then(zone => zone.facilities || [])
@@ -285,8 +296,14 @@ try {
   assert.equal(skirting.kind, 'SKIRTING')
   assert.equal(skirting.shape, 'polyline')
   assert.equal(skirting.pointsMm.length, 2)
+  const skirtZonePolygon = (await zoneState()).polygon
   const skirtCanvasPoints = skirting.pointsMm.map(([x, y]) => [x, -y])
-  assert.ok(skirtCanvasPoints.every(([x, y]) => Math.min(x, y) < 1 || Math.abs(x - 8000) < 1 || Math.abs(y - 5200) < 1), '新踢脚线端点贴在空间墙边')
+  const distanceToEdge = ([px, py], [ax, ay], [bx, by]) => {
+    const dx = bx - ax, dy = by - ay
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)))
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+  }
+  assert.ok(skirtCanvasPoints.every(point => skirtZonePolygon.some((a, index) => distanceToEdge(point, a, skirtZonePolygon[(index + 1) % skirtZonePolygon.length]) < 1)), '新踢脚线端点贴在空间墙边')
 
   // 12. 消防设施：拖绘占地矩形 + 人工标注操作净空/名称/备注
   await page.getByTestId('toolbar-facilities').click()

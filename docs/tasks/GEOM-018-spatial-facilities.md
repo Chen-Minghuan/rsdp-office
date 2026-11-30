@@ -32,3 +32,19 @@
 ## 依赖
 
 GEOM-011 障碍标注（窗的标注型语义为其先例）；GEOM-016 共用逐点绘制与坐标换算约定。
+
+## 2026-11-30 踢脚线沿墙拖绘 + 点位标注与尺寸
+
+用户反馈踢脚线逐点绘制「Enter/双击结束」交互不稳定，且点位缺少明显标注。本轮修订：
+
+- 踢脚线新建改为复用画窗的沿墙拖绘：按下起点选最近墙边，拖动终点投影到同一有限墙段，松开即保存（过短拖动不保存并提示）。几何上从窗逻辑抽出共享 `lineOnZoneWall`（obstacles.ts），窗继续包装为 1mm 标注带，踢脚线直接存两个端点；仍存 `facilities` 的 `SKIRTING`，颜色 `#8b5a2b`、普通线宽 5、选中线宽 8 不变。已有多段历史踢脚线继续显示和端点编辑，逐点取点仅保留给多边形布置区。
+- 窗与设施标注可见化：窗在线段中点显示「窗」（GEOM-015 同步记录）；设施图层文字标注补 `facility-label-<id>` 可定位标记，内容与默认名称不变。
+- 点位标记尺寸可编辑：电源/弱电编辑卡新增标记宽度/深度输入，默认 150×150mm，每轴限 50–600mm（`FACILITY_POINT_MARKER_MIN_MM/MAX_MM` 集中定义，仅画布标记占地、不代表真实设备规格）。校验三层统一：UI min/max、`facilityProblem` 业务校验（saveZoneFacility 入口拒绝越界）、`sanitizeFacilities` 对超范围持久化数据回退默认。
+
+验证见本节下方「验证（2026-11-30）」。
+
+### 验证（2026-11-30）
+
+- 纯函数：`pnpm test:obstacle-window`（新增共享沿墙线有限墙段裁剪、斜墙投影与窗一致的断言）、`pnpm test:layout-facilities`（新增 50/600mm 边界、越界拒绝、超范围持久化回退默认的断言）通过。
+- UI（模拟 API）：`pnpm e2e:layout-regions`（踢脚线拖绘贴墙、点位标注、宽度/深度 600/50 限制内编辑）、`pnpm e2e:space-obstacles`（窗「窗」文字标注、窗线拖动/改长/删除恢复）均通过。运行环境：本机无 Playwright 浏览器，用 `PLAYWRIGHT_EXECUTABLE_PATH` 指向系统 Edge 无头运行；脚本基建同步修正——mock 补项目列表（原 `data:null` 让工作台报错）、localStorage 按 `rsdp-office-v01` 前缀读取（认证作用域命名）、踢脚线贴墙断言改为对实际空间多边形各边求距、space-obstacles 在标注用例前切出自动布局页清空排版预览（半透明预览家具会盖住墙边阻挡窗线拖动，此前脚本因启动即失败长期未真正运行）。
+- `pnpm build`（`node node_modules/nuxt/bin/nuxt.mjs build`）通过；本轮未执行 Java/CAD 与真实业务验收。

@@ -27,14 +27,25 @@ try {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
   const reviewMock = createReviewConfirmMock()
+  const defaultProject = {
+    projectId: 'OFFICE-PROJECT-001', name: '默认办公项目', customerRequirements: '', requirementsRevision: 1,
+    leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+    floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
+  }
   await context.route('**/api/v1/**', route => {
     if (fulfillReviewConfirm(reviewMock, route)) return
-    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: null }) })
+    const { pathname } = new URL(route.request().url())
+    const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, message: '成功', data }) })
+    if (pathname === '/api/v1/office/projects' && route.request().method() === 'GET') return respond([defaultProject])
+    return respond(pathname.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
-  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01')))
+  const stored = () => page.evaluate(() => {
+    const key = Object.keys(localStorage).find(item => item.startsWith('rsdp-office-v01'))
+    return key ? JSON.parse(localStorage.getItem(key)) : null
+  })
   const zoneState = () => stored().then(state => state.objects.find(item => item.id === 'ROOM-001'))
   const editor = page.getByTestId('design-constraint-editor')
   async function dragElement(locator, dx, dy) {
@@ -72,6 +83,9 @@ try {
   await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   await page.getByTestId('apply-layout').waitFor()
+  // 切出自动布局页：面板卸载会清空排版预览，否则半透明预览家具盖住墙边，阻挡后续窗线拖动。
+  await page.getByTestId('tab-product-selection').click()
+  assert.equal(await page.getByTestId('layout-plan-preview').count(), 0, '切出自动布局页后清空排版预览')
   const originalRoomPolygon = (await zoneState()).polygon
 
   await page.getByTestId('design-underlay').waitFor()
