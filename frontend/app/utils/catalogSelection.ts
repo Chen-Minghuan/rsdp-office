@@ -10,13 +10,19 @@ export interface CatalogSelectionSlot {
   depthMm: number
   heightMm: number | null
   glyphTemplateId: string
+  /** 槽位顺序（1 起），与画布「组号-子序号」角标的组号一致。 */
+  groupIndex: number
   items: FurnitureObject[]
+  selectedItems: FurnitureObject[]
+  unselectedItems: FurnitureObject[]
   product: Product | null
 }
 
 export interface CatalogSelectionQueryOptions {
   floorId?: string | null
   zoneId: string
+  /** 显式指定目标家具（如整组替换）；缺省按 slotDefaultTargetIds 的补选口径。 */
+  targetIds?: string[]
 }
 
 export interface CatalogCategoryOption {
@@ -84,6 +90,11 @@ export function catalogSelectionCategory(item: FurnitureObject) {
     || ''
 }
 
+/** 单件家具是否已选品：与服务端「待选品」口径一致（productId 非空或已有选品快照）。 */
+export function hasSelectedProduct(item: FurnitureObject) {
+  return !!item.productSelection?.product || !!item.productId
+}
+
 /** 槽位已选商品优先取家具上保存的选品快照，其次回退到本地商品缓存。 */
 function selectedProduct(items: FurnitureObject[], products: Product[]) {
   for (const item of items) {
@@ -109,11 +120,30 @@ export function catalogSelectionSlots(items: FurnitureObject[], products: Produc
       depthMm: item.h,
       heightMm: item.heightMm ?? null,
       glyphTemplateId: item.moduleSnapshot?.glyphTemplateId || item.furnitureTemplateId || 'desk-straight',
+      groupIndex: 0,
       items: [item],
+      selectedItems: [],
+      unselectedItems: [],
       product: null,
     })
   }
-  return result.map(slot => ({ ...slot, product: selectedProduct(slot.items, products) }))
+  return result.map((slot, index) => ({
+    ...slot,
+    groupIndex: index + 1,
+    selectedItems: slot.items.filter(hasSelectedProduct),
+    unselectedItems: slot.items.filter(item => !hasSelectedProduct(item)),
+    product: selectedProduct(slot.items, products),
+  }))
+}
+
+/**
+ * 默认选品目标：部分已选时只取未选子集（补选不覆盖已选）；
+ * 全未选=整组补选，全已选=整组（进入详情后可选择仅换单件或整组替换）。
+ */
+export function slotDefaultTargetIds(slot: CatalogSelectionSlot) {
+  return slot.selectedItems.length && slot.unselectedItems.length
+    ? slot.unselectedItems.map(item => item.id)
+    : slot.items.map(item => item.id)
 }
 
 /** 去选品/切换槽位共用的地址参数；没有品类时不带搜索条件，避免用家具名误筛商品。 */
@@ -121,7 +151,7 @@ export function catalogSelectionQuery(slot: CatalogSelectionSlot, options: Catal
   const query: Record<string, string> = {
     selectFor: '1',
     zoneId: options.zoneId,
-    targetIds: slot.items.map(item => item.id).join(','),
+    targetIds: (options.targetIds?.length ? options.targetIds : slotDefaultTargetIds(slot)).join(','),
   }
   if (options.floorId) query.floorId = options.floorId
   if (slot.category) query.category = slot.category
@@ -132,7 +162,15 @@ export function slotTargetIds(slot: CatalogSelectionSlot) {
   return slot.items.map(item => item.id)
 }
 
+/** 组号-子序号角标（1-1、1-2），画布覆盖层与详情页子项选择共用。 */
+export function slotItemBadge(slot: CatalogSelectionSlot, itemId: string) {
+  const index = slot.items.findIndex(item => item.id === itemId)
+  return index < 0 ? '' : `${slot.groupIndex}-${index + 1}`
+}
+
+/** URL 目标定位槽位：targetIds 是该槽位家具的非空子集即匹配（补选子集、单件都能定位到本组）。 */
 export function sameSlotTargets(slot: CatalogSelectionSlot, targetIds: string[]) {
-  const ids = slotTargetIds(slot)
-  return ids.length === targetIds.length && ids.every((id, index) => id === targetIds[index])
+  if (!targetIds.length) return false
+  const ids = new Set(slotTargetIds(slot))
+  return targetIds.every(id => ids.has(id))
 }

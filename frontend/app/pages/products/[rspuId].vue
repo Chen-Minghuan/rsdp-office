@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ProductDetail } from '~/types/imported-products'
 import { catalogSourceLabel } from '~/utils/catalogSource'
+import { hasSelectedProduct, slotItemBadge } from '~/utils/catalogSelection'
 
 const route = useRoute()
 const router = useRouter()
@@ -28,6 +29,31 @@ const {
 } = useCatalogSelection()
 const selectedVariant = computed(() => product.value?.variants.find(variant => variant.variantId === selectedVariantId.value)
   || product.value?.variants[0] || null)
+/** 应用范围：URL 多件默认整批（补选子集或整组），单件默认仅此把；可切换为从组内任选 1 把。 */
+const applyScope = ref<'group' | 'single'>('group')
+const singleTargetId = ref('')
+watch(selectionTargetIds, ids => {
+  applyScope.value = ids.length > 1 ? 'group' : 'single'
+  singleTargetId.value = ids[0] || ''
+}, { immediate: true })
+const effectiveTargetIds = computed(() => {
+  const ids = selectionTargetIds.value
+  if (applyScope.value === 'single') {
+    const id = singleTargetId.value || ids[0] || ''
+    return id ? [id] : ids.slice(0, 1)
+  }
+  // 单件进入时默认仅此把，用户显式选整组才扩为完整槽位；多件进入保持 URL 子集（补选/整组）。
+  if (ids.length <= 1 && selectionActiveSlot.value) return selectionActiveSlot.value.items.map(item => item.id)
+  return ids
+})
+const groupScopeLabel = computed(() => {
+  const slot = selectionActiveSlot.value
+  if (!slot) return ''
+  const ids = selectionTargetIds.value
+  if (ids.length > 1 && ids.length < slot.items.length) return `本次 ${ids.length} 件（仅未选家具）`
+  const n = ids.length > 1 ? ids.length : slot.items.length
+  return slot.selectedItems.length ? `整组 ${n} 件（全部替换，含已选）` : `整组 ${n} 件`
+})
 const {
   loading: bindingLoading,
   applying: bindingApplying,
@@ -38,7 +64,7 @@ const {
 } = useModuleProductBinding({
   floorId: () => selectionFloorId.value,
   zoneId: () => selectionZoneId.value,
-  targetIds: () => selectionTargetIds.value,
+  targetIds: () => effectiveTargetIds.value,
   rspuId: () => rspuId,
   variantId: () => selectedVariant.value?.variantId || '',
   productName: () => product.value?.productName || '',
@@ -113,7 +139,7 @@ async function chooseProduct() {
     return
   }
   const candidate = candidates.find(item => item.tier === 'CLOSE') || candidates[0]!
-  if (await chooseCandidate(candidate)) await router.push({ path: '/products', query: productLinkQuery() })
+  if (await chooseCandidate(candidate)) await router.push({ path: '/products', query: productLinkQuery(effectiveTargetIds.value) })
 }
 
 function formatPrice(price: number | null) {
@@ -187,11 +213,27 @@ onMounted(() => {
   <div v-if="selectionActive" class="fixed bottom-5 right-5 z-40 w-[min(380px,calc(100vw-2.5rem))]">
     <div class="border border-line bg-white p-3 shadow-[0_12px_32px_rgba(15,23,42,0.18)]">
       <p class="text-xs leading-5 text-muted">
-        将填入「<strong class="text-ink">{{ positionLabel }}</strong>」位置<template v-if="selectionTargetIds.length"> · 同组 {{ selectionTargetIds.length }} 件</template>
+        将填入「<strong class="text-ink">{{ positionLabel }}</strong>」位置 · {{ effectiveTargetIds.length > 1 ? `同组 ${effectiveTargetIds.length} 件` : '仅 1 件' }}
       </p>
+      <div v-if="selectionActiveSlot && selectionActiveSlot.items.length > 1" class="mt-2 space-y-1.5 text-xs text-ink" data-testid="catalog-apply-scope">
+        <label class="flex items-center gap-1.5">
+          <input v-model="applyScope" type="radio" value="group" :disabled="choosing" data-testid="catalog-apply-scope-group">
+          {{ groupScopeLabel }}
+        </label>
+        <label class="flex items-center gap-1.5">
+          <input v-model="applyScope" type="radio" value="single" :disabled="choosing" data-testid="catalog-apply-scope-single">
+          仅换此把
+        </label>
+        <select v-if="applyScope === 'single'" v-model="singleTargetId" aria-label="选择家具子项" :disabled="choosing"
+          class="ml-5 border border-line bg-white px-1.5 py-1" data-testid="catalog-single-target">
+          <option v-for="item in selectionActiveSlot.items" :key="item.id" :value="item.id">
+            {{ slotItemBadge(selectionActiveSlot, item.id) }}{{ hasSelectedProduct(item) ? '（已选）' : '（未选）' }}
+          </option>
+        </select>
+      </div>
       <p v-if="bindingError" role="alert" class="mt-2 border border-red-100 bg-red-50 px-2 py-1.5 text-xs leading-5 text-red-800">{{ bindingError }}</p>
       <div class="mt-2 flex items-center gap-2">
-        <NuxtLink :to="{ path: '/products', query: productLinkQuery() }" class="text-xs font-semibold text-accent-ink hover:underline">返回商品库</NuxtLink>
+        <NuxtLink :to="{ path: '/products', query: productLinkQuery(effectiveTargetIds) }" class="text-xs font-semibold text-accent-ink hover:underline">返回商品库</NuxtLink>
         <button type="button" class="ml-auto bg-bronze px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-bronze-dark disabled:opacity-50"
           :disabled="!canChoose || choosing" data-testid="catalog-select-product" @click="chooseProduct">{{ chooseLabel }}</button>
       </div>

@@ -9,6 +9,7 @@ import { projectDrawingRoute } from '~/utils/projectBenchRoutes'
 import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
 import { money } from '~/utils/helpers'
 import { furnitureById } from '~/utils/manualFurniture'
+import { catalogSelectionQuery, catalogSelectionSlots, slotItemBadge } from '~/utils/catalogSelection'
 import { isMeetingAutoLayoutPrimary } from '~/utils/autoLayoutPrimary'
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
@@ -83,6 +84,23 @@ const renderFiles = useRenderPreviewApi()
 const selectedSchemeProducts = computed(() => schemeFurniture.value
   .filter(item => item.productSelection && item.productId).map(item => ({ id: item.id, product: item.productSelection!.product })))
 const inspectedProduct = computed(() => selectedSchemeProducts.value.find(item => item.id === selectedId.value)?.product)
+/** 画布单选家具所在槽位：提供「单独选品（仅此把）」入口，不影响同组其他家具。 */
+const inspectedSlot = computed(() => {
+  if (!isProductScheme.value || !selectedId.value || !store.designZoneId) return null
+  return catalogSelectionSlots(store.furnitureForZone(store.designZoneId))
+    .find(slot => slot.items.some(item => item.id === selectedId.value)) || null
+})
+const inspectedBadge = computed(() => inspectedSlot.value && selectedId.value ? slotItemBadge(inspectedSlot.value, selectedId.value) : '')
+const singleSelectionReady = computed(() => !!store.designZoneId && store.layoutConfirmedForZone(store.designZoneId))
+function goToSingleSelection() {
+  const slot = inspectedSlot.value
+  if (!slot || !store.designZoneId || !selectedId.value || !singleSelectionReady.value) return
+  router.push({ path: '/products', query: catalogSelectionQuery(slot, {
+    floorId: workspace.currentFloorId || store.workspaceId,
+    zoneId: store.designZoneId,
+    targetIds: [selectedId.value],
+  }) })
+}
 const proposalRoute = computed(() => ({ path: '/proposal', query: { floorId: workspace.currentFloorId } }))
 // Plan B 按需创建：后端 alternativeSaved=true 表示另一方案槽已有保存内容（即 Plan B 已存在）
 const hasPlanB = computed(() => !!schemeState.value?.alternativeSaved)
@@ -300,6 +318,10 @@ watch(() => store.canEnterLayout, (confirmed) => {
         <div v-if="isProductScheme" class="scheme-board-footer">
           <span v-if="inspectedProduct"><strong>{{ inspectedProduct.name }}</strong> · {{ inspectedProduct.variant }} · {{ money(inspectedProduct.price) }}</span>
           <span v-else-if="selectedCount">点击画布家具查看已选商品</span>
+          <button v-if="inspectedSlot && canEditScheme" type="button" data-testid="single-furniture-selection"
+            :disabled="!singleSelectionReady"
+            :title="singleSelectionReady ? `仅为家具 ${inspectedBadge} 选择商品，不影响同组其他家具` : '当前空间排版尚未确认，请先确认排版后再去选品。'"
+            @click="goToSingleSelection">单独选品（仅此把）</button>
           <button type="button" :disabled="!selectedCount" @click="copyScheme">复制选品</button>
           <button type="button" :disabled="!canApply || !clipboard.length" @click="changeScheme('apply-products', { items: clipboard })">粘贴选品</button>
         </div>

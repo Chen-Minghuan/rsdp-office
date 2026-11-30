@@ -60,3 +60,23 @@
 - `node scripts/e2e-catalog-floor-race.mjs`（新增 `e2e:catalog-floor-race`）通过：一层 `module-products` 延迟 1200 ms，响应等待期间切到二层——页面提示楼层或方案已变化，二层 store 与本地缓存都不含一层对象，切回一层触发的二层保存请求也不含一层对象，服务端一层仍完成选品。反向验证：临时去掉后置校验后该脚本在「提示未出现」处失败，恢复后通过。
 - `node scripts/e2e-catalog-selection.mjs` 通过（选品底部栏回归不受影响）。
 - 本次修复代码未提交。
+
+## 2026-11-30 评审修复：同组部分已选与子项选品粒度
+
+评审问题 2：同组只选了一部分也会被当成整组已选——「去选品」跳过该组；手动切回这组补选时 targetIds 恒为整组，提交后覆盖已选家具的原选品。需要区分「补选未选家具」和「替换整组」。
+
+修复与新增（后端未改）：
+
+- `catalogSelection.ts`：槽位派生 `selectedItems/unselectedItems`（`productId` 或 `productSelection` 判定，与服务端「待选品」口径一致）；`slotDefaultTargetIds` 默认目标——部分已选只带未选子集，全未选/全已选为整组；`catalogSelectionQuery` 支持显式 targetIds 覆盖；`sameSlotTargets` 改为非空子集匹配，单件与补选子集都能定位所属槽位；`slotItemBadge` 生成「组号-子序号」（组号=槽位顺序）。
+- 画布「去选品」落到第一个仍有未选家具的槽位（不再被 `slot.product` 跳过）；商品库槽位点击走同一默认目标，部分已选只补选未选。`CatalogSelectionTray` 部分已选槽位显示「已选 n/m 件」，汇总只统计全部已选槽位。
+- `CanvasBoard` 新增同组角标独立覆盖层：`1-1、1-2` 统一位于家具内部中心（中心点不随家具自身旋转/镜像移动），仅抵消画布视角旋转，字号与尺寸按 `1/zoom`，`nowrap` 防止靠右家具角标被挤压换行；单件组不标，预览隐藏的家具不留角标。
+- `canvas.vue` footer：单选家具显示「单独选品（仅此把）」，targetIds 只带该家具，排版未确认时禁用；多选时不显示。
+- 详情页目标组多件时提供「整组 / 仅换此把」应用范围：URL 多件默认整批（补选子集不扩大为整组）；URL 单件默认仅换此把，显式选整组才扩为完整槽位；子项下拉按组号-子序号并标注已选/未选。提交请求与返回商品库的 query 都携带实际应用范围（`productLinkQuery` 支持覆盖），核验中禁用范围控件。
+- 服务端 `selectModuleProduct` 原生支持 `applyToSameModules + targetIds=同组子集`，本次无需改后端；楼层/修订号/方案 token 防竞态逻辑不变。
+
+验证（2026-11-30 本机）：
+
+- `corepack pnpm build` 通过。
+- `node scripts/e2e-catalog-selection.mjs` 通过，新增断言：同组角标 1-1/1-2 且单件组无角标；画布单选后「单独选品」targetIds=C2，单件 targetIds 仍定位所属槽位；C1 已选、C2 未选时「去选品」targetIds=C2、槽位显示已选 1/2 件、汇总不计入已选；补选提交 `targetIds=['C2']`、`applyToSameModules=false`、C1 的 productSelection 深比较不变；全已选进入详情默认整组替换，切「仅换此把」选 C1 提交 `['C1']`，返回商品库 query 保持 C1；再次进入默认单件，显式切整组后提交 `['C1','C2']`、`applyToSameModules=true`。
+- `node scripts/e2e-catalog-floor-race.mjs`、`node scripts/e2e-single-space.mjs`、`node scripts/e2e-workflows.mjs`、`MOCK_API=1 node scripts/e2e-smoke.mjs` 通过；`git diff --check` 通过。
+- 未执行真实后端联调；角标位于家具包围盒中心，旋转/镜像下位置不变。本次修复未提交。

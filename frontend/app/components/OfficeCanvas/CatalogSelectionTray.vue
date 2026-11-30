@@ -36,7 +36,7 @@ const hint = computed(() => props.mode === 'canvas'
   : '单击底部位置按品类筛选；在商品详情点「选择该商品」填入对应位置。')
 const summary = computed(() => props.mode === 'canvas'
   ? `共 ${props.slots.length} 个位置`
-  : `已选 ${props.slots.filter(slot => slot.product).length}/${props.slots.length} 个位置`)
+  : `已选 ${props.slots.filter(slot => !slot.unselectedItems.length).length}/${props.slots.length} 个位置`)
 
 function dimensions(slot: CatalogSelectionSlot) {
   const size = `${Math.round(slot.widthMm)}×${Math.round(slot.depthMm)}`
@@ -46,13 +46,16 @@ function dimensions(slot: CatalogSelectionSlot) {
 function selectedLabel(slot: CatalogSelectionSlot) {
   const product = slot.product
   if (!product) return '待选品'
+  if (slot.unselectedItems.length) return `已选 ${slot.selectedItems.length}/${slot.items.length} 件`
   const code = product.rspuId || product.id
   const price = product.price > 0 ? money(product.price) : '待报价'
   return `${code} · ${price}`
 }
 
 function slotAriaLabel(slot: CatalogSelectionSlot) {
-  return slot.product ? `${slot.label}：已选 ${slot.product.name}` : `${slot.label}：待选品`
+  if (!slot.product) return `${slot.label}：待选品`
+  if (slot.unselectedItems.length) return `${slot.label}：已选 ${slot.selectedItems.length}/${slot.items.length} 件`
+  return `${slot.label}：已选 ${slot.product.name}`
 }
 
 function onContextMenu(event: MouseEvent, slot: CatalogSelectionSlot) {

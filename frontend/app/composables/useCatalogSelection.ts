@@ -77,11 +77,12 @@ export function useCatalogSelection() {
     return router.replace({ path: route.path, query: { ...route.query, ...slotQuery(slot) } })
   }
 
-  function productLinkQuery() {
+  function productLinkQuery(targetIdsOverride?: string[]) {
+    const ids = targetIdsOverride?.length ? targetIdsOverride : targetIds.value
     const query: Record<string, string> = {
       selectFor: '1',
       zoneId: zoneId.value,
-      targetIds: targetIds.value.join(','),
+      targetIds: ids.join(','),
     }
     if (floorId.value) query.floorId = floorId.value
     if (category.value) query.category = category.value

@@ -45,10 +45,10 @@ function onEditSize(slot: CatalogSelectionSlot, event: MouseEvent) {
   emit('editSize', slot.items[0]!, slot.items.map(item => item.id), event.currentTarget as HTMLElement)
 }
 
-/** 全局「去选品」按底部栏顺序进入第一个尚未选品的位置；排版未确认时不允许进入。 */
+/** 全局「去选品」按底部栏顺序进入第一个仍有未选家具的位置（部分已选只补选未选）；排版未确认时不允许进入。 */
 function goToCatalog() {
   if (!layoutReady.value) return
-  const target = slots.value.find(slot => !slot.product) || slots.value[0]
+  const target = slots.value.find(slot => slot.unselectedItems.length > 0) || slots.value[0]
   if (!target || !zoneId.value) return
   router.push({ path: '/products', query: catalogSelectionQuery(target, {
     floorId: workspace.currentFloorId || store.workspaceId,
