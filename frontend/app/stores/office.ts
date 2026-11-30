@@ -56,6 +56,14 @@ const STORAGE_KEY = 'rsdp-office-v01'
 const LEGACY_STORAGE_KEY = 'rsdp-office-demo-v01'
 const LEGACY_WORKSPACE_ID = 'OFFICE-PROJECT-001'
 const CANVAS_HISTORY_LIMIT = 20
+/** 会改变空间几何或语义、必须重新确认排版的字段。 */
+const ZONE_GEOMETRY_KEYS = ['polygon', 'x', 'y', 'w', 'h', 'zoneType', 'pixelToMeter', 'obstacles'] as const
+/** 会改变空间模板指纹的字段：几何字段，外加只影响模板的名称与实测尺寸。 */
+const ZONE_TEMPLATE_KEYS = [...ZONE_GEOMETRY_KEYS, 'name', 'actualWidthMm', 'actualDepthMm'] as const
+
+function zonePatchHits(patch: Partial<OfficeObject>, keys: readonly string[]) {
+  return keys.some(key => key in patch)
+}
 let cartMutationQueue = Promise.resolve()
 const cartLineIdAliases = new Map<string, string>()
 
@@ -590,7 +598,11 @@ export const useOfficeStore = defineStore('office', {
       if (idx === -1) return
       this.objectUpdate(() => {
         Object.assign(this.objects[idx], patch)
-        if (this.objects[idx].kind === 'zone' && ['polygon', 'x', 'y', 'w', 'h', 'zoneType', 'pixelToMeter', 'obstacles'].some(key => key in patch)) {
+        if (this.objects[idx].kind === 'zone' && zonePatchHits(patch, ZONE_TEMPLATE_KEYS)) {
+          // 模板尚在恢复中（如刷新后）时也要记录真实修改，避免 enterDesign 复用旧模板 ID。
+          this.spaceTemplateDirty = true
+        }
+        if (this.objects[idx].kind === 'zone' && zonePatchHits(patch, ZONE_GEOMETRY_KEYS)) {
           const zone = this.objects[idx] as ZoneObject
           zone.confirmed = false
           zone.confirmedAt = undefined

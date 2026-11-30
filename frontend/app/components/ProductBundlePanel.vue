@@ -26,6 +26,9 @@ const notice = ref('')
 const displayBundles = computed(() => active.value && !bundles.value.some(bundle => bundle.bundleId === active.value?.bundleId)
   ? [active.value, ...bundles.value]
   : bundles.value)
+/** 组合卡内商品选择器只展示目录前若干条，其余入口在商品库页面。 */
+const PICKER_PRODUCT_LIMIT = 8
+const pickerProducts = computed(() => props.products.slice(0, PICKER_PRODUCT_LIMIT))
 let variantRequest = 0
 let autoSaveTimer: ReturnType<typeof setTimeout> | undefined
 // 按组合串行保存：编辑版本计数，慢请求期间的后续编辑排队，旧响应不得覆盖更新后的内容
@@ -34,6 +37,18 @@ const savedVersions = new Map<string, number>()
 const inFlight = new Set<string>()
 const queued = new Set<string>()
 const deletedIds = new Set<string>()
+const pendingDeletes = new Map<string, ProductBundle>()
+const deleting = ref(0)
+// 列表读取的版本令牌：保存/删除成功后递增，晚到的慢列表响应不得覆盖最新组合列表
+let listEpoch = 0
+
+function syncSaving() {
+  saving.value = inFlight.size > 0 || deleting.value > 0
+}
+
+function copyBundle(bundle: ProductBundle): ProductBundle {
+  return { ...bundle, items: bundle.items.map(item => ({ ...item })) }
+}
 
 function hasUnsaved(bundle: ProductBundle | null) {
   return !!bundle && (editVersions.get(bundle.bundleId) || 0) !== (savedVersions.get(bundle.bundleId) || 0)
@@ -61,14 +76,17 @@ function cancelScheduledSave() {
 
 async function load() {
   if (loading.value || saving.value) return
+  const epoch = listEpoch
   loading.value = true
   error.value = ''
   try {
     const result = await api.loadProductBundles()
     if (!Array.isArray(result)) throw new Error('商品组合服务暂不可用')
+    if (epoch !== listEpoch) return
     bundles.value = result
     available.value = true
   } catch (failure) {
+    if (epoch !== listEpoch) return
     available.value = false
     error.value = productBundleError(failure, '暂时无法读取商品组合，请重试。', '当前服务暂未提供商品组合，更新服务后可重试。')
   } finally {
@@ -79,7 +97,7 @@ async function load() {
 function select(bundle: ProductBundle | null) {
   cancelScheduledSave()
   flushActive()
-  active.value = bundle ? { ...bundle, items: bundle.items.map(item => ({ ...item })) } : null
+  active.value = bundle ? copyBundle(bundle) : null
   emit('selected', active.value)
   product.value = null
   showItems.value = true
@@ -193,7 +211,7 @@ async function save(target?: ProductBundle) {
   }
   const version = editVersions.get(id) || 0
   inFlight.add(id)
-  saving.value = true
+  syncSaving()
   error.value = ''
   notice.value = ''
   try {
@@ -201,8 +219,15 @@ async function save(target?: ProductBundle) {
       name: bundle.name, revision: bundle.revision,
       items: bundle.items.map(({ rspuId, variantId, quantity }) => ({ rspuId, variantId, quantity })),
     })
-    if (deletedIds.has(id)) return
     savedVersions.set(id, version)
+    const pending = pendingDeletes.get(id)
+    if (pending) {
+      // 删除已排队：保存响应只用于把最新 revision 交给随后的删除，不得复活列表
+      pending.revision = result.revision
+      return
+    }
+    if (deletedIds.has(id)) return
+    listEpoch++
     bundles.value = [result, ...bundles.value.filter(row => row.bundleId !== result.bundleId)]
     if (active.value?.bundleId === id) {
       if ((editVersions.get(id) || 0) === version) select(result)
@@ -214,30 +239,62 @@ async function save(target?: ProductBundle) {
     error.value = productBundleError(failure, '暂时无法保存商品组合，请重试。')
   } finally {
     inFlight.delete(id)
-    saving.value = inFlight.size > 0
-    if (queued.delete(id)) void save(bundle)
+    syncSaving()
+    const pending = pendingDeletes.get(id)
+    if (pending) {
+      pendingDeletes.delete(id)
+      await performDelete(pending)
+    } else if (queued.delete(id)) {
+      void save(active.value?.bundleId === id ? active.value : bundle)
+    }
+  }
+}
+
+async function performDelete(bundle: ProductBundle) {
+  const id = bundle.bundleId
+  deleting.value++
+  syncSaving()
+  error.value = ''
+  notice.value = ''
+  try {
+    await api.deleteProductBundle(id, bundle.revision)
+    listEpoch++
+    // 该组合的编辑记账随之结束；deletedIds 保留，避免晚到的保存响应复活它
+    editVersions.delete(id)
+    savedVersions.delete(id)
+    queued.delete(id)
+    pendingDeletes.delete(id)
+    bundles.value = bundles.value.filter(row => row.bundleId !== id)
+    emit('deleted', id)
+    if (active.value?.bundleId === id) select(null)
+    notice.value = '组合已删除'
+  } catch (failure) {
+    // 删除失败必须恢复可保存状态：撤销删除标记，并排队保存未落盘的修改
+    deletedIds.delete(id)
+    pendingDeletes.delete(id)
+    error.value = productBundleError(failure, '暂时无法删除商品组合，请重试。')
+    const target = active.value?.bundleId === id ? active.value : bundles.value.find(row => row.bundleId === id)
+    if (target && hasUnsaved(target)) void save(target)
+  } finally {
+    deleting.value--
+    syncSaving()
   }
 }
 
 async function remove() {
   const bundle = active.value
   if (!bundle || !bundle.revision || !window.confirm(`删除商品组合「${bundle.name}」？`)) return
+  const id = bundle.bundleId
   cancelScheduledSave()
-  deletedIds.add(bundle.bundleId)
-  queued.delete(bundle.bundleId)
-  saving.value = true
-  error.value = ''
-  try {
-    await api.deleteProductBundle(bundle.bundleId, bundle.revision)
-    bundles.value = bundles.value.filter(row => row.bundleId !== bundle.bundleId)
-    emit('deleted', bundle.bundleId)
-    select(null)
-    notice.value = '组合已删除'
-  } catch (failure) {
-    error.value = productBundleError(failure, '暂时无法删除商品组合，请重试。')
-  } finally {
-    saving.value = false
+  queued.delete(id)
+  deletedIds.add(id)
+  if (inFlight.has(id)) {
+    // 在途保存结束后再删除，确保删除使用保存后的最新 revision
+    pendingDeletes.set(id, copyBundle(bundle))
+    notice.value = '正在保存最新修改，随后删除…'
+    return
   }
+  await performDelete(copyBundle(bundle))
 }
 
 defineExpose({ addProduct })
@@ -287,7 +344,7 @@ onBeforeUnmount(() => {
             <button v-if="active.items.length" type="button" class="bundle-collapse" @click="showItems = !showItems">{{ showItems ? '收起商品' : '展开商品' }}</button>
             <div v-if="showProductPicker" class="bundle-product-options">
               <p v-if="!props.products.length">请先在商品库选择商品加入组合，再返回这里编辑。</p>
-              <button v-for="item in props.products.slice(0, 8)" :key="item.rspuId" type="button" @click="addFromPicker(item)">{{ item.productName || item.rspuId }}</button>
+              <button v-for="item in pickerProducts" :key="item.rspuId" type="button" @click="addFromPicker(item)">{{ item.productName || item.rspuId }}</button>
             </div>
             <ul v-if="active.items.length && showItems" class="bundle-items">
               <li v-for="item in active.items" :key="JSON.stringify([item.rspuId, item.variantId])">

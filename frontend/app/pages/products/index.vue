@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { CatalogBrowseFacets, CatalogBrowseRow, CatalogFacets, CatalogProductFilters, ImportedProduct } from '~/types/imported-products'
 import { cloneProductFilters, countProductFilters, emptyProductFilters, FILTER_KEYS } from '~/utils/productFilter'
-import { localProductId, localProductReference } from '~/utils/catalogProductReference'
+import { localProductId } from '~/utils/catalogProductReference'
+import { localCatalogProduct } from '~/utils/localCatalogProduct'
 
 const api = useOfficeApi()
 const workspace = useWorkspaceStore()
@@ -120,21 +121,7 @@ const collectionProducts = computed(() => {
 const pageCount = computed(() => Math.max(1, Math.ceil(resultTotal.value / pageSize.value)))
 const pageProducts = computed<ImportedProduct[]>(() => serverProducts.value.flatMap(row => {
   if (!row.local) return !localOnly.value && row.shared ? [row.shared] : []
-  const item = row.local
-  return [{
-    rspuId: localProductReference(item.id),
-    rspuCode: item.factoryModel,
-    externalCode: null,
-    productName: item.name,
-    categoryPath: [localCategoryLabel(item.categoryCode)],
-    primaryImageUrl: item.primaryImageId ? api.localProductImagePath(item.primaryImageId) : null,
-    retailPrice: null,
-    minReferencePrice: item.minReferencePrice,
-    multipleVariants: item.multipleVariants,
-    status: 'active',
-    createdAt: '',
-    updatedAt: '',
-  }]
+  return [localCatalogProduct(row.local, [localCategoryLabel(row.local.categoryCode)], api.localProductImagePath)]
 }))
 const pageStart = computed(() => resultTotal.value ? (currentPage.value - 1) * pageSize.value + 1 : 0)
 const pageEnd = computed(() => Math.min(currentPage.value * pageSize.value, resultTotal.value))

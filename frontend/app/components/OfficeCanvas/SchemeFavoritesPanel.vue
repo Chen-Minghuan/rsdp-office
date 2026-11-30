@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { ImportedProduct } from '~/types/imported-products'
-import type { FavoriteFolder } from '~/types/favorites'
+import type { FavoriteFolder, FavoriteSelectionScope } from '~/types/favorites'
 
 const section = defineModel<'project' | 'personal'>('section', { required: true })
-const emit = defineEmits<{ 'filter-recommendations': [] }>()
+const emit = defineEmits<{ 'filter-recommendations': [scope: FavoriteSelectionScope] }>()
 const api = useOfficeApi()
 const workspace = useWorkspaceStore()
 const folders = ref<FavoriteFolder[]>([])
@@ -47,8 +47,16 @@ const emptyText = computed(() => section.value === 'project'
   : selectedFolderId.value ? '该收藏夹还没有商品' : '还没有收藏的商品')
 const centerRoute = computed(() => ({ path: '/favorites', query: section.value === 'project' ? { tab: 'project' } : {} }))
 
-async function loadFolders() {
-  const request = ++folderRequest
+/** 「按收藏筛选推荐」跟随用户当前查看的范围：项目收藏带所选项目，个人收藏带所选收藏夹。 */
+function filterRecommendations() {
+  emit('filter-recommendations', {
+    section: section.value,
+    projectId: section.value === 'project' ? selectedProjectId.value : undefined,
+    folderId: section.value === 'personal' && selectedFolderId.value ? selectedFolderId.value : undefined,
+  })
+}
+
+async function loadFolders() {  const request = ++folderRequest
   try {
     const result = await api.loadFavoriteFolders()
     if (request === folderRequest) folders.value = result
@@ -207,7 +215,7 @@ onMounted(() => {
       <input v-model="search" type="search" aria-label="搜索收藏的商品" placeholder="搜索收藏的商品">
     </div>
     <FavoritesProductGrid :items="filteredItems" :loading="loading" :error="error" :total="items.length" :searching="!!search.trim()" :empty-text="emptyText" @open="openFavorite" @remove="askRemove" @retry="loadItems" />
-    <button type="button" class="scheme-filter-recommend" @click="emit('filter-recommendations')">按收藏筛选推荐</button>
+    <button type="button" class="scheme-filter-recommend" @click="filterRecommendations">按收藏筛选推荐</button>
 
     <FavoriteFolderDialog ref="favoriteDialog" @saved="handlePersonalSaved" @project-saved="handleProjectSaved" />
     <dialog ref="removeDialog" class="scheme-remove-dialog" aria-label="取消收藏" @cancel="event => { if (removing) event.preventDefault() }" @close="removingProduct = null">

@@ -31,16 +31,7 @@ function openFurniture(id: string, fromGroup: boolean) {
   }
   collapsed.value = false
 }
-function openRecommendations() {
-  if (props.openSelection) {
-    activePage.value = 'products'
-    schemeStep.value = 'select'
-    schemeSource.value = 'style'
-  } else {
-    activePage.value = 'recommendations'
-  }
-}
-defineExpose({ openFurniture, openRecommendations, selectModule })
+defineExpose({ openFurniture, selectModule })
 const collapsed = ref(false), autoLayout = ref<AutoLayoutPanel | null>(null), actionMessage = ref('')
 const stepMessage = ref('')
 const pages = computed<Array<{ id: WorkflowPage; label: string; testId: string }>>(() => props.openSelection
@@ -75,16 +66,30 @@ function forwardPreview(single: boolean, preview: LayoutPreview | null) {
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
 const hasLayout = computed(() => zone.value ? store.furnitureForZone(zone.value.id).length > 0 : false)
 const layoutConfirmed = computed(() => zone.value ? store.layoutConfirmedForZone(zone.value.id) : false)
-const showStyleRecommendations = computed(() => inStyleView.value)
+const stepMessages = {
+  needLayout: '请先完成第 1 步排版：摆放并确认当前家具',
+  invalidated: '排版已变更或失效，请重新确认第 1 步排版',
+} as const
+/** 排版失效（取消确认、修改尺寸、清空家具）或切回手动布局页签时，不得沿用残留的选品步骤。 */
+function ensureSelectableStep() {
+  if (!props.openSelection || schemeStep.value !== 'select' || layoutConfirmed.value) return
+  schemeStep.value = 'layout'
+  stepMessage.value = stepMessages.invalidated
+}
+watch(layoutConfirmed, () => ensureSelectableStep())
 const showSchemeSources = computed(() => activePage.value === 'products' && !!props.openSelection
   && schemeStep.value === 'select' && schemeSource.value !== 'style')
 function openSelectStep() {
   if (!layoutConfirmed.value) {
-    stepMessage.value = '请先完成第 1 步排版：摆放并确认当前家具'
+    stepMessage.value = stepMessages.needLayout
     return
   }
   stepMessage.value = ''
   schemeStep.value = 'select'
+}
+function backToLayoutStep() {
+  schemeStep.value = 'layout'
+  stepMessage.value = ''
 }
 function onEditorConfirmed() {
   if (props.openSelection) {
@@ -127,6 +132,7 @@ function selectModule(module: OfficeModuleTemplate, size?: [number, number]) {
 /** 页签切换保留组合品类选择，已有家具的尺寸重算可显式打开单模块排版。 */
 function openPage(page: WorkflowPage) {
   activePage.value = page
+  if (page === 'products') ensureSelectableStep()
 }
 function confirmAndRecommend() {
   if (!zone.value) return
@@ -219,7 +225,7 @@ function clearAutomaticLayout() {
           data-testid="scheme-step-layout"
           :aria-pressed="schemeStep === 'layout'"
           :class="['rounded-none px-2 py-1.5 text-left text-[11px] font-medium transition', schemeStep === 'layout' ? 'bg-accent text-white' : 'bg-bg text-[#6f776a] hover:bg-[#e8eee1]']"
-          @click="schemeStep = 'layout'; stepMessage = ''"
+          @click="backToLayoutStep"
         >
           ① 排版
           <span class="block text-[9px] font-normal opacity-80">{{ layoutConfirmed ? '已确认 · 可修改' : '摆放并确认家具' }}</span>
@@ -243,7 +249,7 @@ function clearAutomaticLayout() {
     <div v-show="!collapsed" class="flex min-h-0 flex-1 flex-col">
       <OfficeCanvasMixedAutoLayoutPanel v-if="activePage === 'auto' && !isSingleModule" v-model:reference-editing="referenceEditing" :category-ids="selectedCategories" :current-preview="currentPreview" @preview="forwardPreview(false, $event)" />
       <OfficeCanvasDesignLayoutSidebar v-else-if="activePage === 'auto'" ref="autoLayout" embedded :module-id="automaticModuleId" :current-preview="currentPreview" @module-change="automaticModuleId = $event" @preview="forwardPreview(true, $event)" />
-      <OfficeCanvasDesignSidebar v-else-if="showStyleRecommendations" v-model:selected-id="selectedId" :allowed-rspu-ids="allowedRspuIds" :show-floor-summary="!openSelection" />
+      <OfficeCanvasDesignSidebar v-else-if="inStyleView" v-model:selected-id="selectedId" :allowed-rspu-ids="allowedRspuIds" :show-floor-summary="!openSelection" />
       <slot v-else-if="showSchemeSources" name="scheme-content" />
       <OfficeCanvasProductLayoutEditor v-else-if="activePage === 'products'" v-model:selected-id="selectedId" v-model:selected-catalog-id="selectedCatalogId" @confirmed="onEditorConfirmed" @select-module="selectModule" />
       <OfficeCanvasDesignSidebar v-else v-model:selected-id="selectedId" :allowed-rspu-ids="allowedRspuIds" :show-floor-summary="!openSelection" />

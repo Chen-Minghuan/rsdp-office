@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
+import type { FavoriteSelectionScope } from '~/types/favorites'
 import type { LayoutPreview, LayoutReferenceEditing } from '~/types/layoutPlanning'
 import type { FurnitureObject } from '~/types/office'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
@@ -64,10 +65,11 @@ function openBulkReplace(item: FurnitureObject, ids: string[]) {
   showBulkReplace.value = true
 }
 const isProductScheme = computed(() => route.query.view === 'products' && store.canvasMode === 'design')
+const schemeLayoutReady = computed(() => !!store.designZoneId && store.layoutConfirmedForZone(store.designZoneId))
 const {
-  state: schemeState, busy: schemeBusy, error: schemeError, message: schemeMessage, source: schemeSource, step: schemeStep, favoriteSection, favoriteIds, favoriteFilter,
-  sourceError, bundles, bundleId, clipboard, room: schemeRoom, furniture: schemeFurniture, selectedCount,
-  canEdit: canEditScheme, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, change: changeScheme, copy: copyScheme, applyBundle,
+  state: schemeState, busy: schemeBusy, error: schemeError, message: schemeMessage, source: schemeSource, step: schemeStep, favoriteSection, favoriteIds, favoriteFilter, favoriteScope,
+  sourceError, bundles, bundleId, products: schemeProducts, clipboard, room: schemeRoom, furniture: schemeFurniture, selectedCount,
+  canEdit: canEditScheme, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, upsertBundle, removeBundle, change: changeScheme, copy: copyScheme, applyBundle,
 } = useProductScheme(isProductScheme)
 watch(showRenderPreview, open => { if (!open && isProductScheme.value) void refreshRenders() })
 const schemeArea = computed(() => {
@@ -101,27 +103,32 @@ const showDimensions = ref(true)
 const snapEnabled = ref(true)
 const showUnderlay = ref(true)
 const boardRef = ref<{ fitBoard: () => void; rotateView: (degrees: number) => void } | null>(null)
-const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; openRecommendations: () => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
+const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
+function resetFavoriteFilter() {
+  favoriteFilter.value = false
+  favoriteScope.value = null
+}
 function pickSchemeSource(source: 'project' | 'favorites' | 'style') {
   schemeSource.value = source
-  favoriteFilter.value = false
+  resetFavoriteFilter()
 }
-function applyFavoriteFilter() {
+function applyFavoriteFilter(scope?: FavoriteSelectionScope) {
   schemeSource.value = 'style'
   favoriteFilter.value = true
+  favoriteScope.value = scope || null
+  if (scope) favoriteSection.value = scope.section
 }
-watch(schemeSource, (value, previous) => {
-  if (value === 'style' && previous !== 'favorites') favoriteFilter.value = false
-})
+// 收藏筛选只对款式推荐视图有效，切换来源时一并清掉残留的筛选与查看范围。
+watch(schemeSource, value => { if (value !== 'style') resetFavoriteFilter() })
 function selectSchemeBundle(bundle: ProductBundle | null) {
   if (bundle?.revision) bundleId.value = bundle.bundleId
 }
 function saveSchemeBundle(bundle: ProductBundle) {
   bundleId.value = bundle.bundleId
-  bundles.value = [bundle, ...bundles.value.filter(item => item.bundleId !== bundle.bundleId)]
+  upsertBundle(bundle)
 }
 function onSchemeBundleDeleted(deletedId: string) {
-  bundles.value = bundles.value.filter(item => item.bundleId !== deletedId)
+  removeBundle(deletedId)
   if (bundleId.value === deletedId) bundleId.value = ''
 }
 watch(tool, value => { if (value.startsWith('constraints')) showUnderlay.value = true })
@@ -328,7 +335,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
         :current-preview="layoutPreview" :open-selection="isProductScheme" :allowed-rspu-ids="isProductScheme ? favoriteIds : undefined" v-model:scheme-source="schemeSource" v-model:scheme-step="schemeStep" @preview="layoutPreview = $event">
         <template v-if="isProductScheme" #scheme-tools>
           <div class="scheme-tools">
-            <template v-if="schemeStep === 'select'">
+            <template v-if="schemeStep === 'select' && schemeLayoutReady">
               <div class="scheme-sources" aria-label="选品来源">
                 <button type="button" :aria-pressed="schemeSource === 'project'" @click="pickSchemeSource('project')">项目选品库</button>
                 <button type="button" :aria-pressed="schemeSource === 'favorites'" @click="pickSchemeSource('favorites')">收藏</button>
@@ -343,11 +350,11 @@ watch(() => store.canEnterLayout, (confirmed) => {
                 <button type="button" :disabled="!canApply || !bundleId" @click="applyBundle">应用组合</button>
               </div>
             </template>
-            <button v-else type="button" class="scheme-auto" :disabled="!canApply" @click="changeScheme('apply-products', { automatic: true })">一键匹配待选家具</button>
+            <button v-if="schemeStep !== 'select'" type="button" class="scheme-auto" :disabled="!canApply" @click="changeScheme('apply-products', { automatic: true })">一键匹配待选家具</button>
           </div>
         </template>
-        <template v-if="isProductScheme && schemeStep === 'select' && schemeSource !== 'style'" #scheme-content>
-          <ProductBundlePanel v-if="schemeSource === 'project'" :products="[]" @selected="selectSchemeBundle" @saved="saveSchemeBundle" @deleted="onSchemeBundleDeleted" />
+        <template v-if="isProductScheme && schemeStep === 'select' && schemeLayoutReady && schemeSource !== 'style'" #scheme-content>
+          <ProductBundlePanel v-if="schemeSource === 'project'" :products="schemeProducts" @selected="selectSchemeBundle" @saved="saveSchemeBundle" @deleted="onSchemeBundleDeleted" />
           <OfficeCanvasSchemeFavoritesPanel v-else v-model:section="favoriteSection" @filter-recommendations="applyFavoriteFilter" />
         </template>
       </OfficeCanvasDesignWorkflowSidebar>

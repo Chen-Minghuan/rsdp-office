@@ -1,5 +1,8 @@
 import type { BundleItem, ProductBundle, ProposalConfirmation, RoomSchemeState, SchemeSlot } from '~/types/productScheme'
 import type { RenderPreview } from '~/types/renderPreview'
+import type { ImportedProduct } from '~/types/imported-products'
+import type { FavoriteSelectionScope } from '~/types/favorites'
+import { localCatalogProduct } from '~/utils/localCatalogProduct'
 import { productBundleError } from '~/utils/productBundleError'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
@@ -18,9 +21,12 @@ export function useProductScheme(active: Ref<boolean>) {
   const favoriteSection = ref<'project' | 'personal'>('project')
   const favoriteIds = ref<string[]>()
   const favoriteFilter = ref(false)
+  // 当前查看的项目收藏/收藏夹；筛选推荐必须沿用该范围，而不是回退到当前项目或全部个人收藏
+  const favoriteScope = ref<FavoriteSelectionScope | null>(null)
   const sourceError = ref('')
   const bundles = ref<ProductBundle[]>([])
   const bundleId = ref('')
+  const products = ref<ImportedProduct[]>([])
   const clipboard = ref<BundleItem[]>([])
   const confirmation = ref<ProposalConfirmation | null>(null)
   const renders = ref<RenderPreview[]>([])
@@ -77,7 +83,7 @@ export function useProductScheme(active: Ref<boolean>) {
     message.value = ''
   })
 
-  watch([active, source, favoriteSection, favoriteFilter, () => workspace.currentProjectId], async ([open, currentSource, section, filter, projectId], _, onCleanup) => {
+  watch([active, source, favoriteSection, favoriteFilter, favoriteScope, () => workspace.currentProjectId], async ([open, currentSource, section, filter, scope, projectId], _, onCleanup) => {
     let current = true
     onCleanup(() => { current = false })
     const needsFavorites = currentSource === 'favorites' || (currentSource === 'style' && filter)
@@ -85,14 +91,20 @@ export function useProductScheme(active: Ref<boolean>) {
     sourceError.value = ''
     if (!open || !needsFavorites) return
     try {
-      const data = section === 'personal' ? await api.loadFavoriteProductIds()
-        : projectId ? await api.loadProjectFavoriteProductIds(projectId) : []
+      // 收藏筛选使用用户当前查看的范围：项目看被查看的项目，个人看被查看的收藏夹
+      const viewedSection = scope?.section || section
+      const viewedProjectId = scope?.section === 'project' ? scope.projectId : projectId
+      const data = viewedSection === 'personal'
+        ? scope?.folderId ? (await api.loadFavoriteItems(scope.folderId)).map(item => item.rspuId)
+          : await api.loadFavoriteProductIds()
+        : viewedProjectId ? await api.loadProjectFavoriteProductIds(viewedProjectId) : []
       if (current) favoriteIds.value = data || []
     } catch (failure) {
       if (current) sourceError.value = feedback(failure)
     }
   }, { immediate: true })
 
+  // 组合列表读取的版本令牌：本地保存/删除是最新事实，作废尚在途的读取结果
   let bundleRead = 0
   async function refreshBundles() {
     const read = ++bundleRead
@@ -104,7 +116,38 @@ export function useProductScheme(active: Ref<boolean>) {
     }
   }
 
-  watch(active, open => { if (open) void refreshBundles() }, { immediate: true })
+  function upsertBundle(bundle: ProductBundle) {
+    bundleRead++
+    bundles.value = [bundle, ...bundles.value.filter(item => item.bundleId !== bundle.bundleId)]
+  }
+
+  function removeBundle(bundleId: string) {
+    bundleRead++
+    bundles.value = bundles.value.filter(item => item.bundleId !== bundleId)
+  }
+
+  // 方案页组合面板的商品来源：读取真实商品目录（本地商品 + 共享商品），而不是空列表。
+  const catalogPageSize = 24
+  let catalogRead = 0
+  async function refreshCatalogProducts() {
+    const read = ++catalogRead
+    try {
+      const page = await api.browseProductCatalog({ page: 1, size: catalogPageSize, search: '', status: 'active', category: '', color: '' })
+      if (read !== catalogRead) return
+      products.value = page.rows.flatMap(row => {
+        if (row.local) return [localCatalogProduct(row.local, [row.local.categoryCode], api.localProductImagePath)]
+        return row.shared ? [row.shared] : []
+      })
+    } catch {
+      if (read === catalogRead) products.value = []
+    }
+  }
+
+  watch(active, open => {
+    if (!open) return
+    void refreshBundles()
+    void refreshCatalogProducts()
+  }, { immediate: true })
 
   async function change(action: 'activate' | 'clear-selection' | 'apply-products',
     options: { targetSlot?: SchemeSlot; automatic?: boolean; items?: BundleItem[] } = {}) {
@@ -158,6 +201,6 @@ export function useProductScheme(active: Ref<boolean>) {
     if (bundle?.items.length) void change('apply-products', { items: bundle.items })
   }
 
-  return { state, busy, error, message, source, step, favoriteSection, favoriteIds, favoriteFilter, sourceError, bundles, bundleId, clipboard,
-    room, furniture, selectedCount, canEdit, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, change, copy, applyBundle }
+  return { state, busy, error, message, source, step, favoriteSection, favoriteIds, favoriteFilter, favoriteScope, sourceError, bundles, bundleId, products, clipboard,
+    room, furniture, selectedCount, canEdit, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, upsertBundle, removeBundle, change, copy, applyBundle }
 }
