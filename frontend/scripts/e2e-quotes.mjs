@@ -34,13 +34,17 @@ try {
   const errors = []
   const exportBodies = []
   const confirmBodies = []
+  const matchBodies = []
   let exportFails = false
   let confirmFails = false
+  let matchFails = false
+  let matchResponse = null
   let downloads = 0
   // 楼层方案确认状态：null = 从未确认；current:false = 已失效；current:true = 有效
   let proposalConfirmation = null
   page.on('pageerror', error => errors.push(error.message))
   page.on('download', () => { downloads++ })
+  const waitForMatch = dialog => dialog.locator('[data-testid="quotation-confirm-button"][data-checking="false"]').waitFor()
 
   const project = {
     projectId: 'PROJ-1', name: '报价测试项目', customerRequirements: '', requirementsRevision: 1,
@@ -75,6 +79,11 @@ try {
     if (path === '/api/v1/office/projects' && request.method() === 'GET') return respond([project])
     if (path === '/api/v1/office/projects/PROJ-1/quotation/preview') return respond({ ...preview, proposalConfirmationIds: previewSources ?? (proposalConfirmation?.current ? { 'FLOOR-1': proposalConfirmation.confirmationId } : {}) })
     if (path === '/api/v1/office/projects/PROJ-1/quotation/latest') return respond(null)
+    if (path === '/api/v1/office/projects/PROJ-1/quotation/confirmed-match' && request.method() === 'POST') {
+      matchBodies.push(request.postDataJSON())
+      if (matchFails) return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 500, message: '模拟核对失败' }) })
+      return respond(matchResponse || { matched: false, quotationId: null, revision: null, createdAt: null })
+    }
     if (path === '/api/v1/office/projects/PROJ-1/quotation/export' && request.method() === 'POST') {
       exportBodies.push(request.postDataJSON())
       if (exportFails) return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 400, message: '模拟导出失败' }) })
@@ -146,6 +155,7 @@ try {
   await page.getByRole('button', { name: '确认报价', exact: true }).click()
   const dialog = page.getByTestId('quotation-preview-dialog')
   await dialog.waitFor()
+  await waitForMatch(dialog)
   assert.equal(confirmBodies.length, 0)
   assert.match(await dialog.innerText(), /额外服务费/)
   assert.match(await dialog.innerText(), /加急费/)
@@ -179,6 +189,8 @@ try {
   assert.match(download.suggestedFilename(), /报价测试项目-报价单\.xlsx$/)
   assert.deepEqual(exportBodies[0], expectedPayload)
   await dialog.waitFor()
+  await waitForMatch(dialog)
+  assert.deepEqual(matchBodies[0], expectedPayload, '核对与导出使用同一冻结载荷')
 
   await dialog.getByRole('button', { name: '确认', exact: true }).click()
   await page.getByText(/已确认报价 QT-MOCK-1/).waitFor()
@@ -188,6 +200,7 @@ try {
 
   await page.getByRole('button', { name: '确认报价', exact: true }).click()
   await dialog.waitFor()
+  await waitForMatch(dialog)
   exportFails = true
   await dialog.getByRole('button', { name: '下载 Excel', exact: true }).click()
   await dialog.getByRole('alert').filter({ hasText: '模拟导出失败' }).waitFor()
@@ -198,6 +211,7 @@ try {
 
   await page.getByRole('button', { name: '确认报价', exact: true }).click()
   await dialog.waitFor()
+  await waitForMatch(dialog)
   confirmFails = true
   await dialog.getByRole('button', { name: '确认', exact: true }).click()
   await dialog.getByRole('alert').filter({ hasText: '模拟确认失败' }).waitFor()
@@ -208,6 +222,7 @@ try {
   // 冻结草稿后别处重新确认方案：提交保持旧 ID，服务端拒绝；重新试算才绑定新 ID。
   await confirmButton.click()
   await dialog.waitFor()
+  await waitForMatch(dialog)
   proposalConfirmation = { ...proposalConfirmation, confirmationId: 'PROP-2', canvasRevision: 9 }
   await dialog.getByRole('button', { name: '确认', exact: true }).click()
   await dialog.getByRole('alert').filter({ hasText: '方案已变化，请重新试算' }).waitFor()
@@ -223,19 +238,50 @@ try {
   await blockers.waitFor({ state: 'detached' })
   await confirmButton.click()
   await dialog.waitFor()
+  await waitForMatch(dialog)
   await dialog.getByRole('button', { name: '确认', exact: true }).click()
   await dialog.waitFor({ state: 'detached' })
   assert.equal(confirmBodies.at(-1).proposalConfirmationIds['FLOOR-1'], 'PROP-2')
 
+  // 核对接口失败时静默回退为未匹配，确认仍可用
+  matchFails = true
+  await confirmButton.click()
+  await dialog.waitFor()
+  await waitForMatch(dialog)
+  assert.equal(await dialog.getByRole('button', { name: '确认', exact: true }).isDisabled(), false)
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  matchFails = false
+
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: '确认报价', exact: true }).click()
   await dialog.waitFor()
+  await waitForMatch(dialog)
   assert.equal(await dialog.getByRole('button', { name: '下载 Excel', exact: true }).isVisible(), true)
   assert.equal(await dialog.getByRole('button', { name: '确认', exact: true }).isVisible(), true)
   await page.screenshot({ path: `${outDir}/02-quotation-mobile.png`, animations: 'disabled' })
   await dialog.getByRole('button', { name: '取消', exact: true }).click()
+
+  // 已确认版本识别：匹配时禁用确认并展示版本与时间
+  matchResponse = { matched: true, quotationId: 'QT-OLD', revision: 3, createdAt: '2026-11-18T15:01:00.000+08:00' }
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await page.getByRole('button', { name: '确认报价', exact: true }).click()
+  await dialog.waitFor()
+  await waitForMatch(dialog)
+  assert.deepEqual(await dialog.locator('footer button').allTextContents(), ['已确认', '取消'])
+  const confirmedButton = dialog.getByRole('button', { name: '已确认', exact: true })
+  assert.equal(await confirmedButton.isDisabled(), true, '已确认报价不能重复确认')
+  const confirmedMeta = dialog.getByTestId('quotation-confirmed-meta')
+  assert.match(await confirmedMeta.innerText(), /第 3 版/)
+  assert.match(await confirmedMeta.innerText(), /2026-11-18 15:01:00/)
+  assert.equal(await dialog.getByRole('button', { name: '下载 Excel', exact: true }).isDisabled(), false)
+  assert.equal(await dialog.getByRole('button', { name: '取消', exact: true }).isDisabled(), false)
+  assert.deepEqual(matchBodies.at(-1), confirmBodies.at(-1), '核对与确认使用同一冻结载荷')
+  await page.screenshot({ path: `${outDir}/03-quotation-confirmed.png`, animations: 'disabled' })
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  matchResponse = null
+
   assert.deepEqual(errors, [])
-  console.log('报价 UI 通过：方案确认门禁（未确认/已失效禁用确认）、多项费用增删与合计、居中 Excel 预览、冻结草稿、下载/确认同载荷、取消与失败保留、窄屏可用。全部 API 模拟。')
+  console.log('报价 UI 通过：方案确认门禁（未确认/已失效禁用确认）、多项费用增删与合计、居中 Excel 预览、冻结草稿、下载/确认同载荷、取消与失败保留、窄屏可用、已确认版本识别。全部 API 模拟。')
 } catch (failure) {
   throw failure
 } finally {

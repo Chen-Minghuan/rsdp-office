@@ -311,6 +311,14 @@ export interface ProjectQuotationLatest {
   createdAt: string
 }
 
+/** 当前报价草稿与最近一次已确认报价的比对结果；未匹配时仅 matched=false。 */
+export interface ProjectQuotationMatch {
+  matched: boolean
+  quotationId: string | null
+  revision: number | null
+  createdAt: string | null
+}
+
 export interface ConfirmQuotationLine {
   floorId: string
   zoneId: string | null

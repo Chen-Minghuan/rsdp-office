@@ -98,6 +98,12 @@
 - 部门合并报价与真实导出链路验收（现有 CSV 导出仍是方案清单口径）。
 - 变更联动：空间/布局/商品变化后把有效报价置为 `STALE` 并提示重算。
 
+## 2026-11-30 确认草稿匹配与弹窗版本
+
+- 新增只读 `POST /api/v1/office/projects/{projectId}/quotation/confirmed-match`：后端只读取当前 `CONFIRMED` 主记录及其 `office_quotation_line`，并比对项目、计价参数、总额、有序费用与明细快照；查询读取失败时按未匹配返回。正式确认仍独立执行服务端校验。
+- 修复报价预览弹窗永久停在核对状态：Vue `ref` 包装草稿造成原始对象与代理对象身份不等，异步结果被丢弃。现在以请求序号和项目 ID 保护响应；核对结束后匹配时显示版本/创建时间并禁用确认，未匹配或读取失败时恢复确认。
+- 验证：`pnpm build` 通过；`pnpm e2e:quotes` 通过，全部 API 模拟；Java 专项 `ProjectQuotationServiceTest` + `ProjectQuotationMatcherTest` 共 40 项通过；`git diff --check` 通过。未运行真实 Office 数据库及经销商业务链路。
+
 
 ## 2026-11-27 方案来源绑定
 

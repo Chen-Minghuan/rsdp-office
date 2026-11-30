@@ -5,6 +5,7 @@ import { createUuid } from '~/utils/uuid'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import type {
   ConfirmQuotationRequest,
+  ProjectQuotationMatch,
   ProjectQuotationPreview,
   ProjectQuotationRecord,
   QuotationFee,
@@ -67,6 +68,11 @@ const confirming = ref(false)
 const downloading = ref(false)
 const dialogError = ref('')
 const draft = ref<QuotationDraft | null>(null)
+const confirmedMatch = ref<ProjectQuotationMatch | null>(null)
+const matchChecking = ref(false)
+let matchRead = 0
+const confirmedRevision = computed(() => confirmedMatch.value?.matched ? confirmedMatch.value.revision : null)
+const confirmedAt = computed(() => confirmedMatch.value?.matched ? confirmedMatch.value.createdAt : null)
 // 各楼层方案确认状态：显式 null = 从未确认；!current = 已失效；键缺失 = 读取失败按未知处理（后端权威拦截兜底）
 const floorConfirmations = ref<Record<string, ProposalConfirmation | null>>({})
 const confirmationsLoading = ref(false)
@@ -128,6 +134,7 @@ watch(projectId, (value, previous) => {
     ++previewRead
     ++confirmationRead
     draft.value = null
+    resetMatchCheck()
     notice.value = ''
     dialogError.value = ''
     floorConfirmations.value = {}
@@ -168,6 +175,7 @@ async function loadPreview() {
   loading.value = true
   error.value = ''
   draft.value = null
+  resetMatchCheck()
   try {
     const result = await api.previewProjectQuotation(requestProject, mode.value, currentPricingValue())
     if (read !== previewRead || requestProject !== projectId.value) return
@@ -268,10 +276,17 @@ function normalizedFees() {
   return normalized
 }
 
+function resetMatchCheck() {
+  ++matchRead
+  matchChecking.value = false
+  confirmedMatch.value = null
+}
+
 function openConfirmation() {
   error.value = ''
   notice.value = ''
   dialogError.value = ''
+  resetMatchCheck()
   try {
     if (!preview.value || !projectId.value || !rows.value.length || loading.value || confirmationsLoading.value) return
     if (blockedFloors.value.length) {
@@ -305,7 +320,7 @@ function openConfirmation() {
     }))
     const goodsTotal = roundMoney(frozenRows.reduce((sum, row) => sum + (row.subtotal || 0), 0))
     const feeTotal = roundMoney(normalized.reduce((sum, fee) => sum + (fee.amount || 0), 0))
-    draft.value = {
+    const frozen: QuotationDraft = {
       proposalConfirmationIds: { ...preview.value.proposalConfirmationIds },
       projectId: projectId.value,
       projectName: preview.value.projectName,
@@ -319,13 +334,37 @@ function openConfirmation() {
       feeTotal,
       grandTotal: roundMoney(goodsTotal + feeTotal),
     }
+    draft.value = frozen
+    void checkConfirmedMatch(frozen)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '请检查报价内容'
   }
 }
 
+async function checkConfirmedMatch(active: QuotationDraft) {
+  const read = ++matchRead
+  const requestProject = active.projectId
+  matchChecking.value = true
+  confirmedMatch.value = null
+  try {
+    const result = await api.matchProjectQuotation(requestProject, draftPayload(active))
+    if (read !== matchRead || requestProject !== projectId.value) return
+    confirmedMatch.value = result.matched ? result : null
+  } catch {
+    // 核对失败按未匹配处理；确认接口会再次权威判定，不阻塞用户。
+    if (read === matchRead && requestProject === projectId.value) {
+      confirmedMatch.value = null
+    }
+  } finally {
+    if (read === matchRead && requestProject === projectId.value) {
+      matchChecking.value = false
+    }
+  }
+}
+
 function closeConfirmation() {
   if (confirming.value || downloading.value) return
+  resetMatchCheck()
   draft.value = null
   dialogError.value = ''
 }
@@ -349,13 +388,14 @@ function draftPayload(active: QuotationDraft): ConfirmQuotationRequest {
 
 async function confirmQuotation() {
   const active = draft.value
-  if (!active || confirming.value) return
+  if (!active || confirming.value || matchChecking.value || confirmedMatch.value?.matched) return
   confirming.value = true
   dialogError.value = ''
   try {
     record.value = await api.confirmProjectQuotation(active.projectId, draftPayload(active))
     notice.value = `已确认报价 ${record.value.quotationId}（第 ${record.value.revision} 版）`
     draft.value = null
+    resetMatchCheck()
   } catch (cause) {
     dialogError.value = cause instanceof Error ? cause.message : '确认报价失败'
   } finally {
@@ -697,6 +737,9 @@ function modeLabel() {
         :confirming="confirming"
         :downloading="downloading"
         :error="dialogError"
+        :confirmed-revision="confirmedRevision"
+        :confirmed-at="confirmedAt"
+        :checking-confirmed="matchChecking"
         @confirm="confirmQuotation"
         @cancel="closeConfirmation"
         @download="downloadQuotation"

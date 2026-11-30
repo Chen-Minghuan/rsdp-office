@@ -4,8 +4,10 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.ConfirmProjectQuotationRequest;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationLatestDto;
+import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationMatchDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationPreviewDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationRecordDto;
+import com.rsdp.officeproduct.importer.office.dto.QuotationFeeDto;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
 import com.rsdp.officeproduct.importer.office.entity.OfficeQuotation;
 import com.rsdp.officeproduct.importer.office.entity.OfficeQuotationLine;
@@ -76,6 +78,11 @@ public class ProjectQuotationService {
                 .eq("project_id", projectId).last("FOR UPDATE")) == null) {
             throw new BusinessException("项目不存在");
         }
+        // 内容与最近一次确认完全一致时直接返回已有版本，避免重复生成 revision。
+        Existing existing = findMatchingExisting(projectId, draft, sources);
+        if (existing != null) {
+            return recordAssembler.assemble(existing.quotation(), existing.rows(), existing.fees());
+        }
         OfficeQuotation previous = findLatest(projectId, false);
         int revision = previous == null || previous.getRevision() == null ? 1 : previous.getRevision() + 1;
         String quotationId = "QT-" + UUID.randomUUID().toString().replace("-", "");
@@ -107,6 +114,63 @@ public class ProjectQuotationService {
     public ProjectQuotationRecordDto previewConfirmation(String projectId, ConfirmProjectQuotationRequest request) {
         ProjectQuotationDraftBuilder.Draft draft = draftBuilder.build(requireProjectAccess(projectId), request);
         return recordAssembler.assemble(draft.quotation(), draft.rows(), draft.fees());
+    }
+
+    /** 核对当前草稿是否已与最近一次 CONFIRMED 报价完全一致；只读，不落库。 */
+    @Transactional(readOnly = true)
+    public ProjectQuotationMatchDto confirmedMatch(String projectId, ConfirmProjectQuotationRequest request) {
+        OfficeDesignProject project = requireProjectAccess(projectId);
+        ProjectQuotationDraftBuilder.Draft draft = draftBuilder.build(project, request);
+        Existing existing;
+        try {
+            existing = findMatchingExisting(projectId, draft, null);
+        } catch (RuntimeException unreadableRecord) {
+            // 弹窗只读核对失败按未匹配处理；正式确认仍保留数据库异常并回滚。
+            existing = null;
+        }
+        ProjectQuotationMatchDto match = new ProjectQuotationMatchDto();
+        if (existing != null) {
+            match.setMatched(true);
+            match.setQuotationId(existing.quotation().getQuotationId());
+            match.setRevision(existing.quotation().getRevision());
+            match.setCreatedAt(existing.quotation().getCreatedAt());
+        }
+        return match;
+    }
+
+    /**
+     * 查找与草稿完全一致的最近 CONFIRMED 报价。
+     * sources 为空时只比可见数据（弹窗核对）；非空时还要求方案确认来源一致（确认幂等）。
+     */
+    private Existing findMatchingExisting(String projectId,
+                                          ProjectQuotationDraftBuilder.Draft draft,
+                                          Map<String, String> sources) {
+        try {
+            OfficeQuotation confirmed = findLatest(projectId, true);
+            if (confirmed == null) {
+                return null;
+            }
+            List<OfficeQuotationLine> rows = quotationLineMapper.findByQuotationId(confirmed.getQuotationId());
+            List<QuotationFeeDto> fees = StringUtils.hasText(confirmed.getFeesJson())
+                ? recordAssembler.readFees(confirmed.getFeesJson())
+                : List.of();
+            if (!ProjectQuotationMatcher.matches(draft, confirmed, rows, fees)) {
+                return null;
+            }
+            if (sources != null && !ProjectQuotationMatcher.sameSources(
+                    sources, recordAssembler.readProposalSources(confirmed.getProposalConfirmationsJson()))) {
+                return null;
+            }
+            return new Existing(confirmed, rows, fees);
+        } catch (BusinessException unreadableSnapshot) {
+            // 历史 JSON 损坏时按未匹配处理，不阻塞下一次正常确认。
+            return null;
+        }
+    }
+
+    private record Existing(OfficeQuotation quotation,
+                            List<OfficeQuotationLine> rows,
+                            List<QuotationFeeDto> fees) {
     }
 
     public ProjectQuotationRecordDto latest(String projectId) {

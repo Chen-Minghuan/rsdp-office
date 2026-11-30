@@ -1,6 +1,6 @@
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection } from '~/types/moduleRecommendation'
 import type { LayoutReferenceMark } from '~/types/layoutPlanning'
-import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ConfirmQuotationRequest } from '~/types/office'
+import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
 import { FILTER_KEYS } from '~/utils/productFilter'
 import type { FavoriteFolder, ProjectFavoriteState } from '~/types/favorites'
@@ -361,6 +361,17 @@ export function useOfficeApi() {
     return await request<ProjectQuotationRecord>('POST', `/api/v1/office/projects/${projectId}/quotation/confirm`, payload)
   }
 
+  /** 核对草稿是否已与最近一次确认报价完全一致；只读，不落库。 */
+  async function matchProjectQuotation(projectId: string, payload: ConfirmQuotationRequest): Promise<ProjectQuotationMatch> {
+    return await request<ProjectQuotationMatch>(
+      'POST',
+      `/api/v1/office/projects/${projectId}/quotation/confirmed-match`,
+      payload,
+      undefined,
+      15_000,
+    )
+  }
+
   /** 导出当前编辑稿；业务错误可能以 JSON 返回，不能误保存为 Excel。 */
   async function exportProjectQuotation(projectId: string, payload: ConfirmQuotationRequest): Promise<Blob> {
     const blob = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${projectId}/quotation/export`), {
@@ -645,6 +656,7 @@ export function useOfficeApi() {
     exportProposal,
       previewProjectQuotation,
     confirmProjectQuotation,
+    matchProjectQuotation,
     exportProjectQuotation,
     exportLatestProjectQuotation,
     latestProjectQuotation,

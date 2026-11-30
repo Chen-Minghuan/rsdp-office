@@ -13,6 +13,9 @@ const props = defineProps<{
   confirming: boolean
   downloading: boolean
   error: string
+  confirmedRevision: number | null
+  confirmedAt: string | null
+  checkingConfirmed: boolean
 }>()
 
 const emit = defineEmits<{
@@ -23,11 +26,23 @@ const emit = defineEmits<{
 
 const dialog = ref<HTMLElement | null>(null)
 const busy = computed(() => props.confirming || props.downloading)
+const confirmed = computed(() => props.confirmedRevision !== null && props.confirmedAt !== null)
+const confirmDisabled = computed(() => busy.value || props.checkingConfirmed || confirmed.value)
+const confirmLabel = computed(() => props.confirming ? '确认中…' : props.checkingConfirmed ? '核对中…' : confirmed.value ? '已确认' : '确认')
+const confirmedTime = computed(() => (props.confirmedAt || '')
+  .replace('T', ' ')
+  .replace(/\.\d+(?=(?:Z|[+-]\d{2}:?\d{2})?$)/, '')
+  .replace(/(?:Z|[+-]\d{2}:?\d{2})$/, ''))
 
 onMounted(() => dialog.value?.focus())
 
 function cancel() {
   if (!busy.value) emit('cancel')
+}
+
+function confirm() {
+  if (confirmDisabled.value) return
+  emit('confirm')
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -133,11 +148,25 @@ function amount(value: number | null | undefined) {
         </div>
 
         <p v-if="error" role="alert" class="mx-4 mb-3 border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{{ error }}</p>
-        <footer class="flex justify-end gap-2 border-t border-line px-4 py-3">
-          <button type="button" class="bg-bronze px-5 py-2 text-sm text-white disabled:opacity-50" :disabled="busy" @click="emit('confirm')">
-            {{ confirming ? '确认中…' : '确认' }}
-          </button>
-          <button type="button" class="border border-line px-5 py-2 text-sm text-[#5f5b56] disabled:opacity-50" :disabled="busy" @click="cancel">取消</button>
+        <footer class="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3">
+          <p v-if="checkingConfirmed" data-testid="quotation-match-checking" class="text-xs text-muted">正在核对已确认版本…</p>
+          <p v-else-if="confirmed" data-testid="quotation-confirmed-meta" class="text-xs text-muted">
+            第 {{ confirmedRevision }} 版 · 确认于 {{ confirmedTime }}
+          </p>
+          <span v-else />
+          <div class="ml-auto flex shrink-0 gap-2">
+            <button
+              type="button"
+              data-testid="quotation-confirm-button"
+              :data-checking="checkingConfirmed ? 'true' : 'false'"
+              class="bg-bronze px-5 py-2 text-sm text-white disabled:opacity-50"
+              :disabled="confirmDisabled"
+              @click="confirm"
+            >
+              {{ confirmLabel }}
+            </button>
+            <button type="button" class="border border-line px-5 py-2 text-sm text-[#5f5b56] disabled:opacity-50" :disabled="busy" @click="cancel">取消</button>
+          </div>
         </footer>
       </section>
     </div>
