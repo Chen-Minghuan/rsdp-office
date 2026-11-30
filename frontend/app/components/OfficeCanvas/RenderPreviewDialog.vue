@@ -4,7 +4,7 @@ import { renderPreviewSnapshot, renderSnapshotKey, renderPreviewActive } from '~
 import { createUuid } from '~/utils/uuid'
 
 const show = defineModel<boolean>('show', { default: false })
-const props = defineProps<{ formal?: boolean; confirmationId?: string; initialStyle?: string; initialPreviewId?: string }>()
+const props = defineProps<{ formal?: boolean; canGenerate: boolean; confirmationId?: string; initialStyle?: string; initialPreviewId?: string }>()
 const dialogElement = ref<HTMLElement | null>(null)
 const store = useOfficeStore()
 const auth = useAuth()
@@ -31,6 +31,15 @@ const selectedId = ref('')
 const selected = computed(() => jobs.value.find(item => item.previewId === selectedId.value) || jobs.value[0])
 const loading = ref(false), submitting = ref(false), error = ref(''), notice = ref('')
 const ready = computed(() => snapshot.value?.zone.reviewUnit === 'mm' && (snapshot.value?.furniture.length || 0) > 0 && (!props.formal || !!props.confirmationId))
+const retryProblem = computed(() => {
+  const job = selected.value
+  if (job?.purpose !== 'CONFIRMED_SCHEME') return ''
+  if (!props.formal) return '请在产品选型的「生成记录」中重试正式效果图。'
+  if (job.stale || !props.confirmationId || job.confirmationId !== props.confirmationId) {
+    return '此记录绑定的方案已失效，请确认当前方案后生成新的效果图。'
+  }
+  return ''
+})
 const measuredSpacing = ref<RenderFurnitureSpacing | null>(null)
 const measuringSpacing = ref(false)
 const spacingError = ref('')
@@ -178,7 +187,7 @@ async function load() {
 }
 
 async function generate() {
-  if (submitting.value || !ready.value || !style.value.trim() || activeCurrent.value) return
+  if (!props.canGenerate || submitting.value || !ready.value || !style.value.trim() || activeCurrent.value) return
   const ticket = sequence, expectedKey = currentKey.value, storageKey = pendingStorageKey()
   const revision = store.canvasRevision
   const expectedSnapshot = JSON.parse(JSON.stringify(snapshot.value))
@@ -193,7 +202,7 @@ async function generate() {
     // Flush a copy; backend compares both the revision and the selected room snapshot.
     await useOfficeApi().saveCanvas({ objects: JSON.parse(JSON.stringify(store.objects)), files: JSON.parse(JSON.stringify(store.files)),
       mode: store.canvasMode, designZoneId: store.designZoneId, revision, blank: store.blank })
-    if (ticket !== sequence || expectedKey !== currentKey.value || !show.value) return
+    if (ticket !== sequence || expectedKey !== currentKey.value || !show.value || !props.canGenerate) return
     const job = await api.create(request)
     try { sessionStorage.removeItem(storageKey) } catch {}
     if (ticket !== sequence || !show.value) return
@@ -203,6 +212,10 @@ async function generate() {
     schedule(ticket)
   } catch (failure) { if (ticket === sequence) error.value = message(failure) }
   finally { submitting.value = false }
+}
+
+function retrySelected() {
+  if (!retryProblem.value) void generate()
 }
 
 async function download(job: RenderPreview) {
@@ -264,9 +277,10 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
             <button class="rounded-lg border border-line px-3 py-2 text-xs disabled:opacity-50" :disabled="!ready || measuringSpacing" @click="measureSpacing">{{ measuringSpacing ? '正在测量…' : '测量已保存的家具间距' }}</button>
             <p v-if="spacingError" role="status" class="render-hint">{{ spacingError }}</p>
             <OfficeCanvasRenderFurnitureSpacing v-if="measuredSpacing" :spacing="measuredSpacing" data-testid="render-current-spacing" />
-            <button class="render-primary" :disabled="!ready || submitting || activeCurrent || !style.trim()" @click="generate">{{ submitting ? '正在理解商品并提交…' : activeCurrent ? '当前布局正在生成…' : props.formal ? '生成方案效果图' : '生成效果预览' }}</button>
-            <p v-if="!ready" class="render-hint">{{ props.formal && !props.confirmationId ? '请到项目清单确认当前楼层方案。' : '请先校准当前空间，并摆放家具。' }}</p>
-            <p v-if="pending && !submitting" class="render-hint">上次提交结果可能未知。保持参数重试会查询同一生成请求；改动参数会创建新任务。</p>
+            <button v-if="props.canGenerate" class="render-primary" :disabled="!ready || submitting || activeCurrent || !style.trim()" @click="generate">{{ submitting ? '正在理解商品并提交…' : activeCurrent ? '当前布局正在生成…' : props.formal ? '生成方案效果图' : '生成效果预览' }}</button>
+            <p v-if="!props.canGenerate" class="render-hint">只读成员可查看生成记录。</p>
+            <p v-else-if="!ready" class="render-hint">{{ props.formal && !props.confirmationId ? '请到项目清单确认当前楼层方案。' : '请先校准当前空间，并摆放家具。' }}</p>
+            <p v-if="props.canGenerate && pending && !submitting" class="render-hint">上次提交结果可能未知。保持参数重试会查询同一生成请求；改动参数会创建新任务。</p>
             <div class="render-history-heading"><strong>生成记录</strong><button :disabled="loading || submitting" @click="load">刷新记录</button></div>
             <p v-if="loading" role="status" class="render-hint">正在读取记录…</p>
             <p v-else-if="!jobs.length" class="render-hint">尚无效果预览</p>
@@ -306,7 +320,11 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
               <p v-if="stale(selected)" class="render-outdated" role="status">此图绑定生成时的布局快照，仅作为历史预览。</p>
               <img v-if="selected.status === 'SUCCEEDED' && selected.imageUrl" class="render-image" :src="api.imageUrl(selected.imageUrl)" :alt="selected.zoneName + (selected.purpose === 'CONFIRMED_SCHEME' ? '方案效果图' : '概念效果图')">
               <div v-else-if="renderPreviewActive(selected.status)" class="render-wait" role="status"><div class="render-spinner"></div><strong>{{ statusText(selected.status) }}，请稍候</strong><p>可关闭窗口继续排版，稍后打开查看。</p></div>
-              <div v-else class="render-wait"><strong>本次生成未完成</strong><p>{{ selected.errorMessage || '请重试生成' }}</p><button class="render-primary" :disabled="submitting || !ready || activeCurrent" @click="generate">按当前布局重试生成</button></div>
+              <div v-else class="render-wait">
+                <strong>本次生成未完成</strong><p>{{ selected.errorMessage || '请重试生成' }}</p>
+                <p v-if="props.canGenerate && retryProblem" class="render-hint">{{ retryProblem }}</p>
+                <button v-else-if="props.canGenerate" class="render-primary" :disabled="submitting || !ready || activeCurrent" @click="retrySelected">按当前布局重试生成</button>
+              </div>
               <div v-if="selected.status === 'SUCCEEDED'" class="render-actions"><span>AI 生成 · 概念预览 · {{ selected.model }}</span><button @click="download(selected)">下载图片</button></div>
               <details v-if="selected.productReferences?.furnitureBindings?.length" class="render-reference" data-testid="render-fp-bindings"><summary>查看本次 F/P 商品映射与地面坐标</summary><div class="render-hint"><template v-for="binding in selected.productReferences.furnitureBindings" :key="binding.referenceId"><p><strong>{{ binding.referenceId }} → {{ binding.productReferenceId || '未绑定商品' }}</strong>　{{ binding.type }} · {{ binding.location }}</p><p v-if="selected.productReferences.spatialControl?.furniture.find(item => item.F === binding.referenceId)" class="render-coordinate">世界中心 {{ selected.productReferences.spatialControl.furniture.find(item => item.F === binding.referenceId)?.worldCenterMm.join(', ') }} mm · 旋转 {{ binding.rotation }}° · 平面地面中心 {{ selected.productReferences.spatialControl.furniture.find(item => item.F === binding.referenceId)?.plan.groundCenter1000.join(', ') }} · 白模地面中心 {{ selected.productReferences.spatialControl.furniture.find(item => item.F === binding.referenceId)?.guide.groundCenter1000.join(', ') }}</p></template><p>坐标范围均为 0～1000；地面中心不是家具顶部或标签位置。编号不应出现在最终效果图中。</p></div></details>
               <details v-if="selected.productReferences?.spatialControl?.layoutSemantics?.length" class="render-reference" data-testid="render-layout-semantics"><summary>查看程序识别的排列特征</summary><div class="render-hint"><p v-for="(fact, index) in selected.productReferences.spatialControl.layoutSemantics" :key="index">{{ fact.description }}</p></div></details>
