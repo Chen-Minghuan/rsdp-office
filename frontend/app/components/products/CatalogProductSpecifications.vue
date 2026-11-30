@@ -15,6 +15,7 @@ const props = defineProps<{
     status?: string
   }[]
   hasProductMaterial?: boolean
+  priceLabel?: string
 }>()
 
 const selectedId = ref('')
@@ -72,7 +73,7 @@ const packaging = computed(() => {
           <dd class="mt-1 break-words text-sm font-medium">{{ selected.material || (hasProductMaterial ? '见商品资料' : '—') }}</dd>
         </div>
         <div v-if="selected.referencePrice !== undefined" class="min-w-0">
-          <dt class="text-xs text-muted">参考价</dt>
+          <dt class="text-xs text-muted">{{ priceLabel || '参考价' }}</dt>
           <dd class="mt-1 break-words text-sm font-semibold tabular-nums" :class="selected.referencePrice == null ? 'text-muted' : 'text-accent-ink'">
             {{ localReferencePrice(selected.referencePrice) }}
           </dd>

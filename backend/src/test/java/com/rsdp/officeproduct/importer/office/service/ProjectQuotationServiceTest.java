@@ -31,6 +31,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -40,6 +41,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -49,6 +51,9 @@ import static org.mockito.Mockito.when;
  */
 class ProjectQuotationServiceTest {
 
+    private final LocalOfficeProductCatalog localProducts = mock(LocalOfficeProductCatalog.class);
+    private final OfficeCatalogLinks links = mock(OfficeCatalogLinks.class);
+    private final SharedCatalogService visibility = mock(SharedCatalogService.class);
     private static final String PROJECT_ID = "PROJ-1";
     private static final String FLOOR_ID = "FLOOR-1";
 
@@ -91,6 +96,85 @@ class ProjectQuotationServiceTest {
         assertEquals(0, preview.getTotals().getMissingFactoryPriceLines());
         assertAmount("588", preview.getTotals().getFactoryTotal());
         assertAmount("735", preview.getTotals().getDealTotal());
+    }
+
+    @Test
+    void quotesLocalReferencePriceDirectlyAndRechecksItBeforeConfirmation() {
+        stubScenario(true);
+        var local = product("V-DESK", "OFFICE-LOCAL-P1", "本地办公桌", "标准款");
+        local.setPrice(new BigDecimal("1280.00"));
+        when(localProducts.byVariantReferences(any())).thenReturn(Map.of(local.getId(), local));
+        var service = service();
+        for (String mode : List.of("COEFFICIENT", "MARGIN")) {
+            var preview = service.preview(PROJECT_ID, mode, null);
+            var line = preview.getFloors().getFirst().getSpaces().getFirst().getLines().getFirst();
+            assertNull(line.getFactoryPrice());
+            assertAmount("1280.00", line.getUnitPrice());
+            assertAmount("2560.00", line.getSubtotal());
+        }
+        verify(catalogGateway, never()).getFactoryPrices("RSPU-DESK");
+        verify(catalogGateway, never()).getFactoryPrices("OFFICE-LOCAL-P1");
+        var line = confirmLine("V-DESK", 2, "1300");
+        line.setExpectedLocalReferencePrice(new BigDecimal("1280.00"));
+        var draft = request("COEFFICIENT", "1.25", "0", "0", List.of(line));
+        var record = service.confirm(PROJECT_ID, draft);
+        assertAmount("1300", record.getLines().getFirst().getUnitPrice());
+        assertNull(record.getLines().getFirst().getFactoryPrice());
+        local.setPrice(new BigDecimal("1400.00"));
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
+        assertAmount("1300", record.getLines().getFirst().getUnitPrice());
+
+        local.setPrice(BigDecimal.ZERO);
+        assertNull(service.previewConfirmation(PROJECT_ID, draft).getLines().getFirst().getUnitPrice());
+        assertThrows(BusinessException.class, () -> service.draftForExport(PROJECT_ID, draft));
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
+        verify(quotationMapper, times(1)).insert(any(com.rsdp.officeproduct.importer.office.entity.OfficeQuotation.class));
+    }
+
+    @Test
+    void coveredPublicReferenceCannotFetchPricesOrCreateANewQuotation() {
+        stubScenario(true);
+        when(links.hiddenRspuIds()).thenReturn(Set.of("RSPU-DESK"));
+        var service = service();
+        var draft = request("COEFFICIENT", "1.25", "0", "0", List.of(confirmLine("V-DESK", 1, null)));
+        assertNull(service.previewConfirmation(PROJECT_ID, draft).getLines().getFirst().getUnitPrice());
+        assertThrows(BusinessException.class, () -> service.draftForExport(PROJECT_ID, draft));
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
+        var budget = new QuotationCatalog(catalogGateway, localProducts, links, visibility);
+        assertEquals(Map.of(), budget.budgetPrices("full", Set.of("V-DESK")));
+        verify(catalogGateway, never()).retailPrices(anyString(), any());
+        verify(catalogGateway, never()).getFactoryPrices(anyString());
+        verify(quotationMapper, never()).insert(any(com.rsdp.officeproduct.importer.office.entity.OfficeQuotation.class));
+    }
+
+    @Test
+    void authenticatedOfficeQuotesUseOnlyTheAuthorizedPublicDisplayPrice() {
+        stubScenario(true);
+        when(links.usesOfficePrices()).thenReturn(true);
+        when(visibility.resolveViewMode()).thenReturn("full");
+        when(links.variantPrice("RSPU-DESK", "V-DESK")).thenReturn(new BigDecimal("1280.00"));
+        var service = service();
+        var line = service.preview(PROJECT_ID, "COEFFICIENT", new BigDecimal("1.25"))
+            .getFloors().getFirst().getSpaces().getFirst().getLines().getFirst();
+        assertNull(line.getFactoryPrice());
+        assertAmount("1280.00", line.getUnitPrice());
+        var budget = new QuotationCatalog(catalogGateway, localProducts, links, visibility);
+        assertAmount("1280.00", budget.budgetPrices("full", Set.of("V-DESK")).get("V-DESK"));
+        var quoteLine = confirmLine("V-DESK", 1, "1300");
+        quoteLine.setExpectedDisplayPrice(new BigDecimal("1280.00"));
+        var draft = request("COEFFICIENT", "1.25", "0", "0", List.of(quoteLine));
+        assertAmount("1300", service.confirm(PROJECT_ID, draft).getLines().getFirst().getUnitPrice());
+        when(links.variantPrice("RSPU-DESK", "V-DESK")).thenReturn(new BigDecimal("1380.00"));
+        assertThrows(BusinessException.class, () -> service.draftForExport(PROJECT_ID, draft));
+        when(links.variantPrice("RSPU-DESK", "V-DESK")).thenReturn(null);
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
+        var local = product("OFFICE-LOCAL-V-LOCAL", "OFFICE-LOCAL-P3", "本地椅", "标准款");
+        local.setPrice(new BigDecimal("850.00"));
+        when(localProducts.byVariantReferences(any())).thenReturn(Map.of(local.getId(), local));
+        when(links.hiddenRspuIds()).thenThrow(new BusinessException(503, "公共同款关系暂不可核对"));
+        assertEquals(Map.of("OFFICE-LOCAL-V-LOCAL", new BigDecimal("850.00")), budget.budgetPrices("full", Set.of("OFFICE-LOCAL-V-LOCAL", "V-DESK")));
+        verify(catalogGateway, never()).getFactoryPrices(anyString());
+        verify(catalogGateway, never()).retailPrices(anyString(), any());
     }
 
     @Test
@@ -280,6 +364,12 @@ class ProjectQuotationServiceTest {
         when(quotationLineMapper.findByQuotationId(stored.getQuotationId())).thenReturn(List.of(line.getValue()));
         assertEquals(stored, service.latest(PROJECT_ID));
 
+        when(links.hiddenRspuIds()).thenReturn(Set.of("RSPU-DESK"));
+        ProjectQuotationRecordDto historical = service.latest(PROJECT_ID);
+        assertNull(historical.getLines().getFirst().getFactoryPrice());
+        assertAmount("300", historical.getLines().getFirst().getUnitPrice());
+        assertAmount("194", line.getValue().getFactoryPrice());
+
         when(accessService.can(PROJECT_ID, OfficeProjectPermission.MARGIN_READ)).thenReturn(false);
         ProjectQuotationRecordDto restricted = service.latestForExport(PROJECT_ID);
         assertNull(restricted.getPricingMode());
@@ -362,11 +452,11 @@ class ProjectQuotationServiceTest {
     }
 
     private ProjectQuotationService service() {
-        QuotationCatalog catalog = new QuotationCatalog(catalogGateway, mock(LocalOfficeProductCatalog.class));
+        QuotationCatalog catalog = new QuotationCatalog(catalogGateway, localProducts, links, visibility);
         return new ProjectQuotationService(accessService, projectMapper, quotationMapper, quotationLineMapper,
             auditService, new ProjectQuotationPreviewBuilder(floorMapper, canvasMapper, cartMapper, catalog, json),
             new ProjectQuotationDraftBuilder(floorMapper, catalog), new QuotationRecordAssembler(json),
-            proposalConfirmations, floorMapper, floorLocks);
+            proposalConfirmations, floorMapper, floorLocks, links);
     }
 
     /** 一间楼层：清单里 2 张办公桌（空间 Z1），画布里 2 把会议椅（空间 Z2）。 */

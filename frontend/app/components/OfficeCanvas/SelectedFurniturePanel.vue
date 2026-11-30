@@ -112,7 +112,7 @@ function onReplaceModule(event: Event) {
           <div class="min-w-0">
             <div class="text-xs font-bold text-ink" data-testid="white-model-product-name">{{ product.name }}</div>
             <div class="mt-0.5 text-[10px] text-muted">{{ product.variant || '规格暂无数据' }}</div>
-            <div class="mt-0.5 text-xs text-bronze">{{ product.price > 0 ? money(product.price) : '待报价' }}</div>
+            <div class="mt-0.5 text-xs text-bronze">{{ liveProduct && liveProduct.price > 0 ? money(liveProduct.price) : '待报价' }}</div>
           </div>
         </div>
         <dl class="space-y-1 text-[11px]">

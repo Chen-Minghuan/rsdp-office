@@ -3,6 +3,7 @@ import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { money } from '~/utils/helpers'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
+import { localProductId } from '~/utils/catalogProductReference'
 import { PRODUCTS } from '~/utils/sample'
 import type { CartItem, FurnitureObject, Product, ProjectQuotationLatest, ProjectQuotationRecord, ZoneObject } from '~/types/office'
 import type { RenderPreview } from '~/types/renderPreview'
@@ -236,7 +237,9 @@ const spaces = computed<ProposalSpace[]>(() => {
     const key = item.zoneId || `cart-${item.zoneName || '未分区'}`
     const group = map.get(key) || { zoneId: key, name: item.zoneName || '未分区商品', category: '办公空间', status: '待确认' as const, note: '这些商品还没有绑定到已识别空间。', zone: null, modules: [], layoutObjects: [], total: 0, preview: false }
     const furniture = item.zoneId ? store.furnitureForZone(item.zoneId).find(entry => entry.productId === item.productId) || null : null
-    const product = findProduct(item.productId) || furniture?.productSelection?.product || null
+    const snapshot = furniture?.productSelection?.product
+    const product = findProduct(item.productId)
+      || (snapshot && localProductId(snapshot.rspuId || '') ? { ...snapshot, price: 0 } : null)
     const existing = group.modules.find(module => module.cartItem?.productId === item.productId || module.product?.id === item.productId)
     if (existing) {
       existing.qty += item.qty

@@ -639,6 +639,12 @@ export function useOfficeApi() {
     return await request<ProductDetail>('GET', `/api/v1/products/${rspuId}`)
   }
 
+  async function localProductReplacements(rspuId: string, variantId?: string) {
+    const query = variantId ? `?variantId=${encodeURIComponent(variantId)}` : ''
+    return await request<{ localProductId: string, localVariantId: string | null }[]>('GET',
+      `/api/v1/products/${encodeURIComponent(rspuId)}/local-replacements${query}`)
+  }
+
   return {
     recognizeLayoutReference,
     layoutReferenceSource,
@@ -723,5 +729,6 @@ export function useOfficeApi() {
     getSharedCatalogStatus,
     setWorkspaceSharedCatalog,
     getProduct,
+    localProductReplacements,
   }
 }

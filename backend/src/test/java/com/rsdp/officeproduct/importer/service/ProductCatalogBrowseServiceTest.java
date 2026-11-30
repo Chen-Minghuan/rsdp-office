@@ -11,6 +11,7 @@ import com.rsdp.officeproduct.importer.office.product.LocalCatalogReader;
 import com.rsdp.officeproduct.importer.office.product.LocalCatalogSearchService;
 import com.rsdp.officeproduct.importer.office.product.LocalProductModels.CatalogItem;
 import com.rsdp.officeproduct.importer.office.service.CurrentUserService;
+import com.rsdp.officeproduct.importer.office.service.OfficeCatalogLinks;
 import com.rsdp.officeproduct.importer.office.service.SharedCatalogService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -19,6 +20,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -34,7 +36,8 @@ class ProductCatalogBrowseServiceTest {
     private final CatalogProductFilterService advancedFilters = mock(CatalogProductFilterService.class);
     private final CatalogSmartSearchService smartSearch = mock(CatalogSmartSearchService.class);
     private final LocalCatalogSearchService localSearch = mock(LocalCatalogSearchService.class);
-    private final ProductCatalogBrowseService service = new ProductCatalogBrowseService(users, visibility, local, rsdp, advancedFilters, smartSearch, localSearch);
+    private final OfficeCatalogLinks links = mock(OfficeCatalogLinks.class);
+    private final ProductCatalogBrowseService service = new ProductCatalogBrowseService(users, visibility, local, rsdp, advancedFilters, smartSearch, localSearch, links);
     private static final String SEARCH_ID = "edabf540-8c0b-423d-83b0-9c177f1b8801";
 
     @ParameterizedTest
@@ -89,6 +92,22 @@ class ProductCatalogBrowseServiceTest {
         var page = service.page(1, 20, "", "", "", "", new CatalogProductPageRequest(), "");
         assertThat(page.sharedUnavailable()).isTrue();
         assertThat(page.rows()).extracting(row -> row.local().id()).containsExactly("local-0", "local-1");
+    }
+
+    @Test
+    void removesTheEntireConfirmedPublicProductBeforeCountsAndPaginationEvenWithoutLocalRows() {
+        seedLocal(0);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        when(links.hiddenRspuIds()).thenReturn(Set.of("shared-0"));
+        when(rsdp.listSharedCatalogForBrowse()).thenReturn(List.of(sharedRow(0), sharedRow(1), sharedRow(2)));
+
+        var first = service.page(1, 1, "", "", "", "", new CatalogProductPageRequest(), "");
+        var second = service.page(2, 1, "", "", "", "", new CatalogProductPageRequest(), "");
+        assertThat(first.total()).isEqualTo(2);
+        assertThat(first.catalogTotal()).isEqualTo(2);
+        assertThat(first.rows()).extracting(row -> row.shared().getRspuId()).containsExactly("shared-1");
+        assertThat(second.rows()).extracting(row -> row.shared().getRspuId()).containsExactly("shared-2");
+        verify(rsdp, never()).pageProducts(anyString(), anyInt(), anyInt(), anyString(), anyString(), isNull());
     }
 
     @Test

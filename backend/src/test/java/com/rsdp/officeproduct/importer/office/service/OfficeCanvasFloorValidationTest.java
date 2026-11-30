@@ -21,7 +21,7 @@ class OfficeCanvasFloorValidationTest {
     private final OfficeProjectAccessService access = mock(OfficeProjectAccessService.class);
     private final OfficeCanvasMapper canvases = mock(OfficeCanvasMapper.class);
     private final OfficeService service = new OfficeService(locks, projects, access, canvases, mock(OfficeCartMapper.class),
-        mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), new ObjectMapper(), mock(LocalOfficeProductCatalog.class));
+        mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), mock(OfficeCatalogLinks.class), new ObjectMapper(), mock(LocalOfficeProductCatalog.class));
 
     @Test void explicitLegacyFloorRemainsUsable() {
         var request = new SaveCanvasRequest();

@@ -166,11 +166,13 @@ Office 本地商品、规格和图片表沿用 RSDP 的款式与变体模型及�
 
 Office 私有商品图片使用本库的 `office_product_image_embedding`。保存后的图片由后台自动编码进入 pgvector，检索只在当前工作区查找有效商品和图片。私有查询 ID 绑定用户及工作区，支持公共库关闭后的搜款。模型、部署及验证见 [CAT-015](tasks/CAT-015-office-local-product-vectors.md)。
 
-排版选品按当前会话工作区读取本地有效规格，商品引用沿用 `OFFICE-LOCAL-<productId>`，变体 ID 原样保存。授权公共目录继续按现有开关读取。本地参考价用于方案参考金额，缺价可保存方案草稿。详见 [RECOMMEND-004](tasks/RECOMMEND-004-local-product-selection.md)。
+排版选品按当前会话工作区读取本地有效规格，商品引用沿用 `OFFICE-LOCAL-<productId>`，选品使用带同一前缀的规格引用。授权公共目录继续按现有开关读取。本地参考价用于方案参考金额，缺价可保存方案草稿。详见 [RECOMMEND-005](tasks/RECOMMEND-005-local-product-selection.md)。
 
 本地商品列表的 `search` 按名称和厂内型号匹配，分页行返回主图 ID，图片内容由单独的图片接口读取。列表、详情和图片继续按工作区隔离。列表和详情响应中的 `canWrite` 供界面显示录入和编辑操作，保存按当前服务端权限独立核验。
 
 本地商品保存和详情使用规格的可选 `referencePrice`，单位为人民币元。列表按有效规格返回 `minReferencePrice` 和 `multipleVariants`。规格未录入参考价时保留空值，正式供应报价继续由 RSDP 管理。
+
+排版选品按当前会话工作区读取本地有效规格，商品引用沿用 `OFFICE-LOCAL-<productId>`，选品使用带同一前缀的规格引用。授权公共目录继续按现有开关读取。本地参考价用于方案参考金额，缺价可保存方案草稿。详见 [RECOMMEND-005](tasks/RECOMMEND-005-local-product-selection.md)。
 
 Office Excel 预览中的规格沿用 `referencePrice`。模板提供「参考价（元）」列，供应商表支持按含义明确的表头识别或用 `REFERENCE_PRICE` 自定义选列。供应商预览 `variantEvidence[].referencePriceCell` 返回可空的原表定位。金额沿用规格保存接口的校验和权限。
 
@@ -326,3 +328,5 @@ RenderGenerationOptions 显式定义 A/B/C/D/E；缺省使用正式 E（完整�
 
 
 2026-11-27 个人组合条目返回明确的 `available`，读取和保存时按当前目录及会话工作区重新核验，不从名称或历史标记推断可用性。失效公共商品保留历史展示信息；不可访问的本地商品仅保留引用及数量，列表和保存响应均隐藏名称、规格和图片地址。旧组合 JSON 兼容读取，新增无效商品仍拒绝。详见 [商品库自选组合](tasks/CAT-011-self-select-combo.md#2026-11-27-合并后修复)。
+
+2026-11-30 [CAT-016 同款覆盖与本地报价](tasks/CAT-016-local-overlap-and-quotation.md)。Office 工作区用 RSDP 审核来源映射隐藏同款公共 RSPU 的所有规格。已确认的规格映射用于定位旧选品的本地对应规格。本地参考价和 RSDP 按工作区、规格明确授予的 Office 展示价直接进入预算和试算，确认报价与导出重新核价。方案确认与效果图场景比较忽略选品快照里的价格，兼容旧快照并保留原确认编号。历史成交价沿用确认快照。

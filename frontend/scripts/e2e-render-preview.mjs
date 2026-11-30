@@ -64,7 +64,10 @@ try {
       assert.equal(body.expectedSnapshot.zone.polygon.length, 6)
       assert.equal(body.expectedSnapshot.furniture[0].rotation, 90)
       assert.equal(body.expectedSnapshot.furniture[0].productId, boundProduct ? 'SKU-SELECTED' : '')
-      if (boundProduct) assert.equal(body.expectedSnapshot.furniture[0].productSelection.product.id, 'SKU-SELECTED')
+      if (boundProduct) {
+        assert.equal(body.expectedSnapshot.furniture[0].productSelection.product.id, 'SKU-SELECTED')
+        assert.equal(body.expectedSnapshot.furniture[0].productSelection.product.price, undefined)
+      }
       assert.equal(body.expectedSnapshot.furniture[0].layoutConfirmed, undefined)
       assert.deepEqual(body.expectedSnapshot.furniture[0].x, saved.objects[1].x)
       assert.equal(body.viewImage, undefined, '所有入口均使用后端45°家具定位结构图')

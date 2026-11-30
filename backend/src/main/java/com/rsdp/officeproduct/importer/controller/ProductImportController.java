@@ -6,6 +6,7 @@ import com.rsdp.officeproduct.importer.dto.response.CatalogProductPageDto;
 import com.rsdp.officeproduct.importer.dto.response.ProductDetailDto;
 import com.rsdp.officeproduct.importer.dto.response.ProductListItemDto;
 import com.rsdp.officeproduct.importer.office.service.OfficeCatalogAccess;
+import com.rsdp.officeproduct.importer.office.service.OfficeCatalogLinks;
 import com.rsdp.officeproduct.importer.service.ProductQueryService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -44,5 +45,11 @@ public class ProductImportController {
     @GetMapping("/{rspuId}")
     public Result<ProductDetailDto> getProduct(@PathVariable String rspuId) {
         return Result.ok(productQueryService.getProduct(rspuId));
+    }
+
+    @GetMapping("/{rspuId}/local-replacements")
+    public Result<List<OfficeCatalogLinks.Replacement>> localReplacements(@PathVariable String rspuId,
+            @RequestParam(required = false) String variantId) {
+        return Result.ok(productQueryService.localReplacements(rspuId, variantId));
     }
 }

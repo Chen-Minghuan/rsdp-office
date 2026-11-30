@@ -64,7 +64,7 @@ class OfficeProposalCartValidationTest {
         when(carts.selectList(any())).thenReturn(cart);
         return new OfficeService(mock(OfficeWorkspaceLockMapper.class), mock(OfficeProjectService.class),
             mock(OfficeProjectAccessService.class), canvases, carts,
-            mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), objectMapper, mock(LocalOfficeProductCatalog.class));
+            mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), mock(OfficeCatalogLinks.class), objectMapper, mock(LocalOfficeProductCatalog.class));
     }
 
     private OfficeCart cartLine(String id, String zoneId, String productId, int quantity) {

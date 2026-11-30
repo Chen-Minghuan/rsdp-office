@@ -104,6 +104,7 @@ public class RenderPreviewService {
         var canvas=office.getCanvas(projectId);
         if(canvas==null||!Objects.equals(canvas.getRevision(),request.getCanvasRevision()))throw new BusinessException("排版版本已变化，请保存当前布局后重新生成");
         JsonNode expected=RenderPreviewScene.canonical(request.getExpectedSnapshot());
+        RenderPreviewScene.removeProductPrices(expected);
         JsonNode scene=RenderPreviewScene.snapshot(json.valueToTree(canvas.getObjects()),request.getZoneId());
         if(!scene.equals(expected))throw new BusinessException("当前保存的空间或家具已变化，请重新读取后生成");
         if(request.getConfirmationId()!=null) {
@@ -297,6 +298,7 @@ public class RenderPreviewService {
         ObjectNode result=json.valueToTree(entry);
         ObjectNode snapshot=(ObjectNode)decode(entry.getSnapshotJson());
         JsonNode references=snapshot.remove("renderProductReferences");
+        RenderPreviewScene.removeProductPrices(snapshot);
         result.set("snapshot",snapshot);
         if (references!=null) { result.set("productReferences",references); if(references.has("layoutContext")) result.set("layoutContext",references.get("layoutContext")); if(references.hasNonNull("guideUrl")) result.put("layoutGuideUrl",references.path("guideUrl").asText());
             result.put("sourceType",references.path("sourceType").asText("spaceGuide")); if(references.hasNonNull("viewUrl")) result.put("viewImageUrl",references.path("viewUrl").asText());

@@ -214,6 +214,7 @@ export interface Product {
 export type QuotationPricingMode = 'COEFFICIENT' | 'MARGIN'
 
 export interface QuotationLine {
+  requiresPriceVerification?: boolean
   productId: string
   rspuId: string | null
   productName: string
@@ -320,6 +321,8 @@ export interface ConfirmQuotationLine {
   productId: string
   qty: number
   unitPrice: number | null
+  expectedLocalReferencePrice?: number
+  expectedDisplayPrice?: number
 }
 
 export interface ConfirmQuotationRequest {

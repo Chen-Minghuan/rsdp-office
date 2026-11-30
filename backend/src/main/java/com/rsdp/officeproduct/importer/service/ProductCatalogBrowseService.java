@@ -12,6 +12,7 @@ import com.rsdp.officeproduct.importer.office.product.LocalCatalogSearchService;
 import com.rsdp.officeproduct.importer.office.product.LocalProductModels.CatalogItem;
 import com.rsdp.officeproduct.importer.office.product.LocalProductService;
 import com.rsdp.officeproduct.importer.office.service.CurrentUserService;
+import com.rsdp.officeproduct.importer.office.service.OfficeCatalogLinks;
 import com.rsdp.officeproduct.importer.office.service.SharedCatalogService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -21,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -36,6 +38,7 @@ public class ProductCatalogBrowseService {
     private final CatalogProductFilterService advancedFilters;
     private final CatalogSmartSearchService smartSearch;
     private final LocalCatalogSearchService localSearch;
+    private final OfficeCatalogLinks links;
     private SharedSnapshot sharedSnapshot;
 
     public record Row(CatalogItem local, ProductListItemDto shared) {}
@@ -78,7 +81,7 @@ public class ProductCatalogBrowseService {
         ProductFilter filter = advancedActive ? advanced.toFilter() : null;
         SharedWindow shared;
         if (smart) {
-            shared = filteredSharedWindow(start, size, 0, "", status, category, color, filter, user, searchId);
+            shared = filteredSharedWindow(start, size, 0, "", status, category, color, filter, user, searchId, links.hiddenRspuIds());
         } else {
             shared = publicVisible ? sharedWindow(start, size, localMatches, keyword, status, category, color, filter)
                 : SharedWindow.empty(false);
@@ -125,7 +128,8 @@ public class ProductCatalogBrowseService {
         }
 
         try {
-            List<ProductListItemDto> shared = sharedProducts();
+            var hidden = links.hiddenRspuIds();
+            List<ProductListItemDto> shared = sharedProducts().stream().filter(row -> visible(row, hidden)).toList();
             List<String> sharedCategories = shared.stream().map(this::categoryPath)
                 .filter(value -> !value.isEmpty()).distinct().toList();
             List<String> colors = Stream.concat(localColors.stream(), shared.stream()
@@ -135,7 +139,8 @@ public class ProductCatalogBrowseService {
             scoped.setSearch(search == null ? "" : search);
             scoped.setStatus(status == null ? "" : status);
             return new Facets(localCategories, sharedCategories, colors, false,
-                advancedFilters.facets("full", scoped, false));
+                hidden.isEmpty() ? advancedFilters.facets("full", scoped, false)
+                    : advancedFilters.facets("full", scoped, false, hidden));
         } catch (BusinessException | AccessDeniedException error) {
             return new Facets(localCategories, List.of(), localColors, true, CatalogFacetsDto.empty());
         }
@@ -144,8 +149,9 @@ public class ProductCatalogBrowseService {
     private SharedWindow sharedWindow(long start, int size, long localMatches, String search,
                                       String status, String category, String color, ProductFilter filter) {
         try {
-            if (filter != null || !category.isEmpty() || !color.isEmpty()) {
-                return filteredSharedWindow(start, size, localMatches, search, status, category, color, filter, null, "");
+            var hidden = links.hiddenRspuIds();
+            if (!hidden.isEmpty() || filter != null || !category.isEmpty() || !color.isEmpty()) {
+                return filteredSharedWindow(start, size, localMatches, search, status, category, color, filter, null, "", hidden);
             }
 
             // Start with the likely downstream page. If the requested window crosses its boundary, read one more page.
@@ -174,9 +180,11 @@ public class ProductCatalogBrowseService {
 
     private SharedWindow filteredSharedWindow(long start, int size, long localMatches, String search,
                                               String status, String category, String color, ProductFilter filter,
-                                              OfficeUser user, String searchId) {
-        List<CatalogFilterProduct> snapshot = filter == null ? List.of() : rsdp.listFilterProducts("full", false);
-        List<ProductListItemDto> all = filter == null ? sharedProducts() : snapshot.stream().map(CatalogFilterProduct::summary).toList();
+                                              OfficeUser user, String searchId, Set<String> hidden) {
+        List<CatalogFilterProduct> snapshot = filter == null ? List.of() : rsdp.listFilterProducts("full", false).stream()
+            .filter(row -> visible(row.summary(), hidden)).toList();
+        List<ProductListItemDto> all = filter == null ? sharedProducts().stream().filter(row -> visible(row, hidden)).toList()
+            : snapshot.stream().map(CatalogFilterProduct::summary).toList();
         long active = all.stream().filter(row -> "active".equals(row.getStatus())).count();
         var eligible = filter == null ? all.stream() : snapshot.stream()
             .filter(row -> ProductFilterSupport.attributes(toSource(row)).matches(filter))
@@ -195,6 +203,10 @@ public class ProductCatalogBrowseService {
         int from = (int) sharedBefore(Math.min(start, end), localMatches, matches.size());
         int to = (int) sharedBefore(end, localMatches, matches.size());
         return new SharedWindow(matches.size(), all.size(), active, false, matches.subList(from, to));
+    }
+
+    private boolean visible(ProductListItemDto row, Set<String> hidden) {
+        return row.getRspuId() == null || !hidden.contains(row.getRspuId());
     }
 
     private synchronized List<ProductListItemDto> sharedProducts() {
@@ -238,7 +250,7 @@ public class ProductCatalogBrowseService {
         boolean localTurn = start % 2 == 0;
         while (local.hasNext() || shared.hasNext()) {
             if (local.hasNext() && (localTurn || !shared.hasNext())) rows.add(new Row(local.next(), null));
-            else rows.add(new Row(null, shared.next()));
+            else rows.add(new Row(null, links.usesOfficePrices() ? links.priceSummary(shared.next()) : shared.next()));
             localTurn = !localTurn;
         }
         return rows;

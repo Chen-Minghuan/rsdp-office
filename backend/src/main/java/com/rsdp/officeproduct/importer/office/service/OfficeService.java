@@ -43,6 +43,7 @@ public class OfficeService {
     private final OfficeCartMapper cartMapper;
     private final RsdpCatalogGateway rsdpCatalogGateway;
     private final SharedCatalogService sharedCatalogService;
+    private final OfficeCatalogLinks links;
     private final ObjectMapper objectMapper;
     private final LocalOfficeProductCatalog localCatalog;
 
@@ -255,12 +256,13 @@ public class OfficeService {
         try {
             String mode = sharedCatalogService.resolveViewMode();
             if ("none".equals(mode)) return local;
+            var hidden = links.hiddenRspuIds();
             var shared = local.isEmpty()
                 ? (refresh ? rsdpCatalogGateway.listOfficeProducts(mode, true) : rsdpCatalogGateway.listOfficeProducts(mode))
                 : rsdpCatalogGateway.listOfficeProducts(mode, refresh, SHARED_SELECTION_CATALOG_WAIT);
-            if (local.isEmpty()) return shared;
             var combined = new ArrayList<>(local);
-            combined.addAll(shared);
+            var visible = shared.stream().filter(product -> product.getRspuId() == null || !hidden.contains(product.getRspuId()));
+            (links.usesOfficePrices() ? visible.map(links::priceVariant) : visible).forEach(combined::add);
             return combined;
         } catch (BusinessException | AccessDeniedException unavailable) {
             if (local.isEmpty()) throw unavailable;
@@ -285,10 +287,9 @@ public class OfficeService {
             var current = checked.computeIfAbsent(key, ignored -> currentProductVariant(rspuId, variantId));
             if (current == null || changed(selected.get("widthMm"), current.getWidthMm())
                 || changed(selected.get("depthMm"), current.getDepthMm())
-                || changed(selected.get("heightMm"), current.getHeightMm())
-                || changed(selected.get("price"), current.getPrice())) {
+                || changed(selected.get("heightMm"), current.getHeightMm())) {
                 throw new BusinessException("方案中的商品「" + selected.path("name").asText(variantId)
-                    + "」已不可用或规格、价格有变化，请回到款式推荐重新核验");
+                    + "」已不可用或规格有变化，请回到款式推荐重新核验");
             }
         }
     }
@@ -357,7 +358,9 @@ public class OfficeService {
     public OfficeProductDto currentProductVariant(String rspuId, String variantId) {
         if (LocalProductReference.isLocal(rspuId)) return localCatalog.variant(rspuId, variantId);
         if (LocalProductReference.isLocal(variantId)) return null;
-        return rsdpCatalogGateway.currentVariant(sharedCatalogService.resolveViewMode(), rspuId, variantId);
+        links.requirePublicProduct(rspuId);
+        var variant = rsdpCatalogGateway.currentVariant(sharedCatalogService.resolveViewMode(), rspuId, variantId);
+        return links.usesOfficePrices() ? links.priceVariant(variant) : variant;
     }
 
     OfficeProductDto currentLocalProductVariant(String variantId) {
@@ -383,7 +386,18 @@ public class OfficeService {
         dto.setSchemeToken(c.getSchemeToken());
         dto.setMode(c.getMode());
         dto.setDesignZoneId(c.getDesignZoneId());
-        dto.setObjects(readJsonList(c.getObjectsJson()));
+        var objects = readJsonList(c.getObjectsJson());
+        if (links.usesOfficePrices()) {
+            JsonNode displayObjects = objectMapper.valueToTree(objects);
+            for (JsonNode object : displayObjects) {
+                if (object.path("productSelection").path("product") instanceof ObjectNode snapshot
+                        && !LocalProductReference.isLocal(snapshot.path("rspuId").asText(""))) {
+                    snapshot.remove("price");
+                }
+            }
+            objects = objectMapper.convertValue(displayObjects, new TypeReference<List<Object>>() {});
+        }
+        dto.setObjects(objects);
         dto.setFiles(readJsonList(c.getFilesJson()));
         dto.setBlank(c.getBlank());
         if ("design".equals(dto.getMode())) {

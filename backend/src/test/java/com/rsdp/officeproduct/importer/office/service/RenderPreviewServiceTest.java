@@ -150,10 +150,16 @@ class RenderPreviewServiceTest {
         verify(provider, times(1)).submit(anyList(), anyString(), any());
     }
     @Test void sendsSelectedProductPhotosAndKeepsReferencesSeparateFromLayoutSnapshot() throws Exception {
-        ((ObjectNode)objects.get(1)).put("productId","SKU-1"); sync();
+        var furniture = (ObjectNode) objects.get(1);
+        furniture.put("productId", "SKU-1");
+        furniture.putObject("productSelection").putObject("product").put("id", "SKU-1").put("price", 980);
+        sync();
         ArrayNode manifest=json.createArrayNode(); manifest.addObject().put("productId","SKU-1").put("referenceId","P1");
         when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenReturn(new RenderProductReferences.Prepared(List.of(new byte[]{9,8,7}),manifest,"P1 对应家具1，保留商品外观"));
-        var result=service.create("PROJECT",request());
+        var legacyRequest = request();
+        var clientProduct = (ObjectNode) legacyRequest.getExpectedSnapshot().path("furniture").get(0).path("productSelection").path("product");
+        clientProduct.put("price", 750);
+        var result = service.create("PROJECT", legacyRequest);
         assertTrue(result.path("productImagesUsed").asBoolean());
         assertEquals("SKU-1",result.path("productReferences").path("items").get(0).path("productId").asText());
         assertEquals(request().getExpectedSnapshot(),result.path("snapshot"));
@@ -162,6 +168,7 @@ class RenderPreviewServiceTest {
         String stored=records.values().iterator().next().getSnapshotJson();
         assertTrue(stored.contains("renderProductReferences"));
         assertTrue(stored.contains("guideUrl"));
+        assertFalse(stored.contains("\"price\""));
     }
     @Test void missingSelectedProductPhotoStopsBeforeBilling() {
         when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenThrow(new BusinessException("所选商品图片缺失"));

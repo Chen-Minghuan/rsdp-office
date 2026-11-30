@@ -8,7 +8,6 @@ import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.mapper.OfficeUserMapper;
-import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import com.rsdp.officeproduct.importer.office.dto.AssignableUserDto;
 import com.rsdp.officeproduct.importer.office.dto.CreateOfficeFloorRequest;
 import com.rsdp.officeproduct.importer.office.dto.CreateOfficeProjectRequest;
@@ -33,8 +32,6 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
-import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
-import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import com.rsdp.officeproduct.importer.util.IdGenerator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -78,12 +75,11 @@ public class OfficeProjectService {
     private final OfficeAuditService auditService;
     private final ObjectMapper objectMapper;
     private final OfficeCartMapper cartMapper;
-    private final RsdpCatalogGateway catalogGateway;
+    private final QuotationCatalog catalog;
     private final SharedCatalogService sharedCatalogService;
     private final OfficeProposalConfirmationMapper confirmationMapper;
     private final OfficeCanvasMapper canvasMapper;
     private final OfficeWorkspaceLockMapper workspaceLocks;
-    private final LocalOfficeProductCatalog localCatalog;
 
     public List<OfficeProjectDto> listProjects() {
         return listProjects(true);
@@ -179,12 +175,7 @@ public class OfficeProjectService {
             Set<String> usedVariantIds = carts.stream()
                 .filter(cart -> cart.getQty() != null && cart.getQty() > 0)
                 .map(OfficeCart::getProductId).filter(StringUtils::hasText).collect(Collectors.toSet());
-            Set<String> sharedIds = usedVariantIds.stream().filter(id -> !LocalProductReference.isLocal(id)).collect(Collectors.toSet());
-            Map<String, BigDecimal> priceByVariantId = new HashMap<>();
-            if (!sharedIds.isEmpty()) priceByVariantId.putAll(catalogGateway.retailPrices(sharedCatalogService.resolveViewMode(), sharedIds));
-            localCatalog.byVariantReferences(usedVariantIds).forEach((id, product) -> {
-                if (product.getPrice() != null && product.getPrice().signum() > 0) priceByVariantId.put(id, product.getPrice());
-            });
+            Map<String, BigDecimal> priceByVariantId = catalog.budgetPrices(sharedCatalogService.resolveViewMode(), usedVariantIds);
 
             for (OfficeCart cart : carts) {
                 String projectId = projectIdByFloorId.get(cart.getProjectId());
