@@ -7,6 +7,8 @@ import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RsdpMainProperties;
 import com.rsdp.officeproduct.importer.dto.response.ProductDetailDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
+import com.rsdp.officeproduct.importer.office.product.LocalProductModels;
+import com.rsdp.officeproduct.importer.office.product.LocalProductService;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,7 +30,9 @@ class RenderProductReferencesTest {
     private final RestTemplate restTemplate=mock(RestTemplate.class);
     private final RsdpMainProperties mainProperties=mock(RsdpMainProperties.class);
     private final ProductVisualUnderstandingService understanding=mock(ProductVisualUnderstandingService.class);
-    private final RenderProductReferences references=spy(new RenderProductReferences(office,gateway,restTemplate,mainProperties,understanding,mock(LocalProductService.class)));
+    private final LocalProductService localProducts=mock(LocalProductService.class);
+    private final RenderProductReferences references=spy(new RenderProductReferences(office,gateway,restTemplate,mainProperties,understanding,
+        localProducts));
     @BeforeEach void staticBaseline() {
         when(understanding.understandAll(anyList())).thenAnswer(call->ProductVisualUnderstandingService.Batch.disabled(call.getArgument(0)));
         when(understanding.maxNewProductsPerRender()).thenReturn(4);
@@ -70,6 +74,21 @@ class RenderProductReferencesTest {
         assertEquals(64,prepared.manifest().get(0).path("imageSha256").asText().length());
         verify(references,times(1)).readImage(p.getImageUrl(),p.getName());
     }
+    @Test void usesScopedLocalImagesForLocalSelectionWithoutCallingSharedCatalog() throws Exception {
+        var product = product("LOCAL-V");
+        product.setRspuId("OFFICE-LOCAL-P");
+        when(office.listOfficeProducts()).thenReturn(List.of(product));
+        when(localProducts.detail("P")).thenReturn(new LocalProductModels.Detail(
+            new LocalProductModels.Summary("P", 1, product.getName(), "OF", "", "MODEL-P"), List.of(),
+            List.of(new LocalProductModels.ImageRef("LOCAL-IMAGE", "image/png")), false));
+        when(localProducts.image("LOCAL-IMAGE")).thenReturn(new LocalProductModels.ImageInput("LOCAL-IMAGE", "image/png", photo()));
+
+        var prepared = references.prepare(scene("LOCAL-V"));
+        assertEquals(1, prepared.images().size());
+        assertEquals("/api/v1/office/local-products/images/LOCAL-IMAGE", prepared.manifest().get(0).path("imageUrl").asText());
+        verifyNoInteractions(gateway);
+    }
+
     @Test void usesMainAndAuxiliaryViewsButNotOtherVariantsOrDuplicatePhotos() throws Exception {
         var p=product("SKU1");p.setRspuId("SPU1");p.setVariantId("V1");
         when(office.listOfficeProducts()).thenReturn(List.of(p));

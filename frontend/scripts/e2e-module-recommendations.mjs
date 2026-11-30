@@ -41,7 +41,7 @@ try {
   const localSku = 'OFFICE-LOCAL-MEDIUM'
   const products = [
     ['EXACT', '精确尺寸办公桌', 1200, 600, 1000, '暮山黑橡+深灰银钢脚+灯带'],
-    [localSku, '宽松办公桌', 1000, 500, 800, '蜜芽胡桃+雅士白'],
+    [localSku, '宽松办公桌', 1000, 500, 0, '蜜芽胡桃+雅士白'],
     ['SMALL', '小尺寸边桌', 600, 300, 400, '月影胡桃+海鸥灰'],
     ['ROTATED', '旋转适配长桌', 550, 1150, 900, '雾山核桃+液态银'],
     ['QUOTE', '待报价办公桌', 1100, 500, 0, '雅士白+爱马仕橙'],
@@ -82,6 +82,9 @@ try {
       const sorted = [...base.candidates]
       sorted.sort((a, b) => Number(b.product.id === localSku) - Number(a.product.id === localSku))
       return respond({ ...base, candidates: sorted, styleRanking: { applied: true, textRanked: true, imageRanked: true } })
+    }
+    if (path.endsWith('/cart') && route.request().method() === 'POST') {
+      return respond(route.request().postDataJSON())
     }
     if (path.endsWith('/module-recommendations') || path.endsWith('/module-products')) {
       const body = route.request().postDataJSON()
@@ -476,6 +479,21 @@ try {
   await page.waitForTimeout(1000)
   assert.equal(await card('EXACT').count(), 0)
   assert.equal(await matchingModule.inputValue(), 'C')
+  products.push({
+    ...products.find(product => product.id === 'SMALL'),
+    id: 'LOCAL-VARIANT', rspuId: 'OFFICE-LOCAL-LOCAL-DESK', variantId: 'LOCAL-VARIANT',
+    name: '本地办公桌', price: 0,
+  })
+  await panel.getByRole('button', { name: '重新匹配' }).click()
+  const localCard = card('LOCAL-VARIANT')
+  await localCard.getByText('待报价', { exact: false }).first().waitFor()
+  assert.equal(await localCard.getByRole('link', { name: '详情' }).getAttribute('href'), '/products/local/LOCAL-DESK?from=catalog')
+  await localCard.getByRole('button', { name: '应用到当前家具' }).click()
+  await page.waitForFunction(() => {
+    const saved = JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001'))
+    return saved.objects.some(item => item.id === 'C' && item.productId === 'LOCAL-VARIANT')
+  })
+  assert.equal(selections.at(-1)?.productId, 'LOCAL-VARIANT')
   empty = true
   await panel.getByRole('button', { name: '重新匹配' }).click()
   await panel.getByText(/暂无品类相关且尺寸可容纳的在售商品/).waitFor()
@@ -508,7 +526,7 @@ try {
   await page.getByTestId('layout-review-notice').waitFor()
   assert.match(await page.getByTestId('layout-review-notice').innerText(), /座椅一侧离墙净空不足 560mm，请现场复核/)
   assert.deepEqual(errors, [])
-  console.log('模块尺寸推荐 UI 通过：画布与下拉双向联动、同规格单件及可选批量应用、保存中切换、旧响应拦截、几何保留、尺寸分档和旋转、颜色搜索、深浅/主色筛选、组合色搜索、筛选叠加、未分类、待报价、下架拒绝、空结果和失败。全部 API 模拟。')
+  console.log('模块尺寸推荐 UI 通过：双向联动、单件及同规格应用、旧响应拦截、几何保留、尺寸及颜色筛选、本地缺价绑定、公共缺价和下架处理、空结果与失败。全部 API 模拟。')
 } catch (failure) {
   if (page) await page.screenshot({ path: outDir + '/failure.png', animations: 'disabled' }).catch(() => {})
   throw failure

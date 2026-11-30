@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { localProductId } from '~/utils/catalogProductReference'
 import type { FurnitureObject } from '~/types/office'
 import type { ModuleRecommendation, ModuleProductCandidate } from '~/types/moduleRecommendation'
 import { applyModuleProductSelection } from '~/utils/moduleProductSelection'
@@ -150,7 +151,7 @@ onBeforeUnmount(() => { sequence++ })
                 </p>
                 <button
                   class="mt-1 w-full rounded-none bg-bronze py-2 text-sm font-semibold text-white disabled:opacity-50"
-                  :disabled="applying || current.product.price <= 0"
+                  :disabled="applying || (current.product.price <= 0 && !localProductId(current.product.rspuId || ''))"
                   @click="choose"
                 >
                   {{ applying ? '保存中…' : (bulkMode ? '批量绑定该商品' : '绑定该商品') }}

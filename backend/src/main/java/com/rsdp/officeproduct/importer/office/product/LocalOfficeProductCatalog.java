@@ -84,6 +84,6 @@ public class LocalOfficeProductCatalog {
             code = category.getParentCode();
         }
         Collections.reverse(path);
-        return path;
+        return path.isEmpty() && code != null ? List.of(code) : path;
     }
 }

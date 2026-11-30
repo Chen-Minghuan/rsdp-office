@@ -21,6 +21,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -39,6 +40,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 /**
@@ -190,41 +193,68 @@ public class RsdpCatalogGateway {
         return listOfficeProducts(viewMode, false);
     }
 
-    /** Refreshes the authorized, active catalog before an explicit style search. */
+    /** Refreshes the authorized catalog before an explicit style search. */
     public List<OfficeProductDto> listOfficeProducts(String viewMode, boolean refreshRequired) {
-        if ("none".equals(viewMode)) return List.of();
+        try {
+            return requestOfficeProducts(viewMode, refreshRequired, false).join().data();
+        } catch (CompletionException failure) {
+            throw catalogFailure(failure.getCause());
+        }
+    }
+
+    /** 本地已有商品时，限制等待共享目录的时间，仍允许同一次刷新填充缓存。 */
+    public List<OfficeProductDto> listOfficeProducts(String viewMode, Duration wait) {
+        return listOfficeProducts(viewMode, false, wait);
+    }
+
+    public List<OfficeProductDto> listOfficeProducts(String viewMode, boolean refreshRequired, Duration wait) {
+        try {
+            return requestOfficeProducts(viewMode, refreshRequired, true).get(wait.toMillis(), TimeUnit.MILLISECONDS).data();
+        } catch (TimeoutException failure) {
+            throw new BusinessException("公共商品目录读取超时", failure);
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException("公共商品目录读取被中断", failure);
+        } catch (ExecutionException failure) {
+            throw catalogFailure(failure.getCause());
+        }
+    }
+
+    private CompletableFuture<CacheEntry> requestOfficeProducts(String viewMode, boolean refreshRequired, boolean background) {
+        if ("none".equals(viewMode)) return CompletableFuture.completedFuture(new CacheEntry(List.of(), 0));
         CacheEntry cached = refreshRequired ? null : freshOfficeProducts(viewMode);
-        if (cached != null) return cached.data();
+        if (cached != null) return CompletableFuture.completedFuture(cached);
 
         // The upstream service account is fixed. The view mode distinguishes the shared catalog
         // from the single managed factory binding that the caller has already authorized.
         var refresh = new CompletableFuture<CacheEntry>();
         var activeRefresh = officeProductsInFlight.putIfAbsent(viewMode, refresh);
-        if (activeRefresh != null) {
-            try {
-                return activeRefresh.join().data();
-            } catch (CompletionException failure) {
-                if (failure.getCause() instanceof RuntimeException cause) throw cause;
-                if (failure.getCause() instanceof Error cause) throw cause;
-                throw failure;
-            }
-        }
+        if (activeRefresh != null) return activeRefresh;
+        if (background) Thread.startVirtualThread(() -> refreshOfficeProducts(viewMode, refreshRequired, refresh));
+        else refreshOfficeProducts(viewMode, refreshRequired, refresh);
+        return refresh;
+    }
 
+    private void refreshOfficeProducts(String viewMode, boolean refreshRequired, CompletableFuture<CacheEntry> refresh) {
         try {
             // A previous refresh may have finished between checking the cache and taking ownership.
-            cached = refreshRequired ? null : freshOfficeProducts(viewMode);
+            CacheEntry cached = refreshRequired ? null : freshOfficeProducts(viewMode);
             if (cached == null) {
                 cached = new CacheEntry(List.copyOf(fetchOfficeProducts(viewMode)), System.currentTimeMillis());
                 officeProductsCache.put(viewMode, cached);
             }
             refresh.complete(cached);
-            return cached.data();
         } catch (RuntimeException | Error failure) {
             refresh.completeExceptionally(failure);
-            throw failure;
         } finally {
             officeProductsInFlight.remove(viewMode, refresh);
         }
+    }
+
+    private RuntimeException catalogFailure(Throwable cause) {
+        if (cause instanceof RuntimeException failure) return failure;
+        if (cause instanceof Error error) throw error;
+        return new BusinessException("公共商品目录暂不可用", cause);
     }
 
     private CacheEntry freshOfficeProducts(String viewMode) {

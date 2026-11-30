@@ -144,6 +144,8 @@ let timer: ReturnType<typeof setTimeout> | undefined
 let disposed = false
 const number = (value: number) => Number(value.toFixed(2)).toLocaleString()
 const message = (failure: any) => failure?.data?.message || failure?.message || '读取失败，请重试'
+const isLocal = (candidate: ModuleProductCandidate) => !!localProductId(candidate.product.rspuId || '')
+const canChoose = (candidate: ModuleProductCandidate) => isLocal(candidate) || candidate.product.price > 0
 
 watch(() => module.value?.id, () => {
   applyToSameModules.value = false
@@ -370,7 +372,7 @@ async function choose(candidate: ModuleProductCandidate) {
           <div v-if="candidate.preferenceMatch" class="text-[11px] text-bronze">商品资料匹配：{{ candidate.preferenceMatch }}</div>
           <div class="text-[10px] text-muted">尺寸 {{ Math.floor(candidate.fitRatio * 100) }}% 贴合<span v-if="candidate.rotationDeg"> · 需旋转 90°</span> · {{ tiers.find(entry => entry.key === candidate.tier)?.name }}</div>
           <div class="text-[10px] text-muted">剩余宽 {{ number(candidate.remainingWidthMm) }} / 深 {{ number(candidate.remainingDepthMm) }} mm<span v-if="candidate.product.heightMm"> · 商品高 {{ number(candidate.product.heightMm) }} mm</span></div>
-          <div class="flex items-center justify-between gap-1"><strong class="text-sm text-bronze">{{ candidate.product.price > 0 ? money(candidate.product.price) : '待报价' }}</strong><NuxtLink v-if="candidate.product.rspuId" :to="catalogProductPath(candidate.product.rspuId)" class="text-[10px] text-muted hover:underline">详情</NuxtLink><button :disabled="applying || stylePending || !(candidate.product.price > 0)" class="text-[10px] px-2 py-1.5 rounded-none bg-bronze text-white disabled:opacity-50" @click="choose(candidate)">{{ !(candidate.product.price > 0) ? '待补报价' : applying ? '保存中…' : applyToSameModules && sameModuleCount > 1 ? `应用到 ${sameModuleCount} 个模块` : '应用到当前家具' }}</button></div>
+          <div class="flex items-center justify-between gap-1"><strong class="text-sm text-bronze">{{ candidate.product.price > 0 ? money(candidate.product.price) : '待报价' }}</strong><NuxtLink v-if="candidate.product.rspuId" :to="catalogProductPath(candidate.product.rspuId)" class="text-[10px] text-muted hover:underline">详情</NuxtLink><button :disabled="applying || stylePending || !canChoose(candidate)" class="text-[10px] px-2 py-1.5 rounded-none bg-bronze text-white disabled:opacity-50" @click="choose(candidate)">{{ !canChoose(candidate) ? '待补报价' : applying ? '保存中…' : applyToSameModules && sameModuleCount > 1 ? `应用到 ${sameModuleCount} 个模块` : '应用到当前家具' }}</button></div>
           <div data-testid="product-color" class="text-[10px] text-muted">主色：{{ candidate.product.colorPrimaryName || '未分类' }}<span v-if="candidate.product.colorPrimaryName"> · {{ colorToneLabel(colorInfo(candidate).tone) }}</span></div>
         </article>
         </template>

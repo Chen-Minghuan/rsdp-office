@@ -166,6 +166,8 @@ Office 本地商品、规格和图片表沿用 RSDP 的款式与变体模型及�
 
 Office 私有商品图片使用本库的 `office_product_image_embedding`。保存后的图片由后台自动编码进入 pgvector，检索只在当前工作区查找有效商品和图片。私有查询 ID 绑定用户及工作区，支持公共库关闭后的搜款。模型、部署及验证见 [CAT-015](tasks/CAT-015-office-local-product-vectors.md)。
 
+排版选品按当前会话工作区读取本地有效规格，商品引用沿用 `OFFICE-LOCAL-<productId>`，变体 ID 原样保存。授权公共目录继续按现有开关读取。本地参考价用于方案参考金额，缺价可保存方案草稿。详见 [RECOMMEND-004](tasks/RECOMMEND-004-local-product-selection.md)。
+
 本地商品列表的 `search` 按名称和厂内型号匹配，分页行返回主图 ID，图片内容由单独的图片接口读取。列表、详情和图片继续按工作区隔离。列表和详情响应中的 `canWrite` 供界面显示录入和编辑操作，保存按当前服务端权限独立核验。
 
 本地商品保存和详情使用规格的可选 `referencePrice`，单位为人民币元。列表按有效规格返回 `minReferencePrice` 和 `multipleVariants`。规格未录入参考价时保留空值，正式供应报价继续由 RSDP 管理。

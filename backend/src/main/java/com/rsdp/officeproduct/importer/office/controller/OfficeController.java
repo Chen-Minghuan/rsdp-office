@@ -133,9 +133,10 @@ public class OfficeController {
             sb.append(quote(p != null ? p.getName() : "")).append(",");
             sb.append(quote(p != null ? p.getVariant() : "")).append(",");
             sb.append(item.getQty()).append(",");
-            var price = p != null && p.getPrice() != null ? p.getPrice() : java.math.BigDecimal.ZERO;
-            sb.append(price).append(",");
-            sb.append(price.multiply(java.math.BigDecimal.valueOf(item.getQty()))).append("\r\n");
+            var price = p == null ? null : p.getPrice();
+            boolean priced = price != null && price.signum() > 0;
+            sb.append(priced ? price.toPlainString() : "").append(",");
+            sb.append(priced ? price.multiply(java.math.BigDecimal.valueOf(item.getQty())).toPlainString() : "").append("\r\n");
         }
         response.getWriter().write(sb.toString());
     }

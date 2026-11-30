@@ -24,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -32,6 +33,8 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class OfficeService {
+
+    private static final Duration SHARED_SELECTION_CATALOG_WAIT = Duration.ofSeconds(3);
 
     private final OfficeWorkspaceLockMapper workspaceLocks;
     private final OfficeProjectService projectService;
@@ -251,7 +254,10 @@ public class OfficeService {
         var local = localCatalog.list();
         try {
             String mode = sharedCatalogService.resolveViewMode();
-            var shared = refresh ? rsdpCatalogGateway.listOfficeProducts(mode, true) : rsdpCatalogGateway.listOfficeProducts(mode);
+            if ("none".equals(mode)) return local;
+            var shared = local.isEmpty()
+                ? (refresh ? rsdpCatalogGateway.listOfficeProducts(mode, true) : rsdpCatalogGateway.listOfficeProducts(mode))
+                : rsdpCatalogGateway.listOfficeProducts(mode, refresh, SHARED_SELECTION_CATALOG_WAIT);
             if (local.isEmpty()) return shared;
             var combined = new ArrayList<>(local);
             combined.addAll(shared);
@@ -352,6 +358,11 @@ public class OfficeService {
         if (LocalProductReference.isLocal(rspuId)) return localCatalog.variant(rspuId, variantId);
         if (LocalProductReference.isLocal(variantId)) return null;
         return rsdpCatalogGateway.currentVariant(sharedCatalogService.resolveViewMode(), rspuId, variantId);
+    }
+
+    OfficeProductDto currentLocalProductVariant(String variantId) {
+        if (!LocalProductReference.isLocal(variantId)) return null;
+        return localCatalog.byVariantReferences(Set.of(variantId)).get(variantId);
     }
 
     @Transactional

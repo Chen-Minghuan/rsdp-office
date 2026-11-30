@@ -15,7 +15,6 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 class OfficeProductCatalogTest {
-    /** 排版选品目录已切换为主项目数据源：服务层只负责按当前用户开关解析 viewMode 并委托网关。 */
     @Test void listOfficeProductsDelegatesToMainCatalogWithResolvedViewMode() {
         var gateway = mock(RsdpCatalogGateway.class);
         var sharedCatalog = mock(SharedCatalogService.class);
@@ -32,6 +31,31 @@ class OfficeProductCatalogTest {
         assertEquals("MASTER", result.get(0).getRspuId());
         assertEquals("VARIANT", result.get(0).getVariantId());
         verify(gateway).listOfficeProducts("own");
+    }
+
+    @Test void keepsLocalVariantsAvailableWhenTheSharedCatalogFails() {
+        var gateway = mock(RsdpCatalogGateway.class);
+        var sharedCatalog = mock(SharedCatalogService.class);
+        var localProducts = mock(LocalOfficeProductCatalog.class);
+        var service = new OfficeService(mock(OfficeWorkspaceLockMapper.class), mock(OfficeProjectService.class),
+            mock(OfficeProjectAccessService.class), mock(OfficeCanvasMapper.class), mock(OfficeCartMapper.class),
+            gateway, sharedCatalog, new ObjectMapper(), localProducts);
+        var local = new OfficeProductDto();
+        local.setRspuId("OFFICE-LOCAL-P1");
+        local.setId("OFFICE-LOCAL-V1");
+        var shared = new OfficeProductDto();
+        shared.setRspuId("RSDP-P1");
+        when(localProducts.list()).thenReturn(List.of(local));
+        when(localProducts.variant("OFFICE-LOCAL-P1", "OFFICE-LOCAL-V1")).thenReturn(local);
+        when(sharedCatalog.resolveViewMode()).thenReturn("full");
+        when(gateway.listOfficeProducts(eq("full"), eq(false), any(java.time.Duration.class)))
+            .thenReturn(List.of(shared)).thenThrow(new BusinessException("目录暂不可用"));
+
+        assertEquals(List.of(local, shared), service.listOfficeProducts());
+        assertEquals(List.of(local), service.listOfficeProducts());
+        assertSame(local, service.currentProductVariant("OFFICE-LOCAL-P1", "OFFICE-LOCAL-V1"));
+        assertNull(service.currentProductVariant("OFFICE-LOCAL-P2", "OFFICE-LOCAL-V1"));
+        verify(gateway, never()).currentVariant(anyString(), anyString(), anyString());
     }
     @Test void rejectsMultipleDrawingFilesBeforeWritingCanvas() {
         var locks = mock(OfficeWorkspaceLockMapper.class); var canvases = mock(OfficeCanvasMapper.class);

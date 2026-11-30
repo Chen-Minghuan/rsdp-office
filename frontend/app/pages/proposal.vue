@@ -448,6 +448,8 @@ const groups = computed<ProposalGroup[]>(() => {
 })
 
 const totalModules = computed(() => spaces.value.reduce((sum, space) => sum + space.modules.reduce((subtotal, module) => subtotal + module.qty, 0), 0))
+const pendingPriceModules = computed(() => spaces.value.reduce((sum, space) =>
+  sum + space.modules.reduce((count, module) => count + (module.product && module.product.price <= 0 ? module.qty : 0), 0), 0))
 const totalPrice = computed(() => spaces.value.reduce((sum, space) => sum + space.total, 0))
 // 当前楼层的已确认报价行：仅使用 status 为 CONFIRMED 的报价记录；无确认报价或当前楼层无报价行时为 null
 const floorQuoteLines = computed(() => {
@@ -855,7 +857,8 @@ function detailTitle(detail: Detail | null) {
         </section>
       </section>
 
-      <aside class="proposal-aside"><div class="aside-card sticky-card"><div class="aside-title"><AppIcon name="documentText" size="4" /><span>方案摘要</span></div><div class="aside-summary"><span>楼层 / 类别</span><strong>{{ groups.length }}</strong></div><div class="aside-summary"><span>空间确认</span><strong>{{ confirmedSpaces }} / {{ spaces.length }}</strong></div><div class="aside-summary"><span>商品总数</span><strong>{{ totalModules }} 件</strong></div><div class="aside-summary"><span>参考金额</span><strong class="price">{{ referenceAmount(totalPrice, totalModules > 0) }}</strong></div>
+      <aside class="proposal-aside"><div class="aside-card sticky-card"><div class="aside-title"><AppIcon name="documentText" size="4" /><span>方案摘要</span></div><div class="aside-summary"><span>楼层 / 类别</span><strong>{{ groups.length }}</strong></div><div class="aside-summary"><span>空间确认</span><strong>{{ confirmedSpaces }} / {{ spaces.length }}</strong></div><div class="aside-summary"><span>商品总数</span><strong>{{ totalModules }} 件</strong></div><div class="aside-summary"><span>{{ pendingPriceModules && totalPrice > 0 ? "已计价参考金额" : "参考金额" }}</span><strong class="price">{{ referenceAmount(totalPrice, totalModules > 0) }}</strong></div>
+          <div v-if="pendingPriceModules" class="aside-quote-hint incomplete">{{ pendingPriceModules }} 件待报价，金额未计入</div>
           <div v-if="!previewMode && totalModules && store.catalogStatus === 'error'" class="aside-quote-hint incomplete">
             <span role="status">商品目录暂时无法加载</span>
             <button type="button" class="ml-2 underline" @click="store.loadProductCatalog()">重试</button>

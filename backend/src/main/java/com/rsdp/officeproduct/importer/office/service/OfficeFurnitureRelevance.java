@@ -2,6 +2,7 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
+import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 
 import java.util.List;
 import java.util.Locale;
@@ -108,7 +109,7 @@ public final class OfficeFurnitureRelevance {
 
     static Match match(Type target, OfficeProductDto product) {
         if (target == null) return null;
-        Type declared = category(product.getCategoryPath());
+        Type declared = productCategory(product);
         Type named = identify(product.getName());
         Type variant = identify(product.getVariantName());
         if (conflicts(declared, named) || conflicts(declared, variant) || conflicts(named, variant)) return null;
@@ -138,6 +139,25 @@ public final class OfficeFurnitureRelevance {
             if (type != null) return type;
         }
         return null;
+    }
+
+    private static Type productCategory(OfficeProductDto product) {
+        List<String> path = product.getCategoryPath();
+        Type namedCategory = category(path);
+        if (namedCategory != null || !LocalProductReference.isLocal(product.getRspuId()) || path == null || path.isEmpty()) {
+            return namedCategory;
+        }
+        // The local catalog stores standard category codes. The broad OF code needs name or variant evidence.
+        return switch (path.getLast()) {
+            case "BS" -> Type.BAR_CHAIR;
+            case "DK" -> Type.OFFICE_DESK;
+            case "DT" -> Type.DINING_TABLE;
+            case "FC" -> Type.CABINET;
+            case "FS" -> Type.CHAIR;
+            case "SF" -> Type.SOFA;
+            case "TB" -> Type.COFFEE_TABLE;
+            default -> null;
+        };
     }
 
     private static boolean specific(Type type) { return type != null && !type.generic(); }
