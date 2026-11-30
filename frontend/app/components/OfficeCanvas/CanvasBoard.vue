@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { uid } from '~/utils/helpers'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
-import { TONES } from '~/utils/sample'
+import { TONES, ZONE_TYPES } from '~/utils/sample'
 import type { OfficeObject, ZoneObject, FurnitureObject } from '~/types/office'
 import type { FloorPlanAnalysisResponse, FloorPlanDrawingBounds } from '~/types/floorPlan'
 import { normalizePolygon, roomsBounds } from '~/utils/floorPlan'
@@ -113,6 +113,11 @@ const zones = computed(() => store.objects.filter((o) => o.kind === 'zone') as Z
 const visibleZones = computed(() => visibleObjects.value.filter((o) => o.kind === 'zone') as ZoneObject[])
 const arrows = computed(() => visibleObjects.value.filter((o) => o.kind === 'arrow'))
 const designZone = computed(() => zones.value.find((z) => z.id === store.designZoneId) || null)
+const designZoneLabel = computed(() => {
+  if (!designZone.value) return ''
+  const typeLabel = ZONE_TYPES.find(([value]) => value === designZone.value?.zoneType)?.[1] || designZone.value.zoneType
+  return `${designZone.value.name}｜${typeLabel}`
+})
 const designObstacles = computed(() => designZone.value?.obstacles?.map(obstacle => obstacleExclusion(designZone.value!, obstacle)).filter((area): area is LayoutExclusion => !!area) || [])
 const constraintKind = computed<SpatialObstacleKind>(() => tool.value.startsWith('constraints-') ? tool.value.slice('constraints-'.length) as SpatialObstacleKind : 'NO_PLACEMENT')
 const isConstraintTool = computed(() => tool.value.startsWith('constraints'))
@@ -2456,7 +2461,7 @@ function furnitureProduct(o: FurnitureObject) {
       <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="水平镜像" data-testid="mirror-selection" @click.stop="mirrorSelection">水平镜像</button>
       <button class="flex-none rounded-lg px-2 py-1 text-xs text-red-600 hover:bg-red-50" title="Delete / Backspace" @click.stop="deleteSelection">删除选中模块</button>
     </div>
-    <div v-if="mode === 'design' && designZone" class="absolute left-4 top-4 rounded-lg border border-line bg-white/90 px-3 py-2 text-xs text-[#56636e] pointer-events-none">{{ designZone.name }}</div>
+    <div v-if="mode === 'design' && designZone" class="absolute left-4 top-4 rounded-lg border border-line bg-white/90 px-3 py-2 text-xs text-[#56636e] pointer-events-none">{{ designZoneLabel }}</div>
     <details v-if="overlaps.length" open class="absolute left-4 top-14 z-20 max-w-[min(340px,55%)] rounded-lg border border-red-200 bg-red-50/95 p-2.5 text-xs text-red-900 shadow-sm"
       data-testid="canvas-furniture-overlaps" @pointerdown.stop @wheel.stop>
       <summary class="cursor-pointer font-semibold">{{ overlaps.length }} 对家具占地重叠</summary>
