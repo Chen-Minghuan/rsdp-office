@@ -265,26 +265,26 @@ try {
   assert.equal((await regions()).length, 3)
   assert.equal((await regions())[1].isPrimary, true, '撤销恢复删除前的主布置区标记')
 
-  // 10. GEOM-018 电源点位：单击放置（选空闲位置避免落点被家具/布置区拦截）
+  // 10. GEOM-018 电源点位：复用电箱的占地矩形拖绘（选空闲位置避免落点被家具/布置区拦截），拖角点调大小，名称标注可见
   const outletSpot = await freeFraction([[0.85, 0.2], [0.5, 0.06], [0.94, 0.4], [0.06, 0.35], [0.5, 0.94]])
   await page.getByTestId('toolbar-facilities').click()
   await page.getByTestId('facility-tool-POWER_OUTLET').click()
-  await clickOnZone(outletSpot[0], outletSpot[1])
+  await dragOnZone(outletSpot[0], outletSpot[1], outletSpot[0] + 0.04, outletSpot[1] + 0.03)
   await page.locator('svg[data-testid="spatial-facilities"] [data-facility-id]').waitFor()
   assert.equal((await facilities()).length, 1)
   const outlet = (await facilities())[0]
   assert.equal(outlet.kind, 'POWER_OUTLET')
-  assert.equal(outlet.shape, 'point')
-  assert.equal(outlet.pointsMm.length, 1)
+  assert.equal(outlet.shape, 'polygon', '电源点位与电箱一致为占地矩形')
+  assert.equal(outlet.pointsMm.length, 4)
   await page.getByTestId('facility-editor').waitFor()
-  assert.equal(await page.getByTestId('facility-label-' + outlet.facilityId).textContent(), '电源点位')
+  assert.equal(await page.getByTestId('facility-label-' + outlet.facilityId).textContent(), '电源点位', '电源点位显示名称标注')
   const outletEditor = page.getByTestId('facility-editor')
-  await outletEditor.getByTestId('facility-width').fill('600')
-  await outletEditor.getByTestId('facility-width').press('Tab')
-  await outletEditor.getByTestId('facility-depth').fill('50')
-  await outletEditor.getByTestId('facility-depth').press('Tab')
-  assert.deepEqual((await facilities())[0].sizeMm, { widthMm: 600, depthMm: 50 }, '电源点位可在限制内设置宽深')
-  assert.equal(await outletEditor.getByTestId('facility-width').getAttribute('max'), '600')
+  const beforeOutletResize = (await facilities())[0].pointsMm
+  await dragElement(page.getByTestId('facility-vertex-2'), 12, 10)
+  assert.notDeepEqual((await facilities())[0].pointsMm, beforeOutletResize, '拖角点调整电源点位大小')
+  await outletEditor.getByTestId('facility-name').fill('地插A')
+  await outletEditor.getByTestId('facility-name').press('Tab')
+  assert.equal(await page.getByTestId('facility-label-' + outlet.facilityId).textContent(), '地插A', '名称编辑后标注同步显示')
 
   // 11. 踢脚线：复用窗的沿墙拖绘（线型，不扣面积）
   const [skirtA, skirtB] = await freePair()

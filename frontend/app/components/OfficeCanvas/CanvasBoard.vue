@@ -17,7 +17,7 @@ import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZon
 import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import { layoutRegionRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
-import { facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, FACILITY_POINT_MARKER_MM, FACILITY_POINT_MARKER_MIN_MM, FACILITY_POINT_MARKER_MAX_MM } from '~/utils/spatial/facilities'
+import { facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone } from '~/utils/spatial/facilities'
 import type { LayoutChannel, LayoutExclusion, LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { LayoutBlocker } from '~/utils/layoutConstraints'
 import { channelRects, channelOffsetRange, channelTravelSpan, channelTravelDeltaRange, shiftChannelTravel, clampChannelTravelEndpoint, CHANNEL_WIDTH_HINT_MM } from '~/utils/layoutChannels'
@@ -94,7 +94,6 @@ const hintText = computed(() => {
   if (tool.value === 'region-poly') return sketchPoints.value.length ? `布置区已取 ${sketchPoints.value.length} 点 · Enter/双击结束（≥3 点） · Esc 取消` : '逐点绘制布置区多边形，Enter 或双击结束，Esc 取消'
   if (isFacilityTool.value) {
     const shape = facilityShape(facilityToolKind.value)
-    if (shape === 'point') return `单击放置${facilityLabel(facilityToolKind.value)}，Esc 取消`
     if (shape === 'polyline') return `沿墙拖出${facilityLabel(facilityToolKind.value)}，自动贴墙，Esc 取消`
     return `拖出${facilityLabel(facilityToolKind.value)}占地矩形，Esc 取消`
   }
@@ -883,27 +882,6 @@ function commitNewPolygonFacility(ring: Array<[number, number]>) {
   facilityMessage.value = facilityLabel(kind) + '已保存，可拖动调整；操作净空需人工标注'
 }
 
-/** GEOM-018 点位型设施：单击放置。 */
-function placePointFacility(p: { x: number; y: number }) {
-  const zone = designZone.value
-  if (!zone) return
-  const kind = facilityToolKind.value
-  const facility: SpatialFacility = {
-    facilityId: uid('fa'),
-    kind,
-    spaceId: zone.id,
-    shape: 'point',
-    pointsMm: [[p.x, p.y * yFactor.value]],
-    visible: true,
-    source: 'MANUAL',
-  }
-  const problem = store.saveZoneFacility(zone.id, facility)
-  if (problem) { facilityMessage.value = problem; return }
-  selectedFacilityId.value = facility.facilityId
-  tool.value = 'select'
-  facilityMessage.value = facilityLabel(kind) + '已放置，可拖动调整或补充说明'
-}
-
 /** 逐点绘制结束（Enter 或双击）：多边形布置区 ≥3 点。 */
 function finishSketch() {
   const zone = designZone.value
@@ -1006,14 +984,6 @@ function patchFacility(patch: Partial<SpatialFacility>) {
   if (!zone || !facility) return
   const problem = store.saveZoneFacility(zone.id, { ...facility, ...patch })
   facilityMessage.value = problem || '设施标注已更新，可撤销'
-}
-
-/** 点位标记尺寸编辑：另一轴沿用当前值或默认，上下限由 facilityProblem 统一校验。 */
-function patchFacilitySize(axis: 'widthMm' | 'depthMm', raw: string) {
-  const value = Number(raw)
-  if (!Number.isFinite(value)) return
-  const current = selectedFacility.value?.sizeMm
-  patchFacility({ sizeMm: { widthMm: axis === 'widthMm' ? value : current?.widthMm ?? FACILITY_POINT_MARKER_MM, depthMm: axis === 'depthMm' ? value : current?.depthMm ?? FACILITY_POINT_MARKER_MM } })
 }
 
 function removeSelectedFacility() {
@@ -1236,13 +1206,6 @@ function onPointerDown(e: PointerEvent) {
     facilityMessage.value = ''
     drag.value = { mode: 'facility-line', x: p.x, y: p.y }
     canvasWindow.value.setPointerCapture(e.pointerId)
-    e.preventDefault()
-    return
-  }
-
-  // GEOM-018 点位型设施：单击放置。
-  if (isFacilityTool.value && facilityShape(facilityToolKind.value) === 'point' && designZone.value) {
-    placePointFacility(p)
     e.preventDefault()
     return
   }
@@ -2001,10 +1964,6 @@ function furnitureProduct(o: FurnitureObject) {
         <button class="text-[#a65e4c]" data-testid="facility-delete" :aria-label="'删除' + facilityLabel(selectedFacility.kind)" @click="removeSelectedFacility">删除</button>
       </div>
       <label class="block text-[10px] text-muted">名称<input :value="selectedFacility.name || ''" data-testid="facility-name" aria-label="设施名称" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacility({ name: ($event.target as HTMLInputElement).value || undefined })"></label>
-      <div v-if="selectedFacility.shape === 'point'" class="mt-1.5 grid grid-cols-2 gap-1.5">
-        <label class="block text-[10px] text-muted">标记宽度 mm<input :value="selectedFacility.sizeMm?.widthMm ?? FACILITY_POINT_MARKER_MM" data-testid="facility-width" aria-label="点位标记宽度（毫米）" type="number" :min="FACILITY_POINT_MARKER_MIN_MM" :max="FACILITY_POINT_MARKER_MAX_MM" step="10" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacilitySize('widthMm', ($event.target as HTMLInputElement).value)"></label>
-        <label class="block text-[10px] text-muted">标记深度 mm<input :value="selectedFacility.sizeMm?.depthMm ?? FACILITY_POINT_MARKER_MM" data-testid="facility-depth" aria-label="点位标记深度（毫米）" type="number" :min="FACILITY_POINT_MARKER_MIN_MM" :max="FACILITY_POINT_MARKER_MAX_MM" step="10" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacilitySize('depthMm', ($event.target as HTMLInputElement).value)"></label>
-      </div>
       <label v-if="selectedFacility.shape === 'polygon'" class="mt-1.5 block text-[10px] text-muted">操作净空 mm（人工标注，0 = 仅提示）<input :value="selectedFacility.clearanceMm || 0" data-testid="facility-clearance" aria-label="设施操作净空（毫米）" type="number" min="0" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacility({ clearanceMm: Math.max(0, Number(($event.target as HTMLInputElement).value) || 0) || undefined })"></label>
       <label class="mt-1.5 block text-[10px] text-muted">备注<input :value="selectedFacility.note || ''" data-testid="facility-note" aria-label="设施备注" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacility({ note: ($event.target as HTMLInputElement).value || undefined })"></label>
       <label class="mt-1.5 flex items-center gap-1 text-[10px]"><input :checked="selectedFacility.visible" type="checkbox" data-testid="facility-toggle-visible" aria-label="显示设施标注" @change="patchFacility({ visible: ($event.target as HTMLInputElement).checked })"> 显示</label>

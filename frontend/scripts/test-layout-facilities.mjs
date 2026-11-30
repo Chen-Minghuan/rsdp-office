@@ -36,8 +36,8 @@ const room = rect(0, 0, 9000, 6000)
 
 // 1. 类型语义：点位型/线型/占用型分类与标签。
 {
-  assert.equal(facilityShape('POWER_OUTLET'), 'point')
-  assert.equal(facilityShape('DATA_OUTLET'), 'point')
+  assert.equal(facilityShape('POWER_OUTLET'), 'polygon', '电源点位复用电箱的占地矩形')
+  assert.equal(facilityShape('DATA_OUTLET'), 'polygon', '弱电点位复用电箱的占地矩形')
   assert.equal(facilityShape('SKIRTING'), 'polyline')
   assert.equal(facilityShape('FIRE_FACILITY'), 'polygon')
   assert.equal(facilityShape('ELECTRICAL_BOX'), 'polygon')
@@ -45,17 +45,16 @@ const room = rect(0, 0, 9000, 6000)
   assert.equal(facilityLabel('DATA_OUTLET'), '弱电点位')
 }
 
-// 2. 点位占地：默认渲染标记尺寸；sizeMm 自定义；线型无占地。
+// 2. 占地：电源/弱电与电箱一致用自身矩形轮廓；旧单点数据仍按标记尺寸渲染；线型无占地。
 {
   const zone = makeZone(room)
-  const outlet = makeFacility('POWER_OUTLET', [[1000, 1000]])
-  const footprint = facilityFootprintRing(zone, outlet)
-  assert.equal(footprint.length, 4)
-  const xs = footprint.map(p => p[0])
-  assert.equal(Math.max(...xs) - Math.min(...xs), FACILITY_POINT_MARKER_MM, 'default marker size')
-  const sized = makeFacility('POWER_OUTLET', [[1000, 1000]], { sizeMm: { widthMm: 300, depthMm: 120 } })
-  const sizedFootprint = facilityFootprintRing(zone, sized)
-  assert.equal(Math.max(...sizedFootprint.map(p => p[0])) - Math.min(...sizedFootprint.map(p => p[0])), 300)
+  const outlet = makeFacility('POWER_OUTLET', rect(1000, 1000, 200, 150))
+  assert.deepEqual(facilityFootprintRing(zone, outlet), rect(1000, 1000, 200, 150), '占地型点位使用自身轮廓')
+  const legacySized = { ...makeFacility('POWER_OUTLET', [[1000, 1000]]), shape: 'point', sizeMm: { widthMm: 300, depthMm: 120 } }
+  const legacyFootprint = facilityFootprintRing(zone, legacySized)
+  assert.equal(Math.max(...legacyFootprint.map(p => p[0])) - Math.min(...legacyFootprint.map(p => p[0])), 300, '旧单点按 sizeMm 渲染')
+  const legacyDefault = facilityFootprintRing(zone, { ...makeFacility('POWER_OUTLET', [[1000, 1000]]), shape: 'point' })
+  assert.equal(Math.max(...legacyDefault.map(p => p[0])) - Math.min(...legacyDefault.map(p => p[0])), FACILITY_POINT_MARKER_MM, '旧单点缺省按默认标记尺寸')
   const skirting = makeFacility('SKIRTING', [[0, 100], [5000, 100]])
   assert.equal(facilityFootprintRing(zone, skirting), null, 'polyline has no footprint')
 }
@@ -74,16 +73,17 @@ const room = rect(0, 0, 9000, 6000)
 // 4. 校验：点数/形状不符、自交、出空间范围。
 {
   const zone = makeZone(room)
-  assert.match(facilityProblem(zone, makeFacility('POWER_OUTLET', [[1, 1], [2, 2]])), /恰好一个点位/)
+  assert.match(facilityProblem(zone, makeFacility('POWER_OUTLET', [[1, 1], [2, 2]])), /至少需要三个顶点/)
   assert.match(facilityProblem(zone, makeFacility('SKIRTING', [[1, 1]])), /至少需要两个点/)
   const bowtie = makeFacility('FIRE_FACILITY', [[1000, 1000], [3000, 3000], [3000, 1000], [1000, 3000]])
   assert.match(facilityProblem(zone, bowtie), /自交/)
-  assert.match(facilityProblem(zone, makeFacility('DATA_OUTLET', [[20000, 20000]])), /不在所属空间范围内/)
+  assert.match(facilityProblem(zone, makeFacility('DATA_OUTLET', rect(20000, 20000, 150, 150))), /未与所属空间相交/)
   assert.equal(FACILITY_POINT_MARKER_MIN_MM, 50)
   assert.equal(FACILITY_POINT_MARKER_MAX_MM, 600)
-  assert.match(facilityProblem(zone, makeFacility('POWER_OUTLET', [[1000, 1000]], { sizeMm: { widthMm: 49, depthMm: 150 } })), /50.*600/)
-  assert.match(facilityProblem(zone, makeFacility('DATA_OUTLET', [[1000, 1000]], { sizeMm: { widthMm: 150, depthMm: 601 } })), /50.*600/)
-  assert.equal(facilityProblem(zone, makeFacility('POWER_OUTLET', [[1000, 1000]], { sizeMm: { widthMm: 50, depthMm: 600 } })), null)
+  assert.match(facilityProblem(zone, makeFacility('POWER_OUTLET', rect(1000, 1000, 49, 150))), /50.*600/, '电源点位占地边长下限')
+  assert.match(facilityProblem(zone, makeFacility('DATA_OUTLET', rect(1000, 1000, 150, 601))), /50.*600/, '弱电点位占地边长上限')
+  assert.equal(facilityProblem(zone, makeFacility('POWER_OUTLET', rect(1000, 1000, 50, 600))), null)
+  assert.equal(facilityProblem(zone, makeFacility('ELECTRICAL_BOX', rect(1000, 1000, 2000, 1500))), null, '电箱等占用型不受点位边长限制')
   assert.equal(facilityProblem(zone, makeFacility('FIRE_FACILITY', rect(1000, 1000, 800, 600))), null)
   assert.equal(facilityProblem(zone, makeFacility('SKIRTING', [[0, 100], [5000, 100]])), null)
 }
@@ -94,9 +94,9 @@ const room = rect(0, 0, 9000, 6000)
     facilities: [
       makeFacility('FIRE_FACILITY', rect(1000, 1000, 800, 600), { facilityId: 'FIRE', name: '消防箱' }),
       makeFacility('ELECTRICAL_BOX', rect(5000, 1000, 500, 400), { facilityId: 'BOX', clearanceMm: 800 }),
-      makeFacility('POWER_OUTLET', [[7000, 1000]], { facilityId: 'PWR', sizeMm: { widthMm: 200, depthMm: 200 } }),
+      makeFacility('POWER_OUTLET', rect(6900, 900, 200, 200), { facilityId: 'PWR' }),
       makeFacility('SKIRTING', [[0, 5900], [9000, 5900]], { facilityId: 'SKIRT' }),
-      makeFacility('DATA_OUTLET', [[8000, 5000]], { facilityId: 'HIDDEN', visible: false }),
+      makeFacility('DATA_OUTLET', rect(7800, 4800, 150, 150), { facilityId: 'HIDDEN', visible: false }),
     ],
   })
   const targets = [
@@ -142,10 +142,20 @@ const room = rect(0, 0, 9000, 6000)
   assert.equal(cleaned[0].source, 'MANUAL', 'unknown source falls back')
   assert.equal(cleaned[0].name, '消火栓')
   assert.equal(cleaned[0].shape, 'polygon', 'shape derived from kind')
-  const invalidPointSize = sanitizeFacilities('ROOM-1', [
-    { facilityId: 'P', kind: 'POWER_OUTLET', pointsMm: [[100, -100]], sizeMm: { widthMm: 5000, depthMm: 150 } },
-  ])[0]
-  assert.equal(invalidPointSize.sizeMm, undefined, 'out-of-range persisted point size falls back to default marker')
+  // 旧单点点位迁移为以点为中心的小矩形；沿用当时合法标记尺寸；超范围回退默认；新版四点数据原样保留。
+  const migrated = sanitizeFacilities('ROOM-1', [{ facilityId: 'P1', kind: 'POWER_OUTLET', pointsMm: [[1000, -1000]] }])[0]
+  assert.equal(migrated.shape, 'polygon', '旧单点迁移为占地矩形')
+  assert.equal(migrated.pointsMm.length, 4)
+  assert.equal(Math.max(...migrated.pointsMm.map(p => p[0])) - Math.min(...migrated.pointsMm.map(p => p[0])), FACILITY_POINT_MARKER_MM, '缺省迁移为默认标记尺寸')
+  assert.equal(migrated.sizeMm, undefined, '迁移后尺寸由轮廓表达')
+  const migratedSized = sanitizeFacilities('ROOM-1', [{ facilityId: 'P2', kind: 'DATA_OUTLET', pointsMm: [[1000, -1000]], sizeMm: { widthMm: 300, depthMm: 120 } }])[0]
+  assert.equal(Math.max(...migratedSized.pointsMm.map(p => p[0])) - Math.min(...migratedSized.pointsMm.map(p => p[0])), 300, '沿用当时标记宽度')
+  assert.equal(Math.max(...migratedSized.pointsMm.map(p => p[1])) - Math.min(...migratedSized.pointsMm.map(p => p[1])), 120, '沿用当时标记深度')
+  const migratedOversize = sanitizeFacilities('ROOM-1', [{ facilityId: 'P3', kind: 'POWER_OUTLET', pointsMm: [[100, -100]], sizeMm: { widthMm: 5000, depthMm: 150 } }])[0]
+  assert.equal(Math.max(...migratedOversize.pointsMm.map(p => p[0])) - Math.min(...migratedOversize.pointsMm.map(p => p[0])), FACILITY_POINT_MARKER_MM, '超范围旧尺寸回退默认')
+  const kept = sanitizeFacilities('ROOM-1', [{ facilityId: 'P4', kind: 'POWER_OUTLET', pointsMm: world(rect(1000, 1000, 200, 200)) }])[0]
+  assert.equal(kept.pointsMm.length, 4, '新版占地矩形原样保留')
+  assert.equal(kept.shape, 'polygon')
 }
 
 console.log('layout-facilities: 7 groups of assertions passed')

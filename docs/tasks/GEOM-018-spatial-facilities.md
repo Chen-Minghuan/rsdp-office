@@ -39,7 +39,7 @@ GEOM-011 障碍标注（窗的标注型语义为其先例）；GEOM-016 共用�
 
 - 踢脚线新建改为复用画窗的沿墙拖绘：按下起点选最近墙边，拖动终点投影到同一有限墙段，松开即保存（过短拖动不保存并提示）。几何上从窗逻辑抽出共享 `lineOnZoneWall`（obstacles.ts），窗继续包装为 1mm 标注带，踢脚线直接存两个端点；仍存 `facilities` 的 `SKIRTING`，颜色 `#8b5a2b`、普通线宽 5、选中线宽 8 不变。已有多段历史踢脚线继续显示和端点编辑，逐点取点仅保留给多边形布置区。
 - 窗与设施标注可见化：窗在线段中点显示「窗」（GEOM-015 同步记录）；设施图层文字标注补 `facility-label-<id>` 可定位标记，内容与默认名称不变。
-- 点位标记尺寸可编辑：电源/弱电编辑卡新增标记宽度/深度输入，默认 150×150mm，每轴限 50–600mm（`FACILITY_POINT_MARKER_MIN_MM/MAX_MM` 集中定义，仅画布标记占地、不代表真实设备规格）。校验三层统一：UI min/max、`facilityProblem` 业务校验（saveZoneFacility 入口拒绝越界）、`sanitizeFacilities` 对超范围持久化数据回退默认。
+- 点位标记尺寸可编辑（同日已被下方「电源/弱电改为占地矩形」取代）：电源/弱电编辑卡曾新增标记宽度/深度输入，默认 150×150mm，每轴限 50–600mm。
 
 验证见本节下方「验证（2026-11-30）」。
 
@@ -48,3 +48,18 @@ GEOM-011 障碍标注（窗的标注型语义为其先例）；GEOM-016 共用�
 - 纯函数：`pnpm test:obstacle-window`（新增共享沿墙线有限墙段裁剪、斜墙投影与窗一致的断言）、`pnpm test:layout-facilities`（新增 50/600mm 边界、越界拒绝、超范围持久化回退默认的断言）通过。
 - UI（模拟 API）：`pnpm e2e:layout-regions`（踢脚线拖绘贴墙、点位标注、宽度/深度 600/50 限制内编辑）、`pnpm e2e:space-obstacles`（窗「窗」文字标注、窗线拖动/改长/删除恢复）均通过。运行环境：本机无 Playwright 浏览器，用 `PLAYWRIGHT_EXECUTABLE_PATH` 指向系统 Edge 无头运行；脚本基建同步修正——mock 补项目列表（原 `data:null` 让工作台报错）、localStorage 按 `rsdp-office-v01` 前缀读取（认证作用域命名）、踢脚线贴墙断言改为对实际空间多边形各边求距、space-obstacles 在标注用例前切出自动布局页清空排版预览（半透明预览家具会盖住墙边阻挡窗线拖动，此前脚本因启动即失败长期未真正运行）。
 - `pnpm build`（`node node_modules/nuxt/bin/nuxt.mjs build`）通过；本轮未执行 Java/CAD 与真实业务验收。
+
+## 2026-11-30 电源/弱电改为复用电箱的占地矩形
+
+用户要求电源/弱电复用电箱的可调大小交互并显示名称。本轮修订：
+
+- `facilityShape`：POWER_OUTLET / DATA_OUTLET 由 `point` 改为 `polygon`，直接复用电箱（ELECTRICAL_BOX）的全套交互——拖绘矩形创建、选中后四角点拖调大小、整体拖动移动、名称文字标注（`facility-label-<id>`，默认显示「电源点位」「弱电点位」，改名后同步）。删除单击放置的 `placePointFacility` 与编辑卡的宽/深数字输入（上一节同日的 sizeMm 编辑方案）。
+- 大小范围沿用 50–600mm 契约：`facilityProblem` 对电源/弱电的占地包围盒边长统一校验（电箱/消防设施等占用型不受限）；拖绘或角点调整越界时保存被拒绝并提示。
+- 旧数据迁移：`sanitizeFacilities` 把旧版单点点位（pointsMm 仅 1 点）迁移为以点为中心的小矩形，沿用当时合法的 sizeMm 标记尺寸，超范围回退默认 150×150mm；迁移后尺寸由轮廓表达，sizeMm 不再写出。两点残损旧数据无法迁移，丢弃。
+- 排版提示语义不变：电源/弱电被家具压住仍提示「接线或检修位置被遮挡」（按 kind 而非 shape 判断）；白模预览对旧 point 数据保留渲染分支，新数据按 polygon 与电箱同路径。
+
+### 验证（2026-11-30，占地矩形修订）
+
+- 纯函数：`pnpm test:layout-facilities`（7 组断言全部按新契约重写：shape 分类、自身轮廓占地、边长 49/601 越界拒绝与 50/600 边界、电箱不受点位边长限制、旧单点迁移默认/沿用/回退、新版四点原样保留）通过；`pnpm test:obstacle-window`、`pnpm test:white-model` 回归通过。
+- UI（模拟 API）：`pnpm e2e:layout-regions` 通过——电源点位拖绘矩形创建（shape=polygon、4 顶点）、显示「电源点位」名称标注、拖 `facility-vertex-2` 角点调整大小、改名后标注同步为「地插A」；`pnpm e2e:space-obstacles` 回归通过。运行方式同前（`PLAYWRIGHT_EXECUTABLE_PATH` 指向系统 Edge）。
+- `pnpm build`（`node node_modules/nuxt/bin/nuxt.mjs build`）通过；未执行 Java/CAD 与真实业务验收。
