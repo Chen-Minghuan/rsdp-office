@@ -106,6 +106,8 @@ try {
       await delay(1000)
       const body = request.postDataJSON()
       const bundleId = path.split('/').at(-1)
+      const previous = bundles.get(bundleId)
+      if (body.revision !== (previous?.revision || 0)) return route.fulfill({ json: { code: 400, message: '商品组合已变化，请重新读取后编辑' } })
       for (const row of body.items.map(({ rspuId, variantId, quantity }) => ({ rspuId, variantId, quantity }))) {
         if (row.rspuId === 'RSPU2') assert.deepEqual(row, { rspuId: 'RSPU2', variantId: 'SKU2', quantity: 1 })
         else {
@@ -410,6 +412,8 @@ try {
   await page.getByLabel('组合名称').fill('慢请求名称A')
   await page.waitForTimeout(700)
   await page.getByLabel('组合名称').fill('慢请求名称B')
+  await activeBundleCard.getByRole('button', { name: '收起组合', exact: true }).click()
+  await bundlePanel.getByTestId('bundle-card').getByRole('button', { name: '展开组合', exact: true }).click()
   await page.waitForTimeout(2800)
   assert.equal(bundles.get(seededBundleId).name, '慢请求名称B', '慢保存请求期间的后续编辑必须排队保存，不能被旧响应覆盖')
   // 方案页组合面板需要真实商品来源：新建组合 → 选商品 → 自动保存 → 删除
@@ -442,6 +446,8 @@ try {
   assert.equal(bundles.get(seededBundleId).name, '切换前保存', '600ms 内切换来源（面板卸载）也必须完成待保存内容')
   await page.getByRole('button', { name: '项目选品库', exact: true }).click()
   await schemeBundles.waitFor()
+  assert.equal(await page.getByLabel('选择商品组合').locator('option:checked').textContent(), '切换前保存', '来源面板卸载后的保存必须同步父级名称')
+  assert.deepEqual(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('product-bundles').pendingIds), [], '卸载后的保存完成也必须清除 pending')
   const schemeSourceAccent = await backgroundOf(currentNav)
   await page.waitForFunction(expected => getComputedStyle(document.querySelector('[data-testid="tab-product-selection"]')).backgroundColor === expected, schemeSourceAccent)
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-bundles.png' })
@@ -522,6 +528,7 @@ try {
   await page.getByLabel('选择商品组合').selectOption(seededBundleId)
   // 组合数量修改在保存完成前禁止应用，保存成功后必须按最新数量选品
   const applyBundleButton = page.getByTestId('apply-bundle')
+  assert.equal(await applyBundleButton.isDisabled(), false, '切换来源后保存已完成，不应一直禁用应用')
   await schemeBundles.getByTestId('bundle-card').getByRole('button', { name: '展开组合', exact: true }).click()
   await schemeBundles.locator('form.bundle-editor').waitFor({ state: 'visible' })
   await page.getByLabel('胡桃木办公桌数量').fill('2')
@@ -701,6 +708,35 @@ try {
   await page.setViewportSize({ width: 600, height: 860 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-narrow.png' })
+  // 后端保留失效商品名称时也必须显示失效，不提供正常详情链接。
+  canvas = { ...canvas, revision: canvas.revision + 1, mode: 'design', designZoneId: zone.id, objects: [zone, { ...furniture }] }
+  cart = []
+  bundles.set('BUNDLE-INVALID', { bundleId: 'BUNDLE-INVALID', name: '含失效商品', revision: 1,
+    items: [{ rspuId: 'GONE', variantId: 'GONE-V', quantity: 1, name: '保留名称的旧商品', variant: '历史规格', available: false }] })
+  await page.goto(`${baseUrl}/canvas?floorId=${floorId}&mode=design&zoneId=${zone.id}&view=products`, { waitUntil: 'networkidle' })
+  await page.getByTestId('scheme-step-select').click()
+  await page.getByRole('button', { name: '项目选品库', exact: true }).click()
+  const invalidPanel = page.getByRole('region', { name: '自选商品组合' })
+  const invalidCard = invalidPanel.getByTestId('bundle-card').filter({ hasText: '含失效商品' })
+  await invalidCard.getByRole('button', { name: '展开组合', exact: true }).click()
+  assert.match(await invalidCard.innerText(), /保留名称的旧商品.*已失效/)
+  assert.equal(await invalidCard.getByRole('link', { name: '保留名称的旧商品' }).count(), 0)
+
+  // 离开页面后保存仍更新共享状态；会话重置后的旧结果不得进入新会话。
+  await page.evaluate(() => {
+    const model = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('product-bundles')
+    const draft = model.edit({ bundleId: 'BUNDLE-SESSION', name: '旧会话组合', revision: 0, items: [] })
+    model.changed(draft.bundleId)
+  })
+  await page.waitForTimeout(100)
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('product-bundles').$reset())
+  await page.waitForTimeout(1200)
+  const resetState = await page.evaluate(() => {
+    const model = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('product-bundles')
+    return { bundles: model.bundles, drafts: model.drafts, pending: model.pendingIds }
+  })
+  assert.deepEqual(resetState, { bundles: [], drafts: {}, pending: [] }, '旧会话的延迟响应必须被丢弃')
+
   assert.deepEqual(pageErrors, [])
   console.log('Product scheme mock UI passed: bundle, Plan A/B create, choice confirm/cancel lock, clear, confirmation after reload, formal render, narrow layout')
 } finally {

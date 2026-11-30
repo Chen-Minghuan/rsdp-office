@@ -72,7 +72,7 @@ const schemeLayoutReady = computed(() => !!store.designZoneId && store.layoutCon
 const {
   state: schemeState, busy: schemeBusy, error: schemeError, message: schemeMessage, source: schemeSource, step: schemeStep, favoriteSection, favoriteIds, favoriteFilter, favoriteScope,
   sourceError, bundles, bundleId, products: schemeProducts, clipboard, room: schemeRoom, furniture: schemeFurniture, selectedCount,
-  canEdit: canEditScheme, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, upsertBundle, removeBundle, change: changeScheme, copy: copyScheme, applyBundle,
+  canEdit: canEditScheme, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, change: changeScheme, copy: copyScheme, applyBundle,
 } = useProductScheme(isProductScheme)
 watch(showRenderPreview, open => { if (!open && isProductScheme.value) void refreshRenders() })
 const schemeArea = computed(() => {
@@ -125,19 +125,15 @@ function applyFavoriteFilter(scope?: FavoriteSelectionScope) {
 // 收藏筛选只对款式推荐视图有效，切换来源时一并清掉残留的筛选与查看范围。
 watch(schemeSource, value => { if (value !== 'style') resetFavoriteFilter() })
 function selectSchemeBundle(bundle: ProductBundle | null) {
-  if (bundle?.revision) bundleId.value = bundle.bundleId
+  if (bundle) bundleId.value = bundle.bundleId
 }
-// 组合有未落盘修改（含防抖待保存）时禁止应用，保存成功后面板会发出最新集合
-const bundlePending = ref<string[]>([])
-const bundleApplyBlocked = computed(() => !!bundleId.value && bundlePending.value.includes(bundleId.value))
-function saveSchemeBundle(bundle: ProductBundle) {
-  bundleId.value = bundle.bundleId
-  upsertBundle(bundle)
-}
-function onSchemeBundleDeleted(deletedId: string) {
-  removeBundle(deletedId)
-  if (bundleId.value === deletedId) bundleId.value = ''
-}
+const bundleModel = useProductBundlesStore()
+const bundleApplyBlocked = computed(() => !!bundleId.value && (
+  bundleModel.pendingIds.includes(bundleId.value)
+  || !bundles.value.some(bundle => bundle.bundleId === bundleId.value && bundle.items.length)))
+watch(bundles, (current, previous) => {
+  if (previous.some(bundle => bundle.bundleId === bundleId.value) && !current.some(bundle => bundle.bundleId === bundleId.value)) bundleId.value = ''
+})
 watch(tool, value => { if (value.startsWith('constraints')) showUnderlay.value = true })
 watch(() => !!referenceEditing.value, active => {
   if (active) {
@@ -361,7 +357,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           </div>
         </template>
         <template v-if="isProductScheme && schemeStep === 'select' && schemeLayoutReady && schemeSource !== 'style'" #scheme-content>
-          <ProductBundlePanel v-if="schemeSource === 'project'" :products="schemeProducts" @selected="selectSchemeBundle" @saved="saveSchemeBundle" @deleted="onSchemeBundleDeleted" @pending-change="bundlePending = $event" />
+          <ProductBundlePanel v-if="schemeSource === 'project'" :products="schemeProducts" @selected="selectSchemeBundle" />
           <OfficeCanvasSchemeFavoritesPanel v-else v-model:section="favoriteSection" @filter-recommendations="applyFavoriteFilter" />
         </template>
       </OfficeCanvasDesignWorkflowSidebar>

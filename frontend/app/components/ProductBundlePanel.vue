@@ -4,25 +4,25 @@ import type { ImportedProduct } from '~/types/imported-products'
 import { catalogProductPath, localProductId } from '~/utils/catalogProductReference'
 import { createUuid } from '~/utils/uuid'
 import { productBundleError } from '~/utils/productBundleError'
+import { storeToRefs } from 'pinia'
 
 const api = useOfficeApi()
 const props = defineProps<{ products: ImportedProduct[] }>()
 const available = defineModel<boolean>('available', { default: false })
-const emit = defineEmits<{ selected: [bundle: ProductBundle | null]; saved: [bundle: ProductBundle]; deleted: [bundleId: string]; 'pending-change': [ids: string[]] }>()
-const bundles = ref<ProductBundle[]>([])
-const active = ref<ProductBundle | null>(null)
+const emit = defineEmits<{ selected: [bundle: ProductBundle | null] }>()
+const model = useProductBundlesStore()
+const { bundles, loading, saving, error, notice } = storeToRefs(model)
+watch(() => model.available, value => { available.value = value }, { immediate: true })
+const activeId = ref<string | null>(null)
+const active = computed(() => activeId.value ? model.drafts[activeId.value] || null : null)
 const product = ref<ImportedProduct | null>(null)
 const variants = ref<{ variantId: string; displayName: string }[]>([])
 const variantId = ref('')
-const loading = ref(false)
 const variantLoading = ref(false)
-const saving = ref(false)
 const showItems = ref(true)
 const showProductPicker = ref(false)
 const nameInput = ref<HTMLInputElement | HTMLInputElement[] | null>(null)
 const renaming = ref(false)
-const error = ref('')
-const notice = ref('')
 const displayBundles = computed(() => active.value && !bundles.value.some(bundle => bundle.bundleId === active.value?.bundleId)
   ? [active.value, ...bundles.value]
   : bundles.value)
@@ -30,90 +30,20 @@ const displayBundles = computed(() => active.value && !bundles.value.some(bundle
 const PICKER_PRODUCT_LIMIT = 8
 const pickerProducts = computed(() => props.products.slice(0, PICKER_PRODUCT_LIMIT))
 let variantRequest = 0
-let autoSaveTimer: ReturnType<typeof setTimeout> | undefined
-// 按组合串行保存：编辑版本计数，慢请求期间的后续编辑排队，旧响应不得覆盖更新后的内容
-const editVersions = new Map<string, number>()
-const savedVersions = new Map<string, number>()
-const inFlight = new Set<string>()
-const queued = new Set<string>()
-const deletedIds = new Set<string>()
-const pendingDeletes = new Map<string, ProductBundle>()
-const deleting = ref(0)
-// 列表读取的版本令牌：保存/删除成功后递增，晚到的慢列表响应不得覆盖最新组合列表
-let listEpoch = 0
-
-function syncSaving() {
-  saving.value = inFlight.size > 0 || deleting.value > 0
-  syncPending()
-}
-
-// 有未落盘修改（含防抖待保存、在途、排队、待删除）的组合不得被应用，避免按旧数量选品
-const pendingIds = ref<string[]>([])
-function syncPending() {
-  const ids = new Set<string>()
-  for (const id of inFlight) ids.add(id)
-  for (const id of queued) ids.add(id)
-  for (const id of pendingDeletes.keys()) ids.add(id)
-  for (const [id, version] of editVersions) if (version !== (savedVersions.get(id) || 0)) ids.add(id)
-  const next = [...ids].sort()
-  if (next.length === pendingIds.value.length && next.every((id, index) => id === pendingIds.value[index])) return
-  pendingIds.value = next
-  emit('pending-change', next)
-}
-
-function copyBundle(bundle: ProductBundle): ProductBundle {
-  return { ...bundle, items: bundle.items.map(item => ({ ...item })) }
-}
-
-function hasUnsaved(bundle: ProductBundle | null) {
-  return !!bundle && (editVersions.get(bundle.bundleId) || 0) !== (savedVersions.get(bundle.bundleId) || 0)
-}
-
 function flushActive() {
-  const bundle = active.value
-  if (!bundle || deletedIds.has(bundle.bundleId)) return
-  if (hasUnsaved(bundle) && bundle.name.trim()) void save()
+  if (activeId.value && model.hasUnsaved(activeId.value)) void model.save(activeId.value)
 }
 
 function scheduleSave() {
-  if (active.value) editVersions.set(active.value.bundleId, (editVersions.get(active.value.bundleId) || 0) + 1)
-  syncPending()
-  clearTimeout(autoSaveTimer)
-  autoSaveTimer = setTimeout(() => {
-    autoSaveTimer = undefined
-    void save()
-  }, 600)
+  if (activeId.value) model.changed(activeId.value, true)
 }
 
-function cancelScheduledSave() {
-  clearTimeout(autoSaveTimer)
-  autoSaveTimer = undefined
-}
-
-async function load() {
-  if (loading.value || saving.value) return
-  const epoch = listEpoch
-  loading.value = true
-  error.value = ''
-  try {
-    const result = await api.loadProductBundles()
-    if (!Array.isArray(result)) throw new Error('商品组合服务暂不可用')
-    if (epoch !== listEpoch) return
-    bundles.value = result
-    available.value = true
-  } catch (failure) {
-    if (epoch !== listEpoch) return
-    available.value = false
-    error.value = productBundleError(failure, '暂时无法读取商品组合，请重试。', '当前服务暂未提供商品组合，更新服务后可重试。')
-  } finally {
-    loading.value = false
-  }
-}
+function load() { return model.load() }
 
 function select(bundle: ProductBundle | null) {
-  cancelScheduledSave()
   flushActive()
-  active.value = bundle ? copyBundle(bundle) : null
+  if (bundle) model.edit(bundle)
+  activeId.value = bundle?.bundleId || null
   emit('selected', active.value)
   product.value = null
   showItems.value = true
@@ -197,9 +127,7 @@ function addVariant() {
   product.value = null
   error.value = ''
   notice.value = localProductId(item.rspuId) ? '本地商品规格已加入。' : '规格已加入。'
-  editVersions.set(bundle.bundleId, (editVersions.get(bundle.bundleId) || 0) + 1)
-  syncPending()
-  void save()
+  model.changed(bundle.bundleId)
 }
 
 function drop(event: DragEvent) {
@@ -211,114 +139,27 @@ function drop(event: DragEvent) {
 function removeItem(item: BundleDisplayItem) {
   if (active.value) {
     active.value.items = active.value.items.filter(row => row.rspuId !== item.rspuId || row.variantId !== item.variantId)
-    editVersions.set(active.value.bundleId, (editVersions.get(active.value.bundleId) || 0) + 1)
-    syncPending()
-    void save()
+    model.changed(active.value.bundleId)
   }
 }
 
-async function save(target?: ProductBundle) {
-  cancelScheduledSave()
-  const bundle = target || active.value
-  if (!available.value || !bundle || !bundle.name.trim()) return
-  const id = bundle.bundleId
-  if (deletedIds.has(id)) return
-  if (inFlight.has(id)) {
-    queued.add(id)
-    return
-  }
-  const version = editVersions.get(id) || 0
-  inFlight.add(id)
-  syncSaving()
-  error.value = ''
-  notice.value = ''
-  try {
-    const result = await api.saveProductBundle(id, {
-      name: bundle.name, revision: bundle.revision,
-      items: bundle.items.map(({ rspuId, variantId, quantity }) => ({ rspuId, variantId, quantity })),
-    })
-    savedVersions.set(id, version)
-    const pending = pendingDeletes.get(id)
-    if (pending) {
-      // 删除已排队：保存响应只用于把最新 revision 交给随后的删除，不得复活列表
-      pending.revision = result.revision
-      return
-    }
-    if (deletedIds.has(id)) return
-    listEpoch++
-    bundles.value = [result, ...bundles.value.filter(row => row.bundleId !== result.bundleId)]
-    if (active.value?.bundleId === id) {
-      if ((editVersions.get(id) || 0) === version) select(result)
-      else active.value.revision = result.revision
-    }
-    emit('saved', result)
-    notice.value = '组合已保存'
-  } catch (failure) {
-    error.value = productBundleError(failure, '暂时无法保存商品组合，请重试。')
-  } finally {
-    inFlight.delete(id)
-    syncSaving()
-    const pending = pendingDeletes.get(id)
-    if (pending) {
-      pendingDeletes.delete(id)
-      await performDelete(pending)
-    } else if (queued.delete(id)) {
-      void save(active.value?.bundleId === id ? active.value : bundle)
-    }
-  }
-}
-
-async function performDelete(bundle: ProductBundle) {
-  const id = bundle.bundleId
-  deleting.value++
-  syncSaving()
-  error.value = ''
-  notice.value = ''
-  try {
-    await api.deleteProductBundle(id, bundle.revision)
-    listEpoch++
-    // 该组合的编辑记账随之结束；deletedIds 保留，避免晚到的保存响应复活它
-    editVersions.delete(id)
-    savedVersions.delete(id)
-    queued.delete(id)
-    pendingDeletes.delete(id)
-    bundles.value = bundles.value.filter(row => row.bundleId !== id)
-    emit('deleted', id)
-    if (active.value?.bundleId === id) select(null)
-    notice.value = '组合已删除'
-  } catch (failure) {
-    // 删除失败必须恢复可保存状态：撤销删除标记，并排队保存未落盘的修改
-    deletedIds.delete(id)
-    pendingDeletes.delete(id)
-    error.value = productBundleError(failure, '暂时无法删除商品组合，请重试。')
-    const target = active.value?.bundleId === id ? active.value : bundles.value.find(row => row.bundleId === id)
-    if (target && hasUnsaved(target)) void save(target)
-  } finally {
-    deleting.value--
-    syncSaving()
-  }
+async function save() {
+  if (activeId.value) await model.save(activeId.value)
 }
 
 async function remove() {
   const bundle = active.value
-  if (!bundle || !bundle.revision || !window.confirm(`删除商品组合「${bundle.name}」？`)) return
-  const id = bundle.bundleId
-  cancelScheduledSave()
-  queued.delete(id)
-  deletedIds.add(id)
-  if (inFlight.has(id)) {
-    // 在途保存结束后再删除，确保删除使用保存后的最新 revision
-    pendingDeletes.set(id, copyBundle(bundle))
-    notice.value = '正在保存最新修改，随后删除…'
-    return
+  if (!bundle?.revision || !window.confirm(`删除商品组合「${bundle.name}」？`)) return
+  if (await model.remove(bundle.bundleId)) {
+    activeId.value = null
+    emit('selected', null)
   }
-  await performDelete(copyBundle(bundle))
 }
 
 defineExpose({ addProduct })
 onMounted(load)
 onBeforeUnmount(() => {
-  cancelScheduledSave()
+  variantRequest++
   flushActive()
 })
 </script>
@@ -368,10 +209,10 @@ onBeforeUnmount(() => {
               <li v-for="item in active.items" :key="JSON.stringify([item.rspuId, item.variantId])">
                 <ProductImagePreview :src="item.imageUrl" :alt="item.name || '商品图片'" size="small" class="bundle-row-image" />
                 <div>
-                  <NuxtLink v-if="item.name" :to="catalogProductPath(item.rspuId)">{{ item.name }}</NuxtLink>
-                  <strong v-else>商品不可用</strong>
+                  <NuxtLink v-if="item.available !== false && item.name" :to="catalogProductPath(item.rspuId)">{{ item.name }}</NuxtLink>
+                  <strong v-else>{{ item.name || '商品' }}（已失效 / 不可用）</strong>
                   <small>{{ item.variant }}</small>
-                  <small v-if="item.name && localProductId(item.rspuId)" class="text-muted">本地商品 · 待报价</small>
+                  <small v-if="item.available !== false && item.name && localProductId(item.rspuId)" class="text-muted">本地商品 · 待报价</small>
                 </div>
                 <input v-model.number="item.quantity" type="number" min="1" max="200" required :aria-label="`${item.name || '不可用商品'}数量`" @input="scheduleSave">
                 <button type="button" :aria-label="`移除${item.name || '不可用商品'}`" @click="removeItem(item)">×</button>

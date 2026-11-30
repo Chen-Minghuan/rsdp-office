@@ -1,9 +1,9 @@
-import type { BundleItem, ProductBundle, ProposalConfirmation, RoomSchemeState, SchemeSlot } from '~/types/productScheme'
+import type { BundleItem, ProposalConfirmation, RoomSchemeState, SchemeSlot } from '~/types/productScheme'
 import type { RenderPreview } from '~/types/renderPreview'
 import type { ImportedProduct } from '~/types/imported-products'
 import type { FavoriteSelectionScope } from '~/types/favorites'
 import { localCatalogProduct } from '~/utils/localCatalogProduct'
-import { productBundleError } from '~/utils/productBundleError'
+import { storeToRefs } from 'pinia'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 
@@ -24,7 +24,8 @@ export function useProductScheme(active: Ref<boolean>) {
   // 当前查看的项目收藏/收藏夹；筛选推荐必须沿用该范围，而不是回退到当前项目或全部个人收藏
   const favoriteScope = ref<FavoriteSelectionScope | null>(null)
   const sourceError = ref('')
-  const bundles = ref<ProductBundle[]>([])
+  const bundleModel = useProductBundlesStore()
+  const { bundles } = storeToRefs(bundleModel)
   const bundleId = ref('')
   const products = ref<ImportedProduct[]>([])
   const clipboard = ref<BundleItem[]>([])
@@ -104,27 +105,7 @@ export function useProductScheme(active: Ref<boolean>) {
     }
   }, { immediate: true })
 
-  // 组合列表读取的版本令牌：本地保存/删除是最新事实，作废尚在途的读取结果
-  let bundleRead = 0
-  async function refreshBundles() {
-    const read = ++bundleRead
-    try {
-      const data = await api.loadProductBundles()
-      if (read === bundleRead) bundles.value = data || []
-    } catch (failure) {
-      if (read === bundleRead) error.value = productBundleError(failure, '暂时无法读取商品组合。', '当前服务暂未提供商品组合。')
-    }
-  }
-
-  function upsertBundle(bundle: ProductBundle) {
-    bundleRead++
-    bundles.value = [bundle, ...bundles.value.filter(item => item.bundleId !== bundle.bundleId)]
-  }
-
-  function removeBundle(bundleId: string) {
-    bundleRead++
-    bundles.value = bundles.value.filter(item => item.bundleId !== bundleId)
-  }
+  async function refreshBundles() { await bundleModel.load() }
 
   // 方案页组合面板的商品来源：读取真实商品目录（本地商品 + 共享商品），而不是空列表。
   const catalogPageSize = 24
@@ -202,5 +183,5 @@ export function useProductScheme(active: Ref<boolean>) {
   }
 
   return { state, busy, error, message, source, step, favoriteSection, favoriteIds, favoriteFilter, favoriteScope, sourceError, bundles, bundleId, products, clipboard,
-    room, furniture, selectedCount, canEdit, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, upsertBundle, removeBundle, change, copy, applyBundle }
+    room, furniture, selectedCount, canEdit, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, change, copy, applyBundle }
 }
