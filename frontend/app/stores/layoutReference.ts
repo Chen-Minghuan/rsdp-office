@@ -141,6 +141,7 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
           this.persistRecord(current, key)
         } finally {
           if (inflight.get(key) === promise) inflight.delete(key)
+          if (runTokens.get(key) === token) runTokens.delete(key)
         }
       })()
       inflight.set(key, promise)

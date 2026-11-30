@@ -80,8 +80,8 @@ const worldBounds = computed(() => {
 })
 
 const hintText = computed(() => {
-  if (placing.value) return placementMessage.value || placementProblem.value || '点击空间内逐件放置 · 空格旋转 · Esc 或右键结束'
   if (rotateProblem.value) return rotateProblem.value
+  if (placing.value) return placementMessage.value || placementProblem.value || '点击空间内逐件放置 · 空格旋转 · Esc 或右键结束'
   if (moveProblem.value) return moveProblem.value
   if (deleteFeedback.value) return deleteFeedback.value
   if (regionMessage.value) return regionMessage.value
@@ -1680,10 +1680,11 @@ function onCanvasSpaceDown(event: KeyboardEvent) {
   if (props.updatingScheme || event.target !== canvasWindow.value) return
   const placementActive = placing.value || !!activeReference.value?.placement
   holdSpace(event, tool.value === 'select' && !drag.value
-    && !document.querySelector('[role="dialog"][aria-modal="true"]'), placementActive)
+    && !document.querySelector('[aria-modal="true"]'), placementActive)
 }
 
 function onCanvasSpaceUp() {
+  if (document.querySelector('[aria-modal="true"]')) { releaseSpace(); return }
   if (!releaseSpace() || drag.value || tool.value !== 'select') return
   if (placing.value || activeReference.value?.placement) rotatePlacement()
   else if (selectedFurnitureIds.value.length || selectedReference.value) rotateSelection()
@@ -1701,7 +1702,7 @@ function onWindowBlur() {
 
 function onKeydown(e: KeyboardEvent) {
   // 弹层打开时画布不处理按键，避免监听器注册顺序影响 Esc 行为。
-  if (props.updatingScheme || document.querySelector('[role="dialog"][aria-modal="true"]')) return
+  if (props.updatingScheme || document.querySelector('[aria-modal="true"]')) return
   const active = document.activeElement as HTMLElement
   const typing = active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || active.isContentEditable)
   if (activeReference.value && e.key === 'Escape') {
