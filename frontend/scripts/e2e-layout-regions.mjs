@@ -266,19 +266,27 @@ try {
   assert.equal(outlet.shape, 'point')
   assert.equal(outlet.pointsMm.length, 1)
   await page.getByTestId('facility-editor').waitFor()
+  assert.equal(await page.getByTestId('facility-label-' + outlet.facilityId).textContent(), '电源点位')
+  const outletEditor = page.getByTestId('facility-editor')
+  await outletEditor.getByTestId('facility-width').fill('600')
+  await outletEditor.getByTestId('facility-width').press('Tab')
+  await outletEditor.getByTestId('facility-depth').fill('50')
+  await outletEditor.getByTestId('facility-depth').press('Tab')
+  assert.deepEqual((await facilities())[0].sizeMm, { widthMm: 600, depthMm: 50 }, '电源点位可在限制内设置宽深')
+  assert.equal(await outletEditor.getByTestId('facility-width').getAttribute('max'), '600')
 
-  // 11. 踢脚线：逐点绘制 + Enter（线型，不扣面积）
+  // 11. 踢脚线：复用窗的沿墙拖绘（线型，不扣面积）
   const [skirtA, skirtB] = await freePair()
   await page.getByTestId('toolbar-facilities').click()
   await page.getByTestId('facility-tool-SKIRTING').click()
-  await clickOnZone(skirtA[0], skirtA[1])
-  await clickOnZone(skirtB[0], skirtB[1])
-  await page.keyboard.press('Enter')
+  await dragOnZone(skirtA[0], skirtA[1], skirtB[0], skirtB[1])
   assert.equal((await facilities()).length, 2)
   const skirting = (await facilities())[1]
   assert.equal(skirting.kind, 'SKIRTING')
   assert.equal(skirting.shape, 'polyline')
   assert.equal(skirting.pointsMm.length, 2)
+  const skirtCanvasPoints = skirting.pointsMm.map(([x, y]) => [x, -y])
+  assert.ok(skirtCanvasPoints.every(([x, y]) => Math.min(x, y) < 1 || Math.abs(x - 8000) < 1 || Math.abs(y - 5200) < 1), '新踢脚线端点贴在空间墙边')
 
   // 12. 消防设施：拖绘占地矩形 + 人工标注操作净空/名称/备注
   await page.getByTestId('toolbar-facilities').click()

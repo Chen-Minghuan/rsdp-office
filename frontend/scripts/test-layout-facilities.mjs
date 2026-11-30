@@ -21,7 +21,7 @@ async function load(path) {
   return url
 }
 const facilities = await import(await load(new URL('../app/utils/spatial/facilities.ts', import.meta.url)))
-const { facilityLabel, facilityShape, facilityFootprintRing, facilityClearanceRing, facilityProblem, facilityLayoutHints, sanitizeFacilities, FACILITY_POINT_MARKER_MM } = facilities
+const { facilityLabel, facilityShape, facilityFootprintRing, facilityClearanceRing, facilityProblem, facilityLayoutHints, sanitizeFacilities, FACILITY_POINT_MARKER_MM, FACILITY_POINT_MARKER_MIN_MM, FACILITY_POINT_MARKER_MAX_MM } = facilities
 const { zoneMeasurements } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
 
 const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
@@ -79,6 +79,11 @@ const room = rect(0, 0, 9000, 6000)
   const bowtie = makeFacility('FIRE_FACILITY', [[1000, 1000], [3000, 3000], [3000, 1000], [1000, 3000]])
   assert.match(facilityProblem(zone, bowtie), /自交/)
   assert.match(facilityProblem(zone, makeFacility('DATA_OUTLET', [[20000, 20000]])), /不在所属空间范围内/)
+  assert.equal(FACILITY_POINT_MARKER_MIN_MM, 50)
+  assert.equal(FACILITY_POINT_MARKER_MAX_MM, 600)
+  assert.match(facilityProblem(zone, makeFacility('POWER_OUTLET', [[1000, 1000]], { sizeMm: { widthMm: 49, depthMm: 150 } })), /50.*600/)
+  assert.match(facilityProblem(zone, makeFacility('DATA_OUTLET', [[1000, 1000]], { sizeMm: { widthMm: 150, depthMm: 601 } })), /50.*600/)
+  assert.equal(facilityProblem(zone, makeFacility('POWER_OUTLET', [[1000, 1000]], { sizeMm: { widthMm: 50, depthMm: 600 } })), null)
   assert.equal(facilityProblem(zone, makeFacility('FIRE_FACILITY', rect(1000, 1000, 800, 600))), null)
   assert.equal(facilityProblem(zone, makeFacility('SKIRTING', [[0, 100], [5000, 100]])), null)
 }
@@ -137,6 +142,10 @@ const room = rect(0, 0, 9000, 6000)
   assert.equal(cleaned[0].source, 'MANUAL', 'unknown source falls back')
   assert.equal(cleaned[0].name, '消火栓')
   assert.equal(cleaned[0].shape, 'polygon', 'shape derived from kind')
+  const invalidPointSize = sanitizeFacilities('ROOM-1', [
+    { facilityId: 'P', kind: 'POWER_OUTLET', pointsMm: [[100, -100]], sizeMm: { widthMm: 5000, depthMm: 150 } },
+  ])[0]
+  assert.equal(invalidPointSize.sizeMm, undefined, 'out-of-range persisted point size falls back to default marker')
 }
 
 console.log('layout-facilities: 7 groups of assertions passed')

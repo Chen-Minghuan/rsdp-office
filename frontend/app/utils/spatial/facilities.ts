@@ -26,6 +26,13 @@ export function facilityShape(kind: SpatialFacilityKind): SpatialFacility['shape
 
 /** 点位型标注的默认渲染占地（仅展示用，毫米，不代表实际设备尺寸）。 */
 export const FACILITY_POINT_MARKER_MM = 150
+/** 画布点位标记允许范围，不代表真实设备规格。 */
+export const FACILITY_POINT_MARKER_MIN_MM = 50
+export const FACILITY_POINT_MARKER_MAX_MM = 600
+
+function validPointMarkerSize(size: SpatialFacility['sizeMm']): boolean {
+  return !!size && [size.widthMm, size.depthMm].every(value => Number.isFinite(value) && value >= FACILITY_POINT_MARKER_MIN_MM && value <= FACILITY_POINT_MARKER_MAX_MM)
+}
 
 export function facilitiesForZone(zone: ZoneObject): SpatialFacility[] {
   return (zone.facilities || []).filter(facility => facility && facility.spaceId === zone.id)
@@ -77,6 +84,7 @@ export function facilityProblem(zone: ZoneObject, facility: SpatialFacility): st
   const points = facilityCanvasPoints(zone, facility)
   if (points.some(point => point.length !== 2 || point.some(value => !Number.isFinite(value)))) return label + '包含无效坐标'
   if (facility.shape === 'point' && points.length !== 1) return label + '需要恰好一个点位'
+  if (facility.shape === 'point' && facility.sizeMm && !validPointMarkerSize(facility.sizeMm)) return `${label}宽度和深度需在 ${FACILITY_POINT_MARKER_MIN_MM}–${FACILITY_POINT_MARKER_MAX_MM} mm 之间`
   if (facility.shape === 'polyline' && points.length < 2) return label + '至少需要两个点'
   if (facility.shape === 'polygon') {
     if (points.length < 3) return label + '至少需要三个顶点'
@@ -155,7 +163,7 @@ export function sanitizeFacilities(spaceId: string, raw: unknown): SpatialFacili
       shape,
       pointsMm: points,
       name: typeof candidate.name === 'string' && candidate.name ? candidate.name : undefined,
-      sizeMm: sizeRaw && Number.isFinite(sizeRaw.widthMm) && Number.isFinite(sizeRaw.depthMm) ? { widthMm: sizeRaw.widthMm as number, depthMm: sizeRaw.depthMm as number } : undefined,
+      sizeMm: sizeRaw && validPointMarkerSize({ widthMm: sizeRaw.widthMm as number, depthMm: sizeRaw.depthMm as number }) ? { widthMm: sizeRaw.widthMm as number, depthMm: sizeRaw.depthMm as number } : undefined,
       rotationDeg: Number.isFinite(candidate.rotationDeg) ? candidate.rotationDeg as number : undefined,
       clearanceMm: Number.isFinite(candidate.clearanceMm) && (candidate.clearanceMm as number) > 0 ? candidate.clearanceMm as number : undefined,
       visible: candidate.visible !== false,

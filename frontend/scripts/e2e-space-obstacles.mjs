@@ -149,6 +149,7 @@ try {
   const windowShape = page.locator('[data-obstacle-id="' + windowId + '"]')
   assert.equal(await windowShape.locator('polygon').count(), 0, '窗不再绘制矩形')
   assert.equal(await windowShape.getByTestId('window-line').count(), 1)
+  assert.equal(await windowShape.getByTestId('window-label').textContent(), '窗')
   const windowXs = (await zoneState()).obstacles[2].geometry.outer.map(point => point[0])
   assert.ok(Math.abs((Math.min(...windowXs) + Math.max(...windowXs)) / 2) < 0.001, '窗线中心吸附墙体')
   assert.equal(await editor.getByLabel('标注深度（毫米）').count(), 0, '窗只编辑长度')
