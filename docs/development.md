@@ -66,6 +66,8 @@
 独立 lint/typecheck 当前尚未配置。Jenkins 流水线入口见 [部署文档](deployment.md)；新增文件不表示服务器已运行该流水线，执行证据见 [DEPLOY-001](tasks/DEPLOY-001-jenkins-server-env.md)。不能把计划中的命令写成已执行检查。
 CAD 金样本缺失时部分用例会提前返回，即使报告通过也不能据此认为对应样本已验收。
 
+目标分支为 `test` 的 PR 可试用 [Kimi 自动初审](tasks/DEV-001-kimi-pr-review.md)。初审以 GitHub PR 审查评论发布，合并由维护者复核决定。启用方法和验证状态见任务记录。
+
 ## 6. 按任务补充有意义的测试
 
 - 商品上下架：真实服务中重复切换、刷新恢复、推荐过滤、已选商品变化处理。
