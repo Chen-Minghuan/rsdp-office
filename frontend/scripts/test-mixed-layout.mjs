@@ -25,6 +25,7 @@ const workstationSeatingUrl = await moduleUrl('../app/utils/furniture3d/workstat
 const footprintUrl = await moduleUrl('../app/utils/furnitureFootprint.ts', {
   '~/utils/manualFurniture': manualUrl,
   '~/utils/layoutConstraints': constraintsUrl,
+  './spatial/review': reviewUrl,
   '~/utils/furniture3d/workstationSeating': workstationSeatingUrl,
 })
 const regionsUrl = await moduleUrl('../app/utils/spatial/layoutRegions.ts', { 'polygon-clipping': new URL('../node_modules/polygon-clipping/dist/polygon-clipping.esm.js', import.meta.url).href, './review': reviewUrl })
