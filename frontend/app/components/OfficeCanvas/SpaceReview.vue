@@ -230,9 +230,6 @@ const originalGeometries = computed(() => !showOriginal.value ? [] : store.zones
 })))
 const scaleWidth = computed(() => 2000 * camera.value.zoom)
 const zoomPercent = computed(() => Math.round(camera.value.zoom / fittedZoom.value * 100))
-const zoomHintVisible = ref(false)
-let zoomHintShown = false
-let zoomHintTimer: ReturnType<typeof setTimeout> | null = null
 
 watch(tool, () => { labelEditing.value = false; booleanPicks.value = [] })
 watch(selectedId, id => {
@@ -295,23 +292,13 @@ function zoom(factor: number) {
   labelEditing.value = false
   cameraTouched.value = true
   const center = { x: viewport.value.width / 2, y: viewport.value.height / 2 }
-  const next = Math.max(0.00001, Math.min(20, camera.value.zoom * factor))
+  const next = Math.max(Math.max(0.00001, fittedZoom.value * 0.1), Math.min(20, camera.value.zoom * factor))
   const ratio = next / camera.value.zoom
   camera.value = { zoom: next, panX: center.x - (center.x - camera.value.panX) * ratio, panY: center.y - (center.y - camera.value.panY) * ratio }
 }
-function showZoomHint() {
-  if (zoomHintShown) return
-  zoomHintShown = true
-  zoomHintVisible.value = true
-  zoomHintTimer = setTimeout(() => { zoomHintVisible.value = false }, 2600)
-}
-function onZoomSlider(event: Event) {
+function setZoomPercent(percent: number) {
   if (!fittedZoom.value) return
-  const percent = Number((event.target as HTMLInputElement).value)
-  if (Number.isFinite(percent)) {
-    showZoomHint()
-    zoom(fittedZoom.value * percent / 100 / camera.value.zoom)
-  }
+  if (Number.isFinite(percent)) zoom(fittedZoom.value * percent / 100 / camera.value.zoom)
 }
 function selectSpace(id: string) {
   if (tracing.value) return
@@ -764,7 +751,7 @@ function advance() {
   if (zone) router.push(productSchemeRoute(workspace.currentFloorId, zone.id, route.query))
 }
 onMounted(() => { window.addEventListener('keydown', traceKey); window.addEventListener('keyup', keyUp); window.addEventListener('blur', cancelInteraction) })
-onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); if (zoomHintTimer) clearTimeout(zoomHintTimer); window.removeEventListener('keydown', traceKey); window.removeEventListener('keyup', keyUp); window.removeEventListener('blur', cancelInteraction) })
+onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.removeEventListener('keydown', traceKey); window.removeEventListener('keyup', keyUp); window.removeEventListener('blur', cancelInteraction) })
 </script>
 
 <template>
@@ -786,29 +773,29 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); if (zoomHi
               <span id="review-pan-label">拖动画布</span>
               <small id="review-pan-shortcut" class="review-tool-shortcut"><span class="sr-only">先点击画布，</span><kbd>空格</kbd>＋左拖 · 中键</small>
             </button><i></i>
-            <button :class="{ active: tool === 'edit' }" aria-labelledby="review-edit-label" aria-describedby="review-edit-shortcut"
+            <button :class="{ active: tool === 'edit' && !temporaryPanning }" aria-labelledby="review-edit-label" aria-describedby="review-edit-shortcut"
               title="拖动顶点或边线。拖动或重描时按 Esc 取消" @click="tool = 'edit'">
               <AppIcon name="pencil" size="3.5" />
               <span id="review-edit-label">编辑轮廓</span>
               <small id="review-edit-shortcut" class="review-tool-shortcut"><kbd>Esc</kbd> 取消</small>
             </button>
-            <button :class="{ active: tool === 'draw-space' }" :disabled="calibrating" aria-labelledby="review-sketch-label" aria-describedby="review-sketch-shortcut"
+            <button :class="{ active: tool === 'draw-space' && !temporaryPanning }" :disabled="calibrating" aria-labelledby="review-sketch-label" aria-describedby="review-sketch-shortcut"
               title="逐点描出至少三点后按 Enter 保存，按 Esc 取消绘制" @click="startSketch">
               <AppIcon name="plus" size="3.5" />
               <span id="review-sketch-label">画新空间</span>
               <small id="review-sketch-shortcut" class="review-tool-shortcut">逐点描 <kbd>Enter</kbd> 保存</small>
             </button>
-            <button :class="{ active: tool === 'merge' }" :disabled="calibrating || zones.length < 2" data-testid="tool-merge" aria-labelledby="review-merge-label" aria-describedby="review-merge-shortcut" title="把另一个空间并入保留空间：先点保留空间，再点要并入的空间" @click="startBoolean('merge')">
+            <button :class="{ active: tool === 'merge' && !temporaryPanning }" :disabled="calibrating || zones.length < 2" data-testid="tool-merge" aria-labelledby="review-merge-label" aria-describedby="review-merge-shortcut" title="把另一个空间并入保留空间：先点保留空间，再点要并入的空间" @click="startBoolean('merge')">
               <AppIcon name="merge" size="3.5" />
               <span id="review-merge-label">合并空间</span>
               <small id="review-merge-shortcut" class="review-tool-shortcut"><kbd>Esc</kbd> 取消</small>
             </button>
-            <button :class="{ active: tool === 'subtract' }" :disabled="calibrating || zones.length < 2" data-testid="tool-subtract" aria-labelledby="review-subtract-label" aria-describedby="review-subtract-shortcut" title="从空间轮廓中剔除与另一空间重叠的区域：先点被裁剪空间，再点用作剔除的空间（保持不变）" @click="startBoolean('subtract')">
+            <button :class="{ active: tool === 'subtract' && !temporaryPanning }" :disabled="calibrating || zones.length < 2" data-testid="tool-subtract" aria-labelledby="review-subtract-label" aria-describedby="review-subtract-shortcut" title="从空间轮廓中剔除与另一空间重叠的区域：先点被裁剪空间，再点用作剔除的空间（保持不变）" @click="startBoolean('subtract')">
               <AppIcon name="scissors" size="3.5" />
               <span id="review-subtract-label">剔除区域</span>
               <small id="review-subtract-shortcut" class="review-tool-shortcut"><kbd>Esc</kbd> 取消</small>
             </button>
-            <button :class="{ active: calibrating }" @click="startCalibration"><AppIcon name="fit" size="3.5" /> 两点校准</button>
+            <button :class="{ active: calibrating && !temporaryPanning }" @click="startCalibration"><AppIcon name="fit" size="3.5" /> 两点校准</button>
           </div>
           <div class="review-zoom">
             <div class="review-history">
@@ -816,15 +803,7 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); if (zoomHi
               <button :disabled="!store.redoStack.length" title="恢复上一次撤销的编辑" @click="store.redo()"><AppIcon name="redo" size="3.5" /> 恢复</button>
             </div>
             <i></i>
-            <div class="review-zoom-slider">
-              <output>{{ zoomPercent }}%</output>
-              <button type="button" title="缩小" aria-label="缩小画布" data-testid="zoom-out-slider" @click="zoom(1 / 1.2)">−</button>
-              <input aria-label="画布缩放百分比" type="range" min="10" max="500" step="5" :value="zoomPercent" @input="onZoomSlider">
-              <button type="button" title="放大" aria-label="放大画布" data-testid="zoom-in-slider" @click="zoom(1.2)">+</button>
-              <div v-if="zoomHintVisible" class="zoom-slider-tip" role="status">可以通过 ALT + 滚轮进行调整</div>
-            </div>
-            <i></i>
-            <button @click="fit"><AppIcon name="fitScreen" size="3.5" /> 适屏</button>
+            <OfficeCanvasZoomControl :percent="zoomPercent" @zoom-out="zoom(1 / 1.2)" @zoom-in="zoom(1.2)" @update:percent="setZoomPercent" @fit="fit" />
           </div>
         </div>
           <div v-if="tool === 'select' && !calibrating" class="contour-edit-bar">
