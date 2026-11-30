@@ -31,9 +31,13 @@ const selected = { ...furniture, productId: product.id, productSelection: { cart
 const cartLine = { lineId: 'LINE', zoneId: zone.id, zoneName: zone.name, projectId: floorId, productId: product.id, qty: 1 }
 let canvas = { projectId: floorId, revision: 5, mode: 'design', designZoneId: zone.id, objects: [zone, selected], files: [], blank: false }
 let cart = [cartLine]
-let slot = 'A', otherSlot = null, bundle = null, confirmation = null, submitted = null, conceptSubmitted = null
+let slot = 'A', otherSlot = null, confirmation = null, submitted = null, conceptSubmitted = null
 let confirmedSlot = null
-let bundleApiMissing = true
+// 组合只用于产品方案的下拉应用；组合自身的新建/校验由 e2e:product-combos 覆盖，避免本专项依赖旧商品库前置。
+const bundle = {
+  bundleId: 'BUNDLE-SCHEME', name: '主管办公室组合', revision: 1,
+  items: [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1, name: product.name, variant: product.variant }],
+}
 let browser
 try {
   for (let attempt = 0; ; attempt++) {
@@ -60,16 +64,7 @@ try {
     if (path === '/api/v1/products/browse') return ok({ rows: catalog.map(shared => ({ local: null, shared })),
       total: catalog.length, catalogTotal: catalog.length, activeTotal: catalog.length, localTotal: 0 })
     if (path.endsWith('/products/RSPU')) return ok({ variants: [{ variantId: 'SKU', displayName: product.variant, status: 'active' }] })
-    if (path.endsWith('/product-bundles')) {
-      if (bundleApiMissing) return route.fulfill({ status: 404, json: { message: 'No static resource api/v1/office/product-bundles' } })
-      return ok(bundle ? [bundle] : [])
-    }
-    if (path.includes('/product-bundles/') && method === 'PUT') {
-      const body = request.postDataJSON()
-      assert.deepEqual(body.items, [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1 }])
-      bundle = { bundleId: path.split('/').at(-1), name: body.name, revision: body.revision + 1, items: [{ ...body.items[0], name: product.name, variant: product.variant }] }
-      return ok(bundle)
-    }
+    if (path.endsWith('/product-bundles')) return ok(bundle ? [bundle] : [])
     if (path.endsWith('/canvas')) {
       if (method === 'PUT') {
         const draft = request.postDataJSON()
@@ -154,24 +149,6 @@ try {
   const page = await context.newPage()
   const pageErrors = []
   page.on('pageerror', error => pageErrors.push(error.message))
-  await page.goto(baseUrl + '/products')
-  const bundlePanel = page.getByRole('region', { name: '自选商品组合' })
-  const bundleError = bundlePanel.getByRole('alert')
-  await bundleError.getByText('当前服务暂未提供商品组合，更新服务后可重试。', { exact: false }).waitFor()
-  assert.doesNotMatch(await bundleError.innerText(), /\/api\/|https?:|404/)
-  assert.equal(await bundlePanel.getByRole('button', { name: '＋ 新建组合' }).isDisabled(), true)
-  assert.equal(await bundlePanel.evaluate(panel => panel.scrollWidth > panel.clientWidth), false)
-  const newButton = await bundlePanel.getByRole('button', { name: '＋ 新建组合' }).boundingBox()
-  const bounds = await bundlePanel.boundingBox()
-  assert.ok(newButton.x + newButton.width <= bounds.x + bounds.width)
-  if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/catalog-legacy-server.png' })
-  bundleApiMissing = false
-  await bundleError.getByRole('button', { name: '重试' }).click()
-  await page.getByRole('button', { name: '加入组合 胡桃木办公桌' }).click()
-  await page.getByLabel('组合名称').fill('主管办公室组合')
-  await page.getByRole('button', { name: '加入规格' }).click()
-  await page.getByRole('button', { name: '保存组合' }).click()
-  await page.getByText('组合已保存', { exact: true }).waitFor()
   const backgroundOf = locator => locator.evaluate(element => getComputedStyle(element).backgroundColor)
   await page.goto(baseUrl + '/canvas?floorId=' + floorId)
   const spaceActive = page.locator('.review-toolbar button.active').first()

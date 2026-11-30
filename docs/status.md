@@ -1,3 +1,5 @@
+2026-11-30 [FLOW-008 评审收尾](tasks/FLOW-008-product-scheme-routing.md#2026-11-30-评审收尾) 空间核对/顶部导航进入产品选型时保留 `analysisId` 与 `renderExperiment`，刷新后不丢图纸识别版本和效果图实验参数；模板副本只保留实验参数，不沿用旧图纸 `analysisId`。`e2e:product-scheme` 改为 mock 预置组合并移除旧商品库组合前置，入口、模板路由、概念/正式效果图与空房间 3D 白模断言已实际执行通过；删除任务文档中指向未入库 `output/temp` 的失效截图链接。前端构建、`test:product-scheme-route`、`e2e:space-review`、`e2e:product-scheme`、`e2e:scheme-render-entries`、`e2e:project-floors`、`e2e:workflows` 通过；`e2e:space-template` 仍停在既有 mock 链路早期断言，未标通过。改动未提交。
+
 2026-11-30 [FLOW-008 评审修复](tasks/FLOW-008-product-scheme-routing.md#2026-11-30-评审修复) 产品选型底部「AI 效果图」按入口改为概念预览，「生成方案效果图」仍绑定当前方案确认；空房间不再按家具数量禁用 3D 白模。弹窗与白模组件、后端未改。新增 `e2e:scheme-render-entries`，验证确认前概念请求不带 `confirmationId`、确认后正式请求带确认 ID、空房间白模 `data-furniture=0`。前端构建、新专项、`e2e:render-preview`、`e2e:white-model` 通过；`e2e:product-scheme` 仍停在既有商品组合旧断言，未标通过。改动提交在 `fix/product-scheme-routing`。
 
 2026-11-27 [CAT-011 自选组合合并修复](tasks/CAT-011-self-select-combo.md#2026-11-27-合并后修复) 已合入 PR #18，保留最新全部筛选和组合拖宽。列表与保存统一核验商品可用性，其他工作区本地商品仅保留引用、隐藏名称/规格/图片；失效公共商品保留历史信息并明确标记，仍可编辑其他条目。Java 全量 518 项、0 失败、14 跳过；隔离 PostgreSQL 专项 1 项实际通过；构建、组合/筛选/收藏/工作流与模拟冒烟通过。真实商品源端到端未验收。

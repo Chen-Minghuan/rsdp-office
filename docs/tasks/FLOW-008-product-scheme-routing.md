@@ -1,7 +1,7 @@
 # FLOW-008 产品选型入口路由与预览工具归位
 
 日期：2026-11-27
-状态：已实现；评审修复与专项验证通过（`e2e:product-scheme` 仍受既有前置断言阻塞）
+状态：已实现；评审修复、入口上下文保留与专项验证通过
 
 ## 任务目标
 
@@ -49,16 +49,24 @@
 - 3D 白模按钮原按 `!schemeFurniture.length` 禁用，空房间直接不可用；白模本身只依赖已校准空间，场景由房间多边形生成墙体/地面，家具不是必需。现改为只在没有当前空间时禁用。
 - 弹窗组件、白模组件和后端均未修改。
 
+## 2026-11-30 评审收尾
+
+评审确认三处入口行为已符合预期，补充处理三项收尾：
+
+1. **保留入口上下文**：`productSchemeRoute` 新增可选上下文参数，只透传 `analysisId` 和 `renderExperiment`。空间核对的“进入家具排版”和顶部「产品选型」导航会带上这两个参数，刷新产品选型后仍能恢复图纸识别版本和效果图实验参数；模板副本入口只保留 `renderExperiment`，不沿用旧图纸 `analysisId`（模板副本是新空间，沿用旧识别结果会导致刷新覆盖），与 `e2e:space-template` 既有约束一致。`floorId`、`zoneId`、`mode`、`view` 仍由共享路由统一生成。
+2. **修复 `e2e:product-scheme` 前置**：商品库组合的新建/旧服务降级已由 `e2e:product-combos` 覆盖，本专项不再从商品库 UI 创建组合，改为在 mock 中预置一个组合供产品选型下拉应用；旧脚本不再停在 `ProductComboPanel` 之前的“自选商品组合”断言，入口、模板路由、概念预览、正式效果图和空房间 3D 白模断言现在会实际执行。
+3. **修正文档截图引用**：原链接指向未纳入版本控制的 `output/temp/` 本地文件，已移除；截图仅作为本地验证记录，不再以失效链接出现。
+
 ## 文件清单
 
 ### 实现文件
 
 | 文件 | 修改内容与意义 |
 | --- | --- |
-| `frontend/app/utils/projectBenchRoutes.ts` | 新增共享 `productSchemeRoute`，固定产品选型页路径和查询参数。 |
-| `frontend/app/components/OfficeCanvas/SpaceReview.vue` | 页脚排版入口和模板排版事件统一调用共享路由。 |
-| `frontend/app/components/AppTopbar.vue` | 顶部模板入口改用共享路由，不再漏掉 `view=products`。 |
-| `frontend/app/composables/useWorkspaceNavigation.ts` | 顶部导航复用共享路由，文案改为“产品选型”。 |
+| `frontend/app/utils/projectBenchRoutes.ts` | 新增共享 `productSchemeRoute`，固定产品选型页路径和查询参数；保留 `analysisId`、`renderExperiment` 上下文。 |
+| `frontend/app/components/OfficeCanvas/SpaceReview.vue` | 页脚排版入口透传完整上下文；模板副本入口只保留 `renderExperiment`，不沿用旧图纸 `analysisId`。 |
+| `frontend/app/components/AppTopbar.vue` | 顶部模板入口改用共享路由，不再漏掉 `view=products`；模板副本只保留实验参数。 |
+| `frontend/app/composables/useWorkspaceNavigation.ts` | 顶部导航复用共享路由，文案改为“产品选型”，并透传上下文。 |
 | `frontend/app/components/OfficeCanvas/CanvasToolbar.vue` | 产品选型顶部过滤 3D/AI，其他设计页保留；使用 `previewInFooter` 区分。 |
 | `frontend/app/pages/canvas.vue` | 产品选型底部放置“3D 白模、AI 效果图”，按入口显式区分概念预览/正式方案，并允许空房间打开 3D 白模。 |
 
@@ -66,9 +74,10 @@
 
 | 文件 | 修改内容 |
 | --- | --- |
-| `frontend/scripts/e2e-product-scheme.mjs` | 更新产品选型文案，并增加底部 3D/AI 可见、顶部不重复的断言。 |
+| `frontend/scripts/e2e-product-scheme.mjs` | 预置组合替代旧商品库组合前置；更新产品选型文案，并增加底部 3D/AI 可见、顶部不重复及概念/正式/空房间断言的实际执行。 |
 | `frontend/scripts/e2e-scheme-render-entries.mjs` | 新增入口专项：确认前概念预览、确认后正式方案、空房间 3D 白模。 |
-| `frontend/package.json` | 新增 `e2e:scheme-render-entries` 命令。 |
+| `frontend/scripts/test-product-scheme-route.mjs` | 共享路由单测：只保留 `analysisId`、`renderExperiment`，不泄漏当前路由其他参数。 |
+| `frontend/package.json` | 新增 `e2e:scheme-render-entries` 和 `test:product-scheme-route` 命令。 |
 | `frontend/scripts/e2e-workflows.mjs` | 同步导航文案断言。 |
 | `frontend/scripts/e2e-project-floors.mjs` | 同步项目/楼层导航文案。 |
 | `frontend/scripts/e2e-project-refresh.mjs` | 同步刷新流程中的导航文案。 |
@@ -90,19 +99,23 @@
 - `e2e:scheme-render-entries`：通过；方案确认前「AI 效果图」打开「单空间效果预览」，提交请求不带 `confirmationId`；确认后「生成方案效果图」打开「方案效果图」，提交携带当前确认 ID；空房间「3D 白模」可打开，`data-furniture=0` 且仍有墙体。
 - `e2e:render-preview`：通过，普通设计页概念预览未受影响。
 - `e2e:white-model`：通过，普通设计页白模交互未受影响。
-- `e2e:product-scheme`：仍未通过，停在既有商品库「自选商品组合」旧断言（当前页面已改用 `ProductComboPanel`，该测试前置未同步），因此本次不记为完整专项通过；本次入口行为由上述独立专项覆盖。
+- `e2e:product-scheme`：修复前置后通过；实际执行到商品组合下拉应用、Plan A/B、确认/取消方案选择、刷新后确认、概念预览、正式方案效果图及空房间 3D 白模断言。
 - 本轮未调用真实生图，未修改后端接口。
 
-## 截图
+### 2026-11-30 评审收尾验证
 
-- [底部 3D/AI 入口与后续按钮顺序](../../output/temp/FLOW-008-footer.png)
-- [3D 白模从底部实际打开](../../output/temp/FLOW-008-3d-entry.png)
+- 前端生产构建：通过（`corepack pnpm build`）。
+- `test:product-scheme-route`：通过；仅保留 `analysisId`、`renderExperiment`，不泄漏 `mode`、`view`、`zoneId`、`floorId` 等其他 query。
+- `e2e:space-review`：通过；从空间核对进入产品选型后 URL 保留 `renderExperiment=1`，其余图纸/空间/几何回归通过。
+- `e2e:product-scheme`：通过；组合改为 mock 预置，旧商品库组合前置已移除，入口、模板路由、概念/正式效果图和空房间 3D 断言实际执行。
+- `e2e:scheme-render-entries`、`e2e:project-floors`、`e2e:workflows`：通过。
+- `git diff --check`：通过。
+- 截图证据仅保存在本地 `output/temp/`，该目录不入库，因此不再在文档中提供失效链接。
 
 ## 未覆盖与既有专项状态
 
-- `e2e:product-scheme` 旧脚本在进入本任务页面前，停在既有“自选商品组合”提示前置条件，因此本次不记为完整专项通过。
-- `e2e:templates` 旧脚本也未完成既有 mock 链路的完整运行；本次没有继续扩展其测试数据，未将其标为通过。
+- `e2e:templates`（`e2e:space-template`）仍停在既有 mock 链路的早期断言（等待 `.review-rooms` 中的开放办公区，未进入模板对话框），本次没有继续扩展其测试数据，未将其标为通过；模板副本不沿用 `analysisId` 的约束由路由参数构造保证，并保留该脚本原有的 `doesNotMatch(/analysisId=TEMPLATE-TEST/)` 断言。
 - `e2e:white-model` 此前追跑时曾停在既有“生成预览包含四个视角”断言；2026-11-30 评审修复轮重新运行已通过，但未据此宣称覆盖全部真实白模场景。
 - 未执行完整前端 UI 全量回归，未修改后端接口，也未新增持久化数据。
 
-本次没有提交代码。
+本轮改动未提交代码。

@@ -3,13 +3,15 @@ import { productSchemeRoute } from '~/utils/projectBenchRoutes'
 const { links, activeLink, isDesignWorkflow, floorReady } = useWorkspaceNavigation()
 const workspace = useWorkspaceStore()
 const store = useOfficeStore()
+const route = useRoute()
 const showTemplate = ref(false)
 const showDesignContext = computed(() => isDesignWorkflow.value && floorReady.value)
 watch(showDesignContext, visible => { if (!visible) showTemplate.value = false })
 
 function openTemplateLayout(zoneId: string) {
   showTemplate.value = false
-  return navigateTo(productSchemeRoute(workspace.currentFloorId, zoneId))
+  // 模板副本是新空间，不能沿用旧图纸 analysisId，否则刷新会被旧识别结果覆盖；实验参数可保留。
+  return navigateTo(productSchemeRoute(workspace.currentFloorId, zoneId, { renderExperiment: route.query.renderExperiment }))
 }
 </script>
 
