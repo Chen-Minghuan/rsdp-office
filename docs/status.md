@@ -1,4 +1,22 @@
+2026-11-30 [PERF-004 楼层先显示](tasks/PERF-004-canvas-catalog-loading.md) 将商品目录移出画布和购物车的等待链路，3D 白模复用同一份目录，清单金额展示加载或重试状态。真实同楼层冷读首屏从 1.93–2.10 秒降至隔离预览的 0.18–0.30 秒，本机 3001 更新后复测为 0.58–0.71 秒。前端构建和七项浏览器模拟回归通过。
+
+2026-11-30 [FLOW-008 PR #31 合并修复](tasks/FLOW-008-product-scheme-routing.md#2026-11-30-合并修复) 空间核对与模板统一进入产品选型，底部提供概念预览和空房间白模。正式效果图从生成记录重试时保留当前确认 ID，失效记录保留查看，只有项目编辑成员可以生成或重试。前端构建、路由单测、效果图入口专项及主工作流和冒烟模拟回归通过。真实生图未执行。
+
+2026-11-30 [FLOW-008 评审收尾](tasks/FLOW-008-product-scheme-routing.md#2026-11-30-评审收尾) 空间核对/顶部导航进入产品选型时保留 `analysisId` 与 `renderExperiment`，刷新后不丢图纸识别版本和效果图实验参数；模板副本只保留实验参数，不沿用旧图纸 `analysisId`。`e2e:product-scheme` 改为 mock 预置组合并移除旧商品库组合前置，入口、模板路由、概念/正式效果图与空房间 3D 白模断言已实际执行通过；删除任务文档中指向未入库 `output/temp` 的失效截图链接。前端构建、`test:product-scheme-route`、`e2e:space-review`、`e2e:product-scheme`、`e2e:scheme-render-entries`、`e2e:project-floors`、`e2e:workflows` 通过；`e2e:space-template` 仍停在既有 mock 链路早期断言，未标通过。
+
+2026-11-30 [FLOW-008 评审修复](tasks/FLOW-008-product-scheme-routing.md#2026-11-30-评审修复) 产品选型底部「AI 效果图」按入口改为概念预览，「生成方案效果图」仍绑定当前方案确认；空房间不再按家具数量禁用 3D 白模。弹窗与白模组件、后端未改。新增 `e2e:scheme-render-entries`，验证确认前概念请求不带 `confirmationId`、确认后正式请求带确认 ID、空房间白模 `data-furniture=0`。前端构建、新专项、`e2e:render-preview`、`e2e:white-model` 通过；`e2e:product-scheme` 仍停在既有商品组合旧断言，未标通过。改动提交在 `fix/product-scheme-routing`。
+
+2026-11-27 [RECOMMEND-004 本地与公共商品混排](tasks/RECOMMEND-004-style-preference-ranking.md#office-本地商品接入) 已接入工作区本地规格。过滤品类、尺寸、有效性及权限后，两套真实索引在同一列表排序。隔离联调验证 76 条公共与 2 条本地规格混排、越权和无效规格排除、有价规格绑定和方案复核。Java、构建、推荐、工作流和模拟冒烟通过。3002 已更新，生产待部署。
+
+2026-11-27 [CAT-015 Office 本地商品向量](tasks/CAT-015-office-local-product-vectors.md) 接入工作区私有图片索引与描述、参考图搜款。隔离真实联调验证手工保存和 Excel 确认导入、换图、跨工作区隔离与公共库关闭时搜索。本机 Office 已回填 9 件商品的 13 张有效图，全部为 1024 维，3002 预览已更新。Java、前端构建和三项浏览器模拟回归通过，生产待部署。
+
+2026-11-27 [RECOMMEND-004 排版后的款式推荐](tasks/RECOMMEND-004-style-preference-ranking.md) 接入座椅偏好、描述和参考图。先按已确认排版、品类、尺寸及权限筛选规格，再复用 RSDP 索引排序。隔离环境使用真实索引和百炼验证文字及参考图均参与排序，76 个规格的顺序变化且集合一致，旧方案被拦截。Java、构建、推荐专项、模拟工作流和冒烟通过。本机预览 3002 连接本机商品索引，生产待部署。
+
 2026-11-27 [CAT-011 自选组合合并修复](tasks/CAT-011-self-select-combo.md#2026-11-27-合并后修复) 已合入 PR #18，保留最新全部筛选和组合拖宽。列表与保存统一核验商品可用性，其他工作区本地商品仅保留引用、隐藏名称/规格/图片；失效公共商品保留历史信息并明确标记，仍可编辑其他条目。Java 全量 518 项、0 失败、14 跳过；隔离 PostgreSQL 专项 1 项实际通过；构建、组合/筛选/收藏/工作流与模拟冒烟通过。真实商品源端到端未验收。
+
+2026-11-27 [CAT-014 Office 商品库智能搜款](tasks/CAT-014-office-semantic-search.md) 接入 RSDP 图片向量的文字和参考图搜索，沿用商品筛选与权限。双服务、隔离 PostgreSQL 和真实百炼验证文本、图片、筛选、目录黑名单、跨用户及工作区查询重放和关库后的本地搜索。两端 Java、前端构建和模拟 UI 回归通过。本机三服务已重启，已登录核对 91 款在售目录与两种搜款。生产待部署。
+
+2026-11-27 [CAT-013 商品图片向量](tasks/CAT-013-product-image-vectors.md) 补齐 RSDP 正式商品图的缺失回填、异步重建、后台同步和在售覆盖统计。本机使用真实百炼补齐 19 张详情图，回读 91 款在售商品、110 张有效图片全部覆盖。RSDP Java 全量 2,287 项通过，隔离服务验证版本更新、坏图跳过与既有图搜和文搜。生产发布待执行，Office 商品库接入见 CAT-014。
 
 2026-11-27 [QUOTE-002 合并后修复](tasks/QUOTE-002-quotation-proposal-gate.md) PR #26 已合并。报价试算与确认通过共同楼层事务锁绑定方案确认 ID，来源写入报价单；旧方案草稿、旧房间选择请求被拒绝，删除空间不再阻塞整层确认，确认/取消选择会退役旧楼层确认。保留此前历史楼层小计与参考图修复。构建、五项专项模拟 UI、主工作流和模拟冒烟通过；Java 全量 495 项，0 失败、13 环境门控跳过；新增 PostgreSQL 专项在隔离实例实际通过，覆盖迁移幂等、来源回读和事务锁等待。真实业务链路未验收，本轮修复未部署。
 
@@ -30,6 +48,8 @@
 
 2026-11-27 [TENANT-005 合并与迁移回归补强](tasks/TENANT-005-project-member-permission-tests.md#2026-11-27-合并与迁移回归补强) 本地合入 PR #29，补测重跑迁移保留人工设置的仅查看及撤权状态，并核实 CHECK 约束。隔离 PostgreSQL 专项及反向验证通过，Java 全量 501 项（0 失败、13 跳过）、前端构建、权限/工作流/报价/冒烟模拟 UI 通过。楼层参考图模拟 UI 场景 2 仍等待第二次 PUT 超时。
 
+2026-11-27 [LAYOUT-045](tasks/LAYOUT-045-furniture-arbitrary-rotation.md) 单空间设计选中家具支持任意角度旋转：复用空间核对的「输入预览 + 应用落库」交互，store 的 rotateFurnitureGroup 新增 angleDeg 参数（默认 90，既有调用方不变），画布操作条新增角度输入与应用按钮，Esc/失焦/点画布丢弃预览。构建与多选/预览拖动/3D 白模模拟回归通过；smoke/workflows 与基线同样失败（既有环境问题）。未提交、未部署。
+
 2026-11-26 [TENANT-005 项目成员权限写入与校验测试](tasks/TENANT-005-project-member-permission-tests.md) 核实项目设置弹窗七种项目权限（查看/编辑/报价查看/毛利查看/方案导出/报价导出/成员管理）的写入链路与检查点：勾选经 `PUT .../members` 由 `OfficeProjectPermission.encode()` 编码为位掩码写入 `office_project_member.permission_flags` 并随项目 DTO 回读；七权限均有真实后端校验（毛利查看为软校验，置空成本/毛利字段返回，前端报价表有自然兜底，不构成泄露）。补齐测试缺口：后端新增 14 用例（权限位写入/缺省保留/非法组合拒绝/仅主号可授权或换负责人、encode 业务规则、方案导出端点 403 与 CSV、access 层权限位矩阵、PUT 路由枚举反序列化透传），含反向验证（破坏 encode 后相关用例如期失败，随后恢复）；新增 `OfficeProjectMemberPermissionsPostgresTest` 固化迁移回填与落库回读；前端新增 `e2e:project-permissions` 五场景（勾选级联与 PUT 请求体、取消查看级联清空、无改动不请求、只读协作者入口全关、报价查看/导出分离与毛利列隐藏、仅成员管理协作者 PUT 不含 permissions）。实际执行（2026-11-26 本机）：后端全量与前端构建、五场景 mock e2e、`e2e:workflows`、`MOCK_API=1 e2e:smoke`、`e2e:quotes` 通过；Postgres 专项因未配置 `RSDP_TEST_POSTGRES_URL` 跳过，不计为数据库验收；`e2e:floor-references` 场景 2 两次超时失败，为本分支既有问题（本任务未改前端生产代码），未深入排查；未做真实后端联调。
 
 2026-11-26 [CAT-012 商品筛选 PR 合并修复](tasks/CAT-012-smart-search-filter.md#2026-11-26-pr-27-合并修复) 已合入 PR #27，修复编译、非在售漏查、选项请求竞态和快捷筛选分页，并补强制刷新回源。Java 全量 483 项（0 失败、12 跳过）、前端构建、筛选/工作流/收藏/模拟冒烟回归通过；真实部署验收未执行，未发布远程。
@@ -40,7 +60,7 @@
 
 2026-11-26 [WORKSPACE-006 存量项目阶段回填](tasks/WORKSPACE-006-project-status.md#决策变更2026-11-25恢复人工维护阶段) 恢复人工维护阶段时存量项目沿用切换前的显示阶段（用户确认的口径）：新增一次性迁移 `20261126_project_status_backfill.sql` 并注册进 `SchemaInitializer`，按原派生规则把"存在楼层且全部楼层有未失效方案确认、仍为默认 DESIGNING"的项目置为 DELIVERING；经 `office_data_migration` 标记表保证只执行一次，重启重跑不覆盖负责人此后的人工修改，也不动已是 COMPLETED 等人工值的行。同步更新产品需求文档（阶段人工维护、已完成看板为真实计数、存量回填口径）与 `OfficeProposalConfirmationMapper` 注释。实际执行（2026-11-26 本机）：`mvn -f backend/pom.xml test` 通过、0 失败 0 错误；`OfficeProjectStatusPostgresTest` 新增回填用例（全确认/部分确认/无楼层/确认失效/人工已完成五类项目、二次执行幂等、回填后人工修改不被覆盖），因本机未配置 `RSDP_TEST_POSTGRES_URL` 跳过，回填 SQL 未经真实 PostgreSQL 验证，不计为数据库验收。
 
-2026-11-26 [本地商品收藏和组合](tasks/INTEG-003-office-product-review.md#本地商品收藏和组合) 商品库的两类卡片共用个人收藏、项目收藏和自选组合。关闭公共库的普通员工浏览器模拟、隔离 PostgreSQL 持久化和工作区校验、前端构建及 Java 回归通过。本机前后端已更新。
+2026-11-26 [本地商品收藏和组合](tasks/INTEG-003-office-product-review.md#本地商品收藏和组合) 商品库的两类卡片共用个人收藏、项目收藏和自选组合。浏览器模拟、隔离 PostgreSQL 持久化和工作区校验、前端构建及 Java 回归通过。测试站已发布 `59170b2`，真实普通员工账号通过关库后的详情、收藏及保存组合验证。
 
 2026-11-25 [PROJECT-005 保存回归](tasks/PROJECT-005-floor-reference-images.md#验证记录) 补两组楼层保存回归：连续编辑后重新读取保留最后一次修改；参考图保存与楼层改名并发时两边都保留。并发组暴露出真实丢失更新——改名与参考图两条写路径均为读整行→改单字段→整行 `updateById` 写回，交错时用旧快照互覆盖；已按 `updateRequirements` 先例改为 `OfficeDesignFloorMapper.updateName`/`updateReferenceImages` 按列定点更新。`OfficeProjectServiceTest` 新增 4 用例（连续参考图重读、连续改名+交错重读、栅栏模拟并发交错保留、按列写契约），反向验证临时改回整行写后并发与契约两用例确定性失败；新增 `OfficeFloorSavePostgresTest`（RSDP_TEST_POSTGRES_URL 门控）固化真实库交错读写。Java 全量 433 运行/0 失败/11 跳过（跳过均为 Postgres 门控，含本次新增集成测试未真实执行）。项目级改名与项目参考图存在同类整行写风险，列为后续观察项。
 
@@ -797,3 +817,20 @@ RENDER-011（2026-11-24，实验中）：实现 v9 三图生图输入，F编号�
 ## 2026-11-25 CAT-012 二次合并
 
 - 合并上游本地商品收藏功能，冲突解决；favorites E2E 时序断言加固；全量测试与四套 E2E 通过。
+
+## 2026-11-27 LAYOUT-049 参考原图一键清空并识别
+
+- 识别原图家具被「请清除当前画布上的家具」拦截时，面板内新增「清空画布家具并继续识别」按钮，显式确认后清空并自动发起识别，不再返回组合布局手动清空；前端构建与预览拖动 E2E 通过。详见[任务记录](tasks/LAYOUT-049-clear-and-recognize.md)。
+
+## 2026-11-28 LAYOUT-045 家具任意角度旋转改为自动应用
+
+- 单空间设计选中家具的角度输入去掉「应用」按钮：Enter 应用并取消选中（操作条收起，直接看到成品状态），焦点离开输入框（点击画布/其他家具/任意操作）自动落库，仅 Esc 放弃；统一 blur 即提交以消除与选中集 watch 的事件竞态。另修复 e2e mock 项目缺 `permissions: ['EDIT']` 被新版工作区权限门禁拒载的既有问题。构建与多选/预览拖动/3D 白模 E2E 通过。详见[任务记录](tasks/LAYOUT-045-furniture-arbitrary-rotation.md)。
+
+## 2026-11-28 LAYOUT-050 识别进行中的排版写入门禁
+
+- 识别原图家具进行中，同空间的添加家具/应用排版/清空排版先弹画布中央门禁：「取消识别并继续」放弃任务后放行，「保持识别」中止操作；不再静默浪费识别结果。前端构建、预览拖动与工作流 E2E 通过。详见[任务记录](tasks/LAYOUT-050-recognition-write-gate.md)。
+
+
+## 2026-11-30 PR #34 参考图识别与家具旋转
+
+[合并修复记录](tasks/LAYOUT-050-recognition-write-gate.md#2026-11-30-pr-34-合并修复) 识别任务和写入确认绑定方案及画布上下文，取消可以丢弃等待确认期间刚返回的原任务结果。前后端按实际旋转占地核验斜向家具。Java 全量 521 项，0 失败、14 跳过。前端构建、八项算法和六项模拟 UI 通过，真实业务验收待执行。

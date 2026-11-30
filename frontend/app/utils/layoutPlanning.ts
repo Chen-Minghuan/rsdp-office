@@ -9,7 +9,7 @@ import { zoneLayoutExclusions } from './spatial/obstacles'
 import { allowedPlacementAreas, ringWithinPlacementAreas } from './spatial/layoutRegions'
 import { facilityLayoutHints } from './spatial/facilities'
 import { rectOverlapsBlocker } from './layoutConstraints'
-import { footprintsOverlap, furnitureFootprintRects, rectOverlapsFootprints } from './furnitureFootprint'
+import { footprintsOverlap, furnitureFootprintRects, furnitureOverlapsBlocker, rectOverlapsFootprints } from './furnitureFootprint'
 import { channelRects, validateChannels } from './layoutChannels'
 import { zoneNetAreaMm2 } from './layoutWarnings'
 import { furnitureIntersects } from './meetingFurnitureCollision'
@@ -97,7 +97,7 @@ export function confirmedLayoutProblem(zone: ZoneObject, furniture: FurnitureObj
     const saved = item.layoutGroupId && !item.mixedBundleId ? item.layoutSettings?.spacing : undefined
     const problem = officePlacementHardProblem(zone, item, others, { wallMm: item.layoutRole === 'seat' ? Math.max(saved?.wallMm || 0, saved?.aisleMm || 0) : saved?.wallMm || 0, gapMm: saved?.gapMm || 0, aisleMm: 0 })
     if (problem) return problem
-    if (furnitureFootprintRects(item).some(block => channelBlockers.some(rect => rectOverlapsBlocker(block, rect)))) return '家具压占通道，请调整家具或通道位置'
+    if (channelBlockers.some(rect => furnitureOverlapsBlocker(item, rect))) return '家具压占通道，请调整家具或通道位置'
   }
   return null
 }

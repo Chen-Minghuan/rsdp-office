@@ -150,13 +150,39 @@ public class RsdpClient {
     }
 
     private JsonNode doGet(String path) {
+        return request(path, HttpMethod.GET, null, null);
+    }
+
+    /** Calls a catalog search endpoint with the existing RSDP read account. */
+    JsonNode postCatalogSearch(String operation, MediaType contentType, Object body) {
+        ensureConfigured();
+        String path = "/api/v1/products/catalog-search/" + operation;
+        try {
+            try {
+                return request(path, HttpMethod.POST, contentType, body);
+            } catch (RestClientResponseException error) {
+                if (error.getStatusCode().value() != 401) throw error;
+                login();
+                return request(path, HttpMethod.POST, contentType, body);
+            }
+        } catch (RestClientResponseException error) {
+            throw translateError(path, error);
+        } catch (BusinessException error) {
+            throw error;
+        } catch (Exception error) {
+            throw unavailable(error, path);
+        }
+    }
+
+    private JsonNode request(String path, HttpMethod method, MediaType contentType, Object body) {
         if (sessionCookie == null) {
             login();
         }
         HttpHeaders headers = new HttpHeaders();
         headers.add(HttpHeaders.COOKIE, COOKIE_NAME + "=" + sessionCookie);
+        if (contentType != null) headers.setContentType(contentType);
         ResponseEntity<String> response = restTemplate.exchange(
-            URI.create(baseUrl() + path), HttpMethod.GET, new HttpEntity<>(headers), String.class);
+            URI.create(baseUrl() + path), method, new HttpEntity<>(body, headers), String.class);
         JsonNode root;
         try {
             root = objectMapper.readTree(response.getBody());

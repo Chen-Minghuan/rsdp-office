@@ -14,6 +14,7 @@
 | [Office 读取性能](tasks/PERF-001-office-read-performance.md) | 项目预算异步加载、商品详情去重、选品目录回源合并和实测口径 |
 | [Office 批量查价和商品库分页](tasks/PERF-002-batch-prices-catalog-pagination.md) | 预算冷读、商品库分页、报价和权限验证 |
 | [款式推荐加载与本地运行恢复](tasks/PERF-003-recommendation-loading.md) | 运行 JAR 隔离、画布重复保存合并及超时重试 |
+| [楼层加载与商品目录并行](tasks/PERF-004-canvas-catalog-loading.md) | 画布先显示、目录失败重试、楼层隔离和首屏实测 |
 | [Office 角色、主号名额与授权设计](tasks/TENANT-004-office-role-model.md) | 表关系、20 个主号上限、主号逐人授权和存量迁移 |
 | [开发规范与流程](development.md) | 开始任务、实现、验证和交付如何执行 |
 | [进度表](status.md) | 当前实现到哪里，差距是什么，下一项做什么 |
@@ -46,6 +47,10 @@
 | [商品主档统一](tasks/INTEG-001-product-master-integration.md) | 商品主档归 rsdp、工厂可见性（放行/黑名单）、office 只读投影（跨仓库方案） |
 | [伟豪商品接入](tasks/INTEG-002-weihao-catalog.md) | 主库写入、录入来源、权限、Excel 批次与试点验收 |
 | [Office 本地商品录入与 RSDP 逐商品审核](tasks/INTEG-003-office-product-review.md) | 本地商品表、自动推送、按录入批次生成审核单和逐商品入库 |
+| [RSDP 商品图片向量](tasks/CAT-013-product-image-vectors.md) | 商品图库的索引回填、持续同步、覆盖统计和验证记录 |
+| [Office 商品库智能搜款](tasks/CAT-014-office-semantic-search.md) | 文搜、图搜、筛选顺序及目录权限 |
+| [Office 本地商品向量](tasks/CAT-015-office-local-product-vectors.md) | 工作区私有图片索引、存量回填和搜款 |
+| [排版后的款式推荐](tasks/RECOMMEND-004-style-preference-ranking.md) | 适配规格、座椅偏好卡和参考图排序 |
 | [新商品确认后直接上架](tasks/CAT-007-publish-on-entry.md) | 手工录入、批量导入、旧审核入口清理及在售状态 |
 | [个人商品收藏](tasks/CAT-008-personal-favorites.md) | 个人默认/自建分组、多选与双表持久化；交互后续由 CAT-009 扩展 |
 | [项目商品收藏](tasks/CAT-009-project-favorites.md) | 悬停双按钮、统一项目/个人页签、成员与项目双重隔离及项目切换回归 |

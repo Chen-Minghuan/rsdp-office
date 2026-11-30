@@ -1,0 +1,89 @@
+package com.rsdp.officeproduct.importer.office.product;
+
+import com.rsdp.officeproduct.importer.common.AccessDeniedException;
+import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.dto.response.CategoryDictDto;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
+import com.rsdp.officeproduct.importer.office.service.CurrentUserService;
+import com.rsdp.officeproduct.importer.service.DictService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+@Service
+@RequiredArgsConstructor
+public class LocalOfficeProductCatalog {
+    private final LocalCatalogReader reader;
+    private final CurrentUserService users;
+    private final DictService dict;
+    private Map<String, CategoryDictDto> categories = Map.of();
+    private long nextCategoryFetch;
+
+    public List<OfficeProductDto> list() {
+        return rows(null, null);
+    }
+
+    public OfficeProductDto variant(String productReference, String variantReference) {
+        if (!LocalProductReference.isLocal(productReference) || variantReference == null) return null;
+        String variantId = LocalProductReference.isLocal(variantReference)
+            ? LocalProductReference.productId(variantReference) : variantReference;
+        return rows(LocalProductReference.productId(productReference), Set.of(variantId)).stream().findFirst().orElse(null);
+    }
+
+    public Map<String, OfficeProductDto> byVariantReferences(Set<String> references) {
+        Set<String> ids = references.stream().filter(LocalProductReference::isLocal)
+            .map(LocalProductReference::productId).collect(Collectors.toSet());
+        if (ids.isEmpty()) return Map.of();
+        return rows(null, ids).stream().collect(Collectors.toMap(OfficeProductDto::getId, Function.identity()));
+    }
+
+    private List<OfficeProductDto> rows(String productId, Set<String> variants) {
+        var user = users.currentUser();
+        if (user == null || user.getWorkspaceId() == null || user.getWorkspaceId().isBlank()) return List.of();
+        var rows = reader.activeVariants(user.getWorkspaceId(), productId, variants);
+        if (rows.isEmpty()) return List.of();
+        var dictionary = categories();
+        return rows.stream().map(row -> {
+            var product = row.product();
+            product.setCategoryPath(categoryPath(row.categoryCode(), dictionary));
+            return product;
+        }).toList();
+    }
+
+    private synchronized Map<String, CategoryDictDto> categories() {
+        long now = System.currentTimeMillis();
+        if (now >= nextCategoryFetch) {
+            try {
+                categories = dict.listByType("category").stream()
+                    .filter(item -> item.getDictCode() != null && item.getDictName() != null && !item.getDictName().isBlank())
+                    .collect(Collectors.toUnmodifiableMap(CategoryDictDto::getDictCode, Function.identity(), (a, b) -> a));
+                nextCategoryFetch = now + TimeUnit.MINUTES.toMillis(5);
+            } catch (BusinessException | AccessDeniedException unavailable) {
+                nextCategoryFetch = now + TimeUnit.SECONDS.toMillis(30);
+            }
+        }
+        return categories;
+    }
+
+    private List<String> categoryPath(String code, Map<String, CategoryDictDto> dictionary) {
+        List<String> path = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        while (code != null && seen.add(code)) {
+            var category = dictionary.get(code);
+            if (category == null) break;
+            path.add(category.getDictName());
+            code = category.getParentCode();
+        }
+        Collections.reverse(path);
+        return path;
+    }
+}

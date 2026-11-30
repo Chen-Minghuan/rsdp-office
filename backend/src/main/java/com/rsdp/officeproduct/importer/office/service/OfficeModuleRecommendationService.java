@@ -8,10 +8,10 @@ import com.rsdp.officeproduct.importer.office.dto.*;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCart;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
-import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
@@ -25,6 +25,7 @@ public class OfficeModuleRecommendationService {
     private final OfficeWorkspaceLockMapper workspaceLocks;
     private final OfficeCartMapper carts;
     private final ObjectMapper json;
+    private final OfficeStyleRankingService styles;
 
     private record Context(CanvasDto canvas, List<JsonNode> objects, JsonNode module, List<JsonNode> sameModules) {}
 
@@ -61,13 +62,14 @@ public class OfficeModuleRecommendationService {
             && a.path("h").decimalValue().compareTo(b.path("h").decimalValue()) == 0;
     }
 
-    private ModuleRecommendationDto recommendations(Context context, ModuleRecommendationRequest request) {
+    private ModuleRecommendationDto recommendations(Context context, ModuleRecommendationRequest request, boolean refreshCatalog) {
         BigDecimal width = OfficeProductMatching.positive(context.module().get("w"));
         BigDecimal depth = OfficeProductMatching.positive(context.module().get("h"));
         var target = OfficeFurnitureRelevance.target(context.module());
         List<ModuleRecommendationDto.Candidate> matches = new ArrayList<>();
         int missing = 0;
-        List<OfficeProductDto> catalog = target == null ? List.of() : office.listOfficeProducts();
+        List<OfficeProductDto> catalog = target == null ? List.of()
+            : refreshCatalog ? office.refreshOfficeProducts() : office.listOfficeProducts();
         for (OfficeProductDto product : catalog) {
             if (product.getWidthMm() == null || product.getDepthMm() == null) { missing++; continue; }
             var match = OfficeProductMatching.match(product, width, depth, request.isAllowRotation());
@@ -87,13 +89,41 @@ public class OfficeModuleRecommendationService {
         result.setModuleId(request.getModuleId()); result.setZoneId(request.getZoneId());
         result.setCanvasRevision(context.canvas().getRevision()); result.setWidthMm(width); result.setDepthMm(depth);
         result.setTargetCategory(target == null ? null : target.label);
+        result.setSeatStyleAvailable(target != null && target.allowsSeatStyle());
         result.setSameModuleCount(context.sameModules().size());
         result.setCandidates(matches); result.setMissingDimensions(missing); result.setEligibleVariantCount(catalog.size());
         return result;
     }
 
     public ModuleRecommendationDto recommend(String projectId, ModuleRecommendationRequest request) {
-        return recommendations(context(projectId, request), request);
+        return recommendations(context(projectId, request), request, false);
+    }
+
+    /** Runs AI ranking only after using the current confirmed canvas and current catalog to match variants. */
+    public ModuleRecommendationDto recommendStyles(String floorId, ModuleStyleRecommendationRequest request, MultipartFile image) {
+        if (request == null) throw new BusinessException("请选择已确认的单位模块");
+        var layout = request.layout();
+        Context current = styleContext(floorId, layout);
+        String description = request.description() == null ? "" : request.description().strip();
+        if (description.length() > 100 || (description.isEmpty() && request.seatStyle() == null && image == null)) {
+            throw new BusinessException("请选择款式偏好或参考图，也可输入最多 100 字的描述");
+        }
+        var target = OfficeFurnitureRelevance.target(current.module());
+        if (request.seatStyle() != null && (target == null || !target.allowsSeatStyle())) {
+            throw new BusinessException("当前家具不适用此座椅偏好");
+        }
+        var result = recommendations(current, layout, true);
+        styles.rank(result, request.seatStyle(), description, image);
+        styleContext(floorId, layout);
+        return result;
+    }
+
+    private Context styleContext(String floorId, ModuleRecommendationRequest request) {
+        Context current = context(floorId, request);
+        if (!Objects.equals(current.canvas().getSchemeToken(), request.getSchemeToken())) {
+            throw new BusinessException("房间方案已变化，请重新匹配款式");
+        }
+        return current;
     }
 
     /** Recheck saved geometry and live SKU availability at selection time, then bind without resizing reservations. */
@@ -104,7 +134,7 @@ public class OfficeModuleRecommendationService {
         if (!Objects.equals(context.canvas().getSchemeToken(), request.getSchemeToken())) {
             throw new BusinessException("房间方案已变化，请刷新选品后重试");
         }
-        var result = recommendations(context, request);
+        var result = recommendations(context, request, false);
         var match = result.getCandidates().stream().filter(candidate -> Objects.equals(candidate.getProduct().getId(), request.getProductId())).findFirst()
             .orElseThrow(() -> new BusinessException("商品已不可用，或品类、尺寸与当前模块不匹配，请重新选择"));
         var current = office.currentProductVariant(match.getProduct().getRspuId(), match.getProduct().getId());
@@ -203,11 +233,11 @@ public class OfficeModuleRecommendationService {
         }
         List<List<ModuleRecommendationDto.Candidate>> choices = new ArrayList<>();
         for (var item : items) {
-            if (LocalProductReference.isLocal(item.rspuId())) {
-                throw new BusinessException("组合中有尚未报价的本地商品，请使用已报价商品后再应用到房间");
-            }
             var product = office.currentProductVariant(item.rspuId(), item.variantId());
             if (product == null) throw new BusinessException("有商品变体已不可用，请调整后重试");
+            if (product.getPrice() == null || product.getPrice().signum() <= 0) {
+                throw new BusinessException("组合中有尚未报价的商品，请使用已报价商品后再应用到房间");
+            }
             var candidates = modules.stream().map(module -> candidate(module, product)).toList();
             for (int copy = 0; copy < item.quantity(); copy++) choices.add(candidates);
         }

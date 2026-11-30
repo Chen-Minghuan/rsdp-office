@@ -1,5 +1,6 @@
 package com.rsdp.officeproduct.importer.office.service;
 
+import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
@@ -58,7 +59,7 @@ class OfficeSpaceReviewServiceTest {
         OfficeWorkspaceLockMapper locks = mock(OfficeWorkspaceLockMapper.class);
         reviewService = new OfficeSpaceReviewService(projects, access, currentUser, canvasMapper, locks, json);
         officeService = new OfficeService(locks, projects, access, canvasMapper, mock(OfficeCartMapper.class),
-            mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), json);
+            mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), json, mock(LocalOfficeProductCatalog.class));
     }
 
     private String zone(String id, double origin) {

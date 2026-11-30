@@ -1,7 +1,6 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import java.awt.geom.Rectangle2D;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -20,10 +19,8 @@ final class OfficeMeetingFootprint {
         return item.path("moduleSnapshot").path("glyphTemplateId").asText(item.path("furnitureTemplateId").asText());
     }
 
-    static List<List<Point>> parts(JsonNode item, List<Rectangle2D.Double> blocks) {
-        if (blocks.size() > 1) return blocks.stream().map(block -> List.of(
-            new Point(block.x, block.y), new Point(block.getMaxX(), block.y),
-            new Point(block.getMaxX(), block.getMaxY()), new Point(block.x, block.getMaxY()))).toList();
+    static List<List<Point>> parts(JsonNode item, List<List<Point>> blocks) {
+        if (blocks.size() > 1) return blocks;
         String id = glyphId(item);
         double w = item.path("w").asDouble(), h = item.path("h").asDouble();
         double x = item.path("x").asDouble(), y = item.path("y").asDouble();
@@ -39,7 +36,7 @@ final class OfficeMeetingFootprint {
         } else if ("table-conference-ring".equals(id) || "table-meeting-round".equals(id) || "table-meeting-round-two".equals(id)) {
             local = List.of(curvedOutline(w / 2, h / 2, 0));
         } else {
-            local = List.of(List.of(new Point(0, 0), new Point(w, 0), new Point(w, h), new Point(0, h)));
+            return blocks;
         }
         return local.stream().map(part -> part.stream().map(p -> new Point(
             x + w / 2 + (p.x - w / 2) * cos - (p.y - h / 2) * sin,
@@ -57,21 +54,21 @@ final class OfficeMeetingFootprint {
         return points;
     }
 
-    static boolean intersects(List<List<Point>> a, List<List<Point>> b) {
+    static boolean intersects(List<List<Point>> a, List<List<Point>> b, double gap) {
         for (List<Point> first : a) for (List<Point> second : b) {
-            if (!separated(first, second) && !separated(second, first)) return true;
+            if (!separated(first, second, gap) && !separated(second, first, gap)) return true;
         }
         return false;
     }
 
-    private static boolean separated(List<Point> a, List<Point> b) {
+    private static boolean separated(List<Point> a, List<Point> b, double gap) {
         for (int i = 0; i < a.size(); i++) {
             Point p = a.get(i), q = a.get((i + 1) % a.size());
             double length = Math.hypot(q.x - p.x, q.y - p.y);
             if (length < 0.001) continue;
             double nx = (p.y - q.y) / length, ny = (q.x - p.x) / length;
             double[] pa = extent(a, nx, ny), pb = extent(b, nx, ny);
-            if (Math.min(pa[1], pb[1]) <= Math.max(pa[0], pb[0]) + 0.001) return true;
+            if (Math.min(pa[1], pb[1]) <= Math.max(pa[0], pb[0]) - gap + 0.001) return true;
         }
         return false;
     }

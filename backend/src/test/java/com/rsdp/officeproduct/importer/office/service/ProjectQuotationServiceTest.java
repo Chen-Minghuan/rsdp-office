@@ -1,5 +1,6 @@
 package com.rsdp.officeproduct.importer.office.service;
 
+import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.ConfirmProjectQuotationRequest;
@@ -361,7 +362,7 @@ class ProjectQuotationServiceTest {
     }
 
     private ProjectQuotationService service() {
-        QuotationCatalog catalog = new QuotationCatalog(catalogGateway);
+        QuotationCatalog catalog = new QuotationCatalog(catalogGateway, mock(LocalOfficeProductCatalog.class));
         return new ProjectQuotationService(accessService, projectMapper, quotationMapper, quotationLineMapper,
             auditService, new ProjectQuotationPreviewBuilder(floorMapper, canvasMapper, cartMapper, catalog, json),
             new ProjectQuotationDraftBuilder(floorMapper, catalog), new QuotationRecordAssembler(json),

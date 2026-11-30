@@ -1,12 +1,14 @@
 package com.rsdp.officeproduct.importer.service;
 
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.dto.request.CatalogProductPageRequest;
 import com.rsdp.officeproduct.importer.dto.response.ProductDetailDto;
 import com.rsdp.officeproduct.importer.dto.response.CatalogProductPageDto;
 import com.rsdp.officeproduct.importer.dto.response.ProductListItemDto;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.product.LocalCatalogReader;
+import com.rsdp.officeproduct.importer.office.product.LocalCatalogSearchService;
 import com.rsdp.officeproduct.importer.office.product.LocalProductModels.CatalogItem;
 import com.rsdp.officeproduct.importer.office.service.CurrentUserService;
 import com.rsdp.officeproduct.importer.office.service.SharedCatalogService;
@@ -20,6 +22,7 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
@@ -29,7 +32,10 @@ class ProductCatalogBrowseServiceTest {
     private final SharedCatalogService visibility = mock(SharedCatalogService.class);
     private final RsdpCatalogGateway rsdp = mock(RsdpCatalogGateway.class);
     private final CatalogProductFilterService advancedFilters = mock(CatalogProductFilterService.class);
-    private final ProductCatalogBrowseService service = new ProductCatalogBrowseService(users, visibility, local, rsdp, advancedFilters);
+    private final CatalogSmartSearchService smartSearch = mock(CatalogSmartSearchService.class);
+    private final LocalCatalogSearchService localSearch = mock(LocalCatalogSearchService.class);
+    private final ProductCatalogBrowseService service = new ProductCatalogBrowseService(users, visibility, local, rsdp, advancedFilters, smartSearch, localSearch);
+    private static final String SEARCH_ID = "edabf540-8c0b-423d-83b0-9c177f1b8801";
 
     @ParameterizedTest
     @CsvSource({"23, 57, 10", "57, 23, 10", "1, 24, 5", "24, 1, 5", "0, 22, 10", "22, 0, 10", "3, 3, 1"})
@@ -51,13 +57,13 @@ class ProductCatalogBrowseServiceTest {
             if (index < sharedCount) expected.add("shared-" + index);
         }
         for (int page = 1; (page - 1) * size < expected.size(); page++) {
-            var result = service.page(page, size, "", "", "", "", new CatalogProductPageRequest());
+            var result = service.page(page, size, "", "", "", "", new CatalogProductPageRequest(), "");
             int offset = (page - 1) * size;
             assertThat(result.total()).isEqualTo(expected.size());
             assertThat(result.rows()).extracting(row -> row.local() == null ? row.shared().getRspuId() : row.local().id())
                 .containsExactlyElementsOf(expected.subList(offset, Math.min(expected.size(), offset + size)));
         }
-        assertThat(service.page(expected.size() / size + 2, size, "", "", "", "", new CatalogProductPageRequest()).rows()).isEmpty();
+        assertThat(service.page(expected.size() / size + 2, size, "", "", "", "", new CatalogProductPageRequest(), "").rows()).isEmpty();
     }
 
     @Test
@@ -66,7 +72,7 @@ class ProductCatalogBrowseServiceTest {
         when(local.categories("WORKSPACE")).thenReturn(List.of("TB"));
         when(local.colors("WORKSPACE")).thenReturn(List.of("胡桃色"));
 
-        var page = service.page(1, 20, "", "", "", "", new CatalogProductPageRequest());
+        var page = service.page(1, 20, "", "", "", "", new CatalogProductPageRequest(), "");
         assertThat(page.rows()).extracting(row -> row.local().id()).containsExactly("local-0", "local-1");
         assertThat(page.activeTotal()).isZero();
         assertThat(service.facets("", "").localCategories()).containsExactly("TB");
@@ -80,7 +86,7 @@ class ProductCatalogBrowseServiceTest {
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);
         when(rsdp.pageProducts("full", 1, 20, "", "", null)).thenThrow(new BusinessException("目录暂不可用"));
 
-        var page = service.page(1, 20, "", "", "", "", new CatalogProductPageRequest());
+        var page = service.page(1, 20, "", "", "", "", new CatalogProductPageRequest(), "");
         assertThat(page.sharedUnavailable()).isTrue();
         assertThat(page.rows()).extracting(row -> row.local().id()).containsExactly("local-0", "local-1");
     }
@@ -101,13 +107,78 @@ class ProductCatalogBrowseServiceTest {
         var advanced = new CatalogProductPageRequest();
         advanced.setWidthRanges(List.of("R1200_1600"));
 
-        var page = service.page(1, 20, "", "", "", "", advanced);
+        var page = service.page(1, 20, "", "", "", "", advanced, "");
         assertThat(page.total()).isEqualTo(1);
         assertThat(page.rows()).extracting(row -> row.shared().getRspuId()).containsExactly("shared-0");
         verify(local, never()).rows(any(), any(), any(), any(), anyLong(), anyInt());
 
         advanced.setWidthRanges(List.of("GT_2800"));
-        assertThat(service.page(1, 20, "", "", "", "", advanced).total()).isZero();
+        assertThat(service.page(1, 20, "", "", "", "", advanced, "").total()).isZero();
+    }
+
+    @Test
+    void smartSearchRanksAfterApplyingQuickAndAdvancedFiltersAndBeforePagination() {
+        seedLocal(2);
+        var user = users.currentUser();
+        when(visibility.canViewSharedCatalog(user)).thenReturn(true);
+        var a = sharedRow(0);
+        var b = sharedRow(1);
+        var tooWide = sharedRow(2);
+        var wrongColor = sharedRow(3);
+        for (var row : List.of(a, b, tooWide, wrongColor)) {
+            row.setProductName("会议桌");
+            row.setCategoryPath(List.of("桌类"));
+            row.setStatus("active");
+            row.setColorPrimaryName("白色");
+        }
+        wrongColor.setColorPrimaryName("灰色");
+        var narrow = new ProductDetailDto.Variant();
+        narrow.setWidthMm(new BigDecimal("1400"));
+        var wide = new ProductDetailDto.Variant();
+        wide.setWidthMm(new BigDecimal("2400"));
+        when(rsdp.listFilterProducts("full", false)).thenReturn(List.of(
+            new CatalogFilterProduct(a, "", List.of(narrow)),
+            new CatalogFilterProduct(b, "", List.of(narrow)),
+            new CatalogFilterProduct(tooWide, "", List.of(wide)),
+            new CatalogFilterProduct(wrongColor, "", List.of(narrow))));
+        when(smartSearch.rank(user, SEARCH_ID, List.of(a, b))).thenReturn(List.of(b, a));
+        var advanced = new CatalogProductPageRequest();
+        advanced.setWidthRanges(List.of("R1200_1600"));
+
+        var result = service.page(1, 1, "", "active", "shared:桌类", "白色", advanced, SEARCH_ID);
+
+        assertThat(result.total()).isEqualTo(2);
+        assertThat(result.rows()).extracting(row -> row.shared().getRspuId()).containsExactly("shared-1");
+        assertThat(result.localTotal()).isEqualTo(2);
+        verify(local, never()).rows(any(), any(), any(), any(), anyLong(), anyInt());
+    }
+
+    @Test
+    void rejectsStartingAndReplayingSmartSearchWhenSharedCatalogIsDisabled() {
+        seedLocal(1);
+
+        assertThatThrownBy(() -> service.startSearch("蓝色椅子", null, "shared")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> service.page(1, 20, "", "", "", "", new CatalogProductPageRequest(), SEARCH_ID))
+            .isInstanceOf(AccessDeniedException.class);
+        verifyNoInteractions(rsdp, smartSearch);
+    }
+
+    @Test
+    void privateSearchAppliesLocalFiltersAndWorksWithSharedCatalogClosed() {
+        seedLocal(3);
+        var user = users.currentUser();
+        String id = "local-" + SEARCH_ID;
+        when(localSearch.start(user, "浅色木桌", null)).thenReturn(new CatalogSmartSearchService.Search(id, false));
+        var first = new CatalogItem("LOCAL-1", 1, "测试桌一", "TB", "F", "M1", null, null, false);
+        var second = new CatalogItem("LOCAL-2", 1, "测试桌二", "TB", "F", "M2", null, null, false);
+        when(localSearch.rank(user, id, "TB", "原木色", true)).thenReturn(List.of(second, first));
+
+        assertThat(service.startSearch("浅色木桌", null, "local").searchId()).isEqualTo(id);
+        var result = service.page(2, 1, "", "", "local:TB", "原木色", new CatalogProductPageRequest(), id);
+
+        assertThat(result.total()).isEqualTo(2);
+        assertThat(result.rows()).extracting(ProductCatalogBrowseService.Row::local).containsExactly(first);
+        verifyNoInteractions(rsdp, smartSearch, visibility);
     }
 
     private void seedLocal(int count) {

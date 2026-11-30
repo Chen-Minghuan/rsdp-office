@@ -35,7 +35,7 @@ const selected = { ...furniture, productId: product.id, productSelection: { cart
 const cartLine = { lineId: 'LINE', zoneId: zone.id, zoneName: zone.name, projectId: floorId, productId: product.id, qty: 1 }
 let canvas = { projectId: floorId, revision: 5, mode: 'design', designZoneId: zone.id, objects: [zone, { ...selected, layoutConfirmed: false }], files: [], blank: false }
 let cart = [cartLine]
-let slot = 'A', otherSlot = null, confirmation = null, submitted = null
+let slot = 'A', otherSlot = null, confirmation = null, submitted = null, conceptSubmitted = null
 let confirmedSlot = null
 let bundleApiMissing = true
 const seededBundleId = 'BUNDLE-1'
@@ -209,11 +209,18 @@ try {
     }
     if (path.endsWith('/render-previews')) {
       if (method === 'GET') return ok([])
-      submitted = request.postDataJSON()
-      assert.equal(submitted.confirmationId, 'PROP-TEST')
-      assert.equal(submitted.expectedSnapshot.furniture[0].productId, product.id)
-      return ok({ ...submitted, previewId: 'RPRE-TEST', purpose: 'CONFIRMED_SCHEME', stale: false,
-        snapshot: submitted.expectedSnapshot, status: 'FAILED', errorMessage: '测试供应商响应', createdAt: new Date().toISOString() })
+      const body = request.postDataJSON()
+      assert.equal(body.expectedSnapshot.furniture[0].productId, product.id)
+      if (body.confirmationId) {
+        submitted = body
+        assert.equal(body.confirmationId, 'PROP-TEST')
+        return ok({ ...body, previewId: 'RPRE-FORMAL', purpose: 'CONFIRMED_SCHEME', stale: false,
+          snapshot: body.expectedSnapshot, status: 'FAILED', errorMessage: '测试供应商响应', createdAt: new Date().toISOString() })
+      }
+      conceptSubmitted = body
+      assert.equal(body.confirmationId, undefined, '概念预览请求不能携带确认 ID')
+      return ok({ ...body, previewId: 'RPRE-CONCEPT', purpose: 'CONCEPT_PREVIEW', stale: false,
+        snapshot: body.expectedSnapshot, status: 'FAILED', errorMessage: '测试供应商响应', createdAt: new Date().toISOString() })
     }
     return ok([])
   })
@@ -228,8 +235,41 @@ try {
   const spaceAccent = await backgroundOf(spaceActive)
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/space-design.png' })
   const schemeUrl = baseUrl + '/canvas?mode=design&view=products&zoneId=ROOM&floorId=' + floorId
-  await page.goto(schemeUrl)
-  await page.getByTestId('product-scheme').waitFor()
+  let releaseCatalog
+  const catalogGate = new Promise(resolve => { releaseCatalog = resolve })
+  await context.route('**/api/v1/office/products', async route => {
+    await catalogGate
+    return route.fulfill({ json: { code: 200, data: [] } })
+  }, { times: 1 })
+  try {
+    const catalogRequested = page.waitForRequest('**/api/v1/office/products')
+    await page.goto(schemeUrl)
+    await catalogRequested
+    await page.getByTestId('product-scheme').waitFor({ timeout: 5000 })
+    await page.getByTestId('office-design-canvas').waitFor({ timeout: 5000 })
+  } finally {
+    releaseCatalog()
+  }
+  const schemeAccent = await backgroundOf(page.getByRole('button', { name: '选择', exact: true }))
+  assert.equal(schemeAccent, spaceAccent, '两个设计页的选中工具应使用同一颜色')
+  const schemeOutput = page.locator('.scheme-output')
+  await schemeOutput.getByRole('button', { name: '3D 白模', exact: true }).waitFor()
+  await schemeOutput.getByRole('button', { name: 'AI 效果图', exact: true }).waitFor()
+  assert.equal(await page.locator('.scheme-board').getByRole('button', { name: '3D 白模', exact: true }).count(), 0, '产品选型顶部不重复显示 3D 白模')
+  assert.equal(await page.locator('.scheme-board').getByRole('button', { name: 'AI 效果图', exact: true }).count(), 0, '产品选型顶部不重复显示 AI 效果图')
+  // 方案确认前：AI 效果图打开概念预览，而不是被正式方案门禁拦住
+  await schemeOutput.getByRole('button', { name: 'AI 效果图', exact: true }).click()
+  const conceptDialog = page.getByRole('dialog', { name: '单空间效果预览' })
+  await conceptDialog.waitFor()
+  const conceptGenerate = conceptDialog.getByRole('button', { name: '生成效果预览', exact: true })
+  assert.equal(await conceptGenerate.isDisabled(), false, '方案确认前概念预览应可生成')
+  await conceptGenerate.click()
+  await conceptDialog.getByText('测试供应商响应', { exact: true }).waitFor()
+  assert.ok(conceptSubmitted, '方案确认前应提交概念预览请求')
+  assert.equal(conceptSubmitted.confirmationId, undefined, '概念预览请求不能携带确认 ID')
+  await conceptDialog.getByRole('button', { name: '关闭效果预览' }).click()
+  await conceptDialog.waitFor({ state: 'hidden' })
+  const currentNav = page.getByRole('link', { name: '产品选型', exact: true })
   const templateIdAfterReentry = await page.evaluate(() => {
     const app = document.querySelector('#__nuxt').__vue_app__
     const store = app.config.globalProperties.$pinia._s.get('office')
@@ -291,9 +331,6 @@ try {
   await stepSelect.click()
   const placementAfterSelect = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').furniturePlacement)
   assert.equal(placementAfterSelect, null, '进入选品步骤应取消未完成的家具摆放')
-  const schemeAccent = await backgroundOf(page.getByRole('button', { name: '选择', exact: true }))
-  assert.equal(schemeAccent, spaceAccent, '两个设计页的选中工具应使用同一颜色')
-  const currentNav = page.getByRole('link', { name: '产品方案', exact: true })
   await page.getByRole('button', { name: '项目选品库', exact: true }).click()
   assert.equal(await backgroundOf(page.getByRole('button', { name: '项目选品库', exact: true })), await backgroundOf(currentNav))
   await page.getByTestId('tab-product-selection').click()
@@ -523,6 +560,20 @@ try {
   await render.getByText('测试供应商响应', { exact: true }).waitFor()
   assert.equal(submitted.confirmationId, confirmation.confirmationId)
   await render.getByRole('button', { name: '关闭效果预览' }).click()
+  // 未摆家具的房间也应能打开 3D 白模：3D 只依赖已校准房间，不依赖家具数量
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects = store.objects.filter(item => item.kind === 'zone')
+  })
+  const whiteModelButton = page.locator('.scheme-output').getByRole('button', { name: '3D 白模', exact: true })
+  assert.equal(await whiteModelButton.isDisabled(), false, '空房间不应禁用 3D 白模')
+  await whiteModelButton.click()
+  const whiteModel = page.getByTestId('white-model-preview')
+  await whiteModel.waitFor()
+  assert.equal(await whiteModel.getAttribute('data-furniture'), '0', '空房间白模应显示 0 件家具')
+  assert.ok(Number(await whiteModel.getAttribute('data-walls')) > 0, '空房间白模仍应生成墙体')
+  await page.getByRole('button', { name: '关闭 3D 预览' }).click()
+  await whiteModel.waitFor({ state: 'hidden' })
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-desktop.png' })
   await page.goto(schemeUrl)
   await page.getByTestId('product-scheme').waitFor()

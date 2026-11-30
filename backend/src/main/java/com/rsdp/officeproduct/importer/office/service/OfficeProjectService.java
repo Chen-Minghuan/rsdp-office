@@ -33,6 +33,8 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
+import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import com.rsdp.officeproduct.importer.util.IdGenerator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -41,7 +43,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -78,6 +83,7 @@ public class OfficeProjectService {
     private final OfficeProposalConfirmationMapper confirmationMapper;
     private final OfficeCanvasMapper canvasMapper;
     private final OfficeWorkspaceLockMapper workspaceLocks;
+    private final LocalOfficeProductCatalog localCatalog;
 
     public List<OfficeProjectDto> listProjects() {
         return listProjects(true);
@@ -173,7 +179,12 @@ public class OfficeProjectService {
             Set<String> usedVariantIds = carts.stream()
                 .filter(cart -> cart.getQty() != null && cart.getQty() > 0)
                 .map(OfficeCart::getProductId).filter(StringUtils::hasText).collect(Collectors.toSet());
-            Map<String, BigDecimal> priceByVariantId = catalogGateway.retailPrices(sharedCatalogService.resolveViewMode(), usedVariantIds);
+            Set<String> sharedIds = usedVariantIds.stream().filter(id -> !LocalProductReference.isLocal(id)).collect(Collectors.toSet());
+            Map<String, BigDecimal> priceByVariantId = new HashMap<>();
+            if (!sharedIds.isEmpty()) priceByVariantId.putAll(catalogGateway.retailPrices(sharedCatalogService.resolveViewMode(), sharedIds));
+            localCatalog.byVariantReferences(usedVariantIds).forEach((id, product) -> {
+                if (product.getPrice() != null && product.getPrice().signum() > 0) priceByVariantId.put(id, product.getPrice());
+            });
 
             for (OfficeCart cart : carts) {
                 String projectId = projectIdByFloorId.get(cart.getProjectId());
@@ -410,6 +421,25 @@ public class OfficeProjectService {
         // 只写参考图列：与改名等其它列的并发保存互不覆盖（整行 updateById 会用旧快照覆盖对方）。
         floorMapper.updateReferenceImages(floorId, floor.getReferenceImages(), floor.getUpdatedAt());
         return toFloorDto(floor);
+    }
+
+    public Path floorReferenceImage(String floorId, String url) {
+        accessService.requireFloorPermission(floorId, OfficeProjectPermission.READ);
+        OfficeDesignFloor floor = floorMapper.selectById(floorId);
+        if (floor == null || !url.matches("/uploads/images/[\\w.-]+\\.(?i:jpg|jpeg|png|webp)") || url.contains("..")
+            || readReferenceImages(floor.getReferenceImages()).stream().noneMatch(image -> url.equals(image.getUrl()))) {
+            throw new BusinessException("当前楼层没有这张参考图");
+        }
+        try {
+            Path root = Path.of(System.getProperty("user.dir"), "uploads", "images").toRealPath();
+            Path image = root.resolve(url.substring(REFERENCE_URL_PREFIX.length())).toRealPath();
+            if (image.startsWith(root) && Files.isRegularFile(image) && Files.size(image) <= 10L * 1024 * 1024) {
+                return image;
+            }
+        } catch (IOException error) {
+            throw new BusinessException("楼层参考图读取失败，请另选图片");
+        }
+        throw new BusinessException("楼层参考图不可用，请另选不超过 10 MB 的图片");
     }
 
     @Transactional

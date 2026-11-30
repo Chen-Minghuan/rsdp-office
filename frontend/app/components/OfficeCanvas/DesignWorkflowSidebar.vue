@@ -7,6 +7,7 @@ import { furnitureById } from '~/utils/manualFurniture'
 import { ZONE_TYPES } from '~/utils/sample'
 
 const store = useOfficeStore()
+const guard = useRecognitionGuard()
 const selectedId = defineModel<string | null>('selectedId')
 const schemeSource = defineModel<'project' | 'favorites' | 'style'>('schemeSource', { default: 'project' })
 const schemeStep = defineModel<'layout' | 'select'>('schemeStep', { default: 'layout' })
@@ -146,10 +147,11 @@ function confirmAndRecommend() {
   actionMessage.value = ''
   openRecommendations()
 }
-function clearAutomaticLayout() {
-  if (!zone.value) return
-  store.clearFurniture(zone.value.id)
-  store.unconfirmLayout(zone.value.id)
+async function clearAutomaticLayout() {
+  const zoneId = zone.value?.id
+  if (!zoneId || !await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId) return
+  store.clearFurniture(zoneId)
+  store.unconfirmLayout(zoneId)
   selectedCategories.value = []
   selectedCatalogId.value = ''
   automaticModuleId.value = ''

@@ -188,6 +188,8 @@ export interface CartItem {
   comboId?: string
 }
 
+export type ProductCatalogStatus = 'idle' | 'loading' | 'ready' | 'error'
+
 export interface Product {
   rspuId?: string
   variantId?: string

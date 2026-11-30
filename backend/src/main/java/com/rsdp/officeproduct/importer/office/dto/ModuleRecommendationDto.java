@@ -15,7 +15,12 @@ public class ModuleRecommendationDto {
     private int sameModuleCount;
     private int missingDimensions;
     private int eligibleVariantCount;
+    private boolean seatStyleAvailable;
+    private StyleRanking styleRanking;
     private List<Candidate> candidates;
+
+    public record StyleRanking(boolean applied, boolean preferenceMatched, boolean textRanked, boolean imageRanked,
+                               boolean textUnavailable, boolean imageUnavailable) {}
 
     @Data
     public static class Candidate {
@@ -24,6 +29,7 @@ public class ModuleRecommendationDto {
         private BigDecimal fitRatio;
         private BigDecimal relevanceScore;
         private String matchReason;
+        private String preferenceMatch;
         private int rotationDeg;
         private BigDecimal remainingWidthMm;
         private BigDecimal remainingDepthMm;

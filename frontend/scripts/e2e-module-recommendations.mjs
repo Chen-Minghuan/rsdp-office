@@ -34,15 +34,22 @@ try {
   let canvasSaves = 0
   let waitForSelection
   const selections = [], queries = []
+  const styleQueries = []
+  const baseByModule = new Map()
+  const floorPhoto = '/uploads/images/style-reference.png'
   const previewImage = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="#f7f4f0"/><rect x="170" y="210" width="460" height="170" rx="20" fill="#a67c52"/><rect x="210" y="380" width="35" height="100" fill="#6e5138"/><rect x="555" y="380" width="35" height="100" fill="#6e5138"/></svg>')
+  const localSku = 'OFFICE-LOCAL-MEDIUM'
   const products = [
     ['EXACT', '精确尺寸办公桌', 1200, 600, 1000, '暮山黑橡+深灰银钢脚+灯带'],
-    ['MEDIUM', '宽松办公桌', 1000, 500, 800, '蜜芽胡桃+雅士白'],
+    [localSku, '宽松办公桌', 1000, 500, 800, '蜜芽胡桃+雅士白'],
     ['SMALL', '小尺寸边桌', 600, 300, 400, '月影胡桃+海鸥灰'],
     ['ROTATED', '旋转适配长桌', 550, 1150, 900, '雾山核桃+液态银'],
     ['QUOTE', '待报价办公桌', 1100, 500, 0, '雅士白+爱马仕橙'],
   ].map(([id, name, widthMm, depthMm, price, colorPrimaryName]) => ({ id, rspuId: 'MASTER-' + id, variantId: id, name, colorPrimaryName, widthMm, depthMm, price, widthCm: widthMm / 10, depthCm: depthMm / 10, desc: '', variant: '真实规格 API 模拟', kind: 'other', uses: ['OTHER'] }))
   products.forEach(product => { product.imageUrl = previewImage })
+  const localProduct = products.find(product => product.id === localSku)
+  localProduct.rspuId = 'OFFICE-LOCAL-LOCAL-MASTER'
+  localProduct.variantId = 'MEDIUM'
   products.push(...Array.from({ length: 30 }, (_, index) => ({
     id: `FILL-${index}`, rspuId: `MASTER-FILL-${index}`, variantId: `FILL-${index}`, name: `滚动候选 ${index + 1}`,
     widthMm: 1190, depthMm: 590, price: 100 + index, widthCm: 119, depthCm: 59, desc: '', variant: '滚动回归模拟', kind: 'other', uses: ['OTHER'],
@@ -53,11 +60,28 @@ try {
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') return respond([{
       projectId: 'OFFICE-PROJECT-001', name: '推荐测试项目', customerRequirements: '', requirementsRevision: 1,
       leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
-      floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
+      floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1,
+        referenceImages: [{ url: floorPhoto, name: '楼层桌款.png' }] }],
     }])
     if (path.endsWith('/canvas')) {
       if (route.request().method() === 'PUT') { canvasSaves++; saved = route.request().postDataJSON(); return respond(saved) }
       return respond(saved)
+    }
+    if (path.endsWith('/floors/OFFICE-PROJECT-001/reference-image')) {
+      assert.equal(new URL(route.request().url()).searchParams.get('url'), floorPhoto)
+      return route.fulfill({ contentType: 'image/png', body: 'fixture image' })
+    }
+    if (path.endsWith('/module-recommendations/style')) {
+      const body = route.request().postData()
+      const input = JSON.parse(body.split('\r\n').find(line => line.startsWith('{"layout"')))
+      const base = baseByModule.get(input.layout.moduleId)
+      assert.ok(base)
+      assert.equal(input.layout.canvasRevision, saved.revision)
+      assert.match(body, /name="image"; filename="楼层桌款.png"/)
+      styleQueries.push(input)
+      const sorted = [...base.candidates]
+      sorted.sort((a, b) => Number(b.product.id === localSku) - Number(a.product.id === localSku))
+      return respond({ ...base, candidates: sorted, styleRanking: { applied: true, textRanked: true, imageRanked: true } })
     }
     if (path.endsWith('/module-recommendations') || path.endsWith('/module-products')) {
       const body = route.request().postDataJSON()
@@ -102,6 +126,7 @@ try {
         && item.furnitureTemplateId === current.furnitureTemplateId
         && (item.heightMm ?? null) === (current.heightMm ?? null)).length
       const response = { zoneId: body.zoneId, moduleId: body.moduleId, canvasRevision: body.canvasRevision, widthMm: current.w, depthMm: current.h, targetCategory: '办公桌', sameModuleCount, missingDimensions: noCatalog ? 0 : 1, eligibleVariantCount: noCatalog ? 0 : products.length + 1, candidates: empty || noCatalog ? [] : candidates }
+      baseByModule.set(body.moduleId, response)
       if (delayA && body.moduleId === 'A' && !body.allowRotation) await new Promise(resolve => setTimeout(resolve, 900))
       if (fail) return respond(null, 503, '推荐服务暂不可用')
       return respond(response)
@@ -189,6 +214,20 @@ try {
   const matchingModule = panel.getByLabel('匹配单位模块')
   await card('EXACT').waitFor()
   assert.equal(await matchingModule.inputValue(), 'A', '进入推荐时使用画布已选的家具')
+  await panel.getByText('款式偏好与参考图', { exact: true }).click()
+  await panel.getByLabel('款式描述').fill('浅木色、黑色细脚')
+  await panel.getByLabel('楼层参考图').selectOption(floorPhoto)
+  await panel.getByRole('button', { name: '按偏好排序' }).click()
+  await panel.getByText(/已按款式偏好排序/).waitFor()
+  await page.screenshot({ path: `${outDir}/06-style-ranking.png` })
+  assert.equal(styleQueries.at(-1).description, '浅木色、黑色细脚')
+  assert.equal((await panel.locator('[data-product-id]').first().getAttribute('data-product-id')), localSku)
+  await card(localSku).getByText(/本地商品/).waitFor()
+  assert.equal(await card(localSku).getByRole('link', { name: '详情' }).getAttribute('href'), '/products/local/LOCAL-MASTER?from=catalog')
+  await card('EXACT').waitFor()
+  assert.equal(await panel.getByTestId('color-group').count(), 0, '颜色分组不能改写款式排序')
+  await panel.getByRole('button', { name: '重新匹配' }).click()
+  await card('EXACT').waitFor()
   await page.waitForTimeout(1000) // Let the existing debounced autosave finish before counting panel writes.
   const savedBeforeRotation = canvasSaves
   await panel.getByLabel('允许旋转 90°').uncheck()
@@ -206,7 +245,7 @@ try {
   await furniture('A').click()
   await furniture('B').click({ modifiers: ['Shift'] })
   await furniture('B').click()
-  await card('MEDIUM').waitFor()
+  await card(localSku).waitFor()
   assert.equal(await page.getByTestId('tab-style-recommendation').getAttribute('aria-selected'), 'true', '点击画布家具时留在款式推荐')
   assert.equal(await matchingModule.inputValue(), 'B', '规格相同也要定位到实际点中的实例')
   assert.equal(queries.at(-1).moduleId, 'B')
@@ -214,12 +253,12 @@ try {
   let releaseSelection
   waitForSelection = new Promise(resolve => { releaseSelection = resolve })
   const saving = page.waitForRequest(request => request.url().endsWith('/module-products'))
-  await card('MEDIUM').getByRole('button', { name: '应用到当前家具' }).click()
+  await card(localSku).getByRole('button', { name: '应用到当前家具' }).click()
   await saving
   await furniture('C').click()
   await panel.getByText('正在保存刚才的商品选择…').waitFor()
   assert.equal(await matchingModule.inputValue(), 'C')
-  assert.equal(await card('MEDIUM').count(), 0, '切换时不展示上一件家具的旧候选')
+  assert.equal(await card(localSku).count(), 0, '切换时不展示上一件家具的旧候选')
   releaseSelection()
   waitForSelection = undefined
   await card('SMALL').waitFor()
@@ -228,7 +267,7 @@ try {
   assert.equal(selections[0].applyToSameModules, false)
   const single = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
   assert.equal(single.objects.find(item => item.id === 'A').productId, '')
-  assert.equal(single.objects.find(item => item.id === 'B').productId, 'MEDIUM')
+  assert.equal(single.objects.find(item => item.id === 'B').productId, localSku)
   assert.equal(single.cart.length, 1)
   const selectedOptions = await matchingModule.locator('option').allTextContents()
   assert.ok(selectedOptions.some(text => text.includes('共享职员桌') && text.includes('1,200 × 600 mm') && text.includes('已选 1/2') && !text.includes('已选择')), '同规格模块只选一件时，下拉项显示已选数量')
@@ -257,14 +296,14 @@ try {
     const item = store.objects.find(item => item.id === 'A')
     return { productId: item.productId, productSelection: item.productSelection ? JSON.parse(JSON.stringify(item.productSelection)) : null, cart: JSON.parse(JSON.stringify(store.cart)) }
   })
-  await page.evaluate(() => {
+  await page.evaluate(localSku => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const legacy = store.objects.find(item => item.id === 'A')
-    legacy.productId = 'MEDIUM'
+    legacy.productId = localSku
     legacy.productSelection = { product: null, cartLineId: 'LEGACY-LINE', sourceCanvasRevision: store.canvasRevision }
-    store.cart = [{ id: 'LEGACY-LINE', productId: 'MEDIUM', zoneId: 'Z', zoneName: '推荐测试空间', qty: 1 }]
+    store.cart = [{ id: 'LEGACY-LINE', productId: localSku, zoneId: 'Z', zoneName: '推荐测试空间', qty: 1 }]
     store.saveLocal()
-  })
+  }, localSku)
   await matchingModule.selectOption('A')
   await card('EXACT').waitFor()
   const legacyOption = await matchingModule.locator('option:checked').textContent()
@@ -361,31 +400,31 @@ try {
   const queryCount = queries.length
   await colorFilter.selectOption('TONE:DARK')
   assert.deepEqual(new Set(await visibleIds()), new Set(['EXACT', 'SMALL', 'ROTATED']))
-  assert.equal(await card('MEDIUM').count(), 0)
+  assert.equal(await card(localSku).count(), 0)
   assert.match(await card('EXACT').getByTestId('product-color').innerText(), /深色/)
   await page.screenshot({ path: outDir + '/01-color-dark-filter.png', animations: 'disabled' })
   await colorFilter.selectOption('TONE:LIGHT')
-  assert.deepEqual(new Set(await visibleIds()), new Set(['MEDIUM', 'QUOTE']))
+  assert.deepEqual(new Set(await visibleIds()), new Set([localSku, 'QUOTE']))
   await colorFilter.selectOption('PRIMARY:月影胡桃')
   assert.deepEqual(await visibleIds(), ['SMALL'])
   await colorFilter.selectOption('ALL')
   await colorSearch.fill('胡桃')
-  assert.deepEqual(new Set(await visibleIds()), new Set(['MEDIUM', 'SMALL', 'ROTATED']))
+  assert.deepEqual(new Set(await visibleIds()), new Set([localSku, 'SMALL', 'ROTATED']))
   await colorSearch.fill(' 胡　桃 ')
-  assert.deepEqual(new Set(await visibleIds()), new Set(['MEDIUM', 'SMALL', 'ROTATED']), '搜索忽略首尾、半角和全角空格')
+  assert.deepEqual(new Set(await visibleIds()), new Set([localSku, 'SMALL', 'ROTATED']), '搜索忽略首尾、半角和全角空格')
   await colorSearch.fill('api')
-  assert.deepEqual(new Set(await visibleIds()), new Set(['EXACT', 'MEDIUM', 'SMALL', 'ROTATED', 'QUOTE']))
+  assert.deepEqual(new Set(await visibleIds()), new Set(['EXACT', localSku, 'SMALL', 'ROTATED', 'QUOTE']))
   await colorSearch.fill('ＡＰＩ')
-  assert.deepEqual(new Set(await visibleIds()), new Set(['EXACT', 'MEDIUM', 'SMALL', 'ROTATED', 'QUOTE']), '搜索忽略大小写和全半角')
+  assert.deepEqual(new Set(await visibleIds()), new Set(['EXACT', localSku, 'SMALL', 'ROTATED', 'QUOTE']), '搜索忽略大小写和全半角')
   await colorSearch.fill('核桃')
   assert.deepEqual(await visibleIds(), ['ROTATED'])
   await colorSearch.fill('白色')
-  assert.deepEqual(new Set(await visibleIds()), new Set(['MEDIUM', 'QUOTE']))
+  assert.deepEqual(new Set(await visibleIds()), new Set([localSku, 'QUOTE']))
   await colorSearch.fill('爱马仕橙')
   assert.deepEqual(await visibleIds(), ['QUOTE'])
   await colorSearch.fill('胡桃')
   await colorFilter.selectOption('TONE:LIGHT')
-  assert.deepEqual(await visibleIds(), ['MEDIUM'])
+  assert.deepEqual(await visibleIds(), [localSku])
   await panel.getByRole('button', { name: /^≥85%/ }).click()
   await panel.getByText('当前颜色或搜索条件下无商品。').waitFor()
   await panel.getByRole('button', { name: '清空颜色与搜索' }).click()
@@ -424,7 +463,7 @@ try {
   assert.deepEqual(state.objects.find(item => item.id === 'OTHER'), before.find(item => item.id === 'OTHER'))
   assert.equal(selections.at(-1)?.applyToSameModules, true)
   unavailable = true
-  await card('MEDIUM').getByRole('button', { name: '应用到 2 个模块' }).click()
+  await card(localSku).getByRole('button', { name: '应用到 2 个模块' }).click()
   await panel.getByRole('alert').filter({ hasText: '商品已下架' }).waitFor()
   state = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
   assert.equal(state.cart.every(item => item.productId === 'EXACT'), true)

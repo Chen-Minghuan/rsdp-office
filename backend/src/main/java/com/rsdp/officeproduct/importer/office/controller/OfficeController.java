@@ -9,7 +9,9 @@ import com.rsdp.officeproduct.importer.office.service.OfficeSpaceReviewService;
 import com.rsdp.officeproduct.importer.office.service.OfficeModuleRecommendationService;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.net.URLEncoder;
@@ -41,6 +43,13 @@ public class OfficeController {
     @PostMapping("/projects/{projectId}/module-recommendations")
     public Result<ModuleRecommendationDto> recommendModules(@PathVariable String projectId, @RequestBody ModuleRecommendationRequest request) {
         return Result.ok(moduleRecommendations.recommend(projectId, request));
+    }
+
+    @PostMapping(value = "/projects/{projectId}/module-recommendations/style", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Result<ModuleRecommendationDto> recommendStyles(@PathVariable String projectId,
+                                                           @RequestPart("request") ModuleStyleRecommendationRequest request,
+                                                           @RequestPart(value = "image", required = false) MultipartFile image) {
+        return Result.ok(moduleRecommendations.recommendStyles(projectId, request, image));
     }
 
     @PostMapping("/projects/{projectId}/module-products")
@@ -124,8 +133,9 @@ public class OfficeController {
             sb.append(quote(p != null ? p.getName() : "")).append(",");
             sb.append(quote(p != null ? p.getVariant() : "")).append(",");
             sb.append(item.getQty()).append(",");
-            sb.append(p != null ? p.getPrice() : 0).append(",");
-            sb.append(p != null ? p.getPrice().multiply(new java.math.BigDecimal(item.getQty())) : 0).append("\r\n");
+            var price = p != null && p.getPrice() != null ? p.getPrice() : java.math.BigDecimal.ZERO;
+            sb.append(price).append(",");
+            sb.append(price.multiply(java.math.BigDecimal.valueOf(item.getQty()))).append("\r\n");
         }
         response.getWriter().write(sb.toString());
     }

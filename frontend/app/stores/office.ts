@@ -9,6 +9,7 @@ import type {
   ZoneType,
   CanvasMode,
   Product,
+  ProductCatalogStatus,
   ProductCombo,
 } from '~/types/office'
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
@@ -66,6 +67,7 @@ function zonePatchHits(patch: Partial<OfficeObject>, keys: readonly string[]) {
 }
 let cartMutationQueue = Promise.resolve()
 const cartLineIdAliases = new Map<string, string>()
+const catalogRequests = new WeakMap<object, symbol>()
 
 function canEditFloor(floorId: string) {
   if (!authEnabled) return true
@@ -143,6 +145,7 @@ interface OfficeState {
   panX: number
   panY: number
   products: Product[]
+  catalogStatus: ProductCatalogStatus
   combos: ProductCombo[]
   apiReady: boolean
   loading: boolean
@@ -189,6 +192,7 @@ function defaultState(): OfficeState {
     panX: 0,
     panY: 0,
     products: [],
+    catalogStatus: 'idle',
     combos: [],
     apiReady: false,
     loading: false,
@@ -244,7 +248,7 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     } else if (workspaceId === LEGACY_WORKSPACE_ID && !authEnabled) {
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
-    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, ...rest } = parsed
+    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, ...rest } = parsed
     return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null }
   } catch {
     return {}
@@ -338,11 +342,11 @@ export const useOfficeStore = defineStore('office', {
       if (canEditFloor(workspaceId)) this.$patch(loadLocalState(workspaceId))
       this.loading = true
       const api = useOfficeApi()
+      void this.loadProductCatalog()
       try {
-        const [canvasResult, cart, products] = await Promise.all([
+        const [canvasResult, cart] = await Promise.all([
           api.loadCanvas().then(canvas => ({ available: true, canvas })).catch(() => ({ available: false, canvas: null })),
           api.loadCart().catch(() => null),
-          api.loadProducts().catch(() => [] as Product[]),
         ])
         if (this.workspaceId !== workspaceId || storageScope !== useAuth().storageScope.value) return
 
@@ -361,13 +365,11 @@ export const useOfficeStore = defineStore('office', {
         if (cart && (schemeChanged || cart.length)) {
           this.cart = cart
         }
-        this.products = products.length ? products : SAMPLE_PRODUCTS
         this.combos = SAMPLE_COMBOS
       } catch (e) {
         if (this.workspaceId !== workspaceId || storageScope !== useAuth().storageScope.value) return
         console.warn('后端不可用，使用本地演示数据', e)
         this.apiReady = false
-        this.products = SAMPLE_PRODUCTS
         this.combos = SAMPLE_COMBOS
       }
       const migratedZoneIds = [...new Set([...migrateLegacyDoorClearances(this.objects), ...migrateLayoutExclusions(this.objects)])]
@@ -394,6 +396,31 @@ export const useOfficeStore = defineStore('office', {
       this.initialized = true
     },
 
+    async loadProductCatalog() {
+      const workspace = useWorkspaceStore()
+      const floorId = this.workspaceId
+      if (!floorId || workspace.currentFloorId !== floorId || this.catalogStatus === 'loading' || this.catalogStatus === 'ready') return
+      const { storageScope } = useAuth()
+      const scope = storageScope.value
+      const token = Symbol()
+      catalogRequests.set(this, token)
+      this.catalogStatus = 'loading'
+      const isCurrent = () => catalogRequests.get(this) === token && this.catalogStatus === 'loading'
+        && this.workspaceId === floorId && workspace.currentFloorId === floorId && storageScope.value === scope
+      try {
+        const products = await useOfficeApi().loadProducts()
+        if (!isCurrent()) return
+        const available = products.length || authEnabled ? products : SAMPLE_PRODUCTS
+        const byId = new Map(available.map(product => [product.id, product]))
+        // 保留等待期间用户新选的、已经由后端核验过的商品。
+        for (const product of this.products) byId.set(product.id, product)
+        this.products = [...byId.values()]
+        this.catalogStatus = 'ready'
+      } catch {
+        if (isCurrent()) this.catalogStatus = 'error'
+      }
+    },
+
     async activateFloor(workspaceId: string) {
       if (this.workspaceId === workspaceId && this.initialized) return
       this.saveLocal()
@@ -408,7 +435,7 @@ export const useOfficeStore = defineStore('office', {
 
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
-      const { furniturePlacement, syncState, syncError, lastManualFurnitureEdit, reviewFocusZoneId, redoStack, ...persisted } = this.$state
+      const { furniturePlacement, syncState, syncError, lastManualFurnitureEdit, reviewFocusZoneId, redoStack, products, catalogStatus, ...persisted } = this.$state
       const payload = { ...persisted, undoStack: [] }
       localStorage.setItem(storageKey(this.workspaceId), JSON.stringify(payload))
     },
@@ -771,19 +798,22 @@ export const useOfficeStore = defineStore('office', {
       return moveWarning ? `已移动；提示：${moveWarning}，确认排版时会被拦截` : null
     },
 
-    rotateFurnitureGroup(ids: string[], zoneId: string): string | null {
+    rotateFurnitureGroup(ids: string[], zoneId: string, angleDeg = 90): string | null {
       const zone = this.zones.find(item => item.id === zoneId)
       const selected = new Set(ids)
       const current = this.furnitureForZone(zoneId)
       const items = current.filter(item => selected.has(item.id))
       if (!zone || !items.length || items.length !== selected.size) return '所选家具无效'
+      if (!Number.isFinite(angleDeg) || angleDeg % 360 === 0) return '请输入非零旋转角度'
       // Rotation swaps the footprint of non-square modules; revalidate bounds and overlaps.（560mm 座椅净空降级为提示，不再拦截旋转）
-      const candidates = items.map(item => ({ ...item, rotation: ((item.rotation + 90) % 360 + 360) % 360 }))
-      const problem = officeFurnitureMoveProblem(zone, candidates, current)
+      const candidates = items.map(item => ({ ...item, rotation: ((item.rotation + angleDeg) % 360 + 360) % 360 }))
+      const remaining = current.filter(item => !selected.has(item.id))
+      const rotatedLayout = [...remaining, ...candidates]
+      const problem = candidates.map(candidate => officeFurnitureMoveProblem(zone, [candidate], rotatedLayout)).find(Boolean)
       if (problem) return problem
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
-        items.forEach(item => { item.rotation = ((item.rotation + 90) % 360 + 360) % 360 })
+        items.forEach(item => { item.rotation = ((item.rotation + angleDeg) % 360 + 360) % 360 })
         this.furnitureForZone(zoneId).forEach(item => { item.layoutConfirmed = false })
       })
       const rotateWarning = officeFurnitureMoveWarning(zone, items)
