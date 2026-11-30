@@ -56,8 +56,8 @@ public class OfficeQuotationController {
     public void export(@PathVariable String projectId,
                        @RequestBody ConfirmProjectQuotationRequest request,
                        HttpServletResponse response) throws IOException {
-        ProjectQuotationRecordDto draft = quotationService.previewConfirmation(projectId, request);
-        writeWorkbook(draft, workbookBuilder.build(draft), response);
+        ProjectQuotationRecordDto draft = quotationService.draftForExport(projectId, request);
+        writeWorkbook(draft, workbookBuilder.build(draft, draft.getPricingMode() != null), response);
     }
 
     @GetMapping("/latest/export")

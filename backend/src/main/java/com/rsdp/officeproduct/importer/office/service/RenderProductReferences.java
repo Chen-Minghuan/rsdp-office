@@ -6,6 +6,8 @@ import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RsdpMainProperties;
 import com.rsdp.officeproduct.importer.dto.response.ProductDetailDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
+import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
+import com.rsdp.officeproduct.importer.office.product.LocalProductService;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import com.rsdp.officeproduct.importer.service.VisionImagePreparer;
 import lombok.RequiredArgsConstructor;
@@ -34,6 +36,7 @@ public class RenderProductReferences {
     private final RestTemplate restTemplate;
     private final RsdpMainProperties mainProperties;
     private final ProductVisualUnderstandingService understanding;
+    private final LocalProductService localProducts;
 
     public record Prepared(List<byte[]> images, ArrayNode manifest, String prompt,ObjectNode understanding) {
         public Prepared(List<byte[]> images,ArrayNode manifest,String prompt) { this(images,manifest,prompt,emptyUnderstanding()); }
@@ -128,7 +131,10 @@ public class RenderProductReferences {
         String referenceId=bindings.get(0).productReferenceId();
         LinkedHashSet<String> urls=new LinkedHashSet<>();
         if(product.getImageUrl()!=null && !product.getImageUrl().isBlank()) urls.add(product.getImageUrl());
-        if(product.getRspuId()!=null) {
+        if (LocalProductReference.isLocal(product.getRspuId())) {
+            var detail = localProducts.detail(LocalProductReference.productId(product.getRspuId()));
+            detail.images().forEach(asset -> urls.add(LocalProductReference.imagePath(asset.id())));
+        } else if(product.getRspuId()!=null) {
             List<ProductDetailDto.Image> assets=catalogGateway.getProductDetail(product.getRspuId()).getImages();
             if(assets!=null) for(var asset:assets) {
                 if(asset.getVariantId()!=null && !asset.getVariantId().isBlank() && !Objects.equals(asset.getVariantId(),product.getVariantId())) continue;
@@ -179,6 +185,10 @@ public class RenderProductReferences {
                 ResponseEntity<byte[]> response=restTemplate.getForEntity(url,byte[].class);byte[] body=response.getBody();
                 if(body==null || body.length==0 || body.length>10_000_000) throw new IOException();
                 return body;
+            }
+            if (url.startsWith(LocalProductReference.imagePath(""))) {
+                String id = url.substring(LocalProductReference.imagePath("").length());
+                return localProducts.image(id).content();
             }
             String path=URI.create(url).getPath();
             if(path==null || !path.matches("/uploads/images/[A-Za-z0-9_.-]+\\.(?i:png|jpg|jpeg|webp)")) throw new IOException();

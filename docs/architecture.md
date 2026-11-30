@@ -51,7 +51,7 @@ Viewport（平移、缩放）独立于上述物理几何
 
 2026-11-20 项目需求增加只读展示用 AI 总结：`POST /api/v1/office/projects/{projectId}/requirements/summary` 按 `requirementsRevision` 获取或生成结构化 `keyPoints`，后端核验项目权限并读取当前原文。原文仍由 `customerRequirements` 保存，AI 总结单独写入 JSONB 及原文修订、模型、提示词版本和生成时间；总结不参与下游排版、推荐或报价输入。需求修订由专用 Mapper 原子递增，总结写入使用显式 JSONB 转换和原文修订条件；旧响应与过期结果不得成为当前展示。缓存请求合并当前仅覆盖单 JVM。实现和验证边界见 [WORKSPACE-004](tasks/WORKSPACE-004-project-requirements-ai-summary.md)。
 
-项目工作台用 `GET /api/v1/office/projects?includeBudget=false` 加载项目、楼层和成员，再用 `GET /api/v1/office/projects/budgets` 异步读取以项目 ID 为键的预算。两个接口独立核验当前账号的项目可见范围。预算根据可见项目楼层的购物车规格 ID 向 RSDP 批量读取零售价，每批最多 50 条，按数量汇总并保留 `COMPLETE`、`PENDING_PRICING`、`UNAVAILABLE` 三种状态。`GET /api/v1/office/projects` 默认继续随项目返回预算。报价按选中规格批量读取展示资料，供应商出厂价仍使用原 RSKU 授权。商品库页面用 `GET /api/v1/products/page` 读取服务器过滤后的当前页，页面和预算的可见范围都由 Office 会话决定，RSDP 再按目录账号的上限判定。楼层画布、购物车和设计推荐用的目录在设计流程中加载，设计目录的 30 秒缓存仍合并同范围的并发冷刷新。见 [PERF-001](tasks/PERF-001-office-read-performance.md) 和 [PERF-002](tasks/PERF-002-batch-prices-catalog-pagination.md)。
+项目工作台用 `GET /api/v1/office/projects?includeBudget=false` 加载项目、楼层和成员，再用 `GET /api/v1/office/projects/budgets` 异步读取以项目 ID 为键的预算。两个接口独立核验当前账号的项目可见范围。预算根据可见项目楼层的购物车规格 ID 向 RSDP 批量读取零售价，每批最多 50 条，按数量汇总并保留 `COMPLETE`、`PENDING_PRICING`、`UNAVAILABLE` 三种状态。`GET /api/v1/office/projects` 默认继续随项目返回预算。报价按选中规格批量读取展示资料，供应商出厂价仍使用原 RSKU 授权。商品库页面用 `GET /api/v1/products/page` 读取服务器过滤后的当前页，页面和预算的可见范围都由 Office 会话决定，RSDP 再按目录账号的上限判定。楼层页面等待画布、购物车和必要的空间模板恢复，设计用商品目录在后台加载。目录响应按当前账号、楼层和请求实例核对，清单参考金额等待目录就绪。后端目录的 30 秒缓存合并同范围的并发冷刷新。见 [PERF-001](tasks/PERF-001-office-read-performance.md)、[PERF-002](tasks/PERF-002-batch-prices-catalog-pagination.md) 和 [PERF-004](tasks/PERF-004-canvas-catalog-loading.md)。
 
 2026-10-29 项目成员与参考图（PROJECT-004）：`office_project_member(project_id, user_id, role)` 记录项目成员——每项目恰好一位 `LEADER`（服务层保证至少一位、`role='LEADER'` 偏唯一索引保证至多一位）、零至多位 `COLLABORATOR`（不与负责人重合、不重复、须为有效在用用户）；创建项目单事务写入项目/楼层/成员/参考图，成员替换在事务内完成。主号可换负责人并配置权限，获授成员管理权限的项目成员可调整协作者。项目参考图存 `office_design_project.reference_images`（JSONB，`[{url, name}]`，≤10 张，仅接受本站 `/uploads/images/` 相对路径）。访问控制集中在 `OfficeProjectAccessService`（楼层→项目→成员解析），仅在 `rsdp.auth.enabled=true` 时强制：非成员访问项目数据返回 `Result.code=403`（`AccessDeniedException`）；关闭时保持开发行为。项目接口：`GET/PUT /api/v1/office/projects/{projectId}/members`、`PATCH /.../references`、`GET /api/v1/office/users/assignable`（按用户名/显示名模糊搜索在用用户，≤20 条）。画布/选品/消息等既有楼层接口已接入 `requireFloorAccess`；图纸识别、效果图、模板接口的鉴权收口与旧项目成员补录留待后续。见 [PROJECT-004](tasks/PROJECT-004-project-members.md)。
 
@@ -160,11 +160,19 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 当前公有库商品通过 RSDP 授权账号建档，单条录入与 Excel 新建均由 RSDP 保存。Office 通过目录读取角色获得授权商品，保留旧录入页面跳转和历史批次查询。旧商品下架后退出新推荐，现有方案保留选择快照，方案确认时再校验可用性。
 
+正式商品图片向量由 RSDP 管理，向量以图片内容版本和编码配置为有效条件。管理接口可查看在售覆盖、回填或提交重建。Office 商品库已接入同一索引的文字描述与参考图搜索。Office 应用现有筛选，RSDP 复核候选商品权限并评分。商品可见性、尺寸、价格和规格可用性仍由业务目录验证。详见 [CAT-013](tasks/CAT-013-product-image-vectors.md) 和 [CAT-014](tasks/CAT-014-office-semantic-search.md)。
+
 Office 本地商品、规格和图片表沿用 RSDP 的款式与变体模型及毫米尺寸口径。Office 本地保存时同事务记录待发送数据，由后台向已配置的接入端自动推送。RSDP 每次录入或导入建立一张审核单，按商品保存候选和审核决定。每个获准商品独立写入正式主档、变体和来源映射。现有共享目录仍以 RSDP 正式主档为准。表结构、来源、版本和接口权限见 [INTEG-003](tasks/INTEG-003-office-product-review.md)。
+
+Office 私有商品图片使用本库的 `office_product_image_embedding`。保存后的图片由后台自动编码进入 pgvector，检索只在当前工作区查找有效商品和图片。私有查询 ID 绑定用户及工作区，支持公共库关闭后的搜款。模型、部署及验证见 [CAT-015](tasks/CAT-015-office-local-product-vectors.md)。
+
+排版选品按当前会话工作区读取本地有效规格，商品引用沿用 `OFFICE-LOCAL-<productId>`，选品使用带同一前缀的规格引用。授权公共目录继续按现有开关读取。本地参考价用于方案参考金额，缺价可保存方案草稿。详见 [RECOMMEND-005](tasks/RECOMMEND-005-local-product-selection.md)。
 
 本地商品列表的 `search` 按名称和厂内型号匹配，分页行返回主图 ID，图片内容由单独的图片接口读取。列表、详情和图片继续按工作区隔离。列表和详情响应中的 `canWrite` 供界面显示录入和编辑操作，保存按当前服务端权限独立核验。
 
 本地商品保存和详情使用规格的可选 `referencePrice`，单位为人民币元。列表按有效规格返回 `minReferencePrice` 和 `multipleVariants`。规格未录入参考价时保留空值，正式供应报价继续由 RSDP 管理。
+
+排版选品按当前会话工作区读取本地有效规格，商品引用沿用 `OFFICE-LOCAL-<productId>`，选品使用带同一前缀的规格引用。授权公共目录继续按现有开关读取。本地参考价用于方案参考金额，缺价可保存方案草稿。详见 [RECOMMEND-005](tasks/RECOMMEND-005-local-product-selection.md)。
 
 Office Excel 预览中的规格沿用 `referencePrice`。模板提供「参考价（元）」列，供应商表支持按含义明确的表头识别或用 `REFERENCE_PRICE` 自定义选列。供应商预览 `variantEvidence[].referencePriceCell` 返回可空的原表定位。金额沿用规格保存接口的校验和权限。
 
@@ -187,6 +195,8 @@ Office 从主库读取 `rspu_variant.dimensions` 中的毫米尺寸，旧 `width
 RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags` 和原始 `description`。Office 在商品资料中用材质字典解析标签名称并显示原始描述，规格继续读取 `variants[].materialText` 和 `materialCode`。规格无材质且主档有标签时，页面提示「见商品资料」。
 
 本轮模块尺寸推荐直接使用 `OfficeProductDto.widthMm/depthMm/heightMm` 的精确数值，旧厘米字段仅兼容显示。服务端读取已保存且全部家具已确认的指定空间/模块，分别比较旋转后的宽深，按两轴最小占比分档；查询及选择都核验当前修订以及商品和变体的在售状态。选择以现有 `office_canvas` JSON 记录 `productSelection`（真实 SKU/商品、尺寸、旋转、价格与清单行），同规格批量选择不改预留几何；工作区事务 advisory lock 与同事务清单/画布写入；锁替换和资料表清理见 [WORKSPACE-001](tasks/WORKSPACE-001-remove-project-info.md)。接口与验证边界见 [RECOMMEND-002](tasks/RECOMMEND-002-module-size-matching.md)。
+
+款式排序先按当前已确认排版核验品类、尺寸和商品权限。获得的款式引用分别在工作区私有索引和 RSDP 目录索引中评分，文字和参考图分别比较同模型的余弦距离后融合全局名次。目录资料明确匹配偏好卡的规格优先。缺少向量或排序服务不可用时仍保留合格候选。服务端在返回前再次核验画布修订及空间方案，应用时复核规格和参考价。本地选品使用命名空间化的款式与规格引用，清单、方案及渲染按访问权限读取。详见 [RECOMMEND-004](tasks/RECOMMEND-004-style-preference-ranking.md)。
 
 品类匹配从已保存家具图例或旧实例名称推导需求。网关保留主库 `categoryPath` 及规格名，目录同步时为分类和名称都模糊的商品补读详情中的 `sixDimTags`。尺寸适配后按品类证据和宽深贴合度计算 `relevanceScore`，`matchReason` 返回依据，旧 `fitRatio` 和 `tier` 继续表示尺寸。推荐和应用共用匹配逻辑，无品类相关性或有明显冲突的商品不会进入候选。
 供应商的包数、CBM 体积和重量原表值分别保存在变体字段，与采购数量、商品尺寸分开；重量源表没有明确单位，不推断为千克。
@@ -318,3 +328,5 @@ RenderGenerationOptions 显式定义 A/B/C/D/E；缺省使用正式 E（完整�
 
 
 2026-11-27 个人组合条目返回明确的 `available`，读取和保存时按当前目录及会话工作区重新核验，不从名称或历史标记推断可用性。失效公共商品保留历史展示信息；不可访问的本地商品仅保留引用及数量，列表和保存响应均隐藏名称、规格和图片地址。旧组合 JSON 兼容读取，新增无效商品仍拒绝。详见 [商品库自选组合](tasks/CAT-011-self-select-combo.md#2026-11-27-合并后修复)。
+
+2026-11-30 [CAT-016 同款覆盖与本地报价](tasks/CAT-016-local-overlap-and-quotation.md)。Office 工作区用 RSDP 审核来源映射隐藏同款公共 RSPU 的所有规格。已确认的规格映射用于定位旧选品的本地对应规格。本地参考价和 RSDP 按工作区、规格明确授予的 Office 展示价直接进入预算和试算，确认报价与导出重新核价。方案确认与效果图场景比较忽略选品快照里的价格，兼容旧快照并保留原确认编号。历史成交价沿用确认快照。

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { localProductId } from '~/utils/catalogProductReference'
 import type { FurnitureObject } from '~/types/office'
 import type { ModuleRecommendation, ModuleProductCandidate } from '~/types/moduleRecommendation'
 import { applyModuleProductSelection } from '~/utils/moduleProductSelection'
@@ -21,6 +22,7 @@ const saveRecommendationDraft = useRecommendationDraft()
 const result = ref<ModuleRecommendation | null>(null)
 const loading = ref(false), applying = ref(false), error = ref('')
 const selectedIndex = ref(0)
+const confirmedLocalVariantId = ref<string | null>(null)
 const thumbnails = ref<HTMLElement | null>(null)
 let sequence = 0
 
@@ -31,6 +33,7 @@ const number = (value: number) => Number(value.toFixed(2)).toLocaleString()
 const message = (failure: any) => failure?.data?.message || failure?.message || '请求失败，请重试'
 
 const current = computed<ModuleProductCandidate | null>(() => result.value?.candidates[selectedIndex.value] || null)
+const linkedIndex = computed(() => result.value?.candidates.findIndex(candidate => candidate.product.variantId === confirmedLocalVariantId.value) ?? -1)
 
 function selectIndex(index: number) {
   if (!result.value) return
@@ -46,7 +49,7 @@ function next() { selectIndex(selectedIndex.value + 1) }
 
 async function refresh() {
   const ticket = ++sequence, current = signature.value
-  result.value = null; error.value = ''; selectedIndex.value = 0
+  result.value = null; error.value = ''; selectedIndex.value = 0; confirmedLocalVariantId.value = null
   const item = props.item
   if (!item || !allConfirmed.value) { loading.value = false; return }
   loading.value = true
@@ -61,6 +64,14 @@ async function refresh() {
       throw new Error('商品推荐接口尚未就绪，请启动最新后端')
     }
     result.value = response
+    const previous = item.productSelection?.product
+    if (previous?.rspuId && previous.id && !localProductId(previous.rspuId)) {
+      void api.localProductReplacements(previous.rspuId, previous.id).then(matches => {
+        if (ticket === sequence && current === signature.value && matches?.length === 1) {
+          confirmedLocalVariantId.value = matches[0]!.localVariantId
+        }
+      }).catch(() => {})
+    }
   } catch (failure) {
     if (ticket === sequence) error.value = message(failure)
   } finally { if (ticket === sequence) loading.value = false }
@@ -110,6 +121,9 @@ onBeforeUnmount(() => { sequence++ })
           <p v-if="error" role="alert" class="mb-2 rounded-none bg-red-50 px-3 py-2 text-red-700">{{ error }}</p>
           <template v-if="result && !loading">
             <div v-if="current" class="flex flex-col gap-3">
+              <button v-if="linkedIndex >= 0" type="button" class="text-xs font-semibold text-bronze hover:underline" @click="selectIndex(linkedIndex)">
+                查看已确认的本地同款规格
+              </button>
               <!-- 主图 + 左右箭头 -->
               <div class="relative flex items-center justify-center rounded-none border border-line bg-[#f7f4f0]">
                 <button
@@ -150,7 +164,7 @@ onBeforeUnmount(() => { sequence++ })
                 </p>
                 <button
                   class="mt-1 w-full rounded-none bg-bronze py-2 text-sm font-semibold text-white disabled:opacity-50"
-                  :disabled="applying || current.product.price <= 0"
+                  :disabled="applying || (current.product.price <= 0 && !localProductId(current.product.rspuId || ''))"
                   @click="choose"
                 >
                   {{ applying ? '保存中…' : (bulkMode ? '批量绑定该商品' : '绑定该商品') }}

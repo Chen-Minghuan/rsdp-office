@@ -136,6 +136,31 @@ class RsdpCatalogGatewayTest {
     }
 
     @Test
+    void boundedSharedCatalogWaitKeepsOneRefreshForTheNextRequest() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        String path = "/api/v1/products?page=1&size=500&viewMode=full&status=active";
+        when(client.get(path)).thenAnswer(call -> {
+            started.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS));
+            return json.readTree("{\"total\":0,\"rows\":[]}");
+        });
+        try {
+            assertThrows(com.rsdp.officeproduct.importer.common.BusinessException.class,
+                () -> gateway.listOfficeProducts("full", java.time.Duration.ofMillis(25)));
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertThrows(com.rsdp.officeproduct.importer.common.BusinessException.class,
+                () -> gateway.listOfficeProducts("full", java.time.Duration.ofMillis(25)));
+        } finally {
+            release.countDown();
+        }
+        assertTrue(gateway.listOfficeProducts("full").isEmpty());
+        verify(client).get(path);
+    }
+
+    @Test
     void failedRefreshCanRetryOnNextRequest() throws Exception {
         RsdpClient client = mock(RsdpClient.class);
         RsdpCatalogGateway gateway = new RsdpCatalogGateway(client, json);

@@ -57,9 +57,8 @@ public class OfficeProposalConfirmationService {
             furnitureCount++;
             JsonNode product = item.path("productSelection").path("product");
             if (!item.path("layoutConfirmed").asBoolean() || product.path("rspuId").asText().isBlank()
-                || product.path("id").asText().isBlank() || !product.path("id").asText().equals(item.path("productId").asText())
-                || OfficeProductMatching.positive(product.get("price")) == null) {
-                throw new BusinessException("请先确认全部排版，并为家具绑定有效的已报价商品变体");
+                || product.path("id").asText().isBlank() || !product.path("id").asText().equals(item.path("productId").asText())) {
+                throw new BusinessException("请先确认全部排版，并为家具绑定有效的商品规格");
             }
         }
         if (furnitureCount == 0) throw new BusinessException("当前楼层没有可确认的家具方案");
@@ -92,7 +91,7 @@ public class OfficeProposalConfirmationService {
         }
     }
 
-    /** Caller holds the floor lock. Only a current, still-priced confirmed scheme can be sent to the renderer. */
+    /** Caller holds the floor lock. Rendering requires a current confirmation and still-valid product selections. */
     public JsonNode requireRenderScene(String floorId, String zoneId, String confirmationId) {
         Status latest = latest(floorId);
         if (latest == null || !latest.current() || !latest.confirmationId().equals(confirmationId)) {
@@ -103,6 +102,7 @@ public class OfficeProposalConfirmationService {
         try {
             JsonNode scene = json.readTree(row.snapshotJson()).path("rooms").path(zoneId).path("scene");
             if (scene.isMissingNode()) throw new BusinessException("已确认方案不包括当前房间");
+            RenderPreviewScene.removeProductPrices(scene);
             return RenderPreviewScene.canonical(scene);
         } catch (JsonProcessingException error) {
             throw new BusinessException("已确认的方案快照无法读取");
@@ -126,7 +126,16 @@ public class OfficeProposalConfirmationService {
     }
 
     private boolean current(OfficeProposalConfirmationMapper.Row row, Snapshot snapshot) {
-        return row != null && !row.retired() && row.canvasRevision() == snapshot.revision() && row.fingerprint().equals(snapshot.fingerprint());
+        if (row == null || row.retired() || row.canvasRevision() != snapshot.revision()) return false;
+        if (row.fingerprint().equals(snapshot.fingerprint())) return true;
+        try {
+            // Older confirmations included the bound variant's price in each room scene.
+            JsonNode previous = json.readTree(row.snapshotJson());
+            previous.path("rooms").forEach(room -> RenderPreviewScene.removeProductPrices(room.path("scene")));
+            return snapshot.json().equals(encodeSnapshot(previous));
+        } catch (JsonProcessingException invalidSnapshot) {
+            return false;
+        }
     }
 
     private Status status(OfficeProposalConfirmationMapper.Row row, boolean current) {
@@ -165,10 +174,14 @@ public class OfficeProposalConfirmationService {
             line.put("id", item.getLineId()).put("zoneId", item.getZoneId()).put("variantId", item.getProductId()).put("qty", item.getQty());
         });
         try {
-            String encoded = json.writeValueAsString(RenderPreviewScene.canonical(snapshot));
+            String encoded = encodeSnapshot(snapshot);
             return new Snapshot(canvas.getRevision(), encoded, VisionImagePreparer.sha256(encoded.getBytes(StandardCharsets.UTF_8)));
         } catch (JsonProcessingException error) {
             throw new BusinessException("方案快照无法保存");
         }
+    }
+
+    private String encodeSnapshot(JsonNode value) throws JsonProcessingException {
+        return json.writeValueAsString(RenderPreviewScene.canonical(value));
     }
 }

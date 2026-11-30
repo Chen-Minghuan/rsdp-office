@@ -101,6 +101,7 @@ const specifications = computed(() => (product.value?.variants ?? []).map(varian
   packageCount: variant.packageCount,
   packageVolumeCbm: variant.packageVolumeCbm,
   grossWeight: variant.grossWeight,
+  referencePrice: variant.retailPrice,
   status: variant.status,
 })))
 
@@ -119,6 +120,12 @@ async function loadProduct() {
       || product.value?.variants[0]?.variantId || ''
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载商品失败'
+    try {
+      const replacements = await api.localProductReplacements(rspuId)
+      if (replacements?.length === 1) {
+        await navigateTo({ path: `/products/local/${replacements[0]!.localProductId}`, query: { from: 'catalog' } }, { replace: true })
+      }
+    } catch { /* Keep the original error when the directory is unavailable. */ }
   } finally {
     isLoading.value = false
   }
@@ -197,7 +204,7 @@ onMounted(() => {
         <dd class="mt-1 whitespace-pre-wrap break-words text-sm leading-6">{{ product.description }}</dd>
       </div>
     </template>
-    <ProductsCatalogProductSpecifications v-model:selected-id="selectedVariantId" :variants="specifications" :has-product-material="Boolean(productMaterial)" />
+    <ProductsCatalogProductSpecifications v-model:selected-id="selectedVariantId" :variants="specifications" :has-product-material="Boolean(productMaterial)" price-label="Office 展示价" />
     <template v-if="product" #more>
       <details class="border border-line bg-white">
         <summary class="cursor-pointer px-4 py-3 text-sm font-semibold sm:px-5">商品记录</summary>

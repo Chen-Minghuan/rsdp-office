@@ -1,8 +1,9 @@
-import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection } from '~/types/moduleRecommendation'
+import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
 import type { LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ConfirmQuotationRequest } from '~/types/office'
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
 import { FILTER_KEYS } from '~/utils/productFilter'
+import { localProductId } from '~/utils/catalogProductReference'
 import type { FavoriteFolder, ProjectFavoriteState } from '~/types/favorites'
 import type { WorkspaceType } from '~/utils/workspaceType'
 import type { BundleItem, ProductBundle, ProposalConfirmation, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeSlot, SchemeVersion } from '~/types/productScheme'
@@ -123,7 +124,7 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
     credentials: 'include',
     timeout,
     retry: timeout === undefined ? undefined : 0,
-    headers: { 'Content-Type': 'application/json', ...headers },
+    headers: body instanceof FormData ? headers : { 'Content-Type': 'application/json', ...headers },
   }).catch((failure) => {
     if (failure?.cause?.name === 'TimeoutError' || failure?.name === 'TimeoutError') {
       throw new Error('服务响应超时，请重试')
@@ -305,9 +306,9 @@ export function useOfficeApi() {
   }
 
   async function loadProducts(): Promise<Product[]> {
-    const list = await request<ProductDto[]>('GET', '/api/v1/office/products')
+    const list = await request<ProductDto[]>('GET', '/api/v1/office/products', undefined, undefined, 15_000)
     return list.filter(p => p.widthCm != null && p.widthCm > 0 && p.depthCm != null && p.depthCm > 0
-      && p.price > 0).map((p) => ({
+      && (p.price > 0 || localProductId(p.rspuId || ''))).map((p) => ({
       id: p.id, rspuId: p.rspuId, variantId: p.variantId, widthMm: p.widthMm, depthMm: p.depthMm, heightMm: p.heightMm,
       name: p.name,
       desc: p.desc || '',
@@ -324,6 +325,19 @@ export function useOfficeApi() {
   async function recommendModule(requestBody: ModuleRecommendationRequest, floorId?: string): Promise<ModuleRecommendation> {
     const targetFloorId = floorId || requireProjectId()
     return await request('POST', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/module-recommendations`, requestBody, undefined, 15_000)
+  }
+
+  function recommendModuleStyles(floorId: string, input: ModuleStyleRecommendationRequest, image?: File) {
+    const form = new FormData()
+    form.set('request', new Blob([JSON.stringify(input)], { type: 'application/json' }))
+    if (image) form.set('image', image)
+    return request<ModuleRecommendation>('POST', `/api/v1/office/projects/${encodeURIComponent(floorId)}/module-recommendations/style`, form, undefined, 45_000)
+  }
+
+  function getFloorReferenceImage(floorId: string, url: string) {
+    return $fetch<Blob>(`${API_BASE}/api/v1/office/projects/floors/${encodeURIComponent(floorId)}/reference-image`, {
+      credentials: 'include', query: { url }, responseType: 'blob', timeout: 10_000, retry: 0,
+    })
   }
 
   async function selectModuleProduct(requestBody: ModuleRecommendationRequest, context?: { floorId?: string; schemeToken?: string | null }): Promise<ModuleProductSelection> {
@@ -426,7 +440,7 @@ export function useOfficeApi() {
     return await request('GET', '/api/v1/products/capabilities')
   }
 
-  function browseProductCatalog(options: { page: number, size: number, search: string, status: string, category: string, color: string, filters?: CatalogProductFilters }) {
+  function browseProductCatalog(options: { page: number, size: number, search: string, status: string, category: string, color: string, searchId?: string, filters?: CatalogProductFilters }) {
     const { page, size, filters, ...quickFilters } = options
     const query = new URLSearchParams({ page: String(page), size: String(size) })
     for (const [name, value] of Object.entries(quickFilters)) {
@@ -434,6 +448,14 @@ export function useOfficeApi() {
     }
     if (filters) for (const key of FILTER_KEYS) for (const value of filters[key]) query.append(key, String(value))
     return request<CatalogBrowsePage>('GET', `/api/v1/products/browse?${query}`)
+  }
+
+  function startCatalogSmartSearch(source: string | File, scope: 'shared' | 'local' = 'shared') {
+    const form = new FormData()
+    form.set('scope', scope)
+    if (typeof source === 'string') form.set('description', source)
+    else form.set('image', source)
+    return request<{ searchId: string, keywordOnly: boolean }>('POST', '/api/v1/products/browse/search', form, undefined, 35_000)
   }
 
   function browseProductFacets(options?: { search?: string, status?: string }) {
@@ -619,6 +641,12 @@ export function useOfficeApi() {
     return await request<ProductDetail>('GET', `/api/v1/products/${rspuId}`)
   }
 
+  async function localProductReplacements(rspuId: string, variantId?: string) {
+    const query = variantId ? `?variantId=${encodeURIComponent(variantId)}` : ''
+    return await request<{ localProductId: string, localVariantId: string | null }[]>('GET',
+      `/api/v1/products/${encodeURIComponent(rspuId)}/local-replacements${query}`)
+  }
+
   return {
     recognizeLayoutReference,
     layoutReferenceSource,
@@ -643,6 +671,8 @@ export function useOfficeApi() {
     clearCart,
     loadProducts,
     recommendModule,
+    recommendModuleStyles,
+    getFloorReferenceImage,
     selectModuleProduct,
     exportProposal,
       previewProjectQuotation,
@@ -655,6 +685,7 @@ export function useOfficeApi() {
     loadImportedProducts,
     loadImportedProductPage,
     browseProductCatalog,
+    startCatalogSmartSearch,
     browseProductFacets,
     loadCatalogCapabilities,
     loadFavoriteFolders,
@@ -700,5 +731,6 @@ export function useOfficeApi() {
     getSharedCatalogStatus,
     setWorkspaceSharedCatalog,
     getProduct,
+    localProductReplacements,
   }
 }
