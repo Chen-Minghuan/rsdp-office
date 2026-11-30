@@ -26,7 +26,7 @@ public final class OfficeFurnitureRelevance {
         TEA_TABLE(Family.TEA, "茶桌", "茶桌", "茶台", "茶艺桌", "tea table"),
         DINING_TABLE(Family.DINING, "餐桌", "餐桌", "餐台", "dining table"),
         GAME_TABLE(Family.GAME, "休闲娱乐桌", "娱乐桌", "游戏桌", "棋牌桌", "麻将桌", "game table"),
-        CHAIR(Family.SEAT, "座椅", "座椅", "椅子", "主椅", "椅凳", "chair", "seating", "stool"),
+        CHAIR(Family.SEAT, "座椅", "座椅", "椅子", "椅类", "主椅", "椅凳", "chair", "seating", "stool"),
         OFFICE_CHAIR(Family.SEAT, "办公椅", "办公椅", "办公转椅", "职员椅", "电脑椅", "转椅", "office chair", "task chair"),
         EXECUTIVE_CHAIR(Family.SEAT, "总裁椅", "总裁椅", "高管椅", "主管椅", "经理椅", "老板椅", "班椅", "executive chair"),
         MEETING_CHAIR(Family.SEAT, "会议椅", "会议椅", "洽谈椅", "meeting chair", "conference chair"),
@@ -35,7 +35,7 @@ public final class OfficeFurnitureRelevance {
         BAR_CHAIR(Family.SEAT, "吧椅", "吧椅", "吧凳", "高脚椅", "bar stool", "bar chair"),
         DINING_CHAIR(Family.SEAT, "餐椅", "餐椅", "餐凳", "dining chair"),
         SOFA(Family.SOFA, "沙发", "沙发", "sofa", "couch"),
-        CABINET(Family.STORAGE, "收纳柜", "收纳柜", "文件柜", "柜子", "储物柜", "茶水柜", "矮柜", "高柜", "边柜", "斗柜", "书柜", "cabinet", "credenza"),
+        CABINET(Family.STORAGE, "收纳柜", "收纳柜", "文件柜", "柜类", "柜子", "储物柜", "茶水柜", "矮柜", "高柜", "边柜", "斗柜", "书柜", "cabinet", "credenza"),
         PEDESTAL(Family.STORAGE, "活动柜／底抽柜", "活动柜", "底抽柜", "移动柜", "三抽柜", "推柜", "pedestal"),
         ENTRY_CABINET(Family.STORAGE, "玄关柜", "玄关柜", "门厅柜", "鞋柜", "entry cabinet"),
         COUNTER(Family.COUNTER, "前台", "前台", "接待台", "迎宾台", "reception desk"),
@@ -54,6 +54,8 @@ public final class OfficeFurnitureRelevance {
         }
 
         private boolean generic() { return this == TABLE || this == CHAIR; }
+
+        boolean allowsSeatStyle() { return family == Family.SEAT && this != BAR_CHAIR; }
     }
 
     record Match(int points, String reason) {}

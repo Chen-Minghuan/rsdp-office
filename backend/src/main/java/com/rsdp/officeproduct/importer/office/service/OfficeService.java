@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.*;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCanvas;
@@ -13,6 +14,8 @@ import com.rsdp.officeproduct.importer.office.entity.OfficeCart;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
+import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -38,6 +41,7 @@ public class OfficeService {
     private final RsdpCatalogGateway rsdpCatalogGateway;
     private final SharedCatalogService sharedCatalogService;
     private final ObjectMapper objectMapper;
+    private final LocalOfficeProductCatalog localCatalog;
 
     public CanvasDto getCanvas(String projectId) {
         accessService.requireFloorAccess(projectId);
@@ -232,11 +236,31 @@ public class OfficeService {
     }
 
     /**
-     * 排版选品目录。数据源为主项目（RSDP）商品库的全量有效变体，
+     * 排版选品目录包含工作区本地有效规格和 RSDP 授权目录，
      * viewMode 按当前用户两级公共库开关解析（full=全库只读 / own=仅本厂）。
      */
     public List<OfficeProductDto> listOfficeProducts() {
-        return rsdpCatalogGateway.listOfficeProducts(sharedCatalogService.resolveViewMode());
+        return officeProducts(false);
+    }
+
+    public List<OfficeProductDto> refreshOfficeProducts() {
+        return officeProducts(true);
+    }
+
+    private List<OfficeProductDto> officeProducts(boolean refresh) {
+        var local = localCatalog.list();
+        try {
+            String mode = sharedCatalogService.resolveViewMode();
+            var shared = refresh ? rsdpCatalogGateway.listOfficeProducts(mode, true) : rsdpCatalogGateway.listOfficeProducts(mode);
+            if (local.isEmpty()) return shared;
+            var combined = new ArrayList<>(local);
+            combined.addAll(shared);
+            return combined;
+        } catch (BusinessException | AccessDeniedException unavailable) {
+            if (local.isEmpty()) throw unavailable;
+            log.info("RSDP 商品目录暂不可用，返回当前工作区本地规格");
+            return local;
+        }
     }
 
     /** Verifies real catalog selections on the saved floor without mutating historical design geometry. */
@@ -325,6 +349,8 @@ public class OfficeService {
     }
 
     public OfficeProductDto currentProductVariant(String rspuId, String variantId) {
+        if (LocalProductReference.isLocal(rspuId)) return localCatalog.variant(rspuId, variantId);
+        if (LocalProductReference.isLocal(variantId)) return null;
         return rsdpCatalogGateway.currentVariant(sharedCatalogService.resolveViewMode(), rspuId, variantId);
     }
 

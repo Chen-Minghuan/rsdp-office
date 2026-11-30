@@ -59,6 +59,28 @@ public class LocalCatalogSearchService {
         return catalog.rankImages(principal.workspace(), query.text(), query.vector(), category, color);
     }
 
+    public CandidateScores scoreEligibleStyles(OfficeUser user, List<String> references, String text, MultipartFile reference) {
+        if (references.isEmpty()) return new CandidateScores(List.of(), false);
+        String workspace = principal(user).workspace();
+        var ids = references.stream().filter(LocalProductReference::isLocal).map(LocalProductReference::productId).toList();
+        if (ids.isEmpty()) return new CandidateScores(List.of(), false);
+        boolean hasVectors = index.ready() && catalog.hasIndexedImages(workspace, ids);
+        String vector = null;
+        boolean unavailable = !index.ready();
+        if (hasVectors) {
+            try {
+                vector = reference == null ? embeddings.text(text) : imageVector(reference, true);
+            } catch (BusinessException error) {
+                unavailable = true;
+            }
+        }
+        var hits = vector == null && text.isBlank() ? List.<CatalogSmartSearchService.Hit>of()
+            : catalog.scoreCandidates(workspace, ids, text, vector);
+        return new CandidateScores(hits, unavailable);
+    }
+
+    public record CandidateScores(List<CatalogSmartSearchService.Hit> hits, boolean unavailable) {}
+
     private String textVector(String text, boolean hasVectors) {
         if (!hasVectors) return null;
         try {

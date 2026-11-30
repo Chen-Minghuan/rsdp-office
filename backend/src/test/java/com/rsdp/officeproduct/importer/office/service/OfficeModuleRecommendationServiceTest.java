@@ -17,11 +17,13 @@ class OfficeModuleRecommendationServiceTest {
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private OfficeService office;
     private OfficeCartMapper carts;
+    private OfficeStyleRankingService styles;
     private OfficeModuleRecommendationService service;
     private CanvasDto canvas;
     @BeforeEach void setup() throws Exception {
         office = mock(OfficeService.class); carts = mock(OfficeCartMapper.class);
-        service = new OfficeModuleRecommendationService(office, mock(OfficeWorkspaceLockMapper.class), carts, json);
+        styles = mock(OfficeStyleRankingService.class);
+        service = new OfficeModuleRecommendationService(office, mock(OfficeWorkspaceLockMapper.class), carts, json, styles);
         canvas = new CanvasDto(); canvas.setRevision(7); canvas.setMode("design"); canvas.setDesignZoneId("Z"); canvas.setFiles(List.of());
         canvas.setObjects(json.readValue("""
             [{"id":"Z","kind":"zone","reviewUnit":"mm","name":"办公区","polygon":[[0,0],[6000,0],[6000,4000],[0,4000]]},
@@ -43,6 +45,62 @@ class OfficeModuleRecommendationServiceTest {
         assertEquals(List.of("FIT", "SMALL"), result.getCandidates().stream().map(item -> item.getProduct().getId()).toList());
         assertEquals(4, result.getEligibleVariantCount());
         assertEquals(1, result.getMissingDimensions()); assertEquals(2, result.getSameModuleCount());
+        verifyNoInteractions(carts);
+    }
+
+    @Test void styleRankingStartsAfterCurrentCatalogAndLayoutGates() {
+        var fit = sku("FIT", "1200", "600");
+        var chair = sku("CHAIR", "500", "500");
+        chair.setName("访客椅");
+        var local = sku("OFFICE-LOCAL-L1", "1050", "580"); local.setRspuId("OFFICE-LOCAL-P1");
+        var tooWideLocal = sku("OFFICE-LOCAL-L2", "1200.01", "580"); tooWideLocal.setRspuId("OFFICE-LOCAL-P1");
+        when(office.refreshOfficeProducts()).thenReturn(List.of(chair, fit, local, tooWideLocal, sku("WIDE", "1300", "600")));
+        var layout = request();
+        layout.setAllowRotation(false);
+        canvas.setSchemeToken("ACTIVE-A");
+        var input = new ModuleStyleRecommendationRequest(layout, null, "浅木色");
+
+        assertThrows(BusinessException.class, () -> service.recommendStyles("P", input, null));
+        verify(office, never()).refreshOfficeProducts();
+        verifyNoInteractions(styles);
+
+        layout.setSchemeToken("ACTIVE-A");
+        var result = service.recommendStyles("P", input, null);
+        assertEquals(List.of("FIT", "OFFICE-LOCAL-L1"), result.getCandidates().stream().map(c -> c.getProduct().getId()).toList());
+        verify(styles).rank(result, null, "浅木色", null);
+        verifyNoInteractions(carts);
+    }
+
+    @Test void localSelectionStoresNamespacedSkuAndRejectsUnavailableOrUnpricedVariants() {
+        var candidate = sku("OFFICE-LOCAL-L1", "1150", "600");
+        candidate.setRspuId("OFFICE-LOCAL-P1");
+        candidate.setVariantId("L1");
+        var input = request(); input.setProductId(candidate.getId());
+        when(office.listOfficeProducts()).thenReturn(List.of(candidate));
+        assertThrows(BusinessException.class, () -> service.select("P", input));
+        when(office.currentProductVariant(candidate.getRspuId(), candidate.getId())).thenReturn(candidate);
+        candidate.setPrice(null);
+        assertThrows(BusinessException.class, () -> service.select("P", input));
+        verifyNoInteractions(carts);
+
+        candidate.setPrice(new BigDecimal("380.00"));
+        when(office.saveCanvas(any())).thenAnswer(call -> {
+            SaveCanvasRequest save = call.getArgument(0);
+            var next = new CanvasDto(); next.setObjects(save.getObjects()); return next;
+        });
+        var selection = service.select("P", input);
+        var snapshot = json.valueToTree(selection.getCanvas().getObjects()).get(1).path("productSelection").path("product");
+        assertEquals("OFFICE-LOCAL-L1", selection.getCartItems().getFirst().getProductId());
+        assertEquals("OFFICE-LOCAL-P1", snapshot.path("rspuId").asText());
+        assertEquals("L1", snapshot.path("variantId").asText());
+    }
+
+    @Test void discardsStyleResponseIfTheLayoutChangesDuringRanking() {
+        var input = new ModuleStyleRecommendationRequest(request(), null, "浅木色");
+        when(office.refreshOfficeProducts()).thenReturn(List.of(sku("FIT", "1200", "600")));
+        doAnswer(call -> { canvas.setRevision(8); return null; }).when(styles).rank(any(), isNull(), eq("浅木色"), isNull());
+
+        assertThrows(BusinessException.class, () -> service.recommendStyles("P", input, null));
         verifyNoInteractions(carts);
     }
 

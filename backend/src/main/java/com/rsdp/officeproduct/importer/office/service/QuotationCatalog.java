@@ -1,6 +1,8 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
+import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
+import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -12,6 +14,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /** 解析报价所需的商品和变体出厂价，试算与确认共用缓存。 */
 @Slf4j
@@ -22,10 +25,15 @@ class QuotationCatalog {
     private static final long FACTORY_PRICE_CACHE_TTL_MS = 120_000L;
 
     private final RsdpCatalogGateway catalogGateway;
+    private final LocalOfficeProductCatalog localCatalog;
     private final Map<String, FactoryPriceCache> factoryPriceCache = new ConcurrentHashMap<>();
 
     Map<String, OfficeProductDto> loadProducts(Set<String> productIds) {
-        return catalogGateway.quotationProducts(productIds);
+        Set<String> shared = productIds.stream().filter(id -> !LocalProductReference.isLocal(id)).collect(Collectors.toSet());
+        var products = new HashMap<String, OfficeProductDto>();
+        if (!shared.isEmpty()) products.putAll(catalogGateway.quotationProducts(shared));
+        products.putAll(localCatalog.byVariantReferences(productIds));
+        return products;
     }
 
     /** 同一次试算内按商品主档去重，每个变体仍使用自己的出厂价。 */
@@ -35,7 +43,7 @@ class QuotationCatalog {
         for (String productId : productIds) {
             OfficeProductDto product = products.get(productId);
             BigDecimal price = null;
-            if (product != null && StringUtils.hasText(product.getRspuId())) {
+            if (product != null && StringUtils.hasText(product.getRspuId()) && !LocalProductReference.isLocal(product.getRspuId())) {
                 Map<String, BigDecimal> prices = pricesByRspu.computeIfAbsent(product.getRspuId(), this::cachedFactoryPrices);
                 price = prices.getOrDefault(productId, prices.get(""));
             }
@@ -45,7 +53,7 @@ class QuotationCatalog {
     }
 
     ProductPrice priceProduct(OfficeProductDto product) {
-        if (product == null || !StringUtils.hasText(product.getRspuId())) {
+        if (product == null || !StringUtils.hasText(product.getRspuId()) || LocalProductReference.isLocal(product.getRspuId())) {
             return new ProductPrice(product, null);
         }
         Map<String, BigDecimal> prices = cachedFactoryPrices(product.getRspuId());

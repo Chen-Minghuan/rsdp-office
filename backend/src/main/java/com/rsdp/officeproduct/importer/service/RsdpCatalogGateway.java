@@ -187,8 +187,13 @@ public class RsdpCatalogGateway {
 
     /** 排版选品目录：主项目全量产品的有效变体平铺（含尺寸/价格/图片），30s 缓存。 */
     public List<OfficeProductDto> listOfficeProducts(String viewMode) {
+        return listOfficeProducts(viewMode, false);
+    }
+
+    /** Refreshes the authorized, active catalog before an explicit style search. */
+    public List<OfficeProductDto> listOfficeProducts(String viewMode, boolean refreshRequired) {
         if ("none".equals(viewMode)) return List.of();
-        CacheEntry cached = freshOfficeProducts(viewMode);
+        CacheEntry cached = refreshRequired ? null : freshOfficeProducts(viewMode);
         if (cached != null) return cached.data();
 
         // The upstream service account is fixed. The view mode distinguishes the shared catalog
@@ -207,7 +212,7 @@ public class RsdpCatalogGateway {
 
         try {
             // A previous refresh may have finished between checking the cache and taking ownership.
-            cached = freshOfficeProducts(viewMode);
+            cached = refreshRequired ? null : freshOfficeProducts(viewMode);
             if (cached == null) {
                 cached = new CacheEntry(List.copyOf(fetchOfficeProducts(viewMode)), System.currentTimeMillis());
                 officeProductsCache.put(viewMode, cached);

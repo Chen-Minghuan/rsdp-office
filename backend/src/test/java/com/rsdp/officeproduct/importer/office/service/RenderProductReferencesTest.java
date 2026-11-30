@@ -1,5 +1,6 @@
 package com.rsdp.officeproduct.importer.office.service;
 
+import com.rsdp.officeproduct.importer.office.product.LocalProductService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.*;
 import com.rsdp.officeproduct.importer.common.BusinessException;
@@ -27,7 +28,7 @@ class RenderProductReferencesTest {
     private final RestTemplate restTemplate=mock(RestTemplate.class);
     private final RsdpMainProperties mainProperties=mock(RsdpMainProperties.class);
     private final ProductVisualUnderstandingService understanding=mock(ProductVisualUnderstandingService.class);
-    private final RenderProductReferences references=spy(new RenderProductReferences(office,gateway,restTemplate,mainProperties,understanding));
+    private final RenderProductReferences references=spy(new RenderProductReferences(office,gateway,restTemplate,mainProperties,understanding,mock(LocalProductService.class)));
     @BeforeEach void staticBaseline() {
         when(understanding.understandAll(anyList())).thenAnswer(call->ProductVisualUnderstandingService.Batch.disabled(call.getArgument(0)));
         when(understanding.maxNewProductsPerRender()).thenReturn(4);

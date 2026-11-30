@@ -1,4 +1,4 @@
-import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection } from '~/types/moduleRecommendation'
+import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
 import type { LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ConfirmQuotationRequest } from '~/types/office'
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
@@ -325,6 +325,19 @@ export function useOfficeApi() {
     return await request('POST', `/api/v1/office/projects/${requireProjectId()}/module-recommendations`, requestBody, undefined, 15_000)
   }
 
+  function recommendModuleStyles(floorId: string, input: ModuleStyleRecommendationRequest, image?: File) {
+    const form = new FormData()
+    form.set('request', new Blob([JSON.stringify(input)], { type: 'application/json' }))
+    if (image) form.set('image', image)
+    return request<ModuleRecommendation>('POST', `/api/v1/office/projects/${encodeURIComponent(floorId)}/module-recommendations/style`, form, undefined, 45_000)
+  }
+
+  function getFloorReferenceImage(floorId: string, url: string) {
+    return $fetch<Blob>(`${API_BASE}/api/v1/office/projects/floors/${encodeURIComponent(floorId)}/reference-image`, {
+      credentials: 'include', query: { url }, responseType: 'blob', timeout: 10_000, retry: 0,
+    })
+  }
+
   async function selectModuleProduct(requestBody: ModuleRecommendationRequest): Promise<ModuleProductSelection> {
     const floorId = requireProjectId()
     const schemeToken = schemeTokenFor(floorId)
@@ -649,6 +662,8 @@ export function useOfficeApi() {
     clearCart,
     loadProducts,
     recommendModule,
+    recommendModuleStyles,
+    getFloorReferenceImage,
     selectModuleProduct,
     exportProposal,
       previewProjectQuotation,
