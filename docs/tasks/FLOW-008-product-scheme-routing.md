@@ -1,7 +1,7 @@
 # FLOW-008 产品选型入口路由与预览工具归位
 
 日期：2026-11-27
-状态：已实现；当前范围验证通过
+状态：已实现；评审修复与专项验证通过（`e2e:product-scheme` 仍受既有前置断言阻塞）
 
 ## 任务目标
 
@@ -36,6 +36,19 @@
 
 没有新增第二套 3D/AI 组件，也没有修改生成参数或业务数据。底部容器已有 `flex-wrap`，空间不足时后续内容自然换行，因此没有添加硬编码的 div 偏移样式。
 
+## 2026-11-30 评审修复：概念预览与空房间白模
+
+评审指出两处回归：
+
+1. 从模板进入产品选型后、方案确认前，底部「AI 效果图」也打开正式方案弹窗，主按钮被确认门禁禁用；改动前普通设计页的概念预览入口因此丢失。
+2. 未摆家具的房间无法打开 3D 白模。
+
+原因与修复：
+
+- `canvas.vue` 之前把弹窗的 `formal` 直接绑成 `isProductScheme`，导致产品选型页所有效果图入口都是正式模式。现改为按入口显式传模式：底部「AI 效果图」「生成记录」、白模「AI 概念效果图」和普通设计页工具栏「AI 效果图」打开概念预览；「生成方案效果图」和底部已确认方案缩略图打开正式方案。`confirmation-id` 只在正式模式传入，概念预览不携带确认 ID。
+- 3D 白模按钮原按 `!schemeFurniture.length` 禁用，空房间直接不可用；白模本身只依赖已校准空间，场景由房间多边形生成墙体/地面，家具不是必需。现改为只在没有当前空间时禁用。
+- 弹窗组件、白模组件和后端均未修改。
+
 ## 文件清单
 
 ### 实现文件
@@ -47,13 +60,15 @@
 | `frontend/app/components/AppTopbar.vue` | 顶部模板入口改用共享路由，不再漏掉 `view=products`。 |
 | `frontend/app/composables/useWorkspaceNavigation.ts` | 顶部导航复用共享路由，文案改为“产品选型”。 |
 | `frontend/app/components/OfficeCanvas/CanvasToolbar.vue` | 产品选型顶部过滤 3D/AI，其他设计页保留；使用 `previewInFooter` 区分。 |
-| `frontend/app/pages/canvas.vue` | 在产品选型底部放置“3D 白模、AI 效果图”，复用现有事件，后续确认与记录顺延。 |
+| `frontend/app/pages/canvas.vue` | 产品选型底部放置“3D 白模、AI 效果图”，按入口显式区分概念预览/正式方案，并允许空房间打开 3D 白模。 |
 
 ### 测试文件
 
 | 文件 | 修改内容 |
 | --- | --- |
 | `frontend/scripts/e2e-product-scheme.mjs` | 更新产品选型文案，并增加底部 3D/AI 可见、顶部不重复的断言。 |
+| `frontend/scripts/e2e-scheme-render-entries.mjs` | 新增入口专项：确认前概念预览、确认后正式方案、空房间 3D 白模。 |
+| `frontend/package.json` | 新增 `e2e:scheme-render-entries` 命令。 |
 | `frontend/scripts/e2e-workflows.mjs` | 同步导航文案断言。 |
 | `frontend/scripts/e2e-project-floors.mjs` | 同步项目/楼层导航文案。 |
 | `frontend/scripts/e2e-project-refresh.mjs` | 同步刷新流程中的导航文案。 |
@@ -69,6 +84,15 @@
 - 本地真实项目成员页面：顶部显示“产品选型”，底部“3D 白模、AI 效果图”均能实际打开；顶部无重复入口，未提交生图，未修改真实排版。
 - `git diff --check`：通过。
 
+### 2026-11-30 评审修复验证
+
+- 前端生产构建：通过（`corepack pnpm build`）。
+- `e2e:scheme-render-entries`：通过；方案确认前「AI 效果图」打开「单空间效果预览」，提交请求不带 `confirmationId`；确认后「生成方案效果图」打开「方案效果图」，提交携带当前确认 ID；空房间「3D 白模」可打开，`data-furniture=0` 且仍有墙体。
+- `e2e:render-preview`：通过，普通设计页概念预览未受影响。
+- `e2e:white-model`：通过，普通设计页白模交互未受影响。
+- `e2e:product-scheme`：仍未通过，停在既有商品库「自选商品组合」旧断言（当前页面已改用 `ProductComboPanel`，该测试前置未同步），因此本次不记为完整专项通过；本次入口行为由上述独立专项覆盖。
+- 本轮未调用真实生图，未修改后端接口。
+
 ## 截图
 
 - [底部 3D/AI 入口与后续按钮顺序](../../output/temp/FLOW-008-footer.png)
@@ -78,7 +102,7 @@
 
 - `e2e:product-scheme` 旧脚本在进入本任务页面前，停在既有“自选商品组合”提示前置条件，因此本次不记为完整专项通过。
 - `e2e:templates` 旧脚本也未完成既有 mock 链路的完整运行；本次没有继续扩展其测试数据，未将其标为通过。
-- `e2e:white-model` 追跑时停在既有“生成预览包含四个视角”断言；本次入口位置复核由真实页面另行验证，不据此宣称白模全量回归通过。
+- `e2e:white-model` 此前追跑时曾停在既有“生成预览包含四个视角”断言；2026-11-30 评审修复轮重新运行已通过，但未据此宣称覆盖全部真实白模场景。
 - 未执行完整前端 UI 全量回归，未修改后端接口，也未新增持久化数据。
 
 本次没有提交代码。
