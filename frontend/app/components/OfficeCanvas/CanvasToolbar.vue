@@ -8,7 +8,7 @@ import { uid } from '~/utils/helpers'
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
-const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean }>()
+const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
 const tool = defineModel<string>('tool', { default: 'select' })
@@ -43,6 +43,7 @@ const emit = defineEmits<{
   redo: []
   zoomIn: []
   zoomOut: []
+  zoomPercent: [percent: number]
   fit: []
   render: []
   whiteModel: []
@@ -177,16 +178,7 @@ function removeChannel(id: string) {
       <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="恢复" title="恢复上一次撤销的编辑" :disabled="!store.redoStack.length" @click="emit('redo')">
         <AppIcon name="redo" size="4" />
       </button>
-      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint" aria-label="缩小画布" @click="emit('zoomOut')">
-        <AppIcon name="zoomOut" size="4" />
-      </button>
-      <span class="text-xs text-[#7e7770] min-w-[44px] text-center font-medium">{{ Math.round(store.zoom * 100) }}%</span>
-      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint" aria-label="放大画布" @click="emit('zoomIn')">
-        <AppIcon name="zoomIn" size="4" />
-      </button>
-      <button class="px-2 py-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint flex items-center gap-1" @click="emit('fit')">
-        <AppIcon name="fit" size="4" /> 适屏
-      </button>
+      <OfficeCanvasCanvasZoomControl :percent="props.zoomPercent ?? Math.round(store.zoom * 100)" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')" @update:percent="emit('zoomPercent', $event)" @fit="emit('fit')" />
     </div>
     <div v-if="floorReferencesOpen" class="absolute left-0 top-full z-30 w-64 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="floor-reference-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>

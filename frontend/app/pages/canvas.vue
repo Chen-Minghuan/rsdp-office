@@ -103,7 +103,7 @@ const viewRotation = ref(0)
 const showDimensions = ref(true)
 const snapEnabled = ref(true)
 const showUnderlay = ref(true)
-const boardRef = ref<{ fitBoard: () => void; rotateView: (degrees: number) => void } | null>(null)
+const boardRef = ref<{ fitBoard: () => void; rotateView: (degrees: number) => void; zoomBy: (factor: number) => void; setZoomPercent: (percent: number) => void; zoomPercent: number } | null>(null)
 const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; openRecommendations: () => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
 function pickSchemeSource(source: 'auto' | 'project' | 'personal') {
   schemeSource.value = source
@@ -286,10 +286,12 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :view-rotation="viewRotation"
           :mode="mode"
           :preview-in-footer="isProductScheme"
+          :zoom-percent="boardRef?.zoomPercent ?? 100"
           @undo="store.undo"
           @redo="store.redo"
-          @zoom-in="store.zoom = Math.min(2, store.zoom * 1.17)"
-          @zoom-out="store.zoom = Math.max(0.00001, store.zoom / 1.17)"
+          @zoom-in="boardRef?.zoomBy(1.2)"
+          @zoom-out="boardRef?.zoomBy(1 / 1.2)"
+          @zoom-percent="boardRef?.setZoomPercent($event)"
           @fit="fitBoard"
           @render="openRenderPreview()"
           @white-model="showWhiteModel = true"
