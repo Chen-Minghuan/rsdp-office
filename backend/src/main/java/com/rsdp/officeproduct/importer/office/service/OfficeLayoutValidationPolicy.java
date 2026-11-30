@@ -2,8 +2,10 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.office.service.OfficeMeetingFootprint.Point;
 import java.awt.geom.Area;
 import java.awt.geom.Path2D;
+import java.awt.geom.PathIterator;
 import java.awt.geom.Rectangle2D;
 import java.util.ArrayList;
 import java.util.List;
@@ -45,9 +47,13 @@ public final class OfficeLayoutValidationPolicy {
             // GEOM-016：有启用布置区时，已确认家具必须完整落在「启用区并集 ∩ 空间」内（与前端 allowedPlacementAreas 等价，多边形而非包围盒）。
             boolean hasLayoutRegions = hasEnabledLayoutRegions(zone);
             Area placementArea = hasLayoutRegions ? allowedPlacementArea(zone, room) : room;
-            List<List<Rectangle2D.Double>> bounds = furniture.stream().map(OfficeLayoutValidationPolicy::footprints).toList();
-            var meetingShapes = java.util.stream.IntStream.range(0, furniture.size()).mapToObj(i -> OfficeMeetingFootprint.parts(furniture.get(i), bounds.get(i))).toList();
+            var blocksByFurniture = furniture.stream().map(item -> footprints(item, 0)).toList();
+            var pathsByFurniture = blocksByFurniture.stream().map(blocks -> blocks.stream().map(OfficeLayoutValidationPolicy::blockPath).toList()).toList();
+            var bounds = pathsByFurniture.stream().map(blocks -> blocks.stream().map(Path2D.Double::getBounds2D).toList()).toList();
+            var collisionShapes = java.util.stream.IntStream.range(0, furniture.size())
+                .mapToObj(i -> OfficeMeetingFootprint.parts(furniture.get(i), blocksByFurniture.get(i))).toList();
             var meetingGeometry = furniture.stream().map(OfficeMeetingFootprint::usesMeetingGeometry).toList();
+            var oblique = furniture.stream().map(item -> hasObliqueRotation(number(item, "rotation"))).toList();
             List<Area> exclusions = new ArrayList<>();
             JsonNode preferences = zone.path("layoutPreferences");
             for (JsonNode area : preferences.path("exclusions")) exclusions.add(new Area(rectangle(area)));
@@ -69,30 +75,31 @@ public final class OfficeLayoutValidationPolicy {
                 if ("table-conference-racetrack".equals(OfficeMeetingFootprint.glyphId(item)) && item.path("w").asDouble() <= item.path("h").asDouble()) {
                     throw new BusinessException("跑道形环桌的宽度必须大于进深");
                 }
-                // L 型桌按主台面 + 侧翼分块判定：内角不属于家具占地，可放椅子。
-                List<Rectangle2D.Double> blocks = bounds.get(i);
-                if (outsidePlacement(blocks, placementArea)) throw new BusinessException(hasLayoutRegions ? "已确认家具超出已启用的家具布置区" : "已确认家具超出空间轮廓");
+                // L 型桌保留内角，斜向家具按旋转后的占地多边形核验。
+                var paths = pathsByFurniture.get(i);
+                double outsideTolerance = oblique.get(i) ? 1 : 0;
+                if (outsidePlacement(paths, placementArea, outsideTolerance)) throw new BusinessException(hasLayoutRegions ? "已确认家具超出已启用的家具布置区" : "已确认家具超出空间轮廓");
                 // 座椅侧净空与椅子活动区仅作前端复核提示，不阻止确认保存。
-                for (Area area : exclusions) if (blocksIntersectArea(blocks, area)) throw new BusinessException("已确认家具占用了入口或禁放区");
-                for (Rectangle2D.Double band : channelBands) if (blocksIntersect(blocks, band)) throw new BusinessException("已确认家具压占通道，请调整家具或通道位置");
+                for (Area area : exclusions) if (blocksIntersectArea(paths, area, oblique.get(i))) throw new BusinessException("已确认家具占用了入口或禁放区");
+                for (Rectangle2D.Double band : channelBands) if (blocksIntersectArea(paths, new Area(band), oblique.get(i))) throw new BusinessException("已确认家具压占通道，请调整家具或通道位置");
                 for (int j = 0; j < furniture.size(); j++) {
-                    if (i != j && blocksWithinGap(blocks, bounds.get(j), 0)
-                        && (!(meetingGeometry.get(i) || meetingGeometry.get(j)) || OfficeMeetingFootprint.intersects(meetingShapes.get(i), meetingShapes.get(j)))) {
+                    boolean exact = meetingGeometry.get(i) || meetingGeometry.get(j) || oblique.get(i) || oblique.get(j);
+                    if (i != j && blocksWithinGap(bounds.get(i), bounds.get(j), 0)
+                        && (!exact || OfficeMeetingFootprint.intersects(collisionShapes.get(i), collisionShapes.get(j), 0))) {
                         throw new BusinessException(furnitureOverlapMessage(zone, item, furniture.get(j)));
                     }
                 }
                 String bundle = item.path("mixedBundleId").asText();
                 if (mixedSpacing.isObject() && !bundle.isBlank()) {
-                    for (Rectangle2D.Double block : blocks) {
-                        var expanded = new Rectangle2D.Double(block.x - mixedWall, block.y - mixedWall, block.width + 2 * mixedWall, block.height + 2 * mixedWall);
-                        Area beyondWall = new Area(expanded);
-                        beyondWall.subtract(room);
-                        if (!beyondWall.isEmpty()) throw new BusinessException("已确认组合家具离墙净距不足");
-                    }
+                    var expanded = mixedWall == 0 ? paths : footprints(item, mixedWall).stream().map(OfficeLayoutValidationPolicy::blockPath).toList();
+                    if (outsidePlacement(expanded, room, outsideTolerance)) throw new BusinessException("已确认组合家具离墙净距不足");
                     for (int j = 0; j < furniture.size(); j++) {
                         String other = furniture.get(j).path("mixedBundleId").asText();
-                        if (i != j && !bundle.equals(other)
-                            && blocksWithinGap(blocks, bounds.get(j), other.isBlank() ? mixedGap : mixedAisle)) throw new BusinessException("已确认组合家具的净距不足");
+                        double gap = other.isBlank() ? mixedGap : mixedAisle;
+                        if (i != j && !bundle.equals(other) && blocksWithinGap(bounds.get(i), bounds.get(j), gap)
+                            && (!(oblique.get(i) || oblique.get(j)) || OfficeMeetingFootprint.intersects(blocksByFurniture.get(i), blocksByFurniture.get(j), gap))) {
+                            throw new BusinessException("已确认组合家具的净距不足");
+                        }
                     }
                 }
             }
@@ -132,31 +139,62 @@ public final class OfficeLayoutValidationPolicy {
         };
     }
 
-    private static boolean blocksWithinGap(List<Rectangle2D.Double> first, List<Rectangle2D.Double> second, double gap) {
+    private static boolean blocksWithinGap(List<Rectangle2D> first, List<Rectangle2D> second, double gap) {
         double epsilon = 0.001;
-        for (Rectangle2D.Double a : first) for (Rectangle2D.Double b : second) {
-            if (a.x < b.getMaxX() + gap - epsilon && b.x < a.getMaxX() + gap - epsilon
-                && a.y < b.getMaxY() + gap - epsilon && b.y < a.getMaxY() + gap - epsilon) return true;
+        for (Rectangle2D a : first) for (Rectangle2D b : second) {
+            if (a.getMinX() < b.getMaxX() + gap - epsilon && b.getMinX() < a.getMaxX() + gap - epsilon
+                && a.getMinY() < b.getMaxY() + gap - epsilon && b.getMinY() < a.getMaxY() + gap - epsilon) return true;
         }
         return false;
     }
 
-    private static boolean outsidePlacement(List<Rectangle2D.Double> blocks, Area placement) {
-        for (Rectangle2D.Double block : blocks) {
-            Area outside = new Area(block); outside.subtract(placement);
-            if (!outside.isEmpty()) return true;
+    private static boolean outsidePlacement(List<Path2D.Double> blocks, Area placement, double tolerance) {
+        for (Path2D.Double block : blocks) {
+            Area outside = new Area(block);
+            outside.subtract(placement);
+            if (!outside.isEmpty() && (tolerance == 0 || polygonArea(outside) > tolerance)) return true;
         }
         return false;
     }
 
-    private static boolean blocksIntersectArea(List<Rectangle2D.Double> blocks, Area area) {
-        for (Rectangle2D.Double block : blocks) if (overlaps(block, area)) return true;
+    private static boolean blocksIntersectArea(List<Path2D.Double> blocks, Area area, boolean oblique) {
+        for (Path2D.Double block : blocks) {
+            if (!area.getBounds2D().intersects(block.getBounds2D())) continue;
+            Area intersection = new Area(block);
+            intersection.intersect(area);
+            if (!intersection.isEmpty() && (!oblique || polygonArea(intersection) > 0.001)) return true;
+        }
         return false;
     }
 
-    private static boolean blocksIntersect(List<Rectangle2D.Double> blocks, Rectangle2D.Double rect) {
-        for (Rectangle2D.Double block : blocks) if (block.intersects(rect)) return true;
-        return false;
+    private static Path2D.Double blockPath(List<Point> points) {
+        Path2D.Double path = new Path2D.Double();
+        path.moveTo(points.getFirst().x(), points.getFirst().y());
+        for (Point point : points.subList(1, points.size())) path.lineTo(point.x(), point.y());
+        path.closePath();
+        return path;
+    }
+
+    /** Boolean operations on polygon edges can leave a sub-millimetre sliver at contact. */
+    private static double polygonArea(Area area) {
+        double sum = 0;
+        double firstX = 0, firstY = 0, x = 0, y = 0;
+        double[] point = new double[6];
+        for (PathIterator iterator = area.getPathIterator(null); !iterator.isDone(); iterator.next()) {
+            switch (iterator.currentSegment(point)) {
+                case PathIterator.SEG_MOVETO -> {
+                    firstX = x = point[0];
+                    firstY = y = point[1];
+                }
+                case PathIterator.SEG_LINETO -> {
+                    sum += (x - firstX) * (point[1] - firstY) - (point[0] - firstX) * (y - firstY);
+                    x = point[0];
+                    y = point[1];
+                }
+                default -> { } // The closing segment returns to the translated origin.
+            }
+        }
+        return Math.abs(sum) / 2;
     }
 
     static String furnitureOverlapMessage(JsonNode zone, JsonNode first, JsonNode second) {
@@ -187,10 +225,6 @@ public final class OfficeLayoutValidationPolicy {
         double x = number(node, "x"), y = number(node, "y"), w = number(node, "w"), h = number(node, "h");
         if (w <= 0 || h <= 0) throw new BusinessException("家具或预留区域尺寸无效");
         return new Rectangle2D.Double(x, y, w, h);
-    }
-    private static boolean overlaps(Rectangle2D.Double rectangle, Area exclusion) {
-        Area intersection = new Area(rectangle); intersection.intersect(exclusion);
-        return !intersection.isEmpty();
     }
     /** Mirrors frontend channelRects: keep-out band = widthMm + 2×clearanceMm, clipped to the polygon bounding box; startMm/endMm bound the travel-axis span (default full); fromSecondRow vertical channels start below the saved first-block depth. */
     private static List<Rectangle2D.Double> channelBands(JsonNode points, JsonNode preferences, List<JsonNode> furniture) {
@@ -284,23 +318,23 @@ public final class OfficeLayoutValidationPolicy {
         if (path.getBounds2D().getWidth() <= 0 || path.getBounds2D().getHeight() <= 0) throw new BusinessException("建筑约束尺寸无效");
         return new Area(path);
     }
-    /** 与前端一致：L 型桌拆成主台面 + 侧翼，其余家具是整块旋转外接矩形。 */
-    private static List<Rectangle2D.Double> footprints(JsonNode item) {
+    /** 与前端一致：L 型桌拆成主台面和侧翼，占地绕家具中心旋转。 */
+    private static List<List<Point>> footprints(JsonNode item, double margin) {
         Rectangle2D.Double rect = rectangle(item);
-        double angle = Math.toRadians(number(item, "rotation"));
+        double angle = number(item, "rotation");
         boolean lDesk = L_DESK_KINDS.contains(furnitureKind(item));
         double wing = Math.min(item.path("wingWidthMm").isNumber() ? item.path("wingWidthMm").asDouble() : 550,
             Math.min(rect.width / 2, rect.height / 2));
         String templateId = item.path("furnitureTemplateId").asText("");
         double desktopDepth = Math.min(rect.height * 0.48, templateId.startsWith("desk-executive") ? 800 : 650);
         if (!lDesk || wing <= 0 || desktopDepth <= 0 || desktopDepth >= rect.height) {
-            return List.of(rotatedBlock(rect, angle, 0, 0, rect.width, rect.height));
+            return List.of(rotatedBlock(rect, angle, 0, 0, rect.width, rect.height, margin));
         }
         boolean mirrorX = item.path("mirrorX").asBoolean(false);
         double wingX = mirrorX ? 0 : rect.width - wing;
         return List.of(
-            rotatedBlock(rect, angle, 0, 0, rect.width, desktopDepth),
-            rotatedBlock(rect, angle, wingX, desktopDepth, wing, rect.height - desktopDepth));
+            rotatedBlock(rect, angle, 0, 0, rect.width, desktopDepth, margin),
+            rotatedBlock(rect, angle, wingX, desktopDepth, wing, rect.height - desktopDepth, margin));
     }
 
     private static String furnitureKind(JsonNode item) {
@@ -314,25 +348,21 @@ public final class OfficeLayoutValidationPolicy {
         return L_DESK_KINDS.contains(baseId) ? "l-desk" : "";
     }
 
-    private static Rectangle2D.Double rotatedBlock(Rectangle2D.Double origin, double angle,
-                                                   double x, double y, double w, double h) {
-        double cos = Math.cos(angle), sin = Math.sin(angle);
-        double cx = origin.width / 2, cy = origin.height / 2;
-        double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE;
-        double[][] corners = {{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}};
-        for (double[] corner : corners) {
-            double dx = corner[0] - cx, dy = corner[1] - cy;
-            double px = cx + dx * cos - dy * sin;
-            double py = cy + dx * sin + dy * cos;
-            minX = Math.min(minX, px); maxX = Math.max(maxX, px);
-            minY = Math.min(minY, py); maxY = Math.max(maxY, py);
-        }
-        // Snap right-angle arithmetic so touching edges remain non-overlapping.
-        return new Rectangle2D.Double(origin.x + snap(minX), origin.y + snap(minY),
-            snap(maxX - minX), snap(maxY - minY));
+    private static boolean hasObliqueRotation(double angle) {
+        return Math.abs(angle - Math.round(angle / 90) * 90.0) > 1e-8;
     }
 
-    private static double snap(double value) {
-        return Math.rint(value * 1000) / 1000;
+    private static List<Point> rotatedBlock(Rectangle2D.Double origin, double angle,
+                                            double x, double y, double w, double h, double margin) {
+        double radians = Math.toRadians(angle);
+        boolean oblique = hasObliqueRotation(angle);
+        double cos = oblique ? Math.cos(radians) : Math.round(Math.cos(radians));
+        double sin = oblique ? Math.sin(radians) : Math.round(Math.sin(radians));
+        double cx = origin.width / 2, cy = origin.height / 2;
+        var corners = List.of(new Point(x - margin, y - margin), new Point(x + w + margin, y - margin),
+            new Point(x + w + margin, y + h + margin), new Point(x - margin, y + h + margin));
+        return corners.stream().map(point -> new Point(
+            origin.x + cx + (point.x() - cx) * cos - (point.y() - cy) * sin,
+            origin.y + cy + (point.x() - cx) * sin + (point.y() - cy) * cos)).toList();
     }
 }

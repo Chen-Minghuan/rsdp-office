@@ -30,7 +30,10 @@ const showBulkReplace = ref(false)
 const bulkReplaceItem = ref<FurnitureObject | null>(null)
 const bulkReplaceItemIds = ref<string[]>([])
 const selectedRenderId = ref<string>()
-function openRenderPreview(previewId?: string) {
+/** 概念预览与正式方案共用弹窗，模式由入口决定，不跟随页面身份。 */
+const renderFormal = ref(false)
+function openRenderPreview(previewId?: string, formal = false) {
+  renderFormal.value = formal
   selectedRenderId.value = previewId
   showRenderPreview.value = true
 }
@@ -332,17 +335,18 @@ watch(() => store.canEnterLayout, (confirmed) => {
       <div class="scheme-styles" aria-label="效果图风格">
         <button v-for="style in renderStyles" :key="style" type="button" :aria-pressed="style === renderStyle" @click="renderStyle = style">{{ style }}</button>
       </div>
-      <button type="button" :disabled="!schemeFurniture.length" @click="showWhiteModel = true">3D 预览</button>
-      <button v-if="canEditScheme && currentConfirmation" class="scheme-generate" type="button" @click="openRenderPreview()">生成方案效果图</button>
+      <button type="button" :disabled="!schemeRoom" @click="showWhiteModel = true">3D 白模</button>
+      <button v-if="canEditScheme" type="button" @click="openRenderPreview()">AI 效果图</button>
+      <button v-if="canEditScheme && currentConfirmation" class="scheme-generate" type="button" @click="openRenderPreview(undefined, true)">生成方案效果图</button>
       <NuxtLink v-else-if="canEditScheme" class="scheme-generate" :to="proposalRoute">去项目清单确认</NuxtLink>
-      <button type="button" @click="openRenderPreview()">生成记录</button>
-      <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.style + '效果图'" @click="openRenderPreview(image.previewId)">
+      <button type="button" @click="openRenderPreview(undefined, true)">生成记录</button>
+      <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.style + '效果图'" @click="openRenderPreview(image.previewId, true)">
         <img :src="renderFiles.imageUrl(image.imageUrl)" :alt="image.style" :class="{ 'opacity-50': image.stale }">
       </button>
     </footer>
 
-    <OfficeCanvasRenderPreviewDialog v-model:show="showRenderPreview" :formal="isProductScheme"
-      :confirmation-id="canEditScheme ? currentConfirmation : undefined" :initial-style="isProductScheme ? renderStyle : undefined" :initial-preview-id="selectedRenderId" />
+    <OfficeCanvasRenderPreviewDialog v-model:show="showRenderPreview" :formal="renderFormal" :can-generate="canEditScheme"
+      :confirmation-id="renderFormal && canEditScheme ? currentConfirmation : undefined" :initial-style="isProductScheme ? renderStyle : undefined" :initial-preview-id="selectedRenderId" />
     <OfficeCanvasWhiteModelPreview v-model:show="showWhiteModel" :readonly="isProductScheme && !canEditScheme" @ai-render="openRenderPreview()" @locate="onLocateFrom3d" />
     <OfficeCanvasFurnitureSizeDialog v-if="store.designZoneId" v-model:show="showSizeDialog" :item="sizeDialogItem" :item-ids="sizeDialogItemIds" :anchor="sizeDialogAnchor" @applied="onSizeApplied" />
     <OfficeCanvasFurnitureProductSelector v-if="store.designZoneId" v-model:show="showBulkReplace" :zone-id="store.designZoneId" :item="bulkReplaceItem" :target-ids="bulkReplaceItemIds" bulk-mode />
