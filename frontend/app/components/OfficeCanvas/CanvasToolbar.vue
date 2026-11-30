@@ -106,8 +106,8 @@ const facilityTools: Array<{ kind: SpatialFacilityKind; label: string; hint: str
   { kind: 'FIRE_FACILITY', label: '消防设施', hint: '拖出占地矩形，可另标注操作净空' },
   { kind: 'ELECTRICAL_BOX', label: '电箱', hint: '拖出占地矩形，可另标注操作净空' },
   { kind: 'SKIRTING', label: '踢脚线', hint: '沿墙拖出踢脚线，自动贴墙' },
-  { kind: 'POWER_OUTLET', label: '电源点位', hint: '拖出标记矩形，拖角点调大小（50–600mm）' },
-  { kind: 'DATA_OUTLET', label: '弱电点位', hint: '拖出标记矩形，拖角点调大小（50–600mm）' },
+  { kind: 'POWER_OUTLET', label: '电源点位', hint: '拖出标记色块，拖角点等比缩放（50–600mm）' },
+  { kind: 'DATA_OUTLET', label: '弱电点位', hint: '拖出标记色块，拖角点等比缩放（50–600mm）' },
 ]
 const channelsOpen = ref(false)
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)

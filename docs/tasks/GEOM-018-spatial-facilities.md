@@ -63,3 +63,17 @@ GEOM-011 障碍标注（窗的标注型语义为其先例）；GEOM-016 共用�
 - 纯函数：`pnpm test:layout-facilities`（7 组断言全部按新契约重写：shape 分类、自身轮廓占地、边长 49/601 越界拒绝与 50/600 边界、电箱不受点位边长限制、旧单点迁移默认/沿用/回退、新版四点原样保留）通过；`pnpm test:obstacle-window`、`pnpm test:white-model` 回归通过。
 - UI（模拟 API）：`pnpm e2e:layout-regions` 通过——电源点位拖绘矩形创建（shape=polygon、4 顶点）、显示「电源点位」名称标注、拖 `facility-vertex-2` 角点调整大小、改名后标注同步为「地插A」；`pnpm e2e:space-obstacles` 回归通过。运行方式同前（`PLAYWRIGHT_EXECUTABLE_PATH` 指向系统 Edge）。
 - `pnpm build`（`node node_modules/nuxt/bin/nuxt.mjs build`）通过；未执行 Java/CAD 与真实业务验收。
+
+## 2026-11-30 电源/弱电实心色块 + 角点等比缩放
+
+用户反馈：电源/弱电要保留原来的实心色块外观（不要电箱式虚线半透明），且角点调整大小要等比。
+
+- 渲染：电源/弱电的占地多边形恢复实心填充（`fill` 为类别色不透明、白/深灰描边、无 dasharray），电箱/消防设施保持虚线半透明样式不变；名称标注锚点改为色块中心上方（其余设施保持首点左上角）。
+- 交互：新增纯函数 `scaleOutletRectMm`（facilities.ts）——锚定被拖角的对角、宽深同比例缩放、两轴钳制在 50–600mm；画布 `facility-vertex` 拖动对电源/弱电走该函数，电箱/消防仍自由改形。创建仍为拖绘矩形（拖出时的宽高比即后续等比缩放的基准比例）。
+- `isOutletKind` 导出供画布渲染/交互分支复用。
+
+### 验证（2026-11-30，实心色块与等比缩放）
+
+- 纯函数：`pnpm test:layout-facilities` 8 组断言通过（新增第 8 组：等比保持宽高比、锚定对角不动、放大/缩小方向、上下限钳制、非四顶点返回 null）。
+- UI（模拟 API）：`pnpm e2e:layout-regions` 通过——新增实心填充（fill 无透明度后缀）、无虚线描边、角点拖动后宽高比不变、缩放后仍在 50–600mm 的断言；`pnpm e2e:space-obstacles`、`pnpm test:white-model`、`pnpm test:obstacle-window` 回归通过。
+- `pnpm build` 通过；未执行 Java/CAD 与真实业务验收。

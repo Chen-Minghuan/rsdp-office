@@ -17,7 +17,7 @@ import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZon
 import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import { layoutRegionRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
-import { facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone } from '~/utils/spatial/facilities'
+import { facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, isOutletKind, scaleOutletRectMm } from '~/utils/spatial/facilities'
 import type { LayoutChannel, LayoutExclusion, LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { LayoutBlocker } from '~/utils/layoutConstraints'
 import { channelRects, channelOffsetRange, channelTravelSpan, channelTravelDeltaRange, shiftChannelTravel, clampChannelTravelEndpoint, CHANNEL_WIDTH_HINT_MM } from '~/utils/layoutChannels'
@@ -977,6 +977,16 @@ function onFacilityVertexPointerDown(facility: SpatialFacility, vertexIndex: num
   e.preventDefault()
 }
 
+/** 名称标注锚点：电源/弱电实心色块居中上方，其余设施保持首点（左上角）。 */
+function facilityLabelAnchor(facility: SpatialFacility): [number, number] | null {
+  const ring = facilityRing(facility)
+  if (isOutletKind(facility.kind) && ring) {
+    const center = ringCenter(ring)
+    return [center.x, center.y]
+  }
+  return facilityPoints(facility)[0] || null
+}
+
 /** 设施编辑卡更新（名称/净空/显隐/备注）：校验通过才落库，失败仅提示。 */
 function patchFacility(patch: Partial<SpatialFacility>) {
   const zone = designZone.value
@@ -1419,6 +1429,12 @@ function onPointerMove(e: PointerEvent) {
     const original = designFacilities.value.find(facility => facility.facilityId === d.id)
     if (!original) return
     const p = point(e)
+    if (d.mode === 'facility-vertex' && isOutletKind(original.kind)) {
+      // 电源/弱电：角点拖动为等比缩放（锚定对角，边长钳制 50–600mm）。
+      const scaled = scaleOutletRectMm(original.pointsMm, d.vertexIndex || 0, [p.x, p.y * yFactor.value])
+      if (scaled) facilityEditPreview.value = { ...original, pointsMm: scaled }
+      return
+    }
     facilityEditPreview.value = d.mode === 'facility'
       ? { ...original, pointsMm: original.pointsMm.map(([x, y]): [number, number] => [x + p.x - (d.cx || 0), y + (p.y - (d.cy || 0)) * yFactor.value]) }
       : { ...original, pointsMm: original.pointsMm.map(([x, y], index): [number, number] => index === d.vertexIndex ? [p.x, p.y * yFactor.value] : [x, y]) }
@@ -2251,10 +2267,10 @@ function furnitureProduct(o: FurnitureObject) {
               <polygon
                 :points="facilityRing(facility)!.map(pt => pt.join(',')).join(' ')"
                 :data-facility-id="facility.facilityId"
-                :fill="FACILITY_COLORS[facility.kind] + '22'"
-                :stroke="FACILITY_COLORS[facility.kind]"
-                :stroke-width="(selectedFacilityId === facility.facilityId ? 3 : 1.5) / store.zoom"
-                :stroke-dasharray="`${6 / store.zoom} ${3 / store.zoom}`"
+                :fill="isOutletKind(facility.kind) ? FACILITY_COLORS[facility.kind] : FACILITY_COLORS[facility.kind] + '22'"
+                :stroke="isOutletKind(facility.kind) ? (selectedFacilityId === facility.facilityId ? '#1f2937' : '#fff') : FACILITY_COLORS[facility.kind]"
+                :stroke-width="(selectedFacilityId === facility.facilityId && !isOutletKind(facility.kind) ? 3 : 1.5) / store.zoom"
+                :stroke-dasharray="isOutletKind(facility.kind) ? undefined : `${6 / store.zoom} ${3 / store.zoom}`"
                 class="pointer-events-auto cursor-move"
                 @pointerdown.stop="onFacilityPointerDown(facility, $event)"
               />
@@ -2274,7 +2290,7 @@ function furnitureProduct(o: FurnitureObject) {
                 @pointerdown.stop="onFacilityPointerDown(facility, $event)"
               />
             </template>
-            <text v-if="facilityPoints(facility)[0]" :data-testid="'facility-label-' + facility.facilityId" :x="facilityPoints(facility)[0][0]" :y="facilityPoints(facility)[0][1] - 12 / store.zoom" :font-size="10 / store.zoom" :fill="FACILITY_COLORS[facility.kind]" text-anchor="middle" class="pointer-events-none select-none">{{ facility.name || facilityLabel(facility.kind) }}</text>
+            <text v-if="facilityLabelAnchor(facility)" :data-testid="'facility-label-' + facility.facilityId" :x="facilityLabelAnchor(facility)![0]" :y="facilityLabelAnchor(facility)![1] - 12 / store.zoom" :font-size="10 / store.zoom" :fill="FACILITY_COLORS[facility.kind]" text-anchor="middle" class="pointer-events-none select-none">{{ facility.name || facilityLabel(facility.kind) }}</text>
             <template v-if="selectedFacilityId === facility.facilityId && facility.shape !== 'point'">
               <circle
                 v-for="(pt, index) in facilityPoints(facility)"

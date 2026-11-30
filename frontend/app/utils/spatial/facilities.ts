@@ -24,9 +24,26 @@ export function facilityShape(kind: SpatialFacilityKind): SpatialFacility['shape
   return 'polygon'
 }
 
-/** 电源/弱电以外的形状判断只服务旧数据：新版画布不再创建 shape='point' 的设施。 */
-function isOutletKind(kind: SpatialFacilityKind): boolean {
+/** 电源/弱电判定：占地矩形渲染、等比缩放与边长限制只对这两类生效。 */
+export function isOutletKind(kind: SpatialFacilityKind): boolean {
   return kind === 'POWER_OUTLET' || kind === 'DATA_OUTLET'
+}
+
+/**
+ * 电源/弱电角点等比缩放：锚定被拖角的对角，宽深同比例变化，两轴钳制在 50–600mm。
+ * 输入/输出均为世界毫米（Y 向上）；非四顶点矩形返回 null。
+ */
+export function scaleOutletRectMm(pointsMm: Array<[number, number]>, vertexIndex: number, targetMm: [number, number]): Array<[number, number]> | null {
+  if (pointsMm.length !== 4 || vertexIndex < 0 || vertexIndex > 3) return null
+  const anchor = pointsMm[(vertexIndex + 2) % 4]
+  const start = pointsMm[vertexIndex]
+  const width0 = Math.abs(start[0] - anchor[0]), depth0 = Math.abs(start[1] - anchor[1])
+  if (width0 < 1e-6 || depth0 < 1e-6) return null
+  const scale = Math.hypot(targetMm[0] - anchor[0], targetMm[1] - anchor[1]) / Math.hypot(start[0] - anchor[0], start[1] - anchor[1])
+  const minScale = FACILITY_POINT_MARKER_MIN_MM / Math.min(width0, depth0)
+  const maxScale = FACILITY_POINT_MARKER_MAX_MM / Math.max(width0, depth0)
+  const clamped = Math.min(Math.max(scale, minScale), maxScale)
+  return pointsMm.map(([x, y]): [number, number] => [anchor[0] + (x - anchor[0]) * clamped, anchor[1] + (y - anchor[1]) * clamped])
 }
 
 /** 电源/弱电占地标记的默认边长（毫米，仅画布标记，不代表实际设备尺寸）；也用于旧单点数据迁移。 */

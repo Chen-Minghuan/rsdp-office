@@ -21,7 +21,7 @@ async function load(path) {
   return url
 }
 const facilities = await import(await load(new URL('../app/utils/spatial/facilities.ts', import.meta.url)))
-const { facilityLabel, facilityShape, facilityFootprintRing, facilityClearanceRing, facilityProblem, facilityLayoutHints, sanitizeFacilities, FACILITY_POINT_MARKER_MM, FACILITY_POINT_MARKER_MIN_MM, FACILITY_POINT_MARKER_MAX_MM } = facilities
+const { facilityLabel, facilityShape, facilityFootprintRing, facilityClearanceRing, facilityProblem, facilityLayoutHints, sanitizeFacilities, scaleOutletRectMm, isOutletKind, FACILITY_POINT_MARKER_MM, FACILITY_POINT_MARKER_MIN_MM, FACILITY_POINT_MARKER_MAX_MM } = facilities
 const { zoneMeasurements } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
 
 const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
@@ -158,4 +158,28 @@ const room = rect(0, 0, 9000, 6000)
   assert.equal(kept.shape, 'polygon')
 }
 
-console.log('layout-facilities: 7 groups of assertions passed')
+console.log('layout-facilities: 8 groups of assertions passed')
+
+// 8. 点位等比缩放：锚定对角、两轴同比例、50–600mm 钳制、非矩形返回 null。
+{
+  assert.equal(isOutletKind('POWER_OUTLET'), true)
+  assert.equal(isOutletKind('DATA_OUTLET'), true)
+  assert.equal(isOutletKind('ELECTRICAL_BOX'), false)
+  const worldRect = [[1000, -1000], [1200, -1000], [1200, -1150], [1000, -1150]] // 200×150，Y 向上
+  const scaled = scaleOutletRectMm(worldRect, 2, [1400, -1450])
+  assert.ok(scaled, '矩形可缩放')
+  const w = Math.abs(scaled[2][0] - scaled[0][0]), h = Math.abs(scaled[2][1] - scaled[0][1])
+  assert.ok(Math.abs(w / h - 200 / 150) < 1e-6, '等比缩放保持宽高比')
+  assert.deepEqual(scaled[0], worldRect[0], '锚定被拖角的对角不动')
+  const grow = scaleOutletRectMm(worldRect, 2, [1400, -1450])
+  assert.ok(Math.abs(grow[2][0] - 1000) > 200, '向外拖放大')
+  const shrink = scaleOutletRectMm(worldRect, 2, [1050, -1037.5])
+  assert.ok(Math.abs(shrink[2][0] - 1000) < 200, '向内拖缩小')
+  const maxed = scaleOutletRectMm(worldRect, 2, [99999, -99999])
+  assert.ok(Math.abs(maxed[2][0] - maxed[0][0]) <= FACILITY_POINT_MARKER_MAX_MM + 1e-6, '放大钳制在上限')
+  assert.ok(Math.abs(maxed[2][1] - maxed[0][1]) <= FACILITY_POINT_MARKER_MAX_MM + 1e-6, '两轴都不超上限')
+  const mined = scaleOutletRectMm(worldRect, 2, [1000, -1000])
+  assert.ok(Math.abs(mined[2][0] - mined[0][0]) >= FACILITY_POINT_MARKER_MIN_MM - 1e-6, '缩小钳制在下限')
+  assert.ok(Math.abs(mined[2][1] - mined[0][1]) >= FACILITY_POINT_MARKER_MIN_MM - 1e-6, '两轴都不低于下限')
+  assert.equal(scaleOutletRectMm([[1, 1], [2, 2]], 0, [3, 3]), null, '非四顶点矩形不缩放')
+}

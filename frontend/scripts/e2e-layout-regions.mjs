@@ -279,9 +279,20 @@ try {
   await page.getByTestId('facility-editor').waitFor()
   assert.equal(await page.getByTestId('facility-label-' + outlet.facilityId).textContent(), '电源点位', '电源点位显示名称标注')
   const outletEditor = page.getByTestId('facility-editor')
+  const outletPolygon = page.locator('svg[data-testid="spatial-facilities"] [data-facility-id="' + outlet.facilityId + '"]')
+  assert.ok(!(await outletPolygon.getAttribute('fill')).endsWith('22'), '电源点位保持实心色块（非电箱虚线半透明）')
+  assert.equal(await outletPolygon.getAttribute('stroke-dasharray'), null, '电源点位色块不虚线描边')
   const beforeOutletResize = (await facilities())[0].pointsMm
   await dragElement(page.getByTestId('facility-vertex-2'), 12, 10)
-  assert.notDeepEqual((await facilities())[0].pointsMm, beforeOutletResize, '拖角点调整电源点位大小')
+  const afterOutletResize = (await facilities())[0].pointsMm
+  assert.notDeepEqual(afterOutletResize, beforeOutletResize, '拖角点调整电源点位大小')
+  const sizeOf = points => {
+    const xs = points.map(p => p[0]), ys = points.map(p => p[1])
+    return [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]
+  }
+  const [w0, h0] = sizeOf(beforeOutletResize), [w1, h1] = sizeOf(afterOutletResize)
+  assert.ok(Math.abs(w1 / h1 - w0 / h0) < 0.01, '角点拖动为等比缩放，宽高比不变')
+  assert.ok(w1 >= 50 && w1 <= 600 && h1 >= 50 && h1 <= 600, '缩放后仍在 50–600mm 范围')
   await outletEditor.getByTestId('facility-name').fill('地插A')
   await outletEditor.getByTestId('facility-name').press('Tab')
   assert.equal(await page.getByTestId('facility-label-' + outlet.facilityId).textContent(), '地插A', '名称编辑后标注同步显示')
