@@ -143,6 +143,8 @@ interface OfficeState {
   floorPlanLoading: boolean
   floorPlanError: string | null
   spaceTemplate: SpaceTemplate | null
+  /** 删除/合并/重识别等真实空间修改后标记模板失效；区别于重新加载导致的内存模板缺失。 */
+  spaceTemplateDirty: boolean
   customModules: CustomOfficeModule[]
   furniturePlacement: OfficeFurniturePlacement | null
   /** Session-only signal: the user manually edited furniture in a zone (delete/clear/move/place); the design sidebar pauses the proposal preview so the canvas shows only what is actually placed. */
@@ -187,6 +189,7 @@ function defaultState(): OfficeState {
     floorPlanLoading: false,
     floorPlanError: null,
     spaceTemplate: null,
+    spaceTemplateDirty: false,
     customModules: [],
     furniturePlacement: null,
     lastManualFurnitureEdit: null,
@@ -541,6 +544,7 @@ export const useOfficeStore = defineStore('office', {
       this.floorPlan = null
       this.floorPlanError = null
       this.spaceTemplate = null
+      this.spaceTemplateDirty = true
       this.cart = []
       this.activeZoneId = null
       this.blank = true
@@ -627,6 +631,7 @@ export const useOfficeStore = defineStore('office', {
         this.objects = remaining
         this.cart = this.cart.filter(item => item.zoneId !== id)
         this.spaceTemplate = null
+        this.spaceTemplateDirty = true
         // An empty canvas is an intentional user decision. Persist it so a
         // route carrying analysisId does not silently re-import deleted rooms.
         this.blank = !remaining.some(object => object.kind === 'zone')
@@ -676,6 +681,7 @@ export const useOfficeStore = defineStore('office', {
         this.cart.forEach(item => { if (item.zoneId === dropId) item.zoneId = keepId })
         this.objects = this.objects.filter(object => !(object.kind === 'zone' && object.id === dropId))
         this.spaceTemplate = null
+        this.spaceTemplateDirty = true
         if (this.activeZoneId === dropId) this.activeZoneId = keepId
         this.invalidateZoneLayout(keepId)
         this.zones.filter(other => other.id !== keepId && ringsOverlap(ring, zoneRing(other))).forEach(other => {
@@ -712,6 +718,7 @@ export const useOfficeStore = defineStore('office', {
         target.confirmed = false
         target.confirmedAt = undefined
         this.spaceTemplate = null
+        this.spaceTemplateDirty = true
         this.invalidateZoneLayout(targetId)
       })
       return null
@@ -1067,13 +1074,14 @@ export const useOfficeStore = defineStore('office', {
         const previousId = this.spaceTemplate?.templateId
         const captured = this.captureSpaceTemplate()
         if (captured) {
-          if (sharedId && previousId !== sharedId) {
+          if (sharedId && !this.spaceTemplateDirty && previousId !== sharedId) {
             captured.templateId = sharedId
             captured.scene.sceneId = sharedId
           }
           this.spaceTemplate = captured
         }
       }
+      this.spaceTemplateDirty = false
       this.zones.forEach(zone => { zone.spaceTemplateId = this.spaceTemplate!.templateId; zone.templateSpaceId = zone.id })
       this.canvasMode = 'design'
       this.designZoneId = zoneId
@@ -1559,6 +1567,7 @@ export const useOfficeStore = defineStore('office', {
         this.objects.forEach(object => { if (object.kind === 'furniture') object.layoutConfirmed = false })
         this.objects.push(...newZones)
         this.spaceTemplate = null
+        this.spaceTemplateDirty = true
         this.activeZoneId = null
         this.canvasMode = 'overview'
         this.designZoneId = null

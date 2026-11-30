@@ -17,6 +17,7 @@ export function useProductScheme(active: Ref<boolean>) {
   const step = ref<'layout' | 'select'>('layout')
   const favoriteSection = ref<'project' | 'personal'>('project')
   const favoriteIds = ref<string[]>()
+  const favoriteFilter = ref(false)
   const sourceError = ref('')
   const bundles = ref<ProductBundle[]>([])
   const bundleId = ref('')
@@ -76,12 +77,13 @@ export function useProductScheme(active: Ref<boolean>) {
     message.value = ''
   })
 
-  watch([active, source, favoriteSection, () => workspace.currentProjectId], async ([open, currentSource, section, projectId], _, onCleanup) => {
+  watch([active, source, favoriteSection, favoriteFilter, () => workspace.currentProjectId], async ([open, currentSource, section, filter, projectId], _, onCleanup) => {
     let current = true
     onCleanup(() => { current = false })
-    favoriteIds.value = currentSource === 'favorites' ? [] : undefined
+    const needsFavorites = currentSource === 'favorites' || (currentSource === 'style' && filter)
+    favoriteIds.value = needsFavorites ? [] : undefined
     sourceError.value = ''
-    if (!open || currentSource !== 'favorites') return
+    if (!open || !needsFavorites) return
     try {
       const data = section === 'personal' ? await api.loadFavoriteProductIds()
         : projectId ? await api.loadProjectFavoriteProductIds(projectId) : []
@@ -156,6 +158,6 @@ export function useProductScheme(active: Ref<boolean>) {
     if (bundle?.items.length) void change('apply-products', { items: bundle.items })
   }
 
-  return { state, busy, error, message, source, step, favoriteSection, favoriteIds, sourceError, bundles, bundleId, clipboard,
+  return { state, busy, error, message, source, step, favoriteSection, favoriteIds, favoriteFilter, sourceError, bundles, bundleId, clipboard,
     room, furniture, selectedCount, canEdit, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, change, copy, applyBundle }
 }

@@ -8,7 +8,7 @@ import { productBundleError } from '~/utils/productBundleError'
 const api = useOfficeApi()
 const props = defineProps<{ products: ImportedProduct[] }>()
 const available = defineModel<boolean>('available', { default: false })
-const emit = defineEmits<{ selected: [bundle: ProductBundle | null]; saved: [bundle: ProductBundle] }>()
+const emit = defineEmits<{ selected: [bundle: ProductBundle | null]; saved: [bundle: ProductBundle]; deleted: [bundleId: string] }>()
 const bundles = ref<ProductBundle[]>([])
 const active = ref<ProductBundle | null>(null)
 const product = ref<ImportedProduct | null>(null)
@@ -28,8 +28,25 @@ const displayBundles = computed(() => active.value && !bundles.value.some(bundle
   : bundles.value)
 let variantRequest = 0
 let autoSaveTimer: ReturnType<typeof setTimeout> | undefined
+// 按组合串行保存：编辑版本计数，慢请求期间的后续编辑排队，旧响应不得覆盖更新后的内容
+const editVersions = new Map<string, number>()
+const savedVersions = new Map<string, number>()
+const inFlight = new Set<string>()
+const queued = new Set<string>()
+const deletedIds = new Set<string>()
+
+function hasUnsaved(bundle: ProductBundle | null) {
+  return !!bundle && (editVersions.get(bundle.bundleId) || 0) !== (savedVersions.get(bundle.bundleId) || 0)
+}
+
+function flushActive() {
+  const bundle = active.value
+  if (!bundle || deletedIds.has(bundle.bundleId)) return
+  if (hasUnsaved(bundle) && bundle.name.trim()) void save()
+}
 
 function scheduleSave() {
+  if (active.value) editVersions.set(active.value.bundleId, (editVersions.get(active.value.bundleId) || 0) + 1)
   clearTimeout(autoSaveTimer)
   autoSaveTimer = setTimeout(() => {
     autoSaveTimer = undefined
@@ -60,9 +77,8 @@ async function load() {
 }
 
 function select(bundle: ProductBundle | null) {
-  const shouldSave = autoSaveTimer !== undefined && !!active.value?.name.trim()
   cancelScheduledSave()
-  if (shouldSave) void save()
+  flushActive()
   active.value = bundle ? { ...bundle, items: bundle.items.map(item => ({ ...item })) } : null
   emit('selected', active.value)
   product.value = null
@@ -147,6 +163,7 @@ function addVariant() {
   product.value = null
   error.value = ''
   notice.value = localProductId(item.rspuId) ? '本地商品规格已加入。' : '规格已加入。'
+  editVersions.set(bundle.bundleId, (editVersions.get(bundle.bundleId) || 0) + 1)
   void save()
 }
 
@@ -159,41 +176,61 @@ function drop(event: DragEvent) {
 function removeItem(item: BundleDisplayItem) {
   if (active.value) {
     active.value.items = active.value.items.filter(row => row.rspuId !== item.rspuId || row.variantId !== item.variantId)
+    editVersions.set(active.value.bundleId, (editVersions.get(active.value.bundleId) || 0) + 1)
     void save()
   }
 }
 
-async function save() {
+async function save(target?: ProductBundle) {
   cancelScheduledSave()
-  const bundle = active.value
-  if (!available.value || !bundle || !bundle.name.trim() || saving.value) return
+  const bundle = target || active.value
+  if (!available.value || !bundle || !bundle.name.trim()) return
+  const id = bundle.bundleId
+  if (deletedIds.has(id)) return
+  if (inFlight.has(id)) {
+    queued.add(id)
+    return
+  }
+  const version = editVersions.get(id) || 0
+  inFlight.add(id)
   saving.value = true
   error.value = ''
   notice.value = ''
   try {
-    const result = await api.saveProductBundle(bundle.bundleId, {
+    const result = await api.saveProductBundle(id, {
       name: bundle.name, revision: bundle.revision,
       items: bundle.items.map(({ rspuId, variantId, quantity }) => ({ rspuId, variantId, quantity })),
     })
+    if (deletedIds.has(id)) return
+    savedVersions.set(id, version)
     bundles.value = [result, ...bundles.value.filter(row => row.bundleId !== result.bundleId)]
-    if (active.value?.bundleId === result.bundleId) select(result)
+    if (active.value?.bundleId === id) {
+      if ((editVersions.get(id) || 0) === version) select(result)
+      else active.value.revision = result.revision
+    }
     emit('saved', result)
     notice.value = '组合已保存'
   } catch (failure) {
     error.value = productBundleError(failure, '暂时无法保存商品组合，请重试。')
   } finally {
-    saving.value = false
+    inFlight.delete(id)
+    saving.value = inFlight.size > 0
+    if (queued.delete(id)) void save(bundle)
   }
 }
 
 async function remove() {
   const bundle = active.value
-  if (!bundle || !bundle.revision || saving.value || !window.confirm(`删除商品组合「${bundle.name}」？`)) return
+  if (!bundle || !bundle.revision || !window.confirm(`删除商品组合「${bundle.name}」？`)) return
+  cancelScheduledSave()
+  deletedIds.add(bundle.bundleId)
+  queued.delete(bundle.bundleId)
   saving.value = true
   error.value = ''
   try {
     await api.deleteProductBundle(bundle.bundleId, bundle.revision)
     bundles.value = bundles.value.filter(row => row.bundleId !== bundle.bundleId)
+    emit('deleted', bundle.bundleId)
     select(null)
     notice.value = '组合已删除'
   } catch (failure) {
@@ -205,7 +242,10 @@ async function remove() {
 
 defineExpose({ addProduct })
 onMounted(load)
-onBeforeUnmount(cancelScheduledSave)
+onBeforeUnmount(() => {
+  cancelScheduledSave()
+  flushActive()
+})
 </script>
 
 <template>

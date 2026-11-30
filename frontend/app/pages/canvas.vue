@@ -65,7 +65,7 @@ function openBulkReplace(item: FurnitureObject, ids: string[]) {
 }
 const isProductScheme = computed(() => route.query.view === 'products' && store.canvasMode === 'design')
 const {
-  state: schemeState, busy: schemeBusy, error: schemeError, message: schemeMessage, source: schemeSource, step: schemeStep, favoriteSection, favoriteIds,
+  state: schemeState, busy: schemeBusy, error: schemeError, message: schemeMessage, source: schemeSource, step: schemeStep, favoriteSection, favoriteIds, favoriteFilter,
   sourceError, bundles, bundleId, clipboard, room: schemeRoom, furniture: schemeFurniture, selectedCount,
   canEdit: canEditScheme, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, change: changeScheme, copy: copyScheme, applyBundle,
 } = useProductScheme(isProductScheme)
@@ -104,13 +104,25 @@ const boardRef = ref<{ fitBoard: () => void; rotateView: (degrees: number) => vo
 const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; openRecommendations: () => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
 function pickSchemeSource(source: 'project' | 'favorites' | 'style') {
   schemeSource.value = source
+  favoriteFilter.value = false
 }
+function applyFavoriteFilter() {
+  schemeSource.value = 'style'
+  favoriteFilter.value = true
+}
+watch(schemeSource, (value, previous) => {
+  if (value === 'style' && previous !== 'favorites') favoriteFilter.value = false
+})
 function selectSchemeBundle(bundle: ProductBundle | null) {
   if (bundle?.revision) bundleId.value = bundle.bundleId
 }
 function saveSchemeBundle(bundle: ProductBundle) {
   bundleId.value = bundle.bundleId
-  void refreshBundles()
+  bundles.value = [bundle, ...bundles.value.filter(item => item.bundleId !== bundle.bundleId)]
+}
+function onSchemeBundleDeleted(deletedId: string) {
+  bundles.value = bundles.value.filter(item => item.bundleId !== deletedId)
+  if (bundleId.value === deletedId) bundleId.value = ''
 }
 watch(tool, value => { if (value.startsWith('constraints')) showUnderlay.value = true })
 watch(() => !!referenceEditing.value, active => {
@@ -335,8 +347,8 @@ watch(() => store.canEnterLayout, (confirmed) => {
           </div>
         </template>
         <template v-if="isProductScheme && schemeStep === 'select' && schemeSource !== 'style'" #scheme-content>
-          <ProductBundlePanel v-if="schemeSource === 'project'" :products="[]" @selected="selectSchemeBundle" @saved="saveSchemeBundle" />
-          <OfficeCanvasSchemeFavoritesPanel v-else v-model:section="favoriteSection" />
+          <ProductBundlePanel v-if="schemeSource === 'project'" :products="[]" @selected="selectSchemeBundle" @saved="saveSchemeBundle" @deleted="onSchemeBundleDeleted" />
+          <OfficeCanvasSchemeFavoritesPanel v-else v-model:section="favoriteSection" @filter-recommendations="applyFavoriteFilter" />
         </template>
       </OfficeCanvasDesignWorkflowSidebar>
     </div>

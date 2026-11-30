@@ -18,6 +18,7 @@ type WorkflowPage = 'auto' | 'products' | 'recommendations'
 type AutoLayoutPanel = { selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void }
 const activePage = ref<WorkflowPage>('auto')
 watch(activePage, () => store.cancelFurniturePlacement())
+watch(schemeStep, step => { if (step === 'select') store.cancelFurniturePlacement() })
 const inStyleView = computed(() => activePage.value === 'recommendations'
   || (activePage.value === 'products' && !!props.openSelection && schemeStep.value === 'select' && schemeSource.value === 'style'))
 function openFurniture(id: string, fromGroup: boolean) {

@@ -3,6 +3,7 @@ import type { ImportedProduct } from '~/types/imported-products'
 import type { FavoriteFolder } from '~/types/favorites'
 
 const section = defineModel<'project' | 'personal'>('section', { required: true })
+const emit = defineEmits<{ 'filter-recommendations': [] }>()
 const api = useOfficeApi()
 const workspace = useWorkspaceStore()
 const folders = ref<FavoriteFolder[]>([])
@@ -206,6 +207,7 @@ onMounted(() => {
       <input v-model="search" type="search" aria-label="搜索收藏的商品" placeholder="搜索收藏的商品">
     </div>
     <FavoritesProductGrid :items="filteredItems" :loading="loading" :error="error" :total="items.length" :searching="!!search.trim()" :empty-text="emptyText" @open="openFavorite" @remove="askRemove" @retry="loadItems" />
+    <button type="button" class="scheme-filter-recommend" @click="emit('filter-recommendations')">按收藏筛选推荐</button>
 
     <FavoriteFolderDialog ref="favoriteDialog" @saved="handlePersonalSaved" @project-saved="handleProjectSaved" />
     <dialog ref="removeDialog" class="scheme-remove-dialog" aria-label="取消收藏" @cancel="event => { if (removing) event.preventDefault() }" @close="removingProduct = null">
@@ -330,6 +332,15 @@ onMounted(() => {
 }
 .scheme-favorites :deep(ul[aria-label="收藏商品列表"] > li) {
   min-width: 0;
+}
+.scheme-filter-recommend {
+  flex: none;
+  border: 1px solid var(--color-accent);
+  background: var(--color-accent);
+  color: white;
+  padding: .5rem;
+  font-size: .75rem;
+  font-weight: 600;
 }
 .scheme-remove-dialog {
   margin: auto;
