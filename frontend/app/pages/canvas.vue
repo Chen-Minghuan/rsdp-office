@@ -126,6 +126,9 @@ watch(schemeSource, value => { if (value !== 'style') resetFavoriteFilter() })
 function selectSchemeBundle(bundle: ProductBundle | null) {
   if (bundle?.revision) bundleId.value = bundle.bundleId
 }
+// 组合有未落盘修改（含防抖待保存）时禁止应用，保存成功后面板会发出最新集合
+const bundlePending = ref<string[]>([])
+const bundleApplyBlocked = computed(() => !!bundleId.value && bundlePending.value.includes(bundleId.value))
 function saveSchemeBundle(bundle: ProductBundle) {
   bundleId.value = bundle.bundleId
   upsertBundle(bundle)
@@ -350,14 +353,14 @@ watch(() => store.canEnterLayout, (confirmed) => {
                   <option value="">选择商品组合</option>
                   <option v-for="bundle in bundles" :key="bundle.bundleId" :value="bundle.bundleId" :disabled="!bundle.items.length">{{ bundle.name }}</option>
                 </select>
-                <button type="button" :disabled="!canApply || !bundleId" @click="applyBundle">应用组合</button>
+                <button type="button" data-testid="apply-bundle" :disabled="!canApply || !bundleId || bundleApplyBlocked" :title="bundleApplyBlocked ? '组合保存中，保存成功后可应用' : undefined" @click="applyBundle">应用组合</button>
               </div>
             </template>
             <button v-if="schemeStep !== 'select'" type="button" class="scheme-auto" :disabled="!canApply" @click="changeScheme('apply-products', { automatic: true })">一键匹配待选家具</button>
           </div>
         </template>
         <template v-if="isProductScheme && schemeStep === 'select' && schemeLayoutReady && schemeSource !== 'style'" #scheme-content>
-          <ProductBundlePanel v-if="schemeSource === 'project'" :products="schemeProducts" @selected="selectSchemeBundle" @saved="saveSchemeBundle" @deleted="onSchemeBundleDeleted" />
+          <ProductBundlePanel v-if="schemeSource === 'project'" :products="schemeProducts" @selected="selectSchemeBundle" @saved="saveSchemeBundle" @deleted="onSchemeBundleDeleted" @pending-change="bundlePending = $event" />
           <OfficeCanvasSchemeFavoritesPanel v-else v-model:section="favoriteSection" @filter-recommendations="applyFavoriteFilter" />
         </template>
       </OfficeCanvasDesignWorkflowSidebar>

@@ -8,7 +8,7 @@ import { productBundleError } from '~/utils/productBundleError'
 const api = useOfficeApi()
 const props = defineProps<{ products: ImportedProduct[] }>()
 const available = defineModel<boolean>('available', { default: false })
-const emit = defineEmits<{ selected: [bundle: ProductBundle | null]; saved: [bundle: ProductBundle]; deleted: [bundleId: string] }>()
+const emit = defineEmits<{ selected: [bundle: ProductBundle | null]; saved: [bundle: ProductBundle]; deleted: [bundleId: string]; 'pending-change': [ids: string[]] }>()
 const bundles = ref<ProductBundle[]>([])
 const active = ref<ProductBundle | null>(null)
 const product = ref<ImportedProduct | null>(null)
@@ -44,6 +44,21 @@ let listEpoch = 0
 
 function syncSaving() {
   saving.value = inFlight.size > 0 || deleting.value > 0
+  syncPending()
+}
+
+// 有未落盘修改（含防抖待保存、在途、排队、待删除）的组合不得被应用，避免按旧数量选品
+const pendingIds = ref<string[]>([])
+function syncPending() {
+  const ids = new Set<string>()
+  for (const id of inFlight) ids.add(id)
+  for (const id of queued) ids.add(id)
+  for (const id of pendingDeletes.keys()) ids.add(id)
+  for (const [id, version] of editVersions) if (version !== (savedVersions.get(id) || 0)) ids.add(id)
+  const next = [...ids].sort()
+  if (next.length === pendingIds.value.length && next.every((id, index) => id === pendingIds.value[index])) return
+  pendingIds.value = next
+  emit('pending-change', next)
 }
 
 function copyBundle(bundle: ProductBundle): ProductBundle {
@@ -62,6 +77,7 @@ function flushActive() {
 
 function scheduleSave() {
   if (active.value) editVersions.set(active.value.bundleId, (editVersions.get(active.value.bundleId) || 0) + 1)
+  syncPending()
   clearTimeout(autoSaveTimer)
   autoSaveTimer = setTimeout(() => {
     autoSaveTimer = undefined
@@ -182,6 +198,7 @@ function addVariant() {
   error.value = ''
   notice.value = localProductId(item.rspuId) ? '本地商品规格已加入。' : '规格已加入。'
   editVersions.set(bundle.bundleId, (editVersions.get(bundle.bundleId) || 0) + 1)
+  syncPending()
   void save()
 }
 
@@ -195,6 +212,7 @@ function removeItem(item: BundleDisplayItem) {
   if (active.value) {
     active.value.items = active.value.items.filter(row => row.rspuId !== item.rspuId || row.variantId !== item.variantId)
     editVersions.set(active.value.bundleId, (editVersions.get(active.value.bundleId) || 0) + 1)
+    syncPending()
     void save()
   }
 }

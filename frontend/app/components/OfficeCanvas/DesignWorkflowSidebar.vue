@@ -95,6 +95,7 @@ function backToLayoutStep() {
 function onEditorConfirmed() {
   if (props.openSelection) {
     stepMessage.value = ''
+    activePage.value = 'products'
     schemeStep.value = 'select'
   } else {
     activePage.value = 'recommendations'
@@ -145,7 +146,9 @@ function confirmAndRecommend() {
   if (problem) { actionMessage.value = problem; return }
   if (store.confirmLayout(zone.value.id) === false) { actionMessage.value = '当前家具存在越界、重叠或约束冲突，请调整后确认'; return }
   actionMessage.value = ''
-  openRecommendations()
+  // 与手动布局共用确认后跳转；按钮语义为进入款式推荐，选品步骤直接选中款式来源
+  onEditorConfirmed()
+  if (props.openSelection) schemeSource.value = 'style'
 }
 async function clearAutomaticLayout() {
   const zoneId = zone.value?.id

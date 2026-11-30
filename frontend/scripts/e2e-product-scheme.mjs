@@ -43,6 +43,7 @@ const bundles = new Map()
 let deleteFailures = 0
 let slowListGets = 0
 const bundleEvents = []
+const applyRequests = []
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 function seedBundle(bundleId, name) {
   const row = { bundleId, name, revision: 1, items: [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1, name: product.name, variant: product.variant }] }
@@ -107,7 +108,10 @@ try {
       const bundleId = path.split('/').at(-1)
       for (const row of body.items.map(({ rspuId, variantId, quantity }) => ({ rspuId, variantId, quantity }))) {
         if (row.rspuId === 'RSPU2') assert.deepEqual(row, { rspuId: 'RSPU2', variantId: 'SKU2', quantity: 1 })
-        else assert.deepEqual(row, { rspuId: 'RSPU', variantId: 'SKU', quantity: 1 })
+        else {
+          assert.equal(row.variantId, 'SKU')
+          assert.ok(row.quantity === 1 || row.quantity === 2, '组合数量只应为 1 或 2')
+        }
       }
       const stored = {
         bundleId, name: body.name, revision: body.revision + 1,
@@ -185,7 +189,7 @@ try {
         cart = []
       } else {
         assert.equal(slot, 'B')
-        assert.deepEqual(body.items.map(({ rspuId, variantId, quantity }) => ({ rspuId, variantId, quantity })), [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1 }])
+        applyRequests.push(body.items.map(({ rspuId, variantId, quantity }) => ({ rspuId, variantId, quantity })))
         objects = [zone, selected]
         cart = [cartLine]
       }
@@ -516,8 +520,31 @@ try {
   await page.getByText('已切换至 Plan B', { exact: true }).waitFor()
   assert.equal(cart.length, 0)
   await page.getByLabel('选择商品组合').selectOption(seededBundleId)
-  await page.getByRole('button', { name: '应用组合' }).click()
+  // 组合数量修改在保存完成前禁止应用，保存成功后必须按最新数量选品
+  const applyBundleButton = page.getByTestId('apply-bundle')
+  await schemeBundles.getByTestId('bundle-card').getByRole('button', { name: '展开组合', exact: true }).click()
+  await schemeBundles.locator('form.bundle-editor').waitFor({ state: 'visible' })
+  await page.getByLabel('胡桃木办公桌数量').fill('2')
+  await page.waitForTimeout(100)
+  assert.equal(await applyBundleButton.isDisabled(), true, '组合修改保存完成前不得应用组合')
+  await page.waitForFunction(() => !document.querySelector('[data-testid="apply-bundle"]').disabled)
+  assert.equal(bundles.get(seededBundleId).items[0].quantity, 2, '保存成功后服务端组合应为新数量')
+  const applyCount = applyRequests.length
+  await applyBundleButton.click()
   await page.getByText('已更新当前房间选品，剩余 0 件家具待选').waitFor()
+  assert.equal(applyRequests.length, applyCount + 1)
+  assert.deepEqual(applyRequests.at(-1), [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 2 }], '应用组合必须按保存后的最新数量选品')
+  // 恢复数量为 1 并重新应用，后续流程按 1 件家具验收
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: '清空选品' }).click()
+  await page.getByText('已清空当前房间选品').waitFor()
+  await page.getByLabel('胡桃木办公桌数量').fill('1')
+  for (let attempt = 0; attempt < 50 && bundles.get(seededBundleId).items[0].quantity !== 1; attempt++) await delay(100)
+  assert.equal(bundles.get(seededBundleId).items[0].quantity, 1, '恢复数量应保存成功')
+  await page.waitForFunction(() => !document.querySelector('[data-testid="apply-bundle"]').disabled)
+  await applyBundleButton.click()
+  await page.getByText('已更新当前房间选品，剩余 0 件家具待选').waitFor()
+  assert.deepEqual(applyRequests.at(-1), [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1 }])
   await page.getByRole('link', { name: '去项目清单确认' }).click()
   // 有 Plan B 但未确认方案选择：横幅展示两个方案的家具对比，确认方案被预检查拦截
   const choiceBanner = page.getByTestId('proposal-scheme-choice-issues')
