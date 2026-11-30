@@ -504,7 +504,9 @@ const fittedZoom = ref(1)
 const zoomPercent = computed(() => Math.round(store.zoom / Math.max(0.00001, fittedZoom.value) * 100))
 
 function setZoom(next: number) {
-  const zoom = Math.max(0.00001, Math.min(8, next))
+  // 缩放下限与共享滑块一致：不得低于适屏倍率的 10%
+  const min = Math.max(0.00001, fittedZoom.value * 0.1)
+  const zoom = Math.max(min, Math.min(8, next))
   const ratio = zoom / Math.max(0.00001, store.zoom)
   store.panX *= ratio
   store.panY *= ratio
