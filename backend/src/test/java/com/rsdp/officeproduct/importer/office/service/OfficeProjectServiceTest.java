@@ -188,6 +188,7 @@ class OfficeProjectServiceTest {
                 }).toList());
         workspaceLocks = mock(OfficeWorkspaceLockMapper.class);
         when(workspaceLocks.lockWorkspace(anyString())).thenReturn(1);
+        when(workspaceLocks.lockProject(anyString())).thenReturn(1);
         renderPreviewMapper = mock(RenderPreviewMapper.class);
         spaceTemplateMapper = mock(SpaceTemplateMapper.class);
         var analysisMapper = mock(FloorPlanAnalysisMapper.class);
@@ -471,6 +472,21 @@ class OfficeProjectServiceTest {
         assertEquals("楼层不存在", assertThrows(BusinessException.class,
             () -> service.deleteFloor(created.getProjectId(), foreignFloorId)).getMessage());
         assertTrue(floors.containsKey(foreignFloorId));
+    }
+
+    @Test void deleteFloorLocksProjectBeforeVerifyingFloorAndCount() {
+        var created = service.createProject(request("删除锁顺序", List.of("一层", "二层")));
+        String floorId = created.getFloors().get(1).getFloorId();
+
+        service.deleteFloor(created.getProjectId(), floorId);
+
+        // 先取项目级锁，再在锁内核验楼层归属与计数：同项目并发删除不同楼层串行执行，
+        // 后到者重新计数时才能看到先到者的删除结果，避免末层保护失效。
+        InOrder order = inOrder(workspaceLocks, floorMapper);
+        order.verify(workspaceLocks).lockProject(created.getProjectId());
+        order.verify(floorMapper).selectById(floorId);
+        order.verify(floorMapper).selectCount(any());
+        order.verify(workspaceLocks).lockWorkspace(floorId);
     }
 
     @Test void deleteFloorRequiresEditPermission() {

@@ -9,4 +9,11 @@ import org.apache.ibatis.annotations.Select;
 public interface OfficeWorkspaceLockMapper {
     @Select("SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(#{projectId}, 0))")
     Integer lockWorkspace(@Param("projectId") String projectId);
+
+    /**
+     * 项目级事务锁：串行化同项目的楼层删除等影响楼层集合的操作，末层计数等核验必须在锁内完成。
+     * seed 与楼层锁(0)、成员锁(391706) 区分，互不影响。
+     */
+    @Select("SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(#{projectId}, 73001))")
+    Integer lockProject(@Param("projectId") String projectId);
 }

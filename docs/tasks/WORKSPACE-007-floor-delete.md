@@ -1,7 +1,7 @@
 # WORKSPACE-007 楼层删除
 
-状态：已实现并通过构建、Java 全量测试与模拟 UI 验证；PostgreSQL 专项与真实业务验收待执行
-日期：2026-11-28
+状态：已实现并通过构建、Java 全量测试（含 PostgreSQL 并发专项）与模拟 UI 验证；真实业务验收待执行
+日期：2026-11-28（2026-11-30 修复末层保护并发漏洞）
 
 ## 目标
 
@@ -15,7 +15,7 @@
 
 ## 数据清理范围（同一事务，子表→父表）
 
-楼层 `floorId` 同时是画布/图纸等业务表 `project_id` 的隔离键。`OfficeProjectService.deleteFloor`（`@Transactional`，项目 EDIT 权限 + 楼层归属校验 + `workspaceLocks.lockWorkspace(floorId)`）依次删除：
+楼层 `floorId` 同时是画布/图纸等业务表 `project_id` 的隔离键。`OfficeProjectService.deleteFloor`（`@Transactional`，项目 EDIT 权限 + 项目级锁内核验楼层归属与末层计数 + `workspaceLocks.lockWorkspace(floorId)`）依次删除：
 
 - 遗留空间链路：`floor_plan_design_scene`（按 `project_id`）→ 按 `scene_id` 删除 `floor_plan_operation_receipt`、`floor_plan_confirmation`、`floor_plan_calibration`、`floor_plan_design_revision`；`floor_plan_document`（按 `project_id`）→ 按 `asset_id` 收集 `floor_plan_page` → 按 `page_id` 删除 `floor_plan_source_scene`（其 `analysis_id` 引用识别批次，须先于批次删除）
 - 识别链路：`floor_plan_analysis`（按 `project_id`）→ 按 `analysis_id` 删除 `floor_plan_scene_revision`、`floor_plan_room`
@@ -33,6 +33,21 @@
 - `useWorkspaceApi.deleteFloor(projectId, floorId)` → `DELETE /api/v1/office/projects/{projectId}/floors/{floorId}`。
 - `workspace` store `deleteFloor(floorId)`：调用 API 后从 `project.floors` 移除；删除的是当前激活楼层时 `useOfficeStore().$reset()` 并 `activateFloor(剩余首层)`（复用其选中记录写入与 `?floorId=` 路由替换）。浏览器侧清理（尽力而为，不阻塞）：office store 新增 `removeDraft(workspaceId)` 删除该楼层 localStorage 画布草稿；`utils/floorClientData.ts` 的 `clearFloorClientData` 额外清理 IndexedDB `rsdp-office-files/floorFiles` 中该楼层的图纸缓存。
 - `ProjectSettingsDialog.vue`：楼层行容器由 `<label>` 改为 `<div>`（避免删除按钮点击触发输入聚焦），行尾 trash 按钮（`canEdit` 且非最后一层可点）；确认弹窗为嵌套原生 `<dialog>`（warning 图标红盒警告、红色确认按钮、删除期间禁用取消与关闭、inline 错误提示）。删除在确认时立即执行，不并入 `保存修改` 批处理（不可逆且与重命名独立，沿用收藏夹删除先例）。头部说明补充"删除楼层会同时删除该楼层的全部设计数据"。
+
+## 末层保护并发修复（2026-11-30）
+
+原实现先查 `floorCount` 再加锁，且锁 key 为楼层 ID：同项目两个并发删除**不同楼层**的请求持有不同 advisory lock、互不阻塞，项目剩两层时可能都读到计数 2 并通过校验，最终删成零层。修复：
+
+- `OfficeWorkspaceLockMapper.lockProject(projectId)`：项目级 `pg_advisory_xact_lock`，seed `73001`（与楼层锁 seed 0、成员锁 seed 391706 区分，互不互斥）。
+- `deleteFloor` 顺序调整为：权限/项目存在性检查 → `lockProject(projectId)` → **锁内**重新核验楼层归属与末层计数 → `lockWorkspace(floorId)` → 清理。锁顺序固定为项目锁 → 楼层锁，无其他路径先持楼层锁再取项目锁，不构成死锁环。
+- `createFloor` 不加项目锁：创建只增加楼层数，不威胁"至少一层"不变量。
+
+## 验证记录（2026-11-30 并发修复，本机）
+
+- `mvn -f backend/pom.xml test`（JDK 21，配置 `RSDP_TEST_POSTGRES_URL`/`RSDP_TEST_DATABASE_URL` 指向开发库）：527 项、0 失败、0 错误、0 跳过——PostgreSQL 门控测试本次全部实际执行。
+- `OfficeProjectServiceTest` 新增 `deleteFloorLocksProjectBeforeVerifyingFloorAndCount`：`InOrder` 断言 `lockProject(projectId)` 先于 `selectById`/`selectCount`，`lockWorkspace(floorId)` 在计数之后。
+- 新增 `OfficeFloorDeleteConcurrencyPostgresTest`：真实库双连接并发删除同项目最后两层——控制连接预持项目锁保证两线程真实争用，断言恰好一个成功、另一个报"项目至少需要保留一个楼层"、最终剩余一层。反向验证：临时移除 `lockProject` 后该测试如预期失败（两个请求均成功 `[ok, ok]`），恢复后通过。
+- `git diff --check` 通过。本轮仅后端改动，未涉及前端构建与 UI 回归。
 
 ## 验证记录（2026-11-28 本机）
 

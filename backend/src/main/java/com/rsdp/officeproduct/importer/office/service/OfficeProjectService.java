@@ -365,6 +365,9 @@ public class OfficeProjectService {
     public void deleteFloor(String projectId, String floorId) {
         accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
         requireProject(projectId);
+        // 项目级锁：串行化同项目的并发楼层删除；楼层归属与末层计数必须在锁内重新核验，
+        // 否则两个请求删除不同楼层时可能都读到旧的楼层数而把项目删成零层。
+        workspaceLocks.lockProject(projectId);
         OfficeDesignFloor floor = StringUtils.hasText(floorId) ? floorMapper.selectById(floorId) : null;
         if (floor == null || !projectId.equals(floor.getProjectId())) {
             throw new BusinessException("楼层不存在");
@@ -373,7 +376,7 @@ public class OfficeProjectService {
         if (floorCount == null || floorCount <= 1) {
             throw new BusinessException("项目至少需要保留一个楼层");
         }
-        // 与画布/购物车等写入共用楼层锁，串行化并发保存。
+        // 与画布/购物车等写入共用楼层锁，串行化并发保存（锁顺序固定为项目锁 → 楼层锁）。
         workspaceLocks.lockWorkspace(floorId);
 
         // 识别批次（floor_plan_analysis.project_id 存楼层 ID）。
