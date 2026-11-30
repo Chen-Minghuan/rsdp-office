@@ -292,7 +292,7 @@ function zoom(factor: number) {
   labelEditing.value = false
   cameraTouched.value = true
   const center = { x: viewport.value.width / 2, y: viewport.value.height / 2 }
-  const next = Math.max(0.00001, Math.min(20, camera.value.zoom * factor))
+  const next = Math.max(Math.max(0.00001, fittedZoom.value * 0.1), Math.min(20, camera.value.zoom * factor))
   const ratio = next / camera.value.zoom
   camera.value = { zoom: next, panX: center.x - (center.x - camera.value.panX) * ratio, panY: center.y - (center.y - camera.value.panY) * ratio }
 }
