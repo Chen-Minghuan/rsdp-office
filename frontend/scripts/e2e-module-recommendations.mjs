@@ -134,6 +134,10 @@ try {
       if (fail) return respond(null, 503, '推荐服务暂不可用')
       return respond(response)
     }
+    if (path.endsWith('/cart') && route.request().method() === 'POST') {
+      const body = route.request().postDataJSON()
+      return respond({ ...body, lineId: body.lineId })
+    }
     return respond(path.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
   await page.goto(baseUrl + '/canvas?floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
@@ -152,7 +156,9 @@ try {
       mode: state.canvasMode, designZoneId: state.designZoneId, blank: state.blank || false }
   })
   await page.goto(baseUrl + '/canvas?mode=design&zoneId=Z&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  await page.getByText('推荐测试空间｜开放办公区', { exact: true }).waitFor()
   await page.getByLabel('布局房间类型').selectOption('MEETING_ROOM')
+  await page.getByText('推荐测试空间｜会议室', { exact: true }).waitFor()
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.find(item => item.id === 'Z').zoneType === 'MEETING_ROOM')
   await page.getByTestId('tab-product-selection').click()
   const furniture = id => page.getByTestId('office-design-canvas').locator(`[data-id="${id}"]`)
