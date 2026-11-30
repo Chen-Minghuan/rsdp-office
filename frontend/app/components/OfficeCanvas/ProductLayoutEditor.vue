@@ -41,6 +41,12 @@ watch(itemEditor, editor => editor?.scrollIntoView({ block: 'nearest' }), { flus
 const confirmed = computed(() => zone.value ? store.layoutConfirmedForZone(zone.value.id) : false)
 const confirmProblem = computed(() => zone.value && items.value.length && !confirmed.value ? store.layoutConfirmProblem(zone.value.id) : null)
 const editWidth = ref(0), editDepth = ref(0), message = ref('')
+const boundaryDialogMessage = ref('')
+const boundaryDialog = ref<HTMLElement | null>(null)
+watch(boundaryDialog, dialog => dialog?.focus(), { flush: 'post' })
+function closeBoundaryDialog() {
+  boundaryDialogMessage.value = ''
+}
 const selectedRingParts = computed(() => selectedItem.value ? meetingRingDescription(glyph(selectedItem.value), selectedItem.value.w, selectedItem.value.h) : '')
 const showModuleDialog = ref(false), editingModule = ref<CustomOfficeModule | null>(null)
 const lastDeletedModule = ref<CustomOfficeModule | null>(null)
@@ -61,6 +67,10 @@ function groupSelected(group: FurnitureDisplayGroup) {
 function resizeSelected() {
   if (!selectedItem.value) return
   const result = store.resizeFurniture(selectedItem.value.id, editWidth.value, editDepth.value)
+  if (result && (result.includes('超出空间边界') || result.includes('超出已启用的家具布置区'))) {
+    boundaryDialogMessage.value = result
+    return
+  }
   message.value = result || '尺寸已更新，可撤销'
 }
 const editableMeetingGroup = computed(() => {
@@ -181,6 +191,25 @@ function confirmLayout() {
       @close="showModuleDialog = false"
       @saved="moduleSaved"
     />
+    <Teleport to="body">
+      <div v-if="boundaryDialogMessage" class="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" @click.self="closeBoundaryDialog">
+        <section
+          ref="boundaryDialog"
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="尺寸超出空间边界"
+          tabindex="-1"
+          class="w-full max-w-sm border border-line bg-white p-5 outline-none"
+          data-testid="resize-boundary-dialog"
+          @keydown.esc.stop.prevent="closeBoundaryDialog"
+          @keydown.enter.stop.prevent="closeBoundaryDialog"
+        >
+          <h3 class="text-sm font-semibold text-[#4f493f]">无法应用该尺寸</h3>
+          <p class="mt-2 text-[11px] leading-relaxed text-muted">{{ boundaryDialogMessage }}：请缩小宽度/深度，或先在画布中移动家具位置后重试。</p>
+          <button type="button" data-testid="resize-boundary-confirm" class="mt-4 w-full bg-accent px-3 py-2 text-[11px] font-semibold text-white" @click="closeBoundaryDialog">知道了</button>
+        </section>
+      </div>
+    </Teleport>
     <div class="flex-none border-b border-line px-3 py-2.5">
       <div class="flex items-center justify-between">
         <h2 class="text-xs font-semibold text-[#42533d]">产品选型 · 手动排版</h2>
