@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { FurnitureObject } from '~/types/office'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
+import { catalogProductPath } from '~/utils/catalogProductReference'
 import { money } from '~/utils/helpers'
 
 const props = defineProps<{ item: FurnitureObject | null; itemIds?: string[]; anchor?: HTMLElement | null }>()
@@ -21,7 +22,7 @@ const boundProduct = computed(() => {
   if (!item || !isSingle.value || !item.productSelection) return null
   return store.products.find(product => product.id === item.productId) || item.productSelection.product || null
 })
-const productLink = computed(() => boundProduct.value?.rspuId ? `/products/${boundProduct.value.rspuId}` : null)
+const productLink = computed(() => boundProduct.value?.rspuId ? catalogProductPath(boundProduct.value.rspuId) : null)
 const fmtDim = (value?: number) => value ? `${Math.round(value)}` : '—'
 const productDims = computed(() => {
   const product = boundProduct.value
