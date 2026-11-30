@@ -668,6 +668,33 @@ try {
   await page.waitForTimeout(3000)
   assert.equal(await page.getByLabel('选择商品组合').count(), 1, '慢列表响应不得覆盖保存后的最新组合列表')
   assert.equal(await page.getByLabel('选择商品组合').locator('option').filter({ hasText: '慢列表后保存' }).count(), 1, '慢列表响应不得覆盖保存后的最新组合名称')
+  // 后端保留失效商品名称时也必须显示失效，不提供正常详情链接。
+  bundles.set('BUNDLE-INVALID', { bundleId: 'BUNDLE-INVALID', name: '含失效商品', revision: 1,
+    items: [{ rspuId: 'GONE', variantId: 'GONE-V', quantity: 1, name: '保留名称的旧商品', variant: '历史规格', available: false }] })
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
+  await page.getByTestId('scheme-favorites-panel').waitFor()
+  await page.getByRole('button', { name: '项目选品库', exact: true }).click()
+  const invalidPanel = page.getByRole('region', { name: '自选商品组合' })
+  const invalidCard = invalidPanel.getByTestId('bundle-card').filter({ hasText: '含失效商品' })
+  await invalidCard.getByRole('button', { name: '展开组合', exact: true }).click()
+  assert.match(await invalidCard.innerText(), /保留名称的旧商品.*已失效/)
+  assert.equal(await invalidCard.getByRole('link', { name: '保留名称的旧商品' }).count(), 0)
+
+  // 会话重置后的旧保存结果不得进入新会话。
+  await page.evaluate(() => {
+    const model = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('product-bundles')
+    const draft = model.edit({ bundleId: 'BUNDLE-SESSION', name: '旧会话组合', revision: 0, items: [] })
+    model.changed(draft.bundleId)
+  })
+  await page.waitForTimeout(100)
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('product-bundles').$reset())
+  await page.waitForTimeout(1200)
+  const resetState = await page.evaluate(() => {
+    const model = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('product-bundles')
+    return { bundles: model.bundles, drafts: model.drafts, pending: model.pendingIds }
+  })
+  assert.deepEqual(resetState, { bundles: [], drafts: {}, pending: [] }, '旧会话的延迟响应必须被丢弃')
+
   // 两步流程：排版失效、清空家具、切换页签后都必须重新校验并回退到第 1 步
   const stepMessageText = '排版已变更或失效，请重新确认第 1 步排版'
   await page.getByRole('button', { name: '项目选品库', exact: true }).waitFor()
@@ -708,34 +735,6 @@ try {
   await page.setViewportSize({ width: 600, height: 860 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-narrow.png' })
-  // 后端保留失效商品名称时也必须显示失效，不提供正常详情链接。
-  canvas = { ...canvas, revision: canvas.revision + 1, mode: 'design', designZoneId: zone.id, objects: [zone, { ...furniture }] }
-  cart = []
-  bundles.set('BUNDLE-INVALID', { bundleId: 'BUNDLE-INVALID', name: '含失效商品', revision: 1,
-    items: [{ rspuId: 'GONE', variantId: 'GONE-V', quantity: 1, name: '保留名称的旧商品', variant: '历史规格', available: false }] })
-  await page.goto(`${baseUrl}/canvas?floorId=${floorId}&mode=design&zoneId=${zone.id}&view=products`, { waitUntil: 'networkidle' })
-  await page.getByTestId('scheme-step-select').click()
-  await page.getByRole('button', { name: '项目选品库', exact: true }).click()
-  const invalidPanel = page.getByRole('region', { name: '自选商品组合' })
-  const invalidCard = invalidPanel.getByTestId('bundle-card').filter({ hasText: '含失效商品' })
-  await invalidCard.getByRole('button', { name: '展开组合', exact: true }).click()
-  assert.match(await invalidCard.innerText(), /保留名称的旧商品.*已失效/)
-  assert.equal(await invalidCard.getByRole('link', { name: '保留名称的旧商品' }).count(), 0)
-
-  // 离开页面后保存仍更新共享状态；会话重置后的旧结果不得进入新会话。
-  await page.evaluate(() => {
-    const model = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('product-bundles')
-    const draft = model.edit({ bundleId: 'BUNDLE-SESSION', name: '旧会话组合', revision: 0, items: [] })
-    model.changed(draft.bundleId)
-  })
-  await page.waitForTimeout(100)
-  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('product-bundles').$reset())
-  await page.waitForTimeout(1200)
-  const resetState = await page.evaluate(() => {
-    const model = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('product-bundles')
-    return { bundles: model.bundles, drafts: model.drafts, pending: model.pendingIds }
-  })
-  assert.deepEqual(resetState, { bundles: [], drafts: {}, pending: [] }, '旧会话的延迟响应必须被丢弃')
 
   assert.deepEqual(pageErrors, [])
   console.log('Product scheme mock UI passed: bundle, Plan A/B create, choice confirm/cancel lock, clear, confirmation after reload, formal render, narrow layout')
