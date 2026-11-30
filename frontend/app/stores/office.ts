@@ -758,10 +758,12 @@ export const useOfficeStore = defineStore('office', {
       const current = this.furnitureForZone(zoneId)
       const items = current.filter(item => selected.has(item.id))
       if (!zone || !items.length || items.length !== selected.size) return '所选家具无效'
-      if (!Number.isFinite(angleDeg) || !angleDeg) return '请输入非零旋转角度'
+      if (!Number.isFinite(angleDeg) || angleDeg % 360 === 0) return '请输入非零旋转角度'
       // Rotation swaps the footprint of non-square modules; revalidate bounds and overlaps.（560mm 座椅净空降级为提示，不再拦截旋转）
       const candidates = items.map(item => ({ ...item, rotation: ((item.rotation + angleDeg) % 360 + 360) % 360 }))
-      const problem = officeFurnitureMoveProblem(zone, candidates, current)
+      const remaining = current.filter(item => !selected.has(item.id))
+      const rotatedLayout = [...remaining, ...candidates]
+      const problem = candidates.map(candidate => officeFurnitureMoveProblem(zone, [candidate], rotatedLayout)).find(Boolean)
       if (problem) return problem
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
