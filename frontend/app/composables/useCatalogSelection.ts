@@ -27,7 +27,7 @@ export function useCatalogSelection() {
   const slots = computed(() => zoneId.value && store.workspaceId === floorId.value
     ? catalogSelectionSlots(store.furnitureForZone(zoneId.value), store.products)
     : [])
-  const activeSlot = computed(() => slots.value.find(slot => sameSlotTargets(slot, targetIds.value)) || slots.value[0] || null)
+  const activeSlot = computed(() => slots.value.find(slot => sameSlotTargets(slot, targetIds.value)) || null)
 
   async function ensureCanvas(): Promise<boolean> {
     if (!import.meta.client) return false
