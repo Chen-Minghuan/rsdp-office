@@ -16,27 +16,39 @@ const app = spawn(process.execPath, ['.output/server/index.mjs'], {
 
 const floorId = 'OFLR-SCHEME'
 const projectId = 'OPRJ-SCHEME'
+const projectId2 = 'OPRJ-SCHEME-OTHER'
 const zone = {
   id: 'ROOM', kind: 'zone', x: 0, y: 0, w: 6000, h: 4000, name: '副总办公室', zoneType: 'EXECUTIVE_OFFICE',
   reviewUnit: 'mm', reviewConfirmation: { status: 'CONFIRMED' }, evidenceKind: 'MANUAL',
   polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]],
+  spaceTemplateId: 'LSTPL-EXISTING', templateSpaceId: 'ROOM',
 }
 const furniture = {
   id: 'DESK', zoneId: zone.id, kind: 'furniture', x: 900, y: 700, w: 1500, h: 800, rotation: 0,
   furnitureTemplateId: 'desk-straight', layoutConfirmed: true, label: '办公桌',
 }
 const product = { id: 'SKU', variantId: 'SKU', rspuId: 'RSPU', name: '胡桃木办公桌', variant: '1400×700', price: 1250, widthMm: 1400, depthMm: 700 }
+const product2 = { rspuId: 'RSPU2', productName: '胡桃木边柜', retailPrice: 980, status: 'active', categoryPath: ['办公家具', '边柜'] }
 const catalog = [{ rspuId: 'RSPU', productName: product.name, retailPrice: 1250, status: 'active', categoryPath: ['办公家具', '办公桌'] }]
+const browseCatalog = [...catalog, product2]
 const selected = { ...furniture, productId: product.id, productSelection: { cartLineId: 'LINE', product } }
 const cartLine = { lineId: 'LINE', zoneId: zone.id, zoneName: zone.name, projectId: floorId, productId: product.id, qty: 1 }
-let canvas = { projectId: floorId, revision: 5, mode: 'design', designZoneId: zone.id, objects: [zone, selected], files: [], blank: false }
+let canvas = { projectId: floorId, revision: 5, mode: 'design', designZoneId: zone.id, objects: [zone, { ...selected, layoutConfirmed: false }], files: [], blank: false }
 let cart = [cartLine]
 let slot = 'A', otherSlot = null, confirmation = null, submitted = null, conceptSubmitted = null
 let confirmedSlot = null
-// 组合只用于产品方案的下拉应用；组合自身的新建/校验由 e2e:product-combos 覆盖，避免本专项依赖旧商品库前置。
-const bundle = {
-  bundleId: 'BUNDLE-SCHEME', name: '主管办公室组合', revision: 1,
-  items: [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1, name: product.name, variant: product.variant }],
+let bundleApiMissing = true
+const seededBundleId = 'BUNDLE-1'
+const bundles = new Map()
+let deleteFailures = 0
+let slowListGets = 0
+const bundleEvents = []
+const applyRequests = []
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+function seedBundle(bundleId, name) {
+  const row = { bundleId, name, revision: 1, items: [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1, name: product.name, variant: product.variant }] }
+  bundles.set(bundleId, row)
+  return row
 }
 let browser
 try {
@@ -56,15 +68,79 @@ try {
     const method = request.method()
     const ok = data => route.fulfill({ json: { code: 200, data } })
     if (path === '/api/v1/office/projects') {
-      return ok([{ projectId, name: '办公总部', customerRequirements: '深色木纹', floors: [{ projectId, floorId, name: '11F' }] }])
+      return ok([
+        { projectId, name: '办公总部', customerRequirements: '深色木纹', floors: [{ projectId, floorId, name: '11F' }] },
+        { projectId: projectId2, name: '第二办公区', customerRequirements: '', floors: [] },
+      ])
     }
     if (path === '/api/v1/products') return ok(catalog)
     if (path === '/api/v1/products/page') return ok({ rows: catalog, total: catalog.length, catalogTotal: catalog.length, activeTotal: catalog.length, page: 1, size: 20 })
     if (path === '/api/v1/office/workspace/shared-catalog') return ok({ workspaceEnabled: true, effectiveVisible: true })
-    if (path === '/api/v1/products/browse') return ok({ rows: catalog.map(shared => ({ local: null, shared })),
-      total: catalog.length, catalogTotal: catalog.length, activeTotal: catalog.length, localTotal: 0 })
+    if (path === '/api/v1/products/browse') return ok({ rows: browseCatalog.map(shared => ({ local: null, shared })),
+      total: browseCatalog.length, catalogTotal: browseCatalog.length, activeTotal: browseCatalog.length, localTotal: 0 })
     if (path.endsWith('/products/RSPU')) return ok({ variants: [{ variantId: 'SKU', displayName: product.variant, status: 'active' }] })
-    if (path.endsWith('/product-bundles')) return ok(bundle ? [bundle] : [])
+    if (path.endsWith('/products/RSPU2')) return ok({ variants: [{ variantId: 'SKU2', displayName: '浅胡桃', status: 'active' }] })
+    if (path === '/api/v1/office/favorites/folders') return ok([
+      { folderId: 'DEFAULT', name: '默认收藏夹', itemCount: 1, defaultFolder: true, selected: true },
+      { folderId: 'EMPTY-FOLDER', name: '空收藏夹', itemCount: 0, defaultFolder: false, selected: false },
+    ])
+    if (path === '/api/v1/office/favorites/product-ids') return ok(['RSPU'])
+    if (path === '/api/v1/office/favorites/items') {
+      const folderId = new URL(request.url()).searchParams.get('folderId')
+      return ok(folderId === 'EMPTY-FOLDER' ? [] : catalog)
+    }
+    if (path === `/api/v1/office/projects/${projectId}/favorites/product-ids`) return ok([])
+    if (path === `/api/v1/office/projects/${projectId}/favorites/items`) return ok([])
+    if (path === `/api/v1/office/projects/${projectId2}/favorites/product-ids`) return ok(['RSPU'])
+    if (path === `/api/v1/office/projects/${projectId2}/favorites/items`) return ok(catalog)
+    if (path.endsWith('/product-bundles')) {
+      if (bundleApiMissing) return route.fulfill({ status: 404, json: { message: 'No static resource api/v1/office/product-bundles' } })
+      const snapshot = JSON.parse(JSON.stringify([...bundles.values()]))
+      if (slowListGets > 0) {
+        slowListGets--
+        await delay(4000)
+      }
+      return ok(snapshot)
+    }
+    if (path.includes('/product-bundles/') && method === 'PUT') {
+      await delay(1000)
+      const body = request.postDataJSON()
+      const bundleId = path.split('/').at(-1)
+      for (const row of body.items.map(({ rspuId, variantId, quantity }) => ({ rspuId, variantId, quantity }))) {
+        if (row.rspuId === 'RSPU2') assert.deepEqual(row, { rspuId: 'RSPU2', variantId: 'SKU2', quantity: 1 })
+        else {
+          assert.equal(row.variantId, 'SKU')
+          assert.ok(row.quantity === 1 || row.quantity === 2, '组合数量只应为 1 或 2')
+        }
+      }
+      const stored = {
+        bundleId, name: body.name, revision: body.revision + 1,
+        items: body.items.map(item => ({
+          ...item,
+          name: item.rspuId === 'RSPU2' ? product2.productName : product.name,
+          variant: item.rspuId === 'RSPU2' ? '浅胡桃' : product.variant,
+        })),
+      }
+      bundles.set(bundleId, stored)
+      bundleEvents.push('save:' + bundleId + ':' + stored.revision)
+      return ok(stored)
+    }
+    if (path.includes('/product-bundles/') && method === 'DELETE') {
+      const bundleId = path.split('/').at(-1)
+      const revision = Number(new URL(request.url()).searchParams.get('revision'))
+      await delay(400)
+      if (deleteFailures > 0) {
+        deleteFailures--
+        bundleEvents.push('delete-fail:' + bundleId)
+        return route.fulfill({ status: 500, json: { message: '删除失败' } })
+      }
+      const stored = bundles.get(bundleId)
+      assert.ok(stored, '服务端组合已不存在，删除不应重复提交')
+      assert.equal(revision, stored.revision, '删除必须使用保存后的最新 revision')
+      bundles.delete(bundleId)
+      bundleEvents.push('delete:' + bundleId)
+      return ok(null)
+    }
     if (path.endsWith('/canvas')) {
       if (method === 'PUT') {
         const draft = request.postDataJSON()
@@ -113,13 +189,20 @@ try {
         cart = []
       } else {
         assert.equal(slot, 'B')
-        assert.deepEqual(body.items.map(({ rspuId, variantId, quantity }) => ({ rspuId, variantId, quantity })), [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1 }])
+        applyRequests.push(body.items.map(({ rspuId, variantId, quantity }) => ({ rspuId, variantId, quantity })))
         objects = [zone, selected]
         cart = [cartLine]
       }
       canvas = { ...canvas, objects, revision: canvas.revision + 1, schemeToken: 'TOKEN-' + (canvas.revision + 1) }
       confirmation = null
       return ok({ canvas, cart, scheme: { activeSlot: slot, alternativeSaved: !!otherSlot, confirmedSlot } })
+    }
+    if (path.endsWith('/module-recommendations')) {
+      return ok({
+        moduleId: furniture.id, zoneId: zone.id, canvasRevision: canvas.revision,
+        targetCategory: '办公桌', eligibleVariantCount: 1, sameModuleCount: 1, missingDimensions: 0,
+        candidates: [{ product: { ...product, imageUrl: null, colorPrimaryName: '胡桃色' }, tier: 'EXACT', fitRatio: 1, remainingWidthMm: 100, remainingDepthMm: 100, relevanceScore: 90, matchReason: '测试匹配' }],
+      })
     }
     if (path.endsWith('/proposal-confirmation')) {
       if (method === 'POST') {
@@ -191,7 +274,235 @@ try {
   await conceptDialog.getByRole('button', { name: '关闭效果预览' }).click()
   await conceptDialog.waitFor({ state: 'hidden' })
   const currentNav = page.getByRole('link', { name: '产品选型', exact: true })
-  assert.equal(await backgroundOf(page.getByRole('button', { name: '自动选品', exact: true })), await backgroundOf(currentNav))
+  const templateIdAfterReentry = await page.evaluate(() => {
+    const app = document.querySelector('#__nuxt').__vue_app__
+    const store = app.config.globalProperties.$pinia._s.get('office')
+    store.spaceTemplate = null
+    store.enterDesign('ROOM')
+    return store.zones[0]?.spaceTemplateId
+  })
+  assert.equal(templateIdAfterReentry, 'LSTPL-EXISTING', '空间内容未变、仅内存模板缺失时，进入排版不得轮换 spaceTemplateId，避免方案确认指纹无故失效')
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.syncState === 'saved'
+  })
+  const idAfterRealDelete = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = JSON.parse(JSON.stringify(store.zones[0]))
+    store.addObject({ ...zone, id: 'TMP-ZONE', name: '临时空间' })
+    store.deleteZone('TMP-ZONE')
+    store.enterDesign('ROOM')
+    return store.zones.find(item => item.id === 'ROOM')?.spaceTemplateId
+  })
+  assert.notEqual(idAfterRealDelete, 'LSTPL-EXISTING', '真实删除空间后必须重新生成模板 ID，不能复用旧 ID')
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.syncState === 'saved'
+  })
+  const templateAfterRefreshGeometryEdit = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    // 模拟刷新后模板尚未恢复：模板为空时直接修改空间轮廓
+    store.spaceTemplate = null
+    store.updateZonePolygon('ROOM', [[0, 0], [6000, 0], [6000, 3000], [0, 3000]])
+    store.confirmZone('ROOM')
+    store.enterDesign('ROOM')
+    return store.zones.find(item => item.id === 'ROOM')?.spaceTemplateId
+  })
+  assert.notEqual(templateAfterRefreshGeometryEdit, idAfterRealDelete, '刷新后模板尚未恢复时进行的几何编辑也必须轮换 spaceTemplateId')
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.syncState === 'saved'
+  })
+  assert.equal(await page.getByTestId('tab-style-recommendation').count(), 0, '产品方案不再显示顶级款式推荐页签')
+  assert.equal((await page.getByTestId('tab-product-selection').innerText()).trim(), '手动布局', '产品选型页签改名为手动布局')
+  assert.equal(await page.getByRole('button', { name: '自动选品', exact: true }).count(), 0, '自动选品按钮由排版步骤取代')
+  const stepLayout = page.getByTestId('scheme-step-layout')
+  const stepSelect = page.getByTestId('scheme-step-select')
+  await stepLayout.waitFor()
+  assert.equal(await stepSelect.getAttribute('aria-disabled'), 'true', '未确认排版时选品锁定')
+  await stepSelect.click({ force: true })
+  await page.getByText('请先完成第 1 步排版', { exact: false }).waitFor()
+  assert.equal(await page.getByRole('button', { name: '项目选品库', exact: true }).count(), 0, '排版步骤不显示选品来源')
+  assert.equal(await page.getByTestId('design-workflow-sidebar').getByRole('region', { name: '自选商品组合' }).count(), 0, '排版步骤不显示组合面板')
+  await page.getByRole('button', { name: '确认当前排版', exact: true }).click()
+  await page.getByRole('button', { name: '项目选品库', exact: true }).waitFor()
+  assert.equal(await stepSelect.getAttribute('aria-disabled'), 'false', '确认排版后选品解锁')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.furniturePlacement = { zoneId: 'ROOM', furnitureTemplateId: 'desk-straight' }
+  })
+  await stepLayout.click()
+  await stepSelect.click()
+  const placementAfterSelect = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').furniturePlacement)
+  assert.equal(placementAfterSelect, null, '进入选品步骤应取消未完成的家具摆放')
+  await page.getByRole('button', { name: '项目选品库', exact: true }).click()
+  assert.equal(await backgroundOf(page.getByRole('button', { name: '项目选品库', exact: true })), await backgroundOf(currentNav))
+  await page.getByTestId('tab-product-selection').click()
+  assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true', '来源内容显示时必须选中产品选型')
+  const schemeBundles = page.getByTestId('design-workflow-sidebar').getByRole('region', { name: '自选商品组合' })
+  await schemeBundles.waitFor()
+  const bundleError = schemeBundles.getByRole('alert')
+  await bundleError.getByText('当前服务暂未提供商品组合，更新服务后可重试。', { exact: false }).waitFor()
+  assert.doesNotMatch(await bundleError.innerText(), /\/api\/|https?:|404/)
+  assert.equal(await schemeBundles.getByRole('button', { name: '＋ 新建组合' }).isDisabled(), true)
+  assert.equal(await schemeBundles.evaluate(panel => panel.scrollWidth > panel.clientWidth), false)
+  const newButton = await schemeBundles.getByRole('button', { name: '＋ 新建组合' }).boundingBox()
+  const bounds = await schemeBundles.boundingBox()
+  assert.ok(newButton.x + newButton.width <= bounds.x + bounds.width)
+  if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-legacy-server.png' })
+  bundleApiMissing = false
+  await bundleError.getByRole('button', { name: '重试' }).click()
+  await schemeBundles.getByText('将常用商品保存为组合', { exact: false }).waitFor()
+  // 商品库页的组合面板已由上游 ProductComboPanel 接管；这里通过页面内请求预置组合（走 mock 路由），再切来源重载面板
+  const seeded = await page.evaluate(async () => {
+    const response = await fetch('/api/v1/office/product-bundles/BUNDLE-1', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '主管办公室组合', revision: 0, items: [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1 }] }),
+    })
+    return response.status
+  })
+  assert.equal(seeded, 200, '预置组合应成功')
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
+  await page.getByTestId('scheme-favorites-panel').waitFor()
+  await page.getByRole('button', { name: '项目选品库', exact: true }).click()
+  await schemeBundles.waitFor()
+  const bundlePanel = schemeBundles
+  await bundlePanel.getByTestId('bundle-card').getByRole('button', { name: '展开组合', exact: true }).click()
+  await bundlePanel.locator('form.bundle-editor').waitFor({ state: 'visible' })
+  const activeBundleCard = bundlePanel.locator('[data-testid="bundle-card"].is-active')
+  assert.equal(await activeBundleCard.count(), 1, '展开组合只显示一张卡片')
+  await activeBundleCard.getByRole('button', { name: '重命名组合', exact: true }).waitFor()
+  await activeBundleCard.getByRole('button', { name: '删除', exact: true }).waitFor()
+  const nameBox = await activeBundleCard.locator('.bundle-select').boundingBox()
+  const renameBox = await activeBundleCard.getByRole('button', { name: '重命名组合', exact: true }).boundingBox()
+  const toggleBox = await activeBundleCard.getByRole('button', { name: '收起组合', exact: true }).boundingBox()
+  assert.ok(Math.abs(renameBox.y - nameBox.y) < 10, '重命名/删除应与组合名称同一行')
+  assert.ok(renameBox.x >= nameBox.x + nameBox.width && renameBox.x + renameBox.width <= toggleBox.x, '重命名/删除应位于名称与展开箭头之间')
+  assert.equal(await page.getByLabel('组合名称').count(), 0, '非重命名状态不重复显示组合名称输入框')
+  await activeBundleCard.getByRole('button', { name: '重命名组合', exact: true }).click()
+  assert.equal(await page.getByLabel('组合名称').evaluate(element => document.activeElement === element), true, '重命名按钮聚焦组合名称')
+  await page.getByLabel('组合名称').fill('主管办公室组合')
+  await page.getByText('组合已保存', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: '保存组合', exact: true }).count(), 0, '自动保存后移除保存按钮')
+  assert.equal(await page.getByRole('button', { name: '删除组合', exact: true }).count(), 0, '底部删除按钮移除')
+  assert.equal(await page.getByRole('button', { name: '关闭编辑', exact: true }).count(), 0, '关闭编辑按钮移除')
+  assert.equal(await page.getByRole('button', { name: '加入规格', exact: true }).count(), 0, '不再显示加入规格')
+  assert.equal(await page.getByRole('button', { name: '取消选规格', exact: true }).count(), 0, '不再显示取消选规格')
+  await activeBundleCard.getByRole('button', { name: '收起组合', exact: true }).click()
+  await bundlePanel.locator('form.bundle-editor').waitFor({ state: 'hidden' })
+  await bundlePanel.getByTestId('bundle-card').getByRole('button', { name: '展开组合', exact: true }).click()
+  await bundlePanel.locator('form.bundle-editor').waitFor({ state: 'visible' })
+  await bundlePanel.getByTestId('bundle-add-slot').waitFor()
+  await bundlePanel.getByTestId('bundle-add-slot').click()
+  await bundlePanel.locator('.bundle-product-options').getByRole('button', { name: '胡桃木办公桌', exact: true }).waitFor()
+  await bundlePanel.getByTestId('bundle-add-slot').click()
+  await bundlePanel.locator('.bundle-product-options').waitFor({ state: 'hidden' })
+  await bundlePanel.getByRole('button', { name: '＋ 创建新的组合', exact: true }).waitFor()
+  await bundlePanel.locator('.bundle-item-image').waitFor()
+  assert.equal(await bundlePanel.locator('.bundle-item-image').count(), 1, '组合卡片展示商品图片')
+  await bundlePanel.getByRole('button', { name: '收起商品', exact: true }).click()
+  await bundlePanel.locator('.bundle-items').waitFor({ state: 'hidden' })
+  assert.equal(await bundlePanel.locator('.bundle-item-image').isVisible(), true, '收起商品明细时图片区域保持显示')
+  await bundlePanel.getByRole('button', { name: '展开商品', exact: true }).click()
+  await bundlePanel.locator('.bundle-items').waitFor({ state: 'visible' })
+  if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/bundle-card.png' })
+  await activeBundleCard.getByRole('button', { name: '重命名组合', exact: true }).click()
+  await page.getByLabel('组合名称').fill('慢请求名称A')
+  await page.waitForTimeout(700)
+  await page.getByLabel('组合名称').fill('慢请求名称B')
+  await page.waitForTimeout(2800)
+  assert.equal(bundles.get(seededBundleId).name, '慢请求名称B', '慢保存请求期间的后续编辑必须排队保存，不能被旧响应覆盖')
+  // 方案页组合面板需要真实商品来源：新建组合 → 选商品 → 自动保存 → 删除
+  await bundlePanel.getByRole('button', { name: '＋ 新建组合', exact: true }).click()
+  const newBundleCard = bundlePanel.locator('[data-testid="bundle-card"].is-active')
+  await newBundleCard.getByRole('button', { name: '重命名组合', exact: true }).click()
+  await page.getByLabel('组合名称').fill('方案页新建组合')
+  await bundlePanel.getByText('组合已保存', { exact: true }).waitFor()
+  await newBundleCard.getByTestId('bundle-add-slot').click()
+  const productOptions = bundlePanel.locator('.bundle-product-options')
+  await productOptions.getByRole('button', { name: '胡桃木边柜', exact: true }).waitFor()
+  assert.equal(await productOptions.getByText('请先在商品库选择商品加入组合', { exact: false }).count(), 0, '方案页组合面板必须提供真实商品来源')
+  await productOptions.getByRole('button', { name: '胡桃木边柜', exact: true }).click()
+  for (let attempt = 0; attempt < 50 && ![...bundles.values()].some(row => row.name === '方案页新建组合' && row.items.length === 1); attempt++) await delay(100)
+  const createdBundle = [...bundles.values()].find(row => row.name === '方案页新建组合')
+  assert.ok(createdBundle, '新建组合应保存到服务端')
+  assert.deepEqual(createdBundle.items.map(({ rspuId, variantId, quantity }) => ({ rspuId, variantId, quantity })),
+    [{ rspuId: 'RSPU2', variantId: 'SKU2', quantity: 1 }], '从真实商品库加入的规格应保存到组合')
+  assert.equal(await newBundleCard.locator('.bundle-item-image').count(), 1)
+  page.once('dialog', dialog => dialog.accept())
+  await newBundleCard.getByRole('button', { name: '删除', exact: true }).click()
+  await bundlePanel.getByText('组合已删除', { exact: true }).waitFor()
+  await bundlePanel.getByTestId('bundle-card').filter({ hasText: '慢请求名称B' }).getByRole('button', { name: '展开组合', exact: true }).click()
+  await bundlePanel.locator('form.bundle-editor').waitFor({ state: 'visible' })
+  await activeBundleCard.getByRole('button', { name: '重命名组合', exact: true }).click()
+  await page.getByLabel('组合名称').fill('切换前保存')
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
+  await page.getByTestId('scheme-favorites-panel').waitFor()
+  await page.waitForTimeout(1400)
+  assert.equal(bundles.get(seededBundleId).name, '切换前保存', '600ms 内切换来源（面板卸载）也必须完成待保存内容')
+  await page.getByRole('button', { name: '项目选品库', exact: true }).click()
+  await schemeBundles.waitFor()
+  const schemeSourceAccent = await backgroundOf(currentNav)
+  await page.waitForFunction(expected => getComputedStyle(document.querySelector('[data-testid="tab-product-selection"]')).backgroundColor === expected, schemeSourceAccent)
+  if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-bundles.png' })
+  assert.equal(await page.getByText('产品选型 · 手动排版', { exact: false }).count(), 0, '项目选品库不再显示家具手动排版')
+  assert.equal(await page.getByRole('button', { name: '收藏', exact: true }).count(), 1, '产品选型提供统一收藏入口')
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
+  await page.getByTestId('tab-product-selection').click()
+  assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true', '来源内容显示时必须选中产品选型')
+  const schemeFavorites = page.getByTestId('scheme-favorites-panel')
+  await schemeFavorites.waitFor()
+  const projectFavoriteTab = schemeFavorites.getByRole('tab', { name: '项目收藏夹', exact: true })
+  const personalFavoriteTab = schemeFavorites.getByRole('tab', { name: '个人收藏夹', exact: true })
+  assert.equal(await projectFavoriteTab.getAttribute('aria-selected'), 'true', '收藏默认打开项目收藏夹')
+  await schemeFavorites.getByText('该项目还没有收藏的商品', { exact: false }).waitFor()
+  if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-project-favorites.png' })
+  await personalFavoriteTab.click()
+  await schemeFavorites.getByText('胡桃木办公桌', { exact: true }).waitFor()
+  if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-personal-favorites.png' })
+  assert.equal(await projectFavoriteTab.getAttribute('aria-selected'), 'false')
+  assert.equal(await personalFavoriteTab.getAttribute('aria-selected'), 'true')
+  await projectFavoriteTab.click()
+  await schemeFavorites.getByText('该项目还没有收藏的商品', { exact: false }).waitFor()
+  await schemeFavorites.getByRole('button', { name: '按收藏筛选推荐', exact: true }).click()
+  await page.getByLabel('匹配单位模块').selectOption('DESK')
+  await page.getByText('此收藏中暂无匹配当前家具的在售商品。', { exact: false }).waitFor()
+  await page.getByRole('button', { name: '款式推荐', exact: true }).click()
+  await page.getByLabel('匹配单位模块').selectOption('DESK')
+  await page.getByTestId('module-product-recommendations').getByText('胡桃木办公桌', { exact: true }).waitFor()
+  assert.equal(await page.getByText('此收藏中暂无匹配当前家具的在售商品。', { exact: false }).count(), 0, '直接点款式推荐不应保留收藏过滤')
+  assert.equal(await schemeBundles.count(), 0, '款式推荐隐藏组合面板')
+  assert.equal(await schemeFavorites.count(), 0, '款式推荐隐藏收藏面板')
+  // 按收藏筛选推荐必须使用当前查看的收藏夹/项目，而不是全部个人收藏或固定当前项目
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
+  await schemeFavorites.waitFor()
+  await personalFavoriteTab.click()
+  await schemeFavorites.getByRole('button', { name: /空收藏夹/ }).click()
+  await schemeFavorites.getByText('该收藏夹还没有商品', { exact: false }).waitFor()
+  await schemeFavorites.getByRole('button', { name: '按收藏筛选推荐', exact: true }).click()
+  await page.getByLabel('匹配单位模块').selectOption('DESK')
+  await page.getByText('此收藏中暂无匹配当前家具的在售商品。', { exact: false }).waitFor()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
+  await schemeFavorites.getByRole('button', { name: /全部收藏/ }).click()
+  await schemeFavorites.getByRole('button', { name: '按收藏筛选推荐', exact: true }).click()
+  await page.getByLabel('匹配单位模块').selectOption('DESK')
+  await page.getByTestId('module-product-recommendations').getByText('胡桃木办公桌', { exact: true }).waitFor()
+  assert.equal(await page.getByText('此收藏中暂无匹配当前家具的在售商品。', { exact: false }).count(), 0, '全部个人收藏应恢复推荐商品')
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
+  await projectFavoriteTab.click()
+  await schemeFavorites.getByLabel('选择项目').selectOption(projectId2)
+  await schemeFavorites.getByText('胡桃木办公桌', { exact: true }).waitFor()
+  await schemeFavorites.getByRole('button', { name: '按收藏筛选推荐', exact: true }).click()
+  await page.getByLabel('匹配单位模块').selectOption('DESK')
+  await page.getByTestId('module-product-recommendations').getByText('胡桃木办公桌', { exact: true }).waitFor()
+  assert.equal(await page.getByText('此收藏中暂无匹配当前家具的在售商品。', { exact: false }).count(), 0, '筛选应使用当前查看项目的收藏，而不是固定使用当前项目')
+  await stepLayout.click()
+  await page.getByText('产品选型 · 手动排版', { exact: false }).waitFor()
+  assert.equal(await page.getByRole('button', { name: '项目选品库', exact: true }).count(), 0, '排版步骤隐藏选品来源')
+  assert.equal(await schemeBundles.count(), 0, '返回排版后隐藏组合面板')
+  assert.equal(await schemeFavorites.count(), 0, '返回排版后隐藏收藏面板')
+  await stepSelect.click()
+  await page.getByRole('button', { name: '项目选品库', exact: true }).click()
   const plan = name => page.getByRole('button', { name: `Plan ${name}`, exact: true })
   await page.locator('button[aria-pressed=true]').filter({ hasText: 'Plan A' }).waitFor()
   // Plan B 按需创建：初始只有 Plan A 和「+」按钮
@@ -208,9 +519,32 @@ try {
   await plan('B').click()
   await page.getByText('已切换至 Plan B', { exact: true }).waitFor()
   assert.equal(cart.length, 0)
-  await page.getByLabel('选择商品组合').selectOption(bundle.bundleId)
-  await page.getByRole('button', { name: '应用组合' }).click()
+  await page.getByLabel('选择商品组合').selectOption(seededBundleId)
+  // 组合数量修改在保存完成前禁止应用，保存成功后必须按最新数量选品
+  const applyBundleButton = page.getByTestId('apply-bundle')
+  await schemeBundles.getByTestId('bundle-card').getByRole('button', { name: '展开组合', exact: true }).click()
+  await schemeBundles.locator('form.bundle-editor').waitFor({ state: 'visible' })
+  await page.getByLabel('胡桃木办公桌数量').fill('2')
+  await page.waitForTimeout(100)
+  assert.equal(await applyBundleButton.isDisabled(), true, '组合修改保存完成前不得应用组合')
+  await page.waitForFunction(() => !document.querySelector('[data-testid="apply-bundle"]').disabled)
+  assert.equal(bundles.get(seededBundleId).items[0].quantity, 2, '保存成功后服务端组合应为新数量')
+  const applyCount = applyRequests.length
+  await applyBundleButton.click()
   await page.getByText('已更新当前房间选品，剩余 0 件家具待选').waitFor()
+  assert.equal(applyRequests.length, applyCount + 1)
+  assert.deepEqual(applyRequests.at(-1), [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 2 }], '应用组合必须按保存后的最新数量选品')
+  // 恢复数量为 1 并重新应用，后续流程按 1 件家具验收
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: '清空选品' }).click()
+  await page.getByText('已清空当前房间选品').waitFor()
+  await page.getByLabel('胡桃木办公桌数量').fill('1')
+  for (let attempt = 0; attempt < 50 && bundles.get(seededBundleId).items[0].quantity !== 1; attempt++) await delay(100)
+  assert.equal(bundles.get(seededBundleId).items[0].quantity, 1, '恢复数量应保存成功')
+  await page.waitForFunction(() => !document.querySelector('[data-testid="apply-bundle"]').disabled)
+  await applyBundleButton.click()
+  await page.getByText('已更新当前房间选品，剩余 0 件家具待选').waitFor()
+  assert.deepEqual(applyRequests.at(-1), [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1 }])
   await page.getByRole('link', { name: '去项目清单确认' }).click()
   // 有 Plan B 但未确认方案选择：横幅展示两个方案的家具对比，确认方案被预检查拦截
   const choiceBanner = page.getByTestId('proposal-scheme-choice-issues')
@@ -268,6 +602,102 @@ try {
   await page.getByRole('button', { name: '关闭 3D 预览' }).click()
   await whiteModel.waitFor({ state: 'hidden' })
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-desktop.png' })
+  await page.goto(schemeUrl)
+  await page.getByTestId('product-scheme').waitFor()
+  await page.getByRole('button', { name: '项目选品库', exact: true }).click()
+  const deletePanel = page.getByTestId('design-workflow-sidebar').getByRole('region', { name: '自选商品组合' })
+  await deletePanel.waitFor()
+  await deletePanel.getByTestId('bundle-card').getByRole('button', { name: '展开组合', exact: true }).click()
+  await deletePanel.getByRole('button', { name: '重命名组合', exact: true }).click()
+  await page.getByLabel('组合名称').fill('删除竞态名称')
+  await page.waitForTimeout(700)
+  page.once('dialog', dialog => dialog.accept())
+  await deletePanel.getByRole('button', { name: '删除', exact: true }).click()
+  await deletePanel.getByText('组合已删除', { exact: true }).waitFor()
+  assert.equal(await page.getByLabel('选择商品组合').count(), 0, '删除唯一组合后选择框应消失，不得再应用已删除组合')
+  await page.waitForTimeout(1500)
+  assert.equal(await page.getByLabel('选择商品组合').count(), 0, '删除后晚到的保存响应不得复活组合')
+  assert.equal(await deletePanel.getByTestId('bundle-card').count(), 0, '面板也不得复活已删除组合')
+  const seedEvents = bundleEvents.filter(event => event.includes(seededBundleId))
+  const deleteEventIndex = seedEvents.indexOf('delete:' + seededBundleId)
+  assert.ok(deleteEventIndex > 0 && seedEvents[deleteEventIndex - 1].startsWith('save:' + seededBundleId), '删除必须在在途保存完成后串行执行，并使用最新 revision')
+  assert.equal(deleteEventIndex, seedEvents.length - 1, '删除后不得再有晚到的保存写入服务端组合')
+  assert.equal(bundles.has(seededBundleId), false, '删除后晚到的保存响应不得复活服务端组合')
+  // 删除失败必须恢复可保存状态
+  seedBundle('BUNDLE-RECOVER', '可恢复组合')
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
+  await page.getByTestId('scheme-favorites-panel').waitFor()
+  await page.getByRole('button', { name: '项目选品库', exact: true }).click()
+  await deletePanel.waitFor()
+  await deletePanel.getByTestId('bundle-card').getByRole('button', { name: '展开组合', exact: true }).click()
+  await deletePanel.getByRole('button', { name: '重命名组合', exact: true }).click()
+  await page.getByLabel('组合名称').fill('删除失败前保存')
+  for (let attempt = 0; attempt < 50 && bundles.get('BUNDLE-RECOVER')?.name !== '删除失败前保存'; attempt++) await delay(100)
+  assert.equal(bundles.get('BUNDLE-RECOVER').name, '删除失败前保存', '删除前组合应已保存')
+  deleteFailures = 1
+  page.once('dialog', dialog => dialog.accept())
+  await deletePanel.getByRole('button', { name: '删除', exact: true }).click()
+  await deletePanel.getByRole('alert').getByText('暂时无法删除商品组合，请重试。', { exact: false }).waitFor()
+  assert.equal(await deletePanel.getByRole('button', { name: '删除', exact: true }).count(), 1, '删除失败后仍保留删除入口')
+  await deletePanel.getByRole('button', { name: '重命名组合', exact: true }).click()
+  await page.getByLabel('组合名称').fill('删除失败后仍可保存')
+  for (let attempt = 0; attempt < 50 && bundles.get('BUNDLE-RECOVER')?.name !== '删除失败后仍可保存'; attempt++) await delay(100)
+  assert.equal(bundles.get('BUNDLE-RECOVER').name, '删除失败后仍可保存', '删除失败后必须恢复可保存状态，后续编辑仍能自动保存')
+  page.once('dialog', dialog => dialog.accept())
+  await deletePanel.getByRole('button', { name: '删除', exact: true }).click()
+  await deletePanel.getByText('组合已删除', { exact: true }).waitFor()
+  assert.equal(bundles.has('BUNDLE-RECOVER'), false, '删除失败恢复后仍可正常删除')
+  // 慢列表响应不得覆盖保存后的最新组合列表
+  seedBundle('BUNDLE-SLOW', '慢列表组合')
+  slowListGets = 1
+  await page.goto(schemeUrl)
+  await page.getByTestId('product-scheme').waitFor()
+  const slowPanel = page.getByTestId('design-workflow-sidebar').getByRole('region', { name: '自选商品组合' })
+  await slowPanel.waitFor()
+  await slowPanel.getByTestId('bundle-card').filter({ hasText: '慢列表组合' }).getByRole('button', { name: '展开组合', exact: true }).click()
+  await slowPanel.getByRole('button', { name: '重命名组合', exact: true }).click()
+  await page.getByLabel('组合名称').fill('慢列表后保存')
+  for (let attempt = 0; attempt < 50 && bundles.get('BUNDLE-SLOW')?.name !== '慢列表后保存'; attempt++) await delay(100)
+  await page.waitForTimeout(3000)
+  assert.equal(await page.getByLabel('选择商品组合').count(), 1, '慢列表响应不得覆盖保存后的最新组合列表')
+  assert.equal(await page.getByLabel('选择商品组合').locator('option').filter({ hasText: '慢列表后保存' }).count(), 1, '慢列表响应不得覆盖保存后的最新组合名称')
+  // 两步流程：排版失效、清空家具、切换页签后都必须重新校验并回退到第 1 步
+  const stepMessageText = '排版已变更或失效，请重新确认第 1 步排版'
+  await page.getByRole('button', { name: '项目选品库', exact: true }).waitFor()
+  await page.evaluate(() => {
+    document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').unconfirmLayout('ROOM')
+  })
+  await page.getByText(stepMessageText, { exact: false }).waitFor()
+  assert.equal(await page.getByTestId('scheme-step-select').getAttribute('aria-pressed'), 'false', '排版失效后必须回退到第 1 步')
+  assert.equal(await page.getByRole('button', { name: '项目选品库', exact: true }).count(), 0, '排版失效后不得继续显示选品来源')
+  await page.evaluate(() => {
+    document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').confirmLayout('ROOM')
+  })
+  await page.getByTestId('scheme-step-select').click()
+  await page.getByRole('button', { name: '项目选品库', exact: true }).waitFor()
+  // 切到自动布局页签期间排版失效，再切回手动布局必须重新门控
+  await page.getByTestId('tab-auto-layout').click()
+  await page.evaluate(() => {
+    document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').unconfirmLayout('ROOM')
+  })
+  await page.getByTestId('tab-product-selection').click()
+  await page.getByText(stepMessageText, { exact: false }).waitFor()
+  assert.equal(await page.getByTestId('scheme-step-select').getAttribute('aria-pressed'), 'false', '切换页签后不得沿用残留的选品步骤')
+  assert.equal(await page.getByRole('button', { name: '项目选品库', exact: true }).count(), 0, '切换页签回退后不得显示选品来源')
+  await page.getByTestId('scheme-step-select').click({ force: true })
+  assert.equal(await page.getByRole('button', { name: '项目选品库', exact: true }).count(), 0, '残留选品状态不能绕过排版门控')
+  // 清空家具后排版自动失效，步骤回退
+  await page.evaluate(() => {
+    document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').confirmLayout('ROOM')
+  })
+  await page.getByTestId('scheme-step-select').click()
+  await page.getByRole('button', { name: '项目选品库', exact: true }).waitFor()
+  await page.evaluate(() => {
+    document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').clearFurniture('ROOM')
+  })
+  await page.getByText(stepMessageText, { exact: false }).waitFor()
+  assert.equal(await page.getByTestId('scheme-step-select').getAttribute('aria-pressed'), 'false', '清空排版后必须回退到第 1 步')
+  assert.equal(await page.getByRole('button', { name: '项目选品库', exact: true }).count(), 0, '清空排版后不得显示选品来源')
   await page.setViewportSize({ width: 600, height: 860 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-narrow.png' })
