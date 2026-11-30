@@ -3,6 +3,7 @@ import { authEnabled } from '~/composables/useAuth'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { createUuid } from '~/utils/uuid'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
+import { localProductId } from '~/utils/catalogProductReference'
 import type {
   ConfirmQuotationRequest,
   ProjectQuotationMatch,
@@ -46,7 +47,7 @@ interface QuotationDraft {
   pricingValue: number
   pricingLabel: string
   generatedAt: string
-  rows: QuotationRecordLine[]
+  rows: Array<QuotationRecordLine & { expectedLocalReferencePrice?: number, expectedDisplayPrice?: number }>
   fees: QuotationFee[]
   goodsTotal: number
   feeTotal: number
@@ -302,7 +303,7 @@ function openConfirmation() {
       }
     }
     const normalized = normalizedFees()
-    const frozenRows: QuotationRecordLine[] = rows.value.map(row => ({
+    const frozenRows: QuotationDraft['rows'] = rows.value.map(row => ({
       floorId: row.floorId,
       floorName: row.floorName,
       zoneId: row.zoneId,
@@ -317,6 +318,9 @@ function openConfirmation() {
       unitPrice: row.unitPrice,
       subtotal: row.subtotal,
       issue: row.line.issue,
+      expectedLocalReferencePrice: localProductId(row.line.rspuId || '') ? row.line.unitPrice ?? undefined : undefined,
+      expectedDisplayPrice: row.line.requiresPriceVerification && !localProductId(row.line.rspuId || '')
+        ? row.line.unitPrice ?? undefined : undefined,
     }))
     const goodsTotal = roundMoney(frozenRows.reduce((sum, row) => sum + (row.subtotal || 0), 0))
     const feeTotal = roundMoney(normalized.reduce((sum, fee) => sum + (fee.amount || 0), 0))
@@ -382,6 +386,8 @@ function draftPayload(active: QuotationDraft): ConfirmQuotationRequest {
       productId: row.productId,
       qty: row.qty,
       unitPrice: row.issue ? null : row.unitPrice,
+      expectedLocalReferencePrice: row.expectedLocalReferencePrice,
+      expectedDisplayPrice: row.expectedDisplayPrice,
     })),
   }
 }
@@ -464,6 +470,10 @@ const rows = computed<QuotationTableRow[]>(() => {
 })
 
 const missingPriceLines = computed(() => rows.value.filter(row => row.line.issue).length)
+const missingLocalPrices = computed(() => rows.value.filter(row =>
+  localProductId(row.line.rspuId || '') && row.line.issue).length)
+const missingPublicPrices = computed(() => rows.value.some(row =>
+  row.line.requiresPriceVerification && !localProductId(row.line.rspuId || '') && row.line.issue))
 const goodsTotal = computed(() => roundMoney(rows.value.reduce((sum, row) => sum + (row.subtotal || 0), 0)))
 const feeTotal = computed(() => roundMoney(fees.value.reduce((sum, fee) => sum + (Number(fee.amount) || 0), 0)))
 const grandTotal = computed(() => roundMoney(goodsTotal.value + feeTotal.value))
@@ -474,6 +484,7 @@ function amount(n: number | null | undefined) {
 }
 
 function modeLabel() {
+  if (authEnabled) return '按商品来源计价'
   return mode.value === 'MARGIN' ? `毛利率 ${marginPercent.value}%` : `系数 ${coefficient.value}`
 }
 </script>
@@ -534,7 +545,7 @@ function modeLabel() {
             </select>
           </label>
           <div class="flex flex-wrap items-end gap-2">
-            <div role="group" aria-label="报价口径" class="inline-flex border border-line">
+            <div v-if="!authEnabled" role="group" aria-label="报价口径" class="inline-flex border border-line">
               <button
                 type="button"
                 class="px-3 py-1.5 text-sm"
@@ -548,11 +559,11 @@ function modeLabel() {
                 @click="mode = 'MARGIN'; loadPreview()"
               >毛利率</button>
             </div>
-            <label v-if="mode === 'COEFFICIENT'" class="text-xs text-muted">
+            <label v-if="!authEnabled && mode === 'COEFFICIENT'" class="text-xs text-muted">
               系数
               <input v-model.number="coefficient" type="number" min="0.01" max="100" step="0.01" class="ml-1 w-24 border border-line px-2 py-1.5 text-sm text-ink" aria-label="报价系数">
             </label>
-            <label v-else class="text-xs text-muted">
+            <label v-else-if="!authEnabled" class="text-xs text-muted">
               毛利率（%）
               <input v-model.number="marginPercent" type="number" min="1" max="99" step="1" class="ml-1 w-24 border border-line px-2 py-1.5 text-sm text-ink" aria-label="毛利率百分比">
             </label>
@@ -594,7 +605,7 @@ function modeLabel() {
       </section>
 
       <p v-if="missingPriceLines" class="mb-3 border border-line bg-cream px-3 py-2 text-xs text-muted">
-        有 {{ missingPriceLines }} 行缺少出厂价或商品已不可用，已从商品金额中排除并在明细中标注，需到商品库补齐后再试算。
+        有 {{ missingPriceLines }} 行暂无可用价格或商品已不可用。请查看明细，补齐价格或重新选品后再试算。
       </p>
 
       <div class="flex-1 border border-line bg-white">
@@ -606,14 +617,14 @@ function modeLabel() {
                 <th class="px-4 py-2 font-medium">楼层 / 空间</th>
                 <th class="px-4 py-2 font-medium">规格</th>
                 <th class="px-4 py-2 text-right font-medium">数量</th>
-                <th class="px-4 py-2 text-right font-medium">出厂价</th>
+                <th v-if="!authEnabled" class="px-4 py-2 text-right font-medium">出厂价</th>
                 <th class="px-4 py-2 text-right font-medium">成交单价</th>
                 <th class="px-4 py-2 text-right font-medium">小计</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-if="loading && !rows.length"><td colspan="7" class="px-4 py-6 text-center text-xs text-muted">试算中…</td></tr>
-              <tr v-else-if="!rows.length"><td colspan="7" class="px-4 py-6 text-center text-xs text-muted">该项目还没有可报价的商品：请先在楼层画布中确认空间并选择商品。</td></tr>
+              <tr v-if="loading && !rows.length"><td :colspan="authEnabled ? 6 : 7" class="px-4 py-6 text-center text-xs text-muted">试算中…</td></tr>
+              <tr v-else-if="!rows.length"><td :colspan="authEnabled ? 6 : 7" class="px-4 py-6 text-center text-xs text-muted">该项目还没有可报价的商品：请先在楼层画布中确认空间并选择商品。</td></tr>
               <tr v-for="row in rows" :key="row.key" class="border-b border-line last:border-b-0">
                 <td class="px-4 py-2">
                   <div class="flex items-center gap-3">
@@ -646,7 +657,7 @@ function modeLabel() {
                   >
                   <span v-else class="tabular-nums">{{ row.qty }}</span>
                 </td>
-                <td class="px-4 py-2 text-right tabular-nums">{{ amount(row.line.factoryPrice) }}</td>
+                <td v-if="!authEnabled" class="px-4 py-2 text-right tabular-nums">{{ amount(row.line.factoryPrice) }}</td>
                 <td class="px-4 py-2 text-right">
                   <input
                     v-if="overrides[row.key] && !row.line.issue"
@@ -677,7 +688,7 @@ function modeLabel() {
                     <button type="button" class="border border-line px-2 py-1 text-xs text-muted hover:text-red-700" :aria-label="`删除费用 ${index + 1}`" @click="removeFee(index)">删除</button>
                   </div>
                 </td>
-                <td colspan="2" class="px-4 py-2 text-right">
+                <td :colspan="authEnabled ? 1 : 2" class="px-4 py-2 text-right">
                   <input
                     v-model.number="fee.amount"
                     type="number"
@@ -691,7 +702,7 @@ function modeLabel() {
                 <td class="px-4 py-2 text-right tabular-nums">{{ amount(fee.amount) }}</td>
               </tr>
               <tr class="border-b border-line bg-[#faf7f3]">
-                <td colspan="7" class="px-4 py-2">
+                <td :colspan="authEnabled ? 6 : 7" class="px-4 py-2">
                   <button type="button" class="border border-line bg-white px-3 py-1.5 text-xs text-bronze-dark" @click="addFee">＋ 添加其他费用</button>
                 </td>
               </tr>
@@ -706,6 +717,8 @@ function modeLabel() {
             <span>商品小计 <span class="font-semibold text-ink tabular-nums">{{ amount(goodsTotal) }}</span></span>
             <span>费用合计 <span class="tabular-nums">{{ amount(feeTotal) }}</span></span>
             <span v-if="missingPriceLines" class="text-red-700">缺价 {{ missingPriceLines }} 行</span>
+            <span v-if="missingLocalPrices" class="text-red-700">本地商品参考价待补</span>
+            <span v-if="missingPublicPrices" class="text-red-700">公共商品展示价待授权</span>
           </div>
           <div class="flex items-center gap-3">
             <div class="flex items-baseline gap-2">
@@ -715,19 +728,20 @@ function modeLabel() {
             <button
               type="button"
               class="bg-bronze px-4 py-2 text-sm text-white disabled:opacity-50"
-              :disabled="!rows.length || loading || confirmationsLoading || blockedFloors.length > 0"
+              :disabled="!rows.length || loading || confirmationsLoading || blockedFloors.length > 0 || missingLocalPrices > 0 || missingPublicPrices"
               @click="openConfirmation"
             >确认报价</button>
           </div>
         </div>
       </div>
 
-      <p v-if="preview" class="mt-2 text-xs text-muted">试算时间：{{ preview.generatedAt }} · 口径 {{ preview.pricingMode }} = {{ preview.pricingValue }}（出厂价来自主项目本厂报价；未确认的手填调整仅本页有效，确认后随报价快照保存）</p>
+      <p v-if="preview" class="mt-2 text-xs text-muted">试算时间：{{ preview.generatedAt }} · 本地商品使用规格参考价，公共商品使用授权展示价。确认后保存当时的成交价。</p>
 
       <QuotationPreviewDialog
         v-if="draft"
         :project-name="draft.projectName"
         :pricing-label="draft.pricingLabel"
+        :show-cost="!authEnabled"
         :generated-at="draft.generatedAt"
         :rows="draft.rows"
         :fees="draft.fees"

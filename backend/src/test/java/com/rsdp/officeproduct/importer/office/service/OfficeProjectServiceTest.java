@@ -1,5 +1,6 @@
 package com.rsdp.officeproduct.importer.office.service;
 
+import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
@@ -171,7 +172,7 @@ class OfficeProjectServiceTest {
         workspaceLocks = mock(OfficeWorkspaceLockMapper.class);
         when(workspaceLocks.lockWorkspace(anyString())).thenReturn(1);
         service = new OfficeProjectService(projectMapper, floorMapper, memberMapper, userMapper, access,
-            auditService, new ObjectMapper(), cartMapper, catalogGateway, sharedCatalogService, confirmationMapper,
+            auditService, new ObjectMapper(), cartMapper, new QuotationCatalog(catalogGateway, mock(LocalOfficeProductCatalog.class), mock(OfficeCatalogLinks.class), sharedCatalogService), sharedCatalogService, confirmationMapper,
             canvasMapper, workspaceLocks);
     }
 
@@ -317,7 +318,7 @@ class OfficeProjectServiceTest {
         when(catalogGateway.retailPrices("full", java.util.Set.of("V-1", "V-2", "V-3", "MISSING")))
             .thenReturn(Map.of("V-1", new BigDecimal("100"), "V-2", new BigDecimal("50"), "V-3", new BigDecimal("10")));
 
-        var result = budgetService().listProjects();
+        var result = service.listProjects();
 
         var headquarters = project(result, first.getProjectId());
         assertEquals(new BigDecimal("350"), budgetTotal(headquarters));
@@ -330,7 +331,7 @@ class OfficeProjectServiceTest {
     @Test void listsZeroBudgetForProjectsWithoutCartItems() {
         var created = service.createProject(request("空项目", List.of("一层")));
 
-        var project = project(budgetService().listProjects(), created.getProjectId());
+        var project = project(service.listProjects(), created.getProjectId());
 
         assertEquals(BigDecimal.ZERO, budgetTotal(project));
         assertEquals("COMPLETE", budgetStatus(project));
@@ -343,7 +344,7 @@ class OfficeProjectServiceTest {
         when(catalogGateway.retailPrices("full", java.util.Set.of("V-1")))
             .thenThrow(new BusinessException("批量查价不可用"));
 
-        var project = project(budgetService().listProjects(), created.getProjectId());
+        var project = project(service.listProjects(), created.getProjectId());
 
         assertNull(budgetTotal(project));
         assertEquals("UNAVAILABLE", budgetStatus(project));
@@ -831,6 +832,14 @@ class OfficeProjectServiceTest {
         order.verify(floorMapper).selectById(fixture.floorId());
     }
 
+    @Test void floorReferenceImageRequiresReadPermissionAndARegisteredImage() {
+        var fixture = projectWithFloor();
+        var requested = "/uploads/images/unregistered.png";
+        var error = assertThrows(BusinessException.class, () -> service.floorReferenceImage(fixture.floorId(), requested));
+        assertEquals("当前楼层没有这张参考图", error.getMessage());
+        verify(access).requireFloorPermission(fixture.floorId(), OfficeProjectPermission.READ);
+    }
+
     @Test void updateFloorReferencesWithNullOrEmptyListClearsImages() {
         var fixture = projectWithFloor();
         service.updateFloorReferences(fixture.projectId(), fixture.floorId(),
@@ -1078,22 +1087,6 @@ class OfficeProjectServiceTest {
         assertEquals(2, result.size());
         assertTrue(result.stream().allMatch(user -> !user.getUserId().equals("USR-3")));
         assertEquals("alpha", result.get(0).getUsername());
-    }
-
-    private OfficeProjectService budgetService() {
-        try {
-            return OfficeProjectService.class.getConstructor(
-                OfficeDesignProjectMapper.class, OfficeDesignFloorMapper.class, OfficeProjectMemberMapper.class,
-                OfficeUserMapper.class, OfficeProjectAccessService.class, OfficeAuditService.class, ObjectMapper.class,
-                OfficeCartMapper.class, RsdpCatalogGateway.class, SharedCatalogService.class,
-                OfficeProposalConfirmationMapper.class, OfficeCanvasMapper.class, OfficeWorkspaceLockMapper.class
-            ).newInstance(projectMapper, floorMapper, memberMapper, userMapper, access, auditService, new ObjectMapper(),
-                cartMapper, catalogGateway, sharedCatalogService, confirmationMapper, canvasMapper, workspaceLocks);
-        } catch (NoSuchMethodException missingBudgetDependencies) {
-            throw new AssertionError("项目服务尚未提供购物车预算聚合依赖", missingBudgetDependencies);
-        } catch (ReflectiveOperationException failed) {
-            throw new AssertionError("无法构造带预算聚合能力的项目服务", failed);
-        }
     }
 
     private OfficeProjectDto project(List<OfficeProjectDto> projects, String projectId) {

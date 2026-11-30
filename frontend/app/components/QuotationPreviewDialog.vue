@@ -4,6 +4,7 @@ import type { QuotationFee, QuotationRecordLine } from '~/types/office'
 const props = defineProps<{
   projectName: string
   pricingLabel: string
+  showCost: boolean
   generatedAt: string
   rows: QuotationRecordLine[]
   fees: QuotationFee[]
@@ -108,7 +109,7 @@ function amount(value: number | null | undefined) {
                   <th class="border border-[#c8c8c8] px-2 py-2 font-medium">楼层 / 空间</th>
                   <th class="border border-[#c8c8c8] px-2 py-2 font-medium">规格</th>
                   <th class="border border-[#c8c8c8] px-2 py-2 text-right font-medium">数量</th>
-                  <th class="border border-[#c8c8c8] px-2 py-2 text-right font-medium">出厂价</th>
+                  <th v-if="showCost" class="border border-[#c8c8c8] px-2 py-2 text-right font-medium">出厂价</th>
                   <th class="border border-[#c8c8c8] px-2 py-2 text-right font-medium">成交单价</th>
                   <th class="border border-[#c8c8c8] px-2 py-2 text-right font-medium">小计</th>
                 </tr>
@@ -122,24 +123,24 @@ function amount(value: number | null | undefined) {
                   <td class="border border-[#c8c8c8] px-2 py-2">{{ row.floorName }} / {{ row.zoneName }}</td>
                   <td class="border border-[#c8c8c8] px-2 py-2">{{ row.variant || '—' }}</td>
                   <td class="border border-[#c8c8c8] px-2 py-2 text-right tabular-nums">{{ row.qty }}</td>
-                  <td class="border border-[#c8c8c8] px-2 py-2 text-right tabular-nums">{{ amount(row.factoryPrice) }}</td>
+                  <td v-if="showCost" class="border border-[#c8c8c8] px-2 py-2 text-right tabular-nums">{{ amount(row.factoryPrice) }}</td>
                   <td class="border border-[#c8c8c8] px-2 py-2 text-right tabular-nums">{{ amount(row.unitPrice) }}</td>
                   <td class="border border-[#c8c8c8] px-2 py-2 text-right tabular-nums">{{ amount(row.subtotal) }}</td>
                 </tr>
                 <tr v-for="(fee, index) in fees" :key="`${fee.name}-${index}`">
-                  <td class="border border-[#c8c8c8] px-2 py-2" colspan="6">{{ fee.name }}</td>
+                  <td class="border border-[#c8c8c8] px-2 py-2" :colspan="showCost ? 6 : 5">{{ fee.name }}</td>
                   <td class="border border-[#c8c8c8] px-2 py-2 text-right tabular-nums">{{ amount(fee.amount) }}</td>
                 </tr>
                 <tr class="bg-[#faf7f3] font-semibold">
-                  <td class="border border-[#c8c8c8] px-2 py-2" colspan="6">商品小计</td>
+                  <td class="border border-[#c8c8c8] px-2 py-2" :colspan="showCost ? 6 : 5">商品小计</td>
                   <td class="border border-[#c8c8c8] px-2 py-2 text-right tabular-nums">{{ amount(goodsTotal) }}</td>
                 </tr>
                 <tr class="bg-[#faf7f3] font-semibold">
-                  <td class="border border-[#c8c8c8] px-2 py-2" colspan="6">费用合计</td>
+                  <td class="border border-[#c8c8c8] px-2 py-2" :colspan="showCost ? 6 : 5">费用合计</td>
                   <td class="border border-[#c8c8c8] px-2 py-2 text-right tabular-nums">{{ amount(feeTotal) }}</td>
                 </tr>
                 <tr class="bg-[#f3f0ec] font-bold">
-                  <td class="border border-[#c8c8c8] px-2 py-2" colspan="6">商品报价合计</td>
+                  <td class="border border-[#c8c8c8] px-2 py-2" :colspan="showCost ? 6 : 5">商品报价合计</td>
                   <td class="border border-[#c8c8c8] px-2 py-2 text-right text-bronze-dark tabular-nums">{{ amount(grandTotal) }}</td>
                 </tr>
               </tbody>

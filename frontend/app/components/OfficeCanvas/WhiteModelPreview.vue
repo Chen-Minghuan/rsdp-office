@@ -38,7 +38,6 @@ const show = defineModel<boolean>('show', { default: false })
 const emit = defineEmits<{ (event: 'ai-render'): void; (event: 'locate', id: string): void }>()
 
 const store = useOfficeStore()
-const api = useOfficeApi()
 
 const activeZoneId = computed(() => props.zoneId || store.designZoneId || '')
 const zone = computed(() => store.zones.find(item => item.id === activeZoneId.value) || null)
@@ -53,7 +52,6 @@ const initError = ref('')
 const ready3d = ref(false)
 const selectedId = ref('')
 const hoverLabel = ref('')
-const productsError = ref('')
 const notice = ref('')
 const showProductSelector = ref(false)
 const finish = ref<'model' | RoomDecorTheme>('model')
@@ -884,9 +882,6 @@ watch(show, async value => {
     initError.value = ''; notice.value = ''; selectedId.value = ''
     finish.value = 'model'; photoView.value = 'overview'
     framedFloorKey = ''
-    if (store.products.length === 0) {
-      try { store.products = await api.loadProducts() } catch { productsError.value = '商品列表加载失败，仅影响商品信息展示与替换' }
-    }
     await nextTick()
     await init()
   } else dispose()
@@ -982,7 +977,7 @@ const legend = [
           </div>
           <OfficeCanvasSelectedFurniturePanel
             :item="selectedItem" :zone="zone" :readonly="inspectionOnly"
-            :products="store.products" :products-error="productsError"
+            :products="store.products" :catalog-status="store.catalogStatus" @retry-catalog="store.loadProductCatalog()"
             @rotate="rotateSelected" @replace-module="replaceModule"
             @change-product="showProductSelector = true" @locate="locateSelected" />
           <p v-if="selectedWorkstationSeat" class="text-[11px] text-muted" data-testid="white-model-paired-seat">{{ selectedWorkstationSeat.existingChairId ? '桌椅配套 · 已有独立座椅' : '默认配套办公椅 · 随工位一起移动、旋转' }}</p>

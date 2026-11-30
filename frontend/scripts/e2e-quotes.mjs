@@ -280,8 +280,48 @@ try {
   await dialog.getByRole('button', { name: '取消', exact: true }).click()
   matchResponse = null
 
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  const localLine = preview.floors[0].spaces[0].lines[0]
+  Object.assign(localLine, {
+    rspuId: 'OFFICE-LOCAL-P1', productName: '本地办公桌', factoryPrice: null, unitPrice: null, subtotal: null,
+    issue: '本地商品缺参考价，请先在商品资料中补齐',
+  })
+  await page.getByRole('button', { name: '重新试算', exact: true }).click()
+  await page.getByText('本地商品参考价待补', { exact: true }).waitFor()
+  assert.equal(await confirmButton.isDisabled(), true)
+
+  Object.assign(localLine, { unitPrice: 1280, subtotal: 1280, issue: null })
+  await page.getByRole('button', { name: '重新试算', exact: true }).click()
+  await page.getByText('本地商品参考价待补', { exact: true }).waitFor({ state: 'detached' })
+  await confirmButton.click()
+  await dialog.waitFor()
+  assert.match(await dialog.getByRole('row').filter({ hasText: '本地办公桌' }).innerText(), /¥1,280\.00/)
+  await dialog.getByRole('button', { name: '确认', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal(confirmBodies.at(-1).lines[0].expectedLocalReferencePrice, 1280)
+  assert.equal(confirmBodies.at(-1).lines[0].unitPrice, 1280)
+
+  Object.assign(localLine, {
+    rspuId: 'RSPU-2', productName: '公共目录办公桌', requiresPriceVerification: true, unitPrice: null, subtotal: null,
+    issue: '该规格暂无授权给本工作区的展示价',
+  })
+  await page.getByRole('button', { name: '重新试算', exact: true }).click()
+  await page.getByText('公共商品展示价待授权', { exact: true }).waitFor()
+  assert.equal(await confirmButton.isDisabled(), true)
+
+  Object.assign(localLine, { unitPrice: 1550, subtotal: 1550, issue: null })
+  await page.getByRole('button', { name: '重新试算', exact: true }).click()
+  await page.getByText('公共商品展示价待授权', { exact: true }).waitFor({ state: 'detached' })
+  await confirmButton.click()
+  await dialog.waitFor()
+  assert.match(await dialog.getByRole('row').filter({ hasText: '公共目录办公桌' }).innerText(), /¥1,550\.00/)
+  await dialog.getByRole('button', { name: '确认', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal(confirmBodies.at(-1).lines[0].expectedDisplayPrice, 1550)
+  assert.equal(confirmBodies.at(-1).lines[0].unitPrice, 1550)
+
   assert.deepEqual(errors, [])
-  console.log('报价 UI 通过：方案确认门禁（未确认/已失效禁用确认）、多项费用增删与合计、居中 Excel 预览、冻结草稿、下载/确认同载荷、取消与失败保留、窄屏可用、已确认版本识别。全部 API 模拟。')
+  console.log('报价 UI 通过：方案确认门禁（未确认/已失效禁用确认）、多项费用增删与合计、居中 Excel 预览、冻结草稿、下载/确认同载荷、取消与失败保留、窄屏可用、已确认版本识别、本地参考价、授权展示价、缺价提示。全部 API 模拟。')
 } catch (failure) {
   throw failure
 } finally {

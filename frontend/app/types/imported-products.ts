@@ -67,6 +67,7 @@ export interface ProductImportRecord {
 }
 
 export interface ProductVariant {
+  retailPrice?: number | null
   variantId: string
   displayName: string
   sizeCode: string | null

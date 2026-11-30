@@ -2,6 +2,7 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import com.rsdp.officeproduct.importer.office.dto.ConfirmProjectQuotationRequest;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationLatestDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationMatchDto;
@@ -46,6 +47,7 @@ public class ProjectQuotationService {
     private final OfficeProposalConfirmationService proposalConfirmations;
     private final OfficeDesignFloorMapper floorMapper;
     private final OfficeWorkspaceLockMapper floorLocks;
+    private final OfficeCatalogLinks links;
 
     @Transactional
     public ProjectQuotationPreviewDto preview(String projectId, String mode, BigDecimal value) {
@@ -68,6 +70,7 @@ public class ProjectQuotationService {
         OfficeDesignProject project = requireProjectAccess(projectId);
         lockProjectFloors(projectId);
         ProjectQuotationDraftBuilder.Draft draft = draftBuilder.build(project, request);
+        requireAvailablePrices(draft);
         Map<String, String> sources = requireConfirmedSchemes(draft, request);
         OfficeQuotation quotation = draft.quotation();
         quotation.setFeesJson(recordAssembler.writeFees(draft.fees()));
@@ -107,6 +110,7 @@ public class ProjectQuotationService {
         auditService.record("QUOTATION_CONFIRMED", "PROJECT", projectId,
             "quotationId=" + quotationId + "; revision=" + revision + "; total=" + quotation.getTotalAmount()
                 + "; lines=" + record.getLineCount() + "; missing=" + record.getMissingPriceLines());
+        if (links.usesOfficePrices()) hideCostBasis(record);
         return record;
     }
 
@@ -173,6 +177,24 @@ public class ProjectQuotationService {
                             List<QuotationFeeDto> fees) {
     }
 
+    @Transactional(readOnly = true)
+    public ProjectQuotationRecordDto draftForExport(String projectId, ConfirmProjectQuotationRequest request) {
+        ProjectQuotationDraftBuilder.Draft draft = draftBuilder.build(requireProjectAccess(projectId), request);
+        requireAvailablePrices(draft);
+        var record = recordAssembler.assemble(draft.quotation(), draft.rows(), draft.fees());
+        if (links.usesOfficePrices()) hideCostBasis(record);
+        return record;
+    }
+
+    private void requireAvailablePrices(ProjectQuotationDraftBuilder.Draft draft) {
+        for (OfficeQuotationLine row : draft.rows()) {
+            if (row.getIssue() != null && (row.getRspuId() == null || LocalProductReference.isLocal(row.getRspuId())
+                    || links.usesOfficePrices())) {
+                throw new BusinessException(row.getProductName() + "：" + row.getIssue());
+            }
+        }
+    }
+
     public ProjectQuotationRecordDto latest(String projectId) {
         accessService.requirePermission(projectId, OfficeProjectPermission.QUOTE_READ);
         OfficeQuotation quotation = findLatest(projectId, true);
@@ -181,16 +203,30 @@ public class ProjectQuotationService {
         }
         List<OfficeQuotationLine> rows = quotationLineMapper.findByQuotationId(quotation.getQuotationId());
         ProjectQuotationRecordDto record = recordAssembler.assemble(quotation, rows, recordAssembler.readFees(quotation.getFeesJson()));
-        if (!accessService.can(projectId, OfficeProjectPermission.MARGIN_READ)) {
-            record.setPricingMode(null);
-            record.setPricingValue(null);
+        if (links.usesOfficePrices()) {
+            hideCostBasis(record);
+        } else if (!accessService.can(projectId, OfficeProjectPermission.MARGIN_READ)) {
+            hideCostBasis(record);
             record.getLines().forEach(line -> {
-                line.setFactoryPrice(null);
                 line.setIssue(null);
             });
             record.setMissingPriceLines(null);
+        } else if (record.getLines().stream().anyMatch(line -> line.getFactoryPrice() != null)) {
+            try {
+                var hidden = links.hiddenRspuIds();
+                record.getLines().stream().filter(line -> line.getRspuId() != null && hidden.contains(line.getRspuId()))
+                    .forEach(line -> line.setFactoryPrice(null));
+            } catch (BusinessException unavailable) {
+                record.getLines().forEach(line -> line.setFactoryPrice(null));
+            }
         }
         return record;
+    }
+
+    private void hideCostBasis(ProjectQuotationRecordDto record) {
+        record.setPricingMode(null);
+        record.setPricingValue(null);
+        record.getLines().forEach(line -> line.setFactoryPrice(null));
     }
 
     /** 最近一条报价记录（任意状态）的时间信息；没有报价记录时返回 null。 */

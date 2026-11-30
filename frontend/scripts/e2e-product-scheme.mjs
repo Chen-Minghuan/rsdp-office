@@ -156,8 +156,21 @@ try {
   const spaceAccent = await backgroundOf(spaceActive)
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/space-design.png' })
   const schemeUrl = baseUrl + '/canvas?mode=design&view=products&zoneId=ROOM&floorId=' + floorId
-  await page.goto(schemeUrl)
-  await page.getByTestId('product-scheme').waitFor()
+  let releaseCatalog
+  const catalogGate = new Promise(resolve => { releaseCatalog = resolve })
+  await context.route('**/api/v1/office/products', async route => {
+    await catalogGate
+    return route.fulfill({ json: { code: 200, data: [] } })
+  }, { times: 1 })
+  try {
+    const catalogRequested = page.waitForRequest('**/api/v1/office/products')
+    await page.goto(schemeUrl)
+    await catalogRequested
+    await page.getByTestId('product-scheme').waitFor({ timeout: 5000 })
+    await page.getByTestId('office-design-canvas').waitFor({ timeout: 5000 })
+  } finally {
+    releaseCatalog()
+  }
   const schemeAccent = await backgroundOf(page.getByRole('button', { name: '选择', exact: true }))
   assert.equal(schemeAccent, spaceAccent, '两个设计页的选中工具应使用同一颜色')
   const schemeOutput = page.locator('.scheme-output')

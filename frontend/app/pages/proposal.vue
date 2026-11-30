@@ -3,6 +3,7 @@ import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { money } from '~/utils/helpers'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
+import { localProductId } from '~/utils/catalogProductReference'
 import { PRODUCTS } from '~/utils/sample'
 import type { CartItem, FurnitureObject, Product, ProjectQuotationLatest, ProjectQuotationRecord, ZoneObject } from '~/types/office'
 import type { RenderPreview } from '~/types/renderPreview'
@@ -60,7 +61,7 @@ const workspace = useWorkspaceStore()
 const { user } = useAuth()
 const route = useRoute()
 const router = useRouter()
-const selectedDetail = ref<Detail | null>(null)
+const detailSelection = ref<Detail | null>(null)
 // 效果图详情页签：3D 交互、AI 效果图与 2D 布局。
 const renderTab = ref<'model' | 'ai' | 'layout'>('ai')
 const demoConfirmed = ref(false)
@@ -155,6 +156,13 @@ function moduleTotal(module: ProposalModule) {
   return (module.product?.price || 0) * module.qty
 }
 
+function referenceAmount(total: number, hasProducts: boolean) {
+  if (hasProducts && !previewMode.value && store.catalogStatus !== 'ready') {
+    return store.catalogStatus === 'error' ? '暂不可用' : '加载中…'
+  }
+  return money(total)
+}
+
 // 与报价页 amount(grandTotal) 一致的金额格式
 function amount(n: number | null | undefined) {
   if (n === null || n === undefined || !Number.isFinite(Number(n))) return '—'
@@ -229,19 +237,31 @@ const spaces = computed<ProposalSpace[]>(() => {
     const key = item.zoneId || `cart-${item.zoneName || '未分区'}`
     const group = map.get(key) || { zoneId: key, name: item.zoneName || '未分区商品', category: '办公空间', status: '待确认' as const, note: '这些商品还没有绑定到已识别空间。', zone: null, modules: [], layoutObjects: [], total: 0, preview: false }
     const furniture = item.zoneId ? store.furnitureForZone(item.zoneId).find(entry => entry.productId === item.productId) || null : null
+    const snapshot = furniture?.productSelection?.product
     const product = findProduct(item.productId)
+      || (snapshot && localProductId(snapshot.rspuId || '') ? { ...snapshot, price: 0 } : null)
     const existing = group.modules.find(module => module.cartItem?.productId === item.productId || module.product?.id === item.productId)
     if (existing) {
       existing.qty += item.qty
       group.total += (product?.price || 0) * item.qty
     } else {
-      const module = createModule(item.id, product?.name || '未命名商品', product, item.qty, furniture, item)
+      const module = createModule(item.id, product?.name || item.productId, product, item.qty, furniture, item)
       group.modules.push(module)
       group.total += moduleTotal(module)
     }
     map.set(key, group)
   }
   return Array.from(map.values()).filter(space => space.modules.length || space.zone)
+})
+
+const selectedDetail = computed<Detail | null>(() => {
+  const detail = detailSelection.value
+  if (!detail) return null
+  const space = spaces.value.find(item => item.zoneId === detail.space.zoneId)
+  if (!space) return null
+  if (detail.kind !== 'module') return { ...detail, space }
+  const module = space.modules.find(item => item.key === detail.module.key)
+  return module ? { ...detail, space, module } : null
 })
 
 function latestRender(space: ProposalSpace) {
@@ -414,7 +434,7 @@ watch(() => store.workspaceId, () => {
   schemeBusyId.value = null
   confirmedSpaceIds.value = {}
   expandedSpaceIds.value = {}
-  selectedDetail.value = null
+  detailSelection.value = null
 })
 watch(() => [store.initialized, store.workspaceId, previewMode.value, spaces.value.map(space => space.zoneId).join(',')], () => { void loadRenderPreviews(); void loadSchemeStates() }, { immediate: true })
 
@@ -431,6 +451,8 @@ const groups = computed<ProposalGroup[]>(() => {
 })
 
 const totalModules = computed(() => spaces.value.reduce((sum, space) => sum + space.modules.reduce((subtotal, module) => subtotal + module.qty, 0), 0))
+const pendingPriceModules = computed(() => spaces.value.reduce((sum, space) =>
+  sum + space.modules.reduce((count, module) => count + (module.product && module.product.price <= 0 ? module.qty : 0), 0), 0))
 const totalPrice = computed(() => spaces.value.reduce((sum, space) => sum + space.total, 0))
 // 当前楼层的已确认报价行：仅使用 status 为 CONFIRMED 的报价记录；无确认报价或当前楼层无报价行时为 null
 const floorQuoteLines = computed(() => {
@@ -516,8 +538,8 @@ async function toggleSpace(group: ProposalGroup, space: ProposalSpace, event: Mo
 function roomDetailId(space: ProposalSpace) {
   return `${roomDetailIdPrefix}-${encodeURIComponent(space.zoneId)}`
 }
-function openDetail(detail: Detail) { selectedDetail.value = detail; renderTab.value = 'ai' }
-function closeDetail() { selectedDetail.value = null }
+function openDetail(detail: Detail) { detailSelection.value = detail; renderTab.value = 'ai' }
+function closeDetail() { detailSelection.value = null }
 
 // 3D 只读查看器的显隐跟随页签；只读，不发起 AI 生图，修改必须回到设计流程
 const modelViewerShow = computed({
@@ -770,7 +792,7 @@ function detailTitle(detail: Detail | null) {
         <section class="group-list"><div class="group-list-heading"><div><span class="section-kicker">FLOOR &amp; SPACE GROUPS</span><h2>空间分组</h2></div><span>{{ floorLabel() }} · {{ groups.length }} 个类别</span></div>
           <article v-for="group in groups" :key="group.id" class="group-card" :class="{ collapsed: !isGroupOpen(group) }">
             <div class="group-header-row">
-              <button type="button" class="group-header" @click="toggleGroup(group)"><span class="floor-badge" :title="group.floorLabel"><span class="w-full truncate px-0.5 text-center">{{ group.floorLabel }}</span></span><span class="group-name">{{ group.name }}</span><span class="group-chevron">{{ isGroupOpen(group) ? '▼' : '▶' }}</span><span class="group-meta">面积：{{ groupArea(group) }} <i>|</i> 金额：{{ money(groupTotal(group)) }} <i>|</i> {{ groupModules(group) }} 件商品</span><span class="group-status" :class="group.spaces.every(space => space.status === '已确认') ? 'is-confirmed' : 'is-pending'"><span></span>{{ group.spaces.every(space => space.status === '已确认') ? '已确认' : '待确认' }}</span></button>
+              <button type="button" class="group-header" @click="toggleGroup(group)"><span class="floor-badge" :title="group.floorLabel"><span class="w-full truncate px-0.5 text-center">{{ group.floorLabel }}</span></span><span class="group-name">{{ group.name }}</span><span class="group-chevron">{{ isGroupOpen(group) ? '▼' : '▶' }}</span><span class="group-meta">面积：{{ groupArea(group) }} <i>|</i> 金额：{{ referenceAmount(groupTotal(group), groupModules(group) > 0) }} <i>|</i> {{ groupModules(group) }} 件商品</span><span class="group-status" :class="group.spaces.every(space => space.status === '已确认') ? 'is-confirmed' : 'is-pending'"><span></span>{{ group.spaces.every(space => space.status === '已确认') ? '已确认' : '待确认' }}</span></button>
               <button v-if="canEdit" type="button" class="group-confirm-button" :class="group.spaces.every(space => space.status === '已确认') ? 'is-confirmed' : 'is-pending'" :disabled="group.spaces.every(space => space.status === '已确认')" @click="confirmGroup(group)"><AppIcon name="check" size="3" />{{ group.spaces.every(space => space.status === '已确认') ? '区域已确认' : '确认区域' }}</button>
             </div>
             <div v-if="isGroupOpen(group)" class="group-body">
@@ -784,7 +806,7 @@ function detailTitle(detail: Detail | null) {
                     <span class="space-row-chevron" aria-hidden="true">{{ isSpaceOpen(group, space) ? '▼' : '▶' }}</span>
                     <strong>{{ space.name }}</strong>
                     <span>{{ areaText(space.zone, space.preview) }}</span>
-                    <span>{{ money(space.total) }}</span>
+                    <span>{{ referenceAmount(space.total, space.modules.length > 0) }}</span>
                     <span>{{ space.modules.reduce((sum, module) => sum + module.qty, 0) }} 件商品</span>
                     <span class="space-row-status" :class="space.status === '已确认' ? 'is-confirmed' : 'is-pending'"><span></span>{{ space.status }}</span>
                   </button>
@@ -812,7 +834,7 @@ function detailTitle(detail: Detail | null) {
                           </button>
                         </div>
                         <div v-else class="product-grid-empty">当前空间还没有选择商品</div>
-                        <div class="preset-panel-foot"><span>{{ space.modules.reduce((sum, item) => sum + item.qty, 0) }} 件 · {{ money(space.total || 0) }}</span><small>点击商品查看详情</small></div>
+                        <div class="preset-panel-foot"><span>{{ space.modules.reduce((sum, item) => sum + item.qty, 0) }} 件 · {{ referenceAmount(space.total, space.modules.length > 0) }}</span><small>点击商品查看详情</small></div>
                       </div>
                       <div v-if="renderJobsFor(space).length" class="preset-panel render-panel">
                         <div class="preset-panel-title"><span>效果图</span><AppIcon name="arrowRight" size="3" /></div>
@@ -838,7 +860,12 @@ function detailTitle(detail: Detail | null) {
         </section>
       </section>
 
-      <aside class="proposal-aside"><div class="aside-card sticky-card"><div class="aside-title"><AppIcon name="documentText" size="4" /><span>方案摘要</span></div><div class="aside-summary"><span>楼层 / 类别</span><strong>{{ groups.length }}</strong></div><div class="aside-summary"><span>空间确认</span><strong>{{ confirmedSpaces }} / {{ spaces.length }}</strong></div><div class="aside-summary"><span>商品总数</span><strong>{{ totalModules }} 件</strong></div><div class="aside-summary"><span>参考金额</span><strong class="price">{{ money(totalPrice) }}</strong></div>
+      <aside class="proposal-aside"><div class="aside-card sticky-card"><div class="aside-title"><AppIcon name="documentText" size="4" /><span>方案摘要</span></div><div class="aside-summary"><span>楼层 / 类别</span><strong>{{ groups.length }}</strong></div><div class="aside-summary"><span>空间确认</span><strong>{{ confirmedSpaces }} / {{ spaces.length }}</strong></div><div class="aside-summary"><span>商品总数</span><strong>{{ totalModules }} 件</strong></div><div class="aside-summary"><span>{{ pendingPriceModules && totalPrice > 0 ? "已计价参考金额" : "参考金额" }}</span><strong class="price">{{ referenceAmount(totalPrice, totalModules > 0) }}</strong></div>
+          <div v-if="pendingPriceModules" class="aside-quote-hint incomplete">{{ pendingPriceModules }} 件待报价，金额未计入</div>
+          <div v-if="!previewMode && totalModules && store.catalogStatus === 'error'" class="aside-quote-hint incomplete">
+            <span role="status">商品目录暂时无法加载</span>
+            <button type="button" class="ml-2 underline" @click="store.loadProductCatalog()">重试</button>
+          </div>
           <div v-if="showFloorQuote" class="aside-summary" data-testid="floor-quote-total">
             <span>{{ floorQuoteIncomplete ? '最近确认的已报价商品小计' : '最近确认的楼层商品小计' }}</span>
             <strong class="price">{{ amount(floorQuoteTotal?.total) }}</strong>
@@ -856,8 +883,8 @@ function detailTitle(detail: Detail | null) {
     <div v-if="selectedDetail" class="detail-backdrop" @click.self="closeDetail"><aside class="detail-drawer" :class="{ 'layout-detail-dialog': selectedDetail.kind === 'layout' || selectedDetail.kind === 'render' }" role="dialog" aria-modal="true" :aria-label="detailTitle(selectedDetail)"><div class="detail-header"><div><span class="section-kicker">{{ selectedDetail.space.category }} · {{ selectedDetail.space.name }}</span><h2>{{ detailTitle(selectedDetail) }}</h2></div><button type="button" class="detail-close" aria-label="关闭详情" @click="closeDetail"><AppIcon name="close" size="5" /></button></div>
       <template v-if="selectedDetail.kind === 'requirement'"><div class="detail-hero blue"><AppIcon name="documentText" size="8" /><div><strong>空间需求说明</strong><span>{{ areaText(selectedDetail.space.zone, selectedDetail.space.preview) }} · {{ selectedDetail.space.status }}</span></div></div><dl class="detail-list"><div><dt>空间类别</dt><dd>{{ selectedDetail.space.category }}</dd></div><div><dt>空间用途</dt><dd>{{ selectedDetail.space.name }}</dd></div><div><dt>备注</dt><dd>{{ selectedDetail.space.note }}</dd></div></dl></template>
       <template v-else-if="selectedDetail.kind === 'layout'"><p class="layout-detail-hint">前一步的实际家具排版 · 按空间真实比例展示</p><div class="layout-plan-detail"><OfficeCanvasLayoutPlanPreview :zone="selectedDetail.space.zone" :furniture="selectedDetail.space.layoutObjects" :products="products" /></div><div class="detail-stat-grid"><div><span>家具件数</span><strong>{{ selectedDetail.space.layoutObjects.length }}</strong></div><div><span>空间面积</span><strong>{{ areaText(selectedDetail.space.zone, selectedDetail.space.preview) }}</strong></div></div></template>
-      <template v-else-if="selectedDetail.kind === 'products'"><div class="drawer-product-list"><button v-for="module in selectedDetail.space.modules" :key="module.key" type="button" class="drawer-product" @click="openDetail({ kind: 'module', space: selectedDetail.space, module })"><span class="drawer-product-art"><ProductImagePreview v-if="module.product?.imageUrl" :src="productImageUrl(module.product)" :alt="module.label" size="small" /><span v-else class="product-no-image">无图</span></span><span class="drawer-product-copy"><strong>{{ module.label }}</strong><small>{{ module.product?.variant || '未绑定商品规格' }}</small></span><span class="drawer-product-qty">× {{ module.qty }}</span><AppIcon name="arrowRight" size="3" /></button></div><div class="drawer-total"><span>空间参考金额</span><strong>{{ money(selectedDetail.space.total) }}</strong></div></template>
-      <template v-else-if="selectedDetail.kind === 'module'"><div class="detail-product-hero"><span class="large-product-art"><ProductImagePreview v-if="selectedDetail.module.product?.imageUrl" :src="productImageUrl(selectedDetail.module.product)" :alt="selectedDetail.module.label" size="large" /><span v-else class="product-no-image">暂无图片</span></span><div><h3>{{ selectedDetail.module.label }}</h3><p>{{ selectedDetail.module.product?.desc || '当前模块尚未绑定真实商品。' }}</p></div></div><dl class="detail-list"><div><dt>Variant</dt><dd>{{ selectedDetail.module.product?.variant || '待补充' }}</dd></div><div><dt>尺寸</dt><dd>{{ dimensionText(selectedDetail.module.product) }}</dd></div><div><dt>数量</dt><dd class="qty-control"><button type="button" @click="changeQty(selectedDetail.module, -1)">−</button><b>{{ selectedDetail.module.qty }}</b><button type="button" @click="changeQty(selectedDetail.module, 1)">＋</button></dd></div><div><dt>参考小计</dt><dd class="detail-price">{{ money(moduleTotal(selectedDetail.module)) }}</dd></div></dl></template>
+      <template v-else-if="selectedDetail.kind === 'products'"><div class="drawer-product-list"><button v-for="module in selectedDetail.space.modules" :key="module.key" type="button" class="drawer-product" @click="openDetail({ kind: 'module', space: selectedDetail.space, module })"><span class="drawer-product-art"><ProductImagePreview v-if="module.product?.imageUrl" :src="productImageUrl(module.product)" :alt="module.label" size="small" /><span v-else class="product-no-image">无图</span></span><span class="drawer-product-copy"><strong>{{ module.label }}</strong><small>{{ module.product?.variant || '未绑定商品规格' }}</small></span><span class="drawer-product-qty">× {{ module.qty }}</span><AppIcon name="arrowRight" size="3" /></button></div><div class="drawer-total"><span>空间参考金额</span><strong>{{ referenceAmount(selectedDetail.space.total, selectedDetail.space.modules.length > 0) }}</strong></div></template>
+      <template v-else-if="selectedDetail.kind === 'module'"><div class="detail-product-hero"><span class="large-product-art"><ProductImagePreview v-if="selectedDetail.module.product?.imageUrl" :src="productImageUrl(selectedDetail.module.product)" :alt="selectedDetail.module.label" size="large" /><span v-else class="product-no-image">暂无图片</span></span><div><h3>{{ selectedDetail.module.label }}</h3><p>{{ selectedDetail.module.product?.desc || '当前模块尚未绑定真实商品。' }}</p></div></div><dl class="detail-list"><div><dt>Variant</dt><dd>{{ selectedDetail.module.product?.variant || '待补充' }}</dd></div><div><dt>尺寸</dt><dd>{{ dimensionText(selectedDetail.module.product) }}</dd></div><div><dt>数量</dt><dd class="qty-control"><button type="button" @click="changeQty(selectedDetail.module, -1)">−</button><b>{{ selectedDetail.module.qty }}</b><button type="button" @click="changeQty(selectedDetail.module, 1)">＋</button></dd></div><div><dt>参考小计</dt><dd class="detail-price">{{ referenceAmount(moduleTotal(selectedDetail.module), true) }}</dd></div></dl></template>
       <template v-else-if="selectedDetail.kind === 'render'">
         <div class="render-tabs" data-testid="proposal-render-tabs">
           <button type="button" :class="{ active: renderTab === 'model' }" data-testid="proposal-render-tab-model" @click="renderTab = 'model'">3D 交互</button>

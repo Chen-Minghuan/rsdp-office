@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { FurnitureObject, Product, ZoneObject } from '~/types/office'
+import type { FurnitureObject, Product, ProductCatalogStatus, ZoneObject } from '~/types/office'
 import { furnitureById, furnitureCatalogTemplates } from '~/utils/manualFurniture'
 import { furnitureHeightMm } from '~/utils/whiteModel'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
@@ -15,13 +15,14 @@ const props = withDefaults(defineProps<{
   zone: ZoneObject | null
   readonly?: boolean
   products: Product[]
-  productsError?: string
-}>(), { readonly: false, productsError: '' })
+  catalogStatus: ProductCatalogStatus
+}>(), { readonly: false })
 
 const emit = defineEmits<{
   (event: 'rotate'): void
   (event: 'replace-module', templateId: string): void
   (event: 'change-product'): void
+  (event: 'retry-catalog'): void
   (event: 'locate'): void
 }>()
 
@@ -58,7 +59,7 @@ const heightInfo = computed(() => {
 const liveProduct = computed(() => props.products.find(product => product.id === props.item?.productId) || null)
 const snapshotProduct = computed(() => props.item?.productSelection?.product || null)
 const product = computed(() => liveProduct.value || snapshotProduct.value)
-const productStale = computed(() => !!props.item?.productId && !liveProduct.value)
+const productStale = computed(() => props.catalogStatus === 'ready' && !!props.item?.productId && !liveProduct.value)
 
 const specText = computed(() => {
   const p = product.value
@@ -111,7 +112,7 @@ function onReplaceModule(event: Event) {
           <div class="min-w-0">
             <div class="text-xs font-bold text-ink" data-testid="white-model-product-name">{{ product.name }}</div>
             <div class="mt-0.5 text-[10px] text-muted">{{ product.variant || '规格暂无数据' }}</div>
-            <div class="mt-0.5 text-xs text-bronze">{{ product.price > 0 ? money(product.price) : '待报价' }}</div>
+            <div class="mt-0.5 text-xs text-bronze">{{ liveProduct && liveProduct.price > 0 ? money(liveProduct.price) : '待报价' }}</div>
           </div>
         </div>
         <dl class="space-y-1 text-[11px]">
@@ -121,7 +122,7 @@ function onReplaceModule(event: Event) {
           <div class="flex justify-between gap-2"><dt class="text-muted">规格</dt><dd class="text-right">{{ specText }}</dd></div>
           <div class="flex justify-between gap-2"><dt class="text-muted">材质</dt><dd>暂无数据</dd></div>
           <div class="flex justify-between gap-2"><dt class="text-muted">颜色</dt><dd>暂无数据</dd></div>
-          <div class="flex justify-between gap-2">
+          <div v-if="props.catalogStatus === 'ready'" class="flex justify-between gap-2">
             <dt class="text-muted">商品状态</dt>
             <dd :class="productStale ? 'text-amber-700' : 'text-[#438064]'">{{ productStale ? '不在当前在售列表' : '在售列表内' }}</dd>
           </div>
@@ -130,12 +131,17 @@ function onReplaceModule(event: Event) {
           该商品或规格当前不可用。旧方案保留原选择，新的商品推荐会排除它。替换商品请先确认排版后重新选择。
         </p>
       </template>
+      <p v-else-if="item.productId" class="text-[11px] text-muted">已绑定规格 {{ item.productId }}</p>
       <template v-else>
         <p class="rounded-none bg-[#f7f3ee] px-2 py-2 text-[11px] leading-relaxed text-muted" data-testid="white-model-unbound">
           当前家具为布局模块<br>尚未绑定真实供应链商品
         </p>
       </template>
-      <p v-if="props.productsError" class="mt-1 text-[10px] text-amber-700">{{ props.productsError }}</p>
+      <p v-if="item.productId && props.catalogStatus === 'loading'" role="status" class="mt-1 text-[10px] text-muted">正在核对商品信息…</p>
+      <div v-else-if="item.productId && props.catalogStatus === 'error'" class="mt-1 flex items-center gap-2 text-[10px] text-amber-700">
+        <span role="status">商品信息暂时无法核对</span>
+        <button type="button" class="underline" @click="emit('retry-catalog')">重试</button>
+      </div>
     </div>
 
     <!-- 操作 -->
