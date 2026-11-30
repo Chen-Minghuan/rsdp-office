@@ -786,29 +786,29 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); if (zoomHi
               <span id="review-pan-label">拖动画布</span>
               <small id="review-pan-shortcut" class="review-tool-shortcut"><span class="sr-only">先点击画布，</span><kbd>空格</kbd>＋左拖 · 中键</small>
             </button><i></i>
-            <button :class="{ active: tool === 'edit' }" aria-labelledby="review-edit-label" aria-describedby="review-edit-shortcut"
+            <button :class="{ active: tool === 'edit' && !temporaryPanning }" aria-labelledby="review-edit-label" aria-describedby="review-edit-shortcut"
               title="拖动顶点或边线。拖动或重描时按 Esc 取消" @click="tool = 'edit'">
               <AppIcon name="pencil" size="3.5" />
               <span id="review-edit-label">编辑轮廓</span>
               <small id="review-edit-shortcut" class="review-tool-shortcut"><kbd>Esc</kbd> 取消</small>
             </button>
-            <button :class="{ active: tool === 'draw-space' }" :disabled="calibrating" aria-labelledby="review-sketch-label" aria-describedby="review-sketch-shortcut"
+            <button :class="{ active: tool === 'draw-space' && !temporaryPanning }" :disabled="calibrating" aria-labelledby="review-sketch-label" aria-describedby="review-sketch-shortcut"
               title="逐点描出至少三点后按 Enter 保存，按 Esc 取消绘制" @click="startSketch">
               <AppIcon name="plus" size="3.5" />
               <span id="review-sketch-label">画新空间</span>
               <small id="review-sketch-shortcut" class="review-tool-shortcut">逐点描 <kbd>Enter</kbd> 保存</small>
             </button>
-            <button :class="{ active: tool === 'merge' }" :disabled="calibrating || zones.length < 2" data-testid="tool-merge" aria-labelledby="review-merge-label" aria-describedby="review-merge-shortcut" title="把另一个空间并入保留空间：先点保留空间，再点要并入的空间" @click="startBoolean('merge')">
+            <button :class="{ active: tool === 'merge' && !temporaryPanning }" :disabled="calibrating || zones.length < 2" data-testid="tool-merge" aria-labelledby="review-merge-label" aria-describedby="review-merge-shortcut" title="把另一个空间并入保留空间：先点保留空间，再点要并入的空间" @click="startBoolean('merge')">
               <AppIcon name="merge" size="3.5" />
               <span id="review-merge-label">合并空间</span>
               <small id="review-merge-shortcut" class="review-tool-shortcut"><kbd>Esc</kbd> 取消</small>
             </button>
-            <button :class="{ active: tool === 'subtract' }" :disabled="calibrating || zones.length < 2" data-testid="tool-subtract" aria-labelledby="review-subtract-label" aria-describedby="review-subtract-shortcut" title="从空间轮廓中剔除与另一空间重叠的区域：先点被裁剪空间，再点用作剔除的空间（保持不变）" @click="startBoolean('subtract')">
+            <button :class="{ active: tool === 'subtract' && !temporaryPanning }" :disabled="calibrating || zones.length < 2" data-testid="tool-subtract" aria-labelledby="review-subtract-label" aria-describedby="review-subtract-shortcut" title="从空间轮廓中剔除与另一空间重叠的区域：先点被裁剪空间，再点用作剔除的空间（保持不变）" @click="startBoolean('subtract')">
               <AppIcon name="scissors" size="3.5" />
               <span id="review-subtract-label">剔除区域</span>
               <small id="review-subtract-shortcut" class="review-tool-shortcut"><kbd>Esc</kbd> 取消</small>
             </button>
-            <button :class="{ active: calibrating }" @click="startCalibration"><AppIcon name="fit" size="3.5" /> 两点校准</button>
+            <button :class="{ active: calibrating && !temporaryPanning }" @click="startCalibration"><AppIcon name="fit" size="3.5" /> 两点校准</button>
           </div>
           <div class="review-zoom">
             <div class="review-history">
