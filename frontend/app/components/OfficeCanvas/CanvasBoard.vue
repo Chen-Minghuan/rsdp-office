@@ -977,12 +977,12 @@ function onFacilityVertexPointerDown(facility: SpatialFacility, vertexIndex: num
   e.preventDefault()
 }
 
-/** 名称标注锚点：电源/弱电实心色块居中上方，其余设施保持首点（左上角）。 */
+/** 名称标注锚点：电源/弱电取色块顶边中点（标注悬在顶边上方，任意大小都不被色块吞掉）；其余设施保持首点（左上角）。 */
 function facilityLabelAnchor(facility: SpatialFacility): [number, number] | null {
   const ring = facilityRing(facility)
   if (isOutletKind(facility.kind) && ring) {
-    const center = ringCenter(ring)
-    return [center.x, center.y]
+    const xs = ring.map(point => point[0]), ys = ring.map(point => point[1])
+    return [(Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...ys)]
   }
   return facilityPoints(facility)[0] || null
 }

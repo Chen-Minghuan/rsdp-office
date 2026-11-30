@@ -77,3 +77,13 @@ GEOM-011 障碍标注（窗的标注型语义为其先例）；GEOM-016 共用�
 - 纯函数：`pnpm test:layout-facilities` 8 组断言通过（新增第 8 组：等比保持宽高比、锚定对角不动、放大/缩小方向、上下限钳制、非四顶点返回 null）。
 - UI（模拟 API）：`pnpm e2e:layout-regions` 通过——新增实心填充（fill 无透明度后缀）、无虚线描边、角点拖动后宽高比不变、缩放后仍在 50–600mm 的断言；`pnpm e2e:space-obstacles`、`pnpm test:white-model`、`pnpm test:obstacle-window` 回归通过。
 - `pnpm build` 通过；未执行 Java/CAD 与真实业务验收。
+
+## 2026-11-30 点位标注改名与标注位置修正
+
+- 默认名称去掉「点位」后缀：POWER_OUTLET → 「电源」、DATA_OUTLET → 「弱电」（facilityLabel 统一改，工具栏、编辑卡、校验提示、排版提示文案同步生效；白模 facilityKindLabel 的「电源插座」为 3D 侧独立文案，未动）。
+- 修复标注被色块吞掉：上一版锚点取色块中心，放大后 10px 文字落在实心色块内同色不可见。锚点改为色块顶边中点，标注悬在顶边上方 12/zoom 处（与电箱顶边间距一致），任意缩放级别都可见；未采用块内黑字方案（最小 50mm 色块放不下 10px 文字）。
+
+### 验证（2026-11-30，改名与标注位置）
+
+- 纯函数：`pnpm test:layout-facilities` 8 组断言通过（第 1 组新增「电源」「弱电」无后缀断言）。
+- UI（模拟 API）：`pnpm e2e:layout-regions`（标注文字为「电源」）、`pnpm e2e:space-obstacles` 回归通过；`pnpm build` 通过。未执行真实业务验收。

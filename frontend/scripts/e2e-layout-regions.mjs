@@ -277,7 +277,7 @@ try {
   assert.equal(outlet.shape, 'polygon', '电源点位与电箱一致为占地矩形')
   assert.equal(outlet.pointsMm.length, 4)
   await page.getByTestId('facility-editor').waitFor()
-  assert.equal(await page.getByTestId('facility-label-' + outlet.facilityId).textContent(), '电源点位', '电源点位显示名称标注')
+  assert.equal(await page.getByTestId('facility-label-' + outlet.facilityId).textContent(), '电源', '电源点位显示「电源」名称标注')
   const outletEditor = page.getByTestId('facility-editor')
   const outletPolygon = page.locator('svg[data-testid="spatial-facilities"] [data-facility-id="' + outlet.facilityId + '"]')
   assert.ok(!(await outletPolygon.getAttribute('fill')).endsWith('22'), '电源点位保持实心色块（非电箱虚线半透明）')

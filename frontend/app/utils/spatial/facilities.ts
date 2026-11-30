@@ -16,7 +16,7 @@ import { ringProblem, ringsOverlap, zoneRing } from './review'
  */
 
 export function facilityLabel(kind: SpatialFacilityKind): string {
-  return ({ FIRE_FACILITY: '消防设施', ELECTRICAL_BOX: '电箱', SKIRTING: '踢脚线', POWER_OUTLET: '电源点位', DATA_OUTLET: '弱电点位' } as const)[kind]
+  return ({ FIRE_FACILITY: '消防设施', ELECTRICAL_BOX: '电箱', SKIRTING: '踢脚线', POWER_OUTLET: '电源', DATA_OUTLET: '弱电' } as const)[kind]
 }
 
 export function facilityShape(kind: SpatialFacilityKind): SpatialFacility['shape'] {

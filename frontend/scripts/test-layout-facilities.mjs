@@ -42,7 +42,8 @@ const room = rect(0, 0, 9000, 6000)
   assert.equal(facilityShape('FIRE_FACILITY'), 'polygon')
   assert.equal(facilityShape('ELECTRICAL_BOX'), 'polygon')
   assert.equal(facilityLabel('FIRE_FACILITY'), '消防设施')
-  assert.equal(facilityLabel('DATA_OUTLET'), '弱电点位')
+  assert.equal(facilityLabel('POWER_OUTLET'), '电源', '默认标注不带「点位」后缀')
+  assert.equal(facilityLabel('DATA_OUTLET'), '弱电', '默认标注不带「点位」后缀')
 }
 
 // 2. 占地：电源/弱电与电箱一致用自身矩形轮廓；旧单点数据仍按标记尺寸渲染；线型无占地。
