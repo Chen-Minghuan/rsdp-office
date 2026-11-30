@@ -59,6 +59,13 @@
 - 接管逻辑不变：`currentFloorId === floorId` 时 `$reset` office 并激活同项目剩余首层；此时不存在指向其他楼层的在途切换（切换会先行改写 `currentFloorId`）。
 - 回归：`e2e-project-floors.mjs` 新增用例——挂起目标楼层购物车读取使切换停在加载中，此时经对话框删除该楼层，断言删除请求在切换落定前不发出，释放后接管到剩余楼层（URL、`currentFloorId`、office `workspaceId` 一致）。
 
+## 验证记录（2026-11-30 切换中删除竞态修复，本机）
+
+- `pnpm build` 通过。
+- `pnpm e2e:project-floors`（含新增"删除在途切换目标楼层"回归）通过；反向验证：临时移除删除前的切换落定 `await` 后该用例如期失败（删除请求在切换落定前即发出，`['OFLR-1']` vs 期望 `[]`）。
+- Playwright 经 `PLAYWRIGHT_EXECUTABLE_PATH` 指向本机 Chrome 执行，mock 拦截，未做真实后端联调。
+- `git diff --check` 通过。
+
 ## 验证记录（2026-11-30 前端竞态修复，本机）
 
 - `pnpm build` 通过。
