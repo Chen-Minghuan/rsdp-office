@@ -15,6 +15,8 @@ export function useRecognitionGuard() {
 
   async function gateFurnitureEdit(zoneId: string): Promise<boolean> {
     const taskStore = useLayoutReferenceStore()
+    const officeStore = useOfficeStore()
+    const floorId = useOfficeApi().projectId
     taskStore.ensureHydrated()
     if (!taskStore.runningTaskFor(zoneId)) return true
     if (pending.value) {
@@ -22,8 +24,9 @@ export function useRecognitionGuard() {
       pending.value.resolve(false)
       pending.value = null
     }
-    const zoneName = useOfficeStore().zones.find(item => item.id === zoneId)?.name || '当前空间'
-    return await new Promise<boolean>(resolve => { pending.value = { zoneId, zoneName, resolve } })
+    const zoneName = officeStore.zones.find(item => item.id === zoneId)?.name || '当前空间'
+    const proceed = await new Promise<boolean>(resolve => { pending.value = { zoneId, zoneName, resolve } })
+    return proceed && officeStore.designZoneId === zoneId && useOfficeApi().projectId === floorId
   }
 
   function answerGate(cancelRecognition: boolean) {
@@ -32,8 +35,9 @@ export function useRecognitionGuard() {
     pending.value = null
     if (cancelRecognition) {
       const taskStore = useLayoutReferenceStore()
-      const task = taskStore.runningTaskFor(request.zoneId)
-      if (task) taskStore.dismiss(layoutReferenceTaskKey(task.zoneId, task.analysisId, task.revision))
+      for (const task of Object.values(taskStore.tasks).filter(item => item.zoneId === request.zoneId && item.status === 'running' && !item.dismissed)) {
+        taskStore.dismiss(layoutReferenceTaskKey(task.zoneId, task.analysisId, task.revision))
+      }
     }
     request.resolve(cancelRecognition)
   }
