@@ -1846,7 +1846,7 @@ function furnitureStyle(o: FurnitureObject) {
 }
 
 function furnitureProduct(o: FurnitureObject) {
-  return store.products.find((p) => p.id === o.productId)
+  return store.products.find((p) => p.id === o.productId) || o.productSelection?.product
 }
 </script>
 

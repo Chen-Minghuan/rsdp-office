@@ -1,3 +1,5 @@
+2026-11-30 [PERF-004 楼层先显示](tasks/PERF-004-canvas-catalog-loading.md) 将商品目录移出画布和购物车的等待链路，3D 白模复用同一份目录，清单金额展示加载或重试状态。真实同楼层冷读首屏从 1.93–2.10 秒降至隔离预览的 0.18–0.30 秒，本机 3001 更新后复测为 0.58–0.71 秒。前端构建和七项浏览器模拟回归通过。
+
 2026-11-30 [FLOW-008 PR #31 合并修复](tasks/FLOW-008-product-scheme-routing.md#2026-11-30-合并修复) 空间核对与模板统一进入产品选型，底部提供概念预览和空房间白模。正式效果图从生成记录重试时保留当前确认 ID，失效记录保留查看，只有项目编辑成员可以生成或重试。前端构建、路由单测、效果图入口专项及主工作流和冒烟模拟回归通过。真实生图未执行。
 
 2026-11-30 [FLOW-008 评审收尾](tasks/FLOW-008-product-scheme-routing.md#2026-11-30-评审收尾) 空间核对/顶部导航进入产品选型时保留 `analysisId` 与 `renderExperiment`，刷新后不丢图纸识别版本和效果图实验参数；模板副本只保留实验参数，不沿用旧图纸 `analysisId`。`e2e:product-scheme` 改为 mock 预置组合并移除旧商品库组合前置，入口、模板路由、概念/正式效果图与空房间 3D 白模断言已实际执行通过；删除任务文档中指向未入库 `output/temp` 的失效截图链接。前端构建、`test:product-scheme-route`、`e2e:space-review`、`e2e:product-scheme`、`e2e:scheme-render-entries`、`e2e:project-floors`、`e2e:workflows` 通过；`e2e:space-template` 仍停在既有 mock 链路早期断言，未标通过。

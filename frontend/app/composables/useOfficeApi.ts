@@ -305,7 +305,7 @@ export function useOfficeApi() {
   }
 
   async function loadProducts(): Promise<Product[]> {
-    const list = await request<ProductDto[]>('GET', '/api/v1/office/products')
+    const list = await request<ProductDto[]>('GET', '/api/v1/office/products', undefined, undefined, 15_000)
     return list.filter(p => p.widthCm != null && p.widthCm > 0 && p.depthCm != null && p.depthCm > 0
       && p.price > 0).map((p) => ({
       id: p.id, rspuId: p.rspuId, variantId: p.variantId, widthMm: p.widthMm, depthMm: p.depthMm, heightMm: p.heightMm,
