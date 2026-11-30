@@ -31,9 +31,13 @@ const selected = { ...furniture, productId: product.id, productSelection: { cart
 const cartLine = { lineId: 'LINE', zoneId: zone.id, zoneName: zone.name, projectId: floorId, productId: product.id, qty: 1 }
 let canvas = { projectId: floorId, revision: 5, mode: 'design', designZoneId: zone.id, objects: [zone, selected], files: [], blank: false }
 let cart = [cartLine]
-let slot = 'A', otherSlot = null, bundle = null, confirmation = null, submitted = null
+let slot = 'A', otherSlot = null, confirmation = null, submitted = null, conceptSubmitted = null
 let confirmedSlot = null
-let bundleApiMissing = true
+// 组合只用于产品方案的下拉应用；组合自身的新建/校验由 e2e:product-combos 覆盖，避免本专项依赖旧商品库前置。
+const bundle = {
+  bundleId: 'BUNDLE-SCHEME', name: '主管办公室组合', revision: 1,
+  items: [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1, name: product.name, variant: product.variant }],
+}
 let browser
 try {
   for (let attempt = 0; ; attempt++) {
@@ -60,16 +64,7 @@ try {
     if (path === '/api/v1/products/browse') return ok({ rows: catalog.map(shared => ({ local: null, shared })),
       total: catalog.length, catalogTotal: catalog.length, activeTotal: catalog.length, localTotal: 0 })
     if (path.endsWith('/products/RSPU')) return ok({ variants: [{ variantId: 'SKU', displayName: product.variant, status: 'active' }] })
-    if (path.endsWith('/product-bundles')) {
-      if (bundleApiMissing) return route.fulfill({ status: 404, json: { message: 'No static resource api/v1/office/product-bundles' } })
-      return ok(bundle ? [bundle] : [])
-    }
-    if (path.includes('/product-bundles/') && method === 'PUT') {
-      const body = request.postDataJSON()
-      assert.deepEqual(body.items, [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1 }])
-      bundle = { bundleId: path.split('/').at(-1), name: body.name, revision: body.revision + 1, items: [{ ...body.items[0], name: product.name, variant: product.variant }] }
-      return ok(bundle)
-    }
+    if (path.endsWith('/product-bundles')) return ok(bundle ? [bundle] : [])
     if (path.endsWith('/canvas')) {
       if (method === 'PUT') {
         const draft = request.postDataJSON()
@@ -135,11 +130,18 @@ try {
     }
     if (path.endsWith('/render-previews')) {
       if (method === 'GET') return ok([])
-      submitted = request.postDataJSON()
-      assert.equal(submitted.confirmationId, 'PROP-TEST')
-      assert.equal(submitted.expectedSnapshot.furniture[0].productId, product.id)
-      return ok({ ...submitted, previewId: 'RPRE-TEST', purpose: 'CONFIRMED_SCHEME', stale: false,
-        snapshot: submitted.expectedSnapshot, status: 'FAILED', errorMessage: '测试供应商响应', createdAt: new Date().toISOString() })
+      const body = request.postDataJSON()
+      assert.equal(body.expectedSnapshot.furniture[0].productId, product.id)
+      if (body.confirmationId) {
+        submitted = body
+        assert.equal(body.confirmationId, 'PROP-TEST')
+        return ok({ ...body, previewId: 'RPRE-FORMAL', purpose: 'CONFIRMED_SCHEME', stale: false,
+          snapshot: body.expectedSnapshot, status: 'FAILED', errorMessage: '测试供应商响应', createdAt: new Date().toISOString() })
+      }
+      conceptSubmitted = body
+      assert.equal(body.confirmationId, undefined, '概念预览请求不能携带确认 ID')
+      return ok({ ...body, previewId: 'RPRE-CONCEPT', purpose: 'CONCEPT_PREVIEW', stale: false,
+        snapshot: body.expectedSnapshot, status: 'FAILED', errorMessage: '测试供应商响应', createdAt: new Date().toISOString() })
     }
     return ok([])
   })
@@ -147,24 +149,6 @@ try {
   const page = await context.newPage()
   const pageErrors = []
   page.on('pageerror', error => pageErrors.push(error.message))
-  await page.goto(baseUrl + '/products')
-  const bundlePanel = page.getByRole('region', { name: '自选商品组合' })
-  const bundleError = bundlePanel.getByRole('alert')
-  await bundleError.getByText('当前服务暂未提供商品组合，更新服务后可重试。', { exact: false }).waitFor()
-  assert.doesNotMatch(await bundleError.innerText(), /\/api\/|https?:|404/)
-  assert.equal(await bundlePanel.getByRole('button', { name: '＋ 新建组合' }).isDisabled(), true)
-  assert.equal(await bundlePanel.evaluate(panel => panel.scrollWidth > panel.clientWidth), false)
-  const newButton = await bundlePanel.getByRole('button', { name: '＋ 新建组合' }).boundingBox()
-  const bounds = await bundlePanel.boundingBox()
-  assert.ok(newButton.x + newButton.width <= bounds.x + bounds.width)
-  if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/catalog-legacy-server.png' })
-  bundleApiMissing = false
-  await bundleError.getByRole('button', { name: '重试' }).click()
-  await page.getByRole('button', { name: '加入组合 胡桃木办公桌' }).click()
-  await page.getByLabel('组合名称').fill('主管办公室组合')
-  await page.getByRole('button', { name: '加入规格' }).click()
-  await page.getByRole('button', { name: '保存组合' }).click()
-  await page.getByText('组合已保存', { exact: true }).waitFor()
   const backgroundOf = locator => locator.evaluate(element => getComputedStyle(element).backgroundColor)
   await page.goto(baseUrl + '/canvas?floorId=' + floorId)
   const spaceActive = page.locator('.review-toolbar button.active').first()
@@ -176,7 +160,24 @@ try {
   await page.getByTestId('product-scheme').waitFor()
   const schemeAccent = await backgroundOf(page.getByRole('button', { name: '选择', exact: true }))
   assert.equal(schemeAccent, spaceAccent, '两个设计页的选中工具应使用同一颜色')
-  const currentNav = page.getByRole('link', { name: '产品方案', exact: true })
+  const schemeOutput = page.locator('.scheme-output')
+  await schemeOutput.getByRole('button', { name: '3D 白模', exact: true }).waitFor()
+  await schemeOutput.getByRole('button', { name: 'AI 效果图', exact: true }).waitFor()
+  assert.equal(await page.locator('.scheme-board').getByRole('button', { name: '3D 白模', exact: true }).count(), 0, '产品选型顶部不重复显示 3D 白模')
+  assert.equal(await page.locator('.scheme-board').getByRole('button', { name: 'AI 效果图', exact: true }).count(), 0, '产品选型顶部不重复显示 AI 效果图')
+  // 方案确认前：AI 效果图打开概念预览，而不是被正式方案门禁拦住
+  await schemeOutput.getByRole('button', { name: 'AI 效果图', exact: true }).click()
+  const conceptDialog = page.getByRole('dialog', { name: '单空间效果预览' })
+  await conceptDialog.waitFor()
+  const conceptGenerate = conceptDialog.getByRole('button', { name: '生成效果预览', exact: true })
+  assert.equal(await conceptGenerate.isDisabled(), false, '方案确认前概念预览应可生成')
+  await conceptGenerate.click()
+  await conceptDialog.getByText('测试供应商响应', { exact: true }).waitFor()
+  assert.ok(conceptSubmitted, '方案确认前应提交概念预览请求')
+  assert.equal(conceptSubmitted.confirmationId, undefined, '概念预览请求不能携带确认 ID')
+  await conceptDialog.getByRole('button', { name: '关闭效果预览' }).click()
+  await conceptDialog.waitFor({ state: 'hidden' })
+  const currentNav = page.getByRole('link', { name: '产品选型', exact: true })
   assert.equal(await backgroundOf(page.getByRole('button', { name: '自动选品', exact: true })), await backgroundOf(currentNav))
   const plan = name => page.getByRole('button', { name: `Plan ${name}`, exact: true })
   await page.locator('button[aria-pressed=true]').filter({ hasText: 'Plan A' }).waitFor()
@@ -239,6 +240,20 @@ try {
   await render.getByText('测试供应商响应', { exact: true }).waitFor()
   assert.equal(submitted.confirmationId, confirmation.confirmationId)
   await render.getByRole('button', { name: '关闭效果预览' }).click()
+  // 未摆家具的房间也应能打开 3D 白模：3D 只依赖已校准房间，不依赖家具数量
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects = store.objects.filter(item => item.kind === 'zone')
+  })
+  const whiteModelButton = page.locator('.scheme-output').getByRole('button', { name: '3D 白模', exact: true })
+  assert.equal(await whiteModelButton.isDisabled(), false, '空房间不应禁用 3D 白模')
+  await whiteModelButton.click()
+  const whiteModel = page.getByTestId('white-model-preview')
+  await whiteModel.waitFor()
+  assert.equal(await whiteModel.getAttribute('data-furniture'), '0', '空房间白模应显示 0 件家具')
+  assert.ok(Number(await whiteModel.getAttribute('data-walls')) > 0, '空房间白模仍应生成墙体')
+  await page.getByRole('button', { name: '关闭 3D 预览' }).click()
+  await whiteModel.waitFor({ state: 'hidden' })
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-desktop.png' })
   await page.setViewportSize({ width: 600, height: 860 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)

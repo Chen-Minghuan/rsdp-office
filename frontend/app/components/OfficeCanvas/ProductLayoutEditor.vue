@@ -8,6 +8,7 @@ import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { OFFICE_MODULE_DRAG_TYPE } from '~/utils/officeManualPlacement'
 
 const store = useOfficeStore()
+const guard = useRecognitionGuard()
 const selectedId = defineModel<string | null>('selectedId')
 const emit = defineEmits<{ confirmed: []; 'select-module': [module: OfficeModuleTemplate, size?: [number, number]] }>()
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
@@ -87,19 +88,25 @@ function removeSelected() {
     message.value = '已删除所选家具，可撤销'
   }
 }
-function clearLayout() {
-  if (!zone.value) return
-  store.clearFurniture(zone.value.id)
-  store.unconfirmLayout(zone.value.id)
+async function clearLayout() {
+  const zoneId = zone.value?.id
+  if (!zoneId || !await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId) return
+  store.clearFurniture(zoneId)
+  store.unconfirmLayout(zoneId)
   selectedId.value = null
   message.value = '已清空当前空间排版，可撤销'
 }
-function addModule(module: OfficeModuleTemplate) {
-  if (!zone.value) return
+async function addModule(module: OfficeModuleTemplate) {
+  const zoneId = zone.value?.id
+  if (!zoneId) return
+  const tasks = useLayoutReferenceStore()
+  tasks.ensureHydrated()
+  if (tasks.runningTasksFor(zoneId).length && !await guard.gateFurnitureEdit(zoneId)) return
+  if (zone.value?.id !== zoneId) return
   selectedCatalogId.value = module.id
   selectedId.value = null
   replacementMode.value = false
-  const started = store.beginFurniturePlacement(zone.value.id, module.id, module.widthMm, module.depthMm, { ...OFFICE_LAYOUT_SPACING })
+  const started = store.beginFurniturePlacement(zoneId, module.id, module.widthMm, module.depthMm, { ...OFFICE_LAYOUT_SPACING })
   message.value = started ? '' : '当前空间或模块尺寸无法用于摆放'
 }
 function chooseModule(module: OfficeModuleTemplate) {
@@ -120,7 +127,11 @@ function beginReplacement() {
 }
 function startModuleDrag(module: OfficeModuleTemplate, event: DragEvent) {
   if (!zone.value || !event.dataTransfer) return
-  addModule(module)
+  const tasks = useLayoutReferenceStore()
+  tasks.ensureHydrated()
+  const needsConfirmation = tasks.runningTasksFor(zone.value.id).length > 0
+  void addModule(module)
+  if (needsConfirmation) { event.preventDefault(); return }
   if (store.furniturePlacement?.template.id !== module.id) { event.preventDefault(); return }
   event.dataTransfer.effectAllowed = 'copy'
   event.dataTransfer.setData(OFFICE_MODULE_DRAG_TYPE, module.id)

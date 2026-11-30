@@ -17,6 +17,8 @@ export interface ImportedProduct {
   colorPrimaryName?: string | null
   primaryImageUrl: string | null
   retailPrice: number | null
+  minReferencePrice?: number | null
+  multipleVariants?: boolean
   status: string | null
   createdAt: string
   updatedAt: string
@@ -107,6 +109,7 @@ export interface ProductDetail {
   externalCode: string | null
   productName: string | null
   colorPrimaryName: string | null
+  materialTags?: string[]
   description: string | null
   retailPrice: number | null
   primaryImageUrl: string | null
