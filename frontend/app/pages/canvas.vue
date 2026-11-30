@@ -16,6 +16,7 @@ const route = useRoute()
 const router = useRouter()
 
 const tool = ref('select')
+const temporaryPanning = ref(false)
 const selectedId = ref<string | null>(null)
 const selectedFurnitureIds = ref<string[]>([])
 const layoutPreview = ref<LayoutPreview | null>(null)
@@ -285,6 +286,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :view-rotation="viewRotation"
           :mode="mode"
           :preview-in-footer="isProductScheme"
+          :temporary-panning="temporaryPanning"
           @undo="store.undo"
           @redo="store.redo"
           @zoom-in="store.zoom = Math.min(2, store.zoom * 1.17)"
@@ -295,7 +297,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           @rotate="boardRef?.rotateView($event)"
         />
         <p v-if="sizeMessage" role="status" class="mx-3 mt-2 flex-none border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>
-        <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:show-underlay="showUnderlay" :show-dimensions="showDimensions" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing" v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :mode="mode" v-model:snap-enabled="snapEnabled" :updating-scheme="schemeBusy" @edit-furniture="(id, fromGroup) => workflowRef?.openFurniture(id, fromGroup)" @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
+        <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:show-underlay="showUnderlay" :show-dimensions="showDimensions" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing" v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :mode="mode" v-model:snap-enabled="snapEnabled" :updating-scheme="schemeBusy" @pan-change="temporaryPanning = $event" @edit-furniture="(id, fromGroup) => workflowRef?.openFurniture(id, fromGroup)" @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
         <OfficeCanvasFurnitureStrip v-if="mode === 'design' && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)" />
         <div v-if="isProductScheme" class="scheme-board-footer">
           <span v-if="inspectedProduct"><strong>{{ inspectedProduct.name }}</strong> · {{ inspectedProduct.variant }} · {{ money(inspectedProduct.price) }}</span>

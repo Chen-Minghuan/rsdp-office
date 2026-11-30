@@ -233,6 +233,28 @@ await page.waitForURL(/mode=design/, { timeout: 10000 })
 await page.getByTestId('apply-layout').waitFor({ timeout: 10000 })
 await shot('03-design')
 
+// 3.1 设计画布临时平移：空格＋左拖或按住中键时，工具栏高亮应切换到“拖动”，结束后恢复原工具
+const designCanvas = page.getByTestId('office-design-canvas')
+const panToolButton = page.getByRole('button', { name: '拖动', exact: true })
+const selectToolButton = page.getByRole('button', { name: '选择', exact: true })
+const designBox = await designCanvas.boundingBox()
+const panOrigin = { x: designBox.x + designBox.width / 2, y: designBox.y + designBox.height / 2 }
+await page.mouse.move(panOrigin.x, panOrigin.y)
+await page.mouse.down({ button: 'middle' })
+await page.mouse.move(panOrigin.x + 40, panOrigin.y + 24)
+assert.ok((await panToolButton.getAttribute('class'))?.includes('bg-accent-tint'), '按住中键平移时拖动工具高亮')
+assert.ok(!((await selectToolButton.getAttribute('class'))?.includes('bg-accent-tint')), '临时中键平移时选择工具不高亮')
+await page.mouse.up({ button: 'middle' })
+assert.ok((await selectToolButton.getAttribute('class'))?.includes('bg-accent-tint'), '松开中键后恢复选择工具高亮')
+await page.keyboard.down('Space')
+await page.mouse.down()
+await page.mouse.move(panOrigin.x + 64, panOrigin.y + 40)
+assert.ok((await panToolButton.getAttribute('class'))?.includes('bg-accent-tint'), '空格＋左拖时拖动工具高亮')
+assert.ok(!((await selectToolButton.getAttribute('class'))?.includes('bg-accent-tint')), '空格平移时选择工具不高亮')
+await page.mouse.up()
+await page.keyboard.up('Space')
+assert.ok((await selectToolButton.getAttribute('class'))?.includes('bg-accent-tint'), '结束空格平移后恢复选择工具高亮')
+
 // 4. 选择单位模块、一键排版、确认排版并加入方案
 console.log('Step 4: select module, layout and add to cart')
 await page.getByLabel('自动布局家具模块').selectOption('desk-straight')
