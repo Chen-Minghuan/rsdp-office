@@ -55,6 +55,7 @@ const drag = ref<{
   camera: CameraTransform
   pan: boolean
   temporaryPan: boolean
+  spacePan: boolean
 } | null>(null)
 let observer: ResizeObserver | null = null
 const coordinateSystem = computed(() => props.scene?.workingCoordinateSystem ?? 'SOURCE_PAGE')
@@ -162,14 +163,15 @@ function onSpaceDown(event: KeyboardEvent) {
 }
 function onPointerDown(event: PointerEvent) {
   if (!svgRef.value || drag.value || (event.button !== 0 && event.button !== 1)) return
-  const temporaryPan = props.tool === 'select' && takeSpacePan(event)
-  if (temporaryPan) event.stopPropagation()
+  const spacePan = props.tool === 'select' && takeSpacePan(event)
+  const temporaryPan = props.tool !== 'pan' && (event.button === 1 || spacePan)
+  if (spacePan) event.stopPropagation()
   event.preventDefault()
   if (event.pointerType === 'mouse') svgRef.value.focus({ preventScroll: true })
   svgRef.value.setPointerCapture(event.pointerId)
   const screen = screenPoint(event)
   const isPan = props.tool === 'pan' || event.button === 1 || temporaryPan
-  drag.value = { pointerId: event.pointerId, screen, camera: { ...props.camera }, pan: isPan, temporaryPan }
+  drag.value = { pointerId: event.pointerId, screen, camera: { ...props.camera }, pan: isPan, temporaryPan, spacePan }
   if (temporaryPan) emit('panChange', true)
   if (isPan) return
   const element = event.target as Element
@@ -197,7 +199,7 @@ function onPointerDown(event: PointerEvent) {
 function onPointerMove(event: PointerEvent) {
   if (!drag.value || !svgRef.value || drag.value.pointerId !== event.pointerId) return
   const screen = screenPoint(event), start = drag.value
-  if (start.temporaryPan) {
+  if (start.spacePan) {
     event.preventDefault()
     event.stopPropagation()
   }
@@ -210,7 +212,7 @@ function onPointerMove(event: PointerEvent) {
 function onPointerUp(event: PointerEvent) {
   if (!svgRef.value || !drag.value || drag.value.pointerId !== event.pointerId) return
   const start = drag.value
-  if (start.temporaryPan) {
+  if (start.spacePan) {
     event.preventDefault()
     event.stopPropagation()
   }
@@ -232,7 +234,7 @@ function cancelDrag(pointerId?: number) {
   if (svgRef.value?.hasPointerCapture(start.pointerId)) svgRef.value.releasePointerCapture(start.pointerId)
 }
 function onPointerCancel(event: PointerEvent) {
-  if (drag.value?.temporaryPan && drag.value.pointerId === event.pointerId) event.stopPropagation()
+  if (drag.value?.spacePan && drag.value.pointerId === event.pointerId) event.stopPropagation()
   cancelDrag(event.pointerId)
 }
 function onWindowBlur() {

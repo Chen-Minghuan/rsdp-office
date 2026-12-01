@@ -28,7 +28,6 @@ const templatePage = ref(1)
 const templateSelection = ref(new Set<string>())
 const supplierSelectedCount = ref(0)
 const showWorkbookMapping = ref(false)
-const skipUnmappedPrices = ref(false)
 const importProgress = ref<WorkbookImportProgress | null>(null)
 const readingWorkbook = ref(false)
 const dragActive = ref(false)
@@ -261,7 +260,6 @@ async function previewWorkbook(file: File, mapping?: WorkbookMappingSelection) {
   try {
     const result = await api.previewLocalProductWorkbook(file, mapping)
     showWorkbookMapping.value = !result.supplier && Boolean(result.mappingSheets?.length)
-    skipUnmappedPrices.value = false
     supplierSelectedCount.value = 0
     templateSelection.value = new Set(result.products.map(product => product.factoryModel))
     preview.value = result
@@ -386,11 +384,10 @@ async function importTemplate() {
           {{ search.trim() ? '没有找到匹配的本地商品' : '当前工作区暂无本地商品' }}
         </p>
         <ProductCatalogGrid v-else>
-          <ProductCatalogTile v-for="row in rows" :key="row.id" :name="row.name" :code="row.factoryModel"
+          <ProductCatalogTile v-for="row in rows" :key="row.id" :name="row.name"
             :image-url="row.primaryImageId ? api.localProductImagePath(row.primaryImageId) : undefined"
             :to="{ path: `/products/local/${encodeURIComponent(row.id)}` }">
             <template #metadata>
-              <span class="truncate text-xs text-neutral-600">{{ categoryLabel(row.categoryCode) }}</span>
               <span class="mt-auto pt-1 text-xs tabular-nums" :class="row.minReferencePrice == null ? 'text-muted' : 'font-semibold text-accent-ink'">
                 {{ row.minReferencePrice == null ? '' : '参考价 ' }}{{ localReferencePrice(row.minReferencePrice, row.multipleVariants) }}
               </span>
@@ -524,24 +521,21 @@ async function importTemplate() {
               </li>
             </ul>
           </details>
-          <div v-if="preview.supplier && preview.mappingSheets?.length" class="flex flex-wrap items-center gap-x-4 gap-y-2 border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-            <span>原表有未确认用途的价格列，请选择展示价列或跳过这些价格。</span>
-            <button type="button" class="font-semibold underline" :disabled="busy" @click="showWorkbookMapping = !showWorkbookMapping">
+          <div v-if="preview.supplier && preview.mappingSheets?.length" class="flex flex-wrap items-center gap-x-4 gap-y-2 border border-line bg-white px-4 py-2.5 text-sm">
+            <span class="text-muted">用途不明确的价格列默认留空，可以直接导入商品。</span>
+            <button type="button" class="font-semibold text-accent-ink hover:underline" :disabled="busy"
+              :aria-expanded="showWorkbookMapping" @click="showWorkbookMapping = !showWorkbookMapping">
               {{ showWorkbookMapping ? '返回商品预览' : '选择参考价列' }}
             </button>
-            <label v-if="!showWorkbookMapping" class="inline-flex items-center gap-2">
-              <input v-model="skipUnmappedPrices" type="checkbox" :disabled="busy">跳过未确认的价格
-            </label>
           </div>
           <ProductsWorkbookFieldMapping v-if="showWorkbookMapping && preview.mappingSheets?.length" :sheets="preview.mappingSheets" :busy="busy"
             @apply="applyWorkbookMapping" @busy-change="busy = $event" />
-          <ProductsSupplierWorkbookReview v-else-if="preview.supplier" :key="preview.previewId ?? workbookName"
+          <ProductsSupplierWorkbookReview v-if="preview.supplier" v-show="!showWorkbookMapping" :key="preview.previewId ?? workbookName"
             :preview="preview.supplier" :categories="categories" :busy="busy"
             :preview-id="preview.previewId" :image-sizes="preview.imageSizes ?? {}" :file-bytes="workbookFile?.size ?? 0"
             :progress="importProgress" :capacity-blocked="capacityBlocksImport" :save-batch="saveWorkbook"
-            :price-confirmation-required="Boolean(preview.mappingSheets?.length) && !skipUnmappedPrices"
             @selection-change="supplierSelectedCount = $event" @busy-change="busy = $event" />
-          <section v-else class="border border-line bg-white" aria-label="模板导入预览">
+          <section v-else-if="!showWorkbookMapping" class="border border-line bg-white" aria-label="模板导入预览">
             <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 sm:px-5">
               <div><h2 class="text-base font-semibold">预览商品</h2>
                 <p class="mt-0.5 text-sm text-muted">可导入 {{ preview.products.length }} 件</p></div>

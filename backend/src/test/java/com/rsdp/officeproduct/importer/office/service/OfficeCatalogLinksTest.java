@@ -11,7 +11,6 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.net.InetSocketAddress;
-import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
@@ -19,7 +18,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -61,20 +59,16 @@ class OfficeCatalogLinksTest {
             assertEquals(Set.of("RSPU-1"), links.hiddenRspuIds());
             assertEquals(404, assertThrows(BusinessException.class, () -> links.requirePublicProduct("RSPU-1")).getCode());
             assertEquals(List.of(new OfficeCatalogLinks.Replacement(localProduct, localVariant)), links.replacements("RSPU-1", "PV1"));
-            assertNull(links.variantPrice("RSPU-1", "PV1"));
-            assertEquals(new BigDecimal("1200.00"), links.variantPrice("RSPU-2", "PV2"));
             assertEquals(1, hits.get());
             user.setWorkspaceId("WS-B");
             RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
             assertEquals(Set.of(), links.hiddenRspuIds());
-            assertNull(links.variantPrice("RSPU-2", "PV2"));
             assertEquals(1, hits.get());
 
             user.setWorkspaceId("WS-A");
-            response.set("{\"code\":200,\"data\":{\"links\":[],\"prices\":[]}}");
+            response.set("{\"code\":200,\"data\":{\"links\":[]}}");
             RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
             assertEquals(Set.of(), links.hiddenRspuIds());
-            assertNull(links.variantPrice("RSPU-2", "PV2"));
             assertEquals(2, hits.get());
 
             response.set("{\"code\":200,\"data\":null}");

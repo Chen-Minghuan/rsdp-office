@@ -8,6 +8,7 @@ import com.rsdp.officeproduct.importer.dto.response.ProductDetailDto;
 import com.rsdp.officeproduct.importer.dto.response.ProductListItemDto;
 import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import com.rsdp.officeproduct.importer.office.product.LocalProductService;
+import com.rsdp.officeproduct.importer.office.service.CurrentUserService;
 import com.rsdp.officeproduct.importer.office.service.OfficeCatalogAccess;
 import com.rsdp.officeproduct.importer.office.service.OfficeCatalogLinks;
 import com.rsdp.officeproduct.importer.office.service.SharedCatalogService;
@@ -30,15 +31,15 @@ public class ProductQueryService {
     private final SharedCatalogService sharedCatalogService;
     private final OfficeCatalogAccess access;
     private final LocalProductService localProducts;
+    private final CurrentUserService users;
     private final OfficeCatalogLinks links;
 
     public List<ProductListItemDto> listProducts(boolean managed) {
         String view = resolveView(managed);
         if ("none".equals(view)) return List.of();
         var hidden = links.hiddenRspuIds();
-        var rows = rsdpCatalogGateway.listProducts(view).stream()
-            .filter(product -> product.getRspuId() == null || !hidden.contains(product.getRspuId()));
-        return (links.usesOfficePrices() ? rows.map(links::priceSummary) : rows).toList();
+        return rsdpCatalogGateway.listProducts(view).stream()
+            .filter(product -> product.getRspuId() == null || !hidden.contains(product.getRspuId())).toList();
     }
 
     public CatalogProductPageDto pageProducts(CatalogProductPageRequest request) {
@@ -46,10 +47,8 @@ public class ProductQueryService {
         String view = resolveView(request.isManaged());
         if ("none".equals(view)) return CatalogProductPageDto.empty(request.getPage(), request.getSize());
         var hidden = links.hiddenRspuIds();
-        var page = hidden.isEmpty() ? catalogProductFilterService.pageProducts(view, request, request.isRefresh())
+        return hidden.isEmpty() ? catalogProductFilterService.pageProducts(view, request, request.isRefresh())
             : catalogProductFilterService.pageProducts(view, request, request.isRefresh(), hidden);
-        return links.usesOfficePrices() ? new CatalogProductPageDto(page.total(), page.catalogTotal(), page.activeTotal(),
-            page.page(), page.size(), page.rows().stream().map(links::priceSummary).toList(), page.facets()) : page;
     }
 
     private String resolveView(boolean managed) {
@@ -67,10 +66,17 @@ public class ProductQueryService {
             || !rsdpCatalogGateway.inView(rspuId, "full"))) {
             throw new AccessDeniedException("当前工作区无权查看该商品");
         }
-        var product = rsdpCatalogGateway.getProductDetail(rspuId);
-        if (links.usesOfficePrices()) {
-            product.setRetailPrice(links.productPrice(rspuId));
-            product.getVariants().forEach(variant -> variant.setRetailPrice(links.variantPrice(rspuId, variant.getVariantId())));
+        ProductDetailDto product = rsdpCatalogGateway.getProductDetail(rspuId);
+        // 详情的商品、规格和图片记录时间只向经销商主号和获授权录入员开放。
+        if (!LocalProductService.canWrite(users.currentUser())) {
+            product.setCreatedAt(null);
+            product.setUpdatedAt(null);
+            product.setDeletedAt(null);
+            product.getVariants().forEach(variant -> {
+                variant.setCreatedAt(null);
+                variant.setUpdatedAt(null);
+            });
+            product.getImages().forEach(image -> image.setCreatedAt(null));
         }
         return product;
     }

@@ -725,10 +725,11 @@ try {
       const disjoint = bounds.maxX < boundsA.minX || bounds.minX > boundsA.maxX
         || bounds.maxY < boundsA.minY || bounds.minY > boundsA.maxY
       if (!disjoint) continue
-      const center = [(bounds.minX + bounds.maxX) / 2, (bounds.minY + bounds.maxY) / 2]
-      const client = await worldToClient(...center)
+      // 避开 L 形空间包围盒中心的凹角，防止缩放和亚像素命中差异选中下层空间。
+      const point = [bounds.minX + (bounds.maxX - bounds.minX) / 4, bounds.minY + (bounds.maxY - bounds.minY) / 4]
+      const client = await worldToClient(...point)
       const target = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-space-id]')?.getAttribute('data-space-id'), client)
-      if (target === zone.id) { disjointPoint = center; break }
+      if (target === zone.id) { disjointPoint = point; break }
     }
     assert.ok(disjointPoint, '存在可点击的不相交空间')
     await worldClick(...disjointPoint)

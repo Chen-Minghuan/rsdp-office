@@ -24,12 +24,11 @@ public class ProductCatalogBrowseController {
     public Result<ProductCatalogBrowseService.Page> page(@RequestParam(defaultValue = "1") int page,
                                                         @RequestParam(defaultValue = "20") int size,
                                                         @RequestParam(defaultValue = "") String search,
-                                                        @RequestParam(defaultValue = "") String status,
                                                         @RequestParam(defaultValue = "") String category,
                                                         @RequestParam(defaultValue = "") String color,
                                                         @RequestParam(defaultValue = "") String searchId,
                                                         @ModelAttribute CatalogProductPageRequest advanced) {
-        return Result.ok(products.page(page, size, search, status, category, color, advanced, searchId));
+        return Result.ok(products.page(page, size, search, category, color, advanced, searchId));
     }
 
     @PostMapping(value = "/search", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -40,8 +39,7 @@ public class ProductCatalogBrowseController {
     }
 
     @GetMapping("/facets")
-    public Result<ProductCatalogBrowseService.Facets> facets(@RequestParam(defaultValue = "") String search,
-                                                             @RequestParam(defaultValue = "") String status) {
-        return Result.ok(products.facets(search, status));
+    public Result<ProductCatalogBrowseService.Facets> facets(@RequestParam(defaultValue = "") String search) {
+        return Result.ok(products.facets(search));
     }
 }
