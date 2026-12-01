@@ -80,3 +80,11 @@
 - `node scripts/e2e-catalog-selection.mjs` 通过，新增断言：同组角标 1-1/1-2 且单件组无角标；画布单选后「单独选品」targetIds=C2，单件 targetIds 仍定位所属槽位；C1 已选、C2 未选时「去选品」targetIds=C2、槽位显示已选 1/2 件、汇总不计入已选；补选提交 `targetIds=['C2']`、`applyToSameModules=false`、C1 的 productSelection 深比较不变；全已选进入详情默认整组替换，切「仅换此把」选 C1 提交 `['C1']`，返回商品库 query 保持 C1；再次进入默认单件，显式切整组后提交 `['C1','C2']`、`applyToSameModules=true`。
 - `node scripts/e2e-catalog-floor-race.mjs`、`node scripts/e2e-single-space.mjs`、`node scripts/e2e-workflows.mjs`、`MOCK_API=1 node scripts/e2e-smoke.mjs` 通过；`git diff --check` 通过。
 - 未执行真实后端联调；角标位于家具包围盒中心，旋转/镜像下位置不变。本次修复未提交。
+
+## 2026-11-30 PR #35 合并后修复
+
+- 公共库和本地商品详情共用选品区。点击后固定规格 ID 和目标家具，暂时禁用规格与范围控件。选品直接复用模块选品 API 进行服务端校验和持久化。写回前核对发起楼层、画布版本、方案 token 和响应楼层。
+- 自动品类筛选按来源应用商品状态条件。选择本地品类时保留本地结果，公共库关闭后可从本地详情绑定实际规格，没有参考价时沿用本地商品选品规则。
+- 商品详情返回商品库保留选品上下文。从公共商品跳转到同款本地详情时也保留目标楼层和家具。
+- 将提交目标与画布写回条件分开定义。TypeScript 检查确认新增绑定代码的类型错误已消除。工程其他既有类型错误仍有报告。
+- 隔离前端构建及选品专项验证延迟保存期间规格固定、关库时本地缺价规格绑定与切层保护。Java 模块推荐和绑定测试 18 项通过。浏览器专项使用模拟 API，未写入真实项目。

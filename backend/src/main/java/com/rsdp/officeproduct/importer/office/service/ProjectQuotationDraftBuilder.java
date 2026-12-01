@@ -42,7 +42,7 @@ class ProjectQuotationDraftBuilder {
         if (request.getLines().size() > MAX_LINES) {
             throw new BusinessException("报价明细不能超过 " + MAX_LINES + " 行，请拆分后再确认");
         }
-        QuotationPricing pricing = QuotationPricing.of(request.getPricingMode(), request.getPricingValue());
+        QuotationPricing pricing = catalog.pricing(request.getPricingMode(), request.getPricingValue());
         List<QuotationFeeDto> fees = normalizeFees(request.getFees());
         BigDecimal feeTotal = fees.stream().map(QuotationFeeDto::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
 
@@ -52,12 +52,12 @@ class ProjectQuotationDraftBuilder {
                 LinkedHashMap::new));
         Set<String> productIds = request.getLines().stream().filter(Objects::nonNull)
             .map(ConfirmProjectQuotationRequest.Line::getProductId).filter(StringUtils::hasText).collect(Collectors.toSet());
-        Map<String, OfficeProductDto> productsById = catalog.loadProducts(productIds);
+        Map<String, QuotationCatalog.ProductPrice> pricesById = catalog.priceProducts(productIds);
 
         BigDecimal goodsTotal = BigDecimal.ZERO;
         List<OfficeQuotationLine> rows = new ArrayList<>();
         for (ConfirmProjectQuotationRequest.Line line : request.getLines()) {
-            OfficeQuotationLine row = buildLine(line, rows.size(), floorsById, productsById, pricing);
+            OfficeQuotationLine row = buildLine(line, rows.size(), floorsById, pricesById, pricing);
             rows.add(row);
             if (row.getUnitPrice() != null) {
                 goodsTotal = goodsTotal.add(QuotationPricing.subtotal(row.getUnitPrice(), row.getQty()));
@@ -77,7 +77,7 @@ class ProjectQuotationDraftBuilder {
 
     private OfficeQuotationLine buildLine(ConfirmProjectQuotationRequest.Line line, int lineNo,
                                           Map<String, OfficeDesignFloor> floorsById,
-                                          Map<String, OfficeProductDto> productsById, QuotationPricing pricing) {
+                                          Map<String, QuotationCatalog.ProductPrice> pricesById, QuotationPricing pricing) {
         if (line == null || !StringUtils.hasText(line.getProductId())) {
             throw new BusinessException("报价明细缺少商品");
         }
@@ -90,7 +90,7 @@ class ProjectQuotationDraftBuilder {
             throw new BusinessException("数量不能为负数");
         }
 
-        QuotationCatalog.ProductPrice pricedProduct = catalog.priceProduct(productsById.get(line.getProductId()));
+        QuotationCatalog.ProductPrice pricedProduct = pricesById.get(line.getProductId());
         OfficeQuotationLine row = new OfficeQuotationLine();
         row.setLineNo(lineNo);
         row.setFloorId(floor.getFloorId());

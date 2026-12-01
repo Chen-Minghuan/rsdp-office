@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
+import type { FavoriteSelectionScope } from '~/types/favorites'
 import type { LayoutPreview, LayoutReferenceEditing } from '~/types/layoutPlanning'
 import type { FurnitureObject } from '~/types/office'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
+import type { ProductBundle } from '~/types/productScheme'
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { projectDrawingRoute } from '~/utils/projectBenchRoutes'
@@ -17,6 +19,7 @@ const route = useRoute()
 const router = useRouter()
 
 const tool = ref('select')
+const temporaryPanning = ref(false)
 const selectedId = ref<string | null>(null)
 const selectedFurnitureIds = ref<string[]>([])
 const layoutPreview = ref<LayoutPreview | null>(null)
@@ -67,10 +70,11 @@ function openBulkReplace(item: FurnitureObject, ids: string[]) {
   showBulkReplace.value = true
 }
 const isProductScheme = computed(() => route.query.view === 'products' && store.canvasMode === 'design')
+const schemeLayoutReady = computed(() => !!store.designZoneId && store.layoutConfirmedForZone(store.designZoneId))
 const {
-  state: schemeState, busy: schemeBusy, error: schemeError, message: schemeMessage, source: schemeSource, favoriteIds,
-  sourceError, bundles, bundleId, clipboard, room: schemeRoom, furniture: schemeFurniture, selectedCount,
-  canEdit: canEditScheme, canApply, canClear, currentConfirmation, renders, refreshRenders, change: changeScheme, copy: copyScheme, applyBundle,
+  state: schemeState, busy: schemeBusy, error: schemeError, message: schemeMessage, source: schemeSource, step: schemeStep, favoriteSection, favoriteIds, favoriteFilter, favoriteScope,
+  sourceError, bundles, bundleId, products: schemeProducts, clipboard, room: schemeRoom, furniture: schemeFurniture, selectedCount,
+  canEdit: canEditScheme, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, change: changeScheme, copy: copyScheme, applyBundle,
 } = useProductScheme(isProductScheme)
 watch(showRenderPreview, open => { if (!open && isProductScheme.value) void refreshRenders() })
 const schemeArea = computed(() => {
@@ -122,11 +126,33 @@ const showDimensions = ref(true)
 const snapEnabled = ref(true)
 const showUnderlay = ref(true)
 const boardRef = ref<{ fitBoard: () => void; rotateView: (degrees: number) => void } | null>(null)
-const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; openRecommendations: () => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
-function pickSchemeSource(source: 'auto' | 'project' | 'personal') {
-  schemeSource.value = source
-  if (store.designZoneId && store.layoutConfirmedForZone(store.designZoneId)) workflowRef.value?.openRecommendations()
+const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
+function resetFavoriteFilter() {
+  favoriteFilter.value = false
+  favoriteScope.value = null
 }
+function pickSchemeSource(source: 'project' | 'favorites' | 'style') {
+  schemeSource.value = source
+  resetFavoriteFilter()
+}
+function applyFavoriteFilter(scope?: FavoriteSelectionScope) {
+  schemeSource.value = 'style'
+  favoriteFilter.value = true
+  favoriteScope.value = scope || null
+  if (scope) favoriteSection.value = scope.section
+}
+// 收藏筛选只对款式推荐视图有效，切换来源时一并清掉残留的筛选与查看范围。
+watch(schemeSource, value => { if (value !== 'style') resetFavoriteFilter() })
+function selectSchemeBundle(bundle: ProductBundle | null) {
+  if (bundle) bundleId.value = bundle.bundleId
+}
+const bundleModel = useProductBundlesStore()
+const bundleApplyBlocked = computed(() => !!bundleId.value && (
+  bundleModel.pendingIds.includes(bundleId.value)
+  || !bundles.value.some(bundle => bundle.bundleId === bundleId.value && bundle.items.length)))
+watch(bundles, (current, previous) => {
+  if (previous.some(bundle => bundle.bundleId === bundleId.value) && !current.some(bundle => bundle.bundleId === bundleId.value)) bundleId.value = ''
+})
 watch(tool, value => { if (value.startsWith('constraints')) showUnderlay.value = true })
 watch(() => !!referenceEditing.value, active => {
   if (active) {
@@ -141,6 +167,8 @@ watch(tool, value => {
 })
 
 const mode = computed<'overview' | 'design'>(() => store.canvasMode)
+/** 离开设计画布（含浏览器后退）时清除临时平移状态，避免拖动高亮残留。 */
+watch(mode, value => { if (value !== 'design') temporaryPanning.value = false })
 
 // Sync URL query -> store (browser back/forward, direct links)
 watch([() => route.query, () => store.initialized, () => workspace.loading], ([q, initialized]) => {
@@ -304,6 +332,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :view-rotation="viewRotation"
           :mode="mode"
           :preview-in-footer="isProductScheme"
+          :temporary-panning="temporaryPanning"
           @undo="store.undo"
           @redo="store.redo"
           @zoom-in="store.zoom = Math.min(2, store.zoom * 1.17)"
@@ -314,7 +343,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           @rotate="boardRef?.rotateView($event)"
         />
         <p v-if="sizeMessage" role="status" class="mx-3 mt-2 flex-none border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>
-        <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:show-underlay="showUnderlay" :show-dimensions="showDimensions" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing" v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :mode="mode" v-model:snap-enabled="snapEnabled" :updating-scheme="schemeBusy" @edit-furniture="(id, fromGroup) => workflowRef?.openFurniture(id, fromGroup)" @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
+        <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:show-underlay="showUnderlay" :show-dimensions="showDimensions" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing" v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :mode="mode" v-model:snap-enabled="snapEnabled" :updating-scheme="schemeBusy" @pan-change="temporaryPanning = $event" @edit-furniture="(id, fromGroup) => workflowRef?.openFurniture(id, fromGroup)" @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
         <OfficeCanvasFurnitureStrip v-if="mode === 'design' && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)" />
         <div v-if="isProductScheme" class="scheme-board-footer">
           <span v-if="inspectedProduct"><strong>{{ inspectedProduct.name }}</strong> · {{ inspectedProduct.variant }} · {{ inspectedPrice > 0 ? money(inspectedPrice) : '待报价' }}</span>
@@ -332,24 +361,30 @@ watch(() => store.canEnterLayout, (confirmed) => {
         </div>
       </div>
       <OfficeCanvasDesignWorkflowSidebar ref="workflowRef" v-model:selected-id="selectedId" v-model:reference-editing="referenceEditing"
-        :current-preview="layoutPreview" :open-selection="isProductScheme" :allowed-rspu-ids="isProductScheme ? favoriteIds : undefined" @preview="layoutPreview = $event">
+        :current-preview="layoutPreview" :open-selection="isProductScheme" :allowed-rspu-ids="isProductScheme ? favoriteIds : undefined" v-model:scheme-source="schemeSource" v-model:scheme-step="schemeStep" @preview="layoutPreview = $event">
         <template v-if="isProductScheme" #scheme-tools>
           <div class="scheme-tools">
-            <div class="scheme-sources" aria-label="选品来源">
-              <button type="button" :aria-pressed="schemeSource === 'auto'" @click="pickSchemeSource('auto')">自动选品</button>
-              <button type="button" :aria-pressed="schemeSource === 'project'" @click="pickSchemeSource('project')">项目选品库</button>
-              <button type="button" :aria-pressed="schemeSource === 'personal'" @click="pickSchemeSource('personal')">个人收藏夹</button>
-            </div>
-            <p v-if="sourceError" role="alert" class="text-xs text-red-700">{{ sourceError }}</p>
-            <button v-if="schemeSource === 'auto'" type="button" class="scheme-auto" :disabled="!canApply" @click="changeScheme('apply-products', { automatic: true })">一键匹配待选家具</button>
-            <div v-if="bundles.length" class="scheme-bundle">
-              <select v-model="bundleId" aria-label="选择商品组合">
-                <option value="">选择商品组合</option>
-                <option v-for="bundle in bundles" :key="bundle.bundleId" :value="bundle.bundleId" :disabled="!bundle.items.length">{{ bundle.name }}</option>
-              </select>
-              <button type="button" :disabled="!canApply || !bundleId" @click="applyBundle">应用组合</button>
-            </div>
+            <template v-if="schemeStep === 'select' && schemeLayoutReady">
+              <div class="scheme-sources" aria-label="选品来源">
+                <button type="button" :aria-pressed="schemeSource === 'project'" @click="pickSchemeSource('project')">项目选品库</button>
+                <button type="button" :aria-pressed="schemeSource === 'favorites'" @click="pickSchemeSource('favorites')">收藏</button>
+                <button type="button" :aria-pressed="schemeSource === 'style'" @click="pickSchemeSource('style')">款式推荐</button>
+              </div>
+              <p v-if="sourceError" role="alert" class="text-xs text-red-700">{{ sourceError }}</p>
+              <div v-if="schemeSource === 'project' && bundles.length" class="scheme-bundle">
+                <select v-model="bundleId" aria-label="选择商品组合">
+                  <option value="">选择商品组合</option>
+                  <option v-for="bundle in bundles" :key="bundle.bundleId" :value="bundle.bundleId" :disabled="!bundle.items.length">{{ bundle.name }}</option>
+                </select>
+                <button type="button" data-testid="apply-bundle" :disabled="!canApply || !bundleId || bundleApplyBlocked" :title="bundleApplyBlocked ? '组合保存中，保存成功后可应用' : undefined" @click="applyBundle">应用组合</button>
+              </div>
+            </template>
+            <button v-if="schemeStep !== 'select'" type="button" class="scheme-auto" :disabled="!canApply" @click="changeScheme('apply-products', { automatic: true })">一键匹配待选家具</button>
           </div>
+        </template>
+        <template v-if="isProductScheme && schemeStep === 'select' && schemeLayoutReady && schemeSource !== 'style'" #scheme-content>
+          <ProductBundlePanel v-if="schemeSource === 'project'" :products="schemeProducts" @selected="selectSchemeBundle" />
+          <OfficeCanvasSchemeFavoritesPanel v-else v-model:section="favoriteSection" @filter-recommendations="applyFavoriteFilter" />
         </template>
       </OfficeCanvasDesignWorkflowSidebar>
     </div>

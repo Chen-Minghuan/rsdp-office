@@ -9,9 +9,11 @@ import java.math.RoundingMode;
 /** 已校验的报价口径及参数。 */
 record QuotationPricing(Mode mode, BigDecimal value) {
 
-    static QuotationPricing of(String mode, BigDecimal value) {
+    static QuotationPricing of(String mode, BigDecimal value, boolean usesCatalogSalePrice) {
         Mode pricingMode = Mode.parse(mode);
-        return new QuotationPricing(pricingMode, pricingMode.normalize(value));
+        BigDecimal input = usesCatalogSalePrice && pricingMode == Mode.COEFFICIENT && value == null
+            ? BigDecimal.ONE : value;
+        return new QuotationPricing(pricingMode, pricingMode.normalize(input));
     }
 
     BigDecimal unitPrice(BigDecimal factoryPrice) {

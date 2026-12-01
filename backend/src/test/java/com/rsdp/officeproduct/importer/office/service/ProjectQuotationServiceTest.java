@@ -143,30 +143,37 @@ class ProjectQuotationServiceTest {
         var budget = new QuotationCatalog(catalogGateway, localProducts, links, visibility);
         assertEquals(Map.of(), budget.budgetPrices("full", Set.of("V-DESK")));
         verify(catalogGateway, never()).retailPrices(anyString(), any());
+        verify(catalogGateway, never()).currentRetailPrices(anyString(), any());
         verify(catalogGateway, never()).getFactoryPrices(anyString());
         verify(quotationMapper, never()).insert(any(com.rsdp.officeproduct.importer.office.entity.OfficeQuotation.class));
     }
 
     @Test
-    void authenticatedOfficeQuotesUseOnlyTheAuthorizedPublicDisplayPrice() {
+    void authenticatedOfficeQuotesMultiplyVisibleVariantSalePriceAndRecheckIt() {
         stubScenario(true);
         when(links.usesOfficePrices()).thenReturn(true);
         when(visibility.resolveViewMode()).thenReturn("full");
-        when(links.variantPrice("RSPU-DESK", "V-DESK")).thenReturn(new BigDecimal("1280.00"));
+        var catalogPrice = Map.of("V-DESK", new BigDecimal("1280.00"));
+        when(catalogGateway.currentRetailPrices("full", Set.of("V-DESK", "V-CHAIR"))).thenReturn(catalogPrice);
+        when(catalogGateway.currentRetailPrices("full", Set.of("V-DESK"))).thenReturn(catalogPrice);
+        when(catalogGateway.retailPrices("full", Set.of("V-DESK"))).thenReturn(Map.of("V-DESK", new BigDecimal("1280.00")));
         var service = service();
         var line = service.preview(PROJECT_ID, "COEFFICIENT", new BigDecimal("1.25"))
             .getFloors().getFirst().getSpaces().getFirst().getLines().getFirst();
         assertNull(line.getFactoryPrice());
-        assertAmount("1280.00", line.getUnitPrice());
+        assertAmount("1600.00", line.getUnitPrice());
+        assertAmount("1280.00", service.preview(PROJECT_ID, null, null)
+            .getFloors().getFirst().getSpaces().getFirst().getLines().getFirst().getUnitPrice());
         var budget = new QuotationCatalog(catalogGateway, localProducts, links, visibility);
         assertAmount("1280.00", budget.budgetPrices("full", Set.of("V-DESK")).get("V-DESK"));
+        assertEquals(Map.of(), budget.budgetPrices("none", Set.of("V-DESK")));
         var quoteLine = confirmLine("V-DESK", 1, "1300");
-        quoteLine.setExpectedDisplayPrice(new BigDecimal("1280.00"));
+        quoteLine.setExpectedDisplayPrice(new BigDecimal("1600.00"));
         var draft = request("COEFFICIENT", "1.25", "0", "0", List.of(quoteLine));
         assertAmount("1300", service.confirm(PROJECT_ID, draft).getLines().getFirst().getUnitPrice());
-        when(links.variantPrice("RSPU-DESK", "V-DESK")).thenReturn(new BigDecimal("1380.00"));
+        when(catalogGateway.currentRetailPrices("full", Set.of("V-DESK"))).thenReturn(Map.of("V-DESK", new BigDecimal("1380.00")));
         assertThrows(BusinessException.class, () -> service.draftForExport(PROJECT_ID, draft));
-        when(links.variantPrice("RSPU-DESK", "V-DESK")).thenReturn(null);
+        when(catalogGateway.currentRetailPrices("full", Set.of("V-DESK"))).thenReturn(Map.of());
         assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
         var local = product("OFFICE-LOCAL-V-LOCAL", "OFFICE-LOCAL-P3", "本地椅", "标准款");
         local.setPrice(new BigDecimal("850.00"));
@@ -174,7 +181,7 @@ class ProjectQuotationServiceTest {
         when(links.hiddenRspuIds()).thenThrow(new BusinessException(503, "公共同款关系暂不可核对"));
         assertEquals(Map.of("OFFICE-LOCAL-V-LOCAL", new BigDecimal("850.00")), budget.budgetPrices("full", Set.of("OFFICE-LOCAL-V-LOCAL", "V-DESK")));
         verify(catalogGateway, never()).getFactoryPrices(anyString());
-        verify(catalogGateway, never()).retailPrices(anyString(), any());
+        verify(catalogGateway, times(1)).retailPrices("full", Set.of("V-DESK"));
     }
 
     @Test

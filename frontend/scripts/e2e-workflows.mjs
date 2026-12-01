@@ -74,8 +74,7 @@ const products = Array.from({ length: 23 }, (_, index) => ({
   colorPrimaryName: index === 2 ? '深木色' : index < 4 ? '胡桃色' : null,
   positioningLabel: '现代办公', primaryImageUrl: null, retailPrice: 980 + index * 100,
   referencePriceBand: '标准', productLevel: 'B', warrantyYears: 3,
-  sixDimTags: '{"A":["A1"],"B":["B2"]}', status: index % 3 ? 'active' : 'inactive',
-  createdAt: '2026-10-12T08:00:00', updatedAt: '2026-10-12T09:00:00',
+  sixDimTags: '{"A":["A1"],"B":["B2"]}', status: index < 20 ? 'active' : 'inactive',
 }))
 const batchOverview = {
   batchId: 'BATCH-MOCK', fileName: '商品清单.xlsx', status: 'done',
@@ -128,7 +127,13 @@ await context.route('**/api/v1/**', async route => {
   if (url.pathname === '/api/v1/office/local-products/excel-preview') {
     if (supplierCapacityPreview) return respond({
       products: [], errors: [], previewId: 'SUPPLIER-QUOTA-PREVIEW', imageSizes: {},
-      supplier: { products: quotaPreviewProducts.map(product => ({ product, sources: [], images: [] })), images: {} },
+      mappingSheets: [{ index: 0, name: '报价册', headers: [{ row: 1, columns: [
+        { index: 0, label: '型号' }, { index: 1, label: '品名' }, { index: 2, label: '单价' },
+      ] }] }],
+      supplier: { products: quotaPreviewProducts.map(product => ({
+        product: { ...product, variants: product.variants.map(variant => ({ ...variant, referencePrice: null })) },
+        sources: [], images: [],
+      })), images: {} },
     })
     return respond({ products: quotaPreviewProducts, errors: [], previewId: 'QUOTA-PREVIEW', imageSizes: {} })
   }
@@ -167,6 +172,9 @@ await context.route('**/api/v1/**', async route => {
     return route.fulfill({ contentType: 'image/png', body: Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9GQAAAAASUVORK5CYII=', 'base64') })
   }
+  if (url.pathname === '/api/v1/dicts/material') {
+    return respond([{ dictCode: 'PB', dictName: '白蜡木' }])
+  }
   if (url.pathname.startsWith('/api/v1/dicts/')) {
     return respond([{ dictCode: 'CODE-1', dictName: '测试字典项' }])
   }
@@ -200,17 +208,15 @@ await context.route('**/api/v1/**', async route => {
     const page = Number(url.searchParams.get('page'))
     const size = Number(url.searchParams.get('size'))
     const search = (url.searchParams.get('search') || '').toLowerCase()
-    const status = url.searchParams.get('status')
     const color = url.searchParams.get('color')
     const category = url.searchParams.get('category')
-    const sharedMatches = sharedCatalog.filter(product =>
-      (!search || [product.productName, product.rspuCode, product.externalCode, product.rspuId].some(value => value?.toLowerCase().includes(search)))
-      && (!status || (status === 'active' ? product.status === 'active' : product.status !== 'active'))
+    const sharedMatches = sharedCatalog.filter(product => product.status === 'active'
+      && (!search || [product.productName, product.rspuCode, product.externalCode, product.rspuId].some(value => value?.toLowerCase().includes(search)))
       && (!category || category === 'shared:' + product.categoryPath?.join(' / '))
       && (!color || color === product.colorPrimaryName))
     const localMatches = localCatalog.filter(product =>
       (!search || [product.name, product.factoryModel].some(value => value.toLowerCase().includes(search)))
-      && !status && !color && (!category || category === 'local:' + product.categoryCode))
+      && !color && (!category || category === 'local:' + product.categoryCode))
     const matches = []
     for (let index = 0; index < Math.max(localMatches.length, sharedMatches.length); index++) {
       if (localMatches[index]) matches.push({ local: localMatches[index], shared: null })
@@ -218,18 +224,19 @@ await context.route('**/api/v1/**', async route => {
     }
     return respond({ rows: matches.slice((page - 1) * size, page * size), total: matches.length,
       localTotal: localCatalog.length, catalogTotal: localCatalog.length + sharedCatalog.length,
-      activeTotal: sharedCatalog.filter(product => product.status === 'active').length,
       canManageLocal: catalogDealer || staffCanEditLocalProducts, sharedUnavailable: catalogEnabled && listMode === 'error' })
   }
   if (url.pathname.startsWith('/api/v1/products/PRODUCT-') && request.method() === 'GET') {
     const rspuId = url.pathname.split('/').at(-1)
     const product = products.find(item => item.rspuId === rspuId)
-    return respond({ ...product, description: '测试配置说明', images: [localImageId, localSideImageId].map((id, index) => ({
+    // 商品记录仅对经销商主号与获授权录入员下发，与后端 ProductQueryService 门控一致。
+    const records = catalogDealer || staffCanEditLocalProducts ? { createdAt: '2026-10-12T08:00:00', updatedAt: '2026-10-12T09:00:00' } : {}
+    return respond({ ...product, ...records, materialTags: ['PB'], description: '测试配置说明', images: [localImageId, localSideImageId].map((id, index) => ({
       imageId: id, storageUrl: `/api/v1/office/local-products/images/${id}`, primary: index === 0,
     })), variants: [
       { variantId: 'STRUCTURED', displayName: '默认规格', dimensionsText: '1200 × 600 × 450 mm', materialCode: 'PB',
         packageCount: 2, packageVolumeCbm: 0.36, grossWeight: 18, status: 'active' },
-      { variantId: 'SUPPLIER', displayName: '供应商规格', sizeText: '供应商尺寸原文', dimensionsText: '1400 × 600 mm', status: 'active' },
+      { variantId: 'SUPPLIER', displayName: '供应商规格', sizeText: '供应商尺寸原文', dimensionsText: '1400 × 600 mm', status: 'active', retailPrice: 1360 },
     ] })
   }
   const projectFavoriteIdsMatch = url.pathname.match(/^\/api\/v1\/office\/projects\/([^/]+)\/favorites\/product-ids$/)
@@ -367,7 +374,7 @@ try {
   await colorFilter.selectOption('深木色')
   await productCards().getByText('人体工学椅 3', { exact: true }).waitFor()
   assert.equal(await productCards().count(), 1)
-  await page.getByLabel('搜索商品名称或编码').fill('RSDP-001')
+  await page.getByLabel('搜索商品名称或编码').fill('RSDP-021')
   await heading('没有找到匹配的商品')
   await page.getByRole('button', { name: '清空筛选', exact: true }).click()
   await productCards().nth(19).waitFor()
@@ -381,9 +388,9 @@ try {
   assert.equal(await catalogFavorites.getByRole('button', { name: '项目收藏', exact: true }).getAttribute('aria-pressed'), 'true')
   const firstCard = productCards().first()
   await firstCard.getByText('人体工学椅 1', { exact: true }).waitFor()
-  await firstCard.getByText('RSDP-001', { exact: true }).waitFor()
   await firstCard.getByText('¥ 980.00', { exact: true }).waitFor()
-  await firstCard.getByText('非在售', { exact: true }).waitFor()
+  assert.equal(await firstCard.getByText('RSDP-001', { exact: true }).count(), 0, '商品卡片不再展示商品编号')
+  assert.equal(await firstCard.getByText('在售', { exact: true }).count(), 0, '商品卡片不再展示在售状态')
   await firstCard.getByText('暂无商品图片', { exact: true }).waitFor()
   await firstCard.getByRole('link', { name: '查看人体工学椅 1详情' }).first().waitFor()
 
@@ -791,23 +798,36 @@ try {
   await page.getByRole('link', { name: '查看简约办公桌 2详情' }).first().click()
   await heading('简约办公桌 2')
   await page.getByText('在售', { exact: true }).waitFor()
-  await page.getByText('¥ 1,080.00', { exact: true }).waitFor()
+  const sharedInfo = page.getByRole('region', { name: '商品资料', exact: true })
+  await sharedInfo.getByText('¥ 1,080.00', { exact: true }).waitFor()
   const sharedSpecs = page.getByRole('region', { name: '商品规格', exact: true })
+  await sharedSpecs.getByText('¥ 1,080.00', { exact: true }).waitFor()
   const sharedDimensions = sharedSpecs.getByTestId('catalog-product-dimensions')
   assert.equal(await sharedDimensions.innerText(), '1200 × 600 × 450 mm')
-  for (const value of ['PB', '包数', '体积（CBM）', '0.36', '重量（原表值）', '18', '有效']) {
+  for (const value of ['白蜡木', '包数', '体积（CBM）', '0.36', '重量（原表值）', '18', '有效']) {
     await sharedSpecs.getByText(value, { exact: true }).waitFor()
   }
   await sharedSpecs.getByRole('combobox', { name: '选择规格' }).selectOption('SUPPLIER')
+  await sharedInfo.getByText('¥ 1,360.00', { exact: true }).waitFor()
+  await sharedSpecs.getByText('¥ 1,360.00', { exact: true }).waitFor()
   assert.equal(await sharedDimensions.innerText(), '供应商尺寸原文')
   assert.equal(await sharedSpecs.getByText('包数', { exact: true }).count(), 0)
+  assert.equal(await sharedSpecs.getByText('见商品资料', { exact: true }).count(), 0, '规格缺少材质时直接回落商品材质')
+  await sharedSpecs.getByText('白蜡木', { exact: true }).waitFor()
   await page.getByRole('button', { name: '查看商品图片 2' }).click()
   await page.getByRole('button', { name: '放大简约办公桌 2图片' }).click()
   await page.getByRole('dialog', { name: '简约办公桌 2图片完整预览' }).waitFor()
   await page.keyboard.press('Escape')
   await page.getByRole('region', { name: '商品资料' }).getByText('测试配置说明', { exact: true }).waitFor()
+  assert.equal(await page.getByText('商品来源', { exact: true }).count(), 0, '详情页不再展示商品来源')
+  await page.getByRole('region', { name: '商品资料' }).getByText('白蜡木', { exact: true }).waitFor()
+  assert.equal(await page.getByText('商品记录', { exact: true }).count(), 0, '普通账号看不到商品记录')
+  staffCanEditLocalProducts = true
+  await page.reload({ waitUntil: 'networkidle' })
+  await heading('简约办公桌 2')
   await page.getByText('商品记录', { exact: true }).click()
   await page.getByText('更新时间', { exact: true }).waitFor()
+  staffCanEditLocalProducts = false
   await page.setViewportSize({ width: 390, height: 900 })
   const infoBox = await page.getByRole('region', { name: '商品资料' }).boundingBox()
   const specBox = await sharedSpecs.boundingBox()
@@ -833,10 +853,9 @@ try {
   await page.getByLabel('搜索商品名称或编码').fill('不存在的商品')
   await heading('没有找到匹配的商品')
   await page.getByRole('button', { name: '清空筛选' }).click()
-  await page.getByLabel('筛选商品状态').selectOption('active')
-  await productCards().nth(14).waitFor()
-  assert.equal(await productCards().count(), 15)
-  await page.getByLabel('筛选商品状态').selectOption('')
+  await productCards().nth(19).waitFor()
+  assert.equal(await productCards().count(), 20, '清空筛选后商品库恢复在售列表')
+  assert.equal(await page.getByLabel('筛选商品状态').count(), 0, '商品库不再提供在售状态筛选')
 
   const workbenchLink = mainNav.getByRole('link', { name: '项目工作台', exact: true })
   await workbenchLink.click()
@@ -979,6 +998,15 @@ try {
   await page.getByRole('checkbox', { name: '选择 LIMIT-2' }).uncheck()
   await page.getByText('本次已选 1 件 · 导入后预计 100%', { exact: true }).waitFor()
   assert.equal(await confirmWorkbook.isEnabled(), true)
+  await page.getByText('用途不明确的价格列默认留空，可以直接导入商品。', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '选择参考价列' }).click()
+  await page.getByRole('group', { name: '确认表头和字段' }).waitFor()
+  await page.getByRole('button', { name: '返回商品预览' }).click()
+  assert.equal(await page.getByRole('checkbox', { name: '选择 LIMIT-1' }).isChecked(), true)
+  await confirmWorkbook.click()
+  await page.getByText('已导入 1 件商品', { exact: true }).waitFor()
+  assert.equal(capacitySaves.length, 2)
+  assert.equal(capacitySaves[1][0].variants[0].referencePrice, null)
 
   for (const route of ['audit', 'manual', 'import']) {
     await page.goto(`${baseUrl}/products/${route}`, { waitUntil: 'networkidle' })

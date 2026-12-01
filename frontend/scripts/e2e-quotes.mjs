@@ -73,7 +73,16 @@ try {
     const path = new URL(request.url()).pathname
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
     if (path === '/api/v1/office/projects' && request.method() === 'GET') return respond([project])
-    if (path === '/api/v1/office/projects/PROJ-1/quotation/preview') return respond({ ...preview, proposalConfirmationIds: previewSources ?? (proposalConfirmation?.current ? { 'FLOOR-1': proposalConfirmation.confirmationId } : {}) })
+    if (path === '/api/v1/office/projects/PROJ-1/quotation/preview') {
+      const result = structuredClone(preview)
+      result.pricingValue = Number(new URL(request.url()).searchParams.get('value'))
+      const line = result.floors[0].spaces[0].lines[0]
+      if (line.rspuId === 'RSPU-1') {
+        line.unitPrice = Math.round(344 * result.pricingValue * 100) / 100
+        line.subtotal = line.unitPrice * line.qty
+      }
+      return respond({ ...result, proposalConfirmationIds: previewSources ?? (proposalConfirmation?.current ? { 'FLOOR-1': proposalConfirmation.confirmationId } : {}) })
+    }
     if (path === '/api/v1/office/projects/PROJ-1/quotation/latest') return respond(null)
     if (path === '/api/v1/office/projects/PROJ-1/quotation/export' && request.method() === 'POST') {
       exportBodies.push(request.postDataJSON())
@@ -127,6 +136,11 @@ try {
   await confirmButton.waitFor()
   assert.equal(await blockers.count(), 0, '方案确认有效时不显示阻塞横幅')
   assert.equal(await confirmButton.isDisabled(), false, '方案确认有效后确认报价按钮启用')
+  const coefficient = page.getByLabel('报价系数', { exact: true })
+  assert.equal(await coefficient.inputValue(), '1')
+  await coefficient.fill('1.2')
+  await page.getByRole('button', { name: '重新试算', exact: true }).click()
+  await page.getByRole('button', { name: '重新试算', exact: true }).waitFor()
 
   await page.getByLabel('费用金额 1', { exact: true }).fill('100')
   await page.getByLabel('费用金额 2', { exact: true }).fill('50')
@@ -258,15 +272,15 @@ try {
 
   Object.assign(localLine, {
     rspuId: 'RSPU-2', productName: '公共目录办公桌', requiresPriceVerification: true, unitPrice: null, subtotal: null,
-    issue: '该规格暂无授权给本工作区的展示价',
+    issue: '该商品暂无公共销售价，请在 RSDP 补齐',
   })
   await page.getByRole('button', { name: '重新试算', exact: true }).click()
-  await page.getByText('公共商品展示价待授权', { exact: true }).waitFor()
+  await page.getByText('公共商品销售价待补', { exact: true }).waitFor()
   assert.equal(await confirmButton.isDisabled(), true)
 
   Object.assign(localLine, { unitPrice: 1550, subtotal: 1550, issue: null })
   await page.getByRole('button', { name: '重新试算', exact: true }).click()
-  await page.getByText('公共商品展示价待授权', { exact: true }).waitFor({ state: 'detached' })
+  await page.getByText('公共商品销售价待补', { exact: true }).waitFor({ state: 'detached' })
   await confirmButton.click()
   await dialog.waitFor()
   assert.match(await dialog.getByRole('row').filter({ hasText: '公共目录办公桌' }).innerText(), /¥1,550\.00/)
@@ -276,7 +290,7 @@ try {
   assert.equal(confirmBodies.at(-1).lines[0].unitPrice, 1550)
 
   assert.deepEqual(errors, [])
-  console.log('报价 UI 通过：方案确认门禁、费用合计、Excel 预览、冻结草稿、下载与确认、本地参考价、授权展示价、缺价提示和窄屏。全部 API 模拟。')
+  console.log('报价 UI 通过：方案确认门禁、费用合计、Excel 预览、冻结草稿、下载与确认、本地参考价、公共销售价、缺价提示和窄屏。全部 API 模拟。')
 } catch (failure) {
   throw failure
 } finally {
