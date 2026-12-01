@@ -815,16 +815,18 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); if (zoomHi
               <button :disabled="!store.undoStack.length || !!tracing || !!sketching" @click="store.undo()"><AppIcon name="undo" size="3.5" /> 撤销</button>
               <button :disabled="!store.redoStack.length || !!tracing || !!sketching" title="恢复上一次撤销的编辑" @click="store.redo()"><AppIcon name="redo" size="3.5" /> 恢复</button>
             </div>
-            <i></i>
-            <div class="review-zoom-slider">
-              <output>{{ zoomPercent }}%</output>
-              <button type="button" title="缩小" aria-label="缩小画布" data-testid="zoom-out-slider" @click="zoom(1 / 1.2)">−</button>
-              <input aria-label="画布缩放百分比" type="range" min="10" max="500" step="5" :value="zoomPercent" @input="onZoomSlider">
-              <button type="button" title="放大" aria-label="放大画布" data-testid="zoom-in-slider" @click="zoom(1.2)">+</button>
-              <div v-if="zoomHintVisible" class="zoom-slider-tip" role="status">可以通过 ALT + 滚轮进行调整</div>
+            <div class="review-zoom-controls">
+              <i></i>
+              <div class="review-zoom-slider">
+                <output>{{ zoomPercent }}%</output>
+                <button type="button" title="缩小" aria-label="缩小画布" data-testid="zoom-out-slider" @click="zoom(1 / 1.2)">−</button>
+                <input aria-label="画布缩放百分比" type="range" min="10" max="500" step="5" :value="zoomPercent" @input="onZoomSlider">
+                <button type="button" title="放大" aria-label="放大画布" data-testid="zoom-in-slider" @click="zoom(1.2)">+</button>
+                <div v-if="zoomHintVisible" class="zoom-slider-tip" role="status">可以通过 ALT + 滚轮进行调整</div>
+              </div>
+              <i></i>
+              <button @click="fit"><AppIcon name="fitScreen" size="3.5" /> 适屏</button>
             </div>
-            <i></i>
-            <button @click="fit"><AppIcon name="fitScreen" size="3.5" /> 适屏</button>
           </div>
         </div>
           <div v-if="tool === 'select' && !calibrating" class="contour-edit-bar">
