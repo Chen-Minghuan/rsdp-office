@@ -76,7 +76,7 @@ let confirmationRead = 0
 
 const projectId = ref('')
 const mode = ref<QuotationPricingMode>('COEFFICIENT')
-const coefficient = ref(1.2)
+const coefficient = ref(authEnabled ? 1 : 1.2)
 const marginPercent = ref(35)
 const overrides = ref<Record<string, RowOverride>>({})
 const fees = ref<FeeRow[]>([createFee('服务费'), createFee('物流搬运安装费')])
@@ -444,7 +444,7 @@ function amount(n: number | null | undefined) {
 }
 
 function modeLabel() {
-  if (authEnabled) return '按商品来源计价'
+  if (authEnabled) return '公共商品销售价 × ' + coefficient.value
   return mode.value === 'MARGIN' ? `毛利率 ${marginPercent.value}%` : `系数 ${coefficient.value}`
 }
 </script>
@@ -519,8 +519,8 @@ function modeLabel() {
                 @click="mode = 'MARGIN'; loadPreview()"
               >毛利率</button>
             </div>
-            <label v-if="!authEnabled && mode === 'COEFFICIENT'" class="text-xs text-muted">
-              系数
+            <label v-if="canPrice && mode === 'COEFFICIENT'" class="text-xs text-muted">
+              报价系数
               <input v-model.number="coefficient" type="number" min="0.01" max="100" step="0.01" class="ml-1 w-24 border border-line px-2 py-1.5 text-sm text-ink" aria-label="报价系数">
             </label>
             <label v-else-if="!authEnabled" class="text-xs text-muted">

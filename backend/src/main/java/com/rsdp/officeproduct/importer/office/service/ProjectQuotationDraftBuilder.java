@@ -42,7 +42,7 @@ class ProjectQuotationDraftBuilder {
         if (request.getLines().size() > MAX_LINES) {
             throw new BusinessException("报价明细不能超过 " + MAX_LINES + " 行，请拆分后再确认");
         }
-        QuotationPricing pricing = QuotationPricing.of(request.getPricingMode(), request.getPricingValue());
+        QuotationPricing pricing = catalog.pricing(request.getPricingMode(), request.getPricingValue());
         List<QuotationFeeDto> fees = normalizeFees(request.getFees());
         BigDecimal feeTotal = fees.stream().map(QuotationFeeDto::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
 
