@@ -60,6 +60,8 @@
     "e2e:layout-references": "node scripts/e2e-layout-references.mjs",
     "e2e:project-floors": "node scripts/e2e-project-floors.mjs",
     "e2e:product-scheme": "node scripts/e2e-product-scheme.mjs",
+    "e2e:catalog-selection": "node scripts/e2e-catalog-selection.mjs",
+    "e2e:catalog-floor-race": "node scripts/e2e-catalog-floor-race.mjs",
     "e2e:scheme-render-entries": "node scripts/e2e-scheme-render-entries.mjs",
     "test:product-scheme-route": "node scripts/test-product-scheme-route.mjs",
     "e2e:project-status": "node scripts/e2e-project-status.mjs",

@@ -51,7 +51,12 @@ export interface ModuleRecommendation {
   candidates: ModuleProductCandidate[]
 }
 export interface ModuleProductSelection {
-  canvas: { objects: OfficeObject[]; files: ProjectFile[]; revision: number }
+  canvas: {
+    projectId: string
+    objects: OfficeObject[]
+    files: ProjectFile[]
+    revision: number
+  }
   cartItems: Array<{ lineId: string; projectId: string; zoneId: string; zoneName: string; productId: string; qty: number }>
   match: ModuleProductCandidate
 }

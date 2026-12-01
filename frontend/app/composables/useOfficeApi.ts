@@ -322,8 +322,9 @@ export function useOfficeApi() {
     }))
   }
 
-  async function recommendModule(requestBody: ModuleRecommendationRequest): Promise<ModuleRecommendation> {
-    return await request('POST', `/api/v1/office/projects/${requireProjectId()}/module-recommendations`, requestBody, undefined, 15_000)
+  async function recommendModule(requestBody: ModuleRecommendationRequest, floorId?: string): Promise<ModuleRecommendation> {
+    const targetFloorId = floorId || requireProjectId()
+    return await request('POST', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/module-recommendations`, requestBody, undefined, 15_000)
   }
 
   function recommendModuleStyles(floorId: string, input: ModuleStyleRecommendationRequest, image?: File) {
@@ -339,9 +340,10 @@ export function useOfficeApi() {
     })
   }
 
-  async function selectModuleProduct(requestBody: ModuleRecommendationRequest): Promise<ModuleProductSelection> {
-    const floorId = requireProjectId()
-    const schemeToken = schemeTokenFor(floorId)
+  async function selectModuleProduct(requestBody: ModuleRecommendationRequest, context?: { floorId?: string; schemeToken?: string | null }): Promise<ModuleProductSelection> {
+    const floorId = context?.floorId || requireProjectId()
+    // 显式传入发起时的方案 token；未传时保持旧调用方行为。
+    const schemeToken = context && 'schemeToken' in context ? context.schemeToken : schemeTokenFor(floorId)
     return await request('POST', `/api/v1/office/projects/${encodeURIComponent(floorId)}/module-products`, {
       ...requestBody, ...(schemeToken ? { schemeToken } : {}),
     })
