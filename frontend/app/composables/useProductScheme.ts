@@ -113,7 +113,7 @@ export function useProductScheme(active: Ref<boolean>) {
   async function refreshCatalogProducts() {
     const read = ++catalogRead
     try {
-      const page = await api.browseProductCatalog({ page: 1, size: catalogPageSize, search: '', status: 'active', category: '', color: '' })
+      const page = await api.browseProductCatalog({ page: 1, size: catalogPageSize, search: '', category: '', color: '' })
       if (read !== catalogRead) return
       products.value = page.rows.flatMap(row => {
         if (row.local) return [localCatalogProduct(row.local, [row.local.categoryCode], api.localProductImagePath)]

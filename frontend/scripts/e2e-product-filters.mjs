@@ -116,9 +116,9 @@ const imageSearchId = '3016462c-795d-4583-8f84-75b53509b5b3'
 const localSearchId = 'local-f34276cc-c005-46f3-b8a4-69d210b64806'
 
 function filterBase(params) {
-  return products.filter(product => (
+  return products.filter(product => product.status === 'active' && (
     !params.search || [product.productName, product.rspuCode, product.externalCode, product.rspuId].some(value => value?.toLowerCase().includes(params.search))
-  ) && (!params.status || (params.status === 'active' ? product.status === 'active' : product.status !== 'active')))
+  ))
 }
 
 await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
@@ -142,7 +142,6 @@ await context.route('**/api/v1/**', async route => {
   if (url.pathname === '/api/v1/products/browse/facets') {
     const params = {
       search: (url.searchParams.get('search') || '').toLowerCase(),
-      status: url.searchParams.get('status') || '',
     }
     facetRequests.push(params)
     const delay = nextFacetDelayMs
@@ -160,7 +159,6 @@ await context.route('**/api/v1/**', async route => {
       size: Number(url.searchParams.get('size') || 20),
       search: (url.searchParams.get('search') || '').toLowerCase(),
       searchId: url.searchParams.get('searchId') || '',
-      status: url.searchParams.get('status') || '',
       color: url.searchParams.get('color') || '',
       category: url.searchParams.get('category') || '',
       levels: url.searchParams.getAll('levels'),
@@ -177,7 +175,7 @@ await context.route('**/api/v1/**', async route => {
     if (delayNextPageMs) { const delay = delayNextPageMs; delayNextPageMs = 0; await new Promise(resolve => setTimeout(resolve, delay)) }
     if (params.searchId === localSearchId) return respond({
       rows: [{ local: { id: 'LOCAL-MOCK-CHAIR', revision: 1, name: '本地蓝色访客椅', categoryCode: 'CHR', factoryModel: 'LOCAL-01' }, shared: null }],
-      total: 1, catalogTotal: 1, activeTotal: 0, localTotal: 1, canManageLocal: false, sharedUnavailable: false,
+      total: 1, catalogTotal: 1, localTotal: 1, canManageLocal: false, sharedUnavailable: false,
     })
     const matching = (sharedEnabled ? filterBase(params) : []).filter(product => (
       (!params.levels.length || params.levels.includes(product.productLevel))
@@ -195,9 +193,8 @@ await context.route('**/api/v1/**', async route => {
     const ordered = params.searchId ? ranking.flatMap(id => matching.filter(product => product.rspuId === id)) : matching
     return respond({
       rows: ordered.slice((params.page - 1) * params.size, params.page * params.size)
-        .map(({ description, material, width, ...summary }) => ({ local: null, shared: summary })),
-      total: ordered.length, catalogTotal: sharedEnabled ? products.length : 0,
-      activeTotal: products.filter(product => product.status === 'active').length,
+        .map(({ description, material, width, createdAt, updatedAt, ...summary }) => ({ local: null, shared: summary })),
+      total: ordered.length, catalogTotal: sharedEnabled ? filterBase({ search: '' }).length : 0,
       localTotal: 0, canManageLocal: false, sharedUnavailable: false,
     })
   }
@@ -205,7 +202,8 @@ await context.route('**/api/v1/**', async route => {
     const product = products.find(item => item.rspuId === url.pathname.split('/').pop())
     const hasProductMaterial = product.material === 'WO'
     return respond({
-      ...product, detailImageUrls: null, deletedAt: null,
+      // 该账号既非经销商主号也非录入员，后端不下发商品记录时间戳。
+      ...product, createdAt: undefined, updatedAt: undefined, deletedAt: undefined, detailImageUrls: null,
       materialTags: hasProductMaterial ? ['WO'] : [],
       description: hasProductMaterial ? '架子：进口白蜡木实木' : product.description,
       variants: [{ variantId: product.rspuId + '-V1', displayName: product.productName, sizeCode: null, sizeText: null,
@@ -247,7 +245,7 @@ try {
   await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
   await cards.first().waitFor()
   assert.equal(await cards.count(), 20)
-  assert.match(await totalText(), /共 100 件商品/)
+  assert.match(await totalText(), /共 90 件商品/)
   assert.equal(await chips.count(), 0)
 
   // 快捷颜色、分类及每页条数变动都必须回到第一页，不能沿用旧页码。
@@ -258,7 +256,7 @@ try {
     await page.waitForFunction(() => document.body.innerText.includes('正在显示 1–'))
     assert.equal(pageRequests.at(-1).page, 1, label + ' 修改后回到第一页')
     await page.getByRole('combobox', { name: label }).selectOption(label === '每页显示数量' ? '20' : '')
-    await page.waitForFunction(() => document.body.innerText.includes('共 100 件商品') && document.body.innerText.includes('正在显示 1–20'))
+    await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品') && document.body.innerText.includes('正在显示 1–20'))
   }
 
   // 新搜索不等待旧选项；迟到的旧选项不能覆盖当前基础集。
@@ -279,7 +277,7 @@ try {
   assert.equal(facetRequests.at(-1).search, '主管')
   await closeDialog()
   await searchInput.fill('')
-  await page.waitForFunction(() => document.body.innerText.includes('共 100 件商品'))
+  await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
 
   // 点选立即筛选，弹层保持打开
   await openDialog()
@@ -301,7 +299,7 @@ try {
 
   // 再次点击取消选中，立即恢复
   await pickGroup('空间类型', '职员空间')
-  await page.waitForFunction(() => document.body.innerText.includes('共 100 件商品'))
+  await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
   assert.equal(await chips.count(), 0)
 
   // 完成关闭，已应用条件保留
@@ -323,7 +321,7 @@ try {
   // 清空立即生效
   await openDialog()
   await dialog.getByRole('button', { name: '清空', exact: true }).click()
-  await page.waitForFunction(() => document.body.innerText.includes('共 100 件商品'))
+  await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
   assert.equal(await chips.count(), 0)
   await closeDialog()
 
@@ -347,7 +345,7 @@ try {
 
   // 单删标签
   await chips.first().click()
-  await page.waitForFunction(() => document.body.innerText.includes('共 100 件商品'))
+  await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
   assert.equal(await chips.count(), 0)
 
   // 快捷颜色筛选独立于高级筛选标签
@@ -382,7 +380,7 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes('共 5 件商品'))
   assert.equal(await chips.count(), 0)
   await quickColor.selectOption('')
-  await page.waitForFunction(() => document.body.innerText.includes('共 100 件商品'))
+  await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
 
   // 搜索后筛选回到第一页
   await page.getByLabel('搜索商品名称或编码').fill('职员台')
@@ -397,7 +395,7 @@ try {
 
   // 清空条件恢复全部
   await page.getByRole('button', { name: '清空条件', exact: true }).click()
-  await page.waitForFunction(() => document.body.innerText.includes('共 100 件商品'))
+  await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
 
   // 过期响应不覆盖新条件
   delayNextPageMs = 900
@@ -425,7 +423,9 @@ try {
   await page.waitForURL(/\/products\/P-\d+/)
   await page.getByRole('region', { name: '商品资料' }).getByText('实木', { exact: true }).waitFor()
   await page.getByText('架子：进口白蜡木实木', { exact: true }).waitFor()
-  await page.getByRole('region', { name: '商品规格' }).getByText('见商品资料').waitFor()
+  await page.getByRole('region', { name: '商品规格' }).getByText('实木', { exact: true }).waitFor()
+  assert.equal(await page.getByText('见商品资料', { exact: true }).count(), 0, '规格材质缺失时直接回落商品材质')
+  assert.equal(await page.getByText('商品记录', { exact: true }).count(), 0, '普通账号看不到商品记录')
   await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
 
   // Smart search submits once, carries only the search ID on later pages, and keeps selected filters.
@@ -490,7 +490,7 @@ try {
   await page.screenshot({ path: 'C:/Users/34717/AppData/Local/Temp/merge-debug.png' }).catch(() => {})
   console.error('BODY_TEXT:', (await page.locator('body').innerText()).slice(0, 600))
   console.error('PAGE_REQUESTS:', JSON.stringify(pageRequests.map(params => ({
-    page: params.page, status: params.status, search: params.search, levels: params.levels,
+    page: params.page, search: params.search, levels: params.levels,
     spaceTypes: params.spaceTypes, productTypes: params.productTypes, materials: params.materials,
     colors: params.colors, widthRanges: params.widthRanges, legTypes: params.legTypes,
     storageTypes: params.storageTypes, color: params.color,

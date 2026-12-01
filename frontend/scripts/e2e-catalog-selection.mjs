@@ -95,7 +95,7 @@ try {
       const query = new URL(request.url()).searchParams
       const rows = showShared ? [{ local: null, shared: imported }]
         : !query.get('status') && !query.get('category')?.startsWith('shared:') ? [{ local, shared: null }] : []
-      return respond({ rows, total: rows.length, catalogTotal: 1, activeTotal: showShared ? 1 : 0,
+      return respond({ rows, total: rows.length, catalogTotal: 1,
         localTotal: showShared ? 0 : 1, canManageLocal: false, sharedUnavailable: false })
     }
     if (path === `/api/v1/office/projects/${floorId}/module-products`) {
@@ -177,7 +177,7 @@ try {
     return select instanceof HTMLSelectElement && select.value === 'shared:椅类'
   })
   assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), 'shared:椅类')
-  assert.equal(await page.getByRole('combobox', { name: '筛选商品状态' }).inputValue(), 'active')
+  assert.equal(await page.getByRole('combobox', { name: '筛选商品状态' }).count(), 0)
 
   // 商品库底部栏点击其他位置：切换品类筛选。
   await page.getByTestId('catalog-selection-slot-D1').click()
