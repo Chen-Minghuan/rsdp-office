@@ -149,7 +149,7 @@ class ProjectQuotationServiceTest {
     }
 
     @Test
-    void authenticatedOfficeQuotesUseTheVisibleCatalogRetailPriceAndRecheckIt() {
+    void authenticatedOfficeQuotesMultiplyVisibleVariantSalePriceAndRecheckIt() {
         stubScenario(true);
         when(links.usesOfficePrices()).thenReturn(true);
         when(visibility.resolveViewMode()).thenReturn("full");
@@ -161,12 +161,14 @@ class ProjectQuotationServiceTest {
         var line = service.preview(PROJECT_ID, "COEFFICIENT", new BigDecimal("1.25"))
             .getFloors().getFirst().getSpaces().getFirst().getLines().getFirst();
         assertNull(line.getFactoryPrice());
-        assertAmount("1280.00", line.getUnitPrice());
+        assertAmount("1600.00", line.getUnitPrice());
+        assertAmount("1280.00", service.preview(PROJECT_ID, null, null)
+            .getFloors().getFirst().getSpaces().getFirst().getLines().getFirst().getUnitPrice());
         var budget = new QuotationCatalog(catalogGateway, localProducts, links, visibility);
         assertAmount("1280.00", budget.budgetPrices("full", Set.of("V-DESK")).get("V-DESK"));
         assertEquals(Map.of(), budget.budgetPrices("none", Set.of("V-DESK")));
         var quoteLine = confirmLine("V-DESK", 1, "1300");
-        quoteLine.setExpectedDisplayPrice(new BigDecimal("1280.00"));
+        quoteLine.setExpectedDisplayPrice(new BigDecimal("1600.00"));
         var draft = request("COEFFICIENT", "1.25", "0", "0", List.of(quoteLine));
         assertAmount("1300", service.confirm(PROJECT_ID, draft).getLines().getFirst().getUnitPrice());
         when(catalogGateway.currentRetailPrices("full", Set.of("V-DESK"))).thenReturn(Map.of("V-DESK", new BigDecimal("1380.00")));

@@ -17,6 +17,8 @@
 
 浏览器通过 Java 业务接口调用解析与后续服务，不依赖外部服务的内部端口或直接持有服务凭据。
 
+Office 到 Office 的商品同步由接收端 Java 后端内置 `ProductSyncService` 执行，默认关闭。服务使用显式配置的源工作区主号，通过已有登录、工作区核对、商品分页/详情和私有图片接口拉取；不直接连接源数据库。每件商品在本机事务内更新主档、有效规格、图片及参考价，保持稳定 ID，使用原商品保存工作区锁及本机修改冲突保护。`office_product_sync_state` 和 `office_product_sync_run` 分别持久化商品版本/冲突及整轮状态/退避时间。只同步商品，不写项目、图纸、画布、排版、确认、清单或审核投递；源缺失整件商品不会自动删除本机副本。`GET /api/v1/office/local-products/sync-status` 按本工作区商品维护权限读取状态。配置、旧 Python 工具退役及验证见 [DEV-001](tasks/DEV-001-test-product-sync.md)。
+
 办公工作区用 `workspaceType` 区分经销商（`DEALER`）和工厂（`FACTORY`）。`GET /api/auth/me` 和登录响应返回账号所属工作区类型，未分配工作区时为 null。系统管理员通过 `POST /api/v1/office/admin/workspaces` 的可选 `workspaceType` 创建，缺省为 `DEALER`。通过 `PATCH /api/v1/office/admin/workspaces/{workspaceId}/type` 提交 `{ workspaceType }` 更新已有工作区并留审计。类型用于工作区和主号展示及开户默认来源，项目访问按工作区和项目成员授权校验。侧栏账号行包含工作区账号和商品报价入口。主号可管理工作区和报价，成员可按获授权限查看已确认的报价。见 [TENANT-001](tasks/TENANT-001-workspace-roles.md#2026-11-19-伟豪账号与工作区)、[TENANT-003](tasks/TENANT-003-workspace-account-center.md)。
 解析算法继续复用已有 CAD 服务。外部响应通过显式适配层进入统一业务模型。
 
@@ -233,6 +235,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 2026-10-30 设施/点位标注（GEOM-018）：ZoneObject 增加可选 `facilities` 数组（`SpatialFacility`：facilityId/kind/spaceId/shape/pointsMm/sizeMm/clearanceMm/visible 等），与障碍分开建模——点位型（POWER_OUTLET/DATA_OUTLET）、线型（SKIRTING）、占用型（FIRE_FACILITY/ELECTRICAL_BOX），不混入矩形障碍模型。默认语义全部为标注与提示：不扣净面积、不进入 `zoneLayoutExclusions`、不参与排版硬阻断；占用型操作净空 `clearanceMm` 必须来自人工标注（净空环为占地包围盒外扩，诚实标注），缺省只提示；需要实际禁放时另建 NO_PLACEMENT 障碍。pointsMm 为世界毫米 Y 向上；`saveZoneFacility` 校验通过才落库且不失效排版确认；`facilityLayoutHints` 提供提示级排版提醒（踢脚线只承担全局提醒）。服务端无改动（jsonb 透传、不参与确认核验），无数据库迁移。见 [GEOM-018](tasks/GEOM-018-spatial-facilities.md)。
 
 ### 5.2 项目报价存储（QUOTE-001）
+
+经销商对公共商品试算时按所选 RSDP 规格销售价乘报价系数，默认 1。规格缺独立价时使用主档销售价。确认和导出重读当前销售价并核验试算金额，已确认记录按快照回读。
 
 报价主表保存确认总额、版本和有序的 `fees_json`，商品明细表保存确认时的商品信息、数量和价格。行小计和明细统计从保存的明细计算。项目内版本唯一且最多一条当前确认记录，确认事务锁定项目行后分配版本。确认报价时按报价行涉及的楼层逐一要求 `office_proposal_confirmation` 存在当前有效的方案确认快照（缺失或失效即拒绝，2026-11-25，QUOTE-002）；试算与导出不拦截。见 [报价任务与迁移说明](tasks/QUOTE-001-project-quotation.md)、[报价方案确认门禁](tasks/QUOTE-002-quotation-proposal-gate.md)。
 
