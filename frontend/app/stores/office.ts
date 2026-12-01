@@ -44,7 +44,7 @@ import type { LayoutChannel, LayoutPreferences, LayoutProposal } from '~/types/l
 import type { LayoutRegion, SpatialFacility, SpatialObstacle } from '~/types/spatial'
 import { migrateLegacyDoorClearances, migrateLayoutExclusions, obstacleRing } from '~/utils/spatial/obstacles'
 import { layoutRegionProblem, layoutRegionRing, measureLayoutRegionWallOffsets } from '~/utils/spatial/layoutRegions'
-import { facilityCanvasPoints, facilityProblem } from '~/utils/spatial/facilities'
+import { facilityCanvasPoints, facilityProblem, migrateLegacyPointOutlets } from '~/utils/spatial/facilities'
 import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedLayoutWarning } from '~/utils/layoutPlanning'
 import { mixedOfficeSeats, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
@@ -64,6 +64,24 @@ const ZONE_TEMPLATE_KEYS = [...ZONE_GEOMETRY_KEYS, 'name', 'actualWidthMm', 'act
 
 function zonePatchHits(patch: Partial<OfficeObject>, keys: readonly string[]) {
   return keys.some(key => key in patch)
+}
+
+/** 规范化旧画布数据，返回建筑约束发生变化、需重新确认排版的空间。 */
+function migrateLegacyCanvasObjects(objects: OfficeObject[]) {
+  const changedLayoutZones = [...new Set([
+    ...migrateLegacyDoorClearances(objects),
+    ...migrateLayoutExclusions(objects),
+  ])]
+  // 旧电源和弱电只转换标记形状。沿用已保存的修订和确认，随下次正常保存写回。
+  migrateLegacyPointOutlets(objects)
+  return changedLayoutZones
+}
+
+function invalidateMigratedZoneLayouts(objects: OfficeObject[], zoneIds: string[]) {
+  if (!zoneIds.length) return
+  objects.forEach(object => {
+    if (object.kind === 'furniture' && zoneIds.includes(object.zoneId)) object.layoutConfirmed = false
+  })
 }
 let cartMutationQueue = Promise.resolve()
 const cartLineIdAliases = new Map<string, string>()
@@ -236,10 +254,11 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     }) as OfficeState & { chat?: unknown }
     delete parsed.chat
     parsed.files = singleDrawing(parsed.files, parsed.floorPlan?.sourceName)
-    const migratedZoneIds = [...new Set([...migrateLegacyDoorClearances(parsed.objects || []), ...migrateLayoutExclusions(parsed.objects || [])])]
-    if (migratedZoneIds.length) {
+    const objects = parsed.objects ?? []
+    const changedLayoutZones = migrateLegacyCanvasObjects(objects)
+    if (changedLayoutZones.length) {
       parsed.canvasRevision = (parsed.canvasRevision || 0) + 1
-      parsed.objects?.forEach(object => { if (object.kind === 'furniture' && migratedZoneIds.includes(object.zoneId)) object.layoutConfirmed = false })
+      invalidateMigratedZoneLayouts(objects, changedLayoutZones)
     }
     localStorage.setItem(key, JSON.stringify(parsed))
     if (migrateLegacy) {
@@ -372,11 +391,11 @@ export const useOfficeStore = defineStore('office', {
         this.apiReady = false
         this.combos = SAMPLE_COMBOS
       }
-      const migratedZoneIds = [...new Set([...migrateLegacyDoorClearances(this.objects), ...migrateLayoutExclusions(this.objects)])]
-      if (migratedZoneIds.length) {
+      const changedLayoutZones = migrateLegacyCanvasObjects(this.objects)
+      if (changedLayoutZones.length) {
         this.snapshotUndo()
         this.canvasRevision++
-        this.objects.forEach(object => { if (object.kind === 'furniture' && migratedZoneIds.includes(object.zoneId)) object.layoutConfirmed = false })
+        invalidateMigratedZoneLayouts(this.objects, changedLayoutZones)
         this.schedulePersist()
       }
 
@@ -462,7 +481,12 @@ export const useOfficeStore = defineStore('office', {
       this.furniturePlacement = null
       this.syncState = 'saved'
       this.syncError = null
-      this.saveLocal()
+      const changedLayoutZones = migrateLegacyCanvasObjects(this.objects)
+      if (changedLayoutZones.length) {
+        this.canvasRevision++
+        invalidateMigratedZoneLayouts(this.objects, changedLayoutZones)
+        this.schedulePersist()
+      } else this.saveLocal()
     },
 
     schedulePersist() {
@@ -561,6 +585,12 @@ export const useOfficeStore = defineStore('office', {
     reset() {
       this.$patch(defaultState())
       this.saveLocal()
+    },
+
+    /** 删除楼层时清理该楼层（workspaceId 即楼层 ID）的本地画布草稿。 */
+    removeDraft(workspaceId: string) {
+      if (typeof window === 'undefined') return
+      localStorage.removeItem(storageKey(workspaceId))
     },
 
     setBlank() {
@@ -1683,29 +1713,61 @@ export const useOfficeStore = defineStore('office', {
       this.saveLocal()
     },
 
-    async changeQty(lineId: string, delta: number) {
-      const item = this.cart.find((c) => c.id === lineId)
-      if (!item) return
-      item.qty += delta
-      if (item.qty <= 0) {
-        this.cart = this.cart.filter((c) => c.id !== lineId)
-        if (this.apiReady) {
-          try {
-            await useOfficeApi().deleteCartItem(lineId, this.workspaceId)
-          } catch (e) {
-            console.warn('删除购物车失败', e)
+    async setCartQuantity(lineIds: string[], quantity: number) {
+      const { workspaceId, schemeToken } = this
+      const { storageScope } = useAuth()
+      const scope = storageScope.value
+      const isCurrent = () => this.workspaceId === workspaceId && this.schemeToken === schemeToken
+        && storageScope.value === scope
+      await enqueueCartMutation(async () => {
+        if (!isCurrent() || !canEditFloor(workspaceId)) throw new Error('当前楼层或编辑权限已变化，请刷新后重试')
+        if (!this.apiReady) throw new Error('楼层服务暂不可用，请稍后重试')
+
+        const ids = new Set(lineIds.map(currentCartLineId))
+        const lines = this.cart.filter(line => ids.has(currentCartLineId(line.id)))
+        if (!lines.length || lines.length !== ids.size) throw new Error('商品清单已变化，请刷新后重试')
+        const currentQuantity = lines.reduce((sum, line) => sum + line.qty, 0)
+        const changes: Array<{ lineId: string, qty: number }> = []
+        if (quantity > currentQuantity) {
+          changes.push({ lineId: lines[0]!.id, qty: lines[0]!.qty + quantity - currentQuantity })
+        } else {
+          // 同规格可能合并显示多条清单行。先扣后加入的行，保留最早的已有引用。
+          let remaining = currentQuantity - quantity
+          for (const line of [...lines].reverse()) {
+            if (!remaining) break
+            const reduction = Math.min(line.qty, remaining)
+            changes.push({ lineId: line.id, qty: line.qty - reduction })
+            remaining -= reduction
           }
         }
-      } else {
-        if (this.apiReady) {
-          try {
-            await useOfficeApi().updateCartItemQty(lineId, item.qty, this.workspaceId)
-          } catch (e) {
-            console.warn('更新购物车失败', e)
+
+        const api = useOfficeApi()
+        const saved = new Map<string, CartItem | null>()
+        try {
+          for (const { lineId, qty } of changes) {
+            if (!isCurrent()) throw new Error('当前楼层或房间方案已变化，请刷新后重试')
+            const serverId = currentCartLineId(lineId)
+            if (qty === 0) {
+              await api.deleteCartItem(serverId, workspaceId, schemeToken)
+              saved.set(serverId, null)
+            } else {
+              const updated = await api.updateCartItemQty(serverId, qty, workspaceId, schemeToken)
+              if (!updated) throw new Error('商品清单已变化，请刷新后重试')
+              saved.set(serverId, updated)
+            }
+          }
+        } finally {
+          if (isCurrent() && saved.size) {
+            this.cart = this.cart.flatMap(line => {
+              const id = currentCartLineId(line.id)
+              if (!saved.has(id)) return [line]
+              const updated = saved.get(id)
+              return updated ? [updated] : []
+            })
+            this.saveLocal()
           }
         }
-      }
-      this.saveLocal()
+      })
     },
 
     saveCustomModule(input: OfficeModuleInput, id?: string): CustomOfficeModule | string {

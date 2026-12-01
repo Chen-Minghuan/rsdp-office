@@ -212,7 +212,7 @@ onBeforeUnmount(() => {
                   <NuxtLink v-if="item.available !== false && item.name" :to="catalogProductPath(item.rspuId)">{{ item.name }}</NuxtLink>
                   <strong v-else>{{ item.name || '商品' }}（已失效 / 不可用）</strong>
                   <small>{{ item.variant }}</small>
-                  <small v-if="item.available !== false && item.name && localProductId(item.rspuId)" class="text-muted">本地商品 · 待报价</small>
+                  <ProductBundleItemPrice :item="item" />
                 </div>
                 <input v-model.number="item.quantity" type="number" min="1" max="200" required :aria-label="`${item.name || '不可用商品'}数量`" @input="scheduleSave">
                 <button type="button" :aria-label="`移除${item.name || '不可用商品'}`" @click="removeItem(item)">×</button>

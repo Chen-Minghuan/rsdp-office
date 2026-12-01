@@ -30,9 +30,11 @@ class OfficeCanvasFloorValidationTest {
         request.setObjects(List.of());
         request.setFiles(List.of());
         service.saveCanvas(request);
-        verify(projects).requireFloor("OFFICE-PROJECT-001");
-        verify(locks).lockWorkspace("OFFICE-PROJECT-001");
-        verify(canvases).insert(any(com.rsdp.officeproduct.importer.office.entity.OfficeCanvas.class));
+        var order = inOrder(projects, locks, canvases);
+        order.verify(projects).requireFloor("OFFICE-PROJECT-001");
+        order.verify(locks).lockWorkspace("OFFICE-PROJECT-001");
+        order.verify(projects).requireFloorForWrite("OFFICE-PROJECT-001");
+        order.verify(canvases).insert(any(com.rsdp.officeproduct.importer.office.entity.OfficeCanvas.class));
     }
 
     @Test void blankScopeIsRejectedWithoutSavingToLegacyFloor() {

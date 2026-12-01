@@ -1,4 +1,4 @@
--- Apply explicitly to existing databases before using the space-template endpoints.
+-- 由 SchemaInitializer 在应用启动时执行；IF NOT EXISTS 保证可安全重放。
 CREATE TABLE IF NOT EXISTS office_space_template (
     template_id VARCHAR(64) PRIMARY KEY,
     project_id VARCHAR(128) NOT NULL,

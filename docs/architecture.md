@@ -17,6 +17,8 @@
 
 浏览器通过 Java 业务接口调用解析与后续服务，不依赖外部服务的内部端口或直接持有服务凭据。
 
+Office 到 Office 的商品同步由接收端 Java 后端内置 `ProductSyncService` 执行，默认关闭。服务使用显式配置的源工作区主号，通过已有登录、工作区核对、商品分页/详情和私有图片接口拉取；不直接连接源数据库。每件商品在本机事务内更新主档、有效规格、图片及参考价，保持稳定 ID，使用原商品保存工作区锁及本机修改冲突保护。`office_product_sync_state` 和 `office_product_sync_run` 分别持久化商品版本/冲突及整轮状态/退避时间。只同步商品，不写项目、图纸、画布、排版、确认、清单或审核投递；源缺失整件商品不会自动删除本机副本。`GET /api/v1/office/local-products/sync-status` 按本工作区商品维护权限读取状态。配置、旧 Python 工具退役及验证见 [DEV-001](tasks/DEV-001-test-product-sync.md)。
+
 办公工作区用 `workspaceType` 区分经销商（`DEALER`）和工厂（`FACTORY`）。`GET /api/auth/me` 和登录响应返回账号所属工作区类型，未分配工作区时为 null。系统管理员通过 `POST /api/v1/office/admin/workspaces` 的可选 `workspaceType` 创建，缺省为 `DEALER`。通过 `PATCH /api/v1/office/admin/workspaces/{workspaceId}/type` 提交 `{ workspaceType }` 更新已有工作区并留审计。类型用于工作区和主号展示及开户默认来源，项目访问按工作区和项目成员授权校验。侧栏账号行包含工作区账号和商品报价入口。主号可管理工作区和报价，成员可按获授权限查看已确认的报价。见 [TENANT-001](tasks/TENANT-001-workspace-roles.md#2026-11-19-伟豪账号与工作区)、[TENANT-003](tasks/TENANT-003-workspace-account-center.md)。
 解析算法继续复用已有 CAD 服务。外部响应通过显式适配层进入统一业务模型。
 
@@ -56,6 +58,10 @@ Viewport（平移、缩放）独立于上述物理几何
 2026-10-29 项目成员与参考图（PROJECT-004）：`office_project_member(project_id, user_id, role)` 记录项目成员——每项目恰好一位 `LEADER`（服务层保证至少一位、`role='LEADER'` 偏唯一索引保证至多一位）、零至多位 `COLLABORATOR`（不与负责人重合、不重复、须为有效在用用户）；创建项目单事务写入项目/楼层/成员/参考图，成员替换在事务内完成。主号可换负责人并配置权限，获授成员管理权限的项目成员可调整协作者。项目参考图存 `office_design_project.reference_images`（JSONB，`[{url, name}]`，≤10 张，仅接受本站 `/uploads/images/` 相对路径）。访问控制集中在 `OfficeProjectAccessService`（楼层→项目→成员解析），仅在 `rsdp.auth.enabled=true` 时强制：非成员访问项目数据返回 `Result.code=403`（`AccessDeniedException`）；关闭时保持开发行为。项目接口：`GET/PUT /api/v1/office/projects/{projectId}/members`、`PATCH /.../references`、`GET /api/v1/office/users/assignable`（按用户名/显示名模糊搜索在用用户，≤20 条）。画布/选品/消息等既有楼层接口已接入 `requireFloorAccess`；图纸识别、效果图、模板接口的鉴权收口与旧项目成员补录留待后续。见 [PROJECT-004](tasks/PROJECT-004-project-members.md)。
 
 2026-11-25 楼层级参考图（PROJECT-005）：`office_design_floor.reference_images` 为 **text 列**（项目级为 JSONB，列类型不同），存同一 `[{url, name}]` JSON 契约，由服务层 Jackson 序列化/解析（解析失败按空列表降级）。`PUT /api/v1/office/projects/{projectId}/floors/{floorId}/references` 整体替换（null/空列表即清空），复用项目级校验（≤10 张、仅本站 `/uploads/images/` 前缀、拒绝 `..`、名称 ≤200 字符），要求项目 EDIT 权限并核验楼层归属。前端项目总览页按楼层编辑（无 EDIT 权限不显示入口，后端仍独立鉴权），上传期间禁用重复上传和删除，保存期间禁用编辑；请求前固定项目/楼层 ID、按楼层记录保存状态，成功后回写原楼层缓存；画布工具栏「参考图」弹层只读展示当前楼层参考图。方案页展示“最近确认的楼层商品小计”，取最新 CONFIRMED 报价快照中当前楼层行小计合计（缺价行不计入、红色提示行数），且仅当报价行与页面商品按 productId+数量严格一致时展示。该比较不核验空间或布局版本，小计始终标为历史快照并显示报价版本和确认时间，不含项目级费用、不替代当前方案核价；演示数据不生成历史报价。见 [PROJECT-005](tasks/PROJECT-005-floor-reference-images.md)。
+
+2026-11-28 楼层删除（WORKSPACE-007）：`DELETE /api/v1/office/projects/{projectId}/floors/{floorId}` 要求项目 EDIT 权限并核验楼层归属，项目仅剩一个楼层时拒绝（项目至少保留一个楼层）。删除在单事务内按子表→父表清理以楼层 ID 为 `project_id` 隔离键的全部数据：识别批次（`floor_plan_analysis` 及 `floor_plan_room`/`floor_plan_scene_revision`）、遗留空间链路（`floor_plan_document`→`page`→`source_scene` 与 `floor_plan_design_scene`→`operation_receipt`/`confirmation`/`calibration`/`design_revision`）、`office_canvas`、`office_cart`、`office_room_scheme`、`office_proposal_confirmation`（沿用 `resetProjectData` 惯例先置 `retired` 再硬删，解决其到 `office_design_floor` 的无级联 FK）、`office_render_preview`、`office_space_template`，最后删除 `office_design_floor` 行并审计 `FLOOR_DELETED`；历史报价单（`office_quotation`/`office_quotation_line` 快照）与 `image_assets`/`/uploads` 文件保留。前端删除立即执行（不并入设置弹窗保存批处理），删除激活楼层时重置画布并切换到同项目剩余楼层，清理该楼层 localStorage 草稿与 IndexedDB 图纸缓存。见 [WORKSPACE-007](tasks/WORKSPACE-007-floor-delete.md)。
+
+2026-12-01 楼层删除先获取项目级锁和楼层工作区锁，再独占楼层行并收集待删除记录。创建识别批次、写回进度或结果和人工确认在数据库写入前获取楼层行的 `FOR KEY SHARE` 锁。等待后楼层已删除时拒绝新批次、终止迟到的写回。画布和购物车也在获取工作区锁后复核楼层存在。浏览器按现有 IndexedDB 主键范围清理当前账号与无账号的楼层旧缓存。
 
 Office 系统管理员标记存于 `office_user.is_system_admin`，PostgreSQL 部分唯一索引限制最多一人。`/api/v1/office/admin/users` 提供现有账号的列表、状态管理、重置密码和删除，服务端逐请求校验管理员。工作区主号随工作区一并创建，工作区成员账号由主号开通。账号停用或重置密码时会话立即失效，仍任项目负责人或工作区主号的账号不能直接删除。见 [AUTH-003](tasks/AUTH-003-user-admin.md) 和 [TENANT-004](tasks/TENANT-004-office-role-model.md)。
 
@@ -137,7 +143,7 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 `SpaceTemplate` 独立于识别源和可编辑画布，使用现有 `SpatialSceneSnapshot` 1.2 保存毫米空间、来源分析 ID/版本、画布修订、比例、派生面积及层可用性。`office_space_template` 仅提供创建/列表/读取，无原地覆盖更新；重生成创建新 ID，旧模板保留。面积从几何与孔洞/实心障碍并集重新计算，汇总为各空间面积合计（不等于重叠房间的地面并集）。
 
-接口：`POST/GET /api/v1/office/projects/{projectId}/space-templates` 和 `GET /.../space-templates/{templateId}`。保存以 clientChangeId 幂等、内容哈希拒绝同 ID 异内容，查询限制项目；不要求人工逐空间确认。数据库迁移须显式执行，见 [GEOM-004](tasks/GEOM-004-space-template.md)。
+接口：`POST/GET /api/v1/office/projects/{projectId}/space-templates` 和 `GET /.../space-templates/{templateId}`。保存以 clientChangeId 幂等、内容哈希拒绝同 ID 异内容，查询限制项目；不要求人工逐空间确认。应用启动由 `SchemaInitializer` 自动执行空间场景与空间模板迁移，见 [GEOM-004](tasks/GEOM-004-space-template.md)。
 
 当前工作台可生成彩色 SVG 模板预览、保存/读取/导出 JSON，并以模板创建可撤销布局副本。编辑后的几何/名称/用途与模板比较，提示模板过期；排版单元记录 spaceTemplateId/templateSpaceId。直接进入布局自动捕获本地快照，本地与数据库保存状态区分。使用模板后移除旧识别地址，防止刷新重导入原图覆盖模板副本。
 
@@ -232,6 +238,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 2026-10-30 设施/点位标注（GEOM-018）：ZoneObject 增加可选 `facilities` 数组（`SpatialFacility`：facilityId/kind/spaceId/shape/pointsMm/sizeMm/clearanceMm/visible 等），与障碍分开建模——点位型（POWER_OUTLET/DATA_OUTLET）、线型（SKIRTING）、占用型（FIRE_FACILITY/ELECTRICAL_BOX），不混入矩形障碍模型。默认语义全部为标注与提示：不扣净面积、不进入 `zoneLayoutExclusions`、不参与排版硬阻断；占用型操作净空 `clearanceMm` 必须来自人工标注（净空环为占地包围盒外扩，诚实标注），缺省只提示；需要实际禁放时另建 NO_PLACEMENT 障碍。pointsMm 为世界毫米 Y 向上；`saveZoneFacility` 校验通过才落库且不失效排版确认；`facilityLayoutHints` 提供提示级排版提醒（踢脚线只承担全局提醒）。服务端无改动（jsonb 透传、不参与确认核验），无数据库迁移。见 [GEOM-018](tasks/GEOM-018-spatial-facilities.md)。
 
+2026-12-01 单空间设计画布支持沿墙拖绘踢脚线，电源和弱电使用 50–600 mm 的等比缩放矩形标记。读取本地草稿、服务器画布或 Plan A/B 时兼容旧单点。点位格式转换保留画布修订与排版确认，转换结果随正常保存写回。建筑约束在单空间设计画布显示，仍参与原有的面积和排版计算。详见 [GEOM-018](tasks/GEOM-018-spatial-facilities.md#2026-12-01-pr-41-合并修复)。
+
 ### 5.2 项目报价存储（QUOTE-001）
 
 经销商对公共商品试算时按所选 RSDP 规格销售价乘报价系数，默认 1。规格缺独立价时使用主档销售价。确认和导出重读当前销售价并核验试算金额，已确认记录按快照回读。
@@ -247,6 +255,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 个人商品组合记录主库商品、变体和数量。应用时重新核验可见性、报价、品类与毫米尺寸，只填充已确认的空闲家具模块。正式确认在 `office_proposal_confirmation` 保存楼层修订、空间与选品快照。正式生图记录带 `confirmationId`，输入变化或确认失效后，任务记录保留为历史。
 
 产品方案的个人组合列表、编辑草稿、待保存版本和逐组合写队列由 `product-bundles` Pinia store 统一持有。收起卡片、切换来源或站内切页不丢弃草稿；请求期间的新编辑按返回的修订继续串行保存。应用入口直接读取同一份待保存状态，不能应用旧数量。会话切换清空状态并丢弃旧响应；组合条目按服务端 `available` 显示失效状态。
+
+组合列表及保存响应为可用条目提供可选展示单价 `unitPrice`。本地商品按所选变体读取参考价，公共商品使用当前目录售价。两处组合明细共用该单价，组合快照沿用原字段。
 
 ## 6. 几何约束与版本失效
 

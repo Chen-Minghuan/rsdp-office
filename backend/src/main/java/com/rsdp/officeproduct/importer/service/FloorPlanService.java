@@ -21,9 +21,9 @@ import com.rsdp.officeproduct.importer.mapper.FloorPlanAnalysisMapper;
 import com.rsdp.officeproduct.importer.mapper.FloorPlanRoomMapper;
 import com.rsdp.officeproduct.importer.mapper.FloorPlanSceneRevisionMapper;
 import com.rsdp.officeproduct.importer.mapper.ImageAssetsMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectPermission;
-import com.rsdp.officeproduct.importer.office.service.OfficeProjectService;
 import com.rsdp.officeproduct.importer.util.CurrentUserContext;
 import com.rsdp.officeproduct.importer.util.IdGenerator;
 import lombok.RequiredArgsConstructor;
@@ -60,7 +60,7 @@ public class FloorPlanService {
     private static final List<String> CAD_TYPES = List.of("application/octet-stream", "application/dwg", "application/dxf");
 
     private final FloorPlanAnalysisMapper analysisMapper;
-    private final OfficeProjectService officeProjectService;
+    private final OfficeDesignFloorMapper floorMapper;
     private final OfficeProjectAccessService projectAccess;
     private final FloorPlanRoomMapper roomMapper;
     private final FloorPlanSceneRevisionMapper revisionMapper;
@@ -202,14 +202,14 @@ public class FloorPlanService {
     }
 
     private FloorPlanAnalysis runningAnalysis(String id) {
-        var analysis = analysisMapper.selectById(id);
+        var analysis = lockAnalysisForWrite(analysisMapper.selectById(id));
         if (analysis == null || !FloorPlanAnalysis.STATUS_ANALYZING.equals(analysis.getStatus())) throw new BusinessException("该识别任务已结束或不存在");
         return analysis;
     }
 
     @Transactional
     public void updateProgress(String id, ObjectNode progress) {
-        var analysis = analysisMapper.selectById(id);
+        var analysis = lockAnalysisForWrite(analysisMapper.selectById(id));
         if (analysis == null || !(FloorPlanAnalysis.STATUS_ANALYZING.equals(analysis.getStatus())
             || FloorPlanAnalysis.STATUS_AWAITING_CONFIRM.equals(analysis.getStatus()))) return;
         JsonNode old = parseJsonNode(analysis.getRawResult());
@@ -224,7 +224,7 @@ public class FloorPlanService {
 
     @Transactional
     public void failBackground(String id, String message, ObjectNode progress) {
-        var analysis = analysisMapper.selectById(id);
+        var analysis = lockAnalysisForWrite(analysisMapper.selectById(id));
         if (analysis == null || !FloorPlanAnalysis.STATUS_ANALYZING.equals(analysis.getStatus())) return;
         JsonNode old = parseJsonNode(analysis.getRawResult());
         ObjectNode raw = old != null && old.isObject() ? (ObjectNode) old : objectMapper.createObjectNode();
@@ -370,8 +370,10 @@ public class FloorPlanService {
      */
     @Transactional
     public FloorPlanAnalysisResponse confirmRooms(String analysisId, FloorPlanConfirmRequest request) {
-        FloorPlanAnalysis analysis = requireAccessibleAnalysis(analysisId);
-        projectAccess.requireFloorPermission(analysis.getProjectId(), OfficeProjectPermission.EDIT);
+        FloorPlanAnalysis current = requireAccessibleAnalysis(analysisId);
+        projectAccess.requireFloorPermission(current.getProjectId(), OfficeProjectPermission.EDIT);
+        FloorPlanAnalysis analysis = lockAnalysisForWrite(current);
+        if (analysis == null) throw new BusinessException("分析批次不存在: " + analysisId);
 
         if (FloorPlanAnalysis.STATUS_ANALYZING.equals(analysis.getStatus())) throw new BusinessException("空间识别尚未完成，请稍后再编辑识别结果");
 
@@ -445,11 +447,17 @@ public class FloorPlanService {
         if (floorId.length() > 64) {
             throw new BusinessException("设计工作区 ID 无效");
         }
-        if (projectAccess.enforcementEnabled()) {
-            projectAccess.requireFloorPermission(floorId, OfficeProjectPermission.EDIT);
-        } else {
-            officeProjectService.requireFloor(floorId);
+        projectAccess.requireFloorPermission(floorId, OfficeProjectPermission.EDIT);
+        if (floorMapper.lockForUse(floorId) == null) {
+            throw new BusinessException("楼层不存在，请先创建项目和楼层");
         }
+    }
+
+    private FloorPlanAnalysis lockAnalysisForWrite(FloorPlanAnalysis analysis) {
+        if (analysis == null || !StringUtils.hasText(analysis.getProjectId())) return analysis;
+        if (floorMapper.lockForUse(analysis.getProjectId()) == null) return null;
+        // 等锁时楼层或批次可能已被删除，后续只使用锁内重新读取的状态。
+        return analysisMapper.selectById(analysis.getAnalysisId());
     }
 
     private boolean isPdf(MultipartFile file) {

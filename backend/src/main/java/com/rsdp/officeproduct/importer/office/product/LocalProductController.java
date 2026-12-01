@@ -24,6 +24,15 @@ public class LocalProductController {
     private final LocalProductImportAssistant assistant;
     private final WorkbookPreviewCache previewCache;
     private final LocalProductImportHistory importHistory;
+    private final ProductSyncStore syncStore;
+    private final ProductSyncProperties syncProperties;
+
+    @GetMapping("/sync-status")
+    public Result<Map<String, Object>> syncStatus() {
+        var user = products.requireWriter();
+        if (!user.getWorkspaceId().equals(syncProperties.getWorkspaceId())) return Result.ok(Map.of("enabled", false));
+        return Result.ok(syncStore.status());
+    }
 
     @GetMapping
     public Result<Page> list(@RequestParam(defaultValue = "1") int page,

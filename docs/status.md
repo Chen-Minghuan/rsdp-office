@@ -7,10 +7,31 @@
 2026-12-01 [CAT-013 分类筛选保持](tasks/CAT-013-catalog-selection-tray.md#2026-12-01-分类筛选保持) 商品库选品分类筛选与 URL 同步，清空后进入详情再返回不再恢复旧品类，点击槽位仍按位置品类筛选并清空旧关键词。`e2e-catalog-selection` 新增清空分类→详情→返回的回归。前端构建与选品、工作流、商品筛选模拟回归通过。
 
 2026-12-01 [CAT-017 本地商品普通关键词搜索](tasks/CAT-017-office-local-keyword-search.md) 已实现。普通商品库的本地关键词改为 NFKC 规范化、精确/前缀/连续包含/trigram 分层召回，编码与型号优先，名称与型号支持错字容错；trigram 阈值按词长分级（2-3 字 0.3、4-6 字 0.1、7 字以上 0.3），4 字两处错字可召回。新增本地商品联想词接口和下拉选择，包含输入的首条联想词默认高亮、回车优先采用；`/products` 与 `/products/local` 搜索框改为回车或「搜索」按钮触发；公共 RSDP 搜索仍使用原始关键词，管理列表匹配规则与智能搜款入口不变。新增幂等迁移与 GIN 表达式索引，扩展对象显式固定在 public。合并上游 main 后 Java 定向 52 项、全量 577 项（0 失败、0 错误、7 项无关跳过），真实 PostgreSQL 专项 13 项实际执行；前端构建与商品筛选、工作流 mock 回归通过。真实业务目录验收、生产部署与统一 CI 未执行。
+2026-12-01 [FLOW-006 项目清单数量输入](tasks/FLOW-006-server-proposal-cart-validation.md#2026-12-01-项目清单数量输入) 商品详情支持输入数量并保存，归零移除对应清单行。前端构建、清单专项、工作流与模拟冒烟通过。真实项目写入待验证。
+
+2026-12-01 [GEOM-018 PR #41 合并修复](tasks/GEOM-018-spatial-facilities.md#2026-12-01-pr-41-合并修复) 踢脚线支持沿墙拖绘，电源与弱电支持矩形缩放，空间核对与产品选型共用缩放控件。首次加载旧画布或切换 Plan B 时，点位格式转换保留排版确认和现有修订。前端构建、三项前端单测、六项浏览器模拟回归及 Java 专项 47 项通过。
+
+2026-12-01 [DEV-001 已有宋韵商品对应与参考价](tasks/DEV-001-test-product-sync.md#已有宋韵商品对应与参考价) 保留本机商品、规格和图片 ID，建立 10 个宋韵对应关系并完成实际同步。按原报价册补齐测试站宋韵 11 条规格和本机意境 37 条规格的参考价。已登录两端核对显示，Java 同步及工作簿专项 38 项通过，含实际 PostgreSQL 10 项。
+
+2026-12-01 [WORKSPACE-007 PR #33 合并修复](tasks/WORKSPACE-007-floor-delete.md#2026-12-01-pr-33-合并修复) 删除与识别写入通过楼层行锁协调，IndexedDB 沿用 v2，按键范围清理旧缓存。Java 全量及隔离 PostgreSQL、前端构建和六项模拟 UI 通过。图纸交接专项在基线与修复版均等待标题超时。
+
+2026-12-01 [DEV-001 Java 商品同步](tasks/DEV-001-test-product-sync.md) 已完成并在本机启用。Java 通过鉴权接口单向拉取商品、规格、图片和参考价，具备版本/冲突保护与持久化重试；此前 Python 文件与 LaunchAgent 已移除。全量 581 项，0 失败、23 跳过；14 项同步 HTTP/权限/调度测试及显式 PostgreSQL 9 项通过。真实测试站新增/修改约 17–20 秒自动同步，临时样品已清理；原有 19 张商品/项目/排版等业务表摘要不变。源测试站无需发布新应用。
 
 2026-12-01 Office 公共商品详情选定规格后，页首和「商品规格」同步显示该规格销售价。旧规格缺价时沿用主档销售价。重启本地后端后，已用经销商会话核对「迈克」三个规格的售价。待发布。
 
 2026-12-01 [CAT-016 公共规格售价与经销商报价](tasks/CAT-016-local-overlap-and-quotation.md) Office 详情和预算优先读 RSDP 独立规格售价，经销商按该售价乘报价系数，默认 1。已确认报价按快照回读。Java 560 项、0 失败、14 跳过，前端构建、报价与报价快照的浏览器模拟通过。待部署与真实工作区联调。
+
+2026-12-01 [同步 origin/main（5160162）](tasks/WORKSPACE-007-floor-delete.md) 合并主分支最新 14 个提交：公共商品按工作区权限读取销售价、导入自动区分供应商参考价与出厂价、画布窄屏房间类型与家具控件修复，以及 PR #42/#38 合并。仅 `docs/status.md` 顶部日志冲突，按日期保留双方条目（本地 WORKSPACE-007 记录在前，远端 CAT-016/#38/CAT-013 记录在后）；`useOfficeApi.ts` 与 `docs/architecture.md` 自动合并后人工核对无残留 `status` 参数或 `catalogSource` 引用。验证：前端 `pnpm build` 通过；`mvn -f backend/pom.xml test`（JDK 21，配置 `RSDP_TEST_POSTGRES_URL`/`RSDP_TEST_DATABASE_URL`）571 项、0 失败、0 错误、0 跳过；`git diff --check` 通过。浏览器 e2e 未执行：本机 Playwright 缺少 chromium 1248（仅存 1255），在线下载无响应，属环境阻塞，不计为通过。本机 `application.yml` 环境地址改动保留在工作区未提交。
+
+2026-12-01 [WORKSPACE-007 默认新库缺表修复](tasks/WORKSPACE-007-floor-delete.md#默认新库缺表修复2026-12-01) `SchemaInitializer` 补注册 `V20261014__spatial_scene_initial.sql` 与 `V20261015__space_template.sql`，修复新库及缺表存量库删除空楼层时连续触达 `floor_plan_design_scene`、`floor_plan_document`、`office_space_template` 缺表的问题。新增真实空白 PostgreSQL schema 初始化、重复初始化保留数据及新旧空间表场景下经真实 `DELETE` 控制器路由删除的回归，均断言只剩一层；专项 3 项与 Java 全量 560 项均实际执行，0 失败、0 错误、0 跳过。未做真实页面业务验收。
+
+2026-11-30 [WORKSPACE-007 IndexedDB 清理重构](tasks/WORKSPACE-007-floor-delete.md) 图纸原图 IndexedDB 访问收敛到共享模块 `utils/floorFileStorage.ts`（库名/版本/建表/索引唯一入口），消除 `ProjectDrawingRecognition.vue` 与 `floorClientData.ts` 的重复打开逻辑。库版本 2→3 新增 `floorId` 索引，楼层删除清理由全库 `getAll()` 改为索引游标删除（只读该楼层记录，不再加载全部 Blob），并补匹配 `storageScope`（无 scope 旧记录仍清理）；单条删除同时清新旧两种键。前端构建通过；`e2e:project-floors`（含楼层删除用例）/`e2e:workflows`/`e2e:workspace-isolation`/模拟冒烟通过（本机 Chrome 执行）；v2→v3 升级路径经真实应用代码一次性脚本验证（旧记录保留、索引建成、其他楼层不受影响）。真实联调与业务验收待执行。
+
+2026-11-30 [WORKSPACE-007 前端列表竞态修复](tasks/WORKSPACE-007-floor-delete.md#前端列表竞态修复2026-11-30) 修复 `refreshProjects` 与楼层删除的竞态：在途重取的旧快照响应晚到会让已删楼层"复活"，删除也可能改动已被替换的旧 project 对象。store 新增 `projectListVersion` 计数（本地增删改后递增，过期响应整体丢弃，与 statusOverrides 的字段级保护互补），`deleteFloor` 改为 await 后重新 find 再更新。前端构建通过；`e2e:project-floors` 新增延迟旧快照回归通过并经反向验证（未修复代码下如期失败）；`e2e:workflows`/`e2e:project-status`/`e2e:project-refresh` 通过（mock 拦截，本机 Chrome 执行）。真实联调与业务验收待执行。
+
+2026-11-30 [WORKSPACE-007 楼层删除并发修复](tasks/WORKSPACE-007-floor-delete.md#末层保护并发修复2026-11-30) 修复末层保护 TOCTOU 漏洞：原实现计数在锁外且锁 key 为楼层 ID，同项目并发删除两个不同楼层可双双通过校验删成零层。改为 `OfficeWorkspaceLockMapper.lockProject`（项目级 advisory lock，独立 seed）串行化同项目删除，楼层归属与末层计数移入锁内核验，锁顺序固定项目锁 → 楼层锁。Java 全量 527 项、0 失败、0 跳过（PostgreSQL 门控测试本次实际执行）；新增真实库双连接并发测试通过，并经反向验证（移除项目锁后测试如期失败）。真实业务验收待执行。
+
+2026-11-28 [WORKSPACE-007 楼层删除](tasks/WORKSPACE-007-floor-delete.md) 项目设置对话框楼层列表新增删除按钮与不可恢复确认弹窗；确认后经 `DELETE /api/v1/office/projects/{projectId}/floors/{floorId}` 在单事务内清理识别批次、遗留空间链路、画布、购物车、房间方案、方案确认（先 retired 再硬删）、效果图、空间模板与楼层行，历史报价单作为快照保留。业务规则：项目至少保留一个楼层（后端拒绝+前端禁用）、报价不阻止删除。删除激活楼层时前端重置画布并切换到剩余楼层，同步清理 localStorage 草稿与 IndexedDB 图纸缓存。Java 全量 523 项、0 失败（PostgreSQL 门控测试因未配置环境变量跳过，不计数据库验收）；前端构建、项目楼层（含删除用例）/工作流模拟 UI 与模拟冒烟通过。真实联调与业务验收待执行。
 
 2026-12-01 [CAT-016 同款覆盖与商品来源报价](tasks/CAT-016-local-overlap-and-quotation.md) 已修正公共商品取价。Office 使用审核确认的 ID 覆盖整件公共同款，并按本地规格参考价报价。开放目录权限后，可见的非重叠商品直接显示 RSDP 销售价。RSDP 审核新建主档时可独立定价。两端 Java 回归和前端构建通过，Office 商品库、推荐和报价模拟回归通过。部署与真实工作区双服务验收待执行。
 
@@ -47,6 +68,10 @@
 2026-11-27 [CAT-015 Office 本地商品向量](tasks/CAT-015-office-local-product-vectors.md) 接入工作区私有图片索引与描述、参考图搜款。隔离真实联调验证手工保存和 Excel 确认导入、换图、跨工作区隔离与公共库关闭时搜索。本机 Office 已回填 9 件商品的 13 张有效图，全部为 1024 维，3002 预览已更新。Java、前端构建和三项浏览器模拟回归通过，生产待部署。
 
 2026-11-27 [RECOMMEND-004 排版后的款式推荐](tasks/RECOMMEND-004-style-preference-ranking.md) 接入座椅偏好、描述和参考图。先按已确认排版、品类、尺寸及权限筛选规格，再复用 RSDP 索引排序。隔离环境使用真实索引和百炼验证文字及参考图均参与排序，76 个规格的顺序变化且集合一致，旧方案被拦截。Java、构建、推荐专项、模拟工作流和冒烟通过。本机预览 3002 连接本机商品索引，生产待部署。
+
+2026-12-01 [FLOW-007 项目清单回读已选商品](tasks/FLOW-007-product-scheme.md#2026-12-01-项目清单回读已选商品) 批量目录缺少公共规格时显示选型快照并按实际选中的规格补查价格。构建和两个模拟 UI 回归通过，用本机原项目验证了 7 把 WG-26306 和 8 张职员台的清单显示。
+
+2026-12-01 [CAT-011 组合单价展示](tasks/CAT-011-self-select-combo.md#2026-12-01-组合单价展示) 已用本地数据库副本验证商品库与产品选型显示同一组合内所选本地规格的当前参考价。
 
 2026-11-27 [CAT-011 自选组合合并修复](tasks/CAT-011-self-select-combo.md#2026-11-27-合并后修复) 已合入 PR #18，保留最新全部筛选和组合拖宽。列表与保存统一核验商品可用性，其他工作区本地商品仅保留引用、隐藏名称/规格/图片；失效公共商品保留历史信息并明确标记，仍可编辑其他条目。Java 全量 518 项、0 失败、14 跳过；隔离 PostgreSQL 专项 1 项实际通过；构建、组合/筛选/收藏/工作流与模拟冒烟通过。真实商品源端到端未验收。
 

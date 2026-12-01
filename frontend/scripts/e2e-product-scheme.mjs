@@ -32,10 +32,16 @@ const product2 = { rspuId: 'RSPU2', productName: '胡桃木边柜', retailPrice:
 const catalog = [{ rspuId: 'RSPU', productName: product.name, retailPrice: 1250, status: 'active', categoryPath: ['办公家具', '办公桌'] }]
 const browseCatalog = [...catalog, product2]
 const selected = { ...furniture, productId: product.id, productSelection: { cartLineId: 'LINE', product } }
+const legacyPlanBOutlet = {
+  facilityId: 'LEGACY-PLAN-B-POWER', kind: 'POWER_OUTLET', spaceId: zone.id, shape: 'point',
+  pointsMm: [[5200, -600]], sizeMm: { widthMm: 200, depthMm: 100 }, visible: true, source: 'MANUAL',
+}
 const cartLine = { lineId: 'LINE', zoneId: zone.id, zoneName: zone.name, projectId: floorId, productId: product.id, qty: 1 }
 let canvas = { projectId: floorId, revision: 5, mode: 'design', designZoneId: zone.id, objects: [zone, { ...selected, layoutConfirmed: false }], files: [], blank: false }
 let cart = [cartLine]
 let slot = 'A', otherSlot = null, confirmation = null, submitted = null, conceptSubmitted = null
+let canvasSaves = 0
+let legacyPlanBServed = false
 let confirmedSlot = null
 let bundleApiMissing = true
 const seededBundleId = 'BUNDLE-1'
@@ -145,6 +151,7 @@ try {
     }
     if (path.endsWith('/canvas')) {
       if (method === 'PUT') {
+        canvasSaves++
         const draft = request.postDataJSON()
         assert.equal(draft.schemeToken, canvas.schemeToken)
         canvas = draft
@@ -186,6 +193,12 @@ try {
         if (otherSlot) ({ objects, cart } = otherSlot)
         otherSlot = old
         slot = body.targetSlot
+        if (slot === 'B' && !legacyPlanBServed) {
+          objects = objects.map(item => item.id === zone.id
+            ? { ...item, facilities: [...(item.facilities || []).filter(facility => facility.facilityId !== legacyPlanBOutlet.facilityId), legacyPlanBOutlet] }
+            : item)
+          legacyPlanBServed = true
+        }
       } else if (action === 'clear-selection') {
         objects = [zone, furniture]
         cart = []
@@ -239,8 +252,28 @@ try {
   const spaceActive = page.locator('.review-toolbar button.active').first()
   await spaceActive.waitFor()
   const spaceAccent = await backgroundOf(spaceActive)
+  const reviewZoom = page.getByTestId('canvas-zoom-control')
+  await reviewZoom.getByRole('button', { name: '适屏', exact: true }).click()
+  const reviewZoomOut = reviewZoom.getByRole('button', { name: '缩小画布' })
+  for (let index = 0; index < 30; index++) await reviewZoomOut.click()
+  assert.equal((await reviewZoom.getByRole('status').textContent())?.trim(), '10%', '空间设计连续缩小不应低于适屏的 10%')
+  await reviewZoom.getByRole('button', { name: '适屏', exact: true }).click()
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/space-design.png' })
   const schemeUrl = baseUrl + '/canvas?mode=design&view=products&zoneId=ROOM&floorId=' + floorId
+  const initialCanvas = canvas
+  const savesBeforeLoad = canvasSaves
+  canvas = { ...canvas, objects: [{ ...zone, facilities: [legacyPlanBOutlet] }, selected] }
+  await page.goto(schemeUrl, { waitUntil: 'networkidle' })
+  await page.locator(`polygon[data-facility-id="${legacyPlanBOutlet.facilityId}"]`).waitFor()
+  const readLayout = () => page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return { revision: store.canvasRevision, confirmed: store.layoutConfirmedForZone('ROOM') }
+  })
+  assert.deepEqual(await readLayout(), { revision: initialCanvas.revision, confirmed: true },
+    '首次加载旧点位保持原有排版确认和服务端修订')
+  assert.equal(canvasSaves, savesBeforeLoad, '首次加载不应仅因点位格式转换自动保存')
+  canvas = initialCanvas
+
   let releaseCatalog
   const catalogGate = new Promise(resolve => { releaseCatalog = resolve })
   await context.route('**/api/v1/office/products', async route => {
@@ -256,6 +289,20 @@ try {
   } finally {
     releaseCatalog()
   }
+  const schemeZoom = page.getByTestId('canvas-zoom-control')
+  const schemeZoomSlider = schemeZoom.getByRole('slider', { name: '画布缩放百分比' })
+  await schemeZoomSlider.waitFor()
+  await schemeZoom.getByRole('button', { name: '适屏', exact: true }).click()
+  assert.equal((await schemeZoom.getByRole('status').textContent())?.trim(), '100%', '产品方案适屏后应以 100% 为基准')
+  await schemeZoomSlider.fill('150')
+  assert.equal((await schemeZoom.getByRole('status').textContent())?.trim(), '150%', '产品方案滑块应更新适屏相对倍率')
+  const schemeCanvasForMax = page.getByTestId('office-design-canvas')
+  for (let index = 0; index < 60; index++) await schemeCanvasForMax.dispatchEvent('wheel', { deltaY: -120 })
+  assert.equal((await schemeZoom.getByRole('status').textContent())?.trim(), '500%', '产品方案滚轮放大不超过滑块上限 500%（PR #41 评审）')
+  await schemeZoom.getByRole('button', { name: '适屏', exact: true }).click()
+  const schemeCanvas = page.getByTestId('office-design-canvas')
+  for (let index = 0; index < 60; index++) await schemeCanvas.dispatchEvent('wheel', { deltaY: 120 })
+  assert.equal((await schemeZoom.getByRole('status').textContent())?.trim(), '10%', '产品方案滚轮缩小不应低于适屏的 10%')
   const schemeAccent = await backgroundOf(page.getByRole('button', { name: '选择', exact: true }))
   assert.equal(schemeAccent, spaceAccent, '两个设计页的选中工具应使用同一颜色')
   const schemeOutput = page.locator('.scheme-output')
@@ -513,9 +560,26 @@ try {
   await page.locator('button[aria-pressed=true]').filter({ hasText: 'Plan A' }).waitFor()
   // Plan B 按需创建：初始只有 Plan A 和「+」按钮
   assert.equal(await plan('B').count(), 0)
+  const { revision: beforePlanBRevision } = await readLayout()
+  const savesBeforePlanB = canvasSaves
   await page.getByRole('button', { name: '新建 Plan B' }).click()
   await page.getByText('已创建 Plan B', { exact: false }).waitFor()
   await plan('B').waitFor()
+  const migratedPlanBOutlet = await page.evaluate(id => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.zones.find(zone => zone.id === 'ROOM')?.facilities?.find(facility => facility.facilityId === id)
+  }, legacyPlanBOutlet.facilityId)
+  assert.equal(migratedPlanBOutlet?.shape, 'polygon', '切换方案返回的旧电源点位也必须迁移为矩形')
+  assert.equal(migratedPlanBOutlet?.pointsMm?.length, 4, '切换方案迁移后的电源应有四个角点')
+  await page.locator(`[data-facility-id="${legacyPlanBOutlet.facilityId}"]`).click()
+  await page.getByTestId('facility-vertex-0').waitFor()
+  assert.equal(await page.locator('[data-testid^="facility-vertex-"]').count(), 4, '切换方案迁移后选中应显示四角缩放手柄')
+  assert.deepEqual(await readLayout(), { revision: beforePlanBRevision + 1, confirmed: true },
+    'Plan B 沿用切换接口的修订和已确认排版')
+  assert.equal(await stepSelect.getAttribute('aria-disabled'), 'false', '点位转换后仍可进入选品')
+  await page.waitForLoadState('networkidle')
+  assert.equal(canvasSaves, savesBeforePlanB + 1, '切换前保存一次画布，格式转换不另发保存')
+  await page.keyboard.press('Escape')
   page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: '清空选品' }).click()
   await page.getByText('已清空当前房间选品').waitFor()
@@ -525,6 +589,11 @@ try {
   await plan('B').click()
   await page.getByText('已切换至 Plan B', { exact: true }).waitFor()
   assert.equal(cart.length, 0)
+  assert.equal(await stepSelect.getAttribute('aria-disabled'), 'false', '切回已保存 Plan B 后选品步骤仍应可用')
+  await stepSelect.click()
+  await page.getByRole('button', { name: '项目选品库', exact: true }).waitFor()
+  await page.getByRole('button', { name: '项目选品库', exact: true }).click()
+  await schemeBundles.waitFor()
   await page.getByLabel('选择商品组合').selectOption(seededBundleId)
   // 组合数量修改在保存完成前禁止应用，保存成功后必须按最新数量选品
   const applyBundleButton = page.getByTestId('apply-bundle')
@@ -671,6 +740,11 @@ try {
   // 后端保留失效商品名称时也必须显示失效，不提供正常详情链接。
   bundles.set('BUNDLE-INVALID', { bundleId: 'BUNDLE-INVALID', name: '含失效商品', revision: 1,
     items: [{ rspuId: 'GONE', variantId: 'GONE-V', quantity: 1, name: '保留名称的旧商品', variant: '历史规格', available: false }] })
+  bundles.set('BUNDLE-PRICES', { bundleId: 'BUNDLE-PRICES', name: '含规格价格的组合', revision: 1, items: [
+    { rspuId: 'OFFICE-LOCAL-CABINET', variantId: 'CABINET-V', quantity: 1, name: '1.8米矮柜', variant: '1800×400×800', unitPrice: 4461 },
+    { rspuId: 'RSPU', variantId: 'SKU', quantity: 1, name: product.name, variant: product.variant, unitPrice: product.price },
+    { rspuId: 'OFFICE-LOCAL-DESK', variantId: 'DESK-V', quantity: 1, name: '未定价商品', variant: '默认规格' },
+  ] })
   await page.getByRole('button', { name: '收藏', exact: true }).click()
   await page.getByTestId('scheme-favorites-panel').waitFor()
   await page.getByRole('button', { name: '项目选品库', exact: true }).click()
@@ -679,6 +753,11 @@ try {
   await invalidCard.getByRole('button', { name: '展开组合', exact: true }).click()
   assert.match(await invalidCard.innerText(), /保留名称的旧商品.*已失效/)
   assert.equal(await invalidCard.getByRole('link', { name: '保留名称的旧商品' }).count(), 0)
+  const pricedCard = invalidPanel.getByTestId('bundle-card').filter({ hasText: '含规格价格的组合' })
+  await pricedCard.getByRole('button', { name: '展开组合', exact: true }).click()
+  await pricedCard.getByText('参考价 ¥ 4,461.00', { exact: true }).waitFor()
+  await pricedCard.getByText('销售价 ¥ 1,250.00', { exact: true }).waitFor()
+  await pricedCard.getByText('价格待补', { exact: true }).waitFor()
 
   // 会话重置后的旧保存结果不得进入新会话。
   await page.evaluate(() => {

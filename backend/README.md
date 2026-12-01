@@ -13,6 +13,7 @@
 - 支持单工厂报价（工厂价 / MOQ / 交期）
 - 支持产品变体（尺寸 / 颜色 / 材质）
 - 商品规格用毫米尺寸参与画布候选匹配
+- 可配置 Java 内置的 Office 商品同步服务：按工作区从另一 Office 读取商品、规格、图片和参考价，保留接收端项目和排版，提供版本/冲突保护及持久化重试。默认关闭，配置和验证见 [DEV-001](../docs/tasks/DEV-001-test-product-sync.md)。
 
 ## 启动基础设施
 
@@ -114,7 +115,7 @@ password: postgres
 
 ## 空间模板迁移与接口
 
-空间模板使用独立的 `office_space_template` 表。已有数据库须显式迁移，应用启动的 `schema.sql` 不代替此操作。当前本地 Docker 环境可在仓库根目录执行：
+空间模板使用独立的 `office_space_template` 表。应用启动由 `SchemaInitializer` 自动执行 `V20261014__spatial_scene_initial.sql` 和 `V20261015__space_template.sql`，新库及已有但缺表的数据库都会补齐，迁移可安全重放。需要单独运维时，本地 Docker 环境仍可在仓库根目录手工执行空间模板迁移：
 
 ```bash
 docker exec -i office-postgres psql -v ON_ERROR_STOP=1 -U postgres -d office < backend/src/main/resources/db/migrations/V20261015__space_template.sql

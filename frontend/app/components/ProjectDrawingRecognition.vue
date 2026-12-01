@@ -106,98 +106,11 @@ const requiresCalibration = computed(() => recognitionResult.value?.unitResoluti
 // 保留真实 File 对象，用于图纸识别时读取二进制内容
 const fileMap = ref<Map<string, File>>(new Map())
 
-// IndexedDB：按楼层和上传 ID 保存文件，切换楼层不会删除其他楼层的原图。
-const DB_NAME = 'rsdp-office-files'
-const DB_STORE = 'floorFiles'
-const LEGACY_DB_STORE = 'files'
-const DB_VERSION = 2
-
-function openFileDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION)
-    req.onerror = () => reject(req.error)
-    req.onsuccess = () => resolve(req.result)
-    req.onupgradeneeded = () => {
-      const db = req.result
-      if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE, { keyPath: 'id' })
-    }
-  })
-}
-
-function fileStorageId(name: string, drawingId?: string) {
-  return `${auth.storageScope.value}:${api.projectId}:${drawingId || name}`
-}
-
-function legacyFileStorageId(name: string, drawingId?: string) {
-  return `${api.projectId}:${drawingId || name}`
-}
-
-async function readRecord(db: IDBDatabase, storeName: string, id: string): Promise<any> {
-  if (!db.objectStoreNames.contains(storeName)) return null
-  const tx = db.transaction(storeName, 'readonly')
-  return await new Promise<any>((resolve, reject) => {
-    const req = tx.objectStore(storeName).get(id)
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error)
-  })
-}
-
-async function persistFile(file: File, drawingId?: string): Promise<void> {
-  try {
-    const db = await openFileDB()
-    const tx = db.transaction(DB_STORE, 'readwrite')
-    tx.objectStore(DB_STORE).put({ id: fileStorageId(file.name, drawingId), floorId: api.projectId, storageScope: auth.storageScope.value, name: file.name, type: file.type, size: file.size, blob: file })
-    await new Promise<void>((resolve, reject) => {
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(tx.error)
-    })
-  } catch (e) {
-    console.warn('持久化文件失败', e)
-  }
-}
-
-async function loadPersistedFile(name: string, drawingId?: string): Promise<File | null> {
-  try {
-    const db = await openFileDB()
-    let record = await readRecord(db, DB_STORE, fileStorageId(name, drawingId))
-    if (!record) {
-      record = await readRecord(db, DB_STORE, legacyFileStorageId(name, drawingId)) || await readRecord(db, LEGACY_DB_STORE, name)
-      if (record?.blob) {
-        const tx = db.transaction(DB_STORE, 'readwrite')
-        tx.objectStore(DB_STORE).put({ ...record, id: fileStorageId(name, drawingId), storageScope: auth.storageScope.value })
-        await new Promise<void>((resolve, reject) => {
-          tx.oncomplete = () => resolve()
-          tx.onerror = () => reject(tx.error)
-        })
-      }
-    }
-    if (!record?.blob) return null
-    return new File([record.blob], record.name, { type: record.type })
-  } catch (e) {
-    console.warn('读取持久化文件失败', e)
-    return null
-  }
-}
-
-async function deletePersistedFile(name: string, drawingId?: string): Promise<void> {
-  try {
-    const db = await openFileDB()
-    const tx = db.transaction(DB_STORE, 'readwrite')
-    tx.objectStore(DB_STORE).delete(fileStorageId(name, drawingId))
-    await new Promise<void>((resolve, reject) => {
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(tx.error)
-    })
-  } catch (e) {
-    console.warn('删除持久化文件失败', e)
-  }
-}
-
 onMounted(async () => {
-  // 从 IndexedDB 恢复刷新前上传的真实文件
+  // 从 IndexedDB 恢复刷新前上传的真实文件（库结构见 utils/floorFileStorage.ts）
   for (const f of store.files) {
     if (f.mock || fileMap.value.has(f.name)) continue
-    const restored = await loadPersistedFile(f.name, f.drawingId)
+    const restored = await loadFloorFile(f.name, auth.storageScope.value, api.projectId, f.drawingId)
     if (restored) {
       fileMap.value.set(f.name, restored)
     }
@@ -268,7 +181,7 @@ async function acceptDrawing(list: FileList | null) {
     analysisId.value = null
     parseError.value = null
     for (const name of Object.keys(pdfPages)) delete pdfPages[name]
-    await persistFile(file, drawing.drawingId)
+    await persistFloorFile(file, auth.storageScope.value, api.projectId, drawing.drawingId)
   } catch (error) {
     uploadError.value = error instanceof Error ? error.message : '上传图纸失败'
   } finally {
@@ -305,7 +218,7 @@ async function removeFile(name: string) {
       analysisId.value = null
       parseError.value = null
     }
-    await deletePersistedFile(name, drawingId)
+    await deleteFloorFile(name, auth.storageScope.value, api.projectId, drawingId)
   } finally {
     isUploading.value = false
   }
@@ -333,7 +246,7 @@ async function recognizeFile(file: ProjectFile) {
   try {
     let rawFile = fileMap.value.get(file.name)
     if (!rawFile && !file.mock) {
-      rawFile = await loadPersistedFile(file.name, file.drawingId)
+      rawFile = await loadFloorFile(file.name, auth.storageScope.value, api.projectId, file.drawingId)
       if (disposed || ticket !== recognitionSequence || api.projectId !== floorId) return
       if (rawFile) fileMap.value.set(file.name, rawFile)
     }
@@ -521,7 +434,7 @@ async function startHandDrawing() {
   parseError.value = null
   uploadError.value = null
   for (const name of Object.keys(pdfPages)) delete pdfPages[name]
-  if (current) await deletePersistedFile(current.name)
+  if (current) await deleteFloorFile(current.name, auth.storageScope.value, api.projectId, current.drawingId)
   store.startHandDrawing()
   await navigateTo('/canvas?mode=overview')
 }

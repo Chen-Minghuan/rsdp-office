@@ -30,6 +30,11 @@ public class SchemaInitializer {
                 ScriptUtils.executeSqlScript(connection, resource);
                 log.info("schema.sql 执行完成");
             }
+            ScriptUtils.executeSqlScript(connection,
+                new ClassPathResource("db/migrations/V20261014__spatial_scene_initial.sql"));
+            ScriptUtils.executeSqlScript(connection,
+                new ClassPathResource("db/migrations/V20261015__space_template.sql"));
+            log.info("Spatial 场景与空间模板表结构初始化完成");
             Resource migration = new ClassPathResource("db/migrations/20261014_variant_packaging.sql");
             ScriptUtils.executeSqlScript(connection, migration);
             log.info("变体包装数据迁移执行完成");
@@ -75,6 +80,8 @@ public class SchemaInitializer {
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261125_office_local_product_images.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261127_office_local_variant_reference_price.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261125_office_product_import_history.sql"));
+            ScriptUtils.executeSqlScript(connection, new EncodedResource(new ClassPathResource("db/migrations/20261201_office_product_sync.sql")), false, false, "--",
+                ScriptUtils.EOF_STATEMENT_SEPARATOR, "/*", "*/");
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261124_simple_office_permissions.sql"));
             Resource legacyFloorPlanStorage = new ClassPathResource("db/migrations/20261124_remove_unused_floor_plan_storage.sql");
             ScriptUtils.executeSqlScript(connection, new EncodedResource(legacyFloorPlanStorage), false, false, "--",
