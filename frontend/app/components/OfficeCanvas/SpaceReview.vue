@@ -811,9 +811,9 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); if (zoomHi
             <button :class="{ active: calibrating && !temporaryPanning }" @click="startCalibration"><AppIcon name="fit" size="3.5" /> 两点校准</button>
           </div>
           <div class="review-zoom">
-            <div class="review-history">
-              <button :disabled="!store.undoStack.length" @click="store.undo()"><AppIcon name="undo" size="3.5" /> 撤销</button>
-              <button :disabled="!store.redoStack.length" title="恢复上一次撤销的编辑" @click="store.redo()"><AppIcon name="redo" size="3.5" /> 恢复</button>
+            <div class="review-history" :inert="!!tracing || !!sketching">
+              <button :disabled="!store.undoStack.length || !!tracing || !!sketching" @click="store.undo()"><AppIcon name="undo" size="3.5" /> 撤销</button>
+              <button :disabled="!store.redoStack.length || !!tracing || !!sketching" title="恢复上一次撤销的编辑" @click="store.redo()"><AppIcon name="redo" size="3.5" /> 恢复</button>
             </div>
             <i></i>
             <div class="review-zoom-slider">

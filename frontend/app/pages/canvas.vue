@@ -123,6 +123,8 @@ watch(tool, value => {
 })
 
 const mode = computed<'overview' | 'design'>(() => store.canvasMode)
+/** 离开设计画布（含浏览器后退）时清除临时平移状态，避免拖动高亮残留。 */
+watch(mode, value => { if (value !== 'design') temporaryPanning.value = false })
 
 // Sync URL query -> store (browser back/forward, direct links)
 watch([() => route.query, () => store.initialized, () => workspace.loading], ([q, initialized]) => {

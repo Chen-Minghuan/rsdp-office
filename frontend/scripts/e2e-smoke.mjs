@@ -164,6 +164,13 @@ if (process.env.MOCK_API === '1') {
   assert.ok(await page.locator('.review-zoom').evaluate(node => node.scrollWidth <= node.clientWidth), '390px 下历史与缩放控制不横向溢出')
   await page.setViewportSize({ width: 1440, height: 900 })
 
+  const undoButton = history.getByRole('button', { name: '撤销', exact: true })
+  assert.ok(!(await undoButton.isDisabled()), '存在历史编辑时撤销可用')
+  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  assert.ok(await undoButton.isDisabled(), '绘制新空间期间撤销禁用')
+  await page.keyboard.press('Escape')
+  assert.ok(!(await undoButton.isDisabled()), '退出绘制后撤销恢复可用')
+
   const fit = page.getByRole('button', { name: '适屏', exact: true })
   await fit.click()
   const canvasBox = await canvas.boundingBox()
@@ -255,12 +262,28 @@ await page.mouse.up()
 await page.keyboard.up('Space')
 assert.ok((await selectToolButton.getAttribute('class'))?.includes('bg-accent-tint'), '结束空格平移后恢复选择工具高亮')
 
+// 3.2 按住中键时浏览器后退回空间总览，临时平移状态应被清除
+await page.mouse.move(panOrigin.x, panOrigin.y)
+await page.mouse.down({ button: 'middle' })
+await page.goBack()
+await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
+await page.mouse.up({ button: 'middle' })
+await page.goForward()
+await page.getByTestId('office-design-canvas').waitFor()
+await page.waitForTimeout(300)
+assert.ok(!((await panToolButton.getAttribute('class'))?.includes('bg-accent-tint')), '离开设计画布后拖动工具不高亮')
+assert.ok((await selectToolButton.getAttribute('class'))?.includes('bg-accent-tint'), '返回设计画布后选择工具恢复高亮')
+
+// 恢复 Step 4 所需的自动布局面板状态
+await page.getByTestId('tab-auto-layout').click()
+await page.getByTestId('functional-category-workstation').click()
+await page.getByTestId('apply-layout').waitFor({ timeout: 10000 })
+
 // 4. 选择单位模块、一键排版、确认排版并加入方案
 console.log('Step 4: select module, layout and add to cart')
 await page.getByLabel('自动布局家具模块').selectOption('desk-straight')
 await page.waitForTimeout(200)
 await page.getByTestId('apply-layout').click()
-await page.waitForTimeout(500)
 const furnitureGroup = page.getByTestId('canvas-furniture-strip').locator('[data-testid^="furniture-strip-item-"]').first()
 await furnitureGroup.click({ button: 'right' })
 const resize = page.getByRole('dialog', { name: '修改尺寸', exact: true })
