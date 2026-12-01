@@ -431,6 +431,7 @@ defineExpose({ addProduct })
                   <span v-else>{{ item.name || item.rspuId }}<span class="ml-1 text-red-800">（已失效）</span></span>
                 </p>
                 <p class="text-xs text-muted">{{ item.variant || '默认规格' }} · 数量 ×{{ item.quantity }}</p>
+                <ProductBundleItemPrice :item="item" />
               </div>
               <button type="button" :aria-label="`移除${item.name || item.rspuId}`" :disabled="isSaving(bundle.bundleId)"
                 class="shrink-0 rounded-md px-2 py-1 text-sm text-muted transition hover:bg-cream" @click="removeItem(bundle, item)">×</button>

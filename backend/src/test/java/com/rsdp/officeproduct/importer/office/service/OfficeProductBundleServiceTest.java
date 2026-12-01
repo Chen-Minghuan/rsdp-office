@@ -6,11 +6,16 @@ import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.Bundle;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.Item;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.Save;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.SavedItem;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProductBundleMapper;
+import com.rsdp.officeproduct.importer.office.product.LocalProductModels.Detail;
+import com.rsdp.officeproduct.importer.office.product.LocalProductModels.Summary;
+import com.rsdp.officeproduct.importer.office.product.LocalProductModels.Variant;
 import com.rsdp.officeproduct.importer.office.product.LocalProductService;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,7 +48,9 @@ class OfficeProductBundleServiceTest {
         assertEquals("旧茶几", result.items().get(0).name(), "失效旧条目保留原展示信息");
         assertEquals("新商品", result.items().get(1).name());
         assertFalse(result.items().get(0).available());
+        assertNull(result.items().get(0).unitPrice());
         assertTrue(result.items().get(1).available());
+        assertNull(result.items().get(1).unitPrice());
     }
 
     @Test
@@ -60,12 +67,39 @@ class OfficeProductBundleServiceTest {
     void saveRefreshesValidExistingItem() throws Exception {
         authenticate();
         previousRow("B1", 1, savedItemJson("P-OLD", "V1", "旧茶几", "旧规格"));
-        when(office.currentProductVariant("P-OLD", "V1")).thenReturn(product("P-OLD", "最新名称", "最新规格"));
+        var current = product("P-OLD", "最新名称", "最新规格");
+        current.setPrice(new BigDecimal("588.00"));
+        when(office.currentProductVariant("P-OLD", "V1")).thenReturn(current);
         when(bundles.update(any())).thenReturn(1);
 
         Bundle result = service.save("B1", new Save("组合", 1, List.of(item("P-OLD"))));
 
         assertEquals("最新名称", result.items().get(0).name());
+        assertEquals(current.getPrice(), result.items().getFirst().unitPrice());
+    }
+
+    @Test
+    void localPriceTracksTheSelectedVariantWithoutPersistingIt() throws Exception {
+        authenticate();
+        String localId = "OFFICE-LOCAL-L1";
+        String snapshot = savedItemJson(localId, "V1", "旧名称", "旧规格");
+        previousRow("B1", 1, snapshot);
+        when(bundles.list("U1")).thenReturn(List.of(new OfficeProductBundleMapper.Row("B1", "U1", "组合", 1, snapshot)));
+        when(bundles.update(any())).thenReturn(1);
+        var summary = new Summary("L1", 2, "矮柜", "FC", "F", "M");
+        var cheaper = new Variant("V2", "小规格", null, null, null, null, null, null, new BigDecimal("3300.00"));
+        var selected = new Variant("V1", "1800×400×800", null, null, null, null, null, null, new BigDecimal("4461.00"));
+        var repriced = new Variant("V1", selected.name(), null, null, null, null, null, null, new BigDecimal("4500.00"));
+        when(localProducts.detail("L1")).thenReturn(
+            new Detail(summary, List.of(cheaper, selected), List.of(), false),
+            new Detail(summary, List.of(cheaper, repriced), List.of(), false));
+
+        assertEquals(selected.referencePrice(), service.list().getFirst().items().getFirst().unitPrice());
+        var saved = service.save("B1", new Save("组合", 1, List.of(item(localId)))).items().getFirst();
+        assertEquals(repriced.referencePrice(), saved.unitPrice());
+        var write = org.mockito.ArgumentCaptor.forClass(OfficeProductBundleMapper.Row.class);
+        verify(bundles).update(write.capture());
+        assertFalse(json.readTree(write.getValue().itemsJson()).get(0).has("unitPrice"));
     }
 
     @Test
@@ -92,6 +126,7 @@ class OfficeProductBundleServiceTest {
         for (var result : List.of(listed, renamed)) {
             assertEquals(localId, result.rspuId());
             assertNull(result.name()); assertNull(result.variant()); assertNull(result.imageUrl());
+            assertNull(result.unitPrice());
             assertFalse(result.available());
         }
         var write = org.mockito.ArgumentCaptor.forClass(OfficeProductBundleMapper.Row.class);
@@ -153,8 +188,7 @@ class OfficeProductBundleServiceTest {
     }
 
     private String savedItemJson(String rspuId, String variantId, String name, String variant) throws Exception {
-        return json.writeValueAsString(List.of(new com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.SavedItem(
-            rspuId, variantId, 1, name, variant, null)));
+        return json.writeValueAsString(List.of(new SavedItem(rspuId, variantId, 1, name, variant, null, true, null)));
     }
 
     private Item item(String rspuId) {

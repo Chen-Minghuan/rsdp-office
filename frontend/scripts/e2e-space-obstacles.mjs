@@ -27,14 +27,25 @@ try {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
   const reviewMock = createReviewConfirmMock()
+  const defaultProject = {
+    projectId: 'OFFICE-PROJECT-001', name: '默认办公项目', customerRequirements: '', requirementsRevision: 1,
+    leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+    floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
+  }
   await context.route('**/api/v1/**', route => {
     if (fulfillReviewConfirm(reviewMock, route)) return
-    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: null }) })
+    const { pathname } = new URL(route.request().url())
+    const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, message: '成功', data }) })
+    if (pathname === '/api/v1/office/projects' && route.request().method() === 'GET') return respond([defaultProject])
+    return respond(pathname.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
-  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01')))
+  const stored = () => page.evaluate(() => {
+    const key = Object.keys(localStorage).find(item => item.startsWith('rsdp-office-v01'))
+    return key ? JSON.parse(localStorage.getItem(key)) : null
+  })
   const zoneState = () => stored().then(state => state.objects.find(item => item.id === 'ROOM-001'))
   const editor = page.getByTestId('design-constraint-editor')
   async function dragElement(locator, dx, dy) {
@@ -72,6 +83,9 @@ try {
   await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   await page.getByTestId('apply-layout').waitFor()
+  // 切出自动布局页：面板卸载会清空排版预览，否则半透明预览家具盖住墙边，阻挡后续窗线拖动。
+  await page.getByTestId('tab-product-selection').click()
+  assert.equal(await page.getByTestId('layout-plan-preview').count(), 0, '切出自动布局页后清空排版预览')
   const originalRoomPolygon = (await zoneState()).polygon
 
   await page.getByTestId('design-underlay').waitFor()
@@ -149,6 +163,7 @@ try {
   const windowShape = page.locator('[data-obstacle-id="' + windowId + '"]')
   assert.equal(await windowShape.locator('polygon').count(), 0, '窗不再绘制矩形')
   assert.equal(await windowShape.getByTestId('window-line').count(), 1)
+  assert.equal(await windowShape.getByTestId('window-label').textContent(), '窗')
   const windowXs = (await zoneState()).obstacles[2].geometry.outer.map(point => point[0])
   assert.ok(Math.abs((Math.min(...windowXs) + Math.max(...windowXs)) / 2) < 0.001, '窗线中心吸附墙体')
   assert.equal(await editor.getByLabel('标注深度（毫米）').count(), 0, '窗只编辑长度')
@@ -203,8 +218,22 @@ try {
   await page.reload({ waitUntil: 'networkidle' })
   assert.deepEqual((await zoneState()).obstacles, beforeReload)
   await page.getByTestId('design-underlay').waitFor()
+
+  // 返回上一级空间核对：建筑标注数据保留，但不跨层显示图形、图例或数量；重新进入设计后仍可见。
+  await page.getByRole('button', { name: '返回空间总览', exact: true }).first().click()
+  await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
+  assert.equal(await page.locator('[data-layer="obstacles"] [data-obstacle-id]').count(), 0, '空间核对不显示建筑标注图形')
+  assert.equal(await page.getByText('固定障碍', { exact: true }).count(), 0, '空间核对不显示固定障碍图例')
+  assert.equal(await page.getByText('门洞净空', { exact: true }).count(), 0, '空间核对不显示门洞净空图例')
+  assert.equal(await page.locator('.review-canvas-footer').getByText(/处建筑约束/).count(), 0, '空间核对底部不显示建筑约束数量')
+  assert.deepEqual((await zoneState()).obstacles, beforeReload, '返回空间核对不删除建筑标注数据')
+  await confirmAllReviews(page)
+  await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
+  await page.getByTestId('design-obstacles').waitFor()
+  assert.equal(await page.locator('[data-testid="design-constraint"]').count(), beforeReload.length, '重新进入空间设计后建筑标注仍显示')
+  assert.deepEqual((await zoneState()).obstacles, beforeReload, '重新进入空间设计后建筑标注数据不变')
   assert.deepEqual(errors, [])
-  console.log('建筑标注 UI 通过：总览入口移除、布局选品原图与透明度、柱/门洞/窗/禁放区新增、移动、缩放、换向、贴墙吸附、删除及刷新恢复。使用模拟 API。')
+  console.log('建筑标注 UI 通过：总览入口与跨层展示移除、布局选品原图与透明度、柱/门洞/窗/禁放区新增、移动、缩放、换向、贴墙吸附、删除、刷新恢复及返回设计保留。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

@@ -32,6 +32,10 @@ class QuotationCatalog {
     private final SharedCatalogService visibility;
     private final Map<String, FactoryPriceCache> factoryPriceCache = new ConcurrentHashMap<>();
 
+    QuotationPricing pricing(String mode, BigDecimal value) {
+        return QuotationPricing.of(mode, value, links.usesOfficePrices());
+    }
+
     private Map<String, OfficeProductDto> loadProducts(Set<String> productIds) {
         var products = localVariants(productIds);
         var sharedIds = new HashSet<>(productIds);
@@ -147,7 +151,9 @@ class QuotationCatalog {
 
         BigDecimal suggestedUnitPrice(QuotationPricing pricing) {
             if (local()) return product.getPrice();
-            return publicRetail ? retailPrice : pricing.unitPrice(factoryPrice);
+            if (!publicRetail) return pricing.unitPrice(factoryPrice);
+            if (!positive(retailPrice)) return null;
+            return pricing.mode() == QuotationPricing.Mode.COEFFICIENT ? pricing.unitPrice(retailPrice) : retailPrice;
         }
 
         boolean requiresPriceVerification() {

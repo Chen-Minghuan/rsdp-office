@@ -15,6 +15,7 @@ type ProposalModule = {
   key: string
   label: string
   product: Product | null
+  catalogVerified?: boolean
   qty: number
   furniture: FurnitureObject | null
   cartItem: CartItem | null
@@ -135,6 +136,60 @@ const canEdit = computed(() => previewMode.value || !authEnabled || user.value?.
 const canExport = computed(() => !authEnabled || user.value?.role === 'DEALER' || projectPermissions.value.includes('EXPORT_PROJECT'))
 const overviewRoute = computed(() => ({ path: '/canvas', query: { floorId: workspace.currentFloorId } }))
 const products = computed(() => previewMode.value ? (store.products.length ? store.products : PRODUCTS) : store.products)
+const productsById = computed(() => new Map(products.value.map(product => [product.id, product])))
+const cartVariants = computed(() => new Set(store.cart.map(item => item.productId)))
+const missingSharedSelections = computed(() => {
+  const snapshots = new Map<string, Product>()
+  for (const object of store.objects) {
+    if (object.kind !== 'furniture' || !object.productId || productsById.value.has(object.productId)
+      || !cartVariants.value.has(object.productId)) continue
+    const snapshot = object.productSelection?.product
+    if (snapshot?.id === object.productId && snapshot.rspuId && !localProductId(snapshot.rspuId)) {
+      snapshots.set(snapshot.id, snapshot)
+    }
+  }
+  return snapshots
+})
+const missingSharedSignature = computed(() => JSON.stringify([...missingSharedSelections.value].map(([id, product]) => [id, product.rspuId])))
+const verifiedSelections = shallowRef(new Map<string, Product>())
+watch([previewMode, () => store.workspaceId, () => store.initialized, () => store.catalogStatus, missingSharedSignature],
+  async ([preview, floor, ready, status], _, onCleanup) => {
+    let current = true
+    onCleanup(() => { current = false })
+    verifiedSelections.value = new Map()
+    if (preview || !floor || !ready || (status !== 'ready' && status !== 'error')) return
+
+    const byRspu = new Map<string, Product[]>()
+    for (const snapshot of missingSharedSelections.value.values()) {
+      const rspuId = snapshot.rspuId!
+      const group = byRspu.get(rspuId) || []
+      group.push(snapshot)
+      byRspu.set(rspuId, group)
+    }
+    // 只补查清单引用的款式，同一款式的多个规格合并到一次请求。
+    const entries = [...byRspu.entries()]
+    const batchSize = 6
+    for (let offset = 0; current && offset < entries.length; offset += batchSize) {
+      const results = await Promise.allSettled(entries.slice(offset, offset + batchSize).map(async ([rspuId, snapshots]) => {
+        const detail = await catalogApi.getProduct(rspuId)
+        if (!detail || detail.rspuId !== rspuId || detail.status !== 'active') return []
+        return snapshots.flatMap(snapshot => {
+          const variant = detail.variants.find(row => row.variantId === snapshot.id && row.status === 'active')
+          if (!variant) return []
+          const price = variant.retailPrice ?? detail.retailPrice ?? 0
+          return [{ ...snapshot, name: detail.productName || snapshot.name, desc: detail.description || '',
+            variant: variant.displayName || snapshot.variant, price: price > 0 ? price : 0,
+            imageUrl: detail.primaryImageUrl || snapshot.imageUrl }]
+        })
+      }))
+      if (!current) return
+      const verified = new Map(verifiedSelections.value)
+      for (const result of results) {
+        if (result.status === 'fulfilled') result.value.forEach(product => verified.set(product.id, product))
+      }
+      verifiedSelections.value = verified
+    }
+  }, { immediate: true })
 const assetBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8082'
 
 function assetUrl(url: string | undefined) {
@@ -149,7 +204,7 @@ function productImageUrl(product: Product | null) {
 }
 
 function findProduct(id: string) {
-  return products.value.find(product => product.id === id) || null
+  return productsById.value.get(id) || null
 }
 
 function moduleTotal(module: ProposalModule) {
@@ -157,10 +212,17 @@ function moduleTotal(module: ProposalModule) {
 }
 
 function referenceAmount(total: number, hasProducts: boolean) {
-  if (hasProducts && !previewMode.value && store.catalogStatus !== 'ready') {
-    return store.catalogStatus === 'error' ? '暂不可用' : '加载中…'
+  if (hasProducts && !previewMode.value && total <= 0) {
+    if (store.catalogStatus === 'error') return '暂不可用'
+    return store.catalogStatus === 'ready' ? '待核价' : '加载中…'
   }
   return money(total)
+}
+
+function moduleProductDescription(module: ProposalModule) {
+  if (previewMode.value || module.catalogVerified) return module.product?.desc || ''
+  if (module.product) return '选型时保存的商品资料，当前目录待核验。'
+  return module.cartItem ? '已选规格的商品资料暂不可用。' : '当前模块尚未绑定商品。'
 }
 
 // 与报价页 amount(grandTotal) 一致的金额格式
@@ -236,16 +298,18 @@ const spaces = computed<ProposalSpace[]>(() => {
   for (const item of store.cart) {
     const key = item.zoneId || `cart-${item.zoneName || '未分区'}`
     const group = map.get(key) || { zoneId: key, name: item.zoneName || '未分区商品', category: '办公空间', status: '待确认' as const, note: '这些商品还没有绑定到已识别空间。', zone: null, modules: [], layoutObjects: [], total: 0, preview: false }
-    const furniture = item.zoneId ? store.furnitureForZone(item.zoneId).find(entry => entry.productId === item.productId) || null : null
+    const furniture = group.layoutObjects.find(entry => entry.productId === item.productId
+      && entry.productSelection?.product?.id === item.productId) || null
     const snapshot = furniture?.productSelection?.product
-    const product = findProduct(item.productId)
-      || (snapshot && localProductId(snapshot.rspuId || '') ? { ...snapshot, price: 0 } : null)
+    const current = findProduct(item.productId) || verifiedSelections.value.get(item.productId)
+    const product = current || (snapshot ? { ...snapshot, price: 0 } : null)
     const existing = group.modules.find(module => module.cartItem?.productId === item.productId || module.product?.id === item.productId)
     if (existing) {
       existing.qty += item.qty
       group.total += (product?.price || 0) * item.qty
     } else {
       const module = createModule(item.id, product?.name || item.productId, product, item.qty, furniture, item)
+      module.catalogVerified = Boolean(current)
       group.modules.push(module)
       group.total += moduleTotal(module)
     }
@@ -452,7 +516,7 @@ const groups = computed<ProposalGroup[]>(() => {
 
 const totalModules = computed(() => spaces.value.reduce((sum, space) => sum + space.modules.reduce((subtotal, module) => subtotal + module.qty, 0), 0))
 const pendingPriceModules = computed(() => spaces.value.reduce((sum, space) =>
-  sum + space.modules.reduce((count, module) => count + (module.product && module.product.price <= 0 ? module.qty : 0), 0), 0))
+  sum + space.modules.reduce((count, module) => count + ((module.product?.price || 0) <= 0 ? module.qty : 0), 0), 0))
 const totalPrice = computed(() => spaces.value.reduce((sum, space) => sum + space.total, 0))
 // 当前楼层的已确认报价行：仅使用 status 为 CONFIRMED 的报价记录；无确认报价或当前楼层无报价行时为 null
 const floorQuoteLines = computed(() => {
@@ -884,7 +948,24 @@ function detailTitle(detail: Detail | null) {
       <template v-if="selectedDetail.kind === 'requirement'"><div class="detail-hero blue"><AppIcon name="documentText" size="8" /><div><strong>空间需求说明</strong><span>{{ areaText(selectedDetail.space.zone, selectedDetail.space.preview) }} · {{ selectedDetail.space.status }}</span></div></div><dl class="detail-list"><div><dt>空间类别</dt><dd>{{ selectedDetail.space.category }}</dd></div><div><dt>空间用途</dt><dd>{{ selectedDetail.space.name }}</dd></div><div><dt>备注</dt><dd>{{ selectedDetail.space.note }}</dd></div></dl></template>
       <template v-else-if="selectedDetail.kind === 'layout'"><p class="layout-detail-hint">前一步的实际家具排版 · 按空间真实比例展示</p><div class="layout-plan-detail"><OfficeCanvasLayoutPlanPreview :zone="selectedDetail.space.zone" :furniture="selectedDetail.space.layoutObjects" :products="products" /></div><div class="detail-stat-grid"><div><span>家具件数</span><strong>{{ selectedDetail.space.layoutObjects.length }}</strong></div><div><span>空间面积</span><strong>{{ areaText(selectedDetail.space.zone, selectedDetail.space.preview) }}</strong></div></div></template>
       <template v-else-if="selectedDetail.kind === 'products'"><div class="drawer-product-list"><button v-for="module in selectedDetail.space.modules" :key="module.key" type="button" class="drawer-product" @click="openDetail({ kind: 'module', space: selectedDetail.space, module })"><span class="drawer-product-art"><ProductImagePreview v-if="module.product?.imageUrl" :src="productImageUrl(module.product)" :alt="module.label" size="small" /><span v-else class="product-no-image">无图</span></span><span class="drawer-product-copy"><strong>{{ module.label }}</strong><small>{{ module.product?.variant || '未绑定商品规格' }}</small></span><span class="drawer-product-qty">× {{ module.qty }}</span><AppIcon name="arrowRight" size="3" /></button></div><div class="drawer-total"><span>空间参考金额</span><strong>{{ referenceAmount(selectedDetail.space.total, selectedDetail.space.modules.length > 0) }}</strong></div></template>
-      <template v-else-if="selectedDetail.kind === 'module'"><div class="detail-product-hero"><span class="large-product-art"><ProductImagePreview v-if="selectedDetail.module.product?.imageUrl" :src="productImageUrl(selectedDetail.module.product)" :alt="selectedDetail.module.label" size="large" /><span v-else class="product-no-image">暂无图片</span></span><div><h3>{{ selectedDetail.module.label }}</h3><p>{{ selectedDetail.module.product?.desc || '当前模块尚未绑定真实商品。' }}</p></div></div><dl class="detail-list"><div><dt>Variant</dt><dd>{{ selectedDetail.module.product?.variant || '待补充' }}</dd></div><div><dt>尺寸</dt><dd>{{ dimensionText(selectedDetail.module.product) }}</dd></div><div><dt>数量</dt><dd class="qty-control"><button type="button" @click="changeQty(selectedDetail.module, -1)">−</button><b>{{ selectedDetail.module.qty }}</b><button type="button" @click="changeQty(selectedDetail.module, 1)">＋</button></dd></div><div><dt>参考小计</dt><dd class="detail-price">{{ referenceAmount(moduleTotal(selectedDetail.module), true) }}</dd></div></dl></template>
+      <template v-else-if="selectedDetail.kind === 'module'">
+        <div class="detail-product-hero">
+          <span class="large-product-art">
+            <ProductImagePreview v-if="selectedDetail.module.product?.imageUrl" :src="productImageUrl(selectedDetail.module.product)" :alt="selectedDetail.module.label" size="large" />
+            <span v-else class="product-no-image">暂无图片</span>
+          </span>
+          <div>
+            <h3>{{ selectedDetail.module.label }}</h3>
+            <p v-if="moduleProductDescription(selectedDetail.module)">{{ moduleProductDescription(selectedDetail.module) }}</p>
+          </div>
+        </div>
+        <dl class="detail-list">
+          <div><dt>规格</dt><dd>{{ selectedDetail.module.product?.variant || '待补充' }}</dd></div>
+          <div><dt>尺寸</dt><dd>{{ dimensionText(selectedDetail.module.product) }}</dd></div>
+          <div><dt>数量</dt><dd class="qty-control"><button type="button" @click="changeQty(selectedDetail.module, -1)">−</button><b>{{ selectedDetail.module.qty }}</b><button type="button" @click="changeQty(selectedDetail.module, 1)">＋</button></dd></div>
+          <div><dt>参考小计</dt><dd class="detail-price">{{ referenceAmount(moduleTotal(selectedDetail.module), true) }}</dd></div>
+        </dl>
+      </template>
       <template v-else-if="selectedDetail.kind === 'render'">
         <div class="render-tabs" data-testid="proposal-render-tabs">
           <button type="button" :class="{ active: renderTab === 'model' }" data-testid="proposal-render-tab-model" @click="renderTab = 'model'">3D 交互</button>

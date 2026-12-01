@@ -70,7 +70,7 @@ function onDoubleClick(slot: CatalogSelectionSlot) {
 </script>
 
 <template>
-  <section class="flex-none border-t border-line bg-white shadow-[0_-6px_18px_rgba(15,23,42,0.06)]"
+  <section class="relative flex-none border-t border-line bg-white shadow-[0_-6px_18px_rgba(15,23,42,0.06)]"
     :data-testid="testId">
     <div class="flex items-stretch gap-3 px-3 pt-2 sm:px-4">
       <div class="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto pb-1">
@@ -116,8 +116,9 @@ function onDoubleClick(slot: CatalogSelectionSlot) {
           data-testid="catalog-selection-action" @click="emit('action')">{{ actionLabel }}</button>
       </div>
     </div>
+    <!-- 提示行浮在底部栏上方，不占底部栏内部高度 -->
     <p v-if="actionHint" role="status" data-testid="catalog-selection-gate"
-      class="px-3 pb-1.5 text-[10px] text-amber-700 sm:px-4">{{ actionHint }}</p>
-    <p v-else class="px-3 pb-1.5 text-[10px] text-muted sm:px-4">{{ hint }}</p>
+      class="absolute bottom-full left-0 max-w-full px-3 pb-1 text-[10px] text-amber-700 sm:px-4">{{ actionHint }}</p>
+    <p v-else class="pointer-events-none absolute bottom-full left-0 max-w-full px-3 pb-1 text-[10px] text-muted sm:px-4">{{ hint }}</p>
   </section>
 </template>

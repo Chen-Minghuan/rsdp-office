@@ -718,7 +718,8 @@ public class RsdpCatalogGateway {
                 variant.setMaterialText(textOrNull(v, "materialText"));
                 variant.setStatus(textOrNull(v, "status"));
                 if ("active".equals(v.path("status").asText("active"))) {
-                    variant.setRetailPrice(dto.getRetailPrice());
+                    var price = decimalOrNull(v, "retailPrice");
+                    variant.setRetailPrice(price != null ? price : dto.getRetailPrice());
                 }
                 variant.setCreatedAt(dateOrNull(v, "createdAt"));
                 variant.setUpdatedAt(dateOrNull(v, "updatedAt"));

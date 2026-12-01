@@ -54,7 +54,7 @@ public class ProjectQuotationService {
         OfficeDesignProject project = requireProjectAccess(projectId);
         // 与画布/清单编辑使用相同的事务锁，试算明细与其确认 ID 来自同一状态。
         lockProjectFloors(projectId);
-        var preview = previewBuilder.build(project, QuotationPricing.of(mode, value));
+        var preview = previewBuilder.build(project, QuotationPricing.of(mode, value, links.usesOfficePrices()));
         Map<String, String> sources = new LinkedHashMap<>();
         for (var floor : preview.getFloors()) {
             var status = proposalConfirmations.latest(floor.getFloorId());
