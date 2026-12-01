@@ -77,7 +77,7 @@ try {
     if (path === '/api/v1/products/page') return ok({ rows: catalog, total: catalog.length, catalogTotal: catalog.length, activeTotal: catalog.length, page: 1, size: 20 })
     if (path === '/api/v1/office/workspace/shared-catalog') return ok({ workspaceEnabled: true, effectiveVisible: true })
     if (path === '/api/v1/products/browse') return ok({ rows: browseCatalog.map(shared => ({ local: null, shared })),
-      total: browseCatalog.length, catalogTotal: browseCatalog.length, activeTotal: browseCatalog.length, localTotal: 0 })
+      total: browseCatalog.length, catalogTotal: browseCatalog.length, localTotal: 0 })
     if (path.endsWith('/products/RSPU')) return ok({ variants: [{ variantId: 'SKU', displayName: product.variant, status: 'active' }] })
     if (path.endsWith('/products/RSPU2')) return ok({ variants: [{ variantId: 'SKU2', displayName: '浅胡桃', status: 'active' }] })
     if (path === '/api/v1/office/favorites/folders') return ok([

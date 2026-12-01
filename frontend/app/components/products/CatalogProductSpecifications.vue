@@ -14,7 +14,7 @@ const props = defineProps<{
     grossWeight?: number | null
     status?: string
   }[]
-  hasProductMaterial?: boolean
+  productMaterial?: string | null
   priceLabel?: string
   selectionDisabled?: boolean
 }>()
@@ -71,7 +71,7 @@ const packaging = computed(() => {
         </div>
         <div class="min-w-0">
           <dt class="text-xs text-muted">材质</dt>
-          <dd class="mt-1 break-words text-sm font-medium">{{ selected.material || (hasProductMaterial ? '见商品资料' : '—') }}</dd>
+          <dd class="mt-1 break-words text-sm font-medium">{{ selected.material || productMaterial || '—' }}</dd>
         </div>
         <div v-if="selected.referencePrice !== undefined" class="min-w-0">
           <dt class="text-xs text-muted">{{ priceLabel || '参考价' }}</dt>

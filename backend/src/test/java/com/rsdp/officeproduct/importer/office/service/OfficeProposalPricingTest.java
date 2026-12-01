@@ -73,7 +73,6 @@ class OfficeProposalPricingTest {
         bind(PUBLIC, 750);
         var publicVariant = variant(PUBLIC, 1350);
         when(gateway.currentVariant("full", PUBLIC, VARIANT)).thenReturn(publicVariant);
-        when(links.priceVariant(publicVariant)).thenReturn(publicVariant);
 
         JsonNode objects = json.valueToTree(office.getCanvas(FLOOR).getObjects());
         assertFalse(objects.get(1).path("productSelection").path("product").has("price"));
@@ -114,7 +113,6 @@ class OfficeProposalPricingTest {
         bind(PUBLIC, 750);
         var publicVariant = variant(PUBLIC, 1350);
         when(gateway.currentVariant("full", PUBLIC, VARIANT)).thenReturn(publicVariant);
-        when(links.priceVariant(publicVariant)).thenReturn(publicVariant);
         proposals.confirm(FLOOR, request);
         var normalized = savedConfirmation();
         JsonNode oldSnapshot = json.readTree(normalized.snapshotJson());

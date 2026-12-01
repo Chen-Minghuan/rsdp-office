@@ -152,8 +152,27 @@ try {
       mode: state.canvasMode, designZoneId: state.designZoneId, blank: state.blank || false }
   })
   await page.goto(baseUrl + '/canvas?mode=design&zoneId=Z&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
-  await page.getByLabel('布局房间类型').selectOption('MEETING_ROOM')
+  const zoneBadge = page.getByTestId('design-zone-label')
+  await zoneBadge.getByText('推荐测试空间', { exact: true }).waitFor()
+  assert.equal(await zoneBadge.getByLabel('布局房间类型').inputValue(), 'OPEN_OFFICE', '画布标签下拉初始展示当前房间类型')
+  assert.ok((await zoneBadge.textContent()).includes('6000 × 4000'), '画布标签展示空间尺寸')
+  await zoneBadge.getByLabel('布局房间类型').selectOption('MEETING_ROOM')
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.find(item => item.id === 'Z').zoneType === 'MEETING_ROOM')
+  assert.equal(await zoneBadge.getByLabel('布局房间类型').inputValue(), 'MEETING_ROOM', '切换后画布标签下拉保持同步')
+  // 用鼠标命中检测覆盖遮挡，再通过 selectOption 提交，避免依赖系统原生菜单的快捷键。
+  const roomType = zoneBadge.getByLabel('布局房间类型')
+  for (const width of [1440, 1024, 900]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.getByTestId('office-design-canvas').locator('[data-id="A"]').click()
+    await page.getByTestId('rotate-selection').click({ trial: true, timeout: 3000 })
+    await page.getByLabel('家具旋转角度（度，顺时针为正）').click({ trial: true, timeout: 3000 })
+    await roomType.click({ trial: true, timeout: 3000 })
+    await roomType.selectOption('OPEN_OFFICE')
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.find(item => item.id === 'Z').zoneType === 'OPEN_OFFICE')
+    assert.equal(await roomType.inputValue(), 'OPEN_OFFICE', `${width}px 选中家具时仍能更改房间类型`)
+    await roomType.selectOption('MEETING_ROOM')
+  }
+  await page.setViewportSize({ width: 1800, height: 1150 })
   await page.getByTestId('tab-product-selection').click()
   const furniture = id => page.getByTestId('office-design-canvas').locator(`[data-id="${id}"]`)
   assert.equal(await page.locator('[data-furniture-id]').count(), 2, '名称与尺寸完全相同的 A/B 在已排家具列表中只显示一个代表项')
@@ -525,6 +544,27 @@ try {
   assert.ok(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.filter(item => item.kind === 'furniture' && item.zoneId === 'Z').every(item => item.layoutConfirmed)), '座椅侧净空不足不阻止确认')
   await page.getByTestId('layout-review-notice').waitFor()
   assert.match(await page.getByTestId('layout-review-notice').innerText(), /座椅一侧离墙净空不足 560mm，请现场复核/)
+  // 产品方案窄屏上同时打开长房名标签与放置工具，确保它们都可点击。
+  const longRoomName = 'W'.repeat(40)
+  saved.objects.find(item => item.id === 'Z').name = longRoomName
+  await page.evaluate(name => {
+    const key = 'rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001'
+    const draft = JSON.parse(localStorage.getItem(key))
+    draft.objects.find(item => item.id === 'Z').name = name
+    localStorage.setItem(key, JSON.stringify(draft))
+  }, longRoomName)
+  await page.setViewportSize({ width: 390, height: 900 })
+  await page.goto(baseUrl + '/canvas?mode=design&view=products&zoneId=Z&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  await zoneBadge.getByText(longRoomName, { exact: true }).waitFor()
+  const placing = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.beginFurniturePlacement('Z', 'desk-straight', 1200, 600)
+  })
+  assert.equal(placing, true)
+  await roomType.click({ trial: true, timeout: 3000 })
+  await page.getByTestId('canvas-stop-placement').click({ timeout: 3000 })
+  await roomType.selectOption('OTHER')
+  assert.equal(await roomType.inputValue(), 'OTHER')
   assert.deepEqual(errors, [])
   console.log('模块尺寸推荐 UI 通过：双向联动、单件及同规格应用、旧响应拦截、几何保留、尺寸及颜色筛选、本地缺价绑定、公共缺价和下架处理、空结果与失败。全部 API 模拟。')
 } catch (failure) {

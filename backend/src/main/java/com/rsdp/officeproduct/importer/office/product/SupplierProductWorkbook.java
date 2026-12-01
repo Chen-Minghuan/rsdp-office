@@ -11,6 +11,7 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -57,6 +58,14 @@ final class SupplierProductWorkbook {
                               Price price, DimensionCells dimensions) {}
     private record CatalogSection(List<Entry> rows, int start, int end) {}
     private record PictureDescription(String code, String qualifier) {}
+    private record CatalogHeader(List<Integer> models, List<PriceHeader> prices) {}
+    private record PriceRoles(int reference, List<Integer> factory) {}
+    private record PriceHeader(List<String> layout, List<Integer> reference, List<Integer> ambiguous, List<Integer> factory) {
+        int directlyRecognized() {
+            if (reference.size() == 1) return reference.getFirst();
+            return reference.isEmpty() && ambiguous.size() == 1 && !factory.isEmpty() ? ambiguous.getFirst() : -1;
+        }
+    }
 
     private final XSSFWorkbook workbook;
     private final DataFormatter formatter;
@@ -150,18 +159,28 @@ final class SupplierProductWorkbook {
     }
 
     private List<CatalogSection> sections(XSSFSheet sheet) {
+        var headers = catalogHeaders(sheet);
+        var priceRoles = new HashMap<List<String>, Set<PriceRoles>>();
+        for (var header : headers.values()) {
+            for (var price : header.prices()) {
+                int column = price.directlyRecognized();
+                if (column >= 0 && !price.factory().isEmpty()) {
+                    priceRoles.computeIfAbsent(price.layout(), key -> new HashSet<>()).add(new PriceRoles(column, price.factory()));
+                }
+            }
+        }
         var sections = new ArrayList<CatalogSection>();
         List<Columns> columns = List.of();
         List<Entry> entries = new ArrayList<>();
         int start = 0;
         for (Row row : sheet) {
-            var header = header(row);
-            if (!header.isEmpty()) {
+            var header = headers.get(row.getRowNum());
+            if (header != null) {
                 if (!columns.isEmpty() && !entries.isEmpty()) {
                     sections.add(new CatalogSection(entries, start, row.getRowNum() - 1));
                     entries = new ArrayList<>();
                 }
-                columns = header;
+                columns = columns(row, header, priceRoles);
                 start = row.getRowNum() + 1;
                 continue;
             }
@@ -209,7 +228,7 @@ final class SupplierProductWorkbook {
         entries.add(new Entry(source, model, name, row, block));
     }
 
-    private List<Columns> header(Row row) {
+    private List<Integer> modelColumns(Row row) {
         var codes = new ArrayList<Integer>();
         for (var cell : row) {
             int column = cell.getColumnIndex();
@@ -217,6 +236,73 @@ final class SupplierProductWorkbook {
                 codes.add(column);
             }
         }
+        return codes;
+    }
+
+    private Map<Integer, CatalogHeader> catalogHeaders(XSSFSheet sheet) {
+        var modelsByRow = new HashMap<Integer, List<Integer>>();
+        for (var row : sheet) {
+            var models = modelColumns(row);
+            if (!models.isEmpty()) modelsByRow.put(row.getRowNum(), models);
+        }
+        var headers = new HashMap<Integer, CatalogHeader>();
+        modelsByRow.forEach((number, models) -> {
+            var row = sheet.getRow(number);
+            var partner = translatedHeader(row, models, modelsByRow);
+            var primary = partner != null && englishModelHeader(row, models.getFirst()) ? partner : row;
+            var secondary = primary == row ? partner : row;
+            var prices = new ArrayList<PriceHeader>();
+            for (int index = 0; index < models.size(); index++) {
+                int end = index + 1 < models.size() ? models.get(index + 1) - 1 : Math.max(primary.getLastCellNum(),
+                    secondary == null ? 0 : secondary.getLastCellNum());
+                prices.add(priceHeader(primary, secondary, models.get(index), end));
+            }
+            headers.put(number, new CatalogHeader(models, prices));
+        });
+        return headers;
+    }
+
+    private Row translatedHeader(Row row, List<Integer> models, Map<Integer, List<Integer>> modelsByRow) {
+        boolean english = englishModelHeader(row, models.getFirst());
+        int adjacent = row.getRowNum() + (english ? -1 : 1);
+        if (!models.equals(modelsByRow.get(adjacent))) return null;
+        var candidate = row.getSheet().getRow(adjacent);
+        return english != englishModelHeader(candidate, models.getFirst()) ? candidate : null;
+    }
+
+    private boolean englishModelHeader(Row row, int model) {
+        return label(text(row, model)).startsWith("item");
+    }
+
+    private PriceHeader priceHeader(Row primary, Row secondary, int model, int end) {
+        var layout = new ArrayList<String>();
+        var reference = new ArrayList<Integer>();
+        var ambiguous = new ArrayList<Integer>();
+        var factory = new ArrayList<Integer>();
+        boolean reachedPrice = false;
+        for (int column = model; column < end; column++) {
+            String first = label(text(primary, column));
+            String second = label(text(secondary, column));
+            if (WorkbookReferencePrice.FACTORY_PRICE_HEADERS.contains(first) || WorkbookReferencePrice.FACTORY_PRICE_HEADERS.contains(second)) {
+                factory.add(column);
+            } else if (WorkbookReferencePrice.factoryHeader(first) || WorkbookReferencePrice.factoryHeader(second)) {
+                if (!reachedPrice) layout.add(first.isEmpty() ? second : first);
+                continue;
+            } else if (WorkbookReferencePrice.HEADERS.contains(first) || WorkbookReferencePrice.HEADERS.contains(second)) {
+                reference.add(column);
+            } else if (WorkbookReferencePrice.AMBIGUOUS_HEADERS.contains(first) || WorkbookReferencePrice.AMBIGUOUS_HEADERS.contains(second)) {
+                ambiguous.add(column);
+            } else {
+                if (!reachedPrice) layout.add(first.isEmpty() ? second : first);
+                continue;
+            }
+            reachedPrice = true;
+        }
+        return new PriceHeader(layout, reference, ambiguous, factory);
+    }
+
+    private List<Columns> columns(Row row, CatalogHeader header, Map<List<String>, Set<PriceRoles>> priceRoles) {
+        var codes = header.models();
         var result = new ArrayList<Columns>();
         for (int index = 0; index < codes.size(); index++) {
             int code = codes.get(index);
@@ -225,7 +311,7 @@ final class SupplierProductWorkbook {
             result.add(new Columns(code, code + 1, photo, field(row, code + 2, end, SIZE_HEADERS), -1, -1, -1,
                 field(row, code + 2, end, COLOR_HEADERS), field(row, code + 2, end, MATERIAL_HEADERS),
                 field(row, code + 2, end, CATEGORY_HEADERS), field(row, code + 2, end, WorkbookMaterial.DESCRIPTION_HEADERS),
-                referencePriceColumn(row, code + 2, end)));
+                referencePriceColumn(header.prices().get(index), priceRoles)));
         }
         return result;
     }
@@ -237,10 +323,18 @@ final class SupplierProductWorkbook {
         return -1;
     }
 
-    private int referencePriceColumn(Row row, int from, int end) {
-        int first = field(row, from, end, WorkbookReferencePrice.HEADERS);
-        if (first >= 0 && field(row, first + 1, end, WorkbookReferencePrice.HEADERS) < 0) return first;
-        if (first >= 0 || field(row, from, end, WorkbookReferencePrice.AMBIGUOUS_HEADERS) >= 0) {
+    private int referencePriceColumn(PriceHeader price, Map<List<String>, Set<PriceRoles>> knownRoles) {
+        int direct = price.directlyRecognized();
+        if (direct >= 0) return direct;
+        var matches = knownRoles.getOrDefault(price.layout(), Set.of());
+        if (price.reference().isEmpty() && matches.size() == 1) {
+            var known = matches.iterator().next();
+            if (price.ambiguous().contains(known.reference()) && price.factory().stream().allMatch(known.factory()::contains)
+                    && price.ambiguous().stream().allMatch(column -> column == known.reference() || known.factory().contains(column))) {
+                return known.reference();
+            }
+        }
+        if (!price.reference().isEmpty() || !price.ambiguous().isEmpty()) {
             unassignedPriceColumn = true;
         }
         return -1;

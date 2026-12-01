@@ -674,8 +674,10 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
               <button :disabled="!store.undoStack.length || !!tracing || !!sketching" @click="store.undo()"><AppIcon name="undo" size="3.5" /> 撤销</button>
               <button :disabled="!store.redoStack.length || !!tracing || !!sketching" title="恢复上一次撤销的编辑" @click="store.redo()"><AppIcon name="redo" size="3.5" /> 恢复</button>
             </div>
-            <i></i>
-            <OfficeCanvasZoomControl :percent="zoomPercent" @zoom-out="zoom(1 / 1.2)" @zoom-in="zoom(1.2)" @update:percent="setZoomPercent" @fit="fit" />
+            <div class="review-zoom-controls">
+              <i></i>
+              <OfficeCanvasZoomControl :percent="zoomPercent" @zoom-out="zoom(1 / 1.2)" @zoom-in="zoom(1.2)" @update:percent="setZoomPercent" @fit="fit" />
+            </div>
           </div>
         </div>
           <div v-if="tool === 'select' && !calibrating" class="contour-edit-bar">

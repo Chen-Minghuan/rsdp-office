@@ -53,7 +53,7 @@ class ProjectQuotationPreviewBuilder {
             .flatMap(floor -> floor.spaces().stream())
             .flatMap(space -> space.quantities().keySet().stream())
             .collect(Collectors.toCollection(LinkedHashSet::new));
-        Map<String, QuotationCatalog.ProductPrice> prices = catalog.priceProducts(productIds, catalog.loadProducts(productIds));
+        Map<String, QuotationCatalog.ProductPrice> prices = catalog.priceProducts(productIds);
 
         ProjectQuotationPreviewDto preview = new ProjectQuotationPreviewDto();
         preview.setProjectId(project.getProjectId());

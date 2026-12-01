@@ -160,11 +160,21 @@ if (process.env.MOCK_API === '1') {
   await page.mouse.up({ button: 'middle' })
   assert.ok((await editButton.getAttribute('class'))?.includes('active'), '松开中键后恢复原工具高亮')
   await selectButton.click()
-  await page.setViewportSize({ width: 390, height: 900 })
-  assert.ok(await page.locator('.review-zoom').evaluate(node => node.scrollWidth <= node.clientWidth), '390px 下历史与缩放控制不横向溢出')
+  const undoButton = history.getByRole('button', { name: '撤销', exact: true })
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    const controlsFit = await page.locator('.review-zoom').evaluate(row => {
+      const { left, right } = row.getBoundingClientRect()
+      return [...row.querySelectorAll('button, input')].every(control => {
+        const bounds = control.getBoundingClientRect()
+        return bounds.left >= Math.max(0, left) && bounds.right <= Math.min(document.documentElement.clientWidth, right)
+      })
+    })
+    assert.ok(controlsFit, `${width}px 下历史与缩放控件完整位于工具栏内`)
+    await undoButton.click({ trial: true })
+  }
   await page.setViewportSize({ width: 1440, height: 900 })
 
-  const undoButton = history.getByRole('button', { name: '撤销', exact: true })
   assert.ok(!(await undoButton.isDisabled()), '存在历史编辑时撤销可用')
   await page.getByRole('button', { name: '画新空间', exact: true }).click()
   assert.ok(await undoButton.isDisabled(), '绘制新空间期间撤销禁用')

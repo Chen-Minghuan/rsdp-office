@@ -88,10 +88,18 @@ public class RsdpCatalogGateway {
     private volatile long legacyCatalogUntil;
 
     public Map<String, BigDecimal> retailPrices(String viewMode, Set<String> ids) {
+        return retailPrices(viewMode, ids, false);
+    }
+
+    public Map<String, BigDecimal> currentRetailPrices(String viewMode, Set<String> ids) {
+        return retailPrices(viewMode, ids, true);
+    }
+
+    private Map<String, BigDecimal> retailPrices(String viewMode, Set<String> ids, boolean refresh) {
         if (ids.isEmpty() || "none".equals(viewMode)) return Map.of();
-        return withCatalogCompatibility(true, () -> loadRetailPrices(viewMode, ids), () -> {
+        return withCatalogCompatibility(true, () -> loadRetailPrices(viewMode, ids, refresh), () -> {
             Map<String, BigDecimal> prices = new HashMap<>();
-            for (OfficeProductDto product : listOfficeProducts(viewMode)) {
+            for (OfficeProductDto product : listOfficeProducts(viewMode, refresh)) {
                 if (ids.contains(product.getId()) && product.getPrice() != null && product.getPrice().signum() > 0) {
                     prices.putIfAbsent(product.getId(), product.getPrice());
                 }
@@ -100,9 +108,9 @@ public class RsdpCatalogGateway {
         });
     }
 
-    private Map<String, BigDecimal> loadRetailPrices(String viewMode, Set<String> ids) {
+    private Map<String, BigDecimal> loadRetailPrices(String viewMode, Set<String> ids, boolean refresh) {
         Map<String, BigDecimal> prices = new HashMap<>();
-        for (VariantBatch batch : readVariantBatches("/retail-prices", queryScope(viewMode), ids)) {
+        for (VariantBatch batch : readVariantBatches("/retail-prices", queryScope(viewMode), ids, refresh)) {
             for (String id : batch.ids()) {
                 BigDecimal price = decimalOrNull(batch.rows(), id);
                 if (price != null && price.signum() > 0) prices.put(id, price);
@@ -111,7 +119,7 @@ public class RsdpCatalogGateway {
         return prices;
     }
 
-    /** 报价展示只读取所选规格，出厂价仍从受权的 RSKU 接口读取。 */
+    /** 报价展示只读取所选规格资料。 */
     public Map<String, OfficeProductDto> quotationProducts(Set<String> ids) {
         if (ids.isEmpty()) return Map.of();
         return withCatalogCompatibility(true, () -> loadQuotationProducts(ids), () -> {
@@ -125,7 +133,7 @@ public class RsdpCatalogGateway {
 
     private Map<String, OfficeProductDto> loadQuotationProducts(Set<String> ids) {
         Map<String, OfficeProductDto> products = new HashMap<>();
-        for (VariantBatch batch : readVariantBatches("/catalog-items", "", ids)) {
+        for (VariantBatch batch : readVariantBatches("/catalog-items", "", ids, false)) {
             for (String id : batch.ids()) {
                 JsonNode row = batch.rows().path(id);
                 String rspuId = textOrNull(row, "rspuId");
@@ -167,7 +175,7 @@ public class RsdpCatalogGateway {
         return error.getCode() == 404 || error.getCode() == 405;
     }
 
-    private List<VariantBatch> readVariantBatches(String endpoint, String scope, Set<String> ids) {
+    private List<VariantBatch> readVariantBatches(String endpoint, String scope, Set<String> ids, boolean refresh) {
         List<String> sorted = ids.stream().filter(id -> StringUtils.hasText(id) && id.length() <= 64).sorted().toList();
         List<VariantBatch> result = new ArrayList<>();
         for (int start = 0; start < sorted.size(); start += VARIANT_LOOKUP_BATCH_SIZE) {
@@ -177,7 +185,7 @@ public class RsdpCatalogGateway {
             batch.forEach(id -> query.add("variantId=" + encode(id)));
             String path = query.toString();
             VariantBatch entry = variantLookupCache.get(path);
-            if (entry == null || System.currentTimeMillis() - entry.fetchedAt() >= OFFICE_PRODUCTS_CACHE_TTL_MS) {
+            if (refresh || entry == null || System.currentTimeMillis() - entry.fetchedAt() >= OFFICE_PRODUCTS_CACHE_TTL_MS) {
                 JsonNode data = rsdpClient.get(path);
                 if (!data.isObject()) throw new BusinessException("主项目规格批量查询结果格式无效");
                 entry = new VariantBatch(List.copyOf(batch), data, System.currentTimeMillis());
@@ -709,6 +717,9 @@ public class RsdpCatalogGateway {
                 variant.setMaterialCode(textOrNull(v, "materialCode"));
                 variant.setMaterialText(textOrNull(v, "materialText"));
                 variant.setStatus(textOrNull(v, "status"));
+                if ("active".equals(v.path("status").asText("active"))) {
+                    variant.setRetailPrice(dto.getRetailPrice());
+                }
                 variant.setCreatedAt(dateOrNull(v, "createdAt"));
                 variant.setUpdatedAt(dateOrNull(v, "updatedAt"));
                 dto.getVariants().add(variant);
@@ -769,8 +780,6 @@ public class RsdpCatalogGateway {
         dto.setPrimaryImageUrl(imageUrl == null ? null : absolutize(imageUrl));
         dto.setRetailPrice(decimalOrNull(row, "retailPrice"));
         dto.setStatus(textOrNull(row, "status"));
-        dto.setCreatedAt(dateOrNull(row, "createdAt"));
-        dto.setUpdatedAt(dateOrNull(row, "updatedAt"));
         return dto;
     }
 
