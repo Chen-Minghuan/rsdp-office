@@ -223,8 +223,64 @@ try {
     releaseOldCatalog()
   }
 
+  // 旧空间无画布家具时，仍可直接改清单里的合并数量或设为 0 移除。
+  const cartUrl = `**/api/v1/office/projects/${floorId}/cart`
+  let legacyCart = [
+    { lineId: 'OLD-1', productId: 'VAR-OLD', zoneId: 'REMOVED-ROOM', zoneName: '旧业务一部', qty: 93 },
+    { lineId: 'OLD-2', productId: 'VAR-OLD', zoneId: 'REMOVED-ROOM', zoneName: '旧业务一部', qty: 1 },
+  ]
+  const cartWrites = []
+  let rejectCartWrite = true
+  await context.route(cartUrl, route => route.fulfill({ json: { code: 200, data: legacyCart } }))
+  await context.route(`${cartUrl}/**`, route => {
+    const url = new URL(route.request().url())
+    const lineId = url.pathname.split('/').at(-1)
+    const method = route.request().method()
+    const quantity = method === 'DELETE' ? 0 : Number(url.searchParams.get('qty'))
+    cartWrites.push({ method, lineId, quantity })
+    if (rejectCartWrite) return route.fulfill({ json: { code: 409, message: '模拟保存失败' } })
+    const line = legacyCart.find(line => line.lineId === lineId)
+    if (method === 'DELETE') legacyCart = legacyCart.filter(line => line.lineId !== lineId)
+    else line.qty = quantity
+    return route.fulfill({ json: { code: 200, data: method === 'DELETE' ? null : line } })
+  })
+  await page.goto(url, { waitUntil: 'networkidle' })
+  await page.getByRole('button', { name: /旧业务一部.*94 件商品/ }).click()
+  await page.getByRole('button', { name: /VAR-OLD.*94/ }).click()
+  const drawer = page.getByRole('dialog')
+  const quantity = drawer.getByRole('spinbutton', { name: '商品数量' })
+  assert.equal(await quantity.inputValue(), '94')
+  await quantity.fill('1.5')
+  await quantity.press('Enter')
+  await drawer.getByRole('alert').getByText(/请输入/).waitFor()
+  assert.equal(cartWrites.length, 0, '非法数量不得发送请求')
+
+  await quantity.fill('50')
+  await quantity.press('Enter')
+  await drawer.getByRole('alert').getByText('模拟保存失败').waitFor()
+  assert.equal(await quantity.inputValue(), '50', '保存失败保留输入以便重试')
+  await page.getByRole('button', { name: /旧业务一部.*94 件商品/ }).waitFor()
+  rejectCartWrite = false
+  await drawer.getByRole('button', { name: '保存', exact: true }).click()
+  await page.getByRole('button', { name: /旧业务一部.*50 件商品/ }).waitFor()
+  await drawer.getByRole('button', { name: '增加数量' }).click()
+  await page.getByRole('button', { name: /旧业务一部.*51 件商品/ }).waitFor()
+  await quantity.fill('0')
+  await drawer.getByText('保存为 0 将移除这条商品清单记录。').waitFor()
+  await quantity.press('Enter')
+  await drawer.waitFor({ state: 'hidden' })
+  await page.reload({ waitUntil: 'networkidle' })
+  assert.equal(await page.getByText('旧业务一部', { exact: true }).count(), 0)
+  assert.deepEqual(cartWrites, [
+    { method: 'DELETE', lineId: 'OLD-2', quantity: 0 },
+    { method: 'DELETE', lineId: 'OLD-2', quantity: 0 },
+    { method: 'PUT', lineId: 'OLD-1', quantity: 50 },
+    { method: 'PUT', lineId: 'OLD-1', quantity: 51 },
+    { method: 'DELETE', lineId: 'OLD-1', quantity: 0 },
+  ])
+
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('历史楼层小计 UI 通过：缺价、商品变化、版本、演示模式、目录慢读、失败重试及楼层切换。API 全部模拟。')
+  console.log('项目清单 UI 通过：历史楼层小计、目录、楼层切换、数量输入、失败重试及移除。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill()

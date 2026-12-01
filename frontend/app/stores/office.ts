@@ -1683,29 +1683,61 @@ export const useOfficeStore = defineStore('office', {
       this.saveLocal()
     },
 
-    async changeQty(lineId: string, delta: number) {
-      const item = this.cart.find((c) => c.id === lineId)
-      if (!item) return
-      item.qty += delta
-      if (item.qty <= 0) {
-        this.cart = this.cart.filter((c) => c.id !== lineId)
-        if (this.apiReady) {
-          try {
-            await useOfficeApi().deleteCartItem(lineId, this.workspaceId)
-          } catch (e) {
-            console.warn('删除购物车失败', e)
+    async setCartQuantity(lineIds: string[], quantity: number) {
+      const { workspaceId, schemeToken } = this
+      const { storageScope } = useAuth()
+      const scope = storageScope.value
+      const isCurrent = () => this.workspaceId === workspaceId && this.schemeToken === schemeToken
+        && storageScope.value === scope
+      await enqueueCartMutation(async () => {
+        if (!isCurrent() || !canEditFloor(workspaceId)) throw new Error('当前楼层或编辑权限已变化，请刷新后重试')
+        if (!this.apiReady) throw new Error('楼层服务暂不可用，请稍后重试')
+
+        const ids = new Set(lineIds.map(currentCartLineId))
+        const lines = this.cart.filter(line => ids.has(currentCartLineId(line.id)))
+        if (!lines.length || lines.length !== ids.size) throw new Error('商品清单已变化，请刷新后重试')
+        const currentQuantity = lines.reduce((sum, line) => sum + line.qty, 0)
+        const changes: Array<{ lineId: string, qty: number }> = []
+        if (quantity > currentQuantity) {
+          changes.push({ lineId: lines[0]!.id, qty: lines[0]!.qty + quantity - currentQuantity })
+        } else {
+          // 同规格可能合并显示多条清单行。先扣后加入的行，保留最早的已有引用。
+          let remaining = currentQuantity - quantity
+          for (const line of [...lines].reverse()) {
+            if (!remaining) break
+            const reduction = Math.min(line.qty, remaining)
+            changes.push({ lineId: line.id, qty: line.qty - reduction })
+            remaining -= reduction
           }
         }
-      } else {
-        if (this.apiReady) {
-          try {
-            await useOfficeApi().updateCartItemQty(lineId, item.qty, this.workspaceId)
-          } catch (e) {
-            console.warn('更新购物车失败', e)
+
+        const api = useOfficeApi()
+        const saved = new Map<string, CartItem | null>()
+        try {
+          for (const { lineId, qty } of changes) {
+            if (!isCurrent()) throw new Error('当前楼层或房间方案已变化，请刷新后重试')
+            const serverId = currentCartLineId(lineId)
+            if (qty === 0) {
+              await api.deleteCartItem(serverId, workspaceId, schemeToken)
+              saved.set(serverId, null)
+            } else {
+              const updated = await api.updateCartItemQty(serverId, qty, workspaceId, schemeToken)
+              if (!updated) throw new Error('商品清单已变化，请刷新后重试')
+              saved.set(serverId, updated)
+            }
+          }
+        } finally {
+          if (isCurrent() && saved.size) {
+            this.cart = this.cart.flatMap(line => {
+              const id = currentCartLineId(line.id)
+              if (!saved.has(id)) return [line]
+              const updated = saved.get(id)
+              return updated ? [updated] : []
+            })
+            this.saveLocal()
           }
         }
-      }
-      this.saveLocal()
+      })
     },
 
     saveCustomModule(input: OfficeModuleInput, id?: string): CustomOfficeModule | string {
