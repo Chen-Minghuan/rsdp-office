@@ -74,6 +74,8 @@ public class SchemaInitializer {
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261125_office_local_product_images.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261127_office_local_variant_reference_price.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261125_office_product_import_history.sql"));
+            ScriptUtils.executeSqlScript(connection, new EncodedResource(new ClassPathResource("db/migrations/20261201_office_product_sync.sql")), false, false, "--",
+                ScriptUtils.EOF_STATEMENT_SEPARATOR, "/*", "*/");
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261124_simple_office_permissions.sql"));
             Resource legacyFloorPlanStorage = new ClassPathResource("db/migrations/20261124_remove_unused_floor_plan_storage.sql");
             ScriptUtils.executeSqlScript(connection, new EncodedResource(legacyFloorPlanStorage), false, false, "--",
