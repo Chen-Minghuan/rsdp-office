@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { uid } from '~/utils/helpers'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
-import { TONES } from '~/utils/sample'
+import { TONES, ZONE_TYPES } from '~/utils/sample'
 import type { OfficeObject, ZoneObject, FurnitureObject } from '~/types/office'
 import type { FloorPlanAnalysisResponse, FloorPlanDrawingBounds } from '~/types/floorPlan'
 import { normalizePolygon, roomsBounds } from '~/utils/floorPlan'
@@ -113,6 +113,11 @@ const zones = computed(() => store.objects.filter((o) => o.kind === 'zone') as Z
 const visibleZones = computed(() => visibleObjects.value.filter((o) => o.kind === 'zone') as ZoneObject[])
 const arrows = computed(() => visibleObjects.value.filter((o) => o.kind === 'arrow'))
 const designZone = computed(() => zones.value.find((z) => z.id === store.designZoneId) || null)
+function onDesignZoneTypeChange(event: Event) {
+  const zone = designZone.value
+  const value = (event.target as HTMLSelectElement).value as ZoneObject['zoneType']
+  if (zone && value !== zone.zoneType) store.updateZoneType(zone.id, value)
+}
 const designObstacles = computed(() => designZone.value?.obstacles?.map(obstacle => obstacleExclusion(designZone.value!, obstacle)).filter((area): area is LayoutExclusion => !!area) || [])
 const constraintKind = computed<SpatialObstacleKind>(() => tool.value.startsWith('constraints-') ? tool.value.slice('constraints-'.length) as SpatialObstacleKind : 'NO_PLACEMENT')
 const isConstraintTool = computed(() => tool.value.startsWith('constraints'))
@@ -2450,7 +2455,7 @@ function furnitureProduct(o: FurnitureObject) {
       <button type="button" class="shrink-0 rounded px-2 py-1 hover:bg-[#f3efe9]" title="空格旋转" @click="rotatePlacement">旋转 90°</button>
       <button type="button" data-testid="canvas-stop-placement" class="shrink-0 rounded bg-[#e9f8df] px-2 py-1 font-semibold text-[#38682d]" @click="stopPlacing">结束放置 <kbd class="ml-0.5 font-sans text-[10px]">Esc</kbd></button>
     </div>
-    <div v-if="(selectedFurnitureItems.length || selectedReference) && !placing && !activeReference?.placement" class="absolute right-4 top-4 z-10 max-w-[60%] flex items-center gap-2 rounded-lg border border-line bg-white/95 px-3 py-2 shadow-sm" @pointerdown.stop>
+    <div v-if="(selectedFurnitureItems.length || selectedReference) && !placing && !activeReference?.placement" class="absolute right-4 z-10 max-w-[60%] flex items-center gap-2 rounded-lg border border-line bg-white/95 px-3 py-2 shadow-sm" :class="mode === 'design' && designZone ? 'top-14' : 'top-4'" @pointerdown.stop>
       <span class="text-xs truncate">{{ selectedReference?.label || (selectedFurnitureItems.length === 1 ? (selectedFurniture?.label || '已选家具模块') : `已选 ${selectedFurnitureItems.length} 件模块`) }}</span>
       <button class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="旋转 90°（空格）" data-testid="rotate-selection" @click.stop="rotateSelection">旋转 90°</button>
       <form v-if="!selectedReference" class="flex flex-none items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
@@ -2459,7 +2464,13 @@ function furnitureProduct(o: FurnitureObject) {
       <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="水平镜像" data-testid="mirror-selection" @click.stop="mirrorSelection">水平镜像</button>
       <button class="flex-none rounded-lg px-2 py-1 text-xs text-red-600 hover:bg-red-50" title="Delete / Backspace" @click.stop="deleteSelection">删除选中模块</button>
     </div>
-    <div v-if="mode === 'design' && designZone" class="absolute left-4 top-4 rounded-lg border border-line bg-white/90 px-3 py-2 text-xs text-[#56636e] pointer-events-none">{{ designZone.name }}</div>
+    <div v-if="mode === 'design' && designZone" class="absolute left-4 top-4 flex items-center gap-2 rounded-lg border border-line bg-white/90 px-3 py-2 text-xs text-[#56636e] pointer-events-none" data-testid="design-zone-label">
+      <span>{{ designZone.name }}</span>
+      <select :value="designZone.zoneType" aria-label="布局房间类型" title="采用识别初步判断；修改后重新核验当前排版" class="pointer-events-auto rounded border border-line bg-white px-1.5 py-0.5 text-xs text-accent-ink" @pointerdown.stop @change="onDesignZoneTypeChange">
+        <option v-for="[value, label] in ZONE_TYPES" :key="value" :value="value">{{ label }}</option>
+      </select>
+      <span class="text-[10px] text-muted">尺寸（毫米）{{ Math.round(designZone.w) }} × {{ Math.round(designZone.h) }}</span>
+    </div>
     <details v-if="overlaps.length" open class="absolute left-4 top-14 z-20 max-w-[min(340px,55%)] rounded-lg border border-red-200 bg-red-50/95 p-2.5 text-xs text-red-900 shadow-sm"
       data-testid="canvas-furniture-overlaps" @pointerdown.stop @wheel.stop>
       <summary class="cursor-pointer font-semibold">{{ overlaps.length }} 对家具占地重叠</summary>
