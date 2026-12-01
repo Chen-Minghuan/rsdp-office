@@ -42,15 +42,23 @@ function nearestWindowWall(zone: ZoneObject, point: { x: number; y: number }, mi
   }).sort((a, b) => a.distance - b.distance)[0]
 }
 
-/** 绘制起点选墙，终点投影到同一有限墙段；水平、竖直和斜墙使用同一投影。 */
-export function windowOnWall(zone: ZoneObject, start: { x: number; y: number }, end: { x: number; y: number }, obstacleId = createUuid()) {
+/** 绘制起点选墙，终点投影到同一有限墙段；供窗与其他沿墙线型标注复用。 */
+export function lineOnZoneWall(zone: ZoneObject, start: { x: number; y: number }, end: { x: number; y: number }): [[number, number], [number, number]] | null {
   const wall = nearestWindowWall(zone, start)
   if (!wall) return null
   const project = (p: { x: number; y: number }) => {
     const t = Math.max(0, Math.min(wall.length, (p.x - wall.a[0]) * wall.ux + (p.y - wall.a[1]) * wall.uy))
     return { x: wall.a[0] + t * wall.ux, y: wall.a[1] + t * wall.uy }
   }
-  return windowLineObstacle(zone.id, project(start), project(end), obstacleId)
+  const a = project(start), b = project(end)
+  if (Math.hypot(b.x - a.x, b.y - a.y) < 1) return null
+  return [[a.x, a.y], [b.x, b.y]]
+}
+
+/** 窗将共享的沿墙线包装为兼容既有障碍契约的 1mm 标注带。 */
+export function windowOnWall(zone: ZoneObject, start: { x: number; y: number }, end: { x: number; y: number }, obstacleId = createUuid()) {
+  const line = lineOnZoneWall(zone, start, end)
+  return line ? windowLineObstacle(zone.id, { x: line[0][0], y: line[0][1] }, { x: line[1][0], y: line[1][1] }, obstacleId) : null
 }
 
 export function resizeWindowOnWall(zone: ZoneObject, obstacle: SpatialObstacle, lengthMm: number) {

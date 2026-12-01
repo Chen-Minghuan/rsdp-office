@@ -149,10 +149,12 @@ export type SpatialFacilityKind = 'FIRE_FACILITY' | 'ELECTRICAL_BOX' | 'SKIRTING
 
 /**
  * 设施/点位标注（GEOM-018）：与障碍物分开建模——
- * 点位型（POWER_OUTLET/DATA_OUTLET，shape=point）、线型（SKIRTING，shape=polyline）、占用型（FIRE_FACILITY/ELECTRICAL_BOX，shape=polygon）。
+ * 点位型（POWER_OUTLET/DATA_OUTLET）：与电箱一致的小矩形占地标记（shape=polygon，边长限 50–600mm，仅画布标记）；
+ * 线型（SKIRTING，shape=polyline）；占用型（FIRE_FACILITY/ELECTRICAL_BOX，shape=polygon）。
  * 统一语义：标注与提示用途，不参与排版硬阻断、不扣净面积（excludesFloorArea 恒为 false 的语义等价物）；
  * 占用型的操作净空 clearanceMm 必须来自人工标注，缺省只提示；需要实际禁放时应另建 NO_PLACEMENT 障碍。
- * pointsMm 为世界毫米、Y 向上（同障碍物约定）：point=1 点（中心）；polyline=≥2 点；polygon=≥3 点单外环。
+ * pointsMm 为世界毫米、Y 向上（同障碍物约定）：polyline=≥2 点；polygon=≥3 点单外环；
+ * shape='point' 仅为旧版单点点位数据保留，读取时由 sanitizeFacilities 迁移为矩形，画布不再新建。
  */
 export interface SpatialFacility {
   facilityId: string

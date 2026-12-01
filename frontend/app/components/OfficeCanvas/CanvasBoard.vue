@@ -14,11 +14,11 @@ import { deleteReferenceSelection, mixedPlacementProblem, referenceFurniture, ro
 import { furnitureById } from '~/utils/manualFurniture'
 import { catalogSelectionSlots, slotItemBadge } from '~/utils/catalogSelection'
 import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
-import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, rotateCanvasVector } from '~/utils/officeCanvasView'
-import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall } from '~/utils/spatial/obstacles'
+import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
+import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import { layoutRegionRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
-import { facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone } from '~/utils/spatial/facilities'
+import { facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, isOutletKind, scaleOutletRectMm } from '~/utils/spatial/facilities'
 import type { LayoutChannel, LayoutExclusion, LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { LayoutBlocker } from '~/utils/layoutConstraints'
 import { channelRects, channelOffsetRange, channelTravelSpan, channelTravelDeltaRange, shiftChannelTravel, clampChannelTravelEndpoint, CHANNEL_WIDTH_HINT_MM } from '~/utils/layoutChannels'
@@ -95,8 +95,7 @@ const hintText = computed(() => {
   if (tool.value === 'region-poly') return sketchPoints.value.length ? `布置区已取 ${sketchPoints.value.length} 点 · Enter/双击结束（≥3 点） · Esc 取消` : '逐点绘制布置区多边形，Enter 或双击结束，Esc 取消'
   if (isFacilityTool.value) {
     const shape = facilityShape(facilityToolKind.value)
-    if (shape === 'point') return `单击放置${facilityLabel(facilityToolKind.value)}，Esc 取消`
-    if (shape === 'polyline') return sketchPoints.value.length ? `踢脚线已取 ${sketchPoints.value.length} 点 · Enter/双击结束 · Esc 取消` : '沿墙逐点绘制踢脚线，Enter 或双击结束，Esc 取消'
+    if (shape === 'polyline') return `沿墙拖出${facilityLabel(facilityToolKind.value)}，自动贴墙，Esc 取消`
     return `拖出${facilityLabel(facilityToolKind.value)}占地矩形，Esc 取消`
   }
   const map: Record<string, string> = {
@@ -135,8 +134,8 @@ const selectedConstraintArea = computed(() => displayedDesignObstacles.value.fin
 const isRegionTool = computed(() => tool.value === 'region-rect' || tool.value === 'region-poly')
 const isFacilityTool = computed(() => tool.value.startsWith('facility-'))
 const facilityToolKind = computed<SpatialFacilityKind>(() => (isFacilityTool.value ? tool.value.slice('facility-'.length) : 'POWER_OUTLET') as SpatialFacilityKind)
-/** 逐点绘制工具：多边形布置区 / 线型设施（踢脚线）。 */
-const sketchActive = computed(() => tool.value === 'region-poly' || (isFacilityTool.value && facilityShape(facilityToolKind.value) === 'polyline'))
+/** 逐点绘制工具：多边形布置区（踢脚线已改为复用窗的沿墙拖绘）。 */
+const sketchActive = computed(() => tool.value === 'region-poly')
 const selectedRegionId = ref<string | null>(null)
 const regionEditPreview = ref<LayoutRegion | null>(null)
 const regionMessage = ref('')
@@ -217,6 +216,13 @@ const constraintCreateArea = computed<LayoutExclusion | null>(() => {
 function isEditableConstraint(area: LayoutExclusion) {
   return designZone.value?.obstacles?.some(obstacle => obstacle.obstacleId === area.id) || false
 }
+/** 踢脚线拖绘预览：与画窗共用沿墙有限墙段投影，过短拖动不生成预览。 */
+const skirtingCreateLine = computed<Array<[number, number]> | null>(() => {
+  const current = drag.value
+  if (current?.mode !== 'facility-line' || !designZone.value || current.lastX === undefined || current.lastY === undefined) return null
+  const line = lineOnZoneWall(designZone.value, { x: current.x || 0, y: (current.y || 0) * yFactor.value }, { x: current.lastX, y: current.lastY * yFactor.value })
+  return line ? [[line[0][0], line[0][1] * yFactor.value], [line[1][0], line[1][1] * yFactor.value]] : null
+})
 /** 通道条带：渲染和拖动预览基于多边形裁剪后的分段矩形（凹形空间一条通道可能多段）；标签与拖柄挂在最大分段上。 */
 const designChannels = computed(() => {
   const zone = designZone.value
@@ -506,6 +512,28 @@ function placeBoard() {
   board.value.style.transform = `translate(calc(-50% + ${store.panX}px), calc(-50% + ${store.panY}px)) rotate(${viewRotation.value}deg) scale(${store.zoom})`
 }
 
+const fittedZoom = ref(1)
+const zoomPercent = computed(() => Math.round(store.zoom / Math.max(0.00001, fittedZoom.value) * 100))
+
+function setZoom(next: number) {
+  // 缩放范围与共享滑块统一：适屏倍率的 10%–500%，滑块/按钮/滚轮不再脱节（PR #41 评审）
+  const min = Math.max(0.00001, fittedZoom.value * CANVAS_ZOOM_MIN_PERCENT / 100)
+  const zoom = Math.max(min, Math.min(fittedZoom.value * CANVAS_ZOOM_MAX_PERCENT / 100, next))
+  const ratio = zoom / Math.max(0.00001, store.zoom)
+  store.panX *= ratio
+  store.panY *= ratio
+  store.zoom = zoom
+  placeBoard()
+}
+
+function zoomBy(factor: number) {
+  setZoom(store.zoom * factor)
+}
+
+function setZoomPercent(percent: number) {
+  if (Number.isFinite(percent)) setZoom(fittedZoom.value * percent / 100)
+}
+
 function fitBoard() {
   if (mode.value === 'design' && designZone.value) {
     fitZone(designZone.value)
@@ -515,6 +543,7 @@ function fitBoard() {
   if (!v || !v.clientWidth || !v.clientHeight) return
   const b = worldBounds.value
   store.zoom = Math.min(0.84, (v.clientWidth - 30) / b.width, (v.clientHeight - 30) / b.height)
+  fittedZoom.value = store.zoom
   store.panX = 0
   store.panY = 0
   placeBoard()
@@ -525,6 +554,7 @@ function fitZone(z: Parameters<typeof fitCanvasZone>[0], padding = 80) {
   if (!v || !v.clientWidth || !v.clientHeight) return
   const camera = fitCanvasZone(z, worldBounds.value, Math.max(80, v.clientWidth - 110), Math.max(80, v.clientHeight - 110), padding, viewRotation.value)
   store.zoom = camera.zoom
+  fittedZoom.value = camera.zoom
   store.panX = camera.panX
   store.panY = camera.panY
   placeBoard()
@@ -544,7 +574,7 @@ function rotateView(degrees: number) {
 }
 
 interface DragState {
-  mode: 'pan' | 'move' | 'furniture' | 'preview-furniture' | 'marquee' | 'zone' | 'arrow' | 'channel' | 'channel-width' | 'channel-travel' | 'constraints' | 'constraint' | 'region-draw' | 'region' | 'region-vertex' | 'facility-draw' | 'facility' | 'facility-vertex'
+  mode: 'pan' | 'move' | 'furniture' | 'preview-furniture' | 'marquee' | 'zone' | 'arrow' | 'channel' | 'channel-width' | 'channel-travel' | 'constraints' | 'constraint' | 'region-draw' | 'region' | 'region-vertex' | 'facility-draw' | 'facility-line' | 'facility' | 'facility-vertex'
   pointerId?: number
   cx?: number
   cy?: number
@@ -731,8 +761,7 @@ function chooseTool(t: string) {
 
 function onWheel(e: WheelEvent) {
   e.preventDefault()
-  store.zoom = Math.max(0.00001, Math.min(2.3, store.zoom * (e.deltaY < 0 ? 1.09 : 1 / 1.09)))
-  placeBoard()
+  zoomBy(e.deltaY < 0 ? 1.09 : 1 / 1.09)
 }
 
 function onChannelPointerDown(channel: LayoutChannel, e: PointerEvent) {
@@ -886,56 +915,16 @@ function commitNewPolygonFacility(ring: Array<[number, number]>) {
   if (problem) { facilityMessage.value = problem; return }
   selectedFacilityId.value = facility.facilityId
   tool.value = 'select'
-  facilityMessage.value = facilityLabel(kind) + '已保存，可拖动调整；操作净空需人工标注'
+  facilityMessage.value = facilityLabel(kind) + '已保存，可拖动调整'
 }
 
-/** GEOM-018 点位型设施：单击放置。 */
-function placePointFacility(p: { x: number; y: number }) {
-  const zone = designZone.value
-  if (!zone) return
-  const kind = facilityToolKind.value
-  const facility: SpatialFacility = {
-    facilityId: uid('fa'),
-    kind,
-    spaceId: zone.id,
-    shape: 'point',
-    pointsMm: [[p.x, p.y * yFactor.value]],
-    visible: true,
-    source: 'MANUAL',
-  }
-  const problem = store.saveZoneFacility(zone.id, facility)
-  if (problem) { facilityMessage.value = problem; return }
-  selectedFacilityId.value = facility.facilityId
-  tool.value = 'select'
-  facilityMessage.value = facilityLabel(kind) + '已放置，可拖动调整或补充说明'
-}
-
-/** 逐点绘制结束（Enter 或双击）：多边形布置区 ≥3 点，踢脚线 ≥2 点。 */
+/** 逐点绘制结束（Enter 或双击）：多边形布置区 ≥3 点。 */
 function finishSketch() {
   const zone = designZone.value
   const points = sketchPoints.value
   if (!zone || !sketchActive.value) { sketchPoints.value = []; sketchHover.value = null; return }
-  if (tool.value === 'region-poly') {
-    if (points.length < 3) { regionMessage.value = '多边形布置区至少需要 3 个点'; return }
-    commitNewLayoutRegion(points)
-  } else {
-    if (points.length < 2) { facilityMessage.value = '踢脚线至少需要 2 个点'; return }
-    const kind = facilityToolKind.value
-    const facility: SpatialFacility = {
-      facilityId: uid('fa'),
-      kind,
-      spaceId: zone.id,
-      shape: 'polyline',
-      pointsMm: layoutRegionWorldRing(zone, points),
-      visible: true,
-      source: 'MANUAL',
-    }
-    const problem = store.saveZoneFacility(zone.id, facility)
-    if (problem) { facilityMessage.value = problem; return }
-    selectedFacilityId.value = facility.facilityId
-    tool.value = 'select'
-    facilityMessage.value = facilityLabel(kind) + '已保存，可拖动或编辑端点'
-  }
+  if (points.length < 3) { regionMessage.value = '多边形布置区至少需要 3 个点'; return }
+  commitNewLayoutRegion(points)
   sketchPoints.value = []
   sketchHover.value = null
 }
@@ -1022,6 +1011,16 @@ function onFacilityVertexPointerDown(facility: SpatialFacility, vertexIndex: num
   drag.value = { mode: 'facility-vertex', id: facility.facilityId, vertexIndex, cx: p.x, cy: p.y }
   canvasWindow.value.setPointerCapture(e.pointerId)
   e.preventDefault()
+}
+
+/** 名称标注锚点：电源/弱电取色块顶边中点（标注悬在顶边上方，任意大小都不被色块吞掉）；其余设施保持首点（左上角）。 */
+function facilityLabelAnchor(facility: SpatialFacility): [number, number] | null {
+  const ring = facilityRing(facility)
+  if (isOutletKind(facility.kind) && ring) {
+    const xs = ring.map(point => point[0]), ys = ring.map(point => point[1])
+    return [(Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...ys)]
+  }
+  return facilityPoints(facility)[0] || null
 }
 
 /** 设施编辑卡更新（名称/净空/显隐/备注）：校验通过才落库，失败仅提示。 */
@@ -1240,7 +1239,7 @@ function onPointerDown(e: PointerEvent) {
     return
   }
 
-  // GEOM-016 多边形布置区 / GEOM-018 踢脚线：逐点取点，Enter 或双击结束（与上一点 ≤3mm 视为重复不加，双击同点不会产生多余点）。
+  // GEOM-016 多边形布置区：逐点取点，Enter 或双击结束（与上一点 ≤3mm 视为重复不加，双击同点不会产生多余点）。
   if (sketchActive.value && designZone.value) {
     const last = sketchPoints.value[sketchPoints.value.length - 1]
     if (!last || Math.hypot(p.x - last[0], p.y - last[1]) > 3) sketchPoints.value = [...sketchPoints.value, [p.x, p.y]]
@@ -1248,9 +1247,11 @@ function onPointerDown(e: PointerEvent) {
     return
   }
 
-  // GEOM-018 点位型设施：单击放置。
-  if (isFacilityTool.value && facilityShape(facilityToolKind.value) === 'point' && designZone.value) {
-    placePointFacility(p)
+  // GEOM-018 踢脚线：复用画窗的沿墙拖绘，起点选最近墙、终点投影到同一有限墙段，松开即保存。
+  if (isFacilityTool.value && facilityShape(facilityToolKind.value) === 'polyline' && designZone.value) {
+    facilityMessage.value = ''
+    drag.value = { mode: 'facility-line', x: p.x, y: p.y }
+    canvasWindow.value.setPointerCapture(e.pointerId)
     e.preventDefault()
     return
   }
@@ -1449,6 +1450,10 @@ function onPointerMove(e: PointerEvent) {
     }
   } else if (d.mode === 'region-draw' || d.mode === 'facility-draw') {
     updatePreview(d, point(e))
+  } else if (d.mode === 'facility-line') {
+    const p = point(e)
+    d.lastX = p.x
+    d.lastY = p.y
   } else if ((d.mode === 'region' || d.mode === 'region-vertex') && d.id && designZone.value) {
     const original = designRegions.value.find(region => region.regionId === d.id)
     if (!original) return
@@ -1460,6 +1465,12 @@ function onPointerMove(e: PointerEvent) {
     const original = designFacilities.value.find(facility => facility.facilityId === d.id)
     if (!original) return
     const p = point(e)
+    if (d.mode === 'facility-vertex' && isOutletKind(original.kind)) {
+      // 电源/弱电：角点拖动为等比缩放（锚定对角，边长钳制 50–600mm）。
+      const scaled = scaleOutletRectMm(original.pointsMm, d.vertexIndex || 0, [p.x, p.y * yFactor.value])
+      if (scaled) facilityEditPreview.value = { ...original, pointsMm: scaled }
+      return
+    }
     facilityEditPreview.value = d.mode === 'facility'
       ? { ...original, pointsMm: original.pointsMm.map(([x, y]): [number, number] => [x + p.x - (d.cx || 0), y + (p.y - (d.cy || 0)) * yFactor.value]) }
       : { ...original, pointsMm: original.pointsMm.map(([x, y], index): [number, number] => index === d.vertexIndex ? [p.x, p.y * yFactor.value] : [x, y]) }
@@ -1548,6 +1559,26 @@ function onPointerUp(e: PointerEvent) {
     selectedConstraintId.value = obstacle.obstacleId
     tool.value = 'select'
     constraintMessage.value = obstacleLabel(obstacle.kind) + '已保存，可继续拖动或调整尺寸'
+  } else if (d.mode === 'facility-line' && designZone.value) {
+    const zone = designZone.value
+    const p = point(e)
+    const kind = facilityToolKind.value
+    const line = lineOnZoneWall(zone, { x: d.x || 0, y: (d.y || 0) * yFactor.value }, { x: p.x, y: p.y * yFactor.value })
+    if (!line) { facilityMessage.value = '请沿墙拖出有长度的' + facilityLabel(kind); return }
+    const facility: SpatialFacility = {
+      facilityId: uid('fa'),
+      kind,
+      spaceId: zone.id,
+      shape: 'polyline',
+      pointsMm: line,
+      visible: true,
+      source: 'MANUAL',
+    }
+    const problem = store.saveZoneFacility(zone.id, facility)
+    if (problem) { facilityMessage.value = problem; return }
+    selectedFacilityId.value = facility.facilityId
+    tool.value = 'select'
+    facilityMessage.value = facilityLabel(kind) + '已保存，可拖动或编辑端点'
   } else if (d.mode === 'constraint' && d.id && designZone.value) {
     const next = constraintEditPreview.value
     constraintEditPreview.value = null
@@ -1849,7 +1880,7 @@ function onDoubleClick() {
   if (sketchActive.value && sketchPoints.value.length) finishSketch()
 }
 
-defineExpose({ fitBoard, rotateView })
+defineExpose({ fitBoard, rotateView, zoomBy, setZoomPercent, zoomPercent })
 
 function objectStyle(o: OfficeObject) {
   const base: Record<string, string> = { position: 'absolute', left: o.x + 'px', top: o.y + 'px' }
@@ -1933,7 +1964,6 @@ function furnitureProduct(o: FurnitureObject) {
         <button class="text-[#a65e4c]" data-testid="facility-delete" :aria-label="'删除' + facilityLabel(selectedFacility.kind)" @click="removeSelectedFacility">删除</button>
       </div>
       <label class="block text-[10px] text-muted">名称<input :value="selectedFacility.name || ''" data-testid="facility-name" aria-label="设施名称" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacility({ name: ($event.target as HTMLInputElement).value || undefined })"></label>
-      <label v-if="selectedFacility.shape === 'polygon'" class="mt-1.5 block text-[10px] text-muted">操作净空 mm（人工标注，0 = 仅提示）<input :value="selectedFacility.clearanceMm || 0" data-testid="facility-clearance" aria-label="设施操作净空（毫米）" type="number" min="0" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacility({ clearanceMm: Math.max(0, Number(($event.target as HTMLInputElement).value) || 0) || undefined })"></label>
       <label class="mt-1.5 block text-[10px] text-muted">备注<input :value="selectedFacility.note || ''" data-testid="facility-note" aria-label="设施备注" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacility({ note: ($event.target as HTMLInputElement).value || undefined })"></label>
       <label class="mt-1.5 flex items-center gap-1 text-[10px]"><input :checked="selectedFacility.visible" type="checkbox" data-testid="facility-toggle-visible" aria-label="显示设施标注" @change="patchFacility({ visible: ($event.target as HTMLInputElement).checked })"> 显示</label>
       <p class="mt-1.5 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；需要实际禁放请用建筑标注的禁放区。拖动移动，拖顶点调整，Delete 删除。</p>
@@ -2138,6 +2168,7 @@ function furnitureProduct(o: FurnitureObject) {
               <template v-if="isWindowArea(area)">
                 <line :x1="windowAreaLine(area)[0][0] - area.x" :y1="windowAreaLine(area)[0][1] - area.y" :x2="windowAreaLine(area)[1][0] - area.x" :y2="windowAreaLine(area)[1][1] - area.y" stroke="transparent" :stroke-width="14 / store.zoom" style="pointer-events: stroke" />
                 <line data-testid="window-line" :x1="windowAreaLine(area)[0][0] - area.x" :y1="windowAreaLine(area)[0][1] - area.y" :x2="windowAreaLine(area)[1][0] - area.x" :y2="windowAreaLine(area)[1][1] - area.y" stroke="#4a7fbf" :stroke-width="(selectedConstraintId === area.id ? 4 : 3) / store.zoom" style="pointer-events: none" />
+                <text data-testid="window-label" :x="(windowAreaLine(area)[0][0] + windowAreaLine(area)[1][0]) / 2 - area.x" :y="(windowAreaLine(area)[0][1] + windowAreaLine(area)[1][1]) / 2 - area.y - 6 / store.zoom" :font-size="11 / store.zoom" fill="#4a7fbf" font-weight="600" text-anchor="middle" style="pointer-events: none">窗</text>
                 <title>窗 · {{ Math.round(windowAreaLength(area)) }} mm</title>
               </template>
               <polygon v-else :points="obstaclePoints(area)" :fill="area.label === '门洞净空' ? '#2586a022' : '#b44f4522'" :stroke="area.label === '门洞净空' ? '#2586a0' : '#b44f45'" :stroke-width="(selectedConstraintId === area.id ? 3 : 2) / store.zoom" stroke-dasharray="6 3" />
@@ -2219,10 +2250,10 @@ function furnitureProduct(o: FurnitureObject) {
               <polygon
                 :points="facilityRing(facility)!.map(pt => pt.join(',')).join(' ')"
                 :data-facility-id="facility.facilityId"
-                :fill="FACILITY_COLORS[facility.kind] + '22'"
-                :stroke="FACILITY_COLORS[facility.kind]"
-                :stroke-width="(selectedFacilityId === facility.facilityId ? 3 : 1.5) / store.zoom"
-                :stroke-dasharray="`${6 / store.zoom} ${3 / store.zoom}`"
+                :fill="isOutletKind(facility.kind) ? FACILITY_COLORS[facility.kind] : FACILITY_COLORS[facility.kind] + '22'"
+                :stroke="isOutletKind(facility.kind) ? (selectedFacilityId === facility.facilityId ? '#1f2937' : '#fff') : FACILITY_COLORS[facility.kind]"
+                :stroke-width="(selectedFacilityId === facility.facilityId && !isOutletKind(facility.kind) ? 3 : 1.5) / store.zoom"
+                :stroke-dasharray="isOutletKind(facility.kind) ? undefined : `${6 / store.zoom} ${3 / store.zoom}`"
                 class="pointer-events-auto cursor-move"
                 @pointerdown.stop="onFacilityPointerDown(facility, $event)"
               />
@@ -2242,7 +2273,7 @@ function furnitureProduct(o: FurnitureObject) {
                 @pointerdown.stop="onFacilityPointerDown(facility, $event)"
               />
             </template>
-            <text v-if="facilityPoints(facility)[0]" :x="facilityPoints(facility)[0][0]" :y="facilityPoints(facility)[0][1] - 12 / store.zoom" :font-size="10 / store.zoom" :fill="FACILITY_COLORS[facility.kind]" text-anchor="middle" class="pointer-events-none select-none">{{ facility.name || facilityLabel(facility.kind) }}</text>
+            <text v-if="facilityLabelAnchor(facility)" :data-testid="'facility-label-' + facility.facilityId" :x="facilityLabelAnchor(facility)![0]" :y="facilityLabelAnchor(facility)![1] - 12 / store.zoom" :font-size="10 / store.zoom" :fill="FACILITY_COLORS[facility.kind]" text-anchor="middle" class="pointer-events-none select-none">{{ facility.name || facilityLabel(facility.kind) }}</text>
             <template v-if="selectedFacilityId === facility.facilityId && facility.shape !== 'point'">
               <circle
                 v-for="(pt, index) in facilityPoints(facility)"
@@ -2384,10 +2415,14 @@ function furnitureProduct(o: FurnitureObject) {
         <div v-if="activeSnapGuides.x !== null" data-testid="snap-guide-x" class="absolute pointer-events-none" :style="{ left: activeSnapGuides.x + 'px', top: worldBounds.minY + 'px', height: (worldBounds.maxY - worldBounds.minY) + 'px', width: '0px', borderLeft: `${1.5 / store.zoom}px dashed var(--color-accent)`, opacity: 0.7 }" />
         <div v-if="activeSnapGuides.y !== null" data-testid="snap-guide-y" class="absolute pointer-events-none" :style="{ top: activeSnapGuides.y + 'px', left: worldBounds.minX + 'px', width: (worldBounds.maxX - worldBounds.minX) + 'px', height: '0px', borderTop: `${1.5 / store.zoom}px dashed var(--color-accent)`, opacity: 0.7 }" />
       </template>
-      <!-- 逐点绘制预览（GEOM-016 多边形布置区 / GEOM-018 踢脚线） -->
+      <!-- 逐点绘制预览（GEOM-016 多边形布置区） -->
       <svg v-if="sketchPoints.length" :width="worldBounds.width" :height="worldBounds.height" class="absolute inset-0 pointer-events-none overflow-visible" data-testid="sketch-preview">
         <polyline :points="[...sketchPoints, ...(sketchHover ? [sketchHover] : [])].map(pt => pt.join(',')).join(' ')" fill="none" :stroke="sketchColor" :stroke-width="1.5 / store.zoom" :stroke-dasharray="`${6 / store.zoom} ${4 / store.zoom}`" />
         <circle v-for="(pt, index) in sketchPoints" :key="index" :cx="pt[0]" :cy="pt[1]" :r="3.5 / store.zoom" :fill="sketchColor" />
+      </svg>
+      <!-- 踢脚线沿墙拖绘预览（GEOM-018，与画窗共用贴墙投影） -->
+      <svg v-if="skirtingCreateLine" :width="worldBounds.width" :height="worldBounds.height" class="absolute inset-0 pointer-events-none overflow-visible" data-testid="skirting-draft">
+        <line :x1="skirtingCreateLine[0][0]" :y1="skirtingCreateLine[0][1]" :x2="skirtingCreateLine[1][0]" :y2="skirtingCreateLine[1][1]" :stroke="sketchColor" :stroke-width="5 / store.zoom" stroke-linecap="round" />
       </svg>
       <!-- Draw preview -->
       <div
