@@ -671,6 +671,11 @@ try {
   // 后端保留失效商品名称时也必须显示失效，不提供正常详情链接。
   bundles.set('BUNDLE-INVALID', { bundleId: 'BUNDLE-INVALID', name: '含失效商品', revision: 1,
     items: [{ rspuId: 'GONE', variantId: 'GONE-V', quantity: 1, name: '保留名称的旧商品', variant: '历史规格', available: false }] })
+  bundles.set('BUNDLE-PRICES', { bundleId: 'BUNDLE-PRICES', name: '含规格价格的组合', revision: 1, items: [
+    { rspuId: 'OFFICE-LOCAL-CABINET', variantId: 'CABINET-V', quantity: 1, name: '1.8米矮柜', variant: '1800×400×800', unitPrice: 4461 },
+    { rspuId: 'RSPU', variantId: 'SKU', quantity: 1, name: product.name, variant: product.variant, unitPrice: product.price },
+    { rspuId: 'OFFICE-LOCAL-DESK', variantId: 'DESK-V', quantity: 1, name: '未定价商品', variant: '默认规格' },
+  ] })
   await page.getByRole('button', { name: '收藏', exact: true }).click()
   await page.getByTestId('scheme-favorites-panel').waitFor()
   await page.getByRole('button', { name: '项目选品库', exact: true }).click()
@@ -679,6 +684,11 @@ try {
   await invalidCard.getByRole('button', { name: '展开组合', exact: true }).click()
   assert.match(await invalidCard.innerText(), /保留名称的旧商品.*已失效/)
   assert.equal(await invalidCard.getByRole('link', { name: '保留名称的旧商品' }).count(), 0)
+  const pricedCard = invalidPanel.getByTestId('bundle-card').filter({ hasText: '含规格价格的组合' })
+  await pricedCard.getByRole('button', { name: '展开组合', exact: true }).click()
+  await pricedCard.getByText('参考价 ¥ 4,461.00', { exact: true }).waitFor()
+  await pricedCard.getByText('销售价 ¥ 1,250.00', { exact: true }).waitFor()
+  await pricedCard.getByText('价格待补', { exact: true }).waitFor()
 
   // 会话重置后的旧保存结果不得进入新会话。
   await page.evaluate(() => {
