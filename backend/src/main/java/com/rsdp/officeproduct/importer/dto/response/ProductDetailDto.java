@@ -21,6 +21,7 @@ public class ProductDetailDto {
     private String sourceFactoryName;
 
     private String colorPrimaryName;
+    private List<String> materialTags = List.of();
     private String description;
     private BigDecimal retailPrice;
     private String primaryImageUrl;
@@ -42,6 +43,7 @@ public class ProductDetailDto {
         private String dimensions;
         private String dimensionsText;
         private BigDecimal widthMm;
+        private BigDecimal retailPrice;
         private String productLevel;
         private Integer packageCount;
         private BigDecimal packageVolumeCbm;

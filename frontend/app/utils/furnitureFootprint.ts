@@ -1,6 +1,7 @@
 import type { FurnitureObject } from '~/types/office'
 import { furnitureById } from '~/utils/manualFurniture'
-import { rotatedFurnitureFootprint } from '~/utils/layoutConstraints'
+import { rectOverlapsBlocker, rotatedFurnitureFootprint, type LayoutBlocker } from '~/utils/layoutConstraints'
+import { ringIntersectionArea } from './spatial/review'
 import { workstationSeatGeometry } from '~/utils/furniture3d/workstationSeating'
 
 export interface FootprintRect {
@@ -20,22 +21,47 @@ export function furnitureKind(item: FootprintSource): string {
   return item.moduleSnapshot?.kind || furnitureById.get(item.furnitureTemplateId || '')?.kind || ''
 }
 
-/**
- * 家具的有效占地面：L 型桌由「主台面 + 侧翼」两块组成，内角留空；
- * 其余家具仍是一块旋转外接矩形，保持既有判定行为。
- */
-export function furnitureFootprintRects(item: FootprintSource): FootprintRect[] {
+type Point = [number, number]
+
+export function rectRing({ x, y, w, h }: FootprintRect): Point[] {
+  return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+}
+
+export function hasObliqueRotation(item: Pick<FootprintSource, 'rotation'>) {
+  return Math.abs(item.rotation - Math.round(item.rotation / 90) * 90) > 1e-8
+}
+
+/** L 型桌保留主台面和侧翼，内角留空。margin 沿家具本地两轴扩展每个占地块。 */
+export function furnitureFootprintRings(item: FootprintSource, margin = 0): Point[][] {
+  const { w, h } = item
   const kind = furnitureKind(item)
-  if (!L_DESK_KINDS.includes(kind)) return [rotatedFurnitureFootprint(item as FurnitureObject)]
-  const shape = workstationSeatGeometry(item as FurnitureObject, kind)
-  if (!shape || shape.wing <= 0 || shape.desktopDepth <= 0 || shape.desktopDepth >= item.h) {
-    return [rotatedFurnitureFootprint(item as FurnitureObject)]
-  }
-  const blocks = [
-    { x: 0, y: 0, w: item.w, h: shape.desktopDepth },
-    { x: item.w - shape.wing, y: shape.desktopDepth, w: shape.wing, h: item.h - shape.desktopDepth },
-  ]
-  return blocks.map(block => rotatedBlock(item, block))
+  const shape = L_DESK_KINDS.includes(kind) ? workstationSeatGeometry(item as FurnitureObject, kind) : null
+  const blocks = shape && shape.wing > 0 && shape.desktopDepth > 0 && shape.desktopDepth < h
+    ? [{ x: 0, y: 0, w, h: shape.desktopDepth },
+        { x: w - shape.wing, y: shape.desktopDepth, w: shape.wing, h: h - shape.desktopDepth }]
+    : [{ x: 0, y: 0, w, h }]
+  const rightAngle = !hasObliqueRotation(item)
+  const radians = item.rotation * Math.PI / 180
+  const cos = rightAngle ? Math.round(Math.cos(radians)) : Math.cos(radians)
+  const sin = rightAngle ? Math.round(Math.sin(radians)) : Math.sin(radians)
+  return blocks.map(block => {
+    const left = item.mirrorX ? w - block.x - block.w : block.x
+    return rectRing({ x: left - margin, y: block.y - margin, w: block.w + 2 * margin, h: block.h + 2 * margin })
+      .map(([x, y]): Point => [
+        item.x + w / 2 + (x - w / 2) * cos - (y - h / 2) * sin,
+        item.y + h / 2 + (x - w / 2) * sin + (y - h / 2) * cos,
+      ])
+  })
+}
+
+/** 外接矩形用于测量、吸附和自动排版的粗筛。 */
+export function furnitureFootprintRects(item: FootprintSource): FootprintRect[] {
+  if (!L_DESK_KINDS.includes(furnitureKind(item))) return [rotatedFurnitureFootprint(item)]
+  return furnitureFootprintRings(item).map(ring => {
+    const xs = ring.map(point => point[0]), ys = ring.map(point => point[1])
+    const x = Math.min(...xs), y = Math.min(...ys)
+    return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y }
+  })
 }
 
 export function rectsOverlap(first: FootprintRect[], second: FootprintRect[], gap = 0): boolean {
@@ -44,38 +70,35 @@ export function rectsOverlap(first: FootprintRect[], second: FootprintRect[], ga
     && a.y < b.y + b.h + gap - EPSILON && b.y < a.y + a.h + gap - EPSILON))
 }
 
-export function footprintsOverlap(first: FootprintSource, second: FootprintSource, gap = 0): boolean {
-  return rectsOverlap(furnitureFootprintRects(first), furnitureFootprintRects(second), gap)
-}
-
-/** 矩形（如椅子活动区、禁放区）与家具占地面是否重叠。 */
-export function rectOverlapsFootprints(rect: FootprintRect, item: FootprintSource, gap = 0): boolean {
-  return rectsOverlap([rect], furnitureFootprintRects(item), gap)
-}
-
-/** 把本地矩形按镜像与旋转换算为画布坐标下的外接矩形。 */
-function rotatedBlock(item: FootprintSource, block: FootprintRect): FootprintRect {
-  const left = item.mirrorX ? item.w - block.x - block.w : block.x
-  const radians = item.rotation * Math.PI / 180
-  const cos = Math.cos(radians), sin = Math.sin(radians)
-  const cx = item.w / 2, cy = item.h / 2
-  const corners: Array<[number, number]> = [
-    [left, block.y], [left + block.w, block.y], [left + block.w, block.y + block.h], [left, block.y + block.h],
-  ].map(([x, y]) => {
-    const dx = x - cx, dy = y - cy
-    return [cx + dx * cos - dy * sin, cy + dx * sin + dy * cos]
+function separated(a: Point[], b: Point[], gap: number) {
+  return a.some(([x, y], index) => {
+    const [nextX, nextY] = a[(index + 1) % a.length]!
+    const length = Math.hypot(nextX - x, nextY - y)
+    if (length < EPSILON) return false
+    const nx = (y - nextY) / length, ny = (nextX - x) / length
+    const pa = a.map(point => point[0] * nx + point[1] * ny)
+    const pb = b.map(point => point[0] * nx + point[1] * ny)
+    return Math.min(Math.max(...pa), Math.max(...pb)) <= Math.max(Math.min(...pa), Math.min(...pb)) - gap + EPSILON
   })
-  const xs = corners.map(point => point[0]), ys = corners.map(point => point[1])
-  const minX = Math.min(...xs), minY = Math.min(...ys)
-  return {
-    x: item.x + snap(minX),
-    y: item.y + snap(minY),
-    w: snap(Math.max(...xs) - minX),
-    h: snap(Math.max(...ys) - minY),
-  }
 }
 
-/** 直角旋转会产生 1e-13 级误差，吸附到毫米以下 3 位，避免贴边被判成重叠。 */
-function snap(value: number): number {
-  return Math.round(value * 1000) / 1000
+export function convexPartsOverlap(first: Point[][], second: Point[][], gap = 0): boolean {
+  return first.some(a => second.some(b => !separated(a, b, gap) && !separated(b, a, gap)))
+}
+
+export function footprintsOverlap(first: FootprintSource, second: FootprintSource, gap = 0): boolean {
+  if (!rectsOverlap(furnitureFootprintRects(first), furnitureFootprintRects(second), gap)) return false
+  return !hasObliqueRotation(first) && !hasObliqueRotation(second)
+    || convexPartsOverlap(furnitureFootprintRings(first), furnitureFootprintRings(second), gap)
+}
+
+export function furnitureOverlapsBlocker(item: FootprintSource, blocker: LayoutBlocker): boolean {
+  if (!hasObliqueRotation(item)) return furnitureFootprintRects(item).some(rect => rectOverlapsBlocker(rect, blocker))
+  const ring = blocker.polygon?.length ? blocker.polygon : rectRing(blocker)
+  return furnitureFootprintRings(item).some(part => ringIntersectionArea(part, ring) > 0.001)
+}
+
+export function rectOverlapsFootprints(rect: FootprintRect, item: FootprintSource, gap = 0): boolean {
+  if (!hasObliqueRotation(item)) return rectsOverlap([rect], furnitureFootprintRects(item), gap)
+  return convexPartsOverlap([rectRing(rect)], furnitureFootprintRings(item), gap)
 }

@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import type { RouteLocationRaw } from 'vue-router'
 import type { ImportedProduct } from '~/types/imported-products'
 import { catalogProductPath, localProductId } from '~/utils/catalogProductReference'
 import { catalogSourceLabel } from '~/utils/catalogSource'
+import { localReferencePrice } from '~/utils/localReferencePrice'
 
 const props = defineProps<{
   product: ImportedProduct
@@ -10,9 +12,17 @@ const props = defineProps<{
   projectAvailable: boolean
   bundleAvailable: boolean
   localCategory?: string
+  /** 选品入口携带的上下文，进入详情后仍可继续选择并填入底部槽位。 */
+  linkQuery?: Record<string, string>
 }>()
 
 const emit = defineEmits<{ personal: []; project: []; bundle: [] }>()
+const to = computed<RouteLocationRaw>(() => {
+  const target = catalogProductPath(props.product.rspuId)
+  if (!props.linkQuery || !Object.keys(props.linkQuery).length) return target
+  const [path, search] = target.split('?')
+  return { path, query: { ...Object.fromEntries(new URLSearchParams(search || '')), ...props.linkQuery } }
+})
 const isLocal = computed(() => !!localProductId(props.product.rspuId))
 const name = computed(() => props.product.productName || '未命名商品')
 const price = computed(() => {
@@ -32,13 +42,18 @@ function dragProduct(event: DragEvent) {
 
 <template>
   <ProductCatalogTile :name="name" :code="product.rspuCode || product.externalCode || product.rspuId"
-    :image-url="product.primaryImageUrl" :to="catalogProductPath(product.rspuId)"
+    :image-url="product.primaryImageUrl" :to="to"
     :data-testid="`product-card-${product.rspuId}`"
     :draggable="bundleAvailable && product.status === 'active'" @dragstart="dragProduct">
     <template #metadata>
       <template v-if="isLocal">
         <span v-if="localCategory" class="truncate text-xs text-neutral-600">{{ localCategory }}</span>
-        <span class="mt-auto pt-1 text-xs font-medium text-accent-ink">本地商品</span>
+        <div class="mt-auto flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5 pt-1">
+          <span class="text-xs font-medium text-accent-ink">本地商品</span>
+          <span class="text-xs tabular-nums" :class="product.minReferencePrice == null ? 'text-muted' : 'font-semibold text-accent-ink'">
+            {{ product.minReferencePrice == null ? '' : '参考价 ' }}{{ localReferencePrice(product.minReferencePrice, product.multipleVariants) }}
+          </span>
+        </div>
       </template>
       <template v-else>
         <span v-if="product.sourceChannel" class="truncate text-xs text-neutral-600">

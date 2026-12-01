@@ -136,6 +136,31 @@ class RsdpCatalogGatewayTest {
     }
 
     @Test
+    void boundedSharedCatalogWaitKeepsOneRefreshForTheNextRequest() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        String path = "/api/v1/products?page=1&size=500&viewMode=full&status=active";
+        when(client.get(path)).thenAnswer(call -> {
+            started.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS));
+            return json.readTree("{\"total\":0,\"rows\":[]}");
+        });
+        try {
+            assertThrows(com.rsdp.officeproduct.importer.common.BusinessException.class,
+                () -> gateway.listOfficeProducts("full", java.time.Duration.ofMillis(25)));
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertThrows(com.rsdp.officeproduct.importer.common.BusinessException.class,
+                () -> gateway.listOfficeProducts("full", java.time.Duration.ofMillis(25)));
+        } finally {
+            release.countDown();
+        }
+        assertTrue(gateway.listOfficeProducts("full").isEmpty());
+        verify(client).get(path);
+    }
+
+    @Test
     void failedRefreshCanRetryOnNextRequest() throws Exception {
         RsdpClient client = mock(RsdpClient.class);
         RsdpCatalogGateway gateway = new RsdpCatalogGateway(client, json);
@@ -179,6 +204,25 @@ class RsdpCatalogGatewayTest {
         assertEquals("宽 1200 × 高 450 mm", detail.get(2).getDimensionsText());
         assertNull(detail.get(3).getDimensionsText());
         assertNull(detail.get(4).getDimensionsText());
+    }
+
+    @Test
+    void productDetailKeepsProductMaterialSeparateFromVariantMaterial() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        RsdpCatalogGateway gateway = new RsdpCatalogGateway(client, json);
+        when(client.get("/api/v1/products/RSPU-MATERIAL")).thenReturn(json.readTree("""
+            {"rspu":{"rspuId":"RSPU-MATERIAL","materialTags":["WO","WO",""],"description":"架子：进口白蜡木实木"},
+             "recognitions":[{"parsedOcr":{"materialDescription":"橡木框架"}}]}
+            """));
+        when(client.get("/api/v1/products/RSPU-MATERIAL/variants")).thenReturn(json.readTree("""
+            [{"variantId":"V1"},{"variantId":"V2","materialText":"编织麻绳"}]
+            """));
+
+        var detail = gateway.getProductDetail("RSPU-MATERIAL");
+        assertEquals(List.of("WO"), detail.getMaterialTags());
+        assertEquals("架子：进口白蜡木实木", detail.getDescription());
+        assertNull(detail.getVariants().get(0).getMaterialText());
+        assertEquals("编织麻绳", detail.getVariants().get(1).getMaterialText());
     }
 
     @Test

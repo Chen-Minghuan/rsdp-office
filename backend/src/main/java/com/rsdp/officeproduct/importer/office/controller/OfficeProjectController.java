@@ -14,6 +14,11 @@ import com.rsdp.officeproduct.importer.office.dto.UpdateProjectMembersRequest;
 import com.rsdp.officeproduct.importer.office.dto.UpdateProjectReferencesRequest;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
+import org.springframework.http.CacheControl;
+import org.springframework.http.MediaTypeFactory;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -101,6 +106,14 @@ public class OfficeProjectController {
     public Result<OfficeFloorDto> updateFloorReferences(@PathVariable String projectId, @PathVariable String floorId,
                                                         @RequestBody UpdateProjectReferencesRequest request) {
         return Result.ok(projectService.updateFloorReferences(projectId, floorId, request));
+    }
+
+    @GetMapping("/floors/{floorId}/reference-image")
+    public ResponseEntity<Resource> getFloorReferenceImage(@PathVariable String floorId, @RequestParam String url) {
+        Resource image = new FileSystemResource(projectService.floorReferenceImage(floorId, url));
+        var response = ResponseEntity.ok().cacheControl(CacheControl.noStore());
+        MediaTypeFactory.getMediaType(image).ifPresent(response::contentType);
+        return response.body(image);
     }
 
     @PatchMapping("/{projectId}/references")

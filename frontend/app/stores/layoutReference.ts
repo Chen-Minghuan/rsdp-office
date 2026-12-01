@@ -8,6 +8,8 @@ export interface LayoutReferenceTask {
   revision: number
   /** 任务启动时所在楼层；识别跨楼层切换后 settle 仍写回该楼层的持久化键。 */
   projectId: string
+  userScope: string
+  schemeToken: string | null
   status: 'running' | 'done' | 'error'
   /** 识别出的有效标记（未与面板内人工标记合并）。 */
   marks: LayoutReferenceMark[]
@@ -31,18 +33,43 @@ interface LayoutReferenceState {
 
 /** 进行中的请求持有在模块级，组件卸载不会取消它。 */
 const inflight = new Map<string, Promise<void>>()
+/** 每次识别的身份令牌：取消后重新识别时，旧请求落地凭令牌丢弃，避免写进新记录（Pinia 状态是代理，不能比对象引用）。 */
+const runTokens = new Map<string, symbol>()
 const STALE_MS = 24 * 3600 * 1000
 
-function storageKeyFor(projectId: string) {
-  return `rsdp-office-layout-reference-tasks-v1:${useAuth().storageScope.value}:${projectId}`
+function taskScope() {
+  return {
+    projectId: useWorkspaceStore().currentFloorId || '',
+    userScope: useAuth().storageScope.value,
+    schemeToken: useOfficeStore().schemeToken,
+  }
 }
 
-function readStorageMap(projectId: string): Record<string, LayoutReferenceTask> {
+type TaskScope = ReturnType<typeof taskScope>
+
+function scopeKey({ userScope, projectId, schemeToken }: TaskScope) {
+  return JSON.stringify([userScope, projectId, schemeToken])
+}
+
+function keyFor(scope: TaskScope, zoneId: string, analysisId: string, revision: number) {
+  return scopeKey(scope) + layoutReferenceTaskKey(zoneId, analysisId, revision)
+}
+
+function storageKeyFor({ projectId, userScope }: Pick<TaskScope, 'projectId' | 'userScope'>) {
+  return `rsdp-office-layout-reference-tasks-v1:${userScope}:${projectId}`
+}
+
+function readStorageMap(scope: Pick<TaskScope, 'projectId' | 'userScope'>): Record<string, LayoutReferenceTask> {
+  const storageKey = storageKeyFor(scope)
   try {
-    const parsed = JSON.parse(sessionStorage.getItem(storageKeyFor(projectId)) || '{}')
-    return parsed && typeof parsed === 'object' ? parsed : {}
+    const parsed = JSON.parse(sessionStorage.getItem(storageKey) || '{}')
+    if (!parsed || typeof parsed !== 'object') return {}
+    return Object.fromEntries(Object.values(parsed as Record<string, LayoutReferenceTask>).map(record => {
+      const task = { ...record, ...scope, schemeToken: record.schemeToken ?? null }
+      return [keyFor(task, task.zoneId, task.analysisId, task.revision), task]
+    }))
   } catch {
-    sessionStorage.removeItem(storageKeyFor(projectId))
+    sessionStorage.removeItem(storageKey)
     return {}
   }
 }
@@ -50,33 +77,39 @@ function readStorageMap(projectId: string): Record<string, LayoutReferenceTask> 
 export const useLayoutReferenceStore = defineStore('layoutReference', {
   state: (): LayoutReferenceState => ({ tasks: {}, hydratedFor: '' }),
   getters: {
-    taskFor: state => (zoneId: string, analysisId: string, revision: number): LayoutReferenceTask | null =>
-      state.tasks[layoutReferenceTaskKey(zoneId, analysisId, revision)] || null,
+    scopeKey: () => scopeKey(taskScope()),
+    keyFor: () => (zoneId: string, analysisId: string, revision: number) => keyFor(taskScope(), zoneId, analysisId, revision),
+    taskFor(): (zoneId: string, analysisId: string, revision: number) => LayoutReferenceTask | null {
+      return (zoneId, analysisId, revision) => this.tasks[this.keyFor(zoneId, analysisId, revision)] || null
+    },
+    runningTasksFor(): (zoneId: string) => [string, LayoutReferenceTask][] {
+      return zoneId => Object.entries(this.tasks).filter(([, task]) =>
+        scopeKey(task) === this.scopeKey && task.zoneId === zoneId && task.status === 'running' && !task.dismissed)
+    },
   },
   actions: {
-    /** 从 sessionStorage 水合当前楼层的任务记录；stale running 视为中断（整页刷新已杀死请求）。 */
+    /** 整页刷新后无法继续旧请求，保留记录并提示重试。 */
     ensureHydrated() {
       if (typeof sessionStorage === 'undefined') return
-      const projectId = useOfficeApi().projectId
-      if (!projectId || this.hydratedFor === projectId) return
-      this.hydratedFor = projectId
+      const { projectId, userScope } = taskScope()
+      const storageKey = storageKeyFor({ projectId, userScope })
+      if (!projectId || this.hydratedFor === storageKey) return
+      this.hydratedFor = storageKey
       const now = Date.now()
-      for (const [key, record] of Object.entries(readStorageMap(projectId))) {
-        if (this.tasks[key] || now - record.updatedAt > STALE_MS) continue
+      for (const [key, record] of Object.entries(readStorageMap({ projectId, userScope }))) {
+        if (this.tasks[key] || record.dismissed || now - record.updatedAt > STALE_MS) continue
         this.tasks[key] = record.status === 'running'
           ? { ...record, status: 'error', message: '识别已中断，请重新识别', updatedAt: now }
           : record
       }
     },
-    persistRecord(record: LayoutReferenceTask | null, key: string, projectId?: string) {
-      if (typeof sessionStorage === 'undefined') return
-      const floor = projectId || record?.projectId || this.tasks[key]?.projectId || useOfficeApi().projectId
-      if (!floor) return
-      const map = readStorageMap(floor)
+    persistRecord(record: LayoutReferenceTask | null, key: string, scope: TaskScope) {
+      if (typeof sessionStorage === 'undefined' || !scope.projectId) return
+      const map = readStorageMap(scope)
       if (record) map[key] = record
       else delete map[key]
-      if (Object.keys(map).length) sessionStorage.setItem(storageKeyFor(floor), JSON.stringify(map))
-      else sessionStorage.removeItem(storageKeyFor(floor))
+      if (Object.keys(map).length) sessionStorage.setItem(storageKeyFor(scope), JSON.stringify(map))
+      else sessionStorage.removeItem(storageKeyFor(scope))
     },
     /**
      * 识别生命周期完全由 store 持有：面板卸载不中断请求，结果写入记录供重开后恢复。
@@ -91,15 +124,17 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
       layoutSignature: string
       isValid: (mark: LayoutReferenceMark) => boolean
     }): Promise<void> {
-      const key = layoutReferenceTaskKey(params.zoneId, params.analysisId, params.revision)
+      const scope = taskScope()
+      const key = keyFor(scope, params.zoneId, params.analysisId, params.revision)
       const existing = inflight.get(key)
-      if (existing) return existing
+      // 已放弃的旧请求仍在飞行时不复用：允许取消后立即重新识别，旧结果落地时按记录身份丢弃。
+      if (existing && this.tasks[key] && !this.tasks[key].dismissed) return existing
       this.ensureHydrated()
       const record: LayoutReferenceTask = {
         zoneId: params.zoneId,
         analysisId: params.analysisId,
         revision: params.revision,
-        projectId: useOfficeApi().projectId,
+        ...scope,
         status: 'running',
         marks: [],
         message: '',
@@ -110,27 +145,32 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
         updatedAt: Date.now(),
       }
       this.tasks[key] = record
-      this.persistRecord(record, key)
+      this.persistRecord(record, key, record)
+      const token = Symbol(key)
+      runTokens.set(key, token)
       const promise = (async () => {
         try {
           const detected = await useOfficeApi().recognizeLayoutReference(params.upload, params.analysisId, params.revision)
           const valid = detected.filter(params.isValid)
           const current = this.tasks[key]
-          if (!current || current.dismissed) { this.clear(key); return }
+          if (!current || runTokens.get(key) !== token) return
+          if (current.dismissed) { this.clear(key); return }
           current.status = 'done'
           current.marks = valid
           current.message = valid.length ? `识别到 ${valid.length} 个家具标记，请核对图例、方向和分组` : '裁图中未识别到可靠家具，可以在画布手动添加'
           current.updatedAt = Date.now()
-          this.persistRecord(current, key)
+          this.persistRecord(current, key, current)
         } catch (error) {
           const current = this.tasks[key]
-          if (!current || current.dismissed) { this.clear(key); return }
+          if (!current || runTokens.get(key) !== token) return
+          if (current.dismissed) { this.clear(key); return }
           current.status = 'error'
           current.message = error instanceof Error ? error.message : '识别失败，可手动添加'
           current.updatedAt = Date.now()
-          this.persistRecord(current, key)
+          this.persistRecord(current, key, current)
         } finally {
-          inflight.delete(key)
+          if (inflight.get(key) === promise) inflight.delete(key)
+          if (runTokens.get(key) === token) runTokens.delete(key)
         }
       })()
       inflight.set(key, promise)
@@ -145,26 +185,27 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
       const record = this.tasks[key]
       if (!record || record.dismissed) return
       record.editing = cloneReferenceEditing(editing)
-      this.persistRecord(record, key)
+      this.persistRecord(record, key, record)
     },
     consume(key: string) {
       const record = this.tasks[key]
       if (!record) return
       record.consumed = true
       record.updatedAt = Date.now()
-      this.persistRecord(record, key)
+      this.persistRecord(record, key, record)
     },
     dismiss(key: string) {
       const record = this.tasks[key]
       if (!record || record.status !== 'running') return
       record.dismissed = true
       record.updatedAt = Date.now()
-      this.persistRecord(record, key)
+      this.persistRecord(record, key, record)
     },
     clear(key: string) {
-      const projectId = this.tasks[key]?.projectId
+      const task = this.tasks[key]
+      if (!task) return
       delete this.tasks[key]
-      this.persistRecord(null, key, projectId)
+      this.persistRecord(null, key, task)
     },
   },
 })

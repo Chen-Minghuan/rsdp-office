@@ -25,6 +25,7 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
 import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
+import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -124,7 +125,8 @@ class OfficeFloorDeleteConcurrencyPostgresTest {
                 mock(OfficeProjectMemberMapper.class), mock(OfficeUserMapper.class),
                 mock(OfficeProjectAccessService.class), mock(OfficeAuditService.class), new ObjectMapper(),
                 sqlSession.getMapper(OfficeCartMapper.class),
-                mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class),
+                new QuotationCatalog(mock(RsdpCatalogGateway.class), mock(LocalOfficeProductCatalog.class),
+                    mock(OfficeCatalogLinks.class), mock(SharedCatalogService.class)), mock(SharedCatalogService.class),
                 sqlSession.getMapper(OfficeProposalConfirmationMapper.class),
                 sqlSession.getMapper(OfficeCanvasMapper.class),
                 sqlSession.getMapper(OfficeWorkspaceLockMapper.class),

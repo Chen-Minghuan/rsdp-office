@@ -109,6 +109,11 @@ let delayNextPageMs = 0
 const pageRequests = []
 const facetRequests = []
 let nextFacetDelayMs = 0
+let sharedEnabled = true
+const smartRequests = []
+const textSearchId = 'd50708ae-e6a7-4f3a-a1bf-8627c7c80638'
+const imageSearchId = '3016462c-795d-4583-8f84-75b53509b5b3'
+const localSearchId = 'local-f34276cc-c005-46f3-b8a4-69d210b64806'
 
 function filterBase(params) {
   return products.filter(product => (
@@ -122,7 +127,18 @@ await context.route('**/api/v1/**', async route => {
   const url = new URL(request.url())
   const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: status === 200 ? '成功' : '服务暂不可用', data }) })
   if (url.pathname === '/api/v1/products/capabilities') return respond({ managed: false })
-  if (url.pathname === '/api/v1/office/workspace/shared-catalog') return respond({ workspaceEnabled: true, dealer: false, effectiveVisible: true })
+  if (url.pathname === '/api/v1/office/workspace/shared-catalog') {
+    if (request.method() !== 'GET') sharedEnabled = request.postDataJSON().enabled
+    return respond({ workspaceEnabled: sharedEnabled, dealer: true, effectiveVisible: sharedEnabled })
+  }
+  if (url.pathname === '/api/v1/products/browse/search' && request.method() === 'POST') {
+    const contentType = request.headers()['content-type']
+    const body = request.postData()
+    smartRequests.push({ contentType, body })
+    if (body.includes('unavailable.png')) return respond(null, 500)
+    if (body.includes('name="scope"\r\n\r\nlocal')) return respond({ searchId: localSearchId, keywordOnly: false })
+    return respond({ searchId: body.includes('name="image"') ? imageSearchId : textSearchId, keywordOnly: false })
+  }
   if (url.pathname === '/api/v1/products/browse/facets') {
     const params = {
       search: (url.searchParams.get('search') || '').toLowerCase(),
@@ -143,6 +159,7 @@ await context.route('**/api/v1/**', async route => {
       page: Number(url.searchParams.get('page') || 1),
       size: Number(url.searchParams.get('size') || 20),
       search: (url.searchParams.get('search') || '').toLowerCase(),
+      searchId: url.searchParams.get('searchId') || '',
       status: url.searchParams.get('status') || '',
       color: url.searchParams.get('color') || '',
       category: url.searchParams.get('category') || '',
@@ -158,7 +175,11 @@ await context.route('**/api/v1/**', async route => {
     pageRequests.push(params)
     if (failNextPage) return respond(null, 500)
     if (delayNextPageMs) { const delay = delayNextPageMs; delayNextPageMs = 0; await new Promise(resolve => setTimeout(resolve, delay)) }
-    const matching = filterBase(params).filter(product => (
+    if (params.searchId === localSearchId) return respond({
+      rows: [{ local: { id: 'LOCAL-MOCK-CHAIR', revision: 1, name: '本地蓝色访客椅', categoryCode: 'CHR', factoryModel: 'LOCAL-01' }, shared: null }],
+      total: 1, catalogTotal: 1, activeTotal: 0, localTotal: 1, canManageLocal: false, sharedUnavailable: false,
+    })
+    const matching = (sharedEnabled ? filterBase(params) : []).filter(product => (
       (!params.levels.length || params.levels.includes(product.productLevel))
       && (!params.spaceTypes.length || params.spaceTypes.includes(spaceTypeOf(product.productName)))
       && (!params.productTypes.length || params.productTypes.includes(productTypeOf(product.productName)))
@@ -170,25 +191,31 @@ await context.route('**/api/v1/**', async route => {
       && (!params.color || (product.colorPrimaryName || '').trim() === params.color)
       && (!params.category || params.category === 'shared:' + product.categoryPath.join(' / '))
     ))
+    const ranking = params.searchId === textSearchId ? ['P-90', 'P-87', 'P-81'] : ['P-89', 'P-84']
+    const ordered = params.searchId ? ranking.flatMap(id => matching.filter(product => product.rspuId === id)) : matching
     return respond({
-      rows: matching.slice((params.page - 1) * params.size, params.page * params.size)
+      rows: ordered.slice((params.page - 1) * params.size, params.page * params.size)
         .map(({ description, material, width, ...summary }) => ({ local: null, shared: summary })),
-      total: matching.length, catalogTotal: products.length,
+      total: ordered.length, catalogTotal: sharedEnabled ? products.length : 0,
       activeTotal: products.filter(product => product.status === 'active').length,
       localTotal: 0, canManageLocal: false, sharedUnavailable: false,
     })
   }
   if (/^\/api\/v1\/products\/P-\d+$/.test(url.pathname) && request.method() === 'GET') {
     const product = products.find(item => item.rspuId === url.pathname.split('/').pop())
+    const hasProductMaterial = product.material === 'WO'
     return respond({
       ...product, detailImageUrls: null, deletedAt: null,
+      materialTags: hasProductMaterial ? ['WO'] : [],
+      description: hasProductMaterial ? '架子：进口白蜡木实木' : product.description,
       variants: [{ variantId: product.rspuId + '-V1', displayName: product.productName, sizeCode: null, sizeText: null,
         dimensions: null, widthMm: product.width, productLevel: 'B', packageCount: null, packageVolumeCbm: null,
-        grossWeight: null, colorCode: null, colorText: null, materialCode: null, materialText: product.material,
+        grossWeight: null, colorCode: null, colorText: null, materialCode: null, materialText: hasProductMaterial ? null : product.material,
         status: product.status, createdAt: product.createdAt, updatedAt: product.updatedAt }],
       images: [],
     })
   }
+  if (url.pathname === '/api/v1/dicts/material') return respond([{ dictCode: 'WO', dictName: '实木' }])
   if (url.pathname === '/api/v1/products' && request.method() === 'GET') return respond(products.map(({ description, material, width, ...summary }) => summary))
   if (url.pathname === '/api/v1/office/favorites/product-ids') return respond([])
   if (url.pathname === '/api/v1/office/favorites/items') return respond([])
@@ -364,8 +391,8 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes('正在显示 21–40'))
   await openDialog()
   await pickGroup('产品等级', 'B级')
-  assert.equal(pageRequests.at(-1).page, 1)
   await page.waitForFunction(() => document.body.innerText.includes('正在显示 1–20'))
+  assert.equal(pageRequests.at(-1).page, 1)
   await closeDialog()
 
   // 清空条件恢复全部
@@ -396,7 +423,56 @@ try {
   await openDialog()
   await page.locator('[aria-label="商品卡片列表"] a').first().click()
   await page.waitForURL(/\/products\/P-\d+/)
+  await page.getByRole('region', { name: '商品资料' }).getByText('实木', { exact: true }).waitFor()
+  await page.getByText('架子：进口白蜡木实木', { exact: true }).waitFor()
+  await page.getByRole('region', { name: '商品规格' }).getByText('见商品资料').waitFor()
   await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
+
+  // Smart search submits once, carries only the search ID on later pages, and keeps selected filters.
+  await page.getByRole('combobox', { name: '筛选产品分类' }).selectOption('shared:CHAIR')
+  await page.waitForFunction(() => document.body.innerText.includes('共 5 件商品'))
+  await openDialog()
+  await pickGroup('产品分类', '椅类')
+  await closeDialog()
+  await page.getByRole('button', { name: '描述搜款' }).click()
+  await page.getByLabel('输入商品描述').fill('浅蓝网背访客椅')
+  assert.equal(smartRequests.length, 0)
+  await page.getByLabel('输入商品描述').press('Enter')
+  await page.waitForFunction(() => document.body.innerText.includes('共 2 件商品'))
+  assert.match(smartRequests[0].contentType, /^multipart\/form-data; boundary=/)
+  assert.match(smartRequests[0].body, /浅蓝网背访客椅/)
+  assert.equal(pageRequests.at(-1).searchId, textSearchId)
+  assert.equal(pageRequests.at(-1).search, '')
+  assert.deepEqual(pageRequests.at(-1).productTypes, ['CHAIR'])
+  assert.match(await cards.first().innerText(), /办公椅 5/)
+
+  const file = page.getByLabel('上传搜款参考图')
+  await file.setInputFiles({ name: 'chair.png', mimeType: 'image/png', buffer: Buffer.from('placeholder') })
+  await page.waitForFunction(() => document.body.innerText.includes('共 1 件商品'))
+  assert.match(smartRequests[1].body, /filename="chair.png"/)
+  assert.equal(pageRequests.at(-1).searchId, imageSearchId)
+  assert.deepEqual(pageRequests.at(-1).productTypes, ['CHAIR'])
+  await file.setInputFiles({ name: 'unavailable.png', mimeType: 'image/png', buffer: Buffer.from('placeholder') })
+  await page.getByRole('alert').waitFor()
+  assert.match(await totalText(), /共 1 件商品/)
+
+  const localBrowse = page.waitForResponse(response => response.request().method() === 'GET'
+    && new URL(response.url()).pathname === '/api/v1/products/browse'
+    && !new URL(response.url()).searchParams.has('searchId'))
+  await page.getByRole('switch', { name: '公共库' }).click()
+  await localBrowse
+  assert.equal(await page.getByRole('switch', { name: '公共库' }).getAttribute('aria-checked'), 'false')
+  await page.waitForFunction(() => !document.body.innerText.includes('公共库搜款：'))
+  assert.equal(pageRequests.at(-1).searchId, '')
+  await page.getByRole('button', { name: '描述搜款' }).click()
+  await page.getByLabel('输入商品描述').fill('工作区里的蓝色访客椅')
+  await page.getByLabel('输入商品描述').press('Enter')
+  await page.getByText(/本地商品搜款/).waitFor()
+  assert.match(await cards.first().innerText(), /本地蓝色访客椅/)
+  assert.equal(pageRequests.at(-1).searchId, localSearchId)
+  assert.match(smartRequests.at(-1).body, /name="scope"\r\n\r\nlocal/)
+  await page.getByRole('switch', { name: '公共库' }).click()
+  await page.getByRole('button', { name: '参考图搜款' }).waitFor()
 
   // 手机 390×844 全屏弹层
   await page.setViewportSize({ width: 390, height: 844 })
