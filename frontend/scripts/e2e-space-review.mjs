@@ -715,23 +715,21 @@ try {
     assert.equal(await zoneCount(), before + 2, '合并前画好两个相邻空间')
     assert.equal(boundsB.minX, boundsA.maxX, 'B 与 A 共享边')
     const midAY = (boundsA.minY + boundsA.maxY) / 2
-    // 拒绝：点击不相交且未被其它轮廓遮住的空间。
+    // 拒绝：从空间列表明确选择不相交空间，避免重叠轮廓造成画布命中歧义。
     await page.locator('[data-testid="tool-merge"]').click()
     await page.locator('[data-testid="boolean-bar"]').waitFor()
     await worldClick((boundsA.minX + boundsA.maxX) / 2, midAY)
-    let disjointPoint
+    let disjointZone
     for (const zone of zonesNow.slice(0, -2)) {
       const bounds = ringBounds(zone.polygon)
       const disjoint = bounds.maxX < boundsA.minX || bounds.minX > boundsA.maxX
         || bounds.maxY < boundsA.minY || bounds.minY > boundsA.maxY
       if (!disjoint) continue
-      const center = [(bounds.minX + bounds.maxX) / 2, (bounds.minY + bounds.maxY) / 2]
-      const client = await worldToClient(...center)
-      const target = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-space-id]')?.getAttribute('data-space-id'), client)
-      if (target === zone.id) { disjointPoint = center; break }
+      disjointZone = zone
+      break
     }
-    assert.ok(disjointPoint, '存在可点击的不相交空间')
-    await worldClick(...disjointPoint)
+    assert.ok(disjointZone, '存在不相交空间')
+    await page.locator('.review-rooms').getByRole('button', { name: '选择空间 ' + disjointZone.name, exact: true }).click()
     await page.locator('.review-toast').getByText('不相连', { exact: false }).waitFor()
     assert.equal(await zoneCount(), before + 2, '不相连合并不改动空间')
     assert.deepEqual((await zoneById(mergeA.id)).polygon, mergeA.polygon, '不相连合并不改动轮廓')
@@ -762,7 +760,7 @@ try {
     // 拒绝：剔除不相交空间
     await page.locator('[data-testid="tool-subtract"]').click()
     await worldClick((boundsA.minX + boundsA.maxX) / 2, midAY)
-    await worldClick(...disjointPoint)
+    await page.locator('.review-rooms').getByRole('button', { name: '选择空间 ' + disjointZone.name, exact: true }).click()
     await page.locator('.review-toast').getByText('没有重叠区域', { exact: false }).waitFor()
     assert.deepEqual((await zoneById(mergeA.id)).polygon, mergeA.polygon, '不相交剔除不改动轮廓')
     await page.locator('[data-testid="boolean-cancel"]').click()
