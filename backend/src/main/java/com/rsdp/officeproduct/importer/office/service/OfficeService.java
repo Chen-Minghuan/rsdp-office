@@ -80,6 +80,7 @@ public class OfficeService {
         projectService.requireFloor(projectId);
         accessService.requireFloorPermission(projectId, OfficeProjectPermission.EDIT);
         workspaceLocks.lockWorkspace(projectId);
+        projectService.requireFloorForWrite(projectId);
         CanvasDto latest = getCanvas(projectId);
         int revision = request.getRevision() != null ? request.getRevision() : 1;
         String currentToken = latest == null ? null : latest.getSchemeToken();
@@ -235,6 +236,7 @@ public class OfficeService {
     private void lockCart(String floorId, String schemeToken) {
         accessService.requireFloorPermission(floorId, OfficeProjectPermission.EDIT);
         workspaceLocks.lockWorkspace(floorId);
+        projectService.requireFloorForWrite(floorId);
         String latestToken = canvasMapper.selectLatestSchemeToken(floorId);
         if (!Objects.equals(latestToken, schemeToken)) throw new BusinessException("房间方案已变化，请刷新清单后重试");
     }

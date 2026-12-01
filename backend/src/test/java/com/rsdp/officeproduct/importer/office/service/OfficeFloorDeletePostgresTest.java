@@ -4,9 +4,11 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.config.SchemaInitializer;
+import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.mapper.FloorPlanAnalysisMapper;
 import com.rsdp.officeproduct.importer.mapper.FloorPlanRoomMapper;
 import com.rsdp.officeproduct.importer.mapper.FloorPlanSceneRevisionMapper;
+import com.rsdp.officeproduct.importer.mapper.ImageAssetsMapper;
 import com.rsdp.officeproduct.importer.mapper.OfficeUserMapper;
 import com.rsdp.officeproduct.importer.mapper.SpaceTemplateMapper;
 import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanCalibrationMapper;
@@ -27,24 +29,37 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationM
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
 import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
+import com.rsdp.officeproduct.importer.service.CadParseClient;
+import com.rsdp.officeproduct.importer.service.FloorPlanDesignCorrectionService;
+import com.rsdp.officeproduct.importer.service.FloorPlanDimensionService;
+import com.rsdp.officeproduct.importer.service.FloorPlanService;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
+import com.rsdp.officeproduct.importer.service.VisionRecognitionClient;
+import com.rsdp.officeproduct.importer.service.spatial.SpatialGeometryService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -277,13 +292,7 @@ class OfficeFloorDeletePostgresTest {
                 mock(FloorPlanConfirmationMapper.class), mock(FloorPlanOperationReceiptMapper.class));
 
             var mvc = MockMvcBuilders.standaloneSetup(new OfficeProjectController(service)).build();
-            var transactions = new TransactionTemplate(new DataSourceTransactionManager(scoped));
-            transactions.execute(tx -> {
-                assertDoesNotThrow(() -> mvc.perform(delete(
-                        "/api/v1/office/projects/{projectId}/floors/{floorId}", "OPRJ-INIT", "OFLR-INIT-B"))
-                    .andExpect(status().isOk()));
-                return null;
-            });
+            assertUploadWaitsForFloorDeletion(scoped, sqlSession, mvc);
 
             try (var connection = scoped.getConnection(); var statement = connection.createStatement();
                  var rows = statement.executeQuery("select floor_id from office_design_floor where project_id = 'OPRJ-INIT'")) {
@@ -295,6 +304,51 @@ class OfficeFloorDeletePostgresTest {
             try (var connection = database.getConnection(); var statement = connection.createStatement()) {
                 statement.execute("drop schema " + schema + " cascade");
             }
+        }
+    }
+
+    private void assertUploadWaitsForFloorDeletion(DriverManagerDataSource scoped, SqlSessionTemplate sqlSession,
+                                                   MockMvc mvc) throws Exception {
+        var assets = mock(ImageAssetsMapper.class);
+        var recognition = new FloorPlanService(sqlSession.getMapper(FloorPlanAnalysisMapper.class),
+            sqlSession.getMapper(OfficeDesignFloorMapper.class), mock(OfficeProjectAccessService.class),
+            mock(FloorPlanRoomMapper.class), mock(FloorPlanSceneRevisionMapper.class), assets,
+            mock(CadParseClient.class), mock(VisionRecognitionClient.class), mock(FloorPlanDimensionService.class),
+            mock(FloorPlanDesignCorrectionService.class), new ObjectMapper(), new SpatialGeometryService());
+        var transactions = new TransactionTemplate(new DataSourceTransactionManager(scoped));
+        var jdbc = new JdbcTemplate(scoped);
+        var uploadPid = new CompletableFuture<Integer>();
+        var deletedFloor = "OFLR-INIT-B";
+        try (var thread = Executors.newSingleThreadExecutor()) {
+            var upload = transactions.execute(tx -> {
+                assertDoesNotThrow(() -> mvc.perform(delete(
+                        "/api/v1/office/projects/{projectId}/floors/{floorId}", "OPRJ-INIT", deletedFloor))
+                    .andExpect(status().isOk()));
+                // 此时删除已执行但事务尚未提交，另一个连接还看得到楼层的旧行。
+                var task = thread.submit(() -> assertThrows(BusinessException.class, () ->
+                    transactions.execute(uploadTx -> {
+                        jdbc.execute("set local lock_timeout = '8s'");
+                        uploadPid.complete(jdbc.queryForObject("select pg_backend_pid()", Integer.class));
+                        return recognition.beginBackground(
+                            new MockMultipartFile("image", "floor.png", "image/png", new byte[]{1}),
+                            deletedFloor, "楼层图纸", "http://test", 1);
+                    })).getMessage());
+                int pid = assertDoesNotThrow(() -> uploadPid.get(5, TimeUnit.SECONDS));
+                boolean blocked = false;
+                for (int attempt = 0; attempt < 100 && !task.isDone(); attempt++) {
+                    blocked = Boolean.TRUE.equals(jdbc.queryForObject(
+                        "select cardinality(pg_blocking_pids(?)) > 0", Boolean.class, pid));
+                    if (blocked) break;
+                    assertDoesNotThrow(() -> Thread.sleep(20));
+                }
+                assertTrue(blocked, "同楼层上传必须等待删除事务释放行锁");
+                return task;
+            });
+            assertNotNull(upload);
+            assertEquals("楼层不存在，请先创建项目和楼层", upload.get(10, TimeUnit.SECONDS));
+            verifyNoInteractions(assets);
+            assertEquals(0L, jdbc.queryForObject(
+                "select count(*) from floor_plan_analysis where project_id = ?", Long.class, deletedFloor));
         }
     }
 }

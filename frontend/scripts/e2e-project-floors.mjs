@@ -29,6 +29,16 @@ try {
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
+  // 模拟发布后仍打开的旧标签页。日常上传和楼层清理不应等待 v2 连接关闭。
+  const oldTab = await context.newPage()
+  await oldTab.route(baseUrl + '/legacy-cache-test', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }))
+  await oldTab.goto(baseUrl + '/legacy-cache-test')
+  await oldTab.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('rsdp-office-files', 2)
+    request.onupgradeneeded = () => request.result.createObjectStore('floorFiles', { keyPath: 'id' })
+    request.onsuccess = () => { window.legacyFloorFiles = request.result; resolve() }
+    request.onerror = () => reject(request.error)
+  }))
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=', 'base64')
   const projects = []
   const deletedFloorIds = []
@@ -657,6 +667,14 @@ try {
 
   // 删除前保留含全部楼层的旧快照，供后面"迟到的列表响应"竞态回归使用。
   const staleProjectsSnapshot = JSON.parse(JSON.stringify(projects))
+  const deletedCacheKeys = ['MOCK-USER:OFLR-3:legacy-scoped.png', 'OFLR-3:legacy.png']
+  const retainedCacheKey = 'OTHER-USER:OFLR-3:other.png'
+  await oldTab.evaluate(keys => new Promise((resolve, reject) => {
+    const tx = window.legacyFloorFiles.transaction('floorFiles', 'readwrite')
+    for (const id of keys) tx.objectStore('floorFiles').put({ id, blob: new Blob(['old drawing']) })
+    tx.oncomplete = () => resolve()
+    tx.onabort = () => reject(tx.error)
+  }), [...deletedCacheKeys, retainedCacheKey])
 
   // 删除楼层：确认弹窗提示不可恢复，删除激活楼层后切换到同项目剩余楼层，最后一层禁止删除。
   await page.getByTitle('编辑项目名称和楼层名称', { exact: true }).click()
@@ -671,6 +689,17 @@ try {
   assert.equal(await projectTree.getByRole('button', { name: /^3F/ }).count(), 0, '楼层树不应再显示已删除的 3F')
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-workspace-v1:MOCK-USER')).floorId), 'OFLR-1', '选中记录应切换到剩余楼层')
   assert.equal(await page.evaluate(() => localStorage.getItem('rsdp-office-v01:MOCK-USER:OFLR-3')), null, '已删除楼层的本地草稿应清理')
+  await oldTab.waitForFunction(keys => new Promise((resolve, reject) => {
+    const request = window.legacyFloorFiles.transaction('floorFiles').objectStore('floorFiles').getAllKeys()
+    request.onsuccess = () => resolve(keys.every(key => !request.result.includes(key)))
+    request.onerror = () => reject(request.error)
+  }), deletedCacheKeys, { timeout: 5000 })
+  assert.ok(await oldTab.evaluate(key => new Promise((resolve, reject) => {
+    const request = window.legacyFloorFiles.transaction('floorFiles').objectStore('floorFiles').getKey(key)
+    request.onsuccess = () => resolve(request.result === key)
+    request.onerror = () => reject(request.error)
+  }), retainedCacheKey), '楼层清理仅删除当前账号和可归属的无账号旧缓存')
+  await oldTab.close()
   assert.equal(await deleteButtons.count(), 2)
   // 竞态回归：删除 2F 前触发列表重取并挂起在删除前的旧快照上；响应晚于删除到达时不得恢复已删除楼层。
   let releaseStaleList

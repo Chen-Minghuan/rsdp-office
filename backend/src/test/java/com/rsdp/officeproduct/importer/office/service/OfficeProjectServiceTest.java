@@ -190,6 +190,8 @@ class OfficeProjectServiceTest {
         workspaceLocks = mock(OfficeWorkspaceLockMapper.class);
         when(workspaceLocks.lockWorkspace(anyString())).thenReturn(1);
         when(workspaceLocks.lockProject(anyString())).thenReturn(1);
+        when(floorMapper.lockForDeletion(anyString())).thenAnswer(call ->
+            floors.containsKey(call.getArgument(0)) ? call.getArgument(0) : null);
         renderPreviewMapper = mock(RenderPreviewMapper.class);
         spaceTemplateMapper = mock(SpaceTemplateMapper.class);
         var analysisMapper = mock(FloorPlanAnalysisMapper.class);
@@ -488,6 +490,7 @@ class OfficeProjectServiceTest {
         order.verify(floorMapper).selectById(floorId);
         order.verify(floorMapper).selectCount(any());
         order.verify(workspaceLocks).lockWorkspace(floorId);
+        order.verify(floorMapper).lockForDeletion(floorId);
     }
 
     @Test void deleteFloorRequiresEditPermission() {

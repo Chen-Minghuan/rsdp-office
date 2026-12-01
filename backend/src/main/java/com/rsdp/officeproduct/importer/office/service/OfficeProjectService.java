@@ -380,6 +380,10 @@ public class OfficeProjectService {
         }
         // 与画布/购物车等写入共用楼层锁，串行化并发保存（锁顺序固定为项目锁 → 楼层锁）。
         workspaceLocks.lockWorkspace(floorId);
+        // 识别以楼层行的 KEY SHARE 锁校验归属，删除须先独占该行，再读取待清理批次。
+        if (floorMapper.lockForDeletion(floorId) == null) {
+            throw new BusinessException("楼层不存在");
+        }
 
         // 识别批次（floor_plan_analysis.project_id 存楼层 ID）。
         List<String> analysisIds = analysisMapper.selectList(new QueryWrapper<FloorPlanAnalysis>()
@@ -580,6 +584,13 @@ public class OfficeProjectService {
 
     public void requireFloor(String floorId) {
         if (!StringUtils.hasText(floorId) || floorMapper.selectById(floorId) == null) {
+            throw new BusinessException("楼层不存在，请先创建项目和楼层");
+        }
+    }
+
+    /** 调用方持有楼层事务锁；必须用新查询复核在等锁期间楼层是否已被删除。 */
+    public void requireFloorForWrite(String floorId) {
+        if (floorMapper.lockForUse(floorId) == null) {
             throw new BusinessException("楼层不存在，请先创建项目和楼层");
         }
     }
