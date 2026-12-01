@@ -93,6 +93,7 @@ const {
   category: selectionCategory,
   ensureCanvas: ensureSelectionCanvas,
   productLinkQuery,
+  setCategoryFilter,
   selectSlot: selectSelectionSlot,
   backToScheme,
 } = useCatalogSelection()
@@ -134,12 +135,13 @@ function selectionCategoryOption(requested: string) {
 }
 
 const selectionCategoryFallback = ref('')
-function applySelectionFilters(slot: CatalogSelectionSlot | null = selectionActiveSlot.value) {
-  const requested = slot?.category || selectionCategory.value
+function applySelectionFilters(requested = selectionCategory.value, fallbackLabel = requested) {
   const option = requested ? selectionCategoryOption(requested) : null
   category.value = option?.value || ''
   search.value = ''
-  selectionCategoryFallback.value = requested && !option ? slot?.label || requested : ''
+  submittedSearch.value = ''
+  clearSmartSearch()
+  selectionCategoryFallback.value = requested && !option ? fallbackLabel : ''
 }
 
 const selectionSlotKey = computed(() => selectionActiveSlot.value?.key || '')
@@ -150,23 +152,27 @@ watch([categories, selectionSlotKey, selectionActive], () => {
     selectionCategoryFallback.value = ''
     return
   }
-  // 画布尚未加载时先按 URL 中的品类预筛选，槽位就绪后再按槽位校正。
+  // 分类以 URL 为准：从产品选型进入时 URL 已带槽位品类；用户清空后不再从槽位恢复。
   if (!selectionSlotKey.value) {
     if (appliedSelectionSlot) return
-    applySelectionFilters(null)
-    if (!selectionCategory.value || selectionCategoryOption(selectionCategory.value)) appliedSelectionSlot = 'query'
+    applySelectionFilters()
+    if (catalogFacets.value) appliedSelectionSlot = 'query'
     return
   }
   if (appliedSelectionSlot === selectionSlotKey.value) return
   applySelectionFilters()
-  const requested = selectionCategory.value
-  if (!requested || selectionCategoryOption(requested)) appliedSelectionSlot = selectionSlotKey.value
+  if (catalogFacets.value) appliedSelectionSlot = selectionSlotKey.value
 }, { immediate: true })
+
+function syncCategoryFilter() {
+  if (!selectionActive.value) return
+  void setCategoryFilter(category.value)
+}
 
 /** 单击槽位立即切换筛选，同时把目标写回 URL 供详情页继续选品。 */
 function handleSelectionSlot(slot: CatalogSelectionSlot) {
   appliedSelectionSlot = slot.key
-  applySelectionFilters(slot)
+  applySelectionFilters(slot.category || '', slot.label)
   void selectSelectionSlot(slot)
 }
 
@@ -539,6 +545,7 @@ function resetFilters() {
   category.value = ''
   color.value = ''
   pendingFilters = emptyProductFilters()
+  syncCategoryFilter()
   if (!queryChanged) void changeFilters(emptyProductFilters())
 }
 
@@ -775,7 +782,7 @@ onMounted(loadCatalogContext)
           </div>
           <label class="grid min-w-0 gap-1 text-xs font-medium text-neutral-700">
             产品分类
-            <select v-model="category" aria-label="筛选产品分类" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" :disabled="!statsAvailable || !catalogTotal">
+            <select v-model="category" aria-label="筛选产品分类" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" @change="syncCategoryFilter" :disabled="!statsAvailable || !catalogTotal">
               <option value="">全部分类</option>
               <option v-for="value in categories" :key="value.value" :value="value.value">{{ value.label }}</option>
             </select>
