@@ -35,6 +35,7 @@ const quotaPreviewProducts = ['LIMIT-1', 'LIMIT-2'].map(factoryModel => ({
   variants: [{ name: '默认规格', widthMm: 1200, depthMm: 600, heightMm: 450, referencePrice: 1380.5 }],
 }))
 let catalogPageRequests = 0
+let localListRequests = 0
 let importRequests = 0
 let legacyAuditDetailRequests = 0
 const favoriteFolders = []
@@ -157,6 +158,7 @@ await context.route('**/api/v1/**', async route => {
       return respond(products.map(product => ({ id: product.factoryModel, name: product.name, revision: 1 })))
     }
     const query = (url.searchParams.get('search') || '').toLowerCase()
+    localListRequests++
     const matches = [localProduct.name, localProduct.factoryModel].some(value => value.toLowerCase().includes(query))
     return respond({ canWrite: catalogDealer || staffCanEditLocalProducts,
       products: matches ? [localCatalogRow()] : [], hasMore: false })
@@ -375,6 +377,7 @@ try {
   await productCards().getByText('人体工学椅 3', { exact: true }).waitFor()
   assert.equal(await productCards().count(), 1)
   await page.getByLabel('搜索商品名称或编码').fill('RSDP-021')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
   await heading('没有找到匹配的商品')
   await page.getByRole('button', { name: '清空筛选', exact: true }).click()
   await productCards().nth(19).waitFor()
@@ -660,9 +663,12 @@ try {
   await localCard.waitFor()
   await sharedCard.waitFor()
   assert.equal(await productCards().count(), 20)
+  const catalogSearch = page.getByLabel('搜索商品名称或编码')
+  await catalogSearch.fill('local-001')
   await Promise.all([
-    page.waitForResponse(response => new URL(response.url()).searchParams.get('search') === 'local-001'),
-    page.getByLabel('搜索商品名称或编码').fill('local-001'),
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/products/browse'
+      && new URL(response.url()).searchParams.get('search') === 'local-001'),
+    catalogSearch.press('Enter'),
   ])
   await sharedCard.waitFor({ state: 'hidden' })
   await localCard.waitFor()
@@ -719,8 +725,10 @@ try {
   await page.goto(`${baseUrl}/products`)
   await localCard.waitFor()
   await page.getByLabel('搜索商品名称或编码').fill('无匹配型号')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
   await heading('没有找到匹配的商品')
   await page.getByLabel('搜索商品名称或编码').fill('local-001')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
   await localCard.waitFor()
   await localCard.getByText('参考价 ¥ 1,380.50 起', { exact: true }).waitFor()
   await localCard.click()
@@ -792,7 +800,13 @@ try {
   await Promise.all([waitForCatalogPage(2, 10), page.getByRole('button', { name: '下一页', exact: true }).click()])
   await page.getByText('11–20', { exact: true }).waitFor()
   assert.equal(await productCards().count(), 10)
-  await Promise.all([waitForCatalogPage(1, 10, 'RSDP-002'), page.getByLabel('搜索商品名称或编码').fill('RSDP-002')])
+  await Promise.all([
+    waitForCatalogPage(1, 10, 'RSDP-002'),
+    (async () => {
+      await page.getByLabel('搜索商品名称或编码').fill('RSDP-002')
+      await page.getByLabel('搜索商品名称或编码').press('Enter')
+    })(),
+  ])
   await page.getByRole('link', { name: '查看简约办公桌 2详情' }).first().waitFor()
   assert.equal(await productCards().count(), 1)
   await page.getByRole('link', { name: '查看简约办公桌 2详情' }).first().click()
@@ -851,6 +865,7 @@ try {
 
   await page.getByRole('link', { name: '返回商品库' }).click()
   await page.getByLabel('搜索商品名称或编码').fill('不存在的商品')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
   await heading('没有找到匹配的商品')
   await page.getByRole('button', { name: '清空筛选' }).click()
   await productCards().nth(19).waitFor()
@@ -949,6 +964,17 @@ try {
   assert.equal(await page.getByRole('link', { name: '去 RSDP 管理商品', exact: true }).count(), 0)
   assert.equal(await page.getByRole('link', { name: '手工录入' }).count(), 0)
   assert.equal(await page.getByRole('link', { name: '批量导入' }).count(), 0)
+
+  await localProductsLink.click()
+  await heading('本地商品')
+  const localSearch = page.getByRole('searchbox', { name: '搜索商品', exact: true })
+  const localListRequestsBeforeTyping = localListRequests
+  await localSearch.pressSequentially('本地', { delay: 20 })
+  await page.waitForTimeout(400)
+  assert.equal(localListRequests, localListRequestsBeforeTyping, '本地商品输入未完成时不得刷新列表')
+  await localSearch.pressSequentially('样品', { delay: 20 })
+  await page.waitForTimeout(400)
+  assert.equal(localListRequests, localListRequestsBeforeTyping, '本地商品输入完成但未提交时不得刷新列表')
 
   await page.getByRole('link', { name: '导入记录', exact: true }).click()
   await heading('导入记录')

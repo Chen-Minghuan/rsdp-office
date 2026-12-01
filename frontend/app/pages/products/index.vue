@@ -160,7 +160,7 @@ function handleSelectionSlot(slot: CatalogSelectionSlot) {
   void selectSelectionSlot(slot)
 }
 
-const filtersApplied = computed(() => !!(search.value || category.value || color.value || smartSearch.value) || countProductFilters(appliedFilters.value) > 0)
+const filtersApplied = computed(() => !!(submittedSearch.value || category.value || color.value || smartSearch.value) || countProductFilters(appliedFilters.value) > 0)
 
 function clearSmartSearch() {
   smartRequest++
@@ -198,6 +198,23 @@ async function startSmartSearch(source: string | File) {
 
 function submitDescription() {
   if (descriptionMode.value && description.value.trim()) void startSmartSearch(description.value.trim())
+}
+
+function submitKeyword() {
+  const value = search.value.trim()
+  const refresh = submittedSearch.value === value && currentPage.value === 1
+  submittedSearch.value = value
+  currentPage.value = 1
+  pageInput.value = 1
+  if (refresh) {
+    void loadProducts()
+    void loadFacets()
+  }
+}
+
+function submitSearch() {
+  if (descriptionMode.value) submitDescription()
+  else submitKeyword()
 }
 
 function searchByReference(event: Event) {
@@ -257,10 +274,8 @@ const paginationItems = computed<Array<number | 'ellipsis'>>(() => {
   }
   return items
 })
-watch(search, (value, _, onCleanup) => {
+watch(search, () => {
   if (smartSearch.value || smartPending.value) clearSmartSearch()
-  const timeout = setTimeout(() => { submittedSearch.value = value.trim() }, 180)
-  onCleanup(() => clearTimeout(timeout))
 })
 watch(smartScope, () => { clearSmartSearch() }, { flush: 'sync' })
 watch(currentPage, value => { pageInput.value = value })
@@ -686,7 +701,7 @@ onMounted(loadCatalogContext)
     </p>
     <div class="catalog-split" :class="{ 'advanced-open': advancedOpen }" :style="{ '--collection-width': `${collectionWidth}px` }">
       <section class="catalog-main min-w-0" aria-label="商品列表">
-        <form ref="filtersForm" class="catalog-filters grid items-end gap-2.5 border-b-[3px] border-accent pb-3" aria-label="商品筛选" @submit.prevent="submitDescription">
+        <form ref="filtersForm" class="catalog-filters grid items-end gap-2.5 border-b-[3px] border-accent pb-3" aria-label="商品筛选" @submit.prevent="submitSearch">
           <div class="filter-search grid min-w-0 gap-1">
             <div class="flex flex-wrap items-center justify-between gap-x-2 text-xs font-medium text-neutral-700">
               <label :for="descriptionMode ? 'catalog-description' : 'catalog-keyword'">{{ descriptionMode ? '商品描述' : '搜索商品' }}</label>
@@ -707,8 +722,8 @@ onMounted(loadCatalogContext)
                 <input v-if="descriptionMode" id="catalog-description" v-model="description" type="search" maxlength="120" aria-label="输入商品描述" placeholder="例如：浅木色、黑色细脚会议桌" class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm">
                 <input v-else id="catalog-keyword" v-model="search" type="search" maxlength="120" aria-label="搜索商品名称或编码" placeholder="商品名称、编码" class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm" :disabled="!statsAvailable && !smartSearch">
               </span>
-              <button v-if="descriptionMode" type="submit" class="border border-accent bg-white px-3 text-sm font-semibold text-accent-ink hover:bg-cream disabled:opacity-50"
-                :disabled="!description.trim() || smartPending">搜索</button>
+              <button type="submit" class="border border-accent bg-white px-3 text-sm font-semibold text-accent-ink hover:bg-cream disabled:opacity-50"
+                :disabled="descriptionMode && (!description.trim() || smartPending)">搜索</button>
             </div>
           </div>
           <label class="grid min-w-0 gap-1 text-xs font-medium text-neutral-700">
