@@ -2,7 +2,7 @@ name: rsdp-office
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: ${RSDP_OFFICE_POSTGRES_IMAGE:-postgres:16-alpine}
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-office}
@@ -42,6 +42,9 @@ services:
       SERVER_FORWARD_HEADERS_STRATEGY: framework
       SPRING_APPLICATION_JSON: '{"rsdp":{"cad-parser":{"url":"http://cad-parser:8090"}}}'
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:?Set DASHSCOPE_API_KEY in the server .env}
+      RSDP_OFFICE_LOCAL_PRODUCT_VECTORS_ENABLED: ${RSDP_OFFICE_LOCAL_PRODUCT_VECTORS_ENABLED:-false}
+      RSDP_OFFICE_LOCAL_PRODUCT_EMBEDDING_KEY: ${RSDP_OFFICE_LOCAL_PRODUCT_EMBEDDING_KEY:-${DASHSCOPE_API_KEY}}
+      RSDP_OFFICE_LOCAL_PRODUCT_EMBEDDING_URL: ${RSDP_OFFICE_LOCAL_PRODUCT_EMBEDDING_URL:-https://dashscope.aliyuncs.com/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding}
       DASHSCOPE_BASE_URL: ${DASHSCOPE_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
       RSDP_REQUIREMENTS_SUMMARY_MODEL: ${RSDP_REQUIREMENTS_SUMMARY_MODEL:-qwen3-vl-plus}
       RSDP_VISION_MODEL: ${RSDP_VISION_MODEL:-qwen3-vl-max}
@@ -72,6 +75,8 @@ services:
       RSDP_OFFICE_CATALOG_FACTORY_CODE: ${RSDP_OFFICE_CATALOG_FACTORY_CODE:-}
       RSDP_OFFICE_INTAKE_KEY: ${RSDP_OFFICE_INTAKE_KEY:-}
       RSDP_OFFICE_INTAKE_WORKSPACES: ${RSDP_OFFICE_INTAKE_WORKSPACES:-}
+      RSDP_OFFICE_LINK_READ_KEY: ${RSDP_OFFICE_LINK_READ_KEY:-}
+      RSDP_OFFICE_LINK_WORKSPACES: ${RSDP_OFFICE_LINK_WORKSPACES:-}
     volumes:
       - ${RSDP_DATA_DIR:-/opt/rsdp-office/data}/uploads:/app/uploads
     healthcheck:

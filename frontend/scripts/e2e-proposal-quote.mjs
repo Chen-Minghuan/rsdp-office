@@ -29,7 +29,9 @@ try {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
   const projectId = 'OPRJ-QUOTE'
   const floorId = 'OFLR-QUOTE'
-  const storageKey = 'rsdp-office-v01:MOCK-USER:' + floorId
+  const otherFloorId = 'OFLR-QUOTE-2'
+  const storageKeyFor = id => 'rsdp-office-v01:MOCK-USER:' + id
+  const storageKey = storageKeyFor(floorId)
   const P1 = { id: 'P1', rspuId: 'R1', variantId: 'V1', widthMm: 1200, depthMm: 550, heightMm: 750, widthCm: 120, depthCm: 55, name: '行政桌 1200', desc: '', variant: '暖白 / 钢脚', price: 1999, kind: 'desk' }
   const P2 = { ...P1, id: 'P2', rspuId: 'R2', variantId: 'V2', name: '会议椅', price: 399, kind: 'chair' }
   const P3 = { ...P1, id: 'P3', rspuId: 'R3', variantId: 'V3', name: '商品不可用', price: 0, kind: 'cabinet' }
@@ -48,7 +50,7 @@ try {
     const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: '成功', data }) })
     if (path === '/api/v1/office/projects') return respond([{ projectId, name: '报价展示项目', leader: {
       userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'],
-    }, floors: [{ floorId, projectId, name: '1F' }] }])
+    }, floors: [{ floorId, projectId, name: '1F' }, { floorId: otherFloorId, projectId, name: '2F' }] }])
     if (path === '/api/v1/office/products') return respond([P1, P2, P3])
     if (path === `/api/v1/office/projects/${projectId}/quotation/latest`) return respond(latestRecord)
     if (path === `/api/v1/office/projects/${projectId}/quotation/latest-record`) return respond(latestAnyRecord || latestRecord)
@@ -61,7 +63,7 @@ try {
   const url = baseUrl + '/proposal?floorId=' + floorId
   await page.goto(url, { waitUntil: 'networkidle' })
   // 页面商品必须与报价行（productId + 数量）严格一致才显示历史楼层小计，因此按场景重写页面商品集合
-  const writePageState = productIds => page.evaluate(({ key, ids }) => {
+  const writePageState = (productIds, targetFloorId = floorId) => page.evaluate(({ key, ids }) => {
     const state = JSON.parse(localStorage.getItem(key) || '{}')
     state.objects = [
       { id: 'Z1', kind: 'zone', name: '开放办公区', x: 0, y: 0, w: 6000, h: 4000, zoneType: 'OPEN_OFFICE', tone: 'blue', reviewUnit: 'mm', confirmed: true, reviewConfirmation: { status: 'CONFIRMED' },
@@ -74,7 +76,7 @@ try {
     state.canvasRevision = 3; state.canvasMode = 'overview'; state.designZoneId = null
     state.floorPlan = null; state.spaceTemplate = null
     localStorage.setItem(key, JSON.stringify(state))
-  }, { key: storageKey, ids: productIds })
+  }, { key: storageKeyFor(targetFloorId), ids: productIds })
 
   const aside = page.locator('.proposal-aside')
 
@@ -180,8 +182,49 @@ try {
   assert.equal(await aside.getByTestId('quotation-revision').count(), 0)
   assert.equal(await aside.getByText('最终报价', { exact: true }).count(), 0)
 
+  // 目录失败只影响参考金额，清单仍可读，重试后金额恢复。
+  const catalogUrl = '**/api/v1/office/products'
+  const reference = aside.locator('.aside-summary').filter({ hasText: '参考金额' }).locator('strong')
+  await context.route(catalogUrl, route => route.fulfill({
+    status: 503, json: { code: 503, data: null },
+  }), { times: 1 })
+  await page.goto(url)
+  await aside.getByText('商品目录暂时无法加载', { exact: true }).waitFor()
+  assert.equal(await reference.textContent(), '暂不可用')
+  await aside.getByText('1 件', { exact: true }).waitFor()
+  await aside.getByRole('button', { name: '重试', exact: true }).click()
+  await reference.getByText('¥1,999', { exact: true }).waitFor()
+
+  // 源楼层的慢目录不得卡住首次显示，也不得在目标楼层就绪后覆盖目标金额。
+  await writePageState(['P1'], otherFloorId)
+  let releaseOldCatalog
+  const holdOldCatalog = new Promise(resolve => { releaseOldCatalog = resolve })
+  await context.route(catalogUrl, async route => {
+    await holdOldCatalog
+    return route.fulfill({ json: { code: 200, data: [{ ...P1, price: 8888 }] } })
+  }, { times: 1 })
+  try {
+    const requested = page.waitForRequest(catalogUrl)
+    await page.reload()
+    await requested
+    await reference.getByText('加载中…', { exact: true }).waitFor({ timeout: 5000 })
+    await page.evaluate(floorId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({
+      path: '/proposal', query: { floorId },
+    }), otherFloorId)
+    await aside.getByText('方案摘要', { exact: true }).waitFor()
+    await page.getByRole('main').getByText('报价展示项目 / 2F', { exact: true }).waitFor()
+    await reference.getByText('¥1,999', { exact: true }).waitFor()
+    const oldResponse = page.waitForResponse(catalogUrl)
+    releaseOldCatalog()
+    await (await oldResponse).finished()
+    await page.waitForLoadState('networkidle')
+    assert.equal(await reference.textContent(), '¥1,999', '迟到的来源楼层目录不得覆盖当前数据')
+  } finally {
+    releaseOldCatalog()
+  }
+
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('历史楼层小计 UI 通过：完整/部分/全部缺价、无记录、商品变化、换房、版本和时间、过期记录、演示模式。API 全部模拟。')
+  console.log('历史楼层小计 UI 通过：缺价、商品变化、版本、演示模式、目录慢读、失败重试及楼层切换。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill()

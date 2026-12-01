@@ -141,7 +141,7 @@ function onImageChange(e: Event) {
       <span class="px-1.5 py-0.5 rounded text-[10px] bg-[#f4eee5] text-[#946c45]">已摆放</span>
     </div>
     <div class="text-xs text-[#78736d]">
-      产品：<strong class="text-[#383432]">{{ store.products.find((p) => p.id === (obj as any).productId)?.name || (obj as any).productId }}</strong>
+      产品：<strong class="text-[#383432]">{{ store.products.find(p => p.id === obj?.productId)?.name || obj.productSelection?.product?.name || obj.productId }}</strong>
     </div>
     <div class="flex flex-col gap-1">
       <label class="text-[11px] text-[#746c64]">宽 (px)</label>

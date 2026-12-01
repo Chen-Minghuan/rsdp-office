@@ -66,6 +66,12 @@
 最终态复跑（2026-11-30 本机）：`pnpm build` 通过，`e2e:workflows`、`e2e:product-filters`
 和 `MOCK_API=1 e2e:smoke` 通过；后端未改动，Java 全量未重跑。
 
+## 2026-12-01 合并 upstream/main（62dd2b1）
+
+主分支新增本地商品选品、描述/参考图搜款、底部选品栏与 Office 展示价，和本任务在 13 个文件发生内容冲突。合并保留这些新能力，同时维持本任务契约：浏览接口不接收状态参数，普通分页、高级筛选和智能搜款均只返回在售公共商品；卡片不恢复编号，商品记录仍按权限裁剪，详情材质回落与选品/价格功能并存。同步修正 `ProductQueryService` 双依赖构造、`useProductScheme` 浏览调用及选品专项中已删除状态控件的旧断言。
+
+实际验证：Java 全量 556 项，0 失败、0 错误、14 跳过；前端 `pnpm build` 通过；`e2e:product-filters`、`e2e:workflows`、`e2e:product-combos`、`e2e:product-scheme`、`e2e:catalog-selection`、`e2e:favorites-page` 与 `MOCK_API=1 e2e:smoke` 通过，均使用模拟接口。真实 RSDP 商品源联调与业务验收仍未执行。
+
 ## 未覆盖
 
 - 真实 RSDP 商品源下的列表过滤、商品记录字段裁剪与材质回落未联调验收。

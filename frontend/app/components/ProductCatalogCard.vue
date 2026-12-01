@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { RouteLocationRaw } from 'vue-router'
 import type { ImportedProduct } from '~/types/imported-products'
 import { catalogProductPath, localProductId } from '~/utils/catalogProductReference'
 import { localReferencePrice } from '~/utils/localReferencePrice'
@@ -9,9 +10,18 @@ const props = defineProps<{
   projectFavorite: boolean
   projectAvailable: boolean
   bundleAvailable: boolean
+  localCategory?: string
+  /** 选品入口携带的上下文，进入详情后仍可继续选择并填入底部槽位。 */
+  linkQuery?: Record<string, string>
 }>()
 
 const emit = defineEmits<{ personal: []; project: []; bundle: [] }>()
+const to = computed<RouteLocationRaw>(() => {
+  const target = catalogProductPath(props.product.rspuId)
+  if (!props.linkQuery || !Object.keys(props.linkQuery).length) return target
+  const [path, search] = target.split('?')
+  return { path, query: { ...Object.fromEntries(new URLSearchParams(search || '')), ...props.linkQuery } }
+})
 const isLocal = computed(() => !!localProductId(props.product.rspuId))
 const name = computed(() => props.product.productName || '未命名商品')
 const price = computed(() => {
@@ -31,7 +41,7 @@ function dragProduct(event: DragEvent) {
 
 <template>
   <ProductCatalogTile :name="name"
-    :image-url="product.primaryImageUrl" :to="catalogProductPath(product.rspuId)"
+    :image-url="product.primaryImageUrl" :to="to"
     :data-testid="`product-card-${product.rspuId}`"
     :draggable="bundleAvailable && product.status === 'active'" @dragstart="dragProduct">
     <template #metadata>

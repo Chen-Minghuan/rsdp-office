@@ -5,6 +5,7 @@ import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.product.LocalProductService;
 import com.rsdp.officeproduct.importer.office.service.CurrentUserService;
 import com.rsdp.officeproduct.importer.office.service.OfficeCatalogAccess;
+import com.rsdp.officeproduct.importer.office.service.OfficeCatalogLinks;
 import com.rsdp.officeproduct.importer.office.service.SharedCatalogService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -26,7 +27,8 @@ class ProductQueryServiceRecordsVisibilityTest {
     private final OfficeCatalogAccess access = mock(OfficeCatalogAccess.class);
     private final CurrentUserService users = mock(CurrentUserService.class);
     private final ProductQueryService service = new ProductQueryService(gateway,
-        mock(CatalogProductFilterService.class), shared, access, mock(LocalProductService.class), users);
+        mock(CatalogProductFilterService.class), shared, access, mock(LocalProductService.class), users,
+        mock(OfficeCatalogLinks.class));
 
     @ParameterizedTest
     @CsvSource({

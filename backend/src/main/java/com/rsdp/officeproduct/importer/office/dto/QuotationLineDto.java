@@ -17,6 +17,7 @@ public class QuotationLineDto {
     private BigDecimal factoryPrice;
     /** 成交单价（系数或毛利口径）。 */
     private BigDecimal unitPrice;
+    private boolean requiresPriceVerification;
     private BigDecimal subtotal;
     /** 无法计价的原因；为空表示可计价。 */
     private String issue;
