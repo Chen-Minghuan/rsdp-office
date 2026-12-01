@@ -3,7 +3,6 @@ import type { RouteLocationRaw } from 'vue-router'
 
 defineProps<{
   name: string
-  code: string
   imageUrl?: string | null
   to: RouteLocationRaw
 }>()
@@ -20,7 +19,6 @@ defineProps<{
       </div>
       <div class="flex flex-1 flex-col gap-1 px-2.5 py-2">
         <span class="line-clamp-2 wrap-break-word text-sm font-semibold leading-5 group-hover:text-accent-ink" :title="name">{{ name }}</span>
-        <span class="truncate text-xs text-neutral-600">{{ code }}</span>
         <slot name="metadata" />
       </div>
     </NuxtLink>

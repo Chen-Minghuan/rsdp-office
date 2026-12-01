@@ -3,9 +3,6 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RsdpMainProperties;
-import com.rsdp.officeproduct.importer.dto.response.ProductListItemDto;
-import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
-import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.context.request.RequestAttributes;
@@ -13,14 +10,12 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.IOException;
-import java.math.BigDecimal;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -55,42 +50,15 @@ public class OfficeCatalogLinks {
         return policy().hidden();
     }
 
-    /** Office workspace prices always use the separate Office price feed. */
+    /** Office sessions use source prices. Unauthenticated development retains legacy quotation pricing. */
     public boolean usesOfficePrices() {
         return users.authEnabled();
-    }
-
-    public BigDecimal variantPrice(String rspuId, String variantId) {
-        if (rspuId == null || variantId == null) return null;
-        var price = policy().prices().get(variantId);
-        return price != null && price.rspuId().equals(rspuId) ? price.amount() : null;
-    }
-
-    public BigDecimal productPrice(String rspuId) {
-        return rspuId == null ? null : policy().minimums().get(rspuId);
     }
 
     public List<Replacement> replacements(String rspuId, String variantId) {
         return policy().links().stream().filter(link -> link.rspuId().equals(rspuId))
             .map(link -> new Replacement(link.localProductId(), variantId == null ? null : link.localVariant(variantId)))
             .filter(link -> variantId == null || link.localVariantId() != null).toList();
-    }
-
-    public ProductListItemDto priceSummary(ProductListItemDto product) {
-        if (!usesOfficePrices()) return product;
-        var result = new ProductListItemDto();
-        BeanUtils.copyProperties(product, result);
-        result.setRetailPrice(productPrice(product.getRspuId()));
-        return result;
-    }
-
-    public OfficeProductDto priceVariant(OfficeProductDto product) {
-        if (product == null || !usesOfficePrices()) return product;
-        var result = new OfficeProductDto();
-        BeanUtils.copyProperties(product, result);
-        var price = variantPrice(product.getRspuId(), product.getId());
-        result.setPrice(price == null ? BigDecimal.ZERO : price);
-        return result;
     }
 
     private Policy policy() {
@@ -136,10 +104,8 @@ public class OfficeCatalogLinks {
     }
 
     private Policy parse(PolicyResponse response) {
-        if (response == null || response.links() == null || response.prices() == null) throw unavailable();
+        if (response == null || response.links() == null) throw unavailable();
         var hidden = new HashSet<String>();
-        var prices = new HashMap<String, Price>();
-        var minimums = new HashMap<String, BigDecimal>();
         for (var link : response.links()) {
             if (link == null || blank(link.localProductId()) || blank(link.rspuId()) || link.variants() == null) throw unavailable();
             UUID.fromString(link.localProductId());
@@ -149,14 +115,7 @@ public class OfficeCatalogLinks {
                 UUID.fromString(entry.getKey());
             }
         }
-        for (var price : response.prices()) {
-            if (price == null || blank(price.rspuId()) || blank(price.variantId()) || price.amount() == null
-                    || price.amount().signum() <= 0) throw unavailable();
-            if (hidden.contains(price.rspuId())) continue;
-            if (prices.putIfAbsent(price.variantId(), price) != null) throw unavailable();
-            minimums.merge(price.rspuId(), price.amount(), BigDecimal::min);
-        }
-        return new Policy(Set.copyOf(hidden), List.copyOf(response.links()), Map.copyOf(prices), Map.copyOf(minimums));
+        return new Policy(Set.copyOf(hidden), List.copyOf(response.links()));
     }
 
     private static boolean blank(String value) {
@@ -174,10 +133,9 @@ public class OfficeCatalogLinks {
             return matches.size() == 1 ? matches.getFirst().getKey() : null;
         }
     }
-    private record Price(String rspuId, String variantId, BigDecimal amount) {}
-    private record PolicyResponse(List<Link> links, List<Price> prices) {}
+    private record PolicyResponse(List<Link> links) {}
     private record PolicyEnvelope(int code, PolicyResponse data) {}
-    private record Policy(Set<String> hidden, List<Link> links, Map<String, Price> prices, Map<String, BigDecimal> minimums) {
-        private static final Policy EMPTY = new Policy(Set.of(), List.of(), Map.of(), Map.of());
+    private record Policy(Set<String> hidden, List<Link> links) {
+        private static final Policy EMPTY = new Policy(Set.of(), List.of());
     }
 }

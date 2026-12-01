@@ -1,10 +1,8 @@
 <script setup lang="ts">
-import type { ZoneObject } from '~/types/office'
 import type { LayoutPreview } from '~/types/layoutPlanning'
 import type { LayoutReferenceEditing } from '~/types/layoutPlanning'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
 import { furnitureById } from '~/utils/manualFurniture'
-import { ZONE_TYPES } from '~/utils/sample'
 
 const store = useOfficeStore()
 const guard = useRecognitionGuard()
@@ -101,12 +99,6 @@ function onEditorConfirmed() {
     activePage.value = 'recommendations'
   }
 }
-const zoneType = computed({
-  get: () => zone.value?.zoneType || 'OTHER',
-  set: (value: ZoneObject['zoneType']) => {
-    if (zone.value && value !== zone.value.zoneType) store.updateZoneType(zone.value.id, value)
-  },
-})
 watch([() => store.designZoneId, () => props.openSelection], ([zoneId, openSelection]) => {
   activePage.value = openSelection && zoneId ? 'products' : 'auto'
   schemeStep.value = openSelection && zoneId && store.layoutConfirmedForZone(zoneId) ? 'select' : 'layout'
@@ -190,18 +182,6 @@ async function clearAutomaticLayout() {
     </div>
 
     <template v-if="activePage === 'auto' && zone">
-      <div v-show="!collapsed" class="flex-none border-b border-line bg-bg px-3 py-2">
-        <div class="flex items-center justify-between gap-2">
-          <label class="flex min-w-0 items-center gap-2 text-[11px] text-[#596252]">
-            <span class="flex-none font-semibold">房间类型</span>
-            <select v-model="zoneType" aria-label="布局房间类型" title="采用识别初步判断；修改后重新核验当前排版" class="min-w-0 rounded-none border border-line bg-white px-2 py-1 text-[11px] text-accent-ink">
-              <option v-for="[value, label] in ZONE_TYPES" :key="value" :value="value">{{ label }}</option>
-            </select>
-          </label>
-          <span class="flex-none text-[9px] text-muted"><span>尺寸（毫米）</span> {{ Math.round(zone.w) }} × {{ Math.round(zone.h) }}</span>
-        </div>
-      </div>
-
       <div v-show="!collapsed" class="flex-none border-b border-line px-3 py-2.5">
         <div class="flex items-center justify-between">
           <h3 class="text-[11px] font-semibold text-[#56614f]">功能模块</h3>

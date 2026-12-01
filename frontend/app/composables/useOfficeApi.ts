@@ -451,7 +451,7 @@ export function useOfficeApi() {
     return await request('GET', '/api/v1/products/capabilities')
   }
 
-  function browseProductCatalog(options: { page: number, size: number, search: string, status: string, category: string, color: string, searchId?: string, filters?: CatalogProductFilters }) {
+  function browseProductCatalog(options: { page: number, size: number, search: string, category: string, color: string, searchId?: string, filters?: CatalogProductFilters }) {
     const { page, size, filters, ...quickFilters } = options
     const query = new URLSearchParams({ page: String(page), size: String(size) })
     for (const [name, value] of Object.entries(quickFilters)) {
@@ -469,10 +469,9 @@ export function useOfficeApi() {
     return request<{ searchId: string, keywordOnly: boolean }>('POST', '/api/v1/products/browse/search', form, undefined, 35_000)
   }
 
-  function browseProductFacets(options?: { search?: string, status?: string }) {
+  function browseProductFacets(options?: { search?: string }) {
     const query = new URLSearchParams()
     if (options?.search) query.set('search', options.search)
-    if (options?.status) query.set('status', options.status)
     return request<CatalogBrowseFacets>('GET', `/api/v1/products/browse/facets?${query}`)
   }
 

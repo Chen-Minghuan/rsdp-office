@@ -303,15 +303,15 @@ try {
 
   Object.assign(localLine, {
     rspuId: 'RSPU-2', productName: '公共目录办公桌', requiresPriceVerification: true, unitPrice: null, subtotal: null,
-    issue: '该规格暂无授权给本工作区的展示价',
+    issue: '该商品暂无公共销售价，请在 RSDP 补齐',
   })
   await page.getByRole('button', { name: '重新试算', exact: true }).click()
-  await page.getByText('公共商品展示价待授权', { exact: true }).waitFor()
+  await page.getByText('公共商品销售价待补', { exact: true }).waitFor()
   assert.equal(await confirmButton.isDisabled(), true)
 
   Object.assign(localLine, { unitPrice: 1550, subtotal: 1550, issue: null })
   await page.getByRole('button', { name: '重新试算', exact: true }).click()
-  await page.getByText('公共商品展示价待授权', { exact: true }).waitFor({ state: 'detached' })
+  await page.getByText('公共商品销售价待补', { exact: true }).waitFor({ state: 'detached' })
   await confirmButton.click()
   await dialog.waitFor()
   assert.match(await dialog.getByRole('row').filter({ hasText: '公共目录办公桌' }).innerText(), /¥1,550\.00/)
@@ -321,7 +321,7 @@ try {
   assert.equal(confirmBodies.at(-1).lines[0].unitPrice, 1550)
 
   assert.deepEqual(errors, [])
-  console.log('报价 UI 通过：方案确认门禁（未确认/已失效禁用确认）、多项费用增删与合计、居中 Excel 预览、冻结草稿、下载/确认同载荷、取消与失败保留、窄屏可用、已确认版本识别、本地参考价、授权展示价、缺价提示。全部 API 模拟。')
+  console.log('报价 UI 通过：方案确认门禁（未确认/已失效禁用确认）、多项费用增删与合计、居中 Excel 预览、冻结草稿、下载/确认同载荷、取消与失败保留、窄屏可用、已确认版本识别与核对失败回退、本地参考价、公共销售价、缺价提示。全部 API 模拟。')
 } catch (failure) {
   throw failure
 } finally {

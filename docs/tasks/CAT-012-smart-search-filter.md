@@ -21,7 +21,7 @@
 - 颜色：`colorPrimaryName` 按 `+` 拆分，仅保留 13 个已核验色词。
 - 桌脚：钢脚/支撑柜 多标签，无则 UNSPECIFIED。
 - 材质与尺寸：必须同一变体同时满足（materialText 与 widthMm）。
-- facets 计数基于「视图 + 搜索 + 在售状态」基础集，不随高级筛选收缩；零计数选项 disabled。
+- facets 计数基于「视图 + 搜索」基础集（公共库部分固定只统计在售，见 [CAT-013](CAT-013-catalog-display-simplification.md)），不随高级筛选收缩；零计数选项 disabled。
 
 ## 接口
 

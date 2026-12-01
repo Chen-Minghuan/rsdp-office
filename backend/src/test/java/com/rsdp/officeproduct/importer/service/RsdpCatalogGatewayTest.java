@@ -178,7 +178,7 @@ class RsdpCatalogGatewayTest {
         RsdpClient client = mock(RsdpClient.class);
         RsdpCatalogGateway gateway = new RsdpCatalogGateway(client, json);
         when(client.get("/api/v1/products/RSPU-DETAIL")).thenReturn(json.readTree("""
-            {"rspu":{"rspuId":"RSPU-DETAIL"}}
+            {"rspu":{"rspuId":"RSPU-DETAIL","retailPrice":990}}
             """));
         var variants = json.createArrayNode();
         variants.addObject().put("variantId", "MM").put("dimensions", """
@@ -193,17 +193,19 @@ class RsdpCatalogGatewayTest {
         variants.addObject().put("variantId", "INVALID").put("dimensions", """
             {"w":1200,"d":600,"unit":"unknown"}
             """);
-        variants.addObject().put("variantId", "MISSING");
+        variants.addObject().put("variantId", "MISSING").put("status", "inactive");
         when(client.get("/api/v1/products/RSPU-DETAIL/variants")).thenReturn(variants);
 
         var detail = gateway.getProductDetail("RSPU-DETAIL").getVariants();
         assertEquals("1200 × 600 × 450 mm", detail.get(0).getDimensionsText());
+        assertEquals(new BigDecimal("990"), detail.get(0).getRetailPrice());
         assertNull(detail.get(0).getSizeText());
         assertEquals("1200.5 × 600 mm", detail.get(1).getDimensionsText());
         assertEquals("供应商尺寸原文", detail.get(1).getSizeText());
         assertEquals("宽 1200 × 高 450 mm", detail.get(2).getDimensionsText());
         assertNull(detail.get(3).getDimensionsText());
         assertNull(detail.get(4).getDimensionsText());
+        assertNull(detail.get(4).getRetailPrice());
     }
 
     @Test
@@ -261,14 +263,15 @@ class RsdpCatalogGatewayTest {
         when(client.catalogFactoryCode()).thenReturn("A001");
         String full = "/api/v1/products/variants/retail-prices?viewMode=full&variantId=V-A&variantId=V-MISSING";
         String managed = "/api/v1/products/variants/retail-prices?viewMode=managed&factoryCode=A001&variantId=V-A&variantId=V-MISSING";
-        when(client.get(full)).thenReturn(json.readTree("{\"V-A\": 100, \"UNREQUESTED\": 99}"));
+        when(client.get(full)).thenReturn(json.readTree("{\"V-A\": 100, \"UNREQUESTED\": 99}"), json.readTree("{\"V-A\": 200}"));
         when(client.get(managed)).thenReturn(json.createObjectNode());
 
         assertEquals(Map.of("V-A", new BigDecimal("100")), gateway.retailPrices("full", Set.of("V-MISSING", "V-A")));
         assertEquals(1, gateway.retailPrices("full", Set.of("V-A", "V-MISSING")).size());
         assertTrue(gateway.retailPrices("managed", Set.of("V-A", "V-MISSING")).isEmpty());
         assertTrue(gateway.retailPrices("none", Set.of("V-A")).isEmpty());
-        verify(client).get(full);
+        assertEquals(Map.of("V-A", new BigDecimal("200")), gateway.currentRetailPrices("full", Set.of("V-MISSING", "V-A")));
+        verify(client, times(2)).get(full);
         verify(client).get(managed);
         verify(client, never()).get(argThat(path -> !path.contains("/retail-prices?")));
     }
