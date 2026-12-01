@@ -14,7 +14,7 @@ import { deleteReferenceSelection, mixedPlacementProblem, referenceFurniture, ro
 import { furnitureById } from '~/utils/manualFurniture'
 import { catalogSelectionSlots, slotItemBadge } from '~/utils/catalogSelection'
 import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
-import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, rotateCanvasVector } from '~/utils/officeCanvasView'
+import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
 import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import { layoutRegionRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
@@ -511,9 +511,9 @@ const fittedZoom = ref(1)
 const zoomPercent = computed(() => Math.round(store.zoom / Math.max(0.00001, fittedZoom.value) * 100))
 
 function setZoom(next: number) {
-  // 缩放下限与共享滑块一致：不得低于适屏倍率的 10%
-  const min = Math.max(0.00001, fittedZoom.value * 0.1)
-  const zoom = Math.max(min, Math.min(8, next))
+  // 缩放范围与共享滑块统一：适屏倍率的 10%–500%，滑块/按钮/滚轮不再脱节（PR #41 评审）
+  const min = Math.max(0.00001, fittedZoom.value * CANVAS_ZOOM_MIN_PERCENT / 100)
+  const zoom = Math.max(min, Math.min(fittedZoom.value * CANVAS_ZOOM_MAX_PERCENT / 100, next))
   const ratio = zoom / Math.max(0.00001, store.zoom)
   store.panX *= ratio
   store.panY *= ratio

@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
+
 const props = withDefaults(defineProps<{ percent: number; min?: number; max?: number; step?: number }>(), {
-  min: 10,
-  max: 500,
+  min: CANVAS_ZOOM_MIN_PERCENT,
+  max: CANVAS_ZOOM_MAX_PERCENT,
   step: 5,
 })
 

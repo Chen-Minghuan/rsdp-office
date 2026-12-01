@@ -5,6 +5,7 @@ import { productSchemeRoute, projectDrawingRoute } from '~/utils/projectBenchRou
 import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
 import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneLayoutProblem, zoneReviewMessage } from '~/utils/spatial/review'
 import { fitCameraToBoundsBySystem, toScreen } from '~/utils/spatial/camera'
+import { CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
 import type { CameraTransform } from '~/utils/spatial/camera'
 import type { FloorPlanDrawingBounds } from '~/types/floorPlan'
 import type { ZoneObject } from '~/types/office'
@@ -292,7 +293,8 @@ function zoom(factor: number) {
   labelEditing.value = false
   cameraTouched.value = true
   const center = { x: viewport.value.width / 2, y: viewport.value.height / 2 }
-  const next = Math.max(Math.max(0.00001, fittedZoom.value * 0.1), Math.min(20, camera.value.zoom * factor))
+  // 缩放范围与共享滑块统一：适屏倍率的 10%–500%（PR #41 评审）
+  const next = Math.max(Math.max(0.00001, fittedZoom.value * CANVAS_ZOOM_MIN_PERCENT / 100), Math.min(fittedZoom.value * CANVAS_ZOOM_MAX_PERCENT / 100, camera.value.zoom * factor))
   const ratio = next / camera.value.zoom
   camera.value = { zoom: next, panX: center.x - (center.x - camera.value.panX) * ratio, panY: center.y - (center.y - camera.value.panY) * ratio }
 }

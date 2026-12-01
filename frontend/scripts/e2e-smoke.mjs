@@ -140,7 +140,7 @@ if (process.env.MOCK_API === '1') {
   assert.ok((await selectButton.getAttribute('class'))?.includes('active'), '松开中键后恢复选择工具高亮')
   await assertShift(beforeMiddle, end.x - start.x, end.y - start.y)
   const history = page.locator('.review-history')
-  const zoomSlider = page.locator('.review-zoom-slider')
+  const zoomSlider = page.locator('.canvas-zoom-slider')
   assert.equal(await history.count(), 1, '撤销恢复使用独立历史操作组')
   assert.equal(await history.getByRole('button', { name: '撤销', exact: true }).count(), 1)
   assert.equal(await history.getByRole('button', { name: '恢复', exact: true }).count(), 1)
@@ -151,6 +151,13 @@ if (process.env.MOCK_API === '1') {
     key: ' ', code: 'Space', bubbles: true, cancelable: true,
   })))
   assert.ok(outsideKeyProceeds, '鼠标移出画布后，画布仍有焦点也不会拦截空格')
+  const reviewZoomControl = page.getByTestId('canvas-zoom-control')
+  const reviewZoomInput = reviewZoomControl.getByRole('slider', { name: '画布缩放百分比' })
+  await reviewZoomInput.fill('500')
+  assert.equal((await reviewZoomControl.getByRole('status').textContent())?.trim(), '500%', '滑块拉满到 500%')
+  await reviewZoomControl.getByRole('button', { name: '放大画布' }).click()
+  assert.equal((await reviewZoomControl.getByRole('status').textContent())?.trim(), '500%', '按钮放大不越过滑块上限，读数与滑块一致（PR #41 评审）')
+  await reviewZoomControl.getByRole('button', { name: '适屏', exact: true }).click()
 
   const fit = page.getByRole('button', { name: '适屏', exact: true })
   await fit.click()
