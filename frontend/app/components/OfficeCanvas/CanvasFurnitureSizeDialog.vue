@@ -9,6 +9,7 @@ const show = defineModel<boolean>('show', { default: false })
 const emit = defineEmits<{
   (event: 'applied', message: string): void
   (event: 'deleted', id: string): void
+  (event: 'rotate-preview', preview: { id: string; angle: number } | null): void
 }>()
 
 const store = useOfficeStore()
@@ -37,6 +38,7 @@ const productDims = computed(() => {
 })
 
 watch([() => props.item, () => show.value], () => {
+  emit('rotate-preview', null)
   if (props.item && show.value) {
     width.value = Math.round(props.item.w)
     depth.value = Math.round(props.item.h)
@@ -90,12 +92,16 @@ function rotateCurrent() {
 function onRotateAngleInput() {
   rotateDirty.value = true
   error.value = ''
+  const item = currentItem()
+  const angle = Number(rotateAngle.value)
+  emit('rotate-preview', item && rotateAngle.value !== '' && Number.isFinite(angle) ? { id: item.id, angle } : null)
 }
 
 function commitRotation() {
   const item = currentItem()
   if (!item || !rotateDirty.value) return
   rotateDirty.value = false
+  emit('rotate-preview', null)
   error.value = ''
   const result = store.rotateFurnitureGroup([item.id], item.zoneId, Number(rotateAngle.value))
   if (!reportOperation(result, `已旋转当前模块 ${rotateAngle.value}°`, '已旋转')) rotateAngle.value = ''
@@ -104,6 +110,7 @@ function commitRotation() {
 function discardRotation() {
   rotateAngle.value = 45
   rotateDirty.value = false
+  emit('rotate-preview', null)
   error.value = ''
 }
 
@@ -150,7 +157,10 @@ function onBackdropClick() {
 }
 
 onMounted(() => { window.addEventListener('resize', updatePosition) })
-onBeforeUnmount(() => { window.removeEventListener('resize', updatePosition) })
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', updatePosition)
+  emit('rotate-preview', null)
+})
 </script>
 
 <template>
@@ -210,9 +220,9 @@ onBeforeUnmount(() => { window.removeEventListener('resize', updatePosition) })
               <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-mirror" @click="mirrorCurrent">水平镜像</button>
               <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-duplicate" @click="duplicateCurrent">复制</button>
               <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-rotate-90" @click="rotateCurrent">旋转90°</button>
-              <form class="flex min-h-0 items-center gap-0.5 rounded-none border border-line bg-white px-1 text-[10px] text-[#596252]" data-testid="size-dialog-rotate-angle-form" title="输入相对当前方向的旋转角度，顺时针为正；Enter 或失焦应用，Esc 放弃" @submit.prevent="commitRotation">
+              <form class="flex min-h-0 items-center gap-1 text-[10px] text-[#596252]" data-testid="size-dialog-rotate-angle-form" title="输入相对当前方向的旋转角度，顺时针为正；Enter 或失焦应用，Esc 放弃" @submit.prevent="commitRotation">
                 <span class="flex-none">旋转</span>
-                <input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="当前模块旋转角度（度，顺时针为正）" class="h-full min-w-0 flex-1 rounded-none bg-white px-0.5 py-0 text-[10px] leading-none" data-testid="size-dialog-rotate-angle" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotation" @keydown.esc.prevent="discardRotation" @blur="commitRotation">
+                <input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="当前模块旋转角度（度，顺时针为正）" class="h-full min-w-0 flex-1 rounded-none border border-line bg-white px-1 py-0 text-[10px] leading-none" data-testid="size-dialog-rotate-angle" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotation" @keydown.esc.prevent="discardRotation" @blur="commitRotation">
                 <span class="flex-none">°</span>
               </form>
               <button type="button" class="min-h-0 rounded-none border border-[#ead7d2] bg-white px-1 text-[10px] leading-none text-[#a65e4c] hover:bg-red-50" data-testid="size-dialog-delete" @click="deleteCurrent">删除当前模块</button>

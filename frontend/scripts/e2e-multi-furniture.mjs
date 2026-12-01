@@ -277,9 +277,14 @@ try {
     current = (await items()).find(f => f.id === 'DIALOG-A')
     assert.equal(current.rotation, 90)
     await angleInput.fill('45')
+    assert.equal((await items()).find(f => f.id === 'DIALOG-A').rotation, 90, '弹窗输入角度只预览，不立即写入')
+    assert.match(await item('DIALOG-A').evaluate(element => element.style.transform), /rotate\(135deg\)/, '输入变化时画布立即旋转当前模块')
     await angleInput.press('Escape')
     assert.equal((await items()).find(f => f.id === 'DIALOG-A').rotation, 90, 'Esc 放弃未提交角度')
+    assert.match(await item('DIALOG-A').evaluate(element => element.style.transform), /rotate\(90deg\)/, 'Esc 后画布恢复原角度')
     await angleInput.fill('30')
+    assert.equal((await items()).find(f => f.id === 'DIALOG-A').rotation, 90, '再次输入仍只更新画布预览')
+    assert.match(await item('DIALOG-A').evaluate(element => element.style.transform), /rotate\(120deg\)/, '画布预览跟随新的输入角度')
     await angleInput.press('Enter')
     await angleInput.evaluate(element => element.blur())
     assert.equal((await items()).find(f => f.id === 'DIALOG-A').rotation, 120, 'Enter 后 blur 不得重复提交角度')
@@ -327,7 +332,7 @@ try {
     await closeSizeDialog()
   }
   assert.deepEqual(errors, [])
-  console.log('家具多选 UI 通过：Shift/Ctrl 多选、框选、整组移动、旋转 90°/水平镜像（含拒绝与撤销）、任意角度旋转（预览、Enter/切换选中/点画布自动应用、零角度拒绝）、尺寸弹窗单件操作与固定高度、碰撞/越界拒绝、一次撤销、刷新、批量删除与其他空间隔离；API 模拟。')
+  console.log('家具多选 UI 通过：Shift/Ctrl 多选、框选、整组移动、旋转 90°/水平镜像（含拒绝与撤销）、任意角度旋转（预览、Enter/切换选中/点画布自动应用、零角度拒绝）、尺寸弹窗单件操作、输入即画布预览与固定高度、碰撞/越界拒绝、一次撤销、刷新、批量删除与其他空间隔离；API 模拟。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }
