@@ -49,6 +49,16 @@ const smartError = ref('')
 const referenceInput = ref<HTMLInputElement | null>(null)
 const searchId = computed(() => smartSearch.value?.searchId ?? '')
 const effectiveKeyword = computed(() => searchId.value ? '' : submittedSearch.value)
+const {
+  items: suggestionItems,
+  open: suggestionsOpen,
+  activeIndex: suggestionIndex,
+  schedule: scheduleSuggestions,
+  close: closeSuggestions,
+  reset: resetSuggestions,
+  move: moveSuggestion,
+  current: currentSuggestion,
+} = useCatalogSearchSuggestions()
 let smartRequest = 0
 const category = ref('')
 const color = ref('')
@@ -172,6 +182,7 @@ function clearSmartSearch() {
 function toggleDescriptionMode() {
   descriptionMode.value = !descriptionMode.value
   clearSmartSearch()
+  resetSuggestions()
 }
 
 function exitSmartSearch() {
@@ -201,6 +212,7 @@ function submitDescription() {
 }
 
 function submitKeyword() {
+  resetSuggestions()
   const value = search.value.trim()
   const refresh = submittedSearch.value === value && currentPage.value === 1
   submittedSearch.value = value
@@ -215,6 +227,22 @@ function submitKeyword() {
 function submitSearch() {
   if (descriptionMode.value) submitDescription()
   else submitKeyword()
+}
+
+function selectSuggestion(value: string) {
+  search.value = value
+  submitKeyword()
+}
+
+function submitActiveSuggestion() {
+  const value = currentSuggestion()
+  if (value) selectSuggestion(value)
+  else submitKeyword()
+}
+
+function focusSuggestions() {
+  if (descriptionMode.value || advancedCount.value > 0 || !search.value.trim()) return
+  scheduleSuggestions(search.value, category.value, color.value)
 }
 
 function searchByReference(event: Event) {
@@ -274,11 +302,26 @@ const paginationItems = computed<Array<number | 'ellipsis'>>(() => {
   }
   return items
 })
-watch(search, () => {
+watch(search, (value) => {
   if (smartSearch.value || smartPending.value) clearSmartSearch()
-})
+  if (descriptionMode.value || advancedCount.value > 0) {
+    resetSuggestions()
+    return
+  }
+  if (!value.trim()) {
+    resetSuggestions()
+    return
+  }
+  scheduleSuggestions(value, category.value, color.value)
+}, { flush: 'sync' })
+watch(advancedCount, () => { if (advancedCount.value > 0) resetSuggestions() })
+watch(descriptionMode, value => { if (value) resetSuggestions() })
+watch([category, color], () => closeSuggestions())
 watch(smartScope, () => { clearSmartSearch() }, { flush: 'sync' })
-watch(currentPage, value => { pageInput.value = value })
+watch(currentPage, value => {
+  pageInput.value = value
+  closeSuggestions()
+})
 watch([effectiveKeyword, searchId, category, color, pageSize], () => {
   currentPage.value = 1
   pageInput.value = 1
@@ -720,7 +763,11 @@ onMounted(loadCatalogContext)
               <span class="relative block min-w-0 flex-1">
                 <AppIcon name="search" size="4" class="absolute left-3 top-3 text-muted" />
                 <input v-if="descriptionMode" id="catalog-description" v-model="description" type="search" maxlength="120" aria-label="输入商品描述" placeholder="例如：浅木色、黑色细脚会议桌" class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm">
-                <input v-else id="catalog-keyword" v-model="search" type="search" maxlength="120" aria-label="搜索商品名称或编码" placeholder="商品名称、编码" class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm" :disabled="!statsAvailable && !smartSearch">
+                <input v-else id="catalog-keyword" v-model="search" type="search" maxlength="120" aria-label="搜索商品名称或编码" aria-autocomplete="list" aria-controls="catalog-suggestions" :aria-expanded="suggestionsOpen" placeholder="商品名称、编码" class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm outline-none focus:border-accent" :disabled="!statsAvailable && !smartSearch"
+                  @focus="focusSuggestions" @blur="closeSuggestions" @keydown.enter.prevent="submitActiveSuggestion"
+                  @keydown.down.prevent="moveSuggestion(1)" @keydown.up.prevent="moveSuggestion(-1)" @keydown.esc="closeSuggestions">
+                <CatalogSearchSuggestions v-if="!descriptionMode" :items="suggestionItems" :open="suggestionsOpen"
+                  :active-index="suggestionIndex" :query="search" @select="selectSuggestion" @highlight="suggestionIndex = $event" />
               </span>
               <button type="submit" class="border border-accent bg-white px-3 text-sm font-semibold text-accent-ink hover:bg-cream disabled:opacity-50"
                 :disabled="descriptionMode && (!description.trim() || smartPending)">搜索</button>

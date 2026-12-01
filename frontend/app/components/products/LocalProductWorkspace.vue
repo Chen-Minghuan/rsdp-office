@@ -15,6 +15,16 @@ const busy = ref(false)
 const page = ref(1)
 const hasMore = ref(false)
 const search = ref('')
+const {
+  items: suggestionItems,
+  open: suggestionsOpen,
+  activeIndex: suggestionIndex,
+  schedule: scheduleSuggestions,
+  close: closeSuggestions,
+  reset: resetSuggestions,
+  move: moveSuggestion,
+  current: currentSuggestion,
+} = useCatalogSearchSuggestions()
 const mode = ref<'list' | 'edit' | 'excel'>('list')
 const error = ref('')
 const listError = ref('')
@@ -62,10 +72,34 @@ onMounted(async () => {
   else if (route.query.view === 'import' && canWrite.value) showExcel()
 })
 
-onBeforeUnmount(() => { listRequest++; capacityRequest++ })
+watch(search, (value) => {
+  if (!value.trim()) {
+    resetSuggestions()
+    return
+  }
+  scheduleSuggestions(value)
+}, { flush: 'sync' })
+onBeforeUnmount(() => { listRequest++; capacityRequest++; resetSuggestions() })
 
 function submitSearch() {
+  resetSuggestions()
   void load(1)
+}
+
+function selectSuggestion(value: string) {
+  search.value = value
+  submitSearch()
+}
+
+function submitActiveSuggestion() {
+  const value = currentSuggestion()
+  if (value) selectSuggestion(value)
+  else submitSearch()
+}
+
+function focusSuggestions() {
+  if (!search.value.trim()) return
+  scheduleSuggestions(search.value)
 }
 
 async function refreshCapacity() {
@@ -369,7 +403,12 @@ async function importTemplate() {
               <span class="relative block min-w-0 flex-1">
                 <AppIcon name="search" size="4" class="absolute left-3 top-3 text-muted" />
                 <input id="local-product-search" v-model="search" type="search" maxlength="120" placeholder="商品名称、厂内型号"
-                  class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm outline-none focus:border-accent">
+                  aria-autocomplete="list" aria-controls="catalog-suggestions" :aria-expanded="suggestionsOpen" class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm outline-none focus:border-accent"
+                  @focus="focusSuggestions" @blur="closeSuggestions" @keydown.enter.prevent="submitActiveSuggestion"
+                  @keydown.down.prevent="moveSuggestion(1)" @keydown.up.prevent="moveSuggestion(-1)"
+                  @keydown.esc="closeSuggestions">
+                <CatalogSearchSuggestions :items="suggestionItems" :open="suggestionsOpen"
+                  :active-index="suggestionIndex" :query="search" @select="selectSuggestion" @highlight="suggestionIndex = $event" />
               </span>
               <button type="submit" class="rounded-lg bg-bronze-dark px-4 py-2.5 text-sm font-semibold text-white">搜索</button>
             </div>

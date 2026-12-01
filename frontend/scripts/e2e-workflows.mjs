@@ -203,6 +203,12 @@ await context.route('**/api/v1/**', async route => {
       sharedUnavailable: false,
     })
   }
+  if (url.pathname === '/api/v1/products/browse/suggestions') {
+    const search = (url.searchParams.get('search') || '').toLowerCase()
+    const limit = Number(url.searchParams.get('limit') || 8)
+    const labels = includeLocalFixture ? [localProduct.name, localProduct.factoryModel] : []
+    return respond(labels.filter(label => !search || label.toLowerCase().includes(search)).slice(0, limit))
+  }
   if (url.pathname === '/api/v1/products/browse' && request.method() === 'GET') {
     if (catalogEnabled) catalogPageRequests++
     const localCatalog = includeLocalFixture ? [localCatalogRow()] : []
@@ -664,6 +670,38 @@ try {
   await sharedCard.waitFor()
   assert.equal(await productCards().count(), 20)
   const catalogSearch = page.getByLabel('搜索商品名称或编码')
+  await catalogSearch.fill('本地样品')
+  await page.getByRole('listbox').waitFor()
+  const enterRequest = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/v1/products/browse' && url.searchParams.get('search') === localProduct.name
+  })
+  await catalogSearch.press('Enter')
+  await enterRequest
+  await page.getByRole('listbox').waitFor({ state: 'hidden' })
+  await catalogSearch.fill('本地样品')
+  const suggestionButton = page.getByRole('listbox').getByRole('button', { name: localProduct.name, exact: true })
+  await suggestionButton.waitFor()
+  const suggestionBox = await suggestionButton.boundingBox()
+  assert.ok(suggestionBox)
+  await page.mouse.click(suggestionBox.x + suggestionBox.width / 2, suggestionBox.y + suggestionBox.height / 2)
+  await page.waitForURL(url => url.pathname === '/products')
+  await localCard.waitFor()
+  await page.waitForTimeout(250)
+  assert.equal(await page.getByRole('listbox').count(), 0, '选择联想词后下拉框应关闭')
+  await catalogSearch.fill('local-00')
+  const modelSuggestion = page.getByRole('listbox').getByRole('button', { name: localProduct.factoryModel, exact: true })
+  await modelSuggestion.waitFor()
+  const modelSearch = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/v1/products/browse' && url.searchParams.get('search') === localProduct.factoryModel
+  })
+  await modelSuggestion.click()
+  await modelSearch
+  await sharedCard.waitFor({ state: 'hidden' })
+  await localCard.waitFor()
+  assert.equal(await catalogSearch.inputValue(), localProduct.factoryModel)
+  assert.equal(await productCards().count(), 1, '点击型号推荐词后只显示该型号商品')
   await catalogSearch.fill('local-001')
   await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/products/browse'
@@ -975,6 +1013,12 @@ try {
   await localSearch.pressSequentially('样品', { delay: 20 })
   await page.waitForTimeout(400)
   assert.equal(localListRequests, localListRequestsBeforeTyping, '本地商品输入完成但未提交时不得刷新列表')
+  const localSuggestion = page.getByRole('listbox').getByRole('button', { name: localProduct.name, exact: true })
+  await localSuggestion.waitFor()
+  await localSuggestion.click()
+  await page.waitForTimeout(250)
+  assert.equal(localListRequests, localListRequestsBeforeTyping + 1, '选择联想词后只提交一次搜索')
+  assert.equal(await page.getByRole('listbox').count(), 0, '本地商品选择联想词后下拉框应关闭')
 
   await page.getByRole('link', { name: '导入记录', exact: true }).click()
   await heading('导入记录')
