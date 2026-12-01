@@ -1,5 +1,5 @@
 import type { SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
-import type { ZoneObject } from '~/types/office'
+import type { OfficeObject, ZoneObject } from '~/types/office'
 import { ringProblem, ringsOverlap, zoneRing } from './review'
 
 /**
@@ -29,19 +29,30 @@ export function isOutletKind(kind: SpatialFacilityKind): boolean {
   return kind === 'POWER_OUTLET' || kind === 'DATA_OUTLET'
 }
 
+/** 矩形实际边长：相邻边向量长度，旋转后的斜矩形同样成立。 */
+function rectEdgeLengthsMm(points: Array<[number, number]>): [number, number] | null {
+  if (points.length !== 4) return null
+  const width = Math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1])
+  const depth = Math.hypot(points[2][0] - points[1][0], points[2][1] - points[1][1])
+  return width > 1e-6 && depth > 1e-6 ? [width, depth] : null
+}
+
 /**
  * 电源/弱电角点等比缩放：锚定被拖角的对角，宽深同比例变化，两轴钳制在 50–600mm。
  * 输入/输出均为世界毫米（Y 向上）；非四顶点矩形返回 null。
  */
 export function scaleOutletRectMm(pointsMm: Array<[number, number]>, vertexIndex: number, targetMm: [number, number]): Array<[number, number]> | null {
   if (pointsMm.length !== 4 || vertexIndex < 0 || vertexIndex > 3) return null
-  const anchor = pointsMm[(vertexIndex + 2) % 4]
+  const anchorIndex = (vertexIndex + 2) % 4
+  const anchor = pointsMm[anchorIndex]
   const start = pointsMm[vertexIndex]
-  const width0 = Math.abs(start[0] - anchor[0]), depth0 = Math.abs(start[1] - anchor[1])
-  if (width0 < 1e-6 || depth0 < 1e-6) return null
+  // 钳制按锚点引出的两条邻边实际长度（rotateZone 后设施为斜矩形，对角线轴分量会退化，PR #41 评审）。
+  const edgeA = Math.hypot(pointsMm[(anchorIndex + 1) % 4][0] - anchor[0], pointsMm[(anchorIndex + 1) % 4][1] - anchor[1])
+  const edgeB = Math.hypot(pointsMm[(anchorIndex + 3) % 4][0] - anchor[0], pointsMm[(anchorIndex + 3) % 4][1] - anchor[1])
+  if (edgeA < 1e-6 || edgeB < 1e-6) return null
   const scale = Math.hypot(targetMm[0] - anchor[0], targetMm[1] - anchor[1]) / Math.hypot(start[0] - anchor[0], start[1] - anchor[1])
-  const minScale = FACILITY_POINT_MARKER_MIN_MM / Math.min(width0, depth0)
-  const maxScale = FACILITY_POINT_MARKER_MAX_MM / Math.max(width0, depth0)
+  const minScale = FACILITY_POINT_MARKER_MIN_MM / Math.min(edgeA, edgeB)
+  const maxScale = FACILITY_POINT_MARKER_MAX_MM / Math.max(edgeA, edgeB)
   const clamped = Math.min(Math.max(scale, minScale), maxScale)
   return pointsMm.map(([x, y]): [number, number] => [anchor[0] + (x - anchor[0]) * clamped, anchor[1] + (y - anchor[1]) * clamped])
 }
@@ -113,9 +124,9 @@ export function facilityProblem(zone: ZoneObject, facility: SpatialFacility): st
     const problem = ringProblem(points)
     if (problem) return label + problem
     if (isOutletKind(facility.kind)) {
-      const xs = points.map(point => point[0]), ys = points.map(point => point[1])
-      const width = Math.max(...xs) - Math.min(...xs), depth = Math.max(...ys) - Math.min(...ys)
-      if ([width, depth].some(value => value < FACILITY_POINT_MARKER_MIN_MM || value > FACILITY_POINT_MARKER_MAX_MM)) return `${label}占地边长需在 ${FACILITY_POINT_MARKER_MIN_MM}–${FACILITY_POINT_MARKER_MAX_MM} mm 之间`
+      // 按矩形实际边长校验：rotateZone 后设施随轮廓倾斜，轴对齐包围盒会把 500×500 误判为 707（PR #41 评审）。
+      const edges = rectEdgeLengthsMm(points)
+      if (edges && edges.some(value => value < FACILITY_POINT_MARKER_MIN_MM || value > FACILITY_POINT_MARKER_MAX_MM)) return `${label}占地边长需在 ${FACILITY_POINT_MARKER_MIN_MM}–${FACILITY_POINT_MARKER_MAX_MM} mm 之间`
     }
   }
   const space = zoneRing(zone)
@@ -163,6 +174,23 @@ export function facilityLayoutHints(zone: ZoneObject, targets: Array<{ id: strin
     }
   }
   return hints
+}
+
+/**
+ * 画布读取流程迁移（PR #41 评审）：旧版单点电源/弱电 → 同尺寸矩形，迁移逻辑复用 sanitizeFacilities。
+ * 返回发生迁移的空间 id（与 migrateLayoutExclusions 同一约定，供 store 失效排版确认并递增版本）。
+ */
+export function migrateLegacyPointOutlets(objects: OfficeObject[]): string[] {
+  const migrated: string[] = []
+  for (const object of objects) {
+    if (object.kind !== 'zone' || !object.facilities?.length) continue
+    const hasLegacy = object.facilities.some(facility =>
+      (facility.kind === 'POWER_OUTLET' || facility.kind === 'DATA_OUTLET') && (facility.shape === 'point' || facility.pointsMm?.length === 1))
+    if (!hasLegacy) continue
+    object.facilities = sanitizeFacilities(object.id, object.facilities)
+    migrated.push(object.id)
+  }
+  return migrated
 }
 
 /** 旧画布兼容：原始 JSON → 合法设施数组；缺失按空数组，畸形项跳过。 */

@@ -44,7 +44,7 @@ import type { LayoutChannel, LayoutPreferences, LayoutProposal } from '~/types/l
 import type { LayoutRegion, SpatialFacility, SpatialObstacle } from '~/types/spatial'
 import { migrateLegacyDoorClearances, migrateLayoutExclusions, obstacleRing } from '~/utils/spatial/obstacles'
 import { layoutRegionProblem, layoutRegionRing, measureLayoutRegionWallOffsets } from '~/utils/spatial/layoutRegions'
-import { facilityCanvasPoints, facilityProblem } from '~/utils/spatial/facilities'
+import { facilityCanvasPoints, facilityProblem, migrateLegacyPointOutlets } from '~/utils/spatial/facilities'
 import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedLayoutWarning } from '~/utils/layoutPlanning'
 import { mixedOfficeSeats, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
@@ -236,7 +236,7 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     }) as OfficeState & { chat?: unknown }
     delete parsed.chat
     parsed.files = singleDrawing(parsed.files, parsed.floorPlan?.sourceName)
-    const migratedZoneIds = [...new Set([...migrateLegacyDoorClearances(parsed.objects || []), ...migrateLayoutExclusions(parsed.objects || [])])]
+    const migratedZoneIds = [...new Set([...migrateLegacyDoorClearances(parsed.objects || []), ...migrateLayoutExclusions(parsed.objects || []), ...migrateLegacyPointOutlets(parsed.objects || [])])]
     if (migratedZoneIds.length) {
       parsed.canvasRevision = (parsed.canvasRevision || 0) + 1
       parsed.objects?.forEach(object => { if (object.kind === 'furniture' && migratedZoneIds.includes(object.zoneId)) object.layoutConfirmed = false })
@@ -372,7 +372,7 @@ export const useOfficeStore = defineStore('office', {
         this.apiReady = false
         this.combos = SAMPLE_COMBOS
       }
-      const migratedZoneIds = [...new Set([...migrateLegacyDoorClearances(this.objects), ...migrateLayoutExclusions(this.objects)])]
+      const migratedZoneIds = [...new Set([...migrateLegacyDoorClearances(this.objects), ...migrateLayoutExclusions(this.objects), ...migrateLegacyPointOutlets(this.objects)])]
       if (migratedZoneIds.length) {
         this.snapshotUndo()
         this.canvasRevision++

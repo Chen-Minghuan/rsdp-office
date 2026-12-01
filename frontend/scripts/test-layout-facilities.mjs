@@ -21,7 +21,7 @@ async function load(path) {
   return url
 }
 const facilities = await import(await load(new URL('../app/utils/spatial/facilities.ts', import.meta.url)))
-const { facilityLabel, facilityShape, facilityFootprintRing, facilityClearanceRing, facilityProblem, facilityLayoutHints, sanitizeFacilities, scaleOutletRectMm, isOutletKind, FACILITY_POINT_MARKER_MM, FACILITY_POINT_MARKER_MIN_MM, FACILITY_POINT_MARKER_MAX_MM } = facilities
+const { facilityLabel, facilityShape, facilityFootprintRing, facilityClearanceRing, facilityProblem, facilityLayoutHints, sanitizeFacilities, migrateLegacyPointOutlets, scaleOutletRectMm, isOutletKind, FACILITY_POINT_MARKER_MM, FACILITY_POINT_MARKER_MIN_MM, FACILITY_POINT_MARKER_MAX_MM } = facilities
 const { zoneMeasurements } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
 
 const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
@@ -159,7 +159,7 @@ const room = rect(0, 0, 9000, 6000)
   assert.equal(kept.shape, 'polygon')
 }
 
-console.log('layout-facilities: 8 groups of assertions passed')
+console.log('layout-facilities: 10 groups of assertions passed')
 
 // 8. 点位等比缩放：锚定对角、两轴同比例、50–600mm 钳制、非矩形返回 null。
 {
@@ -183,4 +183,59 @@ console.log('layout-facilities: 8 groups of assertions passed')
   assert.ok(Math.abs(mined[2][0] - mined[0][0]) >= FACILITY_POINT_MARKER_MIN_MM - 1e-6, '缩小钳制在下限')
   assert.ok(Math.abs(mined[2][1] - mined[0][1]) >= FACILITY_POINT_MARKER_MIN_MM - 1e-6, '两轴都不低于下限')
   assert.equal(scaleOutletRectMm([[1, 1], [2, 2]], 0, [3, 3]), null, '非四顶点矩形不缩放')
+}
+
+// 9. 旋转矩形（rotateZone 后设施随轮廓倾斜）：校验与缩放按实际边长，不按轴对齐包围盒（PR #41 评审）。
+{
+  const zone = makeZone(room)
+  const rotate45 = (ring) => {
+    const cx = ring.reduce((s, p) => s + p[0], 0) / ring.length
+    const cy = ring.reduce((s, p) => s + p[1], 0) / ring.length
+    const cos = Math.SQRT1_2, sin = Math.SQRT1_2
+    return ring.map(([x, y]) => [cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos])
+  }
+  // 500×500 旋转 45°：包围盒约 707，但实际边长 500，必须通过校验
+  assert.equal(facilityProblem(zone, makeFacility('POWER_OUTLET', rotate45(rect(1000, 1000, 500, 500)))), null, '旋转后按实际边长校验，不按包围盒误判')
+  // 700×700 旋转 45°：实际边长 700 超上限，仍须拒绝
+  assert.match(facilityProblem(zone, makeFacility('DATA_OUTLET', rotate45(rect(1000, 1000, 700, 700)))), /50.*600/, '旋转后实际边长超限仍拒绝')
+  // 200×200 旋转 45°（世界坐标）：角点等比缩放可用，锚定对角
+  const worldRotated = rotate45(rect(1000, 1000, 200, 200)).map(([x, y]) => [x, -y])
+  const anchor = worldRotated[0]
+  const start = worldRotated[2]
+  const target = [anchor[0] + (start[0] - anchor[0]) * 1.5, anchor[1] + (start[1] - anchor[1]) * 1.5]
+  const scaled = scaleOutletRectMm(worldRotated, 2, target)
+  assert.ok(scaled, '旋转矩形可拖角缩放（对角线轴分量为零也不退化）')
+  assert.deepEqual(scaled[0], anchor, '旋转缩放仍锚定对角')
+  const edge = (ring, a, b) => Math.hypot(ring[b][0] - ring[a][0], ring[b][1] - ring[a][1])
+  assert.ok(Math.abs(edge(scaled, 0, 1) - 300) < 1e-6 && Math.abs(edge(scaled, 1, 2) - 300) < 1e-6, '按 1.5 倍等比放大到 300×300')
+  // 钳制按实际边长：猛拖放大 → 边长钳到 600；缩到锚点 → 钳到 50
+  const maxed = scaleOutletRectMm(worldRotated, 2, [anchor[0] + 99999, anchor[1] + 99999])
+  assert.ok(Math.abs(edge(maxed, 0, 1) - 600) < 1e-6 && Math.abs(edge(maxed, 1, 2) - 600) < 1e-6, '放大钳制按实际边长 600')
+  const mined = scaleOutletRectMm(worldRotated, 2, anchor)
+  assert.ok(Math.abs(edge(mined, 0, 1) - 50) < 1e-6 && Math.abs(edge(mined, 1, 2) - 50) < 1e-6, '缩小钳制按实际边长 50')
+}
+
+// 10. 读取流程迁移（PR #41 评审：sanitize 此前无调用方，旧单点点位加载后无角点手柄）。
+{
+  const legacyZone = { id: 'Z-LEGACY', kind: 'zone', name: '旧空间', reviewUnit: 'mm', polygon: room,
+    facilities: [
+      { facilityId: 'OLD-P', kind: 'POWER_OUTLET', spaceId: 'Z-LEGACY', shape: 'point', pointsMm: [[1000, -1000]], sizeMm: { widthMm: 300, depthMm: 120 }, visible: true, source: 'MANUAL' },
+      { facilityId: 'NEW-P', kind: 'DATA_OUTLET', spaceId: 'Z-LEGACY', shape: 'polygon', pointsMm: world(rect(2000, 2000, 150, 150)), visible: true, source: 'MANUAL' },
+      { facilityId: 'SKIRT', kind: 'SKIRTING', spaceId: 'Z-LEGACY', shape: 'polyline', pointsMm: [[0, -100], [5000, -100]], visible: true, source: 'MANUAL' },
+    ] }
+  const freshZone = { id: 'Z-FRESH', kind: 'zone', name: '新空间', reviewUnit: 'mm', polygon: room,
+    facilities: [{ facilityId: 'FRESH-P', kind: 'POWER_OUTLET', spaceId: 'Z-FRESH', shape: 'polygon', pointsMm: world(rect(500, 500, 200, 200)), visible: true, source: 'MANUAL' }] }
+  const noFacilityZone = { id: 'Z-NONE', kind: 'zone', name: '无设施', reviewUnit: 'mm', polygon: room }
+  const objects = [legacyZone, freshZone, noFacilityZone]
+  const migrated = migrateLegacyPointOutlets(objects)
+  assert.deepEqual(migrated, ['Z-LEGACY'], '只报告发生迁移的空间')
+  const oldOutlet = legacyZone.facilities.find(f => f.facilityId === 'OLD-P')
+  assert.equal(oldOutlet.shape, 'polygon', '旧单点加载即迁移为占地矩形')
+  assert.equal(oldOutlet.pointsMm.length, 4)
+  assert.equal(Math.max(...oldOutlet.pointsMm.map(p => p[0])) - Math.min(...oldOutlet.pointsMm.map(p => p[0])), 300, '沿用旧标记宽度')
+  assert.equal(Math.max(...oldOutlet.pointsMm.map(p => p[1])) - Math.min(...oldOutlet.pointsMm.map(p => p[1])), 120, '沿用旧标记深度')
+  assert.equal(legacyZone.facilities.find(f => f.facilityId === 'NEW-P').pointsMm.length, 4, '新版矩形不受影响')
+  assert.equal(legacyZone.facilities.find(f => f.facilityId === 'SKIRT').pointsMm.length, 2, '踢脚线不受影响')
+  assert.equal(freshZone.facilities[0].pointsMm.length, 4, '全新数据不受影响')
+  assert.deepEqual(migrateLegacyPointOutlets(objects), [], '迁移幂等，二次执行为空')
 }

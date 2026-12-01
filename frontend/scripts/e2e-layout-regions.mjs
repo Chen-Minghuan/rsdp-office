@@ -379,8 +379,38 @@ try {
   await page.getByTestId('layout-region-panel').waitFor()
   await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id]').first().waitFor()
   await page.locator('svg[data-testid="spatial-facilities"] [data-facility-id]').first().waitFor()
+  // 17. PR #41 评审：旧版单点点位经读取流程迁移——加载即可编辑、保存并刷新保留
+  const legacySpot = await freeFraction([[0.5, 0.94], [0.06, 0.5], [0.94, 0.6]])
+  const legacyCenter = [Math.round(legacySpot[0] * 6000), Math.round(legacySpot[1] * 7200)]
+  const storageKey = await page.evaluate(() => Object.keys(localStorage).find(item => item.startsWith('rsdp-office-v01')))
+  await page.evaluate(([key, center]) => {
+    const state = JSON.parse(localStorage.getItem(key))
+    const zone = state.objects.find(item => item.id === 'ROOM-001')
+    zone.facilities = [...(zone.facilities || []), { facilityId: 'LEGACY-POINT', kind: 'DATA_OUTLET', spaceId: 'ROOM-001', shape: 'point', pointsMm: [[center[0], -center[1]]], sizeMm: { widthMm: 200, depthMm: 100 }, visible: true, source: 'MANUAL' }]
+    localStorage.setItem(key, JSON.stringify(state))
+  }, [storageKey, legacyCenter])
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.locator('svg[data-testid="spatial-facilities"] [data-facility-id="LEGACY-POINT"]').waitFor()
+  const migratedLegacy = (await facilities()).find(item => item.facilityId === 'LEGACY-POINT')
+  assert.equal(migratedLegacy.shape, 'polygon', '旧单点加载即迁移为占地矩形')
+  assert.equal(migratedLegacy.pointsMm.length, 4)
+  const legacyXs = migratedLegacy.pointsMm.map(point => point[0])
+  const legacyYs = migratedLegacy.pointsMm.map(point => point[1])
+  assert.equal(Math.max(...legacyXs) - Math.min(...legacyXs), 200, '迁移沿用旧标记宽度')
+  assert.equal(Math.max(...legacyYs) - Math.min(...legacyYs), 100, '迁移沿用旧标记深度')
+  await page.locator('svg[data-testid="spatial-facilities"] [data-facility-id="LEGACY-POINT"]').click()
+  await page.getByTestId('facility-vertex-2').waitFor()
+  assert.ok(await page.getByTestId('facility-vertex-0').count(), '迁移后选中出现四角缩放手柄')
+  await dragElement(page.getByTestId('facility-vertex-2'), 10, 8)
+  const editedLegacy = (await facilities()).find(item => item.facilityId === 'LEGACY-POINT')
+  assert.notDeepEqual(editedLegacy.pointsMm, migratedLegacy.pointsMm, '迁移后可拖角编辑并保存')
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.locator('svg[data-testid="spatial-facilities"] [data-facility-id="LEGACY-POINT"]').waitFor()
+  const persistedLegacy = (await facilities()).find(item => item.facilityId === 'LEGACY-POINT')
+  assert.equal(persistedLegacy.shape, 'polygon', '刷新后仍为迁移后的矩形')
+  assert.deepEqual(persistedLegacy.pointsMm, editedLegacy.pointsMm, '刷新后保留编辑结果')
   assert.deepEqual(errors, [])
-  console.log('布置区/设施标注 UI 通过：矩形与多边形绘制、设主、改名、启停、显隐、量测读数、移动、顶点编辑、删主升主、撤销、点位/踢脚线/消防设施标注、人工净空、删除、净面积不受影响与刷新恢复。使用模拟 API。')
+  console.log('布置区/设施标注 UI 通过：矩形与多边形绘制、设主、改名、启停、显隐、量测读数、移动、顶点编辑、删主升主、撤销、点位/踢脚线/消防设施标注、人工净空、删除、净面积不受影响、刷新恢复与旧单点点位迁移。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }
