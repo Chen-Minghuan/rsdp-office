@@ -40,9 +40,13 @@ const specifications = computed(() => (product.value?.variants ?? []).map(varian
   packageCount: variant.packageCount,
   packageVolumeCbm: variant.packageVolumeCbm,
   grossWeight: variant.grossWeight,
-  referencePrice: variant.retailPrice,
+  referencePrice: variant.status === 'active' ? variant.retailPrice ?? product.value?.retailPrice ?? null : null,
   status: variant.status,
 })))
+const displayPrice = computed(() => {
+  const specification = specifications.value.find(variant => variant.id === selectedVariantId.value)
+  return specification ? specification.referencePrice : product.value?.retailPrice
+})
 
 async function loadProduct() {
   isLoading.value = true
@@ -90,8 +94,8 @@ onMounted(loadProduct)
       <span class="border border-accent-line bg-accent-tint px-2 py-1 text-xs font-semibold text-accent-ink">RSDP 商品</span>
       <span v-if="product.status === 'active'" class="bg-green/10 px-2 py-1 text-xs font-semibold text-green">在售</span>
     </template>
-    <template v-if="product?.retailPrice != null" #price>
-      <span class="text-lg font-bold text-accent-ink tabular-nums sm:text-xl">{{ formatPrice(product.retailPrice) }}</span>
+    <template v-if="displayPrice != null" #price>
+      <span class="text-lg font-bold text-accent-ink tabular-nums sm:text-xl" aria-live="polite">{{ formatPrice(displayPrice) }}</span>
     </template>
     <template v-if="product" #facts>
       <div class="min-w-0">

@@ -236,7 +236,7 @@ await context.route('**/api/v1/**', async route => {
     })), variants: [
       { variantId: 'STRUCTURED', displayName: '默认规格', dimensionsText: '1200 × 600 × 450 mm', materialCode: 'PB',
         packageCount: 2, packageVolumeCbm: 0.36, grossWeight: 18, status: 'active' },
-      { variantId: 'SUPPLIER', displayName: '供应商规格', sizeText: '供应商尺寸原文', dimensionsText: '1400 × 600 mm', status: 'active' },
+      { variantId: 'SUPPLIER', displayName: '供应商规格', sizeText: '供应商尺寸原文', dimensionsText: '1400 × 600 mm', status: 'active', retailPrice: 1360 },
     ] })
   }
   const projectFavoriteIdsMatch = url.pathname.match(/^\/api\/v1\/office\/projects\/([^/]+)\/favorites\/product-ids$/)
@@ -798,14 +798,18 @@ try {
   await page.getByRole('link', { name: '查看简约办公桌 2详情' }).first().click()
   await heading('简约办公桌 2')
   await page.getByText('在售', { exact: true }).waitFor()
-  await page.getByText('¥ 1,080.00', { exact: true }).waitFor()
+  const sharedInfo = page.getByRole('region', { name: '商品资料', exact: true })
+  await sharedInfo.getByText('¥ 1,080.00', { exact: true }).waitFor()
   const sharedSpecs = page.getByRole('region', { name: '商品规格', exact: true })
+  await sharedSpecs.getByText('¥ 1,080.00', { exact: true }).waitFor()
   const sharedDimensions = sharedSpecs.getByTestId('catalog-product-dimensions')
   assert.equal(await sharedDimensions.innerText(), '1200 × 600 × 450 mm')
   for (const value of ['白蜡木', '包数', '体积（CBM）', '0.36', '重量（原表值）', '18', '有效']) {
     await sharedSpecs.getByText(value, { exact: true }).waitFor()
   }
   await sharedSpecs.getByRole('combobox', { name: '选择规格' }).selectOption('SUPPLIER')
+  await sharedInfo.getByText('¥ 1,360.00', { exact: true }).waitFor()
+  await sharedSpecs.getByText('¥ 1,360.00', { exact: true }).waitFor()
   assert.equal(await sharedDimensions.innerText(), '供应商尺寸原文')
   assert.equal(await sharedSpecs.getByText('包数', { exact: true }).count(), 0)
   assert.equal(await sharedSpecs.getByText('见商品资料', { exact: true }).count(), 0, '规格缺少材质时直接回落商品材质')

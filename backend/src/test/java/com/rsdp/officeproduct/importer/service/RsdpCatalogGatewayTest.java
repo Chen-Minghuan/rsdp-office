@@ -184,7 +184,7 @@ class RsdpCatalogGatewayTest {
         variants.addObject().put("variantId", "MM").put("dimensions", """
             {"w":1200,"d":600,"h":450,"unit":"mm"}
             """);
-        variants.addObject().put("variantId", "CM").put("sizeText", "供应商尺寸原文").put("dimensions", """
+        variants.addObject().put("variantId", "CM").put("retailPrice", 1390).put("sizeText", "供应商尺寸原文").put("dimensions", """
             {"widthCm":120.05,"depthCm":60,"unit":"cm"}
             """);
         variants.addObject().put("variantId", "PARTIAL").put("dimensions", """
@@ -193,7 +193,7 @@ class RsdpCatalogGatewayTest {
         variants.addObject().put("variantId", "INVALID").put("dimensions", """
             {"w":1200,"d":600,"unit":"unknown"}
             """);
-        variants.addObject().put("variantId", "MISSING").put("status", "inactive");
+        variants.addObject().put("variantId", "MISSING").put("status", "inactive").put("retailPrice", 1590);
         when(client.get("/api/v1/products/RSPU-DETAIL/variants")).thenReturn(variants);
 
         var detail = gateway.getProductDetail("RSPU-DETAIL").getVariants();
@@ -202,6 +202,7 @@ class RsdpCatalogGatewayTest {
         assertNull(detail.get(0).getSizeText());
         assertEquals("1200.5 × 600 mm", detail.get(1).getDimensionsText());
         assertEquals("供应商尺寸原文", detail.get(1).getSizeText());
+        assertEquals(new BigDecimal("1390"), detail.get(1).getRetailPrice());
         assertEquals("宽 1200 × 高 450 mm", detail.get(2).getDimensionsText());
         assertNull(detail.get(3).getDimensionsText());
         assertNull(detail.get(4).getDimensionsText());
