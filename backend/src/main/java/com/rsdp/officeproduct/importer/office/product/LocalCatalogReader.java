@@ -54,6 +54,52 @@ public class LocalCatalogReader {
             select 1 from office_product_variant v where v.workspace_id = p.workspace_id
                 and v.product_id = p.product_id and v.active and btrim(v.color_text) = :color))
         """;
+    // 普通商品库搜索：编码/型号/分类精确与前缀优先，名称/型号保留连续包含。
+    // 短名一两个错字会把 trigram 相似度压到 0.1~0.25，因此按词长放宽阈值：
+    // 2-3 字 0.3，4-6 字 0.1；7 字以上保持 0.3，并保留可索引的 % 判定。
+    // 扩展对象固定位于 public，查询显式限定，避免独立 schema 连接的 search_path 不含 public 时失效。
+    private static final String BROWSE_MATCH = """
+        (:search = '' or office_local_search_normalize(p.factory_code) = office_local_search_normalize(:search)
+                      or office_local_search_normalize(p.factory_model) = office_local_search_normalize(:search)
+                      or office_local_search_normalize(p.name) = office_local_search_normalize(:search)
+                      or office_local_search_normalize(p.category_code) = office_local_search_normalize(:search)
+                      or starts_with(office_local_search_normalize(p.factory_code), office_local_search_normalize(:search))
+                      or starts_with(office_local_search_normalize(p.factory_model), office_local_search_normalize(:search))
+                      or starts_with(office_local_search_normalize(p.name), office_local_search_normalize(:search))
+                      or starts_with(office_local_search_normalize(p.category_code), office_local_search_normalize(:search))
+                      or strpos(office_local_search_normalize(p.name), office_local_search_normalize(:search)) > 0
+                      or strpos(office_local_search_normalize(p.factory_model), office_local_search_normalize(:search)) > 0
+                      or (length(office_local_search_normalize(:search)) between 2 and 6
+                          and greatest(public.similarity(office_local_search_normalize(p.name), office_local_search_normalize(:search)),
+                                       public.similarity(office_local_search_normalize(p.factory_model), office_local_search_normalize(:search)))
+                              >= case when length(office_local_search_normalize(:search)) <= 3 then 0.3 else 0.1 end)
+                      or (length(office_local_search_normalize(:search)) >= 7
+                          and (office_local_search_normalize(p.name) operator(public.%) office_local_search_normalize(:search)
+                               or office_local_search_normalize(p.factory_model) operator(public.%) office_local_search_normalize(:search))
+                          and (public.similarity(office_local_search_normalize(p.name), office_local_search_normalize(:search)) >= 0.3
+                               or public.similarity(office_local_search_normalize(p.factory_model), office_local_search_normalize(:search)) >= 0.3)))
+        and (:category = '' or p.category_code = :category)
+        and (:color = '' or exists (
+            select 1 from office_product_variant v where v.workspace_id = p.workspace_id
+                and v.product_id = p.product_id and v.active and btrim(v.color_text) = :color))
+        """;
+    private static final String BROWSE_MATCH_TIER = """
+        case when office_local_search_normalize(p.factory_code) = office_local_search_normalize(:search)
+                  or office_local_search_normalize(p.factory_model) = office_local_search_normalize(:search)
+                  or office_local_search_normalize(p.category_code) = office_local_search_normalize(:search) then 50
+             when office_local_search_normalize(p.name) = office_local_search_normalize(:search) then 45
+             when starts_with(office_local_search_normalize(p.factory_code), office_local_search_normalize(:search))
+                  or starts_with(office_local_search_normalize(p.factory_model), office_local_search_normalize(:search))
+                  or starts_with(office_local_search_normalize(p.name), office_local_search_normalize(:search))
+                  or starts_with(office_local_search_normalize(p.category_code), office_local_search_normalize(:search)) then 40
+             when strpos(office_local_search_normalize(p.name), office_local_search_normalize(:search)) > 0
+                  or strpos(office_local_search_normalize(p.factory_model), office_local_search_normalize(:search)) > 0 then 30
+             else 20 end
+        """;
+    private static final String BROWSE_SIMILARITY = """
+        greatest(public.similarity(office_local_search_normalize(p.name), office_local_search_normalize(:search)),
+                 public.similarity(office_local_search_normalize(p.factory_model), office_local_search_normalize(:search)))
+        """;
     private static final String KEYWORD_RANK = """
         case when :text = '' then 0
              when lower(p.name) = lower(:text) or lower(p.factory_model) = lower(:text) then 2
@@ -118,6 +164,63 @@ public class LocalCatalogReader {
         return jdbc.query(CATALOG_ROWS + " and " + MATCH + " order by p.updated_at desc, p.product_id limit :limit offset :offset",
             parameters(workspace, search, category, color).addValue("offset", offset).addValue("limit", limit),
             CATALOG_ITEM);
+    }
+
+    public Counts browseCounts(String workspace, String search, String category, String color) {
+        return jdbc.queryForObject("select count(*), count(*) filter (where " + BROWSE_MATCH + ")"
+                + " from office_product p where p.workspace_id = :workspace",
+            parameters(workspace, search, category, color), (r, i) -> new Counts(r.getLong(1), r.getLong(2)));
+    }
+
+    public List<CatalogItem> browseRows(String workspace, String search, String category, String color, long offset, int limit) {
+        String sql = "with ranked as materialized (select " + CATALOG_COLUMNS + ", p.updated_at, "
+            + BROWSE_MATCH_TIER + " as match_tier, " + BROWSE_SIMILARITY + " as similarity_score "
+            + CATALOG_FROM + " and " + BROWSE_MATCH + """
+            ) select * from ranked
+            order by case when :search = '' then 0 else match_tier end desc,
+                case when :search = '' then 0 else similarity_score end desc,
+                updated_at desc, product_id limit :limit offset :offset
+            """;
+        return jdbc.query(sql, parameters(workspace, search, category, color).addValue("offset", offset).addValue("limit", limit),
+            CATALOG_ITEM);
+    }
+
+    /** 普通商品库的本地联想词：名称、型号、厂内编码，按精确/前缀/相似度和更新时间稳定取前 N 条。 */
+    public List<String> suggestions(String workspace, String search, String category, String color, int limit) {
+        return jdbc.queryForList("""
+            with scoped as (
+                select labels.label, p.updated_at
+                from office_product p
+                cross join lateral (values (p.name), (p.factory_model), (p.factory_code)) as labels(label)
+                where p.workspace_id = :workspace
+                  and (:category = '' or p.category_code = :category)
+                  and (:color = '' or exists (
+                      select 1 from office_product_variant v where v.workspace_id = p.workspace_id
+                          and v.product_id = p.product_id and v.active and btrim(v.color_text) = :color))
+            ), q as (select office_local_search_normalize(:search) as value)
+            select min(label) as label
+            from scoped, q
+            where label is not null and btrim(label) <> ''
+              and (q.value = ''
+                   or office_local_search_normalize(label) = q.value
+                   or starts_with(office_local_search_normalize(label), q.value)
+                   or strpos(office_local_search_normalize(label), q.value) > 0
+                   or (length(q.value) between 2 and 6
+                       and public.similarity(office_local_search_normalize(label), q.value)
+                           >= case when length(q.value) <= 3 then 0.3 else 0.1 end)
+                   or (length(q.value) >= 7
+                       and office_local_search_normalize(label) operator(public.%) q.value
+                       and public.similarity(office_local_search_normalize(label), q.value) >= 0.3))
+            group by office_local_search_normalize(label), q.value
+            order by case when q.value <> '' and office_local_search_normalize(label) = q.value then 0
+                          when q.value <> '' and starts_with(office_local_search_normalize(label), q.value) then 1
+                          when q.value <> '' and strpos(office_local_search_normalize(label), q.value) > 0 then 2
+                          else 3 end,
+                     case when q.value = '' then 0 else length(min(label)) end,
+                     max(updated_at) desc,
+                     min(label)
+            limit :limit
+            """, parameters(workspace, search, category, color).addValue("limit", limit), String.class);
     }
 
     public List<CatalogItem> findByIds(String workspace, Collection<String> ids) {
