@@ -47,6 +47,7 @@ export interface BundleDisplayItem extends BundleItem {
   name: string | null
   variant: string | null
   imageUrl?: string | null
+  unitPrice?: number | null
 }
 
 export interface ProductBundle {

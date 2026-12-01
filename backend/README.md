@@ -115,7 +115,7 @@ password: postgres
 
 ## 空间模板迁移与接口
 
-空间模板使用独立的 `office_space_template` 表。已有数据库须显式迁移，应用启动的 `schema.sql` 不代替此操作。当前本地 Docker 环境可在仓库根目录执行：
+空间模板使用独立的 `office_space_template` 表。应用启动由 `SchemaInitializer` 自动执行 `V20261014__spatial_scene_initial.sql` 和 `V20261015__space_template.sql`，新库及已有但缺表的数据库都会补齐，迁移可安全重放。需要单独运维时，本地 Docker 环境仍可在仓库根目录手工执行空间模板迁移：
 
 ```bash
 docker exec -i office-postgres psql -v ON_ERROR_STOP=1 -U postgres -d office < backend/src/main/resources/db/migrations/V20261015__space_template.sql

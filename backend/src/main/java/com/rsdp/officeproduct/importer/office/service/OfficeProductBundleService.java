@@ -92,13 +92,14 @@ public class OfficeProductBundleService {
                 detail = catalog.local(LocalProductReference.productId(item.rspuId()));
             } catch (BusinessException | AccessDeniedException unavailable) {
                 if (previous == null) throw unavailable;
-                return new SavedItem(item.rspuId(), item.variantId(), item.quantity(), null, null, null, false);
+                return new SavedItem(item.rspuId(), item.variantId(), item.quantity(), null, null, null, false, null);
             }
             var variant = detail.variants().stream().filter(row -> item.variantId().equals(row.id())).findFirst().orElse(null);
             if (variant == null && previous == null) throw unavailableItem();
             String image = detail.images().isEmpty() ? null : LocalProductReference.imagePath(detail.images().get(0).id());
             return new SavedItem(item.rspuId(), item.variantId(), item.quantity(), detail.product().name(),
-                variant == null ? previous.variant() : variant.name(), image, variant != null);
+                variant == null ? previous.variant() : variant.name(), image, variant != null,
+                variant == null ? null : variant.referencePrice());
         }
         OfficeProductDto product;
         try {
@@ -109,9 +110,11 @@ public class OfficeProductBundleService {
         }
         if (product == null) {
             if (previous == null) throw unavailableItem();
-            return new SavedItem(item.rspuId(), item.variantId(), item.quantity(), previous.name(), previous.variant(), previous.imageUrl(), false);
+            return new SavedItem(item.rspuId(), item.variantId(), item.quantity(), previous.name(), previous.variant(), previous.imageUrl(), false, null);
         }
-        return new SavedItem(item.rspuId(), item.variantId(), item.quantity(), product.getName(), product.getVariant(), product.getImageUrl(), true);
+        var price = product.getPrice();
+        return new SavedItem(item.rspuId(), item.variantId(), item.quantity(), product.getName(), product.getVariant(), product.getImageUrl(),
+            true, price != null && price.signum() > 0 ? price : null);
     }
 
     private BusinessException unavailableItem() {
@@ -155,7 +158,10 @@ public class OfficeProductBundleService {
     }
 
     private String encode(List<SavedItem> items) {
-        try { return json.writeValueAsString(items); }
+        // 展示价随目录变化，每次读取时解析，不写入组合快照。
+        var snapshots = items.stream().map(item -> new SavedItem(item.rspuId(), item.variantId(), item.quantity(),
+            item.name(), item.variant(), item.imageUrl(), item.available(), null)).toList();
+        try { return json.writeValueAsString(snapshots); }
         catch (JsonProcessingException error) { throw new BusinessException("无法保存商品组合"); }
     }
 }

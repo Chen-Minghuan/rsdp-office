@@ -5,6 +5,10 @@ import { projectBenchPath, projectDrawingRoute, projectOverviewRoute } from '~/u
 
 const SELECTION_KEY = 'rsdp-office-workspace-v1'
 let activeFloorTransition: { floorId: string, completion: Promise<void> } | null = null
+// 删除 API 在途期间的楼层 ID：这段时间楼层仍在列表中，但即将移除，新切换不得进入。
+const pendingFloorDeletions = new Set<string>()
+// 项目列表在本地增删改后递增；先于这些修改发出的列表重取响应不得覆盖本地结果。
+let projectListVersion = 0
 
 function selectionStorageKey() {
   return authEnabled ? `${SELECTION_KEY}:${useAuth().storageScope.value}` : SELECTION_KEY
@@ -92,18 +96,20 @@ export const useWorkspaceStore = defineStore('workspace', {
     // 派生字段（区域进度）只能由列表接口给出；进入工作台列表时静默重取，
     // 保留现有数据避免闪烁，不触碰 office 画布状态。首次加载仍由 init() 负责。
     // 重取请求发出后人工保存的阶段以 statusOverrides 为准，不被迟到的旧响应覆盖。
+    // 请求发出后发生的本地增删改会递增 projectListVersion，使本次响应整体失效。
     async refreshProjects() {
       if (!this.initialized || this.loading) return
       this.loading = true
       const scope = useAuth().storageScope.value
       const requestedAt = Date.now()
+      const version = projectListVersion
       try {
         const projects = await useWorkspaceApi().listProjects()
-        if (scope !== useAuth().storageScope.value) return
+        if (scope !== useAuth().storageScope.value || version !== projectListVersion) return
         this.projects = this.withStatusOverrides(projects, requestedAt)
         this.error = ''
       } catch (error) {
-        if (scope === useAuth().storageScope.value) this.error = error instanceof Error ? error.message : '项目列表暂时不可用'
+        if (scope === useAuth().storageScope.value && version === projectListVersion) this.error = error instanceof Error ? error.message : '项目列表暂时不可用'
       } finally {
         if (scope === useAuth().storageScope.value) this.loading = false
       }
@@ -123,7 +129,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     },
     async activateFloor(floorId: string, openDrawing = false) {
       const floor = this.projects.flatMap(project => project.floors).find(item => item.floorId === floorId)
-      if (!floor) return
+      if (!floor || pendingFloorDeletions.has(floorId)) return
       const router = useRouter()
       const sourceRoute = router.currentRoute.value
       const office = useOfficeStore()
@@ -181,6 +187,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     async createProject(payload: CreateProjectRequest) {
       const project = await useWorkspaceApi().createProject(payload)
       this.projects = [...this.projects, project]
+      projectListVersion++
       this.rememberSelection()
       await this.activateFloor(project.floors[0]!.floorId, true)
       return project
@@ -188,8 +195,12 @@ export const useWorkspaceStore = defineStore('workspace', {
     async addFloor(floorName: string) {
       if (!this.currentProject) throw new Error('请先选择项目')
       const floor = await useWorkspaceApi().addFloor(this.currentProject.projectId, floorName)
-      this.currentProject.floors.push(floor)
-      this.currentProject.floors.sort((a, b) => a.sortOrder - b.sortOrder)
+      const project = this.projects.find(item => item.projectId === floor.projectId)
+      if (project) {
+        project.floors.push(floor)
+        project.floors.sort((a, b) => a.sortOrder - b.sortOrder)
+      }
+      projectListVersion++
       this.collapsedProjectIds = this.collapsedProjectIds.filter(id => id !== this.currentProjectId)
       await this.activateFloor(floor.floorId, true)
       return floor
@@ -203,6 +214,31 @@ export const useWorkspaceStore = defineStore('workspace', {
       const updated = await useWorkspaceApi().updateFloor(projectId, floorId, floorName)
       const floor = this.projects.find(project => project.projectId === projectId)?.floors.find(item => item.floorId === floorId)
       if (floor) Object.assign(floor, updated)
+    },
+    async deleteFloor(floorId: string) {
+      const target = this.projects.find(item => item.floors.some(floor => floor.floorId === floorId))
+      if (!target) throw new Error('楼层不存在')
+      const projectId = target.projectId
+      // 目标楼层存在在途切换时先等其落定：activateFloor 会提前设置 currentFloorId，
+      // 不等的话切换仍会继续加载即将删除的楼层，且接管切换会被 switching 短路。
+      if (activeFloorTransition?.floorId === floorId) await activeFloorTransition.completion
+      pendingFloorDeletions.add(floorId)
+      try {
+        await useWorkspaceApi().deleteFloor(projectId, floorId)
+      } finally {
+        pendingFloorDeletions.delete(floorId)
+      }
+      // await 期间列表可能已被重取整体替换：重新查找当前对象再修改，并使在途响应失效。
+      const project = this.projects.find(item => item.projectId === projectId)
+      if (project) project.floors = project.floors.filter(floor => floor.floorId !== floorId)
+      projectListVersion++
+      // 浏览器侧残留的草稿与图纸缓存尽力清理，失败不阻塞删除。
+      void clearFloorClientData(floorId)
+      if (this.currentFloorId !== floorId) return
+      // 删除的是当前激活楼层：重置画布并切换到同项目剩余楼层（后端保证至少保留一个）。
+      useOfficeStore().$reset()
+      const nextFloor = this.projects.find(item => item.projectId === projectId)?.floors[0]
+      if (nextFloor) await this.activateFloor(nextFloor.floorId)
     },
     async updateProjectDetails(projectName: string, floors: Array<{ floorId: string; floorName: string }>) {
       if (!this.currentProject) throw new Error('请先选择项目')
