@@ -174,7 +174,7 @@ public class ProductCatalogBrowseService {
                 offset += to - from;
                 if (to < size) break;
             }
-            return new SharedWindow(seed.total(), seed.catalogTotal(), false, rows);
+            return new SharedWindow(seed.total(), seed.activeTotal(), false, rows);
         } catch (BusinessException | AccessDeniedException error) {
             return SharedWindow.empty(true);
         }

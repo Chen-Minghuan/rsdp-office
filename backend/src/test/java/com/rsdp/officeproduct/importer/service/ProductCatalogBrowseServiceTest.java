@@ -4,6 +4,7 @@ import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.dto.request.CatalogProductPageRequest;
 import com.rsdp.officeproduct.importer.dto.response.ProductDetailDto;
+import com.rsdp.officeproduct.importer.dto.response.CatalogFacetsDto;
 import com.rsdp.officeproduct.importer.dto.response.CatalogProductPageDto;
 import com.rsdp.officeproduct.importer.dto.response.ProductListItemDto;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
@@ -51,7 +52,7 @@ class ProductCatalogBrowseServiceTest {
             List<ProductListItemDto> rows = IntStream.range(from, Math.min(sharedCount, from + size))
                 .mapToObj(this::sharedRow).toList();
             return new CatalogProductPageDto(sharedCount, sharedCount, sharedCount, page, size, rows,
-                com.rsdp.officeproduct.importer.dto.response.CatalogFacetsDto.empty());
+                CatalogFacetsDto.empty());
         });
 
         List<String> expected = new ArrayList<>();
@@ -67,6 +68,29 @@ class ProductCatalogBrowseServiceTest {
                 .containsExactlyElementsOf(expected.subList(offset, Math.min(expected.size(), offset + size)));
         }
         assertThat(service.page(expected.size() / size + 2, size, "", "", "", new CatalogProductPageRequest(), "").rows()).isEmpty();
+    }
+
+    @Test
+    void plainCatalogCountsOnlyActiveProductsAcrossKeywordSearches() {
+        seedLocal(0);
+        when(local.counts("WORKSPACE", "会议", "", "")).thenReturn(new LocalCatalogReader.Counts(0, 0));
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        var first = sharedRow(0);
+        var second = sharedRow(1);
+        when(rsdp.pageProducts("full", 1, 20, "", "active", null)).thenReturn(
+            new CatalogProductPageDto(2, 3, 2, 1, 20, List.of(first, second), CatalogFacetsDto.empty()));
+        when(rsdp.pageProducts("full", 1, 20, "会议", "active", null)).thenReturn(
+            new CatalogProductPageDto(1, 3, 2, 1, 20, List.of(first), CatalogFacetsDto.empty()));
+
+        var catalog = service.page(1, 20, "", "", "", new CatalogProductPageRequest(), "");
+        var matches = service.page(1, 20, "会议", "", "", new CatalogProductPageRequest(), "");
+
+        assertThat(catalog.total()).isEqualTo(2);
+        assertThat(catalog.catalogTotal()).isEqualTo(2);
+        assertThat(catalog.rows()).hasSize(2);
+        assertThat(matches.total()).isEqualTo(1);
+        assertThat(matches.catalogTotal()).isEqualTo(2);
+        assertThat(matches.rows()).extracting(row -> row.shared().getRspuId()).containsExactly("shared-0");
     }
 
     @Test

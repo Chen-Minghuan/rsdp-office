@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.auth.AuthService;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.SchemaInitializer;
+import com.rsdp.officeproduct.importer.dto.response.ProductDetailDto;
 import com.rsdp.officeproduct.importer.dto.response.ProductListItemDto;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.mapper.OfficeUserMapper;
@@ -164,6 +165,10 @@ class LocalFavoritePostgresTest {
         var publicItem = new ProductListItemDto();
         publicItem.setRspuId("RSPU-PUBLIC");
         when(gateway.inView("RSPU-PUBLIC", "full")).thenReturn(true);
+        var publicDetail = new ProductDetailDto();
+        publicDetail.setRspuId("RSPU-PUBLIC");
+        publicDetail.setStatus("active");
+        when(gateway.getProductDetail("RSPU-PUBLIC")).thenReturn(publicDetail);
         when(gateway.listProducts("full")).thenReturn(List.of(publicItem));
         personal.saveProductFolders("RSPU-PUBLIC", List.of(folder));
         assertEquals(2, personal.listFavoriteItems(folder).size());
@@ -178,6 +183,7 @@ class LocalFavoritePostgresTest {
         assertEquals(mixed, bundles.list().get(0));
 
         verifyReferencePrice(local, member);
+        verifyNewProductIsVisibleImmediatelyAfterSave(local, member);
 
         member.setWorkspaceId("WORKSPACE-B");
         when(shared.resolveViewMode()).thenReturn("none");
@@ -191,6 +197,24 @@ class LocalFavoritePostgresTest {
         assertThrows(BusinessException.class, () -> bundles.save("NEW-BUNDLE", new Save("新增不可见商品", 0, List.of(localItem))));
         assertNull(bundles.list().get(0).items().get(0).name());
         assertNull(bundles.list().get(0).items().get(0).variant());
+    }
+
+    private void verifyNewProductIsVisibleImmediatelyAfterSave(LocalProductService local, OfficeUser member) {
+        var variant = new Variant(null, "标准规格", BigDecimal.valueOf(1200), BigDecimal.valueOf(600),
+            null, null, null, null, BigDecimal.valueOf(500));
+        var product = new Input(null, null, "新商品", "TB", null, "MODEL-NEW", List.of(variant), List.of());
+        member.setProductEntryEnabled(true);
+        String productId;
+        try {
+            productId = local.save(new SaveRequest(UUID.randomUUID(), List.of(product), null)).getFirst().id();
+        } finally {
+            member.setProductEntryEnabled(false);
+        }
+
+        var catalog = local.list(1, "MODEL-NEW");
+        assertFalse(catalog.canWrite());
+        assertEquals(List.of(productId), catalog.products().stream().map(row -> row.id()).toList());
+        assertEquals("标准规格", local.detail(productId).variants().getFirst().name());
     }
 
     private void verifyReferencePrice(LocalProductService local, OfficeUser member) {

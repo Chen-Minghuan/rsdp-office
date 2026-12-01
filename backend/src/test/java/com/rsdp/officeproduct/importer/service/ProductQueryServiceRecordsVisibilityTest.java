@@ -1,5 +1,6 @@
 package com.rsdp.officeproduct.importer.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.dto.response.ProductDetailDto;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.product.LocalProductService;
@@ -22,6 +23,7 @@ class ProductQueryServiceRecordsVisibilityTest {
     private static final LocalDateTime CREATED = LocalDateTime.of(2026, 11, 20, 9, 30);
     private static final LocalDateTime UPDATED = LocalDateTime.of(2026, 11, 26, 15, 0);
 
+    private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final RsdpCatalogGateway gateway = mock(RsdpCatalogGateway.class);
     private final SharedCatalogService shared = mock(SharedCatalogService.class);
     private final OfficeCatalogAccess access = mock(OfficeCatalogAccess.class);
@@ -53,7 +55,19 @@ class ProductQueryServiceRecordsVisibilityTest {
 
         assertThat(result.getCreatedAt()).isEqualTo(visible ? CREATED : null);
         assertThat(result.getUpdatedAt()).isEqualTo(visible ? UPDATED : null);
-        assertThat(result.getDeletedAt()).isNull();
+        assertThat(result.getDeletedAt()).isEqualTo(visible ? UPDATED : null);
+        assertThat(result.getVariants()).singleElement().satisfies(variant -> {
+            assertThat(variant.getCreatedAt()).isEqualTo(visible ? CREATED : null);
+            assertThat(variant.getUpdatedAt()).isEqualTo(visible ? UPDATED : null);
+        });
+        assertThat(result.getImages()).singleElement().satisfies(image ->
+            assertThat(image.getCreatedAt()).isEqualTo(visible ? CREATED : null));
+        if (!visible) {
+            var body = json.valueToTree(result);
+            assertThat(body.at("/variants/0/createdAt").isMissingNode() || body.at("/variants/0/createdAt").isNull()).isTrue();
+            assertThat(body.at("/variants/0/updatedAt").isMissingNode() || body.at("/variants/0/updatedAt").isNull()).isTrue();
+            assertThat(body.at("/images/0/createdAt").isMissingNode() || body.at("/images/0/createdAt").isNull()).isTrue();
+        }
         assertThat(result.getProductName()).isEqualTo("茶水柜");
     }
 
@@ -74,6 +88,18 @@ class ProductQueryServiceRecordsVisibilityTest {
         dto.setProductName("茶水柜");
         dto.setCreatedAt(CREATED);
         dto.setUpdatedAt(UPDATED);
+        dto.setDeletedAt(UPDATED);
+
+        var variant = new ProductDetailDto.Variant();
+        variant.setVariantId("VAR-1");
+        variant.setCreatedAt(CREATED);
+        variant.setUpdatedAt(UPDATED);
+        dto.getVariants().add(variant);
+
+        var image = new ProductDetailDto.Image();
+        image.setImageId("IMG-1");
+        image.setCreatedAt(CREATED);
+        dto.getImages().add(image);
         return dto;
     }
 }

@@ -82,8 +82,8 @@ export interface ProductVariant {
   materialCode: string | null
   materialText: string | null
   status: string
-  createdAt: string
-  updatedAt: string
+  createdAt: string | null
+  updatedAt: string | null
 }
 
 export interface ProductImage {
@@ -96,7 +96,7 @@ export interface ProductImage {
   width: number | null
   height: number | null
   format: string | null
-  createdAt: string
+  createdAt: string | null
 }
 
 export interface ProductDetail {
@@ -114,8 +114,8 @@ export interface ProductDetail {
   primaryImageUrl: string | null
   detailImageUrls: string | null
   status: string | null
-  createdAt: string
-  updatedAt: string
+  createdAt: string | null
+  updatedAt: string | null
   deletedAt: string | null
   variants: ProductVariant[]
   images: ProductImage[]

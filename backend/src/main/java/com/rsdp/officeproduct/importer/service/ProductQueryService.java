@@ -74,11 +74,16 @@ public class ProductQueryService {
             product.setRetailPrice(links.productPrice(rspuId));
             product.getVariants().forEach(variant -> variant.setRetailPrice(links.variantPrice(rspuId, variant.getVariantId())));
         }
-        // 商品记录只对经销商主号和获授权录入员开放；列表行已不再下发时间戳，这里是唯一出口。
+        // 详情的商品、规格和图片记录时间只向经销商主号和获授权录入员开放。
         if (!LocalProductService.canWrite(users.currentUser())) {
             product.setCreatedAt(null);
             product.setUpdatedAt(null);
             product.setDeletedAt(null);
+            product.getVariants().forEach(variant -> {
+                variant.setCreatedAt(null);
+                variant.setUpdatedAt(null);
+            });
+            product.getImages().forEach(image -> image.setCreatedAt(null));
         }
         return product;
     }
