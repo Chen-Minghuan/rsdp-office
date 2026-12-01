@@ -910,7 +910,7 @@ function commitNewPolygonFacility(ring: Array<[number, number]>) {
   if (problem) { facilityMessage.value = problem; return }
   selectedFacilityId.value = facility.facilityId
   tool.value = 'select'
-  facilityMessage.value = facilityLabel(kind) + '已保存，可拖动调整；操作净空需人工标注'
+  facilityMessage.value = facilityLabel(kind) + '已保存，可拖动调整'
 }
 
 /** 逐点绘制结束（Enter 或双击）：多边形布置区 ≥3 点。 */
@@ -2011,7 +2011,6 @@ function furnitureProduct(o: FurnitureObject) {
         <button class="text-[#a65e4c]" data-testid="facility-delete" :aria-label="'删除' + facilityLabel(selectedFacility.kind)" @click="removeSelectedFacility">删除</button>
       </div>
       <label class="block text-[10px] text-muted">名称<input :value="selectedFacility.name || ''" data-testid="facility-name" aria-label="设施名称" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacility({ name: ($event.target as HTMLInputElement).value || undefined })"></label>
-      <label v-if="selectedFacility.shape === 'polygon'" class="mt-1.5 block text-[10px] text-muted">操作净空 mm（人工标注，0 = 仅提示）<input :value="selectedFacility.clearanceMm || 0" data-testid="facility-clearance" aria-label="设施操作净空（毫米）" type="number" min="0" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacility({ clearanceMm: Math.max(0, Number(($event.target as HTMLInputElement).value) || 0) || undefined })"></label>
       <label class="mt-1.5 block text-[10px] text-muted">备注<input :value="selectedFacility.note || ''" data-testid="facility-note" aria-label="设施备注" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacility({ note: ($event.target as HTMLInputElement).value || undefined })"></label>
       <label class="mt-1.5 flex items-center gap-1 text-[10px]"><input :checked="selectedFacility.visible" type="checkbox" data-testid="facility-toggle-visible" aria-label="显示设施标注" @change="patchFacility({ visible: ($event.target as HTMLInputElement).checked })"> 显示</label>
       <p class="mt-1.5 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；需要实际禁放请用建筑标注的禁放区。拖动移动，拖顶点调整，Delete 删除。</p>

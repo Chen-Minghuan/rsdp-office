@@ -279,6 +279,7 @@ try {
   await page.getByTestId('facility-editor').waitFor()
   assert.equal(await page.getByTestId('facility-label-' + outlet.facilityId).textContent(), '电源', '电源点位显示「电源」名称标注')
   const outletEditor = page.getByTestId('facility-editor')
+  assert.equal(await outletEditor.getByTestId('facility-clearance').count(), 0, '设施编辑器不再提供操作净空输入栏')
   const outletPolygon = page.locator('svg[data-testid="spatial-facilities"] [data-facility-id="' + outlet.facilityId + '"]')
   assert.ok(!(await outletPolygon.getAttribute('fill')).endsWith('22'), '电源点位保持实心色块（非电箱虚线半透明）')
   assert.equal(await outletPolygon.getAttribute('stroke-dasharray'), null, '电源点位色块不虚线描边')
@@ -316,7 +317,7 @@ try {
   }
   assert.ok(skirtCanvasPoints.every(point => skirtZonePolygon.some((a, index) => distanceToEdge(point, a, skirtZonePolygon[(index + 1) % skirtZonePolygon.length]) < 1)), '新踢脚线端点贴在空间墙边')
 
-  // 12. 消防设施：拖绘占地矩形 + 人工标注操作净空/名称/备注
+  // 12. 消防设施：拖绘占地矩形 + 名称/备注
   await page.getByTestId('toolbar-facilities').click()
   await page.getByTestId('facility-tool-FIRE_FACILITY').click()
   await dragOnZone(0.08, 0.08, 0.2, 0.22)
@@ -327,9 +328,7 @@ try {
   assert.equal(fire.pointsMm.length, 4)
   const editor = page.getByTestId('facility-editor')
   await editor.waitFor()
-  await editor.getByTestId('facility-clearance').fill('900')
-  await page.keyboard.press('Tab')
-  assert.equal((await facilities())[2].clearanceMm, 900, '操作净空来自人工标注')
+  assert.equal(await editor.getByTestId('facility-clearance').count(), 0, '消防设施同样不显示操作净空输入栏')
   await editor.getByTestId('facility-name').fill('灭火器')
   await page.keyboard.press('Tab')
   assert.equal((await facilities())[2].name, '灭火器')
@@ -410,7 +409,7 @@ try {
   assert.equal(persistedLegacy.shape, 'polygon', '刷新后仍为迁移后的矩形')
   assert.deepEqual(persistedLegacy.pointsMm, editedLegacy.pointsMm, '刷新后保留编辑结果')
   assert.deepEqual(errors, [])
-  console.log('布置区/设施标注 UI 通过：矩形与多边形绘制、设主、改名、启停、显隐、量测读数、移动、顶点编辑、删主升主、撤销、点位/踢脚线/消防设施标注、人工净空、删除、净面积不受影响、刷新恢复与旧单点点位迁移。使用模拟 API。')
+  console.log('布置区/设施标注 UI 通过：矩形与多边形绘制、设主、改名、启停、显隐、量测读数、移动、顶点编辑、删主升主、撤销、点位/踢脚线/消防设施标注、删除、净面积不受影响、刷新恢复与旧单点点位迁移。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

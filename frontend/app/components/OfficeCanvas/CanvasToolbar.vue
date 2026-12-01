@@ -108,8 +108,8 @@ function startFacilityTool(kind: SpatialFacilityKind) {
   facilitiesOpen.value = false
 }
 const facilityTools: Array<{ kind: SpatialFacilityKind; label: string; hint: string }> = [
-  { kind: 'FIRE_FACILITY', label: '消防设施', hint: '拖出占地矩形，可另标注操作净空' },
-  { kind: 'ELECTRICAL_BOX', label: '电箱', hint: '拖出占地矩形，可另标注操作净空' },
+  { kind: 'FIRE_FACILITY', label: '消防设施', hint: '拖出占地矩形' },
+  { kind: 'ELECTRICAL_BOX', label: '电箱', hint: '拖出占地矩形' },
   { kind: 'SKIRTING', label: '踢脚线', hint: '沿墙拖出踢脚线，自动贴墙' },
   { kind: 'POWER_OUTLET', label: '电源', hint: '拖出标记色块，拖角点等比缩放（50–600mm）' },
   { kind: 'DATA_OUTLET', label: '弱电', hint: '拖出标记色块，拖角点等比缩放（50–600mm）' },
@@ -214,7 +214,7 @@ function removeChannel(id: string) {
       <button v-for="item in facilityTools" :key="item.kind" class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" :data-testid="'facility-tool-' + item.kind" @click="startFacilityTool(item.kind)">
         {{ item.label }}<span class="block text-[9px] text-muted">{{ item.hint }}</span>
       </button>
-      <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；操作净空需人工标注。需要实际禁放请用建筑标注的禁放区。</p>
+      <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；需要实际禁放请用建筑标注的禁放区。</p>
     </div>
     <div v-if="channelsOpen && zone" class="absolute left-60 top-full z-30 max-h-[75vh] w-[380px] overflow-y-auto border border-line bg-white p-3 text-[11px] text-[#5f5b56]" data-testid="channel-popover" @click.stop>
       <div class="mb-2 flex items-center justify-between">
