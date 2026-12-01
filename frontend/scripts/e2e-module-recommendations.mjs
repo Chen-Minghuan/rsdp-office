@@ -164,8 +164,8 @@ try {
   for (const width of [1440, 1024, 900]) {
     await page.setViewportSize({ width, height: 900 })
     await page.getByTestId('office-design-canvas').locator('[data-id="A"]').click()
-    await page.getByTestId('rotate-selection').click({ trial: true, timeout: 3000 })
-    await page.getByLabel('家具旋转角度（度，顺时针为正）').click({ trial: true, timeout: 3000 })
+    assert.equal(await page.getByTestId('rotate-selection').count(), 0)
+    assert.equal(await page.getByTestId('rotate-angle-form').count(), 0)
     await roomType.click({ trial: true, timeout: 3000 })
     await roomType.selectOption('OPEN_OFFICE')
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.find(item => item.id === 'Z').zoneType === 'OPEN_OFFICE')

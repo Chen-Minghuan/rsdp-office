@@ -42,7 +42,7 @@ try {
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
       const project = {
         projectId: 'OFFICE-PROJECT-001', name: '删除测试项目', customerRequirements: '', requirementsRevision: 1,
-        leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER' }, collaborators: [], referenceImages: [],
+        leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [], referenceImages: [],
         floors: [
           { projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 },
           { projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-FLOOR-002', name: '二层', sortOrder: 2 },
@@ -112,10 +112,10 @@ try {
   const furniture = async () => (await state()).objects.filter(item => item.kind === 'furniture')
   const choose = id => page.getByTestId('office-design-canvas').locator('[data-id="' + id + '"]').click()
   await choose('DELETE-A')
-  await page.getByRole('button', { name: '删除选中模块', exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: '删除选中模块', exact: true }).count(), 0)
   await page.screenshot({ path: outDir + '/01-delete-selected.png', animations: 'disabled' })
   const cartDeleteResponse = page.waitForResponse(response => response.request().method() === 'DELETE' && new URL(response.url()).pathname.endsWith('/cart/CART-DELETE-A'))
-  await page.getByRole('button', { name: '删除选中模块', exact: true }).click()
+  await page.keyboard.press('Delete')
   await cartDeleteResponse
   const removed = await furniture()
   assert.deepEqual(await page.evaluate(() => window.deleteFurnitureArgs), [['DELETE-A'], 'DELETE-ROOM'])
@@ -154,7 +154,7 @@ try {
     item.productSelection = undefined
   })
   await choose('DELETE-B')
-  await page.getByRole('button', { name: '删除选中模块', exact: true }).click()
+  await page.keyboard.press('Delete')
   assert.equal((await furniture()).some(item => item.id === 'DELETE-B'), false)
   assert.deepEqual((await state()).cart.map(item => item.id), ['RESTORED-RESTORED-CART-DELETE-A', 'CART-DELETE-B', 'CART-EXTRA'], '未关联商品的模块删除不改购物车')
   assert.equal(deletedCartLineIds.includes('CART-DELETE-B'), false)
@@ -170,7 +170,7 @@ try {
   })
   const sharedUpdateResponse = page.waitForResponse(response => response.request().method() === 'PUT' && new URL(response.url()).pathname.endsWith('/cart/CART-SHARED'), { timeout: 90000 })
   await choose('SHARED-A')
-  await page.getByRole('button', { name: '删除选中模块', exact: true }).click()
+  await page.keyboard.press('Delete')
   await sharedUpdateResponse
   assert.equal((await furniture()).some(item => item.id === 'SHARED-A'), false)
   const sharedCart = (await state()).cart.find(item => item.id === 'CART-SHARED')
@@ -216,7 +216,7 @@ try {
     response.request().method() === 'DELETE' &&
     new URL(response.url()).pathname === '/api/v1/office/projects/OFFICE-PROJECT-001/cart/CART-SHARED', { timeout: 90000 })
   await choose('SHARED-B')
-  await page.getByRole('button', { name: '删除选中模块', exact: true }).click()
+  await page.keyboard.press('Delete')
   await page.evaluate(() =>
     document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace').activateFloor('OFFICE-FLOOR-002'))
   await crossFloorDelete
