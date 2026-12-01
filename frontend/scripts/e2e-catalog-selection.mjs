@@ -160,6 +160,8 @@ try {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.objects.forEach(object => { if (object.kind === 'furniture') object.layoutConfirmed = true })
   })
+  // 直接改 store 不产生保存请求；同步 mock 的已存画布，刷新商品库后仍按已确认排版读取。
+  saved.objects.forEach(object => { if (object.kind === 'furniture') object.layoutConfirmed = true })
   await page.waitForFunction(() => {
     const button = document.querySelector('[data-testid="catalog-selection-action"]')
     return button instanceof HTMLButtonElement && !button.disabled
