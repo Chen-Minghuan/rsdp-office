@@ -136,6 +136,31 @@ class ProductCatalogBrowseServiceTest {
     }
 
     @Test
+    void advancedFiltersExcludeOffSaleProductsFromRowsAndCatalogTotal() {
+        seedLocal(0);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        var active = sharedRow(0);
+        active.setProductName("1.4米职员台");
+        var offSale = sharedRow(1);
+        offSale.setProductName("1.4米职员台");
+        offSale.setStatus("inactive");
+        var variant = new ProductDetailDto.Variant();
+        variant.setWidthMm(new BigDecimal("1400"));
+        variant.setMaterialText("PB");
+        when(rsdp.listFilterProducts("full", false)).thenReturn(List.of(
+            new CatalogFilterProduct(active, "钢脚", List.of(variant)),
+            new CatalogFilterProduct(offSale, "钢脚", List.of(variant))));
+        var advanced = new CatalogProductPageRequest();
+        advanced.setWidthRanges(List.of("R1200_1600"));
+
+        var page = service.page(1, 20, "", "", "", advanced, "");
+
+        assertThat(page.total()).isEqualTo(1);
+        assertThat(page.catalogTotal()).isEqualTo(1);
+        assertThat(page.rows()).extracting(row -> row.shared().getRspuId()).containsExactly("shared-0");
+    }
+
+    @Test
     void catalogOnlyOffersSharedProductsThatAreOnSale() {
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);
         ProductListItemDto offSale = sharedRow(1);
