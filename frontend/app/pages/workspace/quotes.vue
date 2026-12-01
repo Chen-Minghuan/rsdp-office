@@ -392,14 +392,22 @@ function draftPayload(active: QuotationDraft): ConfirmQuotationRequest {
   }
 }
 
-async function confirmQuotation() {
+async function confirmQuotation(afterConfirm?: () => Promise<boolean>) {
   const active = draft.value
-  if (!active || confirming.value || matchChecking.value || confirmedMatch.value?.matched) return
+  if (!active || confirming.value || downloading.value || matchChecking.value || confirmedMatch.value?.matched) return
   confirming.value = true
   dialogError.value = ''
   try {
-    record.value = await api.confirmProjectQuotation(active.projectId, draftPayload(active))
-    notice.value = `已确认报价 ${record.value.quotationId}（第 ${record.value.revision} 版）`
+    const result = await api.confirmProjectQuotation(active.projectId, draftPayload(active))
+    record.value = result
+    notice.value = `已确认报价 ${result.quotationId}（第 ${result.revision} 版）`
+    confirmedMatch.value = {
+      matched: true,
+      quotationId: result.quotationId,
+      revision: result.revision,
+      createdAt: result.createdAt,
+    }
+    if (afterConfirm && !(await afterConfirm())) return
     draft.value = null
     resetMatchCheck()
   } catch (cause) {
@@ -409,9 +417,9 @@ async function confirmQuotation() {
   }
 }
 
-async function downloadQuotation() {
+async function downloadQuotation(): Promise<boolean> {
   const active = draft.value
-  if (!active || downloading.value) return
+  if (!active || downloading.value) return false
   downloading.value = true
   dialogError.value = ''
   try {
@@ -422,11 +430,21 @@ async function downloadQuotation() {
     anchor.download = `${active.projectName.replace(/[\\/:*?"<>|]/g, '_') || '项目'}-报价单.xlsx`
     anchor.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
+    return true
   } catch (cause) {
     dialogError.value = cause instanceof Error ? cause.message : '报价导出失败'
+    return false
   } finally {
     downloading.value = false
   }
+}
+
+async function confirmAndDownloadQuotation() {
+  if (!confirmedMatch.value?.matched) {
+    await confirmQuotation(downloadQuotation)
+    return
+  }
+  if (await downloadQuotation()) closeConfirmation()
 }
 
 function resetOverrides() {
@@ -754,9 +772,9 @@ function modeLabel() {
         :confirmed-revision="confirmedRevision"
         :confirmed-at="confirmedAt"
         :checking-confirmed="matchChecking"
-        @confirm="confirmQuotation"
+        @confirm="confirmQuotation()"
         @cancel="closeConfirmation"
-        @download="downloadQuotation"
+        @confirm-download="confirmAndDownloadQuotation"
       />
     </template>
   </div>

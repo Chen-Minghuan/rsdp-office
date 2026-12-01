@@ -21,15 +21,17 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   confirm: []
+  confirmDownload: []
   cancel: []
-  download: []
 }>()
 
 const dialog = ref<HTMLElement | null>(null)
 const busy = computed(() => props.confirming || props.downloading)
 const confirmed = computed(() => props.confirmedRevision !== null && props.confirmedAt !== null)
 const confirmDisabled = computed(() => busy.value || props.checkingConfirmed || confirmed.value)
+const confirmDownloadDisabled = computed(() => busy.value || props.checkingConfirmed)
 const confirmLabel = computed(() => props.confirming ? '确认中…' : props.checkingConfirmed ? '核对中…' : confirmed.value ? '已确认' : '确认')
+const confirmDownloadLabel = computed(() => props.downloading ? '下载中…' : props.confirming ? '确认中…' : props.checkingConfirmed ? '核对中…' : confirmed.value ? '下载 Excel' : '确认并下载 Excel')
 const confirmedTime = computed(() => (props.confirmedAt || '')
   .replace('T', ' ')
   .replace(/\.\d+(?=(?:Z|[+-]\d{2}:?\d{2})?$)/, '')
@@ -44,6 +46,11 @@ function cancel() {
 function confirm() {
   if (confirmDisabled.value) return
   emit('confirm')
+}
+
+function confirmDownload() {
+  if (confirmDownloadDisabled.value) return
+  emit('confirmDownload')
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -90,9 +97,6 @@ function amount(value: number | null | undefined) {
             <h2 id="quotation-preview-title" class="text-base font-bold">报价单 Excel 预览</h2>
             <p class="mt-0.5 text-xs text-muted">预览、下载与确认使用同一份报价草稿</p>
           </div>
-          <button type="button" class="border border-line px-3 py-2 text-sm text-bronze-dark disabled:opacity-50" :disabled="busy" @click="emit('download')">
-            {{ downloading ? '下载中…' : '下载 Excel' }}
-          </button>
         </header>
 
         <div class="overflow-auto p-4">
@@ -165,6 +169,15 @@ function amount(value: number | null | undefined) {
               @click="confirm"
             >
               {{ confirmLabel }}
+            </button>
+            <button
+              type="button"
+              data-testid="quotation-confirm-download-button"
+              class="border border-line px-5 py-2 text-sm text-bronze-dark disabled:opacity-50"
+              :disabled="confirmDownloadDisabled"
+              @click="confirmDownload"
+            >
+              {{ confirmDownloadLabel }}
             </button>
             <button type="button" class="border border-line px-5 py-2 text-sm text-[#5f5b56] disabled:opacity-50" :disabled="busy" @click="cancel">取消</button>
           </div>
