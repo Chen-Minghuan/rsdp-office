@@ -41,6 +41,67 @@ import static com.rsdp.officeproduct.importer.office.product.SupplierWorkbookMap
 
 class LocalProductWorkbookTest {
     @Test
+    void distinguishesBilingualReferenceAndFactoryPricesAcrossRepeatedSections() throws Exception {
+        byte[] file;
+        try (var workbook = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {
+            var sheet = workbook.createSheet("供应商目录");
+            row(sheet, 0, "产品图形", "产品编号", "产品名称", "产品颜色", "规格(长x宽x高)", "价格", "", "出厂价格");
+            row(sheet, 1, "PICTURE", "ITEM NO.", "ITEM NAME", "COLOR", "SPEC", "PRICE", "", "PRICE");
+            row(sheet, 2, "", "DESK001", "总裁台", "胡桃色", "3200x2050x750", "￥8,997", "", "2969");
+            row(sheet, 3, "产品图形", "产品编号", "产品名称", "产品颜色", "规格(长x宽x高)", "价格");
+            row(sheet, 4, "PICTURE", "ITEM NO.", "ITEM NAME", "COLOR", "SPEC", "PRICE");
+            row(sheet, 5, "", "DESK002", "高管台", "胡桃色", "2200x1600x750", "4761", "", "1571");
+            row(sheet, 6, "产品图形", "产品编号", "产品名称", "产品颜色", "规格(长x宽x高)", "价格", "", "价格");
+            row(sheet, 7, "PICTURE", "ITEM NO.", "ITEM NAME", "COLOR", "SPEC", "PRICE", "", "PRICE");
+            row(sheet, 8, "", "DESK003", "职员台", "胡桃色", "1400x600x750", "1167", "", "385");
+            row(sheet, 9, "", "DESK004", "缺参考价的职员台", "胡桃色", "1200x600x750", "", "", "300");
+            workbook.write(output);
+            file = output.toByteArray();
+        }
+
+        var preview = workbookService().preview(new MockMultipartFile("file", "supplier.xlsx", null, file));
+        assertTrue(preview.mappingSheets().isEmpty());
+        assertTrue(preview.errors().isEmpty());
+        var products = preview.supplier().products();
+        assertEquals(4, products.size());
+        assertEquals(List.of("8997.00", "4761.00", "1167.00"), products.subList(0, 3).stream()
+            .map(product -> product.product().variants().getFirst().referencePrice().toPlainString()).toList());
+        assertEquals(new LocalProductWorkbook.Source("供应商目录", 3, "F"),
+            products.getFirst().variantEvidence().getFirst().referencePriceCell());
+        assertNull(products.getLast().product().variants().getFirst().referencePrice());
+    }
+
+    @Test
+    void leavesUnrelatedAndConflictingPriceLayoutsForConfirmation() throws Exception {
+        byte[] file;
+        try (var workbook = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {
+            var sheet = workbook.createSheet("供应商目录");
+            row(sheet, 0, "图片", "商品编号", "商品名称", "尺寸", "价格", "出厂价格");
+            row(sheet, 1, "", "A1", "会议桌", "1200x600x750", "1000", "500");
+            row(sheet, 2, "图片", "商品编号", "商品名称", "尺寸", "出厂价格", "价格");
+            row(sheet, 3, "", "A2", "会议桌", "1200x600x750", "500", "1000");
+            row(sheet, 4, "图片", "商品编号", "商品名称", "尺寸", "价格", "价格");
+            row(sheet, 5, "", "A3", "会议桌", "1200x600x750", "1000", "500");
+            row(sheet, 6, "图片", "商品编号", "商品名称", "尺寸", "价格", "优惠价");
+            row(sheet, 7, "", "A4", "会议桌", "1200x600x750", "1000", "800");
+            var unrelated = workbook.createSheet("其他供应商");
+            row(unrelated, 0, "图片", "商品编号", "商品名称", "尺寸", "价格", "价格");
+            row(unrelated, 1, "", "B1", "会议桌", "1200x600x750", "1000", "500");
+            workbook.write(output);
+            file = output.toByteArray();
+        }
+
+        var preview = workbookService().preview(new MockMultipartFile("file", "supplier.xlsx", null, file));
+        assertTrue(!preview.mappingSheets().isEmpty());
+        var products = preview.supplier().products();
+        assertEquals(List.of("1000.00", "1000.00"), products.subList(0, 2).stream()
+            .map(product -> product.product().variants().getFirst().referencePrice().toPlainString()).toList());
+        for (var product : products.subList(2, products.size())) {
+            assertNull(product.product().variants().getFirst().referencePrice());
+        }
+    }
+
+    @Test
     void derivesMaterialsFromExplicitAndMergedDescriptionCells() throws Exception {
         byte[] file;
         try (var workbook = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {
