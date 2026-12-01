@@ -14,16 +14,11 @@ import type { ContourOperation, ContourPoint } from '~/utils/spatial/contourTran
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { ZONE_TYPES } from '~/utils/sample'
 import type { SketchShapeKind } from '~/utils/spatial/geometry'
-import { doorClearanceObstacle, moveObstacle, obstacleLabel, rectangleObstacle, reshapeObstacle, snapObstacleToZone } from '~/utils/spatial/obstacles'
-import type { SpatialObstacle, SpatialObstacleKind } from '~/types/spatial'
 
 const store = useOfficeStore(), router = useRouter(), route = useRoute()
 const workspace = useWorkspaceStore()
 const selectedId = ref<string | null>(store.activeZoneId)
-const focusedZoneId = ref<string | null>(null), selectedObstacleId = ref<string | null>(null)
-const obstacleDraft = ref<{ spaceId: string; kind: SpatialObstacleKind; start: { x: number; y: number }; current: { x: number; y: number } } | null>(null)
-const obstacleManipulation = ref<{ spaceId: string; obstacleId: string; handle: string; start: { x: number; y: number }; original: SpatialObstacle; current: SpatialObstacle; snapped: boolean } | null>(null)
-const snapToEdges = ref(true)
+const focusedZoneId = ref<string | null>(null)
 const tool = ref('select'), temporaryPanning = ref(false), showAllSpaces = ref(false)
 /** GEOM-014 合并/剔除两步点选：第一项为保留/被裁剪空间。 */
 const booleanPicks = ref<string[]>([])
@@ -85,12 +80,12 @@ const zones = computed(() => store.zones.map(zone => {
 const scene = computed(() => reviewScene(zones.value, store.floorPlan, pixelBounds.value))
 const selected = computed(() => zones.value.find(zone => zone.id === selectedId.value) || null)
 const selectedSpace = computed(() => scene.value.spaces.find(space => space.spaceId === selectedId.value) || null)
-const sceneForView = computed(() => {
-  const obstacles = scene.value.obstacles.map(obstacle => obstacleManipulation.value?.obstacleId === obstacle.obstacleId ? obstacleManipulation.value.current : obstacle)
-  return { ...scene.value, spaces: focusedZoneId.value ? scene.value.spaces.filter(space => space.spaceId === focusedZoneId.value) : scene.value.spaces, obstacles: focusedZoneId.value ? obstacles.filter(obstacle => obstacle.spaceId === focusedZoneId.value) : obstacles }
-})
-const selectedObstacle = computed(() => obstacleManipulation.value?.obstacleId === selectedObstacleId.value ? obstacleManipulation.value.current : selected.value?.obstacles?.find(obstacle => obstacle.obstacleId === selectedObstacleId.value) || null)
-const selectedObstacleBounds = computed(() => selectedObstacle.value ? polygonBounds(selectedObstacle.value.geometry) : null)
+/** 空间核对只展示空间轮廓；建筑标注保留在 zone 数据中，仅在单空间设计画布展示与编辑。 */
+const sceneForView = computed(() => ({
+  ...scene.value,
+  spaces: focusedZoneId.value ? scene.value.spaces.filter(space => space.spaceId === focusedZoneId.value) : scene.value.spaces,
+  obstacles: [],
+}))
 /** 端点先取整再旋转，保持模块形状的直角；角度在屏幕上顺时针为正（毫米场景 Y 向上，符号取反）。 */
 function sketchSnap(v: number) {
   return (calibrated.value || !store.floorPlan) ? Math.round(v / 100) * 100 : Math.round(v * 100) / 100
@@ -108,20 +103,9 @@ const sketchPreview = computed(() => {
   }
   return sketching.value?.points
 })
-const draftObstaclePreview = computed(() => {
-  if (!obstacleDraft.value) return null
-  const obstacle = rectangleObstacle(obstacleDraft.value.spaceId, obstacleDraft.value.kind, obstacleDraft.value.start, obstacleDraft.value.current, 'DRAFT')
-  return obstacle ? withEdgeSnap(obstacleDraft.value.spaceId, obstacle) : null
-})
-const draftObstacleGeometry = computed(() => draftObstaclePreview.value?.obstacle.geometry || null)
 const calibrated = computed(() => scene.value.workingCoordinateSystem === 'WORLD_MM')
-/** 画布采点/标注期间（逐点描、重描、校准、合并剔除、障碍拖画）收起浮层，避免遮挡画布点击。 */
-const pointCollecting = computed(() => !!tracing.value || !!sketching.value || calibrating.value || tool.value === 'merge' || tool.value === 'subtract' || tool.value.startsWith('obstacle-'))
-function withEdgeSnap(zoneId: string, obstacle: SpatialObstacle) {
-  const zone = store.zones.find(item => item.id === zoneId)
-  if (!zone || !snapToEdges.value) return { obstacle, snapped: false, edgeIndex: null }
-  return snapObstacleToZone(zone, obstacle, Math.min(8 / camera.value.zoom, 20))
-}
+/** 画布采点期间（逐点描、重描、校准、合并剔除）收起浮层，避免遮挡画布点击。 */
+const pointCollecting = computed(() => !!tracing.value || !!sketching.value || calibrating.value || tool.value === 'merge' || tool.value === 'subtract')
 // Screen position of the inline length form: midpoint of the picked edge, clamped into the viewport.
 const calibrationInputAnchor = computed(() => {
   if (!calibrating.value || calibrationPoints.value.length !== 2) return null
@@ -150,11 +134,10 @@ function onAdvanceLayout() {
   if (advanceBlocker.value) { notify(advanceBlocker.value); return }
   advance()
 }
-/** 页脚按钮的交互阻塞（校准/描边/约束编辑中）。 */
+/** 页脚按钮的交互阻塞（校准/描边中）。 */
 const interactionBlocker = computed(() => {
   if (calibrating.value) return '正在两点校准：在底图上选两个端点并输入实际长度后即可继续'
   if (tracing.value || sketching.value) return '请先保存或取消当前描边/画区'
-  if (obstacleDraft.value || obstacleManipulation.value) return '请先完成或取消当前建筑约束编辑'
   return null
 })
 /** 未校准优先指向两点校准。 */
@@ -307,7 +290,6 @@ function selectSpace(id: string) {
   if (tool.value === 'merge' || tool.value === 'subtract') { pickBooleanZone(id); return }
   discardRotatePreview()
   selectedId.value = id
-  selectedObstacleId.value = null
 }
 /** GEOM-014 合并/剔除：两次点选两个空间后调用 store 布尔动作，失败给出具体原因且不改动数据。 */
 function startBoolean(mode: 'merge' | 'subtract') {
@@ -316,7 +298,6 @@ function startBoolean(mode: 'merge' | 'subtract') {
   cancelTrace()
   if (sketching.value) cancelSketch()
   drag.value = null
-  selectedObstacleId.value = null
   booleanPicks.value = []
   tool.value = mode
 }
@@ -349,17 +330,12 @@ function pickBooleanZone(id: string) {
 function focusSelectedSpace() {
   if (!selectedId.value) return
   focusedZoneId.value = focusedZoneId.value ? null : selectedId.value
-  selectedObstacleId.value = null
-  obstacleManipulation.value = null
   tool.value = 'select'
   cameraTouched.value = false
   nextTick(fit)
 }
 function showEverySpace() {
   focusedZoneId.value = null
-  selectedObstacleId.value = null
-  obstacleDraft.value = null
-  obstacleManipulation.value = null
   tool.value = 'select'
   cameraTouched.value = false
   nextTick(fit)
@@ -371,7 +347,6 @@ function locateSpace(zoneId: string) {
   if (!zone) return
   selectSpace(zoneId)
   focusedZoneId.value = null
-  selectedObstacleId.value = null
   tool.value = 'select'
   nextTick(() => {
     const bounds = polygonBounds(geometryForZone(zone))
@@ -380,69 +355,6 @@ function locateSpace(zoneId: string) {
     fittedZoom.value = camera.value.zoom
     cameraTouched.value = true
   })
-}
-function startObstacle(kind: SpatialObstacleKind) {
-  if (!selected.value || !calibrated.value) return
-  if (!focusedZoneId.value) focusSelectedSpace()
-  selectedObstacleId.value = null
-  obstacleDraft.value = null
-  obstacleManipulation.value = null
-  tool.value = 'obstacle-' + kind
-  showUnderlay.value = true
-}
-function selectObstacle(id: string | null) {
-  if (tool.value !== 'select') return
-  selectedObstacleId.value = id
-  if (id) selectedId.value = store.zones.find(zone => zone.obstacles?.some(obstacle => obstacle.obstacleId === id))?.id || selectedId.value
-}
-function startObstacleTransform(id: string, handle: string, point: { x: number; y: number }) {
-  if (tool.value !== 'select' || calibrating.value || tracing.value) return
-  const zone = store.zones.find(item => item.obstacles?.some(obstacle => obstacle.obstacleId === id))
-  const obstacle = zone?.obstacles?.find(item => item.obstacleId === id)
-  if (!zone || !obstacle) return
-  selectedId.value = zone.id
-  selectedObstacleId.value = id
-  const original = JSON.parse(JSON.stringify(obstacle)) as SpatialObstacle
-  obstacleManipulation.value = { spaceId: zone.id, obstacleId: id, handle, start: point, original, current: JSON.parse(JSON.stringify(original)), snapped: false }
-}
-function removeSelectedObstacle() {
-  if (!selected.value || !selectedObstacleId.value) return
-  if (store.removeZoneObstacle(selected.value.id, selectedObstacleId.value)) notify('已删除建筑约束，相关排版需重新核验；可撤销')
-  selectedObstacleId.value = null
-}
-function resizeObstacle(key: 'width' | 'depth' | 'radius', value: number) {
-  const obstacle = selectedObstacle.value, bounds = selectedObstacleBounds.value
-  if (!obstacle || !bounds || !Number.isFinite(value) || value < 1) return
-  if (obstacle.kind === 'DOOR_CLEARANCE') {
-    const hinge = obstacle.geometry.outer[0], first = obstacle.geometry.outer[1], last = obstacle.geometry.outer.at(-1)
-    if (!hinge || !first || !last || key !== 'radius') return
-    const center = { x: hinge[0], y: hinge[1] }
-    const next = doorClearanceObstacle(obstacle.spaceId!, center, { x: center.x + Math.sign(first[0] - center.x) * value, y: center.y + Math.sign(last[1] - center.y) * value }, obstacle.obstacleId)
-    const problem = next ? store.saveZoneObstacle(obstacle.spaceId!, next) : '扇形半径无效'
-    if (problem) notify('半径未保存：' + problem)
-    return
-  }
-  const width = key === 'width' ? value : bounds.maxX - bounds.minX, depth = key === 'depth' ? value : bounds.maxY - bounds.minY
-  const center = { x: (bounds.minX + bounds.maxX) / 2, y: (bounds.minY + bounds.maxY) / 2 }
-  const next = rectangleObstacle(obstacle.spaceId!, obstacle.kind, { x: center.x - width / 2, y: center.y - depth / 2 }, { x: center.x + width / 2, y: center.y + depth / 2 }, obstacle.obstacleId)
-  const snapped = next ? withEdgeSnap(obstacle.spaceId!, next) : null
-  const problem = snapped ? store.saveZoneObstacle(obstacle.spaceId!, snapped.obstacle) : '障碍尺寸无效'
-  if (problem) notify('尺寸未保存：' + problem)
-  else if (snapped?.snapped) notify('尺寸已保存，并已吸附空间边缘')
-}
-function rotateSelectedDoor() {
-  const obstacle = selectedObstacle.value
-  if (!obstacle || obstacle.kind !== 'DOOR_CLEARANCE') return
-  const hinge = obstacle.geometry.outer[0], first = obstacle.geometry.outer[1], last = obstacle.geometry.outer.at(-1), bounds = selectedObstacleBounds.value
-  if (!hinge || !first || !last || !bounds) return
-  const directions = [[1, 1], [-1, 1], [-1, -1], [1, -1]]
-  const center = { x: hinge[0], y: hinge[1] }
-  const signX = Math.sign(first[0] - center.x), signY = Math.sign(last[1] - center.y)
-  const index = directions.findIndex(([x, y]) => x === signX && y === signY), nextDirection = directions[(index + 1) % directions.length]
-  const radius = Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY)
-  const next = doorClearanceObstacle(obstacle.spaceId!, center, { x: center.x + nextDirection[0] * radius, y: center.y + nextDirection[1] * radius }, obstacle.obstacleId)
-  const problem = next ? store.saveZoneObstacle(obstacle.spaceId!, next) : '开启方向无效'
-  if (problem) notify('方向未保存：' + problem)
 }
 function deleteSpace(zoneId: string) {
   if (tracing.value || calibrating.value || drag.value) return
@@ -496,10 +408,6 @@ function applyCalibrationInput() {
 function pointerDown(point: { x: number; y: number }) {
   discardRotatePreview()
   labelEditing.value = false
-  if (tool.value.startsWith('obstacle-') && selected.value && calibrated.value) {
-    obstacleDraft.value = { spaceId: selected.value.id, kind: tool.value.slice(9) as SpatialObstacleKind, start: point, current: point }
-    return
-  }
   if (sketching.value && sketchShape.value !== 'poly') {
     sketchDrag.value = { start: point, current: point }
     return
@@ -652,21 +560,17 @@ function traceKey(event: KeyboardEvent) {
   }
   if (event.key === 'Escape' && labelEditing.value) { event.preventDefault(); labelEditing.value = false }
   if (event.key === 'Escape' && drag.value) { event.preventDefault(); drag.value = null; notify('已取消本次轮廓调整') }
-  if (event.key === 'Escape' && obstacleDraft.value) { event.preventDefault(); obstacleDraft.value = null }
-  if (event.key === 'Escape' && obstacleManipulation.value) { event.preventDefault(); obstacleManipulation.value = null; notify('已取消本次约束调整') }
-  else if (event.key === 'Escape' && tool.value.startsWith('obstacle-')) { event.preventDefault(); tool.value = 'select' }
   if (event.key === 'Escape' && booleanPicks.value.length) { event.preventDefault(); booleanPicks.value = [] }
   else if (event.key === 'Escape' && (tool.value === 'merge' || tool.value === 'subtract')) { event.preventDefault(); tool.value = 'select' }
-  if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat && !tracing.value && !sketching.value && !calibrating.value && !drag.value && !obstacleManipulation.value && selectedId.value) {
+  if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat && !tracing.value && !sketching.value && !calibrating.value && !drag.value && selectedId.value) {
     const target = event.target as HTMLElement | null
     if (target?.closest('input, textarea, select, [contenteditable]')) return
     event.preventDefault()
-    if (selectedObstacleId.value) removeSelectedObstacle()
-    else deleteSelectedSpace()
+    deleteSelectedSpace()
   }
 }
 function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey }
-function cancelInteraction() { drag.value = null; obstacleDraft.value = null; obstacleManipulation.value = null; sketchDrag.value = null; labelEditing.value = false; shiftPressed.value = false; temporaryPanning.value = false }
+function cancelInteraction() { drag.value = null; sketchDrag.value = null; labelEditing.value = false; shiftPressed.value = false; temporaryPanning.value = false }
 function startTransform(zoneId: string, operation: ContourOperation, point: ContourPoint) {
   if (calibrating.value || tracing.value || sketching.value) return
   discardRotatePreview()
@@ -683,17 +587,7 @@ function selectVertex(zoneId: string, vertexId: string) {
   if (index >= 0) drag.value = { zoneId, index, polygon: zone.polygon.map(([x, y]) => [x, y]) }
 }
 function pointerMove(point: { x: number; y: number }) {
-  if (sketchDrag.value) { sketchDrag.value.current = point; return }  if (obstacleDraft.value) { obstacleDraft.value.current = point; return }
-  if (obstacleManipulation.value) {
-    const draft = obstacleManipulation.value
-    const candidate = draft.handle === 'move' ? moveObstacle(draft.original, point.x - draft.start.x, point.y - draft.start.y) : reshapeObstacle(draft.original, draft.handle, point)
-    if (candidate) {
-      const snapped = withEdgeSnap(draft.spaceId, candidate)
-      draft.current = snapped.obstacle
-      draft.snapped = snapped.snapped
-    }
-    return
-  }
+  if (sketchDrag.value) { sketchDrag.value.current = point; return }
   if (!drag.value) return
   const draft = drag.value, current = { x: point.x, y: calibrated.value ? -point.y : point.y }
   if (draft.operation && draft.start && draft.initial) {
@@ -712,30 +606,6 @@ function pointerUp() {
     saveSketchRing(ring, false)
     return
   }
-  if (obstacleDraft.value) {
-    const draft = obstacleDraft.value
-    const raw = rectangleObstacle(draft.spaceId, draft.kind, draft.start, draft.current)
-    const snapped = raw ? withEdgeSnap(draft.spaceId, raw) : null
-    const obstacle = snapped?.obstacle || null
-    obstacleDraft.value = null
-    const bounds = obstacle ? polygonBounds(obstacle.geometry) : null
-    if (!obstacle || !bounds || (bounds.maxX - bounds.minX) * camera.value.zoom < 6 || (bounds.maxY - bounds.minY) * camera.value.zoom < 6) { notify(draft.kind === 'DOOR_CLEARANCE' ? '请从铰链角拖出清晰的开启区域' : '请拖出清晰的矩形区域'); return }
-    const problem = store.saveZoneObstacle(draft.spaceId, obstacle)
-    if (problem) { notify('约束未保存：' + problem); return }
-    selectedObstacleId.value = obstacle.obstacleId
-    tool.value = 'select'
-    notify(obstacleLabel(obstacle.kind) + (snapped?.snapped ? '已吸附空间边缘并保存' : '已保存') + (obstacle.kind === 'WINDOW' ? '（仅标注，不扣面积、不影响排版避让）；可撤销' : '，排版将自动避开；可撤销'))
-    return
-  }
-  if (obstacleManipulation.value) {
-    const draft = obstacleManipulation.value
-    obstacleManipulation.value = null
-    if (JSON.stringify(draft.original.geometry) === JSON.stringify(draft.current.geometry)) return
-    const problem = store.saveZoneObstacle(draft.spaceId, draft.current)
-    if (problem) { notify('约束调整未保存：' + problem); return }
-    notify(draft.snapped ? '已吸附空间边缘并保存；可撤销' : draft.handle === 'move' ? '约束位置已更新；可撤销' : '约束尺寸已更新；可撤销')
-    return
-  }
   const draft = drag.value
   if (!draft) return
   const before = store.zones.find(zone => zone.id === draft.zoneId)?.polygon
@@ -747,7 +617,7 @@ function pointerUp() {
   drag.value = null
 }
 function advance() {
-  if (tracing.value || sketching.value || obstacleDraft.value || obstacleManipulation.value) return
+  if (tracing.value || sketching.value) return
   if (store.layoutEntryBlocker) return
   const zone = store.zones.find(item => item.id === selectedId.value) || store.zones[0]
   if (zone) router.push(productSchemeRoute(workspace.currentFloorId, zone.id, route.query))
@@ -863,11 +733,11 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
             </div>
           </div>
           <span v-if="isExample" class="example-label">界面示例 · 演示几何</span>
-          <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-obstacle-id="selectedObstacleId" :obstacle-draft="draftObstacleGeometry" :obstacle-draft-kind="obstacleDraft?.kind" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag || !!obstacleManipulation"
+          <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag"
             :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay || comparingOriginal" :show-outline="showOutline && !comparingOriginal"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="comparingOriginal ? [] : originalGeometries"
-            @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @space-label="onSpaceLabel" @select-obstacle="selectObstacle" @obstacle-transform-start="startObstacleTransform" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
+            @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
             @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" />
           <div v-if="!imageReady && !sketching && (store.floorPlan || !zones.length)" class="missing-source-note">
             <template v-if="!store.floorPlan">
@@ -897,7 +767,7 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
             </template>
             <div class="calibration-inline-actions"><button type="submit" :disabled="!labelName.trim()">保存</button><button type="button" @click="labelEditing = false">取消</button></div>
           </form>
-          <div class="review-legend"><span><i class="outline"></i>空间轮廓</span><span><i class="selected"></i>当前选中</span><span v-if="scene.obstacles.length"><i class="obstacle"></i>固定障碍</span><span v-if="scene.obstacles.some(item => item.kind === 'DOOR_CLEARANCE')"><i class="door"></i>门洞净空</span></div>
+          <div class="review-legend"><span><i class="outline"></i>空间轮廓</span><span><i class="selected"></i>当前选中</span></div>
           <div class="review-scale" v-if="calibrated && scaleWidth > 20 && scaleWidth < viewport.width / 2" :style="{ width: scaleWidth + 'px' }"><span>0</span><span>2 m</span><i :style="{ width: scaleWidth + 'px' }"></i></div>
           <div v-if="!pointCollecting" class="canvas-layers" data-testid="canvas-layers">
             <h4>图层与对照</h4>
@@ -913,7 +783,7 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
           </div>
           <div v-if="message" class="review-toast" role="status">{{ message }}</div>
         </div>
-        <footer class="review-canvas-footer"><div><span><b>{{ zones.length }}</b> 个空间</span><span><b>{{ scene.obstacles.length }}</b> 处建筑约束</span><span class="pending-total"><b>{{ pendingCount }}</b> 待复核</span></div><button :aria-disabled="!!advanceBlocker" :title="advanceBlocker || undefined" data-testid="advance-layout" @click="onAdvanceLayout">进入家具排版 →</button></footer>
+        <footer class="review-canvas-footer"><div><span><b>{{ zones.length }}</b> 个空间</span><span class="pending-total"><b>{{ pendingCount }}</b> 待复核</span></div><button :aria-disabled="!!advanceBlocker" :title="advanceBlocker || undefined" data-testid="advance-layout" @click="onAdvanceLayout">进入家具排版 →</button></footer>
       </section>
       <aside class="review-rooms review-panel">
         <div class="review-requirements"><CustomerRequirementsBlock /></div>

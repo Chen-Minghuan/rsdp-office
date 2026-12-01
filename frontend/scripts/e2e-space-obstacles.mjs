@@ -218,8 +218,22 @@ try {
   await page.reload({ waitUntil: 'networkidle' })
   assert.deepEqual((await zoneState()).obstacles, beforeReload)
   await page.getByTestId('design-underlay').waitFor()
+
+  // 返回上一级空间核对：建筑标注数据保留，但不跨层显示图形、图例或数量；重新进入设计后仍可见。
+  await page.getByRole('button', { name: '返回空间总览', exact: true }).first().click()
+  await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
+  assert.equal(await page.locator('[data-layer="obstacles"] [data-obstacle-id]').count(), 0, '空间核对不显示建筑标注图形')
+  assert.equal(await page.getByText('固定障碍', { exact: true }).count(), 0, '空间核对不显示固定障碍图例')
+  assert.equal(await page.getByText('门洞净空', { exact: true }).count(), 0, '空间核对不显示门洞净空图例')
+  assert.equal(await page.locator('.review-canvas-footer').getByText(/处建筑约束/).count(), 0, '空间核对底部不显示建筑约束数量')
+  assert.deepEqual((await zoneState()).obstacles, beforeReload, '返回空间核对不删除建筑标注数据')
+  await confirmAllReviews(page)
+  await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
+  await page.getByTestId('design-obstacles').waitFor()
+  assert.equal(await page.locator('[data-testid="design-constraint"]').count(), beforeReload.length, '重新进入空间设计后建筑标注仍显示')
+  assert.deepEqual((await zoneState()).obstacles, beforeReload, '重新进入空间设计后建筑标注数据不变')
   assert.deepEqual(errors, [])
-  console.log('建筑标注 UI 通过：总览入口移除、布局选品原图与透明度、柱/门洞/窗/禁放区新增、移动、缩放、换向、贴墙吸附、删除及刷新恢复。使用模拟 API。')
+  console.log('建筑标注 UI 通过：总览入口与跨层展示移除、布局选品原图与透明度、柱/门洞/窗/禁放区新增、移动、缩放、换向、贴墙吸附、删除、刷新恢复及返回设计保留。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }
