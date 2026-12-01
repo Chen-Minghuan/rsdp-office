@@ -27,7 +27,7 @@ import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 
 const store = useOfficeStore()
 const props = defineProps<{ updatingScheme?: boolean }>()
-const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement] }>()
+const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; panChange: [active: boolean] }>()
 const layoutPreview = defineModel<LayoutPreview | null>('layoutPreview', { default: null })
 const activePreview = computed(() => layoutPreview.value?.zoneId === store.designZoneId ? layoutPreview.value : null)
 const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEditing', { default: null })
@@ -598,6 +598,9 @@ interface DragState {
 }
 
 const drag = ref<DragState | null>(null)
+/** 非“拖动”工具下由中键或空格触发的临时平移，通知工具栏同步高亮（与空间核对页 pan-change 语义一致）。 */
+const temporaryPanning = computed(() => tool.value !== 'pan' && drag.value?.mode === 'pan')
+watch(temporaryPanning, active => emit('panChange', active))
 const selectedFurniture = computed(() => furniture.value.find(item => item.id === selectedId.value) || null)
 const selectedFurnitureIds = defineModel<string[]>('selectedFurnitureIds', { default: () => [] })
 const selectedChannelId = ref<string | null>(null)

@@ -8,7 +8,7 @@ import { uid } from '~/utils/helpers'
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
-const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number }>()
+const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
 const tool = defineModel<string>('tool', { default: 'select' })
@@ -50,6 +50,11 @@ const emit = defineEmits<{
   rotate: [degrees: number]
 }>()
 
+/** 临时平移（中键/空格）期间高亮“拖动”，并抑制原工具高亮，与空间核对页一致。 */
+function toolActive(key: string) {
+  if (key === 'pan') return tool.value === 'pan' || !!props.temporaryPanning
+  return tool.value === key && !props.temporaryPanning
+}
 watch(tools, () => {
   // Reset tool if not available in current mode
   if (!tools.value.some(t => t.key === tool.value)) {
@@ -150,7 +155,7 @@ function removeChannel(id: string) {
           :key="t.key"
           :class="[
             'flex flex-col items-center gap-0.5 px-2.5 py-1.5 rounded-none min-w-[52px] text-[10px] transition',
-            tool === t.key ? 'bg-accent-tint text-accent-ink' : 'text-muted hover:bg-bg',
+            toolActive(t.key) ? 'bg-accent-tint text-accent-ink' : 'text-muted hover:bg-bg',
           ]"
           :data-testid="t.key === 'constraints' ? 'toolbar-constraints' : t.key === 'channels' ? 'toolbar-channels' : t.key === 'regions' ? 'toolbar-regions' : t.key === 'facilities' ? 'toolbar-facilities' : undefined"
           :aria-expanded="t.key === 'constraints' ? constraintsOpen : t.key === 'channels' ? channelsOpen : t.key === 'regions' ? regionsOpen : t.key === 'facilities' ? facilitiesOpen : undefined"
