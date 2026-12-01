@@ -64,14 +64,14 @@
 默认 `schema.sql` 未包含 Spatial 场景与空间模板表，`SchemaInitializer` 又未注册对应迁移。两层项目删除空楼层时，末层保护可通过，但清理链路无条件查询 `floor_plan_design_scene`，随后还会访问 `floor_plan_document` 和 `office_space_template`，因此第一张缺表就使事务回滚；只补第一张表仍会继续失败。
 
 - `SchemaInitializer` 在 `schema.sql` 后按顺序执行已有幂等迁移 `V20261014__spatial_scene_initial.sql`、`V20261015__space_template.sql`，同时覆盖新库和已经缺表的存量库，不修改删除业务规则，也不捕获缺表异常绕过清理。
-- `OfficeFloorDeletePostgresTest` 新增 `initializedSchemaDeletesEmptyFloorAndReplaysCleanly`：空白 PostgreSQL schema 仅经生产初始化器建表，插入一个真实项目和两个空楼层，再次初始化确认数据保留，然后经真实 Mapper 与事务调用完整 `deleteFloor`，断言目标层删除且另一层保留。
+- `OfficeFloorDeletePostgresTest` 新增 `defaultInitializationDeletesEmptyFloorThroughApiWithOrWithoutLegacyTables` 参数化用例：分别覆盖默认新库与旧空间表已存在的库。默认新库仅经生产初始化器建表；两种场景均插入一个真实项目和两个空楼层，再次初始化确认数据保留，然后经真实 Controller 的 `DELETE /api/v1/office/projects/{projectId}/floors/{floorId}` 路由、真实 Mapper 与事务执行删除，断言目标层删除且另一层保留。
 - 本地 Docker 配置不改：启动迁移可修复已有数据卷，单纯增加首次初始化挂载不能覆盖存量库。空间模板文档同步为启动自动迁移，手工 SQL 仅保留为独立运维选项。
 
 ## 验证记录（2026-12-01 新库缺表修复，本机）
 
 - 默认 Maven `JAVA_HOME` 指向 JDK 17，首次编译未进入测试；改为仅在命令内使用 `D:\Java\jdk-21` 后完成以下验证。
-- `mvn -f backend/pom.xml -Dtest=OfficeFloorDeletePostgresTest test`：配置 PostgreSQL 测试连接后实际执行 2 项，0 失败、0 错误、0 跳过。新增用例使用随机独立 schema，结束后清理，未改写现有业务项目。
-- `mvn -f backend/pom.xml test`：配置现有两组 PostgreSQL 测试连接后，559 项，0 失败、0 错误、0 跳过，数据库门控测试全部实际执行。
+- `mvn -f backend/pom.xml -Dtest=OfficeFloorDeletePostgresTest test`：配置 PostgreSQL 测试连接后实际执行 3 项，0 失败、0 错误、0 跳过。参数化用例在默认新库和旧空间表已存在两种场景下均通过真实 `DELETE` 控制器路由删除，并断言只剩一层；使用随机独立 schema，结束后清理，未改写现有业务项目。
+- `mvn -f backend/pom.xml test`：配置现有两组 PostgreSQL 测试连接后，560 项，0 失败、0 错误、0 跳过，数据库门控测试全部实际执行。
 - `git diff --check` 通过；保留工作区已有 `application.yml` 本地配置改动，未纳入本修复。
 - 本轮仅后端与文档改动，未运行前端构建或 mock UI，未做真实页面业务验收。
 

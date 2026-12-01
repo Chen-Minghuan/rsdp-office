@@ -17,6 +17,7 @@ import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanDocumentMapper;
 import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanOperationReceiptMapper;
 import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanPageMapper;
 import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanSourceSceneMapper;
+import com.rsdp.officeproduct.importer.office.controller.OfficeProjectController;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
@@ -29,9 +30,14 @@ import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
@@ -39,6 +45,8 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * 删除楼层时新增清理语句的真实数据库验证。
@@ -175,7 +183,9 @@ class OfficeFloorDeletePostgresTest {
         }
     }
 
-    @Test void initializedSchemaDeletesEmptyFloorAndReplaysCleanly() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void defaultInitializationDeletesEmptyFloorThroughApiWithOrWithoutLegacyTables(boolean legacyTablesExist) throws Exception {
         String url = System.getenv("RSDP_TEST_POSTGRES_URL");
         String user = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_USER", "postgres");
         String password = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_PASSWORD", "");
@@ -186,6 +196,16 @@ class OfficeFloorDeletePostgresTest {
         }
         try {
             var scoped = new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema, user, password);
+            if (legacyTablesExist) {
+                // 模拟仍有旧空间表的库：默认启动初始化必须兼容既有结构并安全重放。
+                try (var connection = scoped.getConnection()) {
+                    ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/schema.sql"));
+                    ScriptUtils.executeSqlScript(connection,
+                        new ClassPathResource("db/migrations/V20261014__spatial_scene_initial.sql"));
+                    ScriptUtils.executeSqlScript(connection,
+                        new ClassPathResource("db/migrations/V20261015__space_template.sql"));
+                }
+            }
             var initializer = new SchemaInitializer(scoped);
             initializer.init();
             try (var connection = scoped.getConnection(); var statement = connection.createStatement()) {
@@ -256,9 +276,12 @@ class OfficeFloorDeletePostgresTest {
                 mock(FloorPlanDesignRevisionMapper.class), mock(FloorPlanCalibrationMapper.class),
                 mock(FloorPlanConfirmationMapper.class), mock(FloorPlanOperationReceiptMapper.class));
 
+            var mvc = MockMvcBuilders.standaloneSetup(new OfficeProjectController(service)).build();
             var transactions = new TransactionTemplate(new DataSourceTransactionManager(scoped));
-            transactions.execute(status -> {
-                service.deleteFloor("OPRJ-INIT", "OFLR-INIT-B");
+            transactions.execute(tx -> {
+                assertDoesNotThrow(() -> mvc.perform(delete(
+                        "/api/v1/office/projects/{projectId}/floors/{floorId}", "OPRJ-INIT", "OFLR-INIT-B"))
+                    .andExpect(status().isOk()));
                 return null;
             });
 
