@@ -50,6 +50,16 @@ function onSizeApplied(message: string) {
   sizeMessageTimer = setTimeout(() => { sizeMessage.value = '' }, 4000)
 }
 
+function onSizeDeleted(id: string) {
+  if (selectedId.value === id) selectedId.value = null
+  selectedFurnitureIds.value = selectedFurnitureIds.value.filter(selectedId => selectedId !== id)
+  sizeDialogItem.value = null
+  sizeDialogItemIds.value = []
+  sizeDialogAnchor.value = null
+  showSizeDialog.value = false
+  onSizeApplied('已删除模块，可点击工具栏撤销恢复')
+}
+
 function openSizeDialog(item: FurnitureObject, ids: string[], anchor?: HTMLElement) {
   if (isMeetingAutoLayoutPrimary(item, store.zones)) {
     const templateId = item.furnitureTemplateId || item.moduleSnapshot?.glyphTemplateId
@@ -408,7 +418,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
     <OfficeCanvasRenderPreviewDialog v-model:show="showRenderPreview" :formal="renderFormal" :can-generate="canEditScheme"
       :confirmation-id="renderFormal && canEditScheme ? currentConfirmation : undefined" :initial-style="isProductScheme ? renderStyle : undefined" :initial-preview-id="selectedRenderId" />
     <OfficeCanvasWhiteModelPreview v-model:show="showWhiteModel" :readonly="isProductScheme && !canEditScheme" @ai-render="openRenderPreview()" @locate="onLocateFrom3d" />
-    <OfficeCanvasFurnitureSizeDialog v-if="store.designZoneId" v-model:show="showSizeDialog" :item="sizeDialogItem" :item-ids="sizeDialogItemIds" :anchor="sizeDialogAnchor" @applied="onSizeApplied" />
+    <OfficeCanvasFurnitureSizeDialog v-if="store.designZoneId" v-model:show="showSizeDialog" :item="sizeDialogItem" :item-ids="sizeDialogItemIds" :anchor="sizeDialogAnchor" @applied="onSizeApplied" @deleted="onSizeDeleted" />
     <OfficeCanvasFurnitureProductSelector v-if="store.designZoneId" v-model:show="showBulkReplace" :zone-id="store.designZoneId" :item="bulkReplaceItem" :target-ids="bulkReplaceItemIds" bulk-mode />
   </div>
 </template>
