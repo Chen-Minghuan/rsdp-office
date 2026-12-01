@@ -11,7 +11,6 @@ const props = defineProps<{
   fileBytes: number
   progress?: WorkbookImportProgress | null
   capacityBlocked: boolean
-  priceConfirmationRequired?: boolean
   saveBatch: (products: LocalProductInput[], onSaved: (products: LocalProductInput[]) => void) => Promise<boolean>
 }>()
 const emit = defineEmits<{ busyChange: [busy: boolean], selectionChange: [count: number] }>()
@@ -99,7 +98,7 @@ const filterCounts = computed(() => ({ all: drafts.value.length, 'needs-review':
 const hasPickable = computed(() => visibleDrafts.value.some(draft => !draft.selected && !draftIssue(draft)))
 const selectedIssues = computed(() => selected.value.filter(draft => draftIssue(draft)).length)
 const canSubmit = computed(() => categoryMode.value !== null && selected.value.length > 0
-  && !selectedIssues.value && !props.capacityBlocked && !props.priceConfirmationRequired)
+  && !selectedIssues.value && !props.capacityBlocked)
 watch(() => selected.value.length, count => emit('selectionChange', count), { immediate: true })
 
 function categoryLabel(code: string) {
@@ -590,7 +589,6 @@ async function confirm() {
             <template v-if="!categoryMode">请先选择导入方式。</template>
             <template v-else-if="selectedIssues">有 {{ selectedIssues }} 件还需核对。</template>
             <template v-else-if="capacityBlocked">已超出本工作区剩余名额，请减少选择。</template>
-            <template v-else-if="priceConfirmationRequired">请选择参考价列或确认跳过未匹配的价格。</template>
           </p>
         </div>
         <div class="flex flex-wrap gap-2">

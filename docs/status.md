@@ -1,3 +1,11 @@
+2026-12-01 [DEV-001 已有宋韵商品对应与参考价](tasks/DEV-001-test-product-sync.md#已有宋韵商品对应与参考价) 保留本机商品、规格和图片 ID，建立 10 个宋韵对应关系并完成实际同步。按原报价册补齐测试站宋韵 11 条规格和本机意境 37 条规格的参考价。已登录两端核对显示，Java 同步及工作簿专项 38 项通过，含实际 PostgreSQL 10 项。
+
+2026-12-01 [DEV-001 Java 商品同步](tasks/DEV-001-test-product-sync.md) 已完成并在本机启用。Java 通过鉴权接口单向拉取商品、规格、图片和参考价，具备版本/冲突保护与持久化重试；此前 Python 文件与 LaunchAgent 已移除。全量 581 项，0 失败、23 跳过；14 项同步 HTTP/权限/调度测试及显式 PostgreSQL 9 项通过。真实测试站新增/修改约 17–20 秒自动同步，临时样品已清理；原有 19 张商品/项目/排版等业务表摘要不变。源测试站无需发布新应用。
+
+2026-12-01 Office 公共商品详情选定规格后，页首和「商品规格」同步显示该规格销售价。旧规格缺价时沿用主档销售价。重启本地后端后，已用经销商会话核对「迈克」三个规格的售价。待发布。
+
+2026-12-01 [CAT-016 公共规格售价与经销商报价](tasks/CAT-016-local-overlap-and-quotation.md) Office 详情和预算优先读 RSDP 独立规格售价，经销商按该售价乘报价系数，默认 1。已确认报价按快照回读。Java 560 项、0 失败、14 跳过，前端构建、报价与报价快照的浏览器模拟通过。待部署与真实工作区联调。
+
 2026-12-01 [同步 origin/main（5160162）](tasks/WORKSPACE-007-floor-delete.md) 合并主分支最新 14 个提交：公共商品按工作区权限读取销售价、导入自动区分供应商参考价与出厂价、画布窄屏房间类型与家具控件修复，以及 PR #42/#38 合并。仅 `docs/status.md` 顶部日志冲突，按日期保留双方条目（本地 WORKSPACE-007 记录在前，远端 CAT-016/#38/CAT-013 记录在后）；`useOfficeApi.ts` 与 `docs/architecture.md` 自动合并后人工核对无残留 `status` 参数或 `catalogSource` 引用。验证：前端 `pnpm build` 通过；`mvn -f backend/pom.xml test`（JDK 21，配置 `RSDP_TEST_POSTGRES_URL`/`RSDP_TEST_DATABASE_URL`）571 项、0 失败、0 错误、0 跳过；`git diff --check` 通过。浏览器 e2e 未执行：本机 Playwright 缺少 chromium 1248（仅存 1255），在线下载无响应，属环境阻塞，不计为通过。本机 `application.yml` 环境地址改动保留在工作区未提交。
 
 2026-12-01 [WORKSPACE-007 默认新库缺表修复](tasks/WORKSPACE-007-floor-delete.md#默认新库缺表修复2026-12-01) `SchemaInitializer` 补注册 `V20261014__spatial_scene_initial.sql` 与 `V20261015__space_template.sql`，修复新库及缺表存量库删除空楼层时连续触达 `floor_plan_design_scene`、`floor_plan_document`、`office_space_template` 缺表的问题。新增真实空白 PostgreSQL schema 初始化、重复初始化保留数据及新旧空间表场景下经真实 `DELETE` 控制器路由删除的回归，均断言只剩一层；专项 3 项与 Java 全量 560 项均实际执行，0 失败、0 错误、0 跳过。未做真实页面业务验收。
@@ -79,6 +87,8 @@
 2026-11-30 [Excel 合并图片区默认选用](tasks/INTEG-003-office-product-review.md#合并图片区默认选用) 修正合并图片区共用图、缺失型号尾字母、完整型号区间和明确款式标注。真实「幻影系列-灵动系列」原表只读核对 211 件，210 件默认选图，1 件型号冲突待确认。隔离 MockMvc 预览接口和图片回读通过。Java 全量 521 项，0 失败、14 跳过。浏览器和正式入库未验证，未部署。
 
 2026-12-01 [Excel 参考价导入](tasks/INTEG-003-office-product-review.md#excel-参考价导入) 修复双语表头自动区分参考价和出厂价。真实「幻影系列-灵动系列」预览 211 件、220 个规格，220 个参考价均来自 J 列，无待确认价格表头。既有「宋韵」验证覆盖参考价选择、保存重试和详情及卡片回读。本轮实际入库与发布待执行。
+
+2026-12-01 [Excel 可跳过未确认的参考价](tasks/INTEG-003-office-product-review.md#excel-参考价导入) 供应商原表用途不明确的价格列默认留空，商品资料齐全时可直接入库。返回预览保留编辑和勾选。前端构建、模拟工作流及冒烟通过；工作簿解析专项 12 项通过。Office 测试站前端补丁用真实宋韵原表验证，未选价列即确认入库 10 件，回读 11 条规格参考价均为空。
 
 2026-11-27 [本地存量参考价回填](tasks/INTEG-003-office-product-review.md#本地商品参考价) 按原「宋韵」报价册核对并补齐本地 10 件商品的 11 条规格参考价。另核对 Office 所连 RSDP 测试站，按原「意境」「格致」报价册补齐 70 个款式的展示价，公开接口回读 172 个在售款式均有展示价。
 

@@ -127,7 +127,13 @@ await context.route('**/api/v1/**', async route => {
   if (url.pathname === '/api/v1/office/local-products/excel-preview') {
     if (supplierCapacityPreview) return respond({
       products: [], errors: [], previewId: 'SUPPLIER-QUOTA-PREVIEW', imageSizes: {},
-      supplier: { products: quotaPreviewProducts.map(product => ({ product, sources: [], images: [] })), images: {} },
+      mappingSheets: [{ index: 0, name: '报价册', headers: [{ row: 1, columns: [
+        { index: 0, label: '型号' }, { index: 1, label: '品名' }, { index: 2, label: '单价' },
+      ] }] }],
+      supplier: { products: quotaPreviewProducts.map(product => ({
+        product: { ...product, variants: product.variants.map(variant => ({ ...variant, referencePrice: null })) },
+        sources: [], images: [],
+      })), images: {} },
     })
     return respond({ products: quotaPreviewProducts, errors: [], previewId: 'QUOTA-PREVIEW', imageSizes: {} })
   }
@@ -230,7 +236,7 @@ await context.route('**/api/v1/**', async route => {
     })), variants: [
       { variantId: 'STRUCTURED', displayName: '默认规格', dimensionsText: '1200 × 600 × 450 mm', materialCode: 'PB',
         packageCount: 2, packageVolumeCbm: 0.36, grossWeight: 18, status: 'active' },
-      { variantId: 'SUPPLIER', displayName: '供应商规格', sizeText: '供应商尺寸原文', dimensionsText: '1400 × 600 mm', status: 'active' },
+      { variantId: 'SUPPLIER', displayName: '供应商规格', sizeText: '供应商尺寸原文', dimensionsText: '1400 × 600 mm', status: 'active', retailPrice: 1360 },
     ] })
   }
   const projectFavoriteIdsMatch = url.pathname.match(/^\/api\/v1\/office\/projects\/([^/]+)\/favorites\/product-ids$/)
@@ -792,14 +798,18 @@ try {
   await page.getByRole('link', { name: '查看简约办公桌 2详情' }).first().click()
   await heading('简约办公桌 2')
   await page.getByText('在售', { exact: true }).waitFor()
-  await page.getByText('¥ 1,080.00', { exact: true }).waitFor()
+  const sharedInfo = page.getByRole('region', { name: '商品资料', exact: true })
+  await sharedInfo.getByText('¥ 1,080.00', { exact: true }).waitFor()
   const sharedSpecs = page.getByRole('region', { name: '商品规格', exact: true })
+  await sharedSpecs.getByText('¥ 1,080.00', { exact: true }).waitFor()
   const sharedDimensions = sharedSpecs.getByTestId('catalog-product-dimensions')
   assert.equal(await sharedDimensions.innerText(), '1200 × 600 × 450 mm')
   for (const value of ['白蜡木', '包数', '体积（CBM）', '0.36', '重量（原表值）', '18', '有效']) {
     await sharedSpecs.getByText(value, { exact: true }).waitFor()
   }
   await sharedSpecs.getByRole('combobox', { name: '选择规格' }).selectOption('SUPPLIER')
+  await sharedInfo.getByText('¥ 1,360.00', { exact: true }).waitFor()
+  await sharedSpecs.getByText('¥ 1,360.00', { exact: true }).waitFor()
   assert.equal(await sharedDimensions.innerText(), '供应商尺寸原文')
   assert.equal(await sharedSpecs.getByText('包数', { exact: true }).count(), 0)
   assert.equal(await sharedSpecs.getByText('见商品资料', { exact: true }).count(), 0, '规格缺少材质时直接回落商品材质')
@@ -988,6 +998,15 @@ try {
   await page.getByRole('checkbox', { name: '选择 LIMIT-2' }).uncheck()
   await page.getByText('本次已选 1 件 · 导入后预计 100%', { exact: true }).waitFor()
   assert.equal(await confirmWorkbook.isEnabled(), true)
+  await page.getByText('用途不明确的价格列默认留空，可以直接导入商品。', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '选择参考价列' }).click()
+  await page.getByRole('group', { name: '确认表头和字段' }).waitFor()
+  await page.getByRole('button', { name: '返回商品预览' }).click()
+  assert.equal(await page.getByRole('checkbox', { name: '选择 LIMIT-1' }).isChecked(), true)
+  await confirmWorkbook.click()
+  await page.getByText('已导入 1 件商品', { exact: true }).waitFor()
+  assert.equal(capacitySaves.length, 2)
+  assert.equal(capacitySaves[1][0].variants[0].referencePrice, null)
 
   for (const route of ['audit', 'manual', 'import']) {
     await page.goto(`${baseUrl}/products/${route}`, { waitUntil: 'networkidle' })
