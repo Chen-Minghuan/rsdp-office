@@ -8,7 +8,7 @@ import { uid } from '~/utils/helpers'
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
-const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; temporaryPanning?: boolean }>()
+const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
 const tool = defineModel<string>('tool', { default: 'select' })
@@ -43,6 +43,7 @@ const emit = defineEmits<{
   redo: []
   zoomIn: []
   zoomOut: []
+  zoomPercent: [percent: number]
   fit: []
   render: []
   whiteModel: []
@@ -107,11 +108,11 @@ function startFacilityTool(kind: SpatialFacilityKind) {
   facilitiesOpen.value = false
 }
 const facilityTools: Array<{ kind: SpatialFacilityKind; label: string; hint: string }> = [
-  { kind: 'FIRE_FACILITY', label: '消防设施', hint: '拖出占地矩形，可另标注操作净空' },
-  { kind: 'ELECTRICAL_BOX', label: '电箱', hint: '拖出占地矩形，可另标注操作净空' },
-  { kind: 'SKIRTING', label: '踢脚线', hint: '沿墙逐点绘制，Enter 或双击结束' },
-  { kind: 'POWER_OUTLET', label: '电源点位', hint: '单击放置' },
-  { kind: 'DATA_OUTLET', label: '弱电点位', hint: '单击放置' },
+  { kind: 'FIRE_FACILITY', label: '消防设施', hint: '拖出占地矩形' },
+  { kind: 'ELECTRICAL_BOX', label: '电箱', hint: '拖出占地矩形' },
+  { kind: 'SKIRTING', label: '踢脚线', hint: '沿墙拖出踢脚线，自动贴墙' },
+  { kind: 'POWER_OUTLET', label: '电源', hint: '拖出标记色块，拖角点等比缩放（50–600mm）' },
+  { kind: 'DATA_OUTLET', label: '弱电', hint: '拖出标记色块，拖角点等比缩放（50–600mm）' },
 ]
 const channelsOpen = ref(false)
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
@@ -182,16 +183,7 @@ function removeChannel(id: string) {
       <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="恢复" title="恢复上一次撤销的编辑" :disabled="!store.redoStack.length" @click="emit('redo')">
         <AppIcon name="redo" size="4" />
       </button>
-      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint" aria-label="缩小画布" @click="emit('zoomOut')">
-        <AppIcon name="zoomOut" size="4" />
-      </button>
-      <span class="text-xs text-[#7e7770] min-w-[44px] text-center font-medium">{{ Math.round(store.zoom * 100) }}%</span>
-      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint" aria-label="放大画布" @click="emit('zoomIn')">
-        <AppIcon name="zoomIn" size="4" />
-      </button>
-      <button class="px-2 py-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint flex items-center gap-1" @click="emit('fit')">
-        <AppIcon name="fit" size="4" /> 适屏
-      </button>
+      <OfficeCanvasZoomControl :percent="props.zoomPercent ?? Math.round(store.zoom * 100)" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')" @update:percent="emit('zoomPercent', $event)" @fit="emit('fit')" />
     </div>
     <div v-if="floorReferencesOpen" class="absolute left-0 top-full z-30 w-64 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="floor-reference-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>
@@ -222,7 +214,7 @@ function removeChannel(id: string) {
       <button v-for="item in facilityTools" :key="item.kind" class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" :data-testid="'facility-tool-' + item.kind" @click="startFacilityTool(item.kind)">
         {{ item.label }}<span class="block text-[9px] text-muted">{{ item.hint }}</span>
       </button>
-      <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；操作净空需人工标注。需要实际禁放请用建筑标注的禁放区。</p>
+      <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；需要实际禁放请用建筑标注的禁放区。</p>
     </div>
     <div v-if="channelsOpen && zone" class="absolute left-60 top-full z-30 max-h-[75vh] w-[380px] overflow-y-auto border border-line bg-white p-3 text-[11px] text-[#5f5b56]" data-testid="channel-popover" @click.stop>
       <div class="mb-2 flex items-center justify-between">

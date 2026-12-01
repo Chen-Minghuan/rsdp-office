@@ -1,3 +1,7 @@
+/** 共享缩放控件与按钮/滚轮统一的缩放范围（相对适屏倍率的百分比，PR #41 评审）。 */
+export const CANVAS_ZOOM_MIN_PERCENT = 10
+export const CANVAS_ZOOM_MAX_PERCENT = 500
+
 import type { OfficeObject, ZoneObject } from '~/types/office'
 import type { FloorPlanDrawingBounds } from '~/types/floorPlan'
 import { polygonBoundsMm } from '~/utils/floorPlan'
