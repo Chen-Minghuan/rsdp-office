@@ -178,7 +178,7 @@ export function facilityLayoutHints(zone: ZoneObject, targets: Array<{ id: strin
 
 /**
  * 画布读取流程迁移（PR #41 评审）：旧版单点电源/弱电 → 同尺寸矩形，迁移逻辑复用 sanitizeFacilities。
- * 返回发生迁移的空间 id（与 migrateLayoutExclusions 同一约定，供 store 失效排版确认并递增版本）。
+ * 返回标注格式发生转换的空间 id。转换不会改变排版确认条件。
  */
 export function migrateLegacyPointOutlets(objects: OfficeObject[]): string[] {
   const migrated: string[] = []

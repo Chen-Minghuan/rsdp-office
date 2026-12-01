@@ -66,13 +66,15 @@ function zonePatchHits(patch: Partial<OfficeObject>, keys: readonly string[]) {
   return keys.some(key => key in patch)
 }
 
-/** 所有画布读取入口共用的旧数据迁移，避免首次加载与方案切换得到不同几何。 */
+/** 规范化旧画布数据，返回建筑约束发生变化、需重新确认排版的空间。 */
 function migrateLegacyCanvasObjects(objects: OfficeObject[]) {
-  return [...new Set([
+  const changedLayoutZones = [...new Set([
     ...migrateLegacyDoorClearances(objects),
     ...migrateLayoutExclusions(objects),
-    ...migrateLegacyPointOutlets(objects),
   ])]
+  // 旧电源和弱电只转换标记形状。沿用已保存的修订和确认，随下次正常保存写回。
+  migrateLegacyPointOutlets(objects)
+  return changedLayoutZones
 }
 
 function invalidateMigratedZoneLayouts(objects: OfficeObject[], zoneIds: string[]) {
@@ -252,10 +254,11 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     }) as OfficeState & { chat?: unknown }
     delete parsed.chat
     parsed.files = singleDrawing(parsed.files, parsed.floorPlan?.sourceName)
-    const migratedZoneIds = [...new Set([...migrateLegacyDoorClearances(parsed.objects || []), ...migrateLayoutExclusions(parsed.objects || []), ...migrateLegacyPointOutlets(parsed.objects || [])])]
-    if (migratedZoneIds.length) {
+    const objects = parsed.objects ?? []
+    const changedLayoutZones = migrateLegacyCanvasObjects(objects)
+    if (changedLayoutZones.length) {
       parsed.canvasRevision = (parsed.canvasRevision || 0) + 1
-      parsed.objects?.forEach(object => { if (object.kind === 'furniture' && migratedZoneIds.includes(object.zoneId)) object.layoutConfirmed = false })
+      invalidateMigratedZoneLayouts(objects, changedLayoutZones)
     }
     localStorage.setItem(key, JSON.stringify(parsed))
     if (migrateLegacy) {
@@ -388,11 +391,11 @@ export const useOfficeStore = defineStore('office', {
         this.apiReady = false
         this.combos = SAMPLE_COMBOS
       }
-      const migratedZoneIds = migrateLegacyCanvasObjects(this.objects)
-      if (migratedZoneIds.length) {
+      const changedLayoutZones = migrateLegacyCanvasObjects(this.objects)
+      if (changedLayoutZones.length) {
         this.snapshotUndo()
         this.canvasRevision++
-        invalidateMigratedZoneLayouts(this.objects, migratedZoneIds)
+        invalidateMigratedZoneLayouts(this.objects, changedLayoutZones)
         this.schedulePersist()
       }
 
@@ -478,10 +481,10 @@ export const useOfficeStore = defineStore('office', {
       this.furniturePlacement = null
       this.syncState = 'saved'
       this.syncError = null
-      const migratedZoneIds = migrateLegacyCanvasObjects(this.objects)
-      if (migratedZoneIds.length) {
+      const changedLayoutZones = migrateLegacyCanvasObjects(this.objects)
+      if (changedLayoutZones.length) {
         this.canvasRevision++
-        invalidateMigratedZoneLayouts(this.objects, migratedZoneIds)
+        invalidateMigratedZoneLayouts(this.objects, changedLayoutZones)
         this.schedulePersist()
       } else this.saveLocal()
     },

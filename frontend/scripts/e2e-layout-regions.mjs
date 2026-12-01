@@ -379,6 +379,7 @@ try {
   await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id]').first().waitFor()
   await page.locator('svg[data-testid="spatial-facilities"] [data-facility-id]').first().waitFor()
   // 17. PR #41 评审：旧版单点点位经读取流程迁移——加载即可编辑、保存并刷新保留
+  const revisionBeforeLegacyLoad = (await stored()).canvasRevision
   const legacySpot = await freeFraction([[0.5, 0.94], [0.06, 0.5], [0.94, 0.6]])
   const legacyCenter = [Math.round(legacySpot[0] * 6000), Math.round(legacySpot[1] * 7200)]
   const storageKey = await page.evaluate(() => Object.keys(localStorage).find(item => item.startsWith('rsdp-office-v01')))
@@ -392,6 +393,7 @@ try {
   await page.locator('svg[data-testid="spatial-facilities"] [data-facility-id="LEGACY-POINT"]').waitFor()
   const migratedLegacy = (await facilities()).find(item => item.facilityId === 'LEGACY-POINT')
   assert.equal(migratedLegacy.shape, 'polygon', '旧单点加载即迁移为占地矩形')
+  assert.equal((await stored()).canvasRevision, revisionBeforeLegacyLoad, '本地旧点位转换不改变画布修订')
   assert.equal(migratedLegacy.pointsMm.length, 4)
   const legacyXs = migratedLegacy.pointsMm.map(point => point[0])
   const legacyYs = migratedLegacy.pointsMm.map(point => point[1])

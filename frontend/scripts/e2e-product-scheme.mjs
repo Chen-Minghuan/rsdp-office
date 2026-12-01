@@ -40,6 +40,7 @@ const cartLine = { lineId: 'LINE', zoneId: zone.id, zoneName: zone.name, project
 let canvas = { projectId: floorId, revision: 5, mode: 'design', designZoneId: zone.id, objects: [zone, { ...selected, layoutConfirmed: false }], files: [], blank: false }
 let cart = [cartLine]
 let slot = 'A', otherSlot = null, confirmation = null, submitted = null, conceptSubmitted = null
+let canvasSaves = 0
 let legacyPlanBServed = false
 let confirmedSlot = null
 let bundleApiMissing = true
@@ -150,6 +151,7 @@ try {
     }
     if (path.endsWith('/canvas')) {
       if (method === 'PUT') {
+        canvasSaves++
         const draft = request.postDataJSON()
         assert.equal(draft.schemeToken, canvas.schemeToken)
         canvas = draft
@@ -258,6 +260,20 @@ try {
   await reviewZoom.getByRole('button', { name: '适屏', exact: true }).click()
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/space-design.png' })
   const schemeUrl = baseUrl + '/canvas?mode=design&view=products&zoneId=ROOM&floorId=' + floorId
+  const initialCanvas = canvas
+  const savesBeforeLoad = canvasSaves
+  canvas = { ...canvas, objects: [{ ...zone, facilities: [legacyPlanBOutlet] }, selected] }
+  await page.goto(schemeUrl, { waitUntil: 'networkidle' })
+  await page.locator(`polygon[data-facility-id="${legacyPlanBOutlet.facilityId}"]`).waitFor()
+  const readLayout = () => page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return { revision: store.canvasRevision, confirmed: store.layoutConfirmedForZone('ROOM') }
+  })
+  assert.deepEqual(await readLayout(), { revision: initialCanvas.revision, confirmed: true },
+    '首次加载旧点位保持原有排版确认和服务端修订')
+  assert.equal(canvasSaves, savesBeforeLoad, '首次加载不应仅因点位格式转换自动保存')
+  canvas = initialCanvas
+
   let releaseCatalog
   const catalogGate = new Promise(resolve => { releaseCatalog = resolve })
   await context.route('**/api/v1/office/products', async route => {
@@ -544,6 +560,8 @@ try {
   await page.locator('button[aria-pressed=true]').filter({ hasText: 'Plan A' }).waitFor()
   // Plan B 按需创建：初始只有 Plan A 和「+」按钮
   assert.equal(await plan('B').count(), 0)
+  const { revision: beforePlanBRevision } = await readLayout()
+  const savesBeforePlanB = canvasSaves
   await page.getByRole('button', { name: '新建 Plan B' }).click()
   await page.getByText('已创建 Plan B', { exact: false }).waitFor()
   await plan('B').waitFor()
@@ -556,6 +574,11 @@ try {
   await page.locator(`[data-facility-id="${legacyPlanBOutlet.facilityId}"]`).click()
   await page.getByTestId('facility-vertex-0').waitFor()
   assert.equal(await page.locator('[data-testid^="facility-vertex-"]').count(), 4, '切换方案迁移后选中应显示四角缩放手柄')
+  assert.deepEqual(await readLayout(), { revision: beforePlanBRevision + 1, confirmed: true },
+    'Plan B 沿用切换接口的修订和已确认排版')
+  assert.equal(await stepSelect.getAttribute('aria-disabled'), 'false', '点位转换后仍可进入选品')
+  await page.waitForLoadState('networkidle')
+  assert.equal(canvasSaves, savesBeforePlanB + 1, '切换前保存一次画布，格式转换不另发保存')
   await page.keyboard.press('Escape')
   page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: '清空选品' }).click()

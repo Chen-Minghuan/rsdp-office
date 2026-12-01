@@ -90,7 +90,7 @@ GEOM-011 障碍标注（窗的标注型语义为其先例）；GEOM-016 共用�
 
 ## 2026-12-01 PR #41 评审修复：点位迁移接入读取流程 + 按实际边长校验缩放
 
-- 评审指出 sanitizeFacilities 写了但无调用方，旧单点点位加载后无角点手柄。新增 `migrateLegacyPointOutlets`（facilities.ts），按 migrateLayoutExclusions 同一约定接入 office.ts 两处画布读取入口（localStorage 加载与远端画布加载），返回迁移空间 id 以失效排版确认并递增版本；迁移复用 sanitizeFacilities，幂等。
+- 评审指出 sanitizeFacilities 写了但无调用方，旧单点点位加载后无角点手柄。新增 `migrateLegacyPointOutlets`（facilities.ts），按 migrateLayoutExclusions 同一约定接入 office.ts 两处画布读取入口（localStorage 加载与远端画布加载）。迁移复用 sanitizeFacilities，重复读取不会重复转换。排版确认处理见下方合并修复。
 - 评审指出 rotateZone 后设施随轮廓倾斜，轴对齐包围盒把 500×500 误判为 707 超上限、对角线轴分量退化导致 200×200 无法拖角。facilityProblem 改用 `rectEdgeLengthsMm`（相邻边向量长度）校验 50–600mm；scaleOutletRectMm 钳制改用锚点引出的两条邻边实际长度。
 
 ### 验证（2026-12-01）
@@ -98,3 +98,15 @@ GEOM-011 障碍标注（窗的标注型语义为其先例）；GEOM-016 共用�
 - 纯函数：`pnpm test:layout-facilities` 10 组断言通过（新增第 9 组旋转矩形校验/缩放、第 10 组读取迁移与幂等）。
 - UI（模拟 API）：`pnpm e2e:layout-regions` 通过——新增第 17 节旧单点数据全链路：注入旧格式 → 刷新加载即迁移为矩形 → 选中出现四角手柄 → 拖角编辑保存 → 再刷新保留。`pnpm e2e:space-obstacles` 回归通过。
 - `pnpm build` 通过；未执行 Java/CAD 与真实业务验收。
+
+## 2026-12-01 PR #41 合并修复
+
+本地草稿、服务端画布和 Plan A/B 切换共用同一套旧数据转换。电源和弱电沿用原标记中心和合法尺寸，首次显示即有四角手柄。只发生点位格式转换时，保留原有排版确认、画布修订和选品状态。正常保存会写回新格式。门洞净空和旧禁放区转换仍按原规则重新核验受影响的排版。
+
+空间核对用原始底图和轮廓核对房间，建筑标注集中到单空间设计页。原有约束仍参与面积及排版校验。新建设施不再提供操作净空输入框，存量净空值继续用于提示。
+
+验证记录
+
+- 前端生产构建和 `test:layout-facilities`、`test:obstacle-window`、`test:white-model` 通过。
+- 六项浏览器模拟回归通过。覆盖本地草稿读取、服务端旧画布首次加载、Plan B 的四角手柄及既有排版确认、建筑标注、空间核对、主工作流和冒烟。
+- Java 画布保存、排版校验和空间复核专项 47 项通过。真实项目与正式效果图未联测。
