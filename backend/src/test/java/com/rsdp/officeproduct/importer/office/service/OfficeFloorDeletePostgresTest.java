@@ -2,20 +2,43 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rsdp.officeproduct.importer.config.SchemaInitializer;
+import com.rsdp.officeproduct.importer.mapper.FloorPlanAnalysisMapper;
+import com.rsdp.officeproduct.importer.mapper.FloorPlanRoomMapper;
+import com.rsdp.officeproduct.importer.mapper.FloorPlanSceneRevisionMapper;
+import com.rsdp.officeproduct.importer.mapper.OfficeUserMapper;
 import com.rsdp.officeproduct.importer.mapper.SpaceTemplateMapper;
 import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanCalibrationMapper;
+import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanConfirmationMapper;
 import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanDesignRevisionMapper;
+import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanDesignSceneMapper;
+import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanDocumentMapper;
 import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanOperationReceiptMapper;
+import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanPageMapper;
+import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanSourceSceneMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
 import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
+import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
+import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 /**
  * 删除楼层时新增清理语句的真实数据库验证。
@@ -144,6 +167,106 @@ class OfficeFloorDeletePostgresTest {
                     assertTrue(counts.next());
                     assertEquals(0, counts.getLong("remaining"));
                 }
+            }
+        } finally {
+            try (var connection = database.getConnection(); var statement = connection.createStatement()) {
+                statement.execute("drop schema " + schema + " cascade");
+            }
+        }
+    }
+
+    @Test void initializedSchemaDeletesEmptyFloorAndReplaysCleanly() throws Exception {
+        String url = System.getenv("RSDP_TEST_POSTGRES_URL");
+        String user = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_USER", "postgres");
+        String password = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_PASSWORD", "");
+        var database = new DriverManagerDataSource(url, user, password);
+        String schema = "floor_delete_init_" + UUID.randomUUID().toString().replace("-", "");
+        try (var connection = database.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("create schema " + schema);
+        }
+        try {
+            var scoped = new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema, user, password);
+            var initializer = new SchemaInitializer(scoped);
+            initializer.init();
+            try (var connection = scoped.getConnection(); var statement = connection.createStatement()) {
+                try (var tables = statement.executeQuery("""
+                    select to_regclass('floor_plan_design_scene') is not null
+                       and to_regclass('floor_plan_document') is not null
+                       and to_regclass('office_space_template') is not null
+                    """)) {
+                    assertTrue(tables.next());
+                    assertTrue(tables.getBoolean(1), "默认初始化必须创建完整的空间场景与空间模板表");
+                }
+                statement.execute("insert into office_design_project(project_id, name) values ('OPRJ-INIT', '新库删除回归')");
+                statement.execute("""
+                    insert into office_design_floor(floor_id, project_id, name)
+                    values ('OFLR-INIT-A', 'OPRJ-INIT', '一层'), ('OFLR-INIT-B', 'OPRJ-INIT', '二层')
+                    """);
+            }
+
+            // 模拟重复启动：迁移可重放，且不能清空初始化的业务数据。
+            initializer.init();
+            try (var connection = scoped.getConnection(); var statement = connection.createStatement();
+                 var rows = statement.executeQuery("""
+                     select (select count(*) from office_design_project where project_id = 'OPRJ-INIT') as projects,
+                            (select count(*) from office_design_floor where project_id = 'OPRJ-INIT') as floors
+                     """)) {
+                assertTrue(rows.next());
+                assertEquals(1, rows.getLong("projects"));
+                assertEquals(2, rows.getLong("floors"));
+            }
+
+            var configuration = new MybatisConfiguration();
+            configuration.setMapUnderscoreToCamelCase(true);
+            configuration.addMapper(OfficeDesignProjectMapper.class);
+            configuration.addMapper(OfficeDesignFloorMapper.class);
+            configuration.addMapper(OfficeWorkspaceLockMapper.class);
+            configuration.addMapper(FloorPlanAnalysisMapper.class);
+            configuration.addMapper(FloorPlanDesignSceneMapper.class);
+            configuration.addMapper(FloorPlanDocumentMapper.class);
+            configuration.addMapper(RenderPreviewMapper.class);
+            configuration.addMapper(SpaceTemplateMapper.class);
+            configuration.addMapper(OfficeCartMapper.class);
+            configuration.addMapper(OfficeCanvasMapper.class);
+            configuration.addMapper(OfficeProposalConfirmationMapper.class);
+            var factory = new MybatisSqlSessionFactoryBean();
+            factory.setConfiguration(configuration);
+            factory.setDataSource(scoped);
+            factory.afterPropertiesSet();
+            var sqlSession = new SqlSessionTemplate(factory.getObject());
+
+            // 删除链路实际触达的 Mapper 使用真实 SQL；空数据下不进入的子表分支及外围依赖使用 mock。
+            var service = new OfficeProjectService(sqlSession.getMapper(OfficeDesignProjectMapper.class),
+                sqlSession.getMapper(OfficeDesignFloorMapper.class),
+                mock(OfficeProjectMemberMapper.class), mock(OfficeUserMapper.class),
+                mock(OfficeProjectAccessService.class), mock(OfficeAuditService.class), new ObjectMapper(),
+                sqlSession.getMapper(OfficeCartMapper.class),
+                new QuotationCatalog(mock(RsdpCatalogGateway.class), mock(LocalOfficeProductCatalog.class),
+                    mock(OfficeCatalogLinks.class), mock(SharedCatalogService.class)), mock(SharedCatalogService.class),
+                sqlSession.getMapper(OfficeProposalConfirmationMapper.class),
+                sqlSession.getMapper(OfficeCanvasMapper.class),
+                sqlSession.getMapper(OfficeWorkspaceLockMapper.class),
+                sqlSession.getMapper(RenderPreviewMapper.class),
+                sqlSession.getMapper(SpaceTemplateMapper.class),
+                sqlSession.getMapper(FloorPlanAnalysisMapper.class),
+                mock(FloorPlanRoomMapper.class), mock(FloorPlanSceneRevisionMapper.class),
+                sqlSession.getMapper(FloorPlanDocumentMapper.class),
+                mock(FloorPlanPageMapper.class), mock(FloorPlanSourceSceneMapper.class),
+                sqlSession.getMapper(FloorPlanDesignSceneMapper.class),
+                mock(FloorPlanDesignRevisionMapper.class), mock(FloorPlanCalibrationMapper.class),
+                mock(FloorPlanConfirmationMapper.class), mock(FloorPlanOperationReceiptMapper.class));
+
+            var transactions = new TransactionTemplate(new DataSourceTransactionManager(scoped));
+            transactions.execute(status -> {
+                service.deleteFloor("OPRJ-INIT", "OFLR-INIT-B");
+                return null;
+            });
+
+            try (var connection = scoped.getConnection(); var statement = connection.createStatement();
+                 var rows = statement.executeQuery("select floor_id from office_design_floor where project_id = 'OPRJ-INIT'")) {
+                assertTrue(rows.next());
+                assertEquals("OFLR-INIT-A", rows.getString(1));
+                assertFalse(rows.next(), "两层项目删除一个空楼层后必须保留另一层");
             }
         } finally {
             try (var connection = database.getConnection(); var statement = connection.createStatement()) {

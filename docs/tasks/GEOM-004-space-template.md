@@ -30,7 +30,7 @@ UI：彩色模板预览、保存/失败反馈、历史加载、编辑后过期�
 
 ## 数据库与启动
 
-在仓库根目录显式执行（当前本地环境已执行）：
+2026-12-01 起，应用启动由 `SchemaInitializer` 自动执行 `V20261014__spatial_scene_initial.sql` 与本表迁移，新库及已有但缺表的数据库都会补齐，重复启动可安全重放。以下手工命令仅作为独立运维选项，不再是启动前置条件：
 
 ```bash
 docker exec -i office-postgres psql -v ON_ERROR_STOP=1 -U postgres -d office < backend/src/main/resources/db/migrations/V20261015__space_template.sql

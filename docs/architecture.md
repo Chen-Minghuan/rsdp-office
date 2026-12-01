@@ -139,7 +139,7 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 `SpaceTemplate` 独立于识别源和可编辑画布，使用现有 `SpatialSceneSnapshot` 1.2 保存毫米空间、来源分析 ID/版本、画布修订、比例、派生面积及层可用性。`office_space_template` 仅提供创建/列表/读取，无原地覆盖更新；重生成创建新 ID，旧模板保留。面积从几何与孔洞/实心障碍并集重新计算，汇总为各空间面积合计（不等于重叠房间的地面并集）。
 
-接口：`POST/GET /api/v1/office/projects/{projectId}/space-templates` 和 `GET /.../space-templates/{templateId}`。保存以 clientChangeId 幂等、内容哈希拒绝同 ID 异内容，查询限制项目；不要求人工逐空间确认。数据库迁移须显式执行，见 [GEOM-004](tasks/GEOM-004-space-template.md)。
+接口：`POST/GET /api/v1/office/projects/{projectId}/space-templates` 和 `GET /.../space-templates/{templateId}`。保存以 clientChangeId 幂等、内容哈希拒绝同 ID 异内容，查询限制项目；不要求人工逐空间确认。应用启动由 `SchemaInitializer` 自动执行空间场景与空间模板迁移，见 [GEOM-004](tasks/GEOM-004-space-template.md)。
 
 当前工作台可生成彩色 SVG 模板预览、保存/读取/导出 JSON，并以模板创建可撤销布局副本。编辑后的几何/名称/用途与模板比较，提示模板过期；排版单元记录 spaceTemplateId/templateSpaceId。直接进入布局自动捕获本地快照，本地与数据库保存状态区分。使用模板后移除旧识别地址，防止刷新重导入原图覆盖模板副本。
 
