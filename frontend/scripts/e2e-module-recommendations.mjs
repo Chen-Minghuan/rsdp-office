@@ -163,6 +163,23 @@ try {
   await zoneBadge.getByLabel('布局房间类型').selectOption('MEETING_ROOM')
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.find(item => item.id === 'Z').zoneType === 'MEETING_ROOM')
   assert.equal(await zoneBadge.getByLabel('布局房间类型').inputValue(), 'MEETING_ROOM', '切换后画布标签下拉保持同步')
+  // 窄窗口 + 选中家具：操作条不得遮挡房间类型下拉，真实鼠标点击后仍可切换。
+  for (const width of [1024, 900]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.getByTestId('office-design-canvas').locator('[data-id="A"]').click()
+    await page.getByTestId('rotate-angle-form').waitFor()
+    const mouseZoneType = zoneBadge.getByLabel('布局房间类型')
+    const box = await mouseZoneType.boundingBox()
+    assert.ok(box)
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '布局房间类型', `${width}px 选中家具后鼠标点击仍能命中房间类型下拉`)
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.find(item => item.id === 'Z').zoneType === 'OPEN_OFFICE')
+    assert.equal(await mouseZoneType.inputValue(), 'OPEN_OFFICE', `${width}px 选中家具后可通过鼠标与键盘切换房间类型`)
+    await mouseZoneType.selectOption('MEETING_ROOM')
+  }
+  await page.setViewportSize({ width: 1800, height: 1150 })
   await page.getByTestId('tab-product-selection').click()
   const furniture = id => page.getByTestId('office-design-canvas').locator(`[data-id="${id}"]`)
   assert.equal(await page.locator('[data-furniture-id]').count(), 2, '名称与尺寸完全相同的 A/B 在已排家具列表中只显示一个代表项')
