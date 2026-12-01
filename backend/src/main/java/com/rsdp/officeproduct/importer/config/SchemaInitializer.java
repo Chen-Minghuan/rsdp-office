@@ -30,6 +30,11 @@ public class SchemaInitializer {
                 ScriptUtils.executeSqlScript(connection, resource);
                 log.info("schema.sql 执行完成");
             }
+            ScriptUtils.executeSqlScript(connection,
+                new ClassPathResource("db/migrations/V20261014__spatial_scene_initial.sql"));
+            ScriptUtils.executeSqlScript(connection,
+                new ClassPathResource("db/migrations/V20261015__space_template.sql"));
+            log.info("Spatial 场景与空间模板表结构初始化完成");
             Resource migration = new ClassPathResource("db/migrations/20261014_variant_packaging.sql");
             ScriptUtils.executeSqlScript(connection, migration);
             log.info("变体包装数据迁移执行完成");

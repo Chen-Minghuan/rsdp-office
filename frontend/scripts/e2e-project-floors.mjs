@@ -29,8 +29,20 @@ try {
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
+  // 模拟发布后仍打开的旧标签页。日常上传和楼层清理不应等待 v2 连接关闭。
+  const oldTab = await context.newPage()
+  await oldTab.route(baseUrl + '/legacy-cache-test', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }))
+  await oldTab.goto(baseUrl + '/legacy-cache-test')
+  await oldTab.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('rsdp-office-files', 2)
+    request.onupgradeneeded = () => request.result.createObjectStore('floorFiles', { keyPath: 'id' })
+    request.onsuccess = () => { window.legacyFloorFiles = request.result; resolve() }
+    request.onerror = () => reject(request.error)
+  }))
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=', 'base64')
   const projects = []
+  const deletedFloorIds = []
+  let addedFloorSeq = 0
   const saves = []
   const scopedCarts = new Map()
   const pendingCartReads = new Map()
@@ -46,6 +58,7 @@ try {
   }
   planSummary()
   let budgetGate = null
+  let delayNextProjects = null
   await context.route('**/api/v1/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
@@ -64,6 +77,13 @@ try {
     }
     if (path === '/api/v1/office/projects' && request.method() === 'GET') {
       assert.equal(new URL(request.url()).searchParams.get('includeBudget'), 'false')
+      if (delayNextProjects) {
+        // 延迟响应按请求发出时的旧快照返回，模拟"列表请求先于删除发出、响应后到"的竞态
+        const { snapshot, gate } = delayNextProjects
+        delayNextProjects = null
+        await gate
+        return respond(snapshot)
+      }
       return respond(projects)
     }
     if (path === '/api/v1/office/projects/budgets') {
@@ -95,6 +115,12 @@ try {
       floor.name = request.postDataJSON().name
       return respond(floor)
     }
+    if (path.startsWith('/api/v1/office/projects/OPRJ-TEST/floors/') && request.method() === 'DELETE') {
+      const floorId = path.split('/').at(-1)
+      deletedFloorIds.push(floorId)
+      projects[0].floors = projects[0].floors.filter(item => item.floorId !== floorId)
+      return respond(null)
+    }
     if (path === '/api/v1/office/projects/OPRJ-TEST/requirements/summary' && request.method() === 'POST') {
       const body = request.postDataJSON()
       summaryRequests.push(body)
@@ -117,7 +143,9 @@ try {
       return respond(project)
     }
     if (path === '/api/v1/office/projects/OPRJ-TEST/floors') {
-      const floor = { projectId: 'OPRJ-TEST', floorId: 'OFLR-3', name: request.postDataJSON().name, sortOrder: 3 }
+      // 首次新增保持 OFLR-3 供既有断言使用；其后的新增生成独立 ID，避免与已删除楼层冲突。
+      addedFloorSeq++
+      const floor = { projectId: 'OPRJ-TEST', floorId: addedFloorSeq === 1 ? 'OFLR-3' : `OFLR-EXTRA-${addedFloorSeq}`, name: request.postDataJSON().name, sortOrder: projects[0].floors.length + 1 }
       projects[0].floors.push(floor)
       return respond(floor)
     }
@@ -636,6 +664,94 @@ try {
   await page.waitForURL(url => url.pathname === '/proposal' && url.search === '?floorId=OFLR-3')
   await budget.getByText(`${first.project} / 3F`, { exact: true }).waitFor()
   assert.equal(await budget.getByText('方案演示', { exact: true }).count(), 0)
+
+  // 删除前保留含全部楼层的旧快照，供后面"迟到的列表响应"竞态回归使用。
+  const staleProjectsSnapshot = JSON.parse(JSON.stringify(projects))
+  const deletedCacheKeys = ['MOCK-USER:OFLR-3:legacy-scoped.png', 'OFLR-3:legacy.png']
+  const retainedCacheKey = 'OTHER-USER:OFLR-3:other.png'
+  await oldTab.evaluate(keys => new Promise((resolve, reject) => {
+    const tx = window.legacyFloorFiles.transaction('floorFiles', 'readwrite')
+    for (const id of keys) tx.objectStore('floorFiles').put({ id, blob: new Blob(['old drawing']) })
+    tx.oncomplete = () => resolve()
+    tx.onabort = () => reject(tx.error)
+  }), [...deletedCacheKeys, retainedCacheKey])
+
+  // 删除楼层：确认弹窗提示不可恢复，删除激活楼层后切换到同项目剩余楼层，最后一层禁止删除。
+  await page.getByTitle('编辑项目名称和楼层名称', { exact: true }).click()
+  const deleteButtons = page.getByRole('button', { name: /^删除楼层 / })
+  assert.equal(await deleteButtons.count(), 3, '三个楼层均应显示删除按钮')
+  await page.getByRole('button', { name: '删除楼层 3F', exact: true }).click()
+  const confirmFloorDelete = page.getByRole('dialog', { name: '删除楼层', exact: true })
+  await confirmFloorDelete.getByText('确定删除楼层「3F」吗？', { exact: false }).waitFor()
+  await confirmFloorDelete.getByText('此操作不可恢复', { exact: false }).waitFor()
+  await confirmFloorDelete.getByRole('button', { name: '确认删除', exact: true }).click()
+  await page.waitForURL(url => url.searchParams.get('floorId') === 'OFLR-1')
+  assert.equal(await projectTree.getByRole('button', { name: /^3F/ }).count(), 0, '楼层树不应再显示已删除的 3F')
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-workspace-v1:MOCK-USER')).floorId), 'OFLR-1', '选中记录应切换到剩余楼层')
+  assert.equal(await page.evaluate(() => localStorage.getItem('rsdp-office-v01:MOCK-USER:OFLR-3')), null, '已删除楼层的本地草稿应清理')
+  await oldTab.waitForFunction(keys => new Promise((resolve, reject) => {
+    const request = window.legacyFloorFiles.transaction('floorFiles').objectStore('floorFiles').getAllKeys()
+    request.onsuccess = () => resolve(keys.every(key => !request.result.includes(key)))
+    request.onerror = () => reject(request.error)
+  }), deletedCacheKeys, { timeout: 5000 })
+  assert.ok(await oldTab.evaluate(key => new Promise((resolve, reject) => {
+    const request = window.legacyFloorFiles.transaction('floorFiles').objectStore('floorFiles').getKey(key)
+    request.onsuccess = () => resolve(request.result === key)
+    request.onerror = () => reject(request.error)
+  }), retainedCacheKey), '楼层清理仅删除当前账号和可归属的无账号旧缓存')
+  await oldTab.close()
+  assert.equal(await deleteButtons.count(), 2)
+  // 竞态回归：删除 2F 前触发列表重取并挂起在删除前的旧快照上；响应晚于删除到达时不得恢复已删除楼层。
+  let releaseStaleList
+  delayNextProjects = { snapshot: staleProjectsSnapshot, gate: new Promise(resolve => { releaseStaleList = resolve }) }
+  const staleListRequest = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/office/projects' && request.method() === 'GET')
+  const staleListResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/office/projects' && response.request().method() === 'GET')
+  await page.evaluate(() => { void document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace').refreshProjects() })
+  await staleListRequest
+  await page.getByRole('button', { name: '删除楼层 2F', exact: true }).click()
+  const confirmSecondDelete = page.getByRole('dialog', { name: '删除楼层', exact: true })
+  await confirmSecondDelete.getByRole('button', { name: '确认删除', exact: true }).click()
+  await confirmSecondDelete.waitFor({ state: 'hidden' })
+  releaseStaleList()
+  await staleListResponse
+  await page.waitForTimeout(100)
+  assert.deepEqual(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace').projects[0].floors.map(floor => floor.floorId)), ['OFLR-1'], '迟到的旧列表响应不得恢复已删除的楼层')
+  assert.equal(await projectTree.getByRole('button', { name: /^3F/ }).count(), 0, '楼层树不应恢复已删除的 3F')
+  assert.equal(await projectTree.getByRole('button', { name: /^2F/ }).count(), 0, '楼层树不应恢复已删除的 2F')
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-workspace-v1:MOCK-USER')).floorId), 'OFLR-1', '迟到响应不得改变选中记录')
+  await page.getByRole('button', { name: '删除楼层 一层', exact: true }).waitFor()
+  const lastDeleteButton = page.getByRole('button', { name: '删除楼层 一层', exact: true })
+  assert.equal(await lastDeleteButton.isDisabled(), true, '最后一层应禁止删除')
+  assert.equal(await lastDeleteButton.getAttribute('title'), '项目至少需要保留一个楼层')
+  await page.getByRole('button', { name: '关闭', exact: true }).click()
+  await page.getByRole('heading', { name: '编辑项目与楼层', exact: true }).waitFor({ state: 'hidden' })
+
+  // 竞态回归：删除正在切换中的目标楼层。删除须等待在途切换落定再发出，
+  // 随后明确接管到剩余楼层，不得让选中状态停在已删除楼层。
+  await page.getByRole('button', { name: '＋ 添加新楼层', exact: true }).click()
+  await page.getByRole('textbox', { name: '新楼层名称' }).fill('竞态层')
+  await page.getByRole('button', { name: '添加', exact: true }).click()
+  await page.getByRole('heading', { name: '竞态层 · 上传办公图纸', exact: true }).waitFor()
+  deletedFloorIds.length = 0
+  let releaseRaceRead
+  pendingCartReads.set('OFLR-1', new Promise(resolve => { releaseRaceRead = resolve }))
+  const raceCartRequest = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/office/projects/OFLR-1/cart')
+  await projectTree.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^一层/ }).click()
+  await raceCartRequest
+  await page.getByTitle('编辑项目名称和楼层名称', { exact: true }).click()
+  await page.getByRole('button', { name: '删除楼层 一层', exact: true }).click()
+  const confirmRaceDelete = page.getByRole('dialog', { name: '删除楼层', exact: true })
+  await confirmRaceDelete.getByRole('button', { name: '确认删除', exact: true }).click()
+  await page.waitForTimeout(300)
+  assert.deepEqual(deletedFloorIds, [], '指向目标楼层的在途切换落定前不应发出删除请求')
+  pendingCartReads.delete('OFLR-1')
+  releaseRaceRead()
+  await page.waitForURL(url => url.searchParams.get('floorId') === 'OFLR-EXTRA-2')
+  await page.getByRole('heading', { name: '竞态层 · 上传办公图纸', exact: true }).waitFor()
+  assert.deepEqual(deletedFloorIds, ['OFLR-1'])
+  assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace').currentFloorId), 'OFLR-EXTRA-2', '删除后应接管到剩余楼层')
+  await page.waitForFunction(() => { const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office'); return office.workspaceId === 'OFLR-EXTRA-2' && office.initialized })
+  assert.equal(await projectTree.getByRole('button', { name: /^一层/ }).count(), 0, '楼层树不应再显示已删除的一层')
 
   assert.ok(saves.every(save => save.path.includes(save.body.projectId)), '画布保存必须使用原楼层隔离键')
   assert.deepEqual(errors, [])
