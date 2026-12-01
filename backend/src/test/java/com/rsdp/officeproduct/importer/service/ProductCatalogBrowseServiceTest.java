@@ -45,7 +45,7 @@ class ProductCatalogBrowseServiceTest {
     void readsConsecutiveMixedPagesWithoutMissingOrRepeatingRows(int localCount, int sharedCount, int size) {
         seedLocal(localCount);
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);
-        when(rsdp.pageProducts(eq("full"), anyInt(), eq(size), eq(""), eq(""), isNull())).thenAnswer(call -> {
+        when(rsdp.pageProducts(eq("full"), anyInt(), eq(size), eq(""), eq("active"), isNull())).thenAnswer(call -> {
             int page = call.getArgument(1);
             int from = Math.min(sharedCount, (page - 1) * size);
             List<ProductListItemDto> rows = IntStream.range(from, Math.min(sharedCount, from + size))
@@ -60,13 +60,13 @@ class ProductCatalogBrowseServiceTest {
             if (index < sharedCount) expected.add("shared-" + index);
         }
         for (int page = 1; (page - 1) * size < expected.size(); page++) {
-            var result = service.page(page, size, "", "", "", "", new CatalogProductPageRequest(), "");
+            var result = service.page(page, size, "", "", "", new CatalogProductPageRequest(), "");
             int offset = (page - 1) * size;
             assertThat(result.total()).isEqualTo(expected.size());
             assertThat(result.rows()).extracting(row -> row.local() == null ? row.shared().getRspuId() : row.local().id())
                 .containsExactlyElementsOf(expected.subList(offset, Math.min(expected.size(), offset + size)));
         }
-        assertThat(service.page(expected.size() / size + 2, size, "", "", "", "", new CatalogProductPageRequest(), "").rows()).isEmpty();
+        assertThat(service.page(expected.size() / size + 2, size, "", "", "", new CatalogProductPageRequest(), "").rows()).isEmpty();
     }
 
     @Test
@@ -75,11 +75,11 @@ class ProductCatalogBrowseServiceTest {
         when(local.categories("WORKSPACE")).thenReturn(List.of("TB"));
         when(local.colors("WORKSPACE")).thenReturn(List.of("胡桃色"));
 
-        var page = service.page(1, 20, "", "", "", "", new CatalogProductPageRequest(), "");
+        var page = service.page(1, 20, "", "", "", new CatalogProductPageRequest(), "");
         assertThat(page.rows()).extracting(row -> row.local().id()).containsExactly("local-0", "local-1");
-        assertThat(page.activeTotal()).isZero();
-        assertThat(service.facets("", "").localCategories()).containsExactly("TB");
-        assertThat(service.facets("", "").sharedCategories()).isEmpty();
+        assertThat(page.catalogTotal()).isEqualTo(2);
+        assertThat(service.facets("").localCategories()).containsExactly("TB");
+        assertThat(service.facets("").sharedCategories()).isEmpty();
         verifyNoInteractions(rsdp);
     }
 
@@ -87,9 +87,9 @@ class ProductCatalogBrowseServiceTest {
     void anUnavailablePublicCatalogStillReturnsPrivateRowsWithAStatusFlag() {
         seedLocal(2);
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);
-        when(rsdp.pageProducts("full", 1, 20, "", "", null)).thenThrow(new BusinessException("目录暂不可用"));
+        when(rsdp.pageProducts("full", 1, 20, "", "active", null)).thenThrow(new BusinessException("目录暂不可用"));
 
-        var page = service.page(1, 20, "", "", "", "", new CatalogProductPageRequest(), "");
+        var page = service.page(1, 20, "", "", "", new CatalogProductPageRequest(), "");
         assertThat(page.sharedUnavailable()).isTrue();
         assertThat(page.rows()).extracting(row -> row.local().id()).containsExactly("local-0", "local-1");
     }
@@ -101,8 +101,8 @@ class ProductCatalogBrowseServiceTest {
         when(links.hiddenRspuIds()).thenReturn(Set.of("shared-0"));
         when(rsdp.listSharedCatalogForBrowse()).thenReturn(List.of(sharedRow(0), sharedRow(1), sharedRow(2)));
 
-        var first = service.page(1, 1, "", "", "", "", new CatalogProductPageRequest(), "");
-        var second = service.page(2, 1, "", "", "", "", new CatalogProductPageRequest(), "");
+        var first = service.page(1, 1, "", "", "", new CatalogProductPageRequest(), "");
+        var second = service.page(2, 1, "", "", "", new CatalogProductPageRequest(), "");
         assertThat(first.total()).isEqualTo(2);
         assertThat(first.catalogTotal()).isEqualTo(2);
         assertThat(first.rows()).extracting(row -> row.shared().getRspuId()).containsExactly("shared-1");
@@ -126,13 +126,52 @@ class ProductCatalogBrowseServiceTest {
         var advanced = new CatalogProductPageRequest();
         advanced.setWidthRanges(List.of("R1200_1600"));
 
-        var page = service.page(1, 20, "", "", "", "", advanced, "");
+        var page = service.page(1, 20, "", "", "", advanced, "");
         assertThat(page.total()).isEqualTo(1);
         assertThat(page.rows()).extracting(row -> row.shared().getRspuId()).containsExactly("shared-0");
         verify(local, never()).rows(any(), any(), any(), any(), anyLong(), anyInt());
 
         advanced.setWidthRanges(List.of("GT_2800"));
-        assertThat(service.page(1, 20, "", "", "", "", advanced, "").total()).isZero();
+        assertThat(service.page(1, 20, "", "", "", advanced, "").total()).isZero();
+    }
+
+    @Test
+    void advancedFiltersExcludeOffSaleProductsFromRowsAndCatalogTotal() {
+        seedLocal(0);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        var active = sharedRow(0);
+        active.setProductName("1.4米职员台");
+        var offSale = sharedRow(1);
+        offSale.setProductName("1.4米职员台");
+        offSale.setStatus("inactive");
+        var variant = new ProductDetailDto.Variant();
+        variant.setWidthMm(new BigDecimal("1400"));
+        variant.setMaterialText("PB");
+        when(rsdp.listFilterProducts("full", false)).thenReturn(List.of(
+            new CatalogFilterProduct(active, "钢脚", List.of(variant)),
+            new CatalogFilterProduct(offSale, "钢脚", List.of(variant))));
+        var advanced = new CatalogProductPageRequest();
+        advanced.setWidthRanges(List.of("R1200_1600"));
+
+        var page = service.page(1, 20, "", "", "", advanced, "");
+
+        assertThat(page.total()).isEqualTo(1);
+        assertThat(page.catalogTotal()).isEqualTo(1);
+        assertThat(page.rows()).extracting(row -> row.shared().getRspuId()).containsExactly("shared-0");
+    }
+
+    @Test
+    void catalogOnlyOffersSharedProductsThatAreOnSale() {
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        ProductListItemDto offSale = sharedRow(1);
+        offSale.setStatus("inactive");
+        when(rsdp.listSharedCatalogForBrowse()).thenReturn(List.of(sharedRow(0), offSale));
+
+        var page = service.page(1, 20, "", "shared:柜类", "", new CatalogProductPageRequest(), "");
+
+        assertThat(page.total()).isEqualTo(1);
+        assertThat(page.catalogTotal()).isEqualTo(1);
+        assertThat(page.rows()).extracting(row -> row.shared().getRspuId()).containsExactly("shared-0");
     }
 
     @Test
@@ -164,7 +203,7 @@ class ProductCatalogBrowseServiceTest {
         var advanced = new CatalogProductPageRequest();
         advanced.setWidthRanges(List.of("R1200_1600"));
 
-        var result = service.page(1, 1, "", "active", "shared:桌类", "白色", advanced, SEARCH_ID);
+        var result = service.page(1, 1, "", "shared:桌类", "白色", advanced, SEARCH_ID);
 
         assertThat(result.total()).isEqualTo(2);
         assertThat(result.rows()).extracting(row -> row.shared().getRspuId()).containsExactly("shared-1");
@@ -177,7 +216,7 @@ class ProductCatalogBrowseServiceTest {
         seedLocal(1);
 
         assertThatThrownBy(() -> service.startSearch("蓝色椅子", null, "shared")).isInstanceOf(AccessDeniedException.class);
-        assertThatThrownBy(() -> service.page(1, 20, "", "", "", "", new CatalogProductPageRequest(), SEARCH_ID))
+        assertThatThrownBy(() -> service.page(1, 20, "", "", "", new CatalogProductPageRequest(), SEARCH_ID))
             .isInstanceOf(AccessDeniedException.class);
         verifyNoInteractions(rsdp, smartSearch);
     }
@@ -193,7 +232,7 @@ class ProductCatalogBrowseServiceTest {
         when(localSearch.rank(user, id, "TB", "原木色", true)).thenReturn(List.of(second, first));
 
         assertThat(service.startSearch("浅色木桌", null, "local").searchId()).isEqualTo(id);
-        var result = service.page(2, 1, "", "", "local:TB", "原木色", new CatalogProductPageRequest(), id);
+        var result = service.page(2, 1, "", "local:TB", "原木色", new CatalogProductPageRequest(), id);
 
         assertThat(result.total()).isEqualTo(2);
         assertThat(result.rows()).extracting(ProductCatalogBrowseService.Row::local).containsExactly(first);
@@ -217,6 +256,8 @@ class ProductCatalogBrowseServiceTest {
     private ProductListItemDto sharedRow(int index) {
         ProductListItemDto row = new ProductListItemDto();
         row.setRspuId("shared-" + index);
+        row.setCategoryPath(List.of("柜类"));
+        row.setStatus("active");
         return row;
     }
 }

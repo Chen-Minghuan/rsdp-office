@@ -135,7 +135,8 @@ class LocalFavoritePostgresTest {
         var shared = mock(SharedCatalogService.class);
         when(shared.resolveViewMode()).thenReturn("none");
         var gateway = mock(RsdpCatalogGateway.class);
-        var products = new ProductQueryService(gateway, mock(CatalogProductFilterService.class), shared, access, local, mock(OfficeCatalogLinks.class));
+        var products = new ProductQueryService(gateway, mock(CatalogProductFilterService.class), shared, access, local,
+            currentUser, mock(OfficeCatalogLinks.class));
         var personal = new OfficeFavoriteService(currentUser, products,
             session.getMapper(OfficeFavoriteFolderMapper.class), session.getMapper(OfficeFavoriteItemMapper.class));
         var project = new OfficeProjectFavoriteService(currentUser, mock(OfficeProjectAccessService.class),

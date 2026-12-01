@@ -769,8 +769,6 @@ public class RsdpCatalogGateway {
         dto.setPrimaryImageUrl(imageUrl == null ? null : absolutize(imageUrl));
         dto.setRetailPrice(decimalOrNull(row, "retailPrice"));
         dto.setStatus(textOrNull(row, "status"));
-        dto.setCreatedAt(dateOrNull(row, "createdAt"));
-        dto.setUpdatedAt(dateOrNull(row, "updatedAt"));
         return dto;
     }
 

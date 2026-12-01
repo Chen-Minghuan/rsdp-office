@@ -77,7 +77,7 @@ async function openPage(initialCombos = []) {
     if (path === '/api/v1/products/browse') {
       const rows = Object.values(products).map(product => ({ local: null, shared: product }))
       return respond({
-        rows, total: rows.length, catalogTotal: rows.length, activeTotal: rows.length,
+        rows, total: rows.length, catalogTotal: rows.length,
         localTotal: 0, canManageLocal: false, sharedUnavailable: false,
       })
     }

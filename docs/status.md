@@ -1,3 +1,5 @@
+2026-12-01 [CAT-013 商品信息显示精简合并复验](tasks/CAT-013-catalog-display-simplification.md#2026-12-01-合并-upstreammain62dd2b1) 合并 `upstream/main`（`62dd2b1`）并解决 13 个内容冲突，保留本地选品、智能搜款、底部选品栏和 Office 展示价；普通列表、高级筛选及智能搜款仍固定只返回在售公共商品，卡片精简、材质回落与商品记录权限裁剪不变。Java 全量 556 项、0 失败、14 跳过，前端构建及筛选、工作流、组合、方案、选品、收藏和模拟冒烟通过；真实商品源联调与业务验收未执行。
+
 2026-11-30 [FLOW-007 PR #32 合并修复](tasks/FLOW-007-product-scheme.md#2026-11-30-pr-32-合并修复) 手动布局两步流程已合入；组合草稿和保存队列改由共享状态持有，修复收起/展开丢最后编辑、切换来源后名称和应用按钮不同步，并恢复失效商品提示。与最新主分支整合后的前端构建及八项浏览器模拟回归通过；未做真实业务联调。
 
 2026-11-30 [PR #35 商品库选品合并修复](tasks/CAT-013-catalog-selection-tray.md#2026-11-30-pr-35-合并后修复) 公共和本地商品详情共用选品入口。提交固定规格与目标家具，返回商品库保留选品上下文；关库后可选本地商品。前端构建、选品／切层模拟专项及 Java 模块推荐与绑定 18 项通过，未写入真实项目。
@@ -19,6 +21,8 @@
 2026-11-30 [FLOW-008 评审收尾](tasks/FLOW-008-product-scheme-routing.md#2026-11-30-评审收尾) 空间核对/顶部导航进入产品选型时保留 `analysisId` 与 `renderExperiment`，刷新后不丢图纸识别版本和效果图实验参数；模板副本只保留实验参数，不沿用旧图纸 `analysisId`。`e2e:product-scheme` 改为 mock 预置组合并移除旧商品库组合前置，入口、模板路由、概念/正式效果图与空房间 3D 白模断言已实际执行通过；删除任务文档中指向未入库 `output/temp` 的失效截图链接。前端构建、`test:product-scheme-route`、`e2e:space-review`、`e2e:product-scheme`、`e2e:scheme-render-entries`、`e2e:project-floors`、`e2e:workflows` 通过；`e2e:space-template` 仍停在既有 mock 链路早期断言，未标通过。
 
 2026-11-30 [FLOW-008 评审修复](tasks/FLOW-008-product-scheme-routing.md#2026-11-30-评审修复) 产品选型底部「AI 效果图」按入口改为概念预览，「生成方案效果图」仍绑定当前方案确认；空房间不再按家具数量禁用 3D 白模。弹窗与白模组件、后端未改。新增 `e2e:scheme-render-entries`，验证确认前概念请求不带 `confirmationId`、确认后正式请求带确认 ID、空房间白模 `data-furniture=0`。前端构建、新专项、`e2e:render-preview`、`e2e:white-model` 通过；`e2e:product-scheme` 仍停在既有商品组合旧断言，未标通过。改动提交在 `fix/product-scheme-routing`。
+
+2026-11-30 [CAT-013 商品信息显示精简](tasks/CAT-013-catalog-display-simplification.md) 基于 `upstream/main`（`e4c8599`）的新分支。商品库卡片只保留名称、价格与本地/在售必要标识，去掉编号、品类和来源；浏览接口不再接受状态参数并固定只返回在售公共商品，分页响应与列表 DTO 移除 `activeTotal`、创建/更新时间（共享快照跨账号缓存，运行时置空会泄漏权限结论）。详情保留「RSDP 商品」标识、删除「商品来源」，规格材质缺失时回落主档材质，「商品记录」按 `LocalProductService.canWrite` 由后端裁剪时间戳，前端条件渲染。下架可用性校验、收藏夹与组合选品的编码/状态展示保持不变。Java 全量 526 项、0 失败、14 跳过（含未配置数据库的专项）；前端构建与工作流/筛选/组合/收藏/隔离/刷新及模拟冒烟通过；`e2e:product-scheme` 在基线同样失败，判定为既有问题（后由 FLOW-008 修复）。真实商品源联调与业务验收未执行。同日追加：应用户要求短暂加回过「在售状态」控件与卡片「在售」标签，用户确认后两者均已删除，回到上述口径；构建、工作流、筛选专项与模拟冒烟在最终态复跑通过。已提交并推送至 origin，PR 待建。同日合并 `upstream/main`（`62a71dd`，FLOW-008 等 18 个提交）：仅 `docs/status.md` 冲突，两个 e2e 脚本自动合并；合并后 Java 全量 528 项、0 失败、14 跳过，前端构建与工作流、筛选、冒烟通过，`e2e:product-scheme` 经 FLOW-008 修复后首次通过（冒烟首轮曾因首页标题 10 秒超时抖动失败一次，重跑通过，探针确认页面渲染正常）。
 
 2026-11-27 [RECOMMEND-004 本地与公共商品混排](tasks/RECOMMEND-004-style-preference-ranking.md#office-本地商品接入) 已接入工作区本地规格。过滤品类、尺寸、有效性及权限后，两套真实索引在同一列表排序。隔离联调验证 76 条公共与 2 条本地规格混排、越权和无效规格排除、有价规格绑定和方案复核。Java、构建、推荐、工作流和模拟冒烟通过。3002 已更新，生产待部署。
 

@@ -115,7 +115,7 @@ try {
       const rows = [{ rspuId: 'RSPU-AUTHORIZED', productName: '独立浏览商品', status: 'active', retailPrice: null }]
       if (path === '/api/v1/office/workspace/shared-catalog') return respond({ workspaceEnabled: true, dealer: false, effectiveVisible: true })
       if (path === '/api/v1/products/browse') return respond({
-        rows: rows.map(shared => ({ shared, local: null })), total: 1, catalogTotal: 1, activeTotal: 1,
+        rows: rows.map(shared => ({ shared, local: null })), total: 1, catalogTotal: 1,
         localTotal: 0, canManageLocal: false, sharedUnavailable: false,
       })
       if (path === '/api/v1/products' || path === '/api/v1/office/favorites/items') return respond(rows)
