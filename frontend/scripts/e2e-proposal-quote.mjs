@@ -127,7 +127,7 @@ try {
   await aside.getByText('最近确认的已报价商品小计', { exact: true }).waitFor()
   assert.match(await aside.textContent(), /¥512\.80/, '缺价行不得计入合计，金额仍为已定价行小计')
   assert.equal(await aside.getByText('最近确认的楼层商品小计', { exact: true }).count(), 0, '缺价时不得显示历史楼层小计')
-  const hint = aside.locator('.aside-quote-hint.incomplete')
+  const hint = aside.locator('.aside-quote-hint.incomplete').filter({ hasText: '报价不完整' })
   await hint.waitFor()
   assert.match(await hint.textContent(), /含缺价 1 行（未计入），报价不完整/)
   assert.equal(await hint.evaluate(el => getComputedStyle(el).color), 'rgb(185, 28, 28)', '缺价提示应为红色')
@@ -141,7 +141,7 @@ try {
   await page.reload({ waitUntil: 'networkidle' })
   await aside.getByText('最近确认的已报价商品小计', { exact: true }).waitFor()
   assert.match(await aside.textContent(), /¥0\.00/, '全部缺价时合计为 0')
-  assert.match(await aside.locator('.aside-quote-hint.incomplete').textContent(), /含缺价 2 行（未计入），报价不完整/)
+  assert.match(await hint.textContent(), /含缺价 2 行（未计入），报价不完整/)
 
   // 场景 4：无确认报价 → 不显示历史楼层小计行
   latestRecord = null
@@ -223,8 +223,42 @@ try {
     releaseOldCatalog()
   }
 
+  // 公共选品未进入批量目录时保留已选资料；详情可查后只使用绑定规格的当前价格。
+  await writePageState(['PUBLIC-CHAIR-V1', 'PUBLIC-CHAIR-V1'], otherFloorId)
+  const snapshot = { ...P2, id: 'PUBLIC-CHAIR-V1', rspuId: 'PUBLIC-CHAIR', variantId: 'PUBLIC-CHAIR-V1',
+    name: '已选公共椅', variant: '630 × 630 × 860', widthMm: 630, depthMm: 630, heightMm: 860, price: 9999 }
+  await page.evaluate(({ key, snapshot }) => {
+    const state = JSON.parse(localStorage.getItem(key))
+    for (const object of state.objects) {
+      if (object.kind === 'furniture') object.productSelection.product = snapshot
+    }
+    localStorage.setItem(key, JSON.stringify(state))
+  }, { key: storageKeyFor(otherFloorId), snapshot })
+  const detailUrl = '**/api/v1/products/PUBLIC-CHAIR'
+  await context.route(detailUrl, route => route.fulfill({ status: 404, json: { code: 404, data: null } }), { times: 1 })
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByRole('button', { name: /已选公共椅/ }).click()
+  const productDialog = page.getByRole('dialog', { name: '已选公共椅' })
+  await productDialog.getByText('选型时保存的商品资料，当前目录待核验。').waitFor()
+  await productDialog.getByText('630 × 630 mm', { exact: true }).waitFor()
+  await productDialog.getByText('待核价', { exact: true }).waitFor()
+
+  let detailRequests = 0
+  await context.route(detailUrl, route => {
+    detailRequests++
+    return route.fulfill({ json: { code: 200, data: { rspuId: snapshot.rspuId, status: 'active',
+      productName: '公共椅当前目录名称', retailPrice: 1700, variants: [
+        { variantId: 'PUBLIC-CHAIR-V2', status: 'active', retailPrice: 600 },
+        { variantId: snapshot.id, status: 'active', displayName: snapshot.variant, retailPrice: 1615 },
+      ] } } })
+  })
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByRole('button', { name: /公共椅当前目录名称/ }).click()
+  await page.getByRole('dialog', { name: '公共椅当前目录名称' }).getByText('¥3,230', { exact: true }).waitFor()
+  assert.equal(detailRequests, 1, '同款两件家具只补查一次详情')
+
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('历史楼层小计 UI 通过：缺价、商品变化、版本、演示模式、目录慢读、失败重试及楼层切换。API 全部模拟。')
+  console.log('项目清单 UI 通过：历史小计、目录失败重试、楼层切换、公共选品快照和规格核价。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill()
