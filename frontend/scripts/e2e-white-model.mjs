@@ -32,6 +32,9 @@ try {
 
   const P1 = { id: 'P1', rspuId: 'R1', variantId: 'V1', widthMm: 1200, depthMm: 550, heightMm: 750, widthCm: 120, depthCm: 55, name: '行政桌 1200', desc: '', variant: '暖白 / 钢脚', price: 1999, kind: 'desk' }
   const candidate = { product: P1, tier: 'CLOSE', fitRatio: 0.96, relevanceScore: 94.4, matchReason: '同品类 · 商品名称或规格名', rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 50 }
+  const local = { ...P1, id: 'OFFICE-LOCAL-LOCAL-V1', rspuId: 'OFFICE-LOCAL-L1', variantId: 'LOCAL-V1', name: '本地行政桌 1200', price: 0 }
+  const localCandidate = { ...candidate, product: local }
+  let hasConfirmedReplacement = false
 
   let page
   const renderSubmissions = []
@@ -45,7 +48,10 @@ try {
       leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] },
       floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
     }])
-    if (path === '/api/v1/office/products') return respond([P1])
+    if (path === '/api/v1/office/products') return respond([P1, local])
+    if (path === '/api/v1/products/R1/local-replacements') {
+      return respond(hasConfirmedReplacement ? [{ localProductId: 'L1', localVariantId: 'LOCAL-V1' }] : [])
+    }
     if (path.endsWith('/render-previews') && request.method() === 'POST') {
       const body = request.postDataJSON()
       renderSubmissions.push(body)
@@ -64,18 +70,20 @@ try {
     if (path.endsWith('/module-recommendations') && request.method() === 'POST') {
       const body = request.postDataJSON()
       return respond({ moduleId: body.moduleId, zoneId: body.zoneId, canvasRevision: body.canvasRevision,
-        widthMm: 1200, depthMm: 600, targetCategory: '办公桌', sameModuleCount: 1, missingDimensions: 0, eligibleVariantCount: 1, candidates: [candidate] })
+        widthMm: 1200, depthMm: 600, targetCategory: '办公桌', sameModuleCount: 1, missingDimensions: 0,
+        eligibleVariantCount: hasConfirmedReplacement ? 2 : 1, candidates: hasConfirmedReplacement ? [candidate, localCandidate] : [candidate] })
     }
     if (path.endsWith('/module-products') && request.method() === 'POST') {
       const body = request.postDataJSON()
+      const match = body.productId === local.id ? localCandidate : candidate
       // 模拟服务端：基于当前已保存画布写回 productId + productSelection，并同步清单
       const state = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001') || '{}'))
       const objects = (state.objects || []).map(o => o.id === body.moduleId
-        ? { ...o, productId: body.productId, productSelection: { product: P1, tier: 'CLOSE', fitRatio: 0.96, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 50, cartLineId: 'L1', sourceCanvasRevision: body.canvasRevision } }
+        ? { ...o, productId: body.productId, productSelection: { product: match.product, tier: 'CLOSE', fitRatio: 0.96, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 50, cartLineId: 'L1', sourceCanvasRevision: body.canvasRevision } }
         : o)
       return respond({ canvas: { objects, files: state.files || [], revision: (body.canvasRevision || 0) + 1 },
         cartItems: [{ lineId: 'L1', projectId: 'OFFICE-PROJECT-001', zoneId: body.zoneId, zoneName: '白模测试区', productId: body.productId, qty: 1 }],
-        match: candidate })
+        match })
     }
     return respond(path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : [])
   })
@@ -160,6 +168,17 @@ try {
   assert.equal(boundA.productSelection?.cartLineId, 'L1', '应写入服务端选品快照')
   assert.deepEqual([boundA.w, boundA.h], [1200, 600], '绑定商品不得改变布局占地')
   assert.equal(await page.getByTestId('white-model-product-name').textContent(), '行政桌 1200', '属性面板应展示真实商品名')
+
+  hasConfirmedReplacement = true
+  await page.getByTestId('white-model-product-change').click()
+  await productDialog.getByRole('button', { name: '查看已确认的本地同款规格' }).click()
+  await productDialog.getByText('本地行政桌 1200', { exact: true }).waitFor()
+  await productDialog.getByRole('button', { name: '绑定该商品' }).click()
+  await productDialog.waitFor({ state: 'detached' })
+  const localA = await readObject('A')
+  assert.equal(localA.productId, 'OFFICE-LOCAL-LOCAL-V1')
+  assert.deepEqual([localA.w, localA.h], [1200, 600])
+  hasConfirmedReplacement = false
 
   // 旋转写回同一份设计几何（带校验的 rotateFurnitureGroup），确认状态失效
   const chairBeforeRotate = await project('seat:A')

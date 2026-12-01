@@ -6,6 +6,7 @@ import com.rsdp.officeproduct.importer.config.RsdpMainProperties;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.service.CurrentUserService;
 import com.rsdp.officeproduct.importer.office.service.OfficeCatalogAccess;
+import org.apache.poi.xssf.usermodel.XSSFDrawing;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
 import org.apache.poi.ss.usermodel.Workbook;
@@ -69,6 +70,41 @@ class LocalProductWorkbookTest {
             .map(variant -> variant.referencePrice().toPlainString()).toList());
         assertEquals("H", evidence.referencePriceCell().column());
         assertEquals(2, evidence.referencePriceCell().row());
+    }
+
+    @Test
+    void readsSharedSizeCellsAndDiameterWithoutCopyingFromAnUnmergedNeighbour() throws Exception {
+        byte[] file;
+        try (var workbook = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {
+            var sheet = workbook.createSheet("供应商表");
+            row(sheet, 0, "PICTURE", "ITEM NO.", "ITEM NAME", "COLOR", "SPEC");
+            row(sheet, 1, "", "16FMT109", "单人位左", "", "1200x600x750");
+            row(sheet, 2, "", "16FMT110", "单人位右");
+            row(sheet, 3, "", "16FMT111", "延伸左", "", "1200x600x750");
+            row(sheet, 4, "", "16FMT112", "延伸右", "", "999x999x999");
+            row(sheet, 5, "", "53FMT163", "单人位左", "", "1500x600x1120");
+            row(sheet, 6, "", "53FMT164", "单人位右");
+            row(sheet, 7, "", "27EMT035", "洽谈台", "", "∅800x750");
+            sheet.addMergedRegion(new CellRangeAddress(1, 2, 4, 4));
+            sheet.addMergedRegion(new CellRangeAddress(3, 4, 4, 4));
+            sheet.addMergedRegion(new CellRangeAddress(5, 6, 0, 0));
+            workbook.write(output);
+            file = output.toByteArray();
+        }
+
+        var preview = workbookService().preview(new MockMultipartFile("file", "supplier.xlsx", null, file));
+        var variants = preview.supplier().products().stream().map(product -> product.product().variants().getFirst()).toList();
+        assertEquals(variants.get(0), variants.get(1));
+        assertEquals(variants.get(2), variants.get(3));
+        assertEquals("1200×600×750", variants.get(3).name());
+        assertNull(variants.get(5).widthMm());
+        assertNull(variants.get(5).depthMm());
+        assertNull(variants.get(5).heightMm());
+        var circular = variants.get(6);
+        assertEquals(800, circular.widthMm().intValueExact());
+        assertEquals(800, circular.depthMm().intValueExact());
+        assertEquals(750, circular.heightMm().intValueExact());
+        assertEquals("∅800x750", circular.sizeText());
     }
 
     @Test
@@ -211,6 +247,92 @@ class LocalProductWorkbookTest {
         assertTrue(products.get(0).images().getFirst().selected());
         assertEquals(products.get(0).images(), products.get(1).images());
         assertTrue(products.get(2).images().isEmpty());
+    }
+
+    @Test
+    void selectsSharedViewsAcrossMergedPictureRowsWhenDescriptionsNameOneModelInTheGroup() throws Exception {
+        byte[] file;
+        try (var workbook = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {
+            var sheet = workbook.createSheet("供应商表");
+            row(sheet, 0, "PICTURE", "ITEM NO.", "ITEM NAME", "COLOR", "SPEC");
+            String[] descriptions = {
+                "26MNK003前左侧视图", "26MNK003后左侧视图", "26MNK005前左侧视图", "26MNK006后左侧视图",
+                "26MNK999前左侧视图", "26MNK999后左侧视图", "26MNK003单独一行"
+            };
+            var drawing = sheet.createDrawingPatriarch();
+            for (int index = 0; index < descriptions.length; index++) {
+                int rowIndex = index + 1;
+                row(sheet, rowIndex, "", "26MNK00" + (index + 3), "总裁台", "纳柯+液态银", "2400x2100x750");
+                picture(workbook, drawing, rowIndex, descriptions[index]);
+            }
+            sheet.addMergedRegion(new CellRangeAddress(1, 2, 0, 0));
+            sheet.addMergedRegion(new CellRangeAddress(3, 4, 0, 0));
+            sheet.addMergedRegion(new CellRangeAddress(5, 6, 0, 0));
+            workbook.write(output);
+            file = output.toByteArray();
+        }
+
+        var preview = workbookService().preview(new MockMultipartFile("file", "supplier.xlsx", null, file));
+        var products = preview.supplier().products();
+        var selections = products.stream().map(product -> product.images().stream().map(LocalProductWorkbook.ImageCandidate::selected).toList()).toList();
+        assertEquals(List.of(List.of(true, true, true), List.of(true, true), List.of(true, false), List.of(false, true),
+            List.of(false, false), List.of(false, false), List.of(false)), selections);
+        assertEquals(products.getFirst().images().subList(0, 2), products.get(1).images());
+    }
+
+    @Test
+    void matchesSuffixlessModelsFullRangesAndNamedSubgroupsInMergedPictureCells() throws Exception {
+        byte[] file;
+        try (var workbook = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {
+            var sheet = workbook.createSheet("供应商表");
+            row(sheet, 0, "PICTURE", "ITEM NO.", "ITEM NAME", "COLOR", "SPEC");
+            String[][] products = {
+                {"26MNK001C", "3.2米总裁台", "26MNK001前左侧视图"},
+                {"26MNK005C", "3米总裁台", "26MNK001后左侧视图"},
+                {"26MNK002C", "2.8米总裁台", ""},
+                {"26NNK016C", "2.4米升降台", "26NNK016-26NNK017前左侧视图"},
+                {"26NNK017C", "2.0米升降台", "26NNK016-26NNK017后左侧视图"},
+                {"26NNK018C", "1.8米升降台", ""},
+                {"16WYNT001", "0.55米圆管钢脚", "16WYNT001圆管钢脚"},
+                {"16WYNT011", "0.55米人字形钢脚", "16WYNT011-012"},
+                {"16WYNT002", "1.15米圆管钢脚", ""},
+                {"16WYNT012", "1.15米人字形钢脚", ""},
+                {"16WYNT003", "1.35米木脚", ""},
+                {"26MNK001D", "单行总裁台", "26MNK001前左侧视图"}
+            };
+            var drawing = sheet.createDrawingPatriarch();
+            for (int index = 0; index < products.length; index++) {
+                String[] product = products[index];
+                int rowIndex = index + 1;
+                row(sheet, rowIndex, "", product[0], product[1], "胡桃色", "1600x800x750");
+                if (!product[2].isEmpty()) picture(workbook, drawing, rowIndex, product[2]);
+            }
+            sheet.addMergedRegion(new CellRangeAddress(1, 3, 0, 0));
+            sheet.addMergedRegion(new CellRangeAddress(4, 6, 0, 0));
+            sheet.addMergedRegion(new CellRangeAddress(7, 11, 0, 0));
+            workbook.write(output);
+            file = output.toByteArray();
+        }
+        var products = workbookService().preview(new MockMultipartFile("file", "supplier.xlsx", null, file)).supplier().products();
+        var selections = products.stream().map(product -> product.images().stream().map(LocalProductWorkbook.ImageCandidate::selected).toList()).toList();
+        assertEquals(List.of(List.of(true, true), List.of(true, true), List.of(true, true), List.of(true, true), List.of(true, true),
+            List.of(false, false), List.of(true, false), List.of(false, true), List.of(true, false), List.of(false, true),
+            List.of(false, false), List.of(false)), selections);
+        assertEquals(products.getFirst().images(), products.get(2).images());
+        assertEquals(products.get(3).images(), products.get(4).images());
+    }
+
+    private void picture(XSSFWorkbook workbook, XSSFDrawing drawing, int rowIndex, String description) throws Exception {
+        var image = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
+        image.setRGB(0, 0, rowIndex);
+        var png = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", png);
+        var anchor = workbook.getCreationHelper().createClientAnchor();
+        anchor.setRow1(rowIndex);
+        anchor.setRow2(rowIndex + 1);
+        anchor.setCol2(1);
+        var picture = drawing.createPicture(anchor, workbook.addPicture(png.toByteArray(), Workbook.PICTURE_TYPE_PNG));
+        picture.getCTPicture().getNvPicPr().getCNvPr().setDescr(description);
     }
 
     @Test

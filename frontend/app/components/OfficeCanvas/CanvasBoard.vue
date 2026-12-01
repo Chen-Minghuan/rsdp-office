@@ -12,6 +12,7 @@ import { officeFurnitureTemplateId, officeFurnitureShowsSeat } from '~/utils/off
 import { chairActivityRect } from '~/utils/layoutPlanning'
 import { deleteReferenceSelection, mixedPlacementProblem, referenceFurniture, rotateReferenceSelection } from '~/utils/mixedLayout'
 import { furnitureById } from '~/utils/manualFurniture'
+import { catalogSelectionSlots, slotItemBadge } from '~/utils/catalogSelection'
 import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
 import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, rotateCanvasVector } from '~/utils/officeCanvasView'
 import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
@@ -672,6 +673,33 @@ function dragFurnitureItem(item: FurnitureObject) {
   const d = drag.value
   const moved = d?.mode === 'furniture' && d.ids?.includes(item.id) ? { ...item, x: item.x + (d.dx || 0), y: item.y + (d.dy || 0) } : item
   return rotatePreviewItem(moved)
+}
+/** 同组家具的「组号-子序号」角标（1-1、1-2），组号与底部选品槽位顺序一致；单件组不标。 */
+const furnitureGroupBadges = computed(() => {
+  if (mode.value !== 'design' || activeReference.value || !store.designZoneId) return []
+  const badges = new Map<string, string>()
+  for (const slot of catalogSelectionSlots(store.furnitureForZone(store.designZoneId))) {
+    if (slot.items.length < 2) continue
+    for (const item of slot.items) badges.set(item.id, slotItemBadge(slot, item.id))
+  }
+  return displayedFurniture.value
+    .filter(item => badges.has(item.id))
+    .map(item => ({ item, badge: badges.get(item.id)! }))
+})
+function groupBadgeStyle(item: FurnitureObject) {
+  const o = dragFurnitureItem(item)
+  const unit = 1 / store.zoom
+  return {
+    // 角标统一放在家具内部中心：中心点不随家具自身旋转/镜像移动；nowrap 防止靠右家具角标被挤压换行。
+    left: o.x + o.w / 2 + 'px',
+    top: o.y + o.h / 2 + 'px',
+    height: 18 * unit + 'px',
+    minWidth: 18 * unit + 'px',
+    padding: `0 ${5 * unit}px`,
+    fontSize: `${10 * unit}px`,
+    whiteSpace: 'nowrap',
+    transform: `translate(-50%, -50%) rotate(${-viewRotation.value}deg)`,
+  }
 }
 const dragSnapGuides = ref<{ x: number | null; y: number | null }>({ x: null, y: null })
 watch(selectedId, id => {
@@ -1877,7 +1905,7 @@ function furnitureStyle(o: FurnitureObject) {
 }
 
 function furnitureProduct(o: FurnitureObject) {
-  return store.products.find((p) => p.id === o.productId)
+  return store.products.find((p) => p.id === o.productId) || o.productSelection?.product
 }
 </script>
 
@@ -2388,6 +2416,13 @@ function furnitureProduct(o: FurnitureObject) {
             :selected="selectedFurnitureIds.includes(f.id)" :stroke-scale="1 / store.zoom" />
           <div v-else class="h-full w-full border border-[#78736d] bg-white/90 flex items-center justify-center text-[10px]">{{ f.label || furnitureProduct(f)?.name || '家具' }}</div>
         </div>
+      </div>
+
+      <!-- 同组角标独立覆盖层：不随家具自身旋转/镜像，仅抵消画布视角旋转 -->
+      <div v-if="furnitureGroupBadges.length" class="pointer-events-none absolute inset-0" data-testid="furniture-group-badges">
+        <span v-for="entry in furnitureGroupBadges" :key="'badge-' + entry.item.id"
+          class="absolute z-20 flex items-center justify-center rounded-full bg-accent font-semibold text-white"
+          :style="groupBadgeStyle(entry.item)" :data-testid="'furniture-group-badge-' + entry.item.id">{{ entry.badge }}</span>
       </div>
 
       <div v-if="mode === 'design' && activePreview" class="absolute inset-0 pointer-events-none" data-testid="layout-plan-preview">

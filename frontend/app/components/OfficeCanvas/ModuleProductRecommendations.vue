@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import type { ModuleRecommendation, ModuleProductCandidate } from '~/types/moduleRecommendation'
+import type { ModuleRecommendation, ModuleProductCandidate, ModuleSeatStyle } from '~/types/moduleRecommendation'
 import type { FurnitureObject } from '~/types/office'
 import { applyModuleProductSelection } from '~/utils/moduleProductSelection'
+import { catalogProductPath, localProductId } from '~/utils/catalogProductReference'
 import { money } from '~/utils/helpers'
 import { colorToneLabel, matchesProductColorSearch, primaryColorName, productColorTone } from '~/utils/productColor'
 
 const selectedId = defineModel<string | null>('selectedId')
 const props = defineProps<{ allowedRspuIds?: string[] }>()
 const store = useOfficeStore()
+const workspace = useWorkspaceStore()
 const api = useOfficeApi()
 const saveRecommendationDraft = useRecommendationDraft()
 const allowRotation = ref(true)
@@ -17,6 +19,18 @@ const searchKeyword = ref('')
 const colorFilter = ref('ALL')
 const result = ref<ModuleRecommendation | null>(null)
 const loading = ref(false), applying = ref(false), error = ref(''), feedback = ref('')
+const seatStyle = ref<ModuleSeatStyle>()
+const styleDescription = ref('')
+const styleFile = shallowRef<File>()
+const floorReference = ref('')
+const stylePending = ref(false), styleError = ref('')
+let styleSequence = 0
+const seatOptions: Array<{ value: ModuleSeatStyle, label: string }> = [
+  { value: 'MESH_BACK', label: '网背' }, { value: 'MOLDED_SHELL', label: '塑壳' }, { value: 'UPHOLSTERED', label: '软包' },
+]
+const floorReferences = computed(() => workspace.currentFloorId === store.workspaceId
+  ? (workspace.currentFloor?.referenceImages ?? []).filter(image => /^\/uploads\/images\/[\w.-]+\.(jpg|jpeg|png|webp)$/i.test(image.url) && !image.url.includes('..'))
+  : [])
 const modules = computed(() => store.furnitureForZone(store.designZoneId || ''))
 const module = computed(() => modules.value.find(item => item.id === selectedId.value))
 type ModuleDisplayGroup = { key: string; representative: FurnitureObject; modules: FurnitureObject[] }
@@ -109,6 +123,7 @@ const candidates = computed(() => sizeCandidates.value.filter(candidate => {
   return matchesProductColorSearch(candidate.product, searchKeyword.value)
 }))
 const groupedCandidates = computed(() => {
+  if (result.value?.styleRanking?.applied) return [{ label: '', items: candidates.value }]
   const groups = new Map<string, { label: string, items: ModuleProductCandidate[], topScore: number, firstIndex: number }>()
   candidates.value.forEach((candidate, index) => {
     const primary = colorInfo(candidate).primary
@@ -129,18 +144,26 @@ let timer: ReturnType<typeof setTimeout> | undefined
 let disposed = false
 const number = (value: number) => Number(value.toFixed(2)).toLocaleString()
 const message = (failure: any) => failure?.data?.message || failure?.message || '读取失败，请重试'
+const isLocal = (candidate: ModuleProductCandidate) => !!localProductId(candidate.product.rspuId || '')
+const canChoose = (candidate: ModuleProductCandidate) => isLocal(candidate) || candidate.product.price > 0
 
 watch(() => module.value?.id, () => {
   applyToSameModules.value = false
   tier.value = 'ALL'
   clearColorFilters()
 })
+watch([() => store.workspaceId, () => store.designZoneId, () => module.value?.id], () => {
+  seatStyle.value = undefined
+  styleDescription.value = ''
+  styleFile.value = undefined
+  floorReference.value = ''
+})
 watch(tier, () => {
   if (colorFilter.value.startsWith('PRIMARY:') && !primaryColorOptions.value.some(option => colorFilter.value === 'PRIMARY:' + option.name)) colorFilter.value = 'ALL'
 })
 
 async function refresh() {
-  if (applying.value) return
+  if (applying.value || stylePending.value) return
   const ticket = ++sequence, current = signature.value, item = module.value
   result.value = null; error.value = ''; feedback.value = ''
   if (!item || !allConfirmed.value) { loading.value = false; return }
@@ -160,16 +183,66 @@ async function refresh() {
 }
 watch(signature, () => {
   sequence++; clearTimeout(timer); result.value = null; error.value = ''; feedback.value = ''; loading.value = false
+  styleSequence++; stylePending.value = false; styleError.value = ''
   if (!applying.value && module.value && allConfirmed.value) {
     loading.value = true
     timer = setTimeout(refresh, 250)
   }
 }, { immediate: true })
-onBeforeUnmount(() => { disposed = true; sequence++; clearTimeout(timer) })
+onBeforeUnmount(() => { disposed = true; sequence++; styleSequence++; clearTimeout(timer) })
+
+function selectStyleFile(event: Event) {
+  const field = event.target as HTMLInputElement
+  const file = field.files?.[0]
+  field.value = ''
+  if (!file) return
+  if (file.size === 0 || file.size > 10 * 1024 * 1024) {
+    styleError.value = '请选择不超过 10 MB 的参考图'
+    return
+  }
+  styleError.value = ''
+  styleFile.value = file
+  floorReference.value = ''
+}
+
+async function rankStyles() {
+  const base = result.value, item = module.value, floorId = store.workspaceId
+  if (!base || !item || !floorId || !allConfirmed.value || applying.value || loading.value || stylePending.value) return
+  const current = signature.value, ticket = ++styleSequence
+  const selectedReference = floorReferences.value.find(image => image.url === floorReference.value)
+  const input = {
+    layout: { zoneId: base.zoneId, moduleId: base.moduleId, canvasRevision: base.canvasRevision,
+      schemeToken: store.schemeToken ?? null, allowRotation: allowRotation.value },
+    seatStyle: seatStyle.value,
+    description: styleDescription.value.trim(),
+  }
+  stylePending.value = true
+  styleError.value = ''
+  try {
+    let image = styleFile.value
+    if (selectedReference) {
+      const blob = await api.getFloorReferenceImage(floorId, selectedReference.url)
+      if (!blob.type.startsWith('image/') || !blob.size || blob.size > 10 * 1024 * 1024) {
+        throw new Error('楼层参考图不可用，请另选一张不超过 10 MB 的图片')
+      }
+      image = new File([blob], selectedReference.name || 'reference', { type: blob.type })
+    }
+    if (ticket !== styleSequence || current !== signature.value) return
+    const ranked = await api.recommendModuleStyles(floorId, input, image)
+    if (ticket !== styleSequence || current !== signature.value) return
+    if (ranked.moduleId !== item.id || ranked.zoneId !== base.zoneId || ranked.canvasRevision !== base.canvasRevision
+      || !Array.isArray(ranked.candidates)) throw new Error('款式排序结果已失效，请重试')
+    result.value = ranked
+  } catch (failure) {
+    if (ticket === styleSequence && current === signature.value) styleError.value = message(failure)
+  } finally {
+    if (ticket === styleSequence) stylePending.value = false
+  }
+}
 
 async function choose(candidate: ModuleProductCandidate) {
   const recommendation = result.value
-  if (!recommendation || recommendation.moduleId !== module.value?.id || recommendation.canvasRevision !== store.canvasRevision || applying.value) return
+  if (!recommendation || recommendation.moduleId !== module.value?.id || recommendation.canvasRevision !== store.canvasRevision || applying.value || stylePending.value) return
   const current = signature.value
   const context = layoutContext.value
   let appliedCount: number | undefined
@@ -203,7 +276,7 @@ async function choose(candidate: ModuleProductCandidate) {
 <template>
   <section data-testid="module-product-recommendations" class="flex flex-col flex-1 min-h-0">
     <div class="p-3 border-b border-line space-y-2 flex-none">
-      <div class="flex items-center justify-between"><h3 class="text-sm font-bold">按家具品类和尺寸推荐</h3><button class="text-xs text-bronze disabled:opacity-50" :disabled="!module || loading || applying" @click="refresh">重新匹配</button></div>
+      <div class="flex items-center justify-between"><h3 class="text-sm font-bold">按家具品类和尺寸推荐</h3><button class="text-xs text-bronze disabled:opacity-50" :disabled="!module || loading || applying || stylePending" @click="refresh">重新匹配</button></div>
       <label class="block text-[11px] text-muted">当前家具
         <select aria-label="匹配单位模块" :value="module?.id || ''" class="mt-1 w-full rounded-none border border-line bg-white px-2 py-2 text-xs" @change="selectedId = ($event.target as HTMLSelectElement).value || null">
           <option value="" disabled>选择家具</option>
@@ -228,7 +301,7 @@ async function choose(candidate: ModuleProductCandidate) {
         <label v-if="sameModuleCount > 1"><input v-model="applyToSameModules" type="checkbox" :disabled="applying"> 同步 {{ sameModuleCount }} 个同规格模块</label>
       </div>
       <div v-if="result" class="flex flex-nowrap gap-1" data-testid="tier-row"><button v-for="entry in tiers" :key="entry.key" :class="['px-2 py-1 rounded-none text-[10px]', tier === entry.key ? 'bg-bronze text-white' : 'bg-bg text-muted']" @click="tier = entry.key" :title="entry.name">{{ entry.short }} <span>({{ entry.key === 'ALL' ? sourceCandidates.length : sourceCandidates.filter(item => item.tier === entry.key).length }})</span></button></div>
-      <p v-if="module" class="text-[10px] text-muted">按品类相关性和尺寸贴合度排序。上方档位筛选尺寸贴合度，取宽、深占比中的较低值。</p>
+      <p v-if="module" class="text-[10px] text-muted">{{ result?.styleRanking?.applied ? '已按款式偏好排序。' : '按品类相关性和尺寸贴合度排序。' }} 档位取宽、深占比中的较低值。</p>
     </div>
     <div :key="module?.id" class="flex-1 min-h-[160px] overflow-auto p-3 space-y-2" :aria-busy="loading || applying">
       <p v-if="!allConfirmed" class="text-xs text-muted py-5">请先确认当前空间的全部排版</p>
@@ -238,9 +311,40 @@ async function choose(candidate: ModuleProductCandidate) {
       <p v-if="error" role="alert" class="text-xs text-red-700 p-2 bg-red-50 rounded">{{ error }}</p>
       <p v-if="feedback" role="status" class="text-xs text-green-700 p-2 bg-green-50 rounded">{{ feedback }}</p>
       <template v-if="result && !loading">
+        <details v-if="sourceCandidates.length" class="border border-line bg-bg p-2.5 text-xs">
+          <summary class="cursor-pointer font-semibold text-ink">款式偏好与参考图</summary>
+          <fieldset class="mt-2 space-y-2" :disabled="stylePending || applying">
+            <div v-if="result.seatStyleAvailable" class="flex flex-wrap gap-1" aria-label="座椅偏好">
+              <button v-for="option in seatOptions" :key="option.value" type="button" :aria-pressed="seatStyle === option.value"
+                class="border border-line px-2 py-1.5" :class="seatStyle === option.value ? 'bg-bronze text-white' : 'bg-white'"
+                @click="seatStyle = seatStyle === option.value ? undefined : option.value">{{ option.label }}</button>
+            </div>
+            <label class="block text-muted">款式描述
+              <input v-model="styleDescription" type="text" maxlength="100" placeholder="例如：浅木色、黑色细脚" class="mt-1 w-full border border-line bg-white px-2 py-1.5 text-ink">
+            </label>
+            <label v-if="floorReferences.length" class="block text-muted">楼层参考图
+              <select v-model="floorReference" class="mt-1 w-full border border-line bg-white px-2 py-1.5 text-ink" @change="styleFile = undefined">
+                <option value="">请选择一张参考图</option>
+                <option v-for="(reference, index) in floorReferences" :key="reference.url" :value="reference.url">{{ reference.name || `参考图 ${index + 1}` }}</option>
+              </select>
+            </label>
+            <div class="flex flex-wrap items-center gap-2">
+              <label class="cursor-pointer border border-line bg-white px-2 py-1.5 focus-within:outline">
+                上传参考图<input type="file" aria-label="上传款式参考图" accept="image/jpeg,image/png,image/webp" class="sr-only" @change="selectStyleFile">
+              </label>
+              <button v-if="styleFile" type="button" class="min-w-0 break-all text-left text-bronze underline" @click="styleFile = undefined">移除 {{ styleFile.name }}</button>
+              <button type="button" class="bg-bronze px-2 py-1.5 text-white disabled:opacity-50"
+                :disabled="!seatStyle && !styleDescription.trim() && !styleFile && !floorReference" @click="rankStyles">按偏好排序</button>
+            </div>
+          </fieldset>
+          <p v-if="stylePending" role="status" class="mt-2 text-muted">正在为适配的款式排序…</p>
+          <p v-if="styleError" role="alert" class="mt-2 text-red-700">{{ styleError }}</p>
+          <p v-if="result.styleRanking?.textUnavailable || result.styleRanking?.imageUnavailable" role="status" class="mt-2 text-muted">部分相似度服务暂不可用，已保留适配规格。</p>
+          <p v-else-if="result.styleRanking && !result.styleRanking.applied" role="status" class="mt-2 text-muted">这些规格暂缺款式匹配依据，继续按适配度展示。</p>
+        </details>
         <p v-if="result.missingDimensions" class="text-[10px] text-muted">{{ result.missingDimensions }} 个在售规格缺少可靠宽深，待核对后参与匹配。</p>
         <template v-for="group in groupedCandidates" :key="group.label">
-          <div class="flex items-center justify-between pt-1 text-[11px] font-semibold text-muted" data-testid="color-group"><span>{{ group.label }}</span><span>{{ group.items.length }} 件</span></div>
+          <div v-if="group.label" class="flex items-center justify-between pt-1 text-[11px] font-semibold text-muted" data-testid="color-group"><span>{{ group.label }}</span><span>{{ group.items.length }} 件</span></div>
         <article v-for="candidate in group.items" :key="candidate.product.id" :data-product-id="candidate.product.id" class="border border-line rounded-none p-2.5 space-y-1.5">
           <div class="flex gap-2">
             <div class="h-14 w-14 shrink-0 overflow-hidden bg-bg">
@@ -262,12 +366,13 @@ async function choose(candidate: ModuleProductCandidate) {
                 </template>
               </ProductImagePreview>
             </div>
-            <div class="min-w-0"><div class="text-xs font-bold">{{ candidate.product.name }}</div><div class="text-[10px] text-muted">{{ candidate.product.variant }}</div><div class="text-xs mt-1">{{ number(candidate.product.widthMm!) }} × {{ number(candidate.product.depthMm!) }} mm</div></div>
+            <div class="min-w-0"><div class="text-xs font-bold">{{ candidate.product.name }}</div><div class="text-[10px] text-muted"><span v-if="candidate.product.rspuId && localProductId(candidate.product.rspuId)">本地商品 · </span>{{ candidate.product.variant }}</div><div class="text-xs mt-1">{{ number(candidate.product.widthMm!) }} × {{ number(candidate.product.depthMm!) }} mm</div></div>
           </div>
           <div v-if="candidate.relevanceScore != null" data-testid="product-relevance" class="text-[11px] font-semibold text-bronze">适配度 {{ number(candidate.relevanceScore) }} / 100 · {{ candidate.matchReason }}</div>
+          <div v-if="candidate.preferenceMatch" class="text-[11px] text-bronze">商品资料匹配：{{ candidate.preferenceMatch }}</div>
           <div class="text-[10px] text-muted">尺寸 {{ Math.floor(candidate.fitRatio * 100) }}% 贴合<span v-if="candidate.rotationDeg"> · 需旋转 90°</span> · {{ tiers.find(entry => entry.key === candidate.tier)?.name }}</div>
           <div class="text-[10px] text-muted">剩余宽 {{ number(candidate.remainingWidthMm) }} / 深 {{ number(candidate.remainingDepthMm) }} mm<span v-if="candidate.product.heightMm"> · 商品高 {{ number(candidate.product.heightMm) }} mm</span></div>
-          <div class="flex items-center justify-between gap-1"><strong class="text-sm text-bronze">{{ candidate.product.price > 0 ? money(candidate.product.price) : '待报价' }}</strong><NuxtLink :to="'/products/' + candidate.product.rspuId" class="text-[10px] text-muted hover:underline">详情</NuxtLink><button :disabled="applying || candidate.product.price <= 0" class="text-[10px] px-2 py-1.5 rounded-none bg-bronze text-white disabled:opacity-50" @click="choose(candidate)">{{ candidate.product.price <= 0 ? '待补报价' : applying ? '保存中…' : applyToSameModules && sameModuleCount > 1 ? `应用到 ${sameModuleCount} 个模块` : '应用到当前家具' }}</button></div>
+          <div class="flex items-center justify-between gap-1"><strong class="text-sm text-bronze">{{ candidate.product.price > 0 ? money(candidate.product.price) : '待报价' }}</strong><NuxtLink v-if="candidate.product.rspuId" :to="catalogProductPath(candidate.product.rspuId)" class="text-[10px] text-muted hover:underline">详情</NuxtLink><button :disabled="applying || stylePending || !canChoose(candidate)" class="text-[10px] px-2 py-1.5 rounded-none bg-bronze text-white disabled:opacity-50" @click="choose(candidate)">{{ !canChoose(candidate) ? '待补报价' : applying ? '保存中…' : applyToSameModules && sameModuleCount > 1 ? `应用到 ${sameModuleCount} 个模块` : '应用到当前家具' }}</button></div>
           <div data-testid="product-color" class="text-[10px] text-muted">主色：{{ candidate.product.colorPrimaryName || '未分类' }}<span v-if="candidate.product.colorPrimaryName"> · {{ colorToneLabel(colorInfo(candidate).tone) }}</span></div>
         </article>
         </template>

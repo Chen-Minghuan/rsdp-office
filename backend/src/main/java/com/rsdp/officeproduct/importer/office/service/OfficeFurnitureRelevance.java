@@ -2,6 +2,7 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
+import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 
 import java.util.List;
 import java.util.Locale;
@@ -26,7 +27,7 @@ public final class OfficeFurnitureRelevance {
         TEA_TABLE(Family.TEA, "茶桌", "茶桌", "茶台", "茶艺桌", "tea table"),
         DINING_TABLE(Family.DINING, "餐桌", "餐桌", "餐台", "dining table"),
         GAME_TABLE(Family.GAME, "休闲娱乐桌", "娱乐桌", "游戏桌", "棋牌桌", "麻将桌", "game table"),
-        CHAIR(Family.SEAT, "座椅", "座椅", "椅子", "主椅", "椅凳", "chair", "seating", "stool"),
+        CHAIR(Family.SEAT, "座椅", "座椅", "椅子", "椅类", "主椅", "椅凳", "chair", "seating", "stool"),
         OFFICE_CHAIR(Family.SEAT, "办公椅", "办公椅", "办公转椅", "职员椅", "电脑椅", "转椅", "office chair", "task chair"),
         EXECUTIVE_CHAIR(Family.SEAT, "总裁椅", "总裁椅", "高管椅", "主管椅", "经理椅", "老板椅", "班椅", "executive chair"),
         MEETING_CHAIR(Family.SEAT, "会议椅", "会议椅", "洽谈椅", "meeting chair", "conference chair"),
@@ -35,7 +36,7 @@ public final class OfficeFurnitureRelevance {
         BAR_CHAIR(Family.SEAT, "吧椅", "吧椅", "吧凳", "高脚椅", "bar stool", "bar chair"),
         DINING_CHAIR(Family.SEAT, "餐椅", "餐椅", "餐凳", "dining chair"),
         SOFA(Family.SOFA, "沙发", "沙发", "sofa", "couch"),
-        CABINET(Family.STORAGE, "收纳柜", "收纳柜", "文件柜", "柜子", "储物柜", "茶水柜", "矮柜", "高柜", "边柜", "斗柜", "书柜", "cabinet", "credenza"),
+        CABINET(Family.STORAGE, "收纳柜", "收纳柜", "文件柜", "柜类", "柜子", "储物柜", "茶水柜", "矮柜", "高柜", "边柜", "斗柜", "书柜", "cabinet", "credenza"),
         PEDESTAL(Family.STORAGE, "活动柜／底抽柜", "活动柜", "底抽柜", "移动柜", "三抽柜", "推柜", "pedestal"),
         ENTRY_CABINET(Family.STORAGE, "玄关柜", "玄关柜", "门厅柜", "鞋柜", "entry cabinet"),
         COUNTER(Family.COUNTER, "前台", "前台", "接待台", "迎宾台", "reception desk"),
@@ -54,6 +55,8 @@ public final class OfficeFurnitureRelevance {
         }
 
         private boolean generic() { return this == TABLE || this == CHAIR; }
+
+        boolean allowsSeatStyle() { return family == Family.SEAT && this != BAR_CHAIR; }
     }
 
     record Match(int points, String reason) {}
@@ -106,7 +109,7 @@ public final class OfficeFurnitureRelevance {
 
     static Match match(Type target, OfficeProductDto product) {
         if (target == null) return null;
-        Type declared = category(product.getCategoryPath());
+        Type declared = productCategory(product);
         Type named = identify(product.getName());
         Type variant = identify(product.getVariantName());
         if (conflicts(declared, named) || conflicts(declared, variant) || conflicts(named, variant)) return null;
@@ -136,6 +139,25 @@ public final class OfficeFurnitureRelevance {
             if (type != null) return type;
         }
         return null;
+    }
+
+    private static Type productCategory(OfficeProductDto product) {
+        List<String> path = product.getCategoryPath();
+        Type namedCategory = category(path);
+        if (namedCategory != null || !LocalProductReference.isLocal(product.getRspuId()) || path == null || path.isEmpty()) {
+            return namedCategory;
+        }
+        // The local catalog stores standard category codes. The broad OF code needs name or variant evidence.
+        return switch (path.getLast()) {
+            case "BS" -> Type.BAR_CHAIR;
+            case "DK" -> Type.OFFICE_DESK;
+            case "DT" -> Type.DINING_TABLE;
+            case "FC" -> Type.CABINET;
+            case "FS" -> Type.CHAIR;
+            case "SF" -> Type.SOFA;
+            case "TB" -> Type.COFFEE_TABLE;
+            default -> null;
+        };
     }
 
     private static boolean specific(Type type) { return type != null && !type.generic(); }

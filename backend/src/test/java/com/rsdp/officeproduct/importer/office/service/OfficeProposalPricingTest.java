@@ -1,0 +1,168 @@
+package com.rsdp.officeproduct.importer.office.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
+import com.rsdp.officeproduct.importer.office.entity.OfficeCanvas;
+import com.rsdp.officeproduct.importer.office.entity.OfficeCart;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeRoomSchemeMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
+import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
+import com.rsdp.officeproduct.importer.service.VisionImagePreparer;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
+class OfficeProposalPricingTest {
+    private static final String FLOOR = "FLOOR";
+    private static final String ZONE = "ZONE";
+    private static final String VARIANT = "VARIANT";
+    private static final String PUBLIC = "RSPU-PUBLIC";
+    private static final String LOCAL = "OFFICE-LOCAL-PRODUCT";
+
+    private final ObjectMapper json = new ObjectMapper();
+    private final OfficeCanvas canvas = new OfficeCanvas();
+    private final OfficeCanvasMapper canvases = mock(OfficeCanvasMapper.class);
+    private final OfficeCartMapper carts = mock(OfficeCartMapper.class);
+    private final OfficeProjectAccessService access = mock(OfficeProjectAccessService.class);
+    private final OfficeWorkspaceLockMapper locks = mock(OfficeWorkspaceLockMapper.class);
+    private final OfficeProposalConfirmationMapper confirmations = mock(OfficeProposalConfirmationMapper.class);
+    private final RsdpCatalogGateway gateway = mock(RsdpCatalogGateway.class);
+    private final SharedCatalogService visibility = mock(SharedCatalogService.class);
+    private final LocalOfficeProductCatalog locals = mock(LocalOfficeProductCatalog.class);
+    private final OfficeCatalogLinks links = mock(OfficeCatalogLinks.class);
+    private final OfficeService office = new OfficeService(locks, mock(OfficeProjectService.class), access, canvases, carts,
+        gateway, visibility, links, json, locals);
+    private final OfficeProposalConfirmationService proposals = new OfficeProposalConfirmationService(office, access, locks,
+        confirmations, mock(OfficeRoomSchemeMapper.class), json);
+    private final OfficeProposalConfirmationService.Request request = new OfficeProposalConfirmationService.Request(7, "TOKEN");
+
+    @BeforeEach
+    void savedFloor() {
+        canvas.setRevision(7);
+        canvas.setSchemeToken("TOKEN");
+        when(canvases.selectList(any())).thenReturn(List.of(canvas));
+        var line = new OfficeCart();
+        line.setLineId("LINE");
+        line.setZoneId(ZONE);
+        line.setProductId(VARIANT);
+        line.setQty(1);
+        when(carts.selectList(any())).thenReturn(List.of(line));
+        when(links.usesOfficePrices()).thenReturn(true);
+        when(visibility.resolveViewMode()).thenReturn("full");
+    }
+
+    @Test
+    void confirmsAnAuthorizedPublicVariantWithNoPriceInTheCanvasResponse() {
+        bind(PUBLIC, 750);
+        var publicVariant = variant(PUBLIC, 1350);
+        when(gateway.currentVariant("full", PUBLIC, VARIANT)).thenReturn(publicVariant);
+        when(links.priceVariant(publicVariant)).thenReturn(publicVariant);
+
+        JsonNode objects = json.valueToTree(office.getCanvas(FLOOR).getObjects());
+        assertFalse(objects.get(1).path("productSelection").path("product").has("price"));
+        assertTrue(proposals.confirm(FLOOR, request).current());
+        verify(gateway).currentVariant("full", PUBLIC, VARIANT);
+
+        when(gateway.currentVariant("full", PUBLIC, VARIANT)).thenReturn(null);
+        assertThrows(BusinessException.class, () -> proposals.confirm(FLOOR, request));
+    }
+
+    @Test
+    void localVariantRemainsConfirmedWhenItsMissingReferencePriceIsFilled() {
+        String localId = "OFFICE-LOCAL-" + VARIANT;
+        bind(LOCAL, 0);
+        canvas.setObjectsJson(canvas.getObjectsJson().replace("\"" + VARIANT + "\"", "\"" + localId + "\""));
+        var line = carts.selectList(null).getFirst();
+        line.setProductId(localId);
+        var localVariant = variant(LOCAL, 0);
+        localVariant.setId(localId);
+        when(locals.variant(LOCAL, localId)).thenReturn(localVariant);
+        when(locals.byVariantReferences(Set.of(localId))).thenReturn(Map.of(localId, localVariant));
+        var catalog = new QuotationCatalog(gateway, locals, links, visibility);
+
+        var initial = proposals.confirm(FLOOR, request);
+        var saved = savedConfirmation();
+        when(confirmations.latest(FLOOR)).thenReturn(saved);
+        assertTrue(catalog.budgetPrices("full", Set.of(localId)).isEmpty());
+
+        localVariant.setPrice(new BigDecimal("980.00"));
+        assertEquals(initial, proposals.latest(FLOOR));
+        assertEquals(initial, proposals.confirm(FLOOR, request));
+        assertEquals(new BigDecimal("980.00"), catalog.budgetPrices("full", Set.of(localId)).get(localId));
+        verify(confirmations, times(1)).insert(any());
+    }
+
+    @Test
+    void keepsOldConfirmationCurrentAcrossPriceProjectionAndStillChecksLayout() throws Exception {
+        bind(PUBLIC, 750);
+        var publicVariant = variant(PUBLIC, 1350);
+        when(gateway.currentVariant("full", PUBLIC, VARIANT)).thenReturn(publicVariant);
+        when(links.priceVariant(publicVariant)).thenReturn(publicVariant);
+        proposals.confirm(FLOOR, request);
+        var normalized = savedConfirmation();
+        JsonNode oldSnapshot = json.readTree(normalized.snapshotJson());
+        var oldScene = oldSnapshot.path("rooms").path(ZONE).path("scene");
+        var oldProduct = (ObjectNode) oldScene.path("furniture").get(0).path("productSelection").path("product");
+        oldProduct.put("price", 750);
+        String raw = json.writeValueAsString(RenderPreviewScene.canonical(oldSnapshot));
+        var legacy = new OfficeProposalConfirmationMapper.Row("PROP-LEGACY", FLOOR, 7,
+            VisionImagePreparer.sha256(raw.getBytes(StandardCharsets.UTF_8)), raw, normalized.confirmedBy(), normalized.confirmedAt(), false);
+        when(confirmations.latest(FLOOR)).thenReturn(legacy);
+
+        var current = proposals.latest(FLOOR);
+        assertTrue(current.current());
+        assertEquals(legacy.confirmationId(), current.confirmationId());
+        var scene = proposals.requireRenderScene(FLOOR, ZONE, legacy.confirmationId());
+        assertFalse(scene.path("furniture").get(0).path("productSelection").path("product").has("price"));
+        assertEquals(current, proposals.confirm(FLOOR, request));
+        verify(confirmations, times(1)).insert(any());
+
+        canvas.setObjectsJson(canvas.getObjectsJson().replace("\"x\":1000", "\"x\":1200"));
+        assertFalse(proposals.latest(FLOOR).current());
+    }
+
+    private OfficeProposalConfirmationMapper.Row savedConfirmation() {
+        var stored = ArgumentCaptor.forClass(OfficeProposalConfirmationMapper.Row.class);
+        verify(confirmations).insert(stored.capture());
+        return stored.getValue();
+    }
+
+    private void bind(String rspuId, int capturedPrice) {
+        canvas.setObjectsJson("""
+            [{"id":"ZONE","kind":"zone","name":"测试空间","reviewUnit":"mm",
+              "polygon":[[0,0],[6000,0],[6000,4000],[0,4000]],"reviewConfirmation":{"status":"CONFIRMED"}},
+             {"id":"FURNITURE","kind":"furniture","zoneId":"ZONE","x":1000,"y":1000,"w":1200,"h":600,
+              "rotation":0,"layoutConfirmed":true,"productId":"VARIANT",
+              "productSelection":{"cartLineId":"LINE","product":{"id":"VARIANT","rspuId":"%s","price":%d,
+              "widthMm":1200,"depthMm":600,"heightMm":750}}}]
+            """.formatted(rspuId, capturedPrice));
+    }
+
+    private OfficeProductDto variant(String rspuId, int price) {
+        var variant = new OfficeProductDto();
+        variant.setId(VARIANT);
+        variant.setRspuId(rspuId);
+        variant.setWidthMm(BigDecimal.valueOf(1200));
+        variant.setDepthMm(BigDecimal.valueOf(600));
+        variant.setHeightMm(BigDecimal.valueOf(750));
+        variant.setPrice(BigDecimal.valueOf(price));
+        return variant;
+    }
+}

@@ -59,7 +59,11 @@ public class CatalogProductFilterService {
     private final RsdpCatalogGateway rsdpCatalogGateway;
 
     public CatalogProductPageDto pageProducts(String view, CatalogProductPageRequest request, boolean refresh) {
-        List<CatalogFilterProduct> snapshot = rsdpCatalogGateway.listFilterProducts(view, refresh);
+        return pageProducts(view, request, refresh, Set.of());
+    }
+
+    public CatalogProductPageDto pageProducts(String view, CatalogProductPageRequest request, boolean refresh, Set<String> hidden) {
+        List<CatalogFilterProduct> snapshot = visibleSnapshot(view, refresh, hidden);
         List<Row> base = baseRows(snapshot, request);
         CatalogFacetsDto facets = buildFacets(base);
         ProductFilter filter = request.toFilter();
@@ -73,8 +77,18 @@ public class CatalogProductFilterService {
     }
 
     public CatalogFacetsDto facets(String view, CatalogProductPageRequest request, boolean refresh) {
+        return facets(view, request, refresh, Set.of());
+    }
+
+    public CatalogFacetsDto facets(String view, CatalogProductPageRequest request, boolean refresh, Set<String> hidden) {
         if ("none".equals(view)) return CatalogFacetsDto.empty();
-        return buildFacets(baseRows(rsdpCatalogGateway.listFilterProducts(view, refresh), request));
+        return buildFacets(baseRows(visibleSnapshot(view, refresh, hidden), request));
+    }
+
+    private List<CatalogFilterProduct> visibleSnapshot(String view, boolean refresh, Set<String> hidden) {
+        var snapshot = rsdpCatalogGateway.listFilterProducts(view, refresh);
+        if (hidden.isEmpty()) return snapshot;
+        return snapshot.stream().filter(row -> row.summary().getRspuId() == null || !hidden.contains(row.summary().getRspuId())).toList();
     }
 
     private List<Row> baseRows(List<CatalogFilterProduct> snapshot, CatalogProductPageRequest request) {

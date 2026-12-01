@@ -15,7 +15,7 @@ import java.util.List;
 /** Millimetre geometry, independent of canvas pan/zoom and of recognition originals. */
 public final class RenderPreviewScene {
     private RenderPreviewScene() {}
-    // Keep these projections in sync with frontend/app/utils/renderPreview.ts.
+    // Keep these projections and the price omission in sync with frontend/app/utils/renderPreview.ts.
     private static final List<String> ZONE_FIELDS = List.of("id", "name", "zoneType", "reviewUnit", "polygon", "obstacles", "evidenceKind", "sourceAnalysisId", "sourceAnalysisRevision", "spaceTemplateId", "templateSpaceId", "sourceImageSha256", "mmPerSourceUnit", "sourceYAxis", "layoutPreferences");
     private static final List<String> FURNITURE_FIELDS = List.of("id", "zoneId", "x", "y", "w", "h", "rotation", "heightMm", "wingWidthMm", "label", "furnitureTemplateId", "moduleSnapshot", "productId", "productSelection", "mirrorX", "layoutSettings", "layoutGroupId", "layoutClusterId", "layoutRole");
 
@@ -31,7 +31,17 @@ public final class RenderPreviewScene {
         result.set("zone", project(zones.get(0), ZONE_FIELDS));
         ArrayNode furniture = result.putArray("furniture");
         items.stream().sorted(Comparator.comparing(item -> item.path("id").asText())).forEach(item -> furniture.add(project(item, FURNITURE_FIELDS)));
-        return (ObjectNode) canonical(result);
+        ObjectNode scene = (ObjectNode) canonical(result);
+        removeProductPrices(scene);
+        return scene;
+    }
+
+    static void removeProductPrices(JsonNode scene) {
+        for (JsonNode item : scene.path("furniture")) {
+            if (item.path("productSelection").path("product") instanceof ObjectNode product) {
+                product.remove("price");
+            }
+        }
     }
 
     private static ObjectNode project(JsonNode source, List<String> keys) {

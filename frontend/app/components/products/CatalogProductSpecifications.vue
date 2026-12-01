@@ -15,9 +15,11 @@ const props = defineProps<{
     status?: string
   }[]
   hasProductMaterial?: boolean
+  priceLabel?: string
+  selectionDisabled?: boolean
 }>()
 
-const selectedId = ref('')
+const selectedId = defineModel<string>('selectedId', { default: '' })
 const selected = computed(() => props.variants.find(variant => variant.id === selectedId.value) ?? props.variants[0])
 const singleName = computed(() => {
   const variant = selected.value
@@ -44,7 +46,7 @@ const packaging = computed(() => {
     <div v-if="selected" class="mt-4 space-y-4">
       <label v-if="variants.length > 1" class="grid gap-1.5 text-xs font-medium text-muted">
         选择规格
-        <select :value="selected.id" aria-label="选择规格"
+        <select :value="selected.id" :disabled="selectionDisabled" aria-label="选择规格"
           class="w-full min-w-0 border border-line bg-white px-3 py-2.5 text-sm font-medium text-ink"
           @change="selectedId = ($event.target as HTMLSelectElement).value">
           <option v-for="(variant, index) in variants" :key="variant.id" :value="variant.id">
@@ -72,7 +74,7 @@ const packaging = computed(() => {
           <dd class="mt-1 break-words text-sm font-medium">{{ selected.material || (hasProductMaterial ? '见商品资料' : '—') }}</dd>
         </div>
         <div v-if="selected.referencePrice !== undefined" class="min-w-0">
-          <dt class="text-xs text-muted">参考价</dt>
+          <dt class="text-xs text-muted">{{ priceLabel || '参考价' }}</dt>
           <dd class="mt-1 break-words text-sm font-semibold tabular-nums" :class="selected.referencePrice == null ? 'text-muted' : 'text-accent-ink'">
             {{ localReferencePrice(selected.referencePrice) }}
           </dd>
