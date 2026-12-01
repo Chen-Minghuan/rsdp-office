@@ -262,7 +262,7 @@ public class OfficeService {
                 : rsdpCatalogGateway.listOfficeProducts(mode, refresh, SHARED_SELECTION_CATALOG_WAIT);
             var combined = new ArrayList<>(local);
             var visible = shared.stream().filter(product -> product.getRspuId() == null || !hidden.contains(product.getRspuId()));
-            (links.usesOfficePrices() ? visible.map(links::priceVariant) : visible).forEach(combined::add);
+            visible.forEach(combined::add);
             return combined;
         } catch (BusinessException | AccessDeniedException unavailable) {
             if (local.isEmpty()) throw unavailable;
@@ -359,8 +359,7 @@ public class OfficeService {
         if (LocalProductReference.isLocal(rspuId)) return localCatalog.variant(rspuId, variantId);
         if (LocalProductReference.isLocal(variantId)) return null;
         links.requirePublicProduct(rspuId);
-        var variant = rsdpCatalogGateway.currentVariant(sharedCatalogService.resolveViewMode(), rspuId, variantId);
-        return links.usesOfficePrices() ? links.priceVariant(variant) : variant;
+        return rsdpCatalogGateway.currentVariant(sharedCatalogService.resolveViewMode(), rspuId, variantId);
     }
 
     OfficeProductDto currentLocalProductVariant(String variantId) {

@@ -251,7 +251,7 @@ public class ProductCatalogBrowseService {
         boolean localTurn = start % 2 == 0;
         while (local.hasNext() || shared.hasNext()) {
             if (local.hasNext() && (localTurn || !shared.hasNext())) rows.add(new Row(local.next(), null));
-            else rows.add(new Row(null, links.usesOfficePrices() ? links.priceSummary(shared.next()) : shared.next()));
+            else rows.add(new Row(null, shared.next()));
             localTurn = !localTurn;
         }
         return rows;

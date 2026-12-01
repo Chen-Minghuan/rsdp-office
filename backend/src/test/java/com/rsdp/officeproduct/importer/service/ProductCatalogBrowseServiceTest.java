@@ -123,13 +123,18 @@ class ProductCatalogBrowseServiceTest {
         seedLocal(0);
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);
         when(links.hiddenRspuIds()).thenReturn(Set.of("shared-0"));
-        when(rsdp.listSharedCatalogForBrowse()).thenReturn(List.of(sharedRow(0), sharedRow(1), sharedRow(2)));
+        var covered = sharedRow(0);
+        covered.setRetailPrice(new BigDecimal("2800"));
+        var publicOnly = sharedRow(1);
+        publicOnly.setRetailPrice(new BigDecimal("1400"));
+        when(rsdp.listSharedCatalogForBrowse()).thenReturn(List.of(covered, publicOnly, sharedRow(2)));
 
         var first = service.page(1, 1, "", "", "", new CatalogProductPageRequest(), "");
         var second = service.page(2, 1, "", "", "", new CatalogProductPageRequest(), "");
         assertThat(first.total()).isEqualTo(2);
         assertThat(first.catalogTotal()).isEqualTo(2);
         assertThat(first.rows()).extracting(row -> row.shared().getRspuId()).containsExactly("shared-1");
+        assertThat(first.rows().getFirst().shared().getRetailPrice()).isEqualByComparingTo("1400");
         assertThat(second.rows()).extracting(row -> row.shared().getRspuId()).containsExactly("shared-2");
         verify(rsdp, never()).pageProducts(anyString(), anyInt(), anyInt(), anyString(), anyString(), isNull());
     }
