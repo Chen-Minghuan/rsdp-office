@@ -240,6 +240,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 2026-11-30 新增只读 `POST /api/v1/office/projects/{projectId}/quotation/confirmed-match`：服务端比较当前草稿与项目最新 `CONFIRMED` 报价主表及有序明细快照，匹配时返回 `quotationId/revision/createdAt`，供预览弹窗禁用重复确认并显示该版本。匹配状态不替代正式确认服务端校验；`latest` 仍用于完整回显，`latest-record` 仍用于任意状态历史摘要。
 
+2026-12-01 `confirmed-match` 增加报价行楼层的方案确认来源比较：商品、金额等可见内容相同但方案确认 ID 不同仍按未匹配处理；无报价行楼层的额外来源不参与比较，报价行来源缺失时不匹配。正式确认的当前方案门禁和版本分配不变。
+
 ### 5.3 房间方案和楼层确认（FLOW-007）
 
 活动房间版本沿用楼层画布和清单。每个房间在 `office_room_scheme` 另存非活动版本的家具、清单与对应的空间快照。切换与清空选品持有同一个楼层事务锁并轮换 `schemeToken`，拒绝计划切换前发出的画布和清单写入。

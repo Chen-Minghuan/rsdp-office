@@ -120,14 +120,15 @@ public class ProjectQuotationService {
         return recordAssembler.assemble(draft.quotation(), draft.rows(), draft.fees());
     }
 
-    /** 核对当前草稿是否已与最近一次 CONFIRMED 报价完全一致；只读，不落库。 */
+    /** 核对当前草稿是否已与最近一次 CONFIRMED 报价完全一致（含方案来源）；只读，不落库。 */
     @Transactional(readOnly = true)
     public ProjectQuotationMatchDto confirmedMatch(String projectId, ConfirmProjectQuotationRequest request) {
         OfficeDesignProject project = requireProjectAccess(projectId);
         ProjectQuotationDraftBuilder.Draft draft = draftBuilder.build(project, request);
         Existing existing;
         try {
-            existing = findMatchingExisting(projectId, draft, null);
+            Map<String, String> sources = requestedProposalSources(draft, request);
+            existing = sources == null ? null : findMatchingExisting(projectId, draft, sources);
         } catch (RuntimeException unreadableRecord) {
             // 弹窗只读核对失败按未匹配处理；正式确认仍保留数据库异常并回滚。
             existing = null;
@@ -142,10 +143,7 @@ public class ProjectQuotationService {
         return match;
     }
 
-    /**
-     * 查找与草稿完全一致的最近 CONFIRMED 报价。
-     * sources 为空时只比可见数据（弹窗核对）；非空时还要求方案确认来源一致（确认幂等）。
-     */
+    /** 查找与草稿完全一致的最近 CONFIRMED 报价；可见快照和方案确认来源都必须匹配。 */
     private Existing findMatchingExisting(String projectId,
                                           ProjectQuotationDraftBuilder.Draft draft,
                                           Map<String, String> sources) {
@@ -161,7 +159,7 @@ public class ProjectQuotationService {
             if (!ProjectQuotationMatcher.matches(draft, confirmed, rows, fees)) {
                 return null;
             }
-            if (sources != null && !ProjectQuotationMatcher.sameSources(
+            if (!ProjectQuotationMatcher.sameSources(
                     sources, recordAssembler.readProposalSources(confirmed.getProposalConfirmationsJson()))) {
                 return null;
             }
@@ -249,6 +247,20 @@ public class ProjectQuotationService {
         ProjectQuotationRecordDto record = latest(projectId);
         if (record == null) throw new BusinessException("项目暂无已确认报价");
         return record;
+    }
+
+    /** 返回按报价行楼层裁剪的冻结来源；任一来源缺失时返回 null，核对直接按未匹配处理。 */
+    private Map<String, String> requestedProposalSources(ProjectQuotationDraftBuilder.Draft draft,
+                                                         ConfirmProjectQuotationRequest request) {
+        Map<String, String> requested = request.getProposalConfirmationIds();
+        if (requested == null) return null;
+        Map<String, String> sources = new LinkedHashMap<>();
+        for (OfficeQuotationLine row : draft.rows()) {
+            String confirmationId = requested.get(row.getFloorId());
+            if (confirmationId == null) return null;
+            sources.putIfAbsent(row.getFloorId(), confirmationId);
+        }
+        return sources;
     }
 
     /** 报价行涉及的每个楼层都必须持有当前有效的方案确认快照；缺失或已失效即拒绝确认报价。预览/试算不调用此门禁。 */

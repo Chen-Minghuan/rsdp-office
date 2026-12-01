@@ -104,6 +104,12 @@
 - 修复报价预览弹窗永久停在核对状态：Vue `ref` 包装草稿造成原始对象与代理对象身份不等，异步结果被丢弃。现在以请求序号和项目 ID 保护响应；核对结束后匹配时显示版本/创建时间并禁用确认，未匹配或读取失败时恢复确认。
 - 验证：`pnpm build` 通过；`pnpm e2e:quotes` 通过，全部 API 模拟；Java 专项 `ProjectQuotationServiceTest` + `ProjectQuotationMatcherTest` 共 40 项通过；`git diff --check` 通过。未运行真实 Office 数据库及经销商业务链路。
 
+## 2026-12-01 Plan 来源参与确认草稿匹配
+
+- 修复同一区域 Plan A/B 的商品、数量、价格和费用完全相同时，确认 A 后 B 仍被弹窗误判为已确认的问题。`confirmed-match` 除可见报价快照外，还比较当前冻结草稿与历史 `office_quotation.proposal_confirmations_json` 的方案确认 ID；来源不同或报价行来源缺失时返回未匹配，现有前端随即恢复确认按钮。
+- 来源比较只覆盖报价行实际涉及的楼层，与正式确认的来源存储范围一致；试算映射中无报价行楼层的额外确认 ID 不影响匹配。正式确认仍在楼层锁内核验当前方案状态并独立分配版本，无新增字段或迁移。
+- 验证：新增的 3 项服务回归在旧实现上运行有 2 项失败，复现来源不同及来源缺失被误判为匹配；修复后 `mvn -f backend/pom.xml test` 全量 583 项通过、0 失败、0 错误、14 项环境门控跳过。前端 `pnpm build`、`pnpm e2e:quotes` 和 `pnpm e2e:workflows` 通过；UI 均拦截 API，未执行真实 Office 数据库及 Plan A/B 业务链路验收。
+
 
 ## 2026-11-27 方案来源绑定
 

@@ -464,6 +464,48 @@ class ProjectQuotationServiceTest {
     }
 
     @Test
+    void confirmedMatchReturnsFalseWhenProposalSourcesDiffer() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        Stored stored = confirmAndCapture(service, request);
+        stored.quotation().setProposalConfirmationsJson("{\"FLOOR-1\":\"PROP-OLD\"}");
+        stubStored(stored);
+
+        assertFalse(service.confirmedMatch(PROJECT_ID, request).isMatched());
+    }
+
+    @Test
+    void confirmedMatchIgnoresProposalSourcesForFloorsWithoutLines() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        Stored stored = confirmAndCapture(service, request);
+        request.setProposalConfirmationIds(Map.of(FLOOR_ID, "PROP-T", "FLOOR-EMPTY", "PROP-EMPTY"));
+        stubStored(stored);
+
+        assertTrue(service.confirmedMatch(PROJECT_ID, request).isMatched());
+    }
+
+    @Test
+    void confirmedMatchReturnsFalseWhenQuotedFloorSourceIsMissing() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        Stored stored = confirmAndCapture(service, request);
+        stored.quotation().setProposalConfirmationsJson("{}");
+        request.setProposalConfirmationIds(Map.of());
+        stubStored(stored);
+
+        assertFalse(service.confirmedMatch(PROJECT_ID, request).isMatched());
+        request.setProposalConfirmationIds(null);
+        assertFalse(service.confirmedMatch(PROJECT_ID, request).isMatched());
+    }
+
+    @Test
     void confirmedMatchReturnsFalseWhenVisibleFieldDiffers() {
         stubScenario(true);
         ProjectQuotationService service = service();
