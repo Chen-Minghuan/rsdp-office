@@ -18,7 +18,7 @@ type ProposalModule = {
   catalogVerified?: boolean
   qty: number
   furniture: FurnitureObject | null
-  cartItem: CartItem | null
+  cartItems: CartItem[]
 }
 
 type ProposalSpace = {
@@ -63,6 +63,9 @@ const { user } = useAuth()
 const route = useRoute()
 const router = useRouter()
 const detailSelection = ref<Detail | null>(null)
+const quantityInput = ref<number | string>('')
+const quantitySaving = ref(false)
+const quantityError = ref('')
 // 效果图详情页签：3D 交互、AI 效果图与 2D 布局。
 const renderTab = ref<'model' | 'ai' | 'layout'>('ai')
 const demoConfirmed = ref(false)
@@ -222,7 +225,7 @@ function referenceAmount(total: number, hasProducts: boolean) {
 function moduleProductDescription(module: ProposalModule) {
   if (previewMode.value || module.catalogVerified) return module.product?.desc || ''
   if (module.product) return '选型时保存的商品资料，当前目录待核验。'
-  return module.cartItem ? '已选规格的商品资料暂不可用。' : '当前模块尚未绑定商品。'
+  return module.cartItems.length ? '已选规格的商品资料暂不可用。' : '当前模块尚未绑定商品。'
 }
 
 // 与报价页 amount(grandTotal) 一致的金额格式
@@ -275,7 +278,7 @@ function categoryFor(zone: ZoneObject | null, name: string) {
 }
 
 function createModule(key: string, label: string, product: Product | null, qty: number, furniture: FurnitureObject | null = null, cartItem: CartItem | null = null): ProposalModule {
-  return { key, label, product, qty, furniture, cartItem }
+  return { key, label, product, qty, furniture, cartItems: cartItem ? [cartItem] : [] }
 }
 
 function buildPreviewSpaces(): ProposalSpace[] {
@@ -303,12 +306,13 @@ const spaces = computed<ProposalSpace[]>(() => {
     const snapshot = furniture?.productSelection?.product
     const current = findProduct(item.productId) || verifiedSelections.value.get(item.productId)
     const product = current || (snapshot ? { ...snapshot, price: 0 } : null)
-    const existing = group.modules.find(module => module.cartItem?.productId === item.productId || module.product?.id === item.productId)
+    const existing = group.modules.find(module => module.key === item.productId)
     if (existing) {
       existing.qty += item.qty
+      existing.cartItems.push(item)
       group.total += (product?.price || 0) * item.qty
     } else {
-      const module = createModule(item.id, product?.name || item.productId, product, item.qty, furniture, item)
+      const module = createModule(item.productId, product?.name || item.productId, product, item.qty, furniture, item)
       module.catalogVerified = Boolean(current)
       group.modules.push(module)
       group.total += moduleTotal(module)
@@ -542,7 +546,7 @@ const pageProductQuantities = computed(() => {
   const map = new Map<string, number>()
   for (const space of spaces.value) {
     for (const module of space.modules) {
-      const productId = module.cartItem?.productId || module.furniture?.productId
+      const productId = module.cartItems[0]?.productId || module.furniture?.productId
       if (!productId) continue
       map.set(productId, (map.get(productId) || 0) + module.qty)
     }
@@ -602,7 +606,12 @@ async function toggleSpace(group: ProposalGroup, space: ProposalSpace, event: Mo
 function roomDetailId(space: ProposalSpace) {
   return `${roomDetailIdPrefix}-${encodeURIComponent(space.zoneId)}`
 }
-function openDetail(detail: Detail) { detailSelection.value = detail; renderTab.value = 'ai' }
+function openDetail(detail: Detail) {
+  detailSelection.value = detail
+  renderTab.value = 'ai'
+  quantityInput.value = detail.kind === 'module' ? detail.module.qty : ''
+  quantityError.value = ''
+}
 function closeDetail() { detailSelection.value = null }
 
 // 3D 只读查看器的显隐跟随页签；只读，不发起 AI 生图，修改必须回到设计流程
@@ -623,9 +632,28 @@ function openRenderDetail(space: ProposalSpace, tab: 'model' | 'ai' = 'ai') {
   renderTab.value = tab
 }
 
-function changeQty(module: ProposalModule, delta: number) {
-  if (previewMode.value || !module.cartItem) { notice.value = '预览数据不写入项目草稿'; window.setTimeout(() => { notice.value = '' }, 2200); return }
-  void store.changeQty(module.cartItem.id, delta)
+async function saveQuantity(module: ProposalModule, quantity: number | string) {
+  if (!canEdit.value || previewMode.value || !module.cartItems.length || quantitySaving.value) return
+  if (typeof quantity !== 'number' || !Number.isInteger(quantity) || quantity < 0 || quantity > 2_147_483_647) {
+    quantityError.value = '请输入 0 至 2147483647 之间的整数'
+    return
+  }
+  quantityInput.value = quantity
+  quantityError.value = ''
+  if (quantity === module.qty) return
+
+  const selection = detailSelection.value
+  quantitySaving.value = true
+  try {
+    await store.setCartQuantity(module.cartItems.map(item => item.id), quantity)
+    if (quantity === 0 && detailSelection.value === selection) closeDetail()
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : '保存数量失败，请重试'
+    if (detailSelection.value === selection) quantityError.value = message
+    else setNotice(message)
+  } finally {
+    quantitySaving.value = false
+  }
 }
 
 function setNotice(message: string) {
@@ -664,7 +692,7 @@ function confirmGroup(group: ProposalGroup) {
 }
 
 async function confirmProposal() {
-  if (!canEdit.value || checkingCatalog.value || selectionIssues.value.length || confirmed.value
+  if (!canEdit.value || checkingCatalog.value || quantitySaving.value || selectionIssues.value.length || confirmed.value
     || pendingReviewZones.value.length || layoutPendingZones.value.length || unconfirmedSchemeZones.value.length) return
   if (previewMode.value) {
     demoConfirmed.value = true
@@ -962,7 +990,20 @@ function detailTitle(detail: Detail | null) {
         <dl class="detail-list">
           <div><dt>规格</dt><dd>{{ selectedDetail.module.product?.variant || '待补充' }}</dd></div>
           <div><dt>尺寸</dt><dd>{{ dimensionText(selectedDetail.module.product) }}</dd></div>
-          <div><dt>数量</dt><dd class="qty-control"><button type="button" @click="changeQty(selectedDetail.module, -1)">−</button><b>{{ selectedDetail.module.qty }}</b><button type="button" @click="changeQty(selectedDetail.module, 1)">＋</button></dd></div>
+          <div>
+            <dt>数量</dt>
+            <dd>
+              <form v-if="canEdit && !previewMode && selectedDetail.module.cartItems.length" class="qty-control" novalidate @submit.prevent="saveQuantity(selectedDetail.module, quantityInput)">
+                <button type="button" aria-label="减少数量" :disabled="quantitySaving || selectedDetail.module.qty <= 0" @click="saveQuantity(selectedDetail.module, selectedDetail.module.qty - 1)">−</button>
+                <input v-model.number="quantityInput" class="qty-input" type="number" min="0" step="1" inputmode="numeric" aria-label="商品数量" :disabled="quantitySaving" @input="quantityError = ''">
+                <button type="button" aria-label="增加数量" :disabled="quantitySaving" @click="saveQuantity(selectedDetail.module, selectedDetail.module.qty + 1)">＋</button>
+                <button type="submit" class="qty-save" :disabled="quantitySaving || quantityInput === selectedDetail.module.qty">{{ quantitySaving ? '保存中…' : '保存' }}</button>
+              </form>
+              <b v-else>{{ selectedDetail.module.qty }}</b>
+              <p v-if="quantityError" class="qty-error" role="alert">{{ quantityError }}</p>
+              <p v-else-if="quantityInput === 0 && !quantitySaving && selectedDetail.module.qty > 0" class="qty-hint">保存为 0 将移除这条商品清单记录。</p>
+            </dd>
+          </div>
           <div><dt>参考小计</dt><dd class="detail-price">{{ referenceAmount(moduleTotal(selectedDetail.module), true) }}</dd></div>
         </dl>
       </template>
@@ -1039,6 +1080,38 @@ function detailTitle(detail: Detail | null) {
 }
 
 .proposal-page{display:flex;flex-direction:column;gap:0;min-height:100%;color:#332f2a}.proposal-heading{display:flex;justify-content:space-between;gap:24px;align-items:flex-end}.proposal-eyebrow{font-size:11px;color:#9b8d7d;margin-bottom:7px}.proposal-title-line{display:flex;align-items:center;gap:9px}.proposal-heading h1{font-size:24px;font-weight:800;letter-spacing:-.04em}.proposal-heading p{font-size:12px;color:#958d84;margin-top:6px}.proposal-file{font-size:11px;color:#8d7c68;background:var(--color-accent-tint);border:1px solid var(--color-line);border-radius:6px;padding:5px 9px}.heading-status{display:flex;align-items:center;gap:7px;color:#a47745;font-size:11px;font-weight:700}.heading-status>span{width:8px;height:8px;border-radius:50%;background:#dda94a}.preview-banner{display:flex;gap:8px;align-items:center;padding:10px 13px;border:1px solid #e4d4bc;background:#fbf5ec;color:#8e704f;border-radius:10px;font-size:11px}.proposal-layout{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:0;align-items:start}.proposal-main{min-width:0;display:flex;flex-direction:column;gap:0}.proposal-overview-card,.group-list,.aside-card{background:#fff;border:1px solid var(--color-line);border-radius:16px;box-shadow:0 12px 30px rgba(82,58,35,.045)}.proposal-overview-card{padding:20px}.section-title-row,.group-list-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}.section-kicker{display:block;color:#aa7d50;letter-spacing:.16em;font-size:9px;font-weight:800;margin-bottom:4px}.section-title-row h2,.group-list-heading h2{font-size:18px;font-weight:800;letter-spacing:-.02em}.section-help{font-size:11px;color:#958d84;line-height:1.7;margin-top:7px}.prototype-tag{display:flex;gap:5px;align-items:center;color:#5a8eb8;background:#edf6ff;border-radius:5px;padding:5px 8px;font-size:10px;white-space:nowrap}.overview-metrics{display:grid;grid-template-columns:1fr 1fr 1.35fr;gap:10px;margin-top:18px}.overview-metrics>div{background:#faf8f5;border-radius:11px;padding:13px 15px}.overview-metrics span,.overview-metrics small{display:block;color:#948b82;font-size:10px}.overview-metrics strong{display:block;font-size:23px;line-height:1.15;margin:8px 0 5px;letter-spacing:-.04em}.overview-metrics .accent strong{color:var(--color-accent-ink)}.group-list{padding:20px}.group-list-heading{align-items:end;margin-bottom:12px}.group-list-heading>span{font-size:11px;color:#9b9289}.group-card{border:1px solid var(--color-line);border-radius:12px;overflow:hidden;margin-top:12px;background:#fff}.group-card.collapsed{background:var(--color-bg)}.group-header{display:grid;grid-template-columns:38px auto 20px minmax(0,1fr) auto;align-items:center;gap:9px;width:100%;padding:13px 15px;text-align:left;background:var(--color-bg)}.group-header:hover{background:var(--color-accent-tint)}.floor-badge{display:grid;place-items:center;width:30px;height:30px;border-radius:6px;background:var(--color-accent);color:#fff;font-size:11px;font-weight:800}.group-name{display:inline-flex;align-items:center;min-width:100px;padding:6px 14px;border-radius:8px;background:#d7d7d7;color:#3f3b36;font-size:13px;font-weight:800}.group-chevron{color:#8f877e;font-size:11px}.group-meta{font-size:11px;color:#6d6258}.group-meta i{font-style:normal;color:#b2a79c;margin:0 5px}.group-status,.space-row-status,.space-detail-status{display:flex;align-items:center;gap:5px;font-size:10px;font-weight:800;white-space:nowrap}.group-status>span,.space-row-status>span,.space-detail-status>span{width:8px;height:8px;border-radius:50%;background:#dda94a}.is-confirmed{color:#438064}.is-confirmed>span{background:#65b38b}.is-pending{color:#a3783d}.group-body{padding:0 12px 12px}.space-rows{display:flex;flex-direction:column;gap:5px;padding:10px 0 8px;border-bottom:1px solid var(--color-line)}.space-row{display:grid;grid-template-columns:20px minmax(130px,1.4fr) .8fr .9fr .8fr auto;align-items:center;gap:10px;width:100%;padding:9px 10px;border:1px solid transparent;border-radius:8px;text-align:left;font-size:11px;color:#6e655d}.space-row:hover,.space-row.active{background:var(--color-accent-tint);border-color:var(--color-accent-line)}.space-row strong{font-size:12px;color:#403932}.space-row-chevron{color:var(--color-accent-ink)}.space-row-status{justify-self:end}.space-detail-board{padding:15px 4px 2px}.space-detail-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:15px;padding:0 5px 12px}.space-detail-heading h3{font-size:16px;font-weight:800}.space-detail-heading p{font-size:10px;color:#968c82;margin-top:4px}.space-detail-status{padding:7px 10px;border-radius:8px;border:1px solid var(--color-line);background:#fff}.space-modules{display:grid;grid-template-columns:1.05fr 1.15fr 1.15fr 1fr .9fr;gap:0;border-top:1px solid var(--color-line);border-bottom:1px solid var(--color-line)}.space-module{min-width:0;text-align:left;padding:12px 10px;border-right:1px solid var(--color-line);transition:background .16s,transform .16s}.space-module:last-child{border-right:0}.space-module:hover{background:var(--color-bg);transform:translateY(-1px)}.module-label{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:800;color:#5b5148}.module-label>span:nth-child(2){flex:1}.module-label>svg{color:#ad9a89}.module-icon{width:24px;height:24px;border-radius:7px;display:grid;place-items:center}.module-icon.blue{background:#e4f0fb;color:#4d83b4}.module-icon.sand{background:#f4eadc;color:#a87542}.module-icon.green{background:#e4f1e9;color:#4e8a6c}.module-icon.purple{background:#eee7f7;color:#8167ad}.module-icon.yellow{background:#fbf0ce;color:#ad8330}.space-module p{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;font-size:10px;line-height:1.65;color:#877d73;margin-top:10px;min-height:48px}.space-module small,.module-foot small{display:block;color:#ad9f93;font-size:9px;margin-top:8px}.layout-thumb{height:76px;margin-top:10px;border-radius:8px;overflow:hidden;background:#f7f2ea}.layout-thumb img{display:block;width:100%;height:100%;object-fit:contain}.layout-thumb svg{display:block;width:100%;height:100%}.layout-empty{height:100%;display:grid;place-items:center;color:#a3988d;font-size:10px}.module-foot{display:flex;justify-content:space-between;gap:5px;align-items:end;margin-top:8px;font-size:10px;color:#6d6258}.module-foot small{margin:0;white-space:nowrap}.product-strip{display:flex;gap:5px;margin-top:16px;min-height:34px;align-items:center}.product-thumb{display:grid;place-items:center;width:31px;height:31px;border-radius:7px;background:#f1e9df;color:#ae9172;overflow:hidden}.product-thumb :deep(svg){width:23px;height:23px}.product-thumb :deep(.relative){width:100%;height:100%}.product-no-image{font-size:9px;color:#a89b8e;white-space:nowrap}.product-more{font-size:10px;color:#9b8d80}.render-thumb{height:76px;margin-top:10px;border-radius:8px;background:linear-gradient(135deg,#e4d9cc,#a8866b 52%,#413d39);display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;letter-spacing:.12em;text-shadow:0 1px 2px #0008;overflow:hidden}.render-thumb img{display:block;width:100%;height:100%;object-fit:cover}.render-thumb span{font-size:10px}.render-thumb b{font-size:18px;margin-top:4px}.comment-module{background:#fffbeb}.proposal-aside{min-width:0}.sticky-card{position:sticky;top:0;padding:18px;display:flex;flex-direction:column;gap:11px}.aside-title{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:800}.aside-title.small{font-size:12px}.aside-summary{display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#8d8379;padding:4px 0}.aside-summary strong{font-size:12px;color:#4e4741}.aside-summary .price{font-size:18px;color:var(--color-accent-ink)}.aside-divider{height:1px;background:var(--color-line);margin:3px 0}.confirm-state{display:flex;gap:9px;padding:11px;border-radius:10px;background:#fbf5ec}.confirm-state.confirmed{background:#eef8f1}.state-dot{width:9px;height:9px;border-radius:50%;background:#dda94a;margin-top:4px;flex:none}.confirm-state.confirmed .state-dot{background:#58a87d}.confirm-state strong{font-size:11px}.confirm-state p{font-size:10px;color:#91867c;margin-top:4px;line-height:1.5}.proposal-primary,.proposal-secondary{display:flex;justify-content:center;align-items:center;gap:6px;border-radius:8px;padding:10px 12px;font-size:11px;font-weight:700;transition:background .16s,transform .16s}.proposal-primary{background:var(--color-accent);color:#fff}.proposal-primary:hover{background:var(--color-accent-ink);transform:translateY(-1px)}.proposal-secondary{border:1px solid var(--color-line);color:#72675c;background:#fff}.proposal-secondary:hover{background:var(--color-bg)}.proposal-primary.full,.proposal-secondary.full{width:100%}.aside-note{display:flex;gap:6px;color:#a39a91;font-size:10px;line-height:1.6;margin-top:7px}.proposal-empty{flex:1;min-height:430px;display:grid;place-items:center;text-align:center;background:#fff;border:1px solid var(--color-line);border-radius:16px;padding:40px}.proposal-empty-icon{width:60px;height:60px;display:grid;place-items:center;background:var(--color-accent-tint);color:var(--color-accent);border-radius:16px;margin:0 auto 14px}.proposal-empty h2{font-size:18px;font-weight:800}.proposal-empty p{font-size:12px;color:#958d84;margin:8px 0 18px}.proposal-toast{position:fixed;right:26px;bottom:26px;z-index:100;background:#382f28;color:#fff;border-radius:9px;padding:11px 15px;font-size:11px;box-shadow:0 12px 28px #0002}.detail-backdrop{position:fixed;inset:0;z-index:90;background:#2c241c55;display:flex;justify-content:flex-end}.detail-drawer{width:min(520px,94vw);height:100%;overflow:auto;background:#fff;padding:24px;box-shadow:-18px 0 45px #0002}.detail-header{display:flex;justify-content:space-between;gap:15px;margin-bottom:0px}.detail-header h2{font-size:21px;font-weight:800}.detail-close{width:32px;height:32px;display:grid;place-items:center;border-radius:8px;color:#81776c}.detail-close:hover{background:#f6f1eb}.detail-hero{display:flex;gap:12px;align-items:center;padding:16px;border-radius:12px}.detail-hero.blue{background:#edf5fc;color:#467eae}.detail-hero strong,.detail-hero span{display:block}.detail-hero strong{font-size:14px;color:#4d433b}.detail-hero span{font-size:11px;color:#8c8177;margin-top:5px}.detail-list{display:flex;flex-direction:column;margin-top:18px}.detail-list>div{display:grid;grid-template-columns:90px minmax(0,1fr);gap:10px;border-bottom:1px solid var(--color-line);padding:13px 0;font-size:12px}.detail-list dt{color:#968b81}.detail-list dd{color:#514943;line-height:1.7}.drawer-layout{background:#faf7f2;border-radius:12px;padding:10px}.drawer-layout img,.drawer-layout svg{display:block;width:100%;max-height:520px;height:auto;object-fit:contain}.detail-stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}.detail-stat-grid>div{background:#faf8f5;border-radius:10px;padding:13px}.detail-stat-grid span{display:block;color:#948b82;font-size:10px}.detail-stat-grid strong{display:block;font-size:18px;margin-top:7px}.drawer-product-list{display:flex;flex-direction:column;gap:8px}.drawer-product{width:100%;display:flex;align-items:center;gap:9px;padding:10px;border:1px solid var(--color-line);border-radius:10px;text-align:left}.drawer-product:hover{background:#faf7f2;border-color:#d8c4ad}.drawer-product-art{width:38px;height:38px;border-radius:8px;background:#f1e9df;display:grid;place-items:center;overflow:hidden}.drawer-product-art :deep(svg){width:27px;height:27px}.drawer-product-art :deep(.relative){width:100%;height:100%}.drawer-product-copy{flex:1;min-width:0}.drawer-product-copy strong,.drawer-product-copy small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.drawer-product-copy strong{font-size:11px}.drawer-product-copy small{font-size:10px;color:#958b82;margin-top:4px}.drawer-product-qty{font-size:11px;color:#887c70}.drawer-total{display:flex;justify-content:space-between;border-top:1px solid #ece5dc;margin-top:16px;padding-top:14px;font-size:12px}.drawer-total strong,.detail-price{color:var(--color-accent-ink);font-size:17px;font-weight:800}.detail-product-hero{display:flex;gap:13px;padding:14px;background:#faf7f2;border-radius:12px}.large-product-art{width:58px;height:58px;display:grid;place-items:center;background:#f0e5d7;border-radius:10px;overflow:hidden}.large-product-art :deep(svg){width:42px;height:42px}.large-product-art :deep(.relative){width:100%;height:100%}.detail-product-hero h3{font-size:16px;font-weight:800}.detail-product-hero p{font-size:11px;color:#8f857b;line-height:1.6;margin-top:5px}.qty-control{display:flex;align-items:center;gap:12px}.qty-control button{width:26px;height:26px;border:1px solid #e3dbd1;border-radius:6px;color:#9a704c}.drawer-render{min-height:280px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;border-radius:14px;background:linear-gradient(135deg,#ece0d2,#a48268 55%,#363331);color:#fff;padding:30px}.drawer-render img{display:block;width:100%;max-height:430px;object-fit:contain;border-radius:10px}.drawer-render-image{gap:12px}.drawer-render span{font-size:10px;letter-spacing:.2em}.drawer-render strong{font-size:21px;margin-top:13px}.drawer-render p{max-width:280px;font-size:11px;line-height:1.7;color:#f0e6db;margin-top:10px}.comment-editor{display:flex;flex-direction:column;gap:8px;font-size:12px;font-weight:700}.comment-editor textarea{width:100%;resize:vertical;border:1px solid #e1d9cf;border-radius:9px;padding:11px;font:inherit;font-size:12px;font-weight:400;line-height:1.7}.drawer-hint{font-size:11px;color:#968c82;line-height:1.7;margin:12px 0 18px}@media(max-width:1100px){.proposal-heading{align-items:flex-start;flex-direction:column}.proposal-layout{grid-template-columns:minmax(0,1fr)}.proposal-aside{order:-1}.sticky-card{position:static}.group-header{grid-template-columns:34px auto 18px 1fr auto}.group-meta{font-size:10px}.space-modules{grid-template-columns:repeat(2,minmax(0,1fr))}.space-module:nth-child(2n){border-right:0}.space-module:nth-child(n+3){border-top:1px solid var(--color-line)}}@media(max-width:700px){.proposal-page{gap:0}.proposal-heading h1{font-size:21px}.group-header{grid-template-columns:30px 1fr 16px auto}.group-meta{grid-column:2 / -1}.space-row{grid-template-columns:18px 1fr auto}.space-row>span:nth-child(3),.space-row>span:nth-child(4),.space-row>span:nth-child(5){display:none}.space-modules{grid-template-columns:1fr}.space-module{border-right:0;border-bottom:1px solid var(--color-line)}.space-module:last-child{border-bottom:0}.space-module:nth-child(n+3){border-top:0}.detail-drawer{padding:18px}}
+.qty-control .qty-input {
+  width: 96px;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--color-line);
+  border-radius: 4px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.qty-control .qty-input:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.qty-control .qty-save {
+  width: auto;
+  padding: 0 8px;
+}
+
+.qty-control button:disabled {
+  opacity: .5;
+}
+
+.qty-hint, .qty-error {
+  margin-top: 5px;
+  font-size: 11px;
+}
+
+.qty-hint { color: var(--color-muted); }
+.qty-error { color: #b91c1c; }
+
 /* Preset confirmation board: five columns matching the reference layout. */
 .preset-space-board{display:grid;grid-template-columns:minmax(135px,1.05fr) minmax(150px,1.1fr) minmax(245px,1.9fr) minmax(130px,1fr) minmax(110px,.9fr);min-height:430px;border-top:1px solid var(--color-line);border-bottom:1px solid var(--color-line);overflow:hidden}
 .preset-panel{position:relative;display:flex;flex-direction:column;min-width:0;min-height:430px;padding:14px 12px;border:0;border-right:1px solid var(--color-line);text-align:left;font:inherit;color:inherit;overflow:hidden}
