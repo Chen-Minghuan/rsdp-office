@@ -1911,15 +1911,6 @@ function furnitureProduct(o: FurnitureObject) {
     @blur="clearSpacePan"
     @dblclick="onDoubleClick"
   >
-    <div v-if="mode === 'design' && floorPlanImageUrl" class="canvas-layers" data-testid="design-underlay-controls" @pointerdown.stop>
-      <h4>图层与对照</h4>
-      <label class="layer-toggle"><span>原始图纸</span><input v-model="showUnderlay" data-testid="design-underlay-toggle" type="checkbox" role="switch" aria-label="显示原始图纸"></label>
-      <label class="opacity-label"><span>底图透明度</span><span>{{ Math.round(underlayOpacity * 100) }}%</span></label>
-      <input :value="underlayOpacity * 100" data-testid="design-underlay-opacity" type="range" min="0" max="100" step="5" aria-label="底图透明度" class="opacity-slider" @input="underlayOpacity = Number(($event.target as HTMLInputElement).value) / 100">
-      <label class="layer-toggle"><span>设计空间轮廓</span><input v-model="showOutline" type="checkbox" role="switch" aria-label="设计空间轮廓"></label>
-      <label class="layer-toggle"><span>实际尺寸标注</span><input v-model="showDimensions" type="checkbox" role="switch" aria-label="实际尺寸标注"></label>
-      <label class="layer-toggle"><span>原始识别轮廓</span><input v-model="showOriginal" type="checkbox" role="switch" aria-label="原始识别轮廓"></label>
-    </div>
     <div v-if="selectedConstraintArea" class="absolute bottom-12 left-3 z-20 w-56 border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="design-constraint-editor" @pointerdown.stop>
       <div class="mb-2 flex items-center justify-between"><strong>{{ obstacleLabel(selectedConstraint?.kind || 'NO_PLACEMENT') }}</strong><button class="text-[#a65e4c]" :aria-label="'删除' + obstacleLabel(selectedConstraint?.kind || 'NO_PLACEMENT')" @click="removeSelectedConstraint">删除</button></div>
       <label v-if="selectedConstraint?.kind === 'DOOR_CLEARANCE'" class="block text-[10px] text-muted">半径 mm<input :value="Math.round(Math.max(selectedConstraintArea.w, selectedConstraintArea.h))" aria-label="门洞半径（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('radius', $event)"></label>
@@ -1934,49 +1925,6 @@ function furnitureProduct(o: FurnitureObject) {
         <label v-if="['COLUMN', 'SHAFT'].includes(selectedConstraint?.kind || '')"><input v-model="snapEnabled" type="checkbox" aria-label="建筑标注贴墙吸附"> 贴墙吸附</label>
       </div>
       <p class="mt-1.5 text-[9px] text-muted">拖动移动，拖角点或弧线手柄调整，Delete 删除。</p>
-    </div>
-    <!-- GEOM-016 布置区面板：列表管理（改名/设主/启用/显隐/删除）与边长/距墙量测；默认收起为小胶囊，不遮挡画布 -->
-    <div v-if="mode === 'design' && designZone && regionPanelCollapsed" class="absolute left-4 top-16 z-20" @pointerdown.stop>
-      <button
-        class="rounded-full border border-line bg-white/90 px-2.5 py-1 text-[10px] text-[#5b5751] shadow-sm hover:bg-white"
-        data-testid="layout-region-panel-toggle"
-        :aria-expanded="false"
-        @click="regionPanelCollapsed = false"
-      >布置区 · {{ designRegions.length }}<span v-if="designRegions.some(region => region.enabled)" class="ml-1 text-[#4a7a46]">· 启用 {{ designRegions.filter(region => region.enabled).length }}</span></button>
-    </div>
-    <div v-else-if="mode === 'design' && designZone" class="absolute left-4 top-16 z-20 max-h-[55vh] w-64 overflow-y-auto rounded-xl border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751] shadow-panel" data-testid="layout-region-panel" @pointerdown.stop>
-      <div class="flex items-center justify-between text-xs font-semibold text-[#4f493f]">
-        <span>布置区 · {{ designRegions.length }}</span>
-        <div class="flex items-center gap-2">
-          <span v-if="designRegions.some(region => region.enabled)" class="text-[9px] font-normal text-[#4a7a46]">已启用 {{ designRegions.filter(region => region.enabled).length }} 个</span>
-          <button class="font-normal text-muted hover:text-[#4f493f]" data-testid="layout-region-panel-collapse" aria-label="收起布置区面板" :aria-expanded="true" @click="regionPanelCollapsed = true"><AppIcon name="close" size="3.5" /></button>
-        </div>
-      </div>
-      <p v-if="!designRegions.length" class="mt-1.5 text-[10px] leading-relaxed text-muted">暂无布置区。用工具栏「布置区」绘制矩形或多边形；不绘制时维持全房间可排。</p>
-      <div v-for="region in displayedRegions" :key="region.regionId" :data-region-id="region.regionId" class="mt-2 cursor-pointer border p-2" :class="selectedRegionId === region.regionId ? 'border-[#589153]' : 'border-line'" @click="selectedRegionId = region.regionId">
-        <div class="flex items-center gap-1.5">
-          <input
-            :value="region.name"
-            data-testid="region-name-input"
-            aria-label="布置区名称"
-            class="w-full border border-line bg-white px-1 py-0.5 text-[11px]"
-            @change="patchRegion(region.regionId, { name: ($event.target as HTMLInputElement).value })"
-            @pointerdown.stop
-          >
-          <span v-if="region.isPrimary" class="flex-none rounded bg-[#e6f0e3] px-1 py-0.5 text-[9px] text-[#4a7a46]" data-testid="region-primary-badge">主</span>
-          <span v-if="regionProblems.get(region.regionId)" class="flex-none rounded bg-[#f7e4e0] px-1 py-0.5 text-[9px] text-[#a6483d]" data-testid="region-needs-repair" :title="regionProblems.get(region.regionId)">需修复</span>
-        </div>
-        <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px]">
-          <button v-if="!region.isPrimary" class="text-[#5d7f4c] underline" data-testid="region-set-primary" :aria-label="'设为主布置区' + region.name" @click="setPrimaryRegion(region.regionId)">设为主布置区</button>
-          <label class="flex items-center gap-0.5"><input :checked="region.enabled" type="checkbox" data-testid="region-toggle-enabled" aria-label="启用布置区" @change="patchRegion(region.regionId, { enabled: ($event.target as HTMLInputElement).checked })">启用</label>
-          <label class="flex items-center gap-0.5"><input :checked="region.visible" type="checkbox" data-testid="region-toggle-visible" aria-label="显示布置区" @change="patchRegion(region.regionId, { visible: ($event.target as HTMLInputElement).checked })">显示</label>
-          <button class="text-[#a65e4c]" data-testid="region-delete" :aria-label="'删除布置区' + region.name" @click="removeRegion(region.regionId)">删除</button>
-        </div>
-        <ul v-if="selectedRegionId === region.regionId && selectedRegionMeasurements.length" class="mt-1 text-[9px] leading-relaxed text-muted" data-testid="region-edge-measurements">
-          <li v-for="measure in selectedRegionMeasurements" :key="measure.edgeIndex">边 {{ measure.edgeIndex + 1 }}：{{ Math.round(measure.lengthMm) }} mm · 距墙 {{ Math.round(measure.wallDistanceMm) }} mm</li>
-        </ul>
-      </div>
-      <p class="mt-2 text-[9px] leading-relaxed text-muted">启用区并集 ∩ 空间轮廓 = 家具可排范围；删除主布置区时首个剩余区域自动升主。越界/畸形区域不会被静默裁切，标记「需修复」。</p>
     </div>
     <!-- GEOM-018 设施编辑卡：提示型标注，不阻断排版、不扣净面积 -->
     <div v-if="selectedFacility" class="absolute bottom-12 left-3 z-20 w-60 border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="facility-editor" @pointerdown.stop>
@@ -2450,43 +2398,103 @@ function furnitureProduct(o: FurnitureObject) {
     </div>
 
     <p v-if="referenceFeedback && activeReference" class="pointer-events-none absolute bottom-12 left-3 z-20 border border-line bg-white/95 px-2 py-1 text-xs text-[#a65e4c]" role="status">{{ referenceFeedback }}</p>
-    <div v-if="placing || activeReference?.placement" class="absolute left-1/2 top-3 z-20 flex max-w-[70%] -translate-x-1/2 items-center gap-2 rounded-md border border-line bg-white px-2 py-1.5 text-xs" @pointerdown.stop>
-      <span class="min-w-0 truncate px-1" aria-live="polite">正在放置 {{ store.furniturePlacement?.template.name || furnitureById.get(activeReference!.placement!.templateId)?.name }}</span>
-      <button type="button" class="shrink-0 rounded px-2 py-1 hover:bg-[#f3efe9]" title="空格旋转" @click="rotatePlacement">旋转 90°</button>
-      <button type="button" data-testid="canvas-stop-placement" class="shrink-0 rounded bg-[#e9f8df] px-2 py-1 font-semibold text-[#38682d]" @click="stopPlacing">结束放置 <kbd class="ml-0.5 font-sans text-[10px]">Esc</kbd></button>
-    </div>
-    <div v-if="(selectedFurnitureItems.length || selectedReference) && !placing && !activeReference?.placement" class="absolute right-4 z-10 max-w-[60%] flex items-center gap-2 rounded-lg border border-line bg-white/95 px-3 py-2 shadow-sm" :class="mode === 'design' && designZone ? 'top-14' : 'top-4'" @pointerdown.stop>
-      <span class="text-xs truncate">{{ selectedReference?.label || (selectedFurnitureItems.length === 1 ? (selectedFurniture?.label || '已选家具模块') : `已选 ${selectedFurnitureItems.length} 件模块`) }}</span>
-      <button class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="旋转 90°（空格）" data-testid="rotate-selection" @click.stop="rotateSelection">旋转 90°</button>
-      <form v-if="!selectedReference" class="flex flex-none items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
-        旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="家具旋转角度（度，顺时针为正）" class="w-14 rounded border border-line px-1 py-0.5 text-xs" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotateSelection(true)" @keydown.esc.prevent="discardRotatePreview" @blur="commitRotateSelection()"><span>°</span>
-      </form>
-      <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="水平镜像" data-testid="mirror-selection" @click.stop="mirrorSelection">水平镜像</button>
-      <button class="flex-none rounded-lg px-2 py-1 text-xs text-red-600 hover:bg-red-50" title="Delete / Backspace" @click.stop="deleteSelection">删除选中模块</button>
-    </div>
-    <div v-if="mode === 'design' && designZone" class="absolute left-4 top-4 flex items-center gap-2 rounded-lg border border-line bg-white/90 px-3 py-2 text-xs text-[#56636e] pointer-events-none" data-testid="design-zone-label">
-      <span>{{ designZone.name }}</span>
-      <select :value="designZone.zoneType" aria-label="布局房间类型" title="采用识别初步判断；修改后重新核验当前排版" class="pointer-events-auto rounded border border-line bg-white px-1.5 py-0.5 text-xs text-accent-ink" @pointerdown.stop @change="onDesignZoneTypeChange">
-        <option v-for="[value, label] in ZONE_TYPES" :key="value" :value="value">{{ label }}</option>
-      </select>
-      <span class="text-[10px] text-muted">尺寸（毫米）{{ Math.round(designZone.w) }} × {{ Math.round(designZone.h) }}</span>
-    </div>
-    <details v-if="overlaps.length" open class="absolute left-4 top-14 z-20 max-w-[min(340px,55%)] rounded-lg border border-red-200 bg-red-50/95 p-2.5 text-xs text-red-900 shadow-sm"
-      data-testid="canvas-furniture-overlaps" @pointerdown.stop @wheel.stop>
-      <summary class="cursor-pointer font-semibold">{{ overlaps.length }} 对家具占地重叠</summary>
-      <ul class="mt-1.5 max-h-36 space-y-1 overflow-y-auto">
-        <li v-for="pair in overlaps.slice(0, 12)" :key="pair[0].id + ':' + pair[1].id">
-          <button type="button" class="flex w-full items-start justify-between gap-2 rounded px-1.5 py-1 text-left hover:bg-red-100" @click="locateOverlap(pair)"
-            :aria-pressed="pair.every(item => focusedOverlapIds.has(item.id))">
-            <span class="min-w-0 break-words">{{ layoutFurnitureName(pair[0]) }} #{{ layoutFurnitureNumbers.get(pair[0].id) }} 与 {{ layoutFurnitureName(pair[1]) }} #{{ layoutFurnitureNumbers.get(pair[1].id) }}</span>
-            <span class="shrink-0 underline">定位</span>
-          </button>
-        </li>
-      </ul>
-      <p v-if="overlaps.length > 12" class="mt-1 text-[10px]">先显示前 12 对，调整后自动更新。</p>
-    </details>
-    <div :role="rotateProblem ? 'alert' : placing || deleteFeedback ? 'status' : undefined" :data-testid="rotateProblem ? 'rotate-commit-problem' : undefined" :class="rotateProblem ? 'border-red-200 text-red-700' : 'border-line text-[#79736d]'" class="absolute right-[210px] top-16 z-20 max-w-[min(340px,50%)] bg-white/95 border rounded-lg px-3 py-2 text-[11px] shadow-sm">
-      {{ hintText }}
+    <div class="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-1.5">
+      <div class="flex flex-wrap items-start gap-1.5">
+        <div v-if="mode === 'design' && designZone" class="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-line bg-white/90 px-3 py-2 text-xs text-[#56636e] pointer-events-none" data-testid="design-zone-label">
+          <span class="min-w-0 max-w-40 truncate" :title="designZone.name">{{ designZone.name }}</span>
+          <select :value="designZone.zoneType || 'OTHER'" aria-label="布局房间类型" title="采用识别初步判断；修改后重新核验当前排版" class="pointer-events-auto shrink-0 rounded border border-line bg-white px-1.5 py-0.5 text-xs text-accent-ink" @pointerdown.stop @wheel.stop @change="onDesignZoneTypeChange">
+            <option v-for="[value, label] in ZONE_TYPES" :key="value" :value="value">{{ label }}</option>
+          </select>
+          <span class="shrink-0 whitespace-nowrap text-[10px] text-muted">尺寸（毫米）{{ Math.round(designZone.w) }} × {{ Math.round(designZone.h) }}</span>
+        </div>
+        <div v-if="placing || activeReference?.placement" class="pointer-events-auto ml-auto flex min-w-0 max-w-full items-center gap-2 rounded-md border border-line bg-white px-2 py-1.5 text-xs" @pointerdown.stop>
+          <span class="min-w-0 truncate px-1" aria-live="polite">正在放置 {{ store.furniturePlacement?.template.name || furnitureById.get(activeReference!.placement!.templateId)?.name }}</span>
+          <button type="button" class="shrink-0 rounded px-2 py-1 hover:bg-[#f3efe9]" title="空格旋转" @click="rotatePlacement">旋转 90°</button>
+          <button type="button" data-testid="canvas-stop-placement" class="shrink-0 rounded bg-[#e9f8df] px-2 py-1 font-semibold text-[#38682d]" @click="stopPlacing">结束放置 <kbd class="ml-0.5 font-sans text-[10px]">Esc</kbd></button>
+        </div>
+        <div v-if="(selectedFurnitureItems.length || selectedReference) && !placing && !activeReference?.placement" class="pointer-events-auto ml-auto flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-line bg-white/95 px-2 py-1.5 shadow-sm" @pointerdown.stop>
+          <span class="max-w-28 truncate text-xs">{{ selectedReference?.label || (selectedFurnitureItems.length === 1 ? (selectedFurniture?.label || '已选家具模块') : `已选 ${selectedFurnitureItems.length} 件模块`) }}</span>
+          <button class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="旋转 90°（空格）" data-testid="rotate-selection" @click.stop="rotateSelection">旋转 90°</button>
+          <form v-if="!selectedReference" class="flex flex-none items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
+            旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="家具旋转角度（度，顺时针为正）" class="w-14 rounded border border-line px-1 py-0.5 text-xs" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotateSelection(true)" @keydown.esc.prevent="discardRotatePreview" @blur="commitRotateSelection()"><span>°</span>
+          </form>
+          <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="水平镜像" data-testid="mirror-selection" @click.stop="mirrorSelection">水平镜像</button>
+          <button class="flex-none rounded-lg px-2 py-1 text-xs text-red-600 hover:bg-red-50" title="Delete / Backspace" @click.stop="deleteSelection">删除选中模块</button>
+        </div>
+      </div>
+      <div class="flex items-start gap-1.5">
+        <div class="flex min-w-0 flex-1 flex-wrap items-start gap-1.5">
+          <!-- GEOM-016 布置区面板：列表管理（改名/设主/启用/显隐/删除）与边长/距墙量测；默认收起为小胶囊，不遮挡画布 -->
+          <div v-if="mode === 'design' && designZone && regionPanelCollapsed" class="pointer-events-auto" @pointerdown.stop>
+            <button
+              class="rounded-full border border-line bg-white/90 px-2.5 py-1 text-[10px] text-[#5b5751] shadow-sm hover:bg-white"
+              data-testid="layout-region-panel-toggle"
+              :aria-expanded="false"
+              @click="regionPanelCollapsed = false"
+            >布置区 · {{ designRegions.length }}<span v-if="designRegions.some(region => region.enabled)" class="ml-1 text-[#4a7a46]">· 启用 {{ designRegions.filter(region => region.enabled).length }}</span></button>
+          </div>
+          <div v-else-if="mode === 'design' && designZone" class="pointer-events-auto max-h-[55vh] w-64 max-w-full overflow-y-auto rounded-xl border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751] shadow-panel" data-testid="layout-region-panel" @pointerdown.stop>
+            <div class="flex items-center justify-between text-xs font-semibold text-[#4f493f]">
+              <span>布置区 · {{ designRegions.length }}</span>
+              <div class="flex items-center gap-2">
+                <span v-if="designRegions.some(region => region.enabled)" class="text-[9px] font-normal text-[#4a7a46]">已启用 {{ designRegions.filter(region => region.enabled).length }} 个</span>
+                <button class="font-normal text-muted hover:text-[#4f493f]" data-testid="layout-region-panel-collapse" aria-label="收起布置区面板" :aria-expanded="true" @click="regionPanelCollapsed = true"><AppIcon name="close" size="3.5" /></button>
+              </div>
+            </div>
+            <p v-if="!designRegions.length" class="mt-1.5 text-[10px] leading-relaxed text-muted">暂无布置区。用工具栏「布置区」绘制矩形或多边形；不绘制时维持全房间可排。</p>
+            <div v-for="region in displayedRegions" :key="region.regionId" :data-region-id="region.regionId" class="mt-2 cursor-pointer border p-2" :class="selectedRegionId === region.regionId ? 'border-[#589153]' : 'border-line'" @click="selectedRegionId = region.regionId">
+              <div class="flex items-center gap-1.5">
+                <input
+                  :value="region.name"
+                  data-testid="region-name-input"
+                  aria-label="布置区名称"
+                  class="w-full border border-line bg-white px-1 py-0.5 text-[11px]"
+                  @change="patchRegion(region.regionId, { name: ($event.target as HTMLInputElement).value })"
+                  @pointerdown.stop
+                >
+                <span v-if="region.isPrimary" class="flex-none rounded bg-[#e6f0e3] px-1 py-0.5 text-[9px] text-[#4a7a46]" data-testid="region-primary-badge">主</span>
+                <span v-if="regionProblems.get(region.regionId)" class="flex-none rounded bg-[#f7e4e0] px-1 py-0.5 text-[9px] text-[#a6483d]" data-testid="region-needs-repair" :title="regionProblems.get(region.regionId)">需修复</span>
+              </div>
+              <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px]">
+                <button v-if="!region.isPrimary" class="text-[#5d7f4c] underline" data-testid="region-set-primary" :aria-label="'设为主布置区' + region.name" @click="setPrimaryRegion(region.regionId)">设为主布置区</button>
+                <label class="flex items-center gap-0.5"><input :checked="region.enabled" type="checkbox" data-testid="region-toggle-enabled" aria-label="启用布置区" @change="patchRegion(region.regionId, { enabled: ($event.target as HTMLInputElement).checked })">启用</label>
+                <label class="flex items-center gap-0.5"><input :checked="region.visible" type="checkbox" data-testid="region-toggle-visible" aria-label="显示布置区" @change="patchRegion(region.regionId, { visible: ($event.target as HTMLInputElement).checked })">显示</label>
+                <button class="text-[#a65e4c]" data-testid="region-delete" :aria-label="'删除布置区' + region.name" @click="removeRegion(region.regionId)">删除</button>
+              </div>
+              <ul v-if="selectedRegionId === region.regionId && selectedRegionMeasurements.length" class="mt-1 text-[9px] leading-relaxed text-muted" data-testid="region-edge-measurements">
+                <li v-for="measure in selectedRegionMeasurements" :key="measure.edgeIndex">边 {{ measure.edgeIndex + 1 }}：{{ Math.round(measure.lengthMm) }} mm · 距墙 {{ Math.round(measure.wallDistanceMm) }} mm</li>
+              </ul>
+            </div>
+            <p class="mt-2 text-[9px] leading-relaxed text-muted">启用区并集 ∩ 空间轮廓 = 家具可排范围；删除主布置区时首个剩余区域自动升主。越界/畸形区域不会被静默裁切，标记「需修复」。</p>
+          </div>
+          <details v-if="overlaps.length" open class="pointer-events-auto max-w-[min(340px,100%)] rounded-lg border border-red-200 bg-red-50/95 p-2.5 text-xs text-red-900 shadow-sm"
+            data-testid="canvas-furniture-overlaps" @pointerdown.stop @wheel.stop>
+            <summary class="cursor-pointer font-semibold">{{ overlaps.length }} 对家具占地重叠</summary>
+            <ul class="mt-1.5 max-h-36 space-y-1 overflow-y-auto">
+              <li v-for="pair in overlaps.slice(0, 12)" :key="pair[0].id + ':' + pair[1].id">
+                <button type="button" class="flex w-full items-start justify-between gap-2 rounded px-1.5 py-1 text-left hover:bg-red-100" @click="locateOverlap(pair)"
+                  :aria-pressed="pair.every(item => focusedOverlapIds.has(item.id))">
+                  <span class="min-w-0 break-words">{{ layoutFurnitureName(pair[0]) }} #{{ layoutFurnitureNumbers.get(pair[0].id) }} 与 {{ layoutFurnitureName(pair[1]) }} #{{ layoutFurnitureNumbers.get(pair[1].id) }}</span>
+                  <span class="shrink-0 underline">定位</span>
+                </button>
+              </li>
+            </ul>
+            <p v-if="overlaps.length > 12" class="mt-1 text-[10px]">先显示前 12 对，调整后自动更新。</p>
+          </details>
+          <div :role="rotateProblem ? 'alert' : placing || deleteFeedback ? 'status' : undefined" :data-testid="rotateProblem ? 'rotate-commit-problem' : undefined" :class="rotateProblem ? 'border-red-200 text-red-700' : 'border-line text-[#79736d]'" class="ml-auto max-w-[min(340px,100%)] bg-white/95 border rounded-lg px-3 py-2 text-[11px] shadow-sm">
+            {{ hintText }}
+          </div>
+        </div>
+        <div v-if="mode === 'design' && floorPlanImageUrl" class="canvas-layers static! shrink-0" data-testid="design-underlay-controls" @pointerdown.stop>
+          <h4>图层与对照</h4>
+          <label class="layer-toggle"><span>原始图纸</span><input v-model="showUnderlay" data-testid="design-underlay-toggle" type="checkbox" role="switch" aria-label="显示原始图纸"></label>
+          <label class="opacity-label"><span>底图透明度</span><span>{{ Math.round(underlayOpacity * 100) }}%</span></label>
+          <input :value="underlayOpacity * 100" data-testid="design-underlay-opacity" type="range" min="0" max="100" step="5" aria-label="底图透明度" class="opacity-slider" @input="underlayOpacity = Number(($event.target as HTMLInputElement).value) / 100">
+          <label class="layer-toggle"><span>设计空间轮廓</span><input v-model="showOutline" type="checkbox" role="switch" aria-label="设计空间轮廓"></label>
+          <label class="layer-toggle"><span>实际尺寸标注</span><input v-model="showDimensions" type="checkbox" role="switch" aria-label="实际尺寸标注"></label>
+          <label class="layer-toggle"><span>原始识别轮廓</span><input v-model="showOriginal" type="checkbox" role="switch" aria-label="原始识别轮廓"></label>
+        </div>
+      </div>
     </div>
     <div class="absolute right-3.5 bottom-3.5 bg-white border border-line rounded-lg px-2 py-1.5 text-[#7e7770] text-xs flex items-center gap-2 z-10">
       <span>⌕</span>
