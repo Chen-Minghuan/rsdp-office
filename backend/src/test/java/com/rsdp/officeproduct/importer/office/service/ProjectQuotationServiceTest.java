@@ -537,6 +537,49 @@ class ProjectQuotationServiceTest {
     }
 
     @Test
+    void officePriceConfirmationHidesCostBasisOnInitialAndRepeatedResponses() {
+        stubScenario(true);
+        when(links.usesOfficePrices()).thenReturn(true);
+        when(visibility.resolveViewMode()).thenReturn("full");
+        when(catalogGateway.currentRetailPrices("full", Set.of("V-DESK")))
+            .thenReturn(Map.of("V-DESK", new BigDecimal("1280.00")));
+        ProjectQuotationService service = service();
+        var quoteLine = confirmLine("V-DESK", 2, "1300");
+        quoteLine.setExpectedDisplayPrice(new BigDecimal("1280.00"));
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50", List.of(quoteLine));
+
+        ProjectQuotationRecordDto first = service.confirm(PROJECT_ID, request);
+        ArgumentCaptor<OfficeQuotation> header = ArgumentCaptor.forClass(OfficeQuotation.class);
+        ArgumentCaptor<OfficeQuotationLine> line = ArgumentCaptor.forClass(OfficeQuotationLine.class);
+        verify(quotationMapper).insert(header.capture());
+        verify(quotationLineMapper).insert(line.capture());
+        Stored stored = new Stored(header.getValue(), line.getValue());
+
+        assertOfficeCostBasisHidden(first);
+        assertEquals(1, first.getRevision());
+        assertAmount("1300", first.getLines().getFirst().getUnitPrice());
+        assertAmount("2600", first.getLines().getFirst().getSubtotal());
+        assertAmount("2750", first.getTotalAmount());
+        assertEquals("COEFFICIENT", stored.quotation().getPricingMode());
+        assertAmount("1.25", stored.quotation().getPricingValue());
+        stubStored(stored);
+        clearInvocations(quotationMapper, quotationLineMapper, auditService);
+
+        ProjectQuotationRecordDto repeated = service.confirm(PROJECT_ID, request);
+
+        assertOfficeCostBasisHidden(repeated);
+        assertEquals(first.getQuotationId(), repeated.getQuotationId());
+        assertEquals(first.getRevision(), repeated.getRevision());
+        assertEquals(first.getCreatedAt(), repeated.getCreatedAt());
+        assertEquals(stored.quotation().getQuotationId(), repeated.getQuotationId());
+        assertEquals(stored.quotation().getRevision(), repeated.getRevision());
+        verify(quotationMapper, never()).insert(any(OfficeQuotation.class));
+        verify(quotationMapper, never()).update(any(OfficeQuotation.class), any());
+        verify(quotationLineMapper, never()).insert(any(OfficeQuotationLine.class));
+        verifyNoInteractions(auditService);
+    }
+
+    @Test
     void confirmReturnsExistingVersionForSameDraftAndSources() {
         stubScenario(true);
         ProjectQuotationService service = service();
@@ -738,6 +781,14 @@ class ProjectQuotationServiceTest {
         product.setVariant(variant);
         product.setPrice(new BigDecimal("588"));
         return product;
+    }
+
+    private void assertOfficeCostBasisHidden(ProjectQuotationRecordDto record) {
+        assertNull(record.getPricingMode());
+        assertNull(record.getPricingValue());
+        assertNull(record.getLines().getFirst().getFactoryPrice());
+        assertEquals(1, record.getLineCount());
+        assertEquals(0, record.getMissingPriceLines());
     }
 
     private void assertAmount(String expected, BigDecimal actual) {

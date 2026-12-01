@@ -84,7 +84,7 @@ public class ProjectQuotationService {
         // 内容与最近一次确认完全一致时直接返回已有版本，避免重复生成 revision。
         Existing existing = findMatchingExisting(projectId, draft, sources);
         if (existing != null) {
-            return recordAssembler.assemble(existing.quotation(), existing.rows(), existing.fees());
+            return assembleConfirmedResponse(existing.quotation(), existing.rows(), existing.fees());
         }
         OfficeQuotation previous = findLatest(projectId, false);
         int revision = previous == null || previous.getRevision() == null ? 1 : previous.getRevision() + 1;
@@ -106,11 +106,10 @@ public class ProjectQuotationService {
             row.setQuotationId(quotationId);
             quotationLineMapper.insert(row);
         }
-        ProjectQuotationRecordDto record = recordAssembler.assemble(quotation, draft.rows(), draft.fees());
+        ProjectQuotationRecordDto record = assembleConfirmedResponse(quotation, draft.rows(), draft.fees());
         auditService.record("QUOTATION_CONFIRMED", "PROJECT", projectId,
             "quotationId=" + quotationId + "; revision=" + revision + "; total=" + quotation.getTotalAmount()
                 + "; lines=" + record.getLineCount() + "; missing=" + record.getMissingPriceLines());
-        if (links.usesOfficePrices()) hideCostBasis(record);
         return record;
     }
 
@@ -218,6 +217,14 @@ public class ProjectQuotationService {
                 record.getLines().forEach(line -> line.setFactoryPrice(null));
             }
         }
+        return record;
+    }
+
+    private ProjectQuotationRecordDto assembleConfirmedResponse(OfficeQuotation quotation,
+                                                                 List<OfficeQuotationLine> rows,
+                                                                 List<QuotationFeeDto> fees) {
+        ProjectQuotationRecordDto record = recordAssembler.assemble(quotation, rows, fees);
+        if (links.usesOfficePrices()) hideCostBasis(record);
         return record;
     }
 

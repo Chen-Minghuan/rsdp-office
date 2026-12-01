@@ -111,6 +111,12 @@
 - 验证：新增的 3 项服务回归在旧实现上运行有 2 项失败，复现来源不同及来源缺失被误判为匹配；修复后 `mvn -f backend/pom.xml test` 全量 583 项通过、0 失败、0 错误、14 项环境门控跳过。前端 `pnpm build`、`pnpm e2e:quotes` 和 `pnpm e2e:workflows` 通过；UI 均拦截 API，未执行真实 Office 数据库及 Plan A/B 业务链路验收。
 
 
+## 2026-12-01 展示价重复确认响应修复
+
+- 首次确认与重复命中已有报价统一通过 `assembleConfirmedResponse` 组装响应；Office 展示价模式下两条路径均清除 `pricingMode`、`pricingValue` 和行级 `factoryPrice`，数据库中的计价快照仍保留用于审计。
+- 新增首次与重复确认组合回归，验证首次确认为第 1 版，重复响应复用原报价 ID、版本号和创建时间，不再写入报价主表、明细或审计，成交单价、小计和总额保持不变。
+- 验证：新增用例在旧实现上因重复响应返回 `pricingMode=COEFFICIENT` 失败；修复后单方法通过，`ProjectQuotationServiceTest` 36 项通过，`mvn -f backend/pom.xml test` 全量 584 项通过、0 失败、0 错误、14 项环境门控跳过，`git diff --check` 通过。本轮未修改或运行前端，未执行真实 Office 数据库及业务链路验收。
+
 ## 2026-11-27 方案来源绑定
 
 试算返回楼层方案确认 ID，最终确认必须携带同一映射，在共同楼层事务锁内核验后保存至 `office_quotation.proposal_confirmations_json`。旧草稿、来源缺失或方案重新确认后均需重新试算；历史记录默认空映射，已有金额不变。协议、迁移和验证见 [QUOTE-002](QUOTE-002-quotation-proposal-gate.md)。
