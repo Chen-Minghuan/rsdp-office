@@ -32,10 +32,15 @@ const product2 = { rspuId: 'RSPU2', productName: '胡桃木边柜', retailPrice:
 const catalog = [{ rspuId: 'RSPU', productName: product.name, retailPrice: 1250, status: 'active', categoryPath: ['办公家具', '办公桌'] }]
 const browseCatalog = [...catalog, product2]
 const selected = { ...furniture, productId: product.id, productSelection: { cartLineId: 'LINE', product } }
+const legacyPlanBOutlet = {
+  facilityId: 'LEGACY-PLAN-B-POWER', kind: 'POWER_OUTLET', spaceId: zone.id, shape: 'point',
+  pointsMm: [[5200, -600]], sizeMm: { widthMm: 200, depthMm: 100 }, visible: true, source: 'MANUAL',
+}
 const cartLine = { lineId: 'LINE', zoneId: zone.id, zoneName: zone.name, projectId: floorId, productId: product.id, qty: 1 }
 let canvas = { projectId: floorId, revision: 5, mode: 'design', designZoneId: zone.id, objects: [zone, { ...selected, layoutConfirmed: false }], files: [], blank: false }
 let cart = [cartLine]
 let slot = 'A', otherSlot = null, confirmation = null, submitted = null, conceptSubmitted = null
+let legacyPlanBServed = false
 let confirmedSlot = null
 let bundleApiMissing = true
 const seededBundleId = 'BUNDLE-1'
@@ -186,6 +191,12 @@ try {
         if (otherSlot) ({ objects, cart } = otherSlot)
         otherSlot = old
         slot = body.targetSlot
+        if (slot === 'B' && !legacyPlanBServed) {
+          objects = objects.map(item => item.id === zone.id
+            ? { ...item, facilities: [...(item.facilities || []).filter(facility => facility.facilityId !== legacyPlanBOutlet.facilityId), legacyPlanBOutlet] }
+            : item)
+          legacyPlanBServed = true
+        }
       } else if (action === 'clear-selection') {
         objects = [zone, furniture]
         cart = []
@@ -536,6 +547,16 @@ try {
   await page.getByRole('button', { name: '新建 Plan B' }).click()
   await page.getByText('已创建 Plan B', { exact: false }).waitFor()
   await plan('B').waitFor()
+  const migratedPlanBOutlet = await page.evaluate(id => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.zones.find(zone => zone.id === 'ROOM')?.facilities?.find(facility => facility.facilityId === id)
+  }, legacyPlanBOutlet.facilityId)
+  assert.equal(migratedPlanBOutlet?.shape, 'polygon', '切换方案返回的旧电源点位也必须迁移为矩形')
+  assert.equal(migratedPlanBOutlet?.pointsMm?.length, 4, '切换方案迁移后的电源应有四个角点')
+  await page.locator(`[data-facility-id="${legacyPlanBOutlet.facilityId}"]`).click()
+  await page.getByTestId('facility-vertex-0').waitFor()
+  assert.equal(await page.locator('[data-testid^="facility-vertex-"]').count(), 4, '切换方案迁移后选中应显示四角缩放手柄')
+  await page.keyboard.press('Escape')
   page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: '清空选品' }).click()
   await page.getByText('已清空当前房间选品').waitFor()
@@ -545,6 +566,11 @@ try {
   await plan('B').click()
   await page.getByText('已切换至 Plan B', { exact: true }).waitFor()
   assert.equal(cart.length, 0)
+  assert.equal(await stepSelect.getAttribute('aria-disabled'), 'false', '切回已保存 Plan B 后选品步骤仍应可用')
+  await stepSelect.click()
+  await page.getByRole('button', { name: '项目选品库', exact: true }).waitFor()
+  await page.getByRole('button', { name: '项目选品库', exact: true }).click()
+  await schemeBundles.waitFor()
   await page.getByLabel('选择商品组合').selectOption(seededBundleId)
   // 组合数量修改在保存完成前禁止应用，保存成功后必须按最新数量选品
   const applyBundleButton = page.getByTestId('apply-bundle')
