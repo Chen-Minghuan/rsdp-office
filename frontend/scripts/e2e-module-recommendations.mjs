@@ -204,6 +204,23 @@ try {
   await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
   await sizeDialog.waitFor({ state: 'detached' })
 
+  // 复制家具保留原名称，并仍归入原同名同尺寸组。
+  await furniture('B').click({ button: 'right' })
+  await sizeDialog.waitFor()
+  await page.getByTestId('size-dialog-duplicate').click()
+  const copied = (await readDraft()).objects.find(item => item.kind === 'furniture' && item.zoneId === 'Z' && !['A', 'B', 'C'].includes(item.id))
+  assert.deepEqual([copied.x, copied.y], [2700, 700], '复制件按 +200mm 偏移复制画布选中的 B')
+  assert.equal(copied.label, '共享职员桌', '复制件保留原名称，不追加副本后缀')
+  assert.equal(await page.locator('[data-furniture-id]').count(), 2, '复制件并入已排家具的原同名同尺寸组')
+  const strip = page.getByTestId('canvas-furniture-strip')
+  assert.equal(await strip.locator('[data-testid^="furniture-strip-item-"]').count(), 2, '复制件不新增底部选品槽位')
+  assert.equal(await page.getByTestId('furniture-strip-item-A').locator('span').first().textContent(), '3', '原底部槽位数量包含复制件')
+  assert.equal(await page.getByTestId(`furniture-group-badge-${copied.id}`).textContent(), '1-3', '复制件使用原组的子序号角标')
+  await page.keyboard.press('Escape')
+  await sizeDialog.waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  assert.equal((await readDraft()).objects.filter(item => item.kind === 'furniture' && item.zoneId === 'Z').length, 3)
+
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.objects.find(item => item.id === 'A').productId = 'OLD-MODULE-PRODUCT'

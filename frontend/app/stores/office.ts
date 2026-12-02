@@ -971,7 +971,7 @@ export const useOfficeStore = defineStore('office', {
       const current = this.furnitureForZone(zone.id)
       const copy: FurnitureObject = {
         ...item, id: uid('f'), x: item.x + 200, y: item.y + 200,
-        label: `${item.label || '家具'} 副本`, layoutGroupId: undefined, layoutClusterId: undefined,
+        layoutGroupId: undefined, layoutClusterId: undefined,
         mixedBundleId: undefined, layoutReference: undefined,
         productSelection: undefined, layoutConfirmed: false,
       }
