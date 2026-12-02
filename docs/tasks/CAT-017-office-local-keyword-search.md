@@ -119,3 +119,11 @@ Office 本地商品参与普通商品库浏览时，名称和型号不再只做�
 | 前端 | `corepack pnpm --dir frontend build` 通过；`e2e:workflows`、`e2e:product-filters`、`e2e:catalog-selection`、`MOCK_API=1 e2e:smoke` 通过，均使用模拟 API。IME 使用合成事件，未做操作系统输入法人工验收。 |
 
 未执行真实业务目录验收、生产部署及未配置的统一 CI。
+
+## 2026-12-02 PR #44 合并与扩展部署
+
+- 合并 PR #44 的 `e13d9dc9`，保留主分支已有的尺寸弹窗修复；`test` 通过正常合并同步并保留原有部署配置和分支改动。
+- 本机 Office 数据库 `office`、测试站 Office 数据库 `office_test` 均已实际安装 `public.pg_trgm` 1.6，并执行本任务迁移。两个 GIN 表达式索引均为 valid/ready，`ＭＴ－１２００` 规范化为 `mt1200`，短中文错字相似度查询通过。
+- 两端执行前均完成自定义格式数据库备份并验证可列出内容。本机备份为忽略入库的 `output/pr44-search-deploy/office-before-trgm-20261202-151427.dump`；测试站为 `/opt/rsdp-office-test/backups/office-test-before-trgm-20261202-151429.dump`。迁移只增加扩展、函数和索引，不改写商品与项目业务行。
+- 本机 Java 已从独立运行 JAR 更新，保留原仓库工作目录、配置及上传路径，健康检查为 `UP`。使用现有工作区账号验证真实商品：全角型号的商品库搜索、联想词与本地管理列表均命中原商品；验证会话随后退出。记录位于忽略入库的 `output/pr44-search-deploy/`。测试站扩展及索引已就绪，应用发布由 `test` 分支 Jenkins 自动执行，发布结果以对应构建记录为准。
+- 合并候选执行 `mvn -f backend/pom.xml test package`：612 项，0 失败、0 错误、41 跳过；未配置数据库环境变量的门控测试不计入真实数据库验收。主分支和 `test` 候选前端构建、`e2e:workflows`、`e2e:product-filters`、`e2e:catalog-selection`、`MOCK_API=1 e2e:smoke` 均通过，浏览器回归使用模拟 API。
