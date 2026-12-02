@@ -94,3 +94,11 @@
 - 商品库分类筛选在选品上下文里改为以 URL 为准：清空分类时移除 `category` 参数，商品详情「返回商品库」不再从旧参数或槽位恢复；点击槽位仍按该位置的品类筛选，并清空已提交的关键词和智能搜款。
 - `e2e-catalog-selection` 增加回归：清空分类 → 进入本地商品详情（详情 URL 无 `category`）→ 返回商品库，分类保持为空且不重新勾选。
 - 验证：`npm run build`、`node scripts/e2e-catalog-selection.mjs`、`e2e:workflows`、`e2e:product-filters` 通过；浏览器专项均拦截 API。
+
+## 2026-12-02 子项复制保留原名并归组
+
+- `duplicateFurniture` 不再改写 `label`；新 ID、+200mm 偏移、清除排版分组/选品快照和确认失效行为保持不变。
+- 复制件的名称、尺寸、模板、高度和模块快照与原项一致，复用 `catalogSelectionSlots` 归入原底部槽位，画布角标继续使用同组子序号；不从分组键删除名称，避免误并不同名的合法模块。
+- `e2e-module-recommendations` 增加复制件原名、已排家具合并、底部槽位数量/计数和同组角标断言。
+- 验证：Corepack `pnpm build`、`pnpm e2e:module-recommendations`、`pnpm e2e:catalog-selection` 通过；浏览器专项全部拦截 API。
+- 已保存的历史“副本”名称不做自动清理；真实后端页面联调未执行。
