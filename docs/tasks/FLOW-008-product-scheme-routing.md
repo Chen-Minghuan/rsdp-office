@@ -123,7 +123,9 @@
 - 问题：项目清单左侧「项目与楼层」点击空间只携带 `mode=design` 和 `zoneId`，遗漏 `view=products`，因此进入普通设计画布而不是新版产品选型。
 - 修复：`ProjectFloorTree.vue` 复用 `productSchemeRoute()`；项目清单中的「去排版确认」、预检查排版入口、「返回继续设计」和 3D 定位也统一复用共享路由。
 - 回归：`e2e-project-floors` 新增从项目清单左侧空间点击进入产品选型的断言，并覆盖已在普通设计画布时点击左侧空间升级视图。
+- 评审加固：`productSchemeRoute()` 显式过滤空 `floorId`/`zoneId`，避免生成 `zoneId=undefined`；普通设计画布按钮改用稳定 `data-testid` 断言。
 - 验证：`pnpm test:product-scheme-route`、`pnpm build`、`pnpm e2e:project-floors`、`pnpm e2e:product-scheme`、`pnpm e2e:workflows` 通过；浏览器回归 API 均为 mock，未执行真实后端集成。
+- 复核说明：审查加固后在临时 worktree 重跑 `e2e:workflows` 时，原始提交与加固提交均停在商品联想词 `listbox` 等待；该失败与本次路由修改无关，未记为加固后的通过项。
 
 ## 未覆盖与既有专项状态
 
