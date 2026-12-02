@@ -4,18 +4,28 @@ import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { catalogProductPath } from '~/utils/catalogProductReference'
 import { money } from '~/utils/helpers'
 
-const props = defineProps<{ item: FurnitureObject | null; itemIds?: string[]; anchor?: HTMLElement | null }>()
+const props = defineProps<{ item: FurnitureObject | null; itemIds?: string[]; anchor?: HTMLElement | null; canEditGroup?: boolean }>()
 const show = defineModel<boolean>('show', { default: false })
-const emit = defineEmits<{ (event: 'applied', message: string): void }>()
+const emit = defineEmits<{
+  (event: 'applied', message: string): void
+  (event: 'deleted', id: string): void
+  (event: 'rotate-preview', preview: { id: string; angle: number } | null): void
+  (event: 'edit-group'): void
+}>()
 
 const store = useOfficeStore()
 const width = ref(0)
 const depth = ref(0)
+const rotateAngle = ref<number | ''>(45)
+const rotateDirty = ref(false)
 const error = ref('')
-const position = ref<{ left: number; bottom: number } | null>(null)
+const dialogElement = ref<HTMLElement | null>(null)
+const position = ref<{ left: number; top: number; width: number } | null>(null)
+let positionObserver: ResizeObserver | null = null
 
 // 仅单件编辑时展示绑定商品（批量改尺寸时指向单一商品会误导）
 const isSingle = computed(() => !props.itemIds?.length || props.itemIds.length <= 1)
+const showActions = computed(() => !!props.item && isSingle.value)
 // 优先在售列表实时数据，回退 productSelection 快照（与 SelectedFurniturePanel 同口径）
 const boundProduct = computed(() => {
   const item = props.item
@@ -29,20 +39,126 @@ const productDims = computed(() => {
   if (!product) return ''
   return `宽${fmtDim(product.widthMm)} 高${fmtDim(product.heightMm)} 深${fmtDim(product.depthMm)}mm`
 })
+const preferredWidth = computed(() => boundProduct.value ? 424 : showActions.value ? 360 : 256)
 
 watch([() => props.item, () => show.value], () => {
+  emit('rotate-preview', null)
   if (props.item && show.value) {
     width.value = Math.round(props.item.w)
     depth.value = Math.round(props.item.h)
+    rotateAngle.value = 45
+    rotateDirty.value = false
     error.value = ''
     nextTick(updatePosition)
   }
 })
 
+watch([boundProduct, showActions], () => {
+  if (show.value) nextTick(updatePosition)
+})
+
 function updatePosition() {
   if (!props.anchor) { position.value = null; return }
   const rect = props.anchor.getBoundingClientRect()
-  position.value = { left: rect.left, bottom: window.innerHeight - rect.top + 8 }
+  const width = Math.max(0, Math.min(preferredWidth.value, window.innerWidth - 24))
+  const height = dialogElement.value?.getBoundingClientRect().height || 0
+  const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))
+  const top = Math.max(12, Math.min(rect.top - height - 8, window.innerHeight - height - 12))
+  position.value = { left, top, width }
+}
+
+watch(dialogElement, element => {
+  positionObserver?.disconnect()
+  positionObserver = null
+  if (element && typeof ResizeObserver !== 'undefined') {
+    let height = element.getBoundingClientRect().height
+    positionObserver = new ResizeObserver(() => {
+      const nextHeight = element.getBoundingClientRect().height
+      if (Math.abs(nextHeight - height) < 0.5) return
+      height = nextHeight
+      updatePosition()
+    })
+    positionObserver.observe(element)
+  }
+})
+
+function currentItem() {
+  return props.item && isSingle.value ? props.item : null
+}
+
+function reportOperation(result: string | null, successMessage: string, successPrefix?: string) {
+  if (result && !(successPrefix && result.startsWith(successPrefix))) {
+    error.value = result
+    return false
+  }
+  emit('applied', result || successMessage)
+  return true
+}
+
+function mirrorCurrent() {
+  const item = currentItem()
+  if (!item) return
+  error.value = ''
+  reportOperation(store.mirrorFurnitureGroup([item.id], item.zoneId), '已水平镜像当前模块')
+}
+
+function duplicateCurrent() {
+  const item = currentItem()
+  if (!item) return
+  error.value = ''
+  reportOperation(store.duplicateFurniture(item.id), '已复制当前模块', '已复制')
+}
+
+function rotateCurrent() {
+  const item = currentItem()
+  if (!item) return
+  error.value = ''
+  reportOperation(store.rotateFurnitureGroup([item.id], item.zoneId), '已旋转当前模块 90°', '已旋转')
+}
+
+function onRotateAngleInput() {
+  rotateDirty.value = true
+  error.value = ''
+  const item = currentItem()
+  const angle = Number(rotateAngle.value)
+  emit('rotate-preview', item && rotateAngle.value !== '' && Number.isFinite(angle) ? { id: item.id, angle } : null)
+}
+
+function commitRotation() {
+  const item = currentItem()
+  if (!item || !rotateDirty.value) return
+  rotateDirty.value = false
+  emit('rotate-preview', null)
+  error.value = ''
+  const result = store.rotateFurnitureGroup([item.id], item.zoneId, Number(rotateAngle.value))
+  if (!reportOperation(result, `已旋转当前模块 ${rotateAngle.value}°`, '已旋转')) rotateAngle.value = ''
+}
+
+function discardRotation() {
+  rotateAngle.value = 45
+  rotateDirty.value = false
+  emit('rotate-preview', null)
+  error.value = ''
+}
+
+function editCurrentGroup() {
+  if (!props.canEditGroup || !currentItem()) return
+  error.value = ''
+  emit('rotate-preview', null)
+  show.value = false
+  emit('edit-group')
+}
+
+function deleteCurrent() {
+  const item = currentItem()
+  if (!item) return
+  error.value = ''
+  if (store.deleteObject(item.id)) {
+    show.value = false
+    emit('deleted', item.id)
+    return
+  }
+  error.value = '删除失败，请刷新后重试'
 }
 
 function apply() {
@@ -76,25 +192,30 @@ function onBackdropClick() {
 }
 
 onMounted(() => { window.addEventListener('resize', updatePosition) })
-onBeforeUnmount(() => { window.removeEventListener('resize', updatePosition) })
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', updatePosition)
+  positionObserver?.disconnect()
+  emit('rotate-preview', null)
+})
 </script>
 
 <template>
   <Teleport to="body">
     <div v-if="show" class="fixed inset-0 z-[95]" data-testid="furniture-size-dialog" @click.self="onBackdropClick">
       <section
+        ref="dialogElement"
         role="dialog"
         aria-modal="true"
         aria-label="修改尺寸"
         class="bg-white text-xs shadow-xl"
-        :class="[boundProduct ? 'w-80' : 'w-64', position ? 'fixed' : 'absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2']"
-        :style="position ? { left: `${position.left}px`, bottom: `${position.bottom}px` } : undefined"
+        :class="[boundProduct ? 'w-[26.5rem]' : showActions ? 'w-[22.5rem]' : 'w-64', 'max-w-[calc(100vw-24px)]', position ? 'fixed' : 'absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2']"
+        :style="position ? { left: `${position.left}px`, top: `${position.top}px`, width: `${position.width}px` } : undefined"
       >
         <header class="flex items-center justify-between border-b border-line px-3 py-2">
           <h2 class="text-[11px] font-bold">修改尺寸 · {{ item?.label || '家具' }}</h2>
           <button aria-label="关闭" class="px-1 py-0.5 text-muted" @click="show = false">✕</button>
         </header>
-        <div class="flex gap-2 p-3">
+        <div class="relative flex gap-2 p-3">
           <div class="min-w-0 flex-1">
             <p v-if="error" role="alert" class="mb-2 rounded-none bg-red-50 px-2 py-1 text-[10px] text-red-700">{{ error }}</p>
             <div class="grid grid-cols-2 gap-2">
@@ -130,6 +251,20 @@ onBeforeUnmount(() => { window.removeEventListener('resize', updatePosition) })
               </div>
             </div>
             <p class="mt-1 flex-none text-[6.3px] leading-tight text-muted" title="商品规格（mm）">{{ productDims }}</p>
+          </div>
+          <div v-if="showActions" class="w-24 flex-none self-stretch" data-testid="size-dialog-actions">
+            <div class="absolute inset-y-3 right-3 grid w-24 auto-rows-fr gap-1" role="group" aria-label="当前模块操作">
+              <button v-if="canEditGroup" type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-edit-group" @click="editCurrentGroup">组合尺寸调整</button>
+              <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-mirror" @click="mirrorCurrent">水平镜像</button>
+              <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-duplicate" @click="duplicateCurrent">复制</button>
+              <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-rotate-90" @click="rotateCurrent">旋转90°</button>
+              <form class="flex min-h-0 items-center gap-1 text-[10px] text-[#596252]" data-testid="size-dialog-rotate-angle-form" title="输入相对当前方向的旋转角度，顺时针为正；Enter 或失焦应用，Esc 放弃" @submit.prevent="commitRotation">
+                <span class="flex-none">旋转</span>
+                <input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="当前模块旋转角度（度，顺时针为正）" class="h-full min-w-0 flex-1 rounded-none border border-line bg-white px-1 py-0 text-[10px] leading-none" data-testid="size-dialog-rotate-angle" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotation" @keydown.esc.prevent="discardRotation" @blur="commitRotation">
+                <span class="flex-none">°</span>
+              </form>
+              <button type="button" class="min-h-0 rounded-none border border-[#ead7d2] bg-white px-1 text-[10px] leading-none text-[#a65e4c] hover:bg-red-50" data-testid="size-dialog-delete" @click="deleteCurrent">删除当前模块</button>
+            </div>
           </div>
         </div>
       </section>
