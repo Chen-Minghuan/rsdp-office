@@ -67,6 +67,7 @@ const facilitiesOpen = ref(false)
 /** 楼层参考图列表：数据来自项目总览页上传的楼层参考图，随工作区缓存联动。 */
 const floorReferencesOpen = ref(false)
 const floorReferenceImages = computed(() => workspace.currentFloor?.referenceImages ?? [])
+const floorReferenceMaxHeight = computed(() => `${props.canvasHeight ? Math.max(0, props.canvasHeight - 40) : 288}px`)
 function toggleFloorReferences() {
   floorReferencesOpen.value = !floorReferencesOpen.value
   if (!floorReferencesOpen.value) return
@@ -187,7 +188,7 @@ function removeChannel(id: string) {
     </div>
     <div v-if="floorReferencesOpen" class="absolute left-0 top-full z-30 w-64 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="floor-reference-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>
-      <div v-if="floorReferenceImages.length" class="grid grid-cols-1 gap-2 overflow-y-auto" :style="{ maxHeight: `${(props.canvasHeight - 40) || 288}px` }" data-testid="floor-reference-list">
+      <div v-if="floorReferenceImages.length" class="grid grid-cols-1 gap-2 overflow-y-auto" :style="{ maxHeight: floorReferenceMaxHeight }" data-testid="floor-reference-list">
         <a v-for="image in floorReferenceImages" :key="image.url" :href="sameOriginAssetUrl(image.url)" target="_blank" rel="noopener noreferrer" class="grid gap-1 hover:underline">
           <div class="aspect-[1.4] w-full border border-line bg-bg">
             <ProductImagePreview :src="image.url" :alt="image.name || '楼层参考图'" size="small" />

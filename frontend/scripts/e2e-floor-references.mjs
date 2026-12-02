@@ -150,10 +150,10 @@ try {
   await editor.locator('[data-testid="upload-reference-image"]').waitFor()
 
   // 场景 5：画布工具栏「参考图」弹层展示当前楼层参考图（工具栏仅在设计模式渲染，需预置已确认空间）
-  project.floors[0].referenceImages = [
-    { url: '/uploads/images/pop-1.png', name: '外立面' },
-    { url: '/uploads/images/pop-2.png', name: '大堂' },
-  ]
+  project.floors[0].referenceImages = Array.from({ length: 10 }, (_, index) => ({
+    url: `/uploads/images/pop-${index + 1}.png`,
+    name: `参考图 ${index + 1}`,
+  }))
   await page.evaluate(key => {
     const state = JSON.parse(localStorage.getItem(key) || '{}')
     state.objects = [
@@ -169,11 +169,17 @@ try {
   await page.locator('[data-testid="toolbar-floor-references"]').click()
   const popover = page.locator('[data-testid="floor-reference-popover"]')
   await popover.waitFor()
-  assert.match(await popover.textContent(), /楼层参考图 · 2/, '弹层标题应显示参考图数量')
-  assert.equal(await popover.locator('img').count(), 2, '弹层应列出当前楼层全部参考图')
+  assert.match(await popover.textContent(), /楼层参考图 · 10/, '弹层标题应显示参考图数量')
+  assert.equal(await popover.locator('img').count(), 10, '弹层应列出当前楼层全部参考图')
   const referenceList = popover.getByTestId('floor-reference-list')
   const columnCount = await referenceList.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length)
   assert.equal(columnCount, 1, '参考图应单列展示')
+  const firstLink = referenceList.locator('a').first()
+  assert.equal(await firstLink.getAttribute('target'), '_blank', '参考图仍应在新窗口打开')
+  assert.equal(await firstLink.getAttribute('rel'), 'noopener noreferrer')
+  const firstHref = await firstLink.getAttribute('href')
+  assert.ok(firstHref)
+  assert.equal(new URL(firstHref).pathname, '/uploads/images/pop-1.png', '链接应保留原图地址')
   const referenceTriggers = referenceList.getByTestId('product-image-trigger')
   await referenceTriggers.nth(0).locator('img').evaluate(image => image.decode())
   await referenceTriggers.nth(1).locator('img').evaluate(image => image.decode())
@@ -190,8 +196,36 @@ try {
   })
   await page.locator('[data-testid="toolbar-floor-references"]').hover()
   await hoverPreview.waitFor({ state: 'detached' })
-  const canvasHeight = await page.getByTestId('office-design-canvas').evaluate(element => element.clientHeight)
+  const canvas = page.getByTestId('office-design-canvas')
+  const canvasHeight = await canvas.evaluate(element => element.clientHeight)
   assert.equal(await referenceList.evaluate(element => parseFloat(getComputedStyle(element).maxHeight)), canvasHeight - 40, '参考图列表最大高度应为画布高度减去标题高度')
+  assert.ok(await referenceList.evaluate(element => element.scrollHeight > element.clientHeight), '十张参考图应形成列表内部滚动')
+  const canvasBounds = await canvas.boundingBox()
+  const popoverBounds = await popover.boundingBox()
+  assert.ok(canvasBounds && popoverBounds && popoverBounds.y + popoverBounds.height <= canvasBounds.y + canvasBounds.height + 1, '参考图弹层底部不应超过画布底部')
+
+  const lastTrigger = referenceTriggers.nth(9)
+  await lastTrigger.scrollIntoViewIfNeeded()
+  await lastTrigger.locator('img').evaluate(image => image.decode())
+  assert.ok(await referenceList.evaluate(element => element.scrollTop > 0), '应能滚动到列表末尾')
+  await lastTrigger.hover()
+  await hoverPreview.waitFor()
+  const lastPreviewSrc = await hoverPreview.locator('img').getAttribute('src')
+  assert.ok(lastPreviewSrc)
+  assert.equal(new URL(lastPreviewSrc).pathname, '/uploads/images/pop-10.png', '滚动后应能预览最后一张参考图')
+  await page.locator('[data-testid="toolbar-floor-references"]').hover()
+  await hoverPreview.waitFor({ state: 'detached' })
+
+  await canvas.evaluate(element => { element.style.display = 'none' })
+  await page.waitForFunction(() => parseFloat(getComputedStyle(document.querySelector('[data-testid="floor-reference-list"]')).maxHeight) === 288)
+  assert.equal(await referenceList.evaluate(element => parseFloat(getComputedStyle(element).maxHeight)), 288, '画布尚未测得高度时应使用 288px 回退值')
+  await canvas.evaluate(element => { element.style.display = '' })
+  await page.waitForFunction(() => {
+    const list = document.querySelector('[data-testid="floor-reference-list"]')
+    const canvas = document.querySelector('[data-testid="office-design-canvas"]')
+    return list instanceof HTMLElement && canvas instanceof HTMLElement && canvas.clientHeight > 40
+      && parseFloat(getComputedStyle(list).maxHeight) === canvas.clientHeight - 40
+  })
   await page.setViewportSize({ width: 1400, height: 800 })
   await page.waitForFunction(previousHeight => {
     const list = document.querySelector('[data-testid="floor-reference-list"]')
