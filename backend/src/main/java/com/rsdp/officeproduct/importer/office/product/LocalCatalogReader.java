@@ -161,7 +161,7 @@ public class LocalCatalogReader {
     }
 
     public List<CatalogItem> rows(String workspace, String search, String category, String color, long offset, int limit) {
-        return jdbc.query(CATALOG_ROWS + " and " + MATCH + " order by p.updated_at desc, p.product_id limit :limit offset :offset",
+        return jdbc.query(CATALOG_ROWS + " and " + BROWSE_MATCH + " order by p.updated_at desc, p.product_id limit :limit offset :offset",
             parameters(workspace, search, category, color).addValue("offset", offset).addValue("limit", limit),
             CATALOG_ITEM);
     }

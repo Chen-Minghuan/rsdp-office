@@ -128,7 +128,7 @@ class LocalCatalogReaderPostgresTest {
 
         assertEquals(List.of("P-FULLWIDTH"), ids(reader.browseRows("WS-A", "MT 1200会议桌", "", "", 0, 10)));
         assertEquals(List.of("P-FULLWIDTH"), ids(reader.browseRows("WS-A", "ｍｔ－１２００　会议桌", "", "", 0, 10)));
-        assertTrue(reader.rows("WS-A", "MT 1200会议桌", "", "", 0, 10).isEmpty());
+        assertEquals(List.of("P-FULLWIDTH"), ids(reader.rows("WS-A", "MT 1200会议桌", "", "", 0, 10)));
     }
 
     @Test
@@ -210,14 +210,23 @@ class LocalCatalogReaderPostgresTest {
     }
 
     @Test
-    void keepsLegacyLocalManagementSearchOnRawContainment() {
+    void managementSearchSharesBrowseRecallAndKeepsUpdateOrder() {
         product("P-TYPO", "WS-A", "会议棹", "TB", "L-1", "L-1", "2026-08-01T10:00:00+08:00");
         product("P-RAW", "WS-A", "会议桌", "TB", "L-2", "L-2", "2026-08-02T10:00:00+08:00");
 
-        assertEquals(List.of("P-RAW"), ids(reader.rows("WS-A", "会议桌", "", "", 0, 10)));
-        assertEquals(1, reader.counts("WS-A", "会议桌", "", "").matching());
+        assertEquals(List.of("P-RAW", "P-TYPO"), ids(reader.rows("WS-A", "会议桌", "", "", 0, 10)));
         assertEquals(List.of("P-RAW", "P-TYPO"), ids(reader.browseRows("WS-A", "会议桌", "", "", 0, 10)));
-        assertEquals(2, reader.browseCounts("WS-A", "会议桌", "", "").matching());
+    }
+
+    @Test
+    void managementRowsMatchSuggestedFactoryCodesAndModels() {
+        product("P-CODE", "WS-A", "办公桌", "TB", "FC-200", "MT-100", "2026-08-03T10:00:00+08:00");
+        product("P-MODEL", "WS-A", "丹麦PW餐椅", "FS", "", "MJ-CY12", "2026-08-04T10:00:00+08:00");
+
+        assertEquals(List.of("FC-200"), reader.suggestions("WS-A", "FC-2", "", "", 8));
+        assertEquals(List.of("P-CODE"), ids(reader.rows("WS-A", "FC-2", "", "", 0, 10)));
+        assertEquals(List.of("MJ-CY12"), reader.suggestions("WS-A", "cy12", "", "", 8));
+        assertEquals(List.of("P-MODEL"), ids(reader.rows("WS-A", "cy12", "", "", 0, 10)));
     }
 
     @Test

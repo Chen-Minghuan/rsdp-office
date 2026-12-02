@@ -20,18 +20,18 @@ export function useCatalogSearchSuggestions() {
   }
 
   function close() {
+    cancel()
+    items.value = []
     open.value = false
     activeIndex.value = -1
   }
 
   function reset() {
-    cancel()
-    items.value = []
     close()
   }
 
   function schedule(search: string, category = '', color = '') {
-    cancelTimer()
+    close()
     timer = setTimeout(() => {
       timer = undefined
       void load(search, category, color)

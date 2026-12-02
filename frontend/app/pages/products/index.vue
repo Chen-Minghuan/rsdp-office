@@ -246,6 +246,12 @@ function submitActiveSuggestion() {
   else submitKeyword()
 }
 
+function handleSearchEnter(event: KeyboardEvent) {
+  if (event.isComposing) return
+  event.preventDefault()
+  submitActiveSuggestion()
+}
+
 function focusSuggestions() {
   if (descriptionMode.value || advancedCount.value > 0 || !search.value.trim()) return
   scheduleSuggestions(search.value, category.value, color.value)
@@ -771,7 +777,7 @@ onMounted(loadCatalogContext)
                 <AppIcon name="search" size="4" class="absolute left-3 top-3 text-muted" />
                 <input v-if="descriptionMode" id="catalog-description" v-model="description" type="search" maxlength="120" aria-label="输入商品描述" placeholder="例如：浅木色、黑色细脚会议桌" class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm">
                 <input v-else id="catalog-keyword" v-model="search" type="search" maxlength="120" aria-label="搜索商品名称或编码" aria-autocomplete="list" aria-controls="catalog-suggestions" :aria-expanded="suggestionsOpen" placeholder="商品名称、编码" class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm outline-none focus:border-accent" :disabled="!statsAvailable && !smartSearch"
-                  @focus="focusSuggestions" @blur="closeSuggestions" @keydown.enter.prevent="submitActiveSuggestion"
+                  @focus="focusSuggestions" @blur="closeSuggestions" @keydown.enter="handleSearchEnter"
                   @keydown.down.prevent="moveSuggestion(1)" @keydown.up.prevent="moveSuggestion(-1)" @keydown.esc="closeSuggestions">
                 <CatalogSearchSuggestions v-if="!descriptionMode" :items="suggestionItems" :open="suggestionsOpen"
                   :active-index="suggestionIndex" :query="search" @select="selectSuggestion" @highlight="suggestionIndex = $event" />
