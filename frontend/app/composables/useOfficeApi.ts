@@ -390,11 +390,12 @@ export function useOfficeApi() {
     )
   }
 
-  /** 导出当前编辑稿；业务错误可能以 JSON 返回，不能误保存为 Excel。 */
-  async function exportProjectQuotation(projectId: string, payload: ConfirmQuotationRequest): Promise<Blob> {
-    const blob = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${projectId}/quotation/export`), {
-      method: 'POST', body: payload, credentials: 'include', responseType: 'blob',
-    })
+  /** 按报价 ID 导出已保存的报价快照；业务错误可能以 JSON 返回，不能误保存为 Excel。 */
+  async function exportConfirmedProjectQuotation(projectId: string, quotationId: string): Promise<Blob> {
+    const blob = await $fetch<Blob>(
+      apiUrl(`/api/v1/office/projects/${encodeURIComponent(projectId)}/quotation/${encodeURIComponent(quotationId)}/export`),
+      { credentials: 'include', responseType: 'blob' },
+    )
     if (blob.type.includes('application/json')) {
       const result = JSON.parse(await blob.text()) as ApiResponse<unknown>
       throw new Error(result.message || '报价导出失败')
@@ -690,7 +691,7 @@ export function useOfficeApi() {
       previewProjectQuotation,
     confirmProjectQuotation,
     matchProjectQuotation,
-    exportProjectQuotation,
+    exportConfirmedProjectQuotation,
     exportLatestProjectQuotation,
     latestProjectQuotation,
     latestProjectQuotationRecord,

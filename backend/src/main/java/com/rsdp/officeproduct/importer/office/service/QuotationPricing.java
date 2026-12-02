@@ -36,7 +36,7 @@ record QuotationPricing(Mode mode, BigDecimal value) {
                 if (coefficient.signum() <= 0 || coefficient.compareTo(MAX_COEFFICIENT) > 0) {
                     throw new BusinessException("系数须大于 0 且不超过 100");
                 }
-                return coefficient;
+                return coefficient.setScale(PRICING_VALUE_SCALE, RoundingMode.HALF_UP);
             }
 
             @Override
@@ -51,7 +51,7 @@ record QuotationPricing(Mode mode, BigDecimal value) {
                 if (margin.signum() <= 0 || margin.compareTo(BigDecimal.ONE) >= 0) {
                     throw new BusinessException("毛利率须大于 0 且小于 1（如 0.35 表示 35%）");
                 }
-                return margin;
+                return margin.setScale(PRICING_VALUE_SCALE, RoundingMode.HALF_UP);
             }
 
             @Override
@@ -61,6 +61,9 @@ record QuotationPricing(Mode mode, BigDecimal value) {
         };
 
         private static final BigDecimal MAX_COEFFICIENT = new BigDecimal("100");
+
+        /** 与 office_quotation.pricing_value numeric(12,4) 对齐：试算、落库、匹配统一 4 位小数。 */
+        private static final int PRICING_VALUE_SCALE = 4;
 
         private static Mode parse(String mode) {
             if (!StringUtils.hasText(mode) || "COEFFICIENT".equalsIgnoreCase(mode.trim())) {

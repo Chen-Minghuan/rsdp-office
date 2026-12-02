@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -34,6 +35,28 @@ class ProjectQuotationMatcherTest {
 
         assertTrue(ProjectQuotationMatcher.matches(
             scenario.draft(), scenario.stored(), scenario.storedRows(), scenario.storedFees()));
+    }
+
+    @Test
+    void matchesPreciseCoefficientAfterPersistedScale() {
+        Scenario scenario = scenario();
+        // 落库 numeric(12,4) 回读为 1.2346；草稿 pricingValue 经 QuotationPricing 统一规范化后口径一致。
+        scenario.draft().quotation().setPricingValue(QuotationPricing.of("COEFFICIENT", new BigDecimal("1.23456"), false).value());
+        scenario.stored().setPricingValue(new BigDecimal("1.2346"));
+
+        assertTrue(ProjectQuotationMatcher.matches(
+            scenario.draft(), scenario.stored(), scenario.storedRows(), scenario.storedFees()));
+    }
+
+    @Test
+    void pricingNormalizesToPersistedScale() {
+        // 与 office_quotation.pricing_value numeric(12,4) 对齐：试算、落库、匹配统一 4 位小数。
+        assertEquals(0, new BigDecimal("1.2346").compareTo(
+            QuotationPricing.of("COEFFICIENT", new BigDecimal("1.23456"), false).value()));
+        assertEquals(0, new BigDecimal("0.1235").compareTo(
+            QuotationPricing.of("MARGIN", new BigDecimal("0.123456"), false).value()));
+        assertEquals(0, new BigDecimal("1.25").compareTo(
+            QuotationPricing.of("COEFFICIENT", new BigDecimal("1.25"), false).value()));
     }
 
     @Test

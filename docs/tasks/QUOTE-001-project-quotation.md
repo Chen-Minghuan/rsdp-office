@@ -2,6 +2,13 @@
 
 状态：已实现待验收（临时 PostgreSQL 上的迁移、确认、回显和导出已验证，真实经销商主号的端到端流程待验收）
 
+## 2026-12-02 快照导出与系数精度统一
+
+- 「确认并下载 Excel」改为按确认返回的 `quotationId` 走 `GET /quotation/{quotationId}/export` 导出已保存快照，不再把草稿重新 POST 实时重算；确认成功后商品调价或下架不影响下载，SUPERSEDED 历史版本同样可导出。已确认草稿按核对返回的 `quotationId` 下载。
+- 系数/毛利率精度统一：`QuotationPricing.normalize` 在范围校验后按 `numeric(12,4)` 口径 `setScale(4, HALF_UP)` 规范化，试算、落库和重复确认匹配共用该汇聚点；前端 COEFFICIENT 系数同样按 4 位小数取值。1.23456 这类输入落库回读（1.2346）后重复确认仍返回原报价 ID 与版本号。
+- 修正展示价用例期望值：`officePriceConfirmationHidesCostBasisOnInitialAndRepeatedResponses` 的 `expectedDisplayPrice` 由 1280.00 改为 1600.00（1280 × 1.25），与服务端重算口径一致。
+- 验证：新增回归 `preciseCoefficientSurvivesPersistedScaleOnRepeatConfirm`（模拟 numeric(12,4) 回读）与 `matchesPreciseCoefficientAfterPersistedScale`/`pricingNormalizesToPersistedScale`；`pnpm e2e:quotes` 改为断言导出请求携带报价 ID。真实 Office 数据库回读及业务链路验收未执行。
+
 ## 2026-12-01 确认并下载 Excel
 
 - 报价预览移除右上角独立下载入口，右下角依次保留「确认」「确认并下载 Excel」「取消」。组合入口在确认成功后调用原导出逻辑，二者沿用同一冻结载荷；已确认草稿的组合按钮改显示「下载 Excel」，点击只下载，不重复确认。
@@ -41,6 +48,7 @@
 | POST | `/api/v1/office/projects/{projectId}/quotation/export` | 导出当前编辑稿：与确认共用重算，返回 `.xlsx`，不落库或生成版本 |
 | GET | `/api/v1/office/projects/{projectId}/quotation/latest` | 当前已确认报价，无记录返回空 |
 | GET | `/api/v1/office/projects/{projectId}/quotation/latest/export` | 导出当前已确认报价，按查看权限提供成本字段 |
+| GET | `/api/v1/office/projects/{projectId}/quotation/{quotationId}/export` | 按报价 ID 导出已保存快照：只读落库数据，不重算、不核对当前价格，历史版本可导出 |
 
 ## 规则
 

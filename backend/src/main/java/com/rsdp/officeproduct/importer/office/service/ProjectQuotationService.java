@@ -256,6 +256,24 @@ public class ProjectQuotationService {
         return record;
     }
 
+    /**
+     * 按报价 ID 导出已保存的快照：只读落库数据，不实时重算、不做价格核对，
+     * 确认成功后商品调价或下架也能导出当时的报价内容；SUPERSEDED 历史版本同样可导出。
+     */
+    @Transactional(readOnly = true)
+    public ProjectQuotationRecordDto forExportById(String projectId, String quotationId) {
+        accessService.requirePermission(projectId, OfficeProjectPermission.EXPORT_QUOTE);
+        OfficeQuotation quotation = quotationMapper.selectById(quotationId);
+        if (quotation == null || !projectId.equals(quotation.getProjectId())) {
+            throw new BusinessException("报价记录不存在");
+        }
+        List<OfficeQuotationLine> rows = quotationLineMapper.findByQuotationId(quotationId);
+        ProjectQuotationRecordDto record = recordAssembler.assemble(quotation, rows,
+            recordAssembler.readFees(quotation.getFeesJson()));
+        if (links.usesOfficePrices()) hideCostBasis(record);
+        return record;
+    }
+
     /** 返回按报价行楼层裁剪的冻结来源；任一来源缺失时返回 null，核对直接按未匹配处理。 */
     private Map<String, String> requestedProposalSources(ProjectQuotationDraftBuilder.Draft draft,
                                                          ConfirmProjectQuotationRequest request) {

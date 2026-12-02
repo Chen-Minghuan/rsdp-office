@@ -237,7 +237,10 @@ async function downloadConfirmedQuote() {
 }
 
 function currentPricingValue() {
-  return mode.value === 'MARGIN' ? Math.round(marginPercent.value * 100) / 10000 : coefficient.value
+  // 服务端按 numeric(12,4) 统一 4 位小数，前端同口径避免误报“报价口径已修改”。
+  return mode.value === 'MARGIN'
+    ? Math.round(marginPercent.value * 100) / 10000
+    : Math.round(coefficient.value * 10000) / 10000
 }
 
 function roundMoney(value: number) {
@@ -392,7 +395,7 @@ function draftPayload(active: QuotationDraft): ConfirmQuotationRequest {
   }
 }
 
-async function confirmQuotation(afterConfirm?: () => Promise<boolean>) {
+async function confirmQuotation(afterConfirm?: (quotationId: string) => Promise<boolean>) {
   const active = draft.value
   if (!active || confirming.value || downloading.value || matchChecking.value || confirmedMatch.value?.matched) return
   confirming.value = true
@@ -407,7 +410,7 @@ async function confirmQuotation(afterConfirm?: () => Promise<boolean>) {
       revision: result.revision,
       createdAt: result.createdAt,
     }
-    if (afterConfirm && !(await afterConfirm())) return
+    if (afterConfirm && !(await afterConfirm(result.quotationId))) return
     draft.value = null
     resetMatchCheck()
   } catch (cause) {
@@ -417,13 +420,14 @@ async function confirmQuotation(afterConfirm?: () => Promise<boolean>) {
   }
 }
 
-async function downloadQuotation(): Promise<boolean> {
+/** 按已确认的报价 ID 导出服务端保存的快照，商品调价或下架后仍能下载。 */
+async function downloadQuotation(quotationId: string): Promise<boolean> {
   const active = draft.value
   if (!active || downloading.value) return false
   downloading.value = true
   dialogError.value = ''
   try {
-    const blob = await api.exportProjectQuotation(active.projectId, draftPayload(active))
+    const blob = await api.exportConfirmedProjectQuotation(active.projectId, quotationId)
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url
@@ -444,7 +448,7 @@ async function confirmAndDownloadQuotation() {
     await confirmQuotation(downloadQuotation)
     return
   }
-  if (await downloadQuotation()) closeConfirmation()
+  if (await downloadQuotation(confirmedMatch.value.quotationId)) closeConfirmation()
 }
 
 function resetOverrides() {

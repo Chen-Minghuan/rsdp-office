@@ -32,7 +32,7 @@ try {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, acceptDownloads: true })
   const page = await context.newPage()
   const errors = []
-  const exportBodies = []
+  const exportIds = []
   const confirmBodies = []
   const matchBodies = []
   const confirmExportRequests = []
@@ -94,8 +94,9 @@ try {
       if (matchFails) return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 500, message: '模拟核对失败' }) })
       return respond(matchResponse || { matched: false, quotationId: null, revision: null, createdAt: null })
     }
-    if (path === '/api/v1/office/projects/PROJ-1/quotation/export' && request.method() === 'POST') {
-      exportBodies.push(request.postDataJSON())
+    const exportById = path.match(/^\/api\/v1\/office\/projects\/PROJ-1\/quotation\/([^/]+)\/export$/)
+    if (exportById && exportById[1] !== 'latest' && request.method() === 'GET') {
+      exportIds.push(exportById[1])
       confirmExportRequests.push('export')
       if (exportFails) return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 400, message: '模拟导出失败' }) })
       return route.fulfill({
@@ -207,24 +208,24 @@ try {
   await dialog.waitFor({ state: 'detached' })
   assert.deepEqual(confirmExportRequests, ['confirm', 'export'], '组合操作必须先确认再导出')
   assert.equal(confirmBodies.length, 1)
-  assert.equal(exportBodies.length, 1)
+  assert.equal(exportIds.length, 1)
   assert.equal(downloads, 1)
-  assert.deepEqual(matchBodies[0], expectedPayload, '核对与组合操作使用同一冻结载荷')
+  assert.deepEqual(matchBodies[0], expectedPayload, '核对与确认使用同一冻结载荷')
   assert.deepEqual(confirmBodies[0], expectedPayload)
-  assert.deepEqual(exportBodies[0], expectedPayload)
+  assert.equal(exportIds[0], 'QT-MOCK-1', '导出按确认返回的报价 ID 取已保存快照')
 
   await page.getByRole('button', { name: '确认报价', exact: true }).click()
   await dialog.waitFor()
   await waitForMatch(dialog)
   const confirmCountBeforeExportFailure = confirmBodies.length
-  const exportCountBeforeExportFailure = exportBodies.length
+  const exportCountBeforeExportFailure = exportIds.length
   const downloadCountBeforeExportFailure = downloads
   exportFails = true
   await dialog.getByTestId('quotation-confirm-download-button').click()
   await dialog.getByRole('alert').filter({ hasText: '模拟导出失败' }).waitFor()
   await dialog.getByRole('button', { name: '下载 Excel', exact: true }).waitFor()
   assert.equal(confirmBodies.length, confirmCountBeforeExportFailure + 1)
-  assert.equal(exportBodies.length, exportCountBeforeExportFailure + 1)
+  assert.equal(exportIds.length, exportCountBeforeExportFailure + 1)
   assert.equal(downloads, downloadCountBeforeExportFailure, 'JSON 错误不能作为 Excel 下载')
   assert.equal(await dialog.count(), 1, '确认成功但导出失败时保留弹窗')
   assert.deepEqual(confirmExportRequests.slice(-2), ['confirm', 'export'])
@@ -236,22 +237,22 @@ try {
   await retryDownloadPromise
   await dialog.waitFor({ state: 'detached' })
   assert.equal(confirmBodies.length, confirmCountBeforeExportFailure + 1, '重试下载不能重复确认')
-  assert.equal(exportBodies.length, exportCountBeforeExportFailure + 2)
+  assert.equal(exportIds.length, exportCountBeforeExportFailure + 2)
   assert.equal(downloads, downloadCountBeforeExportFailure + 1)
   assert.deepEqual(confirmExportRequests.slice(-3), ['confirm', 'export', 'export'])
-  assert.deepEqual(exportBodies.at(-1), exportBodies.at(-2), '重试下载沿用同一冻结载荷')
-  assert.deepEqual(exportBodies.at(-1), confirmBodies.at(-1))
+  assert.equal(exportIds.at(-1), exportIds.at(-2), '重试下载沿用同一报价 ID')
+  assert.equal(exportIds.at(-1), 'QT-MOCK-1')
   assert.equal(await page.getByLabel('费用金额 1', { exact: true }).inputValue(), '999', '关闭弹窗保留页内编辑')
 
   await page.getByRole('button', { name: '确认报价', exact: true }).click()
   await dialog.waitFor()
   await waitForMatch(dialog)
-  const exportCountBeforeConfirmFailure = exportBodies.length
+  const exportCountBeforeConfirmFailure = exportIds.length
   const downloadCountBeforeConfirmFailure = downloads
   confirmFails = true
   await dialog.getByTestId('quotation-confirm-download-button').click()
   await dialog.getByRole('alert').filter({ hasText: '模拟确认失败' }).waitFor()
-  assert.equal(exportBodies.length, exportCountBeforeConfirmFailure, '确认失败不能发起导出')
+  assert.equal(exportIds.length, exportCountBeforeConfirmFailure, '确认失败不能发起导出')
   assert.equal(downloads, downloadCountBeforeConfirmFailure)
   assert.equal(confirmExportRequests.at(-1), 'confirm')
   assert.equal(await dialog.count(), 1, '确认失败保留弹窗')
@@ -278,11 +279,11 @@ try {
   await confirmButton.click()
   await dialog.waitFor()
   await waitForMatch(dialog)
-  const exportCountBeforeSingleConfirm = exportBodies.length
+  const exportCountBeforeSingleConfirm = exportIds.length
   await dialog.getByRole('button', { name: '确认', exact: true }).click()
   await dialog.waitFor({ state: 'detached' })
   assert.equal(confirmBodies.at(-1).proposalConfirmationIds['FLOOR-1'], 'PROP-2')
-  assert.equal(exportBodies.length, exportCountBeforeSingleConfirm, '单独确认不能触发导出')
+  assert.equal(exportIds.length, exportCountBeforeSingleConfirm, '单独确认不能触发导出')
   assert.equal(confirmExportRequests.at(-1), 'confirm')
 
   // 核对接口失败时静默回退为未匹配，确认仍可用
@@ -320,7 +321,7 @@ try {
   assert.equal(await dialog.getByRole('button', { name: '取消', exact: true }).isDisabled(), false)
   assert.deepEqual(matchBodies.at(-1), confirmBodies.at(-1), '核对与确认使用同一冻结载荷')
   const confirmCountBeforeConfirmedDownload = confirmBodies.length
-  const exportCountBeforeConfirmedDownload = exportBodies.length
+  const exportCountBeforeConfirmedDownload = exportIds.length
   const downloadCountBeforeConfirmedDownload = downloads
   await page.screenshot({ path: `${outDir}/03-quotation-confirmed.png`, animations: 'disabled' })
   const confirmedDownloadPromise = page.waitForEvent('download')
@@ -328,10 +329,10 @@ try {
   await confirmedDownloadPromise
   await dialog.waitFor({ state: 'detached' })
   assert.equal(confirmBodies.length, confirmCountBeforeConfirmedDownload, '已确认草稿只下载，不重复确认')
-  assert.equal(exportBodies.length, exportCountBeforeConfirmedDownload + 1)
+  assert.equal(exportIds.length, exportCountBeforeConfirmedDownload + 1)
   assert.equal(downloads, downloadCountBeforeConfirmedDownload + 1)
   assert.equal(confirmExportRequests.at(-1), 'export')
-  assert.deepEqual(exportBodies.at(-1), matchBodies.at(-1), '已确认下载与核对使用同一冻结载荷')
+  assert.equal(exportIds.at(-1), 'QT-OLD', '已确认下载按核对返回的报价 ID 取快照')
   matchResponse = null
 
   await page.setViewportSize({ width: 1600, height: 1000 })
@@ -375,7 +376,7 @@ try {
   assert.equal(confirmBodies.at(-1).lines[0].unitPrice, 1550)
 
   assert.deepEqual(errors, [])
-  console.log('报价 UI 通过：方案确认门禁（未确认/已失效禁用确认）、多项费用增删与合计、居中 Excel 预览、冻结草稿、先确认后下载与共同载荷、单独确认不导出、确认失败不导出、导出失败仅重试下载、取消与失败保留、窄屏可用、已确认直接下载与核对失败回退、本地参考价、公共销售价、缺价提示。全部 API 模拟。')
+  console.log('报价 UI 通过：方案确认门禁（未确认/已失效禁用确认）、多项费用增删与合计、居中 Excel 预览、冻结草稿、先确认后按报价 ID 下载快照、单独确认不导出、确认失败不导出、导出失败仅重试下载、取消与失败保留、窄屏可用、已确认按 ID 直接下载与核对失败回退、本地参考价、公共销售价、缺价提示。全部 API 模拟。')
 } catch (failure) {
   throw failure
 } finally {

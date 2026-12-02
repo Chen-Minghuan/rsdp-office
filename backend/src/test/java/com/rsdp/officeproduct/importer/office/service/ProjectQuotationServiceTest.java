@@ -547,7 +547,7 @@ class ProjectQuotationServiceTest {
             .thenReturn(Map.of("V-DESK", new BigDecimal("1280.00")));
         ProjectQuotationService service = service();
         var quoteLine = confirmLine("V-DESK", 2, "1300");
-        quoteLine.setExpectedDisplayPrice(new BigDecimal("1280.00"));
+        quoteLine.setExpectedDisplayPrice(new BigDecimal("1600.00"));
         ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50", List.of(quoteLine));
 
         ProjectQuotationRecordDto first = service.confirm(PROJECT_ID, request);
@@ -588,6 +588,29 @@ class ProjectQuotationServiceTest {
         ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
             List.of(confirmLine("V-DESK", 2, "300")));
         Stored stored = confirmAndCapture(service, request);
+        stubStored(stored);
+        clearInvocations(quotationMapper, quotationLineMapper, auditService);
+
+        ProjectQuotationRecordDto repeated = service.confirm(PROJECT_ID, request);
+
+        assertEquals(stored.quotation().getQuotationId(), repeated.getQuotationId());
+        assertEquals(stored.quotation().getRevision(), repeated.getRevision());
+        assertEquals(stored.quotation().getCreatedAt(), repeated.getCreatedAt());
+        verify(quotationMapper, never()).insert(any(OfficeQuotation.class));
+        verify(quotationMapper, never()).update(any(OfficeQuotation.class), any());
+        verifyNoInteractions(auditService);
+    }
+
+    @Test
+    void preciseCoefficientSurvivesPersistedScaleOnRepeatConfirm() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.23456", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        Stored stored = confirmAndCapture(service, request);
+        // 落库列 numeric(12,4)：插入前已规范化，回读与草稿重建口径一致。
+        assertAmount("1.2346", stored.quotation().getPricingValue());
+        stored.quotation().setPricingValue(new BigDecimal("1.2346"));
         stubStored(stored);
         clearInvocations(quotationMapper, quotationLineMapper, auditService);
 

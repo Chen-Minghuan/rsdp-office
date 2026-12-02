@@ -74,6 +74,14 @@ public class OfficeQuotationController {
         writeWorkbook(record, workbookBuilder.build(record, record.getPricingMode() != null), response);
     }
 
+    /** 按报价 ID 导出已保存的报价快照：不实时重算，商品调价或下架后仍可下载。 */
+    @GetMapping("/{quotationId}/export")
+    public void exportById(@PathVariable String projectId, @PathVariable String quotationId,
+                           HttpServletResponse response) throws IOException {
+        ProjectQuotationRecordDto record = quotationService.forExportById(projectId, quotationId);
+        writeWorkbook(record, workbookBuilder.build(record, record.getPricingMode() != null), response);
+    }
+
     private void writeWorkbook(ProjectQuotationRecordDto record, byte[] workbook, HttpServletResponse response) throws IOException {
         String fileName = URLEncoder.encode(record.getProjectName() + "-报价单.xlsx", StandardCharsets.UTF_8)
             .replace("+", "%20");
