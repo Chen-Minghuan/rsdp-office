@@ -3,7 +3,10 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 
+import java.awt.geom.Area;
 import java.awt.geom.Line2D;
+import java.awt.geom.Path2D;
+import java.awt.geom.PathIterator;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -11,6 +14,10 @@ import java.util.Set;
 
 /** Gate the legacy workspace's layout stage against the submitted design geometry. */
 public final class OfficeCanvasReviewPolicy {
+    /** 跨空间重叠相对容差：与前端 review.ts CROSS_ZONE_OVERLAP_TOLERANCE_* 保持一致。 */
+    private static final double CROSS_ZONE_OVERLAP_TOLERANCE_RATIO = 0.01;
+    private static final double CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2 = 0.01;
+
     private OfficeCanvasReviewPolicy() {}
 
     public static void requireLayoutReady(JsonNode objects, String designZoneId) {
@@ -68,5 +75,75 @@ public final class OfficeCanvasReviewPolicy {
             }
         }
         if (Math.abs(signedArea) / 2 <= 1) throw new BusinessException("空间面积无效");
+    }
+
+    /**
+     * 复核签发链路：当前空间与同一画布内其他空间的面积重叠超过容差时拒绝签发。
+     * 容差 = max(0.01 mm², 较小空间面积 × 1%)——图纸相邻空间（会议室与隔壁办公室、开放区与前台）
+     * 常因识别精度/取整/墙厚产生细小重叠带，落入容差范围视为可接受接触，不阻断复核。
+     * 共用边/接触（零面积交集）始终合法。凹形缺口内放另一空间保持允许。
+     * 仅在复核签发（单个/一键）调用；排版模式内的保存由 requireLayoutReady 负责。
+     */
+    public static void requireZoneNoOverlapWithOthers(JsonNode zone, JsonNode objects) {
+        if (objects == null || !objects.isArray()) return;
+        String selfId = zone.path("id").asText();
+        Area self = areaOf(zone.path("polygon"));
+        if (self == null) return;
+        double selfArea = polygonArea(self);
+        for (JsonNode other : objects) {
+            if (!"zone".equals(other.path("kind").asText())) continue;
+            if (selfId.equals(other.path("id").asText())) continue;
+            Area otherArea = areaOf(other.path("polygon"));
+            if (otherArea == null) continue;
+            if (!self.getBounds2D().intersects(otherArea.getBounds2D())) continue;
+            Area intersection = new Area(self);
+            intersection.intersect(otherArea);
+            if (intersection.isEmpty()) continue;
+            double intersectionArea = polygonArea(intersection);
+            if (intersectionArea <= CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2) continue;
+            double minArea = Math.min(selfArea, polygonArea(otherArea));
+            double threshold = Math.max(CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2, minArea * CROSS_ZONE_OVERLAP_TOLERANCE_RATIO);
+            if (intersectionArea > threshold) {
+                String name = other.path("name").asText("").trim();
+                if (name.isBlank()) name = other.path("id").asText();
+                throw new BusinessException("与「" + name + "」边界重叠，请复核");
+            }
+        }
+    }
+
+    private static Area areaOf(JsonNode polygon) {
+        if (!polygon.isArray() || polygon.size() < 3) return null;
+        Path2D.Double path = new Path2D.Double();
+        for (int i = 0; i < polygon.size(); i++) {
+            JsonNode point = polygon.get(i);
+            if (!point.isArray() || point.size() != 2 || !point.get(0).isNumber() || !point.get(1).isNumber()) return null;
+            double x = point.get(0).asDouble(), y = point.get(1).asDouble();
+            if (!Double.isFinite(x) || !Double.isFinite(y)) return null;
+            if (i == 0) path.moveTo(x, y); else path.lineTo(x, y);
+        }
+        path.closePath();
+        return new Area(path);
+    }
+
+    /** 与 OfficeLayoutValidationPolicy.polygonArea 等价：布尔运算留下的接触毛刺按零面积过滤。 */
+    private static double polygonArea(Area area) {
+        double sum = 0;
+        double firstX = 0, firstY = 0, x = 0, y = 0;
+        double[] point = new double[6];
+        for (PathIterator iterator = area.getPathIterator(null); !iterator.isDone(); iterator.next()) {
+            switch (iterator.currentSegment(point)) {
+                case PathIterator.SEG_MOVETO -> {
+                    firstX = x = point[0];
+                    firstY = y = point[1];
+                }
+                case PathIterator.SEG_LINETO -> {
+                    sum += (x - firstX) * (point[1] - firstY) - (point[0] - firstX) * (y - firstY);
+                    x = point[0];
+                    y = point[1];
+                }
+                default -> { }
+            }
+        }
+        return Math.abs(sum) / 2;
     }
 }

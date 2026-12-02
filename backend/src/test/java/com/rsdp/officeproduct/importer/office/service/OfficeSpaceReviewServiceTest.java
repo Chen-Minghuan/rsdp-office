@@ -252,6 +252,60 @@ class OfficeSpaceReviewServiceTest {
         assertTrue(saved.path("reviewConfirmation").isMissingNode());
     }
 
+    @Test void confirmRejectsZoneOverlappingAnotherZone() {
+        seedCanvas("[" + zone("Z1", 0) + "," + zone("Z2", 2000) + "]", 3);
+        BusinessException error = assertThrows(BusinessException.class, () -> reviewService.confirm("F1", "Z1", base(3)));
+        assertTrue(error.getMessage().contains("边界重叠"), error.getMessage());
+        assertEquals(1, canvases.size());
+    }
+
+    @Test void confirmAllReportsOverlappingZonesAsFailures() {
+        seedCanvas("[" + zone("Z1", 0) + "," + zone("Z2", 2000) + "," + zone("Z3", 20000) + "]", 3);
+        var result = reviewService.confirmAll("F1", base(3));
+        assertEquals(4, result.getCanvasRevision(), "Z3 确认成功，产生一个新修订");
+        assertEquals(1, result.getConfirmed().size());
+        assertEquals("Z3", result.getConfirmed().get(0).getSpaceId());
+        assertEquals(2, result.getFailed().size());
+        assertTrue(result.getFailed().stream().allMatch(item -> item.getReason().contains("边界重叠")));
+    }
+
+    @Test void confirmAllowsAdjacentZonesSharingAnEdge() {
+        // Z1 占 (0,0,4000,3000)，Z2 占 (4000,0,8000,3000)：共用 x=4000 边，零面积交集，不算重叠。
+        String adjacent = """
+            {"id":"Z2","kind":"zone","x":4000,"y":0,"w":4000,"h":3000,"name":"相邻空间","zoneType":"MEETING_ROOM",
+             "reviewUnit":"mm","polygon":[[4000,0],[8000,0],[8000,3000],[4000,3000]]}
+            """;
+        seedCanvas("[" + zone("Z1", 0) + "," + adjacent + "]", 3);
+        var result = reviewService.confirmAll("F1", base(3));
+        assertEquals(0, result.getFailed().size());
+        assertEquals(2, result.getConfirmed().size());
+    }
+
+    @Test void confirmAllowsTinyOverlapWithinTolerance() {
+        // Z1 (0,0,4000,3000)，Z2 (3990,0,7990,3000)：重叠带 10mm × 3000mm = 30,000 mm²，
+        // Z1 面积 12,000,000 mm²，占比 0.25% < 1% 容差 → 视为可接受接触，复核通过。
+        String tiny = """
+            {"id":"Z2","kind":"zone","x":3990,"y":0,"w":4000,"h":3000,"name":"隔壁","zoneType":"MEETING_ROOM",
+             "reviewUnit":"mm","polygon":[[3990,0],[7990,0],[7990,3000],[3990,3000]]}
+            """;
+        seedCanvas("[" + zone("Z1", 0) + "," + tiny + "]", 3);
+        var result = reviewService.confirmAll("F1", base(3));
+        assertEquals(0, result.getFailed().size(), "0.25% 微重叠在容差内");
+        assertEquals(2, result.getConfirmed().size());
+    }
+
+    @Test void confirmRejectsOverlapBeyondTolerance() {
+        // Z1 (0,0,4000,3000)，Z2 (3900,0,7900,3000)：重叠带 100mm × 3000mm = 300,000 mm²，
+        // 占 Z1 面积 12,000,000 mm² 的 2.5% > 1% 容差 → 复核签发拒绝。
+        String over = """
+            {"id":"Z2","kind":"zone","x":3900,"y":0,"w":4000,"h":3000,"name":"隔壁","zoneType":"MEETING_ROOM",
+             "reviewUnit":"mm","polygon":[[3900,0],[7900,0],[7900,3000],[3900,3000]]}
+            """;
+        seedCanvas("[" + zone("Z1", 0) + "," + over + "]", 3);
+        BusinessException error = assertThrows(BusinessException.class, () -> reviewService.confirm("F1", "Z1", base(3)));
+        assertTrue(error.getMessage().contains("边界重叠"), error.getMessage());
+    }
+
     @Test void saveCanvasMarksStaleOnGeometryChangeAndKeepsNameOnlyChange() throws Exception {
         seedCanvas("[" + zone("Z1", 0) + "]", 3);
         reviewService.confirm("F1", "Z1", base(3));
