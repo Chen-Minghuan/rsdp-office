@@ -54,6 +54,7 @@ public class OfficeSpaceReviewService {
             throw new BusinessException("空间不存在或已被删除");
         }
         OfficeCanvasReviewPolicy.requireZoneValid(target);
+        OfficeCanvasReviewPolicy.requireZoneNoOverlapWithOthers(target, objects);
 
         JsonNode snapshot = OfficeSpaceReviewSupport.snapshot(objectMapper, target);
         JsonNode existing = target.path("reviewConfirmation");
@@ -111,6 +112,7 @@ public class OfficeSpaceReviewService {
             }
             try {
                 OfficeCanvasReviewPolicy.requireZoneValid(zone);
+                OfficeCanvasReviewPolicy.requireZoneNoOverlapWithOthers(zone, objects);
             } catch (BusinessException invalid) {
                 SpaceReviewConfirmAllResult.Failure failure = new SpaceReviewConfirmAllResult.Failure();
                 failure.setSpaceId(spaceId);
