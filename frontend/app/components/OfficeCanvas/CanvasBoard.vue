@@ -84,6 +84,7 @@ const worldBounds = computed(() => {
 })
 
 const hintText = computed(() => {
+  if (rotateProblem.value) return rotateProblem.value
   if (placing.value) return placementMessage.value || placementProblem.value || '点击空间内逐件放置 · 空格旋转 · Esc 或右键结束'
   if (moveProblem.value) return moveProblem.value
   if (deleteFeedback.value) return deleteFeedback.value
@@ -613,12 +614,54 @@ const selectedFurnitureIds = defineModel<string[]>('selectedFurnitureIds', { def
 const selectedChannelId = ref<string | null>(null)
 const selectedFurnitureItems = computed(() => furniture.value.filter(item => selectedFurnitureIds.value.includes(item.id)))
 const moveProblem = ref('')
+/** 任意角度旋转：输入即渲染层预览；Enter 或焦点离开输入框（点击画布/切换选中/其他操作）自动落库；仅 Esc 放弃。 */
+const rotateAngle = ref<number | ''>(45)
+const rotatePreview = ref<{ ids: string[]; scope: string } | null>(null)
+const rotateScope = computed(() => JSON.stringify([store.workspaceId, store.designZoneId, store.schemeToken]))
+watch(rotateScope, discardRotatePreview)
+watch(selectedFurnitureIds, () => commitRotateSelection())
+const rotatePreviewAngle = computed(() => rotatePreview.value?.scope === rotateScope.value && rotatePreview.value.ids.length && typeof rotateAngle.value === 'number' && Number.isFinite(rotateAngle.value) && rotateAngle.value ? rotateAngle.value : null)
 function rotatePreviewItem(item: FurnitureObject) {
   const sizePreview = props.sizeRotationPreview
   if (sizePreview?.id === item.id && Number.isFinite(sizePreview.angle)) {
     return { ...item, rotation: ((item.rotation + sizePreview.angle) % 360 + 360) % 360 }
   }
-  return item
+  return rotatePreviewAngle.value !== null && rotatePreview.value?.ids.includes(item.id)
+    ? { ...item, rotation: ((item.rotation + rotatePreviewAngle.value) % 360 + 360) % 360 }
+    : item
+}
+/** 旋转校验失败原因（越界/重叠等），显示在画布提示栏。 */
+const rotateProblem = ref('')
+function onRotateAngleInput() {
+  rotateProblem.value = ''
+  if (!rotatePreview.value) rotatePreview.value = { ids: [...selectedFurnitureIds.value], scope: rotateScope.value }
+}
+function discardRotatePreview() {
+  if (rotatePreview.value) rotateAngle.value = ''
+  rotatePreview.value = null
+  rotateProblem.value = ''
+}
+/** 有待应用的预览时按输入角度落库（快照输入时的选中集）；校验失败保留选中并在画布提示栏显示原因。Enter 提交成功时取消选中，让用户看到应用后的成品状态。 */
+function commitRotateSelection(deselect = false) {
+  const draft = rotatePreview.value
+  if (!draft?.ids.length) return
+  rotatePreview.value = null
+  if (draft.scope !== rotateScope.value || mode.value !== 'design' || !store.designZoneId) {
+    rotateAngle.value = ''
+    return
+  }
+  const result = store.rotateFurnitureGroup(draft.ids, store.designZoneId, Number(rotateAngle.value))
+  if (result && !result.startsWith('已旋转')) {
+    rotateAngle.value = ''
+    rotateProblem.value = result
+    return
+  }
+  rotateProblem.value = ''
+  moveProblem.value = result || ''
+  if (deselect) {
+    selectedFurnitureIds.value = []
+    selectedId.value = null
+  }
 }
 const referenceFeedback = ref('')
 watch(() => activeReference.value?.zoneId, () => {
@@ -705,7 +748,13 @@ function deleteSelection() {
 function rotateSelection() {
   if (activeReference.value) { rotateReferenceSelection(activeReference.value); return }
   if (mode.value !== 'design' || !store.designZoneId || !selectedFurnitureIds.value.length) return
+  rotateProblem.value = ''
   moveProblem.value = store.rotateFurnitureGroup(selectedFurnitureIds.value, store.designZoneId) || ''
+}
+
+function mirrorSelection() {
+  if (mode.value !== 'design' || !store.designZoneId || !selectedFurnitureIds.value.length) return
+  moveProblem.value = store.mirrorFurnitureGroup(selectedFurnitureIds.value, store.designZoneId) || ''
 }
 
 function chooseTool(t: string) {
@@ -1154,6 +1203,7 @@ function onFurnitureContextMenu(f: FurnitureObject, event: MouseEvent) {
 
 function onPointerDown(e: PointerEvent) {
   if (e.button !== 0 || !canvasWindow.value) return
+  commitRotateSelection()
   if (tool.value === 'pan' || drag.value?.mode === 'pan') return
   const target = e.target as HTMLElement
   const hit = target.closest('.board-element') as HTMLElement | null
@@ -1738,6 +1788,7 @@ function onKeydown(e: KeyboardEvent) {
   }
   if (e.key === 'Escape') {
     store.cancelFurniturePlacement()
+    discardRotatePreview()
     if (sketchPoints.value.length) { sketchPoints.value = []; sketchHover.value = null; return }
     selectedId.value = null
     selectedFurnitureIds.value = []
@@ -2405,6 +2456,12 @@ function furnitureProduct(o: FurnitureObject) {
         </div>
         <div v-if="(selectedFurnitureItems.length || selectedReference) && !placing && !activeReference?.placement" class="pointer-events-auto ml-auto flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-line bg-white/95 px-2 py-1.5 shadow-sm" @pointerdown.stop>
           <span class="max-w-28 truncate text-xs">{{ selectedReference?.label || (selectedFurnitureItems.length === 1 ? (selectedFurniture?.label || '已选家具模块') : `已选 ${selectedFurnitureItems.length} 件模块`) }}</span>
+          <button class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="旋转 90°（空格）" data-testid="rotate-selection" @click.stop="rotateSelection">旋转 90°</button>
+          <form v-if="!selectedReference" class="flex flex-none items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
+            旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="家具旋转角度（度，顺时针为正）" class="w-14 rounded border border-line px-1 py-0.5 text-xs" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotateSelection(true)" @keydown.esc.prevent="discardRotatePreview" @blur="commitRotateSelection()"><span>°</span>
+          </form>
+          <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="水平镜像" data-testid="mirror-selection" @click.stop="mirrorSelection">水平镜像</button>
+          <button class="flex-none rounded-lg px-2 py-1 text-xs text-red-600 hover:bg-red-50" title="Delete / Backspace" @click.stop="deleteSelection">删除选中模块</button>
         </div>
       </div>
       <div class="flex items-start gap-1.5">
@@ -2466,7 +2523,7 @@ function furnitureProduct(o: FurnitureObject) {
             </ul>
             <p v-if="overlaps.length > 12" class="mt-1 text-[10px]">先显示前 12 对，调整后自动更新。</p>
           </details>
-          <div :role="placing || deleteFeedback ? 'status' : undefined" class="border-line text-[#79736d] ml-auto max-w-[min(340px,100%)] bg-white/95 border rounded-lg px-3 py-2 text-[11px] shadow-sm">
+          <div :role="rotateProblem ? 'alert' : placing || deleteFeedback ? 'status' : undefined" :data-testid="rotateProblem ? 'rotate-commit-problem' : undefined" :class="rotateProblem ? 'border-red-200 text-red-700' : 'border-line text-[#79736d]'" class="ml-auto max-w-[min(340px,100%)] bg-white/95 border rounded-lg px-3 py-2 text-[11px] shadow-sm">
             {{ hintText }}
           </div>
         </div>
