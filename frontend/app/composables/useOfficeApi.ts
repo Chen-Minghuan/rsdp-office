@@ -466,6 +466,15 @@ export function useOfficeApi() {
     return request<CatalogBrowseFacets>('GET', `/api/v1/products/browse/facets?${query}`)
   }
 
+  function browseProductSuggestions(options: { search: string, category?: string, color?: string, limit?: number }) {
+    const query = new URLSearchParams()
+    if (options.search.trim()) query.set('search', options.search.trim())
+    if (options.category) query.set('category', options.category)
+    if (options.color) query.set('color', options.color)
+    query.set('limit', String(options.limit ?? 8))
+    return request<string[]>('GET', `/api/v1/products/browse/suggestions?${query}`)
+  }
+
   async function loadFavoriteFolders(rspuId?: string): Promise<FavoriteFolder[]> {
     const query = rspuId ? `?rspuId=${encodeURIComponent(rspuId)}` : ''
     return await request<FavoriteFolder[]>('GET', `/api/v1/office/favorites/folders${query}`)
@@ -688,6 +697,7 @@ export function useOfficeApi() {
     browseProductCatalog,
     startCatalogSmartSearch,
     browseProductFacets,
+    browseProductSuggestions,
     loadCatalogCapabilities,
     loadFavoriteFolders,
     createFavoriteFolder,
