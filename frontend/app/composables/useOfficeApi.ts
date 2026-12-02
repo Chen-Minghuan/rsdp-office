@@ -1,6 +1,6 @@
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
 import type { LayoutReferenceMark } from '~/types/layoutPlanning'
-import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ConfirmQuotationRequest } from '~/types/office'
+import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
 import { FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
@@ -379,10 +379,21 @@ export function useOfficeApi() {
     return await request<ProjectQuotationRecord>('POST', `/api/v1/office/projects/${projectId}/quotation/confirm`, payload)
   }
 
-  /** 导出当前编辑稿；业务错误可能以 JSON 返回，不能误保存为 Excel。 */
-  async function exportProjectQuotation(projectId: string, payload: ConfirmQuotationRequest): Promise<Blob> {
-    const blob = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${projectId}/quotation/export`), {
-      method: 'POST', body: payload, credentials: 'include', responseType: 'blob',
+  /** 核对草稿是否已与最近一次确认报价完全一致；只读，不落库。 */
+  async function matchProjectQuotation(projectId: string, payload: ConfirmQuotationRequest): Promise<ProjectQuotationMatch> {
+    return await request<ProjectQuotationMatch>(
+      'POST',
+      `/api/v1/office/projects/${projectId}/quotation/confirmed-match`,
+      payload,
+      undefined,
+      15_000,
+    )
+  }
+
+  async function exportQuotation(path: string, draft?: ConfirmQuotationRequest): Promise<Blob> {
+    const blob = await $fetch<Blob>(apiUrl(path), {
+      ...(draft ? { method: 'POST', body: draft } : {}),
+      credentials: 'include', responseType: 'blob',
     })
     if (blob.type.includes('application/json')) {
       const result = JSON.parse(await blob.text()) as ApiResponse<unknown>
@@ -391,15 +402,16 @@ export function useOfficeApi() {
     return blob
   }
 
-  async function exportLatestProjectQuotation(projectId: string): Promise<Blob> {
-    const blob = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${encodeURIComponent(projectId)}/quotation/latest/export`), {
-      credentials: 'include', responseType: 'blob',
-    })
-    if (blob.type.includes('application/json')) {
-      const result = JSON.parse(await blob.text()) as ApiResponse<unknown>
-      throw new Error(result.message || '报价导出失败')
-    }
-    return blob
+  function exportProjectQuotation(projectId: string, draft: ConfirmQuotationRequest): Promise<Blob> {
+    return exportQuotation(`/api/v1/office/projects/${encodeURIComponent(projectId)}/quotation/export`, draft)
+  }
+
+  function exportConfirmedProjectQuotation(projectId: string, quotationId: string): Promise<Blob> {
+    return exportQuotation(`/api/v1/office/projects/${encodeURIComponent(projectId)}/quotation/${encodeURIComponent(quotationId)}/export`)
+  }
+
+  function exportLatestProjectQuotation(projectId: string): Promise<Blob> {
+    return exportQuotation(`/api/v1/office/projects/${encodeURIComponent(projectId)}/quotation/latest/export`)
   }
 
   /** 最近一次确认的报价单；没有确认记录时返回 null。 */
@@ -687,7 +699,9 @@ export function useOfficeApi() {
     exportProposal,
       previewProjectQuotation,
     confirmProjectQuotation,
+    matchProjectQuotation,
     exportProjectQuotation,
+    exportConfirmedProjectQuotation,
     exportLatestProjectQuotation,
     latestProjectQuotation,
     latestProjectQuotationRecord,
