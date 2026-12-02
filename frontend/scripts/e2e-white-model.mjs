@@ -188,8 +188,16 @@ try {
   assert.notDeepEqual(await project('seat:A'), chairBeforeRotate, '配椅随同一工位旋转')
 
   // 替换模块：复用 store.replaceFurnitureModule（保留 ID/中心/旋转，清除旧选品）
+  const beforeReplace = await readObject('A')
   await page.getByTestId('white-model-template').selectOption('desk-manager')
   const replacedA = await readObject('A')
+  assert.equal(replacedA.id, beforeReplace.id, '替换模块应保留家具 ID')
+  assert.deepEqual(
+    [replacedA.x + replacedA.w / 2, replacedA.y + replacedA.h / 2],
+    [beforeReplace.x + beforeReplace.w / 2, beforeReplace.y + beforeReplace.h / 2],
+    '替换模块应保持家具中心位置',
+  )
+  assert.equal(replacedA.rotation, beforeReplace.rotation, '替换模块应保持家具朝向')
   assert.deepEqual([replacedA.w, replacedA.h], [1400, 600], '替换模块应同步宽深')
   assert.equal(replacedA.furnitureTemplateId, 'desk-manager')
   assert.equal(replacedA.productId, '', '替换模块应清除旧商品绑定')

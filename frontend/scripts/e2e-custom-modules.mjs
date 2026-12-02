@@ -238,7 +238,7 @@ try {
   const executiveChair = (await placed()).find(item => item.furnitureTemplateId === 'chair-executive')
   assert.equal(executiveChair.heightMm, 1200)
   assert.equal(await deskBoard.locator('[data-id="' + executiveChair.id + '"] [data-chair-glyph="chair-executive"]').count(), 1)
-  await page.locator(`[data-furniture-id="${executiveChair.id}"]`).click()
+  await deskBoard.locator(`[data-id="${executiveChair.id}"]`).click()
   await expectCatalogCategory('座椅')
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '撤销', exact: true }).click()

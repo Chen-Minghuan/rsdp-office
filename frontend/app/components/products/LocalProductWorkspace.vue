@@ -15,6 +15,17 @@ const busy = ref(false)
 const page = ref(1)
 const hasMore = ref(false)
 const search = ref('')
+const submittedSearch = ref('')
+const {
+  items: suggestionItems,
+  open: suggestionsOpen,
+  activeIndex: suggestionIndex,
+  schedule: scheduleSuggestions,
+  close: closeSuggestions,
+  reset: resetSuggestions,
+  move: moveSuggestion,
+  current: currentSuggestion,
+} = useCatalogSearchSuggestions()
 const mode = ref<'list' | 'edit' | 'excel'>('list')
 const error = ref('')
 const listError = ref('')
@@ -62,14 +73,42 @@ onMounted(async () => {
   else if (route.query.view === 'import' && canWrite.value) showExcel()
 })
 
-watch(search, (_, _old, onCleanup) => {
-  // Invalidate the previous query during the debounce as well.
-  listRequest++
-  loading.value = true
-  const timeout = setTimeout(() => { void load(1) }, 180)
-  onCleanup(() => clearTimeout(timeout))
-})
-onBeforeUnmount(() => { listRequest++; capacityRequest++ })
+watch(search, (value) => {
+  if (!value.trim()) {
+    resetSuggestions()
+    return
+  }
+  scheduleSuggestions(value)
+}, { flush: 'sync' })
+onBeforeUnmount(() => { listRequest++; capacityRequest++; resetSuggestions() })
+
+function submitSearch() {
+  submittedSearch.value = search.value.trim()
+  resetSuggestions()
+  void load(1)
+}
+
+function selectSuggestion(value: string) {
+  search.value = value
+  submitSearch()
+}
+
+function submitActiveSuggestion() {
+  const value = currentSuggestion()
+  if (value) selectSuggestion(value)
+  else submitSearch()
+}
+
+function handleSearchEnter(event: KeyboardEvent) {
+  if (event.isComposing) return
+  event.preventDefault()
+  submitActiveSuggestion()
+}
+
+function focusSuggestions() {
+  if (!search.value.trim()) return
+  scheduleSuggestions(search.value)
+}
 
 async function refreshCapacity() {
   const request = ++capacityRequest
@@ -94,7 +133,7 @@ async function load(next = page.value) {
   loading.value = true
   listError.value = ''
   try {
-    const data = await api.listLocalProducts(next, search.value.trim())
+    const data = await api.listLocalProducts(next, submittedSearch.value)
     if (request !== listRequest) return
     rows.value = data.products
     page.value = next
@@ -365,15 +404,23 @@ async function importTemplate() {
       <p v-if="error" role="alert" class="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{{ error }}</p>
 
       <section v-if="mode === 'list'" class="min-w-0" aria-label="本地商品列表">
-        <form class="border-b-[3px] border-accent pb-3" role="search" @submit.prevent>
-          <label class="grid max-w-md gap-1 text-xs font-medium text-neutral-700">
-            搜索商品
-            <span class="relative block">
-              <AppIcon name="search" size="4" class="absolute left-3 top-3 text-muted" />
-              <input v-model="search" type="search" maxlength="120" placeholder="商品名称、厂内型号"
-                class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm">
-            </span>
-          </label>
+        <form class="border-b-[3px] border-accent pb-3" role="search" @submit.prevent="submitSearch">
+          <div class="grid max-w-md gap-1">
+            <label for="local-product-search" class="text-xs font-medium text-neutral-700">搜索商品</label>
+            <div class="flex min-w-0 gap-1">
+              <span class="relative block min-w-0 flex-1">
+                <AppIcon name="search" size="4" class="absolute left-3 top-3 text-muted" />
+                <input id="local-product-search" v-model="search" type="search" maxlength="120" placeholder="商品名称、厂内型号、厂内编码"
+                  aria-autocomplete="list" aria-controls="catalog-suggestions" :aria-expanded="suggestionsOpen" class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm outline-none focus:border-accent"
+                  @focus="focusSuggestions" @blur="closeSuggestions" @keydown.enter="handleSearchEnter"
+                  @keydown.down.prevent="moveSuggestion(1)" @keydown.up.prevent="moveSuggestion(-1)"
+                  @keydown.esc="closeSuggestions">
+                <CatalogSearchSuggestions :items="suggestionItems" :open="suggestionsOpen"
+                  :active-index="suggestionIndex" :query="search" @select="selectSuggestion" @highlight="suggestionIndex = $event" />
+              </span>
+              <button type="submit" class="rounded-lg bg-bronze-dark px-4 py-2.5 text-sm font-semibold text-white">搜索</button>
+            </div>
+          </div>
         </form>
         <p v-if="loading" role="status" class="p-5 text-sm text-muted">加载中…</p>
         <div v-else-if="listError" class="flex flex-wrap items-center gap-3 p-5 text-sm" role="alert">
@@ -381,7 +428,7 @@ async function importTemplate() {
           <button type="button" :class="secondary" @click="load(1)">重新加载</button>
         </div>
         <p v-else-if="!rows.length" class="p-5 text-sm text-muted">
-          {{ search.trim() ? '没有找到匹配的本地商品' : '当前工作区暂无本地商品' }}
+          {{ submittedSearch ? '没有找到匹配的本地商品' : '当前工作区暂无本地商品' }}
         </p>
         <ProductCatalogGrid v-else>
           <ProductCatalogTile v-for="row in rows" :key="row.id" :name="row.name"

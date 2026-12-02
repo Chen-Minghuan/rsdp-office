@@ -76,6 +76,7 @@ public class SchemaInitializer {
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261123_office_project_favorites.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261124_office_product_scheme.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261124_office_local_products.sql"));
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261201_office_local_product_trgm.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261125_office_local_product_images.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261127_office_local_variant_reference_price.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261125_office_product_import_history.sql"));

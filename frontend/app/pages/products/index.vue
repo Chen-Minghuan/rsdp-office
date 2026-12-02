@@ -49,6 +49,16 @@ const smartError = ref('')
 const referenceInput = ref<HTMLInputElement | null>(null)
 const searchId = computed(() => smartSearch.value?.searchId ?? '')
 const effectiveKeyword = computed(() => searchId.value ? '' : submittedSearch.value)
+const {
+  items: suggestionItems,
+  open: suggestionsOpen,
+  activeIndex: suggestionIndex,
+  schedule: scheduleSuggestions,
+  close: closeSuggestions,
+  reset: resetSuggestions,
+  move: moveSuggestion,
+  current: currentSuggestion,
+} = useCatalogSearchSuggestions()
 let smartRequest = 0
 const category = ref('')
 const color = ref('')
@@ -83,6 +93,7 @@ const {
   category: selectionCategory,
   ensureCanvas: ensureSelectionCanvas,
   productLinkQuery,
+  setCategoryFilter,
   selectSlot: selectSelectionSlot,
   backToScheme,
 } = useCatalogSelection()
@@ -124,12 +135,13 @@ function selectionCategoryOption(requested: string) {
 }
 
 const selectionCategoryFallback = ref('')
-function applySelectionFilters(slot: CatalogSelectionSlot | null = selectionActiveSlot.value) {
-  const requested = slot?.category || selectionCategory.value
+function applySelectionFilters(requested = selectionCategory.value, fallbackLabel = requested) {
   const option = requested ? selectionCategoryOption(requested) : null
   category.value = option?.value || ''
   search.value = ''
-  selectionCategoryFallback.value = requested && !option ? slot?.label || requested : ''
+  submittedSearch.value = ''
+  clearSmartSearch()
+  selectionCategoryFallback.value = requested && !option ? fallbackLabel : ''
 }
 
 const selectionSlotKey = computed(() => selectionActiveSlot.value?.key || '')
@@ -140,27 +152,31 @@ watch([categories, selectionSlotKey, selectionActive], () => {
     selectionCategoryFallback.value = ''
     return
   }
-  // 画布尚未加载时先按 URL 中的品类预筛选，槽位就绪后再按槽位校正。
+  // 分类以 URL 为准：从产品选型进入时 URL 已带槽位品类；用户清空后不再从槽位恢复。
   if (!selectionSlotKey.value) {
     if (appliedSelectionSlot) return
-    applySelectionFilters(null)
-    if (!selectionCategory.value || selectionCategoryOption(selectionCategory.value)) appliedSelectionSlot = 'query'
+    applySelectionFilters()
+    if (catalogFacets.value) appliedSelectionSlot = 'query'
     return
   }
   if (appliedSelectionSlot === selectionSlotKey.value) return
   applySelectionFilters()
-  const requested = selectionCategory.value
-  if (!requested || selectionCategoryOption(requested)) appliedSelectionSlot = selectionSlotKey.value
+  if (catalogFacets.value) appliedSelectionSlot = selectionSlotKey.value
 }, { immediate: true })
+
+function syncCategoryFilter() {
+  if (!selectionActive.value) return
+  void setCategoryFilter(category.value)
+}
 
 /** 单击槽位立即切换筛选，同时把目标写回 URL 供详情页继续选品。 */
 function handleSelectionSlot(slot: CatalogSelectionSlot) {
   appliedSelectionSlot = slot.key
-  applySelectionFilters(slot)
+  applySelectionFilters(slot.category || '', slot.label)
   void selectSelectionSlot(slot)
 }
 
-const filtersApplied = computed(() => !!(search.value || category.value || color.value || smartSearch.value) || countProductFilters(appliedFilters.value) > 0)
+const filtersApplied = computed(() => !!(submittedSearch.value || category.value || color.value || smartSearch.value) || countProductFilters(appliedFilters.value) > 0)
 
 function clearSmartSearch() {
   smartRequest++
@@ -172,6 +188,7 @@ function clearSmartSearch() {
 function toggleDescriptionMode() {
   descriptionMode.value = !descriptionMode.value
   clearSmartSearch()
+  resetSuggestions()
 }
 
 function exitSmartSearch() {
@@ -198,6 +215,46 @@ async function startSmartSearch(source: string | File) {
 
 function submitDescription() {
   if (descriptionMode.value && description.value.trim()) void startSmartSearch(description.value.trim())
+}
+
+function submitKeyword() {
+  resetSuggestions()
+  const value = search.value.trim()
+  const refresh = submittedSearch.value === value && currentPage.value === 1
+  submittedSearch.value = value
+  currentPage.value = 1
+  pageInput.value = 1
+  if (refresh) {
+    void loadProducts()
+    void loadFacets()
+  }
+}
+
+function submitSearch() {
+  if (descriptionMode.value) submitDescription()
+  else submitKeyword()
+}
+
+function selectSuggestion(value: string) {
+  search.value = value
+  submitKeyword()
+}
+
+function submitActiveSuggestion() {
+  const value = currentSuggestion()
+  if (value) selectSuggestion(value)
+  else submitKeyword()
+}
+
+function handleSearchEnter(event: KeyboardEvent) {
+  if (event.isComposing) return
+  event.preventDefault()
+  submitActiveSuggestion()
+}
+
+function focusSuggestions() {
+  if (descriptionMode.value || advancedCount.value > 0 || !search.value.trim()) return
+  scheduleSuggestions(search.value, category.value, color.value)
 }
 
 function searchByReference(event: Event) {
@@ -257,13 +314,26 @@ const paginationItems = computed<Array<number | 'ellipsis'>>(() => {
   }
   return items
 })
-watch(search, (value, _, onCleanup) => {
+watch(search, (value) => {
   if (smartSearch.value || smartPending.value) clearSmartSearch()
-  const timeout = setTimeout(() => { submittedSearch.value = value.trim() }, 180)
-  onCleanup(() => clearTimeout(timeout))
-})
+  if (descriptionMode.value || advancedCount.value > 0) {
+    resetSuggestions()
+    return
+  }
+  if (!value.trim()) {
+    resetSuggestions()
+    return
+  }
+  scheduleSuggestions(value, category.value, color.value)
+}, { flush: 'sync' })
+watch(advancedCount, () => { if (advancedCount.value > 0) resetSuggestions() })
+watch(descriptionMode, value => { if (value) resetSuggestions() })
+watch([category, color], () => closeSuggestions())
 watch(smartScope, () => { clearSmartSearch() }, { flush: 'sync' })
-watch(currentPage, value => { pageInput.value = value })
+watch(currentPage, value => {
+  pageInput.value = value
+  closeSuggestions()
+})
 watch([effectiveKeyword, searchId, category, color, pageSize], () => {
   currentPage.value = 1
   pageInput.value = 1
@@ -481,6 +551,7 @@ function resetFilters() {
   category.value = ''
   color.value = ''
   pendingFilters = emptyProductFilters()
+  syncCategoryFilter()
   if (!queryChanged) void changeFilters(emptyProductFilters())
 }
 
@@ -686,7 +757,7 @@ onMounted(loadCatalogContext)
     </p>
     <div class="catalog-split" :class="{ 'advanced-open': advancedOpen }" :style="{ '--collection-width': `${collectionWidth}px` }">
       <section class="catalog-main min-w-0" aria-label="商品列表">
-        <form ref="filtersForm" class="catalog-filters grid items-end gap-2.5 border-b-[3px] border-accent pb-3" aria-label="商品筛选" @submit.prevent="submitDescription">
+        <form ref="filtersForm" class="catalog-filters grid items-end gap-2.5 border-b-[3px] border-accent pb-3" aria-label="商品筛选" @submit.prevent="submitSearch">
           <div class="filter-search grid min-w-0 gap-1">
             <div class="flex flex-wrap items-center justify-between gap-x-2 text-xs font-medium text-neutral-700">
               <label :for="descriptionMode ? 'catalog-description' : 'catalog-keyword'">{{ descriptionMode ? '商品描述' : '搜索商品' }}</label>
@@ -705,15 +776,19 @@ onMounted(loadCatalogContext)
               <span class="relative block min-w-0 flex-1">
                 <AppIcon name="search" size="4" class="absolute left-3 top-3 text-muted" />
                 <input v-if="descriptionMode" id="catalog-description" v-model="description" type="search" maxlength="120" aria-label="输入商品描述" placeholder="例如：浅木色、黑色细脚会议桌" class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm">
-                <input v-else id="catalog-keyword" v-model="search" type="search" maxlength="120" aria-label="搜索商品名称或编码" placeholder="商品名称、编码" class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm" :disabled="!statsAvailable && !smartSearch">
+                <input v-else id="catalog-keyword" v-model="search" type="search" maxlength="120" aria-label="搜索商品名称或编码" aria-autocomplete="list" aria-controls="catalog-suggestions" :aria-expanded="suggestionsOpen" placeholder="商品名称、编码" class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm outline-none focus:border-accent" :disabled="!statsAvailable && !smartSearch"
+                  @focus="focusSuggestions" @blur="closeSuggestions" @keydown.enter="handleSearchEnter"
+                  @keydown.down.prevent="moveSuggestion(1)" @keydown.up.prevent="moveSuggestion(-1)" @keydown.esc="closeSuggestions">
+                <CatalogSearchSuggestions v-if="!descriptionMode" :items="suggestionItems" :open="suggestionsOpen"
+                  :active-index="suggestionIndex" :query="search" @select="selectSuggestion" @highlight="suggestionIndex = $event" />
               </span>
-              <button v-if="descriptionMode" type="submit" class="border border-accent bg-white px-3 text-sm font-semibold text-accent-ink hover:bg-cream disabled:opacity-50"
-                :disabled="!description.trim() || smartPending">搜索</button>
+              <button type="submit" class="border border-accent bg-white px-3 text-sm font-semibold text-accent-ink hover:bg-cream disabled:opacity-50"
+                :disabled="descriptionMode && (!description.trim() || smartPending)">搜索</button>
             </div>
           </div>
           <label class="grid min-w-0 gap-1 text-xs font-medium text-neutral-700">
             产品分类
-            <select v-model="category" aria-label="筛选产品分类" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" :disabled="!statsAvailable || !catalogTotal">
+            <select v-model="category" aria-label="筛选产品分类" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" @change="syncCategoryFilter" :disabled="!statsAvailable || !catalogTotal">
               <option value="">全部分类</option>
               <option v-for="value in categories" :key="value.value" :value="value.value">{{ value.label }}</option>
             </select>

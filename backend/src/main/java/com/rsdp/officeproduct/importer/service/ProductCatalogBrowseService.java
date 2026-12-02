@@ -76,7 +76,7 @@ public class ProductCatalogBrowseService {
         String localCategory = category.startsWith(LOCAL_CATEGORY) ? category.substring(LOCAL_CATEGORY.length()) : "";
         boolean matchLocal = !smart && !category.startsWith(SHARED_CATEGORY) && !advancedActive;
         LocalCatalogReader.Counts localCounts = workspace == null ? new LocalCatalogReader.Counts(0, 0)
-            : matchLocal ? local.counts(workspace, keyword, localCategory, color) : local.counts(workspace, "", "", "");
+            : matchLocal ? local.browseCounts(workspace, keyword, localCategory, color) : local.counts(workspace, "", "", "");
         long localMatches = matchLocal ? localCounts.matching() : 0;
         long start = (page - 1L) * size;
         ProductFilter filter = advancedActive ? advanced.toFilter() : null;
@@ -92,9 +92,19 @@ public class ProductCatalogBrowseService {
         long localStart = localBefore(Math.min(start, total), localMatches, shared.total());
         int localLimit = (int) (localBefore(end, localMatches, shared.total()) - localStart);
         List<CatalogItem> localRows = localLimit > 0
-            ? local.rows(workspace, keyword, localCategory, color, localStart, localLimit) : List.of();
+            ? local.browseRows(workspace, keyword, localCategory, color, localStart, localLimit) : List.of();
         return new Page(total, localCounts.total() + shared.catalogTotal(), localCounts.total(),
             LocalProductService.canWrite(user), shared.unavailable(), merge(localRows, shared.rows(), start));
+    }
+
+    public List<String> suggestions(String search, String category, String color, int limit) {
+        OfficeUser user = users.currentUser();
+        String workspace = user == null ? null : user.getWorkspaceId();
+        if (workspace == null || category.startsWith(SHARED_CATEGORY)) return List.of();
+        String keyword = search == null ? "" : search.strip();
+        if (keyword.length() > 120) return List.of();
+        String localCategory = category.startsWith(LOCAL_CATEGORY) ? category.substring(LOCAL_CATEGORY.length()) : "";
+        return local.suggestions(workspace, keyword, localCategory, color, Math.min(Math.max(limit, 1), 20));
     }
 
     public CatalogSmartSearchService.Search startSearch(String description, MultipartFile image, String scope) {
