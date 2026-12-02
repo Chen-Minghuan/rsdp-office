@@ -106,14 +106,14 @@ PR/交付说明包含行为变化、验证结果和必要限制。沿用用户�
 | --- | --- |
 | `main` | 主分支。新任务从最新的主分支开始，改动经 PR 评审后由维护者合并。 |
 | `test` | 测试站发布分支。由维护者同步约定验证的提交，Jenkins 测试和构建通过后自动发布。 |
-| 任务分支 | 一个独立任务使用一个分支。建议用 `feat/<任务>`、`fix/<任务>` 或 `docs/<任务>`，可以加个人前缀，例如 `HHZ/feat/catalog-search`。任务名用小写英文和连字符，能看出具体改动。 |
+| 任务分支 | 一个独立任务使用一个分支。分支名用具体任务命名，例如 `catalog-search`。需要个人前缀时用 `<个人前缀>/<任务名>`，例如 `HHZ/catalog-search`。任务名用小写英文和连字符。 |
 
 先明确负责人、范围和验收方式。较大任务写入任务记录或 Issue，小改动可以在 PR 里补充说明。多人需要修改同一模块时，提前约定分工与合并顺序。开始前查看工作区，保留已有改动。以下示例中 `origin` 指向主仓库，且当前工作区可以安全切换。
 
 ```sh
 git status --short
 git fetch origin
-git switch --no-track -c HHZ/feat/catalog-search origin/main
+git switch --no-track -c HHZ/catalog-search origin/main
 ```
 
 在 fork 中开发时，从主仓库对应的远端（通常叫 `upstream`）获取 `main`，将任务分支推到自己的 fork。多人共用的任务分支通过 merge 同步最新主分支，避免改写其他成员依赖的提交历史。解决冲突后重跑受影响的验证。
@@ -134,4 +134,4 @@ git switch --no-track -c HHZ/feat/catalog-search origin/main
 
 - 需要测试站验证时，由维护者确认同步到 `test` 的提交范围，并核对 Jenkins 部署结果与测试站实际运行版本。正式发布走主分支的手动发布流程。[部署文档](deployment.md)
 - 更新关联任务和进度记录，留下 PR 链接、已完成验证和待验证项。业务验收状态按实际结果更新。
-- 确认 PR 已合并、分支上没有要保留的独立提交后，切回主分支并用 `git branch -d HHZ/feat/catalog-search` 清理本地任务分支。临时评审分支按同样原则处理。远端任务分支在确认无人继续使用后清理。
+- 确认 PR 已合并、分支上没有要保留的独立提交后，切回主分支并用 `git branch -d HHZ/catalog-search` 清理本地任务分支。临时评审分支按同样原则处理。远端任务分支在确认无人继续使用后清理。
