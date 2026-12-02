@@ -8,6 +8,8 @@
 
 ## 服务器约定
 
+Office 本地商品关键词搜索依赖 `pg_trgm`。每个 Office 数据库需分别将扩展安装在 `public`；Java 启动时通过 `20261201_office_local_product_trgm.sql` 幂等创建扩展、规范化函数及两个 GIN 表达式索引。应用数据库角色需具备相应创建权限，或先由数据库管理员预装扩展。扩展存在于其他 schema 时应先核对部署契约，不能把安装了扩展等同于索引和搜索函数已经生效。本机与测试站安装、备份及真实查询记录见 [CAT-017](tasks/CAT-017-office-local-keyword-search.md#2026-12-02-pr-44-合并与扩展部署)。
+
 Jenkins 构建节点与 Docker、部署目录位于同一台 Linux 服务器。需要 Bash、Git、Docker Compose、Python 3、curl、gzip、flock，以及 Jenkins 的 Pipeline、Git 和 JUnit 插件。节点账号需要现有的 Docker 使用权限。
 
 插件文件存在不代表已经加载。`No flow definition, cannot run` 表示当次任务未取得流水线定义；如果后续日志已显示 `Obtained Jenkinsfile`，但报 `No such DSL method 'pipeline'`，应检查 Pipeline: Declarative 及其依赖的实际加载状态。本轮发现 `joda-time-api` 下载未完成，补齐官方插件并重启后恢复流水线启动，插件安装和重启规则见 [Jenkins 插件管理文档](https://www.jenkins.io/doc/book/managing/plugins/)。
