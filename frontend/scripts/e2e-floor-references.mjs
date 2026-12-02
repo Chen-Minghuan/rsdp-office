@@ -43,6 +43,7 @@ try {
   let putFail = false
   let putGate = null
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: authUser } }))
+  await context.route('**/uploads/images/**', route => route.fulfill({ contentType: 'image/png', body: png }))
   await context.route('**/api/v1/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
@@ -170,6 +171,34 @@ try {
   await popover.waitFor()
   assert.match(await popover.textContent(), /楼层参考图 · 2/, '弹层标题应显示参考图数量')
   assert.equal(await popover.locator('img').count(), 2, '弹层应列出当前楼层全部参考图')
+  const referenceList = popover.getByTestId('floor-reference-list')
+  const columnCount = await referenceList.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length)
+  assert.equal(columnCount, 1, '参考图应单列展示')
+  const referenceTriggers = referenceList.getByTestId('product-image-trigger')
+  await referenceTriggers.nth(0).locator('img').evaluate(image => image.decode())
+  await referenceTriggers.nth(1).locator('img').evaluate(image => image.decode())
+  await referenceTriggers.nth(1).hover()
+  const hoverPreview = page.getByTestId('product-hover-preview')
+  await hoverPreview.waitFor()
+  const secondPreviewSrc = await hoverPreview.locator('img').getAttribute('src')
+  assert.ok(secondPreviewSrc)
+  assert.equal(new URL(secondPreviewSrc).pathname, '/uploads/images/pop-2.png', '悬停应预览当前第二张参考图')
+  await referenceTriggers.nth(0).hover()
+  await page.waitForFunction(() => {
+    const src = document.querySelector('[data-testid="product-hover-preview"] img')?.getAttribute('src')
+    return !!src && new URL(src).pathname === '/uploads/images/pop-1.png'
+  })
+  await page.locator('[data-testid="toolbar-floor-references"]').hover()
+  await hoverPreview.waitFor({ state: 'detached' })
+  const canvasHeight = await page.getByTestId('office-design-canvas').evaluate(element => element.clientHeight)
+  assert.equal(await referenceList.evaluate(element => parseFloat(getComputedStyle(element).maxHeight)), canvasHeight - 40, '参考图列表最大高度应为画布高度减去标题高度')
+  await page.setViewportSize({ width: 1400, height: 800 })
+  await page.waitForFunction(previousHeight => {
+    const list = document.querySelector('[data-testid="floor-reference-list"]')
+    const canvas = document.querySelector('[data-testid="office-design-canvas"]')
+    return list instanceof HTMLElement && canvas instanceof HTMLElement && canvas.clientHeight !== previousHeight
+      && parseFloat(getComputedStyle(list).maxHeight) === canvas.clientHeight - 40
+  }, canvasHeight, { timeout: 5000 })
 
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
   console.log('楼层参考图 UI 通过：上传/保存期间禁用编辑、连续新增及删除后刷新恢复、失败重试、只读权限、工具栏弹层。API 全部模拟。')

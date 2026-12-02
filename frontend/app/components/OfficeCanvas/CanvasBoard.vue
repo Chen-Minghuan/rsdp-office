@@ -48,6 +48,7 @@ const DEFAULT_H = 960
 const WORLD_PADDING = 240
 
 const canvasWindow = ref<HTMLDivElement | null>(null)
+const canvasHeight = ref(0)
 const board = ref<HTMLDivElement | null>(null)
 const drawPreview = ref<HTMLDivElement | null>(null)
 const { spacePanHeld, onCanvasEnter, onCanvasLeave, holdSpace, takeSpacePan, releaseSpace, clearSpacePan } = useCanvasSpacePan()
@@ -1830,12 +1831,14 @@ function onKeydown(e: KeyboardEvent) {
 let resizeObserver: ResizeObserver | undefined
 onMounted(() => {
   resizeObserver = new ResizeObserver(() => {
+    canvasHeight.value = canvasWindow.value?.clientHeight || 0
     if (mode.value === 'design') fitBoard()
   })
   if (canvasWindow.value) resizeObserver.observe(canvasWindow.value)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('blur', onWindowBlur)
   nextTick(() => {
+    canvasHeight.value = canvasWindow.value?.clientHeight || 0
     fitBoard()
   })
 })
@@ -1880,7 +1883,7 @@ function onDoubleClick() {
   if (sketchActive.value && sketchPoints.value.length) finishSketch()
 }
 
-defineExpose({ fitBoard, rotateView, zoomBy, setZoomPercent, zoomPercent })
+defineExpose({ fitBoard, rotateView, zoomBy, setZoomPercent, zoomPercent, canvasHeight })
 
 function objectStyle(o: OfficeObject) {
   const base: Record<string, string> = { position: 'absolute', left: o.x + 'px', top: o.y + 'px' }

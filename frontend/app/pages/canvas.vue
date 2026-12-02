@@ -125,7 +125,7 @@ const viewRotation = ref(0)
 const showDimensions = ref(true)
 const snapEnabled = ref(true)
 const showUnderlay = ref(true)
-const boardRef = ref<{ fitBoard: () => void; rotateView: (degrees: number) => void; zoomBy: (factor: number) => void; setZoomPercent: (percent: number) => void; zoomPercent: number } | null>(null)
+const boardRef = ref<{ fitBoard: () => void; rotateView: (degrees: number) => void; zoomBy: (factor: number) => void; setZoomPercent: (percent: number) => void; zoomPercent: number; canvasHeight: number } | null>(null)
 const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
 function resetFavoriteFilter() {
   favoriteFilter.value = false
@@ -333,6 +333,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :mode="mode"
           :preview-in-footer="isProductScheme"
           :zoom-percent="boardRef?.zoomPercent ?? 100"
+          :canvas-height="boardRef?.canvasHeight"
           :temporary-panning="temporaryPanning"
           @undo="store.undo"
           @redo="store.redo"
