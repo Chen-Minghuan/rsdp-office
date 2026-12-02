@@ -111,6 +111,31 @@ try {
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   assert.equal(await page.locator('[data-review-space-id]').count(), 0, '新工作区不自动填充演示空间')
   await page.getByRole('button', { name: '加载工装示例（可撤销）', exact: true }).click()
+  const reviewSpaceSwitcher = page.getByTestId('design-space-switcher')
+  const reviewSpaceList = reviewSpaceSwitcher.locator(':scope > .grid')
+  assert.equal(await reviewSpaceList.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length), 1, '核对模式空间列表应保持单列')
+  const originalReviewSpace = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = store.zones[0]
+    const original = { id: zone.id, name: zone.name, zoneType: zone.zoneType }
+    zone.name = '超长核对空间名称'.repeat(8)
+    zone.zoneType = '未登记的超长空间用途'.repeat(8)
+    return original
+  })
+  const longReviewButton = reviewSpaceSwitcher.locator(`[data-review-space-id="${originalReviewSpace.id}"]`)
+  await reviewSpaceSwitcher.getByRole('button', { name: '选择空间 ' + '超长核对空间名称'.repeat(8), exact: true }).waitFor()
+  const longReviewName = longReviewButton.locator(':scope > span > span').first()
+  const longReviewType = longReviewButton.locator(':scope > span > span').last()
+  assert.ok(await longReviewName.evaluate(element => element.scrollWidth > element.clientWidth), '核对空间长名称应在自身宽度内省略')
+  assert.ok(await longReviewType.evaluate(element => element.scrollWidth > element.clientWidth), '核对空间长用途应在自身宽度内省略')
+  assert.ok(await reviewSpaceSwitcher.evaluate(element => element.scrollWidth <= element.clientWidth + 1), '长名称和用途不得撑宽核对空间列表')
+  await page.evaluate(original => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = store.zones.find(item => item.id === original.id)
+    zone.name = original.name
+    zone.zoneType = original.zoneType
+  }, originalReviewSpace)
+  await reviewSpaceSwitcher.getByRole('button', { name: '选择空间 ' + originalReviewSpace.name, exact: true }).waitFor()
   await page.evaluate(() => {
     const state = JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001'))
     state.project = { name: '旧项目资料', area: 800, headcount: 60, budget: 300000, style: '旧风格', description: '旧说明' }
