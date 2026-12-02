@@ -9,8 +9,8 @@ import { CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/office
 import type { CameraTransform } from '~/utils/spatial/camera'
 import type { FloorPlanDrawingBounds } from '~/types/floorPlan'
 import type { ZoneObject } from '~/types/office'
-import { transformContour } from '~/utils/spatial/contourTransform'
-import type { ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
+import { snapPointToAxisGuides, transformContour } from '~/utils/spatial/contourTransform'
+import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { ZONE_TYPES } from '~/utils/sample'
 import type { SketchShapeKind } from '~/utils/spatial/geometry'
@@ -31,10 +31,12 @@ const pixelBounds = ref<FloorPlanDrawingBounds | null>(null)
 const calibrating = ref(false), calibrationPoints = ref<Array<{ x: number; y: number }>>([])
 const calibrationLength = ref(1200), calibrationInput = ref<HTMLInputElement | null>(null)
 const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation } | null>(null)
+const selectedVertex = ref<{ zoneId: string; index: number } | null>(null)
+const axisGuides = ref<AxisGuides | null>(null)
 const keepAspect = ref(false)
 const rotateAngle = ref(90)
 const rotateDirty = ref(false)
-watch(selectedId, () => { rotateDirty.value = false })
+watch(selectedId, () => { rotateDirty.value = false; selectedVertex.value = null; axisGuides.value = null })
 /** 仅「应用」/Enter 保存旋转；点击画布、选中空间、拖动或失焦只丢弃预览，不应用。 */
 function discardRotatePreview() { rotateDirty.value = false }
 function onRotateInput() { rotateDirty.value = true }
@@ -215,7 +217,11 @@ const originalGeometries = computed(() => !showOriginal.value ? [] : store.zones
 const scaleWidth = computed(() => 2000 * camera.value.zoom)
 const zoomPercent = computed(() => Math.round(camera.value.zoom / fittedZoom.value * 100))
 
-watch(tool, () => { labelEditing.value = false; booleanPicks.value = [] })
+watch(tool, value => {
+  labelEditing.value = false
+  booleanPicks.value = []
+  if (value !== 'edit') { selectedVertex.value = null; axisGuides.value = null }
+})
 watch(selectedId, id => {
   labelEditing.value = false
   if (id && store.activeZoneId !== id) store.setActiveZone(id)
@@ -360,6 +366,7 @@ function deleteSpace(zoneId: string) {
   if (tracing.value || calibrating.value || drag.value) return
   const zone = store.zones.find(item => item.id === zoneId)
   if (!zone || !store.deleteZone(zone.id)) return
+  if (selectedVertex.value?.zoneId === zoneId) selectedVertex.value = null
   if (selectedId.value === zone.id) selectedId.value = store.zones[0]?.id || null
   if (focusedZoneId.value === zone.id) focusedZoneId.value = null
   notify(`已删除「${zone.name}」，可点击“撤销”恢复`)
@@ -421,6 +428,8 @@ function pointerDown(point: { x: number; y: number }) {
 }
 function startTrace() {
   if (!selected.value) return
+  selectedVertex.value = null
+  axisGuides.value = null
   message.value = ''
   cancelCalibration()
   drag.value = null
@@ -465,6 +474,8 @@ function applyTrace() {
   notify('已保存沿墙轮廓，尺寸和面积同步更新；可撤销')
 }
 function startSketch() {
+  selectedVertex.value = null
+  axisGuides.value = null
   message.value = ''
   cancelCalibration()
   cancelTrace()
@@ -541,12 +552,28 @@ function applyLabelEdit() {
   labelEditing.value = false
   notify('空间属性已更新，尺寸与面积同步联动')
 }
+function deleteSelectedVertex() {
+  const selection = selectedVertex.value
+  if (!selection || drag.value) return
+  const zone = store.zones.find(item => item.id === selection.zoneId)
+  if (!zone?.polygon || selection.index < 0 || selection.index >= zone.polygon.length) { selectedVertex.value = null; return }
+  if (zone.polygon.length <= 3) { notify('空间至少保留三个顶点'); return }
+  const polygon = zone.polygon.map(([x, y]): [number, number] => [x, y])
+  polygon.splice(selection.index, 1)
+  const problem = ringProblem(polygon)
+  if (problem) { notify('顶点未删除：' + problem); return }
+  if (!store.updateZonePolygon(zone.id, polygon)) { notify('顶点未删除，请重新选择空间'); return }
+  selectedVertex.value = null
+  notify('已删除顶点，可撤销')
+}
 function insertVertex(zoneId: string, index: number) {
   const zone = store.zones.find(item => item.id === zoneId)
   if (!zone?.polygon || tracing.value || calibrating.value) return
   const polygon = zone.polygon.map(([x, y]): [number, number] => [x, y])
   const a = polygon[index], b = polygon[(index + 1) % polygon.length]
   polygon.splice(index + 1, 0, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2])
+  selectedVertex.value = { zoneId, index: index + 1 }
+  axisGuides.value = null
   drag.value = { zoneId, index: index + 1, polygon }
 }
 function traceKey(event: KeyboardEvent) {
@@ -559,20 +586,23 @@ function traceKey(event: KeyboardEvent) {
     if (!target?.closest('input, textarea, select, [contenteditable]')) { event.preventDefault(); applySketch() }
   }
   if (event.key === 'Escape' && labelEditing.value) { event.preventDefault(); labelEditing.value = false }
-  if (event.key === 'Escape' && drag.value) { event.preventDefault(); drag.value = null; notify('已取消本次轮廓调整') }
+  if (event.key === 'Escape' && drag.value) { event.preventDefault(); drag.value = null; axisGuides.value = null; notify('已取消本次轮廓调整') }
   if (event.key === 'Escape' && booleanPicks.value.length) { event.preventDefault(); booleanPicks.value = [] }
   else if (event.key === 'Escape' && (tool.value === 'merge' || tool.value === 'subtract')) { event.preventDefault(); tool.value = 'select' }
-  if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat && !tracing.value && !sketching.value && !calibrating.value && !drag.value && selectedId.value) {
+  if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat && !tracing.value && !sketching.value && !calibrating.value && !drag.value && (selectedId.value || selectedVertex.value)) {
     const target = event.target as HTMLElement | null
     if (target?.closest('input, textarea, select, [contenteditable]')) return
     event.preventDefault()
-    deleteSelectedSpace()
+    if (tool.value === 'edit' && selectedVertex.value) deleteSelectedVertex()
+    else deleteSelectedSpace()
   }
 }
 function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey }
-function cancelInteraction() { drag.value = null; sketchDrag.value = null; labelEditing.value = false; shiftPressed.value = false; temporaryPanning.value = false }
+function cancelInteraction() { drag.value = null; axisGuides.value = null; sketchDrag.value = null; labelEditing.value = false; shiftPressed.value = false; temporaryPanning.value = false }
 function startTransform(zoneId: string, operation: ContourOperation, point: ContourPoint) {
   if (calibrating.value || tracing.value || sketching.value) return
+  selectedVertex.value = null
+  axisGuides.value = null
   discardRotatePreview()
   const zone = store.zones.find(item => item.id === zoneId)
   if (!zone?.polygon) return
@@ -584,19 +614,35 @@ function selectVertex(zoneId: string, vertexId: string) {
   const zone = store.zones.find(item => item.id === zoneId)
   if (!zone?.polygon) return
   const index = geometryForZone(zone).outerVertexIds.indexOf(vertexId)
-  if (index >= 0) drag.value = { zoneId, index, polygon: zone.polygon.map(([x, y]) => [x, y]) }
+  if (index >= 0) {
+    selectedVertex.value = { zoneId, index }
+    axisGuides.value = null
+    drag.value = { zoneId, index, polygon: zone.polygon.map(([x, y]) => [x, y]) }
+  }
 }
 function pointerMove(point: { x: number; y: number }) {
+  axisGuides.value = null
   if (sketchDrag.value) { sketchDrag.value.current = point; return }
   if (!drag.value) return
-  const draft = drag.value, current = { x: point.x, y: calibrated.value ? -point.y : point.y }
+  const draft = drag.value
+  let current = { x: point.x, y: calibrated.value ? -point.y : point.y }
   if (draft.operation && draft.start && draft.initial) {
     if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < 3) {
       draft.polygon = draft.initial.map(([x, y]) => [x, y])
     } else draft.polygon = transformContour(draft.initial, draft.operation, draft.start, current, keepAspect.value || shiftPressed.value)
-  } else draft.polygon[draft.index] = [current.x, current.y]
+  } else {
+    const toPointerPoint = ([x, y]: [number, number]) => ({ x, y: calibrated.value ? -y : y })
+    const anchors = draft.polygon.filter((_, index) => index !== draft.index).map(toPointerPoint)
+    const original = store.zones.find(zone => zone.id === draft.zoneId)?.polygon?.[draft.index]
+    if (original) anchors.push(toPointerPoint(original))
+    const snapped = snapPointToAxisGuides(point, anchors, 8 / camera.value.zoom)
+    current = { x: snapped.point.x, y: calibrated.value ? -snapped.point.y : snapped.point.y }
+    axisGuides.value = snapped.guides.x !== null || snapped.guides.y !== null ? snapped.guides : null
+    draft.polygon[draft.index] = [current.x, current.y]
+  }
 }
 function pointerUp() {
+  axisGuides.value = null
   if (sketchDrag.value) {
     const draft = sketchDrag.value
     sketchDrag.value = null
@@ -718,7 +764,8 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
             <button @click="cancelTrace">取消重描</button>
           </template>
           <template v-else>
-            <span>拖动顶点或整条边贴合墙体；点击 ＋ 补转折点。</span>
+            <span>拖动顶点可吸附横/纵辅助线；点击 ＋ 补转折点。</span>
+            <button :disabled="!selectedVertex" title="也可选中顶点后按 Delete" @click="deleteSelectedVertex">删除顶点</button>
             <button :disabled="!selected" @click="startTrace">沿墙重描轮廓</button>
           </template>
         </div>
@@ -735,8 +782,8 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
             </div>
           </div>
           <span v-if="isExample" class="example-label">界面示例 · 演示几何</span>
-          <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag"
-            :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview"
+          <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag"
+            :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching" :axis-guides="axisGuides" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay || comparingOriginal" :show-outline="showOutline && !comparingOriginal"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="comparingOriginal ? [] : originalGeometries"
             @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"

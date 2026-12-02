@@ -28,3 +28,17 @@ export function transformContour(ring: Ring, operation: ContourOperation, start:
   const anchorX = horizontal < 0 ? right : left, anchorY = vertical < 0 ? bottom : top
   return ring.map(([x, y]) => [anchorX + (x - anchorX) * sx, anchorY + (y - anchorY) * sy])
 }
+
+
+/** Snap a dragged vertex to nearby horizontal/vertical alignment guides. */
+export function snapPointToAxisGuides(point: ContourPoint, anchors: ContourPoint[], tolerance: number): AxisSnap {
+  let x: number | null = null, y: number | null = null
+  let xDistance = tolerance, yDistance = tolerance
+  for (const anchor of anchors) {
+    if (!Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) continue
+    const dx = Math.abs(point.x - anchor.x), dy = Math.abs(point.y - anchor.y)
+    if (dx <= xDistance) { x = anchor.x; xDistance = dx }
+    if (dy <= yDistance) { y = anchor.y; yDistance = dy }
+  }
+  return { point: { x: x ?? point.x, y: y ?? point.y }, guides: { x, y } }
+}
