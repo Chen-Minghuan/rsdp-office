@@ -310,8 +310,8 @@ export const useOfficeStore = defineStore('office', {
       if (!this.zones.length) return '请先识别或创建空间'
       const ids = this.zones.map(zone => zone.id)
       if (ids.some(id => !id) || new Set(ids).size !== ids.length) return '空间 ID 缺失或重复'
-      const zone = this.zones.find(zone => zoneLayoutProblem(zone))
-      return zone ? zone.name + '：' + zoneLayoutProblem(zone) : null
+      const zone = this.zones.find(zone => zoneLayoutProblem(zone, this.zones))
+      return zone ? zone.name + '：' + zoneLayoutProblem(zone, this.zones) : null
     },
     canEnterLayout(): boolean {
       return !this.layoutBlocker

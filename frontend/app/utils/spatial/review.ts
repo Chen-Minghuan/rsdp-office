@@ -134,7 +134,7 @@ export function ringIntersectionArea(a: Array<[number, number]>, b: Array<[numbe
 }
 
 /** Only conditions that prevent reliable physical layout calculations. */
-export function zoneLayoutProblem(zone: ZoneObject): string | null {
+export function zoneLayoutProblem(zone: ZoneObject, zones?: ZoneObject[]): string | null {
   const problem = ringProblem(zoneRing(zone))
   if (problem) return problem
   if (zone.reviewUnit !== 'mm') return '图纸比例待校准'
@@ -147,14 +147,35 @@ export function zoneLayoutProblem(zone: ZoneObject): string | null {
   }
   const solid = (zone.obstacles || []).filter(obstacle => obstacle.excludesFloorArea)
   for (let i = 0; i < solid.length; i++) for (let j = i + 1; j < solid.length; j++) if (ringsOverlap(obstacleRing(zone, solid[i]), obstacleRing(zone, solid[j]))) return '实体障碍占地重叠，请合并或调整'
+  if (zones?.length) {
+    const other = zones.find(candidate => candidate.id !== zone.id && crossZoneOverlapBeyondTolerance(zone, candidate))
+    if (other) return '与「' + other.name + '」边界重叠，请复核'
+  }
   return null
 }
 
+/**
+ * 跨空间重叠容差：图纸相邻空间（会议室与隔壁办公室、开放区与前台等）常因识别精度/取整/墙厚产生细小重叠带。
+ * 当重叠面积 ≤ max(MIN_MM2, 较小空间面积 × RATIO) 时视为可接受接触，不阻断复核签发。
+ * 后端 OfficeCanvasReviewPolicy 使用相同常量与判定。
+ */
+export const CROSS_ZONE_OVERLAP_TOLERANCE_RATIO = 0.01
+export const CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2 = 0.01
+
+function crossZoneOverlapBeyondTolerance(zone: ZoneObject, other: ZoneObject): boolean {
+  if (zone.reviewUnit !== 'mm' || other.reviewUnit !== 'mm') return false
+  const intersection = ringIntersectionArea(zoneRing(zone), zoneRing(other))
+  if (intersection <= CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2) return false
+  const areaA = (zoneMeasurements(zone).boundaryArea ?? 0) * 1_000_000
+  const areaB = (zoneMeasurements(other).boundaryArea ?? 0) * 1_000_000
+  const minArea = Math.min(areaA, areaB)
+  const threshold = Math.max(CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2, minArea * CROSS_ZONE_OVERLAP_TOLERANCE_RATIO)
+  return intersection > threshold
+}
+
+/** 与 zoneLayoutProblem(zone, zones) 等价；保留独立导出以兼容历史调用方。 */
 export function zoneProblem(zone: ZoneObject, zones: ZoneObject[]): string | null {
-  const problem = zoneLayoutProblem(zone)
-  if (problem) return problem
-  const other = zones.find(candidate => candidate.id !== zone.id && ringsOverlap(zoneRing(zone), zoneRing(candidate)))
-  return other ? '与「' + other.name + '」边界重叠，请复核' : null
+  return zoneLayoutProblem(zone, zones)
 }
 
 export function zoneReviewMessage(zone: ZoneObject, zones: ZoneObject[]): string | null {
