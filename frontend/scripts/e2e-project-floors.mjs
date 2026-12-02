@@ -591,7 +591,9 @@ try {
     && url.searchParams.get('view') === 'products')
   await page.getByTestId('product-scheme').waitFor()
   await page.getByTestId('product-scheme').getByRole('heading', { name: first.name, exact: true }).waitFor()
-  assert.equal(await page.getByRole('button', { name: '完成当前空间', exact: true }).count(), 0, '左侧空间入口不能进入普通设计画布')
+  await page.getByTestId('tab-product-selection').waitFor()
+  assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true', '左侧空间入口应恢复产品选型的选品步骤')
+  assert.equal(await page.getByTestId('complete-current-space').count(), 0, '左侧空间入口不能进入普通设计画布')
 
   // 已在普通设计画布时，点击左侧空间同样要升级到产品选型视图。
   await page.goto(`${baseUrl}/canvas?floorId=${first.floorId}&mode=design&zoneId=${first.zoneId}`, { waitUntil: 'networkidle' })

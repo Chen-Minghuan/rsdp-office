@@ -125,6 +125,7 @@ async function selectSpace(zoneId: string) {
   if (!office.enterDesign(zoneId)) return
   const target = productSchemeRoute(workspace.currentFloorId, zoneId, route.query)
   if (route.path !== '/canvas') await router.push(target)
+  // 已在画布内时替换当前视图，避免每次切换空间都堆叠历史记录；共享路由会覆盖 mode/view。
   else if (route.query.view !== 'products') await router.replace(target)
 }
 
