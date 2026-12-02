@@ -42,7 +42,7 @@ try {
     if (fulfillReviewConfirm(reviewMock, route)) return
     const path = new URL(route.request().url()).pathname
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
-      const project = { projectId: 'OFFICE-PROJECT-001', name: '排版规划测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER' }, collaborators: [], referenceImages: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
+      const project = { projectId: 'OFFICE-PROJECT-001', name: '排版规划测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [], referenceImages: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: [project] }) })
     }
     const data = path.endsWith('/floor-plan/MEETING-TEST') ? source : path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : []
@@ -100,6 +100,7 @@ try {
   assert.equal(appliedTable.w, 5800)
   await page.getByTestId('tab-product-selection').click()
   await page.getByTestId('office-design-canvas').locator(`[data-id="${appliedTable.id}"]`).click({ button: 'right' })
+  await page.getByTestId('furniture-size-dialog').getByTestId('size-dialog-edit-group').click()
   await page.getByRole('spinbutton', { name: '模块宽度（毫米）' }).fill('7200')
   await page.getByTestId('layout-seat-summary').getByText(/已排座位 24/).waitFor()
   assert.equal((await state()).objects.find(item => item.id === appliedTable.id).w, 5800, 'resizing a saved meeting table opens a preview for the entire group')
@@ -159,6 +160,7 @@ try {
   assert.match(await shortfallWarning.innerText(), /建议：/)
   assert.ok((await state()).objects.filter(item => item.kind === 'furniture').every(item => item.layoutConfirmed), 'editing draft does not unconfirm saved layout')
   await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-meeting').click()
   assert.equal(await page.getByRole('spinbutton', { name: '目标人数', exact: true }).inputValue(), '8')
   // LAYOUT-036：求解目标三选（缺省目标人数；切换不丢已填数值）
@@ -177,6 +179,7 @@ try {
     localStorage.setItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001', JSON.stringify(draft))
   })
   await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-meeting').click()
   const beforeReplan = (await state()).objects
   await page.getByRole('spinbutton', { name: '目标人数', exact: true }).fill('6')
@@ -220,6 +223,7 @@ try {
     localStorage.setItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001', JSON.stringify(draft))
   })
   await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-meeting').click()
   assert.equal(await page.getByTestId('constraints-panel').count(), 0, '排版参数区不再重复设置禁放区')
   assert.ok(await page.getByTestId('toolbar-constraints').isVisible())
@@ -232,6 +236,7 @@ try {
     localStorage.setItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001', JSON.stringify(draft))
   })
   await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-meeting').click()
   await page.getByRole('button', { name: '自动推荐', exact: true }).click()
   await page.screenshot({ path: (process.env.OUT_DIR || 'C:/Users/cmh/AppData/Local/Temp') + '/rsdp-layout-planning.png' })

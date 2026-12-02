@@ -207,6 +207,7 @@ try {
 
     await item('DIALOG-A').click({ button: 'right' })
     await sizeDialog.waitFor()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     const singlePanelBox = await sizePanel.boundingBox()
     const productBox = await sizeDialog.getByTestId('size-dialog-product').boundingBox()
     const actions = sizeDialog.getByTestId('size-dialog-actions')
@@ -215,9 +216,24 @@ try {
     assert.ok(singlePanelBox && productBox && actionsBox && controlsBox)
     assert.ok(Math.abs(singlePanelBox.height - batchPanelBox.height) < 1, '新增操作列不得撑高尺寸弹窗')
     assert.ok(actionsBox.x >= productBox.x + productBox.width - 1, '操作列位于商品预览右侧')
-    assert.ok(controlsBox.y >= singlePanelBox.y && controlsBox.y + controlsBox.height <= singlePanelBox.y + singlePanelBox.height, '操作控件保持在原弹窗范围内')
+    assert.ok(controlsBox.y >= singlePanelBox.y && controlsBox.y + controlsBox.height <= singlePanelBox.y + singlePanelBox.height, `操作控件保持在原弹窗范围内：${JSON.stringify({ panel: singlePanelBox, controls: controlsBox })}`)
     for (const testId of ['size-dialog-mirror', 'size-dialog-duplicate', 'size-dialog-rotate-90', 'size-dialog-rotate-angle', 'size-dialog-delete']) {
       assert.equal(await sizeDialog.getByTestId(testId).isVisible(), true, `${testId} 应可见`)
+    }
+    assert.equal(await sizeDialog.getByTestId('size-dialog-edit-group').count(), 0, '普通家具不显示组合尺寸入口')
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForFunction(() => {
+      const panel = document.querySelector('[data-testid="furniture-size-dialog"] [role="dialog"]')
+      return panel && panel.getBoundingClientRect().right <= 390
+    })
+    const narrowPanelBox = await sizePanel.boundingBox()
+    const narrowActionsBox = await actions.boundingBox()
+    const narrowControlsBox = await actions.getByRole('group', { name: '当前模块操作' }).boundingBox()
+    assert.ok(narrowPanelBox && narrowActionsBox && narrowControlsBox)
+    for (const [name, box] of Object.entries({ 弹窗: narrowPanelBox, 操作列: narrowActionsBox, 操作控件: narrowControlsBox })) {
+      assert.ok(box.x >= 0 && box.x + box.width <= 390, `390px 下${name}完整位于视口内`)
+      assert.ok(box.y >= 0 && box.y + box.height <= 844, `390px 下${name}纵向可达`)
     }
 
     const angleInput = sizeDialog.getByTestId('size-dialog-rotate-angle')
@@ -275,6 +291,7 @@ try {
     await page.locator('p[role="status"]').filter({ hasText: '已删除模块，可点击工具栏撤销恢复' }).waitFor()
     await page.getByRole('button', { name: '撤销', exact: true }).click()
     assert.equal((await items()).some(f => f.id === 'DIALOG-A'), true, '删除可由现有撤销入口恢复')
+    await page.setViewportSize({ width: 1750, height: 1150 })
 
     await item('DIALOG-B').click({ button: 'right' })
     await sizeDialog.waitFor()

@@ -4,12 +4,13 @@ import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { catalogProductPath } from '~/utils/catalogProductReference'
 import { money } from '~/utils/helpers'
 
-const props = defineProps<{ item: FurnitureObject | null; itemIds?: string[]; anchor?: HTMLElement | null }>()
+const props = defineProps<{ item: FurnitureObject | null; itemIds?: string[]; anchor?: HTMLElement | null; canEditGroup?: boolean }>()
 const show = defineModel<boolean>('show', { default: false })
 const emit = defineEmits<{
   (event: 'applied', message: string): void
   (event: 'deleted', id: string): void
   (event: 'rotate-preview', preview: { id: string; angle: number } | null): void
+  (event: 'edit-group'): void
 }>()
 
 const store = useOfficeStore()
@@ -18,7 +19,9 @@ const depth = ref(0)
 const rotateAngle = ref<number | ''>(45)
 const rotateDirty = ref(false)
 const error = ref('')
-const position = ref<{ left: number; bottom: number } | null>(null)
+const dialogElement = ref<HTMLElement | null>(null)
+const position = ref<{ left: number; top: number; width: number } | null>(null)
+let positionObserver: ResizeObserver | null = null
 
 // 仅单件编辑时展示绑定商品（批量改尺寸时指向单一商品会误导）
 const isSingle = computed(() => !props.itemIds?.length || props.itemIds.length <= 1)
@@ -36,6 +39,7 @@ const productDims = computed(() => {
   if (!product) return ''
   return `宽${fmtDim(product.widthMm)} 高${fmtDim(product.heightMm)} 深${fmtDim(product.depthMm)}mm`
 })
+const preferredWidth = computed(() => boundProduct.value ? 424 : showActions.value ? 360 : 256)
 
 watch([() => props.item, () => show.value], () => {
   emit('rotate-preview', null)
@@ -49,11 +53,34 @@ watch([() => props.item, () => show.value], () => {
   }
 })
 
+watch([boundProduct, showActions], () => {
+  if (show.value) nextTick(updatePosition)
+})
+
 function updatePosition() {
   if (!props.anchor) { position.value = null; return }
   const rect = props.anchor.getBoundingClientRect()
-  position.value = { left: rect.left, bottom: window.innerHeight - rect.top + 8 }
+  const width = Math.max(0, Math.min(preferredWidth.value, window.innerWidth - 24))
+  const height = dialogElement.value?.getBoundingClientRect().height || 0
+  const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))
+  const top = Math.max(12, Math.min(rect.top - height - 8, window.innerHeight - height - 12))
+  position.value = { left, top, width }
 }
+
+watch(dialogElement, element => {
+  positionObserver?.disconnect()
+  positionObserver = null
+  if (element && typeof ResizeObserver !== 'undefined') {
+    let height = element.getBoundingClientRect().height
+    positionObserver = new ResizeObserver(() => {
+      const nextHeight = element.getBoundingClientRect().height
+      if (Math.abs(nextHeight - height) < 0.5) return
+      height = nextHeight
+      updatePosition()
+    })
+    positionObserver.observe(element)
+  }
+})
 
 function currentItem() {
   return props.item && isSingle.value ? props.item : null
@@ -114,6 +141,14 @@ function discardRotation() {
   error.value = ''
 }
 
+function editCurrentGroup() {
+  if (!props.canEditGroup || !currentItem()) return
+  error.value = ''
+  emit('rotate-preview', null)
+  show.value = false
+  emit('edit-group')
+}
+
 function deleteCurrent() {
   const item = currentItem()
   if (!item) return
@@ -159,6 +194,7 @@ function onBackdropClick() {
 onMounted(() => { window.addEventListener('resize', updatePosition) })
 onBeforeUnmount(() => {
   window.removeEventListener('resize', updatePosition)
+  positionObserver?.disconnect()
   emit('rotate-preview', null)
 })
 </script>
@@ -167,12 +203,13 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div v-if="show" class="fixed inset-0 z-[95]" data-testid="furniture-size-dialog" @click.self="onBackdropClick">
       <section
+        ref="dialogElement"
         role="dialog"
         aria-modal="true"
         aria-label="修改尺寸"
         class="bg-white text-xs shadow-xl"
-        :class="[boundProduct ? 'w-[26.5rem]' : showActions ? 'w-[22.5rem]' : 'w-64', position ? 'fixed' : 'absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2']"
-        :style="position ? { left: `${position.left}px`, bottom: `${position.bottom}px` } : undefined"
+        :class="[boundProduct ? 'w-[26.5rem]' : showActions ? 'w-[22.5rem]' : 'w-64', 'max-w-[calc(100vw-24px)]', position ? 'fixed' : 'absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2']"
+        :style="position ? { left: `${position.left}px`, top: `${position.top}px`, width: `${position.width}px` } : undefined"
       >
         <header class="flex items-center justify-between border-b border-line px-3 py-2">
           <h2 class="text-[11px] font-bold">修改尺寸 · {{ item?.label || '家具' }}</h2>
@@ -216,7 +253,8 @@ onBeforeUnmount(() => {
             <p class="mt-1 flex-none text-[6.3px] leading-tight text-muted" title="商品规格（mm）">{{ productDims }}</p>
           </div>
           <div v-if="showActions" class="w-24 flex-none self-stretch" data-testid="size-dialog-actions">
-            <div class="absolute inset-y-3 right-3 grid w-24 grid-rows-5 gap-1" role="group" aria-label="当前模块操作">
+            <div class="absolute inset-y-3 right-3 grid w-24 auto-rows-fr gap-1" role="group" aria-label="当前模块操作">
+              <button v-if="canEditGroup" type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-edit-group" @click="editCurrentGroup">组合尺寸调整</button>
               <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-mirror" @click="mirrorCurrent">水平镜像</button>
               <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-duplicate" @click="duplicateCurrent">复制</button>
               <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-rotate-90" @click="rotateCurrent">旋转90°</button>
