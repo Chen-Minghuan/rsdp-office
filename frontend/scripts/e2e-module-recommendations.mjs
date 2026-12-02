@@ -176,6 +176,13 @@ try {
   await page.getByTestId('tab-product-selection').click()
   const furniture = id => page.getByTestId('office-design-canvas').locator(`[data-id="${id}"]`)
   assert.equal(await page.getByText('已排家具', { exact: true }).count(), 0, '产品选型不再显示已排家具模块')
+  const readDraft = () => page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
+  const originalNeighbor = (await readDraft()).objects.find(item => item.id === 'C')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    Object.assign(store.objects.find(item => item.id === 'C'), { x: 5800, layoutConfirmed: false })
+    store.saveLocal()
+  })
   await furniture('A').click({ button: 'right' })
   const sizeDialog = page.getByTestId('furniture-size-dialog')
   await sizeDialog.waitFor()
@@ -183,12 +190,50 @@ try {
   await sizeWidth.fill('1250')
   await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
   await sizeDialog.waitFor({ state: 'detached' })
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.find(item => item.id === 'A').w), 1250)
+  const resized = (await readDraft()).objects
+  assert.equal(resized.find(item => item.id === 'A').w, 1250, '其他家具越界不阻断与其无冲突的单件尺寸编辑')
+  assert.equal(resized.find(item => item.id === 'C').x, 5800, '单件尺寸编辑不移动其他家具')
+  await page.evaluate(neighbor => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    Object.assign(store.objects.find(item => item.id === 'C'), neighbor)
+    store.saveLocal()
+  }, originalNeighbor)
   await furniture('A').click({ button: 'right' })
   await sizeDialog.waitFor()
   await sizeWidth.fill('1200')
   await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
   await sizeDialog.waitFor({ state: 'detached' })
+
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.find(item => item.id === 'A').productId = 'OLD-MODULE-PRODUCT'
+    store.cart = [{ id: 'OLD-MODULE-LINE', productId: 'OLD-MODULE-PRODUCT', zoneId: 'Z', zoneName: '推荐测试空间', qty: 1 }]
+    store.saveLocal()
+  })
+  const beforeReplace = await readDraft()
+  await furniture('A').click({ button: 'right' })
+  await sizeDialog.getByRole('button', { name: '原位换图例' }).click()
+  await sizeDialog.getByLabel('新家具图例').selectOption('desk-l')
+  assert.deepEqual((await readDraft()).objects, beforeReplace.objects, '选择图例后须明确应用')
+  await sizeDialog.getByRole('button', { name: '应用替换' }).click()
+  await sizeDialog.waitFor({ state: 'detached' })
+  const replaced = await readDraft()
+  const previous = beforeReplace.objects.find(item => item.id === 'A')
+  const replacement = replaced.objects.find(item => item.id === 'A')
+  assert.equal(replacement.furnitureTemplateId, 'desk-l')
+  assert.deepEqual([replacement.x + replacement.w / 2, replacement.y + replacement.h / 2, replacement.rotation],
+    [previous.x + previous.w / 2, previous.y + previous.h / 2, previous.rotation], '二维原位换图例保留实例中心与朝向')
+  assert.equal(replacement.productId, '')
+  assert.equal(replacement.layoutConfirmed, false)
+  assert.equal(replaced.cart.length, 0)
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  assert.deepEqual((await readDraft()).objects, beforeReplace.objects, '撤销恢复原图例与选品')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.find(item => item.id === 'A').productId = ''
+    store.cart = []
+    store.saveLocal()
+  })
   await page.screenshot({ path: outDir + '/00-product-layout-editor.png', animations: 'disabled' })
   await page.getByRole('button', { name: '确认当前排版', exact: true }).click()
   const panel = page.getByTestId('module-product-recommendations')
