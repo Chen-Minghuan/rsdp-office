@@ -308,6 +308,30 @@ try {
   const schemeOutput = page.locator('.scheme-output')
   await schemeOutput.getByRole('button', { name: '3D 白模', exact: true }).waitFor()
   await schemeOutput.getByRole('button', { name: 'AI 效果图', exact: true }).waitFor()
+  const schemeOutputLayout = await schemeOutput.evaluate(output => {
+    const body = output.parentElement
+    const board = body?.querySelector('.scheme-board')
+    const sidebar = body?.querySelector('[data-testid=design-workflow-sidebar]')
+    if (!body || !board || !sidebar) return null
+    const bodyRect = body.getBoundingClientRect()
+    const boardRect = board.getBoundingClientRect()
+    const sidebarRect = sidebar.getBoundingClientRect()
+    const outputRect = output.getBoundingClientRect()
+    return {
+      insideBody: body.classList.contains('scheme-body'),
+      belowBoard: outputRect.top >= boardRect.bottom - 1,
+      matchesBoardWidth: Math.abs(outputRect.left - boardRect.left) <= 1 && Math.abs(outputRect.width - boardRect.width) <= 1,
+      sidebarAtRight: Math.abs(sidebarRect.left - boardRect.right) <= 1 && Math.abs(sidebarRect.right - bodyRect.right) <= 1,
+      sidebarFullHeight: Math.abs(sidebarRect.top - bodyRect.top) <= 1 && Math.abs(sidebarRect.height - bodyRect.height) <= 1,
+    }
+  })
+  assert.deepEqual(schemeOutputLayout, {
+    insideBody: true,
+    belowBoard: true,
+    matchesBoardWidth: true,
+    sidebarAtRight: true,
+    sidebarFullHeight: true,
+  }, '侧栏应位于 scheme-body 右侧并贯穿全部高度，footer 应与 scheme-board 等宽')
   assert.equal(await page.locator('.scheme-board').getByRole('button', { name: '3D 白模', exact: true }).count(), 0, '产品选型顶部不重复显示 3D 白模')
   assert.equal(await page.locator('.scheme-board').getByRole('button', { name: 'AI 效果图', exact: true }).count(), 0, '产品选型顶部不重复显示 AI 效果图')
   // 方案确认前：AI 效果图打开概念预览，而不是被正式方案门禁拦住
