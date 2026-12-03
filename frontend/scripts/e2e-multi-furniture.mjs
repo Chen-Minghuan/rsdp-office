@@ -60,6 +60,17 @@ try {
     localStorage.setItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001', JSON.stringify(draft))
   })
   await page.goto(baseUrl + '/canvas?mode=design&zoneId=ROOM', { waitUntil: 'networkidle' })
+  const panTool = page.getByRole('button', { name: '拖动', exact: true })
+  const panHint = page.locator('#layout-pan-shortcut')
+  assert.equal(await panTool.innerText(), '拖动')
+  assert.equal(await panTool.getAttribute('title'), null, '使用应用内提示')
+  assert.equal(await panHint.isVisible(), false)
+  await panTool.hover()
+  assert.equal(await panHint.isVisible(), true, '鼠标移到拖动按钮时立即显示提示')
+  assert.equal(await panHint.innerText(), '先点击画布，再按住空格用左键拖动，也可用中键拖动')
+  await page.getByRole('button', { name: '选择', exact: true }).hover()
+  assert.equal(await panHint.isVisible(), false, '鼠标移出时收起提示')
+
   await item('A').click()
   await item('B').click({ modifiers: ['Shift'] })
   await page.getByText('已选 2 件模块').waitFor()
@@ -67,7 +78,6 @@ try {
   const startRevision = (await state()).canvasRevision
   const redo = page.getByRole('button', { name: '恢复', exact: true })
   assert.ok(await redo.isDisabled())
-  assert.equal(await page.getByRole('button', { name: '拖动', exact: true }).locator('small').innerText(), '空格＋左拖 · 中键')
 
   const assertViewShift = async (before, dx, dy) => {
     const after = await item('A').boundingBox()
@@ -185,7 +195,7 @@ try {
   assert.equal((await items()).find(f => f.id === 'E').rotation, 270, '越界旋转被拒绝，角度保持不变')
   assert.equal(await page.getByTestId('rotate-angle-form').count(), 1, '校验失败保留选中与操作条')
   assert.equal(await rotateInput.inputValue(), '', '拒绝旋转后清除未应用的角度')
-  assert.equal(await page.getByTestId('rotate-commit-problem').innerText(), '此位置超出空间边界', '画布显示失败原因')
+  assert.equal(await page.getByTestId('canvas-operation-status').getByRole('alert').innerText(), '此位置超出空间边界', '工具栏下方显示旋转失败原因')
   await rotateInput.press('Escape')
   assert.equal(await page.getByTestId('rotate-commit-problem').count(), 0, 'Esc 清除错误提示')
   await item('E').click()
