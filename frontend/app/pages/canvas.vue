@@ -344,7 +344,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
       <button type="button" :disabled="!canEditScheme || schemeBusy || !store.apiReady || !canClear" @click="clearScheme">清空选品</button>
       <p v-if="schemeError || schemeMessage" class="scheme-feedback" :role="schemeError ? 'alert' : 'status'">{{ schemeError || schemeMessage }}</p>
     </header>
-    <div class="flex-1 min-h-0 flex" :class="{ 'scheme-body': isProductScheme }" :inert="schemeBusy || undefined">
+    <div class="flex-1 min-h-0" :class="{ 'scheme-body': isProductScheme, flex: !isProductScheme }" :inert="schemeBusy || undefined">
       <div class="flex-1 min-w-0 flex flex-col overflow-hidden border-y border-r border-line bg-white" :class="{ 'scheme-board': isProductScheme }">
         <OfficeCanvasToolbar
           v-model:tool="tool"
@@ -410,21 +410,20 @@ watch(() => store.canEnterLayout, (confirmed) => {
           <OfficeCanvasSchemeFavoritesPanel v-else v-model:section="favoriteSection" @filter-recommendations="applyFavoriteFilter" />
         </template>
       </OfficeCanvasDesignWorkflowSidebar>
+      <footer v-if="isProductScheme" class="scheme-output" :inert="schemeBusy || undefined">
+        <div class="scheme-styles" aria-label="效果图风格">
+          <button v-for="style in renderStyles" :key="style" type="button" :aria-pressed="style === renderStyle" @click="renderStyle = style">{{ style }}</button>
+        </div>
+        <button type="button" :disabled="!schemeRoom" @click="showWhiteModel = true">3D 白模</button>
+        <button v-if="canEditScheme" type="button" @click="openRenderPreview()">AI 效果图</button>
+        <button v-if="canEditScheme && currentConfirmation" class="scheme-generate" type="button" @click="openRenderPreview(undefined, true)">生成方案效果图</button>
+        <NuxtLink v-else-if="canEditScheme" class="scheme-generate" :to="proposalRoute">去项目清单确认</NuxtLink>
+        <button type="button" @click="openRenderPreview(undefined, true)">生成记录</button>
+        <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.style + '效果图'" @click="openRenderPreview(image.previewId, true)">
+          <img :src="renderFiles.imageUrl(image.imageUrl)" :alt="image.style" :class="{ 'opacity-50': image.stale }">
+        </button>
+      </footer>
     </div>
-
-    <footer v-if="isProductScheme" class="scheme-output" :inert="schemeBusy || undefined">
-      <div class="scheme-styles" aria-label="效果图风格">
-        <button v-for="style in renderStyles" :key="style" type="button" :aria-pressed="style === renderStyle" @click="renderStyle = style">{{ style }}</button>
-      </div>
-      <button type="button" :disabled="!schemeRoom" @click="showWhiteModel = true">3D 白模</button>
-      <button v-if="canEditScheme" type="button" @click="openRenderPreview()">AI 效果图</button>
-      <button v-if="canEditScheme && currentConfirmation" class="scheme-generate" type="button" @click="openRenderPreview(undefined, true)">生成方案效果图</button>
-      <NuxtLink v-else-if="canEditScheme" class="scheme-generate" :to="proposalRoute">去项目清单确认</NuxtLink>
-      <button type="button" @click="openRenderPreview(undefined, true)">生成记录</button>
-      <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.style + '效果图'" @click="openRenderPreview(image.previewId, true)">
-        <img :src="renderFiles.imageUrl(image.imageUrl)" :alt="image.style" :class="{ 'opacity-50': image.stale }">
-      </button>
-    </footer>
 
     <OfficeCanvasRenderPreviewDialog v-model:show="showRenderPreview" :formal="renderFormal" :can-generate="canEditScheme"
       :confirmation-id="renderFormal && canEditScheme ? currentConfirmation : undefined" :initial-style="isProductScheme ? renderStyle : undefined" :initial-preview-id="selectedRenderId" />
@@ -560,7 +559,24 @@ watch(() => store.canEnterLayout, (confirmed) => {
   margin-right: auto;
 }
 
+.scheme-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.scheme-body > :deep([data-testid=design-workflow-sidebar]) {
+  grid-column: 2;
+  grid-row: 1 / -1;
+}
+
+.scheme-body > .scheme-output {
+  grid-column: 1;
+  grid-row: 2;
+}
+
 .scheme-output {
+  flex: none;
   border-top: 0;
 }
 
@@ -576,6 +592,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
 
 @media (max-width: 1100px) {
   .scheme-body {
+    display: flex;
     flex-direction: column;
     overflow: auto;
   }
