@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { uid } from '~/utils/helpers'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
-import { TONES, ZONE_TYPES } from '~/utils/sample'
+import { TONES } from '~/utils/sample'
 import type { OfficeObject, ZoneObject, FurnitureObject } from '~/types/office'
 import type { FloorPlanAnalysisResponse, FloorPlanDrawingBounds } from '~/types/floorPlan'
 import { normalizePolygon, roomsBounds } from '~/utils/floorPlan'
@@ -115,11 +115,6 @@ const zones = computed(() => store.objects.filter((o) => o.kind === 'zone') as Z
 const visibleZones = computed(() => visibleObjects.value.filter((o) => o.kind === 'zone') as ZoneObject[])
 const arrows = computed(() => visibleObjects.value.filter((o) => o.kind === 'arrow'))
 const designZone = computed(() => zones.value.find((z) => z.id === store.designZoneId) || null)
-function onDesignZoneTypeChange(event: Event) {
-  const zone = designZone.value
-  const value = (event.target as HTMLSelectElement).value as ZoneObject['zoneType']
-  if (zone && value !== zone.zoneType) store.updateZoneType(zone.id, value)
-}
 const designObstacles = computed(() => designZone.value?.obstacles?.map(obstacle => obstacleExclusion(designZone.value!, obstacle)).filter((area): area is LayoutExclusion => !!area) || [])
 const constraintKind = computed<SpatialObstacleKind>(() => tool.value.startsWith('constraints-') ? tool.value.slice('constraints-'.length) as SpatialObstacleKind : 'NO_PLACEMENT')
 const isConstraintTool = computed(() => tool.value.startsWith('constraints'))
@@ -2441,14 +2436,7 @@ function furnitureProduct(o: FurnitureObject) {
 
     <p v-if="referenceFeedback && activeReference" class="pointer-events-none absolute bottom-12 left-3 z-20 border border-line bg-white/95 px-2 py-1 text-xs text-[#a65e4c]" role="status">{{ referenceFeedback }}</p>
     <div class="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-1.5">
-      <div class="flex flex-wrap items-start gap-1.5">
-        <div v-if="mode === 'design' && designZone" class="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-line bg-white/90 px-3 py-2 text-xs text-[#56636e] pointer-events-none" data-testid="design-zone-label">
-          <span class="min-w-0 max-w-40 truncate" :title="designZone.name">{{ designZone.name }}</span>
-          <select :value="designZone.zoneType || 'OTHER'" aria-label="布局房间类型" title="采用识别初步判断；修改后重新核验当前排版" class="pointer-events-auto shrink-0 rounded border border-line bg-white px-1.5 py-0.5 text-xs text-accent-ink" @pointerdown.stop @wheel.stop @change="onDesignZoneTypeChange">
-            <option v-for="[value, label] in ZONE_TYPES" :key="value" :value="value">{{ label }}</option>
-          </select>
-          <span class="shrink-0 whitespace-nowrap text-[10px] text-muted">尺寸（毫米）{{ Math.round(designZone.w) }} × {{ Math.round(designZone.h) }}</span>
-        </div>
+      <div v-if="placing || activeReference?.placement || selectedFurnitureItems.length || selectedReference" class="flex flex-wrap items-start gap-1.5">
         <div v-if="placing || activeReference?.placement" class="pointer-events-auto ml-auto flex min-w-0 max-w-full items-center gap-2 rounded-md border border-line bg-white px-2 py-1.5 text-xs" @pointerdown.stop>
           <span class="min-w-0 truncate px-1" aria-live="polite">正在放置 {{ store.furniturePlacement?.template.name || furnitureById.get(activeReference!.placement!.templateId)?.name }}</span>
           <button type="button" class="shrink-0 rounded px-2 py-1 hover:bg-[#f3efe9]" title="空格旋转" @click="rotatePlacement">旋转 90°</button>
