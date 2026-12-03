@@ -694,16 +694,21 @@ function confirmSpace(space: ProposalSpace) {
 function confirmGroup(group: ProposalGroup) {
   const pending = group.spaces.filter(space => space.status !== '已确认')
   if (!pending.length) return
-  const failed: ProposalSpace[] = []
+  const failed: { space: ProposalSpace; reason: string | null }[] = []
   for (const space of pending) {
     if (space.preview || !space.zone) {
       confirmedSpaceIds.value = { ...confirmedSpaceIds.value, [space.zoneId]: true }
       continue
     }
     if (store.confirmZone(space.zoneId)) confirmedSpaceIds.value = { ...confirmedSpaceIds.value, [space.zoneId]: true }
-    else failed.push(space)
+    else failed.push({ space, reason: zoneProblem(space.zone, store.zones) })
   }
-  setNotice(failed.length ? `${failed.length} 个空间暂不能确认，请先处理校验问题` : `${group.name} 已全部确认`)
+  if (!failed.length) { setNotice(`${group.name} 已全部确认`); return }
+  const first = failed[0]!
+  const reason = first.reason || '校验未通过'
+  const others = failed.slice(1).map(item => `${item.space.name}（${item.reason || '校验未通过'}）`)
+  const message = `${first.space.name} 暂不能确认：${reason}${others.length ? '；' + others.join('、') : ''}`
+  setNotice(message, { label: '前往空间设计处理', route: { path: '/canvas', query: { floorId: workspace.currentFloorId ?? '', zoneId: first.space.zoneId } } })
 }
 
 async function confirmProposal() {
@@ -756,7 +761,7 @@ const precheckIssues = computed<PrecheckIssue[]>(() => {
       key: `review-${zone.id}`,
       kindLabel: '待复核确认',
       zoneName: zone.name,
-      description: '空间复核确认未完成',
+      description: zoneProblem(zone, store.zones) || '空间复核确认未完成',
       route: { path: '/canvas', query: { floorId, zoneId: zone.id } },
     })),
     ...unconfirmedSchemeZones.value.map(space => ({
