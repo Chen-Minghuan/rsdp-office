@@ -88,9 +88,9 @@ try {
   await page.mouse.up()
   const after = (await state()).objects.find(item=>item.id===before.id)
   assert.ok(Math.abs(after.x-before.x)<3&&Math.abs(after.y-before.y-200)<3,'screen-left drag at 90 degrees moves world-down')
-  await page.getByRole('button',{name:'显示参考尺寸',exact:true}).click()
+  await page.getByRole('button',{name:'尺寸标注',exact:true}).click()
   assert.equal(await references.count(),0)
-  await page.getByRole('button',{name:'显示参考尺寸',exact:true}).click()
+  await page.getByRole('button',{name:'尺寸标注',exact:true}).click()
   assert.equal(await references.count(),1)
   await page.getByTestId('office-design-canvas').screenshot({path:'C:/Users/cmh/AppData/Local/Temp/rsdp-scene-rotated.png'})
   const target = await page.evaluate(() => {
