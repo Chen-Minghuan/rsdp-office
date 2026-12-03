@@ -70,7 +70,10 @@ try {
       leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
       floors: [{ projectId: floorId, floorId, name: '默认楼层', sortOrder: 1 }],
     }])
-    if (path === '/api/v1/office/workspace/shared-catalog') return respond({ workspaceEnabled: showShared, dealer: false, effectiveVisible: showShared })
+    if (path === '/api/v1/office/workspace/shared-catalog') {
+      if (request.method() === 'PUT') showShared = request.postDataJSON().enabled
+      return respond({ workspaceEnabled: showShared, dealer: true, effectiveVisible: showShared })
+    }
     if (path === `/api/v1/office/projects/${floorId}/canvas`) {
       if (request.method() === 'PUT') {
         saved = request.postDataJSON()
@@ -83,6 +86,7 @@ try {
       return respond(saved)
     }
     if (path === '/api/v1/products/WG-1938') return respond(detail)
+    if (path === '/api/v1/office/products') return respond(showShared ? [product] : [localCandidateProduct])
     if (path === '/api/v1/office/local-products/LOCAL-CHAIR') {
       return respond({ product: local, variants: [
         { id: 'LOCAL-CHAIR-V1', name: '本地规格 1', widthMm: 500, depthMm: 540, heightMm: 780 },
@@ -266,13 +270,41 @@ try {
   assert.equal(selectionRequest.applyToSameModules, true)
   assert.equal(selectionRequest.productId, variantId)
   const selectedSlot = page.getByTestId('catalog-selection-slot-C1')
+  const selectedPrice = selectedSlot.getByTestId('catalog-selection-price')
   await selectedSlot.waitFor()
   await page.waitForFunction(() => {
     const slot = document.querySelector('[data-testid="catalog-selection-slot-C1"]')
     return !!slot && /WG-1938/.test(slot.textContent || '')
   })
   assert.match(await selectedSlot.textContent(), /WG-1938/)
+  assert.equal((await selectedPrice.textContent())?.trim(), '¥1,075')
+  assert.doesNotMatch(await selectedPrice.textContent(), /WG-1938|WG-1938-V001/, '价格行不再重复显示商品编码')
+  // 快照与缓存价格冲突时取缓存价；后端去掉快照价格后仍使用缓存价。
+  const livePrices = await page.evaluate(async () => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const selected = store.objects.filter(item => item.id === 'C1' || item.id === 'C2')
+    const price = () => document.querySelector('[data-testid="catalog-selection-slot-C1"] [data-testid="catalog-selection-price"]')?.textContent?.trim()
+    for (const item of selected) item.productSelection.product.price = 1
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const conflictingSnapshot = price()
+    for (const item of selected) delete item.productSelection.product.price
+    await new Promise(resolve => setTimeout(resolve, 0))
+    return { conflictingSnapshot, missingSnapshot: price() }
+  })
+  assert.deepEqual(livePrices, { conflictingSnapshot: '¥1,075', missingSnapshot: '¥1,075' })
   assert.match(await tray.textContent(), /已选 1\/5 个位置/)
+
+  // 同一页面关闭和重开公共库，槽位按新目录显示价格，已选状态仍保留。
+  const sharedCatalogSwitch = page.getByRole('switch', { name: '公共库' })
+  await sharedCatalogSwitch.click()
+  await page.getByText('公共库已关闭，对整个工作区生效', { exact: true }).waitFor()
+  await page.getByTestId('product-card-OFFICE-LOCAL-' + local.id).waitFor()
+  assert.equal((await selectedPrice.textContent())?.trim(), '待报价', '关库后不再显示旧公共目录价格')
+  assert.match(await tray.textContent(), /已选 1\/5 个位置/)
+  await sharedCatalogSwitch.click()
+  await page.getByText('公共库已开启，对整个工作区生效', { exact: true }).waitFor()
+  await page.waitForFunction(() =>
+    document.querySelector('[data-testid="catalog-selection-slot-C1"] [data-testid="catalog-selection-price"]')?.textContent?.trim() === '¥1,075')
 
   const final = await page.evaluate(floor => JSON.parse(localStorage.getItem(`rsdp-office-v01:MOCK-USER:${floor}`)), floorId)
   assert.deepEqual(final.objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.x, item.y, item.w, item.h, item.rotation]), saved.objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.x, item.y, item.w, item.h, item.rotation]))
@@ -390,6 +422,17 @@ try {
   assert.equal(saved.objects.find(item => item.id === 'C1').productId, variantId)
   assert.equal(saved.objects.find(item => item.id === 'C2').productId, localCandidateProduct.id)
   await page.getByTestId('catalog-selection-slot-C1').waitFor()
+  const fallbackPrices = await page.evaluate(async () => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.find(item => item.id === 'C1').productSelection.product.price = 680
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const snapshot = document.querySelector('[data-testid="catalog-selection-slot-C1"] [data-testid="catalog-selection-price"]')?.textContent?.trim()
+    store.objects = store.objects.filter(item => item.id !== 'C1')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const local = document.querySelector('[data-testid="catalog-selection-slot-C2"] [data-testid="catalog-selection-price"]')?.textContent?.trim()
+    return { snapshot, local }
+  })
+  assert.deepEqual(fallbackPrices, { snapshot: '¥680', local: '待报价' }, '公共商品退出缓存后回退快照，本地零价商品显示待报价')
 
   // 清空分类后进入详情，返回商品库不应恢复旧分类。
   await page.getByRole('combobox', { name: '筛选产品分类' }).selectOption('')

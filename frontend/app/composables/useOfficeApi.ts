@@ -660,7 +660,12 @@ export function useOfficeApi() {
 
   /** 工作区级公共库开关（仅经销商主号）。 */
   async function setWorkspaceSharedCatalog(enabled: boolean): Promise<SharedCatalogStatus> {
-    return await request<SharedCatalogStatus>('PUT', '/api/v1/office/workspace/shared-catalog', { enabled })
+    const office = useOfficeStore()
+    const { storageScope } = useAuth()
+    const scope = storageScope.value
+    const status = await request<SharedCatalogStatus>('PUT', '/api/v1/office/workspace/shared-catalog', { enabled })
+    if (scope === storageScope.value) void office.refreshProductCatalog()
+    return status
   }
 
   async function getProduct(rspuId: string): Promise<ProductDetail> {
