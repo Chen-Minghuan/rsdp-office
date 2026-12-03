@@ -22,9 +22,9 @@ const loading = ref(false)
 const error = ref<string | null>(null)
 const selectedProjectId = ref(workspace.currentProjectId)
 const search = ref('')
-const showCreate = ref(false)
-const newFolderName = ref('')
-const creating = ref(false)
+const folderMenuOpen = ref(false)
+const folderPicker = ref<HTMLElement | null>(null)
+const folderTrigger = ref<HTMLButtonElement | null>(null)
 const favoriteDialog = ref<{ open: (product: ImportedProduct, section?: 'project' | 'personal', projectId?: string) => void } | null>(null)
 const removingProduct = ref<ImportedProduct | null>(null)
 const removing = ref(false)
@@ -34,7 +34,9 @@ let itemsRequest = 0
 let folderRequest = 0
 let countRequest = 0
 
-  const selectedFolder = computed(() => folders.value.find(folder => folder.folderId === selectedFolderId.value) || null)
+const selectedFolder = computed(() => folders.value.find(folder => folder.folderId === selectedFolderId.value) || null)
+const selectedFolderName = computed(() => selectedFolderId.value ? selectedFolder.value?.name || '收藏夹' : '全部收藏')
+const selectedFolderCount = computed(() => selectedFolderId.value ? selectedFolder.value?.itemCount || 0 : allFavoriteCount.value)
 const selectedProject = computed(() => workspace.projects.find(project => project.projectId === selectedProjectId.value) || null)
 const filteredItems = computed(() => {
   const query = search.value.trim().toLowerCase()
@@ -44,13 +46,13 @@ const filteredItems = computed(() => {
 })
 const listTitle = computed(() => section.value === 'personal'
   ? selectedFolder.value?.name || '全部收藏'
-  : selectedProject.value?.projectName || '项目收藏')
+  : '收藏商品')
 const emptyText = computed(() => section.value === 'project'
   ? '该项目还没有收藏的商品'
   : selectedFolderId.value ? '该收藏夹还没有商品' : '还没有收藏的商品')
 const centerRoute = computed(() => ({ path: '/favorites', query: section.value === 'project' ? { tab: 'project' } : {} }))
 const targetHint = computed(() => {
-  if (!props.target) return '请在画布或下方选择家具；整夹和组合仍可应用到当前空间'
+  if (!props.target) return '请先在画布或下方家具列表中选择家具，再点击「应用到当前家具」。'
   const count = props.target.waitingIds.length
   if (props.target.ids.length > 1) return count
     ? `当前为同款家具组，默认补 ${count} 件待选家具，已选商品不覆盖`
@@ -93,20 +95,19 @@ async function loadItems() {
   }
 }
 
-async function createFolder() {
-  const name = newFolderName.value.trim()
-  if (!name || creating.value) return
-  creating.value = true
-  try {
-    await api.createFavoriteFolder(name)
-    await loadFolders()
-    newFolderName.value = ''
-    showCreate.value = false
-  } catch (failure) {
-    error.value = failure instanceof Error ? failure.message : '新建收藏夹失败'
-  } finally {
-    creating.value = false
-  }
+function selectFolder(folderId: string) {
+  selectedFolderId.value = folderId
+  folderMenuOpen.value = false
+}
+
+function closeFolderMenuOnOutside(event: PointerEvent) {
+  if (!folderPicker.value?.contains(event.target as Node)) folderMenuOpen.value = false
+}
+
+function closeFolderMenuOnEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !folderMenuOpen.value) return
+  folderMenuOpen.value = false
+  folderTrigger.value?.focus()
 }
 
 function openFavorite(product: ImportedProduct) {
@@ -170,12 +171,19 @@ watch(() => workspace.currentProjectId, projectId => {
   if (projectId) selectedProjectId.value = projectId
 })
 watch([section, selectedFolderId, selectedProjectId], () => {
+  folderMenuOpen.value = false
   search.value = ''
   void loadItems()
 }, { immediate: true })
 onMounted(() => {
+  document.addEventListener('pointerdown', closeFolderMenuOnOutside)
+  document.addEventListener('keydown', closeFolderMenuOnEscape)
   void loadFolders()
   void loadAllFavoriteCount()
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', closeFolderMenuOnOutside)
+  document.removeEventListener('keydown', closeFolderMenuOnEscape)
 })
 </script>
 
@@ -186,27 +194,33 @@ onMounted(() => {
       <button id="scheme-personal-favorite-tab" type="button" role="tab" aria-controls="scheme-personal-favorite-panel" :aria-selected="section === 'personal'" @click="section = 'personal'">个人收藏夹</button>
     </div>
 
-    <div class="scheme-favorite-heading">
-      <h3>{{ section === 'project' ? '项目收藏夹' : '个人收藏夹' }}</h3>
+    <div class="scheme-favorite-heading" :id="section === 'project' ? 'scheme-project-favorite-panel' : undefined" :role="section === 'project' ? 'tabpanel' : undefined" :aria-labelledby="section === 'project' ? 'scheme-project-favorite-tab' : undefined">
+      <h3>
+        <span>{{ section === 'project' ? '项目收藏夹' : '个人收藏夹' }}</span>
+        <template v-if="section === 'project'">
+          <span class="scheme-project-separator">·</span>
+          <span class="scheme-header-project" data-testid="scheme-current-project" :title="selectedProject?.projectName || workspace.currentProject?.name">{{ selectedProject?.projectName || workspace.currentProject?.name }}</span>
+        </template>
+      </h3>
       <NuxtLink :to="centerRoute">打开收藏中心</NuxtLink>
     </div>
 
-    <div v-if="section === 'project'" id="scheme-project-favorite-panel" role="tabpanel" aria-labelledby="scheme-project-favorite-tab" class="scheme-favorite-filters">
-      <div class="scheme-current-project-name" data-testid="scheme-current-project">{{ selectedProject?.projectName || workspace.currentProject?.name }}（当前项目）</div>
-      <p>项目收藏仅当前账号可见，不与项目成员共享。</p>
-    </div>
-
-    <div v-else id="scheme-personal-favorite-panel" role="tabpanel" aria-labelledby="scheme-personal-favorite-tab" class="scheme-favorite-filters">
-      <div class="scheme-folder-list" aria-label="收藏夹">
-        <button type="button" :aria-pressed="selectedFolderId === ''" @click="selectedFolderId = ''"><span>全部收藏</span><small>{{ allFavoriteCount }}</small></button>
-        <button v-for="folder in folders" :key="folder.folderId" type="button" :aria-pressed="selectedFolderId === folder.folderId" @click="selectedFolderId = folder.folderId">
-          <span>{{ folder.name }}</span><small>{{ folder.itemCount }}</small>
+    <div v-if="section === 'personal'" id="scheme-personal-favorite-panel" role="tabpanel" aria-labelledby="scheme-personal-favorite-tab" class="scheme-favorite-filters">
+      <div ref="folderPicker" class="scheme-folder-picker">
+        <button ref="folderTrigger" type="button" class="scheme-folder-trigger" data-testid="scheme-folder-trigger" aria-label="选择收藏夹" aria-controls="scheme-folder-options" :aria-expanded="folderMenuOpen" @click="folderMenuOpen = !folderMenuOpen">
+          <AppIcon name="folder" size="4" />
+          <span>{{ selectedFolderName }}</span>
+          <small>{{ selectedFolderCount }}</small>
+          <AppIcon name="chevronDown" size="3.5" class="scheme-folder-chevron" :class="{ 'is-open': folderMenuOpen }" />
         </button>
-      </div>
-      <button v-if="!showCreate" type="button" class="scheme-create-folder" @click="showCreate = true">＋ 新建收藏夹</button>
-      <div v-else class="scheme-create-form">
-        <input v-model="newFolderName" maxlength="50" aria-label="新建收藏夹名称" placeholder="输入收藏夹名称" :disabled="creating" @keyup.enter="createFolder">
-        <button type="button" :disabled="creating" @click="createFolder">{{ creating ? '创建中…' : '创建收藏夹' }}</button>
+        <div v-if="folderMenuOpen" id="scheme-folder-options" class="scheme-folder-menu" data-testid="scheme-folder-menu" role="group" aria-label="收藏夹">
+          <button type="button" class="scheme-folder-option" :aria-pressed="selectedFolderId === ''" @click="selectFolder('')">
+            <span>全部收藏</span><small>{{ allFavoriteCount }}</small><AppIcon v-if="selectedFolderId === ''" name="check" size="3.5" class="scheme-folder-check" />
+          </button>
+          <button v-for="folder in folders" :key="folder.folderId" type="button" class="scheme-folder-option" :aria-pressed="selectedFolderId === folder.folderId" @click="selectFolder(folder.folderId)">
+            <span>{{ folder.name }}</span><small>{{ folder.itemCount }}</small><AppIcon v-if="selectedFolderId === folder.folderId" name="check" size="3.5" class="scheme-folder-check" />
+          </button>
+        </div>
       </div>
     </div>
 
@@ -259,9 +273,6 @@ onMounted(() => {
 }
 .scheme-favorite-tabs button,
 .scheme-favorite-filters select,
-.scheme-create-folder,
-.scheme-create-form input,
-.scheme-create-form button,
 .scheme-favorite-list-heading input {
   min-width: 0;
   border: 1px solid var(--color-accent-line);
@@ -270,8 +281,7 @@ onMounted(() => {
   padding: .45rem .5rem;
   font-size: .75rem;
 }
-.scheme-favorite-tabs button[aria-selected=true],
-.scheme-folder-list button[aria-pressed=true] {
+.scheme-favorite-tabs button[aria-selected=true] {
   border-color: var(--color-accent);
   background: var(--color-accent);
   color: white;
@@ -285,12 +295,33 @@ onMounted(() => {
   gap: .5rem;
 }
 .scheme-favorite-heading h3 {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: .3rem;
   font-size: .85rem;
   font-weight: 700;
 }
+.scheme-favorite-heading h3 > span:first-child {
+  flex: none;
+}
 .scheme-favorite-heading a {
+  flex: none;
   color: var(--color-accent-ink);
   font-size: .68rem;
+}
+.scheme-project-separator {
+  color: var(--color-muted);
+  font-size: .7rem;
+}
+.scheme-header-project {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-muted);
+  font-size: .75rem;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .scheme-favorite-filters {
   display: grid;
@@ -300,44 +331,89 @@ onMounted(() => {
 .scheme-favorite-filters select {
   width: 100%;
 }
-.scheme-current-project-name {
-  border: 1px solid var(--color-accent-line);
-  background: var(--color-bg);
-  color: var(--color-accent-ink);
-  padding: .45rem .5rem;
-  font-size: .75rem;
-  font-weight: 600;
+.scheme-folder-picker {
+  position: relative;
 }
-.scheme-favorite-filters p {
-  color: var(--color-muted);
-  font-size: .65rem;
-  line-height: 1.5;
-}
-.scheme-folder-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .3rem;
-}
-.scheme-folder-list button {
+.scheme-folder-trigger {
   display: flex;
   align-items: center;
-  gap: .4rem;
+  width: 100%;
+  min-height: 38px;
+  padding: 0 .65rem;
   border: 1px solid var(--color-accent-line);
-  background: white;
+  border-radius: 6px;
+  background: #fbf9fc;
   color: var(--color-accent-ink);
-  padding: .35rem .45rem;
-  font-size: .68rem;
+  font-size: .7rem;
+  font-weight: 600;
 }
-.scheme-folder-list small {
+.scheme-folder-trigger > span {
+  min-width: 0;
+  margin-left: .5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scheme-folder-trigger small {
+  flex: none;
+  margin-left: auto;
+  padding: .15rem .45rem;
+  border-radius: 999px;
+  background: var(--color-accent-tint);
+  color: var(--color-accent);
   font-size: .62rem;
 }
-.scheme-create-folder {
-  width: 100%;
+.scheme-folder-chevron {
+  flex: none;
+  margin-left: .45rem;
+  transition: transform .15s ease;
 }
-.scheme-create-form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: .3rem;
+.scheme-folder-chevron.is-open {
+  transform: rotate(180deg);
+}
+.scheme-folder-menu {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 4px);
+  right: 0;
+  left: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid var(--color-accent-line);
+  border-radius: 7px;
+  background: white;
+  box-shadow: 0 10px 26px rgb(54 32 64 / 16%);
+}
+.scheme-folder-option {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 31px;
+  padding: .35rem .5rem;
+  border: 0;
+  border-radius: 4px;
+  background: white;
+  color: var(--color-accent-ink);
+  font-size: .68rem;
+  text-align: left;
+}
+.scheme-folder-option:hover {
+  background: #f7f2f9;
+}
+.scheme-folder-option[aria-pressed=true] {
+  background: var(--color-accent-tint);
+  color: var(--color-accent);
+  font-weight: 700;
+}
+.scheme-folder-option small {
+  margin-left: auto;
+  color: var(--color-muted);
+  font-size: .62rem;
+}
+.scheme-folder-check {
+  flex: none;
+  margin-left: .4rem;
 }
 .scheme-favorite-list-heading strong {
   flex: none;
