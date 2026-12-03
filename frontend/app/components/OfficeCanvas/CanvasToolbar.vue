@@ -64,6 +64,18 @@ watch(tools, () => {
 const constraintsOpen = ref(false)
 const regionsOpen = ref(false)
 const facilitiesOpen = ref(false)
+const selectionHelp = ref<'closed' | 'preview' | 'open'>('closed')
+function previewSelectionHelp() {
+  if (selectionHelp.value === 'closed') selectionHelp.value = 'preview'
+}
+function hideSelectionHelpPreview() {
+  if (selectionHelp.value === 'preview') selectionHelp.value = 'closed'
+}
+function closeSelectionHelp(event: KeyboardEvent) {
+  if (selectionHelp.value === 'closed') return
+  event.stopPropagation()
+  selectionHelp.value = 'closed'
+}
 /** 楼层参考图列表：数据来自项目总览页上传的楼层参考图，随工作区缓存联动。 */
 const floorReferencesOpen = ref(false)
 const floorReferenceImages = computed(() => workspace.currentFloor?.referenceImages ?? [])
@@ -150,24 +162,40 @@ function removeChannel(id: string) {
         {{ mode === 'design' ? '单空间设计' : '空间总览' }}
       </span>
       <div class="flex flex-wrap gap-1">
-        <button
-          v-for="t in tools"
-          :key="t.key"
-          :class="[
-            'flex flex-col items-center gap-0.5 px-2.5 py-1.5 rounded-none min-w-[52px] text-[10px] transition',
-            toolActive(t.key) ? 'bg-accent-tint text-accent-ink' : 'text-muted hover:bg-bg',
-          ]"
-          :data-testid="t.key === 'constraints' ? 'toolbar-constraints' : t.key === 'channels' ? 'toolbar-channels' : t.key === 'regions' ? 'toolbar-regions' : t.key === 'facilities' ? 'toolbar-facilities' : undefined"
-          :aria-expanded="t.key === 'constraints' ? constraintsOpen : t.key === 'channels' ? channelsOpen : t.key === 'regions' ? regionsOpen : t.key === 'facilities' ? facilitiesOpen : undefined"
-          :aria-label="t.key === 'pan' ? t.label : undefined"
-          :aria-describedby="t.key === 'pan' ? 'layout-pan-shortcut' : undefined"
-          :title="t.key === 'pan' ? '先点击画布，再按住空格用左键拖动，也可用中键拖动' : undefined"
-          @click="t.key === 'render' ? emit('render') : t.key === 'white-model' ? emit('whiteModel') : t.key === 'constraints' ? openConstraints() : t.key === 'channels' ? togglePopover('channels') : t.key === 'regions' ? togglePopover('regions') : t.key === 'facilities' ? togglePopover('facilities') : tool = t.key"
-        >
-          <AppIcon :name="t.icon" size="4" />
-          <span>{{ t.label }}</span>
-          <small v-if="t.key === 'pan'" id="layout-pan-shortcut" class="whitespace-nowrap text-[9px] font-normal text-[#646b60]">空格＋左拖 · 中键</small>
-        </button>
+        <div v-for="t in tools" :key="t.key" class="flex items-stretch" :class="{ 'group/pan relative': t.key === 'pan' }">
+          <button
+            :class="[
+              'flex flex-col items-center gap-0.5 px-2.5 py-1.5 rounded-none min-w-[52px] text-[10px] transition',
+              toolActive(t.key) ? 'bg-accent-tint text-accent-ink' : 'text-muted hover:bg-bg',
+              t.key === 'pan' && 'peer/pan',
+            ]"
+            :data-testid="t.key === 'constraints' ? 'toolbar-constraints' : t.key === 'channels' ? 'toolbar-channels' : t.key === 'regions' ? 'toolbar-regions' : t.key === 'facilities' ? 'toolbar-facilities' : undefined"
+            :aria-expanded="t.key === 'constraints' ? constraintsOpen : t.key === 'channels' ? channelsOpen : t.key === 'regions' ? regionsOpen : t.key === 'facilities' ? facilitiesOpen : undefined"
+            :aria-label="t.key === 'pan' ? t.label : undefined"
+            :aria-describedby="t.key === 'pan' ? 'layout-pan-shortcut' : undefined"
+            @click="t.key === 'render' ? emit('render') : t.key === 'white-model' ? emit('whiteModel') : t.key === 'constraints' ? openConstraints() : t.key === 'channels' ? togglePopover('channels') : t.key === 'regions' ? togglePopover('regions') : t.key === 'facilities' ? togglePopover('facilities') : tool = t.key"
+          >
+            <AppIcon :name="t.icon" size="4" />
+            <span>{{ t.label }}</span>
+          </button>
+          <p v-if="t.key === 'pan'" id="layout-pan-shortcut" role="tooltip"
+            class="invisible absolute -left-8 top-full z-30 w-56 border border-line bg-white px-2.5 py-2 text-[11px] leading-relaxed text-muted shadow-sm group-hover/pan:visible peer-focus-visible/pan:visible">
+            先点击画布，再按住空格用左键拖动，也可用中键拖动
+          </p>
+          <div v-if="mode === 'design' && t.key === 'select'" class="relative flex items-center"
+            @mouseenter="previewSelectionHelp" @mouseleave="hideSelectionHelpPreview">
+            <button type="button" class="grid size-6 place-items-center text-muted hover:bg-accent-tint hover:text-accent-ink"
+              aria-label="选择操作说明" aria-controls="canvas-selection-help" aria-describedby="canvas-selection-help"
+              :aria-expanded="selectionHelp !== 'closed'" @focus="previewSelectionHelp" @blur="selectionHelp = 'closed'"
+              @click="selectionHelp = selectionHelp === 'open' ? 'closed' : 'open'" @keydown.esc="closeSelectionHelp">
+              <AppIcon name="info" size="3.5" />
+            </button>
+            <p v-show="selectionHelp !== 'closed'" id="canvas-selection-help" role="tooltip"
+              class="absolute -left-10 top-full z-30 w-56 border border-line bg-white px-2.5 py-2 text-[11px] leading-relaxed text-muted shadow-sm">
+              单击选择家具，按住 Shift、Ctrl 或 ⌘ 可多选。在空白处拖出选框，拖动任一已选家具可一起移动。
+            </p>
+          </div>
+        </div>
       </div>
     </div>
     <div class="ml-auto flex flex-wrap items-center gap-1 text-sm">

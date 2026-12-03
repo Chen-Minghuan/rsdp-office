@@ -83,7 +83,7 @@ const worldBounds = computed(() => {
   return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY }
 })
 
-const hintText = computed(() => {
+const operationStatus = computed(() => {
   if (rotateProblem.value) return rotateProblem.value
   if (placing.value) return placementMessage.value || placementProblem.value || '点击空间内逐件放置 · 空格旋转 · Esc 或右键结束'
   if (moveProblem.value) return moveProblem.value
@@ -91,8 +91,8 @@ const hintText = computed(() => {
   if (regionMessage.value) return regionMessage.value
   if (facilityMessage.value) return facilityMessage.value
   if (constraintMessage.value) return constraintMessage.value
-  if (activeReference.value && tool.value === 'select') return activeReference.value.placement ? '点击画布放置家具 · 空格旋转 · Esc 或右键取消' : '点击选中参考家具 · 拖动调整位置 · 空格旋转 · Delete 删除'
-  if (mode.value === 'design' && tool.value === 'select') return activePreview.value ? '预览家具可直接拖动调整，应用时按调整后的位置生成 · 空白处框选已排版家具' : '点击选中 · Shift/Ctrl 点选多个 · 空白处框选 · 拖动选中家具一起移动'
+  if (activeReference.value && tool.value === 'select') return referenceFeedback.value || (activeReference.value.placement ? '点击画布放置家具 · 空格旋转 · Esc 或右键取消' : '点击选中参考家具 · 拖动调整位置 · 空格旋转 · Delete 删除')
+  if (activePreview.value && tool.value === 'select') return '预览家具可直接拖动调整，应用时按调整后的位置生成 · 空白处框选已排版家具'
   if (isConstraintTool.value) return constraintKind.value === 'WINDOW' ? '沿墙拖出窗线，自动贴墙；拖动端点调整长度，Esc 取消' : constraintKind.value === 'DOOR_CLEARANCE' ? '从门扇铰链角拖向开启区域，Esc 取消' : '在当前空间底图上拖出矩形标注，Esc 取消'
   if (tool.value === 'region-rect') return '在当前空间内拖出矩形布置区，Esc 取消'
   if (tool.value === 'region-poly') return sketchPoints.value.length ? `布置区已取 ${sketchPoints.value.length} 点 · Enter/双击结束（≥3 点） · Esc 取消` : '逐点绘制布置区多边形，Enter 或双击结束，Esc 取消'
@@ -102,7 +102,6 @@ const hintText = computed(() => {
     return `拖出${facilityLabel(facilityToolKind.value)}占地矩形，Esc 取消`
   }
   const map: Record<string, string> = {
-    select: '选择并拖动画布对象，右侧可编辑属性',
     pan: '按住并拖动画布，也可以使用滚轮缩放',
     zone: '在画布上按住并拖出矩形功能区',
     arrow: '在画布上拖拽，绘制指向箭头',
@@ -110,6 +109,11 @@ const hintText = computed(() => {
   }
   return map[tool.value] || ''
 })
+const operationFeedback = computed(() => ({
+  text: operationStatus.value,
+  rotationFailed: !!rotateProblem.value,
+  warning: !!(rotateProblem.value || (placing.value ? placementProblem.value : moveProblem.value && !moveProblem.value.startsWith('已旋转'))),
+}))
 
 const zones = computed(() => store.objects.filter((o) => o.kind === 'zone') as ZoneObject[])
 const visibleZones = computed(() => visibleObjects.value.filter((o) => o.kind === 'zone') as ZoneObject[])
@@ -1882,7 +1886,7 @@ function onDoubleClick() {
   if (sketchActive.value && sketchPoints.value.length) finishSketch()
 }
 
-defineExpose({ fitBoard, rotateView, zoomBy, setZoomPercent, zoomPercent })
+defineExpose({ fitBoard, rotateView, zoomBy, setZoomPercent, zoomPercent, operationFeedback })
 
 function objectStyle(o: OfficeObject) {
   const base: Record<string, string> = { position: 'absolute', left: o.x + 'px', top: o.y + 'px' }
@@ -2434,7 +2438,6 @@ function furnitureProduct(o: FurnitureObject) {
       </div>
     </div>
 
-    <p v-if="referenceFeedback && activeReference" class="pointer-events-none absolute bottom-12 left-3 z-20 border border-line bg-white/95 px-2 py-1 text-xs text-[#a65e4c]" role="status">{{ referenceFeedback }}</p>
     <div class="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-1.5">
       <div v-if="placing || activeReference?.placement || selectedFurnitureItems.length || selectedReference" class="flex flex-wrap items-start gap-1.5">
         <div v-if="placing || activeReference?.placement" class="pointer-events-auto ml-auto flex min-w-0 max-w-full items-center gap-2 rounded-md border border-line bg-white px-2 py-1.5 text-xs" @pointerdown.stop>
@@ -2511,9 +2514,6 @@ function furnitureProduct(o: FurnitureObject) {
             </ul>
             <p v-if="overlaps.length > 12" class="mt-1 text-[10px]">先显示前 12 对，调整后自动更新。</p>
           </details>
-          <div :role="rotateProblem ? 'alert' : placing || deleteFeedback ? 'status' : undefined" :data-testid="rotateProblem ? 'rotate-commit-problem' : undefined" :class="rotateProblem ? 'border-red-200 text-red-700' : 'border-line text-[#79736d]'" class="ml-auto max-w-[min(340px,100%)] bg-white/95 border rounded-lg px-3 py-2 text-[11px] shadow-sm">
-            {{ hintText }}
-          </div>
         </div>
         <div v-if="mode === 'design' && floorPlanImageUrl" class="canvas-layers static! shrink-0" data-testid="design-underlay-controls" @pointerdown.stop>
           <h4>图层与对照</h4>
