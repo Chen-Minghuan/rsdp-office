@@ -309,11 +309,14 @@ try {
   })
   await matchingModule.selectOption('HEIGHT-750')
   await card('EXACT').waitFor()
+  const queriesBeforeHeightApply = queries.length
   await card('EXACT').getByRole('button', { name: '应用到当前家具' }).click()
   await page.waitForFunction(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return store.objects.find(item => item.id === 'HEIGHT-750')?.productId === 'EXACT'
   })
+  assert.equal(queries.length, queriesBeforeHeightApply, '单件应用成功后不得自动重新匹配')
+  assert.equal(await card('EXACT').getByTestId('product-applied').isDisabled(), true, '应用成功后按钮就地变为灰色已应用')
   const selectedHeightOption = await matchingModule.locator('option[value="HEIGHT-750"]').textContent()
   const unselectedHeightOption = await matchingModule.locator('option[value="HEIGHT-900"]').textContent()
   assert.match(selectedHeightOption || '', /同名高度差办公桌.*数量：1.*已选 1\/1/, '选中 750mm 高度组后，仅该组显示已选 1/1')
@@ -473,8 +476,14 @@ try {
   await page.screenshot({ path: outDir + '/01-size-tiers.png', animations: 'disabled' })
   const before = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects)
   await panel.getByLabel('同步 2 个同规格模块').check()
+  assert.equal(await card('EXACT').getByRole('button', { name: '应用到 2 个模块' }).isEnabled(), true, '作用范围只绑定部分模块时不得显示已应用')
+  const queriesBeforeBatchApply = queries.length
+  const idsBeforeBatchApply = await visibleIds()
   await card('EXACT').getByRole('button', { name: '应用到 2 个模块' }).click()
   await panel.getByText('已为 2 个模块匹配商品，模块占地保持不变').waitFor()
+  assert.equal(queries.length, queriesBeforeBatchApply, '批量应用成功后不得自动重新匹配')
+  assert.equal(await card('EXACT').getByTestId('product-applied').isDisabled(), true, '作用范围全部绑定后按钮显示已应用')
+  assert.deepEqual(await visibleIds(), idsBeforeBatchApply, '应用成功后推荐列表与顺序保持不变')
   let state = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
   for (const id of ['A','B']) {
     const item = state.objects.find(item => item.id === id), old = before.find(item => item.id === id)
@@ -495,6 +504,11 @@ try {
   state = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
   assert.equal(state.cart.every(item => item.productId === 'EXACT'), true)
   unavailable = false
+  // 替换：选择另一商品后，新商品显示已应用，原商品恢复可点击。
+  await card(localSku).getByRole('button', { name: '应用到 2 个模块' }).click()
+  await panel.getByText('已为 2 个模块匹配商品，模块占地保持不变').waitFor()
+  assert.equal(await card(localSku).getByTestId('product-applied').isDisabled(), true, '替换后新商品显示已应用')
+  assert.equal(await card('EXACT').getByRole('button', { name: '应用到 2 个模块' }).isEnabled(), true, '替换后原商品恢复可点击')
   delayA = true
   await panel.getByLabel('允许旋转 90°').uncheck()
   await page.waitForTimeout(350)

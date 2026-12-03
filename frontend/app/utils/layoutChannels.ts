@@ -30,6 +30,44 @@ export function clampChannelsToZone(zone: ZoneObject, channels: LayoutChannel[])
 }
 
 /**
+ * 复制通道的落点预览：垂直于走向以指针为中心，有限通道保留原沿走向长度并整体移动。
+ * 位置仍按现有禁放带边界钳制；宽度与净距无法容纳时返回 null。
+ */
+export function channelPlacementAt(zone: ZoneObject, channel: LayoutChannel, pointer: { x: number; y: number }): LayoutChannel | null {
+  if (![pointer.x, pointer.y, channel.offsetMm, channel.widthMm].every(Number.isFinite) || channel.widthMm <= 0) return null
+  const range = channelOffsetRange(zone, channel)
+  if (!range) return null
+  const vertical = channel.orientation === 'vertical'
+  const offsetMm = Math.round(Math.min(Math.max((vertical ? pointer.x : pointer.y) - channel.widthMm / 2, range.lo), range.hi))
+  const placed: LayoutChannel = { ...channel, offsetMm }
+  if (!Number.isFinite(channel.startMm) && !Number.isFinite(channel.endMm)) return placed
+
+  const window = channelTravelWindow(zone, channel)
+  if (!window || window.to <= window.from) return null
+  const length = window.to - window.from
+  const center = vertical ? pointer.y : pointer.x
+  const delta = center - length / 2 - window.from
+  const dt = Math.min(Math.max(delta, window.axisMin - window.from), window.axisMax - window.to)
+  const from = window.from + dt, to = window.to + dt
+  return {
+    ...placed,
+    startMm: from <= window.axisMin ? undefined : Math.round(from),
+    endMm: to >= window.axisMax ? undefined : Math.round(to),
+  }
+}
+
+/** 完全重合的复制通道不重复提交；ID 不参与比较，净距缺省与 0 等价。 */
+export function duplicateChannelPlacement(channels: LayoutChannel[], candidate: LayoutChannel): boolean {
+  return channels.some(channel => channel.orientation === candidate.orientation
+    && channel.offsetMm === candidate.offsetMm
+    && channel.widthMm === candidate.widthMm
+    && (channel.clearanceMm || 0) === (candidate.clearanceMm || 0)
+    && channel.startMm === candidate.startMm
+    && channel.endMm === candidate.endMm
+    && !!channel.fromSecondRow === !!candidate.fromSecondRow)
+}
+
+/**
  * 通道沿走向的包围盒区间（世界毫米）：纵向取 Y、横向取 X。
  * 走向平移与端点拖柄（LAYOUT-040）共用同一基准。
  */

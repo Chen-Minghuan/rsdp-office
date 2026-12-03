@@ -21,7 +21,7 @@ async function load(path) {
   return url
 }
 const { clipRectToRingRects } = await import(await load(new URL('../app/utils/spatial/geometry.ts', import.meta.url)))
-const { channelRects, axisSegments, clampChannelsToZone, validateChannels, channelTravelSpan, channelTravelDeltaRange, shiftChannelTravel, clampChannelTravelEndpoint } = await import(await load(new URL('../app/utils/layoutChannels.ts', import.meta.url)))
+const { channelRects, axisSegments, clampChannelsToZone, validateChannels, channelTravelSpan, channelTravelDeltaRange, shiftChannelTravel, clampChannelTravelEndpoint, channelPlacementAt, duplicateChannelPlacement } = await import(await load(new URL('../app/utils/layoutChannels.ts', import.meta.url)))
 const { doorClearanceObstacle } = await import(await load(new URL('../app/utils/spatial/obstacles.ts', import.meta.url)))
 const { channelEgressHints, MIN_PASSAGE_MM } = await import(await load(new URL('../app/utils/channelEgress.ts', import.meta.url)))
 
@@ -55,6 +55,26 @@ assert.deepEqual(channelRects(uZone, [{ id: 'c', orientation: 'vertical', offset
 // 无多边形数据退化为包围盒单矩形。
 const legacyZone = { id: 'Z', reviewUnit: 'mm', x: 0, y: 0, w: 6000, h: 4000 }
 assert.deepEqual(channelRects(legacyZone, [{ id: 'c', orientation: 'horizontal', offsetMm: 1500, widthMm: 900 }]), [rect(0, 1500, 6000, 900)], 'no polygon falls back to bbox band')
+
+// 复制放置：保留全部规则字段，以指针为中心移动；有限通道保留沿走向长度。
+const copySource = { id: 'source', orientation: 'vertical', offsetMm: 1000, widthMm: 900, clearanceMm: 100, startMm: 500, endMm: 2500, fromSecondRow: true }
+assert.deepEqual(channelPlacementAt(rectZone, copySource, { x: 3000, y: 2000 }), {
+  ...copySource, offsetMm: 2550, startMm: 1000, endMm: 3000,
+})
+assert.deepEqual(channelPlacementAt(rectZone, copySource, { x: -500, y: -500 }), {
+  ...copySource, offsetMm: 100, startMm: undefined, endMm: 2000,
+}, '复制预览在左上将禁放带与有限走向钳制到边界')
+assert.deepEqual(channelPlacementAt(rectZone, copySource, { x: 99999, y: 99999 }), {
+  ...copySource, offsetMm: 5000, startMm: 2000, endMm: undefined,
+}, '复制预览在右下钳制到边界')
+assert.deepEqual(channelPlacementAt(rectZone, { id: 'h', orientation: 'horizontal', offsetMm: 500, widthMm: 900 }, { x: 100, y: 2000 }), {
+  id: 'h', orientation: 'horizontal', offsetMm: 1550, widthMm: 900,
+}, '贯通的横向通道保持贯通')
+assert.equal(channelPlacementAt(rectZone, { ...copySource, widthMm: 7000 }, { x: 3000, y: 2000 }), null, '禁放带无法容纳时拒绝预览')
+assert.equal(channelPlacementAt(rectZone, copySource, { x: Number.NaN, y: 2000 }), null, '非有限坐标拒绝预览')
+assert.equal(duplicateChannelPlacement([copySource], { ...copySource, id: 'new-id' }), true, 'ID 不影响完全重合判断')
+assert.equal(duplicateChannelPlacement([{ ...copySource, clearanceMm: 0 }], { ...copySource, clearanceMm: undefined }), true, '净距缺省与 0 等价')
+assert.equal(duplicateChannelPlacement([copySource], { ...copySource, offsetMm: 1001 }), false, '位置变化后可再次放置')
 
 // axisSegments 仍按未裁剪禁放带全轴切段（LAYOUT-027 定稿语义）。
 assert.deepEqual(axisSegments(0, 6000, 300, [{ offsetMm: 2500, widthMm: 900 }]), [{ start: 300, length: 2200 }, { start: 3400, length: 2300 }])

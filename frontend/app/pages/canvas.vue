@@ -181,6 +181,7 @@ watch(() => !!referenceEditing.value, active => {
     selectedId.value = null
     showUnderlay.value = true
     store.cancelFurniturePlacement()
+    store.cancelChannelPlacement()
   }
 })
 watch(tool, value => {
@@ -287,6 +288,7 @@ watch(() => store.designZoneId, (id, oldId) => {
   showRenderPreview.value = false
   showWhiteModel.value = false
   store.cancelFurniturePlacement()
+  store.cancelChannelPlacement()
   if (id && route.query.zoneId !== id) {
     const query: Record<string, string> = { ...route.query as Record<string, string>, mode: 'design', zoneId: id }
     if (store.floorPlan?.inputMode === 'manual' && /^(STPL|LSTPL)-/.test(store.floorPlan.analysisId)) delete query.analysisId
