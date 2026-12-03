@@ -146,7 +146,24 @@ const viewRotation = ref(0)
 const showDimensions = ref(true)
 const snapEnabled = ref(true)
 const showUnderlay = ref(true)
-const boardRef = ref<{ fitBoard: () => void; rotateView: (degrees: number) => void; zoomBy: (factor: number) => void; setZoomPercent: (percent: number) => void; zoomPercent: number; canvasHeight: number } | null>(null)
+const defaultUnderlayOpacity = 0.15
+const underlayOpacity = ref(defaultUnderlayOpacity)
+const showOutline = ref(true)
+const showOriginal = ref(false)
+const floorPlanImageUrl = computed(() => {
+  const plan = store.floorPlan
+  return sameOriginAssetUrl(plan?.previewUrl || plan?.referenceImageUrl || plan?.imageUrl || '')
+})
+const boardRef = ref<{
+  fitBoard: () => void
+  rotateView: (degrees: number) => void
+  zoomBy: (factor: number) => void
+  setZoomPercent: (percent: number) => void
+  zoomPercent: number
+  canvasHeight: number
+  operationFeedback: { text: string; rotationFailed: boolean; warning: boolean }
+} | null>(null)
+const canvasFeedback = computed(() => boardRef.value?.operationFeedback)
 const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
 function resetFavoriteFilter() {
   favoriteFilter.value = false
@@ -188,8 +205,14 @@ watch(tool, value => {
 })
 
 const mode = computed<'overview' | 'design'>(() => store.canvasMode)
-/** 离开设计画布（含浏览器后退）时清除临时平移状态，避免拖动高亮残留。 */
-watch(mode, value => { if (value !== 'design') temporaryPanning.value = false })
+/** 离开设计画布时重置临时平移和本次画布的图层设置。 */
+watch(mode, value => {
+  if (value === 'design') return
+  temporaryPanning.value = false
+  underlayOpacity.value = defaultUnderlayOpacity
+  showOutline.value = true
+  showOriginal.value = false
+})
 
 // Sync URL query -> store (browser back/forward, direct links)
 watch([() => route.query, () => store.initialized, () => workspace.loading], ([q, initialized]) => {
@@ -349,7 +372,12 @@ watch(() => store.canEnterLayout, (confirmed) => {
         <OfficeCanvasToolbar
           v-model:tool="tool"
           v-model:show-dimensions="showDimensions"
+          v-model:show-underlay="showUnderlay"
+          v-model:underlay-opacity="underlayOpacity"
+          v-model:show-outline="showOutline"
+          v-model:show-original="showOriginal"
           v-model:snap-enabled="snapEnabled"
+          :has-drawing-underlay="!!floorPlanImageUrl"
           :view-rotation="viewRotation"
           :mode="mode"
           :preview-in-footer="isProductScheme"
@@ -366,8 +394,21 @@ watch(() => store.canEnterLayout, (confirmed) => {
           @white-model="showWhiteModel = true"
           @rotate="boardRef?.rotateView($event)"
         />
+        <div data-testid="canvas-operation-status" class="pointer-events-none relative z-[25] h-0 flex-none">
+          <p class="absolute inset-x-3 top-1 flex justify-center"
+            :role="canvasFeedback?.rotationFailed ? 'alert' : 'status'" :data-testid="canvasFeedback?.rotationFailed ? 'rotate-commit-problem' : undefined">
+            <span v-if="canvasFeedback?.text" class="max-w-full rounded border bg-white px-2 py-1 text-center text-[11px] leading-4 shadow-sm"
+              :class="canvasFeedback.warning ? 'border-red-200 text-red-700' : 'border-line text-muted'">{{ canvasFeedback.text }}</span>
+          </p>
+        </div>
         <p v-if="sizeMessage" role="status" class="mx-3 mt-2 flex-none border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>
-        <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:show-underlay="showUnderlay" :show-dimensions="showDimensions" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing" v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :mode="mode" :size-rotation-preview="sizeRotationPreview" v-model:snap-enabled="snapEnabled" :updating-scheme="schemeBusy" @pan-change="temporaryPanning = $event" @edit-furniture="(id, fromGroup) => workflowRef?.openFurniture(id, fromGroup)" @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
+        <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing"
+          v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled"
+          :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
+          :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
+          :updating-scheme="schemeBusy" @pan-change="temporaryPanning = $event"
+          @edit-furniture="(id, fromGroup) => workflowRef?.openFurniture(id, fromGroup)"
+          @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
         <OfficeCanvasFurnitureStrip v-if="mode === 'design' && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)" />
         <div v-if="isProductScheme" class="scheme-board-footer">
           <span v-if="inspectedProduct"><strong>{{ inspectedProduct.name }}</strong> · {{ inspectedProduct.variant }} · {{ inspectedPrice > 0 ? money(inspectedPrice) : '待报价' }}</span>
