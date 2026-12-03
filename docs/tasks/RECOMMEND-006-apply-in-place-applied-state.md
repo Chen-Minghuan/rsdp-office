@@ -21,3 +21,7 @@
 | `pnpm e2e:channel-copy` | 通过，与通道复制功能互不干扰。 |
 
 已知基线问题（非本次引入）：`e2e-module-selection.mjs` 选择器 `[data-auto-module-id]` 与现行组件属性（`data-module-id`/`data-product-module-id`）漂移，未计为通过，待后续单独修复。
+
+## 2026-12-03 PR #55 评审修复
+
+应用请求未返回时切换到家具 B，若保存失败（如下架），签名不再变化、watch 不再触发，`applying` 期间又未调度重载，B 的推荐列表会一直空白，只能手动「重新匹配」。修复：`choose()` 末尾统一兜底——旧请求结束后若候选为空且当前家具可推荐，自动 `refresh()` 当前家具（先 `clearTimeout` 避免成功路径 250ms 后重复请求）；已切换家具时旧错误/反馈仍静默丢弃。回归：`e2e-module-recommendations` 新增「stall 保存请求 + 下架失败 + 切换到 A」用例，断言 A 的推荐自动加载、旧错误不贴到新家具、失败不绑定商品不新增购物车行。

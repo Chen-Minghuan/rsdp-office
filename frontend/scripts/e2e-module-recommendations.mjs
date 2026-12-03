@@ -299,6 +299,23 @@ try {
   const selectedOptions = await matchingModule.locator('option').allTextContents()
   assert.ok(selectedOptions.some(text => text.includes('共享职员桌') && text.includes('1,200 × 600 mm') && text.includes('已选 1/2') && !text.includes('已选择')), '同规格模块只选一件时，下拉项显示已选数量')
   assert.ok(selectedOptions.some(text => text.includes('小桌 C') && !text.includes('已选择')), '不同名称或尺寸的下拉项不应标记为已选择')
+  // PR #55 评审：保存请求未返回时切换家具，保存失败后旧请求结束必须自动加载当前家具推荐，无需手动重新匹配。
+  unavailable = true
+  waitForSelection = new Promise(resolve => { releaseSelection = resolve })
+  const failingSave = page.waitForRequest(request => request.url().endsWith('/module-products'))
+  await card('SMALL').getByRole('button', { name: '应用到当前家具' }).click()
+  await failingSave
+  await matchingModule.selectOption('A')
+  await panel.getByText('正在保存刚才的商品选择…').waitFor()
+  releaseSelection()
+  waitForSelection = undefined
+  await card('EXACT').waitFor()
+  assert.equal(queries.at(-1).moduleId, 'A', '保存失败后自动加载切换后家具的推荐')
+  assert.equal(await panel.getByRole('alert').count(), 0, '已切换家具时旧保存错误不贴到新家具上')
+  const failedSwitch = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
+  assert.equal(failedSwitch.objects.find(item => item.id === 'C').productId, '', '保存失败不绑定商品')
+  assert.equal(failedSwitch.cart.length, 1, '保存失败不新增购物车行')
+  unavailable = false
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.objects.push(

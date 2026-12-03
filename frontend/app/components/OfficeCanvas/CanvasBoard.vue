@@ -441,7 +441,7 @@ const channelPlacementProblem = computed(() => {
   const candidate = channelPlacementPreview.value
   if (!candidate) return '通道宽度与净距超出当前空间，无法放置'
   if (!channelPlacementEntries.value.length) return '请在当前空间内放置通道'
-  if (duplicateChannelPlacement(designZone.value.layoutPreferences?.channels || [], candidate)) return '该位置已有相同通道'
+  if (duplicateChannelPlacement(designZone.value, designZone.value.layoutPreferences?.channels || [], candidate)) return '该位置已有相同通道'
   return ''
 })
 function channelPlacementStyle(entry: { channel: LayoutChannel; rect: LayoutBlocker }) {
@@ -1224,7 +1224,7 @@ function placeCurrentChannel(p: { x: number; y: number }) {
     return
   }
   const channels = zone.layoutPreferences?.channels || []
-  if (duplicateChannelPlacement(channels, candidate)) {
+  if (duplicateChannelPlacement(zone, channels, candidate)) {
     channelPlacementMessage.value = '该位置已有相同通道，请移动后再放置'
     return
   }

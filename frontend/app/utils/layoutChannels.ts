@@ -56,15 +56,23 @@ export function channelPlacementAt(zone: ZoneObject, channel: LayoutChannel, poi
   }
 }
 
-/** 完全重合的复制通道不重复提交；ID 不参与比较，净距缺省与 0 等价。 */
-export function duplicateChannelPlacement(channels: LayoutChannel[], candidate: LayoutChannel): boolean {
-  return channels.some(channel => channel.orientation === candidate.orientation
-    && channel.offsetMm === candidate.offsetMm
-    && channel.widthMm === candidate.widthMm
-    && (channel.clearanceMm || 0) === (candidate.clearanceMm || 0)
-    && channel.startMm === candidate.startMm
-    && channel.endMm === candidate.endMm
-    && !!channel.fromSecondRow === !!candidate.fromSecondRow)
+/**
+ * 完全重合的复制通道不重复提交；ID 不参与比较，净距缺省与 0 等价。
+ * 起止端点在比较前统一换算为实际位置（channelTravelWindow）：留空贯通与显式填到包围盒边界的端点视为同一通道，
+ * 避免「属性卡显式填两端边界 → 复制放置输出留空端点 → 逐字段比较不等 → 重合通道被重复保存」（PR #55 评审）。
+ */
+export function duplicateChannelPlacement(zone: ZoneObject, channels: LayoutChannel[], candidate: LayoutChannel): boolean {
+  const candidateWindow = channelTravelWindow(zone, candidate)
+  return channels.some(channel => {
+    if (channel.orientation !== candidate.orientation
+      || channel.offsetMm !== candidate.offsetMm
+      || channel.widthMm !== candidate.widthMm
+      || (channel.clearanceMm || 0) !== (candidate.clearanceMm || 0)
+      || !!channel.fromSecondRow !== !!candidate.fromSecondRow) return false
+    const window = channelTravelWindow(zone, channel)
+    if (!window || !candidateWindow) return channel.startMm === candidate.startMm && channel.endMm === candidate.endMm
+    return window.from === candidateWindow.from && window.to === candidateWindow.to
+  })
 }
 
 /**

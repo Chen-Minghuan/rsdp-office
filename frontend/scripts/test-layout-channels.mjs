@@ -72,9 +72,14 @@ assert.deepEqual(channelPlacementAt(rectZone, { id: 'h', orientation: 'horizonta
 }, '贯通的横向通道保持贯通')
 assert.equal(channelPlacementAt(rectZone, { ...copySource, widthMm: 7000 }, { x: 3000, y: 2000 }), null, '禁放带无法容纳时拒绝预览')
 assert.equal(channelPlacementAt(rectZone, copySource, { x: Number.NaN, y: 2000 }), null, '非有限坐标拒绝预览')
-assert.equal(duplicateChannelPlacement([copySource], { ...copySource, id: 'new-id' }), true, 'ID 不影响完全重合判断')
-assert.equal(duplicateChannelPlacement([{ ...copySource, clearanceMm: 0 }], { ...copySource, clearanceMm: undefined }), true, '净距缺省与 0 等价')
-assert.equal(duplicateChannelPlacement([copySource], { ...copySource, offsetMm: 1001 }), false, '位置变化后可再次放置')
+assert.equal(duplicateChannelPlacement(rectZone, [copySource], { ...copySource, id: 'new-id' }), true, 'ID 不影响完全重合判断')
+assert.equal(duplicateChannelPlacement(rectZone, [{ ...copySource, clearanceMm: 0 }], { ...copySource, clearanceMm: undefined }), true, '净距缺省与 0 等价')
+assert.equal(duplicateChannelPlacement(rectZone, [copySource], { ...copySource, offsetMm: 1001 }), false, '位置变化后可再次放置')
+// 显式端点填到房间两端与留空贯通等价：查重前统一换算为实际起止位置（PR #55 评审）。
+const explicitFullSpan = { ...copySource, startMm: 0, endMm: 4000 }
+assert.equal(duplicateChannelPlacement(rectZone, [explicitFullSpan], { ...copySource, startMm: undefined, endMm: undefined, id: 'new-id' }), true, '显式边界端点与留空端点判定为同一通道')
+assert.equal(duplicateChannelPlacement(rectZone, [{ ...copySource, startMm: 0 }], { ...copySource, startMm: undefined, id: 'new-id' }), true, '单端显式边界与留空等价')
+assert.equal(duplicateChannelPlacement(rectZone, [explicitFullSpan], { ...copySource, startMm: undefined, endMm: 2000, id: 'new-id' }), false, '实际起止不同不判重复')
 
 // axisSegments 仍按未裁剪禁放带全轴切段（LAYOUT-027 定稿语义）。
 assert.deepEqual(axisSegments(0, 6000, 300, [{ offsetMm: 2500, widthMm: 900 }]), [{ start: 300, length: 2200 }, { start: 3400, length: 2300 }])

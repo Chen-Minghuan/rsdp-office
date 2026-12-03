@@ -294,14 +294,16 @@ async function choose(candidate: ModuleProductCandidate) {
   finally { applying.value = false }
   await nextTick()
   if (disposed) return
-  if (selectionError) {
-    // 失败不改推荐列表、不显示已应用；已切换到其他家具时静默丢弃，避免把旧错误贴到新家具上。
-    if (module.value?.id === recommendation.moduleId) error.value = selectionError
-    return
+  // 旧请求期间切换了家具或布局：候选已被清空且 applying 期间未调度重载；旧请求结束后为当前家具自动补加载，无需手动重新匹配（PR #55 评审）。
+  if (!result.value && module.value && allConfirmed.value) {
+    clearTimeout(timer)
+    await refresh()
   }
-  if (appliedCount !== undefined && module.value?.id === recommendation.moduleId) {
-    feedback.value = `已为 ${appliedCount} 个模块匹配商品，模块占地保持不变`
-  }
+  if (disposed) return
+  // 已切换到其他家具时静默丢弃旧结果，避免把旧错误或反馈贴到新家具上。
+  if (module.value?.id !== recommendation.moduleId) return
+  if (selectionError) error.value = selectionError
+  if (appliedCount !== undefined) feedback.value = `已为 ${appliedCount} 个模块匹配商品，模块占地保持不变`
 }
 </script>
 

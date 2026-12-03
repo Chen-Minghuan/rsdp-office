@@ -24,3 +24,7 @@
 | `pnpm build` | 通过。存在项目既有 Node 版本、重复自动导入与大 chunk 警告，无本次构建错误。 |
 
 真实后端与真实项目业务联调未执行；本任务无后端改动。原 `e2e-aisle-channels.mjs` 未改造、未计为本次全量通过；新增交互由独立 `e2e-channel-copy.mjs` 验证。
+
+## 2026-12-03 PR #55 评审修复
+
+属性卡把起点/终点显式填到房间两端时存为显式边界值，而复制放置输出留空端点，逐字段查重判定不等，放回原位会保存两条完全重合的通道。修复：`duplicateChannelPlacement` 增加 `zone` 参数，比较前用 `channelTravelWindow` 把双方端点统一换算为实际起止位置（留空贯通与显式边界值等价），`CanvasBoard` 两处调用同步传入 zone。回归：`test-layout-channels` 新增显式两端边界 vs 留空、单端显式边界 vs 留空、实际起止不同不判重复三条断言；`e2e:channel-copy` 重跑通过。
