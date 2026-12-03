@@ -679,15 +679,6 @@ export const useOfficeStore = defineStore('office', {
       })
     },
 
-    updateZoneType(id: string, zoneType: ZoneObject['zoneType']) {
-      const stayInDesign = this.canvasMode === 'design' && this.designZoneId === id
-      this.updateObject(id, { zoneType } as Partial<ZoneObject>)
-      if (stayInDesign && this.canEnterLayout) {
-        this.canvasMode = 'design'
-        this.designZoneId = id
-      }
-    },
-
     deleteObject(id: string) {
       const target = this.objects.find(object => object.id === id)
       if (!target) return false
