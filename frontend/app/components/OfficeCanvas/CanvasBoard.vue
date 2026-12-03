@@ -28,6 +28,11 @@ import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 const store = useOfficeStore()
 const props = defineProps<{
   showDimensions: boolean
+  floorPlanImageUrl: string
+  showUnderlay: boolean
+  underlayOpacity: number
+  showOutline: boolean
+  showOriginal: boolean
   updatingScheme?: boolean
   sizeRotationPreview?: { id: string; angle: number } | null
 }>()
@@ -41,10 +46,6 @@ const tool = defineModel<string>('tool', { default: 'select' })
 const selectedId = defineModel<string | null>('selectedId')
 const mode = defineModel<'overview' | 'design'>('mode', { default: 'overview' })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
-const showUnderlay = defineModel<boolean>('showUnderlay', { default: true })
-const underlayOpacity = ref(0.15)
-const showOutline = ref(true)
-const showOriginal = ref(false)
 
 const DEFAULT_W = 1540
 const DEFAULT_H = 960
@@ -460,7 +461,6 @@ watch(tool, value => {
 // 识别图层：底图 + 多边形
 const floorPlan = computed<FloorPlanAnalysisResponse | null>(() => store.floorPlan)
 const floorPlanRooms = computed(() => floorPlan.value?.rooms || [])
-const floorPlanImageUrl = computed(() => sameOriginAssetUrl(floorPlan.value?.previewUrl || floorPlan.value?.referenceImageUrl || floorPlan.value?.imageUrl || ''))
 const canonicalPlan = computed(() => zones.value.length > 0 && zones.value.every(zone => zone.reviewUnit === 'mm'))
 const alignedImageStyle = computed(() => {
   if (!canonicalPlan.value) return { left: '230px', top: '170px', width: '1090px', height: '640px' }
@@ -2514,14 +2514,6 @@ function furnitureProduct(o: FurnitureObject) {
             </ul>
             <p v-if="overlaps.length > 12" class="mt-1 text-[10px]">先显示前 12 对，调整后自动更新。</p>
           </details>
-        </div>
-        <div v-if="mode === 'design' && floorPlanImageUrl" class="canvas-layers static! shrink-0" data-testid="design-underlay-controls" @pointerdown.stop>
-          <h4>图层与对照</h4>
-          <label class="layer-toggle"><span>原始图纸</span><input v-model="showUnderlay" data-testid="design-underlay-toggle" type="checkbox" role="switch" aria-label="显示原始图纸"></label>
-          <label class="opacity-label"><span>底图透明度</span><span>{{ Math.round(underlayOpacity * 100) }}%</span></label>
-          <input :value="underlayOpacity * 100" data-testid="design-underlay-opacity" type="range" min="0" max="100" step="5" aria-label="底图透明度" class="opacity-slider" @input="underlayOpacity = Number(($event.target as HTMLInputElement).value) / 100">
-          <label class="layer-toggle"><span>设计空间轮廓</span><input v-model="showOutline" type="checkbox" role="switch" aria-label="设计空间轮廓"></label>
-          <label class="layer-toggle"><span>原始识别轮廓</span><input v-model="showOriginal" type="checkbox" role="switch" aria-label="原始识别轮廓"></label>
         </div>
       </div>
     </div>

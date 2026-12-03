@@ -49,3 +49,10 @@
 - `pnpm e2e:product-scheme`、`pnpm e2e:workflows`、`MOCK_API=1 pnpm e2e:smoke` 通过。初次冒烟在浏览器后退回空间总览时超时，状态区改由页面直接渲染后重测通过。浏览器用例使用模拟 API，未执行真实后端联调。
 - 移除空白行后，重新执行 `pnpm build`、`pnpm e2e:module-recommendations`、`pnpm e2e:multi-furniture` 和 `pnpm e2e:product-scheme`，均通过。390px 用例确认放置提示显示及收起时画布位置和尺寸一致。浏览器继续使用模拟 API。
 - 尺寸开关合并后，`pnpm build`、`pnpm test:layout-references`、`pnpm e2e:module-recommendations`、`pnpm e2e:space-obstacles` 和 `pnpm e2e:product-scheme` 通过。独立的 `pnpm e2e:layout-references` 在空间核对阶段等待测试会议室超时，未进入排版。浏览器用例使用模拟 API。
+
+## 2026-12-03 图层与对照移至工具栏
+
+顶部「图层」菜单默认收起，集中控制原始图纸、底图透明度、设计空间轮廓和原始识别轮廓。单空间画布使用菜单设置渲染相应图层，展开、关闭菜单时画布位置和尺寸保持稳定。
+
+- `pnpm build`、`pnpm e2e:space-obstacles`、`pnpm e2e:product-scheme`、`pnpm e2e:floor-references` 和 `git diff --check` 通过。浏览器使用模拟 API。建筑标注专项覆盖 390px 菜单、四项设置、Esc、重开后保留透明度及菜单与尺寸按钮的独立操作。
+- `pnpm e2e:layout-planning` 的底图透明度键盘调整和返回重进恢复默认值断言通过，后续在既有的撤销关联选品断言失败。见 [LAYOUT-047](LAYOUT-047-meeting-furniture-reference.md)。

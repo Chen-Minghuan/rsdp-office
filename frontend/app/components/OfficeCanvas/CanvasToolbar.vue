@@ -8,11 +8,15 @@ import { uid } from '~/utils/helpers'
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
-const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean }>()
+const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; hasDrawingUnderlay: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
 const tool = defineModel<string>('tool', { default: 'select' })
 const mode = defineModel<'overview' | 'design'>('mode', { default: 'overview' })
+const showUnderlay = defineModel<boolean>('showUnderlay', { required: true })
+const underlayOpacity = defineModel<number>('underlayOpacity', { required: true })
+const showOutline = defineModel<boolean>('showOutline', { required: true })
+const showOriginal = defineModel<boolean>('showOriginal', { required: true })
 
 const overviewTools = [
   { key: 'select', icon: 'pencil', label: '选择' },
@@ -61,9 +65,9 @@ watch(tools, () => {
     tool.value = 'select'
   }
 })
-const constraintsOpen = ref(false)
-const regionsOpen = ref(false)
-const facilitiesOpen = ref(false)
+type ToolbarPopover = 'floorReferences' | 'constraints' | 'regions' | 'facilities' | 'channels' | 'layers'
+const openPopover = ref<ToolbarPopover | null>(null)
+const layersButton = ref<HTMLButtonElement | null>(null)
 const selectionHelp = ref<'closed' | 'preview' | 'open'>('closed')
 function previewSelectionHelp() {
   if (selectionHelp.value === 'closed') selectionHelp.value = 'preview'
@@ -77,47 +81,39 @@ function closeSelectionHelp(event: KeyboardEvent) {
   selectionHelp.value = 'closed'
 }
 /** 楼层参考图列表：数据来自项目总览页上传的楼层参考图，随工作区缓存联动。 */
-const floorReferencesOpen = ref(false)
 const floorReferenceImages = computed(() => workspace.currentFloor?.referenceImages ?? [])
-function toggleFloorReferences() {
-  floorReferencesOpen.value = !floorReferencesOpen.value
-  if (!floorReferencesOpen.value) return
-  constraintsOpen.value = false
-  regionsOpen.value = false
-  facilitiesOpen.value = false
-  channelsOpen.value = false
-}
-function openConstraints() {
-  constraintsOpen.value = !constraintsOpen.value
-  regionsOpen.value = false
-  facilitiesOpen.value = false
-  channelsOpen.value = false
-  floorReferencesOpen.value = false
-}
 /** 弹出层互斥：同一时间只展开一个工具面板。 */
-function togglePopover(which: 'regions' | 'facilities' | 'channels') {
-  const target = which === 'regions' ? regionsOpen : which === 'facilities' ? facilitiesOpen : channelsOpen
-  target.value = !target.value
-  if (!target.value) return
-  constraintsOpen.value = false
-  floorReferencesOpen.value = false
-  if (which !== 'regions') regionsOpen.value = false
-  if (which !== 'facilities') facilitiesOpen.value = false
-  if (which !== 'channels') channelsOpen.value = false
+function togglePopover(which: ToolbarPopover) {
+  openPopover.value = openPopover.value === which ? null : which
 }
+function closeLayersOnBlur(event: FocusEvent) {
+  const group = event.currentTarget as HTMLElement
+  if (openPopover.value === 'layers' && !(event.relatedTarget instanceof Node && group.contains(event.relatedTarget))) {
+    openPopover.value = null
+  }
+}
+function closeLayersOnEscape(event: KeyboardEvent) {
+  if (openPopover.value !== 'layers') return
+  event.stopPropagation()
+  openPopover.value = null
+  layersButton.value?.focus()
+}
+watch(() => props.hasDrawingUnderlay, available => {
+  if (!available && openPopover.value === 'layers') openPopover.value = null
+})
 function startConstraint(kind: 'COLUMN' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
   tool.value = 'constraints-' + kind
-  constraintsOpen.value = false
+  openPopover.value = null
 }
 /** GEOM-016 布置区绘制入口：矩形拖绘或逐点多边形，绘制提交走 store.saveZoneLayoutRegion。 */
 function startRegionTool(shape: 'rect' | 'poly') {
   tool.value = 'region-' + shape
-  regionsOpen.value = false
+  openPopover.value = null
 }
 /** GEOM-018 设施标注入口：点型单击、线型逐点、占用型拖绘矩形。 */
 function startFacilityTool(kind: SpatialFacilityKind) {
   tool.value = 'facility-' + kind
-  facilitiesOpen.value = false
+  openPopover.value = null
 }
 const facilityTools: Array<{ kind: SpatialFacilityKind; label: string; hint: string }> = [
   { kind: 'FIRE_FACILITY', label: '消防设施', hint: '拖出占地矩形' },
@@ -126,11 +122,10 @@ const facilityTools: Array<{ kind: SpatialFacilityKind; label: string; hint: str
   { kind: 'POWER_OUTLET', label: '电源', hint: '拖出标记色块，拖角点等比缩放（50–600mm）' },
   { kind: 'DATA_OUTLET', label: '弱电', hint: '拖出标记色块，拖角点等比缩放（50–600mm）' },
 ]
-const channelsOpen = ref(false)
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
 const channels = computed<LayoutChannel[]>(() => zone.value?.layoutPreferences?.channels || [])
 const zoneBounds = computed(() => zone.value ? canvasZoneBounds(zone.value) : { minX: 0, minY: 0 })
-watch(() => store.designZoneId, () => { channelsOpen.value = false; constraintsOpen.value = false; regionsOpen.value = false; facilitiesOpen.value = false; floorReferencesOpen.value = false })
+watch(() => store.designZoneId, () => { openPopover.value = null })
 function saveChannels(next: LayoutChannel[]) {
   if (zone.value) store.updateZoneChannels(zone.value.id, next)
 }
@@ -151,9 +146,9 @@ function removeChannel(id: string) {
   <div class="relative flex min-h-14 flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-white px-2.5 py-1">
     <button type="button"
       class="flex flex-none flex-col items-center gap-0.5 rounded-none px-2.5 py-1.5 text-[10px] transition"
-      :class="floorReferencesOpen ? 'bg-accent-tint text-accent-ink' : 'text-muted hover:bg-bg'"
-      data-testid="toolbar-floor-references" :aria-expanded="floorReferencesOpen" aria-label="当前楼层参考图列表"
-      @click="toggleFloorReferences">
+      :class="openPopover === 'floorReferences' ? 'bg-accent-tint text-accent-ink' : 'text-muted hover:bg-bg'"
+      data-testid="toolbar-floor-references" :aria-expanded="openPopover === 'floorReferences'" aria-label="当前楼层参考图列表"
+      @click="togglePopover('floorReferences')">
       <AppIcon name="reference" size="4" />
       <span>参考图</span>
     </button>
@@ -170,10 +165,10 @@ function removeChannel(id: string) {
               t.key === 'pan' && 'peer/pan',
             ]"
             :data-testid="t.key === 'constraints' ? 'toolbar-constraints' : t.key === 'channels' ? 'toolbar-channels' : t.key === 'regions' ? 'toolbar-regions' : t.key === 'facilities' ? 'toolbar-facilities' : undefined"
-            :aria-expanded="t.key === 'constraints' ? constraintsOpen : t.key === 'channels' ? channelsOpen : t.key === 'regions' ? regionsOpen : t.key === 'facilities' ? facilitiesOpen : undefined"
+            :aria-expanded="t.key === 'constraints' || t.key === 'channels' || t.key === 'regions' || t.key === 'facilities' ? openPopover === t.key : undefined"
             :aria-label="t.key === 'pan' ? t.label : undefined"
             :aria-describedby="t.key === 'pan' ? 'layout-pan-shortcut' : undefined"
-            @click="t.key === 'render' ? emit('render') : t.key === 'white-model' ? emit('whiteModel') : t.key === 'constraints' ? openConstraints() : t.key === 'channels' ? togglePopover('channels') : t.key === 'regions' ? togglePopover('regions') : t.key === 'facilities' ? togglePopover('facilities') : tool = t.key"
+            @click="t.key === 'render' ? emit('render') : t.key === 'white-model' ? emit('whiteModel') : t.key === 'constraints' || t.key === 'channels' || t.key === 'regions' || t.key === 'facilities' ? togglePopover(t.key) : tool = t.key"
           >
             <AppIcon :name="t.icon" size="4" />
             <span>{{ t.label }}</span>
@@ -200,6 +195,24 @@ function removeChannel(id: string) {
     </div>
     <div class="ml-auto flex flex-wrap items-center gap-1 text-sm">
       <template v-if="mode === 'design'">
+        <div v-if="props.hasDrawingUnderlay" class="relative" @focusout="closeLayersOnBlur" @keydown.esc="closeLayersOnEscape">
+          <button ref="layersButton" type="button" class="flex items-center gap-1 rounded-none border border-line px-2 py-1.5 text-[11px] hover:bg-accent-tint"
+            :class="{ 'bg-accent-tint text-accent-ink': openPopover === 'layers' }"
+            aria-label="图层与对照" aria-controls="design-underlay-controls" :aria-expanded="openPopover === 'layers'"
+            @click="togglePopover('layers')">
+            图层 <AppIcon name="chevronDown" size="3" />
+          </button>
+          <div v-if="openPopover === 'layers'" id="design-underlay-controls" data-testid="design-underlay-controls"
+            class="absolute left-0 top-full z-30 w-48 border border-line bg-white px-3 pb-1 pt-2.5 shadow-sm">
+            <strong class="block text-xs font-semibold text-ink">图层与对照</strong>
+            <label class="layer-toggle my-2!"><span>原始图纸</span><input v-model="showUnderlay" data-testid="design-underlay-toggle" type="checkbox" role="switch" aria-label="显示原始图纸"></label>
+            <label for="design-underlay-opacity" class="opacity-label"><span>底图透明度</span><span>{{ Math.round(underlayOpacity * 100) }}%</span></label>
+            <input id="design-underlay-opacity" :value="Math.round(underlayOpacity * 100)" data-testid="design-underlay-opacity" type="range"
+              min="0" max="100" step="5" class="opacity-slider mb-3! mt-2!" @input="underlayOpacity = Number(($event.target as HTMLInputElement).value) / 100">
+            <label class="layer-toggle my-2!"><span>设计空间轮廓</span><input v-model="showOutline" type="checkbox" role="switch" aria-label="设计空间轮廓"></label>
+            <label class="layer-toggle my-2!"><span>原始识别轮廓</span><input v-model="showOriginal" type="checkbox" role="switch" aria-label="原始识别轮廓"></label>
+          </div>
+        </div>
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': showDimensions }"
           :aria-pressed="showDimensions" aria-label="尺寸标注" @click="showDimensions = !showDimensions">尺寸</button>
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
@@ -214,7 +227,7 @@ function removeChannel(id: string) {
       </button>
       <OfficeCanvasZoomControl :percent="props.zoomPercent ?? Math.round(store.zoom * 100)" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')" @update:percent="emit('zoomPercent', $event)" @fit="emit('fit')" />
     </div>
-    <div v-if="floorReferencesOpen" class="absolute left-0 top-full z-30 w-64 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="floor-reference-popover" @click.stop>
+    <div v-if="openPopover === 'floorReferences'" class="absolute left-0 top-full z-30 w-64 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="floor-reference-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>
       <div v-if="floorReferenceImages.length" class="grid max-h-72 grid-cols-2 gap-2 overflow-y-auto">
         <a v-for="image in floorReferenceImages" :key="image.url" :href="sameOriginAssetUrl(image.url)" target="_blank" rel="noopener noreferrer" class="grid gap-1 hover:underline">
@@ -224,7 +237,7 @@ function removeChannel(id: string) {
       </div>
       <p v-else class="px-1 py-2 text-muted">当前楼层暂无参考图，可在项目总览页上传。</p>
     </div>
-    <div v-if="constraintsOpen && zone" class="absolute left-48 top-full z-30 w-40 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="constraint-popover" @click.stop>
+    <div v-if="openPopover === 'constraints' && zone" class="absolute left-48 top-full z-30 w-40 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="constraint-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">建筑标注</strong>
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="constraint-tool-COLUMN" @click="startConstraint('COLUMN')">标柱</button>
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="constraint-tool-DOOR_CLEARANCE" @click="startConstraint('DOOR_CLEARANCE')">门洞净空</button>
@@ -232,23 +245,23 @@ function removeChannel(id: string) {
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="constraint-tool-NO_PLACEMENT" @click="startConstraint('NO_PLACEMENT')">禁放区</button>
       <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">在当前空间底图上拖出标注，Esc 取消。</p>
     </div>
-    <div v-if="regionsOpen && zone" class="absolute left-56 top-full z-30 w-52 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="region-popover" @click.stop>
+    <div v-if="openPopover === 'regions' && zone" class="absolute left-56 top-full z-30 w-52 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="region-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">家具布置区</strong>
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="region-tool-rect" @click="startRegionTool('rect')">矩形布置区</button>
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="region-tool-poly" @click="startRegionTool('poly')">多边形布置区</button>
       <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">启用中的布置区限制家具可排范围（并集 ∩ 空间轮廓）；没有启用区时维持全房间可排。多边形逐点绘制，Enter 或双击结束，Esc 取消。列表与开关在画布左侧面板。</p>
     </div>
-    <div v-if="facilitiesOpen && zone" class="absolute left-64 top-full z-30 w-56 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="facility-popover" @click.stop>
+    <div v-if="openPopover === 'facilities' && zone" class="absolute left-64 top-full z-30 w-56 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="facility-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">设施 / 点位标注</strong>
       <button v-for="item in facilityTools" :key="item.kind" class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" :data-testid="'facility-tool-' + item.kind" @click="startFacilityTool(item.kind)">
         {{ item.label }}<span class="block text-[9px] text-muted">{{ item.hint }}</span>
       </button>
       <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；需要实际禁放请用建筑标注的禁放区。</p>
     </div>
-    <div v-if="channelsOpen && zone" class="absolute left-60 top-full z-30 max-h-[75vh] w-[380px] overflow-y-auto border border-line bg-white p-3 text-[11px] text-[#5f5b56]" data-testid="channel-popover" @click.stop>
+    <div v-if="openPopover === 'channels' && zone" class="absolute left-60 top-full z-30 max-h-[75vh] w-[380px] overflow-y-auto border border-line bg-white p-3 text-[11px] text-[#5f5b56]" data-testid="channel-popover" @click.stop>
       <div class="mb-2 flex items-center justify-between">
         <strong class="text-xs text-[#4f493f]">通道设置 · {{ channels.length }}</strong>
-        <button class="px-1 text-muted hover:text-[#4f493f]" aria-label="关闭通道设置" @click="channelsOpen = false"><AppIcon name="close" size="3.5" /></button>
+        <button class="px-1 text-muted hover:text-[#4f493f]" aria-label="关闭通道设置" @click="openPopover = null"><AppIcon name="close" size="3.5" /></button>
       </div>
       <p class="mb-2 text-[10px] leading-relaxed text-muted">通道是排版约束，自动排版与确认都会避让。位置可直接在画布上拖动，宽度与净距均为策略值。</p>
       <div v-for="channel in channels" :key="channel.id" class="mt-2 rounded-none border border-line p-2" :data-testid="'channel-' + channel.orientation">
