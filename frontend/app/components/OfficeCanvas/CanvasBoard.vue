@@ -45,6 +45,18 @@ const showUnderlay = defineModel<boolean>('showUnderlay', { default: true })
 const underlayOpacity = ref(0.15)
 const showOutline = ref(true)
 const showOriginal = ref(false)
+const DESIGN_UNDERLAY_CONTROLS_HIDDEN_KEY = 'rsdp-office:design-underlay-controls-hidden'
+const designUnderlayControlsHidden = ref(false)
+
+function hideDesignUnderlayControls() {
+  designUnderlayControlsHidden.value = true
+  try { localStorage.setItem(DESIGN_UNDERLAY_CONTROLS_HIDDEN_KEY, '1') } catch {}
+}
+
+function restoreDesignUnderlayControls() {
+  designUnderlayControlsHidden.value = false
+  try { localStorage.removeItem(DESIGN_UNDERLAY_CONTROLS_HIDDEN_KEY) } catch {}
+}
 
 const DEFAULT_W = 1540
 const DEFAULT_H = 960
@@ -1837,6 +1849,9 @@ function onKeydown(e: KeyboardEvent) {
 
 let resizeObserver: ResizeObserver | undefined
 onMounted(() => {
+  try {
+    designUnderlayControlsHidden.value = localStorage.getItem(DESIGN_UNDERLAY_CONTROLS_HIDDEN_KEY) === '1'
+  } catch {}
   resizeObserver = new ResizeObserver(() => {
     canvasHeight.value = canvasWindow.value?.clientHeight || 0
     if (mode.value === 'design') fitBoard()
@@ -2530,8 +2545,11 @@ function furnitureProduct(o: FurnitureObject) {
             {{ hintText }}
           </div>
         </div>
-        <div v-if="mode === 'design' && floorPlanImageUrl" class="canvas-layers static! shrink-0" data-testid="design-underlay-controls" @pointerdown.stop>
-          <h4>图层与对照</h4>
+        <div v-if="mode === 'design' && floorPlanImageUrl && !designUnderlayControlsHidden" class="canvas-layers static! shrink-0" data-testid="design-underlay-controls" @pointerdown.stop>
+          <div class="mb-1.5 flex items-center justify-between gap-2">
+            <h4 class="mb-0!">图层与对照</h4>
+            <button type="button" class="pointer-events-auto rounded px-1.5 py-0.5 text-[10px] text-red-600 hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-red-600" data-testid="design-underlay-hide" aria-label="隐藏图层与对照面板" :aria-expanded="true" @pointerdown.stop @click="hideDesignUnderlayControls">隐藏</button>
+          </div>
           <label class="layer-toggle"><span>原始图纸</span><input v-model="showUnderlay" data-testid="design-underlay-toggle" type="checkbox" role="switch" aria-label="显示原始图纸"></label>
           <label class="opacity-label"><span>底图透明度</span><span>{{ Math.round(underlayOpacity * 100) }}%</span></label>
           <input :value="underlayOpacity * 100" data-testid="design-underlay-opacity" type="range" min="0" max="100" step="5" aria-label="底图透明度" class="opacity-slider" @input="underlayOpacity = Number(($event.target as HTMLInputElement).value) / 100">
@@ -2539,6 +2557,7 @@ function furnitureProduct(o: FurnitureObject) {
           <label class="layer-toggle"><span>实际尺寸标注</span><input v-model="showDimensions" type="checkbox" role="switch" aria-label="实际尺寸标注"></label>
           <label class="layer-toggle"><span>原始识别轮廓</span><input v-model="showOriginal" type="checkbox" role="switch" aria-label="原始识别轮廓"></label>
         </div>
+        <button v-else-if="mode === 'design' && floorPlanImageUrl" type="button" class="pointer-events-auto shrink-0 rounded-lg border border-line bg-white/95 px-3 py-2 text-xs text-[#5b5751] shadow-sm hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" data-testid="design-underlay-settings" aria-label="显示图层与对照面板" :aria-expanded="false" @pointerdown.stop @click="restoreDesignUnderlayControls">设置</button>
       </div>
     </div>
     <div class="absolute right-3.5 bottom-3.5 bg-white border border-line rounded-lg px-2 py-1.5 text-[#7e7770] text-xs flex items-center gap-2 z-10">

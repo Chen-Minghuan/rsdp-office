@@ -89,6 +89,28 @@ try {
   const originalRoomPolygon = (await zoneState()).polygon
 
   await page.getByTestId('design-underlay').waitFor()
+  // 图层对照面板仅隐藏 UI；刷新保留标志，设置恢复后沿用原图层控件。
+  const underlayControls = page.getByTestId('design-underlay-controls')
+  const underlaySettings = page.getByTestId('design-underlay-settings')
+  const underlayHiddenKey = 'rsdp-office:design-underlay-controls-hidden'
+  const underlayControlsBox = await underlayControls.boundingBox()
+  assert.ok(underlayControlsBox)
+  await page.getByTestId('design-underlay-hide').click()
+  assert.equal(await underlayControls.count(), 0)
+  await underlaySettings.waitFor()
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), underlayHiddenKey), '1')
+  const underlaySettingsBox = await underlaySettings.boundingBox()
+  assert.ok(underlaySettingsBox)
+  assert.ok(Math.abs((underlayControlsBox.x + underlayControlsBox.width) - (underlaySettingsBox.x + underlaySettingsBox.width)) <= 1, '设置按钮保持原面板右缘位置')
+  await page.reload({ waitUntil: 'networkidle' })
+  await underlaySettings.waitFor()
+  assert.equal(await underlayControls.count(), 0, '刷新后保持隐藏')
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), underlayHiddenKey), '1')
+  await underlaySettings.click()
+  await underlayControls.waitFor()
+  assert.equal(await underlaySettings.count(), 0)
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), underlayHiddenKey), null)
+  await page.getByTestId('tab-product-selection').click()
   await page.getByTestId('design-underlay-opacity').evaluate(input => {
     input.value = '35'
     input.dispatchEvent(new Event('input', { bubbles: true }))
