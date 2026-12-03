@@ -6,6 +6,7 @@ import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { localProductId } from '~/utils/catalogProductReference'
 import type {
   ConfirmQuotationRequest,
+  ProjectQuotationMatch,
   ProjectQuotationPreview,
   ProjectQuotationRecord,
   QuotationFee,
@@ -68,6 +69,12 @@ const confirming = ref(false)
 const downloading = ref(false)
 const dialogError = ref('')
 const draft = ref<QuotationDraft | null>(null)
+const confirmedMatch = ref<ProjectQuotationMatch | null>(null)
+const matchChecking = ref(false)
+let matchRead = 0
+const confirmedRevision = computed(() => confirmedMatch.value?.matched ? confirmedMatch.value.revision : null)
+const confirmedAt = computed(() => confirmedMatch.value?.matched ? confirmedMatch.value.createdAt : null)
+const proposalError = computed(() => confirmedMatch.value?.proposalError || '')
 // 各楼层方案确认状态：显式 null = 从未确认；!current = 已失效；键缺失 = 读取失败按未知处理（后端权威拦截兜底）
 const floorConfirmations = ref<Record<string, ProposalConfirmation | null>>({})
 const confirmationsLoading = ref(false)
@@ -78,6 +85,8 @@ const projectId = ref('')
 const mode = ref<QuotationPricingMode>('COEFFICIENT')
 const coefficient = ref(authEnabled ? 1 : 1.2)
 const marginPercent = ref(35)
+const moneyDigits = computed(() => (preview.value?.pricingMode ?? mode.value) === 'MARGIN' ? 1 : 2)
+const moneyStep = computed(() => moneyDigits.value === 1 ? '0.1' : '0.01')
 const overrides = ref<Record<string, RowOverride>>({})
 const fees = ref<FeeRow[]>([createFee('服务费'), createFee('物流搬运安装费')])
 
@@ -129,6 +138,7 @@ watch(projectId, (value, previous) => {
     ++previewRead
     ++confirmationRead
     draft.value = null
+    resetMatchCheck()
     notice.value = ''
     dialogError.value = ''
     floorConfirmations.value = {}
@@ -169,6 +179,7 @@ async function loadPreview() {
   loading.value = true
   error.value = ''
   draft.value = null
+  resetMatchCheck()
   try {
     const result = await api.previewProjectQuotation(requestProject, mode.value, currentPricingValue())
     if (read !== previewRead || requestProject !== projectId.value) return
@@ -229,11 +240,18 @@ async function downloadConfirmedQuote() {
 }
 
 function currentPricingValue() {
-  return mode.value === 'MARGIN' ? Math.round(marginPercent.value * 100) / 10000 : coefficient.value
+  // 服务端按 numeric(12,4) 统一 4 位小数，前端同口径避免误报“报价口径已修改”。
+  return mode.value === 'MARGIN'
+    ? Math.round(marginPercent.value * 100) / 10000
+    : Math.round(coefficient.value * 10000) / 10000
 }
 
 function roundMoney(value: number) {
-  return Math.round((value + Number.EPSILON) * 100) / 100
+  if (!Number.isFinite(value)) return value
+  const digits = moneyDigits.value
+  const [mantissa, exponent = '0'] = String(Math.abs(value)).split('e')
+  const scaled = Number(`${mantissa}e${Number(exponent) + digits}`)
+  return Math.sign(value) * Math.round(scaled) / 10 ** digits
 }
 
 function createFee(name = ''): FeeRow {
@@ -269,10 +287,17 @@ function normalizedFees() {
   return normalized
 }
 
+function resetMatchCheck() {
+  ++matchRead
+  matchChecking.value = false
+  confirmedMatch.value = null
+}
+
 function openConfirmation() {
   error.value = ''
   notice.value = ''
   dialogError.value = ''
+  resetMatchCheck()
   try {
     if (!preview.value || !projectId.value || !rows.value.length || loading.value || confirmationsLoading.value) return
     if (blockedFloors.value.length) {
@@ -283,7 +308,8 @@ function openConfirmation() {
     }
     for (const row of rows.value) {
       if (!Number.isInteger(row.qty) || row.qty < 0) throw new Error(`${row.line.productName} 的数量须为不小于 0 的整数`)
-      if (row.unitPrice !== null && (!Number.isFinite(row.unitPrice) || row.unitPrice < 0)) {
+      const unitPrice = overrides.value[row.key]?.unitPrice ?? row.line.unitPrice
+      if (unitPrice !== null && (!Number.isFinite(unitPrice) || unitPrice < 0)) {
         throw new Error(`${row.line.productName} 的成交单价须为不小于 0 的有效数字`)
       }
     }
@@ -309,7 +335,7 @@ function openConfirmation() {
     }))
     const goodsTotal = roundMoney(frozenRows.reduce((sum, row) => sum + (row.subtotal || 0), 0))
     const feeTotal = roundMoney(normalized.reduce((sum, fee) => sum + (fee.amount || 0), 0))
-    draft.value = {
+    const frozen: QuotationDraft = {
       proposalConfirmationIds: { ...preview.value.proposalConfirmationIds },
       projectId: projectId.value,
       projectName: preview.value.projectName,
@@ -323,13 +349,37 @@ function openConfirmation() {
       feeTotal,
       grandTotal: roundMoney(goodsTotal + feeTotal),
     }
+    draft.value = frozen
+    void checkConfirmedMatch(frozen)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '请检查报价内容'
   }
 }
 
+async function checkConfirmedMatch(active: QuotationDraft) {
+  const read = ++matchRead
+  const requestProject = active.projectId
+  matchChecking.value = true
+  confirmedMatch.value = null
+  try {
+    const result = await api.matchProjectQuotation(requestProject, draftPayload(active))
+    if (read !== matchRead || requestProject !== projectId.value) return
+    confirmedMatch.value = result
+  } catch {
+    // 核对失败按未匹配处理；确认接口会再次权威判定，不阻塞用户。
+    if (read === matchRead && requestProject === projectId.value) {
+      confirmedMatch.value = null
+    }
+  } finally {
+    if (read === matchRead && requestProject === projectId.value) {
+      matchChecking.value = false
+    }
+  }
+}
+
 function closeConfirmation() {
   if (confirming.value || downloading.value) return
+  resetMatchCheck()
   draft.value = null
   dialogError.value = ''
 }
@@ -353,40 +403,68 @@ function draftPayload(active: QuotationDraft): ConfirmQuotationRequest {
   }
 }
 
-async function confirmQuotation() {
+async function confirmQuotation(downloadAfterConfirm = false) {
   const active = draft.value
-  if (!active || confirming.value) return
+  if (!active || confirming.value || downloading.value || matchChecking.value || confirmedMatch.value?.matched || proposalError.value) return
   confirming.value = true
   dialogError.value = ''
   try {
-    record.value = await api.confirmProjectQuotation(active.projectId, draftPayload(active))
-    notice.value = `已确认报价 ${record.value.quotationId}（第 ${record.value.revision} 版）`
+    const result = await api.confirmProjectQuotation(active.projectId, draftPayload(active))
+    if (draft.value !== active) return
+    record.value = result
+    notice.value = `已确认报价 ${result.quotationId}（第 ${result.revision} 版）`
+    confirmedMatch.value = {
+      matched: true,
+      quotationId: result.quotationId,
+      revision: result.revision,
+      createdAt: result.createdAt,
+    }
+    if (downloadAfterConfirm && !(await downloadQuotation(result.quotationId))) return
+    if (draft.value !== active) return
     draft.value = null
+    resetMatchCheck()
   } catch (cause) {
-    dialogError.value = cause instanceof Error ? cause.message : '确认报价失败'
+    if (draft.value === active) dialogError.value = cause instanceof Error ? cause.message : '确认报价失败'
   } finally {
     confirming.value = false
   }
 }
 
-async function downloadQuotation() {
+/** 有报价 ID 时导出保存的版本，否则导出当前草稿。 */
+async function downloadQuotation(quotationId?: string): Promise<boolean> {
   const active = draft.value
-  if (!active || downloading.value) return
+  if (!active || downloading.value) return false
   downloading.value = true
   dialogError.value = ''
   try {
-    const blob = await api.exportProjectQuotation(active.projectId, draftPayload(active))
+    const blob = quotationId
+      ? await api.exportConfirmedProjectQuotation(active.projectId, quotationId)
+      : await api.exportProjectQuotation(active.projectId, draftPayload(active))
+    if (draft.value !== active) return false
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = `${active.projectName.replace(/[\\/:*?"<>|]/g, '_') || '项目'}-报价单.xlsx`
+    const name = active.projectName.replace(/[\\/:*?"<>|]/g, '_') || '项目'
+    anchor.download = `${name}-${quotationId ? '报价单' : '报价草稿'}.xlsx`
     anchor.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
+    return true
   } catch (cause) {
-    dialogError.value = cause instanceof Error ? cause.message : '报价导出失败'
+    if (draft.value === active) dialogError.value = cause instanceof Error ? cause.message : '报价导出失败'
+    return false
   } finally {
     downloading.value = false
   }
+}
+
+async function confirmAndDownloadQuotation() {
+  if (proposalError.value) return
+  const match = confirmedMatch.value
+  if (!match?.matched) {
+    await confirmQuotation(true)
+    return
+  }
+  if (match.quotationId && await downloadQuotation(match.quotationId)) closeConfirmation()
 }
 
 function resetOverrides() {
@@ -435,12 +513,12 @@ const missingLocalPrices = computed(() => rows.value.filter(row =>
 const missingPublicPrices = computed(() => rows.value.some(row =>
   row.line.requiresPriceVerification && !localProductId(row.line.rspuId || '') && row.line.issue))
 const goodsTotal = computed(() => roundMoney(rows.value.reduce((sum, row) => sum + (row.subtotal || 0), 0)))
-const feeTotal = computed(() => roundMoney(fees.value.reduce((sum, fee) => sum + (Number(fee.amount) || 0), 0)))
+const feeTotal = computed(() => roundMoney(fees.value.reduce((sum, fee) => sum + roundMoney(Number(fee.amount) || 0), 0)))
 const grandTotal = computed(() => roundMoney(goodsTotal.value + feeTotal.value))
 
-function amount(n: number | null | undefined) {
+function amount(n: number | null | undefined, digits = moneyDigits.value) {
   if (n === null || n === undefined || !Number.isFinite(Number(n))) return '—'
-  return `¥${Number(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  return `¥${Number(n).toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
 }
 
 function modeLabel() {
@@ -617,14 +695,14 @@ function modeLabel() {
                   >
                   <span v-else class="tabular-nums">{{ row.qty }}</span>
                 </td>
-                <td v-if="!authEnabled" class="px-4 py-2 text-right tabular-nums">{{ amount(row.line.factoryPrice) }}</td>
+                <td v-if="!authEnabled" class="px-4 py-2 text-right tabular-nums">{{ amount(row.line.factoryPrice, 2) }}</td>
                 <td class="px-4 py-2 text-right">
                   <input
                     v-if="overrides[row.key] && !row.line.issue"
                     v-model.number="overrides[row.key].unitPrice"
                     type="number"
                     min="0"
-                    step="0.01"
+                    :step="moneyStep"
                     class="w-24 border border-line px-2 py-1 text-right text-sm tabular-nums outline-bronze"
                     :aria-label="row.line.productName + ' 成交单价'"
                   >
@@ -653,8 +731,8 @@ function modeLabel() {
                     v-model.number="fee.amount"
                     type="number"
                     min="0"
-                    step="0.01"
-                    placeholder="0.00"
+                    :step="moneyStep"
+                    :placeholder="moneyDigits === 1 ? '0.0' : '0.00'"
                     class="w-28 border border-line bg-white px-2 py-1 text-right text-sm tabular-nums outline-bronze"
                     :aria-label="`费用金额 ${index + 1}`"
                   >
@@ -702,6 +780,7 @@ function modeLabel() {
         :project-name="draft.projectName"
         :pricing-label="draft.pricingLabel"
         :show-cost="!authEnabled"
+        :money-digits="moneyDigits"
         :generated-at="draft.generatedAt"
         :rows="draft.rows"
         :fees="draft.fees"
@@ -711,9 +790,14 @@ function modeLabel() {
         :confirming="confirming"
         :downloading="downloading"
         :error="dialogError"
-        @confirm="confirmQuotation"
+        :confirmed-revision="confirmedRevision"
+        :confirmed-at="confirmedAt"
+        :checking-confirmed="matchChecking"
+        :proposal-error="proposalError"
+        @confirm="confirmQuotation()"
         @cancel="closeConfirmation"
-        @download="downloadQuotation"
+        @download-draft="downloadQuotation()"
+        @confirm-download="confirmAndDownloadQuotation"
       />
     </template>
   </div>

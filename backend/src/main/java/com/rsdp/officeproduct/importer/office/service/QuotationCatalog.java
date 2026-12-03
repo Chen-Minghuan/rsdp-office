@@ -150,10 +150,13 @@ class QuotationCatalog {
         }
 
         BigDecimal suggestedUnitPrice(QuotationPricing pricing) {
-            if (local()) return product.getPrice();
+            if (local()) {
+                return pricing.mode() == QuotationPricing.Mode.MARGIN && product.getPrice() != null
+                    ? pricing.roundAmount(product.getPrice()) : product.getPrice();
+            }
             if (!publicRetail) return pricing.unitPrice(factoryPrice);
             if (!positive(retailPrice)) return null;
-            return pricing.mode() == QuotationPricing.Mode.COEFFICIENT ? pricing.unitPrice(retailPrice) : retailPrice;
+            return pricing.mode() == QuotationPricing.Mode.COEFFICIENT ? pricing.unitPrice(retailPrice) : pricing.roundAmount(retailPrice);
         }
 
         boolean requiresPriceVerification() {

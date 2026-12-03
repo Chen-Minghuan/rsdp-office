@@ -382,7 +382,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
         </div>
         <div v-else class="h-12 flex-none border-t border-line flex items-center justify-between px-4 text-xs bg-white">
           <div class="text-muted">当前空间：{{ store.zones.find(zone => zone.id === store.designZoneId)?.name || '未选择' }}</div>
-          <button type="button" class="bg-bronze px-4 py-2 text-xs font-semibold text-white hover:bg-bronze-dark" @click="store.setCanvasMode('overview')">完成当前空间</button>
+          <button data-testid="complete-current-space" type="button" class="bg-bronze px-4 py-2 text-xs font-semibold text-white hover:bg-bronze-dark" @click="store.setCanvasMode('overview')">完成当前空间</button>
         </div>
       </div>
       <OfficeCanvasDesignWorkflowSidebar ref="workflowRef" v-model:selected-id="selectedId" v-model:reference-editing="referenceEditing"

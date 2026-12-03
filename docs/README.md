@@ -17,7 +17,7 @@
 | [款式推荐加载与本地运行恢复](tasks/PERF-003-recommendation-loading.md) | 运行 JAR 隔离、画布重复保存合并及超时重试 |
 | [楼层加载与商品目录并行](tasks/PERF-004-canvas-catalog-loading.md) | 画布先显示、目录失败重试、楼层隔离和首屏实测 |
 | [Office 角色、主号名额与授权设计](tasks/TENANT-004-office-role-model.md) | 表关系、20 个主号上限、主号逐人授权和存量迁移 |
-| [开发规范与流程](development.md) | 开始任务、实现、验证和交付如何执行 |
+| [开发规范与流程](development.md) | 开始任务、实现、验证和交付如何执行，分支、提交、PR 与合并约定见 [Git 协作规范](development.md#9-git-协作规范) |
 | [进度表](status.md) | 当前实现到哪里，差距是什么，下一项做什么 |
 | [Qwen 图片/PDF 配置](vision-configuration.md) | 后端密钥、模型、地域地址、PDF 页码及识别边界 |
 | [提示词 A/B/C/D 实验](tasks/RENDER-012-prompt-ab-experiment.md) | 完整/精简提示词、平面图贡献与 Prompt Extend 的对照实验 |
@@ -51,6 +51,7 @@
 | [RSDP 商品图片向量](tasks/CAT-013-product-image-vectors.md) | 商品图库的索引回填、持续同步、覆盖统计和验证记录 |
 | [Office 商品库智能搜款](tasks/CAT-014-office-semantic-search.md) | 文搜、图搜、筛选顺序及目录权限 |
 | [Office 本地商品向量](tasks/CAT-015-office-local-product-vectors.md) | 工作区私有图片索引、存量回填和搜款 |
+| [Office 本地商品关键词搜索](tasks/CAT-017-office-local-keyword-search.md) | 规范化、精确/前缀优先、pg_trgm 容错、本地联想词与回车/按钮搜索 |
 | [排版后的款式推荐](tasks/RECOMMEND-004-style-preference-ranking.md) | 适配规格、座椅偏好卡和参考图排序 |
 | [Office 本地商品选品](tasks/RECOMMEND-005-local-product-selection.md) | 本地规格推荐、手动和批量绑定、共享目录不可用时的行为 |
 | [应用选品就地置灰与推荐列表保留](tasks/RECOMMEND-006-apply-in-place-applied-state.md) | 应用成功后按钮就地变灰「已应用」，推荐列表、筛选与滚动位置不刷新 |
