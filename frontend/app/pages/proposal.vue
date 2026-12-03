@@ -9,6 +9,7 @@ import type { CartItem, FurnitureObject, Product, ProjectQuotationLatest, Projec
 import type { RenderPreview } from '~/types/renderPreview'
 import type { ProposalConfirmation, RoomSchemeSlots, RoomSchemeState, SchemeSlot, SchemeSlotFurniture } from '~/types/productScheme'
 import { proposalFurnitureSelectionRoute } from '~/utils/proposalFurnitureGate'
+import { productSchemeRoute } from '~/utils/projectBenchRoutes'
 import { zoneProblem } from '~/utils/spatial/review'
 
 
@@ -55,7 +56,7 @@ type PrecheckIssue = {
   kindLabel: string
   zoneName: string
   description: string
-  route: { path: string; query: Record<string, string> }
+  route: { path: string; query: Record<string, string | undefined> }
 }
 
 const store = useOfficeStore()
@@ -626,7 +627,7 @@ function onLocateFromProposal() {
   if (!detail || detail.kind !== 'render' || !detail.space.zone) return
   const zoneId = detail.space.zoneId
   closeDetail()
-  router.push({ path: '/canvas', query: { mode: 'design', zoneId, floorId: workspace.currentFloorId } })
+  router.push(productSchemeRoute(workspace.currentFloorId, zoneId, route.query))
 }
 
 function openRenderDetail(space: ProposalSpace, tab: 'model' | 'ai' = 'ai') {
@@ -693,16 +694,21 @@ function confirmSpace(space: ProposalSpace) {
 function confirmGroup(group: ProposalGroup) {
   const pending = group.spaces.filter(space => space.status !== '已确认')
   if (!pending.length) return
-  const failed: ProposalSpace[] = []
+  const failed: { space: ProposalSpace; reason: string | null }[] = []
   for (const space of pending) {
     if (space.preview || !space.zone) {
       confirmedSpaceIds.value = { ...confirmedSpaceIds.value, [space.zoneId]: true }
       continue
     }
     if (store.confirmZone(space.zoneId)) confirmedSpaceIds.value = { ...confirmedSpaceIds.value, [space.zoneId]: true }
-    else failed.push(space)
+    else failed.push({ space, reason: zoneProblem(space.zone, store.zones) })
   }
-  setNotice(failed.length ? `${failed.length} 个空间暂不能确认，请先处理校验问题` : `${group.name} 已全部确认`)
+  if (!failed.length) { setNotice(`${group.name} 已全部确认`); return }
+  const first = failed[0]!
+  const reason = first.reason || '校验未通过'
+  const others = failed.slice(1).map(item => `${item.space.name}（${item.reason || '校验未通过'}）`)
+  const message = `${first.space.name} 暂不能确认：${reason}${others.length ? '；' + others.join('、') : ''}`
+  setNotice(message, { label: '前往空间设计处理', route: { path: '/canvas', query: { floorId: workspace.currentFloorId ?? '', zoneId: first.space.zoneId } } })
 }
 
 async function confirmProposal() {
@@ -749,13 +755,13 @@ const precheckIssues = computed<PrecheckIssue[]>(() => {
       kindLabel: '排版未确认',
       zoneName: zone.name,
       description: '空间内还有家具排版未确认',
-      route: { path: '/canvas', query: { mode: 'design', floorId, zoneId: zone.id } },
+      route: productSchemeRoute(floorId, zone.id, route.query),
     })),
     ...pendingReviewZones.value.map(zone => ({
       key: `review-${zone.id}`,
       kindLabel: '待复核确认',
       zoneName: zone.name,
-      description: '空间复核确认未完成',
+      description: zoneProblem(zone, store.zones) || '空间复核确认未完成',
       route: { path: '/canvas', query: { floorId, zoneId: zone.id } },
     })),
     ...unconfirmedSchemeZones.value.map(space => ({
@@ -862,7 +868,7 @@ function detailTitle(detail: Detail | null) {
             <strong>{{ zone.name }}</strong>
             <div>空间内还有家具排版未确认，确认方案前需要先确认全部排版</div>
           </div>
-          <NuxtLink :to="{ path: '/canvas', query: { mode: 'design', floorId: workspace.currentFloorId, zoneId: zone.id } }" class="text-accent-ink font-semibold hover:underline">去排版确认</NuxtLink>
+          <NuxtLink :to="productSchemeRoute(workspace.currentFloorId, zone.id, route.query)" class="text-accent-ink font-semibold hover:underline">去排版确认</NuxtLink>
         </li>
       </ul>
     </details>
@@ -982,7 +988,7 @@ function detailTitle(detail: Detail | null) {
             <div class="aside-summary" data-testid="quotation-revision"><span>{{ showFloorQuote ? '报价版本号' : '上一次报价版本号' }}</span><strong>{{ lastQuotationRevision }}</strong></div>
             <div v-if="lastQuotationTime" class="aside-quote-hint" data-testid="quotation-time">{{ showFloorQuote ? '确认时间' : '报价记录时间' }}：{{ lastQuotationTime }}</div>
           </template>
-          <div class="aside-divider"></div><div class="aside-title small"><AppIcon name="check" size="4" /><span>确认状态</span></div><div class="confirm-state" :class="confirmed ? 'confirmed' : ''"><span class="state-dot"></span><div><strong>{{ confirmed ? '方案已确认' : '待最终确认' }}</strong><p>{{ confirmed ? '可以进入效果图与正式报价阶段。' : '确认前请逐项核对空间和商品。' }}</p></div></div><button v-if="canEdit" type="button" class="proposal-primary full" :disabled="checkingCatalog || confirmed" @click="onConfirmClick"><AppIcon name="check" size="3.5" />{{ confirmed ? '已确认方案' : '确认方案' }}</button><button v-if="canExport" type="button" class="proposal-secondary full" @click="store.exportCsv"><AppIcon name="documentText" size="3.5" />导出方案清单 CSV</button><NuxtLink v-if="canEdit" :to="{ path: '/canvas', query: { mode: 'design', floorId: workspace.currentFloorId } }" class="proposal-secondary full"><AppIcon name="arrowLeft" size="3.5" />返回继续设计</NuxtLink><NuxtLink :to="overviewRoute" class="proposal-secondary full"><AppIcon name="map" size="3.5" />查看空间总览</NuxtLink><p class="aside-note"><AppIcon name="info" size="3.5" />本页汇总当前楼层的空间和商品，正式报价仍需锁定真实规格、供应商和服务费用。</p></div></aside>
+          <div class="aside-divider"></div><div class="aside-title small"><AppIcon name="check" size="4" /><span>确认状态</span></div><div class="confirm-state" :class="confirmed ? 'confirmed' : ''"><span class="state-dot"></span><div><strong>{{ confirmed ? '方案已确认' : '待最终确认' }}</strong><p>{{ confirmed ? '可以进入效果图与正式报价阶段。' : '确认前请逐项核对空间和商品。' }}</p></div></div><button v-if="canEdit" type="button" class="proposal-primary full" :disabled="checkingCatalog || confirmed" @click="onConfirmClick"><AppIcon name="check" size="3.5" />{{ confirmed ? '已确认方案' : '确认方案' }}</button><button v-if="canExport" type="button" class="proposal-secondary full" @click="store.exportCsv"><AppIcon name="documentText" size="3.5" />导出方案清单 CSV</button><NuxtLink v-if="canEdit" :to="productSchemeRoute(workspace.currentFloorId, undefined, route.query)" class="proposal-secondary full"><AppIcon name="arrowLeft" size="3.5" />返回继续设计</NuxtLink><NuxtLink :to="overviewRoute" class="proposal-secondary full"><AppIcon name="map" size="3.5" />查看空间总览</NuxtLink><p class="aside-note"><AppIcon name="info" size="3.5" />本页汇总当前楼层的空间和商品，正式报价仍需锁定真实规格、供应商和服务费用。</p></div></aside>
     </div>
 
     <div v-if="notice" class="proposal-toast" role="status">
