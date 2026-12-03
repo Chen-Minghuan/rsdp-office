@@ -90,6 +90,14 @@ export function useCatalogSelection() {
     return query
   }
 
+  /** 分类筛选以 URL 为准；清空时移除参数，避免详情页返回后恢复旧分类。 */
+  function setCategoryFilter(value: string) {
+    const query = { ...route.query }
+    if (value) query.category = value
+    else delete query.category
+    return router.replace({ path: route.path, query })
+  }
+
   function backToScheme() {
     return router.push(productSchemeRoute(floorId.value, zoneId.value))
   }
@@ -108,6 +116,7 @@ export function useCatalogSelection() {
     ensureCanvas,
     selectSlot,
     productLinkQuery,
+    setCategoryFilter,
     backToScheme,
   }
 }

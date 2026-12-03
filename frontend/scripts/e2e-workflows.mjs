@@ -15,7 +15,7 @@ let catalogDealer = true
 let includeLocalFixture = false
 let rejectCatalogChange = false
 const catalogUpdates = []
-const localProduct = { id: 'LOCAL-TEA-TABLE', revision: 1, name: '本地样品茶几', categoryCode: 'CODE-1', factoryModel: 'LOCAL-001' }
+const localProduct = { id: 'LOCAL-TEA-TABLE', revision: 1, name: '本地样品茶几', categoryCode: 'CODE-1', factoryModel: 'LOCAL-001', factoryCode: 'FC-LOCAL' }
 let localReferencePrice = 1380.5
 const localCatalogRow = () => ({ ...localProduct, primaryImageId: localImageId, minReferencePrice: localReferencePrice, multipleVariants: true })
 const localImageId = 'LOCAL-IMAGE'
@@ -35,6 +35,11 @@ const quotaPreviewProducts = ['LIMIT-1', 'LIMIT-2'].map(factoryModel => ({
   variants: [{ name: '默认规格', widthMm: 1200, depthMm: 600, heightMm: 450, referencePrice: 1380.5 }],
 }))
 let catalogPageRequests = 0
+let localListRequests = 0
+const localListQueries = []
+let localListHasMore = false
+let failLocalList = false
+let delaySuggestions = false
 let importRequests = 0
 let legacyAuditDetailRequests = 0
 const favoriteFolders = []
@@ -157,9 +162,12 @@ await context.route('**/api/v1/**', async route => {
       return respond(products.map(product => ({ id: product.factoryModel, name: product.name, revision: 1 })))
     }
     const query = (url.searchParams.get('search') || '').toLowerCase()
-    const matches = [localProduct.name, localProduct.factoryModel].some(value => value.toLowerCase().includes(query))
+    localListRequests++
+    localListQueries.push({ page: Number(url.searchParams.get('page') || 1), search: url.searchParams.get('search') || '' })
+    if (failLocalList) return respond(null, 500)
+    const matches = [localProduct.name, localProduct.factoryModel, localProduct.factoryCode].some(value => value.toLowerCase().includes(query))
     return respond({ canWrite: catalogDealer || staffCanEditLocalProducts,
-      products: matches ? [localCatalogRow()] : [], hasMore: false })
+      products: matches ? [localCatalogRow()] : [], hasMore: localListHasMore })
   }
   if (url.pathname === `/api/v1/office/local-products/${localProduct.id}`) {
     return respond({ product: localProduct, variants: [
@@ -200,6 +208,16 @@ await context.route('**/api/v1/**', async route => {
       colors: catalogEnabled ? [...new Set(products.map(product => product.colorPrimaryName).filter(Boolean))] : [],
       sharedUnavailable: false,
     })
+  }
+  if (url.pathname === '/api/v1/products/browse/suggestions') {
+    const search = (url.searchParams.get('search') || '').toLowerCase()
+    const limit = Number(url.searchParams.get('limit') || 8)
+    if (delaySuggestions) {
+      delaySuggestions = false
+      await new Promise(resolve => setTimeout(resolve, 350))
+    }
+    const labels = includeLocalFixture ? [localProduct.name, localProduct.factoryModel, localProduct.factoryCode] : []
+    return respond(labels.filter(label => !search || label.toLowerCase().includes(search)).slice(0, limit))
   }
   if (url.pathname === '/api/v1/products/browse' && request.method() === 'GET') {
     if (catalogEnabled) catalogPageRequests++
@@ -375,6 +393,7 @@ try {
   await productCards().getByText('人体工学椅 3', { exact: true }).waitFor()
   assert.equal(await productCards().count(), 1)
   await page.getByLabel('搜索商品名称或编码').fill('RSDP-021')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
   await heading('没有找到匹配的商品')
   await page.getByRole('button', { name: '清空筛选', exact: true }).click()
   await productCards().nth(19).waitFor()
@@ -660,9 +679,77 @@ try {
   await localCard.waitFor()
   await sharedCard.waitFor()
   assert.equal(await productCards().count(), 20)
+  const catalogSearch = page.getByLabel('搜索商品名称或编码')
+  await catalogSearch.fill('本地样品')
+  await page.getByRole('listbox').waitFor()
+  const enterRequest = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/v1/products/browse' && url.searchParams.get('search') === localProduct.name
+  })
+  await catalogSearch.press('Enter')
+  await enterRequest
+  await page.getByRole('listbox').waitFor({ state: 'hidden' })
+  await catalogSearch.fill('本地样品')
+  const suggestionButton = page.getByRole('listbox').getByRole('button', { name: localProduct.name, exact: true })
+  await suggestionButton.waitFor()
+  const suggestionBox = await suggestionButton.boundingBox()
+  assert.ok(suggestionBox)
+  await page.mouse.click(suggestionBox.x + suggestionBox.width / 2, suggestionBox.y + suggestionBox.height / 2)
+  await page.waitForURL(url => url.pathname === '/products')
+  await localCard.waitFor()
+  await page.waitForTimeout(250)
+  assert.equal(await page.getByRole('listbox').count(), 0, '选择联想词后下拉框应关闭')
+  await catalogSearch.fill('local-00')
+  const modelSuggestion = page.getByRole('listbox').getByRole('button', { name: localProduct.factoryModel, exact: true })
+  await modelSuggestion.waitFor()
+  const modelSearch = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/v1/products/browse' && url.searchParams.get('search') === localProduct.factoryModel
+  })
+  await modelSuggestion.click()
+  await modelSearch
+  await sharedCard.waitFor({ state: 'hidden' })
+  await localCard.waitFor()
+  assert.equal(await catalogSearch.inputValue(), localProduct.factoryModel)
+  assert.equal(await productCards().count(), 1, '点击型号推荐词后只显示该型号商品')
+
+  // 新输入立即回车时不能采用上一轮联想词。
+  await catalogSearch.fill('本地样品')
+  await page.getByRole('listbox').getByRole('button', { name: localProduct.name, exact: true }).waitFor()
+  const rawSearch = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/products/browse'
+    && new URL(response.url()).searchParams.get('search') === 'RAW-NEW')
+  await catalogSearch.evaluate(element => {
+    element.value = 'RAW-NEW'
+    element.dispatchEvent(new Event('input', { bubbles: true }))
+    element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }))
+  })
+  await rawSearch
+  assert.equal(await catalogSearch.inputValue(), 'RAW-NEW')
+
+  // 失焦后，迟到的联想响应不能重新打开下拉。
+  delaySuggestions = true
+  const delayedSuggestion = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/products/browse/suggestions')
+  await catalogSearch.fill('本地样品')
+  await delayedSuggestion
+  await catalogSearch.evaluate(element => element.blur())
+  await page.waitForTimeout(500)
+  assert.equal(await page.getByRole('listbox').count(), 0, '失焦后迟到响应不得重新打开联想词')
+
+  // IME 组字期间的 Enter 不能提交商品搜索。
+  const catalogRequestsBeforeIme = catalogPageRequests
+  await catalogSearch.evaluate(element => {
+    element.value = '本地样品'
+    element.dispatchEvent(new Event('input', { bubbles: true }))
+    element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true, bubbles: true, cancelable: true }))
+  })
+  await page.waitForTimeout(250)
+  assert.equal(catalogPageRequests, catalogRequestsBeforeIme, '商品库 IME 选字回车不得提交')
+
+  await catalogSearch.fill('local-001')
   await Promise.all([
-    page.waitForResponse(response => new URL(response.url()).searchParams.get('search') === 'local-001'),
-    page.getByLabel('搜索商品名称或编码').fill('local-001'),
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/products/browse'
+      && new URL(response.url()).searchParams.get('search') === 'local-001'),
+    catalogSearch.press('Enter'),
   ])
   await sharedCard.waitFor({ state: 'hidden' })
   await localCard.waitFor()
@@ -719,8 +806,10 @@ try {
   await page.goto(`${baseUrl}/products`)
   await localCard.waitFor()
   await page.getByLabel('搜索商品名称或编码').fill('无匹配型号')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
   await heading('没有找到匹配的商品')
   await page.getByLabel('搜索商品名称或编码').fill('local-001')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
   await localCard.waitFor()
   await localCard.getByText('参考价 ¥ 1,380.50 起', { exact: true }).waitFor()
   await localCard.click()
@@ -792,7 +881,13 @@ try {
   await Promise.all([waitForCatalogPage(2, 10), page.getByRole('button', { name: '下一页', exact: true }).click()])
   await page.getByText('11–20', { exact: true }).waitFor()
   assert.equal(await productCards().count(), 10)
-  await Promise.all([waitForCatalogPage(1, 10, 'RSDP-002'), page.getByLabel('搜索商品名称或编码').fill('RSDP-002')])
+  await Promise.all([
+    waitForCatalogPage(1, 10, 'RSDP-002'),
+    (async () => {
+      await page.getByLabel('搜索商品名称或编码').fill('RSDP-002')
+      await page.getByLabel('搜索商品名称或编码').press('Enter')
+    })(),
+  ])
   await page.getByRole('link', { name: '查看简约办公桌 2详情' }).first().waitFor()
   assert.equal(await productCards().count(), 1)
   await page.getByRole('link', { name: '查看简约办公桌 2详情' }).first().click()
@@ -851,6 +946,7 @@ try {
 
   await page.getByRole('link', { name: '返回商品库' }).click()
   await page.getByLabel('搜索商品名称或编码').fill('不存在的商品')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
   await heading('没有找到匹配的商品')
   await page.getByRole('button', { name: '清空筛选' }).click()
   await productCards().nth(19).waitFor()
@@ -949,6 +1045,68 @@ try {
   assert.equal(await page.getByRole('link', { name: '去 RSDP 管理商品', exact: true }).count(), 0)
   assert.equal(await page.getByRole('link', { name: '手工录入' }).count(), 0)
   assert.equal(await page.getByRole('link', { name: '批量导入' }).count(), 0)
+
+  await localProductsLink.click()
+  await heading('本地商品')
+  const localSearch = page.getByRole('searchbox', { name: '搜索商品', exact: true })
+  const localRequestsBeforeIme = localListRequests
+  await localSearch.evaluate(element => {
+    element.value = '本地'
+    element.dispatchEvent(new Event('input', { bubbles: true }))
+    element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true, bubbles: true, cancelable: true }))
+  })
+  await page.waitForTimeout(250)
+  assert.equal(localListRequests, localRequestsBeforeIme, '本地管理页 IME 选字回车不得提交')
+  await localSearch.fill('')
+  const localListRequestsBeforeTyping = localListRequests
+  await localSearch.pressSequentially('本地', { delay: 20 })
+  await page.waitForTimeout(400)
+  assert.equal(localListRequests, localListRequestsBeforeTyping, '本地商品输入未完成时不得刷新列表')
+  await localSearch.pressSequentially('样品', { delay: 20 })
+  await page.waitForTimeout(400)
+  assert.equal(localListRequests, localListRequestsBeforeTyping, '本地商品输入完成但未提交时不得刷新列表')
+  const localSuggestion = page.getByRole('listbox').getByRole('button', { name: localProduct.name, exact: true })
+  await localSuggestion.waitFor()
+  await localSuggestion.click()
+  await page.waitForTimeout(250)
+  assert.equal(localListRequests, localListRequestsBeforeTyping + 1, '选择联想词后只提交一次搜索')
+  assert.equal(await page.getByRole('listbox').count(), 0, '本地商品选择联想词后下拉框应关闭')
+
+  // 翻页和失败重试沿用已提交关键词，不读取尚未提交的草稿。
+  localListHasMore = true
+  await localSearch.fill(localProduct.name)
+  await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/office/local-products'
+      && new URL(response.url()).searchParams.get('search') === localProduct.name),
+    localSearch.press('Enter'),
+  ])
+  await localSearch.fill('DRAFT')
+  const secondLocalPage = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/office/local-products'
+    && new URL(response.url()).searchParams.get('page') === '2')
+  await page.getByRole('button', { name: '下一页', exact: true }).click()
+  await secondLocalPage
+  assert.deepEqual(localListQueries.at(-1), { page: 2, search: localProduct.name })
+  failLocalList = true
+  await page.getByRole('button', { name: '上一页', exact: true }).click()
+  await page.getByRole('button', { name: '重新加载', exact: true }).waitFor()
+  failLocalList = false
+  const retryLocalPage = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/office/local-products'
+    && new URL(response.url()).searchParams.get('page') === '1' && response.status() === 200)
+  await page.getByRole('button', { name: '重新加载', exact: true }).click()
+  await retryLocalPage
+  assert.deepEqual(localListQueries.at(-1), { page: 1, search: localProduct.name })
+  localListHasMore = false
+
+  // 厂内编码联想词与列表使用同一匹配范围。
+  await localSearch.fill('FC-LOC')
+  const codeSuggestion = page.getByRole('listbox').getByRole('button', { name: localProduct.factoryCode, exact: true })
+  await codeSuggestion.waitFor()
+  const codeSearch = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/office/local-products'
+    && new URL(response.url()).searchParams.get('search') === localProduct.factoryCode)
+  await codeSuggestion.click()
+  await codeSearch
+  await page.getByRole('link', { name: new RegExp(localProduct.name) }).first().waitFor()
+  assert.deepEqual(localListQueries.at(-1), { page: 1, search: localProduct.factoryCode })
 
   await page.getByRole('link', { name: '导入记录', exact: true }).click()
   await heading('导入记录')

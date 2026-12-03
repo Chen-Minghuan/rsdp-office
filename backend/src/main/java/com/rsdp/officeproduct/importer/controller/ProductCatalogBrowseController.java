@@ -14,6 +14,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.List;
+
 @RestController
 @RequestMapping("/api/v1/products/browse")
 @RequiredArgsConstructor
@@ -41,5 +43,13 @@ public class ProductCatalogBrowseController {
     @GetMapping("/facets")
     public Result<ProductCatalogBrowseService.Facets> facets(@RequestParam(defaultValue = "") String search) {
         return Result.ok(products.facets(search));
+    }
+
+    @GetMapping("/suggestions")
+    public Result<List<String>> suggestions(@RequestParam(defaultValue = "") String search,
+                                            @RequestParam(defaultValue = "") String category,
+                                            @RequestParam(defaultValue = "") String color,
+                                            @RequestParam(defaultValue = "8") int limit) {
+        return Result.ok(products.suggestions(search, category, color, limit));
     }
 }

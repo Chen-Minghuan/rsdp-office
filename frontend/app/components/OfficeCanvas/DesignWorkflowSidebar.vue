@@ -236,7 +236,7 @@ async function clearAutomaticLayout() {
       <OfficeCanvasDesignLayoutSidebar v-else-if="activePage === 'auto'" ref="autoLayout" embedded :module-id="automaticModuleId" :current-preview="currentPreview" @module-change="automaticModuleId = $event" @preview="forwardPreview(true, $event)" />
       <OfficeCanvasDesignSidebar v-else-if="inStyleView" v-model:selected-id="selectedId" :allowed-rspu-ids="allowedRspuIds" :show-floor-summary="!openSelection" />
       <slot v-else-if="showSchemeSources" name="scheme-content" />
-      <OfficeCanvasProductLayoutEditor v-else-if="activePage === 'products'" v-model:selected-id="selectedId" v-model:selected-catalog-id="selectedCatalogId" @confirmed="onEditorConfirmed" @select-module="selectModule" />
+      <OfficeCanvasProductLayoutEditor v-else-if="activePage === 'products'" v-model:selected-id="selectedId" v-model:selected-catalog-id="selectedCatalogId" @confirmed="onEditorConfirmed" />
       <OfficeCanvasDesignSidebar v-else v-model:selected-id="selectedId" :allowed-rspu-ids="allowedRspuIds" :show-floor-summary="!openSelection" />
     </div>
     <div v-if="activePage === 'auto' && hasLayout && !referenceEditing" v-show="!collapsed" class="flex-none border-t border-line bg-bg px-3 py-2.5" data-testid="auto-layout-next-actions">

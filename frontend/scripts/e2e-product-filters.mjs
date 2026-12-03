@@ -153,6 +153,7 @@ await context.route('**/api/v1/**', async route => {
       advanced: buildFacets(filterBase(params)),
     })
   }
+  if (url.pathname === '/api/v1/products/browse/suggestions') return respond([])
   if (url.pathname === '/api/v1/products/browse' && request.method() === 'GET') {
     const params = {
       page: Number(url.searchParams.get('page') || 1),
@@ -259,15 +260,27 @@ try {
     await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品') && document.body.innerText.includes('正在显示 1–20'))
   }
 
-  // 新搜索不等待旧选项；迟到的旧选项不能覆盖当前基础集。
+  // 输入未完成不刷新列表和筛选基数，只有回车/搜索按钮才提交。
   const searchInput = page.getByLabel('搜索商品名称或编码')
+  const requestsBeforeTyping = pageRequests.length
+  const facetsBeforeTyping = facetRequests.length
+  await searchInput.pressSequentially('职', { delay: 20 })
+  await page.waitForTimeout(400)
+  await searchInput.pressSequentially('员', { delay: 20 })
+  await page.waitForTimeout(400)
+  assert.equal(pageRequests.length, requestsBeforeTyping, '输入过程中不得请求商品列表')
+  assert.equal(facetRequests.length, facetsBeforeTyping, '输入过程中不得刷新筛选基数')
+
+  // 新搜索不等待旧选项；迟到的旧选项不能覆盖当前基础集。
   nextFacetDelayMs = 1000
   const oldFacetsStarted = page.waitForRequest(request => request.url().includes('/browse/facets?') && new URL(request.url()).searchParams.get('search') === '职员')
   await searchInput.fill('职员')
+  await searchInput.press('Enter')
   await oldFacetsStarted
   await page.waitForFunction(() => document.body.innerText.includes('共 60 件商品'))
   const newFacetsFinished = page.waitForResponse(response => response.url().includes('/browse/facets?') && new URL(response.url()).searchParams.get('search') === '主管')
   await searchInput.fill('主管')
+  await searchInput.press('Enter')
   await newFacetsFinished
   await page.waitForTimeout(1200)
   await openDialog()
@@ -277,6 +290,7 @@ try {
   assert.equal(facetRequests.at(-1).search, '主管')
   await closeDialog()
   await searchInput.fill('')
+  await searchInput.press('Enter')
   await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
 
   // 点选立即筛选，弹层保持打开
@@ -384,6 +398,7 @@ try {
 
   // 搜索后筛选回到第一页
   await page.getByLabel('搜索商品名称或编码').fill('职员台')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
   await page.waitForFunction(() => document.body.innerText.includes('共 60 件商品'))
   await page.getByRole('button', { name: '下一页' }).click()
   await page.waitForFunction(() => document.body.innerText.includes('正在显示 21–40'))

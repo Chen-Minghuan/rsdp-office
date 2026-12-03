@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { projectPermissionsFor } from '~/utils/projectPermissions'
-import { projectBenchPath, projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
+import { productSchemeRoute, projectBenchPath, projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 
 withDefaults(defineProps<{ compact?: boolean; requirements?: boolean }>(), { compact: false, requirements: true })
 const workspace = useWorkspaceStore()
@@ -123,9 +123,10 @@ async function selectSpace(zoneId: string) {
     return
   }
   if (!office.enterDesign(zoneId)) return
-  if (route.path !== '/canvas') {
-    await router.push({ path: '/canvas', query: { floorId: workspace.currentFloorId, mode: 'design', zoneId } })
-  }
+  const target = productSchemeRoute(workspace.currentFloorId, zoneId, route.query)
+  if (route.path !== '/canvas') await router.push(target)
+  // 已在画布内时替换当前视图，避免每次切换空间都堆叠历史记录；共享路由会覆盖 mode/view。
+  else if (route.query.view !== 'products') await router.replace(target)
 }
 
 async function selectFloor(floorId: string) {

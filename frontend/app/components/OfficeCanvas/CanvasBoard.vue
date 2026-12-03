@@ -26,7 +26,10 @@ import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 
 
 const store = useOfficeStore()
-const props = defineProps<{ updatingScheme?: boolean }>()
+const props = defineProps<{
+  updatingScheme?: boolean
+  sizeRotationPreview?: { id: string; angle: number } | null
+}>()
 const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; panChange: [active: boolean] }>()
 const layoutPreview = defineModel<LayoutPreview | null>('layoutPreview', { default: null })
 const activePreview = computed(() => layoutPreview.value?.zoneId === store.designZoneId ? layoutPreview.value : null)
@@ -620,6 +623,10 @@ watch(rotateScope, discardRotatePreview)
 watch(selectedFurnitureIds, () => commitRotateSelection())
 const rotatePreviewAngle = computed(() => rotatePreview.value?.scope === rotateScope.value && rotatePreview.value.ids.length && typeof rotateAngle.value === 'number' && Number.isFinite(rotateAngle.value) && rotateAngle.value ? rotateAngle.value : null)
 function rotatePreviewItem(item: FurnitureObject) {
+  const sizePreview = props.sizeRotationPreview
+  if (sizePreview?.id === item.id && Number.isFinite(sizePreview.angle)) {
+    return { ...item, rotation: ((item.rotation + sizePreview.angle) % 360 + 360) % 360 }
+  }
   return rotatePreviewAngle.value !== null && rotatePreview.value?.ids.includes(item.id)
     ? { ...item, rotation: ((item.rotation + rotatePreviewAngle.value) % 360 + 360) % 360 }
     : item

@@ -12,7 +12,9 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** 在报价存储与接口记录之间转换。 */
 @Component
@@ -106,6 +108,17 @@ class QuotationRecordAssembler {
             return objectMapper.readValue(feesJson, new TypeReference<List<QuotationFeeDto>>() {});
         } catch (Exception failure) {
             throw new BusinessException("报价费用读取失败", failure);
+        }
+    }
+
+    Map<String, String> readProposalSources(String sourcesJson) {
+        if (sourcesJson == null || sourcesJson.isBlank()) {
+            return new LinkedHashMap<>();
+        }
+        try {
+            return objectMapper.readValue(sourcesJson, new TypeReference<Map<String, String>>() {});
+        } catch (Exception failure) {
+            throw new BusinessException("报价方案版本读取失败", failure);
         }
     }
 }

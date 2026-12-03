@@ -43,7 +43,7 @@ class ProjectQuotationDraftBuilder {
             throw new BusinessException("报价明细不能超过 " + MAX_LINES + " 行，请拆分后再确认");
         }
         QuotationPricing pricing = catalog.pricing(request.getPricingMode(), request.getPricingValue());
-        List<QuotationFeeDto> fees = normalizeFees(request.getFees());
+        List<QuotationFeeDto> fees = normalizeFees(request.getFees(), pricing);
         BigDecimal feeTotal = fees.stream().map(QuotationFeeDto::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
 
         Map<String, OfficeDesignFloor> floorsById = floorMapper.selectList(new QueryWrapper<OfficeDesignFloor>()
@@ -71,7 +71,7 @@ class ProjectQuotationDraftBuilder {
         quotation.setStatus("DRAFT");
         quotation.setPricingMode(pricing.mode().name());
         quotation.setPricingValue(pricing.value());
-        quotation.setTotalAmount(QuotationPricing.money(goodsTotal.add(feeTotal)));
+        quotation.setTotalAmount(pricing.roundAmount(goodsTotal.add(feeTotal)));
         return new Draft(quotation, rows, fees);
     }
 
@@ -120,12 +120,12 @@ class ProjectQuotationDraftBuilder {
             if (unitPrice.signum() < 0) {
                 throw new BusinessException("成交单价不能为负数");
             }
-            row.setUnitPrice(QuotationPricing.money(unitPrice));
+            row.setUnitPrice(pricing.roundAmount(unitPrice));
         }
         return row;
     }
 
-    private List<QuotationFeeDto> normalizeFees(List<ConfirmProjectQuotationRequest.Fee> requestFees) {
+    private List<QuotationFeeDto> normalizeFees(List<ConfirmProjectQuotationRequest.Fee> requestFees, QuotationPricing pricing) {
         List<QuotationFeeDto> fees = new ArrayList<>();
         if (requestFees == null) {
             return fees;
@@ -142,7 +142,7 @@ class ProjectQuotationDraftBuilder {
             if (amount.signum() < 0) {
                 throw new BusinessException("费用金额不能为负数");
             }
-            amount = QuotationPricing.money(amount);
+            amount = pricing.roundAmount(amount);
             if (!StringUtils.hasText(name)) {
                 if (amount.signum() == 0) {
                     continue;

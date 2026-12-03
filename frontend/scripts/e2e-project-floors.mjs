@@ -624,6 +624,35 @@ try {
   await roomRow.waitFor()
   await verifyProjectSteps(first, second)
 
+  // 项目清单左侧空间入口必须进入新版产品选型，不能落到普通设计画布。
+  const proposalSpaceButton = projectTree.getByRole('button', { name: `选择排版空间 ${first.name}`, exact: true })
+  await proposalSpaceButton.waitFor()
+  await proposalSpaceButton.click()
+  await page.waitForURL(url => url.pathname === '/canvas'
+    && url.searchParams.get('floorId') === first.floorId
+    && url.searchParams.get('zoneId') === first.zoneId
+    && url.searchParams.get('mode') === 'design'
+    && url.searchParams.get('view') === 'products')
+  await page.getByTestId('product-scheme').waitFor()
+  await page.getByTestId('product-scheme').getByRole('heading', { name: first.name, exact: true }).waitFor()
+  await page.getByTestId('tab-product-selection').waitFor()
+  assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true', '左侧空间入口应恢复产品选型的选品步骤')
+  assert.equal(await page.getByTestId('complete-current-space').count(), 0, '左侧空间入口不能进入普通设计画布')
+
+  // 已在普通设计画布时，点击左侧空间同样要升级到产品选型视图。
+  await page.goto(`${baseUrl}/canvas?floorId=${first.floorId}&mode=design&zoneId=${first.zoneId}`, { waitUntil: 'networkidle' })
+  await page.getByTestId('office-design-canvas').waitFor()
+  assert.equal(await page.getByTestId('product-scheme').count(), 0, '直达普通设计视图时不应渲染产品选型')
+  await proposalSpaceButton.click()
+  await page.waitForURL(url => url.pathname === '/canvas'
+    && url.searchParams.get('floorId') === first.floorId
+    && url.searchParams.get('zoneId') === first.zoneId
+    && url.searchParams.get('mode') === 'design'
+    && url.searchParams.get('view') === 'products')
+  await page.getByTestId('product-scheme').waitFor()
+  await budgetStep.click()
+  await budget.getByText(`${first.project} / ${first.floor}`, { exact: true }).waitFor()
+
   // 楼层树在清单内切换时，页面只显示目标楼层的选品核对结果。
   scopedCarts.set(floorTreeTarget.floorId, [{ lineId: `cart-${floorTreeTarget.floorId}`, projectId: floorTreeTarget.floorId, zoneId: floorTreeTarget.zoneId, zoneName: floorTreeTarget.name, productId: 'SAMPLE-OF-03', qty: floorTreeTarget.qty + 1 }])
   await projectTree.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^2F/ }).click()
