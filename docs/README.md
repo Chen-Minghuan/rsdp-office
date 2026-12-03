@@ -97,6 +97,8 @@
 | [空间复核提示规则](tasks/FLOW-002-advisory-space-review.md) | 已被 FLOW-004 取代；未知比例/无效轮廓拦截结论保留 |
 | [方案确认服务端购物车数量复核](tasks/FLOW-006-server-proposal-cart-validation.md) | 方案确认时服务端逐空间复核画布家具、购物车数量及选品关联 |
 | [产品方案和确认效果图](tasks/FLOW-007-product-scheme.md) | 商品组合、房间 Plan A/B、楼层确认与效果图快照 |
+| [产品选型入口路由与预览工具归位](tasks/FLOW-008-product-scheme-routing.md) | 统一进入产品选型、预览 footer、概念/正式效果图与 grid 工作区布局 |
+| [商品库底部选品栏](tasks/CAT-013-catalog-selection-tray.md) | 产品选型到商品详情的选品动线、槽位粒度与价格展示 |
 | [工装空间核对工作台](tasks/GEOM-003-space-review-workbench.md) | 原图贴合、毫米编辑、图层对照与进入排版前的复核门禁；本轮实现和模拟验证 |
 | [空间首期文档调整](tasks/DOC-002-spatial-canvas-first-phase.md) | PDF/PNG 识别、画布编辑与保存确认的首期范围和调整证据 |
 | [Spatial 系统架构](../Spatial_Canvas_Engine_空间解析编辑与无限画布系统架构设计_V1.1.md) | PDF/PNG 如何成为可校准、可编辑的无限画布空间 |
@@ -128,13 +130,13 @@ pnpm dev --port 3001
 
 ## 页面与流程
 
-顶部导航为「项目工作台、产品库、空间设计、产品方案、项目清单」。工作台进入当前项目总览，可返回列表切换项目。创建项目后进入首层上传与识别。侧栏保留项目与楼层树、导入记录和按权限显示的账号操作，窄屏可折叠。
+顶部导航为「项目工作台、产品库、空间设计、产品选型、项目清单」。工作台进入当前项目总览，可返回列表切换项目。创建项目后进入首层上传与识别。侧栏保留项目与楼层树、导入记录和按权限显示的账号操作，窄屏可折叠。
 
 | 步骤 | 页面 | 路由 | 说明 |
 |---|---|---|---|
 | 1 | 项目工作台 | `/workspace/project-bench`、`?view=overview&floorId=…`、`?floorId=…` | 分别进入项目列表、当前楼层总览和图纸识别。CAD/PDF/PNG 仍逐层上传，PDF 可选页 |
 | 2 | 空间设计 | `/canvas?floorId=…` | 空间核对、毫米编辑、比例校准、空间模板及排版入口 |
-| 3 | 产品方案 | `/canvas?mode=design&view=products&floorId=…&zoneId=…` | 通过复核门禁后复用设计画布，已确认排版打开款式推荐，其余打开产品选型 |
+| 3 | 产品选型 | `/canvas?mode=design&view=products&floorId=…&zoneId=…` | 通过复核门禁后复用设计画布，已确认排版打开款式推荐，其余打开产品选型 |
 | 4 | 项目清单 | `/proposal?floorId=…` | 查看当前楼层的家具配置、数量与报价，核对选品后确认方案 |
 
 旧上传地址 `/` 会跳转到项目工作台的上传界面，保留链接中的楼层 ID。空间总览与布局选品共用 `pages/canvas.vue`，通过 `mode` 查询参数切换工作模式。旧 `/spatial-canvas` 地址转到 `/canvas`。
@@ -249,6 +251,15 @@ pnpm e2e:workflows
 
 覆盖模块切换、设计上下文恢复、商品搜索/筛选/分页/详情、模板下载、导入确认/部分失败/跳过/请求重试、本地历史、错误/空状态和窄屏布局。截图保存于 `screenshots/workflows/`。
 工作流脚本已迁移到新筛选契约与后端分页 mock，完整回归通过。另有筛选专项 `pnpm e2e:product-filters`（拦截 API），覆盖弹层草稿/取消、标签单删、快捷下拉同步、确定失败保留与重试、过期响应、refresh 参数与移动端弹层布局。空间核对由专项与隔离冒烟独立验证。
+
+产品选型布局与底部选品栏专项（先执行 `pnpm build`，脚本自动启动独立生产预览并拦截 API）：
+
+```bash
+pnpm e2e:product-scheme
+pnpm e2e:catalog-selection
+```
+
+前者覆盖桌面 grid、排版操作双列、窄屏 footer 可达及概念/正式效果图等流程；后者覆盖选品上下文、分组/补选/替换、缓存价格优先和快照回退。两者均不替代真实后端、商品源或业务验收。
 
 如未安装 Playwright 浏览器，可设置 `PLAYWRIGHT_EXECUTABLE_PATH` 为本机 Chrome/Chromium 可执行文件路径。`BASE_URL` 和 `OUT_DIR` 可覆盖测试地址与截图目录。
 

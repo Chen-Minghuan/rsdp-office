@@ -47,9 +47,7 @@ function selectedLabel(slot: CatalogSelectionSlot) {
   const product = slot.product
   if (!product) return '待选品'
   if (slot.unselectedItems.length) return `已选 ${slot.selectedItems.length}/${slot.items.length} 件`
-  const code = product.rspuId || product.id
-  const price = product.price > 0 ? money(product.price) : '待报价'
-  return `${code} · ${price}`
+  return product.price > 0 ? money(product.price) : '待报价'
 }
 
 function slotAriaLabel(slot: CatalogSelectionSlot) {
@@ -102,7 +100,7 @@ function onDoubleClick(slot: CatalogSelectionSlot) {
                 {{ slot.product?.name || slot.label }}
               </span>
               <span class="block truncate text-[10px] text-muted tabular-nums">{{ dimensions(slot) }}</span>
-              <span class="block truncate text-[10px]" :class="slot.product ? 'font-semibold text-bronze' : 'text-muted'">
+              <span class="block truncate text-[10px]" data-testid="catalog-selection-price" :class="slot.product ? 'font-semibold text-bronze' : 'text-muted'">
                 {{ selectedLabel(slot) }}
               </span>
             </span>

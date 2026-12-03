@@ -440,6 +440,12 @@ export const useOfficeStore = defineStore('office', {
       }
     },
 
+    refreshProductCatalog() {
+      catalogRequests.delete(this)
+      this.$patch({ products: [], catalogStatus: 'idle' })
+      return this.loadProductCatalog()
+    },
+
     async activateFloor(workspaceId: string) {
       if (this.workspaceId === workspaceId && this.initialized) return
       this.saveLocal()
