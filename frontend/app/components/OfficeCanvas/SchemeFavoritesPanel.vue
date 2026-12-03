@@ -1,9 +1,17 @@
 <script setup lang="ts">
 import type { ImportedProduct } from '~/types/imported-products'
-import type { FavoriteFolder, FavoriteSelectionScope } from '~/types/favorites'
+import type { FavoriteFolder } from '~/types/favorites'
+import type { SchemeFurnitureTarget } from '~/types/productScheme'
 
 const section = defineModel<'project' | 'personal'>('section', { required: true })
-const emit = defineEmits<{ 'filter-recommendations': [scope: FavoriteSelectionScope] }>()
+const props = withDefaults(defineProps<{
+  target: SchemeFurnitureTarget | null
+  canApplySingle: boolean
+  applying: boolean
+}>(), { target: null, canApplySingle: false, applying: false })
+const emit = defineEmits<{
+  apply: [product: ImportedProduct]
+}>()
 const api = useOfficeApi()
 const workspace = useWorkspaceStore()
 const folders = ref<FavoriteFolder[]>([])
@@ -26,12 +34,7 @@ let itemsRequest = 0
 let folderRequest = 0
 let countRequest = 0
 
-const projectOptions = computed(() => [...workspace.projects].sort((a, b) => {
-  if (a.projectId === workspace.currentProjectId) return -1
-  if (b.projectId === workspace.currentProjectId) return 1
-  return 0
-}))
-const selectedFolder = computed(() => folders.value.find(folder => folder.folderId === selectedFolderId.value) || null)
+  const selectedFolder = computed(() => folders.value.find(folder => folder.folderId === selectedFolderId.value) || null)
 const selectedProject = computed(() => workspace.projects.find(project => project.projectId === selectedProjectId.value) || null)
 const filteredItems = computed(() => {
   const query = search.value.trim().toLowerCase()
@@ -46,17 +49,16 @@ const emptyText = computed(() => section.value === 'project'
   ? '该项目还没有收藏的商品'
   : selectedFolderId.value ? '该收藏夹还没有商品' : '还没有收藏的商品')
 const centerRoute = computed(() => ({ path: '/favorites', query: section.value === 'project' ? { tab: 'project' } : {} }))
+const targetHint = computed(() => {
+  if (!props.target) return '请在画布或下方选择家具；整夹和组合仍可应用到当前空间'
+  const count = props.target.waitingIds.length
+  if (props.target.ids.length > 1) return count
+    ? `当前为同款家具组，默认补 ${count} 件待选家具，已选商品不覆盖`
+    : '当前家具组均已选品，单件应用会先确认替换范围'
+  return count ? '该家具待选品，可直接应用收藏商品' : '该家具已有商品，单件应用时会先确认替换'
+})
 
-/** 「按收藏筛选推荐」跟随用户当前查看的范围：项目收藏带所选项目，个人收藏带所选收藏夹。 */
-function filterRecommendations() {
-  emit('filter-recommendations', {
-    section: section.value,
-    projectId: section.value === 'project' ? selectedProjectId.value : undefined,
-    folderId: section.value === 'personal' && selectedFolderId.value ? selectedFolderId.value : undefined,
-  })
-}
-
-async function loadFolders() {  const request = ++folderRequest
+  async function loadFolders() {  const request = ++folderRequest
   try {
     const result = await api.loadFavoriteFolders()
     if (request === folderRequest) folders.value = result
@@ -190,9 +192,7 @@ onMounted(() => {
     </div>
 
     <div v-if="section === 'project'" id="scheme-project-favorite-panel" role="tabpanel" aria-labelledby="scheme-project-favorite-tab" class="scheme-favorite-filters">
-      <select v-model="selectedProjectId" aria-label="选择项目">
-        <option v-for="project in projectOptions" :key="project.projectId" :value="project.projectId">{{ project.projectName }}{{ project.projectId === workspace.currentProjectId ? '（当前项目）' : '' }}</option>
-      </select>
+      <div class="scheme-current-project-name" data-testid="scheme-current-project">{{ selectedProject?.projectName || workspace.currentProject?.name }}（当前项目）</div>
       <p>项目收藏仅当前账号可见，不与项目成员共享。</p>
     </div>
 
@@ -210,12 +210,18 @@ onMounted(() => {
       </div>
     </div>
 
+    <div class="scheme-current-furniture" data-testid="scheme-current-furniture">
+      <div>当前家具：<strong>{{ target ? `${target.label} × ${target.ids.length}` : '未选择' }}</strong></div>
+      <p>{{ targetHint }}</p>
+                </div>
+
     <div class="scheme-favorite-list-heading">
       <strong>{{ listTitle }} · {{ items.length }} 件</strong>
       <input v-model="search" type="search" aria-label="搜索收藏的商品" placeholder="搜索收藏的商品">
     </div>
-    <FavoritesProductGrid :items="filteredItems" :loading="loading" :error="error" :total="items.length" :searching="!!search.trim()" :empty-text="emptyText" @open="openFavorite" @remove="askRemove" @retry="loadItems" />
-    <button type="button" class="scheme-filter-recommend" @click="filterRecommendations">按收藏筛选推荐</button>
+    <FavoritesProductGrid :items="filteredItems" :loading="loading" :error="error" :total="items.length" :searching="!!search.trim()" :empty-text="emptyText"
+      show-apply :apply-disabled="!canApplySingle || applying" :applying="applying"
+      @apply="product => emit('apply', product)" @open="openFavorite" @remove="askRemove" @retry="loadItems" />
 
     <FavoriteFolderDialog ref="favoriteDialog" @saved="handlePersonalSaved" @project-saved="handleProjectSaved" />
     <dialog ref="removeDialog" class="scheme-remove-dialog" aria-label="取消收藏" @cancel="event => { if (removing) event.preventDefault() }" @close="removingProduct = null">
@@ -294,6 +300,14 @@ onMounted(() => {
 .scheme-favorite-filters select {
   width: 100%;
 }
+.scheme-current-project-name {
+  border: 1px solid var(--color-accent-line);
+  background: var(--color-bg);
+  color: var(--color-accent-ink);
+  padding: .45rem .5rem;
+  font-size: .75rem;
+  font-weight: 600;
+}
 .scheme-favorite-filters p {
   color: var(--color-muted);
   font-size: .65rem;
@@ -335,22 +349,44 @@ onMounted(() => {
   font-size: .68rem;
 }
 .scheme-favorites :deep(ul[aria-label="收藏商品列表"]) {
-  grid-template-columns: minmax(0, 1fr);
-  gap: .55rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .5rem;
+}
+.scheme-favorites :deep(ul[aria-label="收藏商品列表"] > li .p-4) {
+  padding: .55rem;
+}
+.scheme-favorites :deep(ul[aria-label="收藏商品列表"] > li .text-lg) {
+  margin-top: .5rem;
+  font-size: .95rem;
+}
+.scheme-favorites :deep(ul[aria-label="收藏商品列表"] > li .text-sm) {
+  min-height: 2rem;
+  font-size: .7rem;
 }
 .scheme-favorites :deep(ul[aria-label="收藏商品列表"] > li) {
   min-width: 0;
 }
-.scheme-filter-recommend {
+.scheme-current-furniture {
   flex: none;
-  border: 1px solid var(--color-accent);
-  background: var(--color-accent);
-  color: white;
-  padding: .5rem;
-  font-size: .75rem;
+  padding: .6rem;
+  border: 1px solid var(--color-accent-line);
+  background: var(--color-accent-tint);
+  color: var(--color-accent-ink);
+  font-size: .7rem;
+}
+.scheme-current-furniture p {
+  margin: .3rem 0 .5rem;
+  color: var(--color-muted);
+  font-size: .62rem;
+  line-height: 1.5;
+}
+.scheme-current-furniture button {
+  width: 100%;
+  padding: .45rem .5rem;
+  font-size: .7rem;
   font-weight: 600;
 }
-.scheme-remove-dialog {
+        .scheme-remove-dialog {
   margin: auto;
   width: min(420px, calc(100% - 32px));
   border: 1px solid var(--color-line);

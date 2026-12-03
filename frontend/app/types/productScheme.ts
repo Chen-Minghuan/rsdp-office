@@ -36,6 +36,36 @@ export interface RoomSchemeResult {
   scheme: RoomSchemeState | null
 }
 
+export interface SchemeVariantOption {
+  variantId: string
+  displayName: string
+}
+
+export interface SchemeFurnitureTarget {
+  ids: string[]
+  waitingIds: string[]
+  label: string
+}
+
+export interface RoomProductPreview {
+  zoneId: string
+  revision: number
+  items: BundleItem[]
+  assignments: Array<{
+    moduleId: string
+    moduleLabel: string
+    rspuId: string
+    variantId: string
+    productName: string | null
+    variantName: string | null
+  }>
+  excluded: Array<{ rspuId: string; variantId: string; quantity: number; reason: string }>
+}
+
+export type SchemeApplicationDialog =
+  | { kind: 'single'; rspuId: string; productName: string; variants: SchemeVariantOption[]; targetLabel: string; targetCount: number; replacement: boolean }
+  | { kind: 'batch-preview'; title: string; source: 'combo'; preview: RoomProductPreview; schemeToken: string | null }
+
 export interface BundleItem {
   rspuId: string
   variantId: string

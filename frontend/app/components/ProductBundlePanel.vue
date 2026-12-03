@@ -7,9 +7,18 @@ import { productBundleError } from '~/utils/productBundleError'
 import { storeToRefs } from 'pinia'
 
 const api = useOfficeApi()
-const props = defineProps<{ products: ImportedProduct[] }>()
+const props = withDefaults(defineProps<{
+  products: ImportedProduct[]
+  canApplySingle?: boolean
+  canBatchApply?: boolean
+  applying?: boolean
+}>(), { canApplySingle: false, canBatchApply: false, applying: false })
 const available = defineModel<boolean>('available', { default: false })
-const emit = defineEmits<{ selected: [bundle: ProductBundle | null] }>()
+const emit = defineEmits<{
+  selected: [bundle: ProductBundle | null]
+  apply: [bundle: ProductBundle]
+  applyItem: [item: BundleDisplayItem]
+}>()
 const model = useProductBundlesStore()
 const { bundles, loading, saving, error, notice } = storeToRefs(model)
 watch(() => model.available, value => { available.value = value }, { immediate: true })
@@ -167,11 +176,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="bundle-panel" aria-label="自选商品组合" @dragover.prevent @drop.prevent="drop">
     <header class="bundle-heading">
-      <div>
-        <h2>自选组合</h2>
-        <p>拖拽商品到组合卡，或点击商品空位添加</p>
-      </div>
-      <button class="bundle-primary" type="button" :disabled="!available || loading || saving" @click="create">＋ 新建组合</button>
+      <h2>自选组合</h2>
     </header>
     <p v-if="loading" role="status">正在读取组合…</p>
     <div v-else-if="displayBundles.length" class="bundle-list">
@@ -213,6 +218,9 @@ onBeforeUnmount(() => {
                   <strong v-else>{{ item.name || '商品' }}（已失效 / 不可用）</strong>
                   <small>{{ item.variant }}</small>
                   <ProductBundleItemPrice :item="item" />
+                  <button type="button" class="bundle-apply-item" :disabled="saving || props.applying || !props.canApplySingle || item.available === false"
+                    :title="!props.canApplySingle ? '请先在画布或下方选择家具' : item.available === false ? '商品已失效，不能应用' : undefined"
+                    @click="emit('applyItem', item)">应用到当前家具</button>
                 </div>
                 <input v-model.number="item.quantity" type="number" min="1" max="200" required :aria-label="`${item.name || '不可用商品'}数量`" @input="scheduleSave">
                 <button type="button" :aria-label="`移除${item.name || '不可用商品'}`" @click="removeItem(item)">×</button>
@@ -229,6 +237,10 @@ onBeforeUnmount(() => {
             </div>
             <p v-else-if="!active.items.length">拖入商品，或点击商品卡片的「加入组合」。</p>
             <p class="bundle-save-hint">组合修改会自动保存，保存后可应用到当前房间</p>
+            <button type="button" class="bundle-apply" data-testid="apply-bundle"
+              :disabled="saving || props.applying || !props.canBatchApply || model.pendingIds.includes(bundle.bundleId)"
+              :title="model.pendingIds.includes(bundle.bundleId) ? '组合保存中，保存成功后可应用' : !props.canBatchApply ? '当前空间没有待选家具' : undefined"
+              @click="emit('apply', bundle)">{{ props.applying ? '处理中…' : '应用当前组合' }}</button>
           </fieldset>
         </form>
       </article>
@@ -237,8 +249,7 @@ onBeforeUnmount(() => {
 
     <p v-if="error" role="alert" class="bundle-error">{{ error }} <button v-if="!active" type="button" @click="load">重试</button></p>
     <p v-if="notice" role="status">{{ notice }}</p>
-    <button v-if="available && !loading" type="button" class="bundle-create" @click="create">＋ 创建新的组合</button>
-  </section>
+      </section>
 </template>
 
 <style scoped>
@@ -285,12 +296,7 @@ onBeforeUnmount(() => {
 .bundle-panel fieldset:disabled {
   opacity: .5;
 }
-.bundle-panel .bundle-primary {
-  border-color: var(--color-accent);
-  background: var(--color-accent);
-  color: white;
-}
-.bundle-list,
+      .bundle-list,
 .bundle-editor fieldset,
 .bundle-label,
 .bundle-items,
@@ -416,8 +422,7 @@ onBeforeUnmount(() => {
   margin-top: .4rem;
   color: var(--color-accent-ink);
 }
-.bundle-collapse,
-.bundle-create {
+.bundle-collapse {
   width: 100%;
 }
 .bundle-product-options {
@@ -485,6 +490,22 @@ onBeforeUnmount(() => {
   color: var(--color-accent-ink) !important;
   font-size: .66rem;
   text-align: center;
+}
+.bundle-panel .bundle-apply {
+  width: 100%;
+  margin-top: .55rem;
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: white;
+  font-weight: 700;
+}
+.bundle-panel .bundle-apply-item {
+  margin-top: .35rem;
+  padding: .3rem .45rem;
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: white;
+  font-size: .62rem;
 }
 .bundle-panel p {
   color: var(--color-muted);

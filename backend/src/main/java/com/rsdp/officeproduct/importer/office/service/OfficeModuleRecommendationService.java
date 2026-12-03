@@ -29,6 +29,8 @@ public class OfficeModuleRecommendationService {
     private final OfficeStyleRankingService styles;
 
     private record Context(CanvasDto canvas, List<JsonNode> objects, JsonNode module, List<JsonNode> sameModules) {}
+    private record RoomProductContext(CanvasDto canvas, List<JsonNode> objects, JsonNode zone, List<JsonNode> available) {}
+    private record PreviewChoice(OfficeProductBundleDtos.Item item, List<ModuleRecommendationDto.Candidate> candidates) {}
 
     private Context context(String projectId, ModuleRecommendationRequest request) {
         if (request == null || request.getZoneId() == null || request.getModuleId() == null || request.getCanvasRevision() == null) throw new BusinessException("请选择已确认的单位模块");
@@ -181,8 +183,7 @@ public class OfficeModuleRecommendationService {
         return selection;
     }
 
-    @Transactional
-    public OfficeSchemeDtos.Result applyRoomProducts(String floorId, OfficeProductBundleDtos.Apply request) {
+    private RoomProductContext roomProductContext(String floorId, OfficeProductBundleDtos.Apply request) {
         if (request == null || request.zoneId() == null || request.revision() == null) throw new BusinessException("请选择当前空间");
         workspaceLocks.lockWorkspace(floorId);
         CanvasDto canvas = office.getCanvas(floorId);
@@ -199,12 +200,74 @@ public class OfficeModuleRecommendationService {
         List<JsonNode> available = confirmedModules(objects, request.zoneId()).stream()
             .filter(item -> item.path("productId").asText().isBlank() && !item.hasNonNull("productSelection")).toList();
         if (available.isEmpty()) throw new BusinessException("当前房间没有待选品家具");
-        var matches = request.automatic() ? automaticMatches(available) : explicitMatches(available, request.items());
+        return new RoomProductContext(canvas, objects, zone, available);
+    }
+
+    @Transactional
+    public OfficeSchemeDtos.Result applyRoomProducts(String floorId, OfficeProductBundleDtos.Apply request) {
+        RoomProductContext context = roomProductContext(floorId, request);
+        var matches = request.automatic() ? automaticMatches(context.available()) : explicitMatches(context.available(), request.items());
         for (var entry : matches.entrySet()) {
-            bind(floorId, request.zoneId(), zone.path("name").asText(), entry.getKey(), entry.getValue(), canvas.getRevision());
+            bind(floorId, request.zoneId(), context.zone().path("name").asText(), entry.getKey(), entry.getValue(), context.canvas().getRevision());
         }
-        CanvasDto saved = office.replaceSchemeCanvas(nextCanvas(canvas, objects));
+        CanvasDto saved = office.replaceSchemeCanvas(nextCanvas(context.canvas(), context.objects()));
         return new OfficeSchemeDtos.Result(saved, office.listCart(floorId), null);
+    }
+
+    @Transactional
+    public OfficeSchemeDtos.Preview previewRoomProducts(String floorId, OfficeProductBundleDtos.Apply request) {
+        RoomProductContext context = roomProductContext(floorId, request);
+        if (request.automatic()) throw new BusinessException("预览仅支持明确的商品明细");
+        OfficeProductBundleService.validateItems(request.items(), false);
+        List<PreviewChoice> choices = new ArrayList<>();
+        Map<List<String>, OfficeSchemeDtos.Excluded> excluded = new LinkedHashMap<>();
+        for (var item : request.items()) {
+            List<String> key = List.of(item.rspuId(), item.variantId());
+            var product = office.currentProductVariant(item.rspuId(), item.variantId());
+            if (product == null) {
+                excluded.put(key, new OfficeSchemeDtos.Excluded(item.rspuId(), item.variantId(), item.quantity(), "商品变体已不可用"));
+                continue;
+            }
+            if (!canBind(product)) {
+                excluded.put(key, new OfficeSchemeDtos.Excluded(item.rspuId(), item.variantId(), item.quantity(), "商品尚未报价"));
+                continue;
+            }
+            var candidates = context.available().stream().map(module -> candidate(module, product)).toList();
+            int copies = item.quantity();
+            for (int copy = 0; copy < copies; copy++) choices.add(new PreviewChoice(item, candidates));
+        }
+        List<List<ModuleRecommendationDto.Candidate>> candidates = choices.stream().map(PreviewChoice::candidates).toList();
+        int[] owners = new int[context.available().size()];
+        Arrays.fill(owners, -1);
+        Map<List<String>, Integer> assignedCounts = new LinkedHashMap<>();
+        for (int index = 0; index < choices.size(); index++) {
+            var item = choices.get(index).item();
+            List<String> key = List.of(item.rspuId(), item.variantId());
+            if (!assign(index, candidates, owners, new boolean[owners.length])) {
+                excluded.merge(key, new OfficeSchemeDtos.Excluded(item.rspuId(), item.variantId(), 1, "没有品类和尺寸匹配的待选家具"),
+                    (current, ignored) -> new OfficeSchemeDtos.Excluded(current.rspuId(), current.variantId(), current.quantity() + 1, current.reason()));
+            }
+        }
+        List<OfficeSchemeDtos.Assignment> assignments = new ArrayList<>();
+        for (int moduleIndex = 0; moduleIndex < owners.length; moduleIndex++) {
+            int choiceIndex = owners[moduleIndex];
+            if (choiceIndex < 0) continue;
+            var module = context.available().get(moduleIndex);
+            var match = candidates.get(choiceIndex).get(moduleIndex);
+            var product = match.getProduct();
+            var item = choices.get(choiceIndex).item();
+            assignedCounts.merge(List.of(item.rspuId(), item.variantId()), 1, Integer::sum);
+            assignments.add(new OfficeSchemeDtos.Assignment(module.path("id").asText(), module.path("label").asText("当前家具"),
+                item.rspuId(), item.variantId(), product.getName(), product.getVariantName()));
+        }
+        List<OfficeProductBundleDtos.Item> applicable = new ArrayList<>();
+        Set<List<String>> added = new HashSet<>();
+        for (var item : request.items()) {
+            List<String> key = List.of(item.rspuId(), item.variantId());
+            int quantity = assignedCounts.getOrDefault(key, 0);
+            if (quantity > 0 && added.add(key)) applicable.add(new OfficeProductBundleDtos.Item(item.rspuId(), item.variantId(), quantity));
+        }
+        return new OfficeSchemeDtos.Preview(request.zoneId(), context.canvas().getRevision(), applicable, assignments, List.copyOf(excluded.values()));
     }
 
     private Map<JsonNode, ModuleRecommendationDto.Candidate> automaticMatches(List<JsonNode> modules) {

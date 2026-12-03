@@ -233,7 +233,34 @@ class OfficeModuleRecommendationServiceTest {
         verify(carts, times(1)).insert(any(OfficeCart.class));
     }
 
-    @Test void bindsSameModulesWithoutMovingOrResizingAndKeepsOtherRooms() {
+    @Test void previewProductsReturnsApplicableItemsAndExclusionsWithoutWriting() {
+        canvas.setProjectId("P");
+        canvas.setSchemeToken("CURRENT");
+        canvas.setObjects(new ArrayList<>(canvas.getObjects().subList(0, 3)));
+        ((Map<String,Object>) canvas.getObjects().getFirst()).put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        var existing = (Map<String,Object>) canvas.getObjects().get(2);
+        existing.put("productId", "KEEP");
+        existing.put("productSelection", Map.of("product", Map.of("id", "KEEP")));
+        when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600"));
+        when(office.currentProductVariant("MASTER", "TOO-WIDE")).thenReturn(sku("TOO-WIDE", "1200.01", "600"));
+        var request = new OfficeProductBundleDtos.Apply("Z", 7, "CURRENT", false, List.of(
+            new OfficeProductBundleDtos.Item("MASTER", "FIT", 2),
+            new OfficeProductBundleDtos.Item("MASTER", "TOO-WIDE", 1)));
+
+        var preview = service.previewRoomProducts("P", request);
+
+        assertEquals(7, preview.revision());
+        assertEquals(1, preview.items().size());
+        assertEquals(1, preview.items().getFirst().quantity());
+        assertEquals(1, preview.assignments().size());
+        assertEquals("A", preview.assignments().getFirst().moduleId());
+        assertEquals(2, preview.excluded().size());
+        assertTrue(preview.excluded().stream().allMatch(item -> item.quantity() == 1 && !item.reason().isBlank()));
+        verifyNoInteractions(carts);
+        verify(office, never()).replaceSchemeCanvas(any());
+    }
+
+      @Test void bindsSameModulesWithoutMovingOrResizingAndKeepsOtherRooms() {
         when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600"));
         var request = request(); request.setApplyToSameModules(true);
         var before = json.valueToTree(canvas.getObjects());
