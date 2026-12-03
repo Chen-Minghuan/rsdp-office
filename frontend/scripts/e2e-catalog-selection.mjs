@@ -70,7 +70,10 @@ try {
       leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
       floors: [{ projectId: floorId, floorId, name: '默认楼层', sortOrder: 1 }],
     }])
-    if (path === '/api/v1/office/workspace/shared-catalog') return respond({ workspaceEnabled: showShared, dealer: false, effectiveVisible: showShared })
+    if (path === '/api/v1/office/workspace/shared-catalog') {
+      if (request.method() === 'PUT') showShared = request.postDataJSON().enabled
+      return respond({ workspaceEnabled: showShared, dealer: true, effectiveVisible: showShared })
+    }
     if (path === `/api/v1/office/projects/${floorId}/canvas`) {
       if (request.method() === 'PUT') {
         saved = request.postDataJSON()
@@ -290,6 +293,18 @@ try {
   })
   assert.deepEqual(livePrices, { conflictingSnapshot: '¥1,075', missingSnapshot: '¥1,075' })
   assert.match(await tray.textContent(), /已选 1\/5 个位置/)
+
+  // 同一页面关闭和重开公共库，槽位按新目录显示价格，已选状态仍保留。
+  const sharedCatalogSwitch = page.getByRole('switch', { name: '公共库' })
+  await sharedCatalogSwitch.click()
+  await page.getByText('公共库已关闭，对整个工作区生效', { exact: true }).waitFor()
+  await page.getByTestId('product-card-OFFICE-LOCAL-' + local.id).waitFor()
+  assert.equal((await selectedPrice.textContent())?.trim(), '待报价', '关库后不再显示旧公共目录价格')
+  assert.match(await tray.textContent(), /已选 1\/5 个位置/)
+  await sharedCatalogSwitch.click()
+  await page.getByText('公共库已开启，对整个工作区生效', { exact: true }).waitFor()
+  await page.waitForFunction(() =>
+    document.querySelector('[data-testid="catalog-selection-slot-C1"] [data-testid="catalog-selection-price"]')?.textContent?.trim() === '¥1,075')
 
   const final = await page.evaluate(floor => JSON.parse(localStorage.getItem(`rsdp-office-v01:MOCK-USER:${floor}`)), floorId)
   assert.deepEqual(final.objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.x, item.y, item.w, item.h, item.rotation]), saved.objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.x, item.y, item.w, item.h, item.rotation]))
