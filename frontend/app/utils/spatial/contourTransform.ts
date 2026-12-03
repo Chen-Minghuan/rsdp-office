@@ -1,6 +1,8 @@
 export type ContourPoint = { x: number; y: number }
 export type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
 export type ContourOperation = ResizeHandle | 'move' | { edge: number }
+export type AxisGuides = { x: number | null; y: number | null }
+export type AxisSnap = { point: ContourPoint; guides: AxisGuides }
 type Ring = Array<[number, number]>
 
 /** Design coordinates, Y down, in the zone's own mm/source unit. No camera state. */

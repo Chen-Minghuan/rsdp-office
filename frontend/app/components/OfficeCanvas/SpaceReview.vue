@@ -30,7 +30,7 @@ const viewport = ref({ width: 0, height: 0 }), fittedZoom = ref(1)
 const pixelBounds = ref<FloorPlanDrawingBounds | null>(null)
 const calibrating = ref(false), calibrationPoints = ref<Array<{ x: number; y: number }>>([])
 const calibrationLength = ref(1200), calibrationInput = ref<HTMLInputElement | null>(null)
-const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation } | null>(null)
+const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean } | null>(null)
 const selectedVertex = ref<{ zoneId: string; index: number } | null>(null)
 const axisGuides = ref<AxisGuides | null>(null)
 const keepAspect = ref(false)
@@ -362,6 +362,18 @@ function locateSpace(zoneId: string) {
     cameraTouched.value = true
   })
 }
+function undoEdit() {
+  drag.value = null
+  selectedVertex.value = null
+  axisGuides.value = null
+  store.undo()
+}
+function redoEdit() {
+  drag.value = null
+  selectedVertex.value = null
+  axisGuides.value = null
+  store.redo()
+}
 function deleteSpace(zoneId: string) {
   if (tracing.value || calibrating.value || drag.value) return
   const zone = store.zones.find(item => item.id === zoneId)
@@ -413,6 +425,7 @@ function applyCalibrationInput() {
 }
 
 function pointerDown(point: { x: number; y: number }) {
+  if (drag.value && !drag.value.operation && drag.value.index >= 0 && !drag.value.start) drag.value.start = { ...point }
   discardRotatePreview()
   labelEditing.value = false
   if (sketching.value && sketchShape.value !== 'poly') {
@@ -574,7 +587,7 @@ function insertVertex(zoneId: string, index: number) {
   polygon.splice(index + 1, 0, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2])
   selectedVertex.value = { zoneId, index: index + 1 }
   axisGuides.value = null
-  drag.value = { zoneId, index: index + 1, polygon }
+  drag.value = { zoneId, index: index + 1, polygon, inserted: true }
 }
 function traceKey(event: KeyboardEvent) {
   shiftPressed.value = event.shiftKey
@@ -586,19 +599,21 @@ function traceKey(event: KeyboardEvent) {
     if (!target?.closest('input, textarea, select, [contenteditable]')) { event.preventDefault(); applySketch() }
   }
   if (event.key === 'Escape' && labelEditing.value) { event.preventDefault(); labelEditing.value = false }
-  if (event.key === 'Escape' && drag.value) { event.preventDefault(); drag.value = null; axisGuides.value = null; notify('已取消本次轮廓调整') }
+  if (event.key === 'Escape' && drag.value) { event.preventDefault(); drag.value = null; selectedVertex.value = null; axisGuides.value = null; notify('已取消本次轮廓调整') }
   if (event.key === 'Escape' && booleanPicks.value.length) { event.preventDefault(); booleanPicks.value = [] }
   else if (event.key === 'Escape' && (tool.value === 'merge' || tool.value === 'subtract')) { event.preventDefault(); tool.value = 'select' }
   if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat && !tracing.value && !sketching.value && !calibrating.value && !drag.value && (selectedId.value || selectedVertex.value)) {
     const target = event.target as HTMLElement | null
     if (target?.closest('input, textarea, select, [contenteditable]')) return
     event.preventDefault()
-    if (tool.value === 'edit' && selectedVertex.value) deleteSelectedVertex()
-    else deleteSelectedSpace()
+    if (tool.value === 'edit') {
+      if (selectedVertex.value) deleteSelectedVertex()
+      else notify('请先选中要删除的顶点；删除空间请退出编辑轮廓模式')
+    } else deleteSelectedSpace()
   }
 }
 function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey }
-function cancelInteraction() { drag.value = null; axisGuides.value = null; sketchDrag.value = null; labelEditing.value = false; shiftPressed.value = false; temporaryPanning.value = false }
+function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; labelEditing.value = false; shiftPressed.value = false; temporaryPanning.value = false }
 function startTransform(zoneId: string, operation: ContourOperation, point: ContourPoint) {
   if (calibrating.value || tracing.value || sketching.value) return
   selectedVertex.value = null
@@ -625,6 +640,16 @@ function pointerMove(point: { x: number; y: number }) {
   if (sketchDrag.value) { sketchDrag.value.current = point; return }
   if (!drag.value) return
   const draft = drag.value
+  if (!draft.operation && draft.index >= 0 && draft.start) {
+    const distance = Math.hypot(point.x - draft.start.x, point.y - draft.start.y) * camera.value.zoom
+    if (distance < 3) {
+      if (!draft.inserted) {
+        const original = store.zones.find(zone => zone.id === draft.zoneId)?.polygon?.[draft.index]
+        if (original) draft.polygon[draft.index] = [original[0], original[1]]
+      }
+      return
+    }
+  }
   let current = { x: point.x, y: calibrated.value ? -point.y : point.y }
   if (draft.operation && draft.start && draft.initial) {
     if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < 3) {
@@ -717,8 +742,8 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
           </div>
           <div class="review-zoom">
             <div class="review-history" :inert="!!tracing || !!sketching">
-              <button :disabled="!store.undoStack.length || !!tracing || !!sketching" @click="store.undo()"><AppIcon name="undo" size="3.5" /> 撤销</button>
-              <button :disabled="!store.redoStack.length || !!tracing || !!sketching" title="恢复上一次撤销的编辑" @click="store.redo()"><AppIcon name="redo" size="3.5" /> 恢复</button>
+              <button :disabled="!store.undoStack.length || !!tracing || !!sketching" @click="undoEdit()"><AppIcon name="undo" size="3.5" /> 撤销</button>
+              <button :disabled="!store.redoStack.length || !!tracing || !!sketching" title="恢复上一次撤销的编辑" @click="redoEdit()"><AppIcon name="redo" size="3.5" /> 恢复</button>
             </div>
             <div class="review-zoom-controls">
               <i></i>
