@@ -95,13 +95,13 @@ export function hasSelectedProduct(item: FurnitureObject) {
   return !!item.productSelection?.product || !!item.productId
 }
 
-/** 槽位已选商品优先取家具上保存的选品快照，其次回退到本地商品缓存。 */
+/** 槽位已选商品优先取商品缓存中的实时数据，其次回退到家具上保存的选品快照。 */
 function selectedProduct(items: FurnitureObject[], products: Product[]) {
   for (const item of items) {
-    const snapshot = item.productSelection?.product
-    if (snapshot) return snapshot
     const cached = item.productId ? products.find(product => product.id === item.productId) : null
     if (cached) return cached
+    const snapshot = item.productSelection?.product
+    if (snapshot) return snapshot
   }
   return null
 }
