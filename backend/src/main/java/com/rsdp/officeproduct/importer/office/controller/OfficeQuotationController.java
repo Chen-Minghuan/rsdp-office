@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.office.controller;
 import com.rsdp.officeproduct.importer.common.Result;
 import com.rsdp.officeproduct.importer.office.dto.ConfirmProjectQuotationRequest;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationLatestDto;
+import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationMatchDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationPreviewDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationRecordDto;
 import com.rsdp.officeproduct.importer.office.service.ProjectQuotationService;
@@ -51,6 +52,13 @@ public class OfficeQuotationController {
         return Result.ok(quotationService.confirm(projectId, request));
     }
 
+    /** 核对当前草稿是否已与最近一次确认报价完全一致；只读，不落库。 */
+    @PostMapping("/confirmed-match")
+    public Result<ProjectQuotationMatchDto> confirmedMatch(@PathVariable String projectId,
+                                                           @RequestBody ConfirmProjectQuotationRequest request) {
+        return Result.ok(quotationService.confirmedMatch(projectId, request));
+    }
+
     /** 导出当前编辑稿：与确认共用重算，但不落库、不生成报价版本。 */
     @PostMapping("/export")
     public void export(@PathVariable String projectId,
@@ -63,6 +71,14 @@ public class OfficeQuotationController {
     @GetMapping("/latest/export")
     public void exportLatest(@PathVariable String projectId, HttpServletResponse response) throws IOException {
         ProjectQuotationRecordDto record = quotationService.latestForExport(projectId);
+        writeWorkbook(record, workbookBuilder.build(record, record.getPricingMode() != null), response);
+    }
+
+    /** 按报价 ID 导出已保存的报价快照：不实时重算，商品调价或下架后仍可下载。 */
+    @GetMapping("/{quotationId}/export")
+    public void exportById(@PathVariable String projectId, @PathVariable String quotationId,
+                           HttpServletResponse response) throws IOException {
+        ProjectQuotationRecordDto record = quotationService.forExportById(projectId, quotationId);
         writeWorkbook(record, workbookBuilder.build(record, record.getPricingMode() != null), response);
     }
 

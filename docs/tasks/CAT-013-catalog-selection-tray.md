@@ -101,3 +101,8 @@
 - 覆盖快照价与缓存价冲突时取缓存价、快照无价时仍取缓存价、公共商品退出缓存后回退快照价，以及本地零价商品显示“待报价”。测试通过 Pinia 构造边界数据，并在 DOM 更新后断言。
 - `pnpm build`、`pnpm e2e:catalog-selection`、`pnpm e2e:single-space`、`pnpm e2e:workflows` 与 `MOCK_API=1 pnpm e2e:smoke` 通过；浏览器 API 均为模拟。
 - 未执行真实后端快照裁剪、目录刷新、价格变更或正式报价联调，不将缓存价用例记为真实价格验收。本次修复未提交。
+## 2026-12-01 分类筛选保持
+
+- 商品库分类筛选在选品上下文里改为以 URL 为准：清空分类时移除 `category` 参数，商品详情「返回商品库」不再从旧参数或槽位恢复；点击槽位仍按该位置的品类筛选，并清空已提交的关键词和智能搜款。
+- `e2e-catalog-selection` 增加回归：清空分类 → 进入本地商品详情（详情 URL 无 `category`）→ 返回商品库，分类保持为空且不重新勾选。
+- 验证：`npm run build`、`node scripts/e2e-catalog-selection.mjs`、`e2e:workflows`、`e2e:product-filters` 通过；浏览器专项均拦截 API。

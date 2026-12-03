@@ -2,6 +2,26 @@
 
 状态：已实现待验收（临时 PostgreSQL 上的迁移、确认、回显和导出已验证，真实经销商主号的端到端流程待验收）
 
+## 2026-12-02 PR #37 合并修复
+
+- 用当前有效的楼层方案核对草稿。即使旧草稿与历史报价一致，方案失效或换版时仍提示重新试算。正式确认在事务中复核，已保存的历史报价仍可按 ID 下载。
+- 恢复独立「下载草稿」，组合操作和下载重试按报价 ID 导出。毛利率报价的成交单价和费用各自四舍五入到角，再计算合计。历史报价保留已保存的小数金额。
+- 家具尺寸超界的修正建议显示在画布的现有尺寸弹窗内，越界修改不能写回原尺寸。
+- Java 全量 642 项，601 通过、41 跳过。前端构建、报价、清单、单空间、工作流和冒烟模拟回归通过。无鉴权开发模式用模拟 API 验证毛利率页面和草稿金额到角。临时 PostgreSQL 专项验证了方案来源回读和楼层事务锁。真实工作区的报价业务验收待执行。
+
+## 2026-12-02 快照导出与系数精度统一
+
+- 「确认并下载 Excel」改为按确认返回的 `quotationId` 走 `GET /quotation/{quotationId}/export` 导出已保存快照，不再把草稿重新 POST 实时重算；确认成功后商品调价或下架不影响下载，SUPERSEDED 历史版本同样可导出。已确认草稿按核对返回的 `quotationId` 下载。
+- 系数/毛利率精度统一：`QuotationPricing.normalize` 在范围校验后按 `numeric(12,4)` 口径 `setScale(4, HALF_UP)` 规范化，试算、落库和重复确认匹配共用该汇聚点；前端 COEFFICIENT 系数同样按 4 位小数取值。1.23456 这类输入落库回读（1.2346）后重复确认仍返回原报价 ID 与版本号。
+- 修正展示价用例期望值：`officePriceConfirmationHidesCostBasisOnInitialAndRepeatedResponses` 的 `expectedDisplayPrice` 由 1280.00 改为 1600.00（1280 × 1.25），与服务端重算口径一致。
+- 验证：新增回归 `preciseCoefficientSurvivesPersistedScaleOnRepeatConfirm`（模拟 numeric(12,4) 回读）与 `matchesPreciseCoefficientAfterPersistedScale`/`pricingNormalizesToPersistedScale`；`pnpm e2e:quotes` 改为断言导出请求携带报价 ID。真实 Office 数据库回读及业务链路验收未执行。
+
+## 2026-12-01 确认并下载 Excel
+
+- 报价预览移除右上角独立下载入口，右下角依次保留「确认」「确认并下载 Excel」「取消」。组合入口在确认成功后调用原导出逻辑，二者沿用同一冻结载荷；已确认草稿的组合按钮改显示「下载 Excel」，点击只下载，不重复确认。
+- 确认成功但导出失败时保留弹窗、冻结草稿和已确认版本信息，可仅重试下载；原单独确认不触发导出。
+- 验证：`pnpm build`、`pnpm e2e:quotes`、`pnpm e2e:workflows` 通过。UI 使用本机 Chrome 并拦截全部 API，覆盖请求顺序、共同载荷、确认失败不导出、导出失败仅重试下载、已确认直接下载和 390px 窄屏；未执行真实 Office 数据库及业务链路验收。
+
 ## 背景与范围
 
 经销商主号需要按项目查看并确认报价，口径为《项目报价规则》：
@@ -32,26 +52,28 @@
 | --- | --- | --- |
 | GET | `/api/v1/office/projects/{projectId}/quotation/preview?mode=&value=` | 试算，不落库 |
 | POST | `/api/v1/office/projects/{projectId}/quotation/confirm` | 确认报价：服务端重算并落库 |
+| POST | `/api/v1/office/projects/{projectId}/quotation/confirmed-match` | 核对现行方案和已确认报价，来源失效或换版时返回 `proposalError` |
 | POST | `/api/v1/office/projects/{projectId}/quotation/export` | 导出当前编辑稿：与确认共用重算，返回 `.xlsx`，不落库或生成版本 |
 | GET | `/api/v1/office/projects/{projectId}/quotation/latest` | 当前已确认报价，无记录返回空 |
 | GET | `/api/v1/office/projects/{projectId}/quotation/latest/export` | 导出当前已确认报价，按查看权限提供成本字段 |
+| GET | `/api/v1/office/projects/{projectId}/quotation/{quotationId}/export` | 按报价 ID 导出已保存快照：只读落库数据，不重算、不核对当前价格，历史版本可导出 |
 
 ## 规则
 
 - **权限**。试算、确认与编辑稿导出要求工作区主号。项目成员需要 `QUOTE_READ`，导出已确认报价还需要 `EXPORT_QUOTE`。成本和计价参数依赖 `MARGIN_READ`。见 [TENANT-004](TENANT-004-office-role-model.md)。
 - **服务端重算**：`商品合计 = Σ(数量 × 成交单价)`、`合计 = 商品合计 + Σ(全部费用金额)`，不采用前端提交的合计值；导出与确认共用同一准备逻辑。
-- **校验**：明细非空、≤2000 行；数量与金额不得为负；毛利率 `0 < m < 1`；系数 `0 < c ≤ 100`；明细楼层必须属于该项目。费用最多 50 条，名称去首尾空格后必填且不超过 100 字，空名称的零金额行忽略，金额按 `HALF_UP` 保留两位小数。
+- **校验**：明细非空、≤2000 行；数量与金额不得为负；毛利率 `0 < m < 1`；系数 `0 < c ≤ 100`；计价参数规范化为四位小数后仍须在范围内。明细楼层必须属于该项目。费用最多 50 条，名称去首尾空格后必填且不超过 100 字，空名称的零金额行忽略。
 - **价格固化**：`factory_price`、`unit_price`、商品名/规格/图片、楼层与空间名写入明细行，后续商品调价不影响历史报价单。
 - **缺价行**：商品不可用或缺出厂价时写入 `issue`，`unit_price` 和响应的小计为空，该行不计入合计。
 - **版本与审计**：确认事务锁定项目行后分配版本，旧版替代、新版及明细写入、`QUOTATION_CONFIRMED` 审计一并提交。
-- **页面**：底部固定条汇总商品小计 + 全部费用；费用行可命名、添加和删除，默认保留服务费与物流搬运安装费。「确认报价」先冻结当前草稿并打开居中 Excel 风格预览，右上角下载 `.xlsx`，右下角依次为确认、取消；下载与确认使用同一冻结载荷。
+- **页面**：底部固定条汇总商品小计 + 全部费用；费用行可命名、添加和删除，默认保留服务费与物流搬运安装费。「确认报价」冻结当前草稿并打开 Excel 预览。「下载草稿」只导出编辑稿。组合入口先确认，再按对应报价 ID 下载；已确认草稿只下载。确认成功但导出失败时可仅重试下载。核对发现楼层方案失效或换版时禁用确认并提示重新试算。
 
 ## 数据来源（试算口径）
 
 - **楼层**取自 `office_design_floor`；**空间与家具**取自该楼层最新 `office_canvas.objects_json`（`office_canvas.project_id` 实际承载楼层 ID）。
 - **数量**优先 `office_cart`（同空间有清单行时以清单为准并合并同类数量），空间无清单行时按画布家具件数；未绑定商品的排版单元不计价。
 - **出厂价**按 `rspuId` 调主项目商品详情取变体 `factoryPrice`（同一变体多条报价取最低），进程内缓存 120 秒。
-- 金额统一 `BigDecimal`，`HALF_UP` 保留 2 位小数。
+- 金额统一使用 `BigDecimal` 和 `HALF_UP`。毛利率计价先将成交单价、费用各自取整到角，再按数量计算小计和总价；系数计价沿用到分。Excel 保留历史报价已保存的金额。
 
 ## 后端职责
 
@@ -98,6 +120,24 @@
 - 部门合并报价与真实导出链路验收（现有 CSV 导出仍是方案清单口径）。
 - 变更联动：空间/布局/商品变化后把有效报价置为 `STALE` 并提示重算。
 
+## 2026-11-30 确认草稿匹配与弹窗版本
+
+- 新增只读 `POST /api/v1/office/projects/{projectId}/quotation/confirmed-match`：后端只读取当前 `CONFIRMED` 主记录及其 `office_quotation_line`，并比对项目、计价参数、总额、有序费用与明细快照；查询读取失败时按未匹配返回。正式确认仍独立执行服务端校验。
+- 修复报价预览弹窗永久停在核对状态：Vue `ref` 包装草稿造成原始对象与代理对象身份不等，异步结果被丢弃。现在以请求序号和项目 ID 保护响应；核对结束后匹配时显示版本/创建时间并禁用确认，未匹配或读取失败时恢复确认。
+- 验证：`pnpm build` 通过；`pnpm e2e:quotes` 通过，全部 API 模拟；Java 专项 `ProjectQuotationServiceTest` + `ProjectQuotationMatcherTest` 共 40 项通过；`git diff --check` 通过。未运行真实 Office 数据库及经销商业务链路。
+
+## 2026-12-01 Plan 来源参与确认草稿匹配
+
+- 修复同一区域 Plan A/B 的商品、数量、价格和费用完全相同时，确认 A 后 B 仍被弹窗误判为已确认的问题。`confirmed-match` 除可见报价快照外，还比较当前冻结草稿与历史 `office_quotation.proposal_confirmations_json` 的方案确认 ID；来源不同或报价行来源缺失时返回未匹配，现有前端随即恢复确认按钮。
+- 来源比较只覆盖报价行实际涉及的楼层，与正式确认的来源存储范围一致；试算映射中无报价行楼层的额外确认 ID 不影响匹配。正式确认仍在楼层锁内核验当前方案状态并独立分配版本，无新增字段或迁移。
+- 验证：新增的 3 项服务回归在旧实现上运行有 2 项失败，复现来源不同及来源缺失被误判为匹配；修复后 `mvn -f backend/pom.xml test` 全量 583 项通过、0 失败、0 错误、14 项环境门控跳过。前端 `pnpm build`、`pnpm e2e:quotes` 和 `pnpm e2e:workflows` 通过；UI 均拦截 API，未执行真实 Office 数据库及 Plan A/B 业务链路验收。
+
+
+## 2026-12-01 展示价重复确认响应修复
+
+- 首次确认与重复命中已有报价统一通过 `assembleConfirmedResponse` 组装响应；Office 展示价模式下两条路径均清除 `pricingMode`、`pricingValue` 和行级 `factoryPrice`，数据库中的计价快照仍保留用于审计。
+- 新增首次与重复确认组合回归，验证首次确认为第 1 版，重复响应复用原报价 ID、版本号和创建时间，不再写入报价主表、明细或审计，成交单价、小计和总额保持不变。
+- 验证：新增用例在旧实现上因重复响应返回 `pricingMode=COEFFICIENT` 失败；修复后单方法通过，`ProjectQuotationServiceTest` 36 项通过，`mvn -f backend/pom.xml test` 全量 584 项通过、0 失败、0 错误、14 项环境门控跳过，`git diff --check` 通过。本轮未修改或运行前端，未执行真实 Office 数据库及业务链路验收。
 
 ## 2026-11-27 方案来源绑定
 

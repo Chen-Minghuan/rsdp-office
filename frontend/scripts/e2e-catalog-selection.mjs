@@ -91,7 +91,7 @@ try {
       ], images: [], canWrite: false })
     }
     if (path === '/api/v1/products/browse/facets') return respond({ localCategories: showShared ? [] : ['椅类'],
-      sharedCategories: showShared ? ['椅类', '职员桌', '家具 / 桌类 / 大班台'] : [], colors: ['胡桃木色'], sharedUnavailable: false, advanced: { groups: {} } })
+      sharedCategories: showShared ? ['椅类', '职员桌', '家具 / 桌类 / 大班台', '家具 / 桌子'] : [], colors: ['胡桃木色'], sharedUnavailable: false, advanced: { groups: {} } })
     if (path === '/api/v1/products/browse') {
       const query = new URL(request.url()).searchParams
       const rows = showShared ? [{ local: null, shared: imported }]
@@ -126,14 +126,16 @@ try {
     const chairModule = { id: 'chair-module', name: '四脚访客椅', category: '椅类', kind: 'chair', widthMm: 510, depthMm: 540, heightMm: 780, glyphTemplateId: 'chair-office', custom: true }
     const deskModule = { id: 'desk-module', name: '职员直线桌', category: '职员桌', kind: 'desk', widthMm: 1200, depthMm: 600, glyphTemplateId: 'desk-straight', custom: true }
     const executiveModule = { id: 'executive-module', name: '高管直线桌', category: '高管桌', kind: 'desk', widthMm: 2000, depthMm: 800, glyphTemplateId: 'desk-straight', custom: true }
+    const meetingModule = { id: 'meeting-module', name: '八席矩形会议桌', category: '会议与洽谈', kind: 'table', widthMm: 2400, depthMm: 1100, glyphTemplateId: 'table-conference-rect', custom: true }
     const receptionModule = { id: 'reception-module', name: '前台工位', category: '前台', kind: 'counter', widthMm: 1000, depthMm: 600, glyphTemplateId: 'counter-straight', custom: true }
     state.objects = [
-      { id: 'Z', kind: 'zone', x: 0, y: 0, w: 5000, h: 4000, name: '门厅', zoneType: 'RECEPTION', seats: 0, note: '', tone: 'blue', reviewUnit: 'mm', reviewConfirmation: { status: 'CONFIRMED' }, polygon: [[0,0],[5000,0],[5000,4000],[0,4000]] },
+      { id: 'Z', kind: 'zone', x: 0, y: 0, w: 5000, h: 4500, name: '门厅', zoneType: 'RECEPTION', seats: 0, note: '', tone: 'blue', reviewUnit: 'mm', reviewConfirmation: { status: 'CONFIRMED' }, polygon: [[0,0],[5000,0],[5000,4500],[0,4500]] },
       { id: 'C1', kind: 'furniture', zoneId: 'Z', furnitureTemplateId: 'chair-office', label: '四脚访客椅', moduleSnapshot: chairModule, x: 500, y: 500, w: 510, h: 540, rotation: 0, productId: '', layoutConfirmed: false },
       { id: 'C2', kind: 'furniture', zoneId: 'Z', furnitureTemplateId: 'chair-office', label: '四脚访客椅', moduleSnapshot: chairModule, x: 1500, y: 500, w: 510, h: 540, rotation: 0, productId: '', layoutConfirmed: false },
       { id: 'D1', kind: 'furniture', zoneId: 'Z', furnitureTemplateId: 'desk-straight', label: '职员直线桌', moduleSnapshot: deskModule, x: 500, y: 2200, w: 1200, h: 600, rotation: 0, productId: '', layoutConfirmed: false },
       { id: 'G1', kind: 'furniture', zoneId: 'Z', furnitureTemplateId: 'desk-executive', label: '高管直线桌', moduleSnapshot: executiveModule, x: 2600, y: 2200, w: 2000, h: 800, rotation: 0, productId: '', layoutConfirmed: false },
       { id: 'X1', kind: 'furniture', zoneId: 'Z', furnitureTemplateId: 'counter-straight', label: '前台工位', moduleSnapshot: receptionModule, x: 2600, y: 800, w: 1000, h: 600, rotation: 0, productId: '', layoutConfirmed: false },
+      { id: 'T1', kind: 'furniture', zoneId: 'Z', furnitureTemplateId: 'table-conference-rect', label: '八席矩形会议桌', moduleSnapshot: meetingModule, x: 500, y: 3000, w: 2400, h: 1100, rotation: 0, productId: '', layoutConfirmed: false },
     ]
     state.canvasRevision = 3
     state.canvasMode = 'design'
@@ -159,6 +161,8 @@ try {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.objects.forEach(object => { if (object.kind === 'furniture') object.layoutConfirmed = true })
   })
+  // 直接改 store 不产生保存请求；同步 mock 的已存画布，刷新商品库后仍按已确认排版读取。
+  saved.objects.forEach(object => { if (object.kind === 'furniture') object.layoutConfirmed = true })
   await page.waitForFunction(() => {
     const button = document.querySelector('[data-testid="catalog-selection-action"]')
     return button instanceof HTMLButtonElement && !button.disabled
@@ -172,7 +176,7 @@ try {
   const tray = page.getByTestId('catalog-selection-tray')
   await tray.waitFor()
   assert.match(await tray.textContent(), /四脚访客椅/)
-  assert.match(await tray.textContent(), /已选 0\/4 个位置/)
+  assert.match(await tray.textContent(), /已选 0\/5 个位置/)
   await page.waitForFunction(() => {
     const select = document.querySelector('select[aria-label="筛选产品分类"]')
     return select instanceof HTMLSelectElement && select.value === 'shared:椅类'
@@ -201,6 +205,16 @@ try {
   assert.equal(await page.getByRole('searchbox', { name: '搜索商品名称或编码' }).inputValue(), '')
   assert.equal(await page.getByTestId('catalog-selection-category-fallback').count(), 0)
 
+  // 会议桌应匹配公共库的通用桌子分类，而不是清空分类显示全部商品。
+  await page.getByTestId('catalog-selection-slot-T1').click()
+  await page.waitForURL(url => url.searchParams.get('targetIds') === 'T1')
+  assert.equal(new URL(page.url()).searchParams.get('category'), '会议与洽谈')
+  await page.waitForFunction(() => {
+    const select = document.querySelector('select[aria-label="筛选产品分类"]')
+    return select instanceof HTMLSelectElement && select.value === 'shared:家具 / 桌子'
+  })
+  assert.equal(await page.getByTestId('catalog-selection-category-fallback').count(), 0)
+
   // 没有对应品类的槽位不拿家具名当搜索词，保留当前可浏览商品。
   await page.getByTestId('catalog-selection-slot-X1').click()
   await page.waitForURL(url => new URL(url).searchParams.get('targetIds') === 'X1')
@@ -209,6 +223,20 @@ try {
   assert.equal(await page.getByRole('searchbox', { name: '搜索商品名称或编码' }).inputValue(), '')
   assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), '')
   await page.getByTestId('product-card-WG-1938').waitFor()
+
+  // 分类未匹配只降级一次；刷新进入该上下文后，搜索 facets 也不能清空用户关键词。
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('catalog-selection-category-fallback').waitFor()
+  const fallbackSearch = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
+  await fallbackSearch.fill('WG-1938')
+  await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/products/browse'
+      && new URL(response.url()).searchParams.get('search') === 'WG-1938'),
+    fallbackSearch.press('Enter'),
+  ])
+  await page.waitForTimeout(250)
+  assert.equal(await fallbackSearch.inputValue(), 'WG-1938', '分类 facets 刷新后仍保留用户搜索词')
+
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.waitForURL(url => new URL(url).searchParams.get('targetIds') === 'C1,C2')
 
@@ -261,7 +289,7 @@ try {
     return { conflictingSnapshot, missingSnapshot: price() }
   })
   assert.deepEqual(livePrices, { conflictingSnapshot: '¥1,075', missingSnapshot: '¥1,075' })
-  assert.match(await tray.textContent(), /已选 1\/4 个位置/)
+  assert.match(await tray.textContent(), /已选 1\/5 个位置/)
 
   const final = await page.evaluate(floor => JSON.parse(localStorage.getItem(`rsdp-office-v01:MOCK-USER:${floor}`)), floorId)
   assert.deepEqual(final.objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.x, item.y, item.w, item.h, item.rotation]), saved.objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.x, item.y, item.w, item.h, item.rotation]))
@@ -305,7 +333,7 @@ try {
     const slot = document.querySelector('[data-testid="catalog-selection-slot-C1"]')
     return !!slot && /已选 1\/2 件/.test(slot.textContent || '')
   })
-  assert.match(await tray.textContent(), /已选 0\/4 个位置/, '部分已选的槽位不计入已选位置')
+  assert.match(await tray.textContent(), /已选 0\/5 个位置/, '部分已选的槽位不计入已选位置')
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('product-card-WG-1938').click()
@@ -325,7 +353,7 @@ try {
   assert.equal(selectionRequest.applyToSameModules, false)
   const c1After = await page.evaluate(floor => JSON.parse(localStorage.getItem(`rsdp-office-v01:MOCK-USER:${floor}`)).objects.find(item => item.id === 'C1').productSelection, floorId)
   assert.deepEqual(c1After, c1Before, '已选家具的原选品不被覆盖')
-  await page.waitForFunction(() => /已选 1\/4 个位置/.test(document.querySelector('[data-testid="catalog-selection-tray"]')?.textContent || ''))
+  await page.waitForFunction(() => /已选 1\/5 个位置/.test(document.querySelector('[data-testid="catalog-selection-tray"]')?.textContent || ''))
 
   // 全已选：详情页「整组替换 / 仅换此把」。
   await page.getByTestId('catalog-selection-slot-C1').click()
@@ -390,6 +418,19 @@ try {
     return { snapshot, local }
   })
   assert.deepEqual(fallbackPrices, { snapshot: '¥680', local: '待报价' }, '公共商品退出缓存后回退快照，本地零价商品显示待报价')
+
+  // 清空分类后进入详情，返回商品库不应恢复旧分类。
+  await page.getByRole('combobox', { name: '筛选产品分类' }).selectOption('')
+  await page.waitForFunction(() => !new URL(location.href).searchParams.has('category'))
+  const localCardAfterClear = page.getByTestId('product-card-OFFICE-LOCAL-' + local.id)
+  await localCardAfterClear.waitFor()
+  await localCardAfterClear.click()
+  await page.waitForURL(url => url.pathname === '/products/local/' + local.id)
+  assert.equal(new URL(page.url()).searchParams.has('category'), false, '清空分类后详情不应携带旧分类')
+  await page.getByRole('link', { name: '返回商品库' }).first().click()
+  await page.waitForURL(url => url.pathname === '/products')
+  assert.equal(new URL(page.url()).searchParams.has('category'), false, '返回商品库不应恢复旧分类')
+  assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), '', '分类应保持清空')
 
   assert.deepEqual(errors, [], `页面不应有运行错误：${errors.join('; ')}`)
   console.log('选品底部栏通过：直接进库不显示、全局去选品按序落位、槽位切换品类、详情选择回填且几何不变；同组角标、子项单独选品、部分已选只补选未选且不覆盖已选、整组替换/仅换此把、核验期间锁定规格、关库后绑定本地商品。全部 API 模拟。')

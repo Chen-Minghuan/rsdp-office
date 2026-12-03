@@ -216,6 +216,10 @@ try {
   await page.locator('[data-id="F-SOFT"]').click({ button: 'right' })
   const sizeDialog = page.getByTestId('furniture-size-dialog')
   await sizeDialog.waitFor()
+  await sizeDialog.locator('input').first().fill('30000')
+  await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
+  await sizeDialog.getByRole('alert').filter({ hasText: '请缩小宽度或深度' }).waitFor()
+  assert.equal((await state()).objects.find(object => object.id === 'F-SOFT').w, 600, '越界时保留原家具尺寸')
   await sizeDialog.locator('input').first().fill('600')
   await sizeDialog.locator('input').nth(1).fill('400')
   await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
@@ -264,8 +268,9 @@ try {
   assert.deepEqual(bulkRequest.targetIds, ['F-L3'], '批量换品只提交选中分组的家具 ID')
   await productDialog.waitFor({ state: 'detached', timeout: 5000 })
 
-  // 侧栏收起时右键会议自动组主家具：自动展开并进入自动布局重排，不弹尺寸窗
-  await page.getByRole('button', { name: '收起侧边栏', exact: true }).first().click()
+  // 会议自动组主家具右键默认编辑当前件；显式进入组合调整时才展开自动布局预览
+  const workflowSidebar = page.getByTestId('design-workflow-sidebar')
+  await workflowSidebar.getByRole('button', { name: '收起侧边栏', exact: true }).click()
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const room = store.objects.find(object => object.id === 'ROOM-L')
@@ -275,11 +280,35 @@ try {
       layoutSettings: { mode: 'auto', spacing: { wallMm: 0, gapMm: 0, aisleMm: 0 }, layoutContext: 'meeting', productStyleId: 'meeting-table', arrangementPresetId: 'meeting-center' },
     })
   })
+  const otherFurnitureBefore = (await state()).objects
+    .filter(object => object.kind === 'furniture' && object.zoneId === 'ROOM-L' && object.id !== 'F-MEET-AUTO')
+    .map(object => ({ id: object.id, x: object.x, y: object.y, w: object.w, h: object.h, rotation: object.rotation }))
   await canvas().locator('[data-id="F-MEET-AUTO"]').waitFor()
   await page.locator('[data-id="F-MEET-AUTO"]').click({ button: 'right' })
-  await page.getByRole('button', { name: '收起侧边栏', exact: true }).waitFor()
+  await sizeDialog.waitFor()
+  assert.equal(await page.getByTestId('tab-auto-layout').getAttribute('aria-selected'), 'false')
+  assert.equal(await workflowSidebar.getByRole('button', { name: '展开侧边栏', exact: true }).count(), 1, '右键单件编辑不展开自动布局侧栏')
+  assert.equal(await page.locator('[data-preview-id]').count(), 0, '右键单件编辑不生成组合预览')
+  const groupButton = sizeDialog.getByTestId('size-dialog-edit-group')
+  const groupButtonBox = await groupButton.boundingBox()
+  const meetingPanelBox = await sizeDialog.getByRole('dialog', { name: '修改尺寸' }).boundingBox()
+  assert.ok(groupButtonBox && meetingPanelBox)
+  assert.ok(groupButtonBox.x >= meetingPanelBox.x && groupButtonBox.x + groupButtonBox.width <= meetingPanelBox.x + meetingPanelBox.width, '组合入口完整位于弹窗内')
+  assert.ok(groupButtonBox.y >= meetingPanelBox.y && groupButtonBox.y + groupButtonBox.height <= meetingPanelBox.y + meetingPanelBox.height, '第六行组合入口不溢出弹窗')
+  await sizeDialog.locator('input').first().fill('400')
+  await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
+  await sizeDialog.waitFor({ state: 'detached', timeout: 5000 })
+  const afterSingleResize = (await state()).objects
+  assert.equal(afterSingleResize.find(object => object.id === 'F-MEET-AUTO').w, 400)
+  assert.equal(afterSingleResize.find(object => object.id === 'F-MEET-AUTO').h, 800)
+  assert.deepEqual(afterSingleResize
+    .filter(object => object.kind === 'furniture' && object.zoneId === 'ROOM-L' && object.id !== 'F-MEET-AUTO')
+    .map(object => ({ id: object.id, x: object.x, y: object.y, w: object.w, h: object.h, rotation: object.rotation })), otherFurnitureBefore, '单件主桌改尺寸不重排或缩放其他家具')
+  await page.locator('[data-id="F-MEET-AUTO"]').click({ button: 'right' })
+  await sizeDialog.getByTestId('size-dialog-edit-group').click()
+  await sizeDialog.waitFor({ state: 'detached', timeout: 5000 })
+  await workflowSidebar.getByRole('button', { name: '收起侧边栏', exact: true }).waitFor()
   assert.equal(await page.getByTestId('tab-auto-layout').getAttribute('aria-selected'), 'true')
-  assert.equal(await page.getByTestId('furniture-size-dialog').count(), 0)
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.deleteObject('F-MEET-AUTO')

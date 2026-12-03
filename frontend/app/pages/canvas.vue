@@ -30,6 +30,7 @@ const showSizeDialog = ref(false)
 const sizeDialogItem = ref<FurnitureObject | null>(null)
 const sizeDialogItemIds = ref<string[]>([])
 const sizeDialogAnchor = ref<HTMLElement | null>(null)
+const sizeRotationPreview = ref<{ id: string; angle: number } | null>(null)
 const showBulkReplace = ref(false)
 const bulkReplaceItem = ref<FurnitureObject | null>(null)
 const bulkReplaceItemIds = ref<string[]>([])
@@ -50,19 +51,39 @@ function onSizeApplied(message: string) {
   sizeMessageTimer = setTimeout(() => { sizeMessage.value = '' }, 4000)
 }
 
+function onSizeDeleted(id: string) {
+  if (selectedId.value === id) selectedId.value = null
+  selectedFurnitureIds.value = selectedFurnitureIds.value.filter(selectedId => selectedId !== id)
+  sizeDialogItem.value = null
+  sizeDialogItemIds.value = []
+  sizeDialogAnchor.value = null
+  sizeRotationPreview.value = null
+  showSizeDialog.value = false
+  onSizeApplied('已删除模块，可点击工具栏撤销恢复')
+}
+
+const sizeDialogGroupTemplate = computed(() => {
+  const item = sizeDialogItem.value
+  if (!item || !isMeetingAutoLayoutPrimary(item, store.zones)) return null
+  const templateId = item.furnitureTemplateId || item.moduleSnapshot?.glyphTemplateId
+  return templateId ? furnitureById.get(templateId) || null : null
+})
+
 function openSizeDialog(item: FurnitureObject, ids: string[], anchor?: HTMLElement) {
-  if (isMeetingAutoLayoutPrimary(item, store.zones)) {
-    const templateId = item.furnitureTemplateId || item.moduleSnapshot?.glyphTemplateId
-    const template = templateId ? furnitureById.get(templateId) : undefined
-    if (template) {
-      workflowRef.value?.selectModule(template, [Math.round(item.w), Math.round(item.h)])
-      return
-    }
-  }
   sizeDialogItem.value = item
   sizeDialogItemIds.value = ids
   sizeDialogAnchor.value = anchor || null
+  sizeRotationPreview.value = null
   showSizeDialog.value = true
+}
+
+function openMeetingGroupLayout() {
+  const item = sizeDialogItem.value
+  const template = sizeDialogGroupTemplate.value
+  if (!item || !template) return
+  showSizeDialog.value = false
+  sizeRotationPreview.value = null
+  workflowRef.value?.selectModule(template, [Math.round(item.w), Math.round(item.h)])
 }
 function openBulkReplace(item: FurnitureObject, ids: string[]) {
   bulkReplaceItem.value = item
@@ -345,7 +366,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           @rotate="boardRef?.rotateView($event)"
         />
         <p v-if="sizeMessage" role="status" class="mx-3 mt-2 flex-none border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>
-        <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:show-underlay="showUnderlay" :show-dimensions="showDimensions" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing" v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :mode="mode" v-model:snap-enabled="snapEnabled" :updating-scheme="schemeBusy" @pan-change="temporaryPanning = $event" @edit-furniture="(id, fromGroup) => workflowRef?.openFurniture(id, fromGroup)" @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
+        <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:show-underlay="showUnderlay" :show-dimensions="showDimensions" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing" v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :mode="mode" :size-rotation-preview="sizeRotationPreview" v-model:snap-enabled="snapEnabled" :updating-scheme="schemeBusy" @pan-change="temporaryPanning = $event" @edit-furniture="(id, fromGroup) => workflowRef?.openFurniture(id, fromGroup)" @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
         <OfficeCanvasFurnitureStrip v-if="mode === 'design' && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)" />
         <div v-if="isProductScheme" class="scheme-board-footer">
           <span v-if="inspectedProduct"><strong>{{ inspectedProduct.name }}</strong> · {{ inspectedProduct.variant }} · {{ inspectedPrice > 0 ? money(inspectedPrice) : '待报价' }}</span>
@@ -359,7 +380,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
         </div>
         <div v-else class="h-12 flex-none border-t border-line flex items-center justify-between px-4 text-xs bg-white">
           <div class="text-muted">当前空间：{{ store.zones.find(zone => zone.id === store.designZoneId)?.name || '未选择' }}</div>
-          <button type="button" class="bg-bronze px-4 py-2 text-xs font-semibold text-white hover:bg-bronze-dark" @click="store.setCanvasMode('overview')">完成当前空间</button>
+          <button data-testid="complete-current-space" type="button" class="bg-bronze px-4 py-2 text-xs font-semibold text-white hover:bg-bronze-dark" @click="store.setCanvasMode('overview')">完成当前空间</button>
         </div>
       </div>
       <OfficeCanvasDesignWorkflowSidebar ref="workflowRef" v-model:selected-id="selectedId" v-model:reference-editing="referenceEditing"
@@ -407,7 +428,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
     <OfficeCanvasRenderPreviewDialog v-model:show="showRenderPreview" :formal="renderFormal" :can-generate="canEditScheme"
       :confirmation-id="renderFormal && canEditScheme ? currentConfirmation : undefined" :initial-style="isProductScheme ? renderStyle : undefined" :initial-preview-id="selectedRenderId" />
     <OfficeCanvasWhiteModelPreview v-model:show="showWhiteModel" :readonly="isProductScheme && !canEditScheme" @ai-render="openRenderPreview()" @locate="onLocateFrom3d" />
-    <OfficeCanvasFurnitureSizeDialog v-if="store.designZoneId" v-model:show="showSizeDialog" :item="sizeDialogItem" :item-ids="sizeDialogItemIds" :anchor="sizeDialogAnchor" @applied="onSizeApplied" />
+    <OfficeCanvasFurnitureSizeDialog v-if="store.designZoneId" v-model:show="showSizeDialog" :item="sizeDialogItem" :item-ids="sizeDialogItemIds" :anchor="sizeDialogAnchor" :can-edit-group="!!sizeDialogGroupTemplate" @applied="onSizeApplied" @deleted="onSizeDeleted" @rotate-preview="sizeRotationPreview = $event" @edit-group="openMeetingGroupLayout" />
     <OfficeCanvasFurnitureProductSelector v-if="store.designZoneId" v-model:show="showBulkReplace" :zone-id="store.designZoneId" :item="bulkReplaceItem" :target-ids="bulkReplaceItemIds" bulk-mode />
   </div>
 </template>

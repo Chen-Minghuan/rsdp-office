@@ -20,6 +20,12 @@ record QuotationPricing(Mode mode, BigDecimal value) {
         return mode.calculate(factoryPrice, value);
     }
 
+    BigDecimal roundAmount(BigDecimal amount) {
+        return mode == Mode.MARGIN ? amount.setScale(MARGIN_AMOUNT_SCALE, RoundingMode.HALF_UP) : money(amount);
+    }
+
+    private static final int MARGIN_AMOUNT_SCALE = 1;
+
     static BigDecimal money(BigDecimal amount) {
         return amount.setScale(2, RoundingMode.HALF_UP);
     }
@@ -33,10 +39,10 @@ record QuotationPricing(Mode mode, BigDecimal value) {
             @Override
             BigDecimal normalize(BigDecimal value) {
                 BigDecimal coefficient = value == null ? new BigDecimal("1.20") : value;
-                if (coefficient.signum() <= 0 || coefficient.compareTo(MAX_COEFFICIENT) > 0) {
-                    throw new BusinessException("系数须大于 0 且不超过 100");
+                if (coefficient.compareTo(MIN_ROUNDABLE_VALUE) < 0 || coefficient.compareTo(MAX_COEFFICIENT) > 0) {
+                    throw new BusinessException("系数按四位小数取整后须大于 0，且输入值不超过 100");
                 }
-                return coefficient;
+                return coefficient.setScale(PRICING_VALUE_SCALE, RoundingMode.HALF_UP);
             }
 
             @Override
@@ -48,19 +54,24 @@ record QuotationPricing(Mode mode, BigDecimal value) {
             @Override
             BigDecimal normalize(BigDecimal value) {
                 BigDecimal margin = value == null ? new BigDecimal("0.35") : value;
-                if (margin.signum() <= 0 || margin.compareTo(BigDecimal.ONE) >= 0) {
-                    throw new BusinessException("毛利率须大于 0 且小于 1（如 0.35 表示 35%）");
+                if (margin.compareTo(MIN_ROUNDABLE_VALUE) < 0 || margin.compareTo(MAX_ROUNDABLE_MARGIN) >= 0) {
+                    throw new BusinessException("毛利率按四位小数取整后须大于 0 且小于 1（如 0.35 表示 35%）");
                 }
-                return margin;
+                return margin.setScale(PRICING_VALUE_SCALE, RoundingMode.HALF_UP);
             }
 
             @Override
             BigDecimal calculate(BigDecimal factoryPrice, BigDecimal margin) {
-                return factoryPrice.divide(BigDecimal.ONE.subtract(margin), 2, RoundingMode.HALF_UP);
+                return factoryPrice.divide(BigDecimal.ONE.subtract(margin), MARGIN_AMOUNT_SCALE, RoundingMode.HALF_UP);
             }
         };
 
         private static final BigDecimal MAX_COEFFICIENT = new BigDecimal("100");
+
+        /** 与 office_quotation.pricing_value numeric(12,4) 对齐：试算、落库、匹配统一 4 位小数。 */
+        private static final int PRICING_VALUE_SCALE = 4;
+        private static final BigDecimal MIN_ROUNDABLE_VALUE = BigDecimal.valueOf(5, PRICING_VALUE_SCALE + 1);
+        private static final BigDecimal MAX_ROUNDABLE_MARGIN = BigDecimal.ONE.subtract(MIN_ROUNDABLE_VALUE);
 
         private static Mode parse(String mode) {
             if (!StringUtils.hasText(mode) || "COEFFICIENT".equalsIgnoreCase(mode.trim())) {
