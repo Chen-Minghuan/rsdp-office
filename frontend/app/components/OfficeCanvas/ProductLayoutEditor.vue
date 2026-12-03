@@ -300,7 +300,7 @@ function confirmLayout() {
       <p v-if="message" role="status" class="mb-1.5 text-[10px] leading-relaxed text-[#66745e]">{{ message }}</p>
       <button v-if="store.furniturePlacement" class="mb-1.5 w-full rounded-none border border-line bg-white px-3 py-2 text-[11px] font-semibold text-[#4d713d]" @click="store.cancelFurniturePlacement()">结束摆放</button>
       <p v-if="confirmProblem" data-testid="confirm-problem" class="mb-1.5 text-[10px] leading-relaxed text-amber-600">暂不能确认：{{ confirmProblem }}</p>
-      <div v-if="items.length" class="grid grid-cols-2 gap-1.5">
+      <div v-if="items.length" class="grid grid-cols-2 gap-1.5" data-testid="layout-actions">
         <button v-if="!confirmed" class="w-full rounded-none bg-accent px-3 py-2 text-[11px] font-semibold text-white" @click="confirmLayout">确认当前排版</button>
         <button v-else class="w-full rounded-none bg-accent px-3 py-2 text-[11px] font-semibold text-white" @click="store.unconfirmLayout(zone!.id)">重新调整排版</button>
         <button class="w-full rounded-none border border-line px-3 py-1.5 text-[10px] text-muted hover:text-[#a65e4c]" @click="clearLayout">清空排版</button>

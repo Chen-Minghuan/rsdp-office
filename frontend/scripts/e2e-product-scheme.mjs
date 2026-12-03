@@ -397,6 +397,19 @@ try {
   await page.getByText('请先完成第 1 步排版', { exact: false }).waitFor()
   assert.equal(await page.getByRole('button', { name: '项目选品库', exact: true }).count(), 0, '排版步骤不显示选品来源')
   assert.equal(await page.getByTestId('design-workflow-sidebar').getByRole('region', { name: '自选商品组合' }).count(), 0, '排版步骤不显示组合面板')
+  async function assertLayoutActions(primaryName) {
+    const container = page.getByTestId('layout-actions')
+    const primary = container.getByRole('button', { name: primaryName, exact: true })
+    const clear = container.getByRole('button', { name: '清空排版', exact: true })
+    await primary.waitFor()
+    const [containerBox, primaryBox, clearBox] = await Promise.all([container.boundingBox(), primary.boundingBox(), clear.boundingBox()])
+    assert.ok(containerBox && primaryBox && clearBox)
+    assert.ok(Math.abs(primaryBox.y - clearBox.y) <= 1, `${primaryName}与清空排版应位于同一行`)
+    assert.ok(Math.abs(primaryBox.width - clearBox.width) <= 1, '两个排版操作应等宽')
+    assert.ok(Math.abs(primaryBox.x - containerBox.x) <= 1, '主操作应位于第一列')
+    assert.ok(Math.abs(clearBox.x + clearBox.width - containerBox.x - containerBox.width) <= 1, '清空排版应位于第二列且不溢出')
+  }
+  await assertLayoutActions('确认当前排版')
   await page.getByRole('button', { name: '确认当前排版', exact: true }).click()
   await page.getByRole('button', { name: '项目选品库', exact: true }).waitFor()
   assert.equal(await stepSelect.getAttribute('aria-disabled'), 'false', '确认排版后选品解锁')
@@ -405,6 +418,7 @@ try {
     store.furniturePlacement = { zoneId: 'ROOM', furnitureTemplateId: 'desk-straight' }
   })
   await stepLayout.click()
+  await assertLayoutActions('重新调整排版')
   await stepSelect.click()
   const placementAfterSelect = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').furniturePlacement)
   assert.equal(placementAfterSelect, null, '进入选品步骤应取消未完成的家具摆放')
@@ -837,6 +851,25 @@ try {
   assert.equal(await page.getByRole('button', { name: '项目选品库', exact: true }).count(), 0, '清空排版后不得显示选品来源')
   await page.setViewportSize({ width: 600, height: 860 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+  const narrowOutputLayout = await schemeOutput.evaluate(output => {
+    const body = output.parentElement
+    const sidebar = body?.querySelector('[data-testid=design-workflow-sidebar]')
+    if (!body || !sidebar) return null
+    return {
+      insideBody: body.classList.contains('scheme-body'),
+      belowSidebar: output.getBoundingClientRect().top >= sidebar.getBoundingClientRect().bottom - 1,
+    }
+  })
+  assert.deepEqual(narrowOutputLayout, { insideBody: true, belowSidebar: true }, '窄屏 footer 应纵向排列在侧栏之后')
+  const recordsButton = schemeOutput.getByRole('button', { name: '生成记录', exact: true })
+  await recordsButton.scrollIntoViewIfNeeded()
+  const recordsBox = await recordsButton.boundingBox()
+  assert.ok(recordsBox && recordsBox.y >= 0 && recordsBox.y + recordsBox.height <= 860, '窄屏滚动后应能看到完整生成记录按钮')
+  await recordsButton.click()
+  const narrowRecords = page.getByRole('dialog', { name: '方案效果图' })
+  await narrowRecords.waitFor()
+  await narrowRecords.getByRole('button', { name: '关闭效果预览' }).click()
+  await narrowRecords.waitFor({ state: 'hidden' })
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-narrow.png' })
 
   assert.deepEqual(pageErrors, [])

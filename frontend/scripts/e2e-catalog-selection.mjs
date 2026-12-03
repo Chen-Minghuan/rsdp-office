@@ -83,6 +83,7 @@ try {
       return respond(saved)
     }
     if (path === '/api/v1/products/WG-1938') return respond(detail)
+    if (path === '/api/v1/office/products') return respond(showShared ? [product] : [localCandidateProduct])
     if (path === '/api/v1/office/local-products/LOCAL-CHAIR') {
       return respond({ product: local, variants: [
         { id: 'LOCAL-CHAIR-V1', name: '本地规格 1', widthMm: 500, depthMm: 540, heightMm: 780 },
@@ -238,12 +239,28 @@ try {
   assert.equal(selectionRequest.applyToSameModules, true)
   assert.equal(selectionRequest.productId, variantId)
   const selectedSlot = page.getByTestId('catalog-selection-slot-C1')
+  const selectedPrice = selectedSlot.getByTestId('catalog-selection-price')
   await selectedSlot.waitFor()
   await page.waitForFunction(() => {
     const slot = document.querySelector('[data-testid="catalog-selection-slot-C1"]')
     return !!slot && /WG-1938/.test(slot.textContent || '')
   })
   assert.match(await selectedSlot.textContent(), /WG-1938/)
+  assert.equal((await selectedPrice.textContent())?.trim(), '¥1,075')
+  assert.doesNotMatch(await selectedPrice.textContent(), /WG-1938|WG-1938-V001/, '价格行不再重复显示商品编码')
+  // 快照与缓存价格冲突时取缓存价；后端去掉快照价格后仍使用缓存价。
+  const livePrices = await page.evaluate(async () => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const selected = store.objects.filter(item => item.id === 'C1' || item.id === 'C2')
+    const price = () => document.querySelector('[data-testid="catalog-selection-slot-C1"] [data-testid="catalog-selection-price"]')?.textContent?.trim()
+    for (const item of selected) item.productSelection.product.price = 1
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const conflictingSnapshot = price()
+    for (const item of selected) delete item.productSelection.product.price
+    await new Promise(resolve => setTimeout(resolve, 0))
+    return { conflictingSnapshot, missingSnapshot: price() }
+  })
+  assert.deepEqual(livePrices, { conflictingSnapshot: '¥1,075', missingSnapshot: '¥1,075' })
   assert.match(await tray.textContent(), /已选 1\/4 个位置/)
 
   const final = await page.evaluate(floor => JSON.parse(localStorage.getItem(`rsdp-office-v01:MOCK-USER:${floor}`)), floorId)
@@ -362,6 +379,17 @@ try {
   assert.equal(saved.objects.find(item => item.id === 'C1').productId, variantId)
   assert.equal(saved.objects.find(item => item.id === 'C2').productId, localCandidateProduct.id)
   await page.getByTestId('catalog-selection-slot-C1').waitFor()
+  const fallbackPrices = await page.evaluate(async () => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.find(item => item.id === 'C1').productSelection.product.price = 680
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const snapshot = document.querySelector('[data-testid="catalog-selection-slot-C1"] [data-testid="catalog-selection-price"]')?.textContent?.trim()
+    store.objects = store.objects.filter(item => item.id !== 'C1')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const local = document.querySelector('[data-testid="catalog-selection-slot-C2"] [data-testid="catalog-selection-price"]')?.textContent?.trim()
+    return { snapshot, local }
+  })
+  assert.deepEqual(fallbackPrices, { snapshot: '¥680', local: '待报价' }, '公共商品退出缓存后回退快照，本地零价商品显示待报价')
 
   assert.deepEqual(errors, [], `页面不应有运行错误：${errors.join('; ')}`)
   console.log('选品底部栏通过：直接进库不显示、全局去选品按序落位、槽位切换品类、详情选择回填且几何不变；同组角标、子项单独选品、部分已选只补选未选且不覆盖已选、整组替换/仅换此把、核验期间锁定规格、关库后绑定本地商品。全部 API 模拟。')
