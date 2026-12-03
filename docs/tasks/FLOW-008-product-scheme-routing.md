@@ -118,15 +118,6 @@
 - 项目只读成员可以查看生成记录。弹窗的生成和重试操作使用项目编辑权限，并在发送请求前再次核验。后端继续校验楼层编辑权限。
 - 在当前主分支的隔离合并候选运行 `corepack pnpm build`、路由单测、效果图入口专项、产品选型、空间复核、项目刷新和楼层、效果图、白模、工作流及 `MOCK_API=1` 冒烟。模拟入口专项覆盖正式重试保留确认 ID、历史确认不提供重试、概念窗口不重试正式记录、只读成员查看记录时没有画布写入和生图请求。未调用真实生图。
 
-## 2026-12-02 项目清单空间入口补漏
-
-- 问题：项目清单左侧「项目与楼层」点击空间只携带 `mode=design` 和 `zoneId`，遗漏 `view=products`，因此进入普通设计画布而不是新版产品选型。
-- 修复：`ProjectFloorTree.vue` 复用 `productSchemeRoute()`；项目清单中的「去排版确认」、预检查排版入口、「返回继续设计」和 3D 定位也统一复用共享路由。
-- 回归：`e2e-project-floors` 新增从项目清单左侧空间点击进入产品选型的断言，并覆盖已在普通设计画布时点击左侧空间升级视图。
-- 评审加固：`productSchemeRoute()` 显式过滤空 `floorId`/`zoneId`，避免生成 `zoneId=undefined`；普通设计画布按钮改用稳定 `data-testid` 断言。
-- 验证：`pnpm test:product-scheme-route`、`pnpm build`、`pnpm e2e:project-floors`、`pnpm e2e:product-scheme`、`pnpm e2e:workflows` 通过；浏览器回归 API 均为 mock，未执行真实后端集成。
-- 复核说明：审查加固后在临时 worktree 重跑 `e2e:workflows` 时，原始提交与加固提交均停在商品联想词 `listbox` 等待；该失败与本次路由修改无关，未记为加固后的通过项。
-
 ## 未覆盖与既有专项状态
 
 - `e2e:templates`（`e2e:space-template`）仍停在既有 mock 链路的早期断言（等待 `.review-rooms` 中的开放办公区，未进入模板对话框），本次没有继续扩展其测试数据，未将其标为通过；模板副本不沿用 `analysisId` 的约束由路由参数构造保证，并保留该脚本原有的 `doesNotMatch(/analysisId=TEMPLATE-TEST/)` 断言。

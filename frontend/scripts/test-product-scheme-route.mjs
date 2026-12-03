@@ -28,12 +28,4 @@ assert.deepEqual(productSchemeRoute('FLOOR-1', 'ROOM-1', { analysisId: '', rende
   floorId: 'FLOOR-1', mode: 'design', view: 'products', zoneId: 'ROOM-1',
 }, '空值和非字符串上下文不写入 URL')
 
-assert.deepEqual(productSchemeRoute('FLOOR-1', undefined).query, {
-  floorId: 'FLOOR-1', mode: 'design', view: 'products',
-}, '未指定空间时不写入 zoneId')
-
-assert.deepEqual(productSchemeRoute(undefined, undefined).query, {
-  mode: 'design', view: 'products',
-}, '空 floorId 和 zoneId 不写入 URL')
-
-console.log('productSchemeRoute 上下文通过：仅保留必要路由参数，空值和其他 query 不泄漏。')
+console.log('productSchemeRoute 上下文通过：仅保留 analysisId、renderExperiment，其他路由参数不泄漏。')

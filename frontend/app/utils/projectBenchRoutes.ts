@@ -16,9 +16,7 @@ const productSchemeContextKeys = ['analysisId', 'renderExperiment'] as const
  * 传入当前路由 query 时，保留识别版本和效果图实验参数。
  */
 export function productSchemeRoute(floorId?: string, zoneId?: string, context?: Record<string, unknown>) {
-  const query: Record<string, string> = { mode: 'design', view: 'products' }
-  if (floorId) query.floorId = floorId
-  if (zoneId) query.zoneId = zoneId
+  const query: Record<string, string | undefined> = { floorId, mode: 'design', view: 'products', zoneId }
   for (const key of productSchemeContextKeys) {
     const value = context?.[key]
     if (typeof value === 'string' && value) query[key] = value
