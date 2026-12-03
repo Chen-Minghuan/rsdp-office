@@ -26,6 +26,7 @@ import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 
 
 const store = useOfficeStore()
+const { hidden: hintsHidden } = useCanvasHintsVisibility()
 const props = defineProps<{
   updatingScheme?: boolean
   sizeRotationPreview?: { id: string; angle: number } | null
@@ -97,6 +98,7 @@ const worldBounds = computed(() => {
 })
 
 const hintText = computed(() => {
+  if (hintsHidden.value) return ''
   if (rotateProblem.value) return rotateProblem.value
   if (placing.value) return placementMessage.value || placementProblem.value || '点击空间内逐件放置 · 空格旋转 · Esc 或右键结束'
   if (moveProblem.value) return moveProblem.value
@@ -2541,7 +2543,7 @@ function furnitureProduct(o: FurnitureObject) {
             </ul>
             <p v-if="overlaps.length > 12" class="mt-1 text-[10px]">先显示前 12 对，调整后自动更新。</p>
           </details>
-          <div :role="rotateProblem ? 'alert' : placing || deleteFeedback ? 'status' : undefined" :data-testid="rotateProblem ? 'rotate-commit-problem' : undefined" :class="rotateProblem ? 'border-red-200 text-red-700' : 'border-line text-[#79736d]'" class="ml-auto max-w-[min(340px,100%)] bg-white/95 border rounded-lg px-3 py-2 text-[11px] shadow-sm">
+          <div v-if="hintText" :role="rotateProblem ? 'alert' : placing || deleteFeedback ? 'status' : undefined" :data-testid="rotateProblem ? 'rotate-commit-problem' : undefined" :class="rotateProblem ? 'border-red-200 text-red-700' : 'border-line text-[#79736d]'" class="ml-auto max-w-[min(340px,100%)] bg-white/95 border rounded-lg px-3 py-2 text-[11px] shadow-sm">
             {{ hintText }}
           </div>
         </div>

@@ -1,3 +1,5 @@
+2026-12-03 画布操作提醒与底图面板显隐：产品选型页（`/canvas?mode=design&view=products`）工具栏新增「隐藏提醒/显示提醒」开关，经 `useCanvasHintsVisibility` 共享状态控制画布操作提醒（含旋转校验错误）显隐，`localStorage` 持久化、刷新保持；隐藏只影响提示渲染，旋转等校验逻辑不变，恢复显示后仍存在的错误重新出现。底图「图层与对照」面板收起/设置恢复已在 8c22a27 提交。验证：`pnpm build`、`e2e:product-scheme`（新增非商品视图不显示开关、显隐切换、刷新持久化、隐藏期间新错误不渲染、恢复后错误再现及 Esc 清除断言）、`e2e:space-obstacles`、`e2e:multi-furniture`、`e2e:workflows` 与 `MOCK_API=1 e2e:smoke` 通过（本机 Chrome，均模拟 API）；`git diff --check` 通过。真实后端与业务验收未执行。本机 `application.yml` 环境地址改动保留在工作区未提交。
+
 2026-12-02 [PROJECT-005 楼层参考图弹层优化](tasks/PROJECT-005-floor-reference-images.md#2026-12-02-单列高度联动与悬停预览) 参考图改为单列，最大高度随实际画布与视口同步，10 图内部滚动；悬停复用商品大图预览，保留新窗口打开原图。补齐项目树及核对/设计空间树的单列、长文本和末尾图片可达回归，修正需求开关测试的动画等待。前端构建、五项模拟 UI 专项与模拟冒烟通过；JDK 21 Java 全量 594 项，0 失败、0 错误、27 个数据库门控跳过。真实后端、PostgreSQL 与业务验收未执行。
 
 2026-12-02 [QUOTE-001 PR #37 合并修复](tasks/QUOTE-001-project-quotation.md#2026-12-02-pr-37-合并修复) 草稿核对使用当前方案，已失效或换版需重新试算。恢复独立下载草稿，确认后按报价 ID 下载。毛利率计价到角，现有画布尺寸弹窗提示越界处理方式。前端构建和模拟 UI 回归通过。隔离 PostgreSQL 验证来源回读与事务锁。真实工作区报价验收待执行。

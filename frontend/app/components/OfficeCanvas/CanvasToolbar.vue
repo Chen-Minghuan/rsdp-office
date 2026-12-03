@@ -8,6 +8,9 @@ import { uid } from '~/utils/helpers'
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
+const route = useRoute()
+const { hidden: hintsHidden, toggleHidden: toggleHintsHidden } = useCanvasHintsVisibility()
+const showHintsToggle = computed(() => route.path === '/canvas' && route.query.mode === 'design' && route.query.view === 'products')
 const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
@@ -178,6 +181,9 @@ function removeChannel(id: string) {
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="旋转场景视图" title="顺时针旋转视图 90°，不改变排版" @click="emit('rotate', 90)">↻ {{ props.viewRotation || 0 }}°</button>
         <button v-if="props.viewRotation" class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="复位场景视图" @click="emit('rotate', -props.viewRotation)">复位</button>
       </template>
+      <button v-if="showHintsToggle" type="button" class="rounded-none border border-line px-2 py-1.5 text-[11px] text-black hover:bg-bg" data-testid="canvas-hints-toggle" :aria-pressed="hintsHidden" @click="toggleHintsHidden">
+        {{ hintsHidden ? '显示提醒' : '隐藏提醒' }}
+      </button>
       <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="撤销" title="撤销" :disabled="!store.undoStack.length" @click="emit('undo')">
         <AppIcon name="undo" size="4" />
       </button>
