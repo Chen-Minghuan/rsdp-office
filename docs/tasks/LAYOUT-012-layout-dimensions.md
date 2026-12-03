@@ -38,8 +38,14 @@
 
 标注目前覆盖空间外接框、排版行和家具模块尺寸；门洞、墙段逐边尺寸及椅子活动区标注仍属于后续几何/通行校验任务。字体大小按当前缩放动态调整，极端密集排版仍需浏览器视觉验收。
 
-## 2026-12-03 画布操作提示
+## 2026-12-03 外接长宽分边标注
+
+外接框上边和左边分别绘制尺寸线。较长的一边标「外接长」，另一边标「外接宽」，单位为毫米。两条尺寸线随画布旋转，文字按读图方向翻转。工具栏「尺寸」按钮统一控制单空间画布的尺寸标注和图例，开启时高亮。测量继续沿用现有空间外接框和画布坐标。
 
 选择操作说明移至工具栏「选择」旁的信息按钮。悬停、聚焦或点击可查看，按 Esc 可收起。放置指引、移动和旋转反馈按需显示在工具栏下方。提示浮层不参与布局，闲置时不预留空白，显示和收起时画布尺寸保持稳定。
 
-- 前端构建、模块推荐和家具多选模拟 UI 回归通过。
+- `pnpm build` 和 `git diff --check` 通过。
+- `pnpm e2e:module-recommendations` 验证帮助入口、长宽分边、旋转与尺寸开关，以及 390px 下放置反馈出现时画布位置和尺寸保持稳定。`pnpm e2e:multi-furniture` 验证工具栏下方的旋转失败反馈及相关家具操作。两项通过。
+- `pnpm e2e:product-scheme`、`pnpm e2e:workflows`、`MOCK_API=1 pnpm e2e:smoke` 通过。初次冒烟在浏览器后退回空间总览时超时，状态区改由页面直接渲染后重测通过。浏览器用例使用模拟 API，未执行真实后端联调。
+- 移除空白行后，重新执行 `pnpm build`、`pnpm e2e:module-recommendations`、`pnpm e2e:multi-furniture` 和 `pnpm e2e:product-scheme`，均通过。390px 用例确认放置提示显示及收起时画布位置和尺寸一致。浏览器继续使用模拟 API。
+- 尺寸开关合并后，`pnpm build`、`pnpm test:layout-references`、`pnpm e2e:module-recommendations`、`pnpm e2e:space-obstacles` 和 `pnpm e2e:product-scheme` 通过。独立的 `pnpm e2e:layout-references` 在空间核对阶段等待测试会议室超时，未进入排版。浏览器用例使用模拟 API。
