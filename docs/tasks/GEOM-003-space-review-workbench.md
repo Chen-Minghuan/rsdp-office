@@ -46,6 +46,16 @@
 
 测试过程最初复用了已运行预览的旧资源清单，出现资源 404；重启专用生产预览后冒烟通过。未停止用户原有的 3000 开发服务。
 
+### 2026-12-03 工具提示与图层菜单
+
+工具栏默认只显示图标与功能名。悬停或键盘聚焦单个工具时显示操作说明与快捷键，浮层不占用画布空间。
+
+空间核对与产品选型共用工具栏「图层」菜单，默认收起。空间核对继续提供原始图纸、底图透明度、设计空间轮廓、实际尺寸标注和原始识别或模板轮廓设置。
+
+前端构建、`e2e:space-review`、`e2e:space-obstacles`、`e2e:product-scheme` 和模拟冒烟通过。浏览器使用模拟 API，覆盖提示、菜单开关、透明度联动和 390px 视口可达性。
+
+本机前端和后端已重启。画布与新版资源返回 HTTP 200，后端健康检查为 `UP`，右侧终端已接上新后端日志。
+
 截图证据（均为模拟或演示）：
 [桌面核对](../../frontend/screenshots/space-review/01-review-desktop.png)、
 [进入排版](../../frontend/screenshots/space-review/02-layout-gate-open.png)、
@@ -62,3 +72,16 @@
 `pnpm build`、`pnpm e2e:space-review`（模拟 API）及 `git diff --check` 通过；已查看桌面回归截图，未以模拟图纸替代真实识别验收。构建仍有既有重复自动导入警告。
 
 先用真实 PNG/PDF 核对底图定位与原始自动轮廓质量，再验证数据库保存/刷新和整体确认快照；按既定任务继续完善新 DesignScene API 接入与下游排版几何规则。
+
+## 2026-12-03 空间核对新版本机运行更新
+
+按当前未提交工作区重建前后端。前端 `corepack pnpm build` 和 JDK 21 的 `mvn -f backend/pom.xml -DskipTests package` 通过；沿用开发交接提供的四项模拟回归结果，本轮未重复运行 UI 回归或 Java 测试。
+
+- 独立运行目录：`output/local-runtime/space-review-restart-20261203.atUWhAmM`；8082 Java PID `91272`，3001 Nuxt PID `91274`。
+- `/canvas` HTTP 200；页面引用的 11 项 JS/CSS（含当前空间核对及共享图层菜单代码）均 HTTP 200，SHA256 与新构建文件一致；`http://127.0.0.1:8082/actuator/health` HTTP 200、`{"status":"UP"}`。新后端启动段无 ERROR/Exception。
+- 重启前两次核对 JVM，没有 `WorkbookPreviewCache$Session` 活实例或正在执行的 Excel 工作簿/材质识别请求，HTTP 工作线程空闲；未操作用户浏览器或提交商品。只向原 3001/8082 PID 发送 SIGTERM；既有 7584/7585/81651/94055 等其他服务进程保留，既有未提交代码未修改。
+- 后端实际日志：`output/local-runtime/space-review-restart-20261203.atUWhAmM/backend.log`，与上一轮 `restart-check-20261203.4vOWnPVu/backend.log` 和原 `restart-20261203.JUbY2xH6/backend.log` 共享 inode `17100314`，新进程追加、历史保留。
+- 具体阻塞：Orca 界面工具仍返回 `Computer Use was not approved to use Orca`；无法操作或核验右侧「后端运行日志 · 8082」，当前未发现活动的 tail 跟随进程。后端日志持续写入已验证，右侧终端跟随未完成。该终端可执行 `tail -n 80 -F /Users/rooom01/work/rsdp-office/output/local-runtime/space-review-restart-20261203.atUWhAmM/backend.log`。
+- 运行副本准备阶段读取全机进程清单遇到非 UTF-8 编码，后续启动检查未及时拦截，造成短暂中断；已改用原始字节保存清单，补齐并校验独立运行文件后恢复，两端最终检查通过。首次失败启动记录保留在运行目录的 `startup-attempt.log`。
+
+构建输出、PID、最终检查 JSON 和重启前诊断保存在运行目录。本轮是本机运行检查，不代表真实空间识别/导入业务验收。

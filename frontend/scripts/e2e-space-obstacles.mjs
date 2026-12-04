@@ -93,6 +93,13 @@ try {
   const canvasBeforeLayers = await designCanvas.boundingBox()
   const layersButton = page.getByRole('button', { name: '图层与对照', exact: true })
   const layerControls = page.getByTestId('design-underlay-controls')
+  async function assertLayersNextToFit() {
+    const fitButton = page.getByRole('button', { name: '适屏', exact: true })
+    const [fit, layers] = await Promise.all([fitButton.boundingBox(), layersButton.boundingBox()])
+    assert.ok(fit && layers && layers.x >= fit.x + fit.width
+      && Math.abs(fit.y + fit.height / 2 - layers.y - layers.height / 2) <= 1, '图层位于适屏右侧且保持同一行')
+  }
+  await assertLayersNextToFit()
   assert.equal(await layersButton.getAttribute('aria-expanded'), 'false')
   assert.equal(await layerControls.count(), 0, '图层菜单默认收起')
   await layersButton.click()
@@ -256,6 +263,7 @@ try {
   assert.equal(await page.locator('[data-testid="design-constraint"]').count(), beforeReload.length, '重新进入空间设计后建筑标注仍显示')
   assert.deepEqual((await zoneState()).obstacles, beforeReload, '重新进入空间设计后建筑标注数据不变')
   await page.setViewportSize({ width: 390, height: 900 })
+  await assertLayersNextToFit()
   await layersButton.click()
   const narrowLayerMenu = await layerControls.boundingBox()
   assert.ok(narrowLayerMenu && narrowLayerMenu.x >= 0 && narrowLayerMenu.x + narrowLayerMenu.width <= 390, '窄屏图层菜单完整显示')

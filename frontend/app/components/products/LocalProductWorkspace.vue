@@ -298,6 +298,11 @@ async function previewWorkbook(file: File, mapping?: WorkbookMappingSelection) {
   error.value = ''
   try {
     const result = await api.previewLocalProductWorkbook(file, mapping)
+    const existing = new Set(result.existingModels ?? [])
+    result.products = result.products.filter(product => !existing.has(product.factoryModel.trim()))
+    if (result.supplier) {
+      result.supplier.products = result.supplier.products.filter(item => !existing.has(item.product.factoryModel.trim()))
+    }
     showWorkbookMapping.value = !result.supplier && Boolean(result.mappingSheets?.length)
     supplierSelectedCount.value = 0
     templateSelection.value = new Set(result.products.map(product => product.factoryModel))
@@ -344,6 +349,7 @@ async function saveWorkbook(products: LocalProductInput[], onSaved: (products: L
   error.value = ''
   notice.value = ''
   let savedCount = 0
+  let skippedCount = preview.value.existingModels?.length ?? 0
   try {
     const batches = splitWorkbookProducts(products.map(({ factoryCode, ...product }) => product), imageSizes ?? {})
     const retrying = lastSave.value?.workbook && lastSave.value.body === JSON.stringify({ previewId, batch: batches[0] })
@@ -355,17 +361,19 @@ async function saveWorkbook(products: LocalProductInput[], onSaved: (products: L
       importProgress.value = { number: index + 1, total: batches.length }
       const body = JSON.stringify({ previewId, batch })
       if (body !== lastSave.value?.body) lastSave.value = { body, id: createUuid(), workbook: true }
-      const saved = await api.saveLocalProducts(lastSave.value.id, batch, previewId)
+      const saved = await api.saveLocalProducts(lastSave.value.id, batch, previewId, true)
       savedCount += saved.length
+      skippedCount += batch.length - saved.length
       lastSave.value = undefined
       onSaved(batch)
     }
-    notice.value = `已导入 ${savedCount} 件商品`
+    notice.value = `已导入 ${savedCount} 件商品` + (skippedCount ? `，已跳过 ${skippedCount} 件已有型号商品` : '')
     return true
   } catch (cause) {
     if (cause instanceof Error && 'code' in cause && cause.code === 409) lastSave.value = undefined
     const message = cause instanceof Error ? cause.message : '导入失败'
-    error.value = savedCount ? `已导入 ${savedCount} 件，剩余商品可继续确认。${message}` : message
+    error.value = savedCount || skippedCount
+      ? `已导入 ${savedCount} 件，已跳过 ${skippedCount} 件已有型号商品，剩余商品可继续确认。${message}` : message
     return false
   } finally {
     importProgress.value = null
@@ -560,6 +568,17 @@ async function importTemplate() {
         </section>
 
         <template v-if="preview">
+          <div class="border border-line bg-white px-4 py-3 text-sm">
+            <p>已有型号自动批量跳过，只导入新商品，保留已有商品资料。</p>
+            <details v-if="preview.existingModels?.length" class="mt-2 text-amber-900">
+              <summary class="cursor-pointer font-medium">已跳过 {{ preview.existingModels.length }} 件已有型号商品 · 查看型号</summary>
+              <p class="mt-2 max-h-32 overflow-auto break-words">{{ preview.existingModels.join('、') }}</p>
+            </details>
+          </div>
+          <p v-if="preview.existingModels?.length && !preview.products.length && !preview.supplier?.products.length && !preview.errors.length"
+            role="status" class="border border-line bg-white px-4 py-6 text-sm text-muted">
+            此文件中的商品型号均已存在，无需重复导入。
+          </p>
           <details v-if="preview.errors.length" class="border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-900">
             <summary class="font-medium">{{ preview.errors.length }} 条原表提示</summary>
             <ul class="mt-2 max-h-36 space-y-1 overflow-auto">
@@ -577,12 +596,12 @@ async function importTemplate() {
           </div>
           <ProductsWorkbookFieldMapping v-if="showWorkbookMapping && preview.mappingSheets?.length" :sheets="preview.mappingSheets" :busy="busy"
             @apply="applyWorkbookMapping" @busy-change="busy = $event" />
-          <ProductsSupplierWorkbookReview v-if="preview.supplier" v-show="!showWorkbookMapping" :key="preview.previewId ?? workbookName"
+          <ProductsSupplierWorkbookReview v-if="preview.supplier && preview.supplier.products.length" v-show="!showWorkbookMapping" :key="preview.previewId ?? workbookName"
             :preview="preview.supplier" :categories="categories" :busy="busy"
             :preview-id="preview.previewId" :image-sizes="preview.imageSizes ?? {}" :file-bytes="workbookFile?.size ?? 0"
             :progress="importProgress" :capacity-blocked="capacityBlocksImport" :save-batch="saveWorkbook"
             @selection-change="supplierSelectedCount = $event" @busy-change="busy = $event" />
-          <section v-else-if="!showWorkbookMapping" class="border border-line bg-white" aria-label="模板导入预览">
+          <section v-else-if="!preview.supplier && !showWorkbookMapping && (preview.products.length || !preview.existingModels?.length)" class="border border-line bg-white" aria-label="模板导入预览">
             <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 sm:px-5">
               <div><h2 class="text-base font-semibold">预览商品</h2>
                 <p class="mt-0.5 text-sm text-muted">可导入 {{ preview.products.length }} 件</p></div>

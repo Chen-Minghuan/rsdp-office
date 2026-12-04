@@ -48,6 +48,11 @@
 | [商品主档统一](tasks/INTEG-001-product-master-integration.md) | 商品主档归 rsdp、工厂可见性（放行/黑名单）、office 只读投影（跨仓库方案） |
 | [伟豪商品接入](tasks/INTEG-002-weihao-catalog.md) | 主库写入、录入来源、权限、Excel 批次与试点验收 |
 | [Office 本地商品录入与 RSDP 逐商品审核](tasks/INTEG-003-office-product-review.md) | 本地商品表、自动推送、按录入批次生成审核单和逐商品入库 |
+| [商品导入批量跳过已有型号](tasks/CAT-018-import-existing-models.md) | 重复型号集中展示、新商品继续导入、保存复核与新增额度 |
+| [商品材质补充与 AI 建议](tasks/CAT-019-import-material-suggestions.md) | 缺材质状态、当前商品提示、原表与图片估计及人工采纳 |
+| [缺材质商品批量识别](tasks/CAT-020-batch-material-review.md) | 整份文件一键识别、进度、部分失败重试与统一采用 |
+| [材质原表优先与规格证据核对](tasks/CAT-022-material-evidence.md) | 原表优先、规格与图片对应、等价名称归一及不确定项待核对 |
+| [品类识别后后台核对资料](tasks/CAT-021-category-material-review.md) | 品类优先、材质自动识别、异步编辑保护与一次确认导入 |
 | [RSDP 商品图片向量](tasks/CAT-013-product-image-vectors.md) | 商品图库的索引回填、持续同步、覆盖统计和验证记录 |
 | [Office 商品库智能搜款](tasks/CAT-014-office-semantic-search.md) | 文搜、图搜、筛选顺序及目录权限 |
 | [Office 本地商品向量](tasks/CAT-015-office-local-product-vectors.md) | 工作区私有图片索引、存量回填和搜款 |
