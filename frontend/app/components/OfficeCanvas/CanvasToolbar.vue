@@ -54,6 +54,7 @@ const emit = defineEmits<{
   whiteModel: []
   rotate: [degrees: number]
 }>()
+const rootElement = ref<HTMLElement | null>(null)
 
 /** 撤销/恢复快捷键：与工具栏按钮同条件；对应历史为空（按钮禁用）时不响应。 */
 function onHistoryShortcut(event: KeyboardEvent) {
@@ -65,6 +66,8 @@ function onHistoryShortcut(event: KeyboardEvent) {
   if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
   // 弹层打开时不操作底层画布；3D 白模弹层无 aria-modal，单独守卫。
   if (document.querySelector('[aria-modal="true"], [data-testid="white-model-preview"]')) return
+  // 方案保存等忙碌态用 inert 禁用工具栏按钮，窗口级快捷键也要同样停用。
+  if (rootElement.value?.closest('[inert]')) return
   if (key === 'z') {
     if (!store.undoStack.length) return
     event.preventDefault()
@@ -150,7 +153,7 @@ function removeChannel(id: string) {
 </script>
 
 <template>
-  <div class="relative flex min-h-14 flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-white px-2.5 py-1">
+  <div ref="rootElement" class="relative flex min-h-14 flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-white px-2.5 py-1">
     <button type="button"
       class="flex flex-none flex-col items-center gap-0.5 rounded-none px-2.5 py-1.5 text-[10px] transition"
       :class="openPopover === 'floorReferences' ? 'bg-accent-tint text-accent-ink' : 'text-muted hover:bg-bg'"

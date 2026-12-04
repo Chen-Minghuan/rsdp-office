@@ -152,6 +152,16 @@ try {
   await keyboardDeleteResponse
   assert.equal((await furniture()).some(item => item.id === 'DELETE-A'), false)
   assert.deepEqual((await state()).cart.map(item => item.id), ['CART-DELETE-B', 'CART-EXTRA'])
+  // 尺寸弹层打开时不响应快捷键撤销；关闭后恢复。
+  await page.getByTestId('office-design-canvas').locator('[data-id="DELETE-B"]').click({ button: 'right' })
+  const shortcutSizeDialog = page.getByTestId('furniture-size-dialog')
+  await shortcutSizeDialog.waitFor()
+  const beforeDialogUndo = (await state()).objects
+  await page.keyboard.press('Control+z')
+  assert.deepEqual((await state()).objects, beforeDialogUndo, '弹层打开时 Ctrl+Z 不撤销画布')
+  assert.equal((await furniture()).some(item => item.id === 'DELETE-A'), false, '弹层打开时历史不被消费')
+  await shortcutSizeDialog.getByRole('dialog', { name: '修改尺寸' }).getByRole('button', { name: '关闭', exact: true }).click()
+  await shortcutSizeDialog.waitFor({ state: 'detached' })
   const keyboardRestoreResponse = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/cart'))
   await page.keyboard.press('Control+z')
   await keyboardRestoreResponse

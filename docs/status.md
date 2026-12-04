@@ -1,3 +1,5 @@
+2026-12-04 [GEOM-019 撤销恢复快捷键](tasks/GEOM-019-undo-redo-shortcuts.md)：空间核对和产品选型画布支持 Ctrl+Z 撤销、Ctrl+Y 恢复，按钮提示同步快捷键；输入框、弹层、3D 白模、描点/画区及 `inert` 忙碌态不响应，组合键与空历史不消费事件。前端构建、`e2e:space-review`、`e2e:delete-modules`、`e2e:workflows` 和 `MOCK_API=1 e2e:smoke` 通过，浏览器均拦截 API；真实后端联调、人工验收、独立 lint/typecheck 与统一 CI 未执行。
+
 2026-12-04 [图层位置调整本机更新](tasks/LAYOUT-012-layout-dimensions.md#2026-12-04-图层位置调整本机运行更新)：沿用本轮成功构建产物更新 3001/8082，PID 79273/79272；画布与 11 项新版资源 HTTP 200，健康检查 UP。新后端日志保存在 `output/local-runtime/layer-menu-20261204.nHDgTv5U/backend.log`，旧日志保留，日志窗由用户接入；既有代码与其他监听进程保留。
 
 2026-12-03 [空间核对新版本机更新](tasks/GEOM-003-space-review-workbench.md#2026-12-03-空间核对新版本机运行更新)：当前工作区重建并重启 3001/8082，PID 91274/91272；画布及 11 项新版静态资源 HTTP 200，健康检查 UP。原日志持续追加、无活跃 Excel 预览或导入请求；保留未提交代码及其他服务。Orca 界面访问仍未获授权，右侧日志终端跟随未完成。

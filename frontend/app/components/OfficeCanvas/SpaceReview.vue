@@ -559,6 +559,8 @@ function insertVertex(zoneId: string, index: number) {
 }
 function traceKey(event: KeyboardEvent) {
   shiftPressed.value = event.shiftKey
+  // 模板等弹层打开时不响应画布快捷键，避免在弹层内撤销或删除底层空间。
+  if (document.querySelector('[aria-modal="true"]')) return
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
     if (event.defaultPrevented) return
     const target = event.target instanceof HTMLElement ? event.target : null
