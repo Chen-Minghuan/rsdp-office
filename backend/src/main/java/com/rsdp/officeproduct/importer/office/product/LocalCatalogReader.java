@@ -25,10 +25,10 @@ public class LocalCatalogReader {
                  and (i.variant_id is null or i.variant_id = v.variant_id)
                  order by case when i.variant_id = v.variant_id then 0 else 1 end, i.position, i.image_id limit 1) as image_id
         from office_product_variant v join office_product p using (workspace_id, product_id)
-        where p.workspace_id = :workspace and v.active
+        where p.workspace_id = :workspace and v.active and p.shelf_status = 'on'
         """;
     private static final String CATALOG_COLUMNS = """
-        p.product_id, p.revision, p.name, p.category_code, p.factory_code, p.factory_model,
+        p.product_id, p.revision, p.name, p.category_code, p.factory_code, p.factory_model, p.shelf_status,
             (select i.image_id from office_product_image i
              where i.workspace_id = p.workspace_id and i.product_id = p.product_id and i.position is not null
              order by i.position, i.image_id limit 1) as primary_image_id,
@@ -45,7 +45,8 @@ public class LocalCatalogReader {
     private static final RowMapper<CatalogItem> CATALOG_ITEM = (r, i) ->
         new CatalogItem(r.getString("product_id"), r.getInt("revision"), r.getString("name"),
             r.getString("category_code"), r.getString("factory_code"), r.getString("factory_model"),
-            r.getString("primary_image_id"), r.getBigDecimal("min_reference_price"), r.getBoolean("multiple_variants"));
+            r.getString("primary_image_id"), r.getBigDecimal("min_reference_price"), r.getBoolean("multiple_variants"),
+            r.getString("shelf_status"));
     private static final String MATCH = """
         (:search = '' or strpos(lower(p.name), lower(:search)) > 0
                       or strpos(lower(p.factory_model), lower(:search)) > 0)
@@ -115,6 +116,7 @@ public class LocalCatalogReader {
     private final NamedParameterJdbcTemplate jdbc;
 
     public record Counts(long total, long matching) {}
+    public record ShelfCounts(long on, long off) {}
     record SelectionVariant(String categoryCode, OfficeProductDto product) {}
 
     List<SelectionVariant> activeVariants(String workspace, String productId, Collection<String> variantIds) {
@@ -156,32 +158,41 @@ public class LocalCatalogReader {
 
     public Counts counts(String workspace, String search, String category, String color) {
         return jdbc.queryForObject("select count(*), count(*) filter (where " + MATCH + ")"
-                + " from office_product p where p.workspace_id = :workspace",
+                + " from office_product p where p.workspace_id = :workspace and p.shelf_status = 'on'",
             parameters(workspace, search, category, color), (r, i) -> new Counts(r.getLong(1), r.getLong(2)));
     }
 
-    public List<CatalogItem> rows(String workspace, String search, String category, String color, long offset, int limit) {
-        return jdbc.query(CATALOG_ROWS + " and " + BROWSE_MATCH + " order by p.updated_at desc, p.product_id limit :limit offset :offset",
-            parameters(workspace, search, category, color).addValue("offset", offset).addValue("limit", limit),
+    public List<CatalogItem> rows(String workspace, String search, String category, String color, String shelf,
+                                  long offset, int limit) {
+        return jdbc.query(CATALOG_ROWS + " and " + BROWSE_MATCH + shelfFilter(shelf)
+                + " order by p.updated_at desc, p.product_id limit :limit offset :offset",
+            parameters(workspace, search, category, color).addValue("shelf", shelf)
+                .addValue("offset", offset).addValue("limit", limit),
             CATALOG_ITEM);
+    }
+
+    public List<CatalogItem> rows(String workspace, String search, String category, String color,
+                                  long offset, int limit) {
+        return rows(workspace, search, category, color, LocalProductModels.SHELF_ON, offset, limit);
     }
 
     public Counts browseCounts(String workspace, String search, String category, String color) {
         return jdbc.queryForObject("select count(*), count(*) filter (where " + BROWSE_MATCH + ")"
-                + " from office_product p where p.workspace_id = :workspace",
+                + " from office_product p where p.workspace_id = :workspace and p.shelf_status = 'on'",
             parameters(workspace, search, category, color), (r, i) -> new Counts(r.getLong(1), r.getLong(2)));
     }
 
     public List<CatalogItem> browseRows(String workspace, String search, String category, String color, long offset, int limit) {
         String sql = "with ranked as materialized (select " + CATALOG_COLUMNS + ", p.updated_at, "
             + BROWSE_MATCH_TIER + " as match_tier, " + BROWSE_SIMILARITY + " as similarity_score "
-            + CATALOG_FROM + " and " + BROWSE_MATCH + """
+            + CATALOG_FROM + " and p.shelf_status = 'on' and " + BROWSE_MATCH + """
             ) select * from ranked
             order by case when :search = '' then 0 else match_tier end desc,
                 case when :search = '' then 0 else similarity_score end desc,
                 updated_at desc, product_id limit :limit offset :offset
             """;
-        return jdbc.query(sql, parameters(workspace, search, category, color).addValue("offset", offset).addValue("limit", limit),
+        return jdbc.query(sql,
+            parameters(workspace, search, category, color).addValue("offset", offset).addValue("limit", limit),
             CATALOG_ITEM);
     }
 
@@ -192,7 +203,7 @@ public class LocalCatalogReader {
                 select labels.label, p.updated_at
                 from office_product p
                 cross join lateral (values (p.name), (p.factory_model), (p.factory_code)) as labels(label)
-                where p.workspace_id = :workspace
+                where p.workspace_id = :workspace and p.shelf_status = 'on'
                   and (:category = '' or p.category_code = :category)
                   and (:color = '' or exists (
                       select 1 from office_product_variant v where v.workspace_id = p.workspace_id
@@ -224,8 +235,17 @@ public class LocalCatalogReader {
     }
 
     public List<CatalogItem> findByIds(String workspace, Collection<String> ids) {
-        return jdbc.query(CATALOG_ROWS + " and p.product_id in (:ids)",
+        return jdbc.query(CATALOG_ROWS + " and p.shelf_status = 'on' and p.product_id in (:ids)",
             new MapSqlParameterSource("workspace", workspace).addValue("ids", ids), CATALOG_ITEM);
+    }
+
+    public ShelfCounts shelfCounts(String workspace) {
+        return jdbc.queryForObject("""
+            select count(*) filter (where shelf_status = 'on') as on_count,
+                   count(*) filter (where shelf_status = 'off') as off_count
+            from office_product where workspace_id = :workspace
+            """, new MapSqlParameterSource("workspace", workspace),
+            (r, i) -> new ShelfCounts(r.getLong("on_count"), r.getLong("off_count")));
     }
 
     boolean hasIndexedImages(String workspace) {
@@ -247,7 +267,7 @@ public class LocalCatalogReader {
         var parameters = parameters(workspace, "", category, color).addValue("text", text)
             .addValue("vector", vector).addValue("profile", LocalProductEmbeddingClient.PROFILE);
         return jdbc.query("with ranked as materialized (select " + CATALOG_COLUMNS + ", " + KEYWORD_RANK + " as keyword_rank, "
-            + IMAGE_DISTANCE + " as distance " + CATALOG_FROM + " and " + MATCH + """
+            + IMAGE_DISTANCE + " as distance " + CATALOG_FROM + " and p.shelf_status = 'on' and " + MATCH + """
             ) select * from ranked where keyword_rank > 0 or distance is not null
             order by keyword_rank desc, distance nulls last, product_id limit 60
             """, parameters, CATALOG_ITEM);
@@ -258,7 +278,7 @@ public class LocalCatalogReader {
             .addValue("vector", vector).addValue("profile", LocalProductEmbeddingClient.PROFILE);
         String distance = vector == null ? "cast(null as double precision)" : IMAGE_DISTANCE;
         String sql = "with scores as materialized (select p.product_id, " + KEYWORD_RANK + " as keyword_rank, " + distance + """
-             as distance from office_product p where p.workspace_id = :workspace and p.product_id in (:ids))
+             as distance from office_product p where p.workspace_id = :workspace and p.shelf_status = 'on' and p.product_id in (:ids))
              select * from scores where keyword_rank > 0 or distance is not null
              """;
         return jdbc.query(sql, parameters, (r, i) -> new CatalogSmartSearchService.Hit(
@@ -280,5 +300,9 @@ public class LocalCatalogReader {
     private MapSqlParameterSource parameters(String workspace, String search, String category, String color) {
         return new MapSqlParameterSource("workspace", workspace).addValue("search", search)
             .addValue("category", category).addValue("color", color);
+    }
+
+    private String shelfFilter(String shelf) {
+        return shelf == null || shelf.isBlank() ? "" : " and p.shelf_status = :shelf";
     }
 }

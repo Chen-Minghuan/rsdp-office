@@ -12,6 +12,8 @@ public final class LocalProductModels {
     public static final int MAX_IMAGES = 6;
     public static final int MAX_IMAGE_BYTES = 2 * 1024 * 1024;
     public static final int MAX_BATCH_IMAGE_BYTES = 12 * 1024 * 1024;
+    public static final String SHELF_ON = "on";
+    public static final String SHELF_OFF = "off";
 
     private LocalProductModels() {}
 
@@ -32,12 +34,34 @@ public final class LocalProductModels {
         SaveRequest(UUID batchId, List<Input> products) { this(batchId, products, null); }
     }
     public record Saved(String id, int revision, String name) {}
-    public record Summary(String id, int revision, String name, String categoryCode, String factoryCode, String factoryModel) {}
+    public record Summary(String id, int revision, String name, String categoryCode, String factoryCode,
+                          String factoryModel, String shelfStatus) {
+        public Summary(String id, int revision, String name, String categoryCode, String factoryCode,
+                       String factoryModel) {
+            this(id, revision, name, categoryCode, factoryCode, factoryModel, SHELF_ON);
+        }
+    }
     public record CatalogItem(String id, int revision, String name, String categoryCode, String factoryCode,
-                              String factoryModel, String primaryImageId, BigDecimal minReferencePrice, boolean multipleVariants) {}
+                              String factoryModel, String primaryImageId, BigDecimal minReferencePrice,
+                              boolean multipleVariants, String shelfStatus) {
+        public CatalogItem(String id, int revision, String name, String categoryCode, String factoryCode,
+                           String factoryModel, String primaryImageId, BigDecimal minReferencePrice,
+                           boolean multipleVariants) {
+            this(id, revision, name, categoryCode, factoryCode, factoryModel, primaryImageId, minReferencePrice,
+                multipleVariants, SHELF_ON);
+        }
+    }
     public record Detail(Summary product, List<Variant> variants, List<ImageRef> images, boolean canWrite) {}
-    public record Page(boolean canWrite, List<CatalogItem> products, boolean hasMore) {}
+    public record Page(boolean canWrite, List<CatalogItem> products, boolean hasMore, long onCount, long offCount) {
+        public Page(boolean canWrite, List<CatalogItem> products, boolean hasMore) {
+            this(canWrite, products, hasMore, 0, 0);
+        }
+    }
     public record Capacity(long used, int limit) {}
+    public record ShelfProduct(String id, Integer revision) {}
+    public record ShelfRequest(UUID batchId, String shelfStatus, List<ShelfProduct> products) {}
+    public record ShelfProductResult(String id, String shelfStatus, int revision) {}
+    public record ShelfResult(UUID batchId, String shelfStatus, List<ShelfProductResult> products) {}
 
     record Dimensions(BigDecimal w, BigDecimal d, BigDecimal h, String unit) {}
     record SubmittedVariant(String id, String name, Dimensions dimensions, String sizeText, String color, String material) {}

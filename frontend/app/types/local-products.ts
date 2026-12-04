@@ -31,6 +31,7 @@ export type LocalProductSummary = Pick<LocalProductInput, 'name' | 'categoryCode
   id: string
   revision: number
   factoryCode: string
+  shelfStatus: 'on' | 'off'
 }
 
 export type LocalProductCatalogItem = LocalProductSummary & {
@@ -49,6 +50,31 @@ export interface LocalProductDetail {
 export interface LocalProductCapacity {
   used: number
   limit: number
+}
+
+export interface LocalProductShelfItem {
+  id: string
+  revision: number
+}
+
+export interface LocalProductShelfResultItem {
+  id: string
+  shelfStatus: 'on' | 'off'
+  revision: number
+}
+
+export interface LocalProductShelfResult {
+  batchId: string
+  shelfStatus: 'on' | 'off'
+  products: LocalProductShelfResultItem[]
+}
+
+export interface LocalProductPage {
+  canWrite: boolean
+  products: LocalProductCatalogItem[]
+  hasMore: boolean
+  onCount: number
+  offCount: number
 }
 
 export interface LocalProductImportRecord {

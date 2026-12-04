@@ -983,3 +983,10 @@ RENDER-011（2026-11-24，实验中）：实现 v9 三图生图输入，F编号�
 ## 2026-11-30 PR #34 参考图识别与家具旋转
 
 [合并修复记录](tasks/LAYOUT-050-recognition-write-gate.md#2026-11-30-pr-34-合并修复) 识别任务和写入确认绑定方案及画布上下文，取消可以丢弃等待确认期间刚返回的原任务结果。前后端按实际旋转占地核验斜向家具。Java 全量 521 项，0 失败、14 跳过。前端构建、八项算法和六项模拟 UI 通过，真实业务验收待执行。
+
+## 2026-12-04 CAT-023 本地商品上下架（编码待验证）
+
+- 新增 `office_product.shelf_status` 与 `office_product_shelf_batch` 迁移；统一接口 `PUT /api/v1/office/local-products/shelf`，单件=数量 1 的批次，整批原子、逐商品 revision、排序加锁、batchId 幂等；列表接口增加 `status` 筛选与 `onCount`/`offCount`。
+- 选品/报价的商品解析统一过滤 `shelf_status='on'`，下架后退出新选品与新报价，已选方案与已确认报价保留。
+- 前端本地商品页新增上架/已下架页签、当前页勾选、单件与批量上下架按钮及确认弹窗。
+- 验证：Java 主/测试编译与 `clean test` 通过，新增 `LocalProductShelfPostgresTest`（Postgres 门控）；前端 `pnpm build` 因沙箱 pnpm 卡死未执行。详见[任务记录](tasks/CAT-023-local-product-shelf.md)。

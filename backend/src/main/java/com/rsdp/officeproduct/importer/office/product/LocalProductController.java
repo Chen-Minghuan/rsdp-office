@@ -36,8 +36,9 @@ public class LocalProductController {
 
     @GetMapping
     public Result<Page> list(@RequestParam(defaultValue = "1") int page,
-                             @RequestParam(defaultValue = "") String search) {
-        return Result.ok(products.list(page, search));
+                             @RequestParam(defaultValue = "") String search,
+                             @RequestParam(defaultValue = "on") String status) {
+        return Result.ok(products.list(page, search, status));
     }
 
     @GetMapping("/{productId}")
@@ -53,6 +54,17 @@ public class LocalProductController {
     @PostMapping
     public Result<List<Saved>> save(@RequestBody SaveRequest request) {
         return Result.ok(products.save(request));
+    }
+
+    @PutMapping("/shelf")
+    public Result<ShelfResult> shelf(@RequestBody ShelfRequest request) {
+        return Result.ok(products.shelf(request));
+    }
+
+    @DeleteMapping("/{productId}")
+    public Result<Void> delete(@PathVariable String productId) {
+        products.delete(productId);
+        return Result.ok(null);
     }
 
     @GetMapping("/imports")

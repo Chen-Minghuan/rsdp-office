@@ -10,7 +10,7 @@ import type { BundleItem, ProductBundle, ProposalConfirmation, RoomSchemeResult,
 import type {
   LocalProductInput, LocalProductCatalogItem, LocalProductDetail, LocalProductWorkbookPreview,
   LocalProductImportDetail, LocalProductImportRecord,
-  LocalProductCapacity,
+  LocalProductCapacity, LocalProductPage, LocalProductShelfItem, LocalProductShelfResult,
   WorkbookCategoryItem, WorkbookFieldColumns, WorkbookMappingSelection, WorkbookMaterialSuggestion,
 } from '~/types/local-products'
 
@@ -604,10 +604,11 @@ export function useOfficeApi() {
   }
 
   const localProductsPath = '/api/v1/office/local-products'
-  function listLocalProducts(page: number, search = '') {
+  function listLocalProducts(page: number, search = '', status: 'on' | 'off' = 'on') {
     const query = new URLSearchParams({ page: String(page) })
     if (search) query.set('search', search)
-    return request<{ canWrite: boolean, products: LocalProductCatalogItem[], hasMore: boolean }>('GET', `${localProductsPath}?${query}`)
+    query.set('status', status)
+    return request<LocalProductPage>('GET', `${localProductsPath}?${query}`)
   }
   const getLocalProduct = (id: string) => request<LocalProductDetail>('GET', `${localProductsPath}/${encodeURIComponent(id)}`)
   const getLocalProductCapacity = () => request<LocalProductCapacity>('GET', `${localProductsPath}/capacity`)
@@ -621,6 +622,9 @@ export function useOfficeApi() {
     request<LocalProductImportDetail>('GET', `${localProductsPath}/imports/${encodeURIComponent(id)}`)
   const saveLocalProducts = (batchId: string, products: LocalProductInput[], previewId?: string | null, skipExisting = false) => request<{ id: string, name: string, revision: number }[]>(
     'POST', localProductsPath, { batchId, products, previewId, skipExisting })
+  const shelfLocalProducts = (batchId: string, shelfStatus: 'on' | 'off', products: LocalProductShelfItem[]) =>
+    request<LocalProductShelfResult>('PUT', `${localProductsPath}/shelf`, { batchId, shelfStatus, products })
+  const deleteLocalProduct = (id: string) => request<void>('DELETE', `${localProductsPath}/${encodeURIComponent(id)}`)
   const localProductImagePath = (id: string) => `${localProductsPath}/images/${encodeURIComponent(id)}`
   const workbookPreviewImageUrl = (id: string, key: string) => apiUrl(`${localProductsPath}/excel-preview/${encodeURIComponent(id)}/images/${encodeURIComponent(key)}`)
   const localProductTemplateUrl = () => apiUrl(`${localProductsPath}/excel-template`)
@@ -752,6 +756,8 @@ export function useOfficeApi() {
     getLocalProductImport,
     getLocalProduct,
     saveLocalProducts,
+    shelfLocalProducts,
+    deleteLocalProduct,
     localProductImagePath,
     workbookPreviewImageUrl,
     localProductTemplateUrl,

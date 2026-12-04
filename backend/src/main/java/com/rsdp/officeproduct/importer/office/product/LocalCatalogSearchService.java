@@ -55,7 +55,8 @@ public class LocalCatalogSearchService {
             throw new BusinessException("本地商品搜款已失效，请重新提交描述或参考图");
         }
         if (!eligible) return List.of();
-        if (query.vector() == null) return catalog.rows(principal.workspace(), query.text(), category, color, 0, 60);
+        if (query.vector() == null) return catalog.rows(principal.workspace(), query.text(), category, color,
+            LocalProductModels.SHELF_ON, 0, 60);
         return catalog.rankImages(principal.workspace(), query.text(), query.vector(), category, color);
     }
 
