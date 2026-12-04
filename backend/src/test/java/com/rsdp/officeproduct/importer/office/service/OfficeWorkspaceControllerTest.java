@@ -23,7 +23,7 @@ class OfficeWorkspaceControllerTest {
     @Test
     void legacyProjectProfileRoutesAreRemoved() throws Exception {
         var office = mock(OfficeService.class);
-        var mvc = MockMvcBuilders.standaloneSetup(new OfficeController(office, mock(OfficeProjectAccessService.class), mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class))).build();
+        var mvc = MockMvcBuilders.standaloneSetup(new OfficeController(office, mock(OfficeProjectAccessService.class), mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class), mock(L2AssetJobService.class))).build();
         mvc.perform(get("/api/v1/office/projects/P")).andExpect(status().isNotFound());
         mvc.perform(put("/api/v1/office/projects/P").contentType(MediaType.APPLICATION_JSON).content("{}")).andExpect(status().isNotFound());
         verifyNoInteractions(office);
@@ -34,7 +34,7 @@ class OfficeWorkspaceControllerTest {
         var office = mock(OfficeService.class);
         var saved = new CanvasDto(); saved.setProjectId("P"); saved.setRevision(1);
         when(office.saveCanvas(any())).thenReturn(saved);
-        var mvc = MockMvcBuilders.standaloneSetup(new OfficeController(office, mock(OfficeProjectAccessService.class), mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class))).build();
+        var mvc = MockMvcBuilders.standaloneSetup(new OfficeController(office, mock(OfficeProjectAccessService.class), mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class), mock(L2AssetJobService.class))).build();
         mvc.perform(put("/api/v1/office/projects/P/canvas").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"revision\":1,\"mode\":\"overview\",\"objects\":[],\"files\":[],\"blank\":true}"))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.projectId").value("P"));
@@ -49,7 +49,7 @@ class OfficeWorkspaceControllerTest {
         doThrow(new AccessDeniedException("无权执行该项目操作"))
             .when(access).requireFloorPermission("F1", OfficeProjectPermission.EXPORT_PROJECT);
         var mvc = MockMvcBuilders.standaloneSetup(new OfficeController(office, access,
-                mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class)))
+                mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class), mock(L2AssetJobService.class)))
             .setControllerAdvice(new GlobalExceptionHandler()).build();
 
         mvc.perform(post("/api/v1/office/projects/F1/proposal/export"))
@@ -74,7 +74,7 @@ class OfficeWorkspaceControllerTest {
         when(office.listCart("F1")).thenReturn(List.of(item));
         when(office.listOfficeProducts()).thenReturn(List.of(product));
         var mvc = MockMvcBuilders.standaloneSetup(new OfficeController(office, access,
-                mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class)))
+                mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class), mock(L2AssetJobService.class)))
             .setControllerAdvice(new GlobalExceptionHandler()).build();
 
         mvc.perform(post("/api/v1/office/projects/F1/proposal/export"))
