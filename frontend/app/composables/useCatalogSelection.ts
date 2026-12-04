@@ -85,8 +85,7 @@ export function useCatalogSelection() {
       targetIds: ids.join(','),
     }
     if (floorId.value) query.floorId = floorId.value
-    if (category.value) query.category = category.value
-    else if (search.value) query.search = search.value
+    // 选品模式改用框式推荐数据源，不再透传 category 做前端分类映射。
     return query
   }
 
