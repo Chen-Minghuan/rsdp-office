@@ -128,6 +128,10 @@ class LocalProductImportPostgresTest {
         assertEquals(List.of(product), imported.products());
         assertEquals(reviewId, imported.deliveries().getFirst().reviewId());
         assertEquals("DELIVERED", imported.deliveries().getFirst().state());
+        assertEquals(product.id(), products.detail(product.id()).product().id());
+        assertFalse(products.detail(product.id()).canWrite());
+        assertArrayEquals(image, products.image("ADMIN-IMAGE").content());
+        assertEquals(List.of(product.id()), products.catalogItems(List.of(product.id())).stream().map(CatalogItem::id).toList());
         assertThrows(BusinessException.class, () -> controller.detail("OTHER", product.id()));
         assertThrows(BusinessException.class, () -> controller.image("OTHER", "ADMIN-IMAGE"));
         assertThrows(BusinessException.class, () -> controller.importDetail("OTHER", importId));
@@ -142,6 +146,10 @@ class LocalProductImportPostgresTest {
         assertThrows(AccessDeniedException.class, () -> controller.image("W", "ADMIN-IMAGE"));
         assertThrows(AccessDeniedException.class, () -> controller.imports("W", 1, ""));
         assertThrows(AccessDeniedException.class, () -> controller.importDetail("W", importId));
+        owner.setWorkspaceId("OTHER");
+        assertTrue(products.catalogItems(List.of(product.id())).isEmpty());
+        assertThrows(BusinessException.class, () -> products.detail(product.id()));
+        assertThrows(BusinessException.class, () -> products.image("ADMIN-IMAGE"));
     }
 
     @Test void replayReturnsOriginalNewProductsAndEmptyReplayStaysEmpty() {

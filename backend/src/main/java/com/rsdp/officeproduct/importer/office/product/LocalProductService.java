@@ -63,13 +63,12 @@ public class LocalProductService {
 
     public List<CatalogItem> catalogItems(Collection<String> ids) {
         if (ids.isEmpty()) return List.of();
-        OfficeUser user = currentUser.currentUser();
-        if (user == null || user.getWorkspaceId() == null) return List.of();
-        return catalogReader.findByIds(user.getWorkspaceId(), ids);
+        var scope = LocalCatalogReader.Scope.forUser(currentUser.currentUser());
+        return scope.canRead() ? catalogReader.findByIds(scope, ids) : List.of();
     }
 
     public void requireVisible(String productId) {
-        find(requireMember().getWorkspaceId(), productId);
+        find(productWorkspace(currentUser.currentUser(), productId), productId);
     }
 
     public Capacity capacity() {
@@ -83,8 +82,8 @@ public class LocalProductService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Detail detail(String productId) {
-        OfficeUser user = requireMember();
-        return detailInWorkspace(user.getWorkspaceId(), productId, canWrite(user));
+        OfficeUser user = currentUser.currentUser();
+        return detailInWorkspace(productWorkspace(user, productId), productId, canWrite(user));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -105,7 +104,13 @@ public class LocalProductService {
     }
 
     public ImageInput image(String id) {
-        return imageInWorkspace(requireMember().getWorkspaceId(), id);
+        var scope = LocalCatalogReader.Scope.forUser(currentUser.currentUser());
+        if (!scope.canRead()) throw new AccessDeniedException("请使用工作区账号登录");
+        if (!scope.allWorkspaces()) return imageInWorkspace(scope.workspaceId(), id);
+        return jdbc.query("""
+            select image_id, media_type, content from office_product_image where image_id = ? and position is not null
+            """, IMAGE, id).stream().findFirst()
+            .orElseThrow(() -> new BusinessException(404, "图片不存在"));
     }
 
     ImageInput imageInWorkspace(String workspace, String id) {
@@ -114,6 +119,14 @@ public class LocalProductService {
             where workspace_id = ? and image_id = ? and position is not null
             """, IMAGE,
             workspace, id).stream().findFirst().orElseThrow(() -> new BusinessException(404, "图片不存在"));
+    }
+
+    private String productWorkspace(OfficeUser user, String productId) {
+        var scope = LocalCatalogReader.Scope.forUser(user);
+        if (!scope.canRead()) throw new AccessDeniedException("请使用工作区账号登录");
+        if (!scope.allWorkspaces()) return scope.workspaceId();
+        return jdbc.queryForList("select workspace_id from office_product where product_id = ?", String.class, productId)
+            .stream().findFirst().orElseThrow(() -> new BusinessException(404, "商品不存在"));
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)

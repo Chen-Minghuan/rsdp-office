@@ -15,16 +15,19 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-/** Confirmed RSDP links hide the entire public model for the signed-in workspace. */
+/** Confirmed RSDP links hide the entire public model within the user's Office catalog. */
 @Service
 public class OfficeCatalogLinks {
     private final CurrentUserService users;
@@ -70,14 +73,35 @@ public class OfficeCatalogLinks {
         }
         var user = users.currentUser();
         String workspace = user == null ? null : user.getWorkspaceId();
-        var snapshot = workspace != null && workspaces.contains(workspace) ? read(workspace) : Policy.EMPTY;
+        var snapshot = user != null && Boolean.TRUE.equals(user.getIsSystemAdmin()) ? readAdminPolicy()
+            : workspace != null && workspaces.contains(workspace) ? read(workspace) : Policy.EMPTY;
         if (request != null) request.setAttribute(attribute, snapshot, RequestAttributes.SCOPE_REQUEST);
         return snapshot;
     }
 
     public void requirePublicProduct(String rspuId) {
         if (rspuId != null && hiddenRspuIds().contains(rspuId)) {
-            throw new BusinessException(404, "该款式由当前工作区的本地商品提供，请在本地商品中查看");
+            throw new BusinessException(404, "该款式由 Office 本地商品提供，请在商品库查看本地版本");
+        }
+    }
+
+    private Policy readAdminPolicy() {
+        if (workspaces.size() == 1) return read(workspaces.iterator().next());
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var requests = workspaces.stream().sorted().map(workspace -> executor.submit(() -> read(workspace))).toList();
+            var hidden = new HashSet<String>();
+            var links = new ArrayList<Link>();
+            for (var request : requests) {
+                var policy = request.get();
+                hidden.addAll(policy.hidden());
+                links.addAll(policy.links());
+            }
+            return new Policy(Set.copyOf(hidden), List.copyOf(links));
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            throw unavailable();
+        } catch (ExecutionException failure) {
+            throw unavailable();
         }
     }
 

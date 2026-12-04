@@ -244,7 +244,7 @@ await context.route('**/api/v1/**', async route => {
       { id: 'STANDARD', name: '默认规格', widthMm: 1200, depthMm: 600, heightMm: 450, color: '胡桃色', material: 'PB', referencePrice: localReferencePrice },
       { id: 'LARGE', name: '加长规格', widthMm: 1400, depthMm: 600, heightMm: 450, color: '深木色', material: '碳晶板' },
     ], images: [localImageId, localSideImageId].map(id => ({ id, mediaType: 'image/png' })),
-    canWrite: catalogDealer || staffCanEditLocalProducts })
+    canWrite: currentRole !== 'ADMIN' && (catalogDealer || staffCanEditLocalProducts) })
   }
   if ([localImageId, localSideImageId].some(id => url.pathname === `/api/v1/office/local-products/images/${id}`)) {
     return route.fulfill({ contentType: 'image/png', body: Buffer.from(
@@ -294,8 +294,10 @@ await context.route('**/api/v1/**', async route => {
   }
   if (url.pathname === '/api/v1/products/browse' && request.method() === 'GET') {
     if (catalogEnabled) catalogPageRequests++
-    const localCatalog = includeLocalFixture ? [localCatalogRow()] : []
-    const sharedCatalog = listMode === 'success' && catalogEnabled ? products : []
+    const systemAdmin = currentRole === 'ADMIN'
+    const localCatalog = includeLocalFixture || systemAdmin ? [localCatalogRow()] : []
+    const sharedCatalog = listMode === 'success' && catalogEnabled
+      ? products.filter(product => !systemAdmin || product.rspuId !== products[0]?.rspuId) : []
     const page = Number(url.searchParams.get('page'))
     const size = Number(url.searchParams.get('size'))
     const search = (url.searchParams.get('search') || '').toLowerCase()
@@ -315,7 +317,7 @@ await context.route('**/api/v1/**', async route => {
     }
     return respond({ rows: matches.slice((page - 1) * size, page * size), total: matches.length,
       localTotal: localCatalog.length, catalogTotal: localCatalog.length + sharedCatalog.length,
-      canManageLocal: catalogDealer || staffCanEditLocalProducts, sharedUnavailable: catalogEnabled && listMode === 'error' })
+      canManageLocal: !systemAdmin && (catalogDealer || staffCanEditLocalProducts), sharedUnavailable: catalogEnabled && listMode === 'error' })
   }
   if (url.pathname.startsWith('/api/v1/products/PRODUCT-') && request.method() === 'GET') {
     const rspuId = url.pathname.split('/').at(-1)
@@ -1517,6 +1519,18 @@ try {
   await page.getByRole('region', { name: '导入批次详情' }).getByText('审核单 review-1', { exact: false }).waitFor()
   await page.setViewportSize({ width: 390, height: 900 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await page.getByRole('link', { name: '产品库', exact: true }).click()
+  await heading('商品库')
+  const adminLocalCard = page.getByTestId(`product-card-${localCollectionId}`)
+  await adminLocalCard.getByText('本地商品', { exact: true }).waitFor()
+  await page.getByTestId(`product-card-${products[1].rspuId}`).waitFor()
+  assert.equal(await page.getByTestId(`product-card-${products[0].rspuId}`).count(), 0)
+  assert.match(await adminLocalCard.innerText(), /参考价/)
+  await adminLocalCard.getByRole('link').click()
+  await heading(localProduct.name)
+  await page.getByRole('button', { name: `放大${localProduct.name}图片` }).waitFor()
+  assert.equal(await page.getByRole('link', { name: '编辑商品', exact: true }).count(), 0)
   assert.deepEqual(pageErrors, [])
   console.log('Workflow E2E passed: navigation, context, filters, pagination, read-only details, legacy redirects, history, retry, empty/error states and responsive layouts.')
 } finally {

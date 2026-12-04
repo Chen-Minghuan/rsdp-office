@@ -1,3 +1,5 @@
+2026-12-04 [CAT-016 管理员统一商品库](tasks/CAT-016-local-overlap-and-quotation.md#系统管理员的统一商品库) 顶部产品库合并管理员可读的各工作区本地商品和公共目录，按 RSDP 确认关系在分页前排除同款公共版。前端构建、模拟 UI 和目录专项 60 项通过。Java 全量有一项可在基线复现的收藏模糊搜索断言失败。
+
 2026-12-04 [INTEG-003 系统管理员商品管理](tasks/INTEG-003-office-product-review.md#office-系统管理员查看本地商品) Office 管理员可按工作区只读查看本地商品、规格、图片及 Excel 批次的 RSDP 投递回执。前端构建、模拟 UI 回归、Java 全量和隔离 PostgreSQL 权限专项通过。
 
 2026-12-04 [CAT-005 商品图片展示](tasks/CAT-005-product-image-gallery.md) 商品详情的悬停放大框从 210px 扩为最大 300px，随视口缩放并保留边缘留白。前端构建、预览几何测试与模拟 API 浏览器回归通过。

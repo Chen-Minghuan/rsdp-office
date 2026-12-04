@@ -30,6 +30,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class ProductCatalogBrowseServiceTest {
+    private static final LocalCatalogReader.Scope WORKSPACE_SCOPE = new LocalCatalogReader.Scope("WORKSPACE", false);
     private final CurrentUserService users = mock(CurrentUserService.class);
     private final LocalCatalogReader local = mock(LocalCatalogReader.class);
     private final SharedCatalogService visibility = mock(SharedCatalogService.class);
@@ -71,9 +72,36 @@ class ProductCatalogBrowseServiceTest {
     }
 
     @Test
+    void systemAdminSeesOfficeProductsAndOnlyUnmatchedPublicProductsInTheSameCatalog() {
+        var admin = new OfficeUser();
+        admin.setIsSystemAdmin(true);
+        when(users.currentUser()).thenReturn(admin);
+        when(visibility.canViewSharedCatalog(admin)).thenReturn(true);
+        var scope = LocalCatalogReader.Scope.forUser(admin);
+        var officeProduct = new CatalogItem("local-0", 1, "Office 茶几", "TB", "F01", "MODEL-1", "IMG-1", new BigDecimal("418"), false);
+        when(local.browseCounts(scope, "", "", "")).thenReturn(new LocalCatalogReader.Counts(1, 1));
+        when(local.browseRows(scope, "", "", "", 0, 1)).thenReturn(List.of(officeProduct));
+        when(local.categories(scope)).thenReturn(List.of("TB"));
+        when(local.colors(scope)).thenReturn(List.of("胡桃色"));
+        when(local.suggestions(scope, "茶几", "", "", 8)).thenReturn(List.of("Office 茶几"));
+        when(links.hiddenRspuIds()).thenReturn(Set.of("shared-0"));
+        when(rsdp.listSharedCatalogForBrowse()).thenReturn(List.of(sharedRow(0), sharedRow(1)));
+
+        var result = service.page(1, 2, "", "", "", new CatalogProductPageRequest(), "");
+
+        assertThat(result.localTotal()).isEqualTo(1);
+        assertThat(result.catalogTotal()).isEqualTo(2);
+        assertThat(result.canManageLocal()).isFalse();
+        assertThat(result.rows().getFirst().local()).isEqualTo(officeProduct);
+        assertThat(result.rows().get(1).shared().getRspuId()).isEqualTo("shared-1");
+        assertThat(service.facets("").localCategories()).containsExactly("TB");
+        assertThat(service.suggestions("茶几", "", "", 8)).containsExactly("Office 茶几");
+    }
+
+    @Test
     void plainCatalogCountsOnlyActiveProductsAcrossKeywordSearches() {
         seedLocal(0);
-        when(local.browseCounts("WORKSPACE", "会议", "", "")).thenReturn(new LocalCatalogReader.Counts(0, 0));
+        when(local.browseCounts(WORKSPACE_SCOPE, "会议", "", "")).thenReturn(new LocalCatalogReader.Counts(0, 0));
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);
         var first = sharedRow(0);
         var second = sharedRow(1);
@@ -96,8 +124,8 @@ class ProductCatalogBrowseServiceTest {
     @Test
     void closingPublicCatalogLeavesLocalRowsAndFacetsWithoutCallingRsdp() {
         seedLocal(2);
-        when(local.categories("WORKSPACE")).thenReturn(List.of("TB"));
-        when(local.colors("WORKSPACE")).thenReturn(List.of("胡桃色"));
+        when(local.categories(WORKSPACE_SCOPE)).thenReturn(List.of("TB"));
+        when(local.colors(WORKSPACE_SCOPE)).thenReturn(List.of("胡桃色"));
 
         var page = service.page(1, 20, "", "", "", new CatalogProductPageRequest(), "");
         assertThat(page.rows()).extracting(row -> row.local().id()).containsExactly("local-0", "local-1");
@@ -275,7 +303,7 @@ class ProductCatalogBrowseServiceTest {
         seedLocal(1);
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);
         when(links.hiddenRspuIds()).thenReturn(Set.of());
-        when(local.browseCounts("WORKSPACE", "会议棹", "", ""))
+        when(local.browseCounts(WORKSPACE_SCOPE, "会议棹", "", ""))
             .thenReturn(new LocalCatalogReader.Counts(1, 1));
         when(rsdp.pageProducts(eq("full"), anyInt(), eq(20), anyString(), eq("active"), isNull()))
             .thenReturn(new CatalogProductPageDto(0, 0, 0, 1, 20, List.of(), CatalogFacetsDto.empty()));
@@ -283,8 +311,8 @@ class ProductCatalogBrowseServiceTest {
         service.page(1, 20, "会议棹", "", "", new CatalogProductPageRequest(), "");
 
         verify(rsdp).pageProducts("full", 1, 20, "会议棹", "active", null);
-        verify(local).browseCounts("WORKSPACE", "会议棹", "", "");
-        verify(local).browseRows("WORKSPACE", "会议棹", "", "", 0L, 1);
+        verify(local).browseCounts(WORKSPACE_SCOPE, "会议棹", "", "");
+        verify(local).browseRows(WORKSPACE_SCOPE, "会议棹", "", "", 0L, 1);
     }
 
     @Test
@@ -292,9 +320,9 @@ class ProductCatalogBrowseServiceTest {
         seedLocal(1);
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);
         when(links.hiddenRspuIds()).thenReturn(Set.of());
-        when(local.browseCounts("WORKSPACE", "会议棹", "", "胡桃色"))
+        when(local.browseCounts(WORKSPACE_SCOPE, "会议棹", "", "胡桃色"))
             .thenReturn(new LocalCatalogReader.Counts(1, 1));
-        when(local.browseRows(eq("WORKSPACE"), eq("会议棹"), eq(""), eq("胡桃色"), anyLong(), anyInt()))
+        when(local.browseRows(eq(WORKSPACE_SCOPE), eq("会议棹"), eq(""), eq("胡桃色"), anyLong(), anyInt()))
             .thenReturn(List.of(new CatalogItem("local-fuzzy", 1, "会议棹", "TB", "", "M", null, null, false)));
         var exact = sharedRow(0);
         exact.setProductName("会议棹");
@@ -318,9 +346,9 @@ class ProductCatalogBrowseServiceTest {
         when(users.currentUser()).thenReturn(user);
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);
         when(links.hiddenRspuIds()).thenReturn(Set.of());
-        when(local.counts("WORKSPACE", "", "", "")).thenReturn(new LocalCatalogReader.Counts(10, 10));
-        when(local.browseCounts("WORKSPACE", "桌", "", "")).thenReturn(new LocalCatalogReader.Counts(10, 3));
-        when(local.browseRows(eq("WORKSPACE"), eq("桌"), eq(""), eq(""), anyLong(), anyInt())).thenAnswer(call -> {
+        when(local.counts(WORKSPACE_SCOPE, "", "", "")).thenReturn(new LocalCatalogReader.Counts(10, 10));
+        when(local.browseCounts(WORKSPACE_SCOPE, "桌", "", "")).thenReturn(new LocalCatalogReader.Counts(10, 3));
+        when(local.browseRows(eq(WORKSPACE_SCOPE), eq("桌"), eq(""), eq(""), anyLong(), anyInt())).thenAnswer(call -> {
             long offset = call.getArgument(4);
             int size = call.getArgument(5);
             return IntStream.range((int) offset, Math.min(3, (int) offset + size)).mapToObj(index ->
@@ -348,11 +376,11 @@ class ProductCatalogBrowseServiceTest {
     @Test
     void suggestionsStayLocalAndClampLimit() {
         seedLocal(1);
-        when(local.suggestions("WORKSPACE", "桌", "", "", 20)).thenReturn(List.of("会议桌"));
+        when(local.suggestions(WORKSPACE_SCOPE, "桌", "", "", 20)).thenReturn(List.of("会议桌"));
 
         assertThat(service.suggestions(" 桌 ", "", "", 100)).containsExactly("会议桌");
         assertThat(service.suggestions("桌", "shared:桌类", "", 8)).isEmpty();
-        verify(local).suggestions("WORKSPACE", "桌", "", "", 20);
+        verify(local).suggestions(WORKSPACE_SCOPE, "桌", "", "", 20);
     }
 
     private void seedLocal(int count) {
@@ -360,15 +388,15 @@ class ProductCatalogBrowseServiceTest {
         user.setWorkspaceId("WORKSPACE");
         user.setRole("USER");
         when(users.currentUser()).thenReturn(user);
-        when(local.counts("WORKSPACE", "", "", "")).thenReturn(new LocalCatalogReader.Counts(count, count));
+        when(local.counts(WORKSPACE_SCOPE, "", "", "")).thenReturn(new LocalCatalogReader.Counts(count, count));
         when(local.rows(eq("WORKSPACE"), eq(""), eq(""), eq(""), anyLong(), anyInt())).thenAnswer(call -> {
             long offset = call.getArgument(4);
             int size = call.getArgument(5);
             return IntStream.range((int) offset, (int) offset + size).mapToObj(index ->
                 new CatalogItem("local-" + index, 1, "本地商品", "TB", "", "MODEL-" + index, null, null, false)).toList();
         });
-        when(local.browseCounts("WORKSPACE", "", "", "")).thenReturn(new LocalCatalogReader.Counts(count, count));
-        when(local.browseRows(eq("WORKSPACE"), eq(""), eq(""), eq(""), anyLong(), anyInt())).thenAnswer(call -> {
+        when(local.browseCounts(WORKSPACE_SCOPE, "", "", "")).thenReturn(new LocalCatalogReader.Counts(count, count));
+        when(local.browseRows(eq(WORKSPACE_SCOPE), eq(""), eq(""), eq(""), anyLong(), anyInt())).thenAnswer(call -> {
             long offset = call.getArgument(4);
             int size = call.getArgument(5);
             return IntStream.range((int) offset, (int) offset + size).mapToObj(index ->
