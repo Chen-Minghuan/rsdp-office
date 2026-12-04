@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import type { CatalogBrowseFacets, CatalogBrowseRow, CatalogFacets, CatalogProductFilters, ImportedProduct } from '~/types/imported-products'
 import type { CatalogSelectionSlot } from '~/utils/catalogSelection'
-import { matchCatalogCategoryOption } from '~/utils/catalogSelection'
+import { groupSelectionCandidates, formatScore } from '~/utils/catalogRecommendationSelection'
 import { cloneProductFilters, countProductFilters, emptyProductFilters, FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
 import { localCatalogProduct } from '~/utils/localCatalogProduct'
+import { catalogProductPath } from '~/utils/catalogProductReference'
 
 const api = useOfficeApi()
 const workspace = useWorkspaceStore()
@@ -90,10 +91,8 @@ const {
   loadError: selectionLoadError,
   slots: selectionSlots,
   activeSlot: selectionActiveSlot,
-  category: selectionCategory,
   ensureCanvas: ensureSelectionCanvas,
   productLinkQuery,
-  setCategoryFilter,
   selectSlot: selectSelectionSlot,
   backToScheme,
 } = useCatalogSelection()
@@ -130,50 +129,110 @@ const categories = computed(() => [
   ...(catalogFacets.value?.sharedCategories ?? []).map(label => ({ value: 'shared:' + label, label })),
 ].sort((a, b) => a.label.localeCompare(b.label, 'zh-CN')))
 const colors = computed(() => [...(catalogFacets.value?.colors ?? [])].sort((a, b) => a.localeCompare(b, 'zh-CN')))
-function selectionCategoryOption(requested: string) {
-  return matchCatalogCategoryOption(requested, categories.value)
+
+/** 选品上下文：复用框式推荐 `module-recommendations`，按 RSPU 聚合。 */
+const selectionRecommendation = ref<import('~/types/moduleRecommendation').ModuleRecommendation | null>(null)
+const selectionLoading = ref(false)
+const selectionError = ref('')
+let selectionRequest = 0
+const selectionGroups = computed(() => groupSelectionCandidates(selectionRecommendation.value))
+
+/** 当前是否处于「框式推荐视图」。点底部槽位时进入；用户改搜索/分类/颜色/智能搜款即退出到普通浏览。 */
+const selectionRecommendationMode = ref(false)
+
+async function loadSelectionRecommendations(slot: CatalogSelectionSlot) {
+  const ticket = ++selectionRequest
+  const floorId = selectionFloorIdSnapshot.value
+  const moduleId = slot.items[0]?.id
+  const zoneId = slot.items[0]?.zoneId
+  if (!floorId || !moduleId || !zoneId) return
+  selectionLoading.value = true
+  selectionError.value = ''
+  selectionRecommendation.value = null
+  try {
+    // 与框式推荐一致：先把草稿落到服务端再按已保存画布核验推荐。
+    await saveSelectionDraft(floorId)
+    if (ticket !== selectionRequest) return
+    const result = await api.recommendModule({
+      zoneId,
+      moduleId,
+      canvasRevision: storeCanvasRevisionSnapshot(),
+      allowRotation: true,
+    }, floorId)
+    if (ticket !== selectionRequest) return
+    selectionRecommendation.value = result
+    selectionRecommendationMode.value = true
+  } catch (failure) {
+    if (ticket !== selectionRequest) return
+    selectionError.value = (failure as { data?: { message?: string }; message?: string })?.data?.message
+      || (failure instanceof Error ? failure.message : '加载适配推荐失败')
+  } finally {
+    if (ticket === selectionRequest) selectionLoading.value = false
+  }
 }
 
-const selectionCategoryFallback = ref('')
-function applySelectionFilters(requested = selectionCategory.value, fallbackLabel = requested) {
-  const option = requested ? selectionCategoryOption(requested) : null
-  category.value = option?.value || ''
-  search.value = ''
-  submittedSearch.value = ''
-  clearSmartSearch()
-  selectionCategoryFallback.value = requested && !option ? fallbackLabel : ''
-}
+// 通过 useCatalogSelection 取楼层和 store 修订号。
+const officeStore = useOfficeStore()
+const workspaceStore = useWorkspaceStore()
+const saveSelectionDraft = useRecommendationDraft()
+const selectionFloorIdSnapshot = computed(() => workspaceStore.currentFloorId || officeStore.workspaceId)
+const storeCanvasRevisionSnapshot = () => officeStore.canvasRevision
 
 const selectionSlotKey = computed(() => selectionActiveSlot.value?.key || '')
 let appliedSelectionSlot = ''
-watch([categories, selectionSlotKey, selectionActive], () => {
-  if (!selectionActive.value) {
+let appliedSelectionScope = ''
+watch([selectionSlotKey, selectionActive, selectionReady, localOnly], ([key, active, ready, local]) => {
+  if (!active) {
     appliedSelectionSlot = ''
-    selectionCategoryFallback.value = ''
+    appliedSelectionScope = ''
+    selectionRecommendation.value = null
+    selectionRecommendationMode.value = false
+    selectionError.value = ''
+    selectionRequest++
     return
   }
-  // 分类以 URL 为准：从产品选型进入时 URL 已带槽位品类；用户清空后不再从槽位恢复。
-  if (!selectionSlotKey.value) {
-    if (appliedSelectionSlot) return
-    applySelectionFilters()
-    if (catalogFacets.value) appliedSelectionSlot = 'query'
-    return
+  if (!ready || !key) return
+  const scope = `${key}|${local ? 'local' : 'shared'}`
+  if (appliedSelectionSlot === key && appliedSelectionScope === scope) return
+  appliedSelectionSlot = key
+  appliedSelectionScope = scope
+  const slot = selectionActiveSlot.value
+  // 槽位首次进入或公共库开关变化时重新拉取；用户主动退出推荐视图后不再自动重新进入。
+  if (slot && (selectionRecommendationMode.value || !selectionRecommendation.value)) {
+    void loadSelectionRecommendations(slot)
   }
-  if (appliedSelectionSlot === selectionSlotKey.value) return
-  applySelectionFilters()
-  if (catalogFacets.value) appliedSelectionSlot = selectionSlotKey.value
 }, { immediate: true })
 
-function syncCategoryFilter() {
-  if (!selectionActive.value) return
-  void setCategoryFilter(category.value)
-}
-
-/** 单击槽位立即切换筛选，同时把目标写回 URL 供详情页继续选品。 */
+/** 单击底部槽位：进入「框式推荐视图」，展示该家具适配的商品；用户随后可以自由用搜索/分类继续浏览。 */
 function handleSelectionSlot(slot: CatalogSelectionSlot) {
   appliedSelectionSlot = slot.key
-  applySelectionFilters(slot.category || '', slot.label)
+  appliedSelectionScope = `${slot.key}|${localOnly.value ? 'local' : 'shared'}`
+  // 清空搜索/分类/颜色，避免残留的浏览条件影响推荐视图。
+  search.value = ''
+  submittedSearch.value = ''
+  category.value = ''
+  color.value = ''
+  clearSmartSearch()
+  pendingFilters = null
+  appliedFilters.value = emptyProductFilters()
   void selectSelectionSlot(slot)
+  void loadSelectionRecommendations(slot)
+}
+
+/** 选品卡片链接：携带 selectFor/zoneId/targetIds，让详情页继续沿用框式推荐上下文。 */
+function selectionCardLink(rspuId: string) {
+  const path = catalogProductPath(rspuId)
+  const [pathname, search] = path.split('?')
+  const base = Object.fromEntries(new URLSearchParams(search || ''))
+  return { path: pathname, query: { ...base, ...productLinkQuery() } }
+}
+
+/** 用户主动改动浏览条件时退出推荐视图，回到普通商品库。 */
+function exitRecommendationMode() {
+  if (!selectionRecommendationMode.value) return
+  selectionRecommendationMode.value = false
+  selectionRecommendation.value = null
+  selectionRequest++
 }
 
 const filtersApplied = computed(() => !!(submittedSearch.value || category.value || color.value || smartSearch.value) || countProductFilters(appliedFilters.value) > 0)
@@ -197,6 +256,7 @@ function exitSmartSearch() {
 }
 
 async function startSmartSearch(source: string | File) {
+  exitRecommendationMode()
   if (smartPending.value) return
   const id = ++smartRequest
   const scope = smartScope.value
@@ -218,9 +278,11 @@ function submitDescription() {
 }
 
 function submitKeyword() {
+  const wasRecommendation = selectionRecommendationMode.value
+  exitRecommendationMode()
   resetSuggestions()
   const value = search.value.trim()
-  const refresh = submittedSearch.value === value && currentPage.value === 1
+  const refresh = wasRecommendation || (submittedSearch.value === value && currentPage.value === 1)
   submittedSearch.value = value
   currentPage.value = 1
   pageInput.value = 1
@@ -328,7 +390,10 @@ watch(search, (value) => {
 }, { flush: 'sync' })
 watch(advancedCount, () => { if (advancedCount.value > 0) resetSuggestions() })
 watch(descriptionMode, value => { if (value) resetSuggestions() })
-watch([category, color], () => closeSuggestions())
+watch([category, color], () => {
+  closeSuggestions()
+  exitRecommendationMode()
+})
 watch(smartScope, () => { clearSmartSearch() }, { flush: 'sync' })
 watch(currentPage, value => {
   pageInput.value = value
@@ -339,6 +404,8 @@ watch([effectiveKeyword, searchId, category, color, pageSize], () => {
   pageInput.value = 1
 }, { flush: 'sync' })
 watch([effectiveKeyword, searchId, category, color, pageSize, currentPage, catalogStatusReady, localOnly], () => {
+  // 推荐视图下，slot 切换会清空 category/color，这里不再触发普通商品库加载。
+  if (selectionRecommendationMode.value) return
   void loadProducts()
   void loadFacets()
 })
@@ -359,6 +426,7 @@ onBeforeUnmount(() => { listRequest++; facetRequest++; statusRequest++; smartReq
 
 async function loadProducts() {
   if (!catalogStatusReady.value) return
+  if (selectionRecommendationMode.value) return
   const request = ++listRequest
   const filters = pendingFilters ?? appliedFilters.value
   const isCandidate = pendingFilters !== null
@@ -393,6 +461,7 @@ async function loadProducts() {
 }
 
 function changeFilters(next: CatalogProductFilters) {
+  exitRecommendationMode()
   pendingFilters = next
   pageInput.value = 1
   if (currentPage.value !== 1) {
@@ -457,6 +526,7 @@ function currentFacetKey() {
 
 async function loadFacets(force: boolean | Event = false) {
   if (!catalogStatusReady.value) return
+  if (selectionRecommendationMode.value) return
   const key = currentFacetKey()
   if (force !== true && (facetLoading.value && loadingFacetKey === key
     || loadedFacetKey === key && catalogFacets.value && !catalogFacets.value.sharedUnavailable)) return
@@ -543,6 +613,8 @@ async function toggleWorkspaceSharedCatalog() {
 }
 
 function resetFilters() {
+  const wasRecommendation = selectionRecommendationMode.value
+  exitRecommendationMode()
   const queryChanged = !!searchId.value || submittedSearch.value !== '' || category.value !== '' || color.value !== ''
   clearSmartSearch()
   description.value = ''
@@ -551,8 +623,7 @@ function resetFilters() {
   category.value = ''
   color.value = ''
   pendingFilters = emptyProductFilters()
-  syncCategoryFilter()
-  if (!queryChanged) void changeFilters(emptyProductFilters())
+  if (!queryChanged || wasRecommendation) void changeFilters(emptyProductFilters())
 }
 
 function goToPage(value = pageInput.value) {
@@ -747,12 +818,18 @@ onMounted(loadCatalogContext)
       <span v-if="favoriteStatusError" class="text-red-800">收藏状态加载失败 <button type="button" class="font-semibold underline" @click="loadFavoriteProductIds">重试</button></span>
       <span v-if="projectFavoriteStatusError" class="text-red-800">项目收藏状态加载失败 <button type="button" class="font-semibold underline" @click="loadProjectFavoriteProductIds()">重试</button></span>
     </div>
-    <p v-if="selectionCategoryFallback" role="status" data-testid="catalog-selection-category-fallback"
-      class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
-      没有匹配到「{{ selectionCategoryFallback }}」对应的商品品类，已显示当前可浏览的商品。可手动选择分类或搜索商品。
+    <p v-if="selectionRecommendationMode && selectionActiveSlot" role="status" data-testid="catalog-selection-hint"
+      class="rounded-lg border border-bronze/40 bg-bronze/5 px-3 py-2 text-xs leading-5 text-bronze">
+      正在为「<strong>{{ selectionActiveSlot.label }}</strong>」按品类和尺寸适配推荐。
+      <span v-if="selectionRecommendation" class="ml-2 text-muted">候选 {{ selectionGroups.length }} 个商品 · 匹配规格 {{ selectionRecommendation.candidates.length }} 条 · 目标品类 {{ selectionRecommendation.targetCategory || '未识别' }}</span>
+      <button type="button" class="ml-3 font-semibold underline" data-testid="catalog-selection-exit" @click="exitRecommendationMode(); resetFilters()">退出推荐，浏览全库</button>
+    </p>
+    <p v-else-if="selectionActive && selectionActiveSlot" role="status" data-testid="catalog-selection-context"
+      class="rounded-lg border border-line bg-bg px-3 py-2 text-xs leading-5 text-muted">
+      选品目标：「<strong class="text-ink">{{ selectionActiveSlot.label }}</strong>」。点底部槽位切换家具；也可用搜索、分类浏览全库后在详情页选品。
     </p>
 
-    <p v-if="sharedUnavailable && !listError && !isLoading" role="status" class="text-sm text-amber-800">
+    <p v-if="sharedUnavailable && !listError && !isLoading && !selectionRecommendationMode" role="status" class="text-sm text-amber-800">
       公共库暂时无法加载，当前显示本地商品。
     </p>
     <div class="catalog-split" :class="{ 'advanced-open': advancedOpen }" :style="{ '--collection-width': `${collectionWidth}px` }">
@@ -788,7 +865,7 @@ onMounted(loadCatalogContext)
           </div>
           <label class="grid min-w-0 gap-1 text-xs font-medium text-neutral-700">
             产品分类
-            <select v-model="category" aria-label="筛选产品分类" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" @change="syncCategoryFilter" :disabled="!statsAvailable || !catalogTotal">
+            <select v-model="category" aria-label="筛选产品分类" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" :disabled="!statsAvailable || !catalogTotal">
               <option value="">全部分类</option>
               <option v-for="value in categories" :key="value.value" :value="value.value">{{ value.label }}</option>
             </select>
@@ -828,6 +905,58 @@ onMounted(loadCatalogContext)
           {{ facetError }} <button type="button" class="underline" @click="loadFacets">重试</button>
         </p>
 
+        <template v-if="selectionRecommendationMode">
+          <div v-if="selectionLoading" class="py-3" role="status" aria-label="正在加载适配推荐">
+            <div class="sr-only">正在读取框式推荐…</div>
+            <ProductCatalogGrid aria-hidden="true">
+              <li v-for="card in 10" :key="card" class="min-w-0 animate-pulse border border-neutral-200">
+                <div class="aspect-square bg-neutral-100" />
+                <div class="space-y-2 p-3"><div class="h-4 w-3/4 bg-neutral-100" /><div class="h-3 w-1/2 bg-neutral-100" /></div>
+              </li>
+            </ProductCatalogGrid>
+          </div>
+          <div v-else-if="selectionError" role="alert" class="grid min-h-[240px] place-items-center border border-red-100 bg-red-50 p-6 text-center text-sm text-red-800">
+            <div>
+              <p class="font-semibold">适配推荐加载失败</p>
+              <p class="mt-2 text-xs">{{ selectionError }}</p>
+              <button type="button" class="mt-3 border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700" @click="selectionActiveSlot && loadSelectionRecommendations(selectionActiveSlot)">重试</button>
+            </div>
+          </div>
+          <div v-else-if="!selectionGroups.length" class="grid min-h-[240px] place-items-center border border-line bg-white p-6 text-center text-sm text-muted">
+            <div>
+              <p class="font-semibold text-ink">暂无适配的商品</p>
+              <p class="mt-2 text-xs">框式推荐未返回当前家具的适配规格。可回产品选型调整家具尺寸或品类后重新进入。</p>
+            </div>
+          </div>
+          <ProductCatalogGrid v-else>
+            <li v-for="group in selectionGroups" :key="group.rspuId" class="catalog-card group relative flex min-w-0 flex-col border border-neutral-300 bg-white">
+              <NuxtLink :to="selectionCardLink(group.rspuId)" class="flex h-full min-w-0 flex-col outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                :aria-label="`查看${group.product.productName}详情`"
+                :data-testid="`product-card-${group.rspuId}`">
+                <div class="relative aspect-square border-b border-neutral-100 bg-white">
+                  <ProductImagePreview v-if="group.product.primaryImageUrl" :src="group.product.primaryImageUrl" alt="" size="small" />
+                  <div v-else class="grid h-full place-items-center px-3 text-center text-xs text-neutral-500">暂无商品图片</div>
+                </div>
+                <div class="flex flex-1 flex-col gap-1 px-2.5 py-2">
+                  <span class="line-clamp-2 wrap-break-word text-sm font-semibold leading-5 group-hover:text-accent-ink" :title="group.product.productName || ''">{{ group.product.productName }}</span>
+                  <div class="mt-auto space-y-1 text-[11px] leading-4">
+                    <p class="font-semibold text-bronze">
+                      适配度 {{ formatScore(group.bestScore) }}<span v-if="group.best.matchReason" class="ml-1 text-muted">· {{ group.best.matchReason }}</span>
+                    </p>
+                    <p class="text-muted">
+                      {{ group.candidates.length }} 个适配规格 · {{ Math.floor(group.best.fitRatio * 100) }}% 贴合
+                    </p>
+                    <p v-if="group.product.retailPrice != null" class="text-sm font-semibold text-accent-ink tabular-nums">
+                      ¥ {{ group.product.retailPrice.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }}
+                    </p>
+                    <p v-else class="text-muted">价格待定</p>
+                  </div>
+                </div>
+              </NuxtLink>
+            </li>
+          </ProductCatalogGrid>
+        </template>
+        <template v-else>
         <div v-if="isLoading" class="py-3" role="status" aria-label="正在加载商品">
           <div class="sr-only">加载商品数据中…</div>
           <ProductCatalogGrid aria-hidden="true">
@@ -901,6 +1030,7 @@ onMounted(loadCatalogContext)
             </div>
           </div>
         </div>
+        </template>
       </section>
       <ProductAdvancedFilterDialog :open="advancedOpen" :filters="appliedFilters" :facets="facets"
         :top="drawerTop"
