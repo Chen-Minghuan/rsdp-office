@@ -222,7 +222,7 @@ try {
   assert.equal((await state()).objects.find(object => object.id === 'F-SOFT').w, 600, '越界时保留原家具尺寸')
   await sizeDialog.locator('input').first().fill('600')
   await sizeDialog.locator('input').nth(1).fill('400')
-  await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
+  await sizeDialog.locator('input').nth(1).press('Enter')
   await sizeDialog.waitFor({ state: 'detached', timeout: 5000 })
   await page.locator('p[role="status"]').filter({ hasText: '已调整尺寸；请复核' }).waitFor()
   const resized = (await state()).objects.find(object => object.id === 'F-SOFT')
@@ -233,11 +233,11 @@ try {
   })
   await canvas().locator('[data-id="F-SOFT"]').waitFor({ state: 'detached', timeout: 5000 })
 
-  // 未修改尺寸时只提示无变化，不写回几何，也不显示更新数量
+  // 未修改尺寸时按 Enter 只提示无变化，不写回几何，也不显示更新数量
   const beforeUnchanged = (await state()).objects.find(object => object.id === 'F-L3')
   await page.locator('[data-id="F-L3"]').click({ button: 'right' })
   await sizeDialog.waitFor()
-  await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
+  await page.keyboard.press('Enter')
   await sizeDialog.waitFor({ state: 'detached', timeout: 5000 })
   await page.locator('p[role="status"]').filter({ hasText: '尺寸未变化，无需更新' }).waitFor()
   assert.deepEqual((await state()).objects.find(object => object.id === 'F-L3'), beforeUnchanged)
