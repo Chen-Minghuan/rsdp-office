@@ -146,7 +146,23 @@ const viewRotation = ref(0)
 const showDimensions = ref(true)
 const snapEnabled = ref(true)
 const showUnderlay = ref(true)
-const boardRef = ref<{ fitBoard: () => void; rotateView: (degrees: number) => void; zoomBy: (factor: number) => void; setZoomPercent: (percent: number) => void; zoomPercent: number } | null>(null)
+const defaultUnderlayOpacity = 0.15
+const underlayOpacity = ref(defaultUnderlayOpacity)
+const showOutline = ref(true)
+const showOriginal = ref(false)
+const floorPlanImageUrl = computed(() => {
+  const plan = store.floorPlan
+  return sameOriginAssetUrl(plan?.previewUrl || plan?.referenceImageUrl || plan?.imageUrl || '')
+})
+const boardRef = ref<{
+  fitBoard: () => void
+  rotateView: (degrees: number) => void
+  zoomBy: (factor: number) => void
+  setZoomPercent: (percent: number) => void
+  zoomPercent: number
+  operationFeedback: { text: string; rotationFailed: boolean; warning: boolean }
+} | null>(null)
+const canvasFeedback = computed(() => boardRef.value?.operationFeedback)
 const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
 function resetFavoriteFilter() {
   favoriteFilter.value = false
@@ -188,8 +204,14 @@ watch(tool, value => {
 })
 
 const mode = computed<'overview' | 'design'>(() => store.canvasMode)
-/** 离开设计画布（含浏览器后退）时清除临时平移状态，避免拖动高亮残留。 */
-watch(mode, value => { if (value !== 'design') temporaryPanning.value = false })
+/** 离开设计画布时重置临时平移和本次画布的图层设置。 */
+watch(mode, value => {
+  if (value === 'design') return
+  temporaryPanning.value = false
+  underlayOpacity.value = defaultUnderlayOpacity
+  showOutline.value = true
+  showOriginal.value = false
+})
 
 // Sync URL query -> store (browser back/forward, direct links)
 watch([() => route.query, () => store.initialized, () => workspace.loading], ([q, initialized]) => {
@@ -344,12 +366,17 @@ watch(() => store.canEnterLayout, (confirmed) => {
       <button type="button" :disabled="!canEditScheme || schemeBusy || !store.apiReady || !canClear" @click="clearScheme">清空选品</button>
       <p v-if="schemeError || schemeMessage" class="scheme-feedback" :role="schemeError ? 'alert' : 'status'">{{ schemeError || schemeMessage }}</p>
     </header>
-    <div class="flex-1 min-h-0 flex" :class="{ 'scheme-body': isProductScheme }" :inert="schemeBusy || undefined">
+    <div class="flex-1 min-h-0" :class="{ 'scheme-body': isProductScheme, flex: !isProductScheme }" :inert="schemeBusy || undefined">
       <div class="flex-1 min-w-0 flex flex-col overflow-hidden border-y border-r border-line bg-white" :class="{ 'scheme-board': isProductScheme }">
         <OfficeCanvasToolbar
           v-model:tool="tool"
           v-model:show-dimensions="showDimensions"
+          v-model:show-underlay="showUnderlay"
+          v-model:underlay-opacity="underlayOpacity"
+          v-model:show-outline="showOutline"
+          v-model:show-original="showOriginal"
           v-model:snap-enabled="snapEnabled"
+          :has-drawing-underlay="!!floorPlanImageUrl"
           :view-rotation="viewRotation"
           :mode="mode"
           :preview-in-footer="isProductScheme"
@@ -365,8 +392,21 @@ watch(() => store.canEnterLayout, (confirmed) => {
           @white-model="showWhiteModel = true"
           @rotate="boardRef?.rotateView($event)"
         />
+        <div data-testid="canvas-operation-status" class="pointer-events-none relative z-[25] h-0 flex-none">
+          <p class="absolute inset-x-3 top-1 flex justify-center"
+            :role="canvasFeedback?.rotationFailed ? 'alert' : 'status'" :data-testid="canvasFeedback?.rotationFailed ? 'rotate-commit-problem' : undefined">
+            <span v-if="canvasFeedback?.text" class="max-w-full rounded border bg-white px-2 py-1 text-center text-[11px] leading-4 shadow-sm"
+              :class="canvasFeedback.warning ? 'border-red-200 text-red-700' : 'border-line text-muted'">{{ canvasFeedback.text }}</span>
+          </p>
+        </div>
         <p v-if="sizeMessage" role="status" class="mx-3 mt-2 flex-none border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>
-        <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:show-underlay="showUnderlay" :show-dimensions="showDimensions" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing" v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :mode="mode" :size-rotation-preview="sizeRotationPreview" v-model:snap-enabled="snapEnabled" :updating-scheme="schemeBusy" @pan-change="temporaryPanning = $event" @edit-furniture="(id, fromGroup) => workflowRef?.openFurniture(id, fromGroup)" @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
+        <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing"
+          v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled"
+          :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
+          :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
+          :updating-scheme="schemeBusy" @pan-change="temporaryPanning = $event"
+          @edit-furniture="(id, fromGroup) => workflowRef?.openFurniture(id, fromGroup)"
+          @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
         <OfficeCanvasFurnitureStrip v-if="mode === 'design' && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)" />
         <div v-if="isProductScheme" class="scheme-board-footer">
           <span v-if="inspectedProduct"><strong>{{ inspectedProduct.name }}</strong> · {{ inspectedProduct.variant }} · {{ inspectedPrice > 0 ? money(inspectedPrice) : '待报价' }}</span>
@@ -380,7 +420,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
         </div>
         <div v-else class="h-12 flex-none border-t border-line flex items-center justify-between px-4 text-xs bg-white">
           <div class="text-muted">当前空间：{{ store.zones.find(zone => zone.id === store.designZoneId)?.name || '未选择' }}</div>
-          <button type="button" class="bg-bronze px-4 py-2 text-xs font-semibold text-white hover:bg-bronze-dark" @click="store.setCanvasMode('overview')">完成当前空间</button>
+          <button data-testid="complete-current-space" type="button" class="bg-bronze px-4 py-2 text-xs font-semibold text-white hover:bg-bronze-dark" @click="store.setCanvasMode('overview')">完成当前空间</button>
         </div>
       </div>
       <OfficeCanvasDesignWorkflowSidebar ref="workflowRef" v-model:selected-id="selectedId" v-model:reference-editing="referenceEditing"
@@ -410,21 +450,20 @@ watch(() => store.canEnterLayout, (confirmed) => {
           <OfficeCanvasSchemeFavoritesPanel v-else v-model:section="favoriteSection" @filter-recommendations="applyFavoriteFilter" />
         </template>
       </OfficeCanvasDesignWorkflowSidebar>
+      <footer v-if="isProductScheme" class="scheme-output" :inert="schemeBusy || undefined">
+        <div class="scheme-styles" aria-label="效果图风格">
+          <button v-for="style in renderStyles" :key="style" type="button" :aria-pressed="style === renderStyle" @click="renderStyle = style">{{ style }}</button>
+        </div>
+        <button type="button" :disabled="!schemeRoom" @click="showWhiteModel = true">3D 白模</button>
+        <button v-if="canEditScheme" type="button" @click="openRenderPreview()">AI 效果图</button>
+        <button v-if="canEditScheme && currentConfirmation" class="scheme-generate" type="button" @click="openRenderPreview(undefined, true)">生成方案效果图</button>
+        <NuxtLink v-else-if="canEditScheme" class="scheme-generate" :to="proposalRoute">去项目清单确认</NuxtLink>
+        <button type="button" @click="openRenderPreview(undefined, true)">生成记录</button>
+        <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.style + '效果图'" @click="openRenderPreview(image.previewId, true)">
+          <img :src="renderFiles.imageUrl(image.imageUrl)" :alt="image.style" :class="{ 'opacity-50': image.stale }">
+        </button>
+      </footer>
     </div>
-
-    <footer v-if="isProductScheme" class="scheme-output" :inert="schemeBusy || undefined">
-      <div class="scheme-styles" aria-label="效果图风格">
-        <button v-for="style in renderStyles" :key="style" type="button" :aria-pressed="style === renderStyle" @click="renderStyle = style">{{ style }}</button>
-      </div>
-      <button type="button" :disabled="!schemeRoom" @click="showWhiteModel = true">3D 白模</button>
-      <button v-if="canEditScheme" type="button" @click="openRenderPreview()">AI 效果图</button>
-      <button v-if="canEditScheme && currentConfirmation" class="scheme-generate" type="button" @click="openRenderPreview(undefined, true)">生成方案效果图</button>
-      <NuxtLink v-else-if="canEditScheme" class="scheme-generate" :to="proposalRoute">去项目清单确认</NuxtLink>
-      <button type="button" @click="openRenderPreview(undefined, true)">生成记录</button>
-      <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.style + '效果图'" @click="openRenderPreview(image.previewId, true)">
-        <img :src="renderFiles.imageUrl(image.imageUrl)" :alt="image.style" :class="{ 'opacity-50': image.stale }">
-      </button>
-    </footer>
 
     <OfficeCanvasRenderPreviewDialog v-model:show="showRenderPreview" :formal="renderFormal" :can-generate="canEditScheme"
       :confirmation-id="renderFormal && canEditScheme ? currentConfirmation : undefined" :initial-style="isProductScheme ? renderStyle : undefined" :initial-preview-id="selectedRenderId" />
@@ -560,7 +599,24 @@ watch(() => store.canEnterLayout, (confirmed) => {
   margin-right: auto;
 }
 
+.scheme-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.scheme-body > :deep([data-testid=design-workflow-sidebar]) {
+  grid-column: 2;
+  grid-row: 1 / -1;
+}
+
+.scheme-body > .scheme-output {
+  grid-column: 1;
+  grid-row: 2;
+}
+
 .scheme-output {
+  flex: none;
   border-top: 0;
 }
 
@@ -576,6 +632,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
 
 @media (max-width: 1100px) {
   .scheme-body {
+    display: flex;
     flex-direction: column;
     overflow: auto;
   }

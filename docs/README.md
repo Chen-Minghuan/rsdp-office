@@ -17,7 +17,7 @@
 | [款式推荐加载与本地运行恢复](tasks/PERF-003-recommendation-loading.md) | 运行 JAR 隔离、画布重复保存合并及超时重试 |
 | [楼层加载与商品目录并行](tasks/PERF-004-canvas-catalog-loading.md) | 画布先显示、目录失败重试、楼层隔离和首屏实测 |
 | [Office 角色、主号名额与授权设计](tasks/TENANT-004-office-role-model.md) | 表关系、20 个主号上限、主号逐人授权和存量迁移 |
-| [开发规范与流程](development.md) | 开始任务、实现、验证和交付如何执行 |
+| [开发规范与流程](development.md) | 开始任务、实现、验证和交付如何执行，分支、提交、PR 与合并约定见 [Git 协作规范](development.md#9-git-协作规范) |
 | [进度表](status.md) | 当前实现到哪里，差距是什么，下一项做什么 |
 | [Qwen 图片/PDF 配置](vision-configuration.md) | 后端密钥、模型、地域地址、PDF 页码及识别边界 |
 | [提示词 A/B/C/D 实验](tasks/RENDER-012-prompt-ab-experiment.md) | 完整/精简提示词、平面图贡献与 Prompt Extend 的对照实验 |
@@ -48,6 +48,11 @@
 | [商品主档统一](tasks/INTEG-001-product-master-integration.md) | 商品主档归 rsdp、工厂可见性（放行/黑名单）、office 只读投影（跨仓库方案） |
 | [伟豪商品接入](tasks/INTEG-002-weihao-catalog.md) | 主库写入、录入来源、权限、Excel 批次与试点验收 |
 | [Office 本地商品录入与 RSDP 逐商品审核](tasks/INTEG-003-office-product-review.md) | 本地商品表、自动推送、按录入批次生成审核单和逐商品入库 |
+| [商品导入批量跳过已有型号](tasks/CAT-018-import-existing-models.md) | 重复型号集中展示、新商品继续导入、保存复核与新增额度 |
+| [商品材质补充与 AI 建议](tasks/CAT-019-import-material-suggestions.md) | 缺材质状态、当前商品提示、原表与图片估计及人工采纳 |
+| [缺材质商品批量识别](tasks/CAT-020-batch-material-review.md) | 整份文件一键识别、进度、部分失败重试与统一采用 |
+| [材质原表优先与规格证据核对](tasks/CAT-022-material-evidence.md) | 原表优先、规格与图片对应、等价名称归一及不确定项待核对 |
+| [品类识别后后台核对资料](tasks/CAT-021-category-material-review.md) | 品类优先、材质自动识别、异步编辑保护与一次确认导入 |
 | [RSDP 商品图片向量](tasks/CAT-013-product-image-vectors.md) | 商品图库的索引回填、持续同步、覆盖统计和验证记录 |
 | [Office 商品库智能搜款](tasks/CAT-014-office-semantic-search.md) | 文搜、图搜、筛选顺序及目录权限 |
 | [Office 本地商品向量](tasks/CAT-015-office-local-product-vectors.md) | 工作区私有图片索引、存量回填和搜款 |
@@ -97,6 +102,8 @@
 | [空间复核提示规则](tasks/FLOW-002-advisory-space-review.md) | 已被 FLOW-004 取代；未知比例/无效轮廓拦截结论保留 |
 | [方案确认服务端购物车数量复核](tasks/FLOW-006-server-proposal-cart-validation.md) | 方案确认时服务端逐空间复核画布家具、购物车数量及选品关联 |
 | [产品方案和确认效果图](tasks/FLOW-007-product-scheme.md) | 商品组合、房间 Plan A/B、楼层确认与效果图快照 |
+| [产品选型入口路由与预览工具归位](tasks/FLOW-008-product-scheme-routing.md) | 统一进入产品选型、预览 footer、概念/正式效果图与 grid 工作区布局 |
+| [商品库底部选品栏](tasks/CAT-013-catalog-selection-tray.md) | 产品选型到商品详情的选品动线、槽位粒度与价格展示 |
 | [工装空间核对工作台](tasks/GEOM-003-space-review-workbench.md) | 原图贴合、毫米编辑、图层对照与进入排版前的复核门禁；本轮实现和模拟验证 |
 | [空间首期文档调整](tasks/DOC-002-spatial-canvas-first-phase.md) | PDF/PNG 识别、画布编辑与保存确认的首期范围和调整证据 |
 | [Spatial 系统架构](../Spatial_Canvas_Engine_空间解析编辑与无限画布系统架构设计_V1.1.md) | PDF/PNG 如何成为可校准、可编辑的无限画布空间 |
@@ -128,13 +135,13 @@ pnpm dev --port 3001
 
 ## 页面与流程
 
-顶部导航为「项目工作台、产品库、空间设计、产品方案、项目清单」。工作台进入当前项目总览，可返回列表切换项目。创建项目后进入首层上传与识别。侧栏保留项目与楼层树、导入记录和按权限显示的账号操作，窄屏可折叠。
+顶部导航为「项目工作台、产品库、空间设计、产品选型、项目清单」。工作台进入当前项目总览，可返回列表切换项目。创建项目后进入首层上传与识别。侧栏保留项目与楼层树、导入记录和按权限显示的账号操作，窄屏可折叠。
 
 | 步骤 | 页面 | 路由 | 说明 |
 |---|---|---|---|
 | 1 | 项目工作台 | `/workspace/project-bench`、`?view=overview&floorId=…`、`?floorId=…` | 分别进入项目列表、当前楼层总览和图纸识别。CAD/PDF/PNG 仍逐层上传，PDF 可选页 |
 | 2 | 空间设计 | `/canvas?floorId=…` | 空间核对、毫米编辑、比例校准、空间模板及排版入口 |
-| 3 | 产品方案 | `/canvas?mode=design&view=products&floorId=…&zoneId=…` | 通过复核门禁后复用设计画布，已确认排版打开款式推荐，其余打开产品选型 |
+| 3 | 产品选型 | `/canvas?mode=design&view=products&floorId=…&zoneId=…` | 通过复核门禁后复用设计画布，已确认排版打开款式推荐，其余打开产品选型 |
 | 4 | 项目清单 | `/proposal?floorId=…` | 查看当前楼层的家具配置、数量与报价，核对选品后确认方案 |
 
 旧上传地址 `/` 会跳转到项目工作台的上传界面，保留链接中的楼层 ID。空间总览与布局选品共用 `pages/canvas.vue`，通过 `mode` 查询参数切换工作模式。旧 `/spatial-canvas` 地址转到 `/canvas`。
@@ -240,6 +247,15 @@ pnpm e2e:workflows
 
 覆盖模块切换、设计上下文恢复、商品搜索/筛选/分页/详情、模板下载、导入确认/部分失败/跳过/请求重试、本地历史、错误/空状态和窄屏布局。截图保存于 `screenshots/workflows/`。
 工作流脚本已迁移到新筛选契约与后端分页 mock，完整回归通过。另有筛选专项 `pnpm e2e:product-filters`（拦截 API），覆盖弹层草稿/取消、标签单删、快捷下拉同步、确定失败保留与重试、过期响应、refresh 参数与移动端弹层布局。空间核对由专项与隔离冒烟独立验证。
+
+产品选型布局与底部选品栏专项（先执行 `pnpm build`，脚本自动启动独立生产预览并拦截 API）：
+
+```bash
+pnpm e2e:product-scheme
+pnpm e2e:catalog-selection
+```
+
+前者覆盖桌面 grid、排版操作双列、窄屏 footer 可达及概念/正式效果图等流程；后者覆盖选品上下文、分组/补选/替换、缓存价格优先和快照回退。两者均不替代真实后端、商品源或业务验收。
 
 如未安装 Playwright 浏览器，可设置 `PLAYWRIGHT_EXECUTABLE_PATH` 为本机 Chrome/Chromium 可执行文件路径。`BASE_URL` 和 `OUT_DIR` 可覆盖测试地址与截图目录。
 

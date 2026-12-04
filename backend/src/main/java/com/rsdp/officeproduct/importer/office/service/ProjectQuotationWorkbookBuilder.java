@@ -53,10 +53,14 @@ public class ProjectQuotationWorkbookBuilder {
             headerStyle.setAlignment(HorizontalAlignment.CENTER);
             CellStyle textStyle = style(workbook, true, false);
             textStyle.setWrapText(true);
+            var dataFormat = workbook.createDataFormat();
+            short quoteFormat = dataFormat.getFormat("MARGIN".equals(quotation.getPricingMode()) ? "#,##0.0#" : "#,##0.00");
+            CellStyle costStyle = style(workbook, true, false);
+            costStyle.setDataFormat(dataFormat.getFormat("#,##0.00"));
             CellStyle amountStyle = style(workbook, true, false);
-            amountStyle.setDataFormat(workbook.createDataFormat().getFormat("#,##0.00"));
+            amountStyle.setDataFormat(quoteFormat);
             CellStyle totalStyle = style(workbook, true, true);
-            totalStyle.setDataFormat(workbook.createDataFormat().getFormat("#,##0.00"));
+            totalStyle.setDataFormat(quoteFormat);
 
             Row title = row(sheet, 0, 26);
             Cell titleCell = title.createCell(0);
@@ -90,7 +94,7 @@ public class ProjectQuotationWorkbookBuilder {
                 cell(row, 1, line.getFloorName() + " / " + line.getZoneName(), textStyle);
                 cell(row, 2, line.getVariant() == null ? "—" : line.getVariant(), textStyle);
                 cell(row, 3, line.getQty(), textStyle);
-                if (showCost) amount(row, 4, line.getFactoryPrice(), amountStyle);
+                if (showCost) amount(row, 4, line.getFactoryPrice(), costStyle);
                 amount(row, amountColumn - 1, line.getUnitPrice(), amountStyle);
                 amount(row, amountColumn, line.getSubtotal(), amountStyle);
             }

@@ -4,11 +4,13 @@ import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationRecordDto;
 import com.rsdp.officeproduct.importer.office.dto.QuotationFeeDto;
 import com.rsdp.officeproduct.importer.office.dto.QuotationRecordLineDto;
 import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -41,6 +43,26 @@ class ProjectQuotationWorkbookBuilderTest {
             assertEquals("加急费", sheet.getRow(8).getCell(0).getStringCellValue());
             assertEquals(650, sheet.getRow(11).getCell(6).getNumericCellValue());
             assertEquals(CellType.NUMERIC, sheet.getRow(11).getCell(6).getCellType());
+        }
+    }
+
+    @Test
+    void marginWorkbookShowsNewAmountsToTenthsAndPreservesHistoricalCents() throws Exception {
+        var quotation = new ProjectQuotationRecordDto();
+        quotation.setProjectName("测试项目");
+        quotation.setPricingMode("MARGIN");
+        quotation.setPricingValue(new BigDecimal("0.35"));
+        quotation.setGoodsTotal(new BigDecimal("1193.92"));
+        quotation.setTotalAmount(new BigDecimal("1193.92"));
+        quotation.getLines().add(line("现行报价", null, "298.50", "597.00"));
+        quotation.getLines().add(line("历史报价", null, "298.46", "596.92"));
+        byte[] bytes = new ProjectQuotationWorkbookBuilder().build(quotation);
+
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new java.io.ByteArrayInputStream(bytes))) {
+            var sheet = workbook.getSheet("项目报价");
+            var formatter = new DataFormatter(Locale.US);
+            assertEquals("597.0", formatter.formatCellValue(sheet.getRow(5).getCell(6)));
+            assertEquals("596.92", formatter.formatCellValue(sheet.getRow(6).getCell(6)));
         }
     }
 

@@ -1,6 +1,6 @@
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
 import type { LayoutReferenceMark } from '~/types/layoutPlanning'
-import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ConfirmQuotationRequest } from '~/types/office'
+import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
 import { FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
@@ -11,7 +11,7 @@ import type {
   LocalProductInput, LocalProductCatalogItem, LocalProductDetail, LocalProductWorkbookPreview,
   LocalProductImportDetail, LocalProductImportRecord,
   LocalProductCapacity,
-  WorkbookCategoryItem, WorkbookFieldColumns, WorkbookMappingSelection,
+  WorkbookCategoryItem, WorkbookFieldColumns, WorkbookMappingSelection, WorkbookMaterialSuggestion,
 } from '~/types/local-products'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8082'
@@ -379,10 +379,21 @@ export function useOfficeApi() {
     return await request<ProjectQuotationRecord>('POST', `/api/v1/office/projects/${projectId}/quotation/confirm`, payload)
   }
 
-  /** 导出当前编辑稿；业务错误可能以 JSON 返回，不能误保存为 Excel。 */
-  async function exportProjectQuotation(projectId: string, payload: ConfirmQuotationRequest): Promise<Blob> {
-    const blob = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${projectId}/quotation/export`), {
-      method: 'POST', body: payload, credentials: 'include', responseType: 'blob',
+  /** 核对草稿是否已与最近一次确认报价完全一致；只读，不落库。 */
+  async function matchProjectQuotation(projectId: string, payload: ConfirmQuotationRequest): Promise<ProjectQuotationMatch> {
+    return await request<ProjectQuotationMatch>(
+      'POST',
+      `/api/v1/office/projects/${projectId}/quotation/confirmed-match`,
+      payload,
+      undefined,
+      15_000,
+    )
+  }
+
+  async function exportQuotation(path: string, draft?: ConfirmQuotationRequest): Promise<Blob> {
+    const blob = await $fetch<Blob>(apiUrl(path), {
+      ...(draft ? { method: 'POST', body: draft } : {}),
+      credentials: 'include', responseType: 'blob',
     })
     if (blob.type.includes('application/json')) {
       const result = JSON.parse(await blob.text()) as ApiResponse<unknown>
@@ -391,15 +402,16 @@ export function useOfficeApi() {
     return blob
   }
 
-  async function exportLatestProjectQuotation(projectId: string): Promise<Blob> {
-    const blob = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${encodeURIComponent(projectId)}/quotation/latest/export`), {
-      credentials: 'include', responseType: 'blob',
-    })
-    if (blob.type.includes('application/json')) {
-      const result = JSON.parse(await blob.text()) as ApiResponse<unknown>
-      throw new Error(result.message || '报价导出失败')
-    }
-    return blob
+  function exportProjectQuotation(projectId: string, draft: ConfirmQuotationRequest): Promise<Blob> {
+    return exportQuotation(`/api/v1/office/projects/${encodeURIComponent(projectId)}/quotation/export`, draft)
+  }
+
+  function exportConfirmedProjectQuotation(projectId: string, quotationId: string): Promise<Blob> {
+    return exportQuotation(`/api/v1/office/projects/${encodeURIComponent(projectId)}/quotation/${encodeURIComponent(quotationId)}/export`)
+  }
+
+  function exportLatestProjectQuotation(projectId: string): Promise<Blob> {
+    return exportQuotation(`/api/v1/office/projects/${encodeURIComponent(projectId)}/quotation/latest/export`)
   }
 
   /** 最近一次确认的报价单；没有确认记录时返回 null。 */
@@ -607,8 +619,8 @@ export function useOfficeApi() {
   }
   const getLocalProductImport = (id: string) =>
     request<LocalProductImportDetail>('GET', `${localProductsPath}/imports/${encodeURIComponent(id)}`)
-  const saveLocalProducts = (batchId: string, products: LocalProductInput[], previewId?: string | null) => request<{ id: string, name: string, revision: number }[]>(
-    'POST', localProductsPath, { batchId, products, previewId })
+  const saveLocalProducts = (batchId: string, products: LocalProductInput[], previewId?: string | null, skipExisting = false) => request<{ id: string, name: string, revision: number }[]>(
+    'POST', localProductsPath, { batchId, products, previewId, skipExisting })
   const localProductImagePath = (id: string) => `${localProductsPath}/images/${encodeURIComponent(id)}`
   const workbookPreviewImageUrl = (id: string, key: string) => apiUrl(`${localProductsPath}/excel-preview/${encodeURIComponent(id)}/images/${encodeURIComponent(key)}`)
   const localProductTemplateUrl = () => apiUrl(`${localProductsPath}/excel-template`)
@@ -621,6 +633,10 @@ export function useOfficeApi() {
     'POST', `${localProductsPath}/excel-category-suggestions`, { candidates, products })
   const suggestWorkbookMaterials = (descriptions: string[]) => request<Record<number, string>>(
     'POST', `${localProductsPath}/excel-material-suggestions`, { descriptions })
+  const suggestWorkbookProductMaterial = (product: {
+    previewId?: string | null, name: string, factoryModel: string, description?: string, imageKey?: string | null,
+    categoryCode?: string, variantName?: string, sizeText?: string, color?: string, materialText?: string | null,
+  }) => request<WorkbookMaterialSuggestion>('POST', `${localProductsPath}/excel-product-material-suggestion`, product)
 
   async function previewLocalProductWorkbook(file: File, mapping?: WorkbookMappingSelection) {
     const form = new FormData()
@@ -644,7 +660,12 @@ export function useOfficeApi() {
 
   /** 工作区级公共库开关（仅经销商主号）。 */
   async function setWorkspaceSharedCatalog(enabled: boolean): Promise<SharedCatalogStatus> {
-    return await request<SharedCatalogStatus>('PUT', '/api/v1/office/workspace/shared-catalog', { enabled })
+    const office = useOfficeStore()
+    const { storageScope } = useAuth()
+    const scope = storageScope.value
+    const status = await request<SharedCatalogStatus>('PUT', '/api/v1/office/workspace/shared-catalog', { enabled })
+    if (scope === storageScope.value) void office.refreshProductCatalog()
+    return status
   }
 
   async function getProduct(rspuId: string): Promise<ProductDetail> {
@@ -687,7 +708,9 @@ export function useOfficeApi() {
     exportProposal,
       previewProjectQuotation,
     confirmProjectQuotation,
+    matchProjectQuotation,
     exportProjectQuotation,
+    exportConfirmedProjectQuotation,
     exportLatestProjectQuotation,
     latestProjectQuotation,
     latestProjectQuotationRecord,
@@ -738,6 +761,7 @@ export function useOfficeApi() {
     suggestWorkbookFields,
     suggestWorkbookCategories,
     suggestWorkbookMaterials,
+    suggestWorkbookProductMaterial,
     createWorkspaceUser,
     getSharedCatalogStatus,
     setWorkspaceSharedCatalog,

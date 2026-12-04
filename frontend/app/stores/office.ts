@@ -440,6 +440,12 @@ export const useOfficeStore = defineStore('office', {
       }
     },
 
+    refreshProductCatalog() {
+      catalogRequests.delete(this)
+      this.$patch({ products: [], catalogStatus: 'idle' })
+      return this.loadProductCatalog()
+    },
+
     async activateFloor(workspaceId: string) {
       if (this.workspaceId === workspaceId && this.initialized) return
       this.saveLocal()
@@ -671,15 +677,6 @@ export const useOfficeStore = defineStore('office', {
           })
         }
       })
-    },
-
-    updateZoneType(id: string, zoneType: ZoneObject['zoneType']) {
-      const stayInDesign = this.canvasMode === 'design' && this.designZoneId === id
-      this.updateObject(id, { zoneType } as Partial<ZoneObject>)
-      if (stayInDesign && this.canEnterLayout) {
-        this.canvasMode = 'design'
-        this.designZoneId = id
-      }
     },
 
     deleteObject(id: string) {

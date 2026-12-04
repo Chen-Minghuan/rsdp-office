@@ -182,7 +182,18 @@ Office 私有商品图片使用本库的 `office_product_image_embedding`。保�
 
 Office Excel 预览中的规格沿用 `referencePrice`。模板提供「参考价（元）」列。供应商表结合连续的中英文表头判断价格用途，唯一的通用价格列可在明确区分出厂价时自动取用。含义不明时可用 `REFERENCE_PRICE` 自定义选列。供应商预览 `variantEvidence[].referencePriceCell` 返回可空的原表定位。金额沿用规格保存接口的校验和权限。
 
+供应商预览材质按「原表材质列 → 当前规格说明 → 当前规格图片文字 → 有证据的视觉部分」处理。原表合并材质仅在实际合并区域读取，不向其他行下填。`variantEvidence` 保留 materialText、imageKeys 和 specificationCell；说明内带规格名/尺寸的分句按当前规格过滤。等价名称在 Office 材质模块归一，MDF 与中纤板归为中密度纤维板，不将木皮或颗粒板归为实木；原文仍保留在证据中。
+
+材质识别提示词独立位于 `backend/src/main/resources/prompts/products/workbook-material-recognition.txt`，通过 `PromptResources` 从 classpath 以 UTF-8 读取并随 JAR 打包；缺失或空白时明确失败。商品服务只组织输入、调用链及证据校验，不内嵌提示词。
+
+`POST /api/v1/office/local-products/excel-product-material-suggestion` 追加当前品类、规格名、尺寸、颜色及原材质列。后端先单独提取说明文字，再在无文字材质结果时回退图片；每词须有可核对证据、当前规格归属及高置信度，文字类证据要求原文连续引用。SOURCE_TEXT/IMAGE_TEXT/IMAGE_ESTIMATE/UNKNOWN 分开记录，新增 requiresReview 表达组成不完整或仍不确定；原表材质未注明时有图片即进入 AI 图片链路，文字步骤失败也不截断图片回退；模型有高置信度证据且主要材质大类完整时可自动补入并进入可导入，不再因纯视觉一律待核对。具体供应基材仍不能仅凭图像确认。前端多规格无行级绑定时不使用同款首图推断所有变体。接口权限和图片预览归属仍由后端检查。
+
+品类确认后材质自动后台核对，最多两个规格请求并行，不锁住编辑。原表说明的初步提取即使非空仍核对完整组成；原材质列及手工内容保留。结果回写前检查商品/品类/规格/尺寸/颜色/说明/图片上下文及原字段值/来源，旧结果不能覆盖手工编辑。未知、部分组成、低置信度或证据不支持的结果留在待核对，只有当前预览核对通过商品参与可导入；手工补充后解除。来源简短展示，长依据不展示；无独立建议表格或采用步骤。最终确认才保存，证据和请求键不提交商品接口。服务端商品保存的材质可选字段契约不变。当前实现与验证见 [CAT-022](tasks/CAT-022-material-evidence.md)，交互沿革见 [CAT-021](tasks/CAT-021-category-material-review.md)。
+
+
 Office Excel 导入记录聚合同一预览编号下已提交事务的商品接收回执。源文件名和字节数由上传时记录，同商品和发送回执一起提交。每次分批成功都会更新相应汇总，手工保存不进入导入记录。列表和详情默认仅向录入者开放，工作区主号可读取本工作区的全部记录。
+
+Office Excel 预览新增 `existingModels`，按工作区及绑定供应厂集中核对已有厂内型号，界面展示跳过列表并仅选择新商品。确认导入携带 `skipExisting: true`，服务端在工作区事务锁内再次跳过已存在型号，再计算新增额度；返回值和历史商品数量只含实际新增商品，空结果批次不生成推送负载。跳过策略进入批次幂等摘要，旧请求默认 false，手工新增和编辑沿用重复及版本检查。详见 [CAT-018](tasks/CAT-018-import-existing-models.md)。
 
 `GET /api/v1/office/local-products/capacity` 读取当前会话工作区的 `office_product` 主档数量和上限。新增商品在已有工作区事务锁内、处理批次幂等重放后校验剩余名额。并发保存共用这条校验；编辑已存在的主档无需新增名额。
 
@@ -249,6 +260,12 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 报价主表保存确认总额、版本和有序的 `fees_json`，商品明细表保存确认时的商品信息、数量和价格。行小计和明细统计从保存的明细计算。项目内版本唯一且最多一条当前确认记录，确认事务锁定项目行后分配版本。确认报价时按报价行涉及的楼层逐一要求 `office_proposal_confirmation` 存在当前有效的方案确认快照（缺失或失效即拒绝，2026-11-25，QUOTE-002）；试算与导出不拦截。见 [报价任务与迁移说明](tasks/QUOTE-001-project-quotation.md)、[报价方案确认门禁](tasks/QUOTE-002-quotation-proposal-gate.md)。
 
 2026-11-25 新增只读接口 `GET /api/v1/office/projects/{projectId}/quotation/latest-record`（QUOTE_READ）：返回任意状态最近一条报价记录的 `quotationId`、`status`、`revision` 与 `createdAt`，不含金额与价格；方案确认页在历史楼层小计隐藏且无已确认报价记录时，用它展示最近报价记录的版本和时间。
+
+2026-11-30 新增只读 `POST /api/v1/office/projects/{projectId}/quotation/confirmed-match`：服务端比较当前草稿与项目最新 `CONFIRMED` 报价主表及有序明细快照，匹配时返回 `quotationId/revision/createdAt`，供预览弹窗禁用重复确认并显示该版本。匹配状态不替代正式确认服务端校验；`latest` 仍用于完整回显，`latest-record` 仍用于任意状态历史摘要。
+
+2026-12-01 `confirmed-match` 增加报价行楼层的方案确认来源比较：商品、金额等可见内容相同但方案确认 ID 不同仍按未匹配处理；无报价行楼层的额外来源不参与比较，报价行来源缺失时不匹配。正式确认的当前方案门禁和版本分配不变。
+
+2026-12-02 报价核对与正式确认共用楼层方案校验。草稿来源缺失、失效或已换版时，核对响应返回 `proposalError`，弹窗提示重新试算。`POST .../quotation/export` 下载草稿且不生成版本。`GET .../quotation/{quotationId}/export` 导出已确认版本的持久化金额。毛利率报价金额统一按 `HALF_UP` 计算到角，历史报价按原金额导出。
 
 ### 5.3 房间方案和楼层确认（FLOW-007）
 
