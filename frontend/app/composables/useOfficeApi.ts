@@ -14,6 +14,31 @@ import type {
   WorkbookCategoryItem, WorkbookFieldColumns, WorkbookMappingSelection, WorkbookMaterialSuggestion,
 } from '~/types/local-products'
 
+export interface L2AssetJob {
+  productId: string
+  status: 'pending' | 'running' | 'pipeline_valid' | 'approved' | 'rejected' | 'failed' | string
+  message?: string
+  updatedAt?: string
+}
+
+export interface L2AssetPreview {
+  productId: string
+  key: string
+  url?: string
+  unit?: 'mm' | 'm'
+  nativeSizeMm?: { widthMm: number; depthMm: number; heightMm: number }
+  frameKey?: string
+  materialKey?: string
+  status: string
+  visualReviewStatus?: 'unreviewed' | 'approved'
+  visualReviewedBy?: string
+  visualReviewedAt?: string
+  generatedAt?: string
+  previews?: { top?: string; front?: string; side?: string; perspective?: string }
+  params?: Record<string, unknown>
+  qc?: { silhouetteIou?: number; silhouetteIouTop?: number; footprintErrorMm?: number; checkedAt?: string }
+}
+
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8082'
 
 interface ApiResponse<T> {
@@ -678,6 +703,30 @@ export function useOfficeApi() {
       `/api/v1/products/${encodeURIComponent(rspuId)}/local-replacements${query}`)
   }
 
+  /** 缺失 L2 资产时入队生成（后端单线程跑 Blender，幂等）。 */
+  async function enqueueL2Asset(productId: string): Promise<L2AssetJob> {
+    return await request<L2AssetJob>('POST', `/api/v1/office/l2-assets/${encodeURIComponent(productId)}`)
+  }
+
+  async function l2AssetStatuses(productIds: string[]): Promise<L2AssetJob[]> {
+    return await request<L2AssetJob[]>('GET', `/api/v1/office/l2-assets?productIds=${encodeURIComponent(productIds.join(','))}`)
+  }
+
+  async function l2AssetPreview(productId: string): Promise<L2AssetPreview> {
+    const preview = await request<L2AssetPreview>('GET', `/api/v1/office/l2-assets/${encodeURIComponent(productId)}/preview`)
+    const absolute = (url?: string) => url?.startsWith('/') ? `${API_BASE}${url}` : url
+    return {
+      ...preview,
+      url: absolute(preview.url),
+      previews: preview.previews ? {
+        top: absolute(preview.previews.top),
+        front: absolute(preview.previews.front),
+        side: absolute(preview.previews.side),
+        perspective: absolute(preview.previews.perspective),
+      } : undefined,
+    }
+  }
+
   return {
     recognizeLayoutReference,
     layoutReferenceSource,
@@ -701,6 +750,9 @@ export function useOfficeApi() {
     deleteCartItem,
     clearCart,
     loadProducts,
+    enqueueL2Asset,
+    l2AssetStatuses,
+    l2AssetPreview,
     recommendModule,
     recommendModuleStyles,
     getFloorReferenceImage,

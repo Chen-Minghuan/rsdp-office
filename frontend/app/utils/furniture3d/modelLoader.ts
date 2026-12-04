@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { sameOriginAssetUrl } from '~/utils/apiBase'
 
 /**
  * GLB 模型加载与缓存（RENDER-004 P2）。
@@ -7,17 +8,19 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
  */
 
 const loader = new GLTFLoader()
+loader.withCredentials = true
 const cache = new Map<string, Promise<THREE.Group>>()
 
 /** 加载（含缓存）。同一个 url 并发/重复调用共享同一个 Promise。 */
 export function loadFurnitureModel(url: string): Promise<THREE.Group> {
-  let pending = cache.get(url)
+  const resolvedUrl = sameOriginAssetUrl(url)
+  let pending = cache.get(resolvedUrl)
   if (!pending) {
     pending = new Promise((resolve, reject) => {
-      loader.load(url, gltf => resolve(gltf.scene), undefined, reject)
+      loader.load(resolvedUrl, gltf => resolve(gltf.scene), undefined, reject)
     })
-    cache.set(url, pending)
-    pending.catch(() => cache.delete(url)) // 失败不缓存，允许重试
+    cache.set(resolvedUrl, pending)
+    pending.catch(() => cache.delete(resolvedUrl)) // 失败不缓存，允许重试
   }
   return pending.then(scene => scene.clone(true))
 }

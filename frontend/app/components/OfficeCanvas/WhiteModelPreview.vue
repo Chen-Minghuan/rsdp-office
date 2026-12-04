@@ -3,21 +3,25 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import type { FurnitureObject } from '~/types/office'
-import { buildWhiteModelScene, facilityKindLabel, obstacleKindLabel, WHITE_MODEL_FLOOR_THICKNESS_MM, WHITE_MODEL_WALL_HEIGHT_MM, type WhiteModelScene } from '~/utils/whiteModel'
+import { buildWhiteModelScene, facilityKindLabel, obstacleKindLabel, WHITE_MODEL_FLOOR_THICKNESS_MM, WHITE_MODEL_WALL_HEIGHT_MM, whiteModelConsistencyProblem, type WhiteModelScene, type WhiteModelVolume } from '~/utils/whiteModel'
 import { furnitureById } from '~/utils/manualFurniture'
 import { officeFurnitureMoveProblem, officeFurnitureMoveWarning } from '~/utils/officeManualPlacement'
 import { reconcileSelection, shouldStartDrag } from '~/utils/furniture3d/selection'
 import { furnitureKeyboardDelta } from '~/utils/furniture3d/keyboard'
-import { computeModelScale, resolveFurnitureModel } from '~/utils/furniture3d/modelRegistry'
+import { computeModelScale, removeProductModel, resolveFurnitureModel } from '~/utils/furniture3d/modelRegistry'
+import { hasRegisteredL2Asset, registerL2Asset } from '~/utils/furniture3d/l2AssetManifest'
 import { disposeObjectTree, loadFurnitureModel, releaseFurnitureModelCache } from '~/utils/furniture3d/modelLoader'
+import { fitModelToBusinessFootprint } from '~/utils/furniture3d/modelFit'
 import { buildProceduralFurniture, furnitureSeed, setGroupEmissive } from '~/utils/furniture3d/procedural'
 import { buildWindowModel } from '~/utils/furniture3d/windowModel'
 import { buildWallGeometry } from '~/utils/furniture3d/wallGeometry'
+import { setObjectOpacity, shouldMakeWallTransparent } from '~/utils/furniture3d/wallVisibility'
 import { buildDoorModel } from '~/utils/furniture3d/doorModel'
 import { workstationSeatGeometry, type WorkstationSeat } from '~/utils/furniture3d/workstationSeating'
 import { obstacleRing } from '~/utils/spatial/obstacles'
 import { planRoomDecor, roomDecorThemes, type RoomDecorTheme } from '~/utils/furniture3d/roomDecorPlan'
 import { buildRoomDecorMeshes } from '~/utils/furniture3d/roomDecorMeshes'
+import type { L2AssetJob, L2AssetPreview } from '~/composables/useOfficeApi'
 
 /**
  * 交互式 3D 白模（RENDER-003 初版，RENDER-004 升级）。
@@ -38,6 +42,7 @@ const show = defineModel<boolean>('show', { default: false })
 const emit = defineEmits<{ (event: 'ai-render'): void; (event: 'locate', id: string): void }>()
 
 const store = useOfficeStore()
+const api = useOfficeApi()
 
 const activeZoneId = computed(() => props.zoneId || store.designZoneId || '')
 const zone = computed(() => store.zones.find(item => item.id === activeZoneId.value) || null)
@@ -45,6 +50,8 @@ const furniture = computed(() => store.objects.filter(item => item.kind === 'fur
 const ready = computed(() => !!zone.value && zone.value.reviewUnit === 'mm')
 const sceneData = computed<WhiteModelScene | null>(() => zone.value && ready.value ? buildWhiteModelScene(zone.value, furniture.value) : null)
 const sceneKey = computed(() => JSON.stringify(sceneData.value))
+/** 2D→3D 一致性核验结果；正常应为 null，仅异常时落到 DOM 数据属性供回归/排障读取。 */
+const consistencyProblem = computed(() => sceneData.value ? whiteModelConsistencyProblem(sceneData.value, furniture.value) : null)
 const selectedWorkstationSeat = computed(() => sceneData.value?.workstationSeats.find(seat => seat.deskId === selectedId.value))
 
 const host = ref<HTMLDivElement | null>(null)
@@ -54,6 +61,14 @@ const selectedId = ref('')
 const hoverLabel = ref('')
 const notice = ref('')
 const showProductSelector = ref(false)
+const l2Jobs = ref<Record<string, L2AssetJob>>({})
+const l2JobStartedAt = ref<Record<string, number>>({})
+const l2Now = ref(Date.now())
+let l2ClockTimer: number | null = null
+const showL2Preview = ref(false)
+const l2PreviewLoading = ref(false)
+const l2PreviewError = ref('')
+const l2Preview = ref<L2AssetPreview | null>(null)
 const finish = ref<'model' | RoomDecorTheme>('model')
 const photoView = ref<'overview' | 'eye'>('overview')
 const decorated = computed(() => finish.value !== 'model')
@@ -106,6 +121,77 @@ let sun: THREE.DirectionalLight | null = null
 let fill: THREE.DirectionalLight | null = null
 let decorMeshes: ReturnType<typeof buildRoomDecorMeshes> | null = null
 const furnitureMeshes = new Map<string, THREE.Object3D>()
+type FurnitureModelLevel = 'L0' | 'L1' | 'L2'
+const modelLevelById = new Map<string, FurnitureModelLevel>()
+const modelLevelCounts = ref<Record<FurnitureModelLevel, number>>({ L0: 0, L1: 0, L2: 0 })
+function setModelLevel(id: string, level: FurnitureModelLevel) {
+  const old = modelLevelById.get(id)
+  if (old === level) return
+  if (old) modelLevelCounts.value[old]--
+  modelLevelById.set(id, level)
+  modelLevelCounts.value[level]++
+}
+
+const selectedModelStatus = computed(() => {
+  const item = selectedItem.value
+  if (!item) return { code: 'none', label: '', description: '', canPreview: false }
+  void modelLevelCounts.value.L2
+  const level = modelLevelById.get(item.id)
+  const job = item.productId ? l2Jobs.value[item.productId] : undefined
+  if (level === 'L2') {
+    const reviewed = furnitureMeshes.get(item.id)?.userData.visualReviewStatus === 'approved'
+    return reviewed
+      ? { code: 'enabled', label: 'L2 已启用', description: '正在使用人工复核过的商品模型。', canPreview: true }
+      : { code: 'auto', label: 'L2 自动示意 · 待复核', description: '数值检查通过，已自动载入当前场景，可查看四视角。', canPreview: true }
+  }
+  if (job?.status === 'pipeline_valid') return { code: 'generating', label: 'L2 生成中', description: '数值检查已通过，正在载入商品模型。', canPreview: true }
+  if (job?.status === 'rejected' || job?.status === 'failed') return { code: 'failed', label: 'L2 生成失败', description: job.message || '该商品暂未生成可用模型。', canPreview: false }
+  if (item.productId) return { code: 'generating', label: 'L2 生成中', description: job?.status === 'approved' ? '商品模型已批准，正在载入。' : '正在准备或生成商品模型，完成后自动载入；等待期间不显示类别模板。', canPreview: false }
+  return { code: 'l1', label: 'L1 模板', description: '未绑定商品，使用类别示意模型。', canPreview: false }
+})
+
+const activeL2Jobs = computed(() => {
+  const productIds = new Set(furniture.value.map(item => item.productId).filter(Boolean))
+  return Object.values(l2Jobs.value).filter(job => productIds.has(job.productId))
+})
+const generatingL2Jobs = computed(() => activeL2Jobs.value.filter(job => job.status === 'pending' || job.status === 'running'))
+const waitingL2Products = computed(() => {
+  void modelLevelCounts.value.L2
+  return furniture.value.filter(item => {
+    if (!item.productId || modelLevelById.get(item.id) === 'L2') return false
+    const status = item.productId ? l2Jobs.value[item.productId]?.status : undefined
+    return status !== 'failed' && status !== 'rejected'
+  })
+})
+const failedL2Jobs = computed(() => activeL2Jobs.value.filter(job => job.status === 'failed' || job.status === 'rejected'))
+const l2GenerationSeconds = computed(() => {
+  void l2Now.value
+  return Math.max(0, ...generatingL2Jobs.value.map(job => Math.floor((Date.now() - (l2JobStartedAt.value[job.productId] || Date.now())) / 1000)))
+})
+const l2OverviewLabel = computed(() => {
+  if (waitingL2Products.value.length) return '部分商品 L2 生成中'
+  if (activeL2Jobs.value.some(job => job.status === 'pipeline_valid')) return 'L2 自动示意 · 待复核'
+  return `L1 模板 ${modelLevelCounts.value.L0 + modelLevelCounts.value.L1} · L2 已启用 ${modelLevelCounts.value.L2}`
+})
+
+const l2PreviewViews = [
+  { key: 'perspective' as const, label: '斜视图' },
+  { key: 'top' as const, label: '俯视图' },
+  { key: 'front' as const, label: '正视图' },
+  { key: 'side' as const, label: '侧视图' },
+]
+
+async function openL2Preview() {
+  const productId = selectedItem.value?.productId
+  if (!productId) return
+  showL2Preview.value = true
+  l2PreviewLoading.value = true
+  l2PreviewError.value = ''
+  l2Preview.value = null
+  try { l2Preview.value = await api.l2AssetPreview(productId) }
+  catch (failure) { l2PreviewError.value = failure instanceof Error ? failure.message : '读取生成预览失败' }
+  finally { l2PreviewLoading.value = false }
+}
 /** 点击与拖动分离：按下只记录，超过阈值才进入拖动（只读模式不拖动）。 */
 let pointerDown: { x: number; y: number; id: string } | null = null
 let dragging: { id: string; dx: number; dz: number; originX: number; originZ: number } | null = null
@@ -119,10 +205,12 @@ let resizeObserver: ResizeObserver | null = null
 const MATERIALS = {
   /** 地板顶面：init 后挂程序化木地板纹理（世界毫米平铺）；未挂纹理前为纯色降级。 */
   floor: new THREE.MeshStandardMaterial({ color: 0xdcd4c3, roughness: 0.95 }),
+  floorWhite: new THREE.MeshStandardMaterial({ color: 0xe8e6e1, roughness: 0.95 }),
   /** 地板断面（厚度侧面），比顶面深一档以强调楼板边界。 */
   floorSide: new THREE.MeshStandardMaterial({ color: 0xa79b88, roughness: 0.92 }),
   wall: new THREE.MeshStandardMaterial({ color: 0xfaf8f4, roughness: 0.9 }),
   furniture: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }),
+  l2Body: new THREE.MeshStandardMaterial({ color: 0xe8e6e1, roughness: 0.86 }),
   furnitureSelected: new THREE.MeshStandardMaterial({ color: 0xffd9ae, roughness: 0.7 }),
   column: new THREE.MeshStandardMaterial({ color: 0xd8d4cd, roughness: 0.9 }),
   obstacle: new THREE.MeshStandardMaterial({ color: 0xc9c4bc, roughness: 0.9 }),
@@ -133,6 +221,7 @@ const MATERIALS = {
   clearance: new THREE.MeshBasicMaterial({ color: 0xd97757, transparent: true, opacity: 0.18, side: THREE.DoubleSide }),
   contactShadow: new THREE.MeshBasicMaterial({ color: 0x2a2419, transparent: true, opacity: 0.16 }),
   edge: new THREE.LineBasicMaterial({ color: 0x3f3a33 }),
+  modelEdge: new THREE.LineBasicMaterial({ color: 0x77746e, transparent: true, opacity: 0.42 }),
   /** 选中轮廓：醒目描边，独立于家具材质，不写回设计数据。 */
   selectionEdge: new THREE.LineBasicMaterial({ color: 0xc2410c }),
   /** 底部选中标记：跟随家具位置/旋转与实际占地。 */
@@ -255,7 +344,7 @@ function facilityMaterial(color: number) {
 }
 
 function edgeLines(mesh: THREE.Mesh, geometry: THREE.BufferGeometry) {
-  const lines = new THREE.LineSegments(new THREE.EdgesGeometry(geometry), MATERIALS.edge)
+  const lines = new THREE.LineSegments(new THREE.EdgesGeometry(geometry), MATERIALS.edge.clone())
   mesh.add(lines)
 }
 
@@ -267,10 +356,54 @@ function addHitProxy(target: THREE.Object3D, volume: { id: string; label: string
   target.add(proxy)
 }
 
+function addContactShadow(volume: WhiteModelVolume) {
+  if (!root || decorated.value) return
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(volume.w + 90, 15, volume.d + 90), MATERIALS.contactShadow)
+  pad.position.set(C.x(volume.cx), 8, C.z(volume.cy))
+  pad.rotation.y = volume.rotDeg * Math.PI / 180
+  root.add(pad)
+}
+
+function addMonochromeEdges(mesh: THREE.Mesh) {
+  if (mesh.userData.monochromeEdges) return
+  mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 30), MATERIALS.modelEdge.clone()))
+  mesh.userData.monochromeEdges = true
+}
+
+function makeProceduralMonochrome(model: THREE.Object3D) {
+  model.traverse(object => {
+    const mesh = object as THREE.Mesh
+    if (!mesh.isMesh) return
+    for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+      const standard = material as THREE.MeshStandardMaterial
+      standard.color.copy(MATERIALS.l2Body.color)
+      standard.map = null
+      standard.roughness = 0.86
+      standard.metalness = 0
+      standard.emissive.setHex(0)
+      standard.userData.baseEmissive = 0
+      standard.needsUpdate = true
+    }
+    addMonochromeEdges(mesh)
+  })
+}
+
+function prepareLoadedModel(model: THREE.Object3D) {
+  model.traverse(object => {
+    const mesh = object as THREE.Mesh
+    if (!mesh.isMesh) return
+    mesh.castShadow = true
+    mesh.receiveShadow = true
+    mesh.material = MATERIALS.l2Body
+    addMonochromeEdges(mesh)
+  })
+}
+
 function addWorkstationSeat(target: THREE.Object3D, seat: WorkstationSeat) {
   if (seat.existingChairId) return
   const chair = buildProceduralFurniture({ kind: 'chair', w: seat.w, d: seat.d, heightMm: seat.heightMm, seed: furnitureSeed(seat.deskId) })
   if (!chair) return
+  makeProceduralMonochrome(chair)
   // 配椅归属原工位，不生成第二份业务实例；真实模型缩放不改变配椅毫米尺寸。
   const scale = target.scale.x || 1
   chair.scale.setScalar(1 / scale)
@@ -294,13 +427,15 @@ function rebuild() {
   decorMeshes?.texture?.dispose()
   decorMeshes = decorPlan.value ? buildRoomDecorMeshes(decorPlan.value) : null
   furnitureMeshes.clear()
+  modelLevelById.clear()
+  modelLevelCounts.value = { L0: 0, L1: 0, L2: 0 }
   modelToken++
   const data = sceneData.value
 
   // 地板与墙体
-  // ExtrudeGeometry 分组 0=顶/底面、1=侧面 → [木地板, 断面深色]
+  // ExtrudeGeometry 分组 0=顶/底面、1=侧面；原始白模统一白色，装修模式使用主题材质。
   const floorGeo = new THREE.ExtrudeGeometry(polygonShape(data.floor), { depth: WHITE_MODEL_FLOOR_THICKNESS_MM, bevelEnabled: false })
-  const floor = new THREE.Mesh(floorGeo, [decorMeshes?.floor ?? MATERIALS.floor, decorMeshes?.floorEdge ?? MATERIALS.floorSide])
+  const floor = new THREE.Mesh(floorGeo, [decorMeshes?.floor ?? MATERIALS.floorWhite, decorMeshes?.floorEdge ?? MATERIALS.floorSide])
   floor.geometry.rotateX(-Math.PI / 2)
   floor.position.y = -WHITE_MODEL_FLOOR_THICKNESS_MM
   floor.receiveShadow = true
@@ -309,7 +444,7 @@ function rebuild() {
     const length = Math.hypot(wall.b[0] - wall.a[0], wall.b[1] - wall.a[1])
     if (length < 1) continue
     const geo = buildWallGeometry(wall)
-    const mesh = new THREE.Mesh(geo, decorMeshes?.wall ?? MATERIALS.wall)
+    const mesh = new THREE.Mesh(geo, (decorMeshes?.wall ?? MATERIALS.wall).clone())
     mesh.userData.decorWallIndex = wallIndex
     mesh.position.set(C.x(wall.a[0]), 0, C.z(wall.a[1]))
     mesh.rotation.y = Math.atan2(wall.b[1] - wall.a[1], wall.b[0] - wall.a[0])
@@ -320,11 +455,13 @@ function rebuild() {
   }
   for (const window of data.windows) {
     const model = buildWindowModel(window)
+    if (!decorated.value) makeProceduralMonochrome(model)
     model.userData.decorWallIndex = window.wallIndex
     root.add(model)
   }
   for (const door of data.doors) {
     const model = buildDoorModel(door)
+    if (!decorated.value) makeProceduralMonochrome(model)
     model.userData.decorWallIndex = door.wallIndex
     root.add(model)
   }
@@ -366,32 +503,31 @@ function rebuild() {
       // （与墙体 atan2(dy,dx) 同号）；取反会让 90/270° 的异形家具朝向反转。
       mesh.rotation.y = (volume.rotDeg * Math.PI) / 180
       if (!decorated.value) edgeLines(mesh, geo)
-      if (!decorated.value && volume.source === 'furniture') {
-        // 接地阴影板：让白色家具从地板中分离出来
-        const pad = new THREE.Mesh(new THREE.BoxGeometry(volume.w + 90, 15, volume.d + 90), MATERIALS.contactShadow)
-        pad.position.set(C.x(volume.cx), 8, C.z(volume.cy))
-        pad.rotation.y = mesh.rotation.y
-        root!.add(pad)
-      }
     }
-    mesh.userData = { id: volume.id, source: volume.source, label: volume.label, w: volume.w, d: volume.d, h: volume.heightMm }
+    mesh.userData = { id: volume.id, source: volume.source, label: volume.label, w: volume.w, d: volume.d, h: volume.heightMm, level: volume.source === 'furniture' ? 'L0' : undefined }
+    if (volume.source === 'furniture') setModelLevel(volume.id, 'L0')
     root.add(mesh)
     if (volume.source === 'furniture') {
       // 类别示意模型优先于白模方块（真实 GLB 在 upgradeFurnitureModels 中再覆盖）
       const item = furniture.value.find(entry => entry.id === volume.id)
       const kind = item?.moduleSnapshot?.kind || (item?.furnitureTemplateId ? furnitureById.get(item.furnitureTemplateId)?.kind : undefined)
       const referenceL = item && kind && ['l-desk', 'rounded-l-desk'].includes(kind) && data.workstationSeats.some(seat => seat.deskId === item.id) ? workstationSeatGeometry(item, kind) : null
-      const model = kind ? buildProceduralFurniture({ kind, w: volume.w, d: volume.d, heightMm: volume.heightMm, screen: !!item?.furnitureTemplateId?.includes('screen'), mirrorX: item?.mirrorX, seed: furnitureSeed(item?.id), referenceL: referenceL || undefined }) : null
+      const model = !item?.productId && kind ? buildProceduralFurniture({ kind, w: volume.w, d: volume.d, heightMm: volume.heightMm, screen: !!item?.furnitureTemplateId?.includes('screen'), mirrorX: item?.mirrorX, seed: furnitureSeed(item?.id), referenceL: referenceL || undefined }) : null
       if (model) {
+        makeProceduralMonochrome(model)
         model.position.set(C.x(volume.cx), 0, C.z(volume.cy))
         model.rotation.y = mesh.rotation.y
-        model.userData = { ...mesh.userData, procedural: true }
+        model.userData = { ...mesh.userData, procedural: true, level: 'L1' }
+        setModelLevel(volume.id, 'L1')
         root.remove(mesh)
         disposeObjectTree(mesh, sharedMaterials)
         root.add(model)
+        addContactShadow(volume)
         addHitProxy(model, volume, volume.heightMm / 2) // 组原点落地，代理居中到半高
         furnitureMeshes.set(volume.id, model)
       } else {
+        mesh.visible = !item?.productId
+        if (mesh.visible) addContactShadow(volume)
         mesh.castShadow = true
         mesh.receiveShadow = true
         addHitProxy(mesh, volume, 0) // 方块网格原点即中心
@@ -451,7 +587,7 @@ function rebuild() {
   if (floorKey !== framedFloorKey) { frameCamera(data); framedFloorKey = floorKey }
   applyPhotoView()
   syncSelectionVisuals()
-  void upgradeFurnitureModels(data)
+  void upgradeFurnitureModels(data).then(() => ensureL2Assets(data)).catch(() => {})
 }
 
 /** P2：已注册 GLB 模型时替换白模方块；未注册或加载失败保持方块（示意/真实在属性层区分）。 */
@@ -459,7 +595,12 @@ async function upgradeFurnitureModels(data: WhiteModelScene) {
   const token = modelToken
   for (const volume of data.volumes) {
     if (volume.source !== 'furniture') continue
+    if (furnitureMeshes.get(volume.id)?.userData?.level === 'L2') continue
     const item = furniture.value.find(entry => entry.id === volume.id)
+    if (item?.productId && !hasRegisteredL2Asset(item.productId)) {
+      try { registerL2Asset(await api.l2AssetPreview(item.productId)) } catch { /* 尚未生成时由 ensureL2Assets 入队。 */ }
+    }
+    if (token !== modelToken) return
     const resolved = resolveFurnitureModel({ productId: item?.productId }, item?.furnitureTemplateId ? furnitureById.get(item.furnitureTemplateId)?.kind : undefined)
     if (!resolved) continue
     const scaleInfo = computeModelScale(resolved.asset, { widthMm: volume.w, depthMm: volume.d })
@@ -469,20 +610,82 @@ async function upgradeFurnitureModels(data: WhiteModelScene) {
       if (token !== modelToken || !root) continue // 场景已重建或销毁，丢弃过期结果
       const box = furnitureMeshes.get(volume.id)
       if (!box) continue
+      prepareLoadedModel(model)
       model.scale.setScalar(scaleInfo.scale)
       model.position.set(box.position.x, 0, box.position.z) // 锚点约定：底面中心落地
       model.rotation.y = box.rotation.y
-      model.userData = { ...box.userData, schematic: resolved.schematic, modelKey: resolved.asset.key }
+      model.userData = { ...box.userData, schematic: resolved.schematic, modelKey: resolved.asset.key, visualReviewStatus: resolved.asset.visualReviewStatus, level: resolved.level }
+      setModelLevel(volume.id, resolved.level)
+      fitModelToBusinessFootprint(model, volume)
       root.remove(box)
       disposeObjectTree(box, sharedMaterials)
       root.add(model)
+      addContactShadow(volume)
       addHitProxy(model, volume, volume.heightMm / 2)
       const seat = data.workstationSeats.find(seat => seat.deskId === volume.id)
       if (seat && !decorated.value) addWorkstationSeat(model, seat)
       furnitureMeshes.set(volume.id, model)
     } catch {
-      // 模型缺失/加载失败：回退白模方块，不阻断交互
+      if (token !== modelToken) return
+      const box = furnitureMeshes.get(volume.id)
+      if (box) {
+        box.visible = true
+        setModelLevel(volume.id, 'L0')
+      }
+      if (item?.productId) {
+        removeProductModel(item.productId)
+        l2Requested.delete(item.productId)
+        delete l2JobStartedAt.value[item.productId]
+        l2Jobs.value[item.productId] = { productId: item.productId, status: 'failed', message: '模型文件加载失败，已恢复基础白模，可刷新后重试或重新生成。' }
+      }
     }
+  }
+}
+
+const l2Requested = new Set<string>()
+
+function recordL2Job(job: L2AssetJob) {
+  l2Jobs.value[job.productId] = job
+  if ((job.status === 'pending' || job.status === 'running') && !l2JobStartedAt.value[job.productId]) {
+    const serverTime = job.updatedAt ? new Date(job.updatedAt).getTime() : NaN
+    l2JobStartedAt.value[job.productId] = Number.isFinite(serverTime) ? serverTime : Date.now()
+  }
+}
+
+/** 缺失 L2 时按需入队；等待期间不显示 L1，QC 通过后从后端临时目录载入当前场景。 */
+async function ensureL2Assets(data: WhiteModelScene) {
+  const productIds = [...new Set(data.volumes
+    .filter(volume => volume.source === 'furniture')
+    .map(volume => furniture.value.find(item => item.id === volume.id)?.productId)
+    .filter((id): id is string => !!id))]
+  const missing = productIds.filter(id => !hasRegisteredL2Asset(id) && !l2Requested.has(id))
+  if (!missing.length) return
+  missing.forEach(id => {
+    l2Requested.add(id)
+    recordL2Job({ productId: id, status: 'pending' })
+  })
+  const queued = await Promise.all(missing.map(async id => {
+    try { return await api.enqueueL2Asset(id) }
+    catch { return { productId: id, status: 'failed', message: '生成任务提交失败，请检查后端服务。' } as L2AssetJob }
+  }))
+  queued.forEach(recordL2Job)
+  const loaded = new Set<string>()
+  const refreshReady = async (rows: L2AssetJob[]) => {
+    const ready = rows.filter(row => (row.status === 'pipeline_valid' || row.status === 'approved') && !loaded.has(row.productId))
+    if (!ready.length) return
+    ready.forEach(row => loaded.add(row.productId))
+    await upgradeFurnitureModels(data)
+  }
+  await refreshReady(queued)
+  if (!queued.some(row => row.status === 'pending' || row.status === 'running')) return
+  for (let round = 0; round < 36; round++) {
+    await new Promise(resolve => setTimeout(resolve, 5000))
+    if (!show.value) return
+    const rows = await api.l2AssetStatuses(missing).catch(() => [])
+    if (!rows.length) continue
+    rows.forEach(recordL2Job)
+    await refreshReady(rows)
+    if (!rows.some(row => row.status === 'pending' || row.status === 'running')) return
   }
 }
 
@@ -491,8 +694,26 @@ function frameCamera(data: WhiteModelScene) {
   const cx = (data.bounds.minX + data.bounds.maxX) / 2
   const cy = (data.bounds.minY + data.bounds.maxY) / 2
   const span = Math.max(data.bounds.maxX - data.bounds.minX, data.bounds.maxY - data.bounds.minY, 2000)
-  camera.position.set(C.x(cx) + span * 0.55, span * 1.5, C.z(cy) + span * 0.75)
-  controls.target.set(C.x(cx), 0, C.z(cy))
+  const roomHeight = Math.max(2000, ...data.walls.map(wall => wall.heightMm))
+  const target = new THREE.Vector3(C.x(cx), roomHeight * 0.3, C.z(cy))
+  camera.position.set(C.x(cx) + span * 0.65, target.y + span * 1.1, C.z(cy) + span * 0.85)
+  controls.target.copy(target)
+  const projected = new THREE.Vector3()
+  for (let attempt = 0; attempt < 5; attempt++) {
+    camera.lookAt(target)
+    camera.updateMatrixWorld()
+    let reach = 0
+    for (const x of [data.bounds.minX, data.bounds.maxX]) {
+      for (const y of [data.bounds.minY, data.bounds.maxY]) {
+        for (const height of [0, roomHeight]) {
+          projected.set(x, height, C.z(y)).project(camera)
+          reach = Math.max(reach, Math.abs(projected.x), Math.abs(projected.y))
+        }
+      }
+    }
+    if (!Number.isFinite(reach) || Math.abs(reach - 0.78) < 0.04) break
+    camera.position.sub(target).multiplyScalar(reach / 0.78).add(target)
+  }
   controls.update()
   // 平行光跟随空间取景，阴影相机覆盖整个空间
   if (sun) {
@@ -508,6 +729,18 @@ function frameCamera(data: WhiteModelScene) {
     fill.position.set(C.x(cx) - span * 0.6, span * 0.9, C.z(cy) - span * 0.55)
     fill.target.position.set(C.x(cx), 0, C.z(cy))
   }
+}
+
+function updateWallVisibility() {
+  const data = sceneData.value
+  if (!root || !camera || !data) return
+  const center = { x: (data.bounds.minX + data.bounds.maxX) / 2, y: (data.bounds.minY + data.bounds.maxY) / 2 }
+  root.traverse(object => {
+    const index = object.userData.decorWallIndex
+    if (typeof index !== 'number' || !data.walls[index]) return
+    const foreground = shouldMakeWallTransparent(data.walls[index]!, photoView.value, camera!.position, center, controls?.target)
+    setObjectOpacity(object, foreground ? 0.12 : 1)
+  })
 }
 
 function applyPhotoView() {
@@ -542,20 +775,7 @@ function applyPhotoView() {
   }
   controls.update()
   decorMeshes.fixtures.visible = useEye
-  const accent = plan.panel?.wallIndex
-  const centerX = (data.bounds.minX + data.bounds.maxX) / 2
-  const centerY = (data.bounds.minY + data.bounds.maxY) / 2
-  // Hide the foreground walls in the overview so they do not hide the layout.
-  root.traverse(object => {
-    const index = object.userData.decorWallIndex as number | undefined
-    if (index === undefined || !data.walls[index]) return
-    const { a, b } = data.walls[index]
-    const midX = (a[0] + b[0]) / 2, midY = (a[1] + b[1]) / 2
-    const nx = a[1] - b[1], ny = b[0] - a[0]
-    const cameraSide = (camera!.position.x - midX) * nx + (-camera!.position.z - midY) * ny
-    const interiorSide = (centerX - midX) * nx + (centerY - midY) * ny
-    object.visible = useEye || index === accent || cameraSide * interiorSide >= 0
-  })
+  updateWallVisibility()
 }
 
 function changeFinish() {
@@ -565,7 +785,14 @@ function changeFinish() {
   showProductSelector.value = false
   photoView.value = 'overview'
   framedFloorKey = ''
-  if (sun) sun.color.setHex(decorPlan.value ? roomDecorThemes[decorPlan.value.theme].light : 0xfff2e0)
+  const colored = !!decorPlan.value
+  if (renderer) renderer.toneMappingExposure = colored ? 1.06 : 0.92
+  if (scene) scene.environmentIntensity = colored ? 0.42 : 0.35
+  if (sun) {
+    sun.color.setHex(decorPlan.value ? roomDecorThemes[decorPlan.value.theme].light : 0xfff2e0)
+    sun.intensity = colored ? 2.6 : 1.9
+  }
+  if (fill) fill.intensity = colored ? 0.55 : 0.65
   if (ready3d.value) rebuild()
 }
 
@@ -765,6 +992,10 @@ function syncGroundMarker(rebuildGeometry = false) {
 
 async function init() {
   if (!host.value || renderer) return
+  if (l2ClockTimer === null) {
+    l2Now.value = Date.now()
+    l2ClockTimer = window.setInterval(() => { l2Now.value = Date.now() }, 1000)
+  }
   try {
     renderer = new THREE.WebGLRenderer({ antialias: true })
   } catch {
@@ -775,7 +1006,7 @@ async function init() {
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFSoftShadowMap
   renderer.toneMapping = THREE.ACESFilmicToneMapping
-  renderer.toneMappingExposure = 1.06
+  renderer.toneMappingExposure = 0.92
   renderer.domElement.style.display = 'block'
   host.value.appendChild(renderer.domElement)
   scene = new THREE.Scene()
@@ -784,23 +1015,24 @@ async function init() {
   // 环境贴图（程序化 RoomEnvironment，无外部资源）：木纹/金属/织物质感的主要来源
   const pmrem = new THREE.PMREMGenerator(renderer)
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
-  scene.environmentIntensity = 0.42 // 主要提供高光反射；过高会洗白固有色
+  scene.environmentIntensity = 0.35 // 白模避免过曝；装修模式由 changeFinish 调整
   pmrem.dispose()
   camera = new THREE.PerspectiveCamera(45, 1, 10, 200000)
   controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true
   controls.maxPolarAngle = Math.PI / 2 - 0.02
+  controls.addEventListener('change', updateWallVisibility)
 
   scene.add(new THREE.HemisphereLight(0xffffff, 0xcfc8bd, 1.0))
   scene.add(new THREE.AmbientLight(0xffffff, 0.15))
-  sun = new THREE.DirectionalLight(0xfff2e0, 2.6)
+  sun = new THREE.DirectionalLight(0xfff2e0, 1.9)
   sun.castShadow = true
   sun.shadow.mapSize.set(2048, 2048)
   sun.shadow.bias = -0.0004
   scene.add(sun)
   scene.add(sun.target)
   // 冷色补光（不投影）：打开背光面暗部，避免大片死黑，方向在 frameCamera 中与太阳相对
-  fill = new THREE.DirectionalLight(0xdfe6f2, 0.55)
+  fill = new THREE.DirectionalLight(0xdfe6f2, 0.65)
   scene.add(fill)
   scene.add(fill.target)
   root = new THREE.Group()
@@ -853,12 +1085,58 @@ async function init() {
     const rect = renderer.domElement.getBoundingClientRect()
     return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((-v.y + 1) / 2) * rect.height }
   }
+  ;(window as any).__whiteModelFurnitureVisible = (id: string) => furnitureMeshes.get(id)?.visible ?? null
+  ;(window as any).__whiteModelFurnitureOrientation = (id: string) => {
+    const mesh = furnitureMeshes.get(id)
+    if (!mesh) return null
+    const direction = new THREE.Vector3(0, 0, 1).applyQuaternion(mesh.getWorldQuaternion(new THREE.Quaternion()))
+    return { modelKey: mesh.userData.modelKey || '', level: mesh.userData.level || '', rotationY: mesh.rotation.y, forwardX: direction.x, forwardZ: direction.z }
+  }
+  ;(window as any).__whiteModelCamera = () => camera ? { x: camera.position.x, y: camera.position.y, z: camera.position.z, targetX: controls?.target.x, targetY: controls?.target.y, targetZ: controls?.target.z } : null
+  ;(window as any).__whiteModelChairBack = (id: string) => {
+    const mesh = furnitureMeshes.get(id)
+    let back: THREE.Mesh | undefined
+    mesh?.traverse(object => { if (object.name === 'back' && (object as THREE.Mesh).isMesh) back = object as THREE.Mesh })
+    if (!back) return null
+    const position = back.geometry.attributes.position
+    let minY = Infinity, maxY = -Infinity
+    const vertices = []
+    for (let index = 0; index < position.count; index++) {
+      const point = new THREE.Vector3().fromBufferAttribute(position, index).applyMatrix4(back.matrixWorld)
+      minY = Math.min(minY, point.y); maxY = Math.max(maxY, point.y)
+      vertices.push(point)
+    }
+    const meanZ = (top: boolean) => {
+      const points = vertices.filter(point => Math.abs(point.y - (top ? maxY : minY)) < 1)
+      return points.reduce((sum, point) => sum + point.z, 0) / points.length
+    }
+    return { bottomY: minY, topY: maxY, bottomZ: meanZ(false), topZ: meanZ(true) }
+  }
+  ;(window as any).__whiteModelWallOpacities = () => {
+    const result: Record<number, number[]> = {}
+    root?.traverse(object => {
+      const index = object.userData.decorWallIndex
+      if (typeof index !== 'number') return
+      const material = (object as THREE.Mesh).material
+      for (const item of Array.isArray(material) ? material : material ? [material] : []) {
+        if (item.visible) (result[index] ||= []).push(item.opacity)
+      }
+    })
+    return result
+  }
   ready3d.value = true
   rebuild()
 }
 
 function dispose() {
   delete (window as any).__whiteModelProject
+  delete (window as any).__whiteModelFurnitureVisible
+  delete (window as any).__whiteModelFurnitureOrientation
+  delete (window as any).__whiteModelCamera
+  delete (window as any).__whiteModelChairBack
+  delete (window as any).__whiteModelWallOpacities
+  if (l2ClockTimer !== null) window.clearInterval(l2ClockTimer)
+  l2ClockTimer = null
   modelToken++
   resizeObserver?.disconnect()
   resizeObserver = null
@@ -890,7 +1168,7 @@ watch(show, async value => {
 watch(sceneKey, () => { if (ready3d.value) rebuild() })
 watch(finish, changeFinish)
 watch(photoView, applyPhotoView)
-watch(selectedId, () => syncSelectionVisuals())
+watch(selectedId, () => { showL2Preview.value = false; syncSelectionVisuals() })
 // 家具被删除或切换空间后清理选中，属性不串到其他空间
 watch(() => furniture.value.map(item => item.id).join(','), ids => {
   selectedId.value = reconcileSelection(selectedId.value, ids ? ids.split(',') : [])
@@ -928,7 +1206,11 @@ const legend = [
       :data-doors="sceneData?.doors.length ?? 0"
       :data-openings="sceneData?.walls.reduce((sum, wall) => sum + (wall.openings?.length ?? 0), 0) ?? 0"
       :data-facilities="sceneData?.facilities.length ?? 0"
-      :data-walls="sceneData?.walls.length ?? 0">
+      :data-walls="sceneData?.walls.length ?? 0"
+      :data-model-l0="modelLevelCounts.L0"
+      :data-model-l1="modelLevelCounts.L1"
+      :data-model-l2="modelLevelCounts.L2"
+      :data-consistency="consistencyProblem || undefined">
       <header class="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-line bg-white px-4 py-2.5">
         <div>
           <h2 class="text-sm font-bold">3D 空间预览 · {{ zone?.name || '当前空间' }}<span v-if="readonly" class="ml-2 text-[10px] font-normal text-muted">只读</span></h2>
@@ -954,6 +1236,23 @@ const legend = [
         <div ref="host" class="relative min-w-0 flex-1 cursor-grab active:cursor-grabbing" data-testid="white-model-viewport">
           <div v-if="!ready" class="absolute inset-0 z-10 grid place-items-center bg-[#faf8f5] text-sm text-muted">请先完成图纸比例校准（毫米）后再预览 3D 场景</div>
           <div v-else-if="initError" class="absolute inset-0 z-10 grid place-items-center bg-[#faf8f5] text-sm text-red-700">{{ initError }}</div>
+          <div v-if="ready && waitingL2Products.length" class="absolute inset-0 z-[8] grid place-items-center bg-[#faf8f5]/95" data-testid="l2-generation-wait">
+            <div class="flex max-w-sm flex-col items-center px-6 text-center">
+              <span class="mb-4 h-9 w-9 animate-spin rounded-full border-2 border-line border-t-bronze"></span>
+              <h3 class="text-sm font-semibold">首次生成商品模型</h3>
+              <p class="mt-2 leading-relaxed text-muted">正在生成并检查 L2，完成后自动载入。等待期间不显示类别模板。</p>
+              <p class="mt-3 text-lg font-semibold text-bronze" data-testid="l2-generation-timer">{{ l2GenerationSeconds }} 秒</p>
+            </div>
+          </div>
+          <div v-else-if="ready && failedL2Jobs.length" class="absolute inset-0 z-[8] grid place-items-center bg-[#faf8f5]/90 p-6" data-testid="l2-generation-failure">
+            <div class="max-w-lg rounded-lg border border-red-200 bg-white p-4 text-red-700 shadow-lg">
+              <h3 class="text-sm font-semibold">商品模型生成未通过</h3>
+              <div v-for="job in failedL2Jobs" :key="job.productId" class="mt-2 text-xs leading-relaxed">
+                <p class="break-all font-medium">{{ job.productId }}</p>
+                <p class="mt-1 whitespace-pre-wrap break-words">{{ job.message || '未通过数值检查，未载入商品模型。' }}</p>
+              </div>
+            </div>
+          </div>
           <div class="pointer-events-none absolute inset-0 z-[4]" style="background: radial-gradient(ellipse 118% 105% at 50% 42%, transparent 58%, rgba(40,34,26,0.13) 100%)"></div>
           <div v-if="hoverLabel" class="pointer-events-none absolute left-3 top-3 z-10 rounded-lg bg-black/70 px-2.5 py-1 text-xs text-white">{{ hoverLabel }}</div>
           <div v-if="!decorated" class="absolute bottom-3 left-3 z-10 flex flex-wrap gap-2 rounded-lg bg-white/85 px-3 py-2 text-[11px] text-muted shadow">
@@ -961,6 +1260,15 @@ const legend = [
           </div>
         </div>
         <aside class="flex w-80 flex-none flex-col gap-3 overflow-y-auto border-l border-line bg-white p-3 text-xs max-md:absolute max-md:inset-x-0 max-md:bottom-0 max-md:max-h-[48%] max-md:border-l-0 max-md:border-t max-md:shadow-lg">
+          <section class="rounded-lg border border-line bg-[#faf8f5] px-3 py-2.5" data-testid="l2-model-status" :data-status="selectedItem ? selectedModelStatus.code : 'overview'">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-muted">模型状态</span>
+              <strong class="text-right text-[11px]">{{ selectedItem ? selectedModelStatus.label : l2OverviewLabel }}</strong>
+            </div>
+            <p v-if="selectedItem" class="mt-1.5 leading-relaxed text-muted">{{ selectedModelStatus.description }}</p>
+            <p v-if="selectedItem && generatingL2Jobs.length && selectedModelStatus.code === 'generating'" class="mt-1 text-bronze" data-testid="l2-generation-elapsed">已等待 {{ l2GenerationSeconds }} 秒</p>
+            <button v-if="selectedItem && selectedModelStatus.canPreview" class="mt-2 w-full rounded border border-line bg-white px-2 py-1.5 text-[11px] hover:bg-cream" @click="openL2Preview">查看生成预览</button>
+          </section>
           <div>
             <h3 class="mb-1 font-semibold text-ink">家具（{{ furnitureRows.length }} 项 · {{ furniture.length }} 件）</h3>
             <ul class="space-y-1">
@@ -996,6 +1304,25 @@ const legend = [
         </aside>
       </div>
       <OfficeCanvasFurnitureProductSelector v-if="!inspectionOnly && selectedItem" v-model:show="showProductSelector" :zone-id="activeZoneId" :item="selectedItem" @applied="onProductApplied" />
+      <div v-if="showL2Preview" class="fixed inset-0 z-[110] grid place-items-center bg-black/45 p-4" data-testid="l2-generation-preview" @click.self="showL2Preview = false">
+        <section role="dialog" aria-modal="true" aria-label="L2 生成预览" class="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-lg bg-white p-4 shadow-2xl">
+          <header class="flex items-start justify-between gap-4 border-b border-line pb-3">
+            <div>
+              <h3 class="text-sm font-semibold">L2 生成预览</h3>
+              <p v-if="l2Preview" class="mt-1 text-[11px] text-muted">{{ l2Preview.visualReviewStatus === 'approved' ? '人工已复核' : '自动示意 · 待复核' }} · {{ l2Preview.key }}</p>
+            </div>
+            <button aria-label="关闭生成预览" class="px-2 py-1 text-muted" @click="showL2Preview = false">✕</button>
+          </header>
+          <p v-if="l2PreviewLoading" class="py-12 text-center text-muted">正在读取生成预览…</p>
+          <p v-else-if="l2PreviewError" role="alert" class="my-4 rounded bg-red-50 p-3 text-red-700">{{ l2PreviewError }}</p>
+          <div v-else-if="l2Preview" class="mt-4 grid grid-cols-2 gap-3 max-md:grid-cols-1">
+            <figure v-for="view in l2PreviewViews" :key="view.key" class="rounded border border-line bg-[#faf8f5] p-2">
+              <img v-if="l2Preview.previews?.[view.key]" :src="l2Preview.previews[view.key]" :alt="view.label" class="h-64 w-full object-contain">
+              <figcaption class="mt-1 text-center text-[11px] text-muted">{{ view.label }}</figcaption>
+            </figure>
+          </div>
+        </section>
+      </div>
     </div>
   </Teleport>
 </template>
