@@ -1,7 +1,5 @@
-import type { BundleItem, ProductBundle, ProposalConfirmation, RoomSchemeState, SchemeApplicationDialog, SchemeFurnitureTarget, SchemeSlot, SchemeVariantOption } from '~/types/productScheme'
+import type { BundleItem, ProductBundle, ProposalConfirmation, RoomSchemeState, SchemeApplicationDialog, SchemeFurnitureTarget, SchemeProductMatch, SchemeSlot, SchemeVariantOption } from '~/types/productScheme'
 import type { RenderPreview } from '~/types/renderPreview'
-import type { ImportedProduct } from '~/types/imported-products'
-  import { localCatalogProduct } from '~/utils/localCatalogProduct'
 import { localProductId } from '~/utils/catalogProductReference'
 import { storeToRefs } from 'pinia'
 import { authEnabled } from '~/composables/useAuth'
@@ -23,10 +21,12 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
   const bundleModel = useProductBundlesStore()
   const moduleBinding = useModuleProductBinding()
   const applicationDialog = ref<SchemeApplicationDialog | null>(null)
+  const productMatch = ref<SchemeProductMatch | null>(null)
+  const productMatchContext = ref<ApplicationContext | null>(null)
   const applicationBusy = ref(false)
+  const applyingRspuId = ref<string | null>(null)
   const { bundles } = storeToRefs(bundleModel)
   const bundleId = ref('')
-  const products = ref<ImportedProduct[]>([])
   const clipboard = ref<BundleItem[]>([])
   const confirmation = ref<ProposalConfirmation | null>(null)
   const renders = ref<RenderPreview[]>([])
@@ -62,12 +62,34 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
     return context.epoch === applicationEpoch && context.request === applicationRequest && active.value
       && context.floorId === store.workspaceId && context.zoneId === store.designZoneId && context.schemeToken === store.schemeToken
   }
-  watch(() => JSON.stringify([active.value, store.workspaceId, store.designZoneId, store.schemeToken, store.canvasRevision,
-    target.value?.ids, target.value?.waitingIds]), () => {
+  function invalidateApplications() {
     applicationEpoch++
     applicationRequest++
     if (applicationDialog.value?.kind === 'batch-preview') error.value = '预览已失效，请重新生成后再应用'
     applicationDialog.value = null
+    productMatch.value = null
+    productMatchContext.value = null
+  }
+  watch(() => JSON.stringify([active.value, store.workspaceId, store.designZoneId, store.schemeToken, store.canvasRevision]), invalidateApplications)
+  watch(() => JSON.stringify([target.value?.ids, target.value?.waitingIds]), () => {
+    if (productMatch.value && applicationBusy.value) {
+      invalidateApplications()
+      return
+    }
+    const match = productMatch.value, context = productMatchContext.value
+    if (match && context && applicationCurrent(context) && match.preview.revision === store.canvasRevision) {
+      const ids = effectiveTarget(target.value)?.ids || []
+      if (!ids.length) {
+        if (match.allTargets) match.selectedIds = []
+        else void loadProductMatchPreview(null, true)
+      } else {
+        const available = new Set(match.preview.targets.map(item => item.moduleId))
+        if (ids.every(id => available.has(id))) match.selectedIds = ids
+        else void loadProductMatchPreview(ids, false)
+      }
+      return
+    }
+    if (applicationBusy.value || applicationDialog.value || productMatch.value) invalidateApplications()
   })
 
   async function refreshRenders() {
@@ -112,27 +134,9 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
 
     async function refreshBundles() { await bundleModel.load() }
 
-  // 方案页组合面板的商品来源：读取真实商品目录（本地商品 + 共享商品），而不是空列表。
-  const catalogPageSize = 24
-  let catalogRead = 0
-  async function refreshCatalogProducts() {
-    const read = ++catalogRead
-    try {
-      const page = await api.browseProductCatalog({ page: 1, size: catalogPageSize, search: '', category: '', color: '' })
-      if (read !== catalogRead) return
-      products.value = page.rows.flatMap(row => {
-        if (row.local) return [localCatalogProduct(row.local, [row.local.categoryCode], api.localProductImagePath)]
-        return row.shared ? [row.shared] : []
-      })
-    } catch {
-      if (read === catalogRead) products.value = []
-    }
-  }
-
   watch(active, open => {
     if (!open) return
     void refreshBundles()
-    void refreshCatalogProducts()
   }, { immediate: true })
 
   async function change(action: 'activate' | 'clear-selection' | 'apply-products',
@@ -203,6 +207,8 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
         return false
       }
       applicationDialog.value = null
+      productMatch.value = null
+      productMatchContext.value = null
       confirmation.value = null
       message.value = `已为 ${targetIds.length} 件当前家具应用商品，并自动保存`
       return true
@@ -215,47 +221,128 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
     if (!applicationBusy.value && !busy.value) applicationDialog.value = null
   }
 
-  async function applyProduct(product: { rspuId: string; productName?: string | null; name?: string | null; variantId?: string; variant?: string | null }) {
-    const current = target.value ? { ...target.value, ids: [...target.value.ids], waitingIds: [...target.value.waitingIds] } : null
-    const context = captureApplication()
-    if (!current || !context || applicationBusy.value) return false
-    applicationBusy.value = true
-    error.value = ''
-    let variants: SchemeVariantOption[]
-    try {
-      variants = product.variantId
-        ? [{ variantId: product.variantId, displayName: product.variant || product.variantId }]
-        : await loadVariantOptions(product.rspuId)
-    } catch (failure) {
-      if (applicationCurrent(context)) error.value = feedback(failure)
-      applicationBusy.value = false
-      return false
-    }
-    if (!applicationCurrent(context)) {
-      applicationBusy.value = false
-      return false
-    }
-    applicationBusy.value = false
-    if (!variants.length) {
-      error.value = '此商品暂无可应用规格'
-      return false
-    }
-    if (variants.length === 1 && current.ids.length === 1 && current.waitingIds.length === 1) {
-      return await bindVariant(context, current, variants[0]!.variantId)
-    }
-    applicationDialog.value = {
-      kind: 'single', rspuId: product.rspuId, productName: product.productName || product.name || product.rspuId,
-      variants, targetLabel: current.label, targetCount: current.waitingIds.length || current.ids.length,
-      replacement: current.waitingIds.length === 0,
-    }
-    return true
+  function targetKey(value: SchemeFurnitureTarget | null) {
+    return JSON.stringify([value?.ids || [], value?.waitingIds || []])
+  }
+  function effectiveTarget(value: SchemeFurnitureTarget | null): SchemeFurnitureTarget | null {
+    if (!value) return null
+    return { ...value, ids: value.waitingIds.length ? [...value.waitingIds] : [...value.ids] }
   }
 
-  async function confirmSingleProduct(variantId: string) {
-    const current = target.value ? { ...target.value, ids: [...target.value.ids], waitingIds: [...target.value.waitingIds] } : null
-    const context = captureApplication()
-    if (applicationDialog.value?.kind === 'single' && current && context) return await bindVariant(context, current, variantId)
-    return false
+  async function applyProduct(product: { rspuId: string; productName?: string | null; name?: string | null; variantId?: string; variant?: string | null; imageUrl?: string | null; primaryImageUrl?: string | null }, options: { fromFavorites?: boolean } = {}) {
+    const current = effectiveTarget(target.value)
+    let context = captureApplication()
+    if (!context || applicationBusy.value) return false
+    applicationBusy.value = true
+    applyingRspuId.value = product.rspuId
+    error.value = ''
+    try {
+      const variants = await loadVariantOptions(product.rspuId)
+      if (!applicationCurrent(context)) return false
+      if (!variants.length) {
+        error.value = '此商品暂无可应用规格'
+        return false
+      }
+      const variantId = variants.some(item => item.variantId === product.variantId) ? product.variantId! : variants[0]!.variantId
+      const version = await store.flushSchemeCanvas(context.floorId)
+      if (context.floorId !== store.workspaceId || context.zoneId !== store.designZoneId || targetKey(effectiveTarget(target.value)) !== targetKey(current)) return false
+      context = captureApplication()
+      if (!context) return false
+      const targetIds = current?.ids || []
+      const preview = await api.previewProductTargets(context.floorId, {
+        ...version, zoneId: context.zoneId, rspuId: product.rspuId, variantId, targetIds,
+      })
+      if (!applicationCurrent(context) || preview.revision !== store.canvasRevision || targetKey(effectiveTarget(target.value)) !== targetKey(current)) return false
+      productMatch.value = {
+        rspuId: product.rspuId, productName: product.productName || product.name || preview.productName || product.rspuId,
+        imageUrl: product.imageUrl || product.primaryImageUrl || null, variants, variantId,
+        preview, selectedIds: targetIds, allTargets: targetIds.length === 0,
+        variantRecovery: !options.fromFavorites,
+      }
+      productMatchContext.value = context
+      return true
+    } catch (failure) {
+      if (!context || applicationCurrent(context)) error.value = feedback(failure)
+      return false
+    } finally {
+      applicationBusy.value = false
+      applyingRspuId.value = null
+    }
+  }
+
+  async function loadProductMatchPreview(targetIds: string[] | null, allTargets: boolean, variantId?: string) {
+    const match = productMatch.value
+    if (!match || applicationBusy.value) return false
+    const floorId = store.workspaceId, zoneId = store.designZoneId
+    if (!floorId || !zoneId) return false
+    const requestedVariantId = variantId || match.variantId
+    const requestedIds = allTargets ? [] : targetIds || match.selectedIds
+    const requestedSelection = targetKey(effectiveTarget(target.value))
+    if (!allTargets && requestedSelection !== targetKey(furnitureTarget(requestedIds, match.productName))) return false
+    applicationBusy.value = true
+    error.value = ''
+    let context: ApplicationContext | null = null
+    try {
+      const version = await store.flushSchemeCanvas(floorId)
+      if (floorId !== store.workspaceId || zoneId !== store.designZoneId
+        || targetKey(effectiveTarget(target.value)) !== requestedSelection) return false
+      context = captureApplication()
+      if (!context) return false
+      const preview = await api.previewProductTargets(floorId, {
+        ...version, zoneId, rspuId: match.rspuId, variantId: requestedVariantId, targetIds: requestedIds,
+      })
+      if (!applicationCurrent(context) || preview.revision !== store.canvasRevision
+        || preview.variantId !== requestedVariantId || productMatch.value?.rspuId !== match.rspuId
+        || targetKey(effectiveTarget(target.value)) !== requestedSelection) return false
+      productMatch.value = { ...match, variantId: requestedVariantId, preview, selectedIds: requestedIds, allTargets: allTargets || requestedIds.length === 0 }
+      productMatchContext.value = context
+      return true
+    } catch (failure) {
+      if (!context || applicationCurrent(context)) error.value = feedback(failure)
+      return false
+    } finally {
+      applicationBusy.value = false
+    }
+  }
+
+  async function changeProductMatchVariant(variantId: string) {
+    const match = productMatch.value
+    if (!match || !match.variants.some(item => item.variantId === variantId)) return false
+    return await loadProductMatchPreview(match.selectedIds.length ? match.selectedIds : null, match.selectedIds.length === 0, variantId)
+  }
+
+  function cancelProductMatch() {
+    applicationEpoch++
+    applicationRequest++
+    productMatch.value = null
+    productMatchContext.value = null
+    error.value = ''
+  }
+
+  async function confirmProductMatch() {
+    const match = productMatch.value, context = productMatchContext.value
+    if (!match || !context || !applicationCurrent(context) || match.preview.revision !== store.canvasRevision || !match.selectedIds.length) return false
+    const selected = match.preview.targets.filter(item => match.selectedIds.includes(item.moduleId))
+    if (selected.length !== match.selectedIds.length || selected.some(item => !item.compatible)) return false
+    const items = selectedIdsToFurniture(match.selectedIds)
+    if (!items.length) return false
+    return await bindVariant(context, furnitureTarget(match.selectedIds, items[0]!.label || '未命名家具'), match.variantId)
+  }
+
+  function furnitureTarget(ids: string[], label: string): SchemeFurnitureTarget {
+    const items = selectedIdsToFurniture(ids)
+    return {
+      ids: [...ids],
+      waitingIds: items.filter(item => !item.productId && !item.productSelection).map(item => item.id),
+      label,
+    }
+  }
+
+  function selectedIdsToFurniture(ids: string[]) {
+    return ids.flatMap(id => {
+      const item = furniture.value.find(furnitureItem => furnitureItem.id === id)
+      return item ? [item] : []
+    })
   }
 
     async function previewBatch(title: string, items: BundleItem[]) {
@@ -297,11 +384,8 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
     return await change('apply-products', { items: preview.items })
   }
 
-  watch(() => JSON.stringify([target.value?.ids, target.value?.waitingIds]), () => {
-    if (applicationDialog.value?.kind === 'single') applicationDialog.value = null
-  })
-
-  return { state, busy, error, message, source, step, favoriteSection, sourceError, bundles, bundleId, products, clipboard,
+  return { state, busy, error, message, source, step, favoriteSection, sourceError, bundles, bundleId, clipboard,
     room, furniture, selectedCount, waitingCount, canEdit, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, change, copy,
-    applicationDialog, applicationBusy, applyProduct, confirmSingleProduct, closeApplicationDialog, applyBundle, applyPreviewedProducts }
+    applicationDialog, applicationBusy, applyingRspuId, productMatch, applyProduct, changeProductMatchVariant, cancelProductMatch, confirmProductMatch,
+    closeApplicationDialog, applyBundle, applyPreviewedProducts }
 }

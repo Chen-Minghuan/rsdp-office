@@ -13,6 +13,7 @@ const props = withDefaults(defineProps<{
   slotTestIdPrefix?: string
   actionDisabled?: boolean
   actionHint?: string
+  slotMatchStates?: Record<string, 'match' | 'selected' | 'unavailable' | 'muted'>
 }>(), {
   activeKey: null,
   loading: false,
@@ -21,6 +22,7 @@ const props = withDefaults(defineProps<{
   slotTestIdPrefix: 'catalog-selection-slot-',
   actionDisabled: false,
   actionHint: '',
+  slotMatchStates: () => ({}),
 })
 
 const emit = defineEmits<{
@@ -43,7 +45,23 @@ function dimensions(slot: CatalogSelectionSlot) {
   return slot.heightMm ? `${size} · 高 ${Math.round(slot.heightMm)}` : `${size} mm`
 }
 
+function matchState(slot: CatalogSelectionSlot) {
+  return props.slotMatchStates[slot.key] || ''
+}
+function slotClass(slot: CatalogSelectionSlot) {
+  const state = matchState(slot)
+  if (state === 'match' || state === 'selected') return 'border-[#36836b] bg-[#eef7f2] ring-1 ring-[#36836b]'
+  if (state === 'unavailable') return 'border-[#9a642c] bg-[#fbf5ec] ring-1 ring-[#9a642c]'
+  if (state === 'muted') return 'border-line bg-white opacity-40'
+  return slot.key === props.activeKey ? 'border-bronze bg-[#fbf7f2] ring-1 ring-bronze' : 'border-line bg-white hover:bg-[#f7f3ef]'
+}
+
 function selectedLabel(slot: CatalogSelectionSlot) {
+  const state = matchState(slot)
+  if (state === 'selected') return ''
+  if (state === 'match') return '可应用'
+  if (state === 'unavailable') return '当前目标不可应用'
+  if (state === 'muted') return '非匹配目标'
   const product = slot.product
   if (!product) return '待选品'
   if (slot.unselectedItems.length) return `已选 ${slot.selectedItems.length}/${slot.items.length} 件`
@@ -78,11 +96,10 @@ function onDoubleClick(slot: CatalogSelectionSlot) {
         <template v-else>
           <button v-for="slot in slots" :key="slot.key" type="button"
             :data-testid="slotTestIdPrefix + slot.items[0]?.id"
+            :data-product-match="matchState(slot) || undefined"
             :aria-pressed="slot.key === activeKey" :aria-label="slotAriaLabel(slot)"
             class="relative flex w-[188px] flex-none items-center gap-2.5 border p-2.5 text-left transition"
-            :class="slot.key === activeKey
-              ? 'border-bronze bg-[#fbf7f2] ring-1 ring-bronze'
-              : 'border-line bg-white hover:bg-[#f7f3ef]'"
+            :class="slotClass(slot)"
             @click="emit('select', slot)"
             @dblclick="onDoubleClick(slot)"
             @contextmenu.prevent="onContextMenu($event, slot)">

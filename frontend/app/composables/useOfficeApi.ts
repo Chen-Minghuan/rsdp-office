@@ -6,7 +6,7 @@ import { FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
 import type { FavoriteFolder, ProjectFavoriteState } from '~/types/favorites'
 import type { WorkspaceType } from '~/utils/workspaceType'
-import type { BundleItem, ProductBundle, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeSlot, SchemeVersion } from '~/types/productScheme'
+import type { BundleItem, ProductBundle, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeProductTargetPreview, SchemeSlot, SchemeVersion } from '~/types/productScheme'
 import type {
   LocalProductInput, LocalProductCatalogItem, LocalProductDetail, LocalProductWorkbookPreview,
   LocalProductImportDetail, LocalProductImportRecord,
@@ -224,6 +224,10 @@ export function useOfficeApi() {
 
   function previewRoomProducts(floorId: string, payload: SchemeVersion & { zoneId: string; automatic: false; items: BundleItem[] }) {
     return request<RoomProductPreview>('POST', `${schemePath(floorId)}/preview-products`, payload)
+  }
+
+  function previewProductTargets(floorId: string, payload: SchemeVersion & { zoneId: string; rspuId: string; variantId: string; targetIds?: string[] }) {
+    return request<SchemeProductTargetPreview>('POST', `${schemePath(floorId)}/preview-targets`, payload)
   }
 
   function loadRoomSchemeSlots(floorId: string, zoneId: string) {
@@ -687,6 +691,7 @@ export function useOfficeApi() {
     loadRoomScheme,
     changeRoomScheme,
     previewRoomProducts,
+    previewProductTargets,
     loadRoomSchemeSlots,
     changeRoomSchemeChoice,
     loadProposalConfirmation,

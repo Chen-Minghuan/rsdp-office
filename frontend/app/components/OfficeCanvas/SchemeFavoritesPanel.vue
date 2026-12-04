@@ -8,7 +8,8 @@ const props = withDefaults(defineProps<{
   target: SchemeFurnitureTarget | null
   canApplySingle: boolean
   applying: boolean
-}>(), { target: null, canApplySingle: false, applying: false })
+  applyingId?: string | null
+}>(), { target: null, canApplySingle: false, applying: false, applyingId: null })
 const emit = defineEmits<{
   apply: [product: ImportedProduct]
 }>()
@@ -52,7 +53,7 @@ const emptyText = computed(() => section.value === 'project'
   : selectedFolderId.value ? '该收藏夹还没有商品' : '还没有收藏的商品')
 const centerRoute = computed(() => ({ path: '/favorites', query: section.value === 'project' ? { tab: 'project' } : {} }))
 const targetHint = computed(() => {
-  if (!props.target) return '请先在画布或下方家具列表中选择家具，再点击「应用到当前家具」。'
+  if (!props.target) return '可直接点击商品的应用按钮，再选择匹配家具；也可先选择家具。'
   const count = props.target.waitingIds.length
   if (props.target.ids.length > 1) return count
     ? `当前为同款家具组，默认补 ${count} 件待选家具，已选商品不覆盖`
@@ -234,7 +235,7 @@ onBeforeUnmount(() => {
       <input v-model="search" type="search" aria-label="搜索收藏的商品" placeholder="搜索收藏的商品">
     </div>
     <FavoritesProductGrid :items="filteredItems" :loading="loading" :error="error" :total="items.length" :searching="!!search.trim()" :empty-text="emptyText"
-      show-apply :apply-disabled="!canApplySingle || applying" :applying="applying"
+      show-apply inline-detail :apply-disabled="!canApplySingle" :applying="applying" :applying-id="applyingId"
       @apply="product => emit('apply', product)" @open="openFavorite" @remove="askRemove" @retry="loadItems" />
 
     <FavoriteFolderDialog ref="favoriteDialog" @saved="handlePersonalSaved" @project-saved="handleProjectSaved" />
