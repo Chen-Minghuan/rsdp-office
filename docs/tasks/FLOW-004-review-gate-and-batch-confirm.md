@@ -16,7 +16,8 @@
 - 门禁只挡家具排版（含直达与刷新恢复）；生成空间模板等其他功能不受影响。
 - 空间模板对话框支持「点击冒出定位」：点击空间列表行或平面图色块，在点击处冒出「定位到画布编辑」气泡，点气泡即关对话框、画布选中该空间并把视图居中放大到它；整层其他空间保持可见（不进入单空间聚焦模式）。点其他空间直接换气泡目标，点空白处收起（不阻塞二次点选）。仅当空间 ID 仍在当前设计稿中时冒出气泡，历史模板或副本空间不提供定位；尺寸/轮廓修改仍走画布既有编辑链路。
 - 排版模式内编辑建筑约束等使凭据 STALE 后，当前会话可继续工作；重新进入排版（含刷新恢复）需重新复核确认。
-- 项目清单页（`/proposal`）的"确认空间"按钮失败时，toast 显示具体阻断原因（例如"与「X」边界重叠，请复核"），并提供"前往空间设计处理 →"按钮直接跳转到 `/canvas?floorId=…&zoneId=…`，便于用户回到画布处理问题。
+- **旧凭据兼容性（PR #58 haizhi03 评审）**：复核签发引入跨空间重叠校验之前签发的 CONFIRMED 凭据可能本身对应已重叠的空间。除复核签发外，**进入排版 `requireSpacesReviewConfirmed` 与一键复核 `confirmAll` alreadyConfirmed 路径也对每个 CONFIRMED 空间重新调用 `requireZoneNoOverlapWithOthers`**——旧凭据即使状态字段是 CONFIRMED、即使几何快照一致，只要当前几何有重叠就被拦下。`confirmProposal` 通过 `requireSpacesReviewConfirmed` 自动覆盖（policy 层修复所有调用方共享）。`maintainSpaceReviewConfirmations` 的快照维护逻辑保持不变，继续按"快照变更置 STALE / 恢复吻合回 CONFIRMED"运行——STALE 凭据本就不通过状态字段检查，无需额外处理。
+- 项目清单页（`/proposal`）的"确认空间"按钮失败时，toast 显示具体阻断原因（例如"与「X」边界重叠，请复核"），并提供"前往空间设计处理 →"按钮直接跳转到 `/canvas?floorId=…&zoneId=…`，便于用户回到画布处理问题；分组确认失败时逐个列出失败空间名与具体原因，最终确认方案的 precheckModal 待复核项 description 同步显示具体重叠对象。
 
 ## 验证
 
