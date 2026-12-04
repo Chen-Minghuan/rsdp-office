@@ -10,7 +10,7 @@ const layoutConfirmed = computed(() => zone.value ? store.layoutConfirmedForZone
 const layoutReviewNotice = computed(() => layoutConfirmed.value && zone.value ? store.layoutReviewWarning(zone.value.id) : null)
 
 const selectedId = defineModel<string | null>('selectedId')
-defineProps<{ showFloorSummary: boolean }>()
+defineProps<{ allowedRspuIds?: string[]; showDesignSummary: boolean }>()
 const zoneTypeLabel = computed(() => ZONE_TYPES.find(([value]) => value === zone.value?.zoneType)?.[1] || '其他')
 </script>
 
@@ -22,14 +22,16 @@ const zoneTypeLabel = computed(() => ZONE_TYPES.find(([value]) => value === zone
 
     <!-- Zone info -->
     <div v-if="zone" class="px-4 py-3 bg-bg border-b border-line flex-none">
-      <div class="flex justify-between text-xs text-[#78736d] my-1">
-        <span>功能类型</span>
-        <strong class="text-[#383432]">{{ zoneTypeLabel }}</strong>
-      </div>
-      <div class="flex justify-between text-xs text-[#78736d] my-1">
-        <span>尺寸（{{ zone.reviewUnit === 'mm' ? '毫米' : '待校准' }}）</span>
-        <strong class="text-[#383432]">{{ Math.round(zone.w) }} × {{ Math.round(zone.h) }}</strong>
-      </div>
+      <template v-if="showDesignSummary">
+        <div class="flex justify-between text-xs text-[#78736d] my-1">
+          <span>功能类型</span>
+          <strong class="text-[#383432]">{{ zoneTypeLabel }}</strong>
+        </div>
+        <div class="flex justify-between text-xs text-[#78736d] my-1">
+          <span>尺寸（{{ zone.reviewUnit === 'mm' ? '毫米' : '待校准' }}）</span>
+          <strong class="text-[#383432]">{{ Math.round(zone.w) }} × {{ Math.round(zone.h) }}</strong>
+        </div>
+      </template>
       <div class="flex justify-between text-xs text-[#78736d] my-1">
         <span>区域说明</span>
         <strong class="text-[#383432]">{{ zone.note || '无' }}</strong>
@@ -88,12 +90,12 @@ const zoneTypeLabel = computed(() => ZONE_TYPES.find(([value]) => value === zone
     <!-- Layout confirmed: real SKU recommendations for current module footprints -->
     <template v-else>
       <p v-if="layoutReviewNotice" class="border-b border-[#f0d9b3] bg-[#fff8e8] px-3 py-2 text-[10px] leading-relaxed text-[#8a6a2c]" data-testid="layout-review-notice">{{ layoutReviewNotice }}</p>
-      <OfficeCanvasModuleProductRecommendations v-model:selected-id="selectedId" />
+      <OfficeCanvasModuleProductRecommendations v-model:selected-id="selectedId" :allowed-rspu-ids="allowedRspuIds" />
     </template>
     </div>
 
     <!-- 结算条钉底：位于兜底滚动层之外，任何有效视口高度下保持可见，随时可进入方案 -->
-    <div v-if="layoutConfirmed && showFloorSummary" class="px-4 py-3 border-t border-line bg-bg flex-none">
+    <div v-if="layoutConfirmed && showDesignSummary" class="px-4 py-3 border-t border-line bg-bg flex-none">
         <div class="flex justify-between text-xs text-[#78736d] my-1">
           <span>已选商品</span>
           <strong class="text-[#383432]">{{ store.cart.length }}</strong>

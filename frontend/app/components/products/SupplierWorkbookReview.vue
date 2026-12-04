@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { LocalProductInput, LocalProductVariant, SupplierWorkbookPreview, WorkbookImportProgress, WorkbookVariantEvidence } from '~/types/local-products'
+import type { LocalProductInput, LocalProductVariant, SupplierWorkbookPreview, WorkbookImportProgress, WorkbookVariantEvidence, WorkbookMaterialSuggestion } from '~/types/local-products'
 import { workbookImageBytes, workbookPreviewPageSize, workbookSize } from '~/utils/localProductImport'
 
 const props = defineProps<{
@@ -16,11 +16,13 @@ const props = defineProps<{
 const emit = defineEmits<{ busyChange: [busy: boolean], selectionChange: [count: number] }>()
 const api = useOfficeApi()
 type CategorySource = 'workbook' | 'default' | 'ai' | 'manual'
-type MaterialOrigin = 'COLUMN' | 'DESCRIPTION' | 'QWEN' | null
+type MaterialOrigin = 'COLUMN' | 'DESCRIPTION' | 'QWEN' | 'QWEN_IMAGE' | 'QWEN_OCR' | null
 type DraftVariant = LocalProductVariant & {
   evidence?: WorkbookVariantEvidence
   materialOrigin: MaterialOrigin
-  suggestedMaterial?: string
+  materialSuggestion?: WorkbookMaterialSuggestion
+  materialRecognitionError?: string
+  materialAttemptKey?: string
 }
 
 const drafts = ref(props.preview.products.map(({ product, images, sources, sourceCategory, variantEvidence }) => ({
@@ -32,6 +34,8 @@ const drafts = ref(props.preview.products.map(({ product, images, sources, sourc
   sourceCategory,
   categorySource: null as CategorySource | null,
   selected: false,
+  materialNotice: '',
+  materialError: '',
 })))
 type Draft = typeof drafts.value[number]
 type ReviewFilter = 'all' | 'needs-review' | 'ready' | 'selected'
@@ -43,20 +47,28 @@ const showCategorySetup = ref(true)
 const categoryQuery = ref('')
 const listPanel = ref<HTMLElement | null>(null)
 const detailPanel = ref<HTMLElement | null>(null)
+const materialInputId = useId()
 const startedCount = drafts.value.length
 const categoryCode = ref('')
 const categoryMode = ref<'single' | 'mixed' | null>(null)
 const candidateCodes = ref<string[]>([])
 const suggestionNotice = ref('')
 const suggestionError = ref('')
-const materialNotice = ref('')
-const materialError = ref('')
 const recognizingMaterial = ref(false)
+const materialBatchProgress = ref<{ completed: number, total: number } | null>(null)
+const materialBatchNotice = ref('')
 const classifying = ref(false)
 const saving = ref(false)
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
 const categoryLabels = computed(() => new Map(props.categories.map(category => [category.dictCode, category.dictName])))
-const unfilledMaterials = computed(() => drafts.value.flatMap(draft => draft.product.variants)
-  .filter(variant => !variant.material?.trim() && variant.evidence?.description))
+const categorizedProducts = computed(() => drafts.value.filter(hasCategory))
+const automaticMaterialTargets = computed(() => categoryMode.value === null ? [] : categorizedProducts.value.flatMap(draft => draft.product.variants
+  .filter(variant => needsMaterialRecognition(variant) && variant.materialAttemptKey !== materialContextKey(draft, variant))
+  .map(variant => ({ draft, variant }))))
+const retryMaterialCount = computed(() => categorizedProducts.value.flatMap(draft => draft.product.variants
+  .filter(variant => needsMaterialRecognition(variant)
+    && variant.materialAttemptKey === materialContextKey(draft, variant))).length)
 const visibleCategories = computed(() => {
   const search = categoryQuery.value.trim().toLowerCase()
   return props.categories.filter(category => !search || `${category.dictName} ${category.dictCode}`.toLowerCase().includes(search))
@@ -98,7 +110,7 @@ const filterCounts = computed(() => ({ all: drafts.value.length, 'needs-review':
 const hasPickable = computed(() => visibleDrafts.value.some(draft => !draft.selected && !draftIssue(draft)))
 const selectedIssues = computed(() => selected.value.filter(draft => draftIssue(draft)).length)
 const canSubmit = computed(() => categoryMode.value !== null && selected.value.length > 0
-  && !selectedIssues.value && !props.capacityBlocked)
+  && !selectedIssues.value && !props.capacityBlocked && !recognizingMaterial.value && !automaticMaterialTargets.value.length)
 watch(() => selected.value.length, count => emit('selectionChange', count), { immediate: true })
 
 function categoryLabel(code: string) {
@@ -110,6 +122,50 @@ function draftIssue(draft: Draft) {
   return issues.value.get(draft.product.factoryModel)
 }
 
+function missingMaterial(draft: Draft) {
+  return draft.product.variants.some(variant => !variant.material?.trim())
+}
+
+function needsMaterialRecognition(variant: DraftVariant) {
+  return !variant.material?.trim() || variant.materialOrigin === 'DESCRIPTION' || variant.materialSuggestion?.requiresReview === true
+}
+
+function materialImage(draft: Draft, variant: DraftVariant) {
+  const keys = variant.evidence?.imageKeys
+  // A product-level image cannot identify which of several material variants is pictured.
+  if (keys?.length) return draft.images.find(image => image.selected && keys.includes(image.key))
+  return draft.product.variants.length === 1 ? mainImage(draft) : undefined
+}
+
+function hasCategory(draft: Draft) {
+  const code = draft.product.categoryCode.trim().toUpperCase()
+  return Boolean(code) && (!categoryLabels.value.size || categoryLabels.value.has(code))
+}
+
+function materialContextKey(draft: Draft, variant: DraftVariant) {
+  const image = materialImage(draft, variant)
+  return JSON.stringify([draft.product.factoryModel, draft.product.name, draft.product.categoryCode,
+    variant.name, variant.sizeText, variant.color, variant.widthMm, variant.depthMm, variant.heightMm,
+    variant.evidence?.description ?? '', variant.evidence?.materialText ?? '', image?.key ?? null])
+}
+
+watch(() => [categoryMode.value, classifying.value, props.busy, recognizingMaterial.value,
+  ...drafts.value.flatMap(draft => draft.product.variants.map(variant =>
+    materialContextKey(draft, variant) + ':' + (variant.material ?? '')))], () => {
+  if (disposed) return
+  for (const draft of drafts.value) {
+    for (const variant of draft.product.variants) {
+      if (variant.materialAttemptKey && variant.materialAttemptKey !== materialContextKey(draft, variant)) {
+        if (variant.materialSuggestion) variant.materialSuggestion = { ...variant.materialSuggestion, requiresReview: true }
+        variant.materialRecognitionError = undefined
+      }
+    }
+  }
+  if (!props.busy && !classifying.value && !recognizingMaterial.value && automaticMaterialTargets.value.length) {
+    void recognizeMaterials(automaticMaterialTargets.value, true)
+  }
+}, { flush: 'post' })
+
 watch([filter, query], () => {
   page.value = 1
   if (pageDrafts.value.length && !pageDrafts.value.includes(activeDraft.value!)) activeModel.value = pageDrafts.value[0]!.product.factoryModel
@@ -117,6 +173,12 @@ watch([filter, query], () => {
 watch(page, () => {
   if (pageDrafts.value.length && !pageDrafts.value.includes(activeDraft.value!)) activeModel.value = pageDrafts.value[0]!.product.factoryModel
 })
+function finishMaterialEdit() {
+  if (filter.value === 'needs-review' && activeDraft.value && !draftIssue(activeDraft.value)) {
+    page.value = Math.min(page.value, Math.max(1, Math.ceil(visibleDrafts.value.length / workbookPreviewPageSize)))
+    activeModel.value = (pageDrafts.value[0] ?? visibleDrafts.value[0])?.product.factoryModel
+  }
+}
 
 function moveDraft(direction: number) {
   const next = currentIndex.value + direction
@@ -149,6 +211,8 @@ function issue({ product }: Draft) {
   }
   if (product.variants.some(({ referencePrice }) => referencePrice != null
     && (referencePrice <= 0 || !/^\d{1,10}(?:\.\d{1,2})?$/.test(String(referencePrice))))) return '待核对参考价'
+  if (product.variants.some(variant => !variant.material?.trim())) return '待补充材质'
+  if (product.variants.some(variant => variant.materialOrigin === 'DESCRIPTION' || variant.materialSuggestion?.requiresReview)) return '待核对材质'
   return ''
 }
 
@@ -161,53 +225,99 @@ function millimetres(value: unknown) {
   return typeof value === 'number' && value > 0 && value <= 100_000 && /^\d+(?:\.\d{1,2})?$/.test(String(value))
 }
 
-const materialLabels = { COLUMN: 'Excel 材质列', DESCRIPTION: '从 Excel 说明提取', QWEN: 'Qwen 建议' }
+const materialLabels = { COLUMN: 'Excel 材质列', DESCRIPTION: '从 Excel 说明提取', QWEN: 'AI 原文提取', QWEN_IMAGE: 'AI 图片估计 · 待核实', QWEN_OCR: 'AI 图片文字提取' }
 
-function setMaterial(variant: DraftVariant, value: string) {
-  variant.material = value
-  variant.materialOrigin = 'QWEN'
-  variant.suggestedMaterial = undefined
+function setMaterial(variant: DraftVariant, suggestion: WorkbookMaterialSuggestion) {
+  variant.material = suggestion.material!
+  variant.materialOrigin = suggestion.basis === 'IMAGE_ESTIMATE' ? 'QWEN_IMAGE' : suggestion.basis === 'IMAGE_TEXT' ? 'QWEN_OCR' : 'QWEN'
+  variant.materialSuggestion = suggestion
+  variant.materialRecognitionError = undefined
+  const draft = drafts.value.find(draft => draft.product.variants.includes(variant))
+  if (draft) draft.materialError = ''
 }
 
-async function suggestMaterials(variants: DraftVariant[]) {
-  if (props.busy || recognizingMaterial.value) return
-  const byDescription = new Map<string, DraftVariant[]>()
-  for (const variant of variants) {
-    const description = variant.evidence?.description
-    if (!description) continue
-    const group = byDescription.get(description)
-    if (group) group.push(variant)
-    else byDescription.set(description, [variant])
-  }
-  const descriptions = [...byDescription.keys()]
-  if (!descriptions.length) return
+function editMaterial(draft: Draft, variant: DraftVariant) {
+  variant.materialOrigin = null
+  variant.materialSuggestion = undefined
+  variant.materialRecognitionError = undefined
+  variant.materialAttemptKey = materialContextKey(draft, variant)
+}
 
-  materialNotice.value = ''
-  materialError.value = ''
+type MaterialTarget = { draft: Draft, variant: DraftVariant }
+
+async function recognizeMaterials(targets: MaterialTarget[], batch: boolean) {
+  if (disposed || props.busy || classifying.value || recognizingMaterial.value || !targets.length) return
+  const affected = [...new Set(targets.map(target => target.draft))]
+  for (const draft of affected) { draft.materialNotice = ''; draft.materialError = '' }
   recognizingMaterial.value = true
-  emit('busyChange', true)
-  let found = 0
+  if (batch) {
+    materialBatchNotice.value = ''
+    materialBatchProgress.value = { completed: 0, total: targets.length }
+  }
+  let next = 0
+  let completed = 0
+  let suggested = 0
+  let failed = 0
+  let unknown = 0
   try {
-    for (let offset = 0; offset < descriptions.length; offset += 20) {
-      const batch = descriptions.slice(offset, offset + 20)
-      const suggestions = await api.suggestWorkbookMaterials(batch)
-      for (const [index, description] of batch.entries()) {
-        const suggestion = suggestions[index]
-        if (!suggestion) continue
-        for (const variant of byDescription.get(description) ?? []) {
-          if (!variant.material?.trim()) setMaterial(variant, suggestion)
-          else variant.suggestedMaterial = suggestion
-          found++
+    // 两个请求并行；一件失败不影响其他商品，重试保留已补充材质。
+    await Promise.all(Array.from({ length: Math.min(2, targets.length) }, async () => {
+      while (!disposed && !props.busy && !classifying.value && next < targets.length) {
+        const { draft, variant } = targets[next++]!
+        if (!needsMaterialRecognition(variant) || !hasCategory(draft) || !draft.product.variants.includes(variant)) continue
+        const context = materialContextKey(draft, variant)
+        const originalMaterial = variant.material
+        const originalOrigin = variant.materialOrigin
+        variant.materialAttemptKey = context
+        variant.materialRecognitionError = undefined
+        try {
+          const image = materialImage(draft, variant)
+          const suggestion = await api.suggestWorkbookProductMaterial({
+            previewId: props.previewId, name: draft.product.name, factoryModel: draft.product.factoryModel,
+            description: variant.evidence?.description ?? '', imageKey: image ? props.preview.images[image.key]?.id : null,
+            categoryCode: draft.product.categoryCode, variantName: variant.name,
+            sizeText: variant.sizeText || [variant.widthMm, variant.depthMm, variant.heightMm].filter(Boolean).join('x'),
+            color: variant.color ?? '', materialText: variant.evidence?.materialText,
+          })
+          if (disposed || variant.material !== originalMaterial || variant.materialOrigin !== originalOrigin || materialContextKey(draft, variant) !== context
+            || !draft.product.variants.includes(variant)) continue
+          if (suggestion.material?.trim()) {
+            setMaterial(variant, suggestion)
+            suggested++
+          } else {
+            variant.materialSuggestion = suggestion
+            unknown++
+          }
+        } catch (cause) {
+          if (disposed || variant.material !== originalMaterial || variant.materialOrigin !== originalOrigin || materialContextKey(draft, variant) !== context) continue
+          variant.materialRecognitionError = cause instanceof Error ? cause.message : '材质识别失败，请重试'
+          failed++
+        } finally {
+          completed++
+          if (batch && materialBatchProgress.value) materialBatchProgress.value.completed++
         }
       }
+    }))
+    for (const draft of affected) {
+      const variants = targets.filter(target => target.draft === draft).map(target => target.variant)
+      const remaining = variants.filter(variant => !variant.material?.trim() || variant.materialOrigin === 'DESCRIPTION' || variant.materialSuggestion?.requiresReview)
+      draft.materialNotice = !remaining.length ? '当前商品材质已填写，已保留现有内容。'
+        : 'AI 暂无法确认当前商品材质，请补充供应商资料。'
+      draft.materialError = remaining.find(variant => variant.materialRecognitionError)?.materialRecognitionError ?? ''
     }
-    materialNotice.value = found ? `${found} 个规格有材质建议，请对照原表核对。` : '未从所选说明中确认材质，可手工填写。'
-  } catch (cause) {
-    materialError.value = cause instanceof Error ? cause.message : '材质识别暂不可用，可手工填写'
+    if (batch) materialBatchNotice.value = `已处理 ${completed} 个规格：${suggested} 个已补充，${unknown} 个未能识别，${failed} 个失败。`
   } finally {
     recognizingMaterial.value = false
-    emit('busyChange', false)
+    materialBatchProgress.value = null
   }
+}
+
+async function suggestAllMissingMaterials() {
+  // 覆盖整份预览，不受当前搜索、分页或商品勾选影响；已有和手工填写的材质不重复调用模型。
+  const targets = categorizedProducts.value.flatMap(draft => draft.product.variants
+    .filter(variant => needsMaterialRecognition(variant) || variant.materialSuggestion?.requiresReview)
+    .map(variant => ({ draft, variant })))
+  await recognizeMaterials(targets, true)
 }
 
 function draftBytes(draft: Draft) {
@@ -324,7 +434,7 @@ async function confirm() {
   const batch = selected.value
   const products = batch.map(draft => ({
     ...draft.product,
-    variants: draft.product.variants.map(({ evidence, materialOrigin, suggestedMaterial, ...variant }) => ({
+    variants: draft.product.variants.map(({ evidence, materialOrigin, materialSuggestion, materialRecognitionError, materialAttemptKey, ...variant }) => ({
       ...variant,
       heightMm: variant.heightMm || null,
       referencePrice: variant.referencePrice ?? null,
@@ -353,7 +463,7 @@ async function confirm() {
       <section class="min-w-0 border border-line bg-white" aria-labelledby="import-category-heading">
         <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
           <div>
-            <h2 id="import-category-heading" class="text-base font-semibold">导入方式</h2>
+            <h2 id="import-category-heading" class="text-base font-semibold">先确认商品品类</h2>
             <p v-if="!showCategorySetup" class="mt-0.5 text-sm text-muted">
               {{ categoryMode === 'mixed' ? '混合品类导入' : '单一品类导入' }}
               <template v-if="categoryMode === 'single' && categoryCode"> · {{ categoryLabel(categoryCode) }}</template>
@@ -426,11 +536,8 @@ async function confirm() {
           <div class="space-y-3 border-b border-line px-3 py-3 sm:px-4">
             <div class="flex flex-wrap items-baseline justify-between gap-1.5">
               <h2 id="import-products-heading" class="text-base font-semibold">预览商品 <span class="ml-1 text-sm font-normal text-muted">{{ drafts.length }} 件</span></h2>
-              <span v-if="importedCount" class="text-xs font-medium text-green">已导入 {{ importedCount }} 件</span>
+              <span v-if="importedCount" class="text-xs font-medium text-green">已处理 {{ importedCount }} 件</span>
             </div>
-            <button v-if="unfilledMaterials.length" type="button" :class="button" @click="suggestMaterials(unfilledMaterials)">
-              {{ recognizingMaterial ? '正在识别材质…' : 'Qwen 补齐空白材质' }}
-            </button>
             <label class="relative block">
               <span class="sr-only">搜索预览商品</span>
               <AppIcon name="search" size="4" aria-hidden="true" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
@@ -444,6 +551,11 @@ async function confirm() {
                 {{ item.label }} {{ filterCounts[item.key] }}
               </button>
             </div>
+            <div v-if="categoryMode && retryMaterialCount" class="flex flex-wrap gap-2">
+              <button type="button" :class="button" :disabled="recognizingMaterial" @click="suggestAllMissingMaterials">重试未完成材质</button>
+            </div>
+            <p v-if="materialBatchProgress" role="status" class="text-xs text-muted">正在后台核对材质 {{ materialBatchProgress.completed }} / {{ materialBatchProgress.total }} 个规格，可继续查看和编辑商品资料。</p>
+            <p v-else-if="materialBatchNotice" role="status" class="text-xs text-accent-ink">{{ materialBatchNotice }}</p>
             <div v-if="visibleDrafts.length" class="flex flex-wrap items-center justify-between gap-2">
               <ProductsWorkbookPreviewPager v-model="page" :total="visibleDrafts.length" />
               <button type="button" class="text-xs font-medium text-accent-ink disabled:opacity-45" :disabled="!readyOnPage.length" @click="toggleReadyPage">
@@ -471,6 +583,7 @@ async function confirm() {
                     {{ categoryLabel(draft.product.categoryCode) }}
                   </span>
                   <span v-if="draftIssue(draft)" class="mt-1 block text-xs font-medium text-amber-800">{{ draftIssue(draft) }}</span>
+                  <span v-if="missingMaterial(draft) && draftIssue(draft) !== '待补充材质'" class="mt-1 block text-xs font-medium text-amber-800">待补充材质</span>
                 </span>
               </button>
             </article>
@@ -495,7 +608,8 @@ async function confirm() {
               <span v-if="draftIssue(activeDraft)" class="border border-amber-200 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800">
                 {{ draftIssue(activeDraft) }}
               </span>
-              <span v-else class="border border-green/25 bg-green/10 px-2 py-1 text-xs font-medium text-green">资料齐全</span>
+              <span v-if="missingMaterial(activeDraft) && draftIssue(activeDraft) !== '待补充材质'" class="border border-amber-200 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800">待补充材质</span>
+              <span v-if="!draftIssue(activeDraft) && !missingMaterial(activeDraft)" class="border border-green/25 bg-green/10 px-2 py-1 text-xs font-medium text-green">资料齐全</span>
               <button type="button" class="px-1 py-1 text-xs font-medium text-accent-ink lg:hidden"
                 @click="listPanel?.scrollIntoView({ block: 'start' })">查看商品列表</button>
             </div>
@@ -514,8 +628,8 @@ async function confirm() {
 
             <section class="space-y-2" aria-label="商品规格">
               <h3 class="text-sm font-semibold">规格与尺寸 <span class="ml-1 font-normal text-muted">{{ activeDraft.product.variants.length }} 个规格</span></h3>
-              <p v-if="materialNotice" class="text-xs text-accent-ink" role="status">{{ materialNotice }}</p>
-              <p v-if="materialError" class="text-xs text-red-700" role="alert">{{ materialError }}</p>
+              <p v-if="activeDraft.materialNotice" class="text-xs text-accent-ink" role="status">{{ activeDraft.materialNotice }}</p>
+              <p v-if="activeDraft.materialError" class="text-xs text-red-700" role="alert">{{ activeDraft.materialError }}</p>
               <div v-for="(variant, index) in activeDraft.product.variants" :key="index"
                 class="grid grid-cols-2 gap-2.5 border border-line bg-bg p-3 md:gap-3 xl:grid-cols-4">
                 <label class="space-y-1 text-xs"><span class="font-medium">规格名称</span><input v-model.trim="variant.name" :class="control" maxlength="128"></label>
@@ -531,11 +645,14 @@ async function confirm() {
                     原表 {{ variant.evidence.referencePriceCell.column }}{{ variant.evidence.referencePriceCell.row }}
                   </span>
                 </label>
-                <label class="min-w-0 space-y-1 text-xs"><span class="font-medium">材质</span>
-                  <input v-model.trim="variant.material" :class="control" maxlength="128"
-                    @input="variant.materialOrigin = null; variant.suggestedMaterial = undefined">
-                  <span v-if="variant.materialOrigin" class="block font-medium text-accent-ink">{{ materialLabels[variant.materialOrigin] }}</span>
-                </label>
+                <div class="min-w-0 space-y-1 text-xs">
+                  <label :for="materialInputId + '-' + index" class="font-medium">材质</label>
+                  <input :id="materialInputId + '-' + index" v-model.trim="variant.material" :class="control"
+                    maxlength="128" aria-label="材质" placeholder="待补充"
+                    @input="editMaterial(activeDraft, variant)"
+                    @blur="finishMaterialEdit">
+                  <span v-if="variant.materialOrigin" class="block font-medium text-accent-ink">{{ variant.materialOrigin === 'QWEN_IMAGE' && !variant.materialSuggestion?.requiresReview ? 'AI 图片识别' : materialLabels[variant.materialOrigin] }}</span>
+                </div>
                 <button v-if="activeDraft.product.variants.length > 1" type="button" class="self-end justify-self-start px-1 py-2 text-xs text-red-700"
                   @click="activeDraft.product.variants.splice(index, 1)">移除此规格</button>
                 <div v-if="variant.evidence?.description" class="col-span-full space-y-1.5 border-t border-line pt-2">
@@ -546,12 +663,6 @@ async function confirm() {
                       </summary>
                       <p class="mt-1.5 whitespace-pre-wrap break-words">{{ variant.evidence.description }}</p>
                     </details>
-                    <button type="button" class="shrink-0 text-xs font-medium text-accent-ink hover:underline"
-                      @click="suggestMaterials([variant])">{{ recognizingMaterial ? '识别中…' : 'Qwen 核对材质' }}</button>
-                  </div>
-                  <div v-if="variant.suggestedMaterial" class="flex flex-wrap items-center gap-2 text-xs">
-                    <span class="min-w-0 break-words text-accent-ink">Qwen 建议 {{ variant.suggestedMaterial }}</span>
-                    <button type="button" class="font-medium text-accent-ink underline" @click="setMaterial(variant, variant.suggestedMaterial)">采用建议</button>
                   </div>
                 </div>
               </div>
@@ -589,6 +700,7 @@ async function confirm() {
             <template v-if="!categoryMode">请先选择导入方式。</template>
             <template v-else-if="selectedIssues">有 {{ selectedIssues }} 件还需核对。</template>
             <template v-else-if="capacityBlocked">已超出本工作区剩余名额，请减少选择。</template>
+            <template v-else-if="recognizingMaterial || automaticMaterialTargets.length">材质正在后台核对，完成后可统一确认导入。</template>
           </p>
         </div>
         <div class="flex flex-wrap gap-2">
@@ -596,14 +708,14 @@ async function confirm() {
             @click="selected.forEach(draft => { draft.selected = false })">清空选择</button>
           <button type="button" :class="button" :disabled="!categoryMode || !hasPickable" @click="pickReady">选取可导入项</button>
           <button type="button" :class="primary" :disabled="!canSubmit || saving" @click="confirm">
-            {{ progress ? `正在导入 ${progress.number}/${progress.total}` : '确认导入' }}
+            {{ progress ? `正在导入 ${progress.number}/${progress.total}` : '确认资料并导入' }}
           </button>
         </div>
       </div>
     </template>
     <div v-else class="flex items-center gap-3 border border-line bg-white p-5" role="status">
       <AppIcon name="checkCircle" size="6" class="shrink-0 text-green" aria-hidden="true" />
-      <p class="text-sm font-medium">此文件的 {{ importedCount }} 件商品已导入，可更换文件继续录入。</p>
+      <p class="text-sm font-medium">已处理 {{ importedCount }} 件商品，新增与跳过数量见导入结果，可更换文件继续录入。</p>
       <span class="text-sm text-muted">Excel {{ workbookSize(fileBytes) }}</span>
     </div>
   </fieldset>

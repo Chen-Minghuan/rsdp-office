@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { uid } from '~/utils/helpers'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
-import { TONES, ZONE_TYPES } from '~/utils/sample'
+import { TONES } from '~/utils/sample'
 import type { OfficeObject, ZoneObject, FurnitureObject } from '~/types/office'
 import type { FloorPlanAnalysisResponse, FloorPlanDrawingBounds } from '~/types/floorPlan'
 import { normalizePolygon, roomsBounds } from '~/utils/floorPlan'
@@ -28,6 +28,12 @@ import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 
 const store = useOfficeStore()
 const props = defineProps<{
+  showDimensions: boolean
+  floorPlanImageUrl: string
+  showUnderlay: boolean
+  underlayOpacity: number
+  showOutline: boolean
+  showOriginal: boolean
   updatingScheme?: boolean
   sizeRotationPreview?: { id: string; angle: number } | null
   productMatchActive?: boolean
@@ -48,15 +54,10 @@ const activePreview = computed(() => layoutPreview.value?.zoneId === store.desig
 const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEditing', { default: null })
 const activeReference = computed(() => referenceEditing.value?.zoneId === store.designZoneId ? referenceEditing.value : null)
 const viewRotation = defineModel<number>('viewRotation', { default: 0 })
-const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const tool = defineModel<string>('tool', { default: 'select' })
 const selectedId = defineModel<string | null>('selectedId')
 const mode = defineModel<'overview' | 'design'>('mode', { default: 'overview' })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
-const showUnderlay = defineModel<boolean>('showUnderlay', { default: true })
-const underlayOpacity = ref(0.15)
-const showOutline = ref(true)
-const showOriginal = ref(false)
 
 const DEFAULT_W = 1540
 const DEFAULT_H = 960
@@ -96,7 +97,7 @@ const worldBounds = computed(() => {
   return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY }
 })
 
-const hintText = computed(() => {
+const operationStatus = computed(() => {
   if (rotateProblem.value) return rotateProblem.value
   if (placing.value) return placementMessage.value || placementProblem.value || '点击空间内逐件放置 · 空格旋转 · Esc 或右键结束'
   if (moveProblem.value) return moveProblem.value
@@ -104,8 +105,8 @@ const hintText = computed(() => {
   if (regionMessage.value) return regionMessage.value
   if (facilityMessage.value) return facilityMessage.value
   if (constraintMessage.value) return constraintMessage.value
-  if (activeReference.value && tool.value === 'select') return activeReference.value.placement ? '点击画布放置家具 · 空格旋转 · Esc 或右键取消' : '点击选中参考家具 · 拖动调整位置 · 空格旋转 · Delete 删除'
-  if (mode.value === 'design' && tool.value === 'select') return activePreview.value ? '预览家具可直接拖动调整，应用时按调整后的位置生成 · 空白处框选已排版家具' : '点击选中 · Shift/Ctrl 点选多个 · 空白处框选 · 拖动选中家具一起移动'
+  if (activeReference.value && tool.value === 'select') return referenceFeedback.value || (activeReference.value.placement ? '点击画布放置家具 · 空格旋转 · Esc 或右键取消' : '点击选中参考家具 · 拖动调整位置 · 空格旋转 · Delete 删除')
+  if (activePreview.value && tool.value === 'select') return '预览家具可直接拖动调整，应用时按调整后的位置生成 · 空白处框选已排版家具'
   if (isConstraintTool.value) return constraintKind.value === 'WINDOW' ? '沿墙拖出窗线，自动贴墙；拖动端点调整长度，Esc 取消' : constraintKind.value === 'DOOR_CLEARANCE' ? '从门扇铰链角拖向开启区域，Esc 取消' : '在当前空间底图上拖出矩形标注，Esc 取消'
   if (tool.value === 'region-rect') return '在当前空间内拖出矩形布置区，Esc 取消'
   if (tool.value === 'region-poly') return sketchPoints.value.length ? `布置区已取 ${sketchPoints.value.length} 点 · Enter/双击结束（≥3 点） · Esc 取消` : '逐点绘制布置区多边形，Enter 或双击结束，Esc 取消'
@@ -115,7 +116,6 @@ const hintText = computed(() => {
     return `拖出${facilityLabel(facilityToolKind.value)}占地矩形，Esc 取消`
   }
   const map: Record<string, string> = {
-    select: '选择并拖动画布对象，右侧可编辑属性',
     pan: '按住并拖动画布，也可以使用滚轮缩放',
     zone: '在画布上按住并拖出矩形功能区',
     arrow: '在画布上拖拽，绘制指向箭头',
@@ -123,16 +123,16 @@ const hintText = computed(() => {
   }
   return map[tool.value] || ''
 })
+const operationFeedback = computed(() => ({
+  text: operationStatus.value,
+  rotationFailed: !!rotateProblem.value,
+  warning: !!(rotateProblem.value || (placing.value ? placementProblem.value : moveProblem.value && !moveProblem.value.startsWith('已旋转'))),
+}))
 
 const zones = computed(() => store.objects.filter((o) => o.kind === 'zone') as ZoneObject[])
 const visibleZones = computed(() => visibleObjects.value.filter((o) => o.kind === 'zone') as ZoneObject[])
 const arrows = computed(() => visibleObjects.value.filter((o) => o.kind === 'arrow'))
 const designZone = computed(() => zones.value.find((z) => z.id === store.designZoneId) || null)
-function onDesignZoneTypeChange(event: Event) {
-  const zone = designZone.value
-  const value = (event.target as HTMLSelectElement).value as ZoneObject['zoneType']
-  if (zone && value !== zone.zoneType) store.updateZoneType(zone.id, value)
-}
 const designObstacles = computed(() => designZone.value?.obstacles?.map(obstacle => obstacleExclusion(designZone.value!, obstacle)).filter((area): area is LayoutExclusion => !!area) || [])
 const constraintKind = computed<SpatialObstacleKind>(() => tool.value.startsWith('constraints-') ? tool.value.slice('constraints-'.length) as SpatialObstacleKind : 'NO_PLACEMENT')
 const isConstraintTool = computed(() => tool.value.startsWith('constraints'))
@@ -474,7 +474,6 @@ watch(tool, value => {
 // 识别图层：底图 + 多边形
 const floorPlan = computed<FloorPlanAnalysisResponse | null>(() => store.floorPlan)
 const floorPlanRooms = computed(() => floorPlan.value?.rooms || [])
-const floorPlanImageUrl = computed(() => sameOriginAssetUrl(floorPlan.value?.previewUrl || floorPlan.value?.referenceImageUrl || floorPlan.value?.imageUrl || ''))
 const canonicalPlan = computed(() => zones.value.length > 0 && zones.value.every(zone => zone.reviewUnit === 'mm'))
 const alignedImageStyle = computed(() => {
   if (!canonicalPlan.value) return { left: '230px', top: '170px', width: '1090px', height: '640px' }
@@ -1913,7 +1912,7 @@ function onDoubleClick() {
   if (sketchActive.value && sketchPoints.value.length) finishSketch()
 }
 
-defineExpose({ fitBoard, rotateView, zoomBy, setZoomPercent, zoomPercent, canvasHeight })
+defineExpose({ fitBoard, rotateView, zoomBy, setZoomPercent, zoomPercent, operationFeedback })
 
 function objectStyle(o: OfficeObject) {
   const base: Record<string, string> = { position: 'absolute', left: o.x + 'px', top: o.y + 'px' }
@@ -2001,7 +2000,7 @@ function furnitureProduct(o: FurnitureObject) {
       <label class="mt-1.5 flex items-center gap-1 text-[10px]"><input :checked="selectedFacility.visible" type="checkbox" data-testid="facility-toggle-visible" aria-label="显示设施标注" @change="patchFacility({ visible: ($event.target as HTMLInputElement).checked })"> 显示</label>
       <p class="mt-1.5 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；需要实际禁放请用建筑标注的禁放区。拖动移动，拖顶点调整，Delete 删除。</p>
     </div>
-    <div v-if="mode === 'design' && showDimensions !== false" class="absolute right-3 bottom-12 z-10 rounded-lg border border-[#e8dfd5] bg-white/90 px-2 py-1 text-[10px] text-[#786b5d] pointer-events-none">绿色：离墙 · 棕色：组间净距<br>按家具外包占地测量，椅子为座席示意</div>
+    <div v-if="mode === 'design' && props.showDimensions" class="absolute right-3 bottom-12 z-10 rounded-lg border border-[#e8dfd5] bg-white/90 px-2 py-1 text-[10px] text-[#786b5d] pointer-events-none">绿色：离墙 · 棕色：组间净距<br>按家具外包占地测量，椅子为座席示意</div>
     <!-- 候选方案浮层锚点（2026-11-02 用户定稿）：排版面板的候选卡经 Teleport 落到画布右下角，随选随预览 -->
     <div v-if="mode === 'design'" id="layout-candidate-dock" data-testid="layout-candidate-dock" class="pointer-events-none absolute bottom-24 right-3 z-20 flex max-h-[50vh] w-64 flex-col gap-1.5 overflow-y-auto"></div>
     <!-- 选中通道浮动编辑卡：屏幕坐标系，不随画布缩放；编辑走 updateZoneChannels 同一入口 -->
@@ -2442,7 +2441,7 @@ function furnitureProduct(o: FurnitureObject) {
         </button>
       </div>
 
-      <OfficeCanvasLayoutDimensions v-if="mode === 'design' && designZone && showDimensions !== false" :zone="designZone" :items="dimensionFurniture" :selected-ids="selectedFurnitureIds" :zoom="store.zoom" :view-rotation="viewRotation" :world="worldBounds" />
+      <OfficeCanvasLayoutDimensions v-if="mode === 'design' && designZone && props.showDimensions" :zone="designZone" :items="dimensionFurniture" :selected-ids="selectedFurnitureIds" :zoom="store.zoom" :view-rotation="viewRotation" :world="worldBounds" />
 
       <div v-if="visiblePlacement" :data-testid="referencePlacement ? 'reference-placement-preview' : 'furniture-placement-preview'" class="absolute pointer-events-none opacity-60"
         :data-valid="!visiblePlacementInvalid" :style="{ ...furnitureStyle(visiblePlacement), outline: referencePlacement && !visiblePlacementInvalid ? undefined : `${2 / store.zoom}px dashed ${visiblePlacementInvalid ? '#c45c4c' : 'var(--color-accent)'}` }">
@@ -2469,16 +2468,8 @@ function furnitureProduct(o: FurnitureObject) {
       </div>
     </div>
 
-    <p v-if="referenceFeedback && activeReference" class="pointer-events-none absolute bottom-12 left-3 z-20 border border-line bg-white/95 px-2 py-1 text-xs text-[#a65e4c]" role="status">{{ referenceFeedback }}</p>
     <div class="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-1.5">
-      <div class="flex flex-wrap items-start gap-1.5">
-        <div v-if="mode === 'design' && designZone" class="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-line bg-white/90 px-3 py-2 text-xs text-[#56636e] pointer-events-none" data-testid="design-zone-label">
-          <span class="min-w-0 max-w-40 truncate" :title="designZone.name">{{ designZone.name }}</span>
-          <select :value="designZone.zoneType || 'OTHER'" aria-label="布局房间类型" title="采用识别初步判断；修改后重新核验当前排版" class="pointer-events-auto shrink-0 rounded border border-line bg-white px-1.5 py-0.5 text-xs text-accent-ink" @pointerdown.stop @wheel.stop @change="onDesignZoneTypeChange">
-            <option v-for="[value, label] in ZONE_TYPES" :key="value" :value="value">{{ label }}</option>
-          </select>
-          <span class="shrink-0 whitespace-nowrap text-[10px] text-muted">尺寸（毫米）{{ Math.round(designZone.w) }} × {{ Math.round(designZone.h) }}</span>
-        </div>
+      <div v-if="placing || activeReference?.placement || selectedFurnitureItems.length || selectedReference" class="flex flex-wrap items-start gap-1.5">
         <div v-if="placing || activeReference?.placement" class="pointer-events-auto ml-auto flex min-w-0 max-w-full items-center gap-2 rounded-md border border-line bg-white px-2 py-1.5 text-xs" @pointerdown.stop>
           <span class="min-w-0 truncate px-1" aria-live="polite">正在放置 {{ store.furniturePlacement?.template.name || furnitureById.get(activeReference!.placement!.templateId)?.name }}</span>
           <button type="button" class="shrink-0 rounded px-2 py-1 hover:bg-[#f3efe9]" title="空格旋转" @click="rotatePlacement">旋转 90°</button>
@@ -2553,18 +2544,6 @@ function furnitureProduct(o: FurnitureObject) {
             </ul>
             <p v-if="overlaps.length > 12" class="mt-1 text-[10px]">先显示前 12 对，调整后自动更新。</p>
           </details>
-          <div :role="rotateProblem ? 'alert' : placing || deleteFeedback ? 'status' : undefined" :data-testid="rotateProblem ? 'rotate-commit-problem' : undefined" :class="rotateProblem ? 'border-red-200 text-red-700' : 'border-line text-[#79736d]'" class="ml-auto max-w-[min(340px,100%)] bg-white/95 border rounded-lg px-3 py-2 text-[11px] shadow-sm">
-            {{ hintText }}
-          </div>
-        </div>
-        <div v-if="mode === 'design' && floorPlanImageUrl" class="canvas-layers static! shrink-0" data-testid="design-underlay-controls" @pointerdown.stop>
-          <h4>图层与对照</h4>
-          <label class="layer-toggle"><span>原始图纸</span><input v-model="showUnderlay" data-testid="design-underlay-toggle" type="checkbox" role="switch" aria-label="显示原始图纸"></label>
-          <label class="opacity-label"><span>底图透明度</span><span>{{ Math.round(underlayOpacity * 100) }}%</span></label>
-          <input :value="underlayOpacity * 100" data-testid="design-underlay-opacity" type="range" min="0" max="100" step="5" aria-label="底图透明度" class="opacity-slider" @input="underlayOpacity = Number(($event.target as HTMLInputElement).value) / 100">
-          <label class="layer-toggle"><span>设计空间轮廓</span><input v-model="showOutline" type="checkbox" role="switch" aria-label="设计空间轮廓"></label>
-          <label class="layer-toggle"><span>实际尺寸标注</span><input v-model="showDimensions" type="checkbox" role="switch" aria-label="实际尺寸标注"></label>
-          <label class="layer-toggle"><span>原始识别轮廓</span><input v-model="showOriginal" type="checkbox" role="switch" aria-label="原始识别轮廓"></label>
         </div>
       </div>
     </div>

@@ -19,6 +19,7 @@
 | [Office 角色、主号名额与授权设计](tasks/TENANT-004-office-role-model.md) | 表关系、20 个主号上限、主号逐人授权和存量迁移 |
 | [开发规范与流程](development.md) | 开始任务、实现、验证和交付如何执行，分支、提交、PR 与合并约定见 [Git 协作规范](development.md#9-git-协作规范) |
 | [进度表](status.md) | 当前实现到哪里，差距是什么，下一项做什么 |
+| [登录后办公空间展厅](tasks/HOME-001-office-homepage.md) | 全屏封面、滚动案例、工作台入口和系统管理员内容管理 |
 | [Qwen 图片/PDF 配置](vision-configuration.md) | 后端密钥、模型、地域地址、PDF 页码及识别边界 |
 | [提示词 A/B/C/D 实验](tasks/RENDER-012-prompt-ab-experiment.md) | 完整/精简提示词、平面图贡献与 Prompt Extend 的对照实验 |
 | [三图空间控制与几何审核](tasks/RENDER-011-spatial-layout-control.md) | F/P三图、地面坐标、两排直线描述与位置审核的实验边界 |
@@ -48,6 +49,11 @@
 | [商品主档统一](tasks/INTEG-001-product-master-integration.md) | 商品主档归 rsdp、工厂可见性（放行/黑名单）、office 只读投影（跨仓库方案） |
 | [伟豪商品接入](tasks/INTEG-002-weihao-catalog.md) | 主库写入、录入来源、权限、Excel 批次与试点验收 |
 | [Office 本地商品录入与 RSDP 逐商品审核](tasks/INTEG-003-office-product-review.md) | 本地商品表、自动推送、按录入批次生成审核单和逐商品入库 |
+| [商品导入批量跳过已有型号](tasks/CAT-018-import-existing-models.md) | 重复型号集中展示、新商品继续导入、保存复核与新增额度 |
+| [商品材质补充与 AI 建议](tasks/CAT-019-import-material-suggestions.md) | 缺材质状态、当前商品提示、原表与图片估计及人工采纳 |
+| [缺材质商品批量识别](tasks/CAT-020-batch-material-review.md) | 整份文件一键识别、进度、部分失败重试与统一采用 |
+| [材质原表优先与规格证据核对](tasks/CAT-022-material-evidence.md) | 原表优先、规格与图片对应、等价名称归一及不确定项待核对 |
+| [品类识别后后台核对资料](tasks/CAT-021-category-material-review.md) | 品类优先、材质自动识别、异步编辑保护与一次确认导入 |
 | [RSDP 商品图片向量](tasks/CAT-013-product-image-vectors.md) | 商品图库的索引回填、持续同步、覆盖统计和验证记录 |
 | [Office 商品库智能搜款](tasks/CAT-014-office-semantic-search.md) | 文搜、图搜、筛选顺序及目录权限 |
 | [Office 本地商品向量](tasks/CAT-015-office-local-product-vectors.md) | 工作区私有图片索引、存量回填和搜款 |

@@ -66,6 +66,10 @@ export interface LocalProductImportDetail {
   products: { id: string, name: string, revision: number }[]
 }
 
+export interface AdminLocalProductImportDetail extends LocalProductImportDetail {
+  deliveries: { batchId: string, state: string, reviewId?: string | null }[]
+}
+
 export interface LocalProductWorkbookIssue {
   row: number
   message: string
@@ -78,6 +82,16 @@ export interface WorkbookVariantEvidence {
   descriptionCell?: { sheet: string, row: number, column: string } | null
   referencePriceCell?: { sheet: string, row: number, column: string } | null
   materialSource?: 'COLUMN' | 'DESCRIPTION' | null
+  materialText?: string | null
+  imageKeys?: string[]
+  specificationCell?: { sheet: string, row: number, column: string } | null
+}
+
+export interface WorkbookMaterialSuggestion {
+  material: string
+  basis: 'SOURCE_TEXT' | 'IMAGE_TEXT' | 'IMAGE_ESTIMATE' | 'UNKNOWN'
+  reason: string
+  requiresReview?: boolean
 }
 
 export interface SupplierWorkbookPreview {
@@ -92,6 +106,7 @@ export interface SupplierWorkbookPreview {
 }
 
 export interface LocalProductWorkbookPreview {
+  existingModels?: string[]
   products: LocalProductInput[]
   errors: LocalProductWorkbookIssue[]
   supplier?: SupplierWorkbookPreview | null

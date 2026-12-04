@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import SpatialCanvas from './SpatialCanvas.vue'
+import CanvasLayerMenu from './CanvasLayerMenu.vue'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { productSchemeRoute, projectDrawingRoute } from '~/utils/projectBenchRoutes'
 import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
@@ -25,6 +26,8 @@ const booleanPicks = ref<string[]>([])
 const showUnderlay = ref(true), showOutline = ref(true), showDimensions = ref(true), showOriginal = ref(false)
 const comparingOriginal = ref(false)
 const underlayOpacity = ref(0.75)
+const layerMenuOpen = ref(false)
+const dismissedToolHint = ref<string | null>(null)
 const camera = ref<CameraTransform>({ zoom: 1, panX: 0, panY: 0 })
 const viewport = ref({ width: 0, height: 0 }), fittedZoom = ref(1)
 const pixelBounds = ref<FloorPlanDrawingBounds | null>(null)
@@ -106,6 +109,7 @@ const sketchPreview = computed(() => {
 const calibrated = computed(() => scene.value.workingCoordinateSystem === 'WORLD_MM')
 /** 画布采点期间（逐点描、重描、校准、合并剔除）收起浮层，避免遮挡画布点击。 */
 const pointCollecting = computed(() => !!tracing.value || !!sketching.value || calibrating.value || tool.value === 'merge' || tool.value === 'subtract')
+watch(pointCollecting, collecting => { if (collecting) layerMenuOpen.value = false })
 // Screen position of the inline length form: midpoint of the picked edge, clamped into the viewport.
 const calibrationInputAnchor = computed(() => {
   if (!calibrating.value || calibrationPoints.value.length !== 2) return null
@@ -622,6 +626,47 @@ function advance() {
   const zone = store.zones.find(item => item.id === selectedId.value) || store.zones[0]
   if (zone) router.push(productSchemeRoute(workspace.currentFloorId, zone.id, route.query))
 }
+
+const reviewTools = computed(() => [
+  {
+    key: 'select', icon: 'cursor', label: '选择 / 缩放', active: tool.value === 'select' && !temporaryPanning.value,
+    hint: '左拖移动空间，拉边调整宽深，拉角缩放，滚轮缩放画布。',
+    activate: () => { tool.value = 'select' },
+  },
+  {
+    key: 'pan', icon: 'hand', label: '拖动画布', active: tool.value === 'pan' || temporaryPanning.value,
+    hint: '先点击画布，再按住空格用左键拖动，也可用中键拖动。',
+    activate: () => { tool.value = 'pan' },
+  },
+  {
+    key: 'edit', icon: 'pencil', label: '编辑轮廓', active: tool.value === 'edit' && !temporaryPanning.value,
+    hint: '拖动顶点或边线调整轮廓，按 Esc 取消拖动或重描。',
+    activate: () => { tool.value = 'edit' },
+  },
+  {
+    key: 'sketch', icon: 'plus', label: '画新空间', active: tool.value === 'draw-space' && !temporaryPanning.value,
+    disabled: calibrating.value, hint: '拖动画区或逐点描。逐点描出至少三点后按 Enter 保存，按 Esc 取消。',
+    activate: startSketch,
+  },
+  {
+    key: 'merge', icon: 'merge', label: '合并空间', active: tool.value === 'merge' && !temporaryPanning.value,
+    disabled: calibrating.value || zones.value.length < 2, testId: 'tool-merge',
+    hint: '先点击要保留的空间，再点击要并入的空间，按 Esc 取消。',
+    activate: () => startBoolean('merge'),
+  },
+  {
+    key: 'subtract', icon: 'scissors', label: '剔除区域', active: tool.value === 'subtract' && !temporaryPanning.value,
+    disabled: calibrating.value || zones.value.length < 2, testId: 'tool-subtract',
+    hint: '先点击要裁剪的空间，再点击用来剔除的空间，按 Esc 取消。',
+    activate: () => startBoolean('subtract'),
+  },
+  {
+    key: 'calibration', icon: 'fit', label: '两点校准', active: calibrating.value && !temporaryPanning.value,
+    hint: '在底图上选取两点，输入两点之间的实际距离。',
+    activate: startCalibration,
+  },
+])
+
 onMounted(() => { window.addEventListener('keydown', traceKey); window.addEventListener('keyup', keyUp); window.addEventListener('blur', cancelInteraction) })
 onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.removeEventListener('keydown', traceKey); window.removeEventListener('keyup', keyUp); window.removeEventListener('blur', cancelInteraction) })
 </script>
@@ -634,40 +679,18 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
         <div class="review-toolbar">
           <NuxtLink :to="projectDrawingRoute(workspace.currentFloorId)" class="review-back" data-testid="back-to-upload" title="返回上传页，可改为上传图纸识别；当前手绘空间会保留"><AppIcon name="arrowLeft" size="3.5" /> 返回上传图纸</NuxtLink><i></i>
           <div class="review-tools" :inert="!!tracing || !!sketching">
-            <button :class="{ active: tool === 'select' && !temporaryPanning }" aria-labelledby="review-select-label" aria-describedby="review-select-shortcut" @click="tool = 'select'">
-              <AppIcon name="cursor" size="3.5" />
-              <span id="review-select-label">选择 / 缩放</span>
-              <small id="review-select-shortcut" class="review-tool-shortcut">左拖 · 滚轮</small>
-            </button>
-            <button :class="{ active: tool === 'pan' || temporaryPanning }" aria-labelledby="review-pan-label" aria-describedby="review-pan-shortcut"
-              title="先点击画布，再按住空格用左键拖动，也可用中键拖动" @click="tool = 'pan'">
-              <AppIcon name="hand" size="3.5" />
-              <span id="review-pan-label">拖动画布</span>
-              <small id="review-pan-shortcut" class="review-tool-shortcut"><span class="sr-only">先点击画布，</span><kbd>空格</kbd>＋左拖 · 中键</small>
-            </button><i></i>
-            <button :class="{ active: tool === 'edit' && !temporaryPanning }" aria-labelledby="review-edit-label" aria-describedby="review-edit-shortcut"
-              title="拖动顶点或边线。拖动或重描时按 Esc 取消" @click="tool = 'edit'">
-              <AppIcon name="pencil" size="3.5" />
-              <span id="review-edit-label">编辑轮廓</span>
-              <small id="review-edit-shortcut" class="review-tool-shortcut"><kbd>Esc</kbd> 取消</small>
-            </button>
-            <button :class="{ active: tool === 'draw-space' && !temporaryPanning }" :disabled="calibrating" aria-labelledby="review-sketch-label" aria-describedby="review-sketch-shortcut"
-              title="逐点描出至少三点后按 Enter 保存，按 Esc 取消绘制" @click="startSketch">
-              <AppIcon name="plus" size="3.5" />
-              <span id="review-sketch-label">画新空间</span>
-              <small id="review-sketch-shortcut" class="review-tool-shortcut">逐点描 <kbd>Enter</kbd> 保存</small>
-            </button>
-            <button :class="{ active: tool === 'merge' && !temporaryPanning }" :disabled="calibrating || zones.length < 2" data-testid="tool-merge" aria-labelledby="review-merge-label" aria-describedby="review-merge-shortcut" title="把另一个空间并入保留空间：先点保留空间，再点要并入的空间" @click="startBoolean('merge')">
-              <AppIcon name="merge" size="3.5" />
-              <span id="review-merge-label">合并空间</span>
-              <small id="review-merge-shortcut" class="review-tool-shortcut"><kbd>Esc</kbd> 取消</small>
-            </button>
-            <button :class="{ active: tool === 'subtract' && !temporaryPanning }" :disabled="calibrating || zones.length < 2" data-testid="tool-subtract" aria-labelledby="review-subtract-label" aria-describedby="review-subtract-shortcut" title="从空间轮廓中剔除与另一空间重叠的区域：先点被裁剪空间，再点用作剔除的空间（保持不变）" @click="startBoolean('subtract')">
-              <AppIcon name="scissors" size="3.5" />
-              <span id="review-subtract-label">剔除区域</span>
-              <small id="review-subtract-shortcut" class="review-tool-shortcut"><kbd>Esc</kbd> 取消</small>
-            </button>
-            <button :class="{ active: calibrating && !temporaryPanning }" @click="startCalibration"><AppIcon name="fit" size="3.5" /> 两点校准</button>
+            <template v-for="item in reviewTools" :key="item.key">
+              <i v-if="item.key === 'edit'"></i>
+              <div class="review-tool" @mouseenter="dismissedToolHint = null">
+                <button type="button" :class="{ active: item.active }" :disabled="item.disabled" :data-testid="item.testId"
+                  :aria-describedby="'review-' + item.key + '-shortcut'"
+                  @focus="dismissedToolHint = null" @keydown.esc="dismissedToolHint = item.key" @click="item.activate">
+                  <AppIcon :name="item.icon" size="3.5" />
+                  <span>{{ item.label }}</span>
+                </button>
+                <span v-show="dismissedToolHint !== item.key" :id="'review-' + item.key + '-shortcut'" class="review-tool-shortcut" role="tooltip">{{ item.hint }}</span>
+              </div>
+            </template>
           </div>
           <div class="review-zoom">
             <div class="review-history" :inert="!!tracing || !!sketching">
@@ -678,10 +701,13 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
               <i></i>
               <OfficeCanvasZoomControl :percent="zoomPercent" @zoom-out="zoom(1 / 1.2)" @zoom-in="zoom(1.2)" @update:percent="setZoomPercent" @fit="fit" />
             </div>
+            <CanvasLayerMenu v-if="!pointCollecting" v-model:open="layerMenuOpen" id-prefix="review-underlay" align-right class="ml-1.5"
+              :min-opacity-percent="10" :original-label="store.floorPlan?.inputMode === 'manual' ? '模板原始轮廓' : '原始识别轮廓'"
+              v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity" v-model:show-outline="showOutline"
+              v-model:show-original="showOriginal" v-model:show-dimensions="showDimensions" />
           </div>
         </div>
           <div v-if="tool === 'select' && !calibrating" class="contour-edit-bar">
-          <span>左拖空间内部可移动，拉边调整宽深，拉角缩放。</span>
           <label><input v-model="keepAspect" type="checkbox"> 锁定比例（角点 / Shift）</label>
           <form v-if="selected?.polygon?.length" class="rotate-form" data-testid="rotate-form" title="调整角度即时预览；仅 Enter 或点「应用」保存，点击其他位置或 Esc 放弃预览" @submit.prevent="applyRotate">
             旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="空间旋转角度（度，顺时针为正）" @input="onRotateInput" @keydown.enter.prevent="applyRotate" @keydown.esc.prevent="onRotateEsc" @blur="onRotateBlur"><span>°</span>
@@ -771,15 +797,6 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
           </form>
           <div class="review-legend"><span><i class="outline"></i>空间轮廓</span><span><i class="selected"></i>当前选中</span></div>
           <div class="review-scale" v-if="calibrated && scaleWidth > 20 && scaleWidth < viewport.width / 2" :style="{ width: scaleWidth + 'px' }"><span>0</span><span>2 m</span><i :style="{ width: scaleWidth + 'px' }"></i></div>
-          <div v-if="!pointCollecting" class="canvas-layers" data-testid="canvas-layers">
-            <h4>图层与对照</h4>
-            <label class="layer-toggle"><span>原始图纸</span><input v-model="showUnderlay" type="checkbox" role="switch"></label>
-            <label class="opacity-label"><span>底图透明度</span><span>{{ Math.round(underlayOpacity * 100) }}%</span></label>
-            <input v-model.number="underlayOpacity" aria-label="底图透明度" type="range" min="0.1" max="1" step="0.05" class="opacity-slider">
-            <label class="layer-toggle"><span>设计空间轮廓</span><input v-model="showOutline" type="checkbox" role="switch"></label>
-            <label class="layer-toggle"><span>实际尺寸标注</span><input v-model="showDimensions" type="checkbox" role="switch"></label>
-            <label class="layer-toggle"><span>{{ store.floorPlan?.inputMode === 'manual' ? '模板原始轮廓' : '原始识别轮廓' }}</span><input v-model="showOriginal" type="checkbox" role="switch"></label>
-          </div>
           <div class="review-canvas-bottom">
             <div v-if="!tracing" class="review-canvas-actions"><button @pointerdown="comparingOriginal = true" @pointerup="comparingOriginal = false" @pointerleave="comparingOriginal = false" @pointercancel="comparingOriginal = false" @keydown.space.prevent="comparingOriginal = true" @keyup.space="comparingOriginal = false" @blur="comparingOriginal = false">{{ store.floorPlan?.inputMode === 'manual' ? '按住对照模板' : '按住对照原图' }}</button><button v-if="!focusedZoneId" :disabled="!selectedId" @click="focusSelectedSpace">放大核对当前空间</button><button @click="showEverySpace">显示全部空间</button></div>
           </div>
