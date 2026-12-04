@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { productSchemeRoute } from '~/utils/projectBenchRoutes'
+import { homepagePath, productSchemeRoute } from '~/utils/projectBenchRoutes'
 const { links, activeLink, isDesignWorkflow, floorReady } = useWorkspaceNavigation()
 const workspace = useWorkspaceStore()
 const store = useOfficeStore()
@@ -17,10 +17,10 @@ function openTemplateLayout(zoneId: string) {
 
 <template>
   <header class="flex flex-none flex-wrap items-center gap-x-6 border-b border-neutral-300 bg-white px-2 py-2 sm:px-5" data-testid="workspace-topbar">
-    <div class="flex items-center gap-2 px-2 py-1 md:min-w-45">
+    <NuxtLink :to="homepagePath" aria-label="返回 RSDP 首页" class="flex items-center gap-2 px-2 py-1 md:min-w-45">
       <span class="text-2xl font-black tracking-tight">RSDP</span>
       <span class="text-[10px] leading-tight text-neutral-600">办公空间<br>智能设计平台</span>
-    </div>
+    </NuxtLink>
     <nav class="grid w-full grid-cols-5 items-center gap-1 text-center md:w-auto md:flex-1" aria-label="主导航">
       <NuxtLink
         v-for="link in links"
