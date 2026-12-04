@@ -262,7 +262,13 @@ try {
   await summarizeButton.click()
   assert.equal(await flipCard.getAttribute('data-view'), 'raw', '再次点击总结应翻回原文')
   assert.equal(await summarizeButton.getAttribute('aria-checked'), 'false')
-  await page.waitForTimeout(1000)
+  await page.waitForFunction(expectedX => {
+    const thumb = document.querySelector('[data-testid="summary-switch-thumb"]')
+    const card = document.querySelector('[data-testid="requirements-flip-card"]')
+    return !!thumb && !!card
+      && Math.abs(thumb.getBoundingClientRect().x - expectedX) < 1
+      && getComputedStyle(card).transform === 'none'
+  }, rawThumbX, { timeout: 5000 })
   assert.equal((await summaryThumb.boundingBox())?.x, rawThumbX, '返回原文时滑块应回到左侧')
   assert.equal(await flipCard.evaluate(element => getComputedStyle(element).transform), 'none', '返回原文时整卡应翻回正面')
   assert.equal(await rawFace.getAttribute('aria-hidden'), 'false')
@@ -402,6 +408,41 @@ try {
   await page.getByRole('textbox', { name: '双击编辑项目名称', exact: true }).fill('总部项目双击')
   await page.getByRole('textbox', { name: '双击编辑项目名称', exact: true }).press('Enter')
   await page.getByRole('button', { name: /总部项目双击/ }).waitFor()
+  const projectTree = page.getByRole('region', { name: '项目与楼层', exact: true })
+  const treeColumnCounts = await projectTree.locator(':scope > div.grid, article > div.grid').evaluateAll(elements =>
+    elements.map(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length))
+  assert.equal(treeColumnCounts.length, 2, '应同时渲染项目卡片与楼层列表')
+  assert.ok(treeColumnCounts.every(count => count === 1), '项目卡片和楼层列表应保持单列')
+  const originalTreeLayout = await page.evaluate(() => {
+    const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
+    const project = workspace.currentProject
+    const floor = workspace.currentFloor
+    const original = { projectName: project.projectName, floorName: floor.floorName, error: workspace.error }
+    project.projectName = '超长项目名称'.repeat(12)
+    floor.floorName = '超长楼层名称'.repeat(12)
+    workspace.error = '保存失败：' + '网络错误详细信息'.repeat(12)
+    return original
+  })
+  const longProjectName = '超长项目名称'.repeat(12)
+  const longFloorName = '超长楼层名称'.repeat(12)
+  await projectTree.getByText(longProjectName, { exact: true }).waitFor()
+  const longProjectLabel = projectTree.getByText(longProjectName, { exact: true })
+  assert.equal(await longProjectLabel.evaluate(element => getComputedStyle(element).textOverflow), 'ellipsis')
+  assert.ok(await longProjectLabel.evaluate(element => element.scrollWidth > element.clientWidth), '长项目名称应在自身宽度内省略')
+  const longFloorLabel = projectTree.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: longFloorName }).locator('span').first()
+  assert.ok(await longFloorLabel.evaluate(element => element.scrollWidth > element.clientWidth), '长楼层名称应在自身宽度内省略')
+  const treeError = projectTree.getByRole('alert')
+  await treeError.waitFor()
+  assert.equal(await treeError.evaluate(element => getComputedStyle(element).overflowWrap), 'break-word', '长错误信息应允许换行')
+  assert.ok(await projectTree.evaluate(element => element.scrollWidth <= element.clientWidth + 1), '长名称和错误信息不得撑宽项目树')
+  await page.evaluate(original => {
+    const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
+    workspace.currentProject.projectName = original.projectName
+    workspace.currentFloor.floorName = original.floorName
+    workspace.error = original.error
+  }, originalTreeLayout)
+  await projectTree.getByRole('button', { name: /总部项目双击/ }).waitFor()
+  await projectTree.getByRole('button', { name: /一层 当前/ }).waitFor()
   const secondFloor = page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^2F/ })
   await secondFloor.click()
   await page.getByRole('button', { name: /2F 当前/ }).waitFor()
@@ -427,7 +468,6 @@ try {
   await page.waitForURL(/floorId=OFLR-SECOND-1/)
   await page.goto(`${baseUrl}/canvas?floorId=OFLR-SECOND-1`, { waitUntil: 'networkidle' })
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('floorId') === 'OFLR-SECOND-1')
-  const projectTree = page.getByRole('region', { name: '项目与楼层', exact: true })
   assert.equal(await projectTree.getByRole('button', { name: /总部项目双击/ }).count(), 0, '侧栏只显示当前项目')
   assert.equal(await projectTree.getByRole('button', { name: /滨江智能办公/ }).count(), 1)
 
@@ -437,6 +477,10 @@ try {
   await projectListToggle.click()
   const projectList = page.getByTestId('project-list-popover')
   await projectList.waitFor()
+  const projectListColumnCounts = await projectList.getByRole('button').evaluateAll(elements =>
+    elements.map(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length))
+  assert.equal(projectListColumnCounts.length, 2)
+  assert.ok(projectListColumnCounts.every(count => count === 1), '项目列表应保持单列')
   assert.equal(await projectListToggle.getAttribute('aria-expanded'), 'true')
   assert.ok((await projectListToggle.getAttribute('class') || '').split(/\s+/).includes('bg-cream'), '项目列表打开时按钮应显示选中状态')
   const navigationYAfter = (await projectBenchLink.boundingBox())?.y

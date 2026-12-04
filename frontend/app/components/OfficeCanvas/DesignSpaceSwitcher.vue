@@ -65,7 +65,7 @@ function loadExample() {
     </div>
 
     <template v-if="mode === 'review'">
-      <div class="grid gap-px">
+      <div class="grid grid-cols-1 gap-px">
         <div
           v-for="zone in displayedZones"
           :key="zone.id"
@@ -89,7 +89,7 @@ function loadExample() {
             <span class="flex items-center gap-1">
               <AppIcon name="zone" size="3" class="shrink-0" />
               <span class="min-w-0 flex-1 truncate text-[11px]">{{ zone.name }}</span>
-              <span class="shrink-0 truncate text-[9px] font-normal text-muted">{{ zoneTypeLabel(zone.zoneType) }}</span>
+              <span class="truncate text-[9px] font-normal text-muted">{{ zoneTypeLabel(zone.zoneType) }}</span>
             </span>
           </button>
           <button v-if="renamingId !== zone.id" type="button" class="mr-1 shrink-0 rounded-none px-1 py-0.5 text-[9px] font-normal text-muted hover:bg-white" :aria-label="'删除空间 ' + zone.name" title="删除空间（选中后也可按 Delete 键）" @click="store.deleteZone(zone.id)">删除</button>
@@ -102,7 +102,7 @@ function loadExample() {
     </template>
 
     <template v-else>
-      <div v-if="spaces.length" class="grid gap-px">
+      <div v-if="spaces.length" class="grid grid-cols-1 gap-px">
         <button
           v-for="space in spaces"
           :key="space.id"

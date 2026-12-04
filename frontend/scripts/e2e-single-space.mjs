@@ -116,6 +116,24 @@ try {
   const spaceSelect = page.getByTestId('design-space-switcher')
   assert.equal(await spaceSelect.locator('[data-space-id="ROOM-L"]').getAttribute('aria-current'), 'page')
   assert.deepEqual(await spaceSelect.locator('[data-space-id]').evaluateAll(nodes => nodes.map(node => [node.getAttribute('data-space-id'), node.textContent.replace(/\s+/g, ' ').trim()])), [['ROOM-L', '独立 L 形办公室待确认 · 4 件'], ['ROOM-B', '其他会议室待确认 · 1 件']])
+  assert.equal(await spaceSelect.locator(':scope > .grid').evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length), 1, '设计模式空间列表应保持单列')
+  const originalDesignSpaceName = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = store.objects.find(object => object.id === 'ROOM-B')
+    const original = zone.name
+    zone.name = '超长排版空间名称'.repeat(10)
+    return original
+  })
+  const longDesignSpaceName = '超长排版空间名称'.repeat(10)
+  await spaceSelect.getByRole('button', { name: '选择排版空间 ' + longDesignSpaceName, exact: true }).waitFor()
+  const longDesignSpaceLabel = spaceSelect.locator('[data-space-id="ROOM-B"] > span > span').first()
+  assert.ok(await longDesignSpaceLabel.evaluate(element => element.scrollWidth > element.clientWidth), '设计空间长名称应在自身宽度内省略')
+  assert.ok(await spaceSelect.evaluate(element => element.scrollWidth <= element.clientWidth + 1), '设计空间长名称不得撑宽列表')
+  await page.evaluate(original => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.find(object => object.id === 'ROOM-B').name = original
+  }, originalDesignSpaceName)
+  await spaceSelect.getByRole('button', { name: '选择排版空间 ' + originalDesignSpaceName, exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: '上一个空间', exact: true }).isDisabled(), true)
   await page.getByRole('button', { name: '折叠默认楼层空间', exact: true }).click()
   assert.equal(await spaceSelect.isVisible(), false)

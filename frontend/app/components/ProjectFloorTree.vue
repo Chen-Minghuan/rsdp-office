@@ -174,7 +174,7 @@ async function selectFloor(floorId: string) {
             v-for="project in workspace.projects"
             :key="project.projectId"
             type="button"
-            class="grid w-full gap-0.5 px-3 py-2 text-left text-xs transition disabled:cursor-wait disabled:opacity-60"
+            class="grid w-full grid-cols-1 gap-0.5 px-3 py-2 text-left text-xs transition disabled:cursor-wait disabled:opacity-60"
             :class="project.projectId === workspace.currentProjectId ? 'bg-cream text-bronze-dark' : 'text-[#5f5b56] hover:bg-bg'"
             :aria-label="`切换到项目 ${project.projectName}`"
             :aria-current="project.projectId === workspace.currentProjectId ? 'true' : undefined"
@@ -187,8 +187,8 @@ async function selectFloor(floorId: string) {
         </div>
       </div>
     </div>
-    <div class="grid">
-      <article v-for="project in visibleProjects" :key="project.projectId" class="border-y border-line bg-white">
+    <div class="grid grid-cols-1">
+      <article v-for="project in visibleProjects" :key="project.projectId" class="min-w-0 border-y border-line bg-white">
         <div class="flex items-center" :class="project.projectId === workspace.currentProjectId ? 'bg-cream' : ''">
           <input v-if="editingKey === `project:${project.projectId}`" ref="nameInput" v-model="editingName" class="mx-2 min-w-0 flex-1 rounded-none border border-bronze bg-white px-2 py-1 text-xs font-semibold" aria-label="双击编辑项目名称" :disabled="savingEdit" @keydown.enter.prevent="saveEdit" @keydown.esc.prevent="cancelEdit" @blur="saveEdit">
           <button v-else class="min-w-0 flex-1 px-2 py-2 text-left" :aria-expanded="!workspace.collapsedProjectIds.includes(project.projectId)" :title="canEditCurrentProject ? '单击折叠，双击修改项目名称' : '单击折叠'" @click="workspace.toggleProject(project.projectId)" @dblclick.stop.prevent="startEdit(`project:${project.projectId}`, project.projectId, '', project.projectName)">
@@ -200,7 +200,7 @@ async function selectFloor(floorId: string) {
             <button class="rounded-none px-1 py-0.5 text-[10px] text-bronze-dark hover:bg-white" title="查看或修改客户需求" @click="showRequirements = true">需求</button>
           </div>
         </div>
-        <div v-show="!workspace.collapsedProjectIds.includes(project.projectId)" class="grid gap-0.5 border-t border-line p-1.5">
+        <div v-show="!workspace.collapsedProjectIds.includes(project.projectId)" class="grid grid-cols-1 gap-0.5 border-t border-line p-1.5">
           <template v-for="floor in project.floors" :key="floor.floorId">
             <input v-if="editingKey === `floor:${floor.floorId}`" ref="nameInput" v-model="editingName" class="mx-1 rounded-none border border-bronze bg-white px-2 py-1 text-xs" aria-label="双击编辑楼层名称" :disabled="savingEdit" @keydown.enter.prevent="saveEdit" @keydown.esc.prevent="cancelEdit" @blur="saveEdit">
             <div v-else class="flex items-center rounded-none transition" :class="floor.floorId === workspace.currentFloorId ? 'bg-bronze font-semibold text-white' : 'text-[#5f5b56] hover:bg-bg'">
@@ -228,7 +228,7 @@ async function selectFloor(floorId: string) {
       <input v-model="floorName" class="min-w-0 flex-1 rounded-none border border-line bg-white px-2 py-1.5 text-xs" placeholder="如 3F / B1F" aria-label="新楼层名称">
       <button class="rounded-none bg-bronze px-2 text-xs text-white disabled:opacity-50" :disabled="savingFloor">添加</button>
     </form>
-    <p v-if="actionError || workspace.error" role="alert" class="mt-1.5 px-1 text-[10px] leading-4 text-red-700">{{ actionError || workspace.error }}</p>
+    <p v-if="actionError || workspace.error" role="alert" class="mt-1.5 break-words px-1 text-[10px] leading-4 text-red-700">{{ actionError || workspace.error }}</p>
     <ProjectCreateDialog v-if="showCreate && canCreateProject" @close="showCreate = false" />
     <ProjectSettingsDialog v-if="showSettings" @close="showSettings = false" />
     <CustomerRequirementsDialog v-if="showRequirements" :readonly="!canEditCurrentProject" @close="showRequirements = false" />
