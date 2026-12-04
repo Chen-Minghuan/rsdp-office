@@ -716,8 +716,8 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
           </div>
           <div class="review-zoom">
             <div class="review-history" :inert="!!tracing || !!sketching">
-              <button :disabled="undoDisabled" @click="store.undo()"><AppIcon name="undo" size="3.5" /> 撤销</button>
-              <button :disabled="redoDisabled" title="恢复上一次撤销的编辑" @click="store.redo()"><AppIcon name="redo" size="3.5" /> 恢复</button>
+              <button :disabled="undoDisabled" title="Ctrl+Z 撤销" @click="store.undo()"><AppIcon name="undo" size="3.5" /> 撤销</button>
+              <button :disabled="redoDisabled" title="Ctrl+Y 恢复" @click="store.redo()"><AppIcon name="redo" size="3.5" /> 恢复</button>
             </div>
             <div class="review-zoom-controls">
               <i></i>

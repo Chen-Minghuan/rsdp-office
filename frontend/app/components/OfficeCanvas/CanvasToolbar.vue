@@ -55,6 +55,29 @@ const emit = defineEmits<{
   rotate: [degrees: number]
 }>()
 
+/** 撤销/恢复快捷键：与工具栏按钮同条件；对应历史为空（按钮禁用）时不响应。 */
+function onHistoryShortcut(event: KeyboardEvent) {
+  if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+  const key = event.key.toLowerCase()
+  if (key !== 'z' && key !== 'y') return
+  if (event.defaultPrevented) return
+  const target = event.target instanceof HTMLElement ? event.target : null
+  if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
+  // 弹层打开时不操作底层画布；3D 白模弹层无 aria-modal，单独守卫。
+  if (document.querySelector('[aria-modal="true"], [data-testid="white-model-preview"]')) return
+  if (key === 'z') {
+    if (!store.undoStack.length) return
+    event.preventDefault()
+    emit('undo')
+  } else {
+    if (!store.redoStack.length) return
+    event.preventDefault()
+    emit('redo')
+  }
+}
+onMounted(() => window.addEventListener('keydown', onHistoryShortcut))
+onBeforeUnmount(() => window.removeEventListener('keydown', onHistoryShortcut))
+
 /** 临时平移（中键/空格）期间高亮“拖动”，并抑制原工具高亮，与空间核对页一致。 */
 function toolActive(key: string) {
   if (key === 'pan') return tool.value === 'pan' || !!props.temporaryPanning
@@ -181,10 +204,10 @@ function removeChannel(id: string) {
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="旋转场景视图" title="顺时针旋转视图 90°，不改变排版" @click="emit('rotate', 90)">↻ {{ props.viewRotation || 0 }}°</button>
         <button v-if="props.viewRotation" class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="复位场景视图" @click="emit('rotate', -props.viewRotation)">复位</button>
       </template>
-      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="撤销" title="撤销" :disabled="!store.undoStack.length" @click="emit('undo')">
+      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="撤销" title="Ctrl+Z 撤销" :disabled="!store.undoStack.length" @click="emit('undo')">
         <AppIcon name="undo" size="4" />
       </button>
-      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="恢复" title="恢复上一次撤销的编辑" :disabled="!store.redoStack.length" @click="emit('redo')">
+      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="恢复" title="Ctrl+Y 恢复" :disabled="!store.redoStack.length" @click="emit('redo')">
         <AppIcon name="redo" size="4" />
       </button>
       <div class="flex flex-none items-center gap-1">

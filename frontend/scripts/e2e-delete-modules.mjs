@@ -105,6 +105,16 @@ try {
   await page.getByTestId('functional-category-workstation').click()
   const initial = await state()
   assert.equal(initial.objects.find(item => item.id === 'DELETE-A').productSelection?.cartLineId, 'CART-DELETE-A')
+  assert.equal(await page.getByRole('button', { name: '撤销', exact: true }).isDisabled(), true, '无历史时撤销按钮禁用')
+  assert.equal(await page.getByRole('button', { name: '撤销', exact: true }).getAttribute('title'), 'Ctrl+Z 撤销', '撤销按钮提示 Ctrl+Z')
+  const beforeShortcutUndo = (await state()).objects
+  await page.keyboard.press('Control+z')
+  assert.deepEqual((await state()).objects, beforeShortcutUndo, '无历史时 Ctrl+Z 不改动画布')
+  assert.equal(await page.getByRole('button', { name: '恢复', exact: true }).isDisabled(), true, '无历史时恢复按钮禁用')
+  assert.equal(await page.getByRole('button', { name: '恢复', exact: true }).getAttribute('title'), 'Ctrl+Y 恢复', '恢复按钮提示 Ctrl+Y')
+  const beforeShortcutRedo = (await state()).objects
+  await page.keyboard.press('Control+y')
+  assert.deepEqual((await state()).objects, beforeShortcutRedo, '无历史时 Ctrl+Y 不改动画布')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.$onAction(({ name, args }) => { if (name === 'deleteFurnitureGroup') window.deleteFurnitureArgs = JSON.parse(JSON.stringify(args)) })
@@ -143,10 +153,13 @@ try {
   assert.equal((await furniture()).some(item => item.id === 'DELETE-A'), false)
   assert.deepEqual((await state()).cart.map(item => item.id), ['CART-DELETE-B', 'CART-EXTRA'])
   const keyboardRestoreResponse = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/cart'))
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.keyboard.press('Control+z')
   await keyboardRestoreResponse
   const keyboardRestoredA = (await state()).objects.find(item => item.id === 'DELETE-A')
   assert.equal(keyboardRestoredA.productSelection.cartLineId, 'RESTORED-RESTORED-CART-DELETE-A')
+  const beforeShiftShortcut = (await state()).objects
+  await page.keyboard.press('Control+Shift+z')
+  assert.deepEqual((await state()).objects, beforeShiftShortcut, 'Ctrl+Shift+Z 不触发页面撤销')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const item = store.objects.find(object => object.kind === 'furniture' && object.id === 'DELETE-B')
@@ -187,11 +200,11 @@ try {
   assert.equal((await state()).cart.find(item => item.id === 'CART-SHARED').qty, 2)
   assert.equal(serverCartQuantities.get('CART-SHARED'), 2, '撤销共享行扣减必须恢复服务端数量')
   const sharedRedoResponse = sharedQtyResponse(1)
-  await page.getByRole('button', { name: '恢复', exact: true }).click()
+  await page.keyboard.press('Control+y')
   await sharedRedoResponse
   assert.equal((await furniture()).some(item => item.id === 'SHARED-A'), false)
   assert.equal((await state()).cart.find(item => item.id === 'CART-SHARED').qty, 1)
-  assert.equal(serverCartQuantities.get('CART-SHARED'), 1, '重做共享行扣减必须同步服务端数量')
+  assert.equal(serverCartQuantities.get('CART-SHARED'), 1, '⌃Y 重做共享行扣减必须同步服务端数量')
   // 较早请求返回时，不能把连续撤销/重做后的最新本地数量覆盖掉。
   let releaseSharedUpdate
   holdSharedUpdate = new Promise(resolve => { releaseSharedUpdate = resolve })
