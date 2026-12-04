@@ -10,8 +10,43 @@ const isLoading = ref(true)
 const error = ref('')
 const selecting = ref(false)
 const selectedVariantId = ref('')
+
+const localProductId = String(route.params.productId)
+const localRspuReference = computed(() => localProductReference(localProductId))
+
+// 选品上下文：与公共详情一致，通过框式推荐识别真正适配的规格。
+const selection = useCatalogRecommendationSelection()
+const selectionActive = selection.active
+const matchedCandidates = computed(() => {
+  if (!selectionActive.value) return []
+  return (selection.recommendation.value?.candidates || [])
+    .filter(candidate => candidate.product.rspuId === localRspuReference.value)
+})
+const matchedVariantLocalIds = computed(() => {
+  // 推荐侧变体 ID 形如 OFFICE-LOCAL-<variantId>，剥回本地 variant.id。
+  const prefix = localProductReference('')
+  return new Set(
+    matchedCandidates.value
+      .map(candidate => candidate.product.variantId || candidate.product.id || '')
+      .filter(Boolean)
+      .map(id => id.startsWith(prefix) ? id.slice(prefix.length) : id),
+  )
+})
+const firstMatchedVariantLocalId = computed(() => {
+  const candidate = matchedCandidates.value[0]
+  if (!candidate) return ''
+  const prefix = localProductReference('')
+  const id = candidate.product.variantId || candidate.product.id || ''
+  return id.startsWith(prefix) ? id.slice(prefix.length) : id
+})
+
 const selectedVariant = computed(() => detail.value?.variants.find(variant => variant.id === selectedVariantId.value))
 const variantReference = computed(() => selectedVariant.value?.id ? localProductReference(selectedVariant.value.id) : '')
+const selectableVariant = computed(() => {
+  if (!variantReference.value) return false
+  if (selectionActive.value) return matchedVariantLocalIds.value.has(selectedVariantId.value)
+  return true
+})
 const backTo = computed(() => {
   if (route.query.selectFor === '1') return { path: '/products', query: route.query }
   return route.query.from === 'catalog' ? '/products' : '/products/local'
@@ -19,17 +54,44 @@ const backTo = computed(() => {
 const images = computed(() => (detail.value?.images ?? []).flatMap((image, index) => image.id
   ? [{ id: image.id, url: api.localProductImagePath(image.id), primary: index === 0 }]
   : []))
-const specifications = computed(() => (detail.value?.variants ?? []).map((variant, index) => {
+
+const specifications = computed(() => {
+  const variants = detail.value?.variants ?? []
+  // 选品模式下，仅展示推荐链路判定为适配的规格。
+  if (selectionActive.value) {
+    return matchedCandidates.value.map(candidate => {
+      const prefix = localProductReference('')
+      const raw = candidate.product.variantId || candidate.product.id || ''
+      const localId = raw.startsWith(prefix) ? raw.slice(prefix.length) : raw
+      const variant = variants.find(item => item.id === localId)
+      return toSpecification(variant, localId)
+    })
+  }
+  return variants.map(toSpecification)
+})
+
+function toSpecification(variant: LocalProductDetail['variants'][number] | undefined, fallbackId = '') {
+  if (!variant) {
+    return { id: fallbackId, name: '未知规格', dimensions: null, color: null, material: null, referencePrice: null }
+  }
   const dimensions = [variant.widthMm, variant.depthMm, variant.heightMm].filter(value => value != null)
   return {
-    id: variant.id ?? String(index),
+    id: variant.id ?? fallbackId,
     name: variant.name,
     dimensions: dimensions.length ? `${dimensions.join(' × ')} mm` : variant.sizeText?.trim(),
     color: variant.color,
     material: variant.material,
     referencePrice: variant.referencePrice ?? null,
   }
-}))
+}
+
+const selectionHint = computed(() => {
+  if (!selectionActive.value) return ''
+  if (selection.loading.value) return '正在读取框式推荐，匹配当前家具的适配规格…'
+  if (selection.error.value) return selection.error.value
+  if (!matchedCandidates.value.length) return '本商品暂无框式推荐核验通过的规格，无法选入当前家具。'
+  return ''
+})
 
 async function loadProduct() {
   isLoading.value = true
@@ -37,9 +99,12 @@ async function loadProduct() {
   detail.value = undefined
   categoryName.value = undefined
   try {
-    const product = await api.getLocalProduct(String(route.params.productId))
+    const product = await api.getLocalProduct(localProductId)
     detail.value = product
-    selectedVariantId.value = product.variants[0]?.id || ''
+    const initial = product.variants[0]?.id || ''
+    selectedVariantId.value = selectionActive.value
+      ? firstMatchedVariantLocalId.value || initial
+      : initial
     void api.listLocalProductCategories().then(categories => {
       categoryName.value = categories.find(item => item.dictCode === product.product.categoryCode)?.dictName
     }).catch(() => {})
@@ -48,6 +113,24 @@ async function loadProduct() {
   } finally {
     isLoading.value = false
   }
+}
+
+watch([selectionActive, firstMatchedVariantLocalId, () => detail.value], () => {
+  if (!selectionActive.value || !detail.value) return
+  if (matchedVariantLocalIds.value.has(selectedVariantId.value)) return
+  selectedVariantId.value = firstMatchedVariantLocalId.value || detail.value.variants[0]?.id || ''
+})
+
+function onSelectMatchedVariant(localId: string) {
+  if (selecting.value) return
+  selectedVariantId.value = localId
+}
+
+/** 把推荐候选里的 variantId（OFFICE-LOCAL-<id> 或原始 id）剥回本地 variant.id。 */
+function localVariantIdOf(candidate: { product: { id: string; variantId?: string } }) {
+  const raw = candidate.product.variantId || candidate.product.id || ''
+  const prefix = localProductReference('')
+  return raw.startsWith(prefix) ? raw.slice(prefix.length) : raw
 }
 
 onMounted(loadProduct)
@@ -59,6 +142,9 @@ onMounted(loadProduct)
       :loading="isLoading" :error="error" @retry="loadProduct">
       <template #badges>
         <span v-if="detail" class="border border-accent-line bg-accent-tint px-2 py-1 text-xs font-semibold text-accent-ink">本地商品</span>
+        <span v-if="selectionActive && matchedCandidates.length" class="border border-bronze bg-bronze/10 px-2 py-1 text-xs font-semibold text-bronze" data-testid="catalog-selection-badge">
+          已适配 {{ matchedCandidates.length }} 个规格
+        </span>
       </template>
       <template #actions>
         <NuxtLink v-if="detail?.canWrite === true" :to="{ path: '/products/local', query: { edit: detail.product.id } }"
@@ -79,9 +165,37 @@ onMounted(loadProduct)
           </dd>
         </div>
       </template>
-      <ProductsCatalogProductSpecifications v-model:selected-id="selectedVariantId" :variants="specifications" :selection-disabled="selecting" />
+      <ProductsCatalogProductSpecifications v-model:selected-id="selectedVariantId" :variants="specifications"
+        :selection-disabled="selecting" :always-show-select="selectionActive" />
+      <section v-if="selectionActive" class="border border-line bg-white p-4 sm:p-5" aria-labelledby="catalog-selection-matches">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="catalog-selection-matches" class="text-base font-semibold">适配当前家具的规格</h2>
+          <span v-if="matchedCandidates.length" class="text-xs text-muted">共 {{ matchedCandidates.length }} 条</span>
+        </div>
+        <p v-if="selectionHint" class="mt-3 text-xs" :class="selection.error.value ? 'text-red-700' : 'text-muted'">{{ selectionHint }}</p>
+        <ul v-else class="mt-3 space-y-2" data-testid="catalog-matched-variants">
+          <li v-for="candidate in matchedCandidates" :key="candidate.product.id">
+            <button type="button"
+              class="flex w-full items-center justify-between gap-3 border px-3 py-2 text-left text-xs transition"
+              :class="localVariantIdOf(candidate) === selectedVariantId ? 'border-bronze bg-bronze/5' : 'border-line bg-white hover:bg-bg'"
+              :disabled="selecting"
+              :data-testid="`catalog-matched-variant-${localVariantIdOf(candidate)}`"
+              @click="onSelectMatchedVariant(localVariantIdOf(candidate))">
+              <span class="min-w-0">
+                <span class="block truncate text-sm font-semibold text-ink">{{ candidate.product.variant || candidate.product.variantId || candidate.product.id }}</span>
+                <span class="mt-0.5 block text-muted">{{ candidate.product.widthMm }}×{{ candidate.product.depthMm }}mm<span v-if="candidate.rotationDeg"> · 需旋转 90°</span></span>
+                <span class="mt-0.5 block text-muted">{{ candidate.matchReason || '同品类' }}</span>
+              </span>
+              <span class="flex-none text-right">
+                <span class="block text-sm font-bold text-bronze">适配度 {{ candidate.relevanceScore == null ? '—' : Number(candidate.relevanceScore.toFixed(2)) }}</span>
+                <span class="block text-muted">{{ Math.floor(candidate.fitRatio * 100) }}% 贴合</span>
+              </span>
+            </button>
+          </li>
+        </ul>
+      </section>
     </ProductsCatalogProductDetails>
     <ProductsCatalogProductSelection v-model:busy="selecting" :variant-id="variantReference"
-      :available="!!variantReference" />
+      :available="selectableVariant" />
   </div>
 </template>
