@@ -16,12 +16,14 @@ const threeUrl = new URL('../node_modules/three/build/three.module.js', import.m
 const roundedBoxUrl = new URL('../node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js', import.meta.url).href
 const procedural = await import(await moduleUrl('../app/utils/furniture3d/procedural.ts', { 'three/addons/geometries/RoundedBoxGeometry.js': roundedBoxUrl, three: threeUrl }))
 const THREE = await import(threeUrl)
+const { fitModelToBusinessFootprint } = await import(await moduleUrl('../app/utils/furniture3d/modelFit.ts', { three: threeUrl }))
+const { isForegroundWall, setObjectOpacity, shouldMakeWallTransparent } = await import(await moduleUrl('../app/utils/furniture3d/wallVisibility.ts', { three: threeUrl }))
 const { buildWindowModel } = await import(await moduleUrl('../app/utils/furniture3d/windowModel.ts', { three: threeUrl }))
 const { buildDoorModel } = await import(await moduleUrl('../app/utils/furniture3d/doorModel.ts', { three: threeUrl }))
 const polygonUrl = new URL('../node_modules/polygon-clipping/dist/polygon-clipping.esm.js', import.meta.url).href
 const { buildWallGeometry } = await import(await moduleUrl('../app/utils/furniture3d/wallGeometry.ts', { three: threeUrl, 'polygon-clipping': polygonUrl }))
 
-const { registerProductModel, registerCategoryModel, clearFurnitureModelRegistry, resolveFurnitureModel, computeModelScale } = registry
+const { registerProductModel, registerCategoryModel, removeProductModel, clearFurnitureModelRegistry, resolveFurnitureModel, computeModelScale } = registry
 const { shouldStartDrag, reconcileSelection, FURNITURE_DRAG_THRESHOLD_PX } = selection
 const { buildProceduralFurniture, setGroupEmissive } = procedural
 
@@ -53,17 +55,32 @@ const deskAsset = { key: 'desk-default', url: '/models/desk.glb', unit: 'm', nat
 
 assert.equal(resolveFurnitureModel({ productId: '' }, 'desk'), null, '未注册任何模型时回退白模')
 registerCategoryModel('desk', deskAsset)
-assert.deepEqual(resolveFurnitureModel({ productId: '' }, 'desk'), { asset: deskAsset, matchedBy: 'category', schematic: true }, '类别示意模型')
+assert.deepEqual(resolveFurnitureModel({ productId: '' }, 'desk'), { asset: deskAsset, matchedBy: 'category', schematic: true, level: 'L1' }, '类别示意模型只算 L1，不接商品外观')
 registerProductModel('P1', productAsset)
-assert.deepEqual(resolveFurnitureModel({ productId: 'P1' }, 'desk'), { asset: productAsset, matchedBy: 'product', schematic: false }, '真实商品模型优先于类别模型')
+assert.deepEqual(resolveFurnitureModel({ productId: 'P1' }, 'desk'), { asset: productAsset, matchedBy: 'product', schematic: false, level: 'L2' }, '真实商品模型优先于类别模型')
 assert.equal(resolveFurnitureModel({ productId: 'P1' }, undefined)?.matchedBy, 'product', '无类别时仍命中商品模型')
+removeProductModel('P1')
+assert.equal(resolveFurnitureModel({ productId: 'P1' }, 'desk')?.matchedBy, 'category', '失败模型注销后回退类别模型')
+registerProductModel('P1', productAsset)
 assert.equal(resolveFurnitureModel({ productId: 'OTHER' }, 'chair'), null, '商品未注册且类别未注册时回退白模')
+
+// L2 门禁：draft 默认不进设计白膜；只有显式预览/审核场景才允许 includeDraft
+const draftAsset = { ...productAsset, key: 'p2-draft', status: 'draft', frameKey: 'frame-desk-a', materialKey: 'fabric-grey', qc: { silhouetteIou: 0.91, footprintErrorMm: 3 } }
+registerProductModel('P2', draftAsset)
+assert.equal(resolveFurnitureModel({ productId: 'P2' }, 'chair'), null, 'draft 商品模型默认不进白膜')
+assert.equal(resolveFurnitureModel({ productId: 'P2' }, 'chair', { includeDraft: true })?.asset.key, 'p2-draft', '显式允许时才解析 draft')
+assert.equal(resolveFurnitureModel({ productId: 'P2' }, 'chair', { includeDraft: true })?.level, 'L2')
+registerProductModel('P3', { ...draftAsset, key: 'p3-approved', status: 'approved' })
+assert.equal(resolveFurnitureModel({ productId: 'P3' }, 'chair')?.asset.frameKey, 'frame-desk-a', '结构款键随 approved 模型保留')
+registerProductModel('P4', { ...draftAsset, key: 'p4-pipeline', status: 'pipeline_valid', visualReviewStatus: 'unreviewed' })
+assert.equal(resolveFurnitureModel({ productId: 'P4' }, 'desk')?.asset.key, 'p4-pipeline', '数值 QC 通过的自动示意模型直接启用，并保留待复核状态')
 clearFurnitureModelRegistry()
 assert.equal(resolveFurnitureModel({ productId: 'P1' }, 'desk'), null, '清空注册表后全部回退白模')
 
 // 资源元数据校验：缺尺寸/单位非法直接拒绝
 assert.throws(() => registerCategoryModel('desk', { key: 'bad', url: '/m.glb', unit: 'mm', nativeSizeMm: { widthMm: 0, depthMm: 700, heightMm: 750 }, anchor: 'floor-center' }), /原始尺寸无效/)
 assert.throws(() => registerProductModel('P2', { key: 'bad2', url: '', unit: 'mm', nativeSizeMm: { widthMm: 1, depthMm: 1, heightMm: 1 }, anchor: 'floor-center' }), /缺少/)
+assert.throws(() => registerProductModel('P2', { ...productAsset, key: 'bad-qc', qc: { silhouetteIou: 1.2 } }), /轮廓 IoU 无效/)
 
 // ---- 模型缩放：等比嵌入业务占地，不回写业务尺寸 ----
 const fit = computeModelScale(productAsset, { widthMm: 1200, depthMm: 600 })
@@ -199,4 +216,45 @@ for (const opensTo of [-1, 1]) {
   assert.ok(direction.distanceTo(new THREE.Vector3(0.8 * opensTo, 0, 0.6 * opensTo)) < 1e-8, '斜墙门扇开启到墙的正确一侧')
   assert.ok(new THREE.Box3().setFromObject(model).min.y >= -0.01, '门框落地，不穿入地板')
 }
-console.log('PASS: 家具 3D 模型注册/解析回退/缩放 + 选中/拖动 + 示意模型占地/朝向/提亮 + 窗洞贯通/墙垛/窗楣/立体窗斜墙对齐')
+// 模型最终高度不受原生宽深缩放比例影响，统一匹配业务高度。
+for (const nativeHeight of [500, 1000, 1500]) {
+  const model = new THREE.Mesh(new THREE.BoxGeometry(2800, nativeHeight, 1800), new THREE.MeshBasicMaterial())
+  model.scale.setScalar(0.5)
+  fitModelToBusinessFootprint(model, { cx: 0, cy: 0, w: 1400, d: 900, heightMm: 750, footprint: [] })
+  const size = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3())
+  assert.ok(Math.abs(size.y - 750) < 0.001, `原生高度 ${nativeHeight} 最终也应为 750mm`)
+}
+
+// 屏风不能占用桌面高度：桌面必须为 750mm，屏风允许高于桌面。
+const screenedDesk = new THREE.Group()
+const desktop = new THREE.Mesh(new THREE.BoxGeometry(1400, 30, 600), new THREE.MeshBasicMaterial())
+desktop.name = 'desktop'
+desktop.position.y = 400 // 桌面顶 415mm，模拟旧资产桌面被压低
+const screen = new THREE.Mesh(new THREE.BoxGeometry(1400, 300, 30), new THREE.MeshBasicMaterial())
+screen.name = 'screen_back'
+screen.position.y = 550
+screenedDesk.add(desktop, screen)
+fitModelToBusinessFootprint(screenedDesk, { cx: 0, cy: 0, w: 1400, d: 600, heightMm: 750, footprint: [] })
+assert.ok(Math.abs(new THREE.Box3().setFromObject(desktop).max.y - 750) < 0.001)
+assert.ok(new THREE.Box3().setFromObject(screen).max.y > 750, '屏风顶部应高于桌面')
+
+// 相机在房间外侧时近墙透明，移到内侧后恢复；材质原透明度也必须恢复。
+const wall = { a: [0, 0], b: [1000, 0] }
+assert.equal(isForegroundWall(wall, { x: 500, z: 1000 }, { x: 500, y: 500 }), true)
+assert.equal(isForegroundWall(wall, { x: 500, z: -1000 }, { x: 500, y: 500 }), false)
+const wallMaterial = new THREE.MeshStandardMaterial({ opacity: 0.8 })
+const wallObject = new THREE.Mesh(new THREE.BoxGeometry(1000, 2800, 120), wallMaterial)
+setObjectOpacity(wallObject, 0.12)
+assert.ok(Math.abs(wallMaterial.opacity - 0.096) < 1e-9)
+assert.equal(wallMaterial.transparent, true)
+assert.equal(wallMaterial.depthWrite, false)
+setObjectOpacity(wallObject, 1)
+assert.equal(wallMaterial.opacity, 0.8)
+assert.equal(wallMaterial.transparent, false)
+assert.equal(wallMaterial.depthWrite, true)
+assert.equal(shouldMakeWallTransparent(wall, 'eye', { x: 500, z: 200 }, { x: 500, y: 500 }, { x: 500, z: -500 }), true, '人眼视线穿墙时透明')
+assert.equal(shouldMakeWallTransparent(wall, 'eye', { x: 500, z: 200 }, { x: 500, y: 500 }, { x: 500, z: 0 }), true, '近距离正面挡墙即使作为目标也应透明')
+assert.equal(shouldMakeWallTransparent(wall, 'eye', { x: 500, z: 1000 }, { x: 500, y: 500 }, { x: 500, z: 0 }), true, '目标所在正面墙也不能挡住观察')
+assert.equal(shouldMakeWallTransparent(wall, 'eye', { x: 500, z: 200 }, { x: 500, y: 500 }, { x: 500, z: 500 }), false, '相机身后的墙不处理')
+
+console.log('PASS: 家具 3D 模型注册/解析回退/缩放 + 选中/拖动 + 示意模型占地/朝向/提亮 + 窗洞贯通/墙垛/窗楣/立体窗斜墙对齐 + 桌面等高与人眼近墙透明')

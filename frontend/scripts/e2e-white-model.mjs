@@ -35,10 +35,27 @@ try {
   const local = { ...P1, id: 'OFFICE-LOCAL-LOCAL-V1', rspuId: 'OFFICE-LOCAL-L1', variantId: 'LOCAL-V1', name: '本地行政桌 1200', price: 0 }
   const localCandidate = { ...candidate, product: local }
   let hasConfirmedReplacement = false
+  const l2Jobs = new Map()
+  const modelRequests = []
+  const gltfText = JSON.stringify({ asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ name: 'L2_TEST' }] })
+  const gltfJson = Buffer.from(gltfText.padEnd(Math.ceil(gltfText.length / 4) * 4, ' '))
+  const emptyGlb = Buffer.alloc(20 + gltfJson.length)
+  emptyGlb.writeUInt32LE(0x46546c67, 0)
+  emptyGlb.writeUInt32LE(2, 4)
+  emptyGlb.writeUInt32LE(emptyGlb.length, 8)
+  emptyGlb.writeUInt32LE(gltfJson.length, 12)
+  emptyGlb.writeUInt32LE(0x4e4f534a, 16)
+  gltfJson.copy(emptyGlb, 20)
+  const previewImage = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#ddd"/></svg>').toString('base64')
 
   let page
   const renderSubmissions = []
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
+  await context.route('**/__e2e/l2-empty.glb', route => {
+    modelRequests.push(route.request().url())
+    return route.fulfill({ contentType: 'model/gltf-binary', body: emptyGlb })
+  })
+  await context.route('**/__e2e/l2-missing.glb', route => route.fulfill({ contentType: 'text/html', body: '<!DOCTYPE html><title>not a glb</title>' }))
   await context.route('**/api/v1/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
@@ -51,6 +68,34 @@ try {
     if (path === '/api/v1/office/products') return respond([P1, local])
     if (path === '/api/v1/products/R1/local-replacements') {
       return respond(hasConfirmedReplacement ? [{ localProductId: 'L1', localVariantId: 'LOCAL-V1' }] : [])
+    }
+    if (path === '/api/v1/office/l2-assets/P1/preview') {
+      if (!l2Jobs.has('P1')) return respond(null, 404)
+      return respond({
+        productId: 'P1', key: 'L2-TEST-P1', url: '/__e2e/l2-empty.glb', unit: 'mm', anchor: 'floor-center',
+        nativeSizeMm: { widthMm: 1200, depthMm: 600, heightMm: 750 }, status: 'pipeline_valid', visualReviewStatus: 'unreviewed',
+        previews: { perspective: previewImage, top: previewImage, front: previewImage, side: previewImage },
+      })
+    }
+    if (path === '/api/v1/office/l2-assets/P2/preview') {
+      return respond({
+        productId: 'P2', key: 'L2-TEST-P2', url: '/__e2e/l2-missing.glb', unit: 'mm', anchor: 'floor-center',
+        nativeSizeMm: { widthMm: 650, depthMm: 650, heightMm: 850 }, status: 'pipeline_valid', visualReviewStatus: 'unreviewed',
+      })
+    }
+    if (path === '/api/v1/office/l2-assets/P1' && request.method() === 'POST') {
+      const job = { productId: 'P1', status: 'pipeline_valid', message: '数值检查通过', updatedAt: new Date().toISOString() }
+      l2Jobs.set('P1', job)
+      return respond({ ...job, status: 'running' })
+    }
+    if (path === '/api/v1/office/l2-assets/P2' && request.method() === 'POST') {
+      const job = { productId: 'P2', status: 'failed', message: '模拟模型下载失败', updatedAt: new Date().toISOString() }
+      l2Jobs.set('P2', job)
+      return respond(job)
+    }
+    if (path === '/api/v1/office/l2-assets' && request.method() === 'GET') {
+      const ids = new URL(request.url()).searchParams.get('productIds')?.split(',') || []
+      return respond(ids.map(id => l2Jobs.get(id)).filter(Boolean))
     }
     if (path.endsWith('/render-previews') && request.method() === 'POST') {
       const body = request.postDataJSON()
@@ -114,6 +159,8 @@ try {
   await dialog.waitFor()
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.ready === 'true', undefined, { timeout: 15000 })
   assert.equal(await dialog.getAttribute('data-furniture'), '3')
+  assert.ok(Number(await dialog.getAttribute('data-model-l1')) >= 1, '默认白膜应使用 L1 程序化示意模型')
+  assert.equal(await dialog.getAttribute('data-model-l2'), '0', '未注册 approved GLB 时不进入 L2')
   assert.equal(await dialog.getAttribute('data-obstacles'), '1')
   assert.equal(await dialog.getAttribute('data-facilities'), '1')
   assert.equal(await dialog.getAttribute('data-walls'), '4')
@@ -168,6 +215,31 @@ try {
   assert.equal(boundA.productSelection?.cartLineId, 'L1', '应写入服务端选品快照')
   assert.deepEqual([boundA.w, boundA.h], [1200, 600], '绑定商品不得改变布局占地')
   assert.equal(await page.getByTestId('white-model-product-name').textContent(), '行政桌 1200', '属性面板应展示真实商品名')
+  await page.getByTestId('l2-generation-wait').waitFor()
+  assert.match(await page.getByTestId('l2-generation-timer').textContent(), /\d+ 秒/, '首次生成显示等待计时')
+  await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.modelL2 === '1', undefined, { timeout: 15000 })
+  await page.getByTestId('l2-generation-wait').waitFor({ state: 'detached' })
+  assert.equal(await page.getByTestId('l2-model-status').getAttribute('data-status'), 'auto', 'QC 通过后自动载入待复核 L2')
+  await page.getByRole('button', { name: '查看生成预览', exact: true }).click()
+  const l2PreviewDialog = page.getByTestId('l2-generation-preview')
+  await l2PreviewDialog.waitFor()
+  assert.equal(await l2PreviewDialog.locator('img').count(), 4, '生成预览包含四个视角')
+  await page.getByRole('button', { name: '关闭生成预览', exact: true }).click()
+  assert.ok(modelRequests.length > 0 && modelRequests.every(url => new URL(url).port === '8082'), '模型相对 URL 应解析到后端，而不是前端页面')
+
+  // GLB 下载/解析失败时恢复基础白模，不让已绑定商品从场景消失。
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.find(item => item.id === 'B').productId = 'P2'
+  })
+  await page.getByTestId('l2-generation-failure').waitFor()
+  assert.equal(await page.evaluate(() => window.__whiteModelFurnitureVisible('B')), true, '失败商品应恢复可见的基础白模')
+  assert.equal(await dialog.getAttribute('data-model-l2'), '1', '失败模型不得覆盖已成功的 L2')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.find(item => item.id === 'B').productId = ''
+  })
+  await page.getByTestId('l2-generation-failure').waitFor({ state: 'detached' })
 
   hasConfirmedReplacement = true
   await page.getByTestId('white-model-product-change').click()
@@ -358,6 +430,8 @@ try {
   await page.mouse.up()
   await page.mouse.move(1200, 100)
   await page.waitForTimeout(800) // OrbitControls 阻尼结束后留图
+  const wallOpacities = await page.evaluate(() => window.__whiteModelWallOpacities())
+  assert.ok(Object.values(wallOpacities).flat().some(opacity => opacity <= 0.12), '相机前方的近墙应实际变为透明')
   await page.screenshot({ path: '/tmp/rsdp-uniform-wall-height.png', animations: 'disabled' })
   await page.screenshot({ path: '/tmp/rsdp-door-low-angle.png', animations: 'disabled' })
 

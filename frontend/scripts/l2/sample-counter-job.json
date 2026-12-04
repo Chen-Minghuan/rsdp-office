@@ -1,0 +1,11 @@
+{
+  "productId": "P-L2-COUNTER",
+  "variantId": "l-2200",
+  "category": "counter",
+  "widthMm": 2200,
+  "depthMm": 1500,
+  "heightMm": 1100,
+  "hasCleanProductImage": true,
+  "materialKey": "neutral",
+  "llmParams": { "shape": "L", "topThicknessMm": 60, "fasciaHeightMm": 300, "kickHeightMm": 100, "wingWidthMm": 550, "wingSide": "right" }
+}

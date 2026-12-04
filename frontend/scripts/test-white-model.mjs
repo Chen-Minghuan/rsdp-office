@@ -16,7 +16,7 @@ const meetingCatalog = await moduleUrl('../app/utils/meetingFurnitureCatalog.ts'
 const manualFurniture = await moduleUrl('../app/utils/manualFurniture.ts', { '~/utils/manualLayoutGeometry': manualLayoutGeometry, './meetingFurnitureCatalog': meetingCatalog })
 const workstationSeating = await moduleUrl('../app/utils/furniture3d/workstationSeating.ts', { '~/utils/manualFurniture': manualFurniture })
 const white = await import(await moduleUrl('../app/utils/whiteModel.ts', { '~/utils/spatial/obstacles': obstacles, '~/utils/manualFurniture': manualFurniture, '~/utils/furniture3d/workstationSeating': workstationSeating }))
-const { buildWhiteModelScene, furnitureHeightMm, obstacleVolumeStyle, facilityKindLabel } = white
+const { buildWhiteModelScene, furnitureHeightMm, obstacleVolumeStyle, facilityKindLabel, whiteModelConsistencyProblem, whiteModelFurnitureFootprint } = white
 
 // 家具高度：模板显式高度 > 类别默认 > 750
 assert.equal(furnitureHeightMm('cabinet-low'), 400)
@@ -155,8 +155,23 @@ assert.deepEqual(scene.bounds, { minX: 0, minY: 0, maxX: 6000, maxY: 4000 })
 
 const desks = scene.volumes.filter(v => v.source === 'furniture')
 assert.equal(desks.length, 2)
-assert.deepEqual(desks[0], { id: 'A', source: 'furniture', label: '职员桌 A', cx: 1000, cy: 700, w: 1200, d: 600, heightMm: 750, baseMm: 0, rotDeg: 90, tone: 'furniture' })
+assert.deepEqual(desks[0], {
+  id: 'A', source: 'furniture', label: '职员桌 A', cx: 1000, cy: 700, w: 1200, d: 600, heightMm: 750, baseMm: 0, rotDeg: 90,
+  footprint: [[1300, 100], [1300, 1300], [700, 1300], [700, 100]], templateId: 'desk-straight', kind: 'desk', tone: 'furniture',
+})
 assert.equal(desks[1].heightMm, 850)
+assert.deepEqual(whiteModelFurnitureFootprint(furniture[1]), [[2000, 2000], [2650, 2000], [2650, 2650], [2000, 2650]])
+
+// 白膜一致性：2D 仍是事实源；中心/尺寸/旋转/占地轮廓/空间边界均可数值核验
+assert.equal(whiteModelConsistencyProblem(scene, furniture), null)
+const missing = JSON.parse(JSON.stringify(scene))
+missing.volumes = missing.volumes.filter(volume => volume.id !== 'B')
+assert.match(whiteModelConsistencyProblem(missing, furniture), /缺少家具 B/)
+const wrongSize = JSON.parse(JSON.stringify(scene))
+wrongSize.volumes.find(volume => volume.id === 'A').w = 1400
+assert.match(whiteModelConsistencyProblem(wrongSize, furniture), /占地尺寸与 2D 不一致/)
+const outside = buildWhiteModelScene(zone, [{ ...furniture[0], id: 'OUT', x: 5900, y: 3900 }])
+assert.match(whiteModelConsistencyProblem(outside, [{ ...furniture[0], id: 'OUT', x: 5900, y: 3900 }]), /超出空间轮廓/)
 
 // 障碍：世界毫米 Y 向上 → 画布取反
 const column = scene.volumes.find(v => v.id === 'OB1')
