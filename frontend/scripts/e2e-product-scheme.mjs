@@ -251,7 +251,6 @@ try {
   await page.goto(baseUrl + '/canvas?floorId=' + floorId)
   const spaceActive = page.locator('.review-toolbar button.active').first()
   await spaceActive.waitFor()
-  assert.equal(await page.getByTestId('canvas-hints-toggle').count(), 0, '非商品视图不显示提醒开关')
   const spaceAccent = await backgroundOf(spaceActive)
   const reviewZoom = page.getByTestId('canvas-zoom-control')
   await reviewZoom.getByRole('button', { name: '适屏', exact: true }).click()
@@ -274,45 +273,6 @@ try {
     '首次加载旧点位保持原有排版确认和服务端修订')
   assert.equal(canvasSaves, savesBeforeLoad, '首次加载不应仅因点位格式转换自动保存')
   canvas = initialCanvas
-
-  // 提醒开关只在商品设计页显示；隐藏标志持久化，且隐藏期间新错误也不渲染。
-  const hintsToggle = page.getByTestId('canvas-hints-toggle')
-  const hintsHiddenKey = 'rsdp-office:canvas-hints-hidden'
-  const operationStatus = page.getByTestId('canvas-operation-status')
-  const panHint = page.getByText('按住并拖动画布，也可以使用滚轮缩放', { exact: true })
-  await hintsToggle.waitFor()
-  assert.equal((await hintsToggle.innerText()).trim(), '隐藏提醒')
-  assert.equal(await hintsToggle.getAttribute('aria-pressed'), 'false')
-  assert.equal(await hintsToggle.evaluate(element => getComputedStyle(element).color), 'rgb(0, 0, 0)')
-  assert.equal((await operationStatus.innerText()).trim(), '', '空闲时不显示操作提醒')
-  await page.getByRole('button', { name: '拖动', exact: true }).click()
-  await panHint.waitFor()
-  await hintsToggle.click()
-  assert.equal((await hintsToggle.innerText()).trim(), '显示提醒')
-  assert.equal(await hintsToggle.getAttribute('aria-pressed'), 'true')
-  assert.equal(await page.evaluate(key => localStorage.getItem(key), hintsHiddenKey), '1')
-  assert.equal(await panHint.count(), 0)
-  await page.reload({ waitUntil: 'networkidle' })
-  await hintsToggle.waitFor()
-  assert.equal((await hintsToggle.innerText()).trim(), '显示提醒', '刷新后保持隐藏')
-  assert.equal(await panHint.count(), 0)
-  const hintsCanvas = page.getByTestId('office-design-canvas')
-  await hintsCanvas.locator('[data-id="DESK"]').click()
-  const hintsRotateInput = page.getByLabel('家具旋转角度（度，顺时针为正）')
-  await hintsRotateInput.fill('0')
-  await hintsRotateInput.press('Enter')
-  assert.equal(await page.evaluate(() => {
-    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
-    return store.objects.find(item => item.id === 'DESK')?.rotation
-  }), 0, '隐藏错误提醒不影响旋转校验')
-  assert.equal(await page.getByTestId('rotate-commit-problem').count(), 0, '隐藏期间新产生的错误提醒也不显示')
-  await hintsToggle.click()
-  assert.equal(await page.evaluate(key => localStorage.getItem(key), hintsHiddenKey), null)
-  const restoredProblem = page.getByTestId('rotate-commit-problem')
-  await restoredProblem.waitFor()
-  assert.equal(await restoredProblem.innerText(), '请输入非零旋转角度', '恢复后显示仍存在的错误')
-  await page.keyboard.press('Escape')
-  assert.equal(await restoredProblem.count(), 0)
 
   let releaseCatalog
   const catalogGate = new Promise(resolve => { releaseCatalog = resolve })

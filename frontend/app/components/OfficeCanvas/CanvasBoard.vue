@@ -26,7 +26,6 @@ import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 
 
 const store = useOfficeStore()
-const { hidden: hintsHidden } = useCanvasHintsVisibility()
 const props = defineProps<{
   showDimensions: boolean
   floorPlanImageUrl: string
@@ -113,9 +112,9 @@ const operationStatus = computed(() => {
   return map[tool.value] || ''
 })
 const operationFeedback = computed(() => ({
-  text: hintsHidden.value ? '' : operationStatus.value,
-  rotationFailed: !hintsHidden.value && !!rotateProblem.value,
-  warning: !hintsHidden.value && !!(rotateProblem.value || (placing.value ? placementProblem.value : moveProblem.value && !moveProblem.value.startsWith('已旋转'))),
+  text: operationStatus.value,
+  rotationFailed: !!rotateProblem.value,
+  warning: !!(rotateProblem.value || (placing.value ? placementProblem.value : moveProblem.value && !moveProblem.value.startsWith('已旋转'))),
 }))
 
 const zones = computed(() => store.objects.filter((o) => o.kind === 'zone') as ZoneObject[])
