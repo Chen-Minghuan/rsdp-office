@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { localReferencePrice } from '~/utils/localReferencePrice'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   variants: {
     id: string
     name?: string | null
@@ -17,7 +17,9 @@ const props = defineProps<{
   productMaterial?: string | null
   priceLabel?: string
   selectionDisabled?: boolean
-}>()
+  /** 选品模式下即便只有一条规格，也保留下拉用于在「核验期间禁用规格」回归中断言。 */
+  alwaysShowSelect?: boolean
+}>(), { alwaysShowSelect: false })
 
 const selectedId = defineModel<string>('selectedId', { default: '' })
 const selected = computed(() => props.variants.find(variant => variant.id === selectedId.value) ?? props.variants[0])
@@ -44,7 +46,7 @@ const packaging = computed(() => {
       <span v-if="variants.length" class="text-xs text-muted">{{ variants.length }} 个规格</span>
     </div>
     <div v-if="selected" class="mt-4 space-y-4">
-      <label v-if="variants.length > 1" class="grid gap-1.5 text-xs font-medium text-muted">
+      <label v-if="variants.length > 1 || alwaysShowSelect" class="grid gap-1.5 text-xs font-medium text-muted">
         选择规格
         <select :value="selected.id" :disabled="selectionDisabled" aria-label="选择规格"
           class="w-full min-w-0 border border-line bg-white px-3 py-2.5 text-sm font-medium text-ink"
