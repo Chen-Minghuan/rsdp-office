@@ -55,7 +55,7 @@ final class SupplierProductWorkbook {
     private record Price(BigDecimal amount, Source cell) {}
     private record DimensionCells(String raw, String width, String depth, String height) {}
     private record LocatedRow(Entry entry, Map<String, Boolean> pictures, String description, Source descriptionCell,
-                              Price price, DimensionCells dimensions) {}
+                              Price price, DimensionCells dimensions, String materialText) {}
     private record CatalogSection(List<Entry> rows, int start, int end) {}
     private record PictureDescription(String code, String qualifier) {}
     private record CatalogHeader(List<Integer> models, List<PriceHeader> prices) {}
@@ -126,9 +126,13 @@ final class SupplierProductWorkbook {
                     String description = WorkbookMaterial.description(text(sheet.getKey().getRow(descriptionRow), descriptionColumn));
                     Source descriptionCell = description.isEmpty() ? null
                         : new Source(entry.source().sheet(), descriptionRow, descriptionColumn);
+                    int materialColumn = entry.columns().material();
+                    int materialRow = materialColumn < 0 ? entry.row().getRowNum()
+                        : mergedValueRow(merges, entry.row().getRowNum(), materialColumn, section.start());
                     products.computeIfAbsent(entry.model(), key -> new ArrayList<>())
                         .add(new LocatedRow(entry, candidates, description, descriptionCell,
-                            readPrice(sheet.getKey(), entry, section, merges), readDimensions(entry, merges, section.start())));
+                            readPrice(sheet.getKey(), entry, section, merges), readDimensions(entry, merges, section.start()),
+                            text(sheet.getKey().getRow(materialRow), materialColumn)));
                 }
             }
         }
@@ -443,10 +447,14 @@ final class SupplierProductWorkbook {
         var conflicts = new HashSet<Variant>();
         for (var row : specifications) {
             var entry = row.entry();
-            String explicit = WorkbookMaterial.explicit(text(entry.row(), entry.columns().material()));
-            String material = explicit.isEmpty() ? WorkbookMaterial.fromDescription(row.description()) : explicit;
+            String rawMaterial = row.materialText();
+            String explicit = WorkbookMaterial.explicit(rawMaterial);
+            String scoped = WorkbookMaterial.scopedDescription(row.description(), entry.name(), text(entry.row(), entry.columns().size()),
+                text(entry.row(), entry.columns().color()));
+            String material = explicit.isEmpty() ? WorkbookMaterial.fromDescription(scoped) : explicit;
             MaterialSource source = !explicit.isEmpty() ? MaterialSource.COLUMN : material.isEmpty() ? null : MaterialSource.DESCRIPTION;
-            var evidence = new VariantEvidence(row.description(), row.descriptionCell(), source, null);
+            var evidence = new VariantEvidence(row.description(), row.descriptionCell(), source, null, rawMaterial,
+                row.pictures().entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey).toList(), entry.source());
             for (Variant variant : variants(entry, row.dimensions(), material)) {
                 variants.merge(variant, evidence, (firstEvidence, next) -> firstEvidence.description().isEmpty() ? next : firstEvidence);
                 if (row.price() != null) {
@@ -473,7 +481,7 @@ final class SupplierProductWorkbook {
             Price price = conflicts.contains(variant) ? null : prices.get(variant);
             resolvedVariants.add(price == null ? variant : variant.withReferencePrice(price.amount()));
             resolvedEvidence.add(new VariantEvidence(evidence.description(), evidence.descriptionCell(), evidence.materialSource(),
-                price == null ? null : price.cell()));
+                price == null ? null : price.cell(), evidence.materialText(), evidence.imageKeys(), evidence.specificationCell()));
         });
         var input = new Input(null, null, first.name(), "", "", first.model(), resolvedVariants, List.of());
         var categories = rows.stream().map(LocatedRow::entry).map(entry -> text(entry.row(), entry.columns().category()))
