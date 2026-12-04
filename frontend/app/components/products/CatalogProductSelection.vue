@@ -2,6 +2,7 @@
 import { hasSelectedProduct, slotItemBadge } from '~/utils/catalogSelection'
 
 const props = defineProps<{
+  rspuId?: string
   variantId: string
   available: boolean
 }>()
@@ -55,6 +56,7 @@ async function chooseProduct() {
     floorId: selectionFloorId.value,
     zoneId: selectionZoneId.value,
     targetIds: [...effectiveTargetIds.value],
+    rspuId: props.rspuId,
     variantId: props.variantId,
   }
   const returnQuery = productLinkQuery(request.targetIds)

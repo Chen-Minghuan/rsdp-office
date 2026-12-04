@@ -250,7 +250,7 @@ async function choose(candidate: ModuleProductCandidate) {
   applying.value = true; error.value = ''; feedback.value = ''
   try {
     const response = await api.selectModuleProduct({ zoneId: recommendation.zoneId, moduleId: recommendation.moduleId,
-      canvasRevision: recommendation.canvasRevision, allowRotation: allowRotation.value, productId: candidate.product.id,
+      canvasRevision: recommendation.canvasRevision, allowRotation: allowRotation.value, rspuId: candidate.product.rspuId, productId: candidate.product.id,
       applyToSameModules: applyToSameModules.value && sameModuleCount.value > 1 })
     if (context !== layoutContext.value) throw new Error('布局已变更，请重新匹配，已保存的商品选择请在方案中核对')
     if (!response?.canvas || !Array.isArray(response.cartItems)) throw new Error('保存结果无效，请重新读取')

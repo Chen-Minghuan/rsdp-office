@@ -269,6 +269,7 @@ try {
   assert.deepEqual(selectionRequest.targetIds, ['C1', 'C2'])
   assert.equal(selectionRequest.applyToSameModules, true)
   assert.equal(selectionRequest.productId, variantId)
+  assert.equal(selectionRequest.rspuId, 'WG-1938')
   const selectedSlot = page.getByTestId('catalog-selection-slot-C1')
   const selectedPrice = selectedSlot.getByTestId('catalog-selection-price')
   await selectedSlot.waitFor()

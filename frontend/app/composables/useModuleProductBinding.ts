@@ -5,6 +5,7 @@ interface ModuleProductBindingTarget {
   floorId: string
   zoneId: string
   targetIds: string[]
+  rspuId?: string
   variantId: string
 }
 
@@ -24,7 +25,7 @@ export function useModuleProductBinding() {
       && store.schemeToken === expected.schemeToken
   }
 
-  async function bind({ floorId, zoneId, targetIds, variantId }: ModuleProductBindingTarget) {
+  async function bind({ floorId, zoneId, targetIds, rspuId, variantId }: ModuleProductBindingTarget) {
     error.value = ''
     try {
       const expected: ModuleProductSelectionContext = {
@@ -45,7 +46,7 @@ export function useModuleProductBinding() {
       // 模块选品接口在同一事务内核验选定规格、权限、尺寸和方案版本，再写回画布。
       const response = await api.selectModuleProduct({
         zoneId, moduleId, canvasRevision: expected.canvasRevision, allowRotation: true,
-        productId: variantId, applyToSameModules: targetIds.length > 1, targetIds,
+        rspuId, productId: variantId, applyToSameModules: targetIds.length > 1, targetIds,
       }, expected)
       if (!contextMatches(expected)) throw new Error(staleMessage)
       if (response?.canvas?.projectId !== floorId || !Array.isArray(response.cartItems)) {

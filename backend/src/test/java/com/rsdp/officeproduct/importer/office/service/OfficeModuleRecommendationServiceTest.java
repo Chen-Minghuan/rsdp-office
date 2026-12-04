@@ -40,7 +40,7 @@ class OfficeModuleRecommendationServiceTest {
         var p = new OfficeProductDto(); p.setId(id); p.setVariantId(id); p.setRspuId("MASTER"); p.setName("办公桌"); p.setWidthMm(new BigDecimal(width)); p.setDepthMm(new BigDecimal(depth)); p.setPrice(BigDecimal.TEN); return p;
     }
     private ModuleRecommendationRequest request() {
-        var request = new ModuleRecommendationRequest(); request.setZoneId("Z"); request.setModuleId("A"); request.setCanvasRevision(7); request.setProductId("FIT"); return request;
+        var request = new ModuleRecommendationRequest(); request.setZoneId("Z"); request.setModuleId("A"); request.setCanvasRevision(7); request.setRspuId("MASTER"); request.setProductId("FIT"); return request;
     }
     @Test void returnsRealSkuMatchesInFitOrderAndReportsMissingDimensions() {
         var result = service.recommend("P", request());
@@ -205,6 +205,20 @@ class OfficeModuleRecommendationServiceTest {
         assertThrows(BusinessException.class, () -> service.select("P", request()));
         verifyNoInteractions(carts);
         verify(office).currentProductVariant("MASTER", "FIT");
+    }
+
+    @Test void selectionDoesNotRequireARecommendedCandidate() {
+        when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600"));
+        when(office.saveCanvas(any())).thenAnswer(call -> {
+            SaveCanvasRequest save = call.getArgument(0);
+            var next = new CanvasDto(); next.setObjects(save.getObjects()); next.setRevision(save.getRevision()); return next;
+        });
+
+        var response = service.select("P", request());
+
+        assertEquals("FIT", response.getCartItems().getFirst().getProductId());
+        verify(office, never()).listOfficeProducts();
+        verify(carts).insert(any(OfficeCart.class));
     }
 
     @Test void appliesBundleOnlyWhenAllRequestedVariantsFitWithoutOverwritingAnExistingSelection() {

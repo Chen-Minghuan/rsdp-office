@@ -137,10 +137,7 @@ public class OfficeModuleRecommendationService {
         }
         var current = office.currentLocalProductVariant(request.getProductId());
         if (current == null) {
-            var result = recommendations(context, request, false);
-            var listed = result.getCandidates().stream().filter(candidate -> Objects.equals(candidate.getProduct().getId(), request.getProductId())).findFirst()
-                .orElseThrow(() -> new BusinessException("商品已不可用，或品类、尺寸与当前模块不匹配，请重新选择"));
-            current = office.currentProductVariant(listed.getProduct().getRspuId(), listed.getProduct().getId());
+            current = office.currentProductVariant(request.getRspuId(), request.getProductId());
         }
         if (current == null) {
             throw new BusinessException("商品已不可用，请刷新推荐并重新选择");
