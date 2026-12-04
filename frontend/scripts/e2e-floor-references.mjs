@@ -183,6 +183,12 @@ try {
   await hoverPreview.waitFor()
   assert.equal(await hoverPreview.count(), 1, '悬停首张参考图应只显示一个预览')
   assert.match(await hoverPreview.locator('img').getAttribute('src'), /\/pop-1\.png$/, '预览应使用当前参考图')
+  assert.equal(await referenceTriggers.first().locator('img').evaluate(image => getComputedStyle(image).objectFit), 'contain', '缩略图应完整等比显示，不得裁切')
+  assert.equal(await hoverPreview.locator('img').evaluate(image => getComputedStyle(image).objectFit), 'contain', '悬停大图应完整等比显示')
+  const previewBox = await hoverPreview.boundingBox()
+  assert.ok(previewBox && previewBox.x >= 0 && previewBox.y >= 0
+    && previewBox.x + previewBox.width <= 1600 && previewBox.y + previewBox.height <= 1000,
+  '悬停大图应完整位于当前视口内')
   await referenceTriggers.nth(1).hover()
   await page.waitForFunction(() => document.querySelector('[data-testid="product-hover-preview"] img')?.getAttribute('src')?.endsWith('/pop-2.png'))
   assert.equal(await hoverPreview.count(), 1, '切换参考图时仍应只显示一个预览')

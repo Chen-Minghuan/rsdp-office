@@ -33,9 +33,10 @@
 
 - 画布工具栏参考图缩略图复用商品目录的 `ProductImagePreview`（`size="small"`），图片加载成功后悬停显示 Teleport 到 `body` 的完整大图，连续切换只保留当前项预览，移出后关闭。固定比例容器保留单列布局、列表滚动和弹层高度联动；缩略图与预览均完整等比显示，不再裁切缩略图。
 - 保留原 `<a>` 的 `sameOriginAssetUrl` 地址和新标签打开行为，不启用 lightbox 或点击降级；共享组件继续抑制触摸指针的悬停预览。无接口、数据或后端改动。
-- `e2e-floor-references.mjs` 为弹层图片补充有效 PNG mock，覆盖图片加载、两项连续悬停及来源切换、单预览、移出关闭、合成触摸指针和原图新标签打开，同时保留既有六图单列、内部滚动及画布高度联动断言。
+- `e2e-floor-references.mjs` 为弹层图片补充有效 PNG mock，覆盖图片加载、两项连续悬停及来源切换、单预览、移出关闭、合成触摸指针和原图新标签打开，并断言缩略图与大图使用 `object-fit: contain`、大图完整位于视口内；保留既有六图单列、内部滚动及画布高度联动断言。
+- 同分支 `e2e-project-floors.mjs` 补充长项目/楼层/负责人/空间名、192px 窄侧栏、编辑输入框与长错误文本回归，验证内容截断且操作按钮不横向溢出。
 
-实际验证（工作区，未提交）：`pnpm test:product-image-preview`、`pnpm build`、`pnpm e2e:floor-references` 均通过，`git diff --check` 通过。浏览器用例的 API 与图片来源均为模拟，触摸行为由合成 pointer 事件验证；未执行真实后端、真实图片服务或真实触摸设备验收。构建仍有既有重复导入与大 chunk 警告，不影响本次构建成功。
+实际验证（分支 `zwx/feat-floor-tree2`，功能提交 `1c39614`，2026-12-04 复跑）：`pnpm test:product-image-preview`、`pnpm build`、`pnpm e2e:floor-references`、`pnpm e2e:project-floors`、`pnpm e2e:product-scheme`、`pnpm e2e:workflows` 与 `MOCK_API=1 pnpm e2e:smoke` 均通过，`git diff --check` 通过。浏览器用例的 API 与图片来源均为模拟，触摸行为由合成 pointer 事件验证；未执行真实后端、真实图片服务或真实触摸设备验收。构建仍有既有重复导入与大 chunk 警告，不影响本次构建成功。本分支无 Java/CAD 改动，未运行对应测试。
 
 ## 现状与依赖
 
