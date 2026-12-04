@@ -1,4 +1,5 @@
 export const projectBenchPath = '/workspace/project-bench'
+export const homepagePath = '/home'
 
 export function projectDrawingRoute(floorId?: string) {
   return { path: projectBenchPath, query: floorId ? { floorId } : { view: 'drawing' } }
