@@ -266,6 +266,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 组合列表及保存响应为可用条目提供可选展示单价 `unitPrice`。本地商品按所选变体读取参考价，公共商品使用当前目录售价。两处组合明细共用该单价，组合快照沿用原字段。
 
+2026-12-04 收藏与组合明细的单件商品统一为「只读匹配预览 → 用户确认 → 绑定」：新增 `POST /api/v1/office/floors/{floorId}/room-scheme/preview-targets`（`EDIT` 权限，校验 `revision + schemeToken`、空间复核与排版确认），请求携带 `zoneId/rspuId/variantId/targetIds`，逐家具返回品类、毫米尺寸、推荐宽深范围、待选状态、匹配结果与原因。品类与尺寸复用 `OfficeFurnitureRelevance` 和 `OfficeProductMatching`（各轴不超过预留、不小于预留减 500 mm，允许 90° 旋转）。预览不写画布、清单或购物车，本地规格失效不回退公共主库；正式确认仍走 `module-products`，由后端重新核验权限、版本、商品与同组目标。前端只有对应规格预览成功后才原子替换 `variantId` 与预览；忙时改选目标使旧预览失效。有效目标规则：存在待选成员时只预览、展示和确认待选成员，全部已选才允许整组替换。整组组合应用仍走 `batch-preview`，家具几何不变，无数据库变更。
+
 ## 6. 几何约束与版本失效
 
 最新用户纠正（2026-10-20）：参考图只固定局部样式，不固定整张示例的总数量。实际排数/列数与横纵方向由场地轮廓、保留家具、预留区域、间距和目标人数计算；完整对坐/T/C/十字最小单元可以重复或整单元跳过，不拆坏样式。当前规则为 `2026-10-adaptive-reference-v5`，实例记录 `layoutClusterId`；下方 v4 固定示例数量描述是历史记录。详见 [LAYOUT-016](tasks/LAYOUT-016-space-adaptive-reference-layout.md)。
