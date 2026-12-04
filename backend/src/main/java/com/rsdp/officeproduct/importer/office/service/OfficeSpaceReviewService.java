@@ -107,7 +107,18 @@ public class OfficeSpaceReviewService {
             JsonNode existing = zone.path("reviewConfirmation");
             if (existing.isObject() && "CONFIRMED".equals(existing.path("status").asText())
                 && OfficeSpaceReviewSupport.jsonEquivalent(existing.path("confirmedGeometry"), snapshot)) {
-                alreadyConfirmed.add(currentConfirmation(spaceId, currentRevision, existing));
+                // 旧凭据兼容性：复核签发引入跨空间重叠校验之前签发的 CONFIRMED 凭据
+                // 可能本身对应已重叠的空间；即使快照一致也先重新校验，重叠则列入 failed。
+                try {
+                    OfficeCanvasReviewPolicy.requireZoneNoOverlapWithOthers(zone, objects);
+                    alreadyConfirmed.add(currentConfirmation(spaceId, currentRevision, existing));
+                } catch (BusinessException overlap) {
+                    SpaceReviewConfirmAllResult.Failure failure = new SpaceReviewConfirmAllResult.Failure();
+                    failure.setSpaceId(spaceId);
+                    failure.setSpaceName(zone.path("name").asText(""));
+                    failure.setReason(overlap.getMessage());
+                    failed.add(failure);
+                }
                 continue;
             }
             try {

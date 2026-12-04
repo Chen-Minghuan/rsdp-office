@@ -37,6 +37,10 @@ public final class OfficeCanvasReviewPolicy {
      * 进入家具排版前：全部空间必须持有服务端签发的有效复核确认（CONFIRMED）。
      * 凭据由复核确认接口签发、普通保存时按几何快照维护（伪造剥离/变更置 STALE），
      * 因此这里只需校验服务端维护后的状态字段。
+     *
+     * 旧凭据兼容性：复核签发引入跨空间重叠校验（fbda415）之前签发的 CONFIRMED 凭据
+     * 可能本身对应已重叠的空间；这里对每个 CONFIRMED 空间重新校验跨空间重叠，
+     * 让旧凭据即使状态字段是 CONFIRMED 也无法绕过几何规则。
      */
     public static void requireSpacesReviewConfirmed(JsonNode objects) {
         if (objects == null || !objects.isArray()) throw new BusinessException("请先提供空间轮廓");
@@ -49,6 +53,10 @@ public final class OfficeCanvasReviewPolicy {
         }
         if (zones == 0) throw new BusinessException("请先识别或创建空间");
         if (unconfirmed > 0) throw new BusinessException("还有 " + unconfirmed + " 个空间未完成复核确认，请逐个确认或使用「一键复核」后再进入家具排版");
+        for (JsonNode zone : objects) {
+            if (!"zone".equals(zone.path("kind").asText())) continue;
+            requireZoneNoOverlapWithOthers(zone, objects);
+        }
     }
 
     /** 单个空间进入精确排版/设计复核确认前的几何与比例校验。 */

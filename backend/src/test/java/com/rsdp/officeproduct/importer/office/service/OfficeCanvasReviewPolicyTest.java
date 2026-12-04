@@ -47,4 +47,27 @@ class OfficeCanvasReviewPolicyTest {
         var concave = List.of(List.of(0, 0), List.of(6000, 0), List.of(6000, 2000), List.of(2000, 2000), List.of(2000, 6000), List.of(0, 6000));
         assertDoesNotThrow(() -> OfficeCanvasReviewPolicy.requireLayoutReady(objects(room("A", true, "mm", concave), room("B", true, "mm", rect(2000, 2000, 4000, 4000))), "A"));
     }
+
+    @Test void requireSpacesReviewConfirmedRejectsLegacyConfirmedButOverlappingZones() {
+        // 旧项目数据：两个空间相互重叠（Z2 起点 2000 与 Z1 (0,0,4000,3000) 重叠 2000×1000=2M mm²）
+        // 但 reviewConfirmation.status 都是 CONFIRMED（方案 A 之前签发，无重叠校验）。
+        // 状态字段检查通过，但 requireSpacesReviewConfirmed 追加的重叠校验应拦截。
+        // 该入口被 saveCanvas / confirmProposal / confirmAll 共用，policy 层测试即覆盖所有调用方。
+        var z1 = new java.util.HashMap<String, Object>(room("Z1", true, "mm", rect(0, 0, 4000, 3000)));
+        z1.put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        var z2 = new java.util.HashMap<String, Object>(room("Z2", true, "mm", rect(2000, 2000, 4000, 3000)));
+        z2.put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        BusinessException error = assertThrows(BusinessException.class,
+            () -> OfficeCanvasReviewPolicy.requireSpacesReviewConfirmed(objects(z1, z2)));
+        assertTrue(error.getMessage().contains("边界重叠"), error.getMessage());
+    }
+
+    @Test void requireSpacesReviewConfirmedAllowsTinyOverlapWithinTolerance() {
+        // 与上例相同，但重叠带仅 10mm × 3000mm = 30,000 mm²（占 Z1 面积 12M mm² 的 0.25% < 1% 容差）→ 放行。
+        var z1 = new java.util.HashMap<String, Object>(room("Z1", true, "mm", rect(0, 0, 4000, 3000)));
+        z1.put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        var z2 = new java.util.HashMap<String, Object>(room("Z2", true, "mm", rect(3990, 0, 4000, 3000)));
+        z2.put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        assertDoesNotThrow(() -> OfficeCanvasReviewPolicy.requireSpacesReviewConfirmed(objects(z1, z2)));
+    }
 }

@@ -69,6 +69,22 @@ class OfficeSpaceReviewServiceTest {
             """.formatted(id, origin, origin, origin, origin, origin + 4000, origin, origin + 4000, origin + 3000, origin, origin + 3000);
     }
 
+    /** 模拟旧项目数据：zone 自带 CONFIRMED 凭据，confirmedGeometry 与当前几何一致（alreadyConfirmed 命中条件）。 */
+    private String legacyConfirmedZone(String id, double origin) {
+        try {
+            var node = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(zone(id, origin));
+            JsonNode snapshot = OfficeSpaceReviewSupport.snapshot(json, node);
+            var confirmation = json.createObjectNode();
+            confirmation.put("status", "CONFIRMED");
+            confirmation.put("confirmedCanvasRevision", 0);
+            confirmation.set("confirmedGeometry", snapshot);
+            node.set("reviewConfirmation", confirmation);
+            return json.writeValueAsString(node);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
     private void seedCanvas(String objectsJson, int revision) {
         OfficeCanvas canvas = new OfficeCanvas();
         canvas.setProjectId("F1");
@@ -303,6 +319,32 @@ class OfficeSpaceReviewServiceTest {
             """;
         seedCanvas("[" + zone("Z1", 0) + "," + over + "]", 3);
         BusinessException error = assertThrows(BusinessException.class, () -> reviewService.confirm("F1", "Z1", base(3)));
+        assertTrue(error.getMessage().contains("边界重叠"), error.getMessage());
+    }
+
+    @Test void confirmAllRejectsLegacyConfirmedButOverlappingZones() {
+        // 旧项目：A、B 相互重叠且都已带 CONFIRMED 凭据（方案 A 之前签发，无重叠校验）。
+        // 快照与当前几何一致 → 命中 alreadyConfirmed 路径，但仍应重新校验重叠并列入 failed。
+        seedCanvas("[" + legacyConfirmedZone("Z1", 0) + "," + legacyConfirmedZone("Z2", 2000) + "]", 3);
+        var result = reviewService.confirmAll("F1", base(3));
+        assertEquals(0, result.getConfirmed().size());
+        assertEquals(0, result.getAlreadyConfirmed().size());
+        assertEquals(2, result.getFailed().size());
+        assertTrue(result.getFailed().stream().allMatch(item -> item.getReason().contains("边界重叠")));
+        assertEquals(1, canvases.size(), "无新确认不产生新修订");
+    }
+
+    @Test void enteringDesignRejectsLegacyConfirmedButOverlappingZones() throws Exception {
+        // 旧项目：A、B 相互重叠且都已带 CONFIRMED 凭据。直接 saveCanvas(mode=design) 进入排版。
+        // 状态字段检查通过（凭据 CONFIRMED），但追加的跨空间重叠校验应拦截。
+        seedCanvas("[" + legacyConfirmedZone("Z1", 0) + "," + legacyConfirmedZone("Z2", 2000) + "]", 3);
+        var enter = new SaveCanvasRequest();
+        enter.setProjectId("F1");
+        enter.setMode("design");
+        enter.setDesignZoneId("Z1");
+        enter.setRevision(4);
+        enter.setObjects(List.of(json.readTree(zone("Z1", 0)), json.readTree(zone("Z2", 2000))));
+        BusinessException error = assertThrows(BusinessException.class, () -> officeService.saveCanvas(enter));
         assertTrue(error.getMessage().contains("边界重叠"), error.getMessage());
     }
 
