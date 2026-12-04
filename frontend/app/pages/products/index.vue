@@ -66,6 +66,77 @@ const currentPage = ref(1)
 const pageSize = ref(20)
 const pageInput = ref(1)
 const pageSizeOptions = [10, 20, 50, 100]
+interface CatalogListCache {
+  search: string
+  submittedSearch: string
+  category: string
+  color: string
+  appliedFilters: CatalogProductFilters
+  currentPage: number
+  pageSize: number
+  serverProducts: CatalogBrowseRow[]
+  resultTotal: number
+  catalogTotal: number
+  localTotal: number
+  canManageLocal: boolean
+  sharedUnavailable: boolean
+  catalogFacets: CatalogBrowseFacets | null
+  catalogStatus: { workspaceEnabled: boolean, dealer: boolean, effectiveVisible: boolean } | null
+  catalogStatusReady: boolean
+}
+const listCache = useState<Record<string, CatalogListCache | null>>('office-catalog-list-cache', () => ({}))
+let restoringCatalog = false
+
+function saveCatalogCache() {
+  // 选品模式的筛选与结果由 URL（selectFor/zoneId/targetIds/category）驱动，返回详情后
+  // 仍会按 URL 重新加载，不应覆盖普通商品库浏览缓存。
+  if (selectionActive.value) return
+  listCache.value[storageScope.value] = {
+    ...listCache.value[storageScope.value],
+    search: search.value,
+    submittedSearch: submittedSearch.value,
+    category: category.value,
+    color: color.value,
+    appliedFilters: cloneProductFilters(appliedFilters.value),
+    currentPage: currentPage.value,
+    pageSize: pageSize.value,
+    serverProducts: serverProducts.value,
+    resultTotal: resultTotal.value,
+    catalogTotal: catalogTotal.value,
+    localTotal: localTotal.value,
+    canManageLocal: canManageLocal.value,
+    sharedUnavailable: sharedUnavailable.value,
+    catalogFacets: catalogFacets.value ?? listCache.value[storageScope.value]?.catalogFacets ?? null,
+    catalogStatus: catalogStatus.value ?? listCache.value[storageScope.value]?.catalogStatus ?? null,
+    catalogStatusReady: catalogStatusReady.value,
+  }
+}
+
+function restoreCatalogCache() {
+  const cached = listCache.value[storageScope.value]
+  if (!cached) return
+  restoringCatalog = true
+  search.value = cached.search
+  submittedSearch.value = cached.submittedSearch
+  category.value = cached.category
+  color.value = cached.color
+  appliedFilters.value = cloneProductFilters(cached.appliedFilters)
+  pageSize.value = cached.pageSize
+  currentPage.value = cached.currentPage
+  pageInput.value = cached.currentPage
+  serverProducts.value = cached.serverProducts
+  resultTotal.value = cached.resultTotal
+  catalogTotal.value = cached.catalogTotal
+  localTotal.value = cached.localTotal
+  canManageLocal.value = cached.canManageLocal
+  sharedUnavailable.value = cached.sharedUnavailable
+  catalogFacets.value = cached.catalogFacets
+  catalogStatus.value = cached.catalogStatus
+  catalogStatusReady.value = cached.catalogStatusReady
+  isLoading.value = false
+  listError.value = null
+  nextTick(() => { restoringCatalog = false })
+}
 const removingFavoriteProduct = ref<ImportedProduct | null>(null)
 const removingFavorite = ref(false)
 const removeFavoriteError = ref<string | null>(null)
@@ -315,6 +386,7 @@ const paginationItems = computed<Array<number | 'ellipsis'>>(() => {
   return items
 })
 watch(search, (value) => {
+  if (restoringCatalog) return
   if (smartSearch.value || smartPending.value) clearSmartSearch()
   if (descriptionMode.value || advancedCount.value > 0) {
     resetSuggestions()
@@ -335,6 +407,7 @@ watch(currentPage, value => {
   closeSuggestions()
 })
 watch([effectiveKeyword, searchId, category, color, pageSize], () => {
+  if (restoringCatalog) return
   currentPage.value = 1
   pageInput.value = 1
 }, { flush: 'sync' })
@@ -343,6 +416,7 @@ watch([effectiveKeyword, searchId, category, color, pageSize, currentPage, catal
   void loadFacets()
 })
 watch(localOnly, () => {
+  if (restoringCatalog) return
   listRequest++
   isLoading.value = true
   if (localOnly.value) {
@@ -358,7 +432,7 @@ watch(storageScope, () => { void loadCatalogContext() })
 onBeforeUnmount(() => { listRequest++; facetRequest++; statusRequest++; smartRequest++ })
 
 async function loadProducts() {
-  if (!catalogStatusReady.value) return
+  if (restoringCatalog || !catalogStatusReady.value) return
   const request = ++listRequest
   const filters = pendingFilters ?? appliedFilters.value
   const isCandidate = pendingFilters !== null
@@ -382,6 +456,7 @@ async function loadProducts() {
     if (result.localTotal) loadLocalCategoryLabels()
     if (result.sharedUnavailable && !result.localTotal) listError.value = '公共库暂时无法加载'
     if (currentPage.value > pageCount.value) currentPage.value = pageCount.value
+    saveCatalogCache()
   } catch (error) {
     if (request !== listRequest) return
     const message = error instanceof Error ? error.message : '商品列表请求失败'
@@ -456,7 +531,7 @@ function currentFacetKey() {
 }
 
 async function loadFacets(force: boolean | Event = false) {
-  if (!catalogStatusReady.value) return
+  if (restoringCatalog || !catalogStatusReady.value) return
   const key = currentFacetKey()
   if (force !== true && (facetLoading.value && loadingFacetKey === key
     || loadedFacetKey === key && catalogFacets.value && !catalogFacets.value.sharedUnavailable)) return
@@ -471,6 +546,7 @@ async function loadFacets(force: boolean | Event = false) {
       loadedFacetKey = key
       if (facets.sharedUnavailable) facetError.value = '公共库的分类和颜色暂时无法加载。'
       if (facets.localCategories.length) loadLocalCategoryLabels()
+      saveCatalogCache()
     }
   } catch {
     if (request === facetRequest && key === currentFacetKey()) facetError.value = '分类和颜色暂时无法加载，请重试。'
@@ -710,7 +786,10 @@ function projectFavoriteSaved(payload: { rspuId: string, projectId: string, sele
   void loadProjectFavoriteProductIds(true)
 }
 
-onMounted(loadCatalogContext)
+onMounted(() => {
+  if (listCache.value[storageScope.value] && !selectionActive.value) restoreCatalogCache()
+  else void loadCatalogContext()
+})
 </script>
 
 <template>
