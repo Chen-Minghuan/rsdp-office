@@ -1,14 +1,18 @@
 package com.rsdp.officeproduct.importer.office.product;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.SchemaInitializer;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
+import com.rsdp.officeproduct.importer.office.entity.OfficeWorkspace;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceMapper;
 import com.rsdp.officeproduct.importer.office.service.CurrentUserService;
 import com.rsdp.officeproduct.importer.office.service.OfficeCatalogAccess;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.mock.web.MockMultipartFile;
@@ -89,6 +93,55 @@ class LocalProductImportPostgresTest {
         assertEquals(List.of("商品 NEW"), saved.stream().map(Saved::name).toList());
         assertEquals(before, snapshot(old.id()));
         assertEquals(2L, service.capacity().used());
+    }
+
+    @Test void administratorReadsProductsAndBatchReceiptsOnlyInTheSelectedWorkspace() {
+        var product = add("ADMIN-FIXTURE");
+        byte[] image = {1, 2, 3};
+        var importId = UUID.randomUUID();
+        String reviewId = UUID.randomUUID().toString();
+        jdbc.update("insert into office_product_image(image_id,workspace_id,product_id,media_type,content,position) values ('ADMIN-IMAGE','W',?,'image/png',?,0)",
+            product.id(), image);
+        jdbc.update("""
+            update office_product_outbox set import_workbook_id=?, import_file_name='供应商.xlsx', import_file_bytes=123,
+                state='DELIVERED', review_id=? where workspace_id='W'
+            """, importId, reviewId);
+        var users = mock(CurrentUserService.class);
+        var administrator = new OfficeUser();
+        administrator.setIsSystemAdmin(true);
+        when(users.currentUser()).thenReturn(administrator);
+        var workspaces = mock(OfficeWorkspaceMapper.class);
+        when(workspaces.selectById("W")).thenReturn(new OfficeWorkspace());
+        when(workspaces.selectById("OTHER")).thenReturn(new OfficeWorkspace());
+        var query = new NamedParameterJdbcTemplate(jdbc);
+        var products = new LocalProductService(jdbc, new ObjectMapper(), users, access, cache, new LocalCatalogReader(query));
+        var controller = new AdminLocalProductController(users, workspaces, products, new LocalProductImportHistory(users, query));
+
+        assertEquals(List.of(product.id()), controller.list("W", 1, "ADMIN-FIXTURE").getData().products().stream().map(CatalogItem::id).toList());
+        assertTrue(controller.list("OTHER", 1, "").getData().products().isEmpty());
+        var detail = controller.detail("W", product.id()).getData();
+        assertFalse(detail.canWrite());
+        assertEquals(new BigDecimal("321.50"), detail.variants().getFirst().referencePrice());
+        assertArrayEquals(image, controller.image("W", "ADMIN-IMAGE").getBody());
+        assertEquals(importId, controller.imports("W", 1, "供应商").getData().records().getFirst().id());
+        var imported = controller.importDetail("W", importId).getData();
+        assertEquals(List.of(product), imported.products());
+        assertEquals(reviewId, imported.deliveries().getFirst().reviewId());
+        assertEquals("DELIVERED", imported.deliveries().getFirst().state());
+        assertThrows(BusinessException.class, () -> controller.detail("OTHER", product.id()));
+        assertThrows(BusinessException.class, () -> controller.image("OTHER", "ADMIN-IMAGE"));
+        assertThrows(BusinessException.class, () -> controller.importDetail("OTHER", importId));
+        assertThrows(AccessDeniedException.class, () -> products.save(new SaveRequest(UUID.randomUUID(), List.of(product("NEW")))));
+
+        var owner = new OfficeUser();
+        owner.setRole("DEALER");
+        owner.setWorkspaceId("W");
+        when(users.currentUser()).thenReturn(owner);
+        assertThrows(AccessDeniedException.class, () -> controller.list("W", 1, ""));
+        assertThrows(AccessDeniedException.class, () -> controller.detail("W", product.id()));
+        assertThrows(AccessDeniedException.class, () -> controller.image("W", "ADMIN-IMAGE"));
+        assertThrows(AccessDeniedException.class, () -> controller.imports("W", 1, ""));
+        assertThrows(AccessDeniedException.class, () -> controller.importDetail("W", importId));
     }
 
     @Test void replayReturnsOriginalNewProductsAndEmptyReplayStaysEmpty() {

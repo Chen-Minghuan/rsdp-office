@@ -39,6 +39,7 @@ public class LocalProductService {
     private static final RowMapper<Summary> SUMMARY = (r, i) -> new Summary(
         r.getString("product_id"), r.getInt("revision"), r.getString("name"), r.getString("category_code"),
         r.getString("factory_code"), r.getString("factory_model"));
+    private static final RowMapper<ImageInput> IMAGE = (r, i) -> new ImageInput(r.getString(1), r.getString(2), r.getBytes(3));
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
@@ -49,11 +50,15 @@ public class LocalProductService {
 
     public Page list(int page, String search) {
         OfficeUser user = requireMember();
+        return listInWorkspace(user.getWorkspaceId(), page, search, canWrite(user));
+    }
+
+    Page listInWorkspace(String workspace, int page, String search, boolean canWrite) {
         String keyword = search.strip();
         if (keyword.length() > 120) throw new BusinessException("搜索关键词最多 120 个字符");
         long offset = Math.max(0L, (long) page - 1) * PAGE_SIZE;
-        List<CatalogItem> rows = catalogReader.rows(user.getWorkspaceId(), keyword, "", "", offset, PAGE_SIZE + 1);
-        return new Page(canWrite(user), rows.stream().limit(PAGE_SIZE).toList(), rows.size() > PAGE_SIZE);
+        List<CatalogItem> rows = catalogReader.rows(workspace, keyword, "", "", offset, PAGE_SIZE + 1);
+        return new Page(canWrite, rows.stream().limit(PAGE_SIZE).toList(), rows.size() > PAGE_SIZE);
     }
 
     public List<CatalogItem> catalogItems(Collection<String> ids) {
@@ -79,7 +84,11 @@ public class LocalProductService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Detail detail(String productId) {
         OfficeUser user = requireMember();
-        String workspace = user.getWorkspaceId();
+        return detailInWorkspace(user.getWorkspaceId(), productId, canWrite(user));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Detail detailInWorkspace(String workspace, String productId, boolean canWrite) {
         Summary product = find(workspace, productId);
         List<Variant> variants = jdbc.query("""
             select * from office_product_variant where workspace_id = ? and product_id = ? and active
@@ -92,15 +101,19 @@ public class LocalProductService {
             select image_id, media_type from office_product_image
             where workspace_id = ? and product_id = ? and position is not null order by position, image_id
             """, (r, i) -> new ImageRef(r.getString(1), r.getString(2)), workspace, productId);
-        return new Detail(product, variants, images, canWrite(user));
+        return new Detail(product, variants, images, canWrite);
     }
 
     public ImageInput image(String id) {
+        return imageInWorkspace(requireMember().getWorkspaceId(), id);
+    }
+
+    ImageInput imageInWorkspace(String workspace, String id) {
         return jdbc.query("""
             select image_id, media_type, content from office_product_image
             where workspace_id = ? and image_id = ? and position is not null
-            """, (r, i) -> new ImageInput(r.getString(1), r.getString(2), r.getBytes(3)),
-            requireMember().getWorkspaceId(), id).stream().findFirst().orElseThrow(() -> new BusinessException(404, "图片不存在"));
+            """, IMAGE,
+            workspace, id).stream().findFirst().orElseThrow(() -> new BusinessException(404, "图片不存在"));
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)

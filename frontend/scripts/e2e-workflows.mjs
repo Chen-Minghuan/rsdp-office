@@ -105,7 +105,8 @@ const localImport = {
   batchCount: 2, productCount: 1,
 }
 let historicalImportRequests = 0
-await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
+let currentRole = 'USER'
+await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: currentRole } } }))
 const reviewMock = createReviewConfirmMock()
 const defaultProject = {
   projectId: 'OFFICE-PROJECT-001', name: '默认办公项目', customerRequirements: '', requirementsRevision: 1,
@@ -124,6 +125,26 @@ await context.route('**/api/v1/**', async route => {
   const request = route.request()
   const url = new URL(request.url())
   const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: status === 200 ? '成功' : '服务暂不可用', data }) })
+  const adminCatalog = '/api/v1/office/admin/local-products'
+  if (url.pathname === '/api/v1/office/admin/workspaces') return respond([
+    { workspaceId: 'WS-A', name: '甲工作区' }, { workspaceId: 'WS-B', name: '乙工作区' },
+  ])
+  if (url.pathname.startsWith(adminCatalog)) {
+    if (currentRole !== 'ADMIN') return respond(null, 403)
+    const workspace = url.searchParams.get('workspaceId')
+    if (url.pathname === adminCatalog) return respond({ products: workspace === 'WS-A' ? [localCatalogRow()] : [], hasMore: false })
+    if (url.pathname === `${adminCatalog}/imports`) return respond({ records: workspace === 'WS-A' ? [localImport] : [], hasMore: false })
+    if (workspace !== 'WS-A') return respond(null, 404)
+    if (url.pathname === `${adminCatalog}/imports/${localImport.id}`) return respond({
+      record: localImport, products: [localProduct], deliveries: [{ batchId: 'batch-1', state: 'DELIVERED', reviewId: 'review-1' }],
+    })
+    if (url.pathname === `${adminCatalog}/${localProduct.id}`) return respond({
+      product: localProduct, variants: [{ id: 'STANDARD', name: '默认规格', widthMm: 1200, depthMm: 600, heightMm: 450 }],
+      images: [{ id: localImageId, mediaType: 'image/png' }], canWrite: false,
+    })
+    if (url.pathname === `${adminCatalog}/images/${localImageId}`) return route.fulfill({ contentType: 'image/png', body: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9GQAAAAASUVORK5CYII=', 'base64') })
+  }
   if (url.pathname === '/api/v1/office/projects' && request.method() === 'GET') return respond(availableProjects)
   if (url.pathname === '/api/v1/office/projects/OFFICE-PROJECT-001/requirements' && request.method() === 'PATCH') {
     defaultProject.customerRequirements = request.postDataJSON().customerRequirements
@@ -1471,6 +1492,30 @@ try {
   await page.getByRole('button', { name: '项目侧栏', exact: true }).click()
   await page.getByRole('link', { name: '导入记录', exact: true }).click()
   await heading('导入记录')
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+
+  await page.setViewportSize({ width: 1440, height: 960 })
+  assert.equal(await page.getByRole('link', { name: '商品管理', exact: true }).count(), 0)
+  currentRole = 'ADMIN'
+  await page.reload()
+  await page.getByRole('link', { name: '商品管理', exact: true }).click()
+  await heading('商品管理')
+  await page.getByRole('link', { name: new RegExp(localProduct.name) }).waitFor()
+  const workspaceSelect = page.getByRole('combobox', { name: '工作区' })
+  await workspaceSelect.selectOption('WS-B')
+  await page.getByText('当前工作区暂无本地商品。').waitFor()
+  await workspaceSelect.selectOption('WS-A')
+  await page.getByRole('link', { name: '导入批次', exact: true }).click()
+  await page.getByRole('link', { name: '查看批次', exact: true }).click()
+  await page.getByText('批次 1 · RSDP 已接收 · 审核单 review-1').waitFor()
+  await page.getByRole('link', { name: localProduct.name, exact: true }).click()
+  await heading(localProduct.name)
+  assert.equal(await page.getByTestId('catalog-product-dimensions').innerText(), '1200 × 600 × 450 mm')
+  await page.getByRole('button', { name: `放大${localProduct.name}图片` }).waitFor()
+  assert.equal(await page.getByRole('link', { name: '编辑商品', exact: true }).count(), 0)
+  await page.getByRole('link', { name: '返回商品管理', exact: true }).click()
+  await page.getByRole('region', { name: '导入批次详情' }).getByText('审核单 review-1', { exact: false }).waitFor()
+  await page.setViewportSize({ width: 390, height: 900 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
   assert.deepEqual(pageErrors, [])
   console.log('Workflow E2E passed: navigation, context, filters, pagination, read-only details, legacy redirects, history, retry, empty/error states and responsive layouts.')

@@ -1,3 +1,5 @@
+2026-12-04 [INTEG-003 系统管理员商品管理](tasks/INTEG-003-office-product-review.md#office-系统管理员查看本地商品) Office 管理员可按工作区只读查看本地商品、规格、图片及 Excel 批次的 RSDP 投递回执。前端构建、模拟 UI 回归、Java 全量和隔离 PostgreSQL 权限专项通过。
+
 2026-12-04 [CAT-005 商品图片展示](tasks/CAT-005-product-image-gallery.md) 商品详情的悬停放大框从 210px 扩为最大 300px，随视口缩放并保留边缘留白。前端构建、预览几何测试与模拟 API 浏览器回归通过。
 
 2026-12-04 [HOME-001 首页文案与封面统一编辑](tasks/HOME-001-office-homepage.md#首页文案与封面统一编辑) 已实现。首屏封面和对应文案同屏编辑，换图可预览，联合保存校验两个版本。前端构建、模拟 UI 回归、Java 全量及隔离 PostgreSQL 专项通过，真实管理员会话验证联合保存和恢复默认。生产未发布。
