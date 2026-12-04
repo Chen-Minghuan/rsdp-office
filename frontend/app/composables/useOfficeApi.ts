@@ -11,7 +11,7 @@ import type {
   LocalProductInput, LocalProductCatalogItem, LocalProductDetail, LocalProductWorkbookPreview,
   LocalProductImportDetail, LocalProductImportRecord,
   LocalProductCapacity,
-  WorkbookCategoryItem, WorkbookFieldColumns, WorkbookMappingSelection,
+  WorkbookCategoryItem, WorkbookFieldColumns, WorkbookMappingSelection, WorkbookMaterialSuggestion,
 } from '~/types/local-products'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8082'
@@ -619,8 +619,8 @@ export function useOfficeApi() {
   }
   const getLocalProductImport = (id: string) =>
     request<LocalProductImportDetail>('GET', `${localProductsPath}/imports/${encodeURIComponent(id)}`)
-  const saveLocalProducts = (batchId: string, products: LocalProductInput[], previewId?: string | null) => request<{ id: string, name: string, revision: number }[]>(
-    'POST', localProductsPath, { batchId, products, previewId })
+  const saveLocalProducts = (batchId: string, products: LocalProductInput[], previewId?: string | null, skipExisting = false) => request<{ id: string, name: string, revision: number }[]>(
+    'POST', localProductsPath, { batchId, products, previewId, skipExisting })
   const localProductImagePath = (id: string) => `${localProductsPath}/images/${encodeURIComponent(id)}`
   const workbookPreviewImageUrl = (id: string, key: string) => apiUrl(`${localProductsPath}/excel-preview/${encodeURIComponent(id)}/images/${encodeURIComponent(key)}`)
   const localProductTemplateUrl = () => apiUrl(`${localProductsPath}/excel-template`)
@@ -633,6 +633,10 @@ export function useOfficeApi() {
     'POST', `${localProductsPath}/excel-category-suggestions`, { candidates, products })
   const suggestWorkbookMaterials = (descriptions: string[]) => request<Record<number, string>>(
     'POST', `${localProductsPath}/excel-material-suggestions`, { descriptions })
+  const suggestWorkbookProductMaterial = (product: {
+    previewId?: string | null, name: string, factoryModel: string, description?: string, imageKey?: string | null,
+    categoryCode?: string, variantName?: string, sizeText?: string, color?: string, materialText?: string | null,
+  }) => request<WorkbookMaterialSuggestion>('POST', `${localProductsPath}/excel-product-material-suggestion`, product)
 
   async function previewLocalProductWorkbook(file: File, mapping?: WorkbookMappingSelection) {
     const form = new FormData()
@@ -757,6 +761,7 @@ export function useOfficeApi() {
     suggestWorkbookFields,
     suggestWorkbookCategories,
     suggestWorkbookMaterials,
+    suggestWorkbookProductMaterial,
     createWorkspaceUser,
     getSharedCatalogStatus,
     setWorkspaceSharedCatalog,

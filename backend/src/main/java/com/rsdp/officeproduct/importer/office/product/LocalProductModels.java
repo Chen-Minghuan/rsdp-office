@@ -26,7 +26,9 @@ public final class LocalProductModels {
     public record ImageRef(String id, String mediaType) {}
     public record Input(String id, Integer revision, String name, String categoryCode, String factoryCode,
                         String factoryModel, List<Variant> variants, List<ImageInput> images) {}
-    public record SaveRequest(UUID batchId, List<Input> products, UUID previewId) {
+    public record SaveRequest(UUID batchId, List<Input> products, UUID previewId,
+                              @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean skipExisting) {
+        public SaveRequest(UUID batchId, List<Input> products, UUID previewId) { this(batchId, products, previewId, false); }
         SaveRequest(UUID batchId, List<Input> products) { this(batchId, products, null); }
     }
     public record Saved(String id, int revision, String name) {}

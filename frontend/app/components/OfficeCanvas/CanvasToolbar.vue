@@ -5,6 +5,7 @@ import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { DEFAULT_CHANNEL_WIDTH_MM } from '~/utils/layoutChannels'
 import { canvasZoneBounds } from '~/utils/officeCanvasView'
 import { uid } from '~/utils/helpers'
+import CanvasLayerMenu from './CanvasLayerMenu.vue'
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
@@ -67,36 +68,19 @@ watch(tools, () => {
 })
 type ToolbarPopover = 'floorReferences' | 'constraints' | 'regions' | 'facilities' | 'channels' | 'layers'
 const openPopover = ref<ToolbarPopover | null>(null)
-const layersButton = ref<HTMLButtonElement | null>(null)
-const selectionHelp = ref<'closed' | 'preview' | 'open'>('closed')
-function previewSelectionHelp() {
-  if (selectionHelp.value === 'closed') selectionHelp.value = 'preview'
-}
-function hideSelectionHelpPreview() {
-  if (selectionHelp.value === 'preview') selectionHelp.value = 'closed'
-}
-function closeSelectionHelp(event: KeyboardEvent) {
-  if (selectionHelp.value === 'closed') return
-  event.stopPropagation()
-  selectionHelp.value = 'closed'
-}
+const layersOpen = computed({
+  get: () => openPopover.value === 'layers',
+  set: (open: boolean) => {
+    if (open) openPopover.value = 'layers'
+    else if (openPopover.value === 'layers') openPopover.value = null
+  },
+})
+const selectionHelpDismissed = ref(false)
 /** 楼层参考图列表：数据来自项目总览页上传的楼层参考图，随工作区缓存联动。 */
 const floorReferenceImages = computed(() => workspace.currentFloor?.referenceImages ?? [])
 /** 弹出层互斥：同一时间只展开一个工具面板。 */
 function togglePopover(which: ToolbarPopover) {
   openPopover.value = openPopover.value === which ? null : which
-}
-function closeLayersOnBlur(event: FocusEvent) {
-  const group = event.currentTarget as HTMLElement
-  if (openPopover.value === 'layers' && !(event.relatedTarget instanceof Node && group.contains(event.relatedTarget))) {
-    openPopover.value = null
-  }
-}
-function closeLayersOnEscape(event: KeyboardEvent) {
-  if (openPopover.value !== 'layers') return
-  event.stopPropagation()
-  openPopover.value = null
-  layersButton.value?.focus()
 }
 watch(() => props.hasDrawingUnderlay, available => {
   if (!available && openPopover.value === 'layers') openPopover.value = null
@@ -157,17 +141,22 @@ function removeChannel(id: string) {
         {{ mode === 'design' ? '单空间设计' : '空间总览' }}
       </span>
       <div class="flex flex-wrap gap-1">
-        <div v-for="t in tools" :key="t.key" class="flex items-stretch" :class="{ 'group/pan relative': t.key === 'pan' }">
+        <div v-for="t in tools" :key="t.key" class="flex items-stretch"
+          :class="{ 'group/pan relative': t.key === 'pan', 'group/select relative': t.key === 'select' }"
+          @mouseenter="t.key === 'select' && (selectionHelpDismissed = false)">
           <button
             :class="[
               'flex flex-col items-center gap-0.5 px-2.5 py-1.5 rounded-none min-w-[52px] text-[10px] transition',
               toolActive(t.key) ? 'bg-accent-tint text-accent-ink' : 'text-muted hover:bg-bg',
               t.key === 'pan' && 'peer/pan',
+              t.key === 'select' && 'peer/select',
             ]"
             :data-testid="t.key === 'constraints' ? 'toolbar-constraints' : t.key === 'channels' ? 'toolbar-channels' : t.key === 'regions' ? 'toolbar-regions' : t.key === 'facilities' ? 'toolbar-facilities' : undefined"
             :aria-expanded="t.key === 'constraints' || t.key === 'channels' || t.key === 'regions' || t.key === 'facilities' ? openPopover === t.key : undefined"
             :aria-label="t.key === 'pan' ? t.label : undefined"
-            :aria-describedby="t.key === 'pan' ? 'layout-pan-shortcut' : undefined"
+            :aria-describedby="t.key === 'pan' ? 'layout-pan-shortcut' : t.key === 'select' && mode === 'design' ? 'canvas-selection-help' : undefined"
+            @focus="t.key === 'select' && (selectionHelpDismissed = false)"
+            @keydown.esc="t.key === 'select' && (selectionHelpDismissed = true)"
             @click="t.key === 'render' ? emit('render') : t.key === 'white-model' ? emit('whiteModel') : t.key === 'constraints' || t.key === 'channels' || t.key === 'regions' || t.key === 'facilities' ? togglePopover(t.key) : tool = t.key"
           >
             <AppIcon :name="t.icon" size="4" />
@@ -177,42 +166,15 @@ function removeChannel(id: string) {
             class="invisible absolute -left-8 top-full z-30 w-56 border border-line bg-white px-2.5 py-2 text-[11px] leading-relaxed text-muted shadow-sm group-hover/pan:visible peer-focus-visible/pan:visible">
             先点击画布，再按住空格用左键拖动，也可用中键拖动
           </p>
-          <div v-if="mode === 'design' && t.key === 'select'" class="relative flex items-center"
-            @mouseenter="previewSelectionHelp" @mouseleave="hideSelectionHelpPreview">
-            <button type="button" class="grid size-6 place-items-center text-muted hover:bg-accent-tint hover:text-accent-ink"
-              aria-label="选择操作说明" aria-controls="canvas-selection-help" aria-describedby="canvas-selection-help"
-              :aria-expanded="selectionHelp !== 'closed'" @focus="previewSelectionHelp" @blur="selectionHelp = 'closed'"
-              @click="selectionHelp = selectionHelp === 'open' ? 'closed' : 'open'" @keydown.esc="closeSelectionHelp">
-              <AppIcon name="info" size="3.5" />
-            </button>
-            <p v-show="selectionHelp !== 'closed'" id="canvas-selection-help" role="tooltip"
-              class="absolute -left-10 top-full z-30 w-56 border border-line bg-white px-2.5 py-2 text-[11px] leading-relaxed text-muted shadow-sm">
-              单击选择家具，按住 Shift、Ctrl 或 ⌘ 可多选。在空白处拖出选框，拖动任一已选家具可一起移动。
-            </p>
-          </div>
+          <p v-if="mode === 'design' && t.key === 'select'" v-show="!selectionHelpDismissed" id="canvas-selection-help" role="tooltip"
+            class="invisible absolute left-0 top-full z-30 w-56 border border-line bg-white px-2.5 py-2 text-[11px] leading-relaxed text-muted shadow-sm group-hover/select:visible peer-focus-visible/select:visible">
+            单击选择家具，按住 Shift、Ctrl 或 ⌘ 可多选。在空白处拖出选框，拖动任一已选家具可一起移动。
+          </p>
         </div>
       </div>
     </div>
     <div class="ml-auto flex flex-wrap items-center gap-1 text-sm">
       <template v-if="mode === 'design'">
-        <div v-if="props.hasDrawingUnderlay" class="relative" @focusout="closeLayersOnBlur" @keydown.esc="closeLayersOnEscape">
-          <button ref="layersButton" type="button" class="flex items-center gap-1 rounded-none border border-line px-2 py-1.5 text-[11px] hover:bg-accent-tint"
-            :class="{ 'bg-accent-tint text-accent-ink': openPopover === 'layers' }"
-            aria-label="图层与对照" aria-controls="design-underlay-controls" :aria-expanded="openPopover === 'layers'"
-            @click="togglePopover('layers')">
-            图层 <AppIcon name="chevronDown" size="3" />
-          </button>
-          <div v-if="openPopover === 'layers'" id="design-underlay-controls" data-testid="design-underlay-controls"
-            class="absolute left-0 top-full z-30 w-48 border border-line bg-white px-3 pb-1 pt-2.5 shadow-sm">
-            <strong class="block text-xs font-semibold text-ink">图层与对照</strong>
-            <label class="layer-toggle my-2!"><span>原始图纸</span><input v-model="showUnderlay" data-testid="design-underlay-toggle" type="checkbox" role="switch" aria-label="显示原始图纸"></label>
-            <label for="design-underlay-opacity" class="opacity-label"><span>底图透明度</span><span>{{ Math.round(underlayOpacity * 100) }}%</span></label>
-            <input id="design-underlay-opacity" :value="Math.round(underlayOpacity * 100)" data-testid="design-underlay-opacity" type="range"
-              min="0" max="100" step="5" class="opacity-slider mb-3! mt-2!" @input="underlayOpacity = Number(($event.target as HTMLInputElement).value) / 100">
-            <label class="layer-toggle my-2!"><span>设计空间轮廓</span><input v-model="showOutline" type="checkbox" role="switch" aria-label="设计空间轮廓"></label>
-            <label class="layer-toggle my-2!"><span>原始识别轮廓</span><input v-model="showOriginal" type="checkbox" role="switch" aria-label="原始识别轮廓"></label>
-          </div>
-        </div>
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': showDimensions }"
           :aria-pressed="showDimensions" aria-label="尺寸标注" @click="showDimensions = !showDimensions">尺寸</button>
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
@@ -225,7 +187,12 @@ function removeChannel(id: string) {
       <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="恢复" title="恢复上一次撤销的编辑" :disabled="!store.redoStack.length" @click="emit('redo')">
         <AppIcon name="redo" size="4" />
       </button>
-      <OfficeCanvasZoomControl :percent="props.zoomPercent ?? Math.round(store.zoom * 100)" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')" @update:percent="emit('zoomPercent', $event)" @fit="emit('fit')" />
+      <div class="flex flex-none items-center gap-1">
+        <OfficeCanvasZoomControl :percent="props.zoomPercent ?? Math.round(store.zoom * 100)" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')" @update:percent="emit('zoomPercent', $event)" @fit="emit('fit')" />
+        <CanvasLayerMenu v-if="mode === 'design' && props.hasDrawingUnderlay" v-model:open="layersOpen" id-prefix="design-underlay" align-right
+          v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity"
+          v-model:show-outline="showOutline" v-model:show-original="showOriginal" />
+      </div>
     </div>
     <div v-if="openPopover === 'floorReferences'" class="absolute left-0 top-full z-30 w-64 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="floor-reference-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>
