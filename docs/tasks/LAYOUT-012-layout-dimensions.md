@@ -56,3 +56,39 @@
 
 - `pnpm build`、`pnpm e2e:space-obstacles`、`pnpm e2e:product-scheme`、`pnpm e2e:floor-references` 和 `git diff --check` 通过。浏览器使用模拟 API。建筑标注专项覆盖 390px 菜单、四项设置、Esc、重开后保留透明度及菜单与尺寸按钮的独立操作。
 - `pnpm e2e:layout-planning` 的底图透明度键盘调整和返回重进恢复默认值断言通过，后续在既有的撤销关联选品断言失败。见 [LAYOUT-047](LAYOUT-047-meeting-furniture-reference.md)。
+
+## 2026-12-03 选择按钮悬停提示
+
+移除「选择」旁的独立信息按钮。悬停或键盘聚焦「选择」时显示原有操作说明，移开或失焦后隐藏，键盘聚焦时可按 Esc 收起。单击「选择」切换工具，提示浮层不占用画布空间。
+
+`pnpm build`、`pnpm e2e:module-recommendations` 和 `pnpm e2e:product-scheme` 通过。浏览器使用模拟 API，确认悬停提示、键盘收起、工具切换及画布位置和尺寸稳定。
+
+本机前端 `3001` 已重启，`/canvas` 和新版静态资源均返回 HTTP 200。
+
+## 2026-12-04 图层按钮移至适屏右侧
+
+产品选型工具栏的「图层」按钮紧邻「适屏」右侧，菜单向左展开。前端构建和建筑标注模拟回归通过，覆盖桌面和 390px 视口的按钮顺序、同行布局和菜单可达性。
+
+## 2026-12-03 本机重建与运行交接
+
+按当前工作区重建前后端，保留既有未提交修改。前端执行 `corepack pnpm build`（当前 shell 没有独立 pnpm 可执行文件）；Java 使用 JDK 21 执行 `mvn -f backend/pom.xml -DskipTests package`，均通过。本轮未重复开发 agent 已完成的两项模拟 UI 回归，也未重新运行 Java 测试。
+
+- 独立运行目录：`output/local-runtime/restart-check-20261203.4vOWnPVu`；Java PID `80614`、前端 PID `80615`。
+- `http://127.0.0.1:3001/canvas` HTTP 200，入口脚本 HTTP 200 且 SHA256 与本次构建文件一致；`http://127.0.0.1:8082/actuator/health` HTTP 200、`{"status":"UP"}`；8082 `/api/auth/me` 匿名请求 401。当前前端本机配置直接访问 `http://localhost:8082`，3001 不提供生产态 API 代理。
+- 重启前 JVM 类直方图中没有 `WorkbookPreviewCache$Session` 活实例，HTTP 工作线程空闲、没有执行中的工作簿/材质识别栈。未刷新或关闭用户浏览器、未代用户导入商品；页面草稿状态因界面访问未获授权而未核验。
+- 后端日志：`output/local-runtime/restart-check-20261203.4vOWnPVu/backend.log`。它与原 `output/local-runtime/restart-20261203.JUbY2xH6/backend.log` 是同一 inode 的硬链接；新进程追加输出，历史记录保留，既有按原文件跟随的命令可继续读取。构建日志、PID 和健康检查结果在新运行目录内。
+- 右侧「后端运行日志 · 8082」终端显示未完成核验：界面工具未获授权访问 Orca/Otty，进程检查也未发现活动的 tail 日志跟随进程。本轮没有声称已恢复该终端显示；可在该终端执行 `tail -n 80 -F /Users/rooom01/work/rsdp-office/output/local-runtime/restart-check-20261203.4vOWnPVu/backend.log`。
+
+以上为本机运行检查，不扩大为真实业务验收或远程部署。
+
+## 2026-12-04 图层位置调整本机运行更新
+
+当前工作区前端 `corepack pnpm build`、Java JDK 21 `mvn -f backend/pom.xml -DskipTests package` 均成功；按用户追加要求沿用该批产物，未再次构建、未打开终端。独立 JAR 与前端 .output 校验通过后，仅停止原 3001/8082 服务。
+
+- 前端 3001 PID `79273`，Java 8082 PID `79272`。运行目录 `output/local-runtime/layer-menu-20261204.nHDgTv5U`。
+- `/canvas` HTTP 200；入口及包含本轮画布工具栏的 11 项 JS/CSS HTTP 200，SHA256 与运行副本一致。8082 `/actuator/health` HTTP 200、`{"status":"UP"}`。
+- 后端实际日志 `/Users/rooom01/work/rsdp-office/output/local-runtime/layer-menu-20261204.nHDgTv5U/backend.log`，新进程 stdout/stderr 均指向该文件；旧运行日志保留。日志窗由用户接入，本轮未操作 Orca。前端日志、构建日志、PID 与健康结果在同一目录。
+- 重启前没有活跃 Excel 预览 Session 或正在执行的工作簿/材质识别请求；未操作用户浏览器或提交商品。记录前核对原有 1112 项仓库文件哈希一致，保留既有未提交代码；其他原有监听进程仍在运行。
+- 启动日志无 ERROR；后台请求出现一项「当前楼层不存在该空间」业务 WARN，健康检查仍为 UP。本轮未修改该业务逻辑。
+
+本轮仅完成构建与本机运行检查，未重复开发交接已通过的建筑标注模拟回归或 Java 测试，不扩大业务验收。
