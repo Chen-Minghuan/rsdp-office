@@ -1,7 +1,7 @@
 # PROJECT-005 楼层参考图与历史楼层商品小计
 
 状态：已实现待验收（单元测试与模拟 API 的 UI 回归通过；真实后端 + 数据库联调未执行）
-更新日期：2026-11-26
+更新日期：2026-12-04
 负责人：开发 A（Claude 实施）
 基线/交付版本：PR #22（`4632cf8`），远端合并提交 `46bb590`；合并后修复见下文。
 关联：[PROJECT-004](PROJECT-004-project-members.md)（项目级参考图与成员权限）、[QUOTE-001](QUOTE-001-project-quotation.md)（报价快照来源）、[FLOW-007](FLOW-007-product-scheme.md)（方案页）
@@ -28,6 +28,14 @@
 - `e2e:floor-references` 按新禁用策略更新，覆盖上传期间删除被拦截、保存期间无编辑入口、连续新增/删除后刷新回读、失败重试与只读权限。`e2e:proposal-quote` 补同楼层换房、版本和时间、过期记录与演示场景。
 
 实际验证：`pnpm build`、`e2e:floor-references`、`e2e:proposal-quote`、`e2e:project-floors`、自建预览服务上的 `e2e:workflows` 与 `MOCK_API=1 e2e:smoke` 均通过（浏览器测试全部拦截 API）。Java 专项 `OfficeProjectServiceTest,OfficeProjectControllerTest,ProjectQuotationServiceTest,OfficeFloorSavePostgresTest` 共 54 项，53 通过、1 跳过；数据库专项因未设置 `RSDP_TEST_POSTGRES_URL` 未运行，不能视为真实数据库验收。`git diff --check` 通过，真实后端联调未执行。
+
+## 2026-12-04 楼层参考图悬停预览
+
+- 画布工具栏参考图缩略图复用商品目录的 `ProductImagePreview`（`size="small"`），图片加载成功后悬停显示 Teleport 到 `body` 的完整大图，连续切换只保留当前项预览，移出后关闭。固定比例容器保留单列布局、列表滚动和弹层高度联动；缩略图与预览均完整等比显示，不再裁切缩略图。
+- 保留原 `<a>` 的 `sameOriginAssetUrl` 地址和新标签打开行为，不启用 lightbox 或点击降级；共享组件继续抑制触摸指针的悬停预览。无接口、数据或后端改动。
+- `e2e-floor-references.mjs` 为弹层图片补充有效 PNG mock，覆盖图片加载、两项连续悬停及来源切换、单预览、移出关闭、合成触摸指针和原图新标签打开，同时保留既有六图单列、内部滚动及画布高度联动断言。
+
+实际验证（工作区，未提交）：`pnpm test:product-image-preview`、`pnpm build`、`pnpm e2e:floor-references` 均通过，`git diff --check` 通过。浏览器用例的 API 与图片来源均为模拟，触摸行为由合成 pointer 事件验证；未执行真实后端、真实图片服务或真实触摸设备验收。构建仍有既有重复导入与大 chunk 警告，不影响本次构建成功。
 
 ## 现状与依赖
 

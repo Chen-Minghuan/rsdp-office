@@ -235,7 +235,9 @@ function removeChannel(id: string) {
       <strong class="block flex-none px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>
       <div v-if="floorReferenceImages.length" class="grid min-h-0 grid-cols-1 gap-2 overflow-y-auto" data-testid="floor-reference-list">
         <a v-for="image in floorReferenceImages" :key="image.url" :href="sameOriginAssetUrl(image.url)" target="_blank" rel="noopener noreferrer" class="grid gap-1 hover:underline">
-          <img :src="sameOriginAssetUrl(image.url)" :alt="image.name || '楼层参考图'" loading="lazy" class="aspect-[1.4] w-full border border-line bg-bg object-cover">
+          <div class="relative aspect-[1.4] w-full border border-line bg-bg">
+            <ProductImagePreview :src="image.url" :alt="image.name || '楼层参考图'" size="small" />
+          </div>
           <span class="truncate">{{ image.name || '参考图' }}</span>
         </a>
       </div>
