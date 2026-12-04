@@ -109,6 +109,10 @@ const sketchPreview = computed(() => {
 const calibrated = computed(() => scene.value.workingCoordinateSystem === 'WORLD_MM')
 /** 画布采点期间（逐点描、重描、校准、合并剔除）收起浮层，避免遮挡画布点击。 */
 const pointCollecting = computed(() => !!tracing.value || !!sketching.value || calibrating.value || tool.value === 'merge' || tool.value === 'subtract')
+/** 按钮与 Ctrl+Z 共用禁用条件，避免描边/画区期间绕过按钮状态撤销。 */
+const undoDisabled = computed(() => !store.undoStack.length || !!tracing.value || !!sketching.value)
+/** 恢复按钮与 Ctrl+Y 同样共用禁用条件。 */
+const redoDisabled = computed(() => !store.redoStack.length || !!tracing.value || !!sketching.value)
 watch(pointCollecting, collecting => { if (collecting) layerMenuOpen.value = false })
 // Screen position of the inline length form: midpoint of the picked edge, clamped into the viewport.
 const calibrationInputAnchor = computed(() => {
@@ -555,6 +559,24 @@ function insertVertex(zoneId: string, index: number) {
 }
 function traceKey(event: KeyboardEvent) {
   shiftPressed.value = event.shiftKey
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
+    if (event.defaultPrevented) return
+    const target = event.target instanceof HTMLElement ? event.target : null
+    if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
+    if (undoDisabled.value) return
+    event.preventDefault()
+    store.undo()
+    return
+  }
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'y') {
+    if (event.defaultPrevented) return
+    const target = event.target instanceof HTMLElement ? event.target : null
+    if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
+    if (redoDisabled.value) return
+    event.preventDefault()
+    store.redo()
+    return
+  }
   if (event.key === 'Escape' && tracing.value) { event.preventDefault(); cancelTrace() }
   if (event.key === 'Escape' && sketching.value) { event.preventDefault(); cancelSketch() }
   // 逐点描 ≥3 点可按 Enter 保存（输入框聚焦时不拦截）
@@ -694,8 +716,8 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
           </div>
           <div class="review-zoom">
             <div class="review-history" :inert="!!tracing || !!sketching">
-              <button :disabled="!store.undoStack.length || !!tracing || !!sketching" @click="store.undo()"><AppIcon name="undo" size="3.5" /> 撤销</button>
-              <button :disabled="!store.redoStack.length || !!tracing || !!sketching" title="恢复上一次撤销的编辑" @click="store.redo()"><AppIcon name="redo" size="3.5" /> 恢复</button>
+              <button :disabled="undoDisabled" @click="store.undo()"><AppIcon name="undo" size="3.5" /> 撤销</button>
+              <button :disabled="redoDisabled" title="恢复上一次撤销的编辑" @click="store.redo()"><AppIcon name="redo" size="3.5" /> 恢复</button>
             </div>
             <div class="review-zoom-controls">
               <i></i>
