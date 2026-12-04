@@ -22,6 +22,12 @@ Office 到 Office 的商品同步由接收端 Java 后端内置 `ProductSyncServ
 办公工作区用 `workspaceType` 区分经销商（`DEALER`）和工厂（`FACTORY`）。`GET /api/auth/me` 和登录响应返回账号所属工作区类型，未分配工作区时为 null。系统管理员通过 `POST /api/v1/office/admin/workspaces` 的可选 `workspaceType` 创建，缺省为 `DEALER`。通过 `PATCH /api/v1/office/admin/workspaces/{workspaceId}/type` 提交 `{ workspaceType }` 更新已有工作区并留审计。类型用于工作区和主号展示及开户默认来源，项目访问按工作区和项目成员授权校验。侧栏账号行包含工作区账号和商品报价入口。主号可管理工作区和报价，成员可按获授权限查看已确认的报价。见 [TENANT-001](tasks/TENANT-001-workspace-roles.md#2026-11-19-伟豪账号与工作区)、[TENANT-003](tasks/TENANT-003-workspace-account-center.md)。
 解析算法继续复用已有 CAD 服务。外部响应通过显式适配层进入统一业务模型。
 
+登录后展厅使用独立 Nuxt 页面 `/home`，首次无回跳地址登录进入展厅。工作台和创建项目沿用已有工作区服务。首页默认内容及 AI 示意图随前端发布，`GET /api/v1/office/homepage` 返回共享文案、案例和图片的覆盖项。Java 在 `office_homepage_entry` 按槽位保存覆盖项，逐次写入以版本做并发核对。`/api/v1/office/admin/homepage/**` 的写操作要求真实系统管理员会话。替换图片按 ID 和版本经认证接口读取。恢复默认图片会移除该槽位的覆盖项。
+
+案例新增和联合修改分别使用 `/api/v1/office/admin/homepage/cases` 的 multipart `POST` 与 `/{id}` 的 multipart `PUT`，文案与图片在同一事务生效。已有 JSON 案例编辑和单张图片接口仍支持存量调用。自定义案例保留创建顺序，删除预置案例会在快照记录 `removedCases`，避免从前端默认数据重新展示。删除自定义案例会同时移除内容和图槽，案例修改及删除会校验文案和图片版本。
+
+首页文案和首屏封面联合编辑使用 `/api/v1/office/admin/homepage/copy` 的 multipart `PUT`。事务内核对文案与封面各自的版本，一起保存文案和替换图或恢复默认封面。原有 JSON 文案保存接口仍可用。
+
 ## 2. 核心数据关系（目标模型）
 
 项目阶段由项目负责人或所属工作区主号人工维护（`PATCH /api/v1/office/projects/{projectId}/status`，后端核验权限并记录审计），`office_design_project.status` 是唯一事实来源，取值为 `DESIGNING / DELIVERING / COMPLETED`，新建项目默认 `DESIGNING`；项目列表返回 `canManageStatus`，仅负责人/主号可见修改下拉，其他成员只读。区域进度仍按方案确认读时派生，见下段。详见 [WORKSPACE-006](tasks/WORKSPACE-006-project-status.md)。
