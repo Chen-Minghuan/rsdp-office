@@ -387,18 +387,8 @@ public class OfficeService {
         dto.setSchemeToken(c.getSchemeToken());
         dto.setMode(c.getMode());
         dto.setDesignZoneId(c.getDesignZoneId());
-        var objects = readJsonList(c.getObjectsJson());
-        if (links.usesOfficePrices()) {
-            JsonNode displayObjects = objectMapper.valueToTree(objects);
-            for (JsonNode object : displayObjects) {
-                if (object.path("productSelection").path("product") instanceof ObjectNode snapshot
-                        && !LocalProductReference.isLocal(snapshot.path("rspuId").asText(""))) {
-                    snapshot.remove("price");
-                }
-            }
-            objects = objectMapper.convertValue(displayObjects, new TypeReference<List<Object>>() {});
-        }
-        dto.setObjects(objects);
+        // 保留选品快照价格：底部选品栏优先用实时商品缓存，缓存未命中时以快照价兜底。
+        dto.setObjects(readJsonList(c.getObjectsJson()));
         dto.setFiles(readJsonList(c.getFilesJson()));
         dto.setBlank(c.getBlank());
         if ("design".equals(dto.getMode())) {
