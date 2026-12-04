@@ -260,6 +260,21 @@ try {
     assert.equal(await sizeDialog.getByTestId('size-dialog-actions').count(), 0, '批量改尺寸不显示单件操作列')
     const batchPanelBox = await sizePanel.boundingBox()
     assert.ok(batchPanelBox)
+    const beforeBatchResize = (await items()).filter(item => ['DIALOG-A', 'DIALOG-B'].includes(item.id)).map(item => ({ id: item.id, w: item.w, h: item.h }))
+    const batchWidth = sizeDialog.getByLabel('宽度 mm')
+    await batchWidth.fill('450')
+    await batchWidth.press('Enter')
+    await sizeDialog.waitFor({ state: 'detached' })
+    await page.locator('p[role="status"]').filter({ hasText: /已更新 2 个家具尺寸|已调整尺寸；请复核/ }).waitFor()
+    for (const id of ['DIALOG-A', 'DIALOG-B']) {
+      const resized = (await items()).find(item => item.id === id)
+      assert.equal(resized.w, 450, '批量尺寸弹窗支持 Enter 应用宽度')
+      assert.equal(resized.h, 400, '批量 Enter 保留未修改的深度')
+    }
+    await page.getByRole('button', { name: '撤销', exact: true }).click()
+    assert.deepEqual((await items()).filter(item => ['DIALOG-A', 'DIALOG-B'].includes(item.id)).map(item => ({ id: item.id, w: item.w, h: item.h })), beforeBatchResize, '批量 Enter 应用沿用一次撤销')
+    await page.getByTestId('furniture-strip-item-DIALOG-A').click({ button: 'right' })
+    await sizeDialog.waitFor()
     await closeSizeDialog()
 
     await item('DIALOG-A').click({ button: 'right' })

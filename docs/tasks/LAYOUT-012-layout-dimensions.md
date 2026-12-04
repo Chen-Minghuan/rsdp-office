@@ -1,7 +1,7 @@
 # LAYOUT-012 排版画布尺寸标注
 
 状态：已编码待验证
-更新日期：2026-12-03
+更新日期：2026-12-04
 负责人：Codex
 关联：LAYOUT-001、LAYOUT-010、LAYOUT-011、GEOM-002
 
@@ -56,3 +56,13 @@
 
 - `pnpm build`、`pnpm e2e:space-obstacles`、`pnpm e2e:product-scheme`、`pnpm e2e:floor-references` 和 `git diff --check` 通过。浏览器使用模拟 API。建筑标注专项覆盖 390px 菜单、四项设置、Esc、重开后保留透明度及菜单与尺寸按钮的独立操作。
 - `pnpm e2e:layout-planning` 的底图透明度键盘调整和返回重进恢复默认值断言通过，后续在既有的撤销关联选品断言失败。见 [LAYOUT-047](LAYOUT-047-meeting-furniture-reference.md)。
+
+## 2026-12-04 尺寸弹窗 Enter 应用
+
+单件和批量尺寸弹窗的宽度、深度输入框支持按 Enter 应用，行为与点击「应用尺寸」一致。校验失败时保留弹窗和原几何；尺寸未变化时只提示，不写回；成功修改仍沿用现有排版确认失效和一次撤销链路。旋转角度输入、原位换图例及按钮等交互不触发尺寸应用；Shift/Ctrl 组合键、输入法组字和重复按键不提交尺寸。监听随组件卸载清理。
+
+- `frontend/scripts/e2e-single-space.mjs` 补充 Enter 越界失败、原几何保留、Shift/Ctrl、IME、重复按键、成功应用及无变化不写回断言。
+- `frontend/scripts/e2e-multi-furniture.mjs` 补充批量 Enter 应用、未修改轴保留、一次撤销，以及旋转 Enter 不修改尺寸、不关闭弹窗断言。
+- 2026-12-04 实际执行：`pnpm build`、`pnpm e2e:single-space`、`pnpm e2e:multi-furniture`、`pnpm e2e:module-recommendations`、`pnpm e2e:workflows`、`MOCK_API=1 pnpm e2e:smoke` 均通过。构建保留既有重复导入和大 chunk 警告。
+- 本机 Playwright 默认 Chromium 可执行文件缺失，浏览器回归通过 `PLAYWRIGHT_EXECUTABLE_PATH` 使用已安装 Chrome 实际执行；工作流与冒烟使用现有 3001 前端服务，其余专项自动启动独立生产预览。浏览器用例均拦截或模拟 API，不代表真实后端联调或业务验收。
+- 本次无 Java/CAD 改动，未运行对应测试；未配置独立 lint/typecheck，不声称已执行。
