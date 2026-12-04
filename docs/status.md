@@ -1,3 +1,5 @@
+2026-12-04 [CAT-013 选品列表改用框式推荐](tasks/CAT-013-catalog-selection-tray.md#2026-12-04-选品上下文改用框式推荐) 选品入口默认进入框式推荐视图（按 `module-recommendations` 聚合卡片，显示适配度/匹配原因/适配规格数），点底部槽位切换家具；用户可退出推荐视图回到普通 `/products/browse`，搜索框、分类、颜色、组合、收藏夹、公共库开关在选品上下文里全部保留。详情页规格面板只保留推荐核验通过的规格，"选择该商品"沿用服务端校验。前端构建、`e2e:catalog-selection`、`e2e:catalog-floor-race`、`e2e:single-space`、`e2e:product-scheme`、`e2e:scheme-render-entries`、`e2e:workflows` 与 `MOCK_API=1 e2e:smoke` 通过；浏览器断言全部拦截 API，未做真实后端联调。
+
 2026-12-04 [图层位置调整本机更新](tasks/LAYOUT-012-layout-dimensions.md#2026-12-04-图层位置调整本机运行更新)：沿用本轮成功构建产物更新 3001/8082，PID 79273/79272；画布与 11 项新版资源 HTTP 200，健康检查 UP。新后端日志保存在 `output/local-runtime/layer-menu-20261204.nHDgTv5U/backend.log`，旧日志保留，日志窗由用户接入；既有代码与其他监听进程保留。
 
 2026-12-03 [空间核对新版本机更新](tasks/GEOM-003-space-review-workbench.md#2026-12-03-空间核对新版本机运行更新)：当前工作区重建并重启 3001/8082，PID 91274/91272；画布及 11 项新版静态资源 HTTP 200，健康检查 UP。原日志持续追加、无活跃 Excel 预览或导入请求；保留未提交代码及其他服务。Orca 界面访问仍未获授权，右侧日志终端跟随未完成。
