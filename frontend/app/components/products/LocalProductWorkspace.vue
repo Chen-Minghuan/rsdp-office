@@ -16,6 +16,15 @@ const page = ref(1)
 const hasMore = ref(false)
 const search = ref('')
 const submittedSearch = ref('')
+interface LocalProductListCache {
+  rows: LocalProductCatalogItem[]
+  page: number
+  hasMore: boolean
+  canWrite: boolean
+  search: string
+  submittedSearch: string
+}
+const listCache = useState<LocalProductListCache | null>('office-local-product-list-cache', () => null)
 const {
   items: suggestionItems,
   open: suggestionsOpen,
@@ -46,6 +55,7 @@ const categoryLabels = computed(() => new Map(categories.value.map(item => [item
 const lastSave = shallowRef<{ body: string, id: string, workbook: boolean }>()
 let listRequest = 0
 let capacityRequest = 0
+let restoringSearch = false
 const capacity = ref<LocalProductCapacity>()
 const capacityError = ref(false)
 const capacityLoading = ref(false)
@@ -67,13 +77,28 @@ const primary = 'rounded-lg bg-bronze-dark px-4 py-2 text-sm font-semibold text-
 
 onMounted(async () => {
   void api.listLocalProductCategories().then(data => { categories.value = data }).catch(() => {})
+  const editId = route.query.edit
+  const importing = route.query.view === 'import'
+  const cached = listCache.value
+  if (typeof editId !== 'string' && !importing && cached) {
+    rows.value = cached.rows
+    page.value = cached.page
+    hasMore.value = cached.hasMore
+    canWrite.value = cached.canWrite
+    restoringSearch = true
+    search.value = cached.search
+    restoringSearch = false
+    submittedSearch.value = cached.submittedSearch
+    loading.value = false
+    return
+  }
   await load()
-  const id = route.query.edit
-  if (typeof id === 'string' && id && !listError.value) await openProduct(id)
-  else if (route.query.view === 'import' && canWrite.value) showExcel()
+  if (typeof editId === 'string' && editId && !listError.value) await openProduct(editId)
+  else if (importing && canWrite.value) showExcel()
 })
 
 watch(search, (value) => {
+  if (restoringSearch) return
   if (!value.trim()) {
     resetSuggestions()
     return
@@ -139,6 +164,14 @@ async function load(next = page.value) {
     page.value = next
     hasMore.value = data.hasMore
     canWrite.value = data.canWrite
+    listCache.value = {
+      rows: data.products,
+      page: next,
+      hasMore: data.hasMore,
+      canWrite: data.canWrite,
+      search: search.value,
+      submittedSearch: submittedSearch.value,
+    }
   } catch (cause) {
     if (request === listRequest) listError.value = cause instanceof Error ? cause.message : '本地商品加载失败'
   } finally {
