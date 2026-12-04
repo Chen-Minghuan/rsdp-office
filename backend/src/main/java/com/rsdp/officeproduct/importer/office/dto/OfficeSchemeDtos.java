@@ -1,5 +1,6 @@
 package com.rsdp.officeproduct.importer.office.dto;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 public final class OfficeSchemeDtos {
@@ -14,6 +15,15 @@ public final class OfficeSchemeDtos {
     public record Assignment(String moduleId, String moduleLabel, String rspuId, String variantId,
                              String productName, String variantName) {}
     public record Excluded(String rspuId, String variantId, int quantity, String reason) {}
+    public record TargetPreviewRequest(String zoneId, Integer revision, String schemeToken,
+                                       String rspuId, String variantId, List<String> targetIds) {}
+    public record TargetPreview(String zoneId, Integer revision, String rspuId, String variantId,
+                                String productName, String variantName, BigDecimal productWidthMm,
+                                BigDecimal productDepthMm, List<ProductTarget> targets) {}
+    public record ProductTarget(String moduleId, String moduleLabel, BigDecimal widthMm, BigDecimal depthMm,
+                                String targetCategory, boolean waiting, boolean compatible, String reason,
+                                BigDecimal minWidthMm, BigDecimal maxWidthMm,
+                                BigDecimal minDepthMm, BigDecimal maxDepthMm) {}
     /** 方案对比用的家具摘要：label/productName 可空，w/h 为画布毫米尺寸。 */
     public record SlotFurniture(String id, String label, String productName, int w, int h) {}
     /** active 为当前激活槽（画布）家具，inactive 为另一槽（inactive_json）家具；无方案行时 inactive 为空。 */

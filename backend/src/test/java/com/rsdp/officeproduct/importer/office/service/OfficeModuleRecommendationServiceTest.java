@@ -233,6 +233,65 @@ class OfficeModuleRecommendationServiceTest {
         verify(carts, times(1)).insert(any(OfficeCart.class));
     }
 
+    @Test void previewProductTargetsReturnsEveryFitWithRecommendationRangesWithoutWriting() {
+        canvas.setProjectId("P");
+        canvas.setSchemeToken("CURRENT");
+        canvas.setObjects(new ArrayList<>(canvas.getObjects().subList(0, 3)));
+        ((Map<String,Object>) canvas.getObjects().getFirst()).put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600"));
+        var request = new OfficeSchemeDtos.TargetPreviewRequest("Z", 7, "CURRENT", "MASTER", "FIT", List.of());
+
+        var preview = service.previewProductTargets("P", request);
+
+        assertEquals(7, preview.revision());
+        assertEquals("FIT", preview.variantId());
+        assertEquals(0, preview.productWidthMm().compareTo(new BigDecimal("1200")));
+        assertEquals(List.of("A", "B"), preview.targets().stream().map(OfficeSchemeDtos.ProductTarget::moduleId).toList());
+        assertTrue(preview.targets().stream().allMatch(OfficeSchemeDtos.ProductTarget::compatible));
+        var first = preview.targets().getFirst();
+        assertEquals(0, first.minWidthMm().compareTo(new BigDecimal("700")));
+        assertEquals(0, first.maxWidthMm().compareTo(new BigDecimal("1200")));
+        assertEquals(0, first.minDepthMm().compareTo(new BigDecimal("100")));
+        assertEquals(0, first.maxDepthMm().compareTo(new BigDecimal("600")));
+        verifyNoInteractions(carts);
+        verify(office, never()).saveCanvas(any());
+        verify(office, never()).replaceSchemeCanvas(any());
+    }
+
+    @Test void previewProductTargetsLimitsToRequestedFurnitureAndExplainsMismatch() {
+        canvas.setProjectId("P");
+        canvas.setSchemeToken("CURRENT");
+        canvas.setObjects(new ArrayList<>(canvas.getObjects().subList(0, 3)));
+        ((Map<String,Object>) canvas.getObjects().getFirst()).put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        when(office.currentProductVariant("MASTER", "TOO-WIDE")).thenReturn(sku("TOO-WIDE", "1200.01", "600"));
+        var request = new OfficeSchemeDtos.TargetPreviewRequest("Z", 7, "CURRENT", "MASTER", "TOO-WIDE", List.of("B"));
+
+        var preview = service.previewProductTargets("P", request);
+
+        assertEquals(1, preview.targets().size());
+        var target = preview.targets().getFirst();
+        assertEquals("B", target.moduleId());
+        assertFalse(target.compatible());
+        assertTrue(target.reason().contains("尺寸"));
+        assertEquals(0, target.maxWidthMm().compareTo(new BigDecimal("1200")));
+        verifyNoInteractions(carts);
+        verify(office, never()).saveCanvas(any());
+        verify(office, never()).replaceSchemeCanvas(any());
+    }
+
+    @Test void unavailableLocalTargetPreviewDoesNotFallBackToMainCatalog() {
+        canvas.setProjectId("P");
+        canvas.setSchemeToken("CURRENT");
+        canvas.setObjects(new ArrayList<>(canvas.getObjects().subList(0, 3)));
+        ((Map<String,Object>) canvas.getObjects().getFirst()).put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        var request = new OfficeSchemeDtos.TargetPreviewRequest("Z", 7, "CURRENT", "OFFICE-LOCAL-P1", "OFFICE-LOCAL-L1", List.of("A"));
+
+        assertThrows(BusinessException.class, () -> service.previewProductTargets("P", request));
+
+        verify(office, never()).currentProductVariant(anyString(), anyString());
+        verifyNoInteractions(carts);
+    }
+
     @Test void previewProductsReturnsApplicableItemsAndExclusionsWithoutWriting() {
         canvas.setProjectId("P");
         canvas.setSchemeToken("CURRENT");

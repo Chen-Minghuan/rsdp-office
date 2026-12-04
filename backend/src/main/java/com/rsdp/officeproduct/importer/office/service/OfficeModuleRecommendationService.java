@@ -270,6 +270,68 @@ public class OfficeModuleRecommendationService {
         return new OfficeSchemeDtos.Preview(request.zoneId(), context.canvas().getRevision(), applicable, assignments, List.copyOf(excluded.values()));
     }
 
+    @Transactional
+    public OfficeSchemeDtos.TargetPreview previewProductTargets(String floorId, OfficeSchemeDtos.TargetPreviewRequest request) {
+        if (request == null || request.zoneId() == null || request.revision() == null
+            || request.rspuId() == null || request.variantId() == null) throw new BusinessException("请选择商品规格和当前空间");
+        workspaceLocks.lockWorkspace(floorId);
+        CanvasDto canvas = office.getCanvas(floorId);
+        if (canvas == null || !Objects.equals(canvas.getRevision(), request.revision())
+            || !Objects.equals(canvas.getSchemeToken(), request.schemeToken())) throw new BusinessException("房间方案已变化，请刷新后重试");
+        JsonNode array = json.valueToTree(canvas.getObjects());
+        OfficeCanvasReviewPolicy.requireSpacesReviewConfirmed(array);
+        OfficeCanvasReviewPolicy.requireLayoutReady(array, request.zoneId());
+        List<JsonNode> objects = new ArrayList<>();
+        array.forEach(objects::add);
+        JsonNode zone = objects.stream().filter(item -> "zone".equals(item.path("kind").asText())
+            && request.zoneId().equals(item.path("id").asText())).findFirst().orElseThrow(() -> new BusinessException("当前空间不存在"));
+        if ("DEMO".equals(zone.path("evidenceKind").asText())) throw new BusinessException("演示空间不能绑定正式商品");
+        List<JsonNode> modules = confirmedModules(objects, request.zoneId());
+        Set<String> requested = request.targetIds() == null ? Set.of() : new LinkedHashSet<>(request.targetIds());
+        if (!requested.isEmpty()) {
+            Set<String> owned = modules.stream().map(item -> item.path("id").asText()).collect(Collectors.toSet());
+            if (!owned.containsAll(requested)) throw new BusinessException("目标家具已变化，请重新选择");
+            modules = modules.stream().filter(item -> requested.contains(item.path("id").asText())).toList();
+        }
+        OfficeProductDto product = office.currentLocalProductVariant(request.variantId());
+        if (product == null && !LocalProductReference.isLocal(request.rspuId())) product = office.currentProductVariant(request.rspuId(), request.variantId());
+        if (product == null) throw new BusinessException("商品已不可用，请刷新后重新选择");
+        if (!canBind(product)) throw new BusinessException("商品尚未报价，请补齐报价后加入方案");
+        List<OfficeSchemeDtos.ProductTarget> targets = new ArrayList<>();
+        for (JsonNode module : modules) {
+            BigDecimal width = OfficeProductMatching.positive(module.get("w"));
+            BigDecimal depth = OfficeProductMatching.positive(module.get("h"));
+            var target = OfficeFurnitureRelevance.target(module);
+            var relevance = target == null ? null : OfficeFurnitureRelevance.match(target, product);
+            var match = OfficeProductMatching.match(product, width, depth, true);
+            boolean compatible = relevance != null && match != null;
+            String reason = compatible ? "" : target == null ? "无法识别当前家具品类"
+                : relevance == null ? "商品品类与当前家具不匹配"
+                : sizeMismatchReason(product, width, depth);
+            BigDecimal minWidth = width == null ? null : width.subtract(OfficeProductMatching.MIN_SIZE_TOLERANCE_MM).max(BigDecimal.ZERO);
+            BigDecimal minDepth = depth == null ? null : depth.subtract(OfficeProductMatching.MIN_SIZE_TOLERANCE_MM).max(BigDecimal.ZERO);
+            boolean waiting = module.path("productId").asText().isBlank() && !module.hasNonNull("productSelection");
+            targets.add(new OfficeSchemeDtos.ProductTarget(module.path("id").asText(), module.path("label").asText("当前家具"),
+                width, depth, target == null ? null : target.label, waiting, compatible, reason,
+                minWidth, width, minDepth, depth));
+        }
+        return new OfficeSchemeDtos.TargetPreview(request.zoneId(), canvas.getRevision(), product.getRspuId(), product.getId(),
+            product.getName(), product.getVariantName(), product.getWidthMm(), product.getDepthMm(), targets);
+    }
+
+    private String sizeMismatchReason(OfficeProductDto product, BigDecimal width, BigDecimal depth) {
+        if (width == null || depth == null) return "当前家具缺少有效宽深尺寸";
+        if (product.getWidthMm() == null || product.getDepthMm() == null) return "商品规格缺少有效宽深尺寸";
+        BigDecimal minWidth = width.subtract(OfficeProductMatching.MIN_SIZE_TOLERANCE_MM).max(BigDecimal.ZERO);
+        BigDecimal minDepth = depth.subtract(OfficeProductMatching.MIN_SIZE_TOLERANCE_MM).max(BigDecimal.ZERO);
+        List<String> differences = new ArrayList<>();
+        if (product.getWidthMm().compareTo(width) > 0) differences.add("宽度超出 " + product.getWidthMm().subtract(width).stripTrailingZeros().toPlainString() + " mm");
+        else if (product.getWidthMm().compareTo(minWidth) < 0) differences.add("宽度小于推荐下限");
+        if (product.getDepthMm().compareTo(depth) > 0) differences.add("深度超出 " + product.getDepthMm().subtract(depth).stripTrailingZeros().toPlainString() + " mm");
+        else if (product.getDepthMm().compareTo(minDepth) < 0) differences.add("深度小于推荐下限");
+        return differences.isEmpty() ? "商品规格超出推荐尺寸范围" : String.join("，", differences) + "，超出推荐尺寸范围";
+    }
+
     private Map<JsonNode, ModuleRecommendationDto.Candidate> automaticMatches(List<JsonNode> modules) {
         var catalog = office.listOfficeProducts();
         Map<List<String>, Optional<OfficeProductDto>> current = new HashMap<>();
