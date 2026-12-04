@@ -24,6 +24,52 @@ import static org.mockito.Mockito.when;
 
 class OfficeCatalogLinksTest {
     @Test
+    void administratorCombinesConfirmedLinksAcrossConfiguredWorkspaces() throws Exception {
+        String key = "test-office-catalog-link-read-key-only";
+        String localA = "bdb492de-b39d-4971-8013-1df70936c8b2";
+        String localB = "407cf73d-579f-4f4e-a394-963e85f74837";
+        var hits = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/integrations/office-catalog-policy", exchange -> {
+            hits.incrementAndGet();
+            String query = exchange.getRequestURI().getRawQuery();
+            boolean workspaceB = "workspaceId=WS-B".equals(query);
+            boolean allowed = (workspaceB || "workspaceId=WS-A".equals(query))
+                && key.equals(exchange.getRequestHeaders().getFirst("X-Office-Link-Key"));
+            byte[] body = """
+                {"code":200,"data":{"links":[{"localProductId":"%s","rspuId":"%s","variants":{}}]}}
+                """.formatted(workspaceB ? localB : localA, workspaceB ? "RSPU-B" : "RSPU-A").getBytes(StandardCharsets.UTF_8);
+            try (exchange) {
+                exchange.sendResponseHeaders(allowed ? 200 : 403, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        var users = mock(CurrentUserService.class);
+        var user = new OfficeUser();
+        user.setIsSystemAdmin(true);
+        when(users.currentUser()).thenReturn(user);
+        var main = new RsdpMainProperties();
+        main.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
+        var links = new OfficeCatalogLinks(users, main, new ObjectMapper(), key, "WS-A", "WS-B");
+        try {
+            RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+            assertEquals(Set.of("RSPU-A", "RSPU-B"), links.hiddenRspuIds());
+            assertEquals(List.of(new OfficeCatalogLinks.Replacement(localB, null)), links.replacements("RSPU-B", null));
+            assertEquals(2, hits.get());
+
+            user.setIsSystemAdmin(false);
+            user.setWorkspaceId("WS-A");
+            RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+            assertEquals(Set.of("RSPU-A"), links.hiddenRspuIds());
+            assertEquals(3, hits.get());
+        } finally {
+            RequestContextHolder.resetRequestAttributes();
+            server.stop(0);
+        }
+    }
+
+    @Test
     void readsConfirmedIdsForTheSessionWorkspaceAndRefreshesOnTheNextRequest() throws Exception {
         String key = "test-office-catalog-link-read-key-only";
         String localProduct = "bdb492de-b39d-4971-8013-1df70936c8b2";

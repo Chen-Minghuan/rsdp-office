@@ -178,6 +178,10 @@ Office 本地商品、规格和图片表沿用 RSDP 的款式与变体模型及�
 
 Office 私有商品图片使用本库的 `office_product_image_embedding`。保存后的图片由后台自动编码进入 pgvector，检索只在当前工作区查找有效商品和图片。私有查询 ID 绑定用户及工作区，支持公共库关闭后的搜款。模型、部署及验证见 [CAT-015](tasks/CAT-015-office-local-product-vectors.md)。
 
+`/api/v1/office/admin/local-products` 提供商品管理的只读接口。列表、详情、图片和 Excel 批次均校验系统管理员会话和显式选择的工作区。批次详情读取 `office_product_outbox` 的投递状态和审核单回执号；已接收表示 RSDP 收到数据，逐商品审核结论在 RSDP 查看。见 [INTEG-003](tasks/INTEG-003-office-product-review.md#office-系统管理员查看本地商品)。
+
+统一商品库 `/api/v1/products/browse` 从会话确定本地读取范围。系统管理员可读各工作区，工作区账号仅查询本区。系统管理员的公共同款覆盖集合合并已启用的工作区确认关联，工作区账号使用本区确认关联。同款排除在分页和计数前执行，仍沿用本地商品详情和图片接口的服务端授权。见 [CAT-016](tasks/CAT-016-local-overlap-and-quotation.md#系统管理员的统一商品库)。
+
 排版选品按当前会话工作区读取本地有效规格，商品引用沿用 `OFFICE-LOCAL-<productId>`，选品使用带同一前缀的规格引用。授权公共目录继续按现有开关读取。本地参考价用于方案参考金额，缺价可保存方案草稿。详见 [RECOMMEND-005](tasks/RECOMMEND-005-local-product-selection.md)。
 
 本地商品列表的 `search` 按名称和厂内型号匹配，分页行返回主图 ID，图片内容由单独的图片接口读取。列表、详情和图片继续按工作区隔离。列表和详情响应中的 `canWrite` 供界面显示录入和编辑操作，保存按当前服务端权限独立核验。同一工作区的普通商品库浏览另走 [CAT-017](tasks/CAT-017-office-local-keyword-search.md) 的规范化与 trigram 入口；本地管理列表保持这里的原始连续包含语义。
