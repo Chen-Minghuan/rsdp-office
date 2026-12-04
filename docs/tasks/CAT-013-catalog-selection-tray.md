@@ -121,3 +121,24 @@
 - `e2e-module-recommendations` 增加复制件原名、已排家具合并、底部槽位数量/计数和同组角标断言。
 - 验证：Corepack `pnpm build`、`pnpm e2e:module-recommendations`、`pnpm e2e:catalog-selection` 通过；浏览器专项全部拦截 API。
 - 已保存的历史“副本”名称不做自动清理；真实后端页面联调未执行。
+
+## 2026-12-04 选品上下文改用框式推荐
+
+- 选品入口（URL 带 `selectFor=1`）的商品库默认进入"框式推荐视图"：不再走 `/products/browse` + 前端 `matchCatalogCategoryOption` 别名映射，而是直接调用 `POST /api/v1/office/projects/{floorId}/module-recommendations`，由服务端按当前家具的图例 ID/品类 + 真实毫米尺寸核验候选，并按 RSPU 聚合为商品卡片。
+- `catalogSelection.ts::catalogSelectionQuery` 不再写 `category` 到 URL；`useCatalogSelection.productLinkQuery` 不再透传 `category/search`。
+- 新增 `app/utils/catalogRecommendationSelection.ts::groupSelectionCandidates`：把规格级候选按 RSPU 聚合，保留每商品的最佳适配规格、适配度、匹配原因、适配规格数。
+- 新增 `app/composables/useCatalogRecommendationSelection.ts`：详情页共享的框式推荐加载器，按当前 `activeSlot + moduleId` 拉取推荐。
+- `pages/products/index.vue`：用 `selectionRecommendationMode` 区分"推荐视图"和"普通浏览"。点底部槽位进入推荐视图；用户用搜索框、改分类/颜色、智能搜款、高级筛选、点"退出推荐"按钮都会退出推荐视图，回到普通 `/products/browse`；选品上下文（`selectFor/zoneId/targetIds`）在两种视图下都保留，商品卡片继续携带选品 query。搜索框、分类、颜色、高级筛选、组合、收藏夹、公共库开关在选品上下文里都可用。
+- `pages/products/[rspuId].vue`、`pages/products/local/[productId].vue`：选品激活时调用同一推荐，规格面板只保留推荐链路核验通过的规格，并提供"适配当前家具的规格"清单（可点选切换）；"选择该商品"仅在选中规格属于适配清单时可用。
+- `components/products/CatalogProductSpecifications.vue` 增加 `alwaysShowSelect` 属性，选品模式即便只有一条适配规格也渲染下拉，便于在核验期间禁用断言。
+- `CatalogSelectionTray` 提示行更新为「单击底部位置切换家具，列表按框式推荐规则展示适配商品」。
+- 普通商品库入口（不带 `selectFor`）行为完全不变。
+
+### 验证（2026-12-04 本机）
+
+- `corepack pnpm build` 通过。
+- `corepack pnpm e2e:catalog-selection` 通过：选品模式默认进入推荐视图；点退出按钮回到普通商品库，selectFor 上下文保留，卡片仍可进详情选品；搜索框/分类/颜色/公共库开关在选品上下文里都可用；切槽位重新进入推荐视图；无候选时显示空态；详情规格面板只显示适配规格，"适配当前家具的规格"清单按推荐顺序展示，核验期间下拉禁用；补选/整组替换/部分已选覆盖语义保持；关库后框式推荐返回本地候选并绑定本地规格。
+- `corepack pnpm e2e:catalog-floor-race` 通过。
+- `corepack pnpm e2e:single-space`、`e2e:product-scheme`、`e2e:scheme-render-entries`、`e2e:workflows` 通过。
+- `MOCK_API=1 corepack pnpm e2e:smoke` 通过。
+- 所有浏览器断言均拦截 API；未执行真实后端联调。
