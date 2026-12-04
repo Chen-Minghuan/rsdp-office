@@ -23,6 +23,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -56,7 +57,12 @@ public class LocalProductWorkbook {
                                   List<VariantEvidence> variantEvidence) {}
     public record SupplierPreview(List<SupplierProduct> products, Map<String, ImageInput> images) {}
     public record Preview(List<Input> products, List<RowError> errors, SupplierPreview supplier,
-                          List<SupplierWorkbookMapping.Sheet> mappingSheets, UUID previewId, Map<String, Integer> imageSizes) {
+                          List<SupplierWorkbookMapping.Sheet> mappingSheets, UUID previewId, Map<String, Integer> imageSizes,
+                          List<String> existingModels) {
+        Preview(List<Input> products, List<RowError> errors, SupplierPreview supplier,
+                List<SupplierWorkbookMapping.Sheet> mappingSheets, UUID previewId, Map<String, Integer> imageSizes) {
+            this(products, errors, supplier, mappingSheets, previewId, imageSizes, List.of());
+        }
         Preview(List<Input> products, List<RowError> errors, SupplierPreview supplier, List<SupplierWorkbookMapping.Sheet> mappingSheets) {
             this(products, errors, supplier, mappingSheets, null, Map.of());
         }
@@ -104,6 +110,12 @@ public class LocalProductWorkbook {
                  var archive = OPCPackage.open(upload.toFile(), PackageAccess.READ);
                  var workbook = new XSSFWorkbook(archive)) {
                 var preview = previewWorkbook(workbook, workspace, boundFactory, mapping, cached);
+                var models = new LinkedHashSet<String>();
+                preview.products().forEach(product -> models.add(product.factoryModel().strip()));
+                if (preview.supplier() != null) preview.supplier().products().forEach(item -> models.add(item.product().factoryModel().strip()));
+                models.retainAll(products.existingModels(workspace, boundFactory));
+                preview = new Preview(preview.products(), preview.errors(), preview.supplier(), preview.mappingSheets(),
+                    null, Map.of(), List.copyOf(models));
                 if (cached == null) return preview;
                 var sizes = cached.sizes();
                 boolean hasProducts = !preview.products().isEmpty()
@@ -111,7 +123,7 @@ public class LocalProductWorkbook {
                 boolean keepPreview = hasProducts || !sizes.isEmpty();
                 if (keepPreview) cached.keep();
                 return new Preview(preview.products(), preview.errors(), preview.supplier(), preview.mappingSheets(),
-                    keepPreview ? cached.id() : null, sizes);
+                    keepPreview ? cached.id() : null, sizes, preview.existingModels());
             }
         } catch (IOException | InvalidFormatException | POIXMLException | UnsupportedFileFormatException e) {
             throw new BusinessException("文件无法读取，请提供有效的 .xlsx 工作簿");
@@ -177,7 +189,6 @@ public class LocalProductWorkbook {
             return new Preview(List.of(), List.of(new RowError(1, "请为价格列选择参考价用途，或在原表中使用「参考价（元）」表头")),
                 null, SupplierWorkbookMapping.inspect(workbook, formatter));
         }
-        var knownModels = new HashMap<List<String>, Boolean>();
         long totalImageBytes = 0;
         for (int i = 1; i <= sheet.getLastRowNum(); i++) {
             var row = sheet.getRow(i);
@@ -200,9 +211,6 @@ public class LocalProductWorkbook {
                 Input item = products.normalize(new Input(null, null, cells.get("商品名称"), cells.get("分类编码"),
                     null, cells.get("厂内型号"), List.of(variant), images), boundFactory);
                 List<String> key = List.of(item.factoryCode(), item.factoryModel());
-                if (knownModels.computeIfAbsent(key, k -> products.modelExists(workspace, k.getFirst(), k.getLast()))) {
-                    throw new BusinessException("本地已有商品，请在本地商品中编辑");
-                }
                 Input old = groups.get(key);
                 if (cached == null && old == null && groups.size() >= MAX_PRODUCTS) throw new BusinessException("每批最多 100 个商品");
                 if (old != null && (!old.name().equals(item.name()) || !old.categoryCode().equals(item.categoryCode()))) {

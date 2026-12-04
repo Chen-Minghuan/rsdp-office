@@ -115,13 +115,22 @@ public class LocalProductService {
         // 同一工作区的保存按事务串行，保护名额、批次重放、型号唯一和导入归属。
         jdbc.query("select pg_advisory_xact_lock(hashtextextended(?, 0))", (r, i) -> 0, "office-local-products:" + workspace);
         boolean usesPreview = request.previewId() != null;
-        String requestHash = usesPreview ? hash(writeJson(request)) : null;
-        if (usesPreview) {
+        boolean hashRequest = usesPreview || request.skipExisting();
+        String requestHash = hashRequest ? hash(writeJson(request)) : null;
+        if (hashRequest) {
             List<Saved> previous = previousSave(user, request.batchId(), requestHash);
             if (previous != null) return previous;
         }
         var materialized = usesPreview ? previewCache.materialize(request, user) : null;
         var submitted = materialized == null ? request.products() : materialized.products();
+        if (request.skipExisting()) {
+            if (submitted.stream().anyMatch(input -> input != null && input.id() != null)) {
+                throw new BusinessException("批量跳过已有型号仅适用于新增导入");
+            }
+            Set<String> seenModels = new HashSet<>(existingModels(workspace, boundFactory));
+            submitted = submitted.stream().filter(input -> input == null
+                || seenModels.add(required(input.factoryModel(), "厂内型号", 64))).toList();
+        }
         List<Input> inputs = submitted.stream().map(input -> {
             String factory = boundFactory == null && input != null && input.id() != null
                 ? find(workspace, input.id()).factoryCode() : boundFactory;
@@ -130,7 +139,7 @@ public class LocalProductService {
         long newImageBytes = inputs.stream().flatMap(input -> input.images().stream()).filter(image -> image.id() == null)
             .mapToLong(image -> image.content().length).sum();
         if (newImageBytes > MAX_BATCH_IMAGE_BYTES) throw new BusinessException("每批商品图片合计不可超过 12 MB");
-        if (!usesPreview) {
+        if (!hashRequest) {
             requestHash = hash(writeJson(inputs));
             List<Saved> previous = previousSave(user, request.batchId(), requestHash);
             if (previous != null) return previous;
@@ -160,7 +169,7 @@ public class LocalProductService {
             products.add(saved);
         }
         List<Saved> result = products.stream().map(p -> new Saved(p.id(), p.revision(), p.name())).toList();
-        var delivery = boundFactory == null ? null
+        var delivery = boundFactory == null || products.isEmpty() ? null
             : writeJson(new Delivery(1, request.batchId(), workspace, user.getUserId(), user.getDisplayName(), products));
         var source = materialized == null ? null : materialized.source();
         jdbc.update("""
@@ -290,10 +299,12 @@ public class LocalProductService {
         return catalogAccess.boundFactoryCode(workspace);
     }
 
-    boolean modelExists(String workspace, String factoryCode, String factoryModel) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("""
-            select exists (select 1 from office_product where workspace_id = ? and (? = '' or factory_code = ?) and factory_model = ?)
-            """, Boolean.class, workspace, factoryCode, factoryCode, factoryModel));
+    List<String> existingModels(String workspace, String factoryCode) {
+        String factory = factoryCode == null ? "" : factoryCode.strip().toUpperCase(Locale.ROOT);
+        return jdbc.query("""
+            select distinct factory_model from office_product
+            where workspace_id = ? and (? = '' or factory_code = ?)
+            """, (row, index) -> row.getString(1), workspace, factory, factory);
     }
 
     private OfficeUser requireMember() {

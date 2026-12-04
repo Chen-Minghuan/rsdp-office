@@ -92,6 +92,7 @@ export interface SupplierWorkbookPreview {
 }
 
 export interface LocalProductWorkbookPreview {
+  existingModels?: string[]
   products: LocalProductInput[]
   errors: LocalProductWorkbookIssue[]
   supplier?: SupplierWorkbookPreview | null

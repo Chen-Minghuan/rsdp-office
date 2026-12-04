@@ -29,6 +29,8 @@ const savedBundles = []
 let staffCanEditLocalProducts = false
 let localCapacityUsed = 4999
 let supplierCapacityPreview = false
+let existingPreviewModels = []
+let lateDuplicateModel = null
 const capacitySaves = []
 const quotaPreviewProducts = ['LIMIT-1', 'LIMIT-2'].map(factoryModel => ({
   name: '额度验证 ' + factoryModel, categoryCode: 'CODE-1', factoryModel, images: [],
@@ -131,7 +133,7 @@ await context.route('**/api/v1/**', async route => {
   if (url.pathname === '/api/v1/office/local-products/capacity') return respond({ used: localCapacityUsed, limit: 5000 })
   if (url.pathname === '/api/v1/office/local-products/excel-preview') {
     if (supplierCapacityPreview) return respond({
-      products: [], errors: [], previewId: 'SUPPLIER-QUOTA-PREVIEW', imageSizes: {},
+      products: [], errors: [], previewId: 'SUPPLIER-QUOTA-PREVIEW', imageSizes: {}, existingModels: existingPreviewModels,
       mappingSheets: [{ index: 0, name: '报价册', headers: [{ row: 1, columns: [
         { index: 0, label: '型号' }, { index: 1, label: '品名' }, { index: 2, label: '单价' },
       ] }] }],
@@ -140,7 +142,7 @@ await context.route('**/api/v1/**', async route => {
         sources: [], images: [],
       })), images: {} },
     })
-    return respond({ products: quotaPreviewProducts, errors: [], previewId: 'QUOTA-PREVIEW', imageSizes: {} })
+    return respond({ products: quotaPreviewProducts, errors: [], previewId: 'QUOTA-PREVIEW', imageSizes: {}, existingModels: existingPreviewModels })
   }
   if (url.pathname === '/api/v1/office/local-products/imports') {
     const query = url.searchParams.get('search') || ''
@@ -152,14 +154,16 @@ await context.route('**/api/v1/**', async route => {
   }
   if (url.pathname === '/api/v1/office/local-products') {
     if (request.method() === 'POST') {
-      const { products } = request.postDataJSON()
+      const { products, skipExisting } = request.postDataJSON()
       if (products[0]?.id === localProduct.id) {
         localReferencePrice = products[0].variants[0].referencePrice
         return respond([{ id: localProduct.id, name: localProduct.name, revision: 2 }])
       }
       capacitySaves.push(products)
-      localCapacityUsed += products.length
-      return respond(products.map(product => ({ id: product.factoryModel, name: product.name, revision: 1 })))
+      assert.equal(skipExisting, true, 'Excel 导入必须由后端再次批量跳过已有型号')
+      const saved = products.filter(product => product.factoryModel !== lateDuplicateModel)
+      localCapacityUsed += saved.length
+      return respond(saved.map(product => ({ id: product.factoryModel, name: product.name, revision: 1 })))
     }
     const query = (url.searchParams.get('search') || '').toLowerCase()
     localListRequests++
@@ -1165,6 +1169,45 @@ try {
   await page.getByText('已导入 1 件商品', { exact: true }).waitFor()
   assert.equal(capacitySaves.length, 2)
   assert.equal(capacitySaves[1][0].variants[0].referencePrice, null)
+
+  // 跨模板/供应商预览批量排除重复商品，已有型号不占最后一个新增名额。
+  for (const supplier of [false, true]) {
+    supplierCapacityPreview = supplier
+    existingPreviewModels = ['LIMIT-1']
+    localCapacityUsed = 4999
+    await page.getByLabel('选择 Excel 文件').setInputFiles({ name: '批量跳过.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('mock') })
+    await page.getByText('已跳过 1 件已有型号商品 · 查看型号', { exact: true }).waitFor()
+    assert.equal(await page.getByRole('checkbox', { name: '选择 LIMIT-1' }).count(), 0)
+    if (supplier) {
+      await page.getByRole('radio', { name: '单一品类导入' }).check()
+      await page.getByRole('checkbox', { name: '选择 LIMIT-2' }).check()
+    }
+    await page.getByText('本次已选 1 件 · 导入后预计 100%', { exact: true }).waitFor()
+    assert.equal(await confirmWorkbook.isEnabled(), true)
+    await confirmWorkbook.click()
+    await page.getByText('已导入 1 件商品，已跳过 1 件已有型号商品', { exact: true }).waitFor()
+    if (!supplier) {
+      await page.getByRole('button', { name: 'Excel 导入', exact: true }).click()
+    }
+  }
+  assert.deepEqual(capacitySaves.slice(-2).map(products => products.map(product => product.factoryModel)), [['LIMIT-2'], ['LIMIT-2']])
+
+  for (const supplier of [false, true]) {
+    supplierCapacityPreview = supplier
+    existingPreviewModels = ['LIMIT-1', 'LIMIT-2']
+    await page.getByLabel('选择 Excel 文件').setInputFiles({ name: '全部重复.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('mock') })
+    await page.getByText('此文件中的商品型号均已存在，无需重复导入。', { exact: true }).waitFor()
+    assert.equal(await confirmWorkbook.count(), 0)
+  }
+
+  supplierCapacityPreview = false
+  existingPreviewModels = []
+  localCapacityUsed = 4998
+  lateDuplicateModel = 'LIMIT-1'
+  await page.getByLabel('选择 Excel 文件').setInputFiles({ name: '预览后并发重复.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('mock') })
+  await confirmWorkbook.click()
+  await page.getByText('已导入 1 件商品，已跳过 1 件已有型号商品', { exact: true }).waitFor()
+  lateDuplicateModel = null
 
   for (const route of ['audit', 'manual', 'import']) {
     await page.goto(`${baseUrl}/products/${route}`, { waitUntil: 'networkidle' })
