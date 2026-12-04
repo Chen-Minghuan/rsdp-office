@@ -134,6 +134,29 @@ class LocalProductWorkbookTest {
     }
 
     @Test
+    void keepsVariantMaterialEvidenceSeparateAndReadsOnlyMergedMaterialCells() throws Exception {
+        byte[] file;
+        try (var workbook = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {
+            var sheet = workbook.createSheet("规格材质");
+            row(sheet, 0, "PICTURE", "ITEM NO.", "ITEM NAME", "COLOR", "SPEC", "REMARK", "MATERIAL");
+            String description = "600x600x900：网布；700x700x1000：真皮";
+            row(sheet, 1, "", "CH1", "办公椅", "黑色", "600x600x900", description, "");
+            row(sheet, 2, "", "CH1", "办公椅", "黑色", "700x700x1000", description, "");
+            row(sheet, 3, "", "CH2", "办公椅", "黑色", "600x600x900", "", "MDF、木皮");
+            row(sheet, 4, "", "CH2", "办公椅", "黑色", "700x700x1000", "", "");
+            sheet.addMergedRegion(new CellRangeAddress(3, 4, 6, 6));
+            row(sheet, 5, "", "CH3", "办公椅", "黑色", "600x600x900", "", "");
+            workbook.write(output); file = output.toByteArray();
+        }
+        var goods = workbookService().preview(new MockMultipartFile("file", "variants.xlsx", null, file)).supplier().products();
+        assertEquals(List.of("网布", "真皮"), goods.getFirst().product().variants().stream().map(LocalProductModels.Variant::material).toList());
+        assertEquals(List.of(2, 3), goods.getFirst().variantEvidence().stream().map(evidence -> evidence.specificationCell().row()).toList());
+        assertEquals(List.of("中密度纤维板、木皮", "中密度纤维板、木皮"), goods.get(1).product().variants().stream().map(LocalProductModels.Variant::material).toList());
+        assertEquals("MDF、木皮", goods.get(1).variantEvidence().get(1).materialText());
+        assertEquals("", goods.get(2).product().variants().getFirst().material(), "没有合并关系时不得下填上一款材质");
+    }
+
+    @Test
     void readsSharedSizeCellsAndDiameterWithoutCopyingFromAnUnmergedNeighbour() throws Exception {
         byte[] file;
         try (var workbook = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {

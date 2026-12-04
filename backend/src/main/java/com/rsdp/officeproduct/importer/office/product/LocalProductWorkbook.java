@@ -52,7 +52,12 @@ public class LocalProductWorkbook {
     }
     public record ImageCandidate(String key, boolean selected) {}
     public enum MaterialSource { COLUMN, DESCRIPTION }
-    public record VariantEvidence(String description, Source descriptionCell, MaterialSource materialSource, Source referencePriceCell) {}
+    public record VariantEvidence(String description, Source descriptionCell, MaterialSource materialSource, Source referencePriceCell,
+                                  String materialText, List<String> imageKeys, Source specificationCell) {
+        public VariantEvidence(String description, Source descriptionCell, MaterialSource materialSource, Source referencePriceCell) {
+            this(description, descriptionCell, materialSource, referencePriceCell, null, List.of(), null);
+        }
+    }
     public record SupplierProduct(Input product, List<Source> sources, List<ImageCandidate> images, String sourceCategory,
                                   List<VariantEvidence> variantEvidence) {}
     public record SupplierPreview(List<SupplierProduct> products, Map<String, ImageInput> images) {}

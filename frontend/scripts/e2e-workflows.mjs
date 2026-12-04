@@ -31,10 +31,22 @@ let localCapacityUsed = 4999
 let supplierCapacityPreview = false
 let existingPreviewModels = []
 let lateDuplicateModel = null
+const materialSuggestionRequests = []
+let failMaterialSuggestion = false
+let materialBatchPreview = false
+let variantMaterialPreview = false
+let batchMaterialFailuresRemaining = 1
+let materialBatchResponseGate = null
+let releaseMaterialBatchResponses = null
+const classificationEvents = []
 const capacitySaves = []
 const quotaPreviewProducts = ['LIMIT-1', 'LIMIT-2'].map(factoryModel => ({
   name: '额度验证 ' + factoryModel, categoryCode: 'CODE-1', factoryModel, images: [],
   variants: [{ name: '默认规格', widthMm: 1200, depthMm: 600, heightMm: 450, referencePrice: 1380.5 }],
+}))
+const batchMaterialProducts = Array.from({ length: 12 }, (_, index) => ({
+  ...quotaPreviewProducts[0], categoryCode: '', name: `批量材质商品 ${index + 1}`, factoryModel: `BULK-${index + 1}`,
+  variants: [{ name: '标准', widthMm: 1200, depthMm: 600, heightMm: 750, material: [0, 6].includes(index) ? '钢板' : '' }],
 }))
 let catalogPageRequests = 0
 let localListRequests = 0
@@ -131,15 +143,48 @@ await context.route('**/api/v1/**', async route => {
     return respond(bundle)
   }
   if (url.pathname === '/api/v1/office/local-products/capacity') return respond({ used: localCapacityUsed, limit: 5000 })
+  if (url.pathname === '/api/v1/office/local-products/excel-category-suggestions') {
+    classificationEvents.push('category')
+    return respond(Object.fromEntries(request.postDataJSON().products.map((_, index) => [index, 'CODE-1'])))
+  }
+  if (url.pathname === '/api/v1/office/local-products/excel-product-material-suggestion') {
+    const product = request.postDataJSON()
+    materialSuggestionRequests.push(product)
+    if (materialBatchPreview) {
+      classificationEvents.push('material')
+      if (materialBatchResponseGate) await materialBatchResponseGate
+    }
+    if (variantMaterialPreview) return respond({ material: product.variantName === '网布款' ? '网布' : 'PU合成革', basis: 'SOURCE_TEXT', reason: '当前规格原文', requiresReview: false })
+    if (failMaterialSuggestion) return respond(null, 503)
+    if (materialBatchPreview && product.factoryModel === 'BULK-2' && batchMaterialFailuresRemaining-- > 0) return respond(null, 503)
+    if (materialBatchPreview && product.factoryModel === 'BULK-3') return respond({ material: '', basis: 'UNKNOWN', reason: '没有可靠的原表说明或图片依据。' })
+    if (materialBatchPreview && product.factoryModel === 'BULK-5') return respond({ material: '金属', basis: 'IMAGE_ESTIMATE', reason: '只能确认支架，台面无法确认。', requiresReview: true })
+    if (materialBatchPreview && product.factoryModel === 'BULK-8') return respond({ material: '玻璃、金属', basis: 'IMAGE_ESTIMATE', reason: '当前商品可见玻璃台面和金属支架。', requiresReview: false })
+    return respond({ material: '中密度纤维板、钢板', basis: 'SOURCE_TEXT', reason: '当前规格原文为MDF台面、钢板支架。', requiresReview: false })
+  }
   if (url.pathname === '/api/v1/office/local-products/excel-preview') {
+    if (variantMaterialPreview) return respond({ products: [], errors: [], previewId: 'VARIANT-PREVIEW', imageSizes: {}, supplier: {
+      products: ['WITH-ROW-IMAGES', 'WITHOUT-ROW-IMAGES'].map(factoryModel => ({
+        product: { ...quotaPreviewProducts[0], factoryModel, variants: ['网布款', '皮款'].map((name, index) => ({
+          name, widthMm: 600 + index * 100, depthMm: 600, heightMm: 900, color: index ? '棕色' : '黑色', material: '',
+        })) },
+        sources: [], images: [{ key: 'row-a', selected: true }, { key: 'row-b', selected: true }],
+        variantEvidence: ['网布款：网布', '皮款：PU皮'].map((description, index) => ({ description,
+          imageKeys: factoryModel === 'WITH-ROW-IMAGES' ? [index ? 'row-b' : 'row-a'] : [],
+          specificationCell: { sheet: '规格表', row: index + 2, column: 'B' },
+        })),
+      })), images: { 'row-a': { id: 'ROW-A', mediaType: 'image/png' }, 'row-b': { id: 'ROW-B', mediaType: 'image/png' } },
+    } })
     if (supplierCapacityPreview) return respond({
       products: [], errors: [], previewId: 'SUPPLIER-QUOTA-PREVIEW', imageSizes: {}, existingModels: existingPreviewModels,
       mappingSheets: [{ index: 0, name: '报价册', headers: [{ row: 1, columns: [
         { index: 0, label: '型号' }, { index: 1, label: '品名' }, { index: 2, label: '单价' },
       ] }] }],
-      supplier: { products: quotaPreviewProducts.map(product => ({
+      supplier: { products: (materialBatchPreview ? batchMaterialProducts : quotaPreviewProducts).map(product => ({
         product: { ...product, variants: product.variants.map(variant => ({ ...variant, referencePrice: null })) },
         sources: [], images: [],
+        variantEvidence: product.variants.map(() => ({ description: materialBatchPreview && product.factoryModel === 'BULK-7' ? 'MDF台面、钢板支架' : '',
+          materialSource: materialBatchPreview && product.factoryModel === 'BULK-7' ? 'DESCRIPTION' : product.factoryModel === 'BULK-1' ? 'COLUMN' : null })),
       })), images: {} },
     })
     return respond({ products: quotaPreviewProducts, errors: [], previewId: 'QUOTA-PREVIEW', imageSizes: {}, existingModels: existingPreviewModels })
@@ -187,6 +232,9 @@ await context.route('**/api/v1/**', async route => {
   if (url.pathname === '/api/v1/dicts/material') {
     return respond([{ dictCode: 'PB', dictName: '白蜡木' }])
   }
+  if (url.pathname === '/api/v1/dicts/category') return respond([
+    { dictCode: 'CODE-1', dictName: '测试字典项' }, { dictCode: 'CODE-2', dictName: '其他测试品类' },
+  ])
   if (url.pathname.startsWith('/api/v1/dicts/')) {
     return respond([{ dictCode: 'CODE-1', dictName: '测试字典项' }])
   }
@@ -1137,7 +1185,7 @@ try {
   assert.equal(await capacityGauge.getAttribute('aria-valuemax'), '5000')
   await page.getByLabel('选择 Excel 文件').setInputFiles({ name: '额度验证.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('mock') })
   await page.getByText('超出剩余名额 1 件，请减少本次选择。', { exact: true }).waitFor()
-  const confirmWorkbook = page.getByRole('button', { name: '确认导入', exact: true })
+  const confirmWorkbook = page.getByRole('button', { name: /^确认(?:资料并)?导入$/ })
   assert.equal(await confirmWorkbook.isDisabled(), true)
   assert.equal(capacitySaves.length, 0)
   await page.getByRole('checkbox', { name: '选择 LIMIT-2' }).uncheck()
@@ -1169,6 +1217,169 @@ try {
   await page.getByText('已导入 1 件商品', { exact: true }).waitFor()
   assert.equal(capacitySaves.length, 2)
   assert.equal(capacitySaves[1][0].variants[0].referencePrice, null)
+  assert.equal(capacitySaves[1][0].variants[0].material, '中密度纤维板、钢板', '最终确认保存后台自动补充的材质')
+
+  localCapacityUsed = 4998
+  await page.getByLabel('选择 Excel 文件').setInputFiles({ name: '材质缺失.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('mock') })
+  const materialDetails = page.locator('#import-product-detail')
+  await materialDetails.getByText('待补充材质', { exact: true }).waitFor()
+  assert.equal(await materialDetails.getByText('资料齐全', { exact: true }).count(), 0)
+  const beforeAutomaticMaterials = materialSuggestionRequests.length
+  await page.getByRole('radio', { name: '单一品类导入' }).check()
+  await page.getByText('已处理 2 个规格：2 个已补充，0 个未能识别，0 个失败。', { exact: true }).waitFor()
+  assert.equal(materialSuggestionRequests.length - beforeAutomaticMaterials, 2, '品类已确定后自动识别并填入材质，无需额外点击')
+  assert.equal(await materialDetails.getByLabel('材质', { exact: true }).inputValue(), '中密度纤维板、钢板')
+  await materialDetails.getByText('AI 原文提取', { exact: true }).waitFor()
+  await materialDetails.getByText('资料齐全', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: /^AI 建议/ }).count(), 0)
+  for (const name of ['AI 识别当前商品材质', 'Qwen 核对材质', '采用材质建议', '一键采用', '一键补充材质']) {
+    assert.equal(await page.getByRole('button', { name, exact: true }).count(), 0, '移除建议筛选和采用入口')
+  }
+  await materialDetails.screenshot({ path: '/tmp/rsdp-material-auto-desktop.png' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await materialDetails.getByLabel('材质', { exact: true }).scrollIntoViewIfNeeded()
+  await materialDetails.screenshot({ path: '/tmp/rsdp-material-auto-mobile.png' })
+  await page.setViewportSize({ width: 1440, height: 960 })
+  assert.equal(materialSuggestionRequests.at(-1).description, '')
+  await page.getByRole('button', { name: '核对 LIMIT-2', exact: true }).click()
+  assert.equal(await materialDetails.getByLabel('材质', { exact: true }).inputValue(), '中密度纤维板、钢板', '其他商品也自动补充')
+  await page.getByRole('button', { name: '核对 LIMIT-1', exact: true }).click()
+  failMaterialSuggestion = true
+  await materialDetails.getByLabel('材质', { exact: true }).fill('')
+  await materialDetails.getByLabel('商品名称', { exact: true }).fill('额度验证 LIMIT-1 修订')
+  await materialDetails.getByRole('alert').waitFor()
+  await materialDetails.getByText('待补充材质', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '核对 LIMIT-2', exact: true }).click()
+  assert.equal(await materialDetails.getByRole('alert').count(), 0, '识别失败反馈不串到其他商品')
+  await page.getByRole('button', { name: '核对 LIMIT-1', exact: true }).click()
+  failMaterialSuggestion = false
+  await page.getByRole('button', { name: '重试未完成材质', exact: true }).click()
+  await materialDetails.getByText('资料齐全', { exact: true }).waitFor()
+  assert.equal(await materialDetails.getByLabel('材质', { exact: true }).inputValue(), '中密度纤维板、钢板', '重试成功后直接填入')
+  assert.equal(await materialDetails.getByText('待补充材质', { exact: true }).count(), 0)
+
+  materialBatchPreview = true
+  localCapacityUsed = 4000
+  const beforeMaterialBatch = materialSuggestionRequests.length
+  materialBatchResponseGate = new Promise(resolve => { releaseMaterialBatchResponses = resolve })
+  await page.getByLabel('选择 Excel 文件').setInputFiles({ name: '批量材质12件.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('mock') })
+  const previewSearch = page.getByRole('searchbox', { name: '搜索预览商品', exact: true })
+  await previewSearch.fill('BULK-4')
+  assert.equal(materialSuggestionRequests.length, beforeMaterialBatch, '品类尚未识别时不发材质请求')
+  assert.equal(await page.getByRole('button', { name: '一键识别全部缺材质商品', exact: true }).count(), 0)
+  await page.getByRole('radio', { name: '混合品类导入' }).check()
+  await page.getByRole('checkbox', { name: '测试字典项 · CODE-1', exact: true }).check()
+  await page.getByRole('checkbox', { name: '其他测试品类 · CODE-2', exact: true }).check()
+  await page.getByRole('button', { name: 'Qwen 识别品类', exact: true }).click()
+  const materialBatch = page.locator('section[aria-labelledby="import-products-heading"]')
+  await materialBatch.getByText(/正在后台核对材质/).waitFor()
+  assert.equal(classificationEvents[0], 'category', '品类识别先于材质识别')
+  assert.equal(await previewSearch.isEnabled(), true, '材质识别在后台进行，不锁定资料核对')
+  assert.equal(await materialDetails.getByLabel('材质', { exact: true }).isEnabled(), true)
+  await materialDetails.getByLabel('材质', { exact: true }).fill('人工核实材质')
+  releaseMaterialBatchResponses()
+  materialBatchResponseGate = null
+  await materialBatch.getByText('已处理 10 个规格：8 个已补充，1 个未能识别，1 个失败。', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('region', { name: '资料统一核对', exact: true }).count(), 0)
+  assert.equal(await page.getByRole('table', { name: '材质建议确认清单', exact: true }).count(), 0)
+  assert.equal(await materialDetails.getByLabel('材质', { exact: true }).inputValue(), '人工核实材质')
+  await previewSearch.fill('')
+  await page.getByRole('button', { name: '待核对 3', exact: true }).click()
+  assert.equal(await materialBatch.getByRole('button', { name: /^核对 BULK-/ }).count(), 3, '未知和失败的缺材质商品集中在待核对')
+  assert.equal(await materialBatch.getByRole('button', { name: '核对 BULK-2', exact: true }).count(), 1)
+  assert.equal(await materialBatch.getByRole('button', { name: '核对 BULK-3', exact: true }).count(), 1)
+  await page.getByRole('button', { name: '可导入 9', exact: true }).click()
+  assert.equal(await materialBatch.getByRole('button', { name: '核对 BULK-3', exact: true }).count(), 0, '缺材质商品不计入可导入')
+  await page.getByRole('button', { name: '全部 12', exact: true }).click()
+  assert.equal(await page.getByRole('button', { name: /^AI 建议/ }).count(), 0)
+  await previewSearch.fill('BULK-5')
+  await page.getByRole('button', { name: '核对 BULK-5', exact: true }).click()
+  assert.equal(await materialDetails.getByLabel('材质', { exact: true }).inputValue(), '金属')
+  await materialDetails.getByText('待核对材质', { exact: true }).waitFor()
+  assert.equal(await materialDetails.getByText('资料齐全', { exact: true }).count(), 0, '有值但只能确认部分材质时仍待核对')
+  await materialDetails.getByLabel('材质', { exact: true }).fill('人工核实台面和金属支架')
+  await previewSearch.fill('BULK-8')
+  await page.getByRole('button', { name: '核对 BULK-8', exact: true }).click()
+  assert.equal(await materialDetails.getByLabel('材质', { exact: true }).inputValue(), '玻璃、金属')
+  await materialDetails.getByText('AI 图片识别', { exact: true }).waitFor()
+  await materialDetails.getByText('资料齐全', { exact: true }).waitFor()
+  assert.equal(await materialDetails.getByText('待核对材质', { exact: true }).count(), 0, '原表未写材质时，高置信度且组成完整的 AI 图片识别可进入可导入')
+  for (const model of ['BULK-7', 'BULK-12']) {
+    await previewSearch.fill(model)
+    await page.getByRole('button', { name: '核对 ' + model, exact: true }).click()
+    assert.equal(await materialDetails.getByLabel('材质', { exact: true }).inputValue(), '中密度纤维板、钢板', '后台自动补充整份文件，包含未查看和后续页商品')
+  }
+  await previewSearch.fill('')
+  const firstBatchRequests = materialSuggestionRequests.slice(beforeMaterialBatch)
+  assert.equal(firstBatchRequests.length, 10)
+  assert.equal(firstBatchRequests.find(product => product.factoryModel === 'BULK-7').description, 'MDF台面、钢板支架', '说明初步提取到部分材质后仍核对完整组成')
+  assert.ok(firstBatchRequests.every(product => product.categoryCode === 'CODE-1' && product.variantName === '标准' && product.sizeText === '1200x600x750'), '每个请求携带当前规格上下文')
+  assert.equal(firstBatchRequests.some(product => ['BULK-1', 'BULK-4'].includes(product.factoryModel)), false, '已有材质及处理前手工填写项均不调用模型')
+  await page.getByRole('button', { name: '重试未完成材质', exact: true }).click()
+  await materialBatch.getByText('已处理 2 个规格：1 个已补充，1 个未能识别，0 个失败。', { exact: true }).waitFor()
+  assert.deepEqual(materialSuggestionRequests.slice(beforeMaterialBatch + 10).map(product => product.factoryModel).sort(), ['BULK-2', 'BULK-3'])
+  await page.getByRole('button', { name: '待核对 1', exact: true }).click()
+  assert.equal(await materialBatch.getByRole('button', { name: '核对 BULK-3', exact: true }).count(), 1)
+  assert.equal(await materialBatch.getByRole('button', { name: /统一采用材质建议/ }).count(), 0, '材质不再要求额外一次统一确认')
+  await page.getByRole('button', { name: '全部 12', exact: true }).click()
+  await previewSearch.fill('BULK-6')
+  await page.getByRole('button', { name: '核对 BULK-6', exact: true }).click()
+  materialBatchResponseGate = new Promise(resolve => { releaseMaterialBatchResponses = resolve })
+  const lateMaterialRequest = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/excel-product-material-suggestion')
+    && request.postDataJSON().factoryModel === 'BULK-6')
+  await materialDetails.getByLabel('材质', { exact: true }).fill('')
+  await materialDetails.getByLabel('商品名称', { exact: true }).fill('批量材质商品 6 修订')
+  await lateMaterialRequest
+  await materialDetails.getByLabel('材质', { exact: true }).fill('手工填写优先')
+  releaseMaterialBatchResponses()
+  materialBatchResponseGate = null
+  await materialDetails.getByText('当前商品材质已填写，已保留现有内容。', { exact: true }).waitFor()
+  assert.equal(await materialDetails.getByLabel('材质', { exact: true }).inputValue(), '手工填写优先', '迟到的异步结果不覆盖正在核对时的手工填写')
+  assert.equal(capacitySaves.length, 2, '自动补充只修改预览，最终确认后才保存商品')
+  assert.equal(await materialBatch.getByRole('button', { name: '一键补充材质', exact: true }).count(), 0)
+  await previewSearch.fill('BULK-3')
+  await page.getByRole('button', { name: '核对 BULK-3', exact: true }).click()
+  assert.equal(await materialDetails.getByLabel('材质', { exact: true }).inputValue(), '', '未能识别项保留空白')
+  await materialDetails.getByText('待补充材质', { exact: true }).waitFor()
+  await previewSearch.fill('')
+  await page.getByRole('button', { name: '待核对 1', exact: true }).click()
+  await page.getByRole('checkbox', { name: '选择 BULK-3', exact: true }).check()
+  assert.equal(await page.getByRole('button', { name: '确认资料并导入', exact: true }).isDisabled(), true, '勾选缺材质商品仍不能导入')
+  await materialDetails.getByLabel('材质', { exact: true }).fill('人工补充实木材质')
+  await page.getByRole('button', { name: '待核对 0', exact: true }).waitFor()
+  assert.equal(await materialDetails.getByLabel('材质', { exact: true }).inputValue(), '人工补充实木材质', '输入时保留详情供完整填写')
+  await materialDetails.getByLabel('材质', { exact: true }).blur()
+  await page.getByText('没有符合当前条件的商品。', { exact: true }).waitFor()
+  assert.equal(await materialDetails.count(), 0, '补齐材质并离开字段后移出待核对并清空旧详情')
+  await page.getByRole('button', { name: '全部 12', exact: true }).click()
+  await page.getByRole('button', { name: '选取可导入项', exact: true }).click()
+  await page.getByRole('button', { name: '确认资料并导入', exact: true }).click()
+  await page.getByText('已导入 12 件商品', { exact: true }).waitFor()
+  const unifiedProducts = capacitySaves.at(-1)
+  assert.equal(unifiedProducts.length, 12)
+  for (const [model, material] of [['BULK-1', '钢板'], ['BULK-2', '中密度纤维板、钢板'], ['BULK-3', '人工补充实木材质'], ['BULK-4', '人工核实材质'], ['BULK-5', '人工核实台面和金属支架'], ['BULK-6', '手工填写优先'], ['BULK-8', '玻璃、金属']]) {
+    assert.equal(unifiedProducts.find(product => product.factoryModel === model).variants[0].material || undefined, material || undefined)
+  }
+  assert.equal(unifiedProducts.some(product => product.variants.some(variant => 'materialAttemptKey' in variant || 'materialSuggestion' in variant || 'materialOrigin' in variant)), false)
+
+  materialBatchPreview = false
+
+  variantMaterialPreview = true
+  const beforeVariants = materialSuggestionRequests.length
+  await page.getByLabel('选择 Excel 文件').setInputFiles({ name: '多规格材质.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('mock') })
+  await page.getByRole('radio', { name: '单一品类导入' }).check()
+  await materialBatch.getByText('已处理 4 个规格：4 个已补充，0 个未能识别，0 个失败。', { exact: true }).waitFor()
+  const variantRequests = materialSuggestionRequests.slice(beforeVariants)
+  assert.deepEqual(variantRequests.filter(product => product.factoryModel === 'WITH-ROW-IMAGES').map(product => [product.variantName, product.imageKey]), [['网布款', 'ROW-A'], ['皮款', 'ROW-B']], '多规格按各自原表行绑定图片')
+  assert.ok(variantRequests.filter(product => product.factoryModel === 'WITHOUT-ROW-IMAGES').every(product => product.imageKey === null), '缺少行级绑定时不借用同款首图推断所有规格')
+  assert.equal(await materialDetails.getByLabel('材质', { exact: true }).nth(0).inputValue(), '网布')
+  assert.equal(await materialDetails.getByLabel('材质', { exact: true }).nth(1).inputValue(), 'PU合成革')
+  const requestsBeforeManualClear = materialSuggestionRequests.length
+  await materialDetails.getByLabel('材质', { exact: true }).nth(0).fill('')
+  await page.waitForTimeout(150)
+  assert.equal(await materialDetails.getByLabel('材质', { exact: true }).nth(0).inputValue(), '')
+  assert.equal(materialSuggestionRequests.length, requestsBeforeManualClear, '手工清空材质保留待补充，不立即自动填回')
+  variantMaterialPreview = false
 
   // 跨模板/供应商预览批量排除重复商品，已有型号不占最后一个新增名额。
   for (const supplier of [false, true]) {

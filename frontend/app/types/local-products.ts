@@ -78,6 +78,16 @@ export interface WorkbookVariantEvidence {
   descriptionCell?: { sheet: string, row: number, column: string } | null
   referencePriceCell?: { sheet: string, row: number, column: string } | null
   materialSource?: 'COLUMN' | 'DESCRIPTION' | null
+  materialText?: string | null
+  imageKeys?: string[]
+  specificationCell?: { sheet: string, row: number, column: string } | null
+}
+
+export interface WorkbookMaterialSuggestion {
+  material: string
+  basis: 'SOURCE_TEXT' | 'IMAGE_TEXT' | 'IMAGE_ESTIMATE' | 'UNKNOWN'
+  reason: string
+  requiresReview?: boolean
 }
 
 export interface SupplierWorkbookPreview {
