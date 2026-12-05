@@ -32,8 +32,8 @@ async function retry() {
       </template>
       <template v-else>
         <AppIcon name="folder" size="8" class="mx-auto mb-4 text-muted" />
-        <h1 class="text-lg font-semibold">暂无可访问项目</h1>
-        <p v-if="isAdmin" class="mt-2 text-sm leading-6 text-muted">系统管理员用于管理账号和工作区。请使用工作区主号或成员账号进入项目设计。</p>
+        <h1 class="text-lg font-semibold">{{ isAdmin ? '系统暂无项目' : '暂无可访问项目' }}</h1>
+        <p v-if="isAdmin" class="mt-2 text-sm leading-6 text-muted">管理员可巡查全部工作区的项目；当前系统还没有已创建的项目。</p>
         <p v-else-if="canCreateProject" class="mt-2 text-sm leading-6 text-muted">创建项目并分配成员后，即可按楼层上传图纸并开始空间设计。</p>
         <p v-else class="mt-2 text-sm leading-6 text-muted">{{ user?.workspaceType === 'FACTORY' ? '请联系工厂工作区主号创建项目并分配给你。' : '请联系经销商创建项目并分配给你。' }}</p>
         <button v-if="canCreateProject" type="button" class="mt-5 bg-bronze px-5 py-2.5 text-sm font-semibold text-white hover:bg-bronze-dark" @click="showCreate = true">新建项目</button>

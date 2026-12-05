@@ -347,6 +347,9 @@ watch(() => store.canEnterLayout, (confirmed) => {
   </section>
   <OfficeCanvasSpaceReview v-else-if="mode === 'overview'" />
   <div v-else class="flex h-full min-w-0 flex-col" :data-testid="isProductScheme ? 'product-scheme' : undefined">
+    <div v-if="workspace.currentProject?.auditView" class="flex-none border-b border-bronze/40 bg-cream px-4 py-1 text-[11px] font-semibold text-bronze-dark" data-testid="canvas-audit-badge">
+      只读查看：{{ workspace.currentProject.workspaceName || '未归属工作区' }} · 管理员巡查视图，画布修改不会保存。
+    </div>
     <header v-if="isProductScheme" class="scheme-header">
       <span class="scheme-floor">{{ workspace.currentFloorName }}</span>
       <h1>{{ schemeRoom?.name || '未选择空间' }}</h1>

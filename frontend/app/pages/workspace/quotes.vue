@@ -90,7 +90,8 @@ const moneyStep = computed(() => moneyDigits.value === 1 ? '0.1' : '0.01')
 const overrides = ref<Record<string, RowOverride>>({})
 const fees = ref<FeeRow[]>([createFee('服务费'), createFee('物流搬运安装费')])
 
-const projects = computed(() => canPrice.value ? workspace.projects : workspace.projects.filter(project =>
+const auditView = computed(() => workspace.projects.some(project => project.auditView))
+const projects = computed(() => canPrice.value || auditView.value ? workspace.projects : workspace.projects.filter(project =>
   projectPermissionsFor(project, user.value?.userId).includes('QUOTE_READ')))
 const authorized = computed(() => canPrice.value || projects.value.length > 0)
 const currentProject = computed(() => projects.value.find(project => project.projectId === projectId.value) || null)
@@ -531,6 +532,9 @@ function modeLabel() {
   <div class="flex min-h-full flex-col p-4 md:p-6">
     <header class="mb-4">
       <h1 class="text-lg font-bold">商品报价</h1>
+      <p v-if="auditView" class="mt-1 text-xs font-semibold text-bronze-dark">
+        只读查看：{{ workspace.currentProject?.workspaceName || '未归属工作区' }} · 管理员巡查视图，不能确认、调整或导出报价。
+      </p>
       <p v-if="canPrice" class="mt-1 text-xs text-muted">
         按项目楼层与空间汇总已选商品，支持试算成交价、调整数量和费用。
       </p>
