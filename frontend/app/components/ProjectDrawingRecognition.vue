@@ -4,11 +4,16 @@ import { drawingFileDescriptor } from '~/utils/drawingUpload'
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
 import { createUuid } from '~/utils/uuid'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
+import { authEnabled } from '~/composables/useAuth'
+import { projectPermissionsFor } from '~/utils/projectPermissions'
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const api = useOfficeApi()
 const auth = useAuth()
+// 系统管理员巡查视图没有项目 EDIT；图纸页只保留浏览、识别结果与进入画布。
+const canEdit = computed(() => !workspace.currentProject?.auditView && (!authEnabled || auth.user.value?.role === 'DEALER'
+  || projectPermissionsFor(workspace.currentProject, auth.user.value?.userId).includes('EDIT')))
 const floorPlanApi = useFloorPlanApi()
 const fileInput = ref<HTMLInputElement | null>(null)
 const recognitionPanel = ref<HTMLElement | null>(null)
@@ -160,7 +165,7 @@ function fmtSize(bytes: number) {
 }
 
 async function acceptDrawing(list: FileList | null) {
-  if (!list?.length || uploadBusy.value) return
+  if (!canEdit.value || !list?.length || uploadBusy.value) return
   uploadError.value = null
   if (list.length !== 1) {
     uploadError.value = '一次只能上传一张图纸，请只选择一个文件。'
@@ -190,10 +195,12 @@ async function acceptDrawing(list: FileList | null) {
 }
 
 async function onDrop(e: DragEvent) {
+  if (!canEdit.value) return
   await acceptDrawing(e.dataTransfer?.files || null)
 }
 
 async function onFileChange(e: Event) {
+  if (!canEdit.value) return
   const input = e.target as HTMLInputElement
   try {
     await acceptDrawing(input.files)
@@ -203,7 +210,7 @@ async function onFileChange(e: Event) {
 }
 
 async function removeFile(name: string) {
-  if (uploadBusy.value) return
+  if (!canEdit.value || uploadBusy.value) return
   isUploading.value = true
   uploadError.value = null
   try {
@@ -228,7 +235,7 @@ const recognizableFiles = computed(() => store.files.filter((f) => isRecognizabl
 const hasRecognizableFiles = computed(() => recognizableFiles.value.length > 0)
 
 async function recognizeFile(file: ProjectFile) {
-  if (uploadBusy.value) return
+  if (!canEdit.value || uploadBusy.value) return
   const floorId = api.projectId
   if (!floorId) {
     parseError.value = '请先选择项目和楼层，再识别图纸'
@@ -380,6 +387,7 @@ function polygonBounds(polygon: number[][]): { minX: number; minY: number; maxX:
 }
 
 async function applyRecognitionToCanvas() {
+  if (!canEdit.value) return
   if (!analysisId.value) {
     parseError.value = '尚未完成图纸分析'
     return
@@ -414,7 +422,7 @@ const canOpenCurrentDrawing = computed(() => {
 async function enterCurrentDrawing() {
   if (!canOpenCurrentDrawing.value) return
   const id = store.files[0]?.analysisId
-  if (id && id === analysisId.value && recognitionResult.value && !hasRunningResult.value && recognitionResult.value.status !== 'failed') {
+  if (canEdit.value && id && id === analysisId.value && recognitionResult.value && !hasRunningResult.value && recognitionResult.value.status !== 'failed') {
     await applyRecognitionToCanvas()
   } else await navigateTo(id ? { path: '/canvas', query: { analysisId: id, mode: 'overview', floorId: api.projectId } } : { path: '/canvas', query: { floorId: api.projectId } })
 }
@@ -422,7 +430,7 @@ async function enterCurrentDrawing() {
 const hasCanvasContent = computed(() => !!store.files.length || !!store.floorPlan || !!store.zones.length)
 
 async function startHandDrawing() {
-  if (uploadBusy.value) return
+  if (!canEdit.value || uploadBusy.value) return
   if (hasCanvasContent.value && !window.confirm('手动画图将从空白画布开始：当前图纸与已绘空间会被清空（空间可在画布中撤销，图纸需重新上传）。是否继续？')) return
   forgetRecognitionTask()
   const current = store.files[0]
@@ -446,6 +454,7 @@ async function startHandDrawing() {
       <div>
         <h2 class="mb-2 text-lg font-semibold">{{ workspace.currentFloorName }} · 上传办公图纸</h2>
         <p class="text-xs text-muted">当前楼层独立上传 PDF/PNG 或 CAD 图纸并识别空间；没有图纸可点「手动画图」直接在空白画布绘制。</p>
+        <p v-if="!canEdit" class="mt-1 text-xs font-semibold text-bronze-dark">只读查看：可浏览图纸与识别结果，上传、重新识别和画布修改不可用。</p>
       </div>
     </div>
 
@@ -458,6 +467,7 @@ async function startHandDrawing() {
         </div>
 
         <div
+          v-if="canEdit"
           class="border border-dashed border-[#dbc4ad] rounded-xl bg-[#fffcf9] min-h-[160px] flex flex-col items-center justify-center gap-3 cursor-pointer transition hover:bg-[#fdf8f2] hover:border-bronze flex-none"
           @click="!uploadBusy && fileInput?.click()"
           @drop.prevent="onDrop"
@@ -480,7 +490,7 @@ async function startHandDrawing() {
             </span>
           </div>
         </div>
-        <input ref="fileInput" type="file" :disabled="uploadBusy" aria-label="上传一张办公图纸" accept=".pdf,.png,.jpg,.jpeg,.dwg,.dxf" hidden @change="onFileChange">
+        <input v-if="canEdit" ref="fileInput" type="file" :disabled="uploadBusy" aria-label="上传一张办公图纸" accept=".pdf,.png,.jpg,.jpeg,.dwg,.dxf" hidden @change="onFileChange">
 
         <div v-if="uploadError" role="alert" class="rounded-xl border border-[#f5d8d8] bg-[#fff5f5] p-3 text-sm text-[#9e3a3a]">{{ uploadError }}</div>
 
@@ -504,7 +514,7 @@ async function startHandDrawing() {
                 <div class="text-[10px] text-muted">{{ fileLabel(fileType(f.name)) }} · {{ fmtSize(f.size) }}</div>
               </div>
               <div class="flex items-center gap-1">
-                <label v-if="fileType(f.name) === 'PDF' && !f.mock" class="flex items-center gap-1 mr-2 text-xs text-muted">
+                <label v-if="canEdit && fileType(f.name) === 'PDF' && !f.mock" class="flex items-center gap-1 mr-2 text-xs text-muted">
                   第
                   <input v-model.number="pdfPages[f.name]" :placeholder="'1'" type="number" min="1" step="1"
                     :disabled="uploadBusy" :aria-label="`${f.name} 识别页码`"
@@ -512,7 +522,7 @@ async function startHandDrawing() {
                   页
                 </label>
                 <button
-                  v-if="isRecognizable(f.name)"
+                  v-if="canEdit && isRecognizable(f.name)"
                   class="px-3 py-1.5 rounded-lg text-xs font-semibold transition"
                   :class="canRecognize(f)
                     ? 'text-bronze-dark bg-cream hover:bg-[#ebe3d8]'
@@ -525,6 +535,7 @@ async function startHandDrawing() {
                   <span v-else>{{ recognizeLabel(f.name, f.mock) }}</span>
                 </button>
                 <button
+                  v-if="canEdit"
                   class="w-7 h-7 rounded-lg hover:bg-[#f0e8dd] text-muted hover:text-[#9e3a3a] grid place-items-center transition"
                   :disabled="uploadBusy"
                   :aria-label="`移除 ${f.name}`"
@@ -645,7 +656,7 @@ async function startHandDrawing() {
 
             <!-- 应用到画布 -->
             <button
-              v-if="recognitionResult.rooms?.length"
+              v-if="canEdit && recognitionResult.rooms?.length"
               type="button"
               class="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-bronze px-5 py-3 text-sm font-semibold text-white shadow-md shadow-[rgba(167,123,81,0.18)] transition hover:bg-bronze-dark"
               :disabled="uploadBusy"
@@ -663,7 +674,7 @@ async function startHandDrawing() {
           <div>
             <AppIcon name="upload" size="8" class="mx-auto mb-2 text-muted" />
             暂无图纸<br>上传 PDF、PNG 或 CAD 文件开始识别空间布局
-            <button type="button" class="mt-4 inline-flex items-center gap-2 rounded-lg border border-line bg-white px-4 py-2 text-xs font-semibold text-[#5f5b56] transition hover:bg-[#f7f3ef]" :disabled="uploadBusy" @click="startHandDrawing">
+            <button v-if="canEdit" type="button" class="mt-4 inline-flex items-center gap-2 rounded-lg border border-line bg-white px-4 py-2 text-xs font-semibold text-[#5f5b56] transition hover:bg-[#f7f3ef]" :disabled="uploadBusy" @click="startHandDrawing">
               <AppIcon name="pencil" size="4" /> 没有图纸？手动画图
             </button>
           </div>
@@ -673,14 +684,14 @@ async function startHandDrawing() {
     </div>
 
     <div class="bg-white border border-line rounded-xl p-3 flex items-center justify-between flex-none">
-      <button class="px-4 py-2.5 rounded-lg text-xs font-semibold border border-line hover:bg-[#f7f3ef] flex items-center gap-2" :disabled="uploadBusy" @click="store.loadSample">
+      <button v-if="canEdit" class="px-4 py-2.5 rounded-lg text-xs font-semibold border border-line hover:bg-[#f7f3ef] flex items-center gap-2" :disabled="uploadBusy" @click="store.loadSample">
         <AppIcon name="reset" size="4" /> 恢复演示示例
       </button>
       <div class="flex gap-2.5">
-        <button class="px-4 py-2.5 rounded-lg text-xs font-semibold border border-line hover:bg-[#f7f3ef] flex items-center gap-2" :disabled="uploadBusy" title="没有图纸时在空白画布上按毫米手绘空间" data-testid="start-hand-drawing" @click="startHandDrawing">
+        <button v-if="canEdit" class="px-4 py-2.5 rounded-lg text-xs font-semibold border border-line hover:bg-[#f7f3ef] flex items-center gap-2" :disabled="uploadBusy" title="没有图纸时在空白画布上按毫米手绘空间" data-testid="start-hand-drawing" @click="startHandDrawing">
           <AppIcon name="pencil" size="4" /> 手动画图
         </button>
-        <button class="px-4 py-2.5 rounded-lg text-xs font-semibold border border-line hover:bg-[#f7f3ef]" :disabled="uploadBusy" @click="!uploadBusy && fileInput?.click()">
+        <button v-if="canEdit" class="px-4 py-2.5 rounded-lg text-xs font-semibold border border-line hover:bg-[#f7f3ef]" :disabled="uploadBusy" @click="!uploadBusy && fileInput?.click()">
           <AppIcon name="upload" size="3" /> {{ store.files.length ? '更换图纸' : '上传图纸' }}
         </button>
         <button :disabled="!canOpenCurrentDrawing" :title="canOpenCurrentDrawing ? undefined : '请先识别当前图纸'" class="px-5 py-2.5 rounded-lg text-xs font-semibold text-white bg-bronze hover:bg-bronze-dark flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed" @click="enterCurrentDrawing">
