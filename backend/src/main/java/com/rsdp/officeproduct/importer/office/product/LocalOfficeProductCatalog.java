@@ -40,16 +40,26 @@ public class LocalOfficeProductCatalog {
     }
 
     public Map<String, OfficeProductDto> byVariantReferences(Set<String> references) {
+        var user = users.currentUser();
+        return byVariantReferences(user == null ? null : user.getWorkspaceId(), references);
+    }
+
+    /** 按指定工作区取本地规格；管理员巡查其他工作区项目时按项目归属核价。 */
+    public Map<String, OfficeProductDto> byVariantReferences(String workspaceId, Set<String> references) {
         Set<String> ids = references.stream().filter(LocalProductReference::isLocal)
             .map(LocalProductReference::productId).collect(Collectors.toSet());
         if (ids.isEmpty()) return Map.of();
-        return rows(null, ids).stream().collect(Collectors.toMap(OfficeProductDto::getId, Function.identity()));
+        return rows(workspaceId, null, ids).stream().collect(Collectors.toMap(OfficeProductDto::getId, Function.identity()));
     }
 
     private List<OfficeProductDto> rows(String productId, Set<String> variants) {
         var user = users.currentUser();
-        if (user == null || user.getWorkspaceId() == null || user.getWorkspaceId().isBlank()) return List.of();
-        var rows = reader.activeVariants(user.getWorkspaceId(), productId, variants);
+        return rows(user == null ? null : user.getWorkspaceId(), productId, variants);
+    }
+
+    private List<OfficeProductDto> rows(String workspaceId, String productId, Set<String> variants) {
+        if (workspaceId == null || workspaceId.isBlank()) return List.of();
+        var rows = reader.activeVariants(workspaceId, productId, variants);
         if (rows.isEmpty()) return List.of();
         var dictionary = categories();
         return rows.stream().map(row -> {
