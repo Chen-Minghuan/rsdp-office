@@ -89,6 +89,14 @@ class OfficeProjectAccessServiceTest {
         when(currentUser.currentUser()).thenReturn(user);
     }
 
+    private void enforcementOnAdmin(String userId) {
+        when(currentUser.authEnabled()).thenReturn(true);
+        OfficeUser user = new OfficeUser();
+        user.setUserId(userId);
+        user.setIsSystemAdmin(true);
+        when(currentUser.currentUser()).thenReturn(user);
+    }
+
     private void addMember(String projectId, String userId, String role) {
         OfficeProjectMember member = new OfficeProjectMember();
         member.setProjectId(projectId);
@@ -304,6 +312,32 @@ class OfficeProjectAccessServiceTest {
         // 经销商主号可见本工作区全部项目，无论是否成员。
         enforcementOn("USR-D1", "W1");
         assertEquals(Set.of("P1", "P2"), access.accessibleProjectIds());
+    }
+
+    @Test void systemAdminAuditsEveryWorkspaceReadOnly() {
+        addWorkspace("W1", "USR-D1");
+        addWorkspace("W2", "USR-D2");
+        addProject("P1", "W1");
+        addProject("P2", "W2");
+        addFloor("F2", "P2");
+        enforcementOnAdmin("USR-ADMIN");
+
+        assertEquals(Set.of("P1", "P2"), access.accessibleProjectIds());
+        assertTrue(access.isSystemAdminView());
+        assertDoesNotThrow(() -> access.requireProjectRead("P2"));
+        assertDoesNotThrow(() -> access.requireFloorPermission("F2", OfficeProjectPermission.READ));
+        assertDoesNotThrow(() -> access.requirePermission("P2", OfficeProjectPermission.QUOTE_READ));
+        assertFalse(access.canManageStatus(projects.get("P2"), List.of()));
+
+        assertThrows(AccessDeniedException.class,
+            () -> access.requirePermission("P2", OfficeProjectPermission.EDIT));
+        assertThrows(AccessDeniedException.class,
+            () -> access.requirePermission("P2", OfficeProjectPermission.MARGIN_READ));
+        assertThrows(AccessDeniedException.class,
+            () -> access.requirePermission("P2", OfficeProjectPermission.EXPORT_QUOTE));
+        assertThrows(AccessDeniedException.class, () -> access.requireLeader("P2"));
+        assertThrows(AccessDeniedException.class, () -> access.requireWorkspaceOwner("P2"));
+        assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
     }
 
     private List<String> params(QueryWrapper<?> query) {

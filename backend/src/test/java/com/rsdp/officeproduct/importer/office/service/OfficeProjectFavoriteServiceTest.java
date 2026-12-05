@@ -32,7 +32,7 @@ class OfficeProjectFavoriteServiceTest {
         when(itemMapper.findProductIds("P-A", "U1")).thenReturn(List.of("C", "B"));
 
         assertEquals(List.of("C", "B"), service.listProjectFavoriteProductIds("P-A"));
-        verify(accessService).requireMember("P-A");
+        verify(accessService).requireProjectRead("P-A");
         verify(itemMapper).findProductIds("P-A", "U1");
         verify(itemMapper, never()).findProductIds(eq("P-B"), anyString());
     }
@@ -86,6 +86,7 @@ class OfficeProjectFavoriteServiceTest {
     @Test
     void inaccessibleProjectCannotBeReadOrModified() {
         authenticate("U1");
+        doThrow(new AccessDeniedException("无权访问该项目")).when(accessService).requireProjectRead("P-B");
         doThrow(new AccessDeniedException("无权访问该项目")).when(accessService).requireMember("P-B");
 
         assertThrows(AccessDeniedException.class, () -> service.listProjectFavoriteProductIds("P-B"));
@@ -124,7 +125,7 @@ class OfficeProjectFavoriteServiceTest {
 
         assertEquals(List.of("B", "C"), result.stream().map(ProductListItemDto::getRspuId).toList());
         assertEquals("办公椅", result.get(0).getProductName());
-        verify(accessService).requireMember("P-A");
+        verify(accessService).requireProjectRead("P-A");
         verify(itemMapper).findItems("P-A", "U1");
         verify(itemMapper, never()).findItems(eq("P-B"), anyString());
         verify(itemMapper, never()).findItems(anyString(), eq("U2"));
@@ -146,7 +147,7 @@ class OfficeProjectFavoriteServiceTest {
     @Test
     void inaccessibleProjectCannotListFavoriteItems() {
         authenticate("U1");
-        doThrow(new AccessDeniedException("无权访问该项目")).when(accessService).requireMember("P-B");
+        doThrow(new AccessDeniedException("无权访问该项目")).when(accessService).requireProjectRead("P-B");
 
         assertThrows(AccessDeniedException.class, () -> service.listProjectFavoriteItems("P-B"));
         verify(itemMapper, never()).findItems(anyString(), anyString());
@@ -170,7 +171,7 @@ class OfficeProjectFavoriteServiceTest {
         assertEquals(List.of("C"), service.listProjectFavoriteProductIds("P-A"));
         verify(currentUserService, never()).currentUser();
         verify(currentUserService).ensureLocalFavoriteUser();
-        verify(accessService).requireMember("P-A");
+        verify(accessService).requireProjectRead("P-A");
     }
 
     private void authenticate(String userId) {
