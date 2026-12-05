@@ -24,6 +24,7 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceMapper;
 import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
@@ -138,7 +139,8 @@ class OfficeFloorDeleteConcurrencyPostgresTest {
                 mock(FloorPlanPageMapper.class), mock(FloorPlanSourceSceneMapper.class),
                 sqlSession.getMapper(FloorPlanDesignSceneMapper.class),
                 mock(FloorPlanDesignRevisionMapper.class), mock(FloorPlanCalibrationMapper.class),
-                mock(FloorPlanConfirmationMapper.class), mock(FloorPlanOperationReceiptMapper.class));
+                mock(FloorPlanConfirmationMapper.class), mock(FloorPlanOperationReceiptMapper.class),
+                mock(OfficeWorkspaceMapper.class));
 
             String projectId = "OPRJ-CONC";
             // 控制连接预先持有项目级 advisory lock，保证两个删除线程都阻塞在 lockProject 上、形成真实争用后再放行。
