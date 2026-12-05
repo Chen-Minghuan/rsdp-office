@@ -74,7 +74,8 @@
     "e2e:proposal-3d": "node scripts/e2e-proposal-3d.mjs",
     "e2e:proposal-quote": "node scripts/e2e-proposal-quote.mjs",
     "e2e:floor-references": "node scripts/e2e-floor-references.mjs",
-    "e2e:project-permissions": "node scripts/e2e-project-permissions.mjs"
+    "e2e:project-permissions": "node scripts/e2e-project-permissions.mjs",
+    "e2e:admin-audit": "node scripts/e2e-admin-audit.mjs"
   },
   "dependencies": {
     "@heroicons/vue": "^2.2.0",
