@@ -53,7 +53,12 @@ class QuotationCatalog {
     }
 
     Map<String, BigDecimal> budgetPrices(String view, Set<String> productIds) {
-        var local = localVariants(productIds);
+        return budgetPrices(null, view, productIds);
+    }
+
+    /** 指定工作区核价：跨工作区巡查项目预算时，本地商品按其所属工作区取参考价。 */
+    Map<String, BigDecimal> budgetPrices(String workspaceId, String view, Set<String> productIds) {
+        var local = localVariants(workspaceId, productIds);
         var prices = new HashMap<String, BigDecimal>();
         local.forEach((id, product) -> {
             if (positive(product.getPrice())) prices.put(id, product.getPrice());
@@ -77,7 +82,13 @@ class QuotationCatalog {
     }
 
     private Map<String, OfficeProductDto> localVariants(Set<String> ids) {
-        return new HashMap<>(localCatalog.byVariantReferences(ids));
+        return localVariants(null, ids);
+    }
+
+    private Map<String, OfficeProductDto> localVariants(String workspaceId, Set<String> ids) {
+        return new HashMap<>(workspaceId == null
+            ? localCatalog.byVariantReferences(ids)
+            : localCatalog.byVariantReferences(workspaceId, ids));
     }
 
     private Map<String, OfficeProductDto> visibleSharedProducts(String view, Set<String> ids, Set<String> hidden) {
