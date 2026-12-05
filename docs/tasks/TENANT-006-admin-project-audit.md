@@ -1,0 +1,65 @@
+# TENANT-006 系统管理员跨工作区项目巡查
+
+更新日期：2026-12-05
+
+关联 [TENANT-001 工作区与经销商角色](TENANT-001-workspace-roles.md)、[TENANT-004 角色与授权](TENANT-004-office-role-model.md)、[项目报价](QUOTE-001-project-quotation.md)、[项目阶段](WORKSPACE-006-project-status.md)
+
+## 目标
+
+系统管理员从「项目工作台」直接巡查全部工作区的项目，并能进入楼层查看客户需求、图纸、空间、家具排版、选品、已确认方案、效果图和历史版本。普通成员继续按原工作区和项目授权访问；项目编辑、方案确认和报价调整仍由现有业务角色负责。
+
+## 权限口径（2026-12-05 确认：金额巡查）
+
+- 管理员按 `office_user.is_system_admin` 判定，不写入 `office_project_member`，不新增数据表或迁移。
+- 只读放行 `READ` 与 `QUOTE_READ`；`EDIT`、`MANAGE_MEMBERS`、`MARGIN_READ`、`EXPORT_PROJECT`、`EXPORT_QUOTE` 不随管理员身份授予。
+- 项目预算和已确认报价金额可进入巡查视图；成本基础（`pricingMode`、`pricingValue`、出厂价）仍由 `MARGIN_READ` 控制，报价导出仍要求 `EXPORT_QUOTE`。
+
+## 实现
+
+### 后端
+
+- `OfficeProjectAccessService`
+  - `accessibleProjectIds()` 对系统管理员返回全部项目（含无工作区历史项目）。
+  - 新增 `requireProjectRead()` 与 `isSystemAdminView()`；楼层 `READ` 走项目读校验。
+  - `can()` 对管理员只返回 `READ` / `QUOTE_READ`，`canManageStatus` 与主号入口保持拒绝。
+  - `requireMember()` 保持成员语义，收藏写入、需求 AI 总结生成等写路径继续不对管理员开放。
+- `OfficeProjectService`
+  - 项目列表 DTO 增加 `workspaceId`、`workspaceName`、`auditView`；工作区名批量查询。
+  - 列表请求内一次性解析当前用户视图，避免逐项目查询会话身份。
+  - 成员列表读取改走 `requireProjectRead`。
+  - 项目预算按**项目所属工作区**解析本地商品参考价；管理员巡查其他工作区项目时不再因自身无工作区显示待补价。
+- 图纸与效果图文件读取
+  - `/uploads/floor-plan/{file}` 由 `FloorPlanAssetController` 提供：按 `image_id`/`preview_image_id` 找到分析记录的楼层，再走 `requireFloorAccess`。
+  - `/uploads/render-previews/{file}` 由 `RenderPreviewAssetController` 提供：从 `RPRE-…` 文件名解析预览记录，再走 `requireFloorAccess`。
+  - `/uploads` 静态目录收窄为参考图 `/uploads/images/**`；图纸与效果图不再由静态目录直接提供。
+- 收藏读取对管理员放行（只返回其本人收藏记录），收藏写入仍要求项目成员。
+- 读接口沿用 `requireFloorAccess` / `requireFloorPermission(READ)` 即放行：画布、购物车、图纸分析、尺寸标定读取、方案确认读取、效果图列表/查询、空间模板、项目/楼层参考图。
+- 写接口保持原权限：画布保存、空间复核、方案确认、报价确认/导出、成员与参考图替换、楼层删除、识别上传均拒绝管理员。
+- 报价 `latest` / `latest-record` 可读；`latest` 在无 `MARGIN_READ` 时按既有逻辑隐藏成本字段。
+
+### 前端
+
+- 项目列表：`auditView` 时显示「工作区」筛选（默认全部工作区，选项从项目列表派生），新增「所属工作区」列；搜索覆盖项目名称与负责人。
+- 项目总览页首显示所属工作区与「只读查看」；隐藏提案日期设置。
+- 全局顶栏、画布、项目清单与报价页显示所属工作区与「只读查看」；只读视图不提供保存入口。
+- 图纸页在无 `EDIT` 时隐藏上传、重新识别、手绘、移除图纸和应用到画布入口；需求面板隐藏编辑与 AI 总结开关。
+- 需求面板只读时不显示 AI 总结开关，避免触发生成写接口。
+- 报价页：管理员可见全部项目并读取已确认报价金额，成本列随 `pricingMode` 为空隐藏，导出按钮不显示；工作区账号浮层显示报价入口。
+- 管理员无项目时空状态改为「系统暂无项目」。
+
+## 验证
+
+- `mvn -f backend/pom.xml test`：676 项，0 失败，56 跳过（含未配置数据库时跳过的 Postgres 用例）。
+- `mvn -f backend/pom.xml -Dtest=OfficeProjectAccessServiceTest,OfficeProjectServiceTest,OfficeProposalPricingTest test`：通过；`systemAdminAuditsEveryWorkspaceReadOnly` 覆盖跨工作区读取、报价可读、编辑/毛利/导出/成员/主号入口拒绝；`budgetPricesResolveLocalReferencePriceForAuditedProjectWorkspace` 覆盖按项目工作区核价。
+- `mvn -f backend/pom.xml -Dtest=ProjectAssetControllersTest test`：4 项通过，覆盖图纸/效果图在项目读权限拒绝或记录不存在时不返回文件。
+- 新增 `OfficeProjectAuditPostgresTest`：真实 PostgreSQL 下种入两个工作区、同一系统管理员与普通成员，验证管理员列表返回两区项目、楼层与工作区名，成员列表与直接楼层访问仍按授权隔离。该测试受 `RSDP_TEST_POSTGRES_URL` 控制，未配置数据库时跳过。
+- `frontend` 执行 `npm run build` 通过（本机未安装 pnpm，使用等价 npm 脚本）。
+- 构建后前端服务运行下 `npm run e2e:workflows` 通过；新增 `npm run e2e:admin-audit` 通过（模拟 API）：默认全部工作区、工作区筛选、所属工作区列、总览只读标识与报价页只读入口。
+- 未执行：真实后端两工作区、真实管理员账号的端到端巡查；未验证跨工作区本地商品详情图片。
+
+## 已知限制
+
+- 本地商品详情与图片接口仍按工作区隔离，管理员巡查清单以购物车/报价快照为准。
+- 项目/楼层参考图仍通过登录会话保护的 `/uploads/images/**` 静态路径提供，未再按项目追加校验；文件名不可猜测。
+- 需求 AI 总结为生成写操作，管理员只读原文。
+- 列表一次返回全部工作区项目，规模增大后需要服务端分页或工作区参数。
