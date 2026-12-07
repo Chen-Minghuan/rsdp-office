@@ -9,7 +9,8 @@ const props = defineProps<{ item: FurnitureObject | null; itemIds?: string[]; an
 const show = defineModel<boolean>('show', { default: false })
 const emit = defineEmits<{
   (event: 'applied', message: string): void
-  (event: 'deleted', id: string): void
+  (event: 'deleted', ids: string[]): void
+  (event: 'dismissed', ids: string[]): void
   (event: 'rotate-preview', preview: { id: string; angle: number } | null): void
   (event: 'edit-group'): void
 }>()
@@ -30,14 +31,30 @@ let positionObserver: ResizeObserver | null = null
 // 仅单件编辑时展示绑定商品（批量改尺寸时指向单一商品会误导）
 const isSingle = computed(() => !props.itemIds?.length || props.itemIds.length <= 1)
 const showActions = computed(() => !!props.item && isSingle.value)
+// props.item 是打开弹层时的快照；撤销/恢复会用历史快照整体替换 objects，必须按 id 读实时对象。
+const liveItem = computed<FurnitureObject | null>(() => {
+  const item = props.item
+  if (!item || !isSingle.value) return null
+  const found = store.objects.find(object => object.id === item.id)
+  return found?.kind === 'furniture' ? found : null
+})
+// 单件取实时对象；批量取第一个仍存在的目标，用于标题和“当前占地”。
+const displayItem = computed<FurnitureObject | null>(() => {
+  const ids = props.itemIds?.length ? props.itemIds : props.item ? [props.item.id] : []
+  for (const id of ids) {
+    const found = store.objects.find(object => object.id === id)
+    if (found?.kind === 'furniture') return found
+  }
+  return props.item
+})
 const replacementGroups = computed(() => [
   { label: '自定义图例', templates: store.customModules },
   ...furnitureCategories.map(label => ({ label, templates: furnitureCatalogTemplates.filter(template => template.category === label) })),
 ].filter(group => group.templates.length))
 // 优先在售列表实时数据，回退 productSelection 快照（与 SelectedFurniturePanel 同口径）
 const boundProduct = computed(() => {
-  const item = props.item
-  if (!item || !isSingle.value || !item.productSelection) return null
+  const item = liveItem.value
+  if (!item || !item.productSelection) return null
   return store.products.find(product => product.id === item.productId) || item.productSelection.product || null
 })
 const productLink = computed(() => boundProduct.value?.rspuId ? catalogProductPath(boundProduct.value.rspuId) : null)
@@ -93,7 +110,11 @@ watch(dialogElement, element => {
 })
 
 function currentItem() {
-  return props.item && isSingle.value ? props.item : null
+  return isSingle.value ? liveItem.value : null
+}
+
+function requestedIds() {
+  return props.itemIds?.length ? [...props.itemIds] : props.item ? [props.item.id] : []
 }
 
 function reportOperation(result: string | null, successMessage: string, successPrefix?: string) {
@@ -181,21 +202,41 @@ function editCurrentGroup() {
 }
 
 function deleteCurrent() {
-  const item = currentItem()
-  if (!item) return
   error.value = ''
-  if (store.deleteObject(item.id)) {
+  const requested = requestedIds()
+  const ids = requested.filter(id => store.objects.some(object => object.kind === 'furniture' && object.id === id))
+  if (!ids.length) {
     show.value = false
-    emit('deleted', item.id)
+    if (requested.length) emit('dismissed', requested)
     return
   }
-  error.value = '删除失败，请刷新后重试'
+  // 历史恢复后目标可能已部分消失：不在缺失对象上做整组删除。
+  if (ids.length !== requested.length) {
+    show.value = false
+    emit('dismissed', requested)
+    return
+  }
+  const first = store.objects.find((object): object is FurnitureObject => object.kind === 'furniture' && object.id === ids[0])
+  const deleted = ids.length === 1
+    ? store.deleteObject(ids[0]!)
+    : !!first?.zoneId && store.deleteFurnitureGroup(ids, first.zoneId)
+  if (!deleted) {
+    error.value = '删除失败，请刷新后重试'
+    return
+  }
+  show.value = false
+  emit('deleted', ids)
 }
 
 function apply() {
   if (!props.item) return
   error.value = ''
-  const ids = props.itemIds?.length ? props.itemIds : [props.item.id]
+  const ids = requestedIds()
+  if (!ids.length || !ids.every(id => store.objects.some(object => object.kind === 'furniture' && object.id === id))) {
+    show.value = false
+    emit('dismissed', ids)
+    return
+  }
   const idSet = new Set(ids)
   const selectedItems = store.objects.filter((object): object is FurnitureObject => object.kind === 'furniture' && idSet.has(object.id))
   const changedCount = selectedItems.filter(item => item.w !== width.value || item.h !== depth.value).length
@@ -222,19 +263,42 @@ function apply() {
   emit('applied', `已更新 ${changedCount} 个家具尺寸为 ${width.value}×${depth.value}mm`)
 }
 
-function onWindowKeydown(event: KeyboardEvent) {
-  if (
-    !show.value
-    || replacing.value
-    || event.key !== 'Enter'
-    || event.defaultPrevented
-    || event.repeat
-    || event.isComposing
-    || event.altKey
-    || event.ctrlKey
-    || event.metaKey
-    || event.shiftKey
-  ) return
+function isTypingTarget(target: EventTarget | null) {
+  const element = target instanceof Element ? target : null
+  if (!element) return false
+  if (element instanceof HTMLElement && element.isContentEditable) return true
+  return !!element.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')
+}
+
+/** 其它弹层或原生 showModal/3D 白模在上层时，不越层操作画布。 */
+function anotherModalIsOpen() {
+  const modals = Array.from(document.querySelectorAll('[aria-modal="true"]'))
+  if (modals.some(element => element !== dialogElement.value)) return true
+  return !!document.querySelector('dialog:modal, [data-testid="white-model-preview"]')
+}
+
+/** 撤销/恢复会替换实时对象，同步输入框并放弃未提交的旋转预览。 */
+function syncDialogAfterHistory() {
+  emit('rotate-preview', null)
+  rotateAngle.value = 45
+  rotateDirty.value = false
+  error.value = ''
+  const requested = requestedIds()
+  const remaining = requested.filter(id => store.objects.some(object => object.kind === 'furniture' && object.id === id))
+  if (!remaining.length || remaining.length !== requested.length) {
+    show.value = false
+    if (requested.length) emit('dismissed', requested)
+    return
+  }
+  // 批量改尺寸的宽深是用户目标值，不用首件覆盖；只让 displayItem 更新“当前占地”。
+  if (isSingle.value && liveItem.value) {
+    width.value = Math.round(liveItem.value.w)
+    depth.value = Math.round(liveItem.value.h)
+  }
+}
+
+function handleEnterKey(event: KeyboardEvent) {
+  if (replacing.value || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
   const target = event.target
   if (target instanceof Element) {
     if (target.closest('[data-testid="size-dialog-rotate-angle-form"]')) return
@@ -243,6 +307,30 @@ function onWindowKeydown(event: KeyboardEvent) {
   }
   event.preventDefault()
   apply()
+}
+
+function onWindowKeydown(event: KeyboardEvent) {
+  if (!show.value || event.defaultPrevented || event.isComposing) return
+  if (anotherModalIsOpen()) return
+  if (event.key === 'Enter') { handleEnterKey(event); return }
+  if (replacing.value || isTypingTarget(event.target)) return
+  if (event.key === 'Delete' || event.key === 'Backspace') {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
+    // Backspace 不能触发浏览器后退。
+    event.preventDefault()
+    deleteCurrent()
+    return
+  }
+  // 与 CanvasToolbar 一致：仅 Ctrl，不带 Meta/Alt/Shift；空历史不消费事件。
+  if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+  const key = event.key.toLowerCase()
+  if (key !== 'z' && key !== 'y') return
+  if (key === 'z' && !store.undoStack.length) return
+  if (key === 'y' && !store.redoStack.length) return
+  event.preventDefault()
+  if (key === 'z') store.undo()
+  else store.redo()
+  syncDialogAfterHistory()
 }
 
 function onBackdropClick() {
@@ -274,7 +362,7 @@ onBeforeUnmount(() => {
         :style="position ? { left: `${position.left}px`, top: `${position.top}px`, width: `${position.width}px` } : undefined"
       >
         <header class="flex items-center justify-between border-b border-line px-3 py-2">
-          <h2 class="text-[11px] font-bold">修改尺寸 · {{ item?.label || '家具' }}</h2>
+          <h2 class="text-[11px] font-bold">修改尺寸 · {{ displayItem?.label || '家具' }}</h2>
           <button aria-label="关闭" class="px-1 py-0.5 text-muted" @click="show = false">✕</button>
         </header>
         <form v-if="replacing" class="space-y-2 p-3" @submit.prevent="replaceCurrent" @keydown.esc.prevent.stop="cancelReplacement">
@@ -306,7 +394,7 @@ onBeforeUnmount(() => {
                 <input v-model.number="depth" type="number" min="10" step="50" data-size-dimension class="mt-1 w-full rounded-none border border-line bg-white px-2 py-1.5 text-[11px]">
               </label>
             </div>
-            <p class="mt-1.5 text-[10px] text-muted">当前占地 {{ Math.round(item?.w || 0) }}×{{ Math.round(item?.h || 0) }}mm</p>
+            <p class="mt-1.5 text-[10px] text-muted">当前占地 {{ Math.round(displayItem?.w || 0) }}×{{ Math.round(displayItem?.h || 0) }}mm</p>
             <button class="mt-2 w-full rounded-none bg-bronze py-1.5 text-[11px] font-semibold text-white" @click="apply">应用尺寸</button>
           </div>
           <div v-if="boundProduct" class="flex w-27 flex-none flex-col self-stretch max-[420px]:w-full max-[420px]:flex-row max-[420px]:items-center max-[420px]:gap-2" data-testid="size-dialog-product">

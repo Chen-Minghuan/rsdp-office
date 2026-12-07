@@ -152,14 +152,42 @@ try {
   await keyboardDeleteResponse
   assert.equal((await furniture()).some(item => item.id === 'DELETE-A'), false)
   assert.deepEqual((await state()).cart.map(item => item.id), ['CART-DELETE-B', 'CART-EXTRA'])
-  // 尺寸弹层打开时不响应快捷键撤销；关闭后恢复。
+  // 尺寸弹层打开时 Ctrl+Z / Ctrl+Y 直接操作画布历史；弹层保持打开并同步实时尺寸。
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.resizeFurniture('DELETE-B', 1400, 700)
+  })
+  const deleteBWidthIs = width => page.waitForFunction(expected => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.objects.find(item => item.id === 'DELETE-B')?.w === expected
+  }, width)
+  await deleteBWidthIs(1400)
   await page.getByTestId('office-design-canvas').locator('[data-id="DELETE-B"]').click({ button: 'right' })
   const shortcutSizeDialog = page.getByTestId('furniture-size-dialog')
   await shortcutSizeDialog.waitFor()
-  const beforeDialogUndo = (await state()).objects
+  const shortcutWidth = shortcutSizeDialog.getByLabel('宽度 mm')
+  const shortcutDepth = shortcutSizeDialog.getByLabel('深度 mm')
+  assert.equal(await shortcutWidth.inputValue(), '1400', '尺寸弹层显示当前宽度')
   await page.keyboard.press('Control+z')
-  assert.deepEqual((await state()).objects, beforeDialogUndo, '弹层打开时 Ctrl+Z 不撤销画布')
-  assert.equal((await furniture()).some(item => item.id === 'DELETE-A'), false, '弹层打开时历史不被消费')
+  await deleteBWidthIs(1200)
+  assert.equal(await shortcutSizeDialog.isVisible(), true, '弹层打开时 Ctrl+Z 撤销后保持打开')
+  assert.equal(await shortcutWidth.inputValue(), '1200', '撤销后宽度输入同步实时尺寸')
+  assert.equal(await shortcutDepth.inputValue(), '600', '撤销后深度输入同步实时尺寸')
+  await shortcutSizeDialog.getByText('当前占地 1200×600mm').waitFor()
+  await page.keyboard.press('Control+y')
+  await deleteBWidthIs(1400)
+  assert.equal(await shortcutSizeDialog.isVisible(), true, '弹层打开时 Ctrl+Y 恢复后保持打开')
+  assert.equal(await shortcutWidth.inputValue(), '1400', '恢复后宽度输入同步实时尺寸')
+  assert.equal(await shortcutDepth.inputValue(), '700', '恢复后深度输入同步实时尺寸')
+  await shortcutSizeDialog.getByText('当前占地 1400×700mm').waitFor()
+  // 再撤销一次，恢复后续原生弹窗用例需要的撤销栈起点。
+  await page.keyboard.press('Control+z')
+  await deleteBWidthIs(1200)
+  assert.equal(await shortcutWidth.inputValue(), '1200', '再次撤销后宽度输入同步')
+  assert.equal(await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.objects.some(item => item.id === 'DELETE-A')
+  }), false, '弹层内撤销只作用于尺寸历史')
   await shortcutSizeDialog.getByRole('dialog', { name: '修改尺寸' }).getByRole('button', { name: '关闭', exact: true }).click()
   await shortcutSizeDialog.waitFor({ state: 'detached' })
   // 原生收藏确认弹窗使用 showModal()，没有 aria-modal 属性。
@@ -379,6 +407,21 @@ try {
     await removedResponse
     assert.equal([...serverCartQuantities.keys()].some(id => id.includes('HISTORY-LINE')), false)
   }
+  // 尺寸弹层打开时 Backspace 删除当前模块并关闭弹层。
+  const finalDialogDeleteResponse = page.waitForResponse(response =>
+    response.request().method() === 'DELETE' && new URL(response.url()).pathname.includes('/cart/'))
+  await page.getByTestId('office-design-canvas').locator('[data-id="DELETE-A"]').click({ button: 'right' })
+  const finalSizeDialog = page.getByTestId('furniture-size-dialog')
+  await finalSizeDialog.waitFor()
+  await page.keyboard.press('Backspace')
+  await finalSizeDialog.waitFor({ state: 'detached' })
+  await finalDialogDeleteResponse
+  const deletedFromDialog = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return !store.objects.some(item => item.id === 'DELETE-A')
+  })
+  assert.equal(deletedFromDialog, true, '尺寸弹层打开时 Backspace 删除当前模块')
+  await page.getByRole('status').filter({ hasText: '已删除模块，可点击工具栏撤销恢复' }).waitFor()
   assert.deepEqual(errors, [])
   console.log('删除模块 UI 通过：按 cartLineId 删除对应行并保留额外行；共享行扣减、撤销、重做及延迟请求保持服务端数量一致；切楼层后请求仍发往原楼层；清空排版同步清理关联行；撤销恢复服务端行并更新关联 ID。全部 API 模拟。')
 } catch (failure) {
