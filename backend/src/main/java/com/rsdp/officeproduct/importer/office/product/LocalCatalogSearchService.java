@@ -33,7 +33,7 @@ public class LocalCatalogSearchService {
         if (text.length() > 120 || text.isEmpty() == (reference == null)) {
             throw new BusinessException("请选择文字描述或一张参考图，描述最多 120 字");
         }
-        boolean hasVectors = index.ready() && catalog.hasIndexedImages(principal.workspace());
+        boolean hasVectors = index.ready() && catalog.hasIndexedImages(principal.scope(), null);
         String vector = reference == null ? textVector(text, hasVectors) : imageVector(reference, hasVectors);
         String searchId = PREFIX + UUID.randomUUID();
         Instant now = Instant.now();
@@ -55,14 +55,14 @@ public class LocalCatalogSearchService {
             throw new BusinessException("本地商品搜款已失效，请重新提交描述或参考图");
         }
         if (!eligible) return List.of();
-        if (query.vector() == null) return catalog.rows(principal.workspace(), query.text(), category, color,
-            LocalProductModels.SHELF_ON, 0, 60);
-        return catalog.rankImages(principal.workspace(), query.text(), query.vector(), category, color);
+        if (query.vector() == null) return catalog.rows(principal.scope(), query.text(), category, color, 0, 60);
+        return catalog.rankImages(principal.scope(), query.text(), query.vector(), category, color);
     }
 
     public CandidateScores scoreEligibleStyles(OfficeUser user, List<String> references, String text, MultipartFile reference) {
         if (references.isEmpty()) return new CandidateScores(List.of(), false);
-        String workspace = principal(user).workspace();
+        String workspace = principal(user).scope().workspaceId();
+        if (workspace == null || workspace.isBlank()) throw new AccessDeniedException("款式推荐需要登录所属工作区");
         var ids = references.stream().filter(LocalProductReference::isLocal).map(LocalProductReference::productId).toList();
         if (ids.isEmpty()) return new CandidateScores(List.of(), false);
         boolean hasVectors = index.ready() && catalog.hasIndexedImages(workspace, ids);
@@ -105,12 +105,13 @@ public class LocalCatalogSearchService {
     }
 
     private Principal principal(OfficeUser user) {
-        if (user == null || user.getUserId() == null || user.getWorkspaceId() == null || user.getWorkspaceId().isBlank()) {
+        var scope = LocalCatalogReader.Scope.forUser(user);
+        if (user == null || user.getUserId() == null || !scope.canRead()) {
             throw new AccessDeniedException("本地商品搜索需要登录所属工作区");
         }
-        return new Principal(user.getUserId(), user.getWorkspaceId());
+        return new Principal(user.getUserId(), scope);
     }
 
     private record Query(Principal principal, String text, String vector, Instant expiresAt) {}
-    private record Principal(String user, String workspace) {}
+    private record Principal(String user, LocalCatalogReader.Scope scope) {}
 }

@@ -95,6 +95,8 @@ public class SchemaInitializer {
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261126_office_room_scheme_confirmed_slot.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261127_quotation_proposal_sources.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261204_office_product_shelf.sql"));
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261204_office_homepage.sql"));
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261204_office_homepage_case_order.sql"));
             connection.commit();
             log.info("项目信息表清理完成；设计工作区数据保留");
             log.info("用户认证表迁移完成");

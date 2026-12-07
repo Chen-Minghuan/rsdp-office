@@ -92,6 +92,10 @@ export interface LocalProductImportDetail {
   products: { id: string, name: string, revision: number }[]
 }
 
+export interface AdminLocalProductImportDetail extends LocalProductImportDetail {
+  deliveries: { batchId: string, state: string, reviewId?: string | null }[]
+}
+
 export interface LocalProductWorkbookIssue {
   row: number
   message: string
