@@ -204,6 +204,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 本轮模块尺寸推荐直接使用 `OfficeProductDto.widthMm/depthMm/heightMm` 的精确数值，旧厘米字段仅兼容显示。服务端读取已保存且全部家具已确认的指定空间/模块，分别比较旋转后的宽深，按两轴最小占比分档；查询及选择都核验当前修订以及商品和变体的在售状态。选择以现有 `office_canvas` JSON 记录 `productSelection`（真实 SKU/商品、尺寸、旋转、价格与清单行），同规格批量选择不改预留几何；工作区事务 advisory lock 与同事务清单/画布写入；锁替换和资料表清理见 [WORKSPACE-001](tasks/WORKSPACE-001-remove-project-info.md)。接口与验证边界见 [RECOMMEND-002](tasks/RECOMMEND-002-module-size-matching.md)。
 
+公共商品选品按 `rspuId` 与完整规格 ID 从当前授权目录实时核验，允许绑定推荐列表外的合格商品。旧请求仅提交规格 ID 时先在可见目录定位主档，随后仍执行同款覆盖、在售状态、尺寸、品类、售价及画布版本校验。详见 [CAT-013](tasks/CAT-013-catalog-selection-tray.md#2026-12-07-pr-63-公共商品自由选品)。
+
 款式排序先按当前已确认排版核验品类、尺寸和商品权限。获得的款式引用分别在工作区私有索引和 RSDP 目录索引中评分，文字和参考图分别比较同模型的余弦距离后融合全局名次。目录资料明确匹配偏好卡的规格优先。缺少向量或排序服务不可用时仍保留合格候选。服务端在返回前再次核验画布修订及空间方案，应用时复核规格和参考价。本地选品使用命名空间化的款式与规格引用，清单、方案及渲染按访问权限读取。详见 [RECOMMEND-004](tasks/RECOMMEND-004-style-preference-ranking.md)。
 
 品类匹配从已保存家具图例或旧实例名称推导需求。网关保留主库 `categoryPath` 及规格名，目录同步时为分类和名称都模糊的商品补读详情中的 `sixDimTags`。尺寸适配后按品类证据和宽深贴合度计算 `relevanceScore`，`matchReason` 返回依据，旧 `fitRatio` 和 `tier` 继续表示尺寸。推荐和应用共用匹配逻辑，无品类相关性或有明显冲突的商品不会进入候选。

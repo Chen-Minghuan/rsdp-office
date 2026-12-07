@@ -358,6 +358,7 @@ public class OfficeService {
     }
 
     public OfficeProductDto currentProductVariant(String rspuId, String variantId) {
+        if (!StringUtils.hasText(rspuId) || !StringUtils.hasText(variantId)) return null;
         if (LocalProductReference.isLocal(rspuId)) return localCatalog.variant(rspuId, variantId);
         if (LocalProductReference.isLocal(variantId)) return null;
         links.requirePublicProduct(rspuId);

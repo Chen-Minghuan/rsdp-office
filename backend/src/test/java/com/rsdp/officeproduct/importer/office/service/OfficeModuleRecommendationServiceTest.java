@@ -8,6 +8,7 @@ import com.rsdp.officeproduct.importer.office.mapper.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import java.math.BigDecimal;
 import java.util.*;
@@ -77,7 +78,7 @@ class OfficeModuleRecommendationServiceTest {
         var candidate = sku("OFFICE-LOCAL-L1", "1150", "600");
         candidate.setRspuId("OFFICE-LOCAL-P1");
         candidate.setVariantId("L1");
-        var input = request(); input.setProductId(candidate.getId());
+        var input = request(); input.setRspuId(null); input.setProductId(candidate.getId());
         when(office.listOfficeProducts()).thenReturn(List.of(candidate));
         assertThrows(BusinessException.class, () -> service.select("P", input));
         verifyNoInteractions(carts);
@@ -116,6 +117,7 @@ class OfficeModuleRecommendationServiceTest {
         when(office.listOfficeProducts()).thenReturn(List.of(local, wrongCategory, oversize));
         var request = request();
         request.setProductId(local.getId());
+        request.setRspuId(local.getRspuId());
         assertEquals(List.of(local), service.recommend("P", request).getCandidates().stream().map(item -> item.getProduct()).toList());
 
         when(office.currentLocalProductVariant(local.getId())).thenReturn(local);
@@ -208,17 +210,72 @@ class OfficeModuleRecommendationServiceTest {
     }
 
     @Test void selectionDoesNotRequireARecommendedCandidate() {
-        when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600"));
-        when(office.saveCanvas(any())).thenAnswer(call -> {
-            SaveCanvasRequest save = call.getArgument(0);
-            var next = new CanvasDto(); next.setObjects(save.getObjects()); next.setRevision(save.getRevision()); return next;
-        });
+        var input = request();
+        input.setProductId("UNLISTED");
+        when(office.currentProductVariant("MASTER", "UNLISTED")).thenReturn(sku("UNLISTED", "1200", "600"));
 
-        var response = service.select("P", request());
+        var response = service.select("P", input);
 
-        assertEquals("FIT", response.getCartItems().getFirst().getProductId());
+        assertEquals("UNLISTED", response.getCartItems().getFirst().getProductId());
         verify(office, never()).listOfficeProducts();
         verify(carts).insert(any(OfficeCart.class));
+    }
+
+    @Test void legacySelectionResolvesPublicVariantAndRechecksItsCurrentAvailability() {
+        var input = request();
+        input.setRspuId(null);
+        when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600")).thenReturn(null);
+
+        assertEquals("FIT", service.select("P", input).getCartItems().getFirst().getProductId());
+        assertThrows(BusinessException.class, () -> service.select("P", input));
+
+        verify(office, times(2)).listOfficeProducts();
+        verify(office, times(2)).currentProductVariant("MASTER", "FIT");
+        verify(carts, times(1)).insert(any(OfficeCart.class));
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" "})
+    void rejectsMissingVariantAsBusinessErrorBeforeCatalogLookup(String variantId) {
+        var input = request();
+        input.setProductId(variantId);
+
+        assertEquals(400, assertThrows(BusinessException.class, () -> service.select("P", input)).getCode());
+        verify(office, never()).listOfficeProducts();
+        verify(office, never()).currentProductVariant(any(), any());
+        verifyNoInteractions(carts);
+    }
+
+    @Test void rejectsBlankPublicMasterIdWithoutUsingLegacyFallback() {
+        var input = request();
+        input.setRspuId(" ");
+
+        assertEquals(400, assertThrows(BusinessException.class, () -> service.select("P", input)).getCode());
+        verify(office, never()).listOfficeProducts();
+        verify(office, never()).currentProductVariant(any(), any());
+        verifyNoInteractions(carts);
+    }
+
+    @Test void rejectsUnqualifiedVariantForLocalMaster() {
+        var input = request();
+        input.setRspuId("OFFICE-LOCAL-P1");
+
+        assertThrows(BusinessException.class, () -> service.select("P", input));
+        verify(office, never()).currentProductVariant(any(), any());
+        verifyNoInteractions(carts);
+    }
+
+    @Test void rejectsLocalVariantFromAnotherMaster() {
+        var local = sku("OFFICE-LOCAL-L1", "1200", "600");
+        local.setRspuId("OFFICE-LOCAL-P1");
+        var input = request();
+        input.setProductId(local.getId());
+        input.setRspuId("OFFICE-LOCAL-P2");
+        when(office.currentLocalProductVariant(local.getId())).thenReturn(local);
+
+        assertThrows(BusinessException.class, () -> service.select("P", input));
+        verifyNoInteractions(carts);
     }
 
     @Test void appliesBundleOnlyWhenAllRequestedVariantsFitWithoutOverwritingAnExistingSelection() {
