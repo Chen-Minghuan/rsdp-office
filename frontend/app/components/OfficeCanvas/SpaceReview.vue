@@ -111,6 +111,10 @@ const sketchPreview = computed(() => {
 const calibrated = computed(() => scene.value.workingCoordinateSystem === 'WORLD_MM')
 /** 画布采点期间（逐点描、重描、校准、合并剔除）收起浮层，避免遮挡画布点击。 */
 const pointCollecting = computed(() => !!tracing.value || !!sketching.value || calibrating.value || tool.value === 'merge' || tool.value === 'subtract')
+// 轮廓拖动保留开始时的草稿，提交或取消后方可操作历史。
+const historyBlocked = computed(() => !!drag.value || !!tracing.value || !!sketching.value)
+const undoDisabled = computed(() => historyBlocked.value || !store.undoStack.length)
+const redoDisabled = computed(() => historyBlocked.value || !store.redoStack.length)
 watch(pointCollecting, collecting => { if (collecting) layerMenuOpen.value = false })
 // Screen position of the inline length form: midpoint of the picked edge, clamped into the viewport.
 const calibrationInputAnchor = computed(() => {
@@ -595,6 +599,26 @@ function insertVertex(zoneId: string, index: number) {
 }
 function traceKey(event: KeyboardEvent) {
   shiftPressed.value = event.shiftKey
+  // 模板等弹层打开时不响应画布快捷键，避免在弹层内撤销或删除底层空间。
+  if (document.querySelector('[aria-modal="true"], dialog:modal')) return
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
+    if (event.defaultPrevented) return
+    const target = event.target instanceof HTMLElement ? event.target : null
+    if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
+    if (undoDisabled.value) return
+    event.preventDefault()
+    undoEdit()
+    return
+  }
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'y') {
+    if (event.defaultPrevented) return
+    const target = event.target instanceof HTMLElement ? event.target : null
+    if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
+    if (redoDisabled.value) return
+    event.preventDefault()
+    redoEdit()
+    return
+  }
   if (event.key === 'Escape' && tracing.value) { event.preventDefault(); cancelTrace() }
   if (event.key === 'Escape' && sketching.value) { event.preventDefault(); cancelSketch() }
   // 逐点描 ≥3 点可按 Enter 保存（输入框聚焦时不拦截）
@@ -764,9 +788,9 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
             </template>
           </div>
           <div class="review-zoom">
-            <div class="review-history" :inert="!!tracing || !!sketching">
-              <button :disabled="!store.undoStack.length || !!tracing || !!sketching" @click="undoEdit()"><AppIcon name="undo" size="3.5" /> 撤销</button>
-              <button :disabled="!store.redoStack.length || !!tracing || !!sketching" title="恢复上一次撤销的编辑" @click="redoEdit()"><AppIcon name="redo" size="3.5" /> 恢复</button>
+            <div class="review-history" :inert="historyBlocked">
+              <button :disabled="undoDisabled" title="Ctrl+Z 撤销" @click="undoEdit()"><AppIcon name="undo" size="3.5" /> 撤销</button>
+              <button :disabled="redoDisabled" title="Ctrl+Y 恢复" @click="redoEdit()"><AppIcon name="redo" size="3.5" /> 恢复</button>
             </div>
             <div class="review-zoom-controls">
               <i></i>

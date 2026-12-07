@@ -105,6 +105,16 @@ try {
   await page.getByTestId('functional-category-workstation').click()
   const initial = await state()
   assert.equal(initial.objects.find(item => item.id === 'DELETE-A').productSelection?.cartLineId, 'CART-DELETE-A')
+  assert.equal(await page.getByRole('button', { name: '撤销', exact: true }).isDisabled(), true, '无历史时撤销按钮禁用')
+  assert.equal(await page.getByRole('button', { name: '撤销', exact: true }).getAttribute('title'), 'Ctrl+Z 撤销', '撤销按钮提示 Ctrl+Z')
+  const beforeShortcutUndo = (await state()).objects
+  await page.keyboard.press('Control+z')
+  assert.deepEqual((await state()).objects, beforeShortcutUndo, '无历史时 Ctrl+Z 不改动画布')
+  assert.equal(await page.getByRole('button', { name: '恢复', exact: true }).isDisabled(), true, '无历史时恢复按钮禁用')
+  assert.equal(await page.getByRole('button', { name: '恢复', exact: true }).getAttribute('title'), 'Ctrl+Y 恢复', '恢复按钮提示 Ctrl+Y')
+  const beforeShortcutRedo = (await state()).objects
+  await page.keyboard.press('Control+y')
+  assert.deepEqual((await state()).objects, beforeShortcutRedo, '无历史时 Ctrl+Y 不改动画布')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.$onAction(({ name, args }) => { if (name === 'deleteFurnitureGroup') window.deleteFurnitureArgs = JSON.parse(JSON.stringify(args)) })
@@ -142,11 +152,90 @@ try {
   await keyboardDeleteResponse
   assert.equal((await furniture()).some(item => item.id === 'DELETE-A'), false)
   assert.deepEqual((await state()).cart.map(item => item.id), ['CART-DELETE-B', 'CART-EXTRA'])
+  // 尺寸弹层打开时不响应快捷键撤销；关闭后恢复。
+  await page.getByTestId('office-design-canvas').locator('[data-id="DELETE-B"]').click({ button: 'right' })
+  const shortcutSizeDialog = page.getByTestId('furniture-size-dialog')
+  await shortcutSizeDialog.waitFor()
+  const beforeDialogUndo = (await state()).objects
+  await page.keyboard.press('Control+z')
+  assert.deepEqual((await state()).objects, beforeDialogUndo, '弹层打开时 Ctrl+Z 不撤销画布')
+  assert.equal((await furniture()).some(item => item.id === 'DELETE-A'), false, '弹层打开时历史不被消费')
+  await shortcutSizeDialog.getByRole('dialog', { name: '修改尺寸' }).getByRole('button', { name: '关闭', exact: true }).click()
+  await shortcutSizeDialog.waitFor({ state: 'detached' })
+  // 原生收藏确认弹窗使用 showModal()，没有 aria-modal 属性。
+  const nativeDialogId = 'native-history-test-dialog'
+  await page.evaluate(id => {
+    const dialog = document.createElement('dialog')
+    dialog.id = id
+    const close = document.createElement('button')
+    close.textContent = '关闭此弹窗'
+    close.addEventListener('click', () => dialog.remove())
+    dialog.append(close)
+    document.body.append(dialog)
+    dialog.showModal()
+  }, nativeDialogId)
+  const beforeNativeUndo = await state()
+  await page.keyboard.press('Control+z')
+  const afterNativeUndo = await state()
+  assert.deepEqual(afterNativeUndo.undoStack, beforeNativeUndo.undoStack, '原生模态弹窗不消费撤销历史')
+  assert.deepEqual(afterNativeUndo.objects, beforeNativeUndo.objects, '原生模态弹窗不撤销底层对象')
+  await page.locator(`#${nativeDialogId}:modal`).getByRole('button').click()
   const keyboardRestoreResponse = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/cart'))
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.keyboard.press('Control+z')
   await keyboardRestoreResponse
   const keyboardRestoredA = (await state()).objects.find(item => item.id === 'DELETE-A')
   assert.equal(keyboardRestoredA.productSelection.cartLineId, 'RESTORED-RESTORED-CART-DELETE-A')
+  const beforeShiftShortcut = (await state()).objects
+  await page.keyboard.press('Control+Shift+z')
+  assert.deepEqual((await state()).objects, beforeShiftShortcut, 'Ctrl+Shift+Z 不触发页面撤销')
+  // 拖动对象期间撤销/恢复按钮禁用，Ctrl+Z/Ctrl+Y 不响应也不消费历史；松手后恢复。
+  const designCanvas = page.getByTestId('office-design-canvas')
+  const undoButton = page.getByRole('button', { name: '撤销', exact: true })
+  const redoButton = page.getByRole('button', { name: '恢复', exact: true })
+  // 方案保存等忙碌态会用 inert 包住工具栏；窗口级快捷键也要同样停用。此处直接模拟该容器。
+  assert.equal(await redoButton.isDisabled(), false, 'inert 守卫前置：恢复历史非空')
+  const beforeInertRedo = await state()
+  const inertContainerReady = await undoButton.evaluate(button => {
+    const container = button.closest('.flex-1.min-h-0')
+    container?.setAttribute('inert', '')
+    return !!container
+  })
+  assert.ok(inertContainerReady, '找到忙碌态容器')
+  await page.keyboard.press('Control+y')
+  const afterInertRedo = await state()
+  assert.deepEqual(afterInertRedo.objects, beforeInertRedo.objects, 'inert 忙碌态下 Ctrl+Y 不恢复画布')
+  assert.deepEqual(afterInertRedo.redoStack, beforeInertRedo.redoStack, 'inert 忙碌态下 Ctrl+Y 不消费恢复历史')
+  await undoButton.evaluate(button => button.closest('.flex-1.min-h-0')?.removeAttribute('inert'))
+  const dragTarget = designCanvas.locator('[data-id="DELETE-A"]')
+  /** 按住家具拖到一半不松手，返回拖动起点；调用方负责 mouse.up。 */
+  const beginDrag = async (dx, dy) => {
+    const box = await dragTarget.boundingBox()
+    const x = box.x + box.width / 2, y = box.y + box.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + dx, y + dy, { steps: 5 })
+  }
+  await beginDrag(30, 20)
+  await page.mouse.up()
+  await beginDrag(30, 20)
+  await page.mouse.up()
+  await page.keyboard.press('Control+z')
+  assert.equal(await undoButton.isDisabled(), false, '拖动前撤销按钮可用')
+  assert.equal(await redoButton.isDisabled(), false, '拖动前恢复按钮可用')
+  await beginDrag(30, 20)
+  assert.equal(await undoButton.isDisabled(), true, '拖动中撤销按钮禁用')
+  assert.equal(await redoButton.isDisabled(), true, '拖动中恢复按钮禁用')
+  const duringDrag = await state()
+  await page.keyboard.press('Control+z')
+  const afterDragUndoKey = await state()
+  assert.deepEqual(afterDragUndoKey.objects, duringDrag.objects, '拖动中 Ctrl+Z 不撤销画布')
+  assert.deepEqual(afterDragUndoKey.undoStack, duringDrag.undoStack, '拖动中 Ctrl+Z 不消费撤销历史')
+  await page.keyboard.press('Control+y')
+  const afterDragRedoKey = await state()
+  assert.deepEqual(afterDragRedoKey.objects, duringDrag.objects, '拖动中 Ctrl+Y 不恢复画布')
+  assert.deepEqual(afterDragRedoKey.redoStack, duringDrag.redoStack, '拖动中 Ctrl+Y 不消费恢复历史')
+  await page.mouse.up()
+  assert.equal(await undoButton.isDisabled(), false, '松手提交后撤销按钮恢复可用')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const item = store.objects.find(object => object.kind === 'furniture' && object.id === 'DELETE-B')
@@ -187,11 +276,11 @@ try {
   assert.equal((await state()).cart.find(item => item.id === 'CART-SHARED').qty, 2)
   assert.equal(serverCartQuantities.get('CART-SHARED'), 2, '撤销共享行扣减必须恢复服务端数量')
   const sharedRedoResponse = sharedQtyResponse(1)
-  await page.getByRole('button', { name: '恢复', exact: true }).click()
+  await page.keyboard.press('Control+y')
   await sharedRedoResponse
   assert.equal((await furniture()).some(item => item.id === 'SHARED-A'), false)
   assert.equal((await state()).cart.find(item => item.id === 'CART-SHARED').qty, 1)
-  assert.equal(serverCartQuantities.get('CART-SHARED'), 1, '重做共享行扣减必须同步服务端数量')
+  assert.equal(serverCartQuantities.get('CART-SHARED'), 1, '⌃Y 重做共享行扣减必须同步服务端数量')
   // 较早请求返回时，不能把连续撤销/重做后的最新本地数量覆盖掉。
   let releaseSharedUpdate
   holdSharedUpdate = new Promise(resolve => { releaseSharedUpdate = resolve })
