@@ -17,6 +17,7 @@ import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
 import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
 import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
+import type { SchemeProductTarget } from '~/types/productScheme'
 import { layoutRegionRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
 import { facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, isOutletKind, scaleOutletRectMm } from '~/utils/spatial/facilities'
 import type { LayoutChannel, LayoutExclusion, LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
@@ -35,8 +36,19 @@ const props = defineProps<{
   showOriginal: boolean
   updatingScheme?: boolean
   sizeRotationPreview?: { id: string; angle: number } | null
+  productMatchActive?: boolean
+  productMatchTargets?: SchemeProductTarget[]
+  productMatchSelectedIds?: string[]
 }>()
-const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; panChange: [active: boolean] }>()
+const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; panChange: [active: boolean]; dragChange: [active: boolean]; productMatchCancel: []; viewport: [viewport: { width: number; height: number }] }>()
+const productMatchById = computed(() => new Map((props.productMatchTargets || []).map(item => [item.moduleId, item])))
+function productMatchState(id: string) {
+  if (!props.productMatchActive) return ''
+  const target = productMatchById.value.get(id)
+  if (props.productMatchSelectedIds?.includes(id)) return target?.compatible ? 'selected' : 'unavailable'
+  if (props.productMatchSelectedIds?.length) return 'muted'
+  return target?.compatible && target.waiting ? 'match' : 'muted'
+}
 const layoutPreview = defineModel<LayoutPreview | null>('layoutPreview', { default: null })
 const activePreview = computed(() => layoutPreview.value?.zoneId === store.designZoneId ? layoutPreview.value : null)
 const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEditing', { default: null })
@@ -52,6 +64,7 @@ const DEFAULT_H = 960
 const WORLD_PADDING = 240
 
 const canvasWindow = ref<HTMLDivElement | null>(null)
+const canvasHeight = ref(0)
 const board = ref<HTMLDivElement | null>(null)
 const drawPreview = ref<HTMLDivElement | null>(null)
 const { spacePanHeld, onCanvasEnter, onCanvasLeave, holdSpace, takeSpacePan, releaseSpace, clearSpacePan } = useCanvasSpacePan()
@@ -664,6 +677,9 @@ const drag = ref<DragState | null>(null)
 /** 非“拖动”工具下由中键或空格触发的临时平移，通知工具栏同步高亮（与空间核对页 pan-change 语义一致）。 */
 const temporaryPanning = computed(() => tool.value !== 'pan' && drag.value?.mode === 'pan')
 watch(temporaryPanning, active => emit('panChange', active))
+/** 拖动对象（纯平移除外）期间撤销/恢复会替换拖动中的对象引用，通知工具栏禁用历史操作。 */
+const objectDragging = computed(() => !!drag.value && drag.value.mode !== 'pan')
+watch(objectDragging, active => emit('dragChange', active))
 const selectedFurniture = computed(() => furniture.value.find(item => item.id === selectedId.value) || null)
 const selectedFurnitureIds = defineModel<string[]>('selectedFurnitureIds', { default: () => [] })
 const selectedChannelId = ref<string | null>(null)
@@ -1384,6 +1400,11 @@ function onPointerDown(e: PointerEvent) {
       const id = hit.dataset.id!
       const o = store.objects.find((x) => x.id === id)!
       if (o.kind === 'furniture' && mode.value === 'design') {
+        if (props.productMatchActive) {
+          selectedFurnitureIds.value = [id]
+          selectedId.value = id
+          return
+        }
         if (e.shiftKey || e.ctrlKey || e.metaKey) {
           selectedFurnitureIds.value = selectedFurnitureIds.value.includes(id)
             ? selectedFurnitureIds.value.filter(item => item !== id)
@@ -1414,6 +1435,7 @@ function onPointerDown(e: PointerEvent) {
     selectedId.value = null
     moveProblem.value = ''
     if (!e.shiftKey && !e.ctrlKey && !e.metaKey) selectedFurnitureIds.value = []
+    if (props.productMatchActive) return
     if (mode.value === 'design') {
       drag.value = { mode: 'marquee', x: p.x, y: p.y, lastX: p.x, lastY: p.y, moved: false }
       canvasWindow.value.setPointerCapture(e.pointerId)
@@ -1898,6 +1920,11 @@ function onKeydown(e: KeyboardEvent) {
   if (props.updatingScheme || document.querySelector('[aria-modal="true"]')) return
   const active = document.activeElement as HTMLElement
   const typing = active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || active.isContentEditable)
+  if (e.key === 'Escape' && props.productMatchActive) {
+    e.preventDefault()
+    emit('productMatchCancel')
+    return
+  }
   if (channelPlacing.value && e.key === 'Escape') {
     e.preventDefault()
     store.cancelChannelPlacement()
@@ -1963,15 +1990,21 @@ function onKeydown(e: KeyboardEvent) {
   if (t) chooseTool(t)
 }
 
+function reportViewport() {
+  const viewport = canvasWindow.value
+  if (viewport) emit('viewport', { width: viewport.clientWidth, height: viewport.clientHeight })
+}
 let resizeObserver: ResizeObserver | undefined
 onMounted(() => {
   resizeObserver = new ResizeObserver(() => {
+    reportViewport()
     if (mode.value === 'design') fitBoard()
   })
   if (canvasWindow.value) resizeObserver.observe(canvasWindow.value)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('blur', onWindowBlur)
   nextTick(() => {
+    reportViewport()
     fitBoard()
   })
 })
@@ -2060,7 +2093,7 @@ function furnitureProduct(o: FurnitureObject) {
     ref="canvasWindow"
     tabindex="-1"
     data-testid="office-design-canvas"
-    class="relative flex-1 overflow-hidden bg-[#faf9f7] touch-none"
+    class="relative min-h-0 flex-1 overflow-hidden bg-[#faf9f7] touch-none"
     :class="drag?.mode === 'pan' ? 'cursor-grabbing' : tool === 'pan' || spacePanHeld ? 'cursor-grab' : 'cursor-crosshair'"
     style="background-image: radial-gradient(var(--workspace-grid-dot) 1px, transparent 1px); background-size: 18px 18px;"
     @wheel.prevent="onWheel"
@@ -2502,13 +2535,17 @@ function furnitureProduct(o: FurnitureObject) {
           v-for="f in displayedFurniture"
           :key="f.id"
           :data-id="f.id"
+          :data-product-match="productMatchState(f.id) || undefined"
           :data-overlap="overlappingIds.has(f.id) || undefined"
           :data-overlap-focused="focusedOverlapIds.has(f.id) || undefined"
-          class="board-element pointer-events-auto absolute cursor-move select-none"
-          :title="`${f.label || furnitureProduct(f)?.name || '家具'} · ${Math.round(f.w)} × ${Math.round(f.h)} mm`"
+          class="board-element pointer-events-auto absolute select-none"
+          :title="`${f.label || furnitureProduct(f)?.name || '家具'} · ${Math.round(f.w)} × ${Math.round(f.h)} mm${productMatchState(f.id) === 'unavailable' ? ' · ' + productMatchById.get(f.id)?.reason : ''}`"
           :class="[
-            selectedFurnitureIds.includes(f.id) ? 'ring-[3px] ring-accent/30 z-10' : '',
-            mode === 'overview' ? 'opacity-50' : 'opacity-100',
+            productMatchActive ? 'cursor-pointer' : 'cursor-move',
+            selectedFurnitureIds.includes(f.id) && !productMatchActive ? 'ring-[3px] ring-accent/30 z-10' : '',
+            productMatchState(f.id) === 'match' || productMatchState(f.id) === 'selected' ? 'ring-[3px] ring-[#36836b] bg-[#eef7f2]/40 z-10' : '',
+            productMatchState(f.id) === 'unavailable' ? 'ring-[3px] ring-[#9a642c] bg-[#fbf5ec]/50 z-10' : '',
+            productMatchActive ? productMatchState(f.id) === 'muted' ? 'opacity-30' : 'opacity-100' : mode === 'overview' ? 'opacity-50' : 'opacity-100',
           ]"
           :style="{ ...furnitureStyle(dragFurnitureItem(f)), outline: overlapOutline(f.id) || (drag?.mode === 'furniture' && drag.ids?.includes(f.id) && moveProblem ? `${2 / store.zoom}px dashed #c45c4c` : undefined) }"
           @pointerdown.stop="onPointerDown"
@@ -2594,7 +2631,7 @@ function furnitureProduct(o: FurnitureObject) {
         </div>
         <div v-if="(selectedFurnitureItems.length || selectedReference) && !placing && !activeReference?.placement" class="pointer-events-auto ml-auto flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-line bg-white/95 px-2 py-1.5 shadow-sm" @pointerdown.stop>
           <span class="max-w-28 truncate text-xs">{{ selectedReference?.label || (selectedFurnitureItems.length === 1 ? (selectedFurniture?.label || '已选家具模块') : `已选 ${selectedFurnitureItems.length} 件模块`) }}</span>
-          <button class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="旋转 90°（空格）" data-testid="rotate-selection" @click.stop="rotateSelection">旋转 90°</button>
+          <button class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="旋转 90°（空格）" data-testid="rotate-selection" @click.stop="rotateSelection">旋转 90°<span class="ml-0.5 text-[10px] text-muted">（空格）</span></button>
           <form v-if="!selectedReference" class="flex flex-none items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
             旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="家具旋转角度（度，顺时针为正）" class="w-14 rounded border border-line px-1 py-0.5 text-xs" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotateSelection(true)" @keydown.esc.prevent="discardRotatePreview" @blur="commitRotateSelection()"><span>°</span>
           </form>

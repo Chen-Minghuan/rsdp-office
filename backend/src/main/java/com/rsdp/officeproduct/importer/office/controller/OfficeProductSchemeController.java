@@ -47,6 +47,18 @@ public class OfficeProductSchemeController {
         return Result.ok(recommendations.applyRoomProducts(floorId, apply));
     }
 
+    @PostMapping("/floors/{floorId}/room-scheme/preview-products")
+    public Result<OfficeSchemeDtos.Preview> preview(@PathVariable String floorId, @RequestBody OfficeProductBundleDtos.Apply apply) {
+        access.requireFloorPermission(floorId, OfficeProjectPermission.EDIT);
+        return Result.ok(recommendations.previewRoomProducts(floorId, apply));
+    }
+
+    @PostMapping("/floors/{floorId}/room-scheme/preview-targets")
+    public Result<OfficeSchemeDtos.TargetPreview> previewTargets(@PathVariable String floorId, @RequestBody OfficeSchemeDtos.TargetPreviewRequest request) {
+        access.requireFloorPermission(floorId, OfficeProjectPermission.EDIT);
+        return Result.ok(recommendations.previewProductTargets(floorId, request));
+    }
+
     @GetMapping("/floors/{floorId}/room-scheme/slots")
     public Result<OfficeSchemeDtos.Slots> slots(@PathVariable String floorId, @RequestParam String zoneId) {
         access.requireFloorAccess(floorId);

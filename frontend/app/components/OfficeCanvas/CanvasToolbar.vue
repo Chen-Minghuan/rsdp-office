@@ -9,7 +9,7 @@ import CanvasLayerMenu from './CanvasLayerMenu.vue'
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
-const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; hasDrawingUnderlay: boolean }>()
+const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
 const tool = defineModel<string>('tool', { default: 'select' })
@@ -54,6 +54,36 @@ const emit = defineEmits<{
   whiteModel: []
   rotate: [degrees: number]
 }>()
+const rootElement = ref<HTMLElement | null>(null)
+/** 拖动对象期间历史快照与拖动中的引用不一致；按钮与 Ctrl+Z/Ctrl+Y 共用此禁用条件。 */
+const historyBlocked = computed(() => !!props.objectDragging)
+
+/** 撤销/恢复快捷键：与工具栏按钮同条件；对应历史为空（按钮禁用）时不响应。 */
+function onHistoryShortcut(event: KeyboardEvent) {
+  if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+  const key = event.key.toLowerCase()
+  if (key !== 'z' && key !== 'y') return
+  if (event.defaultPrevented) return
+  const target = event.target instanceof HTMLElement ? event.target : null
+  if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
+  // 弹层打开时不操作底层画布；3D 白模弹层无 aria-modal，单独守卫。
+  if (document.querySelector('[aria-modal="true"], dialog:modal, [data-testid="white-model-preview"]')) return
+  // 方案保存等忙碌态用 inert 禁用工具栏按钮，窗口级快捷键也要同样停用。
+  if (rootElement.value?.closest('[inert]')) return
+  // 拖动中不响应撤销/恢复，与按钮禁用保持一致；不拦截事件本身。
+  if (historyBlocked.value) return
+  if (key === 'z') {
+    if (!store.undoStack.length) return
+    event.preventDefault()
+    emit('undo')
+  } else {
+    if (!store.redoStack.length) return
+    event.preventDefault()
+    emit('redo')
+  }
+}
+onMounted(() => window.addEventListener('keydown', onHistoryShortcut))
+onBeforeUnmount(() => window.removeEventListener('keydown', onHistoryShortcut))
 
 /** 临时平移（中键/空格）期间高亮“拖动”，并抑制原工具高亮，与空间核对页一致。 */
 function toolActive(key: string) {
@@ -78,6 +108,10 @@ const layersOpen = computed({
 const selectionHelpDismissed = ref(false)
 /** 楼层参考图列表：数据来自项目总览页上传的楼层参考图，随工作区缓存联动。 */
 const floorReferenceImages = computed(() => workspace.currentFloor?.referenceImages ?? [])
+const floorReferenceMaxHeight = computed(() => {
+  const height = props.canvasHeight || 0
+  return Number.isFinite(height) && height > 0 ? `${Math.floor(height)}px` : undefined
+})
 /** 弹出层互斥：同一时间只展开一个工具面板。 */
 function togglePopover(which: ToolbarPopover) {
   openPopover.value = openPopover.value === which ? null : which
@@ -103,8 +137,8 @@ const facilityTools: Array<{ kind: SpatialFacilityKind; label: string; hint: str
   { kind: 'FIRE_FACILITY', label: '消防设施', hint: '拖出占地矩形' },
   { kind: 'ELECTRICAL_BOX', label: '电箱', hint: '拖出占地矩形' },
   { kind: 'SKIRTING', label: '踢脚线', hint: '沿墙拖出踢脚线，自动贴墙' },
-  { kind: 'POWER_OUTLET', label: '电源', hint: '拖出标记色块，拖角点等比缩放（50–600mm）' },
-  { kind: 'DATA_OUTLET', label: '弱电', hint: '拖出标记色块，拖角点等比缩放（50–600mm）' },
+  { kind: 'POWER_OUTLET', label: '电源', hint: '拖出标记色块' },
+  { kind: 'DATA_OUTLET', label: '弱电', hint: '拖出标记色块' },
 ]
 const expandedChannelId = ref<string | null>(null)
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
@@ -151,7 +185,7 @@ function removeChannel(id: string) {
 </script>
 
 <template>
-  <div class="relative flex min-h-14 flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-white px-2.5 py-1">
+  <div ref="rootElement" class="relative flex min-h-14 flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-white px-2.5 py-1">
     <button type="button"
       class="flex flex-none flex-col items-center gap-0.5 rounded-none px-2.5 py-1.5 text-[10px] transition"
       :class="openPopover === 'floorReferences' ? 'bg-accent-tint text-accent-ink' : 'text-muted hover:bg-bg'"
@@ -201,14 +235,14 @@ function removeChannel(id: string) {
       <template v-if="mode === 'design'">
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': showDimensions }"
           :aria-pressed="showDimensions" aria-label="尺寸标注" @click="showDimensions = !showDimensions">尺寸</button>
-        <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
+        <button v-if="!props.previewInFooter" class="px-2 py-1.5 rounded-none text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="旋转场景视图" title="顺时针旋转视图 90°，不改变排版" @click="emit('rotate', 90)">↻ {{ props.viewRotation || 0 }}°</button>
         <button v-if="props.viewRotation" class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="复位场景视图" @click="emit('rotate', -props.viewRotation)">复位</button>
       </template>
-      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="撤销" title="撤销" :disabled="!store.undoStack.length" @click="emit('undo')">
+      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="撤销" title="Ctrl+Z 撤销" :disabled="!store.undoStack.length || historyBlocked" @click="emit('undo')">
         <AppIcon name="undo" size="4" />
       </button>
-      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="恢复" title="恢复上一次撤销的编辑" :disabled="!store.redoStack.length" @click="emit('redo')">
+      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="恢复" title="Ctrl+Y 恢复" :disabled="!store.redoStack.length || historyBlocked" @click="emit('redo')">
         <AppIcon name="redo" size="4" />
       </button>
       <div class="flex flex-none items-center gap-1">
@@ -218,11 +252,13 @@ function removeChannel(id: string) {
           v-model:show-outline="showOutline" v-model:show-original="showOriginal" />
       </div>
     </div>
-    <div v-if="openPopover === 'floorReferences'" class="absolute left-0 top-full z-30 w-64 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="floor-reference-popover" @click.stop>
-      <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>
-      <div v-if="floorReferenceImages.length" class="grid max-h-72 grid-cols-2 gap-2 overflow-y-auto">
+    <div v-if="openPopover === 'floorReferences'" class="absolute left-0 top-full z-30 flex max-h-72 w-64 flex-col overflow-hidden border border-line bg-white p-2 text-[11px] text-[#5f5b56]" :style="{ maxHeight: floorReferenceMaxHeight }" data-testid="floor-reference-popover" @click.stop>
+      <strong class="block flex-none px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>
+      <div v-if="floorReferenceImages.length" class="grid min-h-0 grid-cols-1 gap-2 overflow-y-auto" data-testid="floor-reference-list">
         <a v-for="image in floorReferenceImages" :key="image.url" :href="sameOriginAssetUrl(image.url)" target="_blank" rel="noopener noreferrer" class="grid gap-1 hover:underline">
-          <img :src="sameOriginAssetUrl(image.url)" :alt="image.name || '楼层参考图'" loading="lazy" class="aspect-[1.4] w-full border border-line bg-bg object-cover">
+          <div class="relative aspect-[1.4] w-full border border-line bg-bg">
+            <ProductImagePreview :src="image.url" :alt="image.name || '楼层参考图'" size="small" />
+          </div>
           <span class="truncate">{{ image.name || '参考图' }}</span>
         </a>
       </div>
@@ -242,10 +278,10 @@ function removeChannel(id: string) {
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="region-tool-poly" @click="startRegionTool('poly')">多边形布置区</button>
       <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">启用中的布置区限制家具可排范围（并集 ∩ 空间轮廓）；没有启用区时维持全房间可排。多边形逐点绘制，Enter 或双击结束，Esc 取消。列表与开关在画布左侧面板。</p>
     </div>
-    <div v-if="openPopover === 'facilities' && zone" class="absolute left-64 top-full z-30 w-56 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="facility-popover" @click.stop>
+    <div v-if="openPopover === 'facilities' && zone" class="absolute left-64 top-full z-30 w-72 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="facility-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">设施 / 点位标注</strong>
       <button v-for="item in facilityTools" :key="item.kind" class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" :data-testid="'facility-tool-' + item.kind" @click="startFacilityTool(item.kind)">
-        {{ item.label }}<span class="block text-[9px] text-muted">{{ item.hint }}</span>
+        {{ item.label }}<span class="text-[10px] text-muted">（{{ item.hint }}）</span>
       </button>
       <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；需要实际禁放请用建筑标注的禁放区。</p>
     </div>

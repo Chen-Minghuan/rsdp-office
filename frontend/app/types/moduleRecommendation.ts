@@ -6,6 +6,7 @@ export interface ModuleRecommendationRequest {
   canvasRevision: number
   allowRotation: boolean
   schemeToken?: string | null
+  rspuId?: string
   productId?: string
   applyToSameModules?: boolean
   targetIds?: string[]

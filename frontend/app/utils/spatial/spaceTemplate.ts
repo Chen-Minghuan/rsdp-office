@@ -2,7 +2,7 @@ import type { SpaceTemplate } from '~/types/spaceTemplate'
 import type { SpatialSceneSnapshot } from '~/types/spatial'
 import type { ZoneObject } from '~/types/office'
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
-import { reviewScene, zoneMeasurements, zoneReviewMessage } from './review'
+import { reviewScene, zoneLayoutProblem, zoneMeasurements, zoneReviewMessage } from './review'
 import { polygonBounds } from './geometry'
 import { mapRoomType } from '~/utils/floorPlan'
 import { createUuid } from '../uuid'
@@ -41,6 +41,11 @@ export function templateLayoutProblem(template: SpaceTemplate): string | null {
   // The current Office Canvas layout does not support these layers. Preserve them in the template instead of dropping them.
   if (template.scene.boundaryRelations?.length || template.scene.spaces.some(space => space.parentSpaceId || space.kind !== 'ROOM' || space.includedInDesign === false)) return '此模板包含嵌套空间或边界关系，当前排版尚不支持；模板结构已保留，可导出使用'
   if (template.scene.spaces.some(space => space.designGeometry.holes?.length) || template.scene.walls?.length || template.scene.openings?.length) return '此模板包含孔洞或建筑约束层，当前排版尚不支持；模板结构已保留，可导出使用'
+  const zones = zonesFromTemplate(template)
+  for (const zone of zones) {
+    const problem = zoneLayoutProblem(zone, zones)
+    if (problem) return zone.name + '：' + problem
+  }
   return null
 }
 export function zonesFromTemplate(template: SpaceTemplate): ZoneObject[] {
