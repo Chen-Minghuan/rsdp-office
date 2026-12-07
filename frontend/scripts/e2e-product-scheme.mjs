@@ -112,7 +112,10 @@ try {
     })
     if (path === '/api/v1/office/local-products/LP2') return ok({
       product: { id: 'LP2', name: '本地职员台', factoryModel: 'LC-02', categoryCode: 'DESK' },
-      variants: [{ id: 'LV2', name: '1500×800', widthMm: 1500, depthMm: 800, heightMm: 750, referencePrice: 900 }],
+      variants: [
+        { id: 'LV2', name: '1500×800', widthMm: 1500, depthMm: 800, heightMm: 750, referencePrice: 900 },
+        { id: 'LV2B', name: '1400×700', widthMm: 1400, depthMm: 700, heightMm: 750, referencePrice: 860 },
+      ],
       images: [], canWrite: false,
     })
     if (path.endsWith('/products/RSPU2')) return ok({ variants: [{ variantId: 'SKU2', displayName: '浅胡桃', status: 'active' }] })
@@ -218,7 +221,7 @@ try {
           targetCategory: categoryMatches ? '主管 / 高管桌' : '办公椅 / 转椅', waiting: !item.productId && !item.productSelection,
           compatible, reason: compatible ? '' : categoryMatches ? '商品规格超出推荐尺寸范围' : '商品品类与当前家具不匹配',
           minWidthMm, maxWidthMm: item.w, minDepthMm, maxDepthMm: item.h,
-          groupKey: `${item.furnitureTemplateId || 'none'}-${item.w}-${item.h}`,
+          groupKey: `${item.furnitureTemplateId || 'none'}-${item.w}-${item.h}-${item.heightMm ?? ''}`,
         }
       })
       return ok({
@@ -781,6 +784,16 @@ try {
   assert.deepEqual(localPreviewRequests.at(-1), { rspuId: 'OFFICE-LOCAL-LP2', variantId: 'OFFICE-LOCAL-LV2' }, '本地规格预览必须携带引用')
   await page.keyboard.press('Escape')
   await page.getByTestId('scheme-product-match-panel').waitFor({ state: 'hidden' })
+  // 本地商品详情切换第二种规格后应用，匹配预览必须使用该规格
+  await favoriteItems.filter({ hasText: '本地职员台' }).getByRole('button', { name: '查看本地职员台详情', exact: true }).click()
+  const localApplyQuickView = page.getByTestId('catalog-product-quick-view')
+  await localApplyQuickView.getByLabel('选择规格').selectOption('OFFICE-LOCAL-LV2B')
+  await localApplyQuickView.getByRole('button', { name: '应用到当前家具', exact: true }).click()
+  await localApplyQuickView.waitFor({ state: 'hidden' })
+  await page.getByTestId('scheme-product-match-panel').waitFor()
+  assert.equal(await page.getByLabel('选择应用规格').inputValue(), 'OFFICE-LOCAL-LV2B', '本地详情所选规格必须透传到匹配预览')
+  await page.keyboard.press('Escape')
+  await page.getByTestId('scheme-product-match-panel').waitFor({ state: 'hidden' })
   await folderTriggerAgain.click()
   await schemeFavorites.getByTestId('scheme-folder-menu').getByRole('button', { name: /全部收藏/ }).click()
   await page.locator('.board-element[data-id="DESK"]').click()
@@ -799,6 +812,7 @@ try {
   await page.getByText('已为 1 件当前家具应用商品，并自动保存', { exact: false }).waitFor()
   assert.equal(selectionRequests.at(-1).moduleId, 'DESK', '确认后绑定当前匹配家具')
   assert.deepEqual(selectionRequests.at(-1).targetIds, ['DESK'])
+  assert.equal(selectionRequests.at(-1).rspuId, 'RSPU', '确认请求必须携带商品主档 ID')
   await schemeFavorites.getByRole('button', { name: '应用到当前家具', exact: true }).click()
   await selectedMatchPanel.getByText('确认后会替换商品绑定', { exact: false }).waitFor()
   await selectedMatchPanel.getByTestId('confirm-match-product').click()

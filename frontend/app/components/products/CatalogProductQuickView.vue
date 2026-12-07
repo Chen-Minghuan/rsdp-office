@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { localProductId } from '~/utils/catalogProductReference'
+import { localProductId, localProductReference } from '~/utils/catalogProductReference'
 
 const props = withDefaults(defineProps<{
   reference: string
@@ -107,7 +107,7 @@ async function loadLocal(localId: string) {
   specifications.value = detail.variants.map((variant, index) => {
     const dimensions = [variant.widthMm, variant.depthMm, variant.heightMm].filter(value => value != null)
     return {
-      id: variant.id ?? String(index),
+      id: variant.id ? localProductReference(variant.id) : String(index),
       name: variant.name,
       dimensions: dimensions.length ? `${dimensions.join(' × ')} mm` : variant.sizeText?.trim(),
       color: variant.color,

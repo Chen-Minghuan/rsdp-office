@@ -195,13 +195,13 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
     return (await api.getProduct(rspuId)).variants.filter(variant => variant.status === 'active')
   }
 
-  async function bindVariant(context: ApplicationContext, current: SchemeFurnitureTarget, variantId: string) {
+  async function bindVariant(context: ApplicationContext, current: SchemeFurnitureTarget, variantId: string, rspuId: string) {
     if (!applicationCurrent(context)) return false
     const targetIds = current.waitingIds.length ? current.waitingIds : current.ids
     applicationBusy.value = true
     error.value = ''
     try {
-      const success = await moduleBinding.bind({ floorId: context.floorId, zoneId: context.zoneId, targetIds, variantId })
+      const success = await moduleBinding.bind({ floorId: context.floorId, zoneId: context.zoneId, targetIds, variantId, rspuId })
       if (!success) {
         error.value = moduleBinding.error.value || '商品应用失败，请重试'
         return false
@@ -328,9 +328,14 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
     if (!match || !context || !applicationCurrent(context) || match.preview.revision !== store.canvasRevision || !match.selectedIds.length) return false
     const selected = match.preview.targets.filter(item => match.selectedIds.includes(item.moduleId))
     if (selected.length !== match.selectedIds.length || selected.some(item => !item.compatible)) return false
+    const groupKeys = new Set(selected.map(item => item.groupKey).filter(Boolean))
+    if (groupKeys.size > 1) {
+      error.value = '所选家具不属于同一组，无法整体应用，请重新选择'
+      return false
+    }
     const items = selectedIdsToFurniture(match.selectedIds)
     if (!items.length) return false
-    return await bindVariant(context, furnitureTarget(match.selectedIds, items[0]!.label || '未命名家具'), match.variantId)
+    return await bindVariant(context, furnitureTarget(match.selectedIds, items[0]!.label || '未命名家具'), match.variantId, match.rspuId)
   }
 
   function furnitureTarget(ids: string[], label: string): SchemeFurnitureTarget {

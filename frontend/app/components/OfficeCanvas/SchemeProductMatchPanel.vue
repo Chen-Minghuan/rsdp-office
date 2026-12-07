@@ -15,8 +15,16 @@ const showSimilar = ref(false)
 const selectedTargets = computed(() => props.match.preview.targets.filter(item => props.match.selectedIds.includes(item.moduleId)))
 const selectedGroups = computed(() => groupSchemeTargets(selectedTargets.value))
 const selected = computed(() => props.match.selectedIds.length > 0)
-const compatible = computed(() => selected.value && selectedTargets.value.length === props.match.selectedIds.length
+const sameGroup = computed(() => {
+  if (!selected.value) return true
+  const keys = new Set(selectedTargets.value.map(item => item.groupKey).filter(Boolean))
+  return keys.size <= 1
+})
+const compatible = computed(() => selected.value && sameGroup.value && selectedTargets.value.length === props.match.selectedIds.length
   && selectedTargets.value.every(item => item.compatible))
+const selectionReason = computed(() => sameGroup.value
+  ? selectedTargets.value.map(item => item.reason).filter(Boolean)[0] || '目标家具已变化，请重新选择'
+  : '所选家具不属于同一组，无法整体应用，请重新选择')
 const matches = computed(() => props.match.preview.targets.filter(item => item.compatible && item.waiting))
 const matchGroups = computed(() => groupSchemeTargets(matches.value))
 const replacement = computed(() => compatible.value && selectedTargets.value.every(item => !item.waiting))
@@ -64,7 +72,7 @@ function focusVariants() { variantSelect.value?.focus() }
       <AppIcon name="check" size="4" /><div><strong>尺寸在可应用范围内</strong><p>当前商品可以应用，不需要与图纸家具尺寸完全一致。</p></div>
     </div>
     <div v-else-if="selected" class="match-status warning">
-      <span class="status-mark">!</span><div><strong>当前家具无法应用此规格</strong><p>{{ selectedTargets.map(item => item.reason).filter(Boolean)[0] || '目标家具已变化，请重新选择' }}</p></div>
+      <span class="status-mark">!</span><div><strong>当前家具无法应用此规格</strong><p>{{ selectionReason }}</p></div>
     </div>
     <div v-else class="match-status" :class="matches.length ? 'success' : 'warning'">
       <AppIcon v-if="matches.length" name="check" size="4" /><span v-else class="status-mark">!</span>
