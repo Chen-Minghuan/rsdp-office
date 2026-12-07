@@ -96,6 +96,7 @@ public class OfficeSpaceReviewService {
         List<SpaceReviewConfirmResult> confirmed = new ArrayList<>();
         List<SpaceReviewConfirmResult> alreadyConfirmed = new ArrayList<>();
         List<SpaceReviewConfirmAllResult.Failure> failed = new ArrayList<>();
+        boolean invalidated = OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(objects);
         boolean anyZone = false;
         for (JsonNode node : objects) {
             if (!(node instanceof ObjectNode zone) || !"zone".equals(zone.path("kind").asText())) {
@@ -105,11 +106,6 @@ public class OfficeSpaceReviewService {
             String spaceId = zone.path("id").asText();
             JsonNode snapshot = OfficeSpaceReviewSupport.snapshot(objectMapper, zone);
             JsonNode existing = zone.path("reviewConfirmation");
-            if (existing.isObject() && "CONFIRMED".equals(existing.path("status").asText())
-                && OfficeSpaceReviewSupport.jsonEquivalent(existing.path("confirmedGeometry"), snapshot)) {
-                alreadyConfirmed.add(currentConfirmation(spaceId, currentRevision, existing));
-                continue;
-            }
             try {
                 OfficeCanvasReviewPolicy.requireZoneValid(zone);
                 OfficeCanvasReviewPolicy.requireZoneNoOverlapWithOthers(zone, objects);
@@ -119,6 +115,11 @@ public class OfficeSpaceReviewService {
                 failure.setSpaceName(zone.path("name").asText(""));
                 failure.setReason(invalid.getMessage());
                 failed.add(failure);
+                continue;
+            }
+            if (existing.isObject() && "CONFIRMED".equals(existing.path("status").asText())
+                && OfficeSpaceReviewSupport.jsonEquivalent(existing.path("confirmedGeometry"), snapshot)) {
+                alreadyConfirmed.add(currentConfirmation(spaceId, currentRevision, existing));
                 continue;
             }
             ObjectNode confirmation = signConfirmation(currentRevision, user);
@@ -139,7 +140,7 @@ public class OfficeSpaceReviewService {
         }
 
         SpaceReviewConfirmAllResult result = new SpaceReviewConfirmAllResult();
-        if (!confirmed.isEmpty()) {
+        if (!confirmed.isEmpty() || invalidated) {
             insertCanvasRevision(authoritative.canvas, objects, currentRevision + 1);
             result.setCanvasRevision(currentRevision + 1);
         } else {

@@ -36,7 +36,7 @@ public final class OfficeCanvasReviewPolicy {
     /**
      * 进入家具排版前：全部空间必须持有服务端签发的有效复核确认（CONFIRMED）。
      * 凭据由复核确认接口签发、普通保存时按几何快照维护（伪造剥离/变更置 STALE），
-     * 因此这里只需校验服务端维护后的状态字段。
+     * 阶段入口同时重验当前空间关系，不接受旧版或邻室变化后留下的重叠凭据。
      */
     public static void requireSpacesReviewConfirmed(JsonNode objects) {
         if (objects == null || !objects.isArray()) throw new BusinessException("请先提供空间轮廓");
@@ -45,6 +45,8 @@ public final class OfficeCanvasReviewPolicy {
         for (JsonNode zone : objects) {
             if (!"zone".equals(zone.path("kind").asText())) continue;
             zones++;
+            // 旧版凭据只绑定单空间几何，不能证明当前楼层仍无跨空间重叠。
+            requireZoneNoOverlapWithOthers(zone, objects);
             if (!"CONFIRMED".equals(zone.path("reviewConfirmation").path("status").asText())) unconfirmed++;
         }
         if (zones == 0) throw new BusinessException("请先识别或创建空间");
@@ -82,10 +84,10 @@ public final class OfficeCanvasReviewPolicy {
      * 容差 = max(0.01 mm², 较小空间面积 × 1%)——图纸相邻空间（会议室与隔壁办公室、开放区与前台）
      * 常因识别精度/取整/墙厚产生细小重叠带，落入容差范围视为可接受接触，不阻断复核。
      * 共用边/接触（零面积交集）始终合法。凹形缺口内放另一空间保持允许。
-     * 仅在复核签发（单个/一键）调用；排版模式内的保存由 requireLayoutReady 负责。
+     * 复核签发、凭据维护和阶段入口共用；排版模式内的草稿编辑仍允许暂存待修正几何。
      */
     public static void requireZoneNoOverlapWithOthers(JsonNode zone, JsonNode objects) {
-        if (objects == null || !objects.isArray()) return;
+        if (objects == null || !objects.isArray() || !"mm".equals(zone.path("reviewUnit").asText())) return;
         String selfId = zone.path("id").asText();
         Area self = areaOf(zone.path("polygon"));
         if (self == null) return;
@@ -93,6 +95,7 @@ public final class OfficeCanvasReviewPolicy {
         for (JsonNode other : objects) {
             if (!"zone".equals(other.path("kind").asText())) continue;
             if (selfId.equals(other.path("id").asText())) continue;
+            if (!"mm".equals(other.path("reviewUnit").asText())) continue;
             Area otherArea = areaOf(other.path("polygon"));
             if (otherArea == null) continue;
             if (!self.getBounds2D().intersects(otherArea.getBounds2D())) continue;

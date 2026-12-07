@@ -329,7 +329,7 @@ export const useOfficeStore = defineStore('office', {
     },
     /** 尚未持有有效复核确认（服务端签发且未失效）的空间；进入家具排版前必须为零。 */
     pendingReviewZones(): ZoneObject[] {
-      return this.zones.filter(zone => zone.reviewConfirmation?.status !== 'CONFIRMED')
+      return this.zones.filter(zone => zone.reviewConfirmation?.status !== 'CONFIRMED' || zoneLayoutProblem(zone, this.zones))
     },
     /** 进入排版的门禁：几何可排版之外，还要求全部空间已完成复核确认。 */
     layoutEntryBlocker(): string | null {
@@ -1241,6 +1241,10 @@ export const useOfficeStore = defineStore('office', {
             confirmedAt: item.confirmedAt,
           }
         }
+      }
+      for (const item of result.failed) {
+        const zone = this.zones.find(entry => entry.id === item.spaceId)
+        if (zone?.reviewConfirmation?.status === 'CONFIRMED') zone.reviewConfirmation.status = 'STALE'
       }
       if (result.canvasRevision > this.canvasRevision) {
         this.canvasRevision = result.canvasRevision

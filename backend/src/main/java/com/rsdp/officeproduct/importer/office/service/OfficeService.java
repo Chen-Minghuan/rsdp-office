@@ -160,6 +160,7 @@ public class OfficeService {
             }
             zone.set("reviewConfirmation", previousConfirmation);
         }
+        OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(objects);
     }
 
     public List<CartItemDto> listCart(String projectId) {
@@ -388,16 +389,17 @@ public class OfficeService {
         dto.setMode(c.getMode());
         dto.setDesignZoneId(c.getDesignZoneId());
         var objects = readJsonList(c.getObjectsJson());
+        JsonNode displayObjects = objectMapper.valueToTree(objects);
+        OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(displayObjects);
         if (links.usesOfficePrices()) {
-            JsonNode displayObjects = objectMapper.valueToTree(objects);
             for (JsonNode object : displayObjects) {
                 if (object.path("productSelection").path("product") instanceof ObjectNode snapshot
                         && !LocalProductReference.isLocal(snapshot.path("rspuId").asText(""))) {
                     snapshot.remove("price");
                 }
             }
-            objects = objectMapper.convertValue(displayObjects, new TypeReference<List<Object>>() {});
         }
+        objects = objectMapper.convertValue(displayObjects, new TypeReference<List<Object>>() {});
         dto.setObjects(objects);
         dto.setFiles(readJsonList(c.getFilesJson()));
         dto.setBlank(c.getBlank());
