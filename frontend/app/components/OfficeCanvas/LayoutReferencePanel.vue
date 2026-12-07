@@ -28,6 +28,10 @@ const clearRevision = ref<number | null>(null)
 const options = (id: string) => (REFERENCE_TEMPLATES[id] || []).filter(key => furnitureById.has(key))
 const selected = computed(() => editing.value?.selected == null ? null : editing.value.marks[editing.value.selected])
 const label = (id: string) => furnitureById.get(id)?.name || id
+const dimensions = (id: string) => {
+  const item = furnitureById.get(id)
+  return item ? `${item.widthMm} × ${item.depthMm} mm` : ''
+}
 const categoryLabel = (id: string) => MIXED_LAYOUT_CATEGORIES[MIXED_CATEGORY_IDS.indexOf(id)]?.label || id
 const revision = props.plan.analysisRevision || 1
 const taskKey = taskStore.keyFor(props.zone.id, props.plan.analysisId, revision)
@@ -261,16 +265,30 @@ function applyCurrent() {
       <template v-if="editing?.crop">
         <p class="text-[10px] text-muted">在画布上点选家具，拖动调整位置。橙色图例待确认。</p>
         <div class="space-y-2 border-y border-line py-2 text-xs">
-          <div class="grid grid-cols-2 gap-1">
-            <select v-model="category" aria-label="标注功能" class="min-w-0 border border-line px-1.5 py-1">
-              <option value="">请选择布局类型</option>
-              <option v-for="id in MIXED_CATEGORY_IDS" :key="id" :value="id">{{ categoryLabel(id) }}</option>
-            </select>
-            <select v-model="template" aria-label="标注图例" class="min-w-0 border border-line px-1.5 py-1 disabled:opacity-50" :disabled="!category">
-              <option value="">请选择产品类型</option>
-              <option v-for="id in options(category)" :key="id" :value="id">{{ label(id) }}</option>
-            </select>
+          <select v-model="category" aria-label="标注功能" class="w-full border border-line px-1.5 py-1">
+            <option value="">请选择布局类型</option>
+            <option v-for="id in MIXED_CATEGORY_IDS" :key="id" :value="id">{{ categoryLabel(id) }}</option>
+          </select>
+          <!-- 图例：按 id 渲染线稿，名称置于图下，便于直接辨认产品。 -->
+          <div v-if="category" class="grid grid-cols-3 gap-1.5" role="group" aria-label="标注图例">
+            <button
+              v-for="id in options(category)"
+              :key="id"
+              type="button"
+              data-testid="reference-template"
+              :data-template-id="id"
+              :aria-pressed="template === id"
+              :title="label(id)"
+              class="flex min-w-0 flex-col items-center gap-1 border px-1 pb-1 pt-1.5 transition-colors"
+              :class="template === id ? 'border-accent bg-accent-tint text-accent-ink' : 'border-line bg-white text-muted hover:border-accent hover:text-accent-ink'"
+              @click="template = id"
+            >
+              <span class="pointer-events-none block h-16 w-full"><OfficeCanvasFurniturePreview :template-id="id" thumbnail /></span>
+              <span class="block w-full truncate text-center text-[10px] leading-tight">{{ label(id) }}</span>
+              <span class="block w-full truncate text-center text-[9px] leading-tight text-muted">{{ dimensions(id) }}</span>
+            </button>
           </div>
+          <p v-else class="text-[10px] text-muted">选择布局类型后显示可用图例</p>
           <label v-if="selected?.categoryId === category" class="flex items-center gap-1"><input v-model="addToExistingGroup" type="checkbox"> 与选中家具同组</label>
           <button v-if="editing.placement" type="button" class="w-full border border-line px-2 py-1" @click="editing.placement = null">取消放置</button>
           <button v-else type="button" data-testid="reference-add" class="w-full border border-line px-2 py-1 disabled:opacity-50" :disabled="busy" @click="add">在画布添加家具</button>
