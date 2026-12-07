@@ -57,7 +57,7 @@ try {
   let showShared = true
   let pauseNextDraft = false
   let releaseDraft
-  const draftGate = new Promise(resolve => { releaseDraft = resolve })
+  let draftGate = new Promise(resolve => { releaseDraft = resolve })
   let failNextRecommendation = false
   let rejectSelectionMessage = ''
   let pauseNextRecommendation = false
@@ -228,10 +228,20 @@ try {
   await page.getByTestId('catalog-selection-hint').waitFor()
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /四脚访客椅/)
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品 · 匹配规格 1 条/)
-  // 选品上下文里搜索框、分类、颜色、高级筛选、组合、收藏入口都要保留。
-  await page.getByRole('searchbox', { name: '搜索商品名称或编码' }).waitFor()
-  await page.getByRole('combobox', { name: '筛选产品分类' }).waitFor()
-  await page.getByRole('combobox', { name: '筛选商品颜色' }).waitFor()
+  // 选品上下文里搜索框、分类、颜色、高级筛选、组合、收藏入口都要保留，且推荐模式下立即可用（不能灰掉）。
+  const initialSearch = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
+  const initialCategory = page.getByRole('combobox', { name: '筛选产品分类' })
+  const initialColor = page.getByRole('combobox', { name: '筛选商品颜色' })
+  await initialSearch.waitFor()
+  await initialCategory.waitFor()
+  await initialColor.waitFor()
+  assert.equal(await initialSearch.isDisabled(), false, '推荐模式下搜索框立即可用')
+  assert.equal(await initialCategory.isDisabled(), false, '推荐模式下分类筛选立即可用')
+  assert.equal(await initialColor.isDisabled(), false, '推荐模式下颜色筛选立即可用')
+  const facetsLoad = page.waitForResponse(res => new URL(res.url()).pathname === '/api/v1/products/browse/facets')
+  await initialCategory.focus()
+  await facetsLoad
+  await page.waitForFunction(() => !!document.querySelector('select[aria-label="筛选产品分类"] option[value="shared:椅类"]'))
   await page.getByRole('switch', { name: '公共库' }).waitFor()
   await page.getByTestId('product-card-WG-1938').waitFor()
   assert.equal(await page.getByRole('combobox', { name: '筛选商品状态' }).count(), 0)
@@ -649,6 +659,29 @@ try {
   await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('catalog-selection-hint').waitFor()
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
+
+  // 提交期间慢返回的推荐不得自动切换正在提交的规格。
+  showShared = false
+  pauseNextRecommendation = true
+  recommendationGate = new Promise(resolve => { releaseRecommendation = resolve })
+  const localRecStarted = new Promise(resolve => { onRecommendationStarted = resolve })
+  await page.goto(`${baseUrl}/products/local/${local.id}?selectFor=1&floorId=${floorId}&zoneId=Z&targetIds=C2`)
+  await localRecStarted
+  const localSpecWhilePending = page.getByLabel('选择规格', { exact: true })
+  await localSpecWhilePending.waitFor()
+  assert.equal(await localSpecWhilePending.inputValue(), 'LOCAL-CHAIR-V1', '推荐未返回前默认选中首个规格')
+  draftGate = new Promise(resolve => { releaseDraft = resolve })
+  pauseNextDraft = true
+  const slowDraftRequest = page.waitForRequest(request => request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/canvas'))
+  await page.getByTestId('catalog-select-product').click()
+  await slowDraftRequest
+  // 在提交进行中放行推荐（推荐首推 LOCAL-CHAIR-V2），界面仍必须保持 LOCAL-CHAIR-V1。
+  releaseRecommendation()
+  await page.waitForTimeout(250)
+  assert.equal(await localSpecWhilePending.inputValue(), 'LOCAL-CHAIR-V1', '提交期间慢返回推荐不得自动切换界面规格')
+  releaseDraft()
+  await page.waitForURL(url => url.pathname === '/products')
+  assert.equal(selectionRequest.productId, 'OFFICE-LOCAL-LOCAL-CHAIR-V1', '提交请求与界面保持一致')
 
   assert.deepEqual(errors, [], `页面不应有运行错误：${errors.join('; ')}`)
   console.log('选品底部栏通过：直接进库不显示、全局去选品按序落位、槽位切换走框式推荐、详情选择回填且几何不变；同组角标、子项单独选品、部分已选只补选未选且不覆盖已选、整组替换/仅换此把、核验期间锁定规格、关库后框式推荐返回本地候选并绑定本地规格、多子项悬停明细、点击切换底部卡展示、八项滚动与弹层阴影。全部 API 模拟。')

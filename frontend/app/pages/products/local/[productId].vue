@@ -133,8 +133,12 @@ async function loadProduct() {
   }
 }
 
+watch(selecting, (busy) => {
+  if (busy) userSelectedVariant.value = true
+})
+
 watch([selectionActive, firstMatchedVariantLocalId, () => detail.value], () => {
-  if (!selectionActive.value || !detail.value || userSelectedVariant.value) return
+  if (!selectionActive.value || !detail.value || userSelectedVariant.value || selecting.value) return
   if (matchedVariantLocalIds.value.has(selectedVariantId.value)) return
   if (firstMatchedVariantLocalId.value) {
     selectedVariantId.value = firstMatchedVariantLocalId.value

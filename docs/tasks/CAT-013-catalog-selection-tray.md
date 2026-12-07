@@ -122,6 +122,8 @@
 - 新增 `app/composables/useCatalogRecommendationSelection.ts`：详情页共享的框式推荐加载器，按当前 `activeSlot + moduleId` 拉取推荐。
 - `pages/products/index.vue`：用 `selectionRecommendationMode` 区分"推荐视图"和"普通浏览"。点底部槽位进入推荐视图；用户用搜索框、改分类/颜色、智能搜款、高级筛选、点"退出推荐"按钮都会退出推荐视图，回到普通 `/products/browse`；选品上下文（`selectFor/zoneId/targetIds`）在两种视图下都保留，商品卡片继续携带选品 query。搜索框、分类、颜色、高级筛选、组合、收藏夹、公共库开关在选品上下文里都可用。
 - `pages/products/[rspuId].vue`、`pages/products/local/[productId].vue`：选品激活时调用同一推荐，推荐匹配的规格优先排在规格列表前面（并默认选中首个匹配规格），同时保留商品的全部其他在售规格供手动选择，提交时由后端 `module-products` 统一核验是否可用；下方保留"适配当前家具的规格"清单作为快捷切换入口。
+- `pages/products/index.vue`：推荐模式下搜索框、分类/颜色下拉与刷新按钮解耦普通列表 `statsAvailable`/`isLoading` 状态并允许按需拉取 facets，确保首次进入推荐视图即可直接搜索或按分类/颜色筛选。
+- `pages/products/[rspuId].vue`、`pages/products/local/[productId].vue`：开始提交（`selecting` 为 `true`）时即锁定 `userSelectedVariant`，并在自动跳转推荐规格的 `watch` 中增加 `!selecting` 保护，防止提交期间迟到的推荐响应自动切换界面规格。
 - `components/products/CatalogProductSpecifications.vue` 增加 `alwaysShowSelect` 属性，选品模式即便只有一条适配规格也渲染下拉，便于在核验期间禁用断言。
 - `CatalogSelectionTray` 提示行更新为「单击底部位置切换家具，列表按框式推荐规则展示适配商品」。
 - 普通商品库入口（不带 `selectFor`）行为完全不变。

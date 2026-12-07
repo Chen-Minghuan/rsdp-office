@@ -143,9 +143,14 @@ async function loadProduct() {
   }
 }
 
-/** 推荐返回后，若用户尚未手动选择且当前选中不在适配清单里，自动跳到首个适配规格。 */
+/** 开始提交后锁定当前规格，避免慢返回的推荐结果切换界面选中项。 */
+watch(selecting, (busy) => {
+  if (busy) userSelectedVariant.value = true
+})
+
+/** 推荐返回后，若用户尚未手动选择、未在提交中且当前选中不在适配清单里，自动跳到首个适配规格。 */
 watch([selectionActive, firstMatchedVariantId, () => product.value], () => {
-  if (!selectionActive.value || !product.value || userSelectedVariant.value) return
+  if (!selectionActive.value || !product.value || userSelectedVariant.value || selecting.value) return
   if (matchedVariantIds.value.has(selectedVariantId.value)) return
   if (firstMatchedVariantId.value) {
     selectedVariantId.value = firstMatchedVariantId.value
