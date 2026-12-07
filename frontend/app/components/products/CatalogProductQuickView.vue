@@ -17,7 +17,6 @@ const error = ref<string | null>(null)
 const name = ref('')
 const badge = ref('')
 const onSale = ref(false)
-const priceLabel = ref('参考价')
 const facts = ref<{ label: string, value: string, wide?: boolean }[]>([])
 const images = ref<{ id: string, url: string, primary: boolean }[]>([])
 const specifications = ref<{
@@ -64,7 +63,6 @@ async function loadShared() {
   name.value = product.productName || props.fallbackName || '未命名商品'
   badge.value = 'RSDP 商品'
   onSale.value = product.status === 'active'
-  priceLabel.value = '公共销售价'
   productRetailPrice.value = product.retailPrice
   const gallery = product.images.filter(image => image.storageUrl).map(image => ({
     id: image.imageId, url: image.storageUrl, primary: image.primary,
@@ -165,7 +163,7 @@ onMounted(async () => {
                 </div>
               </dl>
             </section>
-            <ProductsCatalogProductSpecifications v-model:selected-id="selectedVariantId" :variants="specifications" :price-label="priceLabel" />
+            <ProductsCatalogProductSpecifications v-model:selected-id="selectedVariantId" :variants="specifications" />
           </div>
         </div>
 

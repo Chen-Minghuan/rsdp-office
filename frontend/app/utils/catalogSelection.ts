@@ -164,6 +164,38 @@ export function catalogSelectionQuery(slot: CatalogSelectionSlot, options: Catal
   return query
 }
 
+export interface CatalogGoToTarget {
+  slot: CatalogSelectionSlot
+  targetIds: string[]
+}
+
+/**
+ * 「去选品」目标：当前选中的家具都属于同一槽位时进入该槽位
+ * （整组选中按默认补选口径，组内单件/子集只带选中的家具）；
+ * 未选中或跨槽位选择时回退到第一个仍有未选家具的槽位。
+ */
+export function resolveGoToCatalogTarget(slots: CatalogSelectionSlot[], selectedIds: readonly string[]): CatalogGoToTarget | null {
+  if (!slots.length) return null
+  const uniqueSelectedIds = [...new Set(selectedIds.filter(Boolean))]
+  if (uniqueSelectedIds.length) {
+    const selectedSet = new Set(uniqueSelectedIds)
+    const matchedSlots = slots.filter(slot => slot.items.some(item => selectedSet.has(item.id)))
+    if (matchedSlots.length === 1) {
+      const slot = matchedSlots[0]!
+      const slotItemIds = new Set(slot.items.map(item => item.id))
+      if (uniqueSelectedIds.every(id => slotItemIds.has(id))) {
+        const selectedInSlot = slot.items.filter(item => selectedSet.has(item.id)).map(item => item.id)
+        return {
+          slot,
+          targetIds: selectedInSlot.length === slot.items.length ? slotDefaultTargetIds(slot) : selectedInSlot,
+        }
+      }
+    }
+  }
+  const fallback = slots.find(slot => slot.unselectedItems.length > 0) || slots[0]
+  return fallback ? { slot: fallback, targetIds: slotDefaultTargetIds(fallback) } : null
+}
+
 export function slotTargetIds(slot: CatalogSelectionSlot) {
   return slot.items.map(item => item.id)
 }

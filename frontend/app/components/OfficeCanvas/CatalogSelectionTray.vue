@@ -48,7 +48,7 @@ let suppressFocusOpenKey: string | null = null
 const detailsSlot = computed(() => props.slots.find(slot =>
   slot.key === detailsSlotKey.value && slot.items.length > 1) || null)
 const hint = computed(() => props.mode === 'canvas'
-  ? '单击选择/取消，双击替换选品，右键修改尺寸；「去选品」按底部顺序进入商品库。'
+  ? '单击选择/取消，双击替换选品，右键修改尺寸；「去选品」优先进入已选位置，未选择时按底部顺序进入商品库。'
   : '单击底部位置切换家具，列表按框式推荐规则展示适配商品；在商品详情点「选择该商品」填入对应位置。')
 const summary = computed(() => props.mode === 'canvas'
   ? `共 ${props.slots.length} 个位置`
@@ -228,9 +228,9 @@ function onDetailsKeydown(event: KeyboardEvent) {
 function selectDisplayedItem(slot: CatalogSelectionSlot, index: number) {
   const item = slot.items[index]
   if (!item) return
-  // 画布模式点击子项即选中画布上该件家具；商品库模式切换卡片展示的子项。
+  // 两种模式都切换卡片展示的子项；画布模式同时选中画布上该件家具。
+  displayedItemIds.value = { ...displayedItemIds.value, [slot.key]: item.id }
   if (props.mode === 'canvas') emit('selectItem', slot, item)
-  else displayedItemIds.value = { ...displayedItemIds.value, [slot.key]: item.id }
   closeSlotDetails({ restoreFocus: true })
 }
 

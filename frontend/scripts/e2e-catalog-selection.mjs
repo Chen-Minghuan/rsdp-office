@@ -149,7 +149,9 @@ try {
         rejectSelectionMessage = ''
         return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 400, message }) })
       }
-      const match = body.productId === localCandidateProduct.id ? { ...candidate, product: localCandidateProduct } : candidate
+      const matchProduct = body.productId === localCandidateProduct.id ? localCandidateProduct
+        : { ...product, id: body.productId, variantId: body.productId }
+      const match = { ...candidate, product: matchProduct }
       for (const item of saved.objects) {
         if (!body.targetIds.includes(item.id)) continue
         item.productId = body.productId
@@ -400,6 +402,65 @@ try {
   assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'C2', '单独选品只带当前这一把')
   await tray.waitFor()
   assert.equal(await page.getByTestId('catalog-selection-slot-C1').getAttribute('aria-pressed'), 'true', '单件 targetIds 也能定位到所属槽位')
+
+  // 去选品优先进入当前选中的底部位置；取消选中后回退到第一个未选位置。
+  const canvasUrl = `${baseUrl}/canvas?mode=design&view=products&floorId=${floorId}&zoneId=Z`
+  const actionReady = () => page.waitForFunction(() => {
+    const button = document.querySelector('[data-testid="catalog-selection-action"]')
+    return button instanceof HTMLButtonElement && !button.disabled
+  })
+  await page.goto(canvasUrl, { waitUntil: 'networkidle' })
+  await page.getByTestId('canvas-furniture-strip').waitFor()
+  await actionReady()
+  await page.getByTestId('furniture-strip-item-T1').click()
+  assert.equal(await page.getByTestId('furniture-strip-item-T1').getAttribute('aria-pressed'), 'true')
+  await page.getByTestId('catalog-selection-action').click()
+  await page.waitForURL(url => url.pathname === '/products')
+  assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'T1', '选中会议桌位置后去选品应优先进入该位置')
+  assert.equal(new URL(page.url()).searchParams.get('category'), null)
+
+  await page.goto(canvasUrl, { waitUntil: 'networkidle' })
+  await page.getByTestId('canvas-furniture-strip').waitFor()
+  await actionReady()
+  await page.getByTestId('furniture-strip-item-T1').click()
+  await page.waitForTimeout(500) // 避免两次点击被识别为双击替换
+  await page.getByTestId('furniture-strip-item-T1').click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="furniture-strip-item-T1"]')?.getAttribute('aria-pressed') === 'false')
+  assert.equal(await page.getByTestId('furniture-strip-item-T1').getAttribute('aria-pressed'), 'false')
+  await page.getByTestId('catalog-selection-action').click()
+  await page.waitForURL(url => url.pathname === '/products')
+  assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'D1', '取消选中后回退到第一个未选位置')
+
+  await page.goto(canvasUrl, { waitUntil: 'networkidle' })
+  await page.getByTestId('canvas-furniture-strip').waitFor()
+  await actionReady()
+  await page.getByTestId('furniture-strip-item-C1').click()
+  await page.getByTestId('catalog-selection-action').click()
+  await page.waitForURL(url => url.pathname === '/products')
+  assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'C1,C2', '选中已选位置去选品进入整组')
+  assert.equal(new URL(page.url()).searchParams.get('category'), null)
+
+  // 悬停子项点击后底部卡片切换展示该子项，且去选品只带这一件。
+  await page.goto(canvasUrl, { waitUntil: 'networkidle' })
+  await page.getByTestId('canvas-furniture-strip').waitFor()
+  await actionReady()
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const c2 = store.objects.find(object => object.id === 'C2')
+    c2.productId = ''
+    c2.productSelection = null
+  })
+  const stripC1 = page.getByTestId('furniture-strip-item-C1')
+  assert.match(await stripC1.textContent(), /WG-1938/)
+  await stripC1.hover()
+  await page.getByTestId('catalog-selection-item-C2').click()
+  await page.waitForFunction(() => !/WG-1938/.test(document.querySelector('[data-testid="furniture-strip-item-C1"]')?.textContent || ''))
+  assert.match(await stripC1.textContent(), /待选品/, '点击子项后卡片切换展示该子项')
+  assert.equal(await stripC1.getAttribute('aria-pressed'), 'true', '组内单件选中仍高亮所属位置')
+  await page.getByTestId('catalog-selection-action').click()
+  await page.waitForURL(url => url.pathname === '/products')
+  assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'C2', '组内单件选中后去选品只带该件')
+  assert.equal(new URL(page.url()).searchParams.get('category'), null)
 
   // 部分已选：去选品落到该组且只带未选家具，提交不覆盖已选。
   await page.goto(`${baseUrl}/canvas?mode=design&view=products&floorId=${floorId}&zoneId=Z`, { waitUntil: 'networkidle' })
@@ -682,6 +743,33 @@ try {
   releaseDraft()
   await page.waitForURL(url => url.pathname === '/products')
   assert.equal(selectionRequest.productId, 'OFFICE-LOCAL-LOCAL-CHAIR-V1', '提交请求与界面保持一致')
+  await page.getByTestId('product-card-OFFICE-LOCAL-' + local.id).waitFor()
+
+  // 同组选中已经选品和待选品的两件家具，提交前明确提示会替换的数量。
+  showShared = true
+  const boundChair = saved.objects.find(item => item.id === 'C1')
+  const unaffectedVariant = saved.objects.find(item => item.id === 'C2').productId
+  assert.equal(boundChair.productId, variantId)
+  const newChairId = 'C-MIXED'
+  saved.objects.push({ ...boundChair, id: newChairId, x: 3650, y: 400, productId: '', productSelection: null })
+  saved.revision++
+  await page.goto(canvasUrl, { waitUntil: 'networkidle' })
+  await actionReady()
+  await page.locator('[data-id="C1"]').click()
+  await page.locator(`[data-id="${newChairId}"]`).click({ modifiers: ['Shift'] })
+  await page.getByTestId('catalog-selection-action').click()
+  await page.waitForURL(url => url.pathname === '/products')
+  assert.equal(new URL(page.url()).searchParams.get('targetIds'), `C1,${newChairId}`)
+  await page.getByTestId('product-card-WG-1938').click()
+  await page.waitForURL(url => url.pathname === '/products/WG-1938')
+  await page.getByText('本次 2 件（将替换 1 件已选商品）', { exact: true }).waitFor()
+  await page.getByLabel('选择规格', { exact: true }).selectOption(otherVariantId)
+  await page.getByTestId('catalog-select-product').click()
+  await page.waitForURL(url => url.pathname === '/products')
+  assert.deepEqual(selectionRequest.targetIds, ['C1', newChairId], '只应用到已明确选中的两件家具')
+  assert.equal(saved.objects.find(item => item.id === 'C1').productId, otherVariantId)
+  assert.equal(saved.objects.find(item => item.id === newChairId).productId, otherVariantId)
+  assert.equal(saved.objects.find(item => item.id === 'C2').productId, unaffectedVariant, '同组未选中的家具保持原选品')
 
   assert.deepEqual(errors, [], `页面不应有运行错误：${errors.join('; ')}`)
   console.log('选品底部栏通过：直接进库不显示、全局去选品按序落位、槽位切换走框式推荐、详情选择回填且几何不变；同组角标、子项单独选品、部分已选只补选未选且不覆盖已选、整组替换/仅换此把、核验期间锁定规格、关库后框式推荐返回本地候选并绑定本地规格、多子项悬停明细、点击切换底部卡展示、八项滚动与弹层阴影。全部 API 模拟。')

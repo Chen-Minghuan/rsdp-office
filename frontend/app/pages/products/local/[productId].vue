@@ -5,6 +5,7 @@ import { localProductReference } from '~/utils/catalogProductReference'
 definePageMeta({ alias: '/products/admin/:productId' })
 
 const route = useRoute()
+const router = useRouter()
 const api = useOfficeApi()
 const adminView = computed(() => route.path.startsWith('/products/admin/'))
 const workspaceId = computed(() => typeof route.query.workspaceId === 'string' ? route.query.workspaceId : '')
@@ -13,6 +14,9 @@ const categoryName = ref<string>()
 const isLoading = ref(true)
 const error = ref('')
 const selecting = ref(false)
+const deleting = ref(false)
+const deleteError = ref('')
+const deleteDialog = ref<HTMLDialogElement | null>(null)
 const selectedVariantId = ref('')
 const userSelectedVariant = ref(false)
 let productRequest = 0
@@ -162,6 +166,32 @@ function localVariantIdOf(candidate: { product: { id: string; variantId?: string
   return raw.startsWith(prefix) ? raw.slice(prefix.length) : raw
 }
 
+function askDelete() {
+  if (!detail.value || deleting.value) return
+  deleteError.value = ''
+  nextTick(() => deleteDialog.value?.showModal())
+}
+
+function cancelDelete() {
+  if (deleting.value) return
+  deleteDialog.value?.close()
+}
+
+async function confirmDelete() {
+  if (!detail.value || deleting.value) return
+  deleting.value = true
+  deleteError.value = ''
+  try {
+    await api.deleteLocalProduct(detail.value.product.id)
+    deleteDialog.value?.close()
+    await router.replace(backTo.value)
+  } catch (cause) {
+    deleteError.value = cause instanceof Error ? cause.message : '删除失败'
+  } finally {
+    deleting.value = false
+  }
+}
+
 onMounted(loadProduct)
 watch(workspaceId, () => { if (adminView.value) void loadProduct() })
 onBeforeUnmount(() => { productRequest++ })
@@ -225,8 +255,34 @@ onBeforeUnmount(() => { productRequest++ })
           </li>
         </ul>
       </section>
+      <template v-if="detail?.canWrite === true && detail.product.shelfStatus === 'off'" #more>
+        <div class="flex justify-end border-t border-line pt-4">
+          <button type="button" :disabled="deleting"
+            class="inline-flex min-h-10 items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm font-semibold text-[#b3402f] transition hover:bg-red-100 disabled:opacity-50"
+            @click="askDelete">
+            <AppIcon name="trash" size="4" aria-hidden="true" />删除商品
+          </button>
+        </div>
+      </template>
     </ProductsCatalogProductDetails>
     <ProductsCatalogProductSelection v-if="!adminView" v-model:busy="selecting" :variant-id="variantReference"
       :available="selectableVariant" />
+
+    <dialog ref="deleteDialog"
+      class="m-auto w-[min(400px,calc(100%_-_32px))] rounded-2xl border border-line bg-white p-0 text-ink shadow-panel backdrop:bg-black/40"
+      aria-label="删除商品" @cancel="event => { if (deleting) event.preventDefault() }" @close="deleteError = ''">
+      <div class="p-6">
+        <h2 class="text-lg font-bold">删除商品</h2>
+        <div class="mt-4 flex gap-3 rounded-xl border border-red-100 bg-red-50 p-3.5">
+          <AppIcon name="warning" size="5" class="mt-0.5 flex-none text-[#b3402f]" />
+          <p class="text-sm leading-6">是否确认要删除商品「<strong>{{ detail?.product.name }}</strong>」？删除后无法恢复。</p>
+        </div>
+        <p v-if="deleteError" class="mt-3 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-xs text-red-800" role="alert">{{ deleteError }}</p>
+        <div class="mt-6 flex justify-end gap-3 border-t border-line pt-4">
+          <button type="button" class="rounded-lg border border-line px-5 py-2.5 text-sm disabled:opacity-50" :disabled="deleting" @click="cancelDelete">取消</button>
+          <button type="button" class="rounded-lg bg-[#b3402f] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#9c3627] disabled:opacity-50" :disabled="deleting" @click="confirmDelete">{{ deleting ? '删除中…' : '确认删除' }}</button>
+        </div>
+      </div>
+    </dialog>
   </div>
 </template>

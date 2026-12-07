@@ -137,8 +137,8 @@ const facilityTools: Array<{ kind: SpatialFacilityKind; label: string; hint: str
   { kind: 'FIRE_FACILITY', label: '消防设施', hint: '拖出占地矩形' },
   { kind: 'ELECTRICAL_BOX', label: '电箱', hint: '拖出占地矩形' },
   { kind: 'SKIRTING', label: '踢脚线', hint: '沿墙拖出踢脚线，自动贴墙' },
-  { kind: 'POWER_OUTLET', label: '电源', hint: '拖出标记色块，拖角点等比缩放（50–600mm）' },
-  { kind: 'DATA_OUTLET', label: '弱电', hint: '拖出标记色块，拖角点等比缩放（50–600mm）' },
+  { kind: 'POWER_OUTLET', label: '电源', hint: '拖出标记色块' },
+  { kind: 'DATA_OUTLET', label: '弱电', hint: '拖出标记色块' },
 ]
 const expandedChannelId = ref<string | null>(null)
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
@@ -235,7 +235,7 @@ function removeChannel(id: string) {
       <template v-if="mode === 'design'">
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': showDimensions }"
           :aria-pressed="showDimensions" aria-label="尺寸标注" @click="showDimensions = !showDimensions">尺寸</button>
-        <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
+        <button v-if="!props.previewInFooter" class="px-2 py-1.5 rounded-none text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="旋转场景视图" title="顺时针旋转视图 90°，不改变排版" @click="emit('rotate', 90)">↻ {{ props.viewRotation || 0 }}°</button>
         <button v-if="props.viewRotation" class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="复位场景视图" @click="emit('rotate', -props.viewRotation)">复位</button>
       </template>
@@ -278,10 +278,10 @@ function removeChannel(id: string) {
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="region-tool-poly" @click="startRegionTool('poly')">多边形布置区</button>
       <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">启用中的布置区限制家具可排范围（并集 ∩ 空间轮廓）；没有启用区时维持全房间可排。多边形逐点绘制，Enter 或双击结束，Esc 取消。列表与开关在画布左侧面板。</p>
     </div>
-    <div v-if="openPopover === 'facilities' && zone" class="absolute left-64 top-full z-30 w-56 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="facility-popover" @click.stop>
+    <div v-if="openPopover === 'facilities' && zone" class="absolute left-64 top-full z-30 w-72 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="facility-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">设施 / 点位标注</strong>
       <button v-for="item in facilityTools" :key="item.kind" class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" :data-testid="'facility-tool-' + item.kind" @click="startFacilityTool(item.kind)">
-        {{ item.label }}<span class="block text-[9px] text-muted">{{ item.hint }}</span>
+        {{ item.label }}<span class="text-[10px] text-muted">（{{ item.hint }}）</span>
       </button>
       <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；需要实际禁放请用建筑标注的禁放区。</p>
     </div>

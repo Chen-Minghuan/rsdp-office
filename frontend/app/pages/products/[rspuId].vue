@@ -217,7 +217,7 @@ onMounted(loadProduct)
       </div>
     </template>
     <ProductsCatalogProductSpecifications :selected-id="selectedVariantId" :variants="specifications"
-      :selection-disabled="selecting" :product-material="productMaterial" price-label="公共销售价"
+      :selection-disabled="selecting" :product-material="productMaterial"
       :always-show-select="selectionActive" @update:selected-id="onSelectVariant" />
     <section v-if="selectionActive" class="border border-line bg-white p-4 sm:p-5" aria-labelledby="catalog-selection-matches">
       <div class="flex flex-wrap items-center justify-between gap-2">

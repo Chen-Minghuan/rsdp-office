@@ -45,11 +45,8 @@ function dragProduct(event: DragEvent) {
     :data-testid="`product-card-${product.rspuId}`"
     :draggable="bundleAvailable && product.status === 'active'" @dragstart="dragProduct">
     <template #metadata>
-      <div v-if="isLocal" class="mt-auto flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5 pt-1">
-        <span class="text-xs font-medium text-accent-ink">本地商品</span>
-        <span class="text-xs tabular-nums" :class="product.minReferencePrice == null ? 'text-muted' : 'font-semibold text-accent-ink'">
-          {{ product.minReferencePrice == null ? '' : '参考价 ' }}{{ localReferencePrice(product.minReferencePrice, product.multipleVariants) }}
-        </span>
+      <div v-if="isLocal" class="mt-auto pt-1">
+        <span class="wrap-break-word text-sm font-semibold text-accent-ink tabular-nums">{{ localReferencePrice(product.minReferencePrice) }}</span>
       </div>
       <div v-else class="mt-auto flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5 pt-1">
         <span class="wrap-break-word text-sm font-semibold text-accent-ink tabular-nums">{{ price }}</span>

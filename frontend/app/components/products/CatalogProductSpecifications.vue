@@ -15,7 +15,6 @@ const props = withDefaults(defineProps<{
     status?: string
   }[]
   productMaterial?: string | null
-  priceLabel?: string
   selectionDisabled?: boolean
   /** 选品模式下即便只有一条规格，也保留下拉用于在「核验期间禁用规格」回归中断言。 */
   alwaysShowSelect?: boolean
@@ -76,7 +75,7 @@ const packaging = computed(() => {
           <dd class="mt-1 break-words text-sm font-medium">{{ selected.material || productMaterial || '—' }}</dd>
         </div>
         <div v-if="selected.referencePrice !== undefined" class="min-w-0">
-          <dt class="text-xs text-muted">{{ priceLabel || '参考价' }}</dt>
+          <dt class="sr-only">价格</dt>
           <dd class="mt-1 break-words text-sm font-semibold tabular-nums" :class="selected.referencePrice == null ? 'text-muted' : 'text-accent-ink'">
             {{ localReferencePrice(selected.referencePrice) }}
           </dd>
