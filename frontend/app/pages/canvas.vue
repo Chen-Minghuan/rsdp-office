@@ -157,6 +157,10 @@ const boardRef = ref<{
   zoomPercent: number
   operationFeedback: { text: string; rotationFailed: boolean; warning: boolean }
 } | null>(null)
+const canvasViewportHeight = ref(0)
+function onCanvasViewport({ height }: { width: number; height: number }) {
+  canvasViewportHeight.value = height
+}
 const canvasFeedback = computed(() => boardRef.value?.operationFeedback)
 const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
 function resetFavoriteFilter() {
@@ -204,6 +208,7 @@ const mode = computed<'overview' | 'design'>(() => store.canvasMode)
 watch(mode, value => {
   if (value === 'design') return
   temporaryPanning.value = false
+  canvasViewportHeight.value = 0
   underlayOpacity.value = defaultUnderlayOpacity
   showOutline.value = true
   showOriginal.value = false
@@ -379,6 +384,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :preview-in-footer="isProductScheme"
           :zoom-percent="boardRef?.zoomPercent ?? 100"
           :temporary-panning="temporaryPanning"
+          :canvas-height="canvasViewportHeight"
           @undo="store.undo"
           @redo="store.redo"
           @zoom-in="boardRef?.zoomBy(1.2)"
@@ -401,7 +407,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled"
           :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
-          :updating-scheme="schemeBusy" @pan-change="temporaryPanning = $event"
+          :updating-scheme="schemeBusy" @pan-change="temporaryPanning = $event" @viewport="onCanvasViewport"
           @edit-furniture="(id, fromGroup) => workflowRef?.openFurniture(id, fromGroup)"
           @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
         <OfficeCanvasFurnitureStrip v-if="mode === 'design' && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)">
