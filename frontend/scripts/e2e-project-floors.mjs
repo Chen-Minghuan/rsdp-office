@@ -782,6 +782,113 @@ try {
   await page.waitForFunction(() => { const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office'); return office.workspaceId === 'OFLR-EXTRA-2' && office.initialized })
   assert.equal(await projectTree.getByRole('button', { name: /^一层/ }).count(), 0, '楼层树不应再显示已删除的一层')
 
+  // 长内容不能通过 grid/flex 的固有宽度撑出侧栏；使用独立数据，避免干扰既有业务流程。
+  const longProjectName = `长项目${'P'.repeat(150)}`
+  const longFloorName = `长楼层${'F'.repeat(150)}`
+  const longLeaderName = `负责人${'L'.repeat(150)}`
+  const longSpaceName = `空间${'Z'.repeat(36)}`
+  const longZoneType = `UNKNOWN_${'T'.repeat(100)}`
+  projects.splice(0, projects.length, {
+    projectId: 'OPRJ-TEST', name: longProjectName, customerRequirements: '', requirementsRevision: 1,
+    leader: { userId: 'MOCK-USER', username: 'test', displayName: longLeaderName, role: 'LEADER' },
+    collaborators: [], referenceImages: [],
+    floors: [{ projectId: 'OPRJ-TEST', floorId: 'OFLR-LONG', name: longFloorName, sortOrder: 1 }],
+  })
+  await page.evaluate(({ spaceName, zoneType }) => {
+    localStorage.setItem('rsdp-office-workspace-v1:MOCK-USER', JSON.stringify({ projectId: 'OPRJ-TEST', floorId: 'OFLR-LONG' }))
+    localStorage.setItem('rsdp-office-v01:MOCK-USER:OFLR-LONG', JSON.stringify({
+      files: [], floorPlan: null, spaceTemplate: null, canvasMode: 'overview', designZoneId: null, activeZoneId: 'LONG-ZONE',
+      objects: [{ id: 'LONG-ZONE', kind: 'zone', name: spaceName, zoneType, x: 0, y: 0, w: 4000, h: 3000,
+        polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]], reviewUnit: 'mm', evidenceKind: 'MANUAL',
+        geometrySource: 'manual_geometry', reviewConfirmation: { status: 'CONFIRMED' } }],
+      initialized: true, workspaceId: 'old-saved-workspace',
+    }))
+  }, { spaceName: longSpaceName, zoneType: longZoneType })
+  await page.goto(`${baseUrl}/canvas?floorId=OFLR-LONG`, { waitUntil: 'networkidle' })
+  await page.locator('[data-review-space-id="LONG-ZONE"]').waitFor()
+  const sidebarContent = appSidebar.locator('.sidebar-content')
+  const reviewSpace = page.locator('[data-review-space-id="LONG-ZONE"]')
+
+  async function assertContained(locator, label) {
+    const size = await locator.evaluate(element => ({ clientWidth: element.clientWidth, scrollWidth: element.scrollWidth }))
+    assert.ok(size.scrollWidth <= size.clientWidth + 1, `${label}不应横向溢出：${JSON.stringify(size)}`)
+  }
+  async function assertInsideSidebar(locator, label) {
+    const [contentBox, box] = await Promise.all([sidebarContent.boundingBox(), locator.boundingBox()])
+    assert.ok(contentBox && box && box.x + box.width <= contentBox.x + contentBox.width + 1, `${label}应完整位于侧栏内`)
+  }
+  async function assertEllipsized(locator, label) {
+    const style = await locator.evaluate(element => ({
+      clientWidth: element.clientWidth, scrollWidth: element.scrollWidth, textOverflow: getComputedStyle(element).textOverflow,
+    }))
+    assert.equal(style.textOverflow, 'ellipsis', `${label}应使用省略号`)
+    assert.ok(style.scrollWidth > style.clientWidth, `${label}应实际发生截断`)
+  }
+  async function assertLongContentLayout(label) {
+    await assertContained(sidebarContent, `${label}侧栏内容`)
+    await assertContained(projectTree, `${label}项目树`)
+    await assertContained(page.getByTestId('design-space-switcher'), `${label}空间列表`)
+    await assertEllipsized(projectTree.locator('article strong').first(), `${label}项目名`)
+    await assertEllipsized(projectTree.locator('article span.block.truncate'), `${label}负责人`)
+    await assertEllipsized(projectTree.locator(`span[title="${longFloorName}"]`), `${label}楼层名`)
+    await assertEllipsized(reviewSpace.locator('span.truncate').first(), `${label}空间名`)
+    await assertEllipsized(reviewSpace.locator('span.truncate').last(), `${label}空间类型`)
+    await assertInsideSidebar(projectTree.getByRole('button', { name: '需求', exact: true }), `${label}需求按钮`)
+    await assertInsideSidebar(projectTree.getByRole('button', { name: `删除空间 ${longSpaceName}`, exact: true }), `${label}删除空间按钮`)
+  }
+
+  await assertLongContentLayout('240px 侧栏')
+  await projectListToggle.click()
+  await projectList.waitFor()
+  await assertContained(projectList, '长项目名项目弹层')
+  await assertEllipsized(projectList.getByTitle(longProjectName, { exact: true }), '弹层项目名')
+  await assertInsideSidebar(projectList, '项目弹层')
+  await projectListToggle.click()
+  await dragSidebarTo(-1000)
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 192)
+  await assertLongContentLayout('192px 侧栏')
+
+  await projectTree.getByTitle('单击折叠，双击修改项目名称', { exact: true }).dblclick()
+  const longProjectInput = projectTree.getByRole('textbox', { name: '双击编辑项目名称', exact: true })
+  await longProjectInput.waitFor()
+  await assertContained(sidebarContent, '项目名编辑状态')
+  await assertInsideSidebar(longProjectInput, '项目名编辑输入框')
+  await longProjectInput.press('Escape')
+  await projectTree.getByTitle('单击切换楼层，双击修改楼层名称', { exact: true }).dblclick()
+  const longFloorInput = projectTree.getByRole('textbox', { name: '双击编辑楼层名称', exact: true })
+  await longFloorInput.waitFor()
+  await assertContained(sidebarContent, '楼层名编辑状态')
+  await assertInsideSidebar(longFloorInput, '楼层名编辑输入框')
+  await longFloorInput.press('Escape')
+  await reviewSpace.dblclick()
+  const longSpaceInput = projectTree.getByRole('textbox', { name: `重命名空间 ${longSpaceName}`, exact: true })
+  await longSpaceInput.waitFor()
+  await longSpaceInput.fill('R'.repeat(40))
+  await assertContained(sidebarContent, '空间名编辑状态')
+  await assertInsideSidebar(longSpaceInput, '空间名编辑输入框')
+  await longSpaceInput.press('Escape')
+
+  const longError = `保存失败：https://${'E'.repeat(160)}.example`
+  const projectPatchUrl = '**/api/v1/office/projects/OPRJ-TEST'
+  const failProjectPatch = route => route.request().method() === 'PATCH'
+    ? route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 400, message: longError, data: null }) })
+    : route.fallback()
+  await page.route(projectPatchUrl, failProjectPatch)
+  try {
+    await projectTree.getByTitle('单击折叠，双击修改项目名称', { exact: true }).dblclick()
+    await longProjectInput.fill(`${longProjectName}Q`)
+    await longProjectInput.press('Enter')
+    const errorAlert = projectTree.getByRole('alert')
+    await errorAlert.waitFor()
+    assert.equal(await errorAlert.textContent(), longError)
+    assert.equal(await errorAlert.evaluate(element => getComputedStyle(element).overflowWrap), 'break-word')
+    await assertContained(errorAlert, '长保存错误')
+    await assertContained(sidebarContent, '长错误与编辑状态')
+  } finally {
+    await page.unroute(projectPatchUrl, failProjectPatch)
+  }
+  await longProjectInput.press('Escape')
+
   assert.ok(saves.every(save => save.path.includes(save.body.projectId)), '画布保存必须使用原楼层隔离键')
   assert.deepEqual(errors, [])
   console.log('E2E project floors passed')

@@ -36,7 +36,7 @@ const props = defineProps<{
   updatingScheme?: boolean
   sizeRotationPreview?: { id: string; angle: number } | null
 }>()
-const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; panChange: [active: boolean] }>()
+const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; panChange: [active: boolean]; viewport: [viewport: { width: number; height: number }] }>()
 const layoutPreview = defineModel<LayoutPreview | null>('layoutPreview', { default: null })
 const activePreview = computed(() => layoutPreview.value?.zoneId === store.designZoneId ? layoutPreview.value : null)
 const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEditing', { default: null })
@@ -1963,15 +1963,21 @@ function onKeydown(e: KeyboardEvent) {
   if (t) chooseTool(t)
 }
 
+function reportViewport() {
+  const viewport = canvasWindow.value
+  if (viewport) emit('viewport', { width: viewport.clientWidth, height: viewport.clientHeight })
+}
 let resizeObserver: ResizeObserver | undefined
 onMounted(() => {
   resizeObserver = new ResizeObserver(() => {
+    reportViewport()
     if (mode.value === 'design') fitBoard()
   })
   if (canvasWindow.value) resizeObserver.observe(canvasWindow.value)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('blur', onWindowBlur)
   nextTick(() => {
+    reportViewport()
     fitBoard()
   })
 })
@@ -2060,7 +2066,7 @@ function furnitureProduct(o: FurnitureObject) {
     ref="canvasWindow"
     tabindex="-1"
     data-testid="office-design-canvas"
-    class="relative flex-1 overflow-hidden bg-[#faf9f7] touch-none"
+    class="relative min-h-0 flex-1 overflow-hidden bg-[#faf9f7] touch-none"
     :class="drag?.mode === 'pan' ? 'cursor-grabbing' : tool === 'pan' || spacePanHeld ? 'cursor-grab' : 'cursor-crosshair'"
     style="background-image: radial-gradient(var(--workspace-grid-dot) 1px, transparent 1px); background-size: 18px 18px;"
     @wheel.prevent="onWheel"

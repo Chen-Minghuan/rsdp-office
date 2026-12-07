@@ -9,7 +9,7 @@ import CanvasLayerMenu from './CanvasLayerMenu.vue'
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
-const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; hasDrawingUnderlay: boolean }>()
+const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; hasDrawingUnderlay: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
 const tool = defineModel<string>('tool', { default: 'select' })
@@ -78,6 +78,10 @@ const layersOpen = computed({
 const selectionHelpDismissed = ref(false)
 /** 楼层参考图列表：数据来自项目总览页上传的楼层参考图，随工作区缓存联动。 */
 const floorReferenceImages = computed(() => workspace.currentFloor?.referenceImages ?? [])
+const floorReferenceMaxHeight = computed(() => {
+  const height = props.canvasHeight || 0
+  return Number.isFinite(height) && height > 0 ? `${Math.floor(height)}px` : undefined
+})
 /** 弹出层互斥：同一时间只展开一个工具面板。 */
 function togglePopover(which: ToolbarPopover) {
   openPopover.value = openPopover.value === which ? null : which
@@ -218,11 +222,13 @@ function removeChannel(id: string) {
           v-model:show-outline="showOutline" v-model:show-original="showOriginal" />
       </div>
     </div>
-    <div v-if="openPopover === 'floorReferences'" class="absolute left-0 top-full z-30 w-64 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="floor-reference-popover" @click.stop>
-      <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>
-      <div v-if="floorReferenceImages.length" class="grid max-h-72 grid-cols-2 gap-2 overflow-y-auto">
+    <div v-if="openPopover === 'floorReferences'" class="absolute left-0 top-full z-30 flex max-h-72 w-64 flex-col overflow-hidden border border-line bg-white p-2 text-[11px] text-[#5f5b56]" :style="{ maxHeight: floorReferenceMaxHeight }" data-testid="floor-reference-popover" @click.stop>
+      <strong class="block flex-none px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>
+      <div v-if="floorReferenceImages.length" class="grid min-h-0 grid-cols-1 gap-2 overflow-y-auto" data-testid="floor-reference-list">
         <a v-for="image in floorReferenceImages" :key="image.url" :href="sameOriginAssetUrl(image.url)" target="_blank" rel="noopener noreferrer" class="grid gap-1 hover:underline">
-          <img :src="sameOriginAssetUrl(image.url)" :alt="image.name || '楼层参考图'" loading="lazy" class="aspect-[1.4] w-full border border-line bg-bg object-cover">
+          <div class="relative aspect-[1.4] w-full border border-line bg-bg">
+            <ProductImagePreview :src="image.url" :alt="image.name || '楼层参考图'" size="small" />
+          </div>
           <span class="truncate">{{ image.name || '参考图' }}</span>
         </a>
       </div>
