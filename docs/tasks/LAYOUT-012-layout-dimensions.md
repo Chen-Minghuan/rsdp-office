@@ -1,7 +1,7 @@
 # LAYOUT-012 排版画布尺寸标注
 
 状态：已编码待验证
-更新日期：2026-12-04
+更新日期：2026-12-07
 负责人：Codex
 关联：LAYOUT-001、LAYOUT-010、LAYOUT-011、GEOM-002
 
@@ -101,3 +101,9 @@
 - 启动日志无 ERROR；后台请求出现一项「当前楼层不存在该空间」业务 WARN，健康检查仍为 UP。本轮未修改该业务逻辑。
 
 本轮仅完成构建与本机运行检查，未重复开发交接已通过的建筑标注模拟回归或 Java 测试，不扩大业务验收。
+
+## 2026-12-07 PR #61 合并复核
+
+- 将 [PR #61](https://github.com/Chen-Minghuan/rsdp-office/pull/61) 的 `c301e3f6` 与主分支 `4051098a` 整合，仅 `docs/status.md` 发生冲突，双方进度记录均保留，功能代码无需改动。
+- 在独立检出上实际执行 `corepack pnpm build`、`corepack pnpm e2e:single-space`、`corepack pnpm e2e:multi-furniture`，均通过；浏览器使用 `PLAYWRIGHT_EXECUTABLE_PATH` 指定本机 Chrome，全部 API 模拟。
+- 文档相对链接及 `git diff --check` 通过。未重复运行全工作流、真实后端联调、Java 或 CAD 测试；未执行部署或本机服务重启。

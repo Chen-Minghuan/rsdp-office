@@ -3,6 +3,7 @@ import type { LocalProductImportDetail } from '~/types/local-products'
 import { workbookSize } from '~/utils/localProductImport'
 
 const api = useOfficeApi()
+const { user } = useAuth()
 const page = ref(1)
 const search = ref('')
 const submittedSearch = ref('')
@@ -75,6 +76,8 @@ onBeforeUnmount(() => { listRequest++; detailRequest++ })
         <h1 class="mt-1 text-2xl font-bold tracking-tight">导入记录</h1>
         <p class="mt-1 text-sm text-muted">查看通过 Office Excel 导入并已保存的商品。</p>
       </div>
+      <NuxtLink v-if="user?.role === 'ADMIN'" :to="{ path: '/products/admin', query: { view: 'imports' } }"
+        class="border border-line px-3 py-2 text-sm font-semibold text-accent-ink hover:bg-accent-tint">按工作区查看导入批次</NuxtLink>
       <NuxtLink v-if="listing?.canWrite" :to="{ path: '/products/local', query: { view: 'import' } }"
         class="inline-flex items-center gap-2 bg-accent px-4 py-2.5 text-sm font-semibold text-white hover:bg-accent-ink">
         <AppIcon name="upload" size="4" />导入 Excel
