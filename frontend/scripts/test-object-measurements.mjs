@@ -31,7 +31,7 @@ const furniture = (id, x, y, w = 1200, h = 600) => ({ id, kind: 'furniture', x, 
 const facility = (id, x, y, w, h, extra = {}) => ({ facilityId: id, kind: 'FIRE_FACILITY', spaceId: 'ROOM-1', shape: 'polygon', pointsMm: worldRect(x, y, w, h), visible: true, ...extra })
 const region = (id, x, y, w, h, extra = {}) => ({ regionId: id, spaceId: 'ROOM-1', name: id, polygonMm: worldRect(x, y, w, h), visible: true, enabled: true, ...extra })
 const obstacle = (id, x, y, w, h) => ({ id, label: '柱', x, y, w, h })
-const selection = (extra = {}) => ({ furnitureIds: [], facilityId: null, obstacleId: null, regionId: null, channelId: null, ...extra })
+const selection = (extra = {}) => ({ furnitureIds: [], facilityIds: [], obstacleIds: [], regionIds: [], channelIds: [], ...extra })
 const find = (labels, kind) => labels.find(label => label.kind === kind)
 
 // 1. 边到边距离：同轴重叠时取水平净距，最近点落在投影重叠区间内。
@@ -103,7 +103,7 @@ const find = (labels, kind) => labels.find(label => label.kind === kind)
     furniture: [furniture('F1', 0, 0)],
     facilities: [], obstacles: [obstacle('O1', 3000, 0, 600, 600)], regions: [],
     channels: [{ id: 'C1', orientation: 'vertical', rect: { x: 5000, y: 0, w: 900, h: 8000 } }],
-    selection: selection({ furnitureIds: ['F1'], obstacleId: 'O1', channelId: 'C1' }),
+    selection: selection({ furnitureIds: ['F1'], obstacleIds: ['O1'], channelIds: ['C1'] }),
   }
   const labels = selectionMeasurements(input)
   assert.equal(labels.length, 3, '三个对象三条两两净距')
@@ -123,11 +123,27 @@ const find = (labels, kind) => labels.find(label => label.kind === kind)
     zone,
     furniture: [furniture('PREVIEW', 0, 0)],
     facilities: [], obstacles: [obstacle('O1', 2000, 0, 600, 600)], regions: [], channels: [],
-    selection: selection({ obstacleId: 'O1' }),
+    selection: selection({ obstacleIds: ['O1'] }),
   }
   const label = find(selectionMeasurements(input), 'furniture')
   assert.ok(label, '选中柱子时输出最近家具')
   close(label.distanceMm, 800, '柱–家具净距')
+}
+
+// 5d. 同类建筑标注多选（门洞净空 + 窗）：两者之间输出一条净距。
+{
+  const input = {
+    zone,
+    furniture: [],
+    facilities: [],
+    obstacles: [obstacle('DOOR', 0, 0, 900, 600), { ...obstacle('WINDOW', 3000, 0, 1200, 1), label: '窗' }],
+    regions: [], channels: [],
+    selection: selection({ obstacleIds: ['DOOR', 'WINDOW'] }),
+  }
+  const labels = selectionMeasurements(input)
+  assert.equal(labels.length, 1, '门洞与窗两两一条')
+  assert.ok(labels[0].id.includes('obstacle:DOOR') && labels[0].id.includes('obstacle:WINDOW'), '包含门洞–窗')
+  close(labels[0].distanceMm, 2100, '门洞–窗净距')
 }
 
 // 6. 选中通道：全局最近的一个对象（家具）。
@@ -137,7 +153,7 @@ const find = (labels, kind) => labels.find(label => label.kind === kind)
     furniture: [furniture('LEFT', 0, 0), furniture('LEFT2', 0, 3000), furniture('RIGHT', 3500, 0)],
     facilities: [], obstacles: [], regions: [],
     channels: [{ id: 'C1', orientation: 'vertical', rect: { x: 2000, y: 0, w: 900, h: 8000 } }],
-    selection: selection({ channelId: 'C1' }),
+    selection: selection({ channelIds: ['C1'] }),
   }
   const labels = selectionMeasurements(input)
   assert.equal(labels.length, 1, '单选通道只显示最近 1 个')

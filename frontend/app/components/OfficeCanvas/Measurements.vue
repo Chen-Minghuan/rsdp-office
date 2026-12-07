@@ -12,10 +12,10 @@ const props = defineProps<{
   regions: LayoutRegion[]
   channels: MeasurementChannelEntry[]
   selectedFurnitureIds: string[]
-  selectedFacilityId: string | null
-  selectedConstraintId: string | null
-  selectedRegionId: string | null
-  selectedChannelId: string | null
+  selectedFacilityIds: string[]
+  selectedConstraintIds: string[]
+  selectedRegionIds: string[]
+  selectedChannelIds: string[]
   zoom: number
   viewRotation: number
   world: { width: number; height: number }
@@ -40,10 +40,10 @@ const labels = computed<MeasurementLabel[]>(() => selectionMeasurements({
   channels: props.channels,
   selection: {
     furnitureIds: props.selectedFurnitureIds,
-    facilityId: props.selectedFacilityId,
-    obstacleId: props.selectedConstraintId,
-    regionId: props.selectedRegionId,
-    channelId: props.selectedChannelId,
+    facilityIds: props.selectedFacilityIds,
+    obstacleIds: props.selectedConstraintIds,
+    regionIds: props.selectedRegionIds,
+    channelIds: props.selectedChannelIds,
   },
 }))
 

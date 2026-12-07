@@ -35,10 +35,10 @@ export interface MeasurementLabel {
 
 export interface MeasurementSelection {
   furnitureIds: string[]
-  facilityId: string | null
-  obstacleId: string | null
-  regionId: string | null
-  channelId: string | null
+  facilityIds: string[]
+  obstacleIds: string[]
+  regionIds: string[]
+  channelIds: string[]
 }
 
 export interface MeasurementChannelEntry {
@@ -280,10 +280,10 @@ export function selectionMeasurements(input: MeasurementInput): MeasurementLabel
   const targets = collectMeasureTargets(input)
   const selected = targets.filter(target => {
     if (target.kind === 'furniture') return selection.furnitureIds.includes(target.id)
-    if (target.kind === 'facility') return target.id === selection.facilityId
-    if (target.kind === 'obstacle') return target.id === selection.obstacleId
-    if (target.kind === 'region') return target.id === selection.regionId
-    return target.id === selection.channelId
+    if (target.kind === 'facility') return selection.facilityIds.includes(target.id)
+    if (target.kind === 'obstacle') return selection.obstacleIds.includes(target.id)
+    if (target.kind === 'region') return selection.regionIds.includes(target.id)
+    return selection.channelIds.includes(target.id)
   })
   if (!selected.length) return []
   if (selected.length > 1) return pairwiseMeasurements(selected)

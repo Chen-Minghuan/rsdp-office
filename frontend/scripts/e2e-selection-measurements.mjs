@@ -198,7 +198,7 @@ try {
   const obstacleId = (await zoneState()).obstacles[0].obstacleId
   await shiftPointerDown(page.locator('[data-testid="office-scene-board"] [data-obstacle-id="' + obstacleId + '"]').first())
   assert.ok(await kindCount('obstacle') >= 1, '加选柱后出现柱相关净距')
-  assert.equal(await page.getByTestId('design-constraint-editor').count(), 0, '跨类型多选时建筑标注编辑卡避让')
+  assert.equal(await page.getByTestId('design-constraint-editor').count(), 1, '多选时建筑标注编辑卡仍显示')
   assert.ok(await clickChannel(channelId, ['Shift']), 'Shift 加选通道')
   const pairLabels = measurementLayer.locator('[data-measure-id^="pair:"]')
   assert.equal(await pairLabels.count(), 3, '家具/柱/通道两两各一条')
@@ -206,7 +206,7 @@ try {
   assert.ok(pairIds.some(id => id.includes('furniture:' + furniture[0].id) && id.includes('obstacle:' + obstacleId)), '包含家具–柱')
   assert.ok(pairIds.some(id => id.includes('furniture:' + furniture[0].id) && id.includes('channel:' + channelId)), '包含家具–通道')
   assert.ok(pairIds.some(id => id.includes('obstacle:' + obstacleId) && id.includes('channel:' + channelId)), '包含柱–通道')
-  assert.equal(await page.getByTestId('channel-editor').count(), 0, '跨类型多选时通道编辑卡避让')
+  assert.equal(await page.getByTestId('channel-editor').count(), 1, '多选时通道编辑卡仍显示')
   await page.screenshot({ path: outDir + '/02-cross-type-pairwise.png', fullPage: true })
 
   // 11. 上限 3：当前已选家具+柱+通道共 3 个，再加第 4 个对象被拦截。
