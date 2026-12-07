@@ -49,7 +49,7 @@ async function addModule(module: OfficeModuleTemplate) {
   selectedCatalogId.value = module.id
   selectedId.value = null
   const started = store.beginFurniturePlacement(zoneId, module.id, module.widthMm, module.depthMm, { ...OFFICE_LAYOUT_SPACING })
-  message.value = started ? '' : '当前空间或模块尺寸无法用于摆放'
+  message.value = started ? '' : (store.layoutEntryBlocker || '模块尺寸或间距无效，无法摆放')
 }
 function startModuleDrag(module: OfficeModuleTemplate, event: DragEvent) {
   if (!zone.value || !event.dataTransfer) return

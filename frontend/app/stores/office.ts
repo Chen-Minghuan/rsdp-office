@@ -50,6 +50,7 @@ import { mixedOfficeSeats, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { planCartLineReduction } from '~/utils/cartLineReduction'
+import type { MeasureLinkObject } from '~/utils/objectMeasurements'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 
@@ -1878,6 +1879,31 @@ export const useOfficeStore = defineStore('office', {
       })
       const placeWarning = officePlacementSoftWarning(zone, item, draft.spacing)
       return placeWarning ? `已放置；提示：${placeWarning}，确认排版时会被拦截` : null
+    },
+
+    addMeasureLink(zoneId: string, link: Omit<MeasureLinkObject, 'id'>): string | null {
+      const zone = this.zones.find(item => item.id === zoneId)
+      if (!zone || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterLayout) return null
+      const id = uid('ml')
+      this.objectUpdate(() => {
+        const links = zone.measureLinks || []
+        zone.measureLinks = [...links, { ...link, id }]
+      })
+      return id
+    },
+
+    removeMeasureLink(zoneId: string, linkId: string) {
+      const zone = this.zones.find(item => item.id === zoneId)
+      if (!zone) return
+      this.objectUpdate(() => {
+        zone.measureLinks = (zone.measureLinks || []).filter(link => link.id !== linkId)
+      })
+    },
+
+    clearMeasureLinks(zoneId: string) {
+      const zone = this.zones.find(item => item.id === zoneId)
+      if (!zone || !zone.measureLinks?.length) return
+      this.objectUpdate(() => { zone.measureLinks = [] })
     },
 
     clearFurniture(zoneId: string) {

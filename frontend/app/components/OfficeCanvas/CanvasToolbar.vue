@@ -12,6 +12,7 @@ const workspace = useWorkspaceStore()
 const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const showMeasurements = defineModel<boolean>('showMeasurements', { default: true })
+const measureLinkActive = defineModel<boolean>('measureLinkActive', { default: false })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
 const tool = defineModel<string>('tool', { default: 'select' })
 const mode = defineModel<'overview' | 'design'>('mode', { default: 'overview' })
@@ -123,6 +124,10 @@ watch(() => props.hasDrawingUnderlay, available => {
 function startConstraint(kind: 'COLUMN' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
   tool.value = 'constraints-' + kind
   openPopover.value = null
+}
+function toggleMeasureLink() {
+  measureLinkActive.value = !measureLinkActive.value
+  if (measureLinkActive.value) tool.value = 'select'
 }
 /** GEOM-016 布置区绘制入口：矩形拖绘或逐点多边形，绘制提交走 store.saveZoneLayoutRegion。 */
 function startRegionTool(shape: 'rect' | 'poly') {
@@ -238,6 +243,8 @@ function removeChannel(id: string) {
           :aria-pressed="showDimensions" aria-label="尺寸标注" @click="showDimensions = !showDimensions">尺寸</button>
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': showMeasurements }"
           :aria-pressed="showMeasurements" aria-label="间距标注" title="选中对象时显示与最近家具、设施、建筑标注、布置区和通道的净距" @click="showMeasurements = !showMeasurements">间距</button>
+        <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': measureLinkActive }"
+          :aria-pressed="measureLinkActive" aria-label="连线标注" title="依次点两个对象，生成常驻净距标注（随对象移动实时重算）" @click="toggleMeasureLink">连线</button>
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="旋转场景视图" title="顺时针旋转视图 90°，不改变排版" @click="emit('rotate', 90)">↻ {{ props.viewRotation || 0 }}°</button>
         <button v-if="props.viewRotation" class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="复位场景视图" @click="emit('rotate', -props.viewRotation)">复位</button>

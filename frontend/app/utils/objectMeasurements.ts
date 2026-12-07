@@ -47,6 +47,15 @@ export interface MeasurementChannelEntry {
   rect: { x: number; y: number; w: number; h: number }
 }
 
+/** 持久连线标注：记录两个对象的净距，随对象移动实时重算。 */
+export interface MeasureLinkObject {
+  id: string
+  fromKind: MeasureKind
+  fromId: string
+  toKind: MeasureKind
+  toId: string
+}
+
 export interface MeasurementInput {
   zone: ZoneObject
   furniture: FurnitureObject[]
@@ -339,6 +348,21 @@ export function selectionMeasurements(input: MeasurementInput): MeasurementLabel
   for (const kind of ['furniture', 'facility', 'obstacle', 'region', 'channel'] as const) {
     const label = nearestByKind(selected, targets, kind)
     if (label) labels.push(label)
+  }
+  return labels
+}
+
+/** 持久连线标注：把两个对象的净距钉成常驻标注，随对象移动实时重算；端点缺失时隐藏。 */
+export function linkAnnotationLabels(links: MeasureLinkObject[], targets: MeasureTarget[]): MeasurementLabel[] {
+  const find = (kind: MeasureKind, id: string) => targets.find(target => target.kind === kind && target.id === id)
+  const labels: MeasurementLabel[] = []
+  for (const link of links) {
+    const from = find(link.fromKind, link.fromId)
+    const to = find(link.toKind, link.toId)
+    if (!from || !to) continue
+    const distance = targetDistance(from, to)
+    const label = from.kind === 'furniture' && to.kind === 'furniture' ? '组内' : `${from.label}–${to.label}`
+    labels.push(toLabel(link.id, to.kind, label, distance))
   }
   return labels
 }

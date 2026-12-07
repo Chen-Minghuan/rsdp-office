@@ -80,6 +80,14 @@ try {
       element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 1, shiftKey: true, clientX: point.x, clientY: point.y }))
     }, { x: box.x + box.width / 2, y: box.y + box.height / 2 })
   }
+  /** 连线标注模式下，向被覆盖的对象派发普通 pointerdown，命中其自身的处理函数。 */
+  async function pointerDownOn(locator) {
+    const box = await locator.boundingBox()
+    assert.ok(box, '元素应渲染')
+    await locator.evaluate((element, point) => {
+      element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 2, clientX: point.x, clientY: point.y }))
+    }, { x: box.x + box.width / 2, y: box.y + box.height / 2 })
+  }
   async function clickChannel(id, modifiers = []) {
     const band = page.locator('[data-testid="office-scene-board"] [data-channel-id="' + id + '"]').first()
     const box = await band.boundingBox()
@@ -122,6 +130,11 @@ try {
   assert.ok(await page.locator('[data-preview-id="' + previewFurnitureId + '"]').count() >= 1, '测到的是布局预览家具')
   await page.keyboard.press('Escape')
   assert.equal(await measureItems().count(), 0, '清除选中后预览间距消失')
+  // 直接点击预览家具：它也能被选中来查看最近距离。
+  await page.locator('[data-preview-id]').first().click()
+  await measurementLayer.locator('[data-measure-kind="furniture"]').first().waitFor()
+  assert.ok(await measureItems().count() >= 1, '点击预览家具后显示其最近距离')
+  await page.keyboard.press('Escape')
   await page.getByTestId('apply-layout').click()
   await measurementLayer.waitFor()
 
@@ -220,8 +233,28 @@ try {
   assert.equal(await page.getByTestId('channel-editor').count(), 0, '跨类型多选时通道编辑卡避让')
   await page.screenshot({ path: outDir + '/02-cross-type-pairwise.png', fullPage: true })
 
+  // 11. 上限 3：当前已选家具+柱+通道共 3 个，再加第 4 个对象被拦截。
+  await page.locator('[data-testid="office-scene-board"] [data-id="' + furniture[1].id + '"]').click({ modifiers: ['Shift'] })
+  assert.equal(await pairLabels.count(), 3, '第 4 个对象被拦截，仍只显示 3 对')
+
+  // 12. 连线标注：依次点两个对象生成常驻净距，可移除；Esc 退出。
+  await page.keyboard.press('Escape')
+  const linksLayer = page.locator('svg[data-testid="canvas-measure-links"]')
+  await page.getByRole('button', { name: '连线标注' }).click()
+  await page.locator('[data-testid="office-scene-board"] [data-id="' + furniture[0].id + '"]').click()
+  await pointerDownOn(page.locator('[data-testid="office-scene-board"] [data-obstacle-id="' + obstacleId + '"]').first())
+  await linksLayer.locator('[data-link-id]').first().waitFor()
+  assert.equal(await linksLayer.locator('[data-link-id]').count(), 1, '生成一条连线标注')
+  const linkMm = Number(await linksLayer.locator('[data-link-id]').first().getAttribute('data-link-mm'))
+  assert.ok(Number.isFinite(linkMm) && linkMm >= 0, '连线标注带非负毫米值')
+  await linksLayer.locator('[data-link-remove]').first().click({ force: true })
+  assert.equal(await linksLayer.locator('[data-link-id]').count(), 0, '点击叉号移除连线标注')
+  await page.keyboard.press('Escape')
+  assert.equal(await page.getByRole('button', { name: '连线标注' }).getAttribute('aria-pressed'), 'false', 'Esc 退出连线标注')
+  await page.screenshot({ path: outDir + '/03-measure-links.png', fullPage: true })
+
   assert.deepEqual(errors, [])
-  console.log('选中间距 UI 通过：未选中不显示、布局预览家具参与测距、单选家具、多选两两净距、通道两侧、设施/建筑标注/布置区跨类型量测、Shift 跨类型多选两两测距、间距开关独立。使用模拟 API。')
+  console.log('选中间距 UI 通过：未选中不显示、布局预览家具参与测距、单选/多选两两、上限 3、通道两侧、跨类型量测、连线标注生成与移除、间距开关独立。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

@@ -21,7 +21,7 @@ async function load(path) {
   return url
 }
 const measurements = await import(await load(new URL('../app/utils/objectMeasurements.ts', import.meta.url)))
-const { ringDistance, selectionMeasurements, collectMeasureTargets } = measurements
+const { ringDistance, selectionMeasurements, collectMeasureTargets, linkAnnotationLabels } = measurements
 
 const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
 const worldRect = (x, y, w, h) => [[x, -y], [x + w, -y], [x + w, -(y + h)], [x, -(y + h)]]
@@ -200,6 +200,29 @@ const find = (labels, kind) => labels.find(label => label.kind === kind)
     selection: selection(),
   }
   assert.deepEqual(selectionMeasurements(input), [])
+}
+
+// 11. 持久连线标注：两个对象间的净距，端点缺失时隐藏；家具对显示「组内」。
+{
+  const input = {
+    zone,
+    furniture: [furniture('F1', 0, 0), furniture('F2', 2000, 0)],
+    facilities: [], obstacles: [obstacle('O1', 3000, 0, 600, 600)], regions: [], channels: [],
+    selection: selection(),
+  }
+  const targets = collectMeasureTargets(input)
+  const labels = linkAnnotationLabels([
+    { id: 'L1', fromKind: 'furniture', fromId: 'F1', toKind: 'obstacle', toId: 'O1' },
+    { id: 'L2', fromKind: 'furniture', fromId: 'F1', toKind: 'furniture', toId: 'F2' },
+    { id: 'L3', fromKind: 'furniture', fromId: 'F1', toKind: 'region', toId: 'MISSING' },
+  ], targets)
+  assert.equal(labels.length, 2, '端点缺失的连线被隐藏')
+  const column = labels.find(label => label.id === 'L1')
+  close(column.distanceMm, 1800, '柱与家具净距')
+  assert.equal(column.text, '家具–柱 1,800 mm')
+  const pair = labels.find(label => label.id === 'L2')
+  close(pair.distanceMm, 800, '家具对净距')
+  assert.equal(pair.label, '组内')
 }
 
 console.log('object-measurements: 全部通过')
