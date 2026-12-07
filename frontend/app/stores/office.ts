@@ -316,9 +316,9 @@ export const useOfficeStore = defineStore('office', {
     canEnterLayout(): boolean {
       return !this.layoutBlocker
     },
-    /** 尚未持有有效复核确认（服务端签发且未失效）的空间；进入家具排版前必须为零。 */
+    /** 尚未持有有效复核确认（服务端签发、未失效且当前无校验问题）的空间；进入家具排版与方案确认前必须为零。 */
     pendingReviewZones(): ZoneObject[] {
-      return this.zones.filter(zone => zone.reviewConfirmation?.status !== 'CONFIRMED')
+      return this.zones.filter(zone => zone.reviewConfirmation?.status !== 'CONFIRMED' || Boolean(zoneProblem(zone, this.zones)))
     },
     /** 进入排版的门禁：几何可排版之外，还要求全部空间已完成复核确认。 */
     layoutEntryBlocker(): string | null {

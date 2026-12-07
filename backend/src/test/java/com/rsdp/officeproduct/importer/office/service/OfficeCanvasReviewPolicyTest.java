@@ -70,4 +70,29 @@ class OfficeCanvasReviewPolicyTest {
         z2.put("reviewConfirmation", Map.of("status", "CONFIRMED"));
         assertDoesNotThrow(() -> OfficeCanvasReviewPolicy.requireSpacesReviewConfirmed(objects(z1, z2)));
     }
+
+    @Test void requireZoneNoOverlapWithOthersIgnoresUncalibratedZones() {
+        var mmZone = room("Z1", false, "mm", rect(0, 0, 2500, 3230));
+        var uncalibratedZone = room("Z2", false, "source", rect(0, 0, 2500, 3230));
+        assertDoesNotThrow(() -> OfficeCanvasReviewPolicy.requireZoneNoOverlapWithOthers(
+            json.valueToTree(mmZone), objects(mmZone, uncalibratedZone)));
+    }
+
+    @Test void requireZoneNoOverlapWithOthersAllowsExactOnePercentBoundary() {
+        // 两个 2500 × 3230 mm 房间重叠 25 mm，重叠面积 80,750 mm² 恰好等于 1% 容差阈值。
+        var z1 = room("Z1", false, "mm", rect(0, 0, 2500, 3230));
+        var z2 = room("Z2", false, "mm", rect(2475, 0, 2500, 3230));
+        assertDoesNotThrow(() -> OfficeCanvasReviewPolicy.requireZoneNoOverlapWithOthers(
+            json.valueToTree(z1), objects(z1, z2)));
+    }
+
+    @Test void requireZoneNoOverlapWithOthersRejectsJustOverOnePercentBoundary() {
+        // 两个 2500 × 3230 mm 房间重叠 26 mm，重叠面积 83,980 mm² > 80,750 mm² → 拒绝。
+        var z1 = room("Z1", false, "mm", rect(0, 0, 2500, 3230));
+        var z2 = room("Z2", false, "mm", rect(2474, 0, 2500, 3230));
+        BusinessException error = assertThrows(BusinessException.class,
+            () -> OfficeCanvasReviewPolicy.requireZoneNoOverlapWithOthers(
+                json.valueToTree(z1), objects(z1, z2)));
+        assertTrue(error.getMessage().contains("边界重叠"), error.getMessage());
+    }
 }

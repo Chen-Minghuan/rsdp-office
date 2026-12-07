@@ -859,7 +859,7 @@ function detailTitle(detail: Detail | null) {
         <li v-for="zone in pendingReviewZones" :key="`review-${zone.id}`">
           <div>
             <strong>{{ zone.name }}</strong>
-            <div>空间复核确认未完成，确认方案前需要先完成复核</div>
+            <div>{{ zoneProblem(zone, store.zones) || '空间复核确认未完成，确认方案前需要先完成复核' }}</div>
           </div>
           <NuxtLink :to="{ path: '/canvas', query: { floorId: workspace.currentFloorId, zoneId: zone.id } }" class="text-accent-ink font-semibold hover:underline">去复核空间</NuxtLink>
         </li>

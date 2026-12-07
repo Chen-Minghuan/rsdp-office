@@ -17,6 +17,7 @@ public final class OfficeCanvasReviewPolicy {
     /** 跨空间重叠相对容差：与前端 review.ts CROSS_ZONE_OVERLAP_TOLERANCE_* 保持一致。 */
     private static final double CROSS_ZONE_OVERLAP_TOLERANCE_RATIO = 0.01;
     private static final double CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2 = 0.01;
+    private static final double CROSS_ZONE_OVERLAP_EPSILON_MM2 = 1e-6;
 
     private OfficeCanvasReviewPolicy() {}
 
@@ -94,6 +95,7 @@ public final class OfficeCanvasReviewPolicy {
      */
     public static void requireZoneNoOverlapWithOthers(JsonNode zone, JsonNode objects) {
         if (objects == null || !objects.isArray()) return;
+        if (!"mm".equals(zone.path("reviewUnit").asText())) return;
         String selfId = zone.path("id").asText();
         Area self = areaOf(zone.path("polygon"));
         if (self == null) return;
@@ -101,6 +103,7 @@ public final class OfficeCanvasReviewPolicy {
         for (JsonNode other : objects) {
             if (!"zone".equals(other.path("kind").asText())) continue;
             if (selfId.equals(other.path("id").asText())) continue;
+            if (!"mm".equals(other.path("reviewUnit").asText())) continue;
             Area otherArea = areaOf(other.path("polygon"));
             if (otherArea == null) continue;
             if (!self.getBounds2D().intersects(otherArea.getBounds2D())) continue;
@@ -111,7 +114,7 @@ public final class OfficeCanvasReviewPolicy {
             if (intersectionArea <= CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2) continue;
             double minArea = Math.min(selfArea, polygonArea(otherArea));
             double threshold = Math.max(CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2, minArea * CROSS_ZONE_OVERLAP_TOLERANCE_RATIO);
-            if (intersectionArea > threshold) {
+            if (intersectionArea > threshold + CROSS_ZONE_OVERLAP_EPSILON_MM2) {
                 String name = other.path("name").asText("").trim();
                 if (name.isBlank()) name = other.path("id").asText();
                 throw new BusinessException("与「" + name + "」边界重叠，请复核");

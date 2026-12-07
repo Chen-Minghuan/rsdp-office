@@ -161,16 +161,17 @@ export function zoneLayoutProblem(zone: ZoneObject, zones?: ZoneObject[]): strin
  */
 export const CROSS_ZONE_OVERLAP_TOLERANCE_RATIO = 0.01
 export const CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2 = 0.01
+export const CROSS_ZONE_OVERLAP_EPSILON_MM2 = 1e-6
 
 function crossZoneOverlapBeyondTolerance(zone: ZoneObject, other: ZoneObject): boolean {
   if (zone.reviewUnit !== 'mm' || other.reviewUnit !== 'mm') return false
   const intersection = ringIntersectionArea(zoneRing(zone), zoneRing(other))
   if (intersection <= CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2) return false
-  const areaA = (zoneMeasurements(zone).boundaryArea ?? 0) * 1_000_000
-  const areaB = (zoneMeasurements(other).boundaryArea ?? 0) * 1_000_000
+  const areaA = polygonArea(geometryForZone(zone))
+  const areaB = polygonArea(geometryForZone(other))
   const minArea = Math.min(areaA, areaB)
   const threshold = Math.max(CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2, minArea * CROSS_ZONE_OVERLAP_TOLERANCE_RATIO)
-  return intersection > threshold
+  return intersection > threshold + CROSS_ZONE_OVERLAP_EPSILON_MM2
 }
 
 /** 与 zoneLayoutProblem(zone, zones) 等价；保留独立导出以兼容历史调用方。 */
