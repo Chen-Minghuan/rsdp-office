@@ -258,6 +258,30 @@ class RsdpCatalogGatewayTest {
     }
 
     @Test
+    void currentVariantRejectsBlankIdsBeforeAnyCatalogRequest() {
+        var client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+
+        assertNull(gateway.currentVariant("managed", " ", "V1"));
+        assertNull(gateway.currentVariant("full", "RSPU-TARGET", null));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void currentVariantRequiresExactMasterInManagedCatalogResponse() throws Exception {
+        var client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        when(client.catalogFactoryCode()).thenReturn("A001");
+        when(client.get("/api/v1/products/catalog-page?page=1&size=1&viewMode=managed&factoryCode=A001&status=active&rspuId=RSPU-TARGET"))
+            .thenReturn(json.readTree("""
+                {"total":1,"catalogTotal":1,"activeTotal":1,"rows":[{"rspuId":"RSPU-DIFFERENT","status":"active"}]}
+                """));
+
+        assertNull(gateway.currentVariant("managed", "RSPU-TARGET", "V1"));
+        verify(client, never()).get("/api/v1/products/RSPU-DIFFERENT/variants");
+    }
+
+    @Test
     void batchesRequestedRetailPricesAndKeepsVisibilityScopesSeparate() throws Exception {
         RsdpClient client = mock(RsdpClient.class);
         var gateway = new RsdpCatalogGateway(client, json);

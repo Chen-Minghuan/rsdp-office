@@ -314,22 +314,33 @@ export const useOfficeStore = defineStore('office', {
         return sum + (p?.price || 0) * c.qty
       }, 0)
     },
-    layoutBlocker(): string | null {
+    templateGeometryBlocker(): string | null {
       if (this.floorPlanLoading) return '正在加载图纸'
       if (this.floorPlanError) return this.floorPlanError
       if (!drawingMatchesPlan(this.files[0], this.floorPlan)) return '当前图纸尚未应用识别结果，请先识别并进入对应空间'
       if (!this.zones.length) return '请先识别或创建空间'
       const ids = this.zones.map(zone => zone.id)
       if (ids.some(id => !id) || new Set(ids).size !== ids.length) return '空间 ID 缺失或重复'
-      const zone = this.zones.find(zone => zoneLayoutProblem(zone))
-      return zone ? zone.name + '：' + zoneLayoutProblem(zone) : null
+      for (const zone of this.zones) {
+        const problem = zoneLayoutProblem(zone)
+        if (problem) return zone.name + '：' + problem
+      }
+      return null
+    },
+    layoutBlocker(): string | null {
+      if (this.templateGeometryBlocker) return this.templateGeometryBlocker
+      for (const zone of this.zones) {
+        const problem = zoneLayoutProblem(zone, this.zones)
+        if (problem) return zone.name + '：' + problem
+      }
+      return null
     },
     canEnterLayout(): boolean {
       return !this.layoutBlocker
     },
     /** 尚未持有有效复核确认（服务端签发且未失效）的空间；进入家具排版前必须为零。 */
     pendingReviewZones(): ZoneObject[] {
-      return this.zones.filter(zone => zone.reviewConfirmation?.status !== 'CONFIRMED')
+      return this.zones.filter(zone => zone.reviewConfirmation?.status !== 'CONFIRMED' || zoneLayoutProblem(zone, this.zones))
     },
     /** 进入排版的门禁：几何可排版之外，还要求全部空间已完成复核确认。 */
     layoutEntryBlocker(): string | null {
@@ -981,9 +992,9 @@ export const useOfficeStore = defineStore('office', {
       const current = this.furnitureForZone(zone.id)
       const copy: FurnitureObject = {
         ...item, id: uid('f'), x: item.x + 200, y: item.y + 200,
-        label: `${item.label || '家具'} 副本`, layoutGroupId: undefined, layoutClusterId: undefined,
+        layoutGroupId: undefined, layoutClusterId: undefined,
         mixedBundleId: undefined, layoutReference: undefined,
-        productSelection: undefined, layoutConfirmed: false,
+        productId: '', productSelection: undefined, layoutConfirmed: false,
       }
       const problem = officeFurnitureMoveProblem(zone, [...current, copy], current)
       if (problem) return problem
@@ -1121,7 +1132,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     captureSpaceTemplate(name?: string) {
-      if (!this.canEnterLayout) return null
+      if (this.templateGeometryBlocker) return null
       return captureSpaceTemplate(this.zones, this.floorPlan, this.canvasRevision, name || this.drawingName + ' · 空间模板')
     },
     attachSpaceTemplate(template: SpaceTemplate) {
@@ -1241,6 +1252,10 @@ export const useOfficeStore = defineStore('office', {
             confirmedAt: item.confirmedAt,
           }
         }
+      }
+      for (const item of result.failed) {
+        const zone = this.zones.find(entry => entry.id === item.spaceId)
+        if (zone?.reviewConfirmation?.status === 'CONFIRMED') zone.reviewConfirmation.status = 'STALE'
       }
       if (result.canvasRevision > this.canvasRevision) {
         this.canvasRevision = result.canvasRevision
