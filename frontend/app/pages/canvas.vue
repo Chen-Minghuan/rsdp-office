@@ -20,6 +20,7 @@ const router = useRouter()
 
 const tool = ref('select')
 const temporaryPanning = ref(false)
+const boardDragging = ref(false)
 const selectedId = ref<string | null>(null)
 const selectedFurnitureIds = ref<string[]>([])
 const layoutPreview = ref<LayoutPreview | null>(null)
@@ -382,6 +383,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :preview-in-footer="isProductScheme"
           :zoom-percent="boardRef?.zoomPercent ?? 100"
           :temporary-panning="temporaryPanning"
+          :object-dragging="boardDragging"
           @undo="store.undo"
           @redo="store.redo"
           @zoom-in="boardRef?.zoomBy(1.2)"
@@ -404,7 +406,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled"
           :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
-          :updating-scheme="schemeBusy" @pan-change="temporaryPanning = $event"
+          :updating-scheme="schemeBusy" @pan-change="temporaryPanning = $event" @drag-change="boardDragging = $event"
           @edit-furniture="(id, fromGroup) => workflowRef?.openFurniture(id, fromGroup)"
           @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
         <OfficeCanvasFurnitureStrip v-if="mode === 'design' && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)" />

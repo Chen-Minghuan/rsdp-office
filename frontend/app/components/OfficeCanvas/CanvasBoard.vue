@@ -36,7 +36,7 @@ const props = defineProps<{
   updatingScheme?: boolean
   sizeRotationPreview?: { id: string; angle: number } | null
 }>()
-const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; panChange: [active: boolean] }>()
+const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; panChange: [active: boolean]; dragChange: [active: boolean] }>()
 const layoutPreview = defineModel<LayoutPreview | null>('layoutPreview', { default: null })
 const activePreview = computed(() => layoutPreview.value?.zoneId === store.designZoneId ? layoutPreview.value : null)
 const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEditing', { default: null })
@@ -608,6 +608,9 @@ const drag = ref<DragState | null>(null)
 /** 非“拖动”工具下由中键或空格触发的临时平移，通知工具栏同步高亮（与空间核对页 pan-change 语义一致）。 */
 const temporaryPanning = computed(() => tool.value !== 'pan' && drag.value?.mode === 'pan')
 watch(temporaryPanning, active => emit('panChange', active))
+/** 拖动对象（纯平移除外）期间撤销/恢复会替换拖动中的对象引用，通知工具栏禁用历史操作。 */
+const objectDragging = computed(() => !!drag.value && drag.value.mode !== 'pan')
+watch(objectDragging, active => emit('dragChange', active))
 const selectedFurniture = computed(() => furniture.value.find(item => item.id === selectedId.value) || null)
 const selectedFurnitureIds = defineModel<string[]>('selectedFurnitureIds', { default: () => [] })
 const selectedChannelId = ref<string | null>(null)

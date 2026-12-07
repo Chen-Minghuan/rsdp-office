@@ -9,7 +9,7 @@ import CanvasLayerMenu from './CanvasLayerMenu.vue'
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
-const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; hasDrawingUnderlay: boolean }>()
+const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; hasDrawingUnderlay: boolean; objectDragging?: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
 const tool = defineModel<string>('tool', { default: 'select' })
@@ -55,6 +55,8 @@ const emit = defineEmits<{
   rotate: [degrees: number]
 }>()
 const rootElement = ref<HTMLElement | null>(null)
+/** 拖动对象期间历史快照与拖动中的引用不一致；按钮与 Ctrl+Z/Ctrl+Y 共用此禁用条件。 */
+const historyBlocked = computed(() => !!props.objectDragging)
 
 /** 撤销/恢复快捷键：与工具栏按钮同条件；对应历史为空（按钮禁用）时不响应。 */
 function onHistoryShortcut(event: KeyboardEvent) {
@@ -68,6 +70,8 @@ function onHistoryShortcut(event: KeyboardEvent) {
   if (document.querySelector('[aria-modal="true"], [data-testid="white-model-preview"]')) return
   // 方案保存等忙碌态用 inert 禁用工具栏按钮，窗口级快捷键也要同样停用。
   if (rootElement.value?.closest('[inert]')) return
+  // 拖动中不响应撤销/恢复，与按钮禁用保持一致；不拦截事件本身。
+  if (historyBlocked.value) return
   if (key === 'z') {
     if (!store.undoStack.length) return
     event.preventDefault()
@@ -207,10 +211,10 @@ function removeChannel(id: string) {
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="旋转场景视图" title="顺时针旋转视图 90°，不改变排版" @click="emit('rotate', 90)">↻ {{ props.viewRotation || 0 }}°</button>
         <button v-if="props.viewRotation" class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="复位场景视图" @click="emit('rotate', -props.viewRotation)">复位</button>
       </template>
-      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="撤销" title="Ctrl+Z 撤销" :disabled="!store.undoStack.length" @click="emit('undo')">
+      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="撤销" title="Ctrl+Z 撤销" :disabled="!store.undoStack.length || historyBlocked" @click="emit('undo')">
         <AppIcon name="undo" size="4" />
       </button>
-      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="恢复" title="Ctrl+Y 恢复" :disabled="!store.redoStack.length" @click="emit('redo')">
+      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="恢复" title="Ctrl+Y 恢复" :disabled="!store.redoStack.length || historyBlocked" @click="emit('redo')">
         <AppIcon name="redo" size="4" />
       </button>
       <div class="flex flex-none items-center gap-1">

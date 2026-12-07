@@ -170,6 +170,40 @@ try {
   const beforeShiftShortcut = (await state()).objects
   await page.keyboard.press('Control+Shift+z')
   assert.deepEqual((await state()).objects, beforeShiftShortcut, 'Ctrl+Shift+Z 不触发页面撤销')
+  // 拖动对象期间撤销/恢复按钮禁用，Ctrl+Z/Ctrl+Y 不响应也不消费历史；松手后恢复。
+  const designCanvas = page.getByTestId('office-design-canvas')
+  const undoButton = page.getByRole('button', { name: '撤销', exact: true })
+  const redoButton = page.getByRole('button', { name: '恢复', exact: true })
+  const dragTarget = designCanvas.locator('[data-id="DELETE-A"]')
+  /** 按住家具拖到一半不松手，返回拖动起点；调用方负责 mouse.up。 */
+  const beginDrag = async (dx, dy) => {
+    const box = await dragTarget.boundingBox()
+    const x = box.x + box.width / 2, y = box.y + box.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + dx, y + dy, { steps: 5 })
+  }
+  await beginDrag(30, 20)
+  await page.mouse.up()
+  await beginDrag(30, 20)
+  await page.mouse.up()
+  await page.keyboard.press('Control+z')
+  assert.equal(await undoButton.isDisabled(), false, '拖动前撤销按钮可用')
+  assert.equal(await redoButton.isDisabled(), false, '拖动前恢复按钮可用')
+  await beginDrag(30, 20)
+  assert.equal(await undoButton.isDisabled(), true, '拖动中撤销按钮禁用')
+  assert.equal(await redoButton.isDisabled(), true, '拖动中恢复按钮禁用')
+  const duringDrag = await state()
+  await page.keyboard.press('Control+z')
+  const afterDragUndoKey = await state()
+  assert.deepEqual(afterDragUndoKey.objects, duringDrag.objects, '拖动中 Ctrl+Z 不撤销画布')
+  assert.deepEqual(afterDragUndoKey.undoStack, duringDrag.undoStack, '拖动中 Ctrl+Z 不消费撤销历史')
+  await page.keyboard.press('Control+y')
+  const afterDragRedoKey = await state()
+  assert.deepEqual(afterDragRedoKey.objects, duringDrag.objects, '拖动中 Ctrl+Y 不恢复画布')
+  assert.deepEqual(afterDragRedoKey.redoStack, duringDrag.redoStack, '拖动中 Ctrl+Y 不消费恢复历史')
+  await page.mouse.up()
+  assert.equal(await undoButton.isDisabled(), false, '松手提交后撤销按钮恢复可用')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const item = store.objects.find(object => object.kind === 'furniture' && object.id === 'DELETE-B')
