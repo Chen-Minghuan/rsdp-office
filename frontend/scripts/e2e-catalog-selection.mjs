@@ -207,8 +207,9 @@ try {
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.objects.forEach(object => { if (object.kind === 'furniture') object.layoutConfirmed = true })
+    store.saveLocal()
   })
-  // 直接改 store 不产生保存请求；同步 mock 的已存画布，刷新商品库后仍按已确认排版读取。
+  // 直接改 store 不产生保存请求；同步 mock 的已存画布和本地草稿，整页刷新后仍按已确认排版读取。
   saved.objects.forEach(object => { if (object.kind === 'furniture') object.layoutConfirmed = true })
   await page.waitForFunction(() => {
     const button = document.querySelector('[data-testid="catalog-selection-action"]')
@@ -302,6 +303,7 @@ try {
   assert.deepEqual(selectionRequest.targetIds, ['C1', 'C2'])
   assert.equal(selectionRequest.applyToSameModules, true)
   assert.equal(selectionRequest.productId, variantId)
+  assert.equal(selectionRequest.rspuId, 'WG-1938')
   const selectedSlot = page.getByTestId('catalog-selection-slot-C1')
   const selectedPrice = selectedSlot.getByTestId('catalog-selection-price')
   await selectedSlot.waitFor()
@@ -351,9 +353,37 @@ try {
   assert.equal(await page.getByTestId('furniture-group-badge-C1').textContent(), '1-1', '同组第一把角标为组号-子序号')
   assert.equal(await page.getByTestId('furniture-group-badge-C2').textContent(), '1-2')
   assert.equal(await page.getByTestId('furniture-group-badge-D1').count(), 0, '单件组不显示角标')
+  await page.getByTestId('furniture-strip-item-C1').hover()
+  const canvasDetails = page.getByTestId('catalog-selection-items-C1')
+  await canvasDetails.waitFor()
+  assert.match(await page.getByTestId('catalog-selection-item-C2').textContent(), /1-2/, '画布底部槽位展示子项明细')
+  await page.getByTestId('catalog-selection-item-C2').click()
+  const canvasSingleEntry = page.getByTestId('single-furniture-selection')
+  await canvasSingleEntry.waitFor()
+  assert.match(await canvasSingleEntry.getAttribute('title'), /1-2/, '画布模式点击子项选中该件家具')
+  assert.equal(await page.locator('.scheme-board-footer').count(), 0, '商品栏下方不再保留独立提示与操作行')
+  assert.equal(await page.getByText('点击画布家具查看已选商品', { exact: true }).count(), 0, '独立行左侧提示已移除')
+  const canvasTrayBox = await page.getByTestId('canvas-furniture-strip').boundingBox()
+  const catalogActionBox = await page.getByTestId('catalog-selection-action').boundingBox()
+  const copyButtonBox = await page.getByRole('button', { name: '复制选品', exact: true }).boundingBox()
+  const pasteButtonBox = await page.getByRole('button', { name: '粘贴选品', exact: true }).boundingBox()
+  assert.equal(await page.getByTestId('canvas-selection-actions').count(), 1, '复制粘贴操作收纳在商品栏右侧')
+  assert.ok(canvasTrayBox && catalogActionBox && copyButtonBox && pasteButtonBox
+    && copyButtonBox.y >= catalogActionBox.y + catalogActionBox.height
+    && copyButtonBox.x >= catalogActionBox.x - 1
+    && pasteButtonBox.x + pasteButtonBox.width <= catalogActionBox.x + catalogActionBox.width + 1
+    && copyButtonBox.y + copyButtonBox.height <= canvasTrayBox.y + canvasTrayBox.height + 1,
+  '复制/粘贴位于去选品下方且不占独立行')
   await page.locator('[data-id="C2"]').click()
   const singleEntry = page.getByTestId('single-furniture-selection')
   await singleEntry.waitFor()
+  const canvasTrayAfterSelection = await page.getByTestId('canvas-furniture-strip').boundingBox()
+  assert.ok(canvasTrayBox && canvasTrayAfterSelection && Math.abs(canvasTrayAfterSelection.height - canvasTrayBox.height) <= 1,
+    '单独选品入口出现时不改变底部栏高度，避免单击被误判为拖动')
+  await page.waitForFunction(() => {
+    const button = document.querySelector('[data-testid="single-furniture-selection"]')
+    return button instanceof HTMLButtonElement && !button.disabled
+  })
   assert.equal(await singleEntry.isDisabled(), false)
   await singleEntry.click()
   await page.waitForURL(url => url.pathname === '/products')
@@ -452,7 +482,123 @@ try {
   assert.deepEqual(selectionRequest.targetIds, ['C2'])
   assert.equal(saved.objects.find(item => item.id === 'C1').productId, variantId)
   assert.equal(saved.objects.find(item => item.id === 'C2').productId, localCandidateProduct.id)
-  await page.getByTestId('catalog-selection-slot-C1').waitFor()
+  const mixedSlot = page.getByTestId('catalog-selection-slot-C1')
+  await mixedSlot.waitFor()
+  await mixedSlot.hover()
+  const itemDetails = page.getByTestId('catalog-selection-items-C1')
+  await itemDetails.waitFor()
+  assert.match(await page.getByTestId('catalog-selection-item-C1').textContent(), /1-1/)
+  assert.match(await page.getByTestId('catalog-selection-item-C1').textContent(), /WG-1938 四脚访客椅/)
+  assert.match(await page.getByTestId('catalog-selection-item-C1').textContent(), /¥1,075/)
+  assert.match(await page.getByTestId('catalog-selection-item-C2').textContent(), /1-2/)
+  assert.match(await page.getByTestId('catalog-selection-item-C2').textContent(), /本地访客椅/)
+  assert.match(await page.getByTestId('catalog-selection-item-C2').textContent(), /待报价/)
+  const detailsBox = await itemDetails.boundingBox()
+  const mixedTrayBox = await tray.boundingBox()
+  assert.ok(detailsBox && mixedTrayBox && detailsBox.y >= 0 && detailsBox.y + detailsBox.height <= mixedTrayBox.y,
+    '子项弹层完整显示在底部栏上方')
+  assert.notEqual(await itemDetails.evaluate(element => getComputedStyle(element).boxShadow), 'none', '子项弹层使用可见阴影')
+  await itemDetails.hover()
+  await page.waitForTimeout(200)
+  assert.equal(await itemDetails.isVisible(), true, '鼠标移入弹层后保持展开')
+  const targetBeforeDisplaySwitch = new URL(page.url()).searchParams.get('targetIds')
+  await page.getByTestId('catalog-selection-item-C2').click()
+  await itemDetails.waitFor({ state: 'detached' })
+  await page.waitForFunction(() => {
+    const slot = document.querySelector('[data-testid="catalog-selection-slot-C1"]')
+    return !!slot && /本地访客椅/.test(slot.textContent || '')
+  })
+  assert.match(await mixedSlot.textContent(), /本地访客椅/)
+  assert.match(await mixedSlot.textContent(), /待报价/)
+  assert.doesNotMatch(await mixedSlot.textContent(), /WG-1938 四脚访客椅/)
+  assert.equal(new URL(page.url()).searchParams.get('targetIds'), targetBeforeDisplaySwitch, '切换展示子项不改变实际选品目标')
+  await mixedSlot.hover()
+  await page.getByTestId('catalog-selection-item-C1').click()
+  await page.waitForFunction(() => {
+    const slot = document.querySelector('[data-testid="catalog-selection-slot-C1"]')
+    return !!slot && /WG-1938 四脚访客椅/.test(slot.textContent || '')
+  })
+
+  // 键盘无障碍：Tab 进入子项弹层、选中/Escape 关闭后焦点回到原卡片且不重开、Tab 离开最后一项跳到下一卡片。
+  await page.getByTestId('catalog-selection-slot-D1').focus()
+  await mixedSlot.focus()
+  await itemDetails.waitFor()
+  await page.keyboard.press('Tab')
+  await page.waitForTimeout(200)
+  assert.equal(await itemDetails.isVisible(), true, 'Tab 进入弹层后保持展开')
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'catalog-selection-item-C1', '首次 Tab 聚焦第一个子项')
+  await page.keyboard.press('Tab')
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'catalog-selection-item-C2', '再次 Tab 聚焦第二个子项')
+  await page.keyboard.press('Enter')
+  await itemDetails.waitFor({ state: 'detached' })
+  await page.waitForFunction(() => /本地访客椅/.test(document.querySelector('[data-testid="catalog-selection-slot-C1"]')?.textContent || ''))
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'catalog-selection-slot-C1', '回车选中子项后焦点回到原卡片')
+  await page.waitForTimeout(200)
+  assert.equal(await itemDetails.count(), 0, '回到原卡片后弹层不会立即重开')
+
+  await page.getByTestId('catalog-selection-slot-D1').focus()
+  await mixedSlot.focus()
+  await itemDetails.waitFor()
+  await page.keyboard.press('Tab')
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'catalog-selection-item-C1')
+  await page.keyboard.press('Escape')
+  await itemDetails.waitFor({ state: 'detached' })
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'catalog-selection-slot-C1', 'Escape 关闭弹层后焦点回到原卡片')
+  await page.waitForTimeout(200)
+  assert.equal(await itemDetails.count(), 0, 'Escape 关闭后弹层不会立即重开')
+
+  await page.getByTestId('catalog-selection-slot-D1').focus()
+  await mixedSlot.focus()
+  await itemDetails.waitFor()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await itemDetails.waitFor({ state: 'detached' })
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'catalog-selection-slot-D1', 'Tab 离开最后子项后跳到下一张卡片')
+
+  // 恢复展示 C1，供后续快照价格断言验证。
+  await mixedSlot.focus()
+  await itemDetails.waitFor()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
+  await itemDetails.waitFor({ state: 'detached' })
+  await page.waitForFunction(() => /WG-1938 四脚访客椅/.test(document.querySelector('[data-testid="catalog-selection-slot-C1"]')?.textContent || ''))
+
+  // 仅扩展展示数据为 10 件，验证八行上限与列表滚动，不触发新的商品绑定。
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const source = store.objects.find(item => item.id === 'C2')
+    for (let index = 3; index <= 10; index++) {
+      store.objects.push({ ...source, id: `C${index}`,
+        productSelection: source.productSelection ? { ...source.productSelection, cartLineId: `module-C${index}` } : null })
+    }
+  })
+  await mixedSlot.hover()
+  const itemList = page.getByTestId('catalog-selection-item-list-C1')
+  await itemList.waitFor()
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="catalog-selection-item-list-C1"] > li').length === 10)
+  const listMetrics = await itemList.evaluate(list => {
+    const rect = list.getBoundingClientRect()
+    return {
+      clientHeight: list.clientHeight,
+      scrollHeight: list.scrollHeight,
+      eighthVisible: list.children[7].getBoundingClientRect().bottom <= rect.bottom + 1,
+      ninthBelow: list.children[8].getBoundingClientRect().top >= rect.bottom - 1,
+    }
+  })
+  assert.equal(listMetrics.clientHeight, 544, '弹层列表最多展示八个子项')
+  assert.ok(listMetrics.scrollHeight > listMetrics.clientHeight, '超过八个子项时出现滚动区域')
+  assert.ok(listMetrics.eighthVisible && listMetrics.ninthBelow, '第八项完整可见且第九项位于滚动区域之后')
+  await itemList.evaluate(list => { list.scrollTop = list.scrollHeight })
+  await page.waitForFunction(() => document.querySelector('[data-testid="catalog-selection-item-list-C1"]').scrollTop > 0)
+  const lastItemBox = await page.getByTestId('catalog-selection-item-C10').boundingBox()
+  const listBox = await itemList.boundingBox()
+  assert.ok(lastItemBox && listBox && lastItemBox.y + lastItemBox.height <= listBox.y + listBox.height + 1,
+    '滚动后可以查看第十个子项')
+  await page.mouse.move(20, 20)
+  await itemDetails.waitFor({ state: 'detached' })
+  await page.getByTestId('catalog-selection-slot-D1').hover()
+  assert.equal(await page.getByTestId('catalog-selection-items-D1').count(), 0, '单子项位置不显示子项弹层')
   const fallbackPrices = await page.evaluate(async () => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.objects.find(item => item.id === 'C1').productSelection.product.price = 680
@@ -505,7 +651,7 @@ try {
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   assert.deepEqual(errors, [], `页面不应有运行错误：${errors.join('; ')}`)
-  console.log('选品底部栏通过：直接进库不显示、全局去选品按序落位、槽位切换走框式推荐、详情选择回填且几何不变；同组角标、子项单独选品、部分已选只补选未选且不覆盖已选、整组替换/仅换此把、核验期间锁定规格、关库后框式推荐返回本地候选并绑定本地规格。全部 API 模拟。')
+  console.log('选品底部栏通过：直接进库不显示、全局去选品按序落位、槽位切换走框式推荐、详情选择回填且几何不变；同组角标、子项单独选品、部分已选只补选未选且不覆盖已选、整组替换/仅换此把、核验期间锁定规格、关库后框式推荐返回本地候选并绑定本地规格、多子项悬停明细、点击切换底部卡展示、八项滚动与弹层阴影。全部 API 模拟。')
 } finally {
   await browser?.close()
   if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

@@ -36,6 +36,75 @@ export interface RoomSchemeResult {
   scheme: RoomSchemeState | null
 }
 
+export interface SchemeVariantOption {
+  variantId: string
+  displayName: string
+}
+
+export interface SchemeFurnitureTarget {
+  ids: string[]
+  waitingIds: string[]
+  label: string
+}
+
+export interface RoomProductPreview {
+  zoneId: string
+  revision: number
+  items: BundleItem[]
+  assignments: Array<{
+    moduleId: string
+    moduleLabel: string
+    rspuId: string
+    variantId: string
+    productName: string | null
+    variantName: string | null
+  }>
+  excluded: Array<{ rspuId: string; variantId: string; quantity: number; reason: string }>
+}
+
+export interface SchemeProductTarget {
+  moduleId: string
+  moduleLabel: string
+  widthMm: number | null
+  depthMm: number | null
+  targetCategory: string | null
+  waiting: boolean
+  compatible: boolean
+  reason: string
+  minWidthMm: number | null
+  maxWidthMm: number | null
+  minDepthMm: number | null
+  maxDepthMm: number | null
+  groupKey: string
+}
+
+export interface SchemeProductTargetPreview {
+  zoneId: string
+  revision: number
+  rspuId: string
+  variantId: string
+  productName: string | null
+  variantName: string | null
+  productWidthMm: number | null
+  productDepthMm: number | null
+  targets: SchemeProductTarget[]
+}
+
+export interface SchemeProductMatch {
+  rspuId: string
+  productName: string
+  imageUrl: string | null
+  variants: SchemeVariantOption[]
+  variantId: string
+  preview: SchemeProductTargetPreview
+  selectedIds: string[]
+  allTargets: boolean
+  variantRecovery: boolean
+}
+
+export type SchemeApplicationDialog =
+  | { kind: 'batch-preview'; title: string; source: 'combo'; preview: RoomProductPreview; schemeToken: string | null }
+
 export interface BundleItem {
   rspuId: string
   variantId: string

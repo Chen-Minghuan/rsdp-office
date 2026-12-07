@@ -253,7 +253,7 @@ onMounted(loadProduct)
       </details>
     </template>
   </ProductsCatalogProductDetails>
-  <ProductsCatalogProductSelection v-model:busy="selecting" :variant-id="selectedVariantId"
+  <ProductsCatalogProductSelection v-model:busy="selecting" :rspu-id="rspuId" :variant-id="selectedVariantId"
     :available="selectableVariant" />
   </div>
 </template>

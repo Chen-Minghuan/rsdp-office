@@ -22,6 +22,7 @@ export default defineNuxtConfig({
     optimizeDeps: {
       include: [
         '@heroicons/vue/24/outline',
+        '@heroicons/vue/24/solid',
         'polygon-clipping',
         'three',
         'three/examples/jsm/controls/OrbitControls.js',

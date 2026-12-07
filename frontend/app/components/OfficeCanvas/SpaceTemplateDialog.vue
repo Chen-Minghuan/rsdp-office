@@ -5,7 +5,9 @@ import { templateMatches, templateLayoutProblem } from '~/utils/spatial/spaceTem
 import { createUuid } from '~/utils/uuid'
 const emit = defineEmits<{ (event: 'close'): void; (event: 'layout', zoneId: string): void; (event: 'locate', zoneId: string): void }>()
 const store = useOfficeStore(), api = useSpaceTemplateApi()
-const candidate = ref<SpaceTemplate | null>(store.spaceTemplateCurrent ? JSON.parse(JSON.stringify(store.spaceTemplate)) : store.captureSpaceTemplate())
+const savedTemplate = store.spaceTemplate
+const candidate = ref<SpaceTemplate | null>(savedTemplate && templateMatches(savedTemplate, store.zones, store.floorPlan)
+  ? JSON.parse(JSON.stringify(savedTemplate)) : store.captureSpaceTemplate())
 const name = ref(candidate.value?.name || '')
 const library = ref<SpaceTemplateSummary[]>([]), busy = ref(''), error = ref(''), notice = ref(''), selectedId = ref('')
 const sameDraft = computed(() => !!candidate.value && templateMatches(candidate.value, store.zones, store.floorPlan))
@@ -119,13 +121,13 @@ function download() {
       <section ref="dialog" tabindex="-1" class="space-template-dialog" role="dialog" aria-modal="true" aria-label="空间模板" @keydown.esc="emit('close')">
         <header><div><span class="template-kicker">SPACE TEMPLATE</span><h2>空间模板</h2><p>保留整层空间结构，为后续家具布局和排版提供基础。</p></div><button aria-label="关闭空间模板" @click="emit('close')">×</button></header>
         <div ref="contentEl" class="space-template-content" @click="onContentClick">
-          <main><div class="template-plan-caption"><strong>整层空间结构</strong><span>{{ candidate?.evidenceKind === 'DEMO' ? '演示模板' : '毫米空间模型' }}</span></div><div class="template-plan-wrap" @click="onPlanWrapClick"><SpaceTemplatePlan v-if="candidate" :scene="candidate.scene" :selected-id="selectedId" @select="onPlanSelect" /><div v-else class="template-empty">{{ store.layoutBlocker || '暂无可生成的空间' }}</div></div><p>色块表示空间用途，保持真实轮廓与相对位置，点击色块或右侧空间可定位回画布编辑。</p></main>
+          <main><div class="template-plan-caption"><strong>整层空间结构</strong><span>{{ candidate?.evidenceKind === 'DEMO' ? '演示模板' : '毫米空间模型' }}</span></div><div class="template-plan-wrap" @click="onPlanWrapClick"><SpaceTemplatePlan v-if="candidate" :scene="candidate.scene" :selected-id="selectedId" @select="onPlanSelect" /><div v-else class="template-empty">{{ store.templateGeometryBlocker || '暂无可生成的空间' }}</div></div><p>色块表示空间用途，保持真实轮廓与相对位置，点击色块或右侧空间可定位回画布编辑。</p></main>
           <aside>
             <label>模板名称<input v-model="name" maxlength="120" aria-label="空间模板名称" :disabled="!!busy"></label>
             <div v-if="candidate" class="template-summary"><div><b>{{ candidate.spaceCount }}</b><span>空间</span></div><div><b>{{ candidate.areaM2.toFixed(1) }}</b><span>面积合计 m²</span></div></div>
             <p class="template-save-state" :class="{ saved: candidate?.storage === 'SAVED' }">{{ candidate?.storage === 'SAVED' ? '✓ 已保存的独立模板' : '当前为本地模板快照' }}</p>
             <p v-if="candidate && !sameDraft" class="template-warning">此模板与当前草稿不同。使用它将创建新的空间布局副本，原稿可撤销；已有方案清单保留供核对。</p>
-            <button class="template-refresh" :disabled="!!busy || !store.canEnterLayout" @click="fresh">按当前空间重新生成</button>
+            <button class="template-refresh" :disabled="!!busy || !!store.templateGeometryBlocker" @click="fresh">按当前空间重新生成</button>
             <label v-if="library.length">已保存模板<select aria-label="选择已保存空间模板" :disabled="!!busy" @change="load(($event.target as HTMLSelectElement).value)"><option value="">选择模板…</option><option v-for="item in library" :key="item.templateId" :value="item.templateId">{{ item.name }} · {{ item.spaceCount }} 个空间 · {{ item.createdAt.replace('T', ' ').slice(5, 16) }}</option></select></label>
             <div class="template-room-list"><button v-for="space in candidate?.scene.spaces || []" :key="space.spaceId" :class="{ selected: selectedId === space.spaceId }" :data-template-room="space.spaceId" @click="openLocateMenu($event, space.spaceId)"><strong>{{ space.name }}</strong><span>{{ space.derived.areaM2?.toFixed(2) }} m²</span></button></div>
             <p v-if="candidate?.scene.qualityIssues.length" class="template-warning">有 {{ candidate.scene.qualityIssues.length }} 处复核提示，可按需修改；进入家具排版前需完成全部空间复核确认。</p>

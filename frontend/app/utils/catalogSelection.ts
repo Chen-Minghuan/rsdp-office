@@ -15,6 +15,8 @@ export interface CatalogSelectionSlot {
   items: FurnitureObject[]
   selectedItems: FurnitureObject[]
   unselectedItems: FurnitureObject[]
+  /** 逐件家具的已选商品，供多子项弹层展示；槽位汇总取 product。 */
+  itemProducts: (Product | null)[]
   product: Product | null
 }
 
@@ -124,16 +126,21 @@ export function catalogSelectionSlots(items: FurnitureObject[], products: Produc
       items: [item],
       selectedItems: [],
       unselectedItems: [],
+      itemProducts: [],
       product: null,
     })
   }
-  return result.map((slot, index) => ({
-    ...slot,
-    groupIndex: index + 1,
-    selectedItems: slot.items.filter(hasSelectedProduct),
-    unselectedItems: slot.items.filter(item => !hasSelectedProduct(item)),
-    product: selectedProduct(slot.items, products),
-  }))
+  return result.map((slot, index) => {
+    const itemProducts = slot.items.map(item => selectedProduct([item], products))
+    return {
+      ...slot,
+      groupIndex: index + 1,
+      selectedItems: slot.items.filter(hasSelectedProduct),
+      unselectedItems: slot.items.filter(item => !hasSelectedProduct(item)),
+      itemProducts,
+      product: selectedProduct(slot.items, products),
+    }
+  })
 }
 
 /**

@@ -1,12 +1,14 @@
 import type { RectangleFrame, SpatialGeometry, SpatialSpace } from '~/types/spatial'
 
 export function ringArea(ring: Array<[number, number]>): number {
+  const origin = ring[0]
+  if (!origin) return 0
+  const [originX, originY] = origin
   let sum = 0
-  const n = ring.length
-  for (let i = 0; i < n; i++) {
+  for (let i = 1; i + 1 < ring.length; i++) {
     const [x1, y1] = ring[i]
-    const [x2, y2] = ring[(i + 1) % n]
-    sum += x1 * y2 - x2 * y1
+    const [x2, y2] = ring[i + 1]
+    sum += (x1 - originX) * (y2 - originY) - (x2 - originX) * (y1 - originY)
   }
   return sum / 2
 }
