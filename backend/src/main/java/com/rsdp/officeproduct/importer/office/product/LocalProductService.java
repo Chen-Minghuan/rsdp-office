@@ -53,6 +53,7 @@ public class LocalProductService {
     private final OfficeCatalogAccess catalogAccess;
     private final WorkbookPreviewCache previewCache;
     private final LocalCatalogReader catalogReader;
+    private final ProductSyncProperties syncProperties;
 
     public Page list(int page, String search, String status) {
         OfficeUser user = requireMember();
@@ -81,6 +82,7 @@ public class LocalProductService {
     public ShelfResult shelf(ShelfRequest request) {
         OfficeUser user = requireWriter();
         String workspace = user.getWorkspaceId();
+        lockWorkspace(workspace);
         List<ShelfProduct> products = validatedProducts(request);
         String target = request.shelfStatus().strip();
         List<String> sortedIds = products.stream().map(ShelfProduct::id).sorted().toList();
@@ -148,6 +150,7 @@ public class LocalProductService {
     public void delete(String productId) {
         OfficeUser user = requireWriter();
         String workspace = user.getWorkspaceId();
+        lockWorkspace(workspace);
         if (productId == null || productId.isBlank()) throw new BusinessException("商品编号不能为空");
         String id = productId.strip();
         ShelfProductRow row = jdbc.query("""
@@ -160,7 +163,12 @@ public class LocalProductService {
         }
         jdbc.update("delete from office_product_image where workspace_id = ? and product_id = ?", workspace, id);
         jdbc.update("delete from office_product_variant where workspace_id = ? and product_id = ?", workspace, id);
-        jdbc.update("delete from office_product_sync_state where workspace_id = ? and local_product_id = ?", workspace, id);
+        // 留同步墓碑，源端后续变更不得把本机删除的商品重新导入并自动上架。
+        jdbc.update("""
+            update office_product_sync_state set deleted_at = now()
+            where source = ? and workspace_id = ? and deleted_at is null
+              and (product_id = ? or local_product_id = ?)
+            """, syncProperties.getSource(), workspace, id, id);
         jdbc.update("delete from office_product where workspace_id = ? and product_id = ?", workspace, id);
         audit(user.getUserId(), "PRODUCT_DELETED", id, "name=" + row.name() + "; revision=" + row.revision());
     }
@@ -232,6 +240,10 @@ public class LocalProductService {
             insert into office_audit_log(actor_user_id, action, target_type, target_id, detail)
             values (?, ?, 'PRODUCT', ?, ?)
             """, actorId, action, targetId, detail);
+    }
+
+    private void lockWorkspace(String workspace) {
+        jdbc.query("select pg_advisory_xact_lock(hashtextextended(?, 0))", (r, i) -> 0, "office-local-products:" + workspace);
     }
 
     private String normalizeShelf(String status) {
@@ -321,8 +333,8 @@ public class LocalProductService {
             throw new BusinessException("每批须包含 1–100 个商品并提供批次编号");
         }
         String boundFactory = boundFactory(workspace);
-        // 同一工作区的保存按事务串行，保护名额、批次重放、型号唯一和导入归属。
-        jdbc.query("select pg_advisory_xact_lock(hashtextextended(?, 0))", (r, i) -> 0, "office-local-products:" + workspace);
+        // 同一工作区的商品写入按事务串行，保护名额、批次重放、型号唯一、导入归属与 revision 校验。
+        lockWorkspace(workspace);
         boolean usesPreview = request.previewId() != null;
         boolean hashRequest = usesPreview || request.skipExisting();
         String requestHash = hashRequest ? hash(writeJson(request)) : null;
@@ -423,12 +435,13 @@ public class LocalProductService {
                 throw new BusinessException(409, "商品已被修改，请刷新后重新编辑");
             }
             revision = current.revision() + 1;
-            jdbc.update("""
+            int updated = jdbc.update("""
                 update office_product set name = ?, category_code = ?, factory_code = ?, factory_model = ?,
                     revision = ?, updated_by = ?, updated_at = now()
-                where workspace_id = ? and product_id = ?
+                where workspace_id = ? and product_id = ? and revision = ?
                 """, input.name(), input.categoryCode(), input.factoryCode(), input.factoryModel(),
-                revision, actor, workspace, id);
+                revision, actor, workspace, id, current.revision());
+            if (updated != 1) throw new BusinessException(409, "商品已被修改，请刷新后重新编辑");
         }
         List<SubmittedVariant> variants = saveVariants(workspace, id, input.variants());
         List<ImageInput> images = saveImages(workspace, id, input.images());

@@ -16,15 +16,19 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.Input;
+import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.SaveRequest;
 import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.SHELF_OFF;
 import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.SHELF_ON;
 import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.ShelfProduct;
 import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.ShelfRequest;
 import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.ShelfResult;
+import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.Variant;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -63,7 +67,7 @@ class LocalProductShelfPostgresTest {
 
     @BeforeEach
     void reset() {
-        jdbc.execute("truncate office_product_image, office_product_variant, office_product, office_product_shelf_batch, office_product_outbox, office_audit_log cascade");
+        jdbc.execute("truncate office_product_image, office_product_variant, office_product, office_product_shelf_batch, office_product_outbox, office_audit_log, office_product_sync_state cascade");
         var users = mock(CurrentUserService.class);
         var writer = new OfficeUser();
         writer.setWorkspaceId("W");
@@ -71,7 +75,7 @@ class LocalProductShelfPostgresTest {
         writer.setRole("DEALER");
         when(users.currentUser()).thenReturn(writer);
         service = new LocalProductService(jdbc, new ObjectMapper(), users, mock(OfficeCatalogAccess.class),
-            mock(WorkbookPreviewCache.class), mock(LocalCatalogReader.class));
+            mock(WorkbookPreviewCache.class), mock(LocalCatalogReader.class), new ProductSyncProperties());
     }
 
     @Test
@@ -162,6 +166,31 @@ class LocalProductShelfPostgresTest {
         var result = shelf(new ShelfRequest(UUID.randomUUID(), SHELF_ON, List.of(new ShelfProduct("A", 2))));
         assertEquals(SHELF_ON, result.products().getFirst().shelfStatus());
         assertEquals(3, result.products().getFirst().revision());
+    }
+
+    @Test
+    void deleteKeepsTombstoneForSyncedProduct() {
+        add("A", 3, SHELF_OFF);
+        jdbc.update("insert into office_product_sync_state(source, workspace_id, product_id, status) values ('office-test','W','A','SYNCED')");
+        transaction.executeWithoutResult(status -> service.delete("A"));
+        assertEquals(0, jdbc.queryForObject("select count(*) from office_product where product_id='A'", Integer.class));
+        assertEquals(1, jdbc.queryForObject("""
+            select count(*) from office_product_sync_state
+            where source='office-test' and workspace_id='W' and product_id='A' and deleted_at is not null
+            """, Integer.class));
+    }
+
+    @Test
+    void staleSaveAfterShelfOffIsRejected() {
+        add("A", 3, SHELF_ON);
+        shelf(new ShelfRequest(UUID.randomUUID(), SHELF_OFF, List.of(new ShelfProduct("A", 3))));
+        var input = new Input("A", 3, "旧页面商品", "TB", "", "M-A",
+            List.of(new Variant(null, "标准", new BigDecimal("1200"), new BigDecimal("600"), null, null, null, null, null)),
+            List.of());
+        var error = assertThrows(BusinessException.class, () -> transaction.execute(status ->
+            service.save(new SaveRequest(UUID.randomUUID(), List.of(input)))));
+        assertEquals(409, error.getCode());
+        assertEquals("商品 A", jdbc.queryForObject("select name from office_product where product_id='A'", String.class));
     }
 
     private void add(String id, int revision, String shelf) {
