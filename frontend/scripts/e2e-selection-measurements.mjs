@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { mkdir } from 'node:fs/promises'
+import { once } from 'node:events'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+import { createReviewConfirmMock, fulfillReviewConfirm, confirmAllReviews } from './helpers/review-confirm-mock.mjs'
+
+// 选中对象间距标注 UI 回归（模拟 API）：
+// 未选中不显示；单选家具显示与其他类型的最近净距；多选家具增加组内净距；
+// 通道按左右两侧取最近家具；建筑标注/设施/布置区参与跨类型量测；「间距」开关独立控制。
+const cwd = fileURLToPath(new URL('../', import.meta.url))
+const outDir = process.env.OUT_DIR || '../output/selection-measurements'
+await mkdir(outDir, { recursive: true })
+const reservation = createServer()
+await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
+const port = reservation.address().port
+await new Promise(resolve => reservation.close(resolve))
+const baseUrl = 'http://127.0.0.1:' + port
+const app = spawn(process.execPath, ['.output/server/index.mjs'], { cwd, env: { ...process.env, PORT: String(port), NITRO_PORT: String(port), HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1' }, stdio: 'ignore' })
+let browser
+try {
+  for (let attempt = 0; ; attempt++) {
+    try { if ((await fetch(baseUrl)).ok) break } catch {}
+    if (attempt >= 75 || app.exitCode !== null) throw new Error('请先执行 pnpm build；独立预览服务未就绪')
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
+  const context = await browser.newContext({ viewport: { width: 1700, height: 1100 } })
+  const defaultProject = {
+    projectId: 'OFFICE-PROJECT-001', name: '间距量测项目', customerRequirements: '', requirementsRevision: 1,
+    leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+    floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
+  }
+  await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
+  const reviewMock = createReviewConfirmMock()
+  await context.route('**/api/v1/**', route => {
+    if (fulfillReviewConfirm(reviewMock, route)) return
+    const { pathname } = new URL(route.request().url())
+    const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, message: '成功', data }) })
+    if (pathname === '/api/v1/office/projects' && route.request().method() === 'GET') return respond([defaultProject])
+    return respond(pathname.endsWith('/OFFICE-PROJECT-001') ? null : [])
+  })
+  const page = await context.newPage()
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  const state = () => page.evaluate(() => {
+    const key = Object.keys(localStorage).find(item => item.startsWith('rsdp-office-v01'))
+    return key ? JSON.parse(localStorage.getItem(key)) : null
+  })
+  const zoneState = () => state().then(value => value.objects.find(item => item.id === 'ROOM-001'))
+  const furnitureOf = () => state().then(value => value.objects.filter(object => object.kind === 'furniture' && object.zoneId === 'ROOM-001'))
+
+  const measurementLayer = page.locator('svg[data-testid="canvas-measurements"]')
+  const measureItems = () => measurementLayer.locator('[data-measure-kind]')
+  const kindCount = kind => measurementLayer.locator('[data-measure-kind="' + kind + '"]').count()
+
+  async function zoneBox() {
+    const box = await page.locator('polygon[data-id="ROOM-001"]').boundingBox()
+    assert.ok(box, '空间轮廓应渲染')
+    return box
+  }
+  async function dragOnZone(left, top, right, bottom) {
+    const box = await zoneBox()
+    await page.mouse.move(box.x + box.width * left, box.y + box.height * top)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width * right, box.y + box.height * bottom, { steps: 8 })
+    await page.mouse.up()
+  }
+  async function selectFurniture(id, modifiers = []) {
+    await page.locator('[data-testid="office-scene-board"] [data-id="' + id + '"]').click({ modifiers })
+    await measureItems().first().waitFor()
+  }
+  /** 通道条带可能被家具覆盖：沿走向探测一个真正命中通道元素的屏幕点。 */
+  async function clickChannel(id) {
+    const band = page.locator('[data-testid="office-scene-board"] [data-channel-id="' + id + '"]').first()
+    const box = await band.boundingBox()
+    assert.ok(box, '通道条带应渲染')
+    for (let fy = 0.08; fy < 0.95; fy += 0.08) {
+      for (const fx of [0.5, 0.25, 0.75]) {
+        const x = box.x + box.width * fx
+        const y = box.y + box.height * fy
+        const hit = await page.evaluate(([px, py]) => document.elementFromPoint(px, py)?.closest('[data-channel-id]')?.getAttribute('data-channel-id') || '', [x, y])
+        if (hit !== id) continue
+        await page.mouse.click(x, y)
+        return true
+      }
+    }
+    return false
+  }
+
+  await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
+  await page.getByRole('button', { name: '加载工装示例（可撤销）', exact: true }).click()
+  await confirmAllReviews(page)
+  await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
+  await page.getByTestId('tab-auto-layout').click()
+  await page.getByTestId('functional-category-workstation').click()
+  await page.getByTestId('apply-layout').click()
+  await measurementLayer.waitFor()
+
+  // 1. 未选中对象：不显示任何间距。
+  assert.equal(await measureItems().count(), 0, '未选中对象时不显示间距标注')
+
+  // 2. 单选家具：至少给出与最近另一件家具的净距；选中对象自身不参与。
+  let furniture = await furnitureOf()
+  assert.ok(furniture.length >= 3, '自动排版应生成多件家具')
+  await selectFurniture(furniture[0].id)
+  assert.equal(await kindCount('furniture'), 1, '单选家具只标一件最近家具')
+  const single = measureItems().first()
+  assert.ok(Number(await single.getAttribute('data-measure-mm')) >= 0, '家具净距应为非负毫米数')
+  assert.ok((await single.textContent()).includes('mm'), '间距文字包含毫米值')
+  assert.ok((await single.getAttribute('data-measure-id')).includes(furniture[0].id) === false, '不测量选中家具自身')
+
+  // 3. 多选家具：显示组内最近一对。
+  await selectFurniture(furniture[1].id, ['Shift'])
+  await measurementLayer.locator('[data-measure-label="组内"]').waitFor()
+  assert.equal(await measurementLayer.locator('[data-measure-label="组内"]').count(), 1, '多选家具只标最近的一对')
+
+  // 4. 添加纵向通道：选中家具时出现通道净距。
+  await page.getByTestId('toolbar-channels').click()
+  await page.getByTestId('add-channel-vertical').click()
+  await page.getByTestId('toolbar-channels').click()
+  await selectFurniture(furniture[0].id)
+  assert.ok(await kindCount('channel') >= 1, '选中家具后显示与通道的净距')
+  const channelId = (await zoneState()).layoutPreferences.channels[0].id
+  assert.ok(await clickChannel(channelId), '通道条带可点击选中')
+  await measureItems().first().waitFor()
+  assert.ok(await kindCount('furniture') >= 1, '选中通道后仍标出左侧或右侧最近家具')
+  assert.equal(await kindCount('channel'), 0, '选中通道时同类不测量自身')
+
+  // 5. 添加设施：选中家具时出现设施净距。
+  await page.getByTestId('toolbar-facilities').click()
+  await page.getByTestId('facility-tool-POWER_OUTLET').click()
+  await dragOnZone(0.03, 0.94, 0.07, 0.98)
+  await page.getByTestId('facility-editor').waitFor()
+  await selectFurniture(furniture[0].id)
+  assert.ok(await kindCount('facility') >= 1, '选中家具后显示与设施的净距')
+
+  // 6. 添加柱：选中家具时出现建筑标注净距。
+  await page.getByTestId('toolbar-constraints').click()
+  await page.getByTestId('constraint-tool-COLUMN').click()
+  await dragOnZone(0.9, 0.04, 0.96, 0.1)
+  await page.getByTestId('design-constraint-editor').waitFor()
+  await selectFurniture(furniture[0].id)
+  assert.ok(await kindCount('obstacle') >= 1, '选中家具后显示与建筑标注的净距')
+
+  // 7. 添加布置区：五类距离同时可见。
+  await page.getByTestId('toolbar-regions').click()
+  await page.getByTestId('region-tool-rect').click()
+  await dragOnZone(0.72, 0.72, 0.94, 0.94)
+  await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id]').waitFor()
+  await selectFurniture(furniture[0].id)
+  for (const kind of ['furniture', 'facility', 'obstacle', 'region', 'channel']) {
+    assert.equal(await kindCount(kind), 1, '五类最近距离各一条：' + kind)
+  }
+  assert.ok((await measureItems().count()) >= 5, '至少显示五类间距')
+  for (const item of await measureItems().all()) {
+    assert.ok(Number(await item.getAttribute('data-measure-mm')) >= 0, '每条间距为非负毫米数')
+    assert.ok((await item.textContent()).includes('mm'), '每条间距文字包含毫米值')
+  }
+  await page.screenshot({ path: outDir + '/01-selection-measurements.png', fullPage: true })
+
+  // 8. 「间距」开关独立于「尺寸」。
+  await page.getByRole('button', { name: '间距标注' }).click()
+  assert.equal(await measurementLayer.count(), 0, '关闭间距后标注层不渲染')
+  assert.ok(await page.locator('[data-clearance-kind]').count() > 0 || await page.locator('svg[aria-label="排版尺寸标注"]').count() > 0, '尺寸标注不受间距开关影响')
+  await page.getByRole('button', { name: '间距标注' }).click()
+  await measurementLayer.waitFor()
+  assert.ok((await measureItems().count()) >= 5, '重新打开间距后恢复标注')
+
+  // 9. 再加一条横向通道：选中家具时通道间距仍随最近通道更新。
+  await page.getByTestId('toolbar-channels').click()
+  await page.getByTestId('add-channel-horizontal').click()
+  await page.getByTestId('toolbar-channels').click()
+  await selectFurniture(furniture[0].id)
+  assert.ok(await kindCount('channel') >= 1, '新增横向通道后仍可量测')
+
+  assert.deepEqual(errors, [])
+  console.log('选中间距 UI 通过：未选中不显示、单选/多选家具、通道两侧、设施/建筑标注/布置区跨类型量测、五类同时显示、间距开关独立。使用模拟 API。')
+} finally {
+  try { await browser?.close() } finally {
+    if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }
+  }
+}

@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { stripTypeScriptTypes } from 'node:module'
+const cache = new Map()
+async function load(path) {
+  if (cache.has(path.href)) return cache.get(path.href)
+  let source = stripTypeScriptTypes(await readFile(path, 'utf8'))
+  const imports = [...source.matchAll(/(?:from\s*|import\s*)['"]([^'"]+)['"]/g)]
+  for (const match of imports) {
+    const spec = match[1]
+    if (spec === 'polygon-clipping') {
+      source = source.replaceAll(`'${spec}'`, `'${new URL('../node_modules/polygon-clipping/dist/polygon-clipping.esm.js', import.meta.url).href}'`)
+      continue
+    }
+    if (!spec.startsWith('.') && !spec.startsWith('~/')) continue
+    const resolved = new URL((spec.startsWith('~/') ? '../app/' + spec.slice(2) : spec) + (spec.endsWith('.ts') ? '' : '.ts'), spec.startsWith('~/') ? import.meta.url : path)
+    source = source.replaceAll(`'${spec}'`, `'${await load(resolved)}'`)
+  }
+  const url = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
+  cache.set(path.href, url)
+  return url
+}
+const measurements = await import(await load(new URL('../app/utils/objectMeasurements.ts', import.meta.url)))
+const { ringDistance, selectionMeasurements, collectMeasureTargets } = measurements
+
+const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+const worldRect = (x, y, w, h) => [[x, -y], [x + w, -y], [x + w, -(y + h)], [x, -(y + h)]]
+const close = (actual, expected, message) => assert.ok(Math.abs(actual - expected) < 0.01, `${message}: ${actual} != ${expected}`)
+const zone = { id: 'ROOM-1', kind: 'zone', name: '测试空间', reviewUnit: 'mm', polygon: rect(0, 0, 10000, 8000), obstacles: [], facilities: [], layoutRegions: [] }
+const furniture = (id, x, y, w = 1200, h = 600) => ({ id, kind: 'furniture', x, y, w, h, rotation: 0, mirrorX: false, label: id })
+const facility = (id, x, y, w, h, extra = {}) => ({ facilityId: id, kind: 'FIRE_FACILITY', spaceId: 'ROOM-1', shape: 'polygon', pointsMm: worldRect(x, y, w, h), visible: true, ...extra })
+const region = (id, x, y, w, h, extra = {}) => ({ regionId: id, spaceId: 'ROOM-1', name: id, polygonMm: worldRect(x, y, w, h), visible: true, enabled: true, ...extra })
+const obstacle = (id, x, y, w, h) => ({ id, label: '柱', x, y, w, h })
+const selection = (extra = {}) => ({ furnitureIds: [], facilityId: null, obstacleId: null, regionId: null, channelId: null, ...extra })
+const find = (labels, kind) => labels.find(label => label.kind === kind)
+
+// 1. 边到边距离：同轴重叠时取水平净距，最近点落在投影重叠区间内。
+{
+  const result = ringDistance(rect(0, 0, 1000, 600), rect(1600, 0, 1000, 600))
+  close(result.distanceMm, 600, '水平净距')
+  assert.equal(result.from[0], 1000)
+  assert.equal(result.to[0], 1600)
+  assert.ok(result.from[1] >= 0 && result.from[1] <= 600)
+}
+
+// 2. 两轴都错开时取斜向最近点。
+{
+  const result = ringDistance(rect(0, 0, 1000, 600), rect(1600, 1000, 1000, 600))
+  close(result.distanceMm, 721.110255, '斜向净距')
+  close(result.from[0], 1000, '最近点 x')
+  close(result.from[1], 600, '最近点 y')
+}
+
+// 3. 包含关系按 0 处理，标注点放在被包住对象中心。
+{
+  const result = ringDistance(rect(0, 0, 5000, 5000), rect(1000, 1000, 1000, 1000))
+  assert.equal(result.distanceMm, 0)
+  assert.deepEqual(result.from, [1500, 1500])
+  assert.deepEqual(result.to, [1500, 1500])
+}
+
+// 4. 单选家具：五类各取最近一个，且不测量自己。
+{
+  const input = {
+    zone,
+    furniture: [furniture('F1', 0, 0), furniture('F2', 2000, 0), furniture('F3', 6000, 4000)],
+    facilities: [facility('S1', 0, 1200, 300, 300)],
+    obstacles: [obstacle('O1', 3000, 0, 600, 600)],
+    regions: [region('R1', 0, 2000, 1000, 1000)],
+    channels: [{ id: 'C1', orientation: 'vertical', rect: { x: 5000, y: 0, w: 900, h: 8000 } }],
+    selection: selection({ furnitureIds: ['F1'] }),
+  }
+  const labels = selectionMeasurements(input)
+  assert.equal(labels.length, 5, '五类各一条')
+  close(find(labels, 'furniture').distanceMm, 800, '最近家具')
+  close(find(labels, 'facility').distanceMm, 600, '设施净距')
+  close(find(labels, 'obstacle').distanceMm, 1800, '建筑标注净距')
+  close(find(labels, 'region').distanceMm, 1400, '布置区净距')
+  close(find(labels, 'channel').distanceMm, 3800, '通道净距')
+  assert.ok(!labels.some(label => label.id.endsWith('F1')), '不测量选中对象自身')
+  assert.ok(find(labels, 'furniture').text.startsWith('家具 '), '标注文字包含类型')
+}
+
+// 5. 多选家具：增加组内最近一对，并仍给出组外同类最近一件。
+{
+  const input = {
+    zone,
+    furniture: [furniture('F1', 0, 0), furniture('F2', 2000, 0), furniture('F3', 5000, 0)],
+    facilities: [], obstacles: [], regions: [], channels: [],
+    selection: selection({ furnitureIds: ['F1', 'F2'] }),
+  }
+  const labels = selectionMeasurements(input)
+  const group = labels.find(label => label.label === '组内')
+  assert.ok(group, '多选时输出组内净距')
+  close(group.distanceMm, 800, '组内净距')
+  const external = labels.find(label => label.kind === 'furniture' && label.label === '家具')
+  assert.ok(external, '组外同类最近件')
+  close(external.distanceMm, 1800, '组外最近家具净距')
+}
+
+// 6. 选中通道：纵向通道左右两侧各取最近家具。
+{
+  const input = {
+    zone,
+    furniture: [furniture('LEFT', 0, 0), furniture('LEFT2', 0, 3000), furniture('RIGHT', 3500, 0)],
+    facilities: [], obstacles: [], regions: [],
+    channels: [{ id: 'C1', orientation: 'vertical', rect: { x: 2000, y: 0, w: 900, h: 8000 } }],
+    selection: selection({ channelId: 'C1' }),
+  }
+  const labels = selectionMeasurements(input).filter(label => label.kind === 'furniture')
+  assert.equal(labels.length, 2, '左右各一条家具净距')
+  const left = labels.find(label => label.id.includes('LEFT') && !label.id.includes('LEFT2'))
+  const right = labels.find(label => label.id.includes('RIGHT'))
+  close(left.distanceMm, 800, '左侧家具净距')
+  close(right.distanceMm, 600, '右侧家具净距')
+}
+
+// 7. 隐藏的设施/布置区不参与测量；线型设施没有占地环。
+{
+  const input = {
+    zone,
+    furniture: [furniture('F1', 0, 0)],
+    facilities: [facility('HIDDEN', 0, 1200, 300, 300, { visible: false }), { facilityId: 'LINE', kind: 'SKIRTING', spaceId: 'ROOM-1', shape: 'polyline', pointsMm: [[0, 0], [1000, 0]], visible: true }],
+    obstacles: [], regions: [region('HIDDEN-R', 0, 2000, 1000, 1000, { visible: false })], channels: [],
+    selection: selection({ furnitureIds: ['F1'] }),
+  }
+  const labels = selectionMeasurements(input)
+  assert.equal(labels.length, 0, '无可测对象')
+  const targets = collectMeasureTargets(input)
+  assert.equal(targets.length, 1, '只剩家具目标')
+}
+
+// 8. 家具压住建筑标注：距离为 0，文字仍可读。
+{
+  const input = {
+    zone,
+    furniture: [furniture('F1', 0, 0)],
+    facilities: [], obstacles: [obstacle('O1', 600, 100, 600, 600)], regions: [], channels: [],
+    selection: selection({ furnitureIds: ['F1'] }),
+  }
+  const label = find(selectionMeasurements(input), 'obstacle')
+  assert.equal(label.distanceMm, 0)
+  assert.deepEqual(label.from, label.to)
+  assert.equal(label.text, '柱 0 mm')
+}
+
+// 9. 窗（线性 1mm 标注带）按建筑标注参与测量。
+{
+  const input = {
+    zone,
+    furniture: [furniture('F1', 0, 0)],
+    facilities: [], obstacles: [{ id: 'W1', label: '窗', x: 0, y: 900, w: 1200, h: 1 }], regions: [], channels: [],
+    selection: selection({ furnitureIds: ['F1'] }),
+  }
+  const label = find(selectionMeasurements(input), 'obstacle')
+  close(label.distanceMm, 300, '窗线净距')
+  assert.equal(label.label, '窗')
+}
+
+// 10. 未选中任何对象时不输出标注。
+{
+  const input = {
+    zone, furniture: [furniture('F1', 0, 0)], facilities: [], obstacles: [], regions: [], channels: [],
+    selection: selection(),
+  }
+  assert.deepEqual(selectionMeasurements(input), [])
+}
+
+console.log('object-measurements: 全部通过')

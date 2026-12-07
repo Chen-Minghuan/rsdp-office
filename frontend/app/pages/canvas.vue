@@ -161,6 +161,7 @@ function clearScheme() {
 }
 const viewRotation = ref(0)
 const showDimensions = ref(true)
+const showMeasurements = ref(true)
 const snapEnabled = ref(true)
 const showUnderlay = ref(true)
 const defaultUnderlayOpacity = 0.15
@@ -387,6 +388,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
         <OfficeCanvasToolbar
           v-model:tool="tool"
           v-model:show-dimensions="showDimensions"
+          v-model:show-measurements="showMeasurements"
           v-model:show-underlay="showUnderlay"
           v-model:underlay-opacity="underlayOpacity"
           v-model:show-outline="showOutline"
@@ -424,7 +426,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
         </div>
         <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing"
           v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled"
-          :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
+          :mode="mode" :show-dimensions="showDimensions" :show-measurements="showMeasurements" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
           :updating-scheme="schemeBusy" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"
           @product-match-cancel="cancelProductMatch" @pan-change="temporaryPanning = $event" @drag-change="boardDragging = $event" @viewport="onCanvasViewport"

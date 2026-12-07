@@ -24,11 +24,13 @@ import type { LayoutChannel, LayoutExclusion, LayoutPreview, LayoutReferenceEdit
 import type { LayoutBlocker } from '~/utils/layoutConstraints'
 import { channelRects, channelOffsetRange, channelTravelSpan, channelTravelDeltaRange, shiftChannelTravel, clampChannelTravelEndpoint, channelPlacementAt, duplicateChannelPlacement, CHANNEL_WIDTH_HINT_MM } from '~/utils/layoutChannels'
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
+import type { MeasurementChannelEntry } from '~/utils/objectMeasurements'
 
 
 const store = useOfficeStore()
 const props = defineProps<{
   showDimensions: boolean
+  showMeasurements?: boolean
   floorPlanImageUrl: string
   showUnderlay: boolean
   underlayOpacity: number
@@ -251,6 +253,8 @@ const designChannels = computed(() => {
     return segments.map((rect, index) => ({ channel, rect, primary: rect === largest, key: `${channel.id}:${index}` }))
   })
 })
+/** 间距标注只读取当前可见通道条带（含净距与裁剪分段）。 */
+const measureChannels = computed<MeasurementChannelEntry[]>(() => designChannels.value.map(entry => ({ id: entry.channel.id, orientation: entry.channel.orientation, rect: entry.rect })))
 function channelStyle(entry: { channel: LayoutChannel; rect: LayoutBlocker }) {
   const d = drag.value
   const vertical = entry.channel.orientation === 'vertical'
@@ -2592,6 +2596,12 @@ function furnitureProduct(o: FurnitureObject) {
       </div>
 
       <OfficeCanvasLayoutDimensions v-if="mode === 'design' && designZone && props.showDimensions" :zone="designZone" :items="dimensionFurniture" :selected-ids="selectedFurnitureIds" :zoom="store.zoom" :view-rotation="viewRotation" :world="worldBounds" />
+      <OfficeCanvasMeasurements v-if="mode === 'design' && designZone && props.showMeasurements"
+        :zone="designZone" :furniture="displayedFurniture" :facilities="displayedFacilities" :obstacles="displayedDesignObstacles"
+        :regions="displayedRegions" :channels="measureChannels"
+        :selected-furniture-ids="selectedFurnitureIds" :selected-facility-id="selectedFacilityId"
+        :selected-constraint-id="selectedConstraintId" :selected-region-id="selectedRegionId" :selected-channel-id="selectedChannelId"
+        :zoom="store.zoom" :view-rotation="viewRotation" :world="worldBounds" />
 
       <div v-if="visiblePlacement" :data-testid="referencePlacement ? 'reference-placement-preview' : 'furniture-placement-preview'" class="absolute pointer-events-none opacity-60"
         :data-valid="!visiblePlacementInvalid" :style="{ ...furnitureStyle(visiblePlacement), outline: referencePlacement && !visiblePlacementInvalid ? undefined : `${2 / store.zoom}px dashed ${visiblePlacementInvalid ? '#c45c4c' : 'var(--color-accent)'}` }">
