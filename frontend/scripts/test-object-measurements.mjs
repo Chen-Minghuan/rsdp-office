@@ -81,7 +81,7 @@ const find = (labels, kind) => labels.find(label => label.kind === kind)
   assert.ok(find(labels, 'furniture').text.startsWith('家具 '), '标注文字包含类型')
 }
 
-// 5. 多选家具：增加组内最近一对，并仍给出组外同类最近一件。
+// 5. 多选家具：所有选中家具两两净距（不再只取最近一对）。
 {
   const input = {
     zone,
@@ -90,12 +90,48 @@ const find = (labels, kind) => labels.find(label => label.kind === kind)
     selection: selection({ furnitureIds: ['F1', 'F2'] }),
   }
   const labels = selectionMeasurements(input)
-  const group = labels.find(label => label.label === '组内')
-  assert.ok(group, '多选时输出组内净距')
+  assert.equal(labels.length, 1, '两件家具一对')
+  const group = labels[0]
+  assert.equal(group.label, '组内')
   close(group.distanceMm, 800, '组内净距')
-  const external = labels.find(label => label.kind === 'furniture' && label.label === '家具')
-  assert.ok(external, '组外同类最近件')
-  close(external.distanceMm, 1800, '组外最近家具净距')
+
+  const three = selectionMeasurements({ ...input, selection: selection({ furnitureIds: ['F1', 'F2', 'F3'] }) })
+  assert.equal(three.length, 3, '三件家具三对')
+  assert.deepEqual(three.map(label => Math.round(label.distanceMm)), [800, 3800, 1800])
+}
+
+// 5b. 跨类型多选：每个选中对象两两测距，柱–家具/家具–通道都能输出。
+{
+  const input = {
+    zone,
+    furniture: [furniture('F1', 0, 0)],
+    facilities: [], obstacles: [obstacle('O1', 3000, 0, 600, 600)], regions: [],
+    channels: [{ id: 'C1', orientation: 'vertical', rect: { x: 5000, y: 0, w: 900, h: 8000 } }],
+    selection: selection({ furnitureIds: ['F1'], obstacleId: 'O1', channelId: 'C1' }),
+  }
+  const labels = selectionMeasurements(input)
+  assert.equal(labels.length, 3, '三个对象三条两两净距')
+  const column = labels.find(label => label.id.includes('obstacle:O1'))
+  assert.ok(column, '柱与家具')
+  close(column.distanceMm, 1800, '柱与家具净距')
+  assert.equal(column.text, '家具–柱 1,800 mm')
+  const channel = labels.find(label => label.id.includes('furniture:F1') && label.id.includes('channel:C1'))
+  assert.ok(channel, '家具与通道')
+  close(channel.distanceMm, 3800, '家具与通道净距')
+  assert.equal(channel.text, '家具–通道 3,800 mm')
+}
+
+// 5c. 单选建筑标注时仍能测到家具（预览布局里的家具也必须参与）。
+{
+  const input = {
+    zone,
+    furniture: [furniture('PREVIEW', 0, 0)],
+    facilities: [], obstacles: [obstacle('O1', 2000, 0, 600, 600)], regions: [], channels: [],
+    selection: selection({ obstacleId: 'O1' }),
+  }
+  const label = find(selectionMeasurements(input), 'furniture')
+  assert.ok(label, '选中柱子时输出最近家具')
+  close(label.distanceMm, 800, '柱–家具净距')
 }
 
 // 6. 选中通道：纵向通道左右两侧各取最近家具。

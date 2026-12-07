@@ -687,6 +687,14 @@ watch(objectDragging, active => emit('dragChange', active))
 const selectedFurniture = computed(() => furniture.value.find(item => item.id === selectedId.value) || null)
 const selectedFurnitureIds = defineModel<string[]>('selectedFurnitureIds', { default: () => [] })
 const selectedChannelId = ref<string | null>(null)
+/** 同时选中了不同类别的对象（家具/设施/建筑标注/布置区/通道）：用于两两测距，并让浮层编辑卡避让。 */
+const crossTypeSelection = computed(() => [
+  selectedFurnitureIds.value.length > 0,
+  !!selectedFacilityId.value,
+  !!selectedConstraintId.value,
+  !!selectedRegionId.value,
+  !!selectedChannelId.value,
+].filter(Boolean).length > 1)
 const selectedFurnitureItems = computed(() => furniture.value.filter(item => selectedFurnitureIds.value.includes(item.id)))
 const moveProblem = ref('')
 /** 任意角度旋转：输入即渲染层预览；Enter 或焦点离开输入框（点击画布/切换选中/其他操作）自动落库；仅 Esc 放弃。 */
@@ -848,6 +856,12 @@ function onWheel(e: WheelEvent) {
 
 function onChannelPointerDown(channel: LayoutChannel, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
+  // Shift+左键 = 加选/取消通道，用于多对象两两测距；不进入拖动。
+  if (e.shiftKey) {
+    selectedChannelId.value = selectedChannelId.value === channel.id ? null : channel.id
+    e.preventDefault()
+    return
+  }
   // Ctrl/Cmd+左键点条带 = 复制并立即连续放置（浮动编辑卡可能被顶部提示遮挡时的可靠入口）。
   if (e.ctrlKey || e.metaKey) {
     e.preventDefault()
@@ -902,6 +916,14 @@ function onConstraintPointerDown(area: LayoutExclusion, handle: string, e: Point
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value || !isEditableConstraint(area)) return
   const obstacle = designZone.value?.obstacles?.find(item => item.obstacleId === area.id)
   if (!obstacle) return
+  // Shift+左键 = 加选/取消建筑标注，用于多对象两两测距；不进入拖动。
+  if (e.shiftKey) {
+    selectedConstraintId.value = selectedConstraintId.value === area.id ? null : area.id
+    constraintMessage.value = ''
+    constraintEditPreview.value = null
+    e.preventDefault()
+    return
+  }
   const p = point(e)
   selectedId.value = null
   selectedFurnitureIds.value = []
@@ -1023,6 +1045,14 @@ function finishSketch() {
 /** 布置区选中 + 拖动（body 移动）；与家具/通道/建筑标注选中互斥。 */
 function onRegionPointerDown(region: LayoutRegion, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
+  // Shift+左键 = 加选/取消布置区，用于多对象两两测距；不进入拖动。
+  if (e.shiftKey) {
+    selectedRegionId.value = selectedRegionId.value === region.regionId ? null : region.regionId
+    regionMessage.value = ''
+    regionEditPreview.value = null
+    e.preventDefault()
+    return
+  }
   const p = point(e)
   selectedId.value = null
   selectedFurnitureIds.value = []
@@ -1079,6 +1109,14 @@ function removeSelectedRegion() {
 /** 设施选中 + 拖动（整体移动）。 */
 function onFacilityPointerDown(facility: SpatialFacility, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
+  // Shift+左键 = 加选/取消设施，用于多对象两两测距；不进入拖动。
+  if (e.shiftKey) {
+    selectedFacilityId.value = selectedFacilityId.value === facility.facilityId ? null : facility.facilityId
+    facilityMessage.value = ''
+    facilityEditPreview.value = null
+    e.preventDefault()
+    return
+  }
   const p = point(e)
   selectedId.value = null
   selectedFurnitureIds.value = []
@@ -1393,13 +1431,16 @@ function onPointerDown(e: PointerEvent) {
   }
 
   if (tool.value === 'select') {
-    selectedChannelId.value = null
-    selectedConstraintId.value = null
-    constraintEditPreview.value = null
-    selectedRegionId.value = null
-    regionEditPreview.value = null
-    selectedFacilityId.value = null
-    facilityEditPreview.value = null
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey
+    if (!additive) {
+      selectedChannelId.value = null
+      selectedConstraintId.value = null
+      constraintEditPreview.value = null
+      selectedRegionId.value = null
+      regionEditPreview.value = null
+      selectedFacilityId.value = null
+      facilityEditPreview.value = null
+    }
     if (hit) {
       const id = hit.dataset.id!
       const o = store.objects.find((x) => x.id === id)!
@@ -1409,7 +1450,7 @@ function onPointerDown(e: PointerEvent) {
           selectedId.value = id
           return
         }
-        if (e.shiftKey || e.ctrlKey || e.metaKey) {
+        if (additive) {
           selectedFurnitureIds.value = selectedFurnitureIds.value.includes(id)
             ? selectedFurnitureIds.value.filter(item => item !== id)
             : [...selectedFurnitureIds.value, id]
@@ -1422,7 +1463,7 @@ function onPointerDown(e: PointerEvent) {
         beginFurnitureDrag(e, p, ids, { id })
         return
       }
-      selectedFurnitureIds.value = []
+      if (!additive) selectedFurnitureIds.value = []
       moveProblem.value = ''
       selectedId.value = id
       // Confirmed space geometry is edited in the review stage, not while placing furniture.
@@ -1438,7 +1479,7 @@ function onPointerDown(e: PointerEvent) {
     }
     selectedId.value = null
     moveProblem.value = ''
-    if (!e.shiftKey && !e.ctrlKey && !e.metaKey) selectedFurnitureIds.value = []
+    if (!additive) selectedFurnitureIds.value = []
     if (props.productMatchActive) return
     if (mode.value === 'design') {
       drag.value = { mode: 'marquee', x: p.x, y: p.y, lastX: p.x, lastY: p.y, moved: false }
@@ -2117,7 +2158,7 @@ function furnitureProduct(o: FurnitureObject) {
     @blur="clearSpacePan"
     @dblclick="onDoubleClick"
   >
-    <div v-if="selectedConstraintArea" class="absolute bottom-12 left-3 z-20 w-56 border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="design-constraint-editor" @pointerdown.stop>
+    <div v-if="selectedConstraintArea && !crossTypeSelection" class="absolute bottom-12 left-3 z-20 w-56 border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="design-constraint-editor" @pointerdown.stop>
       <div class="mb-2 flex items-center justify-between"><strong>{{ obstacleLabel(selectedConstraint?.kind || 'NO_PLACEMENT') }}</strong><button class="text-[#a65e4c]" :aria-label="'删除' + obstacleLabel(selectedConstraint?.kind || 'NO_PLACEMENT')" @click="removeSelectedConstraint">删除</button></div>
       <label v-if="selectedConstraint?.kind === 'DOOR_CLEARANCE'" class="block text-[10px] text-muted">半径 mm<input :value="Math.round(Math.max(selectedConstraintArea.w, selectedConstraintArea.h))" aria-label="门洞半径（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('radius', $event)"></label>
       <label v-else-if="selectedConstraint?.kind === 'WINDOW'" class="block text-[10px] text-muted">长度 mm<input :value="Math.round(windowAreaLength(selectedConstraintArea))" aria-label="窗长度（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('length', $event)"></label>
@@ -2133,7 +2174,7 @@ function furnitureProduct(o: FurnitureObject) {
       <p class="mt-1.5 text-[9px] text-muted">拖动移动，拖角点或弧线手柄调整，Delete 删除。</p>
     </div>
     <!-- GEOM-018 设施编辑卡：提示型标注，不阻断排版、不扣净面积 -->
-    <div v-if="selectedFacility" class="absolute bottom-12 left-3 z-20 w-60 border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="facility-editor" @pointerdown.stop>
+    <div v-if="selectedFacility && !crossTypeSelection" class="absolute bottom-12 left-3 z-20 w-60 border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="facility-editor" @pointerdown.stop>
       <div class="mb-2 flex items-center justify-between">
         <strong>{{ facilityLabel(selectedFacility.kind) }}</strong>
         <button class="text-[#a65e4c]" data-testid="facility-delete" :aria-label="'删除' + facilityLabel(selectedFacility.kind)" @click="removeSelectedFacility">删除</button>
@@ -2148,7 +2189,7 @@ function furnitureProduct(o: FurnitureObject) {
     <div v-if="mode === 'design'" id="layout-candidate-dock" data-testid="layout-candidate-dock" class="pointer-events-none absolute bottom-24 right-3 z-20 flex max-h-[50vh] w-64 flex-col gap-1.5 overflow-y-auto"></div>
     <!-- 选中通道浮动编辑卡：屏幕坐标系，不随画布缩放；编辑走 updateZoneChannels 同一入口 -->
     <div
-      v-if="selectedChannel && designZoneBounds"
+      v-if="selectedChannel && designZoneBounds && !crossTypeSelection"
       data-testid="channel-editor"
       class="absolute z-20 w-64 rounded-xl border border-line bg-white/95 shadow-panel px-3 py-2.5 text-[11px] text-[#5b5751]"
       :style="channelEditorStyle"
@@ -2597,7 +2638,7 @@ function furnitureProduct(o: FurnitureObject) {
 
       <OfficeCanvasLayoutDimensions v-if="mode === 'design' && designZone && props.showDimensions" :zone="designZone" :items="dimensionFurniture" :selected-ids="selectedFurnitureIds" :zoom="store.zoom" :view-rotation="viewRotation" :world="worldBounds" />
       <OfficeCanvasMeasurements v-if="mode === 'design' && designZone && props.showMeasurements"
-        :zone="designZone" :furniture="displayedFurniture" :facilities="displayedFacilities" :obstacles="displayedDesignObstacles"
+        :zone="designZone" :furniture="dimensionFurniture" :facilities="displayedFacilities" :obstacles="displayedDesignObstacles"
         :regions="displayedRegions" :channels="measureChannels"
         :selected-furniture-ids="selectedFurnitureIds" :selected-facility-id="selectedFacilityId"
         :selected-constraint-id="selectedConstraintId" :selected-region-id="selectedRegionId" :selected-channel-id="selectedChannelId"

@@ -72,8 +72,15 @@ try {
     await page.locator('[data-testid="office-scene-board"] [data-id="' + id + '"]').click({ modifiers })
     await measureItems().first().waitFor()
   }
-  /** 通道条带可能被家具覆盖：沿走向探测一个真正命中通道元素的屏幕点。 */
-  async function clickChannel(id) {
+  /** 建筑标注可能被家具完全覆盖：直接向标注元素派发 Shift+pointerdown，验证加选逻辑。 */
+  async function shiftPointerDown(locator) {
+    const box = await locator.boundingBox()
+    assert.ok(box, '标注元素应渲染')
+    await locator.evaluate((element, point) => {
+      element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 1, shiftKey: true, clientX: point.x, clientY: point.y }))
+    }, { x: box.x + box.width / 2, y: box.y + box.height / 2 })
+  }
+  async function clickChannel(id, modifiers = []) {
     const band = page.locator('[data-testid="office-scene-board"] [data-channel-id="' + id + '"]').first()
     const box = await band.boundingBox()
     assert.ok(box, '通道条带应渲染')
@@ -83,7 +90,10 @@ try {
         const y = box.y + box.height * fy
         const hit = await page.evaluate(([px, py]) => document.elementFromPoint(px, py)?.closest('[data-channel-id]')?.getAttribute('data-channel-id') || '', [x, y])
         if (hit !== id) continue
-        await page.mouse.click(x, y)
+        for (const modifier of modifiers) await page.keyboard.down(modifier)
+        try { await page.mouse.click(x, y) } finally {
+          for (const modifier of [...modifiers].reverse()) await page.keyboard.up(modifier)
+        }
         return true
       }
     }
@@ -95,7 +105,23 @@ try {
   await confirmAllReviews(page)
   await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
   await page.getByTestId('tab-auto-layout').click()
+  // 预览前先放一个设施（设施不影响排版），用于选中后量测预览家具。
+  await page.getByTestId('toolbar-facilities').click()
+  await page.getByTestId('facility-tool-POWER_OUTLET').click()
+  await dragOnZone(0.03, 0.94, 0.07, 0.98)
+  await page.getByTestId('facility-editor').waitFor()
+  await page.keyboard.press('Escape')
   await page.getByTestId('functional-category-workstation').click()
+  // 0. 布局预览（尚未应用）的家具也必须参与测距：选中设施应能测到预览家具。
+  await page.getByTestId('layout-plan-preview').waitFor()
+  assert.ok(await page.locator('[data-preview-id]').count() > 0, '自动排版应生成方案预览')
+  await shiftPointerDown(page.locator('[data-testid="office-scene-board"] [data-facility-id]').first())
+  const previewFurnitureLabel = measurementLayer.locator('[data-measure-kind="furniture"]').first()
+  await previewFurnitureLabel.waitFor()
+  const previewFurnitureId = (await previewFurnitureLabel.getAttribute('data-measure-id')).split(':')[1]
+  assert.ok(await page.locator('[data-preview-id="' + previewFurnitureId + '"]').count() >= 1, '测到的是布局预览家具')
+  await page.keyboard.press('Escape')
+  assert.equal(await measureItems().count(), 0, '清除选中后预览间距消失')
   await page.getByTestId('apply-layout').click()
   await measurementLayer.waitFor()
 
@@ -112,12 +138,14 @@ try {
   assert.ok((await single.textContent()).includes('mm'), '间距文字包含毫米值')
   assert.ok((await single.getAttribute('data-measure-id')).includes(furniture[0].id) === false, '不测量选中家具自身')
 
-  // 3. 多选家具：显示组内最近一对。
+  // 3. 多选家具：两两净距（3 件家具 = 3 对）。
   await selectFurniture(furniture[1].id, ['Shift'])
-  await measurementLayer.locator('[data-measure-label="组内"]').waitFor()
-  assert.equal(await measurementLayer.locator('[data-measure-label="组内"]').count(), 1, '多选家具只标最近的一对')
+  assert.equal(await measurementLayer.locator('[data-measure-label="组内"]').count(), 1, '两件家具只有一对')
+  await selectFurniture(furniture[2].id, ['Shift'])
+  assert.equal(await measurementLayer.locator('[data-measure-label="组内"]').count(), 3, '三件家具三对两两净距')
 
   // 4. 添加纵向通道：选中家具时出现通道净距。
+  await page.keyboard.press('Escape')
   await page.getByTestId('toolbar-channels').click()
   await page.getByTestId('add-channel-vertical').click()
   await page.getByTestId('toolbar-channels').click()
@@ -176,8 +204,24 @@ try {
   await selectFurniture(furniture[0].id)
   assert.ok(await kindCount('channel') >= 1, '新增横向通道后仍可量测')
 
+  // 10. Shift 跨类型多选：家具 + 柱 + 通道 → 所有两两间距，编辑卡避让。
+  await selectFurniture(furniture[0].id)
+  const obstacleId = (await zoneState()).obstacles[0].obstacleId
+  await shiftPointerDown(page.locator('[data-testid="office-scene-board"] [data-obstacle-id="' + obstacleId + '"]').first())
+  assert.ok(await kindCount('obstacle') >= 1, '加选柱后出现柱相关净距')
+  assert.equal(await page.getByTestId('design-constraint-editor').count(), 0, '跨类型多选时建筑标注编辑卡避让')
+  assert.ok(await clickChannel(channelId, ['Shift']), 'Shift 加选通道')
+  const pairLabels = measurementLayer.locator('[data-measure-id^="pair:"]')
+  assert.equal(await pairLabels.count(), 3, '家具/柱/通道两两各一条')
+  const pairIds = await pairLabels.evaluateAll(items => items.map(item => item.getAttribute('data-measure-id')))
+  assert.ok(pairIds.some(id => id.includes('furniture:' + furniture[0].id) && id.includes('obstacle:' + obstacleId)), '包含家具–柱')
+  assert.ok(pairIds.some(id => id.includes('furniture:' + furniture[0].id) && id.includes('channel:' + channelId)), '包含家具–通道')
+  assert.ok(pairIds.some(id => id.includes('obstacle:' + obstacleId) && id.includes('channel:' + channelId)), '包含柱–通道')
+  assert.equal(await page.getByTestId('channel-editor').count(), 0, '跨类型多选时通道编辑卡避让')
+  await page.screenshot({ path: outDir + '/02-cross-type-pairwise.png', fullPage: true })
+
   assert.deepEqual(errors, [])
-  console.log('选中间距 UI 通过：未选中不显示、单选/多选家具、通道两侧、设施/建筑标注/布置区跨类型量测、五类同时显示、间距开关独立。使用模拟 API。')
+  console.log('选中间距 UI 通过：未选中不显示、布局预览家具参与测距、单选家具、多选两两净距、通道两侧、设施/建筑标注/布置区跨类型量测、Shift 跨类型多选两两测距、间距开关独立。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

@@ -287,11 +287,27 @@ function channelSideFurniture(selected: MeasureTarget, targets: MeasureTarget[],
   })
 }
 
+/** 多选时返回所有选中对象之间的两两距离。 */
+function pairwiseMeasurements(selected: MeasureTarget[]): MeasurementLabel[] {
+  const labels: MeasurementLabel[] = []
+  for (let i = 0; i < selected.length; i++) {
+    for (let j = i + 1; j < selected.length; j++) {
+      const first = selected[i]!
+      const second = selected[j]!
+      const distance = targetDistance(first, second)
+      const sameKind = first.kind === second.kind
+      const label = sameKind && first.kind === 'furniture' ? '组内' : `${first.label}–${second.label}`
+      labels.push(toLabel(`pair:${first.kind}:${first.id}:${second.kind}:${second.id}`, second.kind, label, distance))
+    }
+  }
+  return labels
+}
+
 /**
  * 选中驱动的距离标注：
  * - 未选中任何对象 → 空；
+ * - 多选 → 所有选中对象两两之间的净距；
  * - 单选 → 五种类型各取最近一个（同类排除自身）；
- * - 多选家具 → 增加组内最近一对，并仍给出各组外最近对象；
  * - 选中通道 → 家具按左右（或上下）两侧分别取最近，其余类型各取一个；
  * - 选中布置区 → 保留既有边长/墙距标注，这里补跨类型净距。
  */
@@ -306,21 +322,10 @@ export function selectionMeasurements(input: MeasurementInput): MeasurementLabel
     return target.id === selection.channelId
   })
   if (!selected.length) return []
+  if (selected.length > 1) return pairwiseMeasurements(selected)
 
   const labels: MeasurementLabel[] = []
-  const selectedFurniture = selected.filter(target => target.kind === 'furniture')
-  if (selectedFurniture.length > 1) {
-    let best: { first: MeasureTarget; second: MeasureTarget; distance: RingDistance } | null = null
-    for (let i = 0; i < selectedFurniture.length; i++) {
-      for (let j = i + 1; j < selectedFurniture.length; j++) {
-        const distance = targetDistance(selectedFurniture[i]!, selectedFurniture[j]!)
-        if (!best || distance.distanceMm < best.distance.distanceMm) best = { first: selectedFurniture[i]!, second: selectedFurniture[j]!, distance }
-      }
-    }
-    if (best) labels.push(toLabel(`group:${best.first.id}:${best.second.id}`, 'furniture', '组内', best.distance))
-  }
-
-  const selectedChannel = selected.find(target => target.kind === 'channel')
+  const selectedChannel = selected[0]!.kind === 'channel' ? selected[0]! : null
   if (selectedChannel && selection.channelId) {
     const entry = input.channels.find(channel => channel.id === selection.channelId)
     labels.push(...channelSideFurniture(selectedChannel, targets, entry?.orientation || 'vertical'))
