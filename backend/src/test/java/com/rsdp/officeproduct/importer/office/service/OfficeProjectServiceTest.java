@@ -865,12 +865,29 @@ class OfficeProjectServiceTest {
         var first = new ProjectReferenceImage();
         first.setUrl("/uploads/images/a.png");
         first.setName("第一张");
+        update.setReferenceImages(List.of(first));
+        var updated = service.updateReferences(created.getProjectId(), update);
+        assertEquals(1, updated.getReferenceImages().size());
+        assertEquals("/uploads/images/a.png", updated.getReferenceImages().get(0).getUrl());
+
+        var replace = new UpdateProjectReferencesRequest();
         var second = new ProjectReferenceImage();
         second.setUrl("/uploads/images/b.webp");
-        update.setReferenceImages(List.of(first, second));
-        var updated = service.updateReferences(created.getProjectId(), update);
-        assertEquals(2, updated.getReferenceImages().size());
-        assertEquals("", updated.getReferenceImages().get(1).getName());
+        replace.setReferenceImages(List.of(second));
+        var replaced = service.updateReferences(created.getProjectId(), replace);
+        assertEquals(1, replaced.getReferenceImages().size());
+        assertEquals("", replaced.getReferenceImages().get(0).getName());
+
+        var two = new UpdateProjectReferencesRequest();
+        two.setReferenceImages(List.of(first, second));
+        assertEquals("项目图片不能超过 1 张", assertThrows(BusinessException.class,
+            () -> service.updateReferences(created.getProjectId(), two)).getMessage());
+
+        var createWithTwo = request("两张图项目", List.of("一层"));
+        createWithTwo.setLeaderUserId("USR-1");
+        createWithTwo.setReferenceImages(List.of(first, second));
+        assertEquals("项目图片不能超过 1 张", assertThrows(BusinessException.class,
+            () -> service.createProject(createWithTwo)).getMessage());
 
         var invalid = new UpdateProjectReferencesRequest();
         var bad = new ProjectReferenceImage();

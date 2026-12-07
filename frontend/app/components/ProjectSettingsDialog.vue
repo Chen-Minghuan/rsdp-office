@@ -180,7 +180,7 @@ async function save() {
               </tbody>
             </table>
           </section>
-          <ProjectReferenceImagesEditor v-if="canEdit" v-model:images="referenceImages" />
+          <ProjectReferenceImagesEditor v-if="canEdit" v-model:images="referenceImages" heading="项目图片" item-label="项目图片" :max="1" />
         </div>
         <p v-if="error" role="alert" class="mt-4 text-xs text-red-700">{{ error }}</p>
         <div class="mt-5 flex justify-end gap-3">
