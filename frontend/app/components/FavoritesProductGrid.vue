@@ -21,7 +21,7 @@ const emit = defineEmits<{
   open: [product: ImportedProduct]
   remove: [product: ImportedProduct]
   retry: []
-  apply: [product: ImportedProduct]
+  apply: [product: ImportedProduct, variantId?: string]
 }>()
 
 const detailProduct = ref<ImportedProduct | null>(null)
@@ -39,10 +39,10 @@ async function closeDetail() {
   if (product) detailTrigger?.focus()
 }
 
-function applyDetail() {
+function applyDetail(variantId?: string) {
   const product = detailProduct.value
   if (!product) return
-  emit('apply', product)
+  emit('apply', product, variantId)
   void closeDetail()
 }
 

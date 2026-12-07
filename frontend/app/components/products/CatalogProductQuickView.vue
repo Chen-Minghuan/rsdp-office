@@ -9,7 +9,7 @@ const props = withDefaults(defineProps<{
   applying?: boolean
 }>(), { fallbackName: null, showApply: false, applyDisabled: false, applying: false })
 
-const emit = defineEmits<{ close: [], apply: [] }>()
+const emit = defineEmits<{ close: [], apply: [variantId: string] }>()
 
 const api = useOfficeApi()
 const isLoading = ref(true)
@@ -37,6 +37,11 @@ const selected = computed(() => specifications.value.find(variant => variant.id 
 const displayPrice = computed(() => selected.value?.referencePrice !== undefined
   ? selected.value.referencePrice
   : productRetailPrice.value)
+const selectedAvailable = computed(() => !selected.value || selected.value.status === undefined || selected.value.status === 'active')
+const applyEnabled = computed(() => props.showApply && !props.applyDisabled && !props.applying && !isLoading.value && !error.value && selectedAvailable.value)
+function applySelected() {
+  if (selectedVariantId.value) emit('apply', selectedVariantId.value)
+}
 
 async function load() {
   isLoading.value = true
@@ -166,9 +171,9 @@ onMounted(async () => {
 
         <footer class="flex items-center justify-end gap-3 border-t border-line px-5 py-3">
           <button type="button" class="border border-line bg-white px-4 py-2 text-sm font-semibold text-ink transition hover:bg-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" @click="emit('close')">关闭</button>
-          <button v-if="showApply" type="button" :disabled="applyDisabled || applying"
+          <button v-if="showApply" type="button" :disabled="!applyEnabled"
             class="border border-accent bg-accent px-4 py-2 text-sm font-semibold text-white transition hover:bg-accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:opacity-45"
-            @click="emit('apply')">{{ applying ? '应用中…' : '应用到当前家具' }}</button>
+            @click="applySelected">{{ applying ? '应用中…' : '应用到当前家具' }}</button>
         </footer>
       </section>
     </div>

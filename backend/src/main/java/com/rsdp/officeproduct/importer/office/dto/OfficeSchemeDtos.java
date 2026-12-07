@@ -23,7 +23,7 @@ public final class OfficeSchemeDtos {
     public record ProductTarget(String moduleId, String moduleLabel, BigDecimal widthMm, BigDecimal depthMm,
                                 String targetCategory, boolean waiting, boolean compatible, String reason,
                                 BigDecimal minWidthMm, BigDecimal maxWidthMm,
-                                BigDecimal minDepthMm, BigDecimal maxDepthMm) {}
+                                BigDecimal minDepthMm, BigDecimal maxDepthMm, String groupKey) {}
     /** 方案对比用的家具摘要：label/productName 可空，w/h 为画布毫米尺寸。 */
     public record SlotFurniture(String id, String label, String productName, int w, int h) {}
     /** active 为当前激活槽（画布）家具，inactive 为另一槽（inactive_json）家具；无方案行时 inactive 为空。 */

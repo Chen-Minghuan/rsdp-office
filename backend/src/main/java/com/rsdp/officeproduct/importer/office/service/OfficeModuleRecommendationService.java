@@ -15,7 +15,10 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
+import java.util.HexFormat;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -313,10 +316,24 @@ public class OfficeModuleRecommendationService {
             boolean waiting = module.path("productId").asText().isBlank() && !module.hasNonNull("productSelection");
             targets.add(new OfficeSchemeDtos.ProductTarget(module.path("id").asText(), module.path("label").asText("当前家具"),
                 width, depth, target == null ? null : target.label, waiting, compatible, reason,
-                minWidth, width, minDepth, depth));
+                minWidth, width, minDepth, depth, groupKey(module)));
         }
         return new OfficeSchemeDtos.TargetPreview(request.zoneId(), canvas.getRevision(), product.getRspuId(), product.getId(),
             product.getName(), product.getVariantName(), product.getWidthMm(), product.getDepthMm(), targets);
+    }
+
+    private String groupKey(JsonNode module) {
+        String raw = String.join("|",
+            module.path("furnitureTemplateId").asText(""),
+            module.path("moduleSnapshot").toString(),
+            module.path("heightMm").asText(""),
+            module.path("w").asText(""),
+            module.path("h").asText(""));
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 不可用", e);
+        }
     }
 
     private String sizeMismatchReason(OfficeProductDto product, BigDecimal width, BigDecimal depth) {

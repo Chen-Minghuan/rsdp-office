@@ -30,6 +30,7 @@ const furniture = {
 }
 const product = { id: 'SKU', variantId: 'SKU', rspuId: 'RSPU', name: '胡桃木办公桌', variant: '1400×700', price: 1250, widthMm: 1400, depthMm: 700 }
 const smallProduct = { ...product, id: 'SKU_SMALL', variantId: 'SKU_SMALL', variant: '1200×600', widthMm: 1200, depthMm: 600 }
+const localDesk = { id: 'OFFICE-LOCAL-LV2', variantId: 'OFFICE-LOCAL-LV2', rspuId: 'OFFICE-LOCAL-LP2', name: '本地职员台', variant: '1500×800', widthMm: 1500, depthMm: 800 }
 const product2 = { rspuId: 'RSPU2', productName: '胡桃木边柜', retailPrice: 980, status: 'active', categoryPath: ['办公家具', '边柜'] }
 const catalog = [{ rspuId: 'RSPU', productName: product.name, retailPrice: 1250, status: 'active', categoryPath: ['办公家具', '办公桌'] }]
 const browseCatalog = [...catalog, product2]
@@ -57,6 +58,7 @@ const bundleEvents = []
 const applyRequests = []
 const previewRequests = []
 const selectionRequests = []
+const localPreviewRequests = []
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 function seedBundle(bundleId, name) {
   const row = { bundleId, name, revision: 1, items: [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1, name: product.name, variant: product.variant }] }
@@ -108,6 +110,11 @@ try {
       variants: [{ id: 'LV1', name: '标准款', widthMm: 500, depthMm: 500, heightMm: 800, referencePrice: 460 }],
       images: [], canWrite: false,
     })
+    if (path === '/api/v1/office/local-products/LP2') return ok({
+      product: { id: 'LP2', name: '本地职员台', factoryModel: 'LC-02', categoryCode: 'DESK' },
+      variants: [{ id: 'LV2', name: '1500×800', widthMm: 1500, depthMm: 800, heightMm: 750, referencePrice: 900 }],
+      images: [], canWrite: false,
+    })
     if (path.endsWith('/products/RSPU2')) return ok({ variants: [{ variantId: 'SKU2', displayName: '浅胡桃', status: 'active' }] })
     if (path === '/api/v1/office/favorites/folders') return ok([
       { folderId: 'DEFAULT', name: '默认收藏夹', itemCount: 1, defaultFolder: true, selected: true },
@@ -117,7 +124,7 @@ try {
     if (path === '/api/v1/office/favorites/items') {
       const folderId = new URL(request.url()).searchParams.get('folderId')
       if (folderId === 'EMPTY-FOLDER') return ok([])
-      if (folderId === 'DEFAULT') return ok([...catalog, { rspuId: 'OFFICE-LOCAL-LP1', productName: '本地洽谈椅', retailPrice: 460, status: 'active', primaryImageUrl: null }])
+      if (folderId === 'DEFAULT') return ok([...catalog, { rspuId: 'OFFICE-LOCAL-LP1', productName: '本地洽谈椅', retailPrice: 460, status: 'active', primaryImageUrl: null }, { rspuId: 'OFFICE-LOCAL-LP2', productName: '本地职员台', retailPrice: 900, status: 'active', primaryImageUrl: null }])
       return ok(catalog)
     }
     if (path === `/api/v1/office/projects/${projectId}/favorites/product-ids`) return ok(['RSPU'])
@@ -196,7 +203,9 @@ try {
       if (failNextMatchPreview) {
         return route.fulfill({ status: 500, json: { code: 500, message: '测试预览失败' } })
       }
-      const variant = body.variantId === 'SKU_SMALL' ? smallProduct : product
+      const isLocal = String(body.rspuId || '').startsWith('OFFICE-LOCAL-')
+      const variant = isLocal ? localDesk : body.variantId === 'SKU_SMALL' ? smallProduct : product
+      if (isLocal) localPreviewRequests.push({ rspuId: body.rspuId, variantId: body.variantId })
       const requested = body.targetIds?.length ? new Set(body.targetIds) : null
       const targets = canvas.objects.filter(item => item.kind === 'furniture' && item.zoneId === zone.id && (!requested || requested.has(item.id))).map(item => {
         const minWidthMm = Math.max(0, item.w - 500), minDepthMm = Math.max(0, item.h - 500)
@@ -209,11 +218,12 @@ try {
           targetCategory: categoryMatches ? '主管 / 高管桌' : '办公椅 / 转椅', waiting: !item.productId && !item.productSelection,
           compatible, reason: compatible ? '' : categoryMatches ? '商品规格超出推荐尺寸范围' : '商品品类与当前家具不匹配',
           minWidthMm, maxWidthMm: item.w, minDepthMm, maxDepthMm: item.h,
+          groupKey: `${item.furnitureTemplateId || 'none'}-${item.w}-${item.h}`,
         }
       })
       return ok({
-        zoneId: zone.id, revision: canvas.revision, rspuId: 'RSPU', variantId: variant.id,
-        productName: product.name, variantName: variant.variant,
+        zoneId: zone.id, revision: canvas.revision, rspuId: body.rspuId, variantId: body.variantId,
+        productName: variant.name, variantName: variant.variant,
         productWidthMm: variant.widthMm, productDepthMm: variant.depthMm, targets,
       })
     }
@@ -734,9 +744,11 @@ try {
   // 详情弹窗内直接进入匹配预览
   await schemeFavorites.getByRole('button', { name: '查看胡桃木办公桌详情', exact: true }).click()
   const applyQuickView = page.getByTestId('catalog-product-quick-view')
+  await applyQuickView.getByLabel('选择规格').selectOption('SKU_SMALL')
   await applyQuickView.getByRole('button', { name: '应用到当前家具', exact: true }).click()
   await applyQuickView.waitFor({ state: 'hidden' })
   await page.getByTestId('scheme-product-match-panel').getByText('找到 1 个匹配家具位置', { exact: false }).waitFor()
+  assert.equal(await page.getByLabel('选择应用规格').inputValue(), 'SKU_SMALL', '详情弹窗所选规格必须透传到匹配预览')
   assert.equal(selectionRequests.length, beforeUnselectedPreview, '详情弹窗应用仍需用户确认')
   await page.keyboard.press('Escape')
   await page.getByTestId('scheme-product-match-panel').waitFor({ state: 'hidden' })
@@ -754,8 +766,19 @@ try {
   assert.equal(await untouchedApply.isDisabled(), false, '其他收藏卡片不得因他项应用而禁用变淡')
   assert.equal(await favoriteItems.filter({ hasText: '胡桃木办公桌' }).getByRole('button', { name: '应用中…', exact: true }).isDisabled(), true, '被点击的收藏卡片显示应用中并禁用')
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-favorite-single-busy.png' })
+  const beforeBusyReorder = selectionRequests.length
+  await untouchedApply.click()
+  assert.equal(await page.getByTestId('scheme-product-match-panel').count(), 0, '忙碌期间点击其他卡片不得打断进行中的应用')
   await page.getByTestId('scheme-product-match-panel').waitFor()
+  await page.getByTestId('scheme-product-match-panel').getByText('胡桃木办公桌', { exact: false }).waitFor()
+  assert.equal(selectionRequests.length, beforeBusyReorder, '忙碌期间点击其他卡片不得产生请求')
   favoriteVariantDelay = 0
+  await page.keyboard.press('Escape')
+  await page.getByTestId('scheme-product-match-panel').waitFor({ state: 'hidden' })
+  // 本地商品应用必须携带 OFFICE-LOCAL 引用规格
+  await favoriteItems.filter({ hasText: '本地职员台' }).getByRole('button', { name: '应用到当前家具', exact: true }).click()
+  await page.getByTestId('scheme-product-match-panel').waitFor()
+  assert.deepEqual(localPreviewRequests.at(-1), { rspuId: 'OFFICE-LOCAL-LP2', variantId: 'OFFICE-LOCAL-LV2' }, '本地规格预览必须携带引用')
   await page.keyboard.press('Escape')
   await page.getByTestId('scheme-product-match-panel').waitFor({ state: 'hidden' })
   await folderTriggerAgain.click()

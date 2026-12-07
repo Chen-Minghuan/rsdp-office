@@ -1,6 +1,6 @@
 import type { BundleItem, ProductBundle, ProposalConfirmation, RoomSchemeState, SchemeApplicationDialog, SchemeFurnitureTarget, SchemeProductMatch, SchemeSlot, SchemeVariantOption } from '~/types/productScheme'
 import type { RenderPreview } from '~/types/renderPreview'
-import { localProductId } from '~/utils/catalogProductReference'
+import { localProductId, localProductReference } from '~/utils/catalogProductReference'
 import { storeToRefs } from 'pinia'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
@@ -190,7 +190,7 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
     const localId = localProductId(rspuId)
     if (localId) {
       return (await api.getLocalProduct(localId)).variants.flatMap(variant => variant.id
-        ? [{ variantId: variant.id, displayName: variant.name }] : [])
+        ? [{ variantId: localProductReference(variant.id), displayName: variant.name }] : [])
     }
     return (await api.getProduct(rspuId)).variants.filter(variant => variant.status === 'active')
   }
@@ -229,10 +229,11 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
     return { ...value, ids: value.waitingIds.length ? [...value.waitingIds] : [...value.ids] }
   }
 
-  async function applyProduct(product: { rspuId: string; productName?: string | null; name?: string | null; variantId?: string; variant?: string | null; imageUrl?: string | null; primaryImageUrl?: string | null }, options: { fromFavorites?: boolean } = {}) {
+  async function applyProduct(product: { rspuId: string; productName?: string | null; name?: string | null; variantId?: string; variant?: string | null; imageUrl?: string | null; primaryImageUrl?: string | null }, options: { fromFavorites?: boolean; variantId?: string } = {}) {
+    if (applicationBusy.value) return false
     const current = effectiveTarget(target.value)
     let context = captureApplication()
-    if (!context || applicationBusy.value) return false
+    if (!context) return false
     applicationBusy.value = true
     applyingRspuId.value = product.rspuId
     error.value = ''
@@ -243,7 +244,10 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
         error.value = '此商品暂无可应用规格'
         return false
       }
-      const variantId = variants.some(item => item.variantId === product.variantId) ? product.variantId! : variants[0]!.variantId
+      const activeVariants = variants.filter(item => item.variantId)
+      const preferred = activeVariants.find(item => item.variantId === options.variantId)
+      const fallback = activeVariants.find(item => item.variantId === product.variantId) || activeVariants[0]
+      const variantId = preferred?.variantId || fallback?.variantId || ''
       const version = await store.flushSchemeCanvas(context.floorId)
       if (context.floorId !== store.workspaceId || context.zoneId !== store.designZoneId || targetKey(effectiveTarget(target.value)) !== targetKey(current)) return false
       context = captureApplication()

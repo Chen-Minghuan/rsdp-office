@@ -249,6 +249,9 @@ class OfficeModuleRecommendationServiceTest {
         assertEquals(List.of("A", "B"), preview.targets().stream().map(OfficeSchemeDtos.ProductTarget::moduleId).toList());
         assertTrue(preview.targets().stream().allMatch(OfficeSchemeDtos.ProductTarget::compatible));
         var first = preview.targets().getFirst();
+        var second = preview.targets().get(1);
+        assertFalse(first.groupKey().isBlank());
+        assertEquals(first.groupKey(), second.groupKey(), "同模板同尺寸同高度家具应返回同一分组键");
         assertEquals(0, first.minWidthMm().compareTo(new BigDecimal("700")));
         assertEquals(0, first.maxWidthMm().compareTo(new BigDecimal("1200")));
         assertEquals(0, first.minDepthMm().compareTo(new BigDecimal("100")));
@@ -277,6 +280,22 @@ class OfficeModuleRecommendationServiceTest {
         verifyNoInteractions(carts);
         verify(office, never()).saveCanvas(any());
         verify(office, never()).replaceSchemeCanvas(any());
+    }
+
+    @Test void previewTargetGroupKeyReflectsBackendSameModuleRule() {
+        canvas.setProjectId("P");
+        canvas.setSchemeToken("CURRENT");
+        canvas.setObjects(new ArrayList<>(canvas.getObjects().subList(0, 3)));
+        ((Map<String,Object>) canvas.getObjects().getFirst()).put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        ((Map<String,Object>) canvas.getObjects().get(2)).put("heightMm", 750);
+        when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600"));
+        var request = new OfficeSchemeDtos.TargetPreviewRequest("Z", 7, "CURRENT", "MASTER", "FIT", List.of());
+
+        var preview = service.previewProductTargets("P", request);
+
+        var a = preview.targets().stream().filter(item -> item.moduleId().equals("A")).findFirst().orElseThrow();
+        var b = preview.targets().stream().filter(item -> item.moduleId().equals("B")).findFirst().orElseThrow();
+        assertNotEquals(a.groupKey(), b.groupKey(), "高度不同的家具不得归为同一分组");
     }
 
     @Test void unavailableLocalTargetPreviewDoesNotFallBackToMainCatalog() {

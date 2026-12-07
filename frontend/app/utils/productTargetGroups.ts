@@ -5,6 +5,7 @@ export interface SchemeTargetLike {
   depthMm: number | null
   targetCategory: string | null
   waiting: boolean
+  groupKey: string
 }
 
 export interface SchemeTargetGroup<T extends SchemeTargetLike> {
@@ -16,12 +17,12 @@ export interface SchemeTargetGroup<T extends SchemeTargetLike> {
 export function groupSchemeTargets<T extends SchemeTargetLike>(targets: T[]): SchemeTargetGroup<T>[] {
   const groups = new Map<string, SchemeTargetGroup<T>>()
   for (const target of targets) {
-    if (!target.targetCategory || target.widthMm == null || target.depthMm == null) {
+    if (!target.groupKey) {
       const key = `single:${target.moduleId}`
       groups.set(key, { key, label: target.moduleLabel, targets: [target] })
       continue
     }
-    const key = [target.targetCategory, Math.round(target.widthMm), Math.round(target.depthMm), target.waiting ? 'waiting' : 'bound'].join('|')
+    const key = [target.groupKey, target.waiting ? 'waiting' : 'bound'].join('|')
     const existing = groups.get(key)
     if (existing) existing.targets.push(target)
     else groups.set(key, { key, label: target.moduleLabel, targets: [target] })

@@ -11,7 +11,7 @@ const props = withDefaults(defineProps<{
   applyingId?: string | null
 }>(), { target: null, canApplySingle: false, applying: false, applyingId: null })
 const emit = defineEmits<{
-  apply: [product: ImportedProduct]
+  apply: [product: ImportedProduct, variantId?: string]
 }>()
 const api = useOfficeApi()
 const workspace = useWorkspaceStore()
@@ -236,7 +236,7 @@ onBeforeUnmount(() => {
     </div>
     <FavoritesProductGrid :items="filteredItems" :loading="loading" :error="error" :total="items.length" :searching="!!search.trim()" :empty-text="emptyText"
       show-apply inline-detail :apply-disabled="!canApplySingle" :applying="applying" :applying-id="applyingId"
-      @apply="product => emit('apply', product)" @open="openFavorite" @remove="askRemove" @retry="loadItems" />
+      @apply="(product, variantId) => emit('apply', product, variantId)" @open="openFavorite" @remove="askRemove" @retry="loadItems" />
 
     <FavoriteFolderDialog ref="favoriteDialog" @saved="handlePersonalSaved" @project-saved="handleProjectSaved" />
     <dialog ref="removeDialog" class="scheme-remove-dialog" aria-label="取消收藏" @cancel="event => { if (removing) event.preventDefault() }" @close="removingProduct = null">

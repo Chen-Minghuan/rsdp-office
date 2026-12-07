@@ -466,7 +466,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
             @selected="selectSchemeBundle" @apply="applyBundle" @apply-item="applyProduct" />
           <OfficeCanvasSchemeFavoritesPanel v-else v-show="!productMatch" v-model:section="favoriteSection" :target="schemeTarget"
             :can-apply-single="canApplySingle" :applying="schemeBusy || applicationBusy" :applying-id="applyingRspuId"
-            @apply="product => applyProduct(product, { fromFavorites: true })" />
+            @apply="(product, variantId) => applyProduct(product, { fromFavorites: true, variantId })" />
         </template>
       </OfficeCanvasDesignWorkflowSidebar>
       <footer v-if="isProductScheme" class="scheme-output" :inert="schemeBusy || undefined">

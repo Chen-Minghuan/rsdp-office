@@ -75,6 +75,7 @@ export interface SchemeProductTarget {
   maxWidthMm: number | null
   minDepthMm: number | null
   maxDepthMm: number | null
+  groupKey: string
 }
 
 export interface SchemeProductTargetPreview {
