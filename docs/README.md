@@ -63,6 +63,7 @@
 | [应用选品就地置灰与推荐列表保留](tasks/RECOMMEND-006-apply-in-place-applied-state.md) | 应用成功后按钮就地变灰「已应用」，推荐列表、筛选与滚动位置不刷新 |
 | [Office 同款覆盖与本地报价](tasks/CAT-016-local-overlap-and-quotation.md) | 工作区整件覆盖、参考价核价、历史报价与双服务启用 |
 | [新商品确认后直接上架](tasks/CAT-007-publish-on-entry.md) | 手工录入、批量导入、旧审核入口清理及在售状态 |
+| [本地商品上下架与删除](tasks/CAT-023-local-product-shelf.md) | 默认上架、单件/批量上下架、已下架商品永久删除、删除后禁止同步回导与并发版本校验 |
 | [个人商品收藏](tasks/CAT-008-personal-favorites.md) | 个人默认/自建分组、多选与双表持久化；交互后续由 CAT-009 扩展 |
 | [项目商品收藏](tasks/CAT-009-project-favorites.md) | 悬停双按钮、统一项目/个人页签、成员与项目双重隔离及项目切换回归 |
 | [收藏中心页面](tasks/CAT-010-favorites-center-page.md) | 全角色收藏入口、个人/项目收藏列表接口、收藏夹栏与项目选择器 |
