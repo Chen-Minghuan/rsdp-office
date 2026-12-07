@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import officeImage from '~/assets/login-office.webp'
+import { homepagePath } from '~/utils/projectBenchRoutes'
 
 const route = useRoute()
 const router = useRouter()
@@ -31,7 +32,8 @@ async function submit() {
     })
     useWorkspaceStore().$reset()
     useOfficeStore().$reset()
-    const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/') && !route.query.redirect.startsWith('//') ? route.query.redirect : '/workspace/project-bench'
+    const requested = route.query.redirect
+    const redirect = typeof requested === 'string' && /^\/(?![\/\\])/.test(requested) ? requested : homepagePath
     window.location.replace(router.resolve(redirect).href)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '登录失败，请重试'

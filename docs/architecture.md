@@ -22,6 +22,12 @@ Office 到 Office 的商品同步由接收端 Java 后端内置 `ProductSyncServ
 办公工作区用 `workspaceType` 区分经销商（`DEALER`）和工厂（`FACTORY`）。`GET /api/auth/me` 和登录响应返回账号所属工作区类型，未分配工作区时为 null。系统管理员通过 `POST /api/v1/office/admin/workspaces` 的可选 `workspaceType` 创建，缺省为 `DEALER`。通过 `PATCH /api/v1/office/admin/workspaces/{workspaceId}/type` 提交 `{ workspaceType }` 更新已有工作区并留审计。类型用于工作区和主号展示及开户默认来源，项目访问按工作区和项目成员授权校验。侧栏账号行包含工作区账号和商品报价入口。主号可管理工作区和报价，成员可按获授权限查看已确认的报价。见 [TENANT-001](tasks/TENANT-001-workspace-roles.md#2026-11-19-伟豪账号与工作区)、[TENANT-003](tasks/TENANT-003-workspace-account-center.md)。
 解析算法继续复用已有 CAD 服务。外部响应通过显式适配层进入统一业务模型。
 
+登录后展厅使用独立 Nuxt 页面 `/home`，首次无回跳地址登录进入展厅。工作台和创建项目沿用已有工作区服务。首页默认内容及 AI 示意图随前端发布，`GET /api/v1/office/homepage` 返回共享文案、案例和图片的覆盖项。Java 在 `office_homepage_entry` 按槽位保存覆盖项，逐次写入以版本做并发核对。`/api/v1/office/admin/homepage/**` 的写操作要求真实系统管理员会话。替换图片按 ID 和版本经认证接口读取。恢复默认图片会移除该槽位的覆盖项。
+
+案例新增和联合修改分别使用 `/api/v1/office/admin/homepage/cases` 的 multipart `POST` 与 `/{id}` 的 multipart `PUT`，文案与图片在同一事务生效。已有 JSON 案例编辑和单张图片接口仍支持存量调用。自定义案例保留创建顺序，删除预置案例会在快照记录 `removedCases`，避免从前端默认数据重新展示。删除自定义案例会同时移除内容和图槽，案例修改及删除会校验文案和图片版本。
+
+首页文案和首屏封面联合编辑使用 `/api/v1/office/admin/homepage/copy` 的 multipart `PUT`。事务内核对文案与封面各自的版本，一起保存文案和替换图或恢复默认封面。原有 JSON 文案保存接口仍可用。
+
 ## 2. 核心数据关系（目标模型）
 
 项目阶段由项目负责人或所属工作区主号人工维护（`PATCH /api/v1/office/projects/{projectId}/status`，后端核验权限并记录审计），`office_design_project.status` 是唯一事实来源，取值为 `DESIGNING / DELIVERING / COMPLETED`，新建项目默认 `DESIGNING`；项目列表返回 `canManageStatus`，仅负责人/主号可见修改下拉，其他成员只读。区域进度仍按方案确认读时派生，见下段。详见 [WORKSPACE-006](tasks/WORKSPACE-006-project-status.md)。
@@ -172,6 +178,10 @@ Office 本地商品、规格和图片表沿用 RSDP 的款式与变体模型及�
 
 Office 私有商品图片使用本库的 `office_product_image_embedding`。保存后的图片由后台自动编码进入 pgvector，检索只在当前工作区查找有效商品和图片。私有查询 ID 绑定用户及工作区，支持公共库关闭后的搜款。模型、部署及验证见 [CAT-015](tasks/CAT-015-office-local-product-vectors.md)。
 
+`/api/v1/office/admin/local-products` 提供商品管理的只读接口。列表、详情、图片和 Excel 批次均校验系统管理员会话和显式选择的工作区。批次详情读取 `office_product_outbox` 的投递状态和审核单回执号；已接收表示 RSDP 收到数据，逐商品审核结论在 RSDP 查看。见 [INTEG-003](tasks/INTEG-003-office-product-review.md#office-系统管理员查看本地商品)。
+
+统一商品库 `/api/v1/products/browse` 从会话确定本地读取范围。系统管理员可读各工作区，工作区账号仅查询本区。系统管理员的公共同款覆盖集合合并已启用的工作区确认关联，工作区账号使用本区确认关联。同款排除在分页和计数前执行，仍沿用本地商品详情和图片接口的服务端授权。见 [CAT-016](tasks/CAT-016-local-overlap-and-quotation.md#系统管理员的统一商品库)。
+
 排版选品按当前会话工作区读取本地有效规格，商品引用沿用 `OFFICE-LOCAL-<productId>`，选品使用带同一前缀的规格引用。授权公共目录继续按现有开关读取。本地参考价用于方案参考金额，缺价可保存方案草稿。详见 [RECOMMEND-005](tasks/RECOMMEND-005-local-product-selection.md)。
 
 本地商品列表的 `search` 按名称和厂内型号匹配，分页行返回主图 ID，图片内容由单独的图片接口读取。列表、详情和图片继续按工作区隔离。列表和详情响应中的 `canWrite` 供界面显示录入和编辑操作，保存按当前服务端权限独立核验。同一工作区的普通商品库浏览另走 [CAT-017](tasks/CAT-017-office-local-keyword-search.md) 的规范化与 trigram 入口；本地管理列表保持这里的原始连续包含语义。
@@ -309,6 +319,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 2026-11-03 3D 键盘移动：`WhiteModelPreview` 在 Viewer DOM 范围内响应方向键，不注册全局移动监听；相机右向量投影到设计平面，经 `furniture3d/keyboard.ts` 换算为毫米位移（默认 10、Shift 100、Alt 1；坐标精度 0.01mm）。使用已有 `moveFurnitureGroup` 校验/撤销快照/同空间确认失效与保存链路，Ctrl/⌘+Z 调用 store.undo；只读、编辑控件、商品弹窗与拖动期间不响应。几何、商品引用与旋转含义不变，关闭 Viewer 后无残留移动响应。见 [RENDER-004](tasks/RENDER-004-3d-furniture-interaction.md)。
 2026-11-03 门洞立体效果：3D 从 `DOOR_CLEARANCE` 扇形的铰链与两条径向边匹配有限墙段，两端距墙不超过示意墙厚 120mm 时派生落地门洞、门框与开启 90° 的门扇，门宽和开启侧沿用标注；不自动改写原净空扇形。远离墙面的净空区仍作为地面标注展示，不推断实体门。门高 2100mm 为渲染估计（悬停标明）；墙体统一 2800mm。`wallGeometry.ts` 复用已有 polygon-clipping，对墙立面扣除门窗矩形，再按外环/孔洞拉伸，兼容落地边界和交叠开口；不新增持久化字段或修改避障/确认规则，见 [RENDER-004](tasks/RENDER-004-3d-furniture-interaction.md)。
 空间核对的自由变换以设计顶点为输入，八点框只提供变换控制，不替换凹多边形。平移、缩放和单边推拉经 `contourTransform` 计算，同一 `updateZonePolygon` 校验及保存；拖动预览与抬起提交分开，视图缩放仅更新相机，见 [GEOM-007](tasks/GEOM-007-free-contour-transform.md)。
+
+轮廓顶点拖动以同一轮廓的其他顶点及原坐标作为横纵对齐参考；吸附距离为 8 个屏幕像素，按当前相机缩放换算到场景坐标，与业务几何校验的毫米容差分开。单击不改几何，删除顶点至少保留三个点并复用轮廓有效性校验；手柄置于空间填色与尺寸标注上层。保存、取消、撤销及下游确认失效沿用原流程。
 兼容数据仍通过 `ZoneObject` 的可选 `reviewUnit/sourceAnalysisId/sourceYAxis/sourcePolygon/mmPerSourceUnit/evidenceKind` 和 Office Canvas JSON 保存。图像坐标 Y 向下；CAD 原始范围 Y 向上，导入时把设计副本转为 Y 向下并记录 sourceYAxis，原始 FloorPlan 不改方向。渲染适配到 WORLD_MM 时统一翻转 Y。
 当前单位模块共享 `manualFurniture` 可见目录与 `ManualFurnitureGlyph`；新实例使用 `furnitureTemplateId` 记录家具图例，`productId` 保留兼容字段，未绑定商品时为空串。模块规格及实例宽深采用毫米，沿边旋转的占地与物件实际宽深分别处理；旧商品绑定实例只做显示适配，不重写保存数据。
 自定义模块为 `CustomOfficeModule`，独立 UMOD ID 与共享 `glyphTemplateId` 分开；目录存于当前浏览器 `customModules` 配置，界面明确本机范围，未新增团队共享服务。已摆实例携带不可变 `moduleSnapshot`，使用既有画布 JSON 保存，即使目录被编辑、移除或另一个浏览器没有本机目录，也按原快照渲染。逐件放置状态不持久化，位置使用画布世界坐标逆变换，按完整旋转外包占地校验实际轮廓、离墙和与已有家具间距；成功仅追加当前空间实例，使该空间排版确认失效，不替换其他家具。选中删除与快捷键使用同一可见对象检查和 store 删除路径；删除家具后只取消该空间剩余家具的排版确认，保留其他空间及目录，沿用画布撤销/持久化。目录删除提供独立的最近一次恢复入口，不混入画布几何撤销。

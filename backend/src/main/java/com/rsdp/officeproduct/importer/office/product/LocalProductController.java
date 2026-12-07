@@ -106,7 +106,7 @@ public class LocalProductController {
         return imageResponse(products.image(imageId));
     }
 
-    private ResponseEntity<byte[]> imageResponse(ImageInput image) {
+    static ResponseEntity<byte[]> imageResponse(ImageInput image) {
         return ResponseEntity.ok().contentType(MediaType.parseMediaType(image.mediaType()))
             .header("X-Content-Type-Options", "nosniff").cacheControl(CacheControl.noStore()).body(image.content());
     }
