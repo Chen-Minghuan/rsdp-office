@@ -358,6 +358,65 @@ try {
   await tray.waitFor()
   assert.equal(await page.getByTestId('catalog-selection-slot-C1').getAttribute('aria-pressed'), 'true', '单件 targetIds 也能定位到所属槽位')
 
+  // 去选品优先进入当前选中的底部位置；取消选中后回退到第一个未选位置。
+  const canvasUrl = `${baseUrl}/canvas?mode=design&view=products&floorId=${floorId}&zoneId=Z`
+  const actionReady = () => page.waitForFunction(() => {
+    const button = document.querySelector('[data-testid="catalog-selection-action"]')
+    return button instanceof HTMLButtonElement && !button.disabled
+  })
+  await page.goto(canvasUrl, { waitUntil: 'networkidle' })
+  await page.getByTestId('canvas-furniture-strip').waitFor()
+  await actionReady()
+  await page.getByTestId('furniture-strip-item-T1').click()
+  assert.equal(await page.getByTestId('furniture-strip-item-T1').getAttribute('aria-pressed'), 'true')
+  await page.getByTestId('catalog-selection-action').click()
+  await page.waitForURL(url => url.pathname === '/products')
+  assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'T1', '选中会议桌位置后去选品应优先进入该位置')
+  assert.equal(new URL(page.url()).searchParams.get('category'), '会议与洽谈')
+
+  await page.goto(canvasUrl, { waitUntil: 'networkidle' })
+  await page.getByTestId('canvas-furniture-strip').waitFor()
+  await actionReady()
+  await page.getByTestId('furniture-strip-item-T1').click()
+  await page.waitForTimeout(500) // 避免两次点击被识别为双击替换
+  await page.getByTestId('furniture-strip-item-T1').click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="furniture-strip-item-T1"]')?.getAttribute('aria-pressed') === 'false')
+  assert.equal(await page.getByTestId('furniture-strip-item-T1').getAttribute('aria-pressed'), 'false')
+  await page.getByTestId('catalog-selection-action').click()
+  await page.waitForURL(url => url.pathname === '/products')
+  assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'D1', '取消选中后回退到第一个未选位置')
+
+  await page.goto(canvasUrl, { waitUntil: 'networkidle' })
+  await page.getByTestId('canvas-furniture-strip').waitFor()
+  await actionReady()
+  await page.getByTestId('furniture-strip-item-C1').click()
+  await page.getByTestId('catalog-selection-action').click()
+  await page.waitForURL(url => url.pathname === '/products')
+  assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'C1,C2', '选中已选位置去选品进入整组')
+  assert.equal(new URL(page.url()).searchParams.get('category'), '椅类')
+
+  // 悬停子项点击后底部卡片切换展示该子项，且去选品只带这一件。
+  await page.goto(canvasUrl, { waitUntil: 'networkidle' })
+  await page.getByTestId('canvas-furniture-strip').waitFor()
+  await actionReady()
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const c2 = store.objects.find(object => object.id === 'C2')
+    c2.productId = ''
+    c2.productSelection = null
+  })
+  const stripC1 = page.getByTestId('furniture-strip-item-C1')
+  assert.match(await stripC1.textContent(), /WG-1938/)
+  await stripC1.hover()
+  await page.getByTestId('catalog-selection-item-C2').click()
+  await page.waitForFunction(() => !/WG-1938/.test(document.querySelector('[data-testid="furniture-strip-item-C1"]')?.textContent || ''))
+  assert.match(await stripC1.textContent(), /待选品/, '点击子项后卡片切换展示该子项')
+  assert.equal(await stripC1.getAttribute('aria-pressed'), 'true', '组内单件选中仍高亮所属位置')
+  await page.getByTestId('catalog-selection-action').click()
+  await page.waitForURL(url => url.pathname === '/products')
+  assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'C2', '组内单件选中后去选品只带该件')
+  assert.equal(new URL(page.url()).searchParams.get('category'), '椅类')
+
   // 部分已选：去选品落到该组且只带未选家具，提交不覆盖已选。
   await page.goto(`${baseUrl}/canvas?mode=design&view=products&floorId=${floorId}&zoneId=Z`, { waitUntil: 'networkidle' })
   await page.getByTestId('canvas-furniture-strip').waitFor()
