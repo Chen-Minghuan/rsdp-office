@@ -230,9 +230,17 @@ try {
   // Ctrl+左键点击画布条带直接复制并放置（浮动编辑卡被遮挡时的可靠入口）。
   const ctrlStrip = page.getByTestId('layout-channels').locator('[data-channel-id="' + copySource.id + '"]')
   await ctrlStrip.click({ modifiers: ['Control'] })
-  await page.getByTestId('channel-placement-controls').waitFor()
+  // 非 macOS 的 Chromium 不会为 Ctrl+左键发送原生菜单事件，补发该事件覆盖同一取消分支。
+  if (process.platform !== 'darwin') await ctrlStrip.dispatchEvent('contextmenu', { button: 0, ctrlKey: true })
+  await page.getByTestId('channel-placement-controls').waitFor({ timeout: 5000 })
   const ctrlPlacementSource = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').channelPlacement?.sourceId)
-  assert.equal(ctrlPlacementSource, copySource.id, 'Ctrl+左键必须复制被点击的通道')
+  assert.equal(ctrlPlacementSource, copySource.id, 'Ctrl+左键的原生菜单事件不能取消复制放置')
+  await ctrlStrip.click({ button: 'right' })
+  await page.getByTestId('channel-placement-controls').waitFor({ state: 'hidden' })
+  assert.equal((await channelsState()).length, copyRows.length, '右键只退出，不保存或移除通道')
+
+  await ctrlStrip.click({ modifiers: ['Meta'] })
+  await page.getByTestId('channel-placement-controls').waitFor()
   await page.keyboard.press('Escape')
   await page.getByTestId('channel-placement-controls').waitFor({ state: 'hidden' })
 

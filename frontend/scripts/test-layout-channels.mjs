@@ -81,6 +81,24 @@ assert.equal(duplicateChannelPlacement(rectZone, [explicitFullSpan], { ...copySo
 assert.equal(duplicateChannelPlacement(rectZone, [{ ...copySource, startMm: 0 }], { ...copySource, startMm: undefined, id: 'new-id' }), true, '单端显式边界与留空等价')
 assert.equal(duplicateChannelPlacement(rectZone, [explicitFullSpan], { ...copySource, startMm: undefined, endMm: 2000, id: 'new-id' }), false, '实际起止不同不判重复')
 
+// 带小数的识别轮廓在两侧边界使用同一预览、查重与保存坐标。
+const fractionalZone = { ...rectZone, polygon: [[0.4, 0.25], [6000.6, 0.25], [6000.6, 4000.75], [0.4, 4000.75]] }
+const fullChannel = { id: 'fractional', orientation: 'vertical', widthMm: 900 }
+for (const [pointerX, offsetMm] of [[0, 0.4], [6000, 5100.6]]) {
+  const existing = { ...fullChannel, offsetMm }
+  const preview = channelPlacementAt(fractionalZone, existing, { x: pointerX, y: 2000 })
+  assert.equal(preview.offsetMm, offsetMm)
+  assert.deepEqual(clampChannelsToZone(fractionalZone, [preview]), [preview])
+  assert.equal(duplicateChannelPlacement(fractionalZone, [existing], preview), true)
+}
+const finiteChannel = { ...fullChannel, offsetMm: 1000, startMm: 100.25, endMm: 2200.75 }
+const nearStart = channelPlacementAt(fractionalZone, finiteChannel, { x: 3000, y: 0 })
+const nearEnd = channelPlacementAt(fractionalZone, finiteChannel, { x: 3000, y: 4001 })
+assert.equal(nearStart.startMm, undefined)
+assert.equal(nearStart.endMm - 0.25, 2100.5)
+assert.equal(nearEnd.endMm, undefined)
+assert.equal(4000.75 - nearEnd.startMm, 2100.5)
+
 // axisSegments 仍按未裁剪禁放带全轴切段（LAYOUT-027 定稿语义）。
 assert.deepEqual(axisSegments(0, 6000, 300, [{ offsetMm: 2500, widthMm: 900 }]), [{ start: 300, length: 2200 }, { start: 3400, length: 2300 }])
 assert.deepEqual(axisSegments(0, 6000, 300, [{ offsetMm: 2500, widthMm: 900, clearanceMm: 200 }]), [{ start: 300, length: 2000 }, { start: 3600, length: 2100 }], 'clearance widens the cut')

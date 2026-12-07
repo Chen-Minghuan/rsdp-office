@@ -38,7 +38,9 @@ export function channelPlacementAt(zone: ZoneObject, channel: LayoutChannel, poi
   const range = channelOffsetRange(zone, channel)
   if (!range) return null
   const vertical = channel.orientation === 'vertical'
-  const offsetMm = Math.round(Math.min(Math.max((vertical ? pointer.x : pointer.y) - channel.widthMm / 2, range.lo), range.hi))
+  // 先取整，再限制到可保存的范围。小数边界上的预览与查重使用同一个位置。
+  const targetOffset = Math.round((vertical ? pointer.x : pointer.y) - channel.widthMm / 2)
+  const offsetMm = Math.min(Math.max(targetOffset, range.lo), range.hi)
   const placed: LayoutChannel = { ...channel, offsetMm }
   if (!Number.isFinite(channel.startMm) && !Number.isFinite(channel.endMm)) return placed
 
@@ -46,13 +48,12 @@ export function channelPlacementAt(zone: ZoneObject, channel: LayoutChannel, poi
   if (!window || window.to <= window.from) return null
   const length = window.to - window.from
   const center = vertical ? pointer.y : pointer.x
-  const delta = center - length / 2 - window.from
-  const dt = Math.min(Math.max(delta, window.axisMin - window.from), window.axisMax - window.to)
-  const from = window.from + dt, to = window.to + dt
+  const lastStart = Math.max(window.axisMin, window.axisMax - length)
+  const from = Math.min(Math.max(Math.round(center - length / 2), window.axisMin), lastStart)
   return {
     ...placed,
-    startMm: from <= window.axisMin ? undefined : Math.round(from),
-    endMm: to >= window.axisMax ? undefined : Math.round(to),
+    startMm: from === window.axisMin ? undefined : from,
+    endMm: from === lastStart ? undefined : from + length,
   }
 }
 

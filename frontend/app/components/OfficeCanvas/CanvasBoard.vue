@@ -427,6 +427,7 @@ const placing = computed(() => mode.value === 'design' && store.furniturePlaceme
 const channelPlacing = computed(() => mode.value === 'design' && store.channelPlacement?.zoneId === store.designZoneId && !!store.channelPlacement)
 const channelPlacementMessage = ref('')
 const channelPlacementLastId = ref<string | null>(null)
+let channelCopyMayOpenContextMenu = false
 const channelPlacementPreview = computed(() => channelPlacing.value && placementPointer.value && designZone.value
   ? channelPlacementAt(designZone.value, store.channelPlacement!.channel, placementPointer.value) : null)
 const channelPlacementEntries = computed(() => {
@@ -830,7 +831,10 @@ function onChannelPointerDown(channel: LayoutChannel, e: PointerEvent) {
   // Ctrl/Cmd+左键点条带 = 复制并立即连续放置（浮动编辑卡可能被顶部提示遮挡时的可靠入口）。
   if (e.ctrlKey || e.metaKey) {
     e.preventDefault()
-    if (designZone.value && store.copyZoneChannel(designZone.value.id, channel.id)) store.beginChannelPlacement(designZone.value.id)
+    const zone = designZone.value
+    if (zone && store.copyZoneChannel(zone.id, channel.id)) {
+      channelCopyMayOpenContextMenu = store.beginChannelPlacement(zone.id) && e.ctrlKey
+    }
     return
   }
   const p = point(e)
@@ -1258,6 +1262,7 @@ function onModuleDrop(e: DragEvent) {
 }
 
 function onCanvasPointerDownCapture(event: PointerEvent) {
+  channelCopyMayOpenContextMenu = false
   const viewport = canvasWindow.value
   if (!viewport || drag.value || (event.button !== 0 && event.button !== 1)) return
   const control = (event.target as Element).closest('button, a, input, textarea, select, [contenteditable], [role="button"]')
@@ -1848,6 +1853,12 @@ function stopPlacing() {
 }
 
 function onCanvasContextMenu(e: MouseEvent) {
+  // macOS 可能为启动复制的同一次 Ctrl+左键派发右键菜单事件。
+  if (channelCopyMayOpenContextMenu && e.ctrlKey) {
+    channelCopyMayOpenContextMenu = false
+    e.preventDefault()
+    return
+  }
   if (!placing.value && !channelPlacing.value && !activeReference.value?.placement) return
   e.preventDefault()
   stopPlacing()
@@ -2122,7 +2133,7 @@ function furnitureProduct(o: FurnitureObject) {
       </div>
       <label v-if="selectedChannel.orientation === 'vertical'" class="mt-1.5 block"><input :checked="!!selectedChannel.fromSecondRow" type="checkbox" aria-label="通道属性首排不断开" @change="updateSelectedChannel({ fromSecondRow: ($event.target as HTMLInputElement).checked })"> 仅从二排起（首排桌列不断开）</label>
       <p v-if="selectedChannel.widthMm < CHANNEL_WIDTH_HINT_MM" data-testid="channel-editor-width-hint" class="mt-1 text-[10px] text-amber-600">宽度低于 {{ CHANNEL_WIDTH_HINT_MM }}mm 通行提示阈值（策略提示，非规范强制）</p>
-      <p class="mt-1 text-[10px] text-muted">起点/终点沿走向相对{{ selectedChannel.orientation === 'vertical' ? '上侧' : '左侧' }} · Ctrl+左键点条带复制并放置 · Delete 移除 · Esc 取消选中 · 两端紫色手柄调起止（拖到边界恢复贯通）</p>
+      <p class="mt-1 text-[10px] text-muted">起点/终点沿走向相对{{ selectedChannel.orientation === 'vertical' ? '上侧' : '左侧' }} · Ctrl/Cmd+左键点条带复制并放置 · Delete 移除 · Esc 取消选中 · 两端紫色手柄调起止（拖到边界恢复贯通）</p>
     </div>
     <div
       ref="board"
@@ -2429,7 +2440,7 @@ function furnitureProduct(o: FurnitureObject) {
             :data-channel-id="entry.channel.id"
             class="pointer-events-auto absolute select-none"
             :class="channelCursor(entry.channel)"
-            :title="`通道 ${entry.channel.widthMm} mm${entry.channel.clearanceMm ? ` + 两侧净距 ${entry.channel.clearanceMm} mm` : ''}${entry.channel.fromSecondRow && entry.channel.orientation === 'vertical' ? ' · 仅从二排起' : ''} · 拖动调整位置${Number.isFinite(entry.channel.startMm) || Number.isFinite(entry.channel.endMm) ? '（含沿走向平移）' : ''}，选中后拖两侧手柄改宽度、拖两端手柄改起止 · Ctrl+左键复制并放置`"
+            :title="`通道 ${entry.channel.widthMm} mm${entry.channel.clearanceMm ? ` + 两侧净距 ${entry.channel.clearanceMm} mm` : ''}${entry.channel.fromSecondRow && entry.channel.orientation === 'vertical' ? ' · 仅从二排起' : ''} · 拖动调整位置${Number.isFinite(entry.channel.startMm) || Number.isFinite(entry.channel.endMm) ? '（含沿走向平移）' : ''}，选中后拖两侧手柄改宽度、拖两端手柄改起止 · Ctrl/Cmd+左键复制并放置`"
             :style="channelStyle(entry)"
             @pointerdown.stop="onChannelPointerDown(entry.channel, $event)"
           >

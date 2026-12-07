@@ -28,3 +28,9 @@
 ## 2026-12-03 PR #55 评审修复
 
 属性卡把起点/终点显式填到房间两端时存为显式边界值，而复制放置输出留空端点，逐字段查重判定不等，放回原位会保存两条完全重合的通道。修复：`duplicateChannelPlacement` 增加 `zone` 参数，比较前用 `channelTravelWindow` 把双方端点统一换算为实际起止位置（留空贯通与显式边界值等价），`CanvasBoard` 两处调用同步传入 zone。回归：`test-layout-channels` 新增显式两端边界 vs 留空、单端显式边界 vs 留空、实际起止不同不判重复三条断言；`e2e:channel-copy` 重跑通过。
+
+## 2026-12-07 合并回归
+
+- macOS Chromium 会在 Ctrl+左键后为同一次操作派发菜单事件。画布忽略这次菜单事件，Ctrl 和 Cmd 均可启动通道放置，下一次右键仍可退出。
+- 落点先取整再限制到房间允许的范围，预览、查重和保存共用坐标。有限通道移动后保持起止距离，包括贴到小数毫米边界时。
+- 前端构建、`pnpm test:layout-channels` 和 `pnpm e2e:channel-copy` 通过。回归覆盖两侧小数边界查重、有限通道长度、Ctrl/Cmd 启动以及后续右键退出。浏览器回归使用模拟 API。
