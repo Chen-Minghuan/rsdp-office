@@ -152,7 +152,7 @@ async function apply() {
     <template v-else>
     <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3">
       <div class="border-b border-line pb-2.5">
-        <h3 class="text-[12px] font-semibold text-[#dc2626]">方案二：根据参考图布局</h3>
+        <h3 class="text-[12px] font-semibold text-accent-ink">方案二：根据参考图布局</h3>
         <p class="mt-1 text-[10px] leading-relaxed text-muted">{{ categoryLabels.join(' + ') || '请先选择功能模块' }}</p>
         <p class="mt-1 text-[9px] text-muted">选完需求后统一生成候选，不会点击品类就立即出图；办公桌椅跟随目标人数，其他模块默认一套。</p>
       </div>

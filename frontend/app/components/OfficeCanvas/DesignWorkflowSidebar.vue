@@ -187,7 +187,7 @@ async function clearAutomaticLayout() {
     <template v-if="activePage === 'auto' && zone && !referencePanelVisible">
       <div v-show="!collapsed" class="flex-none border-b border-line px-3 py-2.5">
         <div class="flex items-center justify-between">
-          <h3 class="text-[12px] font-semibold text-[#dc2626]">方案一：根据固定模板布局</h3>
+          <h3 class="text-[12px] font-semibold text-accent-ink">方案一：根据固定模板布局</h3>
           <span class="text-[9px] text-muted">可多选 · 不限制后续选品</span>
         </div>
         <div class="mt-2 grid grid-cols-3 gap-1.5" data-testid="functional-categories">
@@ -206,7 +206,7 @@ async function clearAutomaticLayout() {
 
     </template>
 
-    <div v-if="activePage === 'auto' && zone && !collapsed && !referencePanelVisible" class="h-0.5 flex-none bg-[#dc2626]" data-testid="auto-layout-divider" aria-hidden="true" />
+    <div v-if="activePage === 'auto' && zone && !collapsed && !referencePanelVisible" class="h-0.5 flex-none bg-accent" data-testid="auto-layout-divider" aria-hidden="true" />
 
     <div v-if="activePage === 'products' && openSelection" v-show="!collapsed" class="flex-none border-b border-line px-3 py-2">
       <div class="grid grid-cols-2 gap-1" aria-label="手动布局步骤">

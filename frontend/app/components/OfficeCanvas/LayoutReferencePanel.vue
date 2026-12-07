@@ -249,9 +249,13 @@ function applyCurrent() {
 <template>
   <section class="flex min-h-0 flex-1 flex-col" data-testid="layout-reference-panel" aria-label="参考原图摆位">
     <div class="min-h-0 flex-1 space-y-2 overflow-auto px-3 py-3">
-      <div class="flex items-center justify-between gap-2">
-        <div><h2 class="text-sm font-bold text-[#403a33]">参考原图摆位</h2><p class="text-[10px] text-muted">{{ zone.name }}</p></div>
-        <button type="button" class="shrink-0 border border-line px-2 py-1 text-[10px]" @click="close">返回组合布局</button>
+      <div>
+        <button type="button" class="inline-flex items-center gap-1 text-[11px] text-muted hover:text-[#3f7f52]" @click="close">
+          <AppIcon name="arrowLeft" size="3.5" />
+          <span>返回组合布局</span>
+        </button>
+        <h2 class="mt-2 text-sm font-bold text-[#403a33]">参考原图摆位</h2>
+        <p class="text-[10px] text-muted">{{ zone.name }}</p>
       </div>
       <p v-if="status" class="text-[11px] text-muted" role="status">{{ status }}</p>
       <template v-if="editing?.crop">
