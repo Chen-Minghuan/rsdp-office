@@ -1,7 +1,7 @@
 # PROJECT-005 楼层参考图与历史楼层商品小计
 
 状态：已实现待验收（单元测试与模拟 API 的 UI 回归通过；真实后端 + 数据库联调未执行）
-更新日期：2026-12-02
+更新日期：2026-12-07
 负责人：开发 A（Claude 实施）
 基线/交付版本：PR #22（`4632cf8`），远端合并提交 `46bb590`；合并后修复见下文。
 关联：[PROJECT-004](PROJECT-004-project-members.md)（项目级参考图与成员权限）、[QUOTE-001](QUOTE-001-project-quotation.md)（报价快照来源）、[FLOW-007](FLOW-007-product-scheme.md)（方案页）
@@ -37,6 +37,15 @@
 - `e2e:floor-references` 按新禁用策略更新，覆盖上传期间删除被拦截、保存期间无编辑入口、连续新增/删除后刷新回读、失败重试与只读权限。`e2e:proposal-quote` 补同楼层换房、版本和时间、过期记录与演示场景。
 
 实际验证：`pnpm build`、`e2e:floor-references`、`e2e:proposal-quote`、`e2e:project-floors`、自建预览服务上的 `e2e:workflows` 与 `MOCK_API=1 e2e:smoke` 均通过（浏览器测试全部拦截 API）。Java 专项 `OfficeProjectServiceTest,OfficeProjectControllerTest,ProjectQuotationServiceTest,OfficeFloorSavePostgresTest` 共 54 项，53 通过、1 跳过；数据库专项因未设置 `RSDP_TEST_POSTGRES_URL` 未运行，不能视为真实数据库验收。`git diff --check` 通过，真实后端联调未执行。
+
+## 2026-12-04 楼层参考图悬停预览
+
+- 画布工具栏参考图缩略图复用商品目录的 `ProductImagePreview`（`size="small"`），图片加载成功后悬停显示 Teleport 到 `body` 的完整大图，连续切换只保留当前项预览，移出后关闭。固定比例容器保留单列布局、列表滚动和弹层高度联动；缩略图与预览均完整等比显示，不再裁切缩略图。
+- 保留原 `<a>` 的 `sameOriginAssetUrl` 地址和新标签打开行为，不启用 lightbox 或点击降级；共享组件继续抑制触摸指针的悬停预览。无接口、数据或后端改动。
+- `e2e-floor-references.mjs` 为弹层图片补充有效 PNG mock，覆盖图片加载、两项连续悬停及来源切换、单预览、移出关闭、合成触摸指针和原图新标签打开，并断言缩略图与大图使用 `object-fit: contain`、大图完整位于视口内；保留既有六图单列、内部滚动及画布高度联动断言。
+- 同分支 `e2e-project-floors.mjs` 补充长项目/楼层/负责人/空间名、192px 窄侧栏、编辑输入框与长错误文本回归，验证内容截断且操作按钮不横向溢出。
+
+实际验证（分支 `zwx/feat-floor-tree2`，功能提交 `1c39614`，2026-12-04 复跑）：`pnpm test:product-image-preview`、`pnpm build`、`pnpm e2e:floor-references`、`pnpm e2e:project-floors`、`pnpm e2e:product-scheme`、`pnpm e2e:workflows` 与 `MOCK_API=1 pnpm e2e:smoke` 均通过，`git diff --check` 通过。浏览器用例的 API 与图片来源均为模拟，触摸行为由合成 pointer 事件验证；未执行真实后端、真实图片服务或真实触摸设备验收。构建仍有既有重复导入与大 chunk 警告，不影响本次构建成功。本分支无 Java/CAD 改动，未运行对应测试。
 
 ## 现状与依赖
 
@@ -85,3 +94,11 @@
 - 测试：`OfficeProjectServiceTest`/`OfficeProjectControllerTest` 新增用例；`e2e-floor-references.mjs`（注册 `pnpm e2e:floor-references`）；`e2e-proposal-quote.mjs` 修正数据并新增一致性场景。
 - 保存回归（2026-11-25 补充）：`OfficeDesignFloorMapper.updateName`/`updateReferenceImages` 按列定点更新替代整行写；`OfficeProjectServiceTest` 新增连续编辑重读、并发保留、按列写契约 4 用例；`OfficeFloorSavePostgresTest`（RSDP_TEST_POSTGRES_URL 门控）固化真实数据库交错读写两列保留。
 - 下一步：真实后端 + 数据库的楼层参考图读写联调（含 `OfficeFloorSavePostgresTest` 实际执行）；认证开启下只读成员的真实链路验收；报价与正式方案快照的失效联动仍属 QUOTE-001 待办；项目级改名与项目参考图的同类整行写风险待评估。
+
+## 2026-12-07 PR #62 合并复核
+
+- [PR #62](https://github.com/Chen-Minghuan/rsdp-office/pull/62) 的 `c2f23ea5` 与主分支 `7c73b43c` 整合，仅进度文档冲突，保留双方记录并恢复相邻记录的空行。
+- 评审阶段已在同一整合代码上实际执行 `corepack pnpm build`、`corepack pnpm test:product-image-preview`、`corepack pnpm e2e:floor-references`、`corepack pnpm e2e:project-floors` 和 `corepack pnpm e2e:product-scheme`，均通过。
+- 浏览器使用 `PLAYWRIGHT_EXECUTABLE_PATH` 指定本机 Chrome；API 和图片均模拟，未执行真实后端、真实触摸设备验收、Java/CAD 测试或部署。文档相对链接及差异检查通过。
+
+合并阶段主分支更新到 `a62e01b7`，已保留其中的通道与轮廓编辑提交，与本 PR 一并复跑构建及上述四项测试（预览定位单测、楼层参考图、项目楼层、产品选型模拟 UI），均通过。原有未提交修改单独备份保留，未重启本机服务。

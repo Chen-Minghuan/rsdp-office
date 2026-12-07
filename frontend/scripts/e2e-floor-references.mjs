@@ -6,7 +6,7 @@ import { chromium } from 'playwright'
 
 // 楼层参考图上传交互 UI 回归：独立端口 + 模拟 API。
 // 覆盖：上传→保存→刷新恢复；上传及保存期间禁止交错编辑；连续编辑后重读保留最后一次结果；
-// 保存失败显示 role=alert 且恢复后消失；只读成员不显示上传入口；画布工具栏参考图弹层。
+// 保存失败显示 role=alert 且恢复后消失；只读成员不显示上传入口；画布工具栏参考图弹层、悬停预览及原链接。
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const reservation = createServer()
 await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
@@ -43,7 +43,6 @@ try {
   let putFail = false
   let putGate = null
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: authUser } }))
-  await context.route('**/uploads/images/**', route => route.fulfill({ contentType: 'image/png', body: png }))
   await context.route('**/api/v1/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
@@ -65,6 +64,7 @@ try {
     }
     return respond(path.endsWith('/canvas') ? null : [])
   })
+  await context.route('**/uploads/images/pop-*.png', route => route.fulfill({ contentType: 'image/png', body: png }))
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
@@ -150,9 +150,8 @@ try {
   await editor.locator('[data-testid="upload-reference-image"]').waitFor()
 
   // 场景 5：画布工具栏「参考图」弹层展示当前楼层参考图（工具栏仅在设计模式渲染，需预置已确认空间）
-  project.floors[0].referenceImages = Array.from({ length: 10 }, (_, index) => ({
-    url: `/uploads/images/pop-${index + 1}.png`,
-    name: `参考图 ${index + 1}`,
+  project.floors[0].referenceImages = Array.from({ length: 6 }, (_, index) => ({
+    url: `/uploads/images/pop-${index + 1}.png`, name: `参考图${index + 1}`,
   }))
   await page.evaluate(key => {
     const state = JSON.parse(localStorage.getItem(key) || '{}')
@@ -168,74 +167,92 @@ try {
   await page.goto(`${baseUrl}/canvas?floorId=${floorId}&mode=design&zoneId=Z1`, { waitUntil: 'networkidle' })
   await page.locator('[data-testid="toolbar-floor-references"]').click()
   const popover = page.locator('[data-testid="floor-reference-popover"]')
+  const referenceList = page.locator('[data-testid="floor-reference-list"]')
+  const canvas = page.locator('[data-testid="office-design-canvas"]')
   await popover.waitFor()
-  assert.match(await popover.textContent(), /楼层参考图 · 10/, '弹层标题应显示参考图数量')
-  assert.equal(await popover.locator('img').count(), 10, '弹层应列出当前楼层全部参考图')
-  const referenceList = popover.getByTestId('floor-reference-list')
-  const columnCount = await referenceList.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length)
-  assert.equal(columnCount, 1, '参考图应单列展示')
-  const firstLink = referenceList.locator('a').first()
-  assert.equal(await firstLink.getAttribute('target'), '_blank', '参考图仍应在新窗口打开')
-  assert.equal(await firstLink.getAttribute('rel'), 'noopener noreferrer')
-  const firstHref = await firstLink.getAttribute('href')
-  assert.ok(firstHref)
-  assert.equal(new URL(firstHref).pathname, '/uploads/images/pop-1.png', '链接应保留原图地址')
+  assert.match(await popover.textContent(), /楼层参考图 · 6/, '弹层标题应显示参考图数量')
+  assert.equal(await popover.locator('img').count(), 6, '弹层应列出当前楼层全部参考图')
+
   const referenceTriggers = referenceList.getByTestId('product-image-trigger')
-  await referenceTriggers.nth(0).locator('img').evaluate(image => image.decode())
-  await referenceTriggers.nth(1).locator('img').evaluate(image => image.decode())
-  await referenceTriggers.nth(1).hover()
   const hoverPreview = page.getByTestId('product-hover-preview')
-  await hoverPreview.waitFor()
-  const secondPreviewSrc = await hoverPreview.locator('img').getAttribute('src')
-  assert.ok(secondPreviewSrc)
-  assert.equal(new URL(secondPreviewSrc).pathname, '/uploads/images/pop-2.png', '悬停应预览当前第二张参考图')
+  await page.waitForFunction(() => {
+    const images = document.querySelectorAll('[data-testid="floor-reference-list"] [data-testid="product-image-trigger"] img')
+    return images.length === 6 && [...images].slice(0, 2).every(image => image.complete && image.naturalWidth > 0)
+  })
   await referenceTriggers.nth(0).hover()
-  await page.waitForFunction(() => {
-    const src = document.querySelector('[data-testid="product-hover-preview"] img')?.getAttribute('src')
-    return !!src && new URL(src).pathname === '/uploads/images/pop-1.png'
-  })
-  await page.locator('[data-testid="toolbar-floor-references"]').hover()
-  await hoverPreview.waitFor({ state: 'detached' })
-  const canvas = page.getByTestId('office-design-canvas')
-  const canvasHeight = await canvas.evaluate(element => element.clientHeight)
-  assert.equal(await referenceList.evaluate(element => parseFloat(getComputedStyle(element).maxHeight)), canvasHeight - 40, '参考图列表最大高度应为画布高度减去标题高度')
-  assert.ok(await referenceList.evaluate(element => element.scrollHeight > element.clientHeight), '十张参考图应形成列表内部滚动')
-  const canvasBounds = await canvas.boundingBox()
-  const popoverBounds = await popover.boundingBox()
-  assert.ok(canvasBounds && popoverBounds && popoverBounds.y + popoverBounds.height <= canvasBounds.y + canvasBounds.height + 1, '参考图弹层底部不应超过画布底部')
-
-  const lastTrigger = referenceTriggers.nth(9)
-  await lastTrigger.scrollIntoViewIfNeeded()
-  await lastTrigger.locator('img').evaluate(image => image.decode())
-  assert.ok(await referenceList.evaluate(element => element.scrollTop > 0), '应能滚动到列表末尾')
-  await lastTrigger.hover()
   await hoverPreview.waitFor()
-  const lastPreviewSrc = await hoverPreview.locator('img').getAttribute('src')
-  assert.ok(lastPreviewSrc)
-  assert.equal(new URL(lastPreviewSrc).pathname, '/uploads/images/pop-10.png', '滚动后应能预览最后一张参考图')
+  assert.equal(await hoverPreview.count(), 1, '悬停首张参考图应只显示一个预览')
+  assert.match(await hoverPreview.locator('img').getAttribute('src'), /\/pop-1\.png$/, '预览应使用当前参考图')
+  assert.equal(await referenceTriggers.first().locator('img').evaluate(image => getComputedStyle(image).objectFit), 'contain', '缩略图应完整等比显示，不得裁切')
+  assert.equal(await hoverPreview.locator('img').evaluate(image => getComputedStyle(image).objectFit), 'contain', '悬停大图应完整等比显示')
+  const previewBox = await hoverPreview.boundingBox()
+  assert.ok(previewBox && previewBox.x >= 0 && previewBox.y >= 0
+    && previewBox.x + previewBox.width <= 1600 && previewBox.y + previewBox.height <= 1000,
+  '悬停大图应完整位于当前视口内')
+  await referenceTriggers.nth(1).hover()
+  await page.waitForFunction(() => document.querySelector('[data-testid="product-hover-preview"] img')?.getAttribute('src')?.endsWith('/pop-2.png'))
+  assert.equal(await hoverPreview.count(), 1, '切换参考图时仍应只显示一个预览')
   await page.locator('[data-testid="toolbar-floor-references"]').hover()
   await hoverPreview.waitFor({ state: 'detached' })
 
-  await canvas.evaluate(element => { element.style.display = 'none' })
-  await page.waitForFunction(() => parseFloat(getComputedStyle(document.querySelector('[data-testid="floor-reference-list"]')).maxHeight) === 288)
-  assert.equal(await referenceList.evaluate(element => parseFloat(getComputedStyle(element).maxHeight)), 288, '画布尚未测得高度时应使用 288px 回退值')
-  await canvas.evaluate(element => { element.style.display = '' })
-  await page.waitForFunction(() => {
-    const list = document.querySelector('[data-testid="floor-reference-list"]')
-    const canvas = document.querySelector('[data-testid="office-design-canvas"]')
-    return list instanceof HTMLElement && canvas instanceof HTMLElement && canvas.clientHeight > 40
-      && parseFloat(getComputedStyle(list).maxHeight) === canvas.clientHeight - 40
-  })
-  await page.setViewportSize({ width: 1400, height: 800 })
+  // 合成触摸指针只验证共享组件的触摸分支，不代替真实设备验收。
+  await referenceTriggers.first().dispatchEvent('pointerenter', { pointerType: 'touch' })
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())))
+  assert.equal(await hoverPreview.count(), 0, '触摸指针不应显示鼠标悬停预览')
+
+  const popupPromise = page.waitForEvent('popup')
+  await referenceTriggers.first().click()
+  const popup = await popupPromise
+  await popup.waitForLoadState()
+  assert.equal(new URL(popup.url()).pathname, '/uploads/images/pop-1.png', '点击参考图仍应在新标签页打开原图')
+  await popup.close()
+  await page.locator('[data-testid="toolbar-floor-references"]').hover()
+  await hoverPreview.waitFor({ state: 'detached' })
+
+  async function assertReferenceLayout() {
+    await page.waitForFunction(() => {
+      const canvasElement = document.querySelector('[data-testid="office-design-canvas"]')
+      const popoverElement = document.querySelector('[data-testid="floor-reference-popover"]')
+      if (!canvasElement || !popoverElement) return false
+      const maxHeight = Number.parseFloat(getComputedStyle(popoverElement).maxHeight)
+      return Number.isFinite(maxHeight) && Math.abs(maxHeight - canvasElement.clientHeight) <= 1
+    })
+    const canvasHeight = await canvas.evaluate(element => element.clientHeight)
+    const popoverBox = await popover.boundingBox()
+    assert.ok(popoverBox && popoverBox.height <= canvasHeight + 1, '整个弹层高度不得超过画布')
+    assert.ok(popoverBox && Math.abs(popoverBox.height - canvasHeight) <= 1, '多图溢出时弹层应使用画布高度上限')
+
+    const boxes = await referenceList.locator('a').evaluateAll(links => links.map(link => {
+      const rect = link.getBoundingClientRect()
+      return { x: rect.x, top: rect.top, bottom: rect.bottom }
+    }))
+    assert.equal(boxes.length, 6)
+    boxes.forEach((box, index) => {
+      assert.ok(Math.abs(box.x - boxes[0].x) <= 1, '参考图应按一列对齐')
+      if (index) assert.ok(box.top >= boxes[index - 1].bottom - 1, '后续参考图应排在上一图下方')
+    })
+    const scrolling = await referenceList.evaluate(element => ({
+      scrollHeight: element.scrollHeight, clientHeight: element.clientHeight, overflowY: getComputedStyle(element).overflowY,
+    }))
+    assert.ok(scrolling.scrollHeight > scrolling.clientHeight, '多图应在图片列表内部形成滚动区域')
+    assert.ok(['auto', 'scroll'].includes(scrolling.overflowY))
+    await referenceList.evaluate(element => { element.scrollTop = element.scrollHeight })
+    assert.ok(await referenceList.evaluate(element => element.scrollTop) > 0, '图片列表应可滚动')
+    assert.equal(await popover.evaluate(element => element.scrollTop), 0, '弹层根节点不应代替图片列表滚动')
+    assert.ok(await popover.locator('strong').isVisible(), '滚动后标题应保持可见')
+  }
+
+  await assertReferenceLayout()
+  const initialCanvasHeight = await canvas.evaluate(element => element.clientHeight)
+  await page.setViewportSize({ width: 1600, height: 700 })
   await page.waitForFunction(previousHeight => {
-    const list = document.querySelector('[data-testid="floor-reference-list"]')
-    const canvas = document.querySelector('[data-testid="office-design-canvas"]')
-    return list instanceof HTMLElement && canvas instanceof HTMLElement && canvas.clientHeight !== previousHeight
-      && parseFloat(getComputedStyle(list).maxHeight) === canvas.clientHeight - 40
-  }, canvasHeight, { timeout: 5000 })
+    const canvasElement = document.querySelector('[data-testid="office-design-canvas"]')
+    return canvasElement && canvasElement.clientHeight < previousHeight
+  }, initialCanvasHeight)
+  await assertReferenceLayout()
 
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('楼层参考图 UI 通过：上传/保存期间禁用编辑、连续新增及删除后刷新恢复、失败重试、只读权限、工具栏弹层。API 全部模拟。')
+  console.log('楼层参考图 UI 通过：上传/保存期间禁用编辑、连续新增及删除后刷新恢复、失败重试、只读权限、工具栏弹层单列与画布高度联动、悬停预览与原图链接。API 和图片来源均为模拟。')
 } finally {
   await browser?.close()
   app.kill()

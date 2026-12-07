@@ -133,9 +133,31 @@ const groupedCandidates = computed(() => {
 const filtersDisabled = computed(() => !module.value || loading.value || !result.value)
 const clearColorFilters = () => { searchKeyword.value = ''; colorFilter.value = 'ALL' }
 const tiers = [{ key: 'ALL', name: '全部兼容', short: '全部' }, { key: 'CLOSE', name: '贴合 ≥85%', short: '≥85%' }, { key: 'RELAXED', name: '宽松 60–85%', short: '60–85%' }, { key: 'SMALL', name: '偏小 <60%', short: '<60%' }]
+const cartLineById = computed(() => new Map(store.cart.map(item => [item.id, item])))
+/** 严格绑定判定：家具 productId 指向该商品，且选品购物车行存在并属于同一商品（与「已选」计数同口径）。 */
+function isModuleBoundToProduct(item: FurnitureObject, productId: string): boolean {
+  if (item.productId !== productId) return false
+  const lineId = item.productSelection?.cartLineId
+  return !!lineId && cartLineById.value.get(lineId)?.productId === productId
+}
+/** 本次应用的作用范围：同步开关打开时为同规格全部模块，否则仅当前模块。 */
+const applyTargetModules = computed(() => {
+  const current = module.value
+  if (!current) return [] as FurnitureObject[]
+  if (!applyToSameModules.value) return [current]
+  const key = moduleSpecificationKey(current)
+  return modules.value.filter(item => moduleSpecificationKey(item) === key)
+})
+/** 「已应用」只从真实绑定关系计算：作用范围内全部模块都绑定该商品才成立，部分应用保持可点。 */
+function isApplied(candidate: ModuleProductCandidate): boolean {
+  const targets = applyTargetModules.value
+  return targets.length > 0 && targets.every(item => isModuleBoundToProduct(item, candidate.product.id))
+}
 let sequence = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 let disposed = false
+/** 商品绑定成功后的 canvasRevision；signature watch 据此豁免本次刷新，仅同步推荐结果修订号。 */
+let preserveBindingRevision: number | null = null
 const number = (value: number) => Number(value.toFixed(2)).toLocaleString()
 const message = (failure: any) => failure?.data?.message || failure?.message || '读取失败，请重试'
 const isLocal = (candidate: ModuleProductCandidate) => !!localProductId(candidate.product.rspuId || '')
@@ -176,6 +198,14 @@ async function refresh() {
   } finally { if (ticket === sequence) loading.value = false }
 }
 watch(signature, () => {
+  // 商品绑定成功导致的修订号递增：保留候选、筛选与滚动位置，仅同步推荐结果修订号，不重新匹配。
+  if (preserveBindingRevision !== null && store.canvasRevision === preserveBindingRevision
+    && result.value && module.value && result.value.moduleId === module.value.id && result.value.zoneId === module.value.zoneId) {
+    preserveBindingRevision = null
+    result.value = { ...result.value, canvasRevision: store.canvasRevision }
+    return
+  }
+  preserveBindingRevision = null
   sequence++; clearTimeout(timer); result.value = null; error.value = ''; feedback.value = ''; loading.value = false
   styleSequence++; stylePending.value = false; styleError.value = ''
   if (!applying.value && module.value && allConfirmed.value) {
@@ -237,7 +267,7 @@ async function rankStyles() {
 async function choose(candidate: ModuleProductCandidate) {
   const recommendation = result.value
   if (!recommendation || recommendation.moduleId !== module.value?.id || recommendation.canvasRevision !== store.canvasRevision || applying.value || stylePending.value) return
-  const current = signature.value
+  if (isApplied(candidate)) return
   const context = layoutContext.value
   let appliedCount: number | undefined
   let selectionError = ''
@@ -248,6 +278,8 @@ async function choose(candidate: ModuleProductCandidate) {
       applyToSameModules: applyToSameModules.value && sameModuleCount.value > 1 })
     if (context !== layoutContext.value) throw new Error('布局已变更，请重新匹配，已保存的商品选择请在方案中核对')
     if (!response?.canvas || !Array.isArray(response.cartItems)) throw new Error('保存结果无效，请重新读取')
+    // 标记本次修订号递增来自商品绑定：signature watch 豁免刷新，推荐列表、筛选与滚动位置全部保留。
+    preserveBindingRevision = response.canvas.revision
     applyModuleProductSelection(store, response)
     appliedCount = response.cartItems.length
   } catch (failure) {
@@ -256,12 +288,14 @@ async function choose(candidate: ModuleProductCandidate) {
   finally { applying.value = false }
   await nextTick()
   if (disposed) return
-  const refreshed = signature.value
-  if (current !== refreshed || !result.value) {
+  // 旧请求期间切换了家具或布局：候选已被清空且 applying 期间未调度重载；旧请求结束后为当前家具自动补加载，无需手动重新匹配（PR #55 评审）。
+  if (!result.value && module.value && allConfirmed.value) {
     clearTimeout(timer)
     await refresh()
   }
-  if (refreshed !== signature.value || module.value?.id !== recommendation.moduleId) return
+  if (disposed) return
+  // 已切换到其他家具时静默丢弃旧结果，避免把旧错误或反馈贴到新家具上。
+  if (module.value?.id !== recommendation.moduleId) return
   if (selectionError) error.value = selectionError
   if (appliedCount !== undefined) feedback.value = `已为 ${appliedCount} 个模块匹配商品，模块占地保持不变`
 }
@@ -366,7 +400,7 @@ async function choose(candidate: ModuleProductCandidate) {
           <div v-if="candidate.preferenceMatch" class="text-[11px] text-bronze">商品资料匹配：{{ candidate.preferenceMatch }}</div>
           <div class="text-[10px] text-muted">尺寸 {{ Math.floor(candidate.fitRatio * 100) }}% 贴合<span v-if="candidate.rotationDeg"> · 需旋转 90°</span> · {{ tiers.find(entry => entry.key === candidate.tier)?.name }}</div>
           <div class="text-[10px] text-muted">剩余宽 {{ number(candidate.remainingWidthMm) }} / 深 {{ number(candidate.remainingDepthMm) }} mm<span v-if="candidate.product.heightMm"> · 商品高 {{ number(candidate.product.heightMm) }} mm</span></div>
-          <div class="flex items-center justify-between gap-1"><strong class="text-sm text-bronze">{{ candidate.product.price > 0 ? money(candidate.product.price) : '待报价' }}</strong><NuxtLink v-if="candidate.product.rspuId" :to="catalogProductPath(candidate.product.rspuId)" class="text-[10px] text-muted hover:underline">详情</NuxtLink><button :disabled="applying || stylePending || !canChoose(candidate)" class="text-[10px] px-2 py-1.5 rounded-none bg-bronze text-white disabled:opacity-50" @click="choose(candidate)">{{ !canChoose(candidate) ? '待补报价' : applying ? '保存中…' : applyToSameModules && sameModuleCount > 1 ? `应用到 ${sameModuleCount} 个模块` : '应用到当前家具' }}</button></div>
+          <div class="flex items-center justify-between gap-1"><strong class="text-sm text-bronze">{{ candidate.product.price > 0 ? money(candidate.product.price) : '待报价' }}</strong><NuxtLink v-if="candidate.product.rspuId" :to="catalogProductPath(candidate.product.rspuId)" class="text-[10px] text-muted hover:underline">详情</NuxtLink><button :disabled="applying || stylePending || !canChoose(candidate) || isApplied(candidate)" class="text-[10px] px-2 py-1.5 rounded-none disabled:opacity-50" :class="isApplied(candidate) ? 'bg-[#e5e0da] text-[#8a837b] cursor-not-allowed' : 'bg-bronze text-white'" :data-testid="isApplied(candidate) ? 'product-applied' : 'product-apply'" @click="choose(candidate)">{{ isApplied(candidate) ? '已应用' : !canChoose(candidate) ? '待补报价' : applying ? '保存中…' : applyToSameModules && sameModuleCount > 1 ? `应用到 ${sameModuleCount} 个模块` : '应用到当前家具' }}</button></div>
           <div data-testid="product-color" class="text-[10px] text-muted">主色：{{ candidate.product.colorPrimaryName || '未分类' }}<span v-if="candidate.product.colorPrimaryName"> · {{ colorToneLabel(colorInfo(candidate).tone) }}</span></div>
         </article>
         </template>

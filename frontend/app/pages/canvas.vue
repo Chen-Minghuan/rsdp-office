@@ -183,6 +183,10 @@ const boardRef = ref<{
   zoomPercent: number
   operationFeedback: { text: string; rotationFailed: boolean; warning: boolean }
 } | null>(null)
+const canvasViewportHeight = ref(0)
+function onCanvasViewport({ height }: { width: number; height: number }) {
+  canvasViewportHeight.value = height
+}
 const canvasFeedback = computed(() => boardRef.value?.operationFeedback)
 const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
 function pickSchemeSource(source: 'project' | 'favorites' | 'style') {
@@ -210,6 +214,7 @@ watch(() => !!referenceEditing.value, active => {
     selectedId.value = null
     showUnderlay.value = true
     store.cancelFurniturePlacement()
+    store.cancelChannelPlacement()
   }
 })
 watch(tool, value => {
@@ -221,6 +226,7 @@ const mode = computed<'overview' | 'design'>(() => store.canvasMode)
 watch(mode, value => {
   if (value === 'design') return
   temporaryPanning.value = false
+  canvasViewportHeight.value = 0
   underlayOpacity.value = defaultUnderlayOpacity
   showOutline.value = true
   showOriginal.value = false
@@ -322,6 +328,7 @@ watch(() => store.designZoneId, (id, oldId) => {
   showRenderPreview.value = false
   showWhiteModel.value = false
   store.cancelFurniturePlacement()
+  store.cancelChannelPlacement()
   if (id && route.query.zoneId !== id) {
     const query: Record<string, string> = { ...route.query as Record<string, string>, mode: 'design', zoneId: id }
     if (store.floorPlan?.inputMode === 'manual' && /^(STPL|LSTPL)-/.test(store.floorPlan.analysisId)) delete query.analysisId
@@ -394,8 +401,8 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :mode="mode"
           :preview-in-footer="isProductScheme"
           :zoom-percent="boardRef?.zoomPercent ?? 100"
-          :canvas-height="boardRef?.canvasHeight"
           :temporary-panning="temporaryPanning"
+          :canvas-height="canvasViewportHeight"
           @undo="store.undo"
           @redo="store.redo"
           @zoom-in="boardRef?.zoomBy(1.2)"
@@ -423,7 +430,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
           :updating-scheme="schemeBusy" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"
-          @product-match-cancel="cancelProductMatch" @pan-change="temporaryPanning = $event"
+          @product-match-cancel="cancelProductMatch" @pan-change="temporaryPanning = $event" @viewport="onCanvasViewport"
           @edit-furniture="onEditFurniture"
           @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
         <OfficeCanvasFurnitureStrip v-if="mode === 'design' && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)" />
