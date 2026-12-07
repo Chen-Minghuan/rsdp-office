@@ -584,7 +584,7 @@ async function importTemplate() {
             </template>
             <template #metadata>
               <span class="mt-auto pt-1 text-xs tabular-nums" :class="row.minReferencePrice == null ? 'text-muted' : 'font-semibold text-accent-ink'">
-                {{ row.minReferencePrice == null ? '' : '参考价 ' }}{{ localReferencePrice(row.minReferencePrice, row.multipleVariants) }}
+                {{ localReferencePrice(row.minReferencePrice) }}
               </span>
             </template>
           </ProductCatalogTile>
