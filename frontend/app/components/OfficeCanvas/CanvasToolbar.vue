@@ -82,8 +82,22 @@ function onHistoryShortcut(event: KeyboardEvent) {
     emit('redo')
   }
 }
-onMounted(() => window.addEventListener('keydown', onHistoryShortcut))
-onBeforeUnmount(() => window.removeEventListener('keydown', onHistoryShortcut))
+/** 点击工具栏外（画布等）时关闭的弹层；通道与参考图弹层有自己的交互，不在此列。 */
+const canvasDismissedPopovers = new Set<ToolbarPopover>(['constraints', 'regions', 'facilities'])
+/** 画布对 pointerdown 有 stopPropagation，需用 capture 阶段才能收到；工具栏内部的点击不关闭。 */
+function closePopoverOnOutsidePointerDown(event: PointerEvent) {
+  if (!openPopover.value || !canvasDismissedPopovers.has(openPopover.value)) return
+  if (event.target instanceof Node && rootElement.value?.contains(event.target)) return
+  openPopover.value = null
+}
+onMounted(() => {
+  window.addEventListener('keydown', onHistoryShortcut)
+  document.addEventListener('pointerdown', closePopoverOnOutsidePointerDown, true)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onHistoryShortcut)
+  document.removeEventListener('pointerdown', closePopoverOnOutsidePointerDown, true)
+})
 
 /** 临时平移（中键/空格）期间高亮“拖动”，并抑制原工具高亮，与空间核对页一致。 */
 function toolActive(key: string) {
@@ -143,7 +157,7 @@ const facilityTools: Array<{ kind: SpatialFacilityKind; label: string; hint: str
 const expandedChannelId = ref<string | null>(null)
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
 const channels = computed<LayoutChannel[]>(() => zone.value?.layoutPreferences?.channels || [])
-const zoneBounds = computed(() => zone.value ? canvasZoneBounds(zone.value) : { minX: 0, minY: 0 })
+const zoneBounds = computed(() => zone.value ? canvasZoneBounds(zone.value) : { minX: 0, minY: 0, maxX: 0, maxY: 0 })
 const canPasteChannel = computed(() => !!zone.value && store.channelClipboard?.zoneId === zone.value.id)
 watch(() => store.designZoneId, () => { openPopover.value = null; expandedChannelId.value = null })
 watch(() => store.channelPlacement, draft => {
