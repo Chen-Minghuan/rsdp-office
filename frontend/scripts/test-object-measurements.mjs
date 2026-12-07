@@ -59,7 +59,7 @@ const find = (labels, kind) => labels.find(label => label.kind === kind)
   assert.deepEqual(result.to, [1500, 1500])
 }
 
-// 4. 单选家具：五类各取最近一个，且不测量自己。
+// 4. 单选家具：全局最近的一个对象（不按类各取一个）。
 {
   const input = {
     zone,
@@ -71,14 +71,10 @@ const find = (labels, kind) => labels.find(label => label.kind === kind)
     selection: selection({ furnitureIds: ['F1'] }),
   }
   const labels = selectionMeasurements(input)
-  assert.equal(labels.length, 5, '五类各一条')
-  close(find(labels, 'furniture').distanceMm, 800, '最近家具')
-  close(find(labels, 'facility').distanceMm, 600, '设施净距')
-  close(find(labels, 'obstacle').distanceMm, 1800, '建筑标注净距')
-  close(find(labels, 'region').distanceMm, 1400, '布置区净距')
-  close(find(labels, 'channel').distanceMm, 3800, '通道净距')
-  assert.ok(!labels.some(label => label.id.endsWith('F1')), '不测量选中对象自身')
-  assert.ok(find(labels, 'furniture').text.startsWith('家具 '), '标注文字包含类型')
+  assert.equal(labels.length, 1, '单选只显示最近 1 个')
+  assert.equal(labels[0].kind, 'facility', '最近的是设施')
+  close(labels[0].distanceMm, 600, '设施净距')
+  assert.ok(!labels[0].id.endsWith('F1'), '不测量选中对象自身')
 }
 
 // 5. 多选家具：所有选中家具两两净距（不再只取最近一对）。
@@ -134,7 +130,7 @@ const find = (labels, kind) => labels.find(label => label.kind === kind)
   close(label.distanceMm, 800, '柱–家具净距')
 }
 
-// 6. 选中通道：纵向通道左右两侧各取最近家具。
+// 6. 选中通道：全局最近的一个对象（家具）。
 {
   const input = {
     zone,
@@ -143,12 +139,10 @@ const find = (labels, kind) => labels.find(label => label.kind === kind)
     channels: [{ id: 'C1', orientation: 'vertical', rect: { x: 2000, y: 0, w: 900, h: 8000 } }],
     selection: selection({ channelId: 'C1' }),
   }
-  const labels = selectionMeasurements(input).filter(label => label.kind === 'furniture')
-  assert.equal(labels.length, 2, '左右各一条家具净距')
-  const left = labels.find(label => label.id.includes('LEFT') && !label.id.includes('LEFT2'))
-  const right = labels.find(label => label.id.includes('RIGHT'))
-  close(left.distanceMm, 800, '左侧家具净距')
-  close(right.distanceMm, 600, '右侧家具净距')
+  const labels = selectionMeasurements(input)
+  assert.equal(labels.length, 1, '单选通道只显示最近 1 个')
+  assert.equal(labels[0].kind, 'furniture', '最近的是家具')
+  close(labels[0].distanceMm, 600, '右侧家具净距')
 }
 
 // 7. 隐藏的设施/布置区不参与测量；线型设施没有占地环。

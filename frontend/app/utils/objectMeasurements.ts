@@ -230,22 +230,6 @@ export function targetDistance(first: MeasureTarget, second: MeasureTarget): Rin
   return Number.isFinite(best.distanceMm) ? best : { distanceMm: 0, from: [0, 0], to: [0, 0] }
 }
 
-function targetBounds(target: MeasureTarget): { minX: number; minY: number; maxX: number; maxY: number } {
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-  for (const ring of target.rings) for (const [x, y] of ring) {
-    minX = Math.min(minX, x)
-    minY = Math.min(minY, y)
-    maxX = Math.max(maxX, x)
-    maxY = Math.max(maxY, y)
-  }
-  return { minX, minY, maxX, maxY }
-}
-
-function targetCenter(target: MeasureTarget): Point {
-  const bounds = targetBounds(target)
-  return [(bounds.minX + bounds.maxX) / 2, (bounds.minY + bounds.maxY) / 2]
-}
-
 function nearestTarget(selected: MeasureTarget[], candidates: MeasureTarget[]): { target: MeasureTarget; distance: RingDistance } | null {
   let best: { target: MeasureTarget; distance: RingDistance } | null = null
   for (const candidate of candidates) {
@@ -269,33 +253,6 @@ function toLabel(id: string, kind: MeasureKind, label: string, distance: RingDis
   }
 }
 
-/** 选中对象和所有同类型候选的最近距离；选中对象自身不参与。 */
-function nearestByKind(selected: MeasureTarget[], targets: MeasureTarget[], kind: MeasureKind): MeasurementLabel | null {
-  const selectedIds = new Set(selected.map(target => target.id))
-  const candidates = targets.filter(target => target.kind === kind && !selectedIds.has(target.id))
-  const nearest = nearestTarget(selected, candidates)
-  return nearest ? toLabel(`${kind}:${nearest.target.id}`, kind, nearest.target.label, nearest.distance) : null
-}
-
-/** 通道选中时，左右（纵向）/上下（横向）各取最近一件家具，避免只标同一侧。 */
-function channelSideFurniture(selected: MeasureTarget, targets: MeasureTarget[], orientation: 'vertical' | 'horizontal'): MeasurementLabel[] {
-  const bounds = targetBounds(selected)
-  const siblings = targets.filter(target => target.kind === 'furniture' && target.id !== selected.id)
-  const groups: Array<{ side: string; candidates: MeasureTarget[] }> = orientation === 'vertical'
-    ? [
-        { side: 'left', candidates: siblings.filter(target => targetCenter(target)[0] <= bounds.minX + 1e-6) },
-        { side: 'right', candidates: siblings.filter(target => targetCenter(target)[0] >= bounds.maxX - 1e-6) },
-      ]
-    : [
-        { side: 'top', candidates: siblings.filter(target => targetCenter(target)[1] <= bounds.minY + 1e-6) },
-        { side: 'bottom', candidates: siblings.filter(target => targetCenter(target)[1] >= bounds.maxY - 1e-6) },
-      ]
-  return groups.flatMap(({ side, candidates }) => {
-    const nearest = nearestTarget([selected], candidates)
-    return nearest ? [toLabel(`furniture:${side}:${nearest.target.id}`, 'furniture', nearest.target.label, nearest.distance)] : []
-  })
-}
-
 /** 多选时返回所有选中对象之间的两两距离。 */
 function pairwiseMeasurements(selected: MeasureTarget[]): MeasurementLabel[] {
   const labels: MeasurementLabel[] = []
@@ -315,10 +272,8 @@ function pairwiseMeasurements(selected: MeasureTarget[]): MeasurementLabel[] {
 /**
  * 选中驱动的距离标注：
  * - 未选中任何对象 → 空；
- * - 多选 → 所有选中对象两两之间的净距；
- * - 单选 → 五种类型各取最近一个（同类排除自身）；
- * - 选中通道 → 家具按左右（或上下）两侧分别取最近，其余类型各取一个；
- * - 选中布置区 → 保留既有边长/墙距标注，这里补跨类型净距。
+ * - 多选（2~3）→ 所有选中对象两两之间的净距；
+ * - 单选 → 全局离它最近的一个对象（排除自身，通道点选才参与）。
  */
 export function selectionMeasurements(input: MeasurementInput): MeasurementLabel[] {
   const { selection } = input
@@ -333,23 +288,10 @@ export function selectionMeasurements(input: MeasurementInput): MeasurementLabel
   if (!selected.length) return []
   if (selected.length > 1) return pairwiseMeasurements(selected)
 
-  const labels: MeasurementLabel[] = []
-  const selectedChannel = selected[0]!.kind === 'channel' ? selected[0]! : null
-  if (selectedChannel && selection.channelId) {
-    const entry = input.channels.find(channel => channel.id === selection.channelId)
-    labels.push(...channelSideFurniture(selectedChannel, targets, entry?.orientation || 'vertical'))
-    for (const kind of ['facility', 'obstacle', 'region'] as const) {
-      const label = nearestByKind(selected, targets, kind)
-      if (label) labels.push(label)
-    }
-    return labels
-  }
-
-  for (const kind of ['furniture', 'facility', 'obstacle', 'region', 'channel'] as const) {
-    const label = nearestByKind(selected, targets, kind)
-    if (label) labels.push(label)
-  }
-  return labels
+  const self = selected[0]!
+  const others = targets.filter(target => !(target.kind === self.kind && target.id === self.id))
+  const nearest = nearestTarget([self], others)
+  return nearest ? [toLabel(`nearest:${nearest.target.kind}:${nearest.target.id}`, nearest.target.kind, nearest.target.label, nearest.distance)] : []
 }
 
 /** 持久连线标注：把两个对象的净距钉成常驻标注，随对象移动实时重算；端点缺失时隐藏。 */

@@ -113,41 +113,28 @@ try {
   await confirmAllReviews(page)
   await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
   await page.getByTestId('tab-auto-layout').click()
-  // 预览前先放一个设施（设施不影响排版），用于选中后量测预览家具。
-  await page.getByTestId('toolbar-facilities').click()
-  await page.getByTestId('facility-tool-POWER_OUTLET').click()
-  await dragOnZone(0.03, 0.94, 0.07, 0.98)
-  await page.getByTestId('facility-editor').waitFor()
-  await page.keyboard.press('Escape')
   await page.getByTestId('functional-category-workstation').click()
-  // 0. 布局预览（尚未应用）的家具也必须参与测距：选中设施应能测到预览家具。
+  // 0. 布局预览（尚未应用）的家具可直接点选测距（单选显示最近 1 个）。
   await page.getByTestId('layout-plan-preview').waitFor()
   assert.ok(await page.locator('[data-preview-id]').count() > 0, '自动排版应生成方案预览')
-  await shiftPointerDown(page.locator('[data-testid="office-scene-board"] [data-facility-id]').first())
-  const previewFurnitureLabel = measurementLayer.locator('[data-measure-kind="furniture"]').first()
-  await previewFurnitureLabel.waitFor()
-  const previewFurnitureId = (await previewFurnitureLabel.getAttribute('data-measure-id')).split(':')[1]
-  assert.ok(await page.locator('[data-preview-id="' + previewFurnitureId + '"]').count() >= 1, '测到的是布局预览家具')
+  await page.locator('[data-preview-id]').first().click()
+  await measurementLayer.locator('[data-measure-id^="nearest:"]').first().waitFor()
+  assert.equal(await measureItems().count(), 1, '点击预览家具后显示最近 1 个对象的距离')
   await page.keyboard.press('Escape')
   assert.equal(await measureItems().count(), 0, '清除选中后预览间距消失')
-  // 直接点击预览家具：它也能被选中来查看最近距离。
-  await page.locator('[data-preview-id]').first().click()
-  await measurementLayer.locator('[data-measure-kind="furniture"]').first().waitFor()
-  assert.ok(await measureItems().count() >= 1, '点击预览家具后显示其最近距离')
-  await page.keyboard.press('Escape')
   await page.getByTestId('apply-layout').click()
   await measurementLayer.waitFor()
 
   // 1. 未选中对象：不显示任何间距。
   assert.equal(await measureItems().count(), 0, '未选中对象时不显示间距标注')
 
-  // 2. 单选家具：至少给出与最近另一件家具的净距；选中对象自身不参与。
+  // 2. 单选家具：显示全局最近 1 个对象的距离；不测量自身。
   let furniture = await furnitureOf()
   assert.ok(furniture.length >= 3, '自动排版应生成多件家具')
   await selectFurniture(furniture[0].id)
-  assert.equal(await kindCount('furniture'), 1, '单选家具只标一件最近家具')
+  assert.equal(await measureItems().count(), 1, '单选家具只显示最近 1 个')
   const single = measureItems().first()
-  assert.ok(Number(await single.getAttribute('data-measure-mm')) >= 0, '家具净距应为非负毫米数')
+  assert.ok(Number(await single.getAttribute('data-measure-mm')) >= 0, '最近距离为非负毫米数')
   assert.ok((await single.textContent()).includes('mm'), '间距文字包含毫米值')
   assert.ok((await single.getAttribute('data-measure-id')).includes(furniture[0].id) === false, '不测量选中家具自身')
 
@@ -157,49 +144,45 @@ try {
   await selectFurniture(furniture[2].id, ['Shift'])
   assert.equal(await measurementLayer.locator('[data-measure-label="组内"]').count(), 3, '三件家具三对两两净距')
 
-  // 4. 添加纵向通道：选中家具时出现通道净距。
+  // 4. 添加纵向通道：家具 + 通道多选显示两者距离（通道点选才参与）。
   await page.keyboard.press('Escape')
   await page.getByTestId('toolbar-channels').click()
   await page.getByTestId('add-channel-vertical').click()
   await page.getByTestId('toolbar-channels').click()
-  await selectFurniture(furniture[0].id)
-  assert.ok(await kindCount('channel') >= 1, '选中家具后显示与通道的净距')
   const channelId = (await zoneState()).layoutPreferences.channels[0].id
-  assert.ok(await clickChannel(channelId), '通道条带可点击选中')
-  await measureItems().first().waitFor()
-  assert.ok(await kindCount('furniture') >= 1, '选中通道后仍标出左侧或右侧最近家具')
-  assert.equal(await kindCount('channel'), 0, '选中通道时同类不测量自身')
+  await selectFurniture(furniture[0].id)
+  assert.ok(await clickChannel(channelId, ['Shift']), 'Shift 加选通道')
+  const furnitureChannelPair = measurementLayer.locator('[data-measure-id^="pair:"]').first()
+  await furnitureChannelPair.waitFor()
+  assert.equal(await measurementLayer.locator('[data-measure-id^="pair:"]').count(), 1, '家具与通道两两一条')
+  assert.ok((await furnitureChannelPair.getAttribute('data-measure-id')).includes('channel:' + channelId), '包含家具–通道')
+  await page.keyboard.press('Escape')
 
-  // 5. 添加设施：选中家具时出现设施净距。
+  // 5. 添加设施（参与后续跨类型测量，此处仅验证可添加）。
   await page.getByTestId('toolbar-facilities').click()
   await page.getByTestId('facility-tool-POWER_OUTLET').click()
   await dragOnZone(0.03, 0.94, 0.07, 0.98)
   await page.getByTestId('facility-editor').waitFor()
-  await selectFurniture(furniture[0].id)
-  assert.ok(await kindCount('facility') >= 1, '选中家具后显示与设施的净距')
+  await page.keyboard.press('Escape')
 
-  // 6. 添加柱：选中家具时出现建筑标注净距。
+  // 6. 添加柱（参与后续跨类型测量）。
   await page.getByTestId('toolbar-constraints').click()
   await page.getByTestId('constraint-tool-COLUMN').click()
   await dragOnZone(0.9, 0.04, 0.96, 0.1)
   await page.getByTestId('design-constraint-editor').waitFor()
-  await selectFurniture(furniture[0].id)
-  assert.ok(await kindCount('obstacle') >= 1, '选中家具后显示与建筑标注的净距')
+  await page.keyboard.press('Escape')
 
-  // 7. 添加布置区：五类距离同时可见。
+  // 7. 添加布置区后：单选家具只显示全局最近 1 个对象。
   await page.getByTestId('toolbar-regions').click()
   await page.getByTestId('region-tool-rect').click()
   await dragOnZone(0.72, 0.72, 0.94, 0.94)
   await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id]').waitFor()
+  await page.keyboard.press('Escape')
   await selectFurniture(furniture[0].id)
-  for (const kind of ['furniture', 'facility', 'obstacle', 'region', 'channel']) {
-    assert.equal(await kindCount(kind), 1, '五类最近距离各一条：' + kind)
-  }
-  assert.ok((await measureItems().count()) >= 5, '至少显示五类间距')
-  for (const item of await measureItems().all()) {
-    assert.ok(Number(await item.getAttribute('data-measure-mm')) >= 0, '每条间距为非负毫米数')
-    assert.ok((await item.textContent()).includes('mm'), '每条间距文字包含毫米值')
-  }
+  assert.equal(await measureItems().count(), 1, '单选家具只显示最近 1 个对象')
+  const singleAgain = measureItems().first()
+  assert.ok(Number(await singleAgain.getAttribute('data-measure-mm')) >= 0, '最近距离为非负毫米数')
+  assert.ok((await singleAgain.textContent()).includes('mm'), '间距文字包含毫米值')
   await page.screenshot({ path: outDir + '/01-selection-measurements.png', fullPage: true })
 
   // 8. 「间距」开关独立于「尺寸」。
@@ -208,14 +191,7 @@ try {
   assert.ok(await page.locator('[data-clearance-kind]').count() > 0 || await page.locator('svg[aria-label="排版尺寸标注"]').count() > 0, '尺寸标注不受间距开关影响')
   await page.getByRole('button', { name: '间距标注' }).click()
   await measurementLayer.waitFor()
-  assert.ok((await measureItems().count()) >= 5, '重新打开间距后恢复标注')
-
-  // 9. 再加一条横向通道：选中家具时通道间距仍随最近通道更新。
-  await page.getByTestId('toolbar-channels').click()
-  await page.getByTestId('add-channel-horizontal').click()
-  await page.getByTestId('toolbar-channels').click()
-  await selectFurniture(furniture[0].id)
-  assert.ok(await kindCount('channel') >= 1, '新增横向通道后仍可量测')
+  assert.equal(await measureItems().count(), 1, '重新打开间距后恢复最近距离')
 
   // 10. Shift 跨类型多选：家具 + 柱 + 通道 → 所有两两间距，编辑卡避让。
   await selectFurniture(furniture[0].id)
