@@ -74,7 +74,10 @@ export function useCatalogSelection() {
   }
 
   function selectSlot(slot: CatalogSelectionSlot) {
-    return router.replace({ path: route.path, query: { ...route.query, ...slotQuery(slot) } })
+    const query = { ...route.query, ...slotQuery(slot) }
+    // 点击槽位切换品类时清空旧关键词，与普通商品库“清空条件”保持一致。
+    delete query.search
+    return router.replace({ path: route.path, query })
   }
 
   function productLinkQuery(targetIdsOverride?: string[]) {
@@ -86,7 +89,7 @@ export function useCatalogSelection() {
     }
     if (floorId.value) query.floorId = floorId.value
     if (category.value) query.category = category.value
-    else if (search.value) query.search = search.value
+    if (search.value) query.search = search.value
     return query
   }
 
@@ -95,6 +98,24 @@ export function useCatalogSelection() {
     const query = { ...route.query }
     if (value) query.category = value
     else delete query.category
+    return router.replace({ path: route.path, query })
+  }
+
+  /** 搜索关键词以 URL 为准，详情页返回后仍可恢复，与分类筛选同机制。 */
+  function setSearchFilter(value: string) {
+    const query = { ...route.query }
+    if (value) query.search = value
+    else delete query.search
+    return router.replace({ path: route.path, query })
+  }
+
+  /** 一次替换同时写分类与关键词，避免连续 replace 相互覆盖。 */
+  function setSelectionFilters(categoryValue: string, searchValue: string) {
+    const query = { ...route.query }
+    if (categoryValue) query.category = categoryValue
+    else delete query.category
+    if (searchValue) query.search = searchValue
+    else delete query.search
     return router.replace({ path: route.path, query })
   }
 
@@ -117,6 +138,8 @@ export function useCatalogSelection() {
     selectSlot,
     productLinkQuery,
     setCategoryFilter,
+    setSearchFilter,
+    setSelectionFilters,
     backToScheme,
   }
 }
