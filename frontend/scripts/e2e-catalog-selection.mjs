@@ -59,6 +59,7 @@ try {
   let releaseDraft
   const draftGate = new Promise(resolve => { releaseDraft = resolve })
   let failNextRecommendation = false
+  let rejectSelectionMessage = ''
   let pauseNextRecommendation = false
   let recommendationGate = Promise.resolve()
   let releaseRecommendation = () => {}
@@ -143,6 +144,11 @@ try {
     if (path === `/api/v1/office/projects/${floorId}/module-products`) {
       const body = request.postDataJSON()
       selectionRequest = body
+      if (rejectSelectionMessage) {
+        const message = rejectSelectionMessage
+        rejectSelectionMessage = ''
+        return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 400, message }) })
+      }
       const match = body.productId === localCandidateProduct.id ? { ...candidate, product: localCandidateProduct } : candidate
       for (const item of saved.objects) {
         if (!body.targetIds.includes(item.id)) continue
@@ -269,10 +275,22 @@ try {
   await chooseButton.waitFor()
   assert.match(await chooseButton.textContent(), /选择该商品/)
   const specification = page.getByLabel('选择规格', { exact: true })
-  assert.equal(await specification.inputValue(), variantId, '选品模式默认选中框式推荐的首个适配规格')
   // 适配规格清单应可见。
   await page.getByTestId('catalog-matched-variants').waitFor()
   assert.equal(await page.getByTestId(`catalog-matched-variant-${variantId}`).count(), 1)
+  assert.equal(await specification.inputValue(), variantId, '选品模式默认选中框式推荐的首个适配规格')
+  const publicVariantIds = await specification.locator('option').evaluateAll(options => options.map(option => option.value))
+  assert.deepEqual(publicVariantIds, [variantId, otherVariantId], '推荐规格排首位，同时保留其余在售规格')
+  // 手动切换到非推荐在售规格：按钮保持可点，由后端核验是否可用；不通过时展示后端原因。
+  await specification.selectOption(otherVariantId)
+  assert.equal(await chooseButton.isDisabled(), false, '非推荐在售规格允许提交系统核验')
+  rejectSelectionMessage = '商品规格或品类与当前家具不匹配'
+  await chooseButton.click()
+  await page.getByText('商品规格或品类与当前家具不匹配').waitFor()
+  assert.equal(selectionRequest.productId, otherVariantId)
+  // 切回推荐适配规格完成选品。
+  await specification.selectOption(variantId)
+  assert.equal(await specification.inputValue(), variantId)
   pauseNextDraft = true
   const draftRequest = page.waitForRequest(request => request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/canvas'))
   await chooseButton.click()
@@ -421,7 +439,11 @@ try {
   await localCard.click()
   await page.waitForURL(url => url.pathname === '/products/local/' + local.id)
   assert.equal(new URL(page.url()).searchParams.get('selectFor'), '1')
-  await page.getByLabel('选择规格', { exact: true }).selectOption(localVariantId)
+  await page.getByTestId('catalog-matched-variants').waitFor()
+  const localSpec = page.getByLabel('选择规格', { exact: true })
+  const localSpecIds = await localSpec.locator('option').evaluateAll(options => options.map(option => option.value))
+  assert.deepEqual(localSpecIds, [localVariantId, 'LOCAL-CHAIR-V1'], '本地商品同样推荐规格优先且保留其他规格')
+  await localSpec.selectOption(localVariantId)
   await page.getByTestId('catalog-apply-scope-single').check()
   await page.getByTestId('catalog-single-target').selectOption('C2')
   await page.getByTestId('catalog-select-product').click()

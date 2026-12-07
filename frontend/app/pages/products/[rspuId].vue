@@ -22,6 +22,7 @@ const isLoading = ref(true)
 const error = ref<string | null>(null)
 const product = ref<ProductDetail | null>(null)
 const selectedVariantId = ref('')
+const userSelectedVariant = ref(false)
 const materialNames = ref(new Map<string, string>())
 const productMaterial = computed(() => (product.value?.materialTags ?? [])
   .map(code => materialNames.value.get(code) || code).join('、'))
@@ -29,10 +30,7 @@ const productMaterial = computed(() => (product.value?.materialTags ?? [])
 const selecting = ref(false)
 const selectedVariant = computed(() => product.value?.variants.find(variant => variant.variantId === selectedVariantId.value))
 const selectableVariant = computed(() => {
-  if (product.value?.status !== 'active' || selectedVariant.value?.status !== 'active') return false
-  // 选品模式下，只允许选择推荐链路核验通过的规格。
-  if (selectionActive.value) return matchedVariantIds.value.has(selectedVariantId.value)
-  return true
+  return product.value?.status === 'active' && selectedVariant.value?.status === 'active'
 })
 
 const galleryImages = computed(() => {
@@ -51,12 +49,23 @@ const galleryImages = computed(() => {
 
 const specifications = computed(() => {
   const variants = product.value?.variants ?? []
-  // 选品模式下，只展示推荐链路里被判定为适配的规格，按推荐顺序排列。
-  if (selectionActive.value) {
-    return matchedCandidates.value.map(candidate => {
-      const variant = variants.find(item => item.variantId === candidate.product.variantId)
-      return toSpecification(variant, candidate.product.variantId || '')
-    })
+  // 选品模式下，推荐匹配的规格优先排在前面，同时保留全部规格供手动选品。
+  if (selectionActive.value && matchedCandidates.value.length) {
+    const ordered: ReturnType<typeof toSpecification>[] = []
+    const seen = new Set<string>()
+    for (const candidate of matchedCandidates.value) {
+      const id = candidate.product.variantId || ''
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      const variant = variants.find(item => item.variantId === id)
+      ordered.push(toSpecification(variant, id))
+    }
+    for (const variant of variants) {
+      if (!seen.has(variant.variantId)) {
+        ordered.push(toSpecification(variant, variant.variantId))
+      }
+    }
+    return ordered
   }
   return variants.map(variant => toSpecification(variant, variant.variantId))
 })
@@ -100,13 +109,14 @@ const selectionHint = computed(() => {
   if (!selectionActive.value) return ''
   if (selection.loading.value) return '正在读取框式推荐，匹配当前家具的适配规格…'
   if (selection.error.value) return selection.error.value
-  if (!matchedCandidates.value.length) return '本商品暂无框式推荐核验通过的规格，无法选入当前家具。'
+  if (!matchedCandidates.value.length) return '框式推荐未匹配到本商品规格，仍可在上方选择在售规格提交系统核验。'
   return ''
 })
 
 async function loadProduct() {
   isLoading.value = true
   error.value = null
+  userSelectedVariant.value = false
   try {
     product.value = await api.getProduct(rspuId)
     if (!product.value) error.value = '商品不存在或已删除'
@@ -133,18 +143,24 @@ async function loadProduct() {
   }
 }
 
-/** 推荐返回后，若当前选中规格不在适配清单里，自动跳到首个适配规格。 */
+/** 推荐返回后，若用户尚未手动选择且当前选中不在适配清单里，自动跳到首个适配规格。 */
 watch([selectionActive, firstMatchedVariantId, () => product.value], () => {
-  if (!selectionActive.value || !product.value) return
+  if (!selectionActive.value || !product.value || userSelectedVariant.value) return
   if (matchedVariantIds.value.has(selectedVariantId.value)) return
-  const fallback = firstMatchedVariantId.value || product.value.variants[0]?.variantId || ''
-  selectedVariantId.value = fallback
+  if (firstMatchedVariantId.value) {
+    selectedVariantId.value = firstMatchedVariantId.value
+  }
 })
+
+function onSelectVariant(variantId: string) {
+  userSelectedVariant.value = true
+  selectedVariantId.value = variantId
+}
 
 /** 点选"适配规格"徽标时切到该规格。 */
 function onSelectMatchedVariant(variantId: string) {
   if (selecting.value) return
-  selectedVariantId.value = variantId
+  onSelectVariant(variantId)
 }
 
 function formatPrice(price: number | null) {
@@ -195,9 +211,9 @@ onMounted(loadProduct)
         <dd class="mt-1 whitespace-pre-wrap break-words text-sm leading-6">{{ product.description }}</dd>
       </div>
     </template>
-    <ProductsCatalogProductSpecifications v-model:selected-id="selectedVariantId" :variants="specifications"
+    <ProductsCatalogProductSpecifications :selected-id="selectedVariantId" :variants="specifications"
       :selection-disabled="selecting" :product-material="productMaterial" price-label="公共销售价"
-      :always-show-select="selectionActive" />
+      :always-show-select="selectionActive" @update:selected-id="onSelectVariant" />
     <section v-if="selectionActive" class="border border-line bg-white p-4 sm:p-5" aria-labelledby="catalog-selection-matches">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 id="catalog-selection-matches" class="text-base font-semibold">适配当前家具的规格</h2>
