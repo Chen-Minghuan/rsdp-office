@@ -83,7 +83,7 @@ async function choose() {
   applying.value = true; error.value = ''
   try {
     const response = await api.selectModuleProduct({ zoneId: result.value.zoneId, moduleId: result.value.moduleId,
-      canvasRevision: result.value.canvasRevision, allowRotation: true, productId: candidate.product.id, applyToSameModules: props.bulkMode, targetIds: props.bulkMode ? props.targetIds : undefined })
+      canvasRevision: result.value.canvasRevision, allowRotation: true, rspuId: candidate.product.rspuId, productId: candidate.product.id, applyToSameModules: props.bulkMode, targetIds: props.bulkMode ? props.targetIds : undefined })
     if (!response?.canvas || !Array.isArray(response.cartItems)) throw new Error('保存结果无效，请重新读取')
     applyModuleProductSelection(store, response)
     show.value = false

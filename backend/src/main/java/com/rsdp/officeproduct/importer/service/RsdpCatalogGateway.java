@@ -272,13 +272,14 @@ public class RsdpCatalogGateway {
     }
 
     public OfficeProductDto currentVariant(String viewMode, String rspuId, String variantId) {
-        if ("none".equals(viewMode) || rspuId == null) return null;
-        List<ProductListItemDto> matches = readProducts(viewMode, true, rspuId);
-        if (matches.isEmpty()) {
-            return null;
-        }
-        return toOfficeProductDtos(matches.getFirst()).stream()
-            .filter(item -> variantId.equals(item.getId())).findFirst().orElse(null);
+        if ("none".equals(viewMode) || !StringUtils.hasText(rspuId) || !StringUtils.hasText(variantId)) return null;
+        return readProducts(viewMode, true, rspuId).stream()
+            .filter(product -> rspuId.equals(product.getRspuId()))
+            .findFirst()
+            .flatMap(product -> toOfficeProductDtos(product).stream()
+                .filter(item -> variantId.equals(item.getId()))
+                .findFirst())
+            .orElse(null);
     }
 
     private List<OfficeProductDto> fetchOfficeProducts(String viewMode) {

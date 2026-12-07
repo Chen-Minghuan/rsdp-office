@@ -12,6 +12,7 @@ import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -135,13 +136,7 @@ public class OfficeModuleRecommendationService {
         if (!Objects.equals(context.canvas().getSchemeToken(), request.getSchemeToken())) {
             throw new BusinessException("房间方案已变化，请刷新选品后重试");
         }
-        var current = office.currentLocalProductVariant(request.getProductId());
-        if (current == null) {
-            var result = recommendations(context, request, false);
-            var listed = result.getCandidates().stream().filter(candidate -> Objects.equals(candidate.getProduct().getId(), request.getProductId())).findFirst()
-                .orElseThrow(() -> new BusinessException("商品已不可用，或品类、尺寸与当前模块不匹配，请重新选择"));
-            current = office.currentProductVariant(listed.getProduct().getRspuId(), listed.getProduct().getId());
-        }
+        var current = selectionProduct(request);
         if (current == null) {
             throw new BusinessException("商品已不可用，请刷新推荐并重新选择");
         }
@@ -179,6 +174,28 @@ public class OfficeModuleRecommendationService {
         selection.setCanvas(office.saveCanvas(nextCanvas(context.canvas(), context.objects())));
         selection.setCartItems(lines); selection.setMatch(match);
         return selection;
+    }
+
+    private OfficeProductDto selectionProduct(ModuleRecommendationRequest request) {
+        String variantId = request.getProductId();
+        if (!StringUtils.hasText(variantId)) throw new BusinessException(400, "请选择商品规格");
+        String rspuId = request.getRspuId();
+        if (rspuId != null && !StringUtils.hasText(rspuId)) throw new BusinessException(400, "商品主档 ID 无效");
+
+        if (LocalProductReference.isLocal(variantId)) {
+            var local = office.currentLocalProductVariant(variantId);
+            return local != null && (rspuId == null || rspuId.equals(local.getRspuId())) ? local : null;
+        }
+
+        if (rspuId == null) {
+            // 旧页面只提交规格 ID。可见目录只用于定位主档，商品仍须实时核验。
+            rspuId = office.listOfficeProducts().stream()
+                .filter(product -> variantId.equals(product.getId()))
+                .map(OfficeProductDto::getRspuId)
+                .filter(StringUtils::hasText)
+                .findFirst().orElse(null);
+        }
+        return rspuId == null || LocalProductReference.isLocal(rspuId) ? null : office.currentProductVariant(rspuId, variantId);
     }
 
     @Transactional
