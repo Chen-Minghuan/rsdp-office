@@ -106,7 +106,7 @@ const operationStatus = computed(() => {
   if (regionMessage.value) return regionMessage.value
   if (facilityMessage.value) return facilityMessage.value
   if (constraintMessage.value) return constraintMessage.value
-  if (activeReference.value && tool.value === 'select') return referenceFeedback.value || (activeReference.value.placement ? '点击画布放置家具 · 空格旋转 · Esc 或右键取消' : '点击选中参考家具 · 拖动调整位置 · 空格旋转 · Delete 删除')
+  if (activeReference.value && tool.value === 'select') return referenceFeedback.value || (activeReference.value.placement ? '点击画布放置家具 · 空格旋转 · Esc 或右键取消' : '参考图例与已有家具均可点选拖动 · 空格旋转 · Delete 删除 · 中键或按住空格拖动平移 · 滚轮缩放')
   if (activePreview.value && tool.value === 'select') return '预览家具可直接拖动调整，应用时按调整后的位置生成 · 空白处框选已排版家具'
   if (isConstraintTool.value) return constraintKind.value === 'WINDOW' ? '沿墙拖出窗线，自动贴墙；拖动端点调整长度，Esc 取消' : constraintKind.value === 'DOOR_CLEARANCE' ? '从门扇铰链角拖向开启区域，Esc 取消' : '在当前空间底图上拖出矩形标注，Esc 取消'
   if (tool.value === 'region-rect') return '在当前空间内拖出矩形布置区，Esc 取消'
@@ -745,6 +745,12 @@ watch(() => activeReference.value?.zoneId, () => {
     selectedId.value = null
   }
 })
+// 参考标记与已有家具共用画布选中：从右侧列表选中标记时也要让出家具选中。
+watch(() => activeReference.value?.selected, index => {
+  if (index == null) return
+  selectedFurnitureIds.value = []
+  selectedId.value = null
+})
 const referenceFurnitureItems = computed(() => {
   const state = activeReference.value
   if (!state?.crop) return []
@@ -797,7 +803,7 @@ const lastDeletedFurnitureId = ref<string | null>(null)
 const deleteFeedback = computed(() => lastDeletedFurnitureId.value && !store.objects.some(item => item.id === lastDeletedFurnitureId.value) ? '已删除模块，可点击工具栏撤销恢复' : '')
 
 function deleteSelection() {
-  if (activeReference.value) { deleteReferenceSelection(activeReference.value); return }
+  if (activeReference.value && activeReference.value.selected != null) { deleteReferenceSelection(activeReference.value); return }
   if (mode.value === 'design' && selectedFurnitureIds.value.length > 1 && store.designZoneId) {
     const ids = [...selectedFurnitureIds.value]
     if (store.deleteFurnitureGroup(ids, store.designZoneId)) {
@@ -817,7 +823,7 @@ function deleteSelection() {
 }
 
 function rotateSelection() {
-  if (activeReference.value) { rotateReferenceSelection(activeReference.value); return }
+  if (activeReference.value && activeReference.value.selected != null) { rotateReferenceSelection(activeReference.value); return }
   if (mode.value !== 'design' || !store.designZoneId || !selectedFurnitureIds.value.length) return
   rotateProblem.value = ''
   moveProblem.value = store.rotateFurnitureGroup(selectedFurnitureIds.value, store.designZoneId) || ''
@@ -1171,6 +1177,8 @@ function onReferencePointerDown(index: number, e: PointerEvent) {
   if (e.button !== 0 || !mark || !canvasWindow.value || !state) return
   e.preventDefault()
   canvasWindow.value.focus({ preventScroll: true })
+  selectedFurnitureIds.value = []
+  selectedId.value = null
   state.selected = index
   referenceFeedback.value = ''
   beginFurnitureDrag(e, point(e), ['reference-' + index], { referenceMark: mark })
@@ -1192,10 +1200,12 @@ function snapFurniturePosition(item: FurnitureObject, others: FurnitureObject[])
 
 function furnitureDragDelta(d: DragState, p: { x: number; y: number }) {
   const dx = p.x - (d.cx || 0), dy = p.y - (d.cy || 0)
-  const item = editableFurniture.value.find(item => item.id === d.ids?.[0])
+  // 参考标记与已有家具共用拖动通道，按拖动来源取对象与吸附目标。
+  const pool = d.referenceMark ? editableFurniture.value : furniture.value
+  const item = pool.find(item => item.id === d.ids?.[0])
   if (!item || (!dx && !dy)) return { dx, dy, guides: { x: null, y: null } }
-  const others = editableFurniture.value.filter(item => !d.ids?.includes(item.id))
-  const snapped = snapFurniturePosition({ ...item, x: item.x + dx, y: item.y + dy }, activeReference.value ? [...others, ...furniture.value] : others)
+  const others = pool.filter(item => !d.ids?.includes(item.id))
+  const snapped = snapFurniturePosition({ ...item, x: item.x + dx, y: item.y + dy }, d.referenceMark ? [...others, ...furniture.value] : others)
   return { dx: snapped.item.x - item.x, dy: snapped.item.y - item.y, guides: snapped.guides }
 }
 
@@ -1314,7 +1324,9 @@ function onFurnitureContextMenu(f: FurnitureObject, event: MouseEvent) {
     store.cancelChannelPlacement()
     return
   }
+  if (activeReference.value?.placement) return
   if (mode.value !== 'design') return
+  if (activeReference.value) activeReference.value.selected = null
   selectedId.value = f.id
   selectedFurnitureIds.value = [f.id]
   emit('editSize', f.id, event.currentTarget as HTMLElement | undefined)
@@ -1335,12 +1347,15 @@ function onPointerDown(e: PointerEvent) {
   }
 
   if (activeReference.value) {
-    e.preventDefault()
     canvasWindow.value.focus({ preventScroll: true })
     referenceFeedback.value = ''
-    if (activeReference.value.placement) placeReferenceAt(p)
-    else activeReference.value.selected = null
-    return
+    if (activeReference.value.placement) {
+      e.preventDefault()
+      placeReferenceAt(p)
+      return
+    }
+    // 参考面板打开时仍保留普通画布编辑：清掉参考标记选中后继续走家具命中/拖动/框选。
+    activeReference.value.selected = null
   }
 
   if (placing.value) {
@@ -1773,7 +1788,7 @@ function onPointerUp(e: PointerEvent) {
   } else if (d.mode === 'furniture' && d.ids?.length && store.designZoneId) {
     const p = point(e)
     const { dx, dy } = furnitureDragDelta(d, p)
-    if (d.id && p.x === d.cx && p.y === d.cy) emit('editFurniture', d.id, d.ids.length > 1)
+    if (!activeReference.value && d.id && p.x === d.cx && p.y === d.cy) emit('editFurniture', d.id, d.ids.length > 1)
     if (dx || dy) {
       if (d.referenceMark) {
         const state = activeReference.value, mark = d.referenceMark
@@ -1977,7 +1992,7 @@ function onKeydown(e: KeyboardEvent) {
   if (placing.value) return
   if (['Delete', 'Backspace'].includes(e.key) && (selectedReference.value || selectedId.value || selectedFurnitureIds.value.length || selectedChannelId.value || selectedConstraintId.value || selectedRegionId.value || selectedFacilityId.value)) {
     e.preventDefault()
-    if (activeReference.value) deleteSelection()
+    if (activeReference.value?.selected != null) deleteSelection()
     else if (selectedConstraintId.value) removeSelectedConstraint()
     else if (selectedChannelId.value) removeSelectedChannel()
     else if (selectedRegionId.value) removeSelectedRegion()
@@ -2580,7 +2595,6 @@ function furnitureProduct(o: FurnitureObject) {
       </div>
 
       <div v-if="activeReference" class="absolute inset-0 pointer-events-none" data-testid="reference-canvas-layer">
-        <div class="absolute inset-0 pointer-events-auto" :class="activeReference.placement ? 'cursor-crosshair' : tool === 'pan' ? 'cursor-grab' : 'cursor-default'" @pointerdown.stop="onPointerDown" />
         <button v-for="{ item, index, mark } in referenceFurnitureItems" :key="item.id" type="button"
           :data-reference-index="index" :data-reference-confidence="mark.confidence" :aria-label="item.label"
           :aria-pressed="activeReference.selected === index"

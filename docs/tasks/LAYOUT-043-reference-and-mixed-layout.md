@@ -36,3 +36,11 @@
 参考摆位改为直接应用后，前端构建、`test:mixed-layout`、`e2e:preview-drag`、`e2e:layout-planning` 和 `git diff --check` 通过。专项 UI mock 验证待确认和重叠时留在编辑状态，成功时一次应用、无候选切换、原样保留移动后的办公桌和旋转后的柜子。
 
 已应用的家具在画布单击后打开「产品选型」并滚动到该件的尺寸编辑区。宽深仍按家具本地方向输入，改尺寸时保留旋转后外包占地的左上锚点，校验当前家具与空间边界、约束和其他家具，成功后将本空间排版置为待确认。专项 UI mock 覆盖从已确认排版直接打开详情、90° 贴墙柜从 1200 缩到 1000 mm、越界拒绝和确认失效。
+
+## 2026-12-07 参考编辑期间保留已有家具操作
+
+「参考原图摆位」打开后不再由参考层接管整块画布：已有排版家具恢复可选中、拖动和框选，参考标记仍可点选、拖动与点放；两类选中互斥，删除/旋转按当前选中对象路由。参考模式下单击已有家具不再跳转「产品选型」，避免卸载组合面板导致参考模式退出；拖动仍正常写入排版。滚轮缩放、中键/按住空格平移保持原路径。应用参考方案仍要求画布为空，一键清空入口与识别前置门禁不变。
+
+根因在 `CanvasBoard.vue`：参考层内的全屏 `pointer-events-auto` 遮罩吞掉指针事件，`onPointerDown` 遇到 `activeReference` 提前返回，且拖动增量只从参考标记取被拖对象。修复为移除遮罩、非放置状态继续走普通家具命中/拖动、按拖动来源选择标记或家具数据源，并按当前选中对象分流删除/旋转。
+
+验证：`pnpm build` 通过（既有告警不变）；`pnpm test:furniture-snap`、`pnpm test:mixed-layout`、`pnpm test:layout-reference-task` 通过；`pnpm e2e:delete-modules` 通过；`pnpm e2e:preview-drag` 通过新增的「参考面板打开期间选中/拖动已有家具、滚轮缩放、中键平移」断言及既有参考标记流程，最终停在既有已知的 `tab-style-recommendation` 超时（见 `docs/status.md` 2026-12-07 GEOM-019 条目，本次改动前即存在）。`pnpm e2e:layout-planning` 因脚本硬编码 `C:\Users\cmh\AppData\Local\Temp` 目录不存在而未能启动。UI 使用模拟 API，未执行真实后端联调或部署。

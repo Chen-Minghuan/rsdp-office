@@ -188,6 +188,49 @@ try {
   await page.getByTestId('reference-recognize').click()
   assert.equal(recognizeCalls, 0, '画布有家具时不发起识别请求')
 
+  // 参考面板打开期间，已有排版家具仍可选中、拖动，画布仍可缩放和平移。
+  const snapButton = page.getByRole('button', { name: '家具吸附', exact: true })
+  if (await snapButton.getAttribute('aria-pressed') === 'true') await snapButton.click()
+  const existingFurniture = (await state()).objects.find(object => object.kind === 'furniture')
+  assert.ok(existingFurniture, '参考面板场景存在已排版家具')
+  const designCanvas = page.getByTestId('office-design-canvas')
+  const existingEl = designCanvas.locator('[data-id="' + existingFurniture.id + '"]')
+  await existingEl.click()
+  assert.ok(await existingEl.evaluate(el => el.className.includes('ring-accent/30')), '参考面板打开时已有家具仍可选中')
+  assert.equal(await page.getByTestId('layout-reference-panel').count(), 1, '选中已有家具不会退出参考面板')
+  const beforeDrag = (await state()).objects.find(object => object.id === existingFurniture.id)
+  const referenceCanvasZoom = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zoom)
+  const furnitureBox = await existingEl.boundingBox()
+  let dragged = false
+  for (const [dx, dy] of [[400, 0], [-400, 0], [0, 400], [0, -400], [800, 0], [-800, 0], [0, 800], [0, -800]]) {
+    await page.mouse.move(furnitureBox.x + furnitureBox.width / 2, furnitureBox.y + furnitureBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(furnitureBox.x + furnitureBox.width / 2 + dx * referenceCanvasZoom, furnitureBox.y + furnitureBox.height / 2 + dy * referenceCanvasZoom, { steps: 5 })
+    await page.mouse.up()
+    const afterDrag = (await state()).objects.find(object => object.id === existingFurniture.id)
+    if (afterDrag.x !== beforeDrag.x || afterDrag.y !== beforeDrag.y) { dragged = true; break }
+  }
+  assert.ok(dragged, '参考面板打开时已有家具可拖动')
+  assert.equal((await state()).objects.filter(object => object.layoutReference).length, 0, '拖动已有家具不产生参考草稿')
+  assert.equal(await page.getByTestId('layout-reference-panel').count(), 1, '拖动已有家具不会退出参考面板')
+  const zoomBefore = referenceCanvasZoom
+  const canvasBox = await designCanvas.boundingBox()
+  await page.mouse.move(canvasBox.x + canvasBox.width / 2, canvasBox.y + canvasBox.height / 2)
+  await page.mouse.wheel(0, -120)
+  await page.waitForFunction(value => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zoom > value, zoomBefore)
+  const panBefore = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return { x: store.panX, y: store.panY }
+  })
+  await page.mouse.move(canvasBox.x + canvasBox.width / 2, canvasBox.y + canvasBox.height / 2)
+  await page.mouse.down({ button: 'middle' })
+  await page.mouse.move(canvasBox.x + canvasBox.width / 2 + 60, canvasBox.y + canvasBox.height / 2 + 40, { steps: 5 })
+  await page.mouse.up({ button: 'middle' })
+  await page.waitForFunction(before => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.panX !== before.x || store.panY !== before.y
+  }, panBefore)
+
   // 一键清空画布家具并继续识别：面板内两步确认后清空并自动发起识别，不离开参考面板。
   await page.getByTestId('reference-clear-and-recognize').click()
   await page.getByTestId('reference-clear-confirm-ok').click()
