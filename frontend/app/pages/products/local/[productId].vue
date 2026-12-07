@@ -2,21 +2,26 @@
 import type { LocalProductDetail } from '~/types/local-products'
 import { localProductReference } from '~/utils/catalogProductReference'
 
+definePageMeta({ alias: '/products/admin/:productId' })
+
 const route = useRoute()
 const api = useOfficeApi()
+const adminView = computed(() => route.path.startsWith('/products/admin/'))
+const workspaceId = computed(() => typeof route.query.workspaceId === 'string' ? route.query.workspaceId : '')
 const detail = ref<LocalProductDetail>()
 const categoryName = ref<string>()
 const isLoading = ref(true)
 const error = ref('')
 const selecting = ref(false)
 const selectedVariantId = ref('')
+let productRequest = 0
 
 const localProductId = String(route.params.productId)
 const localRspuReference = computed(() => localProductReference(localProductId))
 
 // 选品上下文：与公共详情一致，通过框式推荐识别真正适配的规格。
 const selection = useCatalogRecommendationSelection()
-const selectionActive = selection.active
+const selectionActive = computed(() => !adminView.value && selection.active.value)
 const matchedCandidates = computed(() => {
   if (!selectionActive.value) return []
   return (selection.recommendation.value?.candidates || [])
@@ -39,7 +44,6 @@ const firstMatchedVariantLocalId = computed(() => {
   const id = candidate.product.variantId || candidate.product.id || ''
   return id.startsWith(prefix) ? id.slice(prefix.length) : id
 })
-
 const selectedVariant = computed(() => detail.value?.variants.find(variant => variant.id === selectedVariantId.value))
 const variantReference = computed(() => selectedVariant.value?.id ? localProductReference(selectedVariant.value.id) : '')
 const selectableVariant = computed(() => {
@@ -48,11 +52,13 @@ const selectableVariant = computed(() => {
   return true
 })
 const backTo = computed(() => {
+  if (adminView.value) return { path: '/products/admin', query: route.query }
   if (route.query.selectFor === '1') return { path: '/products', query: route.query }
   return route.query.from === 'catalog' ? '/products' : '/products/local'
 })
 const images = computed(() => (detail.value?.images ?? []).flatMap((image, index) => image.id
-  ? [{ id: image.id, url: api.localProductImagePath(image.id), primary: index === 0 }]
+  ? [{ id: image.id, url: adminView.value ? api.adminLocalProductImagePath(workspaceId.value, image.id)
+    : api.localProductImagePath(image.id), primary: index === 0 }]
   : []))
 
 const specifications = computed(() => {
@@ -94,24 +100,28 @@ const selectionHint = computed(() => {
 })
 
 async function loadProduct() {
+  const request = ++productRequest
   isLoading.value = true
   error.value = ''
   detail.value = undefined
   categoryName.value = undefined
   try {
-    const product = await api.getLocalProduct(localProductId)
+    if (adminView.value && !workspaceId.value) throw new Error('请返回商品管理选择工作区')
+    const product = await (adminView.value ? api.getAdminLocalProduct(workspaceId.value, localProductId)
+      : api.getLocalProduct(localProductId))
+    if (request !== productRequest) return
     detail.value = product
     const initial = product.variants[0]?.id || ''
     selectedVariantId.value = selectionActive.value
       ? firstMatchedVariantLocalId.value || initial
       : initial
     void api.listLocalProductCategories().then(categories => {
-      categoryName.value = categories.find(item => item.dictCode === product.product.categoryCode)?.dictName
+      if (request === productRequest) categoryName.value = categories.find(item => item.dictCode === product.product.categoryCode)?.dictName
     }).catch(() => {})
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '本地商品加载失败'
+    if (request === productRequest) error.value = cause instanceof Error ? cause.message : '本地商品加载失败'
   } finally {
-    isLoading.value = false
+    if (request === productRequest) isLoading.value = false
   }
 }
 
@@ -134,11 +144,13 @@ function localVariantIdOf(candidate: { product: { id: string; variantId?: string
 }
 
 onMounted(loadProduct)
+watch(workspaceId, () => { if (adminView.value) void loadProduct() })
+onBeforeUnmount(() => { productRequest++ })
 </script>
 
 <template>
   <div class="min-h-full">
-    <ProductsCatalogProductDetails :name="detail?.product.name" :back-to="backTo" :images="images"
+    <ProductsCatalogProductDetails :name="detail?.product.name" :back-to="backTo" :images="images" :back-label="adminView ? '返回商品管理' : undefined"
       :loading="isLoading" :error="error" @retry="loadProduct">
       <template #badges>
         <span v-if="detail" class="border border-accent-line bg-accent-tint px-2 py-1 text-xs font-semibold text-accent-ink">本地商品</span>
@@ -147,7 +159,7 @@ onMounted(loadProduct)
         </span>
       </template>
       <template #actions>
-        <NuxtLink v-if="detail?.canWrite === true" :to="{ path: '/products/local', query: { edit: detail.product.id } }"
+        <NuxtLink v-if="!adminView && detail?.canWrite === true" :to="{ path: '/products/local', query: { edit: detail.product.id } }"
           class="inline-flex min-h-10 shrink-0 items-center gap-2 bg-accent-ink px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-accent">
           <AppIcon name="pencil" size="4" aria-hidden="true" />编辑商品
         </NuxtLink>
@@ -195,7 +207,7 @@ onMounted(loadProduct)
         </ul>
       </section>
     </ProductsCatalogProductDetails>
-    <ProductsCatalogProductSelection v-model:busy="selecting" :variant-id="variantReference"
+    <ProductsCatalogProductSelection v-if="!adminView" v-model:busy="selecting" :variant-id="variantReference"
       :available="selectableVariant" />
   </div>
 </template>

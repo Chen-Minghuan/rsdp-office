@@ -8,6 +8,7 @@ const { isProjectBench, isProjectWorkflow, isDesignWorkflow, floorReady } = useW
 const router = useRouter()
 const route = router.currentRoute
 const isLoginPage = computed(() => route.value.name === 'login')
+const isHomepage = computed(() => route.value.name === 'home')
 const isSpatialWorkbench = computed(() => route.value.path === '/spatial-canvas')
 const isProjectPage = computed(() => isProjectBench.value || isProjectWorkflow.value)
 const pageKey = computed(() => isProjectWorkflow.value ? workspace.currentFloorId : route.value.path)
@@ -38,7 +39,7 @@ watch([() => route.value.path, isProjectWorkflow], () => { void initializeWorksp
 </script>
 
 <template>
-  <NuxtPage v-if="isLoginPage" />
+  <NuxtPage v-if="isLoginPage || isHomepage" />
   <div v-else :class="isSpatialWorkbench ? '' : 'flex h-dvh min-h-[600px] flex-col overflow-hidden bg-white text-ink'">
     <AppTopbar v-if="!isSpatialWorkbench" />
     <div :class="isSpatialWorkbench ? '' : 'flex flex-1 min-h-0 flex-col md:flex-row'">

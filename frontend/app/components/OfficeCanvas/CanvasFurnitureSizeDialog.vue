@@ -222,13 +222,40 @@ function apply() {
   emit('applied', `已更新 ${changedCount} 个家具尺寸为 ${width.value}×${depth.value}mm`)
 }
 
+function onWindowKeydown(event: KeyboardEvent) {
+  if (
+    !show.value
+    || replacing.value
+    || event.key !== 'Enter'
+    || event.defaultPrevented
+    || event.repeat
+    || event.isComposing
+    || event.altKey
+    || event.ctrlKey
+    || event.metaKey
+    || event.shiftKey
+  ) return
+  const target = event.target
+  if (target instanceof Element) {
+    if (target.closest('[data-testid="size-dialog-rotate-angle-form"]')) return
+    if (target.closest('button, a, select, textarea, [contenteditable], [role="button"]')) return
+    if (target instanceof HTMLInputElement && !target.hasAttribute('data-size-dimension')) return
+  }
+  event.preventDefault()
+  apply()
+}
+
 function onBackdropClick() {
   show.value = false
 }
 
-onMounted(() => { window.addEventListener('resize', updatePosition) })
+onMounted(() => {
+  window.addEventListener('resize', updatePosition)
+  window.addEventListener('keydown', onWindowKeydown)
+})
 onBeforeUnmount(() => {
   window.removeEventListener('resize', updatePosition)
+  window.removeEventListener('keydown', onWindowKeydown)
   positionObserver?.disconnect()
   emit('rotate-preview', null)
 })
@@ -272,11 +299,11 @@ onBeforeUnmount(() => {
             <div class="grid grid-cols-2 gap-2">
               <label class="text-[10px] text-muted">
                 宽度 mm
-                <input v-model.number="width" type="number" min="10" step="50" class="mt-1 w-full rounded-none border border-line bg-white px-2 py-1.5 text-[11px]">
+                <input v-model.number="width" type="number" min="10" step="50" data-size-dimension class="mt-1 w-full rounded-none border border-line bg-white px-2 py-1.5 text-[11px]">
               </label>
               <label class="text-[10px] text-muted">
                 深度 mm
-                <input v-model.number="depth" type="number" min="10" step="50" class="mt-1 w-full rounded-none border border-line bg-white px-2 py-1.5 text-[11px]">
+                <input v-model.number="depth" type="number" min="10" step="50" data-size-dimension class="mt-1 w-full rounded-none border border-line bg-white px-2 py-1.5 text-[11px]">
               </label>
             </div>
             <p class="mt-1.5 text-[10px] text-muted">当前占地 {{ Math.round(item?.w || 0) }}×{{ Math.round(item?.h || 0) }}mm</p>

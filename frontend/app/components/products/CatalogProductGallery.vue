@@ -15,7 +15,7 @@ const currentImageNumber = computed(() => props.images.findIndex(image => image.
   <section class="min-w-0 border border-line bg-white" aria-label="商品图片">
     <div class="p-3 sm:p-5">
       <div class="aspect-[4/3] overflow-hidden border border-line bg-white sm:aspect-[8/5]">
-        <ProductImagePreview :src="selectedImage?.url" :alt="`${name}图片`" show-zoom-hint enable-lightbox />
+        <ProductImagePreview :src="selectedImage?.url" :alt="`${name}图片`" :magnifier-size="300" show-zoom-hint enable-lightbox />
       </div>
     </div>
     <div v-if="images.length > 1" class="flex min-w-0 items-center justify-between gap-3 border-t border-line px-3 py-2.5 sm:px-5 sm:py-3">

@@ -30,6 +30,53 @@ export function clampChannelsToZone(zone: ZoneObject, channels: LayoutChannel[])
 }
 
 /**
+ * 复制通道的落点预览：垂直于走向以指针为中心，有限通道保留原沿走向长度并整体移动。
+ * 位置仍按现有禁放带边界钳制；宽度与净距无法容纳时返回 null。
+ */
+export function channelPlacementAt(zone: ZoneObject, channel: LayoutChannel, pointer: { x: number; y: number }): LayoutChannel | null {
+  if (![pointer.x, pointer.y, channel.offsetMm, channel.widthMm].every(Number.isFinite) || channel.widthMm <= 0) return null
+  const range = channelOffsetRange(zone, channel)
+  if (!range) return null
+  const vertical = channel.orientation === 'vertical'
+  // 先取整，再限制到可保存的范围。小数边界上的预览与查重使用同一个位置。
+  const targetOffset = Math.round((vertical ? pointer.x : pointer.y) - channel.widthMm / 2)
+  const offsetMm = Math.min(Math.max(targetOffset, range.lo), range.hi)
+  const placed: LayoutChannel = { ...channel, offsetMm }
+  if (!Number.isFinite(channel.startMm) && !Number.isFinite(channel.endMm)) return placed
+
+  const window = channelTravelWindow(zone, channel)
+  if (!window || window.to <= window.from) return null
+  const length = window.to - window.from
+  const center = vertical ? pointer.y : pointer.x
+  const lastStart = Math.max(window.axisMin, window.axisMax - length)
+  const from = Math.min(Math.max(Math.round(center - length / 2), window.axisMin), lastStart)
+  return {
+    ...placed,
+    startMm: from === window.axisMin ? undefined : from,
+    endMm: from === lastStart ? undefined : from + length,
+  }
+}
+
+/**
+ * 完全重合的复制通道不重复提交；ID 不参与比较，净距缺省与 0 等价。
+ * 起止端点在比较前统一换算为实际位置（channelTravelWindow）：留空贯通与显式填到包围盒边界的端点视为同一通道，
+ * 避免「属性卡显式填两端边界 → 复制放置输出留空端点 → 逐字段比较不等 → 重合通道被重复保存」（PR #55 评审）。
+ */
+export function duplicateChannelPlacement(zone: ZoneObject, channels: LayoutChannel[], candidate: LayoutChannel): boolean {
+  const candidateWindow = channelTravelWindow(zone, candidate)
+  return channels.some(channel => {
+    if (channel.orientation !== candidate.orientation
+      || channel.offsetMm !== candidate.offsetMm
+      || channel.widthMm !== candidate.widthMm
+      || (channel.clearanceMm || 0) !== (candidate.clearanceMm || 0)
+      || !!channel.fromSecondRow !== !!candidate.fromSecondRow) return false
+    const window = channelTravelWindow(zone, channel)
+    if (!window || !candidateWindow) return channel.startMm === candidate.startMm && channel.endMm === candidate.endMm
+    return window.from === candidateWindow.from && window.to === candidateWindow.to
+  })
+}
+
+/**
  * 通道沿走向的包围盒区间（世界毫米）：纵向取 Y、横向取 X。
  * 走向平移与端点拖柄（LAYOUT-040）共用同一基准。
  */

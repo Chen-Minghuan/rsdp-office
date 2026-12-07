@@ -71,12 +71,12 @@ public class ProductCatalogBrowseService {
         if (localSmart) return localSearchPage(user, searchId, page, size, category, color, advancedActive);
         boolean publicVisible = visibility.canViewSharedCatalog(user);
         if (smart && !publicVisible) throw new AccessDeniedException("公共库已关闭，无法在公共库搜款");
-        String workspace = user == null ? null : user.getWorkspaceId();
+        var scope = LocalCatalogReader.Scope.forUser(user);
         String keyword = search.strip();
         String localCategory = category.startsWith(LOCAL_CATEGORY) ? category.substring(LOCAL_CATEGORY.length()) : "";
         boolean matchLocal = !smart && !category.startsWith(SHARED_CATEGORY) && !advancedActive;
-        LocalCatalogReader.Counts localCounts = workspace == null ? new LocalCatalogReader.Counts(0, 0)
-            : matchLocal ? local.browseCounts(workspace, keyword, localCategory, color) : local.counts(workspace, "", "", "");
+        LocalCatalogReader.Counts localCounts = !scope.canRead() ? new LocalCatalogReader.Counts(0, 0)
+            : matchLocal ? local.browseCounts(scope, keyword, localCategory, color) : local.counts(scope, "", "", "");
         long localMatches = matchLocal ? localCounts.matching() : 0;
         long start = (page - 1L) * size;
         ProductFilter filter = advancedActive ? advanced.toFilter() : null;
@@ -92,19 +92,18 @@ public class ProductCatalogBrowseService {
         long localStart = localBefore(Math.min(start, total), localMatches, shared.total());
         int localLimit = (int) (localBefore(end, localMatches, shared.total()) - localStart);
         List<CatalogItem> localRows = localLimit > 0
-            ? local.browseRows(workspace, keyword, localCategory, color, localStart, localLimit) : List.of();
+            ? local.browseRows(scope, keyword, localCategory, color, localStart, localLimit) : List.of();
         return new Page(total, localCounts.total() + shared.catalogTotal(), localCounts.total(),
             LocalProductService.canWrite(user), shared.unavailable(), merge(localRows, shared.rows(), start));
     }
 
     public List<String> suggestions(String search, String category, String color, int limit) {
-        OfficeUser user = users.currentUser();
-        String workspace = user == null ? null : user.getWorkspaceId();
-        if (workspace == null || category.startsWith(SHARED_CATEGORY)) return List.of();
+        var scope = LocalCatalogReader.Scope.forUser(users.currentUser());
+        if (!scope.canRead() || category.startsWith(SHARED_CATEGORY)) return List.of();
         String keyword = search == null ? "" : search.strip();
         if (keyword.length() > 120) return List.of();
         String localCategory = category.startsWith(LOCAL_CATEGORY) ? category.substring(LOCAL_CATEGORY.length()) : "";
-        return local.suggestions(workspace, keyword, localCategory, color, Math.min(Math.max(limit, 1), 20));
+        return local.suggestions(scope, keyword, localCategory, color, Math.min(Math.max(limit, 1), 20));
     }
 
     public CatalogSmartSearchService.Search startSearch(String description, MultipartFile image, String scope) {
@@ -122,7 +121,7 @@ public class ProductCatalogBrowseService {
         String localCategory = category.startsWith(LOCAL_CATEGORY) ? category.substring(LOCAL_CATEGORY.length()) : "";
         boolean eligible = !category.startsWith(SHARED_CATEGORY) && !advancedActive;
         List<CatalogItem> matches = localSearch.rank(user, searchId, localCategory, color, eligible);
-        long localTotal = local.counts(user.getWorkspaceId(), "", "", "").total();
+        long localTotal = local.counts(LocalCatalogReader.Scope.forUser(user), "", "", "").total();
         int from = (int) Math.min((page - 1L) * size, matches.size());
         int to = Math.min(from + size, matches.size());
         return new Page(matches.size(), localTotal, localTotal, LocalProductService.canWrite(user), false,
@@ -131,9 +130,9 @@ public class ProductCatalogBrowseService {
 
     public Facets facets(String search) {
         OfficeUser user = users.currentUser();
-        String workspace = user == null ? null : user.getWorkspaceId();
-        List<String> localCategories = workspace == null ? List.of() : local.categories(workspace);
-        List<String> localColors = workspace == null ? List.of() : local.colors(workspace);
+        var scope = LocalCatalogReader.Scope.forUser(user);
+        List<String> localCategories = scope.canRead() ? local.categories(scope) : List.of();
+        List<String> localColors = scope.canRead() ? local.colors(scope) : List.of();
         if (!visibility.canViewSharedCatalog(user)) {
             return new Facets(localCategories, List.of(), localColors, false, CatalogFacetsDto.empty());
         }
