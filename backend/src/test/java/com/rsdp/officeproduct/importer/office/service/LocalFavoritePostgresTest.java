@@ -22,6 +22,7 @@ import com.rsdp.officeproduct.importer.office.product.LocalProductModels.Input;
 import com.rsdp.officeproduct.importer.office.product.LocalProductModels.SaveRequest;
 import com.rsdp.officeproduct.importer.office.product.LocalProductModels.Variant;
 import com.rsdp.officeproduct.importer.office.product.LocalProductService;
+import com.rsdp.officeproduct.importer.office.product.ProductSyncProperties;
 import com.rsdp.officeproduct.importer.office.product.WorkbookPreviewCache;
 import com.rsdp.officeproduct.importer.service.ProductQueryService;
 import com.rsdp.officeproduct.importer.service.CatalogProductFilterService;
@@ -132,7 +133,7 @@ class LocalFavoritePostgresTest {
         when(access.capabilities()).thenReturn(new OfficeCatalogAccess.Capabilities(false));
         var json = new ObjectMapper();
         var local = new LocalProductService(jdbc, json, currentUser, access, mock(WorkbookPreviewCache.class),
-            new LocalCatalogReader(new NamedParameterJdbcTemplate(jdbc)));
+            new LocalCatalogReader(new NamedParameterJdbcTemplate(jdbc)), new ProductSyncProperties());
         var shared = mock(SharedCatalogService.class);
         when(shared.resolveViewMode()).thenReturn("none");
         var gateway = mock(RsdpCatalogGateway.class);

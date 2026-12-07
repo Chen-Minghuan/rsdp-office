@@ -69,13 +69,13 @@ class OfficeProposalPricingTest {
     }
 
     @Test
-    void confirmsAnAuthorizedPublicVariantWithNoPriceInTheCanvasResponse() {
+    void keepsSnapshotPriceForDisplayButConfirmsWithLivePrice() {
         bind(PUBLIC, 750);
         var publicVariant = variant(PUBLIC, 1350);
         when(gateway.currentVariant("full", PUBLIC, VARIANT)).thenReturn(publicVariant);
 
         JsonNode objects = json.valueToTree(office.getCanvas(FLOOR).getObjects());
-        assertFalse(objects.get(1).path("productSelection").path("product").has("price"));
+        assertEquals(750, objects.get(1).path("productSelection").path("product").path("price").asInt());
         assertTrue(proposals.confirm(FLOOR, request).current());
         verify(gateway).currentVariant("full", PUBLIC, VARIANT);
 

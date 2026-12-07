@@ -6,11 +6,11 @@ import { FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
 import type { FavoriteFolder, ProjectFavoriteState } from '~/types/favorites'
 import type { WorkspaceType } from '~/utils/workspaceType'
-import type { BundleItem, ProductBundle, ProposalConfirmation, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeSlot, SchemeVersion } from '~/types/productScheme'
+import type { BundleItem, ProductBundle, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeProductTargetPreview, SchemeSlot, SchemeVersion } from '~/types/productScheme'
 import type {
   LocalProductInput, LocalProductCatalogItem, LocalProductDetail, LocalProductWorkbookPreview,
   AdminLocalProductImportDetail, LocalProductImportDetail, LocalProductImportRecord,
-  LocalProductCapacity,
+  LocalProductCapacity, LocalProductPage, LocalProductShelfItem, LocalProductShelfResult,
   WorkbookCategoryItem, WorkbookFieldColumns, WorkbookMappingSelection, WorkbookMaterialSuggestion,
 } from '~/types/local-products'
 
@@ -220,6 +220,14 @@ export function useOfficeApi() {
     payload: SchemeVersion & { zoneId: string; targetSlot?: SchemeSlot; automatic?: boolean; items?: BundleItem[] }): Promise<RoomSchemeResult> {
     const result = await request<{ canvas: CanvasDto; cart: CartDto[]; scheme: RoomSchemeState | null }>('POST', `${schemePath(floorId)}/${action}`, payload)
     return { ...result, canvas: { ...result.canvas, schemeToken: result.canvas.schemeToken ?? null }, cart: result.cart.map(cartItem) }
+  }
+
+  function previewRoomProducts(floorId: string, payload: SchemeVersion & { zoneId: string; automatic: false; items: BundleItem[] }) {
+    return request<RoomProductPreview>('POST', `${schemePath(floorId)}/preview-products`, payload)
+  }
+
+  function previewProductTargets(floorId: string, payload: SchemeVersion & { zoneId: string; rspuId: string; variantId: string; targetIds?: string[] }) {
+    return request<SchemeProductTargetPreview>('POST', `${schemePath(floorId)}/preview-targets`, payload)
   }
 
   function loadRoomSchemeSlots(floorId: string, zoneId: string) {
@@ -604,10 +612,11 @@ export function useOfficeApi() {
   }
 
   const localProductsPath = '/api/v1/office/local-products'
-  function listLocalProducts(page: number, search = '') {
+  function listLocalProducts(page: number, search = '', status: 'on' | 'off' = 'on') {
     const query = new URLSearchParams({ page: String(page) })
     if (search) query.set('search', search)
-    return request<{ canWrite: boolean, products: LocalProductCatalogItem[], hasMore: boolean }>('GET', `${localProductsPath}?${query}`)
+    query.set('status', status)
+    return request<LocalProductPage>('GET', `${localProductsPath}?${query}`)
   }
   const getLocalProduct = (id: string) => request<LocalProductDetail>('GET', `${localProductsPath}/${encodeURIComponent(id)}`)
   const getLocalProductCapacity = () => request<LocalProductCapacity>('GET', `${localProductsPath}/capacity`)
@@ -637,6 +646,9 @@ export function useOfficeApi() {
     `${adminLocalProductsPath}/images/${encodeURIComponent(id)}?${new URLSearchParams({ workspaceId })}`
   const saveLocalProducts = (batchId: string, products: LocalProductInput[], previewId?: string | null, skipExisting = false) => request<{ id: string, name: string, revision: number }[]>(
     'POST', localProductsPath, { batchId, products, previewId, skipExisting })
+  const shelfLocalProducts = (batchId: string, shelfStatus: 'on' | 'off', products: LocalProductShelfItem[]) =>
+    request<LocalProductShelfResult>('PUT', `${localProductsPath}/shelf`, { batchId, shelfStatus, products })
+  const deleteLocalProduct = (id: string) => request<void>('DELETE', `${localProductsPath}/${encodeURIComponent(id)}`)
   const localProductImagePath = (id: string) => `${localProductsPath}/images/${encodeURIComponent(id)}`
   const workbookPreviewImageUrl = (id: string, key: string) => apiUrl(`${localProductsPath}/excel-preview/${encodeURIComponent(id)}/images/${encodeURIComponent(key)}`)
   const localProductTemplateUrl = () => apiUrl(`${localProductsPath}/excel-template`)
@@ -702,6 +714,8 @@ export function useOfficeApi() {
     saveCanvas,
     loadRoomScheme,
     changeRoomScheme,
+    previewRoomProducts,
+    previewProductTargets,
     loadRoomSchemeSlots,
     changeRoomSchemeChoice,
     loadProposalConfirmation,
@@ -768,6 +782,8 @@ export function useOfficeApi() {
     getLocalProductImport,
     getLocalProduct,
     saveLocalProducts,
+    shelfLocalProducts,
+    deleteLocalProduct,
     localProductImagePath,
     listAdminLocalProducts,
     listAdminLocalProductImports,

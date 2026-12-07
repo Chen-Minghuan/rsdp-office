@@ -63,6 +63,7 @@
 | [应用选品就地置灰与推荐列表保留](tasks/RECOMMEND-006-apply-in-place-applied-state.md) | 应用成功后按钮就地变灰「已应用」，推荐列表、筛选与滚动位置不刷新 |
 | [Office 同款覆盖与本地报价](tasks/CAT-016-local-overlap-and-quotation.md) | 工作区整件覆盖、参考价核价、历史报价与双服务启用 |
 | [新商品确认后直接上架](tasks/CAT-007-publish-on-entry.md) | 手工录入、批量导入、旧审核入口清理及在售状态 |
+| [本地商品上下架与删除](tasks/CAT-023-local-product-shelf.md) | 默认上架、单件/批量上下架、已下架商品永久删除、删除后禁止同步回导与并发版本校验 |
 | [个人商品收藏](tasks/CAT-008-personal-favorites.md) | 个人默认/自建分组、多选与双表持久化；交互后续由 CAT-009 扩展 |
 | [项目商品收藏](tasks/CAT-009-project-favorites.md) | 悬停双按钮、统一项目/个人页签、成员与项目双重隔离及项目切换回归 |
 | [收藏中心页面](tasks/CAT-010-favorites-center-page.md) | 全角色收藏入口、个人/项目收藏列表接口、收藏夹栏与项目选择器 |
@@ -92,6 +93,7 @@
 | [推荐列表内部滚动](tasks/LAYOUT-041-recommendation-list-scroll.md) | 推荐侧栏 flex 高度约束、多候选滚轮回归与真实页面验证 |
 | [应用手动调整后的排版预览](tasks/LAYOUT-042-apply-edited-preview.md) | 单模块/组合预览快照直接应用、硬约束校验、确认失效与拖动回归 |
 | [原图参考与组合布局](tasks/LAYOUT-043-reference-and-mixed-layout.md) | 原图家具识别与手动标记、组合搜索、通路比较及净距校验 |
+| [参考面板接管侧栏与线稿图例](tasks/LAYOUT-051-reference-panel-sidebar.md) | 参考摆位占满侧栏、方案一/二分区、默认未选类型与图例、识别前校验及卡片图例尺寸 |
 | [会议家具线稿与尺寸联动](tasks/LAYOUT-047-meeting-furniture-reference.md) | 目录图块、会议组合、桌段规格和椅数、按尺寸重新预览 |
 | [L 型家具有效占地面](tasks/LAYOUT-045-l-desk-footprint.md) | 主台面 + 侧翼分块判定、内角可落椅、前后端同步 |
 | [目录按空间与家具展开](tasks/LAYOUT-046-contextual-catalog-expansion.md) | 主管室/总经办/员工区等分类联动、选中椅子展开座椅 |
@@ -108,6 +110,7 @@
 | [产品选型入口路由与预览工具归位](tasks/FLOW-008-product-scheme-routing.md) | 统一进入产品选型、预览 footer、概念/正式效果图与 grid 工作区布局 |
 | [商品库底部选品栏](tasks/CAT-013-catalog-selection-tray.md) | 产品选型到商品详情的选品动线、槽位粒度与价格展示 |
 | [工装空间核对工作台](tasks/GEOM-003-space-review-workbench.md) | 原图贴合、毫米编辑、图层对照与进入排版前的复核门禁；本轮实现和模拟验证 |
+| [撤销恢复键盘快捷键](tasks/GEOM-019-undo-redo-shortcuts.md) | 空间核对与产品选型的 Ctrl+Z / Ctrl+Y、输入态/弹层/忙碌态/拖动守卫及模拟回归 |
 | [空间首期文档调整](tasks/DOC-002-spatial-canvas-first-phase.md) | PDF/PNG 识别、画布编辑与保存确认的首期范围和调整证据 |
 | [Spatial 系统架构](../Spatial_Canvas_Engine_空间解析编辑与无限画布系统架构设计_V1.1.md) | PDF/PNG 如何成为可校准、可编辑的无限画布空间 |
 | [Spatial 数据协议](../Spatial_Scene_数据协议规范_V1.0.md) | 来源、设计副本、底图变换、几何与确认版本如何保存 |
@@ -227,6 +230,14 @@ pnpm e2e:vision
 ```bash
 pnpm build
 ```
+
+楼层参考图专项（先 `pnpm build`，自动启动/关闭独立生产预览，全部接口模拟）：
+
+```bash
+pnpm e2e:floor-references
+```
+
+覆盖上传/保存/失败恢复/只读权限，以及弹层单列、实际画布高度与 resize、10 图内部滚动、末尾图片可达、当前图片悬停预览与移出关闭、原图新窗口链接。该结果不属于真实后端或数据库验收。
 
 端到端冒烟测试（需要本地 `pnpm dev --port 3001` 已启动）：
 
