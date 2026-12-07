@@ -1,7 +1,7 @@
 import type { ZoneObject } from '~/types/office'
 import type { FloorPlanAnalysisResponse, FloorPlanDrawingBounds } from '~/types/floorPlan'
 import type { SpatialGeometry, SpatialSceneSnapshot } from '~/types/spatial'
-import { inferRectangleFrame, polygonArea, polygonBounds } from '~/utils/spatial/geometry'
+import { inferRectangleFrame, polygonArea, polygonBounds, ringArea } from '~/utils/spatial/geometry'
 import { obstacleRing } from './obstacles'
 
 export function zoneRing(zone: ZoneObject): Array<[number, number]> {
@@ -59,8 +59,7 @@ export function ringProblem(ring: Array<[number, number]>): string | null {
       if ((cross(a, b, c) * cross(a, b, d) < 0 && cross(c, d, a) * cross(c, d, b) < 0) || on(a, b, c) || on(a, b, d) || on(c, d, a) || on(c, d, b)) return '轮廓存在自交，请修正顶点'
     }
   }
-  const area = Math.abs(ring.reduce((sum, a, i) => { const b = ring[(i + 1) % ring.length]; return sum + a[0] * b[1] - b[0] * a[1] }, 0)) / 2
-  return area > 1 ? null : '轮廓面积过小'
+  return Math.abs(ringArea(ring)) > 1 ? null : '轮廓面积过小'
 }
 
 /** Scan horizontal bands bounded by vertices and proper edge crossings. Shared edges have zero overlap. */
@@ -161,16 +160,22 @@ export function zoneLayoutProblem(zone: ZoneObject, zones?: ZoneObject[]): strin
  */
 export const CROSS_ZONE_OVERLAP_TOLERANCE_RATIO = 0.01
 export const CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2 = 0.01
+export const CROSS_ZONE_OVERLAP_EPSILON_MM2 = 1e-6
 
 function crossZoneOverlapBeyondTolerance(zone: ZoneObject, other: ZoneObject): boolean {
   if (zone.reviewUnit !== 'mm' || other.reviewUnit !== 'mm') return false
-  const intersection = ringIntersectionArea(zoneRing(zone), zoneRing(other))
+  const a = zoneRing(zone), b = zoneRing(other)
+  if (a.length < 3 || b.length < 3) return false
+  // 平移到共同局部原点，避免大坐标损失面积精度。
+  const [originX, originY] = a[0]!
+  const local = (ring: Array<[number, number]>) => ring.map(([x, y]): [number, number] => [x - originX, y - originY])
+  const intersection = ringIntersectionArea(local(a), local(b))
   if (intersection <= CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2) return false
-  const areaA = (zoneMeasurements(zone).boundaryArea ?? 0) * 1_000_000
-  const areaB = (zoneMeasurements(other).boundaryArea ?? 0) * 1_000_000
+  const areaA = Math.abs(ringArea(a))
+  const areaB = Math.abs(ringArea(b))
   const minArea = Math.min(areaA, areaB)
   const threshold = Math.max(CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2, minArea * CROSS_ZONE_OVERLAP_TOLERANCE_RATIO)
-  return intersection > threshold
+  return intersection > threshold + CROSS_ZONE_OVERLAP_EPSILON_MM2
 }
 
 /** 与 zoneLayoutProblem(zone, zones) 等价；保留独立导出以兼容历史调用方。 */

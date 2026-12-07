@@ -17,6 +17,7 @@ public final class OfficeCanvasReviewPolicy {
     /** 跨空间重叠相对容差：与前端 review.ts CROSS_ZONE_OVERLAP_TOLERANCE_* 保持一致。 */
     private static final double CROSS_ZONE_OVERLAP_TOLERANCE_RATIO = 0.01;
     private static final double CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2 = 0.01;
+    private static final double CROSS_ZONE_OVERLAP_EPSILON_MM2 = 1e-6;
 
     private OfficeCanvasReviewPolicy() {}
 
@@ -66,10 +67,11 @@ public final class OfficeCanvasReviewPolicy {
             if (!Double.isFinite(x) || !Double.isFinite(y)) throw new BusinessException("空间坐标无效");
             points.add(new double[] { x, y });
         }
+        double[] origin = points.get(0);
         for (int i = 0; i < points.size(); i++) {
             double[] a = points.get(i), b = points.get((i + 1) % points.size());
             if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.01) throw new BusinessException("空间存在退化边");
-            signedArea += a[0] * b[1] - b[0] * a[1];
+            signedArea += (a[0] - origin[0]) * (b[1] - origin[1]) - (b[0] - origin[0]) * (a[1] - origin[1]);
             for (int j = i + 2; j < points.size(); j++) {
                 if (i == 0 && j == points.size() - 1) continue;
                 double[] c = points.get(j), d = points.get((j + 1) % points.size());
@@ -106,7 +108,7 @@ public final class OfficeCanvasReviewPolicy {
             if (intersectionArea <= CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2) continue;
             double minArea = Math.min(selfArea, polygonArea(otherArea));
             double threshold = Math.max(CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2, minArea * CROSS_ZONE_OVERLAP_TOLERANCE_RATIO);
-            if (intersectionArea > threshold) {
+            if (intersectionArea > threshold + CROSS_ZONE_OVERLAP_EPSILON_MM2) {
                 String name = other.path("name").asText("").trim();
                 if (name.isBlank()) name = other.path("id").asText();
                 throw new BusinessException("与「" + name + "」边界重叠，请复核");

@@ -150,8 +150,8 @@ const interactionBlocker = computed(() => {
 function withCalibrationHint(blocker: string | null) {
   return blocker?.includes('待校准') ? blocker + '，请先用工具条「两点校准」确认图纸尺寸比例' : blocker
 }
-/** 生成空间模板只要求几何可排版；复核确认门禁只约束进入家具排版。 */
-const templateBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.layoutBlocker))
+/** 模板可以保留待修正的空间重叠；排版仍须通过复核门禁。 */
+const templateBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.templateGeometryBlocker))
 const advanceBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.layoutEntryBlocker))
 const displayedZones = computed(() => showAllSpaces.value ? zones.value : zones.value.slice(0, 6))
 /**
