@@ -466,6 +466,51 @@ try {
     return !!slot && /WG-1938 四脚访客椅/.test(slot.textContent || '')
   })
 
+  // 键盘无障碍：Tab 进入子项弹层、选中/Escape 关闭后焦点回到原卡片且不重开、Tab 离开最后一项跳到下一卡片。
+  await page.getByTestId('catalog-selection-slot-D1').focus()
+  await mixedSlot.focus()
+  await itemDetails.waitFor()
+  await page.keyboard.press('Tab')
+  await page.waitForTimeout(200)
+  assert.equal(await itemDetails.isVisible(), true, 'Tab 进入弹层后保持展开')
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'catalog-selection-item-C1', '首次 Tab 聚焦第一个子项')
+  await page.keyboard.press('Tab')
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'catalog-selection-item-C2', '再次 Tab 聚焦第二个子项')
+  await page.keyboard.press('Enter')
+  await itemDetails.waitFor({ state: 'detached' })
+  await page.waitForFunction(() => /本地访客椅/.test(document.querySelector('[data-testid="catalog-selection-slot-C1"]')?.textContent || ''))
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'catalog-selection-slot-C1', '回车选中子项后焦点回到原卡片')
+  await page.waitForTimeout(200)
+  assert.equal(await itemDetails.count(), 0, '回到原卡片后弹层不会立即重开')
+
+  await page.getByTestId('catalog-selection-slot-D1').focus()
+  await mixedSlot.focus()
+  await itemDetails.waitFor()
+  await page.keyboard.press('Tab')
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'catalog-selection-item-C1')
+  await page.keyboard.press('Escape')
+  await itemDetails.waitFor({ state: 'detached' })
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'catalog-selection-slot-C1', 'Escape 关闭弹层后焦点回到原卡片')
+  await page.waitForTimeout(200)
+  assert.equal(await itemDetails.count(), 0, 'Escape 关闭后弹层不会立即重开')
+
+  await page.getByTestId('catalog-selection-slot-D1').focus()
+  await mixedSlot.focus()
+  await itemDetails.waitFor()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await itemDetails.waitFor({ state: 'detached' })
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'catalog-selection-slot-D1', 'Tab 离开最后子项后跳到下一张卡片')
+
+  // 恢复展示 C1，供后续快照价格断言验证。
+  await mixedSlot.focus()
+  await itemDetails.waitFor()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
+  await itemDetails.waitFor({ state: 'detached' })
+  await page.waitForFunction(() => /WG-1938 四脚访客椅/.test(document.querySelector('[data-testid="catalog-selection-slot-C1"]')?.textContent || ''))
+
   // 仅扩展展示数据为 10 件，验证八行上限与列表滚动，不触发新的商品绑定。
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')

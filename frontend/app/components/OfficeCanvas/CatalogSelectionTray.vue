@@ -35,10 +35,14 @@ const emit = defineEmits<{
 
 const actionLabel = computed(() => props.mode === 'canvas' ? '去选品' : '返回产品选型')
 const trayRef = ref<HTMLElement | null>(null)
+const detailsRef = ref<HTMLElement | null>(null)
+const actionButtonRef = ref<HTMLButtonElement | null>(null)
+const slotButtonEls = new Map<string, HTMLButtonElement>()
 const detailsSlotKey = ref<string | null>(null)
 const detailsStyle = ref({ left: '12px', width: '360px' })
 const displayedItemIds = ref<Record<string, string>>({})
 let detailsCloseTimer: ReturnType<typeof setTimeout> | null = null
+let suppressFocusOpenKey: string | null = null
 const detailsSlot = computed(() => props.slots.find(slot =>
   slot.key === detailsSlotKey.value && slot.items.length > 1) || null)
 const hint = computed(() => props.mode === 'canvas'
@@ -82,8 +86,30 @@ function cancelSlotDetailsClose() {
   detailsCloseTimer = null
 }
 
+function setSlotButtonRef(key: string, el: Element | { $el?: unknown } | null) {
+  if (el instanceof HTMLButtonElement) slotButtonEls.set(key, el)
+  else slotButtonEls.delete(key)
+}
+
+function detailsItemButtons() {
+  return Array.from(detailsRef.value?.querySelectorAll<HTMLButtonElement>('button') ?? [])
+}
+
+function restoreSlotFocus(key: string | null) {
+  if (!key) return
+  const trigger = slotButtonEls.get(key)
+  if (!trigger) return
+  suppressFocusOpenKey = key
+  trigger.focus()
+}
+
 function openSlotDetails(slot: CatalogSelectionSlot, event: MouseEvent | FocusEvent) {
   if (slot.items.length < 2) return
+  if (event.type === 'focus' && suppressFocusOpenKey === slot.key) {
+    suppressFocusOpenKey = null
+    return
+  }
+  suppressFocusOpenKey = null
   cancelSlotDetailsClose()
   const tray = trayRef.value
   const trigger = event.currentTarget
@@ -97,9 +123,11 @@ function openSlotDetails(slot: CatalogSelectionSlot, event: MouseEvent | FocusEv
   detailsSlotKey.value = slot.key
 }
 
-function closeSlotDetails() {
+function closeSlotDetails(options?: { restoreFocus?: boolean }) {
+  const key = detailsSlotKey.value
   cancelSlotDetailsClose()
   detailsSlotKey.value = null
+  if (options?.restoreFocus && key) restoreSlotFocus(key)
 }
 
 function scheduleSlotDetailsClose(slot?: CatalogSelectionSlot) {
@@ -111,13 +139,81 @@ function scheduleSlotDetailsClose(slot?: CatalogSelectionSlot) {
   }, 150)
 }
 
+function onSlotBlur(slot: CatalogSelectionSlot, event: FocusEvent) {
+  if (event.relatedTarget instanceof Node && detailsRef.value?.contains(event.relatedTarget)) return
+  scheduleSlotDetailsClose(slot)
+}
+
+function onDetailsFocusOut(event: FocusEvent) {
+  if (event.relatedTarget instanceof Node && detailsRef.value?.contains(event.relatedTarget)) return
+  scheduleSlotDetailsClose()
+}
+
+function onSlotKeydown(slot: CatalogSelectionSlot, event: KeyboardEvent) {
+  if (detailsSlotKey.value !== slot.key) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeSlotDetails()
+    return
+  }
+  if ((event.key === 'Tab' && !event.shiftKey) || event.key === 'ArrowDown') {
+    const buttons = detailsItemButtons()
+    if (buttons.length > 0) {
+      event.preventDefault()
+      cancelSlotDetailsClose()
+      buttons[0]!.focus()
+    }
+  }
+}
+
+function onDetailsKeydown(event: KeyboardEvent) {
+  const slot = detailsSlot.value
+  if (!slot) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeSlotDetails({ restoreFocus: true })
+    return
+  }
+  const buttons = detailsItemButtons()
+  const currentIndex = buttons.indexOf(document.activeElement as HTMLButtonElement)
+  if (event.key === 'ArrowDown') {
+    if (!buttons.length) return
+    event.preventDefault()
+    buttons[(currentIndex + 1) % buttons.length]!.focus()
+    return
+  }
+  if (event.key === 'ArrowUp') {
+    if (!buttons.length) return
+    event.preventDefault()
+    buttons[(currentIndex - 1 + buttons.length) % buttons.length]!.focus()
+    return
+  }
+  if (event.key === 'Tab') {
+    if (event.shiftKey && currentIndex <= 0) {
+      event.preventDefault()
+      closeSlotDetails({ restoreFocus: true })
+      return
+    }
+    if (!event.shiftKey && (currentIndex === -1 || currentIndex >= buttons.length - 1)) {
+      event.preventDefault()
+      const slotIndex = props.slots.findIndex(s => s.key === slot.key)
+      closeSlotDetails()
+      const nextSlot = slotIndex >= 0 ? props.slots[slotIndex + 1] : undefined
+      const nextButton = nextSlot ? slotButtonEls.get(nextSlot.key) : undefined
+      if (nextButton) nextButton.focus()
+      else if (actionButtonRef.value && !actionButtonRef.value.disabled) actionButtonRef.value.focus()
+      else restoreSlotFocus(slot.key)
+    }
+  }
+}
+
 function selectDisplayedItem(slot: CatalogSelectionSlot, index: number) {
   const item = slot.items[index]
   if (!item) return
   // 画布模式点击子项即选中画布上该件家具；商品库模式切换卡片展示的子项。
   if (props.mode === 'canvas') emit('selectItem', slot, item)
   else displayedItemIds.value = { ...displayedItemIds.value, [slot.key]: item.id }
-  closeSlotDetails()
+  closeSlotDetails({ restoreFocus: true })
 }
 
 onBeforeUnmount(cancelSlotDetailsClose)
@@ -149,9 +245,11 @@ function onDoubleClick(slot: CatalogSelectionSlot) {
         <p v-else-if="error" role="alert" class="py-6 text-xs text-red-700">{{ error }}</p>
         <p v-else-if="!slots.length" class="py-6 text-xs text-muted">当前空间还没有家具位置，请先回到产品选型排版。</p>
         <template v-else>
-          <button v-for="slot in slots" :key="slot.key" type="button"
+          <button v-for="slot in slots" :key="slot.key" :ref="el => setSlotButtonRef(slot.key, el)" type="button"
             :data-testid="slotTestIdPrefix + slot.items[0]?.id"
             :aria-pressed="slot.key === activeKey" :aria-label="slotAriaLabel(slot)"
+            :aria-expanded="slot.items.length > 1 ? detailsSlot?.key === slot.key : undefined"
+            :aria-controls="detailsSlot?.key === slot.key ? 'catalog-selection-item-details' : undefined"
             class="relative flex w-[188px] flex-none items-center gap-2.5 border p-2.5 text-left transition"
             :class="slot.key === activeKey
               ? 'border-bronze bg-[#fbf7f2] ring-1 ring-bronze'
@@ -162,8 +260,8 @@ function onDoubleClick(slot: CatalogSelectionSlot) {
             @mouseenter="openSlotDetails(slot, $event)"
             @mouseleave="scheduleSlotDetailsClose(slot)"
             @focus="openSlotDetails(slot, $event)"
-            @blur="scheduleSlotDetailsClose(slot)"
-            @keydown.escape="closeSlotDetails">
+            @blur="onSlotBlur(slot, $event)"
+            @keydown="onSlotKeydown(slot, $event)">
             <span class="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-bronze px-1 text-[9px] font-bold text-white">
               {{ slot.items.length }}
             </span>
@@ -187,7 +285,7 @@ function onDoubleClick(slot: CatalogSelectionSlot) {
       </div>
       <div class="flex w-[120px] flex-none flex-col justify-center gap-1.5 border-l border-line pl-3">
         <p class="text-[10px] leading-4 text-muted">{{ summary }}</p>
-        <button type="button" class="bg-bronze px-3 py-2 text-xs font-semibold text-white transition hover:bg-bronze-dark disabled:cursor-not-allowed disabled:opacity-45"
+        <button ref="actionButtonRef" type="button" class="bg-bronze px-3 py-2 text-xs font-semibold text-white transition hover:bg-bronze-dark disabled:cursor-not-allowed disabled:opacity-45"
           :disabled="actionDisabled" :title="actionDisabled ? actionHint : undefined"
           data-testid="catalog-selection-action" @click="emit('action')">{{ actionLabel }}</button>
         <div v-if="mode === 'canvas' && $slots.actions" class="mt-0.5">
@@ -195,7 +293,7 @@ function onDoubleClick(slot: CatalogSelectionSlot) {
         </div>
       </div>
     </div>
-    <div v-if="detailsSlot" id="catalog-selection-item-details" role="group"
+    <div v-if="detailsSlot" id="catalog-selection-item-details" ref="detailsRef" role="group"
       :aria-label="`${detailsSlot.label}子项选品`"
       :data-testid="`catalog-selection-items-${detailsSlot.items[0]?.id}`"
       class="catalog-selection-details absolute bottom-full z-40 mb-2 overflow-hidden border border-[#d7cabd] bg-white"
@@ -203,8 +301,8 @@ function onDoubleClick(slot: CatalogSelectionSlot) {
       @mouseenter="cancelSlotDetailsClose"
       @mouseleave="scheduleSlotDetailsClose()"
       @focusin="cancelSlotDetailsClose"
-      @focusout="scheduleSlotDetailsClose()"
-      @keydown.escape="closeSlotDetails">
+      @focusout="onDetailsFocusOut"
+      @keydown="onDetailsKeydown">
       <p class="border-b border-line px-3 py-2 text-[11px] font-semibold text-ink">
         {{ detailsSlot.label }} · {{ detailsSlot.items.length }} 个子项
       </p>
