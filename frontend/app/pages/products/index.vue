@@ -42,8 +42,9 @@ const search = ref('')
 const submittedSearch = ref('')
 const descriptionMode = ref(false)
 const description = ref('')
+type CatalogSmartSearchState = { searchId: string, label: string, keywordOnly: boolean, scope: 'shared' | 'local' }
 const smartSource = ref<'shared' | 'local'>('shared')
-const smartSearch = ref<{ searchId: string, label: string, keywordOnly: boolean, scope: 'shared' | 'local' } | null>(null)
+const smartSearch = ref<CatalogSmartSearchState | null>(null)
 const smartPending = ref(false)
 const smartError = ref('')
 const referenceInput = ref<HTMLInputElement | null>(null)
@@ -83,6 +84,8 @@ interface CatalogListCache {
   catalogFacets: CatalogBrowseFacets | null
   catalogStatus: { workspaceEnabled: boolean, dealer: boolean, effectiveVisible: boolean } | null
   catalogStatusReady: boolean
+  smartSource: 'shared' | 'local'
+  smartSearch: CatalogSmartSearchState | null
 }
 const listCache = useState<Record<string, CatalogListCache | null>>('office-catalog-list-cache', () => ({}))
 const selectionCache = useState<Record<string, CatalogListCache | null>>('office-catalog-selection-cache', () => ({}))
@@ -118,6 +121,8 @@ function saveCatalogCache() {
     catalogFacets: catalogFacets.value ?? cache[key]?.catalogFacets ?? null,
     catalogStatus: catalogStatus.value ?? cache[key]?.catalogStatus ?? null,
     catalogStatusReady: catalogStatusReady.value,
+    smartSource: smartSource.value,
+    smartSearch: smartSearch.value ? { ...smartSearch.value } : null,
   }
 }
 
@@ -143,8 +148,13 @@ function restoreCatalogCache() {
   catalogFacets.value = cached.catalogFacets
   catalogStatus.value = cached.catalogStatus
   catalogStatusReady.value = cached.catalogStatusReady
+  smartSource.value = cached.smartSource ?? 'shared'
+  smartSearch.value = cached.smartSearch ? { ...cached.smartSearch } : null
+  smartPending.value = false
+  smartError.value = ''
   isLoading.value = false
-  listError.value = null
+  // 恢复时保留上次的“公共库不可用”提示，不能把错误态显示成空结果。
+  listError.value = cached.sharedUnavailable && !cached.localTotal ? '公共库暂时无法加载' : null
   nextTick(() => { restoringCatalog = false })
 }
 const removingFavoriteProduct = ref<ImportedProduct | null>(null)
@@ -203,6 +213,7 @@ const localOnly = computed(() => catalogStatus.value?.effectiveVisible === false
 const smartScope = computed(() => localOnly.value ? 'local' : smartSource.value)
 const savingCatalogStatus = ref(false)
 let statusRequest = 0
+let refreshStatusRequest = 0
 const statsAvailable = computed(() => !isLoading.value && !listError.value)
 const advancedCount = computed(() => countProductFilters(appliedFilters.value))
 const activeFilterChips = computed(() => FILTER_KEYS.flatMap(key => {
@@ -232,7 +243,8 @@ function applySelectionFilters(requested = selectionCategory.value, fallbackLabe
       search.value = selectionSearch.value
       submittedSearch.value = selectionSearch.value
     }
-    clearSmartSearch()
+    // 不在这里清智能搜款：槽位/URL 驱动的分类重算可能在详情页返回后触发，
+    // 清掉会让已恢复的搜款结果失去说明和退出入口。用户切槽位时另行显式清空。
   }
   selectionCategoryFallback.value = requested && !option ? fallbackLabel : ''
 }
@@ -428,7 +440,7 @@ watch(search, (value) => {
 watch(advancedCount, () => { if (advancedCount.value > 0) resetSuggestions() })
 watch(descriptionMode, value => { if (value) resetSuggestions() })
 watch([category, color], () => closeSuggestions())
-watch(smartScope, () => { clearSmartSearch() }, { flush: 'sync' })
+watch(smartScope, () => { if (!restoringCatalog) clearSmartSearch() }, { flush: 'sync' })
 watch(currentPage, value => {
   pageInput.value = value
   closeSuggestions()
@@ -456,16 +468,21 @@ watch(localOnly, () => {
   currentPage.value = 1
 }, { flush: 'sync' })
 watch(storageScope, () => { void loadCatalogContext() })
-onBeforeUnmount(() => { listRequest++; facetRequest++; statusRequest++; smartRequest++ })
+onBeforeUnmount(() => { listRequest++; facetRequest++; statusRequest++; refreshStatusRequest++; smartRequest++ })
 
-async function loadProducts() {
+/** silent：恢复缓存后的后台回源，保留当前画面，不进入加载态，失败也不覆盖缓存。 */
+async function loadProducts(options: { silent?: boolean } = {}) {
   if (restoringCatalog || !catalogStatusReady.value) return
+  const silent = options.silent === true
+  if (silent && isLoading.value) return
   const request = ++listRequest
   const filters = pendingFilters ?? appliedFilters.value
   const isCandidate = pendingFilters !== null
   pendingFilters = null
-  isLoading.value = true
-  if (!isCandidate) listError.value = null
+  if (!silent) {
+    isLoading.value = true
+    if (!isCandidate) listError.value = null
+  }
   try {
     const result = await api.browseProductCatalog({
       page: currentPage.value, size: pageSize.value, search: effectiveKeyword.value, searchId: searchId.value,
@@ -482,15 +499,16 @@ async function loadProducts() {
     sharedUnavailable.value = result.sharedUnavailable
     if (result.localTotal) loadLocalCategoryLabels()
     if (result.sharedUnavailable && !result.localTotal) listError.value = '公共库暂时无法加载'
+    else if (silent) listError.value = null
     if (currentPage.value > pageCount.value) currentPage.value = pageCount.value
     saveCatalogCache()
   } catch (error) {
-    if (request !== listRequest) return
+    if (request !== listRequest || silent) return
     const message = error instanceof Error ? error.message : '商品列表请求失败'
     if (isCandidate) advancedError.value = message
     else listError.value = message
   } finally {
-    if (request === listRequest) isLoading.value = false
+    if (!silent && request === listRequest) isLoading.value = false
   }
 }
 
@@ -557,15 +575,18 @@ function currentFacetKey() {
   return JSON.stringify([storageScope.value, localOnly.value, effectiveKeyword.value])
 }
 
-async function loadFacets(force: boolean | Event = false) {
+async function loadFacets(force: boolean | Event = false, silent = false) {
   if (restoringCatalog || !catalogStatusReady.value) return
+  if (silent && facetLoading.value) return
   const key = currentFacetKey()
   if (force !== true && (facetLoading.value && loadingFacetKey === key
     || loadedFacetKey === key && catalogFacets.value && !catalogFacets.value.sharedUnavailable)) return
   const request = ++facetRequest
-  loadingFacetKey = key
-  facetLoading.value = true
-  facetError.value = ''
+  if (!silent) {
+    loadingFacetKey = key
+    facetLoading.value = true
+    facetError.value = ''
+  }
   try {
     const facets = await api.browseProductFacets({ search: effectiveKeyword.value })
     if (request === facetRequest && key === currentFacetKey()) {
@@ -573,12 +594,11 @@ async function loadFacets(force: boolean | Event = false) {
       loadedFacetKey = key
       if (facets.sharedUnavailable) facetError.value = '公共库的分类和颜色暂时无法加载。'
       if (facets.localCategories.length) loadLocalCategoryLabels()
-      saveCatalogCache()
     }
   } catch {
-    if (request === facetRequest && key === currentFacetKey()) facetError.value = '分类和颜色暂时无法加载，请重试。'
+    if (!silent && request === facetRequest && key === currentFacetKey()) facetError.value = '分类和颜色暂时无法加载，请重试。'
   } finally {
-    if (request === facetRequest) {
+    if (!silent && request === facetRequest) {
       facetLoading.value = false
       loadingFacetKey = null
     }
@@ -606,6 +626,7 @@ function refreshCatalog() {
 
 async function loadCatalogContext() {
   const request = ++statusRequest
+  refreshStatusRequest++
   listRequest++
   catalogStatusReady.value = false
   catalogStatus.value = null
@@ -625,10 +646,29 @@ async function loadCatalogContext() {
   }
 }
 
+/** 缓存恢复后只刷新开关状态，不清空当前筛选、分页和智能搜款上下文。 */
+async function refreshCatalogStatus() {
+  const request = ++refreshStatusRequest
+  try {
+    const current = await api.getSharedCatalogStatus()
+    if (request === refreshStatusRequest) catalogStatus.value = current
+  } catch {
+    // 静默回源失败时沿用缓存状态，下次正常加载会重新获取。
+  }
+}
+
+/** 先展示缓存，再在后台回源，让新增商品和工作区开关变化能反映到列表。 */
+function revalidateCatalog() {
+  void refreshCatalogStatus()
+  void loadProducts({ silent: true })
+  void loadFacets(true, true)
+}
+
 async function toggleWorkspaceSharedCatalog() {
   const current = catalogStatus.value
   if (!current?.dealer || savingCatalogStatus.value) return
   const request = statusRequest
+  refreshStatusRequest++
 
   savingCatalogStatus.value = true
   actionError.value = null
@@ -814,8 +854,13 @@ function projectFavoriteSaved(payload: { rspuId: string, projectId: string, sele
 }
 
 onMounted(() => {
-  if (activeCache()[activeCacheKey()]) restoreCatalogCache()
-  else void loadCatalogContext()
+  if (!activeCache()[activeCacheKey()]) {
+    void loadCatalogContext()
+    return
+  }
+  restoreCatalogCache()
+  // 等 restoringCatalog 释放后再回源，避免请求把恢复中的筛选条件当成用户操作。
+  nextTick(() => { void revalidateCatalog() })
 })
 </script>
 
