@@ -4,6 +4,7 @@ import type { RouteLocationRaw } from 'vue-router'
 defineProps<{
   name?: string | null
   backTo: RouteLocationRaw
+  backLabel?: string
   images: { id: string, url: string, primary: boolean }[]
   loading: boolean
   error?: string | null
@@ -18,7 +19,7 @@ defineEmits<{ retry: [] }>()
       <header class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-4 sm:pb-5">
         <div class="min-w-0">
           <NuxtLink :to="backTo" class="mb-3 inline-flex items-center gap-1.5 py-1 text-sm font-medium text-muted hover:text-accent-ink">
-            <AppIcon name="arrowLeft" size="4" aria-hidden="true" />返回商品库
+            <AppIcon name="arrowLeft" size="4" aria-hidden="true" />{{ backLabel || '返回商品库' }}
           </NuxtLink>
           <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
             <h1 class="min-w-0 break-words text-2xl font-bold leading-tight tracking-tight text-ink sm:text-[32px]">

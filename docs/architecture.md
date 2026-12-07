@@ -127,7 +127,7 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 首期矩形修改宽深默认固定局部左下角并显示锚点，用户可以切换；沿矩形局部轴更新对应顶点。
 异形空间首期以顶点/边界和选中边长度编辑为主；整体轴向缩放须显式预览，禁止简单替换成矩形。
 稳定顶点 ID 与持久局部轴防止重排顶点后宽深互换；边长自由/正交局部模式按几何附件明确固定点和传播顶点。
-已知邻接/重叠疑点提示需复核；不自动移动邻室。按用户最新要求（2026-11-06），全部空间完成复核确认才能进入家具排版；重叠等疑点经人工判断后允许确认，确认后提示保留不拦截。
+邻接关系不自动移动邻室。全部空间完成复核确认才能进入家具排版；自 2026-12-02 起，跨空间重叠超过 max(0.01 mm², 较小空间面积 × 1%) 时阻断复核与排版，旧确认凭据同样重验。
 面积等派生值由几何推导，不能分别维护一套人工面积与一套未更新的几何并都声称为当前值。
 
 ## 4. 空间契约要点
@@ -178,6 +178,10 @@ Office 本地商品、规格和图片表沿用 RSDP 的款式与变体模型及�
 
 Office 私有商品图片使用本库的 `office_product_image_embedding`。保存后的图片由后台自动编码进入 pgvector，检索只在当前工作区查找有效商品和图片。私有查询 ID 绑定用户及工作区，支持公共库关闭后的搜款。模型、部署及验证见 [CAT-015](tasks/CAT-015-office-local-product-vectors.md)。
 
+`/api/v1/office/admin/local-products` 提供商品管理的只读接口。列表、详情、图片和 Excel 批次均校验系统管理员会话和显式选择的工作区。批次详情读取 `office_product_outbox` 的投递状态和审核单回执号；已接收表示 RSDP 收到数据，逐商品审核结论在 RSDP 查看。见 [INTEG-003](tasks/INTEG-003-office-product-review.md#office-系统管理员查看本地商品)。
+
+统一商品库 `/api/v1/products/browse` 从会话确定本地读取范围。系统管理员可读各工作区，工作区账号仅查询本区。系统管理员的公共同款覆盖集合合并已启用的工作区确认关联，工作区账号使用本区确认关联。同款排除在分页和计数前执行，仍沿用本地商品详情和图片接口的服务端授权。见 [CAT-016](tasks/CAT-016-local-overlap-and-quotation.md#系统管理员的统一商品库)。
+
 排版选品按当前会话工作区读取本地有效规格，商品引用沿用 `OFFICE-LOCAL-<productId>`，选品使用带同一前缀的规格引用。授权公共目录继续按现有开关读取。本地参考价用于方案参考金额，缺价可保存方案草稿。详见 [RECOMMEND-005](tasks/RECOMMEND-005-local-product-selection.md)。
 
 本地商品列表的 `search` 按名称和厂内型号匹配，分页行返回主图 ID，图片内容由单独的图片接口读取。列表、详情和图片继续按工作区隔离。列表和详情响应中的 `canWrite` 供界面显示录入和编辑操作，保存按当前服务端权限独立核验。同一工作区的普通商品库浏览另走 [CAT-017](tasks/CAT-017-office-local-keyword-search.md) 的规范化与 trigram 入口；本地管理列表保持这里的原始连续包含语义。
@@ -221,6 +225,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 本轮模块尺寸推荐直接使用 `OfficeProductDto.widthMm/depthMm/heightMm` 的精确数值，旧厘米字段仅兼容显示。服务端读取已保存且全部家具已确认的指定空间/模块，分别比较旋转后的宽深，按两轴最小占比分档；查询及选择都核验当前修订以及商品和变体的在售状态。选择以现有 `office_canvas` JSON 记录 `productSelection`（真实 SKU/商品、尺寸、旋转、价格与清单行），同规格批量选择不改预留几何；工作区事务 advisory lock 与同事务清单/画布写入；锁替换和资料表清理见 [WORKSPACE-001](tasks/WORKSPACE-001-remove-project-info.md)。接口与验证边界见 [RECOMMEND-002](tasks/RECOMMEND-002-module-size-matching.md)。
 
+公共商品选品按 `rspuId` 与完整规格 ID 从当前授权目录实时核验，允许绑定推荐列表外的合格商品。旧请求仅提交规格 ID 时先在可见目录定位主档，随后仍执行同款覆盖、在售状态、尺寸、品类、售价及画布版本校验。详见 [CAT-013](tasks/CAT-013-catalog-selection-tray.md#2026-12-07-pr-63-公共商品自由选品)。
+
 款式排序先按当前已确认排版核验品类、尺寸和商品权限。获得的款式引用分别在工作区私有索引和 RSDP 目录索引中评分，文字和参考图分别比较同模型的余弦距离后融合全局名次。目录资料明确匹配偏好卡的规格优先。缺少向量或排序服务不可用时仍保留合格候选。服务端在返回前再次核验画布修订及空间方案，应用时复核规格和参考价。本地选品使用命名空间化的款式与规格引用，清单、方案及渲染按访问权限读取。详见 [RECOMMEND-004](tasks/RECOMMEND-004-style-preference-ranking.md)。
 
 品类匹配从已保存家具图例或旧实例名称推导需求。网关保留主库 `categoryPath` 及规格名，目录同步时为分类和名称都模糊的商品补读详情中的 `sixDimTags`。尺寸适配后按品类证据和宽深贴合度计算 `relevanceScore`，`matchReason` 返回依据，旧 `fitRatio` 和 `tier` 继续表示尺寸。推荐和应用共用匹配逻辑，无品类相关性或有明显冲突的商品不会进入候选。
@@ -244,6 +250,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 2026-10-29 座椅侧净空与椅子活动区改为复核提醒：默认 560mm 和 `seatClearanceMm` 均为项目策略值，不是建筑规范硬条件，不再阻止排版确认或保存。`confirmedLayoutProblem` 与 Java 校验继续拦截实际越界、重叠、禁放区、通道、无效几何和目标人数不足；`confirmedLayoutWarning` 仅在推荐区域提示现场复核，自动布局与手动排版共用同一口径。
 
 2026-10-22 通道（LAYOUT-021）：`layoutPreferences.channels` 保存横/纵向通道（世界毫米位置与宽度，可选 `clearanceMm` 两侧净距，禁放带按 宽度+2×净距 处理），随画布 JSON 持久化与撤销；通道（含净距）经 `clampChannelsToZone` 钳制在空间包围盒内，拖动预览/提交、面板输入与渲染矩形均不越界。课桌式网格排版按通道切段分列/分排（切段始终按未裁剪禁放带全轴切分，桌列不跨通道线），纵向通道可「仅从二排起」保持首排完整（首排深度以 `layoutSettings.firstBlockDepthMm` 随实例保存供确认豁免）；沿边/中央通道/会议/职员样式排布把通道作硬阻挡并入避障。禁放带再按房间多边形裁剪（LAYOUT-027，`clipRectToRingRects` 扫描线分段，矩形空间输出与包围盒钳制完全一致；凹形空间一条通道可输出多段矩形，渲染/压占校验/避障用裁剪后分段）；`startMm`/`endMm` 端点留断收窄走向跨度（LAYOUT-028，缺省贯通，与「仅从二排起」按交集叠加），旧数据无此字段按贯通处理；画布走向交互（LAYOUT-040）：条带拖动同时响应垂直分量（改位置）与走向分量（`shiftChannelTravel` 整体平移起止窗口，贯通通道走向钳制为 0 不响应），选中后走向两端出现端点拖柄（`clampChannelTravelEndpoint` 单端改 startMm/endMm、保持 起<止、拖回边界恢复该端贯通），走向分量不参与吸附（位置分量吸附语义不变）；确认校验家具（旋转占地）不得压占通道——服务端核验等价于裁剪后语义（被确认家具必须先完整落在轮廓内），仅端点留断同步进服务端 band 计算；通道与入口的衔接/截断校验为提示级（LAYOUT-029 `channelEgressHints`：入口代理=人工标注的门洞净空，识别层不产出门数据，未标注只提示未核验；后端不接入，无 warnings 通道）；通道增删改与画布拖动经 `updateZoneChannels` 使本空间排版确认与已提交方案失效，不影响其他空间。通道宽度与净距数值为可调整策略，不声称符合建筑规范；弧形布局斜向通道与服务端通畅性核验待后续，见 [LAYOUT-021](tasks/LAYOUT-021-canvas-aisle-channels.md)、[LAYOUT-027](tasks/LAYOUT-027-channel-polygon-clipping.md)、[LAYOUT-028](tasks/LAYOUT-028-channel-endpoint-breaks.md)、[LAYOUT-040](tasks/LAYOUT-040-channel-travel-drag.md)。
+
+2026-12-02 通道复制与连续放置（LAYOUT-051）：当前空间可将已有通道复制为 session-only 快照，列表/属性卡「复制并放置」或 Ctrl/Cmd+左键点击通道条带直接进入跟随指针的连续放置，Ctrl/Cmd+V 可从设置面板或其他工具根据快照启动放置（不提供 Ctrl+C 通道复制快捷键）；底部「再次粘贴」复用快照。通道列表默认收起且同时最多展开一条，浮动编辑卡钳制在顶部悬浮提示之下，避免遮挡画布与按钮。宽度、净距、端点及「仅从二排起」保持，提交生成新 ID 并统一走 updateZoneChannels 撤销/持久化/排版失效路径。Esc、右键或顶部按钮只取消放置且保留已提交通道；复制快照和幽灵预览不持久化。有限通道复制保留走向长度，边界与多边形裁剪沿用既有规则；完全重合不重复提交。详见 [LAYOUT-051](tasks/LAYOUT-051-channel-copy-placement.md)。
 
 2026-10-26 椅背对背通行净宽（LAYOUT-038）：配对排布椅背相对间隔净宽 = 2×拉椅预留 + `CHAIR_BACK_PASSAGE_MM`（500mm，策略值）；`planOfficeFurniture` 对 faceToFace 组内间隔与 backToBack 组间排距自动加宽（`rowAisleMm`），放不下自然减排；样式参考排布（adaptive 预设）间距按素材固定不加宽、低于净宽只提示（035 黄级 `chair-back-gap`）；课桌式全同向与 centerAisle 不适用；确认校验与后端不纳入。见 [LAYOUT-038](tasks/LAYOUT-038-chair-back-passage.md)。
 
@@ -295,12 +303,14 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 - 保存几何变更时更新修订与派生值，并使受影响确认/布局/推荐/渲染状态失效。
 - 缩放和平移属于视图，不更新几何版本。
 - 原子化保存相关几何、版本与失效状态；版本冲突明确反馈，不能静默覆盖其他版本。
-- 进入家具排版实行复核确认门禁（2026-11-06，FLOW-004）：canEnterLayout / 后端 requireLayoutReady 核验可靠单位、ID 和可计算轮廓之外，前端 layoutEntryBlocker 与服务端 saveCanvas 进入转换还要求全部空间持有有效 reviewConfirmation（CONFIRMED）；识别候选/边界重叠允许人工确认，确认后提示保留不拦截。核对页提供「一键复核」批量确认。详见 [FLOW-004](tasks/FLOW-004-review-gate-and-batch-confirm.md)；[FLOW-002](tasks/FLOW-002-advisory-space-review.md) 的提示口径已被取代，其未知比例/无效轮廓拦截结论保留。
+- 进入家具排版实行复核确认门禁（2026-11-06，FLOW-004）：canEnterLayout / 后端 requireLayoutReady 核验可靠单位、ID 和可计算轮廓之外，前端 layoutEntryBlocker 与服务端 saveCanvas 进入转换还要求全部空间持有有效 reviewConfirmation（CONFIRMED）；识别候选保留来源提示；超容差边界重叠阻断复核与排版，旧凭据不能豁免。核对页提供「一键复核」批量确认。详见 [FLOW-004](tasks/FLOW-004-review-gate-and-batch-confirm.md)；[FLOW-002](tasks/FLOW-002-advisory-space-review.md) 的提示口径已被取代，其未知比例/无效轮廓拦截结论保留。
 - 草稿可包含待解决问题，确认快照必须通过阶段校验；后端不能只信任前端按钮是否禁用。
 
 2026-10-29 office_canvas 空间复核确认（SPACE_REVIEW，FLOW-001）：`POST /api/v1/office/floors/{floorId}/spaces/{spaceId}/review-confirm` 以严格 `baseCanvasRevision`（须等于服务端当前修订）+ 项目成员访问 + 空间几何有效（`OfficeCanvasReviewPolicy.requireZoneValid`：毫米单位、≥3 顶点、无退化边/自交、正面积）为前置，由服务端在空间对象写入 `reviewConfirmation` 凭据（`status=CONFIRMED`、`confirmedCanvasRevision`、`confirmedByUserId`、`confirmedAt`）并追加新画布修订；几何未变的重复确认幂等返回、不增修订。确认时服务端保存几何白名单快照（`id/zoneType/reviewUnit/mmPerSourceUnit/actualWidthMm/actualDepthMm/polygon/x/y/w/h/obstacles`，名称/备注/颜色不影响确认）；此后每次 `saveCanvas` 由服务端重建凭据——无服务端记录的一律剥离（客户端不能伪造确认状态）、白名单几何变化转 `STALE`、改回与快照一致恢复 `CONFIRMED`（数字按数值等价比较）。该确认独立于排版确认与方案确认；普通 `saveCanvas` 仍按客户端递增修订，全量保存的严格版本锁留待后续评估。见 [FLOW-001](tasks/FLOW-001-spatial-confirmation.md)。
 
-2026-11-06 起该确认从可选项转为进入家具排版的门禁（FLOW-004）：新增 `POST /api/v1/office/floors/{floorId}/spaces/review-confirm-all` 一键复核全部空间（同一事务逐签、已确认幂等跳过、不满足确认条件的空间逐个返回原因、有新增确认才追加一个修订）；服务端在 `saveCanvas` 的「总览 → 排版」进入转换上强制 `requireSpacesReviewConfirmed`（凭据先经服务端维护再判定，伪造无效），排版模式内的继续保存不受阻，读取已存排版稿时凭据失效降级回总览；前端 `layoutEntryBlocker` 统一约束页脚按钮、URL 直达、刷新恢复与 store 入口。核对页空间徽标统一为单一口径：需修正（几何/比例问题）/ 可用（已确认）/ 复核失效（STALE）/ 待复核；重叠与继承修正等提示降级为卡片提示行。见 [FLOW-004](tasks/FLOW-004-review-gate-and-batch-confirm.md)。
+2026-11-06 起该确认从可选项转为进入家具排版的门禁（FLOW-004）：新增 `POST /api/v1/office/floors/{floorId}/spaces/review-confirm-all` 一键复核全部空间（同一事务逐签、已确认幂等跳过、不满足确认条件的空间逐个返回原因、有新增确认才追加一个修订）；服务端在 `saveCanvas` 的「总览 → 排版」进入转换上强制 `requireSpacesReviewConfirmed`（凭据先经服务端维护再判定，伪造无效），排版模式内的继续保存不受阻，读取已存排版稿时凭据失效降级回总览；前端 `layoutEntryBlocker` 统一约束页脚按钮、URL 直达、刷新恢复与 store 入口。核对页空间徽标统一为单一口径：需修正（几何/比例问题）/ 可用（已确认）/ 复核失效（STALE）/ 待复核；超容差重叠显示「需修正」并计入待复核；继承修正等来源信息保留为提示行。见 [FLOW-004](tasks/FLOW-004-review-gate-and-batch-confirm.md)。
+
+2026-12-07 PR #60 修复：`requireSpacesReviewConfirmed` 在排版进入、方案确认等阶段入口重新核验当前楼层重叠关系。画布读取将重叠的旧 CONFIRMED 凭据投影为 STALE，读取不落库；正常保存和批量复核将该失效随画布修订落盘。批量复核先校验再判断幂等；仅有凭据失效时也新增一次修订，重复失败不增加修订。未移动的邻室同样失效，空间几何和来源快照保留；草稿编辑继续允许暂存待修正几何。前端待复核统计同时检查几何，使旧凭据不会隐藏一键复核入口。详见 [FLOW-004](tasks/FLOW-004-review-gate-and-batch-confirm.md#2026-12-07-pr-60-合并与旧凭据重验)。
 
 ## 7. 当前迁移重点
 
@@ -315,6 +325,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 2026-11-03 3D 键盘移动：`WhiteModelPreview` 在 Viewer DOM 范围内响应方向键，不注册全局移动监听；相机右向量投影到设计平面，经 `furniture3d/keyboard.ts` 换算为毫米位移（默认 10、Shift 100、Alt 1；坐标精度 0.01mm）。使用已有 `moveFurnitureGroup` 校验/撤销快照/同空间确认失效与保存链路，Ctrl/⌘+Z 调用 store.undo；只读、编辑控件、商品弹窗与拖动期间不响应。几何、商品引用与旋转含义不变，关闭 Viewer 后无残留移动响应。见 [RENDER-004](tasks/RENDER-004-3d-furniture-interaction.md)。
 2026-11-03 门洞立体效果：3D 从 `DOOR_CLEARANCE` 扇形的铰链与两条径向边匹配有限墙段，两端距墙不超过示意墙厚 120mm 时派生落地门洞、门框与开启 90° 的门扇，门宽和开启侧沿用标注；不自动改写原净空扇形。远离墙面的净空区仍作为地面标注展示，不推断实体门。门高 2100mm 为渲染估计（悬停标明）；墙体统一 2800mm。`wallGeometry.ts` 复用已有 polygon-clipping，对墙立面扣除门窗矩形，再按外环/孔洞拉伸，兼容落地边界和交叠开口；不新增持久化字段或修改避障/确认规则，见 [RENDER-004](tasks/RENDER-004-3d-furniture-interaction.md)。
 空间核对的自由变换以设计顶点为输入，八点框只提供变换控制，不替换凹多边形。平移、缩放和单边推拉经 `contourTransform` 计算，同一 `updateZonePolygon` 校验及保存；拖动预览与抬起提交分开，视图缩放仅更新相机，见 [GEOM-007](tasks/GEOM-007-free-contour-transform.md)。
+
+轮廓顶点拖动以同一轮廓的其他顶点及原坐标作为横纵对齐参考；吸附距离为 8 个屏幕像素，按当前相机缩放换算到场景坐标，与业务几何校验的毫米容差分开。单击不改几何，删除顶点至少保留三个点并复用轮廓有效性校验；手柄置于空间填色与尺寸标注上层。保存、取消、撤销及下游确认失效沿用原流程。
 兼容数据仍通过 `ZoneObject` 的可选 `reviewUnit/sourceAnalysisId/sourceYAxis/sourcePolygon/mmPerSourceUnit/evidenceKind` 和 Office Canvas JSON 保存。图像坐标 Y 向下；CAD 原始范围 Y 向上，导入时把设计副本转为 Y 向下并记录 sourceYAxis，原始 FloorPlan 不改方向。渲染适配到 WORLD_MM 时统一翻转 Y。
 当前单位模块共享 `manualFurniture` 可见目录与 `ManualFurnitureGlyph`；新实例使用 `furnitureTemplateId` 记录家具图例，`productId` 保留兼容字段，未绑定商品时为空串。模块规格及实例宽深采用毫米，沿边旋转的占地与物件实际宽深分别处理；旧商品绑定实例只做显示适配，不重写保存数据。
 自定义模块为 `CustomOfficeModule`，独立 UMOD ID 与共享 `glyphTemplateId` 分开；目录存于当前浏览器 `customModules` 配置，界面明确本机范围，未新增团队共享服务。已摆实例携带不可变 `moduleSnapshot`，使用既有画布 JSON 保存，即使目录被编辑、移除或另一个浏览器没有本机目录，也按原快照渲染。逐件放置状态不持久化，位置使用画布世界坐标逆变换，按完整旋转外包占地校验实际轮廓、离墙和与已有家具间距；成功仅追加当前空间实例，使该空间排版确认失效，不替换其他家具。选中删除与快捷键使用同一可见对象检查和 store 删除路径；删除家具后只取消该空间剩余家具的排版确认，保留其他空间及目录，沿用画布撤销/持久化。目录删除提供独立的最近一次恢复入口，不混入画布几何撤销。

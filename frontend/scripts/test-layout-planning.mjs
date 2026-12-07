@@ -27,7 +27,7 @@ const { furnitureById } = await import(await load(new URL('../app/utils/manualFu
 const { rectangleObstacle, zoneLayoutExclusions, migrateLegacyDoorClearances, migrateLayoutExclusions, moveObstacle, reshapeObstacle, snapObstacleToZone } = await import(await load(new URL('../app/utils/spatial/obstacles.ts', import.meta.url)))
 const { rectOverlapsBlocker } = await import(await load(new URL('../app/utils/layoutConstraints.ts', import.meta.url)))
 const { zoneMeasurements, reviewScene, zoneLayoutProblem } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
-const { captureSpaceTemplate, zonesFromTemplate } = await import(await load(new URL('../app/utils/spatial/spaceTemplate.ts', import.meta.url)))
+const { captureSpaceTemplate, templateLayoutProblem, zonesFromTemplate } = await import(await load(new URL('../app/utils/spatial/spaceTemplate.ts', import.meta.url)))
 const zone = { id: 'ROOM', zoneType: 'MEETING_ROOM', reviewUnit: 'mm', x: -12000, y: -8000, w: 12000, h: 8000, polygon: [[-12000,-8000],[0,-8000],[0,0],[-12000,0]] }
 const request = { module: furnitureById.get('table-conference-rect'), widthMm: 2800, depthMm: 1200, spacing: { wallMm: 300, aisleMm: 900, gapMm: 0 }, productStyleId: 'meeting-table', presetId: 'meeting-center', preferences: { ...defaults(), targetSeats: 8 } }
 const before = JSON.stringify([zone, request])
@@ -85,6 +85,21 @@ assert.equal(rectOverlapsBlocker({ x: -200, y: -900, w: 50, h: 50 }, doorExclusi
 assert.equal(rectOverlapsBlocker({ x: -900, y: -100, w: 50, h: 50 }, doorExclusion), true, 'furniture inside the arc is blocked')
 const resizedDoor = rectangleObstacle('ROOM-001', 'DOOR_CLEARANCE', { x: 4107.767325020249, y: -4923.767059260259 }, { x: 4607.767325020249, y: -5423.767059260259 }, 'DOOR-RESIZED')
 assert.equal(zoneLayoutProblem({ id: 'ROOM-001', reviewUnit: 'mm', polygon: [[0,0],[6000,0],[6000,7200],[0,7200]], obstacles: [resizedDoor] }), null)
+// 图纸远离原点时，同样的相交几何仍使用同一个面积阈值。
+const offsetRoom = (id, dx) => {
+  const x = 400_000_000 + dx, y = 500_000_000
+  return { id, name: id, kind: 'zone', reviewUnit: 'mm', polygon: [[x,y],[x+2500,y],[x+2500,y+3001],[x,y+3001]] }
+}
+const offsetA = offsetRoom('CAD-A', 0)
+const offsetB = offsetRoom('CAD-B', 2475)
+const offsetOverlap = offsetRoom('CAD-B', 2474)
+assert.equal(zoneMeasurements(offsetA).boundaryArea, 7.5025)
+assert.equal(zoneLayoutProblem(offsetA, [offsetA, offsetB]), null, '大坐标下恰好 1% 的重叠仍通过')
+assert.match(zoneLayoutProblem(offsetA, [offsetA, offsetOverlap]), /CAD-B.*边界重叠/)
+assert.equal(zoneLayoutProblem(offsetA, [offsetA, { ...offsetB, reviewUnit: 'source' }]), null, '不同单位不比较重叠')
+const overlapTemplate = captureSpaceTemplate([offsetA, offsetOverlap], null, 1, '重叠草稿')
+assert.equal(overlapTemplate.spaceCount, 2, '模板可以保留有重叠的空间草稿')
+assert.match(templateLayoutProblem(overlapTemplate), /CAD-B.*边界重叠/, '重叠模板不能直接用于排版')
 const constrainedZone = { ...zone, obstacles: [column, doorClearance] }
 assert.equal(zoneMeasurements(zone).area, 96)
 assert.equal(zoneMeasurements(constrainedZone).area, 95.84)
