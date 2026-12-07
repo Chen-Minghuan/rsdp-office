@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { createReviewConfirmMock, fulfillReviewConfirm, confirmAllReviews } from './helpers/review-confirm-mock.mjs'
@@ -61,7 +62,7 @@ try {
   assert.equal(await references.locator('[data-clearance-kind="wall"]').count(),4,'pending previews show actual wall clearances')
   assert.ok(await references.locator('[data-clearance-kind="group"]').count()>0,'vertical desk banks have gap measurements')
   assert.ok(await page.locator('[data-preview-id] .layout-seat').count()>0,'L single-row has illustrative chairs')
-  await page.getByTestId('office-design-canvas').screenshot({path:'C:/Users/cmh/AppData/Local/Temp/rsdp-clearances-preview.png'})
+  await page.getByTestId('office-design-canvas').screenshot({path: tmpdir() + '/rsdp-clearances-preview.png'})
   await page.getByRole('spinbutton',{name:'目标人数',exact:true}).fill('1')
   await page.getByTestId('apply-layout').click()
   await page.getByTestId('layout-unchanged').waitFor()
@@ -92,7 +93,7 @@ try {
   assert.equal(await references.count(),0)
   await page.getByRole('button',{name:'尺寸标注',exact:true}).click()
   assert.equal(await references.count(),1)
-  await page.getByTestId('office-design-canvas').screenshot({path:'C:/Users/cmh/AppData/Local/Temp/rsdp-scene-rotated.png'})
+  await page.getByTestId('office-design-canvas').screenshot({path: tmpdir() + '/rsdp-scene-rotated.png'})
   const target = await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const z=store.zones.find(z=>z.id==='OPEN-ROOM'),rect=document.querySelector('[data-testid="office-design-canvas"]').getBoundingClientRect()

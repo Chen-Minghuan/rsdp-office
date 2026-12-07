@@ -16,6 +16,15 @@ const page = ref(1)
 const hasMore = ref(false)
 const search = ref('')
 const submittedSearch = ref('')
+const status = ref<'on' | 'off'>('on')
+const onCount = ref(0)
+const offCount = ref(0)
+const selected = ref(new Set<string>())
+const shelfBusy = ref(false)
+const shelfIntent = shallowRef<{ batchId: string, shelfStatus: 'on' | 'off', products: { id: string, revision: number }[] }>()
+const shelfDialog = ref<HTMLDialogElement | null>(null)
+const shelfError = ref('')
+const pendingShelf = ref<{ target: 'on' | 'off', products: { id: string, revision: number }[], names: string[] }>()
 const {
   items: suggestionItems,
   open: suggestionsOpen,
@@ -43,6 +52,7 @@ const importProgress = ref<WorkbookImportProgress | null>(null)
 const readingWorkbook = ref(false)
 const dragActive = ref(false)
 const categoryLabels = computed(() => new Map(categories.value.map(item => [item.dictCode, item.dictName])))
+const allOnPageSelected = computed(() => rows.value.length > 0 && rows.value.every(row => selected.value.has(row.id)))
 const lastSave = shallowRef<{ body: string, id: string, workbook: boolean }>()
 let listRequest = 0
 let capacityRequest = 0
@@ -132,18 +142,117 @@ async function load(next = page.value) {
   const request = ++listRequest
   loading.value = true
   listError.value = ''
+  selected.value = new Set()
   try {
-    const data = await api.listLocalProducts(next, submittedSearch.value)
+    const data = await api.listLocalProducts(next, submittedSearch.value, status.value)
     if (request !== listRequest) return
     rows.value = data.products
     page.value = next
     hasMore.value = data.hasMore
     canWrite.value = data.canWrite
+    onCount.value = data.onCount
+    offCount.value = data.offCount
   } catch (cause) {
     if (request === listRequest) listError.value = cause instanceof Error ? cause.message : '本地商品加载失败'
   } finally {
     if (request === listRequest) loading.value = false
   }
+}
+
+function switchStatus(next: 'on' | 'off') {
+  if (status.value === next || shelfBusy.value) return
+  status.value = next
+  selected.value = new Set()
+  void load(1)
+}
+
+function toggleSelect(id: string) {
+  if (!canWrite.value || shelfBusy.value) return
+  const next = new Set(selected.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  selected.value = next
+}
+
+function selectAllOnPage() {
+  if (!canWrite.value || shelfBusy.value) return
+  const next = new Set(selected.value)
+  if (allOnPageSelected.value) rows.value.forEach(row => next.delete(row.id))
+  else rows.value.forEach(row => next.add(row.id))
+  selected.value = next
+}
+
+function requestShelf(target: 'on' | 'off', products: { id: string, revision: number }[]) {
+  if (!products.length || shelfBusy.value || !canWrite.value) return
+  const names = products.map(product => rows.value.find(row => row.id === product.id)?.name).filter(Boolean)
+  shelfError.value = ''
+  pendingShelf.value = { target, products, names }
+  nextTick(() => shelfDialog.value?.showModal())
+}
+
+const shelfMessage = computed(() => {
+  const pending = pendingShelf.value
+  if (!pending) return ''
+  if (pending.target === 'off') {
+    return pending.products.length === 1
+      ? `确认下架商品「${pending.names[0] ?? ''}」？下架后商品库不再展示，之后仍可随时重新上架；已选方案保留，但不能确认新报价；已确认报价不受影响。`
+      : `确认下架已选的 ${pending.products.length} 件商品？下架后这些商品不再展示，之后仍可随时重新上架；已选方案保留，但不能确认新报价；已确认报价不受影响。`
+  }
+  return pending.products.length === 1
+    ? `确认上架商品「${pending.names[0] ?? ''}」？上架后商品库重新展示，之后仍可随时再次下架。`
+    : `确认上架已选的 ${pending.products.length} 件商品？上架后这些商品重新展示，之后仍可随时再次下架。`
+})
+
+function cancelShelf() {
+  if (shelfBusy.value) return
+  pendingShelf.value = undefined
+  shelfError.value = ''
+  shelfDialog.value?.close()
+}
+
+async function confirmShelf() {
+  const pending = pendingShelf.value
+  if (!pending || shelfBusy.value) return
+  const target = pending.target
+  const products = pending.products
+  const verb = target === 'off' ? '下架' : '上架'
+  const intent = shelfIntent.value
+  const same = intent?.shelfStatus === target
+    && JSON.stringify(intent.products.map(product => product.id).sort()) === JSON.stringify(products.map(product => product.id).sort())
+    && JSON.stringify(intent.products) === JSON.stringify(products)
+  const batchId = same && intent ? intent.batchId : createUuid()
+  shelfIntent.value = { batchId, shelfStatus: target, products }
+  shelfBusy.value = true
+  shelfError.value = ''
+  try {
+    await api.shelfLocalProducts(batchId, target, products)
+    notice.value = `已${verb} ${products.length} 件商品`
+    shelfIntent.value = undefined
+    pendingShelf.value = undefined
+    shelfDialog.value?.close()
+    selected.value = new Set()
+    await load(1)
+  } catch (cause) {
+    shelfError.value = cause instanceof Error ? cause.message : `${verb}失败`
+  } finally {
+    shelfBusy.value = false
+  }
+}
+
+function singleShelf(row: LocalProductCatalogItem) {
+  void requestShelf(row.shelfStatus === 'off' ? 'on' : 'off', [{ id: row.id, revision: row.revision }])
+}
+
+function batchShelf() {
+  const products = rows.value.filter(row => selected.value.has(row.id))
+    .map(row => ({ id: row.id, revision: row.revision }))
+  void requestShelf(status.value === 'off' ? 'on' : 'off', products)
+}
+
+function tabClass(next: 'on' | 'off') {
+  return status.value === next
+    ? 'border-b-2 border-accent px-4 py-2 text-sm font-semibold text-ink'
+    : 'border-b-2 border-transparent px-4 py-2 text-sm text-muted hover:text-ink'
 }
 
 function emptyVariant(): LocalProductVariant {
@@ -412,36 +521,67 @@ async function importTemplate() {
       <p v-if="error" role="alert" class="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{{ error }}</p>
 
       <section v-if="mode === 'list'" class="min-w-0" aria-label="本地商品列表">
-        <form class="border-b-[3px] border-accent pb-3" role="search" @submit.prevent="submitSearch">
-          <div class="grid max-w-md gap-1">
-            <label for="local-product-search" class="text-xs font-medium text-neutral-700">搜索商品</label>
-            <div class="flex min-w-0 gap-1">
-              <span class="relative block min-w-0 flex-1">
-                <AppIcon name="search" size="4" class="absolute left-3 top-3 text-muted" />
-                <input id="local-product-search" v-model="search" type="search" maxlength="120" placeholder="商品名称、厂内型号、厂内编码"
-                  aria-autocomplete="list" aria-controls="catalog-suggestions" :aria-expanded="suggestionsOpen" class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm outline-none focus:border-accent"
-                  @focus="focusSuggestions" @blur="closeSuggestions" @keydown.enter="handleSearchEnter"
-                  @keydown.down.prevent="moveSuggestion(1)" @keydown.up.prevent="moveSuggestion(-1)"
-                  @keydown.esc="closeSuggestions">
-                <CatalogSearchSuggestions :items="suggestionItems" :open="suggestionsOpen"
-                  :active-index="suggestionIndex" :query="search" @select="selectSuggestion" @highlight="suggestionIndex = $event" />
-              </span>
-              <button type="submit" class="rounded-lg bg-bronze-dark px-4 py-2.5 text-sm font-semibold text-white">搜索</button>
+        <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 border-b border-line pb-3">
+          <form class="min-w-0 flex-1" role="search" @submit.prevent="submitSearch">
+            <div class="grid max-w-md gap-1">
+              <label for="local-product-search" class="text-xs font-medium text-neutral-700">搜索商品</label>
+              <div class="flex min-w-0 gap-1">
+                <span class="relative block min-w-0 flex-1">
+                  <AppIcon name="search" size="4" class="absolute left-3 top-3 text-muted" />
+                  <input id="local-product-search" v-model="search" type="search" maxlength="120" placeholder="商品名称、厂内型号、厂内编码"
+                    aria-autocomplete="list" aria-controls="catalog-suggestions" :aria-expanded="suggestionsOpen" class="w-full border border-neutral-300 bg-white py-2.5 pl-9 pr-2 text-sm outline-none focus:border-accent"
+                    @focus="focusSuggestions" @blur="closeSuggestions" @keydown.enter="handleSearchEnter"
+                    @keydown.down.prevent="moveSuggestion(1)" @keydown.up.prevent="moveSuggestion(-1)"
+                    @keydown.esc="closeSuggestions">
+                  <CatalogSearchSuggestions :items="suggestionItems" :open="suggestionsOpen"
+                    :active-index="suggestionIndex" :query="search" @select="selectSuggestion" @highlight="suggestionIndex = $event" />
+                </span>
+                <button type="submit" class="rounded-lg bg-bronze-dark px-4 py-2.5 text-sm font-semibold text-white">搜索</button>
+              </div>
             </div>
-          </div>
-        </form>
+          </form>
+          <nav class="flex shrink-0 items-end gap-1 self-end" aria-label="商品上下架状态">
+            <button type="button" :class="tabClass('on')" :disabled="shelfBusy" @click="switchStatus('on')">
+              上架（{{ onCount }}）
+            </button>
+            <button type="button" :class="tabClass('off')" :disabled="shelfBusy" @click="switchStatus('off')">
+              已下架（{{ offCount }}）
+            </button>
+          </nav>
+        </div>
+        <div v-if="canWrite" class="flex flex-wrap items-center justify-between gap-2 border-b border-line py-2 text-sm">
+          <label class="flex items-center gap-2">
+            <input type="checkbox" :checked="allOnPageSelected" :disabled="shelfBusy || !rows.length"
+              class="size-4 accent-accent" aria-label="全选当前页商品" @change="selectAllOnPage">
+            <span>全选当前页</span>
+          </label>
+          <span class="text-muted">已选 {{ selected.size }} 件</span>
+          <button type="button" :class="primary" :disabled="shelfBusy || !selected.size" @click="batchShelf">
+            {{ status === 'off' ? '批量上架' : '批量下架' }}
+          </button>
+        </div>
         <p v-if="loading" role="status" class="p-5 text-sm text-muted">加载中…</p>
         <div v-else-if="listError" class="flex flex-wrap items-center gap-3 p-5 text-sm" role="alert">
           <span class="text-red-700">{{ listError }}</span>
           <button type="button" :class="secondary" @click="load(1)">重新加载</button>
         </div>
         <p v-else-if="!rows.length" class="p-5 text-sm text-muted">
-          {{ submittedSearch ? '没有找到匹配的本地商品' : '当前工作区暂无本地商品' }}
+          {{ submittedSearch ? '没有找到匹配的本地商品' : status === 'off' ? '当前工作区暂无已下架商品' : '当前工作区暂无本地商品' }}
         </p>
         <ProductCatalogGrid v-else>
           <ProductCatalogTile v-for="row in rows" :key="row.id" :name="row.name"
             :image-url="row.primaryImageId ? api.localProductImagePath(row.primaryImageId) : undefined"
             :to="{ path: `/products/local/${encodeURIComponent(row.id)}` }">
+            <template v-if="canWrite">
+              <input type="checkbox" :checked="selected.has(row.id)" :disabled="shelfBusy"
+                class="absolute left-2 top-2 z-10 size-5 cursor-pointer accent-accent"
+                :aria-label="'选择 ' + row.name" @click.stop @change="toggleSelect(row.id)">
+              <button type="button" :disabled="shelfBusy"
+                class="absolute right-2 top-2 z-10 rounded border border-line bg-white px-2 py-1 text-xs font-medium text-ink shadow-sm disabled:opacity-50"
+                @click.stop="singleShelf(row)">
+                {{ row.shelfStatus === 'off' ? '上架' : '下架' }}
+              </button>
+            </template>
             <template #metadata>
               <span class="mt-auto pt-1 text-xs tabular-nums" :class="row.minReferencePrice == null ? 'text-muted' : 'font-semibold text-accent-ink'">
                 {{ localReferencePrice(row.minReferencePrice) }}
@@ -644,5 +784,23 @@ async function importTemplate() {
         </template>
       </section>
     </div>
+
+    <dialog ref="shelfDialog"
+      class="m-auto w-[min(440px,calc(100%_-_32px))] rounded-2xl border border-line bg-white p-0 text-ink shadow-panel backdrop:bg-black/40"
+      :aria-label="pendingShelf?.target === 'off' ? '下架商品' : '上架商品'"
+      @cancel="event => { if (shelfBusy) event.preventDefault() }" @close="pendingShelf = undefined">
+      <div class="p-6">
+        <h2 class="text-lg font-bold">{{ pendingShelf?.target === 'off' ? '下架商品' : '上架商品' }}</h2>
+        <p class="mt-4 text-sm leading-6">{{ shelfMessage }}</p>
+        <p v-if="shelfError" class="mt-3 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-xs text-red-800" role="alert">{{ shelfError }}</p>
+        <div class="mt-6 flex justify-end gap-3 border-t border-line pt-4">
+          <button v-if="!shelfError" type="button" class="rounded-lg border border-line px-5 py-2.5 text-sm disabled:opacity-50" :disabled="shelfBusy" @click="cancelShelf">取消</button>
+          <button v-if="shelfError" type="button" class="rounded-lg border border-line px-5 py-2.5 text-sm" @click="cancelShelf">知道了</button>
+          <button v-if="!shelfError" type="button" class="rounded-lg bg-bronze-dark px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50" :disabled="shelfBusy" @click="confirmShelf">
+            {{ shelfBusy ? '处理中…' : pendingShelf?.target === 'off' ? '确认下架' : '确认上架' }}
+          </button>
+        </div>
+      </div>
+    </dialog>
   </main>
 </template>

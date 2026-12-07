@@ -17,7 +17,7 @@ const taskStore = useLayoutReferenceStore()
 taskStore.ensureHydrated()
 const editing = defineModel<LayoutReferenceEditing | null>({ required: true })
 const upload = ref<Blob>()
-const category = ref(props.categoryIds[0] || 'workstation')
+const category = ref('')
 const template = ref('')
 const addToExistingGroup = ref(false)
 const includeOtherCategories = ref(props.existing?.includeOtherCategories ?? !props.categoryIds.length)
@@ -28,13 +28,18 @@ const clearRevision = ref<number | null>(null)
 const options = (id: string) => (REFERENCE_TEMPLATES[id] || []).filter(key => furnitureById.has(key))
 const selected = computed(() => editing.value?.selected == null ? null : editing.value.marks[editing.value.selected])
 const label = (id: string) => furnitureById.get(id)?.name || id
+const dimensions = (id: string) => {
+  const item = furnitureById.get(id)
+  return item ? `${item.widthMm} × ${item.depthMm} mm` : ''
+}
 const categoryLabel = (id: string) => MIXED_LAYOUT_CATEGORIES[MIXED_CATEGORY_IDS.indexOf(id)]?.label || id
 const revision = props.plan.analysisRevision || 1
 const taskKey = taskStore.keyFor(props.zone.id, props.plan.analysisId, revision)
 const task = computed(() => taskStore.tasks[taskKey])
 const busy = computed(() => task.value?.status === 'running' && !task.value.dismissed)
 let disposed = false
-watch(category, id => { template.value = options(id)[0] || ''; addToExistingGroup.value = false }, { immediate: true })
+// 标注功能与图例均默认未选择，由用户显式选择；切换功能时清空图例，避免沿用上一个功能的默认产品。
+watch(category, () => { template.value = ''; addToExistingGroup.value = false }, { immediate: true })
 onUnmounted(() => {
   disposed = true
   // 面板卸载（跳转/隐藏）前把当前编辑同步进任务快照：已展示结果与展示后的用户编辑在跨页面重开时可恢复。
@@ -139,8 +144,31 @@ function applyTaskResult(record: LayoutReferenceTask) {
   taskStore.consume(taskKey)
 }
 
+const selectionMessages = {
+  category: '请先选择布局类型后再识别原图家具',
+  template: '请先选择产品类型后再识别原图家具',
+} as const
+/** 标注功能/图例未选择时禁止识别，返回提示文案。 */
+function missingSelection() {
+  if (!category.value) return selectionMessages.category
+  if (!template.value) return selectionMessages.template
+  return ''
+}
+/** 用户选中对应类型后立即收起该提示，不影响「请清除当前画布上的家具」等其他状态。 */
+watch([category, template], ([nextCategory, nextTemplate]) => {
+  if (nextCategory && gateProblem.value === selectionMessages.category) gateProblem.value = ''
+  if (nextTemplate && gateProblem.value === selectionMessages.template) gateProblem.value = ''
+})
+
 async function recognize() {
   if (!upload.value || busy.value || !editing.value) return
+  const missing = missingSelection()
+  if (missing) {
+    gateProblem.value = missing
+    gateClearAndRecognize.value = false
+    clearRevision.value = null
+    return
+  }
   gateProblem.value = ''
   gateClearAndRecognize.value = false
   clearRevision.value = null
@@ -173,6 +201,12 @@ function confirmClearAndRecognize() {
   clearRevision.value = null
   if (requestedRevision !== officeStore.canvasRevision || !upload.value || busy.value || !editing.value || officeStore.designZoneId !== props.zone.id
     || taskStore.keyFor(props.zone.id, props.plan.analysisId, revision) !== taskKey) return
+  const missing = missingSelection()
+  if (missing) {
+    gateProblem.value = missing
+    gateClearAndRecognize.value = false
+    return
+  }
   officeStore.clearFurniture(props.zone.id)
   gateProblem.value = ''
   gateClearAndRecognize.value = false
@@ -219,34 +253,42 @@ function applyCurrent() {
 <template>
   <section class="flex min-h-0 flex-1 flex-col" data-testid="layout-reference-panel" aria-label="参考原图摆位">
     <div class="min-h-0 flex-1 space-y-2 overflow-auto px-3 py-3">
-      <div class="flex items-center justify-between gap-2">
-        <div><h2 class="text-sm font-bold text-[#403a33]">参考原图摆位</h2><p class="text-[10px] text-muted">{{ zone.name }}</p></div>
-        <button type="button" class="shrink-0 border border-line px-2 py-1 text-[10px]" @click="close">返回组合布局</button>
+      <div>
+        <button type="button" class="inline-flex items-center gap-1 text-[11px] text-muted hover:text-[#3f7f52]" @click="close">
+          <AppIcon name="arrowLeft" size="3.5" />
+          <span>返回组合布局</span>
+        </button>
+        <h2 class="mt-2 text-sm font-bold text-[#403a33]">参考原图摆位</h2>
+        <p class="text-[10px] text-muted">{{ zone.name }}</p>
       </div>
       <p v-if="status" class="text-[11px] text-muted" role="status">{{ status }}</p>
       <template v-if="editing?.crop">
-        <div class="flex gap-2">
-          <button type="button" data-testid="reference-recognize" class="min-w-0 flex-1 border border-line px-2 py-2 text-xs font-medium disabled:opacity-50" :disabled="busy" @click="recognize">{{ busy ? '正在识别…' : '识别原图家具' }}</button>
-          <button v-if="busy" type="button" data-testid="reference-cancel-recognize" class="flex-none border border-accent px-3 py-2 text-xs text-accent-ink hover:bg-accent-tint" @click="cancelRecognition">取消识别</button>
-        </div>
-        <p v-if="gateProblem" class="text-[10px] text-[#a65e4c]" role="status">{{ gateProblem }}</p>
-        <div v-if="gateClearAndRecognize">
-          <button v-if="clearRevision === null" type="button" data-testid="reference-clear-and-recognize" class="w-full border border-accent bg-accent-tint px-2 py-1.5 text-[11px] font-medium text-accent-ink disabled:opacity-50" :disabled="busy" @click="clearAndRecognize">清空画布家具并继续识别</button>
-          <div v-else role="alertdialog" aria-label="确认清空画布家具" data-testid="reference-clear-confirm" class="border border-accent bg-white p-2 text-[11px]">
-            <p class="font-semibold text-[#403a33]">确认清空「{{ zone.name }}」画布上的全部家具？</p>
-            <p class="mt-0.5 text-[10px] text-muted">清空后立即继续识别原图家具，可通过工具栏撤销恢复。</p>
-            <div class="mt-2 flex gap-2">
-              <button type="button" data-testid="reference-clear-confirm-ok" class="flex-1 bg-accent px-2 py-1.5 font-semibold text-white disabled:opacity-50" :disabled="busy" @click="confirmClearAndRecognize">确认清空并继续</button>
-              <button type="button" class="flex-1 border border-line px-2 py-1.5 text-muted" @click="clearRevision = null">取消</button>
-            </div>
-          </div>
-        </div>
         <p class="text-[10px] text-muted">在画布上点选家具，拖动调整位置。橙色图例待确认。</p>
         <div class="space-y-2 border-y border-line py-2 text-xs">
-          <div class="grid grid-cols-2 gap-1">
-            <select v-model="category" aria-label="标注功能" class="min-w-0 border border-line px-1.5 py-1"><option v-for="id in MIXED_CATEGORY_IDS" :key="id" :value="id">{{ categoryLabel(id) }}</option></select>
-            <select v-model="template" aria-label="标注图例" class="min-w-0 border border-line px-1.5 py-1"><option v-for="id in options(category)" :key="id" :value="id">{{ label(id) }}</option></select>
+          <select v-model="category" aria-label="标注功能" class="w-full border border-line px-1.5 py-1">
+            <option value="">请选择布局类型</option>
+            <option v-for="id in MIXED_CATEGORY_IDS" :key="id" :value="id">{{ categoryLabel(id) }}</option>
+          </select>
+          <!-- 图例：按 id 渲染线稿，名称置于图下，便于直接辨认产品。 -->
+          <div v-if="category" class="grid grid-cols-3 gap-1.5" role="group" aria-label="标注图例">
+            <button
+              v-for="id in options(category)"
+              :key="id"
+              type="button"
+              data-testid="reference-template"
+              :data-template-id="id"
+              :aria-pressed="template === id"
+              :title="label(id)"
+              class="flex min-w-0 flex-col items-center gap-1 border px-1 pb-1 pt-1.5 transition-colors"
+              :class="template === id ? 'border-accent bg-accent-tint text-accent-ink' : 'border-line bg-white text-muted hover:border-accent hover:text-accent-ink'"
+              @click="template = id"
+            >
+              <span class="pointer-events-none block h-16 w-full"><OfficeCanvasFurniturePreview :template-id="id" thumbnail /></span>
+              <span class="block w-full truncate text-center text-[10px] leading-tight">{{ label(id) }}</span>
+              <span class="block w-full truncate text-center text-[9px] leading-tight text-muted">{{ dimensions(id) }}</span>
+            </button>
           </div>
+          <p v-else class="text-[10px] text-muted">选择布局类型后显示可用图例</p>
           <label v-if="selected?.categoryId === category" class="flex items-center gap-1"><input v-model="addToExistingGroup" type="checkbox"> 与选中家具同组</label>
           <button v-if="editing.placement" type="button" class="w-full border border-line px-2 py-1" @click="editing.placement = null">取消放置</button>
           <button v-else type="button" data-testid="reference-add" class="w-full border border-line px-2 py-1 disabled:opacity-50" :disabled="busy" @click="add">在画布添加家具</button>
@@ -261,7 +303,23 @@ function applyCurrent() {
             <button type="button" class="text-[#a65e4c]" @click="deleteReferenceSelection(editing)">删除</button>
           </div>
         </div>
-        <label class="flex items-center gap-1 text-xs"><input v-model="includeOtherCategories" type="checkbox"> 纳入原图中其他功能的家具</label>
+        <label class="mb-0! flex items-center gap-1 text-xs"><input v-model="includeOtherCategories" type="checkbox"> 纳入原图中其他功能的家具</label>
+        <div class="flex gap-2 pt-[30px]">
+          <button type="button" data-testid="reference-recognize" class="min-w-0 flex-1 border border-line px-2 py-2 text-xs font-medium disabled:opacity-50" :title="missingSelection() || undefined" :disabled="busy" @click="recognize">{{ busy ? '正在识别…' : '识别原图家具' }}</button>
+          <button v-if="busy" type="button" data-testid="reference-cancel-recognize" class="flex-none border border-accent px-3 py-2 text-xs text-accent-ink hover:bg-accent-tint" @click="cancelRecognition">取消识别</button>
+        </div>
+        <p v-if="gateProblem" class="text-[10px] text-[#a65e4c]" role="status">{{ gateProblem }}</p>
+        <div v-if="gateClearAndRecognize">
+          <button v-if="clearRevision === null" type="button" data-testid="reference-clear-and-recognize" class="w-full border border-accent bg-accent-tint px-2 py-1.5 text-[11px] font-medium text-accent-ink disabled:opacity-50" :disabled="busy" @click="clearAndRecognize">清空画布家具并继续识别</button>
+          <div v-else role="alertdialog" aria-label="确认清空画布家具" data-testid="reference-clear-confirm" class="border border-accent bg-white p-2 text-[11px]">
+            <p class="font-semibold text-[#403a33]">确认清空「{{ zone.name }}」画布上的全部家具？</p>
+            <p class="mt-0.5 text-[10px] text-muted">清空后立即继续识别原图家具，可通过工具栏撤销恢复。</p>
+            <div class="mt-2 flex gap-2">
+              <button type="button" data-testid="reference-clear-confirm-ok" class="flex-1 bg-accent px-2 py-1.5 font-semibold text-white disabled:opacity-50" :disabled="busy" @click="confirmClearAndRecognize">确认清空并继续</button>
+              <button type="button" class="flex-1 border border-line px-2 py-1.5 text-muted" @click="clearRevision = null">取消</button>
+            </div>
+          </div>
+        </div>
       </template>
     </div>
     <div class="border-t border-line px-3 py-2">

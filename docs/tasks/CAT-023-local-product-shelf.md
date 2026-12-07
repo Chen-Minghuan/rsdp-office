@@ -1,0 +1,82 @@
+# Office 本地商品上下架
+
+状态：已实现并通过专项验证；真实业务联调待验收。
+
+更新日期：2026-12-07。分支 `hxy/shelf`，基于 `dev/hxy`（= `upstream/main` @ `427a31d9`）。
+
+## 目标
+
+本地商品库在「确认入库即上架」之外，增加显式的单件/批量上架、下架：
+
+- 单个与批量共用一套后端逻辑（单个即数量为 1 的批次）。
+- 整批原子：一件冲突整批回滚，明确提示「本次未下架任何商品」。
+- 逐商品 revision 校验；已是目标状态按幂等成功处理，不重复 bump。
+- 排序加锁 + 批次 `batchId` 幂等，支持网络重试。
+- 下架不级联删除：购物车、画布、已确认报价、方案快照保留。
+- 已下架商品退出新选品与新报价；已选方案保留，报价/方案确认时拦截。
+
+## 接口
+
+`PUT /api/v1/office/local-products/shelf`
+
+请求：
+
+```json
+{ "batchId": "uuid", "shelfStatus": "off", "products": [{ "id": "LOCAL-A", "revision": 3 }] }
+```
+
+响应：
+
+```json
+{ "batchId": "uuid", "shelfStatus": "off", "products": [{ "id": "LOCAL-A", "shelfStatus": "off", "revision": 4 }] }
+```
+
+约束：1–100 件、ID 去重、全部属于当前工作区、`requireWriter()`、逐商品 revision、`batchId` 幂等。
+
+列表接口 `GET /api/v1/office/local-products?status=on|off`，响应新增 `onCount`/`offCount` 供页签计数。
+
+## 数据变更
+
+- `office_product.shelf_status`：`on`/`off`，默认 `on`，带检查约束与 `(workspace_id, shelf_status, updated_at desc, product_id)` 索引。
+- `office_product_shelf_batch`：`(workspace_id, batch_id)` 主键，存操作人、目标状态、请求哈希与结果 JSON，用于幂等重放。
+
+迁移：`backend/src/main/resources/db/migrations/20261204_office_product_shelf.sql`，已在 `SchemaInitializer` 注册。
+
+## 并发与可用性
+
+- 批量下架先按 `product_id` 排序再 `SELECT ... FOR UPDATE`，与后续报价确认的行锁顺序保持一致，避免死锁。
+- 选品/报价的商品解析统一走 `LocalCatalogReader.activeVariants`、`browseRows`、`findByIds` 等，新增 `p.shelf_status = 'on'` 过滤：
+  - 下架后 `currentProductVariant` 返回 null → 选品绑定与方案确认报「商品已不可用」。
+  - 报价 `QuotationCatalog` 读不到本地商品 → 报价确认报「商品已下架或不在当前商品目录，需重新选品」。
+- 上架要求至少一条有效规格；下架不校验价格与引用。
+- 审计：仅真实发生 on↔off 翻转的商品写 `PRODUCT_SHELF_CHANGED`，幂等 no-op 不写。
+
+## 验证
+
+- 2026-12-07 修复后：`mvn -f backend/pom.xml test` 683 项，0 失败、0 错误、67 跳过（未配置 `RSDP_TEST_POSTGRES_URL` 的数据库专项）；`LocalProductShelfPostgresTest` 与 `ProductSyncStorePostgresTest` 在临时 `pgvector/pgvector:pg16` 上实际执行 21 项，0 失败、0 错误、0 跳过，覆盖新增的删除墓碑、存量回填、下架后旧 revision 保存 409、墓碑商品不被同步重建。
+- Java 主/测试源码编译通过；`git diff --check` 通过。
+- 2026-12-04 基线：`mvn -f backend/pom.xml clean test` 退出码 0（本地环境需先 clean，否则 `target` 里残留旧 class 会触发 surefire 发现失败）。
+- 新增 `LocalProductShelfPostgresTest`（Postgres 门控）：单件幂等、旧 revision 整批回滚、混合状态幂等、重复 ID/缺件整批拒绝、同 batchId 不同内容 409、100 件上限、上架需有效规格。
+- 作者后端修复阶段未执行前端构建；后续复审和合并候选已完成构建与模拟 UI 验证，见下文。真实业务联调未执行。
+
+## 2026-12-07 修复：删除后同步重导与并发保存
+
+- **删除后的同步重导**：旧实现删除或遗漏同步检查点，不能持久记录用户的删除意图；`needsSync` 会将缺失记录视为待同步商品，来源后续更新时也可能重导。现在删除时保留同步记录并写 `deleted_at` 墓碑；`needsSync` 和 `apply`（锁内复查）都跳过墓碑商品，源端后续 revision 变化不再把它插回来，也不会默认 `on` 上架。存量已删除商品由迁移回填墓碑。
+- **并发保存漏检**：`save()` 已经在工作区 advisory lock 内读 revision，但 `shelf()` / `delete()` 未拿同一把锁，且保存的 UPDATE 不带 revision 条件；出现“保存先读、下架先提交”的窗口时两边都成功。现在 `shelf()` / `delete()` 与保存、同步统一使用 `office-local-products:<workspace>` advisory lock；保存的 UPDATE 增加 `revision` 条件并校验影响行数，0 行返回 409。
+- 迁移：`backend/src/main/resources/db/migrations/20261207_office_product_sync_tombstone.sql`，已在 `SchemaInitializer` 注册。
+- 语义：墓碑永久阻止自动回导；需要恢复时需显式清理 `deleted_at`，当前不提供页面入口。
+- 测试：`LocalProductShelfPostgresTest` 新增删除墓碑、下架后旧 revision 保存 409；`ProductSyncStorePostgresTest` 新增墓碑商品不被同步重建。
+
+## 未覆盖与后续
+
+1. 报价确认目前只锁楼层、未按 `product_id` 排序锁商品行；批量下架侧已按序加锁。极端并发下「报价先读到 on、随后下架提交」的窗口未完全消除，需要时在报价确认入口按同样序锁本地商品行。本轮已消除保存与上下架/删除之间的同类窗口。
+2. 前端页签、单件下架、批量上架、状态计数和下架商品删除已通过模拟 UI；真实后端和图片服务的端到端业务验收仍待执行。
+3. 「一键下架当前筛选结果」首期不做。
+
+## 2026-12-07 PR #72 合并与需求对齐
+
+用户在复审后明确要求合并本 PR，本地商品的上下架和已下架删除成为当前需求；新商品确认入库后默认上架继续保留。同步更新项目规则、产品需求、架构和文档入口，明确公共主库状态仍由 RSDP 管理、系统管理员跨工作区入口只读、下架不移除旧方案家具及删除后禁止自动回导。
+
+复审 `48d24a8c` 时，前端构建、上下架与同步数据库专项 21 项、并发/映射商品删除的两项额外复现场景及上下架/删除模拟 UI 通过。扩展数据库检查 45 项中 44 项通过，1 项收藏搜索断言失败与先前基线一致，不计为本 PR 新增失败。真实业务服务未重启，未执行部署或真实商品操作。
+
+合并候选验证：与最新远端主分支及已有本地价格展示提交整合后，`corepack pnpm build`、独立端口上的 `corepack pnpm e2e:workflows` 和上下架/删除专项模拟 UI 通过；后者覆盖单件下架、批量上架、状态计数、下架商品详情删除及返回列表。两类 UI 均拦截 API。后端代码与已完成数据库复审的 `48d24a8c` 一致，本轮未重复运行数据库测试。文档相对链接及差异检查通过。

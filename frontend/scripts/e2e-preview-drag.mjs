@@ -156,6 +156,10 @@ try {
   // 组合布局沿用同一提交语义。
   await page.getByTestId('functional-category-workstation').click()
   await page.getByTestId('functional-category-sofa').click()
+  // 组合布局区以方案一/方案二区分，参考原图入口位于参数设置区底部。
+  await page.getByText('方案一：根据固定模板布局', { exact: true }).waitFor()
+  await page.getByText('方案二：根据参考图布局', { exact: true }).waitFor()
+  assert.equal(await page.getByTestId('mixed-layout-reference').evaluate(el => el.parentElement?.previousElementSibling?.textContent?.includes('综合评分排序')), true, '参考原图入口位于参数设置区底部')
   await page.getByTestId('mixed-layout-generate').click()
   await previewItems.first().waitFor()
   // 刷新会恢复默认吸附；组合拖动仍使用无吸附的精确位移。
@@ -182,10 +186,50 @@ try {
   const referenceLayer = page.getByTestId('reference-canvas-layer')
   await referenceLayer.waitFor()
 
-  // 画布已有家具时面板打开即亮出一键清空入口；再点识别仍被拦截，不发起请求。
+  // 参考面板接管侧栏：隐藏页签、方案一入口和分隔线。
+  assert.equal(await page.getByTestId('tab-auto-layout').count(), 0, '参考面板打开时隐藏页签')
+  assert.equal(await page.getByTestId('functional-categories').count(), 0, '参考面板打开时隐藏方案一入口')
+  assert.equal(await page.getByTestId('auto-layout-divider').count(), 0, '参考面板打开时隐藏分隔线')
+
+  // 画布已有家具时面板打开即亮出一键清空入口。
   await page.getByText('请清除当前画布上的家具', { exact: true }).waitFor()
   await page.getByTestId('reference-clear-and-recognize').waitFor()
+
+  // 布局类型与图例默认未选择：未选择时识别被拦截、不发起请求，并收起一键清空入口。
+  const categorySelect = page.getByRole('combobox', { name: '标注功能' })
+  assert.equal(await categorySelect.inputValue(), '')
+  assert.equal(await page.getByTestId('reference-template').count(), 0, '未选择布局类型不显示图例卡片')
+  await page.getByText('选择布局类型后显示可用图例', { exact: true }).waitFor()
   await page.getByTestId('reference-recognize').click()
+  await page.getByText('请先选择布局类型后再识别原图家具', { exact: true }).waitFor()
+  assert.equal(recognizeCalls, 0, '未选择布局类型不发起识别请求')
+  assert.equal(await page.getByTestId('reference-clear-and-recognize').count(), 0, '未选择布局类型时收起清空入口')
+
+  // 选择布局类型后展示线稿卡片网格；未选图例仍拦截识别。
+  await categorySelect.selectOption('workstation')
+  const templateCards = page.getByTestId('reference-template')
+  assert.ok(await templateCards.count() >= 2, '布局类型包含多个图例')
+  assert.equal(await templateCards.locator('[aria-pressed="true"]').count(), 0, '图例默认未选择')
+  const firstCard = templateCards.first()
+  await firstCard.locator('svg[data-furniture-template="desk-straight"]').waitFor()
+  await firstCard.getByText('职员直线桌', { exact: true }).waitFor()
+  await firstCard.getByText('1200 × 600 mm', { exact: true }).waitFor()
+  await page.getByTestId('reference-recognize').click()
+  await page.getByText('请先选择产品类型后再识别原图家具', { exact: true }).waitFor()
+  assert.equal(recognizeCalls, 0, '未选择图例不发起识别请求')
+
+  // 选中图例后高亮；切换布局类型清空图例选择，避免沿用上一功能的默认产品。
+  await firstCard.click()
+  assert.equal(await firstCard.getAttribute('aria-pressed'), 'true')
+  await categorySelect.selectOption('sofa')
+  assert.equal(await page.getByTestId('reference-template').locator('[aria-pressed="true"]').count(), 0, '切换布局类型清空图例选择')
+  await categorySelect.selectOption('workstation')
+  await page.getByTestId('reference-template').first().click()
+
+  // 画布仍有家具：选择齐全后识别被清空入口拦截，不发起请求。
+  await page.getByTestId('reference-recognize').click()
+  await page.getByText('请清除当前画布上的家具', { exact: true }).waitFor()
+  await page.getByTestId('reference-clear-and-recognize').waitFor()
   assert.equal(recognizeCalls, 0, '画布有家具时不发起识别请求')
 
   // 一键清空画布家具并继续识别：面板内两步确认后清空并自动发起识别，不离开参考面板。
@@ -194,24 +238,27 @@ try {
   await page.waitForFunction(() => !(JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects || []).some(object => object.kind === 'furniture'))
   await page.waitForFunction(() => document.querySelector('[data-testid="reference-recognize"]')?.textContent === '正在识别…')
   assert.equal(await page.getByTestId('reference-recognize').isDisabled(), true, '识别进行中按钮禁用')
-  await page.getByTestId('tab-product-selection').click()
+  // 参考面板隐藏侧栏页签：Escape 收起面板（不放弃任务）后切页，再回到自动布局时面板自动重开且识别继续。
+  await page.keyboard.press('Escape')
   await page.getByTestId('layout-reference-panel').waitFor({ state: 'detached' })
+  await page.getByTestId('tab-product-selection').click()
   await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('layout-reference-panel').waitFor()
   await page.waitForFunction(() => document.querySelector('[data-testid="reference-recognize"]')?.textContent === '正在识别…', null, { timeout: 10000 })
   assert.equal(await page.getByTestId('reference-recognize').isDisabled(), true, '切换标签页后识别继续进行')
 
-  // 离开期间识别完成：结果保留，回到自动布局时面板自动重开并展示标记。
-  await page.getByTestId('tab-product-selection').click()
+  // 离开期间识别完成：结果保留，面板在自动布局页自动重开并展示标记。
+  await page.keyboard.press('Escape')
   await page.getByTestId('layout-reference-panel').waitFor({ state: 'detached' })
   recognizeRelease()
-  await page.getByTestId('tab-auto-layout').click()
+  await page.getByTestId('layout-reference-panel').waitFor()
   await page.getByText('识别到 3 个家具标记，请核对图例、方向和分组', { exact: true }).waitFor()
   assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 3, '离开期间完成的识别结果恢复到画布')
 
   // 场景 1：结果已展示但未应用就离开页面，回来后仍自动重开并恢复标记与结果文案。
-  await page.getByTestId('tab-product-selection').click()
+  await page.keyboard.press('Escape')
   await page.getByTestId('layout-reference-panel').waitFor({ state: 'detached' })
+  await page.getByTestId('tab-product-selection').click()
   await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('layout-reference-panel').waitFor()
   await referenceLayer.waitFor()
@@ -219,14 +266,19 @@ try {
   assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 3, '已展示未应用的识别结果离开页面后仍恢复')
 
   // 场景 2：重试识别失败，保留上一轮标记并展示错误文案。
+  await categorySelect.selectOption('workstation')
+  await page.getByTestId('reference-template').first().click()
   await page.getByTestId('reference-recognize').click()
   await page.getByText('mock 识别失败', { exact: true }).waitFor()
   assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 3, '重试失败保留上一轮识别标记')
   assert.equal(await page.getByTestId('reference-recognize').isDisabled(), false, '识别失败后按钮恢复可用')
 
-  // 结果已展示并显式关闭后不再自动重开。
+  // 结果已展示并显式关闭后不再自动重开；关闭面板后页签、方案一入口和分隔线恢复。
   await page.getByRole('button', { name: '返回组合布局', exact: true }).click()
   await page.getByTestId('layout-reference-panel').waitFor({ state: 'detached' })
+  await page.getByTestId('tab-auto-layout').waitFor()
+  await page.getByTestId('functional-categories').waitFor()
+  await page.getByTestId('auto-layout-divider').waitFor()
   await page.getByTestId('tab-product-selection').click()
   await page.getByTestId('tab-auto-layout').click()
   await page.waitForTimeout(300)
@@ -236,6 +288,8 @@ try {
   await page.getByTestId('mixed-layout-reference').click()
   await page.getByTestId('layout-reference-panel').waitFor()
   await referenceLayer.waitFor()
+  await categorySelect.selectOption('workstation')
+  await page.getByTestId('reference-template').first().click()
   await page.getByTestId('reference-recognize').click()
   const suggestedDesk = referenceLayer.locator('[data-reference-index="0"]')
   await suggestedDesk.locator('svg[data-furniture-template="desk-straight"]').waitFor()
@@ -269,7 +323,8 @@ try {
   assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 3, '校验失败保留全部编辑家具')
   await referenceLayer.locator('[data-reference-confidence="low"]').click()
   await page.getByRole('button', { name: '确认', exact: true }).click()
-  await page.getByRole('combobox', { name: '标注功能' }).selectOption('entry')
+  await categorySelect.selectOption('entry')
+  await page.locator('[data-testid="reference-template"][data-template-id="cabinet-entry"]').click()
   await page.getByLabel('纳入原图中其他功能的家具').check()
   const coffeeBox = await referenceLayer.locator('[data-reference-index="2"]').boundingBox()
   await page.getByTestId('reference-add').click()
@@ -323,10 +378,11 @@ try {
     store.moveFurnitureGroup([id], room.id, minX + (cabinet.h - cabinet.w) / 2 - cabinet.x, maxY - 3000 + (cabinet.w - cabinet.h) / 2 - cabinet.y)
   }, cabinetId)
   await page.getByTestId('auto-confirm-recommend').click()
-  await page.getByTestId('tab-style-recommendation').waitFor()
-  assert.equal(await page.getByTestId('tab-style-recommendation').getAttribute('aria-selected'), 'true')
+  const styleSource = page.getByRole('button', { name: '款式推荐', exact: true })
+  await styleSource.waitFor()
+  assert.equal(await styleSource.getAttribute('aria-pressed'), 'true', '确认排版后进入款式推荐来源')
   await page.locator('[data-id="' + cabinetId + '"]').click()
-  assert.equal(await page.getByTestId('tab-style-recommendation').getAttribute('aria-selected'), 'true')
+  assert.equal(await styleSource.getAttribute('aria-pressed'), 'true', '款式推荐视图下点选家具不切换来源')
   assert.equal(await page.getByLabel('匹配单位模块').inputValue(), cabinetId)
   await page.getByTestId('tab-product-selection').click()
   assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true')
@@ -338,7 +394,7 @@ try {
   assert.equal(await sizeWidth.inputValue(), '1200')
   await sizeWidth.fill('30000')
   await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
-  await sizeDialog.getByText('此位置超出空间边界', { exact: true }).waitFor()
+  await sizeDialog.getByText(/此位置超出空间边界/).waitFor()
   assert.equal((await state()).objects.find(item => item.id === cabinetId).w, 1200)
   assert.equal((await state()).objects.find(item => item.id === cabinetId).layoutConfirmed, true)
   await sizeWidth.fill('1000')
@@ -360,6 +416,8 @@ try {
   await page.getByTestId('mixed-layout-reference').click()
   await page.getByTestId('layout-reference-panel').waitFor()
   await referenceLayer.waitFor()
+  await categorySelect.selectOption('workstation')
+  await page.getByTestId('reference-template').first().click()
   await page.getByTestId('reference-recognize').click()
   await page.waitForFunction(() => document.querySelector('[data-testid="reference-recognize"]')?.textContent === '正在识别…')
   // 飞行期间直接通过 store 摆上家具（与上方 moveFurnitureGroup 同一先例）。
@@ -405,10 +463,13 @@ try {
   await page.getByTestId('mixed-layout-reference').click()
   await page.getByTestId('layout-reference-panel').waitFor()
   await referenceLayer.waitFor()
+  await categorySelect.selectOption('workstation')
+  await page.getByTestId('reference-template').first().click()
   await page.getByTestId('reference-recognize').click()
   await page.waitForFunction(() => document.querySelector('[data-testid="reference-recognize"]')?.textContent === '正在识别…')
-  await page.getByTestId('tab-product-selection').click()
+  await page.keyboard.press('Escape')
   await page.getByTestId('layout-reference-panel').waitFor({ state: 'detached' })
+  await page.getByTestId('tab-product-selection').click()
   const firstCatalogModule = page.locator('[data-catalog-category] [data-module-id]').first()
   await firstCatalogModule.evaluate(el => el.closest('details')?.setAttribute('open', ''))
   await firstCatalogModule.click()
@@ -438,8 +499,12 @@ try {
   await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('mixed-layout-reference').click()
   await referenceLayer.waitFor()
+  await categorySelect.selectOption('workstation')
+  await page.getByTestId('reference-template').first().click()
   await page.getByTestId('reference-recognize').click()
   await page.waitForFunction(() => document.querySelector('[data-testid="reference-recognize"]')?.textContent === '正在识别…')
+  await page.keyboard.press('Escape')
+  await page.getByTestId('layout-reference-panel').waitFor({ state: 'detached' })
   await page.getByTestId('tab-product-selection').click()
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   await page.getByRole('button', { name: '清空排版', exact: true }).click()
@@ -460,7 +525,7 @@ try {
     return Object.values(store.tasks).some(task => task.status === 'done') && !store.taskFor(zoneId, 'PREVIEW-DRAG', 1)
   })
   assert.deepEqual(errors, [], '页面无脚本错误')
-  console.log('预览拖动 E2E 通过：单模块和组合快照应用、参考家具吸附、旋转和删除快捷键、点放补录及来源写入；画布占用拦截识别与一键清空后继续识别、识别任务跨标签页保留与结果恢复、已展示未应用结果跨页面恢复、重试失败保留标记、排版变化阻止旧结果覆盖、识别进行中排版写入门禁、面板内取消识别后回到组合布局且旧结果丢弃。')
+  console.log('预览拖动 E2E 通过：单模块和组合快照应用、参考家具吸附、旋转和删除快捷键、点放补录及来源写入；参考面板接管侧栏并在关闭后恢复、布局类型/图例默认未选与识别前校验、线稿卡片图例尺寸与切换重置、画布占用拦截识别与一键清空后继续识别、识别任务跨页面保留与结果恢复、已展示未应用结果跨页面恢复、重试失败保留标记、排版变化阻止旧结果覆盖、识别进行中排版写入门禁、面板内取消识别后回到组合布局且旧结果丢弃。')
 } finally {
   if (browser) await browser.close()
   app.kill()
