@@ -114,6 +114,34 @@
 - `e2e-catalog-selection` 增加回归：清空分类 → 进入本地商品详情（详情 URL 无 `category`）→ 返回商品库，分类保持为空且不重新勾选。
 - 验证：`npm run build`、`node scripts/e2e-catalog-selection.mjs`、`e2e:workflows`、`e2e:product-filters` 通过；浏览器专项均拦截 API。
 
+## 2026-12-04 产品选型底部栏子项悬停展开
+
+产品选型底部槽位与商品库底部栏共用 `CatalogSelectionTray`；多子项弹层原先只在商品库（`catalog`）模式开放。本次在 `canvas` 模式启用同一弹层：悬停或键盘聚焦含 2 件以上家具的槽位时，槽位上方展开该组子项列表（组号-子序号、商品图、名称/规格、价格或待选品），指针移入弹层或弹层内聚焦保持展开，移出 150 ms 后关闭。
+
+画布模式点选子项直接选中画布上的那一件家具（新增 `selectItem` 事件，`CanvasFurnitureStrip` 据此设置为单选），不改变槽位的既有交互：单击整组选择/取消、双击整组替换、右键修改尺寸。商品库模式点选子项仍只切换卡片展示的子项。
+
+| 文件 | 修改内容 |
+| --- | --- |
+| `frontend/app/components/OfficeCanvas/CatalogSelectionTray.vue` | 去掉弹层对 `mode` 的限制；新增 `selectItem` 事件；点选子项按模式分流（画布选中该件 / 商品库切换展示）。 |
+| `frontend/app/components/OfficeCanvas/CanvasFurnitureStrip.vue` | 接收 `select-item`，把选中范围收窄为该件家具，便于单独查看与替换。 |
+
+验证：`corepack pnpm build` 通过；`node scripts/e2e-catalog-selection.mjs` 通过（含画布底部栏单击/双击/右键与商品库选品全流程，API 模拟）。未为悬停弹层新增自动化断言，未做真实后端联调与人工截图验收。
+
+## 2026-12-04 画布保留选品快照价格
+
+商品库卡片显示 ¥1,240 时，底部槽位仍显示「待报价」。排查确认：槽位价格只从画布商品缓存按 `productId` 取，未命中才回退选品快照；而 `OfficeService.toCanvasDto` 对已登录会话删除了非本地商品快照的 `price`，快照无价可回退。卡片价格来自 `/api/v1/products/browse` 的 `retailPrice`，与画布商品缓存不是同一份数据，因此出现卡片有价、槽位待报价。
+
+本次让画布响应原样返回保存的选品快照（`toCanvasDto` 不再删除 `price`）。槽位仍优先实时商品缓存，缓存缺失时显示快照价。方案确认、效果图场景与正式报价继续按实时规格与来源价格核验：`RenderPreviewScene` 仍在场景内移除价格，确认逻辑不读取快照价。
+
+| 文件 | 修改内容 |
+| --- | --- |
+| `backend/src/main/java/com/rsdp/officeproduct/importer/office/service/OfficeService.java` | `toCanvasDto` 移除公共商品快照的价格裁除，画布响应保留快照价。 |
+| `backend/src/test/java/com/rsdp/officeproduct/importer/office/service/OfficeProposalPricingTest.java` | 原「画布响应无价格」用例改为断言快照价保留（750），并继续验证确认按实时规格价核验、规格失效时拒绝确认。 |
+
+验证：`mvn -f backend/pom.xml test` 669 项，0 失败，55 跳过。
+
+边界：旧逻辑下已保存的公共商品快照已丢失价格，需要在页面重新选品后才会写入价格；前端无改动，未重跑前端构建，未做真实页面联调与人工截图验收。
+
 ## 2026-12-03 产品选型底部操作区收纳
 
 - 删除商品栏下方独立的 `scheme-board-footer` 整行，不再保留左侧“点击画布家具查看已选商品”及已选商品文字详情；普通设计模式的“当前空间/完成当前空间”行保持不变。

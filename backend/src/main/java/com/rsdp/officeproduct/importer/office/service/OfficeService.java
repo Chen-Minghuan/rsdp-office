@@ -392,14 +392,7 @@ public class OfficeService {
         var objects = readJsonList(c.getObjectsJson());
         JsonNode displayObjects = objectMapper.valueToTree(objects);
         OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(displayObjects);
-        if (links.usesOfficePrices()) {
-            for (JsonNode object : displayObjects) {
-                if (object.path("productSelection").path("product") instanceof ObjectNode snapshot
-                        && !LocalProductReference.isLocal(snapshot.path("rspuId").asText(""))) {
-                    snapshot.remove("price");
-                }
-            }
-        }
+        // 保留选品快照价格：底部选品栏优先用实时商品缓存，缓存未命中时以快照价兜底。
         objects = objectMapper.convertValue(displayObjects, new TypeReference<List<Object>>() {});
         dto.setObjects(objects);
         dto.setFiles(readJsonList(c.getFilesJson()));

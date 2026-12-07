@@ -69,6 +69,13 @@ function onEditSize(slot: CatalogSelectionSlot, event: MouseEvent) {
   emit('editSize', slot.items[0]!, slot.items.map(item => item.id), event.currentTarget as HTMLElement)
 }
 
+/** 子项弹层点选：在画布上只选该件家具，便于单独查看与替换。 */
+function onSelectItem(slot: CatalogSelectionSlot, item: FurnitureObject) {
+  selectSlot(slot)
+  selectedFurnitureIds.value = [item.id]
+  selectedId.value = item.id
+}
+
 /** 全局「去选品」按底部栏顺序进入第一个仍有未选家具的位置（部分已选只补选未选）；排版未确认时不允许进入。 */
 function goToCatalog() {
   if (!layoutReady.value) return
@@ -86,7 +93,7 @@ function goToCatalog() {
     test-id="canvas-furniture-strip" slot-test-id-prefix="furniture-strip-item-"
     :slots="slots" :active-key="activeKey" :slot-match-states="slotMatchStates"
     :action-disabled="!layoutReady" :action-hint="gateHint"
-    @select="onSlotClick" @bulk-replace="onBulkReplace" @edit-size="onEditSize" @action="goToCatalog">
+    @select="onSlotClick" @select-item="onSelectItem" @bulk-replace="onBulkReplace" @edit-size="onEditSize" @action="goToCatalog">
     <template v-if="$slots.actions" #actions>
       <slot name="actions" />
     </template>

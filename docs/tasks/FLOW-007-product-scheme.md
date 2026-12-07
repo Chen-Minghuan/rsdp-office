@@ -1,5 +1,14 @@
 # FLOW-007 产品方案、房间版本与确认效果图
 
+
+## 2026-12-07 PR #71 与最新主分支整合
+
+- 将最新主分支 `bd9e85e0` 合入 [PR #71](https://github.com/Chen-Minghuan/rsdp-office/pull/71) 的修复版本 `3596cea9`，解决进度文档、画布事件、页面事件接线和底部商品栏四处冲突。
+- 商品匹配高亮与确认流程保留；底部栏继续支持悬停子项明细、逐件切换和快照价格，状态文案统一读取当前展示子项。保留拖动期间禁用撤销/恢复的事件和工具栏保护。
+- 合并版本验证：`pnpm build`；`e2e:product-scheme`、`e2e:catalog-selection`、`e2e:delete-modules`、`e2e:workflows`、`MOCK_API=1 e2e:smoke`；`test:product-application-state`、`test:product-target-groups` 均通过。浏览器使用本机 Chrome，接口均为模拟。
+- `mvn -f backend/pom.xml test`：703 项，0 失败、0 错误、56 项环境门控跳过。文档相对文件链接与差异检查通过。
+- 本轮未执行真实商品源/数据库联调、人工业务验收、CAD、独立 lint/typecheck 或部署。使用独立工作区整合，不包含原工作区已有的 57 个未提交改动。
+
 ## 2026-12-04 自选组合面板改为只读查看与应用
 
 - 需求：产品选型页「自选组合」删除标题右侧「重命名/删除」、图片墙「＋ 添加商品」、每条商品的数量编辑与「× 移除」、以及自动保存提示；面板只负责查看组合并应用。
