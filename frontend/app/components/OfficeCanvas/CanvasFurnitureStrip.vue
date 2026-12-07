@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { FurnitureObject } from '~/types/office'
 import type { CatalogSelectionSlot } from '~/utils/catalogSelection'
-import { catalogSelectionQuery, catalogSelectionSlots } from '~/utils/catalogSelection'
+import { catalogSelectionQuery, catalogSelectionSlots, resolveGoToCatalogTarget } from '~/utils/catalogSelection'
 
 const router = useRouter()
 const workspace = useWorkspaceStore()
@@ -13,8 +13,19 @@ const emit = defineEmits<{ (event: 'editSize', item: FurnitureObject, itemIds: s
 
 const zoneId = computed(() => store.designZoneId)
 const slots = computed(() => zoneId.value ? catalogSelectionSlots(store.furnitureForZone(zoneId.value), store.products) : [])
-const selectedIds = computed(() => new Set(selectedFurnitureIds.value))
-const activeKey = computed(() => slots.value.find(slot => slot.items.every(item => selectedIds.value.has(item.id)))?.key || null)
+const effectiveSelectedIds = computed(() => selectedFurnitureIds.value.length
+  ? selectedFurnitureIds.value
+  : (selectedId.value ? [selectedId.value] : []))
+const selectedIds = computed(() => new Set(effectiveSelectedIds.value))
+/** 选中的家具全部属于同一槽位（整组或组内单件/子集）时高亮该槽位。 */
+const activeKey = computed(() => {
+  if (!effectiveSelectedIds.value.length) return null
+  const matched = slots.value.filter(slot => slot.items.some(item => selectedIds.value.has(item.id)))
+  if (matched.length !== 1) return null
+  const slot = matched[0]!
+  const slotItemIds = new Set(slot.items.map(item => item.id))
+  return effectiveSelectedIds.value.every(id => slotItemIds.has(id)) ? slot.key : null
+})
 const layoutReady = computed(() => slots.value.length > 0 && slots.value.every(slot => slot.items.every(item => item.layoutConfirmed)))
 const gateHint = computed(() => layoutReady.value ? '' : '当前空间排版尚未确认，请先确认排版后再去选品。')
 
@@ -29,9 +40,10 @@ function onSlotClick(slot: CatalogSelectionSlot) {
     return
   }
   const ids = new Set(slot.items.map(item => item.id))
-  selectedFurnitureIds.value = selectedFurnitureIds.value.filter(id => !ids.has(id))
+  const remaining = selectedFurnitureIds.value.filter(id => !ids.has(id))
+  selectedFurnitureIds.value = remaining
   if (selectedId.value && ids.has(selectedId.value)) {
-    selectedId.value = selectedFurnitureIds.value.length === 1 ? selectedFurnitureIds.value[0]! : null
+    selectedId.value = remaining.length === 1 ? remaining[0]! : null
   }
 }
 
@@ -47,19 +59,19 @@ function onEditSize(slot: CatalogSelectionSlot, event: MouseEvent) {
 
 /** 子项弹层点选：在画布上只选该件家具，便于单独查看与替换。 */
 function onSelectItem(slot: CatalogSelectionSlot, item: FurnitureObject) {
-  selectSlot(slot)
   selectedFurnitureIds.value = [item.id]
   selectedId.value = item.id
 }
 
-/** 全局「去选品」按底部栏顺序进入第一个仍有未选家具的位置（部分已选只补选未选）；排版未确认时不允许进入。 */
+/** 全局「去选品」优先进入当前选中的位置；未选中时按底部栏顺序进入第一个仍有未选家具的位置；排版未确认时不允许进入。 */
 function goToCatalog() {
-  if (!layoutReady.value) return
-  const target = slots.value.find(slot => slot.unselectedItems.length > 0) || slots.value[0]
-  if (!target || !zoneId.value) return
-  router.push({ path: '/products', query: catalogSelectionQuery(target, {
+  if (!layoutReady.value || !zoneId.value) return
+  const target = resolveGoToCatalogTarget(slots.value, effectiveSelectedIds.value)
+  if (!target) return
+  router.push({ path: '/products', query: catalogSelectionQuery(target.slot, {
     floorId: workspace.currentFloorId || store.workspaceId,
     zoneId: zoneId.value,
+    targetIds: target.targetIds,
   }) })
 }
 </script>
