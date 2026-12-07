@@ -112,6 +112,9 @@ function onDoubleClick(slot: CatalogSelectionSlot) {
         <button type="button" class="bg-bronze px-3 py-2 text-xs font-semibold text-white transition hover:bg-bronze-dark disabled:cursor-not-allowed disabled:opacity-45"
           :disabled="actionDisabled" :title="actionDisabled ? actionHint : undefined"
           data-testid="catalog-selection-action" @click="emit('action')">{{ actionLabel }}</button>
+        <div v-if="mode === 'canvas' && $slots.actions" class="mt-0.5">
+          <slot name="actions" />
+        </div>
       </div>
     </div>
     <!-- 提示行浮在底部栏上方，不占底部栏内部高度 -->

@@ -163,8 +163,9 @@ try {
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.objects.forEach(object => { if (object.kind === 'furniture') object.layoutConfirmed = true })
+    store.saveLocal()
   })
-  // 直接改 store 不产生保存请求；同步 mock 的已存画布，刷新商品库后仍按已确认排版读取。
+  // 直接改 store 不产生保存请求；同步 mock 的已存画布和本地草稿，整页刷新后仍按已确认排版读取。
   saved.objects.forEach(object => { if (object.kind === 'furniture') object.layoutConfirmed = true })
   await page.waitForFunction(() => {
     const button = document.querySelector('[data-testid="catalog-selection-action"]')
@@ -318,9 +319,29 @@ try {
   assert.equal(await page.getByTestId('furniture-group-badge-C1').textContent(), '1-1', '同组第一把角标为组号-子序号')
   assert.equal(await page.getByTestId('furniture-group-badge-C2').textContent(), '1-2')
   assert.equal(await page.getByTestId('furniture-group-badge-D1').count(), 0, '单件组不显示角标')
+  assert.equal(await page.locator('.scheme-board-footer').count(), 0, '商品栏下方不再保留独立提示与操作行')
+  assert.equal(await page.getByText('点击画布家具查看已选商品', { exact: true }).count(), 0, '独立行左侧提示已移除')
+  const canvasTrayBox = await page.getByTestId('canvas-furniture-strip').boundingBox()
+  const catalogActionBox = await page.getByTestId('catalog-selection-action').boundingBox()
+  const copyButtonBox = await page.getByRole('button', { name: '复制选品', exact: true }).boundingBox()
+  const pasteButtonBox = await page.getByRole('button', { name: '粘贴选品', exact: true }).boundingBox()
+  assert.equal(await page.getByTestId('canvas-selection-actions').count(), 1, '复制粘贴操作收纳在商品栏右侧')
+  assert.ok(canvasTrayBox && catalogActionBox && copyButtonBox && pasteButtonBox
+    && copyButtonBox.y >= catalogActionBox.y + catalogActionBox.height
+    && copyButtonBox.x >= catalogActionBox.x - 1
+    && pasteButtonBox.x + pasteButtonBox.width <= catalogActionBox.x + catalogActionBox.width + 1
+    && copyButtonBox.y + copyButtonBox.height <= canvasTrayBox.y + canvasTrayBox.height + 1,
+  '复制/粘贴位于去选品下方且不占独立行')
   await page.locator('[data-id="C2"]').click()
   const singleEntry = page.getByTestId('single-furniture-selection')
   await singleEntry.waitFor()
+  const canvasTrayAfterSelection = await page.getByTestId('canvas-furniture-strip').boundingBox()
+  assert.ok(canvasTrayBox && canvasTrayAfterSelection && Math.abs(canvasTrayAfterSelection.height - canvasTrayBox.height) <= 1,
+    '单独选品入口出现时不改变底部栏高度，避免单击被误判为拖动')
+  await page.waitForFunction(() => {
+    const button = document.querySelector('[data-testid="single-furniture-selection"]')
+    return button instanceof HTMLButtonElement && !button.disabled
+  })
   assert.equal(await singleEntry.isDisabled(), false)
   await singleEntry.click()
   await page.waitForURL(url => url.pathname === '/products')

@@ -155,20 +155,20 @@ const templateBlocker = computed(() => interactionBlocker.value || withCalibrati
 const advanceBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.layoutEntryBlocker))
 const displayedZones = computed(() => showAllSpaces.value ? zones.value : zones.value.slice(0, 6))
 /**
- * 统一复核状态：几何/比例问题为「需修正」；其余按服务端复核确认凭据显示
+ * 统一复核状态：几何/比例/跨空间边界重叠为「需修正」；其余按服务端复核确认凭据显示
  * 「可用」（已确认）/「复核失效」（几何已变更，需重新确认）/「待复核」。
  */
 function status(zone: ZoneObject) {
-  if (zoneLayoutProblem(zone)) return '需修正'
+  if (zoneLayoutProblem(zone, zones.value)) return '需修正'
   const confirmation = zone.reviewConfirmation?.status
   return confirmation === 'CONFIRMED' ? '可用' : confirmation === 'STALE' ? '复核失效' : '待复核'
 }
-/** 重叠/继承修正/识别来源等提示性信息；不拦截确认，确认后仍保留供对照。 */
+/** 阻断原因（几何/比例/边界重叠）与提示性信息（继承修正/识别来源）共用同一行展示。 */
 function reviewHint(zone: ZoneObject) {
   return zoneReviewMessage(zone, zones.value)
 }
 function canConfirmReview(zone: ZoneObject) {
-  return zone.reviewUnit === 'mm' && !zoneLayoutProblem(zone) && zone.reviewConfirmation?.status !== 'CONFIRMED'
+  return zone.reviewUnit === 'mm' && !zoneLayoutProblem(zone, zones.value) && zone.reviewConfirmation?.status !== 'CONFIRMED'
 }
 const confirmingReviewId = ref<string | null>(null)
 async function confirmReview(zone: ZoneObject) {

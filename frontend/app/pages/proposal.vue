@@ -10,6 +10,7 @@ import type { RenderPreview } from '~/types/renderPreview'
 import type { ProposalConfirmation, RoomSchemeSlots, RoomSchemeState, SchemeSlot, SchemeSlotFurniture } from '~/types/productScheme'
 import { proposalFurnitureSelectionRoute } from '~/utils/proposalFurnitureGate'
 import { productSchemeRoute } from '~/utils/projectBenchRoutes'
+import { zoneProblem } from '~/utils/spatial/review'
 
 
 type ProposalModule = {
@@ -78,6 +79,7 @@ const latestQuotationAny = ref<ProjectQuotationLatest | null>(null)
 const checkingCatalog = ref(false)
 const catalogApi = useOfficeApi()
 const notice = ref('')
+const noticeAction = ref<{ label: string; route: { path: string; query: Record<string, string> } } | null>(null)
 const collapsedGroups = ref<Set<string>>(new Set())
 const expandedSpaceIds = ref<Record<string, string | null>>({})
 const roomDetailIdPrefix = useId()
@@ -657,9 +659,17 @@ async function saveQuantity(module: ProposalModule, quantity: number | string) {
   }
 }
 
-function setNotice(message: string) {
+function setNotice(message: string, action?: { label: string; route: { path: string; query: Record<string, string> } }) {
   notice.value = message
-  window.setTimeout(() => { notice.value = '' }, 2600)
+  noticeAction.value = action ?? null
+  window.setTimeout(() => { notice.value = ''; noticeAction.value = null }, action ? 9000 : 2600)
+}
+
+function onNoticeAction() {
+  const action = noticeAction.value
+  notice.value = ''
+  noticeAction.value = null
+  if (action) router.push(action.route)
 }
 
 function confirmSpace(space: ProposalSpace) {
@@ -670,7 +680,11 @@ function confirmSpace(space: ProposalSpace) {
     return
   }
   if (!store.confirmZone(space.zoneId)) {
-    setNotice(`${space.name} 暂不能确认，请先处理空间校验问题`)
+    const reason = zoneProblem(space.zone, store.zones)
+    setNotice(
+      `${space.name} 暂不能确认${reason ? '：' + reason : '，请先处理空间校验问题'}`,
+      { label: '前往空间设计处理', route: { path: '/canvas', query: { floorId: workspace.currentFloorId ?? '', zoneId: space.zoneId } } },
+    )
     return
   }
   confirmedSpaceIds.value = { ...confirmedSpaceIds.value, [space.zoneId]: true }
@@ -680,16 +694,21 @@ function confirmSpace(space: ProposalSpace) {
 function confirmGroup(group: ProposalGroup) {
   const pending = group.spaces.filter(space => space.status !== '已确认')
   if (!pending.length) return
-  const failed: ProposalSpace[] = []
+  const failed: { space: ProposalSpace; reason: string | null }[] = []
   for (const space of pending) {
     if (space.preview || !space.zone) {
       confirmedSpaceIds.value = { ...confirmedSpaceIds.value, [space.zoneId]: true }
       continue
     }
     if (store.confirmZone(space.zoneId)) confirmedSpaceIds.value = { ...confirmedSpaceIds.value, [space.zoneId]: true }
-    else failed.push(space)
+    else failed.push({ space, reason: zoneProblem(space.zone, store.zones) })
   }
-  setNotice(failed.length ? `${failed.length} 个空间暂不能确认，请先处理校验问题` : `${group.name} 已全部确认`)
+  if (!failed.length) { setNotice(`${group.name} 已全部确认`); return }
+  const first = failed[0]!
+  const reason = first.reason || '校验未通过'
+  const others = failed.slice(1).map(item => `${item.space.name}（${item.reason || '校验未通过'}）`)
+  const message = `${first.space.name} 暂不能确认：${reason}${others.length ? '；' + others.join('、') : ''}`
+  setNotice(message, { label: '前往空间设计处理', route: { path: '/canvas', query: { floorId: workspace.currentFloorId ?? '', zoneId: first.space.zoneId } } })
 }
 
 async function confirmProposal() {
@@ -742,7 +761,7 @@ const precheckIssues = computed<PrecheckIssue[]>(() => {
       key: `review-${zone.id}`,
       kindLabel: '待复核确认',
       zoneName: zone.name,
-      description: '空间复核确认未完成',
+      description: zoneProblem(zone, store.zones) || '空间复核确认未完成',
       route: { path: '/canvas', query: { floorId, zoneId: zone.id } },
     })),
     ...unconfirmedSchemeZones.value.map(space => ({
@@ -972,7 +991,10 @@ function detailTitle(detail: Detail | null) {
           <div class="aside-divider"></div><div class="aside-title small"><AppIcon name="check" size="4" /><span>确认状态</span></div><div class="confirm-state" :class="confirmed ? 'confirmed' : ''"><span class="state-dot"></span><div><strong>{{ confirmed ? '方案已确认' : '待最终确认' }}</strong><p>{{ confirmed ? '可以进入效果图与正式报价阶段。' : '确认前请逐项核对空间和商品。' }}</p></div></div><button v-if="canEdit" type="button" class="proposal-primary full" :disabled="checkingCatalog || confirmed" @click="onConfirmClick"><AppIcon name="check" size="3.5" />{{ confirmed ? '已确认方案' : '确认方案' }}</button><button v-if="canExport" type="button" class="proposal-secondary full" @click="store.exportCsv"><AppIcon name="documentText" size="3.5" />导出方案清单 CSV</button><NuxtLink v-if="canEdit" :to="productSchemeRoute(workspace.currentFloorId, undefined, route.query)" class="proposal-secondary full"><AppIcon name="arrowLeft" size="3.5" />返回继续设计</NuxtLink><NuxtLink :to="overviewRoute" class="proposal-secondary full"><AppIcon name="map" size="3.5" />查看空间总览</NuxtLink><p class="aside-note"><AppIcon name="info" size="3.5" />本页汇总当前楼层的空间和商品，正式报价仍需锁定真实规格、供应商和服务费用。</p></div></aside>
     </div>
 
-    <div v-if="notice" class="proposal-toast" role="status">{{ notice }}</div>
+    <div v-if="notice" class="proposal-toast" role="status">
+      <span>{{ notice }}</span>
+      <button v-if="noticeAction" type="button" class="proposal-toast-action" data-testid="proposal-notice-action" @click="onNoticeAction">{{ noticeAction.label }} →</button>
+    </div>
     <div v-if="selectedDetail" class="detail-backdrop" @click.self="closeDetail"><aside class="detail-drawer" :class="{ 'layout-detail-dialog': selectedDetail.kind === 'layout' || selectedDetail.kind === 'render' }" role="dialog" aria-modal="true" :aria-label="detailTitle(selectedDetail)"><div class="detail-header"><div><span class="section-kicker">{{ selectedDetail.space.category }} · {{ selectedDetail.space.name }}</span><h2>{{ detailTitle(selectedDetail) }}</h2></div><button type="button" class="detail-close" aria-label="关闭详情" @click="closeDetail"><AppIcon name="close" size="5" /></button></div>
       <template v-if="selectedDetail.kind === 'requirement'"><div class="detail-hero blue"><AppIcon name="documentText" size="8" /><div><strong>空间需求说明</strong><span>{{ areaText(selectedDetail.space.zone, selectedDetail.space.preview) }} · {{ selectedDetail.space.status }}</span></div></div><dl class="detail-list"><div><dt>空间类别</dt><dd>{{ selectedDetail.space.category }}</dd></div><div><dt>空间用途</dt><dd>{{ selectedDetail.space.name }}</dd></div><div><dt>备注</dt><dd>{{ selectedDetail.space.note }}</dd></div></dl></template>
       <template v-else-if="selectedDetail.kind === 'layout'"><p class="layout-detail-hint">前一步的实际家具排版 · 按空间真实比例展示</p><div class="layout-plan-detail"><OfficeCanvasLayoutPlanPreview :zone="selectedDetail.space.zone" :furniture="selectedDetail.space.layoutObjects" :products="products" /></div><div class="detail-stat-grid"><div><span>家具件数</span><strong>{{ selectedDetail.space.layoutObjects.length }}</strong></div><div><span>空间面积</span><strong>{{ areaText(selectedDetail.space.zone, selectedDetail.space.preview) }}</strong></div></div></template>
@@ -1114,6 +1136,10 @@ function detailTitle(detail: Detail | null) {
 .qty-error { color: #b91c1c; }
 
 /* Preset confirmation board: five columns matching the reference layout. */
+.proposal-toast{display:flex;align-items:center;gap:14px;max-width:min(560px,calc(100vw - 52px))}
+.proposal-toast>span{flex:1;min-width:0}
+.proposal-toast-action{flex:none;border:1px solid #ffffff55;background:#ffffff18;color:#fff;border-radius:6px;padding:5px 10px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap}
+.proposal-toast-action:hover{background:#ffffff30}
 .preset-space-board{display:grid;grid-template-columns:minmax(135px,1.05fr) minmax(150px,1.1fr) minmax(245px,1.9fr) minmax(130px,1fr) minmax(110px,.9fr);min-height:430px;border-top:1px solid var(--color-line);border-bottom:1px solid var(--color-line);overflow:hidden}
 .preset-panel{position:relative;display:flex;flex-direction:column;min-width:0;min-height:430px;padding:14px 12px;border:0;border-right:1px solid var(--color-line);text-align:left;font:inherit;color:inherit;overflow:hidden}
 .preset-panel:last-child{border-right:0}
