@@ -94,6 +94,7 @@ public class SchemaInitializer {
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261126_project_status_backfill.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261126_office_room_scheme_confirmed_slot.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261127_quotation_proposal_sources.sql"));
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261126_l2_asset_jobs.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261204_office_homepage.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261204_office_homepage_case_order.sql"));
             connection.commit();

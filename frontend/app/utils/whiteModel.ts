@@ -63,6 +63,13 @@ export interface WhiteModelVolume {
   baseMm: number
   /** 画布顺时针角度；组件层直接写入 three rotation.y（y→-z 映射已含镜像，方向一致）。 */
   rotDeg: number
+  /** 家具业务占地的旋转四角（画布坐标）；障碍可省略。 */
+  footprint?: Array<[number, number]>
+  /** 家具模板/类别与排版角色，仅用于渲染分层与一致性核验，不回写业务。 */
+  templateId?: string
+  kind?: string
+  layoutRole?: FurnitureObject['layoutRole']
+  productId?: string
   /** 多边形体积（障碍）按外环拉伸；缺省用 w/d 盒子。 */
   ring?: Array<[number, number]>
   tone: 'furniture' | 'column' | 'noPlacement' | 'doorClearance' | 'window' | 'obstacle'
@@ -154,6 +161,70 @@ function projectWallLine(wall: WhiteModelWall, wallIndex: number, line: number[]
     distance: distances.reduce((sum, value) => sum + value, 0), maxDistance: Math.max(...distances) }
 }
 
+/** 家具业务占地的旋转四角（画布坐标；与 2D 旋转方向一致）。 */
+export function whiteModelFurnitureFootprint(item: Pick<FurnitureObject, 'x' | 'y' | 'w' | 'h' | 'rotation'>): Array<[number, number]> {
+  const cx = item.x + item.w / 2, cy = item.y + item.h / 2
+  const radians = (item.rotation || 0) * Math.PI / 180
+  const cos = Math.cos(radians), sin = Math.sin(radians)
+  return ([
+    [-item.w / 2, -item.h / 2], [item.w / 2, -item.h / 2],
+    [item.w / 2, item.h / 2], [-item.w / 2, item.h / 2],
+  ] as Array<[number, number]>).map(([dx, dy]) => [
+    Math.round((cx + dx * cos - dy * sin) * 1000) / 1000,
+    Math.round((cy + dx * sin + dy * cos) * 1000) / 1000,
+  ])
+}
+
+function distanceToSegment(point: [number, number], a: [number, number], b: [number, number]): number {
+  const dx = b[0] - a[0], dy = b[1] - a[1]
+  const length2 = dx * dx + dy * dy
+  if (!length2) return Math.hypot(point[0] - a[0], point[1] - a[1])
+  const t = Math.max(0, Math.min(1, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length2))
+  return Math.hypot(point[0] - a[0] - t * dx, point[1] - a[1] - t * dy)
+}
+
+/** 射线法 + 边距容差：点贴边也算在轮廓内。 */
+export function whiteModelPointInRing(point: [number, number], ring: Array<[number, number]>, toleranceMm = 1): boolean {
+  let inside = false
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[i]!, b = ring[j]!
+    if (distanceToSegment(point, a, b) <= toleranceMm) return true
+    const intersects = (a[1] > point[1]) !== (b[1] > point[1])
+      && point[0] < (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0]
+    if (intersects) inside = !inside
+  }
+  return inside
+}
+
+/**
+ * 白模一致性核验：2D 设计几何仍是唯一事实源。
+ * 只返回第一个阻断问题；用于测试与运行时告警，不修改任何数据。
+ */
+export function whiteModelConsistencyProblem(scene: WhiteModelScene, furniture: FurnitureObject[], toleranceMm = 1): string | null {
+  const volumes = new Map(scene.volumes.filter(volume => volume.source === 'furniture').map(volume => [volume.id, volume]))
+  for (const item of furniture) {
+    const volume = volumes.get(item.id)
+    if (!volume) return `白模缺少家具 ${item.id}`
+    const cx = item.x + item.w / 2, cy = item.y + item.h / 2
+    if (Math.abs(volume.cx - cx) > toleranceMm || Math.abs(volume.cy - cy) > toleranceMm) return `白模家具 ${item.id} 中心与 2D 不一致`
+    if (Math.abs(volume.w - item.w) > toleranceMm || Math.abs(volume.d - item.h) > toleranceMm) return `白模家具 ${item.id} 占地尺寸与 2D 不一致`
+    const expectedRotation = ((item.rotation || 0) % 360 + 360) % 360
+    const actualRotation = ((volume.rotDeg || 0) % 360 + 360) % 360
+    if (Math.abs(actualRotation - expectedRotation) > 0.001) return `白模家具 ${item.id} 旋转角与 2D 不一致`
+    const expectedFootprint = whiteModelFurnitureFootprint(item)
+    if (!volume.footprint || volume.footprint.length !== expectedFootprint.length) return `白模家具 ${item.id} 缺少业务占地轮廓`
+    for (let index = 0; index < expectedFootprint.length; index++) {
+      const expected = expectedFootprint[index]!, actual = volume.footprint[index]!
+      if (Math.abs(actual[0] - expected[0]) > toleranceMm || Math.abs(actual[1] - expected[1]) > toleranceMm) return `白模家具 ${item.id} 占地轮廓与 2D 不一致`
+    }
+  }
+  for (const volume of volumes.values()) {
+    if (!(volume.heightMm > 0)) return `白模家具 ${volume.id} 高度无效`
+    if (volume.footprint?.length && !volume.footprint.every(point => whiteModelPointInRing(point, scene.floor, toleranceMm))) return `白模家具 ${volume.id} 超出空间轮廓`
+  }
+  return null
+}
+
 export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObject[]): WhiteModelScene {
   const floor = zone.polygon?.length ? zone.polygon.map(([x, y]) => [x, y] as [number, number]) : rectRing(zone)
   const walls: WhiteModelWall[] = floor.map((a, i) => ({
@@ -220,11 +291,17 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
 
   const volumes: WhiteModelVolume[] = []
   for (const item of furniture) {
+    const template = item.furnitureTemplateId ? furnitureById.get(item.furnitureTemplateId) : undefined
     volumes.push({
       id: item.id, source: 'furniture', label: item.label || '家具',
       cx: item.x + item.w / 2, cy: item.y + item.h / 2, w: item.w, d: item.h,
       heightMm: furnitureHeightMm(item.furnitureTemplateId), baseMm: 0,
-      rotDeg: item.rotation || 0, tone: 'furniture',
+      rotDeg: item.rotation || 0, footprint: whiteModelFurnitureFootprint(item),
+      ...(item.furnitureTemplateId ? { templateId: item.furnitureTemplateId } : {}),
+      ...(item.moduleSnapshot?.kind || template?.kind ? { kind: item.moduleSnapshot?.kind || template?.kind } : {}),
+      ...(item.layoutRole ? { layoutRole: item.layoutRole } : {}),
+      ...(item.productId ? { productId: item.productId } : {}),
+      tone: 'furniture',
     })
   }
   for (const obstacle of zone.obstacles || []) {

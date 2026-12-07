@@ -25,6 +25,8 @@ frontend/dist
 frontend/logs
 frontend/*.log
 frontend/node_modules
+__pycache__/
+*.py[cod]
 
 # Local env
 .env

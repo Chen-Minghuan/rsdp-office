@@ -1,0 +1,19 @@
+{
+  "productId": "P-L2-CABINET",
+  "variantId": "mixed-1200",
+  "category": "cabinet",
+  "widthMm": 1200,
+  "depthMm": 450,
+  "heightMm": 900,
+  "hasCleanProductImage": true,
+  "materialKey": "neutral",
+  "llmParams": {
+    "front": "mixed",
+    "columns": 2,
+    "rows": 2,
+    "base": "plinth",
+    "baseHeightMm": 80,
+    "panelThicknessMm": 18,
+    "handle": true
+  }
+}

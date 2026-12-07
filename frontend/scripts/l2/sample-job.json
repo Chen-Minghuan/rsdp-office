@@ -1,0 +1,22 @@
+{
+  "productId": "P-L2-SOFA",
+  "variantId": "fabric-blue",
+  "category": "sofa",
+  "widthMm": 2000,
+  "depthMm": 900,
+  "heightMm": 820,
+  "hasCleanProductImage": true,
+  "materialKey": "fabric-blue",
+  "llmParams": {
+    "seatHeightMm": 430,
+    "seatDepthMm": 560,
+    "backHeightMm": 390,
+    "backAngleDeg": -8,
+    "backThicknessMm": 150,
+    "armrest": "low",
+    "armWidthMm": 140,
+    "leg": "metal",
+    "sections": 3,
+    "curve": "straight"
+  }
+}

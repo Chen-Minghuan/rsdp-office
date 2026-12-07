@@ -6,17 +6,21 @@ import com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectPermission;
 import com.rsdp.officeproduct.importer.office.service.OfficeService;
 import com.rsdp.officeproduct.importer.office.service.OfficeSpaceReviewService;
+import com.rsdp.officeproduct.importer.office.service.L2AssetJobService;
 import com.rsdp.officeproduct.importer.office.service.OfficeModuleRecommendationService;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.http.ResponseEntity;
 
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/office")
@@ -27,6 +31,29 @@ public class OfficeController {
     private final OfficeProjectAccessService projectAccess;
     private final OfficeModuleRecommendationService moduleRecommendations;
     private final OfficeSpaceReviewService spaceReviewService;
+    private final L2AssetJobService l2AssetJobs;
+
+    /** 缺失 L2 资产时入队；幂等，重复调用返回当前状态。 */
+    @PostMapping("/l2-assets/{productId}")
+    public Result<L2AssetJobDto> enqueueL2Asset(@PathVariable String productId) {
+        return Result.ok(l2AssetJobs.enqueue(productId));
+    }
+
+    @GetMapping("/l2-assets")
+    public Result<List<L2AssetJobDto>> l2AssetStatuses(@RequestParam String productIds) {
+        return Result.ok(l2AssetJobs.statuses(List.of(productIds.split(","))));
+    }
+
+    @GetMapping("/l2-assets/{productId}/preview")
+    public Result<Map<String, Object>> l2AssetPreview(@PathVariable String productId) {
+        return Result.ok(l2AssetJobs.preview(productId));
+    }
+
+    @GetMapping("/l2-assets/{productId}/file/{view}")
+    public ResponseEntity<FileSystemResource> l2AssetFile(@PathVariable String productId, @PathVariable String view) {
+        MediaType type = "model".equals(view) ? MediaType.parseMediaType("model/gltf-binary") : MediaType.IMAGE_PNG;
+        return ResponseEntity.ok().contentType(type).body(new FileSystemResource(l2AssetJobs.assetFile(productId, view)));
+    }
 
     @PostMapping("/floors/{floorId}/spaces/{spaceId}/review-confirm")
     public Result<SpaceReviewConfirmResult> confirmSpaceReview(@PathVariable String floorId, @PathVariable String spaceId,

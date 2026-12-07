@@ -1,0 +1,24 @@
+{
+  "productId": "P-L2-DESK",
+  "variantId": "oak-1200",
+  "category": "desk",
+  "widthMm": 1200,
+  "depthMm": 600,
+  "heightMm": 750,
+  "hasCleanProductImage": true,
+  "materialKey": "oak-natural",
+  "llmParams": {
+    "shape": "straight",
+    "topThicknessMm": 25,
+    "leg": "metal",
+    "legInsetMm": 50,
+    "screen": "none",
+    "screenHeightMm": 0,
+    "drawers": "double",
+    "pedestalWidthMm": 400,
+    "modestyPanel": true,
+    "wingWidthMm": 0,
+    "wingDepthMm": 0,
+    "wingSide": "right"
+  }
+}

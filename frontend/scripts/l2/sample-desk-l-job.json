@@ -1,0 +1,24 @@
+{
+  "productId": "P-L2-DESK-L",
+  "variantId": "oak-1600-l",
+  "category": "desk",
+  "widthMm": 1600,
+  "depthMm": 1400,
+  "heightMm": 750,
+  "hasCleanProductImage": true,
+  "materialKey": "oak-natural",
+  "llmParams": {
+    "shape": "L",
+    "topThicknessMm": 25,
+    "leg": "metal",
+    "legInsetMm": 50,
+    "screen": "none",
+    "screenHeightMm": 0,
+    "drawers": "double",
+    "pedestalWidthMm": 400,
+    "modestyPanel": true,
+    "wingWidthMm": 1200,
+    "wingDepthMm": 600,
+    "wingSide": "right"
+  }
+}

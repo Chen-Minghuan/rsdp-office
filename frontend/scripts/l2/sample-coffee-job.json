@@ -1,0 +1,11 @@
+{
+  "productId": "P-L2-COFFEE",
+  "variantId": "round-700",
+  "category": "coffee-table",
+  "widthMm": 700,
+  "depthMm": 700,
+  "heightMm": 450,
+  "hasCleanProductImage": true,
+  "materialKey": "neutral",
+  "llmParams": { "shape": "round", "topThicknessMm": 30, "support": "pedestal", "legInsetMm": 40 }
+}

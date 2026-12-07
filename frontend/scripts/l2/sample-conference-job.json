@@ -1,0 +1,11 @@
+{
+  "productId": "P-L2-CONFERENCE",
+  "variantId": "boat-2600",
+  "category": "conference-table",
+  "widthMm": 2600,
+  "depthMm": 1200,
+  "heightMm": 750,
+  "hasCleanProductImage": true,
+  "materialKey": "neutral",
+  "llmParams": { "shape": "boat", "topThicknessMm": 40, "support": "panel", "legInsetMm": 120 }
+}
