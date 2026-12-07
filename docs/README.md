@@ -92,6 +92,7 @@
 | [推荐列表内部滚动](tasks/LAYOUT-041-recommendation-list-scroll.md) | 推荐侧栏 flex 高度约束、多候选滚轮回归与真实页面验证 |
 | [应用手动调整后的排版预览](tasks/LAYOUT-042-apply-edited-preview.md) | 单模块/组合预览快照直接应用、硬约束校验、确认失效与拖动回归 |
 | [原图参考与组合布局](tasks/LAYOUT-043-reference-and-mixed-layout.md) | 原图家具识别与手动标记、组合搜索、通路比较及净距校验 |
+| [参考面板接管侧栏与线稿图例](tasks/LAYOUT-051-reference-panel-sidebar.md) | 参考摆位占满侧栏、方案一/二分区、默认未选类型与图例、识别前校验及卡片图例尺寸 |
 | [会议家具线稿与尺寸联动](tasks/LAYOUT-047-meeting-furniture-reference.md) | 目录图块、会议组合、桌段规格和椅数、按尺寸重新预览 |
 | [L 型家具有效占地面](tasks/LAYOUT-045-l-desk-footprint.md) | 主台面 + 侧翼分块判定、内角可落椅、前后端同步 |
 | [目录按空间与家具展开](tasks/LAYOUT-046-contextual-catalog-expansion.md) | 主管室/总经办/员工区等分类联动、选中椅子展开座椅 |
