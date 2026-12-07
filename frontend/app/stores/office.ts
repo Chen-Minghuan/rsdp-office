@@ -146,6 +146,12 @@ function canMigrateLegacyDefaultDraft(workspaceId: string) {
   return !!user && project?.projectId === LEGACY_WORKSPACE_ID && project.leader?.userId === user.userId
 }
 
+interface OfficeChannelDraft {
+  zoneId: string
+  sourceId: string
+  channel: LayoutChannel
+}
+
 interface OfficeState {
   workspaceId: string
   files: ProjectFile[]
@@ -176,6 +182,9 @@ interface OfficeState {
   spaceTemplateDirty: boolean
   customModules: CustomOfficeModule[]
   furniturePlacement: OfficeFurniturePlacement | null
+  /** Session-only 通道复制快照与连续放置草稿；实际通道仍保存在 zone.layoutPreferences.channels。 */
+  channelClipboard: OfficeChannelDraft | null
+  channelPlacement: OfficeChannelDraft | null
   /** Session-only signal: the user manually edited furniture in a zone (delete/clear/move/place); the design sidebar pauses the proposal preview so the canvas shows only what is actually placed. */
   lastManualFurnitureEdit: { zoneId: string; at: number } | null
   /** Session-only：排版面板「返回空间核对标注」携带的待聚焦空间（GEOM-013），SpaceReview 消费后清空，不持久化。 */
@@ -222,6 +231,8 @@ function defaultState(): OfficeState {
     spaceTemplateDirty: false,
     customModules: [],
     furniturePlacement: null,
+    channelClipboard: null,
+    channelPlacement: null,
     lastManualFurnitureEdit: null,
     reviewFocusZoneId: null,
     syncState: 'idle',
@@ -268,7 +279,7 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
     const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, ...rest } = parsed
-    return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null }
+    return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, channelClipboard: null, channelPlacement: null }
   } catch {
     return {}
   }
@@ -460,7 +471,7 @@ export const useOfficeStore = defineStore('office', {
 
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
-      const { furniturePlacement, syncState, syncError, lastManualFurnitureEdit, reviewFocusZoneId, redoStack, products, catalogStatus, ...persisted } = this.$state
+      const { furniturePlacement, channelClipboard, channelPlacement, syncState, syncError, lastManualFurnitureEdit, reviewFocusZoneId, redoStack, products, catalogStatus, ...persisted } = this.$state
       const payload = { ...persisted, undoStack: [] }
       localStorage.setItem(storageKey(this.workspaceId), JSON.stringify(payload))
     },
@@ -485,6 +496,8 @@ export const useOfficeStore = defineStore('office', {
       this.undoStack = []
       this.redoStack = []
       this.furniturePlacement = null
+      this.channelClipboard = null
+      this.channelPlacement = null
       this.syncState = 'saved'
       this.syncError = null
       const changedLayoutZones = migrateLegacyCanvasObjects(this.objects)
@@ -1796,12 +1809,32 @@ export const useOfficeStore = defineStore('office', {
       return true
     },
 
+    copyZoneChannel(zoneId: string, channelId: string): boolean {
+      const zone = this.zones.find(zone => zone.id === zoneId)
+      const source = zone?.layoutPreferences?.channels?.find(channel => channel.id === channelId)
+      if (!zone || !source || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterLayout) return false
+      this.channelClipboard = { zoneId, sourceId: source.id, channel: { ...source } }
+      this.channelPlacement = null
+      return true
+    },
+
+    beginChannelPlacement(zoneId: string): boolean {
+      const copied = this.channelClipboard
+      if (!copied || copied.zoneId !== zoneId || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterLayout) return false
+      this.cancelFurniturePlacement()
+      this.channelPlacement = { zoneId, sourceId: copied.sourceId, channel: { ...copied.channel } }
+      return true
+    },
+
+    cancelChannelPlacement() { this.channelPlacement = null },
+
     beginFurniturePlacement(zoneId: string, templateId: string, widthMm: number, depthMm: number, spacing: OfficeLayoutSpacing = OFFICE_LAYOUT_SPACING): boolean {
       if (!this.canEnterLayout || this.canvasMode !== 'design' || this.designZoneId !== zoneId) return false
       if (![widthMm, depthMm].every(value => Number.isFinite(value) && value >= 10) || !Object.values(spacing).every(value => Number.isFinite(value) && value >= 0)) return false
       const template = this.customModules.find(module => module.id === templateId) || furnitureById.get(templateId)
       if (!template) return false
       if (!this.spaceTemplateCurrent && !this.enterDesign(zoneId)) return false
+      this.channelPlacement = null
       this.furniturePlacement = { zoneId, template: { ...template }, widthMm, depthMm, rotation: 0, spacing: { ...spacing } }
       return true
     },

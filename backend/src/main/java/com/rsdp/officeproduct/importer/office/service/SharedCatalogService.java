@@ -44,7 +44,7 @@ public class SharedCatalogService {
 
     /** 当前用户是否可见公共库（仅工作区级开关；成员无个人开关）。 */
     public boolean canViewSharedCatalog(OfficeUser user) {
-        if (user == null) {
+        if (user == null || Boolean.TRUE.equals(user.getIsSystemAdmin())) {
             return true;
         }
         // 工作区级的门：仅约束归属工作区的账号；无工作区账号（管理员/内部账号）不受此限
@@ -78,7 +78,7 @@ public class SharedCatalogService {
             : workspaceMapper.selectById(user.getWorkspaceId());
         boolean workspaceEnabled = workspace == null || Boolean.TRUE.equals(workspace.getSharedCatalogEnabled());
         boolean dealer = "DEALER".equalsIgnoreCase(user.getRole());
-        return new SharedCatalogStatus(workspaceEnabled, dealer, workspaceEnabled);
+        return new SharedCatalogStatus(workspaceEnabled, dealer, workspaceEnabled || Boolean.TRUE.equals(user.getIsSystemAdmin()));
     }
 
     /**
