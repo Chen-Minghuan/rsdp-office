@@ -174,6 +174,20 @@ try {
   const designCanvas = page.getByTestId('office-design-canvas')
   const undoButton = page.getByRole('button', { name: '撤销', exact: true })
   const redoButton = page.getByRole('button', { name: '恢复', exact: true })
+  // 方案保存等忙碌态会用 inert 包住工具栏；窗口级快捷键也要同样停用。此处直接模拟该容器。
+  assert.equal(await redoButton.isDisabled(), false, 'inert 守卫前置：恢复历史非空')
+  const beforeInertRedo = await state()
+  const inertContainerReady = await undoButton.evaluate(button => {
+    const container = button.closest('.flex-1.min-h-0')
+    container?.setAttribute('inert', '')
+    return !!container
+  })
+  assert.ok(inertContainerReady, '找到忙碌态容器')
+  await page.keyboard.press('Control+y')
+  const afterInertRedo = await state()
+  assert.deepEqual(afterInertRedo.objects, beforeInertRedo.objects, 'inert 忙碌态下 Ctrl+Y 不恢复画布')
+  assert.deepEqual(afterInertRedo.redoStack, beforeInertRedo.redoStack, 'inert 忙碌态下 Ctrl+Y 不消费恢复历史')
+  await undoButton.evaluate(button => button.closest('.flex-1.min-h-0')?.removeAttribute('inert'))
   const dragTarget = designCanvas.locator('[data-id="DELETE-A"]')
   /** 按住家具拖到一半不松手，返回拖动起点；调用方负责 mouse.up。 */
   const beginDrag = async (dx, dy) => {

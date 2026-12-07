@@ -1,6 +1,6 @@
 # GEOM-019 撤销 / 恢复键盘快捷键
 
-日期：2026-12-04。
+日期：2026-12-04，更新 2026-12-07。
 状态：已实现；模拟 API 的 UI 回归通过，真实后端联调与独立 lint/typecheck 未执行。
 
 ## 背景
@@ -14,27 +14,46 @@
 - 输入态不拦截：`input`、`textarea`、`select`、`contenteditable`、`textbox`、`combobox`、`spinbutton` 内保留原生文本撤销。
 - 已处理的事件（`defaultPrevented`）不重复撤销。
 - 设计画布：弹层（`aria-modal`）、3D 白模预览打开时，以及工具栏位于 `inert` 忙碌容器内（方案保存等）时不响应。
+- 设计画布拖动对象（平移画布除外）期间，撤销/恢复按钮与快捷键一起停用，松开指针提交后恢复；避免历史快照替换拖动中的对象引用。
 - 空间核对：弹层打开时不响应；描点、画区期间沿用 `undoDisabled` / `redoDisabled`，快捷键与按钮一起停用。
 
 ## 代码
 
-- `frontend/app/components/OfficeCanvas/CanvasToolbar.vue`：窗口级 `keydown` 监听，触发既有 `undo` / `redo` emit；按钮 `title` 改为「Ctrl+Z 撤销」「Ctrl+Y 恢复」；`inert` 守卫使用工具栏根元素。
+- `frontend/app/components/OfficeCanvas/CanvasToolbar.vue`：窗口级 `keydown` 监听，触发既有 `undo` / `redo` emit；按钮 `title` 改为「Ctrl+Z 撤销」「Ctrl+Y 恢复」；`inert` 守卫使用工具栏根元素；`objectDragging` 与快捷键共用 `historyBlocked`。
+- `frontend/app/components/OfficeCanvas/CanvasBoard.vue`：拖动非平移对象时发出 `dragChange`；`frontend/app/pages/canvas.vue` 将其透传为工具栏的 `objectDragging`。
 - `frontend/app/components/OfficeCanvas/SpaceReview.vue`：在既有 `traceKey` 中处理 Ctrl+Z / Ctrl+Y，复用 `undoDisabled` / `redoDisabled`；新增 `aria-modal` 守卫，避免模板等弹层打开时操作底层空间；按钮 `title` 同步快捷键。
-- `frontend/scripts/e2e-delete-modules.mjs`：设计画布快捷键触发、禁用态、Ctrl+Shift+Z 屏蔽、弹层打开时不撤销。
-- `frontend/scripts/e2e-space-review.mjs`：空间核对按钮提示、禁用态、Ctrl+Z / Ctrl+Y、组合键与输入框焦点保留文本撤销。
+- `frontend/scripts/e2e-delete-modules.mjs`：设计画布快捷键触发、禁用态、Ctrl+Shift+Z 屏蔽、弹层打开时不撤销、`inert` 忙碌态不消费历史、拖动期间按钮/快捷键停用及松手恢复。
+- `frontend/scripts/e2e-space-review.mjs`：空间核对按钮提示、禁用态、Ctrl+Z / Ctrl+Y、组合键与输入框焦点保留文本撤销、模板弹层打开时不操作底层空间。
 
 ## 验证（2026-12-04 本机）
 
 | 检查 | 结果 | 范围 |
 | --- | --- | --- |
 | `pnpm build` | 通过 | Nuxt 生产构建；仍有既有的重复自动导入与大 chunk 警告 |
-| `pnpm e2e:space-review` | 通过 | 隔离预览服务 + 模拟 API；快捷键、按钮提示、历史为空、描点/画区禁用及既有空间编辑回归；模板弹层守卫未单独覆盖 |
+| `pnpm e2e:space-review` | 通过 | 隔离预览服务 + 模拟 API；快捷键、按钮提示、历史为空、描点/画区禁用及既有空间编辑回归；模板弹层守卫当时未单独覆盖，2026-12-07 已补充 |
 | `pnpm e2e:delete-modules` | 通过 | 模拟 API；Ctrl+Z 撤销删除并恢复服务端购物车、Ctrl+Y 恢复、Ctrl+Shift+Z 不触发、尺寸弹层打开时不消费历史 |
 | `pnpm e2e:workflows` | 通过 | 本机 3001 前端服务，拦截 API；完整工作流模拟回归 |
 | `MOCK_API=1 pnpm e2e:smoke` | 通过 | 本机 3001 前端服务，隔离接口；上传、总览、进入设计、排版、方案与改数量流程 |
 | `git diff --check` | 通过 | 本次改动空白检查 |
 
 未执行：真实 Office 后端/数据库联调、真实浏览器人工验收、独立 lint/typecheck 与统一 CI（项目当前未配置后两者）。浏览器用例均拦截 API，不能替代真实业务验收。
+
+## 2026-12-07 拖动对象期间禁用历史操作
+
+设计画布拖动家具、建筑标注等对象时，`CanvasBoard` 通过 `dragChange` 通知页面；`CanvasToolbar` 的 `historyBlocked` 同时禁用撤销/恢复按钮和 Ctrl+Z / Ctrl+Y。平移画布不触发该守卫，松手提交后按钮与快捷键恢复。补充用例后，模板弹层与 `inert` 忙碌态两个守卫也有独立浏览器覆盖。
+
+| 检查 | 结果 | 范围 |
+| --- | --- | --- |
+| `pnpm build` | 通过 | Nuxt 生产构建；仍有既有的重复自动导入与大 chunk 警告 |
+| `pnpm e2e:space-review` | 通过 | 隔离预览服务 + 模拟 API；新增模板弹层打开时 Ctrl+Z / Ctrl+Y 不改动底层空间，既有快捷键与几何回归通过 |
+| `pnpm e2e:delete-modules` | 通过 | 模拟 API；新增拖动期间按钮禁用、快捷键不消费历史、松手恢复，以及 `inert` 忙碌态不消费恢复历史 |
+| `pnpm e2e:workflows` | 通过 | 本机 3001 前端服务，拦截 API；完整工作流模拟回归 |
+| `MOCK_API=1 pnpm e2e:smoke` | 通过 | 本机 3001 前端服务，隔离接口；上传、总览、进入设计、排版、方案与改数量流程 |
+| `pnpm e2e:multi-furniture` | 通过 | 模拟 API；多选、整组移动、旋转、镜像、撤销恢复回归 |
+| `pnpm e2e:preview-drag` | 失败（既有） | 第 326 行等待 `tab-style-recommendation` 超时；将本轮四个改动源文件临时还原为 `main` 版本后同样复现，与本轮快捷键/拖动守卫无关，未在本轮修复 |
+| `git diff --check` | 通过 | 本次改动空白检查 |
+
+未单独覆盖：3D 白模预览打开时的快捷键守卫（复用工具栏的 `[data-testid="white-model-preview"]` 判断）；拖动用例覆盖家具拖动，通道/区域等其它拖动沿用同一 `drag` 状态。
 
 ## 后续
 

@@ -90,4 +90,4 @@
 
 空间核对页撤销、恢复按钮旁补充 `Ctrl+Z` / `Ctrl+Y` 提示，快捷键复用 `undoDisabled` / `redoDisabled`：历史为空、描点或画区期间不响应，输入框内保留原生文本撤销，弹层打开时不再操作底层空间。设计画布的同类快捷键及两处守卫的共同验证见 [GEOM-019](GEOM-019-undo-redo-shortcuts.md)。
 
-`pnpm e2e:space-review` 与 `pnpm e2e:delete-modules` 在本机模拟 API 下通过；模板弹层守卫未单独增加浏览器用例。
+`pnpm e2e:space-review` 与 `pnpm e2e:delete-modules` 在本机模拟 API 下通过。2026-12-07 复跑并补充模板弹层打开时 Ctrl+Z / Ctrl+Y 不操作底层空间的用例；设计画布拖动期间的守卫见 [GEOM-019](GEOM-019-undo-redo-shortcuts.md#2026-12-07-拖动对象期间禁用历史操作)。

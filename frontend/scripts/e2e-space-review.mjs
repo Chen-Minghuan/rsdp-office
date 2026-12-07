@@ -240,6 +240,12 @@ try {
   await templateWorkbench.click()
   const overlapTemplate = page.getByRole('dialog', { name: '空间模板', exact: true })
   await overlapTemplate.waitFor()
+  // 模板弹层打开时不响应画布撤销/恢复快捷键；此时历史非空，守卫失效会改动底层空间。
+  const beforeTemplateShortcut = (await stored()).objects
+  await page.keyboard.press('Control+z')
+  assert.deepEqual((await stored()).objects, beforeTemplateShortcut, '模板弹层打开时 Ctrl+Z 不撤销底层空间')
+  await page.keyboard.press('Control+y')
+  assert.deepEqual((await stored()).objects, beforeTemplateShortcut, '模板弹层打开时 Ctrl+Y 不恢复底层空间')
   assert.ok(await overlapTemplate.getByRole('button', { name: '按当前空间重新生成' }).isEnabled())
   assert.ok(await overlapTemplate.getByRole('button', { name: '保存空间模板' }).isEnabled())
   assert.ok(await overlapTemplate.getByRole('button', { name: /基于模板进入排版/ }).isDisabled(), '重叠模板保留草稿但拦截排版')

@@ -1,3 +1,5 @@
+2026-12-07 [GEOM-019 撤销恢复快捷键](tasks/GEOM-019-undo-redo-shortcuts.md#2026-12-07-拖动对象期间禁用历史操作) 设计画布拖动对象期间撤销/恢复按钮与 Ctrl+Z / Ctrl+Y 一起停用，松手提交后恢复；补齐模板弹层、`inert` 忙碌态和拖动守卫的浏览器用例。前端构建、`e2e:space-review`、`e2e:delete-modules`、`e2e:workflows`、`MOCK_API=1 e2e:smoke`、`e2e:multi-furniture` 通过（均拦截 API）；`e2e:preview-drag` 在还原 main 源文件后仍失败（`tab-style-recommendation` 超时），属既有问题；真实后端联调、人工验收、独立 lint/typecheck 未执行。
+
 2026-12-04 [GEOM-019 撤销恢复快捷键](tasks/GEOM-019-undo-redo-shortcuts.md)：空间核对和产品选型画布支持 Ctrl+Z 撤销、Ctrl+Y 恢复，按钮提示同步快捷键；输入框、弹层、3D 白模、描点/画区及 `inert` 忙碌态不响应，组合键与空历史不消费事件。前端构建、`e2e:space-review`、`e2e:delete-modules`、`e2e:workflows` 和 `MOCK_API=1 e2e:smoke` 通过，浏览器均拦截 API；真实后端联调、人工验收、独立 lint/typecheck 与统一 CI 未执行。
 
 2026-12-04 [CAT-013 画布保留选品快照价格](tasks/CAT-013-catalog-selection-tray.md#2026-12-04-画布保留选品快照价格) 画布响应不再裁除公共商品快照价格，底部槽位在商品缓存未命中时回退显示快照价，方案确认与效果图仍按实时规格核验。Java 全量 669 项通过、55 跳过；旧快照需重新选品后才有价格。
