@@ -43,4 +43,4 @@
 
 根因在 `CanvasBoard.vue`：参考层内的全屏 `pointer-events-auto` 遮罩吞掉指针事件，`onPointerDown` 遇到 `activeReference` 提前返回，且拖动增量只从参考标记取被拖对象。修复为移除遮罩、非放置状态继续走普通家具命中/拖动、按拖动来源选择标记或家具数据源，并按当前选中对象分流删除/旋转。
 
-验证：`pnpm build` 通过（既有告警不变）；`pnpm test:furniture-snap`、`pnpm test:mixed-layout`、`pnpm test:layout-reference-task` 通过；`pnpm e2e:delete-modules` 通过；`pnpm e2e:preview-drag` 通过新增的「参考面板打开期间选中/拖动已有家具、滚轮缩放、中键平移」断言及既有参考标记流程，最终停在既有已知的 `tab-style-recommendation` 超时（见 `docs/status.md` 2026-12-07 GEOM-019 条目，本次改动前即存在）。`pnpm e2e:layout-planning` 因脚本硬编码 `C:\Users\cmh\AppData\Local\Temp` 目录不存在而未能启动。UI 使用模拟 API，未执行真实后端联调或部署。
+验证：`pnpm build` 通过（既有告警不变）；`pnpm test:furniture-snap`、`pnpm test:mixed-layout`、`pnpm test:layout-reference-task` 通过；`pnpm e2e:delete-modules` 通过；`pnpm e2e:preview-drag` 通过新增的「参考面板打开期间选中、拖动、删除已有家具并撤销恢复、滚轮缩放、中键平移」断言及既有参考标记流程，最终停在既有已知的 `tab-style-recommendation` 超时（见 `docs/status.md` 2026-12-07 GEOM-019 条目，本次改动前即存在）。`pnpm e2e:layout-planning` 使用有效 `OUT_DIR` 执行，通过组合入口、主桌宽深联动和预览不落库断言后，停在既有购物车撤销断言。UI 使用模拟 API，未执行真实后端联调或部署。

@@ -1,6 +1,10 @@
-2026-12-07 [GEOM-019 尺寸弹窗内快捷键](tasks/GEOM-019-undo-redo-shortcuts.md#2026-12-07-尺寸弹窗内快捷键) 家具尺寸弹层打开时，Delete/Backspace、Ctrl+Z / Ctrl+Y 由弹层自身处理并作用于当前对象；单件宽深与「当前占地」随撤销/恢复同步，批量保留输入，对象被历史移除时静默关闭。前端构建、`e2e:delete-modules`、`e2e:multi-furniture`、`e2e:single-space`、`e2e:workflows`、`MOCK_API=1 e2e:smoke` 通过（均拦截 API）；真实后端联调、人工验收、独立 lint/typecheck 未执行。
+2026-12-07 [LAYOUT-012 工具栏弹层关闭](tasks/LAYOUT-012-layout-dimensions.md#2026-12-07-点击画布关闭工具栏弹层) 设计画布的「建筑标注」「布置区」「设施标注」弹层点击画布自动关闭，点击弹层内部或工具栏按钮保持打开；通道与楼层参考图弹层保留自身交互。前端构建、布置区/设施标注与建筑标注模拟 UI 通过，并补充三类弹层开关断言；`e2e:channel-copy` 在 Ctrl+左键条带步骤超时，已用还原本轮工具栏改动后的基线复现，属既有问题。真实后端联调与部署未执行。
 
-2026-12-07 [LAYOUT-043 参考面板期间保持画布编辑](tasks/LAYOUT-043-reference-and-mixed-layout.md#2026-12-07-参考编辑期间保留已有家具操作) 「参考原图摆位」打开后移除全屏指针遮罩与提前返回，已有排版家具仍可选中、拖动、框选，参考标记操作不变；删除/旋转按选中对象路由，单击家具不再误切产品选型，滚轮缩放与中键/空格平移保持。前端构建、家具吸附/组合布局/参考任务单测及删除模块模拟 UI 通过；`e2e:preview-drag` 通过新增断言后停在既有 `tab-style-recommendation` 超时。模拟 API，真实后端联调与部署未执行。
+2026-12-07 [LAYOUT-047 组合模式尺寸弹窗](tasks/LAYOUT-047-meeting-furniture-reference.md#2026-12-07-组合模式操作列不溢出尺寸弹窗) 会议自动组主桌尺寸弹窗的组合操作列改为文档流，底部删除等按钮不再溢出；单空间模拟 UI 断言组合模式操作列为文档流且全部控件位于弹窗内，家具多选断言普通模式仍为绝对定位。构建、家具多选、单空间、模块推荐、产品选型、工作流与模拟冒烟通过；预览拖动停在既有推荐页签超时，布局规划停在既有购物车撤销断言。模拟 API，真实后端联调未执行。
+
+2026-12-07 [GEOM-019 尺寸弹窗内快捷键](tasks/GEOM-019-undo-redo-shortcuts.md#2026-12-07-尺寸弹窗内快捷键) 家具尺寸弹层打开时，Delete/Backspace、Ctrl+Z / Ctrl+Y 由弹层自身处理并作用于当前对象；单件宽深与「当前占地」随撤销/恢复同步，批量保留输入，对象被历史移除时静默关闭。前端构建、`e2e:delete-modules`、`e2e:multi-furniture`、`e2e:single-space`（新增组合模式控件边界）、`e2e:module-recommendations`、`e2e:product-scheme`、`e2e:space-obstacles`、`e2e:layout-regions`、`e2e:workflows`、`MOCK_API=1 pnpm e2e:smoke` 通过（均拦截 API）；`e2e:preview-drag` 停在既有推荐页签超时，`e2e:layout-planning` 停在既有购物车撤销断言；真实后端联调、人工验收、独立 lint/typecheck 未执行。
+
+2026-12-07 [LAYOUT-043 参考面板期间保持画布编辑](tasks/LAYOUT-043-reference-and-mixed-layout.md#2026-12-07-参考编辑期间保留已有家具操作) 「参考原图摆位」打开后移除全屏指针遮罩与提前返回，已有排版家具仍可选中、拖动、框选、删除并撤销恢复，参考标记操作不变；删除/旋转按选中对象路由，单击家具不再误切产品选型，滚轮缩放与中键/空格平移保持。前端构建、家具吸附/组合布局/参考任务单测及删除模块模拟 UI 通过；`e2e:preview-drag` 通过新增断言后停在既有 `tab-style-recommendation` 超时。模拟 API，真实后端联调与部署未执行。
 
 2026-12-07 [FLOW-007 PR #71 合并版本验证](tasks/FLOW-007-product-scheme.md#2026-12-07-pr-71-与最新主分支整合) 单件匹配预览与最新主分支完成整合，保留底部栏悬停子项/价格展示及拖动期间撤销保护；本地第二规格、商品主档透传和跨组多选修复已复核。合并版本构建、产品方案/选品栏/删除模块/工作流/冒烟模拟 UI 及两项状态单测通过；Java 703 项、0 失败、56 跳过。真实商品源和数据库联调、人工业务验收及部署未执行。
 

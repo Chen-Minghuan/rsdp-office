@@ -77,11 +77,13 @@
 | --- | --- | --- |
 | `pnpm build` | 通过 | Nuxt 生产构建 |
 | `pnpm e2e:delete-modules` | 通过 | 模拟 API；尺寸弹层内 Ctrl+Z / Ctrl+Y 同步宽深、Backspace 删除当前模块，既有删除、共享行与历史用例通过 |
-| `pnpm e2e:multi-furniture` | 通过 | 模拟 API；多选、整组操作与尺寸弹层回归 |
-| `pnpm e2e:single-space` | 通过 | 模拟 API；尺寸弹层的宽度校验与空间回归 |
+| `pnpm e2e:multi-furniture` | 通过 | 模拟 API；多选、整组操作与尺寸弹层回归，普通模式操作列保持绝对定位 |
+| `pnpm e2e:single-space` | 通过 | 模拟 API；尺寸弹层的宽度校验与空间回归，并新增组合模式操作列文档流与全部控件弹窗边界断言 |
 | `pnpm e2e:workflows` | 通过 | 本机 3001 预览服务，拦截 API；完整工作流回归 |
 | `MOCK_API=1 pnpm e2e:smoke` | 通过 | 本机 3001 预览服务，模拟接口；上传、总览、设计、排版与方案流程 |
 | `git diff --check` | 通过 | 本次改动空白检查 |
+
+补充执行（2026-12-07 本轮）：`pnpm e2e:module-recommendations`、`pnpm e2e:product-scheme`、`pnpm e2e:space-obstacles`、`pnpm e2e:layout-regions` 通过；`pnpm e2e:preview-drag` 停在既有 `tab-style-recommendation` 超时，`pnpm e2e:layout-planning` 停在既有购物车撤销断言，均与本轮尺寸弹层改动无关。`pnpm e2e:channel-copy` 在 Ctrl+左键条带步骤失败，已用还原工具栏改动后的基线复现。`pnpm test:furniture-snap`、`pnpm test:mixed-layout`、`pnpm test:layout-reference-task`、`pnpm test:layout-channels`、`pnpm test:auto-layout-primary` 通过。
 
 未执行：真实 Office 后端/数据库联调、真实浏览器人工验收、独立 lint/typecheck 与统一 CI（项目当前未配置后两者）。浏览器用例均拦截 API，不能替代真实业务验收。
 

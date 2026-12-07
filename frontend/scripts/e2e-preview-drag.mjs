@@ -213,6 +213,17 @@ try {
   assert.ok(dragged, '参考面板打开时已有家具可拖动')
   assert.equal((await state()).objects.filter(object => object.layoutReference).length, 0, '拖动已有家具不产生参考草稿')
   assert.equal(await page.getByTestId('layout-reference-panel').count(), 1, '拖动已有家具不会退出参考面板')
+  // 参考面板打开时删除按当前选中的已有家具处理，不误删参考标记，也不退出面板；撤销恢复。
+  await existingEl.click()
+  const beforeDelete = (await state()).objects.find(object => object.id === existingFurniture.id)
+  await page.keyboard.press('Delete')
+  await page.waitForFunction(id => !JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.some(object => object.id === id), existingFurniture.id)
+  assert.equal(await page.getByTestId('layout-reference-panel').count(), 1, '删除已有家具不会退出参考面板')
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.waitForFunction(id => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.some(object => object.id === id), existingFurniture.id)
+  const restored = (await state()).objects.find(object => object.id === existingFurniture.id)
+  assert.deepEqual({ x: restored.x, y: restored.y, rotation: restored.rotation }, { x: beforeDelete.x, y: beforeDelete.y, rotation: beforeDelete.rotation }, '撤销恢复删除的已有家具')
+  assert.equal(await page.getByTestId('layout-reference-panel').count(), 1, '撤销后参考面板保持打开')
   const zoomBefore = referenceCanvasZoom
   const canvasBox = await designCanvas.boundingBox()
   await page.mouse.move(canvasBox.x + canvasBox.width / 2, canvasBox.y + canvasBox.height / 2)

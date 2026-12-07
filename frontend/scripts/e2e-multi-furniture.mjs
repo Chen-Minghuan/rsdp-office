@@ -284,9 +284,11 @@ try {
     const productBox = await sizeDialog.getByTestId('size-dialog-product').boundingBox()
     const actions = sizeDialog.getByTestId('size-dialog-actions')
     const actionsBox = await actions.boundingBox()
-    const controlsBox = await actions.getByRole('group', { name: '当前模块操作' }).boundingBox()
+    const controls = actions.getByRole('group', { name: '当前模块操作' })
+    const controlsBox = await controls.boundingBox()
     assert.ok(singlePanelBox && productBox && actionsBox && controlsBox)
     assert.ok(Math.abs(singlePanelBox.height - batchPanelBox.height) < 1, '新增操作列不得撑高尺寸弹窗')
+    assert.equal(await controls.evaluate(element => getComputedStyle(element).position), 'absolute', '普通模式操作列保持绝对定位，不撑高弹窗')
     assert.ok(actionsBox.x >= productBox.x + productBox.width - 1, '操作列位于商品预览右侧')
     assert.ok(controlsBox.y >= singlePanelBox.y && controlsBox.y + controlsBox.height <= singlePanelBox.y + singlePanelBox.height, `操作控件保持在原弹窗范围内：${JSON.stringify({ panel: singlePanelBox, controls: controlsBox })}`)
     for (const testId of ['size-dialog-replace', 'size-dialog-mirror', 'size-dialog-duplicate', 'size-dialog-rotate-90', 'size-dialog-rotate-angle', 'size-dialog-delete']) {

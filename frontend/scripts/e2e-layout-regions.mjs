@@ -148,6 +148,34 @@ try {
   assert.equal((await zoneState()).layoutRegions, undefined, '旧画布没有布置区字段，不得自动创建')
   assert.equal((await zoneState()).facilities, undefined, '旧画布没有设施字段，不得自动创建')
 
+  // 工具栏弹层：点击画布关闭；点击弹层内部保持打开。通道弹层有自身交互，不随画布点击关闭。
+  const regionCanvasBox = await page.getByTestId('office-design-canvas').boundingBox()
+  assert.ok(regionCanvasBox, '设计画布应可见')
+  const regionCanvasBlank = { x: regionCanvasBox.x + 8, y: regionCanvasBox.y + 8 }
+  for (const [buttonId, popoverId] of [
+    ['toolbar-constraints', 'constraint-popover'],
+    ['toolbar-regions', 'region-popover'],
+    ['toolbar-facilities', 'facility-popover'],
+  ]) {
+    const toolbarButton = page.getByTestId(buttonId)
+    const popover = page.getByTestId(popoverId)
+    await toolbarButton.click()
+    await popover.waitFor()
+    assert.equal(await toolbarButton.getAttribute('aria-expanded'), 'true', buttonId + ' 展开弹层')
+    await popover.locator('strong').click()
+    assert.equal(await popover.isVisible(), true, buttonId + ' 点击弹层内部不关闭')
+    await page.mouse.click(regionCanvasBlank.x, regionCanvasBlank.y)
+    await popover.waitFor({ state: 'detached' })
+    assert.equal(await toolbarButton.getAttribute('aria-expanded'), 'false', buttonId + ' 点击画布后关闭')
+  }
+  await page.getByTestId('toolbar-channels').click()
+  const regionChannelPopover = page.getByTestId('channel-popover')
+  await regionChannelPopover.waitFor()
+  await page.mouse.click(regionCanvasBlank.x, regionCanvasBlank.y)
+  assert.equal(await regionChannelPopover.isVisible(), true, '通道弹层保留自身交互，不随画布点击关闭')
+  await page.getByTestId('toolbar-channels').click()
+  await regionChannelPopover.waitFor({ state: 'detached' })
+
   // 空状态：面板默认收起为小胶囊，不占画布；点击展开/收起
   const panelToggle = page.getByTestId('layout-region-panel-toggle')
   await panelToggle.waitFor()
@@ -261,7 +289,7 @@ try {
   assert.equal((await regions())[1].isPrimary, false)
 
   // 9. 撤销恢复三个区域
-  await page.locator('button[title="撤销"]').click()
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.equal((await regions()).length, 3)
   assert.equal((await regions())[1].isPrimary, true, '撤销恢复删除前的主布置区标记')
 
