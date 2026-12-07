@@ -594,7 +594,8 @@ try {
   await page.getByRole('button', { name: '画新空间', exact: true }).click()
   await sketchRect(0.1, 0.1, 0.2, 0.2)
   await page.keyboard.press('Escape')
-  await page.mouse.click(20, 20)
+  // 只取消焦点，避免点到顶部的首页链接而离开画布。
+  await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur())
   drawn = (await stored()).objects.filter(object => object.kind === 'zone' && object.geometrySource === 'manual_geometry')
   assert.equal(drawn.length, 4, 'Esc 取消画区不产生空间')
   // 逐点描 Enter 快捷保存（输入框聚焦时不拦截）

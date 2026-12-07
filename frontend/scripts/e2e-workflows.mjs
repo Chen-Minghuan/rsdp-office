@@ -1139,6 +1139,10 @@ try {
   await localProductsLink.click()
   await heading('本地商品')
   const localSearch = page.getByRole('searchbox', { name: '搜索商品', exact: true })
+  // 等待首次列表加载完成，避免把挂载请求算成 IME 回车触发的请求。
+  const localList = page.getByRole('region', { name: '本地商品列表', exact: true })
+  await localList.waitFor()
+  await localList.getByRole('status').waitFor({ state: 'hidden' })
   const localRequestsBeforeIme = localListRequests
   await localSearch.evaluate(element => {
     element.value = '本地'
