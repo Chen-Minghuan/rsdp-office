@@ -50,7 +50,7 @@ function loadExample() {
 </script>
 
 <template>
-  <div data-testid="design-space-switcher" class="border-b border-line px-1 py-1">
+  <div data-testid="design-space-switcher" class="min-w-0 border-b border-line px-1 py-1">
     <div class="mb-0.5 flex items-center justify-between px-1">
       <span v-if="mode === 'review'" class="text-[10px] font-medium text-muted">识别空间 {{ store.zones.length }} 个</span>
       <span v-else class="text-[10px] font-medium text-muted">空间 {{ Math.max(0, currentIndex + 1) }} / {{ spaces.length }}</span>
@@ -69,11 +69,11 @@ function loadExample() {
         <div
           v-for="zone in displayedZones"
           :key="zone.id"
-          class="flex items-center rounded-none transition"
+          class="flex min-w-0 items-center rounded-none transition"
           :class="zone.id === zoneId ? 'bg-cream font-semibold text-bronze-dark' : 'text-[#5f5b56] hover:bg-cream'"
         >
           <form v-if="renamingId === zone.id" class="review-space-rename-form min-w-0 flex-1" @submit.prevent="commitRoomRename(zone.id)">
-            <input v-model="renameDraft" class="mx-1 w-[calc(100%-0.5rem)] rounded-none border border-bronze bg-white px-1.5 py-1 text-[11px]" :aria-label="'重命名空间 ' + zone.name" maxlength="40" @blur="commitRoomRename(zone.id)" @keydown.esc.prevent="renamingId = null">
+            <input v-model="renameDraft" class="mx-1 min-w-0 w-[calc(100%_-_0.5rem)] rounded-none border border-bronze bg-white px-1.5 py-1 text-[11px]" :aria-label="'重命名空间 ' + zone.name" maxlength="40" @blur="commitRoomRename(zone.id)" @keydown.esc.prevent="renamingId = null">
           </form>
           <button
             v-else
@@ -86,10 +86,10 @@ function loadExample() {
             @click="emit('select', zone.id)"
             @dblclick.stop.prevent="startRoomRename(zone)"
           >
-            <span class="flex items-center gap-1">
+            <span class="flex min-w-0 items-center gap-1">
               <AppIcon name="zone" size="3" class="shrink-0" />
               <span class="min-w-0 flex-1 truncate text-[11px]">{{ zone.name }}</span>
-              <span class="shrink-0 truncate text-[9px] font-normal text-muted">{{ zoneTypeLabel(zone.zoneType) }}</span>
+              <span class="max-w-[45%] shrink-0 truncate text-[9px] font-normal text-muted" :title="zoneTypeLabel(zone.zoneType)">{{ zoneTypeLabel(zone.zoneType) }}</span>
             </span>
           </button>
           <button v-if="renamingId !== zone.id" type="button" class="mr-1 shrink-0 rounded-none px-1 py-0.5 text-[9px] font-normal text-muted hover:bg-white" :aria-label="'删除空间 ' + zone.name" title="删除空间（选中后也可按 Delete 键）" @click="store.deleteZone(zone.id)">删除</button>
@@ -116,7 +116,7 @@ function loadExample() {
           :class="space.id === props.zoneId ? 'bg-cream font-semibold text-bronze-dark' : 'text-[#5f5b56] hover:bg-cream'"
           @click="emit('select', space.id)"
         >
-          <span class="flex items-center gap-1">
+          <span class="flex min-w-0 items-center gap-1">
             <AppIcon name="zone" size="3" class="shrink-0" />
             <span class="min-w-0 flex-1 truncate text-[11px]">{{ space.name }}</span>
             <span class="shrink-0 text-[9px] font-normal" :class="space.confirmed ? 'text-green' : 'text-muted'">{{ space.status }}</span>
