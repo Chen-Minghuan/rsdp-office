@@ -108,6 +108,7 @@
 | [产品选型入口路由与预览工具归位](tasks/FLOW-008-product-scheme-routing.md) | 统一进入产品选型、预览 footer、概念/正式效果图与 grid 工作区布局 |
 | [商品库底部选品栏](tasks/CAT-013-catalog-selection-tray.md) | 产品选型到商品详情的选品动线、槽位粒度与价格展示 |
 | [工装空间核对工作台](tasks/GEOM-003-space-review-workbench.md) | 原图贴合、毫米编辑、图层对照与进入排版前的复核门禁；本轮实现和模拟验证 |
+| [撤销恢复键盘快捷键](tasks/GEOM-019-undo-redo-shortcuts.md) | 空间核对与产品选型的 Ctrl+Z / Ctrl+Y、输入态/弹层/忙碌态/拖动守卫及模拟回归 |
 | [空间首期文档调整](tasks/DOC-002-spatial-canvas-first-phase.md) | PDF/PNG 识别、画布编辑与保存确认的首期范围和调整证据 |
 | [Spatial 系统架构](../Spatial_Canvas_Engine_空间解析编辑与无限画布系统架构设计_V1.1.md) | PDF/PNG 如何成为可校准、可编辑的无限画布空间 |
 | [Spatial 数据协议](../Spatial_Scene_数据协议规范_V1.0.md) | 来源、设计副本、底图变换、几何与确认版本如何保存 |
@@ -227,6 +228,14 @@ pnpm e2e:vision
 ```bash
 pnpm build
 ```
+
+楼层参考图专项（先 `pnpm build`，自动启动/关闭独立生产预览，全部接口模拟）：
+
+```bash
+pnpm e2e:floor-references
+```
+
+覆盖上传/保存/失败恢复/只读权限，以及弹层单列、实际画布高度与 resize、10 图内部滚动、末尾图片可达、当前图片悬停预览与移出关闭、原图新窗口链接。该结果不属于真实后端或数据库验收。
 
 端到端冒烟测试（需要本地 `pnpm dev --port 3001` 已启动）：
 

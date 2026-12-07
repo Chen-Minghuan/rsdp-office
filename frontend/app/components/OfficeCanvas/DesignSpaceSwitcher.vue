@@ -65,7 +65,7 @@ function loadExample() {
     </div>
 
     <template v-if="mode === 'review'">
-      <div class="grid gap-px">
+      <div class="grid grid-cols-1 gap-px">
         <div
           v-for="zone in displayedZones"
           :key="zone.id"
@@ -102,7 +102,7 @@ function loadExample() {
     </template>
 
     <template v-else>
-      <div v-if="spaces.length" class="grid gap-px">
+      <div v-if="spaces.length" class="grid grid-cols-1 gap-px">
         <button
           v-for="space in spaces"
           :key="space.id"

@@ -57,6 +57,20 @@ class OfficeProductCatalogTest {
         assertNull(service.currentProductVariant("OFFICE-LOCAL-P2", "OFFICE-LOCAL-V1"));
         verify(gateway, never()).currentVariant(anyString(), anyString(), anyString());
     }
+    @Test void blocksCoveredPublicMasterBeforeReadingItsVariant() {
+        var gateway = mock(RsdpCatalogGateway.class);
+        var links = mock(OfficeCatalogLinks.class);
+        var service = new OfficeService(mock(OfficeWorkspaceLockMapper.class), mock(OfficeProjectService.class),
+            mock(OfficeProjectAccessService.class), mock(OfficeCanvasMapper.class), mock(OfficeCartMapper.class),
+            gateway, mock(SharedCatalogService.class), links, new ObjectMapper(), mock(LocalOfficeProductCatalog.class));
+        doThrow(new BusinessException(404, "该款式由 Office 本地商品提供"))
+            .when(links).requirePublicProduct("RSDP-P1");
+
+        assertEquals(404, assertThrows(BusinessException.class,
+            () -> service.currentProductVariant("RSDP-P1", "RSDP-V1")).getCode());
+        verifyNoInteractions(gateway);
+    }
+
     @Test void rejectsMultipleDrawingFilesBeforeWritingCanvas() {
         var locks = mock(OfficeWorkspaceLockMapper.class); var canvases = mock(OfficeCanvasMapper.class);
         var service = new OfficeService(locks, mock(OfficeProjectService.class), mock(OfficeProjectAccessService.class), canvases, mock(OfficeCartMapper.class), mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), mock(OfficeCatalogLinks.class), new ObjectMapper(), mock(LocalOfficeProductCatalog.class));

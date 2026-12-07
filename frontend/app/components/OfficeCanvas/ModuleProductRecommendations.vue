@@ -7,8 +7,7 @@ import { money } from '~/utils/helpers'
 import { colorToneLabel, matchesProductColorSearch, primaryColorName, productColorTone } from '~/utils/productColor'
 
 const selectedId = defineModel<string | null>('selectedId')
-const props = defineProps<{ allowedRspuIds?: string[] }>()
-const store = useOfficeStore()
+  const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const api = useOfficeApi()
 const saveRecommendationDraft = useRecommendationDraft()
@@ -95,12 +94,7 @@ const sameModuleCount = computed(() => result.value?.sameModuleCount || 0)
 const allConfirmed = computed(() => modules.value.length > 0 && modules.value.every(item => item.layoutConfirmed))
 const layoutContext = computed(() => JSON.stringify([store.workspaceId, store.schemeToken, store.designZoneId, store.canvasRevision, allConfirmed.value]))
 const signature = computed(() => JSON.stringify([layoutContext.value, module.value?.id, allowRotation.value]))
-const sourceCandidates = computed(() => {
-  const candidates = result.value?.candidates || []
-  if (!props.allowedRspuIds) return candidates
-  const ids = new Set(props.allowedRspuIds)
-  return candidates.filter(item => item.product.rspuId && ids.has(item.product.rspuId))
-})
+const sourceCandidates = computed(() => result.value?.candidates || [])
 const sizeCandidates = computed(() => sourceCandidates.value.filter(item => tier.value === 'ALL' || item.tier === tier.value))
 const colorInfo = (candidate: ModuleProductCandidate) => ({
   primary: primaryColorName(candidate.product.colorPrimaryName),
@@ -280,7 +274,7 @@ async function choose(candidate: ModuleProductCandidate) {
   applying.value = true; error.value = ''; feedback.value = ''
   try {
     const response = await api.selectModuleProduct({ zoneId: recommendation.zoneId, moduleId: recommendation.moduleId,
-      canvasRevision: recommendation.canvasRevision, allowRotation: allowRotation.value, productId: candidate.product.id,
+      canvasRevision: recommendation.canvasRevision, allowRotation: allowRotation.value, rspuId: candidate.product.rspuId, productId: candidate.product.id,
       applyToSameModules: applyToSameModules.value && sameModuleCount.value > 1 })
     if (context !== layoutContext.value) throw new Error('布局已变更，请重新匹配，已保存的商品选择请在方案中核对')
     if (!response?.canvas || !Array.isArray(response.cartItems)) throw new Error('保存结果无效，请重新读取')
@@ -413,7 +407,7 @@ async function choose(candidate: ModuleProductCandidate) {
         <div v-if="!candidates.length" class="text-xs text-muted py-5 space-y-2">
           <p v-if="result.targetCategory === null">当前家具品类未确定。可回到「产品选型」选择对应的家具图例，再确认排版。</p>
           <template v-else-if="result.eligibleVariantCount === 0"><p>暂无符合推荐条件的在售规格，请核对商品和规格的在售状态。</p><NuxtLink to="/products" class="text-bronze underline">查看商品库</NuxtLink></template>
-          <p v-else-if="!sourceCandidates.length">{{ props.allowedRspuIds ? '此收藏中暂无匹配当前家具的在售商品。' : '暂无品类相关且尺寸可容纳的在售商品。' }}</p>
+          <p v-else-if="!sourceCandidates.length">暂无品类相关且尺寸可容纳的在售商品。</p>
           <p v-else-if="!sizeCandidates.length">该尺寸档暂无商品，可切换其他档位。</p>
           <p v-else>当前颜色或搜索条件下无商品。<button class="text-bronze underline" @click="clearColorFilters">清空颜色与搜索</button></p>
         </div>

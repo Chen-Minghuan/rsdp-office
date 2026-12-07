@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.common.BusinessException;
 
 import java.util.Iterator;
 import java.util.Map;
@@ -21,6 +22,23 @@ public final class OfficeSpaceReviewSupport {
     };
 
     private OfficeSpaceReviewSupport() {}
+
+    /** 重新核验楼层关系；读取时仅投影，保存/批量复核时随正常画布修订落盘。 */
+    public static boolean invalidateOverlappingConfirmations(JsonNode objects) {
+        boolean changed = false;
+        if (objects == null || !objects.isArray()) return false;
+        for (JsonNode zone : objects) {
+            if (!"zone".equals(zone.path("kind").asText())
+                || !"CONFIRMED".equals(zone.path("reviewConfirmation").path("status").asText())) continue;
+            try {
+                OfficeCanvasReviewPolicy.requireZoneNoOverlapWithOthers(zone, objects);
+            } catch (BusinessException overlap) {
+                ((ObjectNode) zone.path("reviewConfirmation")).put("status", "STALE");
+                changed = true;
+            }
+        }
+        return changed;
+    }
 
     public static ObjectNode snapshot(ObjectMapper mapper, JsonNode zone) {
         ObjectNode snapshot = mapper.createObjectNode();
