@@ -6,7 +6,7 @@ import { FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
 import type { FavoriteFolder, ProjectFavoriteState } from '~/types/favorites'
 import type { WorkspaceType } from '~/utils/workspaceType'
-import type { BundleItem, ProductBundle, ProposalConfirmation, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeSlot, SchemeVersion } from '~/types/productScheme'
+import type { BundleItem, ProductBundle, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeProductTargetPreview, SchemeSlot, SchemeVersion } from '~/types/productScheme'
 import type {
   LocalProductInput, LocalProductCatalogItem, LocalProductDetail, LocalProductWorkbookPreview,
   AdminLocalProductImportDetail, LocalProductImportDetail, LocalProductImportRecord,
@@ -220,6 +220,14 @@ export function useOfficeApi() {
     payload: SchemeVersion & { zoneId: string; targetSlot?: SchemeSlot; automatic?: boolean; items?: BundleItem[] }): Promise<RoomSchemeResult> {
     const result = await request<{ canvas: CanvasDto; cart: CartDto[]; scheme: RoomSchemeState | null }>('POST', `${schemePath(floorId)}/${action}`, payload)
     return { ...result, canvas: { ...result.canvas, schemeToken: result.canvas.schemeToken ?? null }, cart: result.cart.map(cartItem) }
+  }
+
+  function previewRoomProducts(floorId: string, payload: SchemeVersion & { zoneId: string; automatic: false; items: BundleItem[] }) {
+    return request<RoomProductPreview>('POST', `${schemePath(floorId)}/preview-products`, payload)
+  }
+
+  function previewProductTargets(floorId: string, payload: SchemeVersion & { zoneId: string; rspuId: string; variantId: string; targetIds?: string[] }) {
+    return request<SchemeProductTargetPreview>('POST', `${schemePath(floorId)}/preview-targets`, payload)
   }
 
   function loadRoomSchemeSlots(floorId: string, zoneId: string) {
@@ -702,6 +710,8 @@ export function useOfficeApi() {
     saveCanvas,
     loadRoomScheme,
     changeRoomScheme,
+    previewRoomProducts,
+    previewProductTargets,
     loadRoomSchemeSlots,
     changeRoomSchemeChoice,
     loadProposalConfirmation,

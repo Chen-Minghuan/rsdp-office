@@ -17,6 +17,7 @@ import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
 import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
 import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
+import type { SchemeProductTarget } from '~/types/productScheme'
 import { layoutRegionRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
 import { facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, isOutletKind, scaleOutletRectMm } from '~/utils/spatial/facilities'
 import type { LayoutChannel, LayoutExclusion, LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
@@ -35,8 +36,19 @@ const props = defineProps<{
   showOriginal: boolean
   updatingScheme?: boolean
   sizeRotationPreview?: { id: string; angle: number } | null
+  productMatchActive?: boolean
+  productMatchTargets?: SchemeProductTarget[]
+  productMatchSelectedIds?: string[]
 }>()
-const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; panChange: [active: boolean]; dragChange: [active: boolean]; viewport: [viewport: { width: number; height: number }] }>()
+const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; panChange: [active: boolean]; dragChange: [active: boolean]; productMatchCancel: []; viewport: [viewport: { width: number; height: number }] }>()
+const productMatchById = computed(() => new Map((props.productMatchTargets || []).map(item => [item.moduleId, item])))
+function productMatchState(id: string) {
+  if (!props.productMatchActive) return ''
+  const target = productMatchById.value.get(id)
+  if (props.productMatchSelectedIds?.includes(id)) return target?.compatible ? 'selected' : 'unavailable'
+  if (props.productMatchSelectedIds?.length) return 'muted'
+  return target?.compatible && target.waiting ? 'match' : 'muted'
+}
 const layoutPreview = defineModel<LayoutPreview | null>('layoutPreview', { default: null })
 const activePreview = computed(() => layoutPreview.value?.zoneId === store.designZoneId ? layoutPreview.value : null)
 const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEditing', { default: null })
@@ -52,6 +64,7 @@ const DEFAULT_H = 960
 const WORLD_PADDING = 240
 
 const canvasWindow = ref<HTMLDivElement | null>(null)
+const canvasHeight = ref(0)
 const board = ref<HTMLDivElement | null>(null)
 const drawPreview = ref<HTMLDivElement | null>(null)
 const { spacePanHeld, onCanvasEnter, onCanvasLeave, holdSpace, takeSpacePan, releaseSpace, clearSpacePan } = useCanvasSpacePan()
@@ -1387,6 +1400,11 @@ function onPointerDown(e: PointerEvent) {
       const id = hit.dataset.id!
       const o = store.objects.find((x) => x.id === id)!
       if (o.kind === 'furniture' && mode.value === 'design') {
+        if (props.productMatchActive) {
+          selectedFurnitureIds.value = [id]
+          selectedId.value = id
+          return
+        }
         if (e.shiftKey || e.ctrlKey || e.metaKey) {
           selectedFurnitureIds.value = selectedFurnitureIds.value.includes(id)
             ? selectedFurnitureIds.value.filter(item => item !== id)
@@ -1417,6 +1435,7 @@ function onPointerDown(e: PointerEvent) {
     selectedId.value = null
     moveProblem.value = ''
     if (!e.shiftKey && !e.ctrlKey && !e.metaKey) selectedFurnitureIds.value = []
+    if (props.productMatchActive) return
     if (mode.value === 'design') {
       drag.value = { mode: 'marquee', x: p.x, y: p.y, lastX: p.x, lastY: p.y, moved: false }
       canvasWindow.value.setPointerCapture(e.pointerId)
@@ -1901,6 +1920,11 @@ function onKeydown(e: KeyboardEvent) {
   if (props.updatingScheme || document.querySelector('[aria-modal="true"]')) return
   const active = document.activeElement as HTMLElement
   const typing = active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || active.isContentEditable)
+  if (e.key === 'Escape' && props.productMatchActive) {
+    e.preventDefault()
+    emit('productMatchCancel')
+    return
+  }
   if (channelPlacing.value && e.key === 'Escape') {
     e.preventDefault()
     store.cancelChannelPlacement()
@@ -2511,13 +2535,17 @@ function furnitureProduct(o: FurnitureObject) {
           v-for="f in displayedFurniture"
           :key="f.id"
           :data-id="f.id"
+          :data-product-match="productMatchState(f.id) || undefined"
           :data-overlap="overlappingIds.has(f.id) || undefined"
           :data-overlap-focused="focusedOverlapIds.has(f.id) || undefined"
-          class="board-element pointer-events-auto absolute cursor-move select-none"
-          :title="`${f.label || furnitureProduct(f)?.name || '家具'} · ${Math.round(f.w)} × ${Math.round(f.h)} mm`"
+          class="board-element pointer-events-auto absolute select-none"
+          :title="`${f.label || furnitureProduct(f)?.name || '家具'} · ${Math.round(f.w)} × ${Math.round(f.h)} mm${productMatchState(f.id) === 'unavailable' ? ' · ' + productMatchById.get(f.id)?.reason : ''}`"
           :class="[
-            selectedFurnitureIds.includes(f.id) ? 'ring-[3px] ring-accent/30 z-10' : '',
-            mode === 'overview' ? 'opacity-50' : 'opacity-100',
+            productMatchActive ? 'cursor-pointer' : 'cursor-move',
+            selectedFurnitureIds.includes(f.id) && !productMatchActive ? 'ring-[3px] ring-accent/30 z-10' : '',
+            productMatchState(f.id) === 'match' || productMatchState(f.id) === 'selected' ? 'ring-[3px] ring-[#36836b] bg-[#eef7f2]/40 z-10' : '',
+            productMatchState(f.id) === 'unavailable' ? 'ring-[3px] ring-[#9a642c] bg-[#fbf5ec]/50 z-10' : '',
+            productMatchActive ? productMatchState(f.id) === 'muted' ? 'opacity-30' : 'opacity-100' : mode === 'overview' ? 'opacity-50' : 'opacity-100',
           ]"
           :style="{ ...furnitureStyle(dragFurnitureItem(f)), outline: overlapOutline(f.id) || (drag?.mode === 'furniture' && drag.ids?.includes(f.id) && moveProblem ? `${2 / store.zoom}px dashed #c45c4c` : undefined) }"
           @pointerdown.stop="onPointerDown"

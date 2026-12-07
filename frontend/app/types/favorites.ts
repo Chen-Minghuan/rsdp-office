@@ -9,9 +9,3 @@ export interface FavoriteFolder {
 export interface ProjectFavoriteState {
   selected: boolean
 }
-
-export interface FavoriteSelectionScope {
-  section: 'project' | 'personal'
-  projectId?: string
-  folderId?: string
-}
