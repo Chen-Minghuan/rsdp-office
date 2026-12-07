@@ -110,7 +110,40 @@ try {
   await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   assert.equal(await page.locator('[data-review-space-id]').count(), 0, '新工作区不自动填充演示空间')
+  assert.equal(await page.getByRole('button', { name: '撤销', exact: true }).isDisabled(), true, '无历史时撤销按钮禁用')
+  assert.equal(await page.getByRole('button', { name: '撤销', exact: true }).getAttribute('title'), 'Ctrl+Z 撤销', '撤销按钮提示 Ctrl+Z')
+  await page.keyboard.press('Control+z')
+  assert.equal(await page.locator('[data-review-space-id]').count(), 0, '无历史时 Ctrl+Z 不修改空间')
+  assert.equal(await page.getByRole('button', { name: '恢复', exact: true }).isDisabled(), true, '无恢复历史时恢复按钮禁用')
+  assert.equal(await page.getByRole('button', { name: '恢复', exact: true }).getAttribute('title'), 'Ctrl+Y 恢复', '恢复按钮提示 Ctrl+Y')
+  await page.keyboard.press('Control+y')
+  assert.equal(await page.locator('[data-review-space-id]').count(), 0, '无恢复历史时 Ctrl+Y 不修改空间')
   await page.getByRole('button', { name: '加载工装示例（可撤销）', exact: true }).click()
+  const reviewSpaceSwitcher = page.getByTestId('design-space-switcher')
+  const reviewSpaceList = reviewSpaceSwitcher.locator(':scope > .grid')
+  assert.equal(await reviewSpaceList.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length), 1, '核对模式空间列表应保持单列')
+  const originalReviewSpace = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = store.zones[0]
+    const original = { id: zone.id, name: zone.name, zoneType: zone.zoneType }
+    zone.name = '超长核对空间名称'.repeat(8)
+    zone.zoneType = '未登记的超长空间用途'.repeat(8)
+    return original
+  })
+  const longReviewButton = reviewSpaceSwitcher.locator(`[data-review-space-id="${originalReviewSpace.id}"]`)
+  await reviewSpaceSwitcher.getByRole('button', { name: '选择空间 ' + '超长核对空间名称'.repeat(8), exact: true }).waitFor()
+  const longReviewName = longReviewButton.locator(':scope > span > span').first()
+  const longReviewType = longReviewButton.locator(':scope > span > span').last()
+  assert.ok(await longReviewName.evaluate(element => element.scrollWidth > element.clientWidth), '核对空间长名称应在自身宽度内省略')
+  assert.ok(await longReviewType.evaluate(element => element.scrollWidth > element.clientWidth), '核对空间长用途应在自身宽度内省略')
+  assert.ok(await reviewSpaceSwitcher.evaluate(element => element.scrollWidth <= element.clientWidth + 1), '长名称和用途不得撑宽核对空间列表')
+  await page.evaluate(original => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = store.zones.find(item => item.id === original.id)
+    zone.name = original.name
+    zone.zoneType = original.zoneType
+  }, originalReviewSpace)
+  await reviewSpaceSwitcher.getByRole('button', { name: '选择空间 ' + originalReviewSpace.name, exact: true }).waitFor()
   await page.evaluate(() => {
     const state = JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001'))
     state.project = { name: '旧项目资料', area: 800, headcount: 60, budget: 300000, style: '旧风格', description: '旧说明' }
@@ -195,8 +228,32 @@ try {
   await labelResize(5000)
   assert.equal(await selectedArea(), '36.0 m²')
   assert.equal((await stored()).objects.find(object => object.id === 'ROOM-001').confirmed, false)
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.keyboard.press('Control+z')
+  assert.equal(await selectedArea(), '43.2 m²', 'Ctrl+Z 与撤销按钮一样恢复尺寸和面积')
+  assert.equal(await page.getByRole('button', { name: '恢复', exact: true }).isEnabled(), true, '撤销后恢复按钮可用')
+  const beforeSketchRedo = (await stored()).objects
+  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  assert.equal(await page.getByRole('button', { name: '恢复', exact: true }).isDisabled(), true, '画区期间恢复按钮禁用')
+  await page.keyboard.press('Control+y')
+  assert.deepEqual((await stored()).objects, beforeSketchRedo, '画区期间 Ctrl+Y 不恢复空间')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Control+y')
+  assert.equal(await selectedArea(), '36.0 m²', 'Ctrl+Y 与恢复按钮一样重做尺寸编辑')
+  await page.keyboard.press('Control+z')
   assert.equal(await selectedArea(), '43.2 m²')
+  const beforeShiftUndo = (await stored()).objects
+  await page.keyboard.press('Control+Shift+z')
+  assert.deepEqual((await stored()).objects, beforeShiftUndo, 'Ctrl+Shift+Z 不触发页面撤销')
+  await page.keyboard.press('Control+Shift+y')
+  assert.deepEqual((await stored()).objects, beforeShiftUndo, 'Ctrl+Shift+Y 不触发页面恢复')
+  await page.locator('.space-label-editable').click()
+  const inputUndoForm = page.locator('[data-testid="label-inline"]')
+  await inputUndoForm.getByLabel('画布空间宽度（毫米）').fill('5100')
+  await page.keyboard.press('Control+z')
+  assert.deepEqual((await stored()).objects, beforeShiftUndo, '输入框内 Ctrl+Z 保留文本编辑且不撤销空间')
+  await page.keyboard.press('Control+y')
+  assert.deepEqual((await stored()).objects, beforeShiftUndo, '输入框内 Ctrl+Y 保留文本编辑且不恢复空间')
+  await inputUndoForm.getByRole('button', { name: '取消', exact: true }).click()
   await labelResize(8000)
   assert.equal(await page.locator('.review-room-item.selected .review-badge').innerText(), '需修正', '边界重叠使复核状态回到需修正')
   assert.match(await page.locator('.review-room-item.selected .review-room-hint').innerText(), /边界重叠/, '边界重叠原因展示在卡片提示行')
@@ -208,6 +265,12 @@ try {
   await templateWorkbench.click()
   const overlapTemplate = page.getByRole('dialog', { name: '空间模板', exact: true })
   await overlapTemplate.waitFor()
+  // 模板弹层打开时不响应画布撤销/恢复快捷键；此时历史非空，守卫失效会改动底层空间。
+  const beforeTemplateShortcut = (await stored()).objects
+  await page.keyboard.press('Control+z')
+  assert.deepEqual((await stored()).objects, beforeTemplateShortcut, '模板弹层打开时 Ctrl+Z 不撤销底层空间')
+  await page.keyboard.press('Control+y')
+  assert.deepEqual((await stored()).objects, beforeTemplateShortcut, '模板弹层打开时 Ctrl+Y 不恢复底层空间')
   assert.ok(await overlapTemplate.getByRole('button', { name: '按当前空间重新生成' }).isEnabled())
   assert.ok(await overlapTemplate.getByRole('button', { name: '保存空间模板' }).isEnabled())
   assert.ok(await overlapTemplate.getByRole('button', { name: /基于模板进入排版/ }).isDisabled(), '重叠模板保留草稿但拦截排版')
@@ -268,6 +331,9 @@ try {
     await page.mouse.click(screen.x, screen.y)
   }
   assert.deepEqual((await stored()).objects, beforeTrace, '描点期间不改旧几何')
+  assert.equal(await page.getByRole('button', { name: '撤销', exact: true }).isDisabled(), true, '重描期间撤销按钮禁用')
+  await page.keyboard.press('Control+z')
+  assert.deepEqual((await stored()).objects, beforeTrace, '重描期间 Ctrl+Z 不撤销空间')
   await page.getByRole('button', { name: '保存轮廓', exact: true }).click()
   let traced = (await stored()).objects.find(o => o.id === 'TEST-ROOM')
   assert.equal(traced.polygon.length, 6)
@@ -345,7 +411,7 @@ try {
   await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
   await page.locator('[data-edge-index="0"]').click()
   assert.equal((await stored()).objects.find(o => o.id === 'TEST-L').polygon.length, 7)
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.keyboard.press('Control+z')
   assert.deepEqual((await stored()).objects.find(o => o.id === 'TEST-L').polygon, moved.polygon)
   assert.equal(await page.getByRole('button', { name: '删除顶点', exact: true }).isDisabled(), true, '撤销补点同步清除顶点选中状态')
   await page.keyboard.press('Delete')
@@ -392,17 +458,44 @@ try {
   const originalTransformObjects = (await stored()).objects
   const baseRing = originalTransformObjects.find(o => o.id === 'TEST-L').polygon
   const near = (a, b) => assert.ok(Math.abs(a - b) < 0.1, `${a} != ${b}`)
-  async function handleDrag(name, dx, dy, cancel = false) {
+  async function beginHandleDrag(name, dx, dy) {
     const box = await page.locator(`[data-resize-handle="${name}"]`).boundingBox()
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    const x = box.x + box.width / 2, y = box.y + box.height / 2
+    await page.mouse.move(x, y)
     await page.mouse.down()
-    await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy, { steps: 5 })
+    await page.mouse.move(x + dx, y + dy, { steps: 5 })
+  }
+  async function handleDrag(name, dx, dy, cancel = false) {
+    await beginHandleDrag(name, dx, dy)
     if (cancel) await page.keyboard.press('Escape')
     await page.mouse.up()
   }
   const originScreen = await sourceScreenPoint([0, 0]), unitScreen = await sourceScreenPoint([100, 100])
   const mmPerScreen = 1000 / (unitScreen.x - originScreen.x)
   await handleDrag('e', 40, 0)
+  await handleDrag('e', 25, 0)
+  const undoOutline = page.locator('.review-history').getByRole('button', { name: '撤销', exact: true, includeHidden: true })
+  const redoOutline = page.locator('.review-history').getByRole('button', { name: '恢复', exact: true, includeHidden: true })
+  await undoOutline.click()
+  assert.equal(await undoOutline.isEnabled(), true)
+  assert.equal(await redoOutline.isEnabled(), true)
+  const outlineHistory = () => page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return { undo: store.undoStack.length, redo: store.redoStack.length, revision: store.canvasRevision }
+  })
+  const beforeOutlineDrag = await outlineHistory()
+  await beginHandleDrag('e', 25, 0)
+  assert.equal(await undoOutline.isDisabled(), true)
+  assert.equal(await redoOutline.isDisabled(), true)
+  await page.keyboard.press('Control+z')
+  assert.deepEqual(await outlineHistory(), beforeOutlineDrag, '拖动轮廓时 Ctrl+Z 不消费历史')
+  await page.keyboard.press('Control+y')
+  assert.deepEqual(await outlineHistory(), beforeOutlineDrag, '拖动轮廓时 Ctrl+Y 不消费历史')
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  assert.deepEqual(await outlineHistory(), beforeOutlineDrag, '取消拖动后历史和修订号保持原样')
+  assert.equal(await undoOutline.isEnabled(), true)
+  assert.equal(await redoOutline.isEnabled(), true)
   let transformed = (await stored()).objects.find(o => o.id === 'TEST-L')
   assert.equal(transformed.polygon.length, baseRing.length)
   near(transformed.polygon[0][0], baseRing[0][0])
@@ -618,8 +711,12 @@ try {
   }
   assert.ok(await advance().isDisabled(), '手画空间相互重叠，复核确认后仍不能进入家具排版（边界重叠阻断）')
   // Esc 取消不留下空间
+  const beforeSketchUndo = (await stored()).objects
   await page.getByRole('button', { name: '画新空间', exact: true }).click()
   await sketchRect(0.1, 0.1, 0.2, 0.2)
+  assert.equal(await page.getByRole('button', { name: '撤销', exact: true }).isDisabled(), true, '画区期间撤销按钮禁用')
+  await page.keyboard.press('Control+z')
+  assert.deepEqual((await stored()).objects, beforeSketchUndo, '画区期间 Ctrl+Z 不撤销空间')
   await page.keyboard.press('Escape')
   // 只取消焦点，避免点到顶部的首页链接而离开画布。
   await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur())
