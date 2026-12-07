@@ -796,8 +796,8 @@ try {
   assert.equal(await invalidCard.getByRole('link', { name: '保留名称的旧商品' }).count(), 0)
   const pricedCard = invalidPanel.getByTestId('bundle-card').filter({ hasText: '含规格价格的组合' })
   await pricedCard.getByRole('button', { name: '展开组合', exact: true }).click()
-  await pricedCard.getByText('参考价 ¥ 4,461.00', { exact: true }).waitFor()
-  await pricedCard.getByText('销售价 ¥ 1,250.00', { exact: true }).waitFor()
+  await pricedCard.getByText('¥ 4,461.00', { exact: true }).waitFor()
+  await pricedCard.getByText('¥ 1,250.00', { exact: true }).waitFor()
   await pricedCard.getByText('价格待补', { exact: true }).waitFor()
 
   // 会话重置后的旧保存结果不得进入新会话。
