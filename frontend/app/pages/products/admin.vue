@@ -169,7 +169,7 @@ onBeforeUnmount(() => { listRequest++; importRequest++ })
                 <span class="break-words text-xs text-muted">{{ product.factoryModel }} · {{ product.categoryCode }}</span>
               </span>
               <span v-if="product.minReferencePrice != null" class="text-sm tabular-nums text-muted">
-                {{ localReferencePrice(product.minReferencePrice, product.multipleVariants) }}
+                {{ localReferencePrice(product.minReferencePrice) }}
               </span>
             </NuxtLink>
           </li>
