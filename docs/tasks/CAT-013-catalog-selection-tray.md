@@ -160,3 +160,10 @@
 
 - 尺寸弹窗复制家具时保留原名称与规格，按原分组规则归入同一个选品槽位。原件选品保留，新件继续待选品。
 - 模块推荐和家具操作的回归按新家具 ID 验证名称、同组数量与子序号、无商品绑定及撤销。
+
+## 2026-12-07 去选品优先已选位置与画布子项切换
+
+- `catalogSelection.ts` 新增 `resolveGoToCatalogTarget`：当前选中的家具都属于同一槽位时，「去选品」进入该槽位；整组选中按 `slotDefaultTargetIds`，组内单件/子集只带选中的家具并沿用该槽位品类；未选中或跨槽位选择时回退到第一个仍有未选家具的槽位。
+- `CanvasFurnitureStrip.vue` 的高亮与「去选品」共用同一选中口径（含组内单件/子集）；修复取消选中单件槽位时读取过期 `selectedFurnitureIds` 导致 `selectedId` 残留的问题。
+- `CatalogSelectionTray.vue` 画布模式点击悬停弹层子项，除选中该件家具外，同时切换底部卡片展示的子项；提示文案同步。
+- 验证（本机，浏览器 API 均为模拟）：`pnpm build`、`pnpm e2e:catalog-selection`（新增选中后去选品、取消选中回退、已选位置整组、子项切换后单件去选品断言）、`pnpm e2e:single-space` 通过；`e2e:workflows` 与 `git diff --check` 见状态记录。真实后端联调和人工验收未执行。
