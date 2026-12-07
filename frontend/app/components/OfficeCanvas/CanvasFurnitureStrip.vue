@@ -69,5 +69,9 @@ function goToCatalog() {
     test-id="canvas-furniture-strip" slot-test-id-prefix="furniture-strip-item-"
     :slots="slots" :active-key="activeKey"
     :action-disabled="!layoutReady" :action-hint="gateHint"
-    @select="onSlotClick" @select-item="onSelectItem" @bulk-replace="onBulkReplace" @edit-size="onEditSize" @action="goToCatalog" />
+    @select="onSlotClick" @select-item="onSelectItem" @bulk-replace="onBulkReplace" @edit-size="onEditSize" @action="goToCatalog">
+    <template v-if="$slots.actions" #actions>
+      <slot name="actions" />
+    </template>
+  </OfficeCanvasCatalogSelectionTray>
 </template>

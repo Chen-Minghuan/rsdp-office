@@ -160,6 +160,7 @@ public class OfficeService {
             }
             zone.set("reviewConfirmation", previousConfirmation);
         }
+        OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(objects);
     }
 
     public List<CartItemDto> listCart(String projectId) {
@@ -358,6 +359,7 @@ public class OfficeService {
     }
 
     public OfficeProductDto currentProductVariant(String rspuId, String variantId) {
+        if (!StringUtils.hasText(rspuId) || !StringUtils.hasText(variantId)) return null;
         if (LocalProductReference.isLocal(rspuId)) return localCatalog.variant(rspuId, variantId);
         if (LocalProductReference.isLocal(variantId)) return null;
         links.requirePublicProduct(rspuId);
@@ -387,8 +389,12 @@ public class OfficeService {
         dto.setSchemeToken(c.getSchemeToken());
         dto.setMode(c.getMode());
         dto.setDesignZoneId(c.getDesignZoneId());
+        var objects = readJsonList(c.getObjectsJson());
+        JsonNode displayObjects = objectMapper.valueToTree(objects);
+        OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(displayObjects);
         // 保留选品快照价格：底部选品栏优先用实时商品缓存，缓存未命中时以快照价兜底。
-        dto.setObjects(readJsonList(c.getObjectsJson()));
+        objects = objectMapper.convertValue(displayObjects, new TypeReference<List<Object>>() {});
+        dto.setObjects(objects);
         dto.setFiles(readJsonList(c.getFilesJson()));
         dto.setBlank(c.getBlank());
         if ("design".equals(dto.getMode())) {

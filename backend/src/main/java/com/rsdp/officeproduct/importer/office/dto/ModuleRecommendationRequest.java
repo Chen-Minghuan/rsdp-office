@@ -11,6 +11,7 @@ public class ModuleRecommendationRequest {
     private Integer canvasRevision;
     private String schemeToken;
     private boolean allowRotation = true;
+    private String rspuId;
     private String productId;
     private boolean applyToSameModules;
     private List<String> targetIds;
