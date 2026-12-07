@@ -152,13 +152,9 @@ async function apply() {
     <template v-else>
     <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3">
       <div class="border-b border-line pb-2.5">
-        <h3 class="text-[11px] font-semibold text-[#56614f]">组合方案</h3>
+        <h3 class="text-[12px] font-semibold text-[#dc2626]">方案二：根据参考图布局</h3>
         <p class="mt-1 text-[10px] leading-relaxed text-muted">{{ categoryLabels.join(' + ') || '请先选择功能模块' }}</p>
         <p class="mt-1 text-[9px] text-muted">选完需求后统一生成候选，不会点击品类就立即出图；办公桌椅跟随目标人数，其他模块默认一套。</p>
-      </div>
-      <div class="border-b border-line py-2">
-        <button type="button" data-testid="mixed-layout-reference" class="w-full border border-line px-2 py-1.5 text-[11px] font-semibold disabled:opacity-50" :disabled="!hasSource" @click="openReference">参考原图摆位</button>
-        <p v-if="!hasSource" class="mt-1 text-[10px] text-muted">需要当前空间有已校准的上传底图</p>
       </div>
       <div class="space-y-2 border-b border-line py-2.5 text-[11px]">
         <div v-if="categoryIds.includes('workstation')" class="space-y-1.5">
@@ -179,6 +175,10 @@ async function apply() {
         <label class="flex items-center justify-between gap-2">组合净距 mm<input v-model.number="spacing.aisleMm" type="number" min="0" step="100" class="w-24 rounded-none border border-line px-2 py-1"></label>
         <label class="flex items-center justify-between gap-2" title="生成的功能组与保留家具之间的最小净距">距保留家具 mm<input v-model.number="spacing.gapMm" type="number" min="0" step="100" class="w-24 rounded-none border border-line px-2 py-1"></label>
         <label class="flex items-center justify-between gap-2 text-muted">综合评分排序<input v-model="preferences.scoreMode" type="checkbox" true-value="balanced" false-value="legacy" data-testid="mixed-score-mode" aria-label="综合评分排序"></label>
+        <div class="border-t border-line pt-2">
+          <button type="button" data-testid="mixed-layout-reference" class="w-full border border-line px-2 py-1.5 text-[11px] font-semibold disabled:opacity-50" :disabled="!hasSource" @click="openReference">参考原图摆位</button>
+          <p v-if="!hasSource" class="mt-1 text-[10px] text-muted">需要当前空间有已校准的上传底图</p>
+        </div>
       </div>
       <p v-if="applicationMessage" class="mt-2 text-[10px] text-[#56636e]" role="status">{{ applicationMessage }}</p>
       <div v-if="categoryIds.length" class="py-2.5 text-[11px]" data-testid="mixed-layout-results">
