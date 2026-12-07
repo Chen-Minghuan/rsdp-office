@@ -85,14 +85,23 @@ interface CatalogListCache {
   catalogStatusReady: boolean
 }
 const listCache = useState<Record<string, CatalogListCache | null>>('office-catalog-list-cache', () => ({}))
+const selectionCache = useState<Record<string, CatalogListCache | null>>('office-catalog-selection-cache', () => ({}))
 let restoringCatalog = false
 
+function activeCache() {
+  return selectionActive.value ? selectionCache.value : listCache.value
+}
+
+function activeCacheKey() {
+  if (!selectionActive.value) return storageScope.value
+  return [storageScope.value, selectionFloorId.value, selectionZoneId.value, selectionTargetIds.value.join(',')].join('\u0000')
+}
+
 function saveCatalogCache() {
-  // 选品模式的筛选与结果由 URL（selectFor/zoneId/targetIds/category）驱动，返回详情后
-  // 仍会按 URL 重新加载，不应覆盖普通商品库浏览缓存。
-  if (selectionActive.value) return
-  listCache.value[storageScope.value] = {
-    ...listCache.value[storageScope.value],
+  const cache = activeCache()
+  const key = activeCacheKey()
+  cache[key] = {
+    ...cache[key],
     search: search.value,
     submittedSearch: submittedSearch.value,
     category: category.value,
@@ -106,19 +115,20 @@ function saveCatalogCache() {
     localTotal: localTotal.value,
     canManageLocal: canManageLocal.value,
     sharedUnavailable: sharedUnavailable.value,
-    catalogFacets: catalogFacets.value ?? listCache.value[storageScope.value]?.catalogFacets ?? null,
-    catalogStatus: catalogStatus.value ?? listCache.value[storageScope.value]?.catalogStatus ?? null,
+    catalogFacets: catalogFacets.value ?? cache[key]?.catalogFacets ?? null,
+    catalogStatus: catalogStatus.value ?? cache[key]?.catalogStatus ?? null,
     catalogStatusReady: catalogStatusReady.value,
   }
 }
 
 function restoreCatalogCache() {
-  const cached = listCache.value[storageScope.value]
+  const cached = activeCache()[activeCacheKey()]
   if (!cached) return
   restoringCatalog = true
   search.value = cached.search
   submittedSearch.value = cached.submittedSearch
-  category.value = cached.category
+  // 选品模式的分类由 URL（槽位品类）驱动，不从缓存恢复，避免与当前位置品类冲突。
+  if (!selectionActive.value) category.value = cached.category
   color.value = cached.color
   appliedFilters.value = cloneProductFilters(cached.appliedFilters)
   pageSize.value = cached.pageSize
@@ -162,9 +172,15 @@ const {
   slots: selectionSlots,
   activeSlot: selectionActiveSlot,
   category: selectionCategory,
+  search: selectionSearch,
+  floorId: selectionFloorId,
+  zoneId: selectionZoneId,
+  targetIds: selectionTargetIds,
   ensureCanvas: ensureSelectionCanvas,
   productLinkQuery,
   setCategoryFilter,
+  setSearchFilter,
+  setSelectionFilters,
   selectSlot: selectSelectionSlot,
   backToScheme,
 } = useCatalogSelection()
@@ -206,12 +222,18 @@ function selectionCategoryOption(requested: string) {
 }
 
 const selectionCategoryFallback = ref('')
-function applySelectionFilters(requested = selectionCategory.value, fallbackLabel = requested) {
+function applySelectionFilters(requested = selectionCategory.value, fallbackLabel = requested, restoreSearch = true) {
   const option = requested ? selectionCategoryOption(requested) : null
   category.value = option?.value || ''
-  search.value = ''
-  submittedSearch.value = ''
-  clearSmartSearch()
+  if (restoreSearch) {
+    // 搜索词跟随 URL 上下文（详情页返回后保留）。URL 暂无关键词时保留当前输入，
+    // 避免“刚回车、URL 尚未同步完成”时被 facets 刷新清空。
+    if (selectionSearch.value) {
+      search.value = selectionSearch.value
+      submittedSearch.value = selectionSearch.value
+    }
+    clearSmartSearch()
+  }
   selectionCategoryFallback.value = requested && !option ? fallbackLabel : ''
 }
 
@@ -243,7 +265,11 @@ function syncCategoryFilter() {
 /** 单击槽位立即切换筛选，同时把目标写回 URL 供详情页继续选品。 */
 function handleSelectionSlot(slot: CatalogSelectionSlot) {
   appliedSelectionSlot = slot.key
-  applySelectionFilters(slot.category || '', slot.label)
+  // 切换槽位时按位置品类筛选并清空旧关键词。
+  search.value = ''
+  submittedSearch.value = ''
+  clearSmartSearch()
+  applySelectionFilters(slot.category || '', slot.label, false)
   void selectSelectionSlot(slot)
 }
 
@@ -295,6 +321,7 @@ function submitKeyword() {
   submittedSearch.value = value
   currentPage.value = 1
   pageInput.value = 1
+  if (selectionActive.value) void setSearchFilter(value)
   if (refresh) {
     void loadProducts()
     void loadFacets()
@@ -627,7 +654,7 @@ function resetFilters() {
   category.value = ''
   color.value = ''
   pendingFilters = emptyProductFilters()
-  syncCategoryFilter()
+  if (selectionActive.value) void setSelectionFilters('', '')
   if (!queryChanged) void changeFilters(emptyProductFilters())
 }
 
@@ -787,7 +814,7 @@ function projectFavoriteSaved(payload: { rspuId: string, projectId: string, sele
 }
 
 onMounted(() => {
-  if (listCache.value[storageScope.value] && !selectionActive.value) restoreCatalogCache()
+  if (activeCache()[activeCacheKey()]) restoreCatalogCache()
   else void loadCatalogContext()
 })
 </script>
