@@ -58,6 +58,11 @@ try {
   let pauseNextDraft = false
   let releaseDraft
   const draftGate = new Promise(resolve => { releaseDraft = resolve })
+  let failNextRecommendation = false
+  let pauseNextRecommendation = false
+  let recommendationGate = Promise.resolve()
+  let releaseRecommendation = () => {}
+  let onRecommendationStarted = () => {}
   const candidate = { product, tier: 'CLOSE', fitRatio: 0.98, relevanceScore: 98, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类四脚结构' }
   let saved
   let selectionRequest
@@ -89,6 +94,15 @@ try {
     if (path === '/api/v1/products/WG-1938') return respond(detail)
     if (path === '/api/v1/office/products') return respond(showShared ? [product] : [localCandidateProduct])
     if (path === `/api/v1/office/projects/${floorId}/module-recommendations` && request.method() === 'POST') {
+      if (failNextRecommendation) {
+        failNextRecommendation = false
+        return respond(null, 503)
+      }
+      if (pauseNextRecommendation) {
+        pauseNextRecommendation = false
+        onRecommendationStarted()
+        await recommendationGate
+      }
       const body = request.postDataJSON()
       // 框式推荐：每个家具只返回该家具适配的候选。这里以办公椅/访客椅的公共 WG-1938
       // 和本地 LOCAL-CHAIR-V2 为代表，其它家具返回空集合。
@@ -223,6 +237,7 @@ try {
   await page.getByTestId('product-card-WG-1938').waitFor()
   // 再点槽位回到推荐视图。
   await page.getByTestId('catalog-selection-slot-C1').click()
+  await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('catalog-selection-hint').waitFor()
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
@@ -427,6 +442,45 @@ try {
     return { snapshot, local }
   })
   assert.deepEqual(fallbackPrices, { snapshot: '¥680', local: '待报价' }, '公共商品退出缓存后回退快照，本地零价商品显示待报价')
+
+  // 首次推荐失败（503）：应显示错误面板与重试入口，而不是直接展示普通商品列表；重试后恢复推荐。
+  showShared = true
+  failNextRecommendation = true
+  await page.goto(`${baseUrl}/products?selectFor=1&floorId=${floorId}&zoneId=Z&targetIds=C1,C2`)
+  await page.getByText('适配推荐加载失败', { exact: true }).waitFor()
+  assert.equal(await page.getByTestId('product-card-WG-1938').count(), 0, '推荐失败时不直接落回普通商品卡')
+  await page.getByRole('button', { name: '重试' }).click()
+  await page.getByTestId('product-card-WG-1938').waitFor()
+  await page.getByTestId('catalog-selection-hint').waitFor()
+  assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
+
+  // 迟到的推荐不能覆盖用户正在进行的搜索结果。
+  pauseNextRecommendation = true
+  recommendationGate = new Promise(resolve => { releaseRecommendation = resolve })
+  const recommendationStarted = new Promise(resolve => { onRecommendationStarted = resolve })
+  await page.goto(`${baseUrl}/products?selectFor=1&floorId=${floorId}&zoneId=Z&targetIds=C1,C2`)
+  await recommendationStarted
+  const searchbox = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
+  await searchbox.fill('黑色办公椅')
+  const browseRequest = page.waitForRequest(req => {
+    const url = new URL(req.url())
+    return url.pathname === '/api/v1/products/browse' && url.searchParams.get('search') === '黑色办公椅'
+  })
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await browseRequest
+  await page.getByTestId('catalog-selection-context').waitFor()
+  releaseRecommendation()
+  await page.waitForTimeout(300)
+  assert.equal(await page.getByTestId('catalog-selection-hint').count(), 0, '迟到推荐不得覆盖已切换的搜索结果')
+  assert.equal(await page.getByTestId('catalog-selection-context').count(), 1)
+  assert.equal(await searchbox.inputValue(), '黑色办公椅')
+
+  // 普通浏览中切换过分类后，再次点击底部槽位仍能正常回到框式推荐视图。
+  await page.getByRole('combobox', { name: '筛选产品分类' }).selectOption('shared:椅类')
+  await page.getByTestId('catalog-selection-slot-C1').click()
+  await page.getByTestId('product-card-WG-1938').waitFor()
+  await page.getByTestId('catalog-selection-hint').waitFor()
+  assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   assert.deepEqual(errors, [], `页面不应有运行错误：${errors.join('; ')}`)
   console.log('选品底部栏通过：直接进库不显示、全局去选品按序落位、槽位切换走框式推荐、详情选择回填且几何不变；同组角标、子项单独选品、部分已选只补选未选且不覆盖已选、整组替换/仅换此把、核验期间锁定规格、关库后框式推荐返回本地候选并绑定本地规格。全部 API 模拟。')

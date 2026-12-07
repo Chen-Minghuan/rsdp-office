@@ -139,6 +139,8 @@ const selectionGroups = computed(() => groupSelectionCandidates(selectionRecomme
 
 /** 当前是否处于「框式推荐视图」。点底部槽位时进入；用户改搜索/分类/颜色/智能搜款即退出到普通浏览。 */
 const selectionRecommendationMode = ref(false)
+const selectionRecommendationExited = ref(false)
+let suppressNextFilterExit = false
 
 async function loadSelectionRecommendations(slot: CatalogSelectionSlot) {
   const ticket = ++selectionRequest
@@ -146,6 +148,8 @@ async function loadSelectionRecommendations(slot: CatalogSelectionSlot) {
   const moduleId = slot.items[0]?.id
   const zoneId = slot.items[0]?.zoneId
   if (!floorId || !moduleId || !zoneId) return
+  selectionRecommendationExited.value = false
+  selectionRecommendationMode.value = true
   selectionLoading.value = true
   selectionError.value = ''
   selectionRecommendation.value = null
@@ -161,7 +165,6 @@ async function loadSelectionRecommendations(slot: CatalogSelectionSlot) {
     }, floorId)
     if (ticket !== selectionRequest) return
     selectionRecommendation.value = result
-    selectionRecommendationMode.value = true
   } catch (failure) {
     if (ticket !== selectionRequest) return
     selectionError.value = (failure as { data?: { message?: string }; message?: string })?.data?.message
@@ -187,6 +190,8 @@ watch([selectionSlotKey, selectionActive, selectionReady, localOnly], ([key, act
     appliedSelectionScope = ''
     selectionRecommendation.value = null
     selectionRecommendationMode.value = false
+    selectionRecommendationExited.value = false
+    selectionLoading.value = false
     selectionError.value = ''
     selectionRequest++
     return
@@ -194,11 +199,14 @@ watch([selectionSlotKey, selectionActive, selectionReady, localOnly], ([key, act
   if (!ready || !key) return
   const scope = `${key}|${local ? 'local' : 'shared'}`
   if (appliedSelectionSlot === key && appliedSelectionScope === scope) return
+  if (appliedSelectionSlot && appliedSelectionSlot !== key) {
+    selectionRecommendationExited.value = false
+  }
   appliedSelectionSlot = key
   appliedSelectionScope = scope
   const slot = selectionActiveSlot.value
   // 槽位首次进入或公共库开关变化时重新拉取；用户主动退出推荐视图后不再自动重新进入。
-  if (slot && (selectionRecommendationMode.value || !selectionRecommendation.value)) {
+  if (slot && !selectionRecommendationExited.value) {
     void loadSelectionRecommendations(slot)
   }
 }, { immediate: true })
@@ -207,6 +215,7 @@ watch([selectionSlotKey, selectionActive, selectionReady, localOnly], ([key, act
 function handleSelectionSlot(slot: CatalogSelectionSlot) {
   appliedSelectionSlot = slot.key
   appliedSelectionScope = `${slot.key}|${localOnly.value ? 'local' : 'shared'}`
+  if (category.value || color.value) suppressNextFilterExit = true
   // 清空搜索/分类/颜色，避免残留的浏览条件影响推荐视图。
   search.value = ''
   submittedSearch.value = ''
@@ -227,12 +236,14 @@ function selectionCardLink(rspuId: string) {
   return { path: pathname, query: { ...base, ...productLinkQuery() } }
 }
 
-/** 用户主动改动浏览条件时退出推荐视图，回到普通商品库。 */
+/** 用户主动改动浏览条件时退出推荐视图，回到普通商品库，并作废任何在途的推荐请求。 */
 function exitRecommendationMode() {
-  if (!selectionRecommendationMode.value) return
-  selectionRecommendationMode.value = false
-  selectionRecommendation.value = null
   selectionRequest++
+  selectionLoading.value = false
+  selectionError.value = ''
+  selectionRecommendation.value = null
+  if (selectionActive.value) selectionRecommendationExited.value = true
+  selectionRecommendationMode.value = false
 }
 
 const filtersApplied = computed(() => !!(submittedSearch.value || category.value || color.value || smartSearch.value) || countProductFilters(appliedFilters.value) > 0)
@@ -392,6 +403,10 @@ watch(advancedCount, () => { if (advancedCount.value > 0) resetSuggestions() })
 watch(descriptionMode, value => { if (value) resetSuggestions() })
 watch([category, color], () => {
   closeSuggestions()
+  if (suppressNextFilterExit) {
+    suppressNextFilterExit = false
+    return
+  }
   exitRecommendationMode()
 })
 watch(smartScope, () => { clearSmartSearch() }, { flush: 'sync' })
