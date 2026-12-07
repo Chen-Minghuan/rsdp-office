@@ -55,17 +55,23 @@ public class ProductSyncStore {
             throw new ProductSyncClient.SyncException("INVALID_SOURCE_PRODUCT");
         }
         var states = jdbc.query("""
-            select source_revision <> ? and next_attempt_at <= now() from office_product_sync_state
+            select deleted_at is not null, source_revision <> ? and next_attempt_at <= now()
+            from office_product_sync_state
             where source = ? and workspace_id = ? and product_id = ?
-            """, (r, i) -> r.getBoolean(1), revision, config.getSource(), config.getWorkspaceId(), id);
-        return states.isEmpty() || states.get(0);
+            """, (r, i) -> new SyncState(r.getBoolean(1), r.getBoolean(2)),
+            revision, config.getSource(), config.getWorkspaceId(), id);
+        return states.isEmpty() || (!states.getFirst().deleted() && states.getFirst().changed());
     }
+
+    private record SyncState(boolean deleted, boolean changed) {}
 
     @Transactional
     public void apply(ProductSyncClient.Snapshot snapshot) {
         Input input = validate(snapshot);
         String workspace = config.getWorkspaceId();
         jdbc.query("select pg_advisory_xact_lock(hashtextextended(?, 0))", (r, i) -> 0, "office-local-products:" + workspace);
+        // 墓碑在锁内复查：删除与同步并发时，已删除的商品不会再被插回来。
+        if (tombstoned(workspace, input.id())) return;
         String actor = requireLocalActor();
         String sourceId = input.id();
         var links = jdbc.query("""
@@ -152,6 +158,14 @@ public class ProductSyncStore {
     }
 
     private record Current(String workspace, int sourceRevision, int localRevision, boolean unchanged) {}
+
+    private boolean tombstoned(String workspace, String sourceId) {
+        return Boolean.TRUE.equals(jdbc.query("""
+            select deleted_at is not null from office_product_sync_state
+            where source = ? and workspace_id = ? and product_id = ?
+            """, (r, i) -> r.getBoolean(1), config.getSource(), workspace, sourceId)
+            .stream().findFirst().orElse(null));
+    }
 
     private Map<String, String> linkedIds(String column, String sourceId) {
         // The JSON column is chosen by the two fixed call sites above.

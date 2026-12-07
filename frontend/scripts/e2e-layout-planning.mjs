@@ -2,11 +2,13 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { createReviewConfirmMock, fulfillReviewConfirm, confirmAllReviews } from './helpers/review-confirm-mock.mjs'
 
 const cwd = fileURLToPath(new URL('../', import.meta.url))
+const outDir = process.env.OUT_DIR || tmpdir()
 const reservation = createServer()
 await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
 const port = reservation.address().port
@@ -95,7 +97,7 @@ try {
   await page.getByRole('spinbutton', { name: '模块宽度（毫米）' }).fill('5800')
   await page.getByTestId('meeting-ring-parts').getByText(/直段 × 4/).waitFor()
   await page.getByTestId('layout-seat-summary').getByText(/已排座位 20/).waitFor()
-  await page.screenshot({ path: (process.env.OUT_DIR || 'C:/Users/cmh/AppData/Local/Temp') + '/rsdp-meeting-racetrack.png' })
+  await page.screenshot({ path: outDir + '/rsdp-meeting-racetrack.png' })
   assert.deepEqual((await state()).objects, snapshot.objects, 'ring preview does not change the saved layout')
   await page.getByTestId('apply-layout').click()
   const appliedRing = (await state()).objects.filter(item => item.kind === 'furniture')
@@ -243,7 +245,7 @@ try {
   await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-meeting').click()
   await page.getByRole('button', { name: '自动推荐', exact: true }).click()
-  await page.screenshot({ path: (process.env.OUT_DIR || 'C:/Users/cmh/AppData/Local/Temp') + '/rsdp-layout-planning.png' })
+  await page.screenshot({ path: outDir + '/rsdp-layout-planning.png' })
   const savedMeeting = (await state()).objects.filter(item => item.kind === 'furniture' && item.zoneId === 'MEETING-ROOM')
   await page.locator('[data-space-id="OPEN-ROOM"]').click()
   await page.waitForURL(url => url.searchParams.get('zoneId') === 'OPEN-ROOM')
@@ -323,7 +325,7 @@ try {
   const selectedMixedPreview = await page.locator('[data-preview-id]').evaluateAll(nodes => nodes.map(node => [node.style.left, node.style.top, node.style.width, node.style.height]))
   assert.notDeepEqual(selectedMixedPreview, firstMixedPreview, '切换候选改变整体排布预览')
   assert.deepEqual((await state()).objects, beforeMixed, '候选预览与切换不写入正式家具')
-  await page.screenshot({ path: (process.env.OUT_DIR || 'C:/Users/cmh/AppData/Local/Temp') + '/rsdp-mixed-auto-layout.png', animations: 'disabled' })
+  await page.screenshot({ path: outDir + '/rsdp-mixed-auto-layout.png', animations: 'disabled' })
   await page.getByTestId('mixed-layout-apply').click()
   const mixedAuto = (await state()).objects.filter(item => item.layoutGroupId === 'auto:OPEN-ROOM')
   assert.equal(mixedAuto.length, 4)
