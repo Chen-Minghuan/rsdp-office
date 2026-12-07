@@ -6,6 +6,7 @@ const props = withDefaults(defineProps<{
   src: string | null | undefined
   alt: string
   size?: 'small' | 'large'
+  magnifierSize?: number
   enableLightbox?: boolean
   showZoomHint?: boolean
   // 悬浮框放在缩略图左侧时，右边缘与缩略图左边缘的距离（用于与父容器对齐）
@@ -14,7 +15,7 @@ const props = withDefaults(defineProps<{
   previewBoundarySelector?: string
   // 正常尺寸的完整卡片放不下时，不再缩小文字，改为点击打开视口级预览
   clickFallback?: boolean
-}>(), { size: 'large', leftGap: 16, previewBoundarySelector: undefined, clickFallback: false })
+}>(), { size: 'large', magnifierSize: 210, leftGap: 16, previewBoundarySelector: undefined, clickFallback: false })
 
 // Stored product image URLs may be absolute and tied to another entry point.
 const normalizedSrc = computed(() => props.src ? sameOriginAssetUrl(props.src) : props.src)
@@ -47,7 +48,6 @@ const imagePoint = ref({ x: 0, y: 0 })
 const pointer = ref({ x: 0, y: 0 })
 const lightboxOpen = ref(false)
 const canOpenLightbox = computed(() => props.clickFallback || (props.enableLightbox && !!props.src && imageLoaded.value))
-const lensSize = 210
 const zoom = 2.5
 
 watch(() => props.src, () => {
@@ -149,20 +149,24 @@ function showPreview(event: PointerEvent) {
 }
 
 const lensStyle = computed(() => {
-  const viewportWidth = typeof window === 'undefined' ? 1200 : window.innerWidth
-  const viewportHeight = typeof window === 'undefined' ? 800 : window.innerHeight
-  const left = pointer.value.x + 18 + lensSize <= viewportWidth
-    ? pointer.value.x + 18
-    : Math.max(8, pointer.value.x - 18 - lensSize)
-  const top = Math.max(8, Math.min(pointer.value.y - lensSize / 2, viewportHeight - lensSize - 8))
-  return { left: `${left}px`, top: `${top}px`, width: `${lensSize}px`, height: `${lensSize}px` }
+  const { x, y } = pointer.value
+  const viewportWidth = document.documentElement.clientWidth
+  const viewportHeight = document.documentElement.clientHeight
+  const margin = 8
+  const pointerGap = 18
+  const size = Math.max(0, Math.min(props.magnifierSize, viewportWidth - 2 * margin, viewportHeight - 2 * margin))
+  const maxLeft = viewportWidth - size - margin
+  const rightOfPointer = x + pointerGap
+  const left = rightOfPointer <= maxLeft ? rightOfPointer : Math.max(margin, x - pointerGap - size)
+  const top = Math.max(margin, Math.min(y - size / 2, viewportHeight - size - margin))
+  return { left: `${left}px`, top: `${top}px`, width: `${size}px`, height: `${size}px` }
 })
 
 const enlargedStyle = computed(() => ({
   width: `${displayedSize.value.width * zoom}px`,
   height: `${displayedSize.value.height * zoom}px`,
-  left: `${lensSize / 2 - imagePoint.value.x * zoom}px`,
-  top: `${lensSize / 2 - imagePoint.value.y * zoom}px`,
+  left: `calc(50% - ${imagePoint.value.x * zoom}px)`,
+  top: `calc(50% - ${imagePoint.value.y * zoom}px)`,
 }))
 
 </script>
@@ -202,7 +206,7 @@ const enlargedStyle = computed(() => ({
       </div>
       <div v-else class="pip-scaled-content grid place-items-center p-3"><img :src="normalizedSrc" alt="" class="block h-full w-full object-contain"></div>
     </div>
-    <div v-if="hovering && src && size === 'large'" class="pointer-events-none fixed z-[100] overflow-hidden rounded-full border-[3px] border-white bg-white shadow-[0_12px_38px_rgba(35,29,24,0.24)]" :style="lensStyle" aria-hidden="true">
+    <div v-if="hovering && src && size === 'large'" data-testid="product-image-magnifier" class="pointer-events-none fixed z-[100] overflow-hidden rounded-full border-[3px] border-white bg-white shadow-[0_12px_38px_rgba(35,29,24,0.24)]" :style="lensStyle" aria-hidden="true">
       <img :src="normalizedSrc" alt="" class="absolute max-w-none" :style="enlargedStyle">
     </div>
     <div v-if="lightboxOpen && src" class="fixed inset-0 z-[120] flex items-center justify-center bg-black/75" :class="hasPreviewSide ? 'p-3 sm:p-6' : 'p-4 sm:p-8'" role="dialog" aria-modal="true" :aria-label="`${alt}完整预览`" @click.self="closeLightbox" @keydown="onKeydown">

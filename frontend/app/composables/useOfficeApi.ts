@@ -9,7 +9,7 @@ import type { WorkspaceType } from '~/utils/workspaceType'
 import type { BundleItem, ProductBundle, ProposalConfirmation, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeSlot, SchemeVersion } from '~/types/productScheme'
 import type {
   LocalProductInput, LocalProductCatalogItem, LocalProductDetail, LocalProductWorkbookPreview,
-  LocalProductImportDetail, LocalProductImportRecord,
+  AdminLocalProductImportDetail, LocalProductImportDetail, LocalProductImportRecord,
   LocalProductCapacity,
   WorkbookCategoryItem, WorkbookFieldColumns, WorkbookMappingSelection, WorkbookMaterialSuggestion,
 } from '~/types/local-products'
@@ -619,6 +619,22 @@ export function useOfficeApi() {
   }
   const getLocalProductImport = (id: string) =>
     request<LocalProductImportDetail>('GET', `${localProductsPath}/imports/${encodeURIComponent(id)}`)
+  const adminLocalProductsPath = '/api/v1/office/admin/local-products'
+  function adminProductQuery(workspaceId: string, page = 1, search = '') {
+    return new URLSearchParams({ workspaceId, page: String(page), search })
+  }
+  const listAdminLocalProducts = (workspaceId: string, page: number, search: string) =>
+    request<{ products: LocalProductCatalogItem[], hasMore: boolean }>('GET',
+      `${adminLocalProductsPath}?${adminProductQuery(workspaceId, page, search)}`)
+  const listAdminLocalProductImports = (workspaceId: string, page: number, search: string) =>
+    request<{ records: LocalProductImportRecord[], hasMore: boolean }>('GET',
+      `${adminLocalProductsPath}/imports?${adminProductQuery(workspaceId, page, search)}`)
+  const getAdminLocalProduct = (workspaceId: string, id: string) =>
+    request<LocalProductDetail>('GET', `${adminLocalProductsPath}/${encodeURIComponent(id)}?${new URLSearchParams({ workspaceId })}`)
+  const getAdminLocalProductImport = (workspaceId: string, id: string) =>
+    request<AdminLocalProductImportDetail>('GET', `${adminLocalProductsPath}/imports/${encodeURIComponent(id)}?${new URLSearchParams({ workspaceId })}`)
+  const adminLocalProductImagePath = (workspaceId: string, id: string) =>
+    `${adminLocalProductsPath}/images/${encodeURIComponent(id)}?${new URLSearchParams({ workspaceId })}`
   const saveLocalProducts = (batchId: string, products: LocalProductInput[], previewId?: string | null, skipExisting = false) => request<{ id: string, name: string, revision: number }[]>(
     'POST', localProductsPath, { batchId, products, previewId, skipExisting })
   const localProductImagePath = (id: string) => `${localProductsPath}/images/${encodeURIComponent(id)}`
@@ -753,6 +769,11 @@ export function useOfficeApi() {
     getLocalProduct,
     saveLocalProducts,
     localProductImagePath,
+    listAdminLocalProducts,
+    listAdminLocalProductImports,
+    getAdminLocalProduct,
+    getAdminLocalProductImport,
+    adminLocalProductImagePath,
     workbookPreviewImageUrl,
     localProductTemplateUrl,
     listLocalProductCategories,

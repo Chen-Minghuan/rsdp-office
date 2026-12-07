@@ -1,6 +1,7 @@
 package com.rsdp.officeproduct.importer.office.product;
 
 import com.rsdp.officeproduct.importer.config.SchemaInitializer;
+import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.product.LocalProductModels.CatalogItem;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -178,6 +179,14 @@ class LocalCatalogReaderPostgresTest {
         assertTrue(reader.browseRows("WS-A", "会议桌", "TB", "白色", 0, 10).isEmpty());
         assertEquals(0, reader.browseCounts("WS-A", "会议桌", "TB", "白色").matching());
         assertEquals(List.of("P-B1"), ids(reader.browseRows("WS-B", "会议桌", "", "", 0, 10)));
+
+        var admin = new OfficeUser();
+        admin.setIsSystemAdmin(true);
+        var all = LocalCatalogReader.Scope.forUser(admin);
+        assertEquals(4, reader.browseCounts(all, "会议桌", "", "").matching());
+        assertEquals(List.of("P-B1", "P-A1"), ids(reader.browseRows(all, "会议桌", "TB", "胡桃色", 0, 10)));
+        assertEquals(List.of("B-1"), reader.suggestions(all, "B-1", "", "", 1));
+        assertEquals(List.of("P-B1"), ids(reader.findByIds(all, List.of("P-B1"))));
     }
 
     @Test

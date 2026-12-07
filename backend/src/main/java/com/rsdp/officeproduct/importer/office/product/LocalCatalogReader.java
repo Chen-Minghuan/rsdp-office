@@ -1,5 +1,6 @@
 package com.rsdp.officeproduct.importer.office.product;
 
+import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import com.rsdp.officeproduct.importer.service.CatalogSmartSearchService;
 import lombok.RequiredArgsConstructor;
@@ -8,6 +9,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
+import java.sql.Types;
 import java.util.Collection;
 import java.util.List;
 import java.util.stream.Stream;
@@ -39,7 +41,7 @@ public class LocalCatalogReader {
             select min(v.reference_price) as min_reference_price, count(*) > 1 as multiple_variants
             from office_product_variant v
             where v.workspace_id = p.workspace_id and v.product_id = p.product_id and v.active
-        ) prices where p.workspace_id = :workspace
+        ) prices where (:allWorkspaces or p.workspace_id = :workspace)
         """;
     private static final String CATALOG_ROWS = "select " + CATALOG_COLUMNS + CATALOG_FROM;
     private static final RowMapper<CatalogItem> CATALOG_ITEM = (r, i) ->
@@ -115,6 +117,23 @@ public class LocalCatalogReader {
     private final NamedParameterJdbcTemplate jdbc;
 
     public record Counts(long total, long matching) {}
+    public record Scope(String workspaceId, boolean allWorkspaces) {
+        public static Scope forUser(OfficeUser user) {
+            return user == null ? workspace(null) : new Scope(user.getWorkspaceId(), Boolean.TRUE.equals(user.getIsSystemAdmin()));
+        }
+
+        static Scope workspace(String id) {
+            return new Scope(id, false);
+        }
+
+        public boolean canRead() {
+            return allWorkspaces || (workspaceId != null && !workspaceId.isBlank());
+        }
+
+        MapSqlParameterSource parameters() {
+            return new MapSqlParameterSource().addValue("workspace", workspaceId, Types.VARCHAR).addValue("allWorkspaces", allWorkspaces);
+        }
+    }
     record SelectionVariant(String categoryCode, OfficeProductDto product) {}
 
     List<SelectionVariant> activeVariants(String workspace, String productId, Collection<String> variantIds) {
@@ -154,25 +173,37 @@ public class LocalCatalogReader {
         });
     }
 
-    public Counts counts(String workspace, String search, String category, String color) {
+    public Counts counts(Scope scope, String search, String category, String color) {
         return jdbc.queryForObject("select count(*), count(*) filter (where " + MATCH + ")"
-                + " from office_product p where p.workspace_id = :workspace",
-            parameters(workspace, search, category, color), (r, i) -> new Counts(r.getLong(1), r.getLong(2)));
+                + " from office_product p where (:allWorkspaces or p.workspace_id = :workspace)",
+            parameters(scope, search, category, color), (r, i) -> new Counts(r.getLong(1), r.getLong(2)));
     }
 
     public List<CatalogItem> rows(String workspace, String search, String category, String color, long offset, int limit) {
+        return rows(Scope.workspace(workspace), search, category, color, offset, limit);
+    }
+
+    List<CatalogItem> rows(Scope scope, String search, String category, String color, long offset, int limit) {
         return jdbc.query(CATALOG_ROWS + " and " + BROWSE_MATCH + " order by p.updated_at desc, p.product_id limit :limit offset :offset",
-            parameters(workspace, search, category, color).addValue("offset", offset).addValue("limit", limit),
+            parameters(scope, search, category, color).addValue("offset", offset).addValue("limit", limit),
             CATALOG_ITEM);
     }
 
-    public Counts browseCounts(String workspace, String search, String category, String color) {
-        return jdbc.queryForObject("select count(*), count(*) filter (where " + BROWSE_MATCH + ")"
-                + " from office_product p where p.workspace_id = :workspace",
-            parameters(workspace, search, category, color), (r, i) -> new Counts(r.getLong(1), r.getLong(2)));
+    Counts browseCounts(String workspace, String search, String category, String color) {
+        return browseCounts(Scope.workspace(workspace), search, category, color);
     }
 
-    public List<CatalogItem> browseRows(String workspace, String search, String category, String color, long offset, int limit) {
+    public Counts browseCounts(Scope scope, String search, String category, String color) {
+        return jdbc.queryForObject("select count(*), count(*) filter (where " + BROWSE_MATCH + ")"
+                + " from office_product p where (:allWorkspaces or p.workspace_id = :workspace)",
+            parameters(scope, search, category, color), (r, i) -> new Counts(r.getLong(1), r.getLong(2)));
+    }
+
+    List<CatalogItem> browseRows(String workspace, String search, String category, String color, long offset, int limit) {
+        return browseRows(Scope.workspace(workspace), search, category, color, offset, limit);
+    }
+
+    public List<CatalogItem> browseRows(Scope scope, String search, String category, String color, long offset, int limit) {
         String sql = "with ranked as materialized (select " + CATALOG_COLUMNS + ", p.updated_at, "
             + BROWSE_MATCH_TIER + " as match_tier, " + BROWSE_SIMILARITY + " as similarity_score "
             + CATALOG_FROM + " and " + BROWSE_MATCH + """
@@ -181,18 +212,22 @@ public class LocalCatalogReader {
                 case when :search = '' then 0 else similarity_score end desc,
                 updated_at desc, product_id limit :limit offset :offset
             """;
-        return jdbc.query(sql, parameters(workspace, search, category, color).addValue("offset", offset).addValue("limit", limit),
+        return jdbc.query(sql, parameters(scope, search, category, color).addValue("offset", offset).addValue("limit", limit),
             CATALOG_ITEM);
     }
 
     /** 普通商品库的本地联想词：名称、型号、厂内编码，按精确/前缀/相似度和更新时间稳定取前 N 条。 */
-    public List<String> suggestions(String workspace, String search, String category, String color, int limit) {
+    List<String> suggestions(String workspace, String search, String category, String color, int limit) {
+        return suggestions(Scope.workspace(workspace), search, category, color, limit);
+    }
+
+    public List<String> suggestions(Scope scope, String search, String category, String color, int limit) {
         return jdbc.queryForList("""
             with scoped as (
                 select labels.label, p.updated_at
                 from office_product p
                 cross join lateral (values (p.name), (p.factory_model), (p.factory_code)) as labels(label)
-                where p.workspace_id = :workspace
+                where (:allWorkspaces or p.workspace_id = :workspace)
                   and (:category = '' or p.category_code = :category)
                   and (:color = '' or exists (
                       select 1 from office_product_variant v where v.workspace_id = p.workspace_id
@@ -220,31 +255,32 @@ public class LocalCatalogReader {
                      max(updated_at) desc,
                      min(label)
             limit :limit
-            """, parameters(workspace, search, category, color).addValue("limit", limit), String.class);
+            """, parameters(scope, search, category, color).addValue("limit", limit), String.class);
     }
 
-    public List<CatalogItem> findByIds(String workspace, Collection<String> ids) {
+    List<CatalogItem> findByIds(Scope scope, Collection<String> ids) {
         return jdbc.query(CATALOG_ROWS + " and p.product_id in (:ids)",
-            new MapSqlParameterSource("workspace", workspace).addValue("ids", ids), CATALOG_ITEM);
-    }
-
-    boolean hasIndexedImages(String workspace) {
-        return hasIndexedImages(workspace, null);
+            scope.parameters().addValue("ids", ids), CATALOG_ITEM);
     }
 
     boolean hasIndexedImages(String workspace, List<String> ids) {
-        var parameters = new MapSqlParameterSource("workspace", workspace).addValue("profile", LocalProductEmbeddingClient.PROFILE);
+        return hasIndexedImages(Scope.workspace(workspace), ids);
+    }
+
+    boolean hasIndexedImages(Scope scope, List<String> ids) {
+        var parameters = scope.parameters().addValue("profile", LocalProductEmbeddingClient.PROFILE);
         String filter = ids == null ? "" : " and i.product_id in (:ids)";
         if (ids != null) parameters.addValue("ids", ids);
         return Boolean.TRUE.equals(jdbc.queryForObject("""
             select exists (
                 select 1 from office_product_image i join office_product_image_embedding e on e.image_id = i.image_id
-                where i.workspace_id = :workspace and i.position is not null and e.profile = :profile and e.embedding is not null
+                where (:allWorkspaces or i.workspace_id = :workspace)
+                  and i.position is not null and e.profile = :profile and e.embedding is not null
             """ + filter + ")", parameters, Boolean.class));
     }
 
-    List<CatalogItem> rankImages(String workspace, String text, String vector, String category, String color) {
-        var parameters = parameters(workspace, "", category, color).addValue("text", text)
+    List<CatalogItem> rankImages(Scope scope, String text, String vector, String category, String color) {
+        var parameters = parameters(scope, "", category, color).addValue("text", text)
             .addValue("vector", vector).addValue("profile", LocalProductEmbeddingClient.PROFILE);
         return jdbc.query("with ranked as materialized (select " + CATALOG_COLUMNS + ", " + KEYWORD_RANK + " as keyword_rank, "
             + IMAGE_DISTANCE + " as distance " + CATALOG_FROM + " and " + MATCH + """
@@ -265,20 +301,20 @@ public class LocalCatalogReader {
             LocalProductReference.reference(r.getString("product_id")), r.getInt("keyword_rank"), r.getObject("distance", Double.class)));
     }
 
-    public List<String> categories(String workspace) {
-        return jdbc.queryForList("select distinct category_code from office_product where workspace_id = :workspace",
-            new MapSqlParameterSource("workspace", workspace), String.class);
+    public List<String> categories(Scope scope) {
+        return jdbc.queryForList("select distinct category_code from office_product where (:allWorkspaces or workspace_id = :workspace)",
+            scope.parameters(), String.class);
     }
 
-    public List<String> colors(String workspace) {
+    public List<String> colors(Scope scope) {
         return jdbc.queryForList("""
             select distinct btrim(color_text) from office_product_variant
-            where workspace_id = :workspace and active and btrim(color_text) <> ''
-            """, new MapSqlParameterSource("workspace", workspace), String.class);
+            where (:allWorkspaces or workspace_id = :workspace) and active and btrim(color_text) <> ''
+            """, scope.parameters(), String.class);
     }
 
-    private MapSqlParameterSource parameters(String workspace, String search, String category, String color) {
-        return new MapSqlParameterSource("workspace", workspace).addValue("search", search)
+    private MapSqlParameterSource parameters(Scope scope, String search, String category, String color) {
+        return scope.parameters().addValue("search", search)
             .addValue("category", category).addValue("color", color);
     }
 }

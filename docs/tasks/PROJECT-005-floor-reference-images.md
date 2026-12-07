@@ -1,7 +1,7 @@
 # PROJECT-005 楼层参考图与历史楼层商品小计
 
 状态：已实现待验收（单元测试与模拟 API 的 UI 回归通过；真实后端 + 数据库联调未执行）
-更新日期：2026-12-04
+更新日期：2026-12-07
 负责人：开发 A（Claude 实施）
 基线/交付版本：PR #22（`4632cf8`），远端合并提交 `46bb590`；合并后修复见下文。
 关联：[PROJECT-004](PROJECT-004-project-members.md)（项目级参考图与成员权限）、[QUOTE-001](QUOTE-001-project-quotation.md)（报价快照来源）、[FLOW-007](FLOW-007-product-scheme.md)（方案页）
@@ -83,3 +83,9 @@
 - 测试：`OfficeProjectServiceTest`/`OfficeProjectControllerTest` 新增用例；`e2e-floor-references.mjs`（注册 `pnpm e2e:floor-references`）；`e2e-proposal-quote.mjs` 修正数据并新增一致性场景。
 - 保存回归（2026-11-25 补充）：`OfficeDesignFloorMapper.updateName`/`updateReferenceImages` 按列定点更新替代整行写；`OfficeProjectServiceTest` 新增连续编辑重读、并发保留、按列写契约 4 用例；`OfficeFloorSavePostgresTest`（RSDP_TEST_POSTGRES_URL 门控）固化真实数据库交错读写两列保留。
 - 下一步：真实后端 + 数据库的楼层参考图读写联调（含 `OfficeFloorSavePostgresTest` 实际执行）；认证开启下只读成员的真实链路验收；报价与正式方案快照的失效联动仍属 QUOTE-001 待办；项目级改名与项目参考图的同类整行写风险待评估。
+
+## 2026-12-07 PR #62 合并复核
+
+- [PR #62](https://github.com/Chen-Minghuan/rsdp-office/pull/62) 的 `c2f23ea5` 与主分支 `7c73b43c` 整合，仅进度文档冲突，保留双方记录并恢复相邻记录的空行。
+- 评审阶段已在同一整合代码上实际执行 `corepack pnpm build`、`corepack pnpm test:product-image-preview`、`corepack pnpm e2e:floor-references`、`corepack pnpm e2e:project-floors` 和 `corepack pnpm e2e:product-scheme`，均通过。
+- 浏览器使用 `PLAYWRIGHT_EXECUTABLE_PATH` 指定本机 Chrome；API 和图片均模拟，未执行真实后端、真实触摸设备验收、Java/CAD 测试或部署。文档相对链接及差异检查通过。
