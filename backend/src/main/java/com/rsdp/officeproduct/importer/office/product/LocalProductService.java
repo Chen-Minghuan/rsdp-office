@@ -351,8 +351,12 @@ public class LocalProductService {
                 || seenModels.add(required(input.factoryModel(), "厂内型号", 64))).toList();
         }
         List<Input> inputs = submitted.stream().map(input -> {
-            String factory = input != null && input.id() != null
-                ? find(productWorkspace(user, input.id()), input.id()).factoryCode() : boundFactory;
+            String factory = boundFactory;
+            if (input != null && input.id() != null) {
+                String origin = productWorkspace(user, input.id());
+                factory = boundFactory(origin);
+                if (factory == null) factory = find(origin, input.id()).factoryCode();
+            }
             return normalize(input, factory);
         }).toList();
         long newImageBytes = inputs.stream().flatMap(input -> input.images().stream()).filter(image -> image.id() == null)

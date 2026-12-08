@@ -214,4 +214,12 @@ class SharedDealerCatalogPostgresTest {
         assertThrows(BusinessException.class, () -> products.detailInWorkspace("B", "PA", false));
         assertThrows(BusinessException.class, () -> products.imageInWorkspace("B", "IMG-PA"));
     }
+
+    @Test void crossDealerEditUsesOriginBindingForLegacyProductsWithoutFactoryCode() {
+        when(binding.boundFactoryCode("A")).thenReturn("FC-A");
+        transaction.executeWithoutResult(status -> products.save(edit("PA", "原来源供应厂补齐")));
+        assertEquals("FC-A", jdbc.queryForObject("select factory_code from office_product where product_id='PA'", String.class));
+        assertEquals("A", jdbc.queryForObject("select payload->>'workspaceId' from office_product_outbox where payload is not null", String.class));
+        assertEquals("FC-A", jdbc.queryForObject("select payload->'products'->0->>'factoryCode' from office_product_outbox where payload is not null", String.class));
+    }
 }
