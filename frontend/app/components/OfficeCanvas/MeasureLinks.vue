@@ -12,6 +12,7 @@ const props = defineProps<{
   regions: LayoutRegion[]
   channels: MeasurementChannelEntry[]
   links: MeasureLinkObject[]
+  removable?: boolean
   zoom: number
   viewRotation: number
   world: { width: number; height: number }
@@ -54,7 +55,7 @@ function geometry(label: MeasurementLabel, index: number) {
 <template>
   <svg :width="world.width" :height="world.height" :viewBox="`0 0 ${world.width} ${world.height}`" class="absolute inset-0 overflow-visible pointer-events-none" aria-label="连线标注" data-testid="canvas-measure-links">
     <g v-for="(entry, index) in labels" :key="entry.id" :data-link-id="entry.id" :data-link-mm="Math.round(entry.distanceMm)">
-      <title>{{ entry.text }} · 点击端点叉号移除</title>
+      <title>{{ entry.text }}{{ props.removable === false ? '' : ' · 点击端点叉号移除' }}</title>
       <g v-if="!geometry(entry, index).zero" fill="none" :stroke="colorOf(entry)" :stroke-width="unit * 1.4" stroke-linecap="round">
         <line :x1="geometry(entry, index).x1" :y1="geometry(entry, index).y1" :x2="geometry(entry, index).x2" :y2="geometry(entry, index).y2" stroke-dasharray="5 3" />
       </g>
@@ -73,7 +74,7 @@ function geometry(label: MeasurementLabel, index: number) {
         :stroke-width="4 * unit"
         stroke-linejoin="round"
       >{{ entry.text }}</text>
-      <g class="pointer-events-auto cursor-pointer" :data-link-remove="entry.id" @click.stop="emit('remove', entry.id)">
+      <g v-if="props.removable !== false" class="pointer-events-auto cursor-pointer" :data-link-remove="entry.id" @click.stop="emit('remove', entry.id)">
         <circle :cx="geometry(entry, index).x1" :cy="geometry(entry, index).y1" :r="5 * unit" fill="#fffdf9" :stroke="colorOf(entry)" :stroke-width="unit * 1.2" />
         <path :d="`M ${geometry(entry, index).x1 - 2 * unit} ${geometry(entry, index).y1 - 2 * unit} L ${geometry(entry, index).x1 + 2 * unit} ${geometry(entry, index).y1 + 2 * unit} M ${geometry(entry, index).x1 + 2 * unit} ${geometry(entry, index).y1 - 2 * unit} L ${geometry(entry, index).x1 - 2 * unit} ${geometry(entry, index).y1 + 2 * unit}`" :stroke="colorOf(entry)" :stroke-width="unit * 1.2" stroke-linecap="round" />
       </g>

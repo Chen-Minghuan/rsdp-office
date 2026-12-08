@@ -71,7 +71,6 @@
     "e2e:project-refresh": "node scripts/e2e-project-refresh.mjs",
     "e2e:workspace-isolation": "node scripts/e2e-workspace-isolation.mjs",
     "e2e:layout-regions": "node scripts/e2e-layout-regions.mjs",
-    "e2e:selection-measurements": "node scripts/e2e-selection-measurements.mjs",
     "test:white-model": "node scripts/test-white-model.mjs",
     "test:furniture3d": "node scripts/test-furniture3d.mjs",
     "e2e:white-model": "node scripts/e2e-white-model.mjs",

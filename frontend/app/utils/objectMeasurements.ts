@@ -33,21 +33,13 @@ export interface MeasurementLabel {
   text: string
 }
 
-export interface MeasurementSelection {
-  furnitureIds: string[]
-  facilityIds: string[]
-  obstacleIds: string[]
-  regionIds: string[]
-  channelIds: string[]
-}
-
 export interface MeasurementChannelEntry {
   id: string
   orientation: 'vertical' | 'horizontal'
   rect: { x: number; y: number; w: number; h: number }
 }
 
-/** 持久连线标注：记录两个对象的净距，随对象移动实时重算。 */
+/** 当前测距的两个对象引用。旧空间记录仍使用相同结构。 */
 export interface MeasureLinkObject {
   id: string
   fromKind: MeasureKind
@@ -63,7 +55,6 @@ export interface MeasurementInput {
   obstacles: LayoutExclusion[]
   regions: LayoutRegion[]
   channels: MeasurementChannelEntry[]
-  selection: MeasurementSelection
 }
 
 const KIND_LABEL: Record<MeasureKind, string> = {
@@ -78,7 +69,7 @@ function obstacleRing(area: LayoutExclusion): Ring {
   return area.polygon && area.polygon.length >= 3 ? area.polygon : rectRing(area)
 }
 
-export function collectMeasureTargets(input: Omit<MeasurementInput, 'selection'>): MeasureTarget[] {
+export function collectMeasureTargets(input: MeasurementInput): MeasureTarget[] {
   const targets: MeasureTarget[] = []
   for (const item of input.furniture) {
     const rings = furnitureFootprintRects(item).map(rectRing)
@@ -230,17 +221,6 @@ export function targetDistance(first: MeasureTarget, second: MeasureTarget): Rin
   return Number.isFinite(best.distanceMm) ? best : { distanceMm: 0, from: [0, 0], to: [0, 0] }
 }
 
-function nearestTarget(selected: MeasureTarget[], candidates: MeasureTarget[]): { target: MeasureTarget; distance: RingDistance } | null {
-  let best: { target: MeasureTarget; distance: RingDistance } | null = null
-  for (const candidate of candidates) {
-    for (const source of selected) {
-      const distance = targetDistance(source, candidate)
-      if (!best || distance.distanceMm < best.distance.distanceMm) best = { target: candidate, distance }
-    }
-  }
-  return best
-}
-
 function toLabel(id: string, kind: MeasureKind, label: string, distance: RingDistance): MeasurementLabel {
   return {
     id,
@@ -253,48 +233,7 @@ function toLabel(id: string, kind: MeasureKind, label: string, distance: RingDis
   }
 }
 
-/** 多选时返回所有选中对象之间的两两距离。 */
-function pairwiseMeasurements(selected: MeasureTarget[]): MeasurementLabel[] {
-  const labels: MeasurementLabel[] = []
-  for (let i = 0; i < selected.length; i++) {
-    for (let j = i + 1; j < selected.length; j++) {
-      const first = selected[i]!
-      const second = selected[j]!
-      const distance = targetDistance(first, second)
-      const sameKind = first.kind === second.kind
-      const label = sameKind && first.kind === 'furniture' ? '组内' : `${first.label}–${second.label}`
-      labels.push(toLabel(`pair:${first.kind}:${first.id}:${second.kind}:${second.id}`, second.kind, label, distance))
-    }
-  }
-  return labels
-}
-
-/**
- * 选中驱动的距离标注：
- * - 未选中任何对象 → 空；
- * - 多选（2~3）→ 所有选中对象两两之间的净距；
- * - 单选 → 全局离它最近的一个对象（排除自身，通道点选才参与）。
- */
-export function selectionMeasurements(input: MeasurementInput): MeasurementLabel[] {
-  const { selection } = input
-  const targets = collectMeasureTargets(input)
-  const selected = targets.filter(target => {
-    if (target.kind === 'furniture') return selection.furnitureIds.includes(target.id)
-    if (target.kind === 'facility') return selection.facilityIds.includes(target.id)
-    if (target.kind === 'obstacle') return selection.obstacleIds.includes(target.id)
-    if (target.kind === 'region') return selection.regionIds.includes(target.id)
-    return selection.channelIds.includes(target.id)
-  })
-  if (!selected.length) return []
-  if (selected.length > 1) return pairwiseMeasurements(selected)
-
-  const self = selected[0]!
-  const others = targets.filter(target => !(target.kind === self.kind && target.id === self.id))
-  const nearest = nearestTarget([self], others)
-  return nearest ? [toLabel(`nearest:${nearest.target.kind}:${nearest.target.id}`, nearest.target.kind, nearest.target.label, nearest.distance)] : []
-}
-
-/** 持久连线标注：把两个对象的净距钉成常驻标注，随对象移动实时重算；端点缺失时隐藏。 */
+/** 当前两对象之间的临时净距；端点不存在时不显示。 */
 export function linkAnnotationLabels(links: MeasureLinkObject[], targets: MeasureTarget[]): MeasurementLabel[] {
   const find = (kind: MeasureKind, id: string) => targets.find(target => target.kind === kind && target.id === id)
   const labels: MeasurementLabel[] = []
