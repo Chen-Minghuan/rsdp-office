@@ -30,7 +30,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class ProductCatalogBrowseServiceTest {
-    private static final LocalCatalogReader.Scope WORKSPACE_SCOPE = new LocalCatalogReader.Scope("WORKSPACE", false);
+    private static final LocalCatalogReader.Scope WORKSPACE_SCOPE = new LocalCatalogReader.Scope("WORKSPACE", false, true);
     private final CurrentUserService users = mock(CurrentUserService.class);
     private final LocalCatalogReader local = mock(LocalCatalogReader.class);
     private final SharedCatalogService visibility = mock(SharedCatalogService.class);

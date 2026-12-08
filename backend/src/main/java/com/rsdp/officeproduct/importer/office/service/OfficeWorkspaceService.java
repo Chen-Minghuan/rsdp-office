@@ -128,6 +128,7 @@ public class OfficeWorkspaceService {
     public WorkspaceDto adminUpdateWorkspaceType(String workspaceId, String requestedType) {
         currentUserService.requireAdmin();
         String workspaceType = requireWorkspaceType(requestedType);
+        workspaceMapper.lockProductCatalog();
         OfficeWorkspace workspace = workspaceMapper.selectById(workspaceId);
         if (workspace == null) {
             throw new BusinessException("工作区不存在");
