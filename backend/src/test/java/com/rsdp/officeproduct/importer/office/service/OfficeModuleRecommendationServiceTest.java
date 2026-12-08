@@ -7,6 +7,9 @@ import com.rsdp.officeproduct.importer.office.entity.OfficeCart;
 import com.rsdp.officeproduct.importer.office.mapper.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import java.math.BigDecimal;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -17,11 +20,13 @@ class OfficeModuleRecommendationServiceTest {
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private OfficeService office;
     private OfficeCartMapper carts;
+    private OfficeStyleRankingService styles;
     private OfficeModuleRecommendationService service;
     private CanvasDto canvas;
     @BeforeEach void setup() throws Exception {
         office = mock(OfficeService.class); carts = mock(OfficeCartMapper.class);
-        service = new OfficeModuleRecommendationService(office, mock(OfficeWorkspaceLockMapper.class), carts, json);
+        styles = mock(OfficeStyleRankingService.class);
+        service = new OfficeModuleRecommendationService(office, mock(OfficeWorkspaceLockMapper.class), carts, json, styles);
         canvas = new CanvasDto(); canvas.setRevision(7); canvas.setMode("design"); canvas.setDesignZoneId("Z"); canvas.setFiles(List.of());
         canvas.setObjects(json.readValue("""
             [{"id":"Z","kind":"zone","reviewUnit":"mm","name":"办公区","polygon":[[0,0],[6000,0],[6000,4000],[0,4000]]},
@@ -36,7 +41,7 @@ class OfficeModuleRecommendationServiceTest {
         var p = new OfficeProductDto(); p.setId(id); p.setVariantId(id); p.setRspuId("MASTER"); p.setName("办公桌"); p.setWidthMm(new BigDecimal(width)); p.setDepthMm(new BigDecimal(depth)); p.setPrice(BigDecimal.TEN); return p;
     }
     private ModuleRecommendationRequest request() {
-        var request = new ModuleRecommendationRequest(); request.setZoneId("Z"); request.setModuleId("A"); request.setCanvasRevision(7); request.setProductId("FIT"); return request;
+        var request = new ModuleRecommendationRequest(); request.setZoneId("Z"); request.setModuleId("A"); request.setCanvasRevision(7); request.setRspuId("MASTER"); request.setProductId("FIT"); return request;
     }
     @Test void returnsRealSkuMatchesInFitOrderAndReportsMissingDimensions() {
         var result = service.recommend("P", request());
@@ -44,6 +49,88 @@ class OfficeModuleRecommendationServiceTest {
         assertEquals(4, result.getEligibleVariantCount());
         assertEquals(1, result.getMissingDimensions()); assertEquals(2, result.getSameModuleCount());
         verifyNoInteractions(carts);
+    }
+
+    @Test void styleRankingStartsAfterCurrentCatalogAndLayoutGates() {
+        var fit = sku("FIT", "1200", "600");
+        var chair = sku("CHAIR", "500", "500");
+        chair.setName("访客椅");
+        var local = sku("OFFICE-LOCAL-L1", "1050", "580"); local.setRspuId("OFFICE-LOCAL-P1");
+        var tooWideLocal = sku("OFFICE-LOCAL-L2", "1200.01", "580"); tooWideLocal.setRspuId("OFFICE-LOCAL-P1");
+        when(office.refreshOfficeProducts()).thenReturn(List.of(chair, fit, local, tooWideLocal, sku("WIDE", "1300", "600")));
+        var layout = request();
+        layout.setAllowRotation(false);
+        canvas.setSchemeToken("ACTIVE-A");
+        var input = new ModuleStyleRecommendationRequest(layout, null, "浅木色");
+
+        assertThrows(BusinessException.class, () -> service.recommendStyles("P", input, null));
+        verify(office, never()).refreshOfficeProducts();
+        verifyNoInteractions(styles);
+
+        layout.setSchemeToken("ACTIVE-A");
+        var result = service.recommendStyles("P", input, null);
+        assertEquals(List.of("FIT", "OFFICE-LOCAL-L1"), result.getCandidates().stream().map(c -> c.getProduct().getId()).toList());
+        verify(styles).rank(result, null, "浅木色", null);
+        verifyNoInteractions(carts);
+    }
+
+    @Test void localSelectionStoresNamespacedSkuAndRejectsUnavailableVariants() {
+        var candidate = sku("OFFICE-LOCAL-L1", "1150", "600");
+        candidate.setRspuId("OFFICE-LOCAL-P1");
+        candidate.setVariantId("L1");
+        var input = request(); input.setRspuId(null); input.setProductId(candidate.getId());
+        when(office.listOfficeProducts()).thenReturn(List.of(candidate));
+        assertThrows(BusinessException.class, () -> service.select("P", input));
+        verifyNoInteractions(carts);
+        when(office.currentLocalProductVariant(candidate.getId())).thenReturn(candidate);
+        candidate.setPrice(null);
+        when(office.saveCanvas(any())).thenAnswer(call -> {
+            SaveCanvasRequest save = call.getArgument(0);
+            var next = new CanvasDto(); next.setObjects(save.getObjects()); return next;
+        });
+        var selection = service.select("P", input);
+        var snapshot = json.valueToTree(selection.getCanvas().getObjects()).get(1).path("productSelection").path("product");
+        assertEquals("OFFICE-LOCAL-L1", selection.getCartItems().getFirst().getProductId());
+        assertEquals("OFFICE-LOCAL-P1", snapshot.path("rspuId").asText());
+        assertEquals("L1", snapshot.path("variantId").asText());
+    }
+
+    @Test void discardsStyleResponseIfTheLayoutChangesDuringRanking() {
+        var input = new ModuleStyleRecommendationRequest(request(), null, "浅木色");
+        when(office.refreshOfficeProducts()).thenReturn(List.of(sku("FIT", "1200", "600")));
+        doAnswer(call -> { canvas.setRevision(8); return null; }).when(styles).rank(any(), isNull(), eq("浅木色"), isNull());
+
+        assertThrows(BusinessException.class, () -> service.recommendStyles("P", input, null));
+        verifyNoInteractions(carts);
+    }
+
+    @Test void recommendsAndBindsLocalProductsWithoutAReferencePrice() {
+        var local = sku("OFFICE-LOCAL-V", "1200", "600");
+        local.setRspuId("OFFICE-LOCAL-P");
+        local.setName("MODEL-A");
+        local.setCategoryPath(List.of("DK"));
+        local.setPrice(BigDecimal.ZERO);
+        var wrongCategory = sku("OFFICE-LOCAL-CHAIR", "1200", "600");
+        wrongCategory.setRspuId("OFFICE-LOCAL-P2");
+        wrongCategory.setCategoryPath(List.of("FS"));
+        var oversize = sku("OFFICE-LOCAL-OVERSIZE", "1300", "600");
+        when(office.listOfficeProducts()).thenReturn(List.of(local, wrongCategory, oversize));
+        var request = request();
+        request.setProductId(local.getId());
+        request.setRspuId(local.getRspuId());
+        assertEquals(List.of(local), service.recommend("P", request).getCandidates().stream().map(item -> item.getProduct()).toList());
+
+        when(office.currentLocalProductVariant(local.getId())).thenReturn(local);
+        var response = service.select("P", request);
+        assertEquals(local.getId(), response.getCartItems().getFirst().getProductId());
+        assertEquals(BigDecimal.ZERO, response.getMatch().getProduct().getPrice());
+        verify(office, times(1)).listOfficeProducts();
+        verify(office, never()).currentProductVariant(anyString(), anyString());
+        verify(carts).insert(any(OfficeCart.class));
+
+        local.setWidthMm(BigDecimal.valueOf(1300));
+        assertThrows(BusinessException.class, () -> service.select("P", request));
+        verify(carts, times(1)).insert(any(OfficeCart.class));
     }
 
     @Test void ranksCoffeeTablesBeforeSimilarFurnitureAndTagsAndRejectsIncompatibleFurniture() {
@@ -122,7 +209,207 @@ class OfficeModuleRecommendationServiceTest {
         verify(office).currentProductVariant("MASTER", "FIT");
     }
 
-    @Test void bindsSameModulesWithoutMovingOrResizingAndKeepsOtherRooms() {
+    @Test void selectionDoesNotRequireARecommendedCandidate() {
+        var input = request();
+        input.setProductId("UNLISTED");
+        when(office.currentProductVariant("MASTER", "UNLISTED")).thenReturn(sku("UNLISTED", "1200", "600"));
+
+        var response = service.select("P", input);
+
+        assertEquals("UNLISTED", response.getCartItems().getFirst().getProductId());
+        verify(office, never()).listOfficeProducts();
+        verify(carts).insert(any(OfficeCart.class));
+    }
+
+    @Test void legacySelectionResolvesPublicVariantAndRechecksItsCurrentAvailability() {
+        var input = request();
+        input.setRspuId(null);
+        when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600")).thenReturn(null);
+
+        assertEquals("FIT", service.select("P", input).getCartItems().getFirst().getProductId());
+        assertThrows(BusinessException.class, () -> service.select("P", input));
+
+        verify(office, times(2)).listOfficeProducts();
+        verify(office, times(2)).currentProductVariant("MASTER", "FIT");
+        verify(carts, times(1)).insert(any(OfficeCart.class));
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" "})
+    void rejectsMissingVariantAsBusinessErrorBeforeCatalogLookup(String variantId) {
+        var input = request();
+        input.setProductId(variantId);
+
+        assertEquals(400, assertThrows(BusinessException.class, () -> service.select("P", input)).getCode());
+        verify(office, never()).listOfficeProducts();
+        verify(office, never()).currentProductVariant(any(), any());
+        verifyNoInteractions(carts);
+    }
+
+    @Test void rejectsBlankPublicMasterIdWithoutUsingLegacyFallback() {
+        var input = request();
+        input.setRspuId(" ");
+
+        assertEquals(400, assertThrows(BusinessException.class, () -> service.select("P", input)).getCode());
+        verify(office, never()).listOfficeProducts();
+        verify(office, never()).currentProductVariant(any(), any());
+        verifyNoInteractions(carts);
+    }
+
+    @Test void rejectsUnqualifiedVariantForLocalMaster() {
+        var input = request();
+        input.setRspuId("OFFICE-LOCAL-P1");
+
+        assertThrows(BusinessException.class, () -> service.select("P", input));
+        verify(office, never()).currentProductVariant(any(), any());
+        verifyNoInteractions(carts);
+    }
+
+    @Test void rejectsLocalVariantFromAnotherMaster() {
+        var local = sku("OFFICE-LOCAL-L1", "1200", "600");
+        local.setRspuId("OFFICE-LOCAL-P1");
+        var input = request();
+        input.setProductId(local.getId());
+        input.setRspuId("OFFICE-LOCAL-P2");
+        when(office.currentLocalProductVariant(local.getId())).thenReturn(local);
+
+        assertThrows(BusinessException.class, () -> service.select("P", input));
+        verifyNoInteractions(carts);
+    }
+
+    @Test void appliesBundleOnlyWhenAllRequestedVariantsFitWithoutOverwritingAnExistingSelection() {
+        canvas.setProjectId("P");
+        canvas.setSchemeToken("CURRENT");
+        canvas.setObjects(new ArrayList<>(canvas.getObjects().subList(0, 3)));
+        ((Map<String,Object>) canvas.getObjects().getFirst()).put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        var existing = (Map<String,Object>) canvas.getObjects().get(2);
+        existing.put("productId", "KEEP");
+        existing.put("productSelection", Map.of("product", Map.of("id", "KEEP")));
+        when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600"));
+        var item = new OfficeProductBundleDtos.Item("MASTER", "FIT", 1);
+        var expired = new OfficeProductBundleDtos.Apply("Z", 7, "OLD", false, List.of(item));
+        var excessive = new OfficeProductBundleDtos.Apply("Z", 7, "CURRENT", false, List.of(new OfficeProductBundleDtos.Item("MASTER", "FIT", 2)));
+        assertThrows(BusinessException.class, () -> service.applyRoomProducts("P", expired));
+        assertThrows(BusinessException.class, () -> service.applyRoomProducts("P", excessive));
+        verifyNoInteractions(carts);
+
+        service.applyRoomProducts("P", new OfficeProductBundleDtos.Apply("Z", 7, "CURRENT", false, List.of(item)));
+        var saved = org.mockito.ArgumentCaptor.forClass(SaveCanvasRequest.class);
+        verify(office).replaceSchemeCanvas(saved.capture());
+        var objects = json.valueToTree(saved.getValue().getObjects());
+        assertEquals("FIT", objects.get(1).path("productId").asText());
+        assertEquals("KEEP", objects.get(2).path("productId").asText());
+        assertEquals(1200, objects.get(1).path("w").asInt());
+        verify(carts, times(1)).insert(any(OfficeCart.class));
+    }
+
+    @Test void previewProductTargetsReturnsEveryFitWithRecommendationRangesWithoutWriting() {
+        canvas.setProjectId("P");
+        canvas.setSchemeToken("CURRENT");
+        canvas.setObjects(new ArrayList<>(canvas.getObjects().subList(0, 3)));
+        ((Map<String,Object>) canvas.getObjects().getFirst()).put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600"));
+        var request = new OfficeSchemeDtos.TargetPreviewRequest("Z", 7, "CURRENT", "MASTER", "FIT", List.of());
+
+        var preview = service.previewProductTargets("P", request);
+
+        assertEquals(7, preview.revision());
+        assertEquals("FIT", preview.variantId());
+        assertEquals(0, preview.productWidthMm().compareTo(new BigDecimal("1200")));
+        assertEquals(List.of("A", "B"), preview.targets().stream().map(OfficeSchemeDtos.ProductTarget::moduleId).toList());
+        assertTrue(preview.targets().stream().allMatch(OfficeSchemeDtos.ProductTarget::compatible));
+        var first = preview.targets().getFirst();
+        var second = preview.targets().get(1);
+        assertFalse(first.groupKey().isBlank());
+        assertEquals(first.groupKey(), second.groupKey(), "同模板同尺寸同高度家具应返回同一分组键");
+        assertEquals(0, first.minWidthMm().compareTo(new BigDecimal("700")));
+        assertEquals(0, first.maxWidthMm().compareTo(new BigDecimal("1200")));
+        assertEquals(0, first.minDepthMm().compareTo(new BigDecimal("100")));
+        assertEquals(0, first.maxDepthMm().compareTo(new BigDecimal("600")));
+        verifyNoInteractions(carts);
+        verify(office, never()).saveCanvas(any());
+        verify(office, never()).replaceSchemeCanvas(any());
+    }
+
+    @Test void previewProductTargetsLimitsToRequestedFurnitureAndExplainsMismatch() {
+        canvas.setProjectId("P");
+        canvas.setSchemeToken("CURRENT");
+        canvas.setObjects(new ArrayList<>(canvas.getObjects().subList(0, 3)));
+        ((Map<String,Object>) canvas.getObjects().getFirst()).put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        when(office.currentProductVariant("MASTER", "TOO-WIDE")).thenReturn(sku("TOO-WIDE", "1200.01", "600"));
+        var request = new OfficeSchemeDtos.TargetPreviewRequest("Z", 7, "CURRENT", "MASTER", "TOO-WIDE", List.of("B"));
+
+        var preview = service.previewProductTargets("P", request);
+
+        assertEquals(1, preview.targets().size());
+        var target = preview.targets().getFirst();
+        assertEquals("B", target.moduleId());
+        assertFalse(target.compatible());
+        assertTrue(target.reason().contains("尺寸"));
+        assertEquals(0, target.maxWidthMm().compareTo(new BigDecimal("1200")));
+        verifyNoInteractions(carts);
+        verify(office, never()).saveCanvas(any());
+        verify(office, never()).replaceSchemeCanvas(any());
+    }
+
+    @Test void previewTargetGroupKeyReflectsBackendSameModuleRule() {
+        canvas.setProjectId("P");
+        canvas.setSchemeToken("CURRENT");
+        canvas.setObjects(new ArrayList<>(canvas.getObjects().subList(0, 3)));
+        ((Map<String,Object>) canvas.getObjects().getFirst()).put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        ((Map<String,Object>) canvas.getObjects().get(2)).put("heightMm", 750);
+        when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600"));
+        var request = new OfficeSchemeDtos.TargetPreviewRequest("Z", 7, "CURRENT", "MASTER", "FIT", List.of());
+
+        var preview = service.previewProductTargets("P", request);
+
+        var a = preview.targets().stream().filter(item -> item.moduleId().equals("A")).findFirst().orElseThrow();
+        var b = preview.targets().stream().filter(item -> item.moduleId().equals("B")).findFirst().orElseThrow();
+        assertNotEquals(a.groupKey(), b.groupKey(), "高度不同的家具不得归为同一分组");
+    }
+
+    @Test void unavailableLocalTargetPreviewDoesNotFallBackToMainCatalog() {
+        canvas.setProjectId("P");
+        canvas.setSchemeToken("CURRENT");
+        canvas.setObjects(new ArrayList<>(canvas.getObjects().subList(0, 3)));
+        ((Map<String,Object>) canvas.getObjects().getFirst()).put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        var request = new OfficeSchemeDtos.TargetPreviewRequest("Z", 7, "CURRENT", "OFFICE-LOCAL-P1", "OFFICE-LOCAL-L1", List.of("A"));
+
+        assertThrows(BusinessException.class, () -> service.previewProductTargets("P", request));
+
+        verify(office, never()).currentProductVariant(anyString(), anyString());
+        verifyNoInteractions(carts);
+    }
+
+    @Test void previewProductsReturnsApplicableItemsAndExclusionsWithoutWriting() {
+        canvas.setProjectId("P");
+        canvas.setSchemeToken("CURRENT");
+        canvas.setObjects(new ArrayList<>(canvas.getObjects().subList(0, 3)));
+        ((Map<String,Object>) canvas.getObjects().getFirst()).put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        var existing = (Map<String,Object>) canvas.getObjects().get(2);
+        existing.put("productId", "KEEP");
+        existing.put("productSelection", Map.of("product", Map.of("id", "KEEP")));
+        when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600"));
+        when(office.currentProductVariant("MASTER", "TOO-WIDE")).thenReturn(sku("TOO-WIDE", "1200.01", "600"));
+        var request = new OfficeProductBundleDtos.Apply("Z", 7, "CURRENT", false, List.of(
+            new OfficeProductBundleDtos.Item("MASTER", "FIT", 2),
+            new OfficeProductBundleDtos.Item("MASTER", "TOO-WIDE", 1)));
+
+        var preview = service.previewRoomProducts("P", request);
+
+        assertEquals(7, preview.revision());
+        assertEquals(1, preview.items().size());
+        assertEquals(1, preview.items().getFirst().quantity());
+        assertEquals(1, preview.assignments().size());
+        assertEquals("A", preview.assignments().getFirst().moduleId());
+        assertEquals(2, preview.excluded().size());
+        assertTrue(preview.excluded().stream().allMatch(item -> item.quantity() == 1 && !item.reason().isBlank()));
+        verifyNoInteractions(carts);
+        verify(office, never()).replaceSchemeCanvas(any());
+    }
+
+      @Test void bindsSameModulesWithoutMovingOrResizingAndKeepsOtherRooms() {
         when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600"));
         var request = request(); request.setApplyToSameModules(true);
         var before = json.valueToTree(canvas.getObjects());
@@ -140,9 +427,59 @@ class OfficeModuleRecommendationServiceTest {
         assertEquals(before.get(3), after.get(3));
         verify(carts, times(2)).insert(any(OfficeCart.class));
     }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void roomSelectionKeepsUnpricedLocalVariantsInTheDraft(boolean automatic) {
+        canvas.setProjectId("P");
+        canvas.setSchemeToken("CURRENT");
+        canvas.setObjects(new ArrayList<>(canvas.getObjects().subList(0, 3)));
+        ((Map<String,Object>) canvas.getObjects().getFirst()).put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        var local = sku("V1", "1200", "600");
+        local.setRspuId("OFFICE-LOCAL-P1");
+        local.setPrice(BigDecimal.ZERO);
+        when(office.listOfficeProducts()).thenReturn(List.of(local));
+        when(office.currentProductVariant(local.getRspuId(), local.getId())).thenReturn(local);
+        var item = new OfficeProductBundleDtos.Item(local.getRspuId(), local.getId(), 1);
+
+        service.applyRoomProducts("P", new OfficeProductBundleDtos.Apply("Z", 7, "CURRENT", automatic,
+            automatic ? List.of() : List.of(item)));
+
+        var saved = org.mockito.ArgumentCaptor.forClass(SaveCanvasRequest.class);
+        verify(office).replaceSchemeCanvas(saved.capture());
+        var objects = json.valueToTree(saved.getValue().getObjects());
+        assertEquals("V1", objects.get(1).path("productId").asText());
+        assertEquals(1200, objects.get(1).path("w").asInt());
+        assertEquals(0, objects.get(1).path("productSelection").path("product").path("price").asInt());
+        assertEquals(automatic ? "V1" : "", objects.get(2).path("productId").asText());
+        verify(carts, times(automatic ? 2 : 1)).insert(any(OfficeCart.class));
+    }
+    @Test void targetIdsLimitBulkSelectionToRequestedModules() {
+        when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600"));
+        when(office.saveCanvas(any())).thenAnswer(call -> {
+            SaveCanvasRequest save = call.getArgument(0); var dto = new CanvasDto(); dto.setObjects(save.getObjects()); dto.setRevision(save.getRevision()); return dto;
+        });
+        var request = request(); request.setApplyToSameModules(true); request.setTargetIds(List.of("B"));
+        var response = service.select("P", request);
+        assertEquals(1, response.getCartItems().size());
+        var after = json.valueToTree(response.getCanvas().getObjects());
+        assertTrue(after.get(1).path("productId").asText().isEmpty());
+        assertEquals("FIT", after.get(2).path("productId").asText());
+        verify(carts, times(1)).insert(any(OfficeCart.class));
+    }
+
+    @Test void targetIdsOutsideSameModuleGroupAreRejected() {
+        when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600"));
+        var request = request(); request.setApplyToSameModules(true); request.setTargetIds(List.of("OTHER"));
+        assertThrows(BusinessException.class, () -> service.select("P", request));
+        verify(carts, never()).insert(any(OfficeCart.class));
+    }
+
     @Test void selectingAgainUpdatesTheBoundLineInsteadOfAddingQuantity() {
         when(office.currentProductVariant("MASTER", "FIT")).thenReturn(sku("FIT", "1200", "600"));
-        var line = new OfficeCart(); when(carts.selectById(anyString())).thenReturn(line);
+        var line = new OfficeCart();
+        line.setProjectId("P");
+        when(carts.selectById(anyString())).thenReturn(line);
         when(office.saveCanvas(any())).thenReturn(canvas);
         service.select("P", request());
         verify(carts).updateById(line); verify(carts, never()).insert(any(OfficeCart.class)); assertEquals(1, line.getQty());

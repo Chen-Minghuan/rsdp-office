@@ -29,11 +29,24 @@ try {
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
+  // 模拟发布后仍打开的旧标签页。日常上传和楼层清理不应等待 v2 连接关闭。
+  const oldTab = await context.newPage()
+  await oldTab.route(baseUrl + '/legacy-cache-test', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }))
+  await oldTab.goto(baseUrl + '/legacy-cache-test')
+  await oldTab.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('rsdp-office-files', 2)
+    request.onupgradeneeded = () => request.result.createObjectStore('floorFiles', { keyPath: 'id' })
+    request.onsuccess = () => { window.legacyFloorFiles = request.result; resolve() }
+    request.onerror = () => reject(request.error)
+  }))
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=', 'base64')
   const projects = []
+  const deletedFloorIds = []
+  let addedFloorSeq = 0
   const saves = []
   const scopedCarts = new Map()
   const pendingCartReads = new Map()
+  const renderPreviews = new Map()
   const summaryRequests = []
   const summaryPlans = []
   function planSummary(fail = false) {
@@ -44,16 +57,40 @@ try {
     return plan
   }
   planSummary()
+  let budgetGate = null
+  let delayNextProjects = null
   await context.route('**/api/v1/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
     const cartFloorId = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/cart$/)?.[1]
+    const renderFloorId = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/render-previews$/)?.[1]
     if (request.method() === 'GET' && cartFloorId && scopedCarts.has(cartFloorId)) {
       await pendingCartReads.get(cartFloorId)
       return respond(scopedCarts.get(cartFloorId))
     }
-    if (path === '/api/v1/office/projects' && request.method() === 'GET') return respond(projects)
+    if (request.method() === 'GET' && renderFloorId) {
+      const zoneId = new URL(request.url()).searchParams.get('zoneId')
+      const preview = renderPreviews.get(zoneId)
+      assert.ok(!preview || preview.floorId === renderFloorId, '效果图必须从空间所属楼层查询')
+      return respond(preview ? [preview.item] : [])
+    }
+    if (path === '/api/v1/office/projects' && request.method() === 'GET') {
+      assert.equal(new URL(request.url()).searchParams.get('includeBudget'), 'false')
+      if (delayNextProjects) {
+        // 延迟响应按请求发出时的旧快照返回，模拟"列表请求先于删除发出、响应后到"的竞态
+        const { snapshot, gate } = delayNextProjects
+        delayNextProjects = null
+        await gate
+        return respond(snapshot)
+      }
+      return respond(projects)
+    }
+    if (path === '/api/v1/office/projects/budgets') {
+      await budgetGate
+      return respond(Object.fromEntries(projects.map(project =>
+        [project.projectId, { budgetTotal: 4321, budgetStatus: 'PENDING_PRICING' }])))
+    }
     if (path === '/api/v1/floor-plan/analyze') return respond({ analysisId: 'ANALYSIS-2F', taskId: 'TASK-2F' })
     if (path === '/api/v1/floor-plan/ANALYSIS-2F') {
       return respond({ analysisId: 'ANALYSIS-2F', projectId: 'OFLR-2', status: 'awaiting_confirm', rooms: [] })
@@ -78,6 +115,12 @@ try {
       floor.name = request.postDataJSON().name
       return respond(floor)
     }
+    if (path.startsWith('/api/v1/office/projects/OPRJ-TEST/floors/') && request.method() === 'DELETE') {
+      const floorId = path.split('/').at(-1)
+      deletedFloorIds.push(floorId)
+      projects[0].floors = projects[0].floors.filter(item => item.floorId !== floorId)
+      return respond(null)
+    }
     if (path === '/api/v1/office/projects/OPRJ-TEST/requirements/summary' && request.method() === 'POST') {
       const body = request.postDataJSON()
       summaryRequests.push(body)
@@ -100,7 +143,9 @@ try {
       return respond(project)
     }
     if (path === '/api/v1/office/projects/OPRJ-TEST/floors') {
-      const floor = { projectId: 'OPRJ-TEST', floorId: 'OFLR-3', name: request.postDataJSON().name, sortOrder: 3 }
+      // 首次新增保持 OFLR-3 供既有断言使用；其后的新增生成独立 ID，避免与已删除楼层冲突。
+      addedFloorSeq++
+      const floor = { projectId: 'OPRJ-TEST', floorId: addedFloorSeq === 1 ? 'OFLR-3' : `OFLR-EXTRA-${addedFloorSeq}`, name: request.postDataJSON().name, sortOrder: projects[0].floors.length + 1 }
       projects[0].floors.push(floor)
       return respond(floor)
     }
@@ -112,7 +157,7 @@ try {
   await page.goto(baseUrl + workbenchPath, { waitUntil: 'networkidle' })
   await page.getByRole('heading', { name: '项目工作台', exact: true }).waitFor()
   const appSidebar = page.getByTestId('app-sidebar')
-  assert.equal(await appSidebar.evaluate(element => getComputedStyle(element).scrollbarWidth), 'none', '侧栏应隐藏原生纵向滚动条，但保留滚动能力')
+  assert.equal(await appSidebar.locator('.sidebar-content').evaluate(element => getComputedStyle(element).scrollbarWidth), 'none', '侧栏应隐藏原生纵向滚动条，但保留滚动能力')
   const sidebarResizeHandle = page.getByTestId('sidebar-resize-handle')
   assert.equal(await sidebarResizeHandle.count(), 1, '桌面端应提供侧栏宽度拖拽把手')
   assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 240, '侧栏默认宽度应为 240px')
@@ -158,8 +203,8 @@ try {
   const userSession = appSidebar.getByTestId('user-session')
   await userSession.waitFor()
   const sessionBox = await userSession.boundingBox()
-  const footerBox = await appSidebar.getByText('办公空间智能设计平台', { exact: true }).last().boundingBox()
-  assert.ok(sessionBox && footerBox && sessionBox.y + sessionBox.height <= footerBox.y, '用户信息与退出登录应位于侧栏底部平台标识上方')
+  const sidebarBox = await appSidebar.boundingBox()
+  assert.ok(sessionBox && sidebarBox && sidebarBox.y + sidebarBox.height - sessionBox.y - sessionBox.height <= 24, '用户信息与退出登录应位于侧栏底部')
   assert.equal(await page.locator('header').getByRole('button', { name: '退出登录', exact: true }).count(), 0, '顶栏不再显示退出登录')
   assert.equal(await appSidebar.getByRole('button', { name: '退出登录', exact: true }).count(), 1, '退出登录应移到侧栏底部')
   const rawRequirements = requirementsPanel.getByRole('textbox', { name: '项目需求原文', exact: true })
@@ -204,10 +249,10 @@ try {
   assert.deepEqual(summaryRequests, [{ requirementsRevision: 1 }], '总结请求必须携带当前原文版本')
   assert.match(await summaryTextarea.inputValue(), /^1\. 总裁办公室采用现代简约风格，整体偏深色系。[\s\S]*4\. 会议室配置长桌、会议椅及饮水设备。$/, 'AI关键点应在文本框内按编号换行')
   await page.waitForTimeout(1000)
-  assert.match(await flipCard.evaluate(element => getComputedStyle(element).transform), /^matrix3d\(/, '白色原文面与灰色总结面应作为正反两面一起3D翻转')
+  assert.match(await flipCard.evaluate(element => getComputedStyle(element).transform), /^matrix3d\(/, '原文面与总结面应作为正反两面一起3D翻转')
   assert.equal(await flipCard.evaluate(element => element.querySelectorAll(':scope > .requirements-face').length), 2, '两个文本框必须同属一张翻转卡片')
-  assert.equal(await rawFace.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(255, 254, 251)', '正面应为白色原文')
-  assert.equal(await summaryFace.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(241, 239, 235)', '背面应为灰色AI总结')
+  assert.equal(await rawFace.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(255, 255, 255)', '正面应为白色原文')
+  assert.equal(await summaryFace.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(243, 237, 248)', '总结背面采用统一浅紫')
   assert.ok(await summaryTextarea.evaluate(element => element.scrollHeight <= element.clientHeight + 1), '总结文本框应随内容撑高，滚动只发生在卡片层')
   assert.equal(await summarizeButton.getAttribute('aria-checked'), 'true', '总结面应打开滑动开关')
   const summaryThumbX = (await summaryThumb.boundingBox())?.x
@@ -217,7 +262,13 @@ try {
   await summarizeButton.click()
   assert.equal(await flipCard.getAttribute('data-view'), 'raw', '再次点击总结应翻回原文')
   assert.equal(await summarizeButton.getAttribute('aria-checked'), 'false')
-  await page.waitForTimeout(1000)
+  await page.waitForFunction(expectedX => {
+    const thumb = document.querySelector('[data-testid="summary-switch-thumb"]')
+    const card = document.querySelector('[data-testid="requirements-flip-card"]')
+    return !!thumb && !!card
+      && Math.abs(thumb.getBoundingClientRect().x - expectedX) < 1
+      && getComputedStyle(card).transform === 'none'
+  }, rawThumbX, { timeout: 5000 })
   assert.equal((await summaryThumb.boundingBox())?.x, rawThumbX, '返回原文时滑块应回到左侧')
   assert.equal(await flipCard.evaluate(element => getComputedStyle(element).transform), 'none', '返回原文时整卡应翻回正面')
   assert.equal(await rawFace.getAttribute('aria-hidden'), 'false')
@@ -234,14 +285,16 @@ try {
   assert.equal(await requirementsPanel.getByTestId('requirements-summary-face').getAttribute('aria-hidden'), 'true', '刷新后仍应默认显示原文')
 
   const navigation = page.getByRole('navigation', { name: '工作区导航' })
-  await navigation.getByRole('link', { name: '商品库', exact: true }).click()
+  const mainNav = page.getByRole('navigation', { name: '主导航' })
+  const productLibrary = mainNav.getByRole('link', { name: '产品库', exact: true })
+  await productLibrary.click()
   await page.waitForURL(url => url.pathname === '/products')
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^1F/ }).click()
   await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
   assert.equal(new URL(page.url()).pathname, workbenchPath)
   assert.equal(new URL(page.url()).searchParams.get('floorId'), 'OFLR-1')
 
-  await navigation.getByRole('link', { name: '商品库', exact: true }).click()
+  await productLibrary.click()
   await page.waitForURL(url => url.pathname === '/products')
   await page.getByRole('button', { name: '2F', exact: true }).click()
   await page.getByRole('heading', { name: '2F · 上传办公图纸', exact: true }).waitFor()
@@ -355,6 +408,41 @@ try {
   await page.getByRole('textbox', { name: '双击编辑项目名称', exact: true }).fill('总部项目双击')
   await page.getByRole('textbox', { name: '双击编辑项目名称', exact: true }).press('Enter')
   await page.getByRole('button', { name: /总部项目双击/ }).waitFor()
+  const projectTree = page.getByRole('region', { name: '项目与楼层', exact: true })
+  const treeColumnCounts = await projectTree.locator(':scope > div.grid, article > div.grid').evaluateAll(elements =>
+    elements.map(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length))
+  assert.equal(treeColumnCounts.length, 2, '应同时渲染项目卡片与楼层列表')
+  assert.ok(treeColumnCounts.every(count => count === 1), '项目卡片和楼层列表应保持单列')
+  const originalTreeLayout = await page.evaluate(() => {
+    const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
+    const project = workspace.currentProject
+    const floor = workspace.currentFloor
+    const original = { projectName: project.projectName, floorName: floor.floorName, error: workspace.error }
+    project.projectName = '超长项目名称'.repeat(12)
+    floor.floorName = '超长楼层名称'.repeat(12)
+    workspace.error = '保存失败：' + '网络错误详细信息'.repeat(12)
+    return original
+  })
+  const longProjectNameA = '超长项目名称'.repeat(12)
+  const longFloorNameA = '超长楼层名称'.repeat(12)
+  await projectTree.getByText(longProjectNameA, { exact: true }).waitFor()
+  const longProjectLabel = projectTree.getByText(longProjectNameA, { exact: true })
+  assert.equal(await longProjectLabel.evaluate(element => getComputedStyle(element).textOverflow), 'ellipsis')
+  assert.ok(await longProjectLabel.evaluate(element => element.scrollWidth > element.clientWidth), '长项目名称应在自身宽度内省略')
+  const longFloorLabel = projectTree.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: longFloorNameA }).locator('span').first()
+  assert.ok(await longFloorLabel.evaluate(element => element.scrollWidth > element.clientWidth), '长楼层名称应在自身宽度内省略')
+  const treeError = projectTree.getByRole('alert')
+  await treeError.waitFor()
+  assert.equal(await treeError.evaluate(element => getComputedStyle(element).overflowWrap), 'break-word', '长错误信息应允许换行')
+  assert.ok(await projectTree.evaluate(element => element.scrollWidth <= element.clientWidth + 1), '长名称和错误信息不得撑宽项目树')
+  await page.evaluate(original => {
+    const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
+    workspace.currentProject.projectName = original.projectName
+    workspace.currentFloor.floorName = original.floorName
+    workspace.error = original.error
+  }, originalTreeLayout)
+  await projectTree.getByRole('button', { name: /总部项目双击/ }).waitFor()
+  await projectTree.getByRole('button', { name: /一层 当前/ }).waitFor()
   const secondFloor = page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^2F/ })
   await secondFloor.click()
   await page.getByRole('button', { name: /2F 当前/ }).waitFor()
@@ -380,7 +468,6 @@ try {
   await page.waitForURL(/floorId=OFLR-SECOND-1/)
   await page.goto(`${baseUrl}/canvas?floorId=OFLR-SECOND-1`, { waitUntil: 'networkidle' })
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('floorId') === 'OFLR-SECOND-1')
-  const projectTree = page.getByRole('region', { name: '项目与楼层', exact: true })
   assert.equal(await projectTree.getByRole('button', { name: /总部项目双击/ }).count(), 0, '侧栏只显示当前项目')
   assert.equal(await projectTree.getByRole('button', { name: /滨江智能办公/ }).count(), 1)
 
@@ -390,6 +477,10 @@ try {
   await projectListToggle.click()
   const projectList = page.getByTestId('project-list-popover')
   await projectList.waitFor()
+  const projectListColumnCounts = await projectList.getByRole('button').evaluateAll(elements =>
+    elements.map(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length))
+  assert.equal(projectListColumnCounts.length, 2)
+  assert.ok(projectListColumnCounts.every(count => count === 1), '项目列表应保持单列')
   assert.equal(await projectListToggle.getAttribute('aria-expanded'), 'true')
   assert.ok((await projectListToggle.getAttribute('class') || '').split(/\s+/).includes('bg-cream'), '项目列表打开时按钮应显示选中状态')
   const navigationYAfter = (await projectBenchLink.boundingBox())?.y
@@ -405,15 +496,30 @@ try {
   await projectTree.getByRole('button', { name: /总部项目双击/ }).waitFor()
   assert.equal(await projectTree.getByRole('button', { name: /滨江智能办公/ }).count(), 0, '切换后只保留新当前项目的树')
 
-  await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
-  const workbenchList = page.getByRole('region', { name: '项目列表', exact: true })
-  await workbenchList.getByRole('button', { name: '进入项目 总部项目双击', exact: true }).first().click()
-  await page.waitForURL(url => url.pathname === workbenchPath && url.searchParams.get('floorId') === 'OFLR-1')
-  await page.getByText('first.png', { exact: true }).last().waitFor()
+  let releaseBudget
+  budgetGate = new Promise(resolve => { releaseBudget = resolve })
+  try {
+    await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
+    const workbenchList = page.getByRole('region', { name: '项目列表', exact: true })
+    const openProject = workbenchList.getByRole('button', { name: '进入项目 总部项目双击', exact: true }).first()
+    await openProject.waitFor()
+    assert.equal(await openProject.isEnabled(), true, '预算仍在加载时可进入项目')
+    await workbenchList.getByText('加载中…', { exact: true }).first().waitFor()
+    releaseBudget()
+    await workbenchList.getByText('待补价', { exact: true }).first().waitFor()
+    await workbenchList.getByText(/4,321/).first().waitFor()
+    await openProject.click()
+  } finally {
+    releaseBudget()
+    budgetGate = null
+  }
+  await page.waitForURL(url => url.pathname === workbenchPath && url.searchParams.get('floorId') === 'OFLR-1' && url.searchParams.get('view') === 'overview')
+  await page.getByTestId('project-overview-drawing').filter({ hasText: 'first.png' }).waitFor()
   await page.getByRole('button', { name: '新建项目', exact: true }).click()
   await page.getByRole('heading', { name: '创建办公项目', exact: true }).waitFor()
   await page.getByRole('button', { name: '关闭创建项目', exact: true }).click()
   // 项目切换用例已回到 1F；导航回归的空间数据必须写入后续点击的 3F。
+  await page.getByRole('link', { name: '上传或识别图纸', exact: true }).click()
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^3F/ }).click()
   await page.getByRole('heading', { name: '3F · 上传办公图纸', exact: true }).waitFor()
   await page.evaluate(() => {
@@ -423,7 +529,7 @@ try {
       x: 0, y: 0, w: 4000, h: 3000, polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]],
     }] })
   })
-  await navigation.getByRole('link', { name: '商品库', exact: true }).click()
+  await productLibrary.click()
   await page.waitForURL(url => url.pathname === '/products')
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^3F/ }).click()
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('floorId') === 'OFLR-3')
@@ -443,12 +549,20 @@ try {
   for (const { floorId, zoneId, name, qty } of [first, floorTreeTarget, second]) {
     scopedCarts.set(floorId, [{ lineId: `cart-${floorId}`, projectId: floorId, zoneId, zoneName: name, productId: 'SAMPLE-OF-03', qty }])
   }
+  renderPreviews.set(first.zoneId, { floorId: first.floorId, item: {
+    previewId: 'RENDER-A', zoneId: first.zoneId, zoneName: first.name, status: 'SUCCEEDED',
+    purpose: 'CONFIRMED_SCHEME', style: '暖木自然', stale: true, imageUrl: '/uploads/render-previews/workbench.png',
+  } })
+  await context.route('**/uploads/render-previews/workbench.png', route => route.fulfill({ contentType: 'image/png', body: png }))
   await page.evaluate(fixtures => {
     for (const { floorId, zoneId, name, qty } of fixtures) {
       const key = `rsdp-office-v01:MOCK-USER:${floorId}`
       const zone = {
         id: zoneId, kind: 'zone', name, zoneType: 'MEETING_ROOM', x: 0, y: 0, w: 4000, h: 3000,
-        polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]], reviewUnit: 'mm', evidenceKind: 'MANUAL',
+        polygon: floorId === 'OFLR-1'
+          ? [[0, 0], [4000, 0], [4000, 2000], [3000, 2000], [3000, 3000], [0, 3000]]
+          : [[0, 0], [4000, 0], [4000, 3000], [0, 3000]],
+        reviewUnit: 'mm', evidenceKind: 'MANUAL',
         geometrySource: 'manual_geometry', reviewConfirmation: { status: 'CONFIRMED' },
       }
       const furniture = Array.from({ length: qty }, (_, index) => ({
@@ -465,10 +579,10 @@ try {
     }
   }, [first, floorTreeTarget, second])
 
-  const steps = page.getByRole('navigation', { name: '项目设计步骤' })
-  const overviewStep = steps.getByRole('link', { name: '2 空间总览', exact: true })
-  const layoutStep = steps.getByRole('link', { name: '3 布局选品', exact: true })
-  const budgetStep = steps.getByRole('link', { name: '4 预算清单', exact: true })
+  const benchLink = mainNav.getByRole('link', { name: '项目工作台', exact: true })
+  const overviewStep = mainNav.getByRole('link', { name: '空间设计', exact: true })
+  const layoutStep = mainNav.getByRole('link', { name: '产品选型', exact: true })
+  const budgetStep = mainNav.getByRole('link', { name: '项目清单', exact: true })
   const budget = page.locator('.proposal-page')
   async function verifyProjectSteps(active, other) {
     for (const step of [overviewStep, layoutStep, budgetStep]) {
@@ -480,39 +594,105 @@ try {
     await layoutStep.click()
     await page.waitForURL(url => url.searchParams.get('mode') === 'design' && url.searchParams.get('zoneId') === active.zoneId && url.searchParams.get('floorId') === active.floorId)
     await page.getByTestId('office-design-canvas').waitFor()
+    assert.equal(new URL(page.url()).searchParams.get('view'), 'products')
+    await page.getByTestId('tab-product-selection').waitFor()
+    assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true')
+    assert.equal(await page.getByTestId('scheme-step-select').getAttribute('aria-pressed'), 'true', '已确认排版的楼层应恢复选品步骤')
+    await page.getByRole('button', { name: '款式推荐', exact: true }).click()
+    assert.equal(await page.getByRole('button', { name: '款式推荐', exact: true }).getAttribute('aria-pressed'), 'true')
     await budgetStep.click()
     await budget.getByText(`${active.project} / ${active.floor}`, { exact: true }).waitFor()
     await budget.getByRole('button', { name: new RegExp(active.name) }).first().waitFor()
     await budget.locator('.aside-summary').filter({ hasText: '商品总数' }).getByText(`${active.qty} 件`, { exact: true }).waitFor()
     assert.equal(await budget.getByText(other.name, { exact: true }).count(), 0)
   }
-  await page.goto(`${baseUrl}/canvas?floorId=${first.floorId}`, { waitUntil: 'networkidle' })
+  await page.goto(`${baseUrl}${workbenchPath}?view=overview&floorId=${first.floorId}`, { waitUntil: 'networkidle' })
+  const roomTable = page.getByRole('table', { name: '当前楼层房间进度' })
+  const roomRow = roomTable.getByRole('row').filter({ hasText: first.name })
+  await roomRow.getByRole('cell', { name: '11.0 m²', exact: true }).waitFor()
+  await roomRow.getByRole('cell', { name: '2 / 2 件', exact: true }).waitFor()
+  await page.getByText('方案效果图 · 暖木自然 · 历史版本', { exact: true }).waitFor()
+  await page.getByRole('navigation', { name: '项目总览楼层' }).getByRole('link', { name: '2F', exact: true }).click()
+  await roomTable.getByRole('link', { name: floorTreeTarget.name, exact: true }).waitFor()
+  assert.equal(await roomRow.count(), 0, '总览切层后不能显示上一层房间')
+  assert.equal(await page.getByText('方案效果图 · 暖木自然 · 历史版本', { exact: true }).count(), 0)
+  await roomTable.getByRole('link', { name: floorTreeTarget.name, exact: true }).click()
+  await page.waitForURL(url => url.searchParams.get('zoneId') === floorTreeTarget.zoneId && url.searchParams.get('view') === 'products')
+  await benchLink.click()
+  await roomTable.getByRole('link', { name: floorTreeTarget.name, exact: true }).waitFor()
+  await page.getByRole('navigation', { name: '项目总览楼层' }).getByRole('link', { name: '一层', exact: true }).click()
+  await roomRow.waitFor()
   await verifyProjectSteps(first, second)
 
-  // 楼层树在 proposal 内切换时，必须等目标楼层加载后再做门禁，不能放行旧楼层的匹配状态。
+  // 项目清单左侧空间入口必须进入新版产品选型，不能落到普通设计画布。
+  const proposalSpaceButton = projectTree.getByRole('button', { name: `选择排版空间 ${first.name}`, exact: true })
+  await proposalSpaceButton.waitFor()
+  await proposalSpaceButton.click()
+  await page.waitForURL(url => url.pathname === '/canvas'
+    && url.searchParams.get('floorId') === first.floorId
+    && url.searchParams.get('zoneId') === first.zoneId
+    && url.searchParams.get('mode') === 'design'
+    && url.searchParams.get('view') === 'products')
+  await page.getByTestId('product-scheme').waitFor()
+  await page.getByTestId('product-scheme').getByRole('heading', { name: first.name, exact: true }).waitFor()
+  await page.getByTestId('tab-product-selection').waitFor()
+  assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true', '左侧空间入口应恢复产品选型的选品步骤')
+  assert.equal(await page.getByTestId('complete-current-space').count(), 0, '左侧空间入口不能进入普通设计画布')
+
+  // 已在普通设计画布时，点击左侧空间同样要升级到产品选型视图。
+  await page.goto(`${baseUrl}/canvas?floorId=${first.floorId}&mode=design&zoneId=${first.zoneId}`, { waitUntil: 'networkidle' })
+  await page.getByTestId('office-design-canvas').waitFor()
+  assert.equal(await page.getByTestId('product-scheme').count(), 0, '直达普通设计视图时不应渲染产品选型')
+  await proposalSpaceButton.click()
+  await page.waitForURL(url => url.pathname === '/canvas'
+    && url.searchParams.get('floorId') === first.floorId
+    && url.searchParams.get('zoneId') === first.zoneId
+    && url.searchParams.get('mode') === 'design'
+    && url.searchParams.get('view') === 'products')
+  await page.getByTestId('product-scheme').waitFor()
+  await budgetStep.click()
+  await budget.getByText(`${first.project} / ${first.floor}`, { exact: true }).waitFor()
+
+  // 楼层树在清单内切换时，页面只显示目标楼层的选品核对结果。
   scopedCarts.set(floorTreeTarget.floorId, [{ lineId: `cart-${floorTreeTarget.floorId}`, projectId: floorTreeTarget.floorId, zoneId: floorTreeTarget.zoneId, zoneName: floorTreeTarget.name, productId: 'SAMPLE-OF-03', qty: floorTreeTarget.qty + 1 }])
   await projectTree.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^2F/ }).click()
-  await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('floorId') === floorTreeTarget.floorId && url.searchParams.get('mode') === 'design')
-  const proposalGateDialog = page.getByRole('dialog', { name: '请先选择家具' })
-  await proposalGateDialog.waitFor()
-  await proposalGateDialog.getByText(floorTreeTarget.name, { exact: true }).waitFor()
-  await proposalGateDialog.getByText('画布 1 件 · 购物车 2 件', { exact: true }).waitFor()
-  assert.equal(await proposalGateDialog.getByText(first.name, { exact: true }).count(), 0, '门禁不能显示来源楼层的核对结果')
-  await proposalGateDialog.getByRole('button', { name: '关闭缺失家具提示', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/proposal' && url.searchParams.get('floorId') === floorTreeTarget.floorId)
+  const selectionIssues = page.getByTestId('proposal-selection-issues')
+  await selectionIssues.locator('summary').click()
+  await selectionIssues.getByText(floorTreeTarget.name, { exact: true }).waitFor()
+  await selectionIssues.getByText('家具 1 件 · 清单 2 件', { exact: true }).waitFor()
+  assert.equal(await selectionIssues.getByText(first.name, { exact: true }).count(), 0, '不能显示来源楼层的核对结果')
+  const confirmProposalButton = page.getByRole('button', { name: '确认方案', exact: true })
+  assert.equal(await confirmProposalButton.isEnabled(), true, '存在待核对选品时确认方案按钮保持可点击')
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  await confirmProposalButton.click()
+  const precheckModal = page.getByTestId('proposal-precheck-modal')
+  await precheckModal.waitFor()
+  await precheckModal.getByText('选品数量不一致', { exact: true }).waitFor()
+  await precheckModal.getByText(floorTreeTarget.name, { exact: true }).waitFor()
+  await precheckModal.getByText('家具 1 件 · 清单 2 件', { exact: true }).waitFor()
+  assert.equal(await precheckModal.getByText(first.name, { exact: true }).count(), 0, '弹窗不能显示来源楼层的核对结果')
+  await precheckModal.getByRole('button').filter({ hasText: floorTreeTarget.name }).first().click()
+  await page.waitForURL(url => url.pathname === '/canvas'
+    && url.searchParams.get('floorId') === floorTreeTarget.floorId
+    && url.searchParams.get('zoneId') === floorTreeTarget.zoneId
+    && url.searchParams.get('mode') === 'design'
+    && url.searchParams.get('view') === 'products')
+  assert.equal(await page.getByRole('dialog').count(), 0, '跳转后弹窗应关闭')
   scopedCarts.set(floorTreeTarget.floorId, [{ lineId: `cart-${floorTreeTarget.floorId}`, projectId: floorTreeTarget.floorId, zoneId: floorTreeTarget.zoneId, zoneName: floorTreeTarget.name, productId: 'SAMPLE-OF-03', qty: floorTreeTarget.qty }])
 
-  // 已配齐来源楼层、目标楼层缺少一件选品时，直达 proposal 必须先切换并校验目标楼层。
+  // 已配齐来源楼层时，直达另一楼层仍应只展示目标的核对结果。
   await page.evaluate(floorId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({ path: '/canvas', query: { floorId } }), first.floorId)
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('floorId') === first.floorId)
   await page.waitForFunction(floorId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').workspaceId === floorId, first.floorId)
   scopedCarts.set(second.floorId, [{ lineId: `cart-${second.floorId}`, projectId: second.floorId, zoneId: second.zoneId, zoneName: second.name, productId: 'SAMPLE-OF-03', qty: second.qty + 1 }])
   await page.evaluate(floorId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({ path: '/proposal', query: { floorId } }), second.floorId)
-  await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('floorId') === second.floorId && url.searchParams.get('mode') === 'design')
-  await proposalGateDialog.waitFor()
-  await proposalGateDialog.getByText(second.name, { exact: true }).waitFor()
-  await proposalGateDialog.getByText('画布 7 件 · 购物车 8 件', { exact: true }).waitFor()
-  assert.equal(await proposalGateDialog.getByText(first.name, { exact: true }).count(), 0, '门禁不能显示旧楼层的核对结果')
-  await proposalGateDialog.getByRole('button', { name: '关闭缺失家具提示', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/proposal' && url.searchParams.get('floorId') === second.floorId)
+  await selectionIssues.locator('summary').click()
+  await selectionIssues.getByText(second.name, { exact: true }).waitFor()
+  await selectionIssues.getByText('家具 7 件 · 清单 8 件', { exact: true }).waitFor()
+  assert.equal(await selectionIssues.getByText(first.name, { exact: true }).count(), 0, '不能显示旧楼层的核对结果')
+  assert.equal(await page.getByRole('dialog').count(), 0)
 
   // 目标楼层补齐同一购物车行后，应当允许进入 proposal，不能被旧楼层状态误拦截。
   scopedCarts.set(second.floorId, [{ lineId: `cart-${second.floorId}`, projectId: second.floorId, zoneId: second.zoneId, zoneName: second.name, productId: 'SAMPLE-OF-03', qty: second.qty }])
@@ -522,7 +702,8 @@ try {
   await page.evaluate(floorId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({ path: '/proposal', query: { floorId } }), second.floorId)
   await page.waitForURL(url => url.pathname === '/proposal' && url.searchParams.get('floorId') === second.floorId)
   await budget.getByRole('button', { name: new RegExp(second.name) }).first().waitFor()
-  assert.equal(await page.getByRole('dialog', { name: '请先选择家具' }).count(), 0, '目标楼层数量一致时不应拦截 proposal')
+  assert.equal(await selectionIssues.count(), 0, '目标楼层数量一致时应移除核对提示')
+  assert.equal(await page.getByRole('button', { name: '确认方案', exact: true }).isEnabled(), true)
 
   // 后续跨项目加载遮罩场景从第一项目开始，确保点击项目列表确实触发目标楼层读取。
   await page.evaluate(floorId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({ path: '/canvas', query: { floorId } }), first.floorId)
@@ -538,7 +719,7 @@ try {
     await secondCartRequest
     await page.getByText('正在加载当前楼层…', { exact: true }).waitFor()
     assert.equal(await budget.count(), 0)
-    assert.equal(await steps.count(), 0)
+    assert.equal(await page.getByTestId('workspace-topbar-context').count(), 0)
     assert.equal(await projectTree.getByText(first.name, { exact: true }).count(), 0)
   } finally {
     pendingCartReads.delete(second.floorId)
@@ -556,6 +737,201 @@ try {
   await page.waitForURL(url => url.pathname === '/proposal' && url.search === '?floorId=OFLR-3')
   await budget.getByText(`${first.project} / 3F`, { exact: true }).waitFor()
   assert.equal(await budget.getByText('方案演示', { exact: true }).count(), 0)
+
+  // 删除前保留含全部楼层的旧快照，供后面"迟到的列表响应"竞态回归使用。
+  const staleProjectsSnapshot = JSON.parse(JSON.stringify(projects))
+  const deletedCacheKeys = ['MOCK-USER:OFLR-3:legacy-scoped.png', 'OFLR-3:legacy.png']
+  const retainedCacheKey = 'OTHER-USER:OFLR-3:other.png'
+  await oldTab.evaluate(keys => new Promise((resolve, reject) => {
+    const tx = window.legacyFloorFiles.transaction('floorFiles', 'readwrite')
+    for (const id of keys) tx.objectStore('floorFiles').put({ id, blob: new Blob(['old drawing']) })
+    tx.oncomplete = () => resolve()
+    tx.onabort = () => reject(tx.error)
+  }), [...deletedCacheKeys, retainedCacheKey])
+
+  // 删除楼层：确认弹窗提示不可恢复，删除激活楼层后切换到同项目剩余楼层，最后一层禁止删除。
+  await page.getByTitle('编辑项目名称和楼层名称', { exact: true }).click()
+  const deleteButtons = page.getByRole('button', { name: /^删除楼层 / })
+  assert.equal(await deleteButtons.count(), 3, '三个楼层均应显示删除按钮')
+  await page.getByRole('button', { name: '删除楼层 3F', exact: true }).click()
+  const confirmFloorDelete = page.getByRole('dialog', { name: '删除楼层', exact: true })
+  await confirmFloorDelete.getByText('确定删除楼层「3F」吗？', { exact: false }).waitFor()
+  await confirmFloorDelete.getByText('此操作不可恢复', { exact: false }).waitFor()
+  await confirmFloorDelete.getByRole('button', { name: '确认删除', exact: true }).click()
+  await page.waitForURL(url => url.searchParams.get('floorId') === 'OFLR-1')
+  assert.equal(await projectTree.getByRole('button', { name: /^3F/ }).count(), 0, '楼层树不应再显示已删除的 3F')
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-workspace-v1:MOCK-USER')).floorId), 'OFLR-1', '选中记录应切换到剩余楼层')
+  assert.equal(await page.evaluate(() => localStorage.getItem('rsdp-office-v01:MOCK-USER:OFLR-3')), null, '已删除楼层的本地草稿应清理')
+  await oldTab.waitForFunction(keys => new Promise((resolve, reject) => {
+    const request = window.legacyFloorFiles.transaction('floorFiles').objectStore('floorFiles').getAllKeys()
+    request.onsuccess = () => resolve(keys.every(key => !request.result.includes(key)))
+    request.onerror = () => reject(request.error)
+  }), deletedCacheKeys, { timeout: 5000 })
+  assert.ok(await oldTab.evaluate(key => new Promise((resolve, reject) => {
+    const request = window.legacyFloorFiles.transaction('floorFiles').objectStore('floorFiles').getKey(key)
+    request.onsuccess = () => resolve(request.result === key)
+    request.onerror = () => reject(request.error)
+  }), retainedCacheKey), '楼层清理仅删除当前账号和可归属的无账号旧缓存')
+  await oldTab.close()
+  assert.equal(await deleteButtons.count(), 2)
+  // 竞态回归：删除 2F 前触发列表重取并挂起在删除前的旧快照上；响应晚于删除到达时不得恢复已删除楼层。
+  let releaseStaleList
+  delayNextProjects = { snapshot: staleProjectsSnapshot, gate: new Promise(resolve => { releaseStaleList = resolve }) }
+  const staleListRequest = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/office/projects' && request.method() === 'GET')
+  const staleListResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/office/projects' && response.request().method() === 'GET')
+  await page.evaluate(() => { void document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace').refreshProjects() })
+  await staleListRequest
+  await page.getByRole('button', { name: '删除楼层 2F', exact: true }).click()
+  const confirmSecondDelete = page.getByRole('dialog', { name: '删除楼层', exact: true })
+  await confirmSecondDelete.getByRole('button', { name: '确认删除', exact: true }).click()
+  await confirmSecondDelete.waitFor({ state: 'hidden' })
+  releaseStaleList()
+  await staleListResponse
+  await page.waitForTimeout(100)
+  assert.deepEqual(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace').projects[0].floors.map(floor => floor.floorId)), ['OFLR-1'], '迟到的旧列表响应不得恢复已删除的楼层')
+  assert.equal(await projectTree.getByRole('button', { name: /^3F/ }).count(), 0, '楼层树不应恢复已删除的 3F')
+  assert.equal(await projectTree.getByRole('button', { name: /^2F/ }).count(), 0, '楼层树不应恢复已删除的 2F')
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-workspace-v1:MOCK-USER')).floorId), 'OFLR-1', '迟到响应不得改变选中记录')
+  await page.getByRole('button', { name: '删除楼层 一层', exact: true }).waitFor()
+  const lastDeleteButton = page.getByRole('button', { name: '删除楼层 一层', exact: true })
+  assert.equal(await lastDeleteButton.isDisabled(), true, '最后一层应禁止删除')
+  assert.equal(await lastDeleteButton.getAttribute('title'), '项目至少需要保留一个楼层')
+  await page.getByRole('button', { name: '关闭', exact: true }).click()
+  await page.getByRole('heading', { name: '编辑项目与楼层', exact: true }).waitFor({ state: 'hidden' })
+
+  // 竞态回归：删除正在切换中的目标楼层。删除须等待在途切换落定再发出，
+  // 随后明确接管到剩余楼层，不得让选中状态停在已删除楼层。
+  await page.getByRole('button', { name: '＋ 添加新楼层', exact: true }).click()
+  await page.getByRole('textbox', { name: '新楼层名称' }).fill('竞态层')
+  await page.getByRole('button', { name: '添加', exact: true }).click()
+  await page.getByRole('heading', { name: '竞态层 · 上传办公图纸', exact: true }).waitFor()
+  deletedFloorIds.length = 0
+  let releaseRaceRead
+  pendingCartReads.set('OFLR-1', new Promise(resolve => { releaseRaceRead = resolve }))
+  const raceCartRequest = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/office/projects/OFLR-1/cart')
+  await projectTree.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^一层/ }).click()
+  await raceCartRequest
+  await page.getByTitle('编辑项目名称和楼层名称', { exact: true }).click()
+  await page.getByRole('button', { name: '删除楼层 一层', exact: true }).click()
+  const confirmRaceDelete = page.getByRole('dialog', { name: '删除楼层', exact: true })
+  await confirmRaceDelete.getByRole('button', { name: '确认删除', exact: true }).click()
+  await page.waitForTimeout(300)
+  assert.deepEqual(deletedFloorIds, [], '指向目标楼层的在途切换落定前不应发出删除请求')
+  pendingCartReads.delete('OFLR-1')
+  releaseRaceRead()
+  await page.waitForURL(url => url.searchParams.get('floorId') === 'OFLR-EXTRA-2')
+  await page.getByRole('heading', { name: '竞态层 · 上传办公图纸', exact: true }).waitFor()
+  assert.deepEqual(deletedFloorIds, ['OFLR-1'])
+  assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace').currentFloorId), 'OFLR-EXTRA-2', '删除后应接管到剩余楼层')
+  await page.waitForFunction(() => { const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office'); return office.workspaceId === 'OFLR-EXTRA-2' && office.initialized })
+  assert.equal(await projectTree.getByRole('button', { name: /^一层/ }).count(), 0, '楼层树不应再显示已删除的一层')
+
+  // 长内容不能通过 grid/flex 的固有宽度撑出侧栏；使用独立数据，避免干扰既有业务流程。
+  const longProjectName = `长项目${'P'.repeat(150)}`
+  const longFloorName = `长楼层${'F'.repeat(150)}`
+  const longLeaderName = `负责人${'L'.repeat(150)}`
+  const longSpaceName = `空间${'Z'.repeat(36)}`
+  const longZoneType = `UNKNOWN_${'T'.repeat(100)}`
+  projects.splice(0, projects.length, {
+    projectId: 'OPRJ-TEST', name: longProjectName, customerRequirements: '', requirementsRevision: 1,
+    leader: { userId: 'MOCK-USER', username: 'test', displayName: longLeaderName, role: 'LEADER' },
+    collaborators: [], referenceImages: [],
+    floors: [{ projectId: 'OPRJ-TEST', floorId: 'OFLR-LONG', name: longFloorName, sortOrder: 1 }],
+  })
+  await page.evaluate(({ spaceName, zoneType }) => {
+    localStorage.setItem('rsdp-office-workspace-v1:MOCK-USER', JSON.stringify({ projectId: 'OPRJ-TEST', floorId: 'OFLR-LONG' }))
+    localStorage.setItem('rsdp-office-v01:MOCK-USER:OFLR-LONG', JSON.stringify({
+      files: [], floorPlan: null, spaceTemplate: null, canvasMode: 'overview', designZoneId: null, activeZoneId: 'LONG-ZONE',
+      objects: [{ id: 'LONG-ZONE', kind: 'zone', name: spaceName, zoneType, x: 0, y: 0, w: 4000, h: 3000,
+        polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]], reviewUnit: 'mm', evidenceKind: 'MANUAL',
+        geometrySource: 'manual_geometry', reviewConfirmation: { status: 'CONFIRMED' } }],
+      initialized: true, workspaceId: 'old-saved-workspace',
+    }))
+  }, { spaceName: longSpaceName, zoneType: longZoneType })
+  await page.goto(`${baseUrl}/canvas?floorId=OFLR-LONG`, { waitUntil: 'networkidle' })
+  await page.locator('[data-review-space-id="LONG-ZONE"]').waitFor()
+  const sidebarContent = appSidebar.locator('.sidebar-content')
+  const reviewSpace = page.locator('[data-review-space-id="LONG-ZONE"]')
+
+  async function assertContained(locator, label) {
+    const size = await locator.evaluate(element => ({ clientWidth: element.clientWidth, scrollWidth: element.scrollWidth }))
+    assert.ok(size.scrollWidth <= size.clientWidth + 1, `${label}不应横向溢出：${JSON.stringify(size)}`)
+  }
+  async function assertInsideSidebar(locator, label) {
+    const [contentBox, box] = await Promise.all([sidebarContent.boundingBox(), locator.boundingBox()])
+    assert.ok(contentBox && box && box.x + box.width <= contentBox.x + contentBox.width + 1, `${label}应完整位于侧栏内`)
+  }
+  async function assertEllipsized(locator, label) {
+    const style = await locator.evaluate(element => ({
+      clientWidth: element.clientWidth, scrollWidth: element.scrollWidth, textOverflow: getComputedStyle(element).textOverflow,
+    }))
+    assert.equal(style.textOverflow, 'ellipsis', `${label}应使用省略号`)
+    assert.ok(style.scrollWidth > style.clientWidth, `${label}应实际发生截断`)
+  }
+  async function assertLongContentLayout(label) {
+    await assertContained(sidebarContent, `${label}侧栏内容`)
+    await assertContained(projectTree, `${label}项目树`)
+    await assertContained(page.getByTestId('design-space-switcher'), `${label}空间列表`)
+    await assertEllipsized(projectTree.locator('article strong').first(), `${label}项目名`)
+    await assertEllipsized(projectTree.locator('article span.block.truncate'), `${label}负责人`)
+    await assertEllipsized(projectTree.locator(`span[title="${longFloorName}"]`), `${label}楼层名`)
+    await assertEllipsized(reviewSpace.locator('span.truncate').first(), `${label}空间名`)
+    await assertEllipsized(reviewSpace.locator('span.truncate').last(), `${label}空间类型`)
+    await assertInsideSidebar(projectTree.getByRole('button', { name: '需求', exact: true }), `${label}需求按钮`)
+    await assertInsideSidebar(projectTree.getByRole('button', { name: `删除空间 ${longSpaceName}`, exact: true }), `${label}删除空间按钮`)
+  }
+
+  await assertLongContentLayout('240px 侧栏')
+  await projectListToggle.click()
+  await projectList.waitFor()
+  await assertContained(projectList, '长项目名项目弹层')
+  await assertEllipsized(projectList.getByTitle(longProjectName, { exact: true }), '弹层项目名')
+  await assertInsideSidebar(projectList, '项目弹层')
+  await projectListToggle.click()
+  await dragSidebarTo(-1000)
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 192)
+  await assertLongContentLayout('192px 侧栏')
+
+  await projectTree.getByTitle('单击折叠，双击修改项目名称', { exact: true }).dblclick()
+  const longProjectInput = projectTree.getByRole('textbox', { name: '双击编辑项目名称', exact: true })
+  await longProjectInput.waitFor()
+  await assertContained(sidebarContent, '项目名编辑状态')
+  await assertInsideSidebar(longProjectInput, '项目名编辑输入框')
+  await longProjectInput.press('Escape')
+  await projectTree.getByTitle('单击切换楼层，双击修改楼层名称', { exact: true }).dblclick()
+  const longFloorInput = projectTree.getByRole('textbox', { name: '双击编辑楼层名称', exact: true })
+  await longFloorInput.waitFor()
+  await assertContained(sidebarContent, '楼层名编辑状态')
+  await assertInsideSidebar(longFloorInput, '楼层名编辑输入框')
+  await longFloorInput.press('Escape')
+  await reviewSpace.dblclick()
+  const longSpaceInput = projectTree.getByRole('textbox', { name: `重命名空间 ${longSpaceName}`, exact: true })
+  await longSpaceInput.waitFor()
+  await longSpaceInput.fill('R'.repeat(40))
+  await assertContained(sidebarContent, '空间名编辑状态')
+  await assertInsideSidebar(longSpaceInput, '空间名编辑输入框')
+  await longSpaceInput.press('Escape')
+
+  const longError = `保存失败：https://${'E'.repeat(160)}.example`
+  const projectPatchUrl = '**/api/v1/office/projects/OPRJ-TEST'
+  const failProjectPatch = route => route.request().method() === 'PATCH'
+    ? route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 400, message: longError, data: null }) })
+    : route.fallback()
+  await page.route(projectPatchUrl, failProjectPatch)
+  try {
+    await projectTree.getByTitle('单击折叠，双击修改项目名称', { exact: true }).dblclick()
+    await longProjectInput.fill(`${longProjectName}Q`)
+    await longProjectInput.press('Enter')
+    const errorAlert = projectTree.getByRole('alert')
+    await errorAlert.waitFor()
+    assert.equal(await errorAlert.textContent(), longError)
+    assert.equal(await errorAlert.evaluate(element => getComputedStyle(element).overflowWrap), 'break-word')
+    await assertContained(errorAlert, '长保存错误')
+    await assertContained(sidebarContent, '长错误与编辑状态')
+  } finally {
+    await page.unroute(projectPatchUrl, failProjectPatch)
+  }
+  await longProjectInput.press('Escape')
 
   assert.ok(saves.every(save => save.path.includes(save.body.projectId)), '画布保存必须使用原楼层隔离键')
   assert.deepEqual(errors, [])

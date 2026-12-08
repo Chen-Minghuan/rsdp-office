@@ -4,7 +4,6 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Data;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -17,6 +16,7 @@ public class ProductListItemDto {
     private String rspuCode;
     private String externalCode;
     private String productName;
+    private String productLevel;
     private String sourceChannel;
     private String ownerFactoryCode;
     private String sourceFactoryName;
@@ -28,6 +28,4 @@ public class ProductListItemDto {
     private String primaryImageUrl;
     private BigDecimal retailPrice;
     private String status;
-    private LocalDateTime createdAt;
-    private LocalDateTime updatedAt;
 }

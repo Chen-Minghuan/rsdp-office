@@ -1,3 +1,5 @@
+import type { LocalProductCatalogItem } from './local-products'
+
 export interface CatalogCapabilities {
   managed: boolean
 }
@@ -10,11 +12,14 @@ export interface ImportedProduct {
   rspuCode: string | null
   externalCode: string | null
   productName: string | null
+  productLevel?: string | null
+  categoryPath?: string[] | null
+  colorPrimaryName?: string | null
   primaryImageUrl: string | null
   retailPrice: number | null
+  minReferencePrice?: number | null
+  multipleVariants?: boolean
   status: string | null
-  createdAt: string
-  updatedAt: string
 }
 
 export interface ProductImportIssue {
@@ -60,12 +65,15 @@ export interface ProductImportRecord {
 }
 
 export interface ProductVariant {
+  retailPrice?: number | null
   variantId: string
   displayName: string
   sizeCode: string | null
   sizeText: string | null
   dimensions: string | null
   dimensionsText?: string | null
+  widthMm?: number | null
+  productLevel?: string | null
   packageCount: number | null
   packageVolumeCbm: number | null
   grossWeight: number | null
@@ -74,8 +82,8 @@ export interface ProductVariant {
   materialCode: string | null
   materialText: string | null
   status: string
-  createdAt: string
-  updatedAt: string
+  createdAt: string | null
+  updatedAt: string | null
 }
 
 export interface ProductImage {
@@ -88,7 +96,7 @@ export interface ProductImage {
   width: number | null
   height: number | null
   format: string | null
-  createdAt: string
+  createdAt: string | null
 }
 
 export interface ProductDetail {
@@ -100,14 +108,67 @@ export interface ProductDetail {
   externalCode: string | null
   productName: string | null
   colorPrimaryName: string | null
+  materialTags?: string[]
   description: string | null
   retailPrice: number | null
   primaryImageUrl: string | null
   detailImageUrls: string | null
   status: string | null
-  createdAt: string
-  updatedAt: string
+  createdAt: string | null
+  updatedAt: string | null
   deletedAt: string | null
   variants: ProductVariant[]
   images: ProductImage[]
+}
+export interface CatalogProductFilters {
+  levels: string[]
+  spaceTypes: string[]
+  productTypes: string[]
+  materials: string[]
+  colors: string[]
+  widthRanges: string[]
+  legTypes: string[]
+  storageTypes: string[]
+}
+
+export interface CatalogFacetOption {
+  code: string
+  label: string
+  count: number
+  disabled: boolean
+}
+
+export type CatalogFacetGroups = Record<keyof CatalogProductFilters, CatalogFacetOption[]>
+
+export interface CatalogFacets {
+  groups: CatalogFacetGroups
+}
+
+export interface CatalogProductPage {
+  rows: ImportedProduct[]
+  total: number
+  catalogTotal: number
+  activeTotal: number
+  page: number
+  size: number
+  facets: CatalogFacets
+}
+
+export type CatalogBrowseRow = { local: LocalProductCatalogItem, shared: null } | { local: null, shared: ImportedProduct }
+
+export interface CatalogBrowsePage {
+  rows: CatalogBrowseRow[]
+  total: number
+  catalogTotal: number
+  localTotal: number
+  canManageLocal: boolean
+  sharedUnavailable: boolean
+}
+
+export interface CatalogBrowseFacets {
+  localCategories: string[]
+  sharedCategories: string[]
+  colors: string[]
+  sharedUnavailable: boolean
+  advanced?: CatalogFacets
 }

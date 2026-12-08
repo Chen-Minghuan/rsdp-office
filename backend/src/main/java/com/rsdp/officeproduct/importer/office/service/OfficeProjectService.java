@@ -2,16 +2,36 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.entity.FloorPlanAnalysis;
+import com.rsdp.officeproduct.importer.entity.FloorPlanRoom;
+import com.rsdp.officeproduct.importer.entity.FloorPlanSceneRevision;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
+import com.rsdp.officeproduct.importer.entity.spatial.FloorPlanDesignScene;
+import com.rsdp.officeproduct.importer.entity.spatial.FloorPlanDocument;
+import com.rsdp.officeproduct.importer.entity.spatial.FloorPlanPage;
+import com.rsdp.officeproduct.importer.entity.spatial.FloorPlanSourceScene;
+import com.rsdp.officeproduct.importer.mapper.FloorPlanAnalysisMapper;
+import com.rsdp.officeproduct.importer.mapper.FloorPlanRoomMapper;
+import com.rsdp.officeproduct.importer.mapper.FloorPlanSceneRevisionMapper;
 import com.rsdp.officeproduct.importer.mapper.OfficeUserMapper;
-import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
+import com.rsdp.officeproduct.importer.mapper.SpaceTemplateMapper;
+import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanCalibrationMapper;
+import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanConfirmationMapper;
+import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanDesignRevisionMapper;
+import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanDesignSceneMapper;
+import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanDocumentMapper;
+import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanOperationReceiptMapper;
+import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanPageMapper;
+import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanSourceSceneMapper;
 import com.rsdp.officeproduct.importer.office.dto.AssignableUserDto;
 import com.rsdp.officeproduct.importer.office.dto.CreateOfficeFloorRequest;
 import com.rsdp.officeproduct.importer.office.dto.CreateOfficeProjectRequest;
 import com.rsdp.officeproduct.importer.office.dto.OfficeFloorDto;
-import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProjectBudgetDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProjectDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectMemberDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectReferenceImage;
@@ -19,14 +39,19 @@ import com.rsdp.officeproduct.importer.office.dto.UpdateOfficeProjectRequest;
 import com.rsdp.officeproduct.importer.office.dto.UpdateOfficeRequirementsRequest;
 import com.rsdp.officeproduct.importer.office.dto.UpdateProjectMembersRequest;
 import com.rsdp.officeproduct.importer.office.dto.UpdateProjectReferencesRequest;
+import com.rsdp.officeproduct.importer.office.entity.OfficeCanvas;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignFloor;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCart;
 import com.rsdp.officeproduct.importer.office.entity.OfficeProjectMember;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.util.IdGenerator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -35,7 +60,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -67,39 +95,95 @@ public class OfficeProjectService {
     private final OfficeAuditService auditService;
     private final ObjectMapper objectMapper;
     private final OfficeCartMapper cartMapper;
-    private final RsdpCatalogGateway catalogGateway;
+    private final QuotationCatalog catalog;
     private final SharedCatalogService sharedCatalogService;
+    private final OfficeProposalConfirmationMapper confirmationMapper;
+    private final OfficeCanvasMapper canvasMapper;
+    private final OfficeWorkspaceLockMapper workspaceLocks;
+    private final RenderPreviewMapper renderPreviewMapper;
+    private final SpaceTemplateMapper spaceTemplateMapper;
+    private final FloorPlanAnalysisMapper analysisMapper;
+    private final FloorPlanRoomMapper roomMapper;
+    private final FloorPlanSceneRevisionMapper sceneRevisionMapper;
+    private final FloorPlanDocumentMapper documentMapper;
+    private final FloorPlanPageMapper pageMapper;
+    private final FloorPlanSourceSceneMapper sourceSceneMapper;
+    private final FloorPlanDesignSceneMapper designSceneMapper;
+    private final FloorPlanDesignRevisionMapper designRevisionMapper;
+    private final FloorPlanCalibrationMapper calibrationMapper;
+    private final FloorPlanConfirmationMapper spatialConfirmationMapper;
+    private final FloorPlanOperationReceiptMapper operationReceiptMapper;
 
     public List<OfficeProjectDto> listProjects() {
-        List<OfficeDesignProject> projects = projectMapper.selectList(
-            new QueryWrapper<OfficeDesignProject>().orderByAsc("created_at").orderByAsc("project_id"));
-        Set<String> accessible = accessService.accessibleProjectIds();
-        if (accessible != null) {
-            projects = projects.stream().filter(project -> accessible.contains(project.getProjectId())).toList();
-        }
-        if (projects.isEmpty()) {
-            return List.of();
-        }
+        return listProjects(true);
+    }
+
+    public List<OfficeProjectDto> listProjects(boolean includeBudget) {
+        List<OfficeDesignProject> projects = visibleProjects();
+        if (projects.isEmpty()) return List.of();
+
         List<String> projectIds = projects.stream().map(OfficeDesignProject::getProjectId).toList();
-        List<OfficeDesignFloor> floors = floorMapper.selectList(new QueryWrapper<OfficeDesignFloor>()
-            .in("project_id", projectIds).orderByAsc("sort_order").orderByAsc("created_at").orderByAsc("floor_id"));
+        List<OfficeDesignFloor> floors = floorsByProjectIds(projectIds);
         Map<String, List<OfficeDesignFloor>> floorsByProject = floors.stream()
             .collect(Collectors.groupingBy(OfficeDesignFloor::getProjectId));
         Map<String, List<OfficeProjectMember>> membersByProject = membersByProject(projectIds);
         Map<String, OfficeUser> usersById = usersById(membersByProject);
-        Map<String, ProjectBudget> budgetsByProject = budgetsByProject(projectIds, floors);
+        Map<String, ProjectBudget> budgets = includeBudget ? budgetsByProject(projectIds, floors) : Map.of();
+        Set<String> confirmedFloorIds = confirmedFloorIds(floors);
+        Map<String, List<String>> zoneIdsByFloor = zoneIdsByFloor(floors);
+        Map<String, Map<String, Integer>> cartQtyByZoneByFloor = cartQtyByZoneByFloor(floors);
         return projects.stream()
             .map(project -> {
-                OfficeProjectDto dto = toProjectDto(project,
-                    floorsByProject.getOrDefault(project.getProjectId(), List.of()),
-                    membersByProject.getOrDefault(project.getProjectId(), List.of()),
-                    usersById);
-                ProjectBudget budget = budgetsByProject.getOrDefault(project.getProjectId(), ProjectBudget.complete());
-                dto.setBudgetTotal(budget.total());
-                dto.setBudgetStatus(budget.status());
+                List<OfficeDesignFloor> projectFloors = floorsByProject.getOrDefault(project.getProjectId(), List.of());
+                OfficeProjectDto dto = toProjectDto(project, projectFloors,
+                    membersByProject.getOrDefault(project.getProjectId(), List.of()), usersById);
+                dto.setZoneTotal(projectFloors.stream()
+                    .mapToInt(floor -> zoneIdsByFloor.getOrDefault(floor.getFloorId(), List.of()).size()).sum());
+                int zoneDelivered = 0;
+                for (OfficeDesignFloor floor : projectFloors) {
+                    if (!confirmedFloorIds.contains(floor.getFloorId())) {
+                        continue;
+                    }
+                    Map<String, Integer> qtyByZone = cartQtyByZoneByFloor.getOrDefault(floor.getFloorId(), Map.of());
+                    for (String zoneId : zoneIdsByFloor.getOrDefault(floor.getFloorId(), List.of())) {
+                        if (qtyByZone.getOrDefault(zoneId, 0) > 0) {
+                            zoneDelivered++;
+                        }
+                    }
+                }
+                dto.setZoneDelivered(zoneDelivered);
+                ProjectBudget budget = budgets.get(project.getProjectId());
+                if (budget != null) {
+                    dto.setBudgetTotal(budget.total());
+                    dto.setBudgetStatus(budget.status());
+                }
                 return dto;
             })
             .toList();
+    }
+
+    public Map<String, OfficeProjectBudgetDto> listProjectBudgets() {
+        List<String> projectIds = visibleProjects().stream().map(OfficeDesignProject::getProjectId).toList();
+        if (projectIds.isEmpty()) return Map.of();
+
+        return budgetsByProject(projectIds, floorsByProjectIds(projectIds)).entrySet().stream()
+            .collect(Collectors.toMap(Map.Entry::getKey,
+                entry -> new OfficeProjectBudgetDto(entry.getValue().total(), entry.getValue().status())));
+    }
+
+    private List<OfficeDesignProject> visibleProjects() {
+        Set<String> accessible = accessService.accessibleProjectIds();
+        if (accessible != null && accessible.isEmpty()) return List.of();
+
+        List<OfficeDesignProject> projects = projectMapper.selectList(new QueryWrapper<OfficeDesignProject>()
+            .in(accessible != null, "project_id", accessible).orderByAsc("created_at").orderByAsc("project_id"));
+        return accessible == null ? projects : projects.stream()
+            .filter(project -> accessible.contains(project.getProjectId())).toList();
+    }
+
+    private List<OfficeDesignFloor> floorsByProjectIds(List<String> projectIds) {
+        return floorMapper.selectList(new QueryWrapper<OfficeDesignFloor>()
+            .in("project_id", projectIds).orderByAsc("sort_order").orderByAsc("created_at").orderByAsc("floor_id"));
     }
 
     private Map<String, ProjectBudget> budgetsByProject(List<String> projectIds, List<OfficeDesignFloor> floors) {
@@ -121,20 +205,17 @@ public class OfficeProjectService {
             .filter(Objects::nonNull)
             .collect(Collectors.toSet());
         try {
-            Map<String, BigDecimal> priceByVariantId = new HashMap<>();
-            for (OfficeProductDto product : catalogGateway.listOfficeProducts(sharedCatalogService.resolveViewMode())) {
-                if (StringUtils.hasText(product.getId()) && product.getPrice() != null
-                    && product.getPrice().compareTo(BigDecimal.ZERO) > 0) {
-                    priceByVariantId.put(product.getId(), product.getPrice());
-                }
-            }
+            Set<String> usedVariantIds = carts.stream()
+                .filter(cart -> cart.getQty() != null && cart.getQty() > 0)
+                .map(OfficeCart::getProductId).filter(StringUtils::hasText).collect(Collectors.toSet());
+            Map<String, BigDecimal> priceByVariantId = catalog.budgetPrices(sharedCatalogService.resolveViewMode(), usedVariantIds);
 
             for (OfficeCart cart : carts) {
                 String projectId = projectIdByFloorId.get(cart.getProjectId());
                 if (projectId == null || cart.getQty() == null || cart.getQty() <= 0) {
                     continue;
                 }
-                BigDecimal price = priceByVariantId.get(cart.getProductId());
+                BigDecimal price = cart.getProductId() == null ? null : priceByVariantId.get(cart.getProductId());
                 if (price == null) {
                     budgets.computeIfPresent(projectId, (ignored, budget) -> budget.pendingPricing());
                     continue;
@@ -142,7 +223,7 @@ public class OfficeProjectService {
                 budgets.computeIfPresent(projectId, (ignored, budget) -> budget.add(price.multiply(BigDecimal.valueOf(cart.getQty()))));
             }
         } catch (RuntimeException catalogUnavailable) {
-            log.warn("项目列表预算读取商品目录失败，将展示为不可用: {}", catalogUnavailable.getMessage());
+            log.warn("项目预算批量查价失败，将展示为不可用: {}", catalogUnavailable.getMessage());
             projectIdsWithCart.forEach(projectId -> budgets.put(projectId, ProjectBudget.unavailable()));
         }
         return budgets;
@@ -184,6 +265,7 @@ public class OfficeProjectService {
         OfficeDesignProject project = new OfficeDesignProject();
         project.setProjectId(IdGenerator.spatialId("OPRJ"));
         project.setName(projectName);
+        project.setStatus("DESIGNING");
         project.setCustomerRequirements(request.getCustomerRequirements() == null ? "" : request.getCustomerRequirements());
         project.setRequirementsRevision(1);
         project.setWorkspaceId(workspaceId);
@@ -200,14 +282,14 @@ public class OfficeProjectService {
         }
         List<OfficeProjectMember> members = new ArrayList<>();
         if (leaderUserId != null) {
-            members = insertMembers(project.getProjectId(), leaderUserId, collaboratorIds, now);
+            members = insertMembers(project.getProjectId(), leaderUserId, collaboratorIds, now, Map.of());
         }
         return toProjectDto(project, floors, members, usersById(members));
     }
 
     @Transactional
     public OfficeFloorDto addFloor(String projectId, CreateOfficeFloorRequest request) {
-        accessService.requireMember(projectId);
+        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
         requireProject(projectId);
         if (request == null) {
             throw new BusinessException("楼层参数不能为空");
@@ -226,7 +308,7 @@ public class OfficeProjectService {
 
     @Transactional
     public OfficeProjectDto updateProject(String projectId, UpdateOfficeProjectRequest request) {
-        accessService.requireMember(projectId);
+        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
         OfficeDesignProject project = requireProject(projectId);
         if (request == null) {
             throw new BusinessException("项目参数不能为空");
@@ -234,12 +316,28 @@ public class OfficeProjectService {
         project.setName(requiredName(request.getName(), "项目名称"));
         project.setUpdatedAt(LocalDateTime.now());
         projectMapper.updateById(project);
-        return toProjectDto(project, floors(projectId), members(projectId), usersById(members(projectId)));
+        List<OfficeDesignFloor> floors = floors(projectId);
+        List<OfficeProjectMember> members = members(projectId);
+        return toProjectDto(project, floors, members, usersById(members));
+    }
+
+    @Transactional
+    public String updateStatus(String projectId, String status) {
+        accessService.requireStatusManager(projectId);
+        requireProject(projectId);
+        if (status == null || !Set.of("DESIGNING", "DELIVERING", "COMPLETED").contains(status)) {
+            throw new BusinessException("项目阶段必须为设计中、交付中或已完成");
+        }
+        if (projectMapper.updateStatus(projectId, status, LocalDateTime.now()) != 1) {
+            throw new BusinessException("项目不存在，请刷新项目列表");
+        }
+        auditService.record("PROJECT_STATUS_CHANGED", "PROJECT", projectId, "status=" + status);
+        return status;
     }
 
     @Transactional
     public OfficeFloorDto updateFloor(String projectId, String floorId, CreateOfficeFloorRequest request) {
-        accessService.requireMember(projectId);
+        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
         requireProject(projectId);
         OfficeDesignFloor floor = StringUtils.hasText(floorId) ? floorMapper.selectById(floorId) : null;
         if (floor == null || !projectId.equals(floor.getProjectId())) {
@@ -253,23 +351,101 @@ public class OfficeProjectService {
         floor.setName(name);
         floor.setUpdatedAt(LocalDateTime.now());
         try {
-            floorMapper.updateById(floor);
+            // 只写名称列：与参考图等其它列的并发保存互不覆盖（整行 updateById 会用旧快照覆盖对方）。
+            floorMapper.updateName(floorId, floor.getName(), floor.getUpdatedAt());
         } catch (DuplicateKeyException e) {
             throw new BusinessException("楼层名称不能重复");
         }
         return toFloorDto(floor);
     }
 
+    /**
+     * 删除楼层及其全部楼层数据。楼层 ID 同时是画布/图纸等业务表 project_id 的隔离键，
+     * 需在同一事务内按子表→父表顺序清理；历史报价单（office_quotation 快照）保留。
+     */
+    @Transactional
+    public void deleteFloor(String projectId, String floorId) {
+        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
+        requireProject(projectId);
+        // 项目级锁：串行化同项目的并发楼层删除；楼层归属与末层计数必须在锁内重新核验，
+        // 否则两个请求删除不同楼层时可能都读到旧的楼层数而把项目删成零层。
+        workspaceLocks.lockProject(projectId);
+        OfficeDesignFloor floor = StringUtils.hasText(floorId) ? floorMapper.selectById(floorId) : null;
+        if (floor == null || !projectId.equals(floor.getProjectId())) {
+            throw new BusinessException("楼层不存在");
+        }
+        Long floorCount = floorMapper.selectCount(new QueryWrapper<OfficeDesignFloor>().eq("project_id", projectId));
+        if (floorCount == null || floorCount <= 1) {
+            throw new BusinessException("项目至少需要保留一个楼层");
+        }
+        // 与画布/购物车等写入共用楼层锁，串行化并发保存（锁顺序固定为项目锁 → 楼层锁）。
+        workspaceLocks.lockWorkspace(floorId);
+        // 识别以楼层行的 KEY SHARE 锁校验归属，删除须先独占该行，再读取待清理批次。
+        if (floorMapper.lockForDeletion(floorId) == null) {
+            throw new BusinessException("楼层不存在");
+        }
+
+        // 识别批次（floor_plan_analysis.project_id 存楼层 ID）。
+        List<String> analysisIds = analysisMapper.selectList(new QueryWrapper<FloorPlanAnalysis>()
+                .eq("project_id", floorId).select("analysis_id"))
+            .stream().map(FloorPlanAnalysis::getAnalysisId).toList();
+        // 遗留空间场景链路（SpatialSceneController 仍在用），design_scene 按 project_id 挂载。
+        List<String> sceneIds = designSceneMapper.selectList(new QueryWrapper<FloorPlanDesignScene>()
+                .eq("project_id", floorId).select("scene_id"))
+            .stream().map(FloorPlanDesignScene::getSceneId).toList();
+        if (!sceneIds.isEmpty()) {
+            operationReceiptMapper.deleteBySceneIds(sceneIds);
+            spatialConfirmationMapper.delete(new QueryWrapper<com.rsdp.officeproduct.importer.entity.spatial.FloorPlanConfirmation>()
+                .in("scene_id", sceneIds));
+            calibrationMapper.deleteBySceneIds(sceneIds);
+            designRevisionMapper.deleteBySceneIds(sceneIds);
+            designSceneMapper.delete(new QueryWrapper<FloorPlanDesignScene>().in("scene_id", sceneIds));
+        }
+        // 图纸文档链路：document → page → source_scene（source_scene.analysis_id 引用识别批次，须先于批次删除）。
+        List<String> assetIds = documentMapper.selectList(new QueryWrapper<FloorPlanDocument>()
+                .eq("project_id", floorId).select("asset_id"))
+            .stream().map(FloorPlanDocument::getAssetId).toList();
+        if (!assetIds.isEmpty()) {
+            List<String> pageIds = pageMapper.selectList(new QueryWrapper<FloorPlanPage>()
+                    .in("asset_id", assetIds).select("page_id"))
+                .stream().map(FloorPlanPage::getPageId).toList();
+            if (!pageIds.isEmpty()) {
+                sourceSceneMapper.delete(new QueryWrapper<FloorPlanSourceScene>().in("page_id", pageIds));
+                pageMapper.delete(new QueryWrapper<FloorPlanPage>().in("page_id", pageIds));
+            }
+            documentMapper.delete(new QueryWrapper<FloorPlanDocument>().in("asset_id", assetIds));
+        }
+        if (!analysisIds.isEmpty()) {
+            sceneRevisionMapper.delete(new QueryWrapper<FloorPlanSceneRevision>().in("analysis_id", analysisIds));
+            roomMapper.delete(new QueryWrapper<FloorPlanRoom>().in("analysis_id", analysisIds));
+            analysisMapper.delete(new QueryWrapper<FloorPlanAnalysis>().in("analysis_id", analysisIds));
+        }
+        // 效果图、空间模板、购物车、画布（project_id 存楼层 ID）。
+        renderPreviewMapper.deleteByProject(floorId);
+        spaceTemplateMapper.deleteByProject(floorId);
+        cartMapper.delete(new QueryWrapper<OfficeCart>().eq("project_id", floorId));
+        canvasMapper.delete(new QueryWrapper<OfficeCanvas>().eq("project_id", floorId));
+        // 房间方案与方案确认（FK 引用楼层行，须先于楼层删除；确认记录先按惯例置 retired）。
+        canvasMapper.deleteRoomSchemes(floorId);
+        canvasMapper.retireProposalConfirmations(floorId);
+        confirmationMapper.deleteByFloor(floorId);
+
+        floorMapper.deleteById(floorId);
+        auditService.record("FLOOR_DELETED", "PROJECT", projectId, "floorId=" + floorId + "; name=" + floor.getName());
+    }
+
     @Transactional
     public OfficeProjectDto updateRequirements(String projectId, UpdateOfficeRequirementsRequest request) {
-        accessService.requireMember(projectId);
+        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
         requireProject(projectId);
         if (request == null || request.getCustomerRequirements() == null) {
             throw new BusinessException("客户需求不能为空");
         }
         projectMapper.updateRequirements(projectId, request.getCustomerRequirements(), LocalDateTime.now());
         OfficeDesignProject project = requireProject(projectId);
-        return toProjectDto(project, floors(projectId), members(projectId), usersById(members(projectId)));
+        List<OfficeDesignFloor> floors = floors(projectId);
+        List<OfficeProjectMember> members = members(projectId);
+        return toProjectDto(project, floors, members, usersById(members));
     }
 
     public List<ProjectMemberDto> listMembers(String projectId) {
@@ -287,6 +463,7 @@ public class OfficeProjectService {
      */
     @Transactional
     public OfficeProjectDto replaceMembers(String projectId, UpdateProjectMembersRequest request) {
+        memberMapper.lockProjectMembers(projectId);
         accessService.requireLeader(projectId);
         OfficeDesignProject project = requireProject(projectId);
         if (request == null) {
@@ -294,20 +471,79 @@ public class OfficeProjectService {
         }
         List<String> collaboratorIds = validateMemberSet(
             project.getWorkspaceId(), request.getLeaderUserId(), request.getCollaboratorUserIds());
-        List<String> before = members(projectId).stream()
-            .map(member -> member.getRole() + ":" + member.getUserId()).toList();
+        List<OfficeProjectMember> previous = members(projectId);
+        String leaderId = request.getLeaderUserId().trim();
+        if (!accessService.ownsProject(projectId) && (request.getPermissions() != null || previous.stream().noneMatch(member ->
+                OfficeProjectMember.ROLE_LEADER.equals(member.getRole()) && leaderId.equals(member.getUserId())))) {
+            throw new AccessDeniedException("只有工作区主号可以授权或更换负责人");
+        }
+        var grants = new HashMap<String, Integer>();
+        previous.forEach(member -> grants.put(member.getUserId(), member.getPermissionFlags() == null ? 0 : member.getPermissionFlags()));
+        if (request.getPermissions() != null) {
+            request.getPermissions().forEach((userId, permissions) -> {
+                if (!leaderId.equals(userId) && !collaboratorIds.contains(userId)) {
+                    throw new BusinessException("授权对象必须是本项目成员");
+                }
+                grants.put(userId, OfficeProjectPermission.encode(permissions));
+            });
+        }
+        List<String> before = previous.stream().map(this::memberAuditText).toList();
         memberMapper.delete(new QueryWrapper<OfficeProjectMember>().eq("project_id", projectId));
-        List<OfficeProjectMember> members = insertMembers(projectId, request.getLeaderUserId().trim(), collaboratorIds, LocalDateTime.now());
-        List<String> after = members.stream()
-            .map(member -> member.getRole() + ":" + member.getUserId()).toList();
+        List<OfficeProjectMember> members = insertMembers(projectId, leaderId, collaboratorIds, LocalDateTime.now(), grants);
+        List<String> after = members.stream().map(this::memberAuditText).toList();
         auditService.record("MEMBERS_REPLACED", "PROJECT", projectId,
             "before=" + before + "; after=" + after);
-        return toProjectDto(project, floors(projectId), members, usersById(members));
+        List<OfficeDesignFloor> floors = floors(projectId);
+        return toProjectDto(project, floors, members, usersById(members));
+    }
+
+    private String memberAuditText(OfficeProjectMember member) {
+        return member.getRole() + ":" + member.getUserId() + "=" + OfficeProjectPermission.assigned(member.getPermissionFlags());
+    }
+
+    /** 楼层级参考图：整体替换，复用项目级参考图的地址与数量校验。 */
+    @Transactional
+    public OfficeFloorDto updateFloorReferences(String projectId, String floorId, UpdateProjectReferencesRequest request) {
+        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
+        requireProject(projectId);
+        // 事务级 advisory lock：串行化同一楼层的并发参考图保存，避免后到的旧请求整体覆盖新列表。
+        if (StringUtils.hasText(floorId)) workspaceLocks.lockWorkspace(floorId);
+        OfficeDesignFloor floor = StringUtils.hasText(floorId) ? floorMapper.selectById(floorId) : null;
+        if (floor == null || !projectId.equals(floor.getProjectId())) {
+            throw new BusinessException("楼层不存在");
+        }
+        if (request == null) {
+            throw new BusinessException("参考图片参数不能为空");
+        }
+        floor.setReferenceImages(writeReferenceImages(validateReferenceImages(request.getReferenceImages())));
+        floor.setUpdatedAt(LocalDateTime.now());
+        // 只写参考图列：与改名等其它列的并发保存互不覆盖（整行 updateById 会用旧快照覆盖对方）。
+        floorMapper.updateReferenceImages(floorId, floor.getReferenceImages(), floor.getUpdatedAt());
+        return toFloorDto(floor);
+    }
+
+    public Path floorReferenceImage(String floorId, String url) {
+        accessService.requireFloorPermission(floorId, OfficeProjectPermission.READ);
+        OfficeDesignFloor floor = floorMapper.selectById(floorId);
+        if (floor == null || !url.matches("/uploads/images/[\\w.-]+\\.(?i:jpg|jpeg|png|webp)") || url.contains("..")
+            || readReferenceImages(floor.getReferenceImages()).stream().noneMatch(image -> url.equals(image.getUrl()))) {
+            throw new BusinessException("当前楼层没有这张参考图");
+        }
+        try {
+            Path root = Path.of(System.getProperty("user.dir"), "uploads", "images").toRealPath();
+            Path image = root.resolve(url.substring(REFERENCE_URL_PREFIX.length())).toRealPath();
+            if (image.startsWith(root) && Files.isRegularFile(image) && Files.size(image) <= 10L * 1024 * 1024) {
+                return image;
+            }
+        } catch (IOException error) {
+            throw new BusinessException("楼层参考图读取失败，请另选图片");
+        }
+        throw new BusinessException("楼层参考图不可用，请另选不超过 10 MB 的图片");
     }
 
     @Transactional
     public OfficeProjectDto updateReferences(String projectId, UpdateProjectReferencesRequest request) {
-        accessService.requireMember(projectId);
+        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
         OfficeDesignProject project = requireProject(projectId);
         if (request == null) {
             throw new BusinessException("参考图片参数不能为空");
@@ -316,7 +552,9 @@ public class OfficeProjectService {
         project.setReferenceImages(writeReferenceImages(images));
         project.setUpdatedAt(LocalDateTime.now());
         projectMapper.updateById(project);
-        return toProjectDto(project, floors(projectId), members(projectId), usersById(members(projectId)));
+        List<OfficeDesignFloor> floors = floors(projectId);
+        List<OfficeProjectMember> members = members(projectId);
+        return toProjectDto(project, floors, members, usersById(members));
     }
 
     /** 搜索可作为项目成员的有效用户；认证开启时只返回当前账号同工作区的在用用户。 */
@@ -346,6 +584,13 @@ public class OfficeProjectService {
 
     public void requireFloor(String floorId) {
         if (!StringUtils.hasText(floorId) || floorMapper.selectById(floorId) == null) {
+            throw new BusinessException("楼层不存在，请先创建项目和楼层");
+        }
+    }
+
+    /** 调用方持有楼层事务锁；必须用新查询复核在等锁期间楼层是否已被删除。 */
+    public void requireFloorForWrite(String floorId) {
+        if (floorMapper.lockForUse(floorId) == null) {
             throw new BusinessException("楼层不存在，请先创建项目和楼层");
         }
     }
@@ -403,9 +648,10 @@ public class OfficeProjectService {
     }
 
     private List<OfficeProjectMember> insertMembers(String projectId, String leaderUserId,
-                                                    List<String> collaboratorIds, LocalDateTime now) {
+                                                    List<String> collaboratorIds, LocalDateTime now, Map<String, Integer> grants) {
         List<OfficeProjectMember> members = new ArrayList<>();
         OfficeProjectMember leader = newMember(projectId, leaderUserId, OfficeProjectMember.ROLE_LEADER, now);
+        leader.setPermissionFlags(grants.getOrDefault(leaderUserId, 0));
         try {
             memberMapper.insert(leader);
         } catch (DuplicateKeyException e) {
@@ -414,6 +660,7 @@ public class OfficeProjectService {
         members.add(leader);
         for (String userId : collaboratorIds) {
             OfficeProjectMember collaborator = newMember(projectId, userId, OfficeProjectMember.ROLE_COLLABORATOR, now);
+            collaborator.setPermissionFlags(grants.getOrDefault(userId, 0));
             memberMapper.insert(collaborator);
             members.add(collaborator);
         }
@@ -523,6 +770,70 @@ public class OfficeProjectService {
             .orderByAsc("sort_order").orderByAsc("created_at").orderByAsc("floor_id"));
     }
 
+    /**
+     * 项目阶段由负责人/工作区主号人工维护，直接读 office_design_project.status；
+     * confirmedFloorIds 仅用于区域进度（zoneDelivered）派生。
+     */
+    private Set<String> confirmedFloorIds(List<OfficeDesignFloor> floors) {
+        List<String> floorIds = floors.stream().map(OfficeDesignFloor::getFloorId).toList();
+        return floorIds.isEmpty() ? Set.of() : new HashSet<>(confirmationMapper.confirmedFloorIds(floorIds));
+    }
+
+    /**
+     * 每个楼层最新画布中的区域（kind=zone）ID 列表；无画布行按空列表计。
+     * office_canvas.project_id 存的是楼层 ID。
+     */
+    private Map<String, List<String>> zoneIdsByFloor(List<OfficeDesignFloor> floors) {
+        List<String> floorIds = floors.stream().map(OfficeDesignFloor::getFloorId).toList();
+        if (floorIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, List<String>> result = new HashMap<>();
+        for (OfficeCanvas canvas : canvasMapper.selectLatestByFloorIds(floorIds)) {
+            result.put(canvas.getProjectId(), zoneIds(canvas.getObjectsJson()));
+        }
+        return result;
+    }
+
+    /** 每楼层每个区域（zoneId）的购物车数量合计；office_cart.project_id 存楼层 ID，未分区行不计入任何区域。 */
+    private Map<String, Map<String, Integer>> cartQtyByZoneByFloor(List<OfficeDesignFloor> floors) {
+        List<String> floorIds = floors.stream().map(OfficeDesignFloor::getFloorId).toList();
+        if (floorIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Map<String, Integer>> result = new HashMap<>();
+        for (OfficeCart cart : cartMapper.selectList(new QueryWrapper<OfficeCart>().in("project_id", floorIds))) {
+            if (StringUtils.hasText(cart.getZoneId())) {
+                result.computeIfAbsent(cart.getProjectId(), floorId -> new HashMap<>())
+                    .merge(cart.getZoneId(), cart.getQty() == null ? 0 : cart.getQty(), Integer::sum);
+            }
+        }
+        return result;
+    }
+
+    /** 解析失败按空列表计，单个楼层的坏数据不能弄挂整个项目列表。 */
+    private List<String> zoneIds(String objectsJson) {
+        if (!StringUtils.hasText(objectsJson)) {
+            return List.of();
+        }
+        try {
+            JsonNode objects = objectMapper.readTree(objectsJson);
+            if (!objects.isArray()) {
+                return List.of();
+            }
+            List<String> ids = new ArrayList<>();
+            for (JsonNode item : objects) {
+                if ("zone".equals(item.path("kind").asText())) {
+                    ids.add(item.path("id").asText());
+                }
+            }
+            return ids;
+        } catch (Exception parseFailure) {
+            log.warn("项目列表统计区域时画布解析失败，按 0 计: {}", parseFailure.getMessage());
+            return List.of();
+        }
+    }
+
     private OfficeDesignFloor newFloor(String projectId, String name, int sortOrder, LocalDateTime now) {
         OfficeDesignFloor floor = new OfficeDesignFloor();
         floor.setFloorId(IdGenerator.spatialId("OFLR"));
@@ -554,6 +865,8 @@ public class OfficeProjectService {
         OfficeProjectDto dto = new OfficeProjectDto();
         dto.setProjectId(project.getProjectId());
         dto.setName(project.getName());
+        dto.setStatus(project.getStatus() == null ? "DESIGNING" : project.getStatus());
+        dto.setCanManageStatus(accessService.canManageStatus(project, members));
         dto.setCustomerRequirements(project.getCustomerRequirements());
         dto.setRequirementsRevision(project.getRequirementsRevision());
         dto.setReferenceImages(readReferenceImages(project.getReferenceImages()));
@@ -603,6 +916,7 @@ public class OfficeProjectService {
         dto.setUsername(user != null ? user.getUsername() : "");
         dto.setDisplayName(user != null ? user.getDisplayName() : "");
         dto.setRole(member.getRole());
+        dto.setPermissions(OfficeProjectPermission.assigned(member.getPermissionFlags()));
         return dto;
     }
 
@@ -612,6 +926,7 @@ public class OfficeProjectService {
         dto.setProjectId(floor.getProjectId());
         dto.setName(floor.getName());
         dto.setSortOrder(floor.getSortOrder());
+        dto.setReferenceImages(readReferenceImages(floor.getReferenceImages()));
         dto.setCreatedAt(floor.getCreatedAt());
         dto.setUpdatedAt(floor.getUpdatedAt());
         return dto;

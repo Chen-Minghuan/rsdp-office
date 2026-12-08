@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { mkdir } from 'node:fs/promises'
 import { createServer } from 'node:net'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 
@@ -30,6 +32,9 @@ try {
 
   const P1 = { id: 'P1', rspuId: 'R1', variantId: 'V1', widthMm: 1200, depthMm: 550, heightMm: 750, widthCm: 120, depthCm: 55, name: '行政桌 1200', desc: '', variant: '暖白 / 钢脚', price: 1999, kind: 'desk' }
   const candidate = { product: P1, tier: 'CLOSE', fitRatio: 0.96, relevanceScore: 94.4, matchReason: '同品类 · 商品名称或规格名', rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 50 }
+  const local = { ...P1, id: 'OFFICE-LOCAL-LOCAL-V1', rspuId: 'OFFICE-LOCAL-L1', variantId: 'LOCAL-V1', name: '本地行政桌 1200', price: 0 }
+  const localCandidate = { ...candidate, product: local }
+  let hasConfirmedReplacement = false
 
   let page
   const renderSubmissions = []
@@ -40,15 +45,19 @@ try {
     const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: '成功', data }) })
     if (path === '/api/v1/office/projects') return respond([{
       projectId: 'OFFICE-PROJECT-001', name: '白模测试项目',
+      leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] },
       floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
     }])
-    if (path === '/api/v1/office/products') return respond([P1])
+    if (path === '/api/v1/office/products') return respond([P1, local])
+    if (path === '/api/v1/products/R1/local-replacements') {
+      return respond(hasConfirmedReplacement ? [{ localProductId: 'L1', localVariantId: 'LOCAL-V1' }] : [])
+    }
     if (path.endsWith('/render-previews') && request.method() === 'POST') {
       const body = request.postDataJSON()
       renderSubmissions.push(body)
       return respond({ previewId: 'RPRE-WM-' + renderSubmissions.length, zoneId: body.zoneId, zoneName: '白模测试区', canvasRevision: body.canvasRevision,
         purpose: 'CONCEPT_PREVIEW', model: 'qwen-image-3.0', style: body.style, view: body.view, instructions: body.instructions,
-        snapshot: body.expectedSnapshot, status: 'PENDING', stale: false, sourceType: body.viewImage ? 'whiteModelView' : 'spaceGuide',
+        snapshot: body.expectedSnapshot, status: 'PENDING', stale: false, sourceType: 'spaceGuide',
         createdAt: new Date().toISOString() })
     }
     if (path.includes('/render-previews/RPRE-WM-')) {
@@ -56,23 +65,25 @@ try {
       const index = Number(id.replace('RPRE-WM-', '')) - 1
       return respond(renderSubmissions[index] ? { previewId: id, zoneId: 'Z1', zoneName: '白模测试区', canvasRevision: 3, purpose: 'CONCEPT_PREVIEW', model: 'qwen-image-3.0',
         style: renderSubmissions[index].style, view: renderSubmissions[index].view, instructions: '', snapshot: renderSubmissions[index].expectedSnapshot,
-        status: 'PENDING', stale: false, sourceType: renderSubmissions[index].viewImage ? 'whiteModelView' : 'spaceGuide', createdAt: new Date().toISOString() } : null)
+        status: 'PENDING', stale: false, sourceType: 'spaceGuide', createdAt: new Date().toISOString() } : null)
     }
     if (path.endsWith('/module-recommendations') && request.method() === 'POST') {
       const body = request.postDataJSON()
       return respond({ moduleId: body.moduleId, zoneId: body.zoneId, canvasRevision: body.canvasRevision,
-        widthMm: 1200, depthMm: 600, targetCategory: '办公桌', sameModuleCount: 1, missingDimensions: 0, eligibleVariantCount: 1, candidates: [candidate] })
+        widthMm: 1200, depthMm: 600, targetCategory: '办公桌', sameModuleCount: 1, missingDimensions: 0,
+        eligibleVariantCount: hasConfirmedReplacement ? 2 : 1, candidates: hasConfirmedReplacement ? [candidate, localCandidate] : [candidate] })
     }
     if (path.endsWith('/module-products') && request.method() === 'POST') {
       const body = request.postDataJSON()
+      const match = body.productId === local.id ? localCandidate : candidate
       // 模拟服务端：基于当前已保存画布写回 productId + productSelection，并同步清单
       const state = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001') || '{}'))
       const objects = (state.objects || []).map(o => o.id === body.moduleId
-        ? { ...o, productId: body.productId, productSelection: { product: P1, tier: 'CLOSE', fitRatio: 0.96, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 50, cartLineId: 'L1', sourceCanvasRevision: body.canvasRevision } }
+        ? { ...o, productId: body.productId, productSelection: { product: match.product, tier: 'CLOSE', fitRatio: 0.96, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 50, cartLineId: 'L1', sourceCanvasRevision: body.canvasRevision } }
         : o)
       return respond({ canvas: { objects, files: state.files || [], revision: (body.canvasRevision || 0) + 1 },
         cartItems: [{ lineId: 'L1', projectId: 'OFFICE-PROJECT-001', zoneId: body.zoneId, zoneName: '白模测试区', productId: body.productId, qty: 1 }],
-        match: candidate })
+        match })
     }
     return respond(path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : [])
   })
@@ -80,7 +91,7 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
 
-  await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
+  await page.goto(baseUrl + '/canvas?floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
   await page.evaluate(() => {
     const state = JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001') || '{}')
     state.objects = [
@@ -96,7 +107,7 @@ try {
     state.canvasRevision = 3; state.canvasMode = 'design'; state.designZoneId = 'Z1'; state.cart = []; state.floorPlan = null; state.spaceTemplate = null
     localStorage.setItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001', JSON.stringify(state))
   })
-  await page.goto(baseUrl + '/canvas?mode=design&zoneId=Z1', { waitUntil: 'networkidle' })
+  await page.goto(baseUrl + '/canvas?mode=design&zoneId=Z1&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
 
   await page.getByRole('button', { name: '3D 白模', exact: true }).click()
   const dialog = page.getByTestId('white-model-preview')
@@ -149,13 +160,25 @@ try {
   const productDialog = page.getByTestId('white-model-product-dialog')
   await productDialog.waitFor()
   await productDialog.getByText('适配度 94.4 / 100 · 同品类 · 商品名称或规格名').waitFor()
-  await page.getByTestId('white-model-product-option-P1').getByRole('button', { name: '绑定该商品' }).click()
+  await page.getByTestId('white-model-product-option-P1').click()
+  await productDialog.getByRole('button', { name: '绑定该商品' }).click()
   await page.getByTestId('white-model-notice').waitFor()
   const boundA = await readObject('A')
   assert.equal(boundA.productId, 'P1', '应写回真实商品绑定')
   assert.equal(boundA.productSelection?.cartLineId, 'L1', '应写入服务端选品快照')
   assert.deepEqual([boundA.w, boundA.h], [1200, 600], '绑定商品不得改变布局占地')
   assert.equal(await page.getByTestId('white-model-product-name').textContent(), '行政桌 1200', '属性面板应展示真实商品名')
+
+  hasConfirmedReplacement = true
+  await page.getByTestId('white-model-product-change').click()
+  await productDialog.getByRole('button', { name: '查看已确认的本地同款规格' }).click()
+  await productDialog.getByText('本地行政桌 1200', { exact: true }).waitFor()
+  await productDialog.getByRole('button', { name: '绑定该商品' }).click()
+  await productDialog.waitFor({ state: 'detached' })
+  const localA = await readObject('A')
+  assert.equal(localA.productId, 'OFFICE-LOCAL-LOCAL-V1')
+  assert.deepEqual([localA.w, localA.h], [1200, 600])
+  hasConfirmedReplacement = false
 
   // 旋转写回同一份设计几何（带校验的 rotateFurnitureGroup），确认状态失效
   const chairBeforeRotate = await project('seat:A')
@@ -165,8 +188,16 @@ try {
   assert.notDeepEqual(await project('seat:A'), chairBeforeRotate, '配椅随同一工位旋转')
 
   // 替换模块：复用 store.replaceFurnitureModule（保留 ID/中心/旋转，清除旧选品）
+  const beforeReplace = await readObject('A')
   await page.getByTestId('white-model-template').selectOption('desk-manager')
   const replacedA = await readObject('A')
+  assert.equal(replacedA.id, beforeReplace.id, '替换模块应保留家具 ID')
+  assert.deepEqual(
+    [replacedA.x + replacedA.w / 2, replacedA.y + replacedA.h / 2],
+    [beforeReplace.x + beforeReplace.w / 2, beforeReplace.y + beforeReplace.h / 2],
+    '替换模块应保持家具中心位置',
+  )
+  assert.equal(replacedA.rotation, beforeReplace.rotation, '替换模块应保持家具朝向')
   assert.deepEqual([replacedA.w, replacedA.h], [1400, 600], '替换模块应同步宽深')
   assert.equal(replacedA.furnitureTemplateId, 'desk-manager')
   assert.equal(replacedA.productId, '', '替换模块应清除旧商品绑定')
@@ -330,17 +361,19 @@ try {
   await page.screenshot({ path: '/tmp/rsdp-uniform-wall-height.png', animations: 'disabled' })
   await page.screenshot({ path: '/tmp/rsdp-door-low-angle.png', animations: 'disabled' })
 
-  // AI 入口：携带白模当前视角截图作为结构参考（RENDER-006），不再选择视角
+  // AI 入口与工具栏一致：使用后端45°家具定位结构图，不上传白模相机截图
   await page.getByRole('button', { name: 'AI 概念效果图' }).click()
   const renderDialog = page.getByRole('dialog', { name: '单空间效果预览' })
   await renderDialog.waitFor()
-  await page.getByTestId('render-view-image').waitFor()
-  assert.equal(await page.getByLabel('效果图视角').count(), 0, '白模截图引导时不再选择观察视角')
+  await page.getByText('观察视角：45° 斜俯视 · 家具定位结构参考', { exact: true }).waitFor()
+  assert.equal(await page.getByTestId('render-view-image').count(), 0)
+  assert.equal(await page.getByLabel('效果图视角').count(), 0, '统一45°结构参考，不再选择观察视角')
   await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
-  await page.getByTestId('render-source-type').waitFor()
+  await page.getByRole('button', { name: '当前布局正在生成…', exact: true }).waitFor()
+
   assert.equal(renderSubmissions.length, 1)
-  assert.ok(renderSubmissions[0].viewImage?.startsWith('data:image/png;base64,'), '应携带白模当前视角截图作为 viewImage')
-  assert.ok(renderSubmissions[0].viewImage.length > 5000, '截图应为真实 PNG 内容')
+  assert.equal(renderSubmissions[0].viewImage, undefined, '白模入口不应上传相机截图')
+  assert.equal(renderSubmissions[0].view, 'ISOMETRIC')
   assert.equal(renderSubmissions[0].zoneId, 'GROUP')
   await page.keyboard.press('Escape')
   await renderDialog.waitFor({ state: 'hidden' })
@@ -350,8 +383,50 @@ try {
   await page.keyboard.press('ArrowRight')
   assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects)), closedObjects, '关闭 3D 后快捷键不残留')
 
+  // Same 20-desk layout in both themes. The sample uses the provided composition, with illustrative measurements.
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.push({ id: 'DECOR', kind: 'zone', name: '20 桌装修样例', x: 0, y: 0, w: 8050, h: 8650,
+      zoneType: 'OPEN_OFFICE', tone: 'blue', reviewUnit: 'mm', reviewConfirmation: { status: 'CONFIRMED' },
+      polygon: [[550, 0], [8050, 0], [8050, 8650], [0, 8650], [0, 4600], [550, 4600]] })
+    for (let i = 0; i < 20; i++) {
+      store.objects.push({ id: 'D' + i, kind: 'furniture', zoneId: 'DECOR', furnitureTemplateId: 'desk-straight',
+        label: '职员桌', x: 980 + (i % 4) * 1700, y: 520 + Math.floor(i / 4) * 1550,
+        w: 1350, h: 650, rotation: 0, productId: '', layoutConfirmed: true })
+    }
+    store.enterDesign('DECOR')
+  })
+  await page.waitForURL(/zoneId=DECOR/)
+  await page.getByRole('button', { name: '3D 白模', exact: true }).click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.ready === 'true')
+  const originalScene = await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects))
+  const finish = page.getByRole('combobox', { name: '装修预览风格' })
+  const viewport = page.getByTestId('white-model-viewport')
+  const screenshotDir = process.env.ROOM_DECOR_SCREENSHOT_DIR
+  if (screenshotDir) await mkdir(screenshotDir, { recursive: true })
+  for (const theme of ['slate', 'oak']) {
+    await finish.selectOption(theme)
+    assert.equal(await dialog.getAttribute('data-finish'), theme)
+    assert.equal(await dialog.getAttribute('data-readonly'), 'true')
+    assert.equal(await dialog.getAttribute('data-furniture'), '20')
+    assert.equal(await project('seat:D0'), null, '装修预览仅展示实际排版中存在的桌椅')
+    if (screenshotDir) await viewport.screenshot({ path: join(screenshotDir, theme + '-overview.png'), animations: 'disabled' })
+    await page.getByRole('button', { name: '人眼视角', exact: true }).click()
+    assert.equal(await dialog.getAttribute('data-view'), 'eye')
+    if (screenshotDir) await viewport.screenshot({ path: join(screenshotDir, theme + '-eye.png'), animations: 'disabled' })
+    await page.getByTestId('white-model-select-D0').click()
+    await viewport.locator('canvas').focus()
+    await page.keyboard.press('ArrowRight')
+    assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects)), originalScene,
+      '装修切换、镜头切换和键盘操作不改排版、商品或空间数据')
+    await page.mouse.move(1200, 100)
+  }
+  await finish.selectOption('model')
+  assert.equal(await dialog.getAttribute('data-readonly'), null, '切回白模后恢复编辑')
+  assert.ok(await project('seat:D0'), '原始白模继续展示默认示意椅')
+
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('3D 白模 UI 通过：场景统计、3D 点选/取消、真实链路绑定商品（几何不变）、旋转/替换模块写回、重叠拖动拒绝回退、合法拖动同步 2D、AI 入口保留。API 全部模拟。')
+  console.log('3D 白模 UI 通过：点选、绑定商品、旋转、拖动、AI 入口及 20 桌两套装修与双视角，排版数据保持一致。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill()

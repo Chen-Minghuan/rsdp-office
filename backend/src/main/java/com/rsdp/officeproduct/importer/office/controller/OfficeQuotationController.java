@@ -2,6 +2,8 @@ package com.rsdp.officeproduct.importer.office.controller;
 
 import com.rsdp.officeproduct.importer.common.Result;
 import com.rsdp.officeproduct.importer.office.dto.ConfirmProjectQuotationRequest;
+import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationLatestDto;
+import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationMatchDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationPreviewDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationRecordDto;
 import com.rsdp.officeproduct.importer.office.service.ProjectQuotationService;
@@ -50,14 +52,38 @@ public class OfficeQuotationController {
         return Result.ok(quotationService.confirm(projectId, request));
     }
 
+    /** 核对当前草稿是否已与最近一次确认报价完全一致；只读，不落库。 */
+    @PostMapping("/confirmed-match")
+    public Result<ProjectQuotationMatchDto> confirmedMatch(@PathVariable String projectId,
+                                                           @RequestBody ConfirmProjectQuotationRequest request) {
+        return Result.ok(quotationService.confirmedMatch(projectId, request));
+    }
+
     /** 导出当前编辑稿：与确认共用重算，但不落库、不生成报价版本。 */
     @PostMapping("/export")
     public void export(@PathVariable String projectId,
                        @RequestBody ConfirmProjectQuotationRequest request,
                        HttpServletResponse response) throws IOException {
-        ProjectQuotationRecordDto draft = quotationService.previewConfirmation(projectId, request);
-        byte[] workbook = workbookBuilder.build(draft);
-        String fileName = URLEncoder.encode(draft.getProjectName() + "-报价单.xlsx", StandardCharsets.UTF_8)
+        ProjectQuotationRecordDto draft = quotationService.draftForExport(projectId, request);
+        writeWorkbook(draft, workbookBuilder.build(draft, draft.getPricingMode() != null), response);
+    }
+
+    @GetMapping("/latest/export")
+    public void exportLatest(@PathVariable String projectId, HttpServletResponse response) throws IOException {
+        ProjectQuotationRecordDto record = quotationService.latestForExport(projectId);
+        writeWorkbook(record, workbookBuilder.build(record, record.getPricingMode() != null), response);
+    }
+
+    /** 按报价 ID 导出已保存的报价快照：不实时重算，商品调价或下架后仍可下载。 */
+    @GetMapping("/{quotationId}/export")
+    public void exportById(@PathVariable String projectId, @PathVariable String quotationId,
+                           HttpServletResponse response) throws IOException {
+        ProjectQuotationRecordDto record = quotationService.forExportById(projectId, quotationId);
+        writeWorkbook(record, workbookBuilder.build(record, record.getPricingMode() != null), response);
+    }
+
+    private void writeWorkbook(ProjectQuotationRecordDto record, byte[] workbook, HttpServletResponse response) throws IOException {
+        String fileName = URLEncoder.encode(record.getProjectName() + "-报价单.xlsx", StandardCharsets.UTF_8)
             .replace("+", "%20");
         response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
         response.setHeader("Content-Disposition", "attachment; filename=\"quotation.xlsx\"; filename*=UTF-8''" + fileName);
@@ -69,5 +95,11 @@ public class OfficeQuotationController {
     @GetMapping("/latest")
     public Result<ProjectQuotationRecordDto> latest(@PathVariable String projectId) {
         return Result.ok(quotationService.latest(projectId));
+    }
+
+    /** 最近一条报价记录（任意状态）的状态与时间，用于方案确认页展示上一次报价时间；没有报价记录时 data 为空。 */
+    @GetMapping("/latest-record")
+    public Result<ProjectQuotationLatestDto> latestRecord(@PathVariable String projectId) {
+        return Result.ok(quotationService.latestAny(projectId));
     }
 }

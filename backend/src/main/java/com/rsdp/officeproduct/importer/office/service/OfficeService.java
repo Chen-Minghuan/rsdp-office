@@ -6,15 +6,16 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.*;
-import com.rsdp.officeproduct.importer.office.entity.OfficeAgentMessage;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCanvas;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCart;
-import com.rsdp.officeproduct.importer.office.mapper.OfficeAgentMessageMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
+import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -23,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -32,15 +34,18 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class OfficeService {
 
+    private static final Duration SHARED_SELECTION_CATALOG_WAIT = Duration.ofSeconds(3);
+
     private final OfficeWorkspaceLockMapper workspaceLocks;
     private final OfficeProjectService projectService;
     private final OfficeProjectAccessService accessService;
     private final OfficeCanvasMapper canvasMapper;
     private final OfficeCartMapper cartMapper;
-    private final OfficeAgentMessageMapper messageMapper;
     private final RsdpCatalogGateway rsdpCatalogGateway;
     private final SharedCatalogService sharedCatalogService;
+    private final OfficeCatalogLinks links;
     private final ObjectMapper objectMapper;
+    private final LocalOfficeProductCatalog localCatalog;
 
     public CanvasDto getCanvas(String projectId) {
         accessService.requireFloorAccess(projectId);
@@ -54,6 +59,16 @@ public class OfficeService {
 
     @Transactional
     public CanvasDto saveCanvas(SaveCanvasRequest request) {
+        return saveCanvas(request, false);
+    }
+
+    /** Authoritative room mutations rotate the token under the same floor lock. */
+    @Transactional
+    public CanvasDto replaceSchemeCanvas(SaveCanvasRequest request) {
+        return saveCanvas(request, true);
+    }
+
+    private CanvasDto saveCanvas(SaveCanvasRequest request, boolean rotateSchemeToken) {
         OfficeLayoutValidationPolicy.requireConfirmedValid(objectMapper.valueToTree(request.getObjects()));
         if (request.getFiles() != null && request.getFiles().size() > 1) {
             throw new BusinessException("一次只能上传一张图纸，请移除多余文件");
@@ -63,10 +78,15 @@ public class OfficeService {
         }
         String projectId = request.getProjectId();
         projectService.requireFloor(projectId);
-        accessService.requireFloorAccess(projectId);
+        accessService.requireFloorPermission(projectId, OfficeProjectPermission.EDIT);
         workspaceLocks.lockWorkspace(projectId);
+        projectService.requireFloorForWrite(projectId);
         CanvasDto latest = getCanvas(projectId);
         int revision = request.getRevision() != null ? request.getRevision() : 1;
+        String currentToken = latest == null ? null : latest.getSchemeToken();
+        if (!Objects.equals(currentToken, request.getSchemeToken())) {
+            throw new BusinessException("房间方案已变化，请刷新画布后重试");
+        }
         if (latest != null && latest.getRevision() != null && revision < latest.getRevision()) {
             throw new BusinessException("画布版本已过期，请刷新后重新操作");
         }
@@ -85,6 +105,7 @@ public class OfficeService {
         OfficeCanvas canvas = new OfficeCanvas();
         canvas.setProjectId(projectId);
         canvas.setRevision(request.getRevision() != null ? request.getRevision() : 1);
+        canvas.setSchemeToken(rotateSchemeToken ? UUID.randomUUID().toString() : currentToken);
         canvas.setMode(StringUtils.hasText(request.getMode()) ? request.getMode() : "overview");
         canvas.setDesignZoneId(request.getDesignZoneId());
         canvas.setObjectsJson(writeJson(objects));
@@ -92,6 +113,7 @@ public class OfficeService {
         canvas.setBlank(request.getBlank() != null ? request.getBlank() : false);
         canvas.setCreatedAt(LocalDateTime.now());
         canvasMapper.insert(canvas);
+        if (latest != null && revision > latest.getRevision()) canvasMapper.retireProposalConfirmations(projectId);
         return toCanvasDto(canvas);
     }
 
@@ -138,6 +160,7 @@ public class OfficeService {
             }
             zone.set("reviewConfirmation", previousConfirmation);
         }
+        OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(objects);
     }
 
     public List<CartItemDto> listCart(String projectId) {
@@ -148,11 +171,13 @@ public class OfficeService {
     }
 
     @Transactional
-    public CartItemDto addCartItem(String projectId, CartItemDto dto) {
-        accessService.requireFloorAccess(projectId);
+    public CartItemDto addCartItem(String projectId, CartItemDto dto, String schemeToken) {
+        lockCart(projectId, schemeToken);
         String lineId = StringUtils.hasText(dto.getLineId()) ? dto.getLineId() : UUID.randomUUID().toString().replace("-", "");
         OfficeCart existing = cartMapper.selectById(lineId);
         if (existing != null) {
+            if (!Objects.equals(existing.getProjectId(), projectId)) throw new BusinessException("购物车行不存在");
+            if (!Objects.equals(existing.getQty(), dto.getQty())) canvasMapper.retireProposalConfirmations(projectId);
             existing.setQty(dto.getQty());
             existing.setUpdatedAt(LocalDateTime.now());
             cartMapper.updateById(existing);
@@ -168,20 +193,23 @@ public class OfficeService {
         cart.setCreatedAt(LocalDateTime.now());
         cart.setUpdatedAt(LocalDateTime.now());
         cartMapper.insert(cart);
+        canvasMapper.retireProposalConfirmations(projectId);
         return toCartItemDto(cart);
     }
 
     @Transactional
-    public CartItemDto updateCartItemQty(String projectId, String lineId, Integer qty) {
-        accessService.requireFloorAccess(projectId);
+    public CartItemDto updateCartItemQty(String projectId, String lineId, Integer qty, String schemeToken) {
+        lockCart(projectId, schemeToken);
         OfficeCart cart = cartMapper.selectById(lineId);
         if (cart == null || !cart.getProjectId().equals(projectId)) {
             throw new BusinessException("购物车行不存在");
         }
         if (qty == null || qty <= 0) {
             cartMapper.deleteById(lineId);
+            canvasMapper.retireProposalConfirmations(projectId);
             return null;
         }
+        if (!Objects.equals(cart.getQty(), qty)) canvasMapper.retireProposalConfirmations(projectId);
         cart.setQty(qty);
         cart.setUpdatedAt(LocalDateTime.now());
         cartMapper.updateById(cart);
@@ -189,53 +217,61 @@ public class OfficeService {
     }
 
     @Transactional
-    public void deleteCartItem(String projectId, String lineId) {
-        accessService.requireFloorAccess(projectId);
+    public void deleteCartItem(String projectId, String lineId, String schemeToken) {
+        lockCart(projectId, schemeToken);
         OfficeCart cart = cartMapper.selectById(lineId);
         if (cart != null && cart.getProjectId().equals(projectId)) {
             cartMapper.deleteById(lineId);
+            canvasMapper.retireProposalConfirmations(projectId);
         }
     }
 
     @Transactional
-    public void clearCart(String projectId) {
-        accessService.requireFloorAccess(projectId);
-        cartMapper.delete(new QueryWrapper<OfficeCart>().eq("project_id", projectId));
+    public void clearCart(String projectId, String schemeToken) {
+        lockCart(projectId, schemeToken);
+        if (cartMapper.delete(new QueryWrapper<OfficeCart>().eq("project_id", projectId)) > 0) {
+            canvasMapper.retireProposalConfirmations(projectId);
+        }
     }
 
-    public List<AgentMessageDto> listMessages(String projectId) {
-        accessService.requireFloorAccess(projectId);
-        List<OfficeAgentMessage> list = messageMapper.selectList(
-            new QueryWrapper<OfficeAgentMessage>().eq("project_id", projectId).orderByAsc("created_at"));
-        return list.stream().map(this::toAgentMessageDto).collect(Collectors.toList());
-    }
-
-    @Transactional
-    public AgentMessageDto sendMessage(String projectId, SendMessageRequest request) {
-        accessService.requireFloorAccess(projectId);
-        OfficeAgentMessage userMsg = new OfficeAgentMessage();
-        userMsg.setProjectId(projectId);
-        userMsg.setRole("user");
-        userMsg.setContent(request.getContent());
-        userMsg.setCreatedAt(LocalDateTime.now());
-        messageMapper.insert(userMsg);
-
-        String reply = generateBotReply(projectId, request.getContent());
-        OfficeAgentMessage botMsg = new OfficeAgentMessage();
-        botMsg.setProjectId(projectId);
-        botMsg.setRole("bot");
-        botMsg.setContent(reply);
-        botMsg.setCreatedAt(LocalDateTime.now());
-        messageMapper.insert(botMsg);
-        return toAgentMessageDto(botMsg);
+    private void lockCart(String floorId, String schemeToken) {
+        accessService.requireFloorPermission(floorId, OfficeProjectPermission.EDIT);
+        workspaceLocks.lockWorkspace(floorId);
+        projectService.requireFloorForWrite(floorId);
+        String latestToken = canvasMapper.selectLatestSchemeToken(floorId);
+        if (!Objects.equals(latestToken, schemeToken)) throw new BusinessException("房间方案已变化，请刷新清单后重试");
     }
 
     /**
-     * 排版选品目录。数据源为主项目（RSDP）商品库的全量有效变体，
+     * 排版选品目录包含工作区本地有效规格和 RSDP 授权目录，
      * viewMode 按当前用户两级公共库开关解析（full=全库只读 / own=仅本厂）。
      */
     public List<OfficeProductDto> listOfficeProducts() {
-        return rsdpCatalogGateway.listOfficeProducts(sharedCatalogService.resolveViewMode());
+        return officeProducts(false);
+    }
+
+    public List<OfficeProductDto> refreshOfficeProducts() {
+        return officeProducts(true);
+    }
+
+    private List<OfficeProductDto> officeProducts(boolean refresh) {
+        var local = localCatalog.list();
+        try {
+            String mode = sharedCatalogService.resolveViewMode();
+            if ("none".equals(mode)) return local;
+            var hidden = links.hiddenRspuIds();
+            var shared = local.isEmpty()
+                ? (refresh ? rsdpCatalogGateway.listOfficeProducts(mode, true) : rsdpCatalogGateway.listOfficeProducts(mode))
+                : rsdpCatalogGateway.listOfficeProducts(mode, refresh, SHARED_SELECTION_CATALOG_WAIT);
+            var combined = new ArrayList<>(local);
+            var visible = shared.stream().filter(product -> product.getRspuId() == null || !hidden.contains(product.getRspuId()));
+            visible.forEach(combined::add);
+            return combined;
+        } catch (BusinessException | AccessDeniedException unavailable) {
+            if (local.isEmpty()) throw unavailable;
+            log.info("RSDP 商品目录暂不可用，返回当前工作区本地规格");
+            return local;
+        }
     }
 
     /** Verifies real catalog selections on the saved floor without mutating historical design geometry. */
@@ -254,10 +290,9 @@ public class OfficeService {
             var current = checked.computeIfAbsent(key, ignored -> currentProductVariant(rspuId, variantId));
             if (current == null || changed(selected.get("widthMm"), current.getWidthMm())
                 || changed(selected.get("depthMm"), current.getDepthMm())
-                || changed(selected.get("heightMm"), current.getHeightMm())
-                || changed(selected.get("price"), current.getPrice())) {
+                || changed(selected.get("heightMm"), current.getHeightMm())) {
                 throw new BusinessException("方案中的商品「" + selected.path("name").asText(variantId)
-                    + "」已不可用或规格、价格有变化，请回到款式推荐重新核验");
+                    + "」已不可用或规格有变化，请回到款式推荐重新核验");
             }
         }
     }
@@ -324,26 +359,26 @@ public class OfficeService {
     }
 
     public OfficeProductDto currentProductVariant(String rspuId, String variantId) {
+        if (!StringUtils.hasText(rspuId) || !StringUtils.hasText(variantId)) return null;
+        if (LocalProductReference.isLocal(rspuId)) return localCatalog.variant(rspuId, variantId);
+        if (LocalProductReference.isLocal(variantId)) return null;
+        links.requirePublicProduct(rspuId);
         return rsdpCatalogGateway.currentVariant(sharedCatalogService.resolveViewMode(), rspuId, variantId);
+    }
+
+    OfficeProductDto currentLocalProductVariant(String variantId) {
+        if (!LocalProductReference.isLocal(variantId)) return null;
+        return localCatalog.byVariantReferences(Set.of(variantId)).get(variantId);
     }
 
     @Transactional
     public void resetProjectData(String projectId) {
-        accessService.requireFloorAccess(projectId);
+        accessService.requireFloorPermission(projectId, OfficeProjectPermission.EDIT);
+        workspaceLocks.lockWorkspace(projectId);
+        canvasMapper.deleteRoomSchemes(projectId);
+        canvasMapper.retireProposalConfirmations(projectId);
         canvasMapper.delete(new QueryWrapper<OfficeCanvas>().eq("project_id", projectId));
         cartMapper.delete(new QueryWrapper<OfficeCart>().eq("project_id", projectId));
-        messageMapper.delete(new QueryWrapper<OfficeAgentMessage>().eq("project_id", projectId));
-    }
-
-    private String generateBotReply(String projectId, String text) {
-        String t = text == null ? "" : text;
-        if (t.contains("预算") || t.contains("便宜") || t.contains("经济") || t.contains("价格")) {
-            return "已记录预算敏感偏好。演示中可先比较候选价格；真实环境将以 RSDP 可售商品、规格与定价策略进行检索，不直接采用模拟价格。";
-        }
-        if (t.contains("图纸") || t.contains("画布") || t.contains("空间")) {
-            return "您可以使用左侧“返回修改画布”继续修改区域或标注，再提交新版需求快照。原有已选商品将保留以便复核。";
-        }
-        return "已记录您对办公项目的补充说明：“" + t.trim() + "”。\n\n右侧可查看演示商品候选，您可以加入当前区域并调整数量；真实推荐将在接入 RSDP 商品服务与 Office Skill 后实现。";
     }
 
     private CanvasDto toCanvasDto(OfficeCanvas c) {
@@ -351,9 +386,15 @@ public class OfficeService {
         dto.setCanvasId(c.getCanvasId());
         dto.setProjectId(c.getProjectId());
         dto.setRevision(c.getRevision());
+        dto.setSchemeToken(c.getSchemeToken());
         dto.setMode(c.getMode());
         dto.setDesignZoneId(c.getDesignZoneId());
-        dto.setObjects(readJsonList(c.getObjectsJson()));
+        var objects = readJsonList(c.getObjectsJson());
+        JsonNode displayObjects = objectMapper.valueToTree(objects);
+        OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(displayObjects);
+        // 保留选品快照价格：底部选品栏优先用实时商品缓存，缓存未命中时以快照价兜底。
+        objects = objectMapper.convertValue(displayObjects, new TypeReference<List<Object>>() {});
+        dto.setObjects(objects);
         dto.setFiles(readJsonList(c.getFilesJson()));
         dto.setBlank(c.getBlank());
         if ("design".equals(dto.getMode())) {
@@ -376,15 +417,6 @@ public class OfficeService {
         dto.setZoneName(c.getZoneName());
         dto.setProductId(c.getProductId());
         dto.setQty(c.getQty());
-        return dto;
-    }
-
-    private AgentMessageDto toAgentMessageDto(OfficeAgentMessage m) {
-        AgentMessageDto dto = new AgentMessageDto();
-        dto.setMessageId(m.getMessageId());
-        dto.setProjectId(m.getProjectId());
-        dto.setRole(m.getRole());
-        dto.setContent(m.getContent());
         return dto;
     }
 

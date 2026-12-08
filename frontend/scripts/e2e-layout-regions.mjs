@@ -30,14 +30,25 @@ try {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
   const reviewMock = createReviewConfirmMock()
+  const defaultProject = {
+    projectId: 'OFFICE-PROJECT-001', name: '默认办公项目', customerRequirements: '', requirementsRevision: 1,
+    leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+    floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
+  }
   await context.route('**/api/v1/**', route => {
     if (fulfillReviewConfirm(reviewMock, route)) return
-    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: null }) })
+    const { pathname } = new URL(route.request().url())
+    const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, message: '成功', data }) })
+    if (pathname === '/api/v1/office/projects' && route.request().method() === 'GET') return respond([defaultProject])
+    return respond(pathname.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
-  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01')))
+  const stored = () => page.evaluate(() => {
+    const key = Object.keys(localStorage).find(item => item.startsWith('rsdp-office-v01'))
+    return key ? JSON.parse(localStorage.getItem(key)) : null
+  })
   const zoneState = () => stored().then(state => state.objects.find(item => item.id === 'ROOM-001'))
   const regions = () => zoneState().then(zone => zone.layoutRegions || [])
   const facilities = () => zoneState().then(zone => zone.facilities || [])
@@ -130,6 +141,7 @@ try {
   await page.getByRole('button', { name: '加载工装示例（可撤销）', exact: true }).click()
   await confirmAllReviews(page)
   await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   await page.getByTestId('apply-layout').waitFor()
   const originalPolygon = (await zoneState()).polygon
@@ -253,33 +265,59 @@ try {
   assert.equal((await regions()).length, 3)
   assert.equal((await regions())[1].isPrimary, true, '撤销恢复删除前的主布置区标记')
 
-  // 10. GEOM-018 电源点位：单击放置（选空闲位置避免落点被家具/布置区拦截）
+  // 10. GEOM-018 电源点位：复用电箱的占地矩形拖绘（选空闲位置避免落点被家具/布置区拦截），拖角点调大小，名称标注可见
   const outletSpot = await freeFraction([[0.85, 0.2], [0.5, 0.06], [0.94, 0.4], [0.06, 0.35], [0.5, 0.94]])
   await page.getByTestId('toolbar-facilities').click()
   await page.getByTestId('facility-tool-POWER_OUTLET').click()
-  await clickOnZone(outletSpot[0], outletSpot[1])
+  await dragOnZone(outletSpot[0], outletSpot[1], outletSpot[0] + 0.04, outletSpot[1] + 0.03)
   await page.locator('svg[data-testid="spatial-facilities"] [data-facility-id]').waitFor()
   assert.equal((await facilities()).length, 1)
   const outlet = (await facilities())[0]
   assert.equal(outlet.kind, 'POWER_OUTLET')
-  assert.equal(outlet.shape, 'point')
-  assert.equal(outlet.pointsMm.length, 1)
+  assert.equal(outlet.shape, 'polygon', '电源点位与电箱一致为占地矩形')
+  assert.equal(outlet.pointsMm.length, 4)
   await page.getByTestId('facility-editor').waitFor()
+  assert.equal(await page.getByTestId('facility-label-' + outlet.facilityId).textContent(), '电源', '电源点位显示「电源」名称标注')
+  const outletEditor = page.getByTestId('facility-editor')
+  assert.equal(await outletEditor.getByTestId('facility-clearance').count(), 0, '设施编辑器不再提供操作净空输入栏')
+  const outletPolygon = page.locator('svg[data-testid="spatial-facilities"] [data-facility-id="' + outlet.facilityId + '"]')
+  assert.ok(!(await outletPolygon.getAttribute('fill')).endsWith('22'), '电源点位保持实心色块（非电箱虚线半透明）')
+  assert.equal(await outletPolygon.getAttribute('stroke-dasharray'), null, '电源点位色块不虚线描边')
+  const beforeOutletResize = (await facilities())[0].pointsMm
+  await dragElement(page.getByTestId('facility-vertex-2'), 12, 10)
+  const afterOutletResize = (await facilities())[0].pointsMm
+  assert.notDeepEqual(afterOutletResize, beforeOutletResize, '拖角点调整电源点位大小')
+  const sizeOf = points => {
+    const xs = points.map(p => p[0]), ys = points.map(p => p[1])
+    return [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]
+  }
+  const [w0, h0] = sizeOf(beforeOutletResize), [w1, h1] = sizeOf(afterOutletResize)
+  assert.ok(Math.abs(w1 / h1 - w0 / h0) < 0.01, '角点拖动为等比缩放，宽高比不变')
+  assert.ok(w1 >= 50 && w1 <= 600 && h1 >= 50 && h1 <= 600, '缩放后仍在 50–600mm 范围')
+  await outletEditor.getByTestId('facility-name').fill('地插A')
+  await outletEditor.getByTestId('facility-name').press('Tab')
+  assert.equal(await page.getByTestId('facility-label-' + outlet.facilityId).textContent(), '地插A', '名称编辑后标注同步显示')
 
-  // 11. 踢脚线：逐点绘制 + Enter（线型，不扣面积）
+  // 11. 踢脚线：复用窗的沿墙拖绘（线型，不扣面积）
   const [skirtA, skirtB] = await freePair()
   await page.getByTestId('toolbar-facilities').click()
   await page.getByTestId('facility-tool-SKIRTING').click()
-  await clickOnZone(skirtA[0], skirtA[1])
-  await clickOnZone(skirtB[0], skirtB[1])
-  await page.keyboard.press('Enter')
+  await dragOnZone(skirtA[0], skirtA[1], skirtB[0], skirtB[1])
   assert.equal((await facilities()).length, 2)
   const skirting = (await facilities())[1]
   assert.equal(skirting.kind, 'SKIRTING')
   assert.equal(skirting.shape, 'polyline')
   assert.equal(skirting.pointsMm.length, 2)
+  const skirtZonePolygon = (await zoneState()).polygon
+  const skirtCanvasPoints = skirting.pointsMm.map(([x, y]) => [x, -y])
+  const distanceToEdge = ([px, py], [ax, ay], [bx, by]) => {
+    const dx = bx - ax, dy = by - ay
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)))
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+  }
+  assert.ok(skirtCanvasPoints.every(point => skirtZonePolygon.some((a, index) => distanceToEdge(point, a, skirtZonePolygon[(index + 1) % skirtZonePolygon.length]) < 1)), '新踢脚线端点贴在空间墙边')
 
-  // 12. 消防设施：拖绘占地矩形 + 人工标注操作净空/名称/备注
+  // 12. 消防设施：拖绘占地矩形 + 名称/备注
   await page.getByTestId('toolbar-facilities').click()
   await page.getByTestId('facility-tool-FIRE_FACILITY').click()
   await dragOnZone(0.08, 0.08, 0.2, 0.22)
@@ -290,9 +328,7 @@ try {
   assert.equal(fire.pointsMm.length, 4)
   const editor = page.getByTestId('facility-editor')
   await editor.waitFor()
-  await editor.getByTestId('facility-clearance').fill('900')
-  await page.keyboard.press('Tab')
-  assert.equal((await facilities())[2].clearanceMm, 900, '操作净空来自人工标注')
+  assert.equal(await editor.getByTestId('facility-clearance').count(), 0, '消防设施同样不显示操作净空输入栏')
   await editor.getByTestId('facility-name').fill('灭火器')
   await page.keyboard.press('Tab')
   assert.equal((await facilities())[2].name, '灭火器')
@@ -342,8 +378,40 @@ try {
   await page.getByTestId('layout-region-panel').waitFor()
   await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id]').first().waitFor()
   await page.locator('svg[data-testid="spatial-facilities"] [data-facility-id]').first().waitFor()
+  // 17. PR #41 评审：旧版单点点位经读取流程迁移——加载即可编辑、保存并刷新保留
+  const revisionBeforeLegacyLoad = (await stored()).canvasRevision
+  const legacySpot = await freeFraction([[0.5, 0.94], [0.06, 0.5], [0.94, 0.6]])
+  const legacyCenter = [Math.round(legacySpot[0] * 6000), Math.round(legacySpot[1] * 7200)]
+  const storageKey = await page.evaluate(() => Object.keys(localStorage).find(item => item.startsWith('rsdp-office-v01')))
+  await page.evaluate(([key, center]) => {
+    const state = JSON.parse(localStorage.getItem(key))
+    const zone = state.objects.find(item => item.id === 'ROOM-001')
+    zone.facilities = [...(zone.facilities || []), { facilityId: 'LEGACY-POINT', kind: 'DATA_OUTLET', spaceId: 'ROOM-001', shape: 'point', pointsMm: [[center[0], -center[1]]], sizeMm: { widthMm: 200, depthMm: 100 }, visible: true, source: 'MANUAL' }]
+    localStorage.setItem(key, JSON.stringify(state))
+  }, [storageKey, legacyCenter])
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.locator('svg[data-testid="spatial-facilities"] [data-facility-id="LEGACY-POINT"]').waitFor()
+  const migratedLegacy = (await facilities()).find(item => item.facilityId === 'LEGACY-POINT')
+  assert.equal(migratedLegacy.shape, 'polygon', '旧单点加载即迁移为占地矩形')
+  assert.equal((await stored()).canvasRevision, revisionBeforeLegacyLoad, '本地旧点位转换不改变画布修订')
+  assert.equal(migratedLegacy.pointsMm.length, 4)
+  const legacyXs = migratedLegacy.pointsMm.map(point => point[0])
+  const legacyYs = migratedLegacy.pointsMm.map(point => point[1])
+  assert.equal(Math.max(...legacyXs) - Math.min(...legacyXs), 200, '迁移沿用旧标记宽度')
+  assert.equal(Math.max(...legacyYs) - Math.min(...legacyYs), 100, '迁移沿用旧标记深度')
+  await page.locator('svg[data-testid="spatial-facilities"] [data-facility-id="LEGACY-POINT"]').click()
+  await page.getByTestId('facility-vertex-2').waitFor()
+  assert.ok(await page.getByTestId('facility-vertex-0').count(), '迁移后选中出现四角缩放手柄')
+  await dragElement(page.getByTestId('facility-vertex-2'), 10, 8)
+  const editedLegacy = (await facilities()).find(item => item.facilityId === 'LEGACY-POINT')
+  assert.notDeepEqual(editedLegacy.pointsMm, migratedLegacy.pointsMm, '迁移后可拖角编辑并保存')
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.locator('svg[data-testid="spatial-facilities"] [data-facility-id="LEGACY-POINT"]').waitFor()
+  const persistedLegacy = (await facilities()).find(item => item.facilityId === 'LEGACY-POINT')
+  assert.equal(persistedLegacy.shape, 'polygon', '刷新后仍为迁移后的矩形')
+  assert.deepEqual(persistedLegacy.pointsMm, editedLegacy.pointsMm, '刷新后保留编辑结果')
   assert.deepEqual(errors, [])
-  console.log('布置区/设施标注 UI 通过：矩形与多边形绘制、设主、改名、启停、显隐、量测读数、移动、顶点编辑、删主升主、撤销、点位/踢脚线/消防设施标注、人工净空、删除、净面积不受影响与刷新恢复。使用模拟 API。')
+  console.log('布置区/设施标注 UI 通过：矩形与多边形绘制、设主、改名、启停、显隐、量测读数、移动、顶点编辑、删主升主、撤销、点位/踢脚线/消防设施标注、删除、净面积不受影响、刷新恢复与旧单点点位迁移。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

@@ -4,7 +4,7 @@ import type { CameraTransform } from '~/utils/spatial/camera'
 import { fromScreen, toScreen } from '~/utils/spatial/camera'
 import { withApiBase } from '~/utils/apiBase'
 import { polygonCentroid, polygonBounds } from '~/utils/spatial/geometry'
-import type { ContourOperation, ResizeHandle } from '~/utils/spatial/contourTransform'
+import type { AxisGuides, ContourOperation, ResizeHandle } from '~/utils/spatial/contourTransform'
 import { obstacleLabel, windowLinePoints } from '~/utils/spatial/obstacles'
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 
@@ -27,6 +27,7 @@ const props = withDefaults(defineProps<{
   originalGeometries?: SpatialGeometry[]
   tracePoints?: Array<{ x: number; y: number }>
   interactionActive?: boolean
+  axisGuides?: AxisGuides | null
   obstacleEditing?: boolean
 }>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true })
 
@@ -55,10 +56,13 @@ const drag = ref<{
   camera: CameraTransform
   pan: boolean
   temporaryPan: boolean
+  spacePan: boolean
 } | null>(null)
 let observer: ResizeObserver | null = null
 const coordinateSystem = computed(() => props.scene?.workingCoordinateSystem ?? 'SOURCE_PAGE')
 const selected = computed(() => props.scene?.spaces.find(space => space.spaceId === props.selectedSpaceId))
+// Keep the active contour editor above every room fill so overlapping rooms cannot steal its handles.
+const editingSpace = computed(() => selected.value && props.showOutline && !props.pointerInSourceCoordinates && props.tool === 'edit' ? selected.value : null)
 const selectedObstacle = computed(() => props.scene?.obstacles.find(obstacle => obstacle.obstacleId === props.selectedObstacleId))
 const obstacleHandles = computed(() => {
   const obstacle = selectedObstacle.value
@@ -105,6 +109,8 @@ function pointToSvg(p: { x: number; y: number }) {
 function svgToPoint(p: { x: number; y: number }) {
   return fromScreen(p, coordinateSystem.value, props.camera)
 }
+function verticalGuideX(x: number) { return pointToSvg({ x, y: 0 }).x }
+function horizontalGuideY(y: number) { return pointToSvg({ x: 0, y }).y }
 function polygonPath(space: SpatialSpace): string {
   return geometryPath(space.designGeometry)
 }
@@ -162,14 +168,15 @@ function onSpaceDown(event: KeyboardEvent) {
 }
 function onPointerDown(event: PointerEvent) {
   if (!svgRef.value || drag.value || (event.button !== 0 && event.button !== 1)) return
-  const temporaryPan = props.tool === 'select' && takeSpacePan(event)
-  if (temporaryPan) event.stopPropagation()
+  const spacePan = props.tool === 'select' && takeSpacePan(event)
+  const temporaryPan = props.tool !== 'pan' && (event.button === 1 || spacePan)
+  if (spacePan) event.stopPropagation()
   event.preventDefault()
   if (event.pointerType === 'mouse') svgRef.value.focus({ preventScroll: true })
   svgRef.value.setPointerCapture(event.pointerId)
   const screen = screenPoint(event)
   const isPan = props.tool === 'pan' || event.button === 1 || temporaryPan
-  drag.value = { pointerId: event.pointerId, screen, camera: { ...props.camera }, pan: isPan, temporaryPan }
+  drag.value = { pointerId: event.pointerId, screen, camera: { ...props.camera }, pan: isPan, temporaryPan, spacePan }
   if (temporaryPan) emit('panChange', true)
   if (isPan) return
   const element = event.target as Element
@@ -197,7 +204,7 @@ function onPointerDown(event: PointerEvent) {
 function onPointerMove(event: PointerEvent) {
   if (!drag.value || !svgRef.value || drag.value.pointerId !== event.pointerId) return
   const screen = screenPoint(event), start = drag.value
-  if (start.temporaryPan) {
+  if (start.spacePan) {
     event.preventDefault()
     event.stopPropagation()
   }
@@ -210,7 +217,7 @@ function onPointerMove(event: PointerEvent) {
 function onPointerUp(event: PointerEvent) {
   if (!svgRef.value || !drag.value || drag.value.pointerId !== event.pointerId) return
   const start = drag.value
-  if (start.temporaryPan) {
+  if (start.spacePan) {
     event.preventDefault()
     event.stopPropagation()
   }
@@ -232,7 +239,7 @@ function cancelDrag(pointerId?: number) {
   if (svgRef.value?.hasPointerCapture(start.pointerId)) svgRef.value.releasePointerCapture(start.pointerId)
 }
 function onPointerCancel(event: PointerEvent) {
-  if (drag.value?.temporaryPan && drag.value.pointerId === event.pointerId) event.stopPropagation()
+  if (drag.value?.spacePan && drag.value.pointerId === event.pointerId) event.stopPropagation()
   cancelDrag(event.pointerId)
 }
 function onWindowBlur() {
@@ -290,9 +297,9 @@ onBeforeUnmount(() => {
       <g v-if="showOutline" data-layer="design">
         <g v-for="space in scene.spaces" :key="space.spaceId" :data-space-id="space.spaceId">
           <path :d="polygonPath(space)" fill-rule="evenodd"
-            :fill="selectedSpaceId === space.spaceId ? '#79b2de' : '#dcb567'"
+            :fill="selectedSpaceId === space.spaceId ? 'var(--color-accent)' : 'var(--color-accent-line)'"
             :fill-opacity="selectedSpaceId === space.spaceId ? 0.14 : 0.065"
-            :stroke="selectedSpaceId === space.spaceId ? '#4b8bc6' : '#cc9b4d'"
+            :stroke="selectedSpaceId === space.spaceId ? 'var(--color-accent)' : '#897799'"
             :stroke-width="selectedSpaceId === space.spaceId ? 2 : 1.25"
             :stroke-dasharray="selectedSpaceId === space.spaceId ? undefined : '5 4'"
             :class="drag?.pan || tool === 'pan' || spacePanHeld ? undefined : tool === 'select' ? 'cursor-move hover:fill-opacity-20' : 'cursor-pointer hover:fill-opacity-20'" />
@@ -303,23 +310,6 @@ onBeforeUnmount(() => {
             <text text-anchor="middle" fill="#424e47" font-size="12" font-weight="600">{{ space.name }}</text>
             <text y="18" text-anchor="middle" fill="#7c8579" font-size="10">{{ space.derived.areaM2 != null ? space.derived.areaM2.toFixed(1) + ' m²' : '尺寸待校准' }}</text>
           </g>
-          <template v-if="selectedSpaceId === space.spaceId && !pointerInSourceCoordinates && tool === 'edit'">
-            <line v-for="(point, index) in space.designGeometry.outer" :key="'boundary-' + index"
-              :x1="pointToSvg({ x: point[0], y: point[1] }).x" :y1="pointToSvg({ x: point[0], y: point[1] }).y"
-              :x2="pointToSvg({ x: space.designGeometry.outer[(index + 1) % space.designGeometry.outer.length][0], y: space.designGeometry.outer[(index + 1) % space.designGeometry.outer.length][1] }).x"
-              :y2="pointToSvg({ x: space.designGeometry.outer[(index + 1) % space.designGeometry.outer.length][0], y: space.designGeometry.outer[(index + 1) % space.designGeometry.outer.length][1] }).y"
-              stroke="transparent" stroke-width="10" :data-boundary-edge="index" class="cursor-move" />
-            <template v-if="tool === 'edit'">
-              <g v-for="(point, index) in space.designGeometry.outer" :key="'edge-' + index"
-                :transform="edgeTransform(space, index)">
-                <circle r="7" fill="#fff" stroke="#4b8bc6" :data-edge-index="index" class="cursor-crosshair"><title>添加转折点</title></circle>
-                <path d="M-3 0H3 M0-3V3" stroke="#4b8bc6" pointer-events="none" />
-              </g>
-            </template>
-            <rect v-for="(point, index) in space.designGeometry.outer" :key="space.designGeometry.outerVertexIds[index]"
-              :x="pointToSvg({ x: point[0], y: point[1] }).x - 4" :y="pointToSvg({ x: point[0], y: point[1] }).y - 4" width="8" height="8"
-              :data-vertex-id="space.designGeometry.outerVertexIds[index]" fill="#fff" stroke="#4b8bc6" stroke-width="1.8" class="cursor-move" />
-          </template>
         </g>
       </g>
       <g v-if="scene?.obstacles?.length" data-layer="obstacles">
@@ -338,27 +328,46 @@ onBeforeUnmount(() => {
           :data-obstacle-id="selectedObstacle.obstacleId" :data-obstacle-handle="handle.handle" fill="#fff" :stroke="obstacleColor(selectedObstacle.kind)" stroke-width="2" class="cursor-move"><title>{{ selectedObstacle.kind === 'DOOR_CLEARANCE' ? '拖动调整门洞半径' : '拖动调整障碍尺寸' }}</title></rect>
       </g>
       <g v-if="selectionFrame && selected" :data-space-id="selected.spaceId" data-layer="selection-frame">
-        <rect :x="selectionFrame.x" :y="selectionFrame.y" :width="selectionFrame.width" :height="selectionFrame.height" fill="none" stroke="#4b8bc6" stroke-width="1" stroke-dasharray="4 3" pointer-events="none" />
+        <rect :x="selectionFrame.x" :y="selectionFrame.y" :width="selectionFrame.width" :height="selectionFrame.height" fill="none" stroke="var(--color-accent)" stroke-width="1" stroke-dasharray="4 3" pointer-events="none" />
         <rect v-for="[name, x, y, cursor] in selectionFrame.handles" :key="name" :x="x - 5" :y="y - 5" width="10" height="10" rx="1"
-          :data-resize-handle="name" :style="{ cursor }" fill="white" stroke="#4b8bc6" stroke-width="1.8"><title>拖动缩放空间</title></rect>
+          :data-resize-handle="name" :style="{ cursor }" fill="white" stroke="var(--color-accent)" stroke-width="1.8"><title>拖动缩放空间</title></rect>
+      </g>
+      <g v-if="axisGuides && (axisGuides.x !== null || axisGuides.y !== null)" data-layer="axis-guides" pointer-events="none" stroke="var(--color-accent)" stroke-width="1" stroke-dasharray="5 4" opacity="0.6">
+        <line v-if="axisGuides.x !== null" data-axis-guide="x" :x1="verticalGuideX(axisGuides.x)" :x2="verticalGuideX(axisGuides.x)" y1="-100000" y2="100000" />
+        <line v-if="axisGuides.y !== null" data-axis-guide="y" :y1="horizontalGuideY(axisGuides.y)" :y2="horizontalGuideY(axisGuides.y)" x1="-100000" x2="100000" />
       </g>
       <g v-if="tracePoints?.length" data-layer="trace" pointer-events="none">
-        <path :d="tracePoints.map((p, i) => { const s = pointToSvg(p); return (i ? 'L' : 'M') + s.x + ',' + s.y }).join(' ') + (tracePoints.length > 2 ? 'Z' : '')" fill="#79b2de" fill-opacity="0.16" stroke="#4b8bc6" stroke-width="2" stroke-dasharray="6 3" />
-        <circle v-for="(point, index) in tracePoints" :key="index" :cx="pointToSvg(point).x" :cy="pointToSvg(point).y" r="4" fill="#fff" stroke="#4b8bc6" stroke-width="2" />
+        <path :d="tracePoints.map((p, i) => { const s = pointToSvg(p); return (i ? 'L' : 'M') + s.x + ',' + s.y }).join(' ') + (tracePoints.length > 2 ? 'Z' : '')" fill="var(--color-accent)" fill-opacity="0.16" stroke="var(--color-accent)" stroke-width="2" stroke-dasharray="6 3" />
+        <circle v-for="(point, index) in tracePoints" :key="index" :cx="pointToSvg(point).x" :cy="pointToSvg(point).y" r="4" fill="#fff" stroke="var(--color-accent)" stroke-width="2" />
       </g>
       <g v-if="originalGeometries?.length" data-layer="original" fill="none" stroke="#8d8a80" stroke-width="1.5" stroke-dasharray="3 4" pointer-events="none">
         <path v-for="(geometry, index) in originalGeometries" :key="index" :d="originalPath(geometry)" />
       </g>
-      <g v-if="showOutline && showDimensions" data-layer="dimensions" class="pointer-events-none" stroke="#8fb1d6" stroke-width="1">
+      <g v-if="showOutline && showDimensions" data-layer="dimensions" class="pointer-events-none" stroke="var(--color-accent-line)" stroke-width="1">
         <g v-for="(dimension, index) in dimensions" :key="index">
           <template v-if="dimension">
             <path :d="'M' + dimension.start.x + ',' + dimension.start.y + 'L' + dimension.a.x + ',' + dimension.a.y + 'L' + dimension.b.x + ',' + dimension.b.y + 'L' + dimension.end.x + ',' + dimension.end.y" fill="none" />
             <g :transform="'translate(' + dimension.label.x + ',' + dimension.label.y + ') ' + (dimension.vertical ? 'rotate(-90)' : '')">
-              <rect x="-29" y="-10" width="58" height="20" rx="3" fill="#f0f6fc" stroke="none" />
-              <text y="4" text-anchor="middle" fill="#6687af" stroke="none" font-size="11">{{ dimension.value }}</text>
+              <rect x="-29" y="-10" width="58" height="20" rx="3" fill="var(--color-accent-tint)" stroke="none" />
+              <text y="4" text-anchor="middle" fill="var(--color-accent-ink)" stroke="none" font-size="11">{{ dimension.value }}</text>
             </g>
           </template>
         </g>
+      </g>
+      <g v-if="editingSpace" :data-space-id="editingSpace.spaceId" data-layer="contour-editor">
+        <line v-for="(point, index) in editingSpace.designGeometry.outer" :key="'boundary-' + index"
+          :x1="pointToSvg({ x: point[0], y: point[1] }).x" :y1="pointToSvg({ x: point[0], y: point[1] }).y"
+          :x2="pointToSvg({ x: editingSpace.designGeometry.outer[(index + 1) % editingSpace.designGeometry.outer.length][0], y: editingSpace.designGeometry.outer[(index + 1) % editingSpace.designGeometry.outer.length][1] }).x"
+          :y2="pointToSvg({ x: editingSpace.designGeometry.outer[(index + 1) % editingSpace.designGeometry.outer.length][0], y: editingSpace.designGeometry.outer[(index + 1) % editingSpace.designGeometry.outer.length][1] }).y"
+          stroke="transparent" stroke-width="10" :data-boundary-edge="index" class="cursor-move" />
+        <g v-for="(point, index) in editingSpace.designGeometry.outer" :key="'edge-' + index"
+          :transform="edgeTransform(editingSpace, index)">
+          <circle r="7" fill="#fff" stroke="var(--color-accent)" :data-edge-index="index" class="cursor-crosshair"><title>添加转折点</title></circle>
+          <path d="M-3 0H3 M0-3V3" stroke="var(--color-accent)" pointer-events="none" />
+        </g>
+        <rect v-for="(point, index) in editingSpace.designGeometry.outer" :key="editingSpace.designGeometry.outerVertexIds[index]"
+          :x="pointToSvg({ x: point[0], y: point[1] }).x - 4" :y="pointToSvg({ x: point[0], y: point[1] }).y - 4" width="8" height="8"
+          :data-vertex-id="editingSpace.designGeometry.outerVertexIds[index]" :fill="selectedVertexId === editingSpace.designGeometry.outerVertexIds[index] ? 'var(--color-accent)' : '#fff'" stroke="var(--color-accent)" stroke-width="1.8" class="cursor-move" />
       </g>
       <g v-if="pointerInSourceCoordinates && calibrationPoints?.length">
         <circle v-for="(point, index) in calibrationPoints" :key="index" :cx="pointToSvg(point).x" :cy="pointToSvg(point).y" r="5" fill="#b18452" stroke="#fff" stroke-width="2" />

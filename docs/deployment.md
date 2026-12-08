@@ -4,7 +4,11 @@
 
 独立测试站使用 [Jenkinsfile.test](../Jenkinsfile.test) 与 `test` 分支，每分钟检查新提交，测试和构建通过后自动部署至 `https://office-test.rooom.vip/`，无需勾选发布参数。测试站的数据库、商品源及目录约定见 [DEPLOY-005](tasks/DEPLOY-005-test-environment.md)。下述主分支 Jenkins 任务仍按手动发布参数执行。
 
+2026-12-01 本机 3001 仅同步测试站工作区的 Office 商品、规格、图片和参考价，项目与画布继续使用本机数据。现已改为 Java 后端内置服务，通过已有鉴权商品接口定期拉取，无需发布源服务器应用或改换本机整体数据源。此前 Python 工具和 LaunchAgent 已移除。配置、冲突保护、持久化重试和真实接口验证见 [DEV-001](tasks/DEV-001-test-product-sync.md)。
+
 ## 服务器约定
+
+Office 本地商品关键词搜索依赖 `pg_trgm`。每个 Office 数据库需分别将扩展安装在 `public`；Java 启动时通过 `20261201_office_local_product_trgm.sql` 幂等创建扩展、规范化函数及两个 GIN 表达式索引。应用数据库角色需具备相应创建权限，或先由数据库管理员预装扩展。扩展存在于其他 schema 时应先核对部署契约，不能把安装了扩展等同于索引和搜索函数已经生效。本机与测试站安装、备份及真实查询记录见 [CAT-017](tasks/CAT-017-office-local-keyword-search.md#2026-12-02-pr-44-合并与扩展部署)。
 
 Jenkins 构建节点与 Docker、部署目录位于同一台 Linux 服务器。需要 Bash、Git、Docker Compose、Python 3、curl、gzip、flock，以及 Jenkins 的 Pipeline、Git 和 JUnit 插件。节点账号需要现有的 Docker 使用权限。
 

@@ -20,7 +20,7 @@ async function load(path) {
   cache.set(path.href, url)
   return url
 }
-const { obstacleLabel, rectangleObstacle, snapObstacleToZone, zoneLayoutExclusions, windowOnWall, windowLineObstacle, windowLinePoints, resizeWindowOnWall, moveObstacle } = await import(await load(new URL('../app/utils/spatial/obstacles.ts', import.meta.url)))
+const { obstacleLabel, rectangleObstacle, snapObstacleToZone, zoneLayoutExclusions, lineOnZoneWall, windowOnWall, windowLineObstacle, windowLinePoints, resizeWindowOnWall, moveObstacle } = await import(await load(new URL('../app/utils/spatial/obstacles.ts', import.meta.url)))
 const { zoneLayoutProblem, zoneMeasurements } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
 
 const zone = { id: 'Z', kind: 'zone', reviewUnit: 'mm', polygon: [[0, 0], [3000, 0], [3000, -4000], [0, -4000]], obstacles: [] }
@@ -79,8 +79,10 @@ assert.equal(resizeWindowOnWall(zone, vertical, 5000), null, '拒绝超过所在
 const moved = snapObstacleToZone(zone, moveObstacle(vertical, 40, 100), Infinity).obstacle
 assert.deepEqual(windowLinePoints(moved).sort((a, b) => a[1] - b[1]), [[0, 1100], [0, 2500]], '整窗移动后贴墙且保留长度')
 const slope = { ...zone, polygon: [[0, 0], [3000, 0], [3000, -4000]] }
+assert.deepEqual(lineOnZoneWall(zone, { x: 500, y: 2 }, { x: 4500, y: 2 }), [[500, 0], [3000, 0]], '共享沿墙线裁到有限墙段')
 const sloped = windowOnWall(slope, { x: 600, y: 820 }, { x: 1800, y: 2400 })
 const slopedLine = windowLinePoints(sloped)
+assert.deepEqual(lineOnZoneWall(slope, { x: 600, y: 820 }, { x: 1800, y: 2400 }), slopedLine, '窗与其他沿墙标注共享斜墙投影')
 for (const [x, y] of slopedLine) assert.ok(Math.abs(y - x * 4 / 3) < 0.001, '端点吸附斜墙')
 assert.equal(zoneLayoutProblem({ ...slope, obstacles: [sloped] }), null)
 console.log('test-obstacle-window: legacy rectangles, wall lines, finite edges, slope snapping, stable edits, net area and layout exclusions passed')

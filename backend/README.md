@@ -13,6 +13,7 @@
 - 支持单工厂报价（工厂价 / MOQ / 交期）
 - 支持产品变体（尺寸 / 颜色 / 材质）
 - 商品规格用毫米尺寸参与画布候选匹配
+- 可配置 Java 内置的 Office 商品同步服务：按工作区从另一 Office 读取商品、规格、图片和参考价，保留接收端项目和排版，提供版本/冲突保护及持久化重试。默认关闭，配置和验证见 [DEV-001](../docs/tasks/DEV-001-test-product-sync.md)。
 
 ## 启动基础设施
 
@@ -35,6 +36,8 @@ mvn spring-boot:run
 ```
 
 服务默认监听 `8082` 端口。
+
+使用 JAR 常驻运行时，从仓库根目录执行 `scripts/run-local-backend.sh`，或对已构建产物执行 `scripts/run-local-backend.sh --skip-build`。需要 Java 21，脚本构建时不运行测试；测试另行执行。每次启动先复制 JAR 到独立 `output/local-runtime/backend.*` 目录，避免后续 Maven 打包替换运行文件引发类加载异常。更新前先停止旧进程，脚本不会自动终止占用端口的服务。详见 [PERF-003](../docs/tasks/PERF-003-recommendation-loading.md)。
 
 ### 用户登录
 
@@ -112,7 +115,7 @@ password: postgres
 
 ## 空间模板迁移与接口
 
-空间模板使用独立的 `office_space_template` 表。已有数据库须显式迁移，应用启动的 `schema.sql` 不代替此操作。当前本地 Docker 环境可在仓库根目录执行：
+空间模板使用独立的 `office_space_template` 表。应用启动由 `SchemaInitializer` 自动执行 `V20261014__spatial_scene_initial.sql` 和 `V20261015__space_template.sql`，新库及已有但缺表的数据库都会补齐，迁移可安全重放。需要单独运维时，本地 Docker 环境仍可在仓库根目录手工执行空间模板迁移：
 
 ```bash
 docker exec -i office-postgres psql -v ON_ERROR_STOP=1 -U postgres -d office < backend/src/main/resources/db/migrations/V20261015__space_template.sql

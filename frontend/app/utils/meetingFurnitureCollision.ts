@@ -1,7 +1,7 @@
 import type { FurnitureObject } from '~/types/office'
 import { rectOverlapsBlocker, rotatedFurnitureFootprint } from './layoutConstraints'
 import { meetingRingTable } from './meetingRingTable'
-import { footprintsOverlap, furnitureFootprintRects } from './furnitureFootprint'
+import { convexPartsOverlap, footprintsOverlap, furnitureFootprintRings } from './furnitureFootprint'
 
 type Point = [number, number]
 type Footprint = Pick<FurnitureObject, 'x' | 'y' | 'w' | 'h' | 'rotation' | 'furnitureTemplateId' | 'moduleSnapshot' | 'mirrorX' | 'wingWidthMm'>
@@ -16,12 +16,12 @@ function hasMeetingGeometry(id: string) {
 
 /** Convex parts used for furniture-to-furniture checks. Ring openings remain reserved. */
 function parts(item: Footprint): Point[][] {
-  const blocks = furnitureFootprintRects(item)
-  if (blocks.length > 1) return blocks.map(({ x, y, w, h }) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]])
+  const blocks = furnitureFootprintRings(item)
+  if (blocks.length > 1) return blocks
   const { w, h } = item
   const id = glyphId(item)
   const ring = meetingRingTable(id, w, h)
-  let local: Point[][] = [[[0, 0], [w, 0], [w, h], [0, h]]]
+  let local: Point[][]
   if (ring || ROUND_TABLES.includes(id)) {
     const rx = ring?.radiusX ?? w / 2, ry = ring?.radiusY ?? h / 2
     const run = ring?.straightRun ?? 0
@@ -39,7 +39,7 @@ function parts(item: Footprint): Point[][] {
       [[0, h * 0.162], [w * 0.093, 0], [w / 2, h * 0.677], [w / 2, h]],
       [[w / 2, h], [w / 2, h * 0.677], [w * 0.907, 0], [w, h * 0.162]],
     ]
-  }
+  } else return blocks
   const radians = item.rotation * Math.PI / 180
   const c = Math.cos(radians), s = Math.sin(radians)
   return local.map(part => part.map(([x, y]) => [
@@ -48,21 +48,19 @@ function parts(item: Footprint): Point[][] {
   ]))
 }
 
-function separated(a: Point[], b: Point[], gap: number) {
-  return a.some(([x, y], index) => {
-    const [nextX, nextY] = a[(index + 1) % a.length]!
-    const length = Math.hypot(nextX - x, nextY - y)
-    if (length < 0.001) return false
-    const nx = (y - nextY) / length, ny = (nextX - x) / length
-    const pa = a.map(point => point[0] * nx + point[1] * ny)
-    const pb = b.map(point => point[0] * nx + point[1] * ny)
-    return Math.min(Math.max(...pa), Math.max(...pb)) <= Math.max(Math.min(...pa), Math.min(...pb)) - gap + 0.001
-  })
-}
-
 export function furnitureIntersects(a: Footprint, b: Footprint, gap = 0) {
   if (!rectOverlapsBlocker(rotatedFurnitureFootprint(a), rotatedFurnitureFootprint(b), gap)) return false
   if (!hasMeetingGeometry(glyphId(a)) && !hasMeetingGeometry(glyphId(b))) return footprintsOverlap(a, b, gap)
-  const otherParts = parts(b)
-  return parts(a).some(first => otherParts.some(second => !separated(first, second, gap) && !separated(second, first, gap)))
+  return convexPartsOverlap(parts(a), parts(b), gap)
+}
+
+export function furnitureOverlapPairs(items: FurnitureObject[]) {
+  const pairs: Array<[FurnitureObject, FurnitureObject]> = []
+  for (const [index, item] of items.entries()) {
+    for (let j = index + 1; j < items.length; j++) {
+      const other = items[j]!
+      if (item.id !== other.id && item.zoneId === other.zoneId && furnitureIntersects(item, other)) pairs.push([item, other])
+    }
+  }
+  return pairs
 }

@@ -2,11 +2,17 @@ package com.rsdp.officeproduct.importer.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -21,17 +27,164 @@ class RsdpCatalogGatewayTest {
     private final ObjectMapper json = new ObjectMapper();
 
     @Test
+    void confirmsLegacyServerBeforeFallingBackFromWrappedBatchError() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        String batch = "/api/v1/products/variants/retail-prices?viewMode=full&variantId=V-A";
+        String probe = "/api/v1/products/catalog-page?page=1&size=1&viewMode=full";
+        String list = "/api/v1/products?page=1&size=500&viewMode=full&status=active";
+        when(client.get(batch)).thenThrow(new BusinessException(500, "legacy batch route"));
+        when(client.get(probe)).thenThrow(new BusinessException(404, "missing page route"));
+        when(client.get(list)).thenReturn(json.readTree("""
+            {"total":2,"rows":[
+              {"rspuId":"P1","productName":"旧版桌子","status":"active","retailPrice":190},
+              {"rspuId":"P2","productName":"旧版椅子","status":"active"}]}
+            """));
+        when(client.get("/api/v1/products/P1/variants")).thenReturn(json.readTree("[{\"variantId\":\"V-A\"}]"));
+        when(client.get("/api/v1/products/P2/variants")).thenReturn(json.createArrayNode());
+
+        assertEquals(Map.of("V-A", new BigDecimal("190")), gateway.retailPrices("full", Set.of("V-A")));
+        assertEquals("旧版桌子", gateway.quotationProducts(Set.of("V-A")).get("V-A").getName());
+        assertEquals(2, gateway.pageProducts("full", 1, 1, "", "", null).catalogTotal());
+        assertEquals("P2", gateway.pageProducts("full", 2, 1, "", "", null).rows().getFirst().getRspuId());
+        verify(client).get(batch);
+        verify(client).get(probe);
+    }
+
+    @Test
+    void preservesPermissionErrorsAndNewServerBatchFailures() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        String batch = "/api/v1/products/variants/retail-prices?viewMode=full&variantId=V-A";
+        var forbidden = new BusinessException(403, "permission denied");
+        var failure = new BusinessException(500, "pricing unavailable");
+        when(client.get(batch)).thenThrow(forbidden).thenThrow(failure);
+        when(client.get("/api/v1/products/catalog-page?page=1&size=1&viewMode=full"))
+            .thenReturn(json.createObjectNode());
+
+        assertSame(forbidden, assertThrows(BusinessException.class,
+            () -> gateway.retailPrices("full", Set.of("V-A"))));
+        assertSame(failure, assertThrows(BusinessException.class,
+            () -> gateway.retailPrices("full", Set.of("V-A"))));
+        verify(client, times(2)).get(batch);
+        verify(client).get("/api/v1/products/catalog-page?page=1&size=1&viewMode=full");
+        verifyNoMoreInteractions(client);
+    }
+
+    @Test
+    void legacyManagedCatalogRequiresVerifiedFactoryOwnership() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        when(client.catalogFactoryCode()).thenReturn("A001");
+        when(client.get("/api/v1/products/catalog-page?page=1&size=20&viewMode=managed&factoryCode=A001"))
+            .thenThrow(new BusinessException(404, "missing page route"));
+        when(client.get("/api/v1/products?page=1&size=500&viewMode=managed&factoryCode=A001")).thenReturn(json.readTree("""
+            {"total":3,"rows":[
+              {"rspuId":"GOOD","ownerFactoryCode":"A001","ownerVerified":true,"status":"active"},
+              {"rspuId":"UNKNOWN","ownerFactoryCode":"A001","status":"active"},
+              {"rspuId":"FOREIGN","ownerFactoryCode":"A002","ownerVerified":true,"status":"active"}]}
+            """));
+
+        var page = gateway.pageProducts("managed", 1, 20, "", "", null);
+        assertEquals(1, page.catalogTotal());
+        assertEquals("GOOD", page.rows().getFirst().getRspuId());
+    }
+
+    @Test
+    void sharesColdRefreshWithinOneViewAndKeepsManagedCatalogSeparate() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        RsdpCatalogGateway gateway = new RsdpCatalogGateway(client, json);
+        String full = "/api/v1/products?page=1&size=500&viewMode=full&status=active";
+        String managed = "/api/v1/products/catalog-page?page=1&size=100&viewMode=managed&factoryCode=A001";
+        when(client.catalogFactoryCode()).thenReturn("A001");
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(client.get(full)).thenAnswer(call -> {
+            started.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS));
+            return json.readTree("""
+                {"total":1,"rows":[{"rspuId":"RSPU-SHARED","status":"active"}]}
+                """);
+        });
+        when(client.get(managed)).thenReturn(json.readTree("""
+            {"total":1,"catalogTotal":1,"activeTotal":1,"rows":[{"rspuId":"RSPU-FACTORY","status":"active"}]}
+            """));
+        when(client.get("/api/v1/products/RSPU-SHARED/variants")).thenReturn(
+            json.createArrayNode().add(json.createObjectNode().put("variantId", "PUBLIC-V")));
+        when(client.get("/api/v1/products/RSPU-FACTORY/variants")).thenReturn(
+            json.createArrayNode().add(json.createObjectNode().put("variantId", "FACTORY-V")));
+
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = workers.submit(() -> gateway.listOfficeProducts("full"));
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+                var second = workers.submit(() -> gateway.listOfficeProducts("full"));
+                var factory = workers.submit(() -> gateway.listOfficeProducts("managed"));
+                assertEquals("FACTORY-V", factory.get(5, TimeUnit.SECONDS).getFirst().getId());
+                release.countDown();
+                assertSame(first.get(5, TimeUnit.SECONDS), second.get(5, TimeUnit.SECONDS));
+                assertEquals("PUBLIC-V", gateway.listOfficeProducts("full").getFirst().getId());
+            } finally {
+                release.countDown();
+            }
+        }
+
+        assertTrue(gateway.listOfficeProducts("none").isEmpty());
+        verify(client, times(1)).get(full);
+        verify(client, times(1)).get(managed);
+        verify(client, never()).get("/api/v1/products?page=1&size=500&viewMode=none");
+    }
+
+    @Test
+    void boundedSharedCatalogWaitKeepsOneRefreshForTheNextRequest() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        String path = "/api/v1/products?page=1&size=500&viewMode=full&status=active";
+        when(client.get(path)).thenAnswer(call -> {
+            started.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS));
+            return json.readTree("{\"total\":0,\"rows\":[]}");
+        });
+        try {
+            assertThrows(com.rsdp.officeproduct.importer.common.BusinessException.class,
+                () -> gateway.listOfficeProducts("full", java.time.Duration.ofMillis(25)));
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertThrows(com.rsdp.officeproduct.importer.common.BusinessException.class,
+                () -> gateway.listOfficeProducts("full", java.time.Duration.ofMillis(25)));
+        } finally {
+            release.countDown();
+        }
+        assertTrue(gateway.listOfficeProducts("full").isEmpty());
+        verify(client).get(path);
+    }
+
+    @Test
+    void failedRefreshCanRetryOnNextRequest() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        RsdpCatalogGateway gateway = new RsdpCatalogGateway(client, json);
+        String path = "/api/v1/products?page=1&size=500&viewMode=full&status=active";
+        when(client.get(path)).thenThrow(new IllegalStateException("upstream unavailable"))
+            .thenReturn(json.readTree("{\"total\":0,\"rows\":[]}"));
+
+        assertThrows(IllegalStateException.class, () -> gateway.listOfficeProducts("full"));
+        assertTrue(gateway.listOfficeProducts("full").isEmpty());
+        verify(client, times(2)).get(path);
+    }
+
+    @Test
     void productDetailFormatsStructuredDimensionsWithoutReplacingSourceText() throws Exception {
         RsdpClient client = mock(RsdpClient.class);
         RsdpCatalogGateway gateway = new RsdpCatalogGateway(client, json);
         when(client.get("/api/v1/products/RSPU-DETAIL")).thenReturn(json.readTree("""
-            {"rspu":{"rspuId":"RSPU-DETAIL"}}
+            {"rspu":{"rspuId":"RSPU-DETAIL","retailPrice":990}}
             """));
         var variants = json.createArrayNode();
         variants.addObject().put("variantId", "MM").put("dimensions", """
             {"w":1200,"d":600,"h":450,"unit":"mm"}
             """);
-        variants.addObject().put("variantId", "CM").put("sizeText", "供应商尺寸原文").put("dimensions", """
+        variants.addObject().put("variantId", "CM").put("retailPrice", 1390).put("sizeText", "供应商尺寸原文").put("dimensions", """
             {"widthCm":120.05,"depthCm":60,"unit":"cm"}
             """);
         variants.addObject().put("variantId", "PARTIAL").put("dimensions", """
@@ -40,17 +193,39 @@ class RsdpCatalogGatewayTest {
         variants.addObject().put("variantId", "INVALID").put("dimensions", """
             {"w":1200,"d":600,"unit":"unknown"}
             """);
-        variants.addObject().put("variantId", "MISSING");
+        variants.addObject().put("variantId", "MISSING").put("status", "inactive").put("retailPrice", 1590);
         when(client.get("/api/v1/products/RSPU-DETAIL/variants")).thenReturn(variants);
 
         var detail = gateway.getProductDetail("RSPU-DETAIL").getVariants();
         assertEquals("1200 × 600 × 450 mm", detail.get(0).getDimensionsText());
+        assertEquals(new BigDecimal("990"), detail.get(0).getRetailPrice());
         assertNull(detail.get(0).getSizeText());
         assertEquals("1200.5 × 600 mm", detail.get(1).getDimensionsText());
         assertEquals("供应商尺寸原文", detail.get(1).getSizeText());
+        assertEquals(new BigDecimal("1390"), detail.get(1).getRetailPrice());
         assertEquals("宽 1200 × 高 450 mm", detail.get(2).getDimensionsText());
         assertNull(detail.get(3).getDimensionsText());
         assertNull(detail.get(4).getDimensionsText());
+        assertNull(detail.get(4).getRetailPrice());
+    }
+
+    @Test
+    void productDetailKeepsProductMaterialSeparateFromVariantMaterial() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        RsdpCatalogGateway gateway = new RsdpCatalogGateway(client, json);
+        when(client.get("/api/v1/products/RSPU-MATERIAL")).thenReturn(json.readTree("""
+            {"rspu":{"rspuId":"RSPU-MATERIAL","materialTags":["WO","WO",""],"description":"架子：进口白蜡木实木"},
+             "recognitions":[{"parsedOcr":{"materialDescription":"橡木框架"}}]}
+            """));
+        when(client.get("/api/v1/products/RSPU-MATERIAL/variants")).thenReturn(json.readTree("""
+            [{"variantId":"V1"},{"variantId":"V2","materialText":"编织麻绳"}]
+            """));
+
+        var detail = gateway.getProductDetail("RSPU-MATERIAL");
+        assertEquals(List.of("WO"), detail.getMaterialTags());
+        assertEquals("架子：进口白蜡木实木", detail.getDescription());
+        assertNull(detail.getVariants().get(0).getMaterialText());
+        assertEquals("编织麻绳", detail.getVariants().get(1).getMaterialText());
     }
 
     @Test
@@ -68,9 +243,10 @@ class RsdpCatalogGatewayTest {
         when(client.get("/api/v1/products/RSPU-TARGET/variants")).thenReturn(json.readTree("""
             [{"variantId":"V1","status":"active"}]
             """));
-        when(client.get("/api/v1/products?page=1&size=500&viewMode=managed"))
+        when(client.catalogFactoryCode()).thenReturn("A001");
+        when(client.get("/api/v1/products/catalog-page?page=1&size=1&viewMode=managed&factoryCode=A001&rspuId=RSPU-TARGET"))
             .thenReturn(json.readTree("""
-                {"total":1,"rows":[{"rspuId":"RSPU-FIRST","status":"active"}]}
+                {"total":0,"catalogTotal":1,"activeTotal":1,"rows":[]}
                 """));
 
         assertTrue(gateway.inView("RSPU-TARGET", "full"));
@@ -79,6 +255,68 @@ class RsdpCatalogGatewayTest {
         assertEquals("RSPU-TARGET", gateway.currentVariant("full", "RSPU-TARGET", "V1").getRspuId());
         assertNull(gateway.currentVariant("full", "RSPU-MISSING", "V1"));
         verify(client, never()).get("/api/v1/products/RSPU-MISSING/variants");
+    }
+
+    @Test
+    void currentVariantRejectsBlankIdsBeforeAnyCatalogRequest() {
+        var client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+
+        assertNull(gateway.currentVariant("managed", " ", "V1"));
+        assertNull(gateway.currentVariant("full", "RSPU-TARGET", null));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void currentVariantRequiresExactMasterInManagedCatalogResponse() throws Exception {
+        var client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        when(client.catalogFactoryCode()).thenReturn("A001");
+        when(client.get("/api/v1/products/catalog-page?page=1&size=1&viewMode=managed&factoryCode=A001&status=active&rspuId=RSPU-TARGET"))
+            .thenReturn(json.readTree("""
+                {"total":1,"catalogTotal":1,"activeTotal":1,"rows":[{"rspuId":"RSPU-DIFFERENT","status":"active"}]}
+                """));
+
+        assertNull(gateway.currentVariant("managed", "RSPU-TARGET", "V1"));
+        verify(client, never()).get("/api/v1/products/RSPU-DIFFERENT/variants");
+    }
+
+    @Test
+    void batchesRequestedRetailPricesAndKeepsVisibilityScopesSeparate() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        when(client.catalogFactoryCode()).thenReturn("A001");
+        String full = "/api/v1/products/variants/retail-prices?viewMode=full&variantId=V-A&variantId=V-MISSING";
+        String managed = "/api/v1/products/variants/retail-prices?viewMode=managed&factoryCode=A001&variantId=V-A&variantId=V-MISSING";
+        when(client.get(full)).thenReturn(json.readTree("{\"V-A\": 100, \"UNREQUESTED\": 99}"), json.readTree("{\"V-A\": 200}"));
+        when(client.get(managed)).thenReturn(json.createObjectNode());
+
+        assertEquals(Map.of("V-A", new BigDecimal("100")), gateway.retailPrices("full", Set.of("V-MISSING", "V-A")));
+        assertEquals(1, gateway.retailPrices("full", Set.of("V-A", "V-MISSING")).size());
+        assertTrue(gateway.retailPrices("managed", Set.of("V-A", "V-MISSING")).isEmpty());
+        assertTrue(gateway.retailPrices("none", Set.of("V-A")).isEmpty());
+        assertEquals(Map.of("V-A", new BigDecimal("200")), gateway.currentRetailPrices("full", Set.of("V-MISSING", "V-A")));
+        verify(client, times(2)).get(full);
+        verify(client).get(managed);
+        verify(client, never()).get(argThat(path -> !path.contains("/retail-prices?")));
+    }
+
+    @Test
+    void fetchesOnlyRequestedPageAndEncodesSearchText() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        String path = "/api/v1/products/catalog-page?page=2&size=10&viewMode=full&search=%E6%A1%8C+%26%2B%25&status=active";
+        when(client.get(path)).thenReturn(json.readTree("""
+            {"total":11,"catalogTotal":185,"activeTotal":185,
+             "rows":[{"rspuId":"ROW-11","productName":"办公桌","externalCode":"EXT-11"}]}
+            """));
+
+        var result = gateway.pageProducts("full", 2, 10, "桌 &+%", "active", null);
+        assertEquals(11, result.total());
+        assertEquals(185, result.catalogTotal());
+        assertEquals("EXT-11", result.rows().getFirst().getExternalCode());
+        verify(client).get(path);
+        verifyNoMoreInteractions(client);
     }
 
     @Test
@@ -275,6 +513,82 @@ class RsdpCatalogGatewayTest {
         assertEquals("蜜芽胡桃+雅士白", result.get(0).getColorPrimaryName());
         assertEquals("蜜芽胡桃+雅士白", result.get(1).getColorPrimaryName());
         assertNull(result.get(2).getColorPrimaryName());
+    }
+
+    @Test
+    void loadsFilterSnapshotAndCachesPerView() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        when(client.get("/api/v1/products?page=1&size=500&viewMode=full")).thenReturn(json.readTree("""
+            {"total":1,"rows":[{"rspuId":"P1","productName":"1.4米职员台","productLevel":"B","status":"active"}]}
+            """));
+        when(client.get("/api/v1/products/P1")).thenReturn(json.readTree("""
+            {"rspu":{"rspuId":"P1","productName":"1.4米职员台","productLevel":"B","description":"钢脚","status":"active"}}
+            """));
+        when(client.get("/api/v1/products/P1/variants")).thenReturn(json.readTree("""
+            [{"variantId":"V1","productLevel":"B","materialText":"PB","dimensions":"{\\\"w\\\":1400,\\\"unit\\\":\\\"mm\\\"}","status":"active"}]
+            """));
+
+        var first = gateway.listFilterProducts("full", false);
+        var second = gateway.listFilterProducts("full", false);
+
+        assertEquals("B", first.getFirst().summary().getProductLevel());
+        assertEquals("钢脚", first.getFirst().description());
+        assertEquals("PB", first.getFirst().variants().getFirst().getMaterialText());
+        assertEquals(new BigDecimal("1400"), first.getFirst().variants().getFirst().getWidthMm());
+        assertSame(first, second);
+        verify(client, times(1)).get("/api/v1/products/P1");
+    }
+
+    @Test
+    void browsesOffShelfFiltersWithoutAddingThemToDesignRecommendations() throws Exception {
+        var client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        when(client.get("/api/v1/products?page=1&size=500&viewMode=full")).thenReturn(json.readTree("""
+            {"total":2,"rows":[{"rspuId":"P1","productName":"办公桌","status":"active"},
+              {"rspuId":"P2","productName":"办公桌","status":"inactive"}]}
+            """));
+        when(client.get("/api/v1/products?page=1&size=500&viewMode=full&status=active")).thenReturn(json.readTree("""
+            {"total":1,"rows":[{"rspuId":"P1","productName":"办公桌","status":"active"}]}
+            """));
+        for (String id : List.of("P1", "P2")) {
+            when(client.get("/api/v1/products/" + id)).thenReturn(json.readTree("{\"rspu\":{\"rspuId\":\"" + id + "\"}}"));
+            when(client.get("/api/v1/products/" + id + "/variants")).thenReturn(json.readTree("""
+                [{"variantId":"%s-V1","materialText":"PB","status":"active",
+                  "dimensions":{"w":1400,"d":600,"unit":"mm"}}]
+                """.formatted(id)));
+        }
+        var service = new CatalogProductFilterService(gateway);
+        var request = new com.rsdp.officeproduct.importer.dto.request.CatalogProductPageRequest();
+        request.setStatus("other");
+        request.setProductTypes(List.of("DESK"));
+        request.setMaterials(List.of("PB"));
+        request.setWidthRanges(List.of("R1200_1600"));
+
+        var page = service.pageProducts("full", request, false);
+        assertEquals(1, page.total());
+        assertEquals("P2", page.rows().getFirst().getRspuId());
+        assertEquals(2, page.catalogTotal());
+        assertEquals(1, page.activeTotal());
+        assertEquals(1, page.facets().groups().get("productTypes").stream()
+            .filter(option -> option.code().equals("DESK")).findFirst().orElseThrow().count());
+        assertEquals(List.of("P1-V1"), gateway.listOfficeProducts("full").stream().map(OfficeProductDto::getId).toList());
+    }
+
+    @Test
+    void explicitFilterRefreshReadsNewProductsInsideCacheTtl() throws Exception {
+        var client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        String list = "/api/v1/products?page=1&size=500&viewMode=full";
+        when(client.get(list)).thenReturn(json.readTree("{\"total\":0,\"rows\":[]}"), json.readTree("""
+            {"total":1,"rows":[{"rspuId":"NEW","productName":"办公桌","status":"active"}]}
+            """));
+        when(client.get("/api/v1/products/NEW")).thenReturn(json.readTree("{\"rspu\":{\"rspuId\":\"NEW\"}}"));
+        when(client.get("/api/v1/products/NEW/variants")).thenReturn(json.createArrayNode());
+
+        assertTrue(gateway.listFilterProducts("full", false).isEmpty());
+        assertEquals("NEW", gateway.listFilterProducts("full", true).getFirst().summary().getRspuId());
+        verify(client, times(2)).get(list);
     }
 
 }

@@ -1,9 +1,12 @@
 package com.rsdp.officeproduct.importer.office.service;
 
+import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.ConfirmProjectQuotationRequest;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
+import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationLatestDto;
+import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationMatchDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationPreviewDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationRecordDto;
 import com.rsdp.officeproduct.importer.office.dto.QuotationLineDto;
@@ -25,18 +28,24 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -46,9 +55,13 @@ import static org.mockito.Mockito.when;
  */
 class ProjectQuotationServiceTest {
 
+    private final LocalOfficeProductCatalog localProducts = mock(LocalOfficeProductCatalog.class);
+    private final OfficeCatalogLinks links = mock(OfficeCatalogLinks.class);
+    private final SharedCatalogService visibility = mock(SharedCatalogService.class);
     private static final String PROJECT_ID = "PROJ-1";
     private static final String FLOOR_ID = "FLOOR-1";
 
+    private final com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper floorLocks = mock(com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper.class);
     private final ObjectMapper json = new ObjectMapper();
     private final OfficeProjectAccessService accessService = mock(OfficeProjectAccessService.class);
     private final OfficeDesignProjectMapper projectMapper = mock(OfficeDesignProjectMapper.class);
@@ -59,6 +72,7 @@ class ProjectQuotationServiceTest {
     private final OfficeQuotationLineMapper quotationLineMapper = mock(OfficeQuotationLineMapper.class);
     private final RsdpCatalogGateway catalogGateway = mock(RsdpCatalogGateway.class);
     private final OfficeAuditService auditService = mock(OfficeAuditService.class);
+    private final OfficeProposalConfirmationService proposalConfirmations = mock(OfficeProposalConfirmationService.class);
 
     @Test
     void coefficientQuotesCartLinesAndUnassignedFurniture() {
@@ -89,32 +103,127 @@ class ProjectQuotationServiceTest {
     }
 
     @Test
+    void quotesLocalReferencePriceDirectlyAndRechecksItBeforeConfirmation() {
+        stubScenario(true);
+        var local = product("V-DESK", "OFFICE-LOCAL-P1", "本地办公桌", "标准款");
+        local.setPrice(new BigDecimal("1280.00"));
+        when(localProducts.byVariantReferences(any())).thenReturn(Map.of(local.getId(), local));
+        var service = service();
+        for (String mode : List.of("COEFFICIENT", "MARGIN")) {
+            var preview = service.preview(PROJECT_ID, mode, null);
+            var line = preview.getFloors().getFirst().getSpaces().getFirst().getLines().getFirst();
+            assertNull(line.getFactoryPrice());
+            assertAmount("1280.00", line.getUnitPrice());
+            assertAmount("2560.00", line.getSubtotal());
+        }
+        verify(catalogGateway, never()).getFactoryPrices("RSPU-DESK");
+        verify(catalogGateway, never()).getFactoryPrices("OFFICE-LOCAL-P1");
+        var line = confirmLine("V-DESK", 2, "1300");
+        line.setExpectedLocalReferencePrice(new BigDecimal("1280.00"));
+        var draft = request("COEFFICIENT", "1.25", "0", "0", List.of(line));
+        var record = service.confirm(PROJECT_ID, draft);
+        assertAmount("1300", record.getLines().getFirst().getUnitPrice());
+        assertNull(record.getLines().getFirst().getFactoryPrice());
+        local.setPrice(new BigDecimal("1400.00"));
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
+        assertAmount("1300", record.getLines().getFirst().getUnitPrice());
+
+        local.setPrice(BigDecimal.ZERO);
+        assertNull(service.previewConfirmation(PROJECT_ID, draft).getLines().getFirst().getUnitPrice());
+        assertThrows(BusinessException.class, () -> service.draftForExport(PROJECT_ID, draft));
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
+        verify(quotationMapper, times(1)).insert(any(com.rsdp.officeproduct.importer.office.entity.OfficeQuotation.class));
+    }
+
+    @Test
+    void coveredPublicReferenceCannotFetchPricesOrCreateANewQuotation() {
+        stubScenario(true);
+        when(links.hiddenRspuIds()).thenReturn(Set.of("RSPU-DESK"));
+        var service = service();
+        var draft = request("COEFFICIENT", "1.25", "0", "0", List.of(confirmLine("V-DESK", 1, null)));
+        assertNull(service.previewConfirmation(PROJECT_ID, draft).getLines().getFirst().getUnitPrice());
+        assertThrows(BusinessException.class, () -> service.draftForExport(PROJECT_ID, draft));
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
+        var budget = new QuotationCatalog(catalogGateway, localProducts, links, visibility);
+        assertEquals(Map.of(), budget.budgetPrices("full", Set.of("V-DESK")));
+        verify(catalogGateway, never()).retailPrices(anyString(), any());
+        verify(catalogGateway, never()).currentRetailPrices(anyString(), any());
+        verify(catalogGateway, never()).getFactoryPrices(anyString());
+        verify(quotationMapper, never()).insert(any(com.rsdp.officeproduct.importer.office.entity.OfficeQuotation.class));
+    }
+
+    @Test
+    void authenticatedOfficeQuotesMultiplyVisibleVariantSalePriceAndRecheckIt() {
+        stubScenario(true);
+        when(links.usesOfficePrices()).thenReturn(true);
+        when(visibility.resolveViewMode()).thenReturn("full");
+        var catalogPrice = Map.of("V-DESK", new BigDecimal("1280.00"));
+        when(catalogGateway.currentRetailPrices("full", Set.of("V-DESK", "V-CHAIR"))).thenReturn(catalogPrice);
+        when(catalogGateway.currentRetailPrices("full", Set.of("V-DESK"))).thenReturn(catalogPrice);
+        when(catalogGateway.retailPrices("full", Set.of("V-DESK"))).thenReturn(Map.of("V-DESK", new BigDecimal("1280.00")));
+        var service = service();
+        var line = service.preview(PROJECT_ID, "COEFFICIENT", new BigDecimal("1.25"))
+            .getFloors().getFirst().getSpaces().getFirst().getLines().getFirst();
+        assertNull(line.getFactoryPrice());
+        assertAmount("1600.00", line.getUnitPrice());
+        assertAmount("1280.00", service.preview(PROJECT_ID, null, null)
+            .getFloors().getFirst().getSpaces().getFirst().getLines().getFirst().getUnitPrice());
+        var budget = new QuotationCatalog(catalogGateway, localProducts, links, visibility);
+        assertAmount("1280.00", budget.budgetPrices("full", Set.of("V-DESK")).get("V-DESK"));
+        assertEquals(Map.of(), budget.budgetPrices("none", Set.of("V-DESK")));
+        var quoteLine = confirmLine("V-DESK", 1, "1300");
+        quoteLine.setExpectedDisplayPrice(new BigDecimal("1600.00"));
+        var draft = request("COEFFICIENT", "1.25", "0", "0", List.of(quoteLine));
+        assertAmount("1300", service.confirm(PROJECT_ID, draft).getLines().getFirst().getUnitPrice());
+        when(catalogGateway.currentRetailPrices("full", Set.of("V-DESK"))).thenReturn(Map.of("V-DESK", new BigDecimal("1380.00")));
+        assertThrows(BusinessException.class, () -> service.draftForExport(PROJECT_ID, draft));
+        when(catalogGateway.currentRetailPrices("full", Set.of("V-DESK"))).thenReturn(Map.of());
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
+        var local = product("OFFICE-LOCAL-V-LOCAL", "OFFICE-LOCAL-P3", "本地椅", "标准款");
+        local.setPrice(new BigDecimal("850.00"));
+        when(localProducts.byVariantReferences(any())).thenReturn(Map.of(local.getId(), local));
+        when(links.hiddenRspuIds()).thenThrow(new BusinessException(503, "公共同款关系暂不可核对"));
+        assertEquals(Map.of("OFFICE-LOCAL-V-LOCAL", new BigDecimal("850.00")), budget.budgetPrices("full", Set.of("OFFICE-LOCAL-V-LOCAL", "V-DESK")));
+        verify(catalogGateway, never()).getFactoryPrices(anyString());
+        verify(catalogGateway, times(1)).retailPrices("full", Set.of("V-DESK"));
+    }
+
+    @Test
     void marginModeDividesByOneMinusMargin() {
         stubScenario(true);
 
         ProjectQuotationPreviewDto preview = service().preview(PROJECT_ID, "MARGIN", new BigDecimal("0.35"));
 
-        assertAmount("298.46", preview.getFloors().get(0).getSpaces().get(0).getLines().get(0).getUnitPrice());
-        assertAmount("596.92", preview.getFloors().get(0).getSpaces().get(0).getLines().get(0).getSubtotal());
+        assertAmount("298.5", preview.getFloors().get(0).getSpaces().get(0).getLines().get(0).getUnitPrice());
+        assertAmount("597.0", preview.getFloors().get(0).getSpaces().get(0).getLines().get(0).getSubtotal());
     }
 
     @Test
     void previewDraftAndConfirmSharePricingAndFactoryPriceCache() {
         stubScenario(true);
         ProjectQuotationService service = service();
-        ConfirmProjectQuotationRequest request = request("MARGIN", "0.35", "0", "0",
+        ConfirmProjectQuotationRequest request = request("MARGIN", "0.35", "1.05", "0.04",
             List.of(confirmLine("V-DESK", 2, null)));
 
         ProjectQuotationPreviewDto preview = service.preview(PROJECT_ID, "margin", new BigDecimal("0.35"));
-        ProjectQuotationRecordDto draft = service.previewConfirmation(PROJECT_ID, request);
+        ProjectQuotationRecordDto draft = service.draftForExport(PROJECT_ID, request);
         ProjectQuotationRecordDto confirmed = service.confirm(PROJECT_ID, request);
 
         QuotationLineDto desk = preview.getFloors().getFirst().getSpaces().getFirst().getLines().getFirst();
-        assertAmount("298.46", desk.getUnitPrice());
+        assertAmount("298.5", desk.getUnitPrice());
         assertEquals(desk.getUnitPrice(), draft.getLines().getFirst().getUnitPrice());
         assertEquals(draft.getLines(), confirmed.getLines());
         assertEquals(draft.getTotalAmount(), confirmed.getTotalAmount());
+        assertAmount("598.1", confirmed.getTotalAmount());
         verify(catalogGateway).getFactoryPrices("RSPU-DESK");
+    }
+
+    @Test
+    void rejectsParametersThatRoundToAnInvalidBoundary() {
+        assertThrows(BusinessException.class, () -> QuotationPricing.of("COEFFICIENT", new BigDecimal("0.00004"), true));
+        assertThrows(BusinessException.class, () -> QuotationPricing.of("MARGIN", new BigDecimal("0.99995"), false));
+        assertAmount("0.0001", QuotationPricing.of("COEFFICIENT", new BigDecimal("0.00005"), true).value());
+        assertAmount("0.9999", QuotationPricing.of("MARGIN", new BigDecimal("0.99994"), false).value());
     }
 
     @Test
@@ -198,6 +307,41 @@ class ProjectQuotationServiceTest {
     }
 
     @Test
+    void confirmRejectsFloorWithoutProposalConfirmation() {
+        stubScenario(true);
+        when(proposalConfirmations.latest(FLOOR_ID)).thenReturn(null);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service().confirm(PROJECT_ID,
+            request("COEFFICIENT", "1.25", "100", "50", List.of(confirmLine("V-DESK", 2, "300")))));
+
+        assertEquals(true, error.getMessage().contains("1F"));
+        assertEquals(true, error.getMessage().contains("确认"));
+        verify(quotationMapper, never()).insert(any(OfficeQuotation.class));
+    }
+
+    @Test
+    void confirmRejectsStaleProposalConfirmation() {
+        stubScenario(true);
+        when(proposalConfirmations.latest(FLOOR_ID))
+            .thenReturn(new OfficeProposalConfirmationService.Status("PROP-T", 1, java.time.LocalDateTime.now(), false));
+
+        assertThrows(BusinessException.class, () -> service().confirm(PROJECT_ID,
+            request("COEFFICIENT", "1.25", "100", "50", List.of(confirmLine("V-DESK", 2, "300")))));
+        verify(quotationMapper, never()).insert(any(OfficeQuotation.class));
+    }
+
+    @Test
+    void previewConfirmationSkipsProposalGate() {
+        stubScenario(true);
+
+        ProjectQuotationRecordDto draft = service().previewConfirmation(PROJECT_ID,
+            request("COEFFICIENT", "1.25", "100", "50", List.of(confirmLine("V-DESK", 2, "300"))));
+
+        assertEquals("DRAFT", draft.getStatus());
+        verify(proposalConfirmations, never()).latest(anyString());
+    }
+
+    @Test
     void confirmKeepsMissingFactoryPriceLineWithIssueAndNoAmount() {
         stubScenario(false);
         when(quotationMapper.selectOne(any())).thenReturn(null);
@@ -212,6 +356,7 @@ class ProjectQuotationServiceTest {
 
     @Test
     void confirmStoresMultipleFeesAndLatestRestoresThem() throws Exception {
+        when(accessService.can(PROJECT_ID, OfficeProjectPermission.MARGIN_READ)).thenReturn(true);
         stubScenario(true);
         when(quotationMapper.selectOne(any())).thenReturn(null);
         ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
@@ -238,6 +383,22 @@ class ProjectQuotationServiceTest {
         when(quotationMapper.selectOne(any())).thenReturn(header.getValue());
         when(quotationLineMapper.findByQuotationId(stored.getQuotationId())).thenReturn(List.of(line.getValue()));
         assertEquals(stored, service.latest(PROJECT_ID));
+
+        when(links.hiddenRspuIds()).thenReturn(Set.of("RSPU-DESK"));
+        ProjectQuotationRecordDto historical = service.latest(PROJECT_ID);
+        assertNull(historical.getLines().getFirst().getFactoryPrice());
+        assertAmount("300", historical.getLines().getFirst().getUnitPrice());
+        assertAmount("194", line.getValue().getFactoryPrice());
+
+        when(accessService.can(PROJECT_ID, OfficeProjectPermission.MARGIN_READ)).thenReturn(false);
+        ProjectQuotationRecordDto restricted = service.latestForExport(PROJECT_ID);
+        assertNull(restricted.getPricingMode());
+        assertNull(restricted.getPricingValue());
+        assertNull(restricted.getMissingPriceLines());
+        assertNull(restricted.getLines().getFirst().getFactoryPrice());
+        assertAmount("300", restricted.getLines().getFirst().getUnitPrice());
+        assertAmount("800.13", restricted.getTotalAmount());
+        verify(accessService).requirePermission(PROJECT_ID, OfficeProjectPermission.EXPORT_QUOTE);
     }
 
     @Test
@@ -256,6 +417,335 @@ class ProjectQuotationServiceTest {
         verifyNoInteractions(auditService);
     }
 
+    @Test
+    void latestAnyReturnsMostRecentRecordRegardlessOfStatus() {
+        OfficeQuotation superseded = new OfficeQuotation();
+        superseded.setQuotationId("QT-OLD");
+        superseded.setStatus("SUPERSEDED");
+        superseded.setRevision(3);
+        superseded.setCreatedAt(LocalDateTime.of(2026, 11, 20, 10, 30));
+        when(quotationMapper.selectOne(any())).thenReturn(superseded);
+
+        ProjectQuotationLatestDto latest = service().latestAny(PROJECT_ID);
+
+        assertEquals("QT-OLD", latest.getQuotationId());
+        assertEquals("SUPERSEDED", latest.getStatus());
+        assertEquals(3, latest.getRevision());
+        assertEquals(LocalDateTime.of(2026, 11, 20, 10, 30), latest.getCreatedAt());
+        verify(accessService).requirePermission(PROJECT_ID, OfficeProjectPermission.QUOTE_READ);
+    }
+
+    @Test
+    void latestAnyReturnsNullWithoutRecords() {
+        when(quotationMapper.selectOne(any())).thenReturn(null);
+
+        assertNull(service().latestAny(PROJECT_ID));
+    }
+
+    @Test
+    void confirmedMatchReturnsFalseWithoutConfirmedRecord() {
+        stubScenario(true);
+        when(quotationMapper.selectOne(any())).thenReturn(null);
+
+        ProjectQuotationMatchDto match = service().confirmedMatch(PROJECT_ID,
+            request("COEFFICIENT", "1.25", "0", "0", List.of(confirmLine("V-DESK", 2, "300"))));
+
+        assertFalse(match.isMatched());
+        assertNull(match.getQuotationId());
+        assertNull(match.getRevision());
+        assertNull(match.getCreatedAt());
+        verify(quotationLineMapper, never()).findByQuotationId(anyString());
+    }
+
+    @Test
+    void confirmedMatchReturnsExistingRevisionForSameDraft() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        Stored stored = confirmAndCapture(service, request);
+        stubStored(stored);
+
+        ProjectQuotationMatchDto match = service.confirmedMatch(PROJECT_ID, request);
+
+        assertTrue(match.isMatched());
+        assertEquals(stored.quotation().getQuotationId(), match.getQuotationId());
+        assertEquals(stored.quotation().getRevision(), match.getRevision());
+        assertEquals(stored.quotation().getCreatedAt(), match.getCreatedAt());
+    }
+
+    @Test
+    void confirmedMatchReturnsFalseWhenProposalSourcesDiffer() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        Stored stored = confirmAndCapture(service, request);
+        stored.quotation().setProposalConfirmationsJson("{\"FLOOR-1\":\"PROP-OLD\"}");
+        stubStored(stored);
+
+        assertFalse(service.confirmedMatch(PROJECT_ID, request).isMatched());
+    }
+
+    @Test
+    void confirmedMatchRejectsStaleAndReplacedProposalEvenIfDraftMatchesTheStoredQuote() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        stubStored(confirmAndCapture(service, request));
+
+        when(proposalConfirmations.latest(FLOOR_ID)).thenReturn(
+            new OfficeProposalConfirmationService.Status("PROP-T", 1, LocalDateTime.now(), false));
+        var stale = service.confirmedMatch(PROJECT_ID, request);
+        assertFalse(stale.isMatched());
+        assertNull(stale.getQuotationId());
+        assertTrue(stale.getProposalError().contains("已失效"));
+
+        when(proposalConfirmations.latest(FLOOR_ID)).thenReturn(
+            new OfficeProposalConfirmationService.Status("PROP-NEW", 2, LocalDateTime.now(), true));
+        var replaced = service.confirmedMatch(PROJECT_ID, request);
+        assertFalse(replaced.isMatched());
+        assertNull(replaced.getQuotationId());
+        assertTrue(replaced.getProposalError().contains("方案已变化"));
+    }
+
+    @Test
+    void confirmedMatchIgnoresProposalSourcesForFloorsWithoutLines() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        Stored stored = confirmAndCapture(service, request);
+        request.setProposalConfirmationIds(Map.of(FLOOR_ID, "PROP-T", "FLOOR-EMPTY", "PROP-EMPTY"));
+        stubStored(stored);
+
+        assertTrue(service.confirmedMatch(PROJECT_ID, request).isMatched());
+    }
+
+    @Test
+    void confirmedMatchReturnsFalseWhenQuotedFloorSourceIsMissing() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        Stored stored = confirmAndCapture(service, request);
+        stored.quotation().setProposalConfirmationsJson("{}");
+        request.setProposalConfirmationIds(Map.of());
+        stubStored(stored);
+
+        assertFalse(service.confirmedMatch(PROJECT_ID, request).isMatched());
+        request.setProposalConfirmationIds(null);
+        assertFalse(service.confirmedMatch(PROJECT_ID, request).isMatched());
+    }
+
+    @Test
+    void confirmedMatchReturnsFalseWhenVisibleFieldDiffers() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        Stored stored = confirmAndCapture(service, request);
+        stored.line().setUnitPrice(new BigDecimal("301"));
+        stubStored(stored);
+
+        assertFalse(service.confirmedMatch(PROJECT_ID, request).isMatched());
+    }
+
+    @Test
+    void confirmedMatchTreatsStoredLineReadFailureAsUnmatched() {
+        stubScenario(true);
+        OfficeQuotation quotation = new OfficeQuotation();
+        quotation.setQuotationId("QT-1");
+        quotation.setStatus("CONFIRMED");
+        quotation.setRevision(1);
+        when(quotationMapper.selectOne(any())).thenReturn(quotation);
+        when(quotationLineMapper.findByQuotationId("QT-1")).thenThrow(new IllegalStateException("database unavailable"));
+
+        ProjectQuotationMatchDto match = service().confirmedMatch(PROJECT_ID,
+            request("COEFFICIENT", "1.25", "100", "50", List.of(confirmLine("V-DESK", 2, "300"))));
+
+        assertFalse(match.isMatched());
+        assertNull(match.getRevision());
+        assertNull(match.getCreatedAt());
+    }
+
+    @Test
+    void officePriceConfirmationHidesCostBasisOnInitialAndRepeatedResponses() {
+        stubScenario(true);
+        when(links.usesOfficePrices()).thenReturn(true);
+        when(visibility.resolveViewMode()).thenReturn("full");
+        when(catalogGateway.currentRetailPrices("full", Set.of("V-DESK")))
+            .thenReturn(Map.of("V-DESK", new BigDecimal("1280.00")));
+        ProjectQuotationService service = service();
+        var quoteLine = confirmLine("V-DESK", 2, "1300");
+        quoteLine.setExpectedDisplayPrice(new BigDecimal("1600.00"));
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50", List.of(quoteLine));
+
+        ProjectQuotationRecordDto first = service.confirm(PROJECT_ID, request);
+        ArgumentCaptor<OfficeQuotation> header = ArgumentCaptor.forClass(OfficeQuotation.class);
+        ArgumentCaptor<OfficeQuotationLine> line = ArgumentCaptor.forClass(OfficeQuotationLine.class);
+        verify(quotationMapper).insert(header.capture());
+        verify(quotationLineMapper).insert(line.capture());
+        Stored stored = new Stored(header.getValue(), line.getValue());
+
+        assertOfficeCostBasisHidden(first);
+        assertEquals(1, first.getRevision());
+        assertAmount("1300", first.getLines().getFirst().getUnitPrice());
+        assertAmount("2600", first.getLines().getFirst().getSubtotal());
+        assertAmount("2750", first.getTotalAmount());
+        assertEquals("COEFFICIENT", stored.quotation().getPricingMode());
+        assertAmount("1.25", stored.quotation().getPricingValue());
+        stubStored(stored);
+        clearInvocations(quotationMapper, quotationLineMapper, auditService);
+
+        ProjectQuotationRecordDto repeated = service.confirm(PROJECT_ID, request);
+
+        assertOfficeCostBasisHidden(repeated);
+        assertEquals(first.getQuotationId(), repeated.getQuotationId());
+        assertEquals(first.getRevision(), repeated.getRevision());
+        assertEquals(first.getCreatedAt(), repeated.getCreatedAt());
+        assertEquals(stored.quotation().getQuotationId(), repeated.getQuotationId());
+        assertEquals(stored.quotation().getRevision(), repeated.getRevision());
+        verify(quotationMapper, never()).insert(any(OfficeQuotation.class));
+        verify(quotationMapper, never()).update(any(OfficeQuotation.class), any());
+        verify(quotationLineMapper, never()).insert(any(OfficeQuotationLine.class));
+        verifyNoInteractions(auditService);
+    }
+
+    @Test
+    void confirmReturnsExistingVersionForSameDraftAndSources() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        Stored stored = confirmAndCapture(service, request);
+        stubStored(stored);
+        clearInvocations(quotationMapper, quotationLineMapper, auditService);
+
+        ProjectQuotationRecordDto repeated = service.confirm(PROJECT_ID, request);
+
+        assertEquals(stored.quotation().getQuotationId(), repeated.getQuotationId());
+        assertEquals(stored.quotation().getRevision(), repeated.getRevision());
+        assertEquals(stored.quotation().getCreatedAt(), repeated.getCreatedAt());
+        verify(quotationMapper, never()).insert(any(OfficeQuotation.class));
+        verify(quotationMapper, never()).update(any(OfficeQuotation.class), any());
+        verifyNoInteractions(auditService);
+    }
+
+    @Test
+    void preciseCoefficientSurvivesPersistedScaleOnRepeatConfirm() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.23456", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        Stored stored = confirmAndCapture(service, request);
+        // 落库列 numeric(12,4)：插入前已规范化，回读与草稿重建口径一致。
+        assertAmount("1.2346", stored.quotation().getPricingValue());
+        stored.quotation().setPricingValue(new BigDecimal("1.2346"));
+        stubStored(stored);
+        clearInvocations(quotationMapper, quotationLineMapper, auditService);
+
+        ProjectQuotationRecordDto repeated = service.confirm(PROJECT_ID, request);
+
+        assertEquals(stored.quotation().getQuotationId(), repeated.getQuotationId());
+        assertEquals(stored.quotation().getRevision(), repeated.getRevision());
+        assertEquals(stored.quotation().getCreatedAt(), repeated.getCreatedAt());
+        verify(quotationMapper, never()).insert(any(OfficeQuotation.class));
+        verify(quotationMapper, never()).update(any(OfficeQuotation.class), any());
+        verifyNoInteractions(auditService);
+    }
+
+    @Test
+    void confirmCreatesNewRevisionWhenProposalSourcesDiffer() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        Stored stored = confirmAndCapture(service, request);
+        stored.quotation().setProposalConfirmationsJson("{\"FLOOR-1\":\"PROP-OLD\"}");
+        stubStored(stored);
+        clearInvocations(quotationMapper, quotationLineMapper, auditService);
+
+        ProjectQuotationRecordDto storedAgain = service.confirm(PROJECT_ID, request);
+
+        assertEquals(2, storedAgain.getRevision());
+        verify(quotationMapper).insert(any(OfficeQuotation.class));
+        verify(quotationMapper).update(any(OfficeQuotation.class), any());
+        verify(auditService).record(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void confirmCreatesNewRevisionWhenVisibleDataDiffers() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        Stored stored = confirmAndCapture(service, request);
+        stored.line().setQty(3);
+        stubStored(stored);
+        clearInvocations(quotationMapper, quotationLineMapper, auditService);
+
+        ProjectQuotationRecordDto storedAgain = service.confirm(PROJECT_ID, request);
+
+        assertEquals(2, storedAgain.getRevision());
+        verify(quotationMapper).insert(any(OfficeQuotation.class));
+    }
+
+    @Test
+    void confirmIgnoresSupersededRecordWhenMatching() {
+        stubScenario(true);
+        OfficeQuotation superseded = new OfficeQuotation();
+        superseded.setQuotationId("QT-OLD");
+        superseded.setStatus("SUPERSEDED");
+        superseded.setRevision(3);
+        when(quotationMapper.selectOne(any())).thenReturn(null, superseded);
+
+        service().confirm(PROJECT_ID, request("COEFFICIENT", "1.25", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300"))));
+
+        ArgumentCaptor<OfficeQuotation> header = ArgumentCaptor.forClass(OfficeQuotation.class);
+        verify(quotationMapper).insert(header.capture());
+        assertEquals(4, header.getValue().getRevision());
+        assertEquals("CONFIRMED", header.getValue().getStatus());
+    }
+
+    @Test
+    void confirmFallsBackWhenStoredFeesJsonIsUnreadable() {
+        stubScenario(true);
+        ProjectQuotationService service = service();
+        ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
+            List.of(confirmLine("V-DESK", 2, "300")));
+        Stored stored = confirmAndCapture(service, request);
+        stored.quotation().setFeesJson("{bad json");
+        stubStored(stored);
+        clearInvocations(quotationMapper, quotationLineMapper, auditService);
+
+        ProjectQuotationRecordDto storedAgain = service.confirm(PROJECT_ID, request);
+
+        assertEquals(2, storedAgain.getRevision());
+        verify(quotationMapper).insert(any(OfficeQuotation.class));
+    }
+
+    private Stored confirmAndCapture(ProjectQuotationService service, ConfirmProjectQuotationRequest request) {
+        when(quotationMapper.selectOne(any())).thenReturn(null);
+        service.confirm(PROJECT_ID, request);
+        ArgumentCaptor<OfficeQuotation> header = ArgumentCaptor.forClass(OfficeQuotation.class);
+        ArgumentCaptor<OfficeQuotationLine> line = ArgumentCaptor.forClass(OfficeQuotationLine.class);
+        verify(quotationMapper).insert(header.capture());
+        verify(quotationLineMapper).insert(line.capture());
+        return new Stored(header.getValue(), line.getValue());
+    }
+
+    private void stubStored(Stored stored) {
+        when(quotationMapper.selectOne(any())).thenReturn(stored.quotation());
+        when(quotationLineMapper.findByQuotationId(stored.quotation().getQuotationId()))
+            .thenReturn(List.of(stored.line()));
+    }
+
+    private record Stored(OfficeQuotation quotation, OfficeQuotationLine line) {
+    }
+
     private ConfirmProjectQuotationRequest request(String mode, String value, String serviceFee, String logisticsFee,
                                                     List<ConfirmProjectQuotationRequest.Line> lines) {
         ConfirmProjectQuotationRequest request = new ConfirmProjectQuotationRequest();
@@ -263,6 +753,7 @@ class ProjectQuotationServiceTest {
         request.setPricingValue(new BigDecimal(value));
         request.setFees(new ArrayList<>(List.of(fee("服务费", serviceFee), fee("物流搬运安装费", logisticsFee))));
         request.setLines(lines);
+        request.setProposalConfirmationIds(Map.of(FLOOR_ID, "PROP-T"));
         return request;
     }
 
@@ -285,10 +776,11 @@ class ProjectQuotationServiceTest {
     }
 
     private ProjectQuotationService service() {
-        QuotationCatalog catalog = new QuotationCatalog(catalogGateway);
+        QuotationCatalog catalog = new QuotationCatalog(catalogGateway, localProducts, links, visibility);
         return new ProjectQuotationService(accessService, projectMapper, quotationMapper, quotationLineMapper,
             auditService, new ProjectQuotationPreviewBuilder(floorMapper, canvasMapper, cartMapper, catalog, json),
-            new ProjectQuotationDraftBuilder(floorMapper, catalog), new QuotationRecordAssembler(json));
+            new ProjectQuotationDraftBuilder(floorMapper, catalog), new QuotationRecordAssembler(json),
+            proposalConfirmations, floorMapper, floorLocks, links);
     }
 
     /** 一间楼层：清单里 2 张办公桌（空间 Z1），画布里 2 把会议椅（空间 Z2）。 */
@@ -325,13 +817,16 @@ class ProjectQuotationServiceTest {
             """);
         when(canvasMapper.selectOne(org.mockito.ArgumentMatchers.any())).thenReturn(canvas);
 
-        when(catalogGateway.listOfficeProducts(anyString())).thenReturn(List.of(
-            product("V-DESK", "RSPU-DESK", "办公桌", "标准款"),
-            product("V-CHAIR", "RSPU-CHAIR", "会议椅", "标准款")));
+        when(catalogGateway.quotationProducts(org.mockito.ArgumentMatchers.anySet())).thenReturn(Map.of(
+            "V-DESK", product("V-DESK", "RSPU-DESK", "办公桌", "标准款"),
+            "V-CHAIR", product("V-CHAIR", "RSPU-CHAIR", "会议椅", "标准款")));
         when(catalogGateway.getFactoryPrices("RSPU-DESK"))
             .thenReturn(withFactoryPrice ? Map.of("V-DESK", new BigDecimal("194")) : Map.of());
         when(catalogGateway.getFactoryPrices("RSPU-CHAIR"))
             .thenReturn(withFactoryPrice ? Map.of("", new BigDecimal("100")) : Map.of());
+
+        when(proposalConfirmations.latest(FLOOR_ID))
+            .thenReturn(new OfficeProposalConfirmationService.Status("PROP-T", 1, java.time.LocalDateTime.now(), true));
     }
 
     private OfficeProductDto product(String variantId, String rspuId, String name, String variant) {
@@ -345,8 +840,61 @@ class ProjectQuotationServiceTest {
         return product;
     }
 
+    private void assertOfficeCostBasisHidden(ProjectQuotationRecordDto record) {
+        assertNull(record.getPricingMode());
+        assertNull(record.getPricingValue());
+        assertNull(record.getLines().getFirst().getFactoryPrice());
+        assertEquals(1, record.getLineCount());
+        assertEquals(0, record.getMissingPriceLines());
+    }
+
     private void assertAmount(String expected, BigDecimal actual) {
         assertNotNull(actual);
         assertEquals(0, new BigDecimal(expected).compareTo(actual), "期望 " + expected + "，实际 " + actual);
     }
+    @Test void previewBindsRowsAndConfirmationWhileHoldingFloorLock() {
+        stubScenario(true);
+        var result = service().preview(PROJECT_ID, "COEFFICIENT", new BigDecimal("1.25"));
+        assertEquals(Map.of(FLOOR_ID, "PROP-T"), result.getProposalConfirmationIds());
+        var order = org.mockito.Mockito.inOrder(floorLocks, canvasMapper, proposalConfirmations);
+        order.verify(floorLocks).lockWorkspace(FLOOR_ID);
+        order.verify(canvasMapper).selectOne(any());
+        order.verify(proposalConfirmations).latest(FLOOR_ID);
+    }
+    @Test void confirmRejectsDraftAfterDifferentProposalConfirmed() {
+        stubScenario(true);
+        var frozen = request("COEFFICIENT", "1.25", "0", "0", List.of(confirmLine("V-DESK", 2, "300")));
+        service().previewConfirmation(PROJECT_ID, frozen);
+        when(proposalConfirmations.latest(FLOOR_ID)).thenReturn(
+            new OfficeProposalConfirmationService.Status("PROP-NEW", 9, LocalDateTime.now(), true));
+        assertThrows(BusinessException.class, () -> service().confirm(PROJECT_ID, frozen));
+        verify(quotationMapper, never()).insert(any(OfficeQuotation.class));
+    }
+    @Test void confirmRejectsMissingSourceAndLocksBeforeCheckingAndWriting() {
+        stubScenario(true);
+        var frozen = request("COEFFICIENT", "1.25", "0", "0", List.of(confirmLine("V-DESK", 2, "300")));
+        frozen.setProposalConfirmationIds(Map.of());
+        assertThrows(BusinessException.class, () -> service().confirm(PROJECT_ID, frozen));
+        frozen.setProposalConfirmationIds(Map.of(FLOOR_ID, "PROP-T"));
+        service().confirm(PROJECT_ID, frozen);
+        var order = org.mockito.Mockito.inOrder(floorLocks, proposalConfirmations, quotationMapper);
+        order.verify(floorLocks).lockWorkspace(FLOOR_ID);
+        order.verify(proposalConfirmations).latest(FLOOR_ID);
+        order.verify(floorLocks).lockWorkspace(FLOOR_ID);
+        order.verify(proposalConfirmations).latest(FLOOR_ID);
+        order.verify(quotationMapper).insert(org.mockito.ArgumentMatchers.argThat((OfficeQuotation q) -> q.getProposalConfirmationsJson().contains("PROP-T")));
+    }
+    @Test void floorLocksHaveStableOrderForMultiFloorQuotation() {
+        stubScenario(true);
+        var z = new OfficeDesignFloor(); z.setFloorId("Z");
+        var a = new OfficeDesignFloor(); a.setFloorId("A");
+        when(floorMapper.selectList(any())).thenReturn(List.of(z, a));
+        // Missing source rows can fail later; all floor locks must already be held in the same order.
+        try { service().confirm(PROJECT_ID, request("COEFFICIENT", "1.25", "0", "0", List.of(confirmLine("V-DESK", 2, "300")))); }
+        catch (BusinessException expected) { }
+        var order = org.mockito.Mockito.inOrder(floorLocks);
+        order.verify(floorLocks).lockWorkspace("A");
+        order.verify(floorLocks).lockWorkspace("Z");
+    }
+
 }

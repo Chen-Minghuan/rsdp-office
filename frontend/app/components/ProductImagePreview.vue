@@ -6,14 +6,16 @@ const props = withDefaults(defineProps<{
   src: string | null | undefined
   alt: string
   size?: 'small' | 'large'
+  magnifierSize?: number
   enableLightbox?: boolean
+  showZoomHint?: boolean
   // 悬浮框放在缩略图左侧时，右边缘与缩略图左边缘的距离（用于与父容器对齐）
   leftGap?: number
   // 可选：将小图悬浮预览限制在指定容器内；未传时使用整个视口
   previewBoundarySelector?: string
   // 正常尺寸的完整卡片放不下时，不再缩小文字，改为点击打开视口级预览
   clickFallback?: boolean
-}>(), { size: 'large', leftGap: 16, previewBoundarySelector: undefined, clickFallback: false })
+}>(), { size: 'large', magnifierSize: 210, leftGap: 16, previewBoundarySelector: undefined, clickFallback: false })
 
 // Stored product image URLs may be absolute and tied to another entry point.
 const normalizedSrc = computed(() => props.src ? sameOriginAssetUrl(props.src) : props.src)
@@ -45,7 +47,7 @@ const displayedSize = ref({ width: 0, height: 0 })
 const imagePoint = ref({ x: 0, y: 0 })
 const pointer = ref({ x: 0, y: 0 })
 const lightboxOpen = ref(false)
-const lensSize = 210
+const canOpenLightbox = computed(() => props.clickFallback || (props.enableLightbox && !!props.src && imageLoaded.value))
 const zoom = 2.5
 
 watch(() => props.src, () => {
@@ -147,20 +149,24 @@ function showPreview(event: PointerEvent) {
 }
 
 const lensStyle = computed(() => {
-  const viewportWidth = typeof window === 'undefined' ? 1200 : window.innerWidth
-  const viewportHeight = typeof window === 'undefined' ? 800 : window.innerHeight
-  const left = pointer.value.x + 18 + lensSize <= viewportWidth
-    ? pointer.value.x + 18
-    : Math.max(8, pointer.value.x - 18 - lensSize)
-  const top = Math.max(8, Math.min(pointer.value.y - lensSize / 2, viewportHeight - lensSize - 8))
-  return { left: `${left}px`, top: `${top}px`, width: `${lensSize}px`, height: `${lensSize}px` }
+  const { x, y } = pointer.value
+  const viewportWidth = document.documentElement.clientWidth
+  const viewportHeight = document.documentElement.clientHeight
+  const margin = 8
+  const pointerGap = 18
+  const size = Math.max(0, Math.min(props.magnifierSize, viewportWidth - 2 * margin, viewportHeight - 2 * margin))
+  const maxLeft = viewportWidth - size - margin
+  const rightOfPointer = x + pointerGap
+  const left = rightOfPointer <= maxLeft ? rightOfPointer : Math.max(margin, x - pointerGap - size)
+  const top = Math.max(margin, Math.min(y - size / 2, viewportHeight - size - margin))
+  return { left: `${left}px`, top: `${top}px`, width: `${size}px`, height: `${size}px` }
 })
 
 const enlargedStyle = computed(() => ({
   width: `${displayedSize.value.width * zoom}px`,
   height: `${displayedSize.value.height * zoom}px`,
-  left: `${lensSize / 2 - imagePoint.value.x * zoom}px`,
-  top: `${lensSize / 2 - imagePoint.value.y * zoom}px`,
+  left: `calc(50% - ${imagePoint.value.x * zoom}px)`,
+  top: `calc(50% - ${imagePoint.value.y * zoom}px)`,
 }))
 
 </script>
@@ -169,12 +175,12 @@ const enlargedStyle = computed(() => ({
   <div
     ref="stage"
     data-testid="product-image-trigger"
-    class="relative grid h-full w-full place-items-center overflow-hidden bg-white"
+    class="relative grid h-full w-full place-items-center overflow-hidden bg-white focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
     :class="[(enableLightbox || clickFallback) && src && imageLoaded ? 'cursor-zoom-in' : '', hovering && size === 'small' && hasPreviewSide ? 'pip-soft-hover' : '']"
-    :role="clickFallback ? 'button' : undefined"
-    :tabindex="clickFallback ? 0 : undefined"
-    :aria-label="clickFallback ? `${alt}，点击查看完整预览` : undefined"
-    :aria-haspopup="clickFallback ? 'dialog' : undefined"
+    :role="canOpenLightbox ? 'button' : undefined"
+    :tabindex="canOpenLightbox ? 0 : undefined"
+    :aria-label="clickFallback ? `${alt}，点击查看完整预览` : canOpenLightbox ? `放大${alt}` : undefined"
+    :aria-haspopup="canOpenLightbox ? 'dialog' : undefined"
     :data-preview-mode="clickPreviewRequired ? 'click' : 'hover'"
     @pointerenter="showPreview"
     @pointermove="showPreview"
@@ -186,6 +192,10 @@ const enlargedStyle = computed(() => ({
     <img v-if="src" :src="normalizedSrc" :alt="alt" class="absolute inset-0 h-full w-full object-center object-contain" :loading="size === 'small' ? 'lazy' : 'eager'" @load="onImageLoad" @error="imageLoaded = false; hovering = false">
     <div v-else class="flex flex-col items-center gap-2 text-muted"><AppIcon name="cube" :size="size === 'small' ? '5' : '10'" /><span v-if="size === 'large'" class="text-xs">暂无商品图片</span></div>
     <span v-if="clickFallback && clickPreviewRequired && src && imageLoaded" class="pip-click-cue">点击查看</span>
+    <span v-if="showZoomHint && canOpenLightbox" aria-hidden="true"
+      class="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1.5 border border-line bg-white px-2 py-1.5 text-xs font-medium text-muted sm:right-3 sm:bottom-3">
+      <AppIcon name="search" size="3.5" />放大图片
+    </span>
   </div>
   <Teleport to="body">
     <div v-if="hasPreviewSide" class="pip-side-measure" aria-hidden="true"><div ref="sideRef"><slot name="preview-side" /></div></div>
@@ -196,7 +206,7 @@ const enlargedStyle = computed(() => ({
       </div>
       <div v-else class="pip-scaled-content grid place-items-center p-3"><img :src="normalizedSrc" alt="" class="block h-full w-full object-contain"></div>
     </div>
-    <div v-if="hovering && src && size === 'large'" class="pointer-events-none fixed z-[100] overflow-hidden rounded-full border-[3px] border-white bg-white shadow-[0_12px_38px_rgba(35,29,24,0.24)]" :style="lensStyle" aria-hidden="true">
+    <div v-if="hovering && src && size === 'large'" data-testid="product-image-magnifier" class="pointer-events-none fixed z-[100] overflow-hidden rounded-full border-[3px] border-white bg-white shadow-[0_12px_38px_rgba(35,29,24,0.24)]" :style="lensStyle" aria-hidden="true">
       <img :src="normalizedSrc" alt="" class="absolute max-w-none" :style="enlargedStyle">
     </div>
     <div v-if="lightboxOpen && src" class="fixed inset-0 z-[120] flex items-center justify-center bg-black/75" :class="hasPreviewSide ? 'p-3 sm:p-6' : 'p-4 sm:p-8'" role="dialog" aria-modal="true" :aria-label="`${alt}完整预览`" @click.self="closeLightbox" @keydown="onKeydown">

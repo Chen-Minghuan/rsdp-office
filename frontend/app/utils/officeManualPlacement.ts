@@ -6,10 +6,10 @@ import { furnitureById } from '~/utils/manualFurniture'
 import { uid } from '~/utils/helpers'
 import { zoneLayoutExclusions } from './spatial/obstacles'
 import { allowedPlacementAreas, ringWithinPlacementAreas } from './spatial/layoutRegions'
-import { rectOverlapsBlocker, rotatedFurnitureFootprint as officeFurnitureFootprint } from './layoutConstraints'
+import { rotatedFurnitureFootprint as officeFurnitureFootprint } from './layoutConstraints'
 import { furnitureIntersects } from './meetingFurnitureCollision'
 import { RACETRACK_TABLE } from './meetingRingTable'
-import { furnitureFootprintRects } from './furnitureFootprint'
+import { furnitureFootprintRings, furnitureOverlapsBlocker, hasObliqueRotation, rectRing } from './furnitureFootprint'
 
 export const OFFICE_MODULE_DRAG_TYPE = 'application/x-rsdp-office-module'
 
@@ -23,6 +23,10 @@ export interface OfficeFurniturePlacement {
 }
 
 export { rotatedFurnitureFootprint as officeFurnitureFootprint } from './layoutConstraints'
+
+export function layoutFurnitureName(item: FurnitureObject) {
+  return item.label?.trim() || item.moduleSnapshot?.name || furnitureById.get(item.furnitureTemplateId || '')?.name || '家具'
+}
 
 export function manualOfficeFurniture(draft: OfficeFurniturePlacement, xMm: number, yMm: number): FurnitureObject {
   return {
@@ -40,22 +44,27 @@ export function officePlacementHardProblem(zone: ZoneObject, candidate: Furnitur
   if (![candidate.x, candidate.y, candidate.w, candidate.h, candidate.rotation, spacing.wallMm, spacing.gapMm].every(Number.isFinite)
     || candidate.w < 10 || candidate.h < 10 || spacing.wallMm < 0 || spacing.gapMm < 0) return '家具尺寸或间距无效'
   if ((candidate.moduleSnapshot?.glyphTemplateId || candidate.furnitureTemplateId) === RACETRACK_TABLE && candidate.w <= candidate.h) return '跑道形环桌的宽度必须大于进深'
+  const room = zone.polygon || []
   const footprint = officeFurnitureFootprint(candidate)
-  if (!layoutRectInsideRing(footprint, zone.polygon || [])) return '此位置超出空间边界'
-  // GEOM-016：有启用布置区时，家具占地必须完整落在启用区并集 ∩ 空间内（多边形，非包围盒）。
+  const oblique = hasObliqueRotation(candidate)
+  const rings = oblique ? furnitureFootprintRings(candidate) : [rectRing(footprint)]
+  if (room.length < 3) return '此位置超出空间边界'
+  const insideRoom = oblique
+    ? rings.every(ring => ringWithinPlacementAreas([{ outer: room, holes: [] }], ring))
+    : layoutRectInsideRing(footprint, room)
+  if (!insideRoom) return '此位置超出空间边界'
   const areas = allowedPlacementAreas(zone)
-  if (areas !== null) {
-    if (!areas.length) return '启用的布置区与空间没有可排布交集'
-    const ring: Array<[number, number]> = [[footprint.x, footprint.y], [footprint.x + footprint.w, footprint.y], [footprint.x + footprint.w, footprint.y + footprint.h], [footprint.x, footprint.y + footprint.h]]
-    if (!ringWithinPlacementAreas(areas, ring)) return '此位置超出已启用的家具布置区'
-  }
+  if (areas !== null && !areas.length) return '启用的布置区与空间没有可排布交集'
+  if (!rings.every(ring => ringWithinPlacementAreas(areas, ring))) return '此位置超出已启用的家具布置区'
   // L 型桌按主台面 + 侧翼两块判定，内角可放椅子或相邻家具。
   for (const item of existing) {
-    if (item.zoneId !== zone.id) continue
-    if (furnitureIntersects(candidate, item, spacing.gapMm)) return '此位置与已有家具重叠或间距不足'
+    if (item.zoneId !== zone.id || !furnitureIntersects(candidate, item, spacing.gapMm)) continue
+    const names = `「${layoutFurnitureName(candidate)}」与「${layoutFurnitureName(item)}」`
+    if (spacing.gapMm === 0 || furnitureIntersects(candidate, item)) return names + '的占地重叠'
+    return `${names}的间距不足 ${spacing.gapMm} mm`
   }
   for (const area of zoneLayoutExclusions(zone)) {
-    if (furnitureFootprintRects(candidate).some(rect => rectOverlapsBlocker(rect, area))) return '此位置占用了入口或禁放区'
+    if (furnitureOverlapsBlocker(candidate, area)) return '此位置占用了入口或禁放区'
   }
   return null
 }

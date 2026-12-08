@@ -6,10 +6,12 @@ import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { confirmedLayoutProblem, defaultLayoutPreferences } from '~/utils/layoutPlanning'
 import { mixedPlacementProblem, planMixedLayout, referenceLayoutSnapshot, MIXED_LAYOUT_CATEGORIES, MIXED_CATEGORY_IDS } from '~/utils/mixedLayout'
 import { AREA_PER_SEAT_HINT_M2, zoneNetAreaMm2 } from '~/utils/layoutWarnings'
+import { cloneReferenceEditing } from '~/utils/layoutReference'
 
 const props = defineProps<{ categoryIds: string[]; currentPreview?: LayoutPreview | null }>()
 const emit = defineEmits<{ preview: [value: LayoutPreview | null] }>()
 const store = useOfficeStore()
+const guard = useRecognitionGuard()
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
 const preferences = reactive(defaultLayoutPreferences())
 const spacing = reactive<OfficeLayoutSpacing>({ ...OFFICE_LAYOUT_SPACING })
@@ -20,6 +22,19 @@ const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEd
 const reference = ref<LayoutReference | null>(null)
 const referenceMessage = ref('')
 const plan = computed(() => store.floorPlan)
+const referenceTasks = useLayoutReferenceStore()
+referenceTasks.ensureHydrated()
+const referenceTask = computed(() => zone.value && plan.value
+  ? referenceTasks.taskFor(zone.value.id, plan.value.analysisId, plan.value.analysisRevision || 1)
+  : null)
+// 跨页面保留的识别任务：进行中、结果未展示、或结果已展示但未应用（记录仍在）时都自动重开参考面板。
+// 任务记录在 store 内原地更新（引用不变），以 updatedAt 为变化信号；不监听 referenceEditing，
+// 因此用户主动隐藏（Escape/切工具）不被打断，仅在任务状态推进或本面板重挂载时重开。显式「返回组合布局」才是放弃。
+watch([() => referenceTask.value?.updatedAt, () => referenceTasks.scopeKey], () => {
+  const record = referenceTask.value
+  if (!record || record.dismissed || referenceEditing.value) return
+  referenceEditing.value = cloneReferenceEditing(record.editing)
+}, { immediate: true })
 const hasSource = computed(() => !!(plan.value && (plan.value.previewUrl || plan.value.referenceImageUrl || plan.value.imageUrl)
   && (plan.value.previewBounds || plan.value.drawingBounds) && zone.value?.mmPerSourceUnit && zone.value.reviewUnit === 'mm'))
 const categoryLabels = computed(() => props.categoryIds.map(id => MIXED_LAYOUT_CATEGORIES[MIXED_CATEGORY_IDS.indexOf(id)]?.label).filter(Boolean))
@@ -45,11 +60,11 @@ const liveProblem = computed(() => {
   const final = [...store.furnitureForZone(room.id).filter(item => !preview.replaceIds.includes(item.id)), ...preview.furniture]
   return confirmedLayoutProblem(room, final) || mixedPlacementProblem(room, final, selected.spacing)
 })
-watch(() => JSON.stringify([store.workspaceId, zone.value?.id, zone.value?.polygon, zone.value?.mmPerSourceUnit, plan.value?.analysisId, plan.value?.analysisRevision]), () => {
+watch(() => JSON.stringify([store.workspaceId, store.schemeToken, zone.value?.id, zone.value?.polygon, zone.value?.mmPerSourceUnit, plan.value?.analysisId, plan.value?.analysisRevision]), () => {
   referenceEditing.value = null
   reference.value = null
   referenceMessage.value = ''
-})
+}, { flush: 'sync' })
 watch(proposal, () => {
   applicationMessage.value = ''
   previewReady.value = false
@@ -68,7 +83,11 @@ onUnmounted(() => {
 function openReference() {
   if (!zone.value) return
   referenceMessage.value = ''
-  referenceEditing.value = { zoneId: zone.value.id, crop: null, marks: [], selected: null, placement: null }
+  // 有未放弃的识别任务时从快照恢复（进行中、结果未展示、已展示未应用；保留此前编辑），否则全新开始。
+  const record = referenceTask.value
+  referenceEditing.value = record && !record.dismissed
+    ? cloneReferenceEditing(record.editing)
+    : { zoneId: zone.value.id, crop: null, marks: [], selected: null, placement: null }
 }
 function generate() {
   previewReady.value = true
@@ -92,6 +111,7 @@ async function applyReference(value: LayoutReference) {
   }
   reference.value = value
   referenceEditing.value = null
+  referenceTasks.clear(referenceTasks.keyFor(room.id, value.analysisId, value.revision))
   previewReady.value = false
   await nextTick()
   applicationMessage.value = `已应用当前方案，共 ${snapshot.furniture.length} 件参考家具`
@@ -114,8 +134,11 @@ function applicationPreferences(room: ZoneObject, appliedSpacing: OfficeLayoutSp
     channels: JSON.parse(JSON.stringify(room.layoutPreferences?.channels || [])),
   }
 }
-function apply() {
+async function apply() {
   if (!zone.value || !activeProposal.value || activeProposal.value.problem || !previewReady.value) return
+  const zoneId = zone.value.id
+  const proposal = activeProposal.value
+  if (!await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId || activeProposal.value !== proposal || !previewReady.value) return
   const savedPreferences = applicationPreferences(zone.value, activeCandidate.value?.spacing || spacing)
   const snapshot = withPreviewPositions(activeProposal.value)
   if (!snapshot || !store.applyLayoutProposal(zone.value.id, snapshot, savedPreferences)) { applicationMessage.value = '预览已过期或存在越界、重叠、约束冲突，请重新生成或调整'; return }
@@ -129,13 +152,9 @@ function apply() {
     <template v-else>
     <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3">
       <div class="border-b border-line pb-2.5">
-        <h3 class="text-[11px] font-semibold text-[#56614f]">组合方案</h3>
+        <h3 class="text-[12px] font-semibold text-accent-ink">方案二：根据参考图布局</h3>
         <p class="mt-1 text-[10px] leading-relaxed text-muted">{{ categoryLabels.join(' + ') || '请先选择功能模块' }}</p>
         <p class="mt-1 text-[9px] text-muted">选完需求后统一生成候选，不会点击品类就立即出图；办公桌椅跟随目标人数，其他模块默认一套。</p>
-      </div>
-      <div class="border-b border-line py-2">
-        <button type="button" data-testid="mixed-layout-reference" class="w-full border border-line px-2 py-1.5 text-[11px] font-semibold disabled:opacity-50" :disabled="!hasSource" @click="openReference">参考原图摆位</button>
-        <p v-if="!hasSource" class="mt-1 text-[10px] text-muted">需要当前空间有已校准的上传底图</p>
       </div>
       <div class="space-y-2 border-b border-line py-2.5 text-[11px]">
         <div v-if="categoryIds.includes('workstation')" class="space-y-1.5">
@@ -156,6 +175,10 @@ function apply() {
         <label class="flex items-center justify-between gap-2">组合净距 mm<input v-model.number="spacing.aisleMm" type="number" min="0" step="100" class="w-24 rounded-none border border-line px-2 py-1"></label>
         <label class="flex items-center justify-between gap-2" title="生成的功能组与保留家具之间的最小净距">距保留家具 mm<input v-model.number="spacing.gapMm" type="number" min="0" step="100" class="w-24 rounded-none border border-line px-2 py-1"></label>
         <label class="flex items-center justify-between gap-2 text-muted">综合评分排序<input v-model="preferences.scoreMode" type="checkbox" true-value="balanced" false-value="legacy" data-testid="mixed-score-mode" aria-label="综合评分排序"></label>
+        <div class="border-t border-line pt-2">
+          <button type="button" data-testid="mixed-layout-reference" class="w-full border border-line px-2 py-1.5 text-[11px] font-semibold disabled:opacity-50" :disabled="!hasSource" @click="openReference">参考原图摆位</button>
+          <p v-if="!hasSource" class="mt-1 text-[10px] text-muted">需要当前空间有已校准的上传底图</p>
+        </div>
       </div>
       <p v-if="applicationMessage" class="mt-2 text-[10px] text-[#56636e]" role="status">{{ applicationMessage }}</p>
       <div v-if="categoryIds.length" class="py-2.5 text-[11px]" data-testid="mixed-layout-results">

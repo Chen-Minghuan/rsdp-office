@@ -19,6 +19,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /** 校验并重算用户编辑的报价，供导出和确认共用。 */
@@ -40,20 +42,22 @@ class ProjectQuotationDraftBuilder {
         if (request.getLines().size() > MAX_LINES) {
             throw new BusinessException("报价明细不能超过 " + MAX_LINES + " 行，请拆分后再确认");
         }
-        QuotationPricing pricing = QuotationPricing.of(request.getPricingMode(), request.getPricingValue());
-        List<QuotationFeeDto> fees = normalizeFees(request.getFees());
+        QuotationPricing pricing = catalog.pricing(request.getPricingMode(), request.getPricingValue());
+        List<QuotationFeeDto> fees = normalizeFees(request.getFees(), pricing);
         BigDecimal feeTotal = fees.stream().map(QuotationFeeDto::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
 
         Map<String, OfficeDesignFloor> floorsById = floorMapper.selectList(new QueryWrapper<OfficeDesignFloor>()
                 .eq("project_id", project.getProjectId())).stream()
             .collect(Collectors.toMap(OfficeDesignFloor::getFloorId, floor -> floor, (first, second) -> first,
                 LinkedHashMap::new));
-        Map<String, OfficeProductDto> productsById = catalog.loadProducts();
+        Set<String> productIds = request.getLines().stream().filter(Objects::nonNull)
+            .map(ConfirmProjectQuotationRequest.Line::getProductId).filter(StringUtils::hasText).collect(Collectors.toSet());
+        Map<String, QuotationCatalog.ProductPrice> pricesById = catalog.priceProducts(productIds);
 
         BigDecimal goodsTotal = BigDecimal.ZERO;
         List<OfficeQuotationLine> rows = new ArrayList<>();
         for (ConfirmProjectQuotationRequest.Line line : request.getLines()) {
-            OfficeQuotationLine row = buildLine(line, rows.size(), floorsById, productsById, pricing);
+            OfficeQuotationLine row = buildLine(line, rows.size(), floorsById, pricesById, pricing);
             rows.add(row);
             if (row.getUnitPrice() != null) {
                 goodsTotal = goodsTotal.add(QuotationPricing.subtotal(row.getUnitPrice(), row.getQty()));
@@ -67,13 +71,13 @@ class ProjectQuotationDraftBuilder {
         quotation.setStatus("DRAFT");
         quotation.setPricingMode(pricing.mode().name());
         quotation.setPricingValue(pricing.value());
-        quotation.setTotalAmount(QuotationPricing.money(goodsTotal.add(feeTotal)));
+        quotation.setTotalAmount(pricing.roundAmount(goodsTotal.add(feeTotal)));
         return new Draft(quotation, rows, fees);
     }
 
     private OfficeQuotationLine buildLine(ConfirmProjectQuotationRequest.Line line, int lineNo,
                                           Map<String, OfficeDesignFloor> floorsById,
-                                          Map<String, OfficeProductDto> productsById, QuotationPricing pricing) {
+                                          Map<String, QuotationCatalog.ProductPrice> pricesById, QuotationPricing pricing) {
         if (line == null || !StringUtils.hasText(line.getProductId())) {
             throw new BusinessException("报价明细缺少商品");
         }
@@ -86,7 +90,7 @@ class ProjectQuotationDraftBuilder {
             throw new BusinessException("数量不能为负数");
         }
 
-        QuotationCatalog.ProductPrice pricedProduct = catalog.priceProduct(productsById.get(line.getProductId()));
+        QuotationCatalog.ProductPrice pricedProduct = pricesById.get(line.getProductId());
         OfficeQuotationLine row = new OfficeQuotationLine();
         row.setLineNo(lineNo);
         row.setFloorId(floor.getFloorId());
@@ -105,17 +109,23 @@ class ProjectQuotationDraftBuilder {
             row.setImageUrl(product.getImageUrl());
         }
         if (row.getIssue() == null) {
+            var suggested = pricedProduct.suggestedUnitPrice(pricing);
+            var expected = pricedProduct.local() ? line.getExpectedLocalReferencePrice() : line.getExpectedDisplayPrice();
+            if (pricedProduct.requiresPriceVerification() && (expected != null
+                    ? suggested.compareTo(expected) != 0 : line.getUnitPrice() != null)) {
+                throw new BusinessException("商品「" + row.getProductName() + "」报价来源价格需核对，请重新试算");
+            }
             BigDecimal unitPrice = line.getUnitPrice() != null
-                ? line.getUnitPrice() : pricing.unitPrice(pricedProduct.factoryPrice());
+                ? line.getUnitPrice() : suggested;
             if (unitPrice.signum() < 0) {
                 throw new BusinessException("成交单价不能为负数");
             }
-            row.setUnitPrice(QuotationPricing.money(unitPrice));
+            row.setUnitPrice(pricing.roundAmount(unitPrice));
         }
         return row;
     }
 
-    private List<QuotationFeeDto> normalizeFees(List<ConfirmProjectQuotationRequest.Fee> requestFees) {
+    private List<QuotationFeeDto> normalizeFees(List<ConfirmProjectQuotationRequest.Fee> requestFees, QuotationPricing pricing) {
         List<QuotationFeeDto> fees = new ArrayList<>();
         if (requestFees == null) {
             return fees;
@@ -132,7 +142,7 @@ class ProjectQuotationDraftBuilder {
             if (amount.signum() < 0) {
                 throw new BusinessException("费用金额不能为负数");
             }
-            amount = QuotationPricing.money(amount);
+            amount = pricing.roundAmount(amount);
             if (!StringUtils.hasText(name)) {
                 if (amount.signum() == 0) {
                     continue;

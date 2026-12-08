@@ -1,12 +1,13 @@
 import type { SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
-import type { ZoneObject } from '~/types/office'
+import type { OfficeObject, ZoneObject } from '~/types/office'
 import { ringProblem, ringsOverlap, zoneRing } from './review'
 
 /**
  * GEOM-018 设施/点位标注纯函数。
  *
  * 默认排版语义（不得升级为硬阻断）：
- * - POWER_OUTLET / DATA_OUTLET（点位型）：只提示位置，不阻挡家具、不扣面积；
+ * - POWER_OUTLET / DATA_OUTLET（点位型）：与电箱一致的小矩形占地标记（边长限 50–600mm，仅画布标记、
+ *   不代表真实设备规格），提示接线/检修位置，不阻挡家具、不扣面积；旧版单点数据读取时迁移为同尺寸矩形；
  * - SKIRTING（线型，踢脚线）：靠墙安装提醒，不扣减室内面积；
  * - FIRE_FACILITY / ELECTRICAL_BOX（占用型）：占地为标注，操作净空 clearanceMm 必须来自人工标注，
  *   缺省只提示不阻断；需要实际禁放时应另建 NO_PLACEMENT 障碍。
@@ -15,17 +16,56 @@ import { ringProblem, ringsOverlap, zoneRing } from './review'
  */
 
 export function facilityLabel(kind: SpatialFacilityKind): string {
-  return ({ FIRE_FACILITY: '消防设施', ELECTRICAL_BOX: '电箱', SKIRTING: '踢脚线', POWER_OUTLET: '电源点位', DATA_OUTLET: '弱电点位' } as const)[kind]
+  return ({ FIRE_FACILITY: '消防设施', ELECTRICAL_BOX: '电箱', SKIRTING: '踢脚线', POWER_OUTLET: '电源', DATA_OUTLET: '弱电' } as const)[kind]
 }
 
 export function facilityShape(kind: SpatialFacilityKind): SpatialFacility['shape'] {
   if (kind === 'SKIRTING') return 'polyline'
-  if (kind === 'POWER_OUTLET' || kind === 'DATA_OUTLET') return 'point'
   return 'polygon'
 }
 
-/** 点位型标注的默认渲染占地（仅展示用，毫米，不代表实际设备尺寸）。 */
+/** 电源/弱电判定：占地矩形渲染、等比缩放与边长限制只对这两类生效。 */
+export function isOutletKind(kind: SpatialFacilityKind): boolean {
+  return kind === 'POWER_OUTLET' || kind === 'DATA_OUTLET'
+}
+
+/** 矩形实际边长：相邻边向量长度，旋转后的斜矩形同样成立。 */
+function rectEdgeLengthsMm(points: Array<[number, number]>): [number, number] | null {
+  if (points.length !== 4) return null
+  const width = Math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1])
+  const depth = Math.hypot(points[2][0] - points[1][0], points[2][1] - points[1][1])
+  return width > 1e-6 && depth > 1e-6 ? [width, depth] : null
+}
+
+/**
+ * 电源/弱电角点等比缩放：锚定被拖角的对角，宽深同比例变化，两轴钳制在 50–600mm。
+ * 输入/输出均为世界毫米（Y 向上）；非四顶点矩形返回 null。
+ */
+export function scaleOutletRectMm(pointsMm: Array<[number, number]>, vertexIndex: number, targetMm: [number, number]): Array<[number, number]> | null {
+  if (pointsMm.length !== 4 || vertexIndex < 0 || vertexIndex > 3) return null
+  const anchorIndex = (vertexIndex + 2) % 4
+  const anchor = pointsMm[anchorIndex]
+  const start = pointsMm[vertexIndex]
+  // 钳制按锚点引出的两条邻边实际长度（rotateZone 后设施为斜矩形，对角线轴分量会退化，PR #41 评审）。
+  const edgeA = Math.hypot(pointsMm[(anchorIndex + 1) % 4][0] - anchor[0], pointsMm[(anchorIndex + 1) % 4][1] - anchor[1])
+  const edgeB = Math.hypot(pointsMm[(anchorIndex + 3) % 4][0] - anchor[0], pointsMm[(anchorIndex + 3) % 4][1] - anchor[1])
+  if (edgeA < 1e-6 || edgeB < 1e-6) return null
+  const scale = Math.hypot(targetMm[0] - anchor[0], targetMm[1] - anchor[1]) / Math.hypot(start[0] - anchor[0], start[1] - anchor[1])
+  const minScale = FACILITY_POINT_MARKER_MIN_MM / Math.min(edgeA, edgeB)
+  const maxScale = FACILITY_POINT_MARKER_MAX_MM / Math.max(edgeA, edgeB)
+  const clamped = Math.min(Math.max(scale, minScale), maxScale)
+  return pointsMm.map(([x, y]): [number, number] => [anchor[0] + (x - anchor[0]) * clamped, anchor[1] + (y - anchor[1]) * clamped])
+}
+
+/** 电源/弱电占地标记的默认边长（毫米，仅画布标记，不代表实际设备尺寸）；也用于旧单点数据迁移。 */
 export const FACILITY_POINT_MARKER_MM = 150
+/** 电源/弱电占地标记边长允许范围，不代表真实设备规格。 */
+export const FACILITY_POINT_MARKER_MIN_MM = 50
+export const FACILITY_POINT_MARKER_MAX_MM = 600
+
+function validPointMarkerSize(size: SpatialFacility['sizeMm']): boolean {
+  return !!size && [size.widthMm, size.depthMm].every(value => Number.isFinite(value) && value >= FACILITY_POINT_MARKER_MIN_MM && value <= FACILITY_POINT_MARKER_MAX_MM)
+}
 
 export function facilitiesForZone(zone: ZoneObject): SpatialFacility[] {
   return (zone.facilities || []).filter(facility => facility && facility.spaceId === zone.id)
@@ -77,11 +117,17 @@ export function facilityProblem(zone: ZoneObject, facility: SpatialFacility): st
   const points = facilityCanvasPoints(zone, facility)
   if (points.some(point => point.length !== 2 || point.some(value => !Number.isFinite(value)))) return label + '包含无效坐标'
   if (facility.shape === 'point' && points.length !== 1) return label + '需要恰好一个点位'
+  if (facility.shape === 'point' && facility.sizeMm && !validPointMarkerSize(facility.sizeMm)) return `${label}宽度和深度需在 ${FACILITY_POINT_MARKER_MIN_MM}–${FACILITY_POINT_MARKER_MAX_MM} mm 之间`
   if (facility.shape === 'polyline' && points.length < 2) return label + '至少需要两个点'
   if (facility.shape === 'polygon') {
     if (points.length < 3) return label + '至少需要三个顶点'
     const problem = ringProblem(points)
     if (problem) return label + problem
+    if (isOutletKind(facility.kind)) {
+      // 按矩形实际边长校验：rotateZone 后设施随轮廓倾斜，轴对齐包围盒会把 500×500 误判为 707（PR #41 评审）。
+      const edges = rectEdgeLengthsMm(points)
+      if (edges && edges.some(value => value < FACILITY_POINT_MARKER_MIN_MM || value > FACILITY_POINT_MARKER_MAX_MM)) return `${label}占地边长需在 ${FACILITY_POINT_MARKER_MIN_MM}–${FACILITY_POINT_MARKER_MAX_MM} mm 之间`
+    }
   }
   const space = zoneRing(zone)
   if (space.length < 3) return null
@@ -119,7 +165,7 @@ export function facilityLayoutHints(zone: ZoneObject, targets: Array<{ id: strin
     for (const target of targets) {
       if (target.ring.length < 3 || !ringsOverlap(notice, target.ring)) continue
       const name = target.label || target.id
-      if (facility.shape === 'point') {
+      if (facility.shape === 'point' || isOutletKind(facility.kind)) {
         hints.push({ facilityId: facility.facilityId, kind: facility.kind, targetId: target.id, message: `家具「${name}」压住了${label}，接线或检修位置被遮挡，请现场复核` })
       } else {
         const clearance = Number.isFinite(facility.clearanceMm) && facility.clearanceMm! > 0 ? `（含人工标注操作净空 ${Math.round(facility.clearanceMm!)}mm）` : '（未标注操作净空，仅提示）'
@@ -128,6 +174,23 @@ export function facilityLayoutHints(zone: ZoneObject, targets: Array<{ id: strin
     }
   }
   return hints
+}
+
+/**
+ * 画布读取流程迁移（PR #41 评审）：旧版单点电源/弱电 → 同尺寸矩形，迁移逻辑复用 sanitizeFacilities。
+ * 返回标注格式发生转换的空间 id。转换不会改变排版确认条件。
+ */
+export function migrateLegacyPointOutlets(objects: OfficeObject[]): string[] {
+  const migrated: string[] = []
+  for (const object of objects) {
+    if (object.kind !== 'zone' || !object.facilities?.length) continue
+    const hasLegacy = object.facilities.some(facility =>
+      (facility.kind === 'POWER_OUTLET' || facility.kind === 'DATA_OUTLET') && (facility.shape === 'point' || facility.pointsMm?.length === 1))
+    if (!hasLegacy) continue
+    object.facilities = sanitizeFacilities(object.id, object.facilities)
+    migrated.push(object.id)
+  }
+  return migrated
 }
 
 /** 旧画布兼容：原始 JSON → 合法设施数组；缺失按空数组，畸形项跳过。 */
@@ -145,17 +208,26 @@ export function sanitizeFacilities(spaceId: string, raw: unknown): SpatialFacili
       : []
     if (!facilityId || !kind || seen.has(facilityId)) continue
     const shape = facilityShape(kind)
-    if ((shape === 'point' && points.length !== 1) || (shape === 'polyline' && points.length < 2) || (shape === 'polygon' && points.length < 3)) continue
-    seen.add(facilityId)
     const sizeRaw = candidate.sizeMm as { widthMm?: unknown; depthMm?: unknown } | undefined
+    const legacySize = sizeRaw && validPointMarkerSize({ widthMm: sizeRaw.widthMm as number, depthMm: sizeRaw.depthMm as number }) ? { widthMm: sizeRaw.widthMm as number, depthMm: sizeRaw.depthMm as number } : null
+    // 旧版电源/弱电为单点标记：迁移为以点为中心的小矩形占地，沿用当时合法标记尺寸，超范围回退默认。
+    let ring = points
+    if (isOutletKind(kind) && ring.length === 1) {
+      const [cx, cy] = ring[0]
+      const halfW = (legacySize?.widthMm ?? FACILITY_POINT_MARKER_MM) / 2
+      const halfD = (legacySize?.depthMm ?? FACILITY_POINT_MARKER_MM) / 2
+      ring = [[cx - halfW, cy - halfD], [cx + halfW, cy - halfD], [cx + halfW, cy + halfD], [cx - halfW, cy + halfD]]
+    }
+    if ((shape === 'point' && ring.length !== 1) || (shape === 'polyline' && ring.length < 2) || (shape === 'polygon' && ring.length < 3)) continue
+    seen.add(facilityId)
     facilities.push({
       facilityId,
       kind,
       spaceId,
       shape,
-      pointsMm: points,
+      pointsMm: ring,
       name: typeof candidate.name === 'string' && candidate.name ? candidate.name : undefined,
-      sizeMm: sizeRaw && Number.isFinite(sizeRaw.widthMm) && Number.isFinite(sizeRaw.depthMm) ? { widthMm: sizeRaw.widthMm as number, depthMm: sizeRaw.depthMm as number } : undefined,
+      sizeMm: shape === 'point' && legacySize ? legacySize : undefined,
       rotationDeg: Number.isFinite(candidate.rotationDeg) ? candidate.rotationDeg as number : undefined,
       clearanceMm: Number.isFinite(candidate.clearanceMm) && (candidate.clearanceMm as number) > 0 ? candidate.clearanceMm as number : undefined,
       visible: candidate.visible !== false,

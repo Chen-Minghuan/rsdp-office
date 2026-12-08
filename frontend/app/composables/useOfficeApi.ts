@@ -1,8 +1,18 @@
-import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection } from '~/types/moduleRecommendation'
+import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
 import type { LayoutReferenceMark } from '~/types/layoutPlanning'
-import type { OfficeObject, AgentMessage, CartItem, Product, ProjectFile, DesignBrief, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ConfirmQuotationRequest } from '~/types/office'
-import type { CatalogCapabilities, ImportedProduct, ProductDetail } from '~/types/imported-products'
+import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
+import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
+import { FILTER_KEYS } from '~/utils/productFilter'
+import { localProductId } from '~/utils/catalogProductReference'
+import type { FavoriteFolder, ProjectFavoriteState } from '~/types/favorites'
 import type { WorkspaceType } from '~/utils/workspaceType'
+import type { BundleItem, ProductBundle, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeProductTargetPreview, SchemeSlot, SchemeVersion } from '~/types/productScheme'
+import type {
+  LocalProductInput, LocalProductCatalogItem, LocalProductDetail, LocalProductWorkbookPreview,
+  AdminLocalProductImportDetail, LocalProductImportDetail, LocalProductImportRecord,
+  LocalProductCapacity, LocalProductPage, LocalProductShelfItem, LocalProductShelfResult,
+  WorkbookCategoryItem, WorkbookFieldColumns, WorkbookMappingSelection, WorkbookMaterialSuggestion,
+} from '~/types/local-products'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8082'
 
@@ -16,11 +26,18 @@ interface CanvasDto {
   canvasId: number
   projectId: string
   revision: number
+  schemeToken?: string | null
   mode: 'overview' | 'design'
   designZoneId: string | null
   objects: OfficeObject[]
   files: ProjectFile[]
   blank: boolean
+}
+
+type CartDto = Omit<CartItem, 'id'> & { lineId: string }
+
+function cartItem({ lineId, ...row }: CartDto): CartItem {
+  return { id: lineId, ...row }
 }
 
 interface SpaceReviewConfirmItem {
@@ -37,6 +54,7 @@ interface AdminUserItem {
   username: string
   displayName: string
   role: string
+  workspaceId?: string | null
   status: string
   lastLoginAt: string | null
   createdAt: string | null
@@ -50,6 +68,7 @@ interface WorkspaceItem {
   ownerUsername: string
   ownerDisplayName: string
   ownerStatus: string
+  dealerSlotNo?: number
   userCount: number
   projectCount: number
   createdAt: string | null
@@ -62,6 +81,7 @@ interface WorkspaceUserItem {
   role: string
   source: string | null
   status: string
+  productEntryEnabled: boolean
   createdAt: string | null
 }
 
@@ -91,31 +111,44 @@ interface ProductDto {
   widthMm?: number
   depthMm?: number
   heightMm?: number
+  colorPrimaryName?: string
 }
 
 function apiUrl(path: string) {
   return `${API_BASE}${path}`
 }
 
-async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number): Promise<T> {
   const res = await $fetch<ApiResponse<T>>(apiUrl(path), {
     method: method as any,
     body: body as any,
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...headers },
+    timeout,
+    retry: timeout === undefined ? undefined : 0,
+    headers: body instanceof FormData ? headers : { 'Content-Type': 'application/json', ...headers },
+  }).catch((failure) => {
+    if (failure?.cause?.name === 'TimeoutError' || failure?.name === 'TimeoutError') {
+      throw new Error('服务响应超时，请重试')
+    }
+    throw failure
   })
   if (res.code !== 200) {
-    throw new Error(res.message || '请求失败')
+    throw Object.assign(new Error(res.message || '请求失败'), { code: res.code })
   }
   return res.data
 }
 
 export function useOfficeApi() {
+  const favoriteCountVersion = useState('favorite-count-version', () => 0)
   const selectedProjectId = () => useWorkspaceStore().currentFloorId || ''
   const requireProjectId = () => {
     const projectId = selectedProjectId()
     if (!projectId) throw new Error('请先创建或选择项目与楼层')
     return projectId
+  }
+  function schemeTokenFor(floorId: string) {
+    const store = useOfficeStore()
+    return store.workspaceId === floorId ? store.schemeToken : null
   }
 
   async function recognizeLayoutReference(image: Blob, analysisId: string, revision: number) {
@@ -136,7 +169,7 @@ export function useOfficeApi() {
     })
   }
 
-  async function loadCanvas(): Promise<{ objects: OfficeObject[]; files: ProjectFile[]; mode: 'overview' | 'design'; designZoneId: string | null; revision: number; blank: boolean } | null> {
+  async function loadCanvas() {
     const dto = await request<CanvasDto | null>('GET', `/api/v1/office/projects/${requireProjectId()}/canvas`)
     if (!dto) return null
     return {
@@ -145,6 +178,7 @@ export function useOfficeApi() {
       mode: dto.mode || 'overview',
       designZoneId: dto.designZoneId || null,
       revision: dto.revision || 1,
+      schemeToken: dto.schemeToken ?? null,
       blank: dto.blank || false,
     }
   }
@@ -155,20 +189,73 @@ export function useOfficeApi() {
     mode: 'overview' | 'design'
     designZoneId: string | null
     revision: number
+    schemeToken?: string | null
     blank: boolean
   }, workspaceId?: string): Promise<CanvasDto | null> {
     // 调用方可能传入空字符串（尚未选择项目/楼层），此时回退到当前楼层；
     // 仍然为空则抛出明确提示，避免拼出 /projects//canvas 这类 404 地址。
     const targetProjectId = workspaceId || requireProjectId()
+    const token = payload.schemeToken !== undefined ? payload.schemeToken : schemeTokenFor(targetProjectId)
     return await request<CanvasDto>('PUT', `/api/v1/office/projects/${encodeURIComponent(targetProjectId)}/canvas`, {
       projectId: targetProjectId,
       revision: payload.revision,
+      ...(token ? { schemeToken: token } : {}),
       mode: payload.mode,
       designZoneId: payload.designZoneId,
       objects: payload.objects,
       files: payload.files,
       blank: payload.blank,
-    })
+    }, undefined, 15_000)
+  }
+
+  const schemePath = (floorId: string) => `/api/v1/office/floors/${encodeURIComponent(floorId)}/room-scheme`
+  const confirmationPath = (floorId: string) => `/api/v1/office/floors/${encodeURIComponent(floorId)}/proposal-confirmation`
+  const bundlesPath = '/api/v1/office/product-bundles'
+
+  function loadRoomScheme(floorId: string, zoneId: string) {
+    return request<RoomSchemeState>('GET', `${schemePath(floorId)}?zoneId=${encodeURIComponent(zoneId)}`)
+  }
+
+  async function changeRoomScheme(floorId: string, action: 'activate' | 'clear-selection' | 'apply-products',
+    payload: SchemeVersion & { zoneId: string; targetSlot?: SchemeSlot; automatic?: boolean; items?: BundleItem[] }): Promise<RoomSchemeResult> {
+    const result = await request<{ canvas: CanvasDto; cart: CartDto[]; scheme: RoomSchemeState | null }>('POST', `${schemePath(floorId)}/${action}`, payload)
+    return { ...result, canvas: { ...result.canvas, schemeToken: result.canvas.schemeToken ?? null }, cart: result.cart.map(cartItem) }
+  }
+
+  function previewRoomProducts(floorId: string, payload: SchemeVersion & { zoneId: string; automatic: false; items: BundleItem[] }) {
+    return request<RoomProductPreview>('POST', `${schemePath(floorId)}/preview-products`, payload)
+  }
+
+  function previewProductTargets(floorId: string, payload: SchemeVersion & { zoneId: string; rspuId: string; variantId: string; targetIds?: string[] }) {
+    return request<SchemeProductTargetPreview>('POST', `${schemePath(floorId)}/preview-targets`, payload)
+  }
+
+  function loadRoomSchemeSlots(floorId: string, zoneId: string) {
+    return request<RoomSchemeSlots>('GET', `${schemePath(floorId)}/slots?zoneId=${encodeURIComponent(zoneId)}`)
+  }
+
+  function changeRoomSchemeChoice(floorId: string, action: 'confirm-choice' | 'cancel-choice', payload: SchemeVersion & { zoneId: string; targetSlot: SchemeSlot }) {
+    return request<RoomSchemeState>('POST', `${schemePath(floorId)}/${action}`, payload)
+  }
+
+  function loadProposalConfirmation(floorId: string) {
+    return request<ProposalConfirmation | null>('GET', confirmationPath(floorId))
+  }
+
+  function confirmProposal(floorId: string, version: SchemeVersion) {
+    return request<ProposalConfirmation>('POST', confirmationPath(floorId), { canvasRevision: version.revision, schemeToken: version.schemeToken })
+  }
+
+  function loadProductBundles() {
+    return request<ProductBundle[]>('GET', bundlesPath)
+  }
+
+  function saveProductBundle(bundleId: string, payload: { name: string; revision: number; items: BundleItem[] }) {
+    return request<ProductBundle>('PUT', `${bundlesPath}/${encodeURIComponent(bundleId)}`, payload)
+  }
+
+  function deleteProductBundle(bundleId: string, revision: number) {
+    return request<void>('DELETE', `${bundlesPath}/${encodeURIComponent(bundleId)}?revision=${revision}`)
   }
 
   /** 设计复核确认（SPACE_REVIEW）：服务端基于当前画布签发凭据，baseCanvasRevision 必须等于服务端当前修订。 */
@@ -189,53 +276,50 @@ export function useOfficeApi() {
   }
 
   async function loadCart(): Promise<CartItem[]> {
-    const list = await request<Array<{ lineId: string; projectId: string; zoneId: string | null; zoneName: string; productId: string; qty: number }>>('GET', `/api/v1/office/projects/${requireProjectId()}/cart`)
-    return list.map(c => ({ id: c.lineId, projectId: c.projectId, zoneId: c.zoneId, zoneName: c.zoneName, productId: c.productId, qty: c.qty }))
+    const list = await request<CartDto[]>('GET', `/api/v1/office/projects/${requireProjectId()}/cart`)
+    return list.map(cartItem)
   }
 
-  async function addCartItem(item: CartItem, workspaceId?: string): Promise<CartItem> {
+  function cartHeaders(floorId: string, schemeToken?: string | null): Record<string, string> {
+    const token = schemeToken === undefined ? schemeTokenFor(floorId) : schemeToken
+    return token ? { 'X-Office-Scheme': token } : {}
+  }
+
+  async function addCartItem(item: CartItem, workspaceId?: string, schemeToken?: string | null): Promise<CartItem> {
     const targetFloorId = workspaceId || requireProjectId()
-    const c = await request<{ lineId: string; projectId: string; zoneId: string | null; zoneName: string; productId: string; qty: number }>('POST', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart`, {
+    const c = await request<CartDto>('POST', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart`, {
       lineId: item.id,
       projectId: item.projectId,
       zoneId: item.zoneId,
       zoneName: item.zoneName,
       productId: item.productId,
       qty: item.qty,
-    })
-    return { id: c.lineId, projectId: c.projectId, zoneId: c.zoneId, zoneName: c.zoneName, productId: c.productId, qty: c.qty }
+    }, cartHeaders(targetFloorId, schemeToken))
+    return cartItem(c)
   }
 
-  async function updateCartItemQty(lineId: string, qty: number, workspaceId?: string): Promise<CartItem | null> {
+  async function updateCartItemQty(lineId: string, qty: number, workspaceId?: string, schemeToken?: string | null): Promise<CartItem | null> {
     const targetFloorId = workspaceId || requireProjectId()
-    const c = await request<{ lineId: string; projectId: string; zoneId: string | null; zoneName: string; productId: string; qty: number } | null>('PUT', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart/${lineId}?qty=${qty}`, {})
-    if (!c) return null
-    return { id: c.lineId, projectId: c.projectId, zoneId: c.zoneId, zoneName: c.zoneName, productId: c.productId, qty: c.qty }
+    const c = await request<CartDto | null>('PUT', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart/${encodeURIComponent(lineId)}?qty=${qty}`, {}, cartHeaders(targetFloorId, schemeToken))
+    return c ? cartItem(c) : null
   }
 
-  async function deleteCartItem(lineId: string, workspaceId?: string): Promise<void> {
+  async function deleteCartItem(lineId: string, workspaceId?: string, schemeToken?: string | null): Promise<void> {
     const targetFloorId = workspaceId || requireProjectId()
-    await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart/${lineId}`)
+    await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart/${encodeURIComponent(lineId)}`, undefined, cartHeaders(targetFloorId, schemeToken))
   }
 
   async function clearCart(workspaceId?: string): Promise<void> {
     const targetFloorId = workspaceId || requireProjectId()
-    await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart`)
-  }
-
-  async function loadMessages(): Promise<AgentMessage[]> {
-    return await request<AgentMessage[]>('GET', `/api/v1/office/projects/${requireProjectId()}/agent-messages`)
-  }
-
-  async function sendMessage(content: string): Promise<AgentMessage> {
-    return await request<AgentMessage>('POST', `/api/v1/office/projects/${requireProjectId()}/agent-messages`, { role: 'user', content })
+    await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart`, undefined, cartHeaders(targetFloorId))
   }
 
   async function loadProducts(): Promise<Product[]> {
-    const list = await request<ProductDto[]>('GET', '/api/v1/office/products')
+    const list = await request<ProductDto[]>('GET', '/api/v1/office/products', undefined, undefined, 15_000)
     return list.filter(p => p.widthCm != null && p.widthCm > 0 && p.depthCm != null && p.depthCm > 0
-      && p.price > 0).map((p) => ({
+      && (p.price > 0 || localProductId(p.rspuId || ''))).map((p) => ({
       id: p.id, rspuId: p.rspuId, variantId: p.variantId, widthMm: p.widthMm, depthMm: p.depthMm, heightMm: p.heightMm,
+      colorPrimaryName: p.colorPrimaryName,
       name: p.name,
       desc: p.desc || '',
       variant: p.variant || '',
@@ -248,23 +332,43 @@ export function useOfficeApi() {
     }))
   }
 
-  async function recommendModule(requestBody: ModuleRecommendationRequest): Promise<ModuleRecommendation> {
-    return await request('POST', `/api/v1/office/projects/${requireProjectId()}/module-recommendations`, requestBody)
+  async function recommendModule(requestBody: ModuleRecommendationRequest, floorId?: string): Promise<ModuleRecommendation> {
+    const targetFloorId = floorId || requireProjectId()
+    return await request('POST', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/module-recommendations`, requestBody, undefined, 15_000)
   }
 
-  async function selectModuleProduct(requestBody: ModuleRecommendationRequest): Promise<ModuleProductSelection> {
-    return await request('POST', `/api/v1/office/projects/${requireProjectId()}/module-products`, requestBody)
+  function recommendModuleStyles(floorId: string, input: ModuleStyleRecommendationRequest, image?: File) {
+    const form = new FormData()
+    form.set('request', new Blob([JSON.stringify(input)], { type: 'application/json' }))
+    if (image) form.set('image', image)
+    return request<ModuleRecommendation>('POST', `/api/v1/office/projects/${encodeURIComponent(floorId)}/module-recommendations/style`, form, undefined, 45_000)
   }
 
-  async function checkProposalCatalog(): Promise<void> {
-    return await request<void>('POST', '/api/v1/office/projects/' + encodeURIComponent(requireProjectId()) + '/proposal/catalog-check')
+  function getFloorReferenceImage(floorId: string, url: string) {
+    return $fetch<Blob>(`${API_BASE}/api/v1/office/projects/floors/${encodeURIComponent(floorId)}/reference-image`, {
+      credentials: 'include', query: { url }, responseType: 'blob', timeout: 10_000, retry: 0,
+    })
+  }
+
+  async function selectModuleProduct(requestBody: ModuleRecommendationRequest, context?: { floorId?: string; schemeToken?: string | null }): Promise<ModuleProductSelection> {
+    const floorId = context?.floorId || requireProjectId()
+    // 显式传入发起时的方案 token；未传时保持旧调用方行为。
+    const schemeToken = context && 'schemeToken' in context ? context.schemeToken : schemeTokenFor(floorId)
+    return await request('POST', `/api/v1/office/projects/${encodeURIComponent(floorId)}/module-products`, {
+      ...requestBody, ...(schemeToken ? { schemeToken } : {}),
+    })
   }
 
   async function exportProposal(): Promise<Blob> {
     const res = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${requireProjectId()}/proposal/export`), {
       method: 'POST',
       credentials: 'include',
+      responseType: 'blob',
     })
+    if (res.type.includes('application/json')) {
+      const result = JSON.parse(await res.text()) as ApiResponse<unknown>
+      throw new Error(result.message || '方案导出失败')
+    }
     return res
   }
 
@@ -283,10 +387,21 @@ export function useOfficeApi() {
     return await request<ProjectQuotationRecord>('POST', `/api/v1/office/projects/${projectId}/quotation/confirm`, payload)
   }
 
-  /** 导出当前编辑稿；业务错误可能以 JSON 返回，不能误保存为 Excel。 */
-  async function exportProjectQuotation(projectId: string, payload: ConfirmQuotationRequest): Promise<Blob> {
-    const blob = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${projectId}/quotation/export`), {
-      method: 'POST', body: payload, credentials: 'include', responseType: 'blob',
+  /** 核对草稿是否已与最近一次确认报价完全一致；只读，不落库。 */
+  async function matchProjectQuotation(projectId: string, payload: ConfirmQuotationRequest): Promise<ProjectQuotationMatch> {
+    return await request<ProjectQuotationMatch>(
+      'POST',
+      `/api/v1/office/projects/${projectId}/quotation/confirmed-match`,
+      payload,
+      undefined,
+      15_000,
+    )
+  }
+
+  async function exportQuotation(path: string, draft?: ConfirmQuotationRequest): Promise<Blob> {
+    const blob = await $fetch<Blob>(apiUrl(path), {
+      ...(draft ? { method: 'POST', body: draft } : {}),
+      credentials: 'include', responseType: 'blob',
     })
     if (blob.type.includes('application/json')) {
       const result = JSON.parse(await blob.text()) as ApiResponse<unknown>
@@ -295,9 +410,26 @@ export function useOfficeApi() {
     return blob
   }
 
+  function exportProjectQuotation(projectId: string, draft: ConfirmQuotationRequest): Promise<Blob> {
+    return exportQuotation(`/api/v1/office/projects/${encodeURIComponent(projectId)}/quotation/export`, draft)
+  }
+
+  function exportConfirmedProjectQuotation(projectId: string, quotationId: string): Promise<Blob> {
+    return exportQuotation(`/api/v1/office/projects/${encodeURIComponent(projectId)}/quotation/${encodeURIComponent(quotationId)}/export`)
+  }
+
+  function exportLatestProjectQuotation(projectId: string): Promise<Blob> {
+    return exportQuotation(`/api/v1/office/projects/${encodeURIComponent(projectId)}/quotation/latest/export`)
+  }
+
   /** 最近一次确认的报价单；没有确认记录时返回 null。 */
   async function latestProjectQuotation(projectId: string): Promise<ProjectQuotationRecord | null> {
     return await request<ProjectQuotationRecord | null>('GET', `/api/v1/office/projects/${projectId}/quotation/latest`)
+  }
+
+  /** 最近一条报价记录（任意状态）的状态与时间；没有报价记录时返回 null。 */
+  async function latestProjectQuotationRecord(projectId: string): Promise<ProjectQuotationLatest | null> {
+    return await request<ProjectQuotationLatest | null>('GET', `/api/v1/office/projects/${projectId}/quotation/latest-record`)
   }
 
   async function catalogImportHistory<T>(): Promise<T> {
@@ -312,15 +444,100 @@ export function useOfficeApi() {
     return await request<ImportedProduct[]>('GET', managed ? '/api/v1/products?managed=true' : '/api/v1/products')
   }
 
+  async function loadImportedProductPage(options: { page: number; size: number; search: string; status: string; managed: boolean; filters?: CatalogProductFilters; refresh?: boolean }): Promise<CatalogProductPage> {
+    const query = new URLSearchParams({ page: String(options.page), size: String(options.size) })
+    if (options.search) query.set('search', options.search)
+    if (options.status) query.set('status', options.status)
+    if (options.managed) query.set('managed', 'true')
+    if (options.refresh) query.set('refresh', 'true')
+    if (options.filters) {
+      for (const key of FILTER_KEYS) {
+        for (const value of options.filters[key]) query.append(key, String(value))
+      }
+    }
+    return await request<CatalogProductPage>('GET', `/api/v1/products/page?${query}`)
+  }
+
   async function loadCatalogCapabilities(): Promise<CatalogCapabilities> {
     return await request('GET', '/api/v1/products/capabilities')
   }
 
+  function browseProductCatalog(options: { page: number, size: number, search: string, category: string, color: string, searchId?: string, filters?: CatalogProductFilters }) {
+    const { page, size, filters, ...quickFilters } = options
+    const query = new URLSearchParams({ page: String(page), size: String(size) })
+    for (const [name, value] of Object.entries(quickFilters)) {
+      if (value) query.set(name, value)
+    }
+    if (filters) for (const key of FILTER_KEYS) for (const value of filters[key]) query.append(key, String(value))
+    return request<CatalogBrowsePage>('GET', `/api/v1/products/browse?${query}`)
+  }
 
+  function startCatalogSmartSearch(source: string | File, scope: 'shared' | 'local' = 'shared') {
+    const form = new FormData()
+    form.set('scope', scope)
+    if (typeof source === 'string') form.set('description', source)
+    else form.set('image', source)
+    return request<{ searchId: string, keywordOnly: boolean }>('POST', '/api/v1/products/browse/search', form, undefined, 35_000)
+  }
 
+  function browseProductFacets(options?: { search?: string }) {
+    const query = new URLSearchParams()
+    if (options?.search) query.set('search', options.search)
+    return request<CatalogBrowseFacets>('GET', `/api/v1/products/browse/facets?${query}`)
+  }
 
+  function browseProductSuggestions(options: { search: string, category?: string, color?: string, limit?: number }) {
+    const query = new URLSearchParams()
+    if (options.search.trim()) query.set('search', options.search.trim())
+    if (options.category) query.set('category', options.category)
+    if (options.color) query.set('color', options.color)
+    query.set('limit', String(options.limit ?? 8))
+    return request<string[]>('GET', `/api/v1/products/browse/suggestions?${query}`)
+  }
 
+  async function loadFavoriteFolders(rspuId?: string): Promise<FavoriteFolder[]> {
+    const query = rspuId ? `?rspuId=${encodeURIComponent(rspuId)}` : ''
+    return await request<FavoriteFolder[]>('GET', `/api/v1/office/favorites/folders${query}`)
+  }
 
+  async function createFavoriteFolder(name: string): Promise<FavoriteFolder> {
+    return await request<FavoriteFolder>('POST', '/api/v1/office/favorites/folders', { name })
+  }
+
+  async function saveProductFavoriteFolders(rspuId: string, folderIds: string[]): Promise<void> {
+    await request<void>('PUT', `/api/v1/office/favorites/products/${encodeURIComponent(rspuId)}`, { folderIds })
+    favoriteCountVersion.value++
+  }
+
+  async function deleteFavoriteFolder(folderId: string): Promise<void> {
+    await request<void>('DELETE', `/api/v1/office/favorites/folders/${encodeURIComponent(folderId)}`)
+    favoriteCountVersion.value++
+  }
+
+  async function loadFavoriteProductIds(): Promise<string[]> {
+    return await request<string[]>('GET', '/api/v1/office/favorites/product-ids')
+  }
+
+  async function loadFavoriteItems(folderId?: string): Promise<ImportedProduct[]> {
+    const query = folderId ? `?folderId=${encodeURIComponent(folderId)}` : ''
+    return await request<ImportedProduct[]>('GET', `/api/v1/office/favorites/items${query}`)
+  }
+
+  async function loadProjectFavoriteItems(projectId: string): Promise<ImportedProduct[]> {
+    return await request<ImportedProduct[]>('GET', `/api/v1/office/projects/${encodeURIComponent(projectId)}/favorites/items`)
+  }
+
+  async function loadProjectFavoriteProductIds(projectId: string): Promise<string[]> {
+    return await request<string[]>('GET', `/api/v1/office/projects/${encodeURIComponent(projectId)}/favorites/product-ids`)
+  }
+
+  async function loadProjectFavorite(projectId: string, rspuId: string): Promise<ProjectFavoriteState> {
+    return await request<ProjectFavoriteState>('GET', `/api/v1/office/projects/${encodeURIComponent(projectId)}/favorites/${encodeURIComponent(rspuId)}`)
+  }
+
+  async function saveProjectFavorite(projectId: string, rspuId: string, selected: boolean): Promise<ProjectFavoriteState> {
+    return await request<ProjectFavoriteState>('PUT', `/api/v1/office/projects/${encodeURIComponent(projectId)}/favorites/${encodeURIComponent(rspuId)}`, { selected })
+  }
 
   async function parseCad(file: File): Promise<unknown> {
     const formData = new FormData()
@@ -353,10 +570,6 @@ export function useOfficeApi() {
   /** 系统管理员用户管理；服务端逐接口校验 ADMIN，前端入口只是展示层。 */
   async function listAdminUsers(): Promise<AdminUserItem[]> {
     return await request<AdminUserItem[]>('GET', '/api/v1/office/admin/users')
-  }
-
-  async function createAdminUser(payload: { username: string; displayName: string; password: string; role?: string }): Promise<AdminUserItem> {
-    return await request<AdminUserItem>('POST', '/api/v1/office/admin/users', payload)
   }
 
   async function updateAdminUserStatus(userId: string, status: 'active' | 'disabled'): Promise<AdminUserItem> {
@@ -394,6 +607,76 @@ export function useOfficeApi() {
     return await request<WorkspaceUserItem[]>('GET', '/api/v1/office/workspace/users')
   }
 
+  function setWorkspaceProductEntry(userId: string, enabled: boolean) {
+    return request<void>('PUT', `/api/v1/office/workspace/users/${encodeURIComponent(userId)}/product-entry`, { enabled })
+  }
+
+  const localProductsPath = '/api/v1/office/local-products'
+  function listLocalProducts(page: number, search = '', status: 'on' | 'off' = 'on') {
+    const query = new URLSearchParams({ page: String(page) })
+    if (search) query.set('search', search)
+    query.set('status', status)
+    return request<LocalProductPage>('GET', `${localProductsPath}?${query}`)
+  }
+  const getLocalProduct = (id: string) => request<LocalProductDetail>('GET', `${localProductsPath}/${encodeURIComponent(id)}`)
+  const getLocalProductCapacity = () => request<LocalProductCapacity>('GET', `${localProductsPath}/capacity`)
+  function listLocalProductImports(page: number, search = '') {
+    const query = new URLSearchParams({ page: String(page) })
+    if (search) query.set('search', search)
+    return request<{ canWrite: boolean, hasMore: boolean, records: LocalProductImportRecord[] }>(
+      'GET', `${localProductsPath}/imports?${query}`)
+  }
+  const getLocalProductImport = (id: string) =>
+    request<LocalProductImportDetail>('GET', `${localProductsPath}/imports/${encodeURIComponent(id)}`)
+  const adminLocalProductsPath = '/api/v1/office/admin/local-products'
+  function adminProductQuery(workspaceId: string, page = 1, search = '') {
+    return new URLSearchParams({ workspaceId, page: String(page), search })
+  }
+  const listAdminLocalProducts = (workspaceId: string, page: number, search: string) =>
+    request<{ products: LocalProductCatalogItem[], hasMore: boolean }>('GET',
+      `${adminLocalProductsPath}?${adminProductQuery(workspaceId, page, search)}`)
+  const listAdminLocalProductImports = (workspaceId: string, page: number, search: string) =>
+    request<{ records: LocalProductImportRecord[], hasMore: boolean }>('GET',
+      `${adminLocalProductsPath}/imports?${adminProductQuery(workspaceId, page, search)}`)
+  const getAdminLocalProduct = (workspaceId: string, id: string) =>
+    request<LocalProductDetail>('GET', `${adminLocalProductsPath}/${encodeURIComponent(id)}?${new URLSearchParams({ workspaceId })}`)
+  const getAdminLocalProductImport = (workspaceId: string, id: string) =>
+    request<AdminLocalProductImportDetail>('GET', `${adminLocalProductsPath}/imports/${encodeURIComponent(id)}?${new URLSearchParams({ workspaceId })}`)
+  const adminLocalProductImagePath = (workspaceId: string, id: string) =>
+    `${adminLocalProductsPath}/images/${encodeURIComponent(id)}?${new URLSearchParams({ workspaceId })}`
+  const saveLocalProducts = (batchId: string, products: LocalProductInput[], previewId?: string | null, skipExisting = false) => request<{ id: string, name: string, revision: number }[]>(
+    'POST', localProductsPath, { batchId, products, previewId, skipExisting })
+  const shelfLocalProducts = (batchId: string, shelfStatus: 'on' | 'off', products: LocalProductShelfItem[]) =>
+    request<LocalProductShelfResult>('PUT', `${localProductsPath}/shelf`, { batchId, shelfStatus, products })
+  const deleteLocalProduct = (id: string) => request<void>('DELETE', `${localProductsPath}/${encodeURIComponent(id)}`)
+  const localProductImagePath = (id: string) => `${localProductsPath}/images/${encodeURIComponent(id)}`
+  const workbookPreviewImageUrl = (id: string, key: string) => apiUrl(`${localProductsPath}/excel-preview/${encodeURIComponent(id)}/images/${encodeURIComponent(key)}`)
+  const localProductTemplateUrl = () => apiUrl(`${localProductsPath}/excel-template`)
+  const listLocalProductCategories = () => request<{ dictCode: string, dictName: string }[]>('GET', '/api/v1/dicts/category')
+  const listProductMaterials = () => request<{ dictCode: string, dictName: string }[]>('GET', '/api/v1/dicts/material')
+
+  const suggestWorkbookFields = (headers: Record<number, string>) => request<WorkbookFieldColumns>(
+    'POST', `${localProductsPath}/excel-field-suggestions`, { headers })
+  const suggestWorkbookCategories = (candidates: string[], products: WorkbookCategoryItem[]) => request<Record<number, string>>(
+    'POST', `${localProductsPath}/excel-category-suggestions`, { candidates, products })
+  const suggestWorkbookMaterials = (descriptions: string[]) => request<Record<number, string>>(
+    'POST', `${localProductsPath}/excel-material-suggestions`, { descriptions })
+  const suggestWorkbookProductMaterial = (product: {
+    previewId?: string | null, name: string, factoryModel: string, description?: string, imageKey?: string | null,
+    categoryCode?: string, variantName?: string, sizeText?: string, color?: string, materialText?: string | null,
+  }) => request<WorkbookMaterialSuggestion>('POST', `${localProductsPath}/excel-product-material-suggestion`, product)
+
+  async function previewLocalProductWorkbook(file: File, mapping?: WorkbookMappingSelection) {
+    const form = new FormData()
+    form.set('file', file)
+    form.set('imageReferences', 'true')
+    if (mapping) form.set('mapping', new Blob([JSON.stringify(mapping)], { type: 'application/json' }))
+    const response = await $fetch<ApiResponse<LocalProductWorkbookPreview>>(
+      apiUrl(`${localProductsPath}/excel-preview`), { method: 'POST', body: form, credentials: 'include' })
+    if (response.code !== 200) throw new Error(response.message || 'Excel 预览失败')
+    return response.data
+  }
+
   async function createWorkspaceUser(payload: { username: string; displayName: string; password: string; source?: string }): Promise<WorkspaceUserItem> {
     return await request<WorkspaceUserItem>('POST', '/api/v1/office/workspace/users', payload)
   }
@@ -405,11 +688,22 @@ export function useOfficeApi() {
 
   /** 工作区级公共库开关（仅经销商主号）。 */
   async function setWorkspaceSharedCatalog(enabled: boolean): Promise<SharedCatalogStatus> {
-    return await request<SharedCatalogStatus>('PUT', '/api/v1/office/workspace/shared-catalog', { enabled })
+    const office = useOfficeStore()
+    const { storageScope } = useAuth()
+    const scope = storageScope.value
+    const status = await request<SharedCatalogStatus>('PUT', '/api/v1/office/workspace/shared-catalog', { enabled })
+    if (scope === storageScope.value) void office.refreshProductCatalog()
+    return status
   }
 
   async function getProduct(rspuId: string): Promise<ProductDetail> {
     return await request<ProductDetail>('GET', `/api/v1/products/${rspuId}`)
+  }
+
+  async function localProductReplacements(rspuId: string, variantId?: string) {
+    const query = variantId ? `?variantId=${encodeURIComponent(variantId)}` : ''
+    return await request<{ localProductId: string, localVariantId: string | null }[]>('GET',
+      `/api/v1/products/${encodeURIComponent(rspuId)}/local-replacements${query}`)
   }
 
   return {
@@ -418,6 +712,17 @@ export function useOfficeApi() {
     get projectId() { return selectedProjectId() },
     loadCanvas,
     saveCanvas,
+    loadRoomScheme,
+    changeRoomScheme,
+    previewRoomProducts,
+    previewProductTargets,
+    loadRoomSchemeSlots,
+    changeRoomSchemeChoice,
+    loadProposalConfirmation,
+    confirmProposal,
+    loadProductBundles,
+    saveProductBundle,
+    deleteProductBundle,
     confirmSpaceReview,
     confirmAllSpaceReviews,
     loadCart,
@@ -425,26 +730,43 @@ export function useOfficeApi() {
     updateCartItemQty,
     deleteCartItem,
     clearCart,
-    loadMessages,
-    sendMessage,
     loadProducts,
     recommendModule,
+    recommendModuleStyles,
+    getFloorReferenceImage,
     selectModuleProduct,
     exportProposal,
-    checkProposalCatalog,
-    previewProjectQuotation,
+      previewProjectQuotation,
     confirmProjectQuotation,
+    matchProjectQuotation,
     exportProjectQuotation,
+    exportConfirmedProjectQuotation,
+    exportLatestProjectQuotation,
     latestProjectQuotation,
+    latestProjectQuotationRecord,
     resetProject,
     loadImportedProducts,
+    loadImportedProductPage,
+    browseProductCatalog,
+    startCatalogSmartSearch,
+    browseProductFacets,
+    browseProductSuggestions,
     loadCatalogCapabilities,
+    loadFavoriteFolders,
+    createFavoriteFolder,
+    saveProductFavoriteFolders,
+    deleteFavoriteFolder,
+    loadFavoriteProductIds,
+    loadFavoriteItems,
+    loadProjectFavoriteProductIds,
+    loadProjectFavoriteItems,
+    loadProjectFavorite,
+    saveProjectFavorite,
     catalogImportHistory,
     catalogHistoricalStatus,
     parseCad,
     uploadImages,
     listAdminUsers,
-    createAdminUser,
     updateAdminUserStatus,
     resetAdminUserPassword,
     deleteAdminUser,
@@ -453,9 +775,34 @@ export function useOfficeApi() {
     updateAdminWorkspaceType,
     getMyWorkspace,
     listWorkspaceUsers,
+    setWorkspaceProductEntry,
+    listLocalProducts,
+    getLocalProductCapacity,
+    listLocalProductImports,
+    getLocalProductImport,
+    getLocalProduct,
+    saveLocalProducts,
+    shelfLocalProducts,
+    deleteLocalProduct,
+    localProductImagePath,
+    listAdminLocalProducts,
+    listAdminLocalProductImports,
+    getAdminLocalProduct,
+    getAdminLocalProductImport,
+    adminLocalProductImagePath,
+    workbookPreviewImageUrl,
+    localProductTemplateUrl,
+    listLocalProductCategories,
+    listProductMaterials,
+    previewLocalProductWorkbook,
+    suggestWorkbookFields,
+    suggestWorkbookCategories,
+    suggestWorkbookMaterials,
+    suggestWorkbookProductMaterial,
     createWorkspaceUser,
     getSharedCatalogStatus,
     setWorkspaceSharedCatalog,
     getProduct,
+    localProductReplacements,
   }
 }

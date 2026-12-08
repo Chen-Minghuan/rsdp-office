@@ -48,13 +48,12 @@ class ProjectQuotationPreviewBuilder {
     ProjectQuotationPreviewDto build(OfficeDesignProject project, QuotationPricing pricing) {
         List<OfficeDesignFloor> floors = floorMapper.selectList(new QueryWrapper<OfficeDesignFloor>()
             .eq("project_id", project.getProjectId()).orderByAsc("sort_order").orderByAsc("created_at"));
-        Map<String, OfficeProductDto> productsById = catalog.loadProducts();
         List<FloorProducts> floorProducts = floors.stream().map(this::collectFloor).toList();
         Set<String> productIds = floorProducts.stream()
             .flatMap(floor -> floor.spaces().stream())
             .flatMap(space -> space.quantities().keySet().stream())
             .collect(Collectors.toCollection(LinkedHashSet::new));
-        Map<String, QuotationCatalog.ProductPrice> prices = catalog.priceProducts(productIds, productsById);
+        Map<String, QuotationCatalog.ProductPrice> prices = catalog.priceProducts(productIds);
 
         ProjectQuotationPreviewDto preview = new ProjectQuotationPreviewDto();
         preview.setProjectId(project.getProjectId());
@@ -95,8 +94,10 @@ class ProjectQuotationPreviewBuilder {
                 QuotationLineDto line = buildLine(entry.getKey(), entry.getValue(), prices.get(entry.getKey()), pricing);
                 space.getLines().add(line);
                 if (line.getIssue() == null) {
-                    BigDecimal factoryTotal = line.getFactoryPrice().multiply(BigDecimal.valueOf(entry.getValue()));
-                    space.setFactoryTotal(space.getFactoryTotal().add(factoryTotal));
+                    if (line.getFactoryPrice() != null) {
+                        var factoryTotal = line.getFactoryPrice().multiply(BigDecimal.valueOf(entry.getValue()));
+                        space.setFactoryTotal(space.getFactoryTotal().add(factoryTotal));
+                    }
                     space.setDealTotal(space.getDealTotal().add(line.getSubtotal()));
                 }
             }
@@ -114,6 +115,7 @@ class ProjectQuotationPreviewBuilder {
         line.setQty(Math.max(quantity, 1));
         line.setProductName(pricedProduct.productName());
         line.setIssue(pricedProduct.issue());
+        line.setRequiresPriceVerification(pricedProduct.requiresPriceVerification());
         OfficeProductDto product = pricedProduct.product();
         if (product != null) {
             line.setRspuId(product.getRspuId());
@@ -121,7 +123,7 @@ class ProjectQuotationPreviewBuilder {
             line.setVariant(product.getVariant());
         }
         if (line.getIssue() == null) {
-            BigDecimal unitPrice = pricing.unitPrice(pricedProduct.factoryPrice());
+            BigDecimal unitPrice = pricedProduct.suggestedUnitPrice(pricing);
             line.setFactoryPrice(pricedProduct.factoryPrice());
             line.setUnitPrice(unitPrice);
             line.setSubtotal(QuotationPricing.subtotal(unitPrice, line.getQty()));

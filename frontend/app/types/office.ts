@@ -178,11 +178,6 @@ export interface ProjectFile {
   mock: boolean
 }
 
-export interface AgentMessage {
-  role: 'bot' | 'user'
-  content: string
-}
-
 export interface CartItem {
   id: string
   productId: string
@@ -192,6 +187,8 @@ export interface CartItem {
   /** 若来自组合推荐，记录组合 ID。 */
   comboId?: string
 }
+
+export type ProductCatalogStatus = 'idle' | 'loading' | 'ready' | 'error'
 
 export interface Product {
   rspuId?: string
@@ -213,38 +210,11 @@ export interface Product {
   imageUrl?: string
 }
 
-export interface ZoneBrief {
-  zoneId: string
-  name: string
-  type: ZoneType
-  targetSeats: number
-  geometry: {
-    kind: 'canvas_rect'
-    x: number
-    y: number
-    width: number
-    height: number
-  }
-  geometryVerified: false
-  factSource: 'user_annotation'
-  note: string
-}
-
-export interface DesignBrief {
-  projectId: string
-  canvasRevisionId: string
-  sceneRevisionId: null
-  zones: ZoneBrief[]
-  annotations: { id: string; zoneId: null; content: string }[]
-  references: { id: string; caption: string; imageAssetId: string }[]
-  sourceAssets: { fileName: string; fileType: string; source: string }[]
-  pendingQuestions: string[]
-}
-
 /** 项目报价口径：系数或毛利率（毛利率以小数传输，0.35 表示 35%）。 */
 export type QuotationPricingMode = 'COEFFICIENT' | 'MARGIN'
 
 export interface QuotationLine {
+  requiresPriceVerification?: boolean
   productId: string
   rspuId: string | null
   productName: string
@@ -282,6 +252,7 @@ export interface QuotationTotals {
 }
 
 export interface ProjectQuotationPreview {
+  proposalConfirmationIds?: Record<string, string>
   projectId: string
   projectName: string
   pricingMode: QuotationPricingMode
@@ -335,6 +306,23 @@ export interface ProjectQuotationRecord {
   lines: QuotationRecordLine[]
 }
 
+/** 最近一条报价记录（任意状态）的摘要：用于方案确认页展示上一次报价时间。 */
+export interface ProjectQuotationLatest {
+  quotationId: string
+  status: 'CONFIRMED' | 'SUPERSEDED' | 'STALE'
+  revision: number
+  createdAt: string
+}
+
+/** 当前报价草稿与最近一次已确认报价的比对结果。 */
+export interface ProjectQuotationMatch {
+  matched: boolean
+  quotationId: string | null
+  revision: number | null
+  createdAt: string | null
+  proposalError?: string | null
+}
+
 export interface ConfirmQuotationLine {
   floorId: string
   zoneId: string | null
@@ -342,9 +330,12 @@ export interface ConfirmQuotationLine {
   productId: string
   qty: number
   unitPrice: number | null
+  expectedLocalReferencePrice?: number
+  expectedDisplayPrice?: number
 }
 
 export interface ConfirmQuotationRequest {
+  proposalConfirmationIds: Record<string, string>
   pricingMode: QuotationPricingMode
   pricingValue: number
   fees: QuotationFee[]

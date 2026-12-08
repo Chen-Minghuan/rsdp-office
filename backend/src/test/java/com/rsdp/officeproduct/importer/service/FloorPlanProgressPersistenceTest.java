@@ -6,8 +6,9 @@ import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.dto.request.FloorPlanConfirmRequest;
 import com.rsdp.officeproduct.importer.entity.*;
 import com.rsdp.officeproduct.importer.mapper.*;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService;
-import com.rsdp.officeproduct.importer.office.service.OfficeProjectService;
+import com.rsdp.officeproduct.importer.office.service.OfficeProjectPermission;
 import com.rsdp.officeproduct.importer.service.spatial.SpatialGeometryService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,9 +23,10 @@ class FloorPlanProgressPersistenceTest {
     private final FloorPlanRoomMapper rooms = mock(FloorPlanRoomMapper.class);
     private final FloorPlanSceneRevisionMapper revisions = mock(FloorPlanSceneRevisionMapper.class);
     private final ImageAssetsMapper assets = mock(ImageAssetsMapper.class);
+    private final OfficeDesignFloorMapper floors = mock(OfficeDesignFloorMapper.class);
     private final OfficeProjectAccessService projectAccess = mock(OfficeProjectAccessService.class);
     private final FloorPlanService service = new FloorPlanService(analyses,
-        mock(OfficeProjectService.class), projectAccess, rooms, revisions, assets,
+        floors, projectAccess, rooms, revisions, assets,
         mock(CadParseClient.class), mock(VisionRecognitionClient.class), mock(FloorPlanDimensionService.class),
         mock(FloorPlanDesignCorrectionService.class), json, new SpatialGeometryService());
     private FloorPlanAnalysis analysis;
@@ -40,15 +42,15 @@ class FloorPlanProgressPersistenceTest {
         revision.setRevisionStatus("PROCESSING"); revision.setRawResult(analysis.getRawResult());
         var asset = new ImageAssets(); asset.setStorageUrl("http://test/preview.png");
         when(analyses.selectById("A")).thenReturn(analysis);
+        when(floors.lockForUse("OFLR-1")).thenReturn("OFLR-1");
         when(revisions.selectByRevision("A", 1)).thenReturn(revision);
         when(assets.selectById("PREVIEW")).thenReturn(asset);
         when(rooms.selectByAnalysisRevision("A", 1)).thenReturn(java.util.List.of());
     }
 
     @Test void authenticatedUploadRejectsMissingOrUnauthorizedFloorBeforeCreatingTask() {
-        when(projectAccess.enforcementEnabled()).thenReturn(true);
         doThrow(new AccessDeniedException("无权访问该项目"))
-            .when(projectAccess).requireFloorAccess("OFFICE-PROJECT-001");
+            .when(projectAccess).requireFloorPermission("OFFICE-PROJECT-001", OfficeProjectPermission.EDIT);
         var image = new MockMultipartFile("image", "plan.png", "image/png", new byte[]{1});
 
         assertEquals("请先选择项目和楼层，再识别图纸", assertThrows(BusinessException.class,
@@ -91,6 +93,18 @@ class FloorPlanProgressPersistenceTest {
         verifyNoInteractions(assets);
         verify(rooms, never()).insert(any(FloorPlanRoom.class));
         assertThrows(BusinessException.class, () -> service.completeBackground("A", result, "http://test"));
+    }
+
+    @Test void deletedFloorStopsQueuedRecognitionWrites() {
+        when(floors.lockForUse("OFLR-1")).thenReturn(null);
+        var result = json.createObjectNode();
+        assertThrows(BusinessException.class, () -> service.publishPreview("A", result, "http://test"));
+        assertThrows(BusinessException.class, () -> service.completeBackground("A", result, "http://test"));
+        service.updateProgress("A", result);
+        service.failBackground("A", "识别未完成", result);
+
+        verify(analyses, never()).updateById(any(FloorPlanAnalysis.class));
+        verifyNoInteractions(rooms, revisions, assets);
     }
 
     @Test void progressCannotOverwriteConfirmationFieldsOrChangeTerminalAnalyses() {

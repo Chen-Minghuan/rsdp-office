@@ -1,0 +1,248 @@
+package com.rsdp.officeproduct.importer.office.service;
+
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rsdp.officeproduct.importer.auth.AuthService;
+import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.SchemaInitializer;
+import com.rsdp.officeproduct.importer.dto.response.ProductDetailDto;
+import com.rsdp.officeproduct.importer.dto.response.ProductListItemDto;
+import com.rsdp.officeproduct.importer.entity.OfficeUser;
+import com.rsdp.officeproduct.importer.mapper.OfficeUserMapper;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.Item;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.Save;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeFavoriteFolderMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeFavoriteItemMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeProductBundleMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectFavoriteItemMapper;
+import com.rsdp.officeproduct.importer.office.product.LocalCatalogReader;
+import com.rsdp.officeproduct.importer.office.product.LocalProductModels.Input;
+import com.rsdp.officeproduct.importer.office.product.LocalProductModels.SaveRequest;
+import com.rsdp.officeproduct.importer.office.product.LocalProductModels.Variant;
+import com.rsdp.officeproduct.importer.office.product.LocalProductService;
+import com.rsdp.officeproduct.importer.office.product.ProductSyncProperties;
+import com.rsdp.officeproduct.importer.office.product.WorkbookPreviewCache;
+import com.rsdp.officeproduct.importer.service.ProductQueryService;
+import com.rsdp.officeproduct.importer.service.CatalogProductFilterService;
+import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
+import org.apache.ibatis.session.SqlSession;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/** 显式提供临时 PostgreSQL 时运行；每次使用独立 schema 并在结束时删除。 */
+@EnabledIfEnvironmentVariable(named = "RSDP_TEST_POSTGRES_URL", matches = ".+")
+class LocalFavoritePostgresTest {
+    @Test
+    void localPersonalAndProjectFavoritesPersistWithRealUserForeignKeys() throws Exception {
+        String url = System.getenv("RSDP_TEST_POSTGRES_URL");
+        String username = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_USER", "postgres");
+        String password = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_PASSWORD", "");
+        var database = new DriverManagerDataSource(url, username, password);
+        String schema = "favorite_test_" + UUID.randomUUID().toString().replace("-", "");
+        try (var connection = database.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("create schema " + schema);
+        }
+        try {
+            var scoped = new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema, username, password);
+            new SchemaInitializer(scoped).init();
+            try (var connection = scoped.getConnection(); var statement = connection.createStatement()) {
+                statement.execute("insert into office_design_project(project_id, name) values ('PROJECT', '验证项目')");
+            }
+            var configuration = new MybatisConfiguration();
+            configuration.setMapUnderscoreToCamelCase(true);
+            configuration.addMapper(OfficeUserMapper.class);
+            configuration.addMapper(OfficeFavoriteFolderMapper.class);
+            configuration.addMapper(OfficeFavoriteItemMapper.class);
+            configuration.addMapper(OfficeProjectFavoriteItemMapper.class);
+            configuration.addMapper(OfficeProductBundleMapper.class);
+            var factory = new MybatisSqlSessionFactoryBean();
+            factory.setDataSource(scoped);
+            factory.setConfiguration(configuration);
+            factory.afterPropertiesSet();
+            try (var session = factory.getObject().openSession(true)) {
+                var users = session.getMapper(OfficeUserMapper.class);
+                var currentUser = new CurrentUserService(mock(AuthService.class), users);
+                var products = mock(ProductQueryService.class);
+                var personal = new OfficeFavoriteService(currentUser, products,
+                    session.getMapper(OfficeFavoriteFolderMapper.class), session.getMapper(OfficeFavoriteItemMapper.class));
+                var folders = personal.listFolders(null);
+                assertEquals(1, folders.size());
+                assertEquals(folders.get(0).getFolderId(), personal.listFolders(null).get(0).getFolderId());
+                assertEquals("disabled", users.selectById("LOCAL-DEV").getStatus());
+                assertEquals("USER", users.selectById("LOCAL-DEV").getRole());
+                assertNull(users.selectById("LOCAL-DEV").getWorkspaceId());
+
+                personal.saveProductFolders("P-1", List.of(folders.get(0).getFolderId()));
+                assertEquals(List.of("P-1"), personal.listFavoriteProductIds());
+                var project = new OfficeProjectFavoriteService(currentUser, mock(OfficeProjectAccessService.class),
+                    products, session.getMapper(OfficeProjectFavoriteItemMapper.class));
+                assertTrue(project.saveProjectFavorite("PROJECT", "P-1", true).selected());
+                assertEquals(List.of("P-1"), project.listProjectFavoriteProductIds("PROJECT"));
+
+                personal.saveProductFolders("P-1", List.of());
+                project.saveProjectFavorite("PROJECT", "P-1", false);
+                assertTrue(personal.listFavoriteProductIds().isEmpty());
+                assertTrue(project.listProjectFavoriteProductIds("PROJECT").isEmpty());
+                verifyWorkspaceCollections(scoped, session, users.selectById("LOCAL-DEV"));
+            }
+        } finally {
+            try (var connection = database.getConnection(); var statement = connection.createStatement()) {
+                statement.execute("drop schema " + schema + " cascade");
+            }
+        }
+    }
+
+    private void verifyWorkspaceCollections(DriverManagerDataSource database, SqlSession session, OfficeUser member) {
+        var jdbc = new JdbcTemplate(database);
+        jdbc.update("""
+            insert into office_user(user_id, username, password_hash, display_name, role)
+            values ('OTHER-OWNER', 'other-owner', 'unused', '其他工作区', 'DEALER')
+            """);
+        jdbc.update("""
+            insert into office_workspace(workspace_id, name, owner_user_id, dealer_slot_no)
+            values ('WORKSPACE-A', '本地商品', 'LOCAL-DEV', 1), ('WORKSPACE-B', '其他工作区', 'OTHER-OWNER', 2)
+            """);
+        jdbc.update("""
+            insert into office_product(product_id, workspace_id, name, category_code, factory_code,
+                factory_model, revision, created_by, updated_by)
+            values ('TEA-TABLE', 'WORKSPACE-A', '本地茶几', 'TB', '', 'MODEL-A', 1, 'LOCAL-DEV', 'LOCAL-DEV')
+            """);
+        jdbc.update("""
+            insert into office_product_variant(variant_id, workspace_id, product_id, display_name, width_mm, depth_mm, position, active)
+            values ('STANDARD', 'WORKSPACE-A', 'TEA-TABLE', '1.2 米', 1200, 600, 0, true),
+                   ('INACTIVE', 'WORKSPACE-A', 'TEA-TABLE', '旧款', 1000, 600, 1, false)
+            """);
+
+        member.setWorkspaceId("WORKSPACE-A");
+        var currentUser = mock(CurrentUserService.class);
+        when(currentUser.authEnabled()).thenReturn(true);
+        when(currentUser.currentUser()).thenReturn(member);
+        var access = mock(OfficeCatalogAccess.class);
+        when(access.capabilities()).thenReturn(new OfficeCatalogAccess.Capabilities(false));
+        var json = new ObjectMapper();
+        var local = new LocalProductService(jdbc, json, currentUser, access, mock(WorkbookPreviewCache.class),
+            new LocalCatalogReader(new NamedParameterJdbcTemplate(jdbc)), new ProductSyncProperties());
+        var shared = mock(SharedCatalogService.class);
+        when(shared.resolveViewMode()).thenReturn("none");
+        var gateway = mock(RsdpCatalogGateway.class);
+        var products = new ProductQueryService(gateway, mock(CatalogProductFilterService.class), shared, access, local,
+            currentUser, mock(OfficeCatalogLinks.class));
+        var personal = new OfficeFavoriteService(currentUser, products,
+            session.getMapper(OfficeFavoriteFolderMapper.class), session.getMapper(OfficeFavoriteItemMapper.class));
+        var project = new OfficeProjectFavoriteService(currentUser, mock(OfficeProjectAccessService.class),
+            products, session.getMapper(OfficeProjectFavoriteItemMapper.class));
+
+        String localReference = "OFFICE-LOCAL-TEA-TABLE";
+        String folder = personal.listFolders(null).get(0).getFolderId();
+        personal.saveProductFolders(localReference, List.of(folder));
+        assertTrue(project.saveProjectFavorite("PROJECT", localReference, true).selected());
+        assertEquals("本地茶几", personal.listFavoriteItems(folder).get(0).getProductName());
+        assertEquals(localReference, project.listProjectFavoriteItems("PROJECT").get(0).getRspuId());
+
+        var office = mock(OfficeService.class);
+        var bundles = new OfficeProductBundleService(session.getMapper(OfficeProductBundleMapper.class),
+            currentUser, office, local, json);
+        var localItem = new Item(localReference, "STANDARD", 1);
+        var saved = bundles.save("BUNDLE", new Save("茶几组合", 0, List.of(localItem)));
+        assertEquals("1.2 米", saved.items().get(0).variant());
+        assertEquals(saved, bundles.list().get(0));
+        assertThrows(BusinessException.class, () -> bundles.save("BUNDLE",
+            new Save("茶几组合", 1, List.of(new Item(localReference, "INACTIVE", 1)))));
+        verifyNoInteractions(gateway, office);
+
+        when(shared.resolveViewMode()).thenReturn("full");
+        var publicItem = new ProductListItemDto();
+        publicItem.setRspuId("RSPU-PUBLIC");
+        when(gateway.inView("RSPU-PUBLIC", "full")).thenReturn(true);
+        var publicDetail = new ProductDetailDto();
+        publicDetail.setRspuId("RSPU-PUBLIC");
+        publicDetail.setStatus("active");
+        when(gateway.getProductDetail("RSPU-PUBLIC")).thenReturn(publicDetail);
+        when(gateway.listProducts("full")).thenReturn(List.of(publicItem));
+        personal.saveProductFolders("RSPU-PUBLIC", List.of(folder));
+        assertEquals(2, personal.listFavoriteItems(folder).size());
+        when(gateway.listProducts("full")).thenThrow(new BusinessException("公共库暂不可用"));
+        assertEquals(localReference, personal.listFavoriteItems(folder).get(0).getRspuId());
+
+        var publicVariant = new OfficeProductDto();
+        publicVariant.setName("公共商品");
+        when(office.currentProductVariant("RSPU-PUBLIC", "PUBLIC-VARIANT")).thenReturn(publicVariant);
+        var mixed = bundles.save("BUNDLE", new Save("混合组合", 1,
+            List.of(localItem, new Item("RSPU-PUBLIC", "PUBLIC-VARIANT", 1))));
+        assertEquals(mixed, bundles.list().get(0));
+
+        verifyReferencePrice(local, member);
+        verifyNewProductIsVisibleImmediatelyAfterSave(local, member);
+
+        member.setWorkspaceId("WORKSPACE-B");
+        when(shared.resolveViewMode()).thenReturn("none");
+        assertTrue(personal.listFavoriteItems(folder).isEmpty());
+        assertTrue(project.listProjectFavoriteItems("PROJECT").isEmpty());
+        assertThrows(BusinessException.class, () -> personal.saveProductFolders(localReference, List.of(folder)));
+        assertThrows(BusinessException.class, () -> project.saveProjectFavorite("PROJECT", localReference, true));
+        var hidden = bundles.save("BUNDLE", new Save("其他工作区", 2, List.of(localItem))).items().getFirst();
+        assertFalse(hidden.available());
+        assertNull(hidden.name()); assertNull(hidden.variant()); assertNull(hidden.imageUrl());
+        assertThrows(BusinessException.class, () -> bundles.save("NEW-BUNDLE", new Save("新增不可见商品", 0, List.of(localItem))));
+        assertNull(bundles.list().get(0).items().get(0).name());
+        assertNull(bundles.list().get(0).items().get(0).variant());
+    }
+
+    private void verifyNewProductIsVisibleImmediatelyAfterSave(LocalProductService local, OfficeUser member) {
+        var variant = new Variant(null, "标准规格", BigDecimal.valueOf(1200), BigDecimal.valueOf(600),
+            null, null, null, null, BigDecimal.valueOf(500));
+        var product = new Input(null, null, "新商品", "TB", null, "MODEL-NEW", List.of(variant), List.of());
+        member.setProductEntryEnabled(true);
+        String productId;
+        try {
+            productId = local.save(new SaveRequest(UUID.randomUUID(), List.of(product), null)).getFirst().id();
+        } finally {
+            member.setProductEntryEnabled(false);
+        }
+
+        var catalog = local.list(1, "MODEL-NEW");
+        assertFalse(catalog.canWrite());
+        assertEquals(List.of(productId), catalog.products().stream().map(row -> row.id()).toList());
+        assertEquals("标准规格", local.detail(productId).variants().getFirst().name());
+    }
+
+    private void verifyReferencePrice(LocalProductService local, OfficeUser member) {
+        member.setProductEntryEnabled(true);
+        try {
+            var price = new BigDecimal("1380.50");
+            var width = BigDecimal.valueOf(1200);
+            var depth = BigDecimal.valueOf(600);
+            var standard = new Variant("STANDARD", "1.2 米", width, depth, null, null, null, null, price);
+            var unpriced = new Variant(null, "加长款", width.add(BigDecimal.valueOf(200)), depth, null, null, null, null, null);
+            var product = new Input("TEA-TABLE", 1, "本地茶几", "TB", null, "MODEL-A", List.of(standard, unpriced), List.of());
+            local.save(new SaveRequest(UUID.randomUUID(), List.of(product), null));
+
+            var detail = local.detail("TEA-TABLE");
+            assertEquals(price, detail.variants().getFirst().referencePrice());
+            assertNull(detail.variants().getLast().referencePrice());
+            var card = local.list(1, "MODEL-A").products().getFirst();
+            assertEquals(price, card.minReferencePrice());
+            assertTrue(card.multipleVariants());
+
+            var cleared = new Variant("STANDARD", "1.2 米", width, depth, null, null, null, null, null);
+            var update = new Input("TEA-TABLE", detail.product().revision(), "本地茶几", "TB", null, "MODEL-A", List.of(cleared), List.of());
+            local.save(new SaveRequest(UUID.randomUUID(), List.of(update), null));
+            assertNull(local.detail("TEA-TABLE").variants().getFirst().referencePrice());
+            assertNull(local.list(1, "MODEL-A").products().getFirst().minReferencePrice());
+        } finally {
+            member.setProductEntryEnabled(false);
+        }
+    }
+}

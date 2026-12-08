@@ -7,9 +7,22 @@
 | [项目规则](../AGENTS.md) | 修改项目时要遵守哪些约定 |
 | [产品需求与验收](product-requirements.md) | 用户要完成什么，每一步怎样算完成 |
 | [架构与空间数据契约](architecture.md) | 识别、画布、排版、商品和效果图如何对应 |
-| [开发规范与流程](development.md) | 开始任务、实现、验证和交付如何执行 |
+| [Office 数据库账号与权限关系](office-database-roles.md) | 系统账号、工作区、项目成员、本地商品录入和 RSDP 审核如何关联 |
+| [Java 内置商品同步](tasks/DEV-001-test-product-sync.md) | 鉴权拉取工作区商品、规格、图片和参考价，保留本机项目及排版 |
+| [闲置图纸识别表清理](tasks/DB-001-retire-unused-floor-plan-storage.md) | 存量核对、24 张默认表的迁移和业务回归 |
+| [旧助手消息清理](tasks/DB-002-retire-unused-agent-messages.md) | 默认库 23 张表、旧助手接口和存量迁移 |
+| [本机 Office 库清理](tasks/DB-003-local-office-cleanup.md) | 本机 24 张业务表、旧排版归档及备份恢复验证 |
+| [Office 读取性能](tasks/PERF-001-office-read-performance.md) | 项目预算异步加载、商品详情去重、选品目录回源合并和实测口径 |
+| [Office 批量查价和商品库分页](tasks/PERF-002-batch-prices-catalog-pagination.md) | 预算冷读、商品库分页、报价和权限验证 |
+| [款式推荐加载与本地运行恢复](tasks/PERF-003-recommendation-loading.md) | 运行 JAR 隔离、画布重复保存合并及超时重试 |
+| [楼层加载与商品目录并行](tasks/PERF-004-canvas-catalog-loading.md) | 画布先显示、目录失败重试、楼层隔离和首屏实测 |
+| [Office 角色、主号名额与授权设计](tasks/TENANT-004-office-role-model.md) | 表关系、20 个主号上限、主号逐人授权和存量迁移 |
+| [开发规范与流程](development.md) | 开始任务、实现、验证和交付如何执行，分支、提交、PR 与合并约定见 [Git 协作规范](development.md#9-git-协作规范) |
 | [进度表](status.md) | 当前实现到哪里，差距是什么，下一项做什么 |
+| [登录后办公空间展厅](tasks/HOME-001-office-homepage.md) | 全屏封面、滚动案例、工作台入口和系统管理员内容管理 |
 | [Qwen 图片/PDF 配置](vision-configuration.md) | 后端密钥、模型、地域地址、PDF 页码及识别边界 |
+| [提示词 A/B/C/D 实验](tasks/RENDER-012-prompt-ab-experiment.md) | 完整/精简提示词、平面图贡献与 Prompt Extend 的对照实验 |
+| [三图空间控制与几何审核](tasks/RENDER-011-spatial-layout-control.md) | F/P三图、地面坐标、两排直线描述与位置审核的实验边界 |
 | [底图先行与后台并行识别](tasks/RECOG-007-progressive-recognition.md) | 预览先到、模型并行、真实进度和标准图缓存 |
 | [原图墙线约束](tasks/RECOG-004-local-wall-contours.md) | 原图墙线与封闭区域校正、来源坐标映射和异常保留 |
 | [房名定位与同图轮廓继承](tasks/RECOG-005-label-grounding-and-correction-reuse.md) | 棋牌室位置校正、开放分区人工边界继承及真实/模拟验证范围 |
@@ -27,12 +40,35 @@
 | [当前图纸进入对应空间](tasks/UPLOAD-002-drawing-canvas-handoff.md) | 上传 ID/识别绑定、后台空间入口、旧底图/模板/家具隔离与空稿恢复 |
 | [移除项目信息](tasks/WORKSPACE-001-remove-project-info.md) | 历史上传页精简、资料接口/表移除、设计数据保留与启动迁移 |
 | [项目创建与多楼层](tasks/WORKSPACE-003-project-floors.md) | 项目/需求/楼层规划、分层上传与工作区隔离、楼层树和需求备注 |
+| [五入口导航与项目总览](tasks/WORKSPACE-005-project-overview-navigation.md) | 工作台总览、房间进度、图纸和历史概念图、兼容旧上传地址 |
+| [项目阶段与工作台分类](tasks/WORKSPACE-006-project-status.md) | 阶段按方案确认派生、只读展示：设计中/交付中计数、筛选与进度列（人工修改已移除） |
 | [项目需求 AI 总结](tasks/WORKSPACE-004-project-requirements-ai-summary.md) | 原文/总结双面翻转、事实抽取、版本复核、持久化缓存与真实模型验证 |
 | [工作区与经销商角色](tasks/TENANT-001-workspace-roles.md) | 经销商工作区隔离、主号开户、项目成员收紧与审计 |
+| [工作区账号中心](tasks/TENANT-003-workspace-account-center.md) | 账号行悬停菜单、报价/账号直达与经销商角色隔离；收藏入口由 CAT-010 扩展为全角色 |
 | [项目报价](tasks/QUOTE-001-project-quotation.md) | 主号专属报价入口、系数与毛利率、多项费用、Excel 预览/下载与确认落库 |
 | [商品主档统一](tasks/INTEG-001-product-master-integration.md) | 商品主档归 rsdp、工厂可见性（放行/黑名单）、office 只读投影（跨仓库方案） |
 | [伟豪商品接入](tasks/INTEG-002-weihao-catalog.md) | 主库写入、录入来源、权限、Excel 批次与试点验收 |
+| [Office 本地商品录入与 RSDP 逐商品审核](tasks/INTEG-003-office-product-review.md) | 本地商品表、自动推送、按录入批次生成审核单和逐商品入库 |
+| [商品导入批量跳过已有型号](tasks/CAT-018-import-existing-models.md) | 重复型号集中展示、新商品继续导入、保存复核与新增额度 |
+| [商品材质补充与 AI 建议](tasks/CAT-019-import-material-suggestions.md) | 缺材质状态、当前商品提示、原表与图片估计及人工采纳 |
+| [缺材质商品批量识别](tasks/CAT-020-batch-material-review.md) | 整份文件一键识别、进度、部分失败重试与统一采用 |
+| [材质原表优先与规格证据核对](tasks/CAT-022-material-evidence.md) | 原表优先、规格与图片对应、等价名称归一及不确定项待核对 |
+| [品类识别后后台核对资料](tasks/CAT-021-category-material-review.md) | 品类优先、材质自动识别、异步编辑保护与一次确认导入 |
+| [RSDP 商品图片向量](tasks/CAT-013-product-image-vectors.md) | 商品图库的索引回填、持续同步、覆盖统计和验证记录 |
+| [Office 商品库智能搜款](tasks/CAT-014-office-semantic-search.md) | 文搜、图搜、筛选顺序及目录权限 |
+| [Office 本地商品向量](tasks/CAT-015-office-local-product-vectors.md) | 工作区私有图片索引、存量回填和搜款 |
+| [Office 本地商品关键词搜索](tasks/CAT-017-office-local-keyword-search.md) | 规范化、精确/前缀优先、pg_trgm 容错、本地联想词与回车/按钮搜索 |
+| [排版后的款式推荐](tasks/RECOMMEND-004-style-preference-ranking.md) | 适配规格、座椅偏好卡和参考图排序 |
+| [Office 本地商品选品](tasks/RECOMMEND-005-local-product-selection.md) | 本地规格推荐、手动和批量绑定、共享目录不可用时的行为 |
+| [应用选品就地置灰与推荐列表保留](tasks/RECOMMEND-006-apply-in-place-applied-state.md) | 应用成功后按钮就地变灰「已应用」，推荐列表、筛选与滚动位置不刷新 |
+| [Office 同款覆盖与本地报价](tasks/CAT-016-local-overlap-and-quotation.md) | 工作区整件覆盖、参考价核价、历史报价与双服务启用 |
 | [新商品确认后直接上架](tasks/CAT-007-publish-on-entry.md) | 手工录入、批量导入、旧审核入口清理及在售状态 |
+| [本地商品上下架与删除](tasks/CAT-023-local-product-shelf.md) | 默认上架、单件/批量上下架、已下架商品永久删除、删除后禁止同步回导与并发版本校验 |
+| [个人商品收藏](tasks/CAT-008-personal-favorites.md) | 个人默认/自建分组、多选与双表持久化；交互后续由 CAT-009 扩展 |
+| [项目商品收藏](tasks/CAT-009-project-favorites.md) | 悬停双按钮、统一项目/个人页签、成员与项目双重隔离及项目切换回归 |
+| [收藏中心页面](tasks/CAT-010-favorites-center-page.md) | 全角色收藏入口、个人/项目收藏列表接口、收藏夹栏与项目选择器 |
+| [产品库布局重排](tasks/CAT-011-product-catalog-layout.md) | 主库品类和主色筛选、响应式网格、当前目录收藏侧栏 |
+| [商品信息显示精简](tasks/CAT-013-catalog-display-simplification.md) | 商品库卡片只留名称与价格、只出现在售商品、详情显示材质隐藏来源、商品记录按角色门控 |
 | [历史项目归属与账号隔离](tasks/TENANT-002-project-ownership-session-isolation.md) | 旧项目补录、无项目空状态、登录切换与浏览器缓存按账号隔离 |
 | [任务模板](tasks/README.md) | 每项开发任务如何记录过程和证据 |
 | [本轮文档任务](tasks/DOC-001-project-baseline.md) | 本次需求与规范整理的过程及验证 |
@@ -48,6 +84,7 @@
 | [自动排版入口与结果反馈](tasks/LAYOUT-004-apply-auto-layout.md) | 恢复旧单排后直接自动多排、当前/预估件数与实际应用状态 |
 | [一键多排与空间利用](tasks/LAYOUT-003-auto-multi-row.md) | 自动横纵比较、多排、间距、轮廓约束与恢复验证 |
 | [常用排布与间距初值](tasks/LAYOUT-007-arrangement-presets-and-spacing.md) | 面对面、错位排、中间通道和默认 0 mm 列间距 |
+| [通道复制与连续放置](tasks/LAYOUT-051-channel-copy-placement.md) | 折叠通道列表、复制并放置与再次粘贴、连续点击放置，Esc 或右键取消 |
 | [单位模块共用家具图例](tasks/LAYOUT-002-shared-furniture-legend.md) | 手动布局同源目录、毫米规格、参数化线稿与排版恢复验证 |
 | [产品样式与专用排布规则](tasks/LAYOUT-010-product-style-arrangement-rules.md) | 一字/L 型职员台、屏风卡位样式、F/T/C/十字模板与规则版本 |
 | [按空间用途分流排版](tasks/LAYOUT-011-space-layout-profiles.md) | 会议室单桌居中与开放办公区多排工位的流程分流 |
@@ -56,6 +93,7 @@
 | [推荐列表内部滚动](tasks/LAYOUT-041-recommendation-list-scroll.md) | 推荐侧栏 flex 高度约束、多候选滚轮回归与真实页面验证 |
 | [应用手动调整后的排版预览](tasks/LAYOUT-042-apply-edited-preview.md) | 单模块/组合预览快照直接应用、硬约束校验、确认失效与拖动回归 |
 | [原图参考与组合布局](tasks/LAYOUT-043-reference-and-mixed-layout.md) | 原图家具识别与手动标记、组合搜索、通路比较及净距校验 |
+| [参考面板接管侧栏与线稿图例](tasks/LAYOUT-051-reference-panel-sidebar.md) | 参考摆位占满侧栏、方案一/二分区、默认未选类型与图例、识别前校验及卡片图例尺寸 |
 | [会议家具线稿与尺寸联动](tasks/LAYOUT-047-meeting-furniture-reference.md) | 目录图块、会议组合、桌段规格和椅数、按尺寸重新预览 |
 | [L 型家具有效占地面](tasks/LAYOUT-045-l-desk-footprint.md) | 主台面 + 侧翼分块判定、内角可落椅、前后端同步 |
 | [目录按空间与家具展开](tasks/LAYOUT-046-contextual-catalog-expansion.md) | 主管室/总经办/员工区等分类联动、选中椅子展开座椅 |
@@ -68,7 +106,11 @@
 | [空间复核确认门禁与一键复核](tasks/FLOW-004-review-gate-and-batch-confirm.md) | 全部空间确认复核才能进入排版、一键复核批量确认、徽标统一 |
 | [空间复核提示规则](tasks/FLOW-002-advisory-space-review.md) | 已被 FLOW-004 取代；未知比例/无效轮廓拦截结论保留 |
 | [方案确认服务端购物车数量复核](tasks/FLOW-006-server-proposal-cart-validation.md) | 方案确认时服务端逐空间复核画布家具、购物车数量及选品关联 |
+| [产品方案和确认效果图](tasks/FLOW-007-product-scheme.md) | 商品组合、房间 Plan A/B、楼层确认与效果图快照 |
+| [产品选型入口路由与预览工具归位](tasks/FLOW-008-product-scheme-routing.md) | 统一进入产品选型、预览 footer、概念/正式效果图与 grid 工作区布局 |
+| [商品库底部选品栏](tasks/CAT-013-catalog-selection-tray.md) | 产品选型到商品详情的选品动线、槽位粒度与价格展示 |
 | [工装空间核对工作台](tasks/GEOM-003-space-review-workbench.md) | 原图贴合、毫米编辑、图层对照与进入排版前的复核门禁；本轮实现和模拟验证 |
+| [撤销恢复键盘快捷键](tasks/GEOM-019-undo-redo-shortcuts.md) | 空间核对与产品选型的 Ctrl+Z / Ctrl+Y、输入态/弹层/忙碌态/拖动守卫及模拟回归 |
 | [空间首期文档调整](tasks/DOC-002-spatial-canvas-first-phase.md) | PDF/PNG 识别、画布编辑与保存确认的首期范围和调整证据 |
 | [Spatial 系统架构](../Spatial_Canvas_Engine_空间解析编辑与无限画布系统架构设计_V1.1.md) | PDF/PNG 如何成为可校准、可编辑的无限画布空间 |
 | [Spatial 数据协议](../Spatial_Scene_数据协议规范_V1.0.md) | 来源、设计副本、底图变换、几何与确认版本如何保存 |
@@ -99,21 +141,21 @@ pnpm dev --port 3001
 
 ## 页面与流程
 
-顶部和左侧的「项目工作台」均打开项目列表。创建项目后进入首层上传与识别；已有项目可从列表进入，或在侧栏切换楼层。工作区顶栏统一显示项目和楼层信息及「项目工作台 → 空间总览 → 布局选品 → 预算清单」。顶栏下面的高度留给画布和右侧面板。「空间设计」回到当前楼层的上次设计页面，首次进入时打开空间总览。总览用于选中空间和查看信息，设计用于切换排版空间。
+顶部导航为「项目工作台、产品库、空间设计、产品选型、项目清单」。工作台进入当前项目总览，可返回列表切换项目。创建项目后进入首层上传与识别。侧栏保留项目与楼层树、导入记录和按权限显示的账号操作，窄屏可折叠。
 
 | 步骤 | 页面 | 路由 | 说明 |
 |---|---|---|---|
-| 1 | 项目工作台 | `/workspace/project-bench` 或 `/workspace/project-bench?floorId=…` | 创建项目、查找项目、按楼层上传并识别 CAD/PDF/PNG；图片/PDF 使用后端 Qwen 密钥，PDF 可选页，实际尺度待校准 |
-| 2 | 空间总览 | `/canvas?floorId=…` | 原图与轻透明轮廓、毫米编辑/顶点拖动、自动读尺寸并确认比例/两点校准、图层对照、复核提示、空间模板生成与复用后排版 |
-| 3 | 布局选品 | `/canvas?mode=design&floorId=…&zoneId=…` | 选择单元、Agent 布局、供应链选品、效果图 |
-| 4 | 预算清单 | `/proposal?floorId=…` | 汇总当前楼层的家具配置、数量、报价与 CSV 导出 |
+| 1 | 项目工作台 | `/workspace/project-bench`、`?view=overview&floorId=…`、`?floorId=…` | 分别进入项目列表、当前楼层总览和图纸识别。CAD/PDF/PNG 仍逐层上传，PDF 可选页 |
+| 2 | 空间设计 | `/canvas?floorId=…` | 空间核对、毫米编辑、比例校准、空间模板及排版入口 |
+| 3 | 产品选型 | `/canvas?mode=design&view=products&floorId=…&zoneId=…` | 通过复核门禁后复用设计画布，已确认排版打开款式推荐，其余打开产品选型 |
+| 4 | 项目清单 | `/proposal?floorId=…` | 查看当前楼层的家具配置、数量与报价，核对选品后确认方案 |
 
 旧上传地址 `/` 会跳转到项目工作台的上传界面，保留链接中的楼层 ID。空间总览与布局选品共用 `pages/canvas.vue`，通过 `mode` 查询参数切换工作模式。旧 `/spatial-canvas` 地址转到 `/canvas`。
 
 切换项目或楼层后，顶部三个设计入口使用新楼层 ID。界面在新楼层加载完成后显示空间和清单。旧的无 `floorId` 地址继续使用当前选中楼层。
 
 - **空间核对**：`SpaceReview` / `SpatialCanvas` 共用来源到世界、世界到屏幕变换；左侧紧凑空间项与画布、右侧属性联动，双击空间名或在右侧点击“编辑”可改名，尺寸、净面积、复核状态与比例校准集中在右侧维护。仅选中空间显示顶点和真实尺寸，底图细节保留。识别候选/重叠疑点以提示行标记；空间复核状态徽标统一为「需修正 / 待复核 / 可用 / 复核失效」，全部空间确认复核（单个或「一键复核」）后才能进入家具排版；未知比例或不可计算轮廓仍需先处理。前端入口/刷新与后端保存使用相同规则，复核凭据只能由服务端签发。
-- **单空间设计**：画布只显示当前房间真实轮廓、归属家具及局部标注/参考图；整层底图、其他房间和无归属内容留在总览。自动居中适屏，切换、缩放及调整视口不改变几何或家具归属；已校准尺寸显示毫米。右侧三段式工作台提供「自动布局 / 产品选型 / 款式推荐」：自动布局按识别房间类型和多选功能品类生成组合排版（推荐不限制后续选品，单选保留原排布，多选按组合而非尽量排满）；产品选型提供完整内置/自定义图例及已排家具调整；确认后再按模块真实尺寸匹配商品。柱、门洞净空、窗和禁放区统一在设计画布工具栏的「建筑标注」中创建和编辑，空间总览保留显示但不再提供编辑入口；通道通过相邻“通道”图标添加并编辑，排版继续共用同一份约束。
+- **单空间设计**：画布只显示当前房间真实轮廓、归属家具及局部标注/参考图；整层底图、其他房间和无归属内容留在总览。自动居中适屏，切换、缩放及调整视口不改变几何或家具归属；已校准尺寸显示毫米。右侧三段式工作台提供「自动布局 / 产品选型 / 款式推荐」：自动布局按识别房间类型和多选功能品类生成组合排版（推荐不限制后续选品，单选保留原排布，多选按组合而非尽量排满）；产品选型提供完整内置/自定义图例和手动摆放，已排家具在画布中调整；确认后再按模块真实尺寸匹配商品。柱、门洞净空、窗和禁放区统一在设计画布工具栏的「建筑标注」中创建和编辑，空间总览保留显示但不再提供编辑入口；通道通过相邻“通道”图标添加，列表默认折叠且单条展开，点击「复制并放置」后连续点击放置，也可通过快捷键或「再次粘贴」复用快照，Esc 或右键取消；排版继续共用同一份约束。
 
 没有可访问项目时，经销商主号可新建项目。普通账号点击「项目与楼层」可看到「请联系经销商创建项目并分配给你」。接口失败显示错误和重试。登录、退出使用完整页面跳转，项目选择、画布、识别任务和原图缓存按账号与楼层隔离。需要演示时，先在真实楼层进入空间核对，再点击「加载工装示例（可撤销）」。演示数据仅供预览。
 
@@ -121,20 +163,28 @@ pnpm dev --port 3001
 
 | 页面 | 路由 | 说明 |
 |---|---|---|
-| 商品库 | `/products` | 紧凑统计、名称/编码搜索、状态筛选、客户端分页、商品详情 |
-| RSDP 商品维护入口 | 商品库中的「去 RSDP 管理商品」 | 使用 RSDP 个人账号录入与维护 |
-| 商品详情 | `/products/:rspuId` | 查看商品资料、规格和在售状态 |
-| 导入记录 | `/products/import-records` | 当前浏览器最近 30 次导入，支持查看结果与下载失败明细 |
+| 商品库 | `/products` | 同一列表浏览、搜索和分页。公共库开启时混排 RSDP 商品和本地商品，关闭后显示本工作区的本地商品；支持八类高级筛选 |
+| 本地商品 | `/products/local` | 卡片浏览，支持按名称和厂内型号搜索。主号与获授权成员可录入和导入 Excel |
+| 本地商品详情 | `/products/local/:productId` | 查看、切换和放大商品图片，读取尺寸、颜色和材质，支持切换多条规格。主号与获授权成员可进入编辑 |
+| RSDP 商品详情 | `/products/:rspuId` | 采用与本地商品相同的图片和规格布局，可查看报价、在售状态、包装数据及来源记录 |
+| 导入记录 | `/products/import-records` | 按 Excel 文件查看 Office 已保存的商品，授权成员可直接进入 Excel 导入 |
 
-商品列表和详情通过 Office 的 `/api/v1/products` 读取授权主库目录。所有新录入、批次确认、改价和上下架在 RSDP 主项目进行。旧 Office 商品写入接口已封闭。
+商品库通过 Office 的 `/api/v1/products/browse` 获取当前工作区可见的两类商品。公共库开关对工作区全员生效，本地商品照常显示。主号可在「工作区账号」授予员工商品录入与编辑权限。主号与获授权员工可编辑、单条保存或确认 Excel 导入。启用后台接入后，RSDP 按批次建单并逐商品审核。公共库商品改价和上下架由 RSDP 管理。配置和验证见 [INTEG-003](tasks/INTEG-003-office-product-review.md)。
 
-「Office 历史导入记录」按本人和工作区读取主库保存的旧 Office 批次。当前浏览器早期遗留记录仅供系统管理员核对。新的 Excel 批次在 RSDP 查询。
+品类按目录分类路径或本地分类编码筛选。颜色筛选使用公共商品主色和本地商品有效规格颜色，未标注的商品仍可在全部范围内浏览。本地与公共商品共用个人收藏、项目收藏和自选组合入口。关闭公共库后仍可收藏本地商品和保存规格组合。窄屏可展开右侧栏，完整分组和跨项目浏览进入收藏中心。
+
+「导入记录」以 Office 保存回执为准。同一份 Excel 预览确认后的多个处理批次合为一条，可按文件名搜索并打开已保存的商品详情。工作区主号可查看本工作区记录，员工可查看本人记录。「早期导入记录」折叠保留了原有历史查询。
+
+本地商品按工作区累计最多 5000 件。Excel 导入页显示录入占用率、剩余名额及勾选后预计占用。模板和供应商原表均可调整选择。手工新增使用同一额度。
+
+八类高级筛选（产品等级、空间类型、产品分类、材质、颜色、尺寸、桌脚、收纳）由后端 browse 链路在公共库快照上计算：选项计数基于当前搜索的基础集，公共库部分固定只统计在售商品，零计数选项禁用；「全部筛选」内嵌面板（商品区｜筛选面板｜收藏栏）点选立即应用、保持打开多选，失败保留旧列表；尺寸按主库真实宽度分布的 7 个区间筛选，选项不显示商品计数；高级筛选生效时仅匹配公共库商品。见 [CAT-012](tasks/CAT-012-smart-search-filter.md)。
+
 
 商品页区分加载中、空数据、筛选无结果和请求失败。请求失败或正在加载时，统计显示 `—`，不会误显示为 0；接口错误放入可展开的技术详情。
 
 ## 核心功能
 
-- 分组模块导航 + 仅项目页面显示的四步步骤条
+- 五入口工作区导航、项目总览和按权限展示的侧栏操作
 - 空间核对：选择、平移/滚轮缩放、矩形毫米尺寸和异形顶点编辑、撤销、本地草稿恢复、原图/设计轮廓/原始识别/尺寸图层对照
 - 空间核对 → 家具排版：逐个确认或使用「一键复核」完成全部空间复核后，点击「进入家具排版」；直接 URL 和 store 动作也受同一门禁约束
 - 设计模式 Agent 对话与按区域商品推荐（演示数据，未接真实服务）
@@ -181,6 +231,14 @@ pnpm e2e:vision
 pnpm build
 ```
 
+楼层参考图专项（先 `pnpm build`，自动启动/关闭独立生产预览，全部接口模拟）：
+
+```bash
+pnpm e2e:floor-references
+```
+
+覆盖上传/保存/失败恢复/只读权限，以及弹层单列、实际画布高度与 resize、10 图内部滚动、末尾图片可达、当前图片悬停预览与移出关闭、原图新窗口链接。该结果不属于真实后端或数据库验收。
+
 端到端冒烟测试（需要本地 `pnpm dev --port 3001` 已启动）：
 
 ```bash
@@ -202,7 +260,16 @@ pnpm e2e:workflows
 ```
 
 覆盖模块切换、设计上下文恢复、商品搜索/筛选/分页/详情、模板下载、导入确认/部分失败/跳过/请求重试、本地历史、错误/空状态和窄屏布局。截图保存于 `screenshots/workflows/`。
-当前工作流脚本仍在商品详情使用旧 button/弹窗选择器，而商品页已使用详情链接；本轮执行在该步骤失败，未通过完整回归。空间核对由专项与隔离冒烟独立验证。
+工作流脚本已迁移到新筛选契约与后端分页 mock，完整回归通过。另有筛选专项 `pnpm e2e:product-filters`（拦截 API），覆盖弹层草稿/取消、标签单删、快捷下拉同步、确定失败保留与重试、过期响应、refresh 参数与移动端弹层布局。空间核对由专项与隔离冒烟独立验证。
+
+产品选型布局与底部选品栏专项（先执行 `pnpm build`，脚本自动启动独立生产预览并拦截 API）：
+
+```bash
+pnpm e2e:product-scheme
+pnpm e2e:catalog-selection
+```
+
+前者覆盖桌面 grid、排版操作双列、窄屏 footer 可达及概念/正式效果图等流程；后者覆盖选品上下文、分组/补选/替换、缓存价格优先和快照回退。两者均不替代真实后端、商品源或业务验收。
 
 如未安装 Playwright 浏览器，可设置 `PLAYWRIGHT_EXECUTABLE_PATH` 为本机 Chrome/Chromium 可执行文件路径。`BASE_URL` 和 `OUT_DIR` 可覆盖测试地址与截图目录。
 

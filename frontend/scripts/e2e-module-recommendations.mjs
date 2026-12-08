@@ -30,18 +30,26 @@ try {
   const runtimeErrors = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') runtimeErrors.push(message.text()) })
-  let saved = null, empty = false, fail = false, unavailable = false, delayA = false, noCatalog = false
+  let saved = null, empty = false, fail = false, unavailable = false, delayA = false, noCatalog = false, stall = false
+  let canvasSaves = 0
   let waitForSelection
   const selections = [], queries = []
+  const styleQueries = []
+  const baseByModule = new Map()
+  const floorPhoto = '/uploads/images/style-reference.png'
   const previewImage = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="#f7f4f0"/><rect x="170" y="210" width="460" height="170" rx="20" fill="#a67c52"/><rect x="210" y="380" width="35" height="100" fill="#6e5138"/><rect x="555" y="380" width="35" height="100" fill="#6e5138"/></svg>')
+  const localSku = 'OFFICE-LOCAL-MEDIUM'
   const products = [
     ['EXACT', '精确尺寸办公桌', 1200, 600, 1000, '暮山黑橡+深灰银钢脚+灯带'],
-    ['MEDIUM', '宽松办公桌', 1000, 500, 800, '蜜芽胡桃+雅士白'],
+    [localSku, '宽松办公桌', 1000, 500, 0, '蜜芽胡桃+雅士白'],
     ['SMALL', '小尺寸边桌', 600, 300, 400, '月影胡桃+海鸥灰'],
     ['ROTATED', '旋转适配长桌', 550, 1150, 900, '雾山核桃+液态银'],
     ['QUOTE', '待报价办公桌', 1100, 500, 0, '雅士白+爱马仕橙'],
   ].map(([id, name, widthMm, depthMm, price, colorPrimaryName]) => ({ id, rspuId: 'MASTER-' + id, variantId: id, name, colorPrimaryName, widthMm, depthMm, price, widthCm: widthMm / 10, depthCm: depthMm / 10, desc: '', variant: '真实规格 API 模拟', kind: 'other', uses: ['OTHER'] }))
   products.forEach(product => { product.imageUrl = previewImage })
+  const localProduct = products.find(product => product.id === localSku)
+  localProduct.rspuId = 'OFFICE-LOCAL-LOCAL-MASTER'
+  localProduct.variantId = 'MEDIUM'
   products.push(...Array.from({ length: 30 }, (_, index) => ({
     id: `FILL-${index}`, rspuId: `MASTER-FILL-${index}`, variantId: `FILL-${index}`, name: `滚动候选 ${index + 1}`,
     widthMm: 1190, depthMm: 590, price: 100 + index, widthCm: 119, depthCm: 59, desc: '', variant: '滚动回归模拟', kind: 'other', uses: ['OTHER'],
@@ -51,12 +59,32 @@ try {
     const respond = (data, status = 200, message = '成功') => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message, data }) })
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') return respond([{
       projectId: 'OFFICE-PROJECT-001', name: '推荐测试项目', customerRequirements: '', requirementsRevision: 1,
-      leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER' }, collaborators: [], referenceImages: [],
-      floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
+      leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+      floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1,
+        referenceImages: [{ url: floorPhoto, name: '楼层桌款.png' }] }],
     }])
     if (path.endsWith('/canvas')) {
-      if (route.request().method() === 'PUT') { saved = route.request().postDataJSON(); return respond(saved) }
+      if (route.request().method() === 'PUT') { canvasSaves++; saved = route.request().postDataJSON(); return respond(saved) }
       return respond(saved)
+    }
+    if (path.endsWith('/floors/OFFICE-PROJECT-001/reference-image')) {
+      assert.equal(new URL(route.request().url()).searchParams.get('url'), floorPhoto)
+      return route.fulfill({ contentType: 'image/png', body: 'fixture image' })
+    }
+    if (path.endsWith('/module-recommendations/style')) {
+      const body = route.request().postData()
+      const input = JSON.parse(body.split('\r\n').find(line => line.startsWith('{"layout"')))
+      const base = baseByModule.get(input.layout.moduleId)
+      assert.ok(base)
+      assert.equal(input.layout.canvasRevision, saved.revision)
+      assert.match(body, /name="image"; filename="楼层桌款.png"/)
+      styleQueries.push(input)
+      const sorted = [...base.candidates]
+      sorted.sort((a, b) => Number(b.product.id === localSku) - Number(a.product.id === localSku))
+      return respond({ ...base, candidates: sorted, styleRanking: { applied: true, textRanked: true, imageRanked: true } })
+    }
+    if (path.endsWith('/cart') && route.request().method() === 'POST') {
+      return respond(route.request().postDataJSON())
     }
     if (path.endsWith('/module-recommendations') || path.endsWith('/module-products')) {
       const body = route.request().postDataJSON()
@@ -95,19 +123,21 @@ try {
         return respond({ canvas: saved, cartItems, match })
       }
       queries.push(body)
+      if (stall) return // Leave pending to verify the actual browser request timeout.
       const sameModuleCount = saved.objects.filter(item => item.kind === 'furniture' && item.zoneId === body.zoneId
         && item.w === current.w && item.h === current.h
         && item.furnitureTemplateId === current.furnitureTemplateId
         && (item.heightMm ?? null) === (current.heightMm ?? null)).length
       const response = { zoneId: body.zoneId, moduleId: body.moduleId, canvasRevision: body.canvasRevision, widthMm: current.w, depthMm: current.h, targetCategory: '办公桌', sameModuleCount, missingDimensions: noCatalog ? 0 : 1, eligibleVariantCount: noCatalog ? 0 : products.length + 1, candidates: empty || noCatalog ? [] : candidates }
+      baseByModule.set(body.moduleId, response)
       if (delayA && body.moduleId === 'A' && !body.allowRotation) await new Promise(resolve => setTimeout(resolve, 900))
       if (fail) return respond(null, 503, '推荐服务暂不可用')
       return respond(response)
     }
     return respond(path.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
-  await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
-  await page.evaluate(() => {
+  await page.goto(baseUrl + '/canvas?floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  saved = await page.evaluate(() => {
     const state = JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001') || '{}')
     state.objects = [
       { id: 'Z', kind: 'zone', x: 0, y: 0, w: 6000, h: 4000, name: '推荐测试空间', zoneType: 'OPEN_OFFICE', seats: 0, note: '', tone: 'blue', reviewUnit: 'mm', reviewConfirmation: { status: 'CONFIRMED' }, evidenceKind: 'MANUAL', geometrySource: 'manual_geometry', polygon: [[0,0],[6000,0],[6000,4000],[0,4000]] },
@@ -117,66 +147,139 @@ try {
     ]
     state.canvasRevision = 9; state.canvasMode = 'design'; state.designZoneId = 'Z'; state.cart = []; state.floorPlan = null; state.spaceTemplate = null
     localStorage.setItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001', JSON.stringify(state))
+    return { projectId: 'OFFICE-PROJECT-001', objects: state.objects, files: state.files || [],
+      revision: state.canvasRevision, schemeToken: state.schemeToken ?? null,
+      mode: state.canvasMode, designZoneId: state.designZoneId, blank: state.blank || false }
   })
-  await page.goto(baseUrl + '/canvas?mode=design&zoneId=Z', { waitUntil: 'networkidle' })
-  await page.getByLabel('布局房间类型').selectOption('MEETING_ROOM')
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.find(item => item.id === 'Z').zoneType), 'MEETING_ROOM')
+  await page.goto(baseUrl + '/canvas?mode=design&zoneId=Z&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  const designCanvas = page.getByTestId('office-design-canvas')
+  const canvasStatus = page.getByTestId('canvas-operation-status')
+  const selectTool = page.getByRole('button', { name: '选择', exact: true })
+  const panTool = page.getByRole('button', { name: '拖动', exact: true })
+  const selectionHelp = page.locator('#canvas-selection-help')
+  const spaceLength = designCanvas.getByText('外接长 6,000 mm', { exact: true })
+  const spaceWidth = designCanvas.getByText('外接宽 4,000 mm', { exact: true })
+  const toggleDimensions = page.getByRole('button', { name: '尺寸标注', exact: true })
+  await spaceLength.waitFor()
+  await spaceWidth.waitFor()
+  assert.equal((await canvasStatus.textContent()).trim(), '', '空闲时没有常驻操作说明')
+  assert.equal(await canvasStatus.evaluate(element => element.getBoundingClientRect().height), 0, '空闲时状态区不占画布高度')
+  assert.equal(await page.getByRole('button', { name: '选择操作说明', exact: true }).count(), 0)
+  await selectionHelp.waitFor({ state: 'hidden' })
+  await panTool.click()
+  const beforeHelp = await designCanvas.boundingBox()
+  await selectTool.hover()
+  await selectionHelp.waitFor()
+  assert.deepEqual(await designCanvas.boundingBox(), beforeHelp, '悬停提示不改变画布位置或尺寸')
+  assert.equal(await designCanvas.evaluate(element => getComputedStyle(element).cursor), 'grab', '悬停不切换工具')
+  await selectTool.click()
+  assert.equal(await designCanvas.evaluate(element => getComputedStyle(element).cursor), 'crosshair', '点击仍切换到选择工具')
+  await toggleDimensions.hover()
+  await selectionHelp.waitFor({ state: 'hidden' })
+  await panTool.press('Shift+Tab')
+  await selectionHelp.waitFor()
+  await selectTool.press('Escape')
+  await selectionHelp.waitFor({ state: 'hidden' })
+  const lengthBox = await spaceLength.boundingBox()
+  const widthBox = await spaceWidth.boundingBox()
+  assert.ok(lengthBox.y < widthBox.y && widthBox.x < lengthBox.x, '外接长在上方，外接宽沿左侧')
+  await page.getByRole('button', { name: '旋转场景视图' }).click()
+  const rotatedLengthBox = await spaceLength.boundingBox()
+  const rotatedWidthBox = await spaceWidth.boundingBox()
+  assert.ok(rotatedLengthBox.height > rotatedLengthBox.width && rotatedWidthBox.width > rotatedWidthBox.height, '旋转后两组毫米尺寸跟随对应方向')
+  await page.getByRole('button', { name: '复位场景视图' }).click()
+  await toggleDimensions.click()
+  await spaceLength.waitFor({ state: 'detached' })
+  await spaceWidth.waitFor({ state: 'detached' })
+  assert.equal(await designCanvas.getByText(/^尺寸（毫米）/).count(), 0, '关闭图上尺寸标注后没有重复的宽深读数')
+  await toggleDimensions.click()
+  await spaceLength.waitFor()
+  await spaceWidth.waitFor()
+  await designCanvas.getByTestId('layout-region-panel-toggle').waitFor()
+  for (const width of [1440, 1024, 900]) {
+    await page.setViewportSize({ width, height: 900 })
+    await designCanvas.locator('[data-id="A"]').click()
+    await page.getByTestId('rotate-selection').click({ trial: true, timeout: 3000 })
+    await page.getByLabel('家具旋转角度（度，顺时针为正）').click({ trial: true, timeout: 3000 })
+  }
+  await page.setViewportSize({ width: 1800, height: 1150 })
   await page.getByTestId('tab-product-selection').click()
   const furniture = id => page.getByTestId('office-design-canvas').locator(`[data-id="${id}"]`)
-  assert.equal(await page.locator('[data-furniture-id]').count(), 2, '名称与尺寸完全相同的 A/B 在已排家具列表中只显示一个代表项')
-  assert.equal(await page.locator('[data-furniture-id="A"]').count(), 1)
-  assert.equal(await page.locator('[data-furniture-id="B"]').count(), 0)
-  await furniture('B').click()
-  await page.getByTestId('product-item-editor').waitFor()
-  assert.equal(await page.locator('[data-furniture-id="A"]').getAttribute('aria-pressed'), 'true', '选中隐藏的同组实例时代表项保持高亮')
-  await page.getByTestId('product-copy-furniture').click()
-  const copied = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.find(item => item.kind === 'furniture' && item.zoneId === 'Z' && !['A', 'B', 'C'].includes(item.id)))
-  assert.deepEqual([copied.x, copied.y], [2700, 700], '合并列表后编辑器仍作用于画布实际选中的 B 实例')
+  assert.equal(await page.getByText('已排家具', { exact: true }).count(), 0, '产品选型不再显示已排家具模块')
+  const readDraft = () => page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
+  const originalNeighbor = (await readDraft()).objects.find(item => item.id === 'C')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    Object.assign(store.objects.find(item => item.id === 'C'), { x: 5800, layoutConfirmed: false })
+    store.saveLocal()
+  })
+  await furniture('A').click({ button: 'right' })
+  const sizeDialog = page.getByTestId('furniture-size-dialog')
+  await sizeDialog.waitFor()
+  const sizeWidth = sizeDialog.locator('input').first()
+  await sizeWidth.fill('1250')
+  await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
+  await sizeDialog.waitFor({ state: 'detached' })
+  const resized = (await readDraft()).objects
+  assert.equal(resized.find(item => item.id === 'A').w, 1250, '其他家具越界不阻断与其无冲突的单件尺寸编辑')
+  assert.equal(resized.find(item => item.id === 'C').x, 5800, '单件尺寸编辑不移动其他家具')
+  await page.evaluate(neighbor => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    Object.assign(store.objects.find(item => item.id === 'C'), neighbor)
+    store.saveLocal()
+  }, originalNeighbor)
+  await furniture('A').click({ button: 'right' })
+  await sizeDialog.waitFor()
+  await sizeWidth.fill('1200')
+  await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
+  await sizeDialog.waitFor({ state: 'detached' })
+
+  // 复制家具保留原名称，并仍归入原同名同尺寸组。
+  await furniture('B').click({ button: 'right' })
+  await sizeDialog.waitFor()
+  await page.getByTestId('size-dialog-duplicate').click()
+  const copied = (await readDraft()).objects.find(item => item.kind === 'furniture' && item.zoneId === 'Z' && !['A', 'B', 'C'].includes(item.id))
+  assert.deepEqual([copied.x, copied.y], [2700, 700], '复制件按 +200mm 偏移复制画布选中的 B')
+  assert.equal(copied.label, '共享职员桌', '复制件保留原名称，不追加副本后缀')
+  const strip = page.getByTestId('canvas-furniture-strip')
+  assert.equal(await strip.locator('[data-testid^="furniture-strip-item-"]').count(), 2, '复制件不新增底部选品槽位')
+  assert.equal(await page.getByTestId('furniture-strip-item-A').locator('span').first().textContent(), '3', '原底部槽位数量包含复制件')
+  assert.equal(await page.getByTestId(`furniture-group-badge-${copied.id}`).textContent(), '1-3', '复制件使用原组的子序号角标')
+  await sizeDialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await sizeDialog.waitFor({ state: 'detached' })
   await page.getByRole('button', { name: '撤销', exact: true }).click()
-  await page.locator('[data-furniture-id="A"]').click()
-  await page.getByTestId('product-copy-furniture').click()
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.filter(item => item.kind === 'furniture' && item.zoneId === 'Z').length), 4)
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.filter(item => item.kind === 'furniture' && item.zoneId === 'Z').length), 3)
-  await page.locator('[data-furniture-id="A"]').click()
+  assert.equal((await readDraft()).objects.filter(item => item.kind === 'furniture' && item.zoneId === 'Z').length, 3)
+
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.objects.find(item => item.id === 'A').productId = 'OLD-MODULE-PRODUCT'
     store.cart = [{ id: 'OLD-MODULE-LINE', productId: 'OLD-MODULE-PRODUCT', zoneId: 'Z', zoneName: '推荐测试空间', qty: 1 }]
     store.saveLocal()
   })
-  const beforeReplace = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
-  const staffCatalog = page.getByTestId('unit-module-catalog').locator('details').filter({ hasText: '职员桌' })
-  if (!(await staffCatalog.evaluate(node => node.open))) await staffCatalog.locator('summary').click()
-  await page.getByTestId('product-replace-module').click()
-  await page.getByTestId('unit-module-catalog').locator('[data-module-id="desk-l"]').click()
-  await page.getByRole('status').filter({ hasText: '已替换为' }).waitFor()
-  const replaced = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
-  const oldA = beforeReplace.objects.find(item => item.id === 'A'), newA = replaced.objects.find(item => item.id === 'A')
-  assert.equal(newA.furnitureTemplateId, 'desk-l')
-  assert.equal(newA.x + newA.w / 2, oldA.x + oldA.w / 2, 'replacement preserves the furniture center')
-  assert.equal(newA.y + newA.h / 2, oldA.y + oldA.h / 2)
-  assert.equal(newA.rotation, oldA.rotation)
-  assert.equal(newA.productId, '')
-  assert.ok(replaced.objects.filter(item => item.kind === 'furniture' && item.zoneId === 'Z').every(item => !item.layoutConfirmed))
-  assert.equal(replaced.cart.length, 0, 'replacement removes the old product selection from the cart')
-  assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true', 'manual replacement stays in product selection')
+  const beforeReplace = await readDraft()
+  await furniture('A').click({ button: 'right' })
+  await sizeDialog.getByRole('button', { name: '原位换图例' }).click()
+  await sizeDialog.getByLabel('新家具图例').selectOption('desk-l')
+  assert.deepEqual((await readDraft()).objects, beforeReplace.objects, '选择图例后须明确应用')
+  await sizeDialog.getByRole('button', { name: '应用替换' }).click()
+  await sizeDialog.waitFor({ state: 'detached' })
+  const replaced = await readDraft()
+  const previous = beforeReplace.objects.find(item => item.id === 'A')
+  const replacement = replaced.objects.find(item => item.id === 'A')
+  assert.equal(replacement.furnitureTemplateId, 'desk-l')
+  assert.deepEqual([replacement.x + replacement.w / 2, replacement.y + replacement.h / 2, replacement.rotation],
+    [previous.x + previous.w / 2, previous.y + previous.h / 2, previous.rotation], '二维原位换图例保留实例中心与朝向')
+  assert.equal(replacement.productId, '')
+  assert.equal(replacement.layoutConfirmed, false)
+  assert.equal(replaced.cart.length, 0)
   await page.getByRole('button', { name: '撤销', exact: true }).click()
-  const restored = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
-  assert.deepEqual(restored.objects, beforeReplace.objects, 'one undo restores module, geometry, confirmation and old product')
-  assert.deepEqual(restored.cart, beforeReplace.cart)
+  assert.deepEqual((await readDraft()).objects, beforeReplace.objects, '撤销恢复原图例与选品')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.objects.find(item => item.id === 'A').productId = ''
     store.cart = []
     store.saveLocal()
   })
-  await page.locator('[data-furniture-id="A"]').click()
-  await page.getByTestId('product-item-width').fill('1250')
-  await page.getByTestId('product-item-resize').click()
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.find(item => item.id === 'A').w), 1250)
-  await page.getByTestId('product-item-width').fill('1200')
-  await page.getByTestId('product-item-resize').click()
   await page.screenshot({ path: outDir + '/00-product-layout-editor.png', animations: 'disabled' })
   await page.getByRole('button', { name: '确认当前排版', exact: true }).click()
   const panel = page.getByTestId('module-product-recommendations')
@@ -184,6 +287,29 @@ try {
   const matchingModule = panel.getByLabel('匹配单位模块')
   await card('EXACT').waitFor()
   assert.equal(await matchingModule.inputValue(), 'A', '进入推荐时使用画布已选的家具')
+  await panel.getByText('款式偏好与参考图', { exact: true }).click()
+  await panel.getByLabel('款式描述').fill('浅木色、黑色细脚')
+  await panel.getByLabel('楼层参考图').selectOption(floorPhoto)
+  await panel.getByRole('button', { name: '按偏好排序' }).click()
+  await panel.getByText(/已按款式偏好排序/).waitFor()
+  await page.screenshot({ path: `${outDir}/06-style-ranking.png` })
+  assert.equal(styleQueries.at(-1).description, '浅木色、黑色细脚')
+  assert.equal((await panel.locator('[data-product-id]').first().getAttribute('data-product-id')), localSku)
+  await card(localSku).getByText(/本地商品/).waitFor()
+  assert.equal(await card(localSku).getByRole('link', { name: '详情' }).getAttribute('href'), '/products/local/LOCAL-MASTER?from=catalog')
+  await card('EXACT').waitFor()
+  assert.equal(await panel.getByTestId('color-group').count(), 0, '颜色分组不能改写款式排序')
+  await panel.getByRole('button', { name: '重新匹配' }).click()
+  await card('EXACT').waitFor()
+  await page.waitForTimeout(1000) // Let the existing debounced autosave finish before counting panel writes.
+  const savedBeforeRotation = canvasSaves
+  await panel.getByLabel('允许旋转 90°').uncheck()
+  await card('EXACT').waitFor()
+  await panel.getByLabel('允许旋转 90°').check()
+  await card('ROTATED').waitFor()
+  await panel.getByRole('button', { name: '重新匹配' }).click()
+  await card('EXACT').waitFor()
+  assert.equal(canvasSaves, savedBeforeRotation, '旋转筛选和重新匹配不能重复写入未变更的画布；推荐仍回源')
   await page.keyboard.press('Escape')
   await panel.getByText('点击画布上的家具，或从上方列表选择。').waitFor()
   assert.equal(await card('EXACT').count(), 0, '清除画布选择时不保留旧候选')
@@ -192,7 +318,7 @@ try {
   await furniture('A').click()
   await furniture('B').click({ modifiers: ['Shift'] })
   await furniture('B').click()
-  await card('MEDIUM').waitFor()
+  await card(localSku).waitFor()
   assert.equal(await page.getByTestId('tab-style-recommendation').getAttribute('aria-selected'), 'true', '点击画布家具时留在款式推荐')
   assert.equal(await matchingModule.inputValue(), 'B', '规格相同也要定位到实际点中的实例')
   assert.equal(queries.at(-1).moduleId, 'B')
@@ -200,12 +326,12 @@ try {
   let releaseSelection
   waitForSelection = new Promise(resolve => { releaseSelection = resolve })
   const saving = page.waitForRequest(request => request.url().endsWith('/module-products'))
-  await card('MEDIUM').getByRole('button', { name: '应用到当前家具' }).click()
+  await card(localSku).getByRole('button', { name: '应用到当前家具' }).click()
   await saving
   await furniture('C').click()
   await panel.getByText('正在保存刚才的商品选择…').waitFor()
   assert.equal(await matchingModule.inputValue(), 'C')
-  assert.equal(await card('MEDIUM').count(), 0, '切换时不展示上一件家具的旧候选')
+  assert.equal(await card(localSku).count(), 0, '切换时不展示上一件家具的旧候选')
   releaseSelection()
   waitForSelection = undefined
   await card('SMALL').waitFor()
@@ -214,11 +340,28 @@ try {
   assert.equal(selections[0].applyToSameModules, false)
   const single = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
   assert.equal(single.objects.find(item => item.id === 'A').productId, '')
-  assert.equal(single.objects.find(item => item.id === 'B').productId, 'MEDIUM')
+  assert.equal(single.objects.find(item => item.id === 'B').productId, localSku)
   assert.equal(single.cart.length, 1)
   const selectedOptions = await matchingModule.locator('option').allTextContents()
   assert.ok(selectedOptions.some(text => text.includes('共享职员桌') && text.includes('1,200 × 600 mm') && text.includes('已选 1/2') && !text.includes('已选择')), '同规格模块只选一件时，下拉项显示已选数量')
   assert.ok(selectedOptions.some(text => text.includes('小桌 C') && !text.includes('已选择')), '不同名称或尺寸的下拉项不应标记为已选择')
+  // PR #55 评审：保存请求未返回时切换家具，保存失败后旧请求结束必须自动加载当前家具推荐，无需手动重新匹配。
+  unavailable = true
+  waitForSelection = new Promise(resolve => { releaseSelection = resolve })
+  const failingSave = page.waitForRequest(request => request.url().endsWith('/module-products'))
+  await card('SMALL').getByRole('button', { name: '应用到当前家具' }).click()
+  await failingSave
+  await matchingModule.selectOption('A')
+  await panel.getByText('正在保存刚才的商品选择…').waitFor()
+  releaseSelection()
+  waitForSelection = undefined
+  await card('EXACT').waitFor()
+  assert.equal(queries.at(-1).moduleId, 'A', '保存失败后自动加载切换后家具的推荐')
+  assert.equal(await panel.getByRole('alert').count(), 0, '已切换家具时旧保存错误不贴到新家具上')
+  const failedSwitch = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
+  assert.equal(failedSwitch.objects.find(item => item.id === 'C').productId, '', '保存失败不绑定商品')
+  assert.equal(failedSwitch.cart.length, 1, '保存失败不新增购物车行')
+  unavailable = false
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.objects.push(
@@ -229,11 +372,14 @@ try {
   })
   await matchingModule.selectOption('HEIGHT-750')
   await card('EXACT').waitFor()
+  const queriesBeforeHeightApply = queries.length
   await card('EXACT').getByRole('button', { name: '应用到当前家具' }).click()
   await page.waitForFunction(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return store.objects.find(item => item.id === 'HEIGHT-750')?.productId === 'EXACT'
   })
+  assert.equal(queries.length, queriesBeforeHeightApply, '单件应用成功后不得自动重新匹配')
+  assert.equal(await card('EXACT').getByTestId('product-applied').isDisabled(), true, '应用成功后按钮就地变为灰色已应用')
   const selectedHeightOption = await matchingModule.locator('option[value="HEIGHT-750"]').textContent()
   const unselectedHeightOption = await matchingModule.locator('option[value="HEIGHT-900"]').textContent()
   assert.match(selectedHeightOption || '', /同名高度差办公桌.*数量：1.*已选 1\/1/, '选中 750mm 高度组后，仅该组显示已选 1/1')
@@ -243,14 +389,14 @@ try {
     const item = store.objects.find(item => item.id === 'A')
     return { productId: item.productId, productSelection: item.productSelection ? JSON.parse(JSON.stringify(item.productSelection)) : null, cart: JSON.parse(JSON.stringify(store.cart)) }
   })
-  await page.evaluate(() => {
+  await page.evaluate(localSku => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const legacy = store.objects.find(item => item.id === 'A')
-    legacy.productId = 'MEDIUM'
+    legacy.productId = localSku
     legacy.productSelection = { product: null, cartLineId: 'LEGACY-LINE', sourceCanvasRevision: store.canvasRevision }
-    store.cart = [{ id: 'LEGACY-LINE', productId: 'MEDIUM', zoneId: 'Z', zoneName: '推荐测试空间', qty: 1 }]
+    store.cart = [{ id: 'LEGACY-LINE', productId: localSku, zoneId: 'Z', zoneName: '推荐测试空间', qty: 1 }]
     store.saveLocal()
-  })
+  }, localSku)
   await matchingModule.selectOption('A')
   await card('EXACT').waitFor()
   const legacyOption = await matchingModule.locator('option:checked').textContent()
@@ -347,31 +493,31 @@ try {
   const queryCount = queries.length
   await colorFilter.selectOption('TONE:DARK')
   assert.deepEqual(new Set(await visibleIds()), new Set(['EXACT', 'SMALL', 'ROTATED']))
-  assert.equal(await card('MEDIUM').count(), 0)
+  assert.equal(await card(localSku).count(), 0)
   assert.match(await card('EXACT').getByTestId('product-color').innerText(), /深色/)
   await page.screenshot({ path: outDir + '/01-color-dark-filter.png', animations: 'disabled' })
   await colorFilter.selectOption('TONE:LIGHT')
-  assert.deepEqual(new Set(await visibleIds()), new Set(['MEDIUM', 'QUOTE']))
+  assert.deepEqual(new Set(await visibleIds()), new Set([localSku, 'QUOTE']))
   await colorFilter.selectOption('PRIMARY:月影胡桃')
   assert.deepEqual(await visibleIds(), ['SMALL'])
   await colorFilter.selectOption('ALL')
   await colorSearch.fill('胡桃')
-  assert.deepEqual(new Set(await visibleIds()), new Set(['MEDIUM', 'SMALL', 'ROTATED']))
+  assert.deepEqual(new Set(await visibleIds()), new Set([localSku, 'SMALL', 'ROTATED']))
   await colorSearch.fill(' 胡　桃 ')
-  assert.deepEqual(new Set(await visibleIds()), new Set(['MEDIUM', 'SMALL', 'ROTATED']), '搜索忽略首尾、半角和全角空格')
+  assert.deepEqual(new Set(await visibleIds()), new Set([localSku, 'SMALL', 'ROTATED']), '搜索忽略首尾、半角和全角空格')
   await colorSearch.fill('api')
-  assert.deepEqual(new Set(await visibleIds()), new Set(['EXACT', 'MEDIUM', 'SMALL', 'ROTATED', 'QUOTE']))
+  assert.deepEqual(new Set(await visibleIds()), new Set(['EXACT', localSku, 'SMALL', 'ROTATED', 'QUOTE']))
   await colorSearch.fill('ＡＰＩ')
-  assert.deepEqual(new Set(await visibleIds()), new Set(['EXACT', 'MEDIUM', 'SMALL', 'ROTATED', 'QUOTE']), '搜索忽略大小写和全半角')
+  assert.deepEqual(new Set(await visibleIds()), new Set(['EXACT', localSku, 'SMALL', 'ROTATED', 'QUOTE']), '搜索忽略大小写和全半角')
   await colorSearch.fill('核桃')
   assert.deepEqual(await visibleIds(), ['ROTATED'])
   await colorSearch.fill('白色')
-  assert.deepEqual(new Set(await visibleIds()), new Set(['MEDIUM', 'QUOTE']))
+  assert.deepEqual(new Set(await visibleIds()), new Set([localSku, 'QUOTE']))
   await colorSearch.fill('爱马仕橙')
   assert.deepEqual(await visibleIds(), ['QUOTE'])
   await colorSearch.fill('胡桃')
   await colorFilter.selectOption('TONE:LIGHT')
-  assert.deepEqual(await visibleIds(), ['MEDIUM'])
+  assert.deepEqual(await visibleIds(), [localSku])
   await panel.getByRole('button', { name: /^≥85%/ }).click()
   await panel.getByText('当前颜色或搜索条件下无商品。').waitFor()
   await panel.getByRole('button', { name: '清空颜色与搜索' }).click()
@@ -393,8 +539,14 @@ try {
   await page.screenshot({ path: outDir + '/01-size-tiers.png', animations: 'disabled' })
   const before = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects)
   await panel.getByLabel('同步 2 个同规格模块').check()
+  assert.equal(await card('EXACT').getByRole('button', { name: '应用到 2 个模块' }).isEnabled(), true, '作用范围只绑定部分模块时不得显示已应用')
+  const queriesBeforeBatchApply = queries.length
+  const idsBeforeBatchApply = await visibleIds()
   await card('EXACT').getByRole('button', { name: '应用到 2 个模块' }).click()
   await panel.getByText('已为 2 个模块匹配商品，模块占地保持不变').waitFor()
+  assert.equal(queries.length, queriesBeforeBatchApply, '批量应用成功后不得自动重新匹配')
+  assert.equal(await card('EXACT').getByTestId('product-applied').isDisabled(), true, '作用范围全部绑定后按钮显示已应用')
+  assert.deepEqual(await visibleIds(), idsBeforeBatchApply, '应用成功后推荐列表与顺序保持不变')
   let state = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
   for (const id of ['A','B']) {
     const item = state.objects.find(item => item.id === id), old = before.find(item => item.id === id)
@@ -410,11 +562,16 @@ try {
   assert.deepEqual(state.objects.find(item => item.id === 'OTHER'), before.find(item => item.id === 'OTHER'))
   assert.equal(selections.at(-1)?.applyToSameModules, true)
   unavailable = true
-  await card('MEDIUM').getByRole('button', { name: '应用到 2 个模块' }).click()
+  await card(localSku).getByRole('button', { name: '应用到 2 个模块' }).click()
   await panel.getByRole('alert').filter({ hasText: '商品已下架' }).waitFor()
   state = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
   assert.equal(state.cart.every(item => item.productId === 'EXACT'), true)
   unavailable = false
+  // 替换：选择另一商品后，新商品显示已应用，原商品恢复可点击。
+  await card(localSku).getByRole('button', { name: '应用到 2 个模块' }).click()
+  await panel.getByText('已为 2 个模块匹配商品，模块占地保持不变').waitFor()
+  assert.equal(await card(localSku).getByTestId('product-applied').isDisabled(), true, '替换后新商品显示已应用')
+  assert.equal(await card('EXACT').getByRole('button', { name: '应用到 2 个模块' }).isEnabled(), true, '替换后原商品恢复可点击')
   delayA = true
   await panel.getByLabel('允许旋转 90°').uncheck()
   await page.waitForTimeout(350)
@@ -423,6 +580,21 @@ try {
   await page.waitForTimeout(1000)
   assert.equal(await card('EXACT').count(), 0)
   assert.equal(await matchingModule.inputValue(), 'C')
+  products.push({
+    ...products.find(product => product.id === 'SMALL'),
+    id: 'LOCAL-VARIANT', rspuId: 'OFFICE-LOCAL-LOCAL-DESK', variantId: 'LOCAL-VARIANT',
+    name: '本地办公桌', price: 0,
+  })
+  await panel.getByRole('button', { name: '重新匹配' }).click()
+  const localCard = card('LOCAL-VARIANT')
+  await localCard.getByText('待报价', { exact: false }).first().waitFor()
+  assert.equal(await localCard.getByRole('link', { name: '详情' }).getAttribute('href'), '/products/local/LOCAL-DESK?from=catalog')
+  await localCard.getByRole('button', { name: '应用到当前家具' }).click()
+  await page.waitForFunction(() => {
+    const saved = JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001'))
+    return saved.objects.some(item => item.id === 'C' && item.productId === 'LOCAL-VARIANT')
+  })
+  assert.equal(selections.at(-1)?.productId, 'LOCAL-VARIANT')
   empty = true
   await panel.getByRole('button', { name: '重新匹配' }).click()
   await panel.getByText(/暂无品类相关且尺寸可容纳的在售商品/).waitFor()
@@ -435,6 +607,13 @@ try {
   await panel.getByRole('button', { name: '重新匹配' }).click()
   await panel.getByRole('alert').filter({ hasText: '推荐服务暂不可用' }).waitFor()
   await page.screenshot({ path: outDir + '/02-empty-error.png', animations: 'disabled' })
+  fail = false; noCatalog = false; empty = false; stall = true
+  await panel.getByRole('button', { name: '重新匹配' }).click()
+  await panel.getByRole('alert').filter({ hasText: '服务响应超时，请重试' }).waitFor({ timeout: 20_000 })
+  assert.equal(await panel.getByText('正在读取真实商品规格…').count(), 0, '超时必须结束无限加载')
+  stall = false
+  await panel.getByRole('button', { name: '重新匹配' }).click()
+  await card('SMALL').waitFor()
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.objects.find(item => item.id === 'A').y = 3400
@@ -442,13 +621,42 @@ try {
     store.saveLocal()
   })
   await page.getByTestId('tab-product-selection').click()
-  await page.locator('[data-furniture-id="A"]').click()
+  await furniture('A').click()
   await page.getByRole('button', { name: '确认当前排版', exact: true }).click()
   assert.ok(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.filter(item => item.kind === 'furniture' && item.zoneId === 'Z').every(item => item.layoutConfirmed)), '座椅侧净空不足不阻止确认')
   await page.getByTestId('layout-review-notice').waitFor()
   assert.match(await page.getByTestId('layout-review-notice').innerText(), /座椅一侧离墙净空不足 560mm，请现场复核/)
+  // 产品方案窄屏上，长房名在顶部标题展示，画布仍可结束放置。
+  const longRoomName = 'W'.repeat(40)
+  saved.objects.find(item => item.id === 'Z').name = longRoomName
+  await page.evaluate(name => {
+    const key = 'rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001'
+    const draft = JSON.parse(localStorage.getItem(key))
+    draft.objects.find(item => item.id === 'Z').name = name
+    localStorage.setItem(key, JSON.stringify(draft))
+  }, longRoomName)
+  await page.setViewportSize({ width: 390, height: 900 })
+  await page.goto(baseUrl + '/canvas?mode=design&view=products&zoneId=Z&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  await page.locator('.scheme-header').getByRole('heading', { name: longRoomName, exact: true }).waitFor()
+  assert.equal(await designCanvas.getByText(longRoomName, { exact: true }).count(), 0)
+  assert.equal(await page.getByTestId('design-workflow-sidebar').getByText(longRoomName, { exact: true }).count(), 0)
+  assert.equal(await page.getByLabel('布局房间类型').count(), 0)
+  const canvasBeforePlacement = await designCanvas.boundingBox()
+  const placing = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.beginFurniturePlacement('Z', 'desk-straight', 1200, 600)
+  })
+  assert.equal(placing, true)
+  const placementHint = canvasStatus.getByText(/^点击空间内逐件放置/)
+  await placementHint.waitFor()
+  assert.equal(await canvasStatus.evaluate(element => element.getBoundingClientRect().height), 0, '显示提示时状态区不占画布高度')
+  assert.deepEqual(await designCanvas.boundingBox(), canvasBeforePlacement, '放置提示出现时画布位置和尺寸保持稳定')
+  await page.getByTestId('canvas-stop-placement').click({ timeout: 3000 })
+  await placementHint.waitFor({ state: 'detached' })
+  assert.deepEqual(await designCanvas.boundingBox(), canvasBeforePlacement, '收起提示时画布位置和尺寸保持稳定')
+  assert.equal((await readDraft()).objects.find(item => item.id === 'Z').zoneType, 'OPEN_OFFICE', '房间分类随现有草稿保留')
   assert.deepEqual(errors, [])
-  console.log('模块尺寸推荐 UI 通过：画布与下拉双向联动、同规格单件及可选批量应用、保存中切换、旧响应拦截、几何保留、尺寸分档和旋转、颜色搜索、深浅/主色筛选、组合色搜索、筛选叠加、未分类、待报价、下架拒绝、空结果和失败。全部 API 模拟。')
+  console.log('模块尺寸推荐 UI 通过：双向联动、单件及同规格应用、旧响应拦截、几何保留、尺寸及颜色筛选、本地缺价绑定、公共缺价和下架处理、空结果与失败。全部 API 模拟。')
 } catch (failure) {
   if (page) await page.screenshot({ path: outDir + '/failure.png', animations: 'disabled' }).catch(() => {})
   throw failure

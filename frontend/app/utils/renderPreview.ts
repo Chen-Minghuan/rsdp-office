@@ -1,7 +1,7 @@
 import type { OfficeObject } from '~/types/office'
 import type { RenderPreviewSnapshot } from '~/types/renderPreview'
 
-// Must match RenderPreviewScene.java; omit view state and confirmation flags.
+// Must match RenderPreviewScene.java; omit view state, confirmation flags and prices.
 const zoneFields = ['id', 'name', 'zoneType', 'reviewUnit', 'polygon', 'obstacles', 'evidenceKind', 'sourceAnalysisId', 'sourceAnalysisRevision', 'spaceTemplateId', 'templateSpaceId', 'sourceImageSha256', 'mmPerSourceUnit', 'sourceYAxis', 'layoutPreferences']
 const furnitureFields = ['id', 'zoneId', 'x', 'y', 'w', 'h', 'rotation', 'heightMm', 'wingWidthMm', 'label', 'furnitureTemplateId', 'moduleSnapshot', 'productId', 'productSelection', 'mirrorX', 'layoutSettings', 'layoutGroupId', 'layoutClusterId', 'layoutRole']
 const project = (item: object, keys: string[]) => Object.fromEntries(keys.filter(key => (item as any)[key] != null).map(key => [key, (item as any)[key]]))
@@ -12,7 +12,14 @@ export function renderPreviewSnapshot(objects: OfficeObject[], zoneId: string): 
   return {
     zone: project(zone, zoneFields),
     furniture: objects.filter(item => item.kind === 'furniture' && item.zoneId === zoneId)
-      .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0).map(item => project(item, furnitureFields)),
+      .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0).map(item => {
+        const projected = project(item, furnitureFields)
+        if (item.kind === 'furniture' && item.productSelection?.product) {
+          const { price: _price, ...product } = item.productSelection.product
+          projected.productSelection = { ...item.productSelection, product }
+        }
+        return projected
+      }),
   }
 }
 
@@ -22,4 +29,4 @@ export function renderSnapshotKey(value: unknown): string {
   return JSON.stringify(canonical(value))
 }
 
-export const renderPreviewActive = (status: string) => ['SUBMITTING', 'PENDING', 'RUNNING'].includes(status)
+export const renderPreviewActive = (status: string) => ['SUBMITTING', 'PENDING', 'RUNNING', 'POLLING'].includes(status)

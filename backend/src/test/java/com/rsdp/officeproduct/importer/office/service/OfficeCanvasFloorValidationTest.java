@@ -1,9 +1,9 @@
 package com.rsdp.officeproduct.importer.office.service;
 
+import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.SaveCanvasRequest;
-import com.rsdp.officeproduct.importer.office.mapper.OfficeAgentMessageMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
@@ -21,7 +21,7 @@ class OfficeCanvasFloorValidationTest {
     private final OfficeProjectAccessService access = mock(OfficeProjectAccessService.class);
     private final OfficeCanvasMapper canvases = mock(OfficeCanvasMapper.class);
     private final OfficeService service = new OfficeService(locks, projects, access, canvases, mock(OfficeCartMapper.class),
-        mock(OfficeAgentMessageMapper.class), mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), new ObjectMapper());
+        mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), mock(OfficeCatalogLinks.class), new ObjectMapper(), mock(LocalOfficeProductCatalog.class));
 
     @Test void explicitLegacyFloorRemainsUsable() {
         var request = new SaveCanvasRequest();
@@ -30,9 +30,11 @@ class OfficeCanvasFloorValidationTest {
         request.setObjects(List.of());
         request.setFiles(List.of());
         service.saveCanvas(request);
-        verify(projects).requireFloor("OFFICE-PROJECT-001");
-        verify(locks).lockWorkspace("OFFICE-PROJECT-001");
-        verify(canvases).insert(any(com.rsdp.officeproduct.importer.office.entity.OfficeCanvas.class));
+        var order = inOrder(projects, locks, canvases);
+        order.verify(projects).requireFloor("OFFICE-PROJECT-001");
+        order.verify(locks).lockWorkspace("OFFICE-PROJECT-001");
+        order.verify(projects).requireFloorForWrite("OFFICE-PROJECT-001");
+        order.verify(canvases).insert(any(com.rsdp.officeproduct.importer.office.entity.OfficeCanvas.class));
     }
 
     @Test void blankScopeIsRejectedWithoutSavingToLegacyFloor() {

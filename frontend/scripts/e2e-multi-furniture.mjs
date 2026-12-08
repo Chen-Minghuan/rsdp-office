@@ -27,6 +27,7 @@ try {
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
   const project = {
     projectId: 'OFFICE-PROJECT-001', name: '家具多选测试',
+    leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [], referenceImages: [],
     floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
   }
   await context.route('**/api/v1/**', route => {
@@ -59,6 +60,17 @@ try {
     localStorage.setItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001', JSON.stringify(draft))
   })
   await page.goto(baseUrl + '/canvas?mode=design&zoneId=ROOM', { waitUntil: 'networkidle' })
+  const panTool = page.getByRole('button', { name: '拖动', exact: true })
+  const panHint = page.locator('#layout-pan-shortcut')
+  assert.equal(await panTool.innerText(), '拖动')
+  assert.equal(await panTool.getAttribute('title'), null, '使用应用内提示')
+  assert.equal(await panHint.isVisible(), false)
+  await panTool.hover()
+  assert.equal(await panHint.isVisible(), true, '鼠标移到拖动按钮时立即显示提示')
+  assert.equal(await panHint.innerText(), '先点击画布，再按住空格用左键拖动，也可用中键拖动')
+  await page.getByRole('button', { name: '选择', exact: true }).hover()
+  assert.equal(await panHint.isVisible(), false, '鼠标移出时收起提示')
+
   await item('A').click()
   await item('B').click({ modifiers: ['Shift'] })
   await page.getByText('已选 2 件模块').waitFor()
@@ -66,7 +78,6 @@ try {
   const startRevision = (await state()).canvasRevision
   const redo = page.getByRole('button', { name: '恢复', exact: true })
   assert.ok(await redo.isDisabled())
-  assert.equal(await page.getByRole('button', { name: '拖动', exact: true }).locator('small').innerText(), '空格＋左拖 · 中键')
 
   const assertViewShift = async (before, dx, dy) => {
     const after = await item('A').boundingBox()
@@ -120,7 +131,7 @@ try {
   await page.getByText('已选 2 件模块').waitFor()
   await page.keyboard.press('Escape')
   await item('A').click()
-  await item('B').click({ modifiers: ['Control'] })
+  await item('B').click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] })
   await page.keyboard.press('Delete')
   assert.deepEqual((await items()).filter(f => f.zoneId === 'ROOM').map(f => f.id).sort(), ['C', 'E'])
   await page.getByRole('button', { name: '撤销', exact: true }).click()
@@ -155,6 +166,47 @@ try {
   assert.equal((await items()).find(f => f.id === 'E').rotation, 270, '座椅侧净空不足已降级为提示，不再拦截旋转（2026-10-26 定稿）')
   await page.reload({ waitUntil: 'networkidle' })
   assert.equal((await items()).find(f => f.id === 'E').rotation, 270)
+  // Arbitrary-angle rotation: typing only previews; Enter, switching selection or clicking canvas applies; zero angle is rejected.
+  await item('C').click()
+  const rotateInput = page.getByLabel('家具旋转角度（度，顺时针为正）')
+  await rotateInput.fill('45')
+  assert.equal((await items()).find(f => f.id === 'C').rotation, 0, '输入角度只触发预览，不落库')
+  await rotateInput.press('Enter')
+  assert.equal((await items()).find(f => f.id === 'C').rotation, 45, 'Enter 应用输入角度')
+  assert.equal((await items()).find(f => f.id === 'C').layoutConfirmed, false)
+  assert.equal(await page.getByTestId('rotate-angle-form').count(), 0, 'Enter 应用后取消选中，操作条收起')
+  await item('C').click()
+  await rotateInput.fill('30')
+  await item('E').click()
+  assert.equal((await items()).find(f => f.id === 'C').rotation, 75, '切换选中时自动应用待提交的旋转')
+  await item('C').click()
+  await rotateInput.fill('-75')
+  await page.getByTestId('office-design-canvas').click({ position: { x: 30, y: 30 } })
+  assert.equal((await items()).find(f => f.id === 'C').rotation, 0, '点击画布自动应用，累计回到 0°')
+  await item('C').click()
+  await rotateInput.fill('0')
+  await rotateInput.press('Enter')
+  assert.equal((await items()).find(f => f.id === 'C').rotation, 0, '零角度不生效')
+  assert.equal(await page.getByTestId('rotate-commit-problem').innerText(), '请输入非零旋转角度', '零角度提示原因且保留选中')
+  // Out-of-bounds rotation is rejected: rotation unchanged, selection kept, reason shown inline.
+  await item('E').click()
+  await rotateInput.fill('45')
+  await rotateInput.press('Enter')
+  assert.equal((await items()).find(f => f.id === 'E').rotation, 270, '越界旋转被拒绝，角度保持不变')
+  assert.equal(await page.getByTestId('rotate-angle-form').count(), 1, '校验失败保留选中与操作条')
+  assert.equal(await rotateInput.inputValue(), '', '拒绝旋转后清除未应用的角度')
+  assert.equal(await page.getByTestId('canvas-operation-status').getByRole('alert').innerText(), '此位置超出空间边界', '工具栏下方显示旋转失败原因')
+  await rotateInput.press('Escape')
+  assert.equal(await page.getByTestId('rotate-commit-problem').count(), 0, 'Esc 清除错误提示')
+  await item('E').click()
+  await rotateInput.fill('45')
+  await canvas.click({ position: { x: 30, y: 30 } })
+  assert.equal((await items()).find(f => f.id === 'E').rotation, 270, '点击空白处提交越界旋转也不保存')
+  assert.equal(await page.getByTestId('rotate-angle-form').count(), 0, '点击空白处取消选中')
+  assert.equal(await page.getByTestId('rotate-commit-problem').innerText(), '此位置超出空间边界', '取消选中后仍可看到旋转失败原因')
+  await item('E').click()
+  assert.equal(await rotateInput.inputValue(), '', '重新选中时不显示失败的旋转角度')
+  await rotateInput.press('Escape')
   // Manual arranging snaps to walls and other modules within 50mm; the toolbar toggle disables it.
   const zoom = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zoom)
   const beforeSnap = await items()
@@ -172,8 +224,168 @@ try {
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.deepEqual(await items(), beforeSnap, '吸附移动每次各产生一次撤销记录')
+  const oblique = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const desk = store.objects.find(item => item.id === 'C')
+    const neighbor = store.objects.find(item => item.id === 'B')
+    Object.assign(desk, { x: 3300, y: 1800, w: 1000, h: 100, rotation: 0 })
+    const offset = 500 / Math.sqrt(2)
+    Object.assign(neighbor, { x: desk.x - offset, y: desk.y + offset, w: 1000, h: 100, rotation: 45 })
+    store.objects = store.objects.filter(item => item.kind === 'zone' || item === desk || item === neighbor)
+    const message = store.rotateFurnitureGroup([desk.id], desk.zoneId, 45)
+    return { message, rotation: desk.rotation, confirmation: store.layoutConfirmProblem(desk.zoneId) }
+  })
+  assert.equal(oblique.rotation, 45, oblique.message || '相距 400 mm 的斜向家具可以旋转')
+  assert.equal(oblique.confirmation, null, '旋转后可以确认排版')
+  // Size-dialog actions target only the current item and do not change the existing panel height.
+  {
+    await page.evaluate(() => {
+      const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+      const furniture = (id, productSelection) => ({
+        id, kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'desk-straight', productId: productSelection ? 'DIALOG-PRODUCT' : '',
+        label: '弹窗操作', x: id === 'DIALOG-A' ? 4200 : 5200, y: 3300, w: 400, h: 400, rotation: 0, layoutConfirmed: true, productSelection,
+      })
+      store.addObject(furniture('DIALOG-A', { product: { id: 'DIALOG-PRODUCT', name: '弹窗测试商品', price: 0 }, sourceCanvasRevision: 1 }))
+      store.addObject(furniture('DIALOG-B'))
+    })
+    await item('DIALOG-A').waitFor()
+    const sizeDialog = page.getByTestId('furniture-size-dialog')
+    const sizePanel = sizeDialog.getByRole('dialog', { name: '修改尺寸' })
+    const closeSizeDialog = async () => {
+      await sizePanel.getByRole('button', { name: '关闭', exact: true }).click()
+      await sizeDialog.waitFor({ state: 'detached' })
+    }
+    await page.getByTestId('furniture-strip-item-DIALOG-A').click({ button: 'right' })
+    await sizeDialog.waitFor()
+    assert.equal(await sizeDialog.getByTestId('size-dialog-actions').count(), 0, '批量改尺寸不显示单件操作列')
+    const batchPanelBox = await sizePanel.boundingBox()
+    assert.ok(batchPanelBox)
+    const beforeBatchResize = (await items()).filter(item => ['DIALOG-A', 'DIALOG-B'].includes(item.id)).map(item => ({ id: item.id, w: item.w, h: item.h }))
+    const batchWidth = sizeDialog.getByLabel('宽度 mm')
+    await batchWidth.fill('450')
+    await batchWidth.press('Enter')
+    await sizeDialog.waitFor({ state: 'detached' })
+    await page.locator('p[role="status"]').filter({ hasText: /已更新 2 个家具尺寸|已调整尺寸；请复核/ }).waitFor()
+    for (const id of ['DIALOG-A', 'DIALOG-B']) {
+      const resized = (await items()).find(item => item.id === id)
+      assert.equal(resized.w, 450, '批量尺寸弹窗支持 Enter 应用宽度')
+      assert.equal(resized.h, 400, '批量 Enter 保留未修改的深度')
+    }
+    await page.getByRole('button', { name: '撤销', exact: true }).click()
+    assert.deepEqual((await items()).filter(item => ['DIALOG-A', 'DIALOG-B'].includes(item.id)).map(item => ({ id: item.id, w: item.w, h: item.h })), beforeBatchResize, '批量 Enter 应用沿用一次撤销')
+    await page.getByTestId('furniture-strip-item-DIALOG-A').click({ button: 'right' })
+    await sizeDialog.waitFor()
+    await closeSizeDialog()
+
+    await item('DIALOG-A').click({ button: 'right' })
+    await sizeDialog.waitFor()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    const singlePanelBox = await sizePanel.boundingBox()
+    const productBox = await sizeDialog.getByTestId('size-dialog-product').boundingBox()
+    const actions = sizeDialog.getByTestId('size-dialog-actions')
+    const actionsBox = await actions.boundingBox()
+    const controlsBox = await actions.getByRole('group', { name: '当前模块操作' }).boundingBox()
+    assert.ok(singlePanelBox && productBox && actionsBox && controlsBox)
+    assert.ok(Math.abs(singlePanelBox.height - batchPanelBox.height) < 1, '新增操作列不得撑高尺寸弹窗')
+    assert.ok(actionsBox.x >= productBox.x + productBox.width - 1, '操作列位于商品预览右侧')
+    assert.ok(controlsBox.y >= singlePanelBox.y && controlsBox.y + controlsBox.height <= singlePanelBox.y + singlePanelBox.height, `操作控件保持在原弹窗范围内：${JSON.stringify({ panel: singlePanelBox, controls: controlsBox })}`)
+    for (const testId of ['size-dialog-replace', 'size-dialog-mirror', 'size-dialog-duplicate', 'size-dialog-rotate-90', 'size-dialog-rotate-angle', 'size-dialog-delete']) {
+      assert.equal(await sizeDialog.getByTestId(testId).isVisible(), true, `${testId} 应可见`)
+    }
+    assert.equal(await sizeDialog.getByTestId('size-dialog-edit-group').count(), 0, '普通家具不显示组合尺寸入口')
+
+    for (const width of [320, 360, 390]) {
+      await page.setViewportSize({ width, height: 844 })
+      await page.waitForFunction(width => {
+        const panel = document.querySelector('[data-testid="furniture-size-dialog"] [role="dialog"]')
+        return panel && panel.getBoundingClientRect().right <= width
+      }, width)
+      const narrowPanelBox = await sizePanel.boundingBox()
+      const narrowControlsBox = await actions.getByRole('group', { name: '当前模块操作' }).boundingBox()
+      for (const [name, box] of Object.entries({ 弹窗: narrowPanelBox, 操作区: narrowControlsBox })) {
+        assert.ok(box && box.x >= 0 && box.x + box.width <= width, `${width}px 下${name}完整位于视口内`)
+        assert.ok(box.y >= 0 && box.y + box.height <= 844, `${width}px 下${name}纵向可达`)
+      }
+      for (const name of ['宽度 mm', '深度 mm']) {
+        const inputBox = await sizePanel.getByLabel(name).boundingBox()
+        assert.ok(inputBox && inputBox.width >= 80, `${width}px 下${name}可完整显示多位毫米数`)
+      }
+    }
+
+    const angleInput = sizeDialog.getByTestId('size-dialog-rotate-angle')
+    await angleInput.focus()
+    await sizeDialog.getByTestId('size-dialog-mirror').click()
+    let current = (await items()).find(f => f.id === 'DIALOG-A')
+    assert.equal(current.mirrorX, true)
+    assert.equal(current.rotation, 0, '角度框未编辑时失焦不得默认旋转 45°')
+    await sizeDialog.getByTestId('size-dialog-rotate-90').click()
+    current = (await items()).find(f => f.id === 'DIALOG-A')
+    assert.equal(current.rotation, 90)
+    await angleInput.fill('45')
+    assert.equal((await items()).find(f => f.id === 'DIALOG-A').rotation, 90, '弹窗输入角度只预览，不立即写入')
+    assert.match(await item('DIALOG-A').evaluate(element => element.style.transform), /rotate\(135deg\)/, '输入变化时画布立即旋转当前模块')
+    await angleInput.press('Escape')
+    assert.equal((await items()).find(f => f.id === 'DIALOG-A').rotation, 90, 'Esc 放弃未提交角度')
+    assert.match(await item('DIALOG-A').evaluate(element => element.style.transform), /rotate\(90deg\)/, 'Esc 后画布恢复原角度')
+    await angleInput.fill('30')
+    assert.equal((await items()).find(f => f.id === 'DIALOG-A').rotation, 90, '再次输入仍只更新画布预览')
+    assert.match(await item('DIALOG-A').evaluate(element => element.style.transform), /rotate\(120deg\)/, '画布预览跟随新的输入角度')
+    await angleInput.press('Enter')
+    assert.equal(await sizeDialog.isVisible(), true, '旋转 Enter 不得触发尺寸应用并关闭弹窗')
+    await angleInput.evaluate(element => element.blur())
+    current = (await items()).find(f => f.id === 'DIALOG-A')
+    assert.equal(current.rotation, 120, 'Enter 后 blur 不得重复提交角度')
+    assert.equal(current.w, 400, '旋转 Enter 不得修改家具宽度')
+    assert.equal(current.h, 400, '旋转 Enter 不得修改家具深度')
+    await angleInput.fill('0')
+    await angleInput.press('Enter')
+    assert.equal((await items()).find(f => f.id === 'DIALOG-A').rotation, 120, '零角度不写入')
+    assert.equal(await sizeDialog.getByRole('alert').innerText(), '请输入非零旋转角度')
+
+    const beforeCopy = await items()
+    const originalBeforeCopy = beforeCopy.find(f => f.id === 'DIALOG-A')
+    await sizeDialog.getByTestId('size-dialog-duplicate').click()
+    await page.locator('p[role="status"]').filter({ hasText: '已复制；提示：' }).waitFor()
+    assert.equal(await sizeDialog.getByRole('alert').count(), 0, '复制软提示不得显示为弹窗错误')
+    const afterCopy = await items()
+    const originalIds = new Set(beforeCopy.map(f => f.id))
+    const copy = afterCopy.find(f => !originalIds.has(f.id))
+    assert.equal(afterCopy.length, beforeCopy.length + 1)
+    assert.ok(copy && copy.id !== 'DIALOG-A')
+    assert.equal(copy.label, originalBeforeCopy.label, '复制家具保留原名称')
+    assert.equal(copy.x, originalBeforeCopy.x + 200)
+    assert.equal(copy.y, originalBeforeCopy.y + 200)
+    assert.equal(copy.productId, '', '副本保留为待选品')
+    assert.equal(copy.productSelection, undefined, '模块副本不继承商品选品')
+    const originalAfterCopy = afterCopy.find(f => f.id === 'DIALOG-A')
+    assert.deepEqual(
+      { x: originalAfterCopy.x, y: originalAfterCopy.y, rotation: originalAfterCopy.rotation, productSelection: originalAfterCopy.productSelection },
+      { x: originalBeforeCopy.x, y: originalBeforeCopy.y, rotation: originalBeforeCopy.rotation, productSelection: originalBeforeCopy.productSelection },
+      '复制不改变原模块几何和选品',
+    )
+
+    await sizeDialog.getByTestId('size-dialog-delete').click()
+    await sizeDialog.waitFor({ state: 'detached' })
+    const afterDelete = await items()
+    assert.equal(afterDelete.some(f => f.id === 'DIALOG-A'), false)
+    assert.equal(afterDelete.some(f => f.id === 'DIALOG-B'), true)
+    assert.equal(afterDelete.some(f => f.id === copy.id), true)
+    assert.equal(await page.getByTestId('rotate-selection').count(), 0, '删除后清除画布选中操作条')
+    await page.locator('p[role="status"]').filter({ hasText: '已删除模块，可点击工具栏撤销恢复' }).waitFor()
+    await page.getByRole('button', { name: '撤销', exact: true }).click()
+    assert.equal((await items()).some(f => f.id === 'DIALOG-A'), true, '删除可由现有撤销入口恢复')
+    await page.setViewportSize({ width: 1750, height: 1150 })
+
+    await item('DIALOG-B').click({ button: 'right' })
+    await sizeDialog.waitFor()
+    assert.equal(await sizeDialog.getByTestId('size-dialog-product').count(), 0)
+    assert.equal(await actions.isVisible(), true, '无商品单件仍显示操作列')
+    const noProductPanelBox = await sizePanel.boundingBox()
+    assert.ok(noProductPanelBox && Math.abs(noProductPanelBox.height - batchPanelBox.height) < 1, '无商品操作列同样不撑高弹窗')
+    await closeSizeDialog()
+  }
   assert.deepEqual(errors, [])
-  console.log('家具多选 UI 通过：Shift/Ctrl 多选、框选、整组移动、旋转 90°/水平镜像（含拒绝与撤销）、碰撞/越界拒绝、一次撤销、刷新、批量删除与其他空间隔离；API 模拟。')
+  console.log('家具多选 UI 通过：Shift/Ctrl 多选、框选、整组移动、旋转 90°/水平镜像（含拒绝与撤销）、任意角度旋转（预览、Enter/切换选中/点画布自动应用、零角度拒绝）、尺寸弹窗单件操作、输入即画布预览与固定高度、碰撞/越界拒绝、一次撤销、刷新、批量删除与其他空间隔离；API 模拟。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

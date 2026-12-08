@@ -15,6 +15,42 @@ class OfficeLayoutValidationPolicyTest {
              {"id":"T","kind":"furniture","zoneId":"R","layoutConfirmed":true,"x":2000,"y":2000,"w":2800,"h":1200,"rotation":0,"layoutGroupId":"auto:R","layoutRole":"primary","furnitureTemplateId":"table-conference-rect"}]
             """);
     }
+    @Test void obliqueFurnitureRejectsRealOverlapButAllowsIntersectingBounds() throws Exception {
+        ArrayNode objects = scene();
+        ObjectNode first = (ObjectNode) objects.get(1);
+        first.put("furnitureTemplateId", "desk-straight").put("w", 1000).put("h", 100).put("rotation", 45);
+        double offset = 500 / Math.sqrt(2);
+        ObjectNode neighbor = first.deepCopy().put("id", "N").put("x", 2000 - offset).put("y", 2000 + offset);
+        objects.add(neighbor);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        double overlappingOffset = 50 / Math.sqrt(2);
+        neighbor.put("x", 2000 - overlappingOffset).put("y", 2000 + overlappingOffset);
+        assertTrue(assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects))
+            .getMessage().contains("占地重叠"));
+    }
+
+    @Test void obliqueFurnitureChecksActualRoomBoundaryAndExclusion() throws Exception {
+        ArrayNode objects = scene();
+        ObjectNode zone = (ObjectNode) objects.get(0);
+        ObjectNode desk = (ObjectNode) objects.get(1);
+        desk.put("furnitureTemplateId", "desk-straight").put("w", 1000).put("h", 100).put("rotation", 45);
+        var ring = zone.putArray("polygon");
+        double scale = 1 / Math.sqrt(2);
+        for (int[] point : new int[][] {{-520, -70}, {520, -70}, {520, 70}, {-520, 70}}) {
+            ring.addArray().add(2500 + (point[0] - point[1]) * scale).add(2050 + (point[0] + point[1]) * scale);
+        }
+        var exclusion = ((ArrayNode) zone.path("layoutPreferences").path("exclusions")).addObject()
+            .put("x", 2120).put("y", 2375).put("w", 80).put("h", 40);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        exclusion.put("x", 2480).put("y", 2030);
+        assertTrue(assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects))
+            .getMessage().contains("入口或禁放区"));
+        ((ArrayNode) zone.path("layoutPreferences").path("exclusions")).removeAll();
+        desk.put("y", 2050);
+        assertTrue(assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects))
+            .getMessage().contains("超出空间轮廓"));
+    }
+
     @Test void lDeskInnerCornerAllowsChairWhileWingStillBlocks() throws Exception {
         ArrayNode objects = scene();
         objects.remove(1);
@@ -30,6 +66,18 @@ class OfficeLayoutValidationPolicyTest {
         // 压到侧翼上仍判重叠
         chair.put("x", 1900);
         assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+    }
+
+    @Test void overlapNamesTheConfirmedAndDraftFurnitureWhileZeroGapIsAllowed() throws Exception {
+        ArrayNode objects = scene();
+        ((ObjectNode) objects.get(0)).put("name", "测试会议室");
+        ((ObjectNode) objects.get(1)).put("label", "主会议桌");
+        ObjectNode cabinet = objects.addObject().put("id", "K").put("kind", "furniture").put("zoneId", "R")
+            .put("label", "收纳柜").put("x", 4800).put("y", 2000).put("w", 600).put("h", 600).put("rotation", 0);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        cabinet.put("x", 4650);
+        var error = assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        assertEquals("空间「测试会议室」内「主会议桌」（2000, 2000 mm）与「收纳柜」（4650, 2000 mm）的占地重叠", error.getMessage());
     }
 
     @Test void lCounterInnerCornerAllowsChairWhileWingStillBlocks() throws Exception {

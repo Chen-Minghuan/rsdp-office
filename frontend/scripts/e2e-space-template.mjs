@@ -43,6 +43,13 @@ try {
     if (fulfillReviewConfirm(reviewMock, route)) return
     const path = new URL(route.request().url()).pathname, method = route.request().method()
     const respond = (data, code = 200, message = '成功') => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code, message, data }) })
+    if (path === '/api/v1/office/projects' && method === 'GET') {
+      return respond([{
+        projectId: 'OFFICE-PROJECT-001', name: '空间模板测试项目',
+        leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] },
+        floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '一层' }],
+      }])
+    }
     if (path.endsWith('/space-templates') && method === 'POST') {
       const body = route.request().postDataJSON(); requests.push(body)
       if (fail) return respond(null, 500, '模拟保存失败，请重试')
@@ -64,7 +71,7 @@ try {
     if (path.endsWith('/floor-plan/TEMPLATE-TEST')) return respond(source)
     return respond(path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : [])
   })
-  const state = () => page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01')))
+  const state = () => page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
   const labelResize = async (width) => {
     await page.locator('.review-rooms').getByRole('button', { name: '选择空间 开放办公区', exact: true }).click()
     await page.locator('.space-label-editable').click()
@@ -126,6 +133,7 @@ try {
   // 模板副本是新的未复核空间，先被门禁拦回总览，一键复核后才能进入排版
   await confirmAllReviews(page)
   await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   await page.getByTestId('apply-layout').waitFor()
   assert.doesNotMatch(page.url(), /analysisId=TEMPLATE-TEST/, '模板副本不能刷新后被旧识别结果覆盖')
@@ -143,9 +151,11 @@ try {
   await dialog().getByRole('button', { name: '用此模板新建布局 →', exact: true }).click()
   await confirmAllReviews(page)
   await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   await page.getByTestId('apply-layout').waitFor()
   await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   await page.getByTestId('apply-layout').waitFor()
   assert.equal((await room()).actualWidthMm, 6000)
@@ -178,7 +188,7 @@ try {
 } catch (failure) {
   if (debugPage) {
     console.error('Template failure state:', await debugPage.evaluate(() => {
-      const state = JSON.parse(localStorage.getItem('rsdp-office-v01') || '{}')
+      const state = JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001') || '{}')
       return { source: state.floorPlan?.analysisId, mode: state.canvasMode, template: state.spaceTemplate?.templateId, rooms: state.objects?.filter(object => object.kind === 'zone').map(room => ({ id: room.id, unit: room.reviewUnit, width: room.actualWidthMm })), text: document.body.innerText.slice(-1800) }
     }).catch(() => null))
   }

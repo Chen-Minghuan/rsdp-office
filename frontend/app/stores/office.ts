@@ -1,15 +1,15 @@
 import { defineStore } from 'pinia'
+import type { RoomSchemeResult } from '~/types/productScheme'
 import type {
   ProjectFile,
   OfficeObject,
   ZoneObject,
   FurnitureObject,
-  AgentMessage,
   CartItem,
-  DesignBrief,
   ZoneType,
   CanvasMode,
   Product,
+  ProductCatalogStatus,
   ProductCombo,
 } from '~/types/office'
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
@@ -19,7 +19,6 @@ import {
   PRODUCTS as SAMPLE_PRODUCTS,
   PRODUCT_COMBOS as SAMPLE_COMBOS,
   TONES,
-  createWelcomeMessages,
 } from '~/utils/sample'
 import { uid, money } from '~/utils/helpers'
 import { createFurnitureObjects } from '~/utils/layout'
@@ -33,7 +32,7 @@ import { manualOfficeFurniture, officePlacementHardProblem, officePlacementSoftW
 import type { OfficeFurniturePlacement } from '~/utils/officeManualPlacement'
 import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { normalizePolygon, polygonBoundsMm, mapRoomType } from '~/utils/floorPlan'
-import { geometryForZone, ringProblem, ringsOverlap, zoneProblem, zoneRing, zoneLayoutProblem, zoneReviewMessage } from '~/utils/spatial/review'
+import { geometryForZone, ringProblem, ringsOverlap, zoneProblem, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } from '~/utils/spatial/geometry'
 import { subtractRings, unionRings } from '~/utils/spatial/boolean'
 import type { SpaceTemplate } from '~/types/spaceTemplate'
@@ -45,20 +44,56 @@ import type { LayoutChannel, LayoutPreferences, LayoutProposal } from '~/types/l
 import type { LayoutRegion, SpatialFacility, SpatialObstacle } from '~/types/spatial'
 import { migrateLegacyDoorClearances, migrateLayoutExclusions, obstacleRing } from '~/utils/spatial/obstacles'
 import { layoutRegionProblem, layoutRegionRing, measureLayoutRegionWallOffsets } from '~/utils/spatial/layoutRegions'
-import { facilityCanvasPoints, facilityProblem } from '~/utils/spatial/facilities'
+import { facilityCanvasPoints, facilityProblem, migrateLegacyPointOutlets } from '~/utils/spatial/facilities'
 import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedLayoutWarning } from '~/utils/layoutPlanning'
 import { mixedOfficeSeats, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { planCartLineReduction } from '~/utils/cartLineReduction'
 import { authEnabled, useAuth } from '~/composables/useAuth'
+import { projectPermissionsFor } from '~/utils/projectPermissions'
 
 const STORAGE_KEY = 'rsdp-office-v01'
 const LEGACY_STORAGE_KEY = 'rsdp-office-demo-v01'
 const LEGACY_WORKSPACE_ID = 'OFFICE-PROJECT-001'
 const CANVAS_HISTORY_LIMIT = 20
+/** 会改变空间几何或语义、必须重新确认排版的字段。 */
+const ZONE_GEOMETRY_KEYS = ['polygon', 'x', 'y', 'w', 'h', 'zoneType', 'pixelToMeter', 'obstacles'] as const
+/** 会改变空间模板指纹的字段：几何字段，外加只影响模板的名称与实测尺寸。 */
+const ZONE_TEMPLATE_KEYS = [...ZONE_GEOMETRY_KEYS, 'name', 'actualWidthMm', 'actualDepthMm'] as const
+
+function zonePatchHits(patch: Partial<OfficeObject>, keys: readonly string[]) {
+  return keys.some(key => key in patch)
+}
+
+/** 规范化旧画布数据，返回建筑约束发生变化、需重新确认排版的空间。 */
+function migrateLegacyCanvasObjects(objects: OfficeObject[]) {
+  const changedLayoutZones = [...new Set([
+    ...migrateLegacyDoorClearances(objects),
+    ...migrateLayoutExclusions(objects),
+  ])]
+  // 旧电源和弱电只转换标记形状。沿用已保存的修订和确认，随下次正常保存写回。
+  migrateLegacyPointOutlets(objects)
+  return changedLayoutZones
+}
+
+function invalidateMigratedZoneLayouts(objects: OfficeObject[], zoneIds: string[]) {
+  if (!zoneIds.length) return
+  objects.forEach(object => {
+    if (object.kind === 'furniture' && zoneIds.includes(object.zoneId)) object.layoutConfirmed = false
+  })
+}
 let cartMutationQueue = Promise.resolve()
 const cartLineIdAliases = new Map<string, string>()
+const catalogRequests = new WeakMap<object, symbol>()
+
+function canEditFloor(floorId: string) {
+  if (!authEnabled) return true
+  const { user } = useAuth()
+  if (user.value?.role === 'DEALER') return true
+  const project = useWorkspaceStore().projects.find(item => item.floors.some(floor => floor.floorId === floorId))
+  return projectPermissionsFor(project, user.value?.userId).includes('EDIT')
+}
 
 function enqueueCartMutation(task: () => Promise<void>) {
   cartMutationQueue = cartMutationQueue.catch(() => undefined).then(task)
@@ -75,20 +110,20 @@ function currentCartLineId(id: string) {
 }
 
 /** 串行执行购物车行的服务端删除/扣减，固定使用行所属楼层，不受楼层切换影响。 */
-function syncCartLineReductions(toDelete: CartItem[], toUpdate: Array<{ line: CartItem, qty: number }>, workspaceId: string) {
+function syncCartLineReductions(toDelete: CartItem[], toUpdate: Array<{ line: CartItem, qty: number }>, workspaceId: string, schemeToken: string | null) {
   if (!toDelete.length && !toUpdate.length) return
   void enqueueCartMutation(async () => {
     const api = useOfficeApi()
     for (const entry of toUpdate) {
       try {
-        await api.updateCartItemQty(currentCartLineId(entry.line.id), entry.qty, workspaceId)
+        await api.updateCartItemQty(currentCartLineId(entry.line.id), entry.qty, workspaceId, schemeToken)
       } catch (error) {
         console.warn('扣减购物车商品数量失败', error)
       }
     }
     for (const line of toDelete) {
       try {
-        await api.deleteCartItem(currentCartLineId(line.id), workspaceId)
+        await api.deleteCartItem(currentCartLineId(line.id), workspaceId, schemeToken)
       } catch (error) {
         console.warn('删除购物车商品失败', error)
       }
@@ -111,16 +146,21 @@ function canMigrateLegacyDefaultDraft(workspaceId: string) {
   return !!user && project?.projectId === LEGACY_WORKSPACE_ID && project.leader?.userId === user.userId
 }
 
+interface OfficeChannelDraft {
+  zoneId: string
+  sourceId: string
+  channel: LayoutChannel
+}
+
 interface OfficeState {
   workspaceId: string
   files: ProjectFile[]
   objects: OfficeObject[]
   blank: boolean
   canvasRevision: number
+  schemeToken: string | null
   canvasMode: CanvasMode
   designZoneId: string | null
-  submitted: DesignBrief | null
-  chat: AgentMessage[]
   cart: CartItem[]
   activeZoneId: string | null
   undoStack: string[]
@@ -129,6 +169,7 @@ interface OfficeState {
   panX: number
   panY: number
   products: Product[]
+  catalogStatus: ProductCatalogStatus
   combos: ProductCombo[]
   apiReady: boolean
   loading: boolean
@@ -137,8 +178,13 @@ interface OfficeState {
   floorPlanLoading: boolean
   floorPlanError: string | null
   spaceTemplate: SpaceTemplate | null
+  /** 删除/合并/重识别等真实空间修改后标记模板失效；区别于重新加载导致的内存模板缺失。 */
+  spaceTemplateDirty: boolean
   customModules: CustomOfficeModule[]
   furniturePlacement: OfficeFurniturePlacement | null
+  /** Session-only 通道复制快照与连续放置草稿；实际通道仍保存在 zone.layoutPreferences.channels。 */
+  channelClipboard: OfficeChannelDraft | null
+  channelPlacement: OfficeChannelDraft | null
   /** Session-only signal: the user manually edited furniture in a zone (delete/clear/move/place); the design sidebar pauses the proposal preview so the canvas shows only what is actually placed. */
   lastManualFurnitureEdit: { zoneId: string; at: number } | null
   /** Session-only：排版面板「返回空间核对标注」携带的待聚焦空间（GEOM-013），SpaceReview 消费后清空，不持久化。 */
@@ -147,11 +193,11 @@ interface OfficeState {
   syncError: string | null
 }
 
-type CanvasHistorySnapshot = Pick<OfficeState, 'objects' | 'blank' | 'floorPlan' | 'spaceTemplate' | 'cart' | 'submitted'>
+type CanvasHistorySnapshot = Pick<OfficeState, 'objects' | 'blank' | 'floorPlan' | 'spaceTemplate' | 'cart'>
 
 function pushCanvasHistory(stack: string[], state: CanvasHistorySnapshot) {
-  const { objects, blank, floorPlan, spaceTemplate, cart, submitted } = state
-  stack.push(JSON.stringify({ objects, blank, floorPlan, spaceTemplate, cart, submitted }))
+  const { objects, blank, floorPlan, spaceTemplate, cart } = state
+  stack.push(JSON.stringify({ objects, blank, floorPlan, spaceTemplate, cart }))
   if (stack.length > CANVAS_HISTORY_LIMIT) stack.shift()
 }
 
@@ -162,10 +208,9 @@ function defaultState(): OfficeState {
     objects: [],
     blank: false,
     canvasRevision: 1,
+    schemeToken: null,
     canvasMode: 'overview',
     designZoneId: null,
-    submitted: null,
-    chat: [],
     cart: [],
     activeZoneId: null,
     undoStack: [],
@@ -174,6 +219,7 @@ function defaultState(): OfficeState {
     panX: 0,
     panY: 0,
     products: [],
+    catalogStatus: 'idle',
     combos: [],
     apiReady: false,
     loading: false,
@@ -182,8 +228,11 @@ function defaultState(): OfficeState {
     floorPlanLoading: false,
     floorPlanError: null,
     spaceTemplate: null,
+    spaceTemplateDirty: false,
     customModules: [],
     furniturePlacement: null,
+    channelClipboard: null,
+    channelPlacement: null,
     lastManualFurnitureEdit: null,
     reviewFocusZoneId: null,
     syncState: 'idle',
@@ -213,13 +262,14 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
       if (key === 'imageAssetId' && value === 'demo-reference') return 'sample-reference'
       if (key === 'source' && value === 'demo') return 'sample'
       return value
-    }) as OfficeState
+    }) as OfficeState & { chat?: unknown }
+    delete parsed.chat
     parsed.files = singleDrawing(parsed.files, parsed.floorPlan?.sourceName)
-    const migratedZoneIds = [...new Set([...migrateLegacyDoorClearances(parsed.objects || []), ...migrateLayoutExclusions(parsed.objects || [])])]
-    if (migratedZoneIds.length) {
+    const objects = parsed.objects ?? []
+    const changedLayoutZones = migrateLegacyCanvasObjects(objects)
+    if (changedLayoutZones.length) {
       parsed.canvasRevision = (parsed.canvasRevision || 0) + 1
-      parsed.objects?.forEach(object => { if (object.kind === 'furniture' && migratedZoneIds.includes(object.zoneId)) object.layoutConfirmed = false })
-      parsed.submitted = null
+      invalidateMigratedZoneLayouts(objects, changedLayoutZones)
     }
     localStorage.setItem(key, JSON.stringify(parsed))
     if (migrateLegacy) {
@@ -228,8 +278,8 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     } else if (workspaceId === LEGACY_WORKSPACE_ID && !authEnabled) {
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
-    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, ...rest } = parsed
-    return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null }
+    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, ...rest } = parsed
+    return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, channelClipboard: null, channelPlacement: null }
   } catch {
     return {}
   }
@@ -254,7 +304,6 @@ export const useOfficeStore = defineStore('office', {
       return list.find((z) => z.id === state.activeZoneId) || list[0] || null
     },
     zoneCount: (state) => state.objects.filter((o) => o.kind === 'zone').length,
-    noteCount: (state) => state.objects.filter((o) => o.kind === 'note').length,
     refCount: (state) => state.objects.filter((o) => o.kind === 'reference').length,
     furnitureForZone: (state) => (zoneId: string) =>
       state.objects.filter((o): o is FurnitureObject => o.kind === 'furniture' && o.zoneId === zoneId),
@@ -265,22 +314,33 @@ export const useOfficeStore = defineStore('office', {
         return sum + (p?.price || 0) * c.qty
       }, 0)
     },
-    layoutBlocker(): string | null {
+    templateGeometryBlocker(): string | null {
       if (this.floorPlanLoading) return '正在加载图纸'
       if (this.floorPlanError) return this.floorPlanError
       if (!drawingMatchesPlan(this.files[0], this.floorPlan)) return '当前图纸尚未应用识别结果，请先识别并进入对应空间'
       if (!this.zones.length) return '请先识别或创建空间'
       const ids = this.zones.map(zone => zone.id)
       if (ids.some(id => !id) || new Set(ids).size !== ids.length) return '空间 ID 缺失或重复'
-      const zone = this.zones.find(zone => zoneLayoutProblem(zone))
-      return zone ? zone.name + '：' + zoneLayoutProblem(zone) : null
+      for (const zone of this.zones) {
+        const problem = zoneLayoutProblem(zone)
+        if (problem) return zone.name + '：' + problem
+      }
+      return null
+    },
+    layoutBlocker(): string | null {
+      if (this.templateGeometryBlocker) return this.templateGeometryBlocker
+      for (const zone of this.zones) {
+        const problem = zoneLayoutProblem(zone, this.zones)
+        if (problem) return zone.name + '：' + problem
+      }
+      return null
     },
     canEnterLayout(): boolean {
       return !this.layoutBlocker
     },
     /** 尚未持有有效复核确认（服务端签发且未失效）的空间；进入家具排版前必须为零。 */
     pendingReviewZones(): ZoneObject[] {
-      return this.zones.filter(zone => zone.reviewConfirmation?.status !== 'CONFIRMED')
+      return this.zones.filter(zone => zone.reviewConfirmation?.status !== 'CONFIRMED' || zoneLayoutProblem(zone, this.zones))
     },
     /** 进入排版的门禁：几何可排版之外，还要求全部空间已完成复核确认。 */
     layoutEntryBlocker(): string | null {
@@ -320,49 +380,44 @@ export const useOfficeStore = defineStore('office', {
       }
       this.workspaceId = workspaceId
       const storageScope = useAuth().storageScope.value
-      this.$patch(loadLocalState(workspaceId))
+      if (canEditFloor(workspaceId)) this.$patch(loadLocalState(workspaceId))
       this.loading = true
       const api = useOfficeApi()
+      void this.loadProductCatalog()
       try {
-        const [canvasResult, cart, messages, products] = await Promise.all([
+        const [canvasResult, cart] = await Promise.all([
           api.loadCanvas().then(canvas => ({ available: true, canvas })).catch(() => ({ available: false, canvas: null })),
-          api.loadCart().catch(() => [] as CartItem[]),
-          api.loadMessages().catch(() => [] as AgentMessage[]),
-          api.loadProducts().catch(() => [] as Product[]),
+          api.loadCart().catch(() => null),
         ])
         if (this.workspaceId !== workspaceId || storageScope !== useAuth().storageScope.value) return
 
         this.apiReady = canvasResult.available
         const canvas = canvasResult.canvas
-        if (canvas && Array.isArray(canvas.objects) && canvas.revision >= this.canvasRevision) {
+        const schemeChanged = canvas != null && canvas.schemeToken !== this.schemeToken
+        if (canvas && Array.isArray(canvas.objects) && (schemeChanged || canvas.revision >= this.canvasRevision)) {
           this.objects = canvas.objects
           this.files = singleDrawing(canvas.files, this.floorPlan?.sourceName)
           this.canvasMode = canvas.mode
           this.designZoneId = canvas.designZoneId
           this.canvasRevision = canvas.revision
+          this.schemeToken = canvas.schemeToken
           this.blank = canvas.blank
         }
-        if (cart.length) {
+        if (cart && (schemeChanged || cart.length)) {
           this.cart = cart
         }
-        if (messages.length) {
-          this.chat = messages
-        }
-        this.products = products.length ? products : SAMPLE_PRODUCTS
         this.combos = SAMPLE_COMBOS
       } catch (e) {
         if (this.workspaceId !== workspaceId || storageScope !== useAuth().storageScope.value) return
         console.warn('后端不可用，使用本地演示数据', e)
         this.apiReady = false
-        this.products = SAMPLE_PRODUCTS
         this.combos = SAMPLE_COMBOS
       }
-      const migratedZoneIds = [...new Set([...migrateLegacyDoorClearances(this.objects), ...migrateLayoutExclusions(this.objects)])]
-      if (migratedZoneIds.length) {
+      const changedLayoutZones = migrateLegacyCanvasObjects(this.objects)
+      if (changedLayoutZones.length) {
         this.snapshotUndo()
         this.canvasRevision++
-        this.objects.forEach(object => { if (object.kind === 'furniture' && migratedZoneIds.includes(object.zoneId)) object.layoutConfirmed = false })
-        this.submitted = null
+        invalidateMigratedZoneLayouts(this.objects, changedLayoutZones)
         this.schedulePersist()
       }
 
@@ -382,10 +437,41 @@ export const useOfficeStore = defineStore('office', {
       this.initialized = true
     },
 
+    async loadProductCatalog() {
+      const workspace = useWorkspaceStore()
+      const floorId = this.workspaceId
+      if (!floorId || workspace.currentFloorId !== floorId || this.catalogStatus === 'loading' || this.catalogStatus === 'ready') return
+      const { storageScope } = useAuth()
+      const scope = storageScope.value
+      const token = Symbol()
+      catalogRequests.set(this, token)
+      this.catalogStatus = 'loading'
+      const isCurrent = () => catalogRequests.get(this) === token && this.catalogStatus === 'loading'
+        && this.workspaceId === floorId && workspace.currentFloorId === floorId && storageScope.value === scope
+      try {
+        const products = await useOfficeApi().loadProducts()
+        if (!isCurrent()) return
+        const available = products.length || authEnabled ? products : SAMPLE_PRODUCTS
+        const byId = new Map(available.map(product => [product.id, product]))
+        // 保留等待期间用户新选的、已经由后端核验过的商品。
+        for (const product of this.products) byId.set(product.id, product)
+        this.products = [...byId.values()]
+        this.catalogStatus = 'ready'
+      } catch {
+        if (isCurrent()) this.catalogStatus = 'error'
+      }
+    },
+
+    refreshProductCatalog() {
+      catalogRequests.delete(this)
+      this.$patch({ products: [], catalogStatus: 'idle' })
+      return this.loadProductCatalog()
+    },
+
     async activateFloor(workspaceId: string) {
       if (this.workspaceId === workspaceId && this.initialized) return
       this.saveLocal()
-      if (this.apiReady) {
+      if (this.apiReady && canEditFloor(this.workspaceId)) {
         try {
           await useOfficeApi().saveCanvas({ objects: this.objects, files: this.files, mode: this.canvasMode, designZoneId: this.designZoneId, revision: this.canvasRevision, blank: this.blank }, this.workspaceId)
         } catch { /* The floor-scoped local draft remains available when the remote save is unavailable. */ }
@@ -395,13 +481,46 @@ export const useOfficeStore = defineStore('office', {
     },
 
     saveLocal() {
-      if (typeof window === 'undefined' || !this.workspaceId) return
-      const { furniturePlacement, syncState, syncError, lastManualFurnitureEdit, reviewFocusZoneId, redoStack, ...persisted } = this.$state
+      if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
+      const { furniturePlacement, channelClipboard, channelPlacement, syncState, syncError, lastManualFurnitureEdit, reviewFocusZoneId, redoStack, products, catalogStatus, ...persisted } = this.$state
       const payload = { ...persisted, undoStack: [] }
       localStorage.setItem(storageKey(this.workspaceId), JSON.stringify(payload))
     },
 
+    async flushSchemeCanvas(floorId: string) {
+      await cartMutationQueue.catch(() => undefined)
+      if (!this.apiReady || this.workspaceId !== floorId || !canEditFloor(floorId)) throw new Error('当前楼层画布不可保存')
+      const { canvasRevision: revision, schemeToken, objects, files, canvasMode: mode, designZoneId, blank } = this
+      const saved = await useOfficeApi().saveCanvas({ objects, files, mode, designZoneId, revision, schemeToken, blank }, floorId)
+      if (!saved || this.workspaceId !== floorId || this.canvasRevision !== revision || this.schemeToken !== schemeToken) {
+        throw new Error('当前画布已变化，请重试')
+      }
+      return { revision, schemeToken }
+    },
+
+    applyRoomScheme(result: RoomSchemeResult, floorId: string) {
+      if (this.workspaceId !== floorId || result.canvas.projectId !== floorId) return
+      this.objects = result.canvas.objects
+      this.cart = result.cart
+      this.canvasRevision = result.canvas.revision
+      this.schemeToken = result.canvas.schemeToken
+      this.undoStack = []
+      this.redoStack = []
+      this.furniturePlacement = null
+      this.channelClipboard = null
+      this.channelPlacement = null
+      this.syncState = 'saved'
+      this.syncError = null
+      const changedLayoutZones = migrateLegacyCanvasObjects(this.objects)
+      if (changedLayoutZones.length) {
+        this.canvasRevision++
+        invalidateMigratedZoneLayouts(this.objects, changedLayoutZones)
+        this.schedulePersist()
+      } else this.saveLocal()
+    },
+
     schedulePersist() {
+      if (!canEditFloor(this.workspaceId)) return
       this.saveLocal()
       this.syncState = this.apiReady ? 'saving' : 'saved'
       this.syncError = null
@@ -413,7 +532,8 @@ export const useOfficeStore = defineStore('office', {
       const workspaceId = this.workspaceId
       const storageScope = useAuth().storageScope.value
       const revision = this.canvasRevision
-      if (!this.apiReady) {
+      const schemeToken = this.schemeToken
+      if (!this.apiReady || !canEditFloor(workspaceId)) {
         this.syncState = 'saved'
         return
       }
@@ -424,14 +544,15 @@ export const useOfficeStore = defineStore('office', {
           mode: this.canvasMode,
           designZoneId: this.designZoneId,
           revision,
+          schemeToken,
           blank: this.blank,
         }, workspaceId)
-        if (this.workspaceId !== workspaceId || storageScope !== useAuth().storageScope.value) return
+        if (this.workspaceId !== workspaceId || this.schemeToken !== schemeToken || storageScope !== useAuth().storageScope.value) return
         if (saved?.objects && this.canvasRevision === revision) this.mergeServerReviewConfirmations(saved.objects)
         this.syncState = 'saved'
         this.syncError = null
       } catch (e) {
-        if (this.workspaceId !== workspaceId || storageScope !== useAuth().storageScope.value) return
+        if (this.workspaceId !== workspaceId || this.schemeToken !== schemeToken || storageScope !== useAuth().storageScope.value) return
         this.syncState = 'error'
         this.syncError = e instanceof Error ? e.message : '远端保存失败'
         console.warn('同步到后端失败', e)
@@ -460,8 +581,6 @@ export const useOfficeStore = defineStore('office', {
         canvasRevision: 1,
         canvasMode: 'overview',
         designZoneId: null,
-        submitted: null,
-        chat: [],
         cart: [],
         activeZoneId: null,
         undoStack: [],
@@ -476,6 +595,7 @@ export const useOfficeStore = defineStore('office', {
       if (this.apiReady) {
         try {
           await api.resetProject()
+          this.schemeToken = null
           await api.saveCanvas({
             objects: this.objects,
             files: this.files,
@@ -497,6 +617,12 @@ export const useOfficeStore = defineStore('office', {
       this.saveLocal()
     },
 
+    /** 删除楼层时清理该楼层（workspaceId 即楼层 ID）的本地画布草稿。 */
+    removeDraft(workspaceId: string) {
+      if (typeof window === 'undefined') return
+      localStorage.removeItem(storageKey(workspaceId))
+    },
+
     setBlank() {
       this.snapshotUndo()
       this.blank = true
@@ -513,7 +639,7 @@ export const useOfficeStore = defineStore('office', {
       this.floorPlan = null
       this.floorPlanError = null
       this.spaceTemplate = null
-      this.submitted = null
+      this.spaceTemplateDirty = true
       this.cart = []
       this.activeZoneId = null
       this.blank = true
@@ -559,7 +685,11 @@ export const useOfficeStore = defineStore('office', {
       if (idx === -1) return
       this.objectUpdate(() => {
         Object.assign(this.objects[idx], patch)
-        if (this.objects[idx].kind === 'zone' && ['polygon', 'x', 'y', 'w', 'h', 'zoneType', 'pixelToMeter', 'obstacles'].some(key => key in patch)) {
+        if (this.objects[idx].kind === 'zone' && zonePatchHits(patch, ZONE_TEMPLATE_KEYS)) {
+          // 模板尚在恢复中（如刷新后）时也要记录真实修改，避免 enterDesign 复用旧模板 ID。
+          this.spaceTemplateDirty = true
+        }
+        if (this.objects[idx].kind === 'zone' && zonePatchHits(patch, ZONE_GEOMETRY_KEYS)) {
           const zone = this.objects[idx] as ZoneObject
           zone.confirmed = false
           zone.confirmedAt = undefined
@@ -571,15 +701,6 @@ export const useOfficeStore = defineStore('office', {
           })
         }
       })
-    },
-
-    updateZoneType(id: string, zoneType: ZoneObject['zoneType']) {
-      const stayInDesign = this.canvasMode === 'design' && this.designZoneId === id
-      this.updateObject(id, { zoneType } as Partial<ZoneObject>)
-      if (stayInDesign && this.canEnterLayout) {
-        this.canvasMode = 'design'
-        this.designZoneId = id
-      }
     },
 
     deleteObject(id: string) {
@@ -599,8 +720,8 @@ export const useOfficeStore = defineStore('office', {
         const remaining = this.objects.filter(object => object.kind === 'zone' ? object.id !== id : object.zoneId !== id)
         this.objects = remaining
         this.cart = this.cart.filter(item => item.zoneId !== id)
-        this.submitted = null
         this.spaceTemplate = null
+        this.spaceTemplateDirty = true
         // An empty canvas is an intentional user decision. Persist it so a
         // route carrying analysisId does not silently re-import deleted rooms.
         this.blank = !remaining.some(object => object.kind === 'zone')
@@ -650,6 +771,7 @@ export const useOfficeStore = defineStore('office', {
         this.cart.forEach(item => { if (item.zoneId === dropId) item.zoneId = keepId })
         this.objects = this.objects.filter(object => !(object.kind === 'zone' && object.id === dropId))
         this.spaceTemplate = null
+        this.spaceTemplateDirty = true
         if (this.activeZoneId === dropId) this.activeZoneId = keepId
         this.invalidateZoneLayout(keepId)
         this.zones.filter(other => other.id !== keepId && ringsOverlap(ring, zoneRing(other))).forEach(other => {
@@ -686,6 +808,7 @@ export const useOfficeStore = defineStore('office', {
         target.confirmed = false
         target.confirmedAt = undefined
         this.spaceTemplate = null
+        this.spaceTemplateDirty = true
         this.invalidateZoneLayout(targetId)
       })
       return null
@@ -702,9 +825,8 @@ export const useOfficeStore = defineStore('office', {
         this.objects = this.objects.filter(object => !selected.has(object.id))
         this.cart = nextCart
         this.furnitureForZone(zoneId).forEach(item => { item.layoutConfirmed = false })
-        this.submitted = null
       })
-      if (this.apiReady) syncCartLineReductions(toDelete, toUpdate, workspaceId)
+      if (this.apiReady) syncCartLineReductions(toDelete, toUpdate, workspaceId, this.schemeToken)
       return true
     },
 
@@ -722,27 +844,28 @@ export const useOfficeStore = defineStore('office', {
       this.objectUpdate(() => {
         items.forEach(item => { item.x += dx; item.y += dy })
         this.furnitureForZone(zoneId).forEach(item => { item.layoutConfirmed = false })
-        this.submitted = null
       })
       const moveWarning = officeFurnitureMoveWarning(zone, items)
       return moveWarning ? `已移动；提示：${moveWarning}，确认排版时会被拦截` : null
     },
 
-    rotateFurnitureGroup(ids: string[], zoneId: string): string | null {
+    rotateFurnitureGroup(ids: string[], zoneId: string, angleDeg = 90): string | null {
       const zone = this.zones.find(item => item.id === zoneId)
       const selected = new Set(ids)
       const current = this.furnitureForZone(zoneId)
       const items = current.filter(item => selected.has(item.id))
       if (!zone || !items.length || items.length !== selected.size) return '所选家具无效'
+      if (!Number.isFinite(angleDeg) || angleDeg % 360 === 0) return '请输入非零旋转角度'
       // Rotation swaps the footprint of non-square modules; revalidate bounds and overlaps.（560mm 座椅净空降级为提示，不再拦截旋转）
-      const candidates = items.map(item => ({ ...item, rotation: ((item.rotation + 90) % 360 + 360) % 360 }))
-      const problem = officeFurnitureMoveProblem(zone, candidates, current)
+      const candidates = items.map(item => ({ ...item, rotation: ((item.rotation + angleDeg) % 360 + 360) % 360 }))
+      const remaining = current.filter(item => !selected.has(item.id))
+      const rotatedLayout = [...remaining, ...candidates]
+      const problem = candidates.map(candidate => officeFurnitureMoveProblem(zone, [candidate], rotatedLayout)).find(Boolean)
       if (problem) return problem
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
-        items.forEach(item => { item.rotation = ((item.rotation + 90) % 360 + 360) % 360 })
+        items.forEach(item => { item.rotation = ((item.rotation + angleDeg) % 360 + 360) % 360 })
         this.furnitureForZone(zoneId).forEach(item => { item.layoutConfirmed = false })
-        this.submitted = null
       })
       const rotateWarning = officeFurnitureMoveWarning(zone, items)
       return rotateWarning ? `已旋转；提示：${rotateWarning}，确认排版时会被拦截` : null
@@ -767,9 +890,53 @@ export const useOfficeStore = defineStore('office', {
       this.objectUpdate(() => {
         Object.assign(item, { x: resized.x, y: resized.y, w: widthMm, h: depthMm })
         current.forEach(entry => { entry.layoutConfirmed = false })
-        this.submitted = null
       })
       const warning = officeFurnitureMoveWarning(zone, [resized])
+      return warning ? `已调整尺寸；请复核：${warning}` : null
+    },
+
+    resizeFurnitureBatch(ids: string[], widthMm: number, depthMm: number): string | null {
+      if (!Array.isArray(ids) || ids.length === 0) return '未选择要调整尺寸的家具'
+      if (!Number.isFinite(widthMm) || !Number.isFinite(depthMm) || widthMm < 10 || depthMm < 10) return '家具尺寸无效'
+      const items: FurnitureObject[] = []
+      for (const id of ids) {
+        const item = this.objects.find((object): object is FurnitureObject => object.kind === 'furniture' && object.id === id)
+        if (!item) return '所选家具不存在'
+        items.push(item)
+      }
+      const zoneId = items[0]?.zoneId
+      if (!zoneId || items.some(item => item.zoneId !== zoneId)) return '批量调整尺寸的家具必须在同一空间'
+      const zone = this.zones.find(zone => zone.id === zoneId)
+      if (!zone) return '家具所属空间无效'
+      const current = this.furnitureForZone(zone.id)
+      const resizedMap = new Map<string, FurnitureObject>()
+      for (const item of items) {
+        if (item.w === widthMm && item.h === depthMm) continue
+        const resized = { ...item, w: widthMm, h: depthMm }
+        const before = officeFurnitureFootprint(item)
+        const after = officeFurnitureFootprint(resized)
+        resized.x += before.x - after.x
+        resized.y += before.y - after.y
+        resizedMap.set(item.id, resized)
+      }
+      if (resizedMap.size === 0) return null
+      const final = current.map(item => resizedMap.get(item.id) ?? item)
+      const zeroSpacing: OfficeLayoutSpacing = { wallMm: 0, gapMm: 0, aisleMm: 0 }
+      for (const item of final) {
+        const others = final.filter(other => other.id !== item.id)
+        const problem = officePlacementHardProblem(zone, item, others, zeroSpacing)
+        if (problem) return problem
+      }
+      this.lastManualFurnitureEdit = { zoneId: zone.id, at: Date.now() }
+      this.objectUpdate(() => {
+        for (const [id, resized] of resizedMap) {
+          const item = items.find(i => i.id === id)
+          if (item) Object.assign(item, { x: resized.x, y: resized.y, w: resized.w, h: resized.h })
+        }
+        current.forEach(entry => { entry.layoutConfirmed = false })
+      })
+      const resizedItems = Array.from(resizedMap.values())
+      const warning = officeFurnitureMoveWarning(zone, resizedItems)
       return warning ? `已调整尺寸；请复核：${warning}` : null
     },
 
@@ -804,7 +971,6 @@ export const useOfficeStore = defineStore('office', {
       this.objectUpdate(() => {
         Object.assign(item, replacement)
         current.forEach(entry => { entry.layoutConfirmed = false })
-        this.submitted = null
         if (previousProductId) {
           let removed = false
           this.cart = this.cart.flatMap(cartItem => {
@@ -826,9 +992,9 @@ export const useOfficeStore = defineStore('office', {
       const current = this.furnitureForZone(zone.id)
       const copy: FurnitureObject = {
         ...item, id: uid('f'), x: item.x + 200, y: item.y + 200,
-        label: `${item.label || '家具'} 副本`, layoutGroupId: undefined, layoutClusterId: undefined,
+        layoutGroupId: undefined, layoutClusterId: undefined,
         mixedBundleId: undefined, layoutReference: undefined,
-        productSelection: undefined, layoutConfirmed: false,
+        productId: '', productSelection: undefined, layoutConfirmed: false,
       }
       const problem = officeFurnitureMoveProblem(zone, [...current, copy], current)
       if (problem) return problem
@@ -836,7 +1002,6 @@ export const useOfficeStore = defineStore('office', {
       this.objectUpdate(() => {
         this.objects.push(copy)
         current.forEach(entry => { entry.layoutConfirmed = false })
-        this.submitted = null
       })
       const warning = officeFurnitureMoveWarning(zone, current)
       return warning ? `已复制；提示：${warning}，确认排版时会被拦截` : null
@@ -851,7 +1016,6 @@ export const useOfficeStore = defineStore('office', {
       this.objectUpdate(() => {
         items.forEach(item => { item.mirrorX = !item.mirrorX })
         this.furnitureForZone(zoneId).forEach(item => { item.layoutConfirmed = false })
-        this.submitted = null
       })
       return null
     },
@@ -898,7 +1062,6 @@ export const useOfficeStore = defineStore('office', {
         if (object.kind !== 'furniture' || !object.productSelection?.cartLineId) return
         object.productSelection.cartLineId = currentCartLineId(object.productSelection.cartLineId)
       })
-      if ('submitted' in state) this.submitted = state.submitted
       if (this.activeZoneId && !this.zones.some(zone => zone.id === this.activeZoneId)) this.activeZoneId = this.zones[0]?.id || null
       if (!this.canEnterLayout) { this.canvasMode = 'overview'; this.designZoneId = null }
       this.canvasRevision++
@@ -908,6 +1071,7 @@ export const useOfficeStore = defineStore('office', {
     async syncCartHistoryOnServer(previousCart: CartItem[]) {
       if (!this.apiReady) return
       const workspaceId = this.workspaceId
+      const schemeToken = this.schemeToken
       const storageScope = useAuth().storageScope.value
       const previousById = new Map(previousCart.map(item => [currentCartLineId(item.id), item]))
       const nextById = new Map(this.cart.map(item => [currentCartLineId(item.id), { ...item }]))
@@ -919,14 +1083,14 @@ export const useOfficeStore = defineStore('office', {
         const api = useOfficeApi()
         for (const id of removed) {
           try {
-            await api.deleteCartItem(currentCartLineId(id), workspaceId)
+            await api.deleteCartItem(currentCartLineId(id), workspaceId, schemeToken)
           } catch (error) {
             console.warn('同步历史购物车删除失败', error)
           }
         }
         for (const line of changed) {
           try {
-            await api.updateCartItemQty(currentCartLineId(line.id), line.qty, workspaceId)
+            await api.updateCartItemQty(currentCartLineId(line.id), line.qty, workspaceId, schemeToken)
           } catch (error) {
             console.warn('同步历史购物车数量失败', error)
           }
@@ -934,7 +1098,7 @@ export const useOfficeStore = defineStore('office', {
         for (const line of restored) {
           try {
             const requestedId = currentCartLineId(line.id)
-            const saved = await api.addCartItem({ ...line, id: requestedId }, workspaceId)
+            const saved = await api.addCartItem({ ...line, id: requestedId }, workspaceId, schemeToken)
             if (saved.id === requestedId) continue
             cartLineIdAliases.set(requestedId, saved.id)
             if (this.workspaceId !== workspaceId || useAuth().storageScope.value !== storageScope) continue
@@ -968,7 +1132,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     captureSpaceTemplate(name?: string) {
-      if (!this.canEnterLayout) return null
+      if (this.templateGeometryBlocker) return null
       return captureSpaceTemplate(this.zones, this.floorPlan, this.canvasRevision, name || this.drawingName + ' · 空间模板')
     },
     attachSpaceTemplate(template: SpaceTemplate) {
@@ -987,7 +1151,6 @@ export const useOfficeStore = defineStore('office', {
           this.floorPlan = { ...templatePlan(template), sourceDrawingId: this.files[0]?.drawingId }
           this.floorPlanError = null
           this.spaceTemplate = JSON.parse(JSON.stringify(template)) as SpaceTemplate
-          this.submitted = null
           this.blank = false
         })
       }
@@ -996,7 +1159,22 @@ export const useOfficeStore = defineStore('office', {
     },
     enterDesign(zoneId: string) {
       if (this.layoutEntryBlocker || !this.zones.some(zone => zone.id === zoneId)) return false
-      if (!this.spaceTemplateCurrent) this.spaceTemplate = this.captureSpaceTemplate()
+      if (!this.spaceTemplateCurrent) {
+        // 空间仍统一绑定某模板、而内存模板缺失或指向其他模板时，内容并未因此变化：
+        // 重建内存模板但沿用原 ID，避免无意义的 UUID 轮换改变方案确认指纹。
+        const sharedId = this.zones.length && this.zones.every(zone => zone.spaceTemplateId && zone.spaceTemplateId === this.zones[0]!.spaceTemplateId)
+          ? this.zones[0]!.spaceTemplateId! : null
+        const previousId = this.spaceTemplate?.templateId
+        const captured = this.captureSpaceTemplate()
+        if (captured) {
+          if (sharedId && !this.spaceTemplateDirty && previousId !== sharedId) {
+            captured.templateId = sharedId
+            captured.scene.sceneId = sharedId
+          }
+          this.spaceTemplate = captured
+        }
+      }
+      this.spaceTemplateDirty = false
       this.zones.forEach(zone => { zone.spaceTemplateId = this.spaceTemplate!.templateId; zone.templateSpaceId = zone.id })
       this.canvasMode = 'design'
       this.designZoneId = zoneId
@@ -1075,6 +1253,10 @@ export const useOfficeStore = defineStore('office', {
           }
         }
       }
+      for (const item of result.failed) {
+        const zone = this.zones.find(entry => entry.id === item.spaceId)
+        if (zone?.reviewConfirmation?.status === 'CONFIRMED') zone.reviewConfirmation.status = 'STALE'
+      }
       if (result.canvasRevision > this.canvasRevision) {
         this.canvasRevision = result.canvasRevision
         this.redoStack = []
@@ -1127,7 +1309,6 @@ export const useOfficeStore = defineStore('office', {
       this.objects.forEach(object => {
         if (object.kind === 'furniture' && object.zoneId === zoneId) object.layoutConfirmed = false
       })
-      this.submitted = null
       this.canvasMode = 'overview'
       this.designZoneId = null
     },
@@ -1221,7 +1402,6 @@ export const useOfficeStore = defineStore('office', {
       this.objects.forEach(object => {
         if (object.kind === 'furniture' && object.zoneId === zoneId) object.layoutConfirmed = false
       })
-      this.submitted = null
     },
 
     /** GEOM-016 保存/更新单个布置区（绘制、拖动、顶点编辑提交）：完整校验（含须在空间净轮廓内）后落库。 */
@@ -1484,100 +1664,14 @@ export const useOfficeStore = defineStore('office', {
         this.objects.forEach(object => { if (object.kind === 'furniture') object.layoutConfirmed = false })
         this.objects.push(...newZones)
         this.spaceTemplate = null
+        this.spaceTemplateDirty = true
         this.activeZoneId = null
         this.canvasMode = 'overview'
         this.designZoneId = null
-        this.submitted = null
         this.blank = false
       })
     },
 
-    submitCanvas() {
-      const layoutReady = this.canEnterLayout
-      const reviewCount = this.zones.filter(z => zoneReviewMessage(z, this.zones)).length
-      const zones = this.zones.map((z) => ({
-        zoneId: z.id,
-        name: z.name,
-        type: z.zoneType,
-        targetSeats: z.seats,
-        geometry: {
-          kind: 'canvas_rect' as const,
-          x: z.x,
-          y: z.y,
-          width: z.w,
-          height: z.h,
-        },
-        geometryVerified: (z.confirmed === true) as any,
-        factSource: 'user_annotation' as const,
-        note: z.note || '',
-      }))
-      const pendingQuestions: string[] = []
-      if (reviewCount) pendingQuestions.push(`有 ${reviewCount} 个空间建议复核，发现不符可直接修改，不影响继续排版`)
-      if (!layoutReady && this.layoutBlocker) pendingQuestions.push(this.layoutBlocker)
-      if (this.zones.some((z) => !z.pixelToMeter)) {
-        pendingQuestions.push('部分区域尚未进行可靠比例尺校准')
-      }
-      if (pendingQuestions.length === 0) {
-        pendingQuestions.push('局部工位数量与会议室容量需要业务确认')
-      }
-      const brief: DesignBrief = {
-        projectId: useOfficeApi().projectId,
-        canvasRevisionId: `CANVAS-REV-${this.canvasRevision}`,
-        sceneRevisionId: null,
-        zones,
-        annotations: this.objects
-          .filter((o) => o.kind === 'note')
-          .map((o) => ({ id: o.id, zoneId: null, content: (o as any).text })),
-        references: this.objects
-          .filter((o) => o.kind === 'reference')
-          .map((o) => ({
-            id: o.id,
-            caption: (o as any).caption || '办公参考图',
-            imageAssetId: (o as any).image ? 'browser-local-image' : 'sample-reference',
-          })),
-        sourceAssets: this.files.map((f) => ({
-          fileName: f.name,
-          fileType: f.type,
-          source: f.mock ? 'sample' : 'local_upload',
-        })),
-        pendingQuestions,
-      }
-      this.submitted = brief
-      this.chat = createWelcomeMessages(brief)
-      this.activeZoneId = this.zones[0]?.id || null
-      this.schedulePersist()
-      this._persistMessages()
-    },
-
-    async sendChat(text: string) {
-      if (!text.trim()) return
-      const trimmed = text.trim()
-      this.chat.push({ role: 'user', content: trimmed })
-      const api = useOfficeApi()
-      if (this.apiReady) {
-        try {
-          const reply = await api.sendMessage(trimmed)
-          this.chat.push(reply)
-          return
-        } catch (e) {
-          console.warn('发送消息到后端失败', e)
-        }
-      }
-      const zone = this.activeZone
-      let reply = `已记录您对${zone ? '「' + zone.name + '」' : '办公项目'}的补充说明：“${trimmed}”。\n\n右侧可查看演示商品候选，您可以加入当前区域并调整数量；真实推荐将在接入 RSDP 商品服务与 Office Skill 后实现。`
-      if (/预算|便宜|经济|价格/.test(text)) {
-        reply = '已记录预算敏感偏好。演示中可先比较候选价格；真实环境将以 RSDP 可售商品、规格与定价策略进行检索，不直接采用模拟价格。'
-      } else if (/图纸|画布|空间/.test(text)) {
-        reply = '您可以使用左侧“返回修改画布”继续修改区域或标注，再提交新版需求快照。原有已选商品将保留以便复核。'
-      }
-      this.chat.push({ role: 'bot', content: reply })
-      this.saveLocal()
-    },
-
-    async _persistMessages() {
-      // Messages are persisted when sendChat calls API; local copy is enough for welcome messages.
-      this.saveLocal()
-    },
 
     async addToCart(productId: string) {
       const product = this.products.find((p) => p.id === productId) || SAMPLE_PRODUCTS.find((p) => p.id === productId)
@@ -1644,29 +1738,61 @@ export const useOfficeStore = defineStore('office', {
       this.saveLocal()
     },
 
-    async changeQty(lineId: string, delta: number) {
-      const item = this.cart.find((c) => c.id === lineId)
-      if (!item) return
-      item.qty += delta
-      if (item.qty <= 0) {
-        this.cart = this.cart.filter((c) => c.id !== lineId)
-        if (this.apiReady) {
-          try {
-            await useOfficeApi().deleteCartItem(lineId, this.workspaceId)
-          } catch (e) {
-            console.warn('删除购物车失败', e)
+    async setCartQuantity(lineIds: string[], quantity: number) {
+      const { workspaceId, schemeToken } = this
+      const { storageScope } = useAuth()
+      const scope = storageScope.value
+      const isCurrent = () => this.workspaceId === workspaceId && this.schemeToken === schemeToken
+        && storageScope.value === scope
+      await enqueueCartMutation(async () => {
+        if (!isCurrent() || !canEditFloor(workspaceId)) throw new Error('当前楼层或编辑权限已变化，请刷新后重试')
+        if (!this.apiReady) throw new Error('楼层服务暂不可用，请稍后重试')
+
+        const ids = new Set(lineIds.map(currentCartLineId))
+        const lines = this.cart.filter(line => ids.has(currentCartLineId(line.id)))
+        if (!lines.length || lines.length !== ids.size) throw new Error('商品清单已变化，请刷新后重试')
+        const currentQuantity = lines.reduce((sum, line) => sum + line.qty, 0)
+        const changes: Array<{ lineId: string, qty: number }> = []
+        if (quantity > currentQuantity) {
+          changes.push({ lineId: lines[0]!.id, qty: lines[0]!.qty + quantity - currentQuantity })
+        } else {
+          // 同规格可能合并显示多条清单行。先扣后加入的行，保留最早的已有引用。
+          let remaining = currentQuantity - quantity
+          for (const line of [...lines].reverse()) {
+            if (!remaining) break
+            const reduction = Math.min(line.qty, remaining)
+            changes.push({ lineId: line.id, qty: line.qty - reduction })
+            remaining -= reduction
           }
         }
-      } else {
-        if (this.apiReady) {
-          try {
-            await useOfficeApi().updateCartItemQty(lineId, item.qty, this.workspaceId)
-          } catch (e) {
-            console.warn('更新购物车失败', e)
+
+        const api = useOfficeApi()
+        const saved = new Map<string, CartItem | null>()
+        try {
+          for (const { lineId, qty } of changes) {
+            if (!isCurrent()) throw new Error('当前楼层或房间方案已变化，请刷新后重试')
+            const serverId = currentCartLineId(lineId)
+            if (qty === 0) {
+              await api.deleteCartItem(serverId, workspaceId, schemeToken)
+              saved.set(serverId, null)
+            } else {
+              const updated = await api.updateCartItemQty(serverId, qty, workspaceId, schemeToken)
+              if (!updated) throw new Error('商品清单已变化，请刷新后重试')
+              saved.set(serverId, updated)
+            }
+          }
+        } finally {
+          if (isCurrent() && saved.size) {
+            this.cart = this.cart.flatMap(line => {
+              const id = currentCartLineId(line.id)
+              if (!saved.has(id)) return [line]
+              const updated = saved.get(id)
+              return updated ? [updated] : []
+            })
+            this.saveLocal()
           }
         }
-      }
-      this.saveLocal()
+      })
     },
 
     saveCustomModule(input: OfficeModuleInput, id?: string): CustomOfficeModule | string {
@@ -1698,12 +1824,32 @@ export const useOfficeStore = defineStore('office', {
       return true
     },
 
+    copyZoneChannel(zoneId: string, channelId: string): boolean {
+      const zone = this.zones.find(zone => zone.id === zoneId)
+      const source = zone?.layoutPreferences?.channels?.find(channel => channel.id === channelId)
+      if (!zone || !source || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterLayout) return false
+      this.channelClipboard = { zoneId, sourceId: source.id, channel: { ...source } }
+      this.channelPlacement = null
+      return true
+    },
+
+    beginChannelPlacement(zoneId: string): boolean {
+      const copied = this.channelClipboard
+      if (!copied || copied.zoneId !== zoneId || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterLayout) return false
+      this.cancelFurniturePlacement()
+      this.channelPlacement = { zoneId, sourceId: copied.sourceId, channel: { ...copied.channel } }
+      return true
+    },
+
+    cancelChannelPlacement() { this.channelPlacement = null },
+
     beginFurniturePlacement(zoneId: string, templateId: string, widthMm: number, depthMm: number, spacing: OfficeLayoutSpacing = OFFICE_LAYOUT_SPACING): boolean {
       if (!this.canEnterLayout || this.canvasMode !== 'design' || this.designZoneId !== zoneId) return false
       if (![widthMm, depthMm].every(value => Number.isFinite(value) && value >= 10) || !Object.values(spacing).every(value => Number.isFinite(value) && value >= 0)) return false
       const template = this.customModules.find(module => module.id === templateId) || furnitureById.get(templateId)
       if (!template) return false
       if (!this.spaceTemplateCurrent && !this.enterDesign(zoneId)) return false
+      this.channelPlacement = null
       this.furniturePlacement = { zoneId, template: { ...template }, widthMm, depthMm, rotation: 0, spacing: { ...spacing } }
       return true
     },
@@ -1728,7 +1874,6 @@ export const useOfficeStore = defineStore('office', {
       this.objectUpdate(() => {
         this.furnitureForZone(zone.id).forEach(furniture => { furniture.layoutConfirmed = false })
       this.lastManualFurnitureEdit = { zoneId: zone.id, at: Date.now() }
-        this.submitted = null
         this.objects.push(item)
       })
       const placeWarning = officePlacementSoftWarning(zone, item, draft.spacing)
@@ -1745,7 +1890,7 @@ export const useOfficeStore = defineStore('office', {
         this.objects = this.objects.filter((o) => !(o.kind === 'furniture' && o.zoneId === zoneId))
         this.cart = nextCart
       })
-      if (this.apiReady) syncCartLineReductions(toDelete, toUpdate, workspaceId)
+      if (this.apiReady) syncCartLineReductions(toDelete, toUpdate, workspaceId, this.schemeToken)
     },
 
     updateZoneChannels(zoneId: string, channels: LayoutChannel[]) {
@@ -1756,7 +1901,6 @@ export const useOfficeStore = defineStore('office', {
       this.objectUpdate(() => {
         zone.layoutPreferences = { ...zone.layoutPreferences, channels: JSON.parse(JSON.stringify(clamped)) }
         this.furnitureForZone(zoneId).forEach(item => { item.layoutConfirmed = false })
-        this.submitted = null
       })
       return true
     },
@@ -1781,7 +1925,6 @@ export const useOfficeStore = defineStore('office', {
         for (const furniture of chosenFurniture) this.objects.push({ ...furniture, id: uid('f'), spaceTemplateId: this.spaceTemplate!.templateId, templateSpaceId: zoneId })
         zone.layoutPreferences = JSON.parse(JSON.stringify(preferences))
         this.furnitureForZone(zoneId).forEach(item => { item.layoutConfirmed = false })
-        this.submitted = null
         this.cart = this.cart.flatMap(item => {
           const removed = item.zoneId === zoneId ? removedProducts.get(item.productId) || 0 : 0
           if (!removed) return [item]
@@ -1848,9 +1991,11 @@ export const useOfficeStore = defineStore('office', {
           setTimeout(() => URL.revokeObjectURL(url), 1500)
           return
         } catch (e) {
-          console.warn('后端导出失败，降级本地导出', e)
+          if (authEnabled) throw e
+          console.warn('后端导出失败，使用开发模式数据', e)
         }
       }
+      if (authEnabled) throw new Error('请先连接项目，再导出方案')
       const products = this.products.length ? this.products : SAMPLE_PRODUCTS
       const cols = ['空间区域', '演示商品ID', '商品名称', '规格', '数量', '参考单价', '参考小计']
       const rows = this.cart.map((c) => {

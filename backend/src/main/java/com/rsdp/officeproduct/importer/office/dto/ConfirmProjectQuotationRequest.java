@@ -14,6 +14,8 @@ public class ConfirmProjectQuotationRequest {
     private BigDecimal pricingValue;
     private List<Fee> fees = new ArrayList<>();
     private List<Line> lines = new ArrayList<>();
+    /** 试算时各楼层依据的方案确认 ID；最终确认必须与当前快照一致。 */
+    private java.util.Map<String, String> proposalConfirmationIds = new java.util.LinkedHashMap<>();
 
     @Data
     public static class Fee {
@@ -30,7 +32,9 @@ public class ConfirmProjectQuotationRequest {
         private String zoneName;
         private String productId;
         private Integer qty;
-        /** 手填成交单价；为空时按口径用出厂价重算。 */
+        /** 手填成交单价；为空时按当前商品来源重算。 */
         private BigDecimal unitPrice;
+        private BigDecimal expectedLocalReferencePrice;
+        private BigDecimal expectedDisplayPrice;
     }
 }

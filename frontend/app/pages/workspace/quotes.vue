@@ -2,8 +2,11 @@
 import { authEnabled } from '~/composables/useAuth'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { createUuid } from '~/utils/uuid'
+import { projectPermissionsFor } from '~/utils/projectPermissions'
+import { localProductId } from '~/utils/catalogProductReference'
 import type {
   ConfirmQuotationRequest,
+  ProjectQuotationMatch,
   ProjectQuotationPreview,
   ProjectQuotationRecord,
   QuotationFee,
@@ -11,6 +14,7 @@ import type {
   QuotationPricingMode,
   QuotationRecordLine,
 } from '~/types/office'
+import type { ProposalConfirmation } from '~/types/productScheme'
 
 interface RowOverride {
   qty?: number | null
@@ -36,13 +40,14 @@ interface QuotationTableRow {
 }
 
 interface QuotationDraft {
+  proposalConfirmationIds: Record<string, string>
   projectId: string
   projectName: string
   pricingMode: QuotationPricingMode
   pricingValue: number
   pricingLabel: string
   generatedAt: string
-  rows: QuotationRecordLine[]
+  rows: Array<QuotationRecordLine & { expectedLocalReferencePrice?: number, expectedDisplayPrice?: number }>
   fees: QuotationFee[]
   goodsTotal: number
   feeTotal: number
@@ -50,10 +55,10 @@ interface QuotationDraft {
 }
 
 const api = useOfficeApi()
-const { me } = useAuth()
+const { me, user } = useAuth()
 const workspace = useWorkspaceStore()
 
-const authorized = ref(false)
+const canPrice = computed(() => !authEnabled || user.value?.role === 'DEALER')
 const checking = ref(true)
 const loading = ref(false)
 const error = ref('')
@@ -64,67 +69,130 @@ const confirming = ref(false)
 const downloading = ref(false)
 const dialogError = ref('')
 const draft = ref<QuotationDraft | null>(null)
+const confirmedMatch = ref<ProjectQuotationMatch | null>(null)
+const matchChecking = ref(false)
+let matchRead = 0
+const confirmedRevision = computed(() => confirmedMatch.value?.matched ? confirmedMatch.value.revision : null)
+const confirmedAt = computed(() => confirmedMatch.value?.matched ? confirmedMatch.value.createdAt : null)
+const proposalError = computed(() => confirmedMatch.value?.proposalError || '')
+// 各楼层方案确认状态：显式 null = 从未确认；!current = 已失效；键缺失 = 读取失败按未知处理（后端权威拦截兜底）
+const floorConfirmations = ref<Record<string, ProposalConfirmation | null>>({})
+const confirmationsLoading = ref(false)
+let previewRead = 0
+let confirmationRead = 0
 
 const projectId = ref('')
 const mode = ref<QuotationPricingMode>('COEFFICIENT')
-const coefficient = ref(1.2)
+const coefficient = ref(authEnabled ? 1 : 1.2)
 const marginPercent = ref(35)
+const moneyDigits = computed(() => (preview.value?.pricingMode ?? mode.value) === 'MARGIN' ? 1 : 2)
+const moneyStep = computed(() => moneyDigits.value === 1 ? '0.1' : '0.01')
 const overrides = ref<Record<string, RowOverride>>({})
 const fees = ref<FeeRow[]>([createFee('服务费'), createFee('物流搬运安装费')])
 
-const projects = computed(() => workspace.projects)
+const projects = computed(() => canPrice.value ? workspace.projects : workspace.projects.filter(project =>
+  projectPermissionsFor(project, user.value?.userId).includes('QUOTE_READ')))
+const authorized = computed(() => canPrice.value || projects.value.length > 0)
 const currentProject = computed(() => projects.value.find(project => project.projectId === projectId.value) || null)
+const canExport = computed(() => projectPermissionsFor(currentProject.value, user.value?.userId).includes('EXPORT_QUOTE'))
+
+/** 报价行涉及但方案确认缺失/已失效的楼层；stale 区分“从未确认”与“已失效需重新确认”。 */
+const blockedFloors = computed(() => (preview.value?.floors || [])
+  .filter(floor => floor.spaces.some(space => space.lines.length > 0))
+  .filter((floor) => {
+    const status = floorConfirmations.value[floor.floorId]
+    const sourceId = preview.value?.proposalConfirmationIds?.[floor.floorId]
+    return status === null || (status !== undefined && !status.current)
+      || !sourceId || (status?.current && status.confirmationId !== sourceId)
+  })
+  .map(floor => ({
+    floorId: floor.floorId,
+    floorName: floor.floorName,
+    stale: !!floorConfirmations.value[floor.floorId],
+    needsPreview: !!floorConfirmations.value[floor.floorId]?.current || floorConfirmations.value[floor.floorId] === undefined,
+  })))
 
 onMounted(async () => {
   checking.value = true
   try {
-    if (!authEnabled) {
-      authorized.value = true
-    } else {
-      const user = await me()
-      authorized.value = user?.role === 'DEALER'
-    }
-    if (!authorized.value) return
-    projectId.value = workspace.currentProjectId || projects.value[0]?.projectId || ''
+    if (authEnabled) await me()
+    selectAccessibleProject()
   } finally {
     checking.value = false
   }
 })
 
-watch(() => workspace.projects.length, () => {
-  if (authorized.value && !projectId.value) projectId.value = workspace.currentProjectId || projects.value[0]?.projectId || ''
-})
+function selectAccessibleProject() {
+  const ids = projects.value.map(project => project.projectId)
+  if (!ids.includes(projectId.value)) {
+    projectId.value = ids.includes(workspace.currentProjectId) ? workspace.currentProjectId : ids[0] ?? ''
+  }
+}
+
+watch(projects, selectAccessibleProject)
 
 watch(projectId, (value, previous) => {
   if (value !== previous) {
     resetFees()
     record.value = null
+    ++previewRead
+    ++confirmationRead
     draft.value = null
+    resetMatchCheck()
     notice.value = ''
     dialogError.value = ''
+    floorConfirmations.value = {}
   }
   if (authorized.value) {
-    void loadPreview()
+    if (canPrice.value) void loadPreview()
     void loadLatest()
   }
 })
 
+async function loadFloorConfirmations(floorIds: string[]) {
+  const read = ++confirmationRead
+  floorConfirmations.value = {}
+  confirmationsLoading.value = false
+  if (!floorIds.length) return
+  confirmationsLoading.value = true
+  const requestProject = projectId.value
+  try {
+    await Promise.all(floorIds.map(async (floorId) => {
+      try {
+        const status = await api.loadProposalConfirmation(floorId)
+        if (read === confirmationRead && requestProject === projectId.value) floorConfirmations.value = { ...floorConfirmations.value, [floorId]: status }
+      } catch { /* 单楼层状态读取失败按未知处理，不阻塞确认入口；后端确认时会权威拦截 */ }
+    }))
+  } finally {
+    if (read === confirmationRead && requestProject === projectId.value) confirmationsLoading.value = false
+  }
+}
+
 async function loadPreview() {
-  if (!projectId.value) {
+  const read = ++previewRead
+  const requestProject = projectId.value
+  if (!requestProject) {
     preview.value = null
+    loading.value = false
     return
   }
   loading.value = true
   error.value = ''
   draft.value = null
+  resetMatchCheck()
   try {
-    preview.value = await api.previewProjectQuotation(projectId.value, mode.value, currentPricingValue())
+    const result = await api.previewProjectQuotation(requestProject, mode.value, currentPricingValue())
+    if (read !== previewRead || requestProject !== projectId.value) return
+    preview.value = result
     resetOverrides()
+    await loadFloorConfirmations(result.floors.map(floor => floor.floorId))
   } catch (cause) {
+    if (read !== previewRead || requestProject !== projectId.value) return
     preview.value = null
+    floorConfirmations.value = {}
     error.value = cause instanceof Error ? cause.message : '报价试算失败'
   } finally {
-    loading.value = false
+    if (read === previewRead) loading.value = false
   }
 }
 
@@ -133,19 +201,57 @@ async function loadLatest() {
     record.value = null
     return
   }
+  const requestProject = projectId.value
+  if (!canPrice.value) {
+    loading.value = true
+    error.value = ''
+  }
   try {
-    record.value = await api.latestProjectQuotation(projectId.value)
-  } catch {
-    record.value = null
+    const latest = await api.latestProjectQuotation(requestProject)
+    if (requestProject === projectId.value) record.value = latest
+  } catch (cause) {
+    if (requestProject === projectId.value) {
+      record.value = null
+      if (!canPrice.value) error.value = cause instanceof Error ? cause.message : '报价读取失败'
+    }
+  } finally {
+    if (!canPrice.value && requestProject === projectId.value) loading.value = false
+  }
+}
+
+async function downloadConfirmedQuote() {
+  if (!currentProject.value || !canExport.value) return
+  downloading.value = true
+  error.value = ''
+  const selected = currentProject.value
+  try {
+    const blob = await api.exportLatestProjectQuotation(selected.projectId)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${selected.projectName}-报价单.xlsx`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '报价导出失败'
+  } finally {
+    downloading.value = false
   }
 }
 
 function currentPricingValue() {
-  return mode.value === 'MARGIN' ? Math.round(marginPercent.value * 100) / 10000 : coefficient.value
+  // 服务端按 numeric(12,4) 统一 4 位小数，前端同口径避免误报“报价口径已修改”。
+  return mode.value === 'MARGIN'
+    ? Math.round(marginPercent.value * 100) / 10000
+    : Math.round(coefficient.value * 10000) / 10000
 }
 
 function roundMoney(value: number) {
-  return Math.round((value + Number.EPSILON) * 100) / 100
+  if (!Number.isFinite(value)) return value
+  const digits = moneyDigits.value
+  const [mantissa, exponent = '0'] = String(Math.abs(value)).split('e')
+  const scaled = Number(`${mantissa}e${Number(exponent) + digits}`)
+  return Math.sign(value) * Math.round(scaled) / 10 ** digits
 }
 
 function createFee(name = ''): FeeRow {
@@ -181,23 +287,34 @@ function normalizedFees() {
   return normalized
 }
 
+function resetMatchCheck() {
+  ++matchRead
+  matchChecking.value = false
+  confirmedMatch.value = null
+}
+
 function openConfirmation() {
   error.value = ''
   notice.value = ''
   dialogError.value = ''
+  resetMatchCheck()
   try {
-    if (!preview.value || !projectId.value || !rows.value.length) return
+    if (!preview.value || !projectId.value || !rows.value.length || loading.value || confirmationsLoading.value) return
+    if (blockedFloors.value.length) {
+      throw new Error(`楼层「${blockedFloors.value.map(floor => floor.floorName).join('、')}」的方案尚未确认或已失效，请先在项目清单页确认当前方案`)
+    }
     if (preview.value.pricingMode !== mode.value || Number(preview.value.pricingValue) !== Number(currentPricingValue())) {
       throw new Error('报价口径已修改，请先重新试算')
     }
     for (const row of rows.value) {
       if (!Number.isInteger(row.qty) || row.qty < 0) throw new Error(`${row.line.productName} 的数量须为不小于 0 的整数`)
-      if (row.unitPrice !== null && (!Number.isFinite(row.unitPrice) || row.unitPrice < 0)) {
+      const unitPrice = overrides.value[row.key]?.unitPrice ?? row.line.unitPrice
+      if (unitPrice !== null && (!Number.isFinite(unitPrice) || unitPrice < 0)) {
         throw new Error(`${row.line.productName} 的成交单价须为不小于 0 的有效数字`)
       }
     }
     const normalized = normalizedFees()
-    const frozenRows: QuotationRecordLine[] = rows.value.map(row => ({
+    const frozenRows: QuotationDraft['rows'] = rows.value.map(row => ({
       floorId: row.floorId,
       floorName: row.floorName,
       zoneId: row.zoneId,
@@ -212,10 +329,14 @@ function openConfirmation() {
       unitPrice: row.unitPrice,
       subtotal: row.subtotal,
       issue: row.line.issue,
+      expectedLocalReferencePrice: localProductId(row.line.rspuId || '') ? row.line.unitPrice ?? undefined : undefined,
+      expectedDisplayPrice: row.line.requiresPriceVerification && !localProductId(row.line.rspuId || '')
+        ? row.line.unitPrice ?? undefined : undefined,
     }))
     const goodsTotal = roundMoney(frozenRows.reduce((sum, row) => sum + (row.subtotal || 0), 0))
     const feeTotal = roundMoney(normalized.reduce((sum, fee) => sum + (fee.amount || 0), 0))
-    draft.value = {
+    const frozen: QuotationDraft = {
+      proposalConfirmationIds: { ...preview.value.proposalConfirmationIds },
       projectId: projectId.value,
       projectName: preview.value.projectName,
       pricingMode: mode.value,
@@ -228,19 +349,44 @@ function openConfirmation() {
       feeTotal,
       grandTotal: roundMoney(goodsTotal + feeTotal),
     }
+    draft.value = frozen
+    void checkConfirmedMatch(frozen)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '请检查报价内容'
   }
 }
 
+async function checkConfirmedMatch(active: QuotationDraft) {
+  const read = ++matchRead
+  const requestProject = active.projectId
+  matchChecking.value = true
+  confirmedMatch.value = null
+  try {
+    const result = await api.matchProjectQuotation(requestProject, draftPayload(active))
+    if (read !== matchRead || requestProject !== projectId.value) return
+    confirmedMatch.value = result
+  } catch {
+    // 核对失败按未匹配处理；确认接口会再次权威判定，不阻塞用户。
+    if (read === matchRead && requestProject === projectId.value) {
+      confirmedMatch.value = null
+    }
+  } finally {
+    if (read === matchRead && requestProject === projectId.value) {
+      matchChecking.value = false
+    }
+  }
+}
+
 function closeConfirmation() {
   if (confirming.value || downloading.value) return
+  resetMatchCheck()
   draft.value = null
   dialogError.value = ''
 }
 
 function draftPayload(active: QuotationDraft): ConfirmQuotationRequest {
   return {
+    proposalConfirmationIds: { ...active.proposalConfirmationIds },
     pricingMode: active.pricingMode,
     pricingValue: active.pricingValue,
     fees: active.fees.map(fee => ({ ...fee })),
@@ -251,44 +397,74 @@ function draftPayload(active: QuotationDraft): ConfirmQuotationRequest {
       productId: row.productId,
       qty: row.qty,
       unitPrice: row.issue ? null : row.unitPrice,
+      expectedLocalReferencePrice: row.expectedLocalReferencePrice,
+      expectedDisplayPrice: row.expectedDisplayPrice,
     })),
   }
 }
 
-async function confirmQuotation() {
+async function confirmQuotation(downloadAfterConfirm = false) {
   const active = draft.value
-  if (!active || confirming.value) return
+  if (!active || confirming.value || downloading.value || matchChecking.value || confirmedMatch.value?.matched || proposalError.value) return
   confirming.value = true
   dialogError.value = ''
   try {
-    record.value = await api.confirmProjectQuotation(active.projectId, draftPayload(active))
-    notice.value = `已确认报价 ${record.value.quotationId}（第 ${record.value.revision} 版）`
+    const result = await api.confirmProjectQuotation(active.projectId, draftPayload(active))
+    if (draft.value !== active) return
+    record.value = result
+    notice.value = `已确认报价 ${result.quotationId}（第 ${result.revision} 版）`
+    confirmedMatch.value = {
+      matched: true,
+      quotationId: result.quotationId,
+      revision: result.revision,
+      createdAt: result.createdAt,
+    }
+    if (downloadAfterConfirm && !(await downloadQuotation(result.quotationId))) return
+    if (draft.value !== active) return
     draft.value = null
+    resetMatchCheck()
   } catch (cause) {
-    dialogError.value = cause instanceof Error ? cause.message : '确认报价失败'
+    if (draft.value === active) dialogError.value = cause instanceof Error ? cause.message : '确认报价失败'
   } finally {
     confirming.value = false
   }
 }
 
-async function downloadQuotation() {
+/** 有报价 ID 时导出保存的版本，否则导出当前草稿。 */
+async function downloadQuotation(quotationId?: string): Promise<boolean> {
   const active = draft.value
-  if (!active || downloading.value) return
+  if (!active || downloading.value) return false
   downloading.value = true
   dialogError.value = ''
   try {
-    const blob = await api.exportProjectQuotation(active.projectId, draftPayload(active))
+    const blob = quotationId
+      ? await api.exportConfirmedProjectQuotation(active.projectId, quotationId)
+      : await api.exportProjectQuotation(active.projectId, draftPayload(active))
+    if (draft.value !== active) return false
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = `${active.projectName.replace(/[\\/:*?"<>|]/g, '_') || '项目'}-报价单.xlsx`
+    const name = active.projectName.replace(/[\\/:*?"<>|]/g, '_') || '项目'
+    anchor.download = `${name}-${quotationId ? '报价单' : '报价草稿'}.xlsx`
     anchor.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
+    return true
   } catch (cause) {
-    dialogError.value = cause instanceof Error ? cause.message : '报价导出失败'
+    if (draft.value === active) dialogError.value = cause instanceof Error ? cause.message : '报价导出失败'
+    return false
   } finally {
     downloading.value = false
   }
+}
+
+async function confirmAndDownloadQuotation() {
+  if (proposalError.value) return
+  const match = confirmedMatch.value
+  if (!match?.matched) {
+    await confirmQuotation(true)
+    return
+  }
+  if (match.quotationId && await downloadQuotation(match.quotationId)) closeConfirmation()
 }
 
 function resetOverrides() {
@@ -332,16 +508,21 @@ const rows = computed<QuotationTableRow[]>(() => {
 })
 
 const missingPriceLines = computed(() => rows.value.filter(row => row.line.issue).length)
+const missingLocalPrices = computed(() => rows.value.filter(row =>
+  localProductId(row.line.rspuId || '') && row.line.issue).length)
+const missingPublicPrices = computed(() => rows.value.some(row =>
+  row.line.requiresPriceVerification && !localProductId(row.line.rspuId || '') && row.line.issue))
 const goodsTotal = computed(() => roundMoney(rows.value.reduce((sum, row) => sum + (row.subtotal || 0), 0)))
-const feeTotal = computed(() => roundMoney(fees.value.reduce((sum, fee) => sum + (Number(fee.amount) || 0), 0)))
+const feeTotal = computed(() => roundMoney(fees.value.reduce((sum, fee) => sum + roundMoney(Number(fee.amount) || 0), 0)))
 const grandTotal = computed(() => roundMoney(goodsTotal.value + feeTotal.value))
 
-function amount(n: number | null | undefined) {
+function amount(n: number | null | undefined, digits = moneyDigits.value) {
   if (n === null || n === undefined || !Number.isFinite(Number(n))) return '—'
-  return `¥${Number(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  return `¥${Number(n).toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
 }
 
 function modeLabel() {
+  if (authEnabled) return '公共商品销售价 × ' + coefficient.value
   return mode.value === 'MARGIN' ? `毛利率 ${marginPercent.value}%` : `系数 ${coefficient.value}`
 }
 </script>
@@ -350,13 +531,46 @@ function modeLabel() {
   <div class="flex min-h-full flex-col p-4 md:p-6">
     <header class="mb-4">
       <h1 class="text-lg font-bold">商品报价</h1>
-      <p class="mt-1 text-xs text-muted">
-        按项目楼层与空间汇总已选商品，套用「出厂价×系数」或「出厂价÷(1−毛利率)」试算成交价。仅经销商主号可见；数量、成交单价与费用明细可手动调整，全部计入底部合计。
+      <p v-if="canPrice" class="mt-1 text-xs text-muted">
+        按项目楼层与空间汇总已选商品，支持试算成交价、调整数量和费用。
       </p>
     </header>
 
-    <p v-if="checking" class="text-sm text-muted">正在核验经销商主号身份…</p>
-    <p v-else-if="!authorized" class="border border-line bg-white px-4 py-6 text-sm text-muted">无权访问：只有经销商主号可以查看项目报价。</p>
+    <p v-if="checking" class="text-sm text-muted">正在核验报价权限…</p>
+    <p v-else-if="!authorized" class="border border-line bg-white px-4 py-6 text-sm text-muted">当前账号暂无报价查看权限。</p>
+
+    <section v-else-if="!canPrice" class="space-y-4 border border-line bg-white p-4">
+      <div class="flex flex-wrap items-end justify-between gap-3">
+        <label class="grid gap-1 text-sm">项目
+          <select v-model="projectId" aria-label="报价所属项目" class="border border-line px-3 py-2">
+            <option v-for="project in projects" :key="project.projectId" :value="project.projectId">{{ project.projectName }}</option>
+          </select>
+        </label>
+        <button v-if="canExport && record" class="rounded-lg bg-bronze px-4 py-2 text-sm text-white" :disabled="downloading" @click="downloadConfirmedQuote">导出已确认报价</button>
+      </div>
+      <p v-if="error" role="alert" class="text-sm text-red-700">{{ error }}</p>
+      <p v-else-if="loading" class="text-sm text-muted">报价加载中…</p>
+      <p v-else-if="!record" class="text-sm text-muted">暂无已确认报价</p>
+      <div v-if="record" class="overflow-x-auto">
+        <p class="mb-3 text-sm font-semibold">报价合计 ¥{{ record.totalAmount }}</p>
+        <p v-if="record.pricingMode" class="mb-3 text-sm text-muted">{{ record.pricingMode === 'MARGIN' ? `毛利率 ${(record.pricingValue ?? 0) * 100}%` : `报价系数 ${record.pricingValue}` }}</p>
+        <table class="w-full min-w-[480px] text-left text-sm">
+          <thead><tr class="border-b border-line">
+            <th class="p-2">商品</th><th class="p-2">规格</th><th class="p-2">数量</th>
+            <th v-if="record.pricingMode" class="p-2">出厂价</th><th class="p-2">成交单价</th><th class="p-2">小计</th>
+            <th v-if="record.pricingMode" class="p-2">商品毛利</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="(line, index) in record.lines" :key="index" class="border-b border-line">
+              <td class="p-2">{{ line.productName }}</td><td class="p-2">{{ line.variant || '—' }}</td><td class="p-2">{{ line.qty }}</td>
+              <td v-if="record.pricingMode" class="p-2">{{ line.factoryPrice ?? '—' }}</td>
+              <td class="p-2">{{ line.unitPrice ?? '—' }}</td><td class="p-2">{{ line.subtotal ?? '—' }}</td>
+              <td v-if="record.pricingMode" class="p-2">{{ line.factoryPrice != null && line.subtotal != null ? amount(line.subtotal - line.factoryPrice * line.qty) : '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
 
     <template v-else>
       <section class="mb-4 border border-line bg-white p-4" aria-label="报价条件">
@@ -369,7 +583,7 @@ function modeLabel() {
             </select>
           </label>
           <div class="flex flex-wrap items-end gap-2">
-            <div role="group" aria-label="报价口径" class="inline-flex border border-line">
+            <div v-if="!authEnabled" role="group" aria-label="报价口径" class="inline-flex border border-line">
               <button
                 type="button"
                 class="px-3 py-1.5 text-sm"
@@ -383,11 +597,11 @@ function modeLabel() {
                 @click="mode = 'MARGIN'; loadPreview()"
               >毛利率</button>
             </div>
-            <label v-if="mode === 'COEFFICIENT'" class="text-xs text-muted">
-              系数
+            <label v-if="canPrice && mode === 'COEFFICIENT'" class="text-xs text-muted">
+              报价系数
               <input v-model.number="coefficient" type="number" min="0.01" max="100" step="0.01" class="ml-1 w-24 border border-line px-2 py-1.5 text-sm text-ink" aria-label="报价系数">
             </label>
-            <label v-else class="text-xs text-muted">
+            <label v-else-if="!authEnabled" class="text-xs text-muted">
               毛利率（%）
               <input v-model.number="marginPercent" type="number" min="1" max="99" step="1" class="ml-1 w-24 border border-line px-2 py-1.5 text-sm text-ink" aria-label="毛利率百分比">
             </label>
@@ -403,6 +617,16 @@ function modeLabel() {
       <p v-if="!projects.length" class="border border-line bg-white px-4 py-6 text-sm text-muted">当前账号还没有可访问的项目，请先在项目工作台创建项目与楼层。</p>
 
       <p v-if="notice" class="mb-3 border border-line bg-white px-3 py-2 text-xs text-green">{{ notice }}</p>
+
+      <div v-if="blockedFloors.length" class="mb-3 border border-line bg-[#faf7f3] px-3 py-2 text-xs" data-testid="quote-confirmation-blockers">
+        <p class="font-semibold text-red-700">以下楼层的方案尚未确认或已失效，确认报价前需要先在项目清单页确认当前方案：</p>
+        <ul class="mt-1 space-y-1">
+          <li v-for="floor in blockedFloors" :key="floor.floorId" class="flex items-center gap-2">
+            <span class="text-ink">{{ floor.floorName }}（{{ floor.needsPreview ? '方案版本已变化或未绑定，请重新试算' : floor.stale ? '方案已失效，需重新确认' : '尚未确认方案' }}）</span>
+            <NuxtLink :to="{ path: '/proposal', query: { floorId: floor.floorId } }" class="font-semibold text-bronze-dark hover:underline">去项目清单确认</NuxtLink>
+          </li>
+        </ul>
+      </div>
       <section v-if="record" class="mb-3 border border-line bg-white px-4 py-3" aria-label="最近确认报价">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p class="text-xs text-muted">
@@ -419,7 +643,7 @@ function modeLabel() {
       </section>
 
       <p v-if="missingPriceLines" class="mb-3 border border-line bg-cream px-3 py-2 text-xs text-muted">
-        有 {{ missingPriceLines }} 行缺少出厂价或商品已不可用，已从商品金额中排除并在明细中标注，需到商品库补齐后再试算。
+        有 {{ missingPriceLines }} 行暂无可用价格或商品已不可用。请查看明细，补齐价格或重新选品后再试算。
       </p>
 
       <div class="flex-1 border border-line bg-white">
@@ -431,14 +655,14 @@ function modeLabel() {
                 <th class="px-4 py-2 font-medium">楼层 / 空间</th>
                 <th class="px-4 py-2 font-medium">规格</th>
                 <th class="px-4 py-2 text-right font-medium">数量</th>
-                <th class="px-4 py-2 text-right font-medium">出厂价</th>
+                <th v-if="!authEnabled" class="px-4 py-2 text-right font-medium">出厂价</th>
                 <th class="px-4 py-2 text-right font-medium">成交单价</th>
                 <th class="px-4 py-2 text-right font-medium">小计</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-if="loading && !rows.length"><td colspan="7" class="px-4 py-6 text-center text-xs text-muted">试算中…</td></tr>
-              <tr v-else-if="!rows.length"><td colspan="7" class="px-4 py-6 text-center text-xs text-muted">该项目还没有可报价的商品：请先在楼层画布中确认空间并选择商品。</td></tr>
+              <tr v-if="loading && !rows.length"><td :colspan="authEnabled ? 6 : 7" class="px-4 py-6 text-center text-xs text-muted">试算中…</td></tr>
+              <tr v-else-if="!rows.length"><td :colspan="authEnabled ? 6 : 7" class="px-4 py-6 text-center text-xs text-muted">该项目还没有可报价的商品：请先在楼层画布中确认空间并选择商品。</td></tr>
               <tr v-for="row in rows" :key="row.key" class="border-b border-line last:border-b-0">
                 <td class="px-4 py-2">
                   <div class="flex items-center gap-3">
@@ -471,14 +695,14 @@ function modeLabel() {
                   >
                   <span v-else class="tabular-nums">{{ row.qty }}</span>
                 </td>
-                <td class="px-4 py-2 text-right tabular-nums">{{ amount(row.line.factoryPrice) }}</td>
+                <td v-if="!authEnabled" class="px-4 py-2 text-right tabular-nums">{{ amount(row.line.factoryPrice, 2) }}</td>
                 <td class="px-4 py-2 text-right">
                   <input
                     v-if="overrides[row.key] && !row.line.issue"
                     v-model.number="overrides[row.key].unitPrice"
                     type="number"
                     min="0"
-                    step="0.01"
+                    :step="moneyStep"
                     class="w-24 border border-line px-2 py-1 text-right text-sm tabular-nums outline-bronze"
                     :aria-label="row.line.productName + ' 成交单价'"
                   >
@@ -502,13 +726,13 @@ function modeLabel() {
                     <button type="button" class="border border-line px-2 py-1 text-xs text-muted hover:text-red-700" :aria-label="`删除费用 ${index + 1}`" @click="removeFee(index)">删除</button>
                   </div>
                 </td>
-                <td colspan="2" class="px-4 py-2 text-right">
+                <td :colspan="authEnabled ? 1 : 2" class="px-4 py-2 text-right">
                   <input
                     v-model.number="fee.amount"
                     type="number"
                     min="0"
-                    step="0.01"
-                    placeholder="0.00"
+                    :step="moneyStep"
+                    :placeholder="moneyDigits === 1 ? '0.0' : '0.00'"
                     class="w-28 border border-line bg-white px-2 py-1 text-right text-sm tabular-nums outline-bronze"
                     :aria-label="`费用金额 ${index + 1}`"
                   >
@@ -516,7 +740,7 @@ function modeLabel() {
                 <td class="px-4 py-2 text-right tabular-nums">{{ amount(fee.amount) }}</td>
               </tr>
               <tr class="border-b border-line bg-[#faf7f3]">
-                <td colspan="7" class="px-4 py-2">
+                <td :colspan="authEnabled ? 6 : 7" class="px-4 py-2">
                   <button type="button" class="border border-line bg-white px-3 py-1.5 text-xs text-bronze-dark" @click="addFee">＋ 添加其他费用</button>
                 </td>
               </tr>
@@ -531,6 +755,8 @@ function modeLabel() {
             <span>商品小计 <span class="font-semibold text-ink tabular-nums">{{ amount(goodsTotal) }}</span></span>
             <span>费用合计 <span class="tabular-nums">{{ amount(feeTotal) }}</span></span>
             <span v-if="missingPriceLines" class="text-red-700">缺价 {{ missingPriceLines }} 行</span>
+            <span v-if="missingLocalPrices" class="text-red-700">本地商品参考价待补</span>
+            <span v-if="missingPublicPrices" class="text-red-700">公共商品销售价待补</span>
           </div>
           <div class="flex items-center gap-3">
             <div class="flex items-baseline gap-2">
@@ -540,19 +766,21 @@ function modeLabel() {
             <button
               type="button"
               class="bg-bronze px-4 py-2 text-sm text-white disabled:opacity-50"
-              :disabled="!rows.length || loading"
+              :disabled="!rows.length || loading || confirmationsLoading || blockedFloors.length > 0 || missingLocalPrices > 0 || missingPublicPrices"
               @click="openConfirmation"
             >确认报价</button>
           </div>
         </div>
       </div>
 
-      <p v-if="preview" class="mt-2 text-xs text-muted">试算时间：{{ preview.generatedAt }} · 口径 {{ preview.pricingMode }} = {{ preview.pricingValue }}（出厂价来自主项目本厂报价；未确认的手填调整仅本页有效，确认后随报价快照保存）</p>
+      <p v-if="preview" class="mt-2 text-xs text-muted">试算时间：{{ preview.generatedAt }} · 本地商品使用规格参考价，公共商品使用 RSDP 销售价。确认后保存当时的成交价。</p>
 
       <QuotationPreviewDialog
         v-if="draft"
         :project-name="draft.projectName"
         :pricing-label="draft.pricingLabel"
+        :show-cost="!authEnabled"
+        :money-digits="moneyDigits"
         :generated-at="draft.generatedAt"
         :rows="draft.rows"
         :fees="draft.fees"
@@ -562,9 +790,14 @@ function modeLabel() {
         :confirming="confirming"
         :downloading="downloading"
         :error="dialogError"
-        @confirm="confirmQuotation"
+        :confirmed-revision="confirmedRevision"
+        :confirmed-at="confirmedAt"
+        :checking-confirmed="matchChecking"
+        :proposal-error="proposalError"
+        @confirm="confirmQuotation()"
         @cancel="closeConfirmation"
-        @download="downloadQuotation"
+        @download-draft="downloadQuotation()"
+        @confirm-download="confirmAndDownloadQuotation"
       />
     </template>
   </div>
