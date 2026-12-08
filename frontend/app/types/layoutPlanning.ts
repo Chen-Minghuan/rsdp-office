@@ -127,6 +127,15 @@ export interface LayoutReferenceMark {
   confidence: 'high' | 'mid' | 'low' | 'manual'
 }
 
+/** Legend description sent with recognition; name and size anchor the visual match. */
+export interface LayoutReferenceLegendHint {
+  templateId: string
+  categoryId: string
+  name: string
+  widthMm: number
+  depthMm: number
+}
+
 export interface LayoutReference {
   analysisId: string
   revision: number

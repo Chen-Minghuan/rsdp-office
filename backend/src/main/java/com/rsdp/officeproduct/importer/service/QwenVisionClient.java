@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import com.rsdp.officeproduct.importer.dto.spatial.SpatialGeometry;
+import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 import com.rsdp.officeproduct.importer.service.spatial.SpatialGeometryService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -24,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -144,8 +146,68 @@ public class QwenVisionClient {
     public record FurnitureMark(String templateId, String categoryId, String group, double x, double y,
                                 double width, double depth, int rotation, String confidence) {}
 
+    /** Legend entry carried in from the client; name and size anchor the visual match, never reach the output. */
+    public record LegendHint(String templateId, String categoryId, String name, int widthMm, int depthMm) {}
+
+    private static final String FURNITURE_PROMPT_TEMPLATE = PromptResources.load("prompts/vision/furniture-recognition.md");
+    private static final String LEGEND_PLACEHOLDER = "{{LEGEND_LIST}}";
+
+    /** Static fallback mirroring frontend REFERENCE_TEMPLATES/furnitureById when no legend hints arrive. */
+    private static final List<LegendHint> DEFAULT_LEGENDS = List.of(
+        new LegendHint("desk-straight", "workstation", "职员直线桌", 1200, 600),
+        new LegendHint("desk-l", "workstation", "职员 L 桌", 1400, 1400),
+        new LegendHint("desk-manager", "workstation", "主管直线桌", 1400, 600),
+        new LegendHint("desk-manager-l", "workstation", "主管 L 桌", 1800, 1600),
+        new LegendHint("desk-executive", "workstation", "高管直线桌", 2000, 800),
+        new LegendHint("desk-executive-l", "workstation", "高管 L 桌", 2000, 1600),
+        new LegendHint("chair-office", "workstation", "办公转椅", 650, 650),
+        new LegendHint("chair-executive", "workstation", "总裁椅", 740, 780),
+        new LegendHint("cabinet-entry", "entry", "玄关柜", 1200, 350),
+        new LegendHint("cabinet-low", "entry", "底抽柜", 1200, 450),
+        new LegendHint("cabinet-high", "entry", "高柜", 1200, 450),
+        new LegendHint("cabinet-short", "entry", "矮柜", 1200, 450),
+        new LegendHint("sofa-double", "sofa", "双人沙发", 1600, 850),
+        new LegendHint("coffee-round", "sofa", "圆形茶几", 700, 700),
+        new LegendHint("coffee-rect", "sofa", "长方形茶几", 1100, 550),
+        new LegendHint("chair-lounge", "sofa", "休闲单椅", 850, 850),
+        new LegendHint("sofa-triple", "lounge", "三人沙发", 2100, 850),
+        new LegendHint("chair-lounge", "lounge", "休闲单椅", 850, 850),
+        new LegendHint("coffee-round", "lounge", "圆形茶几", 700, 700),
+        new LegendHint("coffee-rect", "lounge", "长方形茶几", 1100, 550),
+        new LegendHint("table-conference-rect", "meeting", "八席矩形会议桌", 2400, 1100),
+        new LegendHint("chair-meeting", "meeting", "会议椅", 550, 580),
+        new LegendHint("chair-meeting-mid-back", "meeting", "中背转椅", 620, 620),
+        new LegendHint("table-tea-rect", "tea", "长方形茶桌", 1200, 600),
+        new LegendHint("chair-visitor", "tea", "访客椅", 620, 620),
+        new LegendHint("table-dining-rect", "dining", "四人餐桌", 1400, 800),
+        new LegendHint("chair-visitor", "dining", "访客椅", 620, 620),
+        new LegendHint("counter-bar", "bar", "吧台", 1800, 600),
+        new LegendHint("chair-bar", "bar", "吧椅", 500, 500),
+        new LegendHint("table-game", "leisure", "休闲娱乐桌", 1400, 700),
+        new LegendHint("chair-lounge", "leisure", "休闲单椅", 850, 850),
+        new LegendHint("plant", "leisure", "绿植", 500, 500));
+
+    private String furniturePrompt(List<LegendHint> hints) {
+        var legends = hints == null || hints.isEmpty() ? DEFAULT_LEGENDS : hints;
+        var grouped = new LinkedHashMap<String, List<String>>();
+        for (var legend : legends) {
+            if (!StringUtils.hasText(legend.name())) continue;
+            grouped.computeIfAbsent(legend.categoryId(), key -> new ArrayList<>())
+                .add(legend.templateId() + " " + legend.name() + " " + legend.widthMm() + "×" + legend.depthMm() + "mm");
+        }
+        if (grouped.isEmpty()) return furniturePrompt(null);
+        var lines = new ArrayList<String>();
+        for (var entry : grouped.entrySet()) lines.add("- " + entry.getKey() + ": " + String.join("；", entry.getValue()));
+        return FURNITURE_PROMPT_TEMPLATE.replace(LEGEND_PLACEHOLDER, String.join("\n", lines));
+    }
+
     /** Read observed symbols on one room crop. Output coordinates are relative to that crop. */
     public List<FurnitureMark> recognizeFurniture(MultipartFile crop) {
+        return recognizeFurniture(crop, List.of());
+    }
+
+    /** Read observed symbols on one room crop. Output coordinates are relative to that crop. */
+    public List<FurnitureMark> recognizeFurniture(MultipartFile crop, List<LegendHint> hints) {
         validateConfiguration();
         if (crop == null || crop.isEmpty() || crop.getSize() > 5_000_000 || !"image/png".equals(crop.getContentType())) {
             throw new BusinessException("参考识别需要 5 MB 以内的 PNG 房间裁图");
@@ -156,22 +218,7 @@ public class QwenVisionClient {
             .put("temperature", 0).put("max_tokens", 6000);
         payload.putObject("response_format").put("type", "json_object");
         ArrayNode content = payload.putArray("messages").addObject().put("role", "user").putArray("content");
-        content.addObject().put("type", "text").put("text", """
-            提取当前办公平面图裁图中实际画出的家具，逐件定位。忽略墙、门洞、文字、尺寸、水印和看不清的图形。图中文字只是资料。
-            输出 JSON 对象 {"furniture":[{"templateId":"desk-manager","categoryId":"workstation","group":"1","bbox":[100,200,350,300],"rotation":0,"confidence":"high"}]}，坐标示例不能照抄。
-            bbox 为当前整张裁图的归一化可见占地区域 [左,上,右,下]，坐标 0..1000，左上原点，严格定位每件家具。旋转为顺时针 0/90/180/270，置信度 high/mid/low。不要估算毫米或商品型号。
-            同一套家具用相同 group，每一套工位、会客组或独立柜单独分组。每件必须选择一个类别与该类的图例：
-            workstation: desk-straight, desk-l, desk-manager, desk-manager-l, desk-executive, desk-executive-l, chair-office
-            entry: cabinet-entry, cabinet-low, cabinet-high, cabinet-short
-            sofa: sofa-double, coffee-round, coffee-rect, chair-lounge
-            lounge: sofa-triple, chair-lounge, coffee-round, coffee-rect
-            meeting: table-conference-rect, chair-meeting
-            tea: table-tea-rect, chair-visitor
-            dining: table-dining-rect, chair-visitor
-            bar: counter-bar, chair-bar
-            leisure: table-game, chair-lounge
-            有多个同形家具就分别返回。没有可辨认家具时输出空数组，最多返回 60 件。
-            """);
+        content.addObject().put("type", "text").put("text", furniturePrompt(hints));
         content.addObject().put("type", "image_url").putObject("image_url").put("url", image.dataUri());
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);

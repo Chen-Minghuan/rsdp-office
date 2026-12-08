@@ -23,6 +23,7 @@ import java.util.Base64;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
@@ -66,6 +67,17 @@ class QwenVisionClientTest {
         assertEquals(90, marks.get(0).rotation());
         assertEquals("low", marks.get(1).confidence());
         assertEquals(0, marks.get(1).rotation());
+        server.verify();
+    }
+
+    @Test
+    void referenceFurniturePromptEmbedsLegendHints() throws Exception {
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andExpect(content().string(containsString("定制演示桌 999×888mm")))
+            .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
+        var marks = client.recognizeFurniture(image(), List.of(
+            new QwenVisionClient.LegendHint("desk-straight", "workstation", "定制演示桌", 999, 888)));
+        assertEquals(0, marks.size());
         server.verify();
     }
 

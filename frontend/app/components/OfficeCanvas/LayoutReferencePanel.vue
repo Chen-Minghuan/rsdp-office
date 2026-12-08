@@ -5,7 +5,7 @@ import type { LayoutReference, LayoutReferenceEditing } from '~/types/layoutPlan
 import { canvasDrawingRect, canvasZoneBounds } from '~/utils/officeCanvasView'
 import { furnitureById } from '~/utils/manualFurniture'
 import { uid } from '~/utils/helpers'
-import { deleteReferenceSelection, rotateReferenceSelection, MIXED_CATEGORY_IDS, MIXED_LAYOUT_CATEGORIES, REFERENCE_TEMPLATES } from '~/utils/mixedLayout'
+import { deleteReferenceSelection, rotateReferenceSelection, MIXED_CATEGORY_IDS, MIXED_LAYOUT_CATEGORIES, REFERENCE_TEMPLATES, referenceLegendHints } from '~/utils/mixedLayout'
 import { furnitureLayoutSignature, mergeRecognizedMarks } from '~/utils/layoutReference'
 import type { LayoutReferenceTask } from '~/stores/layoutReference'
 
@@ -187,6 +187,7 @@ async function recognize() {
     editing: editing.value,
     layoutSignature: furnitureLayoutSignature(officeStore.furnitureForZone(props.zone.id)),
     isValid: mark => options(mark.categoryId).includes(mark.templateId),
+    hints: referenceLegendHints(),
   })
 }
 

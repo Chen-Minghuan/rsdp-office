@@ -1,5 +1,5 @@
 import type { FurnitureObject, ZoneObject } from '~/types/office'
-import type { LayoutCandidate, LayoutObjective, LayoutProposal, LayoutReference, LayoutReferenceEditing, LayoutReferenceMark, LayoutScoreMode } from '~/types/layoutPlanning'
+import type { LayoutCandidate, LayoutObjective, LayoutProposal, LayoutReference, LayoutReferenceEditing, LayoutReferenceLegendHint, LayoutReferenceMark, LayoutScoreMode } from '~/types/layoutPlanning'
 import type { OfficeLayoutSpacing } from './officeAutoLayout'
 import { furnitureById } from './manualFurniture'
 import { canvasZoneBounds } from './officeCanvasView'
@@ -444,6 +444,18 @@ export const REFERENCE_TEMPLATES: Record<string, string[]> = {
   dining: ['table-dining-rect', 'chair-visitor'],
   bar: ['counter-bar', 'chair-bar'],
   leisure: ['table-game', 'chair-lounge', 'plant'],
+}
+
+/** 识别提示词的图例描述：名称与参考尺寸作为语义锚点，与 REFERENCE_TEMPLATES 的可识别范围一致。 */
+export function referenceLegendHints(): LayoutReferenceLegendHint[] {
+  const hints: LayoutReferenceLegendHint[] = []
+  for (const [categoryId, templateIds] of Object.entries(REFERENCE_TEMPLATES)) {
+    for (const templateId of templateIds) {
+      const item = furnitureById.get(templateId)
+      if (item) hints.push({ templateId, categoryId, name: item.name, widthMm: item.widthMm, depthMm: item.depthMm })
+    }
+  }
+  return hints
 }
 
 export function deleteReferenceSelection(state: LayoutReferenceEditing) {
