@@ -119,36 +119,35 @@ function apiUrl(path: string) {
   return `${API_BASE}${path}`
 }
 
-let sessionCheck: Promise<void> | null = null
-
-function reconcileUnauthorized(requestUserId: string | undefined): Promise<void> {
+async function reconcileUnauthorized(requestUserId: string | undefined, requestGeneration: number): Promise<void> {
   if (!import.meta.client || !authEnabled || window.location.pathname === '/login') return Promise.resolve()
-  if (sessionCheck) return sessionCheck
-
-  sessionCheck = (async () => {
-    const auth = useAuth()
-    try {
-      const response = await $fetch<ApiResponse<AuthUser>>(`${API_BASE}/api/auth/me`, {
-        credentials: 'include', retry: 0,
-      })
-      if (response.code === 200 && response.data) {
-        auth.user.value = response.data
-        if (response.data.userId !== requestUserId) window.location.reload()
-        return
-      }
-      if (response.code !== 401) return
-    } catch (failure: any) {
-      if (failure?.statusCode !== 401 && failure?.status !== 401 && failure?.data?.code !== 401) return
+  const auth = useAuth()
+  if (auth.sessionGeneration.value !== requestGeneration) return
+  try {
+    const response = await $fetch<ApiResponse<AuthUser>>(`${API_BASE}/api/auth/me`, {
+      credentials: 'include', retry: 0,
+    })
+    if (auth.sessionGeneration.value !== requestGeneration) return
+    if (response.code === 200 && response.data) {
+      auth.updateSession(response.data)
+      if (response.data.userId !== requestUserId) window.location.reload()
+      return
     }
-    auth.user.value = null
-    const redirect = window.location.pathname + window.location.search + window.location.hash
-    window.location.replace(`/login?reason=session-expired&redirect=${encodeURIComponent(redirect)}`)
-  })().finally(() => { sessionCheck = null })
-  return sessionCheck
+    if (response.code !== 401) return
+  } catch (failure: any) {
+    if (auth.sessionGeneration.value !== requestGeneration) return
+    if (failure?.statusCode !== 401 && failure?.status !== 401 && failure?.data?.code !== 401) return
+  }
+  if (auth.sessionGeneration.value !== requestGeneration) return
+  auth.updateSession(null)
+  const redirect = window.location.pathname + window.location.search + window.location.hash
+  window.location.replace(`/login?reason=session-expired&redirect=${encodeURIComponent(redirect)}`)
 }
 
 async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number): Promise<T> {
-  const requestUserId = import.meta.client ? useAuth().user.value?.userId : undefined
+  const auth = import.meta.client ? useAuth() : null
+  const requestUserId = auth?.user.value?.userId
+  const requestGeneration = auth?.sessionGeneration.value ?? 0
   const res = await $fetch<ApiResponse<T>>(apiUrl(path), {
     method: method as any,
     body: body as any,
@@ -158,7 +157,7 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
     headers: body instanceof FormData ? headers : { 'Content-Type': 'application/json', ...headers },
   }).catch(async (failure) => {
     if (failure?.statusCode === 401 || failure?.status === 401 || failure?.data?.code === 401) {
-      await reconcileUnauthorized(requestUserId)
+      await reconcileUnauthorized(requestUserId, requestGeneration)
     }
     if (failure?.cause?.name === 'TimeoutError' || failure?.name === 'TimeoutError') {
       throw new Error('服务响应超时，请重试')
@@ -166,7 +165,7 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
     throw failure
   })
   if (res.code !== 200) {
-    if (res.code === 401) await reconcileUnauthorized(requestUserId)
+    if (res.code === 401) await reconcileUnauthorized(requestUserId, requestGeneration)
     throw Object.assign(new Error(res.message || '请求失败'), { code: res.code })
   }
   return res.data

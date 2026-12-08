@@ -4,7 +4,11 @@ import { chromium } from 'playwright'
 const baseUrl = process.env.BASE_URL || 'http://localhost:3001'
 let localSearchExpired = false
 let browseUnauthorizedOnce = false
+let delayUnauthorizedOnce = false
+let releaseLateUnauthorized
+let markLateUnauthorizedStarted
 let activeUserId = 'MOCK-USER'
+let authMeRequests = 0
 const localSearchProduct = { id: 'LOCAL-MOCK-CHAIR', revision: 1, name: '本地蓝色访客椅', categoryCode: 'CHR', factoryModel: 'LOCAL-01' }
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
 const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
@@ -125,13 +129,14 @@ function filterBase(params) {
   ))
 }
 
-await context.route('**/api/auth/me', route => route.fulfill({ json: activeUserId
+await context.route('**/api/auth/me', route => { authMeRequests++; return route.fulfill({ json: activeUserId
   ? { code: 200, data: { userId: activeUserId, username: 'test', displayName: activeUserId === 'MOCK-USER-B' ? '账号B' : '测试用户', role: 'USER' } }
-  : { code: 401, message: '登录会话已失效', data: null } }))
+  : { code: 401, message: '登录会话已失效', data: null } }) })
 await context.route('**/api/v1/**', async route => {
   const request = route.request()
   const url = new URL(request.url())
   const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: status === 200 ? '成功' : '服务暂不可用', data }) })
+  if (url.pathname === '/api/v1/office/local-products/imports') return respond({ records: [], hasMore: false, canWrite: false })
   if (url.pathname === `/api/v1/office/local-products/${localSearchProduct.id}`) {
     return respond({ product: localSearchProduct, variants: [], images: [], canWrite: false })
   }
@@ -164,6 +169,12 @@ await context.route('**/api/v1/**', async route => {
   }
   if (url.pathname === '/api/v1/products/browse/suggestions') return respond([])
   if (url.pathname === '/api/v1/products/browse' && request.method() === 'GET') {
+    if (delayUnauthorizedOnce) {
+      delayUnauthorizedOnce = false
+      markLateUnauthorizedStarted()
+      await new Promise(resolve => { releaseLateUnauthorized = resolve })
+      return respond(null, 401)
+    }
     if (browseUnauthorizedOnce) { browseUnauthorizedOnce = false; return respond(null, 401) }
     const params = {
       page: Number(url.searchParams.get('page') || 1),
@@ -527,6 +538,27 @@ try {
 
   assert.deepEqual(pageErrors, [], `页面脚本错误: ${pageErrors.join('; ')}`)
   await page.setViewportSize({ width: 1600, height: 1000 })
+  const lateRequestStarted = new Promise(resolve => { markLateUnauthorizedStarted = resolve })
+  delayUnauthorizedOnce = true
+  await page.getByRole('button', { name: '刷新商品列表' }).click()
+  await lateRequestStarted
+  activeUserId = 'MOCK-USER-B'
+  await page.getByRole('link', { name: '导入记录', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/products/import-records')
+  await page.getByText('账号B', { exact: true }).waitFor()
+  const authChecksBeforeLateResponse = authMeRequests
+  await page.evaluate(() => { window.__accountBPageReady = true })
+  const lateResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/products/browse' && response.status() === 401)
+  releaseLateUnauthorized()
+  await lateResponse
+  await page.waitForTimeout(200)
+  assert.equal(authMeRequests, authChecksBeforeLateResponse, 'A 的迟到 401 不得重新检查 B 的会话')
+  assert.equal(await page.evaluate(() => window.__accountBPageReady), true, 'A 的迟到 401 不得刷新 B 页面')
+  assert.equal(new URL(page.url()).pathname, '/products/import-records')
+  assert.deepEqual(pageErrors, [], `迟到 401 后页面脚本错误: ${pageErrors.join('; ')}`)
+
+  activeUserId = 'MOCK-USER'
+  await page.goto(`${baseUrl}/products`)
   activeUserId = 'MOCK-USER-B'
   browseUnauthorizedOnce = true
   await page.getByRole('button', { name: '刷新商品列表' }).click()
