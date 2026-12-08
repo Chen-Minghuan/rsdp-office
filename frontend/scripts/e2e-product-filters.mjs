@@ -3,6 +3,7 @@ import { chromium } from 'playwright'
 
 const baseUrl = process.env.BASE_URL || 'http://localhost:3001'
 let localSearchExpired = false
+let browseSessionExpired = false
 const localSearchProduct = { id: 'LOCAL-MOCK-CHAIR', revision: 1, name: '本地蓝色访客椅', categoryCode: 'CHR', factoryModel: 'LOCAL-01' }
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
 const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
@@ -160,6 +161,7 @@ await context.route('**/api/v1/**', async route => {
   }
   if (url.pathname === '/api/v1/products/browse/suggestions') return respond([])
   if (url.pathname === '/api/v1/products/browse' && request.method() === 'GET') {
+    if (browseSessionExpired) return respond(null, 401)
     const params = {
       page: Number(url.searchParams.get('page') || 1),
       size: Number(url.searchParams.get('size') || 20),
@@ -419,6 +421,10 @@ try {
   // 清空条件恢复全部
   await page.getByRole('button', { name: '清空条件', exact: true }).click()
   await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
+  assert.equal(pageRequests.at(-1).search, '')
+  assert.deepEqual(pageRequests.at(-1).levels, [])
+  assert.deepEqual(pageRequests.at(-1).productTypes, [])
+  assert.equal(await chips.count(), 0)
 
   // 过期响应不覆盖新条件
   delayNextPageMs = 900
@@ -516,6 +522,11 @@ try {
   await closeDialog()
 
   assert.deepEqual(pageErrors, [], `页面脚本错误: ${pageErrors.join('; ')}`)
+  await page.goto(`${baseUrl}/products/P-90`)
+  browseSessionExpired = true
+  await page.goBack()
+  await page.waitForURL(url => url.pathname === '/login' && url.searchParams.get('redirect') === '/products')
+  await page.getByText('登录已失效，请重新登录。', { exact: true }).waitFor()
   console.log('e2e-product-filters: all assertions passed')
 } catch (error) {
   await page.screenshot({ path: 'C:/Users/34717/AppData/Local/Temp/merge-debug.png' }).catch(() => {})

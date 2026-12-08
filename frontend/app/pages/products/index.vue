@@ -91,6 +91,7 @@ interface CatalogListCache {
 const listCache = useState<Record<string, CatalogListCache | null>>('office-catalog-list-cache', () => ({}))
 const selectionCache = useState<Record<string, CatalogListCache | null>>('office-catalog-selection-cache', () => ({}))
 let restoringCatalog = false
+let resettingCatalogFilters = false
 
 function activeCache() {
   return selectionActive.value ? selectionCache.value : listCache.value
@@ -468,6 +469,7 @@ watch([effectiveKeyword, searchId, category, color, pageSize], () => {
   pageInput.value = 1
 }, { flush: 'sync' })
 watch([activeCacheKey, currentSelectionQuery, effectiveKeyword, searchId, category, color, pageSize, currentPage, catalogStatusReady, localOnly], () => {
+  if (resettingCatalogFilters) return
   void loadProducts()
   void loadFacets()
 })
@@ -725,17 +727,26 @@ async function toggleWorkspaceSharedCatalog() {
   }
 }
 
-function resetFilters() {
-  const queryChanged = !!searchId.value || submittedSearch.value !== '' || category.value !== '' || color.value !== ''
-  clearSmartSearch()
-  description.value = ''
-  search.value = ''
-  submittedSearch.value = ''
-  category.value = ''
-  color.value = ''
-  pendingFilters = emptyProductFilters()
-  if (selectionActive.value) void setSelectionFilters('', '')
-  if (!queryChanged) void changeFilters(emptyProductFilters())
+async function resetFilters() {
+  resettingCatalogFilters = true
+  listRequest++
+  try {
+    clearSmartSearch()
+    description.value = ''
+    search.value = ''
+    submittedSearch.value = ''
+    category.value = ''
+    color.value = ''
+    currentPage.value = 1
+    pageInput.value = 1
+    pendingFilters = emptyProductFilters()
+    if (selectionActive.value) await setSelectionFilters('', '')
+    await nextTick()
+  } finally {
+    resettingCatalogFilters = false
+  }
+  await loadProducts()
+  void loadFacets()
 }
 
 function goToPage(value = pageInput.value) {

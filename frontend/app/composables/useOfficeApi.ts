@@ -119,6 +119,12 @@ function apiUrl(path: string) {
 }
 
 async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number): Promise<T> {
+  const sessionExpired = () => {
+    if (!import.meta.client || !authEnabled || window.location.pathname === '/login') return
+    useAuth().user.value = null
+    const redirect = window.location.pathname + window.location.search + window.location.hash
+    window.location.replace(`/login?reason=session-expired&redirect=${encodeURIComponent(redirect)}`)
+  }
   const res = await $fetch<ApiResponse<T>>(apiUrl(path), {
     method: method as any,
     body: body as any,
@@ -127,12 +133,14 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
     retry: timeout === undefined ? undefined : 0,
     headers: body instanceof FormData ? headers : { 'Content-Type': 'application/json', ...headers },
   }).catch((failure) => {
+    if (failure?.statusCode === 401 || failure?.status === 401 || failure?.data?.code === 401) sessionExpired()
     if (failure?.cause?.name === 'TimeoutError' || failure?.name === 'TimeoutError') {
       throw new Error('服务响应超时，请重试')
     }
     throw failure
   })
   if (res.code !== 200) {
+    if (res.code === 401) sessionExpired()
     throw Object.assign(new Error(res.message || '请求失败'), { code: res.code })
   }
   return res.data
