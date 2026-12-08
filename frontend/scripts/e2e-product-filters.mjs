@@ -3,7 +3,8 @@ import { chromium } from 'playwright'
 
 const baseUrl = process.env.BASE_URL || 'http://localhost:3001'
 let localSearchExpired = false
-let browseSessionExpired = false
+let browseUnauthorizedOnce = false
+let activeUserId = 'MOCK-USER'
 const localSearchProduct = { id: 'LOCAL-MOCK-CHAIR', revision: 1, name: '本地蓝色访客椅', categoryCode: 'CHR', factoryModel: 'LOCAL-01' }
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
 const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
@@ -124,7 +125,9 @@ function filterBase(params) {
   ))
 }
 
-await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
+await context.route('**/api/auth/me', route => route.fulfill({ json: activeUserId
+  ? { code: 200, data: { userId: activeUserId, username: 'test', displayName: activeUserId === 'MOCK-USER-B' ? '账号B' : '测试用户', role: 'USER' } }
+  : { code: 401, message: '登录会话已失效', data: null } }))
 await context.route('**/api/v1/**', async route => {
   const request = route.request()
   const url = new URL(request.url())
@@ -161,7 +164,7 @@ await context.route('**/api/v1/**', async route => {
   }
   if (url.pathname === '/api/v1/products/browse/suggestions') return respond([])
   if (url.pathname === '/api/v1/products/browse' && request.method() === 'GET') {
-    if (browseSessionExpired) return respond(null, 401)
+    if (browseUnauthorizedOnce) { browseUnauthorizedOnce = false; return respond(null, 401) }
     const params = {
       page: Number(url.searchParams.get('page') || 1),
       size: Number(url.searchParams.get('size') || 20),
@@ -180,6 +183,7 @@ await context.route('**/api/v1/**', async route => {
     }
     pageRequests.push(params)
     if (failNextPage) return respond(null, 500)
+    if (activeUserId === 'MOCK-USER-B') return respond({ rows: [], total: 0, catalogTotal: 0, localTotal: 0, canManageLocal: false, sharedUnavailable: false })
     if (delayNextPageMs) { const delay = delayNextPageMs; delayNextPageMs = 0; await new Promise(resolve => setTimeout(resolve, delay)) }
     if (params.searchId === localSearchId && localSearchExpired) {
       return route.fulfill({ json: { code: 410, message: '本地商品搜款已失效，请重新提交描述或参考图', data: null } })
@@ -522,9 +526,18 @@ try {
   await closeDialog()
 
   assert.deepEqual(pageErrors, [], `页面脚本错误: ${pageErrors.join('; ')}`)
-  await page.goto(`${baseUrl}/products/P-90`)
-  browseSessionExpired = true
-  await page.goBack()
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  activeUserId = 'MOCK-USER-B'
+  browseUnauthorizedOnce = true
+  await page.getByRole('button', { name: '刷新商品列表' }).click()
+  await page.getByText('账号B', { exact: true }).waitFor()
+  await page.getByText('商品库还是空的', { exact: true }).waitFor()
+  assert.equal(await page.locator('[data-testid^="product-card-"]').count(), 0)
+  assert.equal(new URL(page.url()).pathname, '/products')
+
+  activeUserId = null
+  browseUnauthorizedOnce = true
+  await page.getByRole('button', { name: '刷新商品列表' }).click()
   await page.waitForURL(url => url.pathname === '/login' && url.searchParams.get('redirect') === '/products')
   await page.getByText('登录已失效，请重新登录。', { exact: true }).waitFor()
   console.log('e2e-product-filters: all assertions passed')

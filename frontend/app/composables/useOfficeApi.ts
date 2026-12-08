@@ -1,4 +1,5 @@
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
+import type { AuthUser } from '~/composables/useAuth'
 import type { LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
@@ -118,13 +119,36 @@ function apiUrl(path: string) {
   return `${API_BASE}${path}`
 }
 
-async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number): Promise<T> {
-  const sessionExpired = () => {
-    if (!import.meta.client || !authEnabled || window.location.pathname === '/login') return
-    useAuth().user.value = null
+let sessionCheck: Promise<void> | null = null
+
+function reconcileUnauthorized(requestUserId: string | undefined): Promise<void> {
+  if (!import.meta.client || !authEnabled || window.location.pathname === '/login') return Promise.resolve()
+  if (sessionCheck) return sessionCheck
+
+  sessionCheck = (async () => {
+    const auth = useAuth()
+    try {
+      const response = await $fetch<ApiResponse<AuthUser>>(`${API_BASE}/api/auth/me`, {
+        credentials: 'include', retry: 0,
+      })
+      if (response.code === 200 && response.data) {
+        auth.user.value = response.data
+        if (response.data.userId !== requestUserId) window.location.reload()
+        return
+      }
+      if (response.code !== 401) return
+    } catch (failure: any) {
+      if (failure?.statusCode !== 401 && failure?.status !== 401 && failure?.data?.code !== 401) return
+    }
+    auth.user.value = null
     const redirect = window.location.pathname + window.location.search + window.location.hash
     window.location.replace(`/login?reason=session-expired&redirect=${encodeURIComponent(redirect)}`)
-  }
+  })().finally(() => { sessionCheck = null })
+  return sessionCheck
+}
+
+async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number): Promise<T> {
+  const requestUserId = import.meta.client ? useAuth().user.value?.userId : undefined
   const res = await $fetch<ApiResponse<T>>(apiUrl(path), {
     method: method as any,
     body: body as any,
@@ -132,15 +156,17 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
     timeout,
     retry: timeout === undefined ? undefined : 0,
     headers: body instanceof FormData ? headers : { 'Content-Type': 'application/json', ...headers },
-  }).catch((failure) => {
-    if (failure?.statusCode === 401 || failure?.status === 401 || failure?.data?.code === 401) sessionExpired()
+  }).catch(async (failure) => {
+    if (failure?.statusCode === 401 || failure?.status === 401 || failure?.data?.code === 401) {
+      await reconcileUnauthorized(requestUserId)
+    }
     if (failure?.cause?.name === 'TimeoutError' || failure?.name === 'TimeoutError') {
       throw new Error('服务响应超时，请重试')
     }
     throw failure
   })
   if (res.code !== 200) {
-    if (res.code === 401) sessionExpired()
+    if (res.code === 401) await reconcileUnauthorized(requestUserId)
     throw Object.assign(new Error(res.message || '请求失败'), { code: res.code })
   }
   return res.data
