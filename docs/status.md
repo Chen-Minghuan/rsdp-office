@@ -1,4 +1,4 @@
-2026-12-08 [CAT-024 经销商共用商品库](tasks/CAT-024-shared-dealer-catalog.md) 按用户确认，所有经销商工作区直接共用商品、规格、图片及参考价，维护按录入权和原来源版本核验；项目和工厂工作区边界保留。Java 全量 723 项、0 失败、7 项旧存储数据库环境门控跳过，68 项 PostgreSQL 用例已实跑；前端构建、工作流/冒烟模拟 UI 通过。[PR #85](https://github.com/Chen-Minghuan/rsdp-office/pull/85) 与测试站发布核验进行中，未复制商品或修改原项目。
+2026-12-08 [CAT-024 经销商共用商品库](tasks/CAT-024-shared-dealer-catalog.md) 已发布测试站 `363be5110a51`，Jenkins #32 SUCCESS。三组 12 个账号共用原 23 件商品（22 上架、1 下架），跨账号新增、修改参考价、上下架、版本及维护权限校验通过；项目仍按组隔离。原商品/规格/图片、项目和账号数据摘要保持一致。Java 本机全量 723 项、0 失败、7 项旧存储环境门控跳过，69 项 PostgreSQL 用例实跑；前端构建、工作流/冒烟模拟 UI 和真实浏览器通过。正式环境未发布，[PR #85](https://github.com/Chen-Minghuan/rsdp-office/pull/85) 待合并；本地测试使用最新 test 分支并重启。
 
 2026-12-08 [SYNC-002 main/test 差异补齐](tasks/SYNC-002-main-test-backfill.md) 整合 test 中的路由名称兼容、静态前端地址构建参数及测试部署文件和记录。前端构建、工作流/冒烟/楼层/产品选型模拟 UI、Compose 渲染通过。按用户要求统一远程 main/test 并快进本地 main，保留本地未提交改动；分支交付结果与验证边界见任务记录。本次未执行服务器部署或真实业务验收。
 
