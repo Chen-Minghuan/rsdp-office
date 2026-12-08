@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 
 const baseUrl = process.env.BASE_URL || 'http://localhost:3001'
+let localSearchExpired = false
+const localSearchProduct = { id: 'LOCAL-MOCK-CHAIR', revision: 1, name: '本地蓝色访客椅', categoryCode: 'CHR', factoryModel: 'LOCAL-01' }
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
 const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
 const page = await context.newPage()
@@ -126,6 +128,9 @@ await context.route('**/api/v1/**', async route => {
   const request = route.request()
   const url = new URL(request.url())
   const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: status === 200 ? '成功' : '服务暂不可用', data }) })
+  if (url.pathname === `/api/v1/office/local-products/${localSearchProduct.id}`) {
+    return respond({ product: localSearchProduct, variants: [], images: [], canWrite: false })
+  }
   if (url.pathname === '/api/v1/products/capabilities') return respond({ managed: false })
   if (url.pathname === '/api/v1/office/workspace/shared-catalog') {
     if (request.method() !== 'GET') sharedEnabled = request.postDataJSON().enabled
@@ -174,8 +179,11 @@ await context.route('**/api/v1/**', async route => {
     pageRequests.push(params)
     if (failNextPage) return respond(null, 500)
     if (delayNextPageMs) { const delay = delayNextPageMs; delayNextPageMs = 0; await new Promise(resolve => setTimeout(resolve, delay)) }
+    if (params.searchId === localSearchId && localSearchExpired) {
+      return route.fulfill({ json: { code: 410, message: '本地商品搜款已失效，请重新提交描述或参考图', data: null } })
+    }
     if (params.searchId === localSearchId) return respond({
-      rows: [{ local: { id: 'LOCAL-MOCK-CHAIR', revision: 1, name: '本地蓝色访客椅', categoryCode: 'CHR', factoryModel: 'LOCAL-01' }, shared: null }],
+      rows: [{ local: localSearchProduct, shared: null }],
       total: 1, catalogTotal: 1, localTotal: 1, canManageLocal: false, sharedUnavailable: false,
     })
     const matching = (sharedEnabled ? filterBase(params) : []).filter(product => (
@@ -486,6 +494,14 @@ try {
   assert.match(await cards.first().innerText(), /本地蓝色访客椅/)
   assert.equal(pageRequests.at(-1).searchId, localSearchId)
   assert.match(smartRequests.at(-1).body, /name="scope"\r\n\r\nlocal/)
+  await cards.first().getByRole('link').click()
+  await page.waitForURL(/\/products\/local\/LOCAL-MOCK-CHAIR/)
+  localSearchExpired = true
+  await page.goBack()
+  await page.getByText('智能搜款已过期，请重新提交描述或参考图。', { exact: true }).waitFor()
+  await page.waitForFunction(() => !document.body.innerText.includes('本地蓝色访客椅'))
+  assert.equal(pageRequests.at(-1).searchId, '')
+  assert.equal(await page.getByRole('button', { name: '退出智能搜款' }).count(), 0)
   await page.getByRole('switch', { name: '公共库' }).click()
   await page.getByRole('button', { name: '参考图搜款' }).waitFor()
 

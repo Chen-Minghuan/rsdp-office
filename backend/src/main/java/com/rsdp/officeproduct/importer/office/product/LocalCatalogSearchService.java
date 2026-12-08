@@ -52,7 +52,7 @@ public class LocalCatalogSearchService {
             query = queries.get(searchId);
         }
         if (query == null || !query.principal().equals(principal) || !query.expiresAt().isAfter(Instant.now())) {
-            throw new BusinessException("本地商品搜款已失效，请重新提交描述或参考图");
+            throw new BusinessException(410, "本地商品搜款已失效，请重新提交描述或参考图");
         }
         if (!eligible) return List.of();
         if (query.vector() == null) return catalog.rows(principal.scope(), query.text(), category, color, 0, 60);

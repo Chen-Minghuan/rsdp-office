@@ -68,6 +68,7 @@ const pageSize = ref(20)
 const pageInput = ref(1)
 const pageSizeOptions = [10, 20, 50, 100]
 interface CatalogListCache {
+  selectionQuery: string
   search: string
   submittedSearch: string
   category: string
@@ -100,11 +101,14 @@ function activeCacheKey() {
   return [storageScope.value, selectionFloorId.value, selectionZoneId.value, selectionTargetIds.value.join(',')].join('\u0000')
 }
 
-function saveCatalogCache() {
-  const cache = activeCache()
-  const key = activeCacheKey()
+function currentSelectionQuery() {
+  return selectionActive.value ? JSON.stringify([selectionCategory.value, selectionSearch.value]) : ''
+}
+
+function saveCatalogCache(cache: ReturnType<typeof activeCache>, key: string, selectionQuery: string) {
   cache[key] = {
     ...cache[key],
+    selectionQuery,
     search: search.value,
     submittedSearch: submittedSearch.value,
     category: category.value,
@@ -128,7 +132,7 @@ function saveCatalogCache() {
 
 function restoreCatalogCache() {
   const cached = activeCache()[activeCacheKey()]
-  if (!cached) return
+  if (!cached || cached.selectionQuery !== currentSelectionQuery()) return false
   restoringCatalog = true
   search.value = cached.search
   submittedSearch.value = cached.submittedSearch
@@ -156,6 +160,7 @@ function restoreCatalogCache() {
   // 恢复时保留上次的“公共库不可用”提示，不能把错误态显示成空结果。
   listError.value = cached.sharedUnavailable && !cached.localTotal ? '公共库暂时无法加载' : null
   nextTick(() => { restoringCatalog = false })
+  return true
 }
 const removingFavoriteProduct = ref<ImportedProduct | null>(null)
 const removingFavorite = ref(false)
@@ -268,6 +273,18 @@ watch([categories, selectionSlotKey, selectionActive], () => {
   applySelectionFilters()
   if (catalogFacets.value) appliedSelectionSlot = selectionSlotKey.value
 }, { immediate: true })
+
+watch([selectionCategory, selectionSearch], ([requested, keyword], [previousCategory, previousKeyword]) => {
+  if (!selectionActive.value || restoringCatalog) return
+  if (requested !== previousCategory) {
+    const slot = selectionActiveSlot.value
+    applySelectionFilters(requested, slot?.category === requested ? slot.label : requested, false)
+  }
+  if (keyword !== previousKeyword && keyword !== submittedSearch.value) {
+    search.value = keyword
+    submittedSearch.value = keyword
+  }
+})
 
 function syncCategoryFilter() {
   if (!selectionActive.value) return
@@ -450,7 +467,7 @@ watch([effectiveKeyword, searchId, category, color, pageSize], () => {
   currentPage.value = 1
   pageInput.value = 1
 }, { flush: 'sync' })
-watch([effectiveKeyword, searchId, category, color, pageSize, currentPage, catalogStatusReady, localOnly], () => {
+watch([activeCacheKey, currentSelectionQuery, effectiveKeyword, searchId, category, color, pageSize, currentPage, catalogStatusReady, localOnly], () => {
   void loadProducts()
   void loadFacets()
 })
@@ -476,7 +493,20 @@ async function loadProducts(options: { silent?: boolean } = {}) {
   const silent = options.silent === true
   if (silent && isLoading.value) return
   const request = ++listRequest
+  const cache = activeCache()
+  const cacheKey = activeCacheKey()
+  const selectionQuery = currentSelectionQuery()
+  const local = localOnly.value
   const filters = pendingFilters ?? appliedFilters.value
+  const query = {
+    page: currentPage.value, size: pageSize.value, search: effectiveKeyword.value, searchId: searchId.value,
+    category: category.value, color: color.value, filters,
+  }
+  const isCurrent = () => request === listRequest
+    && cacheKey === activeCacheKey() && selectionQuery === currentSelectionQuery() && local === localOnly.value
+    && query.page === currentPage.value && query.size === pageSize.value
+    && query.search === effectiveKeyword.value && query.searchId === searchId.value
+    && query.category === category.value && query.color === color.value
   const isCandidate = pendingFilters !== null
   pendingFilters = null
   if (!silent) {
@@ -484,11 +514,8 @@ async function loadProducts(options: { silent?: boolean } = {}) {
     if (!isCandidate) listError.value = null
   }
   try {
-    const result = await api.browseProductCatalog({
-      page: currentPage.value, size: pageSize.value, search: effectiveKeyword.value, searchId: searchId.value,
-      category: category.value, color: color.value, filters,
-    })
-    if (request !== listRequest) return
+    const result = await api.browseProductCatalog(query)
+    if (!isCurrent()) return
     serverProducts.value = result.rows
     resultTotal.value = result.total
     catalogTotal.value = result.catalogTotal
@@ -500,11 +527,24 @@ async function loadProducts(options: { silent?: boolean } = {}) {
     if (result.localTotal) loadLocalCategoryLabels()
     if (result.sharedUnavailable && !result.localTotal) listError.value = '公共库暂时无法加载'
     else if (silent) listError.value = null
-    if (currentPage.value > pageCount.value) currentPage.value = pageCount.value
-    saveCatalogCache()
+    if (currentPage.value > pageCount.value) {
+      currentPage.value = pageCount.value
+      return
+    }
+    saveCatalogCache(cache, cacheKey, selectionQuery)
   } catch (error) {
-    if (request !== listRequest || silent) return
-    const message = error instanceof Error ? error.message : '商品列表请求失败'
+    if (!isCurrent()) return
+    const failure = error as { statusCode?: number, code?: number, data?: { code?: number, message?: string } } | null
+    const code = failure?.data?.code ?? failure?.code ?? failure?.statusCode
+    const message = failure?.data?.message || (error instanceof Error ? error.message : '商品列表请求失败')
+    if (query.searchId && (code === 410 || /(?:搜款|搜索)(?:会话|查询)?(?:已)?(?:失效|过期)/.test(message))) {
+      delete cache[cacheKey]
+      serverProducts.value = []
+      clearSmartSearch()
+      smartError.value = '智能搜款已过期，请重新提交描述或参考图。'
+      return
+    }
+    if (silent) return
     if (isCandidate) advancedError.value = message
     else listError.value = message
   } finally {
@@ -854,11 +894,10 @@ function projectFavoriteSaved(payload: { rspuId: string, projectId: string, sele
 }
 
 onMounted(() => {
-  if (!activeCache()[activeCacheKey()]) {
+  if (!restoreCatalogCache()) {
     void loadCatalogContext()
     return
   }
-  restoreCatalogCache()
   // 等 restoringCatalog 释放后再回源，避免请求把恢复中的筛选条件当成用户操作。
   nextTick(() => { void revalidateCatalog() })
 })
