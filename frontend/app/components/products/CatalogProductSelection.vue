@@ -40,7 +40,12 @@ const groupScopeLabel = computed(() => {
   const slot = selectionActiveSlot.value
   if (!slot) return ''
   const ids = selectionTargetIds.value
-  if (ids.length > 1 && ids.length < slot.items.length) return `本次 ${ids.length} 件（仅未选家具）`
+  if (ids.length > 1 && ids.length < slot.items.length) {
+    const replacementCount = slot.selectedItems.filter(item => ids.includes(item.id)).length
+    return replacementCount
+      ? `本次 ${ids.length} 件（将替换 ${replacementCount} 件已选商品）`
+      : `本次 ${ids.length} 件（仅未选家具）`
+  }
   const n = ids.length > 1 ? ids.length : slot.items.length
   return slot.selectedItems.length ? `整组 ${n} 件（全部替换，含已选）` : `整组 ${n} 件`
 })

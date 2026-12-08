@@ -66,7 +66,8 @@ class LocalProductImportPostgresTest {
         when(users.currentUser()).thenReturn(writer);
         access = mock(OfficeCatalogAccess.class);
         cache = new WorkbookPreviewCache();
-        service = new LocalProductService(jdbc, new ObjectMapper(), users, access, cache, mock(LocalCatalogReader.class));
+        service = new LocalProductService(jdbc, new ObjectMapper(), users, access, cache, mock(LocalCatalogReader.class),
+            new ProductSyncProperties());
     }
 
     @AfterEach void closePreview() { cache.shutdown(); }
@@ -114,7 +115,8 @@ class LocalProductImportPostgresTest {
         when(workspaces.selectById("W")).thenReturn(new OfficeWorkspace());
         when(workspaces.selectById("OTHER")).thenReturn(new OfficeWorkspace());
         var query = new NamedParameterJdbcTemplate(jdbc);
-        var products = new LocalProductService(jdbc, new ObjectMapper(), users, access, cache, new LocalCatalogReader(query));
+        var products = new LocalProductService(jdbc, new ObjectMapper(), users, access, cache, new LocalCatalogReader(query),
+            new ProductSyncProperties());
         var controller = new AdminLocalProductController(users, workspaces, products, new LocalProductImportHistory(users, query));
 
         assertEquals(List.of(product.id()), controller.list("W", 1, "ADMIN-FIXTURE").getData().products().stream().map(CatalogItem::id).toList());

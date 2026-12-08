@@ -21,10 +21,14 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -38,7 +42,9 @@ public class LocalProductService {
     private static final int WORKSPACE_PRODUCT_LIMIT = 5_000;
     private static final RowMapper<Summary> SUMMARY = (r, i) -> new Summary(
         r.getString("product_id"), r.getInt("revision"), r.getString("name"), r.getString("category_code"),
-        r.getString("factory_code"), r.getString("factory_model"));
+        r.getString("factory_code"), r.getString("factory_model"), r.getString("shelf_status"));
+    private static final RowMapper<ShelfProductRow> SHELF_ROW = (r, i) -> new ShelfProductRow(
+        r.getString("product_id"), r.getInt("revision"), r.getString("shelf_status"), r.getString("name"));
     private static final RowMapper<ImageInput> IMAGE = (r, i) -> new ImageInput(r.getString(1), r.getString(2), r.getBytes(3));
 
     private final JdbcTemplate jdbc;
@@ -47,19 +53,208 @@ public class LocalProductService {
     private final OfficeCatalogAccess catalogAccess;
     private final WorkbookPreviewCache previewCache;
     private final LocalCatalogReader catalogReader;
+    private final ProductSyncProperties syncProperties;
 
-    public Page list(int page, String search) {
+    public Page list(int page, String search, String status) {
         OfficeUser user = requireMember();
-        return listInWorkspace(user.getWorkspaceId(), page, search, canWrite(user));
+        return listInWorkspace(user.getWorkspaceId(), page, search, canWrite(user), normalizeShelf(status));
     }
 
     Page listInWorkspace(String workspace, int page, String search, boolean canWrite) {
+        return listInWorkspace(workspace, page, search, canWrite, SHELF_ON);
+    }
+
+    private Page listInWorkspace(String workspace, int page, String search, boolean canWrite, String shelf) {
         String keyword = search.strip();
         if (keyword.length() > 120) throw new BusinessException("搜索关键词最多 120 个字符");
         long offset = Math.max(0L, (long) page - 1) * PAGE_SIZE;
-        List<CatalogItem> rows = catalogReader.rows(workspace, keyword, "", "", offset, PAGE_SIZE + 1);
-        return new Page(canWrite, rows.stream().limit(PAGE_SIZE).toList(), rows.size() > PAGE_SIZE);
+        List<CatalogItem> rows = catalogReader.rows(workspace, keyword, "", "", shelf, offset, PAGE_SIZE + 1);
+        var counts = catalogReader.shelfCounts(workspace);
+        return new Page(canWrite, rows.stream().limit(PAGE_SIZE).toList(), rows.size() > PAGE_SIZE,
+            counts.on(), counts.off());
     }
+
+    public Page list(int page, String search) {
+        return list(page, search, SHELF_ON);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ShelfResult shelf(ShelfRequest request) {
+        OfficeUser user = requireWriter();
+        String workspace = user.getWorkspaceId();
+        lockWorkspace(workspace);
+        List<ShelfProduct> products = validatedProducts(request);
+        String target = request.shelfStatus().strip();
+        List<String> sortedIds = products.stream().map(ShelfProduct::id).sorted().toList();
+
+        // 以商品 ID 排序后的规范化请求计算幂等哈希，同批次重试与商品顺序无关。
+        List<ShelfProduct> canonical = products.stream().sorted(Comparator.comparing(ShelfProduct::id)).toList();
+        String requestHash = hash(writeJson(new ShelfIdempotency(target, canonical)));
+        ShelfResult previous = previousShelf(user, request.batchId(), target, requestHash);
+        if (previous != null) return previous;
+
+        List<ShelfProductRow> rows = lockProducts(workspace, sortedIds);
+        // 并发下同一 batchId 的另一请求可能已先提交，锁内再查一次避免主键冲突。
+        ShelfResult raced = previousShelf(user, request.batchId(), target, requestHash);
+        if (raced != null) return raced;
+        if (rows.size() != sortedIds.size()) {
+            throw new BusinessException(404, "部分商品不存在或不可操作");
+        }
+        Map<String, ShelfProductRow> byId = new HashMap<>();
+        for (ShelfProductRow row : rows) byId.put(row.id(), row);
+
+        String verb = SHELF_OFF.equals(target) ? "下架" : "上架";
+        List<String> conflicts = new ArrayList<>();
+        for (ShelfProduct product : products) {
+            ShelfProductRow row = byId.get(product.id());
+            if (!target.equals(row.shelfStatus()) && !Objects.equals(product.revision(), row.revision())) {
+                conflicts.add(row.name());
+            }
+        }
+        if (!conflicts.isEmpty()) {
+            throw new BusinessException(409, "本次未" + verb + "任何商品。以下商品资料已变化，请刷新后重试："
+                + String.join("、", conflicts));
+        }
+        if (SHELF_ON.equals(target)) {
+            List<String> missingSpecs = rows.stream().filter(row -> !target.equals(row.shelfStatus())
+                    && !hasActiveVariant(workspace, row.id()))
+                .map(ShelfProductRow::name).toList();
+            if (!missingSpecs.isEmpty()) {
+                throw new BusinessException("以下商品没有有效规格，无法上架：" + String.join("、", missingSpecs));
+            }
+        }
+
+        List<ShelfProductResult> results = new ArrayList<>();
+        for (ShelfProduct product : products) {
+            ShelfProductRow row = byId.get(product.id());
+            int revision = row.revision();
+            if (!target.equals(row.shelfStatus())) {
+                revision = row.revision() + 1;
+                jdbc.update("""
+                    update office_product set shelf_status = ?, revision = ?, updated_by = ?, updated_at = now()
+                    where workspace_id = ? and product_id = ?
+                    """, target, revision, user.getUserId(), workspace, product.id());
+                audit(user.getUserId(), "PRODUCT_SHELF_CHANGED", product.id(), "shelfStatus=" + target + "; revision=" + revision);
+            }
+            results.add(new ShelfProductResult(product.id(), target, revision));
+        }
+        ShelfResult result = new ShelfResult(request.batchId(), target, results);
+        jdbc.update("""
+            insert into office_product_shelf_batch(workspace_id, batch_id, actor_id, target_status, request_hash, result)
+            values (?, ?, ?, ?, ?, ?::jsonb)
+            """, workspace, request.batchId(), user.getUserId(), target, requestHash, writeJson(result));
+        return result;
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void delete(String productId) {
+        OfficeUser user = requireWriter();
+        String workspace = user.getWorkspaceId();
+        lockWorkspace(workspace);
+        if (productId == null || productId.isBlank()) throw new BusinessException("商品编号不能为空");
+        String id = productId.strip();
+        ShelfProductRow row = jdbc.query("""
+            select product_id, revision, shelf_status, name from office_product
+            where workspace_id = ? and product_id = ? for update
+            """, SHELF_ROW, workspace, id).stream().findFirst()
+            .orElseThrow(() -> new BusinessException(404, "商品不存在或不可操作"));
+        if (SHELF_ON.equals(row.shelfStatus())) {
+            throw new BusinessException(409, "请先下架再删除");
+        }
+        jdbc.update("delete from office_product_image where workspace_id = ? and product_id = ?", workspace, id);
+        jdbc.update("delete from office_product_variant where workspace_id = ? and product_id = ?", workspace, id);
+        // 留同步墓碑，源端后续变更不得把本机删除的商品重新导入并自动上架。
+        jdbc.update("""
+            update office_product_sync_state set deleted_at = now()
+            where source = ? and workspace_id = ? and deleted_at is null
+              and (product_id = ? or local_product_id = ?)
+            """, syncProperties.getSource(), workspace, id, id);
+        jdbc.update("delete from office_product where workspace_id = ? and product_id = ?", workspace, id);
+        audit(user.getUserId(), "PRODUCT_DELETED", id, "name=" + row.name() + "; revision=" + row.revision());
+    }
+
+    private List<ShelfProduct> validatedProducts(ShelfRequest request) {
+        if (request == null || request.batchId() == null || request.products() == null || request.products().isEmpty()) {
+            throw new BusinessException("请选择至少一件商品并提供批次编号");
+        }
+        if (request.products().size() > MAX_PRODUCTS) {
+            throw new BusinessException("单批最多操作 " + MAX_PRODUCTS + " 件商品");
+        }
+        if (!SHELF_ON.equals(request.shelfStatus()) && !SHELF_OFF.equals(request.shelfStatus())) {
+            throw new BusinessException("上下架状态无效");
+        }
+        List<ShelfProduct> products = new ArrayList<>();
+        Set<String> ids = new HashSet<>();
+        for (ShelfProduct product : request.products()) {
+            if (product == null || product.id() == null || product.id().isBlank() || product.revision() == null) {
+                throw new BusinessException("商品编号与版本不能为空");
+            }
+            if (!ids.add(product.id().strip())) throw new BusinessException("同一批商品编号不能重复");
+            products.add(new ShelfProduct(product.id().strip(), product.revision()));
+        }
+        return products;
+    }
+
+    private List<ShelfProductRow> lockProducts(String workspace, List<String> ids) {
+        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
+        Object[] args = new Object[ids.size() + 1];
+        args[0] = workspace;
+        for (int i = 0; i < ids.size(); i++) args[i + 1] = ids.get(i);
+        return jdbc.query("""
+            select product_id, revision, shelf_status, name from office_product
+            where workspace_id = ? and product_id in (%s) order by product_id for update
+            """.formatted(placeholders), SHELF_ROW, args);
+    }
+
+    private boolean hasActiveVariant(String workspace, String productId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+            select exists (select 1 from office_product_variant where workspace_id = ? and product_id = ? and active)
+            """, Boolean.class, workspace, productId));
+    }
+
+    private ShelfResult previousShelf(OfficeUser user, UUID batchId, String target, String hash) {
+        return jdbc.query("""
+            select actor_id, target_status, request_hash, result::text from office_product_shelf_batch
+            where workspace_id = ? and batch_id = ?
+            """, (r, i) -> {
+                if (!user.getUserId().equals(r.getString(1))) {
+                    throw new BusinessException(409, "此批次编号已用于另一项操作");
+                }
+                if (!target.equals(r.getString(2)) || !hash.equals(r.getString(3))) {
+                    throw new BusinessException(409, "此批次编号已用于另一项请求");
+                }
+                return shelfResult(r.getString(4));
+            }, user.getWorkspaceId(), batchId).stream().findFirst().orElse(null);
+    }
+
+    private ShelfResult shelfResult(String value) {
+        try {
+            return json.readValue(value, new TypeReference<>() {});
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("读取上下架回执失败", e);
+        }
+    }
+
+    private void audit(String actorId, String action, String targetId, String detail) {
+        jdbc.update("""
+            insert into office_audit_log(actor_user_id, action, target_type, target_id, detail)
+            values (?, ?, 'PRODUCT', ?, ?)
+            """, actorId, action, targetId, detail);
+    }
+
+    private void lockWorkspace(String workspace) {
+        jdbc.query("select pg_advisory_xact_lock(hashtextextended(?, 0))", (r, i) -> 0, "office-local-products:" + workspace);
+    }
+
+    private String normalizeShelf(String status) {
+        if (status == null || status.isBlank()) return SHELF_ON;
+        String value = status.strip();
+        if (!SHELF_ON.equals(value) && !SHELF_OFF.equals(value)) throw new BusinessException("商品状态筛选无效");
+        return value;
+    }
+
+    private record ShelfProductRow(String id, int revision, String shelfStatus, String name) {}
+    private record ShelfIdempotency(String shelfStatus, List<ShelfProduct> products) {}
 
     public List<CatalogItem> catalogItems(Collection<String> ids) {
         if (ids.isEmpty()) return List.of();
@@ -138,8 +333,8 @@ public class LocalProductService {
             throw new BusinessException("每批须包含 1–100 个商品并提供批次编号");
         }
         String boundFactory = boundFactory(workspace);
-        // 同一工作区的保存按事务串行，保护名额、批次重放、型号唯一和导入归属。
-        jdbc.query("select pg_advisory_xact_lock(hashtextextended(?, 0))", (r, i) -> 0, "office-local-products:" + workspace);
+        // 同一工作区的商品写入按事务串行，保护名额、批次重放、型号唯一、导入归属与 revision 校验。
+        lockWorkspace(workspace);
         boolean usesPreview = request.previewId() != null;
         boolean hashRequest = usesPreview || request.skipExisting();
         String requestHash = hashRequest ? hash(writeJson(request)) : null;
@@ -240,12 +435,13 @@ public class LocalProductService {
                 throw new BusinessException(409, "商品已被修改，请刷新后重新编辑");
             }
             revision = current.revision() + 1;
-            jdbc.update("""
+            int updated = jdbc.update("""
                 update office_product set name = ?, category_code = ?, factory_code = ?, factory_model = ?,
                     revision = ?, updated_by = ?, updated_at = now()
-                where workspace_id = ? and product_id = ?
+                where workspace_id = ? and product_id = ? and revision = ?
                 """, input.name(), input.categoryCode(), input.factoryCode(), input.factoryModel(),
-                revision, actor, workspace, id);
+                revision, actor, workspace, id, current.revision());
+            if (updated != 1) throw new BusinessException(409, "商品已被修改，请刷新后重新编辑");
         }
         List<SubmittedVariant> variants = saveVariants(workspace, id, input.variants());
         List<ImageInput> images = saveImages(workspace, id, input.images());
