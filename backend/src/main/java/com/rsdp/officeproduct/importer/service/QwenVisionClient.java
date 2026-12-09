@@ -229,8 +229,8 @@ public class QwenVisionClient {
             text.append("- 房间轮廓约 ").append(number(scale.roomWidthMm(), 0)).append("×").append(number(scale.roomDepthMm(), 0))
                 .append(" mm，净面积约 ").append(number(scale.roomAreaM2(), 1)).append(" m²；异形空间或扣除障碍时仅作量级参考。\n");
         }
-        text.append("估算方法：家具实际宽 ≈ bbox 宽/1000 × 图像宽 × 横向 mm/px，实际深同理。选择宽深最接近且形状吻合的图例；尺寸略有出入但形状明确时以形状为准并降低 confidence。")
-            .append("rotation 仍按朝向特征确定（桌柜正面/抽屉面、椅背、沙发靠背与扶手）；当朝向使图例 widthMm 方向落在图像纵向时用 90/270 表达，前端会据此交换宽深轴。\n")
+        text.append("估算方法：家具实际宽 ≈ bbox 宽/1000 × 图像宽 × 横向 mm/px，实际深同理。先按图形、方向特征与 L 型突出部分确定 rotation；0/180 时将 bbox 宽深与图例 widthMm×depthMm 比较，90/270 时与 depthMm×widthMm 比较，选择宽深最接近且形状吻合的图例；尺寸略有出入但形状明确时以形状为准并降低 confidence。\n")
+            .append("rotation 严格遵循上述标准 SVG 与 L 型突出部分规则；实际尺度只用于占地比较，不能作为猜测正反面或 L 型突出部分的依据。\n")
             .append("bbox 仍是唯一输出几何依据，必须紧贴可见外轮廓；不得输出毫米、比例、面积或商品型号字段。");
         return text.toString();
     }

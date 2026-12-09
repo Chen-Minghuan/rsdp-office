@@ -54,6 +54,8 @@ class QwenVisionClientTest {
     void referenceFurnitureUsesCropNormalizedCoordinatesAndRejectsInvalidBoxes() throws Exception {
         server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
             .andExpect(jsonPath("$.max_tokens").value(6000))
+            .andExpect(content().string(containsString("正交空间俯视图")))
+            .andExpect(content().string(containsString("不是室内透视照片、立面图或轴测图")))
             .andRespond(withSuccess(completion("""
                 {"furniture":[
                   {"templateId":"desk-manager","categoryId":"workstation","group":"office","bbox":[100,200,350,300],"rotation":90,"confidence":"high"},
@@ -72,6 +74,23 @@ class QwenVisionClientTest {
     }
 
     @Test
+    void referenceFurniturePromptDefinesStandardSvgOrientation() throws Exception {
+        String promptPath = "$.messages[0].content[0].text";
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andExpect(jsonPath(promptPath).value(containsString("widthMm 方向沿图像横向，depthMm 方向沿图像纵向")))
+            .andExpect(jsonPath(promptPath).value(containsString("方向特征朝下/左/上/右分别对应 rotation=0/90/180/270")))
+            .andExpect(jsonPath(promptPath).value(containsString("所有 L 型桌以突出部分向下为标准 0°")))
+            .andExpect(jsonPath(promptPath).value(containsString("突出部分朝下/左/上/右分别输出 0/90/180/270")))
+            .andExpect(jsonPath(promptPath).value(containsString("即使 L 型桌 bbox 为正方形")))
+            .andExpect(jsonPath(promptPath).value(containsString("长边横向用 0、长边纵向用 90")))
+            .andExpect(jsonPath(promptPath).value(containsString("confidence 必须为 low")))
+            .andExpect(jsonPath(promptPath).value(containsString("\"bbox\":[230,270,320,360],\"rotation\":0")))
+            .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
+        assertEquals(0, client.recognizeFurniture(image()).size());
+        server.verify();
+    }
+
+    @Test
     void referenceFurniturePromptEmbedsLegendHints() throws Exception {
         server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
             .andExpect(content().string(containsString("定制演示桌 999×888mm")))
@@ -84,12 +103,15 @@ class QwenVisionClientTest {
 
     @Test
     void referenceFurniturePromptEmbedsCropScaleAndRoomContext() throws Exception {
+        String promptPath = "$.messages[0].content[0].text";
         server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
             .andExpect(content().string(containsString("200×100 px")))
             .andExpect(content().string(containsString("4000×2000 mm")))
             .andExpect(content().string(containsString("20.00 mm/px")))
             .andExpect(content().string(containsString("7.2 m²")))
             .andExpect(content().string(containsString("bbox 仍是唯一输出几何依据")))
+            .andExpect(jsonPath(promptPath).value(containsString("0/180 时将 bbox 宽深与图例 widthMm×depthMm 比较，90/270 时与 depthMm×widthMm 比较")))
+            .andExpect(jsonPath(promptPath).value(containsString("rotation 严格遵循上述标准 SVG 与 L 型突出部分规则")))
             .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
         var marks = client.recognizeFurniture(image(), List.of(),
             new QwenVisionClient.SpaceContext(4000, 2000, 3800.0, 1900.0, 7.2));
