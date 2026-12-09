@@ -8,6 +8,7 @@ import { localReferencePrice } from '~/utils/localReferencePrice'
 const api = useOfficeApi()
 const route = useRoute()
 const router = useRouter()
+const { user } = useAuth()
 const rows = ref<LocalProductCatalogItem[]>([])
 const canWrite = ref(false)
 const loading = ref(true)
@@ -510,6 +511,7 @@ async function importTemplate() {
           <h1 class="text-2xl font-bold">
             {{ mode === 'excel' ? 'Excel 商品导入' : '本地商品' }}
           </h1>
+          <p v-if="user?.workspaceType === 'DEALER'" class="mt-1 text-sm text-muted">经销商工作区共用商品库，商品修改和上下架会同步生效。</p>
         </div>
         <div v-if="mode === 'list' && canWrite" class="flex gap-2">
           <button type="button" :class="secondary" :disabled="busy" @click="showExcel">Excel 导入</button>
@@ -566,7 +568,7 @@ async function importTemplate() {
           <button type="button" :class="secondary" @click="load(1)">重新加载</button>
         </div>
         <p v-else-if="!rows.length" class="p-5 text-sm text-muted">
-          {{ submittedSearch ? '没有找到匹配的本地商品' : status === 'off' ? '当前工作区暂无已下架商品' : '当前工作区暂无本地商品' }}
+          {{ submittedSearch ? '没有找到匹配的本地商品' : status === 'off' ? '当前商品库暂无已下架商品' : '当前商品库暂无本地商品' }}
         </p>
         <ProductCatalogGrid v-else>
           <ProductCatalogTile v-for="row in rows" :key="row.id" :name="row.name"

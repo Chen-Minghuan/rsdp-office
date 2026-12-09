@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RsdpMainProperties;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
+import com.rsdp.officeproduct.importer.office.product.LocalCatalogReader;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -21,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
 
 class OfficeCatalogLinksTest {
     @Test
@@ -51,7 +53,9 @@ class OfficeCatalogLinksTest {
         when(users.currentUser()).thenReturn(user);
         var main = new RsdpMainProperties();
         main.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
-        var links = new OfficeCatalogLinks(users, main, new ObjectMapper(), key, "WS-A", "WS-B");
+        var catalog = mock(LocalCatalogReader.class);
+        when(catalog.originWorkspaces(any())).thenReturn(Set.of("WS-A", "WS-B"));
+        var links = new OfficeCatalogLinks(users, main, new ObjectMapper(), catalog, key, "WS-A", "WS-B");
         try {
             RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
             assertEquals(Set.of("RSPU-A", "RSPU-B"), links.hiddenRspuIds());
@@ -61,8 +65,8 @@ class OfficeCatalogLinksTest {
             user.setIsSystemAdmin(false);
             user.setWorkspaceId("WS-A");
             RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
-            assertEquals(Set.of("RSPU-A"), links.hiddenRspuIds());
-            assertEquals(3, hits.get());
+            assertEquals(Set.of("RSPU-A", "RSPU-B"), links.hiddenRspuIds());
+            assertEquals(4, hits.get());
         } finally {
             RequestContextHolder.resetRequestAttributes();
             server.stop(0);
@@ -99,7 +103,9 @@ class OfficeCatalogLinksTest {
         when(users.authEnabled()).thenReturn(true);
         var main = new RsdpMainProperties();
         main.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
-        var links = new OfficeCatalogLinks(users, main, new ObjectMapper(), key, "", "WS-A");
+        var catalog = mock(LocalCatalogReader.class);
+        when(catalog.originWorkspaces(any())).thenAnswer(call -> Set.of(((LocalCatalogReader.Scope) call.getArgument(0)).workspaceId()));
+        var links = new OfficeCatalogLinks(users, main, new ObjectMapper(), catalog, key, "", "WS-A");
         try {
             RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
             assertEquals(Set.of("RSPU-1"), links.hiddenRspuIds());
