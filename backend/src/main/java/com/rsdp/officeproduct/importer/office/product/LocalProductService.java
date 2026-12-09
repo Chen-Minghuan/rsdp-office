@@ -11,6 +11,7 @@ import com.rsdp.officeproduct.importer.office.service.OfficeCatalogAccess;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,7 +22,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -44,7 +44,7 @@ public class LocalProductService {
         r.getString("product_id"), r.getInt("revision"), r.getString("name"), r.getString("category_code"),
         r.getString("factory_code"), r.getString("factory_model"), r.getString("shelf_status"));
     private static final RowMapper<ShelfProductRow> SHELF_ROW = (r, i) -> new ShelfProductRow(
-        r.getString("product_id"), r.getInt("revision"), r.getString("shelf_status"), r.getString("name"));
+        r.getString("product_id"), r.getInt("revision"), r.getString("shelf_status"), r.getString("name"), r.getString("workspace_id"));
     private static final RowMapper<ImageInput> IMAGE = (r, i) -> new ImageInput(r.getString(1), r.getString(2), r.getBytes(3));
 
     private final JdbcTemplate jdbc;
@@ -57,19 +57,19 @@ public class LocalProductService {
 
     public Page list(int page, String search, String status) {
         OfficeUser user = requireMember();
-        return listInWorkspace(user.getWorkspaceId(), page, search, canWrite(user), normalizeShelf(status));
+        return listInScope(LocalCatalogReader.Scope.forUser(user), page, search, canWrite(user), normalizeShelf(status));
     }
 
     Page listInWorkspace(String workspace, int page, String search, boolean canWrite) {
-        return listInWorkspace(workspace, page, search, canWrite, SHELF_ON);
+        return listInScope(LocalCatalogReader.Scope.workspace(workspace), page, search, canWrite, SHELF_ON);
     }
 
-    private Page listInWorkspace(String workspace, int page, String search, boolean canWrite, String shelf) {
+    private Page listInScope(LocalCatalogReader.Scope scope, int page, String search, boolean canWrite, String shelf) {
         String keyword = search.strip();
         if (keyword.length() > 120) throw new BusinessException("搜索关键词最多 120 个字符");
         long offset = Math.max(0L, (long) page - 1) * PAGE_SIZE;
-        List<CatalogItem> rows = catalogReader.rows(workspace, keyword, "", "", shelf, offset, PAGE_SIZE + 1);
-        var counts = catalogReader.shelfCounts(workspace);
+        List<CatalogItem> rows = catalogReader.rows(scope, keyword, "", "", shelf, offset, PAGE_SIZE + 1);
+        var counts = catalogReader.shelfCounts(scope);
         return new Page(canWrite, rows.stream().limit(PAGE_SIZE).toList(), rows.size() > PAGE_SIZE,
             counts.on(), counts.off());
     }
@@ -117,7 +117,7 @@ public class LocalProductService {
         }
         if (SHELF_ON.equals(target)) {
             List<String> missingSpecs = rows.stream().filter(row -> !target.equals(row.shelfStatus())
-                    && !hasActiveVariant(workspace, row.id()))
+                    && !hasActiveVariant(row.workspace(), row.id()))
                 .map(ShelfProductRow::name).toList();
             if (!missingSpecs.isEmpty()) {
                 throw new BusinessException("以下商品没有有效规格，无法上架：" + String.join("、", missingSpecs));
@@ -133,7 +133,7 @@ public class LocalProductService {
                 jdbc.update("""
                     update office_product set shelf_status = ?, revision = ?, updated_by = ?, updated_at = now()
                     where workspace_id = ? and product_id = ?
-                    """, target, revision, user.getUserId(), workspace, product.id());
+                    """, target, revision, user.getUserId(), row.workspace(), product.id());
                 audit(user.getUserId(), "PRODUCT_SHELF_CHANGED", product.id(), "shelfStatus=" + target + "; revision=" + revision);
             }
             results.add(new ShelfProductResult(product.id(), target, revision));
@@ -153,8 +153,9 @@ public class LocalProductService {
         lockWorkspace(workspace);
         if (productId == null || productId.isBlank()) throw new BusinessException("商品编号不能为空");
         String id = productId.strip();
+        workspace = productWorkspace(user, id);
         ShelfProductRow row = jdbc.query("""
-            select product_id, revision, shelf_status, name from office_product
+            select product_id, revision, shelf_status, name, workspace_id from office_product
             where workspace_id = ? and product_id = ? for update
             """, SHELF_ROW, workspace, id).stream().findFirst()
             .orElseThrow(() -> new BusinessException(404, "商品不存在或不可操作"));
@@ -196,14 +197,10 @@ public class LocalProductService {
     }
 
     private List<ShelfProductRow> lockProducts(String workspace, List<String> ids) {
-        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-        Object[] args = new Object[ids.size() + 1];
-        args[0] = workspace;
-        for (int i = 0; i < ids.size(); i++) args[i + 1] = ids.get(i);
-        return jdbc.query("""
-            select product_id, revision, shelf_status, name from office_product
-            where workspace_id = ? and product_id in (%s) order by product_id for update
-            """.formatted(placeholders), SHELF_ROW, args);
+        return scopedJdbc().query("select p.* from office_product p where "
+            + LocalProductVisibility.predicate("p.workspace_id")
+            + " and p.product_id in (:ids) order by p.product_id for update of p",
+            LocalCatalogReader.Scope.catalog(workspace).parameters().addValue("ids", ids), SHELF_ROW);
     }
 
     private boolean hasActiveVariant(String workspace, String productId) {
@@ -242,8 +239,9 @@ public class LocalProductService {
             """, actorId, action, targetId, detail);
     }
 
-    private void lockWorkspace(String workspace) {
-        jdbc.query("select pg_advisory_xact_lock(hashtextextended(?, 0))", (r, i) -> 0, "office-local-products:" + workspace);
+    void lockWorkspace(String workspace) {
+        // Shared catalog model uniqueness and cross-origin edits use the same lock as product sync.
+        jdbc.query("select pg_advisory_xact_lock(hashtextextended(?, 0))", (r, i) -> 0, LocalProductVisibility.WRITE_LOCK);
     }
 
     private String normalizeShelf(String status) {
@@ -253,7 +251,7 @@ public class LocalProductService {
         return value;
     }
 
-    private record ShelfProductRow(String id, int revision, String shelfStatus, String name) {}
+    private record ShelfProductRow(String id, int revision, String shelfStatus, String name, String workspace) {}
     private record ShelfIdempotency(String shelfStatus, List<ShelfProduct> products) {}
 
     public List<CatalogItem> catalogItems(Collection<String> ids) {
@@ -301,10 +299,9 @@ public class LocalProductService {
     public ImageInput image(String id) {
         var scope = LocalCatalogReader.Scope.forUser(currentUser.currentUser());
         if (!scope.canRead()) throw new AccessDeniedException("请使用工作区账号登录");
-        if (!scope.allWorkspaces()) return imageInWorkspace(scope.workspaceId(), id);
-        return jdbc.query("""
-            select image_id, media_type, content from office_product_image where image_id = ? and position is not null
-            """, IMAGE, id).stream().findFirst()
+        return scopedJdbc().query("select i.image_id, i.media_type, i.content from office_product_image i where "
+            + LocalProductVisibility.predicate("i.workspace_id") + " and i.image_id = :id and i.position is not null",
+            scope.parameters().addValue("id", id), IMAGE).stream().findFirst()
             .orElseThrow(() -> new BusinessException(404, "图片不存在"));
     }
 
@@ -319,8 +316,9 @@ public class LocalProductService {
     private String productWorkspace(OfficeUser user, String productId) {
         var scope = LocalCatalogReader.Scope.forUser(user);
         if (!scope.canRead()) throw new AccessDeniedException("请使用工作区账号登录");
-        if (!scope.allWorkspaces()) return scope.workspaceId();
-        return jdbc.queryForList("select workspace_id from office_product where product_id = ?", String.class, productId)
+        return scopedJdbc().queryForList("select p.workspace_id from office_product p where "
+            + LocalProductVisibility.predicate("p.workspace_id") + " and p.product_id = :id",
+            scope.parameters().addValue("id", productId), String.class)
             .stream().findFirst().orElseThrow(() -> new BusinessException(404, "商品不存在"));
     }
 
@@ -333,7 +331,7 @@ public class LocalProductService {
             throw new BusinessException("每批须包含 1–100 个商品并提供批次编号");
         }
         String boundFactory = boundFactory(workspace);
-        // 同一工作区的商品写入按事务串行，保护名额、批次重放、型号唯一、导入归属与 revision 校验。
+        // 商品维护与同步共用事务锁，保护共享目录的型号唯一及原来源名额、批次和版本。
         lockWorkspace(workspace);
         boolean usesPreview = request.previewId() != null;
         boolean hashRequest = usesPreview || request.skipExisting();
@@ -353,8 +351,12 @@ public class LocalProductService {
                 || seenModels.add(required(input.factoryModel(), "厂内型号", 64))).toList();
         }
         List<Input> inputs = submitted.stream().map(input -> {
-            String factory = boundFactory == null && input != null && input.id() != null
-                ? find(workspace, input.id()).factoryCode() : boundFactory;
+            String factory = boundFactory;
+            if (input != null && input.id() != null) {
+                String origin = productWorkspace(user, input.id());
+                factory = boundFactory(origin);
+                if (factory == null) factory = find(origin, input.id()).factoryCode();
+            }
             return normalize(input, factory);
         }).toList();
         long newImageBytes = inputs.stream().flatMap(input -> input.images().stream()).filter(image -> image.id() == null)
@@ -378,20 +380,24 @@ public class LocalProductService {
         Set<List<String>> models = new HashSet<>();
         Set<String> editedIds = new HashSet<>();
         List<ProductSnapshot> products = new ArrayList<>();
+        Map<String, List<ProductSnapshot>> productsByOrigin = new HashMap<>();
         long imageBytes = 0;
         for (Input input : inputs) {
             if (!models.add(List.of(input.factoryCode(), input.factoryModel()))
                     || (input.id() != null && !editedIds.add(input.id()))) {
                 throw new BusinessException("同一批中商品或厂内型号重复");
             }
-            ProductSnapshot saved = saveProduct(workspace, user.getUserId(), input, boundFactory != null);
+            String origin = input.id() == null ? workspace : productWorkspace(user, input.id());
+            ProductSnapshot saved = saveProduct(origin, user.getUserId(), input, boundFactory(origin) != null);
             imageBytes += saved.images().stream().mapToLong(image -> image.content().length).sum();
             if (imageBytes > MAX_BATCH_IMAGE_BYTES) throw new BusinessException("每批商品图片合计不可超过 12 MB");
             products.add(saved);
+            productsByOrigin.computeIfAbsent(origin, ignored -> new ArrayList<>()).add(saved);
         }
         List<Saved> result = products.stream().map(p -> new Saved(p.id(), p.revision(), p.name())).toList();
-        var delivery = boundFactory == null || products.isEmpty() ? null
-            : writeJson(new Delivery(1, request.batchId(), workspace, user.getUserId(), user.getDisplayName(), products));
+        var ownProducts = productsByOrigin.getOrDefault(workspace, List.of());
+        var delivery = boundFactory == null || ownProducts.isEmpty() ? null
+            : writeJson(new Delivery(1, request.batchId(), workspace, user.getUserId(), user.getDisplayName(), ownProducts));
         var source = materialized == null ? null : materialized.source();
         jdbc.update("""
             insert into office_product_outbox(workspace_id, batch_id, actor_id, request_hash, payload, result,
@@ -399,6 +405,18 @@ public class LocalProductService {
             values (?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?, ?)
             """, workspace, request.batchId(), user.getUserId(), requestHash, delivery, writeJson(result),
             request.previewId(), source == null ? null : source.fileName(), source == null ? null : source.fileBytes());
+        // Keep upstream factory routing on the product's origin, while retaining the actual editor.
+        for (var entry : productsByOrigin.entrySet()) {
+            String origin = entry.getKey();
+            if (origin.equals(workspace) || boundFactory(origin) == null) continue;
+            UUID batch = UUID.nameUUIDFromBytes((workspace + ":" + request.batchId() + ":" + origin).getBytes(StandardCharsets.UTF_8));
+            String payload = writeJson(new Delivery(1, batch, origin, user.getUserId(), user.getDisplayName(), entry.getValue()));
+            jdbc.update("""
+                insert into office_product_outbox(workspace_id, batch_id, actor_id, request_hash, payload, result)
+                values (?, ?, ?, ?, ?::jsonb, ?::jsonb)
+                """, origin, batch, user.getUserId(), requestHash, payload,
+                writeJson(entry.getValue().stream().map(p -> new Saved(p.id(), p.revision(), p.name())).toList()));
+        }
         return result;
     }
 
@@ -416,11 +434,8 @@ public class LocalProductService {
     private ProductSnapshot saveProduct(String workspace, String actor, Input input, boolean ownFactory) {
         String id = input.id() == null ? UUID.randomUUID().toString() : input.id();
         int revision = 1;
-        boolean duplicate = Boolean.TRUE.equals(jdbc.queryForObject("""
-            select exists (select 1 from office_product where workspace_id = ? and (? = '' or factory_code = ?)
-                and factory_model = ? and product_id <> ?)
-            """, Boolean.class, workspace, input.factoryCode(), input.factoryCode(), input.factoryModel(), id));
-        if (duplicate) throw new BusinessException(409, "本工作区已存在商品型号 " + input.factoryModel());
+        boolean duplicate = modelExists(workspace, input.factoryCode(), input.factoryModel(), id, false);
+        if (duplicate) throw new BusinessException(409, "商品库已存在商品型号 " + input.factoryModel());
         if (input.id() == null) {
             jdbc.update("""
                 insert into office_product(product_id, workspace_id, name, category_code, factory_code, factory_model,
@@ -523,10 +538,22 @@ public class LocalProductService {
 
     List<String> existingModels(String workspace, String factoryCode) {
         String factory = factoryCode == null ? "" : factoryCode.strip().toUpperCase(Locale.ROOT);
-        return jdbc.query("""
-            select distinct factory_model from office_product
-            where workspace_id = ? and (? = '' or factory_code = ?)
-            """, (row, index) -> row.getString(1), workspace, factory, factory);
+        return scopedJdbc().queryForList("select distinct p.factory_model from office_product p where "
+            + LocalProductVisibility.predicate("p.workspace_id") + " and (:factory = '' or p.factory_code = :factory)",
+            LocalCatalogReader.Scope.catalog(workspace).parameters().addValue("factory", factory), String.class);
+    }
+
+    boolean modelExists(String workspace, String factory, String model, String excluding, boolean matchUnspecified) {
+        return Boolean.TRUE.equals(scopedJdbc().queryForObject("select exists(select 1 from office_product p where "
+            + LocalProductVisibility.predicate("p.workspace_id")
+            + " and p.product_id <> :id and p.factory_model = :model"
+            + " and (:factory = '' or p.factory_code = :factory or (:unspecified and p.factory_code = '')))",
+            LocalCatalogReader.Scope.catalog(workspace).parameters().addValue("factory", factory).addValue("model", model)
+                .addValue("id", excluding).addValue("unspecified", matchUnspecified), Boolean.class));
+    }
+
+    private NamedParameterJdbcTemplate scopedJdbc() {
+        return new NamedParameterJdbcTemplate(jdbc);
     }
 
     private OfficeUser requireMember() {

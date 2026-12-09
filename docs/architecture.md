@@ -176,17 +176,17 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 Office 本地商品、规格和图片表沿用 RSDP 的款式与变体模型及毫米尺寸口径。Office 本地保存时同事务记录待发送数据，由后台向已配置的接入端自动推送。RSDP 每次录入或导入建立一张审核单，按商品保存候选和审核决定。每个获准商品独立写入正式主档、变体和来源映射。现有共享目录仍以 RSDP 正式主档为准。表结构、来源、版本和接口权限见 [INTEG-003](tasks/INTEG-003-office-product-review.md)。
 
-Office 私有商品图片使用本库的 `office_product_image_embedding`。保存后的图片由后台自动编码进入 pgvector，检索只在当前工作区查找有效商品和图片。私有查询 ID 绑定用户及工作区，支持公共库关闭后的搜款。模型、部署及验证见 [CAT-015](tasks/CAT-015-office-local-product-vectors.md)。
+Office 本地商品图片使用本库的 `office_product_image_embedding`。保存后的图片由后台自动编码进入 pgvector；所有经销商工作区共用经销商来源的有效商品和图片，工厂工作区只查本区。查询 ID 继续绑定用户及其工作区，支持公共库关闭后的搜款。模型、部署及验证见 [CAT-015](tasks/CAT-015-office-local-product-vectors.md)、[CAT-024](tasks/CAT-024-shared-dealer-catalog.md)。
 
 `/api/v1/office/admin/local-products` 提供商品管理的只读接口。列表、详情、图片和 Excel 批次均校验系统管理员会话和显式选择的工作区。批次详情读取 `office_product_outbox` 的投递状态和审核单回执号；已接收表示 RSDP 收到数据，逐商品审核结论在 RSDP 查看。见 [INTEG-003](tasks/INTEG-003-office-product-review.md#office-系统管理员查看本地商品)。
 
-统一商品库 `/api/v1/products/browse` 从会话确定本地读取范围。系统管理员可读各工作区，工作区账号仅查询本区。系统管理员的公共同款覆盖集合合并已启用的工作区确认关联，工作区账号使用本区确认关联。同款排除在分页和计数前执行，仍沿用本地商品详情和图片接口的服务端授权。见 [CAT-016](tasks/CAT-016-local-overlap-and-quotation.md#系统管理员的统一商品库)。
+统一商品库 `/api/v1/products/browse` 从会话确定本地读取范围。`LocalCatalogReader.Scope` 与 `LocalProductVisibility` 统一覆盖列表、搜索、计数、分类、颜色、图片、规格和推荐：经销商共享，工厂独立，系统管理员可读全部。管理员显式选择工作区的管理入口仍严格按录入来源只读查询。公共同款覆盖集合按可读来源合并已启用的确认关联，在分页和计数前排除同款。见 [CAT-016](tasks/CAT-016-local-overlap-and-quotation.md#系统管理员的统一商品库)、[CAT-024](tasks/CAT-024-shared-dealer-catalog.md)。
 
-排版选品按当前会话工作区读取本地有效规格，商品引用沿用 `OFFICE-LOCAL-<productId>`，选品使用带同一前缀的规格引用。授权公共目录继续按现有开关读取。本地参考价用于方案参考金额，缺价可保存方案草稿。详见 [RECOMMEND-005](tasks/RECOMMEND-005-local-product-selection.md)。
+排版选品按当前会话的商品库范围读取本地有效规格，商品引用沿用 `OFFICE-LOCAL-<productId>`，选品使用带同一前缀的规格引用。共享不改变历史商品引用，项目和画布权限继续独立核验。授权公共目录继续按现有开关读取。本地参考价用于方案参考金额，缺价可保存方案草稿。详见 [RECOMMEND-005](tasks/RECOMMEND-005-local-product-selection.md)、[CAT-024](tasks/CAT-024-shared-dealer-catalog.md)。
 
-本地商品列表的 `search` 按名称和厂内型号匹配，分页行返回主图 ID，图片内容由单独的图片接口读取。列表、详情和图片继续按工作区隔离。列表和详情响应中的 `canWrite` 供界面显示录入和编辑操作，保存按当前服务端权限独立核验。同一工作区的普通商品库浏览另走 [CAT-017](tasks/CAT-017-office-local-keyword-search.md) 的规范化与 trigram 入口；本地管理列表保持这里的原始连续包含语义。
+本地商品列表的 `search` 按名称、厂内型号和厂内编码规范化召回，分页行返回主图 ID，图片内容由单独接口读取。列表、详情、图片和普通商品库浏览使用相同商品范围与 [CAT-017](tasks/CAT-017-office-local-keyword-search.md) 召回规则。响应中的 `canWrite` 供界面显示操作，保存仍独立核验当前账号维护权及商品版本。
 
-Office 本地商品以 `office_product.shelf_status` 保存 `on/off`，新建默认为 `on`；编辑保留原状态。`PUT /api/v1/office/local-products/shelf` 对当前工作区授权写入者开放，按批次幂等和商品 revision 整批核验。下架规格退出目录、推荐、选品和当前核价解析，历史画布与确认快照继续保留引用。系统管理员跨工作区查看接口保持只读。
+Office 本地商品以 `office_product.shelf_status` 保存 `on/off`，新建默认为 `on`；编辑保留原状态。`PUT /api/v1/office/local-products/shelf` 对当前账号可维护的商品库开放，按批次幂等和商品 revision 整批核验。商品保存、上下架、删除、同步和工作区类型切换共用目录事务锁，保护跨经销商型号唯一与访问范围；实际变更写回商品来源工作区。跨来源编辑按来源的供应厂绑定生成投递批次，保留真实编辑人和调用方回执。下架规格退出新选品和当前核价，历史画布与确认快照保留，管理员管理入口仍只读。
 
 `DELETE /api/v1/office/local-products/{productId}` 只允许永久删除已下架商品，清理本地商品、规格和图片并写审计，不修改公共主库或历史方案。已建立同步关系的商品在 `office_product_sync_state.deleted_at` 保留删除标记，`needsSync` 与 `apply` 均拒绝自动回导。保存、上下架、删除与商品同步使用同一工作区事务锁；保存 UPDATE 同时按 revision 作条件更新。相关迁移及已知报价确认并发窗口见 [CAT-023](tasks/CAT-023-local-product-shelf.md)。
 

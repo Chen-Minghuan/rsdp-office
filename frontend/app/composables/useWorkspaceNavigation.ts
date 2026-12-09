@@ -4,12 +4,12 @@ export function useWorkspaceNavigation() {
   const route = useRouter().currentRoute
   const store = useOfficeStore()
   const workspace = useWorkspaceStore()
-  const isProjectBench = computed(() => route.value.path.replace(/\/$/, '') === projectBenchPath)
+  const isProjectBench = computed(() => route.value.name === 'workspace-project-bench' || route.value.path.replace(/\/$/, '') === projectBenchPath)
   const isProjectOverview = computed(() => isProjectBench.value && route.value.query.view === 'overview')
   const isProjectDrawing = computed(() => isProjectBench.value
     && !isProjectOverview.value
     && (typeof route.value.query.floorId === 'string' || route.value.query.view === 'drawing'))
-  const isDesignWorkflow = computed(() => ['/canvas', '/proposal', '/agent'].includes(route.value.path))
+  const isDesignWorkflow = computed(() => ['canvas', 'proposal', 'agent'].includes(String(route.value.name)) || ['/canvas', '/proposal', '/agent'].includes(route.value.path))
   const isProjectWorkflow = computed(() => isProjectOverview.value || isProjectDrawing.value || isDesignWorkflow.value)
   const floorReady = computed(() => {
     const floorId = workspace.currentFloorId
@@ -31,12 +31,12 @@ export function useWorkspaceNavigation() {
     ]
   })
   const activeLink = computed(() => {
-    const { path, query } = route.value
+    const { name, path, query } = route.value
     if (isProjectBench.value) return 'workbench'
-    if (path === '/products' || path.startsWith('/products/')) return 'products'
-    if (path === '/proposal') return 'proposal'
-    if (path === '/agent' || (path === '/canvas' && query.mode === 'design' && query.view === 'products')) return 'scheme'
-    if (path === '/canvas') return 'space'
+    if (String(name).startsWith('products') || path === '/products' || path.startsWith('/products/')) return 'products'
+    if (name === 'proposal' || path === '/proposal') return 'proposal'
+    if (name === 'agent' || path === '/agent' || ((name === 'canvas' || path === '/canvas') && query.mode === 'design' && query.view === 'products')) return 'scheme'
+    if (name === 'canvas' || path === '/canvas') return 'space'
   })
 
   return { isProjectBench, isProjectDrawing, isProjectOverview, isDesignWorkflow, isProjectWorkflow, floorReady, links, activeLink }

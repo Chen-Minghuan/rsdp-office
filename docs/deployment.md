@@ -6,6 +6,12 @@
 
 2026-12-01 本机 3001 仅同步测试站工作区的 Office 商品、规格、图片和参考价，项目与画布继续使用本机数据。现已改为 Java 后端内置服务，通过已有鉴权商品接口定期拉取，无需发布源服务器应用或改换本机整体数据源。此前 Python 工具和 LaunchAgent 已移除。配置、冲突保护、持久化重试和真实接口验证见 [DEV-001](tasks/DEV-001-test-product-sync.md)。
 
+## 静态前端商品管理站地址
+
+[Compose](../compose.deploy.yaml) 的两个前端镜像构建均可传入 `NUXT_PUBLIC_RSDP_WEB_URL`，由 [Dockerfile](../frontend/Dockerfile) 在 `pnpm generate` 前注入，缺省为空。静态产物需要重新构建才能更改该值。`Jenkinsfile.test` 单独设置测试域名，正式流水线不继承该域名。
+
+当前 `useRsdpWeb()` 已没有页面调用方；保留该配置能力不代表当前页面已有外部管理站跳转。历史测试站部署证据与本次分支同步边界见 [SYNC-002](tasks/SYNC-002-main-test-backfill.md)。
+
 ## 服务器约定
 
 Office 本地商品关键词搜索依赖 `pg_trgm`。每个 Office 数据库需分别将扩展安装在 `public`；Java 启动时通过 `20261201_office_local_product_trgm.sql` 幂等创建扩展、规范化函数及两个 GIN 表达式索引。应用数据库角色需具备相应创建权限，或先由数据库管理员预装扩展。扩展存在于其他 schema 时应先核对部署契约，不能把安装了扩展等同于索引和搜索函数已经生效。本机与测试站安装、备份及真实查询记录见 [CAT-017](tasks/CAT-017-office-local-keyword-search.md#2026-12-02-pr-44-合并与扩展部署)。
