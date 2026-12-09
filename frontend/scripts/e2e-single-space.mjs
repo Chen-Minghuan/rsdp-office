@@ -116,6 +116,24 @@ try {
   const spaceSelect = page.getByTestId('design-space-switcher')
   assert.equal(await spaceSelect.locator('[data-space-id="ROOM-L"]').getAttribute('aria-current'), 'page')
   assert.deepEqual(await spaceSelect.locator('[data-space-id]').evaluateAll(nodes => nodes.map(node => [node.getAttribute('data-space-id'), node.textContent.replace(/\s+/g, ' ').trim()])), [['ROOM-L', '独立 L 形办公室待确认 · 4 件'], ['ROOM-B', '其他会议室待确认 · 1 件']])
+  assert.equal(await spaceSelect.locator(':scope > .grid').evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length), 1, '设计模式空间列表应保持单列')
+  const originalDesignSpaceName = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = store.objects.find(object => object.id === 'ROOM-B')
+    const original = zone.name
+    zone.name = '超长排版空间名称'.repeat(10)
+    return original
+  })
+  const longDesignSpaceName = '超长排版空间名称'.repeat(10)
+  await spaceSelect.getByRole('button', { name: '选择排版空间 ' + longDesignSpaceName, exact: true }).waitFor()
+  const longDesignSpaceLabel = spaceSelect.locator('[data-space-id="ROOM-B"] > span > span').first()
+  assert.ok(await longDesignSpaceLabel.evaluate(element => element.scrollWidth > element.clientWidth), '设计空间长名称应在自身宽度内省略')
+  assert.ok(await spaceSelect.evaluate(element => element.scrollWidth <= element.clientWidth + 1), '设计空间长名称不得撑宽列表')
+  await page.evaluate(original => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.find(object => object.id === 'ROOM-B').name = original
+  }, originalDesignSpaceName)
+  await spaceSelect.getByRole('button', { name: '选择排版空间 ' + originalDesignSpaceName, exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: '上一个空间', exact: true }).isDisabled(), true)
   await page.getByRole('button', { name: '折叠默认楼层空间', exact: true }).click()
   assert.equal(await spaceSelect.isVisible(), false)
@@ -216,16 +234,32 @@ try {
   await page.locator('[data-id="F-SOFT"]').click({ button: 'right' })
   const sizeDialog = page.getByTestId('furniture-size-dialog')
   await sizeDialog.waitFor()
-  await sizeDialog.locator('input').first().fill('30000')
-  await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
+  const sizeWidth = sizeDialog.getByLabel('宽度 mm')
+  const sizeDepth = sizeDialog.getByLabel('深度 mm')
+  await sizeWidth.fill('30000')
+  await sizeWidth.press('Enter')
   await sizeDialog.getByRole('alert').filter({ hasText: '请缩小宽度或深度' }).waitFor()
-  assert.equal((await state()).objects.find(object => object.id === 'F-SOFT').w, 600, '越界时保留原家具尺寸')
-  await sizeDialog.locator('input').first().fill('600')
-  await sizeDialog.locator('input').nth(1).fill('400')
-  await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
+  const outOfBounds = (await state()).objects.find(object => object.id === 'F-SOFT')
+  assert.equal(outOfBounds.w, 600, 'Enter 提交越界尺寸时保留原家具宽度')
+  assert.equal(outOfBounds.h, 300, 'Enter 提交越界尺寸时保留原家具深度')
+  assert.equal(await sizeDialog.isVisible(), true, '尺寸校验失败后保留弹窗')
+  await sizeWidth.fill('600')
+  await sizeDepth.fill('400')
+  await sizeDepth.press('Shift+Enter')
+  await sizeDepth.press('Control+Enter')
+  await sizeDepth.evaluate(element => {
+    for (const eventInit of [{ isComposing: true }, { repeat: true }]) {
+      element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true, ...eventInit }))
+    }
+  })
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  assert.equal(await sizeDialog.isVisible(), true, '组合键、输入法组字和重复按键不得应用尺寸')
+  assert.equal((await state()).objects.find(object => object.id === 'F-SOFT').h, 300, '被忽略的 Enter 不得写回几何')
+  await sizeDepth.press('Enter')
   await sizeDialog.waitFor({ state: 'detached', timeout: 5000 })
   await page.locator('p[role="status"]').filter({ hasText: '已调整尺寸；请复核' }).waitFor()
   const resized = (await state()).objects.find(object => object.id === 'F-SOFT')
+  assert.equal(resized.w, 600)
   assert.equal(resized.h, 400)
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
@@ -233,11 +267,11 @@ try {
   })
   await canvas().locator('[data-id="F-SOFT"]').waitFor({ state: 'detached', timeout: 5000 })
 
-  // 未修改尺寸时只提示无变化，不写回几何，也不显示更新数量
+  // 未修改尺寸时按 Enter 只提示无变化，不写回几何，也不显示更新数量
   const beforeUnchanged = (await state()).objects.find(object => object.id === 'F-L3')
   await page.locator('[data-id="F-L3"]').click({ button: 'right' })
   await sizeDialog.waitFor()
-  await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
+  await page.keyboard.press('Enter')
   await sizeDialog.waitFor({ state: 'detached', timeout: 5000 })
   await page.locator('p[role="status"]').filter({ hasText: '尺寸未变化，无需更新' }).waitFor()
   assert.deepEqual((await state()).objects.find(object => object.id === 'F-L3'), beforeUnchanged)

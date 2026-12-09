@@ -9,7 +9,7 @@ import CanvasLayerMenu from './CanvasLayerMenu.vue'
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
-const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; hasDrawingUnderlay: boolean }>()
+const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
 const tool = defineModel<string>('tool', { default: 'select' })
@@ -54,6 +54,36 @@ const emit = defineEmits<{
   whiteModel: []
   rotate: [degrees: number]
 }>()
+const rootElement = ref<HTMLElement | null>(null)
+/** 拖动对象期间历史快照与拖动中的引用不一致；按钮与 Ctrl+Z/Ctrl+Y 共用此禁用条件。 */
+const historyBlocked = computed(() => !!props.objectDragging)
+
+/** 撤销/恢复快捷键：与工具栏按钮同条件；对应历史为空（按钮禁用）时不响应。 */
+function onHistoryShortcut(event: KeyboardEvent) {
+  if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+  const key = event.key.toLowerCase()
+  if (key !== 'z' && key !== 'y') return
+  if (event.defaultPrevented) return
+  const target = event.target instanceof HTMLElement ? event.target : null
+  if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
+  // 弹层打开时不操作底层画布；3D 白模弹层无 aria-modal，单独守卫。
+  if (document.querySelector('[aria-modal="true"], dialog:modal, [data-testid="white-model-preview"]')) return
+  // 方案保存等忙碌态用 inert 禁用工具栏按钮，窗口级快捷键也要同样停用。
+  if (rootElement.value?.closest('[inert]')) return
+  // 拖动中不响应撤销/恢复，与按钮禁用保持一致；不拦截事件本身。
+  if (historyBlocked.value) return
+  if (key === 'z') {
+    if (!store.undoStack.length) return
+    event.preventDefault()
+    emit('undo')
+  } else {
+    if (!store.redoStack.length) return
+    event.preventDefault()
+    emit('redo')
+  }
+}
+onMounted(() => window.addEventListener('keydown', onHistoryShortcut))
+onBeforeUnmount(() => window.removeEventListener('keydown', onHistoryShortcut))
 
 /** 临时平移（中键/空格）期间高亮“拖动”，并抑制原工具高亮，与空间核对页一致。 */
 function toolActive(key: string) {
@@ -78,6 +108,10 @@ const layersOpen = computed({
 const selectionHelpDismissed = ref(false)
 /** 楼层参考图列表：数据来自项目总览页上传的楼层参考图，随工作区缓存联动。 */
 const floorReferenceImages = computed(() => workspace.currentFloor?.referenceImages ?? [])
+const floorReferenceMaxHeight = computed(() => {
+  const height = props.canvasHeight || 0
+  return Number.isFinite(height) && height > 0 ? `${Math.floor(height)}px` : undefined
+})
 /** 弹出层互斥：同一时间只展开一个工具面板。 */
 function togglePopover(which: ToolbarPopover) {
   openPopover.value = openPopover.value === which ? null : which
@@ -103,31 +137,55 @@ const facilityTools: Array<{ kind: SpatialFacilityKind; label: string; hint: str
   { kind: 'FIRE_FACILITY', label: '消防设施', hint: '拖出占地矩形' },
   { kind: 'ELECTRICAL_BOX', label: '电箱', hint: '拖出占地矩形' },
   { kind: 'SKIRTING', label: '踢脚线', hint: '沿墙拖出踢脚线，自动贴墙' },
-  { kind: 'POWER_OUTLET', label: '电源', hint: '拖出标记色块，拖角点等比缩放（50–600mm）' },
-  { kind: 'DATA_OUTLET', label: '弱电', hint: '拖出标记色块，拖角点等比缩放（50–600mm）' },
+  { kind: 'POWER_OUTLET', label: '电源', hint: '拖出标记色块' },
+  { kind: 'DATA_OUTLET', label: '弱电', hint: '拖出标记色块' },
 ]
+const expandedChannelId = ref<string | null>(null)
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
 const channels = computed<LayoutChannel[]>(() => zone.value?.layoutPreferences?.channels || [])
 const zoneBounds = computed(() => zone.value ? canvasZoneBounds(zone.value) : { minX: 0, minY: 0 })
-watch(() => store.designZoneId, () => { openPopover.value = null })
+const canPasteChannel = computed(() => !!zone.value && store.channelClipboard?.zoneId === zone.value.id)
+watch(() => store.designZoneId, () => { openPopover.value = null; expandedChannelId.value = null })
+watch(() => store.channelPlacement, draft => {
+  if (!draft) return
+  openPopover.value = null
+  expandedChannelId.value = null
+})
+watch(channels, items => {
+  if (expandedChannelId.value && !items.some(item => item.id === expandedChannelId.value)) expandedChannelId.value = null
+})
 function saveChannels(next: LayoutChannel[]) {
   if (zone.value) store.updateZoneChannels(zone.value.id, next)
 }
 function addChannel(orientation: LayoutChannel['orientation']) {
   if (!zone.value) return
+  store.cancelChannelPlacement()
   const center = orientation === 'vertical' ? (zoneBounds.value.minX + zoneBounds.value.maxX) / 2 : (zoneBounds.value.minY + zoneBounds.value.maxY) / 2
-  saveChannels([...channels.value, { id: uid('ch'), orientation, offsetMm: Math.round(center - DEFAULT_CHANNEL_WIDTH_MM / 2), widthMm: DEFAULT_CHANNEL_WIDTH_MM }])
+  const channel: LayoutChannel = { id: uid('ch'), orientation, offsetMm: Math.round(center - DEFAULT_CHANNEL_WIDTH_MM / 2), widthMm: DEFAULT_CHANNEL_WIDTH_MM }
+  saveChannels([...channels.value, channel])
+  expandedChannelId.value = channel.id
+}
+function copyChannel(id: string) {
+  if (!zone.value) return
+  if (store.copyZoneChannel(zone.value.id, id) && store.beginChannelPlacement(zone.value.id)) openPopover.value = null
+}
+function pasteChannel() {
+  if (zone.value && store.beginChannelPlacement(zone.value.id)) openPopover.value = null
+}
+function toggleChannelDetails(id: string) {
+  expandedChannelId.value = expandedChannelId.value === id ? null : id
 }
 function updateChannel(id: string, patch: Partial<LayoutChannel>) {
   saveChannels(channels.value.map(channel => channel.id === id ? { ...channel, ...patch } : channel))
 }
 function removeChannel(id: string) {
   saveChannels(channels.value.filter(channel => channel.id !== id))
+  if (expandedChannelId.value === id) expandedChannelId.value = null
 }
 </script>
 
 <template>
-  <div class="relative flex min-h-14 flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-white px-2.5 py-1">
+  <div ref="rootElement" class="relative flex min-h-14 flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-white px-2.5 py-1">
     <button type="button"
       class="flex flex-none flex-col items-center gap-0.5 rounded-none px-2.5 py-1.5 text-[10px] transition"
       :class="openPopover === 'floorReferences' ? 'bg-accent-tint text-accent-ink' : 'text-muted hover:bg-bg'"
@@ -177,14 +235,14 @@ function removeChannel(id: string) {
       <template v-if="mode === 'design'">
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': showDimensions }"
           :aria-pressed="showDimensions" aria-label="尺寸标注" @click="showDimensions = !showDimensions">尺寸</button>
-        <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
+        <button v-if="!props.previewInFooter" class="px-2 py-1.5 rounded-none text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
         <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="旋转场景视图" title="顺时针旋转视图 90°，不改变排版" @click="emit('rotate', 90)">↻ {{ props.viewRotation || 0 }}°</button>
         <button v-if="props.viewRotation" class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="复位场景视图" @click="emit('rotate', -props.viewRotation)">复位</button>
       </template>
-      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="撤销" title="撤销" :disabled="!store.undoStack.length" @click="emit('undo')">
+      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="撤销" title="Ctrl+Z 撤销" :disabled="!store.undoStack.length || historyBlocked" @click="emit('undo')">
         <AppIcon name="undo" size="4" />
       </button>
-      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="恢复" title="恢复上一次撤销的编辑" :disabled="!store.redoStack.length" @click="emit('redo')">
+      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="恢复" title="Ctrl+Y 恢复" :disabled="!store.redoStack.length || historyBlocked" @click="emit('redo')">
         <AppIcon name="redo" size="4" />
       </button>
       <div class="flex flex-none items-center gap-1">
@@ -194,11 +252,13 @@ function removeChannel(id: string) {
           v-model:show-outline="showOutline" v-model:show-original="showOriginal" />
       </div>
     </div>
-    <div v-if="openPopover === 'floorReferences'" class="absolute left-0 top-full z-30 w-64 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="floor-reference-popover" @click.stop>
-      <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>
-      <div v-if="floorReferenceImages.length" class="grid max-h-72 grid-cols-2 gap-2 overflow-y-auto">
+    <div v-if="openPopover === 'floorReferences'" class="absolute left-0 top-full z-30 flex max-h-72 w-64 flex-col overflow-hidden border border-line bg-white p-2 text-[11px] text-[#5f5b56]" :style="{ maxHeight: floorReferenceMaxHeight }" data-testid="floor-reference-popover" @click.stop>
+      <strong class="block flex-none px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>
+      <div v-if="floorReferenceImages.length" class="grid min-h-0 grid-cols-1 gap-2 overflow-y-auto" data-testid="floor-reference-list">
         <a v-for="image in floorReferenceImages" :key="image.url" :href="sameOriginAssetUrl(image.url)" target="_blank" rel="noopener noreferrer" class="grid gap-1 hover:underline">
-          <img :src="sameOriginAssetUrl(image.url)" :alt="image.name || '楼层参考图'" loading="lazy" class="aspect-[1.4] w-full border border-line bg-bg object-cover">
+          <div class="relative aspect-[1.4] w-full border border-line bg-bg">
+            <ProductImagePreview :src="image.url" :alt="image.name || '楼层参考图'" size="small" />
+          </div>
           <span class="truncate">{{ image.name || '参考图' }}</span>
         </a>
       </div>
@@ -218,36 +278,45 @@ function removeChannel(id: string) {
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="region-tool-poly" @click="startRegionTool('poly')">多边形布置区</button>
       <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">启用中的布置区限制家具可排范围（并集 ∩ 空间轮廓）；没有启用区时维持全房间可排。多边形逐点绘制，Enter 或双击结束，Esc 取消。列表与开关在画布左侧面板。</p>
     </div>
-    <div v-if="openPopover === 'facilities' && zone" class="absolute left-64 top-full z-30 w-56 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="facility-popover" @click.stop>
+    <div v-if="openPopover === 'facilities' && zone" class="absolute left-64 top-full z-30 w-72 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="facility-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">设施 / 点位标注</strong>
       <button v-for="item in facilityTools" :key="item.kind" class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" :data-testid="'facility-tool-' + item.kind" @click="startFacilityTool(item.kind)">
-        {{ item.label }}<span class="block text-[9px] text-muted">{{ item.hint }}</span>
+        {{ item.label }}<span class="text-[10px] text-muted">（{{ item.hint }}）</span>
       </button>
       <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；需要实际禁放请用建筑标注的禁放区。</p>
     </div>
-    <div v-if="openPopover === 'channels' && zone" class="absolute left-60 top-full z-30 max-h-[75vh] w-[380px] overflow-y-auto border border-line bg-white p-3 text-[11px] text-[#5f5b56]" data-testid="channel-popover" @click.stop>
-      <div class="mb-2 flex items-center justify-between">
+    <div v-if="openPopover === 'channels' && zone" class="absolute left-60 top-full z-30 flex max-h-[70vh] w-[340px] flex-col border border-line bg-white text-[11px] text-[#5f5b56]" data-testid="channel-popover" @click.stop>
+      <div class="mx-3 mt-3 mb-2 flex flex-none items-center justify-between">
         <strong class="text-xs text-[#4f493f]">通道设置 · {{ channels.length }}</strong>
         <button class="px-1 text-muted hover:text-[#4f493f]" aria-label="关闭通道设置" @click="openPopover = null"><AppIcon name="close" size="3.5" /></button>
       </div>
-      <p class="mb-2 text-[10px] leading-relaxed text-muted">通道是排版约束，自动排版与确认都会避让。位置可直接在画布上拖动，宽度与净距均为策略值。</p>
-      <div v-for="channel in channels" :key="channel.id" class="mt-2 rounded-none border border-line p-2" :data-testid="'channel-' + channel.orientation">
-        <div class="flex items-center justify-between text-[10px] font-semibold">
-          <span>{{ channel.orientation === 'vertical' ? '纵向通道' : '横向通道' }}</span>
-          <button class="font-normal text-[#8c633d] underline" :aria-label="'移除' + (channel.orientation === 'vertical' ? '纵向' : '横向') + '通道'" @click="removeChannel(channel.id)">移除</button>
+      <p class="mx-3 mb-2 flex-none text-[10px] leading-relaxed text-muted">点击摘要编辑参数；Ctrl+左键点通道条带或「复制并放置」后连续点击画布放置，Esc 或右键取消。</p>
+      <div class="min-h-0 flex-1 overflow-y-auto px-3 pb-2" data-testid="channel-list">
+        <div v-for="channel in channels" :key="channel.id" class="mt-2 rounded-none border border-line p-2" :data-testid="'channel-' + channel.orientation">
+          <div class="flex items-center gap-2 text-[10px]">
+            <button type="button" class="flex min-w-0 flex-1 items-center gap-1.5 text-left" :data-testid="'channel-toggle-' + channel.id" :aria-expanded="expandedChannelId === channel.id" :aria-label="'编辑' + (channel.orientation === 'vertical' ? '纵向' : '横向') + '通道'" @click="toggleChannelDetails(channel.id)">
+              <AppIcon name="chevronDown" size="3" class="flex-none transition-transform" :class="expandedChannelId === channel.id ? 'rotate-180' : ''" />
+              <span class="min-w-0 flex-1 truncate"><strong>{{ channel.orientation === 'vertical' ? '纵向通道' : '横向通道' }}</strong><span class="ml-1.5 text-muted">{{ channel.widthMm }}mm · {{ channel.orientation === 'vertical' ? '距左' : '距上' }} {{ Math.round(channel.offsetMm - (channel.orientation === 'vertical' ? zoneBounds.minX : zoneBounds.minY)) }}mm</span></span>
+            </button>
+            <button class="flex-none font-normal text-[#5d7f4c] underline" :data-testid="'copy-channel-' + channel.id" :aria-label="'复制并放置' + (channel.orientation === 'vertical' ? '纵向' : '横向') + '通道'" title="复制并立即在画布连续放置" @click="copyChannel(channel.id)">复制并放置</button>
+            <button class="flex-none font-normal text-[#8c633d] underline" :aria-label="'移除' + (channel.orientation === 'vertical' ? '纵向' : '横向') + '通道'" @click="removeChannel(channel.id)">移除</button>
+          </div>
+          <div v-if="expandedChannelId === channel.id" :data-testid="'channel-details-' + channel.id">
+            <div class="mt-2 grid grid-cols-2 gap-1 text-[10px] text-muted">
+              <label>宽度 mm<input :value="channel.widthMm" type="number" min="1" step="100" aria-label="通道宽度（毫米）" class="w-full border border-line bg-white px-1" @change="updateChannel(channel.id, { widthMm: Math.max(1, Number(($event.target as HTMLInputElement).value) || channel.widthMm) })"></label>
+              <label>{{ channel.orientation === 'vertical' ? '距左' : '距上' }} mm<input :value="Math.round(channel.offsetMm - (channel.orientation === 'vertical' ? zoneBounds.minX : zoneBounds.minY))" type="number" step="100" aria-label="通道位置（毫米）" class="w-full border border-line bg-white px-1" @change="updateChannel(channel.id, { offsetMm: Number(($event.target as HTMLInputElement).value) + (channel.orientation === 'vertical' ? zoneBounds.minX : zoneBounds.minY) })"></label>
+              <label :title="'沿走向相对' + (channel.orientation === 'vertical' ? '上侧' : '左侧') + '，留空=贯通'">起点 mm（空=贯通）<input :value="channel.startMm === undefined ? '' : Math.round(channel.startMm - (channel.orientation === 'vertical' ? zoneBounds.minY : zoneBounds.minX))" type="number" step="100" aria-label="通道起点（毫米）" class="w-full border border-line bg-white px-1" @change="updateChannel(channel.id, { startMm: ($event.target as HTMLInputElement).value === '' ? undefined : Number(($event.target as HTMLInputElement).value) + (channel.orientation === 'vertical' ? zoneBounds.minY : zoneBounds.minX) })"></label>
+              <label :title="'沿走向相对' + (channel.orientation === 'vertical' ? '上侧' : '左侧') + '，留空=贯通'">终点 mm（空=贯通）<input :value="channel.endMm === undefined ? '' : Math.round(channel.endMm - (channel.orientation === 'vertical' ? zoneBounds.minY : zoneBounds.minX))" type="number" step="100" aria-label="通道终点（毫米）" class="w-full border border-line bg-white px-1" @change="updateChannel(channel.id, { endMm: ($event.target as HTMLInputElement).value === '' ? undefined : Number(($event.target as HTMLInputElement).value) + (channel.orientation === 'vertical' ? zoneBounds.minY : zoneBounds.minX) })"></label>
+            </div>
+            <label class="mt-1 block text-[10px] text-muted">两侧净距 mm<input :value="channel.clearanceMm || 0" type="number" min="0" step="50" aria-label="通道两侧净距（毫米）" class="w-full border border-line bg-white px-1" @change="updateChannel(channel.id, { clearanceMm: Math.max(0, Number(($event.target as HTMLInputElement).value) || 0) })"></label>
+            <label v-if="channel.orientation === 'vertical'" class="mt-1 block text-[10px] text-muted"><input :checked="!!channel.fromSecondRow" type="checkbox" aria-label="仅从二排起" @change="updateChannel(channel.id, { fromSecondRow: ($event.target as HTMLInputElement).checked })"> 仅从二排起（首排桌列不断开）</label>
+          </div>
         </div>
-        <div class="mt-1 grid grid-cols-2 gap-1 text-[10px] text-muted">
-          <label>宽度 mm<input :value="channel.widthMm" type="number" min="1" step="100" aria-label="通道宽度（毫米）" class="w-full border border-line bg-white px-1" @change="updateChannel(channel.id, { widthMm: Math.max(1, Number(($event.target as HTMLInputElement).value) || channel.widthMm) })"></label>
-          <label>{{ channel.orientation === 'vertical' ? '距左' : '距上' }} mm<input :value="Math.round(channel.offsetMm - (channel.orientation === 'vertical' ? zoneBounds.minX : zoneBounds.minY))" type="number" step="100" aria-label="通道位置（毫米）" class="w-full border border-line bg-white px-1" @change="updateChannel(channel.id, { offsetMm: Number(($event.target as HTMLInputElement).value) + (channel.orientation === 'vertical' ? zoneBounds.minX : zoneBounds.minY) })"></label>
-          <label>起点 mm（{{ channel.orientation === 'vertical' ? '距上' : '距左' }}，空=贯通）<input :value="channel.startMm === undefined ? '' : Math.round(channel.startMm - (channel.orientation === 'vertical' ? zoneBounds.minY : zoneBounds.minX))" type="number" step="100" aria-label="通道起点（毫米）" class="w-full border border-line bg-white px-1" @change="updateChannel(channel.id, { startMm: ($event.target as HTMLInputElement).value === '' ? undefined : Number(($event.target as HTMLInputElement).value) + (channel.orientation === 'vertical' ? zoneBounds.minY : zoneBounds.minX) })"></label>
-          <label>终点 mm（空=贯通）<input :value="channel.endMm === undefined ? '' : Math.round(channel.endMm - (channel.orientation === 'vertical' ? zoneBounds.minY : zoneBounds.minX))" type="number" step="100" aria-label="通道终点（毫米）" class="w-full border border-line bg-white px-1" @change="updateChannel(channel.id, { endMm: ($event.target as HTMLInputElement).value === '' ? undefined : Number(($event.target as HTMLInputElement).value) + (channel.orientation === 'vertical' ? zoneBounds.minY : zoneBounds.minX) })"></label>
-        </div>
-        <label class="mt-1 block text-[10px] text-muted">两侧净距 mm<input :value="channel.clearanceMm || 0" type="number" min="0" step="50" aria-label="通道两侧净距（毫米）" class="w-full border border-line bg-white px-1" @change="updateChannel(channel.id, { clearanceMm: Math.max(0, Number(($event.target as HTMLInputElement).value) || 0) })"></label>
-        <label v-if="channel.orientation === 'vertical'" class="mt-1 block text-[10px] text-muted"><input :checked="!!channel.fromSecondRow" type="checkbox" aria-label="仅从二排起" @change="updateChannel(channel.id, { fromSecondRow: ($event.target as HTMLInputElement).checked })"> 仅从二排起（首排桌列不断开）</label>
       </div>
-      <div class="mt-2 flex gap-3">
+      <div class="flex flex-none flex-wrap gap-3 border-t border-line bg-white p-3">
         <button class="text-[#5d7f4c] underline" data-testid="add-channel-vertical" @click="addChannel('vertical')">添加纵向通道</button>
         <button class="text-[#5d7f4c] underline" data-testid="add-channel-horizontal" @click="addChannel('horizontal')">添加横向通道</button>
+        <button class="text-[#5d7f4c] underline disabled:cursor-not-allowed disabled:text-muted disabled:no-underline" data-testid="paste-channel" :disabled="!canPasteChannel" title="根据已有复制快照再次连续放置，Esc 或右键取消" @click="pasteChannel">再次粘贴</button>
       </div>
     </div>
   </div>

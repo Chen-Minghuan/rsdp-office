@@ -886,7 +886,7 @@ try {
   await page.getByLabel('搜索商品名称或编码').fill('local-001')
   await page.getByLabel('搜索商品名称或编码').press('Enter')
   await localCard.waitFor()
-  await localCard.getByText('参考价 ¥ 1,380.50 起', { exact: true }).waitFor()
+  await localCard.getByText('¥ 1,380.50', { exact: true }).waitFor()
   await localCard.click()
   await heading(localProduct.name)
   const localDimensions = page.getByTestId('catalog-product-dimensions')
@@ -942,7 +942,7 @@ try {
   assert.equal(await page.getByLabel('宽（mm）').first().isEnabled(), true)
   await page.getByLabel('参考价（元）').first().fill('1420.5')
   await page.getByRole('button', { name: '保存', exact: true }).click()
-  await page.getByText('参考价 ¥ 1,420.50 起', { exact: true }).waitFor()
+  await page.getByText('¥ 1,420.50', { exact: true }).waitFor()
   assert.equal(localReferencePrice, 1420.5)
   staffCanEditLocalProducts = false
   await page.goto(`${baseUrl}/products`)
@@ -1139,6 +1139,10 @@ try {
   await localProductsLink.click()
   await heading('本地商品')
   const localSearch = page.getByRole('searchbox', { name: '搜索商品', exact: true })
+  // 等待首次列表加载完成，避免把挂载请求算成 IME 回车触发的请求。
+  const localList = page.getByRole('region', { name: '本地商品列表', exact: true })
+  await localList.waitFor()
+  await localList.getByRole('status').waitFor({ state: 'hidden' })
   const localRequestsBeforeIme = localListRequests
   await localSearch.evaluate(element => {
     element.value = '本地'
@@ -1523,10 +1527,10 @@ try {
   await page.getByRole('link', { name: '产品库', exact: true }).click()
   await heading('商品库')
   const adminLocalCard = page.getByTestId(`product-card-${localCollectionId}`)
-  await adminLocalCard.getByText('本地商品', { exact: true }).waitFor()
+  await adminLocalCard.getByText('¥ 1,420.50', { exact: true }).waitFor()
   await page.getByTestId(`product-card-${products[1].rspuId}`).waitFor()
   assert.equal(await page.getByTestId(`product-card-${products[0].rspuId}`).count(), 0)
-  assert.match(await adminLocalCard.innerText(), /参考价/)
+  assert.match(await adminLocalCard.innerText(), /¥/)
   await adminLocalCard.getByRole('link').click()
   await heading(localProduct.name)
   await page.getByRole('button', { name: `放大${localProduct.name}图片` }).waitFor()

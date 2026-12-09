@@ -64,6 +64,8 @@
     "e2e:catalog-floor-race": "node scripts/e2e-catalog-floor-race.mjs",
     "e2e:scheme-render-entries": "node scripts/e2e-scheme-render-entries.mjs",
     "test:product-scheme-route": "node scripts/test-product-scheme-route.mjs",
+    "test:product-application-state": "node scripts/test-product-application-state.mjs",
+    "test:product-target-groups": "node scripts/test-product-target-groups.mjs",
     "e2e:project-status": "node scripts/e2e-project-status.mjs",
     "e2e:project-refresh": "node scripts/e2e-project-refresh.mjs",
     "e2e:workspace-isolation": "node scripts/e2e-workspace-isolation.mjs",
@@ -75,7 +77,8 @@
     "e2e:proposal-quote": "node scripts/e2e-proposal-quote.mjs",
     "e2e:floor-references": "node scripts/e2e-floor-references.mjs",
     "e2e:project-permissions": "node scripts/e2e-project-permissions.mjs",
-    "e2e:admin-audit": "node scripts/e2e-admin-audit.mjs"
+    "e2e:admin-audit": "node scripts/e2e-admin-audit.mjs",
+    "e2e:channel-copy": "node scripts/e2e-channel-copy.mjs"
   },
   "dependencies": {
     "@heroicons/vue": "^2.2.0",

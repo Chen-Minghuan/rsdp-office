@@ -15,6 +15,8 @@ export interface CatalogSelectionSlot {
   items: FurnitureObject[]
   selectedItems: FurnitureObject[]
   unselectedItems: FurnitureObject[]
+  /** 逐件家具的已选商品，供多子项弹层展示；槽位汇总取 product。 */
+  itemProducts: (Product | null)[]
   product: Product | null
 }
 
@@ -124,16 +126,21 @@ export function catalogSelectionSlots(items: FurnitureObject[], products: Produc
       items: [item],
       selectedItems: [],
       unselectedItems: [],
+      itemProducts: [],
       product: null,
     })
   }
-  return result.map((slot, index) => ({
-    ...slot,
-    groupIndex: index + 1,
-    selectedItems: slot.items.filter(hasSelectedProduct),
-    unselectedItems: slot.items.filter(item => !hasSelectedProduct(item)),
-    product: selectedProduct(slot.items, products),
-  }))
+  return result.map((slot, index) => {
+    const itemProducts = slot.items.map(item => selectedProduct([item], products))
+    return {
+      ...slot,
+      groupIndex: index + 1,
+      selectedItems: slot.items.filter(hasSelectedProduct),
+      unselectedItems: slot.items.filter(item => !hasSelectedProduct(item)),
+      itemProducts,
+      product: selectedProduct(slot.items, products),
+    }
+  })
 }
 
 /**
@@ -156,6 +163,38 @@ export function catalogSelectionQuery(slot: CatalogSelectionSlot, options: Catal
   if (options.floorId) query.floorId = options.floorId
   if (slot.category) query.category = slot.category
   return query
+}
+
+export interface CatalogGoToTarget {
+  slot: CatalogSelectionSlot
+  targetIds: string[]
+}
+
+/**
+ * 「去选品」目标：当前选中的家具都属于同一槽位时进入该槽位
+ * （整组选中按默认补选口径，组内单件/子集只带选中的家具）；
+ * 未选中或跨槽位选择时回退到第一个仍有未选家具的槽位。
+ */
+export function resolveGoToCatalogTarget(slots: CatalogSelectionSlot[], selectedIds: readonly string[]): CatalogGoToTarget | null {
+  if (!slots.length) return null
+  const uniqueSelectedIds = [...new Set(selectedIds.filter(Boolean))]
+  if (uniqueSelectedIds.length) {
+    const selectedSet = new Set(uniqueSelectedIds)
+    const matchedSlots = slots.filter(slot => slot.items.some(item => selectedSet.has(item.id)))
+    if (matchedSlots.length === 1) {
+      const slot = matchedSlots[0]!
+      const slotItemIds = new Set(slot.items.map(item => item.id))
+      if (uniqueSelectedIds.every(id => slotItemIds.has(id))) {
+        const selectedInSlot = slot.items.filter(item => selectedSet.has(item.id)).map(item => item.id)
+        return {
+          slot,
+          targetIds: selectedInSlot.length === slot.items.length ? slotDefaultTargetIds(slot) : selectedInSlot,
+        }
+      }
+    }
+  }
+  const fallback = slots.find(slot => slot.unselectedItems.length > 0) || slots[0]
+  return fallback ? { slot: fallback, targetIds: slotDefaultTargetIds(fallback) } : null
 }
 
 export function slotTargetIds(slot: CatalogSelectionSlot) {

@@ -54,7 +54,8 @@ class ProductSyncStorePostgresTest {
         properties.setWorkspaceId("W");
         properties.setLocalUsername("writer");
         var products = new LocalProductService(jdbc, new ObjectMapper(), mock(CurrentUserService.class),
-            mock(OfficeCatalogAccess.class), mock(WorkbookPreviewCache.class), new LocalCatalogReader(new NamedParameterJdbcTemplate(jdbc)));
+            mock(OfficeCatalogAccess.class), mock(WorkbookPreviewCache.class), new LocalCatalogReader(new NamedParameterJdbcTemplate(jdbc)),
+            properties);
         store = new ProductSyncStore(jdbc, properties, products);
         transaction = new TransactionTemplate(new DataSourceTransactionManager(database));
     }
@@ -211,6 +212,39 @@ class ProductSyncStorePostgresTest {
         assertTrue(store.beginRun());
         store.finishRun(false, null);
         assertEquals("OK", store.status().get("run") instanceof java.util.Map<?, ?> run ? run.get("status") : "missing");
+    }
+
+    @Test
+    void tombstonedProductIsNotRecreated() {
+        apply(snapshot("P", 1));
+        jdbc.update("update office_product_sync_state set deleted_at = now() where source='test' and product_id='P'");
+        jdbc.update("delete from office_product_image where product_id='P'");
+        jdbc.update("delete from office_product_variant where product_id='P'");
+        jdbc.update("delete from office_product where product_id='P'");
+        assertFalse(store.needsSync("P", 2));
+        apply(snapshot("P", 2));
+        assertEquals(0, jdbc.queryForObject("select count(*) from office_product where product_id='P'", Integer.class));
+        assertEquals(1, jdbc.queryForObject("""
+            select count(*) from office_product_sync_state where product_id='P' and deleted_at is not null
+            """, Integer.class));
+    }
+
+    @Test
+    void migrationTombstonesProductsDeletedBeforeThisFix() throws Exception {
+        apply(snapshot("P", 1));
+        jdbc.update("delete from office_product_image where product_id='P'");
+        jdbc.update("delete from office_product_variant where product_id='P'");
+        jdbc.update("delete from office_product where product_id='P'");
+        try (var connection = database.getConnection()) {
+            ScriptUtils.executeSqlScript(connection,
+                new ClassPathResource("db/migrations/20261207_office_product_sync_tombstone.sql"));
+        }
+        assertEquals(1, jdbc.queryForObject("""
+            select count(*) from office_product_sync_state where product_id='P' and deleted_at is not null
+            """, Integer.class));
+        assertFalse(store.needsSync("P", 2));
+        apply(snapshot("P", 2));
+        assertEquals(0, jdbc.queryForObject("select count(*) from office_product where product_id='P'", Integer.class));
     }
 
     @Test

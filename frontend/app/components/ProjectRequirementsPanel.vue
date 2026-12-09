@@ -187,8 +187,8 @@ async function saveEdit() {
         </section>
       </div>
     </div>
-    <p v-if="summaryError" role="alert" class="mt-2 text-[10px] leading-4 text-red-700">{{ summaryError }}</p>
-    <p v-if="error" role="alert" class="mt-1 text-[10px] leading-4 text-red-700">{{ error }}</p>
+    <p v-if="summaryError" role="alert" class="mt-2 min-w-0 wrap-break-word text-[10px] leading-4 text-red-700">{{ summaryError }}</p>
+    <p v-if="error" role="alert" class="mt-1 min-w-0 wrap-break-word text-[10px] leading-4 text-red-700">{{ error }}</p>
     <CustomerRequirementsDialog v-if="showRequirements" @close="showRequirements = false" />
   </div>
 </template>

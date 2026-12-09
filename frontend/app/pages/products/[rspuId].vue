@@ -120,7 +120,7 @@ onMounted(loadProduct)
       </div>
     </template>
     <ProductsCatalogProductSpecifications v-model:selected-id="selectedVariantId" :variants="specifications"
-      :selection-disabled="selecting" :product-material="productMaterial" price-label="公共销售价" />
+      :selection-disabled="selecting" :product-material="productMaterial" />
     <template v-if="product?.createdAt || product?.updatedAt" #more>
       <details class="border border-line bg-white">
         <summary class="cursor-pointer px-4 py-3 text-sm font-semibold sm:px-5">商品记录</summary>
@@ -133,7 +133,7 @@ onMounted(loadProduct)
       </details>
     </template>
   </ProductsCatalogProductDetails>
-  <ProductsCatalogProductSelection v-model:busy="selecting" :variant-id="selectedVariantId"
+  <ProductsCatalogProductSelection v-model:busy="selecting" :rspu-id="rspuId" :variant-id="selectedVariantId"
     :available="selectableVariant" />
   </div>
 </template>

@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RsdpMainProperties;
+import com.rsdp.officeproduct.importer.office.product.LocalCatalogReader;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.context.request.RequestAttributes;
@@ -35,15 +36,17 @@ public class OfficeCatalogLinks {
     private final ObjectMapper json;
     private final String key;
     private final Set<String> workspaces;
+    private final LocalCatalogReader catalog;
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
-    public OfficeCatalogLinks(CurrentUserService users, RsdpMainProperties main, ObjectMapper json,
+    public OfficeCatalogLinks(CurrentUserService users, RsdpMainProperties main, ObjectMapper json, LocalCatalogReader catalog,
                               @Value("${RSDP_OFFICE_LINK_READ_KEY:}") String key,
                               @Value("${RSDP_OFFICE_LINK_WORKSPACES:}") String workspaces,
                               @Value("${RSDP_OFFICE_INTAKE_WORKSPACES:}") String intakeWorkspaces) {
         this.users = users;
         this.main = main;
         this.json = json;
+        this.catalog = catalog;
         this.key = key;
         this.workspaces = Stream.concat(Arrays.stream(workspaces.split(",")), Arrays.stream(intakeWorkspaces.split(","))).map(String::strip)
             .filter(workspace -> !workspace.isEmpty()).collect(Collectors.toUnmodifiableSet());
@@ -72,9 +75,9 @@ public class OfficeCatalogLinks {
             return snapshot;
         }
         var user = users.currentUser();
-        String workspace = user == null ? null : user.getWorkspaceId();
-        var snapshot = user != null && Boolean.TRUE.equals(user.getIsSystemAdmin()) ? readAdminPolicy()
-            : workspace != null && workspaces.contains(workspace) ? read(workspace) : Policy.EMPTY;
+        var origins = user == null ? Set.<String>of() : catalog.originWorkspaces(LocalCatalogReader.Scope.forUser(user));
+        var visible = origins.stream().filter(workspaces::contains).collect(Collectors.toSet());
+        var snapshot = readPolicies(visible);
         if (request != null) request.setAttribute(attribute, snapshot, RequestAttributes.SCOPE_REQUEST);
         return snapshot;
     }
@@ -85,10 +88,11 @@ public class OfficeCatalogLinks {
         }
     }
 
-    private Policy readAdminPolicy() {
-        if (workspaces.size() == 1) return read(workspaces.iterator().next());
+    private Policy readPolicies(Set<String> origins) {
+        if (origins.isEmpty()) return Policy.EMPTY;
+        if (origins.size() == 1) return read(origins.iterator().next());
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var requests = workspaces.stream().sorted().map(workspace -> executor.submit(() -> read(workspace))).toList();
+            var requests = origins.stream().sorted().map(workspace -> executor.submit(() -> read(workspace))).toList();
             var hidden = new HashSet<String>();
             var links = new ArrayList<Link>();
             for (var request : requests) {

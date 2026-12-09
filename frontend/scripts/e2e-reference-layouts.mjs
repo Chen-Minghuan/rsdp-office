@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { stripTypeScriptTypes } from 'node:module'
 const moduleCache = new Map()
 async function load(path) {
@@ -107,7 +108,7 @@ try {
     if (preset.startsWith('screen-')) assert.equal(await page.getByTestId('office-design-canvas').locator('[data-furniture-template="desk-screen-l"]').count(), count)
     const seatGlyphs = await page.getByTestId('office-design-canvas').locator('.layout-seat').count()
     assert.equal(seatGlyphs, count, 'reference seat illustrations')
-    await page.getByTestId('office-design-canvas').screenshot({ path: 'C:/Users/cmh/AppData/Local/Temp/rsdp-reference-' + preset + '.png' })
+    await page.getByTestId('office-design-canvas').screenshot({ path: tmpdir() + '/rsdp-reference-' + preset + '.png' })
   }
   await page.reload({ waitUntil: 'networkidle' })
   // 刷新后功能模块选择被重置（不默认选中），需重选上一组模块与排布才能恢复「与当前布局一致」
