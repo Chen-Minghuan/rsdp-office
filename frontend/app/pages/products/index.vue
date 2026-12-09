@@ -267,7 +267,6 @@ function exitSmartSearch() {
 }
 
 async function startSmartSearch(source: string | File) {
-  exitRecommendationMode()
   if (smartPending.value) return
   const id = ++smartRequest
   const scope = smartScope.value
@@ -276,7 +275,13 @@ async function startSmartSearch(source: string | File) {
   try {
     const result = await api.startCatalogSmartSearch(source, scope)
     if (id !== smartRequest || smartScope.value !== scope) return
+    const wasRecommendation = selectionRecommendationMode.value
+    exitRecommendationMode()
     smartSearch.value = { ...result, label: typeof source === 'string' ? source : source.name, scope }
+    if (wasRecommendation && !result.searchId) {
+      void loadProducts()
+      void loadFacets()
+    }
   } catch (error) {
     if (id === smartRequest) smartError.value = error instanceof Error ? error.message : '智能搜款暂时不可用'
   } finally {
@@ -426,7 +431,7 @@ watch([effectiveKeyword, searchId, category, color, pageSize, currentPage, catal
 })
 watch(localOnly, () => {
   listRequest++
-  isLoading.value = true
+  if (!selectionRecommendationMode.value) isLoading.value = true
   if (localOnly.value) {
     descriptionMode.value = false
     clearSmartSearch()

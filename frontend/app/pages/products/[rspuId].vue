@@ -9,15 +9,6 @@ const rspuId = route.params.rspuId as string
 // 选品上下文：加载当前家具的框式推荐，筛出本商品下真正适配的规格。
 const selection = useCatalogRecommendationSelection()
 const selectionActive = selection.active
-const matchedCandidates = computed(() => {
-  if (!selectionActive.value) return []
-  return (selection.recommendation.value?.candidates || [])
-    .filter(candidate => candidate.product.rspuId === rspuId)
-})
-const matchedVariantIds = computed(() => new Set(matchedCandidates.value.map(candidate => candidate.product.variantId).filter((id): id is string => !!id)))
-const variantMatchMap = computed(() => new Map(matchedCandidates.value.map(candidate => [candidate.product.variantId!, candidate])))
-const firstMatchedVariantId = computed(() => matchedCandidates.value[0]?.product.variantId || '')
-
 const isLoading = ref(true)
 const error = ref<string | null>(null)
 const product = ref<ProductDetail | null>(null)
@@ -26,6 +17,20 @@ const userSelectedVariant = ref(false)
 const materialNames = ref(new Map<string, string>())
 const productMaterial = computed(() => (product.value?.materialTags ?? [])
   .map(code => materialNames.value.get(code) || code).join('、'))
+
+const activeVariantIds = computed(() => new Set((product.value?.variants ?? [])
+  .filter(variant => variant.status === 'active')
+  .map(variant => variant.variantId)))
+const matchedCandidates = computed(() => {
+  if (!selectionActive.value || !product.value) return []
+  return (selection.recommendation.value?.candidates || [])
+    .filter(candidate => candidate.product.rspuId === rspuId
+      && !!candidate.product.variantId
+      && activeVariantIds.value.has(candidate.product.variantId))
+})
+const matchedVariantIds = computed(() => new Set(matchedCandidates.value.map(candidate => candidate.product.variantId).filter((id): id is string => !!id)))
+const variantMatchMap = computed(() => new Map(matchedCandidates.value.map(candidate => [candidate.product.variantId!, candidate])))
+const firstMatchedVariantId = computed(() => matchedCandidates.value[0]?.product.variantId || '')
 
 const selecting = ref(false)
 const selectedVariant = computed(() => product.value?.variants.find(variant => variant.variantId === selectedVariantId.value))
@@ -56,8 +61,9 @@ const specifications = computed(() => {
     for (const candidate of matchedCandidates.value) {
       const id = candidate.product.variantId || ''
       if (!id || seen.has(id)) continue
-      seen.add(id)
       const variant = variants.find(item => item.variantId === id)
+      if (!variant) continue
+      seen.add(id)
       ordered.push(toSpecification(variant, id))
     }
     for (const variant of variants) {

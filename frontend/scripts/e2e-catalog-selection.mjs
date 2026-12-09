@@ -59,6 +59,8 @@ try {
   let releaseDraft
   let draftGate = new Promise(resolve => { releaseDraft = resolve })
   let failNextRecommendation = false
+  let failNextSmartSearch = false
+  let overrideRecommendationCandidates = null
   let rejectSelectionMessage = ''
   let pauseNextRecommendation = false
   let recommendationGate = Promise.resolve()
@@ -108,11 +110,13 @@ try {
       // 框式推荐：每个家具只返回该家具适配的候选。这里以办公椅/访客椅的公共 WG-1938
       // 和本地 LOCAL-CHAIR-V2 为代表，其它家具返回空集合。
       const moduleId = body.moduleId
-      const chairCandidates = moduleId === 'C1' || moduleId === 'C2'
-        ? showShared
-          ? [{ product, tier: 'CLOSE', fitRatio: 1, relevanceScore: 98, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类 · 商品分类' }]
-          : [{ product: localCandidateProduct, tier: 'CLOSE', fitRatio: 1, relevanceScore: 98, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类 · 商品分类' }]
-        : []
+      const chairCandidates = overrideRecommendationCandidates
+        ? overrideRecommendationCandidates
+        : moduleId === 'C1' || moduleId === 'C2'
+          ? showShared
+            ? [{ product, tier: 'CLOSE', fitRatio: 1, relevanceScore: 98, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类 · 商品分类' }]
+            : [{ product: localCandidateProduct, tier: 'CLOSE', fitRatio: 1, relevanceScore: 98, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类 · 商品分类' }]
+          : []
       return respond({
         moduleId,
         zoneId: body.zoneId,
@@ -131,6 +135,13 @@ try {
         { id: 'LOCAL-CHAIR-V1', name: '本地规格 1', widthMm: 500, depthMm: 540, heightMm: 780 },
         { id: localVariantId, name: '本地规格 2', widthMm: 510, depthMm: 540, heightMm: 780 },
       ], images: [], canWrite: false })
+    }
+    if (path === '/api/v1/products/browse/search' && request.method() === 'POST') {
+      if (failNextSmartSearch) {
+        failNextSmartSearch = false
+        return respond(null, 503)
+      }
+      return respond({ searchId: 'SMART-SEARCH-1', keywordOnly: false })
     }
     if (path === '/api/v1/products/browse/facets') return respond({ localCategories: showShared ? [] : ['椅类'],
       sharedCategories: showShared ? ['椅类', '职员桌', '家具 / 桌类 / 大班台', '家具 / 桌子'] : [], colors: ['胡桃木色'], sharedUnavailable: false, advanced: { groups: {} } })
@@ -770,6 +781,73 @@ try {
   assert.equal(saved.objects.find(item => item.id === 'C1').productId, otherVariantId)
   assert.equal(saved.objects.find(item => item.id === newChairId).productId, otherVariantId)
   assert.equal(saved.objects.find(item => item.id === 'C2').productId, unaffectedVariant, '同组未选中的家具保持原选品')
+
+  // 场景 A：推荐模式下切换公共库开关后，描述搜款返回 503 时不应卡在「正在加载商品」且刷新按钮保持可用。
+  showShared = true
+  await page.goto(canvasUrl, { waitUntil: 'networkidle' })
+  await actionReady()
+  await page.locator('[data-id="C1"]').click()
+  await page.getByTestId('catalog-selection-action').click()
+  await page.waitForURL(url => url.pathname === '/products')
+  await page.getByTestId('product-card-WG-1938').waitFor()
+  const switchBtn = page.getByRole('switch', { name: '公共库' })
+  const localRecAfterSwitch = page.waitForResponse(res => new URL(res.url()).pathname.endsWith('/module-recommendations'))
+  await switchBtn.click()
+  await localRecAfterSwitch
+  await page.getByTestId('product-card-OFFICE-LOCAL-' + local.id).waitFor()
+  await page.getByRole('button', { name: '描述搜款' }).click()
+  await page.getByRole('searchbox', { name: '输入商品描述' }).fill('黑色办公椅')
+  failNextSmartSearch = true
+  const failedSearchRes = page.waitForResponse(res => new URL(res.url()).pathname === '/api/v1/products/browse/search')
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await failedSearchRes
+  await page.getByRole('alert').waitFor()
+  assert.equal(await page.locator('[aria-label="正在加载商品"]').count(), 0, '描述搜款失败后列表不得卡在正在加载')
+  assert.equal(await page.getByTestId('catalog-selection-hint').isVisible(), true, '描述搜款失败后保留原推荐视图')
+  assert.equal(await page.getByTestId('product-card-OFFICE-LOCAL-' + local.id).isVisible(), true, '原推荐商品卡保持可见')
+  const refreshBtn = page.getByRole('button', { name: '刷新商品列表' })
+  assert.equal(await refreshBtn.isDisabled(), false, '描述搜款失败后刷新按钮仍可点击')
+  const refreshRec = page.waitForResponse(res => new URL(res.url()).pathname.endsWith('/module-recommendations'))
+  await refreshBtn.click()
+  await refreshRec
+  await page.getByTestId('product-card-OFFICE-LOCAL-' + local.id).waitFor()
+
+  // 场景 B1：推荐接口仅返回已失效旧规格 A 时，详情页过滤掉失效规格并默认选中首个在售规格，不显示「未知规格」。
+  showShared = true
+  overrideRecommendationCandidates = [{
+    product: { ...product, id: 'STALE-VARIANT-A', variantId: 'STALE-VARIANT-A', variant: '已下架旧规格' },
+    tier: 'CLOSE', fitRatio: 0.99, relevanceScore: 99, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类',
+  }]
+  const staleRecRes = page.waitForResponse(res => new URL(res.url()).pathname.endsWith('/module-recommendations'))
+  await page.goto(`${baseUrl}/products/WG-1938?selectFor=1&floorId=${floorId}&zoneId=Z&targetIds=C1`)
+  await staleRecRes
+  await page.getByText('框式推荐未匹配到本商品规格，仍可在上方选择在售规格提交系统核验。').waitFor()
+  const specSelectB1 = page.getByLabel('选择规格', { exact: true })
+  assert.equal(await specSelectB1.locator('option', { hasText: '未知规格' }).count(), 0, '不得渲染已失效的未知规格')
+  assert.equal(await specSelectB1.inputValue(), variantId, '无有效推荐规格时默认选中首个在售规格')
+  assert.equal(await page.getByTestId('catalog-select-product').isDisabled(), false, '默认选中在售规格后选择该商品可用')
+  await page.getByTestId('catalog-select-product').click()
+  await page.waitForURL(url => url.pathname === '/products')
+  assert.equal(selectionRequest.productId, variantId, '可直接提交首个在售规格')
+
+  // 场景 B2：推荐接口同时返回失效规格 A 与在售规格 B 时，过滤掉 A 并默认选中 B。
+  overrideRecommendationCandidates = [
+    {
+      product: { ...product, id: 'STALE-VARIANT-A', variantId: 'STALE-VARIANT-A', variant: '已下架旧规格' },
+      tier: 'CLOSE', fitRatio: 0.99, relevanceScore: 99, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类',
+    },
+    {
+      product: { ...product, id: otherVariantId, variantId: otherVariantId, variant: '另一规格' },
+      tier: 'CLOSE', fitRatio: 0.95, relevanceScore: 95, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类',
+    },
+  ]
+  await page.goto(`${baseUrl}/products/WG-1938?selectFor=1&floorId=${floorId}&zoneId=Z&targetIds=C1`)
+  await page.getByTestId('catalog-matched-variants').waitFor()
+  const specSelectB2 = page.getByLabel('选择规格', { exact: true })
+  assert.equal(await specSelectB2.locator('option', { hasText: '未知规格' }).count(), 0, '混合返回时也不得渲染未知规格')
+  assert.equal(await specSelectB2.inputValue(), otherVariantId, '过滤失效规格后应默认选中在售推荐规格 B')
+  assert.equal(await page.getByTestId('catalog-select-product').isDisabled(), false, '选中在售推荐规格 B 后选择该商品可用')
+  overrideRecommendationCandidates = null
 
   assert.deepEqual(errors, [], `页面不应有运行错误：${errors.join('; ')}`)
   console.log('选品底部栏通过：直接进库不显示、全局去选品按序落位、槽位切换走框式推荐、详情选择回填且几何不变；同组角标、子项单独选品、部分已选只补选未选且不覆盖已选、整组替换/仅换此把、核验期间锁定规格、关库后框式推荐返回本地候选并绑定本地规格、多子项悬停明细、点击切换底部卡展示、八项滚动与弹层阴影。全部 API 模拟。')

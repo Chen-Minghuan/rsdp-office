@@ -27,10 +27,17 @@ const localRspuReference = computed(() => localProductReference(localProductId))
 // 选品上下文：与公共详情一致，通过框式推荐识别真正适配的规格。
 const selection = useCatalogRecommendationSelection()
 const selectionActive = computed(() => !adminView.value && selection.active.value)
+const availableVariantIds = computed(() => new Set((detail.value?.variants ?? [])
+  .map(variant => variant.id)
+  .filter(Boolean)))
 const matchedCandidates = computed(() => {
-  if (!selectionActive.value) return []
+  if (!selectionActive.value || !detail.value) return []
   return (selection.recommendation.value?.candidates || [])
     .filter(candidate => candidate.product.rspuId === localRspuReference.value)
+    .filter(candidate => {
+      const localId = localVariantIdOf(candidate)
+      return !!localId && availableVariantIds.value.has(localId)
+    })
 })
 const matchedVariantLocalIds = computed(() => {
   // 推荐侧变体 ID 形如 OFFICE-LOCAL-<variantId>，剥回本地 variant.id。
@@ -73,8 +80,9 @@ const specifications = computed(() => {
     for (const candidate of matchedCandidates.value) {
       const localId = localVariantIdOf(candidate)
       if (!localId || seen.has(localId)) continue
-      seen.add(localId)
       const variant = variants.find(item => item.id === localId)
+      if (!variant) continue
+      seen.add(localId)
       ordered.push(toSpecification(variant, localId))
     }
     for (const variant of variants) {
