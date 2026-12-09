@@ -14,6 +14,7 @@ const leader = ref<AssignableUser | null>(null)
 const collaborators = ref<AssignableUser[]>([])
 const referenceImages = ref<ProjectReferenceImage[]>([])
 const submitting = ref(false)
+const imageUploading = ref(false)
 const error = ref('')
 
 onMounted(async () => {
@@ -40,6 +41,7 @@ function removeFloor(index: number) {
 
 async function submit() {
   error.value = ''
+  if (imageUploading.value) { error.value = '项目图片正在上传，请等待上传完成后再创建'; return }
   const name = projectName.value.trim()
   const floors = floorNames.value.map(floor => floor.trim()).filter(Boolean)
   if (!name) { error.value = '请输入项目名称'; return }
@@ -88,7 +90,8 @@ async function submit() {
             <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators" :leader-optional="!authEnabled" />
             <p v-if="authEnabled" class="mt-2 text-xs text-muted">项目创建后，在「编辑 → 项目成员」中为成员勾选权限。</p>
           </div>
-          <ProjectReferenceImagesEditor v-model:images="referenceImages" heading="项目图片" item-label="项目图片" :max="1" />
+          <ProjectReferenceImagesEditor v-model:images="referenceImages" heading="项目图片" item-label="项目图片" :max="1"
+            @uploading-change="imageUploading = $event" />
           <section class="grid gap-3">
             <div><h3 class="text-sm font-semibold">楼层规划</h3><p class="mt-1 text-xs text-muted">支持 1F、B1F 等名称；连续楼层可输入 7~9F，多个楼层用逗号分隔。</p></div>
             <div class="flex gap-2">
@@ -105,7 +108,7 @@ async function submit() {
         </div>
         <footer class="flex justify-end gap-3 border-t border-line bg-bg px-6 py-4">
           <button type="button" class="rounded-xl border border-line bg-white px-5 py-2.5 text-sm font-semibold" @click="emit('close')">取消</button>
-          <button type="submit" class="rounded-xl bg-bronze px-5 py-2.5 text-sm font-semibold text-white hover:bg-bronze-dark disabled:opacity-50" :disabled="submitting">{{ submitting ? '创建中…' : '创建项目' }}</button>
+          <button type="submit" class="rounded-xl bg-bronze px-5 py-2.5 text-sm font-semibold text-white hover:bg-bronze-dark disabled:opacity-50" :disabled="submitting || imageUploading">{{ imageUploading ? '图片上传中…' : submitting ? '创建中…' : '创建项目' }}</button>
         </footer>
       </form>
     </div>

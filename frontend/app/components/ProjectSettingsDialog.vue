@@ -33,6 +33,7 @@ const permissionChoices: { key: ProjectPermission; label: string }[] = [
   { key: 'MANAGE_MEMBERS', label: '成员管理' },
 ]
 const saving = ref(false)
+const imageUploading = ref(false)
 const error = ref('')
 const deleteDialog = ref<HTMLDialogElement | null>(null)
 const deletingFloor = ref<{ floorId: string, floorName: string } | null>(null)
@@ -98,12 +99,18 @@ function togglePermission(userId: string, permission: ProjectPermission, checked
 
 async function save() {
   error.value = ''
+  if (imageUploading.value) { error.value = '项目图片正在上传，请等待上传完成后再保存'; return }
   const name = projectName.value.trim()
   const names = floors.value.map(floor => floor.floorName.trim())
   if (!name) { error.value = '请输入项目名称'; return }
   if (names.some(floorName => !floorName)) { error.value = '楼层名称不能为空'; return }
   if (new Set(names.map(floorName => floorName.toLowerCase())).size !== names.length) { error.value = '楼层名称不能重复'; return }
   if (authEnabled && !leader.value) { error.value = '项目负责人不能为空'; return }
+  const imagesChanged = JSON.stringify(referenceImages.value) !== JSON.stringify(project?.referenceImages || [])
+  if (canEdit.value && imagesChanged && referenceImages.value.length > 1) {
+    error.value = '项目图片最多保留 1 张，请点击「保留此图」选择一张，或点击「替换项目图片」直接覆盖'
+    return
+  }
   saving.value = true
   try {
     if (!project) throw new Error('请先选择项目')
@@ -124,7 +131,6 @@ async function save() {
       if (membersChanged || grantsChanged) await workspace.updateMembers(projectId, leader.value.userId,
         collaborators.value.map(user => user.userId), canGrant.value ? permissions : undefined)
     }
-    const imagesChanged = JSON.stringify(referenceImages.value) !== JSON.stringify(project?.referenceImages || [])
     if (canEdit.value && imagesChanged) await workspace.updateReferenceImages(projectId, referenceImages.value)
     emit('close')
   } catch (cause) {
@@ -180,12 +186,13 @@ async function save() {
               </tbody>
             </table>
           </section>
-          <ProjectReferenceImagesEditor v-if="canEdit" v-model:images="referenceImages" heading="项目图片" item-label="项目图片" :max="1" />
+          <ProjectReferenceImagesEditor v-if="canEdit" v-model:images="referenceImages" heading="项目图片" item-label="项目图片" :max="1"
+            @uploading-change="imageUploading = $event" />
         </div>
         <p v-if="error" role="alert" class="mt-4 text-xs text-red-700">{{ error }}</p>
         <div class="mt-5 flex justify-end gap-3">
           <button type="button" class="rounded-xl border border-line px-4 py-2 text-sm" @click="emit('close')">关闭</button>
-          <button v-if="canEdit || canManageMembers" type="submit" class="rounded-xl bg-bronze px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" :disabled="saving">{{ saving ? '保存中…' : '保存修改' }}</button>
+          <button v-if="canEdit || canManageMembers" type="submit" class="rounded-xl bg-bronze px-4 py-2 text-sm font-semibold text-white disabled:opacity-50" :disabled="saving || imageUploading">{{ imageUploading ? '图片上传中…' : saving ? '保存中…' : '保存修改' }}</button>
         </div>
       </form>
       <dialog ref="deleteDialog" class="m-auto w-[min(400px,calc(100%_-_32px))] rounded-2xl border border-line bg-white p-0 text-ink shadow-panel backdrop:bg-black/40" aria-label="删除楼层" @cancel="event => { if (deleting) event.preventDefault() }" @close="deletingFloor = null">
