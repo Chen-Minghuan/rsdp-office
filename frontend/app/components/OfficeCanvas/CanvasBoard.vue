@@ -25,6 +25,8 @@ import type { LayoutBlocker } from '~/utils/layoutConstraints'
 import { channelRects, channelOffsetRange, channelTravelSpan, channelTravelDeltaRange, shiftChannelTravel, clampChannelTravelEndpoint, channelPlacementAt, duplicateChannelPlacement, CHANNEL_WIDTH_HINT_MM } from '~/utils/layoutChannels'
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 import type { MeasurementChannelEntry, MeasureKind, MeasureLinkObject } from '~/utils/objectMeasurements'
+import { parseWallEdgeId, pointToSegmentDistanceMm, wallEdgeId } from '~/utils/objectMeasurements'
+import { zoneRing } from '~/utils/spatial/review'
 
 
 const store = useOfficeStore()
@@ -667,6 +669,44 @@ function pinMeasureLink(kind: MeasureKind, id: string, e: PointerEvent) {
   linkPending.value = null
   measuredPair.value = [{ id: 'current-measurement', fromKind: pending.kind, fromId: pending.id, toKind: kind, toId: id }]
 }
+/** 测距点墙吸附：点击点落在最近墙边阈值内则登记该墙边为端点，超出阈值不动作（与点空白一致）。 */
+function tryPinMeasureWall(zoneId: string, p: { x: number; y: number }, e: PointerEvent) {
+  const zone = designZone.value
+  if (!zone || zone.id !== zoneId) return
+  const ring = zoneRing(zone)
+  if (ring.length < 2) return
+  const canvasPoint: [number, number] = [p.x, p.y * yFactor.value]
+  let edgeIndex = -1
+  let best = Infinity
+  for (let index = 0; index < ring.length; index++) {
+    const distance = pointToSegmentDistanceMm(canvasPoint, ring[index]!, ring[(index + 1) % ring.length]!)
+    if (distance < best) { best = distance; edgeIndex = index }
+  }
+  const toleranceMm = 16 / store.zoom
+  if (edgeIndex >= 0 && best <= toleranceMm) pinMeasureLink('wall', wallEdgeId(zoneId, edgeIndex), e)
+}
+
+/** 测距高亮的墙边（待定端点 + 已测端点），贴合墙线画绿色描边。 */
+const measuredWallEdges = computed<Array<{ id: string; a: [number, number]; b: [number, number] }>>(() => {
+  const zone = designZone.value
+  if (!zone || !measureLinkActive.value) return []
+  const ring = zoneRing(zone)
+  const refs: Array<{ kind: MeasureKind; id: string }> = []
+  if (linkPending.value) refs.push(linkPending.value)
+  const pair = measuredPair.value[0]
+  if (pair) refs.push({ kind: pair.fromKind, id: pair.fromId }, { kind: pair.toKind, id: pair.toId })
+  const edges: Array<{ id: string; a: [number, number]; b: [number, number] }> = []
+  for (const ref of refs) {
+    if (ref.kind !== 'wall') continue
+    const parsed = parseWallEdgeId(ref.id)
+    if (!parsed || parsed.zoneId !== zone.id) continue
+    const a = ring[parsed.edgeIndex]
+    const b = ring[(parsed.edgeIndex + 1) % ring.length]
+    if (a && b) edges.push({ id: ref.id, a, b })
+  }
+  return edges
+})
+
 watch(measureLinkActive, active => {
   linkPending.value = null
   measuredPair.value = []
@@ -1465,6 +1505,7 @@ function onPointerDown(e: PointerEvent) {
       const o = store.objects.find((x) => x.id === id)!
       if (measureLinkActive.value) {
         if (o.kind === 'furniture') pinMeasureLink('furniture', id, e)
+        else if (o.kind === 'zone') tryPinMeasureWall(id, p, e)
         return
       }
       if (o.kind === 'furniture' && mode.value === 'design') {
@@ -2215,7 +2256,7 @@ function furnitureProduct(o: FurnitureObject) {
     </div>
     <div v-if="mode === 'design' && (props.showDimensions || measureLinkActive)" class="absolute right-3 bottom-12 z-10 rounded-lg border border-[#e8dfd5] bg-white/90 px-2 py-1 text-[10px] text-[#786b5d] pointer-events-none">
       <template v-if="props.showDimensions">绿色：离墙 · 棕色：组间净距<br>按家具外包占地测量，椅子为座席示意<br></template>
-      <template v-if="measureLinkActive">{{ measuredPair.length ? '点击任意位置清除距离并退出测距' : linkPending ? '点击第二个物体' : '点击第一个物体' }}</template>
+      <template v-if="measureLinkActive">{{ measuredPair.length ? '点击任意位置清除距离并退出测距' : linkPending ? '点击第二个物体或墙边' : '点击第一个物体或墙边' }}</template>
     </div>
     <!-- 候选方案浮层锚点（2026-11-02 用户定稿）：排版面板的候选卡经 Teleport 落到画布右下角，随选随预览 -->
     <div v-if="mode === 'design'" id="layout-candidate-dock" data-testid="layout-candidate-dock" class="pointer-events-none absolute bottom-24 right-3 z-20 flex max-h-[50vh] w-64 flex-col gap-1.5 overflow-y-auto"></div>
@@ -2669,6 +2710,10 @@ function furnitureProduct(o: FurnitureObject) {
       </div>
 
       <OfficeCanvasLayoutDimensions v-if="mode === 'design' && designZone && props.showDimensions" :zone="designZone" :items="dimensionFurniture" :selected-ids="selectedFurnitureIds" :zoom="store.zoom" :view-rotation="viewRotation" :world="worldBounds" />
+      <!-- 测距墙边高亮：点中的墙边贴合墙线画绿色描边 -->
+      <svg v-if="mode === 'design' && designZone && measuredWallEdges.length" :width="worldBounds.width" :height="worldBounds.height" class="absolute inset-0 pointer-events-none overflow-visible" data-testid="measure-wall-highlight">
+        <line v-for="edge in measuredWallEdges" :key="edge.id" :x1="edge.a[0]" :y1="edge.a[1]" :x2="edge.b[0]" :y2="edge.b[1]" stroke="#16a34a" :stroke-width="4 / store.zoom" stroke-linecap="round" />
+      </svg>
       <OfficeCanvasMeasureLinks v-if="mode === 'design' && designZone && measuredPair.length"
         :zone="designZone" :furniture="dimensionFurniture" :facilities="displayedFacilities" :obstacles="displayedDesignObstacles"
         :regions="displayedRegions" :channels="measureChannels" :links="measuredPair" :removable="false"

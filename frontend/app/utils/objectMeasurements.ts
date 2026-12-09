@@ -2,17 +2,20 @@ import type { FurnitureObject, ZoneObject } from '~/types/office'
 import type { LayoutExclusion } from '~/types/layoutPlanning'
 import type { LayoutRegion, SpatialFacility } from '~/types/spatial'
 import { furnitureFootprintRects, rectRing } from '~/utils/furnitureFootprint'
-import { facilityFootprintRing } from '~/utils/spatial/facilities'
+import { facilityCanvasPoints, facilityFootprintRing, facilityLabel } from '~/utils/spatial/facilities'
 import { layoutRegionRing } from '~/utils/spatial/layoutRegions'
+import { zoneRing } from '~/utils/spatial/review'
 import { formatDimensionMm } from '~/utils/officeDimensionAnnotations'
 
 /**
  * 选中对象后的画布距离量测（只读展示）：
  * 以选中对象的占地环为起点，分别找家具/设施/建筑标注/布置区/通道中最近的一个，
  * 返回边到边的最小净距和标注线段。全部使用画布毫米坐标，不改变任何几何。
+ * 测距目标几何分两类：闭合占地环（rings）与开口折线（polylines，踢脚线、墙边），
+ * 环↔环保留包含判 0，涉及折线的组合只算边到边线段距离。
  */
 
-export type MeasureKind = 'furniture' | 'facility' | 'obstacle' | 'region' | 'channel'
+export type MeasureKind = 'furniture' | 'facility' | 'obstacle' | 'region' | 'channel' | 'wall'
 type Point = [number, number]
 type Ring = Point[]
 
@@ -21,6 +24,7 @@ export interface MeasureTarget {
   kind: MeasureKind
   label: string
   rings: Ring[]
+  polylines: Ring[]
 }
 
 export interface MeasurementLabel {
@@ -63,40 +67,61 @@ const KIND_LABEL: Record<MeasureKind, string> = {
   obstacle: '建筑标注',
   region: '布置区',
   channel: '通道',
+  wall: '墙',
 }
 
 function obstacleRing(area: LayoutExclusion): Ring {
   return area.polygon && area.polygon.length >= 3 ? area.polygon : rectRing(area)
 }
 
+/** 墙边测距目标 id：点哪面墙测哪面，边序号与 zoneRing 顶点序一致。 */
+export function wallEdgeId(zoneId: string, edgeIndex: number): string {
+  return `${zoneId}#wall-${edgeIndex}`
+}
+
+export function parseWallEdgeId(id: string): { zoneId: string; edgeIndex: number } | null {
+  const match = /^(.*)#wall-(\d+)$/.exec(id)
+  return match ? { zoneId: match[1]!, edgeIndex: Number(match[2]) } : null
+}
+
 export function collectMeasureTargets(input: MeasurementInput): MeasureTarget[] {
   const targets: MeasureTarget[] = []
   for (const item of input.furniture) {
     const rings = furnitureFootprintRects(item).map(rectRing)
-    if (rings.length) targets.push({ id: item.id, kind: 'furniture', label: KIND_LABEL.furniture, rings })
+    if (rings.length) targets.push({ id: item.id, kind: 'furniture', label: KIND_LABEL.furniture, rings, polylines: [] })
   }
   for (const facility of input.facilities) {
     if (facility.visible === false) continue
+    if (facility.shape === 'polyline') {
+      const line = facilityCanvasPoints(input.zone, facility)
+      if (line.length >= 2) targets.push({ id: facility.facilityId, kind: 'facility', label: facilityLabel(facility.kind), rings: [], polylines: [line] })
+      continue
+    }
     const ring = facilityFootprintRing(input.zone, facility)
-    if (ring && ring.length >= 3) targets.push({ id: facility.facilityId, kind: 'facility', label: KIND_LABEL.facility, rings: [ring] })
+    if (ring && ring.length >= 3) targets.push({ id: facility.facilityId, kind: 'facility', label: KIND_LABEL.facility, rings: [ring], polylines: [] })
   }
   for (const area of input.obstacles) {
     const ring = obstacleRing(area)
-    if (ring.length >= 3) targets.push({ id: area.id, kind: 'obstacle', label: area.label || KIND_LABEL.obstacle, rings: [ring] })
+    if (ring.length >= 3) targets.push({ id: area.id, kind: 'obstacle', label: area.label || KIND_LABEL.obstacle, rings: [ring], polylines: [] })
   }
   for (const region of input.regions) {
     if (region.visible === false) continue
     const ring = layoutRegionRing(input.zone, region)
-    if (ring.length >= 3) targets.push({ id: region.regionId, kind: 'region', label: KIND_LABEL.region, rings: [ring] })
+    if (ring.length >= 3) targets.push({ id: region.regionId, kind: 'region', label: KIND_LABEL.region, rings: [ring], polylines: [] })
   }
   const channels = new Map<string, MeasureTarget>()
   for (const entry of input.channels) {
     if (!(entry.rect.w > 0 && entry.rect.h > 0)) continue
     const existing = channels.get(entry.id)
     if (existing) existing.rings.push(rectRing(entry.rect))
-    else channels.set(entry.id, { id: entry.id, kind: 'channel', label: KIND_LABEL.channel, rings: [rectRing(entry.rect)] })
+    else channels.set(entry.id, { id: entry.id, kind: 'channel', label: KIND_LABEL.channel, rings: [rectRing(entry.rect)], polylines: [] })
   }
   targets.push(...channels.values())
+  const wall = zoneRing(input.zone)
+  for (let index = 0; index < wall.length; index++) {
+    const a = wall[index]!, b = wall[(index + 1) % wall.length]!
+    targets.push({ id: wallEdgeId(input.zone.id, index), kind: 'wall', label: KIND_LABEL.wall, rings: [], polylines: [[a, b]] })
+  }
   return targets
 }
 
@@ -122,6 +147,13 @@ function closestParamOnSegment(point: Point, a: Point, b: Point): number {
 
 function orientation(a: Point, b: Point, c: Point): number {
   return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/** 点到线段的距离（毫米）：测距点墙吸附的命中判定用。 */
+export function pointToSegmentDistanceMm(point: Point, a: Point, b: Point): number {
+  const t = closestParamOnSegment(point, a, b)
+  const q = pointAt(a, b, t)
+  return Math.hypot(point[0] - q[0], point[1] - q[1])
 }
 
 function segmentsIntersect(p1: Point, p2: Point, p3: Point, p4: Point): boolean {
@@ -210,13 +242,38 @@ export function ringDistance(first: Ring, second: Ring): RingDistance {
   return best
 }
 
-export function targetDistance(first: MeasureTarget, second: MeasureTarget): RingDistance {
+/** 开口折线的边：相邻点对，不像环一样闭合。 */
+function openEdges(line: Ring): Array<[Point, Point]> {
+  const edges: Array<[Point, Point]> = []
+  for (let index = 0; index + 1 < line.length; index++) edges.push([line[index]!, line[index + 1]!])
+  return edges
+}
+
+function edgeSetDistance(first: Array<[Point, Point]>, second: Array<[Point, Point]>): RingDistance {
   let best: RingDistance = { distanceMm: Infinity, from: [0, 0], to: [0, 0] }
-  for (const a of first.rings) {
-    for (const b of second.rings) {
-      const result = ringDistance(a, b)
+  for (const [a1, a2] of first) {
+    for (const [b1, b2] of second) {
+      const result = segmentDistance(a1, a2, b1, b2)
       if (result.distanceMm < best.distanceMm) best = result
     }
+  }
+  return best
+}
+
+function flip(distance: RingDistance): RingDistance {
+  return { distanceMm: distance.distanceMm, from: distance.to, to: distance.from }
+}
+
+export function targetDistance(first: MeasureTarget, second: MeasureTarget): RingDistance {
+  let best: RingDistance = { distanceMm: Infinity, from: [0, 0], to: [0, 0] }
+  const pick = (result: RingDistance) => { if (result.distanceMm < best.distanceMm) best = result }
+  for (const a of first.rings) {
+    for (const b of second.rings) pick(ringDistance(a, b))
+    for (const b of second.polylines) pick(edgeSetDistance(ringEdges(a), openEdges(b)))
+  }
+  for (const a of first.polylines) {
+    for (const b of second.rings) pick(flip(edgeSetDistance(ringEdges(b), openEdges(a))))
+    for (const b of second.polylines) pick(edgeSetDistance(openEdges(a), openEdges(b)))
   }
   return Number.isFinite(best.distanceMm) ? best : { distanceMm: 0, from: [0, 0], to: [0, 0] }
 }
