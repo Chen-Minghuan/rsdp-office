@@ -43,10 +43,10 @@ public class OfficeLayoutReferenceController {
     @PostMapping("/recognize")
     public Result<List<QwenVisionClient.FurnitureMark>> recognize(@PathVariable String floorId,
         @RequestParam String analysisId, @RequestParam int revision, @RequestParam MultipartFile image,
-        @RequestParam(required = false) String hints) {
+        @RequestParam(required = false) String hints, @RequestParam(required = false) String spaceContext) {
         access.requireFloorPermission(floorId, OfficeProjectPermission.EDIT);
         requirePlan(floorId, analysisId, revision);
-        return Result.ok(vision.recognizeFurniture(image, parseHints(hints)));
+        return Result.ok(vision.recognizeFurniture(image, parseHints(hints), parseSpaceContext(spaceContext)));
     }
 
     /** 客户端携带的图例描述仅作提示词语义锚点；任一项非法或解析失败则整体回落到静态清单。 */
@@ -72,6 +72,37 @@ public class OfficeLayoutReferenceController {
         } catch (IOException failure) {
             return List.of();
         }
+    }
+
+    /** 客户端空间尺寸仅作提示词证据；解析或校验失败时整体降级为无比例识别。 */
+    private QwenVisionClient.SpaceContext parseSpaceContext(String raw) {
+        if (!StringUtils.hasText(raw) || raw.length() > 1024) return null;
+        try {
+            JsonNode root = objectMapper.readTree(raw);
+            if (root == null || !root.isObject()) return null;
+            Double cropWidth = finiteNumber(root.get("cropWidthMm"));
+            Double cropDepth = finiteNumber(root.get("cropDepthMm"));
+            if (!validMm(cropWidth) || !validMm(cropDepth)) return null;
+            boolean roomPresent = root.has("roomWidthMm") || root.has("roomDepthMm") || root.has("roomAreaM2");
+            if (!roomPresent) return new QwenVisionClient.SpaceContext(cropWidth, cropDepth, null, null, null);
+            Double roomWidth = finiteNumber(root.get("roomWidthMm"));
+            Double roomDepth = finiteNumber(root.get("roomDepthMm"));
+            Double roomArea = finiteNumber(root.get("roomAreaM2"));
+            if (!validMm(roomWidth) || !validMm(roomDepth) || roomArea == null || roomArea <= 0 || roomArea > 10_000) return null;
+            return new QwenVisionClient.SpaceContext(cropWidth, cropDepth, roomWidth, roomDepth, roomArea);
+        } catch (IOException failure) {
+            return null;
+        }
+    }
+
+    private static boolean validMm(Double value) {
+        return value != null && value >= 100 && value <= 100_000;
+    }
+
+    private static Double finiteNumber(JsonNode node) {
+        if (node == null || !node.isNumber()) return null;
+        double value = node.asDouble();
+        return Double.isFinite(value) ? value : null;
     }
 
     @GetMapping("/source")

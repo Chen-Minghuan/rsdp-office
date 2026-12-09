@@ -85,6 +85,8 @@ RECOG-013 修复语义接口切换后的丢失：主请求有效文字框可补�
 - `GET /api/v1/floor-plan/{analysisId}/dimension-calibration?analysisRevision=1&assumedUnit=mm`：重验候选及单位，assumedUnit 允许 mm/cm/m。
 - `POST /api/v1/floor-plan/{analysisId}/dimension-calibration/confirm`：JSON 为 `{ "analysisRevision": 1, "reportId": "当前报告ID", "assumedUnit": "mm" }`；服务端重验当前版本/图像/报告并返回确认凭据，不接受客户端任意比例。
 
+- `POST /api/v1/office/floors/{floorId}/layout-reference/recognize`：multipart `image`（PNG 房间裁图）、`analysisId`、`revision`，可选 `hints`（图例名称与参考尺寸）和 `spaceContext`（裁图毫米宽深、房间宽深/净面积）。后端从准备后的裁图读取实际像素宽高，按裁图毫米计算 mm/px；仅当宽高比例偏差不超过 3%、面积量级合理且字段合法时注入提示词，否则降级为无比例识别。返回裁图归一化家具框、方向、分组和置信度，不返回毫米或商品型号。
+
 后台进度 `processing`（旧同步结果可为空）：
 
 ```json
@@ -99,6 +101,8 @@ RECOG-013 修复语义接口切换后的丢失：主请求有效文字框可补�
 ```
 
 阶段为 QUEUED → PREPARING → RECOGNIZING → REFINING → SAVING → DONE，异常为 FAILED。timingsMs 仅在实际完成后增加 prepare/spaces/labels/contours/save；关闭轮廓校正时无 labels。spaces 与 labels 并行，不能相加作为识别总耗时；总用时包含排队和保存。完成/失败日志含分析 ID 和计时快照，不记录图片或密钥。分析状态可能先变 awaiting_confirm、进度尚为 SAVING，客户端应继续查询至 DONE/FAILED。识别期间后端拒绝房间确认及尺寸校准写入。
+
+家具识别提示词位于 `backend/src/main/resources/prompts/vision/furniture-recognition.md`，`{{LEGEND_LIST}}` 注入图例清单，`{{SPATIAL_CONTEXT}}` 注入实际尺度或“未提供尺度”的回退说明。图例尺寸只作选型/定向参考；模型估算的毫米不写入输出、不落库，几何仍由前端按归一化 bbox × 裁图毫米换算。真实模型是否按比例改善选择仍需固定样本验收，见 [LAYOUT-053](tasks/LAYOUT-053-reference-scale-context.md)。
 
 `RSDP_VISION_URL` 模式保留旧文件转发协议，额外发送选定 `pageNumber`；外部服务是否实际选页/返回准确坐标由该服务契约核验。
 

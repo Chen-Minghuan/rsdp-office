@@ -6,7 +6,8 @@ import { canvasDrawingRect, canvasZoneBounds } from '~/utils/officeCanvasView'
 import { furnitureById } from '~/utils/manualFurniture'
 import { uid } from '~/utils/helpers'
 import { deleteReferenceSelection, rotateReferenceSelection, MIXED_CATEGORY_IDS, MIXED_LAYOUT_CATEGORIES, REFERENCE_TEMPLATES, referenceLegendHints } from '~/utils/mixedLayout'
-import { furnitureLayoutSignature, mergeRecognizedMarks } from '~/utils/layoutReference'
+import { furnitureLayoutSignature, mergeRecognizedMarks, referenceSpaceContext } from '~/utils/layoutReference'
+import { zoneMeasurements } from '~/utils/spatial/review'
 import type { LayoutReferenceTask } from '~/stores/layoutReference'
 
 const props = defineProps<{ plan: FloorPlanAnalysisResponse; zone: ZoneObject; categoryIds: string[]; existing: LayoutReference | null; problem: string }>()
@@ -179,6 +180,7 @@ async function recognize() {
   }
   status.value = '正在识别裁图中的家具…'
   // 识别生命周期由 store 持有：跳转到其他页面不中断请求，回来后从任务记录恢复状态与结果。
+  const spaceContext = referenceSpaceContext(editing.value.crop, zoneMeasurements(props.zone))
   await taskStore.runRecognition({
     zoneId: props.zone.id,
     analysisId: props.plan.analysisId,
@@ -188,6 +190,7 @@ async function recognize() {
     layoutSignature: furnitureLayoutSignature(officeStore.furnitureForZone(props.zone.id)),
     isValid: mark => options(mark.categoryId).includes(mark.templateId),
     hints: referenceLegendHints(),
+    spaceContext: spaceContext ?? undefined,
   })
 }
 

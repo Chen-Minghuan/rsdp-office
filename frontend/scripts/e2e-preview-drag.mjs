@@ -48,6 +48,7 @@ try {
     if (path.endsWith('/layout-reference/source')) return route.fulfill({ contentType: 'image/svg+xml', body: decodeURIComponent(source.previewUrl.split(',')[1]) })
     if (path.endsWith('/layout-reference/recognize')) {
       assert.equal(route.request().method(), 'POST')
+      assert.ok(route.request().postDataBuffer()?.includes('name="spaceContext"'), '识别请求应携带实际尺度上下文')
       const call = ++recognizeCalls
       // 第 1/4/6/7/8 次识别挂起，模拟用户离开期间仍在进行/完成的识别任务；第 2 次失败，验证重试失败保留上一轮标记。
       if (call === 1) await new Promise(resolve => { recognizeRelease = resolve })

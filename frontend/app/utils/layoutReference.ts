@@ -1,4 +1,4 @@
-import type { LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
+import type { LayoutReferenceEditing, LayoutReferenceMark, LayoutReferenceSpaceContext } from '~/types/layoutPlanning'
 
 /** 识别任务按 空间+图纸版本 键隔离，支持多空间并发。 */
 export function layoutReferenceTaskKey(zoneId: string, analysisId: string, revision: number): string {
@@ -27,4 +27,21 @@ export function cloneReferenceEditing(editing: LayoutReferenceEditing): LayoutRe
     selected: null,
     placement: null,
   }
+}
+
+/**
+ * 识别提示用的实际尺度：裁图宽深始终使用世界毫米；房间宽深/面积为扣除障碍后的展示值。
+ * 房间任一项缺失时只返回裁图两项，由后端保留比例、省略房间描述。
+ */
+export function referenceSpaceContext(
+  crop: { w: number; h: number } | null,
+  measurements: { width: number | null; depth: number | null; area: number | null },
+): LayoutReferenceSpaceContext | null {
+  if (!crop || !Number.isFinite(crop.w) || !Number.isFinite(crop.h) || crop.w <= 0 || crop.h <= 0) return null
+  const context: LayoutReferenceSpaceContext = { cropWidthMm: crop.w, cropDepthMm: crop.h }
+  const { width, depth, area } = measurements
+  if (width == null || depth == null || area == null
+    || !Number.isFinite(width) || !Number.isFinite(depth) || !Number.isFinite(area)
+    || width <= 0 || depth <= 0 || area <= 0) return context
+  return { ...context, roomWidthMm: width, roomDepthMm: depth, roomAreaM2: area }
 }

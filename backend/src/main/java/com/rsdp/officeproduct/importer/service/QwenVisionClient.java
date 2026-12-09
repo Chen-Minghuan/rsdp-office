@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 
@@ -149,8 +150,17 @@ public class QwenVisionClient {
     /** Legend entry carried in from the client; name and size anchor the visual match, never reach the output. */
     public record LegendHint(String templateId, String categoryId, String name, int widthMm, int depthMm) {}
 
+    /** 客户端提供的裁图/房间尺寸；仅作提示词上下文，不返回、不持久化、不作为已确认几何。 */
+    public record SpaceContext(double cropWidthMm, double cropDepthMm,
+                               Double roomWidthMm, Double roomDepthMm, Double roomAreaM2) {}
+
+    private record SpatialScale(double cropWidthMm, double cropDepthMm, int imageWidth, int imageHeight,
+                                double mmPerPixelX, double mmPerPixelY,
+                                Double roomWidthMm, Double roomDepthMm, Double roomAreaM2) {}
+
     private static final String FURNITURE_PROMPT_TEMPLATE = PromptResources.load("prompts/vision/furniture-recognition.md");
     private static final String LEGEND_PLACEHOLDER = "{{LEGEND_LIST}}";
+    private static final String SPATIAL_PLACEHOLDER = "{{SPATIAL_CONTEXT}}";
 
     /** Static fallback mirroring frontend REFERENCE_TEMPLATES/furnitureById when no legend hints arrive. */
     private static final List<LegendHint> DEFAULT_LEGENDS = List.of(
@@ -187,7 +197,7 @@ public class QwenVisionClient {
         new LegendHint("chair-lounge", "leisure", "休闲单椅", 850, 850),
         new LegendHint("plant", "leisure", "绿植", 500, 500));
 
-    private String furniturePrompt(List<LegendHint> hints) {
+    private String furniturePrompt(List<LegendHint> hints, SpatialScale scale) {
         var legends = hints == null || hints.isEmpty() ? DEFAULT_LEGENDS : hints;
         var grouped = new LinkedHashMap<String, List<String>>();
         for (var legend : legends) {
@@ -195,19 +205,71 @@ public class QwenVisionClient {
             grouped.computeIfAbsent(legend.categoryId(), key -> new ArrayList<>())
                 .add(legend.templateId() + " " + legend.name() + " " + legend.widthMm() + "×" + legend.depthMm() + "mm");
         }
-        if (grouped.isEmpty()) return furniturePrompt(null);
+        if (grouped.isEmpty()) return furniturePrompt(null, scale);
         var lines = new ArrayList<String>();
         for (var entry : grouped.entrySet()) lines.add("- " + entry.getKey() + ": " + String.join("；", entry.getValue()));
-        return FURNITURE_PROMPT_TEMPLATE.replace(LEGEND_PLACEHOLDER, String.join("\n", lines));
+        return FURNITURE_PROMPT_TEMPLATE
+            .replace(LEGEND_PLACEHOLDER, String.join("\n", lines))
+            .replace(SPATIAL_PLACEHOLDER, spatialContextBlock(scale));
+    }
+
+    /** 提示词只接收校验后的有限数值，不拼接客户端原始文本。 */
+    private String spatialContextBlock(SpatialScale scale) {
+        if (scale == null) {
+            return "实际尺度：未提供裁图与房间的实际尺度，本次只能依据图形形状、组合关系和图例规格的相对差异选择 templateId；禁止输出或推断任何毫米尺寸、比例或面积。";
+        }
+        var text = new StringBuilder();
+        text.append("实际尺度（仅用于估计家具占地、选择图例和判断朝向）：\n")
+            .append("- 图像像素：").append(scale.imageWidth()).append("×").append(scale.imageHeight())
+            .append(" px；裁图实际范围约 ").append(number(scale.cropWidthMm(), 0)).append("×").append(number(scale.cropDepthMm(), 0))
+            .append(" mm（裁图通常比房间轮廓每侧多约 120 mm，贴底图边缘时可能不足）。\n")
+            .append("- 换算比例约 ").append(number(scale.mmPerPixelX(), 2)).append(" mm/px（横向）、")
+            .append(number(scale.mmPerPixelY(), 2)).append(" mm/px（纵向）；以裁图比例为准，不要用房间宽深反推比例。\n");
+        if (scale.roomWidthMm() != null && scale.roomDepthMm() != null && scale.roomAreaM2() != null) {
+            text.append("- 房间轮廓约 ").append(number(scale.roomWidthMm(), 0)).append("×").append(number(scale.roomDepthMm(), 0))
+                .append(" mm，净面积约 ").append(number(scale.roomAreaM2(), 1)).append(" m²；异形空间或扣除障碍时仅作量级参考。\n");
+        }
+        text.append("估算方法：家具实际宽 ≈ bbox 宽/1000 × 图像宽 × 横向 mm/px，实际深同理。选择宽深最接近且形状吻合的图例；尺寸略有出入但形状明确时以形状为准并降低 confidence。")
+            .append("rotation 仍按朝向特征确定（桌柜正面/抽屉面、椅背、沙发靠背与扶手）；当朝向使图例 widthMm 方向落在图像纵向时用 90/270 表达，前端会据此交换宽深轴。\n")
+            .append("bbox 仍是唯一输出几何依据，必须紧贴可见外轮廓；不得输出毫米、比例、面积或商品型号字段。");
+        return text.toString();
+    }
+
+    private static String number(double value, int decimals) {
+        return String.format(Locale.ROOT, "%." + decimals + "f", value);
+    }
+
+    /** 比例只由裁图实际毫米范围与模型实际收到的像素帧计算；任一校验失败则降级为无比例识别。 */
+    private SpatialScale scaleFor(SpaceContext context, VisionImagePreparer.PreparedImage image) {
+        if (context == null || image.width() <= 0 || image.height() <= 0) return null;
+        double sx = context.cropWidthMm() / image.width();
+        double sy = context.cropDepthMm() / image.height();
+        if (!Double.isFinite(sx) || !Double.isFinite(sy) || sx < 0.01 || sx > 5000 || sy < 0.01 || sy > 5000) return null;
+        // 裁图与图像应等比；3% 容差吸收 canvas 取整和后端等比缩放误差。
+        if (Math.abs(sx - sy) / Math.max(sx, sy) > 0.03) return null;
+        Double roomWidth = context.roomWidthMm(), roomDepth = context.roomDepthMm(), roomArea = context.roomAreaM2();
+        if (roomWidth != null || roomDepth != null || roomArea != null) {
+            if (roomWidth == null || roomDepth == null || roomArea == null
+                || !Double.isFinite(roomWidth) || !Double.isFinite(roomDepth) || !Double.isFinite(roomArea)) return null;
+            double roomBoxArea = roomWidth * roomDepth / 1_000_000.0;
+            if (!Double.isFinite(roomBoxArea) || roomArea <= 0 || roomArea > roomBoxArea * 1.05) return null;
+        }
+        return new SpatialScale(context.cropWidthMm(), context.cropDepthMm(), image.width(), image.height(),
+            sx, sy, roomWidth, roomDepth, roomArea);
     }
 
     /** Read observed symbols on one room crop. Output coordinates are relative to that crop. */
     public List<FurnitureMark> recognizeFurniture(MultipartFile crop) {
-        return recognizeFurniture(crop, List.of());
+        return recognizeFurniture(crop, List.of(), null);
     }
 
     /** Read observed symbols on one room crop. Output coordinates are relative to that crop. */
     public List<FurnitureMark> recognizeFurniture(MultipartFile crop, List<LegendHint> hints) {
+        return recognizeFurniture(crop, hints, null);
+    }
+
+    /** Read observed symbols on one room crop. Output coordinates are relative to that crop. */
+    public List<FurnitureMark> recognizeFurniture(MultipartFile crop, List<LegendHint> hints, SpaceContext spaceContext) {
         validateConfiguration();
         if (crop == null || crop.isEmpty() || crop.getSize() > 5_000_000 || !"image/png".equals(crop.getContentType())) {
             throw new BusinessException("参考识别需要 5 MB 以内的 PNG 房间裁图");
@@ -218,7 +280,7 @@ public class QwenVisionClient {
             .put("temperature", 0).put("max_tokens", 6000);
         payload.putObject("response_format").put("type", "json_object");
         ArrayNode content = payload.putArray("messages").addObject().put("role", "user").putArray("content");
-        content.addObject().put("type", "text").put("text", furniturePrompt(hints));
+        content.addObject().put("type", "text").put("text", furniturePrompt(hints, scaleFor(spaceContext, image)));
         content.addObject().put("type", "image_url").putObject("image_url").put("url", image.dataUri());
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);

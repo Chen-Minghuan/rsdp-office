@@ -24,6 +24,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
@@ -78,6 +79,63 @@ class QwenVisionClientTest {
         var marks = client.recognizeFurniture(image(), List.of(
             new QwenVisionClient.LegendHint("desk-straight", "workstation", "定制演示桌", 999, 888)));
         assertEquals(0, marks.size());
+        server.verify();
+    }
+
+    @Test
+    void referenceFurniturePromptEmbedsCropScaleAndRoomContext() throws Exception {
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andExpect(content().string(containsString("200×100 px")))
+            .andExpect(content().string(containsString("4000×2000 mm")))
+            .andExpect(content().string(containsString("20.00 mm/px")))
+            .andExpect(content().string(containsString("7.2 m²")))
+            .andExpect(content().string(containsString("bbox 仍是唯一输出几何依据")))
+            .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
+        var marks = client.recognizeFurniture(image(), List.of(),
+            new QwenVisionClient.SpaceContext(4000, 2000, 3800.0, 1900.0, 7.2));
+        assertEquals(0, marks.size());
+        server.verify();
+    }
+
+    @Test
+    void referenceFurniturePromptFallsBackWithoutScaleContext() throws Exception {
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andExpect(content().string(containsString("未提供裁图与房间的实际尺度")))
+            .andExpect(content().string(not(containsString("mm/px"))))
+            .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
+        assertEquals(0, client.recognizeFurniture(image()).size());
+        server.verify();
+    }
+
+    @Test
+    void referenceFurnitureIgnoresAspectMismatchedScaleContext() throws Exception {
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andExpect(content().string(containsString("未提供裁图与房间的实际尺度")))
+            .andExpect(content().string(not(containsString("4000×6000 mm"))))
+            .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
+        client.recognizeFurniture(image(), List.of(),
+            new QwenVisionClient.SpaceContext(4000, 6000, null, null, null));
+        server.verify();
+    }
+
+    @Test
+    void referenceFurnitureAcceptsAspectWithinTolerance() throws Exception {
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andExpect(content().string(containsString("4040×2000 mm")))
+            .andExpect(content().string(containsString("20.20 mm/px")))
+            .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
+        client.recognizeFurniture(image(), List.of(),
+            new QwenVisionClient.SpaceContext(4040, 2000, null, null, null));
+        server.verify();
+    }
+
+    @Test
+    void referenceFurnitureIgnoresImpossibleRoomArea() throws Exception {
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andExpect(content().string(containsString("未提供裁图与房间的实际尺度")))
+            .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
+        client.recognizeFurniture(image(), List.of(),
+            new QwenVisionClient.SpaceContext(4000, 2000, 3800.0, 1900.0, 20.0));
         server.verify();
     }
 

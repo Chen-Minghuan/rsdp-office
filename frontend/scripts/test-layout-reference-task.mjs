@@ -17,7 +17,7 @@ async function load(path) {
   return url
 }
 
-const { layoutReferenceTaskKey, mergeRecognizedMarks, cloneReferenceEditing, furnitureLayoutSignature } = await import(await load(new URL('../app/utils/layoutReference.ts', import.meta.url)))
+const { layoutReferenceTaskKey, mergeRecognizedMarks, cloneReferenceEditing, furnitureLayoutSignature, referenceSpaceContext } = await import(await load(new URL('../app/utils/layoutReference.ts', import.meta.url)))
 
 const mark = (overrides = {}) => ({ templateId: 'desk-straight', categoryId: 'workstation', group: 'g1', x: 0.1, y: 0.2, width: 0.16, depth: 0.11, rotation: 0, confidence: 'high', ...overrides })
 
@@ -68,4 +68,15 @@ assert.notEqual(furnitureLayoutSignature([{ id: 'a' }]), furnitureLayoutSignatur
 assert.notEqual(furnitureLayoutSignature([{ id: 'a' }, { id: 'b' }]), furnitureLayoutSignature([{ id: 'a' }]), '移除家具改变签名')
 assert.notEqual(furnitureLayoutSignature([{ id: 'a' }]), furnitureLayoutSignature([{ id: 'c' }]), '同数量换家具也改变签名')
 
-console.log('PASS: layoutReferenceTaskKey, mergeRecognizedMarks (manual 保留/近似去重/异类保留/旧建议替换), cloneReferenceEditing 深拷贝与状态清空, furnitureLayoutSignature 排版签名')
+// 识别尺度上下文：裁图始终使用实际毫米；房间三项齐全时才追加，缺失/非法降级为仅裁图。
+const crop = { w: 3000, h: 2000 }
+assert.deepEqual(referenceSpaceContext(crop, { width: 2800, depth: 1800, area: 5.04 }), {
+  cropWidthMm: 3000, cropDepthMm: 2000, roomWidthMm: 2800, roomDepthMm: 1800, roomAreaM2: 5.04,
+})
+assert.deepEqual(referenceSpaceContext(crop, { width: 2800, depth: null, area: 5.04 }), { cropWidthMm: 3000, cropDepthMm: 2000 })
+assert.deepEqual(referenceSpaceContext(crop, { width: null, depth: 1800, area: 5.04 }), { cropWidthMm: 3000, cropDepthMm: 2000 })
+assert.equal(referenceSpaceContext(null, { width: 2800, depth: 1800, area: 5.04 }), null)
+assert.equal(referenceSpaceContext({ w: 0, h: 2000 }, { width: 2800, depth: 1800, area: 5.04 }), null)
+assert.equal(referenceSpaceContext({ w: 3000, h: Number.NaN }, { width: 2800, depth: 1800, area: 5.04 }), null)
+
+console.log('PASS: layoutReferenceTaskKey, mergeRecognizedMarks (manual 保留/近似去重/异类保留/旧建议替换), cloneReferenceEditing 深拷贝与状态清空, furnitureLayoutSignature 排版签名, referenceSpaceContext 尺度上下文')

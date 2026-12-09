@@ -136,6 +136,15 @@ export interface LayoutReferenceLegendHint {
   depthMm: number
 }
 
+/** 仅随识别请求发送的裁图/房间尺度，不写入已确认几何。 */
+export interface LayoutReferenceSpaceContext {
+  cropWidthMm: number
+  cropDepthMm: number
+  roomWidthMm?: number
+  roomDepthMm?: number
+  roomAreaM2?: number
+}
+
 export interface LayoutReference {
   analysisId: string
   revision: number

@@ -13,7 +13,7 @@
 ## 接口与校验
 
 - `GET /api/v1/office/floors/{floorId}/layout-reference/source?analysisId=…&revision=…` 返回有访问权的当前图纸栅格。
-- `POST /api/v1/office/floors/{floorId}/layout-reference/recognize` 接收同一分析版本和 PNG 裁图，返回裁图归一化家具框、方向、分组和置信度。沿用 `DASHSCOPE_API_KEY` 和现有视觉模型配置。
+- `POST /api/v1/office/floors/{floorId}/layout-reference/recognize` 接收同一分析版本和 PNG 裁图，可选 `hints`（图例名称/参考尺寸）与 `spaceContext`（裁图毫米宽深、房间宽深/净面积）。后端按裁图毫米与准备后图像像素计算 mm/px 并注入提示词；比例不一致、面积量级不可能或字段非法时整体降级为无比例识别。返回仍是裁图归一化家具框、方向、分组和置信度，不增加毫米字段。沿用 `DASHSCOPE_API_KEY` 和现有视觉模型配置。见 [LAYOUT-053](LAYOUT-053-reference-scale-context.md)。
 - 新组合记录 `layoutPreferences.mixed.spacing` 与家具 `mixedBundleId`。离墙、不同功能组间的组合净距和距保留家具净距在生成、拖动提示、应用、确认和 Java 保存核验中使用相同口径。已保存的历史布局沿用原有校验。
 - 通路和椅后／柜前活动区是候选比较和现场复核指标。采样宽度为策略值，精确建筑通行另行核验。
 

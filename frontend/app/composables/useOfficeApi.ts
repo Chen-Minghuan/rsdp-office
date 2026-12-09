@@ -1,5 +1,5 @@
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
-import type { LayoutReferenceLegendHint, LayoutReferenceMark } from '~/types/layoutPlanning'
+import type { LayoutReferenceLegendHint, LayoutReferenceMark, LayoutReferenceSpaceContext } from '~/types/layoutPlanning'
 import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
 import { FILTER_KEYS } from '~/utils/productFilter'
@@ -151,12 +151,13 @@ export function useOfficeApi() {
     return store.workspaceId === floorId ? store.schemeToken : null
   }
 
-  async function recognizeLayoutReference(image: Blob, analysisId: string, revision: number, hints: LayoutReferenceLegendHint[] = []) {
+  async function recognizeLayoutReference(image: Blob, analysisId: string, revision: number, hints: LayoutReferenceLegendHint[] = [], spaceContext?: LayoutReferenceSpaceContext) {
     const form = new FormData()
     form.set('image', image, 'room.png')
     form.set('analysisId', analysisId)
     form.set('revision', String(revision))
     if (hints.length) form.set('hints', JSON.stringify(hints))
+    if (spaceContext) form.set('spaceContext', JSON.stringify(spaceContext))
     const response = await $fetch<ApiResponse<LayoutReferenceMark[]>>(apiUrl(`/api/v1/office/floors/${requireProjectId()}/layout-reference/recognize`), {
       method: 'POST', body: form, credentials: 'include',
     })

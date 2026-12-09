@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import type { LayoutReferenceEditing, LayoutReferenceLegendHint, LayoutReferenceMark } from '~/types/layoutPlanning'
+import type { LayoutReferenceEditing, LayoutReferenceLegendHint, LayoutReferenceMark, LayoutReferenceSpaceContext } from '~/types/layoutPlanning'
 import { cloneReferenceEditing, layoutReferenceTaskKey } from '~/utils/layoutReference'
 
 export interface LayoutReferenceTask {
@@ -124,6 +124,7 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
       layoutSignature: string
       isValid: (mark: LayoutReferenceMark) => boolean
       hints?: LayoutReferenceLegendHint[]
+      spaceContext?: LayoutReferenceSpaceContext
     }): Promise<void> {
       const scope = taskScope()
       const key = keyFor(scope, params.zoneId, params.analysisId, params.revision)
@@ -151,7 +152,7 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
       runTokens.set(key, token)
       const promise = (async () => {
         try {
-          const detected = await useOfficeApi().recognizeLayoutReference(params.upload, params.analysisId, params.revision, params.hints)
+          const detected = await useOfficeApi().recognizeLayoutReference(params.upload, params.analysisId, params.revision, params.hints, params.spaceContext)
           const valid = detected.filter(params.isValid)
           const current = this.tasks[key]
           if (!current || runTokens.get(key) !== token) return
