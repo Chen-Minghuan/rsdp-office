@@ -47,6 +47,27 @@ try {
     if (path === '/api/v1/office/projects/budgets') return respond({})
     if (path === '/api/v1/office/users/assignable') return respond([])
     if (path.endsWith('/quotation/latest') || path.endsWith('/quotation/latest-record')) return respond(null)
+    if (path === '/api/v1/office/projects/OFLR-A/canvas') return respond({
+      projectId: 'OFLR-A',
+      objects: [{
+        id: 'ZONE-AUDIT-1',
+        kind: 'zone',
+        name: '巡查测试会议室',
+        zoneType: 'MEETING_ROOM',
+        x: 0,
+        y: 0,
+        w: 6000,
+        h: 4000,
+        polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]],
+        reviewUnit: 'mm',
+      }],
+      files: [],
+      mode: 'overview',
+      designZoneId: null,
+      revision: 1,
+      schemeToken: 'TOKEN-AUDIT-1',
+      blank: false,
+    })
     if (path.endsWith('/canvas')) return respond(null)
     if (path.endsWith('/cart')) return respond([])
     return respond([])
@@ -75,8 +96,29 @@ try {
   await page.goto(`${baseUrl}/workspace/quotes`, { waitUntil: 'networkidle' })
   await page.getByText(/管理员巡查视图，不能确认、调整或导出报价/).waitFor()
   assert.equal(await page.getByRole('button', { name: '确认报价' }).count(), 0, '只读视图不得显示确认报价入口')
+  const topbarBadge = page.locator('[data-testid="audit-view-badge"]')
+  assert.ok((await topbarBadge.innerText()).includes('工作区甲'), '进入报价页时顶栏应显示当前项目所属工作区甲')
+  await page.getByLabel('报价所属项目').selectOption('OPRJ-B')
+  await page.waitForFunction(() => document.querySelector('[data-testid="audit-view-badge"]')?.textContent?.includes('工作区乙'))
+  assert.ok(!(await topbarBadge.innerText()).includes('工作区甲'), '报价页切换项目后顶栏不得继续显示旧工作区')
+
+  await page.goto(`${baseUrl}/canvas?floorId=OFLR-A`, { waitUntil: 'networkidle' })
+  const reviewBadge = page.locator('[data-testid="space-review-audit-badge"]')
+  await reviewBadge.waitFor()
+  assert.ok((await reviewBadge.innerText()).includes('工作区甲'), '空间核对页应展示工作区甲只读巡查提示')
+  const roomCard = page.locator('.review-rooms').getByRole('button', { name: '选择空间 巡查测试会议室' })
+  await roomCard.waitFor()
+  assert.equal(await page.locator('.review-room-delete').count(), 0, '只读空间核对页不得显示删除空间按钮')
+  assert.equal(await page.locator('[data-testid="confirm-all-review"]').count(), 0, '只读空间核对页不得显示一键复核按钮')
+  assert.equal(await page.locator('[data-testid="tool-merge"]').count(), 0, '只读空间核对页不得显示合并空间按钮')
+  assert.equal(await page.locator('[data-testid="tool-subtract"]').count(), 0, '只读空间核对页不得显示剔除区域按钮')
+  assert.equal(await page.locator('.space-review').getByRole('button', { name: '撤销' }).count(), 0, '只读空间核对页不得显示撤销按钮')
+  await roomCard.click()
+  await page.keyboard.press('Delete')
+  assert.equal(await roomCard.count(), 1, '只读空间核对页按 Delete 不得删除本地空间')
+
   assert.deepEqual(errors, [])
-  console.log('Admin audit E2E passed: workspace filter, workspace column, read-only overview and quotes.')
+  console.log('Admin audit E2E passed: workspace filter, workspace column, read-only overview, quotes sync and space-review.')
 } finally {
   await browser?.close()
   app.kill()

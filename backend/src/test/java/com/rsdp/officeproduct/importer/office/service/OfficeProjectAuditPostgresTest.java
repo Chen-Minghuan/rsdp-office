@@ -129,8 +129,8 @@ class OfficeProjectAuditPostgresTest {
                        ('USR-MEMBER', 'member1', 'x', '成员一', 'USER', 'active', null, false)
                 """);
             statement.execute("""
-                insert into office_workspace(workspace_id, name, owner_user_id)
-                values ('WS-A', '工作区甲', 'USR-D1'), ('WS-B', '工作区乙', 'USR-D2')
+                insert into office_workspace(workspace_id, name, owner_user_id, dealer_slot_no)
+                values ('WS-A', '工作区甲', 'USR-D1', 1), ('WS-B', '工作区乙', 'USR-D2', 2)
                 """);
             statement.execute("update office_user set workspace_id = 'WS-A' where user_id = 'USR-MEMBER'");
             statement.execute("""

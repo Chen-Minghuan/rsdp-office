@@ -1,6 +1,6 @@
 # TENANT-006 系统管理员跨工作区项目巡查
 
-更新日期：2026-12-05
+更新日期：2026-12-09
 
 关联 [TENANT-001 工作区与经销商角色](TENANT-001-workspace-roles.md)、[TENANT-004 角色与授权](TENANT-004-office-role-model.md)、[项目报价](QUOTE-001-project-quotation.md)、[项目阶段](WORKSPACE-006-project-status.md)
 
@@ -55,7 +55,18 @@
 - 新增 `OfficeProjectAuditPostgresTest`：真实 PostgreSQL 下种入两个工作区、同一系统管理员与普通成员，验证管理员列表返回两区项目、楼层与工作区名，成员列表与直接楼层访问仍按授权隔离。该测试受 `RSDP_TEST_POSTGRES_URL` 控制，未配置数据库时跳过。
 - `frontend` 执行 `npm run build` 通过（本机未安装 pnpm，使用等价 npm 脚本）。
 - 构建后前端服务运行下 `npm run e2e:workflows` 通过；新增 `npm run e2e:admin-audit` 通过（模拟 API）：默认全部工作区、工作区筛选、所属工作区列、总览只读标识与报价页只读入口。
-- 未执行：真实后端两工作区、真实管理员账号的端到端巡查；未验证跨工作区本地商品详情图片。
+- 未执行：真实后端两工作区、真实管理员账号的端到端巡查；未验证跨工作区本地商品详情图片；本地未配置 `RSDP_TEST_POSTGRES_URL`，`OfficeProjectAuditPostgresTest` 在 Maven 中按条件跳过。
+
+## 2026-12-09 PR #74 评审修复
+
+- **合入 `origin/main` 冲突解决**：合并 `LocalOfficeProductCatalog.byVariantReferences(workspaceId, ...)` 与共享目录 `LocalCatalogReader.Scope.catalog(workspaceId)`；保留 `frontend/package.json` 中的 `e2e:admin-audit` 与 `e2e:channel-copy`；合并 `docs/status.md` 进度记录。
+- **空间核对页只读权限**：`SpaceReview.vue` 增加 `readOnly`（`workspace.currentProject?.auditView`），顶部显示 `space-review-audit-badge` 只读提示；只读模式下工具栏仅保留「选择 / 缩放」与「拖动画布」，隐藏撤销/恢复、轮廓编辑条、删除空间、改名、手动画空间、生成空间模板、单空间确认复核与一键复核按钮，禁用用途下拉框，并在逻辑层与键盘事件（`Delete`/`Backspace`、`Ctrl+Z`/`Ctrl+Y` 等）拦截修改。
+- **报价页跨工作区同步顶栏**：`workspace.ts` 新增 `selectProjectContext(projectId)`，`quotes.vue` 切换 `projectId` 时同步更新顶栏 `audit-view-badge` 所属工作区名称，不触发额外楼层画布加载。
+- **Postgres 权限测试修复**：`OfficeProjectAuditPostgresTest.seedTwoWorkspaces` 补充必填 `dealer_slot_no`（`1`、`2`）。
+- **验证**：
+  - `mvn -f backend/pom.xml test`：729 项运行、0 失败、76 跳过（`OfficeProjectAuditPostgresTest` 因本地未配置 `RSDP_TEST_POSTGRES_URL` 跳过）。
+  - `frontend` `npm run build`（本机无 `pnpm`）通过。
+  - `e2e-admin-audit.mjs`（补充报价页跨工作区切项目顶栏同步与空间核对只读拦截断言）、`e2e-space-review.mjs`、`e2e-quotes.mjs`、`e2e-workflows.mjs` 通过（均使用模拟 API）。
 
 ## 已知限制
 

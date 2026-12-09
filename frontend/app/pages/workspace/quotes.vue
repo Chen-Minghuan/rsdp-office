@@ -133,6 +133,7 @@ function selectAccessibleProject() {
 watch(projects, selectAccessibleProject)
 
 watch(projectId, (value, previous) => {
+  if (value) workspace.selectProjectContext(value)
   if (value !== previous) {
     resetFees()
     record.value = null

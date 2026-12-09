@@ -1074,6 +1074,7 @@ RENDER-011（2026-11-24，实验中）：实现 v9 三图生图输入，F编号�
 - 报价采用「金额巡查」口径：已确认报价金额与明细可读，成本基础仍由 `MARGIN_READ` 控制，导出仍要求 `EXPORT_QUOTE`。
 - 项目预算按项目所属工作区解析本地商品参考价；图纸与效果图文件改由带楼层读取校验的控制器提供。
 - 后端全量 676 项通过（0 失败、56 跳过），前端 `npm run build`（本机无 pnpm）、`e2e:workflows` 与新增 `e2e:admin-audit` 通过。新增 `OfficeProjectAuditPostgresTest` 真实双工作区巡查用例（需 `RSDP_TEST_POSTGRES_URL`，本地未配置时跳过）。真实管理员账号端到端与跨工作区本地商品详情图片仍未验收。详见 [TENANT-006](tasks/TENANT-006-admin-project-audit.md)。
+- 2026-12-09 PR #74 评审修复：合入最新 `origin/main` 解决 `LocalOfficeProductCatalog`、`frontend/package.json`、`docs/status.md` 冲突；空间核对页（`SpaceReview`）应用 `auditView` 只读拦截，隐藏删除/编辑/复核/撤销恢复入口并拦截 `Delete`/`Backspace`、`Ctrl+Z`/`Ctrl+Y` 等修改操作；报价页切换项目通过 `workspace.selectProjectContext` 同步顶栏所属工作区徽章；`OfficeProjectAuditPostgresTest` 补齐必填 `dealer_slot_no`。验证：`mvn -f backend/pom.xml test`（729 项运行、0 失败、76 跳过，含未配置 `RSDP_TEST_POSTGRES_URL` 时跳过的 Postgres 用例）、`frontend` `npm run build`（本机无 `pnpm`）、`e2e-admin-audit.mjs`、`e2e-space-review.mjs`、`e2e-quotes.mjs`、`e2e-workflows.mjs` 均通过（均使用模拟 API）。
 
 ## 2026-12-04 CAT-023 本地商品上下架（编码待验证）
 
