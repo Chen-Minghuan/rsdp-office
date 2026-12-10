@@ -27,7 +27,7 @@ import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 import type { NotifyType } from '~/composables/useNotify'
 
 const notifyService = useNotify()
-/** 最近一次画布/按钮指针的视口坐标，作为就近提示的锚点。 */
+/** 最近一次画布/按钮指针的视口坐标；兼容现有调用，结果统一显示在页面顶部结果栏。 */
 const lastPointer = ref<{ x: number; y: number } | null>(null)
 function report(text: string, type: NotifyType) {
   if (text) notifyService.notify({ message: text, type, anchor: lastPointer.value ?? 'top-center', scopeId: 'canvas-board' })
@@ -106,7 +106,7 @@ const worldBounds = computed(() => {
 })
 
 const operationStatus = computed(() => {
-  // 操作结果已迁到就近 toast（report()）；这里只保留工具使用说明。
+  // 操作结果已迁到页面顶部结果栏（report()）；这里只保留工具使用说明。
   if (channelPlacing.value) return '点击画布连续放置通道 · Esc 或右键取消'
   if (placing.value) return '点击空间内逐件放置 · 空格旋转 · Esc 或右键结束'
   if (activeReference.value && tool.value === 'select') return activeReference.value.placement ? '点击画布放置家具 · 空格旋转 · Esc 或右键取消' : '点击选中参考家具 · 拖动调整位置 · 空格旋转 · Delete 删除'

@@ -1,6 +1,7 @@
 import { computed, reactive } from 'vue'
 
 export type NotifyType = 'success' | 'error' | 'warning' | 'info'
+export type NotifyDisplayPlacement = 'top' | 'canvas-center'
 
 export type NotifyAnchor =
   | PointerEvent
@@ -19,6 +20,8 @@ export interface NotifyOptions {
   duration?: number
   /** 同 scope 的新提示替换旧提示 */
   scopeId?: string
+  /** 默认进入页面顶部结果栏；复核失败可单独放到画布中央 */
+  placement?: NotifyDisplayPlacement
   /** 透传到 toast 元素，供 e2e 定位 */
   testid?: string
   /** 透传额外 class，供既有 e2e 选择器兼容 */
@@ -32,15 +35,16 @@ export interface NotifyItem {
   anchor: NotifyAnchor
   duration: number
   scopeId: string
+  placement: NotifyDisplayPlacement
   testid?: string
   className?: string
 }
 
 const DEFAULT_DURATION: Record<NotifyType, number> = {
-  success: 2500,
-  info: 3000,
-  warning: 4000,
-  error: 6000,
+  success: 4000,
+  info: 5000,
+  warning: 8000,
+  error: 10000,
 }
 
 const MAX_VISIBLE = 2
@@ -93,6 +97,7 @@ export function useNotify() {
       anchor: opts.anchor,
       duration,
       scopeId: opts.scopeId ?? '',
+      placement: opts.placement ?? 'top',
       testid: opts.testid,
       className: opts.className,
     }

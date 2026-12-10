@@ -253,7 +253,7 @@ try {
   assert.deepEqual((await stored()).objects, beforeShiftUndo, '输入框内 Ctrl+Z 保留文本编辑且不撤销空间')
   await page.keyboard.press('Control+y')
   assert.deepEqual((await stored()).objects, beforeShiftUndo, '输入框内 Ctrl+Y 保留文本编辑且不恢复空间')
-  await inputUndoForm.getByRole('button', { name: '取消', exact: true }).click()
+  await inputUndoForm.getByRole('button', { name: '放弃未保存的名称编辑并关闭', exact: true }).click()
   await labelResize(8000)
   assert.equal(await page.locator('.review-room-item.selected .review-badge').innerText(), '需修正', '边界重叠使复核状态回到需修正')
   assert.match(await page.locator('.review-room-item.selected .review-room-hint').innerText(), /边界重叠/, '边界重叠原因展示在卡片提示行')
@@ -315,7 +315,7 @@ try {
   const uncalibratedForm = page.locator('[data-testid="label-inline"]')
   await uncalibratedForm.waitFor()
   assert.equal(await uncalibratedForm.getByLabel('画布空间宽度（毫米）').count(), 0, '未校准不提供数值尺寸编辑')
-  await uncalibratedForm.getByRole('button', { name: '取消', exact: true }).click()
+  await uncalibratedForm.getByRole('button', { name: '放弃未保存的名称编辑并关闭', exact: true }).click()
   assert.ok(await advance().isDisabled())
   await page.goto(baseUrl + '/canvas?analysisId=REVIEW-TEST&mode=design&zoneId=TEST-ROOM', { waitUntil: 'networkidle' })
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
@@ -361,12 +361,14 @@ try {
     assert.equal(await page.locator('.space-template-dialog, [role="dialog"]').count(), 0, '弹出提示后不打开模板工作台')
   }
   await page.getByRole('button', { name: '两点校准', exact: true }).click()
+  await page.getByTestId('calibration-bar').getByText('已选 0/2 点', { exact: false }).waitFor()
+  assert.equal(await page.locator('.calibration-canvas-hint, .calibration-inline:not(.label-inline)').count(), 0, '校准提示与表单不再悬浮遮挡画布')
   for (const point of [[100, 100], [700, 100]]) {
     const screen = await sourceScreenPoint(point)
     await page.mouse.click(screen.x, screen.y)
   }
-  await page.locator('.calibration-inline').waitFor()
-  assert.equal(await page.getByLabel('校准参考长度（毫米）').count(), 1, '两点校准仅在画布两点旁输入，页面无重复输入框')
+  await page.getByTestId('calibration-form').waitFor()
+  assert.equal(await page.getByLabel('校准参考长度（毫米）').count(), 1, '两点校准仅在顶部操作条输入，页面无重复输入框')
   await page.getByLabel('校准参考长度（毫米）').fill('6000')
   await page.getByRole('button', { name: '应用校准', exact: true }).click()
   assert.equal(await selectedArea(), '24.0 m²')
@@ -430,10 +432,10 @@ try {
   }
   assert.ok(await advance().isDisabled())
   await page.getByRole('button', { name: '保存轮廓', exact: true }).click()
-  await page.getByRole('status').filter({ hasText: '轮廓存在自交' }).waitFor()
+  await page.getByRole('alert').filter({ hasText: '轮廓存在自交' }).waitFor()
   assert.deepEqual((await stored()).objects.find(o => o.id === 'TEST-L').polygon, moved.polygon)
   await page.keyboard.press('Escape')
-  assert.equal(await page.getByRole('button', { name: '取消重描', exact: true }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: '放弃未保存的轮廓并退出重描', exact: true }).count(), 0)
   await page.getByRole('button', { name: '沿墙重描轮廓', exact: true }).click()
   const millimetreOutline = [[750, 100], [1000, 100], [1000, 250], [900, 250], [900, 500], [750, 500]]
   for (const point of millimetreOutline) {
@@ -892,6 +894,7 @@ try {
     // 拒绝：从空间列表明确选择不相交空间，避免重叠轮廓造成画布命中歧义。
     await page.locator('[data-testid="tool-merge"]').click()
     await page.locator('[data-testid="boolean-bar"]').waitFor()
+    await page.getByTestId('boolean-bar').getByText('再点「合并空间」或按 Esc 退出合并空间', { exact: true }).waitFor()
     await worldClick((boundsA.minX + boundsA.maxX) / 2, midAY)
     let disjointZone
     for (const zone of zonesNow.slice(0, -2)) {
@@ -907,14 +910,23 @@ try {
     await page.locator('.review-toast').getByText('不相连', { exact: false }).waitFor()
     assert.equal(await zoneCount(), before + 2, '不相连合并不改动空间')
     assert.deepEqual((await zoneById(mergeA.id)).polygon, mergeA.polygon, '不相连合并不改动轮廓')
-    await page.locator('[data-testid="boolean-cancel"]').click()
-    // Esc 取消第一次点选
+    await page.getByTestId('boolean-bar').getByText('第 1/2 步', { exact: false }).waitFor()
+    const mergeError = page.locator('.review-toast[data-type="error"]')
+    assert.equal(await mergeError.evaluate(element => getComputedStyle(element).position), 'static', '错误结果位于页面文档流而非浮动 Toast')
+    assert.equal(await mergeError.evaluate(element => getComputedStyle(element).fontSize), '15px')
+    assert.equal(await mergeError.evaluate(element => getComputedStyle(element).fontWeight), '600')
+    assert.equal(await mergeError.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(255, 241, 241)')
+    await mergeError.getByRole('button', { name: '关闭结果提示', exact: true }).click()
+    await page.getByTestId('boolean-bar').waitFor()
+    assert.equal(await page.locator('[data-testid="boolean-cancel"]').count(), 0, '操作条不再提供取消按钮')
+    await page.locator('[data-testid="tool-merge"]').click()
+    await page.getByTestId('boolean-bar').waitFor({ state: 'detached' })
+    // Esc 直接退出，不再只清除第一次点选
     await page.locator('[data-testid="tool-merge"]').click()
     await worldClick((boundsA.minX + boundsA.maxX) / 2, midAY)
-    await page.getByTestId('boolean-bar').getByText('再点击要并入的空间', { exact: false }).waitFor()
+    await page.getByTestId('boolean-bar').getByText('第 2/2 步：点击要并入', { exact: false }).waitFor()
     await page.keyboard.press('Escape')
-    await page.getByTestId('boolean-bar').getByText('点击要保留的空间', { exact: false }).waitFor()
-    await page.locator('[data-testid="boolean-cancel"]').click()
+    await page.getByTestId('boolean-bar').waitFor({ state: 'detached' })
     // 成功合并：A 保留，B 并入并删除
     await page.locator('[data-testid="tool-merge"]').click()
     await worldClick((boundsA.minX + boundsA.maxX) / 2, midAY)
@@ -933,11 +945,13 @@ try {
     assert.ok(await zoneById(mergeB.id), '撤销恢复被并入空间')
     // 拒绝：剔除不相交空间
     await page.locator('[data-testid="tool-subtract"]').click()
+    await page.getByTestId('boolean-bar').getByText('再点「剔除区域」或按 Esc 退出剔除区域', { exact: true }).waitFor()
     await worldClick((boundsA.minX + boundsA.maxX) / 2, midAY)
     await page.locator('.review-rooms').getByRole('button', { name: '选择空间 ' + disjointZone.name, exact: true }).click()
     await page.locator('.review-toast').getByText('没有重叠区域', { exact: false }).waitFor()
     assert.deepEqual((await zoneById(mergeA.id)).polygon, mergeA.polygon, '不相交剔除不改动轮廓')
-    await page.locator('[data-testid="boolean-cancel"]').click()
+    await page.locator('[data-testid="tool-subtract"]').click()
+    await page.getByTestId('boolean-bar').waitFor({ state: 'detached' })
     // 成功剔除：刀具覆盖 A 右半并超出上下边，A 收窄，刀具保持不动
     await page.getByRole('button', { name: '画新空间', exact: true }).click()
     await page.locator('[data-testid="sketch-shape-rect"]').click()
@@ -948,7 +962,7 @@ try {
     await page.locator('[data-testid="tool-subtract"]').click()
     await worldClick(boundsA.minX + 150, midAY)
     await worldClick(boundsA.maxX + 300, midAY)
-    await page.locator('.review-toast').getByText('剔除与', { exact: false }).waitFor()
+    await page.locator('.review-toast').getByText('裁掉与', { exact: false }).waitFor()
     assert.equal(await zoneCount(), before + 3, '剔除不删除刀具空间')
     const trimmed = await zoneById(mergeA.id)
     assert.equal(trimmed.polygon.length, 4, '剔除后仍为矩形')
