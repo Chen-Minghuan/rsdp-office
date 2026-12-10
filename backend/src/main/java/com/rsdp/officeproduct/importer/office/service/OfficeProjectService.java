@@ -513,7 +513,7 @@ public class OfficeProjectService {
         if (request == null) {
             throw new BusinessException("参考图片参数不能为空");
         }
-        floor.setReferenceImages(writeReferenceImages(validateReferenceImages(request.getReferenceImages())));
+        floor.setReferenceImages(writeReferenceImages(validateReferenceImages(request.getReferenceImages(), MAX_REFERENCE_IMAGES, "项目参考图片")));
         floor.setUpdatedAt(LocalDateTime.now());
         // 只写参考图列：与改名等其它列的并发保存互不覆盖（整行 updateById 会用旧快照覆盖对方）。
         floorMapper.updateReferenceImages(floorId, floor.getReferenceImages(), floor.getUpdatedAt());
@@ -658,12 +658,12 @@ public class OfficeProjectService {
         return member;
     }
 
-    private List<ProjectReferenceImage> validateReferenceImages(List<ProjectReferenceImage> images) {
+    private List<ProjectReferenceImage> validateReferenceImages(List<ProjectReferenceImage> images, int maxImages, String limitLabel) {
         if (images == null || images.isEmpty()) {
             return List.of();
         }
-        if (images.size() > MAX_REFERENCE_IMAGES) {
-            throw new BusinessException("项目参考图片不能超过 " + MAX_REFERENCE_IMAGES + " 张");
+        if (images.size() > maxImages) {
+            throw new BusinessException(limitLabel + "不能超过 " + maxImages + " 张");
         }
         List<ProjectReferenceImage> validated = new ArrayList<>();
         for (ProjectReferenceImage image : images) {

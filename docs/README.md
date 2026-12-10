@@ -58,7 +58,7 @@
 | [RSDP 商品图片向量](tasks/CAT-013-product-image-vectors.md) | 商品图库的索引回填、持续同步、覆盖统计和验证记录 |
 | [Office 商品库智能搜款](tasks/CAT-014-office-semantic-search.md) | 文搜、图搜、筛选顺序及目录权限 |
 | [Office 本地商品向量](tasks/CAT-015-office-local-product-vectors.md) | 工作区私有图片索引、存量回填和搜款 |
-| [Office 本地商品关键词搜索](tasks/CAT-017-office-local-keyword-search.md) | 规范化、精确/前缀优先、pg_trgm 容错、本地联想词与回车/按钮搜索 |
+| [Office 本地商品关键词搜索](tasks/CAT-017-office-local-keyword-search.md) | 职员桌、高管桌等桌型的跨库搜索与去选品，编码匹配与两库联想词 |
 | [排版后的款式推荐](tasks/RECOMMEND-004-style-preference-ranking.md) | 适配规格、座椅偏好卡和参考图排序 |
 | [Office 本地商品选品](tasks/RECOMMEND-005-local-product-selection.md) | 本地规格推荐、手动和批量绑定、共享目录不可用时的行为 |
 | [应用选品就地置灰与推荐列表保留](tasks/RECOMMEND-006-apply-in-place-applied-state.md) | 应用成功后按钮就地变灰「已应用」，推荐列表、筛选与滚动位置不刷新 |

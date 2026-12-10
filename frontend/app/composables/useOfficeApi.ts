@@ -169,8 +169,8 @@ export function useOfficeApi() {
     })
   }
 
-  async function loadCanvas() {
-    const dto = await request<CanvasDto | null>('GET', `/api/v1/office/projects/${requireProjectId()}/canvas`)
+  async function loadCanvas(floorId = requireProjectId()) {
+    const dto = await request<CanvasDto | null>('GET', `/api/v1/office/projects/${encodeURIComponent(floorId)}/canvas`)
     if (!dto) return null
     return {
       objects: dto.objects || [],
@@ -486,11 +486,12 @@ export function useOfficeApi() {
     return request<CatalogBrowseFacets>('GET', `/api/v1/products/browse/facets?${query}`)
   }
 
-  function browseProductSuggestions(options: { search: string, category?: string, color?: string, limit?: number }) {
+  function browseProductSuggestions(options: { search: string, category?: string, color?: string, limit?: number, includeShared: boolean }) {
     const query = new URLSearchParams()
     if (options.search.trim()) query.set('search', options.search.trim())
     if (options.category) query.set('category', options.category)
     if (options.color) query.set('color', options.color)
+    if (options.includeShared) query.set('includeShared', 'true')
     query.set('limit', String(options.limit ?? 8))
     return request<string[]>('GET', `/api/v1/products/browse/suggestions?${query}`)
   }
