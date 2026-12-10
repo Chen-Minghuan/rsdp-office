@@ -54,4 +54,21 @@ assert.equal(linkAnnotationLabels([{ id: 't', fromKind: 'facility', fromId: 'S1'
 // 点到墙边距离（吸附判定）
 assert.equal(pointToSegmentDistanceMm([500, 30], [0, 0], [1000, 0]), 30)
 assert.equal(pointToSegmentDistanceMm([1200, 0], [0, 0], [1000, 0]), 200)
+// 平行边最近点不唯一：取重叠段中点，标注线落在中部而非边端点
+const parallel = ringDistance(rect(0, 100, 400, 100), rect(100, 0, 200, 50))
+assert.equal(parallel.distanceMm, 50)
+assert.deepEqual(parallel.from, [200, 100])
+assert.deepEqual(parallel.to, [200, 50])
+// 坐标点端点：两点为标尺（宽深+斜距），对象↔点为边到点最短距离，点在环内为 0
+const rulerLink = { id: 'r', fromKind: 'point', fromId: '', toKind: 'point', toId: '', fromPoint: [0, 0], toPoint: [1200, 1600] }
+const rulerLabel = linkAnnotationLabels([rulerLink], targets)[0]
+assert.equal(rulerLabel.distanceMm, 2000)
+assert.equal(rulerLabel.text, '宽 1,200 × 深 1,600 mm · 斜距 2,000 mm')
+assert.equal(rulerLabel.fromIsPoint, true)
+const furniturePoint = linkAnnotationLabels([{ id: 'fp', fromKind: 'furniture', fromId: 'A', toKind: 'point', toId: '', toPoint: [150, 300] }], targets)[0]
+assert.equal(furniturePoint.distanceMm, 100, '家具底边到点的垂距')
+assert.deepEqual(furniturePoint.from, [150, 200])
+assert.deepEqual(furniturePoint.to, [150, 300])
+assert.equal(furniturePoint.toIsPoint, true)
+assert.equal(linkAnnotationLabels([{ id: 'ip', fromKind: 'furniture', fromId: 'A', toKind: 'point', toId: '', toPoint: [150, 150] }], targets)[0].distanceMm, 0, '点在家具占地内为 0')
 console.log('object-measurements: temporary two-object distance passed')

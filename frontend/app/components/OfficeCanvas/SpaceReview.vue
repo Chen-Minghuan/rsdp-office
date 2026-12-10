@@ -13,6 +13,7 @@ import type { ZoneObject } from '~/types/office'
 import { snapPointToAxisGuides, transformContour } from '~/utils/spatial/contourTransform'
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
+import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import { ZONE_TYPES } from '~/utils/sample'
 import type { SketchShapeKind } from '~/utils/spatial/geometry'
 
@@ -32,6 +33,13 @@ const camera = ref<CameraTransform>({ zoom: 1, panX: 0, panY: 0 })
 const viewport = ref({ width: 0, height: 0 }), fittedZoom = ref(1)
 const pixelBounds = ref<FloorPlanDrawingBounds | null>(null)
 const calibrating = ref(false), calibrationPoints = ref<Array<{ x: number; y: number }>>([])
+/** 底图测距状态提前声明：pointCollecting 在 setup 早期即被 watch 求值，不能引用后置状态。 */
+const measuring = ref(false)
+const measurePoints = ref<Array<{ x: number; y: number }>>([])
+const measureHover = ref<{ x: number; y: number } | null>(null)
+const measureError = ref('')
+const measureResume = ref(false)
+let measureErrorTimer: ReturnType<typeof setTimeout> | null = null
 const calibrationLength = ref(1200), calibrationInput = ref<HTMLInputElement | null>(null)
 const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean } | null>(null)
 const selectedVertex = ref<{ zoneId: string; index: number } | null>(null)
@@ -110,7 +118,7 @@ const sketchPreview = computed(() => {
 })
 const calibrated = computed(() => scene.value.workingCoordinateSystem === 'WORLD_MM')
 /** 画布采点期间（逐点描、重描、校准、合并剔除）收起浮层，避免遮挡画布点击。 */
-const pointCollecting = computed(() => !!tracing.value || !!sketching.value || calibrating.value || tool.value === 'merge' || tool.value === 'subtract')
+const pointCollecting = computed(() => !!tracing.value || !!sketching.value || calibrating.value || measuring.value || tool.value === 'merge' || tool.value === 'subtract')
 // 轮廓拖动保留开始时的草稿，提交或取消后方可操作历史。
 const historyBlocked = computed(() => !!drag.value || !!tracing.value || !!sketching.value)
 const undoDisabled = computed(() => historyBlocked.value || !store.undoStack.length)
@@ -146,13 +154,13 @@ function onAdvanceLayout() {
 }
 /** 页脚按钮的交互阻塞（校准/描边中）。 */
 const interactionBlocker = computed(() => {
-  if (calibrating.value) return '正在两点校准：在底图上选两个端点并输入实际长度后即可继续'
+  if (calibrating.value) return '正在尺寸校准：在底图上选两个端点并输入实际长度后即可继续'
   if (tracing.value || sketching.value) return '请先保存或取消当前描边/画区'
   return null
 })
-/** 未校准优先指向两点校准。 */
+/** 未校准优先指向尺寸校准。 */
 function withCalibrationHint(blocker: string | null) {
-  return blocker?.includes('待校准') ? blocker + '，请先用工具条「两点校准」确认图纸尺寸比例' : blocker
+  return blocker?.includes('待校准') ? blocker + '，请先用工具条「尺寸校准」确认图纸尺寸比例' : blocker
 }
 /** 模板可以保留待修正的空间重叠；排版仍须通过复核门禁。 */
 const templateBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.templateGeometryBlocker))
@@ -309,6 +317,7 @@ function selectSpace(id: string) {
 function startBoolean(mode: 'merge' | 'subtract') {
   message.value = ''
   cancelCalibration()
+  cancelMeasure()
   cancelTrace()
   if (sketching.value) cancelSketch()
   drag.value = null
@@ -403,6 +412,7 @@ function category(value: string) {
   if (selectedId.value) store.updateObject(selectedId.value, { zoneType: value as ZoneObject['zoneType'] })
 }
 function startCalibration() {
+  cancelMeasure()
   cancelTrace()
   tool.value = 'select'
   calibrating.value = true
@@ -423,6 +433,7 @@ function applyCalibration(length: number) {
   cancelCalibration()
   fit()
   notify('图纸比例已更新，可直接进入家具排版')
+  if (measureResume.value) startMeasure()
 }
 watch(() => calibrating.value && calibrationPoints.value.length === 2, ready => {
   if (ready) nextTick(() => calibrationInput.value?.focus())
@@ -432,10 +443,71 @@ function applyCalibrationInput() {
   applyCalibration(Number(calibrationLength.value))
 }
 
+/** 底图测距：与尺寸校准共用采点链路，量底图上桌椅等图案的实际尺寸；只读展示，不写入空间数据。 */
+const measureNeedsCalibration = computed(() => !calibrated.value)
+/** 操作条三态复用编辑轮廓的工具栏下位置：未校准引导 / 操作提示 / 失误时就地替换为错误文案。 */
+const measureHint = computed(() => {
+  if (measureError.value) return measureError.value
+  if (measurePoints.value.length >= 2) return '再次点击底图开始新一次测量，Esc 退出'
+  if (measurePoints.value.length === 1) return '点击终点：接近水平/垂直时自动吸轴，Esc 退出'
+  return '点击底图上的起点（如桌椅边角），Esc 退出'
+})
+const measureReadout = computed(() => measurePoints.value.length === 2 ? measureText(measurePoints.value[0]!, measurePoints.value[1]!) : null)
+const measureLabelAnchor = computed(() => {
+  if (measurePoints.value.length !== 2) return null
+  const [a, b] = measurePoints.value
+  const screen = toScreen({ x: (a!.x + b!.x) / 2, y: (a!.y + b!.y) / 2 }, scene.value.workingCoordinateSystem, camera.value)
+  return {
+    x: Math.max(90, Math.min(screen.x, Math.max(90, viewport.value.width - 90))),
+    y: Math.max(70, Math.min(screen.y, Math.max(70, viewport.value.height - 40))),
+  }
+})
+function flagMeasureError(text: string) {
+  measureError.value = text
+  if (measureErrorTimer) clearTimeout(measureErrorTimer)
+  measureErrorTimer = setTimeout(() => { measureError.value = '' }, 2600)
+}
+function startMeasure() {
+  measureResume.value = false
+  cancelCalibration()
+  tool.value = 'select'
+  measuring.value = true
+  measurePoints.value = []
+  measureHover.value = null
+  measureError.value = ''
+  showUnderlay.value = true
+}
+function cancelMeasure() {
+  measuring.value = false
+  measurePoints.value = []
+  measureHover.value = null
+  measureError.value = ''
+  if (measureErrorTimer) { clearTimeout(measureErrorTimer); measureErrorTimer = null }
+}
+/** 未校准的引导入口：先去尺寸校准，成功后自动回到测距。 */
+function startCalibrationForMeasure() {
+  measureResume.value = true
+  startCalibration()
+}
+
 function pointerDown(point: { x: number; y: number }) {
   if (drag.value && !drag.value.operation && drag.value.index >= 0 && !drag.value.start) drag.value.start = { ...point }
   discardRotatePreview()
   labelEditing.value = false
+  if (measuring.value) {
+    // 未校准只有源像素比例未知，采点给不出真实尺寸：保留引导，不收集点。
+    if (measureNeedsCalibration.value) return
+    if (measurePoints.value.length >= 2) measurePoints.value = []
+    const start = measurePoints.value[0]
+    const next = start ? snapAxisPoint(start, point, 8 / camera.value.zoom).point : point
+    if (start && Math.hypot(next.x - start.x, next.y - start.y) * camera.value.zoom < 3) {
+      flagMeasureError('两点过近，无法测量，请重新点击终点')
+      return
+    }
+    measurePoints.value = [...measurePoints.value, next]
+    measureHover.value = null
+    return
+  }
   if (sketching.value && sketchShape.value !== 'poly') {
     sketchDrag.value = { start: point, current: point }
     return
@@ -453,6 +525,7 @@ function startTrace() {
   axisGuides.value = null
   message.value = ''
   cancelCalibration()
+  cancelMeasure()
   drag.value = null
   tool.value = 'trace'
   showUnderlay.value = true
@@ -499,6 +572,7 @@ function startSketch() {
   axisGuides.value = null
   message.value = ''
   cancelCalibration()
+  cancelMeasure()
   cancelTrace()
   drag.value = null
   tool.value = 'draw-space'
@@ -523,7 +597,7 @@ function saveSketchRing(raw: Array<[number, number]>, snapMm: boolean) {
   cancelSketch()
   selectedId.value = zone.id
   if (store.zones.length === 1) nextTick(fit)
-  notify(asMm ? `已创建「${zone.name}」（毫米），可在右侧改名、编辑轮廓与尺寸；可撤销` : `已按底图源单位创建「${zone.name}」，两点校准后获得毫米尺寸；可撤销`)
+  notify(asMm ? `已创建「${zone.name}」（毫米），可在右侧改名、编辑轮廓与尺寸；可撤销` : `已按底图源单位创建「${zone.name}」，尺寸校准后获得毫米尺寸；可撤销`)
 }
 function applySketch() {
   const draft = sketching.value
@@ -619,6 +693,7 @@ function traceKey(event: KeyboardEvent) {
     redoEdit()
     return
   }
+  if (event.key === 'Escape' && measuring.value) { event.preventDefault(); cancelMeasure() }
   if (event.key === 'Escape' && tracing.value) { event.preventDefault(); cancelTrace() }
   if (event.key === 'Escape' && sketching.value) { event.preventDefault(); cancelSketch() }
   // 逐点描 ≥3 点可按 Enter 保存（输入框聚焦时不拦截）
@@ -665,6 +740,12 @@ function selectVertex(zoneId: string, vertexId: string) {
 }
 function pointerMove(point: { x: number; y: number }) {
   axisGuides.value = null
+  if (measuring.value) {
+    const start = measurePoints.value[0]
+    measureHover.value = start && measurePoints.value.length === 1 && !measureNeedsCalibration.value
+      ? snapAxisPoint(start, point, 8 / camera.value.zoom).point : null
+    return
+  }
   if (sketchDrag.value) { sketchDrag.value.current = point; return }
   if (!drag.value) return
   const draft = drag.value
@@ -726,17 +807,28 @@ const reviewTools = computed(() => [
   {
     key: 'select', icon: 'cursor', label: '选择 / 缩放', active: tool.value === 'select' && !temporaryPanning.value,
     hint: '左拖移动空间，拉边调整宽深，拉角缩放，滚轮缩放画布。',
-    activate: () => { tool.value = 'select' },
+    activate: () => { cancelMeasure(); tool.value = 'select' },
   },
   {
     key: 'pan', icon: 'hand', label: '拖动画布', active: tool.value === 'pan' || temporaryPanning.value,
     hint: '先点击画布，再按住空格用左键拖动，也可用中键拖动。',
-    activate: () => { tool.value = 'pan' },
+    activate: () => { cancelMeasure(); tool.value = 'pan' },
+  },
+  {
+    key: 'calibration', icon: 'fit', label: '尺寸校准', active: calibrating.value && !temporaryPanning.value,
+    hint: '在底图上选取两点，输入两点之间的实际距离。',
+    activate: startCalibration,
+  },
+  {
+    key: 'measure', icon: 'measure', label: '测距', active: measuring.value && !temporaryPanning.value,
+    testId: 'tool-measure',
+    hint: '依次点击底图两点测量实际尺寸（如桌椅宽深），第二点接近水平/垂直时自动吸轴，按 Esc 退出。',
+    activate: () => measuring.value ? cancelMeasure() : startMeasure(),
   },
   {
     key: 'edit', icon: 'pencil', label: '编辑轮廓', active: tool.value === 'edit' && !temporaryPanning.value,
     hint: '拖动顶点或边线调整轮廓，按 Esc 取消拖动或重描。',
-    activate: () => { tool.value = 'edit' },
+    activate: () => { cancelMeasure(); tool.value = 'edit' },
   },
   {
     key: 'sketch', icon: 'plus', label: '画新空间', active: tool.value === 'draw-space' && !temporaryPanning.value,
@@ -755,15 +847,10 @@ const reviewTools = computed(() => [
     hint: '先点击要裁剪的空间，再点击用来剔除的空间，按 Esc 取消。',
     activate: () => startBoolean('subtract'),
   },
-  {
-    key: 'calibration', icon: 'fit', label: '两点校准', active: calibrating.value && !temporaryPanning.value,
-    hint: '在底图上选取两点，输入两点之间的实际距离。',
-    activate: startCalibration,
-  },
 ])
 
 onMounted(() => { window.addEventListener('keydown', traceKey); window.addEventListener('keyup', keyUp); window.addEventListener('blur', cancelInteraction) })
-onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.removeEventListener('keydown', traceKey); window.removeEventListener('keyup', keyUp); window.removeEventListener('blur', cancelInteraction) })
+onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); if (measureErrorTimer) clearTimeout(measureErrorTimer); window.removeEventListener('keydown', traceKey); window.removeEventListener('keyup', keyUp); window.removeEventListener('blur', cancelInteraction) })
 </script>
 
 <template>
@@ -775,7 +862,7 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
           <NuxtLink :to="projectDrawingRoute(workspace.currentFloorId)" class="review-back" data-testid="back-to-upload" title="返回上传页，可改为上传图纸识别；当前手绘空间会保留"><AppIcon name="arrowLeft" size="3.5" /> 返回上传图纸</NuxtLink><i></i>
           <div class="review-tools" :inert="!!tracing || !!sketching">
             <template v-for="item in reviewTools" :key="item.key">
-              <i v-if="item.key === 'edit'"></i>
+              <i v-if="item.key === 'calibration' || item.key === 'edit'"></i>
               <div class="review-tool" @mouseenter="dismissedToolHint = null">
                 <button type="button" :class="{ active: item.active }" :disabled="item.disabled" :data-testid="item.testId"
                   :aria-describedby="'review-' + item.key + '-shortcut'"
@@ -802,7 +889,7 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
               v-model:show-original="showOriginal" v-model:show-dimensions="showDimensions" />
           </div>
         </div>
-          <div v-if="tool === 'select' && !calibrating" class="contour-edit-bar">
+          <div v-if="tool === 'select' && !calibrating && !measuring" class="contour-edit-bar">
           <label><input v-model="keepAspect" type="checkbox"> 锁定比例（角点 / Shift）</label>
           <form v-if="selected?.polygon?.length" class="rotate-form" data-testid="rotate-form" title="调整角度即时预览；仅 Enter 或点「应用」保存，点击其他位置或 Esc 放弃预览" @submit.prevent="applyRotate">
             旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="空间旋转角度（度，顺时针为正）" @input="onRotateInput" @keydown.enter.prevent="applyRotate" @keydown.esc.prevent="onRotateEsc" @blur="onRotateBlur"><span>°</span>
@@ -844,6 +931,18 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
             <button :disabled="!selected" @click="startTrace">沿墙重描轮廓</button>
           </template>
         </div>
+        <div v-if="calibrating" class="contour-edit-bar" data-testid="calibration-bar">
+          <span>{{ calibrationPoints.length < 2 ? '尺寸校准：请依次点击已知尺寸边的两个端点' : '已选两个端点，请在画布标注处输入实际长度并应用校准' }}</span>
+          <button type="button" data-testid="cancel-calibration" @click="cancelCalibration">取消校准</button>
+        </div>
+        <div v-if="measuring" class="contour-edit-bar measure-operation-bar" :class="{ error: !!measureError }" data-testid="measure-hint" :data-state="measureNeedsCalibration ? 'needs-calibration' : measureError ? 'error' : 'hint'" role="status">
+          <template v-if="measureNeedsCalibration">
+            <span>图纸尚未校准比例，测距需要真实尺寸：请先完成尺寸校准，再测量底图上的桌椅等图案</span>
+            <button type="button" data-testid="measure-start-calibration" @click="startCalibrationForMeasure">开始尺寸校准</button>
+          </template>
+          <span v-else>{{ measureHint }}</span>
+          <button type="button" data-testid="cancel-measure" @click="cancelMeasure">退出测距</button>
+        </div>
         <div class="review-canvas">
           <div class="review-canvas-top">
             <div class="review-alignment-status"><b :class="{ unknown: !calibrated }"></b><span>{{ calibrated ? '比例已校准' : '实际尺寸待校准' }}</span><i></i><span>{{ imageReady ? '底图与轮廓共用坐标' : '底图定位待补充' }}</span></div>
@@ -858,11 +957,11 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
           </div>
           <span v-if="isExample" class="example-label">界面示例 · 演示几何</span>
           <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag"
-            :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching" :axis-guides="axisGuides" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview"
+            :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching || measuring" :axis-guides="axisGuides" :calibration-points="calibrationPoints" :measure-active="measuring" :measure-points="measurePoints" :measure-hover="measureHover" :trace-points="tracing?.points || sketchPreview"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay || comparingOriginal" :show-outline="showOutline && !comparingOriginal"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="comparingOriginal ? [] : originalGeometries"
             @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
-            @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" />
+            @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="measureHover = null" />
           <div v-if="!imageReady && !sketching && (store.floorPlan || !zones.length)" class="missing-source-note">
             <template v-if="!store.floorPlan">
               <strong>空白手动画布</strong>
@@ -874,10 +973,7 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
               <strong>{{ imageUrl ? '底图定位信息待补充' : '当前草稿未关联可对照底图' }}</strong><p>请重新应用带原图与轮廓的识别结果；原草稿保留，可撤销编辑。</p><NuxtLink :to="projectDrawingRoute(workspace.currentFloorId)">返回图纸识别 →</NuxtLink>
             </template>
           </div>
-          <template v-if="calibrating">
-            <div v-if="calibrationPoints.length < 2" class="calibration-canvas-hint">两点校准：请依次点击已知尺寸边的两个端点</div>
-            <button type="button" class="calibration-cancel" data-testid="cancel-calibration" @click="cancelCalibration">取消校准</button>
-          </template>
+          <div v-if="measureReadout && measureLabelAnchor" class="measure-readout" data-testid="measure-readout" :style="{ left: measureLabelAnchor.x + 'px', top: measureLabelAnchor.y + 'px' }">{{ measureReadout }}</div>
           <form v-if="calibrationInputAnchor" class="calibration-inline" :style="{ left: calibrationInputAnchor.x + 'px', top: calibrationInputAnchor.y + 'px' }" @submit.prevent="applyCalibrationInput">
             <label>实际长度<input ref="calibrationInput" v-model.number="calibrationLength" aria-label="校准参考长度（毫米）" type="number" min="1" step="any"><span>mm</span></label>
             <div class="calibration-inline-actions"><button type="submit" :disabled="!Number.isFinite(calibrationLength) || calibrationLength <= 0">应用校准</button><button type="button" @click="cancelCalibration">取消</button></div>

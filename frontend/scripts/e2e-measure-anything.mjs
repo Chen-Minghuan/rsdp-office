@@ -156,21 +156,35 @@ try {
     assert.fail('可点击的墙边点未找到')
   }
   const measureLinks = page.getByTestId('canvas-measure-links')
+  const currentMeasurement = measureLinks.locator('[data-link-id="current-measurement"]')
+  const pendingPoint = page.getByTestId('measure-pending-point')
+  const measurePreview = page.getByTestId('measure-preview')
+  const axisGuides = page.getByTestId('measure-axis-guides')
+  const horizontalGuide = page.getByTestId('measure-horizontal-guide')
+  const verticalGuide = page.getByTestId('measure-vertical-guide')
   const measureButton = page.getByRole('button', { name: '测距', exact: true })
+  const measureToolbarHint = page.getByTestId('measure-toolbar-hint')
   const measureText = async () => (await measureLinks.textContent()) || ''
   const measureMm = async () => Number(await measureLinks.locator('[data-link-mm]').first().getAttribute('data-link-mm'))
 
   // 1. 踢脚线 ↔ 家具：折线设施可作为端点并出读数（PR #84 评审问题）
+  await measureButton.hover()
+  assert.equal(await measureButton.getAttribute('title'), null, '测距不再使用原生悬停提示')
+  assert.equal(await measureToolbarHint.count(), 0, '悬停测距按钮不显示提示')
   await measureButton.click()
+  await measureToolbarHint.waitFor()
+  await page.screenshot({ path: outDir + '/measure-toolbar-hint.png' })
+  await page.waitForTimeout(3200)
+  assert.equal(await measureToolbarHint.count(), 0, '点击提示应在 3 秒后自动消失')
   await clickSkirting(skirting.facilityId)
   await clickFurniture('MEASURE-DESK')
   await measureLinks.waitFor()
   assert.ok((await measureText()).includes('踢脚线–家具'), '踢脚线↔家具应出读数')
   assert.ok((await measureMm()) >= 0, '读数为有限毫米')
-  await page.getByText('点击任意位置清除距离并退出测距').waitFor()
+  await page.getByText('再次点击开始新一次测量，Esc 退出测距').waitFor()
   await page.screenshot({ path: outDir + '/skirting-furniture.png' })
-  await clickFurniture('MEASURE-DESK') // 任意点击清除并退出
-  assert.equal(await measureLinks.count(), 0, '清除后连线消失')
+  await page.keyboard.press('Escape')
+  assert.equal(await measureLinks.count(), 0, 'Esc 退出后连线消失')
 
   // 2. 家具 ↔ 墙：点墙边吸附，墙边绿色描边
   await measureButton.click()
@@ -181,7 +195,7 @@ try {
   assert.ok((await measureMm()) > 0, '家具到墙应有净距')
   assert.equal(await page.locator('svg[data-testid="measure-wall-highlight"] line').count(), 1, '被测墙边应绿色描边')
   await page.screenshot({ path: outDir + '/furniture-wall.png' })
-  await clickFurniture('MEASURE-DESK')
+  await page.keyboard.press('Escape')
   assert.equal(await measureLinks.count(), 0)
 
   // 3. 踢脚线 ↔ 墙：先点踢脚线再点墙边，出读数
@@ -192,7 +206,7 @@ try {
   assert.ok((await measureText()).includes('踢脚线–墙'), '踢脚线↔墙应出读数')
   assert.ok((await measureMm()) >= 0)
   await page.screenshot({ path: outDir + '/skirting-wall.png' })
-  await clickFurniture('MEASURE-DESK') // 任意点击清除并退出
+  await page.keyboard.press('Escape')
   assert.equal(await measureLinks.count(), 0)
 
   // 准备 3：注入一条贴左墙的纵向通道（offsetMm = 0 即贴墙）
@@ -220,7 +234,7 @@ try {
   const channelBorder = await channelDiv.evaluate(el => getComputedStyle(el).borderColor + '|' + getComputedStyle(el).borderStyle)
   assert.equal(channelBorder, 'rgb(22, 163, 74)|solid', '被测通道应显示绿色实线边框')
   await page.screenshot({ path: outDir + '/furniture-channel.png' })
-  await clickFurniture('MEASURE-DESK')
+  await page.keyboard.press('Escape')
   assert.equal(await measureLinks.count(), 0)
 
   // 5. 家具 ↔ 被通道覆盖的墙：点贴墙边缘（吸附容差内）应测到墙而不是通道
@@ -232,8 +246,92 @@ try {
   assert.ok((await measureMm()) > 0, '家具到被覆盖墙应有净距读数')
   await page.screenshot({ path: outDir + '/channel-covered-wall.png' })
 
+  // 6. 单入口测距（GEOM-020 合并量底图）：端点自动识别，空白=坐标点；再点开始新一次，Esc 退出
+  const objectCountBefore = (await stored()).objects.length
+  await page.keyboard.press('Escape')
+  await measureButton.click()
+  async function worldScreen(x, y) {
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    return page.locator('polygon[data-id="ROOM-001"]').evaluate((el, pt) => {
+      const projected = new DOMPoint(pt[0], pt[1]).matrixTransform(el.getScreenCTM())
+      return { x: projected.x, y: projected.y }
+    }, [x, y])
+  }
+  async function moveWorld(x, y) {
+    const screen = await worldScreen(x, y)
+    await page.mouse.move(screen.x, screen.y)
+  }
+  async function clickWorld(x, y) {
+    const screen = await worldScreen(x, y)
+    await page.mouse.click(screen.x, screen.y)
+  }
+  // 6a 第一下点击立即显示圆点；移动后出现吸轴预览线与实时读数，第二点点击后定稿
+  await clickWorld(1800, 2160)
+  await pendingPoint.waitFor()
+  assert.equal(await currentMeasurement.count(), 0, '只有第一端点时不应生成正式读数')
+  assert.equal(await measurePreview.count(), 0, '第一下点击先显示点，不显示 0mm 假读数')
+  await page.screenshot({ path: outDir + '/ruler-first-point.png' })
+  await moveWorld(3000, 2170)
+  await measurePreview.waitFor()
+  await axisGuides.waitFor({ state: 'attached' })
+  assert.equal(await axisGuides.getAttribute('data-snap-axis'), 'horizontal', '接近水平时辅助线标记水平吸附')
+  assert.equal(await horizontalGuide.count(), 1, '水平吸附时显示水平辅助线')
+  assert.equal(await verticalGuide.count(), 0, '水平吸附后不保留垂直分量')
+  assert.ok(Math.abs(Number(await measurePreview.getAttribute('data-preview-mm')) - 1200) <= 2, '悬停预览应实时显示吸轴后的 1200mm')
+  assert.ok(!((await measurePreview.textContent()) || '').includes('宽'), '水平预览与最终读数同样吸轴')
+  await page.screenshot({ path: outDir + '/ruler-preview.png' })
+  await clickWorld(3000, 2170)
+  await currentMeasurement.waitFor()
+  assert.equal(await measurePreview.count(), 0, '第二点后预览转为正式读数')
+  assert.equal(await pendingPoint.count(), 0, '第二点后待定标记清除')
+  assert.ok(!(await measureText()).includes('宽'), '两点水平吸轴只给单向长度')
+  assert.ok(Math.abs((await measureMm()) - 1200) <= 2, '横向读数应为 1200mm')
+  await page.screenshot({ path: outDir + '/ruler-horizontal.png' })
+  // 6b 再点开始新一次（旧读数清除、工具不退出），斜向给宽深与斜距
+  await clickWorld(1800, 2160)
+  await pendingPoint.waitFor()
+  assert.equal(await currentMeasurement.count(), 0, '再点开始新一次，旧读数清除')
+  assert.equal(await measureButton.getAttribute('aria-pressed'), 'true', '空白点击不再退出测距')
+  await moveWorld(3000, 3600)
+  await measurePreview.waitFor()
+  await axisGuides.waitFor({ state: 'attached' })
+  assert.equal(await axisGuides.getAttribute('data-snap-axis'), '', '斜向轨迹不误标为轴向吸附')
+  assert.equal(await horizontalGuide.count(), 1, '斜向显示水平投影辅助线')
+  assert.equal(await verticalGuide.count(), 1, '斜向显示垂直投影辅助线')
+  await page.screenshot({ path: outDir + '/ruler-axis-guides.png' })
+  await clickWorld(3000, 3600)
+  await currentMeasurement.waitFor()
+  assert.equal(await axisGuides.count(), 0, '第二点后辅助预览随待定状态清除')
+  const diagonalText = (await measureText()).trim()
+  const parts = diagonalText.match(/宽 ([\d,]+) × 深 ([\d,]+) mm · 斜距 ([\d,]+) mm/)
+  assert.ok(parts, '斜向读数格式：' + diagonalText)
+  assert.ok(Math.abs(Number(parts[1].replace(/,/g, '')) - 1200) <= 2 && Math.abs(Number(parts[2].replace(/,/g, '')) - 1440) <= 2 && Math.abs(Number(parts[3].replace(/,/g, '')) - 1875) <= 2, '斜向读数数值：' + diagonalText)
+  await page.screenshot({ path: outDir + '/ruler-diagonal.png' })
+  // 6c 对象 ↔ 底图坐标点：家具边缘到该点的最短距离，悬停时也实时预览
+  await clickFurniture('MEASURE-DESK')
+  await moveWorld(1800, 2160)
+  await measurePreview.waitFor()
+  assert.ok(((await measurePreview.textContent()) || '').includes('家具–位置'), '对象端点也可预览到底图位置的距离')
+  assert.ok(Number(await measurePreview.getAttribute('data-preview-mm')) > 0, '对象预览应有距离读数')
+  await clickWorld(1800, 2160)
+  await currentMeasurement.waitFor()
+  assert.ok((await measureText()).includes('家具–位置'), '对象与坐标点可混测')
+  assert.ok((await measureMm()) > 0, '对象到点应有距离读数')
+  await page.screenshot({ path: outDir + '/furniture-point.png' })
+  // 6d 待定端点与预览中按 Esc：点、预览线、读数全部退出，量底图不新增画布对象
+  await clickWorld(1800, 2160)
+  await pendingPoint.waitFor()
+  await moveWorld(3000, 3600)
+  await measurePreview.waitFor()
+  await page.keyboard.press('Escape')
+  assert.equal(await measureLinks.count(), 0)
+  assert.equal(await pendingPoint.count(), 0, 'Esc 清除待定端点')
+  assert.equal(await measurePreview.count(), 0, 'Esc 清除悬停预览')
+  assert.equal(await measureButton.getAttribute('aria-pressed'), 'false', 'Esc 退出测距')
+  assert.equal((await stored()).objects.length, objectCountBefore, '量底图不新增画布对象')
+
   assert.deepEqual(errors, [], '页面不应有运行时错误')
-  console.log('measure-anything e2e passed: skirting endpoint, wall edge snap, wall highlight, channel highlight, channel-covered wall')
+  console.log('measure-anything e2e passed: click hint with 3s dismiss, skirting endpoint, wall edge snap, wall/channel highlight, underlay ruler, first-point preview, horizontal/vertical guides and axis snapping')
 } finally {
   await browser?.close()
   app.kill()

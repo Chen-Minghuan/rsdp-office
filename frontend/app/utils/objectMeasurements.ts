@@ -6,6 +6,7 @@ import { facilityCanvasPoints, facilityFootprintRing, facilityLabel } from '~/ut
 import { layoutRegionRing } from '~/utils/spatial/layoutRegions'
 import { zoneRing } from '~/utils/spatial/review'
 import { formatDimensionMm } from '~/utils/officeDimensionAnnotations'
+import { measureText } from '~/utils/spatial/reviewMeasure'
 
 /**
  * 选中对象后的画布距离量测（只读展示）：
@@ -15,7 +16,7 @@ import { formatDimensionMm } from '~/utils/officeDimensionAnnotations'
  * 环↔环保留包含判 0，涉及折线的组合只算边到边线段距离。
  */
 
-export type MeasureKind = 'furniture' | 'facility' | 'obstacle' | 'region' | 'channel' | 'wall'
+export type MeasureKind = 'furniture' | 'facility' | 'obstacle' | 'region' | 'channel' | 'wall' | 'point'
 type Point = [number, number]
 type Ring = Point[]
 
@@ -25,6 +26,8 @@ export interface MeasureTarget {
   label: string
   rings: Ring[]
   polylines: Ring[]
+  /** 坐标点端点：量底图时点击空白位置产生，退化为单点参与距离计算。 */
+  point?: Point
 }
 
 export interface MeasurementLabel {
@@ -35,6 +38,9 @@ export interface MeasurementLabel {
   from: Point
   to: Point
   text: string
+  /** 端点是否为底图坐标点：用于画端点圆点标记。 */
+  fromIsPoint?: boolean
+  toIsPoint?: boolean
 }
 
 export interface MeasurementChannelEntry {
@@ -43,13 +49,15 @@ export interface MeasurementChannelEntry {
   rect: { x: number; y: number; w: number; h: number }
 }
 
-/** 当前测距的两个对象引用。旧空间记录仍使用相同结构。 */
+/** 当前测距的两个端点引用：对象为 kind+id，底图坐标点为 kind='point' 加内联坐标。 */
 export interface MeasureLinkObject {
   id: string
   fromKind: MeasureKind
   fromId: string
   toKind: MeasureKind
   toId: string
+  fromPoint?: Point
+  toPoint?: Point
 }
 
 export interface MeasurementInput {
@@ -68,6 +76,7 @@ const KIND_LABEL: Record<MeasureKind, string> = {
   region: '布置区',
   channel: '通道',
   wall: '墙',
+  point: '位置',
 }
 
 function obstacleRing(area: LayoutExclusion): Ring {
@@ -176,6 +185,23 @@ function onSegment(a: Point, b: Point, p: Point): boolean {
 /** 两条线段的最小距离与最近点对；相交时为 0。 */
 function segmentDistance(p1: Point, p2: Point, p3: Point, p4: Point): { distanceMm: number; from: Point; to: Point } {
   if (segmentsIntersect(p1, p2, p3, p4)) return { distanceMm: 0, from: p1, to: p1 }
+  // 平行且投影重叠时最近点不唯一：取重叠段中点，让标注线落在可视中部而不是边端点。
+  const ab = subtract(p2, p1)
+  const cd = subtract(p4, p3)
+  const length2 = dot(ab, ab)
+  if (length2 > 1e-12) {
+    const cross = ab[0] * cd[1] - ab[1] * cd[0]
+    if (Math.abs(cross) <= 1e-6 * Math.sqrt(length2 * dot(cd, cd))) {
+      const t3 = dot(subtract(p3, p1), ab) / length2
+      const t4 = dot(subtract(p4, p1), ab) / length2
+      const lo = Math.max(0, Math.min(t3, t4)), hi = Math.min(1, Math.max(t3, t4))
+      if (hi - lo > 1e-6) {
+        const from = pointAt(p1, p2, (lo + hi) / 2)
+        const to = pointAt(p3, p4, closestParamOnSegment(from, p3, p4))
+        return { distanceMm: Math.hypot(from[0] - to[0], from[1] - to[1]), from, to, centered: true }
+      }
+    }
+  }
   const candidates: Array<{ distanceMm: number; from: Point; to: Point }> = []
   const t1 = closestParamOnSegment(p1, p3, p4)
   const q1 = pointAt(p3, p4, t1)
@@ -217,6 +243,14 @@ export interface RingDistance {
   distanceMm: number
   from: Point
   to: Point
+  /** 平行重叠边的中点解：距离并列时优先用它，让标注线落在可视中部。 */
+  centered?: boolean
+}
+
+/** 距离更小者优先；并列时优先居中解，读数不变、只改标注落点。 */
+function betterRingDistance(candidate: RingDistance, best: RingDistance): boolean {
+  if (candidate.distanceMm < best.distanceMm - 1e-6) return true
+  return !!candidate.centered && !best.centered && candidate.distanceMm <= best.distanceMm + 1e-6
 }
 
 /**
@@ -228,7 +262,7 @@ export function ringDistance(first: Ring, second: Ring): RingDistance {
   for (const [a1, a2] of ringEdges(first)) {
     for (const [b1, b2] of ringEdges(second)) {
       const result = segmentDistance(a1, a2, b1, b2)
-      if (result.distanceMm < best.distanceMm) best = result
+      if (betterRingDistance(result, best)) best = result
     }
   }
   if (!Number.isFinite(best.distanceMm)) return { distanceMm: 0, from: first[0] || [0, 0], to: second[0] || [0, 0] }
@@ -254,7 +288,7 @@ function edgeSetDistance(first: Array<[Point, Point]>, second: Array<[Point, Poi
   for (const [a1, a2] of first) {
     for (const [b1, b2] of second) {
       const result = segmentDistance(a1, a2, b1, b2)
-      if (result.distanceMm < best.distanceMm) best = result
+      if (betterRingDistance(result, best)) best = result
     }
   }
   return best
@@ -264,9 +298,32 @@ function flip(distance: RingDistance): RingDistance {
   return { distanceMm: distance.distanceMm, from: distance.to, to: distance.from }
 }
 
+/** 含坐标点端点的距离：点↔点为直线距离，点↔对象为目标边到点的最短距离（点在环内为 0）。 */
+function pointEndpointDistance(first: MeasureTarget, second: MeasureTarget): RingDistance {
+  const pointTarget = first.point ? first : second
+  const other = first.point ? second : first
+  const p = pointTarget.point!
+  let best: RingDistance = { distanceMm: Infinity, from: p, to: p }
+  const consider = (to: Point) => {
+    const distanceMm = Math.hypot(p[0] - to[0], p[1] - to[1])
+    if (distanceMm < best.distanceMm) best = { distanceMm, from: p, to }
+  }
+  if (other.point) consider(other.point)
+  for (const ring of other.rings) {
+    if (pointInRing(ring, p)) return { distanceMm: 0, from: p, to: p }
+    for (const [a, b] of ringEdges(ring)) consider(pointAt(a, b, closestParamOnSegment(p, a, b)))
+  }
+  for (const line of other.polylines) {
+    for (const [a, b] of openEdges(line)) consider(pointAt(a, b, closestParamOnSegment(p, a, b)))
+  }
+  if (!Number.isFinite(best.distanceMm)) best = { distanceMm: 0, from: p, to: p }
+  return first.point ? best : flip(best)
+}
+
 export function targetDistance(first: MeasureTarget, second: MeasureTarget): RingDistance {
+  if (first.point || second.point) return pointEndpointDistance(first, second)
   let best: RingDistance = { distanceMm: Infinity, from: [0, 0], to: [0, 0] }
-  const pick = (result: RingDistance) => { if (result.distanceMm < best.distanceMm) best = result }
+  const pick = (result: RingDistance) => { if (betterRingDistance(result, best)) best = result }
   for (const a of first.rings) {
     for (const b of second.rings) pick(ringDistance(a, b))
     for (const b of second.polylines) pick(edgeSetDistance(ringEdges(a), openEdges(b)))
@@ -290,17 +347,24 @@ function toLabel(id: string, kind: MeasureKind, label: string, distance: RingDis
   }
 }
 
-/** 当前两对象之间的临时净距；端点不存在时不显示。 */
+/** 当前两端点之间的临时读数；对象端点缺失时不显示。两端都是坐标点时给宽深与斜距（量底图标尺）。 */
 export function linkAnnotationLabels(links: MeasureLinkObject[], targets: MeasureTarget[]): MeasurementLabel[] {
-  const find = (kind: MeasureKind, id: string) => targets.find(target => target.kind === kind && target.id === id)
+  const find = (kind: MeasureKind, id: string, point?: Point): MeasureTarget | undefined | null => {
+    if (kind === 'point') return point ? { id: 'point', kind: 'point', label: KIND_LABEL.point, rings: [], polylines: [], point } : null
+    return targets.find(target => target.kind === kind && target.id === id)
+  }
   const labels: MeasurementLabel[] = []
   for (const link of links) {
-    const from = find(link.fromKind, link.fromId)
-    const to = find(link.toKind, link.toId)
+    const from = find(link.fromKind, link.fromId, link.fromPoint)
+    const to = find(link.toKind, link.toId, link.toPoint)
     if (!from || !to) continue
     const distance = targetDistance(from, to)
     const label = from.kind === 'furniture' && to.kind === 'furniture' ? '组内' : `${from.label}–${to.label}`
-    labels.push(toLabel(link.id, to.kind, label, distance))
+    const entry = toLabel(link.id, to.kind, label, distance)
+    if (from.point && to.point) entry.text = measureText({ x: from.point[0], y: from.point[1] }, { x: to.point[0], y: to.point[1] })
+    entry.fromIsPoint = !!from.point
+    entry.toIsPoint = !!to.point
+    labels.push(entry)
   }
   return labels
 }

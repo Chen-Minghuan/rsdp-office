@@ -14,7 +14,8 @@ import { deleteReferenceSelection, mixedPlacementProblem, referenceFurniture, ro
 import { furnitureById } from '~/utils/manualFurniture'
 import { catalogSelectionSlots, slotItemBadge } from '~/utils/catalogSelection'
 import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
-import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
+import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
+import { snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
@@ -646,9 +647,10 @@ const selectedFurnitureIds = defineModel<string[]>('selectedFurnitureIds', { def
 const selectedChannelIds = ref<string[]>([])
 const selectedChannelId = computed(() => selectedChannelIds.value.at(-1) ?? null)
 const channelEditorActive = ref(false)
-/** 一次性测距：依次点击两个对象，下一次点击退出。 */
+/** 一次性测距：端点自动识别——点对象为对象端点，点底图空白为坐标点；完成后再点开始新一次，Esc 或再点工具按钮退出。 */
 const measureLinkActive = defineModel<boolean>('measureLinkActive', { default: false })
-const linkPending = ref<{ kind: MeasureKind; id: string } | null>(null)
+const linkPending = ref<{ kind: MeasureKind; id: string; point?: [number, number] } | null>(null)
+const measureHover = ref<[number, number] | null>(null)
 const measuredPair = ref<MeasureLinkObject[]>([])
 function measurementHighlighted(kind: MeasureKind, id: string): boolean {
   if (!measureLinkActive.value) return false
@@ -656,19 +658,35 @@ function measurementHighlighted(kind: MeasureKind, id: string): boolean {
   const pair = measuredPair.value[0]
   return !!pair && (pair.fromKind === kind && pair.fromId === id || pair.toKind === kind && pair.toId === id)
 }
-function pinMeasureLink(kind: MeasureKind, id: string, e: PointerEvent) {
+/** 量底图吸轴：两个坐标点之间接近屏幕水平/垂直时吸附；视图旋转后以屏幕方向为准。 */
+function snapMeasurePoint(start: [number, number], next: { x: number; y: number }): [number, number] {
+  const delta = rotateCanvasVector({ x: next.x - start[0], y: next.y - start[1] }, viewRotation.value)
+  const snapped = snapAxisPoint({ x: 0, y: 0 }, delta, 8 / store.zoom).point
+  const back = rotateCanvasVector(snapped, -viewRotation.value)
+  return [start[0] + back.x, start[1] + back.y]
+}
+function pinMeasureEndpoint(kind: MeasureKind, id: string, endpoint: [number, number] | undefined, e: PointerEvent) {
   e.preventDefault()
-  if (measuredPair.value.length) { measureLinkActive.value = false; return }
+  measureHover.value = null
+  // 已有读数时再点不清空退出，而是把这次点击作为新一次测量的起点。
+  if (measuredPair.value.length) { measuredPair.value = []; linkPending.value = null }
   if (!linkPending.value) {
-    linkPending.value = { kind, id }
-    return
-  }
-  if (linkPending.value.kind === kind && linkPending.value.id === id) {
+    linkPending.value = { kind, id, point: endpoint }
     return
   }
   const pending = linkPending.value
+  if (pending.kind === kind && pending.id === id && kind !== 'point') return
   linkPending.value = null
-  measuredPair.value = [{ id: 'current-measurement', fromKind: pending.kind, fromId: pending.id, toKind: kind, toId: id }]
+  measuredPair.value = [{ id: 'current-measurement', fromKind: pending.kind, fromId: pending.id, toKind: kind, toId: id, fromPoint: pending.point, toPoint: endpoint }]
+}
+function pinMeasureLink(kind: MeasureKind, id: string, e: PointerEvent) {
+  pinMeasureEndpoint(kind, id, undefined, e)
+}
+/** 底图空白取点：两端都是坐标点时第二点对第一点吸轴，量桌椅宽深不用手对齐。 */
+function pinMeasureCanvasPoint(e: PointerEvent) {
+  const p = point(e)
+  const start = linkPending.value?.kind === 'point' ? linkPending.value.point : undefined
+  pinMeasureEndpoint('point', '', start ? snapMeasurePoint(start, p) : [p.x, p.y], e)
 }
 /** 测距墙边吸附：点击点距最近墙边 ≤16 屏幕像素则登记该墙边为端点，返回是否命中。通道/布置区让位给墙，家具/设施/建筑标注仍优先。 */
 function pinMeasureWallNear(e: PointerEvent): boolean {
@@ -713,6 +731,7 @@ const measuredWallEdges = computed<Array<{ id: string; a: [number, number]; b: [
 
 watch(measureLinkActive, active => {
   linkPending.value = null
+  measureHover.value = null
   measuredPair.value = []
   if (!active) return
   store.cancelFurniturePlacement()
@@ -1486,13 +1505,10 @@ function onPointerDown(e: PointerEvent) {
 
   if (tool.value === 'select') {
     const additive = e.shiftKey || e.ctrlKey || e.metaKey
-    if (measureLinkActive.value && measuredPair.value.length) {
-      measureLinkActive.value = false
-      e.preventDefault()
-      return
-    }
     if (measureLinkActive.value && !hit) {
-      measureLinkActive.value = false
+      // 空白=底图坐标点（近墙仍优先测墙），不再用于退出测距；退出走 Esc 或再点工具按钮。
+      if (!pinMeasureWallNear(e)) pinMeasureCanvasPoint(e)
+      e.preventDefault()
       return
     }
     if (!additive) {
@@ -1509,7 +1525,7 @@ function onPointerDown(e: PointerEvent) {
       const o = store.objects.find((x) => x.id === id)!
       if (measureLinkActive.value) {
         if (o.kind === 'furniture') pinMeasureLink('furniture', id, e)
-        else if (o.kind === 'zone') pinMeasureWallNear(e)
+        else if (o.kind === 'zone') { if (!pinMeasureWallNear(e)) pinMeasureCanvasPoint(e) }
         return
       }
       if (o.kind === 'furniture' && mode.value === 'design') {
@@ -1599,6 +1615,14 @@ function onPointerMove(e: PointerEvent) {
   if (sketchActive.value && sketchPoints.value.length) {
     const hover = point(e)
     sketchHover.value = [hover.x, hover.y]
+  }
+  const pendingMeasure = linkPending.value
+  if (measureLinkActive.value && pendingMeasure && !d) {
+    const hover = point(e)
+    // 两点标尺的预览与第二点点击共用吸轴，对象端点则实时算到悬停点的最短距离。
+    measureHover.value = pendingMeasure.kind === 'point' && pendingMeasure.point
+      ? snapMeasurePoint(pendingMeasure.point, hover)
+      : [hover.x, hover.y]
   }
   if (!d) return
   if (d.mode === 'furniture' && d.ids?.length && designZone.value) {
@@ -2022,6 +2046,7 @@ function onCanvasSpaceUp() {
 function onCanvasPointerLeave() {
   onCanvasLeave()
   placementPointer.value = null
+  measureHover.value = null
 }
 
 function onWindowBlur() {
@@ -2260,7 +2285,7 @@ function furnitureProduct(o: FurnitureObject) {
     </div>
     <div v-if="mode === 'design' && (props.showDimensions || measureLinkActive)" class="absolute right-3 bottom-12 z-10 rounded-lg border border-[#e8dfd5] bg-white/90 px-2 py-1 text-[10px] text-[#786b5d] pointer-events-none">
       <template v-if="props.showDimensions">绿色：离墙 · 棕色：组间净距<br>按家具外包占地测量，椅子为座席示意<br></template>
-      <template v-if="measureLinkActive">{{ measuredPair.length ? '点击任意位置清除距离并退出测距' : linkPending ? '点击第二个物体或墙边' : '点击第一个物体或墙边' }}</template>
+      <template v-if="measureLinkActive">{{ measuredPair.length ? '再次点击开始新一次测量，Esc 退出测距' : linkPending ? '点击第二个物体或底图位置' : '点击第一个物体、墙边或底图位置' }}</template>
     </div>
     <!-- 候选方案浮层锚点（2026-11-02 用户定稿）：排版面板的候选卡经 Teleport 落到画布右下角，随选随预览 -->
     <div v-if="mode === 'design'" id="layout-candidate-dock" data-testid="layout-candidate-dock" class="pointer-events-none absolute bottom-24 right-3 z-20 flex max-h-[50vh] w-64 flex-col gap-1.5 overflow-y-auto"></div>
@@ -2718,9 +2743,9 @@ function furnitureProduct(o: FurnitureObject) {
       <svg v-if="mode === 'design' && designZone && measuredWallEdges.length" :width="worldBounds.width" :height="worldBounds.height" class="absolute inset-0 pointer-events-none overflow-visible" data-testid="measure-wall-highlight">
         <line v-for="edge in measuredWallEdges" :key="edge.id" :x1="edge.a[0]" :y1="edge.a[1]" :x2="edge.b[0]" :y2="edge.b[1]" stroke="#16a34a" :stroke-width="4 / store.zoom" stroke-linecap="round" />
       </svg>
-      <OfficeCanvasMeasureLinks v-if="mode === 'design' && designZone && measuredPair.length"
+      <OfficeCanvasMeasureLinks v-if="mode === 'design' && designZone && (measuredPair.length || linkPending)"
         :zone="designZone" :furniture="dimensionFurniture" :facilities="displayedFacilities" :obstacles="displayedDesignObstacles"
-        :regions="displayedRegions" :channels="measureChannels" :links="measuredPair" :removable="false"
+        :regions="displayedRegions" :channels="measureChannels" :links="measuredPair" :pending="linkPending" :hover="measureHover" :removable="false"
         :zoom="store.zoom" :view-rotation="viewRotation" :world="worldBounds" />
 
       <div v-if="visiblePlacement" :data-testid="referencePlacement ? 'reference-placement-preview' : 'furniture-placement-preview'" class="absolute pointer-events-none opacity-60"
