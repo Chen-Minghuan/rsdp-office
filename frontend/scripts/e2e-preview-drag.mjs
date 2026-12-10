@@ -57,11 +57,14 @@ try {
       if (call === 6) await new Promise(resolve => { recognizeRelease3 = resolve })
       if (call === 7) await new Promise(resolve => { recognizeRelease4 = resolve })
       if (call === 8) await new Promise(resolve => { recognizeRelease5 = resolve })
-      return route.fulfill({ json: { code: 200, data: [
+      const marks = [
         { templateId: 'desk-straight', categoryId: 'workstation', group: 'office', x: 0.12, y: 0.22, width: 0.16, depth: 0.11, rotation: 0, confidence: 'high' },
         { templateId: 'chair-office', categoryId: 'workstation', group: 'office', x: 0.165, y: 0.35, width: 0.04, depth: 0.05, rotation: 0, confidence: 'low' },
         { templateId: 'desk-manager-l', categoryId: 'workstation', group: 'guest', x: 0.63, y: 0.52, width: 0.08, depth: 0.08, rotation: 270, confidence: 'high' },
-      ] } })
+      ]
+      // 首轮额外验证 S04 参考线稿的 180° 最终渲染；后续流程仍沿用原有三件家具。
+      if (call === 1) marks.push({ templateId: 'chair-meeting-mid-back', categoryId: 'meeting', group: 'meeting', x: 0.78, y: 0.18, width: 0.04, depth: 0.05, rotation: 180, confidence: 'high' })
+      return route.fulfill({ json: { code: 200, data: marks } })
     }
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
       const project = { projectId: 'OFFICE-PROJECT-001', name: '预览拖动测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
@@ -261,13 +264,18 @@ try {
   await page.getByTestId('layout-reference-panel').waitFor({ state: 'detached' })
   recognizeRelease()
   await page.getByTestId('layout-reference-panel').waitFor()
-  await page.getByText('识别到 3 个家具标记，请核对图例、方向和分组', { exact: true }).waitFor()
-  assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 3, '离开期间完成的识别结果恢复到画布')
+  await page.getByText('识别到 4 个家具标记，请核对图例、方向和分组', { exact: true }).waitFor()
+  assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 4, '离开期间完成的识别结果恢复到画布')
   const turnedL = referenceLayer.locator('[data-reference-index="2"]')
   assert.equal(await turnedL.evaluate(el => el.style.transform), 'rotate(270deg)', '后端角度由画布外层执行一次')
   const turnedGlyph = turnedL.locator('svg[data-furniture-template="desk-manager-l"]')
   await turnedGlyph.waitFor()
   assert.match(await turnedGlyph.locator(':scope > g').first().getAttribute('transform'), /rotate\(0\)/, '内部始终使用未旋转标准 L 图例')
+  const turnedMidBack = referenceLayer.locator('[data-reference-index="3"]')
+  assert.equal(await turnedMidBack.evaluate(el => el.style.transform), 'rotate(180deg)', 'S04 中背转椅按基准差补偿 180°')
+  const midBackGlyph = turnedMidBack.locator('svg[data-furniture-template="chair-meeting-mid-back"]')
+  await midBackGlyph.locator('g[data-reference-furniture="S04"]').waitFor()
+  assert.match(await midBackGlyph.locator(':scope > g').first().getAttribute('transform'), /rotate\(0\)/, 'S04 内部图例保持基准方向，外层只旋转一次')
 
   // 场景 1：结果已展示但未应用就离开页面，回来后仍自动重开并恢复标记与结果文案。
   await page.keyboard.press('Escape')
@@ -276,15 +284,15 @@ try {
   await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('layout-reference-panel').waitFor()
   await referenceLayer.waitFor()
-  await page.getByText('识别到 3 个家具标记，请核对图例、方向和分组', { exact: true }).waitFor()
-  assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 3, '已展示未应用的识别结果离开页面后仍恢复')
+  await page.getByText('识别到 4 个家具标记，请核对图例、方向和分组', { exact: true }).waitFor()
+  assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 4, '已展示未应用的识别结果离开页面后仍恢复')
 
   // 场景 2：重试识别失败，保留上一轮标记并展示错误文案。
   await categorySelect.selectOption('workstation')
   await page.getByTestId('reference-template').first().click()
   await page.getByTestId('reference-recognize').click()
   await page.getByText('mock 识别失败', { exact: true }).waitFor()
-  assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 3, '重试失败保留上一轮识别标记')
+  assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 4, '重试失败保留上一轮识别标记')
   assert.equal(await page.getByTestId('reference-recognize').isDisabled(), false, '识别失败后按钮恢复可用')
 
   // 结果已展示并显式关闭后不再自动重开；关闭面板后页签、方案一入口和分隔线恢复。

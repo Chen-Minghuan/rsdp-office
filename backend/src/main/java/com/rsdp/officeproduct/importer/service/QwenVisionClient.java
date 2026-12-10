@@ -238,7 +238,13 @@ public class QwenVisionClient {
         return text.toString();
     }
 
-    private static OrientationEvidence orientationEvidence(JsonNode mark) {
+    private static final Set<String> L_DESK_TEMPLATES = Set.of("desk-l", "desk-manager-l", "desk-executive-l");
+    private static final Set<String> DIRECTIONAL_TEMPLATES = Set.of(
+        "desk-straight", "desk-l", "desk-manager", "desk-manager-l", "desk-executive", "desk-executive-l",
+        "chair-office", "chair-executive", "chair-lounge", "chair-meeting", "chair-meeting-mid-back", "chair-visitor",
+        "sofa-double", "sofa-triple", "cabinet-entry", "cabinet-low", "cabinet-high", "cabinet-short", "counter-bar");
+
+    private static OrientationEvidence orientationEvidence(JsonNode mark, String template) {
         String direction = enumValue(mark.get("featureDirection"));
         String axis = enumValue(mark.get("longAxis"));
         int rotation = switch (direction) {
@@ -248,9 +254,11 @@ public class QwenVisionClient {
             case "RIGHT" -> 270;
             default -> "VERTICAL".equals(axis) ? 90 : 0;
         };
-        boolean reliable = switch (direction) {
+        // S04 参考线稿以靠背向上为 0°，与普通椅子及沙发图例相差 180°。
+        if ("chair-meeting-mid-back".equals(template)) rotation = (rotation + 180) % 360;
+        boolean reliable = !L_DESK_TEMPLATES.contains(template) && switch (direction) {
             case "DOWN", "LEFT", "UP", "RIGHT" -> true;
-            case "NONE" -> Set.of("HORIZONTAL", "VERTICAL", "NONE").contains(axis);
+            case "NONE" -> !DIRECTIONAL_TEMPLATES.contains(template) && Set.of("HORIZONTAL", "VERTICAL", "NONE").contains(axis);
             default -> false;
         };
         return new OrientationEvidence(rotation, reliable);
@@ -317,6 +325,11 @@ public class QwenVisionClient {
             if (!"stop".equals(choice.path("finish_reason").asText())) throw new BusinessException("家具识别返回不完整，请重试或手动标注");
             JsonNode result = objectMapper.readTree(stripFence(choice.path("message").path("content").asText()));
             if (result == null || !result.path("furniture").isArray()) throw new BusinessException("家具识别没有返回有效列表");
+            Set<String> groupIds = new HashSet<>();
+            for (JsonNode mark : result.path("furniture")) {
+                String group = mark.path("group").asText();
+                if (group.matches("[a-zA-Z0-9_-]{1,24}")) groupIds.add(group);
+            }
             List<FurnitureMark> marks = new ArrayList<>();
             for (JsonNode mark : result.path("furniture")) {
                 if (marks.size() >= 60) break;
@@ -327,10 +340,15 @@ public class QwenVisionClient {
                 String template = mark.path("templateId").asText(), category = mark.path("categoryId").asText();
                 if (!template.matches("[a-z0-9-]{1,45}") || !category.matches("[a-z]{1,20}")) continue;
                 String group = mark.path("group").asText();
-                OrientationEvidence orientation = orientationEvidence(mark);
+                if (!group.matches("[a-zA-Z0-9_-]{1,24}")) {
+                    int suffix = marks.size();
+                    do { group = "item-" + suffix++; } while (groupIds.contains(group));
+                }
+                groupIds.add(group);
+                OrientationEvidence orientation = orientationEvidence(mark, template);
                 String confidence = mark.path("confidence").asText();
                 String normalizedConfidence = orientation.reliable() && Set.of("high", "mid").contains(confidence) ? confidence : "low";
-                marks.add(new FurnitureMark(template, category, group.matches("[a-zA-Z0-9_-]{1,24}") ? group : "item-" + marks.size(),
+                marks.add(new FurnitureMark(template, category, group,
                     x / 1000, y / 1000, (right - x) / 1000, (bottom - y) / 1000,
                     orientation.rotation(), normalizedConfidence));
             }

@@ -88,14 +88,31 @@ class QwenVisionClientTest {
                   {"templateId":"desk-manager-l","categoryId":"workstation","group":"g","bbox":[100,100,200,300],"featureDirection":"UNKNOWN","longAxis":"VERTICAL","confidence":"high"},
                   {"templateId":"desk-manager-l","categoryId":"workstation","group":"g","bbox":[100,100,200,300],"rotation":270,"confidence":"high"},
                   {"templateId":"chair-office","categoryId":"workstation","group":"g","bbox":[100,100,200,200],"featureDirection":"SIDEWAYS","longAxis":"HORIZONTAL","confidence":"high"},
-                  {"templateId":"coffee-round","categoryId":"sofa","group":"g","bbox":[100,100,200,200],"featureDirection":"NONE","longAxis":"UNKNOWN","confidence":"high"}
+                  {"templateId":"coffee-round","categoryId":"sofa","group":"g","bbox":[100,100,200,200],"featureDirection":"NONE","longAxis":"UNKNOWN","confidence":"high"},
+                  {"templateId":"chair-meeting-mid-back","categoryId":"meeting","group":"g","bbox":[100,100,200,200],"featureDirection":"DOWN","longAxis":"NONE","confidence":"high"},
+                  {"templateId":"chair-office","categoryId":"workstation","group":"g","bbox":[100,100,200,200],"featureDirection":"NONE","longAxis":"NONE","confidence":"high"}
                 ]}
                 """), MediaType.APPLICATION_JSON));
         var marks = client.recognizeFurniture(image());
-        assertEquals(List.of(0, 90, 180, 270, 0, 90, 0, 90, 0, 0, 0),
+        assertEquals(List.of(0, 90, 180, 270, 0, 90, 0, 90, 0, 0, 0, 180, 0),
             marks.stream().map(QwenVisionClient.FurnitureMark::rotation).toList());
-        assertEquals(List.of("high", "high", "high", "high", "high", "high", "mid", "low", "low", "low", "low"),
+        assertEquals(List.of("low", "low", "low", "low", "high", "high", "mid", "low", "low", "low", "low", "high", "low"),
             marks.stream().map(QwenVisionClient.FurnitureMark::confidence).toList());
+        server.verify();
+    }
+
+    @Test
+    void referenceFurnitureFallbackGroupsAvoidExistingAndFutureIds() throws Exception {
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andRespond(withSuccess(completion("""
+                {"furniture":[
+                  {"templateId":"coffee-round","categoryId":"sofa","group":"item-1","bbox":[100,100,200,200],"featureDirection":"NONE","longAxis":"NONE","confidence":"high"},
+                  {"templateId":"coffee-round","categoryId":"sofa","group":"bad group","bbox":[300,100,400,200],"featureDirection":"NONE","longAxis":"NONE","confidence":"high"},
+                  {"templateId":"coffee-round","categoryId":"sofa","group":"item-2","bbox":[500,100,600,200],"featureDirection":"NONE","longAxis":"NONE","confidence":"high"}
+                ]}
+                """), MediaType.APPLICATION_JSON));
+        var marks = client.recognizeFurniture(image());
+        assertEquals(List.of("item-1", "item-3", "item-2"), marks.stream().map(QwenVisionClient.FurnitureMark::group).toList());
         server.verify();
     }
 

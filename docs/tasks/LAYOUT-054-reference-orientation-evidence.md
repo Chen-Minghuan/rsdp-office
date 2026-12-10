@@ -1,9 +1,9 @@
 # LAYOUT-054 家具方向证据与确定性角度映射
 
 状态：已实现，单元/模拟 UI 验证通过；真实模型与样本业务验收待执行
-更新日期：2026-12-09
+更新日期：2026-12-10
 负责人：Claude Code
-基线/交付版本：工作区（未提交）
+基线/交付版本：`zwx/feat-recognize` 分支
 关联：[LAYOUT-053](LAYOUT-053-reference-scale-context.md)、[LAYOUT-043](LAYOUT-043-reference-and-mixed-layout.md)、[视觉配置](../vision-configuration.md)
 
 ## 目标与验收
@@ -16,7 +16,7 @@
 
 - [x] 模型内部 JSON 使用 `featureDirection` 与 `longAxis`，不再要求模型计算数值 `rotation`。
 - [x] 所有 L 型桌以突出部分向下为标准 0°；方形 bbox 不得替代突出方向判断。
-- [x] 后端固定映射方向，非法、缺失、`UNKNOWN` 及旧式仅数值角度响应均不得保留 high/mid。
+- [x] 后端固定映射方向，非法、缺失、`UNKNOWN`、旧式仅数值角度响应及方向性家具的 `NONE` 均不得保留 high/mid；左右翼镜像尚未支持的 L 型桌也统一降为 low。
 - [x] 对外 `FurnitureMark`、控制器接口、前端持久化结构与生产渲染代码不变。
 - [x] 前端只在旋转后 bbox 与本地宽深之间换算一次，画布外层只旋转一次，内部仍使用标准 0° 图例。
 - [ ] 使用真实 Qwen 对用户原图及旋转版本进行方向准确率验收。
@@ -33,11 +33,13 @@
 
 | 方向证据 | 候选 rotation | 证据可靠性 |
 | --- | ---: | --- |
-| DOWN / LEFT / UP / RIGHT | 0° / 90° / 180° / 270° | 可靠，可保留模型 high/mid |
-| NONE + HORIZONTAL / VERTICAL / NONE | 0° / 90° / 0° | 可靠，可保留模型 high/mid |
+| DOWN / LEFT / UP / RIGHT | 0° / 90° / 180° / 270° | 普通模板可靠；L 型桌强制 low |
+| NONE + HORIZONTAL / VERTICAL / NONE | 0° / 90° / 0° | 仅无方向模板可靠；方向性模板强制 low |
 | UNKNOWN、非法或缺失 featureDirection | 按 longAxis 给 0°/90°，否则 0° | 不可靠，强制 low |
 | NONE + UNKNOWN 或非法 longAxis | 0° | 不可靠，强制 low |
 | 旧式仅含数值 rotation | 不采用该数值；按缺失证据给候选角 | 不可靠，强制 low |
+
+`chair-meeting-mid-back` 的 S04 参考线稿以靠背向上为 0°，映射后额外增加 180°。L 型桌当前没有左右翼镜像证据和编辑能力，即使突出方向清晰也只保留候选角度并强制 low，需人工核对。
 
 实际尺度上下文只用于比较图例宽深：DOWN/UP 或 HORIZONTAL 比较 `widthMm×depthMm`，LEFT/RIGHT 或 VERTICAL 比较 `depthMm×widthMm`；不得据此臆测正反面或 L 型突出部分。
 
@@ -63,6 +65,9 @@
 
 | 日期 | 版本/环境 | 命令或操作 | 实际结果 | 未覆盖项 |
 | --- | --- | --- | --- | --- |
+| 2026-12-10 | 工作区 / JDK 21 / 模拟模型 | `JAVA_HOME=D:/Java/jdk-21 mvn -f backend/pom.xml -Dtest=QwenVisionClientTest,OfficeLayoutReferenceControllerTest test` | 42 项通过，0 失败、0 错误、0 跳过；新增 S04 补偿、L 桌与 NONE 降级、group 防碰撞。默认 JAVA_HOME=jdk-17 的首次编译失败，切换 JDK 21 后通过 | 真实 Qwen 输出分布 |
+| 2026-12-10 | 工作区 / Nuxt | `pnpm --dir frontend build` | 通过；仅有既有重复导入和 chunk 大小警告 | 运行时行为 |
+| 2026-12-10 | 工作区 / 本机 Chrome / 模拟 API | `PLAYWRIGHT_EXECUTABLE_PATH=C:/Program Files/Google/Chrome/Application/chrome.exe pnpm --dir frontend e2e:preview-drag` | 完整通过；实际断言 S04 外层 180°、内部 0° 及既有参考流程。默认 Playwright 浏览器缺失，旧构建又在既有「方案一」文案超时；指定本机 Chrome 并重建后通过 | 真实模型、真实后端 |
 | 2026-12-09 | 工作区 / Java 21 / 模拟模型 | `mvn -f backend/pom.xml -Dtest=QwenVisionClientTest test` | 37 项通过，0 失败、0 错误、0 跳过；覆盖四种方向、相同正方形 bbox、无方向长轴及低置信降级 | 真实 Qwen 输出分布 |
 | 2026-12-09 | 工作区 / Java 21 | `mvn -f backend/pom.xml test` | 726 项，0 失败、0 错误、67 跳过 | 真实数据库与业务验收 |
 | 2026-12-09 | 工作区 / Node / 纯函数 | `pnpm --dir frontend test:mixed-layout` | 通过；90°/270° L 桌中心保持、宽深交换和 rotation 透传断言通过 | 浏览器渲染 |
@@ -76,6 +81,6 @@
 
 ## 交付边界与后续验收
 
-交付内容为方向证据提示词、后端角度映射与置信度降级、后端/前端回归测试及本记录。未提交、未部署，未执行独立 lint/typecheck 或统一 CI。
+交付内容为方向证据提示词、后端角度映射与置信度降级、后端/前端回归测试及本记录。未部署，未执行独立 lint/typecheck 或统一 CI。
 
 真实验收需在具备 Qwen 配置的环境中，对上述原图及其 90°/180°/270° 旋转版本分别识别，保存方向证据和映射后的 rotation，并核对最终画布 L 朝向。mock 测试通过不能替代该项，也不能作为正式业务验收证据。

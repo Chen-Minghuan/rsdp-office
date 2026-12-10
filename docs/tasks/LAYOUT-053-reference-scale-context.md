@@ -1,16 +1,16 @@
 # LAYOUT-053 家具识别接入实际空间比例
 
-状态：已编码待验证
-更新日期：2026-12-09
+状态：已实现，单元/模拟 UI 验证通过；真实模型与样本业务验收待执行
+更新日期：2026-12-10
 负责人：Claude Code
-基线/交付版本：工作区（未提交）
-关联：[LAYOUT-043](LAYOUT-043-reference-and-mixed-layout.md)、[LAYOUT-051](LAYOUT-051-reference-panel-sidebar.md)、[架构参考原图](../architecture.md)、[视觉配置](../vision-configuration.md)
+基线/交付版本：`zwx/feat-recognize` 分支
+关联：[LAYOUT-043](LAYOUT-043-reference-and-mixed-layout.md)、[LAYOUT-051](LAYOUT-051-reference-panel-sidebar.md)、[LAYOUT-054](LAYOUT-054-reference-orientation-evidence.md)、[架构参考原图](../architecture.md)、[视觉配置](../vision-configuration.md)
 
 ## 目标与验收
 
 触发：用户在已校准的毫米空间打开「参考原图摆位」，裁出房间底图并点击「识别原图家具」。
 
-结果：后端把裁图像素宽高、裁图实际毫米范围、房间宽深与净面积注入家具识别提示词；Qwen 先按比例估算每件家具的实际占地宽深，再与图例参考尺寸比较，选择更准确的 `templateId` 并判断 `rotation`。返回结构保持归一化 `bbox` + 图例/方向/分组/置信度不变。
+结果：后端把裁图像素宽高、裁图实际毫米范围、房间宽深与净面积注入家具识别提示词；Qwen 先按比例估算每件家具的实际占地宽深，再与图例参考尺寸比较以选择 `templateId`，并只输出 `featureDirection/longAxis` 方向证据，由后端确定性映射 `rotation`。返回结构保持归一化 `bbox` + 图例/方向/分组/置信度不变。
 
 范围：只影响 `layout-reference/recognize` 的提示词上下文与请求解析；不改响应字段、不改数据库、不改 `mmPerSourceUnit` 校准契约、不绑定商品 SKU。
 
@@ -76,4 +76,4 @@
 
 变更：家具识别请求新增可选实际尺度上下文；后端按裁图像素计算 mm/px 并注入提示词；前端从当前裁图和空间量测生成数据；相关单元/控制器测试与文档。
 
-剩余限制：Qwen 是否按提示词稳定改善图例与方向，需要固定真实样本验收；`e2e:preview-drag` 既有「家具吸附」定位失败需单独修复后才能自动覆盖参考识别全流程。真实模型精度、业务验收与部署未执行。
+剩余限制：Qwen 是否按提示词稳定改善图例与方向，需要固定真实样本验收；`e2e:preview-drag` 的入口问题已在 LAYOUT-054 修复并完整通过，历史失败保留在上方验证记录。真实模型精度、业务验收与部署未执行。

@@ -14,7 +14,7 @@
 chair-lounge、coffee-round、coffee-rect、chair-visitor 属于多个功能组合时，按它所在的组合选择 categoryId，同一组合内保持一致。
 featureDirection 只描述家具在图像中的可见方向证据，取 DOWN/LEFT/UP/RIGHT/NONE/UNKNOWN：L 型桌看突出部分方向；椅子和沙发看靠背方向；桌柜看正面、抽屉面或座位侧方向。NONE 表示该家具本身无方向，UNKNOWN 表示有方向但图中证据不足。不得输出或换算 rotation，后端会统一处理标准 SVG 的角度。
 longAxis 取 HORIZONTAL/VERTICAL/NONE/UNKNOWN，描述家具可见占地的长轴：横向长为 HORIZONTAL，纵向长为 VERTICAL，圆形或方形为 NONE，无法判断为 UNKNOWN。无方向矩形用 longAxis 选择等效朝向；方向不明时可给出候选长轴。
-方形 L 型桌仍必须尽量判断突出部分，不能因 bbox 为正方形就把 featureDirection 写成 NONE。L 型突出部分或其他方向特征看不清时 featureDirection=UNKNOWN 且 confidence=low，不得编造方向。
+方形 L 型桌仍必须尽量判断突出部分，不能因 bbox 为正方形就把 featureDirection 写成 NONE。L 型突出部分或其他方向特征看不清时 featureDirection=UNKNOWN 且 confidence=low，不得编造方向。当前协议不区分 L 型桌左右翼镜像，L 型桌统一 confidence=low，由人工核对候选方向。
 group 从 "1" 开始递增，同一套工位、会客组或沙发茶几组合共用；相邻但独立的家具不得共组。
 confidence：high=轮廓完整清晰且图例确定；mid=部分遮挡或图例不确定；low=仅凭形状推测。
 
