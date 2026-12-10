@@ -18,6 +18,7 @@ export function useCatalogSelection() {
   const targetIds = computed(() => queryText('targetIds').split(',').map(id => id.trim()).filter(Boolean))
   const category = computed(() => queryText('category'))
   const search = computed(() => queryText('search'))
+  const catalogMode = computed(() => queryText('catalogMode') === 'browse' ? 'browse' : 'recommendation')
   const active = computed(() => queryText('selectFor') === '1' && !!zoneId.value && targetIds.value.length > 0)
 
   const ready = ref(false)
@@ -74,10 +75,11 @@ export function useCatalogSelection() {
   }
 
   function selectSlot(slot: CatalogSelectionSlot) {
-    return router.replace({ path: route.path, query: { ...route.query, ...slotQuery(slot) } })
+    const { category: _category, catalogMode: _mode, ...query } = route.query
+    return router.replace({ path: route.path, query: { ...query, ...slotQuery(slot) } })
   }
 
-  function productLinkQuery(targetIdsOverride?: string[]) {
+  function productLinkQuery(targetIdsOverride?: string[], browsing = { mode: catalogMode.value, category: category.value }) {
     const ids = targetIdsOverride?.length ? targetIdsOverride : targetIds.value
     const query: Record<string, string> = {
       selectFor: '1',
@@ -85,8 +87,10 @@ export function useCatalogSelection() {
       targetIds: ids.join(','),
     }
     if (floorId.value) query.floorId = floorId.value
-    if (category.value) query.category = category.value
-    else if (search.value) query.search = search.value
+    if (browsing.mode === 'browse') {
+      query.catalogMode = 'browse'
+      if (browsing.category) query.category = browsing.category
+    }
     return query
   }
 
@@ -107,6 +111,7 @@ export function useCatalogSelection() {
     zoneId,
     targetIds,
     category,
+    catalogMode,
     search,
     active,
     ready,

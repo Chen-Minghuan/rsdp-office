@@ -153,7 +153,7 @@ export function slotDefaultTargetIds(slot: CatalogSelectionSlot) {
     : slot.items.map(item => item.id)
 }
 
-/** 去选品/切换槽位共用的地址参数；没有品类时不带搜索条件，避免用家具名误筛商品。 */
+/** 去选品/切换槽位共用的地址参数。品类信息不再通过 URL 传递，改由框式推荐在服务端按家具 ID 推导。 */
 export function catalogSelectionQuery(slot: CatalogSelectionSlot, options: CatalogSelectionQueryOptions) {
   const query: Record<string, string> = {
     selectFor: '1',
@@ -161,7 +161,6 @@ export function catalogSelectionQuery(slot: CatalogSelectionSlot, options: Catal
     targetIds: (options.targetIds?.length ? options.targetIds : slotDefaultTargetIds(slot)).join(','),
   }
   if (options.floorId) query.floorId = options.floorId
-  if (slot.category) query.category = slot.category
   return query
 }
 

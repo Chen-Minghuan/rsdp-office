@@ -49,7 +49,7 @@ const detailsSlot = computed(() => props.slots.find(slot =>
   slot.key === detailsSlotKey.value && slot.items.length > 1) || null)
 const hint = computed(() => props.mode === 'canvas'
   ? '单击选择/取消，双击替换选品，右键修改尺寸；「去选品」优先进入已选位置，未选择时按底部顺序进入商品库。'
-  : '单击底部位置按品类筛选；在商品详情点「选择该商品」填入对应位置。')
+  : '单击底部位置切换家具，列表按框式推荐规则展示适配商品；在商品详情点「选择该商品」填入对应位置。')
 const summary = computed(() => props.mode === 'canvas'
   ? `共 ${props.slots.length} 个位置`
   : `已选 ${props.slots.filter(slot => !slot.unselectedItems.length).length}/${props.slots.length} 个位置`)
