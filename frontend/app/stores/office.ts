@@ -1232,16 +1232,22 @@ export const useOfficeStore = defineStore('office', {
     async confirmAllSpaceReviews() {
       const api = useOfficeApi()
       const workspaceId = this.workspaceId
+      const revision = this.canvasRevision
+      const schemeToken = this.schemeToken
       await api.saveCanvas({
         objects: this.objects,
         files: this.files,
         mode: this.canvasMode,
         designZoneId: this.designZoneId,
-        revision: this.canvasRevision,
+        revision,
+        schemeToken,
         blank: this.blank,
       }, workspaceId)
-      const result = await api.confirmAllSpaceReviews(this.canvasRevision, workspaceId)
-      if (this.workspaceId !== workspaceId) return result
+      const result = await api.confirmAllSpaceReviews(revision, workspaceId)
+      if (this.workspaceId !== workspaceId || this.schemeToken !== schemeToken) return
+      // 凭据仅适用于送审版本，不能回填到等待期间继续编辑的新画布。
+      const canvasChanged = this.canvasRevision !== revision
+      if (canvasChanged) return { ...result, canvasChanged }
       for (const item of [...result.confirmed, ...result.alreadyConfirmed]) {
         const zone = this.zones.find(entry => entry.id === item.spaceId)
         if (zone) {
@@ -1262,7 +1268,7 @@ export const useOfficeStore = defineStore('office', {
         this.redoStack = []
       }
       this.saveLocal()
-      return result
+      return { ...result, canvasChanged }
     },
 
     /** 保存后把服务端维护的复核确认状态（STALE/CONFIRMED）合并回本地空间。 */

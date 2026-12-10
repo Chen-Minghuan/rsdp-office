@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+
+// 一键复核异步回归：独立端口 + 模拟 API，响应延迟期间通过真实画区入口继续编辑。
+const cwd = fileURLToPath(new URL('../', import.meta.url))
+const reservation = createServer()
+await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
+const port = reservation.address().port
+await new Promise(resolve => reservation.close(resolve))
+const baseUrl = `http://127.0.0.1:${port}`
+const app = spawn(process.execPath, ['.output/server/index.mjs'], {
+  cwd, env: { ...process.env, PORT: String(port), NITRO_PORT: String(port), HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1' },
+  stdio: 'ignore',
+})
+let browser
+try {
+  let up = false
+  for (let attempt = 0; attempt < 75; attempt++) {
+    try { if ((await fetch(baseUrl)).ok) { up = true; break } } catch {}
+    if (app.exitCode !== null) throw new Error('测试预览服务启动失败，请先执行 pnpm build')
+    await new Promise(resolve => setTimeout(resolve, 200))
+  }
+  assert.ok(up, '测试预览服务没有就绪')
+  browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
+  const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
+
+  const projectId = 'RACE-FLOOR'
+  const project = { projectId, name: '复核竞态', leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, floors: [{ projectId, floorId: projectId, name: '1F' }] }
+  let saveGate = null
+  let reviewGate = null
+  let submitted = null
+  await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', role: 'USER' } } }))
+  await context.route('**/api/v1/**', async route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    const respond = data => route.fulfill({ json: { code: 200, data } })
+    if (path === '/api/v1/office/projects') return respond([project])
+    if (request.method() === 'PUT' && path.endsWith('/canvas')) {
+      if (saveGate) {
+        submitted = request.postDataJSON()
+        const gate = saveGate
+        saveGate = null
+        await gate
+      }
+      return respond(null)
+    }
+    if (path.endsWith('/spaces/review-confirm-all')) {
+      const snapshot = submitted
+      if (reviewGate) await reviewGate
+      const zones = snapshot.objects.filter(item => item.kind === 'zone')
+      const confirmed = zones.length === 1
+        ? [{ spaceId: zones[0].id, status: 'CONFIRMED', confirmedCanvasRevision: snapshot.revision }] : []
+      const failed = zones.length > 1
+        ? zones.map(zone => ({ spaceId: zone.id, spaceName: zone.name, reason: '边界重叠，请复核' })) : []
+      return respond({ canvasRevision: snapshot.revision + 1, confirmed, alreadyConfirmed: [], failed })
+    }
+    if (path.endsWith('/canvas')) return respond(null)
+    if (path.endsWith('/budgets')) return respond({})
+    return respond([])
+  })
+  const page = await context.newPage()
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto(`${baseUrl}/canvas?floorId=${projectId}`, { waitUntil: 'networkidle' })
+  const canvas = page.getByRole('img', { name: '空间核对画布', exact: true })
+  await canvas.waitFor()
+  const draw = async (left, top, right, bottom) => {
+    const box = await canvas.boundingBox()
+    await page.mouse.move(box.x + box.width * left, box.y + box.height * top)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width * right, box.y + box.height * bottom, { steps: 5 })
+    await page.mouse.up()
+  }
+  await page.getByRole('button', { name: '开始画空间', exact: true }).click()
+  await draw(0.3, 0.25, 0.6, 0.6)
+  assert.equal(await page.locator('[data-review-space-id]').count(), 1)
+
+  // 保存响应等待期间继续编辑，确认请求仍须使用保存时的修订号。
+  let releaseSave, releaseReview
+  saveGate = new Promise(resolve => { releaseSave = resolve })
+  reviewGate = new Promise(resolve => { releaseReview = resolve })
+  const saveStarted = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/canvas'))
+  await page.getByTestId('confirm-all-review').click()
+  await saveStarted
+  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  await page.getByTestId('sketch-shape-rect').click()
+  await draw(0.4, 0.35, 0.7, 0.7)
+  assert.equal(await page.locator('[data-review-space-id]').count(), 2)
+  const reviewStarted = page.waitForRequest(request => request.url().endsWith('/spaces/review-confirm-all'))
+  releaseSave()
+  const reviewRequest = await reviewStarted
+  assert.equal(reviewRequest.postDataJSON().baseCanvasRevision, submitted.revision, '确认必须使用保存的送审版本，不能取等待期间的新修订号')
+  releaseReview()
+  const toast = page.locator('.review-toast')
+  await toast.filter({ hasText: '画布已有后续编辑，请重新复核' }).waitFor()
+  assert.equal(await toast.innerText(), '送审版本：已确认 1 个空间复核；画布已有后续编辑，请重新复核')
+  const statuses = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.map(zone => zone.reviewConfirmation?.status))
+  assert.ok(statuses.every(status => status !== 'CONFIRMED'), '旧版确认凭据不得回填到后续编辑的画布')
+
+  // 第二轮仅返回失败，验证等待期间新画空间不混入本次两空间的失败名单。
+  submitted = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return JSON.parse(JSON.stringify({ objects: store.objects, revision: store.canvasRevision }))
+  })
+  reviewGate = new Promise(resolve => { releaseReview = resolve })
+  const nextReview = page.waitForRequest(request => request.url().endsWith('/spaces/review-confirm-all'))
+  await page.getByTestId('confirm-all-review').click()
+  await nextReview
+  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  await page.getByTestId('sketch-shape-rect').click()
+  await draw(0.45, 0.4, 0.75, 0.75)
+  releaseReview()
+  await toast.filter({ hasText: '画布已有后续编辑，请重新复核' }).waitFor()
+  const message = await toast.innerText()
+  assert.match(message, /2 个无法确认/)
+  assert.doesNotMatch(message, /3 个无法确认|手动空间 3/)
+  // 原始复现：仅一个合法空间，复核请求已到达后再新增重叠空间。
+  const extraNames = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.slice(1).map(zone => zone.name))
+  for (const name of extraNames) await page.locator('.review-rooms').getByRole('button', { name: `删除空间 ${name}`, exact: true }).click()
+  submitted = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return JSON.parse(JSON.stringify({ objects: store.objects, revision: store.canvasRevision }))
+  })
+  reviewGate = new Promise(resolve => { releaseReview = resolve })
+  const finalReview = page.waitForRequest(request => request.url().endsWith('/spaces/review-confirm-all'))
+  await page.getByTestId('confirm-all-review').click()
+  await finalReview
+  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  await page.getByTestId('sketch-shape-rect').click()
+  await draw(0.4, 0.35, 0.7, 0.7)
+  releaseReview()
+  await toast.filter({ hasText: '送审版本：已确认 1 个空间复核' }).waitFor()
+  assert.equal(await toast.innerText(), '送审版本：已确认 1 个空间复核；画布已有后续编辑，请重新复核')
+  assert.deepEqual(errors, [])
+  console.log('复核异步 UI 回归通过：保存与确认延迟期间画重叠空间，送审修订固定、汇总不混版本、旧凭据不覆盖。API 为模拟。')
+} finally {
+  await browser?.close()
+  app.kill('SIGTERM')
+}

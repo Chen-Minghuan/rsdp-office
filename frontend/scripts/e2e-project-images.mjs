@@ -9,6 +9,7 @@ import { chromium } from 'playwright'
 // 1. 编辑项目点击「替换项目图片」上传期间禁用「保存修改」（显示「图片上传中…」），上传完成后允许保存并写入新图；
 // 2. 存量多图项目进入编辑展示引导提示与「保留此图」，删掉一张仍剩多张时点击保存由前端拦截且不发请求，点击「保留此图」后可正常保存 1 张；
 // 3. 新建项目上传图片期间禁用「创建项目」，上传完成后按钮变为「替换项目图片」且允许提交。
+// 4. 改名保存期间锁定图片和重复提交；改名失败保留图片草稿，可解除锁定后重试并重新打开核对。
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const reservation = createServer()
 await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
@@ -46,6 +47,9 @@ try {
   let uploadSeq = 0
   let uploadGate = null
   let putReferencesCount = 0
+  let renameGate = null
+  let renameCount = 0
+  let failRename = false
   const createdPayloads = []
 
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: authUser } }))
@@ -64,6 +68,14 @@ try {
         referenceImages: body.referenceImages || [],
         floors: [{ floorId: 'OFLR-NEW', projectId: 'OPRJ-NEW', name: '1F', sortOrder: 0, referenceImages: [] }],
       })
+    }
+    if (path === `/api/v1/office/projects/${projectId}` && request.method() === 'PATCH') {
+      renameCount++
+      const body = request.postDataJSON()
+      if (renameGate) await renameGate
+      if (failRename) return respond(null, 500)
+      project.name = body.name
+      return respond(project)
     }
     if (path === '/api/v1/office/projects/budgets') return respond({})
     if (path === '/api/v1/office/users/assignable') return respond([{ userId: 'MOCK-USER', username: 'test', displayName: '测试用户' }])
@@ -130,6 +142,42 @@ try {
   assert.deepEqual(putBody.referenceImages, [{ url: '/uploads/images/uploaded-1.png', name: '新项目图' }])
   await editDialog.waitFor({ state: 'hidden' })
 
+  // 改名请求未返回时，图片编辑必须锁定，重复提交也不能再发请求。
+  await settingsEntry.click()
+  await editDialog.getByLabel('编辑项目名称').fill('改名中项目')
+  let releaseRename
+  renameGate = new Promise(resolve => { releaseRename = resolve })
+  const renameStarted = page.waitForRequest(request => request.method() === 'PATCH' && new URL(request.url()).pathname === `/api/v1/office/projects/${projectId}`)
+  await saveBtn.click()
+  await renameStarted
+  await saveBtn.filter({ hasText: '保存中…' }).waitFor()
+  assert.equal(await editEditor.getByTestId('upload-reference-image').count(), 0, '改名保存期间不得替换图片')
+  assert.equal(await editEditor.getByTestId('remove-reference-image').count(), 0, '改名保存期间不得删除图片')
+  await editDialog.evaluate(form => form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true })))
+  releaseRename()
+  renameGate = null
+  await editDialog.waitFor({ state: 'hidden' })
+  assert.equal(renameCount, 1, '保存期间重复提交不得再次改名')
+  assert.equal(putReferencesCount, 1, '未更换图片时不应发送图片保存请求')
+
+  // 先换图再改名：改名失败保留图片草稿，解除锁定后可以重试保存同一张图。
+  await settingsEntry.click()
+  await editEditor.locator('input[type="file"]').setInputFiles({ name: '重试封面.png', mimeType: 'image/png', buffer: png })
+  await editEditor.getByText('重试封面', { exact: true }).waitFor()
+  await editDialog.getByLabel('编辑项目名称').fill('重试项目')
+  failRename = true
+  await saveBtn.click()
+  await editDialog.locator('p[role="alert"]').waitFor()
+  await editEditor.getByTestId('upload-reference-image').waitFor()
+  assert.equal(await saveBtn.isDisabled(), false)
+  failRename = false
+  await saveBtn.click()
+  await editDialog.waitFor({ state: 'hidden' })
+  assert.deepEqual(project.referenceImages, [{ url: '/uploads/images/uploaded-2.png', name: '重试封面' }])
+  await settingsEntry.click()
+  await editEditor.getByText('重试封面', { exact: true }).waitFor()
+  await editDialog.getByRole('button', { name: '关闭', exact: true }).click()
+
   // 场景 2：存量 3 张项目图进入编辑弹窗，提示保留 1 张；删掉 1 张后仍剩 2 张时前端拦截不发请求；点击「保留此图」后正常保存。
   project.referenceImages = [
     { url: '/uploads/images/legacy-1.png', name: '历史图一' },
@@ -191,10 +239,10 @@ try {
   await createBtn.click()
   await createDialog.waitFor({ state: 'hidden' })
   assert.equal(createdPayloads.length, 1)
-  assert.deepEqual(createdPayloads[0].referenceImages, [{ url: '/uploads/images/uploaded-2.png', name: '新建封面' }])
+  assert.deepEqual(createdPayloads[0].referenceImages, [{ url: '/uploads/images/uploaded-3.png', name: '新建封面' }])
 
   assert.deepEqual(errors, [], '页面运行期间不得有未捕获脚本错误')
-  console.log('项目图片 UI 回归通过：上传期间禁用保存/创建、存量多图提示与「保留此图」、单图替换与新建项目提交。API 为模拟。')
+  console.log('项目图片 UI 回归通过：上传期间禁用保存/创建、保存期间锁定图片/重复提交、失败草稿重试与重开恢复、存量多图提示与保留、单图替换和新建。API 为模拟。')
 } finally {
   await browser?.close()
   app.kill('SIGTERM')

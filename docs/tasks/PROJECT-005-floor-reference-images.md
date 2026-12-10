@@ -102,3 +102,13 @@
 - 浏览器使用 `PLAYWRIGHT_EXECUTABLE_PATH` 指定本机 Chrome；API 和图片均模拟，未执行真实后端、真实触摸设备验收、Java/CAD 测试或部署。文档相对链接及差异检查通过。
 
 合并阶段主分支更新到 `a62e01b7`，已保留其中的通道与轮廓编辑提交，与本 PR 一并复跑构建及上述四项测试（预览定位单测、楼层参考图、项目楼层、产品选型模拟 UI），均通过。原有未提交修改单独备份保留，未重启本机服务。
+
+
+## 2026-12-10 PR #82 合并与项目图片保存竞态修复
+
+交付：[PR #86](https://github.com/Chen-Minghuan/rsdp-office/pull/86)（修复提交 `a5b33b96`，待合并）。
+
+- PR #82 已合并到远端 main（`70310ae1`）：项目图片限制 1 张，楼层参考图保留 10 张；上传期间拦截保存，存量多图可选择保留。
+- 项目编辑弹窗保存期间将图片编辑器设为禁用，替换、删除与保留入口关闭；提交处理加重复调用保护。校验、差异判断及图片提交使用同一份保存前副本，改名请求等待期间不能混入新图。
+- 新增模拟 UI 断言：延迟改名期间图片不可编辑且不重复提交；改名失败保留新图草稿并恢复编辑，重试保存并重新打开仍为新图。
+- 验证：`corepack pnpm build`、`corepack pnpm e2e:project-images`、`corepack pnpm e2e:space-review-race`、`corepack pnpm e2e:space-review`、`corepack pnpm e2e:workflows`、`MOCK_API=1 corepack pnpm e2e:smoke`、消息格式单测和 `git diff --check` 均通过；使用本机 Chrome 和模拟 API。真实后端联调、业务验收及部署未执行；此次修复未改 Java/CAD，未运行对应测试。

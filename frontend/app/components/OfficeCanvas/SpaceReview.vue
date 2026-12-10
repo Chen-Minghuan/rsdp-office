@@ -192,14 +192,16 @@ const confirmingAll = ref(false)
 async function confirmAllReviews() {
   if (confirmingAll.value || confirmingReviewId.value) return
   confirmingAll.value = true
+  // 与本次送审画布同步取值；等待期间的编辑不能混进本次失败名单。
+  const localProblems = zones.value.flatMap(zone => {
+    const reason = zoneLayoutProblem(zone, zones.value)
+    return reason ? [{ spaceId: zone.id, spaceName: zone.name, reason }] : []
+  })
   try {
     const result = await store.confirmAllSpaceReviews()
     if (!result) return
-    const localProblems = zones.value.flatMap(zone => {
-      const reason = zoneLayoutProblem(zone, zones.value)
-      return reason ? [{ spaceId: zone.id, spaceName: zone.name, reason }] : []
-    })
-    notify(formatConfirmAllReviewMessage(result, localProblems))
+    const summary = formatConfirmAllReviewMessage(result, localProblems)
+    notify(result.canvasChanged ? `送审版本：${summary}；画布已有后续编辑，请重新复核` : summary)
   } catch (cause) {
     notify(cause instanceof Error ? cause.message : '一键复核失败，请稍后重试')
   } finally {
