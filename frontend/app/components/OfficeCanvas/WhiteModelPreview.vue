@@ -381,7 +381,7 @@ function rebuild() {
       const item = furniture.value.find(entry => entry.id === volume.id)
       const kind = item?.moduleSnapshot?.kind || (item?.furnitureTemplateId ? furnitureById.get(item.furnitureTemplateId)?.kind : undefined)
       const referenceL = item && kind && ['l-desk', 'rounded-l-desk'].includes(kind) && data.workstationSeats.some(seat => seat.deskId === item.id) ? workstationSeatGeometry(item, kind) : null
-      const model = kind ? buildProceduralFurniture({ kind, w: volume.w, d: volume.d, heightMm: volume.heightMm, screen: !!item?.furnitureTemplateId?.includes('screen'), mirrorX: item?.mirrorX, seed: furnitureSeed(item?.id), referenceL: referenceL || undefined }) : null
+      const model = kind ? buildProceduralFurniture({ kind, w: volume.w, d: volume.d, heightMm: volume.heightMm, screen: !!item?.furnitureTemplateId?.includes('screen'), mirrorX: item?.mirrorX, mirrorY: item?.mirrorY, seed: furnitureSeed(item?.id), referenceL: referenceL || undefined }) : null
       if (model) {
         model.position.set(C.x(volume.cx), 0, C.z(volume.cy))
         model.rotation.y = mesh.rotation.y

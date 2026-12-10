@@ -41,7 +41,7 @@ export function workstationSeats(furniture: FurnitureObject[]): WorkstationSeat[
     const geometry = workstationSeatGeometry(desk, kindOf(desk) || '')
     if (!geometry || geometry.width < 100 || geometry.depth < 100) continue
     const seat: WorkstationSeat = { deskId: desk.id, x: (desk.mirrorX ? desk.w - geometry.cx : geometry.cx) - desk.w / 2,
-      y: geometry.cy - desk.h / 2, w: geometry.width, d: geometry.depth, heightMm: 850 }
+      y: (desk.mirrorY ? desk.h - geometry.cy : geometry.cy) - desk.h / 2, w: geometry.width, d: geometry.depth, heightMm: 850 }
     seats.push(seat)
     const angle = desk.rotation * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle)
     const cx = desk.x + desk.w / 2 + seat.x * cos - seat.y * sin

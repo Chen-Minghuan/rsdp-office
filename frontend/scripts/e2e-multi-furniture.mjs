@@ -289,9 +289,10 @@ try {
     assert.ok(Math.abs(singlePanelBox.height - batchPanelBox.height) < 1, '新增操作列不得撑高尺寸弹窗')
     assert.ok(actionsBox.x >= productBox.x + productBox.width - 1, '操作列位于商品预览右侧')
     assert.ok(controlsBox.y >= singlePanelBox.y && controlsBox.y + controlsBox.height <= singlePanelBox.y + singlePanelBox.height, `操作控件保持在原弹窗范围内：${JSON.stringify({ panel: singlePanelBox, controls: controlsBox })}`)
-    for (const testId of ['size-dialog-replace', 'size-dialog-mirror', 'size-dialog-duplicate', 'size-dialog-rotate-90', 'size-dialog-rotate-angle', 'size-dialog-delete']) {
+    for (const testId of ['size-dialog-replace', 'size-dialog-mirror', 'size-dialog-mirror-y', 'size-dialog-duplicate', 'size-dialog-rotate-90', 'size-dialog-rotate-angle', 'size-dialog-delete']) {
       assert.equal(await sizeDialog.getByTestId(testId).isVisible(), true, `${testId} 应可见`)
     }
+    assert.equal(await sizeDialog.getByTestId('size-dialog-duplicate').innerText(), '单个复制', '尺寸弹窗复制入口应明确为单个复制')
     assert.equal(await sizeDialog.getByTestId('size-dialog-edit-group').count(), 0, '普通家具不显示组合尺寸入口')
 
     for (const width of [320, 360, 390]) {
@@ -318,6 +319,10 @@ try {
     let current = (await items()).find(f => f.id === 'DIALOG-A')
     assert.equal(current.mirrorX, true)
     assert.equal(current.rotation, 0, '角度框未编辑时失焦不得默认旋转 45°')
+    await sizeDialog.getByTestId('size-dialog-mirror-y').click()
+    current = (await items()).find(f => f.id === 'DIALOG-A')
+    assert.equal(current.mirrorY, true, '尺寸弹窗支持垂直镜像')
+    assert.equal(current.mirrorX, true, '垂直镜像不清除水平镜像')
     await sizeDialog.getByTestId('size-dialog-rotate-90').click()
     current = (await items()).find(f => f.id === 'DIALOG-A')
     assert.equal(current.rotation, 90)
@@ -418,8 +423,63 @@ try {
     overlap: { result: '已复制', count: 3, copy: { x: 2000, y: 1700 } },
     blocked: { result: '附近没有可放置副本的空位，请先挪动原模块或腾出空间', count: 1, copy: null },
   }, '复制应依次尝试其他方向，同时校验重叠；全部不可用时明确报错且不写入')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = (id, x) => ({ id, kind: 'zone', x, y: 0, w: 6000, h: 4000, name: id, reviewUnit: 'mm', polygon: [[x, 0], [x + 6000, 0], [x + 6000, 4000], [x, 4000]] })
+    const furniture = (id, x, y) => ({ id, kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'desk-straight', productId: '', label: id, x, y, w: 400, h: 400, rotation: 0, layoutConfirmed: true })
+    store.objects = [zone('ROOM', 0), zone('OTHER', 10000), furniture('BATCH-A', 500, 500), furniture('BATCH-B', 1500, 500)]
+  })
+  await item('BATCH-A').waitFor()
+  await item('BATCH-A').click()
+  await item('BATCH-B').click({ modifiers: ['Shift'] })
+  await page.getByTestId('mirror-y-selection').click()
+  assert.equal((await items()).filter(f => f.id.startsWith('BATCH-')).every(f => f.mirrorY === true), true, '工具条支持批量垂直镜像')
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  assert.equal((await items()).filter(f => f.id.startsWith('BATCH-')).every(f => f.mirrorY === undefined), true, '批量垂直镜像可一次撤销')
+
+  const batchSources = (await items()).filter(f => ['BATCH-A', 'BATCH-B'].includes(f.id))
+  await page.getByTestId('duplicate-selection').click()
+  const duplicated = (await items()).filter(f => !batchSources.some(source => source.id === f.id))
+  assert.equal(duplicated.length, 2, '工具条一次复制整组家具')
+  assert.deepEqual(duplicated.map(f => ({ x: f.x, y: f.y })), [{ x: 2100, y: 1100 }, { x: 3100, y: 1100 }], '批量副本保持相对位置并整体避让')
+  await page.getByText('已选 2 件模块').waitFor()
+  assert.equal(duplicated.every(f => f.productId === '' && f.layoutConfirmed === false), true)
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  assert.equal((await items()).length, 2, '批量复制可一次撤销')
+
+  await item('BATCH-A').click()
+  await item('BATCH-B').click({ modifiers: ['Shift'] })
+  await page.getByText('已选 2 件模块').waitFor()
+  await page.keyboard.press('Control+C')
+  const clipboard = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').furnitureClipboard)
+  assert.equal(clipboard.zoneId, 'ROOM')
+  assert.equal(clipboard.items.length, 2, 'Ctrl+C 保存批量家具快照')
+  await page.keyboard.press('Control+V')
+  const pasted = (await items()).filter(f => !batchSources.some(source => source.id === f.id))
+  assert.equal(pasted.length, 2, 'Ctrl+V 一次粘贴整组家具')
+  assert.deepEqual(pasted.map(f => ({ x: f.x, y: f.y })), [{ x: 2100, y: 1100 }, { x: 3100, y: 1100 }], '快捷键粘贴与按钮复制落位一致')
+  const crossZone = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const count = store.objects.length
+    const result = store.pasteFurnitureClipboard('OTHER')
+    return { result, unchanged: store.objects.length === count }
+  })
+  assert.deepEqual(crossZone, { result: '请切换到复制来源空间后再粘贴', unchanged: true }, '跨空间粘贴明确拒绝且不写入')
+  assert.equal('furnitureClipboard' in (await state()), false, '家具剪贴板不写入本地持久化')
+  await page.reload({ waitUntil: 'networkidle' })
+  assert.equal((await items()).length, 4, '刷新保留已粘贴家具')
+  assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').furnitureClipboard), null, '刷新后剪贴板清空')
+
+  const blockedGroup = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const furniture = (id, x) => ({ id, kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'desk-straight', productId: '', label: id, x, y: 100, w: 700, h: 500, rotation: 0, layoutConfirmed: true })
+    store.objects = [{ id: 'ROOM', kind: 'zone', x: 0, y: 0, w: 1600, h: 700, name: 'ROOM', reviewUnit: 'mm', polygon: [[0, 0], [1600, 0], [1600, 700], [0, 700]] }, furniture('FULL-A', 50), furniture('FULL-B', 800)]
+    const result = store.duplicateFurnitureGroup(['FULL-A', 'FULL-B'], 'ROOM')
+    return { result, count: store.objects.filter(item => item.kind === 'furniture').length }
+  })
+  assert.deepEqual(blockedGroup, { result: '附近没有可放置副本的空位，请先挪动原模块或腾出空间', count: 2 }, '批量复制全部不可用时不得部分写入')
   assert.deepEqual(errors, [])
-  console.log('家具多选 UI 通过：Shift/Ctrl 多选、框选、整组移动、旋转 90°/水平镜像（含拒绝与撤销）、任意角度旋转（预览、Enter/切换选中/点画布自动应用、零角度拒绝）、尺寸弹窗单件操作、输入即画布预览与固定高度、碰撞/越界拒绝、一次撤销、刷新、批量删除与其他空间隔离；API 模拟。')
+  console.log('家具多选 UI 通过：Shift/Ctrl 多选、框选、整组移动、旋转 90°、水平/垂直批量镜像（含拒绝与一次撤销）、任意角度旋转（预览、Enter/切换选中/点画布自动应用、零角度拒绝）、尺寸弹窗单件操作与垂直镜像、单件/批量复制多方向落位与重叠避让、Ctrl+C/Ctrl+V 批量粘贴、跨空间拒绝、无空位不部分写入、剪贴板刷新清空、输入即画布预览与固定高度、碰撞/越界拒绝、刷新、批量删除与其他空间隔离；API 模拟。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

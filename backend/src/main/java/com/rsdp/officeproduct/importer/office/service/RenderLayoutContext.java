@@ -58,7 +58,7 @@ public class RenderLayoutContext {
         for(JsonNode item:scene.path("furniture")) {
             Rect rect=footprint(item);rects.add(rect);
             if(!"seat".equals(item.path("layoutRole").asText())) primary.add(rect);
-            String key=String.valueOf((item.path("rotation").asInt()%360+360)%360)+(item.path("mirrorX").asBoolean()?"-mirrored":"");
+            String key=String.valueOf((item.path("rotation").asInt()%360+360)%360)+(item.path("mirrorX").asBoolean()?"-mirrored":"")+(item.path("mirrorY").asBoolean()?"-vertical-mirrored":"");
             directions.put(key,directions.path(key).asInt()+1);
         }
         result.put("primaryCount",primary.size());

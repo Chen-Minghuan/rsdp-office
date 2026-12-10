@@ -182,6 +182,8 @@ interface OfficeState {
   spaceTemplateDirty: boolean
   customModules: CustomOfficeModule[]
   furniturePlacement: OfficeFurniturePlacement | null
+  /** Session-only 家具复制快照；粘贴时生成新 ID，不保留商品选品。 */
+  furnitureClipboard: { zoneId: string; items: FurnitureObject[] } | null
   /** Session-only 通道复制快照与连续放置草稿；实际通道仍保存在 zone.layoutPreferences.channels。 */
   channelClipboard: OfficeChannelDraft | null
   channelPlacement: OfficeChannelDraft | null
@@ -231,6 +233,7 @@ function defaultState(): OfficeState {
     spaceTemplateDirty: false,
     customModules: [],
     furniturePlacement: null,
+    furnitureClipboard: null,
     channelClipboard: null,
     channelPlacement: null,
     lastManualFurnitureEdit: null,
@@ -308,7 +311,7 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
     const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, ...rest } = parsed
-    return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, channelClipboard: null, channelPlacement: null }
+    return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, furnitureClipboard: null, channelClipboard: null, channelPlacement: null }
   } catch {
     return {}
   }
@@ -511,7 +514,7 @@ export const useOfficeStore = defineStore('office', {
 
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
-      const { furniturePlacement, channelClipboard, channelPlacement, syncState, syncError, lastManualFurnitureEdit, reviewFocusZoneId, redoStack, products, catalogStatus, ...persisted } = this.$state
+      const { furniturePlacement, furnitureClipboard, channelClipboard, channelPlacement, syncState, syncError, lastManualFurnitureEdit, reviewFocusZoneId, redoStack, products, catalogStatus, ...persisted } = this.$state
       const payload = { ...persisted, undoStack: [] }
       localStorage.setItem(storageKey(this.workspaceId), JSON.stringify(payload))
     },
@@ -536,6 +539,7 @@ export const useOfficeStore = defineStore('office', {
       this.undoStack = []
       this.redoStack = []
       this.furniturePlacement = null
+      this.furnitureClipboard = null
       this.channelClipboard = null
       this.channelPlacement = null
       this.syncState = 'saved'
@@ -1036,14 +1040,44 @@ export const useOfficeStore = defineStore('office', {
       return warning ? `已复制；提示：${warning}，确认排版时会被拦截` : null
     },
 
-    mirrorFurnitureGroup(ids: string[], zoneId: string): string | null {
+    copyFurnitureSelection(ids: string[], zoneId: string): boolean {
+      const selected = new Set(ids)
+      const items = this.furnitureForZone(zoneId).filter(item => selected.has(item.id))
+      if (!items.length || items.length !== selected.size) return false
+      this.furnitureClipboard = { zoneId, items: JSON.parse(JSON.stringify(items)) as FurnitureObject[] }
+      this.channelClipboard = null
+      this.channelPlacement = null
+      return true
+    },
+
+    pasteFurnitureClipboard(zoneId: string): string | null {
+      const clipboard = this.furnitureClipboard
+      if (!clipboard) return '没有可粘贴的家具'
+      if (clipboard.zoneId !== zoneId) return '请切换到复制来源空间后再粘贴'
+      const zone = this.zones.find(zone => zone.id === zoneId)
+      if (!zone) return '家具所属空间无效'
+      const current = this.furnitureForZone(zoneId)
+      const copies = planFurnitureCopies(zone, clipboard.items, current)
+      if (typeof copies === 'string') return copies
+      this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
+      this.objectUpdate(() => {
+        this.objects.push(...copies)
+        current.forEach(entry => { entry.layoutConfirmed = false })
+      })
+      const warning = officeFurnitureMoveWarning(zone, current)
+      return warning ? `已粘贴；提示：${warning}，确认排版时会被拦截` : null
+    },
+
+    mirrorFurnitureGroup(ids: string[], zoneId: string, axis: 'x' | 'y' = 'x'): string | null {
       const selected = new Set(ids)
       const items = this.furnitureForZone(zoneId).filter(item => selected.has(item.id))
       if (!items.length || items.length !== selected.size) return '所选家具无效'
-      // Mirroring keeps the footprint; only the glyph and the seat-corner sides flip.
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
-        items.forEach(item => { item.mirrorX = !item.mirrorX })
+        items.forEach(item => {
+          if (axis === 'y') item.mirrorY = !item.mirrorY
+          else item.mirrorX = !item.mirrorX
+        })
         this.furnitureForZone(zoneId).forEach(item => { item.layoutConfirmed = false })
       })
       return null
@@ -1857,6 +1891,7 @@ export const useOfficeStore = defineStore('office', {
       const zone = this.zones.find(zone => zone.id === zoneId)
       const source = zone?.layoutPreferences?.channels?.find(channel => channel.id === channelId)
       if (!zone || !source || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterLayout) return false
+      this.furnitureClipboard = null
       this.channelClipboard = { zoneId, sourceId: source.id, channel: { ...source } }
       this.channelPlacement = null
       return true

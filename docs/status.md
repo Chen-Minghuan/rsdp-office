@@ -1,3 +1,5 @@
+2026-12-10 [LAYOUT-052 家具复制多方向落位](tasks/LAYOUT-052-duplicate-furniture-fallback-placement.md) / [LAYOUT-053 批量复制粘贴与垂直镜像](tasks/LAYOUT-053-furniture-batch-copy-paste-mirror.md) 家具复制修复固定右下偏移及重叠校验盲区，支持单件/批量复制、Ctrl/Cmd+C/V、双轴批量镜像和 session-only 剪贴板；镜像贯通实际占地、座椅净空、2D/3D 与效果图后端。前端构建、家具/删除/通道模拟 UI、五项前端定向测试及 Java 31 项定向测试通过；主流程和白模浏览器脚本仍有已记录失败，真实页面待用户验收。当前分支 `hxy/layout-furniture-copy-mirror`，未提交、未推送。
+
 2026-12-10 [CAT-013 本地 main 合并选品与搜索](tasks/CAT-013-catalog-selection-tray.md#本地-main-同步两库搜索与规格推荐) 四种办公桌进入商品库时带入桌型关键词，可切换至尺寸推荐；其他家具位置沿用规格推荐。
 
 2026-12-10 [CAT-017 高管桌搜索与去选品](tasks/CAT-017-office-local-keyword-search.md#2026-12-10-高管桌搜索与去选品) 两个入口均支持按桌型匹配在售商品。隔离接口接真实公共目录并重放可见本地商品，搜“高管桌”返回本地 10 款、公共 8 款。主管桌和总裁桌分别命中 23 款和 11 款。前后端及浏览器回归已通过，尚未部署。

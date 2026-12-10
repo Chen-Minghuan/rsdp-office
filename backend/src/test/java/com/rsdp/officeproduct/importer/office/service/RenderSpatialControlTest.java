@@ -67,7 +67,8 @@ class RenderSpatialControlTest {
         ObjectNode item=json.createObjectNode().put("x",0).put("y",0).put("w",2000).put("h",1000).put("rotation",0).put("furnitureTemplateId","desk-l");
         var plain=RenderPreviewScene.furnitureShape(item);assertFalse(plain.contains(100,900));assertTrue(plain.contains(1500,900));
         item.put("mirrorX",true);var mirrored=RenderPreviewScene.furnitureShape(item);assertTrue(mirrored.contains(100,900));assertFalse(mirrored.contains(1900,900));
-        item.put("mirrorX",false);double area=new java.awt.geom.Area(plain).getBounds2D().getWidth()*new java.awt.geom.Area(plain).getBounds2D().getHeight();
+        item.put("mirrorX",false);item.put("mirrorY",true);var vertical=RenderPreviewScene.furnitureShape(item);assertTrue(vertical.contains(1500,100));assertFalse(vertical.contains(100,100));assertTrue(vertical.contains(100,900));
+        item.put("mirrorY",false);double area=new java.awt.geom.Area(plain).getBounds2D().getWidth()*new java.awt.geom.Area(plain).getBounds2D().getHeight();
         for(int rotation:new int[]{0,90,180,270,37}) {
             item.put("rotation",rotation);var shape=RenderPreviewScene.furnitureShape(item);assertEquals(rotation%180==0?2000:rotation%180==90?1000:shape.getBounds2D().getWidth(),shape.getBounds2D().getWidth(),.001);
             assertTrue(new java.awt.geom.Area(shape).getBounds2D().getWidth()>0);assertTrue(area>0);

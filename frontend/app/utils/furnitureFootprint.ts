@@ -14,7 +14,7 @@ export interface FootprintRect {
 const EPSILON = 0.001
 const L_DESK_KINDS = ['l-desk', 'rounded-l-desk']
 
-type FootprintSource = Pick<FurnitureObject, 'x' | 'y' | 'w' | 'h' | 'rotation' | 'mirrorX'
+type FootprintSource = Pick<FurnitureObject, 'x' | 'y' | 'w' | 'h' | 'rotation' | 'mirrorX' | 'mirrorY'
   | 'wingWidthMm' | 'furnitureTemplateId' | 'moduleSnapshot'>
 
 export function furnitureKind(item: FootprintSource): string {
@@ -46,7 +46,8 @@ export function furnitureFootprintRings(item: FootprintSource, margin = 0): Poin
   const sin = rightAngle ? Math.round(Math.sin(radians)) : Math.sin(radians)
   return blocks.map(block => {
     const left = item.mirrorX ? w - block.x - block.w : block.x
-    return rectRing({ x: left - margin, y: block.y - margin, w: block.w + 2 * margin, h: block.h + 2 * margin })
+    const top = item.mirrorY ? h - block.y - block.h : block.y
+    return rectRing({ x: left - margin, y: top - margin, w: block.w + 2 * margin, h: block.h + 2 * margin })
       .map(([x, y]): Point => [
         item.x + w / 2 + (x - w / 2) * cos - (y - h / 2) * sin,
         item.y + h / 2 + (x - w / 2) * sin + (y - h / 2) * cos,

@@ -81,7 +81,7 @@ export function officePlacementSoftWarning(zone: ZoneObject, candidate: Furnitur
   const seatWall = Math.max(spacing.wallMm, kind === 'desk' ? 560 : 0)
   const wallChecked = candidate.layoutRole === 'seat'
     ? { x: footprint.x - spacing.wallMm, y: footprint.y - spacing.wallMm, w: footprint.w + spacing.wallMm * 2, h: footprint.h + spacing.wallMm * 2 }
-    : seatSideRect({ ...footprint, rotation: candidate.rotation, mirrorX: candidate.mirrorX }, seatWall, corner)
+    : seatSideRect({ ...footprint, rotation: candidate.rotation, mirrorX: candidate.mirrorX, mirrorY: candidate.mirrorY }, seatWall, corner)
   if (!layoutRectInsideRing(wallChecked, zone.polygon || [])) return '座椅一侧离墙净空不足 560mm'
   return null
 }
