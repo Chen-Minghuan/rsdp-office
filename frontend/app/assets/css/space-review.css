@@ -49,6 +49,8 @@
 .review-room-card>div { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:2px 5px; padding-right:26px; }
 .review-room-card>div+div { margin-top:10px; color:#95998e; }
 .review-room-card strong { font-size:12px; font-weight:650; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.review-room-title { display:flex; align-items:center; gap:6px; min-width:0; flex:1; }
+.review-room-swatch { width:9px; height:9px; border-radius:2px; border:1px solid; flex:none; }
 .review-room-name { cursor:text; border-bottom:1px dashed transparent; }
 .review-room-name:hover { color:#4b6b8c; border-bottom-color:#b9cadd; }
 .review-room-card small { font-size:10px; }
@@ -57,6 +59,10 @@
 .review-room-card .review-room-dims { min-width:0; overflow-wrap:anywhere; }
 .review-room-card .review-room-area { flex:none; white-space:nowrap; }
 .review-room-card .review-room-hint { display:block; margin-top:6px; padding-right:26px; color:#b08a48; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.review-room-card.has-problem { border-color:#fecaca; background:#fff7f7; }
+.review-room-card.has-problem:hover { background:#fef2f2; }
+.review-room-card.has-problem.selected { border-color:#dc2626; background:#fef2f2; }
+.review-room-card.has-problem .review-room-hint { color:#b91c1c; }
 .review-room-actions { display:flex; gap:8px; padding:10px; border-top:1px solid var(--color-line); flex:none; }
 .review-room-actions>button { flex:1; padding:9px 6px; border-radius:8px; background:var(--color-accent); color:#fff; font-size:11px; white-space:nowrap; }
 .review-room-actions>button:disabled, .review-room-actions>button[aria-disabled="true"] { cursor:not-allowed; background:#e9e6df; color:#b2b1a4; }
@@ -69,6 +75,7 @@
 .review-confirm-button:hover::after, .review-confirm-button:focus-visible::after { opacity:1; }
 .review-badge.verified { background:#e9f3ee; color:#55957c; }
 .review-badge.pending { background:#fcf0d9; color:#b08a48; }
+.review-badge.error { background:#fee2e2; color:#b91c1c; }
 .show-more-rooms { display:block; width:100%; padding:14px 0; font-size:11px!important; color:#a5a99d; }
 .review-project-note { margin:12px 15px 8px; padding:10px; background:#f5f7f3; border-radius:8px; color:#89968a; font-size:10px; line-height:1.8; }
 .review-project-note p { margin:1px 0; }
@@ -118,6 +125,8 @@
 .review-alignment-status>b { width:6px; height:6px; background:#4b997e; border-radius:50%; }
 .review-alignment-status>b.unknown { background:#bc955c; }
 .review-alignment-status>i { height:12px; width:1px; background:#e3e6dc; }
+.review-calibrate-shortcut { pointer-events:auto; padding:2px 7px; border-radius:4px; border:1px solid #e2cfa9; background:#fff7e6; color:#9a6b2f; font-size:10px; cursor:pointer; }
+.review-calibrate-shortcut:hover { background:#fdecc8; }
 .canvas-space-props { display:flex; align-items:center; gap:8px; padding:8px 12px; border:1px solid var(--color-line); background:#ffffffed; border-radius:7px; font-size:11px; color:#7c8c7e; }
 .canvas-space-props strong { color:#4b5548; font-weight:600; max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .canvas-space-props label { display:flex; align-items:center; gap:6px; }
@@ -127,6 +136,8 @@
 .review-legend>span { display:flex; align-items:center; gap:6px; }
 .review-legend i { width:8px; height:8px; border:1px solid; }
 .review-legend i.outline { border:1px dashed #897799; background:#fff6e5; }
+.review-legend i.category-swatch { border-color:#4d82c4; background:linear-gradient(135deg, #bdd8fa 0 50%, #bce9c9 50% 100%); }
+.review-legend i.problem { border-color:#dc2626; background:rgba(248, 113, 113, 0.35); }
 .review-legend i.selected { border:2px solid var(--color-accent); background:var(--color-accent-tint); }
 .review-legend i.obstacle { border-color:#b44f45; background:#b44f4533; }
 .review-legend i.door { border-color:#2586a0; background:#2586a033; }
