@@ -57,7 +57,7 @@ const {
   reset: resetSuggestions,
   move: moveSuggestion,
   current: currentSuggestion,
-} = useCatalogSearchSuggestions()
+} = useCatalogSearchSuggestions('catalog')
 let smartRequest = 0
 const category = ref('')
 const color = ref('')
@@ -307,7 +307,7 @@ watch(search, (value) => {
 }, { flush: 'sync' })
 watch(advancedCount, () => { if (advancedCount.value > 0) resetSuggestions() })
 watch(descriptionMode, value => { if (value) resetSuggestions() })
-watch([category, color], () => closeSuggestions())
+watch([category, color, localOnly, storageScope], () => closeSuggestions(), { flush: 'sync' })
 watch(smartScope, () => { clearSmartSearch() }, { flush: 'sync' })
 watch(currentPage, value => {
   pageInput.value = value
@@ -739,9 +739,9 @@ onMounted(loadCatalogContext)
         <form ref="filtersForm" class="catalog-filters grid items-end gap-2.5 border-b-[3px] border-accent pb-3" aria-label="商品筛选" @submit.prevent="submitSearch">
           <div class="filter-search grid min-w-0 gap-1">
             <div class="flex flex-wrap items-center justify-between gap-x-2 text-xs font-medium text-neutral-700">
-              <label :for="descriptionMode ? 'catalog-description' : 'catalog-keyword'">{{ descriptionMode ? '商品描述' : '搜索商品' }}</label>
+              <label :for="descriptionMode ? 'catalog-description' : 'catalog-keyword'">{{ descriptionMode ? '商品描述' : '搜索商品' }}<span v-if="!descriptionMode && catalogStatus?.effectiveVisible" class="text-muted">（本地及公共库）</span></label>
               <div class="flex flex-wrap items-center gap-x-3">
-                <select v-if="!localOnly && localTotal" v-model="smartSource" aria-label="搜款范围" class="max-w-full text-accent-ink">
+                <select v-if="!localOnly && localTotal" v-model="smartSource" aria-label="搜款范围" title="选择描述搜款和参考图搜款使用的商品库" class="max-w-full text-accent-ink">
                   <option value="shared">公共库</option>
                   <option value="local">本地商品</option>
                 </select>
@@ -759,7 +759,7 @@ onMounted(loadCatalogContext)
                   @focus="focusSuggestions" @blur="closeSuggestions" @keydown.enter="handleSearchEnter"
                   @keydown.down.prevent="moveSuggestion(1)" @keydown.up.prevent="moveSuggestion(-1)" @keydown.esc="closeSuggestions">
                 <CatalogSearchSuggestions v-if="!descriptionMode" :items="suggestionItems" :open="suggestionsOpen"
-                  :active-index="suggestionIndex" :query="search" @select="selectSuggestion" @highlight="suggestionIndex = $event" />
+                  :active-index="suggestionIndex" :query="search" @select="selectSuggestion" />
               </span>
               <button type="submit" class="border border-accent bg-white px-3 text-sm font-semibold text-accent-ink hover:bg-cream disabled:opacity-50"
                 :disabled="descriptionMode && (!description.trim() || smartPending)">搜索</button>

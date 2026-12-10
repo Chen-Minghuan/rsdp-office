@@ -95,7 +95,7 @@ class ProductCatalogBrowseServiceTest {
         assertThat(result.rows().getFirst().local()).isEqualTo(officeProduct);
         assertThat(result.rows().get(1).shared().getRspuId()).isEqualTo("shared-1");
         assertThat(service.facets("").localCategories()).containsExactly("TB");
-        assertThat(service.suggestions("茶几", "", "", 8)).containsExactly("Office 茶几");
+        assertThat(service.suggestions("茶几", "", "", 8, false)).containsExactly("Office 茶几");
     }
 
     @Test
@@ -334,7 +334,7 @@ class ProductCatalogBrowseServiceTest {
         when(local.browseCounts(WORKSPACE_SCOPE, "员工桌", "", "")).thenReturn(new LocalCatalogReader.Counts(1, 0));
         assertThat(service.page(1, 20, "员工桌", "", "", new CatalogProductPageRequest(), "").total()).isEqualTo(3);
         when(local.suggestions(WORKSPACE_SCOPE, "职员桌", "", "", 2)).thenReturn(List.of(localDesk.name(), "职员桌"));
-        assertThat(service.suggestions("职员桌", "", "", 2)).containsExactly("职员桌", localDesk.name());
+        assertThat(service.suggestions("职员桌", "", "", 2, false)).containsExactly("职员桌", localDesk.name());
     }
 
     @Test
@@ -417,9 +417,53 @@ class ProductCatalogBrowseServiceTest {
         seedLocal(1);
         when(local.suggestions(WORKSPACE_SCOPE, "桌", "", "", 20)).thenReturn(List.of("会议桌"));
 
-        assertThat(service.suggestions(" 桌 ", "", "", 100)).containsExactly("会议桌");
-        assertThat(service.suggestions("桌", "shared:桌类", "", 8)).isEmpty();
+        assertThat(service.suggestions(" 桌 ", "", "", 100, false)).containsExactly("会议桌");
+        assertThat(service.suggestions("桌", "shared:桌类", "", 8, false)).isEmpty();
         verify(local).suggestions(WORKSPACE_SCOPE, "桌", "", "", 20);
+    }
+
+    @Test
+    void catalogSuggestionsIncludeVisibleSharedNamesAndCodesAlongsideLocalLabels() {
+        seedLocal(1);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        var sharedDesk = sharedRow(1);
+        sharedDesk.setProductName("单人位职员台");
+        sharedDesk.setRspuCode("MODEL-123");
+        sharedDesk.setCategoryPath(List.of("办公家具"));
+        sharedDesk.setColorPrimaryName(" 白色 ");
+        var hidden = sharedRow(2);
+        hidden.setProductName("已覆盖职员台");
+        var inactive = sharedRow(3);
+        inactive.setProductName("下架职员台");
+        inactive.setStatus("inactive");
+        var duplicate = sharedRow(4);
+        duplicate.setProductName(sharedDesk.getProductName());
+        when(rsdp.listSharedCatalogForBrowse()).thenReturn(List.of(sharedDesk, hidden, inactive, duplicate));
+        when(links.hiddenRspuIds()).thenReturn(Set.of(hidden.getRspuId()));
+        when(local.suggestions(WORKSPACE_SCOPE, "职员桌", "", "", 2))
+            .thenReturn(List.of("本地职员台一", "本地职员台二"));
+
+        assertThat(service.suggestions("职员桌", "", "", 2, true)).containsExactly("本地职员台一", "单人位职员台");
+        assertThat(service.suggestions("职员台", "", "", 8, true)).containsExactly("单人位职员台");
+        assertThat(service.suggestions("职员桌", "shared:办公家具", "白色", 8, true)).containsExactly("单人位职员台");
+        assertThat(service.suggestions("职员桌", "shared:办公家具", "蓝色", 8, true)).isEmpty();
+        assertThat(service.suggestions("model-1", "", "", 8, true)).containsExactly("MODEL-123");
+        assertThat(service.suggestions("职员桌", "local:OF", "", 8, true)).isEmpty();
+        when(visibility.canViewSharedCatalog(any())).thenReturn(false);
+        assertThat(service.suggestions("职员桌", "shared:办公家具", "白色", 8, true)).isEmpty();
+        verify(rsdp, times(1)).listSharedCatalogForBrowse();
+    }
+
+    @Test
+    void sharedSuggestionFailurePreservesLocalLabelsAndLocalOnlyRequestsSkipTheGateway() {
+        seedLocal(1);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        when(local.suggestions(WORKSPACE_SCOPE, "桌", "", "", 8)).thenReturn(List.of("本地桌"));
+        when(rsdp.listSharedCatalogForBrowse()).thenThrow(new BusinessException("目录暂时不可用"));
+
+        assertThat(service.suggestions("桌", "", "", 8, false)).containsExactly("本地桌");
+        verifyNoInteractions(rsdp);
+        assertThat(service.suggestions("桌", "", "", 8, true)).containsExactly("本地桌");
     }
 
     private void seedLocal(int count) {

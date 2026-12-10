@@ -99,7 +99,8 @@ try {
     if (path === '/api/v1/products/browse/facets') return respond({ localCategories: showShared ? [] : ['椅类'],
       sharedCategories: showShared ? ['椅类', '办公家具', '家具 / 桌类 / 大班台', '家具 / 桌子'] : [], colors: ['胡桃木色'], sharedUnavailable: false, advanced: { groups: {} } })
     if (path === '/api/v1/products/browse/suggestions') {
-      return respond(['职员桌', localDesk.name])
+      const includeShared = new URL(request.url()).searchParams.get('includeShared') === 'true'
+      return respond(showShared && includeShared ? [localDesk.name, staffDesk.productName] : [localDesk.name])
     }
     if (path === '/api/v1/products/browse') {
       const query = new URL(request.url()).searchParams

@@ -19,7 +19,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -96,19 +98,67 @@ public class ProductCatalogBrowseService {
             LocalProductService.canWrite(user), shared.unavailable(), merge(localRows, shared.rows(), start));
     }
 
-    public List<String> suggestions(String search, String category, String color, int limit) {
-        var scope = LocalCatalogReader.Scope.forUser(users.currentUser());
-        if (!scope.canRead() || category.startsWith(SHARED_CATEGORY)) return List.of();
+    public List<String> suggestions(String search, String category, String color, int limit, boolean includeShared) {
         String keyword = search == null ? "" : search.strip();
-        if (keyword.length() > 120) return List.of();
-        String localCategory = category.startsWith(LOCAL_CATEGORY) ? category.substring(LOCAL_CATEGORY.length()) : "";
+        if (keyword.length() > 120 || !(category.isEmpty() || category.startsWith(LOCAL_CATEGORY)
+            || category.startsWith(SHARED_CATEGORY))) return List.of();
+
+        OfficeUser user = users.currentUser();
+        var scope = LocalCatalogReader.Scope.forUser(user);
         int count = Math.clamp(limit, 1, 20);
-        List<String> labels = local.suggestions(scope, keyword, localCategory, color, count);
-        // Keep Enter on the whole category unless the user explicitly chooses a particular product.
-        if (!labels.isEmpty() && CatalogKeyword.isStaffDeskQuery(keyword)) {
-            return Stream.concat(Stream.of(keyword), labels.stream()).distinct().limit(count).toList();
+        boolean localCategory = category.startsWith(LOCAL_CATEGORY);
+        List<String> localLabels = scope.canRead() && !category.startsWith(SHARED_CATEGORY)
+            ? local.suggestions(scope, keyword, localCategory ? category.substring(LOCAL_CATEGORY.length()) : "", color, count)
+            : List.of();
+        if (!includeShared) {
+            // Older clients preselect the first suggestion on Enter.
+            if (!localLabels.isEmpty() && CatalogKeyword.isStaffDeskQuery(keyword)) {
+                return Stream.concat(Stream.of(keyword), localLabels.stream()).distinct().limit(count).toList();
+            }
+            return localLabels;
         }
-        return labels;
+        if (localCategory || keyword.isEmpty() || !visibility.canViewSharedCatalog(user)) return localLabels;
+
+        String path = category.startsWith(SHARED_CATEGORY) ? category.substring(SHARED_CATEGORY.length()) : "";
+        String term = keyword.toLowerCase(Locale.ROOT);
+        List<String> sharedLabels;
+        try {
+            sharedLabels = sharedSuggestions(term, path, color, count);
+        } catch (BusinessException | AccessDeniedException unavailable) {
+            return localLabels;
+        }
+        if (sharedLabels.isEmpty()) return localLabels;
+
+        // Interleave sources before the stable rank sort so equally relevant names from both fit in the dropdown.
+        List<String> combined = new ArrayList<>(localLabels.size() + sharedLabels.size());
+        for (int i = 0; i < Math.max(localLabels.size(), sharedLabels.size()); i++) {
+            if (i < localLabels.size()) combined.add(localLabels.get(i));
+            if (i < sharedLabels.size()) combined.add(sharedLabels.get(i));
+        }
+        return combined.stream().distinct().sorted(Comparator.comparingInt(label -> suggestionRank(label, term)))
+            .limit(count).toList();
+    }
+
+    private List<String> sharedSuggestions(String term, String path, String color, int count) {
+        Set<String> hidden = links.hiddenRspuIds();
+        boolean aliases = CatalogKeyword.isStaffDeskQuery(term);
+        return sharedProducts().stream()
+            .filter(row -> visible(row, hidden) && SHARED_STATUS.equals(row.getStatus()))
+            .filter(row -> matchesSharedFilters(row, path, color))
+            .filter(CatalogKeyword.matches(term))
+            .flatMap(row -> Stream.concat(
+                Stream.of(row.getProductName()).filter(name -> name != null && !name.isBlank()
+                    && (aliases || name.toLowerCase(Locale.ROOT).contains(term))),
+                Stream.of(row.getRspuCode(), row.getExternalCode(), row.getRspuId())
+                    .filter(code -> code != null && code.toLowerCase(Locale.ROOT).contains(term))))
+            .distinct().sorted(Comparator.comparingInt(label -> suggestionRank(label, term))).limit(count).toList();
+    }
+
+    private static int suggestionRank(String label, String term) {
+        String text = label.toLowerCase(Locale.ROOT);
+        if (text.equals(term)) return 0;
+        if (text.startsWith(term)) return 1;
+        return text.contains(term) ? 2 : 3;
     }
 
     public CatalogSmartSearchService.Search startSearch(String description, MultipartFile image, String scope) {
@@ -207,8 +257,7 @@ public class ProductCatalogBrowseService {
             .map(CatalogFilterProduct::summary);
         String sharedCategory = category.startsWith(SHARED_CATEGORY) ? category.substring(SHARED_CATEGORY.length()) : "";
         List<ProductListItemDto> matches = category.startsWith(LOCAL_CATEGORY) ? List.of() : eligible
-            .filter(row -> sharedCategory.isEmpty() || sharedCategory.equals(categoryPath(row)))
-            .filter(row -> color.isEmpty() || row.getColorPrimaryName() != null && color.equals(row.getColorPrimaryName().strip()))
+            .filter(row -> matchesSharedFilters(row, sharedCategory, color))
             .filter(CatalogKeyword.matches(search))
             .toList();
         if (!searchId.isEmpty()) matches = smartSearch.rank(user, searchId, matches);
@@ -216,6 +265,11 @@ public class ProductCatalogBrowseService {
         int from = (int) sharedBefore(Math.min(start, end), localMatches, matches.size());
         int to = (int) sharedBefore(end, localMatches, matches.size());
         return new SharedWindow(matches.size(), all.size(), false, matches.subList(from, to));
+    }
+
+    private boolean matchesSharedFilters(ProductListItemDto row, String path, String color) {
+        return (path.isEmpty() || path.equals(categoryPath(row)))
+            && (color.isEmpty() || row.getColorPrimaryName() != null && color.equals(row.getColorPrimaryName().strip()));
     }
 
     private boolean visible(ProductListItemDto row, Set<String> hidden) {
