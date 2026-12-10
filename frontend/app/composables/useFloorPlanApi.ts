@@ -44,6 +44,7 @@ export function useFloorPlanApi() {
     floorId: string
     sourceName?: string
     pageNumber?: number
+    signal?: AbortSignal
   }): Promise<FloorPlanAnalyzeResponse> {
     const formData = new FormData()
     if (params.image) formData.append('image', params.image)
@@ -58,6 +59,7 @@ export function useFloorPlanApi() {
       method: 'POST',
       body: formData,
       credentials: 'include',
+      signal: params.signal,
     })
     if (res.code !== 200) {
       throw new Error(res.message || '分析任务创建失败')
