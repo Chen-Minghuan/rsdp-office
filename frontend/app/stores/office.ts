@@ -84,8 +84,26 @@ function invalidateMigratedZoneLayouts(objects: OfficeObject[], zoneIds: string[
   })
 }
 let cartMutationQueue = Promise.resolve()
+const floorSyncQueues = new Map<string, Promise<void>>()
+let persistTimer: ReturnType<typeof setTimeout> | null = null
 const cartLineIdAliases = new Map<string, string>()
 const catalogRequests = new WeakMap<object, symbol>()
+
+function cancelScheduledPersist() {
+  if (persistTimer) {
+    clearTimeout(persistTimer)
+    persistTimer = null
+  }
+}
+
+function enqueueFloorSync<T>(floorId: string, task: () => Promise<T>): Promise<T> {
+  const key = floorId || '__default__'
+  const prev = floorSyncQueues.get(key) ?? Promise.resolve()
+  const run = prev.catch(() => undefined).then(task)
+  const tail = run.then(() => undefined, () => undefined)
+  floorSyncQueues.set(key, tail)
+  return run
+}
 
 function canEditFloor(floorId: string) {
   if (!authEnabled) return true
@@ -529,43 +547,55 @@ export const useOfficeStore = defineStore('office', {
       this.saveLocal()
       this.syncState = this.apiReady ? 'saving' : 'saved'
       this.syncError = null
-      this._persistToApi()
+      cancelScheduledPersist()
+      persistTimer = setTimeout(() => {
+        persistTimer = null
+        void this.flushPersistToApi()
+      }, 800)
     },
 
-    _persistToApi: debounce(async function (this: any) {
-      const api = useOfficeApi()
+    async waitForFloorSync(floorId = this.workspaceId) {
+      const pending = floorSyncQueues.get(floorId || '__default__')
+      if (pending) await pending
+    },
+
+    async flushPersistToApi() {
       const workspaceId = this.workspaceId
-      const storageScope = useAuth().storageScope.value
-      const revision = this.canvasRevision
-      const schemeToken = this.schemeToken
-      if (!this.apiReady || !canEditFloor(workspaceId)) {
-        this.syncState = 'saved'
-        return
-      }
-      try {
-        const saved = await api.saveCanvas({
-          objects: this.objects,
-          files: this.files,
-          mode: this.canvasMode,
-          designZoneId: this.designZoneId,
-          revision,
-          schemeToken,
-          blank: this.blank,
-        }, workspaceId)
-        if (this.workspaceId !== workspaceId || this.schemeToken !== schemeToken || storageScope !== useAuth().storageScope.value) return
-        if (this.canvasRevision === revision) {
-          if (saved?.objects) this.mergeServerReviewConfirmations(saved.objects)
-          void this.autoConfirmReviewedSpaces(workspaceId, schemeToken, storageScope, revision)
+      if (!workspaceId) return
+      await enqueueFloorSync(workspaceId, async () => {
+        const api = useOfficeApi()
+        const storageScope = useAuth().storageScope.value
+        const revision = this.canvasRevision
+        const schemeToken = this.schemeToken
+        if (!this.apiReady || !canEditFloor(workspaceId) || this.workspaceId !== workspaceId) {
+          this.syncState = 'saved'
+          return
         }
-        this.syncState = 'saved'
-        this.syncError = null
-      } catch (e) {
-        if (this.workspaceId !== workspaceId || this.schemeToken !== schemeToken || storageScope !== useAuth().storageScope.value) return
-        this.syncState = 'error'
-        this.syncError = e instanceof Error ? e.message : '远端保存失败'
-        console.warn('同步到后端失败', e)
-      }
-    }, 800),
+        try {
+          const saved = await api.saveCanvas({
+            objects: this.objects,
+            files: this.files,
+            mode: this.canvasMode,
+            designZoneId: this.designZoneId,
+            revision,
+            schemeToken,
+            blank: this.blank,
+          }, workspaceId)
+          if (this.workspaceId !== workspaceId || this.schemeToken !== schemeToken || storageScope !== useAuth().storageScope.value) return
+          if (this.canvasRevision === revision) {
+            if (saved?.objects) this.mergeServerReviewConfirmations(saved.objects)
+            await this.autoConfirmReviewedSpaces(workspaceId, schemeToken, storageScope, revision)
+          }
+          this.syncState = 'saved'
+          this.syncError = null
+        } catch (e) {
+          if (this.workspaceId !== workspaceId || this.schemeToken !== schemeToken || storageScope !== useAuth().storageScope.value) return
+          this.syncState = 'error'
+          this.syncError = e instanceof Error ? e.message : '远端保存失败'
+          console.warn('同步到后端失败', e)
+        }
+      })
+    },
 
     snapshotUndo() {
       pushCanvasHistory(this.undoStack, this)
@@ -708,9 +738,7 @@ export const useOfficeStore = defineStore('office', {
       const idx = this.objects.findIndex((o) => o.id === id)
       if (idx === -1) return
       const target = this.objects[idx]
-      const patchKeys = Object.keys(patch)
-      const isPureUnconfirm = patchKeys.length > 0 && patchKeys.every(k => k === 'confirmed' || k === 'confirmedAt') && (patch as Partial<ZoneObject>).confirmed === false
-      const shouldQueueAutoConfirm = this.canvasMode === 'overview' && target.kind === 'zone' && !isPureUnconfirm
+      const shouldQueueAutoConfirm = this.canvasMode === 'overview' && target.kind === 'zone' && zonePatchHits(patch, ZONE_GEOMETRY_KEYS)
       const queuedIds = shouldQueueAutoConfirm ? [id, ...this.overlappingZoneIdsFor(target as ZoneObject)] : []
       this.objectUpdate(() => {
         Object.assign(this.objects[idx], patch)
@@ -1233,32 +1261,39 @@ export const useOfficeStore = defineStore('office', {
     async confirmSpaceReview(zoneId: string) {
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone) throw new Error('空间不存在或已被删除')
-      const api = useOfficeApi()
       const workspaceId = this.workspaceId
-      await api.saveCanvas({
-        objects: this.objects,
-        files: this.files,
-        mode: this.canvasMode,
-        designZoneId: this.designZoneId,
-        revision: this.canvasRevision,
-        blank: this.blank,
-      }, workspaceId)
-      const result = await api.confirmSpaceReview(zoneId, this.canvasRevision, workspaceId)
-      if (this.workspaceId !== workspaceId) return
-      const target = this.zones.find(item => item.id === zoneId)
-      if (target) {
-        target.reviewConfirmation = {
-          status: result.status,
-          confirmedCanvasRevision: result.confirmedCanvasRevision,
-          confirmedByUserId: result.confirmedByUserId,
-          confirmedAt: result.confirmedAt,
+      cancelScheduledPersist()
+      await enqueueFloorSync(workspaceId, async () => {
+        if (this.workspaceId !== workspaceId) return
+        const api = useOfficeApi()
+        const revision = this.canvasRevision
+        await api.saveCanvas({
+          objects: this.objects,
+          files: this.files,
+          mode: this.canvasMode,
+          designZoneId: this.designZoneId,
+          revision,
+          schemeToken: this.schemeToken,
+          blank: this.blank,
+        }, workspaceId)
+        const result = await api.confirmSpaceReview(zoneId, revision, workspaceId, 'MANUAL')
+        if (this.workspaceId !== workspaceId) return
+        const target = this.zones.find(item => item.id === zoneId)
+        if (target) {
+          target.reviewConfirmation = {
+            status: result.status,
+            confirmSource: result.confirmSource ?? 'MANUAL',
+            confirmedCanvasRevision: result.confirmedCanvasRevision,
+            confirmedByUserId: result.confirmedByUserId,
+            confirmedAt: result.confirmedAt,
+          }
         }
-      }
-      if (result.canvasRevision > this.canvasRevision) {
-        this.canvasRevision = result.canvasRevision
-        this.redoStack = []
-      }
-      this.saveLocal()
+        if (result.canvasRevision > this.canvasRevision) {
+          this.canvasRevision = result.canvasRevision
+          this.redoStack = []
+        }
+        this.saveLocal()
+      })
     },
 
     /**
@@ -1266,39 +1301,45 @@ export const useOfficeStore = defineStore('office', {
      * 返回服务端结果（含无法确认的空间及原因），由调用方给出提示。
      */
     async confirmAllSpaceReviews() {
-      const api = useOfficeApi()
       const workspaceId = this.workspaceId
-      await api.saveCanvas({
-        objects: this.objects,
-        files: this.files,
-        mode: this.canvasMode,
-        designZoneId: this.designZoneId,
-        revision: this.canvasRevision,
-        blank: this.blank,
-      }, workspaceId)
-      const result = await api.confirmAllSpaceReviews(this.canvasRevision, workspaceId)
-      if (this.workspaceId !== workspaceId) return result
-      for (const item of [...result.confirmed, ...result.alreadyConfirmed]) {
-        const zone = this.zones.find(entry => entry.id === item.spaceId)
-        if (zone) {
-          zone.reviewConfirmation = {
-            status: item.status,
-            confirmedCanvasRevision: item.confirmedCanvasRevision,
-            confirmedByUserId: item.confirmedByUserId,
-            confirmedAt: item.confirmedAt,
+      cancelScheduledPersist()
+      return await enqueueFloorSync(workspaceId, async () => {
+        const api = useOfficeApi()
+        const revision = this.canvasRevision
+        await api.saveCanvas({
+          objects: this.objects,
+          files: this.files,
+          mode: this.canvasMode,
+          designZoneId: this.designZoneId,
+          revision,
+          schemeToken: this.schemeToken,
+          blank: this.blank,
+        }, workspaceId)
+        const result = await api.confirmAllSpaceReviews(revision, workspaceId, 'MANUAL')
+        if (this.workspaceId !== workspaceId) return result
+        for (const item of [...result.confirmed, ...result.alreadyConfirmed]) {
+          const zone = this.zones.find(entry => entry.id === item.spaceId)
+          if (zone) {
+            zone.reviewConfirmation = {
+              status: item.status,
+              confirmSource: item.confirmSource ?? 'MANUAL',
+              confirmedCanvasRevision: item.confirmedCanvasRevision,
+              confirmedByUserId: item.confirmedByUserId,
+              confirmedAt: item.confirmedAt,
+            }
           }
         }
-      }
-      for (const item of result.failed) {
-        const zone = this.zones.find(entry => entry.id === item.spaceId)
-        if (zone?.reviewConfirmation?.status === 'CONFIRMED') zone.reviewConfirmation.status = 'STALE'
-      }
-      if (result.canvasRevision > this.canvasRevision) {
-        this.canvasRevision = result.canvasRevision
-        this.redoStack = []
-      }
-      this.saveLocal()
-      return result
+        for (const item of result.failed) {
+          const zone = this.zones.find(entry => entry.id === item.spaceId)
+          if (zone?.reviewConfirmation?.status === 'CONFIRMED') zone.reviewConfirmation.status = 'STALE'
+        }
+        if (result.canvasRevision > this.canvasRevision) {
+          this.canvasRevision = result.canvasRevision
+          this.redoStack = []
+        }
+        this.saveLocal()
+        return result
+      })
     },
 
     /** 保存后把服务端维护的复核确认状态（STALE/CONFIRMED）合并回本地空间。 */
@@ -1329,7 +1370,7 @@ export const useOfficeStore = defineStore('office', {
         if (confirmAll) {
           const hasEligible = this.zones.some(zone => zone.reviewUnit === 'mm' && !zoneLayoutProblem(zone, this.zones) && zone.reviewConfirmation?.status !== 'CONFIRMED')
           if (!hasEligible) return
-          const result = await api.confirmAllSpaceReviews(currentRevision, workspaceId)
+          const result = await api.confirmAllSpaceReviews(currentRevision, workspaceId, 'SYSTEM_AUTO')
           if (this.workspaceId !== workspaceId || this.schemeToken !== schemeToken || storageScope !== useAuth().storageScope.value) return
           if (this.canvasMode !== 'overview' || this.canvasRevision !== currentRevision) return
           for (const item of [...result.confirmed, ...result.alreadyConfirmed]) {
@@ -1337,6 +1378,7 @@ export const useOfficeStore = defineStore('office', {
             if (zone) {
               zone.reviewConfirmation = {
                 status: item.status,
+                confirmSource: item.confirmSource ?? 'SYSTEM_AUTO',
                 confirmedCanvasRevision: item.confirmedCanvasRevision,
                 confirmedByUserId: item.confirmedByUserId,
                 confirmedAt: item.confirmedAt,
@@ -1362,13 +1404,14 @@ export const useOfficeStore = defineStore('office', {
           if (this.canvasMode !== 'overview' || this.canvasRevision !== currentRevision) return
           const target = this.zones.find(zone => zone.id === zoneId)
           if (!target || target.reviewConfirmation?.status === 'CONFIRMED' || target.reviewUnit !== 'mm' || zoneLayoutProblem(target, this.zones)) continue
-          const result = await api.confirmSpaceReview(zoneId, currentRevision, workspaceId)
+          const result = await api.confirmSpaceReview(zoneId, currentRevision, workspaceId, 'SYSTEM_AUTO')
           if (this.workspaceId !== workspaceId || this.schemeToken !== schemeToken || storageScope !== useAuth().storageScope.value) return
           if (this.canvasMode !== 'overview' || this.canvasRevision !== currentRevision) return
           const latestTarget = this.zones.find(zone => zone.id === zoneId)
           if (latestTarget) {
             latestTarget.reviewConfirmation = {
               status: result.status,
+              confirmSource: result.confirmSource ?? 'SYSTEM_AUTO',
               confirmedCanvasRevision: result.confirmedCanvasRevision,
               confirmedByUserId: result.confirmedByUserId,
               confirmedAt: result.confirmedAt,

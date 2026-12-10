@@ -146,9 +146,11 @@ const advancingLayout = ref(false)
 async function onAdvanceLayout() {
   if (advancingLayout.value || confirmingAll.value) return
   if (advanceGeometryBlocker.value) { notify(advanceGeometryBlocker.value); return }
-  if (store.pendingReviewZones.length > 0) {
-    advancingLayout.value = true
-    try {
+  advancingLayout.value = true
+  try {
+    await store.waitForFloorSync()
+    if (advanceGeometryBlocker.value) { notify(advanceGeometryBlocker.value); return }
+    if (store.pendingReviewZones.length > 0) {
       const result = await store.confirmAllSpaceReviews()
       const localProblems = zones.value.flatMap(zone => {
         const reason = zoneLayoutProblem(zone, zones.value)
@@ -158,14 +160,13 @@ async function onAdvanceLayout() {
         notify(result ? formatConfirmAllReviewMessage(result, localProblems) : (store.layoutEntryBlocker || '部分空间未通过复核，请修正后重试'))
         return
       }
-    } catch (cause) {
-      notify(cause instanceof Error ? cause.message : '自动复核失败，请稍后重试')
-      return
-    } finally {
-      advancingLayout.value = false
     }
+    advance()
+  } catch (cause) {
+    notify(cause instanceof Error ? cause.message : '自动复核失败，请稍后重试')
+  } finally {
+    advancingLayout.value = false
   }
-  advance()
 }
 /** 页脚按钮的交互阻塞（校准/描边中）。 */
 const interactionBlocker = computed(() => {
