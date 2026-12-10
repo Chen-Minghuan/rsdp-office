@@ -279,6 +279,7 @@ function channelStyle(entry: { channel: LayoutChannel; rect: LayoutBlocker }) {
     if (vertical) { if (d.edge === 'max') w += dx; else { x += dx; w -= dx } }
     else { if (d.edge === 'max') h += dx; else { y += dx; h -= dx } }
   }
+  const measureHit = measurementHighlighted('channel', entry.channel.id)
   return {
     left: x + 'px',
     top: y + 'px',
@@ -287,7 +288,7 @@ function channelStyle(entry: { channel: LayoutChannel; rect: LayoutBlocker }) {
     background: selected
       ? 'repeating-linear-gradient(45deg, rgba(48,111,203,0.22) 0 12px, rgba(48,111,203,0.06) 12px 24px)'
       : 'repeating-linear-gradient(45deg, rgba(48,111,203,0.10) 0 12px, rgba(48,111,203,0.02) 12px 24px)',
-    border: `${(selected ? 2.5 : 1.5) / store.zoom}px ${selected ? 'solid' : 'dashed'} var(--color-accent)`,
+    border: measureHit ? `${3 / store.zoom}px solid #16a34a` : `${(selected ? 2.5 : 1.5) / store.zoom}px ${selected ? 'solid' : 'dashed'} var(--color-accent)`,
   }
 }
 /** 条带光标：设了端点留断的有限通道两轴都可拖（位置 + 走向平移）用 move；贯通通道走向无可动空间，保持垂直走向的 resize 光标。 */
@@ -669,21 +670,24 @@ function pinMeasureLink(kind: MeasureKind, id: string, e: PointerEvent) {
   linkPending.value = null
   measuredPair.value = [{ id: 'current-measurement', fromKind: pending.kind, fromId: pending.id, toKind: kind, toId: id }]
 }
-/** 测距点墙吸附：点击点落在最近墙边阈值内则登记该墙边为端点，超出阈值不动作（与点空白一致）。 */
-function tryPinMeasureWall(zoneId: string, p: { x: number; y: number }, e: PointerEvent) {
+/** 测距墙边吸附：点击点距最近墙边 ≤16 屏幕像素则登记该墙边为端点，返回是否命中。通道/布置区让位给墙，家具/设施/建筑标注仍优先。 */
+function pinMeasureWallNear(e: PointerEvent): boolean {
   const zone = designZone.value
-  if (!zone || zone.id !== zoneId) return
+  if (!zone) return false
   const ring = zoneRing(zone)
-  if (ring.length < 2) return
-  const canvasPoint: [number, number] = [p.x, p.y * yFactor.value]
+  if (ring.length < 2) return false
+  const p = point(e)
+  // point(e) 与 zone.polygon 同属画布渲染坐标系，直接比较，不做 y 轴翻转。
+  const canvasPoint: [number, number] = [p.x, p.y]
   let edgeIndex = -1
   let best = Infinity
   for (let index = 0; index < ring.length; index++) {
     const distance = pointToSegmentDistanceMm(canvasPoint, ring[index]!, ring[(index + 1) % ring.length]!)
     if (distance < best) { best = distance; edgeIndex = index }
   }
-  const toleranceMm = 16 / store.zoom
-  if (edgeIndex >= 0 && best <= toleranceMm) pinMeasureLink('wall', wallEdgeId(zoneId, edgeIndex), e)
+  if (edgeIndex < 0 || best > 16 / store.zoom) return false
+  pinMeasureLink('wall', wallEdgeId(zone.id, edgeIndex), e)
+  return true
 }
 
 /** 测距高亮的墙边（待定端点 + 已测端点），贴合墙线画绿色描边。 */
@@ -885,7 +889,7 @@ function onWheel(e: WheelEvent) {
 
 function onChannelPointerDown(channel: LayoutChannel, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
-  if (measureLinkActive.value) { pinMeasureLink('channel', channel.id, e); return }
+  if (measureLinkActive.value) { if (pinMeasureWallNear(e)) return; pinMeasureLink('channel', channel.id, e); return }
   // Shift+左键 = 加选/取消通道，用于多对象两两测距；不进入拖动。
   if (e.shiftKey) {
     const togglingOff = selectedChannelIds.value.includes(channel.id)
@@ -1083,7 +1087,7 @@ function finishSketch() {
 /** 布置区选中 + 拖动（body 移动）；与家具/通道/建筑标注选中互斥。 */
 function onRegionPointerDown(region: LayoutRegion, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
-  if (measureLinkActive.value) { pinMeasureLink('region', region.regionId, e); return }
+  if (measureLinkActive.value) { if (pinMeasureWallNear(e)) return; pinMeasureLink('region', region.regionId, e); return }
   // Shift+左键 = 加选/取消布置区，用于多对象两两测距；不进入拖动。
   if (e.shiftKey) {
     const togglingOff = selectedRegionIds.value.includes(region.regionId)
@@ -1505,7 +1509,7 @@ function onPointerDown(e: PointerEvent) {
       const o = store.objects.find((x) => x.id === id)!
       if (measureLinkActive.value) {
         if (o.kind === 'furniture') pinMeasureLink('furniture', id, e)
-        else if (o.kind === 'zone') tryPinMeasureWall(id, p, e)
+        else if (o.kind === 'zone') pinMeasureWallNear(e)
         return
       }
       if (o.kind === 'furniture' && mode.value === 'design') {
@@ -2589,7 +2593,7 @@ function furnitureProduct(o: FurnitureObject) {
             :key="entry.key"
             :data-channel-id="entry.channel.id"
             class="pointer-events-auto absolute select-none"
-            :class="[channelCursor(entry.channel), measurementHighlighted('channel', entry.channel.id) ? 'ring-[3px] ring-green-600' : '']"
+            :class="channelCursor(entry.channel)"
             :title="`通道 ${entry.channel.widthMm} mm${entry.channel.clearanceMm ? ` + 两侧净距 ${entry.channel.clearanceMm} mm` : ''}${entry.channel.fromSecondRow && entry.channel.orientation === 'vertical' ? ' · 仅从二排起' : ''} · 拖动调整位置${Number.isFinite(entry.channel.startMm) || Number.isFinite(entry.channel.endMm) ? '（含沿走向平移）' : ''}，选中后拖两侧手柄改宽度、拖两端手柄改起止 · Ctrl/Cmd+左键复制并放置`"
             :style="channelStyle(entry)"
             @pointerdown.stop="onChannelPointerDown(entry.channel, $event)"

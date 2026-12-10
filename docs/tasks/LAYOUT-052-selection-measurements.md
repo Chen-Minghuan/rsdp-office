@@ -18,3 +18,13 @@
 实现位于 `frontend/app/components/OfficeCanvas/CanvasBoard.vue`、`MeasureLinks.vue` 和 `frontend/app/utils/objectMeasurements.ts`。`frontend/scripts/test-object-measurements.mjs` 覆盖几何距离、临时两对象读数与端点缺失。旧空间数据可能含有 `measureLinks` 字段，类型保留以便读取旧记录，但界面不显示旧常驻连线。
 
 待验收：真实画布逐类点击与绿色描边视觉效果。
+
+## 2026-12-10 墙吸附坐标修复、通道高亮与覆盖优先
+
+实测发现两个问题并修复：
+
+1. **墙吸附无效**：`pinMeasureWallNear` 此前对指针坐标做了 `y * yFactor` 翻转，但 `point(e)`（canvasPointerWorld）与 `zone.polygon` 同属画布渲染坐标系，翻转后点击点与墙边永远相距数千毫米、超出 16px 容差，真实画布点墙无反应。去掉翻转后指针直接与多边形边比较。
+2. **通道不变绿**：通道高亮此前用 Tailwind `ring-[3px] ring-green-600` 类组合，实际计算样式 box-shadow 为 none（类未生效）。改为 `channelStyle` 内联 `3px solid #16a34a` 边框，与选中态一致可靠。
+3. **被覆盖的墙不可测**：通道/布置区等大面积元素贴墙时完全遮挡墙边点击。新增优先级规则——测距模式下点击距墙边 16 屏幕像素内时，通道/布置区让位给墙边吸附；家具、设施、建筑标注（窗/门洞）等精确对象仍优先于墙。
+
+验证：`e2e:measure-anything` 扩展为五组场景（踢脚线↔家具、家具↔墙、踢脚线↔墙、家具↔通道含绿色边框断言、贴墙通道覆盖点击测墙），纯函数测试、`pnpm build`、`pnpm e2e:workflows`、`MOCK_API=1 pnpm e2e:smoke`、`git diff --check` 通过；调试过程用浏览器控制台日志定位坐标翻转问题（`WALLSNAP-DIST 3600 [5,-3600]`）。真实多空间画布人工验收待执行。

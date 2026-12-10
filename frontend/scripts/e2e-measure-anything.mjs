@@ -192,9 +192,48 @@ try {
   assert.ok((await measureText()).includes('踢脚线–墙'), '踢脚线↔墙应出读数')
   assert.ok((await measureMm()) >= 0)
   await page.screenshot({ path: outDir + '/skirting-wall.png' })
+  await clickFurniture('MEASURE-DESK') // 任意点击清除并退出
+  assert.equal(await measureLinks.count(), 0)
+
+  // 准备 3：注入一条贴左墙的纵向通道（offsetMm = 0 即贴墙）
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = store.objects.find(item => item.id === 'ROOM-001')
+    zone.layoutPreferences = { ...(zone.layoutPreferences || {}), channels: [{ id: 'MEASURE-CH', orientation: 'vertical', offsetMm: 0, widthMm: 900 }] }
+  })
+  const channelDiv = page.locator('[data-channel-id="MEASURE-CH"]')
+  await channelDiv.waitFor()
+
+  /** 点击通道条带：fx=0.5 中部，fx=0.005 贴墙边缘（距墙约 4.5mm，在吸附容差内）。 */
+  async function clickChannel(id, fx) {
+    const box = await page.locator('[data-channel-id="' + id + '"]').boundingBox()
+    assert.ok(box, '通道条带应渲染')
+    await page.mouse.click(box.x + box.width * fx, box.y + box.height / 2)
+  }
+
+  // 4. 家具 ↔ 通道：点条带中部测通道，通道应变绿
+  await measureButton.click()
+  await clickFurniture('MEASURE-DESK')
+  await clickChannel('MEASURE-CH', 0.5)
+  await measureLinks.waitFor()
+  assert.ok((await measureText()).includes('家具–通道'), '家具↔通道应出读数')
+  const channelBorder = await channelDiv.evaluate(el => getComputedStyle(el).borderColor + '|' + getComputedStyle(el).borderStyle)
+  assert.equal(channelBorder, 'rgb(22, 163, 74)|solid', '被测通道应显示绿色实线边框')
+  await page.screenshot({ path: outDir + '/furniture-channel.png' })
+  await clickFurniture('MEASURE-DESK')
+  assert.equal(await measureLinks.count(), 0)
+
+  // 5. 家具 ↔ 被通道覆盖的墙：点贴墙边缘（吸附容差内）应测到墙而不是通道
+  await measureButton.click()
+  await clickFurniture('MEASURE-DESK')
+  await clickChannel('MEASURE-CH', 0.005)
+  await measureLinks.waitFor()
+  assert.ok((await measureText()).includes('家具–墙'), '点击贴墙边缘应测到墙而非通道')
+  assert.ok((await measureMm()) > 0, '家具到被覆盖墙应有净距读数')
+  await page.screenshot({ path: outDir + '/channel-covered-wall.png' })
 
   assert.deepEqual(errors, [], '页面不应有运行时错误')
-  console.log('measure-anything e2e passed: skirting endpoint, wall edge snap, wall highlight')
+  console.log('measure-anything e2e passed: skirting endpoint, wall edge snap, wall highlight, channel highlight, channel-covered wall')
 } finally {
   await browser?.close()
   app.kill()
