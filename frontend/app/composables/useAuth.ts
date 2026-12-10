@@ -31,24 +31,53 @@ export class LoginError extends Error {
   }
 }
 
+const AUTH_SESSION_STORAGE_KEY = 'rsdp-auth-session-changed'
 let authSessionChannel: BroadcastChannel | null | undefined
 
 function useAuthSessionChannel() {
   if (!import.meta.client || authSessionChannel !== undefined) return authSessionChannel
-  if (!('BroadcastChannel' in window)) {
-    authSessionChannel = null
-    return null
-  }
+  authSessionChannel = null
   const route = useRouter().currentRoute
-  const channel = new BroadcastChannel('rsdp-auth-session')
-  channel.addEventListener('message', event => {
-    if (event.data?.type !== 'session-changed' || route.value.name === 'login') return
-    // Cookie 由所有标签页共享。旧标签页必须重新鉴权，否则后续 200 响应
+  const reloadForSessionChange = () => {
+    if (route.value.name === 'login') return
+    // Cookie 由所有标签页共享。旧页面必须重新鉴权，否则后续 200 响应
     // 会以新账号身份返回，却仍被旧页面当成原账号的数据和写操作。
     window.location.reload()
+  }
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) reloadForSessionChange()
   })
-  authSessionChannel = channel
-  return channel
+  if (typeof window.BroadcastChannel === 'function') {
+    try {
+      const channel = new BroadcastChannel('rsdp-auth-session')
+      channel.addEventListener('message', event => {
+        if (event.data?.type === 'session-changed') reloadForSessionChange()
+      })
+      authSessionChannel = channel
+    } catch {
+      // 受限 WebView 可能暴露 API 但拒绝创建实例，继续使用 storage 降级。
+    }
+  }
+  if (!authSessionChannel) {
+    window.addEventListener('storage', event => {
+      if (event.key === AUTH_SESSION_STORAGE_KEY && event.newValue) reloadForSessionChange()
+    })
+  }
+  return authSessionChannel
+}
+
+function publishAuthSessionChange(channel: BroadcastChannel | null | undefined) {
+  if (!import.meta.client) return
+  if (channel) {
+    channel.postMessage({ type: 'session-changed' })
+    return
+  }
+  try {
+    // 只写无身份信息的事件标记；其他标签页收到后自行重新调用 /auth/me。
+    localStorage.setItem(AUTH_SESSION_STORAGE_KEY, `${Date.now()}:${Math.random()}`)
+  } catch {
+    // 禁用 storage 时保留当前标签页登录/退出能力。
+  }
 }
 
 export function useAuth() {
@@ -72,7 +101,7 @@ export function useAuth() {
       })
       if (response.code !== 200) throw new Error(response.message || '登录失败')
       updateSession(response.data, true)
-      sessionChannel?.postMessage({ type: 'session-changed' })
+      publishAuthSessionChange(sessionChannel)
       return response.data
     } catch (cause: any) {
       if (cause instanceof LoginError) throw cause
@@ -82,12 +111,15 @@ export function useAuth() {
 
   async function me(): Promise<AuthUser | null> {
     try {
-      const response = await $fetch<ApiResponse<AuthUser>>(`${API_BASE}/api/auth/me`, { credentials: 'include' })
-      updateSession(response.code === 200 ? response.data : null)
+      const response = await $fetch<ApiResponse<AuthUser>>(`${API_BASE}/api/auth/me`, { credentials: 'include', retry: 0 })
+      if (response.code === 200 && response.data) updateSession(response.data)
+      else if (response.code === 401) updateSession(null)
+      // 网络故障、5xx 或临时异常响应不等于用户退出，保留已有会话供重试。
       return user.value
-    } catch {
-      updateSession(null)
-      return null
+    } catch (cause: any) {
+      const denied = [cause?.statusCode, cause?.status, cause?.data?.code].some(code => code === 401)
+      if (denied) updateSession(null)
+      return user.value
     }
   }
 
@@ -96,7 +128,7 @@ export function useAuth() {
       await $fetch(`${API_BASE}/api/auth/logout`, { method: 'POST', credentials: 'include' })
     } finally {
       updateSession(null, true)
-      sessionChannel?.postMessage({ type: 'session-changed' })
+      publishAuthSessionChange(sessionChannel)
     }
   }
 

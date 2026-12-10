@@ -425,7 +425,10 @@ try {
   await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/products/browse'
       && new URL(response.url()).searchParams.get('search') === 'WG-1938'),
-    fallbackSearch.press('Enter'),
+    (async () => {
+      await fallbackSearch.press('Enter')
+      await fallbackSearch.press('Enter')
+    })(),
   ])
   await page.waitForTimeout(250)
   assert.equal(await fallbackSearch.inputValue(), 'WG-1938', '分类 facets 刷新后仍保留用户搜索词')

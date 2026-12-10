@@ -111,3 +111,21 @@
 合并 `upstream/main@20d42212`，解决 `docs/status.md`、`useCatalogSelection.ts`、商品库页面和选品回归四处冲突。保留 main 的两库桌型搜索、规格推荐、浏览/推荐详情返回与空候选行为，同时保留本 PR 的缓存恢复、账号隔离和单次选品搜索请求。选品缓存指纹增加 `catalogMode`，避免同一组家具在推荐与普通浏览之间恢复错快照；URL 已进入推荐模式时普通列表 watcher 不再抢先请求，账号切换也会作废旧推荐请求。
 
 验证：`pnpm build` 通过；使用本机 Edge 执行 `e2e:catalog-selection`、`e2e:catalog-floor-race`、`e2e:product-filters`、`e2e:auth-session`、`e2e:workflows` 均通过，全部拦截 API。选品脚本补充推荐异步结果等待，避免在加载提示出现时提前断言候选数量。本轮未重复运行 main 的 Java 全量测试，未执行真实后端联调。
+
+## 2026-12-10 PR #75 身份复核失败缓存清理
+
+商品详情返回列表时，页面先恢复缓存再静默回源。旧实现遇到列表 401、`/api/auth/me` 又暂时返回 503 时，会话复核保留当前账号，但商品页的 silent 异常分支直接返回，导致旧商品与缓存继续显示且没有错误态。现在当前请求收到 401 会删除对应缓存，清空商品、统计和录入权限，并提示“登录状态暂时无法确认，请刷新重试或重新登录”。`isCurrent()` 仍先核对请求序号、账号上下文和查询指纹，旧账号或旧查询的迟到 401 不会清理新页面。
+
+`e2e:auth-session` 补齐 `/api/v1/office/homepage` 的完整快照和商品详情响应，新增“列表缓存 → 商品详情 → 返回 → 回源 401 → 身份复核 503”场景，断言旧商品消失、错误提示可见且不误跳登录页；原 401 回跳、跨标签页换账号和退出场景保留。
+
+验证：普通入口及 `NUXT_APP_BASE_URL=/office/` 生产构建通过；`e2e:auth-session` 在 `http://localhost:3021` 和 `http://localhost:3022/office` 均通过；`e2e:product-filters`（含旧会话迟到 401 不影响账号 B）及 `e2e:workflows` 通过。浏览器使用本机 Edge，全部拦截 API；真实后端会话联调未执行。
+
+## 2026-12-10 PR #75 会话恢复、收藏隔离与筛选竞态收尾
+
+账号切换现在同时作废旧账号的个人/项目收藏 ID 请求和状态版本，清空收藏集合、侧栏条目及取消收藏上下文。新账号的收藏响应尚未返回时不保留旧标记，旧账号迟到响应不能写回新页面；取消收藏请求同样核对会话代次。会话脚本增加 A/B 同页切换、A 的迟到响应和 B 的 pending 响应场景。
+
+高级筛选统一由 `changeFilters()` 同步页码、选品 URL 和候选条件，等待 watcher 刷新后返回真实列表请求 Promise，非第一页不再提前结束“应用中…”。同步保护改为可嵌套计数，应用和重置操作核对会话及操作代次；选品关键词在 URL 同步期间忽略重复提交，避免重复列表请求。回归覆盖第二页应用筛选时响应延迟、忙碌状态持续和第一页仅请求一次，以及连续两次 Enter 仅发出一次选品搜索。
+
+`/api/auth/me` 仅在明确 401 时清除会话，网络错误、5xx 和临时异常响应保留已有用户。跨标签页会话通知在 BroadcastChannel 缺失或构造失败时降级为不含身份信息的 localStorage 标记和 storage 事件；监听 persisted `pageshow`，从 bfcache 恢复时整页重新加载以重新鉴权。普通导航鉴权 503、跨标签页换号/退出和 `/office` 下重新登录不重复 base 的既有场景均保留。
+
+验证：普通生产构建通过，使用本机 Edge 和 mock API 执行 `e2e:auth-session`、禁用 BroadcastChannel 的同脚本、`e2e:product-filters`、`e2e:catalog-selection`、`e2e:catalog-floor-race`、`e2e:workflows` 均通过。`NUXT_APP_BASE_URL=/office/` 构建后，完整会话脚本在正常通道及 storage 降级下也均通过；最后已恢复普通生产构建。pageshow 用 `PageTransitionEvent` 合成事件验证，未冒称真实 bfcache 导航验收；真实后端会话和真实双标签业务联调未执行，本轮未修改后端，因此未重跑 Java 全量测试。

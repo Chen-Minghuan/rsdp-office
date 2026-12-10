@@ -8,7 +8,7 @@ import { localCatalogProduct } from '~/utils/localCatalogProduct'
 
 const api = useOfficeApi()
 const workspace = useWorkspaceStore()
-const { storageScope } = useAuth()
+const { storageScope, sessionGeneration } = useAuth()
 const serverProducts = ref<CatalogBrowseRow[]>([])
 const resultTotal = ref(0)
 const catalogTotal = ref(0)
@@ -18,7 +18,7 @@ const appliedFilters = ref<CatalogProductFilters>(emptyProductFilters())
 const advancedOpen = ref(false)
 const advancedSaving = ref(false)
 const advancedError = ref('')
-let pendingFilters: CatalogProductFilters | null = null
+let advancedApplyRequest = 0
 const localCategoryLabels = shallowRef(new Map<string, string>())
 const localTotal = ref(0)
 const canManageLocal = ref(false)
@@ -92,8 +92,8 @@ interface CatalogListCache {
 const listCache = useState<Record<string, CatalogListCache | null>>('office-catalog-list-cache', () => ({}))
 const selectionCache = useState<Record<string, CatalogListCache | null>>('office-catalog-selection-cache', () => ({}))
 let restoringCatalog = false
-let resettingCatalogFilters = false
-let syncingSelectionSearch = false
+let resettingCatalogFilters = 0
+let syncingSelectionSearch = 0
 
 function activeCache() {
   return selectionActive.value ? selectionCache.value : listCache.value
@@ -298,7 +298,6 @@ watch([selectionSlotKey, selectionActive, selectionReady, localOnly, catalogMode
 function handleSelectionSlot(slot: CatalogSelectionSlot) {
   color.value = ''
   clearSmartSearch()
-  pendingFilters = null
   appliedFilters.value = emptyProductFilters()
   void selectSelectionSlot(slot)
 }
@@ -395,6 +394,7 @@ function submitDescription() {
 }
 
 async function submitKeyword() {
+  if (selectionActive.value && syncingSelectionSearch > 0) return
   const wasRecommendation = selectionRecommendationMode.value
   exitRecommendationMode()
   resetSuggestions()
@@ -402,7 +402,9 @@ async function submitKeyword() {
   const refresh = wasRecommendation || (submittedSearch.value === value && currentPage.value === 1)
   if (selectionActive.value) {
     // URL 是选品搜索的单一事实来源；同步期间暂停 watcher，完成后只请求一次。
-    syncingSelectionSearch = true
+    const generation = sessionGeneration.value
+    const cacheKey = activeCacheKey()
+    syncingSelectionSearch++
     try {
       submittedSearch.value = value
       currentPage.value = 1
@@ -410,8 +412,9 @@ async function submitKeyword() {
       await setBrowseFilters(category.value, value)
       await nextTick()
     } finally {
-      syncingSelectionSearch = false
+      syncingSelectionSearch--
     }
+    if (generation !== sessionGeneration.value || cacheKey !== activeCacheKey()) return
     void loadProducts()
     void loadFacets()
     return
@@ -538,7 +541,7 @@ watch([effectiveKeyword, searchId, category, color, pageSize], () => {
 watch([activeCacheKey, currentSelectionQuery, effectiveKeyword, searchId, category, color, pageSize, currentPage, catalogStatusReady, localOnly], () => {
   // 推荐视图不加载普通列表；筛选重置和选品 URL 同步期间也不重复请求。
   const recommendationView = selectionActive.value && catalogMode.value === 'recommendation'
-  if (resettingCatalogFilters || syncingSelectionSearch || selectionRecommendationMode.value || recommendationView) return
+  if (resettingCatalogFilters > 0 || syncingSelectionSearch > 0 || selectionRecommendationMode.value || recommendationView) return
   void loadProducts()
   void loadFacets()
 })
@@ -549,7 +552,6 @@ watch(localOnly, () => {
   if (localOnly.value) {
     descriptionMode.value = false
     clearSmartSearch()
-    pendingFilters = null
     appliedFilters.value = emptyProductFilters()
   }
   invalidateFacets({ preserveCategory: !catalogStatusReady.value && category.value.startsWith('local:') })
@@ -562,6 +564,30 @@ watch(storageScope, scope => {
   facetRequest++
   statusRequest++
   refreshStatusRequest++
+  favoriteIdsRequest++
+  projectFavoriteIdsRequest++
+  favoriteStateVersion++
+  projectFavoriteStateVersion++
+  advancedApplyRequest++
+  advancedOpen.value = false
+  advancedSaving.value = false
+  advancedError.value = ''
+  favoriteProductIds.value = new Set()
+  projectFavoriteProductIds.value = new Set()
+  favoriteStatusError.value = null
+  projectFavoriteStatusError.value = null
+  favoriteLoading.value = false
+  projectFavoriteLoading.value = false
+  collectionItems.value = []
+  loadingCollectionItems.value = false
+  failedCollectionItems.value = false
+  removingFavorite.value = false
+  removingFavoriteProduct.value = null
+  removeFavoriteError.value = ''
+  removeFavoriteDialog.value?.close()
+  actionError.value = null
+  actionMessage.value = null
+  savingCatalogStatus.value = false
   serverProducts.value = []
   resultTotal.value = 0
   catalogTotal.value = 0
@@ -579,7 +605,6 @@ watch(storageScope, scope => {
   category.value = ''
   color.value = ''
   appliedFilters.value = emptyProductFilters()
-  pendingFilters = null
   currentPage.value = 1
   pageInput.value = 1
   clearSmartSearch()
@@ -593,11 +618,12 @@ watch(storageScope, scope => {
 onBeforeUnmount(() => { listRequest++; facetRequest++; statusRequest++; refreshStatusRequest++; smartRequest++; selectionRequest++ })
 
 /** silent：恢复缓存后的后台回源，保留当前画面，不进入加载态，失败也不覆盖缓存。 */
-async function loadProducts(options: { silent?: boolean } = {}) {
+async function loadProducts(options: { silent?: boolean, candidateFilters?: CatalogProductFilters } = {}) {
   if (restoringCatalog || !catalogStatusReady.value || selectionRecommendationMode.value) return
   const silent = options.silent === true
   if (silent && isLoading.value) return
   const request = ++listRequest
+  const generation = sessionGeneration.value
   const cache = activeCache()
   const cacheKey = activeCacheKey()
   // 用户提交新查询后立即作废旧快照。若响应未返回就离开，
@@ -605,18 +631,17 @@ async function loadProducts(options: { silent?: boolean } = {}) {
   if (!silent) delete cache[cacheKey]
   const selectionQuery = currentSelectionQuery()
   const local = localOnly.value
-  const filters = pendingFilters ?? appliedFilters.value
+  const filters = options.candidateFilters ?? appliedFilters.value
   const query = {
     page: currentPage.value, size: pageSize.value, search: effectiveKeyword.value, searchId: searchId.value,
     category: category.value, color: color.value, filters,
   }
-  const isCurrent = () => request === listRequest
+  const isCurrent = () => request === listRequest && generation === sessionGeneration.value
     && cacheKey === activeCacheKey() && selectionQuery === currentSelectionQuery() && local === localOnly.value
     && query.page === currentPage.value && query.size === pageSize.value
     && query.search === effectiveKeyword.value && query.searchId === searchId.value
     && query.category === category.value && query.color === color.value
-  const isCandidate = pendingFilters !== null
-  pendingFilters = null
+  const isCandidate = options.candidateFilters !== undefined
   if (!silent) {
     isLoading.value = true
     if (!isCandidate) listError.value = null
@@ -642,9 +667,22 @@ async function loadProducts(options: { silent?: boolean } = {}) {
     saveCatalogCache(cache, cacheKey, selectionQuery)
   } catch (error) {
     if (!isCurrent()) return
-    const failure = error as { statusCode?: number, code?: number, data?: { code?: number, message?: string } } | null
-    const code = failure?.data?.code ?? failure?.code ?? failure?.statusCode
+    const failure = error as { statusCode?: number, status?: number, code?: number, data?: { code?: number, message?: string } } | null
+    const code = failure?.data?.code ?? failure?.code ?? failure?.statusCode ?? failure?.status
     const message = failure?.data?.message || (error instanceof Error ? error.message : '商品列表请求失败')
+    if (code === 401) {
+      // 身份复核可能暂时失败（如 /auth/me 503），此时不能继续展示旧快照。
+      // isCurrent 已在上方排除旧账号、旧查询的迟到响应。
+      delete cache[cacheKey]
+      serverProducts.value = []
+      resultTotal.value = 0
+      catalogTotal.value = 0
+      localTotal.value = 0
+      canManageLocal.value = false
+      sharedUnavailable.value = false
+      listError.value = '登录状态暂时无法确认，请刷新重试或重新登录。'
+      return
+    }
     if (query.searchId && (code === 410 || /(?:搜款|搜索)(?:会话|查询)?(?:已)?(?:失效|过期)/.test(message))) {
       delete cache[cacheKey]
       serverProducts.value = []
@@ -660,15 +698,21 @@ async function loadProducts(options: { silent?: boolean } = {}) {
   }
 }
 
-function changeFilters(next: CatalogProductFilters) {
-  submitBrowseFilters()
-  pendingFilters = next
+async function changeFilters(next: CatalogProductFilters) {
+  exitRecommendationMode()
+  const generation = sessionGeneration.value
+  const cacheKey = activeCacheKey()
   pageInput.value = 1
-  if (currentPage.value !== 1) {
-    currentPage.value = 1
-    return Promise.resolve()
+  resettingCatalogFilters++
+  try {
+    if (currentPage.value !== 1) currentPage.value = 1
+    if (selectionActive.value) await setBrowseFilters(category.value, submittedSearch.value)
+    await nextTick()
+  } finally {
+    resettingCatalogFilters--
   }
-  return loadProducts()
+  if (generation !== sessionGeneration.value || cacheKey !== activeCacheKey()) return
+  return loadProducts({ candidateFilters: next })
 }
 
 function removeFilterChip(chip: { key: string, code: string }) {
@@ -680,12 +724,13 @@ function removeFilterChip(chip: { key: string, code: string }) {
 }
 
 async function applyAdvancedFilters(candidate: CatalogProductFilters) {
+  const request = ++advancedApplyRequest
   advancedSaving.value = true
   advancedError.value = ''
   try {
     await changeFilters(candidate)
   } finally {
-    advancedSaving.value = false
+    if (request === advancedApplyRequest) advancedSaving.value = false
   }
 }
 
@@ -848,7 +893,10 @@ async function toggleWorkspaceSharedCatalog() {
 
 async function resetFilters() {
   exitRecommendationMode()
-  resettingCatalogFilters = true
+  const generation = sessionGeneration.value
+  const cache = activeCache()
+  const cacheKey = activeCacheKey()
+  resettingCatalogFilters++
   listRequest++
   try {
     clearSmartSearch()
@@ -859,15 +907,15 @@ async function resetFilters() {
     color.value = ''
     currentPage.value = 1
     pageInput.value = 1
-    pendingFilters = emptyProductFilters()
     if (selectionActive.value) await setBrowseFilters('', '')
     await nextTick()
   } finally {
-    resettingCatalogFilters = false
+    resettingCatalogFilters--
   }
+  if (generation !== sessionGeneration.value || cacheKey !== activeCacheKey()) return
   // 清空条件立即让旧缓存失效，响应前离开也不能恢复旧关键词。
-  delete activeCache()[activeCacheKey()]
-  await loadProducts()
+  delete cache[cacheKey]
+  await loadProducts({ candidateFilters: emptyProductFilters() })
   void loadFacets()
 }
 
@@ -989,17 +1037,19 @@ function adjustFavoriteFolders() {
 async function confirmRemoveFavorite() {
   const product = removingFavoriteProduct.value
   if (!product || removingFavorite.value) return
+  const generation = sessionGeneration.value
   removingFavorite.value = true
   removeFavoriteError.value = null
   try {
     await api.saveProductFavoriteFolders(product.rspuId, [])
+    if (generation !== sessionGeneration.value) return
     removeFavoriteDialog.value?.close()
     removingFavoriteProduct.value = null
     favoriteSaved({ rspuId: product.rspuId, folderIds: [] })
   } catch (error) {
-    removeFavoriteError.value = error instanceof Error ? error.message : '取消收藏失败'
+    if (generation === sessionGeneration.value) removeFavoriteError.value = error instanceof Error ? error.message : '取消收藏失败'
   } finally {
-    removingFavorite.value = false
+    if (generation === sessionGeneration.value) removingFavorite.value = false
   }
 }
 

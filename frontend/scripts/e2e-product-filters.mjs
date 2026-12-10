@@ -434,8 +434,13 @@ try {
   await page.getByRole('button', { name: '下一页' }).click()
   await page.waitForFunction(() => document.body.innerText.includes('正在显示 21–40'))
   await openDialog()
+  const pageTwoFilterRequests = pageRequests.length
+  delayListOnceMs = 1500
   await pickGroup('产品等级', 'B级')
+  await page.getByText('应用中…', { exact: true }).waitFor()
   await page.waitForFunction(() => document.body.innerText.includes('正在显示 1–20'))
+  await page.getByText('应用中…', { exact: true }).waitFor({ state: 'hidden' })
+  assert.equal(pageRequests.length, pageTwoFilterRequests + 1, '第二页应用高级筛选只能请求一次第一页')
   assert.equal(pageRequests.at(-1).page, 1)
   await closeDialog()
 
