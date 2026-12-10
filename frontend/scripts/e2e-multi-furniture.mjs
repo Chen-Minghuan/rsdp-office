@@ -353,8 +353,10 @@ try {
     assert.equal(afterCopy.length, beforeCopy.length + 1)
     assert.ok(copy && copy.id !== 'DIALOG-A')
     assert.equal(copy.label, originalBeforeCopy.label, '复制家具保留原名称')
-    assert.equal(copy.x, originalBeforeCopy.x + 200)
-    assert.equal(copy.y, originalBeforeCopy.y + 200)
+    const footprintSize = originalBeforeCopy.w * (Math.abs(Math.cos(originalBeforeCopy.rotation * Math.PI / 180)) + Math.abs(Math.sin(originalBeforeCopy.rotation * Math.PI / 180)))
+    const duplicateStep = footprintSize + 200
+    assert.ok(Math.abs(copy.x - (originalBeforeCopy.x + duplicateStep)) < 0.001, '默认位与原模块重叠时改落右上方')
+    assert.ok(Math.abs(copy.y - (originalBeforeCopy.y - duplicateStep)) < 0.001)
     assert.equal(copy.productId, '', '副本保留为待选品')
     assert.equal(copy.productSelection, undefined, '模块副本不继承商品选品')
     const originalAfterCopy = afterCopy.find(f => f.id === 'DIALOG-A')
@@ -384,6 +386,38 @@ try {
     assert.ok(noProductPanelBox && Math.abs(noProductPanelBox.height - batchPanelBox.height) < 1, '无商品操作列同样不撑高弹窗')
     await closeSizeDialog()
   }
+  const duplicateFallbacks = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const reset = (furniture, w = 6000, h = 4000) => {
+      store.objects = [
+        { id: 'ROOM', kind: 'zone', x: 0, y: 0, w, h, name: 'ROOM', reviewUnit: 'mm', polygon: [[0, 0], [w, 0], [w, h], [0, h]] },
+        ...furniture,
+      ]
+    }
+    const furniture = (id, x, y, w = 800, h = 500) => ({ id, kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'desk-straight', productId: '', label: id, x, y, w, h, rotation: 0, layoutConfirmed: true })
+    const run = (items, sourceId, room) => {
+      reset(items, room?.w, room?.h)
+      const result = store.duplicateFurniture(sourceId)
+      const copy = store.objects.find(item => item.kind === 'furniture' && !items.some(original => original.id === item.id))
+      return {
+        result: result === null || result.startsWith('已复制') ? '已复制' : result,
+        count: store.objects.filter(item => item.kind === 'furniture').length,
+        copy: copy ? { x: copy.x, y: copy.y } : null,
+      }
+    }
+    return {
+      small: run([furniture('SMALL', 1000, 1000, 100, 100)], 'SMALL'),
+      edge: run([furniture('EDGE', 3900, 1000, 2000, 800)], 'EDGE'),
+      overlap: run([furniture('SOURCE', 1000, 1000), furniture('BLOCKER', 1200, 1200)], 'SOURCE'),
+      blocked: run([furniture('ONLY', 100, 100)], 'ONLY', { w: 1000, h: 700 }),
+    }
+  })
+  assert.deepEqual(duplicateFallbacks, {
+    small: { result: '已复制', count: 2, copy: { x: 1200, y: 1200 } },
+    edge: { result: '已复制', count: 2, copy: { x: 3900, y: 2000 } },
+    overlap: { result: '已复制', count: 3, copy: { x: 2000, y: 1700 } },
+    blocked: { result: '附近没有可放置副本的空位，请先挪动原模块或腾出空间', count: 1, copy: null },
+  }, '复制应依次尝试其他方向，同时校验重叠；全部不可用时明确报错且不写入')
   assert.deepEqual(errors, [])
   console.log('家具多选 UI 通过：Shift/Ctrl 多选、框选、整组移动、旋转 90°/水平镜像（含拒绝与撤销）、任意角度旋转（预览、Enter/切换选中/点画布自动应用、零角度拒绝）、尺寸弹窗单件操作、输入即画布预览与固定高度、碰撞/越界拒绝、一次撤销、刷新、批量删除与其他空间隔离；API 模拟。')
 } finally {

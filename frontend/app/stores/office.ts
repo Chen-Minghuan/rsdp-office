@@ -240,6 +240,35 @@ function defaultState(): OfficeState {
   }
 }
 
+function planFurnitureCopies(zone: ZoneObject, items: FurnitureObject[], existing: FurnitureObject[]): FurnitureObject[] | string {
+  if (!items.length) return '所选家具无效'
+  const footprints = items.map(item => officeFurnitureFootprint(item))
+  const minX = Math.min(...footprints.map(item => item.x))
+  const minY = Math.min(...footprints.map(item => item.y))
+  const right = Math.max(...footprints.map(item => item.x + item.w)) - minX + 200
+  const down = Math.max(...footprints.map(item => item.y + item.h)) - minY + 200
+  const offsets: Array<[number, number]> = [
+    [200, 200], [right, down], [right, 0], [0, down], [right, -down],
+    [-right, down], [-right, 0], [0, -down], [-right, -down],
+    [right * 2, down], [right, down * 2], [-right * 2, down], [right, -down * 2],
+  ]
+  for (const [dx, dy] of offsets) {
+    const copies: FurnitureObject[] = []
+    for (const item of items) {
+      const candidate: FurnitureObject = {
+        ...item, id: uid('f'), x: item.x + dx, y: item.y + dy,
+        layoutGroupId: undefined, layoutClusterId: undefined,
+        mixedBundleId: undefined, layoutReference: undefined,
+        productId: '', productSelection: undefined, layoutConfirmed: false,
+      }
+      if (officeFurnitureMoveProblem(zone, [candidate], [...existing, ...copies])) break
+      copies.push(candidate)
+    }
+    if (copies.length === items.length) return copies
+  }
+  return '附近没有可放置副本的空位，请先挪动原模块或腾出空间'
+}
+
 function singleDrawing(files: ProjectFile[] = [], sourceName?: string): ProjectFile[] {
   const file = files.find(file => file.name === sourceName) || files[0]
   return file ? [file] : []
@@ -986,21 +1015,21 @@ export const useOfficeStore = defineStore('office', {
 
     duplicateFurniture(id: string): string | null {
       const item = this.objects.find((object): object is FurnitureObject => object.kind === 'furniture' && object.id === id)
-      if (!item) return '所选家具无效'
-      const zone = this.zones.find(zone => zone.id === item.zoneId)
+      return item ? this.duplicateFurnitureGroup([id], item.zoneId) : '所选家具无效'
+    },
+
+    duplicateFurnitureGroup(ids: string[], zoneId: string): string | null {
+      const zone = this.zones.find(zone => zone.id === zoneId)
       if (!zone) return '家具所属空间无效'
-      const current = this.furnitureForZone(zone.id)
-      const copy: FurnitureObject = {
-        ...item, id: uid('f'), x: item.x + 200, y: item.y + 200,
-        layoutGroupId: undefined, layoutClusterId: undefined,
-        mixedBundleId: undefined, layoutReference: undefined,
-        productId: '', productSelection: undefined, layoutConfirmed: false,
-      }
-      const problem = officeFurnitureMoveProblem(zone, [...current, copy], current)
-      if (problem) return problem
-      this.lastManualFurnitureEdit = { zoneId: zone.id, at: Date.now() }
+      const selected = new Set(ids)
+      const items = this.furnitureForZone(zoneId).filter(item => selected.has(item.id))
+      if (!items.length || items.length !== selected.size) return '所选家具无效'
+      const current = this.furnitureForZone(zoneId)
+      const copies = planFurnitureCopies(zone, items, current)
+      if (typeof copies === 'string') return copies
+      this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
-        this.objects.push(copy)
+        this.objects.push(...copies)
         current.forEach(entry => { entry.layoutConfirmed = false })
       })
       const warning = officeFurnitureMoveWarning(zone, current)
