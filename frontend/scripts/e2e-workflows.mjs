@@ -1218,7 +1218,7 @@ try {
   await heading('导入记录')
   currentUserId = 'MOCK-USER-B'
   await page.goBack()
-  await localList.getByText('当前工作区暂无本地商品', { exact: true }).waitFor()
+  await localList.getByText('当前商品库暂无本地商品', { exact: true }).waitFor()
   assert.equal(await localList.getByRole('link', { name: new RegExp(localProduct.name) }).count(), 0)
   assert.equal(await page.getByRole('button', { name: '新增商品', exact: true }).count(), 0)
   assert.equal(await localSearch.inputValue(), '')

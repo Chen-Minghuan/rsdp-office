@@ -25,6 +25,7 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   const floorId = 'OFFICE-PROJECT-001'
+  const selectionSearchRequests = []
   const variantId = 'WG-1938-V001'
   const product = {
     id: variantId, rspuId: 'WG-1938', variantId, name: 'WG-1938 四脚访客椅',
@@ -97,6 +98,7 @@ try {
       sharedCategories: showShared ? ['椅类', '职员桌', '家具 / 桌类 / 大班台', '家具 / 桌子'] : [], colors: ['胡桃木色'], sharedUnavailable: false, advanced: { groups: {} } })
     if (path === '/api/v1/products/browse') {
       const query = new URL(request.url()).searchParams
+      if (query.get('search') === 'WG-1938') selectionSearchRequests.push(request.url())
       const rows = showShared ? [{ local: null, shared: imported }]
         : !query.get('status') && !query.get('category')?.startsWith('shared:') ? [{ local, shared: null }] : []
       return respond({ rows, total: rows.length, catalogTotal: 1,
@@ -242,6 +244,7 @@ try {
   ])
   await page.waitForTimeout(250)
   assert.equal(await fallbackSearch.inputValue(), 'WG-1938', '分类 facets 刷新后仍保留用户搜索词')
+  assert.equal(selectionSearchRequests.length, 1, '选品搜索同步 URL 时只能请求一次商品列表')
 
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.waitForURL(url => new URL(url).searchParams.get('targetIds') === 'C1,C2')

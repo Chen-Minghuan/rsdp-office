@@ -232,7 +232,11 @@ async function load(next = page.value, { silent = false } = {}) {
   const scope = storageScope.value
   if (disposed || scope === 'anonymous') return
   const query = { search: submittedSearch.value, status: status.value }
-  if (!silent) loading.value = true
+  if (!silent) {
+    // 新搜索、状态或页码先作废旧快照；静默回源则保留到成功响应。
+    listCache.value = null
+    loading.value = true
+  }
   listError.value = ''
   selected.value = new Set()
   try {

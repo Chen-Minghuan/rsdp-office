@@ -83,6 +83,7 @@ interface CatalogListCache {
   canManageLocal: boolean
   sharedUnavailable: boolean
   catalogFacets: CatalogBrowseFacets | null
+  catalogFacetKey: string | null
   catalogStatus: { workspaceEnabled: boolean, dealer: boolean, effectiveVisible: boolean } | null
   catalogStatusReady: boolean
   smartSource: 'shared' | 'local'
@@ -92,6 +93,7 @@ const listCache = useState<Record<string, CatalogListCache | null>>('office-cata
 const selectionCache = useState<Record<string, CatalogListCache | null>>('office-catalog-selection-cache', () => ({}))
 let restoringCatalog = false
 let resettingCatalogFilters = false
+let syncingSelectionSearch = false
 
 function activeCache() {
   return selectionActive.value ? selectionCache.value : listCache.value
@@ -107,6 +109,10 @@ function currentSelectionQuery() {
 }
 
 function saveCatalogCache(cache: ReturnType<typeof activeCache>, key: string, selectionQuery: string) {
+  const facetKey = currentFacetKey()
+  const currentFacets = loadedFacetKey === facetKey ? catalogFacets.value : null
+  const cachedFacets = cache[key]?.catalogFacetKey === facetKey ? cache[key]?.catalogFacets : null
+  const facetsForKey = currentFacets ?? cachedFacets ?? null
   cache[key] = {
     ...cache[key],
     selectionQuery,
@@ -123,7 +129,8 @@ function saveCatalogCache(cache: ReturnType<typeof activeCache>, key: string, se
     localTotal: localTotal.value,
     canManageLocal: canManageLocal.value,
     sharedUnavailable: sharedUnavailable.value,
-    catalogFacets: catalogFacets.value ?? cache[key]?.catalogFacets ?? null,
+    catalogFacets: facetsForKey,
+    catalogFacetKey: facetsForKey ? facetKey : null,
     catalogStatus: catalogStatus.value ?? cache[key]?.catalogStatus ?? null,
     catalogStatusReady: catalogStatusReady.value,
     smartSource: smartSource.value,
@@ -150,7 +157,9 @@ function restoreCatalogCache() {
   localTotal.value = cached.localTotal
   canManageLocal.value = cached.canManageLocal
   sharedUnavailable.value = cached.sharedUnavailable
-  catalogFacets.value = cached.catalogFacets
+  const restoreFacets = cached.catalogFacetKey && cached.catalogFacetKey === currentFacetKey()
+  catalogFacets.value = restoreFacets ? cached.catalogFacets : null
+  loadedFacetKey = restoreFacets ? cached.catalogFacetKey : null
   catalogStatus.value = cached.catalogStatus
   catalogStatusReady.value = cached.catalogStatusReady
   smartSource.value = cached.smartSource ?? 'shared'
@@ -344,14 +353,29 @@ function submitDescription() {
   if (descriptionMode.value && description.value.trim()) void startSmartSearch(description.value.trim())
 }
 
-function submitKeyword() {
+async function submitKeyword() {
   resetSuggestions()
   const value = search.value.trim()
   const refresh = submittedSearch.value === value && currentPage.value === 1
+  if (selectionActive.value) {
+    // URL 是选品搜索的单一事实来源；同步期间暂停 watcher，完成后只请求一次。
+    syncingSelectionSearch = true
+    try {
+      submittedSearch.value = value
+      currentPage.value = 1
+      pageInput.value = 1
+      await setSearchFilter(value)
+      await nextTick()
+    } finally {
+      syncingSelectionSearch = false
+    }
+    void loadProducts()
+    void loadFacets()
+    return
+  }
   submittedSearch.value = value
   currentPage.value = 1
   pageInput.value = 1
-  if (selectionActive.value) void setSearchFilter(value)
   if (refresh) {
     void loadProducts()
     void loadFacets()
@@ -360,18 +384,18 @@ function submitKeyword() {
 
 function submitSearch() {
   if (descriptionMode.value) submitDescription()
-  else submitKeyword()
+  else void submitKeyword()
 }
 
 function selectSuggestion(value: string) {
   search.value = value
-  submitKeyword()
+  void submitKeyword()
 }
 
 function submitActiveSuggestion() {
   const value = currentSuggestion()
   if (value) selectSuggestion(value)
-  else submitKeyword()
+  else void submitKeyword()
 }
 
 function handleSearchEnter(event: KeyboardEvent) {
@@ -469,7 +493,7 @@ watch([effectiveKeyword, searchId, category, color, pageSize], () => {
   pageInput.value = 1
 }, { flush: 'sync' })
 watch([activeCacheKey, currentSelectionQuery, effectiveKeyword, searchId, category, color, pageSize, currentPage, catalogStatusReady, localOnly], () => {
-  if (resettingCatalogFilters) return
+  if (resettingCatalogFilters || syncingSelectionSearch) return
   void loadProducts()
   void loadFacets()
 })
@@ -486,7 +510,40 @@ watch(localOnly, () => {
   invalidateFacets()
   currentPage.value = 1
 }, { flush: 'sync' })
-watch(storageScope, () => { void loadCatalogContext() })
+watch(storageScope, scope => {
+  // 先切断旧账号的展示与在途请求，再加载新账号上下文。
+  listRequest++
+  facetRequest++
+  statusRequest++
+  refreshStatusRequest++
+  serverProducts.value = []
+  resultTotal.value = 0
+  catalogTotal.value = 0
+  localTotal.value = 0
+  canManageLocal.value = false
+  sharedUnavailable.value = false
+  catalogStatus.value = null
+  catalogFacets.value = null
+  loadingFacetKey = null
+  loadedFacetKey = null
+  facetLoading.value = false
+  facetError.value = ''
+  search.value = ''
+  submittedSearch.value = ''
+  category.value = ''
+  color.value = ''
+  appliedFilters.value = emptyProductFilters()
+  pendingFilters = null
+  currentPage.value = 1
+  pageInput.value = 1
+  clearSmartSearch()
+  descriptionMode.value = false
+  description.value = ''
+  listError.value = null
+  isLoading.value = scope !== 'anonymous'
+  catalogStatusReady.value = false
+  if (scope !== 'anonymous') void loadCatalogContext()
+})
 onBeforeUnmount(() => { listRequest++; facetRequest++; statusRequest++; refreshStatusRequest++; smartRequest++ })
 
 /** silent：恢复缓存后的后台回源，保留当前画面，不进入加载态，失败也不覆盖缓存。 */
@@ -497,6 +554,9 @@ async function loadProducts(options: { silent?: boolean } = {}) {
   const request = ++listRequest
   const cache = activeCache()
   const cacheKey = activeCacheKey()
+  // 用户提交新查询后立即作废旧快照。若响应未返回就离开，
+  // 下次进入不能恢复上一次的关键词、筛选或页码。
+  if (!silent) delete cache[cacheKey]
   const selectionQuery = currentSelectionQuery()
   const local = localOnly.value
   const filters = pendingFilters ?? appliedFilters.value
@@ -624,6 +684,9 @@ async function loadFacets(force: boolean | Event = false, silent = false) {
   if (force !== true && (facetLoading.value && loadingFacetKey === key
     || loadedFacetKey === key && catalogFacets.value && !catalogFacets.value.sharedUnavailable)) return
   const request = ++facetRequest
+  const cache = activeCache()
+  const cacheKey = activeCacheKey()
+  const selectionQuery = currentSelectionQuery()
   if (!silent) {
     loadingFacetKey = key
     facetLoading.value = true
@@ -636,6 +699,11 @@ async function loadFacets(force: boolean | Event = false, silent = false) {
       loadedFacetKey = key
       if (facets.sharedUnavailable) facetError.value = '公共库的分类和颜色暂时无法加载。'
       if (facets.localCategories.length) loadLocalCategoryLabels()
+      const cached = cache[cacheKey]
+      if (cached && cacheKey === activeCacheKey() && selectionQuery === currentSelectionQuery()) {
+        // 只给已完整保存的列表补同查询 facets，不创建半截列表缓存。
+        cache[cacheKey] = { ...cached, catalogFacets: facets, catalogFacetKey: key }
+      }
     }
   } catch {
     if (!silent && request === facetRequest && key === currentFacetKey()) facetError.value = '分类和颜色暂时无法加载，请重试。'

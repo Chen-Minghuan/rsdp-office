@@ -31,7 +31,28 @@ export class LoginError extends Error {
   }
 }
 
+let authSessionChannel: BroadcastChannel | null | undefined
+
+function useAuthSessionChannel() {
+  if (!import.meta.client || authSessionChannel !== undefined) return authSessionChannel
+  if (!('BroadcastChannel' in window)) {
+    authSessionChannel = null
+    return null
+  }
+  const route = useRouter().currentRoute
+  const channel = new BroadcastChannel('rsdp-auth-session')
+  channel.addEventListener('message', event => {
+    if (event.data?.type !== 'session-changed' || route.value.name === 'login') return
+    // Cookie 由所有标签页共享。旧标签页必须重新鉴权，否则后续 200 响应
+    // 会以新账号身份返回，却仍被旧页面当成原账号的数据和写操作。
+    window.location.reload()
+  })
+  authSessionChannel = channel
+  return channel
+}
+
 export function useAuth() {
+  const sessionChannel = useAuthSessionChannel()
   const user = useState<AuthUser | null>('rsdp-auth-user', () => null)
   const sessionGeneration = useState('rsdp-auth-session-generation', () => 0)
   const storageScope = computed(() => authEnabled ? user.value?.userId || 'anonymous' : 'local-dev')
@@ -51,6 +72,7 @@ export function useAuth() {
       })
       if (response.code !== 200) throw new Error(response.message || '登录失败')
       updateSession(response.data, true)
+      sessionChannel?.postMessage({ type: 'session-changed' })
       return response.data
     } catch (cause: any) {
       if (cause instanceof LoginError) throw cause
@@ -74,6 +96,7 @@ export function useAuth() {
       await $fetch(`${API_BASE}/api/auth/logout`, { method: 'POST', credentials: 'include' })
     } finally {
       updateSession(null, true)
+      sessionChannel?.postMessage({ type: 'session-changed' })
     }
   }
 
