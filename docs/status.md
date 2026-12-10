@@ -1,4 +1,4 @@
-2026-12-10 [PR #82 项目图片保存](tasks/PROJECT-005-floor-reference-images.md#2026-12-10-pr-82-合并与项目图片保存竞态修复) / [一键复核版本一致性](tasks/FLOW-004-review-gate-and-batch-confirm.md#2026-12-10-pr-82-一键复核版本一致性修复)：#82 已合并到远端 main；后续修复保存期间图片禁用、统一提交副本及复核送审版本汇总，新增后续编辑重审提示并阻止旧凭据回填。前端构建、图片/复核异步/空间核对/工作流/模拟冒烟 UI、消息格式单测及差异检查通过。真实联调与部署未执行。
+2026-12-10 [PR #82 项目图片保存](tasks/PROJECT-005-floor-reference-images.md#2026-12-10-pr-82-合并与项目图片保存竞态修复) / [一键复核版本一致性](tasks/FLOW-004-review-gate-and-batch-confirm.md#2026-12-10-pr-82-一键复核版本一致性修复)：#82 已合并到远端 main；后续修复已提交 [PR #86](https://github.com/Chen-Minghuan/rsdp-office/pull/86)（待合并），修复保存期间图片禁用、统一提交副本及复核送审版本汇总，新增后续编辑重审提示并阻止旧凭据回填。前端构建、图片/复核异步/空间核对/工作流/模拟冒烟 UI、消息格式单测及差异检查通过。真实联调与部署未执行。
 
 2026-12-08 [CAT-024 经销商共用商品库](tasks/CAT-024-shared-dealer-catalog.md) 已发布测试站 `363be5110a51`，Jenkins #32 SUCCESS。三组 12 个账号共用原 23 件商品（22 上架、1 下架），跨账号新增、修改参考价、上下架、版本及维护权限校验通过；项目仍按组隔离。原商品/规格/图片、项目和账号数据摘要保持一致。Java 本机全量 723 项、0 失败、7 项旧存储环境门控跳过，69 项 PostgreSQL 用例实跑；前端构建、工作流/冒烟模拟 UI 和真实浏览器通过。正式环境未发布，[PR #85](https://github.com/Chen-Minghuan/rsdp-office/pull/85) 待合并；本地测试使用最新 test 分支并重启。
 
