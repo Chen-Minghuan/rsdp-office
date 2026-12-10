@@ -20,6 +20,7 @@ export type ZoneType =
 /** 设计复核确认（SPACE_REVIEW）；凭据由服务端签发，普通保存不能伪造。 */
 export interface SpaceReviewConfirmation {
   status: 'UNCONFIRMED' | 'CONFIRMED' | 'STALE'
+  confirmSource?: 'MANUAL' | 'SYSTEM_AUTO'
   confirmedCanvasRevision?: number
   confirmedByUserId?: string
   confirmedAt?: string

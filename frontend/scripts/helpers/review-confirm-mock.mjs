@@ -11,13 +11,14 @@ export function createReviewConfirmMock() {
   let revision = 1
   const confirmations = new Map()
 
-  function confirmItem(spaceId) {
+  function confirmItem(spaceId, confirmSource = 'MANUAL') {
     const item = {
       spaceId,
       canvasRevision: revision + 1,
       status: 'CONFIRMED',
+      confirmSource,
       confirmedCanvasRevision: revision,
-      confirmedByUserId: 'MOCK-USER',
+      confirmedByUserId: confirmSource === 'SYSTEM_AUTO' ? null : 'MOCK-USER',
       confirmedAt: new Date().toISOString(),
     }
     confirmations.set(spaceId, item)
@@ -37,19 +38,22 @@ export function createReviewConfirmMock() {
         return null
       }
       if (method !== 'POST') return null
+      let postBody = null
+      try { postBody = request.postDataJSON() } catch { postBody = null }
+      const confirmSource = postBody?.confirmSource === 'SYSTEM_AUTO' ? 'SYSTEM_AUTO' : 'MANUAL'
       const single = path.match(/\/api\/v1\/office\/floors\/[^/]+\/spaces\/([^/]+)\/review-confirm$/)
       if (single) {
         const zone = zones.find(item => item.id === single[1])
         if (!zone) return { __status: 400, message: '空间不存在或已被删除' }
         if (zone.reviewUnit !== 'mm') return { __status: 400, message: '请先校准空间的实际尺寸' }
-        return confirmItem(zone.id)
+        return confirmItem(zone.id, confirmSource)
       }
       if (/\/api\/v1\/office\/floors\/[^/]+\/spaces\/review-confirm-all$/.test(path)) {
         if (!zones.length) return { __status: 400, message: '请先识别或创建空间' }
         const confirmed = []
         const failed = []
         for (const zone of zones) {
-          if (zone.reviewUnit === 'mm') confirmed.push(confirmItem(zone.id))
+          if (zone.reviewUnit === 'mm') confirmed.push(confirmItem(zone.id, confirmSource))
           else failed.push({ spaceId: zone.id, spaceName: zone.name || '', reason: '请先校准空间的实际尺寸' })
         }
         return { canvasRevision: revision, confirmed, alreadyConfirmed: [], failed }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { SpatialSceneSnapshot, SpatialSpace } from '~/types/spatial'
 import { polygonBounds } from '~/utils/spatial/geometry'
+import { spaceCategoryFill } from '~/utils/spatial/spaceColors'
 const props = defineProps<{ scene: SpatialSceneSnapshot; selectedId?: string | null }>()
 const emit = defineEmits<{ (event: 'select', id: string): void }>()
 const svg = ref<SVGSVGElement | null>(null)
@@ -21,8 +22,7 @@ const bounds = computed(() => {
 })
 const padding = computed(() => Math.max(bounds.value.width, bounds.value.height) * 0.065)
 const viewBox = computed(() => [bounds.value.minX - padding.value, bounds.value.minY - padding.value, bounds.value.width + padding.value * 2, bounds.value.height + padding.value * 2].join(' '))
-const colors: Record<string, string> = { OPEN_OFFICE: '#bdd8fa', MEETING_ROOM: '#bce9c9', EXECUTIVE_OFFICE: '#f4c2d4', RECEPTION: '#ffe1a7', OTHER: '#dcd2f3', LOUNGE: '#bedfeb' }
-const color = (space: SpatialSpace) => colors[space.category] || '#cce4e0'
+const color = (space: SpatialSpace) => spaceCategoryFill(space.category)
 function path(space: SpatialSpace) {
   return [space.designGeometry.outer, ...(space.designGeometry.holes || [])].map(ring => ring.map(([x, y], index) => (index ? 'L' : 'M') + x + ',' + -y).join(' ') + 'Z').join(' ')
 }

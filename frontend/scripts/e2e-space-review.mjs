@@ -154,17 +154,27 @@ try {
   await page.goto(baseUrl + '/canvas?mode=design&view=products&zoneId=ROOM-001', { waitUntil: 'networkidle' })
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   assert.doesNotMatch(page.url(), /mode=design/, '未完成复核确认不能绕过门禁直达排版')
-  // 页脚按钮灰化但可点击，弹出引导提示；徽标统一为「待复核」
-  assert.equal(await advance().getAttribute('aria-disabled'), 'true', '待复核时进入排版按钮灰化')
-  await advance().dispatchEvent('click')
-  await page.locator('.review-toast').getByText('待复核', { exact: false }).waitFor()
-  assert.equal(await page.locator('[data-testid="unit-module-catalog"]').count(), 0, '弹出提示后不进入排版')
+  // 方案 C：正常已校准空间处于待复核时保留用途色、不标红；仅修改房间名称不得触发自动复核；点击「进入家具排版」自动批量复核并进入排版
+  await page.locator('.review-room-item').first().locator('.review-room-name').click()
+  const renameRoomInput = page.locator('.review-room-rename-form input')
+  await renameRoomInput.fill('总经办一-改名')
+  await renameRoomInput.press('Enter')
+  await page.waitForTimeout(1000)
+  assert.equal(await page.locator('.review-room-item').first().locator('.review-badge').innerText(), '待复核', '仅修改房间名称不得自动签发复核凭据')
+  await page.locator('.review-room-item').first().locator('.review-room-name').click()
+  await page.locator('.review-room-rename-form input').fill('总经办一')
+  await page.locator('.review-room-rename-form input').press('Enter')
+  assert.equal(await advance().getAttribute('aria-disabled'), 'false', '无几何/重叠阻断时允许点击进入家具排版并自动复核')
   assert.equal(await page.locator('.review-room-item .review-badge').first().innerText(), '待复核', '未确认空间徽标统一为待复核')
+  assert.equal(await page.locator('[data-layer="design"]>[data-space-problem="true"]').count(), 0, '待复核正常空间不标红')
+  assert.equal(await page.locator('[data-layer="design"]>[data-space-id="ROOM-001"] path').getAttribute('fill'), '#f4c2d4', '待复核空间保留按用途划分的颜色')
   assert.equal(await page.locator('.review-canvas-footer .pending-total').innerText(), '12 待复核', '页脚统计待复核空间数')
-  // 一键复核：全部空间确认后按钮消失、徽标统一为「可用」、可进入排版
-  await confirmAllReviews(page)
-  assert.equal(await page.locator('.review-room-item .review-badge:has-text("待复核")').count(), 0, '一键复核后不再有待复核空间')
-  assert.equal(await page.locator('.review-room-item .review-badge').first().innerText(), '可用', '复核确认后徽标统一为可用')
+  await advance().click()
+  await page.waitForURL(/mode=design/)
+  await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
+  await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
+  assert.equal(await page.locator('.review-room-item .review-badge:has-text("待复核")').count(), 0, '自动复核后不再有待复核空间')
+  assert.equal(await page.locator('.review-room-item .review-badge').first().innerText(), '可用', '自动复核确认后徽标统一为可用')
   assert.equal(await advance().getAttribute('aria-disabled'), 'false', '复核确认后进入排版按钮可用')
   // A fresh direct link waits for source loading, and now passes the review gate after confirmation.
   await page.goto(baseUrl + '/canvas?mode=design&zoneId=ROOM-001', { waitUntil: 'networkidle' })
@@ -256,6 +266,10 @@ try {
   await inputUndoForm.getByRole('button', { name: '取消', exact: true }).click()
   await labelResize(8000)
   assert.equal(await page.locator('.review-room-item.selected .review-badge').innerText(), '需修正', '边界重叠使复核状态回到需修正')
+  assert.match(await page.locator('.review-room-item.selected .review-badge').getAttribute('class') || '', /\berror\b/, '需修正徽标使用红色警示样式')
+  assert.equal(await page.locator('[data-layer="design"]>[data-space-id="ROOM-001"]').getAttribute('data-space-problem'), 'true', '需修正空间标记异常状态')
+  assert.equal(await page.locator('[data-layer="design"]>[data-space-id="ROOM-001"] path').getAttribute('fill'), '#f87171', '需修正空间画布填充标红')
+  assert.equal(await page.locator('[data-layer="design"]>[data-space-id="ROOM-001"] path').getAttribute('stroke'), '#b91c1c', '选中态需修正空间保留红色描边')
   assert.match(await page.locator('.review-room-item.selected .review-room-hint').innerText(), /边界重叠/, '边界重叠原因展示在卡片提示行')
   assert.equal(await advance().getAttribute('aria-disabled'), 'true', '边界重叠阻断进入家具排版')
   assert.equal(await page.locator('.pending-total').innerText(), '2 待复核', '旧已确认空间发生重叠，两边均计入待复核')
@@ -274,6 +288,7 @@ try {
   assert.ok(await overlapTemplate.getByRole('button', { name: '按当前空间重新生成' }).isEnabled())
   assert.ok(await overlapTemplate.getByRole('button', { name: '保存空间模板' }).isEnabled())
   assert.ok(await overlapTemplate.getByRole('button', { name: /基于模板进入排版/ }).isDisabled(), '重叠模板保留草稿但拦截排版')
+  assert.equal(await overlapTemplate.locator('[data-template-space="ROOM-001"] path').getAttribute('fill'), '#f4c2d4', '空间模板按用途展示颜色，不随核对态标红')
   await overlapTemplate.getByRole('button', { name: '关闭空间模板' }).click()
   await overlapTemplate.waitFor({ state: 'detached' })
   await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
@@ -343,8 +358,11 @@ try {
   for (let i = 0; i < outline.length; i++) for (let axis = 0; axis < 2; axis++) assert.ok(Math.abs(traced.polygon[i][axis] - outline[i][axis]) < 0.01)
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.deepEqual((await stored()).objects, beforeTrace)
-  // 未校准：生成模板/进入排版灰化，点击弹出提示引导两点校准且不跳转
+  // 未校准：生成模板/进入排版灰化，点击弹出提示引导两点校准且不跳转；但画布与列表不标红
   {
+    assert.equal(await page.locator('[data-layer="design"]>[data-space-problem="true"]').count(), 0, '未校准图纸不把正常空间标红')
+    assert.equal(await page.locator('.review-room-item .review-badge').first().innerText(), '待校准', '未校准空间显示待校准徽标')
+    assert.doesNotMatch(await page.locator('.review-room-item .review-badge').first().getAttribute('class') || '', /\berror\b/, '待校准不使用红色错误徽标')
     const advanceBtn = page.getByTestId('advance-layout')
     const templateBtn = page.getByTestId('template-workbench')
     assert.equal(await advanceBtn.getAttribute('aria-disabled'), 'true', '未校准进入排版灰化')
@@ -371,6 +389,12 @@ try {
   await page.getByRole('button', { name: '应用校准', exact: true }).click()
   assert.equal(await selectedArea(), '24.0 m²')
   await assertAlignment([100, 100])
+  await page.locator('.review-room-item.selected .review-badge', { hasText: '可用' }).waitFor({ timeout: 5000 })
+  {
+    const calibratedRoom = (await stored()).objects.find(o => o.id === 'TEST-ROOM')
+    assert.equal(calibratedRoom.reviewConfirmation?.confirmSource, 'SYSTEM_AUTO', '两点校准自动复核标记为 SYSTEM_AUTO')
+    assert.equal(calibratedRoom.reviewConfirmation?.confirmedByUserId ?? null, null, '系统自动复核不记录人工确认账号')
+  }
   // 画布左上角用途下拉：直接保存到当前选中空间
   await page.getByTestId('canvas-space-category').selectOption('OPEN_OFFICE')
   assert.equal((await stored()).objects.find(o => o.id === 'TEST-ROOM').zoneType, 'OPEN_OFFICE', '画布左上角用途下拉直接保存')
@@ -388,6 +412,57 @@ try {
   await page.reload({ waitUntil: 'networkidle' })
   await page.locator('.review-rooms').getByRole('button', { name: '选择空间 测试会议室', exact: true }).waitFor()
   assert.equal(await selectedArea(), '20.0 m²', '刷新不得重导入而覆盖设计副本')
+  // 延迟响应竞态回归：后台自动复核在途且尚未回包时点击「进入家具排版」，须等待在途复核并同步最新修订后再继续，不得报「画布版本已过期」
+  {
+    await page.evaluate(() => {
+      const key = 'rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001'
+      const state = JSON.parse(localStorage.getItem(key))
+      const target = state.objects.find(item => item.id === 'TEST-ROOM')
+      if (target) target.reviewConfirmation = { status: 'STALE' }
+      localStorage.setItem(key, JSON.stringify(state))
+    })
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.locator('.review-rooms').getByRole('button', { name: '选择空间 测试会议室', exact: true }).waitFor()
+    let delayedInFlight = false
+    let resolveDelayedStart
+    const delayedStarted = new Promise(resolve => { resolveDelayedStart = resolve })
+    let delayedCompletedRevision = 0
+    const recordedRevisions = []
+    const raceHandler = async route => {
+      const req = route.request()
+      const url = req.url()
+      if (req.method() === 'POST' && /\/review-confirm$/.test(url) && !delayedInFlight) {
+        delayedInFlight = true
+        resolveDelayedStart()
+        const body = req.postDataJSON()
+        delayedCompletedRevision = (body?.baseCanvasRevision || 0) + 1
+        await new Promise(resolve => setTimeout(resolve, 450))
+        return route.fallback()
+      }
+      if (req.method() === 'PUT' && /\/canvas$/.test(url) && delayedInFlight) {
+        const body = req.postDataJSON()
+        if (Number.isFinite(body?.revision)) recordedRevisions.push(body.revision)
+      }
+      if (req.method() === 'POST' && /\/review-confirm-all$/.test(url) && delayedInFlight) {
+        const body = req.postDataJSON()
+        if (Number.isFinite(body?.baseCanvasRevision)) recordedRevisions.push(body.baseCanvasRevision)
+      }
+      return route.fallback()
+    }
+    await page.route('**/api/v1/**', raceHandler)
+    await labelResize(5200)
+    await delayedStarted
+    // 在途自动复核尚未回包时立刻点击「进入家具排版」
+    await advance().click()
+    await page.waitForURL(/mode=design/, { timeout: 10000 })
+    assert.equal(await page.locator('.review-toast', { hasText: '画布版本已过期' }).count(), 0, '串行队列应等待在途复核完成，不报画布版本已过期')
+    assert.ok(recordedRevisions.every(rev => rev >= delayedCompletedRevision), `后续保存/复核请求应使用最新修订 >= ${delayedCompletedRevision}，实际: ${JSON.stringify(recordedRevisions)}`)
+    await page.unroute('**/api/v1/**', raceHandler)
+    await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
+    await page.locator('.review-rooms').getByRole('button', { name: '选择空间 测试会议室', exact: true }).waitFor()
+    await labelResize(5000)
+    await page.waitForTimeout(1000)
+  }
   await choose('L 形办公区')
   await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
   assert.equal(await page.locator('[data-vertex-id]').count(), 6)
@@ -576,8 +651,8 @@ try {
     assert.equal(imported.contourCorrection.sourceAnalysisId, 'PREVIOUS-ANALYSIS')
     assert.deepEqual((await stored()).objects.find(o => o.id === id + '-TEST-ROOM').polygon, source.rooms[0].polygon, '旧错位框不覆盖新定位的封闭房间')
     await choose('测试会议室')
-    assert.equal(await page.locator('.review-room-item.selected .review-badge').innerText(), '需修正', '继承轮廓未校准比例在空间列表标记需修正')
-    assert.match(await page.locator('.review-room-item.selected .review-room-hint').innerText(), /待校准/, '未校准原因作为提示信息显示')
+    assert.equal(await page.locator('.review-room-item.selected .review-badge').innerText(), '待校准', '继承轮廓未校准比例在空间列表标记待校准')
+    assert.equal(await page.locator('[data-layer="design"]>[data-space-problem="true"]').count(), 0, '继承轮廓未校准不标红')
     await choose('L 形办公区')
     await page.reload({ waitUntil: 'networkidle' })
     assert.deepEqual((await stored()).objects.find(o => o.id === imported.id).polygon, correctedOutline)

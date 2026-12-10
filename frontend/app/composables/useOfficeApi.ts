@@ -44,6 +44,7 @@ interface SpaceReviewConfirmItem {
   spaceId: string
   canvasRevision: number
   status: 'UNCONFIRMED' | 'CONFIRMED' | 'STALE'
+  confirmSource?: 'MANUAL' | 'SYSTEM_AUTO'
   confirmedCanvasRevision?: number
   confirmedByUserId?: string
   confirmedAt?: string
@@ -259,20 +260,29 @@ export function useOfficeApi() {
   }
 
   /** 设计复核确认（SPACE_REVIEW）：服务端基于当前画布签发凭据，baseCanvasRevision 必须等于服务端当前修订。 */
-  async function confirmSpaceReview(zoneId: string, baseCanvasRevision: number, workspaceId?: string): Promise<SpaceReviewConfirmItem> {
+  async function confirmSpaceReview(
+    zoneId: string,
+    baseCanvasRevision: number,
+    workspaceId?: string,
+    confirmSource: 'MANUAL' | 'SYSTEM_AUTO' = 'MANUAL',
+  ): Promise<SpaceReviewConfirmItem> {
     const targetFloorId = workspaceId || requireProjectId()
-    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/${encodeURIComponent(zoneId)}/review-confirm`, { baseCanvasRevision })
+    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/${encodeURIComponent(zoneId)}/review-confirm`, { baseCanvasRevision, confirmSource })
   }
 
   /** 一键复核：服务端对当前楼层全部空间逐签确认凭据，无法确认的空间逐个返回原因。 */
-  async function confirmAllSpaceReviews(baseCanvasRevision: number, workspaceId?: string): Promise<{
+  async function confirmAllSpaceReviews(
+    baseCanvasRevision: number,
+    workspaceId?: string,
+    confirmSource: 'MANUAL' | 'SYSTEM_AUTO' = 'MANUAL',
+  ): Promise<{
     canvasRevision: number
     confirmed: SpaceReviewConfirmItem[]
     alreadyConfirmed: SpaceReviewConfirmItem[]
     failed: Array<{ spaceId: string; spaceName: string; reason: string }>
   }> {
     const targetFloorId = workspaceId || requireProjectId()
-    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/review-confirm-all`, { baseCanvasRevision })
+    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/review-confirm-all`, { baseCanvasRevision, confirmSource })
   }
 
   async function loadCart(): Promise<CartItem[]> {

@@ -4,7 +4,7 @@ import CanvasLayerMenu from './CanvasLayerMenu.vue'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { productSchemeRoute, projectDrawingRoute } from '~/utils/projectBenchRoutes'
 import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
-import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneLayoutProblem, zoneReviewMessage } from '~/utils/spatial/review'
+import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneReviewMessage } from '~/utils/spatial/review'
 import { formatConfirmAllReviewMessage } from '~/utils/spaceReviewMessage'
 import { fitCameraToBoundsBySystem, toScreen } from '~/utils/spatial/camera'
 import { CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
@@ -15,6 +15,7 @@ import { snapPointToAxisGuides, transformContour } from '~/utils/spatial/contour
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { ZONE_TYPES } from '~/utils/sample'
+import { SPACE_ERROR_COLOR, spaceCategoryColor, spaceCategoryFill } from '~/utils/spatial/spaceColors'
 import type { SketchShapeKind } from '~/utils/spatial/geometry'
 
 const store = useOfficeStore(), router = useRouter(), route = useRoute()
@@ -141,9 +142,31 @@ function onTemplateWorkbench() {
   if (templateBlocker.value) { notify(templateBlocker.value); return }
   showTemplate.value = true
 }
-function onAdvanceLayout() {
-  if (advanceBlocker.value) { notify(advanceBlocker.value); return }
-  advance()
+const advancingLayout = ref(false)
+async function onAdvanceLayout() {
+  if (advancingLayout.value || confirmingAll.value) return
+  if (advanceGeometryBlocker.value) { notify(advanceGeometryBlocker.value); return }
+  advancingLayout.value = true
+  try {
+    await store.waitForFloorSync()
+    if (advanceGeometryBlocker.value) { notify(advanceGeometryBlocker.value); return }
+    if (store.pendingReviewZones.length > 0) {
+      const result = await store.confirmAllSpaceReviews()
+      const localProblems = zones.value.flatMap(zone => {
+        const reason = zoneLayoutProblem(zone, zones.value)
+        return reason ? [{ spaceId: zone.id, spaceName: zone.name, reason }] : []
+      })
+      if (!result || result.failed.length > 0 || store.layoutEntryBlocker) {
+        notify(result ? formatConfirmAllReviewMessage(result, localProblems) : (store.layoutEntryBlocker || '部分空间未通过复核，请修正后重试'))
+        return
+      }
+    }
+    advance()
+  } catch (cause) {
+    notify(cause instanceof Error ? cause.message : '自动复核失败，请稍后重试')
+  } finally {
+    advancingLayout.value = false
+  }
 }
 /** 页脚按钮的交互阻塞（校准/描边中）。 */
 const interactionBlocker = computed(() => {
@@ -157,19 +180,29 @@ function withCalibrationHint(blocker: string | null) {
 }
 /** 模板可以保留待修正的空间重叠；排版仍须通过复核门禁。 */
 const templateBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.templateGeometryBlocker))
-const advanceBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.layoutEntryBlocker))
+const advanceGeometryBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.layoutBlocker))
 const displayedZones = computed(() => showAllSpaces.value ? zones.value : zones.value.slice(0, 6))
 /**
- * 统一复核状态：几何/比例/跨空间边界重叠为「需修正」；其余按服务端复核确认凭据显示
+ * 统一复核状态：单空间几何/障碍/跨空间边界重叠为「需修正」（标红）；
+ * 全局未校准时其余空间显示「待校准」（不标红）；已校准后按服务端复核确认凭据显示
  * 「可用」（已确认）/「复核失效」（几何已变更，需重新确认）/「待复核」。
  */
 function status(zone: ZoneObject) {
-  if (zoneLayoutProblem(zone, zones.value)) return '需修正'
+  if (zoneGeometryProblem(zone, zones.value)) return '需修正'
+  if (zone.reviewUnit !== 'mm') return '待校准'
   const confirmation = zone.reviewConfirmation?.status
   return confirmation === 'CONFIRMED' ? '可用' : confirmation === 'STALE' ? '复核失效' : '待复核'
 }
-/** 阻断原因（几何/比例/边界重叠）与提示性信息（继承修正/识别来源）共用同一行展示。 */
+const problemSpaceIds = computed(() => zones.value.filter(zone => !!zoneGeometryProblem(zone, zones.value)).map(zone => zone.id))
+function roomSwatchStyle(zone: ZoneObject) {
+  if (status(zone) === '需修正') return { background: SPACE_ERROR_COLOR.fill, borderColor: SPACE_ERROR_COLOR.stroke }
+  return { background: spaceCategoryFill(zone.zoneType), borderColor: spaceCategoryColor(zone.zoneType).stroke }
+}
+/** 阻断原因（几何/边界重叠）与提示性信息（继承修正/识别来源）共用同一行展示；未校准状态由顶部校准栏统一提示。 */
 function reviewHint(zone: ZoneObject) {
+  const geomProblem = zoneGeometryProblem(zone, zones.value)
+  if (geomProblem) return geomProblem
+  if (zone.reviewUnit !== 'mm') return null
   return zoneReviewMessage(zone, zones.value)
 }
 function canConfirmReview(zone: ZoneObject) {
@@ -848,7 +881,7 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
         </div>
         <div class="review-canvas">
           <div class="review-canvas-top">
-            <div class="review-alignment-status"><b :class="{ unknown: !calibrated }"></b><span>{{ calibrated ? '比例已校准' : '实际尺寸待校准' }}</span><i></i><span>{{ imageReady ? '底图与轮廓共用坐标' : '底图定位待补充' }}</span></div>
+            <div class="review-alignment-status"><b :class="{ unknown: !calibrated }"></b><span>{{ calibrated ? '比例已校准' : '实际尺寸待校准' }}</span><button v-if="!calibrated && !calibrating" type="button" class="review-calibrate-shortcut" @click="startCalibration">去校准</button><i></i><span>{{ imageReady ? '底图与轮廓共用坐标' : '底图定位待补充' }}</span></div>
             <div v-if="selectedSpace && !pointCollecting" class="canvas-space-props" data-testid="canvas-space-props">
               <strong :title="selectedSpace.name">{{ selectedSpace.name }}</strong>
               <label>用途
@@ -859,7 +892,7 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
             </div>
           </div>
           <span v-if="isExample" class="example-label">界面示例 · 演示几何</span>
-          <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag"
+          <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :problem-space-ids="problemSpaceIds"
             :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching" :axis-guides="axisGuides" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay || comparingOriginal" :show-outline="showOutline && !comparingOriginal"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="comparingOriginal ? [] : originalGeometries"
@@ -893,14 +926,14 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
             </template>
             <div class="calibration-inline-actions"><button type="submit" :disabled="!labelName.trim()">保存</button><button type="button" @click="labelEditing = false">取消</button></div>
           </form>
-          <div class="review-legend"><span><i class="outline"></i>空间轮廓</span><span><i class="selected"></i>当前选中</span></div>
+          <div class="review-legend"><span><i class="category-swatch"></i>空间用途分区</span><span><i class="problem"></i>需修正 / 不可用</span><span><i class="selected"></i>当前选中</span></div>
           <div class="review-scale" v-if="calibrated && scaleWidth > 20 && scaleWidth < viewport.width / 2" :style="{ width: scaleWidth + 'px' }"><span>0</span><span>2 m</span><i :style="{ width: scaleWidth + 'px' }"></i></div>
           <div class="review-canvas-bottom">
             <div v-if="!tracing" class="review-canvas-actions"><button @pointerdown="comparingOriginal = true" @pointerup="comparingOriginal = false" @pointerleave="comparingOriginal = false" @pointercancel="comparingOriginal = false" @keydown.space.prevent="comparingOriginal = true" @keyup.space="comparingOriginal = false" @blur="comparingOriginal = false">{{ store.floorPlan?.inputMode === 'manual' ? '按住对照模板' : '按住对照原图' }}</button><button v-if="!focusedZoneId" :disabled="!selectedId" @click="focusSelectedSpace">放大核对当前空间</button><button @click="showEverySpace">显示全部空间</button></div>
           </div>
           <div v-if="message" class="review-toast" role="status">{{ message }}</div>
         </div>
-        <footer class="review-canvas-footer"><div><span><b>{{ zones.length }}</b> 个空间</span><span class="pending-total"><b>{{ pendingCount }}</b> 待复核</span></div><button :aria-disabled="!!advanceBlocker" :title="advanceBlocker || undefined" data-testid="advance-layout" @click="onAdvanceLayout">进入家具排版 →</button></footer>
+        <footer class="review-canvas-footer"><div><span><b>{{ zones.length }}</b> 个空间</span><span class="pending-total"><b>{{ pendingCount }}</b> 待复核</span></div><button :aria-disabled="!!advanceGeometryBlocker || confirmingAll || advancingLayout" :title="advanceGeometryBlocker || (pendingCount ? '点击将自动复核全部空间并进入家具排版' : undefined)" data-testid="advance-layout" @click="onAdvanceLayout">{{ advancingLayout ? '复核并进入中…' : '进入家具排版 →' }}</button></footer>
       </section>
       <aside class="review-rooms review-panel">
         <div class="review-requirements"><CustomerRequirementsBlock /></div>
@@ -910,8 +943,8 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
             <form v-if="renamingId === zone.id" class="review-room-rename-form" @submit.prevent="commitRoomRename(zone.id)">
               <input v-model="renameDraft" :aria-label="'重命名空间 ' + zone.name" maxlength="40" @blur="commitRoomRename(zone.id)" @keydown.esc.prevent="renamingId = null">
             </form>
-            <div v-else class="review-room-card" :class="{ selected: zone.id === selectedId }" role="button" tabindex="0" :aria-pressed="zone.id === selectedId" :aria-label="'选择空间 ' + zone.name" @click="selectSpace(zone.id)" @keydown.enter.prevent="selectSpace(zone.id)" @keydown.space.prevent="selectSpace(zone.id)">
-              <div><strong class="review-room-name" :title="'点击改名：' + zone.name" @click.stop="startRoomRename(zone)">{{ zone.name }}</strong><span class="review-badge" :class="status(zone) === '可用' ? 'verified' : 'pending'" :data-review-confirm="zone.reviewConfirmation?.status || null">{{ status(zone) }}</span></div>
+            <div v-else class="review-room-card" :class="{ selected: zone.id === selectedId, 'has-problem': status(zone) === '需修正' }" role="button" tabindex="0" :aria-pressed="zone.id === selectedId" :aria-label="'选择空间 ' + zone.name" @click="selectSpace(zone.id)" @keydown.enter.prevent="selectSpace(zone.id)" @keydown.space.prevent="selectSpace(zone.id)">
+              <div><span class="review-room-title"><i class="review-room-swatch" :style="roomSwatchStyle(zone)" aria-hidden="true"></i><strong class="review-room-name" :title="'点击改名：' + zone.name" @click.stop="startRoomRename(zone)">{{ zone.name }}</strong></span><span class="review-badge" :class="status(zone) === '可用' ? 'verified' : status(zone) === '需修正' ? 'error' : 'pending'" :data-review-confirm="zone.reviewConfirmation?.status || null">{{ status(zone) }}</span></div>
               <div><small class="review-room-use">{{ zoneTypeLabel(zone.zoneType) }}</small><small class="review-room-dims" :title="dimensions(zone)">{{ dimensions(zone) }}</small><small class="review-room-area">{{ zoneMeasurements(zone).area?.toFixed(1) ?? '—' }} m²</small></div>
               <small v-if="reviewHint(zone)" class="review-room-hint" :title="reviewHint(zone) || undefined">{{ reviewHint(zone) }}</small>
               <button v-if="canConfirmReview(zone)" class="review-confirm-button" type="button" :disabled="confirmingReviewId === zone.id" :aria-label="(zone.reviewConfirmation?.status === 'STALE' ? '重新确认复核 ' : '确认复核 ') + zone.name" :data-tip="confirmingReviewId === zone.id ? '确认中…' : '确认该空间轮廓、尺寸与比例已人工核对'" :data-testid="'confirm-review-' + zone.id" @click.stop="confirmReview(zone)"><AppIcon name="check" size="3" /></button>

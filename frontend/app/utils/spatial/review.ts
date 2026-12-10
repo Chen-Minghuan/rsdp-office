@@ -132,11 +132,11 @@ export function ringIntersectionArea(a: Array<[number, number]>, b: Array<[numbe
   return area
 }
 
-/** Only conditions that prevent reliable physical layout calculations. */
-export function zoneLayoutProblem(zone: ZoneObject, zones?: ZoneObject[]): string | null {
+/** Per-space geometry, obstacle, or cross-zone overlap errors (independent of global scale calibration). */
+export function zoneGeometryProblem(zone: ZoneObject, zones?: ZoneObject[]): string | null {
   const problem = ringProblem(zoneRing(zone))
   if (problem) return problem
-  if (zone.reviewUnit !== 'mm') return '图纸比例待校准'
+  if (zone.reviewUnit !== 'mm') return null
   for (const obstacle of zone.obstacles || []) {
     if (!['COLUMN', 'SHAFT', 'NO_PLACEMENT', 'DOOR_CLEARANCE', 'WINDOW', 'OTHER'].includes(obstacle.kind)) return '建筑约束类型无效'
     if (obstacle.spaceId !== zone.id || obstacle.geometry?.coordinateSystem !== 'WORLD_MM') return '建筑约束归属或坐标无效'
@@ -150,6 +150,14 @@ export function zoneLayoutProblem(zone: ZoneObject, zones?: ZoneObject[]): strin
     const other = zones.find(candidate => candidate.id !== zone.id && crossZoneOverlapBeyondTolerance(zone, candidate))
     if (other) return '与「' + other.name + '」边界重叠，请复核'
   }
+  return null
+}
+
+/** Only conditions that prevent reliable physical layout calculations. */
+export function zoneLayoutProblem(zone: ZoneObject, zones?: ZoneObject[]): string | null {
+  const problem = zoneGeometryProblem(zone, zones)
+  if (problem) return problem
+  if (zone.reviewUnit !== 'mm') return '图纸比例待校准'
   return null
 }
 
