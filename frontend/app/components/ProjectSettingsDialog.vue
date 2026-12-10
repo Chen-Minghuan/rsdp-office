@@ -98,6 +98,7 @@ function togglePermission(userId: string, permission: ProjectPermission, checked
 }
 
 async function save() {
+  if (saving.value) return
   error.value = ''
   if (imageUploading.value) { error.value = '项目图片正在上传，请等待上传完成后再保存'; return }
   const name = projectName.value.trim()
@@ -106,8 +107,9 @@ async function save() {
   if (names.some(floorName => !floorName)) { error.value = '楼层名称不能为空'; return }
   if (new Set(names.map(floorName => floorName.toLowerCase())).size !== names.length) { error.value = '楼层名称不能重复'; return }
   if (authEnabled && !leader.value) { error.value = '项目负责人不能为空'; return }
-  const imagesChanged = JSON.stringify(referenceImages.value) !== JSON.stringify(project?.referenceImages || [])
-  if (canEdit.value && imagesChanged && referenceImages.value.length > 1) {
+  const images = referenceImages.value.map(image => ({ ...image }))
+  const imagesChanged = JSON.stringify(images) !== JSON.stringify(project?.referenceImages || [])
+  if (canEdit.value && imagesChanged && images.length > 1) {
     error.value = '项目图片最多保留 1 张，请点击「保留此图」选择一张，或点击「替换项目图片」直接覆盖'
     return
   }
@@ -131,7 +133,7 @@ async function save() {
       if (membersChanged || grantsChanged) await workspace.updateMembers(projectId, leader.value.userId,
         collaborators.value.map(user => user.userId), canGrant.value ? permissions : undefined)
     }
-    if (canEdit.value && imagesChanged) await workspace.updateReferenceImages(projectId, referenceImages.value)
+    if (canEdit.value && imagesChanged) await workspace.updateReferenceImages(projectId, images)
     emit('close')
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '项目信息保存失败'
@@ -186,7 +188,7 @@ async function save() {
               </tbody>
             </table>
           </section>
-          <ProjectReferenceImagesEditor v-if="canEdit" v-model:images="referenceImages" heading="项目图片" item-label="项目图片" :max="1"
+          <ProjectReferenceImagesEditor v-if="canEdit" v-model:images="referenceImages" :disabled="saving" heading="项目图片" item-label="项目图片" :max="1"
             @uploading-change="imageUploading = $event" />
         </div>
         <p v-if="error" role="alert" class="mt-4 text-xs text-red-700">{{ error }}</p>
