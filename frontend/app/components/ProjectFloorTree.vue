@@ -10,6 +10,10 @@ const route = useRoute()
 const router = useRouter()
 const { isProjectWorkflow, isProjectOverview, floorReady } = useWorkspaceNavigation()
 const isCanvasOverview = computed(() => route.name === 'canvas' && office.canvasMode === 'overview')
+const hideOverviewActions = computed(() => route.path === projectBenchPath
+  && route.query.view === 'overview'
+  && typeof route.query.floorId === 'string'
+  && route.query.floorId.length > 0)
 const showCreate = ref(false)
 const showProjectList = ref(false)
 const showSettings = ref(false)
@@ -154,9 +158,9 @@ async function selectFloor(floorId: string) {
     <div v-else class="relative mb-1 flex flex-wrap items-center justify-between gap-1 px-1">
       <span class="text-[11px] font-medium tracking-wider text-muted">项目与楼层</span>
       <div class="flex min-w-0 flex-wrap items-center gap-0.5">
-        <button v-if="canCreateProject" class="px-1.5 py-0.5 text-[11px] font-semibold text-accent-ink hover:bg-accent-tint" @click="openCreateDialog">＋ 新建项目</button>
+        <button v-if="canCreateProject && !hideOverviewActions" class="px-1.5 py-0.5 text-[11px] font-semibold text-accent-ink hover:bg-accent-tint" @click="openCreateDialog">＋ 新建项目</button>
         <button
-          v-if="workspace.projects.length"
+          v-if="workspace.projects.length && !hideOverviewActions"
           type="button"
           class="px-1.5 py-0.5 text-[11px] font-semibold"
           :class="showProjectList ? 'bg-cream text-bronze-dark' : 'text-bronze-dark hover:bg-cream'"
@@ -198,7 +202,7 @@ async function selectFloor(floorId: string) {
           </button>
           <div v-if="project.projectId === workspace.currentProjectId" class="mr-1.5 flex shrink-0 items-center gap-0.5">
             <button v-if="canOpenSettings" class="rounded-none px-1 py-0.5 text-[10px] text-bronze-dark hover:bg-white" :title="canEditCurrentProject ? '编辑项目名称和楼层名称' : '管理项目成员'" @click="showSettings = true">编辑</button>
-            <button class="rounded-none px-1 py-0.5 text-[10px] text-bronze-dark hover:bg-white" title="查看或修改客户需求" @click="showRequirements = true">需求</button>
+            <button v-if="!hideOverviewActions" class="rounded-none px-1 py-0.5 text-[10px] text-bronze-dark hover:bg-white" title="查看或修改客户需求" @click="showRequirements = true">需求</button>
           </div>
         </div>
         <div v-show="!workspace.collapsedProjectIds.includes(project.projectId)" class="grid min-w-0 grid-cols-1 gap-0.5 border-t border-line p-1.5">

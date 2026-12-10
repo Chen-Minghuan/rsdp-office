@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { RenderPreview } from '~/types/renderPreview'
 import type { ProjectBudget, ProjectReferenceImage, WorkspaceProject } from '~/types/workspace'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { drawingMatchesPlan } from '~/utils/drawingContext'
@@ -11,11 +10,6 @@ import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
 const props = defineProps<{ project: WorkspaceProject; floorId: string }>()
 const store = useOfficeStore()
 const showRequirements = ref(false)
-const selectedPreviewZone = ref('')
-const previews = ref<RenderPreview[]>([])
-const previewsLoading = ref(false)
-const previewsFailed = ref(false)
-const retryPreviews = ref(0)
 const loadedBudget = ref<ProjectBudget>()
 const { storageScope, user } = useAuth()
 const budgetApi = useWorkspaceApi()
@@ -154,40 +148,6 @@ const zoneRows = computed(() => {
   })
 })
 
-const previewZones = computed(() => zoneRows.value.filter(zone => !zone.demo))
-const previewZoneId = computed(() => previewZones.value.find(zone => zone.id === selectedPreviewZone.value)?.id
-  ?? previewZones.value[0]?.id ?? '')
-const previewTiles = computed(() => {
-  const { imageUrl } = useRenderPreviewApi(props.floorId)
-  return previews.value.flatMap(preview => {
-    const url = imageUrl(preview.imageUrl)
-    const label = preview.purpose === 'CONFIRMED_SCHEME' ? '方案效果图' : '概念效果图'
-    return preview.status === 'SUCCEEDED' && url ? [{ ...preview, label, url }] : []
-  }).sort((left, right) => {
-    const rank = (preview: RenderPreview) => preview.stale ? 2 : preview.purpose === 'CONFIRMED_SCHEME' ? 0 : 1
-    return rank(left) - rank(right)
-  }).slice(0, 4)
-})
-
-watch([() => props.floorId, previewZoneId, retryPreviews], async ([floorId, zoneId], _, onCleanup) => {
-  let active = true
-  onCleanup(() => { active = false })
-  previews.value = []
-  previewsFailed.value = false
-  previewsLoading.value = false
-  if (!zoneId) return
-
-  previewsLoading.value = true
-  try {
-    const items = await useRenderPreviewApi(floorId).list(zoneId)
-    if (active) previews.value = Array.isArray(items) ? items : []
-  } catch {
-    if (active) previewsFailed.value = true
-  } finally {
-    if (active) previewsLoading.value = false
-  }
-}, { immediate: true })
-
 function roomRoute(zoneId: string) {
   return {
     path: '/canvas',
@@ -240,28 +200,6 @@ function roomRoute(zoneId: string) {
 
       <div class="overview-content grid min-w-0 gap-5 pt-4">
         <div class="min-w-0 space-y-5">
-          <section v-if="previewZones.length" aria-label="空间效果图">
-            <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <h3 class="font-semibold">空间效果图</h3>
-              <select :value="previewZoneId" aria-label="效果图空间" class="max-w-full border border-neutral-300 bg-white px-2 py-1 text-sm"
-                @change="selectedPreviewZone = ($event.target as HTMLSelectElement).value">
-                <option v-for="zone in previewZones" :key="zone.id" :value="zone.id">{{ zone.name }}</option>
-              </select>
-            </div>
-            <p v-if="previewsLoading" role="status" class="preview-message">正在读取效果图…</p>
-            <div v-else-if="previewsFailed" class="preview-message">
-              <p role="alert">暂时无法读取效果图。</p>
-              <button type="button" class="text-accent-ink underline" @click="retryPreviews++">重试</button>
-            </div>
-            <div v-else-if="previewTiles.length" class="grid grid-cols-2 gap-3 xl:grid-cols-4">
-              <a v-for="preview in previewTiles" :key="preview.previewId" :href="preview.url" target="_blank" rel="noopener noreferrer" class="grid min-w-0 gap-1 text-sm hover:underline">
-                <img :src="preview.url" :alt="`${preview.zoneName}${preview.label}`" loading="lazy" class="aspect-[1.45] w-full bg-neutral-100 object-cover">
-                <span class="wrap-break-word">{{ preview.label }}<template v-if="preview.style"> · {{ preview.style }}</template><template v-if="preview.stale"> · 历史版本</template></span>
-              </a>
-            </div>
-            <p v-else class="preview-message">这个空间暂无已完成的效果图。</p>
-          </section>
-
           <div v-if="zoneRows.length" class="overflow-x-auto">
             <table class="w-full min-w-[29rem] border-collapse text-left text-sm" aria-label="当前楼层房间进度">
               <thead class="text-neutral-600">

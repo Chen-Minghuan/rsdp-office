@@ -46,7 +46,6 @@ try {
   const saves = []
   const scopedCarts = new Map()
   const pendingCartReads = new Map()
-  const renderPreviews = new Map()
   const summaryRequests = []
   const summaryPlans = []
   function planSummary(fail = false) {
@@ -64,16 +63,9 @@ try {
     const path = new URL(request.url()).pathname
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
     const cartFloorId = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/cart$/)?.[1]
-    const renderFloorId = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/render-previews$/)?.[1]
     if (request.method() === 'GET' && cartFloorId && scopedCarts.has(cartFloorId)) {
       await pendingCartReads.get(cartFloorId)
       return respond(scopedCarts.get(cartFloorId))
-    }
-    if (request.method() === 'GET' && renderFloorId) {
-      const zoneId = new URL(request.url()).searchParams.get('zoneId')
-      const preview = renderPreviews.get(zoneId)
-      assert.ok(!preview || preview.floorId === renderFloorId, '效果图必须从空间所属楼层查询')
-      return respond(preview ? [preview.item] : [])
     }
     if (path === '/api/v1/office/projects' && request.method() === 'GET') {
       assert.equal(new URL(request.url()).searchParams.get('includeBudget'), 'false')
@@ -155,7 +147,7 @@ try {
 
   const workbenchPath = '/workspace/project-bench'
   await page.goto(baseUrl + workbenchPath, { waitUntil: 'networkidle' })
-  await page.getByRole('heading', { name: '项目工作台', exact: true }).waitFor()
+  await page.getByTestId('project-empty-state').waitFor()
   const appSidebar = page.getByTestId('app-sidebar')
   assert.equal(await appSidebar.locator('.sidebar-content').evaluate(element => getComputedStyle(element).scrollbarWidth), 'none', '侧栏应隐藏原生纵向滚动条，但保留滚动能力')
   const sidebarResizeHandle = page.getByTestId('sidebar-resize-handle')
@@ -409,6 +401,14 @@ try {
   await page.getByRole('textbox', { name: '双击编辑项目名称', exact: true }).press('Enter')
   await page.getByRole('button', { name: /总部项目双击/ }).waitFor()
   const projectTree = page.getByRole('region', { name: '项目与楼层', exact: true })
+  const workspaceNavigation = page.getByRole('navigation', { name: '工作区导航', exact: true })
+  async function assertSidebarActions(visible, label) {
+    for (const name of ['＋ 新建项目', '项目列表', '需求']) {
+      assert.equal(await projectTree.getByRole('button', { name, exact: true }).count(), visible ? 1 : 0, `${label}：${name}按钮应${visible ? '显示' : '隐藏'}`)
+    }
+    assert.equal(await workspaceNavigation.getByRole('link', { name: '导入记录', exact: true }).count(), visible ? 1 : 0, `${label}：导入记录按钮应${visible ? '显示' : '隐藏'}`)
+  }
+  await assertSidebarActions(true, '图纸上传页')
   const treeColumnCounts = await projectTree.locator(':scope > div.grid, article > div.grid').evaluateAll(elements =>
     elements.map(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length))
   assert.equal(treeColumnCounts.length, 2, '应同时渲染项目卡片与楼层列表')
@@ -468,6 +468,7 @@ try {
   await page.waitForURL(/floorId=OFLR-SECOND-1/)
   await page.goto(`${baseUrl}/canvas?floorId=OFLR-SECOND-1`, { waitUntil: 'networkidle' })
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('floorId') === 'OFLR-SECOND-1')
+  await assertSidebarActions(true, '空间画布页')
   assert.equal(await projectTree.getByRole('button', { name: /总部项目双击/ }).count(), 0, '侧栏只显示当前项目')
   assert.equal(await projectTree.getByRole('button', { name: /滨江智能办公/ }).count(), 1)
 
@@ -515,11 +516,11 @@ try {
   }
   await page.waitForURL(url => url.pathname === workbenchPath && url.searchParams.get('floorId') === 'OFLR-1' && url.searchParams.get('view') === 'overview')
   await page.getByTestId('project-overview-drawing').filter({ hasText: 'first.png' }).waitFor()
-  await page.getByRole('button', { name: '新建项目', exact: true }).click()
+  await page.getByRole('link', { name: '上传或识别图纸', exact: true }).click()
+  await projectTree.getByRole('button', { name: '＋ 新建项目', exact: true }).click()
   await page.getByRole('heading', { name: '创建办公项目', exact: true }).waitFor()
   await page.getByRole('button', { name: '关闭创建项目', exact: true }).click()
   // 项目切换用例已回到 1F；导航回归的空间数据必须写入后续点击的 3F。
-  await page.getByRole('link', { name: '上传或识别图纸', exact: true }).click()
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^3F/ }).click()
   await page.getByRole('heading', { name: '3F · 上传办公图纸', exact: true }).waitFor()
   await page.evaluate(() => {
@@ -549,11 +550,6 @@ try {
   for (const { floorId, zoneId, name, qty } of [first, floorTreeTarget, second]) {
     scopedCarts.set(floorId, [{ lineId: `cart-${floorId}`, projectId: floorId, zoneId, zoneName: name, productId: 'SAMPLE-OF-03', qty }])
   }
-  renderPreviews.set(first.zoneId, { floorId: first.floorId, item: {
-    previewId: 'RENDER-A', zoneId: first.zoneId, zoneName: first.name, status: 'SUCCEEDED',
-    purpose: 'CONFIRMED_SCHEME', style: '暖木自然', stale: true, imageUrl: '/uploads/render-previews/workbench.png',
-  } })
-  await context.route('**/uploads/render-previews/workbench.png', route => route.fulfill({ contentType: 'image/png', body: png }))
   await page.evaluate(fixtures => {
     for (const { floorId, zoneId, name, qty } of fixtures) {
       const key = `rsdp-office-v01:MOCK-USER:${floorId}`
@@ -611,11 +607,11 @@ try {
   const roomRow = roomTable.getByRole('row').filter({ hasText: first.name })
   await roomRow.getByRole('cell', { name: '11.0 m²', exact: true }).waitFor()
   await roomRow.getByRole('cell', { name: '2 / 2 件', exact: true }).waitFor()
-  await page.getByText('方案效果图 · 暖木自然 · 历史版本', { exact: true }).waitFor()
+  await assertSidebarActions(false, '项目总览页')
   await page.getByRole('navigation', { name: '项目总览楼层' }).getByRole('link', { name: '2F', exact: true }).click()
   await roomTable.getByRole('link', { name: floorTreeTarget.name, exact: true }).waitFor()
+  await assertSidebarActions(false, '切换楼层后的项目总览页')
   assert.equal(await roomRow.count(), 0, '总览切层后不能显示上一层房间')
-  assert.equal(await page.getByText('方案效果图 · 暖木自然 · 历史版本', { exact: true }).count(), 0)
   await roomTable.getByRole('link', { name: floorTreeTarget.name, exact: true }).click()
   await page.waitForURL(url => url.searchParams.get('zoneId') === floorTreeTarget.zoneId && url.searchParams.get('view') === 'products')
   await benchLink.click()

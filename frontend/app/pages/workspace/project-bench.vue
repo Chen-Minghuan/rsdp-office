@@ -4,9 +4,7 @@ import { projectBenchPath, projectOverviewRoute } from '~/utils/projectBenchRout
 import { projectStatusOptions, type ProjectStatusFilter } from '~/utils/projectStatus'
 
 const workspace = useWorkspaceStore()
-const { canCreateProject } = useAuth()
 const { isProjectDrawing, isProjectOverview } = useWorkspaceNavigation()
-const showCreate = ref(false)
 const activeStatus = ref<ProjectStatusFilter>('ALL')
 // 列表视图每次进入时重取项目列表：方案确认/失效、新增楼层后阶段与进度由后端重新派生。
 onMounted(() => {
@@ -20,14 +18,13 @@ const statusCards = computed(() => [
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col gap-4 p-4 lg:p-5">
-    <header class="flex flex-none flex-wrap items-center justify-between gap-3">
-      <h1 class="text-[25px] font-bold tracking-tight">项目工作台</h1>
-      <div class="flex flex-wrap items-center gap-2">
-        <NuxtLink v-if="isProjectDrawing && workspace.currentFloorId" :to="projectOverviewRoute(workspace.currentFloorId)" class="border border-accent-line px-3 py-2 text-sm font-semibold text-accent-ink hover:bg-accent-tint">项目总览</NuxtLink>
-        <NuxtLink v-if="isProjectDrawing || isProjectOverview" :to="projectBenchPath" class="border border-accent-line px-3 py-2 text-sm font-semibold text-accent-ink hover:bg-accent-tint">返回项目列表</NuxtLink>
-        <button v-if="canCreateProject && workspace.projects.length" type="button" class="border border-accent bg-accent px-3 py-2 text-sm font-semibold text-white hover:bg-accent-ink" @click="showCreate = true">新建项目</button>
-      </div>
+  <div class="flex h-full min-h-0 flex-col  p-4 lg:p-5">
+    <header v-if="isProjectDrawing || isProjectOverview" class="flex flex-none flex-wrap items-center justify-between gap-3">
+      <NuxtLink :to="projectBenchPath" class="inline-flex items-center gap-1.5 border border-transparent px-3 py-1 text-sm font-semibold text-accent-ink hover:bg-accent-tint">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true" data-slot="icon" class="shrink-0" style="width: 14px; height: 14px; min-width: 14px; min-height: 14px;"><path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18"></path></svg>
+        返回项目列表
+      </NuxtLink>
+      <NuxtLink v-if="isProjectDrawing && workspace.currentFloorId" :to="projectOverviewRoute(workspace.currentFloorId)" class="border border-accent-line px-3 py-1 text-sm font-semibold text-accent-ink hover:bg-accent-tint">项目总览</NuxtLink>
     </header>
 
     <section v-if="!isProjectDrawing && !isProjectOverview" class="grid flex-none grid-cols-2 gap-3 md:grid-cols-4" aria-label="项目阶段筛选">
@@ -45,7 +42,5 @@ const statusCards = computed(() => [
     </div>
     <ProjectBenchOverview v-else-if="isProjectOverview && workspace.currentProject && workspace.currentFloorId" :project="workspace.currentProject" :floor-id="workspace.currentFloorId" />
     <ProjectBenchList v-else :status-filter="activeStatus" />
-
-    <ProjectCreateDialog v-if="showCreate && canCreateProject" @close="showCreate = false" />
   </div>
 </template>
