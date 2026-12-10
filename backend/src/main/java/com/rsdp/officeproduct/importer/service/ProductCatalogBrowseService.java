@@ -112,7 +112,7 @@ public class ProductCatalogBrowseService {
             : List.of();
         if (!includeShared) {
             // Older clients preselect the first suggestion on Enter.
-            if (!localLabels.isEmpty() && CatalogKeyword.isStaffDeskQuery(keyword)) {
+            if (!localLabels.isEmpty() && CatalogKeyword.hasAliases(keyword)) {
                 return Stream.concat(Stream.of(keyword), localLabels.stream()).distinct().limit(count).toList();
             }
             return localLabels;
@@ -141,7 +141,7 @@ public class ProductCatalogBrowseService {
 
     private List<String> sharedSuggestions(String term, String path, String color, int count) {
         Set<String> hidden = links.hiddenRspuIds();
-        boolean aliases = CatalogKeyword.isStaffDeskQuery(term);
+        boolean aliases = CatalogKeyword.hasAliases(term);
         return sharedProducts().stream()
             .filter(row -> visible(row, hidden) && SHARED_STATUS.equals(row.getStatus()))
             .filter(row -> matchesSharedFilters(row, path, color))
@@ -216,7 +216,7 @@ public class ProductCatalogBrowseService {
                                       String category, String color, ProductFilter filter) {
         try {
             var hidden = links.hiddenRspuIds();
-            if (CatalogKeyword.isStaffDeskQuery(search) || !hidden.isEmpty() || filter != null || !category.isEmpty() || !color.isEmpty()) {
+            if (CatalogKeyword.hasAliases(search) || !hidden.isEmpty() || filter != null || !category.isEmpty() || !color.isEmpty()) {
                 return filteredSharedWindow(start, size, localMatches, search, category, color, filter, null, "", hidden);
             }
 

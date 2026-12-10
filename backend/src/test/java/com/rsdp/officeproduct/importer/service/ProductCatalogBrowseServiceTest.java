@@ -338,6 +338,31 @@ class ProductCatalogBrowseServiceTest {
     }
 
     @Test
+    void executiveDeskSearchAndSuggestionsMatchPublicNamesAndCategories() {
+        seedLocal(0);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        when(local.browseCounts(WORKSPACE_SCOPE, "高管桌", "", "")).thenReturn(new LocalCatalogReader.Counts(0, 0));
+        var named = sharedRow(1);
+        named.setProductName("2.6米高管台右");
+        named.setCategoryPath(List.of("办公家具"));
+        var classified = sharedRow(2);
+        classified.setProductName("E260 左向");
+        classified.setCategoryPath(List.of("办公家具", "大班台"));
+        var manager = sharedRow(3);
+        manager.setProductName("2米主管台");
+        var president = sharedRow(4);
+        president.setProductName("3.2米总裁台");
+        var chair = sharedRow(5);
+        chair.setProductName("高管椅");
+        when(rsdp.listSharedCatalogForBrowse()).thenReturn(List.of(named, classified, manager, president, chair));
+
+        var page = service.page(1, 20, "高管桌", "", "", new CatalogProductPageRequest(), "");
+        assertThat(page.total()).isEqualTo(2);
+        assertThat(page.rows()).extracting(ProductCatalogBrowseService.Row::shared).containsExactly(named, classified);
+        assertThat(service.suggestions("高管桌", "", "", 8, true)).containsExactlyInAnyOrder("2.6米高管台右", "E260 左向");
+    }
+
+    @Test
     void publicSearchReceivesOriginalKeywordWhileLocalBrowseUsesTheNewEntry() {
         seedLocal(1);
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);

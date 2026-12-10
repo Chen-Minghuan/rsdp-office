@@ -24,7 +24,9 @@ public final class OfficeFurnitureRelevance {
             Stream.of("办公桌", "电脑桌", "写字桌", "书桌", "desk")).toArray(String[]::new)),
         WORKSTATION(Family.OFFICE_DESK, "工位", Stream.concat(CatalogKeyword.WORKSTATION_NAMES.stream(),
             Stream.of("工作站", "卡位", "工位", "workstation")).toArray(String[]::new)),
-        EXECUTIVE_DESK(Family.OFFICE_DESK, "主管／高管桌", "大班台", "班台", "高管桌", "主管桌", "主管台", "主管直线桌", "高管直线桌", "经理桌", "老板桌", "executive desk"),
+        EXECUTIVE_DESK(Family.OFFICE_DESK, "主管／高管桌", Stream.of(CatalogKeyword.EXECUTIVE_DESK_NAMES,
+            CatalogKeyword.MANAGER_DESK_NAMES, CatalogKeyword.PRESIDENT_DESK_NAMES, List.of("班台", "经理桌", "executive desk"))
+            .flatMap(List::stream).toArray(String[]::new)),
         COFFEE_TABLE(Family.LOW_TABLE, "茶几", "茶几", "咖啡几", "咖啡桌", "coffee table", "cocktail table"),
         SIDE_TABLE(Family.LOW_TABLE, "边几", "沙发边几", "沙发侧几", "边几", "角几", "侧几", "边桌", "圆几", "方几", "side table", "end table"),
         MEETING_TABLE(Family.MEETING, "会议／洽谈桌", "会议桌", "会议台", "洽谈桌", "谈判桌", "conference table", "meeting table"),

@@ -32,14 +32,12 @@ export interface CatalogCategoryOption {
   label: string
 }
 
-/**
- * 家具分类与商品库分类路径的用词并不一致（如「高管桌」对应「班台/大班台」）。
- * 这里只做选品入口的预筛选提示，最终仍由商品库分类筛选和手动筛选决定。
- */
+/** 已支持跨目录按名称及品类别名查找的布局桌型。 */
+export function catalogSelectionKeyword(category: string) {
+  return ['职员桌', '高管桌', '主管桌', '总裁桌'].includes(category) ? category : ''
+}
+
 const CATALOG_CATEGORY_ALIASES: Record<string, string[]> = {
-  '职员桌': ['职员桌', '办公桌', '职员台', '职员直线桌', '电脑桌', '写字桌', '书桌', '工位', '屏风卡位', '屏风桌', '办公工位', '工作站', '卡位'],
-  '主管桌': ['主管桌', '主管台', '主管直线桌', '经理桌', '高管桌', '大班台', '班台', '老板桌'],
-  '高管桌': ['高管桌', '高管直线桌', '高管台', '大班台', '班台', '老板桌', '经理桌', '主管桌'],
   '前台': ['前台', '接待台', '迎宾台'],
   '座椅': ['座椅', '椅子', '办公椅', '办公转椅', '职员椅', '电脑椅', '转椅', '总裁椅', '高管椅', '主管椅', '经理椅', '老板椅', '班椅', '会议椅', '洽谈椅', '访客椅', '接待椅', '宾客椅', '休闲椅', '休闲单椅', '扶手椅', '单椅', '吧椅', '吧凳', '高脚椅', '餐椅'],
   '会议与洽谈': ['会议桌', '会议台', '洽谈桌', '谈判桌', '会议', '洽谈', '桌子', '桌类'],
@@ -161,7 +159,8 @@ export function catalogSelectionQuery(slot: CatalogSelectionSlot, options: Catal
     targetIds: (options.targetIds?.length ? options.targetIds : slotDefaultTargetIds(slot)).join(','),
   }
   if (options.floorId) query.floorId = options.floorId
-  if (slot.category === '职员桌') query.search = slot.category
+  const keyword = catalogSelectionKeyword(slot.category)
+  if (keyword) query.search = keyword
   else if (slot.category) query.category = slot.category
   return query
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { CatalogBrowseFacets, CatalogBrowseRow, CatalogFacets, CatalogProductFilters, ImportedProduct } from '~/types/imported-products'
-import { matchCatalogCategoryOption } from '~/utils/catalogSelection'
+import { catalogSelectionKeyword, matchCatalogCategoryOption } from '~/utils/catalogSelection'
 import { cloneProductFilters, countProductFilters, emptyProductFilters, FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
 import { localCatalogProduct } from '~/utils/localCatalogProduct'
@@ -131,9 +131,10 @@ const categories = computed(() => [
   ...(catalogFacets.value?.sharedCategories ?? []).map(label => ({ value: 'shared:' + label, label })),
 ].sort((a, b) => a.label.localeCompare(b.label, 'zh-CN')))
 const colors = computed(() => [...(catalogFacets.value?.colors ?? [])].sort((a, b) => a.localeCompare(b, 'zh-CN')))
-// 旧链接以 category=职员桌 表达家具用途，新链接直接带跨目录搜索词。
-const requestedCategory = computed(() => selectionCategory.value === '职员桌' ? '' : selectionCategory.value)
-const requestedKeyword = computed(() => selectionSearch.value || (selectionCategory.value === '职员桌' ? '职员桌' : ''))
+// 兼容以 category 表达布局桌型的旧选品链接。
+const legacyKeyword = computed(() => catalogSelectionKeyword(selectionCategory.value))
+const requestedCategory = computed(() => legacyKeyword.value ? '' : selectionCategory.value)
+const requestedKeyword = computed(() => selectionSearch.value || legacyKeyword.value)
 const requestedOption = computed(() => matchCatalogCategoryOption(requestedCategory.value, categories.value))
 const selectionCategoryFallback = computed(() => selectionActive.value && requestedCategory.value
   && catalogFacets.value && !requestedOption.value ? selectionActiveSlot.value?.label || requestedCategory.value : '')

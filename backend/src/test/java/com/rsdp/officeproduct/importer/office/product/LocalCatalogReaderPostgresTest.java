@@ -118,6 +118,24 @@ class LocalCatalogReaderPostgresTest {
     }
 
     @Test
+    void executiveDeskAliasesKeepManagerAndPresidentProductsSeparate() {
+        String updated = "2026-01-01T10:00:00+08:00";
+        product("E", "WS-A", "2.6米高管台右", "OF", "01", "D01", updated);
+        product("M", "WS-A", "2米主管台", "OF", "02", "D02", updated);
+        product("P", "WS-A", "3.2米总裁台", "OF", "03", "D03", updated);
+        product("C", "WS-A", "高管椅", "OF", "04", "C04", updated);
+        product("S", "WS-A", "双人位职员台", "OF", "05", "S05", updated);
+
+        for (String term : List.of("高管桌", "大班台", "高管直线桌")) {
+            assertEquals(1, reader.browseCounts("WS-A", term, "", "").matching());
+            assertEquals(List.of("E"), ids(reader.browseRows("WS-A", term, "", "", 0, 10)));
+            assertEquals(List.of("2.6米高管台右"), reader.suggestions("WS-A", term, "", "", 8));
+        }
+        assertEquals(List.of("M"), ids(reader.browseRows("WS-A", "主管桌", "", "", 0, 10)));
+        assertEquals(List.of("P"), ids(reader.browseRows("WS-A", "总裁桌", "", "", 0, 10)));
+    }
+
+    @Test
     void ranksExactBeforePrefixBeforeContainmentBeforeTrigram() {
         product("P-NAME-EXACT", "WS-A", "会议桌", "TB", "C-1", "M-1", "2026-01-05T10:00:00+08:00");
         product("P-PREFIX", "WS-A", "会议桌组合", "TB", "C-2", "M-2", "2026-01-06T10:00:00+08:00");

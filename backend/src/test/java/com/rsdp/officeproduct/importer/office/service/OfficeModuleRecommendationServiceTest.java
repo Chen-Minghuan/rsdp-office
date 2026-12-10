@@ -149,6 +149,25 @@ class OfficeModuleRecommendationServiceTest {
             .map(candidate -> candidate.getProduct()).toList());
     }
 
+    @Test void executiveModuleRecognizesFittingExecutiveTaiInBroadOfficeCategory() {
+        var module = (Map<String,Object>) canvas.getObjects().get(1);
+        module.put("furnitureTemplateId", "desk-executive");
+        module.put("y", 2000);
+        module.put("w", 2600);
+        module.put("h", 1600);
+        var fit = sku("E26", "2600", "1600");
+        fit.setName("2.6米高管台右");
+        var wide = sku("E28", "2800", "1600");
+        wide.setName("2.8米高管台");
+        var chair = sku("C1", "600", "600");
+        chair.setName("高管椅");
+        for (var item : List.of(fit, wide, chair)) item.setCategoryPath(List.of("办公家具"));
+        when(office.listOfficeProducts()).thenReturn(List.of(wide, chair, fit));
+
+        assertEquals(List.of(fit), service.recommend("P", request()).getCandidates().stream()
+            .map(candidate -> candidate.getProduct()).toList());
+    }
+
     @Test void ranksCoffeeTablesBeforeSimilarFurnitureAndTagsAndRejectsIncompatibleFurniture() {
         var module = (Map<String,Object>) canvas.getObjects().get(1);
         module.put("furnitureTemplateId", "UMOD-COFFEE");
