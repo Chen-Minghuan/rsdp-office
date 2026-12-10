@@ -18,6 +18,7 @@ export function useCatalogSelection() {
   const targetIds = computed(() => queryText('targetIds').split(',').map(id => id.trim()).filter(Boolean))
   const category = computed(() => queryText('category'))
   const search = computed(() => queryText('search'))
+  const catalogMode = computed(() => queryText('catalogMode') === 'browse' || category.value || search.value ? 'browse' : 'recommendation')
   const active = computed(() => queryText('selectFor') === '1' && !!zoneId.value && targetIds.value.length > 0)
 
   const ready = ref(false)
@@ -74,10 +75,10 @@ export function useCatalogSelection() {
   }
 
   function selectSlot(slot: CatalogSelectionSlot) {
-    return router.replace({ path: route.path, query: { ...route.query, category: undefined, search: undefined, ...slotQuery(slot) } })
+    return router.replace({ path: route.path, query: { ...route.query, catalogMode: undefined, category: undefined, search: undefined, ...slotQuery(slot) } })
   }
 
-  function productLinkQuery(targetIdsOverride?: string[]) {
+  function productLinkQuery(targetIdsOverride?: string[], browsing = { mode: catalogMode.value, category: category.value, search: search.value }) {
     const ids = targetIdsOverride?.length ? targetIdsOverride : targetIds.value
     const query: Record<string, string> = {
       selectFor: '1',
@@ -85,14 +86,19 @@ export function useCatalogSelection() {
       targetIds: ids.join(','),
     }
     if (floorId.value) query.floorId = floorId.value
-    if (category.value) query.category = category.value
-    if (search.value) query.search = search.value
+    if (browsing.mode === 'browse') {
+      query.catalogMode = 'browse'
+      if (browsing.search) query.search = browsing.search
+      if (browsing.category) query.category = browsing.category
+    }
     return query
   }
 
   /** 详情返回时恢复已提交的关键词和分类。 */
-  function setBrowseFilters(value: string, keyword: string) {
+  function setBrowseFilters(value: string, keyword: string, mode: 'browse' | 'recommendation' = 'browse') {
     const query = { ...route.query }
+    if (mode === 'browse') query.catalogMode = 'browse'
+    else delete query.catalogMode
     if (value) query.category = value
     else delete query.category
     if (keyword) query.search = keyword
@@ -109,6 +115,7 @@ export function useCatalogSelection() {
     zoneId,
     targetIds,
     category,
+    catalogMode,
     search,
     active,
     ready,

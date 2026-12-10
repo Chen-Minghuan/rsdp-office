@@ -169,8 +169,8 @@ export function useOfficeApi() {
     })
   }
 
-  async function loadCanvas() {
-    const dto = await request<CanvasDto | null>('GET', `/api/v1/office/projects/${requireProjectId()}/canvas`)
+  async function loadCanvas(floorId = requireProjectId()) {
+    const dto = await request<CanvasDto | null>('GET', `/api/v1/office/projects/${encodeURIComponent(floorId)}/canvas`)
     if (!dto) return null
     return {
       objects: dto.objects || [],
