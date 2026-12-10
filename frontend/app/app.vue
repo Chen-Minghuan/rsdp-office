@@ -51,4 +51,5 @@ watch([() => route.value.path, isProjectWorkflow], () => { void initializeWorksp
       </main>
     </div>
   </div>
+  <NotifyHost />
 </template>

@@ -181,7 +181,8 @@
 .opacity-slider { appearance:none; height:3px; display:block; width:100%; background:var(--color-line); accent-color:var(--color-accent); margin:12px 0 22px; }
 .opacity-slider::-webkit-slider-thumb { appearance:none; height:11px; width:11px; border:1px solid var(--color-accent-line); background:white; border-radius:50%; cursor:pointer; }
 .review-page-footer { flex:none; display:flex; align-items:center; justify-content:space-between; height:42px; padding:0 30px; color:#a2a89b; font-size:10px; }
-.review-toast { position:absolute; z-index:5; bottom:115px; left:50%; transform:translateX(-50%); background:#435c4c; color:#fff; box-shadow:0 3px 15px #52664925; border-radius:7px; padding:12px 20px; font-size:11px; max-width:85%; text-align:center; pointer-events:none; }
+/* review-toast 已迁移到全局 NotifyHost（className 透传保留供 e2e 定位） */
+
 .calibration-canvas-hint { position:absolute; z-index:3; top:66px; left:50%; transform:translateX(-50%); padding:11px; border:1px solid #ead4ad; border-radius:7px; background:#fffcf2; color:#a38450; font-size:11px; white-space:nowrap; }
 .calibration-cancel { position:absolute; z-index:3; top:66px; right:18px; padding:9px 12px; border:1px solid #ead4ad; border-radius:7px; background:#fffcf2; color:#a38450; font-size:11px; white-space:nowrap; }
 .calibration-cancel:hover { background:#fdf3df; }

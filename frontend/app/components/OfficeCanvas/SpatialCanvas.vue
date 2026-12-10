@@ -40,9 +40,9 @@ const emit = defineEmits<{
   (e: 'insertVertex', spaceId: string, edgeIndex: number): void
   (e: 'transformStart', spaceId: string, operation: ContourOperation, point: { x: number; y: number }): void
   (e: 'pointerCancel'): void
-  (e: 'pointerDown', p: { x: number; y: number }): void
+  (e: 'pointerDown', p: { x: number; y: number }, nativeEvent?: PointerEvent): void
   (e: 'pointerMove', p: { x: number; y: number }): void
-  (e: 'pointerUp', p: { x: number; y: number }): void
+  (e: 'pointerUp', p: { x: number; y: number }, nativeEvent?: PointerEvent): void
   (e: 'updateCamera', camera: CameraTransform): void
   (e: 'panChange', active: boolean): void
   (e: 'viewport', size: { width: number; height: number }): void
@@ -199,7 +199,7 @@ function onPointerDown(event: PointerEvent) {
       else if (boundaryEdge !== null) emit('transformStart', spaceId, { edge: Number(boundaryEdge) }, svgToPoint(screen))
     }
   }
-  emit('pointerDown', svgToPoint(screen))
+  emit('pointerDown', svgToPoint(screen), event)
 }
 function onPointerMove(event: PointerEvent) {
   if (!drag.value || !svgRef.value || drag.value.pointerId !== event.pointerId) return
@@ -224,7 +224,7 @@ function onPointerUp(event: PointerEvent) {
   if (!start.pan) {
     const point = svgToPoint(screenPoint(event))
     emit('pointerMove', point)
-    emit('pointerUp', point)
+    emit('pointerUp', point, event)
   }
   drag.value = null
   if (start.temporaryPan) emit('panChange', false)
