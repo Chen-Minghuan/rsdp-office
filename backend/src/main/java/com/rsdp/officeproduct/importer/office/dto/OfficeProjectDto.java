@@ -18,7 +18,6 @@ public class OfficeProjectDto {
     private Integer requirementsRevision;
     private ProjectMemberDto leader;
     private List<ProjectMemberDto> collaborators;
-    private List<ProjectReferenceImage> referenceImages;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     private List<OfficeFloorDto> floors;

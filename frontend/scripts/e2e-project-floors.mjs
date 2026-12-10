@@ -41,6 +41,8 @@ try {
   }))
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=', 'base64')
   const projects = []
+  const createBodies = []
+  const projectReferencePatches = []
   const deletedFloorIds = []
   let addedFloorSeq = 0
   const saves = []
@@ -89,14 +91,19 @@ try {
     }
     if (path === '/api/v1/office/projects' && request.method() === 'POST') {
       const body = request.postDataJSON()
+      createBodies.push(body)
       const isSecondProject = projects.length > 0
       const projectId = isSecondProject ? 'OPRJ-TEST-2' : 'OPRJ-TEST'
       const floorIdPrefix = isSecondProject ? 'OFLR-SECOND-' : 'OFLR-'
       const project = { projectId, name: body.name, customerRequirements: body.customerRequirements, requirementsRevision: 1,
-        leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER' }, collaborators: [], referenceImages: [],
+        leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER' }, collaborators: [],
         floors: body.floors.map((floor, index) => ({ projectId, floorId: `${floorIdPrefix}${index + 1}`, name: floor.name, sortOrder: index + 1 })) }
       projects.push(project)
       return respond(project)
+    }
+    if (request.method() === 'PATCH' && /^\/api\/v1\/office\/projects\/[^/]+\/references$/.test(path)) {
+      projectReferencePatches.push(request.postDataJSON())
+      return respond(null)
     }
     if (path === '/api/v1/office/projects/OPRJ-TEST' && request.method() === 'PATCH') {
       projects[0].name = request.postDataJSON().name
@@ -176,6 +183,9 @@ try {
   assert.equal(await sidebarResizeHandle.isVisible(), false, '窄屏不应显示侧栏宽度拖拽把手')
   await page.setViewportSize({ width: 1600, height: 1000 })
   await page.getByRole('button', { name: '新建项目', exact: true }).click()
+  const createDialog = page.locator('form', { hasText: '创建办公项目' })
+  await createDialog.waitFor()
+  assert.equal(await createDialog.getByTestId('reference-images-editor').count(), 0, '创建项目不再提供项目图片上传')
   await page.getByPlaceholder('例如：深圳 XX 集团总部办公').fill('总部办公大楼')
   await page.getByPlaceholder('记录客户偏好、工位数量、预算或其他需要持续提醒的事项').fill('保留开放办公区，控制预算')
   await page.getByPlaceholder('例如：1F, 2F, 7~9F, 11F').fill('2F')
@@ -183,6 +193,7 @@ try {
   assert.deepEqual(await page.locator('form span').filter({ hasText: /^1F$|^2F$/ }).allTextContents(), ['1F', '2F'])
   await page.getByRole('button', { name: '创建项目', exact: true }).click()
   await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
+  assert.equal(Object.hasOwn(createBodies[0], 'referenceImages'), false, '创建项目请求不再携带项目图片')
   assert.equal(new URL(page.url()).pathname, workbenchPath)
   assert.match(page.url(), /floorId=OFLR-1/)
 
@@ -383,10 +394,15 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-testid="requirements-flip-card"]')?.getAttribute('data-view') === 'summary')
 
   await page.getByTitle('编辑项目名称和楼层名称', { exact: true }).click()
+  const settingsDialog = page.locator('form', { hasText: '编辑项目与楼层' })
+  await settingsDialog.waitFor()
+  assert.equal(await settingsDialog.getByTestId('reference-images-editor').count(), 0, '项目设置不再提供项目图片上传')
+  const referencePatchesBeforeSave = projectReferencePatches.length
   await page.getByRole('textbox', { name: '编辑项目名称' }).fill('总部办公项目（已编辑）')
   await page.getByRole('textbox', { name: '编辑楼层名称 1' }).fill('首层')
   await page.getByRole('button', { name: '保存修改', exact: true }).click()
   await page.getByRole('heading', { name: '编辑项目与楼层', exact: true }).waitFor({ state: 'hidden' })
+  assert.equal(projectReferencePatches.length, referencePatchesBeforeSave, '项目设置保存不得调用已移除的项目图片接口')
   await page.getByRole('heading', { name: '首层 · 上传办公图纸', exact: true }).waitFor()
   assert.equal(await page.getByRole('region', { name: '项目设计流程' }).getByText('first.png', { exact: true }).count(), 0)
   assert.match(page.url(), /floorId=OFLR-1/)
@@ -831,7 +847,7 @@ try {
   projects.splice(0, projects.length, {
     projectId: 'OPRJ-TEST', name: longProjectName, customerRequirements: '', requirementsRevision: 1,
     leader: { userId: 'MOCK-USER', username: 'test', displayName: longLeaderName, role: 'LEADER' },
-    collaborators: [], referenceImages: [],
+    collaborators: [],
     floors: [{ projectId: 'OPRJ-TEST', floorId: 'OFLR-LONG', name: longFloorName, sortOrder: 1 }],
   })
   await page.evaluate(({ spaceName, zoneType }) => {

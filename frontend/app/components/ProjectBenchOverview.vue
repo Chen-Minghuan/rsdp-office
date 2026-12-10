@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ProjectBudget, ProjectReferenceImage, WorkspaceProject } from '~/types/workspace'
-import { sameOriginAssetUrl } from '~/utils/apiBase'
+import projectReferenceCover from '~/assets/project-reference-cover.png'
 import { drawingMatchesPlan } from '~/utils/drawingContext'
 import { projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import { authEnabled } from '~/composables/useAuth'
@@ -69,7 +69,6 @@ watch([() => props.project.projectId, storageScope], async ([projectId], _, onCl
 }, { immediate: true })
 
 const floors = computed(() => [...props.project.floors].sort((a, b) => a.sortOrder - b.sortOrder))
-const cover = computed(() => props.project.referenceImages[0])
 
 const showProposalDate = ref(false)
 const proposalTargetDate = ref('')
@@ -159,10 +158,10 @@ function roomRoute(zoneId: string) {
 <template>
   <div class="grid gap-5 text-neutral-900" data-testid="project-bench-overview">
     <section class="overview-hero grid items-stretch gap-4 border-y border-neutral-200 py-4" aria-label="项目概况">
-      <figure v-if="cover" class="m-0 min-w-0">
-        <img :src="sameOriginAssetUrl(cover.url)" :alt="cover.name || '项目参考图'" class="aspect-[1.9] w-full border border-neutral-200 object-cover">
+      <figure class="m-0 min-w-0">
+        <img :src="projectReferenceCover" alt="项目参考图" width="865" height="481" data-testid="project-overview-fixed-image"
+          class="aspect-[865/481] w-full border border-neutral-200 object-cover">
       </figure>
-      <div v-else class="grid min-h-25 place-items-center bg-neutral-100 px-3 text-sm text-neutral-600">暂无项目参考图</div>
       <div class="flex min-w-0 flex-col justify-between gap-3">
         <h2 class="wrap-break-word text-xl font-bold leading-tight xl:text-2xl">{{ project.projectName }}</h2>
         <p class="text-sm text-neutral-600">{{ floors.length }} 个楼层</p>

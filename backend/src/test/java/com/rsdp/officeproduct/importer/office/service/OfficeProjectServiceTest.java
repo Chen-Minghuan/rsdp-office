@@ -533,16 +533,12 @@ class OfficeProjectServiceTest {
             () -> service.requireFloor("UNKNOWN-WORKSPACE")).getMessage());
     }
 
-    @Test void createsProjectWithLeaderCollaboratorsAndReferenceImages() {
+    @Test void createsProjectWithLeaderAndCollaborators() {
         activeUser("USR-1", "leader");
         activeUser("USR-2", "collab");
         var request = request("总部", List.of("一层"));
         request.setLeaderUserId("USR-1");
         request.setCollaboratorUserIds(List.of("USR-2"));
-        var image = new ProjectReferenceImage();
-        image.setUrl("/uploads/images/abc.png");
-        image.setName("风格参考");
-        request.setReferenceImages(List.of(image));
 
         var created = service.createProject(request);
         assertEquals("USR-1", created.getLeader().getUserId());
@@ -550,17 +546,14 @@ class OfficeProjectServiceTest {
         assertEquals("leader 显示名", created.getLeader().getDisplayName());
         assertEquals(1, created.getCollaborators().size());
         assertEquals("USR-2", created.getCollaborators().get(0).getUserId());
-        assertEquals(1, created.getReferenceImages().size());
-        assertEquals("/uploads/images/abc.png", created.getReferenceImages().get(0).getUrl());
         assertEquals(2, members.size());
         assertEquals(1, members.stream().filter(member -> "LEADER".equals(member.getRole())).count());
 
         var tree = service.listProjects();
         assertEquals("USR-1", tree.get(0).getLeader().getUserId());
-        assertEquals(1, tree.get(0).getReferenceImages().size());
     }
 
-    @Test void rejectsInvalidMemberSetsAndExternalImageUrls() {
+    @Test void rejectsInvalidMemberSets() {
         activeUser("USR-1", "leader");
         activeUser("USR-2", "collab");
         var disabled = activeUser("USR-3", "disabled");
@@ -592,14 +585,6 @@ class OfficeProjectServiceTest {
         duplicated.setCollaboratorUserIds(List.of("USR-2", "USR-2"));
         assertEquals("协作者不能重复", assertThrows(BusinessException.class,
             () -> service.createProject(duplicated)).getMessage());
-
-        var externalImage = request("项目", List.of("一层"));
-        externalImage.setLeaderUserId("USR-1");
-        var image = new ProjectReferenceImage();
-        image.setUrl("https://example.com/evil.png");
-        externalImage.setReferenceImages(List.of(image));
-        assertEquals("参考图片地址无效，仅支持本站上传的图片", assertThrows(BusinessException.class,
-            () -> service.createProject(externalImage)).getMessage());
 
         assertTrue(projects.isEmpty());
         assertTrue(members.isEmpty());
@@ -853,31 +838,6 @@ class OfficeProjectServiceTest {
         var admin = activeUser("USR-9", "root");
         when(access.currentUserOrNull()).thenReturn(admin);
         assertTrue(service.listAssignableUsers(null).isEmpty());
-    }
-
-    @Test void updateReferencesReplacesImagesWithValidation() {
-        activeUser("USR-1", "leader");
-        var request = request("项目", List.of("一层"));
-        request.setLeaderUserId("USR-1");
-        var created = service.createProject(request);
-
-        var update = new UpdateProjectReferencesRequest();
-        var first = new ProjectReferenceImage();
-        first.setUrl("/uploads/images/a.png");
-        first.setName("第一张");
-        var second = new ProjectReferenceImage();
-        second.setUrl("/uploads/images/b.webp");
-        update.setReferenceImages(List.of(first, second));
-        var updated = service.updateReferences(created.getProjectId(), update);
-        assertEquals(2, updated.getReferenceImages().size());
-        assertEquals("", updated.getReferenceImages().get(1).getName());
-
-        var invalid = new UpdateProjectReferencesRequest();
-        var bad = new ProjectReferenceImage();
-        bad.setUrl("/uploads/images/../secret.png");
-        invalid.setReferenceImages(List.of(bad));
-        assertEquals("参考图片地址无效，仅支持本站上传的图片", assertThrows(BusinessException.class,
-            () -> service.updateReferences(created.getProjectId(), invalid)).getMessage());
     }
 
     private record FloorFixture(String projectId, String floorId) {}

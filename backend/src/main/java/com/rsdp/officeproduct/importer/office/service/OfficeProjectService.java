@@ -251,7 +251,6 @@ public class OfficeProjectService {
             }
             floorNames.add(floorName);
         }
-        List<ProjectReferenceImage> referenceImages = validateReferenceImages(request.getReferenceImages());
         boolean membersProvided = StringUtils.hasText(request.getLeaderUserId())
             || (request.getCollaboratorUserIds() != null && !request.getCollaboratorUserIds().isEmpty());
         List<String> collaboratorIds = List.of();
@@ -269,7 +268,6 @@ public class OfficeProjectService {
         project.setCustomerRequirements(request.getCustomerRequirements() == null ? "" : request.getCustomerRequirements());
         project.setRequirementsRevision(1);
         project.setWorkspaceId(workspaceId);
-        project.setReferenceImages(writeReferenceImages(referenceImages));
         project.setCreatedAt(now);
         project.setUpdatedAt(now);
         projectMapper.insert(project);
@@ -501,7 +499,7 @@ public class OfficeProjectService {
         return member.getRole() + ":" + member.getUserId() + "=" + OfficeProjectPermission.assigned(member.getPermissionFlags());
     }
 
-    /** 楼层级参考图：整体替换，复用项目级参考图的地址与数量校验。 */
+    /** 楼层级参考图：整体替换，使用共享的参考图地址与数量校验。 */
     @Transactional
     public OfficeFloorDto updateFloorReferences(String projectId, String floorId, UpdateProjectReferencesRequest request) {
         accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
@@ -539,22 +537,6 @@ public class OfficeProjectService {
             throw new BusinessException("楼层参考图读取失败，请另选图片");
         }
         throw new BusinessException("楼层参考图不可用，请另选不超过 10 MB 的图片");
-    }
-
-    @Transactional
-    public OfficeProjectDto updateReferences(String projectId, UpdateProjectReferencesRequest request) {
-        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
-        OfficeDesignProject project = requireProject(projectId);
-        if (request == null) {
-            throw new BusinessException("参考图片参数不能为空");
-        }
-        List<ProjectReferenceImage> images = validateReferenceImages(request.getReferenceImages());
-        project.setReferenceImages(writeReferenceImages(images));
-        project.setUpdatedAt(LocalDateTime.now());
-        projectMapper.updateById(project);
-        List<OfficeDesignFloor> floors = floors(projectId);
-        List<OfficeProjectMember> members = members(projectId);
-        return toProjectDto(project, floors, members, usersById(members));
     }
 
     /** 搜索可作为项目成员的有效用户；认证开启时只返回当前账号同工作区的在用用户。 */
@@ -869,7 +851,6 @@ public class OfficeProjectService {
         dto.setCanManageStatus(accessService.canManageStatus(project, members));
         dto.setCustomerRequirements(project.getCustomerRequirements());
         dto.setRequirementsRevision(project.getRequirementsRevision());
-        dto.setReferenceImages(readReferenceImages(project.getReferenceImages()));
         List<OfficeProjectMember> ordered = members.stream()
             .sorted(Comparator.comparing((OfficeProjectMember member) -> !OfficeProjectMember.ROLE_LEADER.equals(member.getRole())))
             .toList();

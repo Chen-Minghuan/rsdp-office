@@ -1,3 +1,5 @@
+2026-12-10 [PROJECT-006 项目总览固定参考图](tasks/PROJECT-006-fixed-project-reference-cover.md) 删除项目级参考图上传、保存、DTO/实体字段及旧 PATCH，所有项目总览改用同一前端固定 PNG；保留楼层参考图、共享上传组件与历史数据库列，不识别固定图片。前端构建、主工作流/项目楼层/楼层参考图/项目权限/模块推荐及模拟冒烟通过（均拦截 API），桌面与 390 px 模拟页面已核验；Java 全量 722 项、0 失败、0 错误、75 项数据库环境门控跳过。额外 `e2e:workspace-isolation` 停在本次未改动的匿名 `/` 登录 redirect 断言（期望项目工作台地址，实际 `null`），未计通过；真实后端/PostgreSQL、人工业务验收、独立 lint/typecheck 与 CI 未执行，未提交或部署。
+
 2026-12-08 [CAT-024 经销商共用商品库](tasks/CAT-024-shared-dealer-catalog.md) 已发布测试站 `363be5110a51`，Jenkins #32 SUCCESS。三组 12 个账号共用原 23 件商品（22 上架、1 下架），跨账号新增、修改参考价、上下架、版本及维护权限校验通过；项目仍按组隔离。原商品/规格/图片、项目和账号数据摘要保持一致。Java 本机全量 723 项、0 失败、7 项旧存储环境门控跳过，69 项 PostgreSQL 用例实跑；前端构建、工作流/冒烟模拟 UI 和真实浏览器通过。正式环境未发布，[PR #85](https://github.com/Chen-Minghuan/rsdp-office/pull/85) 待合并；本地测试使用最新 test 分支并重启。
 
 2026-12-08 [SYNC-002 main/test 差异补齐](tasks/SYNC-002-main-test-backfill.md) 整合 test 中的路由名称兼容、静态前端地址构建参数及测试部署文件和记录。前端构建、工作流/冒烟/楼层/产品选型模拟 UI、Compose 渲染通过。按用户要求统一远程 main/test 并快进本地 main，保留本地未提交改动；分支交付结果与验证边界见任务记录。本次未执行服务器部署或真实业务验收。

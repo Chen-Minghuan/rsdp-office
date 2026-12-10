@@ -24,7 +24,7 @@ const users = {
 const legacyProject = {
   projectId: 'OFFICE-PROJECT-001', name: '历史项目', customerRequirements: '', requirementsRevision: 1,
   leader: { userId: 'USER-B', username: 'dealer', displayName: '经销商 B', role: 'LEADER' },
-  collaborators: [{ userId: 'USER-C', username: 'collaborator', displayName: '协作者 C', role: 'COLLABORATOR' }], referenceImages: [],
+  collaborators: [{ userId: 'USER-C', username: 'collaborator', displayName: '协作者 C', role: 'COLLABORATOR' }],
   floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '旧楼层', sortOrder: 1 }],
 }
 const legacyDraft = {
@@ -104,7 +104,7 @@ try {
       const body = request.postDataJSON()
       const project = {
         projectId: 'OPRJ-A', name: body.name, customerRequirements: body.customerRequirements, requirementsRevision: 1,
-        leader: { ...currentUser, role: 'LEADER' }, collaborators: [], referenceImages: [],
+        leader: { ...currentUser, role: 'LEADER' }, collaborators: [],
         floors: [{ projectId: 'OPRJ-A', floorId: 'OFLR-A', name: body.floors[0].name, sortOrder: 1 }],
       }
       createdProjects.push(project)

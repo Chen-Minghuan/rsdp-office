@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { authEnabled } from '~/composables/useAuth'
-import type { AssignableUser, ProjectPermission, ProjectReferenceImage } from '~/types/workspace'
+import type { AssignableUser, ProjectPermission } from '~/types/workspace'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 
 const emit = defineEmits<{ close: [] }>()
@@ -11,7 +11,6 @@ const projectName = ref(project?.projectName || '')
 const floors = ref((project?.floors || []).map(floor => ({ floorId: floor.floorId, floorName: floor.floorName })))
 const leader = ref<AssignableUser | null>(project?.leader ? { ...project.leader } : null)
 const collaborators = ref<AssignableUser[]>(project?.collaborators.map(user => ({ ...user })) || [])
-const referenceImages = ref<ProjectReferenceImage[]>(project?.referenceImages.map(image => ({ ...image })) || [])
 const canManageMembers = ref(!authEnabled)
 const canGrant = ref(false)
 const canEdit = ref(!authEnabled)
@@ -124,8 +123,6 @@ async function save() {
       if (membersChanged || grantsChanged) await workspace.updateMembers(projectId, leader.value.userId,
         collaborators.value.map(user => user.userId), canGrant.value ? permissions : undefined)
     }
-    const imagesChanged = JSON.stringify(referenceImages.value) !== JSON.stringify(project?.referenceImages || [])
-    if (canEdit.value && imagesChanged) await workspace.updateReferenceImages(projectId, referenceImages.value)
     emit('close')
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '项目信息保存失败'
@@ -180,7 +177,6 @@ async function save() {
               </tbody>
             </table>
           </section>
-          <ProjectReferenceImagesEditor v-if="canEdit" v-model:images="referenceImages" />
         </div>
         <p v-if="error" role="alert" class="mt-4 text-xs text-red-700">{{ error }}</p>
         <div class="mt-5 flex justify-end gap-3">

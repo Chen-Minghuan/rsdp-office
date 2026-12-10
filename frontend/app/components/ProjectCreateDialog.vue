@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { authEnabled } from '~/composables/useAuth'
-import type { AssignableUser, ProjectReferenceImage } from '~/types/workspace'
+import type { AssignableUser } from '~/types/workspace'
 import { parseFloorNames } from '~/utils/workspaceFloors'
 
 const emit = defineEmits<{ close: []; created: [] }>()
@@ -12,7 +12,6 @@ const floorNames = ref(['1F'])
 const floorInput = ref('')
 const leader = ref<AssignableUser | null>(null)
 const collaborators = ref<AssignableUser[]>([])
-const referenceImages = ref<ProjectReferenceImage[]>([])
 const submitting = ref(false)
 const error = ref('')
 
@@ -57,7 +56,6 @@ async function submit() {
       floors: floors.map((floorName, index) => ({ floorName, sortOrder: index + 1 })),
       leaderUserId: leader.value?.userId,
       collaboratorUserIds: collaborators.value.map(user => user.userId),
-      referenceImages: referenceImages.value,
     })
     emit('created')
     emit('close')
@@ -88,7 +86,6 @@ async function submit() {
             <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators" :leader-optional="!authEnabled" />
             <p v-if="authEnabled" class="mt-2 text-xs text-muted">项目创建后，在「编辑 → 项目成员」中为成员勾选权限。</p>
           </div>
-          <ProjectReferenceImagesEditor v-model:images="referenceImages" />
           <section class="grid gap-3">
             <div><h3 class="text-sm font-semibold">楼层规划</h3><p class="mt-1 text-xs text-muted">支持 1F、B1F 等名称；连续楼层可输入 7~9F，多个楼层用逗号分隔。</p></div>
             <div class="flex gap-2">

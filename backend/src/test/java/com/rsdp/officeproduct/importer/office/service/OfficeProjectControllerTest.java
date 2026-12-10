@@ -4,7 +4,6 @@ import com.rsdp.officeproduct.importer.office.controller.OfficeProjectController
 import com.rsdp.officeproduct.importer.office.dto.OfficeFloorDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProjectBudgetDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProjectDto;
-import com.rsdp.officeproduct.importer.office.dto.ProjectReferenceImage;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -68,7 +67,8 @@ class OfficeProjectControllerTest {
         when(projects.updateFloor(eq("OPRJ-1"), eq("OFLR-1"), any())).thenReturn(floor);
 
         mvc.perform(get("/api/v1/office/projects")).andExpect(status().isOk())
-            .andExpect(jsonPath("$.data[0].floors[0].floorId").value("OFLR-1"));
+            .andExpect(jsonPath("$.data[0].floors[0].floorId").value("OFLR-1"))
+            .andExpect(jsonPath("$.data[0].referenceImages").doesNotExist());
         mvc.perform(get("/api/v1/office/projects").param("includeBudget", "false"))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].budgetTotal").doesNotExist());
         mvc.perform(get("/api/v1/office/projects/budgets")).andExpect(status().isOk())
@@ -93,5 +93,22 @@ class OfficeProjectControllerTest {
         verify(projects).updateRequirements(eq("OPRJ-1"), argThat(request -> "更新需求".equals(request.getCustomerRequirements())));
         verify(projects).updateProject(eq("OPRJ-1"), argThat(request -> "总部".equals(request.getName())));
         verify(projects).updateFloor(eq("OPRJ-1"), eq("OFLR-1"), argThat(request -> "首层".equals(request.getName())));
+    }
+
+    @Test void retiresProjectReferencesAndKeepsFloorReferencesRoute() throws Exception {
+        var floor = new OfficeFloorDto();
+        floor.setFloorId("OFLR-1");
+        floor.setProjectId("OPRJ-1");
+        when(projects.updateFloorReferences(eq("OPRJ-1"), eq("OFLR-1"), any())).thenReturn(floor);
+
+        mvc.perform(patch("/api/v1/office/projects/OPRJ-1/references").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"referenceImages\":[{\"url\":\"/uploads/images/old.png\"}]}"))
+            .andExpect(status().isNotFound());
+        mvc.perform(put("/api/v1/office/projects/OPRJ-1/floors/OFLR-1/references").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"referenceImages\":[{\"url\":\"/uploads/images/floor.png\",\"name\":\"楼层参考\"}]}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.floorId").value("OFLR-1"));
+        verify(projects).updateFloorReferences(eq("OPRJ-1"), eq("OFLR-1"), argThat(request ->
+            request.getReferenceImages().size() == 1
+                && "/uploads/images/floor.png".equals(request.getReferenceImages().get(0).getUrl())));
     }
 }
