@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { CatalogBrowseFacets, CatalogBrowseRow, CatalogFacets, CatalogProductFilters, ImportedProduct } from '~/types/imported-products'
-import { slotDefaultTargetIds, type CatalogSelectionSlot } from '~/utils/catalogSelection'
+import { catalogSelectionKeyword, matchCatalogCategoryOption, type CatalogSelectionSlot } from '~/utils/catalogSelection'
 import { groupSelectionCandidates, formatScore } from '~/utils/catalogRecommendationSelection'
 import { cloneProductFilters, countProductFilters, emptyProductFilters, FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
@@ -58,7 +58,7 @@ const {
   reset: resetSuggestions,
   move: moveSuggestion,
   current: currentSuggestion,
-} = useCatalogSearchSuggestions()
+} = useCatalogSearchSuggestions('catalog')
 let smartRequest = 0
 const category = ref('')
 const color = ref('')
@@ -95,14 +95,16 @@ const {
   loadError: selectionLoadError,
   slots: selectionSlots,
   activeSlot: selectionActiveSlot,
+  search: selectionSearch,
   ensureCanvas: ensureSelectionCanvas,
   productLinkQuery,
+  setBrowseFilters,
   selectSlot: selectSelectionSlot,
   backToScheme,
 } = useCatalogSelection()
 
 const restoreBrowseCategory = selectionActive.value && catalogMode.value === 'browse'
-if (restoreBrowseCategory) category.value = catalogCategory.value
+if (restoreBrowseCategory && /^(local|shared):/.test(catalogCategory.value)) category.value = catalogCategory.value
 onMounted(() => { if (selectionActive.value) void ensureSelectionCanvas() })
 
 function addToBundle(product: ImportedProduct) {
@@ -143,17 +145,14 @@ const selectionError = ref('')
 let selectionRequest = 0
 const selectionGroups = computed(() => groupSelectionCandidates(selectionRecommendation.value))
 
-/** 当前是否处于「框式推荐视图」。点底部槽位时进入；用户改搜索/分类/颜色/智能搜款即退出到普通浏览。 */
+/** 推荐结果按真实规格展示，提交浏览条件时退出推荐。 */
 const selectionRecommendationMode = ref(false)
-const selectionRecommendationExited = ref(selectionActive.value && catalogMode.value === 'browse')
-let suppressNextFilterExit = false
 
 async function loadSelectionRecommendations(slot: CatalogSelectionSlot, moduleId = selectionTargetIds.value[0]) {
   const ticket = ++selectionRequest
   const floorId = selectionFloorId.value
   const zoneId = slot.items[0]?.zoneId
   if (!floorId || !moduleId || !zoneId) return
-  selectionRecommendationExited.value = false
   selectionRecommendationMode.value = true
   selectionLoading.value = true
   selectionError.value = ''
@@ -181,55 +180,24 @@ async function loadSelectionRecommendations(slot: CatalogSelectionSlot, moduleId
 const loadRecommendationRevision = useRecommendationDraft({ reuseSaved: true })
 const selectionKeyFor = (slot: CatalogSelectionSlot, ids: string[]) => JSON.stringify([selectionFloorId.value, selectionZoneId.value, slot.key, ids])
 const selectionSlotKey = computed(() => selectionActiveSlot.value ? selectionKeyFor(selectionActiveSlot.value, selectionTargetIds.value) : '')
-let appliedSelectionSlot = ''
-let appliedSelectionScope = ''
-watch([selectionSlotKey, selectionActive, selectionReady, localOnly], ([key, active, ready, local]) => {
-  if (!active) {
-    appliedSelectionSlot = ''
-    appliedSelectionScope = ''
-    selectionRecommendation.value = null
-    selectionRecommendationMode.value = false
-    selectionRecommendationExited.value = false
-    selectionLoading.value = false
-    selectionError.value = ''
-    selectionRequest++
+watch([selectionSlotKey, selectionActive, selectionReady, localOnly, catalogMode], ([key, active, ready, , mode]) => {
+  if (!active || !key || mode === 'browse') {
+    exitRecommendationMode()
     return
   }
-  if (!ready || !key) return
-  const scope = `${key}|${local ? 'local' : 'shared'}`
-  if (appliedSelectionSlot === key && appliedSelectionScope === scope) return
-  if (appliedSelectionSlot && appliedSelectionSlot !== key) {
-    selectionRecommendationExited.value = false
-  }
-  appliedSelectionSlot = key
-  appliedSelectionScope = scope
-  const slot = selectionActiveSlot.value
-  // 槽位首次进入或公共库开关变化时重新拉取；用户主动退出推荐视图后不再自动重新进入。
-  if (slot && !selectionRecommendationExited.value) {
-    void loadSelectionRecommendations(slot)
-  }
+  if (ready && selectionActiveSlot.value) void loadSelectionRecommendations(selectionActiveSlot.value)
 }, { immediate: true })
 
-/** 单击底部槽位：进入「框式推荐视图」，展示该家具适配的商品；用户随后可以自由用搜索/分类继续浏览。 */
 function handleSelectionSlot(slot: CatalogSelectionSlot) {
-  const ids = slotDefaultTargetIds(slot)
-  appliedSelectionSlot = selectionKeyFor(slot, ids)
-  appliedSelectionScope = `${appliedSelectionSlot}|${localOnly.value ? 'local' : 'shared'}`
-  if (category.value || color.value) suppressNextFilterExit = true
-  // 清空搜索/分类/颜色，避免残留的浏览条件影响推荐视图。
-  search.value = ''
-  submittedSearch.value = ''
-  category.value = ''
   color.value = ''
   clearSmartSearch()
   pendingFilters = null
   appliedFilters.value = emptyProductFilters()
   void selectSelectionSlot(slot)
-  void loadSelectionRecommendations(slot, ids[0])
 }
 
 const catalogCardLinkQuery = computed(() => selectionActive.value
-  ? productLinkQuery(undefined, { mode: selectionRecommendationMode.value ? 'recommendation' : 'browse', category: category.value })
+  ? productLinkQuery(undefined, { mode: selectionRecommendationMode.value ? 'recommendation' : 'browse', category: category.value, search: submittedSearch.value })
   : undefined)
 
 /** 用户主动改动浏览条件时退出推荐视图，回到普通商品库，并作废任何在途的推荐请求。 */
@@ -238,8 +206,37 @@ function exitRecommendationMode() {
   selectionLoading.value = false
   selectionError.value = ''
   selectionRecommendation.value = null
-  if (selectionActive.value) selectionRecommendationExited.value = true
   selectionRecommendationMode.value = false
+}
+
+// 兼容以 category 表达布局桌型的旧选品链接。
+const legacyKeyword = computed(() => catalogSelectionKeyword(catalogCategory.value))
+const requestedCategory = computed(() => legacyKeyword.value ? '' : catalogCategory.value)
+const requestedKeyword = computed(() => selectionSearch.value || legacyKeyword.value)
+const requestedOption = computed(() => matchCatalogCategoryOption(requestedCategory.value, categories.value))
+const selectionCategoryFallback = computed(() => selectionActive.value && requestedCategory.value
+  && catalogMode.value === 'browse' && catalogFacets.value && !requestedOption.value ? selectionActiveSlot.value?.label || requestedCategory.value : '')
+
+// 分类字典可以晚于列表加载。重新解析分类时保留用户正在输入的关键词。
+watch([selectionActive, requestedCategory, requestedOption], ([active, name, option], previous) => {
+  if (!active && !previous?.[0]) return
+  category.value = active ? option?.value || (name.startsWith('local:') || name.startsWith('shared:') ? name : '') : ''
+}, { immediate: true })
+watch([selectionActive, requestedKeyword, () => selectionTargetIds.value.join(',')], ([active, keyword], previous) => {
+  if (!active && !previous?.[0]) return
+  search.value = active ? keyword : ''
+  submittedSearch.value = search.value
+  resetSuggestions()
+  clearSmartSearch()
+}, { immediate: true })
+
+function submitBrowseFilters() {
+  exitRecommendationMode()
+  syncBrowseFilters()
+}
+
+function syncBrowseFilters() {
+  if (selectionActive.value) void setBrowseFilters(category.value, submittedSearch.value)
 }
 
 const filtersApplied = computed(() => !!(submittedSearch.value || category.value || color.value || smartSearch.value) || countProductFilters(appliedFilters.value) > 0)
@@ -273,6 +270,7 @@ async function startSmartSearch(source: string | File) {
     if (id !== smartRequest || smartScope.value !== scope) return
     const wasRecommendation = selectionRecommendationMode.value
     exitRecommendationMode()
+    syncBrowseFilters()
     smartSearch.value = { ...result, label: typeof source === 'string' ? source : source.name, scope }
     if (wasRecommendation && !result.searchId) {
       void loadProducts()
@@ -296,6 +294,7 @@ function submitKeyword() {
   const value = search.value.trim()
   const refresh = wasRecommendation || (submittedSearch.value === value && currentPage.value === 1)
   submittedSearch.value = value
+  syncBrowseFilters()
   currentPage.value = 1
   pageInput.value = 1
   if (refresh) {
@@ -402,14 +401,7 @@ watch(search, (value) => {
 }, { flush: 'sync' })
 watch(advancedCount, () => { if (advancedCount.value > 0) resetSuggestions() })
 watch(descriptionMode, value => { if (value) resetSuggestions() })
-watch([category, color], () => {
-  closeSuggestions()
-  if (suppressNextFilterExit) {
-    suppressNextFilterExit = false
-    return
-  }
-  exitRecommendationMode()
-})
+watch([category, color, localOnly, storageScope], () => closeSuggestions(), { flush: 'sync' })
 watch(smartScope, () => { clearSmartSearch() }, { flush: 'sync' })
 watch(currentPage, value => {
   pageInput.value = value
@@ -477,7 +469,7 @@ async function loadProducts() {
 }
 
 function changeFilters(next: CatalogProductFilters) {
-  exitRecommendationMode()
+  submitBrowseFilters()
   pendingFilters = next
   pageInput.value = 1
   if (currentPage.value !== 1) {
@@ -643,6 +635,7 @@ function resetFilters() {
   color.value = ''
   pendingFilters = emptyProductFilters()
   if (!queryChanged || wasRecommendation) void changeFilters(emptyProductFilters())
+  else syncBrowseFilters()
 }
 
 function goToPage(value = pageInput.value) {
@@ -841,11 +834,17 @@ onMounted(() => loadCatalogContext(restoreBrowseCategory))
       class="rounded-lg border border-bronze/40 bg-bronze/5 px-3 py-2 text-xs leading-5 text-bronze">
       正在为「<strong>{{ selectionActiveSlot.label }}</strong>」按品类和尺寸适配推荐。
       <span v-if="selectionRecommendation" class="ml-2 text-muted">候选 {{ selectionGroups.length }} 个商品 · 匹配规格 {{ selectionRecommendation.candidates.length }} 条 · 目标品类 {{ selectionRecommendation.targetCategory || '未识别' }}</span>
-      <button type="button" class="ml-3 font-semibold underline" data-testid="catalog-selection-exit" @click="exitRecommendationMode(); resetFilters()">退出推荐，浏览全库</button>
+      <button type="button" class="ml-3 font-semibold underline" data-testid="catalog-selection-exit" @click="resetFilters">退出推荐，浏览全库</button>
     </p>
     <p v-else-if="selectionActive && selectionActiveSlot" role="status" data-testid="catalog-selection-context"
       class="rounded-lg border border-line bg-bg px-3 py-2 text-xs leading-5 text-muted">
-      选品目标：「<strong class="text-ink">{{ selectionActiveSlot.label }}</strong>」。点底部槽位切换家具；也可用搜索、分类浏览全库后在详情页选品。
+      选品目标：「<strong class="text-ink">{{ selectionActiveSlot.label }}</strong>」。
+      <button type="button" class="font-semibold underline" @click="setBrowseFilters('', '', 'recommendation')">查看适配推荐</button>
+    </p>
+
+    <p v-if="selectionCategoryFallback" role="status" data-testid="catalog-selection-category-fallback"
+      class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
+      没有匹配到「{{ selectionCategoryFallback }}」对应的商品品类，已显示当前可浏览的商品。可手动选择分类或搜索商品。
     </p>
 
     <p v-if="sharedUnavailable && !listError && !isLoading && !selectionRecommendationMode" role="status" class="text-sm text-amber-800">
@@ -856,9 +855,9 @@ onMounted(() => loadCatalogContext(restoreBrowseCategory))
         <form ref="filtersForm" class="catalog-filters grid items-end gap-2.5 border-b-[3px] border-accent pb-3" aria-label="商品筛选" @submit.prevent="submitSearch">
           <div class="filter-search grid min-w-0 gap-1">
             <div class="flex flex-wrap items-center justify-between gap-x-2 text-xs font-medium text-neutral-700">
-              <label :for="descriptionMode ? 'catalog-description' : 'catalog-keyword'">{{ descriptionMode ? '商品描述' : '搜索商品' }}</label>
+              <label :for="descriptionMode ? 'catalog-description' : 'catalog-keyword'">{{ descriptionMode ? '商品描述' : '搜索商品' }}<span v-if="!descriptionMode && catalogStatus?.effectiveVisible" class="text-muted">（本地及公共库）</span></label>
               <div class="flex flex-wrap items-center gap-x-3">
-                <select v-if="!localOnly && localTotal" v-model="smartSource" aria-label="搜款范围" class="max-w-full text-accent-ink">
+                <select v-if="!localOnly && localTotal" v-model="smartSource" aria-label="搜款范围" title="选择描述搜款和参考图搜款使用的商品库" class="max-w-full text-accent-ink">
                   <option value="shared">公共库</option>
                   <option value="local">本地商品</option>
                 </select>
@@ -876,7 +875,7 @@ onMounted(() => loadCatalogContext(restoreBrowseCategory))
                   @focus="focusSuggestions" @blur="closeSuggestions" @keydown.enter="handleSearchEnter"
                   @keydown.down.prevent="moveSuggestion(1)" @keydown.up.prevent="moveSuggestion(-1)" @keydown.esc="closeSuggestions">
                 <CatalogSearchSuggestions v-if="!descriptionMode" :items="suggestionItems" :open="suggestionsOpen"
-                  :active-index="suggestionIndex" :query="search" @select="selectSuggestion" @highlight="suggestionIndex = $event" />
+                  :active-index="suggestionIndex" :query="search" @select="selectSuggestion" />
               </span>
               <button type="submit" class="border border-accent bg-white px-3 text-sm font-semibold text-accent-ink hover:bg-cream disabled:opacity-50"
                 :disabled="descriptionMode && (!description.trim() || smartPending)">搜索</button>
@@ -884,14 +883,14 @@ onMounted(() => loadCatalogContext(restoreBrowseCategory))
           </div>
           <label class="grid min-w-0 gap-1 text-xs font-medium text-neutral-700">
             产品分类
-            <select v-model="category" aria-label="筛选产品分类" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" :disabled="!selectionRecommendationMode && (!statsAvailable || !catalogTotal)">
+            <select v-model="category" aria-label="筛选产品分类" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" @change="submitBrowseFilters" :disabled="!selectionRecommendationMode && (!statsAvailable || !catalogTotal)">
               <option value="">全部分类</option>
               <option v-for="value in categories" :key="value.value" :value="value.value">{{ value.label }}</option>
             </select>
           </label>
           <label class="grid min-w-0 gap-1 text-xs font-medium text-neutral-700">
             商品颜色
-            <select v-model="color" aria-label="筛选商品颜色" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" :disabled="!selectionRecommendationMode && (!statsAvailable || !catalogTotal)">
+            <select v-model="color" aria-label="筛选商品颜色" @change="submitBrowseFilters" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" :disabled="!selectionRecommendationMode && (!statsAvailable || !catalogTotal)">
               <option value="">全部颜色</option>
               <option v-for="value in colors" :key="value" :value="value">{{ value }}</option>
             </select>

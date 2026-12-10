@@ -36,6 +36,10 @@ try {
     categoryPath: ['椅类'], colorPrimaryName: '胡桃木色', primaryImageUrl: null, retailPrice: 1075,
     status: 'active', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z',
   }
+  const staffDesk = { ...imported, rspuId: 'STAFF-D', productName: '1.2米双人位职员台', categoryPath: ['办公家具'] }
+  const localDesk = { id: 'LOCAL-D', name: '1.2米单人位职员台左', categoryCode: 'OF', factoryModel: 'D-1200' }
+  const executiveDesk = { ...staffDesk, rspuId: 'EXEC-D', productName: '2.6米高管台右' }
+  const localExecutiveDesk = { ...localDesk, id: 'LOCAL-E', name: '3米高管台左' }
   const detail = {
     ...imported, description: '测试商品', sourceChannel: 'SHARED', ownerFactoryCode: null,
     sourceFactoryName: null, deletedAt: null, images: [],
@@ -94,6 +98,7 @@ try {
       }
       return respond(saved)
     }
+    if (path === '/api/v1/products/STAFF-D') return respond({ ...detail, ...staffDesk })
     if (path === '/api/v1/products/WG-1938') return respond(detail)
     if (path === '/api/v1/office/products') return respond(showShared ? [product] : [localCandidateProduct])
     if (path === `/api/v1/office/projects/${floorId}/module-recommendations` && request.method() === 'POST') {
@@ -144,9 +149,22 @@ try {
       return respond({ searchId: 'SMART-SEARCH-1', keywordOnly: false })
     }
     if (path === '/api/v1/products/browse/facets') return respond({ localCategories: showShared ? [] : ['椅类'],
-      sharedCategories: showShared ? ['椅类', '职员桌', '家具 / 桌类 / 大班台', '家具 / 桌子'] : [], colors: ['胡桃木色'], sharedUnavailable: false, advanced: { groups: {} } })
+      sharedCategories: showShared ? ['椅类', '办公家具', '家具 / 桌子'] : [], colors: ['胡桃木色'], sharedUnavailable: false, advanced: { groups: {} } })
+    if (path === '/api/v1/products/browse/suggestions') {
+      const query = new URL(request.url()).searchParams
+      const executive = query.get('search') === '高管桌'
+      const names = [executive ? localExecutiveDesk.name : localDesk.name]
+      if (showShared && query.get('includeShared') === 'true') names.push(executive ? executiveDesk.productName : staffDesk.productName)
+      return respond(names)
+    }
     if (path === '/api/v1/products/browse') {
       const query = new URL(request.url()).searchParams
+      if (['职员桌', '员工桌', '高管桌'].includes(query.get('search')) && !query.get('category')) {
+        const executive = query.get('search') === '高管桌'
+        const rows = [{ local: executive ? localExecutiveDesk : localDesk, shared: null }]
+        if (showShared) rows.push({ local: null, shared: executive ? executiveDesk : staffDesk })
+        return respond({ rows, total: rows.length, catalogTotal: 4, localTotal: 1, canManageLocal: false, sharedUnavailable: false })
+      }
       const rows = showShared ? [{ local: null, shared: imported }]
         : !query.get('status') && !query.get('category')?.startsWith('shared:') ? [{ local, shared: null }] : []
       return respond({ rows, total: rows.length, catalogTotal: 1,
@@ -182,6 +200,21 @@ try {
   // 直接打开商品库：没有选品上下文，底部栏不应出现。
   await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
   assert.equal(await page.getByTestId('catalog-selection-tray').count(), 0, '直接进入商品库不显示底部选品栏')
+
+  const ordinarySearch = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
+  await ordinarySearch.fill('职员桌')
+  await page.getByRole('listbox').waitFor()
+  await ordinarySearch.press('Enter')
+  await page.getByTestId('product-card-STAFF-D').waitFor()
+  assert.equal(await ordinarySearch.inputValue(), '职员桌')
+  assert.equal(await page.getByTestId('product-card-WG-1938').count(), 0)
+
+  await ordinarySearch.fill('高管桌')
+  await page.getByRole('option', { name: executiveDesk.productName }).waitFor()
+  await ordinarySearch.press('Enter')
+  await page.getByTestId('product-card-EXEC-D').waitFor()
+  await page.getByText(localExecutiveDesk.name, { exact: true }).waitFor()
+  assert.equal(await ordinarySearch.inputValue(), '高管桌')
 
   await page.goto(`${baseUrl}/canvas?floorId=${floorId}`, { waitUntil: 'networkidle' })
   saved = await page.evaluate(floor => {
@@ -304,9 +337,80 @@ try {
   // 商品库底部栏点击其他位置：切到该家具的框式推荐。
   await page.getByTestId('catalog-selection-slot-D1').click()
   await page.waitForURL(url => new URL(url).searchParams.get('targetIds') === 'D1')
-  await page.waitForFunction(() => /D1|职员直线桌/.test(document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent || ''))
+  assert.equal(new URL(page.url()).searchParams.get('search'), '职员桌')
+  const deskSearch = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
+  await page.getByText(localDesk.name, { exact: true }).first().waitFor()
+  await page.getByTestId('product-card-STAFF-D').waitFor()
+  assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), '')
+  assert.equal(await deskSearch.inputValue(), '职员桌')
+  assert.equal(await page.getByTestId('catalog-selection-category-fallback').count(), 0)
+  assert.equal(await page.getByTestId('product-card-WG-1938').count(), 0)
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('product-card-STAFF-D').waitFor()
+  await deskSearch.fill('员工桌')
+  await deskSearch.press('Enter')
+  await page.waitForURL(url => url.searchParams.get('search') === '员工桌')
+  await page.getByTestId('product-card-STAFF-D').click()
+  await page.waitForURL(url => url.pathname === '/products/STAFF-D' && url.searchParams.get('targetIds') === 'D1')
+  await page.getByRole('link', { name: '返回商品库' }).first().click()
+  await page.waitForURL(url => url.pathname === '/products' && url.searchParams.get('search') === '员工桌')
+  await page.getByTestId('product-card-STAFF-D').waitFor()
+  assert.equal(await deskSearch.inputValue(), '员工桌')
+  const legacyDesk = new URL(page.url())
+  legacyDesk.searchParams.delete('search')
+  legacyDesk.searchParams.set('category', '职员桌')
+  await page.goto(legacyDesk.href, { waitUntil: 'networkidle' })
+  await page.getByTestId('product-card-STAFF-D').waitFor()
+  assert.equal(await deskSearch.inputValue(), '职员桌')
+  await page.getByRole('button', { name: '查看适配推荐' }).click()
+  await page.waitForFunction(() => /职员直线桌/.test(document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent || ''))
+  await page.getByTestId('catalog-selection-exit').click()
+  await page.waitForURL(url => url.searchParams.get('catalogMode') === 'browse' && !url.searchParams.has('category') && !url.searchParams.has('search'))
+  await page.reload({ waitUntil: 'networkidle' })
+  assert.equal(await deskSearch.inputValue(), '')
+  await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.waitForURL(url => new URL(url).searchParams.get('targetIds') === 'C1,C2')
+
+  await page.getByTestId('catalog-selection-slot-G1').click()
+  await page.waitForURL(url => url.searchParams.get('targetIds') === 'G1' && url.searchParams.get('search') === '高管桌')
+  await page.getByTestId('product-card-EXEC-D').waitFor()
+  await page.getByText(localExecutiveDesk.name, { exact: true }).waitFor()
+  assert.equal(await deskSearch.inputValue(), '高管桌')
+  assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), '')
+  assert.equal(await page.getByTestId('catalog-selection-category-fallback').count(), 0)
+  assert.equal(await page.getByTestId('product-card-WG-1938').count(), 0)
+  const legacyExecutive = new URL(page.url())
+  legacyExecutive.searchParams.delete('search')
+  legacyExecutive.searchParams.set('category', '高管桌')
+  await page.goto(legacyExecutive.href, { waitUntil: 'networkidle' })
+  await page.getByTestId('product-card-EXEC-D').waitFor()
+  assert.equal(await deskSearch.inputValue(), '高管桌')
+  assert.equal(await page.getByTestId('catalog-selection-category-fallback').count(), 0)
+
+  // 会议桌应匹配公共库的通用桌子分类，而不是清空分类显示全部商品。
+  await page.getByTestId('catalog-selection-slot-T1').click()
+  await page.waitForURL(url => url.searchParams.get('targetIds') === 'T1')
+  await page.getByTestId('catalog-selection-hint').waitFor()
+  const legacyMeeting = new URL(page.url())
+  legacyMeeting.searchParams.set('category', '会议与洽谈')
+  await page.goto(legacyMeeting.href, { waitUntil: 'networkidle' })
+  await page.waitForFunction(() => {
+    const select = document.querySelector('select[aria-label="筛选产品分类"]')
+    return select instanceof HTMLSelectElement && select.value === 'shared:家具 / 桌子'
+  })
+  assert.equal(await page.getByTestId('catalog-selection-category-fallback').count(), 0)
+
+  // 没有对应品类的槽位不拿家具名当搜索词，保留当前可浏览商品。
+  await page.getByTestId('catalog-selection-slot-X1').click()
+  await page.waitForURL(url => new URL(url).searchParams.get('targetIds') === 'X1')
+  const legacyReception = new URL(page.url())
+  legacyReception.searchParams.set('category', '前台')
+  await page.goto(legacyReception.href, { waitUntil: 'networkidle' })
+  await page.getByTestId('catalog-selection-category-fallback').waitFor()
+  assert.match(await page.getByTestId('catalog-selection-category-fallback').textContent(), /前台工位/)
+  assert.equal(await page.getByRole('searchbox', { name: '搜索商品名称或编码' }).inputValue(), '')
+  assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), '')
   await page.getByTestId('product-card-WG-1938').waitFor()
 
   // 框式推荐无候选时展示空态，不回退到全库分类筛选。
