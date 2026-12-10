@@ -2,8 +2,8 @@
 import type { CatalogSelectionSlot } from '~/utils/catalogSelection'
 import { slotItemBadge } from '~/utils/catalogSelection'
 import type { FurnitureObject, Product } from '~/types/office'
-import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { money } from '~/utils/helpers'
+import CatalogSelectionThumbnail from './CatalogSelectionThumbnail.vue'
 
 const props = withDefaults(defineProps<{
   slots: CatalogSelectionSlot[]
@@ -43,6 +43,8 @@ const slotButtonEls = new Map<string, HTMLButtonElement>()
 const detailsSlotKey = ref<string | null>(null)
 const detailsStyle = ref({ left: '12px', width: '360px' })
 const displayedItemIds = ref<Record<string, string>>({})
+// 卡片和同组子项共用失败记录，悬停展开时不重复请求已失效的图片。
+const failedImageUrls = reactive(new Set<string>())
 let detailsCloseTimer: ReturnType<typeof setTimeout> | null = null
 let suppressFocusOpenKey: string | null = null
 const detailsSlot = computed(() => props.slots.find(slot =>
@@ -282,12 +284,8 @@ function onDoubleClick(slot: CatalogSelectionSlot) {
             <span class="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-bronze px-1 text-[9px] font-bold text-white">
               {{ slot.items.length }}
             </span>
-            <span class="grid h-14 w-14 flex-none place-items-center overflow-hidden bg-bg/50">
-              <img v-if="displayedProduct(slot)?.imageUrl" :src="sameOriginAssetUrl(displayedProduct(slot)!.imageUrl!)" alt=""
-                class="h-full w-full object-contain">
-              <OfficeCanvasFurniturePreview v-else :template-id="slot.glyphTemplateId"
-                :width-mm="slot.widthMm" :depth-mm="slot.depthMm" thumbnail />
-            </span>
+            <CatalogSelectionThumbnail class="h-14 w-14" :slot="slot" :product="displayedProduct(slot)"
+              :failed-urls="failedImageUrls" @failed="failedImageUrls.add($event)" />
             <span class="min-w-0 flex-1">
               <span class="block truncate text-xs font-semibold text-ink" :title="displayedProduct(slot)?.name || slot.label">
                 {{ displayedProduct(slot)?.name || slot.label }}
@@ -332,13 +330,8 @@ function onDoubleClick(slot: CatalogSelectionSlot) {
             :class="displayedItemIndex(detailsSlot) === index ? 'bg-[#fbf7f2]' : 'bg-white'"
             @click="selectDisplayedItem(detailsSlot, index)">
             <span class="w-8 flex-none text-[10px] text-muted tabular-nums">{{ slotItemBadge(detailsSlot, item.id) }}</span>
-            <span class="grid h-12 w-12 flex-none place-items-center overflow-hidden bg-bg/50">
-              <img v-if="detailsSlot.itemProducts[index]?.imageUrl"
-                :src="sameOriginAssetUrl(detailsSlot.itemProducts[index]!.imageUrl!)" alt=""
-                class="h-full w-full object-contain">
-              <OfficeCanvasFurniturePreview v-else :template-id="detailsSlot.glyphTemplateId"
-                :width-mm="detailsSlot.widthMm" :depth-mm="detailsSlot.depthMm" thumbnail />
-            </span>
+            <CatalogSelectionThumbnail class="h-12 w-12" :slot="detailsSlot" :product="detailsSlot.itemProducts[index]"
+              :failed-urls="failedImageUrls" @failed="failedImageUrls.add($event)" />
             <span class="min-w-0 flex-1">
               <span class="block truncate text-xs font-semibold text-ink">
                 {{ detailsSlot.itemProducts[index]?.name || item.label }}
