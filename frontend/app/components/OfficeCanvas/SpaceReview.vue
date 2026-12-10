@@ -5,6 +5,7 @@ import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { productSchemeRoute, projectDrawingRoute } from '~/utils/projectBenchRoutes'
 import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
 import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneLayoutProblem, zoneReviewMessage } from '~/utils/spatial/review'
+import { formatConfirmAllReviewMessage } from '~/utils/spaceReviewMessage'
 import { fitCameraToBoundsBySystem, toScreen } from '~/utils/spatial/camera'
 import { CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
 import type { CameraTransform } from '~/utils/spatial/camera'
@@ -194,10 +195,11 @@ async function confirmAllReviews() {
   try {
     const result = await store.confirmAllSpaceReviews()
     if (!result) return
-    const parts = []
-    if (result.confirmed.length) parts.push(`已确认 ${result.confirmed.length} 个空间复核`)
-    if (result.failed.length) parts.push(`${result.failed.length} 个无法确认：${result.failed.map(item => `${item.spaceName || item.spaceId}（${item.reason}）`).join('、')}`)
-    notify(parts.length ? parts.join('；') : '全部空间此前已完成复核确认')
+    const localProblems = zones.value.flatMap(zone => {
+      const reason = zoneLayoutProblem(zone, zones.value)
+      return reason ? [{ spaceId: zone.id, spaceName: zone.name, reason }] : []
+    })
+    notify(formatConfirmAllReviewMessage(result, localProblems))
   } catch (cause) {
     notify(cause instanceof Error ? cause.message : '一键复核失败，请稍后重试')
   } finally {
