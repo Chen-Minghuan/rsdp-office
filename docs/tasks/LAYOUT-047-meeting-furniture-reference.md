@@ -55,9 +55,17 @@
 
 ## 2026-12-07 组合模式操作列不溢出尺寸弹窗
 
-会议自动组主桌显示「组合尺寸调整」时，尺寸弹窗的操作列比普通模式多一行，仍按固定高度绝对定位，底部「删除当前模块」等按钮会溢出弹窗。组合模式改为文档流自适应行高，五个高频操作固定为两行两列；普通模式继续绝对定位，不改变尺寸弹窗的固定高度。弹窗标题和「当前占地」改为读取实时家具对象，撤销/恢复后同步（快捷键行为见 [GEOM-019](GEOM-019-undo-redo-shortcuts.md#2026-12-07-尺寸弹窗内快捷键)）。
+会议自动组主桌显示「组合尺寸调整」时，尺寸弹窗的操作列比桌面普通模式多一行，仍按固定高度绝对定位，底部「删除当前模块」等按钮会溢出弹窗。组合模式改为文档流自适应行高，五个高频操作固定为两行两列；桌面普通模式继续绝对定位，不改变尺寸弹窗的固定高度。普通模式在 420px 及以下仍按上文约定进入文档流。弹窗标题和「当前占地」改为读取实时家具对象，撤销/恢复后同步（快捷键行为见 [GEOM-019](GEOM-019-undo-redo-shortcuts.md#2026-12-07-尺寸弹窗内快捷键)）。
 
-- `frontend/app/components/OfficeCanvas/CanvasFurnitureSizeDialog.vue`：`canEditGroup` 时操作列使用 `static`，否则保持 `absolute inset-y-3`；按钮统一最小高度、文本换行和悬停样式。
+- `frontend/app/components/OfficeCanvas/CanvasFurnitureSizeDialog.vue`：`canEditGroup` 时操作列使用 `static`，否则桌面保持 `absolute inset-y-3`；按钮统一最小高度、文本换行和悬停样式。
 - `frontend/scripts/e2e-single-space.mjs`：组合模式下逐个断言「组合尺寸调整」、原位换图例、水平镜像、复制、旋转 90°、旋转角度输入和删除按钮均位于弹窗边界内，并断言操作列为 `static` 文档流、高度不超过弹窗；在修复前代码上新增断言失败（`absolute`），修复后通过。
-- `frontend/scripts/e2e-multi-furniture.mjs`：普通模式断言操作列保持 `absolute`，且新增操作列不改变尺寸弹窗固定高度。
+- `frontend/scripts/e2e-multi-furniture.mjs`：桌面普通模式断言操作列保持 `absolute`，且新增操作列不改变尺寸弹窗固定高度。
 - 验证：`pnpm build`、`pnpm e2e:single-space`、`pnpm e2e:multi-furniture`、`pnpm e2e:module-recommendations`、`pnpm e2e:product-scheme`、`pnpm e2e:workflows`、`MOCK_API=1 pnpm e2e:smoke` 通过。`pnpm e2e:layout-planning` 在组合入口、主桌宽深联动和预览不落库断言之后，仍停在既有购物车撤销断言；`pnpm e2e:preview-drag` 停在既有推荐页签超时。均使用模拟 API，未执行真实后端联调或部署。
+
+## 2026-12-10 普通模式窄屏操作区遮挡修复
+
+上述组合模式修复把普通模式的窄屏 `static` 覆盖规则一并移除，导致 390px 下操作区仍绝对定位并遮挡宽度、深度输入及「应用尺寸」。本次仅在普通模式分支补回 `max-[420px]:static`；桌面普通模式继续绝对定位，组合模式保持文档流。
+
+- `frontend/scripts/e2e-multi-furniture.mjs`：在无商品普通家具 `DIALOG-B` 弹窗中以 390×844 真实点击宽度、深度输入并填写 `450`，检查焦点和输入值，再真实点击「应用尺寸」，断言弹窗关闭且本地设计几何的宽深均更新为 `450`。
+- 红—绿验证：修复前 `pnpm build` 通过，`pnpm e2e:multi-furniture` 在点击「宽度 mm」时超时，Playwright 报告「原位换图例」拦截指针事件；应用修复后重新 `pnpm build` 并运行 `pnpm e2e:multi-furniture`，完整专项通过。
+- Browser pane 以 390×844 复核普通弹窗：操作区计算样式为 `static`，实际点击并填写宽度、深度及点击「应用尺寸」成功，弹窗关闭，宽深均为 `450`。预览使用本地模拟认证、项目 API 和家具数据，非真实后端联调；本次未重跑组合专项、`e2e:workflows` 或其他浏览器验收。

@@ -419,8 +419,8 @@ onBeforeUnmount(() => {
             <p class="mt-1 flex-none text-[6.3px] leading-tight text-muted max-[420px]:min-w-0 max-[420px]:flex-1 max-[420px]:text-[10px]" title="商品规格（mm）">{{ productDims }}</p>
           </div>
           <div v-if="showActions" class="w-24 flex-none self-stretch max-[420px]:w-full" data-testid="size-dialog-actions">
-            <!-- 普通模式保持绝对定位、不撑高弹窗；组合模式多一行时改为文档流，避免底部按钮溢出 -->
-            <div class="grid w-24 auto-rows-auto gap-1 max-[420px]:w-full max-[420px]:auto-rows-[minmax(28px,auto)] max-[420px]:grid-cols-2" :class="canEditGroup ? 'static' : 'absolute inset-y-3 right-3'" role="group" aria-label="当前模块操作">
+            <!-- 桌面普通模式绝对定位、不撑高弹窗；窄屏普通模式及组合模式进入文档流，避免遮挡或按钮溢出 -->
+            <div class="grid w-24 auto-rows-auto gap-1 max-[420px]:w-full max-[420px]:auto-rows-[minmax(28px,auto)] max-[420px]:grid-cols-2" :class="canEditGroup ? 'static' : 'absolute inset-y-3 right-3 max-[420px]:static'" role="group" aria-label="当前模块操作">
               <button v-if="canEditGroup" type="button" class="flex min-h-6 items-center justify-center rounded-none border border-line bg-white px-1 text-center text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7" data-testid="size-dialog-edit-group" @click="editCurrentGroup">组合尺寸调整</button>
               <!-- 四个高频操作固定两行两列，列宽与操作区一致，行高可随内容增加 -->
               <div class="grid grid-cols-2 gap-1 max-[420px]:col-span-2">

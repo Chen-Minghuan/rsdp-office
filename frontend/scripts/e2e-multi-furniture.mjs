@@ -384,7 +384,21 @@ try {
     assert.equal(await actions.isVisible(), true, '无商品单件仍显示操作列')
     const noProductPanelBox = await sizePanel.boundingBox()
     assert.ok(noProductPanelBox && Math.abs(noProductPanelBox.height - batchPanelBox.height) < 1, '无商品操作列同样不撑高弹窗')
-    await closeSizeDialog()
+    await page.setViewportSize({ width: 390, height: 844 })
+    const narrowControlsPosition = await controls.evaluate(element => getComputedStyle(element).position)
+    for (const name of ['宽度 mm', '深度 mm']) {
+      const input = sizePanel.getByLabel(name)
+      await input.click()
+      assert.equal(await input.evaluate(element => element === document.activeElement), true, `390px 下${name}点击后获得焦点`)
+      await input.fill('450')
+      assert.equal(await input.inputValue(), '450', `390px 下${name}可输入尺寸`)
+    }
+    await sizePanel.getByRole('button', { name: '应用尺寸', exact: true }).click()
+    await sizeDialog.waitFor({ state: 'detached' })
+    assert.equal(narrowControlsPosition, 'static', '390px 下普通模式操作列进入文档流')
+    const resizedNoProduct = (await items()).find(f => f.id === 'DIALOG-B')
+    assert.equal(resizedNoProduct.w, 450, '390px 下实际点击应用宽度')
+    assert.equal(resizedNoProduct.h, 450, '390px 下实际点击应用深度')
   }
   assert.deepEqual(errors, [])
   console.log('家具多选 UI 通过：Shift/Ctrl 多选、框选、整组移动、旋转 90°/水平镜像（含拒绝与撤销）、任意角度旋转（预览、Enter/切换选中/点画布自动应用、零角度拒绝）、尺寸弹窗单件操作、输入即画布预览与固定高度、碰撞/越界拒绝、一次撤销、刷新、批量删除与其他空间隔离；API 模拟。')
