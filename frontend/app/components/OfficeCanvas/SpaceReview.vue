@@ -60,6 +60,8 @@ const sketchShape = ref<SketchShapeKind | 'poly'>('rect')
 const sketchAngle = ref(0)
 const sketchDrag = ref<{ start: { x: number; y: number }; current: { x: number; y: number } } | null>(null)
 const showTemplate = ref(false)
+const entryMode = computed(() => route.query.entry as 'blank' | 'trace' | undefined)
+const traceGuideDismissed = ref(false)
 let messageTimer: ReturnType<typeof setTimeout> | null = null
 
 // GEOM-013：排版面板「返回空间核对标注」携带 zoneId 跳回，直接选中并聚焦该空间。
@@ -221,6 +223,7 @@ const isExample = computed(() => store.zones.some(zone => zone.evidenceKind === 
 
 
 const imageReady = computed(() => !!imageUrl.value && scene.value.underlays.length > 0)
+const showTraceGuide = computed(() => entryMode.value === 'trace' && !traceGuideDismissed.value && !!imageUrl.value)
 const originalGeometries = computed(() => !showOriginal.value ? [] : store.zones.filter(zone => zone.sourcePolygon?.length).map(zone => geometryForZone({
   ...zone, polygon: zone.sourcePolygon!.map(([x, y]) => [x * (zone.reviewUnit === 'mm' ? zone.mmPerSourceUnit || 1 : 1), y * (zone.reviewUnit === 'mm' ? zone.mmPerSourceUnit || 1 : 1)]),
 })))
@@ -424,7 +427,12 @@ function applyCalibration(length: number) {
   }
   cancelCalibration()
   fit()
-  notify('图纸比例已更新，可直接进入家具排版')
+  if (entryMode.value === 'trace') {
+    startSketch()
+    notify('比例已校准，现在可直接沿底图框选或逐点描摹房间')
+  } else {
+    notify('图纸比例已更新，可直接进入家具排版')
+  }
 }
 watch(() => calibrating.value && calibrationPoints.value.length === 2, ready => {
   if (ready) nextTick(() => calibrationInput.value?.focus())
@@ -764,7 +772,21 @@ const reviewTools = computed(() => [
   },
 ])
 
-onMounted(() => { window.addEventListener('keydown', traceKey); window.addEventListener('keyup', keyUp); window.addEventListener('blur', cancelInteraction) })
+onMounted(() => {
+  window.addEventListener('keydown', traceKey)
+  window.addEventListener('keyup', keyUp)
+  window.addEventListener('blur', cancelInteraction)
+  nextTick(() => {
+    if (entryMode.value === 'blank' && store.zones.length === 0 && !store.floorPlan) {
+      startSketch()
+    } else if (entryMode.value === 'trace' && imageUrl.value) {
+      showUnderlay.value = true
+      underlayOpacity.value = 0.6
+      if (!calibrated.value) startCalibration()
+      else startSketch()
+    }
+  })
+})
 onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.removeEventListener('keydown', traceKey); window.removeEventListener('keyup', keyUp); window.removeEventListener('blur', cancelInteraction) })
 </script>
 
@@ -802,6 +824,37 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
               :min-opacity-percent="10" :original-label="store.floorPlan?.inputMode === 'manual' ? '模板原始轮廓' : '原始识别轮廓'"
               v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity" v-model:show-outline="showOutline"
               v-model:show-original="showOriginal" v-model:show-dimensions="showDimensions" />
+          </div>
+        </div>
+        <div v-if="showTraceGuide" data-testid="trace-guide-bar" class="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-accent-tint/60 px-3 py-2 text-xs">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-semibold text-accent-ink">垫图描摹引导：</span>
+            <button
+              type="button"
+              class="rounded-md border px-2 py-0.5 font-medium transition"
+              :class="!calibrated ? 'border-accent bg-accent text-white' : 'border-accent-line bg-white text-accent-ink'"
+              @click="startCalibration"
+            >
+              {{ calibrated ? '✓ ① 已校准比例' : '① 两点校准比例' }}
+            </button>
+            <button
+              type="button"
+              class="rounded-md border px-2 py-0.5 font-medium transition"
+              :class="calibrated ? 'border-accent bg-accent text-white' : 'border-line bg-white text-muted'"
+              @click="startSketch"
+            >
+              ② 沿底图描摹空间
+            </button>
+          </div>
+          <div class="flex items-center gap-2 text-[11px] text-muted">
+            <label class="flex items-center gap-1.5">
+              底图透明度
+              <input v-model.number="underlayOpacity" type="range" min="0.2" max="1" step="0.05" class="w-20 accent-[var(--accent)]">
+            </label>
+            <button type="button" class="rounded border border-line bg-white px-2 py-0.5 text-ink hover:bg-[#f4f2f7]" @click="showUnderlay = !showUnderlay">
+              {{ showUnderlay ? '隐藏底图' : '显示底图' }}
+            </button>
+            <button type="button" class="px-1 text-muted hover:text-ink" aria-label="关闭描摹引导" @click="traceGuideDismissed = true">×</button>
           </div>
         </div>
           <div v-if="tool === 'select' && !calibrating" class="contour-edit-bar">

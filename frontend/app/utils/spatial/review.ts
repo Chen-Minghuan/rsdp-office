@@ -198,10 +198,14 @@ function workspaceFloorId(): string {
 }
 
 export function reviewScene(zones: ZoneObject[], plan: FloorPlanAnalysisResponse | null, pixelBounds?: FloorPlanDrawingBounds | null): SpatialSceneSnapshot {
-  const calibrated = zones.length > 0 && zones.every(zone => zone.reviewUnit === 'mm')
+  const planUnit = plan?.unitResolution as { canonicalUnit?: string; confirmed?: boolean; mmPerUnit?: number } | null | undefined
+  const planScale = planUnit?.canonicalUnit === 'mm' && planUnit?.confirmed && Number(planUnit.mmPerUnit) > 0
+    ? Number(planUnit.mmPerUnit)
+    : null
+  const calibrated = zones.length > 0 ? zones.every(zone => zone.reviewUnit === 'mm') : planScale !== null
   const rawBounds = validBounds(plan?.previewBounds) ? plan.previewBounds : validBounds(plan?.drawingBounds) ? plan.drawingBounds : pixelBounds
   const bounds = rawBounds && zones[0]?.sourceYAxis === 'up' ? { ...rawBounds, minY: -rawBounds.maxY, maxY: -rawBounds.minY } : rawBounds
-  const scale = calibrated ? zones[0]?.mmPerSourceUnit ?? 1 : 1
+  const scale = calibrated ? (zones[0]?.mmPerSourceUnit ?? planScale ?? 1) : 1
   const evidenceKind = zones[0]?.evidenceKind ?? 'ESTIMATED'
   return {
     schemaVersion: '1.2', sceneId: plan?.analysisId ?? 'LOCAL-DRAFT', projectId: workspaceFloorId(),
