@@ -649,6 +649,47 @@ export const useOfficeStore = defineStore('office', {
       this.schedulePersist()
     },
 
+    /** 垫图描摹：跳过 AI 识别，直接载入底图进入空间总览画布（可选保留已有空间继续补画）。 */
+    startUnderlayTracing(params: {
+      previewUrl: string
+      width: number
+      height: number
+      sourceName: string
+      sourceDrawingId?: string
+      keepExistingZones?: boolean
+      existingUnitResolution?: unknown
+    }) {
+      this.snapshotUndo()
+      const plan: FloorPlanAnalysisResponse = {
+        analysisId: 'TRACE-' + uid(''),
+        inputMode: 'manual',
+        geometrySource: 'manual_geometry',
+        evidenceKind: 'MANUAL',
+        sourceName: params.sourceName,
+        sourceDrawingId: params.sourceDrawingId,
+        previewUrl: params.previewUrl,
+        previewBounds: { minX: 0, minY: 0, maxX: params.width, maxY: params.height },
+        drawingBounds: { minX: 0, minY: 0, maxX: params.width, maxY: params.height },
+        status: 'awaiting_confirm',
+        rooms: [],
+        unitResolution: params.existingUnitResolution ?? { canonicalUnit: 'px', confirmed: false },
+      }
+      this.objectUpdate(() => {
+        this.floorPlan = plan
+        this.floorPlanError = null
+        this.blank = false
+        this.canvasMode = 'overview'
+        this.designZoneId = null
+        if (!params.keepExistingZones) {
+          this.objects = []
+          this.spaceTemplate = null
+          this.spaceTemplateDirty = true
+          this.activeZoneId = null
+          this.cart = []
+        }
+      })
+    },
+
     removeFile(name: string) {
       this.files = this.files.filter((f) => f.name !== name)
       this.schedulePersist()
@@ -658,18 +699,22 @@ export const useOfficeStore = defineStore('office', {
       this.objectUpdate(() => this.objects.push(o))
     },
 
-    /** 空间总览手动画区。空白画布（无图纸）直接按毫米建空间；未校准底图上以源单位记录，随两点校准统一换算。 */
+    /** 空间总览手动画区。空白画布（无图纸）或已校准底图直接按毫米建空间；未校准底图上以源单位记录，随两点校准统一换算。 */
     addDrawnZone(polygon: Array<[number, number]>, asMm: boolean) {
       const bounds = polygonBoundsMm(polygon)
       if (!bounds || ringProblem(polygon)) return null
       const count = this.zones.length
       const tone = (['blue', 'green', 'pink', 'yellow', 'purple'] as const)[count % 5]
+      const planUnit = this.floorPlan?.unitResolution as { canonicalUnit?: string; confirmed?: boolean; mmPerUnit?: number } | null | undefined
+      const inheritedScale = asMm && planUnit?.canonicalUnit === 'mm' && planUnit?.confirmed && Number(planUnit.mmPerUnit) > 0
+        ? Number(planUnit.mmPerUnit)
+        : 1
       const zone: ZoneObject = {
         id: uid('zone'), kind: 'zone',
         x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY,
         name: `手动空间 ${count + 1}`, zoneType: 'OPEN_OFFICE', seats: 0, note: '', tone,
         polygon, sourcePolygon: polygon.map(([x, y]) => [x, y] as [number, number]),
-        reviewUnit: asMm ? 'mm' : 'source', mmPerSourceUnit: 1,
+        reviewUnit: asMm ? 'mm' : 'source', mmPerSourceUnit: inheritedScale,
         pixelToMeter: asMm ? 0.001 : undefined,
         actualWidthMm: asMm ? bounds.maxX - bounds.minX : undefined,
         actualDepthMm: asMm ? bounds.maxY - bounds.minY : undefined,
@@ -1460,9 +1505,25 @@ export const useOfficeStore = defineStore('office', {
     },
 
     calibrateReviewPage(referenceDistance: number, lengthMm: number) {
-      if (!Number.isFinite(referenceDistance) || !Number.isFinite(lengthMm) || referenceDistance <= 0 || lengthMm <= 0 || !this.zones.length) return false
+      if (!Number.isFinite(referenceDistance) || !Number.isFinite(lengthMm) || referenceDistance <= 0 || lengthMm <= 0 || (!this.zones.length && !this.floorPlan)) return false
       const factor = lengthMm / referenceDistance
+      const planUnit = this.floorPlan?.unitResolution as { canonicalUnit?: string; confirmed?: boolean; mmPerUnit?: number } | null | undefined
+      const prevScale = this.zones.length
+        ? (this.zones[0]?.mmPerSourceUnit || 1)
+        : (planUnit?.canonicalUnit === 'mm' && planUnit?.confirmed && Number(planUnit.mmPerUnit) > 0 ? Number(planUnit.mmPerUnit) : 1)
+      const nextScale = prevScale * factor
       this.objectUpdate(() => {
+        if (this.floorPlan) {
+          this.floorPlan = {
+            ...this.floorPlan,
+            unitResolution: {
+              ...((this.floorPlan.unitResolution as Record<string, unknown>) || {}),
+              canonicalUnit: 'mm',
+              confirmed: true,
+              mmPerUnit: nextScale,
+            },
+          }
+        }
         this.zones.forEach(zone => {
           const ring = zoneRing(zone)
           if (!zone.sourcePolygon) zone.sourcePolygon = ring.map(([x, y]) => [x, y])
