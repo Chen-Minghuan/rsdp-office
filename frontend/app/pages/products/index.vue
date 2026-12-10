@@ -745,6 +745,9 @@ async function resetFilters() {
   } finally {
     resettingCatalogFilters = false
   }
+  // 清空条件立即让旧缓存失效：否则用户在列表请求返回前离开页面，
+  // 旧缓存里的旧关键词会在返回时被恢复，导致“清空后又复活”。
+  delete activeCache()[activeCacheKey()]
   await loadProducts()
   void loadFacets()
 }

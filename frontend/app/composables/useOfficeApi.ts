@@ -140,7 +140,12 @@ async function reconcileUnauthorized(requestUserId: string | undefined, requestG
   }
   if (auth.sessionGeneration.value !== requestGeneration) return
   auth.updateSession(null)
-  const redirect = window.location.pathname + window.location.search + window.location.hash
+  const base = useRuntimeConfig().app.baseURL.replace(/\/$/, '')
+  let path = window.location.pathname
+  // 部署在子路径（baseURL=/office）时 pathname 已含 base，redirect 需还原成路由内部路径，
+  // 否则登录页 router.resolve() 会再拼一次 base，跳到 /office/office/...
+  if (base && (path === base || path.startsWith(base + '/'))) path = path.slice(base.length) || '/'
+  const redirect = path + window.location.search + window.location.hash
   window.location.replace(`/login?reason=session-expired&redirect=${encodeURIComponent(redirect)}`)
 }
 

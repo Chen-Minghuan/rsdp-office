@@ -114,6 +114,7 @@ function buildFacets(base) {
 
 let failNextPage = false
 let delayNextPageMs = 0
+let delayAfterClearMs = 0
 const pageRequests = []
 const facetRequests = []
 let nextFacetDelayMs = 0
@@ -196,6 +197,7 @@ await context.route('**/api/v1/**', async route => {
     if (failNextPage) return respond(null, 500)
     if (activeUserId === 'MOCK-USER-B') return respond({ rows: [], total: 0, catalogTotal: 0, localTotal: 0, canManageLocal: false, sharedUnavailable: false })
     if (delayNextPageMs) { const delay = delayNextPageMs; delayNextPageMs = 0; await new Promise(resolve => setTimeout(resolve, delay)) }
+    if (delayAfterClearMs) { const delay = delayAfterClearMs; delayAfterClearMs = 0; await new Promise(resolve => setTimeout(resolve, delay)) }
     if (params.searchId === localSearchId && localSearchExpired) {
       return route.fulfill({ json: { code: 410, message: '本地商品搜款已失效，请重新提交描述或参考图', data: null } })
     }
@@ -439,6 +441,21 @@ try {
   assert.equal(pageRequests.at(-1).search, '')
   assert.deepEqual(pageRequests.at(-1).levels, [])
   assert.deepEqual(pageRequests.at(-1).productTypes, [])
+
+  // 清空条件后立即离开再返回，旧关键词不得复活
+  await page.getByLabel('搜索商品名称或编码').fill('办公椅')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
+  await page.waitForFunction(() => document.body.innerText.includes('共 5 件商品'))
+  await page.waitForFunction(() => { const el = document.querySelector('[aria-label="搜索商品名称或编码"]'); return el && el.value === '办公椅' })
+  delayAfterClearMs = 1500
+  await page.getByRole('button', { name: '清空条件', exact: true }).click()
+  await page.getByRole('link', { name: '导入记录', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/products/import-records')
+  await page.goBack()
+  await page.waitForURL(url => url.pathname === '/products')
+  await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
+  const searchValueAfterReturn = await page.evaluate(() => document.querySelector('[aria-label="搜索商品名称或编码"]')?.value)
+  assert.equal(searchValueAfterReturn, '', '清空条件后离开再返回，旧关键词不得复活')
   assert.equal(await chips.count(), 0)
 
   // 过期响应不覆盖新条件
