@@ -48,7 +48,7 @@ const {
   reset: resetSuggestions,
   move: moveSuggestion,
   current: currentSuggestion,
-} = useCatalogSearchSuggestions()
+} = useCatalogSearchSuggestions('local')
 const mode = ref<'list' | 'edit' | 'excel'>('list')
 const error = ref('')
 const listError = ref('')

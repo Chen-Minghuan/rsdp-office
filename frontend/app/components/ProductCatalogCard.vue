@@ -45,6 +45,7 @@ function dragProduct(event: DragEvent) {
     :data-testid="`product-card-${product.rspuId}`"
     :draggable="bundleAvailable && product.status === 'active'" @dragstart="dragProduct">
     <template #metadata>
+      <slot name="details" />
       <div v-if="isLocal" class="mt-auto pt-1">
         <span class="wrap-break-word text-sm font-semibold text-accent-ink tabular-nums">{{ localReferencePrice(product.minReferencePrice) }}</span>
       </div>

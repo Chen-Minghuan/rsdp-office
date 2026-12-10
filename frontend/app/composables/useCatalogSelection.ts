@@ -18,6 +18,7 @@ export function useCatalogSelection() {
   const targetIds = computed(() => queryText('targetIds').split(',').map(id => id.trim()).filter(Boolean))
   const category = computed(() => queryText('category'))
   const search = computed(() => queryText('search'))
+  const catalogMode = computed(() => queryText('catalogMode') === 'browse' || category.value || search.value ? 'browse' : 'recommendation')
   const active = computed(() => queryText('selectFor') === '1' && !!zoneId.value && targetIds.value.length > 0)
 
   const ready = ref(false)
@@ -74,13 +75,10 @@ export function useCatalogSelection() {
   }
 
   function selectSlot(slot: CatalogSelectionSlot) {
-    const query = { ...route.query, ...slotQuery(slot) }
-    // 点击槽位切换品类时清空旧关键词，与普通商品库“清空条件”保持一致。
-    delete query.search
-    return router.replace({ path: route.path, query })
+    return router.replace({ path: route.path, query: { ...route.query, catalogMode: undefined, category: undefined, search: undefined, ...slotQuery(slot) } })
   }
 
-  function productLinkQuery(targetIdsOverride?: string[]) {
+  function productLinkQuery(targetIdsOverride?: string[], browsing = { mode: catalogMode.value, category: category.value, search: search.value }) {
     const ids = targetIdsOverride?.length ? targetIdsOverride : targetIds.value
     const query: Record<string, string> = {
       selectFor: '1',
@@ -88,33 +86,22 @@ export function useCatalogSelection() {
       targetIds: ids.join(','),
     }
     if (floorId.value) query.floorId = floorId.value
-    if (category.value) query.category = category.value
-    if (search.value) query.search = search.value
+    if (browsing.mode === 'browse') {
+      query.catalogMode = 'browse'
+      if (browsing.search) query.search = browsing.search
+      if (browsing.category) query.category = browsing.category
+    }
     return query
   }
 
-  /** 分类筛选以 URL 为准；清空时移除参数，避免详情页返回后恢复旧分类。 */
-  function setCategoryFilter(value: string) {
+  /** 详情返回时恢复已提交的关键词和分类。 */
+  function setBrowseFilters(value: string, keyword: string, mode: 'browse' | 'recommendation' = 'browse') {
     const query = { ...route.query }
+    if (mode === 'browse') query.catalogMode = 'browse'
+    else delete query.catalogMode
     if (value) query.category = value
     else delete query.category
-    return router.replace({ path: route.path, query })
-  }
-
-  /** 搜索关键词以 URL 为准，详情页返回后仍可恢复，与分类筛选同机制。 */
-  function setSearchFilter(value: string) {
-    const query = { ...route.query }
-    if (value) query.search = value
-    else delete query.search
-    return router.replace({ path: route.path, query })
-  }
-
-  /** 一次替换同时写分类与关键词，避免连续 replace 相互覆盖。 */
-  function setSelectionFilters(categoryValue: string, searchValue: string) {
-    const query = { ...route.query }
-    if (categoryValue) query.category = categoryValue
-    else delete query.category
-    if (searchValue) query.search = searchValue
+    if (keyword) query.search = keyword
     else delete query.search
     return router.replace({ path: route.path, query })
   }
@@ -128,6 +115,7 @@ export function useCatalogSelection() {
     zoneId,
     targetIds,
     category,
+    catalogMode,
     search,
     active,
     ready,
@@ -137,9 +125,7 @@ export function useCatalogSelection() {
     ensureCanvas,
     selectSlot,
     productLinkQuery,
-    setCategoryFilter,
-    setSearchFilter,
-    setSelectionFilters,
+    setBrowseFilters,
     backToScheme,
   }
 }

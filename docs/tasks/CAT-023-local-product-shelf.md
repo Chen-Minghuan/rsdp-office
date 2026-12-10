@@ -105,3 +105,9 @@
 - 选品关键词提交期间暂停重复 watcher，等 URL 同步后只发起一次列表和 facets 查询。
 
 验证：普通入口与 `NUXT_APP_BASE_URL=/office/` 生产构建通过；普通入口 `e2e:workflows`、`e2e:product-filters`、`e2e:catalog-selection`、`e2e:auth-session` 通过，子路径 `e2e:auth-session` 通过。新增回归覆盖请求未返回就离开、facets 迟到、选品搜索请求次数、401 回跳、跨标签页换账号和退出。浏览器用例全部拦截 API；未执行真实后端、真实双标签会话或业务数据联调。
+
+## 2026-12-10 PR #75 main 合并与推荐模式兼容
+
+合并 `upstream/main@20d42212`，解决 `docs/status.md`、`useCatalogSelection.ts`、商品库页面和选品回归四处冲突。保留 main 的两库桌型搜索、规格推荐、浏览/推荐详情返回与空候选行为，同时保留本 PR 的缓存恢复、账号隔离和单次选品搜索请求。选品缓存指纹增加 `catalogMode`，避免同一组家具在推荐与普通浏览之间恢复错快照；URL 已进入推荐模式时普通列表 watcher 不再抢先请求，账号切换也会作废旧推荐请求。
+
+验证：`pnpm build` 通过；使用本机 Edge 执行 `e2e:catalog-selection`、`e2e:catalog-floor-race`、`e2e:product-filters`、`e2e:auth-session`、`e2e:workflows` 均通过，全部拦截 API。选品脚本补充推荐异步结果等待，避免在加载提示出现时提前断言候选数量。本轮未重复运行 main 的 Java 全量测试，未执行真实后端联调。
