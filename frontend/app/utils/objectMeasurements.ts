@@ -1,7 +1,7 @@
 import type { FurnitureObject, ZoneObject } from '~/types/office'
 import type { LayoutExclusion } from '~/types/layoutPlanning'
 import type { LayoutRegion, SpatialFacility } from '~/types/spatial'
-import { furnitureFootprintRects, rectRing } from '~/utils/furnitureFootprint'
+import { furnitureFootprintRings, rectRing } from '~/utils/furnitureFootprint'
 import { facilityCanvasPoints, facilityFootprintRing, facilityLabel } from '~/utils/spatial/facilities'
 import { layoutRegionRing } from '~/utils/spatial/layoutRegions'
 import { zoneRing } from '~/utils/spatial/review'
@@ -96,7 +96,7 @@ export function parseWallEdgeId(id: string): { zoneId: string; edgeIndex: number
 export function collectMeasureTargets(input: MeasurementInput): MeasureTarget[] {
   const targets: MeasureTarget[] = []
   for (const item of input.furniture) {
-    const rings = furnitureFootprintRects(item).map(rectRing)
+    const rings = furnitureFootprintRings(item)
     if (rings.length) targets.push({ id: item.id, kind: 'furniture', label: KIND_LABEL.furniture, rings, polylines: [] })
   }
   for (const facility of input.facilities) {
@@ -294,6 +294,16 @@ function edgeSetDistance(first: Array<[Point, Point]>, second: Array<[Point, Poi
   return best
 }
 
+function ringPolylineDistance(ring: Ring, line: Ring): RingDistance {
+  const best = edgeSetDistance(ringEdges(ring), openEdges(line))
+  // 折线自身没有内部；若所有顶点都在闭合环内且边线不相交，则整段折线被环包含，净距为 0。
+  if (best.distanceMm > 1e-6 && line.every(point => pointInRing(ring, point))) {
+    const center = ringCenter(line)
+    return { distanceMm: 0, from: center, to: center }
+  }
+  return best
+}
+
 function flip(distance: RingDistance): RingDistance {
   return { distanceMm: distance.distanceMm, from: distance.to, to: distance.from }
 }
@@ -326,10 +336,10 @@ export function targetDistance(first: MeasureTarget, second: MeasureTarget): Rin
   const pick = (result: RingDistance) => { if (betterRingDistance(result, best)) best = result }
   for (const a of first.rings) {
     for (const b of second.rings) pick(ringDistance(a, b))
-    for (const b of second.polylines) pick(edgeSetDistance(ringEdges(a), openEdges(b)))
+    for (const b of second.polylines) pick(ringPolylineDistance(a, b))
   }
   for (const a of first.polylines) {
-    for (const b of second.rings) pick(flip(edgeSetDistance(ringEdges(b), openEdges(a))))
+    for (const b of second.rings) pick(flip(ringPolylineDistance(b, a)))
     for (const b of second.polylines) pick(edgeSetDistance(openEdges(a), openEdges(b)))
   }
   return Number.isFinite(best.distanceMm) ? best : { distanceMm: 0, from: [0, 0], to: [0, 0] }

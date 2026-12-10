@@ -1,3 +1,5 @@
+2026-12-10 [LAYOUT-052 PR #84 二次评审三项修复](tasks/LAYOUT-052-selection-measurements.md#2026-12-10-pr-84-二次评审旋转轮廓跨房间与通道回选) 家具测距改用 `furnitureFootprintRings` 真实旋转轮廓，修复 45° 家具到点误读 0；环↔折线补完全包含判 0。切换 `designZoneId` 清空测距起点、预览、读数和高亮但不退出工具；连续复制通道后 Esc 同时恢复最后通道选中与详情卡。新增两项几何单测、双房间浏览器断言和最后通道详情断言，`e2e-channel-copy` 合成菜单改为显式 MouseEvent。构建、两项纯函数、产品选型测距、通道复制、空间设计测距与空间核对回归、`git diff --check` 通过；真实画布待用户实测，改动未提交。
+
 2026-12-10 [GEOM-020 空间设计测距实时轨迹与辅助线](tasks/GEOM-020-review-underlay-measure.md) 空间设计两点标尺复用产品选型的即时反馈：首点立即显示，无需按住鼠标即可看到实时虚线和距离；悬停与第二点点击共用 8px 水平/垂直吸轴，斜向显示两条灰色投影，吸轴后仅保留绿色轴向辅助线，定稿、Esc 和指针离开清理预览。两项纯函数、`pnpm build`、`e2e-review-measure`（新增水平/斜向预览与 Esc 断言）、`e2e-space-review`、`e2e-measure-anything`、`git diff --check` 通过；水平/斜向截图已核对，真实手感待用户实测，改动未提交。
 
 2026-12-10 [GEOM-020 校准与测距复用编辑轮廓提示逻辑](tasks/GEOM-020-review-underlay-measure.md) 尺寸校准和测距的提示、引导及取消按钮从画布浮层移到工具栏下方，直接复用编辑轮廓的 `contour-edit-bar`；激活期间持续显示，校准/测距时隐藏选择工具的比例与旋转栏，只保留当前工具的一条操作栏。未校准引导、分步操作提示与过近错误仍在同一条内替换，错误 2.6 秒恢复；读数和校准长度输入仍定位在画布。`pnpm build`、`e2e-review-measure`（新增操作条位置及单条断言）、`e2e-space-review` 通过，相关截图已人工核对；未提交。

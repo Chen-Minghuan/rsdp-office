@@ -71,4 +71,20 @@ assert.deepEqual(furniturePoint.from, [150, 200])
 assert.deepEqual(furniturePoint.to, [150, 300])
 assert.equal(furniturePoint.toIsPoint, true)
 assert.equal(linkAnnotationLabels([{ id: 'ip', fromKind: 'furniture', fromId: 'A', toKind: 'point', toId: '', toPoint: [150, 150] }], targets)[0].distanceMm, 0, '点在家具占地内为 0')
+
+// PR #84 评审：旋转家具必须按真实轮廓，不得把外接矩形角落的空白算进占地。
+const rotatedTargets = collectMeasureTargets({
+  zone,
+  furniture: [{ id: 'ROTATED', kind: 'furniture', zoneId: 'Z', x: 0, y: 0, w: 1000, h: 1000, rotation: 45 }],
+  facilities: [], obstacles: [], regions: [], channels: [],
+})
+const rotatedPoint = linkAnnotationLabels([{ id: 'rp', fromKind: 'furniture', fromId: 'ROTATED', toKind: 'point', toId: '', toPoint: [1200, 0] }], rotatedTargets)[0]
+assert.ok(Math.abs(rotatedPoint.distanceMm - (1200 / Math.SQRT2 - 500)) < 1e-6, '旋转 45° 家具到点的真实净距约 349mm，不得误读为 0')
+
+// 折线自身没有内部，但完全位于闭合家具占地内时，净距按任务约定为 0。
+const containedLine = { facilityId: 'INSIDE', kind: 'SKIRTING', shape: 'polyline', spaceId: 'Z', pointsMm: [[120, 120], [180, 180]], visible: true }
+const containedTargets = collectMeasureTargets({ zone, furniture: [furniture[0]], facilities: [containedLine], obstacles: [], regions: [], channels: [] })
+const contained = linkAnnotationLabels([{ id: 'inside', fromKind: 'furniture', fromId: 'A', toKind: 'facility', toId: 'INSIDE' }], containedTargets)[0]
+assert.equal(contained.distanceMm, 0, '折线完全位于家具占地内时净距为 0')
+assert.deepEqual(contained.from, contained.to, '包含判 0 不画穿模距离线')
 console.log('object-measurements: temporary two-object distance passed')

@@ -250,19 +250,19 @@ try {
   const objectCountBefore = (await stored()).objects.length
   await page.keyboard.press('Escape')
   await measureButton.click()
-  async function worldScreen(x, y) {
+  async function worldScreen(x, y, zoneId = 'ROOM-001') {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-    return page.locator('polygon[data-id="ROOM-001"]').evaluate((el, pt) => {
+    return page.locator('polygon[data-id="' + zoneId + '"]').evaluate((el, pt) => {
       const projected = new DOMPoint(pt[0], pt[1]).matrixTransform(el.getScreenCTM())
       return { x: projected.x, y: projected.y }
     }, [x, y])
   }
-  async function moveWorld(x, y) {
-    const screen = await worldScreen(x, y)
+  async function moveWorld(x, y, zoneId = 'ROOM-001') {
+    const screen = await worldScreen(x, y, zoneId)
     await page.mouse.move(screen.x, screen.y)
   }
-  async function clickWorld(x, y) {
-    const screen = await worldScreen(x, y)
+  async function clickWorld(x, y, zoneId = 'ROOM-001') {
+    const screen = await worldScreen(x, y, zoneId)
     await page.mouse.click(screen.x, screen.y)
   }
   // 6a 第一下点击立即显示圆点；移动后出现吸轴预览线与实时读数，第二点点击后定稿
@@ -329,6 +329,49 @@ try {
   assert.equal(await measurePreview.count(), 0, 'Esc 清除悬停预览')
   assert.equal(await measureButton.getAttribute('aria-pressed'), 'false', 'Esc 退出测距')
   assert.equal((await stored()).objects.length, objectCountBefore, '量底图不新增画布对象')
+
+  // 7. 切换空间：待定起点、悬停预览、正式读数和高亮全部清理，新房间点击只能开始新测量。
+  async function switchRoom(zoneId) {
+    const entered = await page.evaluate(id => {
+      const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+      return store.enterDesign(id)
+    }, zoneId)
+    assert.equal(entered, true, '测试房间已完成复核且不重叠，可正常切换')
+    await page.waitForURL(new RegExp('zoneId=' + zoneId))
+    await page.locator('polygon[data-id="' + zoneId + '"]').waitFor()
+  }
+  await measureButton.click()
+  await clickWorld(1800, 2160)
+  await pendingPoint.waitFor()
+  await moveWorld(3000, 3600)
+  await measurePreview.waitFor()
+  await switchRoom('ROOM-002')
+  assert.equal(await pendingPoint.count(), 0, '切换空间后上一房间的起点消失')
+  assert.equal(await measurePreview.count(), 0, '切换空间后上一房间的预览与辅助线消失')
+  assert.equal(await measureLinks.count(), 0, '切换空间后没有旧读数')
+  assert.equal(await measureButton.getAttribute('aria-pressed'), 'true', '切换空间只清理本次测量，不退出测距工具')
+  const secondPoint = await page.locator('polygon[data-id="ROOM-002"]').evaluate(polygon => {
+    const points = polygon.points
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+    for (let index = 0; index < points.numberOfItems; index++) {
+      const point = points.getItem(index)
+      minX = Math.min(minX, point.x); maxX = Math.max(maxX, point.x)
+      minY = Math.min(minY, point.y); maxY = Math.max(maxY, point.y)
+    }
+    return { x: (minX + maxX) / 2, y: (minY + maxY) / 2 }
+  })
+  await clickWorld(secondPoint.x, secondPoint.y, 'ROOM-002')
+  await pendingPoint.waitFor()
+  assert.equal(await currentMeasurement.count(), 0, '新房间第一次点击不得与旧起点生成跨房间读数')
+
+  await switchRoom('ROOM-001')
+  await clickFurniture('MEASURE-DESK')
+  await clickWallEdge()
+  await currentMeasurement.waitFor()
+  assert.equal(await page.locator('svg[data-testid="measure-wall-highlight"] line').count(), 1, '切回后建立一条带墙高亮的正式测量')
+  await switchRoom('ROOM-002')
+  assert.equal(await currentMeasurement.count(), 0, '切换空间后上一房间的正式读数消失')
+  assert.equal(await page.locator('svg[data-testid="measure-wall-highlight"] line').count(), 0, '切换空间后旧墙边高亮消失')
 
   assert.deepEqual(errors, [], '页面不应有运行时错误')
   console.log('measure-anything e2e passed: click hint with 3s dismiss, skirting endpoint, wall edge snap, wall/channel highlight, underlay ruler, first-point preview, horizontal/vertical guides and axis snapping')

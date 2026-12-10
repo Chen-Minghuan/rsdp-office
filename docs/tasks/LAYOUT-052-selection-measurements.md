@@ -1,7 +1,7 @@
 # LAYOUT-052 一次性测距
 
 状态：已实现，待真实画布视觉验收
-更新日期：2026-12-08
+更新日期：2026-12-10
 
 设计师点击工具栏「测距」，依次点击两个物体。画布显示两个物体占地边沿的最短净距，两个物体沿原有图形边缘显示绿色描边。结果显示后再次点击任意物体或画布空白处，清除读数与高亮并退出测距。Esc 也可提前退出。
 
@@ -52,3 +52,14 @@
 两点标尺的实时轨迹保留主虚线，同时新增屏幕水平/垂直投影组成的 L 形辅助线：斜向显示两条灰色投影，接近水平或垂直 8 屏幕像素内仍由 `snapMeasurePoint` 吸附，对应辅助线绿色加粗，另一零长度分量不画。`MeasureLinks.vue` 在视图旋转时先换算到屏幕方向再构造投影角点，辅助线与实际吸轴方向一致；对象↔对象、对象↔点的最短净距不增加这组辅助线。第二点定稿、Esc 或退出时辅助预览清除。
 
 验证：`e2e-measure-anything` 覆盖悬停无提示、点击出现并在 3.2 秒后消失、水平吸附只有水平轴、斜向同时有横纵辅助线、定稿后清理。构建、两项纯函数、测距专项及空间核对两项回归通过；截图 `measure-toolbar-hint.png`、`ruler-axis-guides.png`、`ruler-preview.png` 已人工查看。
+
+## 2026-12-10 PR #84 二次评审：旋转轮廓、跨房间与通道回选
+
+1. **旋转家具净距**：`collectMeasureTargets` 不再把 `furnitureFootprintRects` 的旋转外接矩形当作实际占地，改用已有 `furnitureFootprintRings`。1000 × 1000 mm、旋转 45° 的家具到点 `[1200, 0]` 的单测读数为 348.53 mm，不再把外接矩形角落的空白误判为占地内 0 mm。
+2. **折线被环包含**：新增 `ringPolylineDistance`，先算边线距离；若边线不相交且折线全部顶点位于闭合环内，则整段折线被包含，读数与标注两端均为 0。开口折线自身仍没有内部，不改变折线↔折线规则。
+3. **切换空间清理**：`CanvasBoard` 监听 `designZoneId`，清空 `linkPending`、`measureHover`、`measuredPair`，派生的对象与墙边高亮同步消失；不退出测距工具。浏览器用例覆盖待定起点+预览切换、完成读数+墙高亮切换，以及新房间第一次点击只能产生新起点。
+4. **通道退出恢复详情卡**：退出连续放置时，除恢复 `selectedChannelIds` 外同步设置 `channelEditorActive`；最后放置的通道存在则回选它，否则回选来源通道。`e2e-channel-copy` 增补详情卡位置值与最后放置通道一致的断言。
+
+测试调试中另修正 `e2e-channel-copy` 的合成菜单事件：显式构造带 `ctrlKey` 的 `MouseEvent`，避免普通 `Event` 丢失修饰键而误取消放置；此修正不改变产品行为。
+
+验证：新增用例先在旧实现上失败，再通过最小实现转绿。最终 `pnpm build`、`test-object-measurements`、`test-review-measure`、`e2e-measure-anything`、`e2e-channel-copy`、`e2e-review-measure`、`e2e-space-review` 与 `git diff --check` 均通过。真实画布旋转家具、跨房间点击与连续复制手感仍待人工验收；改动未提交。

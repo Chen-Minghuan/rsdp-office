@@ -121,6 +121,12 @@ try {
   await page.getByTestId('channel-placement-controls').waitFor({ state: 'hidden' })
   assert.equal((await channelsState()).length, 3, 'Esc 只退出放置，保留已添加通道')
   await page.getByTestId('channel-editor').waitFor()
+  const lastPlaced = (await channelsState()).at(-1)
+  const placedZone = await zoneState()
+  const xs = placedZone.polygon.map(point => point[0])
+  const ys = placedZone.polygon.map(point => point[1])
+  const expectedPosition = lastPlaced.offsetMm - (lastPlaced.orientation === 'vertical' ? Math.min(...xs) : Math.min(...ys))
+  assert.equal(Number(await page.getByLabel('通道属性位置（毫米）').inputValue()), Math.round(expectedPosition), 'Esc 后详情卡必须回选最后放置的通道')
 
   await page.keyboard.press('Control+v')
   await page.getByTestId('channel-placement-controls').waitFor()
@@ -230,8 +236,10 @@ try {
   // Ctrl+左键点击画布条带直接复制并放置（浮动编辑卡被遮挡时的可靠入口）。
   const ctrlStrip = page.getByTestId('layout-channels').locator('[data-channel-id="' + copySource.id + '"]')
   await ctrlStrip.click({ modifiers: ['Control'] })
-  // 非 macOS 的 Chromium 不会为 Ctrl+左键发送原生菜单事件，补发该事件覆盖同一取消分支。
-  if (process.platform !== 'darwin') await ctrlStrip.dispatchEvent('contextmenu', { button: 0, ctrlKey: true })
+  // 非 macOS 的 Chromium 不会为 Ctrl+左键发送原生菜单事件，显式构造 MouseEvent 覆盖同一取消分支。
+  if (process.platform !== 'darwin') {
+    await ctrlStrip.evaluate(element => element.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 0, ctrlKey: true })))
+  }
   await page.getByTestId('channel-placement-controls').waitFor({ timeout: 5000 })
   const ctrlPlacementSource = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').channelPlacement?.sourceId)
   assert.equal(ctrlPlacementSource, copySource.id, 'Ctrl+左键的原生菜单事件不能取消复制放置')

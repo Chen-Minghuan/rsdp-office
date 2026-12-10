@@ -441,7 +441,9 @@ watch(() => store.channelPlacement, (draft, previous) => {
   } else if (previous) {
     const channels = designZone.value?.layoutPreferences?.channels || []
     const selectedIdAfterPlacement = channelPlacementLastId.value || previous.sourceId
-    selectedChannelIds.value = tool.value === 'select' && channels.some(channel => channel.id === selectedIdAfterPlacement) ? [selectedIdAfterPlacement] : []
+    const restoreEditor = tool.value === 'select' && channels.some(channel => channel.id === selectedIdAfterPlacement)
+    selectedChannelIds.value = restoreEditor ? [selectedIdAfterPlacement] : []
+    channelEditorActive.value = restoreEditor
     channelPlacementLastId.value = null
   }
 })
@@ -729,10 +731,13 @@ const measuredWallEdges = computed<Array<{ id: string; a: [number, number]; b: [
   return edges
 })
 
-watch(measureLinkActive, active => {
+function clearMeasurement() {
   linkPending.value = null
   measureHover.value = null
   measuredPair.value = []
+}
+watch(measureLinkActive, active => {
+  clearMeasurement()
   if (!active) return
   store.cancelFurniturePlacement()
   store.cancelChannelPlacement()
@@ -746,6 +751,7 @@ watch(measureLinkActive, active => {
   selectedFurnitureIds.value = []
   selectedId.value = null
 })
+watch(() => store.designZoneId, clearMeasurement)
 
 const selectedFurnitureItems = computed(() => furniture.value.filter(item => selectedFurnitureIds.value.includes(item.id)))
 const moveProblem = ref('')
