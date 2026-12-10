@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import type { LayoutPreview, LayoutProposal, LayoutReference, LayoutReferenceEditing } from '~/types/layoutPlanning'
+import type { LayoutPreview, LayoutProposal, LayoutReference } from '~/types/layoutPlanning'
 import type { ZoneObject } from '~/types/office'
 import type { OfficeLayoutSpacing } from '~/utils/officeAutoLayout'
 import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { confirmedLayoutProblem, defaultLayoutPreferences } from '~/utils/layoutPlanning'
-import { mixedPlacementProblem, planMixedLayout, referenceLayoutSnapshot, MIXED_LAYOUT_CATEGORIES, MIXED_CATEGORY_IDS } from '~/utils/mixedLayout'
+import { mixedPlacementProblem, planMixedLayout, referenceLayoutSnapshot, referenceLegendHints, REFERENCE_TEMPLATES, MIXED_LAYOUT_CATEGORIES, MIXED_CATEGORY_IDS } from '~/utils/mixedLayout'
 import { AREA_PER_SEAT_HINT_M2, zoneNetAreaMm2 } from '~/utils/layoutWarnings'
-import { cloneReferenceEditing } from '~/utils/layoutReference'
+import { createLayoutReferenceCrop, furnitureLayoutSignature, layoutReferenceSourceSignature, referenceSpaceContext } from '~/utils/layoutReference'
+import { furnitureById } from '~/utils/manualFurniture'
+import { zoneMeasurements } from '~/utils/spatial/review'
+import type { LayoutReferenceTask } from '~/stores/layoutReference'
 
 const props = defineProps<{ categoryIds: string[]; currentPreview?: LayoutPreview | null }>()
 const emit = defineEmits<{ preview: [value: LayoutPreview | null] }>()
+const api = useOfficeApi()
 const store = useOfficeStore()
 const guard = useRecognitionGuard()
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
@@ -18,23 +22,23 @@ const spacing = reactive<OfficeLayoutSpacing>({ ...OFFICE_LAYOUT_SPACING })
 const applicationMessage = ref('')
 const previewReady = ref(false)
 const selectedCandidateIndex = ref(0)
-const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEditing', { required: true })
-const reference = ref<LayoutReference | null>(null)
-const referenceMessage = ref('')
 const plan = computed(() => store.floorPlan)
 const referenceTasks = useLayoutReferenceStore()
 referenceTasks.ensureHydrated()
+const referencePreparing = ref(false)
+const referenceStatus = ref('')
+const referenceProblem = ref('')
+const referenceClearOffered = ref(false)
+const clearRevision = ref<number | null>(null)
+let disposed = false
+const referenceTaskKey = computed(() => zone.value && plan.value
+  ? referenceTasks.keyFor(zone.value.id, plan.value.analysisId, plan.value.analysisRevision || 1)
+  : '')
 const referenceTask = computed(() => zone.value && plan.value
   ? referenceTasks.taskFor(zone.value.id, plan.value.analysisId, plan.value.analysisRevision || 1)
   : null)
-// 跨页面保留的识别任务：进行中、结果未展示、或结果已展示但未应用（记录仍在）时都自动重开参考面板。
-// 任务记录在 store 内原地更新（引用不变），以 updatedAt 为变化信号；不监听 referenceEditing，
-// 因此用户主动隐藏（Escape/切工具）不被打断，仅在任务状态推进或本面板重挂载时重开。显式「返回组合布局」才是放弃。
-watch([() => referenceTask.value?.updatedAt, () => referenceTasks.scopeKey], () => {
-  const record = referenceTask.value
-  if (!record || record.dismissed || referenceEditing.value) return
-  referenceEditing.value = cloneReferenceEditing(record.editing)
-}, { immediate: true })
+const referenceRunning = computed(() => referenceTask.value?.status === 'running' && !referenceTask.value.dismissed)
+const referenceBusy = computed(() => referencePreparing.value || referenceRunning.value)
 const hasSource = computed(() => !!(plan.value && (plan.value.previewUrl || plan.value.referenceImageUrl || plan.value.imageUrl)
   && (plan.value.previewBounds || plan.value.drawingBounds) && zone.value?.mmPerSourceUnit && zone.value.reviewUnit === 'mm'))
 const categoryLabels = computed(() => props.categoryIds.map(id => MIXED_LAYOUT_CATEGORIES[MIXED_CATEGORY_IDS.indexOf(id)]?.label).filter(Boolean))
@@ -61,60 +65,209 @@ const liveProblem = computed(() => {
   return confirmedLayoutProblem(room, final) || mixedPlacementProblem(room, final, selected.spacing)
 })
 watch(() => JSON.stringify([store.workspaceId, store.schemeToken, zone.value?.id, zone.value?.polygon, zone.value?.mmPerSourceUnit, plan.value?.analysisId, plan.value?.analysisRevision]), () => {
-  referenceEditing.value = null
-  reference.value = null
-  referenceMessage.value = ''
+  referenceStatus.value = ''
+  referenceProblem.value = ''
+  referenceClearOffered.value = false
+  clearRevision.value = null
 }, { flush: 'sync' })
 watch(proposal, () => {
   applicationMessage.value = ''
   previewReady.value = false
   selectedCandidateIndex.value = 0
 }, { immediate: true, deep: true })
-watch([activeProposal, previewReady, () => !!referenceEditing.value], () => {
+watch([activeProposal, previewReady], () => {
   const value = activeProposal.value
-  emit('preview', !referenceEditing.value && previewReady.value && zone.value && value?.furniture.length ? {
+  emit('preview', previewReady.value && zone.value && value?.furniture.length ? {
     zoneId: zone.value.id, furniture: value.furniture, replaceIds: value.replaceIds, seatClearanceMm: preferences.seatClearanceMm, mixedSpacing: activeCandidate.value?.spacing,
   } : null)
 }, { immediate: true, deep: true })
+// 任务在 store 内原地更新，以 updatedAt 和任务键为信号；完成结果只在当前上下文中自动应用一次。
+watch([() => referenceTask.value?.updatedAt, referenceTaskKey], () => {
+  const record = referenceTask.value
+  if (!record || record.dismissed) return
+  if (record.status === 'running') {
+    referenceStatus.value = '正在识别裁图中的家具…'
+    referenceProblem.value = ''
+    referenceClearOffered.value = false
+    clearRevision.value = null
+    return
+  }
+  referenceStatus.value = ''
+  if (record.status === 'error') {
+    referenceProblem.value = record.message
+    return
+  }
+  void applyReferenceTask(record, referenceTaskKey.value)
+}, { immediate: true })
 onUnmounted(() => {
-  referenceEditing.value = null
+  disposed = true
   emit('preview', null)
 })
-function openReference() {
-  if (!zone.value) return
-  referenceMessage.value = ''
-  // 有未放弃的识别任务时从快照恢复（进行中、结果未展示、已展示未应用；保留此前编辑），否则全新开始。
-  const record = referenceTask.value
-  referenceEditing.value = record && !record.dismissed
-    ? cloneReferenceEditing(record.editing)
-    : { zoneId: zone.value.id, crop: null, marks: [], selected: null, placement: null }
-}
-function generate() {
-  previewReady.value = true
-}
-async function applyReference(value: LayoutReference) {
+
+function requestReference() {
   const room = zone.value
-  if (!room || referenceEditing.value?.zoneId !== room.id || plan.value?.analysisId !== value.analysisId || (plan.value.analysisRevision || 1) !== value.revision) {
-    referenceMessage.value = '当前空间或原图版本已变化，请重新打开原图参考'
+  if (!room || !plan.value || referenceBusy.value) return
+  applicationMessage.value = ''
+  referenceStatus.value = ''
+  referenceProblem.value = ''
+  referenceClearOffered.value = false
+  clearRevision.value = null
+  if (!hasSource.value) {
+    referenceProblem.value = '需要当前空间有已校准的上传底图'
     return
+  }
+  if (store.furnitureForZone(room.id).length > 0) {
+    referenceProblem.value = '请清除当前画布上的家具'
+    referenceClearOffered.value = true
+    return
+  }
+  void prepareReferenceRecognition()
+}
+
+interface ReferenceRunContext {
+  zoneId: string
+  analysisId: string
+  revision: number
+  taskKey: string
+  sourceSignature: string
+  layoutSignature: string
+}
+
+function referenceContextCurrent(context: ReferenceRunContext) {
+  return !disposed && zone.value?.id === context.zoneId && plan.value?.analysisId === context.analysisId
+    && (plan.value.analysisRevision || 1) === context.revision && referenceTaskKey.value === context.taskKey
+    && layoutReferenceSourceSignature(plan.value, zone.value) === context.sourceSignature
+}
+
+/** 点击入口直接完成裁图与真实识别，不再创建待确认标记或打开独立面板。 */
+async function prepareReferenceRecognition() {
+  const room = zone.value, currentPlan = plan.value
+  if (!room || !currentPlan || referenceBusy.value || !hasSource.value) return
+  const items = store.furnitureForZone(room.id)
+  if (items.length) {
+    referenceProblem.value = '请清除当前画布上的家具'
+    referenceClearOffered.value = true
+    return
+  }
+  const context: ReferenceRunContext = {
+    zoneId: room.id,
+    analysisId: currentPlan.analysisId,
+    revision: currentPlan.analysisRevision || 1,
+    taskKey: referenceTaskKey.value,
+    sourceSignature: layoutReferenceSourceSignature(currentPlan, room),
+    layoutSignature: furnitureLayoutSignature(items),
+  }
+  referencePreparing.value = true
+  referenceStatus.value = '正在读取当前空间底图…'
+  referenceProblem.value = ''
+  try {
+    const original = await api.layoutReferenceSource(context.analysisId, context.revision)
+    if (!referenceContextCurrent(context)) return
+    const { upload, crop } = await createLayoutReferenceCrop(currentPlan, room, original)
+    if (!referenceContextCurrent(context)) return
+    if (furnitureLayoutSignature(store.furnitureForZone(context.zoneId)) !== context.layoutSignature) {
+      referenceProblem.value = '准备期间画布排版已变化，请清除家具后重新识别'
+      return
+    }
+    previewReady.value = false
+    referenceStatus.value = '正在识别裁图中的家具…'
+    referencePreparing.value = false
+    await referenceTasks.runRecognition({
+      zoneId: context.zoneId,
+      analysisId: context.analysisId,
+      revision: context.revision,
+      upload,
+      editing: { zoneId: context.zoneId, crop, marks: [], selected: null, placement: null },
+      sourceSignature: context.sourceSignature,
+      layoutSignature: context.layoutSignature,
+      isValid: mark => !!REFERENCE_TEMPLATES[mark.categoryId]?.includes(mark.templateId) && furnitureById.has(mark.templateId),
+      hints: referenceLegendHints(),
+      spaceContext: referenceSpaceContext(crop, zoneMeasurements(room)) ?? undefined,
+    })
+  } catch (error) {
+    if (referenceContextCurrent(context)) referenceProblem.value = error instanceof Error ? '无法读取空间底图 · ' + error.message : '无法读取空间底图'
+  } finally {
+    referencePreparing.value = false
+  }
+}
+
+/** 保留原有破坏性操作的两步确认；确认期间画布或空间变化则放弃。 */
+function beginClearConfirmation() {
+  if (referenceBusy.value || !zone.value) return
+  clearRevision.value = store.canvasRevision
+}
+
+function confirmClearAndRecognize() {
+  const requestedRevision = clearRevision.value
+  clearRevision.value = null
+  const room = zone.value, currentPlan = plan.value
+  if (requestedRevision !== store.canvasRevision || !room || !currentPlan || referenceBusy.value) return
+  const expectedKey = referenceTasks.keyFor(room.id, currentPlan.analysisId, currentPlan.analysisRevision || 1)
+  if (store.designZoneId !== room.id || expectedKey !== referenceTaskKey.value) return
+  store.clearFurniture(room.id)
+  referenceProblem.value = ''
+  referenceClearOffered.value = false
+  void prepareReferenceRecognition()
+}
+
+function cancelRecognition() {
+  if (!referenceRunning.value) return
+  referenceTasks.dismiss(referenceTaskKey.value)
+  referenceStatus.value = '已取消识别'
+  referenceProblem.value = ''
+}
+
+function failReferenceTask(key: string, message: string) {
+  if (referenceTaskKey.value !== key) return
+  referenceStatus.value = ''
+  referenceProblem.value = message
+  referenceTasks.clear(key)
+}
+
+/** 低可信项保留证据语义并跳过，其余标记按当前空间直接转换为真实画布家具。 */
+async function applyReferenceTask(record: LayoutReferenceTask, key: string) {
+  if (key !== referenceTaskKey.value) return
+  const room = zone.value, currentPlan = plan.value
+  if (!room || !currentPlan || room.id !== record.zoneId || currentPlan.analysisId !== record.analysisId
+    || (currentPlan.analysisRevision || 1) !== record.revision) return failReferenceTask(key, '当前空间或原图版本已变化，请重新识别')
+  if (!record.sourceSignature || record.sourceSignature !== layoutReferenceSourceSignature(currentPlan, room)) {
+    return failReferenceTask(key, '空间几何、校准或底图范围已变化，请重新识别')
   }
   const items = store.furnitureForZone(room.id)
+  if (furnitureLayoutSignature(items) !== record.layoutSignature) {
+    return failReferenceTask(key, '识别期间画布排版已变化，结果已失效，请清除家具后重新识别')
+  }
+  if (!record.editing.crop) return failReferenceTask(key, '识别结果缺少底图范围，请重新识别')
+  const applicable = record.marks.filter(mark => mark.confidence !== 'low')
+  const skipped = record.marks.length - applicable.length
+  if (!applicable.length) {
+    return failReferenceTask(key, skipped ? `识别到 ${skipped} 件低可信家具，已全部跳过，未应用任何家具` : '裁图中未识别到可靠家具，未应用任何家具')
+  }
+  const value: LayoutReference = { crop: record.editing.crop, analysisId: record.analysisId, revision: record.revision, marks: applicable, includeOtherCategories: true }
   const snapshot = referenceLayoutSnapshot(room, items, props.categoryIds, value)
   const retained = items.filter(item => !snapshot.replaceIds.includes(item.id))
-  referenceMessage.value = snapshot.problem || confirmedLayoutProblem(room, [...retained, ...snapshot.furniture]) || ''
-  if (referenceMessage.value) return
-  // A user-positioned layout keeps physical constraints without generated group spacing.
+  const problem = snapshot.problem || confirmedLayoutProblem(room, [...retained, ...snapshot.furniture])
+  if (problem) return failReferenceTask(key, problem)
+  // 原图定位只保留物理约束，不套用自动生成的组间净距。
   const manualSpacing = { wallMm: 0, aisleMm: 0, gapMm: 0 }
   if (!store.applyLayoutProposal(room.id, snapshot, applicationPreferences(room, manualSpacing))) {
-    referenceMessage.value = '当前排版未应用，请核对家具位置或空间状态'
-    return
+    return failReferenceTask(key, '当前排版未应用，请核对家具位置或空间状态')
   }
-  reference.value = value
-  referenceEditing.value = null
-  referenceTasks.clear(referenceTasks.keyFor(room.id, value.analysisId, value.revision))
+  referenceTasks.clear(key)
   previewReady.value = false
+  referenceStatus.value = ''
+  referenceProblem.value = ''
+  referenceClearOffered.value = false
+  clearRevision.value = null
+  // 应用家具会触发组合 proposal watch；等其重置完成后再展示本次参考识别结果。
   await nextTick()
-  applicationMessage.value = `已应用当前方案，共 ${snapshot.furniture.length} 件参考家具`
+  if (!disposed && referenceTaskKey.value === key && !referenceTask.value) {
+    applicationMessage.value = `已应用 ${snapshot.furniture.length} 件参考家具${skipped ? `，跳过 ${skipped} 件低可信家具` : ''}`
+  }
+}
+
+function generate() {
+  previewReady.value = true
 }
 /** 预览在家具 id 不变（未重新生成）时可能已被用户在画布上拖动，应用时以预览位置为准。 */
 function withPreviewPositions(base: LayoutProposal): LayoutProposal | null {
@@ -148,8 +301,6 @@ async function apply() {
 
 <template>
   <section class="flex min-h-0 flex-1 flex-col" data-testid="mixed-auto-layout-panel">
-    <OfficeCanvasLayoutReferencePanel v-if="referenceEditing && plan && zone" v-model="referenceEditing" :plan="plan" :zone="zone" :category-ids="categoryIds" :existing="reference" :problem="referenceMessage" @close="referenceEditing = null" @apply="applyReference" />
-    <template v-else>
     <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3">
       <div class="border-b border-line pb-2.5">
         <h3 class="text-[12px] font-semibold text-accent-ink">方案二：根据参考图布局</h3>
@@ -176,8 +327,22 @@ async function apply() {
         <label class="flex items-center justify-between gap-2" title="生成的功能组与保留家具之间的最小净距">距保留家具 mm<input v-model.number="spacing.gapMm" type="number" min="0" step="100" class="w-24 rounded-none border border-line px-2 py-1"></label>
         <label class="flex items-center justify-between gap-2 text-muted">综合评分排序<input v-model="preferences.scoreMode" type="checkbox" true-value="balanced" false-value="legacy" data-testid="mixed-score-mode" aria-label="综合评分排序"></label>
         <div class="border-t border-line pt-2">
-          <button type="button" data-testid="mixed-layout-reference" class="w-full border border-line px-2 py-1.5 text-[11px] font-semibold disabled:opacity-50" :disabled="!hasSource" @click="openReference">参考原图摆位</button>
+          <button type="button" data-testid="mixed-layout-reference" class="w-full border border-accent bg-accent px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-accent-ink disabled:opacity-50" :disabled="!hasSource || referenceBusy" @click="requestReference">{{ referencePreparing ? '正在准备底图…' : referenceRunning ? '正在识别…' : '参考原图摆位' }}</button>
+          <button v-if="referenceRunning" type="button" data-testid="reference-cancel-recognize" class="mt-1 w-full border border-accent px-2 py-1 text-[11px] text-accent-ink hover:bg-accent-tint" @click="cancelRecognition">取消识别</button>
           <p v-if="!hasSource" class="mt-1 text-[10px] text-muted">需要当前空间有已校准的上传底图</p>
+          <p v-if="referenceStatus" class="mt-1 text-[10px] text-muted" role="status" data-testid="reference-recognition-status">{{ referenceStatus }}</p>
+          <p v-if="referenceProblem" class="mt-1 text-[10px] text-[#a65e4c]" role="status" data-testid="reference-recognition-problem">{{ referenceProblem }}</p>
+          <div v-if="referenceClearOffered" class="mt-1">
+            <button v-if="clearRevision === null" type="button" data-testid="reference-clear-and-recognize" class="w-full border border-accent bg-accent-tint px-2 py-1.5 text-[11px] font-medium text-accent-ink disabled:opacity-50" :disabled="referenceBusy" @click="beginClearConfirmation">清空画布家具并继续识别</button>
+            <div v-else role="alertdialog" aria-label="确认清空画布家具" data-testid="reference-clear-confirm" class="border border-accent bg-white p-2 text-[11px]">
+              <p class="font-semibold text-[#403a33]">确认清空「{{ zone?.name }}」画布上的全部家具？</p>
+              <p class="mt-0.5 text-[10px] text-muted">清空后立即继续识别原图家具，可通过工具栏撤销恢复。</p>
+              <div class="mt-2 flex gap-2">
+                <button type="button" data-testid="reference-clear-confirm-ok" class="flex-1 bg-accent px-2 py-1.5 font-semibold text-white disabled:opacity-50" :disabled="referenceBusy" @click="confirmClearAndRecognize">确认清空并继续</button>
+                <button type="button" class="flex-1 border border-line px-2 py-1.5 text-muted" @click="clearRevision = null">取消</button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
       <p v-if="applicationMessage" class="mt-2 text-[10px] text-[#56636e]" role="status">{{ applicationMessage }}</p>
@@ -221,6 +386,5 @@ async function apply() {
       <button v-if="!previewReady" data-testid="mixed-layout-generate" class="w-full rounded-none border border-dashed border-[#8bc66b] bg-[#e9f8df] px-3 py-2.5 text-xs font-semibold text-[#38682d] disabled:cursor-not-allowed disabled:opacity-50" :disabled="!categoryIds.length" @click="generate">生成组合预览</button>
       <button v-else data-testid="mixed-layout-apply" class="w-full rounded-none border border-dashed border-[#8bc66b] bg-[#e9f8df] px-3 py-2.5 text-xs font-semibold text-[#38682d] disabled:cursor-not-allowed disabled:opacity-50" :disabled="!activeCandidate || !!activeProposal?.problem || !!liveProblem" @click="apply">{{ currentPreview?.manuallyAdjusted ? '应用当前预览（含手动调整）' : '应用所选组合' }}</button>
     </div>
-    </template>
   </section>
 </template>

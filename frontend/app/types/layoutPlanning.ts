@@ -114,7 +114,7 @@ export interface LayoutCandidate {
   spacing?: OfficeLayoutSpacing
 }
 
-/** Furniture evidence is stored separately from the live design until the user applies a preview. */
+/** Recognition evidence becomes live design furniture only after the current task passes application validation. */
 export interface LayoutReferenceMark {
   templateId: string
   categoryId: string
@@ -153,6 +153,7 @@ export interface LayoutReference {
   includeOtherCategories: boolean
 }
 
+/** 识别任务的内部 crop 快照；不再对应可编辑的参考面板或画布草稿。 */
 export interface LayoutReferenceEditing {
   zoneId: string
   crop: LayoutReference['crop'] | null

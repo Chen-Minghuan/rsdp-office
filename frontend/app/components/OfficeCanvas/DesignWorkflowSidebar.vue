@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { LayoutPreview } from '~/types/layoutPlanning'
-import type { LayoutReferenceEditing } from '~/types/layoutPlanning'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
 import { furnitureById } from '~/utils/manualFurniture'
 
@@ -9,7 +8,6 @@ const guard = useRecognitionGuard()
 const selectedId = defineModel<string | null>('selectedId')
 const schemeSource = defineModel<'project' | 'favorites' | 'style'>('schemeSource', { default: 'project' })
 const schemeStep = defineModel<'layout' | 'select'>('schemeStep', { default: 'layout' })
-const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEditing', { required: true })
 /** 画布上实时（可能已被用户拖动调整）的排版预览，应用时以它为准。 */
 const props = defineProps<{ currentPreview?: LayoutPreview | null; openSelection?: boolean; allowedRspuIds?: string[] }>()
 const emit = defineEmits<{ preview: [value: LayoutPreview | null] }>()
@@ -63,9 +61,6 @@ function forwardPreview(single: boolean, preview: LayoutPreview | null) {
   if (activePage.value === 'auto' && isSingleModule.value === single) emit('preview', preview)
 }
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
-/** 参考原图面板打开时接管侧栏内容，隐藏上方的页签、方案一入口与分隔线。 */
-const referencePanelVisible = computed(() => activePage.value === 'auto' && !isSingleModule.value
-  && !!referenceEditing.value && !!zone.value && !!store.floorPlan)
 const hasLayout = computed(() => zone.value ? store.furnitureForZone(zone.value.id).length > 0 : false)
 const layoutConfirmed = computed(() => zone.value ? store.layoutConfirmedForZone(zone.value.id) : false)
 const stepMessages = {
@@ -161,7 +156,7 @@ async function clearAutomaticLayout() {
 
 <template>
   <aside :class="['flex flex-none flex-col overflow-hidden border-y border-r border-line bg-white', collapsed ? 'w-12' : 'w-[360px]']" data-testid="design-workflow-sidebar">
-    <div v-if="!referencePanelVisible" v-show="!collapsed" class="flex-none border-b border-line px-3 py-2.5">
+    <div v-show="!collapsed" class="flex-none border-b border-line px-3 py-2.5">
       <div class="mb-2 flex items-center justify-between gap-2">
         <button class="inline-flex items-center gap-1 text-[11px] text-muted hover:text-[#3f7f52]" @click="store.setCanvasMode('overview')">
           <AppIcon name="arrowLeft" size="3.5" />
@@ -184,7 +179,7 @@ async function clearAutomaticLayout() {
       </div>
     </div>
 
-    <template v-if="activePage === 'auto' && zone && !referencePanelVisible">
+    <template v-if="activePage === 'auto' && zone">
       <div v-show="!collapsed" class="flex-none border-b border-line px-3 py-2.5">
         <div class="flex items-center justify-between">
           <h3 class="text-[12px] font-semibold text-accent-ink">方案一：根据固定模板布局</h3>
@@ -206,7 +201,7 @@ async function clearAutomaticLayout() {
 
     </template>
 
-    <div v-if="activePage === 'auto' && zone && !collapsed && !referencePanelVisible" class="h-0.5 flex-none bg-accent" data-testid="auto-layout-divider" aria-hidden="true" />
+    <div v-if="activePage === 'auto' && zone && !collapsed" class="h-0.5 flex-none bg-accent" data-testid="auto-layout-divider" aria-hidden="true" />
 
     <div v-if="activePage === 'products' && openSelection" v-show="!collapsed" class="flex-none border-b border-line px-3 py-2">
       <div class="grid grid-cols-2 gap-1" aria-label="手动布局步骤">
@@ -237,14 +232,14 @@ async function clearAutomaticLayout() {
 
     <slot v-if="!collapsed && activePage === 'products' && openSelection" name="scheme-tools" />
     <div v-show="!collapsed" class="flex min-h-0 flex-1 flex-col">
-      <OfficeCanvasMixedAutoLayoutPanel v-if="activePage === 'auto' && !isSingleModule" v-model:reference-editing="referenceEditing" :category-ids="selectedCategories" :current-preview="currentPreview" @preview="forwardPreview(false, $event)" />
+      <OfficeCanvasMixedAutoLayoutPanel v-if="activePage === 'auto' && !isSingleModule" :category-ids="selectedCategories" :current-preview="currentPreview" @preview="forwardPreview(false, $event)" />
       <OfficeCanvasDesignLayoutSidebar v-else-if="activePage === 'auto'" ref="autoLayout" embedded :module-id="automaticModuleId" :current-preview="currentPreview" @module-change="automaticModuleId = $event" @preview="forwardPreview(true, $event)" />
       <OfficeCanvasDesignSidebar v-else-if="inStyleView" v-model:selected-id="selectedId" :allowed-rspu-ids="allowedRspuIds" :show-design-summary="!openSelection" />
       <slot v-else-if="showSchemeSources" name="scheme-content" />
       <OfficeCanvasProductLayoutEditor v-else-if="activePage === 'products'" v-model:selected-id="selectedId" v-model:selected-catalog-id="selectedCatalogId" @confirmed="onEditorConfirmed" />
       <OfficeCanvasDesignSidebar v-else v-model:selected-id="selectedId" :allowed-rspu-ids="allowedRspuIds" :show-design-summary="!openSelection" />
     </div>
-    <div v-if="activePage === 'auto' && hasLayout && !referenceEditing" v-show="!collapsed" class="flex-none border-t border-line bg-bg px-3 py-2.5" data-testid="auto-layout-next-actions">
+    <div v-if="activePage === 'auto' && hasLayout" v-show="!collapsed" class="flex-none border-t border-line bg-bg px-3 py-2.5" data-testid="auto-layout-next-actions">
       <p class="mb-2 text-[9px] leading-relaxed text-muted">可直接确认并推荐款式，也可进入产品选型手动调整，无需按固定顺序操作。</p>
       <div class="grid grid-cols-2 gap-1.5">
         <button data-testid="auto-manual-layout" class="rounded-none border border-line bg-white px-2 py-2 text-[10px] font-semibold text-[#596252]" @click="activePage = 'products'; if (openSelection) schemeStep = 'layout'">产品选型 · 手动调整</button>

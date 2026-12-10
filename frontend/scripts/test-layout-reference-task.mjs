@@ -17,40 +17,17 @@ async function load(path) {
   return url
 }
 
-const { layoutReferenceTaskKey, mergeRecognizedMarks, cloneReferenceEditing, furnitureLayoutSignature, referenceSpaceContext } = await import(await load(new URL('../app/utils/layoutReference.ts', import.meta.url)))
+const {
+  layoutReferenceTaskKey, cloneReferenceEditing, furnitureLayoutSignature, referenceSpaceContext,
+  layoutReferenceCropGeometry, layoutReferenceSourceSignature,
+} = await import(await load(new URL('../app/utils/layoutReference.ts', import.meta.url)))
 
 const mark = (overrides = {}) => ({ templateId: 'desk-straight', categoryId: 'workstation', group: 'g1', x: 0.1, y: 0.2, width: 0.16, depth: 0.11, rotation: 0, confidence: 'high', ...overrides })
-
 assert.equal(layoutReferenceTaskKey('ZONE-1', 'ANALYSIS-1', 3), 'ZONE-1:ANALYSIS-1:3')
 
-// 人工确认的标记保留；与人工标记近似重合（<0.04）的同类机器建议被丢弃。
-const manual = mark({ confidence: 'manual' })
-const near = mark({ x: 0.11, y: 0.21, confidence: 'high' })
-const merged = mergeRecognizedMarks([manual], [near])
-assert.equal(merged.length, 1)
-assert.equal(merged[0].confidence, 'manual')
-
-// 类别不同即使位置相近也保留。
-const otherCategory = mark({ categoryId: 'sofa', templateId: 'sofa-double' })
-assert.equal(mergeRecognizedMarks([manual], [otherCategory]).length, 2)
-
-// 距离超过阈值的同类建议保留。
-const far = mark({ x: 0.6, y: 0.6 })
-assert.equal(mergeRecognizedMarks([manual], [far]).length, 2)
-
-// 非人工的既有标记被新一轮识别整体替换。
-const stale = mark({ confidence: 'low' })
-const fresh = mark({ x: 0.5, y: 0.5 })
-const replaced = mergeRecognizedMarks([stale], [fresh])
-assert.equal(replaced.length, 1)
-assert.equal(replaced[0].x, 0.5)
-
-// 快照深拷贝：marks/crop 不共享引用，选中态与放置态清空。
+// 任务内部仍深拷贝 crop 快照，但不恢复任何画布待确认选中/放置状态。
 const editing = {
-  zoneId: 'ZONE-1',
-  crop: { x: 1, y: 2, w: 3000, h: 2000 },
-  marks: [mark()],
-  selected: 0,
+  zoneId: 'ZONE-1', crop: { x: 1, y: 2, w: 3000, h: 2000 }, marks: [mark()], selected: 0,
   placement: { templateId: 'desk-straight', categoryId: 'workstation', group: 'g1', rotation: 0 },
 }
 const snapshot = cloneReferenceEditing(editing)
@@ -63,10 +40,10 @@ assert.equal(editing.marks[0].x, 0.1, '修改快照不影响原编辑状态')
 
 // 排版签名：空画布为空串；与顺序无关；增/删/换家具都会改变签名。
 assert.equal(furnitureLayoutSignature([]), '')
-assert.equal(furnitureLayoutSignature([{ id: 'b' }, { id: 'a' }]), furnitureLayoutSignature([{ id: 'a' }, { id: 'b' }]), '签名与家具顺序无关')
-assert.notEqual(furnitureLayoutSignature([{ id: 'a' }]), furnitureLayoutSignature([{ id: 'a' }, { id: 'b' }]), '新增家具改变签名')
-assert.notEqual(furnitureLayoutSignature([{ id: 'a' }, { id: 'b' }]), furnitureLayoutSignature([{ id: 'a' }]), '移除家具改变签名')
-assert.notEqual(furnitureLayoutSignature([{ id: 'a' }]), furnitureLayoutSignature([{ id: 'c' }]), '同数量换家具也改变签名')
+assert.equal(furnitureLayoutSignature([{ id: 'b' }, { id: 'a' }]), furnitureLayoutSignature([{ id: 'a' }, { id: 'b' }]))
+assert.notEqual(furnitureLayoutSignature([{ id: 'a' }]), furnitureLayoutSignature([{ id: 'a' }, { id: 'b' }]))
+assert.notEqual(furnitureLayoutSignature([{ id: 'a' }, { id: 'b' }]), furnitureLayoutSignature([{ id: 'a' }]))
+assert.notEqual(furnitureLayoutSignature([{ id: 'a' }]), furnitureLayoutSignature([{ id: 'c' }]))
 
 // 识别尺度上下文：裁图始终使用实际毫米；房间三项齐全时才追加，缺失/非法降级为仅裁图。
 const crop = { w: 3000, h: 2000 }
@@ -79,4 +56,36 @@ assert.equal(referenceSpaceContext(null, { width: 2800, depth: 1800, area: 5.04 
 assert.equal(referenceSpaceContext({ w: 0, h: 2000 }, { width: 2800, depth: 1800, area: 5.04 }), null)
 assert.equal(referenceSpaceContext({ w: 3000, h: Number.NaN }, { width: 2800, depth: 1800, area: 5.04 }), null)
 
-console.log('PASS: layoutReferenceTaskKey, mergeRecognizedMarks (manual 保留/近似去重/异类保留/旧建议替换), cloneReferenceEditing 深拷贝与状态清空, furnitureLayoutSignature 排版签名, referenceSpaceContext 尺度上下文')
+const plan = { analysisId: 'ANALYSIS-1', analysisRevision: 2, drawingBounds: { minX: 0, minY: 0, maxX: 16000, maxY: 10000 } }
+const zone = {
+  id: 'ZONE-1', x: 0, y: 0, w: 16000, h: 10000, reviewUnit: 'mm', mmPerSourceUnit: 1,
+  polygon: [[0, 0], [16000, 0], [16000, 10000], [0, 10000]],
+}
+// 空间外扩仍被原图边界截断；大图最长边缩至 1600 px，世界毫米 crop 不随输出像素缩放。
+assert.deepEqual(layoutReferenceCropGeometry(plan, zone, 800, 500), {
+  sourceX: 0, sourceY: 0, sourceWidth: 800, sourceHeight: 500, outputWidth: 800, outputHeight: 500,
+  crop: { x: 0, y: 0, w: 16000, h: 10000 },
+})
+const resized = layoutReferenceCropGeometry(plan, zone, 8000, 5000)
+assert.equal(resized.outputWidth, 1600)
+assert.equal(resized.outputHeight, 1000)
+assert.deepEqual(resized.crop, { x: 0, y: 0, w: 16000, h: 10000 })
+const partialZone = { ...zone, x: 1000, y: 1000, w: 14000, h: 8000, polygon: [[1000, 1000], [15000, 1000], [15000, 9000], [1000, 9000]] }
+const partial = layoutReferenceCropGeometry(plan, partialZone, 800, 500)
+assert.equal(partial.sourceX, 44)
+assert.equal(partial.sourceY, 44)
+assert.equal(partial.crop.x, 880)
+assert.equal(partial.crop.y, 880)
+assert.ok(partial.crop.w > 14000 && partial.crop.h > 8000, 'crop 包含 120 mm 边距及像素取整')
+assert.throws(() => layoutReferenceCropGeometry(plan, partialZone, 0, 500), /底图尺寸无效/)
+
+// 同一空间 ID 也不能复用几何、校准、障碍或图纸版本已经变化的结果。
+const signature = layoutReferenceSourceSignature(plan, zone)
+assert.equal(layoutReferenceSourceSignature(plan, { ...zone }), signature)
+assert.notEqual(layoutReferenceSourceSignature(plan, partialZone), signature)
+assert.notEqual(layoutReferenceSourceSignature(plan, { ...zone, mmPerSourceUnit: 2 }), signature)
+assert.notEqual(layoutReferenceSourceSignature(plan, { ...zone, obstacles: [{ obstacleId: 'O1' }] }), signature)
+assert.notEqual(layoutReferenceSourceSignature({ ...plan, analysisRevision: 3 }, zone), signature)
+assert.notEqual(layoutReferenceSourceSignature({ ...plan, drawingBounds: { ...plan.drawingBounds, maxX: 15000 } }, zone), signature)
+
+console.log('PASS: 参考识别任务键与快照、排版/来源签名、尺度上下文、120mm 裁图边距/边界截断/1600px 输出限制')

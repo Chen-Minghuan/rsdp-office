@@ -165,12 +165,20 @@ assert.equal(fromDrawing.furniture.find(item => item.furnitureTemplateId === 'ch
 const cabinet = fromDrawing.furniture.find(item => item.furnitureTemplateId === 'cabinet-high')
 assert.equal(cabinet.rotation, 90)
 assert.ok(Math.abs(officeFurnitureFootprint(cabinet).w - .08 * executive.w) < .001)
-assert.ok(Math.abs(officeFurnitureFootprint(cabinet).x - .9 * executive.w) < .001, '直接应用保留已编辑位置')
+assert.ok(Math.abs(officeFurnitureFootprint(cabinet).x - .9 * executive.w) < .001, '直接应用保留识别位置')
 assert.equal(mixedPlacementProblem(executive, fromDrawing.furniture, { wallMm: 0, aisleMm: 0, gapMm: 0 }), null)
-assert.match(referenceLayoutSnapshot(executive, [], [], reference).problem, /勾选纳入/)
+assert.match(referenceLayoutSnapshot(executive, [], [], reference).problem, /没有可应用/)
 const pending = referenceLayoutSnapshot(executive, [], [], { ...reference, includeOtherCategories: true })
-assert.match(pending.problem, /1 件家具待确认/)
-assert.equal(pending.furniture.length, 0, '低置信家具未确认时不能部分提交')
+assert.match(pending.problem, /1 件低可信家具/)
+assert.equal(pending.furniture.length, 0, '低可信家具不能自动部分提交')
+// 新直调流程先跳过低可信项，再跨全部功能应用；底层低可信防线保持不变。
+const automatic = referenceLayoutSnapshot(executive, [], ['workstation'], {
+  ...reference, includeOtherCategories: true, marks: reference.marks.filter(mark => mark.confidence !== 'low'),
+})
+assert.equal(automatic.problem, null)
+assert.equal(automatic.furniture.length, 3)
+assert.ok(automatic.furniture.some(item => item.furnitureTemplateId === 'cabinet-high'), '未选择的 entry 功能也可随原图识别应用')
+assert.ok(automatic.furniture.every(item => item.layoutReference?.evidence !== 'MANUAL' || item.furnitureTemplateId === 'chair-office'), '证据不被自动应用改写')
 
 // LAYOUT-054：模型方向由后端换算为 rotation 后，前端只在本地宽深与旋转后 bbox 之间换算一次。
 for (const rotation of [90, 270]) {

@@ -1,3 +1,5 @@
+2026-12-10 [LAYOUT-055 紫色按钮直调参考识别并自动应用](tasks/LAYOUT-055-direct-reference-recognition.md) 删除独立参考面板、类型/图例选择与画布待确认草稿链；组合布局内点击紫色按钮直接裁图并调用 recognize，完成后校验来源和排版签名并自动应用可靠项，low 跳过且提示数量。保留全量图例 hints、实际尺度上下文、清空确认、取消、跨页面恢复和防旧结果覆盖。前端构建、两项纯函数、`e2e:preview-drag` 与 `e2e:workflows` 通过；`e2e:layout-planning` 停在既有「undo restores associated selections」断言，未改撤销/购物车逻辑。浏览器均使用模拟 API 和本机 Chrome；真实后端/Qwen、业务验收、独立 lint/typecheck 与统一 CI 未执行。
+
 2026-12-10 [LAYOUT-054 识别评审修复](tasks/LAYOUT-054-reference-orientation-evidence.md) 中背转椅按 S04 基准朝向额外映射 180°；方向性家具的 `NONE` 不再保留 high/mid；L 型桌在左右翼镜像尚未支持前统一 low；非法 group 的回退 ID 避开当前响应内全部合法和已分配 ID。Java 定向 42 项、前端构建及完整 `e2e:preview-drag` 通过，浏览器实际覆盖 S04 外层 180°、内部 0°。默认 JDK/Playwright 环境失败及旧构建入口超时已记录并在切换 JDK 21、本机 Chrome 和重建后解决；真实 Qwen 与业务验收未执行。
 
 2026-12-09 [LAYOUT-054 家具方向证据与确定性角度映射](tasks/LAYOUT-054-reference-orientation-evidence.md) 家具识别内部协议改为 `featureDirection/longAxis`，模型不再计算数值角度；后端固定映射 DOWN/LEFT/UP/RIGHT 为 0/90/180/270°，无方向家具按长轴换算，UNKNOWN、非法、缺失及旧式仅数值角度响应强制 low。对外 `FurnitureMark`、控制器和前端生产渲染不变；方形 L 桌仍按突出部分判断。Java 全量 726 项、0 失败、67 跳过，前端构建、混合布局纯函数及完整 `e2e:preview-drag` 通过，实际覆盖 L 桌外层 270°、内部 0° 图例和后续应用流程。测试入口同步当前选品工作区路由与款式推荐页签；真实 Qwen、用户样本及旋转版本准确率验收未执行。

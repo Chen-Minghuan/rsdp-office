@@ -4,11 +4,11 @@
 更新日期：2026-12-10
 负责人：Claude Code
 基线/交付版本：`zwx/feat-recognize` 分支
-关联：[LAYOUT-043](LAYOUT-043-reference-and-mixed-layout.md)、[LAYOUT-051](LAYOUT-051-reference-panel-sidebar.md)、[LAYOUT-054](LAYOUT-054-reference-orientation-evidence.md)、[架构参考原图](../architecture.md)、[视觉配置](../vision-configuration.md)
+关联：[LAYOUT-043](LAYOUT-043-reference-and-mixed-layout.md)、[LAYOUT-051](LAYOUT-051-reference-panel-sidebar.md)、[LAYOUT-054](LAYOUT-054-reference-orientation-evidence.md)、[LAYOUT-055](LAYOUT-055-direct-reference-recognition.md)、[架构参考原图](../architecture.md)、[视觉配置](../vision-configuration.md)
 
 ## 目标与验收
 
-触发：用户在已校准的毫米空间打开「参考原图摆位」，裁出房间底图并点击「识别原图家具」。
+触发：用户在已校准的毫米空间点击组合布局参数区的紫色「参考原图摆位」，前端直接裁出房间底图并调用 recognize；不再打开独立面板或另点「识别原图家具」。
 
 结果：后端把裁图像素宽高、裁图实际毫米范围、房间宽深与净面积注入家具识别提示词；Qwen 先按比例估算每件家具的实际占地宽深，再与图例参考尺寸比较以选择 `templateId`，并只输出 `featureDirection/longAxis` 方向证据，由后端确定性映射 `rotation`。返回结构保持归一化 `bbox` + 图例/方向/分组/置信度不变。
 
@@ -17,7 +17,7 @@
 - [x] 请求可选携带 `spaceContext`；缺失或非法时降级为仅按形状识别，接口仍返回 200。
 - [x] 比例只由裁图实际毫米范围与模型实际收到的像素帧计算，不使用房间宽深反推；裁图与图像宽高比不一致超过 3% 时整体降级。
 - [x] 提示词包含实际尺度、房间量级、尺寸估算方法和朝向说明；无比例时明确禁止推断毫米。
-- [x] 前端从 `editing.crop` 与 `zoneMeasurements` 生成上下文并透传；识别结果应用与证据等级不变。
+- [x] 前端从任务内部 `editing.crop` 与 `zoneMeasurements` 生成上下文并透传；识别估计来源不变，可靠项自动应用及 low 跳过规则见 LAYOUT-055。
 - [ ] 固定真实图纸/空间样本上的图例选择与方向准确率验收（需 `DASHSCOPE_API_KEY`）。
 
 ## 接口契约
@@ -46,7 +46,7 @@
 - [x] 按 `裁图毫米 / PreparedImage 像素` 计算横纵 mm/px；有限性、范围、3% 宽高比一致性和房间面积量级校验失败时降级。
 - [x] 提示词资源增加实际尺度段、估算公式、朝向说明与无比例回退文本；图例尺寸仍只用于选型，不作为输出毫米/SKU 依据。
 - [x] 控制器解析并校验 `spaceContext`，非法输入整体丢弃。
-- [x] 前端类型、`referenceSpaceContext` 纯函数、面板/Store/API 透传；不写入任务快照或已确认几何。
+- [x] 前端类型、`referenceSpaceContext` 纯函数、组合布局按钮/Store/API 透传；不写入任务快照或已确认几何。
 - [x] Java 客户端与控制器测试、前端纯函数测试、e2e mock 请求断言。
 - [x] 更新任务、README、LAYOUT-043、视觉配置、架构与进度表。
 

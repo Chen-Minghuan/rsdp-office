@@ -4,7 +4,9 @@
 更新日期：2026-12-10
 负责人：Claude Code
 基线/交付版本：`zwx/feat-recognize` 分支
-关联：[LAYOUT-053](LAYOUT-053-reference-scale-context.md)、[LAYOUT-043](LAYOUT-043-reference-and-mixed-layout.md)、[视觉配置](../vision-configuration.md)
+关联：[LAYOUT-053](LAYOUT-053-reference-scale-context.md)、[LAYOUT-043](LAYOUT-043-reference-and-mixed-layout.md)、[LAYOUT-055](LAYOUT-055-direct-reference-recognition.md)、[视觉配置](../vision-configuration.md)
+
+> 2026-12-10 当前入口已由 LAYOUT-055 改为紫色按钮直调识别；低可信家具自动跳过并提示数量，不再进入本文当时的人工确认门禁。方向证据与后端角度映射仍是当前契约，以下人工确认描述保留为历史实现记录。
 
 ## 目标与验收
 
@@ -12,7 +14,7 @@
 
 问题：用户样本中的纵向 L 型桌在放置结果中变成标准 0° 的横向 L 桌。此前模型同时负责可见方向判断和 SVG 数值角度换算，错误角度会直接传到画布；非法或缺失角度还可能静默回落为 0°。
 
-方案：模型只输出可见方向证据，后端用唯一确定性规则换算角度；方向证据不足时强制低置信度，沿用现有人工确认门禁。保持单次模型调用，不引入二次识别或额外图例图片。
+方案：模型只输出可见方向证据，后端用唯一确定性规则换算角度；方向证据不足时强制低置信度。当时由人工确认门禁处理低可信项；当前由 LAYOUT-055 自动跳过并提示数量。保持单次模型调用，不引入二次识别或额外图例图片。
 
 - [x] 模型内部 JSON 使用 `featureDirection` 与 `longAxis`，不再要求模型计算数值 `rotation`。
 - [x] 所有 L 型桌以突出部分向下为标准 0°；方形 bbox 不得替代突出方向判断。
@@ -39,7 +41,7 @@
 | NONE + UNKNOWN 或非法 longAxis | 0° | 不可靠，强制 low |
 | 旧式仅含数值 rotation | 不采用该数值；按缺失证据给候选角 | 不可靠，强制 low |
 
-`chair-meeting-mid-back` 的 S04 参考线稿以靠背向上为 0°，映射后额外增加 180°。L 型桌当前没有左右翼镜像证据和编辑能力，即使突出方向清晰也只保留候选角度并强制 low，需人工核对。
+`chair-meeting-mid-back` 的 S04 参考线稿以靠背向上为 0°，映射后额外增加 180°。L 型桌当前没有左右翼镜像证据和编辑能力，即使突出方向清晰也只保留候选角度并强制 low；当前自动应用会跳过这些项，不再等待人工核对。
 
 实际尺度上下文只用于比较图例宽深：DOWN/UP 或 HORIZONTAL 比较 `widthMm×depthMm`，LEFT/RIGHT 或 VERTICAL 比较 `depthMm×widthMm`；不得据此臆测正反面或 L 型突出部分。
 
@@ -48,7 +50,7 @@
 - `OfficeLayoutReferenceController` 与对外 `FurnitureMark` 未修改，仍返回归一化位置、宽深、rotation 和 confidence。
 - `mixedLayout.ts#referenceFurniture` 在 90°/270° 时交换 bbox 换算出的本地宽深，保持中心不变并原样保存 rotation。
 - `CanvasBoard.vue#furnitureStyle` 在外层执行一次旋转；`FurniturePreview.vue` 与 `ManualFurnitureGlyph.vue` 继续使用标准 0° L 型图例，没有二次旋转或额外 ±90° 补偿。
-- 低置信度家具继续阻止应用；人工编辑后按既有机制转为 manual。本轮未修改这些生产模块。
+- 当时低置信度家具阻止应用，人工编辑后按既有机制转为 manual；本轮方向任务未修改这些生产模块。当前 LAYOUT-055 已在应用前过滤 low，不再提供该人工编辑入口，底层 low 拒绝防线仍保留。
 
 ## 样本记录
 

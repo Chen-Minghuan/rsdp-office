@@ -35,11 +35,7 @@ try {
   }
   let floorPlanRequests = 0
   let recognizeCalls = 0
-  let recognizeRelease = null
-  let recognizeRelease2 = null
-  let recognizeRelease3 = null
-  let recognizeRelease4 = null
-  let recognizeRelease5 = null
+  const recognizeReleases = []
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
   const reviewMock = createReviewConfirmMock()
   await context.route('**/api/v1/**', async route => {
@@ -48,23 +44,23 @@ try {
     if (path.endsWith('/layout-reference/source')) return route.fulfill({ contentType: 'image/svg+xml', body: decodeURIComponent(source.previewUrl.split(',')[1]) })
     if (path.endsWith('/layout-reference/recognize')) {
       assert.equal(route.request().method(), 'POST')
-      assert.ok(route.request().postDataBuffer()?.includes('name="spaceContext"'), '识别请求应携带实际尺度上下文')
+      const body = route.request().postDataBuffer()
+      assert.ok(body?.includes('name="image"'), '直调识别上传裁图')
+      assert.ok(body?.includes('name="hints"'), '无需选择图例也发送完整动态图例')
+      assert.ok(body?.includes('name="spaceContext"'), '识别请求应携带实际尺度上下文')
       const call = ++recognizeCalls
-      // 第 1/4/6/7/8 次识别挂起，模拟用户离开期间仍在进行/完成的识别任务；第 2 次失败，验证重试失败保留上一轮标记。
-      if (call === 1) await new Promise(resolve => { recognizeRelease = resolve })
+      // 挂起跨页面、过期结果、取消、写入门禁和方案隔离场景；第 2 次失败，第 3 次仅返回低可信项。
+      if ([1, 4, 5, 6, 7].includes(call)) await new Promise(resolve => { recognizeReleases[call] = resolve })
       if (call === 2) return route.fulfill({ json: { code: 500, message: 'mock 识别失败' } })
-      if (call === 4) await new Promise(resolve => { recognizeRelease2 = resolve })
-      if (call === 6) await new Promise(resolve => { recognizeRelease3 = resolve })
-      if (call === 7) await new Promise(resolve => { recognizeRelease4 = resolve })
-      if (call === 8) await new Promise(resolve => { recognizeRelease5 = resolve })
       const marks = [
         { templateId: 'desk-straight', categoryId: 'workstation', group: 'office', x: 0.12, y: 0.22, width: 0.16, depth: 0.11, rotation: 0, confidence: 'high' },
         { templateId: 'chair-office', categoryId: 'workstation', group: 'office', x: 0.165, y: 0.35, width: 0.04, depth: 0.05, rotation: 0, confidence: 'low' },
         { templateId: 'desk-manager-l', categoryId: 'workstation', group: 'guest', x: 0.63, y: 0.52, width: 0.08, depth: 0.08, rotation: 270, confidence: 'high' },
+        { templateId: 'cabinet-entry', categoryId: 'entry', group: 'storage', x: 0.85, y: 0.75, width: 0.06, depth: 0.12, rotation: 90, confidence: 'high' },
       ]
-      // 首轮额外验证 S04 参考线稿的 180° 最终渲染；后续流程仍沿用原有三件家具。
+      // 首轮额外验证 S04 的 180° 最终渲染，并证明 meeting/entry 不受当前功能选择过滤。
       if (call === 1) marks.push({ templateId: 'chair-meeting-mid-back', categoryId: 'meeting', group: 'meeting', x: 0.78, y: 0.18, width: 0.04, depth: 0.05, rotation: 180, confidence: 'high' })
-      return route.fulfill({ json: { code: 200, data: marks } })
+      return route.fulfill({ json: { code: 200, data: call === 3 ? marks.filter(mark => mark.confidence === 'low') : marks } })
     }
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
       const project = { projectId: 'OFFICE-PROJECT-001', name: '预览拖动测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
@@ -191,203 +187,58 @@ try {
   await page.getByTestId('mixed-layout-apply').click()
   await page.waitForFunction(() => (JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects || []).some(object => object.kind === 'furniture'))
   await assertAppliedAtPreview(mixed.after, mixed.count)
-
-  await page.getByTestId('mixed-layout-reference').click()
-  await page.getByTestId('layout-reference-panel').waitFor()
-  assert.equal(await page.getByRole('dialog', { name: '参考原图摆位' }).count(), 0)
-  const referenceLayer = page.getByTestId('reference-canvas-layer')
-  await referenceLayer.waitFor()
-
-  // 参考面板接管侧栏：隐藏页签、方案一入口和分隔线。
-  assert.equal(await page.getByTestId('tab-auto-layout').count(), 0, '参考面板打开时隐藏页签')
-  assert.equal(await page.getByTestId('functional-categories').count(), 0, '参考面板打开时隐藏方案一入口')
-  assert.equal(await page.getByTestId('auto-layout-divider').count(), 0, '参考面板打开时隐藏分隔线')
-
-  // 画布已有家具时面板打开即亮出一键清空入口。
+  // 紫色入口直调识别：无独立面板、布局类型/图例选择、待确认图层或第二个应用按钮。
+  const referenceButton = page.getByTestId('mixed-layout-reference')
+  assert.ok((await referenceButton.getAttribute('class'))?.split(/\s+/).includes('bg-accent'), '参考原图摆位使用紫色 accent 按钮')
+  await referenceButton.click()
+  assert.equal(await page.getByTestId('layout-reference-panel').count(), 0)
+  assert.equal(await page.getByTestId('reference-canvas-layer').count(), 0)
+  assert.equal(await page.getByRole('combobox', { name: '标注功能' }).count(), 0)
+  assert.equal(await page.getByTestId('reference-template').count(), 0)
+  assert.equal(await page.getByTestId('reference-apply').count(), 0)
+  assert.equal(await page.getByTestId('tab-auto-layout').count(), 1, '组合布局页签保持可见')
+  assert.equal(await page.getByTestId('functional-categories').count(), 1, '方案一入口保持可见')
   await page.getByText('请清除当前画布上的家具', { exact: true }).waitFor()
-  await page.getByTestId('reference-clear-and-recognize').waitFor()
-
-  // 布局类型与图例默认未选择：未选择时识别被拦截、不发起请求，并收起一键清空入口。
-  const categorySelect = page.getByRole('combobox', { name: '标注功能' })
-  assert.equal(await categorySelect.inputValue(), '')
-  assert.equal(await page.getByTestId('reference-template').count(), 0, '未选择布局类型不显示图例卡片')
-  await page.getByText('选择布局类型后显示可用图例', { exact: true }).waitFor()
-  await page.getByTestId('reference-recognize').click()
-  await page.getByText('请先选择布局类型后再识别原图家具', { exact: true }).waitFor()
-  assert.equal(recognizeCalls, 0, '未选择布局类型不发起识别请求')
-  assert.equal(await page.getByTestId('reference-clear-and-recognize').count(), 0, '未选择布局类型时收起清空入口')
-
-  // 选择布局类型后展示线稿卡片网格；未选图例仍拦截识别。
-  await categorySelect.selectOption('workstation')
-  const templateCards = page.getByTestId('reference-template')
-  assert.ok(await templateCards.count() >= 2, '布局类型包含多个图例')
-  assert.equal(await templateCards.locator('[aria-pressed="true"]').count(), 0, '图例默认未选择')
-  const firstCard = templateCards.first()
-  await firstCard.locator('svg[data-furniture-template="desk-straight"]').waitFor()
-  await firstCard.getByText('职员直线桌', { exact: true }).waitFor()
-  await firstCard.getByText('1200 × 600 mm', { exact: true }).waitFor()
-  await page.getByTestId('reference-recognize').click()
-  await page.getByText('请先选择产品类型后再识别原图家具', { exact: true }).waitFor()
-  assert.equal(recognizeCalls, 0, '未选择图例不发起识别请求')
-
-  // 选中图例后高亮；切换布局类型清空图例选择，避免沿用上一功能的默认产品。
-  await firstCard.click()
-  assert.equal(await firstCard.getAttribute('aria-pressed'), 'true')
-  await categorySelect.selectOption('sofa')
-  assert.equal(await page.getByTestId('reference-template').locator('[aria-pressed="true"]').count(), 0, '切换布局类型清空图例选择')
-  await categorySelect.selectOption('workstation')
-  await page.getByTestId('reference-template').first().click()
-
-  // 画布仍有家具：选择齐全后识别被清空入口拦截，不发起请求。
-  await page.getByTestId('reference-recognize').click()
-  await page.getByText('请清除当前画布上的家具', { exact: true }).waitFor()
-  await page.getByTestId('reference-clear-and-recognize').waitFor()
   assert.equal(recognizeCalls, 0, '画布有家具时不发起识别请求')
 
-  // 一键清空画布家具并继续识别：面板内两步确认后清空并自动发起识别，不离开参考面板。
+  // 两步确认清空后直接识别；跨标签页不中断，回来后自动应用且只应用一次。
   await page.getByTestId('reference-clear-and-recognize').click()
   await page.getByTestId('reference-clear-confirm-ok').click()
   await page.waitForFunction(() => !(JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects || []).some(object => object.kind === 'furniture'))
-  await page.waitForFunction(() => document.querySelector('[data-testid="reference-recognize"]')?.textContent === '正在识别…')
-  assert.equal(await page.getByTestId('reference-recognize').isDisabled(), true, '识别进行中按钮禁用')
-  // 参考面板隐藏侧栏页签：Escape 收起面板（不放弃任务）后切页，再回到自动布局时面板自动重开且识别继续。
-  await page.keyboard.press('Escape')
-  await page.getByTestId('layout-reference-panel').waitFor({ state: 'detached' })
+  await page.waitForFunction(() => document.querySelector('[data-testid="mixed-layout-reference"]')?.textContent === '正在识别…')
+  assert.equal(await referenceButton.isDisabled(), true)
+  assert.equal(recognizeCalls, 1)
+  await page.getByTestId('tab-product-selection').click()
+  recognizeReleases[1]()
+  await page.waitForFunction(() => Object.values(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('layoutReference').tasks).some(task => task.status === 'done'))
+  await page.getByTestId('tab-auto-layout').click()
+  await page.getByText('已应用 4 件参考家具，跳过 1 件低可信家具', { exact: true }).waitFor()
+  assert.equal(recognizeCalls, 1)
+  assert.equal(await page.getByTestId('layout-reference-panel').count(), 0)
+  assert.equal(await page.getByTestId('reference-canvas-layer').count(), 0)
+  assert.equal(await previewItems.count(), 0)
+  assert.equal(await page.evaluate(() => Object.keys(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('layoutReference').tasks).length), 0, '成功任务已清除，不能恢复后重复应用')
+  const referenceFurniture = (await state()).objects.filter(object => object.kind === 'furniture')
+  assert.equal(referenceFurniture.length, 4)
+  assert.equal(new Set(referenceFurniture.map(item => item.id)).size, 4, '自动应用家具 ID 唯一')
   await page.getByTestId('tab-product-selection').click()
   await page.getByTestId('tab-auto-layout').click()
-  await page.getByTestId('layout-reference-panel').waitFor()
-  await page.waitForFunction(() => document.querySelector('[data-testid="reference-recognize"]')?.textContent === '正在识别…', null, { timeout: 10000 })
-  assert.equal(await page.getByTestId('reference-recognize').isDisabled(), true, '切换标签页后识别继续进行')
-
-  // 离开期间识别完成：结果保留，面板在自动布局页自动重开并展示标记。
-  await page.keyboard.press('Escape')
-  await page.getByTestId('layout-reference-panel').waitFor({ state: 'detached' })
-  recognizeRelease()
-  await page.getByTestId('layout-reference-panel').waitFor()
-  await page.getByText('识别到 4 个家具标记，请核对图例、方向和分组', { exact: true }).waitFor()
-  assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 4, '离开期间完成的识别结果恢复到画布')
-  const turnedL = referenceLayer.locator('[data-reference-index="2"]')
+  assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 4, '再次切页不重复应用')
+  assert.equal(referenceFurniture.filter(item => item.layoutReference).length, 4)
+  assert.ok(referenceFurniture.every(item => item.layoutReference?.evidence === 'ESTIMATED'))
+  assert.ok(!referenceFurniture.some(item => item.furnitureTemplateId === 'chair-office'), '低可信项不进入画布')
+  assert.ok(referenceFurniture.some(item => item.furnitureTemplateId === 'cabinet-entry'), '未选中的 entry 功能也应用')
+  assert.ok(referenceFurniture.some(item => item.furnitureTemplateId === 'chair-meeting-mid-back'), '未选中的 meeting 功能也应用')
+  const turnedL = page.locator('[data-id="' + referenceFurniture.find(item => item.furnitureTemplateId === 'desk-manager-l').id + '"]')
   assert.equal(await turnedL.evaluate(el => el.style.transform), 'rotate(270deg)', '后端角度由画布外层执行一次')
   const turnedGlyph = turnedL.locator('svg[data-furniture-template="desk-manager-l"]')
   await turnedGlyph.waitFor()
   assert.match(await turnedGlyph.locator(':scope > g').first().getAttribute('transform'), /rotate\(0\)/, '内部始终使用未旋转标准 L 图例')
-  const turnedMidBack = referenceLayer.locator('[data-reference-index="3"]')
+  const turnedMidBack = page.locator('[data-id="' + referenceFurniture.find(item => item.furnitureTemplateId === 'chair-meeting-mid-back').id + '"]')
   assert.equal(await turnedMidBack.evaluate(el => el.style.transform), 'rotate(180deg)', 'S04 中背转椅按基准差补偿 180°')
   const midBackGlyph = turnedMidBack.locator('svg[data-furniture-template="chair-meeting-mid-back"]')
   await midBackGlyph.locator('g[data-reference-furniture="S04"]').waitFor()
   assert.match(await midBackGlyph.locator(':scope > g').first().getAttribute('transform'), /rotate\(0\)/, 'S04 内部图例保持基准方向，外层只旋转一次')
-
-  // 场景 1：结果已展示但未应用就离开页面，回来后仍自动重开并恢复标记与结果文案。
-  await page.keyboard.press('Escape')
-  await page.getByTestId('layout-reference-panel').waitFor({ state: 'detached' })
-  await page.getByTestId('tab-product-selection').click()
-  await page.getByTestId('tab-auto-layout').click()
-  await page.getByTestId('layout-reference-panel').waitFor()
-  await referenceLayer.waitFor()
-  await page.getByText('识别到 4 个家具标记，请核对图例、方向和分组', { exact: true }).waitFor()
-  assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 4, '已展示未应用的识别结果离开页面后仍恢复')
-
-  // 场景 2：重试识别失败，保留上一轮标记并展示错误文案。
-  await categorySelect.selectOption('workstation')
-  await page.getByTestId('reference-template').first().click()
-  await page.getByTestId('reference-recognize').click()
-  await page.getByText('mock 识别失败', { exact: true }).waitFor()
-  assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 4, '重试失败保留上一轮识别标记')
-  assert.equal(await page.getByTestId('reference-recognize').isDisabled(), false, '识别失败后按钮恢复可用')
-
-  // 结果已展示并显式关闭后不再自动重开；关闭面板后页签、方案一入口和分隔线恢复。
-  await page.getByRole('button', { name: '返回组合布局', exact: true }).click()
-  await page.getByTestId('layout-reference-panel').waitFor({ state: 'detached' })
-  await page.getByTestId('tab-auto-layout').waitFor()
-  await page.getByTestId('functional-categories').waitFor()
-  await page.getByTestId('auto-layout-divider').waitFor()
-  await page.getByTestId('tab-product-selection').click()
-  await page.getByTestId('tab-auto-layout').click()
-  await page.waitForTimeout(300)
-  assert.equal(await page.getByTestId('layout-reference-panel').count(), 0, '已展示并关闭的识别结果不再自动重开')
-
-  // 重新打开面板继续既有识别流程（第二次识别请求立即返回）。
-  await page.getByTestId('mixed-layout-reference').click()
-  await page.getByTestId('layout-reference-panel').waitFor()
-  await referenceLayer.waitFor()
-  await categorySelect.selectOption('workstation')
-  await page.getByTestId('reference-template').first().click()
-  await page.getByTestId('reference-recognize').click()
-  const suggestedDesk = referenceLayer.locator('[data-reference-index="0"]')
-  await suggestedDesk.locator('svg[data-furniture-template="desk-straight"]').waitFor()
-  const deskBox = await suggestedDesk.boundingBox()
-  const beforeDeskX = await suggestedDesk.evaluate(el => parseFloat(el.style.left))
-  const referenceZoom = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zoom)
-  await page.mouse.move(deskBox.x + deskBox.width / 2, deskBox.y + deskBox.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(deskBox.x + deskBox.width / 2 + 100 * referenceZoom, deskBox.y + deskBox.height / 2, { steps: 5 })
-  await page.mouse.up()
-  assert.ok(Math.abs(await suggestedDesk.evaluate(el => parseFloat(el.style.left)) - beforeDeskX - 100) <= 2, '参考图例使用画布的毫米坐标拖动')
-  assert.equal(await suggestedDesk.getAttribute('data-reference-confidence'), 'manual')
-  assert.equal((await state()).objects.filter(item => item.layoutReference).length, 0, '参考草稿独立于已应用排版')
-  await page.getByRole('button', { name: '家具吸附', exact: true }).click()
-  const movingDesk = await suggestedDesk.boundingBox()
-  const movingDeskX = await suggestedDesk.evaluate(el => parseFloat(el.style.left))
-  await page.mouse.move(movingDesk.x + movingDesk.width / 2, movingDesk.y + movingDesk.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(movingDesk.x + movingDesk.width / 2 + (30 - movingDeskX) * referenceZoom, movingDesk.y + movingDesk.height / 2, { steps: 5 })
-  assert.equal(await page.getByTestId('snap-guide-x').evaluate(el => parseFloat(el.style.left)), 0, '参考拖动吸附左墙并显示引导线')
-  await page.mouse.up()
-  assert.ok(Math.abs(await suggestedDesk.evaluate(el => parseFloat(el.style.left))) < 0.01, '落点与吸附预览一致')
-  await page.keyboard.press('Space')
-  assert.equal(await suggestedDesk.evaluate(el => el.style.transform), 'rotate(90deg)')
-  await page.getByTestId('rotate-selection').click()
-  assert.equal(await suggestedDesk.evaluate(el => el.style.transform), 'rotate(180deg)', '参考家具复用画布旋转按钮')
-  for (let i = 0; i < 2; i++) await page.keyboard.press('Space')
-  assert.equal(await suggestedDesk.evaluate(el => el.style.transform), '')
-  await page.getByRole('button', { name: '应用当前方案', exact: true }).click()
-  await page.getByText('还有 1 件家具待确认，请确认或删除后再应用', { exact: true }).waitFor()
-  assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 3, '校验失败保留全部编辑家具')
-  await referenceLayer.locator('[data-reference-confidence="low"]').click()
-  await page.getByRole('button', { name: '确认', exact: true }).click()
-  await categorySelect.selectOption('entry')
-  await page.locator('[data-testid="reference-template"][data-template-id="cabinet-entry"]').click()
-  await page.getByLabel('纳入原图中其他功能的家具').check()
-  const coffeeBox = await referenceLayer.locator('[data-reference-index="2"]').boundingBox()
-  await page.getByTestId('reference-add').click()
-  await page.mouse.click(coffeeBox.x + coffeeBox.width / 2, coffeeBox.y + coffeeBox.height / 2)
-  await page.getByTestId('reference-apply').click()
-  await page.getByText(/「.*」与「.*」的占地重叠/).waitFor()
-  assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 4, '重叠校验不会挪动或删掉家具')
-  assert.equal((await state()).objects.filter(item => item.layoutReference).length, 0)
-  await page.keyboard.press('Delete')
-  await page.getByTestId('reference-add').click()
-  await page.keyboard.press('Space')
-  const cabinetClick = { x: coffeeBox.x + coffeeBox.width / 2 + 5080 * referenceZoom, y: coffeeBox.y + coffeeBox.height / 2 + 1600 * referenceZoom }
-  await page.mouse.move(cabinetClick.x, cabinetClick.y)
-  assert.equal(await page.getByTestId('reference-placement-preview').evaluate(el => el.style.transform), 'rotate(90deg)')
-  assert.equal(await page.getByTestId('snap-guide-x').evaluate(el => parseFloat(el.style.left)), 16000, '参考点放吸附右墙')
-  await page.mouse.click(cabinetClick.x, cabinetClick.y)
-  const addedCabinet = referenceLayer.getByRole('button', { name: '玄关柜' })
-  await addedCabinet.waitFor()
-  await page.keyboard.press('Delete')
-  await addedCabinet.waitFor({ state: 'detached' })
-  await page.getByTestId('reference-add').click()
-  await page.keyboard.press('Space')
-  await page.mouse.click(cabinetClick.x, cabinetClick.y)
-  await addedCabinet.waitFor()
-  await page.getByRole('button', { name: /玄关柜.*人工确认/ }).waitFor()
-  const readGeometry = el => [parseFloat(el.style.left), parseFloat(el.style.top), parseFloat(el.style.width), parseFloat(el.style.height), Number(el.style.transform.match(/rotate\((\d+)deg\)/)?.[1] || 0)]
-  const deskEdited = await suggestedDesk.evaluate(readGeometry)
-  const cabinetEdited = await addedCabinet.evaluate(readGeometry)
-  await page.getByTestId('reference-apply').click()
-  await page.getByText('已应用当前方案，共 4 件参考家具', { exact: true }).waitFor()
-  assert.equal(await page.getByTestId('mixed-layout-candidates').count(), 0, '原图编辑直接应用，不跳到组合候选')
-  assert.equal(await previewItems.count(), 0)
-  await page.waitForFunction(() => (JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects || [])
-    .some(object => object.layoutReference?.evidence === 'MANUAL'))
-  const referenceFurniture = (await state()).objects.filter(object => object.kind === 'furniture')
-  assert.ok(referenceFurniture.some(item => item.layoutReference?.evidence === 'ESTIMATED'))
-  assert.equal(referenceFurniture.filter(item => item.layoutReference).length, 4)
-  for (const [templateId, expected] of [['desk-straight', deskEdited], ['cabinet-entry', cabinetEdited]]) {
-    const applied = referenceFurniture.find(item => item.furnitureTemplateId === templateId)
-    assert.ok([applied.x, applied.y, applied.w, applied.h, applied.rotation].every((value, i) => Math.abs(value - expected[i]) < 0.01), '位置、规格和朝向原样写入')
-  }
 
   // A 90° cabinet starts flush against the left wall. Shrinking along its local width must not move the footprint outside.
   const cabinetId = referenceFurniture.find(item => item.furnitureTemplateId === 'cabinet-entry').id
@@ -413,11 +264,12 @@ try {
   await sizeDialog.waitFor()
   await sizeDialog.getByText('修改尺寸 · 玄关柜', { exact: true }).waitFor()
   const sizeWidth = sizeDialog.locator('input').first()
-  assert.equal(await sizeWidth.inputValue(), '1200')
+  const cabinetBeforeResize = (await state()).objects.find(item => item.id === cabinetId)
+  assert.equal(await sizeWidth.inputValue(), String(cabinetBeforeResize.w))
   await sizeWidth.fill('30000')
   await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
   await sizeDialog.getByText(/此位置超出空间边界/).waitFor()
-  assert.equal((await state()).objects.find(item => item.id === cabinetId).w, 1200)
+  assert.equal((await state()).objects.find(item => item.id === cabinetId).w, cabinetBeforeResize.w)
   assert.equal((await state()).objects.find(item => item.id === cabinetId).layoutConfirmed, true)
   await sizeWidth.fill('1000')
   await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
@@ -425,129 +277,92 @@ try {
   const resizedCabinet = (await state()).objects.find(item => item.id === cabinetId)
   const cabinetRoom = (await state()).objects.find(item => item.id === resizedCabinet.zoneId)
   assert.equal(resizedCabinet.w, 1000)
-  assert.equal(resizedCabinet.h, 350)
+  assert.equal(resizedCabinet.h, cabinetBeforeResize.h, '修改本地宽度不改变识别柜深度')
   assert.equal(resizedCabinet.rotation, 90)
   assert.ok(Math.abs(resizedCabinet.x + (resizedCabinet.w - resizedCabinet.h) / 2 - Math.min(...cabinetRoom.polygon.map(([x]) => x))) < 0.01)
   assert.ok((await state()).objects.filter(item => item.kind === 'furniture' && item.zoneId === cabinetRoom.id).every(item => !item.layoutConfirmed))
   assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true')
 
-  // 场景 3a：识别飞行期间画布摆上家具，结果到达时不得并入旧标记、不得覆盖新排版。
+  // 请求失败与全低可信结果都在原组合布局面板提示，不写入任何家具。
   await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('auto-clear-layout').click()
   await page.waitForFunction(() => !(JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects || []).some(object => object.kind === 'furniture'))
-  await page.getByTestId('mixed-layout-reference').click()
-  await page.getByTestId('layout-reference-panel').waitFor()
-  await referenceLayer.waitFor()
-  await categorySelect.selectOption('workstation')
-  await page.getByTestId('reference-template').first().click()
-  await page.getByTestId('reference-recognize').click()
-  await page.waitForFunction(() => document.querySelector('[data-testid="reference-recognize"]')?.textContent === '正在识别…')
-  // 飞行期间直接通过 store 摆上家具（与上方 moveFurnitureGroup 同一先例）。
+  await referenceButton.click()
+  await page.getByText('mock 识别失败', { exact: true }).waitFor()
+  assert.equal(await referenceButton.isDisabled(), false)
+  assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 0)
+  await referenceButton.click()
+  await page.getByText('识别到 1 件低可信家具，已全部跳过，未应用任何家具', { exact: true }).waitFor()
+  assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 0)
+
+  // 识别飞行期间画布摆上家具，结果到达时不得覆盖新排版。
+  await referenceButton.click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="mixed-layout-reference"]')?.textContent === '正在识别…')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.addObject({ kind: 'furniture', id: 'E2E-STALE-FURNITURE', zoneId: store.designZoneId, x: 2000, y: 2000, w: 1200, h: 600, rotation: 0, furnitureTemplateId: 'desk-straight' })
   })
-  recognizeRelease2()
+  recognizeReleases[4]()
   await page.getByText('识别期间画布排版已变化，结果已失效，请清除家具后重新识别', { exact: true }).waitFor()
-  assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 0, '排版变化后旧识别结果不并入标记')
-  await page.waitForFunction(() => (JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects || []).filter(object => object.kind === 'furniture').length === 1)
-  assert.equal((await state()).objects.filter(object => object.layoutReference).length, 0, '旧识别结果未覆盖飞行期间摆上的家具')
-
-  // 场景 3b：结果展示后画布才摆上家具，应用时被兜底拦截，旧结果不得覆盖。
+  assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 1)
+  assert.equal((await state()).objects.filter(object => object.layoutReference).length, 0)
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.deleteObject('E2E-STALE-FURNITURE')
   })
   await page.waitForFunction(() => !(JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects || []).some(object => object.kind === 'furniture'))
-  await page.getByTestId('reference-recognize').click()
-  await page.getByText('识别到 3 个家具标记，请核对图例、方向和分组', { exact: true }).waitFor()
-  assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 3)
-  await page.evaluate(() => {
-    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
-    store.addObject({ kind: 'furniture', id: 'E2E-STALE-FURNITURE', zoneId: store.designZoneId, x: 2000, y: 2000, w: 1200, h: 600, rotation: 0, furnitureTemplateId: 'desk-straight' })
-  })
-  await page.waitForFunction(() => (JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects || []).filter(object => object.kind === 'furniture').length === 1)
-  await page.getByTestId('reference-apply').click()
-  await page.getByText('请清除当前画布上的家具', { exact: true }).waitFor()
-  assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 1, '应用拦截后画布家具未被覆盖')
-  assert.equal((await state()).objects.filter(object => object.layoutReference).length, 0, '兜底拦截后无参考家具写入')
 
-  // 场景 4a：面板内取消识别，直接回到组合布局，无需切换页面即可继续组合预览；迟到的旧结果按运行令牌丢弃。
-  await page.getByTestId('reference-recognize').click()
-  await page.getByTestId('reference-clear-and-recognize').click()
-  await page.getByTestId('reference-clear-confirm-ok').click()
-  await page.waitForFunction(() => document.querySelector('[data-testid="reference-recognize"]')?.textContent === '正在识别…')
+  // 取消后仍停留在组合布局，迟到结果按运行令牌丢弃。
+  await referenceButton.click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="mixed-layout-reference"]')?.textContent === '正在识别…')
   await page.getByTestId('reference-cancel-recognize').click()
-  await page.getByTestId('layout-reference-panel').waitFor({ state: 'detached' })
-  await page.getByTestId('mixed-layout-reference').waitFor()
+  await page.getByText('已取消识别', { exact: true }).waitFor()
+  assert.equal(await referenceButton.isDisabled(), false)
+  recognizeReleases[5]()
+  await page.waitForFunction(() => Object.keys(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('layoutReference').tasks).length === 0)
+  assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 0)
 
-  // 场景 4b：重新打开参考面板并识别，进行中尝试写入家具，画布中央弹门禁；「保持识别」拦截不写入，「取消识别并继续」放弃任务后放行。
-  await page.getByTestId('mixed-layout-reference').click()
-  await page.getByTestId('layout-reference-panel').waitFor()
-  await referenceLayer.waitFor()
-  await categorySelect.selectOption('workstation')
-  await page.getByTestId('reference-template').first().click()
-  await page.getByTestId('reference-recognize').click()
-  await page.waitForFunction(() => document.querySelector('[data-testid="reference-recognize"]')?.textContent === '正在识别…')
-  await page.keyboard.press('Escape')
-  await page.getByTestId('layout-reference-panel').waitFor({ state: 'detached' })
+  // 识别中的排版写入门禁保持有效；模型先返回、用户后取消时仍丢弃结果。
+  await referenceButton.click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="mixed-layout-reference"]')?.textContent === '正在识别…')
   await page.getByTestId('tab-product-selection').click()
   const firstCatalogModule = page.locator('[data-catalog-category] [data-module-id]').first()
   await firstCatalogModule.evaluate(el => el.closest('details')?.setAttribute('open', ''))
   await firstCatalogModule.click()
   await page.getByTestId('recognition-gate-dialog').waitFor()
-  recognizeRelease3()
-  await page.waitForFunction(() => {
-    const tasks = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('layoutReference').tasks
-    return Object.values(tasks).some(task => task.status === 'running' && !task.dismissed)
-  })
   await page.getByTestId('recognition-gate-keep').click()
-  assert.equal(await page.getByTestId('recognition-gate-dialog').count(), 0, '保持识别后门禁关闭')
-  assert.equal(await page.evaluate(() => !!document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').furniturePlacement), false, '保持识别时不开始摆放')
-  await page.locator('[data-catalog-category] [data-module-id]').first().click()
+  assert.equal(await page.getByTestId('recognition-gate-dialog').count(), 0)
+  assert.equal(await page.evaluate(() => !!document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').furniturePlacement), false)
+  await firstCatalogModule.click()
   await page.getByTestId('recognition-gate-dialog').waitFor()
-  // 模型先返回、用户后确认取消，仍丢弃原任务与结果。
-  recognizeRelease4()
-  await page.waitForFunction(() => {
-    const tasks = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('layoutReference').tasks
-    return Object.values(tasks).some(task => task.status === 'done')
-  })
+  recognizeReleases[6]()
+  await page.waitForFunction(() => Object.values(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('layoutReference').tasks).some(task => task.status === 'done'))
   await page.getByTestId('recognition-gate-cancel').click()
   await page.waitForFunction(() => !!document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').furniturePlacement)
   assert.equal(await page.evaluate(() => Object.keys(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('layoutReference').tasks).length), 0)
   await page.getByTestId('canvas-stop-placement').click()
 
-  // 同一空间切换方案时，旧清空确认关闭，旧识别留在自己的方案。
+  // 同一空间切换方案后，旧识别只留在原方案作用域，不应用进 Plan B。
   await page.getByTestId('tab-auto-layout').click()
-  await page.getByTestId('mixed-layout-reference').click()
-  await referenceLayer.waitFor()
-  await categorySelect.selectOption('workstation')
-  await page.getByTestId('reference-template').first().click()
-  await page.getByTestId('reference-recognize').click()
-  await page.waitForFunction(() => document.querySelector('[data-testid="reference-recognize"]')?.textContent === '正在识别…')
-  await page.keyboard.press('Escape')
-  await page.getByTestId('layout-reference-panel').waitFor({ state: 'detached' })
-  await page.getByTestId('tab-product-selection').click()
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
-  await page.getByRole('button', { name: '清空排版', exact: true }).click()
-  await page.getByTestId('recognition-gate-dialog').waitFor()
+  await referenceButton.click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="mixed-layout-reference"]')?.textContent === '正在识别…')
   await page.evaluate(() => {
-    // 正常的方案切换响应由此 action 安装画布及方案版本。
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const desk = { id: 'PLAN-B-DESK', kind: 'furniture', zoneId: store.designZoneId, furnitureTemplateId: 'desk-straight', label: 'Plan B 桌', x: 2000, y: 2000, w: 1200, h: 600, rotation: 0 }
     store.applyRoomScheme({ canvas: { projectId: store.workspaceId, objects: [...store.zones, desk], revision: store.canvasRevision + 1, schemeToken: 'PLAN-B' }, cart: [] }, store.workspaceId)
   })
-  await page.getByTestId('recognition-gate-dialog').waitFor({ state: 'detached' })
-  assert.ok((await state()).objects.some(item => item.id === 'PLAN-B-DESK'), '旧方案的清空操作未影响 Plan B')
-  recognizeRelease5()
+  recognizeReleases[7]()
   await page.waitForFunction(() => {
     const pinia = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia
     const store = pinia._s.get('layoutReference')
     const zoneId = pinia._s.get('office').designZoneId
     return Object.values(store.tasks).some(task => task.status === 'done') && !store.taskFor(zoneId, 'PREVIEW-DRAG', 1)
   })
+  assert.ok((await state()).objects.some(item => item.id === 'PLAN-B-DESK'))
+  assert.equal((await state()).objects.filter(object => object.layoutReference).length, 0)
+  assert.equal(recognizeCalls, 7)
   assert.deepEqual(errors, [], '页面无脚本错误')
-  console.log('预览拖动 E2E 通过：单模块和组合快照应用、参考家具吸附、旋转和删除快捷键、点放补录及来源写入；参考面板接管侧栏并在关闭后恢复、布局类型/图例默认未选与识别前校验、线稿卡片图例尺寸与切换重置、画布占用拦截识别与一键清空后继续识别、识别任务跨页面保留与结果恢复、已展示未应用结果跨页面恢复、重试失败保留标记、排版变化阻止旧结果覆盖、识别进行中排版写入门禁、面板内取消识别后回到组合布局且旧结果丢弃。')
+  console.log('预览拖动 E2E 通过：单模块/组合快照应用；紫色参考按钮无选择直调、清空确认、跨页面恢复且仅自动应用一次、全功能识别、低可信跳过、方向与来源写入、旋转家具尺寸回归、失败/全低可信不写入、排版变化防覆盖、取消与写入门禁、方案作用域隔离。')
 } finally {
   if (browser) await browser.close()
   app.kill()
