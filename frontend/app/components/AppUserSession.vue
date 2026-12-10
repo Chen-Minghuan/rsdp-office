@@ -38,7 +38,8 @@ const roleLabel = computed(() => {
 
   const project = workspace.currentProject
   if (project?.leader?.userId === account.userId) return '项目负责人'
-  if (project?.collaborators.some(member => member.userId === account.userId)) return '项目协作者'
+  const collaborator = project?.collaborators.find(member => member.userId === account.userId)
+  if (collaborator) return collaborator.factorySales ? '厂家业务员' : '项目协作者'
   return ''
 })
 const avatarChar = computed(() => (displayName.value.trim()[0] || '').toUpperCase())

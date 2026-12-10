@@ -7,6 +7,7 @@
 | [项目规则](../AGENTS.md) | 修改项目时要遵守哪些约定 |
 | [产品需求与验收](product-requirements.md) | 用户要完成什么，每一步怎样算完成 |
 | [架构与空间数据契约](architecture.md) | 识别、画布、排版、商品和效果图如何对应 |
+| [项目成员与厂家业务员权限](tasks/TENANT-006-project-members-and-sales.md) | 谁能添加、移除和授权，管理员如何分配业务员，旧数据怎样迁移 |
 | [Office 数据库账号与权限关系](office-database-roles.md) | 系统账号、工作区、项目成员、本地商品录入和 RSDP 审核如何关联 |
 | [Java 内置商品同步](tasks/DEV-001-test-product-sync.md) | 鉴权拉取工作区商品、规格、图片和参考价，保留本机项目及排版 |
 | [闲置图纸识别表清理](tasks/DB-001-retire-unused-floor-plan-storage.md) | 存量核对、24 张默认表的迁移和业务回归 |

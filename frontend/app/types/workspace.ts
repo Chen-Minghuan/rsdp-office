@@ -6,15 +6,12 @@ export interface WorkspaceFloor {
   referenceImages: ProjectReferenceImage[]
 }
 
-export interface WorkspaceMember {
-  userId: string
-  username: string
-  displayName: string
+export interface WorkspaceMember extends AssignableUser {
   role: 'LEADER' | 'COLLABORATOR'
   permissions?: ProjectPermission[]
 }
 
-export type ProjectPermission = 'READ' | 'EDIT' | 'QUOTE_READ' | 'MARGIN_READ' | 'EXPORT_PROJECT' | 'MANAGE_MEMBERS' | 'EXPORT_QUOTE'
+export type ProjectPermission = 'READ' | 'EDIT' | 'QUOTE_READ' | 'MARGIN_READ' | 'EXPORT_PROJECT' | 'EXPORT_QUOTE'
 
 export interface ProjectReferenceImage {
   url: string
@@ -32,6 +29,15 @@ export interface AssignableUser {
   userId: string
   username: string
   displayName: string
+  factorySales?: boolean
+}
+
+export interface UpdateProjectMembersRequest {
+  leaderUserId: string
+  collaboratorUserIds: string[]
+  /** 打开弹窗时的所有成员，含负责人。避免保存时覆盖他人刚添加的成员。 */
+  expectedMemberIds: string[]
+  permissions?: Record<string, ProjectPermission[]>
 }
 
 export interface WorkspaceProject {
@@ -41,6 +47,9 @@ export interface WorkspaceProject {
   status: ProjectStatus
   /** 当前用户是否可修改项目阶段（负责人或工作区主号），由后端按成员关系计算。 */
   canManageStatus: boolean
+  canAddMembers?: boolean
+  canRemoveMembers?: boolean
+  canGrantPermissions?: boolean
   customerRequirements: string
   requirementsRevision: number
   leader: WorkspaceMember | null

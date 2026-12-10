@@ -399,6 +399,8 @@ class ProjectQuotationServiceTest {
         assertAmount("300", restricted.getLines().getFirst().getUnitPrice());
         assertAmount("800.13", restricted.getTotalAmount());
         verify(accessService).requirePermission(PROJECT_ID, OfficeProjectPermission.EXPORT_QUOTE);
+        when(quotationMapper.selectById(stored.getQuotationId())).thenReturn(header.getValue());
+        assertEquals(restricted, service.forExportById(PROJECT_ID, stored.getQuotationId()));
     }
 
     @Test

@@ -65,7 +65,7 @@ try {
       await page.getByRole('heading', { name: '登录工作台', exact: true }).waitFor({ timeout: 10000 })
       const url = new URL(page.url())
       assert.equal(url.pathname, '/login')
-      assert.equal(url.searchParams.get('redirect'), destination === '/' ? '/workspace/project-bench?view=drawing' : destination)
+      assert.equal(url.searchParams.get('redirect'), destination === '/' ? null : destination)
       assert.equal(await page.getByRole('navigation', { name: '工作区导航' }).count(), 0)
     }
     assert.equal(workspaceRequests, 0, '匿名访问不应加载工作区 API')
@@ -93,6 +93,7 @@ try {
     const request = route.request()
     const path = new URL(request.url()).pathname
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
+    if (path === '/api/v1/office/homepage') return respond(null)
     if (path === '/api/v1/office/projects' && request.method() === 'GET') {
       if (failProjects) return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 403, message: '项目列表暂时不可用', data: null }) })
       if (currentUser.userId === 'USER-A') return respond(createdProjects)
@@ -185,7 +186,8 @@ try {
     await page.locator('#username').fill(username)
     await page.locator('#password').fill('test-password')
     await page.getByRole('button', { name: '登录', exact: true }).click()
-    await page.waitForURL(url => !url.pathname.endsWith('/login'))
+    await page.waitForURL('**/home')
+    await page.getByRole('link', { name: '项目工作台', exact: true }).click()
   }
 
   await logoutAndLogin('collaborator')
@@ -235,6 +237,7 @@ try {
     const request = route.request()
     const path = new URL(request.url()).pathname
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
+    if (path === '/api/v1/office/homepage') return respond(null)
     if (path === '/api/v1/office/projects' && request.method() === 'GET') {
       if (staleUser === users.designer && delayNext) { delayNext = false; await staleGate }
       return respond(staleUser === users.designer ? [] : [legacyProject])
@@ -251,6 +254,7 @@ try {
   await stalePage.locator('#username').fill('dealer')
   await stalePage.locator('#password').fill('test-password')
   await stalePage.getByRole('button', { name: '登录', exact: true }).click()
+  await stalePage.getByRole('link', { name: '项目工作台', exact: true }).click()
   await openProject(stalePage, '历史项目', '旧楼层')
   releaseStale()
   await stalePage.waitForTimeout(300)

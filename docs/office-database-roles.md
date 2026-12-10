@@ -1,22 +1,24 @@
 # Office 数据库账号与权限关系
 
-核对日期：2026-12-08。本文对应当前工作区的代码与迁移，包含 Office 本地商品录入和 RSDP 审核接入。部署与验证进度见 [进度表](status.md)。
+核对日期：2026-12-10。本文对应当前工作区的代码与迁移，包含 Office 本地商品录入和 RSDP 审核接入。部署与验证进度见 [进度表](status.md)。
 
 角色、主号名额和迁移规则见 [TENANT-004](tasks/TENANT-004-office-role-model.md)。
 
-启动迁移默认初始化 23 张业务表。本机开发库另装空间模板表，2026-11-24 清理旧表后实测为 24 张。 [本机清理记录](tasks/DB-003-local-office-cleanup.md)
+本次在空的 PostgreSQL 16 数据库中运行全部启动迁移后，`public` 下有 41 张普通表，包含空间识别、商品、首页和迁移记录。以往的本机表数见 [历史清理记录](tasks/DB-003-local-office-cleanup.md)。
 
 ## 账号、工作区和项目
 
 | 业务身份 | 数据库存放 | 实际权限范围 |
 | --- | --- | --- |
-| Office 系统管理员 | `office_user.is_system_admin = true`，部分唯一索引限制最多一人 | 可开设工作区及主号、修改工作区类型、管理已有账号状态和密码，并按工作区只读查看本地商品和导入批次。 |
-| 经销商主号、工厂主号 | `office_workspace.owner_user_id`，每个工作区一个主号 | 管理本区成员、项目权限和商品录入权限，可创建项目、操作本区报价和公共库开关。经销商与工厂工作区共用 20 个名额。 |
-| 工作区成员 | `office_user.workspace_id` | 账号归属一个工作区。经销商成员可查看经销商共用本地商品库，工厂成员查看本区本地商品；项目仍须主号授予项目查看权限。 |
-| 项目负责人、项目协作者 | `office_project_member.role`，操作权限放在同一行的 `permission_flags` | 可执行主号逐人勾选的操作。同一个人在不同项目可以拥有不同职责和权限。 |
-| 商品录入权限 | `office_user.product_entry_enabled` | 主号可独立授予账户在本区保存商品、维护图片和导入 Excel 的权限。 |
+| Office 系统管理员 | `office_user.is_system_admin = true`，部分唯一索引限制最多一人 | 可开设工作区及主号、创建厂家业务员并分配其可见经销商、修改工作区类型、管理已有账号状态和密码，并按工作区只读查看本地商品和导入批次。 |
+| 经销商主号 | `office_workspace.owner_user_id` 且工作区类型为 `DEALER` | 开通本区员工、创建项目、指定负责人、增删成员和分配权限。 |
+| 工厂主号 | 工作区类型为 `FACTORY` 的主号 | 保留本区已有项目和商品管理，不能新建项目或开通业务员。 |
+| 经销商员工 | `office_user.workspace_id` 指向所属经销区 | 加入项目后按该项目身份行使权限。同一账号可在不同项目担任不同职责。 |
+| 项目负责人、项目协作者 | `office_project_member.role` 和 `permission_flags` | 有查看权的内部成员能添加成员，负责人还能移除成员。具体操作见 [项目权限矩阵](tasks/TENANT-006-project-members-and-sales.md)。 |
+| 厂家业务员 | `office_user.role = USER` 且 `source = FACTORY_SALES` | 系统管理员开通并分配经销商。加入具体项目后仅可查看，不能担任负责人。 |
+| 商品录入权限 | `office_user.product_entry_enabled` | 延续现有商品录入授权，厂家业务员不能使用此权限。 |
 
-`workspace_type` 取 `DEALER` 或 `FACTORY`。账号来源 `DEALER_STAFF` 和 `FACTORY_SALES` 用于展示。现有接口继续返回兼容的 `ADMIN/DEALER/USER` 账号标识，页面使用实际身份与工作区关系。 [角色与名额迁移](../backend/src/main/resources/db/migrations/20261124_simple_office_permissions.sql)、[工作区服务](../backend/src/main/java/com/rsdp/officeproduct/importer/office/service/OfficeWorkspaceService.java)
+经销商与工厂共用 20 个主号名额。接口沿用 `ADMIN/DEALER/USER` 账号标识。工厂主号即使使用 `FACTORY_SALES` 来源也不会被识别为业务员。 [角色与名额迁移](../backend/src/main/resources/db/migrations/20261124_simple_office_permissions.sql)、[工作区服务](../backend/src/main/java/com/rsdp/officeproduct/importer/office/service/OfficeWorkspaceService.java)
 
 ## 主要数据表关系
 
@@ -26,6 +28,8 @@ erDiagram
   OFFICE_WORKSPACE o|--o{ OFFICE_USER : "账号归属"
   OFFICE_USER ||--o{ OFFICE_USER_SESSION : "登录会话"
   OFFICE_WORKSPACE o|--o{ OFFICE_DESIGN_PROJECT : "项目归属"
+  OFFICE_USER ||--o{ OFFICE_DEALER_SALESPERSON : "厂家业务员"
+  OFFICE_WORKSPACE ||--o{ OFFICE_DEALER_SALESPERSON : "管理员分配可见范围"
   OFFICE_USER ||--o{ OFFICE_PROJECT_MEMBER : "参与项目"
   OFFICE_DESIGN_PROJECT ||--o{ OFFICE_PROJECT_MEMBER : "分配成员"
   OFFICE_DESIGN_PROJECT ||--o{ OFFICE_DESIGN_FLOOR : "包含楼层"
@@ -40,7 +44,9 @@ erDiagram
 ```
 
 - **工作区**的 `owner_user_id` 是指向 `office_user` 的唯一外键。每个工作区有一位主号，每个主号最多拥有一个工作区。`office_user.workspace_id` 指向账号所在工作区，即使是主号也写入这项归属。 [工作区迁移](../backend/src/main/resources/db/migrations/20261106_workspace_roles.sql)
-- **项目与楼层**以 `office_design_project.workspace_id` 记录项目归属，楼层通过 `office_design_floor.project_id` 继承项目的访问范围。账号和项目通过 `office_project_member(project_id, user_id)` 建立多对多关系。同一账号可在项目 A 任负责人，在项目 B 任协作者。项目负责人唯一索引保证至多一位，创建和替换成员的服务保证至少一位。未归属工作区的历史项目仍按项目成员关系判断。 [项目成员迁移](../backend/src/main/resources/db/migrations/20261029_project_members.sql)、[项目访问校验](../backend/src/main/java/com/rsdp/officeproduct/importer/office/service/OfficeProjectAccessService.java)
+- **项目与楼层**以 `office_design_project.workspace_id` 记录项目归属，楼层通过 `office_design_floor.project_id` 继承项目的访问范围。账号和项目通过 `office_project_member(project_id, user_id)` 建立多对多关系。同一账号可在项目 A 任负责人，在项目 B 任协作者。项目负责人唯一索引保证至多一位，创建和替换成员的服务保证至少一位。未归属工作区的历史项目保留内部成员原有读取范围，须补齐归属才能调整名单。 [项目成员迁移](../backend/src/main/resources/db/migrations/20261029_project_members.sql)、[项目访问校验](../backend/src/main/java/com/rsdp/officeproduct/importer/office/service/OfficeProjectAccessService.java)
+- **业务员可见范围**由 [经销商与业务员关联表](../backend/src/main/resources/db/migrations/20261210_sales_visibility.sql) 保存。旧账号不自动取得可见关系。管理员撤销时一并移除该区内的项目协作关系。原有其他经销区的分配保持不变。
+- **添加来源**记在 [项目成员的 added_by 字段](../backend/src/main/resources/db/migrations/20261210_project_member_additions.sql)。它只记录本次加入的操作人，任何成员被移出时均不级联移除他添加的人。
 - **本地商品**以 `office_product.workspace_id` 保留录入来源，规格和图片继续使用来源工作区、商品 ID 的组合外键。所有经销商工作区共用经销商来源的商品，工厂工作区保持本区范围；共享不复制商品，也不更换商品/规格/图片 ID。保存记录 `created_by`、实际 `updated_by`，发送批次记录实际 `actor_id`。跨经销商修改仍写入原来源记录，已绑定供应厂的商品按原来源投递。 [商品表迁移](../backend/src/main/resources/db/migrations/20261124_office_local_products.sql)、[CAT-024](tasks/CAT-024-shared-dealer-catalog.md)
 - **会话与审计**由 `office_user_session.user_id` 关联账号。认证开启时，后端按请求核验有效会话和账号状态。停用或重置密码会使现有会话失效。工作区创建、项目成员及授权变更、商品录入权限变更写入 `office_audit_log`。已被商品或发送批次引用的账号，受这些表的外键保护，硬删除会被数据库拒绝。 [认证服务](../backend/src/main/java/com/rsdp/officeproduct/importer/auth/AuthService.java)、[审计服务](../backend/src/main/java/com/rsdp/officeproduct/importer/office/service/OfficeAuditService.java)
 

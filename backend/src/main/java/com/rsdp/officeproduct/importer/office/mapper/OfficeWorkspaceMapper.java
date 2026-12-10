@@ -8,6 +8,12 @@ import org.apache.ibatis.annotations.Select;
 
 @Mapper
 public interface OfficeWorkspaceMapper extends BaseMapper<OfficeWorkspace> {
+    @Select("select exists(select 1 from office_dealer_salesperson where workspace_id = #{workspaceId})")
+    boolean hasSalespeople(String workspaceId);
+
+    @Select("select workspace_type from office_workspace where workspace_id = #{workspaceId} for no key update")
+    String lockWorkspaceType(String workspaceId);
+
     @Select("select 1 from pg_advisory_xact_lock(hashtextextended('" + LocalProductVisibility.WRITE_LOCK + "', 0))")
     int lockProductCatalog();
 

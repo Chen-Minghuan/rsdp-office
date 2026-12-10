@@ -205,6 +205,11 @@ public class ProjectQuotationService {
             return null;
         }
         List<OfficeQuotationLine> rows = quotationLineMapper.findByQuotationId(quotation.getQuotationId());
+        return visibleRecord(projectId, quotation, rows);
+    }
+
+    /** 最新报价和按历史 ID 导出的报价采用相同的成本与系数可见规则。 */
+    private ProjectQuotationRecordDto visibleRecord(String projectId, OfficeQuotation quotation, List<OfficeQuotationLine> rows) {
         ProjectQuotationRecordDto record = recordAssembler.assemble(quotation, rows, recordAssembler.readFees(quotation.getFeesJson()));
         if (links.usesOfficePrices()) {
             hideCostBasis(record);
@@ -274,10 +279,7 @@ public class ProjectQuotationService {
             throw new BusinessException("报价记录不存在");
         }
         List<OfficeQuotationLine> rows = quotationLineMapper.findByQuotationId(quotationId);
-        ProjectQuotationRecordDto record = recordAssembler.assemble(quotation, rows,
-            recordAssembler.readFees(quotation.getFeesJson()));
-        if (links.usesOfficePrices()) hideCostBasis(record);
-        return record;
+        return visibleRecord(projectId, quotation, rows);
     }
 
     /** 报价行涉及的每个楼层都必须持有当前有效的方案确认快照；缺失或已失效即拒绝确认报价。预览/试算不调用此门禁。 */

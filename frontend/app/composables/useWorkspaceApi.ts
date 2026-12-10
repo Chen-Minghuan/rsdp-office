@@ -1,4 +1,4 @@
-import type { AssignableUser, CreateProjectRequest, ProjectBudget, ProjectReferenceImage, WorkspaceFloor, WorkspaceProject } from '~/types/workspace'
+import type { AssignableUser, CreateProjectRequest, ProjectBudget, ProjectReferenceImage, UpdateProjectMembersRequest, WorkspaceFloor, WorkspaceProject } from '~/types/workspace'
 import { apiBase } from '~/utils/apiBase'
 
 interface ApiResponse<T> {
@@ -75,10 +75,14 @@ export function useWorkspaceApi() {
       floorFromDto(await request<FloorDto>('PUT', `/api/v1/office/projects/${projectId}/floors/${floorId}/references`, { referenceImages })),
     updateRequirements: async (projectId: string, customerRequirements: string) => projectFromDto(await request<ProjectDto>('PATCH', `/api/v1/office/projects/${projectId}/requirements`, { customerRequirements })),
     summarizeRequirements: (projectId: string, requirementsRevision: number) => request<WorkspaceRequirementsSummary>('POST', `/api/v1/office/projects/${projectId}/requirements/summary`, { requirementsRevision }),
-    listAssignableUsers: async (keyword?: string) => request<AssignableUser[]>('GET', `/api/v1/office/users/assignable${keyword ? `?keyword=${encodeURIComponent(keyword)}` : ''}`),
-    replaceMembers: async (projectId: string, leaderUserId: string, collaboratorUserIds: string[],
-      permissions?: Record<string, import('~/types/workspace').ProjectPermission[]>) =>
-      projectFromDto(await request<ProjectDto>('PUT', `/api/v1/office/projects/${projectId}/members`, { leaderUserId, collaboratorUserIds, permissions })),
+    listAssignableUsers: (keyword?: string, projectId?: string) => {
+      const query = new URLSearchParams()
+      if (keyword) query.set('keyword', keyword)
+      if (projectId) query.set('projectId', projectId)
+      return request<AssignableUser[]>('GET', `/api/v1/office/users/assignable${query.size ? `?${query}` : ''}`)
+    },
+    replaceMembers: async (projectId: string, payload: UpdateProjectMembersRequest) =>
+      projectFromDto(await request<ProjectDto>('PUT', `/api/v1/office/projects/${encodeURIComponent(projectId)}/members`, payload)),
     updateReferences: async (projectId: string, referenceImages: ProjectReferenceImage[]) =>
       projectFromDto(await request<ProjectDto>('PATCH', `/api/v1/office/projects/${projectId}/references`, { referenceImages })),
   }

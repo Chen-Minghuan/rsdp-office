@@ -8,6 +8,6 @@ public class CreateWorkspaceUserRequest {
     private String username;
     private String displayName;
     private String password;
-    /** DEALER_STAFF（经销商员工，缺省）或 FACTORY_SALES（厂家业务员）；一期不参与鉴权。 */
+    /** 兼容旧客户端。仅接受 DEALER_STAFF 或缺省，业务员由管理员单独开户。 */
     private String source;
 }

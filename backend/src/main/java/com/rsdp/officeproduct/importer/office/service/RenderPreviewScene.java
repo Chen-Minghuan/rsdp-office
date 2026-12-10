@@ -37,7 +37,11 @@ public final class RenderPreviewScene {
     }
 
     static void removeProductPrices(JsonNode scene) {
-        for (JsonNode item : scene.path("furniture")) {
+        removeSelectionPrices(scene.path("furniture"));
+    }
+
+    static void removeSelectionPrices(JsonNode objects) {
+        for (JsonNode item : objects) {
             if (item.path("productSelection").path("product") instanceof ObjectNode product) {
                 product.remove("price");
             }

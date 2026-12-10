@@ -88,7 +88,7 @@ async function submit() {
           </label>
           <div>
             <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators" :leader-optional="!authEnabled" />
-            <p v-if="authEnabled" class="mt-2 text-xs text-muted">项目创建后，在「编辑 → 项目成员」中为成员勾选权限。</p>
+            <p v-if="authEnabled" class="mt-2 text-xs text-muted">新成员默认拥有项目查看权限。创建项目后，可在「编辑 → 项目成员」中为内部成员调整权限。</p>
           </div>
           <ProjectReferenceImagesEditor v-model:images="referenceImages" heading="项目图片" item-label="项目图片" :max="1"
             @uploading-change="imageUploading = $event" />

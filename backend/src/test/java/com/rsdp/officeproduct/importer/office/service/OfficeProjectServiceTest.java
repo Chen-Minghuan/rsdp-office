@@ -101,6 +101,7 @@ class OfficeProjectServiceTest {
         userMapper = mock(OfficeUserMapper.class);
         var auditLogMapper = mock(OfficeAuditLogMapper.class);
         access = mock(OfficeProjectAccessService.class);
+        when(access.memberRights(any(), anyList())).thenReturn(new OfficeProjectAccessService.MemberRights(true, true, false));
         cartMapper = mock(OfficeCartMapper.class);
         catalogGateway = mock(RsdpCatalogGateway.class);
         sharedCatalogService = mock(SharedCatalogService.class);
@@ -157,7 +158,11 @@ class OfficeProjectServiceTest {
         when(memberMapper.insert(any(OfficeProjectMember.class))).thenAnswer(call -> { members.add(call.getArgument(0)); return 1; });
         when(memberMapper.selectList(any())).thenAnswer(call -> members.stream()
             .filter(member -> scopeIds(call.getArgument(0)).contains(member.getProjectId())).toList());
-        when(memberMapper.delete(any())).thenAnswer(call -> { members.removeIf(member -> scopeIds(call.getArgument(0)).contains(member.getProjectId())); return 1; });
+        when(memberMapper.delete(any())).thenAnswer(call -> {
+            List<String> ids = scopeIds(call.getArgument(0));
+            members.removeIf(member -> ids.contains(member.getProjectId()) && ids.contains(member.getUserId()));
+            return 1;
+        });
         when(cartMapper.selectList(any())).thenAnswer(call -> cartLines.stream()
             .filter(cart -> scopeIds(call.getArgument(0)).contains(cart.getProjectId())).toList());
         when(sharedCatalogService.resolveViewMode()).thenReturn("full");
@@ -219,6 +224,7 @@ class OfficeProjectServiceTest {
     private OfficeUser activeUserIn(String userId, String username, String workspaceId) {
         var user = new OfficeUser();
         user.setUserId(userId);
+        user.setRole("USER");
         user.setUsername(username);
         user.setDisplayName(username + " 显示名");
         user.setStatus("active");
@@ -615,11 +621,11 @@ class OfficeProjectServiceTest {
         var created = service.createProject(request);
 
         var update = new UpdateProjectMembersRequest();
-        when(access.ownsProject(created.getProjectId())).thenReturn(true);
+        when(access.memberRights(any(), anyList())).thenReturn(new OfficeProjectAccessService.MemberRights(true, true, true));
         update.setLeaderUserId("USR-3");
         update.setCollaboratorUserIds(List.of("USR-1"));
         var updated = service.replaceMembers(created.getProjectId(), update);
-        verify(access).requireLeader(created.getProjectId());
+        verify(memberMapper).lockProjectMembers(created.getProjectId());
 
         assertEquals("USR-3", updated.getLeader().getUserId());
         assertEquals(List.of("USR-1"), updated.getCollaborators().stream().map(member -> member.getUserId()).toList());
@@ -640,30 +646,30 @@ class OfficeProjectServiceTest {
         request.setLeaderUserId("USR-1");
         request.setCollaboratorUserIds(List.of("USR-2"));
         var created = service.createProject(request);
-        // 创建项目时不附带授权：新成员 permission_flags 为 0
-        assertEquals(0, member(created.getProjectId(), "USR-1").getPermissionFlags());
-        assertEquals(0, member(created.getProjectId(), "USR-2").getPermissionFlags());
+        // 新成员默认仅有查看权，成员增删按实际项目身份判断
+        assertEquals(1, member(created.getProjectId(), "USR-1").getPermissionFlags());
+        assertEquals(1, member(created.getProjectId(), "USR-2").getPermissionFlags());
 
-        when(access.ownsProject(created.getProjectId())).thenReturn(true);
+        when(access.memberRights(any(), anyList())).thenReturn(new OfficeProjectAccessService.MemberRights(true, true, true));
         var update = new UpdateProjectMembersRequest();
         update.setLeaderUserId("USR-1");
         update.setCollaboratorUserIds(List.of("USR-2"));
         update.setPermissions(Map.of(
-            "USR-1", List.of(OfficeProjectPermission.READ, OfficeProjectPermission.EDIT, OfficeProjectPermission.MANAGE_MEMBERS),
+            "USR-1", List.of(OfficeProjectPermission.READ, OfficeProjectPermission.EDIT),
             "USR-2", List.of(OfficeProjectPermission.READ, OfficeProjectPermission.QUOTE_READ, OfficeProjectPermission.EXPORT_QUOTE)));
         var updated = service.replaceMembers(created.getProjectId(), update);
 
-        // 位掩码真实写入成员行：负责人 1|2|32=35，协作者 1|4|64=69
-        assertEquals(35, member(created.getProjectId(), "USR-1").getPermissionFlags());
+        // 位掩码真实写入成员行：负责人 1|2=3，协作者 1|4|64=69
+        assertEquals(3, member(created.getProjectId(), "USR-1").getPermissionFlags());
         assertEquals(69, member(created.getProjectId(), "USR-2").getPermissionFlags());
         // 返回 DTO 从位掩码回读出权限（toMemberDto → OfficeProjectPermission.assigned 链路）
-        assertEquals(List.of(OfficeProjectPermission.READ, OfficeProjectPermission.EDIT, OfficeProjectPermission.MANAGE_MEMBERS),
+        assertEquals(List.of(OfficeProjectPermission.READ, OfficeProjectPermission.EDIT),
             updated.getLeader().getPermissions());
         assertEquals(List.of(OfficeProjectPermission.READ, OfficeProjectPermission.QUOTE_READ, OfficeProjectPermission.EXPORT_QUOTE),
             updated.getCollaborators().get(0).getPermissions());
         // 审计 detail 记录替换前后的授权文本
         String detail = auditLogs.getLast().getDetail();
-        assertTrue(detail.contains("LEADER:USR-1=[READ, EDIT, MANAGE_MEMBERS]"));
+        assertTrue(detail.contains("LEADER:USR-1=[READ, EDIT]"));
         assertTrue(detail.contains("COLLABORATOR:USR-2=[READ, QUOTE_READ, EXPORT_QUOTE]"));
     }
 
@@ -676,29 +682,29 @@ class OfficeProjectServiceTest {
         request.setCollaboratorUserIds(List.of("USR-2"));
         var created = service.createProject(request);
 
-        when(access.ownsProject(created.getProjectId())).thenReturn(true);
+        when(access.memberRights(any(), anyList())).thenReturn(new OfficeProjectAccessService.MemberRights(true, true, true));
         var grant = new UpdateProjectMembersRequest();
         grant.setLeaderUserId("USR-1");
         grant.setCollaboratorUserIds(List.of("USR-2"));
         grant.setPermissions(Map.of(
-            "USR-1", List.of(OfficeProjectPermission.READ, OfficeProjectPermission.EDIT, OfficeProjectPermission.MANAGE_MEMBERS),
+            "USR-1", List.of(OfficeProjectPermission.READ, OfficeProjectPermission.EDIT),
             "USR-2", List.of(OfficeProjectPermission.READ, OfficeProjectPermission.QUOTE_READ)));
         service.replaceMembers(created.getProjectId(), grant);
-        assertEquals(35, member(created.getProjectId(), "USR-1").getPermissionFlags());
+        assertEquals(3, member(created.getProjectId(), "USR-1").getPermissionFlags());
         assertEquals(5, member(created.getProjectId(), "USR-2").getPermissionFlags());
 
         // 非主号、负责人不变、不传 permissions：只调整协作者集合，既有授权必须保留
-        when(access.ownsProject(created.getProjectId())).thenReturn(false);
+        when(access.memberRights(any(), anyList())).thenReturn(new OfficeProjectAccessService.MemberRights(true, true, false));
         var swap = new UpdateProjectMembersRequest();
         swap.setLeaderUserId("USR-1");
         swap.setCollaboratorUserIds(List.of("USR-3"));
         var updated = service.replaceMembers(created.getProjectId(), swap);
 
-        assertEquals(35, member(created.getProjectId(), "USR-1").getPermissionFlags());
-        assertEquals(0, member(created.getProjectId(), "USR-3").getPermissionFlags());
+        assertEquals(3, member(created.getProjectId(), "USR-1").getPermissionFlags());
+        assertEquals(1, member(created.getProjectId(), "USR-3").getPermissionFlags());
         assertTrue(members.stream().noneMatch(member -> "USR-2".equals(member.getUserId())));
         assertEquals(List.of("USR-3"), updated.getCollaborators().stream().map(member -> member.getUserId()).toList());
-        verify(access, times(2)).requireLeader(created.getProjectId());
+        verify(memberMapper, times(2)).lockProjectMembers(created.getProjectId());
     }
 
     @Test void replaceMembersRejectsGrantsForNonMembers() {
@@ -710,7 +716,7 @@ class OfficeProjectServiceTest {
         request.setCollaboratorUserIds(List.of("USR-2"));
         var created = service.createProject(request);
 
-        when(access.ownsProject(created.getProjectId())).thenReturn(true);
+        when(access.memberRights(any(), anyList())).thenReturn(new OfficeProjectAccessService.MemberRights(true, true, true));
         var update = new UpdateProjectMembersRequest();
         update.setLeaderUserId("USR-1");
         update.setCollaboratorUserIds(List.of("USR-2"));
@@ -730,7 +736,7 @@ class OfficeProjectServiceTest {
         request.setLeaderUserId("USR-1");
         request.setCollaboratorUserIds(List.of("USR-2"));
         var created = service.createProject(request);
-        when(access.ownsProject(created.getProjectId())).thenReturn(true);
+        when(access.memberRights(any(), anyList())).thenReturn(new OfficeProjectAccessService.MemberRights(true, true, true));
 
         var missingRead = new UpdateProjectMembersRequest();
         missingRead.setLeaderUserId("USR-1");
@@ -760,7 +766,7 @@ class OfficeProjectServiceTest {
         request.setLeaderUserId("USR-1");
         request.setCollaboratorUserIds(List.of("USR-2"));
         var created = service.createProject(request);
-        when(access.ownsProject(created.getProjectId())).thenReturn(false);
+        when(access.memberRights(any(), anyList())).thenReturn(new OfficeProjectAccessService.MemberRights(true, true, false));
 
         // 非主号传 permissions：即使负责人不变也拒绝
         var granting = new UpdateProjectMembersRequest();
@@ -785,11 +791,11 @@ class OfficeProjectServiceTest {
         collaboratorsOnly.setCollaboratorUserIds(List.of("USR-3"));
         assertDoesNotThrow(() -> service.replaceMembers(created.getProjectId(), collaboratorsOnly));
 
-        // 两次拒绝均未触碰成员表；MANAGE_MEMBERS 前置检查（requireLeader）对三次调用恒在
+        // 两次拒绝均未改动成员关系，三次调用均先取得成员锁
         verify(memberMapper, times(1)).delete(any());
         assertEquals(2, members.size());
         assertTrue(members.stream().anyMatch(member -> "USR-3".equals(member.getUserId())));
-        verify(access, times(3)).requireLeader(created.getProjectId());
+        verify(memberMapper, times(3)).lockProjectMembers(created.getProjectId());
     }
 
     private OfficeProjectMember member(String projectId, String userId) {
@@ -845,6 +851,9 @@ class OfficeProjectServiceTest {
         when(access.currentUserOrNull()).thenReturn(operator);
         activeUserIn("USR-2", "beta", "W1");
         activeUserIn("USR-3", "gamma", "W2");
+        assertTrue(service.listAssignableUsers(null).isEmpty(), "员工须指定有权管理的项目");
+        operator.setRole("DEALER");
+        when(access.workspaceForProjectCreation()).thenReturn("W1");
         var result = service.listAssignableUsers(null);
         assertEquals(2, result.size());
         assertTrue(result.stream().noneMatch(user -> user.getUserId().equals("USR-3")));

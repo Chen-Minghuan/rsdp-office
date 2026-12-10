@@ -43,6 +43,8 @@ public class OfficeRequirementsSummaryService {
         }
         OfficeRequirementsSummaryDto cached = readCached(project);
         if (cached != null) return cached;
+        // 生成会写入共享项目，只有查看权限的成员可读取已有摘要。
+        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
 
         String key = projectId + ':' + requirementsRevision + ':' + PROMPT_VERSION + ':' + properties.getModel();
         CompletableFuture<OfficeRequirementsSummaryDto> task = new CompletableFuture<>();

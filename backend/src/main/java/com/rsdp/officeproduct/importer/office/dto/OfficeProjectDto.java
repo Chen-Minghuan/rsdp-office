@@ -14,6 +14,9 @@ public class OfficeProjectDto {
     private String status;
     /** 当前用户是否可修改项目阶段（负责人或工作区主号）。 */
     private boolean canManageStatus;
+    private boolean canAddMembers;
+    private boolean canRemoveMembers;
+    private boolean canGrantPermissions;
     private String customerRequirements;
     private Integer requirementsRevision;
     private ProjectMemberDto leader;

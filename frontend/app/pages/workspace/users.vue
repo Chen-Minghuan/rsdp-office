@@ -19,7 +19,6 @@ const authorized = ref(false)
 const checking = ref(true)
 const workspaceName = ref('')
 const workspaceType = ref<WorkspaceType>('DEALER')
-const defaultSource = computed(() => workspaceType.value === 'FACTORY' ? 'FACTORY_SALES' : 'DEALER_STAFF')
 const users = ref<WorkspaceUserItem[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -28,7 +27,6 @@ const notice = ref('')
 const newUsername = ref('')
 const newDisplayName = ref('')
 const newPassword = ref('')
-const newSource = ref<'DEALER_STAFF' | 'FACTORY_SALES'>('DEALER_STAFF')
 const creating = ref(false)
 
 /** 公共库（主项目全库商品）工作区级开关，主号控制，全工作区即时生效。 */
@@ -56,10 +54,7 @@ async function loadAll() {
   try {
     const workspace = await api.getMyWorkspace()
     workspaceName.value = workspace.name
-    if (workspace.workspaceType !== workspaceType.value) {
-      workspaceType.value = workspace.workspaceType ?? 'DEALER'
-      newSource.value = defaultSource.value
-    }
+    workspaceType.value = workspace.workspaceType ?? 'DEALER'
     users.value = await api.listWorkspaceUsers()
     const catalog = await api.getSharedCatalogStatus()
     sharedCatalogEnabled.value = catalog.workspaceEnabled
@@ -98,13 +93,12 @@ async function createUser() {
       username: newUsername.value.trim(),
       displayName: newDisplayName.value.trim(),
       password: newPassword.value,
-      source: newSource.value,
+      source: 'DEALER_STAFF',
     })
     notice.value = `已开通账号 ${newUsername.value.trim()}，可被拉入本工作区项目`
     newUsername.value = ''
     newDisplayName.value = ''
     newPassword.value = ''
-    newSource.value = defaultSource.value
     await loadAll()
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '开户失败'
@@ -145,7 +139,7 @@ function formatTime(value: string | null) {
   <div class="mx-auto w-full max-w-4xl p-6">
     <header class="mb-4">
       <h1 class="text-lg font-bold">工作区账号</h1>
-      <p class="mt-1 text-xs text-muted">工作区主号在本工作区开通成员账号，项目负责人从成员中添加协作者。停用账号和重置密码由系统管理员处理。</p>
+      <p class="mt-1 text-xs text-muted">经销商主号可开通本区员工账号。厂家业务员由系统管理员开户，分配后可在项目中添加。</p>
     </header>
 
     <p v-if="checking" class="text-sm text-muted">正在核验工作区主号身份…</p>
@@ -175,16 +169,12 @@ function formatTime(value: string | null) {
         </div>
       </section>
 
-      <form class="mb-5 border border-line bg-white p-4" @submit.prevent="createUser">
-        <h2 class="mb-3 text-sm font-semibold">开通账号</h2>
-        <div class="grid gap-2 md:grid-cols-[1fr_1fr_1fr_140px_auto]">
+      <form v-if="workspaceType === 'DEALER' && workspaceName" class="mb-5 border border-line bg-white p-4" @submit.prevent="createUser">
+        <h2 class="mb-3 text-sm font-semibold">开通经销商员工账号</h2>
+        <div class="grid gap-2 md:grid-cols-[1fr_1fr_1fr_auto]">
           <input v-model="newUsername" class="border border-line bg-white px-2 py-1.5 text-sm" placeholder="用户名（登录用）" aria-label="新账号用户名" maxlength="32">
           <input v-model="newDisplayName" class="border border-line bg-white px-2 py-1.5 text-sm" placeholder="显示名称" aria-label="新账号显示名称" maxlength="64">
           <input v-model="newPassword" type="password" class="border border-line bg-white px-2 py-1.5 text-sm" placeholder="初始密码（至少 6 位）" aria-label="新账号初始密码">
-          <select v-model="newSource" class="border border-line bg-white px-2 py-1.5 text-sm" aria-label="新账号来源">
-            <option value="DEALER_STAFF">经销商员工</option>
-            <option value="FACTORY_SALES">厂家业务员</option>
-          </select>
           <button class="bg-bronze px-3 py-1.5 text-sm text-white disabled:opacity-50" :disabled="creating">{{ creating ? '开通中…' : '开通' }}</button>
         </div>
       </form>
@@ -212,10 +202,11 @@ function formatTime(value: string | null) {
               <td class="px-3 py-2 font-medium">{{ user.username }}</td>
               <td class="px-3 py-2">{{ user.displayName }}</td>
               <td class="px-3 py-2"><span class="text-xs" :class="user.role === 'DEALER' ? 'text-bronze-dark font-semibold' : 'text-muted'">{{ user.role === 'DEALER' ? workspaceOwnerLabel(workspaceType) : '工作区成员' }}</span></td>
-              <td class="px-3 py-2 text-xs text-muted">{{ sourceLabel(user.source) }}</td>
+              <td class="px-3 py-2 text-xs text-muted">{{ user.role === 'DEALER' ? '—' : sourceLabel(user.source) }}</td>
               <td class="px-3 py-2"><span class="text-xs" :class="user.status === 'active' ? 'text-green' : 'text-red-700'">{{ user.status === 'active' ? '在用' : '已停用' }}</span></td>
               <td class="px-3 py-2">
                 <span v-if="user.role === 'DEALER'" class="text-xs text-muted">主号可录入</span>
+                <span v-else-if="user.source === 'FACTORY_SALES'" class="text-xs text-muted">不可录入</span>
                 <button v-else type="button" role="switch" :aria-label="`${user.displayName} 的商品录入权限`"
                   :aria-checked="Boolean(user.productEntryEnabled)" :disabled="Boolean(entrySaving)"
                   class="rounded border border-line px-2 py-1 text-xs disabled:opacity-50"

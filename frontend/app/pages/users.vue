@@ -37,6 +37,15 @@ const workspaceTypeByOwnerId = computed(() =>
 )
 type WorkspaceItem = (typeof workspaces.value)[number]
 
+const factories = computed(() => workspaces.value.filter(item => item.workspaceType === 'FACTORY'))
+const dealers = computed(() => workspaces.value.filter(item => item.workspaceType === 'DEALER'))
+const salespeople = ref<Awaited<ReturnType<typeof api.listAdminSalespeople>>>([])
+const selectedSalespersonId = ref('')
+const selectedSalesperson = computed(() => salespeople.value.find(item => item.userId === selectedSalespersonId.value))
+const salesForm = reactive({ workspaceId: '', username: '', displayName: '', password: '' })
+const savingSales = ref(false)
+const revokingId = ref('')
+
 const resettingId = ref('')
 const resetPassword = ref('')
 const resetting = ref(false)
@@ -61,8 +70,13 @@ onMounted(async () => {
 async function loadUsers() {
   loading.value = true
   error.value = ''
+  // 账号被删除后可能自动切换到另一位业务员，旧确认不能沿用。
+  revokingId.value = ''
   try {
-    users.value = await api.listAdminUsers()
+    const [accounts, sales] = await Promise.all([api.listAdminUsers(), authEnabled ? api.listAdminSalespeople() : Promise.resolve([])])
+    users.value = accounts
+    salespeople.value = sales
+    if (!selectedSalesperson.value) selectedSalespersonId.value = sales[0]?.userId ?? ''
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '用户列表加载失败'
   } finally {
@@ -123,6 +137,48 @@ async function saveWorkspaceType() {
     error.value = cause instanceof Error ? cause.message : '工作区类型更新失败'
   } finally {
     savingWorkspaceType.value = false
+  }
+}
+
+async function createSalesperson() {
+  if (savingSales.value) return
+  error.value = ''
+  notice.value = ''
+  savingSales.value = true
+  try {
+    const created = await api.createAdminSalesperson({ ...salesForm })
+    selectedSalespersonId.value = created.userId
+    revokingId.value = ''
+    salesForm.username = ''
+    salesForm.displayName = ''
+    salesForm.password = ''
+    notice.value = `已开通厂家业务员 ${created.username}，请选择可见的经销商。`
+    await Promise.all([loadUsers(), loadWorkspaces()])
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '厂家业务员开户失败'
+  } finally {
+    savingSales.value = false
+  }
+}
+
+async function setVisibility(dealer: WorkspaceItem, visible: boolean) {
+  const salesperson = selectedSalesperson.value
+  if (!salesperson || savingSales.value || loading.value) return
+  if (!visible && revokingId.value !== dealer.workspaceId) return
+  error.value = ''
+  notice.value = ''
+  savingSales.value = true
+  try {
+    await api.setSalespersonVisibility(salesperson.userId, dealer.workspaceId, visible)
+    revokingId.value = ''
+    notice.value = visible
+      ? `「${dealer.name}」可在项目中添加 ${salesperson.displayName}。`
+      : `已撤销「${dealer.name}」对 ${salesperson.displayName} 的可见权限，并移除本区项目中的协作关系。`
+    await loadUsers()
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '更新可见范围失败'
+  } finally {
+    savingSales.value = false
   }
 }
 
@@ -194,6 +250,8 @@ function formatTime(value: string | null) {
 function roleLabel(user: AdminUserItem) {
   if (user.role === 'ADMIN') return '系统管理员'
   if (user.role === 'DEALER') return workspaceOwnerLabel(workspaceTypeByOwnerId.value.get(user.userId))
+  if (salespeople.value.some(person => person.userId === user.userId)) return '厂家业务员'
+  if (dealers.value.some(dealer => dealer.workspaceId === user.workspaceId)) return '经销商员工'
   return user.workspaceId ? '工作区成员' : '未分配工作区'
 }
 </script>
@@ -211,7 +269,7 @@ function roleLabel(user: AdminUserItem) {
     <template v-else>
       <form class="mb-5 border border-line bg-white p-4" @submit.prevent="createWorkspace">
         <h2 class="mb-1 text-sm font-semibold">创建工作区 <span class="ml-2 text-xs font-normal text-muted">{{ workspaces.length }} / 20</span></h2>
-        <p class="mb-3 text-xs text-muted">主号在本工作区开通成员账号、管理项目并指定负责人。</p>
+        <p class="mb-3 text-xs text-muted">经销商主号可开通本区员工账号、创建项目并指定负责人。</p>
         <div class="grid gap-2 md:grid-cols-3">
           <input v-model="wsName" class="min-w-0 border border-line bg-white px-2 py-1.5 text-sm" placeholder="工作区名称" aria-label="工作区名称" maxlength="200">
           <select v-model="wsType" class="border border-line bg-white px-2 py-1.5 text-sm" aria-label="工作区类型">
@@ -262,6 +320,51 @@ function roleLabel(user: AdminUserItem) {
           </tbody>
         </table>
       </div>
+
+      <section v-if="authEnabled" class="mb-5 border border-line bg-white p-4" aria-label="厂家业务员管理">
+        <h2 class="text-sm font-semibold">厂家业务员</h2>
+        <p class="mt-1 text-xs text-muted">开户后，先分配可见的经销商。业务员只有被添加到具体项目后才能参与该项目。</p>
+        <form v-if="factories.length" class="mt-3 grid gap-2 md:grid-cols-3" @submit.prevent="createSalesperson">
+          <select v-model="salesForm.workspaceId" class="min-w-0 border border-line bg-white px-2 py-1.5 text-sm" required aria-label="业务员所属工厂">
+            <option disabled value="">请选择所属工厂</option>
+            <option v-for="factory in factories" :key="factory.workspaceId" :value="factory.workspaceId">{{ factory.name }}（{{ factory.ownerUsername }}）</option>
+          </select>
+          <input v-model.trim="salesForm.username" class="min-w-0 border border-line px-2 py-1.5 text-sm" aria-label="业务员用户名" placeholder="业务员用户名" maxlength="32" required>
+          <input v-model.trim="salesForm.displayName" class="min-w-0 border border-line px-2 py-1.5 text-sm" aria-label="业务员显示名称" placeholder="显示名称" maxlength="64" required>
+          <input v-model="salesForm.password" type="password" autocomplete="new-password" class="min-w-0 border border-line px-2 py-1.5 text-sm md:col-span-2" aria-label="业务员初始密码" placeholder="初始密码（至少 6 位）" minlength="6" required>
+          <button class="bg-bronze px-3 py-1.5 text-sm text-white disabled:opacity-50" :disabled="savingSales">开通厂家业务员</button>
+        </form>
+        <p v-else class="mt-3 text-xs text-muted">请先创建工厂工作区，再开通业务员账号。</p>
+
+        <div v-if="salespeople.length" class="mt-4 border-t border-line pt-3">
+          <label class="flex flex-wrap items-center gap-2 text-sm font-medium">
+            经销商可见范围
+            <select v-model="selectedSalespersonId" aria-label="选择厂家业务员" class="max-w-full border border-line bg-white px-2 py-1.5 text-sm font-normal"
+              :disabled="savingSales || loading" @change="revokingId = ''">
+              <option v-for="person in salespeople" :key="person.userId" :value="person.userId">
+                {{ person.displayName }}（{{ person.username }}）{{ person.status === 'active' ? '' : ' · 已停用' }}
+              </option>
+            </select>
+          </label>
+          <p v-if="!dealers.length" class="mt-2 text-xs text-muted">暂无经销商工作区。</p>
+          <ul v-else-if="selectedSalesperson" class="mt-2 divide-y divide-line text-sm">
+            <li v-for="dealer in dealers" :key="dealer.workspaceId" class="flex flex-wrap items-center justify-between gap-2 py-2">
+              <span>{{ dealer.name }} <span class="text-xs text-muted">（{{ dealer.ownerUsername }}）</span></span>
+              <div v-if="revokingId === dealer.workspaceId && selectedSalesperson.dealerWorkspaceIds.includes(dealer.workspaceId)" class="flex flex-wrap items-center gap-3 text-xs">
+                <span class="text-red-700">将同时移除该业务员在本区所有项目中的协作关系，重新分配不会恢复。</span>
+                <button class="text-red-700" :disabled="savingSales" @click="setVisibility(dealer, false)">确认撤销</button>
+                <button class="text-muted" :disabled="savingSales" @click="revokingId = ''">取消</button>
+              </div>
+              <div v-else-if="selectedSalesperson.dealerWorkspaceIds.includes(dealer.workspaceId)" class="flex gap-3 text-xs">
+                <span class="text-green">已分配</span>
+                <button class="text-red-700" :disabled="savingSales || loading" @click="revokingId = dealer.workspaceId">撤销可见</button>
+              </div>
+              <button v-else class="border border-line px-2 py-1 text-xs text-bronze-dark disabled:opacity-50"
+                :disabled="savingSales || loading || selectedSalesperson.status !== 'active'" @click="setVisibility(dealer, true)">分配可见</button>
+            </li>
+          </ul>
+        </div>
+      </section>
 
       <p v-if="error" role="alert" class="mb-2 text-xs text-red-700">{{ error }}</p>
       <p v-if="notice" class="mb-2 text-xs text-green">{{ notice }}</p>

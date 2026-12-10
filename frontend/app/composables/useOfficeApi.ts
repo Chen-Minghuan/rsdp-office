@@ -60,6 +60,15 @@ interface AdminUserItem {
   createdAt: string | null
 }
 
+interface AdminSalesperson {
+  userId: string
+  username: string
+  displayName: string
+  workspaceId: string | null
+  status: string
+  dealerWorkspaceIds: string[]
+}
+
 interface WorkspaceItem {
   workspaceId: string
   name: string
@@ -599,6 +608,19 @@ export function useOfficeApi() {
     return await request<WorkspaceItem>('PATCH', `/api/v1/office/admin/workspaces/${encodeURIComponent(workspaceId)}/type`, { workspaceType })
   }
 
+  const salespeoplePath = '/api/v1/office/admin/salespeople'
+  function listAdminSalespeople() {
+    return request<AdminSalesperson[]>('GET', salespeoplePath)
+  }
+
+  function createAdminSalesperson(payload: { workspaceId: string; username: string; displayName: string; password: string }) {
+    return request<WorkspaceUserItem>('POST', salespeoplePath, payload)
+  }
+
+  function setSalespersonVisibility(userId: string, workspaceId: string, visible: boolean) {
+    return request<void>('PUT', `${salespeoplePath}/${encodeURIComponent(userId)}/dealers/${encodeURIComponent(workspaceId)}`, { visible })
+  }
+
   /** 经销商主号的工作区账号管理；只能操作自己拥有的工作区。 */
   async function getMyWorkspace(): Promise<WorkspaceItem> {
     return await request<WorkspaceItem>('GET', '/api/v1/office/workspace/me')
@@ -678,7 +700,7 @@ export function useOfficeApi() {
     return response.data
   }
 
-  async function createWorkspaceUser(payload: { username: string; displayName: string; password: string; source?: string }): Promise<WorkspaceUserItem> {
+  async function createWorkspaceUser(payload: { username: string; displayName: string; password: string; source?: 'DEALER_STAFF' }): Promise<WorkspaceUserItem> {
     return await request<WorkspaceUserItem>('POST', '/api/v1/office/workspace/users', payload)
   }
 
@@ -774,6 +796,9 @@ export function useOfficeApi() {
     listAdminWorkspaces,
     createAdminWorkspace,
     updateAdminWorkspaceType,
+    listAdminSalespeople,
+    createAdminSalesperson,
+    setSalespersonVisibility,
     getMyWorkspace,
     listWorkspaceUsers,
     setWorkspaceProductEntry,

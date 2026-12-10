@@ -8,6 +8,7 @@ import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.service.CurrentUserService;
 import com.rsdp.officeproduct.importer.office.service.OfficeCatalogAccess;
+import com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -563,7 +564,7 @@ public class LocalProductService {
     }
 
     public static boolean canWrite(OfficeUser user) {
-        return user != null && user.getWorkspaceId() != null
+        return user != null && user.getWorkspaceId() != null && !OfficeProjectAccessService.isFactorySales(user)
             && ("DEALER".equals(user.getRole()) || Boolean.TRUE.equals(user.getProductEntryEnabled()));
     }
 

@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import type { CreateProjectRequest, ProjectReferenceImage, WorkspaceProject } from '~/types/workspace'
+import type { CreateProjectRequest, ProjectReferenceImage, UpdateProjectMembersRequest, WorkspaceProject } from '~/types/workspace'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectBenchPath, projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 
@@ -260,13 +260,19 @@ export const useWorkspaceStore = defineStore('workspace', {
       }
       return updated
     },
-    async updateMembers(projectId: string, leaderUserId: string, collaboratorUserIds: string[],
-      permissions?: Record<string, import('~/types/workspace').ProjectPermission[]>) {
-      const updated = await useWorkspaceApi().replaceMembers(projectId, leaderUserId, collaboratorUserIds, permissions)
+    async updateMembers(projectId: string, payload: UpdateProjectMembersRequest) {
+      const scope = useAuth().storageScope.value
+      const updated = await useWorkspaceApi().replaceMembers(projectId, payload)
+      if (scope !== useAuth().storageScope.value) return
       const project = this.projects.find(item => item.projectId === projectId)
       if (project) {
+        projectListVersion++
         project.leader = updated.leader
         project.collaborators = updated.collaborators
+        project.canAddMembers = updated.canAddMembers
+        project.canRemoveMembers = updated.canRemoveMembers
+        project.canGrantPermissions = updated.canGrantPermissions
+        project.canManageStatus = updated.canManageStatus
       }
       return updated
     },

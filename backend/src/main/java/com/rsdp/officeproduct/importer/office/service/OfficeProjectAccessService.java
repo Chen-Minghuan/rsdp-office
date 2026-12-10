@@ -24,7 +24,7 @@ import java.util.stream.Collectors;
 
 /**
  * 项目级访问校验。认证关闭（开发模式）时全部放行，与 AuthFilter 的开关一致。
- * 认证开启时：访问者须为同工作区的已授权项目成员，或为项目所在工作区的主号。
+ * 经销商员工需要有效项目成员关系。厂家业务员还须有管理员分配的经销商可见关系。
  * workspace_id 为空的历史项目按其成员授权判断。
  */
 @Service
@@ -58,11 +58,11 @@ public class OfficeProjectAccessService {
             return null;
         }
         OfficeUser user = currentUserOrNull();
-        if (!"DEALER".equalsIgnoreCase(user.getRole())) {
+        if (user == null || !"DEALER".equalsIgnoreCase(user.getRole())) {
             throw new AccessDeniedException("请联系经销商创建项目并分配给你");
         }
         OfficeWorkspace workspace = ownedWorkspace(user);
-        if (workspace == null) {
+        if (workspace == null || !"DEALER".equals(workspace.getWorkspaceType())) {
             throw new AccessDeniedException("当前经销商主号没有工作区，无法创建项目");
         }
         return workspace.getWorkspaceId();
@@ -115,30 +115,40 @@ public class OfficeProjectAccessService {
         }
     }
 
-    /** 成员管理：拥有成员管理权限的项目成员或该工作区的主号。 */
-    public void requireLeader(String projectId) {
-        if (!enforcementEnabled()) {
-            return;
-        }
-        if (!can(projectId, OfficeProjectPermission.MANAGE_MEMBERS)) {
-            throw new AccessDeniedException("无权管理项目成员");
-        }
+    public static boolean isFactorySales(OfficeUser user) {
+        return user != null && "USER".equalsIgnoreCase(user.getRole())
+            && "FACTORY_SALES".equalsIgnoreCase(user.getSource());
     }
 
-    /** 项目阶段仅由实际负责人或所属工作区主号维护，不沿用可转授的成员管理权限。 */
-    public boolean canManageStatus(OfficeDesignProject project, List<OfficeProjectMember> members) {
-        if (!enforcementEnabled()) return true;
+    public record MemberRights(boolean add, boolean remove, boolean grant) {
+        private static final MemberRights NONE = new MemberRights(false, false, false);
+        private static final MemberRights OWNER = new MemberRights(true, true, true);
+    }
+
+    /** 每次按本项目中的实际身份判断，添加人的身份、邀请层级和历史管理位均不参与。 */
+    public MemberRights memberRights(OfficeDesignProject project, List<OfficeProjectMember> members) {
+        if (!enforcementEnabled()) return MemberRights.OWNER;
         OfficeUser user = currentUserOrNull();
-        if (user == null) return false;
-        if ("DEALER".equalsIgnoreCase(user.getRole()) && isWorkspaceOwner(user, project.getWorkspaceId())) return true;
-        return sameWorkspace(user, project) && members.stream().anyMatch(member ->
-            project.getProjectId().equals(member.getProjectId()) && user.getUserId().equals(member.getUserId())
-                && "LEADER".equals(member.getRole()) && OfficeProjectPermission.READ.granted(member.getPermissionFlags()));
+        if (user == null || isFactorySales(user)) return MemberRights.NONE;
+        if ("DEALER".equalsIgnoreCase(user.getRole()) && isWorkspaceOwner(user, project.getWorkspaceId())) {
+            return MemberRights.OWNER;
+        }
+        if (!"USER".equalsIgnoreCase(user.getRole()) || !sameWorkspace(user, project)) return MemberRights.NONE;
+        return members.stream()
+            .filter(member -> project.getProjectId().equals(member.getProjectId()) && user.getUserId().equals(member.getUserId())
+                && OfficeProjectPermission.READ.granted(member.getPermissionFlags()))
+            .map(member -> new MemberRights(StringUtils.hasText(project.getWorkspaceId()),
+                OfficeProjectMember.ROLE_LEADER.equals(member.getRole()), false))
+            .findFirst().orElse(MemberRights.NONE);
+    }
+
+    public boolean canManageStatus(OfficeDesignProject project, List<OfficeProjectMember> members) {
+        return memberRights(project, members).remove();
     }
 
     public void requireStatusManager(String projectId) {
-        OfficeDesignProject project = requireProject(projectId);
         if (!enforcementEnabled()) return;
+        OfficeDesignProject project = requireProject(projectId);
         List<OfficeProjectMember> members = memberMapper.selectList(
             new QueryWrapper<OfficeProjectMember>().eq("project_id", projectId).eq("user_id", currentUserId()));
         if (!canManageStatus(project, members)) {
@@ -179,6 +189,8 @@ public class OfficeProjectAccessService {
             return Set.of();
         }
         Set<String> result = new LinkedHashSet<>();
+        boolean external = isFactorySales(user);
+        List<String> dealers = external ? memberMapper.visibleDealerIds(user.getUserId()) : List.of();
         List<OfficeProjectMember> memberships = memberMapper.selectList(
             new QueryWrapper<OfficeProjectMember>().eq("user_id", user.getUserId()));
         if (!memberships.isEmpty()) {
@@ -188,12 +200,15 @@ public class OfficeProjectAccessService {
                 .stream().collect(Collectors.toMap(OfficeDesignProject::getProjectId, p -> p));
             for (OfficeProjectMember membership : memberships) {
                 OfficeDesignProject project = projectsById.get(membership.getProjectId());
-                if (project != null && sameWorkspace(user, project)
+                if (project != null && (external
+                        ? project.getWorkspaceId() != null && dealers.contains(project.getWorkspaceId())
+                        : sameWorkspace(user, project))
                         && OfficeProjectPermission.READ.granted(membership.getPermissionFlags())) {
                     result.add(membership.getProjectId());
                 }
             }
         }
+        if (external) return result;
         OfficeWorkspace owned = ownedWorkspace(user);
         if (owned != null) {
             projectMapper.selectList(new QueryWrapper<OfficeDesignProject>()
@@ -209,11 +224,17 @@ public class OfficeProjectAccessService {
 
     private boolean can(OfficeUser user, OfficeDesignProject project, OfficeProjectPermission permission) {
         if (user == null) return false;
-        if (isWorkspaceOwner(user, project.getWorkspaceId())) return true;
-        if (!sameWorkspace(user, project)) return false;
+        if (isFactorySales(user)) {
+            if (permission != OfficeProjectPermission.READ || !StringUtils.hasText(project.getWorkspaceId())
+                    || !memberMapper.visibleDealerIds(user.getUserId()).contains(project.getWorkspaceId())) return false;
+        } else {
+            if (isWorkspaceOwner(user, project.getWorkspaceId())) return true;
+            if (!sameWorkspace(user, project) || permission == OfficeProjectPermission.MANAGE_MEMBERS) return false;
+        }
         return memberMapper.selectList(new QueryWrapper<OfficeProjectMember>()
             .eq("project_id", project.getProjectId()).eq("user_id", user.getUserId())).stream()
             .anyMatch(member -> project.getProjectId().equals(member.getProjectId())
+                && (permission != OfficeProjectPermission.MARGIN_READ || OfficeProjectMember.ROLE_LEADER.equals(member.getRole()))
                 && permission.granted(member.getPermissionFlags()));
     }
 

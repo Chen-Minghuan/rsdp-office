@@ -1,6 +1,7 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RequirementsSummaryProperties;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
@@ -55,6 +56,15 @@ class OfficeRequirementsSummaryServiceTest {
         assertEquals(List.of("开放办公区计划容纳60人。"), result.getKeyPoints());
         verifyNoInteractions(client);
         verify(access).requireMember("OPRJ-1");
+    }
+
+    @Test
+    void readOnlyUserCannotTriggerModelOrWriteSharedSummary() {
+        doThrow(new AccessDeniedException("无权执行该项目操作"))
+            .when(access).requirePermission("OPRJ-1", OfficeProjectPermission.EDIT);
+        assertThrows(AccessDeniedException.class,
+            () -> service.ensureSummary("OPRJ-1", 1));
+        verifyNoInteractions(client);
     }
 
     @Test
