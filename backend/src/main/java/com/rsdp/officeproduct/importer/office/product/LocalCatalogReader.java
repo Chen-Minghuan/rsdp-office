@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.office.product;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import com.rsdp.officeproduct.importer.service.CatalogSmartSearchService;
+import com.rsdp.officeproduct.importer.service.CatalogKeyword;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -73,11 +74,13 @@ public class LocalCatalogReader {
                       or starts_with(office_local_search_normalize(p.category_code), office_local_search_normalize(:search))
                       or strpos(office_local_search_normalize(p.name), office_local_search_normalize(:search)) > 0
                       or strpos(office_local_search_normalize(p.factory_model), office_local_search_normalize(:search)) > 0
-                      or (length(office_local_search_normalize(:search)) between 2 and 6
+                      or office_local_search_normalize(p.name) ~ :aliasPattern
+                      or office_local_search_normalize(p.category_code) ~ :aliasPattern
+                      or (:aliasPattern is null and length(office_local_search_normalize(:search)) between 2 and 6
                           and greatest(public.similarity(office_local_search_normalize(p.name), office_local_search_normalize(:search)),
                                        public.similarity(office_local_search_normalize(p.factory_model), office_local_search_normalize(:search)))
                               >= case when length(office_local_search_normalize(:search)) <= 3 then 0.3 else 0.1 end)
-                      or (length(office_local_search_normalize(:search)) >= 7
+                      or (:aliasPattern is null and length(office_local_search_normalize(:search)) >= 7
                           and (office_local_search_normalize(p.name) operator(public.%) office_local_search_normalize(:search)
                                or office_local_search_normalize(p.factory_model) operator(public.%) office_local_search_normalize(:search))
                           and (public.similarity(office_local_search_normalize(p.name), office_local_search_normalize(:search)) >= 0.3
@@ -98,6 +101,7 @@ public class LocalCatalogReader {
                   or starts_with(office_local_search_normalize(p.category_code), office_local_search_normalize(:search)) then 40
              when strpos(office_local_search_normalize(p.name), office_local_search_normalize(:search)) > 0
                   or strpos(office_local_search_normalize(p.factory_model), office_local_search_normalize(:search)) > 0 then 30
+             when :aliasPattern is not null then 25
              else 20 end
         """;
     private static final String BROWSE_SIMILARITY = """
@@ -269,10 +273,11 @@ public class LocalCatalogReader {
                    or office_local_search_normalize(label) = q.value
                    or starts_with(office_local_search_normalize(label), q.value)
                    or strpos(office_local_search_normalize(label), q.value) > 0
-                   or (length(q.value) between 2 and 6
+                   or office_local_search_normalize(label) ~ :aliasPattern
+                   or (:aliasPattern is null and length(q.value) between 2 and 6
                        and public.similarity(office_local_search_normalize(label), q.value)
                            >= case when length(q.value) <= 3 then 0.3 else 0.1 end)
-                   or (length(q.value) >= 7
+                   or (:aliasPattern is null and length(q.value) >= 7
                        and office_local_search_normalize(label) operator(public.%) q.value
                        and public.similarity(office_local_search_normalize(label), q.value) >= 0.3))
             group by office_local_search_normalize(label), q.value
@@ -363,6 +368,7 @@ public class LocalCatalogReader {
 
     private MapSqlParameterSource parameters(Scope scope, String search, String category, String color) {
         return scope.parameters().addValue("search", search)
+            .addValue("aliasPattern", CatalogKeyword.aliasPattern(search), Types.VARCHAR)
             .addValue("category", category).addValue("color", color);
     }
 

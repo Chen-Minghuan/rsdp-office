@@ -168,3 +168,7 @@
 - `CatalogSelectionTray.vue` 画布模式点击悬停弹层子项，除选中该件家具外，同时切换底部卡片展示的子项；提示文案同步。
 - 同组手动选中部分家具时，详情按实际目标统计已选商品。如果其中有已选商品，提交前显示将替换的数量；全部是待选品时显示「仅未选家具」。提交只作用于选中的家具。
 - 合并候选的 `pnpm build`、`e2e:catalog-selection`、`e2e:catalog-floor-race`、`e2e:single-space`、`e2e:product-scheme`、`e2e:workflows`、`MOCK_API=1 e2e:smoke` 和差异检查通过。选品回归覆盖混合选择时的替换提示、提交目标及同组其他家具原选品保留。浏览器均使用模拟 API，未执行真实后端联调。
+
+## 2026-12-10 职员桌选品
+
+职员桌槽位通过 `search=职员桌` 查询可见的本地及公共商品，旧分类链接同样生效。选择实际商品规格时继续核验排版与尺寸。搜索范围、本机 8 款在售样本与回归结果见[商品关键词搜索](CAT-017-office-local-keyword-search.md)。

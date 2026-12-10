@@ -3,10 +3,12 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
+import com.rsdp.officeproduct.importer.service.CatalogKeyword;
 
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /** Interprets the main catalog's category paths, names and tags for a saved layout module. */
 public final class OfficeFurnitureRelevance {
@@ -18,8 +20,10 @@ public final class OfficeFurnitureRelevance {
 
     enum Type {
         TABLE(Family.TABLE, "桌类", "桌类", "桌台", "桌子", "小桌", "方桌", "圆桌", "table"),
-        OFFICE_DESK(Family.OFFICE_DESK, "办公桌", "办公桌", "职员桌", "职员台", "职员直线桌", "电脑桌", "写字桌", "书桌", "desk"),
-        WORKSTATION(Family.OFFICE_DESK, "工位", "屏风卡位", "屏风工作位", "屏风桌", "办公工位", "工作站", "卡位", "工位", "workstation"),
+        OFFICE_DESK(Family.OFFICE_DESK, "办公桌", Stream.concat(CatalogKeyword.STAFF_DESK_NAMES.stream(),
+            Stream.of("办公桌", "电脑桌", "写字桌", "书桌", "desk")).toArray(String[]::new)),
+        WORKSTATION(Family.OFFICE_DESK, "工位", Stream.concat(CatalogKeyword.WORKSTATION_NAMES.stream(),
+            Stream.of("工作站", "卡位", "工位", "workstation")).toArray(String[]::new)),
         EXECUTIVE_DESK(Family.OFFICE_DESK, "主管／高管桌", "大班台", "班台", "高管桌", "主管桌", "主管台", "主管直线桌", "高管直线桌", "经理桌", "老板桌", "executive desk"),
         COFFEE_TABLE(Family.LOW_TABLE, "茶几", "茶几", "咖啡几", "咖啡桌", "coffee table", "cocktail table"),
         SIDE_TABLE(Family.LOW_TABLE, "边几", "沙发边几", "沙发侧几", "边几", "角几", "侧几", "边桌", "圆几", "方几", "side table", "end table"),

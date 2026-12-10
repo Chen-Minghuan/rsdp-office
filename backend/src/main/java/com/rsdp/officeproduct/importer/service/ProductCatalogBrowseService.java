@@ -20,7 +20,6 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -103,7 +102,13 @@ public class ProductCatalogBrowseService {
         String keyword = search == null ? "" : search.strip();
         if (keyword.length() > 120) return List.of();
         String localCategory = category.startsWith(LOCAL_CATEGORY) ? category.substring(LOCAL_CATEGORY.length()) : "";
-        return local.suggestions(scope, keyword, localCategory, color, Math.min(Math.max(limit, 1), 20));
+        int count = Math.clamp(limit, 1, 20);
+        List<String> labels = local.suggestions(scope, keyword, localCategory, color, count);
+        // Keep Enter on the whole category unless the user explicitly chooses a particular product.
+        if (!labels.isEmpty() && CatalogKeyword.isStaffDeskQuery(keyword)) {
+            return Stream.concat(Stream.of(keyword), labels.stream()).distinct().limit(count).toList();
+        }
+        return labels;
     }
 
     public CatalogSmartSearchService.Search startSearch(String description, MultipartFile image, String scope) {
@@ -161,7 +166,7 @@ public class ProductCatalogBrowseService {
                                       String category, String color, ProductFilter filter) {
         try {
             var hidden = links.hiddenRspuIds();
-            if (!hidden.isEmpty() || filter != null || !category.isEmpty() || !color.isEmpty()) {
+            if (CatalogKeyword.isStaffDeskQuery(search) || !hidden.isEmpty() || filter != null || !category.isEmpty() || !color.isEmpty()) {
                 return filteredSharedWindow(start, size, localMatches, search, category, color, filter, null, "", hidden);
             }
 
@@ -200,13 +205,11 @@ public class ProductCatalogBrowseService {
         var eligible = filter == null ? all.stream() : snapshot.stream()
             .filter(row -> ProductFilterSupport.attributes(toSource(row)).matches(filter))
             .map(CatalogFilterProduct::summary);
-        String keyword = search.toLowerCase(Locale.ROOT);
         String sharedCategory = category.startsWith(SHARED_CATEGORY) ? category.substring(SHARED_CATEGORY.length()) : "";
         List<ProductListItemDto> matches = category.startsWith(LOCAL_CATEGORY) ? List.of() : eligible
             .filter(row -> sharedCategory.isEmpty() || sharedCategory.equals(categoryPath(row)))
             .filter(row -> color.isEmpty() || row.getColorPrimaryName() != null && color.equals(row.getColorPrimaryName().strip()))
-            .filter(row -> keyword.isEmpty() || Stream.of(row.getProductName(), row.getRspuCode(), row.getExternalCode(), row.getRspuId())
-                .anyMatch(value -> value != null && value.toLowerCase(Locale.ROOT).contains(keyword)))
+            .filter(CatalogKeyword.matches(search))
             .toList();
         if (!searchId.isEmpty()) matches = smartSearch.rank(user, searchId, matches);
         long end = Math.min(start + size, localMatches + matches.size());

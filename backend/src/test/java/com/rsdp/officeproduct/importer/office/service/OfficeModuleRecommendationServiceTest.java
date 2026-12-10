@@ -133,6 +133,22 @@ class OfficeModuleRecommendationServiceTest {
         verify(carts, times(1)).insert(any(OfficeCart.class));
     }
 
+    @Test void staffDeskNamesInBroadOfficeCategoryStillRequireAFittingVariant() {
+        var single = sku("OFFICE-LOCAL-SINGLE", "1200", "600");
+        var doubleDesk = sku("OFFICE-LOCAL-DOUBLE", "1200", "1200");
+        var chair = sku("OFFICE-LOCAL-CHAIR", "1200", "600");
+        single.setName("1.2米单人位员工台左");
+        doubleDesk.setName("1.2米双人位职员台");
+        chair.setName("职员椅");
+        for (var item : List.of(single, doubleDesk, chair)) {
+            item.setRspuId(item.getId() + "-MASTER");
+            item.setCategoryPath(List.of("OF"));
+        }
+        when(office.listOfficeProducts()).thenReturn(List.of(doubleDesk, chair, single));
+        assertEquals(List.of(single), service.recommend("P", request()).getCandidates().stream()
+            .map(candidate -> candidate.getProduct()).toList());
+    }
+
     @Test void ranksCoffeeTablesBeforeSimilarFurnitureAndTagsAndRejectsIncompatibleFurniture() {
         var module = (Map<String,Object>) canvas.getObjects().get(1);
         module.put("furnitureTemplateId", "UMOD-COFFEE");

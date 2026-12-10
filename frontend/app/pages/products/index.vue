@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { CatalogBrowseFacets, CatalogBrowseRow, CatalogFacets, CatalogProductFilters, ImportedProduct } from '~/types/imported-products'
-import type { CatalogSelectionSlot } from '~/utils/catalogSelection'
 import { matchCatalogCategoryOption } from '~/utils/catalogSelection'
 import { cloneProductFilters, countProductFilters, emptyProductFilters, FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
@@ -90,10 +89,12 @@ const {
   loadError: selectionLoadError,
   slots: selectionSlots,
   activeSlot: selectionActiveSlot,
+  targetIds: selectionTargetIds,
   category: selectionCategory,
+  search: selectionSearch,
   ensureCanvas: ensureSelectionCanvas,
   productLinkQuery,
-  setCategoryFilter,
+  setBrowseFilters,
   selectSlot: selectSelectionSlot,
   backToScheme,
 } = useCatalogSelection()
@@ -130,50 +131,27 @@ const categories = computed(() => [
   ...(catalogFacets.value?.sharedCategories ?? []).map(label => ({ value: 'shared:' + label, label })),
 ].sort((a, b) => a.label.localeCompare(b.label, 'zh-CN')))
 const colors = computed(() => [...(catalogFacets.value?.colors ?? [])].sort((a, b) => a.localeCompare(b, 'zh-CN')))
-function selectionCategoryOption(requested: string) {
-  return matchCatalogCategoryOption(requested, categories.value)
-}
+// 旧链接以 category=职员桌 表达家具用途，新链接直接带跨目录搜索词。
+const requestedCategory = computed(() => selectionCategory.value === '职员桌' ? '' : selectionCategory.value)
+const requestedKeyword = computed(() => selectionSearch.value || (selectionCategory.value === '职员桌' ? '职员桌' : ''))
+const requestedOption = computed(() => matchCatalogCategoryOption(requestedCategory.value, categories.value))
+const selectionCategoryFallback = computed(() => selectionActive.value && requestedCategory.value
+  && catalogFacets.value && !requestedOption.value ? selectionActiveSlot.value?.label || requestedCategory.value : '')
 
-const selectionCategoryFallback = ref('')
-function applySelectionFilters(requested = selectionCategory.value, fallbackLabel = requested) {
-  const option = requested ? selectionCategoryOption(requested) : null
-  category.value = option?.value || ''
-  search.value = ''
-  submittedSearch.value = ''
+// 分类字典可以晚于列表加载。重新解析分类时保留用户正在输入的关键词。
+watch([selectionActive, requestedOption], ([active, option], previous) => {
+  if (active || previous?.[0]) category.value = active ? option?.value || '' : ''
+}, { immediate: true })
+watch([selectionActive, requestedKeyword, () => selectionTargetIds.value.join(',')], ([active, keyword], previous) => {
+  if (!active && !previous?.[0]) return
+  search.value = active ? keyword : ''
+  submittedSearch.value = search.value
+  resetSuggestions()
   clearSmartSearch()
-  selectionCategoryFallback.value = requested && !option ? fallbackLabel : ''
-}
-
-const selectionSlotKey = computed(() => selectionActiveSlot.value?.key || '')
-let appliedSelectionSlot = ''
-watch([categories, selectionSlotKey, selectionActive], () => {
-  if (!selectionActive.value) {
-    appliedSelectionSlot = ''
-    selectionCategoryFallback.value = ''
-    return
-  }
-  // 分类以 URL 为准：从产品选型进入时 URL 已带槽位品类；用户清空后不再从槽位恢复。
-  if (!selectionSlotKey.value) {
-    if (appliedSelectionSlot) return
-    applySelectionFilters()
-    if (catalogFacets.value) appliedSelectionSlot = 'query'
-    return
-  }
-  if (appliedSelectionSlot === selectionSlotKey.value) return
-  applySelectionFilters()
-  if (catalogFacets.value) appliedSelectionSlot = selectionSlotKey.value
 }, { immediate: true })
 
-function syncCategoryFilter() {
-  if (!selectionActive.value) return
-  void setCategoryFilter(category.value)
-}
-
-/** 单击槽位立即切换筛选，同时把目标写回 URL 供详情页继续选品。 */
-function handleSelectionSlot(slot: CatalogSelectionSlot) {
-  appliedSelectionSlot = slot.key
-  applySelectionFilters(slot.category || '', slot.label)
-  void selectSelectionSlot(slot)
+function syncBrowseFilters() {
+  if (selectionActive.value) void setBrowseFilters(category.value, submittedSearch.value)
 }
 
 const filtersApplied = computed(() => !!(submittedSearch.value || category.value || color.value || smartSearch.value) || countProductFilters(appliedFilters.value) > 0)
@@ -222,6 +200,7 @@ function submitKeyword() {
   const value = search.value.trim()
   const refresh = submittedSearch.value === value && currentPage.value === 1
   submittedSearch.value = value
+  syncBrowseFilters()
   currentPage.value = 1
   pageInput.value = 1
   if (refresh) {
@@ -551,7 +530,7 @@ function resetFilters() {
   category.value = ''
   color.value = ''
   pendingFilters = emptyProductFilters()
-  syncCategoryFilter()
+  syncBrowseFilters()
   if (!queryChanged) void changeFilters(emptyProductFilters())
 }
 
@@ -788,7 +767,7 @@ onMounted(loadCatalogContext)
           </div>
           <label class="grid min-w-0 gap-1 text-xs font-medium text-neutral-700">
             产品分类
-            <select v-model="category" aria-label="筛选产品分类" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" @change="syncCategoryFilter" :disabled="!statsAvailable || !catalogTotal">
+            <select v-model="category" aria-label="筛选产品分类" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" @change="syncBrowseFilters" :disabled="!statsAvailable || !catalogTotal">
               <option value="">全部分类</option>
               <option v-for="value in categories" :key="value.value" :value="value.value">{{ value.label }}</option>
             </select>
@@ -952,7 +931,7 @@ onMounted(loadCatalogContext)
   <OfficeCanvasCatalogSelectionTray v-if="selectionActive" mode="catalog" class="sticky bottom-0 z-30 mt-auto"
     :slots="selectionSlots" :active-key="selectionActiveSlot?.key || null"
     :loading="!selectionReady && !selectionLoadError" :error="selectionLoadError"
-    @select="handleSelectionSlot" @action="backToScheme" />
+    @select="selectSelectionSlot" @action="backToScheme" />
   </div>
 </template>
 

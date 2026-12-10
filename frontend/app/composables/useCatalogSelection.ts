@@ -74,7 +74,7 @@ export function useCatalogSelection() {
   }
 
   function selectSlot(slot: CatalogSelectionSlot) {
-    return router.replace({ path: route.path, query: { ...route.query, ...slotQuery(slot) } })
+    return router.replace({ path: route.path, query: { ...route.query, category: undefined, search: undefined, ...slotQuery(slot) } })
   }
 
   function productLinkQuery(targetIdsOverride?: string[]) {
@@ -86,15 +86,17 @@ export function useCatalogSelection() {
     }
     if (floorId.value) query.floorId = floorId.value
     if (category.value) query.category = category.value
-    else if (search.value) query.search = search.value
+    if (search.value) query.search = search.value
     return query
   }
 
-  /** 分类筛选以 URL 为准；清空时移除参数，避免详情页返回后恢复旧分类。 */
-  function setCategoryFilter(value: string) {
+  /** 详情返回时恢复已提交的关键词和分类。 */
+  function setBrowseFilters(value: string, keyword: string) {
     const query = { ...route.query }
     if (value) query.category = value
     else delete query.category
+    if (keyword) query.search = keyword
+    else delete query.search
     return router.replace({ path: route.path, query })
   }
 
@@ -116,7 +118,7 @@ export function useCatalogSelection() {
     ensureCanvas,
     selectSlot,
     productLinkQuery,
-    setCategoryFilter,
+    setBrowseFilters,
     backToScheme,
   }
 }

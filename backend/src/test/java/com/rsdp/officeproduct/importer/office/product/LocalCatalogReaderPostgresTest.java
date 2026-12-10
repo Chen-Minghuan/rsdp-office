@@ -15,6 +15,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -93,6 +94,27 @@ class LocalCatalogReaderPostgresTest {
             """, Long.class));
         assertExpressionIndexes();
         assertEquals(1, reader.browseRows("WS-A", "保留", "", "", 0, 10).size());
+    }
+
+    @Test
+    void findsStaffDeskAliasesUnderBroadOfficeCategoryWithoutStaffChairs() {
+        String updated = "2026-01-01T10:00:00+08:00";
+        product("P1", "WS-A", "职员桌", "OF", "01", "D01", updated);
+        product("P2", "WS-A", "1.2米单人位职员台左", "OF", "02", "D02", updated);
+        product("P3", "WS-A", "职员椅", "OF", "03", "C03", updated);
+        product("P4", "WS-A", "1.2米双人位职员台", "OF", "04", "D04", updated);
+        product("P5", "WS-A", "岩石沙发", "OF", "05", "S05", updated);
+        product("P6", "WS-B", "员工桌", "OF", "06", "D06", updated);
+        product("P7", "WS-A", "员工台", "OF", "07", "D07", updated);
+        jdbc.update("update office_product set shelf_status='off' where product_id='P7'");
+        variant("WS-A", "P2", "V2", "白色", true);
+
+        assertEquals(3, reader.browseCounts("WS-A", "职员桌", "", "").matching());
+        assertEquals(List.of("P1"), ids(reader.browseRows("WS-A", "职员桌", "", "", 0, 1)));
+        assertEquals(Set.of("P2", "P4"), Set.copyOf(ids(reader.browseRows("WS-A", "职员桌", "", "", 1, 5))));
+        assertEquals(List.of("P2"), ids(reader.browseRows("WS-A", "职员直线桌", "OF", "白色", 0, 5)));
+        assertEquals(List.of("P2"), ids(reader.rows("WS-A", "员工桌", "OF", "白色", 0, 5)));
+        assertEquals(List.of("1.2米单人位职员台左"), reader.suggestions("WS-A", "员工桌", "OF", "白色", 8));
     }
 
     @Test

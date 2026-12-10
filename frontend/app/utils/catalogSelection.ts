@@ -161,7 +161,8 @@ export function catalogSelectionQuery(slot: CatalogSelectionSlot, options: Catal
     targetIds: (options.targetIds?.length ? options.targetIds : slotDefaultTargetIds(slot)).join(','),
   }
   if (options.floorId) query.floorId = options.floorId
-  if (slot.category) query.category = slot.category
+  if (slot.category === '职员桌') query.search = slot.category
+  else if (slot.category) query.category = slot.category
   return query
 }
 
