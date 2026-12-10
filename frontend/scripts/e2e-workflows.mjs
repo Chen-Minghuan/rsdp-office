@@ -290,6 +290,9 @@ await context.route('**/api/v1/**', async route => {
       await new Promise(resolve => setTimeout(resolve, 350))
     }
     const labels = includeLocalFixture ? [localProduct.name, localProduct.factoryModel, localProduct.factoryCode] : []
+    if (url.searchParams.get('includeShared') === 'true' && catalogEnabled) {
+      labels.push(...products.filter(product => product.status === 'active').map(product => product.productName))
+    }
     return respond(labels.filter(label => !search || label.toLowerCase().includes(search)).slice(0, limit))
   }
   if (url.pathname === '/api/v1/products/browse' && request.method() === 'GET') {
@@ -755,11 +758,17 @@ try {
   await sharedCard.waitFor()
   assert.equal(await productCards().count(), 20)
   const catalogSearch = page.getByLabel('搜索商品名称或编码')
+  await catalogSearch.fill('人体工学椅')
+  await page.getByRole('listbox').getByRole('button', { name: '人体工学椅 1', exact: true }).waitFor()
+  await catalogSearch.press('ArrowDown')
+  await catalogSearch.press('Enter')
+  await sharedCard.waitFor()
+  assert.equal(await catalogSearch.inputValue(), '人体工学椅 1')
   await catalogSearch.fill('本地样品')
   await page.getByRole('listbox').waitFor()
   const enterRequest = page.waitForResponse(response => {
     const url = new URL(response.url())
-    return url.pathname === '/api/v1/products/browse' && url.searchParams.get('search') === localProduct.name
+    return url.pathname === '/api/v1/products/browse' && url.searchParams.get('search') === '本地样品'
   })
   await catalogSearch.press('Enter')
   await enterRequest
