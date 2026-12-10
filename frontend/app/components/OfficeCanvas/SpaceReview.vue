@@ -142,8 +142,29 @@ function onTemplateWorkbench() {
   if (templateBlocker.value) { notify(templateBlocker.value); return }
   showTemplate.value = true
 }
-function onAdvanceLayout() {
-  if (advanceBlocker.value) { notify(advanceBlocker.value); return }
+const advancingLayout = ref(false)
+async function onAdvanceLayout() {
+  if (advancingLayout.value || confirmingAll.value) return
+  if (advanceGeometryBlocker.value) { notify(advanceGeometryBlocker.value); return }
+  if (store.pendingReviewZones.length > 0) {
+    advancingLayout.value = true
+    try {
+      const result = await store.confirmAllSpaceReviews()
+      const localProblems = zones.value.flatMap(zone => {
+        const reason = zoneLayoutProblem(zone, zones.value)
+        return reason ? [{ spaceId: zone.id, spaceName: zone.name, reason }] : []
+      })
+      if (!result || result.failed.length > 0 || store.layoutEntryBlocker) {
+        notify(result ? formatConfirmAllReviewMessage(result, localProblems) : (store.layoutEntryBlocker || '部分空间未通过复核，请修正后重试'))
+        return
+      }
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : '自动复核失败，请稍后重试')
+      return
+    } finally {
+      advancingLayout.value = false
+    }
+  }
   advance()
 }
 /** 页脚按钮的交互阻塞（校准/描边中）。 */
@@ -158,7 +179,7 @@ function withCalibrationHint(blocker: string | null) {
 }
 /** 模板可以保留待修正的空间重叠；排版仍须通过复核门禁。 */
 const templateBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.templateGeometryBlocker))
-const advanceBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.layoutEntryBlocker))
+const advanceGeometryBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.layoutBlocker))
 const displayedZones = computed(() => showAllSpaces.value ? zones.value : zones.value.slice(0, 6))
 /**
  * 统一复核状态：单空间几何/障碍/跨空间边界重叠为「需修正」（标红）；
@@ -911,7 +932,7 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
           </div>
           <div v-if="message" class="review-toast" role="status">{{ message }}</div>
         </div>
-        <footer class="review-canvas-footer"><div><span><b>{{ zones.length }}</b> 个空间</span><span class="pending-total"><b>{{ pendingCount }}</b> 待复核</span></div><button :aria-disabled="!!advanceBlocker" :title="advanceBlocker || undefined" data-testid="advance-layout" @click="onAdvanceLayout">进入家具排版 →</button></footer>
+        <footer class="review-canvas-footer"><div><span><b>{{ zones.length }}</b> 个空间</span><span class="pending-total"><b>{{ pendingCount }}</b> 待复核</span></div><button :aria-disabled="!!advanceGeometryBlocker || confirmingAll || advancingLayout" :title="advanceGeometryBlocker || (pendingCount ? '点击将自动复核全部空间并进入家具排版' : undefined)" data-testid="advance-layout" @click="onAdvanceLayout">{{ advancingLayout ? '复核并进入中…' : '进入家具排版 →' }}</button></footer>
       </section>
       <aside class="review-rooms review-panel">
         <div class="review-requirements"><CustomerRequirementsBlock /></div>

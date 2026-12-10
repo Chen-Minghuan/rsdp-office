@@ -189,6 +189,9 @@ interface OfficeState {
   lastManualFurnitureEdit: { zoneId: string; at: number } | null
   /** Session-only：排版面板「返回空间核对标注」携带的待聚焦空间（GEOM-013），SpaceReview 消费后清空，不持久化。 */
   reviewFocusZoneId: string | null
+  /** Session-only：方案 C 自动复核标记（两点校准后全量 / 手动调整空间后局部），不持久化。 */
+  pendingAutoConfirmAll: boolean
+  pendingAutoConfirmZoneIds: string[]
   syncState: 'idle' | 'saving' | 'saved' | 'error'
   syncError: string | null
 }
@@ -235,6 +238,8 @@ function defaultState(): OfficeState {
     channelPlacement: null,
     lastManualFurnitureEdit: null,
     reviewFocusZoneId: null,
+    pendingAutoConfirmAll: false,
+    pendingAutoConfirmZoneIds: [],
     syncState: 'idle',
     syncError: null,
   }
@@ -482,7 +487,7 @@ export const useOfficeStore = defineStore('office', {
 
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
-      const { furniturePlacement, channelClipboard, channelPlacement, syncState, syncError, lastManualFurnitureEdit, reviewFocusZoneId, redoStack, products, catalogStatus, ...persisted } = this.$state
+      const { furniturePlacement, channelClipboard, channelPlacement, syncState, syncError, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
       const payload = { ...persisted, undoStack: [] }
       localStorage.setItem(storageKey(this.workspaceId), JSON.stringify(payload))
     },
@@ -548,7 +553,10 @@ export const useOfficeStore = defineStore('office', {
           blank: this.blank,
         }, workspaceId)
         if (this.workspaceId !== workspaceId || this.schemeToken !== schemeToken || storageScope !== useAuth().storageScope.value) return
-        if (saved?.objects && this.canvasRevision === revision) this.mergeServerReviewConfirmations(saved.objects)
+        if (this.canvasRevision === revision) {
+          if (saved?.objects) this.mergeServerReviewConfirmations(saved.objects)
+          void this.autoConfirmReviewedSpaces(workspaceId, schemeToken, storageScope, revision)
+        }
         this.syncState = 'saved'
         this.syncError = null
       } catch (e) {
@@ -677,12 +685,33 @@ export const useOfficeStore = defineStore('office', {
         sourceYAxis: 'down', confirmed: false,
       }
       this.addObject(zone)
+      if (asMm) this.queueAutoConfirmZones([zone.id])
       return zone
+    },
+
+    overlappingZoneIdsFor(zone: ZoneObject): string[] {
+      const ring = zoneRing(zone)
+      if (!ring.length) return []
+      return this.zones.filter(other => other.id !== zone.id && ringsOverlap(ring, zoneRing(other))).map(other => other.id)
+    },
+
+    queueAutoConfirmZones(zoneIds: string[]) {
+      if (this.canvasMode !== 'overview') return
+      const next = new Set(this.pendingAutoConfirmZoneIds)
+      for (const id of zoneIds) {
+        if (id) next.add(id)
+      }
+      this.pendingAutoConfirmZoneIds = [...next]
     },
 
     updateObject(id: string, patch: Partial<OfficeObject>) {
       const idx = this.objects.findIndex((o) => o.id === id)
       if (idx === -1) return
+      const target = this.objects[idx]
+      const patchKeys = Object.keys(patch)
+      const isPureUnconfirm = patchKeys.length > 0 && patchKeys.every(k => k === 'confirmed' || k === 'confirmedAt') && (patch as Partial<ZoneObject>).confirmed === false
+      const shouldQueueAutoConfirm = this.canvasMode === 'overview' && target.kind === 'zone' && !isPureUnconfirm
+      const queuedIds = shouldQueueAutoConfirm ? [id, ...this.overlappingZoneIdsFor(target as ZoneObject)] : []
       this.objectUpdate(() => {
         Object.assign(this.objects[idx], patch)
         if (this.objects[idx].kind === 'zone' && zonePatchHits(patch, ZONE_TEMPLATE_KEYS)) {
@@ -701,6 +730,7 @@ export const useOfficeStore = defineStore('office', {
           })
         }
       })
+      if (queuedIds.length) this.queueAutoConfirmZones(queuedIds)
     },
 
     deleteObject(id: string) {
@@ -716,6 +746,7 @@ export const useOfficeStore = defineStore('office', {
     deleteZone(id: string) {
       const target = this.zones.find(zone => zone.id === id)
       if (!target) return false
+      const overlapIds = this.overlappingZoneIdsFor(target)
       this.objectUpdate(() => {
         const remaining = this.objects.filter(object => object.kind === 'zone' ? object.id !== id : object.zoneId !== id)
         this.objects = remaining
@@ -731,6 +762,7 @@ export const useOfficeStore = defineStore('office', {
           this.designZoneId = null
         }
       })
+      if (overlapIds.length) this.queueAutoConfirmZones(overlapIds)
       return true
     },
 
@@ -746,6 +778,7 @@ export const useOfficeStore = defineStore('office', {
       const ring = result.ring
       const bounds = polygonBoundsMm(ring)
       if (!bounds) return '合并结果无效'
+      const overlapIds = [...this.overlappingZoneIdsFor(keep), ...this.overlappingZoneIdsFor(drop)]
       this.objectUpdate(() => {
         keep.polygon = ring
         keep.x = bounds.minX
@@ -780,6 +813,7 @@ export const useOfficeStore = defineStore('office', {
           this.invalidateZoneLayout(other.id)
         })
       })
+      this.queueAutoConfirmZones([keepId, ...overlapIds])
       return null
     },
 
@@ -796,6 +830,7 @@ export const useOfficeStore = defineStore('office', {
       const ring = result.ring
       const bounds = polygonBoundsMm(ring)
       if (!bounds) return '剔除结果无效'
+      const overlapIds = this.overlappingZoneIdsFor(target)
       this.objectUpdate(() => {
         target.polygon = ring
         target.x = bounds.minX
@@ -811,6 +846,7 @@ export const useOfficeStore = defineStore('office', {
         this.spaceTemplateDirty = true
         this.invalidateZoneLayout(targetId)
       })
+      this.queueAutoConfirmZones([targetId, cutterId, ...overlapIds])
       return null
     },
 
@@ -1275,6 +1311,78 @@ export const useOfficeStore = defineStore('office', {
       })
     },
 
+    /**
+     * 策略 1 自动复核：
+     * 1) 完成两点校准后，对全层无轮廓/重叠阻断的空间批量自动签发 CONFIRMED；
+     * 2) 总览模式下手动编辑空间（含消除重叠）或原本为 STALE 的空间保存后，自动为合法空间签发/重签 CONFIRMED。
+     */
+    async autoConfirmReviewedSpaces(workspaceId: string, schemeToken: string, storageScope: string, revision: number) {
+      if (!this.apiReady || !canEditFloor(workspaceId) || this.canvasMode !== 'overview') return
+      if (this.workspaceId !== workspaceId || this.schemeToken !== schemeToken || storageScope !== useAuth().storageScope.value || this.canvasRevision !== revision) return
+      const confirmAll = this.pendingAutoConfirmAll
+      const queuedIds = new Set(this.pendingAutoConfirmZoneIds)
+      this.pendingAutoConfirmAll = false
+      this.pendingAutoConfirmZoneIds = []
+      const api = useOfficeApi()
+      let currentRevision = revision
+      try {
+        if (confirmAll) {
+          const hasEligible = this.zones.some(zone => zone.reviewUnit === 'mm' && !zoneLayoutProblem(zone, this.zones) && zone.reviewConfirmation?.status !== 'CONFIRMED')
+          if (!hasEligible) return
+          const result = await api.confirmAllSpaceReviews(currentRevision, workspaceId)
+          if (this.workspaceId !== workspaceId || this.schemeToken !== schemeToken || storageScope !== useAuth().storageScope.value) return
+          if (this.canvasMode !== 'overview' || this.canvasRevision !== currentRevision) return
+          for (const item of [...result.confirmed, ...result.alreadyConfirmed]) {
+            const zone = this.zones.find(entry => entry.id === item.spaceId)
+            if (zone) {
+              zone.reviewConfirmation = {
+                status: item.status,
+                confirmedCanvasRevision: item.confirmedCanvasRevision,
+                confirmedByUserId: item.confirmedByUserId,
+                confirmedAt: item.confirmedAt,
+              }
+            }
+          }
+          for (const item of result.failed) {
+            const zone = this.zones.find(entry => entry.id === item.spaceId)
+            if (zone?.reviewConfirmation?.status === 'CONFIRMED') zone.reviewConfirmation.status = 'STALE'
+          }
+          if (result.canvasRevision > this.canvasRevision) {
+            this.canvasRevision = result.canvasRevision
+          }
+          this.saveLocal()
+          return
+        }
+        const candidateIds = this.zones
+          .filter(zone => zone.reviewUnit === 'mm' && !zoneLayoutProblem(zone, this.zones) && zone.reviewConfirmation?.status !== 'CONFIRMED' && (zone.reviewConfirmation?.status === 'STALE' || queuedIds.has(zone.id)))
+          .map(zone => zone.id)
+        if (!candidateIds.length) return
+        for (const zoneId of candidateIds) {
+          if (this.workspaceId !== workspaceId || this.schemeToken !== schemeToken || storageScope !== useAuth().storageScope.value) return
+          if (this.canvasMode !== 'overview' || this.canvasRevision !== currentRevision) return
+          const target = this.zones.find(zone => zone.id === zoneId)
+          if (!target || target.reviewConfirmation?.status === 'CONFIRMED' || target.reviewUnit !== 'mm' || zoneLayoutProblem(target, this.zones)) continue
+          const result = await api.confirmSpaceReview(zoneId, currentRevision, workspaceId)
+          if (this.workspaceId !== workspaceId || this.schemeToken !== schemeToken || storageScope !== useAuth().storageScope.value) return
+          if (this.canvasMode !== 'overview' || this.canvasRevision !== currentRevision) return
+          const latestTarget = this.zones.find(zone => zone.id === zoneId)
+          if (latestTarget) {
+            latestTarget.reviewConfirmation = {
+              status: result.status,
+              confirmedCanvasRevision: result.confirmedCanvasRevision,
+              confirmedByUserId: result.confirmedByUserId,
+              confirmedAt: result.confirmedAt,
+            }
+          }
+          currentRevision = Math.max(currentRevision, result.canvasRevision)
+          this.canvasRevision = currentRevision
+          this.saveLocal()
+        }
+      } catch (e) {
+        console.warn('自动复核空间失败，保留待确认状态', e)
+      }
+    },
+
     unconfirmZone(id: string) {
       this.updateObject(id, { confirmed: false, confirmedAt: undefined } as Partial<OfficeObject>)
       this.invalidateZoneLayout(id)
@@ -1481,6 +1589,7 @@ export const useOfficeStore = defineStore('office', {
           this.invalidateZoneLayout(zone.id)
         })
       })
+      this.pendingAutoConfirmAll = true
       return true
     },
 
