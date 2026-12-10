@@ -1,8 +1,10 @@
+2026-12-11 [UI-001](tasks/UI-001-nearby-notifications.md) 按实测截图完成四项调整：仅单个/批量复核失败移到画布中央，其他操作结果仍留顶部；两点校准的描点提示、实际长度输入和退出 × 全部复用顶部操作条，不再悬浮遮挡画布；合并/剔除退出说明改为具体工具名；操作条红色 × 移至中间偏右（实测中心约 75.9%），窄屏保持可达。前端构建、空间核对专项、复核居中/关闭同行、普通失败 10 秒、复核失败 12 秒与悬停专项均通过，截图已目检。模拟 API，未提交、未部署。
+
 2026-12-10 [FIX-002](tasks/FIX-002-nuxt-dev-server-base-url-cache.md) 修复 Nuxt 启动横幅出现 `http://localhost:3000D:/git/gitlujing/Git/office/` 并报 `Invalid URL`：CLI 提前监听时复用了 `node_modules/.cache/nuxt/dev-server.json` 中的脏 `baseURL`。仅修正该可再生缓存为 `/`，独立 3099 启动验证横幅正常，无源码改动；临时探针已删除，待用户重启 3000 前端确认。未提交。
 
 2026-12-10 [FIX-001](tasks/FIX-001-floor-plan-analysis-missing-columns.md) 修复老库启动后端报 `column "confirmed_rooms" does not exist`：schema.sql 的 `create table if not exists` 不会为已有表补列，老库 `floor_plan_analysis` 缺 `confirmed_rooms`/`layout_json`/`layout_revision` 三列（全库只读比对确认仅此三列）。新增幂等增量迁移并登记 `SchemaInitializer`，重启后端自动生效；迁移 SQL 已在事务内 dry-run 验证后回滚，`mvn compile` 通过。未对数据库做任何手动写入，待用户重启后端确认。未提交。
 
-2026-12-10 [UI-001](tasks/UI-001-nearby-notifications.md) 空间设计操作提示就近锚定：新增全局 useNotify + NotifyHost，SpaceReview/CanvasBoard/DesignLayoutSidebar/MixedAutoLayoutPanel 的操作结果改为按钮旁或画布点击处的分级 toast；新版 canvas.vue 顶部工具引导保留并加红色 × 永久关闭。分支已按用户流程纠正为从 dev/hxy 切出并跟踪，dev/hxy 同步 upstream/main `20d42212`；合并保留新版结构与复核汇总文案。最新基线上的前端构建、后端编译、MOCK 冒烟、工作流及就近提示/引导持久化专项 Edge 验证通过。未提交、未部署。
+2026-12-10 [UI-001](tasks/UI-001-nearby-notifications.md) 空间设计取消墨绿色浮动 Toast，改为工具栏下方“持续步骤/操作区 + 自动消失结果区”。合并/剔除明确两步、保留/删除对象和退出方式；再点当前工具或 Esc 退出，关闭结果不退出模式。普通失败 10 秒、复核失败 12 秒，错误顶部浅红、15px/600；真实未保存操作统一红色 ×。前端构建、空间布尔 10 项、MOCK 冒烟、工作流、空间核对专项及通知计时/悬停 Edge 检查通过，均使用模拟 API。未提交、未部署，待用户实测；Obsidian MCP 连接失败，知识库未同步。
 
 2026-12-10 [CAT-013 本地 main 合并选品与搜索](tasks/CAT-013-catalog-selection-tray.md#本地-main-同步两库搜索与规格推荐) 四种办公桌进入商品库时带入桌型关键词，可切换至尺寸推荐；其他家具位置沿用规格推荐。
 
