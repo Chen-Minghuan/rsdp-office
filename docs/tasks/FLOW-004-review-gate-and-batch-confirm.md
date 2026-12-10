@@ -54,3 +54,11 @@ e2e 模拟复核确认使用共享助手 `frontend/scripts/helpers/review-confir
 - 重叠空间仍可生成、查看及保存模板草稿。模板展示重叠原因并禁用排版入口。项目清单的待复核列表也显示重叠原因，支持定位对应空间。
 - 保留复核状态、旧凭据及两处空间属性编辑的现有回归覆盖；补测大坐标面积与重叠模板。
 - 隔离合并候选通过前端构建、空间核对、空间模板、选品、模块推荐、家具多选、楼层切换与模拟冒烟。几何单测 `test:layout-planning`、`test:space-boolean`、`test:obstacle-window` 通过。Java 全量报告 698 项，0 失败，56 跳过。真实数据库、识别图纸及业务联调未执行。
+
+## 2026-12-10 区分系统自动核验与人工确认（`confirmSource`）及串行同步队列
+
+- **复核来源区分**：`SpaceReviewConfirmRequest` / `SpaceReviewConfirmResult` 及 `reviewConfirmation` 凭据新增 `confirmSource`（`MANUAL` | `SYSTEM_AUTO`，缺省或历史凭据兼容视作 `MANUAL`）。
+  - `SYSTEM_AUTO` 仅由两点校准后全层批量校验或总览模式下几何字段调整/消除重叠后的自动核验发起，服务端签发 `CONFIRMED` 时**不记录 `confirmedByUserId`**，且不会覆盖或降级既有 `MANUAL` 凭据；
+  - 仅修改房间名称等非几何字段不触发系统自动复核；
+  - 用户显式点击单空间确认、一键复核或「进入家具排版 →」时发送 `MANUAL`，可将既有 `SYSTEM_AUTO` 凭据升级为记录操作人 ID 的人工确认凭据。
+- **同楼层串行同步队列**：前端画布防抖保存（含在途系统自动复核）与手动单签/一键复核共用按 `floorId` 隔离的串行队列 `floorSyncQueues`。发起人工复核或点击「进入家具排版 →」前取消未触发的防抖定时器并等待在途队列完成，确保读取并提交最新 `canvasRevision`，避免与后台自动复核抢版本。
