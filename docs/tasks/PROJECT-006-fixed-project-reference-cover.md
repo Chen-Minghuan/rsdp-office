@@ -36,7 +36,7 @@
 2026-12-10 在本机完成以下验证：
 
 - `pnpm --dir frontend build` 通过，耗时 26.3 秒；固定资源成功进入构建产物。既有重复导入、大 chunk 和依赖警告仍存在。
-- `pnpm --dir frontend e2e:workflows` 最终版本通过：固定图片可解码，固有尺寸为 865 × 481，构建后的 PNG 地址正确；两个项目使用相同图片地址，旧空状态消失；完整主工作流通过。测试过程中移除了两处当前页面已不存在的独立“项目工作台”标题等待，并为一处导航补充可见性等待。
+- `pnpm --dir frontend e2e:workflows` 最终版本通过：固定图片可解码，固有尺寸为 865 × 481，构建后的 PNG 地址正确；两个项目使用相同图片地址，旧空状态消失；完整主工作流通过。测试过程中移除了两处当前页面已不存在的独立“项目工作台”标题等待，并为一处导航补充可见性等待。复验时补充历史项目仍返回 `referenceImages` 的夹具，断言旧图片 URL 的请求数为 0。
 - `pnpm --dir frontend e2e:project-floors` 通过：创建/设置弹窗无项目图片编辑器，创建 POST 不含 `referenceImages`，设置保存不调用旧项目 PATCH；项目名、成员和楼层场景保持通过。
 - `pnpm --dir frontend e2e:floor-references`、`e2e:project-permissions`、`e2e:module-recommendations` 均通过，覆盖楼层图片上传/保存/权限/展示及推荐消费。
 - `MOCK_API=1 pnpm --dir frontend e2e:smoke` 通过。
@@ -45,8 +45,11 @@
 - `mvn -f backend/pom.xml test` 全量通过：722 项，0 失败、0 错误、75 跳过；结果为 `BUILD SUCCESS`。75 项为 PostgreSQL 环境门控跳过，不计真实数据库验收。
 - 全部 `frontend/scripts/e2e-*.mjs` 经 `node --check` 通过；相关文档相对链接和 `git diff --check` 通过。
 
-以上浏览器套件均拦截 API，属于模拟 UI 验证，不是真实后端联调。未执行真实后端/PostgreSQL 集成、人工业务流程验收、独立 lint/typecheck 或统一 CI；本次不涉及 CAD，未运行 CAD 测试。未提交、推送或部署。
+以上浏览器套件均拦截 API，属于模拟 UI 验证，不是真实后端联调。未执行真实后端/PostgreSQL 集成、人工业务流程验收、独立 lint/typecheck 或统一 CI；本次不涉及 CAD，未运行 CAD 测试。本次复验新增的测试与文档调整尚未提交，未推送或部署。
 
-### 额外失败项
+### 复验与过期测试修正
 
-额外执行的 `pnpm --dir frontend e2e:workspace-isolation` 未通过：匿名访问 `/` 时，本次未改动的登录重定向断言期望 `redirect=/workspace/project-bench?view=drawing`，实际 `redirect` 为 `null`（`frontend/scripts/e2e-workspace-isolation.mjs:68`）。该失败不在固定参考图链路，本次未扩大范围修改登录路由或此断言，因此不将该脚本记为通过。
+- 当前工作区再次执行 `pnpm --dir frontend build`、`e2e:workflows`、`e2e:project-floors`、`e2e:floor-references`、`e2e:project-permissions`、`e2e:module-recommendations` 和 `MOCK_API=1 pnpm --dir frontend e2e:smoke`，均通过；另补 `e2e:project-refresh`、`e2e:project-status`，均通过。
+- 当前 `mvn -f backend/pom.xml test` 复跑为 730 项，0 失败、0 错误、77 跳过，`BUILD SUCCESS`；跳过项仍属 PostgreSQL 环境门控，不计真实数据库验收。
+- `e2e:workspace-isolation` 初跑仍停在匿名 `/` 的旧回跳断言。HOME-001 已规定无显式回跳时登录默认进入 `/home`，因此将根路径期望修正为无 `redirect`，保留 `/canvas`、`/products` 的显式回跳断言；同时补齐首页空快照 mock，重新登录后先断言 `/home`，再点击“项目工作台”继续原隔离场景。完整脚本复跑通过，未修改生产登录代码。
+- 固定 PNG 实测为 865 × 481、498706 字节，SHA256 与上文一致；构建产物包含 `_nuxt/project-reference-cover.WcnV_jDL.png`。全部 E2E 脚本 `node --check`、相关文档相对文件链接及差异格式检查通过。

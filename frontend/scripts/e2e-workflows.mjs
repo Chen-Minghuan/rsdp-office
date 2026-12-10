@@ -9,6 +9,10 @@ const context = await browser.newContext({ viewport: { width: 1440, height: 960 
 const page = await context.newPage()
 const pageErrors = []
 page.on('pageerror', error => pageErrors.push(error.message))
+let retiredProjectImageRequests = 0
+page.on('request', request => {
+  if (new URL(request.url()).pathname === '/uploads/images/retired-project-reference.png') retiredProjectImageRequests++
+})
 let listMode = 'success'
 let catalogEnabled = true
 let catalogDealer = true
@@ -112,6 +116,7 @@ const defaultProject = {
   projectId: 'OFFICE-PROJECT-001', name: '默认办公项目', customerRequirements: '', requirementsRevision: 1,
   budgetTotal: 124331.15, budgetStatus: 'PENDING_PRICING',
   leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT', 'EXPORT_PROJECT'] }, collaborators: [],
+  referenceImages: [{ url: '/uploads/images/retired-project-reference.png', name: '历史项目图片' }],
   floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
 }
 const secondProject = {
@@ -1065,6 +1070,7 @@ try {
   assert.equal(await fixedCover.evaluate(image => image.naturalHeight), 481)
   const fixedCoverSrc = await fixedCover.getAttribute('src')
   assert.match(fixedCoverSrc, /project-reference-cover.*\.png/)
+  assert.equal(retiredProjectImageRequests, 0, '历史项目图片字段不得再触发图片读取')
   assert.equal(await workbench.getByText('暂无项目参考图', { exact: true }).count(), 0)
   await workbench.getByRole('button', { name: '项目需求录入与更新', exact: true }).click()
   await heading('客户需求备注')
