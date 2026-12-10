@@ -93,7 +93,7 @@ try {
   await replace()
   const firstUploadId = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).files[0].drawingId, draftKey)
   assert.ok(firstUploadId)
-  assert.ok(await page.getByRole('button', { name: '进入空间总览', exact: true }).isDisabled())
+  assert.ok(await page.getByRole('button', { name: '进入空间设计', exact: true }).isDisabled())
   // 顶部步骤/侧栏或直接地址不能绕过当前图纸的绑定，旧数据仍保留但不能冒充新图。
   await page.goto(baseUrl + '/canvas?analysisId=DRAWING-5&mode=design&zoneId=ROOM-5', { waitUntil: 'networkidle' })
   await page.getByTestId('drawing-entry').waitFor()
@@ -104,7 +104,7 @@ try {
   await page.getByRole('link', { name: '返回图纸识别', exact: true }).click()
   await page.getByRole('button', { name: '识别图纸', exact: true }).click()
   await page.getByText('正在识别空间', { exact: true }).waitFor()
-  await page.getByRole('button', { name: '进入空间总览', exact: true }).click()
+  await page.getByRole('button', { name: '进入空间设计', exact: true }).click()
   await page.getByTestId('drawing-entry').waitFor()
   await page.getByAltText('当前图纸预览').waitFor()
   assert.equal(await page.locator('.space-review [data-review-space-id]').count(), 0)
@@ -153,7 +153,7 @@ try {
   fail = true
   await page.getByRole('button', { name: '识别图纸', exact: true }).click()
   await page.getByRole('alert').filter({ hasText: '当前7.png识别失败' }).waitFor()
-  await page.getByRole('button', { name: '进入空间总览', exact: true }).click()
+  await page.getByRole('button', { name: '进入空间设计', exact: true }).click()
   await page.getByTestId('drawing-entry').waitFor()
   await page.getByRole('alert').filter({ hasText: '当前7.png识别失败' }).waitFor()
   assert.ok(await page.getByAltText('当前图纸预览').isVisible())
@@ -181,7 +181,7 @@ try {
   await page.getByText('新图7办公区', { exact: true }).waitFor()
   blockNext = true
   releaseQuery = undefined
-  await page.getByRole('button', { name: '进入空间总览', exact: true }).click()
+  await page.getByRole('button', { name: '进入空间设计', exact: true }).click()
   const applyDeadline = Date.now() + 5000
   while (!releaseQuery && Date.now() < applyDeadline) await page.waitForTimeout(50)
   assert.ok(releaseQuery)
@@ -196,15 +196,16 @@ try {
   await page.goto(baseUrl, { waitUntil: 'networkidle' })
   await replace()
   await page.getByRole('button', { name: '识别图纸', exact: true }).click()
-  await page.getByText('新图7办公区', { exact: true }).waitFor()
-  await page.getByRole('button', { name: '进入空间总览', exact: true }).click()
+  await page.getByText('识别完成', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '进入空间设计', exact: true }).click()
   await page.locator('.review-rooms').getByRole('button', { name: '选择空间 新图7办公区', exact: true }).waitFor()
   assert.equal((await current()).plan.analysisId, 'DRAWING-7-4')
   // 手动画图入口：有内容时需确认，取消保留原稿；确认后清空图纸与空间进入空白毫米画布，原稿进撤销快照。
   await page.goto(baseUrl, { waitUntil: 'networkidle' })
+  await page.getByTestId('mode-tab-manual').click()
   page.once('dialog', dialog => dialog.dismiss())
   await page.getByTestId('start-hand-drawing').click()
-  await page.getByRole('heading', { name: /上传办公图纸$/ }).waitFor()
+  await page.getByTestId('mode-tab-upload').waitFor()
   assert.ok((await current()).plan, '取消手动画图保留原设计与图纸')
   page.once('dialog', dialog => dialog.accept())
   await page.getByTestId('start-hand-drawing').click()
@@ -218,12 +219,13 @@ try {
   assert.ok(hand.undo.some(snapshot => JSON.parse(snapshot).floorPlan?.analysisId === 'DRAWING-7-4'), '手动画图前的设计稿进入撤销快照')
   // 空白状态下再次进入无需确认。
   await page.goto(baseUrl, { waitUntil: 'networkidle' })
-  await page.getByRole('button', { name: '没有图纸？手动画图', exact: true }).click()
+  await page.getByTestId('mode-tab-manual').click()
+  await page.getByTestId('start-hand-drawing').click()
   await page.waitForURL(/\/canvas\?mode=overview/)
   await page.getByRole('button', { name: '画新空间', exact: true }).waitFor()
   // 手动画布常驻返回按钮：随时可回上传页改为上传图纸识别。
   await page.getByTestId('back-to-upload').click()
-  await page.getByRole('heading', { name: /上传办公图纸$/ }).waitFor()
+  await page.getByTestId('mode-tab-manual').click()
   await page.getByTestId('start-hand-drawing').click()
   await page.waitForURL(/\/canvas\?mode=overview/)
   await page.getByRole('button', { name: '画新空间', exact: true }).waitFor()

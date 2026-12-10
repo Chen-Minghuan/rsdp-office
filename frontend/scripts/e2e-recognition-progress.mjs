@@ -94,8 +94,7 @@ try {
   await page.getByText('正在识别空间', { exact: true }).waitFor()
   assert.ok(await page.getByAltText('图纸预览').isVisible())
   assert.equal(await page.getByRole('button', { name: /应用.*画布/ }).count(), 0)
-  await page.getByText('处理图片 ✓ 0.1 秒', { exact: true }).waitFor()
-  await page.getByText('已复用相同图纸、页码和处理参数的标准底图', { exact: true }).waitFor()
+  await page.getByText('已复用相同图纸标准底图，正在加速识别空间…', { exact: true }).waitFor()
   await page.screenshot({ path: '/tmp/rsdp-recognition-running.png' })
   // 兼容更新前只在 sessionStorage 存任务、文件尚未存分析绑定的页面。
   await page.evaluate(({ taskKey, draftKey }) => {
@@ -118,7 +117,6 @@ try {
   stage = 'REFINING'
   await page.getByRole('button', { name: '继续查询识别进度', exact: true }).click()
   await page.getByText('正在校正轮廓', { exact: true }).waitFor()
-  await page.getByText('识别空间 ✓ 5.0 秒', { exact: true }).waitFor()
   assert.equal(posts, 1)
   status = 'awaiting_confirm'
   stage = 'SAVING'
@@ -126,8 +124,8 @@ try {
   assert.equal(await page.getByText('最终会议室', { exact: true }).count(), 0)
   stage = 'DONE'
   await page.getByText('识别完成', { exact: true }).waitFor()
-  await page.getByText('最终会议室', { exact: true }).waitFor()
-  await page.getByText('校正轮廓 ✓ 0.2 秒', { exact: true }).waitFor()
+  await page.getByTestId('recognition-progress').getByText('100%', { exact: false }).waitFor()
+  await page.getByText('已识别 1 个空间区域 · 点击右下角「进入空间设计」校准与微调', { exact: true }).waitFor()
   assert.equal(await page.evaluate(key => sessionStorage.getItem(key), taskKey), null)
   const settledGets = gets
   await page.waitForTimeout(1300)
@@ -170,7 +168,7 @@ try {
   await page.getByText('正在识别空间', { exact: true }).waitFor()
   status = 'awaiting_confirm'
   stage = 'DONE'
-  await page.getByText('最终会议室', { exact: true }).waitFor()
+  await page.getByText('识别完成', { exact: true }).waitFor()
   assert.equal(posts, 3)
   assert.deepEqual(await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
