@@ -158,6 +158,9 @@ public class QwenVisionClient {
                                 double mmPerPixelX, double mmPerPixelY,
                                 Double roomWidthMm, Double roomDepthMm, Double roomAreaM2) {}
 
+    /** 模型只提供可见方向证据；标准 SVG 的数值角度由后端唯一换算。 */
+    private record OrientationEvidence(int rotation, boolean reliable) {}
+
     private static final String FURNITURE_PROMPT_TEMPLATE = PromptResources.load("prompts/vision/furniture-recognition.md");
     private static final String LEGEND_PLACEHOLDER = "{{LEGEND_LIST}}";
     private static final String SPATIAL_PLACEHOLDER = "{{SPATIAL_CONTEXT}}";
@@ -229,10 +232,32 @@ public class QwenVisionClient {
             text.append("- 房间轮廓约 ").append(number(scale.roomWidthMm(), 0)).append("×").append(number(scale.roomDepthMm(), 0))
                 .append(" mm，净面积约 ").append(number(scale.roomAreaM2(), 1)).append(" m²；异形空间或扣除障碍时仅作量级参考。\n");
         }
-        text.append("估算方法：家具实际宽 ≈ bbox 宽/1000 × 图像宽 × 横向 mm/px，实际深同理。先按图形、方向特征与 L 型突出部分确定 rotation；0/180 时将 bbox 宽深与图例 widthMm×depthMm 比较，90/270 时与 depthMm×widthMm 比较，选择宽深最接近且形状吻合的图例；尺寸略有出入但形状明确时以形状为准并降低 confidence。\n")
-            .append("rotation 严格遵循上述标准 SVG 与 L 型突出部分规则；实际尺度只用于占地比较，不能作为猜测正反面或 L 型突出部分的依据。\n")
+        text.append("估算方法：家具实际宽 ≈ bbox 宽/1000 × 图像宽 × 横向 mm/px，实际深同理。先按可见图形判断 featureDirection 和 longAxis：featureDirection 为 DOWN/UP 时将 bbox 宽深与图例 widthMm×depthMm 比较，为 LEFT/RIGHT 时与 depthMm×widthMm 比较；featureDirection 为 NONE/UNKNOWN 时，longAxis 为 HORIZONTAL 按前者、VERTICAL 按后者比较。选择宽深最接近且形状吻合的图例；尺寸略有出入但形状明确时以形状为准并降低 confidence。\n")
+            .append("只输出方向证据，不输出 rotation；实际尺度只用于占地比较，不能作为猜测正反面或 L 型突出部分的依据。\n")
             .append("bbox 仍是唯一输出几何依据，必须紧贴可见外轮廓；不得输出毫米、比例、面积或商品型号字段。");
         return text.toString();
+    }
+
+    private static OrientationEvidence orientationEvidence(JsonNode mark) {
+        String direction = enumValue(mark.get("featureDirection"));
+        String axis = enumValue(mark.get("longAxis"));
+        int rotation = switch (direction) {
+            case "DOWN" -> 0;
+            case "LEFT" -> 90;
+            case "UP" -> 180;
+            case "RIGHT" -> 270;
+            default -> "VERTICAL".equals(axis) ? 90 : 0;
+        };
+        boolean reliable = switch (direction) {
+            case "DOWN", "LEFT", "UP", "RIGHT" -> true;
+            case "NONE" -> Set.of("HORIZONTAL", "VERTICAL", "NONE").contains(axis);
+            default -> false;
+        };
+        return new OrientationEvidence(rotation, reliable);
+    }
+
+    private static String enumValue(JsonNode node) {
+        return node != null && node.isTextual() ? node.asText().trim().toUpperCase(Locale.ROOT) : "";
     }
 
     private static String number(double value, int decimals) {
@@ -302,11 +327,12 @@ public class QwenVisionClient {
                 String template = mark.path("templateId").asText(), category = mark.path("categoryId").asText();
                 if (!template.matches("[a-z0-9-]{1,45}") || !category.matches("[a-z]{1,20}")) continue;
                 String group = mark.path("group").asText();
-                int rotation = mark.path("rotation").asInt();
+                OrientationEvidence orientation = orientationEvidence(mark);
                 String confidence = mark.path("confidence").asText();
+                String normalizedConfidence = orientation.reliable() && Set.of("high", "mid").contains(confidence) ? confidence : "low";
                 marks.add(new FurnitureMark(template, category, group.matches("[a-zA-Z0-9_-]{1,24}") ? group : "item-" + marks.size(),
                     x / 1000, y / 1000, (right - x) / 1000, (bottom - y) / 1000,
-                    Set.of(0, 90, 180, 270).contains(rotation) ? rotation : 0, Set.of("high", "mid").contains(confidence) ? confidence : "low"));
+                    orientation.rotation(), normalizedConfidence));
             }
             return marks;
         } catch (RestClientException | java.io.IOException failure) {

@@ -60,7 +60,7 @@ try {
       return route.fulfill({ json: { code: 200, data: [
         { templateId: 'desk-straight', categoryId: 'workstation', group: 'office', x: 0.12, y: 0.22, width: 0.16, depth: 0.11, rotation: 0, confidence: 'high' },
         { templateId: 'chair-office', categoryId: 'workstation', group: 'office', x: 0.165, y: 0.35, width: 0.04, depth: 0.05, rotation: 0, confidence: 'low' },
-        { templateId: 'coffee-round', categoryId: 'sofa', group: 'guest', x: 0.63, y: 0.52, width: 0.08, depth: 0.08, rotation: 0, confidence: 'high' },
+        { templateId: 'desk-manager-l', categoryId: 'workstation', group: 'guest', x: 0.63, y: 0.52, width: 0.08, depth: 0.08, rotation: 270, confidence: 'high' },
       ] } })
     }
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
@@ -82,6 +82,14 @@ try {
   await page.goto(`${baseUrl}/canvas?analysisId=PREVIEW-DRAG`, { waitUntil: 'networkidle' })
   await confirmAllReviews(page)
   await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
+  await page.getByTestId('product-scheme').waitFor()
+  // 统一入口默认进入选品工作区；本用例验证排版画布，通过客户端路由保留复核状态并去掉 view=products。
+  await page.evaluate(async () => {
+    const router = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router
+    const query = { ...router.currentRoute.value.query }
+    delete query.view
+    await router.replace({ path: '/canvas', query })
+  })
   await page.getByTestId('tab-auto-layout').click()
 
   const previewItems = page.locator('[data-preview-id]')
@@ -255,6 +263,11 @@ try {
   await page.getByTestId('layout-reference-panel').waitFor()
   await page.getByText('识别到 3 个家具标记，请核对图例、方向和分组', { exact: true }).waitFor()
   assert.equal(await referenceLayer.locator('[data-reference-index]').count(), 3, '离开期间完成的识别结果恢复到画布')
+  const turnedL = referenceLayer.locator('[data-reference-index="2"]')
+  assert.equal(await turnedL.evaluate(el => el.style.transform), 'rotate(270deg)', '后端角度由画布外层执行一次')
+  const turnedGlyph = turnedL.locator('svg[data-furniture-template="desk-manager-l"]')
+  await turnedGlyph.waitFor()
+  assert.match(await turnedGlyph.locator(':scope > g').first().getAttribute('transform'), /rotate\(0\)/, '内部始终使用未旋转标准 L 图例')
 
   // 场景 1：结果已展示但未应用就离开页面，回来后仍自动重开并恢复标记与结果文案。
   await page.keyboard.press('Escape')
@@ -379,11 +392,11 @@ try {
     store.moveFurnitureGroup([id], room.id, minX + (cabinet.h - cabinet.w) / 2 - cabinet.x, maxY - 3000 + (cabinet.w - cabinet.h) / 2 - cabinet.y)
   }, cabinetId)
   await page.getByTestId('auto-confirm-recommend').click()
-  const styleSource = page.getByRole('button', { name: '款式推荐', exact: true })
+  const styleSource = page.getByTestId('tab-style-recommendation')
   await styleSource.waitFor()
-  assert.equal(await styleSource.getAttribute('aria-pressed'), 'true', '确认排版后进入款式推荐来源')
+  assert.equal(await styleSource.getAttribute('aria-selected'), 'true', '确认排版后进入款式推荐页签')
   await page.locator('[data-id="' + cabinetId + '"]').click()
-  assert.equal(await styleSource.getAttribute('aria-pressed'), 'true', '款式推荐视图下点选家具不切换来源')
+  assert.equal(await styleSource.getAttribute('aria-selected'), 'true', '款式推荐视图下点选家具不切换页签')
   assert.equal(await page.getByLabel('匹配单位模块').inputValue(), cabinetId)
   await page.getByTestId('tab-product-selection').click()
   assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true')

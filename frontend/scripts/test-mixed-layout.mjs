@@ -31,7 +31,7 @@ const footprintUrl = await moduleUrl('../app/utils/furnitureFootprint.ts', {
 const regionsUrl = await moduleUrl('../app/utils/spatial/layoutRegions.ts', { 'polygon-clipping': new URL('../node_modules/polygon-clipping/dist/polygon-clipping.esm.js', import.meta.url).href, './review': reviewUrl })
 const facilitiesUrl = await moduleUrl('../app/utils/spatial/facilities.ts', { './review': reviewUrl })
 const scoringUrl = await moduleUrl('../app/utils/layoutScoring.ts', { './spatial/layoutRegions': regionsUrl, './spatial/obstacles': obstaclesUrl })
-const { planMixedLayout, referenceLayoutSnapshot, mixedPlacementProblem } = await import(await moduleUrl('../app/utils/mixedLayout.ts', {
+const { planMixedLayout, referenceLayoutSnapshot, referenceFurniture, mixedPlacementProblem } = await import(await moduleUrl('../app/utils/mixedLayout.ts', {
   './manualFurniture': manualUrl,
   './meetingReferenceLayout': meetingLayoutUrl,
   './furnitureFootprint': footprintUrl,
@@ -171,4 +171,16 @@ assert.match(referenceLayoutSnapshot(executive, [], [], reference).problem, /勾
 const pending = referenceLayoutSnapshot(executive, [], [], { ...reference, includeOtherCategories: true })
 assert.match(pending.problem, /1 件家具待确认/)
 assert.equal(pending.furniture.length, 0, '低置信家具未确认时不能部分提交')
+
+// LAYOUT-054：模型方向由后端换算为 rotation 后，前端只在本地宽深与旋转后 bbox 之间换算一次。
+for (const rotation of [90, 270]) {
+  const item = referenceFurniture(
+    make('desk-manager-l', 'workstation', 'office', .2, .3, .2, .4, 'high', rotation),
+    { x: 100, y: 200, w: 4000, h: 3000 }, 'MIXED', `l-${rotation}`)
+  assert.equal(item.rotation, rotation)
+  assert.equal(item.w, 1200, '90/270 使用 bbox 高度作为本地宽度')
+  assert.equal(item.h, 800, '90/270 使用 bbox 宽度作为本地深度')
+  assert.ok(Math.abs(item.x + item.w / 2 - 1300) < .001, '旋转前后中心 X 不变')
+  assert.ok(Math.abs(item.y + item.h / 2 - 1700) < .001, '旋转前后中心 Y 不变')
+}
 console.log('混合布局算法通过：组合搜索、房型模板、座位口径、对称净距、建筑约束及原图参考。')

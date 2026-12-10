@@ -1,3 +1,5 @@
+2026-12-09 [LAYOUT-054 家具方向证据与确定性角度映射](tasks/LAYOUT-054-reference-orientation-evidence.md) 家具识别内部协议改为 `featureDirection/longAxis`，模型不再计算数值角度；后端固定映射 DOWN/LEFT/UP/RIGHT 为 0/90/180/270°，无方向家具按长轴换算，UNKNOWN、非法、缺失及旧式仅数值角度响应强制 low。对外 `FurnitureMark`、控制器和前端生产渲染不变；方形 L 桌仍按突出部分判断。Java 全量 726 项、0 失败、67 跳过，前端构建、混合布局纯函数及完整 `e2e:preview-drag` 通过，实际覆盖 L 桌外层 270°、内部 0° 图例和后续应用流程。测试入口同步当前选品工作区路由与款式推荐页签；真实 Qwen、用户样本及旋转版本准确率验收未执行。
+
 2026-12-09 [LAYOUT-053 家具识别实际空间比例](tasks/LAYOUT-053-reference-scale-context.md) 识别接口新增可选 `spaceContext`（裁图毫米宽深、房间宽深/净面积）；后端从准备后的裁图读取像素宽高，按裁图毫米计算 mm/px 并注入 `{{SPATIAL_CONTEXT}}`，提示词据此估算家具占地宽深、对比图例规格并判断朝向。3% 宽高比不一致、房间面积量级不可能或字段非法时整体降级为无比例识别；返回仍是归一化 bbox，不新增毫米字段。Java 全量 724 项、0 失败、67 跳过；前端构建、`test:layout-reference-task`、`test:mixed-layout`、`MOCK_API=1 e2e:smoke` 与 `e2e:workflows` 通过。`e2e:preview-drag` 在既有「家具吸附」按钮等待处超时，未进入参考识别，真实 Qwen 精度与业务验收未执行。
 
 2026-12-07 [LAYOUT-052 画布操作提示精简](tasks/LAYOUT-052-canvas-hints-polish.md) 产品选型页工具栏隐藏「吸附」；选中家具操作条常显「旋转 90°（空格）」；设施标注弹层提示改为同行括号，电源/弱电提示精简为「拖出标记色块」。PR #80 合并版本前端构建、产品选型模拟 UI 与浏览器专项通过，验证吸附显隐/切换、空格实际旋转及五类设施提示同行，并核对弹层截图；真实联调与人工业务验收未执行。

@@ -12,14 +12,13 @@
 尺寸依次为未旋转标准图例的 widthMm×depthMm，用于区分形状相近的图例（如直线桌与 L 桌、职员桌与高管桌）。当下方给出实际尺度时，先按比例估算每件家具可见占地的实际宽深，再与图例规格比较以选择更接近的 templateId；图例尺寸本身不能反推图像比例，也不得作为输出毫米、面积或商品型号的依据。
 {{SPATIAL_CONTEXT}}
 chair-lounge、coffee-round、coffee-rect、chair-visitor 属于多个功能组合时，按它所在的组合选择 categoryId，同一组合内保持一致。
-rotation 是把所选 templateId 的标准 SVG 图例在俯视平面内顺时针旋转到图中家具朝向的角度，只取 0/90/180/270。标准 SVG 为 0°：widthMm 方向沿图像横向，depthMm 方向沿图像纵向；多数家具 widthMm > depthMm，即长边横向、短边纵向，但方形、圆形和 L 型家具不得只按 bbox 长宽判断。
-方向特征指桌柜正面/抽屉面/座位侧、椅子和沙发的靠背。这些方向特征在标准图例中朝下；图中方向特征朝下/左/上/右分别对应 rotation=0/90/180/270。可见方向特征优先于 bbox 横竖，不得只凭外框猜测正反。
-所有 L 型桌以突出部分向下为标准 0°；图中突出部分朝下/左/上/右分别输出 0/90/180/270。即使 L 型桌 bbox 为正方形，也必须按突出部分方向确定角度，不能默认 0；突出部分左右构造应与所选 templateId 的标准图例一致。
-无明确方向特征的矩形家具，长边横向用 0、长边纵向用 90；圆形或无方向方形家具用 0。有方向家具的正反或 L 型突出部分证据不足时，不得编造，可依据可见占地选择候选角，但 confidence 必须为 low，交由人工确认。
+featureDirection 只描述家具在图像中的可见方向证据，取 DOWN/LEFT/UP/RIGHT/NONE/UNKNOWN：L 型桌看突出部分方向；椅子和沙发看靠背方向；桌柜看正面、抽屉面或座位侧方向。NONE 表示该家具本身无方向，UNKNOWN 表示有方向但图中证据不足。不得输出或换算 rotation，后端会统一处理标准 SVG 的角度。
+longAxis 取 HORIZONTAL/VERTICAL/NONE/UNKNOWN，描述家具可见占地的长轴：横向长为 HORIZONTAL，纵向长为 VERTICAL，圆形或方形为 NONE，无法判断为 UNKNOWN。无方向矩形用 longAxis 选择等效朝向；方向不明时可给出候选长轴。
+方形 L 型桌仍必须尽量判断突出部分，不能因 bbox 为正方形就把 featureDirection 写成 NONE。L 型突出部分或其他方向特征看不清时 featureDirection=UNKNOWN 且 confidence=low，不得编造方向。
 group 从 "1" 开始递增，同一套工位、会客组或沙发茶几组合共用；相邻但独立的家具不得共组。
 confidence：high=轮廓完整清晰且图例确定；mid=部分遮挡或图例不确定；low=仅凭形状推测。
 
 ## format
 只输出 JSON 对象。示例（坐标仅为格式演示，不能照抄）：
-{"furniture":[{"templateId":"desk-straight","categoryId":"workstation","group":"1","bbox":[200,150,380,260],"rotation":0,"confidence":"high"},{"templateId":"chair-office","categoryId":"workstation","group":"1","bbox":[230,270,320,360],"rotation":0,"confidence":"mid"}]}
-bbox 为归一化可见占地区域[左,上,右,下]，坐标 0..1000、左上原点，边框紧贴家具可见外轮廓、不含留白。bbox 始终是家具旋转后的图像轴对齐外框，不随 rotation 改写成未旋转本地坐标；90/270 的宽深交换由前端处理。没有可辨认家具时输出 {"furniture": []}，最多返回 60 件。
+{"furniture":[{"templateId":"desk-straight","categoryId":"workstation","group":"1","bbox":[200,150,380,260],"featureDirection":"DOWN","longAxis":"HORIZONTAL","confidence":"high"},{"templateId":"chair-office","categoryId":"workstation","group":"1","bbox":[230,270,320,360],"featureDirection":"DOWN","longAxis":"NONE","confidence":"mid"},{"templateId":"desk-manager-l","categoryId":"workstation","group":"2","bbox":[600,150,700,450],"featureDirection":"RIGHT","longAxis":"VERTICAL","confidence":"high"}]}
+bbox 为归一化可见占地区域[左,上,右,下]，坐标 0..1000、左上原点，边框紧贴家具可见外轮廓、不含留白。featureDirection 和 longAxis 每项必填；bbox 始终是家具旋转后的图像轴对齐外框，不要改写成未旋转本地坐标。没有可辨认家具时输出 {"furniture": []}，最多返回 60 件。
