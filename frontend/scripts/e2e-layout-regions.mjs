@@ -8,7 +8,7 @@ import { chromium } from 'playwright'
 import { createReviewConfirmMock, fulfillReviewConfirm, confirmAllReviews } from './helpers/review-confirm-mock.mjs'
 
 // GEOM-016 布置区 + GEOM-018 设施标注 UI 回归（模拟 API）：
-// 布置区矩形/多边形绘制、设主、改名、启用/显隐、量测读数、移动/顶点编辑、删主升主、撤销、刷新持久化；
+// 布置区矩形/多边形绘制、矩形/椭圆切换、选色快捷工具栏、设主、改名、启用/显隐、量测读数、移动/角点编辑、删除、撤销、刷新持久化；
 // 设施点位/踢脚线/占用型标注、净空人工标注、显隐、移动、删除；净面积与空间轮廓不受影响。
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const outDir = process.env.OUT_DIR || '../output/layout-regions'
@@ -76,6 +76,24 @@ try {
     await page.mouse.down()
     await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy, { steps: 8 })
     await page.mouse.up()
+  }
+  /** 顶点可能被家具遮挡：探测实际命中手柄的角点并拖动，返回被拖索引。 */
+  async function dragAvailableRegionVertex(vertexCount, dx, dy) {
+    for (let index = 0; index < vertexCount; index++) {
+      const handle = page.getByTestId('region-vertex-' + index)
+      const box = await handle.boundingBox()
+      if (!box) continue
+      const cx = box.x + box.width / 2, cy = box.y + box.height / 2
+      const hit = await page.evaluate(([px, py]) => document.elementFromPoint(px, py)?.getAttribute('data-testid') || '', [cx, cy])
+      if (hit !== 'region-vertex-' + index) continue
+      await page.mouse.move(cx, cy)
+      await page.mouse.down()
+      await page.mouse.move(cx + dx, cy + dy, { steps: 6 })
+      await page.mouse.up()
+      await page.waitForTimeout(200)
+      return index
+    }
+    return -1
   }
   /** 布置区多边形可能被家具覆盖：沿实际边中点（向质心内收）探测未被遮挡的屏幕点用于拖动（必须命中目标区域自身）。 */
   async function polygonFreePoint(locator, regionId) {
@@ -172,6 +190,7 @@ try {
   assert.equal(region.visible, true)
   assert.equal(region.name, '布置区 1')
   assert.equal(region.polygonMm.length, 4)
+  assert.equal(region.shape, 'rect', '矩形工具显式保存编辑语义')
   assert.ok(region.wallOffsetsMm?.length === 4, '保存时刷新每条边距墙量测')
   await panel.getByTestId('region-primary-badge').waitFor()
   await page.getByTestId('region-edge-measurements').waitFor()
@@ -190,6 +209,7 @@ try {
   const second = (await regions())[1]
   assert.equal(second.isPrimary, false, '后续区域不自动设主')
   assert.equal(second.polygonMm.length, 4)
+  assert.equal(second.shape, 'polygon', '四点矩形轮廓仍保留多边形工具语义')
   assert.equal(second.name, '布置区 2')
 
   // 3. 第三个矩形布置区（左侧）
@@ -214,33 +234,83 @@ try {
   await regionRow(third.regionId).getByTestId('region-toggle-visible').uncheck()
   assert.equal((await regions())[2].visible, false)
   assert.equal(await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id="' + third.regionId + '"]').count(), 0, '隐藏只影响渲染')
+  assert.equal(await page.getByTestId('region-toolbar').count(), 0, '隐藏区域不显示快捷工具栏')
   await regionRow(third.regionId).getByTestId('region-toggle-visible').check()
   assert.equal((await regions())[2].visible, true)
   assert.deepEqual((await regions())[2].polygonMm, third.polygonMm, '显隐不改变几何')
   await regionRow(third.regionId).getByTestId('region-toggle-enabled').check()
   assert.equal((await regions())[2].enabled, true)
 
-  // 6. 顶点编辑：选中区域 1 后拖动顶点手柄（手柄可能被家具遮挡，探测可用的顶点）
+  // 6. 新矩形角点缩放：固定对角、联动相邻角、保持直角，宽深不要求等比
   await regionRow((await regions())[0].regionId).click()
   await page.getByTestId('region-edge-measurements').waitFor()
   const beforeVertex = (await regions())[0].polygonMm
-  let vertexMoved = false
-  for (let index = 0; index < beforeVertex.length && !vertexMoved; index++) {
-    const handle = page.getByTestId('region-vertex-' + index)
-    const box = await handle.boundingBox()
-    if (!box) continue
-    const cx = box.x + box.width / 2
-    const cy = box.y + box.height / 2
-    const hit = await page.evaluate(([px, py]) => document.elementFromPoint(px, py)?.getAttribute('data-testid') || '', [cx, cy])
-    if (hit !== 'region-vertex-' + index) continue
-    await page.mouse.move(cx, cy)
-    await page.mouse.down()
-    await page.mouse.move(cx + 14, cy + 10, { steps: 6 })
-    await page.mouse.up()
-    await page.waitForTimeout(200)
-    vertexMoved = JSON.stringify((await regions())[0].polygonMm) !== JSON.stringify(beforeVertex)
+  const movedVertexIndex = await dragAvailableRegionVertex(beforeVertex.length, 14, 10)
+  assert.ok(movedVertexIndex >= 0, '应能找到未被遮挡的矩形角点')
+  const resizedRegion = (await regions())[0]
+  const afterVertex = resizedRegion.polygonMm
+  assert.notDeepEqual(afterVertex, beforeVertex, '角点拖动更新布置区几何')
+  assert.equal(resizedRegion.shape, 'rect')
+  assert.equal(afterVertex.length, 4)
+  const anchorIndex = (movedVertexIndex + 2) % 4, nextIndex = (anchorIndex + 1) % 4, previousIndex = (anchorIndex + 3) % 4
+  assert.deepEqual(afterVertex[anchorIndex], beforeVertex[anchorIndex], '固定对角不动')
+  assert.notDeepEqual(afterVertex[nextIndex], beforeVertex[nextIndex], '相邻角随宽度联动')
+  assert.notDeepEqual(afterVertex[previousIndex], beforeVertex[previousIndex], '另一相邻角随深度联动')
+  for (let index = 0; index < 4; index++) {
+    const a = afterVertex[index], b = afterVertex[(index + 1) % 4], c = afterVertex[(index + 2) % 4]
+    const ab = [b[0] - a[0], b[1] - a[1]], bc = [c[0] - b[0], c[1] - b[1]]
+    const dot = Math.abs(ab[0] * bc[0] + ab[1] * bc[1])
+    assert.ok(dot <= Math.max(1, Math.hypot(...ab) * Math.hypot(...bc)) * 1e-6, '拖拽后相邻边仍垂直')
   }
-  assert.ok(vertexMoved, '顶点拖动更新布置区几何')
+  const edgeLength = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
+  const beforeWidth = edgeLength(beforeVertex[0], beforeVertex[1]), beforeHeight = edgeLength(beforeVertex[1], beforeVertex[2])
+  const afterWidth = edgeLength(afterVertex[0], afterVertex[1]), afterHeight = edgeLength(afterVertex[1], afterVertex[2])
+  assert.ok(Math.abs(afterWidth / beforeWidth - afterHeight / beforeHeight) > 1e-6, '宽深独立缩放而非强制等比')
+  assert.ok(resizedRegion.wallOffsetsMm?.length === 4, '缩放后重新计算四边量测')
+
+  // 6b. 选中快捷工具栏：贴区域下方、选色不改几何/排版确认、撤销恢复颜色
+  const regionToolbar = page.getByTestId('region-toolbar')
+  await regionToolbar.waitFor()
+  const toolbarBox = await regionToolbar.boundingBox()
+  const regionBox = await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id="' + resizedRegion.regionId + '"]').boundingBox()
+  assert.ok(toolbarBox && regionBox && toolbarBox.y >= regionBox.y + regionBox.height, '工具栏紧贴选中区域下方')
+  const confirmedBeforeColor = (await stored()).objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.layoutConfirmed])
+  await page.getByTestId('region-color-trigger').click()
+  await page.getByTestId('region-color-palette').waitFor()
+  await page.locator('[data-testid="region-color-option"][data-color="#DC2626"]').click()
+  assert.equal((await regions())[0].color, '#DC2626')
+  assert.deepEqual((await regions())[0].polygonMm, resizedRegion.polygonMm, '颜色修改不改变几何')
+  assert.deepEqual((await stored()).objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.layoutConfirmed]), confirmedBeforeColor, '颜色修改不清除排版确认')
+  assert.equal(await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id="' + resizedRegion.regionId + '"]').getAttribute('fill'), '#DC2626')
+  assert.equal(await page.getByTestId('region-current-color').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(220, 38, 38)', '大色块显示当前颜色')
+  await page.keyboard.press('Escape')
+  assert.equal(await page.getByTestId('region-color-palette').count(), 0, 'Escape 只关闭色板')
+  await regionToolbar.waitFor()
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  assert.equal((await regions())[0].color, undefined, '撤销恢复默认颜色')
+  await page.getByTestId('region-color-trigger').click()
+  await page.locator('[data-testid="region-color-option"][data-color="#DC2626"]').click()
+  await page.keyboard.press('Escape')
+
+  // 6c. 矩形→椭圆：真实 64 点轮廓、四点控制手柄、排版失效、椭圆角点缩放
+  await page.getByTestId('region-toggle-shape').click()
+  let ellipseRegion = (await regions())[0]
+  assert.equal(ellipseRegion.shape, 'ellipse')
+  assert.equal(ellipseRegion.polygonMm.length, 64)
+  assert.deepEqual(ellipseRegion.ellipseBoundsMm, resizedRegion.polygonMm, '椭圆保留矩形控制框')
+  assert.equal(ellipseRegion.color, '#DC2626')
+  assert.equal(ellipseRegion.wallOffsetsMm, undefined, '椭圆不保存采样弦量测')
+  assert.equal(await page.getByTestId('region-vertex-3').count(), 1)
+  assert.equal(await page.getByTestId('region-vertex-4').count(), 0, '椭圆只显示四个控制手柄')
+  assert.equal(await page.getByTestId('region-edge-measurements').count(), 0, '椭圆不显示采样边量测')
+  assert.ok((await stored()).objects.filter(item => item.kind === 'furniture').every(item => !item.layoutConfirmed), '形状变化使本空间排版确认失效')
+  const ellipseVertexIndex = await dragAvailableRegionVertex(4, 12, 9)
+  assert.ok(ellipseVertexIndex >= 0, '应能找到椭圆控制角')
+  ellipseRegion = (await regions())[0]
+  const ellipseAnchorIndex = (ellipseVertexIndex + 2) % 4
+  assert.deepEqual(ellipseRegion.ellipseBoundsMm[ellipseAnchorIndex], resizedRegion.polygonMm[ellipseAnchorIndex], '椭圆缩放固定对角')
+  assert.notDeepEqual(ellipseRegion.ellipseBoundsMm, resizedRegion.polygonMm, '椭圆控制框随角点缩放')
+  assert.equal(ellipseRegion.polygonMm.length, 64, '缩放后重新采样实际椭圆')
 
   // 7. 整体移动：探测未被家具遮挡的边界点后拖动
   const regionId0 = (await regions())[0].regionId
@@ -248,11 +318,33 @@ try {
   const freePoint = await polygonFreePoint(polygon0, regionId0)
   assert.ok(freePoint, '应能找到未被遮挡的布置区边界点')
   const beforeMove = (await regions())[0].polygonMm
+  const beforeMoveBounds = (await regions())[0].ellipseBoundsMm
   await page.mouse.move(freePoint.x, freePoint.y)
   await page.mouse.down()
   await page.mouse.move(freePoint.x + 18, freePoint.y + 12, { steps: 6 })
   await page.mouse.up()
   assert.notDeepEqual((await regions())[0].polygonMm, beforeMove, '整体拖动更新布置区几何')
+  const movedEllipse = (await regions())[0]
+  const moveDelta = [movedEllipse.polygonMm[0][0] - beforeMove[0][0], movedEllipse.polygonMm[0][1] - beforeMove[0][1]]
+  movedEllipse.ellipseBoundsMm.forEach((point, index) => assert.deepEqual(point, [beforeMoveBounds[index][0] + moveDelta[0], beforeMoveBounds[index][1] + moveDelta[1]], '移动同步椭圆控制框'))
+  await page.getByTestId('region-toggle-shape').click()
+  const restoredRectangle = (await regions())[0]
+  assert.equal(restoredRectangle.shape, 'rect')
+  assert.deepEqual(restoredRectangle.polygonMm, movedEllipse.ellipseBoundsMm, '切回矩形精确恢复移动缩放后的控制框')
+  assert.equal(restoredRectangle.ellipseBoundsMm, undefined)
+  assert.equal(restoredRectangle.color, '#DC2626', '切换形状保留颜色')
+
+  // 7b. 多边形工具即使画出四点矩形，拖动时仍只修改被拖顶点
+  await regionRow(second.regionId).click()
+  const beforePolygonEdit = (await regions()).find(item => item.regionId === second.regionId)
+  const polygonVertexIndex = await dragAvailableRegionVertex(beforePolygonEdit.polygonMm.length, 12, 9)
+  assert.ok(polygonVertexIndex >= 0, '应能找到未被遮挡的多边形顶点')
+  const afterPolygonEdit = (await regions()).find(item => item.regionId === second.regionId)
+  assert.equal(afterPolygonEdit.shape, 'polygon')
+  assert.notDeepEqual(afterPolygonEdit.polygonMm[polygonVertexIndex], beforePolygonEdit.polygonMm[polygonVertexIndex])
+  for (let index = 0; index < beforePolygonEdit.polygonMm.length; index++) {
+    if (index !== polygonVertexIndex) assert.deepEqual(afterPolygonEdit.polygonMm[index], beforePolygonEdit.polygonMm[index], '多边形其他顶点保持不动')
+  }
 
   // 8. 删除主布置区：首个剩余区域自动升主
   await regionRow(second.regionId).getByTestId('region-delete').click()
@@ -261,9 +353,20 @@ try {
   assert.equal((await regions())[1].isPrimary, false)
 
   // 9. 撤销恢复三个区域
-  await page.locator('button[title="撤销"]').click()
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.equal((await regions()).length, 3)
   assert.equal((await regions())[1].isPrimary, true, '撤销恢复删除前的主布置区标记')
+
+  // 9b. 工具栏叉号删除并撤销；普通多边形不出现快捷工具栏
+  await regionRow(third.regionId).click()
+  await page.getByTestId('region-toolbar').waitFor()
+  await page.getByTestId('region-toolbar-delete').click()
+  assert.equal((await regions()).length, 2, '工具栏叉号删除当前布置区')
+  assert.equal(await page.getByTestId('region-toolbar').count(), 0, '删除后清除选中工具栏')
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  assert.equal((await regions()).length, 3, '撤销恢复工具栏删除')
+  await regionRow(second.regionId).click()
+  assert.equal(await page.getByTestId('region-toolbar').count(), 0, '普通多边形不显示形状/颜色工具栏')
 
   // 10. GEOM-018 电源点位：复用电箱的占地矩形拖绘（选空闲位置避免落点被家具/布置区拦截），拖角点调大小，名称标注可见
   const outletSpot = await freeFraction([[0.85, 0.2], [0.5, 0.06], [0.94, 0.4], [0.06, 0.35], [0.5, 0.94]])
@@ -369,7 +472,14 @@ try {
   assert.deepEqual((await zoneState()).polygon, originalPolygon, '布置区与设施编辑不改变空间轮廓')
   assert.equal(((await zoneState()).obstacles || []).length, 0, '设施不进入建筑约束（不扣净面积）')
 
-  // 16. 刷新持久化
+  // 16. 椭圆/颜色刷新持久化；截图保留选中工具栏与大当前色块
+  await regionRow(restoredRectangle.regionId).click()
+  await page.getByTestId('region-toggle-shape').click()
+  const persistedEllipse = (await regions()).find(item => item.regionId === restoredRectangle.regionId)
+  assert.equal(persistedEllipse.shape, 'ellipse')
+  assert.equal(persistedEllipse.color, '#DC2626')
+  await page.getByTestId('region-color-trigger').click()
+  await page.getByTestId('region-color-palette').waitFor()
   await page.screenshot({ path: outDir + '/01-layout-regions-facilities.png', fullPage: true })
   const beforeReload = { regions: await regions(), facilities: await facilities() }
   await page.reload({ waitUntil: 'networkidle' })
@@ -378,6 +488,12 @@ try {
   await page.getByTestId('layout-region-panel').waitFor()
   await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id]').first().waitFor()
   await page.locator('svg[data-testid="spatial-facilities"] [data-facility-id]').first().waitFor()
+  await regionRow(persistedEllipse.regionId).click()
+  await page.getByTestId('region-toolbar').waitFor()
+  assert.equal(await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id="' + persistedEllipse.regionId + '"]').getAttribute('data-shape'), 'ellipse')
+  await page.getByTestId('region-color-trigger').click()
+  assert.equal(await page.getByTestId('region-current-color').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(220, 38, 38)', '刷新后大色块仍显示持久化颜色')
+  await page.keyboard.press('Escape')
   // 17. PR #41 评审：旧版单点点位经读取流程迁移——加载即可编辑、保存并刷新保留
   const revisionBeforeLegacyLoad = (await stored()).canvasRevision
   const legacySpot = await freeFraction([[0.5, 0.94], [0.06, 0.5], [0.94, 0.6]])
@@ -410,8 +526,40 @@ try {
   const persistedLegacy = (await facilities()).find(item => item.facilityId === 'LEGACY-POINT')
   assert.equal(persistedLegacy.shape, 'polygon', '刷新后仍为迁移后的矩形')
   assert.deepEqual(persistedLegacy.pointsMm, editedLegacy.pointsMm, '刷新后保留编辑结果')
+
+  // 18. 无 shape 旧布置区：加载不迁移、不增修订，仍按普通多边形编辑单顶点
+  const legacyRegionSource = (await regions()).find(item => item.shape === 'rect')
+  assert.ok(legacyRegionSource, '使用矩形区域构造无 shape 旧数据')
+  const legacyRegionRevision = (await stored()).canvasRevision
+  await page.evaluate(([key, source]) => {
+    const state = JSON.parse(localStorage.getItem(key))
+    const zone = state.objects.find(item => item.id === 'ROOM-001')
+    const legacy = JSON.parse(JSON.stringify(source))
+    delete legacy.shape
+    legacy.regionId = 'LEGACY-REGION'
+    legacy.name = '旧布置区'
+    legacy.isPrimary = false
+    zone.layoutRegions = [...(zone.layoutRegions || []), legacy]
+    localStorage.setItem(key, JSON.stringify(state))
+  }, [storageKey, legacyRegionSource])
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('layout-region-panel').waitFor()
+  const legacyRegionBefore = (await regions()).find(item => item.regionId === 'LEGACY-REGION')
+  assert.equal(legacyRegionBefore.shape, undefined, '旧区域不自动推断矩形')
+  assert.deepEqual(legacyRegionBefore.polygonMm, legacyRegionSource.polygonMm, '旧区域加载不改变几何')
+  assert.equal((await stored()).canvasRevision, legacyRegionRevision, '旧区域加载不增加画布修订')
+  await regionRow('LEGACY-REGION').click()
+  assert.equal(await page.getByTestId('region-toolbar').count(), 0, '无 shape 旧区域不显示快捷工具栏')
+  const legacyVertexIndex = await dragAvailableRegionVertex(legacyRegionBefore.polygonMm.length, 11, 7)
+  assert.ok(legacyVertexIndex >= 0, '应能找到旧区域可拖顶点')
+  const legacyRegionAfter = (await regions()).find(item => item.regionId === 'LEGACY-REGION')
+  assert.equal(legacyRegionAfter.shape, undefined)
+  assert.notDeepEqual(legacyRegionAfter.polygonMm[legacyVertexIndex], legacyRegionBefore.polygonMm[legacyVertexIndex])
+  for (let index = 0; index < legacyRegionBefore.polygonMm.length; index++) {
+    if (index !== legacyVertexIndex) assert.deepEqual(legacyRegionAfter.polygonMm[index], legacyRegionBefore.polygonMm[index], '旧区域其他顶点保持不动')
+  }
   assert.deepEqual(errors, [])
-  console.log('布置区/设施标注 UI 通过：矩形与多边形绘制、设主、改名、启停、显隐、量测读数、移动、顶点编辑、删主升主、撤销、点位/踢脚线/消防设施标注、删除、净面积不受影响、刷新恢复与旧单点点位迁移。使用模拟 API。')
+  console.log('布置区/设施标注 UI 通过：矩形固定对角缩放；矩形/椭圆切换、选色工具栏与叉号删除；椭圆四角缩放及精确切回；普通多边形与旧数据仅编辑单顶点；设主、启停、显隐、移动、撤销和刷新持久化回归。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

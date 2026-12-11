@@ -135,6 +135,12 @@ export interface LayoutRegion {
   spaceId: string
   name: string
   polygonMm: Array<[number, number]>
+  /** 编辑语义：rect=矩形角点缩放；ellipse=内接椭圆；polygon=单顶点编辑。旧数据缺失时按 polygon 处理。 */
+  shape?: 'rect' | 'ellipse' | 'polygon'
+  /** 椭圆的四点矩形控制框（WORLD_MM）：用于四角缩放和精确切回矩形；实际可排轮廓始终是 polygonMm。 */
+  ellipseBoundsMm?: Array<[number, number]>
+  /** 二维画布颜色（#RRGGBB）；缺省使用布置区绿色，不参与几何计算。 */
+  color?: string
   /** 主布置区只用于优先布局/聚焦展示，不代表其他启用区被禁止。 */
   isPrimary: boolean
   /** 显隐只影响渲染，绝不改变几何计算与家具可排区。 */

@@ -17,7 +17,7 @@
 
 ## 实现（2026-10-30）
 
-- 契约：`frontend/app/types/spatial.ts` `LayoutRegion`（regionId/spaceId/name/polygonMm/isPrimary/visible/enabled/wallOffsetsMm）；`ZoneObject.layoutRegions` 可选数组。polygonMm 为世界毫米 Y 向上（与障碍同一约定），画布换算用 `layoutRegionRing`/`layoutRegionWorldRing`。
+- 契约：`frontend/app/types/spatial.ts` `LayoutRegion`（regionId/spaceId/name/polygonMm/shape?/ellipseBoundsMm?/color?/isPrimary/visible/enabled/wallOffsetsMm）；`ZoneObject.layoutRegions` 可选数组。polygonMm 为世界毫米 Y 向上（与障碍同一约定），画布换算用 `layoutRegionRing`/`layoutRegionWorldRing`。
 - 纯函数：`frontend/app/utils/spatial/layoutRegions.ts`（有效可排区、校验、量测、设主/删除/移动/顶点、旧数据 sanitize）。
 - 排布接入：`officeManualPlacement.officePlacementHardProblem`（手动放置/确认）、`layoutPlanning.planLayoutProposal`、`mixedLayout.planMixedLayout` 均改为按有效可排区判定（null=旧全房间；[]=无可排交集；其他=并集∩空间，逐多边形判定而非包围盒）。
 - 画布 UI：工具栏「布置区」（矩形/多边形）、画布左侧面板（列表/改名/设主/启停/显隐/删除/边长与距墙读数/需修复标记）、区域渲染（主区高亮、停用虚线、选中顶点手柄、边量测标注）、移动与顶点拖动提交。
@@ -35,3 +35,41 @@
 ## 依赖
 
 GEOM-011 障碍标注交互；LAYOUT-021 通道体系；GEOM-014 布尔运算（polygon-clipping 求并/交/差）。交接 C（布局引擎）：`LayoutRegion` 契约、`allowedPlacementAreas` 语义（null=[]=多块的三分支）、坐标换算约定、失效触发点（saveZoneLayoutRegion / updateZoneLayoutRegions 签名变化）、测试夹具（test-layout-regions.mjs 与服务端 6 例）。
+
+## 2026-12-11 矩形布置区角点缩放
+
+### 行为与实现
+
+- 修复矩形放置后拖角只移动单顶点、变成普通四边形的问题。`LayoutRegion.shape` 记录创建工具：矩形工具写 `rect`，多边形工具写 `polygon`；该字段仅决定前端编辑语义，不参与布局计算。
+- `resizeLayoutRegionRect` 固定被拖角的对角，以固定角的两条邻边为局部轴，将指针投影为两个独立缩放系数并联动重建三个相关角。宽深可非等比调整，支持 `rotateZone` 后的旋转矩形，保持顶点顺序和四角直角。
+- 非四点、非正交/非闭合矩形、非法坐标或索引、退化、面积无效及零/负缩放返回 `null`；画布保留最后有效预览，不翻转或提交退化几何。越出空间仍由既有保存校验拒绝。
+- 按用户选择，仅新绘制矩形获得该行为。无 `shape` 旧区域不推断、不迁移、不增加修订，与 `polygon` 一样继续单顶点编辑；多边形工具创建的四点矩形也保持自由改形。
+- 保存、量测刷新、整体移动、撤销、排版失效和布局引擎不变；无 API、数据库、Java 或 CAD 改动。
+
+### 验证记录
+
+- `pnpm --dir frontend test:layout-regions`：18 组断言通过，覆盖四角、非等比缩放、固定对角、旋转矩形、输入不可变、量测清除、退化/翻转、sanitize、多边形及旧数据。
+- `pnpm --dir frontend build`：通过；保留项目已有重复自动导入与大包体积警告，未声称独立 lint/typecheck。
+- `pnpm --dir frontend e2e:layout-regions`：首次因旧 `button[title="撤销"]` 选择器与当前 `title="Ctrl+Z 撤销"` 不符而超时；改用现有 `aria-label="撤销"` 定位后重跑通过。覆盖新矩形直角/对角/非等比断言、四点普通多边形单顶点编辑、无 `shape` 旧区域不迁移及刷新恢复，浏览器全部拦截 API。截图：`output/layout-regions/01-layout-regions-facilities.png`。
+- `BASE_URL=http://localhost:3002 pnpm --dir frontend e2e:workflows`：通过，连接本次生产构建的隔离预览并拦截 API。Browser 预览真实会话仅到登录页，401 不代表画布业务验收。
+- 未执行：真实后端/数据库保存回读、人工业务验收、Java/CAD、独立 lint/typecheck 与统一 CI；未提交或部署。
+
+## 2026-12-11 布置区快捷工具栏与椭圆颜色
+
+### 行为与实现
+
+- 选中可见 `rect`/`ellipse` 布置区时，区域下方显示屏幕像素尺寸的矩形工具栏；跟随移动、角点预览、缩放、平移及视图旋转，水平钳制，下方空间不足时翻到上方。普通多边形、无 `shape` 旧区域和隐藏区域不显示。
+- 形状按钮在矩形/椭圆间切换；颜色按钮展开左侧大当前色块和两行预设色板；叉号复用既有删除、删主升主和撤销链路。色板支持焦点外关闭，Escape 只关闭色板并恢复焦点，不清空区域选中。
+- `shape` 增加 `ellipse`；`color` 仅接受 `#RRGGBB`，运行时非法值回退默认绿。颜色通过 `patchRegion` 持久化，不改 `polygonMm`，不使排版确认失效；形状切换经 `saveZoneLayoutRegion` 完整校验并失效本空间排版。
+- 椭圆使用局部 U/V 半轴生成固定 64 点内接多边形并写入 `polygonMm`，新增 `ellipseBoundsMm` 保存四点矩形控制框。实际显示、有效可排区、白模和服务端校验因此使用同一椭圆采样轮廓，外接矩形角部不可排；无 Java、API 或数据库改动。
+- 椭圆仍显示四个控制角，拖角固定对角、独立缩放局部宽深并重新采样；切回矩形精确恢复当前控制框。移动、空间旋转和单位校准通过共享点变换同步实际环和控制框，避免漂移。
+- 椭圆不显示或保存 64 条采样弦的边长/墙距量测。白模直接使用椭圆采样轮廓，但本次颜色只改二维画布，3D 继续既有统一布置区材质。
+
+### 验证记录
+
+- `pnpm --dir frontend test:layout-regions`：23 组断言通过，新增椭圆面积、真实可排边界、精确切回、旋转局部轴、四角缩放、同步变换、颜色清洗与旧数据回归。测试编写中修正 JSON 快照丢弃 `undefined` 和旋转半轴期望值两处断言错误，最终全部通过。
+- `pnpm --dir frontend build`：通过；保留项目已有重复自动导入与大包体积警告，未声称独立 lint/typecheck。
+- `pnpm --dir frontend e2e:layout-regions`：首次因 `OfficeCanvas` 子目录组件自动导入带前缀、短名工具栏未渲染而超时；改为显式导入并重建后完整通过。覆盖工具栏贴下方、选色不改几何/排版确认、撤销、矩形/椭圆切换、椭圆缩放/移动/切回、叉号删除、普通多边形/隐藏/旧区域不显示及刷新恢复；全部拦截 API。
+- `BASE_URL=http://localhost:3002 pnpm --dir frontend e2e:workflows`：通过，使用本次生产构建的隔离预览并拦截 API。Browser 预览真实会话仅到登录页，不作为画布业务验收。
+- 截图：`output/layout-regions/01-layout-regions-facilities.png`，可见椭圆下方工具栏、大当前色块和预设色板。
+- 未执行：真实后端/数据库保存回读、人工业务验收、Java/CAD、独立 lint/typecheck 与统一 CI；未提交或部署。
