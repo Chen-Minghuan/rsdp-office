@@ -4,7 +4,7 @@
 
 2026-12-10 [FIX-002](tasks/FIX-002-nuxt-dev-server-base-url-cache.md) 修复 Nuxt 启动横幅出现 `http://localhost:3000D:/git/gitlujing/Git/office/` 并报 `Invalid URL`：CLI 提前监听时复用了 `node_modules/.cache/nuxt/dev-server.json` 中的脏 `baseURL`。仅修正该可再生缓存为 `/`，独立 3099 启动验证横幅正常，无源码改动；临时探针已删除，待用户重启 3000 前端确认。未提交。
 
-2026-12-10 [FIX-001](tasks/FIX-001-floor-plan-analysis-missing-columns.md) 修复老库启动后端报 `column "confirmed_rooms" does not exist`：schema.sql 的 `create table if not exists` 不会为已有表补列，老库 `floor_plan_analysis` 缺 `confirmed_rooms`/`layout_json`/`layout_revision` 三列（全库只读比对确认仅此三列）。新增幂等增量迁移并登记 `SchemaInitializer`，重启后端自动生效；迁移 SQL 已在事务内 dry-run 验证后回滚，`mvn compile` 通过。未对数据库做任何手动写入，待用户重启后端确认。未提交。
+2026-12-11 [FIX-001](tasks/FIX-001-floor-plan-analysis-missing-columns.md) 撤回此前为老库 `floor_plan_analysis` 补 `confirmed_rooms`/`layout_json`/`layout_revision` 的迁移及 `SchemaInitializer` 登记。对照 `upstream/main` 确认当前实体和 SQL 已不读取三列，既有闲置存储删除迁移会按保护条件清理它们，补列与 main 策略冲突。原始启动报错保留，但当时运行代码/数据库版本不一致的具体来源尚未定位，不再建议所有环境自动补列；未执行数据库写入、迁移或后端重启。
 
 2026-12-10 [UI-001](tasks/UI-001-nearby-notifications.md) 空间设计取消墨绿色浮动 Toast，改为工具栏下方“持续步骤/操作区 + 自动消失结果区”。合并/剔除明确两步、保留/删除对象和退出方式；再点当前工具或 Esc 退出，关闭结果不退出模式。普通失败 10 秒、复核失败 12 秒，错误顶部浅红、15px/600；真实未保存操作统一红色 ×。前端构建、空间布尔 10 项、MOCK 冒烟、工作流、空间核对专项及通知计时/悬停 Edge 检查通过，均使用模拟 API。未提交、未部署，待用户实测；Obsidian MCP 连接失败，知识库未同步。
 
