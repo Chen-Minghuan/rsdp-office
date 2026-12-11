@@ -1,10 +1,11 @@
 # LAYOUT-055 紫色按钮直调参考识别与草稿确认
 
-状态：已实现；构建、纯函数、参考识别专项与主工作流模拟 UI 通过；排版规划存在既有失败，真实模型验收未执行
+状态：已编码待验证（真实模型与样本业务验收未执行）
 
-日期：2026-12-10；2026-12-11 完成草稿恢复验证
+更新日期：2026-12-11
+负责人：Claude Code
 
-基线/交付版本：`zwx/feat-recognize` 工作区，未提交
+基线/交付版本：`05d5dcd7`；本轮验证与修复为工作区
 关联：[LAYOUT-043](LAYOUT-043-reference-and-mixed-layout.md)、[LAYOUT-049](LAYOUT-049-clear-and-recognize.md)、[LAYOUT-051](LAYOUT-051-reference-panel-sidebar.md)、[LAYOUT-053](LAYOUT-053-reference-scale-context.md)、[LAYOUT-054](LAYOUT-054-reference-orientation-evidence.md)
 
 ## 目标与验收
@@ -74,6 +75,10 @@
 
 | 日期 | 环境 | 命令或操作 | 实际结果 | 未覆盖项 |
 | --- | --- | --- | --- | --- |
+| 2026-12-11 | 当前工作区 / JDK 21 / Node / 模拟模型与纯函数 | `JAVA_HOME=D:/Java/jdk-21 mvn -f backend/pom.xml test`；`pnpm build`；`test:mixed-layout`、`test:layout-reference-task`、`test:layout-planning`、`test:reference-layouts`、`test:layout-references` | Java 全量 743 项，0 失败、0 错误、77 跳过；前端生产构建与五项纯函数测试通过。构建仅有既有重复导入和 chunk 大小警告 | 真实 Qwen、数据库业务验收、独立 lint/typecheck |
+| 2026-12-11 | 当前工作区 / 本机 Chrome / 模拟 API | `e2e:preview-drag`、`e2e:multi-furniture`、`e2e:single-space`、`e2e:workflows`、`MOCK_API=1 e2e:smoke`、`e2e:layout-planning`、`e2e:auto-layout` | 全部通过；排版规划完整执行到组合生成/应用、撤销、候选和自动清空，不再停于原购物车断言 | 真实后端、Qwen 与业务验收 |
+| 2026-12-11 | 测试入口维护 | 排版规划购物车/页签/窄屏断言、单空间画布保存 mock、自动布局权限与模块选择器 | 初次失败分别定位为购物车 POST 未返回 CartDto、切空间/刷新后未恢复自动布局页签、1100px 既改纵向布局仍要求首屏可见、推荐前保存画布返回 null，以及自动布局 mock 缺少 EDIT 权限和仍使用已删除的模块选择器；修正 mock 和断言后上述专项通过，生产代码未改 | 初次失败输出保留在本轮会话记录 |
+| 2026-12-11 | 当前工作区 / 文档与差异 | 10 份相对 `main` 有变更的 Markdown 相对链接检查；`git diff --check` | 链接目标均存在，差异无空白错误 | 历史未变更文档与截图不在本轮检查范围 |
 | 2026-12-11 | JDK 21 / 模拟模型 | `mvn -f backend/pom.xml -Dtest=QwenVisionClientTest,OfficeLayoutReferenceControllerTest test`；`mvn -f backend/pom.xml test` | 定向 42 项通过；全量 727 项，0 失败、0 错误、67 跳过；请求提示词包含固定图例宽深、中心保持、方向换算、禁止缩放及无尺度降级，响应 bbox 仍原样透传 | 真实 Qwen 是否遵守、真实图纸尺寸与业务效果 |
 | 2026-12-11 | 文档与差异 | 6 份变更 Markdown 相对链接检查、`git diff --check` | 链接均存在，差异无空白错误；仅 LF→CRLF 提示 | 历史未变更文档不在本轮检查范围 |
 | 2026-12-10 | Nuxt 生产构建 | `pnpm --dir frontend build` | 通过；仅既有重复导入和 chunk 大小警告 | 真实运行时与模型 |
@@ -100,4 +105,4 @@
 
 ## 交付边界
 
-未修改后端接口、数据库或 CAD 服务；本轮不重复运行 Java/CAD 全量测试。未执行独立 lint/typecheck、统一 CI、真实后端联调、真实 Qwen 或用户图纸业务验收，未提交或部署。
+本轮补测未修改生产代码、后端接口、数据库或 CAD 服务；已重新执行 Java 全量测试，CAD 未改动故未运行。未执行独立 lint/typecheck、统一 CI、真实后端联调、真实 Qwen 或用户图纸业务验收，未提交或部署。当前 shell 未配置 `DASHSCOPE_API_KEY`，因此真实模型验收仍待具备配置和固定样本后执行。

@@ -42,3 +42,5 @@
 2026-12-11 按用户要求移除组合面板的「离墙距离、组合净距、距保留家具」三个可调输入及可变状态，新组合固定使用 `OFFICE_LAYOUT_SPACING`；算法入参、默认约束、历史布局间距和参考原图全零间距均不变。前端构建、`test:mixed-layout`、`e2e:preview-drag` 通过，预览拖动专项实际断言三个输入均不存在，并继续通过组合生成、拖动、应用及参考识别流程。`e2e:layout-planning` 仍在本改动前已记录的第 198 行「undo restores associated selections」断言失败，未执行到本次组合面板段。浏览器用例使用本机 Chrome 和模拟 API；真实后端/Qwen、业务验收、独立 lint/typecheck 与统一 CI 未执行。
 
 2026-12-11 按用户要求移除组合面板「综合评分排序」开关，`proposal` 不再向 `planMixedLayout` 传 `scoreMode`，`applicationPreferences` 在自动组合和参考原图应用中均剔除该字段，固定使用默认 legacy 排序；共享 balanced 算法及单模块入口不变。前端构建、`test:mixed-layout` 通过；`e2e:preview-drag` 首次因默认 Playwright 浏览器缺失未进入用例，改用本机 Chrome 后通过，实际断言开关不存在、应用后偏好无 `scoreMode`，并回归组合生成/拖动/应用及参考识别。浏览器用例使用模拟 API；真实后端/Qwen、业务验收、独立 lint/typecheck 与统一 CI 未执行。
+
+2026-12-11 分支评审补测：修正排版规划测试的购物车 CartDto mock、切空间/刷新后的自动布局页签恢复和 1100px 窄屏滚动可达断言后，`e2e:layout-planning` 完整通过，实际覆盖本次组合面板的三个间距输入移除、候选生成/应用、撤销及自动清空。同期前端构建、五项布局/参考纯函数测试、`e2e:preview-drag`、`e2e:multi-furniture`、`e2e:single-space`、`e2e:workflows` 与 `MOCK_API=1 e2e:smoke` 通过；Java 全量 743 项，0 失败、0 错误、77 跳过。全部 UI 使用本机 Chrome 和模拟 API，真实后端/Qwen 与业务验收未执行。

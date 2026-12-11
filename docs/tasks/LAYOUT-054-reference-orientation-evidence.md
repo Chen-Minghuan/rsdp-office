@@ -1,9 +1,9 @@
 # LAYOUT-054 家具方向证据与确定性角度映射
 
-状态：已实现，单元/模拟 UI 验证通过；真实模型与样本业务验收待执行
-更新日期：2026-12-10
+状态：已编码待验证（单元/模拟 UI 验证通过；真实模型与样本业务验收待执行）
+更新日期：2026-12-11
 负责人：Claude Code
-基线/交付版本：`zwx/feat-recognize` 分支
+基线/交付版本：`05d5dcd7`；本轮验证与修复为工作区
 关联：[LAYOUT-053](LAYOUT-053-reference-scale-context.md)、[LAYOUT-043](LAYOUT-043-reference-and-mixed-layout.md)、[LAYOUT-055](LAYOUT-055-direct-reference-recognition.md)、[视觉配置](../vision-configuration.md)
 
 > 2026-12-10 当前入口由 LAYOUT-055 提供紫色按钮直调识别；全部有效结果先进入参考草稿，低可信家具恢复逐项确认或删除，确认/拖动/旋转后记录 manual，用户显式应用时才写正式画布。方向证据与后端角度映射仍是当前契约。

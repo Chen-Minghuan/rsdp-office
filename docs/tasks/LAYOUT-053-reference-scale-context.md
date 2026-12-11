@@ -1,9 +1,9 @@
 # LAYOUT-053 家具识别接入实际空间比例
 
-状态：已实现，单元/模拟 UI 验证通过；真实模型与样本业务验收待执行
-更新日期：2026-12-10
+状态：已编码待验证（单元/模拟 UI 验证通过；真实模型与样本业务验收待执行）
+更新日期：2026-12-11
 负责人：Claude Code
-基线/交付版本：`zwx/feat-recognize` 分支
+基线/交付版本：`05d5dcd7`；本轮验证与修复为工作区
 关联：[LAYOUT-043](LAYOUT-043-reference-and-mixed-layout.md)、[LAYOUT-051](LAYOUT-051-reference-panel-sidebar.md)、[LAYOUT-054](LAYOUT-054-reference-orientation-evidence.md)、[LAYOUT-055](LAYOUT-055-direct-reference-recognition.md)、[架构参考原图](../architecture.md)、[视觉配置](../vision-configuration.md)
 
 > 2026-12-11 后续提示词约束：模型选定一条图例记录后，有有效尺度时必须按该记录固定 `widthMm/depthMm`、方向和 crop 生成同中心归一化 bbox；同一 `templateId` 多规格只能选一条，不得按绘制大小、遮挡或截断缩放。缺少尺度时结果低可信且不能保证固定毫米尺寸。仅修改提示词，不改响应解析或前端几何；真实模型遵守情况待固定样本验收。
