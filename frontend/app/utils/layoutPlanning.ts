@@ -6,7 +6,6 @@ import { officeFurnitureFootprint, officePlacementHardProblem, officePlacementSo
 import { canvasZoneBounds } from './officeCanvasView'
 import { OFFICE_ARRANGEMENT_RULE_VERSION, productStyleForTemplate, presetsForProductStyle } from './officeArrangementPresets'
 import { zoneLayoutExclusions } from './spatial/obstacles'
-import { allowedPlacementAreas, ringWithinPlacementAreas } from './spatial/layoutRegions'
 import { facilityLayoutHints } from './spatial/facilities'
 import { rectOverlapsBlocker } from './layoutConstraints'
 import { footprintsOverlap, furnitureFootprintRects, furnitureOverlapsBlocker, rectOverlapsFootprints } from './furnitureFootprint'
@@ -145,12 +144,8 @@ export function planLayoutProposal(zone: ZoneObject, existing: FurnitureObject[]
   }
   const channelProblem = channels.length ? validateChannels(zone, channels) : null
   if (channelProblem) return { ...result, problem: channelProblem }
-  // GEOM-016：有启用布置区时，自动排版把「启用区并集 ∩ 空间」当作可排轮廓（多边形，非包围盒）。
-  const placementAreas = allowedPlacementAreas(zone)
-  if (placementAreas !== null && !placementAreas.length) return { ...result, problem: '启用的布置区与空间没有可排布交集，请调整布置区', problemAdvice: layoutFailureAdvice(zone, goal) }
-  const insideLayout = (rect: { x: number; y: number; w: number; h: number }) => placementAreas === null
-    ? layoutRectInsideRing(rect, zone.polygon!)
-    : ringWithinPlacementAreas(placementAreas, [[rect.x, rect.y], [rect.x + rect.w, rect.y], [rect.x + rect.w, rect.y + rect.h], [rect.x, rect.y + rect.h]])
+  // 泡泡图只作可视化；自动排版始终使用真实房间轮廓。
+  const insideLayout = (rect: { x: number; y: number; w: number; h: number }) => layoutRectInsideRing(rect, zone.polygon!)
   const bounds = canvasZoneBounds(zone)
   // 课桌式网格由 planOfficeFurniture 原生切段排版，通道不进 blockers（否则首排豁免和贴边落子会被间距规则误杀）；
   // 会议/职员桌等排布把通道作为硬阻挡并入既有避障。

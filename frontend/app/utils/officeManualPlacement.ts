@@ -5,7 +5,7 @@ import { layoutRectInsideRing, seatSideRect } from '~/utils/officeAutoLayout'
 import { furnitureById } from '~/utils/manualFurniture'
 import { uid } from '~/utils/helpers'
 import { zoneLayoutExclusions } from './spatial/obstacles'
-import { allowedPlacementAreas, ringWithinPlacementAreas } from './spatial/layoutRegions'
+import { ringWithinPlacementAreas } from './spatial/layoutRegions'
 import { rotatedFurnitureFootprint as officeFurnitureFootprint } from './layoutConstraints'
 import { furnitureIntersects } from './meetingFurnitureCollision'
 import { RACETRACK_TABLE } from './meetingRingTable'
@@ -53,9 +53,7 @@ export function officePlacementHardProblem(zone: ZoneObject, candidate: Furnitur
     ? rings.every(ring => ringWithinPlacementAreas([{ outer: room, holes: [] }], ring))
     : layoutRectInsideRing(footprint, room)
   if (!insideRoom) return '此位置超出空间边界'
-  const areas = allowedPlacementAreas(zone)
-  if (areas !== null && !areas.length) return '启用的布置区与空间没有可排布交集'
-  if (!rings.every(ring => ringWithinPlacementAreas(areas, ring))) return '此位置超出已启用的家具布置区'
+  // 泡泡图仅作布置可视化，不限制家具位置；真实房间轮廓仍是硬边界。
   // L 型桌按主台面 + 侧翼两块判定，内角可放椅子或相邻家具。
   for (const item of existing) {
     if (item.zoneId !== zone.id || !furnitureIntersects(candidate, item, spacing.gapMm)) continue

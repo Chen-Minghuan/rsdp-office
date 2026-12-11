@@ -276,7 +276,7 @@ function removeChannel(id: string) {
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">泡泡图</strong>
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="region-tool-rect" @click="startRegionTool('rect')">矩形泡泡图</button>
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="region-tool-poly" @click="startRegionTool('poly')">多边形泡泡图</button>
-      <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">启用中的泡泡图限制家具可排范围（并集 ∩ 空间轮廓）；没有启用区时维持全房间可排。多边形逐点绘制，Enter 或双击结束，Esc 取消。列表与开关在画布左下角面板。</p>
+      <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">泡泡图用于可视化布置，不限制家具可排范围。多边形逐点绘制，Enter 或双击结束，Esc 取消。列表与开关在画布左下角面板。</p>
     </div>
     <div v-if="openPopover === 'facilities' && zone" class="absolute left-64 top-full z-30 w-72 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="facility-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">设施 / 点位标注</strong>

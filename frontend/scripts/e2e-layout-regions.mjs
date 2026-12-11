@@ -53,6 +53,8 @@ try {
   const regions = () => zoneState().then(zone => zone.layoutRegions || [])
   const facilities = () => zoneState().then(zone => zone.facilities || [])
   const regionRow = id => page.locator('[data-testid="layout-region-panel"] [data-region-id="' + id + '"]')
+  const regionPolygon = id => page.locator('svg[data-testid="layout-regions"] polygon[data-region-id="' + id + '"]')
+  const panel = page.getByTestId('layout-region-panel')
   async function zoneBox() {
     const box = await page.locator('polygon[data-id="ROOM-001"]').boundingBox()
     assert.ok(box, '空间轮廓应渲染')
@@ -136,6 +138,18 @@ try {
     }
     return null
   }
+  /** 未选中时管理面板隐藏；需要先在画布选中泡泡图，再切到目标区域行。 */
+  async function selectRegion(id) {
+    if (!await panel.count()) {
+      const polygon = regionPolygon(id)
+      await polygon.waitFor()
+      const freePoint = await polygonFreePoint(polygon, id)
+      assert.ok(freePoint, '应能找到未被遮挡的泡泡图用于选中')
+      await page.mouse.click(freePoint.x, freePoint.y)
+      await panel.waitFor()
+    }
+    await regionRow(id).click()
+  }
   /** 家具未覆盖的相对坐标（避开自动排版占位的区域，防止标注落点被家具拦截）。 */
   async function freeFraction(candidates) {
     const state = await stored()
@@ -173,18 +187,9 @@ try {
   assert.equal((await zoneState()).layoutRegions, undefined, '旧画布没有布置区字段，不得自动创建')
   assert.equal((await zoneState()).facilities, undefined, '旧画布没有设施字段，不得自动创建')
 
-  // 空状态：面板默认收起为小胶囊，不占画布；点击展开/收起
-  const panelToggle = page.getByTestId('layout-region-panel-toggle')
-  await panelToggle.waitFor()
-  await assertCanvasLowerLeft(panelToggle, '收起状态的泡泡图胶囊')
-  assert.equal(await page.getByTestId('layout-region-panel').count(), 0, '空状态面板默认收起为胶囊')
-  await panelToggle.click()
-  const panel = page.getByTestId('layout-region-panel')
-  await panel.waitFor()
-  await assertCanvasLowerLeft(panel, '展开状态的泡泡图面板')
-  await panel.getByText('暂无泡泡图', { exact: false }).waitFor()
-  await page.getByTestId('layout-region-panel-collapse').click()
-  await panelToggle.waitFor()
+  // 空状态且未选中泡泡图：不显示管理面板或旧折叠入口
+  assert.equal(await panel.count(), 0, '未选中泡泡图时隐藏管理面板')
+  assert.equal(await page.getByTestId('layout-region-panel-toggle').count(), 0, '不再显示独立的泡泡图折叠入口')
 
   // 1. 矩形布置区：拖绘 → 首个区域自动设主、默认启用
   await page.getByTestId('toolbar-regions').click()
@@ -192,7 +197,8 @@ try {
   await dragOnZone(0.35, 0.15, 0.6, 0.5)
   await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id]').waitFor()
   assert.equal((await regions()).length, 1)
-  await panel.waitFor() // 首个布置区创建后面板自动展开
+  await panel.waitFor() // 新建后自动选中并显示管理面板
+  await assertCanvasLowerLeft(panel, '选中状态的泡泡图面板')
   let region = (await regions())[0]
   assert.equal(region.isPrimary, true, '首个布置区自动设主')
   assert.equal(region.enabled, true)
@@ -202,8 +208,46 @@ try {
   assert.equal(region.shape, 'rect', '矩形工具显式保存编辑语义')
   assert.ok(region.wallOffsetsMm?.length === 4, '保存时刷新每条边距墙量测')
   await panel.getByTestId('region-primary-badge').waitFor()
-  await page.getByTestId('region-edge-measurements').waitFor()
-  assert.equal(await page.locator('[data-testid="region-edge-measurements"] li').count(), 4, '矩形布置区四条边量测')
+
+  // 泡泡图快捷栏不提供添加入口；从手动布局打开家具目录，点击泡泡图空白处新增家具，随后撤销以保持后续夹具。
+  assert.equal(await page.getByTestId('region-add-furniture').count(), 0, '泡泡图快捷栏不显示添加家具按钮')
+  const beforeModuleIds = (await stored()).objects.filter(item => item.kind === 'furniture').map(item => item.id)
+  await page.getByTestId('tab-product-selection').click()
+  await page.getByTestId('unit-module-catalog').waitFor()
+  const meetingCatalog = page.locator('[data-catalog-category="座椅"]')
+  if (await meetingCatalog.evaluate(element => !element.open)) await meetingCatalog.locator('summary').click()
+  await page.locator('[data-product-module-id="chair-meeting"]').click()
+  await clickOnZone(0.475, 0.325)
+  const afterModuleState = await stored()
+  const addedModule = afterModuleState.objects.find(item => item.kind === 'furniture' && !beforeModuleIds.includes(item.id))
+  assert.ok(addedModule, '点击泡泡图内部应新增家具，放置事件不能被泡泡图吞掉')
+  assert.equal(addedModule.zoneId, 'ROOM-001')
+  assert.equal(addedModule.furnitureTemplateId, 'chair-meeting')
+  await page.getByRole('button', { name: '结束摆放', exact: true }).click()
+
+  // 管理面板与快捷工具栏只跟随当前泡泡图选中状态：改选家具或 Esc 取消选中后立即隐藏。
+  await selectRegion(region.regionId)
+  await page.getByTestId('region-toolbar').waitFor()
+  const firstFurnitureSlot = page.locator('[data-testid^="furniture-strip-item-"]').first()
+  await firstFurnitureSlot.waitFor()
+  await firstFurnitureSlot.click()
+  assert.equal(await page.getByTestId('region-toolbar').count(), 0, '改选家具后隐藏泡泡图快捷工具栏')
+  assert.equal(await panel.count(), 0, '改选家具后隐藏泡泡图管理面板')
+  await firstFurnitureSlot.click()
+  await selectRegion(region.regionId)
+  await page.getByTestId('region-toolbar').waitFor()
+  await page.keyboard.press('Escape')
+  assert.equal(await page.getByTestId('region-toolbar').count(), 0, 'Esc 取消泡泡图选中后隐藏快捷工具栏')
+  assert.equal(await panel.count(), 0, 'Esc 取消泡泡图选中后隐藏管理面板')
+  await selectRegion(region.regionId)
+  await page.getByTestId('region-toolbar').waitFor()
+  await page.getByTestId('layout-region-panel-close').click()
+  assert.equal(await panel.count(), 0, '关闭按钮取消选中并隐藏管理面板')
+  await selectRegion(region.regionId)
+  await page.getByTestId('region-toolbar').waitFor()
+
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  assert.equal((await stored()).objects.filter(item => item.kind === 'furniture').length, beforeModuleIds.length, '新增家具可撤销')
 
   // 2. 多边形布置区：逐点绘制 + Enter 结束
   await page.getByTestId('toolbar-regions').click()
@@ -221,14 +265,12 @@ try {
   assert.equal(second.shape, 'polygon', '四点矩形轮廓仍保留多边形工具语义')
   assert.equal(second.name, '泡泡图 2')
 
-  // 3. 第三个矩形布置区（左侧）：先收起左下角面板，避免遮挡实际拖绘路径
+  // 3. 第三个矩形布置区（左侧）：切换绘制工具会取消选中并隐藏面板，避免遮挡拖绘路径
   await page.getByTestId('toolbar-regions').click()
   await page.getByTestId('region-tool-rect').click()
-  await page.getByTestId('layout-region-panel-collapse').click()
-  await panelToggle.waitFor()
+  assert.equal(await panel.count(), 0, '绘制工具激活时隐藏未选中的泡泡图面板')
   await dragOnZone(0.08, 0.55, 0.25, 0.85)
   assert.equal((await regions()).length, 3)
-  await panelToggle.click()
   await panel.waitFor()
 
   // 4. 设主：区域 2 升主，区域 1 降主（同空间最多一个主布置区）
@@ -255,8 +297,7 @@ try {
   assert.equal((await regions())[2].enabled, true)
 
   // 6. 新矩形角点缩放：固定对角、联动相邻角、保持直角，宽深不要求等比
-  await regionRow((await regions())[0].regionId).click()
-  await page.getByTestId('region-edge-measurements').waitFor()
+  await selectRegion((await regions())[0].regionId)
   const beforeVertex = (await regions())[0].polygonMm
   const movedVertexIndex = await dragAvailableRegionVertex(beforeVertex.length, 14, 10)
   assert.ok(movedVertexIndex >= 0, '应能找到未被遮挡的矩形角点')
@@ -348,7 +389,7 @@ try {
   assert.equal(restoredRectangle.color, '#DC2626', '切换形状保留颜色')
 
   // 7b. 多边形工具即使画出四点矩形，拖动时仍只修改被拖顶点
-  await regionRow(second.regionId).click()
+  await selectRegion(second.regionId)
   const beforePolygonEdit = (await regions()).find(item => item.regionId === second.regionId)
   const polygonVertexIndex = await dragAvailableRegionVertex(beforePolygonEdit.polygonMm.length, 12, 9)
   assert.ok(polygonVertexIndex >= 0, '应能找到未被遮挡的多边形顶点')
@@ -371,14 +412,14 @@ try {
   assert.equal((await regions())[1].isPrimary, true, '撤销恢复删除前的主布置区标记')
 
   // 9b. 工具栏叉号删除并撤销；普通多边形不出现快捷工具栏
-  await regionRow(third.regionId).click()
+  await selectRegion(third.regionId)
   await page.getByTestId('region-toolbar').waitFor()
   await page.getByTestId('region-toolbar-delete').click()
   assert.equal((await regions()).length, 2, '工具栏叉号删除当前布置区')
   assert.equal(await page.getByTestId('region-toolbar').count(), 0, '删除后清除选中工具栏')
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.equal((await regions()).length, 3, '撤销恢复工具栏删除')
-  await regionRow(second.regionId).click()
+  await selectRegion(second.regionId)
   assert.equal(await page.getByTestId('region-toolbar').count(), 0, '普通多边形不显示形状/颜色工具栏')
 
   // 10. GEOM-018 电源点位：复用电箱的占地矩形拖绘（选空闲位置避免落点被家具/布置区拦截），拖角点调大小，名称标注可见
@@ -486,7 +527,7 @@ try {
   assert.equal(((await zoneState()).obstacles || []).length, 0, '设施不进入建筑约束（不扣净面积）')
 
   // 16. 椭圆/颜色刷新持久化；截图保留选中工具栏与大当前色块
-  await regionRow(restoredRectangle.regionId).click()
+  await selectRegion(restoredRectangle.regionId)
   await page.getByTestId('region-toggle-shape').click()
   const persistedEllipse = (await regions()).find(item => item.regionId === restoredRectangle.regionId)
   assert.equal(persistedEllipse.shape, 'ellipse')
@@ -498,10 +539,10 @@ try {
   await page.reload({ waitUntil: 'networkidle' })
   assert.deepEqual(await regions(), beforeReload.regions, '布置区刷新后保留')
   assert.deepEqual(await facilities(), beforeReload.facilities, '设施刷新后保留')
-  await page.getByTestId('layout-region-panel').waitFor()
   await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id]').first().waitFor()
   await page.locator('svg[data-testid="spatial-facilities"] [data-facility-id]').first().waitFor()
-  await regionRow(persistedEllipse.regionId).click()
+  assert.equal(await panel.count(), 0, '刷新后未选中泡泡图，管理面板保持隐藏')
+  await selectRegion(persistedEllipse.regionId)
   await page.getByTestId('region-toolbar').waitFor()
   assert.equal(await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id="' + persistedEllipse.regionId + '"]').getAttribute('data-shape'), 'ellipse')
   await page.getByTestId('region-color-trigger').click()
@@ -556,12 +597,11 @@ try {
     localStorage.setItem(key, JSON.stringify(state))
   }, [storageKey, legacyRegionSource])
   await page.reload({ waitUntil: 'networkidle' })
-  await page.getByTestId('layout-region-panel').waitFor()
   const legacyRegionBefore = (await regions()).find(item => item.regionId === 'LEGACY-REGION')
   assert.equal(legacyRegionBefore.shape, undefined, '旧区域不自动推断矩形')
   assert.deepEqual(legacyRegionBefore.polygonMm, legacyRegionSource.polygonMm, '旧区域加载不改变几何')
   assert.equal((await stored()).canvasRevision, legacyRegionRevision, '旧区域加载不增加画布修订')
-  await regionRow('LEGACY-REGION').click()
+  await selectRegion('LEGACY-REGION')
   assert.equal(await page.getByTestId('region-toolbar').count(), 0, '无 shape 旧区域不显示快捷工具栏')
   const legacyVertexIndex = await dragAvailableRegionVertex(legacyRegionBefore.polygonMm.length, 11, 7)
   assert.ok(legacyVertexIndex >= 0, '应能找到旧区域可拖顶点')
@@ -572,7 +612,7 @@ try {
     if (index !== legacyVertexIndex) assert.deepEqual(legacyRegionAfter.polygonMm[index], legacyRegionBefore.polygonMm[index], '旧区域其他顶点保持不动')
   }
   assert.deepEqual(errors, [])
-  console.log('布置区/设施标注 UI 通过：矩形固定对角缩放；矩形/椭圆切换、选色工具栏与叉号删除；椭圆四角缩放及精确切回；普通多边形与旧数据仅编辑单顶点；设主、启停、显隐、移动、撤销和刷新持久化回归。使用模拟 API。')
+  console.log('布置区/设施标注 UI 通过：快捷栏无添加入口，手动布局打开家具目录、区内点击新增及撤销；改选家具、Esc 或关闭后隐藏管理面板与快捷工具栏；矩形固定对角缩放；矩形/椭圆切换、选色工具栏与叉号删除；椭圆四角缩放及精确切回；普通多边形与旧数据仅编辑单顶点；设主、启停、显隐、移动、撤销和刷新持久化回归。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

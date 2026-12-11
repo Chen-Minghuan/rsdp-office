@@ -195,7 +195,6 @@ try {
   await toggleDimensions.click()
   await spaceLength.waitFor()
   await spaceWidth.waitFor()
-  await designCanvas.getByTestId('layout-region-panel-toggle').waitFor()
   for (const width of [1440, 1024, 900]) {
     await page.setViewportSize({ width, height: 900 })
     await designCanvas.locator('[data-id="A"]').click()

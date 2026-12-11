@@ -9,11 +9,9 @@ import { ringProblem, zoneRing } from './review'
  * 坐标约定：LayoutRegion.polygonMm 为世界毫米、Y 向上（与 SpatialObstacle.geometry.outer 同一约定）；
  * 画布/排版坐标与 zone.polygon 一致（毫米场景 Y 向下），用 layoutRegionRing 换算。
  *
- * 有效可排区规则（供布局引擎 C 调用，前后端必须等价）：
- * - 空间没有启用的布置区 → allowedPlacementAreas 返回 null，维持旧的全房间可排布行为；
- * - 有启用区 → 有效区 = 启用区并集 ∩ 空间净轮廓（多边形，可为多块/带孔，绝不退化为矩形包围盒）；
- * - 硬禁放区/门洞净空/通道仍由既有 zoneLayoutExclusions / 通道校验另行扣除，不在本模块重复；
- * - visible 只影响渲染，绝不进入本模块任何计算。
+ * 泡泡图仅用于布置可视化，不参与家具可排范围或确认校验。
+ * 真实房间轮廓、硬禁放区/门洞净空/通道仍由各自校验处理。
+ * visible 只影响渲染，enabled 只影响显示样式。
  */
 
 type Ring = Array<[number, number]>
@@ -108,11 +106,6 @@ export function layoutRegionsForZone(zone: ZoneObject): LayoutRegion[] {
   return (zone.layoutRegions || []).filter(region => region && region.spaceId === zone.id)
 }
 
-/** 启用中的布置区；visible 不影响。 */
-export function activeLayoutRegionsForZone(zone: ZoneObject): LayoutRegion[] {
-  return layoutRegionsForZone(zone).filter(region => region.enabled)
-}
-
 function multiArea(mp: MultiPolygon): number {
   let area = 0
   for (const polygon of mp) {
@@ -146,36 +139,10 @@ function ringAreaOf(ring: Ring): number {
   return sum / 2
 }
 
-/** 单块有效可排区：一个外环 + 零至多个孔洞。 */
+/** 单块多边形区域：一个外环 + 零至多个孔洞。 */
 export interface PlacementArea {
   outer: Ring
   holes: Ring[]
-}
-
-/**
- * 有效可排区（画布坐标，毫米场景 Y 向下）：
- * - null = 无启用布置区，维持旧的全房间行为（调用方继续用空间轮廓）；
- * - [] = 有启用区但与空间净轮廓没有交集，当前不可排布任何家具；
- * - 其他 = 启用区并集 ∩ 空间净轮廓，保留多块与孔洞。
- * 轮廓无效（自交/退化）的启用区被跳过并应由 layoutRegionProblem 在 UI 标记。
- */
-export function allowedPlacementAreas(zone: ZoneObject): PlacementArea[] | null {
-  const ring = zoneRing(zone)
-  const actives = activeLayoutRegionsForZone(zone).filter(region => !ringProblem(layoutRegionRing(zone, region)))
-  if (!actives.length) return null
-  if (ring.length < 3) return []
-  let mp: MultiPolygon = []
-  for (const region of actives) {
-    const regionRing = layoutRegionRing(zone, region)
-    mp = mp.length ? (polygonClipping.union(mp, toMulti(regionRing)) as MultiPolygon) : toMulti(regionRing)
-  }
-  mp = polygonClipping.intersection(mp, toMulti(ring)) as MultiPolygon
-  // polygon-clipping 输出首尾重复的闭合环；归一化为不重复首尾点的环（与 zone.polygon 约定一致，避免下游 ringProblem 误判退化边）。
-  const unclose = (ring: Ring): Ring => ring.length > 1 && Math.hypot(ring[0][0] - ring[ring.length - 1][0], ring[0][1] - ring[ring.length - 1][1]) <= 0.02 ? ring.slice(0, -1) : ring
-  return mp
-    .filter(polygon => polygon.length && polygon[0].length >= 3)
-    .map(polygon => ({ outer: unclose(polygon[0]), holes: polygon.slice(1).map(unclose) }))
-    .filter(area => Math.abs(ringAreaOf(area.outer)) > 1)
 }
 
 export function placementAreasToMulti(areas: PlacementArea[]): MultiPolygon {
@@ -183,7 +150,7 @@ export function placementAreasToMulti(areas: PlacementArea[]): MultiPolygon {
 }
 
 /**
- * 家具占地环是否完整落在有效可排区内。areas 为 null（无启用区）时恒 true，由调用方按旧规则检查空间轮廓。
+ * 占地环是否完整落在指定多边形区域内；用于真实房间等完整包含校验。
  * toleranceMm2 默认 1 mm²，与 ringProblem 的面积下限同量级，仅吸收布尔运算浮点尾差。
  */
 export function ringWithinPlacementAreas(areas: PlacementArea[] | null, ring: Ring, toleranceMm2 = 1): boolean {

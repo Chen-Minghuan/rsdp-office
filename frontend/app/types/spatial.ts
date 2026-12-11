@@ -128,7 +128,7 @@ export type SpatialObstacleKind = 'COLUMN' | 'SHAFT' | 'NO_PLACEMENT' | 'DOOR_CL
  * 正向家具布置区（GEOM-016）：独立于空间轮廓与障碍物（obstacles）的可选对象。
  * polygonMm 为世界毫米、Y 向上，与 SpatialObstacle.geometry.outer 同一约定；
  * 渲染/画布交互时按 zone.reviewUnit 取反 Y（同 obstacleRing）。
- * 同空间最多一个 isPrimary=true；没有启用区时维持旧的全房间可排布行为。
+ * 同空间最多一个 isPrimary=true；泡泡图仅作可视化，不限制家具可排范围。
  */
 export interface LayoutRegion {
   regionId: string
@@ -137,15 +137,15 @@ export interface LayoutRegion {
   polygonMm: Array<[number, number]>
   /** 编辑语义：rect=矩形角点缩放；ellipse=内接椭圆；polygon=单顶点编辑。旧数据缺失时按 polygon 处理。 */
   shape?: 'rect' | 'ellipse' | 'polygon'
-  /** 椭圆的四点矩形控制框（WORLD_MM）：用于四角缩放和精确切回矩形；实际可排轮廓始终是 polygonMm。 */
+  /** 椭圆的四点矩形控制框（WORLD_MM）：用于四角缩放和精确切回矩形；实际显示轮廓始终是 polygonMm。 */
   ellipseBoundsMm?: Array<[number, number]>
   /** 二维画布颜色（#RRGGBB）；缺省使用布置区绿色，不参与几何计算。 */
   color?: string
-  /** 主布置区只用于优先布局/聚焦展示，不代表其他启用区被禁止。 */
+  /** 主布置区只用于高亮/聚焦展示，不影响其他区域或家具布局。 */
   isPrimary: boolean
-  /** 显隐只影响渲染，绝不改变几何计算与家具可排区。 */
+  /** 显隐只影响是否渲染，不改变泡泡图几何。 */
   visible: boolean
-  /** 启用才参与有效可排区计算；需有明确 UI 开关。 */
+  /** 启用状态只影响高亮/虚线显示，不参与家具位置校验。 */
   enabled: boolean
   /** 每条边的距墙量测结果（只读展示；edgeIndex 对应 polygonMm 的边序号，由量测函数刷新，不用于几何内缩）。 */
   wallOffsetsMm?: Array<{ edgeIndex: number; distanceMm: number }>

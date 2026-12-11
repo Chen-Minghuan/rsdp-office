@@ -22,12 +22,12 @@ async function load(path) {
 }
 const regions = await import(await load(new URL('../app/utils/spatial/layoutRegions.ts', import.meta.url)))
 const {
-  layoutRegionRing, layoutRegionWorldRing, activeLayoutRegionsForZone, allowedPlacementAreas,
-  ringWithinPlacementAreas, layoutRegionProblem, layoutRegionEdgeMeasurements,
+  layoutRegionRing, layoutRegionWorldRing, ringWithinPlacementAreas, layoutRegionProblem, layoutRegionEdgeMeasurements,
   sanitizeLayoutRegions, setPrimaryLayoutRegion, removeLayoutRegion,
   moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionEllipse, toggleLayoutRegionShape,
   transformLayoutRegionGeometry, layoutRegionControlRing, layoutRegionColor, LAYOUT_REGION_ELLIPSE_SEGMENTS, nextLayoutRegionName, pointInRing,
 } = regions
+const { officePlacementHardProblem } = await import(await load(new URL('../app/utils/officeManualPlacement.ts', import.meta.url)))
 
 // 画布坐标（毫米场景 Y 向下）矩形环。
 const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
@@ -40,7 +40,6 @@ const makeRegion = (canvasRing, extra = {}) => ({
   ...extra,
 })
 const areaOf = (ring) => Math.abs(ring.reduce((sum, p, i) => { const q = ring[(i + 1) % ring.length]; return sum + p[0] * q[1] - q[0] * p[1] }, 0)) / 2
-const totalArea = (areas) => areas.reduce((sum, a) => sum + areaOf(a.outer) - a.holes.reduce((s, h) => s + areaOf(h), 0), 0)
 const assertPointClose = (actual, expected, message) => {
   assert.ok(Math.hypot(actual[0] - expected[0], actual[1] - expected[1]) < 1e-6, `${message}: ${actual} ≠ ${expected}`)
 }
@@ -56,103 +55,33 @@ const assertRectangle = (ring) => {
 // 9000×6000 房间（画布坐标原点左上）。
 const room = rect(0, 0, 9000, 6000)
 
-// 1. 无布置区 → null（维持旧的全房间行为）；有区但全部停用 → 同样 null。
+// 1. 通用完整包含函数仍用于真实房间等硬边界。
 {
-  const zone = makeZone(room)
-  assert.equal(allowedPlacementAreas(zone), null, 'no regions → unconstrained')
-  assert.equal(ringWithinPlacementAreas(null, rect(-999, -999, 100, 100)), true, 'null areas allow anything')
-  zone.layoutRegions = [makeRegion(rect(1000, 1000, 3000, 2000), { enabled: false })]
-  assert.equal(allowedPlacementAreas(zone), null, 'all disabled → unconstrained')
-  assert.equal(activeLayoutRegionsForZone(zone).length, 0)
+  const areas = [{ outer: room, holes: [] }]
+  assert.ok(ringWithinPlacementAreas(areas, rect(100, 100, 800, 600)), '房间内占地允许')
+  assert.ok(!ringWithinPlacementAreas(areas, rect(8500, 100, 800, 600)), '越出真实房间拒绝')
 }
 
-// 2. 单个矩形区：有效区等于该区；visible=false 不影响计算。
+// 2. 泡泡图不再限制家具：跨边、完全在区外均允许；真实房间越界仍拒绝。
 {
-  const zone = makeZone(room, { layoutRegions: [makeRegion(rect(1000, 1000, 3000, 2000), { visible: false })] })
-  const areas = allowedPlacementAreas(zone)
-  assert.equal(areas.length, 1)
-  assert.equal(totalArea(areas), 3000 * 2000, 'region area preserved')
-  assert.ok(ringWithinPlacementAreas(areas, rect(1100, 1100, 800, 600)), 'furniture inside region allowed')
-  assert.ok(!ringWithinPlacementAreas(areas, rect(500, 1100, 800, 600)), 'furniture crossing region edge rejected')
-  assert.ok(!ringWithinPlacementAreas(areas, rect(5000, 100, 800, 600)), 'furniture outside region rejected')
+  const zone = makeZone(room, { layoutRegions: [makeRegion(rect(1000, 1000, 3000, 2000))] })
+  const spacing = { wallMm: 0, gapMm: 0, aisleMm: 0 }
+  const furniture = (x, y) => ({ id: 'F', kind: 'furniture', zoneId: 'ROOM-1', productId: '', furnitureTemplateId: 'desk-straight', x, y, w: 800, h: 600, rotation: 0, layoutConfirmed: false })
+  assert.equal(officePlacementHardProblem(zone, furniture(1100, 1100), [], spacing), null, '泡泡图内允许')
+  assert.equal(officePlacementHardProblem(zone, furniture(500, 1100), [], spacing), null, '跨越泡泡图边缘允许')
+  assert.equal(officePlacementHardProblem(zone, furniture(5000, 100), [], spacing), null, '完全在泡泡图外但位于房间内允许')
+  assert.match(officePlacementHardProblem(zone, furniture(8500, 100), [], spacing), /超出空间边界/, '真实房间边界不放宽')
+  zone.layoutRegions = [makeRegion(rect(20000, 20000, 1000, 1000))]
+  assert.equal(officePlacementHardProblem(zone, furniture(100, 100), [], spacing), null, '泡泡图与房间无交集也不阻断家具')
 }
 
-// 3. 两个不相交区 → 两块有效区，不得合并为矩形包围盒（凹角/负坐标一并覆盖）。
-{
-  const zone = makeZone(room, {
-    layoutRegions: [
-      makeRegion(rect(500, 500, 2000, 1500), { regionId: 'RA' }),
-      makeRegion(rect(6000, 3000, 2000, 1500), { regionId: 'RB' }),
-    ],
-  })
-  const areas = allowedPlacementAreas(zone)
-  assert.equal(areas.length, 2, 'disjoint regions stay disjoint (no bounding-box merge)')
-  assert.equal(totalArea(areas), 2 * 2000 * 1500)
-  assert.ok(ringWithinPlacementAreas(areas, rect(600, 600, 500, 500)), 'in A allowed')
-  assert.ok(ringWithinPlacementAreas(areas, rect(6100, 3100, 500, 500)), 'in B allowed')
-  assert.ok(!ringWithinPlacementAreas(areas, rect(4000, 2000, 500, 500)), 'between A and B rejected (bbox would wrongly allow)')
-}
-
-// 4. 交叠区并集为一块（L 形）；并集 ∩ 空间仍精确。
-{
-  const zone = makeZone(room, {
-    layoutRegions: [
-      makeRegion(rect(1000, 1000, 3000, 2000), { regionId: 'RA' }),
-      makeRegion(rect(2000, 2000, 3000, 2000), { regionId: 'RB' }),
-    ],
-  })
-  const areas = allowedPlacementAreas(zone)
-  assert.equal(areas.length, 1, 'overlapping regions union into one area')
-  assert.equal(totalArea(areas), 3000 * 2000 + 3000 * 2000 - 2000 * 1000, 'union area exact')
-}
-
-// 5. 凹多边形（L 形）区：有效区严格遵从多边形，缺口处不可排。
-{
-  const lShape = [[1000, 1000], [4000, 1000], [4000, 2500], [2500, 2500], [2500, 4000], [1000, 4000]]
-  const zone = makeZone(room, { layoutRegions: [makeRegion(lShape)] })
-  const areas = allowedPlacementAreas(zone)
-  assert.equal(areas.length, 1)
-  assert.equal(areas[0].outer.length, 6, 'concave ring preserved, not bbox')
-  assert.ok(ringWithinPlacementAreas(areas, rect(1100, 1100, 800, 600)), 'in upper bar allowed')
-  assert.ok(!ringWithinPlacementAreas(areas, rect(2600, 2600, 800, 600)), 'in concave notch rejected (bbox would allow)')
-}
-
-// 6. 负世界坐标：房间整体在负坐标象限，区域换算一致。
-{
-  const negRoom = rect(-6000, -4500, 4000, 3000)
-  const zone = makeZone(negRoom, { layoutRegions: [makeRegion(rect(-5500, -4000, 2000, 1500))] })
-  const areas = allowedPlacementAreas(zone)
-  assert.equal(areas.length, 1)
-  assert.equal(totalArea(areas), 2000 * 1500)
-  assert.ok(ringWithinPlacementAreas(areas, rect(-5400, -3900, 500, 500)))
-  assert.ok(!ringWithinPlacementAreas(areas, rect(-1000, -1000, 500, 500)))
-}
-
-// 7. 区部分越出空间：有效区被空间轮廓裁剪；layoutRegionProblem 标记越界。
-{
-  const zone = makeZone(room, { layoutRegions: [makeRegion(rect(8000, 4000, 3000, 3000))] })
-  const areas = allowedPlacementAreas(zone)
-  assert.equal(totalArea(areas), 1000 * 2000, 'clipped to space outline')
-  assert.match(layoutRegionProblem(zone, zone.layoutRegions[0]), /超出空间净轮廓/)
-}
-
-// 8. 启用区与空间完全无交集 → 空数组（什么都不可排）。
-{
-  const zone = makeZone(room, { layoutRegions: [makeRegion(rect(20000, 20000, 1000, 1000))] })
-  const areas = allowedPlacementAreas(zone)
-  assert.deepEqual(areas, [])
-  assert.ok(!ringWithinPlacementAreas(areas, rect(100, 100, 500, 500)))
-}
-
-// 9. 自交/退化区：problem 非空；且不进入有效区计算。
+// 3. 泡泡图自身仍校验自交、退化和越出真实房间。
 {
   const bowtie = [[1000, 1000], [3000, 3000], [3000, 1000], [1000, 3000]]
-  const zone = makeZone(room, { layoutRegions: [makeRegion(bowtie), makeRegion(rect(500, 500, 1000, 1000), { regionId: 'OK' })] })
+  const zone = makeZone(room, { layoutRegions: [makeRegion(bowtie)] })
   assert.match(layoutRegionProblem(zone, zone.layoutRegions[0]), /自交/)
   assert.match(layoutRegionProblem(zone, { ...makeRegion([[0, 0], [1, 1]]), polygonMm: [[0, 0], [1, 1]] }), /缺少可核对轮廓|面积过小|顶点/)
-  const areas = allowedPlacementAreas(zone)
-  assert.equal(areas.length, 1, 'malformed region skipped, valid one kept')
-  assert.equal(totalArea(areas), 1000 * 1000)
+  assert.match(layoutRegionProblem(zone, makeRegion(rect(8000, 4000, 3000, 3000))), /超出空间净轮廓/)
 }
 
 // 10. 边尺寸与距墙量测：3000×2000 区在 (1000,1000)，四边长度与到 9000×6000 房间各墙距离。
@@ -337,18 +266,6 @@ const room = rect(0, 0, 9000, 6000)
   assert.equal(toggleLayoutRegionShape({ ...region, shape: 'polygon' }), null, '普通多边形不提供切换')
 }
 
-// 20. 有效可排区使用实际椭圆，不使用外接矩形。
-{
-  const rectRegion = makeRegion(rect(1000, 1000, 3000, 2000), { shape: 'rect' })
-  const ellipse = toggleLayoutRegionShape(rectRegion)
-  const zone = makeZone(room, { layoutRegions: [ellipse] })
-  const areas = allowedPlacementAreas(zone)
-  assert.equal(areas.length, 1)
-  assert.ok(ringWithinPlacementAreas(areas, rect(2450, 1950, 100, 100)), '椭圆中心可排')
-  assert.ok(!ringWithinPlacementAreas(areas, rect(1005, 1005, 10, 10)), '外接矩形角部不可排')
-  assert.ok(areaOf(areas[0].outer) < 3000 * 2000 * 0.8, '有效面积不是矩形包围盒')
-}
-
 // 21. 椭圆四角缩放固定对角、宽深独立，控制框与实际环同步且禁止翻转。
 {
   const ellipse = toggleLayoutRegionShape(makeRegion(rect(1000, 1000, 3000, 2000), { shape: 'rect' }))
@@ -401,4 +318,4 @@ const room = rect(0, 0, 9000, 6000)
   assert.deepEqual(toggleLayoutRegionShape(ellipse).polygonMm, ring, '旋转椭圆精确切回原矩形')
 }
 
-console.log('layout-regions: 23 groups of assertions passed')
+console.log('layout-regions: 16 groups of assertions passed')
