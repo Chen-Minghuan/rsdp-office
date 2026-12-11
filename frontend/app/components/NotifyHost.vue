@@ -4,6 +4,10 @@ import type { NotifyDisplayPlacement } from '~/composables/useNotify'
 const props = withDefaults(defineProps<{ scopeIds: string[]; placement?: NotifyDisplayPlacement }>(), { placement: 'top' })
 const { items, dismiss, pause, resume } = useNotify()
 const visibleItems = computed(() => items.value.filter(item => props.scopeIds.includes(item.scopeId) && item.placement === props.placement))
+// 悬停暂停会移除活动 timer；宿主卸载时必须按自身消息清理，不能让旧提示在返回页面后永久恢复。
+onBeforeUnmount(() => {
+  for (const item of visibleItems.value) dismiss(item.id)
+})
 </script>
 
 <template>

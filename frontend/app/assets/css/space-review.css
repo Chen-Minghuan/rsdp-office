@@ -280,10 +280,9 @@
 .contour-edit-bar .rotate-form input { width:60px; border:1px solid var(--color-accent-line); border-radius:5px; padding:4px 5px; background:#fff; }
 .contour-edit-bar .rotate-form span { flex:none; min-width:0; }
 .contour-edit-bar .sketch-angle input { width:60px; border:1px solid var(--color-accent-line); border-radius:5px; padding:4px 5px; background:#fff; }
-.contour-edit-bar .calibration-top-form { flex:none; display:flex; align-items:center; gap:8px; }
-.calibration-top-form label { display:flex; align-items:center; gap:6px; white-space:nowrap; }
-.calibration-top-form input { width:110px; padding:5px 6px; border:1px solid var(--color-accent-line); border-radius:4px; background:#fff; }
-.contour-edit-bar .calibration-top-form label span { flex:none; min-width:0; }
+.contour-edit-bar .sketch-angle span { flex:none; min-width:0; }
+.contour-edit-bar .sketch-hint { flex:0 1 auto; min-width:0; }
+.contour-edit-bar .review-cancel-x.sketch-cancel-x { margin-left:0; margin-right:0; }
 .contour-edit-bar small { flex:none; margin-left:auto; color:var(--color-muted); font-size:10px; }
 .review-cancel-x { width:28px; height:28px; flex:0 0 28px; display:grid; place-items:center; padding:0; border:1px solid #efc4c4; border-radius:4px !important; background:#fff7f7; color:#c83e3e; font-size:20px; line-height:1; cursor:pointer; }
 .review-cancel-x:hover { border-color:#d98b8b; background:#ffeaea; color:#9f2525; }
@@ -295,7 +294,6 @@
 }
 @media(max-width:650px) {
   .contour-edit-bar small { flex:1 0 100%; margin-left:0; }
-  .contour-edit-bar .calibration-top-form { flex-wrap:wrap; }
 }
 
 .review-columns { gap:0; padding:0; }

@@ -22,6 +22,7 @@ const notifyService = useNotify()
 
 const store = useOfficeStore(), router = useRouter(), route = useRoute()
 const workspace = useWorkspaceStore()
+const auth = useAuth()
 const selectedId = ref<string | null>(store.activeZoneId)
 const focusedZoneId = ref<string | null>(null)
 const tool = ref('select'), temporaryPanning = ref(false), showAllSpaces = ref(false)
@@ -69,12 +70,19 @@ const sketchShape = ref<SketchShapeKind | 'poly'>('rect')
 const sketchAngle = ref(0)
 const sketchDrag = ref<{ start: { x: number; y: number }; current: { x: number; y: number } } | null>(null)
 const showTemplate = ref(false)
+let reviewOperationSequence = 0
+let reviewComponentDisposed = false
 
 onMounted(() => {
   const rect = reviewCanvasRef.value?.getBoundingClientRect()
   if (rect) notifyService.registerReviewRect({ left: rect.left, top: rect.top, width: rect.width, height: rect.height })
 })
-onBeforeUnmount(() => { notifyService.registerReviewRect(null); notifyService.dismissScope('space-review') })
+onBeforeUnmount(() => {
+  reviewComponentDisposed = true
+  reviewOperationSequence++
+  notifyService.registerReviewRect(null)
+  notifyService.dismissScope('space-review')
+})
 
 // GEOM-013：排版面板「返回空间核对标注」携带 zoneId 跳回，直接选中并聚焦该空间。
 watch(() => store.reviewFocusZoneId, id => {
@@ -131,7 +139,16 @@ const historyBlocked = computed(() => !!drag.value || !!tracing.value || !!sketc
 const undoDisabled = computed(() => historyBlocked.value || !store.undoStack.length)
 const redoDisabled = computed(() => historyBlocked.value || !store.redoStack.length)
 watch(pointCollecting, collecting => { if (collecting) layerMenuOpen.value = false })
-// 校准长度表单与描点提示统一放在顶部操作条，避免遮挡画布。
+// 顶部只保留校准步骤；长度输入跟随两点中点，避免遮挡其他画布区域。
+const calibrationInputAnchor = computed(() => {
+  if (!calibrating.value || calibrationPoints.value.length !== 2 || !viewport.value.width || !viewport.value.height) return null
+  const [a, b] = calibrationPoints.value
+  const screen = toScreen({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, scene.value.workingCoordinateSystem, camera.value)
+  return {
+    x: Math.max(130, Math.min(screen.x, Math.max(130, viewport.value.width - 130))),
+    y: Math.max(8, Math.min(screen.y, Math.max(8, viewport.value.height - 120))),
+  }
+})
 const labelEditAnchor = computed(() => {
   if (!labelEditing.value || !selectedSpace.value) return null
   const center = polygonCentroid(selectedSpace.value.designGeometry)
@@ -181,25 +198,51 @@ function canConfirmReview(zone: ZoneObject) {
   return zone.reviewUnit === 'mm' && !zoneLayoutProblem(zone, zones.value) && zone.reviewConfirmation?.status !== 'CONFIRMED'
 }
 const confirmingReviewId = ref<string | null>(null)
+const confirmingAll = ref(false)
+watch([() => store.workspaceId, () => auth.storageScope.value], () => {
+  reviewOperationSequence++
+  confirmingReviewId.value = null
+  confirmingAll.value = false
+  notifyService.dismissScope('space-review')
+})
+function isReviewOperationCurrent(operationId: number, workspaceId: string, storageScope: string) {
+  return !reviewComponentDisposed && operationId === reviewOperationSequence
+    && store.workspaceId === workspaceId && auth.storageScope.value === storageScope
+}
 async function confirmReview(zone: ZoneObject, event?: MouseEvent) {
   if (confirmingReviewId.value || confirmingAll.value) return
+  const operationId = ++reviewOperationSequence
+  const workspaceId = store.workspaceId, storageScope = auth.storageScope.value
   confirmingReviewId.value = zone.id
   try {
-    await store.confirmSpaceReview(zone.id)
-    notify(`已确认「${zone.name}」空间复核`, { type: 'success' })
+    const outcome = await store.confirmSpaceReview(zone.id)
+    if (!isReviewOperationCurrent(operationId, workspaceId, storageScope)) return
+    if (outcome.kind === 'canvas-changed') {
+      notify('复核期间画布已修改，请重新复核当前空间', { type: 'warning' })
+    } else if (outcome.kind === 'applied') {
+      notify(`已确认「${zone.name}」空间复核`, { type: 'success' })
+    }
   } catch (cause) {
-    notify(cause instanceof Error ? cause.message : '复核确认失败，请稍后重试', { type: 'error', duration: 12000, placement: 'canvas-center' })
+    if (isReviewOperationCurrent(operationId, workspaceId, storageScope)) {
+      notify(cause instanceof Error ? cause.message : '复核确认失败，请稍后重试', { type: 'error', duration: 12000, placement: 'canvas-center' })
+    }
   } finally {
-    confirmingReviewId.value = null
+    if (operationId === reviewOperationSequence) confirmingReviewId.value = null
   }
 }
-const confirmingAll = ref(false)
 async function confirmAllReviews() {
   if (confirmingAll.value || confirmingReviewId.value) return
+  const operationId = ++reviewOperationSequence
+  const workspaceId = store.workspaceId, storageScope = auth.storageScope.value
   confirmingAll.value = true
   try {
-    const result = await store.confirmAllSpaceReviews()
-    if (!result) return
+    const outcome = await store.confirmAllSpaceReviews()
+    if (!isReviewOperationCurrent(operationId, workspaceId, storageScope) || outcome.kind === 'context-changed') return
+    if (outcome.kind === 'canvas-changed') {
+      notify('复核期间画布已修改，请重新一键复核', { type: 'warning' })
+      return
+    }
+    const result = outcome.result
     const localProblems = zones.value.flatMap(zone => {
       const reason = zoneLayoutProblem(zone, zones.value)
       return reason ? [{ spaceId: zone.id, spaceName: zone.name, reason }] : []
@@ -211,9 +254,11 @@ async function confirmAllReviews() {
       placement: hasFailures ? 'canvas-center' : 'top',
     })
   } catch (cause) {
-    notify(cause instanceof Error ? cause.message : '一键复核失败，请稍后重试', { type: 'error', duration: 12000, placement: 'canvas-center' })
+    if (isReviewOperationCurrent(operationId, workspaceId, storageScope)) {
+      notify(cause instanceof Error ? cause.message : '一键复核失败，请稍后重试', { type: 'error', duration: 12000, placement: 'canvas-center' })
+    }
   } finally {
-    confirmingAll.value = false
+    if (operationId === reviewOperationSequence) confirmingAll.value = false
   }
 }
 /** 用途区域标签（开放办公区/会议室等），未知类型回退原始值。 */
@@ -848,13 +893,13 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
             <button :class="{ active: sketchShape === 'poly' }" data-testid="sketch-shape-poly" @click="sketchShape = 'poly'">逐点描</button>
           </span>
           <label v-if="sketchShape !== 'poly'" class="sketch-angle">旋转<input v-model.number="sketchAngle" type="number" min="-180" max="180" step="5" aria-label="画区旋转角度（度）"><span>°</span></label>
-          <span v-else>沿墙依次点击转角，已选 {{ sketching.points.length }} 点{{ sketching.points.length >= 3 ? '（Enter 保存）' : '' }}{{ store.floorPlan ? '' : '（空白画布，单位毫米）' }}</span>
-          <span v-if="sketchShape !== 'poly'">在画布上拖出空间范围，松开即生成{{ sketchShape === 'rect' ? '矩形' : sketchShape === 'L' ? 'L 形' : 'U 形' }}轮廓{{ sketchAngle ? '（顺时针 ' + sketchAngle + '°）' : '' }}{{ calibrated || !store.floorPlan ? '，自动取整 100mm' : '' }}，生成后可用「编辑轮廓」微调</span>
+          <span class="sketch-hint" v-else>沿墙依次点击转角，已选 {{ sketching.points.length }} 点{{ sketching.points.length >= 3 ? '（Enter 保存）' : '' }}{{ store.floorPlan ? '' : '（空白画布，单位毫米）' }}</span>
+          <span class="sketch-hint" v-if="sketchShape !== 'poly'">在画布上拖出空间范围，松开即生成{{ sketchShape === 'rect' ? '矩形' : sketchShape === 'L' ? 'L 形' : 'U 形' }}轮廓{{ sketchAngle ? '（顺时针 ' + sketchAngle + '°）' : '' }}{{ calibrated || !store.floorPlan ? '，自动取整 100mm' : '' }}，生成后可用「编辑轮廓」微调</span>
           <template v-if="sketchShape === 'poly'">
             <button :disabled="!sketching.points.length" @click="sketching.points.pop()">退回一点</button>
             <button :disabled="sketching.points.length < 3" data-testid="sketch-save" @click="applySketch">保存空间</button>
           </template>
-          <button type="button" class="review-cancel-x" title="放弃未保存的空间并退出画新空间" aria-label="放弃未保存的空间并退出画新空间" @click="cancelSketch">×</button>
+          <button type="button" class="review-cancel-x sketch-cancel-x" title="放弃未保存的空间并退出画新空间" aria-label="放弃未保存的空间并退出画新空间" @click="cancelSketch">×</button>
         </div>
         <div v-if="tool === 'merge' || tool === 'subtract'" class="contour-edit-bar" data-testid="boolean-bar">
           <span v-if="!booleanPicks.length">{{ tool === 'merge' ? '第 1/2 步：点击最终要保留的空间。第二个点选的空间将被并入并删除。' : '第 1/2 步：点击要裁剪的空间；下一步选择与它重叠的空间。' }}</span>
@@ -875,11 +920,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
           </template>
         </div>
         <div v-if="calibrating" class="contour-edit-bar" data-testid="calibration-bar">
-          <span>{{ calibrationPoints.length < 2 ? `两点校准：请依次点击已知尺寸边的两个端点（已选 ${calibrationPoints.length}/2 点）` : '两点校准：已选两个端点，请输入实际长度并应用' }}</span>
-          <form v-if="calibrationPoints.length === 2" class="calibration-top-form" data-testid="calibration-form" @submit.prevent="applyCalibrationInput">
-            <label>实际长度<input ref="calibrationInput" v-model.number="calibrationLength" aria-label="校准参考长度（毫米）" type="number" min="1" step="any"><span>mm</span></label>
-            <button type="submit" :disabled="!Number.isFinite(calibrationLength) || calibrationLength <= 0">应用校准</button>
-          </form>
+          <span>{{ calibrationPoints.length < 2 ? `两点校准：请依次点击已知尺寸边的两个端点（已选 ${calibrationPoints.length}/2 点）` : '两点校准：已选两个端点，请在画布中输入实际长度并应用' }}</span>
           <button type="button" class="review-cancel-x" title="放弃未保存的校准内容并退出校准" aria-label="放弃未保存的校准内容并退出校准" data-testid="cancel-calibration" @click="cancelCalibration">×</button>
         </div>
         <NotifyHost :scope-ids="['space-review']" />
@@ -914,6 +955,13 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
               <strong>{{ imageUrl ? '底图定位信息待补充' : '当前草稿未关联可对照底图' }}</strong><p>请重新应用带原图与轮廓的识别结果；原草稿保留，可撤销编辑。</p><NuxtLink :to="projectDrawingRoute(workspace.currentFloorId)">返回图纸识别 →</NuxtLink>
             </template>
           </div>
+          <form v-if="calibrationInputAnchor" class="calibration-inline" :style="{ left: calibrationInputAnchor.x + 'px', top: calibrationInputAnchor.y + 'px' }" data-testid="calibration-form" @submit.prevent="applyCalibrationInput">
+            <label>实际长度<input ref="calibrationInput" v-model.number="calibrationLength" aria-label="校准参考长度（毫米）" type="number" min="1" step="any"><span>mm</span></label>
+            <div class="calibration-inline-actions">
+              <button type="submit" :disabled="!Number.isFinite(calibrationLength) || calibrationLength <= 0">应用校准</button>
+              <button type="button" class="review-cancel-x" title="放弃未保存的校准内容并退出校准" aria-label="放弃未保存的校准内容并退出校准" @click="cancelCalibration">×</button>
+            </div>
+          </form>
           <form v-if="labelEditAnchor" class="calibration-inline label-inline" :style="{ left: labelEditAnchor.x + 'px', top: labelEditAnchor.y + 'px' }" data-testid="label-inline" @submit.prevent="applyLabelEdit">
             <label>名称<input v-model="labelName" aria-label="画布空间名称" maxlength="40"></label>
             <label>用途<select v-model="labelCategory" aria-label="画布空间用途"><option v-for="[value, text] in ZONE_TYPES" :key="value" :value="value">{{ text }}</option></select></label>

@@ -32,7 +32,7 @@ import { manualOfficeFurniture, officePlacementHardProblem, officePlacementSoftW
 import type { OfficeFurniturePlacement } from '~/utils/officeManualPlacement'
 import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { normalizePolygon, polygonBoundsMm, mapRoomType } from '~/utils/floorPlan'
-import { geometryForZone, ringProblem, ringsOverlap, zoneProblem, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
+import { geometryForZone, ringProblem, ringsOverlap, zoneProblem, zoneRing, zoneLayoutProblem, spaceReviewGeometrySignature, spaceReviewRequestStatus } from '~/utils/spatial/review'
 import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } from '~/utils/spatial/geometry'
 import { subtractRings, unionRings } from '~/utils/spatial/boolean'
 import type { SpaceTemplate } from '~/types/spaceTemplate'
@@ -1191,24 +1191,41 @@ export const useOfficeStore = defineStore('office', {
     },
 
     /**
-     * 设计复核确认（SPACE_REVIEW）：先落盘当前画布，再由服务端按当前修订签发凭据。
-     * 与排版确认、客户方案确认相互独立；几何失效由服务端在后续保存时比对快照置 STALE。
+     * 设计复核确认（SPACE_REVIEW）：固定原账号、楼层、修订和几何；任何后续变化都使迟到响应失效。
+     * 与排版确认、客户方案确认相互独立；几何失效仍由服务端保存规则维护。
      */
     async confirmSpaceReview(zoneId: string) {
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone) throw new Error('空间不存在或已被删除')
       const api = useOfficeApi()
-      const workspaceId = this.workspaceId
-      await api.saveCanvas({
+      const request = {
+        workspaceId: this.workspaceId,
+        storageScope: useAuth().storageScope.value,
+        canvasRevision: this.canvasRevision,
+        zoneGeometrySignature: spaceReviewGeometrySignature(zone),
+      }
+      const status = () => spaceReviewRequestStatus(request, {
+        workspaceId: this.workspaceId,
+        storageScope: useAuth().storageScope.value,
+        canvasRevision: this.canvasRevision,
+        zoneGeometrySignature: (() => {
+          const current = this.zones.find(item => item.id === zoneId)
+          return current ? spaceReviewGeometrySignature(current) : null
+        })(),
+      })
+      const saved = await api.saveCanvas({
         objects: this.objects,
         files: this.files,
         mode: this.canvasMode,
         designZoneId: this.designZoneId,
-        revision: this.canvasRevision,
+        revision: request.canvasRevision,
         blank: this.blank,
-      }, workspaceId)
-      const result = await api.confirmSpaceReview(zoneId, this.canvasRevision, workspaceId)
-      if (this.workspaceId !== workspaceId) return
+      }, request.workspaceId)
+      const beforeRequest = status()
+      if (beforeRequest) return { kind: beforeRequest }
+      const result = await api.confirmSpaceReview(zoneId, saved?.revision ?? request.canvasRevision, request.workspaceId)
+      const afterRequest = status()
+      if (afterRequest) return { kind: afterRequest }
       const target = this.zones.find(item => item.id === zoneId)
       if (target) {
         target.reviewConfirmation = {
@@ -1223,25 +1240,38 @@ export const useOfficeStore = defineStore('office', {
         this.redoStack = []
       }
       this.saveLocal()
+      return { kind: 'applied', result }
     },
 
     /**
-     * 一键复核：先落盘当前画布，再由服务端对全部空间逐签确认凭据。
-     * 返回服务端结果（含无法确认的空间及原因），由调用方给出提示。
+     * 一键复核：任一新画布修订都使整批迟到结果失效，避免旧确认部分覆盖新几何。
+     * 只有实际应用的结果才交给调用方提示；上下文变化不在新楼层/账号中发消息。
      */
     async confirmAllSpaceReviews() {
       const api = useOfficeApi()
-      const workspaceId = this.workspaceId
-      await api.saveCanvas({
+      const request = {
+        workspaceId: this.workspaceId,
+        storageScope: useAuth().storageScope.value,
+        canvasRevision: this.canvasRevision,
+      }
+      const status = () => spaceReviewRequestStatus(request, {
+        workspaceId: this.workspaceId,
+        storageScope: useAuth().storageScope.value,
+        canvasRevision: this.canvasRevision,
+      })
+      const saved = await api.saveCanvas({
         objects: this.objects,
         files: this.files,
         mode: this.canvasMode,
         designZoneId: this.designZoneId,
-        revision: this.canvasRevision,
+        revision: request.canvasRevision,
         blank: this.blank,
-      }, workspaceId)
-      const result = await api.confirmAllSpaceReviews(this.canvasRevision, workspaceId)
-      if (this.workspaceId !== workspaceId) return result
+      }, request.workspaceId)
+      const beforeRequest = status()
+      if (beforeRequest) return { kind: beforeRequest }
+      const result = await api.confirmAllSpaceReviews(saved?.revision ?? request.canvasRevision, request.workspaceId)
+      const afterRequest = status()
+      if (afterRequest) return { kind: afterRequest }
       for (const item of [...result.confirmed, ...result.alreadyConfirmed]) {
         const zone = this.zones.find(entry => entry.id === item.spaceId)
         if (zone) {
@@ -1262,7 +1292,7 @@ export const useOfficeStore = defineStore('office', {
         this.redoStack = []
       }
       this.saveLocal()
-      return result
+      return { kind: 'applied', result }
     },
 
     /** 保存后把服务端维护的复核确认状态（STALE/CONFIRMED）合并回本地空间。 */
