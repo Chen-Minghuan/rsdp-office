@@ -11,6 +11,11 @@ let homepageRequests = 0
 let favoriteGateUser = ''
 let releaseFavoriteResponse
 let markFavoriteStarted
+let delayAuthReconcileOnce = false
+let delayAuthMeAfterList401 = false
+let failAuthMeAfterList401 = false
+let releaseAuthReconcile
+let markAuthReconcileStarted
 const sharedProduct = {
   rspuId: 'P-1', rspuCode: 'C-1', externalCode: 'E-1', productName: '缓存测试椅',
   productLevel: 'B', colorPrimaryName: '黑色', primaryImageUrl: null, retailPrice: 199,
@@ -24,7 +29,12 @@ if (process.env.DISABLE_BROADCAST_CHANNEL === '1') {
 }
 const errors = []
 
-await context.route('**/api/auth/me', route => {
+await context.route('**/api/auth/me', async route => {
+  if (delayAuthReconcileOnce) {
+    delayAuthReconcileOnce = false
+    markAuthReconcileStarted?.()
+    await new Promise(resolve => { releaseAuthReconcile = resolve })
+  }
   if (authMeUnavailableOnce) {
     authMeUnavailableOnce = false
     return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 503, message: '会话服务暂时不可用', data: null }) })
@@ -51,6 +61,9 @@ await context.route('**/api/v1/**', async route => {
     return respond({ copy: null, cases: {}, images: {}, removedCases: [] })
   }
   if (url.pathname === '/api/v1/products/P-1') return respond(sharedProduct)
+  if (url.pathname === '/api/v1/office/local-products') {
+    return respond({ products: [], hasMore: false, canWrite: true, onCount: 0, offCount: 0 })
+  }
   if (url.pathname === '/api/v1/office/favorites/product-ids') {
     const requestUserId = activeUserId
     if (favoriteGateUser === requestUserId) {
@@ -63,7 +76,18 @@ await context.route('**/api/v1/**', async route => {
   if (url.pathname === '/api/v1/office/workspace/shared-catalog') return respond({ workspaceEnabled: true, dealer: false, effectiveVisible: true })
   if (url.pathname === '/api/v1/products/browse/facets') return respond({ localCategories: [], sharedCategories: [], sharedUnavailable: false, colors: [], advanced: { groups: {} } })
   if (url.pathname === '/api/v1/products/browse' && request.method() === 'GET') {
-    if (unauthorizedOnce) { unauthorizedOnce = false; return respond(null, 401) }
+    if (unauthorizedOnce) {
+      unauthorizedOnce = false
+      if (delayAuthMeAfterList401) {
+        delayAuthMeAfterList401 = false
+        delayAuthReconcileOnce = true
+      }
+      if (failAuthMeAfterList401) {
+        failAuthMeAfterList401 = false
+        authMeUnavailableOnce = true
+      }
+      return respond(null, 401)
+    }
     return respond({ rows: [{ local: null, shared: sharedProduct }], total: 1, catalogTotal: 1, localTotal: 0, canManageLocal: false, sharedUnavailable: false })
   }
   return respond([])
@@ -87,6 +111,26 @@ try {
   await page.locator('#homepage-title').waitFor()
   assert.equal(homepageRequests, 1, '首页内容必须由独立 mock 接口返回')
   assert.equal(await page.getByText('已保存内容暂时无法读取，当前展示默认内容。', { exact: true }).count(), 0)
+
+  // 同账号跨标签页重新登录：核对身份后保留未保存的新增商品草稿。
+  await page.goto(`${baseUrl}/products/local`, { waitUntil: 'networkidle' })
+  await page.getByRole('button', { name: '新增商品', exact: true }).click()
+  const draftName = page.getByLabel('商品名称', { exact: true })
+  await draftName.fill('未保存的草稿商品')
+  await page.evaluate(() => { window.__sameAccountDraftMarker = 'keep' })
+  const sameAccountTab = await context.newPage()
+  watchErrors(sameAccountTab)
+  await sameAccountTab.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' })
+  await sameAccountTab.locator('#username').fill('test')
+  await sameAccountTab.locator('#password').fill('password')
+  const sameAccountCheck = page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/me' && response.status() === 200)
+  await sameAccountTab.getByRole('button', { name: '登录', exact: true }).click()
+  await sameAccountCheck
+  await page.waitForTimeout(100)
+  assert.equal(await page.evaluate(() => window.__sameAccountDraftMarker), 'keep', '同账号重新登录不得刷新草稿页')
+  assert.equal(await draftName.inputValue(), '未保存的草稿商品', '同账号重新登录必须保留输入内容')
+  assert.equal(new URL(page.url()).pathname, routePath('/products/local'))
+  await sameAccountTab.close()
 
   // 同页换账号：旧收藏立即清除，A 的迟到收藏响应不得写入 B。
   favoriteGateUser = 'MOCK-USER'
@@ -136,18 +180,23 @@ try {
   await page.getByRole('button', { name: '刷新商品列表' }).waitFor()
   await page.getByTestId('product-card-P-1').waitFor()
 
-  // 详情返回恢复旧列表后，静默回源 401、身份复核 503：不得继续展示旧商品。
+  // 详情返回恢复旧列表后，列表 401 必须立即清掉旧商品，不能等待身份复核结束。
   await page.getByTestId('product-card-P-1').click()
   await page.waitForURL(url => url.pathname === routePath('/products/P-1'))
   await page.getByText('缓存测试椅', { exact: true }).first().waitFor()
+  const authReconcileStarted = new Promise(resolve => { markAuthReconcileStarted = resolve })
   unauthorizedOnce = true
-  authMeUnavailableOnce = true
+  delayAuthMeAfterList401 = true
+  failAuthMeAfterList401 = true
   await page.goBack()
   await page.waitForURL(url => url.pathname === routePath('/products'))
+  await authReconcileStarted
   const listAlert = page.getByRole('alert').filter({ hasText: '商品暂时无法加载' })
   await listAlert.waitFor()
-  assert.equal(await page.getByTestId('product-card-P-1').count(), 0, '401 后不得保留缓存商品')
+  assert.equal(await page.getByTestId('product-card-P-1').count(), 0, '身份复核等待期间不得保留缓存商品')
   await listAlert.getByText('技术详情', { exact: true }).click()
+  await listAlert.getByText('正在确认登录状态，请稍候。', { exact: true }).waitFor()
+  releaseAuthReconcile()
   await listAlert.getByText('登录状态暂时无法确认，请刷新重试或重新登录。', { exact: true }).waitFor()
   assert.equal(new URL(page.url()).pathname, routePath('/products'), '身份复核 503 不应误跳登录页')
   await listAlert.getByRole('button', { name: '重新加载' }).click()

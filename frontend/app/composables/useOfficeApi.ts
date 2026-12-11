@@ -147,7 +147,7 @@ async function reconcileUnauthorized(requestUserId: string | undefined, requestG
   window.location.replace(login.href)
 }
 
-async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number, onUnauthorized?: () => void): Promise<T> {
   const auth = import.meta.client ? useAuth() : null
   const requestUserId = auth?.user.value?.userId
   const requestGeneration = auth?.sessionGeneration.value ?? 0
@@ -160,6 +160,7 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
     headers: body instanceof FormData ? headers : { 'Content-Type': 'application/json', ...headers },
   }).catch(async (failure) => {
     if (failure?.statusCode === 401 || failure?.status === 401 || failure?.data?.code === 401) {
+      onUnauthorized?.()
       await reconcileUnauthorized(requestUserId, requestGeneration)
     }
     if (failure?.cause?.name === 'TimeoutError' || failure?.name === 'TimeoutError') {
@@ -168,7 +169,10 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
     throw failure
   })
   if (res.code !== 200) {
-    if (res.code === 401) await reconcileUnauthorized(requestUserId, requestGeneration)
+    if (res.code === 401) {
+      onUnauthorized?.()
+      await reconcileUnauthorized(requestUserId, requestGeneration)
+    }
     throw Object.assign(new Error(res.message || '请求失败'), { code: res.code })
   }
   return res.data
@@ -498,14 +502,14 @@ export function useOfficeApi() {
     return await request('GET', '/api/v1/products/capabilities')
   }
 
-  function browseProductCatalog(options: { page: number, size: number, search: string, category: string, color: string, searchId?: string, filters?: CatalogProductFilters }) {
+  function browseProductCatalog(options: { page: number, size: number, search: string, category: string, color: string, searchId?: string, filters?: CatalogProductFilters }, onUnauthorized?: () => void) {
     const { page, size, filters, ...quickFilters } = options
     const query = new URLSearchParams({ page: String(page), size: String(size) })
     for (const [name, value] of Object.entries(quickFilters)) {
       if (value) query.set(name, value)
     }
     if (filters) for (const key of FILTER_KEYS) for (const value of filters[key]) query.append(key, String(value))
-    return request<CatalogBrowsePage>('GET', `/api/v1/products/browse?${query}`)
+    return request<CatalogBrowsePage>('GET', `/api/v1/products/browse?${query}`, undefined, undefined, undefined, onUnauthorized)
   }
 
   function startCatalogSmartSearch(source: string | File, scope: 'shared' | 'local' = 'shared') {

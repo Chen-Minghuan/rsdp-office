@@ -617,7 +617,7 @@ watch(storageScope, scope => {
 })
 onBeforeUnmount(() => { listRequest++; facetRequest++; statusRequest++; refreshStatusRequest++; smartRequest++; selectionRequest++ })
 
-/** silent：恢复缓存后的后台回源，保留当前画面，不进入加载态，失败也不覆盖缓存。 */
+/** silent：恢复缓存后的后台回源，保留当前画面；普通失败不覆盖缓存，401 则立即失效。 */
 async function loadProducts(options: { silent?: boolean, candidateFilters?: CatalogProductFilters } = {}) {
   if (restoringCatalog || !catalogStatusReady.value || selectionRecommendationMode.value) return
   const silent = options.silent === true
@@ -642,12 +642,27 @@ async function loadProducts(options: { silent?: boolean, candidateFilters?: Cata
     && query.search === effectiveKeyword.value && query.searchId === searchId.value
     && query.category === category.value && query.color === color.value
   const isCandidate = options.candidateFilters !== undefined
+  const invalidateUnauthorized = (message: string) => {
+    if (!isCurrent()) return
+    delete cache[cacheKey]
+    serverProducts.value = []
+    resultTotal.value = 0
+    catalogTotal.value = 0
+    localTotal.value = 0
+    canManageLocal.value = false
+    sharedUnavailable.value = false
+    isLoading.value = false
+    listError.value = message
+  }
   if (!silent) {
     isLoading.value = true
     if (!isCandidate) listError.value = null
   }
   try {
-    const result = await api.browseProductCatalog(query)
+    // 先失效当前列表，再等待 useOfficeApi 复核身份，避免复核期间继续展示旧商品。
+    const result = await api.browseProductCatalog(query, () => {
+      invalidateUnauthorized('正在确认登录状态，请稍候。')
+    })
     if (!isCurrent()) return
     serverProducts.value = result.rows
     resultTotal.value = result.total
@@ -672,15 +687,7 @@ async function loadProducts(options: { silent?: boolean, candidateFilters?: Cata
     const message = failure?.data?.message || (error instanceof Error ? error.message : '商品列表请求失败')
     if (code === 401) {
       // 身份复核可能暂时失败（如 /auth/me 503），此时不能继续展示旧快照。
-      // isCurrent 已在上方排除旧账号、旧查询的迟到响应。
-      delete cache[cacheKey]
-      serverProducts.value = []
-      resultTotal.value = 0
-      catalogTotal.value = 0
-      localTotal.value = 0
-      canManageLocal.value = false
-      sharedUnavailable.value = false
-      listError.value = '登录状态暂时无法确认，请刷新重试或重新登录。'
+      invalidateUnauthorized('登录状态暂时无法确认，请刷新重试或重新登录。')
       return
     }
     if (query.searchId && (code === 410 || /(?:搜款|搜索)(?:会话|查询)?(?:已)?(?:失效|过期)/.test(message))) {

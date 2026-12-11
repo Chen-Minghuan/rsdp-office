@@ -129,3 +129,13 @@
 `/api/auth/me` 仅在明确 401 时清除会话，网络错误、5xx 和临时异常响应保留已有用户。跨标签页会话通知在 BroadcastChannel 缺失或构造失败时降级为不含身份信息的 localStorage 标记和 storage 事件；监听 persisted `pageshow`，从 bfcache 恢复时整页重新加载以重新鉴权。普通导航鉴权 503、跨标签页换号/退出和 `/office` 下重新登录不重复 base 的既有场景均保留。
 
 验证：普通生产构建通过，使用本机 Edge 和 mock API 执行 `e2e:auth-session`、禁用 BroadcastChannel 的同脚本、`e2e:product-filters`、`e2e:catalog-selection`、`e2e:catalog-floor-race`、`e2e:workflows` 均通过。`NUXT_APP_BASE_URL=/office/` 构建后，完整会话脚本在正常通道及 storage 降级下也均通过；最后已恢复普通生产构建。pageshow 用 `PageTransitionEvent` 合成事件验证，未冒称真实 bfcache 导航验收；真实后端会话和真实双标签业务联调未执行，本轮未修改后端，因此未重跑 Java 全量测试。
+
+## 2026-12-11 PR #75 同账号草稿保护与列表401即时失效
+
+跨标签页通知不再直接整页刷新。收到 BroadcastChannel 或 storage 的无身份信息事件后，页面先调用 `/api/auth/me`，并核对通知前的用户 ID、角色、工作区类型和会话代次；同账号且权限上下文不变时保留新增商品等未保存表单，换账号、退出、权限上下文变化或身份暂时无法确认时仍刷新隔离。连续通知通过操作代次忽略过期结果，persisted `pageshow` 继续强制重新鉴权。普通路由 `me()` 的既有行为不变：只有明确 401 清会话，临时 5xx/网络错误保留已知用户。
+
+商品列表 401 原需等待 `reconcileUnauthorized()` 完成才进入页面 catch，导致身份复核延迟期间仍展示旧缓存。现在通用请求提供可选 401 通知，仅商品浏览接口传入回调；HTTP 401 和业务码 401 都在复核前触发。商品页复用 `isCurrent()` 核对请求序号、会话代次和查询指纹后，立即删除对应缓存、清空商品与统计、结束加载态并显示“正在确认登录状态”。复核后的原 401 复用同一失效函数更新最终提示；旧请求、旧查询、旧账号和已卸载页面的迟到响应仍不得清理新页面。
+
+会话回归新增本地商品新增表单：A 填写名称后，B 用同账号登录，断言 A 的页面标记与输入值都保留。列表场景人为挂起身份复核，在释放 503 前先断言旧商品已消失且等待提示可见，再验证最终提示、不误跳登录和重试恢复。既有换账号、退出、明确 401、普通导航 503、迟到响应和 persisted `pageshow` 场景全部保留。
+
+验证：普通生产构建及 `MSYS_NO_PATHCONV=1 NUXT_APP_BASE_URL=/office/` 构建通过；使用本机 Edge 和 mock API，普通与 `/office` 下分别执行正常 BroadcastChannel 和禁用后的 storage 降级会话回归，四轮均通过。`e2e:product-filters`、`e2e:catalog-selection`、`e2e:catalog-floor-race`、`e2e:workflows` 也通过，最后恢复普通生产构建。Git Bash 会把环境变量中的 `/office/` 转成 Windows 路径并造成双 base，因此子路径构建需显式设置 `MSYS_NO_PATHCONV=1`。真实后端双标签联调与真实 bfcache 导航仍未验收，本轮未修改后端，未重跑 Java 全量测试。
