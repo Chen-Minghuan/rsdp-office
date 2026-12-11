@@ -178,7 +178,7 @@ try {
   assert.equal(await page.getByRole('button', { name: /导出方案清单 CSV/ }).count(), 0, '无 EXPORT_PROJECT 时不得显示导出方案清单入口')
   assert.equal(await page.getByRole('button', { name: /确认方案/ }).count(), 0, '无 EDIT 时不得显示确认方案入口')
   assert.equal(await page.getByRole('link', { name: /返回继续设计/ }).count(), 0, '无 EDIT 时不得显示返回继续设计入口')
-  await page.getByRole('link', { name: /查看空间总览/ }).waitFor()
+  assert.equal(await page.getByRole('link', { name: /查看空间总览/ }).count(), 0, '方案摘要不得显示查看空间总览入口')
 
   // 场景 4（QUOTE_READ 无 EXPORT_QUOTE）：报价可见、导出隐藏；pricingMode 为 null 时毛利字段不展示
   project.collaborators[0].permissions = ['READ', 'QUOTE_READ']
