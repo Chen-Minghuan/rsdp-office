@@ -54,7 +54,7 @@ const proposal = computed(() => {
   const room = zone.value
   if (!room || !props.categoryIds.length) return null
   const items = store.furnitureForZone(room.id)
-  const options = { objective: preferences.objective, fixedQuantity: preferences.fixedQuantity, scoreMode: preferences.scoreMode }
+  const options = { objective: preferences.objective, fixedQuantity: preferences.fixedQuantity }
   return planMixedLayout(room, items, props.categoryIds, OFFICE_LAYOUT_SPACING, preferences.targetSeats, options)
 })
 const activeProposal = computed(() => {
@@ -372,8 +372,10 @@ function withPreviewPositions(base: LayoutProposal): LayoutProposal | null {
 }
 function applicationPreferences(room: ZoneObject, appliedSpacing: OfficeLayoutSpacing) {
   const hasWorkstations = props.categoryIds.includes('workstation')
+  const currentPreferences = { ...preferences }
+  delete currentPreferences.scoreMode
   return {
-    ...preferences,
+    ...currentPreferences,
     targetSeats: hasWorkstations && (preferences.objective || 'target-seats') === 'target-seats' ? preferences.targetSeats : 0,
     fixedQuantity: hasWorkstations && preferences.objective === 'fixed-quantity' ? preferences.fixedQuantity : 0,
     mixed: { spacing: { ...appliedSpacing } },
@@ -397,8 +399,6 @@ async function apply() {
     <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3">
       <div class="border-b border-line pb-2.5">
         <h3 class="text-[12px] font-semibold text-accent-ink">方案二：根据参考图布局</h3>
-        <p class="mt-1 text-[10px] leading-relaxed text-muted">{{ categoryLabels.join(' + ') || '请先选择功能模块' }}</p>
-        <p class="mt-1 text-[9px] text-muted">选完需求后统一生成候选，不会点击品类就立即出图；办公桌椅跟随目标人数，其他模块默认一套。</p>
       </div>
       <div class="space-y-2 border-b border-line py-2.5 text-[11px]">
         <div v-if="categoryIds.includes('workstation')" class="space-y-1.5">
@@ -415,7 +415,6 @@ async function apply() {
           <label v-else-if="preferences.objective === 'fixed-quantity'" class="flex items-center justify-between gap-2">工位套数<input v-model.number="preferences.fixedQuantity" data-testid="mixed-fixed-quantity" type="number" min="0" max="500" class="w-24 rounded-none border border-line px-2 py-1"></label>
           <p v-else-if="preferences.objective === 'max-capacity'" class="text-[10px] leading-relaxed text-muted">探索当前硬约束下可容纳的工位上限（估计值，非核准容量）。</p>
         </div>
-        <label class="flex items-center justify-between gap-2 text-muted">综合评分排序<input v-model="preferences.scoreMode" type="checkbox" true-value="balanced" false-value="legacy" data-testid="mixed-score-mode" aria-label="综合评分排序"></label>
         <div class="border-t border-line pt-2">
           <button type="button" data-testid="mixed-layout-reference" class="w-full border border-accent bg-accent px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-accent-ink disabled:opacity-50" :disabled="!hasSource || referenceBusy || !!referenceEditing" @click="requestReference">{{ referenceEditing ? '参考草稿待应用' : referencePreparing ? '正在准备底图…' : referenceRunning ? '正在识别…' : '参考原图摆位' }}</button>
           <button v-if="referenceRunning" type="button" data-testid="reference-cancel-recognize" class="mt-1 w-full border border-accent px-2 py-1 text-[11px] text-accent-ink hover:bg-accent-tint" @click="cancelRecognition">取消识别</button>

@@ -1,3 +1,5 @@
+2026-12-11 [LAYOUT-043 组合面板移除综合评分排序](tasks/LAYOUT-043-reference-and-mixed-layout.md) 删除「综合评分排序」开关，组合求解不再传 `scoreMode`，自动组合和参考原图应用偏好均显式剔除该字段，固定使用默认 legacy 排序；共享 balanced 算法和单模块入口不变。前端构建、`test:mixed-layout`、`e2e:preview-drag` 通过，专项实际断言开关不存在、应用后偏好无 `scoreMode`，并继续覆盖组合生成/拖动/应用及参考识别。浏览器使用本机 Chrome 和模拟 API；真实联调、业务验收、独立 lint/typecheck 与统一 CI 未执行。
+
 2026-12-11 [LAYOUT-043 组合面板移除三项间距输入](tasks/LAYOUT-043-reference-and-mixed-layout.md) 删除「离墙距离、组合净距、距保留家具」三个可调输入及可变状态，新组合固定使用 `OFFICE_LAYOUT_SPACING`（0/900/0 mm）；算法、默认约束、历史布局间距及参考原图全零间距不变。前端构建、`test:mixed-layout`、`e2e:preview-drag` 通过，专项实际断言三个输入不存在并覆盖后续组合与参考流程；`e2e:layout-planning` 仍停在既有第 198 行撤销选品断言，未进入本次组合段。浏览器使用本机 Chrome 和模拟 API；真实联调、业务验收、独立 lint/typecheck 与统一 CI 未执行。
 
 2026-12-11 [LAYOUT-055 参考识别固定图例宽深提示词](tasks/LAYOUT-055-direct-reference-recognition.md) 提示词要求模型选定一条图例记录后，按固定 widthMm/depthMm、方向和有效 crop 尺度生成同中心归一化 bbox，同一 templateId 多规格不得混用，不得按绘制大小、遮挡或截断缩放；缺少尺度时低可信且不保证固定毫米尺寸。仅改提示词和请求断言，后端响应与前端家具几何不做二次覆写。JDK 21 定向 42 项通过；Java 全量 727 项，0 失败、0 错误、67 跳过；真实 Qwen 遵守提示词与固定图纸业务验收未执行。

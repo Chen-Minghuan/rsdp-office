@@ -167,11 +167,11 @@ try {
   // 组合布局沿用同一提交语义。
   await page.getByTestId('functional-category-workstation').click()
   await page.getByTestId('functional-category-sofa').click()
-  // 组合布局区以方案一/方案二区分，参考原图入口位于参数设置区底部。
+  // 组合布局区以方案一/方案二区分，不再提供综合评分排序。
   await page.getByText('方案一：根据固定模板布局', { exact: true }).waitFor()
   await page.getByText('方案二：根据参考图布局', { exact: true }).waitFor()
-  assert.equal(await page.getByTestId('mixed-layout-reference').evaluate(el => el.parentElement?.previousElementSibling?.textContent?.includes('综合评分排序')), true, '参考原图入口位于参数设置区底部')
   const mixedPanel = page.getByTestId('mixed-auto-layout-panel')
+  assert.equal(await mixedPanel.getByTestId('mixed-score-mode').count(), 0, '组合面板不再提供综合评分排序')
   for (const label of ['离墙距离', '组合净距', '距保留家具']) {
     assert.equal(await mixedPanel.locator(`label:has-text("${label}")`).count(), 0, `组合面板不再提供${label}输入`)
   }
@@ -194,6 +194,10 @@ try {
   await page.getByTestId('mixed-layout-apply').click()
   await page.waitForFunction(() => (JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects || []).some(object => object.kind === 'furniture'))
   await assertAppliedAtPreview(mixed.after, mixed.count)
+  const mixedState = await state()
+  const mixedFurniture = mixedState.objects.find(object => object.kind === 'furniture')
+  const mixedZone = mixedState.objects.find(object => object.kind === 'zone' && object.id === mixedFurniture.zoneId)
+  assert.equal(mixedZone?.layoutPreferences?.scoreMode, undefined, '组合应用偏好不再保存 scoreMode')
   // 紫色入口直调识别：无独立面板、布局类型或图例选择；已有家具时仍先阻断。
   const referenceButton = page.getByTestId('mixed-layout-reference')
   assert.ok((await referenceButton.getAttribute('class'))?.split(/\s+/).includes('bg-accent'), '参考原图摆位使用紫色 accent 按钮')
