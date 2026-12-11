@@ -7,6 +7,7 @@
 | [项目规则](../AGENTS.md) | 修改项目时要遵守哪些约定 |
 | [产品需求与验收](product-requirements.md) | 用户要完成什么，每一步怎样算完成 |
 | [架构与空间数据契约](architecture.md) | 识别、画布、排版、商品和效果图如何对应 |
+| [经销区只读监管与授权](tasks/TENANT-008-dealer-oversight.md) | 管理员默认能看什么，经销商如何分别开放或撤回业务和财务资料 |
 | [经销商小组与跨组项目协作](tasks/TENANT-007-dealer-teams.md) | 小组组长和项目负责人如何分开指定，调组后哪些数据保持不变 |
 | [项目成员与厂家业务员权限](tasks/TENANT-006-project-members-and-sales.md) | 谁能添加、移除和授权，管理员如何分配业务员，旧数据怎样迁移 |
 | [Office 数据库账号与权限关系](office-database-roles.md) | 系统账号、工作区、项目成员、本地商品录入和 RSDP 审核如何关联 |

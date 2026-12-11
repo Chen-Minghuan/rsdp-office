@@ -102,6 +102,7 @@ public class SchemaInitializer {
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261210_sales_visibility.sql"));
             ScriptUtils.executeSqlScript(connection, new EncodedResource(new ClassPathResource("db/migrations/20261211_dealer_teams.sql")), false, false, "--",
                 ScriptUtils.EOF_STATEMENT_SEPARATOR, "/*", "*/");
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261211_dealer_oversight.sql"));
             connection.commit();
             log.info("项目信息表清理完成；设计工作区数据保留");
             log.info("用户认证表迁移完成");

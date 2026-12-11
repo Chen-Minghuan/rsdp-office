@@ -90,6 +90,10 @@ onBeforeUnmount(() => {
           class="flex items-center gap-2 px-2.5 py-2 text-sm text-neutral-700 hover:bg-neutral-100" active-class="font-semibold">
           <AppIcon name="cube" />商品管理
         </NuxtLink>
+        <NuxtLink v-if="authEnabled && auth.user.value?.role === 'ADMIN'" to="/admin/oversight"
+          class="flex items-center gap-2 px-2.5 py-2 text-sm text-neutral-700 hover:bg-neutral-100" exact-active-class="font-semibold">
+          <AppIcon name="chartPie" />经销区监管
+        </NuxtLink>
         <NuxtLink v-if="isAdmin" to="/users" class="flex items-center gap-2 px-2.5 py-2 text-sm text-neutral-700 hover:bg-neutral-100" exact-active-class="font-semibold">
           <AppIcon name="user" />
           用户管理

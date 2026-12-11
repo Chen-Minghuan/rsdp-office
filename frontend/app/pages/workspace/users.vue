@@ -18,6 +18,7 @@ const { me } = useAuth()
 const authorized = ref(false)
 const checking = ref(true)
 const workspaceName = ref('')
+const workspaceId = ref('')
 const workspaceType = ref<WorkspaceType>('DEALER')
 const users = ref<WorkspaceUserItem[]>([])
 const loading = ref(false)
@@ -53,6 +54,7 @@ async function loadAll() {
   error.value = ''
   try {
     const workspace = await api.getMyWorkspace()
+    workspaceId.value = workspace.workspaceId
     workspaceName.value = workspace.name
     workspaceType.value = workspace.workspaceType ?? 'DEALER'
     users.value = await api.listWorkspaceUsers()
@@ -168,6 +170,9 @@ function formatTime(value: string | null) {
           </label>
         </div>
       </section>
+
+      <DealerOversightGrantsPanel v-if="authEnabled && workspaceId && workspaceType === 'DEALER'"
+        :key="workspaceId" :workspace-id="workspaceId" />
 
       <form v-if="workspaceType === 'DEALER' && workspaceName" class="mb-5 border border-line bg-white p-4" @submit.prevent="createUser">
         <h2 class="mb-3 text-sm font-semibold">开通经销商员工账号</h2>

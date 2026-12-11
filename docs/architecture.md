@@ -71,6 +71,8 @@ Viewport（平移、缩放）独立于上述物理几何
 
 Office 系统管理员标记存于 `office_user.is_system_admin`，PostgreSQL 部分唯一索引限制最多一人。`/api/v1/office/admin/users` 提供现有账号的列表、状态管理、重置密码和删除，服务端逐请求校验管理员。工作区主号随工作区一并创建，经销商员工由所属主号开通，厂家业务员由系统管理员开通。账号停用或重置密码时会话立即失效，仍任项目负责人或工作区主号的账号不能直接删除。见 [AUTH-003](tasks/AUTH-003-user-admin.md) 和 [TENANT-004](tasks/TENANT-004-office-role-model.md)。
 
+2026-12-11 [TENANT-008 经销区只读监管](tasks/TENANT-008-dealer-oversight.md) 新增 `office_dealer_oversight`，以工作区为主键记录业务和财务授权。主号更新前锁定工作区并校验归属及版本，转工厂时清空两项授权。管理员使用独立的 `GET /api/v1/office/admin/dealer-oversight` 系列接口，按经销区聚合总览，再按区和项目读取限定字段。项目请求在同一事务快照中复核经销区类型、项目归属和两项开关，仅查询已获授权的资料并记录访问审计。监管不向项目成员、权限位及报价导出接口写入或传递任何授权。
+
 2026-12-11 [TENANT-007 经销商小组与跨组协作](tasks/TENANT-007-dealer-teams.md) 新增 `office_dealer_team`、`office_dealer_team_member`、`office_project_team`。组长存于小组的 `leader_user_id`，延迟外键保证其属于本组。项目负责人仍由 `office_project_member.role = 'LEADER'` 指定。新指派小组时，在同一事务内锁定小组、校验版本、合并在用员工并写入项目成员。项目访问始终检查项目身份与授权，后续组员变化不触发项目同步。账号启停或删除使相关小组版本递增，项目旧页面需重新核对名单。项目列表批量读取关联小组，业务员不获取小组信息。
 
 2026-12-10 [TENANT-006 项目成员与业务员可见范围](tasks/TENANT-006-project-members-and-sales.md) 取代下述早期规则中有关账号来源、跨区访问和成员管理位的约定。项目返回 `canAddMembers`、`canRemoveMembers`、`canGrantPermissions`。后端在事务内按实际身份校验名单差异，保留原关系的创建时间和添加人。厂家业务员访问项目同时要求 `office_dealer_salesperson` 和带查看权的项目成员关系。报价读取与历史导出采用相同的成本可见规则。

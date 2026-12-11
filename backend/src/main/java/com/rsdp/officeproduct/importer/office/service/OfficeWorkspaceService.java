@@ -150,8 +150,12 @@ public class OfficeWorkspaceService {
             if (updated != 1) {
                 throw new BusinessException("工作区已变更，请刷新后重试");
             }
+            if (TYPE_DEALER.equals(previousType)) {
+                workspaceMapper.resetOversightGrants(workspaceId);
+            }
             auditService.record("WORKSPACE_TYPE_UPDATED", "WORKSPACE", workspaceId,
-                "before=" + previousType + "; after=" + workspaceType);
+                "before=" + previousType + "; after=" + workspaceType
+                    + (TYPE_DEALER.equals(previousType) ? "; oversightGrants=reset" : ""));
             workspace.setWorkspaceType(workspaceType);
         }
         return toDto(workspace, null);
