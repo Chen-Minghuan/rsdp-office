@@ -102,7 +102,7 @@ RECOG-013 修复语义接口切换后的丢失：主请求有效文字框可补�
 
 阶段为 QUEUED → PREPARING → RECOGNIZING → REFINING → SAVING → DONE，异常为 FAILED。timingsMs 仅在实际完成后增加 prepare/spaces/labels/contours/save；关闭轮廓校正时无 labels。spaces 与 labels 并行，不能相加作为识别总耗时；总用时包含排队和保存。完成/失败日志含分析 ID 和计时快照，不记录图片或密钥。分析状态可能先变 awaiting_confirm、进度尚为 SAVING，客户端应继续查询至 DONE/FAILED。识别期间后端拒绝房间确认及尺寸校准写入。
 
-家具识别提示词位于 `backend/src/main/resources/prompts/vision/furniture-recognition.md`，`{{LEGEND_LIST}}` 注入图例清单，`{{SPATIAL_CONTEXT}}` 注入实际尺度或“未提供尺度”的回退说明。图例尺寸只作选型/定向参考；模型估算的毫米不写入输出、不落库，几何仍由前端按归一化 bbox × 裁图毫米换算。真实模型是否按比例改善选择仍需固定样本验收，见 [LAYOUT-053](tasks/LAYOUT-053-reference-scale-context.md)。
+家具识别提示词位于 `backend/src/main/resources/prompts/vision/furniture-recognition.md`，`{{LEGEND_LIST}}` 注入图例清单，`{{SPATIAL_CONTEXT}}` 注入实际尺度或“未提供尺度”的回退说明。2026-12-11 起提示词要求模型选定一条图例记录后，以该记录固定 `widthMm/depthMm` 和方向生成 bbox：有有效尺度时按 crop 计算归一化宽深并保持可见中心，同一 `templateId` 多规格不得混用，不得按绘制大小、遮挡或截断缩放；缺少尺度时结果低可信且不能保证固定毫米尺寸。模型估算的毫米不写入输出、不落库，后端不覆写响应，前端仍按归一化 bbox × 裁图毫米换算。该规则仅为提示词约束，真实模型是否遵守并改善固定尺寸输出仍需固定样本验收，见 [LAYOUT-053](tasks/LAYOUT-053-reference-scale-context.md)。
 
 `RSDP_VISION_URL` 模式保留旧文件转发协议，额外发送选定 `pageNumber`；外部服务是否实际选页/返回准确坐标由该服务契约核验。
 

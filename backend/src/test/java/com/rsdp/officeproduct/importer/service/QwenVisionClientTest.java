@@ -126,7 +126,11 @@ class QwenVisionClientTest {
             .andExpect(jsonPath(promptPath).value(containsString("longAxis 取 HORIZONTAL/VERTICAL/NONE/UNKNOWN")))
             .andExpect(jsonPath(promptPath).value(containsString("不能因 bbox 为正方形就把 featureDirection 写成 NONE")))
             .andExpect(jsonPath(promptPath).value(containsString("featureDirection=UNKNOWN 且 confidence=low")))
-            .andExpect(jsonPath(promptPath).value(containsString("\"bbox\":[600,150,700,450],\"featureDirection\":\"RIGHT\",\"longAxis\":\"VERTICAL\"")))
+            .andExpect(jsonPath(promptPath).value(containsString("该家具的宽深必须固定为这条记录的 widthMm/depthMm")))
+            .andExpect(jsonPath(promptPath).value(containsString("同一 templateId 有多条规格时也必须选定其中最接近的一条")))
+            .andExpect(jsonPath(promptPath).value(containsString("不得因为图上画得偏大、偏小、遮挡或边缘裁切而缩放、拉伸或另造尺寸")))
+            .andExpect(jsonPath(promptPath).value(containsString("先由可见家具占地外框确定中心，再按固定宽深生成同中心的 bbox")))
+            .andExpect(jsonPath(promptPath).value(containsString("\"bbox\":[600,150,760,330],\"featureDirection\":\"RIGHT\",\"longAxis\":\"VERTICAL\"")))
             .andExpect(jsonPath(promptPath).value(not(containsString("\"rotation\":"))))
             .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
         assertEquals(0, client.recognizeFurniture(image()).size());
@@ -153,7 +157,10 @@ class QwenVisionClientTest {
             .andExpect(content().string(containsString("20.00 mm/px")))
             .andExpect(content().string(containsString("7.2 m²")))
             .andExpect(content().string(containsString("bbox 仍是唯一输出几何依据")))
-            .andExpect(jsonPath(promptPath).value(containsString("featureDirection 为 DOWN/UP 时将 bbox 宽深与图例 widthMm×depthMm 比较，为 LEFT/RIGHT 时与 depthMm×widthMm 比较")))
+            .andExpect(jsonPath(promptPath).value(containsString("featureDirection 为 DOWN/UP 时旋转后占地为所选记录的 widthMm×depthMm，为 LEFT/RIGHT 时为 depthMm×widthMm")))
+            .andExpect(jsonPath(promptPath).value(containsString("bbox 宽度=(右-左)=旋转后占地宽/裁图实际宽×1000")))
+            .andExpect(jsonPath(promptPath).value(containsString("保持可见占地中心，由中心和固定宽深计算左上、右下")))
+            .andExpect(jsonPath(promptPath).value(containsString("禁止继续使用观测 bbox 的宽深或为贴合外框而缩放家具")))
             .andExpect(jsonPath(promptPath).value(containsString("只输出方向证据，不输出 rotation")))
             .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
         var marks = client.recognizeFurniture(image(), List.of(),
@@ -166,6 +173,8 @@ class QwenVisionClientTest {
     void referenceFurniturePromptFallsBackWithoutScaleContext() throws Exception {
         server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
             .andExpect(content().string(containsString("未提供裁图与房间的实际尺度")))
+            .andExpect(content().string(containsString("不得编造换算比例")))
+            .andExpect(content().string(containsString("所有家具 confidence=low")))
             .andExpect(content().string(not(containsString("mm/px"))))
             .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
         assertEquals(0, client.recognizeFurniture(image()).size());

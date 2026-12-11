@@ -220,10 +220,10 @@ public class QwenVisionClient {
     /** 提示词只接收校验后的有限数值，不拼接客户端原始文本。 */
     private String spatialContextBlock(SpatialScale scale) {
         if (scale == null) {
-            return "实际尺度：未提供裁图与房间的实际尺度，本次只能依据图形形状、组合关系和图例规格的相对差异选择 templateId；禁止输出或推断任何毫米尺寸、比例或面积。";
+            return "实际尺度：未提供裁图与房间的实际尺度，只能依据图形形状、组合关系和图例规格的相对差异选择图例记录。缺少实际尺度时无法把所选图例的已知固定毫米宽深可靠换算为归一化 bbox，不得编造换算比例；禁止输出毫米、比例或面积字段，所有家具 confidence=low，bbox 仅作可见位置与形状证据。";
         }
         var text = new StringBuilder();
-        text.append("实际尺度（仅用于估计家具占地、选择图例和判断朝向）：\n")
+        text.append("实际尺度（用于选择图例、判断朝向和计算固定尺寸 bbox）：\n")
             .append("- 图像像素：").append(scale.imageWidth()).append("×").append(scale.imageHeight())
             .append(" px；裁图实际范围约 ").append(number(scale.cropWidthMm(), 0)).append("×").append(number(scale.cropDepthMm(), 0))
             .append(" mm（裁图通常比房间轮廓每侧多约 120 mm，贴底图边缘时可能不足）。\n")
@@ -233,9 +233,9 @@ public class QwenVisionClient {
             text.append("- 房间轮廓约 ").append(number(scale.roomWidthMm(), 0)).append("×").append(number(scale.roomDepthMm(), 0))
                 .append(" mm，净面积约 ").append(number(scale.roomAreaM2(), 1)).append(" m²；异形空间或扣除障碍时仅作量级参考。\n");
         }
-        text.append("估算方法：家具实际宽 ≈ bbox 宽/1000 × 图像宽 × 横向 mm/px，实际深同理。先按可见图形判断 featureDirection 和 longAxis：featureDirection 为 DOWN/UP 时将 bbox 宽深与图例 widthMm×depthMm 比较，为 LEFT/RIGHT 时与 depthMm×widthMm 比较；featureDirection 为 NONE/UNKNOWN 时，longAxis 为 HORIZONTAL 按前者、VERTICAL 按后者比较。选择宽深最接近且形状吻合的图例；尺寸略有出入但形状明确时以形状为准并降低 confidence。\n")
-            .append("只输出方向证据，不输出 rotation；实际尺度只用于占地比较，不能作为猜测正反面或 L 型突出部分的依据。\n")
-            .append("bbox 仍是唯一输出几何依据，必须紧贴可见外轮廓；不得输出毫米、比例、面积或商品型号字段。");
+        text.append("估算方法：家具可见占地宽 ≈ 可见 bbox 宽/1000 × 图像宽 × 横向 mm/px，可见占地深同理。先按可见图形判断 featureDirection 和 longAxis，再从清单选定形状与规格最接近的一条图例记录；同一 templateId 的多条规格只能选用一条，不得混用。\n")
+            .append("固定尺寸计算：featureDirection 为 DOWN/UP 时旋转后占地为所选记录的 widthMm×depthMm，为 LEFT/RIGHT 时为 depthMm×widthMm；featureDirection 为 NONE/UNKNOWN 时按 longAxis=HORIZONTAL/VERTICAL 分别采用前两种关系，其余情况按未旋转宽深。bbox 宽度=(右-左)=旋转后占地宽/裁图实际宽×1000，bbox 高度=(下-上)=旋转后占地深/裁图实际深×1000；保持可见占地中心，由中心和固定宽深计算左上、右下，禁止继续使用观测 bbox 的宽深或为贴合外框而缩放家具。\n")
+            .append("只输出方向证据，不输出 rotation 或毫米字段；实际尺度不能作为猜测正反面或 L 型突出部分的依据。bbox 仍是唯一输出几何依据，但必须满足上述固定图例尺寸，无法可靠生成时 confidence=low，不得改变宽深。\n");
         return text.toString();
     }
 

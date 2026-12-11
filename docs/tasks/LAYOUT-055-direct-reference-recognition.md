@@ -36,6 +36,12 @@
 - `GET /api/v1/office/floors/{floorId}/layout-reference/source`
 - `POST /api/v1/office/floors/{floorId}/layout-reference/recognize`
 
+### 固定图例宽深的提示词约束（2026-12-11）
+
+提示词要求模型选定一条图例记录后，使用其固定 `widthMm/depthMm`：有有效 `spaceContext` 时按方向和 crop 计算归一化 bbox 宽深，保持可见家具中心；同一 `templateId` 多规格只能选一条，不得按图上绘制大小、遮挡或截断缩放。缺少实际尺度时结果低可信且不能保证固定毫米尺寸。示例 bbox 已按假设尺度与图例规格保持一致。
+
+本次仅修改提示词及其请求断言，不在模型响应后修改家具对象，不改变后端 bbox 透传、前端 `bbox × crop` 换算、草稿编辑或正式应用逻辑。提示词不是代码级硬校验，真实 Qwen 是否遵守仍需固定样本验收。
+
 ### 草稿生命周期与跨页恢复
 
 任务完成后先核验任务键、分析版本、来源签名和家具排版签名。第一次消费时把 `record.marks` 全部深拷贝到 `LayoutReferenceEditing`，包括 low；不会调用 `store.applyLayoutProposal()`。`consumed + consume()` 保证原始结果只消费一次。
@@ -68,6 +74,8 @@
 
 | 日期 | 环境 | 命令或操作 | 实际结果 | 未覆盖项 |
 | --- | --- | --- | --- | --- |
+| 2026-12-11 | JDK 21 / 模拟模型 | `mvn -f backend/pom.xml -Dtest=QwenVisionClientTest,OfficeLayoutReferenceControllerTest test`；`mvn -f backend/pom.xml test` | 定向 42 项通过；全量 727 项，0 失败、0 错误、67 跳过；请求提示词包含固定图例宽深、中心保持、方向换算、禁止缩放及无尺度降级，响应 bbox 仍原样透传 | 真实 Qwen 是否遵守、真实图纸尺寸与业务效果 |
+| 2026-12-11 | 文档与差异 | 6 份变更 Markdown 相对链接检查、`git diff --check` | 链接均存在，差异无空白错误；仅 LF→CRLF 提示 | 历史未变更文档不在本轮检查范围 |
 | 2026-12-10 | Nuxt 生产构建 | `pnpm --dir frontend build` | 通过；仅既有重复导入和 chunk 大小警告 | 真实运行时与模型 |
 | 2026-12-10 | Node 纯函数 | `pnpm --dir frontend test:layout-reference-task` | 通过：任务键/快照、low 保留与深拷贝、排版/来源签名、尺度上下文和裁图限制 | 浏览器图像解码 |
 | 2026-12-10 | Node 纯函数 | `pnpm --dir frontend test:mixed-layout` | 通过：low 阻断、manual 证据、跨功能应用、旋转中心/归一化宽深和删除选择状态 | 真实模型 |

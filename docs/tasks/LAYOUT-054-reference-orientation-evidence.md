@@ -7,6 +7,8 @@
 关联：[LAYOUT-053](LAYOUT-053-reference-scale-context.md)、[LAYOUT-043](LAYOUT-043-reference-and-mixed-layout.md)、[LAYOUT-055](LAYOUT-055-direct-reference-recognition.md)、[视觉配置](../vision-configuration.md)
 
 > 2026-12-10 当前入口由 LAYOUT-055 提供紫色按钮直调识别；全部有效结果先进入参考草稿，低可信家具恢复逐项确认或删除，确认/拖动/旋转后记录 manual，用户显式应用时才写正式画布。方向证据与后端角度映射仍是当前契约。
+>
+> 2026-12-11 后续提示词约束：方向不仅用于选型，还决定固定图例宽深的旋转后占地；DOWN/UP 使用 `widthMm×depthMm`，LEFT/RIGHT 使用 `depthMm×widthMm`，NONE/UNKNOWN 继续按 longAxis 选择等效朝向。模型按实际尺度输出同中心固定尺寸 bbox，后端角度映射、响应解析和前端旋转逻辑不变；真实模型遵守情况待验收。
 
 ## 目标与验收
 
