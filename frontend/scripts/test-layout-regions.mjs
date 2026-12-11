@@ -180,6 +180,7 @@ const room = rect(0, 0, 9000, 6000)
   assert.equal(cleaned[1].visible, false)
   assert.equal(cleaned[1].enabled, false)
   assert.equal(cleaned[1].name, 'B 区')
+  assert.equal(cleaned[0].name, '泡泡图', '缺省名称使用泡泡图')
   assert.equal(cleaned[0].shape, undefined, '旧数据不推断形状')
   const shaped = sanitizeLayoutRegions('ROOM-1', [
     { regionId: 'RECT', polygonMm: world(rect(0, 0, 100, 100)), shape: 'rect', color: '#aabbcc' },
@@ -225,8 +226,8 @@ const room = rect(0, 0, 9000, 6000)
 
 // 14. 命名递增与点包含。
 {
-  assert.equal(nextLayoutRegionName([]), '布置区 1')
-  assert.equal(nextLayoutRegionName([{ name: '布置区 1' }]), '布置区 2')
+  assert.equal(nextLayoutRegionName([]), '泡泡图 1')
+  assert.equal(nextLayoutRegionName([{ name: '泡泡图 1' }]), '泡泡图 2')
   assert.ok(pointInRing(room, 4500, 3000))
   assert.ok(!pointInRing(room, 9500, 3000))
 }

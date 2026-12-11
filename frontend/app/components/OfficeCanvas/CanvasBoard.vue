@@ -110,8 +110,8 @@ const operationStatus = computed(() => {
   if (activeReference.value && tool.value === 'select') return referenceFeedback.value || (activeReference.value.placement ? '点击画布放置家具 · 空格旋转 · Esc 或右键取消' : '点击选中参考家具 · 拖动调整位置 · 空格旋转 · Delete 删除')
   if (activePreview.value && tool.value === 'select') return '预览家具可直接拖动调整，应用时按调整后的位置生成 · 空白处框选已排版家具'
   if (isConstraintTool.value) return constraintKind.value === 'WINDOW' ? '沿墙拖出窗线，自动贴墙；拖动端点调整长度，Esc 取消' : constraintKind.value === 'DOOR_CLEARANCE' ? '从门扇铰链角拖向开启区域，Esc 取消' : '在当前空间底图上拖出矩形标注，Esc 取消'
-  if (tool.value === 'region-rect') return '在当前空间内拖出矩形布置区，Esc 取消'
-  if (tool.value === 'region-poly') return sketchPoints.value.length ? `布置区已取 ${sketchPoints.value.length} 点 · Enter/双击结束（≥3 点） · Esc 取消` : '逐点绘制布置区多边形，Enter 或双击结束，Esc 取消'
+  if (tool.value === 'region-rect') return '在当前空间内拖出矩形泡泡图，Esc 取消'
+  if (tool.value === 'region-poly') return sketchPoints.value.length ? `泡泡图已取 ${sketchPoints.value.length} 点 · Enter/双击结束（≥3 点） · Esc 取消` : '逐点绘制泡泡图多边形，Enter 或双击结束，Esc 取消'
   if (isFacilityTool.value) {
     const shape = facilityShape(facilityToolKind.value)
     if (shape === 'polyline') return `沿墙拖出${facilityLabel(facilityToolKind.value)}，自动贴墙，Esc 取消`
@@ -1016,7 +1016,7 @@ function commitNewLayoutRegion(ring: Array<[number, number]>, shape: 'rect' | 'p
   if (problem) { regionMessage.value = problem; return }
   selectedRegionId.value = region.regionId
   tool.value = 'select'
-  regionMessage.value = region.isPrimary ? '布置区已保存（当前唯一区域，自动设为主布置区）' : '布置区已保存，可拖动或编辑顶点'
+  regionMessage.value = region.isPrimary ? '泡泡图已保存（当前唯一区域，自动设为主泡泡图）' : '泡泡图已保存，可拖动或编辑顶点'
 }
 
 /** GEOM-018 新建占用型设施（拖绘矩形占地）。 */
@@ -1045,7 +1045,7 @@ function finishSketch() {
   const zone = designZone.value
   const points = sketchPoints.value
   if (!zone || !sketchActive.value) { sketchPoints.value = []; sketchHover.value = null; return }
-  if (points.length < 3) { regionMessage.value = '多边形布置区至少需要 3 个点'; return }
+  if (points.length < 3) { regionMessage.value = '多边形泡泡图至少需要 3 个点'; return }
   commitNewLayoutRegion(points, 'polygon')
   sketchPoints.value = []
   sketchHover.value = null
@@ -1092,7 +1092,7 @@ function toggleSelectedRegionShape() {
   const toggled = toggleLayoutRegionShape(region)
   if (!toggled) { regionMessage.value = '仅有效矩形或椭圆可切换形状'; return }
   const problem = store.saveZoneLayoutRegion(zone.id, toggled)
-  regionMessage.value = problem || (toggled.shape === 'ellipse' ? '已切换为椭圆形布置区' : '已切换为矩形布置区')
+  regionMessage.value = problem || (toggled.shape === 'ellipse' ? '已切换为椭圆形泡泡图' : '已切换为矩形泡泡图')
   if (!problem) regionPaletteOpen.value = false
 }
 
@@ -1110,7 +1110,7 @@ function removeRegion(regionId: string) {
   const zone = designZone.value
   if (!zone) return
   const problem = store.updateZoneLayoutRegions(zone.id, removeLayoutRegion(designRegions.value, regionId))
-  regionMessage.value = problem || '已删除布置区，可撤销'
+  regionMessage.value = problem || '已删除泡泡图，可撤销'
   if (!problem && selectedRegionId.value === regionId) {
     selectedRegionId.value = null
     regionEditPreview.value = null
@@ -1790,7 +1790,7 @@ function onPointerUp(e: PointerEvent) {
     const p = point(e)
     const w = Math.abs(p.x - (d.x || 0)), h = Math.abs(p.y - (d.y || 0))
     if (w > 50 && h > 50) commitNewLayoutRegion(rectCanvasRing({ x: d.x || 0, y: d.y || 0 }, p), 'rect')
-    else regionMessage.value = '请拖出清晰的矩形布置区'
+    else regionMessage.value = '请拖出清晰的矩形泡泡图'
   } else if (d.mode === 'facility-draw' && designZone.value) {
     drawPreview.value.style.display = 'none'
     const p = point(e)
@@ -1805,7 +1805,7 @@ function onPointerUp(e: PointerEvent) {
     const original = designRegions.value.find(region => region.regionId === d.id)
     if (JSON.stringify(original?.polygonMm) === JSON.stringify(next.polygonMm)) return
     const problem = store.saveZoneLayoutRegion(designZone.value.id, next)
-    regionMessage.value = problem || '布置区已更新，可撤销'
+    regionMessage.value = problem || '泡泡图已更新，可撤销'
     if (problem) selectedRegionId.value = d.id
   } else if ((d.mode === 'facility' || d.mode === 'facility-vertex') && d.id && designZone.value) {
     const next = facilityEditPreview.value
@@ -2714,49 +2714,6 @@ function furnitureProduct(o: FurnitureObject) {
       </div>
       <div class="flex items-start gap-1.5">
         <div class="flex min-w-0 flex-1 flex-wrap items-start gap-1.5">
-          <!-- GEOM-016 布置区面板：列表管理（改名/设主/启用/显隐/删除）与边长/距墙量测；默认收起为小胶囊，不遮挡画布 -->
-          <div v-if="mode === 'design' && designZone && regionPanelCollapsed" class="pointer-events-auto" @pointerdown.stop>
-            <button
-              class="rounded-full border border-line bg-white/90 px-2.5 py-1 text-[10px] text-[#5b5751] shadow-sm hover:bg-white"
-              data-testid="layout-region-panel-toggle"
-              :aria-expanded="false"
-              @click="regionPanelCollapsed = false"
-            >布置区 · {{ designRegions.length }}<span v-if="designRegions.some(region => region.enabled)" class="ml-1 text-[#4a7a46]">· 启用 {{ designRegions.filter(region => region.enabled).length }}</span></button>
-          </div>
-          <div v-else-if="mode === 'design' && designZone" class="pointer-events-auto max-h-[55vh] w-64 max-w-full overflow-y-auto rounded-xl border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751] shadow-panel" data-testid="layout-region-panel" @pointerdown.stop>
-            <div class="flex items-center justify-between text-xs font-semibold text-[#4f493f]">
-              <span>布置区 · {{ designRegions.length }}</span>
-              <div class="flex items-center gap-2">
-                <span v-if="designRegions.some(region => region.enabled)" class="text-[9px] font-normal text-[#4a7a46]">已启用 {{ designRegions.filter(region => region.enabled).length }} 个</span>
-                <button class="font-normal text-muted hover:text-[#4f493f]" data-testid="layout-region-panel-collapse" aria-label="收起布置区面板" :aria-expanded="true" @click="regionPanelCollapsed = true"><AppIcon name="close" size="3.5" /></button>
-              </div>
-            </div>
-            <p v-if="!designRegions.length" class="mt-1.5 text-[10px] leading-relaxed text-muted">暂无布置区。用工具栏「布置区」绘制矩形或多边形；不绘制时维持全房间可排。</p>
-            <div v-for="region in displayedRegions" :key="region.regionId" :data-region-id="region.regionId" class="mt-2 cursor-pointer border p-2" :class="selectedRegionId === region.regionId ? 'border-[#589153]' : 'border-line'" @click="selectedRegionId = region.regionId">
-              <div class="flex items-center gap-1.5">
-                <input
-                  :value="region.name"
-                  data-testid="region-name-input"
-                  aria-label="布置区名称"
-                  class="w-full border border-line bg-white px-1 py-0.5 text-[11px]"
-                  @change="patchRegion(region.regionId, { name: ($event.target as HTMLInputElement).value })"
-                  @pointerdown.stop
-                >
-                <span v-if="region.isPrimary" class="flex-none rounded bg-[#e6f0e3] px-1 py-0.5 text-[9px] text-[#4a7a46]" data-testid="region-primary-badge">主</span>
-                <span v-if="regionProblems.get(region.regionId)" class="flex-none rounded bg-[#f7e4e0] px-1 py-0.5 text-[9px] text-[#a6483d]" data-testid="region-needs-repair" :title="regionProblems.get(region.regionId)">需修复</span>
-              </div>
-              <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px]">
-                <button v-if="!region.isPrimary" class="text-[#5d7f4c] underline" data-testid="region-set-primary" :aria-label="'设为主布置区' + region.name" @click="setPrimaryRegion(region.regionId)">设为主布置区</button>
-                <label class="flex items-center gap-0.5"><input :checked="region.enabled" type="checkbox" data-testid="region-toggle-enabled" aria-label="启用布置区" @change="patchRegion(region.regionId, { enabled: ($event.target as HTMLInputElement).checked })">启用</label>
-                <label class="flex items-center gap-0.5"><input :checked="region.visible" type="checkbox" data-testid="region-toggle-visible" aria-label="显示布置区" @change="patchRegion(region.regionId, { visible: ($event.target as HTMLInputElement).checked })">显示</label>
-                <button class="text-[#a65e4c]" data-testid="region-delete" :aria-label="'删除布置区' + region.name" @click="removeRegion(region.regionId)">删除</button>
-              </div>
-              <ul v-if="selectedRegionId === region.regionId && selectedRegionMeasurements.length" class="mt-1 text-[9px] leading-relaxed text-muted" data-testid="region-edge-measurements">
-                <li v-for="measure in selectedRegionMeasurements" :key="measure.edgeIndex">边 {{ measure.edgeIndex + 1 }}：{{ Math.round(measure.lengthMm) }} mm · 距墙 {{ Math.round(measure.wallDistanceMm) }} mm</li>
-              </ul>
-            </div>
-            <p class="mt-2 text-[9px] leading-relaxed text-muted">启用区并集 ∩ 空间轮廓 = 家具可排范围；删除主布置区时首个剩余区域自动升主。越界/畸形区域不会被静默裁切，标记「需修复」。</p>
-          </div>
           <details v-if="overlaps.length" open class="pointer-events-auto max-w-[min(340px,100%)] rounded-lg border border-red-200 bg-red-50/95 p-2.5 text-xs text-red-900 shadow-sm"
             data-testid="canvas-furniture-overlaps" @pointerdown.stop @wheel.stop>
             <summary class="cursor-pointer font-semibold">{{ overlaps.length }} 对家具占地重叠</summary>
@@ -2772,6 +2729,52 @@ function furnitureProduct(o: FurnitureObject) {
             <p v-if="overlaps.length > 12" class="mt-1 text-[10px]">先显示前 12 对，调整后自动更新。</p>
           </details>
         </div>
+      </div>
+    </div>
+    <!-- 建筑/设施编辑卡也位于左下角；编辑时暂时隐藏泡泡图面板，避免两个浮层互相遮挡。 -->
+    <div v-if="!selectedFacility && !selectedConstraintArea" class="pointer-events-none absolute bottom-3 left-3 z-20">
+      <!-- GEOM-016 泡泡图面板：列表管理（改名/设主/启用/显隐/删除）与边长/距墙量测；默认收起为小胶囊 -->
+      <div v-if="mode === 'design' && designZone && regionPanelCollapsed" class="pointer-events-auto" @pointerdown.stop>
+        <button
+          class="rounded-full border border-line bg-white/90 px-2.5 py-1 text-[10px] text-[#5b5751] shadow-sm hover:bg-white"
+          data-testid="layout-region-panel-toggle"
+          :aria-expanded="false"
+          @click="regionPanelCollapsed = false"
+        >泡泡图 · {{ designRegions.length }}<span v-if="designRegions.some(region => region.enabled)" class="ml-1 text-[#4a7a46]">· 启用 {{ designRegions.filter(region => region.enabled).length }}</span></button>
+      </div>
+      <div v-else-if="mode === 'design' && designZone" class="pointer-events-auto max-h-[55vh] w-64 max-w-full overflow-y-auto rounded-xl border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751] shadow-panel" data-testid="layout-region-panel" @pointerdown.stop>
+        <div class="flex items-center justify-between text-xs font-semibold text-[#4f493f]">
+          <span>泡泡图 · {{ designRegions.length }}</span>
+          <div class="flex items-center gap-2">
+            <span v-if="designRegions.some(region => region.enabled)" class="text-[9px] font-normal text-[#4a7a46]">已启用 {{ designRegions.filter(region => region.enabled).length }} 个</span>
+            <button class="font-normal text-muted hover:text-[#4f493f]" data-testid="layout-region-panel-collapse" aria-label="收起泡泡图面板" :aria-expanded="true" @click="regionPanelCollapsed = true"><AppIcon name="close" size="3.5" /></button>
+          </div>
+        </div>
+        <p v-if="!designRegions.length" class="mt-1.5 text-[10px] leading-relaxed text-muted">暂无泡泡图。用工具栏「泡泡图」绘制矩形或多边形；不绘制时维持全房间可排。</p>
+        <div v-for="region in displayedRegions" :key="region.regionId" :data-region-id="region.regionId" class="mt-2 cursor-pointer border p-2" :class="selectedRegionId === region.regionId ? 'border-[#589153]' : 'border-line'" @click="selectedRegionId = region.regionId">
+          <div class="flex items-center gap-1.5">
+            <input
+              :value="region.name"
+              data-testid="region-name-input"
+              aria-label="泡泡图名称"
+              class="w-full border border-line bg-white px-1 py-0.5 text-[11px]"
+              @change="patchRegion(region.regionId, { name: ($event.target as HTMLInputElement).value })"
+              @pointerdown.stop
+            >
+            <span v-if="region.isPrimary" class="flex-none rounded bg-[#e6f0e3] px-1 py-0.5 text-[9px] text-[#4a7a46]" data-testid="region-primary-badge">主</span>
+            <span v-if="regionProblems.get(region.regionId)" class="flex-none rounded bg-[#f7e4e0] px-1 py-0.5 text-[9px] text-[#a6483d]" data-testid="region-needs-repair" :title="regionProblems.get(region.regionId)">需修复</span>
+          </div>
+          <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px]">
+            <button v-if="!region.isPrimary" class="text-[#5d7f4c] underline" data-testid="region-set-primary" :aria-label="'设为主泡泡图' + region.name" @click="setPrimaryRegion(region.regionId)">设为主泡泡图</button>
+            <label class="flex items-center gap-0.5"><input :checked="region.enabled" type="checkbox" data-testid="region-toggle-enabled" aria-label="启用泡泡图" @change="patchRegion(region.regionId, { enabled: ($event.target as HTMLInputElement).checked })">启用</label>
+            <label class="flex items-center gap-0.5"><input :checked="region.visible" type="checkbox" data-testid="region-toggle-visible" aria-label="显示泡泡图" @change="patchRegion(region.regionId, { visible: ($event.target as HTMLInputElement).checked })">显示</label>
+            <button class="text-[#a65e4c]" data-testid="region-delete" :aria-label="'删除泡泡图' + region.name" @click="removeRegion(region.regionId)">删除</button>
+          </div>
+          <ul v-if="selectedRegionId === region.regionId && selectedRegionMeasurements.length" class="mt-1 text-[9px] leading-relaxed text-muted" data-testid="region-edge-measurements">
+            <li v-for="measure in selectedRegionMeasurements" :key="measure.edgeIndex">边 {{ measure.edgeIndex + 1 }}：{{ Math.round(measure.lengthMm) }} mm · 距墙 {{ Math.round(measure.wallDistanceMm) }} mm</li>
+          </ul>
+        </div>
+        <p class="mt-2 text-[9px] leading-relaxed text-muted">启用区并集 ∩ 空间轮廓 = 家具可排范围；删除主泡泡图时首个剩余区域自动升主。越界/畸形区域不会被静默裁切，标记「需修复」。</p>
       </div>
     </div>
     <div class="absolute right-3.5 bottom-3.5 bg-white border border-line rounded-lg px-2 py-1.5 text-[#7e7770] text-xs flex items-center gap-2 z-10">

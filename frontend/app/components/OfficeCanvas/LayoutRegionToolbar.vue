@@ -41,7 +41,7 @@ function closeOnEscape(event: KeyboardEvent) {
     class="absolute z-30 h-9 w-[116px]"
     data-testid="region-toolbar"
     role="toolbar"
-    aria-label="布置区快捷操作"
+    aria-label="泡泡图快捷操作"
     @pointerdown.stop
     @focusout="closeOnBlur"
     @keydown.esc="closeOnEscape"
@@ -66,8 +66,8 @@ function closeOnEscape(event: KeyboardEvent) {
         class="flex h-7 w-7 flex-none items-center justify-center hover:bg-accent-tint"
         :class="{ 'bg-accent-tint': paletteOpen }"
         data-testid="region-color-trigger"
-        aria-label="修改布置区颜色"
-        title="修改布置区颜色"
+        aria-label="修改泡泡图颜色"
+        title="修改泡泡图颜色"
         aria-controls="region-color-palette"
         :aria-expanded="paletteOpen"
         @click="paletteOpen = !paletteOpen"
@@ -78,8 +78,8 @@ function closeOnEscape(event: KeyboardEvent) {
         type="button"
         class="flex h-7 w-7 flex-none items-center justify-center text-[#6b625b] hover:bg-red-50 hover:text-red-600"
         data-testid="region-toolbar-delete"
-        aria-label="删除布置区"
-        title="删除布置区"
+        aria-label="删除泡泡图"
+        title="删除泡泡图"
         @click="emit('delete')"
       >
         <AppIcon name="close" size="4" />
@@ -98,7 +98,7 @@ function closeOnEscape(event: KeyboardEvent) {
         data-testid="region-current-color"
         :style="{ backgroundColor: color }"
         :title="'当前颜色 ' + color"
-        aria-label="当前布置区颜色"
+        aria-label="当前泡泡图颜色"
       />
       <div class="grid flex-1 grid-cols-10 gap-1">
         <button

@@ -77,6 +77,13 @@ try {
     await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy, { steps: 8 })
     await page.mouse.up()
   }
+  async function assertCanvasLowerLeft(locator, message) {
+    const canvasBox = await page.getByTestId('office-design-canvas').boundingBox()
+    const box = await locator.boundingBox()
+    assert.ok(canvasBox && box, message + '：面板与画布均应渲染')
+    assert.ok(box.x - canvasBox.x <= 24, message + '：面板应贴近画布左侧')
+    assert.ok(canvasBox.y + canvasBox.height - (box.y + box.height) <= 24, message + '：面板应贴近画布底部')
+  }
   /** 顶点可能被家具遮挡：探测实际命中手柄的角点并拖动，返回被拖索引。 */
   async function dragAvailableRegionVertex(vertexCount, dx, dy) {
     for (let index = 0; index < vertexCount; index++) {
@@ -169,11 +176,13 @@ try {
   // 空状态：面板默认收起为小胶囊，不占画布；点击展开/收起
   const panelToggle = page.getByTestId('layout-region-panel-toggle')
   await panelToggle.waitFor()
+  await assertCanvasLowerLeft(panelToggle, '收起状态的泡泡图胶囊')
   assert.equal(await page.getByTestId('layout-region-panel').count(), 0, '空状态面板默认收起为胶囊')
   await panelToggle.click()
   const panel = page.getByTestId('layout-region-panel')
   await panel.waitFor()
-  await panel.getByText('暂无布置区', { exact: false }).waitFor()
+  await assertCanvasLowerLeft(panel, '展开状态的泡泡图面板')
+  await panel.getByText('暂无泡泡图', { exact: false }).waitFor()
   await page.getByTestId('layout-region-panel-collapse').click()
   await panelToggle.waitFor()
 
@@ -188,7 +197,7 @@ try {
   assert.equal(region.isPrimary, true, '首个布置区自动设主')
   assert.equal(region.enabled, true)
   assert.equal(region.visible, true)
-  assert.equal(region.name, '布置区 1')
+  assert.equal(region.name, '泡泡图 1')
   assert.equal(region.polygonMm.length, 4)
   assert.equal(region.shape, 'rect', '矩形工具显式保存编辑语义')
   assert.ok(region.wallOffsetsMm?.length === 4, '保存时刷新每条边距墙量测')
@@ -210,13 +219,17 @@ try {
   assert.equal(second.isPrimary, false, '后续区域不自动设主')
   assert.equal(second.polygonMm.length, 4)
   assert.equal(second.shape, 'polygon', '四点矩形轮廓仍保留多边形工具语义')
-  assert.equal(second.name, '布置区 2')
+  assert.equal(second.name, '泡泡图 2')
 
-  // 3. 第三个矩形布置区（左侧）
+  // 3. 第三个矩形布置区（左侧）：先收起左下角面板，避免遮挡实际拖绘路径
   await page.getByTestId('toolbar-regions').click()
   await page.getByTestId('region-tool-rect').click()
+  await page.getByTestId('layout-region-panel-collapse').click()
+  await panelToggle.waitFor()
   await dragOnZone(0.08, 0.55, 0.25, 0.85)
   assert.equal((await regions()).length, 3)
+  await panelToggle.click()
+  await panel.waitFor()
 
   // 4. 设主：区域 2 升主，区域 1 降主（同空间最多一个主布置区）
   await regionRow(second.regionId).getByTestId('region-set-primary').click()

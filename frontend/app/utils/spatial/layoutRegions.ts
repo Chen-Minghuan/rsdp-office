@@ -291,7 +291,7 @@ export function sanitizeLayoutRegions(spaceId: string, raw: unknown): LayoutRegi
     regions.push({
       regionId,
       spaceId,
-      name: typeof candidate.name === 'string' && candidate.name ? candidate.name : '布置区',
+      name: typeof candidate.name === 'string' && candidate.name ? candidate.name : '泡泡图',
       polygonMm: polygon,
       shape,
       ellipseBoundsMm: shape === 'ellipse' ? ellipseBoundsMm : undefined,
@@ -387,8 +387,8 @@ export function resizeLayoutRegionEllipse(region: LayoutRegion, vertexIndex: num
 export function nextLayoutRegionName(regions: LayoutRegion[]): string {
   let index = regions.length + 1
   const names = new Set(regions.map(region => region.name))
-  while (names.has('布置区 ' + index)) index++
-  return '布置区 ' + index
+  while (names.has('泡泡图 ' + index)) index++
+  return '泡泡图 ' + index
 }
 
 /** 射线法点在环内（含边界容差 1e-6）。 */
