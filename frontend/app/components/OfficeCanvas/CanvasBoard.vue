@@ -10,15 +10,16 @@ import { furnitureOverlapPairs } from '~/utils/meetingFurnitureCollision'
 import { snapFurnitureEdges, FURNITURE_SNAP_TOLERANCE_MM } from '~/utils/furnitureSnap'
 import { officeFurnitureTemplateId, officeFurnitureShowsSeat } from '~/utils/officeFurniture'
 import { chairActivityRect } from '~/utils/layoutPlanning'
-import { mixedPlacementProblem } from '~/utils/mixedLayout'
+import { deleteReferenceSelection, mixedPlacementProblem, referenceFurniture, rotateReferenceSelection } from '~/utils/mixedLayout'
 import { catalogSelectionSlots, slotItemBadge } from '~/utils/catalogSelection'
+import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
 import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
 import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
 import { layoutRegionRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
 import { facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, isOutletKind, scaleOutletRectMm } from '~/utils/spatial/facilities'
-import type { LayoutChannel, LayoutExclusion, LayoutPreview } from '~/types/layoutPlanning'
+import type { LayoutChannel, LayoutExclusion, LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { LayoutBlocker } from '~/utils/layoutConstraints'
 import { channelRects, channelOffsetRange, channelTravelSpan, channelTravelDeltaRange, shiftChannelTravel, clampChannelTravelEndpoint, channelPlacementAt, duplicateChannelPlacement, CHANNEL_WIDTH_HINT_MM } from '~/utils/layoutChannels'
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
@@ -49,6 +50,8 @@ function productMatchState(id: string) {
 }
 const layoutPreview = defineModel<LayoutPreview | null>('layoutPreview', { default: null })
 const activePreview = computed(() => layoutPreview.value?.zoneId === store.designZoneId ? layoutPreview.value : null)
+const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEditing', { default: null })
+const activeReference = computed(() => referenceEditing.value?.zoneId === store.designZoneId ? referenceEditing.value : null)
 const viewRotation = defineModel<number>('viewRotation', { default: 0 })
 const tool = defineModel<string>('tool', { default: 'select' })
 const selectedId = defineModel<string | null>('selectedId')
@@ -102,6 +105,7 @@ const operationStatus = computed(() => {
   if (regionMessage.value) return regionMessage.value
   if (facilityMessage.value) return facilityMessage.value
   if (constraintMessage.value) return constraintMessage.value
+  if (activeReference.value && tool.value === 'select') return referenceFeedback.value || '点击选中参考家具 · 拖动调整位置 · 空格旋转 · Delete 删除'
   if (activePreview.value && tool.value === 'select') return '预览家具可直接拖动调整，应用时按调整后的位置生成 · 空白处框选已排版家具'
   if (isConstraintTool.value) return constraintKind.value === 'WINDOW' ? '沿墙拖出窗线，自动贴墙；拖动端点调整长度，Esc 取消' : constraintKind.value === 'DOOR_CLEARANCE' ? '从门扇铰链角拖向开启区域，Esc 取消' : '在当前空间底图上拖出矩形标注，Esc 取消'
   if (tool.value === 'region-rect') return '在当前空间内拖出矩形布置区，Esc 取消'
@@ -397,7 +401,7 @@ const dimensionFurniture = computed(() => {
   })
 })
 const collisionFurniture = computed(() => [...displayedFurniture.value, ...(activePreview.value?.furniture || [])])
-const overlaps = computed(() => furnitureOverlapPairs(collisionFurniture.value))
+const overlaps = computed(() => activeReference.value ? [] : furnitureOverlapPairs(collisionFurniture.value))
 const overlappingIds = computed(() => new Set(overlaps.value.flatMap(pair => pair.map(item => item.id))))
 const focusedOverlap = ref<[string, string] | null>(null)
 const focusedOverlapIds = computed(() => {
@@ -468,6 +472,7 @@ watch(() => store.channelPlacement, (draft, previous) => {
   channelPlacementMessage.value = ''
   if (draft) {
     channelPlacementLastId.value = null
+    referenceEditing.value = null
     tool.value = 'select'; selectedId.value = null; selectedFurnitureIds.value = []; selectedChannelId.value = null
     canvasWindow.value?.focus({ preventScroll: true })
   } else if (previous) {
@@ -659,6 +664,7 @@ interface DragState {
   edge?: 'min' | 'max'
   constraintHandle?: string
   vertexIndex?: number
+  referenceMark?: LayoutReferenceMark
 }
 
 const drag = ref<DragState | null>(null)
@@ -722,6 +728,27 @@ function commitRotateSelection(deselect = false) {
     selectedId.value = null
   }
 }
+const referenceFeedback = ref('')
+watch(() => activeReference.value?.zoneId, () => {
+  if (drag.value?.mode === 'furniture') drag.value = null
+  dragSnapGuides.value = { x: null, y: null }
+  placementPointer.value = null
+  referenceFeedback.value = ''
+  if (activeReference.value) {
+    selectedFurnitureIds.value = []
+    selectedId.value = null
+  }
+})
+const referenceFurnitureItems = computed(() => {
+  const state = activeReference.value
+  if (!state?.crop) return []
+  return state.marks.flatMap((mark, index) => {
+    const item = referenceFurniture(mark, state.crop!, state.zoneId, 'reference-' + index)
+    return item ? [{ item, index, mark }] : []
+  })
+})
+const selectedReference = computed(() => referenceFurnitureItems.value.find(entry => entry.index === activeReference.value?.selected)?.item)
+const editableFurniture = computed(() => activeReference.value ? referenceFurnitureItems.value.map(entry => entry.item) : furniture.value)
 function dragFurnitureItem(item: FurnitureObject) {
   const d = drag.value
   const moved = d?.mode === 'furniture' && d.ids?.includes(item.id) ? { ...item, x: item.x + (d.dx || 0), y: item.y + (d.dy || 0) } : item
@@ -729,7 +756,7 @@ function dragFurnitureItem(item: FurnitureObject) {
 }
 /** 同组家具的「组号-子序号」角标（1-1、1-2），组号与底部选品槽位顺序一致；单件组不标。 */
 const furnitureGroupBadges = computed(() => {
-  if (mode.value !== 'design' || !store.designZoneId) return []
+  if (mode.value !== 'design' || activeReference.value || !store.designZoneId) return []
   const badges = new Map<string, string>()
   for (const slot of catalogSelectionSlots(store.furnitureForZone(store.designZoneId))) {
     if (slot.items.length < 2) continue
@@ -764,6 +791,7 @@ const lastDeletedFurnitureId = ref<string | null>(null)
 const deleteFeedback = computed(() => lastDeletedFurnitureId.value && !store.objects.some(item => item.id === lastDeletedFurnitureId.value) ? '已删除模块，可点击工具栏撤销恢复' : '')
 
 function deleteSelection() {
+  if (activeReference.value) { deleteReferenceSelection(activeReference.value); return }
   if (mode.value === 'design' && selectedFurnitureIds.value.length > 1 && store.designZoneId) {
     const ids = [...selectedFurnitureIds.value]
     if (store.deleteFurnitureGroup(ids, store.designZoneId)) {
@@ -783,6 +811,7 @@ function deleteSelection() {
 }
 
 function rotateSelection() {
+  if (activeReference.value) { rotateReferenceSelection(activeReference.value); return }
   if (mode.value !== 'design' || !store.designZoneId || !selectedFurnitureIds.value.length) return
   rotateProblem.value = ''
   moveProblem.value = store.rotateFurnitureGroup(selectedFurnitureIds.value, store.designZoneId) || ''
@@ -1125,7 +1154,23 @@ function previewDragItem(item: FurnitureObject): FurnitureObject {
   return d?.mode === 'preview-furniture' && d.id === item.id ? { ...item, x: item.x + (d.dx || 0), y: item.y + (d.dy || 0) } : item
 }
 
-function beginFurnitureDrag(e: PointerEvent, p: { x: number; y: number }, ids: string[], target: { id: string }) {
+function referenceCenterInRoom(p: { x: number; y: number }) {
+  return layoutRectInsideRing({ x: p.x - 0.5, y: p.y - 0.5, w: 1, h: 1 }, designZone.value?.polygon || [])
+}
+
+function onReferencePointerDown(index: number, e: PointerEvent) {
+  const state = activeReference.value
+  const mark = state?.marks[index]
+  if (tool.value === 'pan') { onPointerDown(e); return }
+  if (e.button !== 0 || !mark || !canvasWindow.value || !state) return
+  e.preventDefault()
+  canvasWindow.value.focus({ preventScroll: true })
+  state.selected = index
+  referenceFeedback.value = ''
+  beginFurnitureDrag(e, point(e), ['reference-' + index], { referenceMark: mark })
+}
+
+function beginFurnitureDrag(e: PointerEvent, p: { x: number; y: number }, ids: string[], target: { id: string } | { referenceMark: LayoutReferenceMark }) {
   canvasWindow.value?.focus({ preventScroll: true })
   drag.value = { mode: 'furniture', cx: p.x, cy: p.y, ids, dx: 0, dy: 0, ...target }
   try { canvasWindow.value?.setPointerCapture(e.pointerId) } catch {}
@@ -1141,10 +1186,10 @@ function snapFurniturePosition(item: FurnitureObject, others: FurnitureObject[])
 
 function furnitureDragDelta(d: DragState, p: { x: number; y: number }) {
   const dx = p.x - (d.cx || 0), dy = p.y - (d.cy || 0)
-  const item = furniture.value.find(item => item.id === d.ids?.[0])
+  const item = editableFurniture.value.find(item => item.id === d.ids?.[0])
   if (!item || (!dx && !dy)) return { dx, dy, guides: { x: null, y: null } }
-  const others = furniture.value.filter(item => !d.ids?.includes(item.id))
-  const snapped = snapFurniturePosition({ ...item, x: item.x + dx, y: item.y + dy }, others)
+  const others = editableFurniture.value.filter(item => !d.ids?.includes(item.id))
+  const snapped = snapFurniturePosition({ ...item, x: item.x + dx, y: item.y + dy }, activeReference.value ? [...others, ...furniture.value] : others)
   return { dx: snapped.item.x - item.x, dy: snapped.item.y - item.y, guides: snapped.guides }
 }
 
@@ -1250,6 +1295,14 @@ function onPointerDown(e: PointerEvent) {
   if (channelPlacing.value) {
     e.preventDefault()
     placeCurrentChannel(p)
+    return
+  }
+
+  if (activeReference.value) {
+    e.preventDefault()
+    canvasWindow.value.focus({ preventScroll: true })
+    referenceFeedback.value = ''
+    activeReference.value.selected = null
     return
   }
 
@@ -1401,8 +1454,10 @@ function onPointerMove(e: PointerEvent) {
     d.dx = delta.dx
     d.dy = delta.dy
     dragSnapGuides.value = delta.guides
-    const candidates = furniture.value.filter(item => d.ids?.includes(item.id)).map(dragFurnitureItem)
-    moveProblem.value = officeFurnitureMoveProblem(designZone.value, candidates, furniture.value) || ''
+    if (!d.referenceMark) {
+      const candidates = furniture.value.filter(item => d.ids?.includes(item.id)).map(dragFurnitureItem)
+      moveProblem.value = officeFurnitureMoveProblem(designZone.value, candidates, furniture.value) || ''
+    }
   } else if (d.mode === 'preview-furniture' && d.id && activePreview.value && designZone.value) {
     const p = point(e)
     d.dx = p.x - (d.cx || 0)
@@ -1681,7 +1736,18 @@ function onPointerUp(e: PointerEvent) {
     const p = point(e)
     const { dx, dy } = furnitureDragDelta(d, p)
     if (d.id && p.x === d.cx && p.y === d.cy) emit('editFurniture', d.id, d.ids.length > 1)
-    if (dx || dy) moveProblem.value = store.moveFurnitureGroup(d.ids, store.designZoneId, dx, dy) || ''
+    if (dx || dy) {
+      if (d.referenceMark) {
+        const state = activeReference.value, mark = d.referenceMark
+        if (state?.crop && state.marks.includes(mark)) {
+          const crop = state.crop
+          const x = mark.x + dx / crop.w, y = mark.y + dy / crop.h
+          if (referenceCenterInRoom({ x: crop.x + (x + mark.width / 2) * crop.w, y: crop.y + (y + mark.depth / 2) * crop.h })) {
+            Object.assign(mark, { x, y, confidence: 'manual' })
+          } else referenceFeedback.value = '请将家具留在当前房间内'
+        }
+      } else moveProblem.value = store.moveFurnitureGroup(d.ids, store.designZoneId, dx, dy) || ''
+    }
   } else if (d.mode === 'preview-furniture' && d.id && activePreview.value) {
     // 预览拖动不触碰已排版家具，只把调整后的位置写回预览模型，应用组合时生效。
     const dx = d.dx || 0, dy = d.dy || 0
@@ -1796,7 +1862,7 @@ function onCanvasSpaceUp() {
   if (document.querySelector('[aria-modal="true"]')) { releaseSpace(); return }
   if (!releaseSpace() || drag.value || tool.value !== 'select') return
   if (placing.value) rotatePlacement()
-  else if (selectedFurnitureIds.value.length) rotateSelection()
+  else if (selectedFurnitureIds.value.length || selectedReference.value) rotateSelection()
 }
 
 function onCanvasPointerLeave() {
@@ -1824,6 +1890,10 @@ function onKeydown(e: KeyboardEvent) {
     store.cancelChannelPlacement()
     return
   }
+  if (activeReference.value && e.key === 'Escape') {
+    referenceEditing.value = null
+    return
+  }
   if (e.key === 'Escape') {
     store.cancelFurniturePlacement()
     discardRotatePreview()
@@ -1844,16 +1914,17 @@ function onKeydown(e: KeyboardEvent) {
   if (typing) return
   if ((e.ctrlKey || e.metaKey) && !e.altKey && designZone.value) {
     const key = e.code === 'KeyV' ? 'v' : e.key.toLowerCase()
-    if (key === 'v' && !channelPlacing.value && store.channelClipboard?.zoneId === designZone.value.id && store.beginChannelPlacement(designZone.value.id)) {
+    if (key === 'v' && !activeReference.value && !channelPlacing.value && store.channelClipboard?.zoneId === designZone.value.id && store.beginChannelPlacement(designZone.value.id)) {
       e.preventDefault()
       return
     }
   }
+  if (activeReference.value && (drag.value || e.ctrlKey || e.metaKey || e.altKey)) return
   const placementActive = placing.value
   if ((e.code === 'Space' || e.key === ' ') && active !== canvasWindow.value && !e.defaultPrevented
     && !drag.value && !e.ctrlKey && !e.metaKey && !e.altKey
     && !active?.closest('button, a, [role="button"]')
-    && (placementActive || mode.value === 'design' && selectedFurnitureIds.value.length)) {
+    && (placementActive || mode.value === 'design' && (selectedFurnitureIds.value.length || selectedReference.value))) {
     e.preventDefault()
     if (!e.repeat) {
       if (placementActive) rotatePlacement()
@@ -1863,9 +1934,10 @@ function onKeydown(e: KeyboardEvent) {
   }
   if (e.key === 'Enter' && sketchPoints.value.length) { e.preventDefault(); finishSketch(); return }
   if (placing.value) return
-  if (['Delete', 'Backspace'].includes(e.key) && (selectedId.value || selectedFurnitureIds.value.length || selectedChannelId.value || selectedConstraintId.value || selectedRegionId.value || selectedFacilityId.value)) {
+  if (['Delete', 'Backspace'].includes(e.key) && (selectedReference.value || selectedId.value || selectedFurnitureIds.value.length || selectedChannelId.value || selectedConstraintId.value || selectedRegionId.value || selectedFacilityId.value)) {
     e.preventDefault()
-    if (selectedConstraintId.value) removeSelectedConstraint()
+    if (activeReference.value) deleteSelection()
+    else if (selectedConstraintId.value) removeSelectedConstraint()
     else if (selectedChannelId.value) removeSelectedChannel()
     else if (selectedRegionId.value) removeSelectedRegion()
     else if (selectedFacilityId.value) removeSelectedFacility()
@@ -2466,6 +2538,18 @@ function furnitureProduct(o: FurnitureObject) {
         </div>
       </div>
 
+      <div v-if="activeReference" class="absolute inset-0 pointer-events-none" data-testid="reference-canvas-layer">
+        <div class="absolute inset-0 pointer-events-auto" :class="tool === 'pan' ? 'cursor-grab' : 'cursor-default'" @pointerdown.stop="onPointerDown" />
+        <button v-for="{ item, index, mark } in referenceFurnitureItems" :key="item.id" type="button"
+          :data-reference-index="index" :data-reference-confidence="mark.confidence" :aria-label="item.label"
+          :aria-pressed="activeReference.selected === index"
+          class="pointer-events-auto cursor-move border-0 p-0" :class="activeReference.selected === index ? 'bg-green-100/70' : mark.confidence === 'low' ? 'bg-amber-100/70 opacity-80' : 'bg-transparent'"
+          :style="furnitureStyle(dragFurnitureItem(item))" @pointerdown.stop="onReferencePointerDown(index, $event)"
+          @click="$event.detail === 0 && (activeReference.selected = index)">
+          <OfficeCanvasFurniturePreview :template-id="item.furnitureTemplateId!" :width-mm="item.w" :depth-mm="item.h" :stroke-scale="1 / store.zoom" :show-seat="false" :selected="activeReference.selected === index" />
+        </button>
+      </div>
+
       <OfficeCanvasLayoutDimensions v-if="mode === 'design' && designZone && props.showDimensions" :zone="designZone" :items="dimensionFurniture" :selected-ids="selectedFurnitureIds" :zoom="store.zoom" :view-rotation="viewRotation" :world="worldBounds" />
 
       <div v-if="visiblePlacement" data-testid="furniture-placement-preview" class="absolute pointer-events-none opacity-60"
@@ -2494,7 +2578,7 @@ function furnitureProduct(o: FurnitureObject) {
     </div>
 
     <div class="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-1.5">
-      <div v-if="placing || channelPlacing || selectedFurnitureItems.length" class="flex flex-wrap items-start gap-1.5">
+      <div v-if="placing || channelPlacing || selectedFurnitureItems.length || selectedReference" class="flex flex-wrap items-start gap-1.5">
         <div v-if="placing" class="pointer-events-auto ml-auto flex min-w-0 max-w-full items-center gap-2 rounded-md border border-line bg-white px-2 py-1.5 text-xs" @pointerdown.stop>
           <span class="min-w-0 truncate px-1" aria-live="polite">正在放置 {{ store.furniturePlacement?.template.name }}</span>
           <button type="button" class="shrink-0 rounded px-2 py-1 hover:bg-[#f3efe9]" title="空格旋转" @click="rotatePlacement">旋转 90°</button>
@@ -2504,13 +2588,13 @@ function furnitureProduct(o: FurnitureObject) {
           <span class="min-w-0 truncate px-1" aria-live="polite">正在放置{{ store.channelPlacement?.channel.orientation === 'vertical' ? '纵向' : '横向' }}通道</span>
           <button type="button" data-testid="channel-stop-placement" class="shrink-0 rounded bg-[#e9f8df] px-2 py-1 font-semibold text-[#38682d]" @click="stopPlacing">结束放置 <kbd class="ml-0.5 font-sans text-[10px]">Esc</kbd></button>
         </div>
-        <div v-if="selectedFurnitureItems.length && !placing" class="pointer-events-auto ml-auto flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-line bg-white/95 px-2 py-1.5 shadow-sm" @pointerdown.stop>
-          <span class="max-w-28 truncate text-xs">{{ selectedFurnitureItems.length === 1 ? (selectedFurniture?.label || '已选家具模块') : `已选 ${selectedFurnitureItems.length} 件模块` }}</span>
+        <div v-if="(selectedFurnitureItems.length || selectedReference) && !placing" class="pointer-events-auto ml-auto flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-line bg-white/95 px-2 py-1.5 shadow-sm" @pointerdown.stop>
+          <span class="max-w-28 truncate text-xs">{{ selectedReference?.label || (selectedFurnitureItems.length === 1 ? (selectedFurniture?.label || '已选家具模块') : `已选 ${selectedFurnitureItems.length} 件模块`) }}</span>
           <button class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="旋转 90°（空格）" data-testid="rotate-selection" @click.stop="rotateSelection">旋转 90°<span class="ml-0.5 text-[10px] text-muted">（空格）</span></button>
-          <form class="flex flex-none items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
+          <form v-if="!selectedReference" class="flex flex-none items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
             旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="家具旋转角度（度，顺时针为正）" class="w-14 rounded border border-line px-1 py-0.5 text-xs" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotateSelection(true)" @keydown.esc.prevent="discardRotatePreview" @blur="commitRotateSelection()"><span>°</span>
           </form>
-          <button class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="水平镜像" data-testid="mirror-selection" @click.stop="mirrorSelection">水平镜像</button>
+          <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="水平镜像" data-testid="mirror-selection" @click.stop="mirrorSelection">水平镜像</button>
           <button class="flex-none rounded-lg px-2 py-1 text-xs text-red-600 hover:bg-red-50" title="Delete / Backspace" @click.stop="deleteSelection">删除选中模块</button>
         </div>
       </div>

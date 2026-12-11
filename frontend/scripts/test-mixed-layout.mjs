@@ -31,7 +31,7 @@ const footprintUrl = await moduleUrl('../app/utils/furnitureFootprint.ts', {
 const regionsUrl = await moduleUrl('../app/utils/spatial/layoutRegions.ts', { 'polygon-clipping': new URL('../node_modules/polygon-clipping/dist/polygon-clipping.esm.js', import.meta.url).href, './review': reviewUrl })
 const facilitiesUrl = await moduleUrl('../app/utils/spatial/facilities.ts', { './review': reviewUrl })
 const scoringUrl = await moduleUrl('../app/utils/layoutScoring.ts', { './spatial/layoutRegions': regionsUrl, './spatial/obstacles': obstaclesUrl })
-const { planMixedLayout, referenceLayoutSnapshot, referenceFurniture, mixedPlacementProblem } = await import(await moduleUrl('../app/utils/mixedLayout.ts', {
+const { planMixedLayout, referenceLayoutSnapshot, referenceFurniture, mixedPlacementProblem, rotateReferenceSelection, deleteReferenceSelection } = await import(await moduleUrl('../app/utils/mixedLayout.ts', {
   './manualFurniture': manualUrl,
   './meetingReferenceLayout': meetingLayoutUrl,
   './furnitureFootprint': footprintUrl,
@@ -169,16 +169,40 @@ assert.ok(Math.abs(officeFurnitureFootprint(cabinet).x - .9 * executive.w) < .00
 assert.equal(mixedPlacementProblem(executive, fromDrawing.furniture, { wallMm: 0, aisleMm: 0, gapMm: 0 }), null)
 assert.match(referenceLayoutSnapshot(executive, [], [], reference).problem, /没有可应用/)
 const pending = referenceLayoutSnapshot(executive, [], [], { ...reference, includeOtherCategories: true })
-assert.match(pending.problem, /1 件低可信家具/)
+assert.match(pending.problem, /还有 1 件家具待确认/)
 assert.equal(pending.furniture.length, 0, '低可信家具不能自动部分提交')
-// 新直调流程先跳过低可信项，再跨全部功能应用；底层低可信防线保持不变。
-const automatic = referenceLayoutSnapshot(executive, [], ['workstation'], {
-  ...reference, includeOtherCategories: true, marks: reference.marks.filter(mark => mark.confidence !== 'low'),
-})
-assert.equal(automatic.problem, null)
-assert.equal(automatic.furniture.length, 3)
-assert.ok(automatic.furniture.some(item => item.furnitureTemplateId === 'cabinet-high'), '未选择的 entry 功能也可随原图识别应用')
-assert.ok(automatic.furniture.every(item => item.layoutReference?.evidence !== 'MANUAL' || item.furnitureTemplateId === 'chair-office'), '证据不被自动应用改写')
+// 草稿中的应用必须跨全部功能；low 只有经用户显式确认转为 manual 后才可提交，证据不伪造成 high。
+const confirmedReference = {
+  ...reference, includeOtherCategories: true,
+  marks: reference.marks.map(mark => mark.confidence === 'low' ? { ...mark, confidence: 'manual' } : mark),
+}
+const confirmed = referenceLayoutSnapshot(executive, [], ['workstation'], confirmedReference)
+assert.equal(confirmed.problem, null)
+assert.equal(confirmed.furniture.length, 4)
+assert.ok(confirmed.furniture.some(item => item.furnitureTemplateId === 'cabinet-high'), '未选择的 entry 功能也可随原图识别应用')
+assert.equal(confirmed.furniture.find(item => item.furnitureTemplateId === 'chair-lounge').layoutReference.evidence, 'MANUAL')
+assert.ok(confirmed.furniture.filter(item => item.furnitureTemplateId !== 'chair-office' && item.furnitureTemplateId !== 'chair-lounge').every(item => item.layoutReference?.evidence === 'ESTIMATED'), '未编辑识别项保留估计证据')
+
+// 草稿旋转围绕归一化 bbox 中心交换世界宽深，并记录 manual；删除只移除选中的草稿项。
+const draft = {
+  zoneId: executive.id, crop: { x: 100, y: 200, w: 4000, h: 2000 }, selected: 0, placement: null,
+  marks: [make('desk-manager', 'workstation', 'office', .2, .3, .2, .1, 'low'), make('cabinet-entry', 'entry', 'storage', .7, .6, .1, .2)],
+}
+const originalCenter = { x: draft.marks[0].x + draft.marks[0].width / 2, y: draft.marks[0].y + draft.marks[0].depth / 2 }
+rotateReferenceSelection(draft)
+assert.equal(draft.marks[0].confidence, 'manual')
+assert.equal(draft.marks[0].rotation, 90)
+assert.ok(Math.abs(draft.marks[0].width - .05) < 1e-9)
+assert.ok(Math.abs(draft.marks[0].depth - .4) < 1e-9)
+assert.ok(Math.abs(draft.marks[0].x + draft.marks[0].width / 2 - originalCenter.x) < 1e-9)
+assert.ok(Math.abs(draft.marks[0].y + draft.marks[0].depth / 2 - originalCenter.y) < 1e-9)
+assert.equal(draft.marks[1].confidence, 'high', '旋转不影响其他识别项')
+deleteReferenceSelection(draft)
+assert.equal(draft.marks.length, 1)
+assert.equal(draft.marks[0].templateId, 'cabinet-entry')
+assert.equal(draft.selected, null)
+deleteReferenceSelection(draft)
+assert.equal(draft.marks.length, 1, '未选中时不误删草稿')
 
 // LAYOUT-054：模型方向由后端换算为 rotation 后，前端只在本地宽深与旋转后 bbox 之间换算一次。
 for (const rotation of [90, 270]) {

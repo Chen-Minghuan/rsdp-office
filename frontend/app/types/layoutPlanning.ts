@@ -153,7 +153,7 @@ export interface LayoutReference {
   includeOtherCategories: boolean
 }
 
-/** 识别任务的内部 crop 快照；不再对应可编辑的参考面板或画布草稿。 */
+/** 可编辑的参考识别草稿；识别结果先在此确认和调整，显式应用后才成为正式画布家具。 */
 export interface LayoutReferenceEditing {
   zoneId: string
   crop: LayoutReference['crop'] | null

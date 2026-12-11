@@ -1,5 +1,5 @@
 import type { FurnitureObject, ZoneObject } from '~/types/office'
-import type { LayoutCandidate, LayoutObjective, LayoutProposal, LayoutReference, LayoutReferenceLegendHint, LayoutReferenceMark, LayoutScoreMode } from '~/types/layoutPlanning'
+import type { LayoutCandidate, LayoutObjective, LayoutProposal, LayoutReference, LayoutReferenceEditing, LayoutReferenceLegendHint, LayoutReferenceMark, LayoutScoreMode } from '~/types/layoutPlanning'
 import type { OfficeLayoutSpacing } from './officeAutoLayout'
 import { furnitureById } from './manualFurniture'
 import { canvasZoneBounds } from './officeCanvasView'
@@ -458,6 +458,26 @@ export function referenceLegendHints(): LayoutReferenceLegendHint[] {
   return hints
 }
 
+export function deleteReferenceSelection(state: LayoutReferenceEditing) {
+  if (state.selected === null) return
+  state.marks.splice(state.selected, 1)
+  state.selected = null
+  state.placement = null
+}
+
+export function rotateReferenceSelection(state: LayoutReferenceEditing) {
+  if (state.placement) {
+    state.placement.rotation = (state.placement.rotation + 90) % 360
+    return
+  }
+  const mark = state.selected === null ? null : state.marks[state.selected]
+  const crop = state.crop
+  if (!mark || !crop) return
+  const width = mark.depth * crop.h / crop.w, depth = mark.width * crop.w / crop.h
+  Object.assign(mark, { x: mark.x + (mark.width - width) / 2, y: mark.y + (mark.depth - depth) / 2, width, depth,
+    rotation: (mark.rotation + 90) % 360, confidence: 'manual' })
+}
+
 export function referenceFurniture(mark: LayoutReferenceMark, crop: LayoutReference['crop'], zoneId: string, id: string): FurnitureObject | null {
   const template = furnitureById.get(mark.templateId)
   const footprintW = mark.width * crop.w, footprintH = mark.depth * crop.h
@@ -472,7 +492,7 @@ export function referenceFurniture(mark: LayoutReferenceMark, crop: LayoutRefere
 }
 
 
-/** Convert validated recognition marks directly to the snapshot used by layout application. */
+/** Convert the edited drawing directly to the same snapshot used by layout application. */
 export function referenceLayoutSnapshot(zone: ZoneObject, existing: FurnitureObject[], categoryIds: string[], reference: LayoutReference): LayoutProposal {
   const replaceIds = existing.filter(item => item.layoutGroupId === `auto:${zone.id}`).map(item => item.id)
   const retainedIds = existing.filter(item => !replaceIds.includes(item.id)).map(item => item.id)
@@ -480,11 +500,11 @@ export function referenceLayoutSnapshot(zone: ZoneObject, existing: FurnitureObj
   const marks = reference.marks.filter(mark => reference.includeOtherCategories || categoryIds.includes(mark.categoryId))
   if (!marks.length) return { ...base, problem: '没有可应用的识别家具' }
   const pending = marks.filter(mark => mark.confidence === 'low').length
-  if (pending) return { ...base, problem: `还有 ${pending} 件低可信家具，不能自动应用` }
+  if (pending) return { ...base, problem: `还有 ${pending} 件家具待确认，请确认或删除后再应用` }
   const furniture: FurnitureObject[] = []
   for (const [index, mark] of marks.entries()) {
     const item = referenceFurniture(mark, reference.crop, zone.id, `plan-ref-${index}`)
-    if (!item || !REFERENCE_TEMPLATES[mark.categoryId]?.includes(mark.templateId)) return { ...base, problem: '识别家具图例或尺寸无效，请重新识别' }
+    if (!item || !REFERENCE_TEMPLATES[mark.categoryId]?.includes(mark.templateId)) return { ...base, problem: '有家具的图例或尺寸无效，请调整后再应用' }
     furniture.push({
       ...item, layoutGroupId: `auto:${zone.id}`, mixedBundleId: `ref:${mark.categoryId}:${mark.group}`,
       layoutReference: { analysisId: reference.analysisId, revision: reference.revision, evidence: mark.confidence === 'manual' ? 'MANUAL' : 'ESTIMATED' },

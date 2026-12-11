@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
-  import type { LayoutPreview } from '~/types/layoutPlanning'
+  import type { LayoutPreview, LayoutReferenceEditing } from '~/types/layoutPlanning'
 import type { FurnitureObject } from '~/types/office'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
 import type { ProductBundle, SchemeFurnitureTarget } from '~/types/productScheme'
@@ -22,6 +22,7 @@ const boardDragging = ref(false)
 const selectedId = ref<string | null>(null)
 const selectedFurnitureIds = ref<string[]>([])
 const layoutPreview = ref<LayoutPreview | null>(null)
+const referenceEditing = ref<LayoutReferenceEditing | null>(null)
 const showRenderPreview = ref(false)
 const showWhiteModel = ref(false)
 const showSizeDialog = ref(false)
@@ -151,6 +152,7 @@ const schemeLocked = computed(() => !!schemeState.value?.confirmedSlot)
 async function switchScheme(targetSlot: 'A' | 'B') {
   if (!await changeScheme('activate', { targetSlot })) return
   layoutPreview.value = null
+  referenceEditing.value = null
   selectedId.value = null
   tool.value = 'select'
 }
@@ -202,6 +204,19 @@ watch(bundles, (current, previous) => {
   if (previous.some(bundle => bundle.bundleId === bundleId.value) && !current.some(bundle => bundle.bundleId === bundleId.value)) bundleId.value = ''
 })
 watch(tool, value => { if (value.startsWith('constraints')) showUnderlay.value = true })
+watch(() => !!referenceEditing.value, active => {
+  if (active) {
+    tool.value = 'select'
+    selectedId.value = null
+    selectedFurnitureIds.value = []
+    showUnderlay.value = true
+    store.cancelFurniturePlacement()
+    store.cancelChannelPlacement()
+  }
+})
+watch(tool, value => {
+  if (value !== 'pan' && value !== 'select') referenceEditing.value = null
+})
 
 const mode = computed<'overview' | 'design'>(() => store.canvasMode)
 /** 离开设计画布时重置临时平移和本次画布的图层设置。 */
@@ -408,7 +423,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           <AppIcon name="cube" size="4" /><span>正在应用：<strong>{{ productMatch.productName }}</strong> · {{ productMatch.variants.find(item => item.variantId === productMatch.variantId)?.displayName }}</span>
           <button type="button" @click="cancelProductMatch">取消应用</button>
         </div>
-        <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:layout-preview="layoutPreview"
+        <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing"
           v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled"
           :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
@@ -435,7 +450,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           <button data-testid="complete-current-space" type="button" class="bg-bronze px-4 py-2 text-xs font-semibold text-white hover:bg-bronze-dark" @click="store.setCanvasMode('overview')">完成当前空间</button>
         </div>
       </div>
-      <OfficeCanvasDesignWorkflowSidebar ref="workflowRef" v-model:selected-id="selectedId"
+      <OfficeCanvasDesignWorkflowSidebar ref="workflowRef" v-model:selected-id="selectedId" v-model:reference-editing="referenceEditing"
         :current-preview="layoutPreview" :open-selection="isProductScheme" v-model:scheme-source="schemeSource" v-model:scheme-step="schemeStep" @preview="layoutPreview = $event">
         <template v-if="isProductScheme" #scheme-tools>
           <div class="scheme-tools">

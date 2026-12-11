@@ -11,18 +11,20 @@ export interface LayoutReferenceTask {
   userScope: string
   schemeToken: string | null
   status: 'running' | 'done' | 'error'
-  /** 识别出的有效标记，等待当前组合布局面板自动校验并应用。 */
+  /** 识别出的有效标记；消费后全部进入可编辑参考草稿，包括待确认的 low。 */
   marks: LayoutReferenceMark[]
-  /** 当前识别状态或失败原因。 */
+  /** 当前识别状态、失败原因或待确认提示。 */
   message: string
-  /** 启动时的编辑快照，仅保留 crop 供识别结果直接应用。 */
+  /** 跨页面保存的参考草稿；识别启动时保存 crop，结果消费后保存用户编辑。 */
   editing: LayoutReferenceEditing
   /** 空间几何、校准与图纸版本签名；恢复结果时必须仍匹配。 */
   sourceSignature: string
   /** 识别启动时区域内已排版家具的签名；结果到达时比对，防止旧结果覆盖飞行期间的新排版。 */
   layoutSignature: string
-  /** running 期间用户显式放弃：不自动应用，settle 时丢弃结果。 */
+  /** running 期间用户显式放弃：不恢复草稿，settle 时丢弃结果。 */
   dismissed: boolean
+  /** done 结果已进入参考草稿；后续跨页面只恢复编辑快照，不重复消费原始识别项。 */
+  consumed: boolean
   updatedAt: number
 }
 
@@ -65,7 +67,7 @@ function readStorageMap(scope: Pick<TaskScope, 'projectId' | 'userScope'>): Reco
     const parsed = JSON.parse(sessionStorage.getItem(storageKey) || '{}')
     if (!parsed || typeof parsed !== 'object') return {}
     return Object.fromEntries(Object.values(parsed as Record<string, LayoutReferenceTask>).map(record => {
-      const task = { ...record, ...scope, schemeToken: record.schemeToken ?? null }
+      const task = { ...record, ...scope, schemeToken: record.schemeToken ?? null, consumed: record.consumed ?? false }
       return [keyFor(task, task.zoneId, task.analysisId, task.revision), task]
     }))
   } catch {
@@ -112,7 +114,7 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
       else sessionStorage.removeItem(storageKeyFor(scope))
     },
     /**
-     * 识别生命周期完全由 store 持有：组件卸载不中断请求，结果写入记录供返回后自动应用。
+     * 识别生命周期完全由 store 持有：组件卸载不中断请求，结果写入记录供参考草稿消费和恢复。
      * 永不 reject——所有失败落到记录里，调用方无需 try/catch。
      */
     runRecognition(params: {
@@ -145,6 +147,7 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
         sourceSignature: params.sourceSignature,
         layoutSignature: params.layoutSignature,
         dismissed: false,
+        consumed: false,
         updatedAt: Date.now(),
       }
       this.tasks[key] = record
@@ -160,7 +163,7 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
           if (current.dismissed) { this.clear(key); return }
           current.status = 'done'
           current.marks = valid
-          current.message = valid.length ? `识别到 ${valid.length} 件家具` : '裁图中未识别到可靠家具'
+          current.message = valid.length ? `识别到 ${valid.length} 件家具，请核对后应用` : '裁图中未识别到可靠家具'
           current.updatedAt = Date.now()
           this.persistRecord(current, key, current)
         } catch (error) {
@@ -178,6 +181,23 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
       })()
       inflight.set(key, promise)
       return promise
+    },
+    /**
+     * 将当前参考草稿同步进任务快照，供跨页面恢复。刻意不更新 updatedAt：
+     * updatedAt 是结果消费/恢复 watch 的信号，编辑同步不能触发重新打开或重复消费。
+     */
+    syncEditing(key: string, editing: LayoutReferenceEditing) {
+      const record = this.tasks[key]
+      if (!record || record.dismissed) return
+      record.editing = cloneReferenceEditing(editing)
+      this.persistRecord(record, key, record)
+    },
+    consume(key: string) {
+      const record = this.tasks[key]
+      if (!record) return
+      record.consumed = true
+      record.updatedAt = Date.now()
+      this.persistRecord(record, key, record)
     },
     dismiss(key: string) {
       const record = this.tasks[key]

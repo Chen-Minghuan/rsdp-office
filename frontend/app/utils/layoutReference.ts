@@ -13,7 +13,7 @@ export function furnitureLayoutSignature(items: Array<{ id: string }>): string {
   return items.map(item => item.id).sort().join('|')
 }
 
-/** 深拷贝任务快照：只用于识别请求和结果应用，选中态与放置态不随任务保留。 */
+/** 深拷贝参考草稿：选中态与放置态不随任务持久化，家具标记及其证据完整保留。 */
 export function cloneReferenceEditing(editing: LayoutReferenceEditing): LayoutReferenceEditing {
   return {
     zoneId: editing.zoneId,

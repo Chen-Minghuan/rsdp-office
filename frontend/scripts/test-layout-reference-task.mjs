@@ -25,18 +25,21 @@ const {
 const mark = (overrides = {}) => ({ templateId: 'desk-straight', categoryId: 'workstation', group: 'g1', x: 0.1, y: 0.2, width: 0.16, depth: 0.11, rotation: 0, confidence: 'high', ...overrides })
 assert.equal(layoutReferenceTaskKey('ZONE-1', 'ANALYSIS-1', 3), 'ZONE-1:ANALYSIS-1:3')
 
-// 任务内部仍深拷贝 crop 快照，但不恢复任何画布待确认选中/放置状态。
+// 可编辑草稿快照保留 high/low 与人工证据，但不持久化画布选中/放置状态。
 const editing = {
-  zoneId: 'ZONE-1', crop: { x: 1, y: 2, w: 3000, h: 2000 }, marks: [mark()], selected: 0,
+  zoneId: 'ZONE-1', crop: { x: 1, y: 2, w: 3000, h: 2000 }, marks: [mark(), mark({ confidence: 'low', x: 0.4 })], selected: 0,
   placement: { templateId: 'desk-straight', categoryId: 'workstation', group: 'g1', rotation: 0 },
 }
 const snapshot = cloneReferenceEditing(editing)
 assert.deepEqual(snapshot, { ...editing, selected: null, placement: null })
+assert.equal(snapshot.marks.filter(item => item.confidence === 'low').length, 1, '暂存快照不过滤 low')
 assert.notEqual(snapshot.marks, editing.marks)
-assert.notEqual(snapshot.marks[0], editing.marks[0])
+assert.ok(snapshot.marks.every((item, index) => item !== editing.marks[index]))
 assert.notEqual(snapshot.crop, editing.crop)
 snapshot.marks[0].x = 0.9
+snapshot.marks[1].confidence = 'manual'
 assert.equal(editing.marks[0].x, 0.1, '修改快照不影响原编辑状态')
+assert.equal(editing.marks[1].confidence, 'low', '人工确认不会篡改原始识别任务项')
 
 // 排版签名：空画布为空串；与顺序无关；增/删/换家具都会改变签名。
 assert.equal(furnitureLayoutSignature([]), '')

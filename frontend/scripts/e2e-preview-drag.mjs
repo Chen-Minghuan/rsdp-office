@@ -58,8 +58,11 @@ try {
         { templateId: 'desk-manager-l', categoryId: 'workstation', group: 'guest', x: 0.63, y: 0.52, width: 0.08, depth: 0.08, rotation: 270, confidence: 'high' },
         { templateId: 'cabinet-entry', categoryId: 'entry', group: 'storage', x: 0.85, y: 0.75, width: 0.06, depth: 0.12, rotation: 90, confidence: 'high' },
       ]
-      // 首轮额外验证 S04 的 180° 最终渲染，并证明 meeting/entry 不受当前功能选择过滤。
-      if (call === 1) marks.push({ templateId: 'chair-meeting-mid-back', categoryId: 'meeting', group: 'meeting', x: 0.78, y: 0.18, width: 0.04, depth: 0.05, rotation: 180, confidence: 'high' })
+      // 首轮额外验证 S04 的 180° 最终渲染，并构造两个 high bbox 重叠，证明草稿可调整后应用。
+      if (call === 1) {
+        marks.push({ templateId: 'chair-meeting-mid-back', categoryId: 'meeting', group: 'meeting', x: 0.78, y: 0.18, width: 0.04, depth: 0.05, rotation: 180, confidence: 'high' })
+        marks.push({ templateId: 'sofa-double', categoryId: 'sofa', group: 'social', x: 0.12, y: 0.22, width: 0.16, depth: 0.11, rotation: 0, confidence: 'high' })
+      }
       return route.fulfill({ json: { code: 200, data: call === 3 ? marks.filter(mark => mark.confidence === 'low') : marks } })
     }
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
@@ -187,7 +190,7 @@ try {
   await page.getByTestId('mixed-layout-apply').click()
   await page.waitForFunction(() => (JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects || []).some(object => object.kind === 'furniture'))
   await assertAppliedAtPreview(mixed.after, mixed.count)
-  // 紫色入口直调识别：无独立面板、布局类型/图例选择、待确认图层或第二个应用按钮。
+  // 紫色入口直调识别：无独立面板、布局类型或图例选择；已有家具时仍先阻断。
   const referenceButton = page.getByTestId('mixed-layout-reference')
   assert.ok((await referenceButton.getAttribute('class'))?.split(/\s+/).includes('bg-accent'), '参考原图摆位使用紫色 accent 按钮')
   await referenceButton.click()
@@ -201,7 +204,7 @@ try {
   await page.getByText('请清除当前画布上的家具', { exact: true }).waitFor()
   assert.equal(recognizeCalls, 0, '画布有家具时不发起识别请求')
 
-  // 两步确认清空后直接识别；跨标签页不中断，回来后自动应用且只应用一次。
+  // 清空后跨标签页识别；回来只恢复草稿，不过滤 low、不写正式家具。
   await page.getByTestId('reference-clear-and-recognize').click()
   await page.getByTestId('reference-clear-confirm-ok').click()
   await page.waitForFunction(() => !(JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects || []).some(object => object.kind === 'furniture'))
@@ -212,21 +215,68 @@ try {
   recognizeReleases[1]()
   await page.waitForFunction(() => Object.values(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('layoutReference').tasks).some(task => task.status === 'done'))
   await page.getByTestId('tab-auto-layout').click()
-  await page.getByText('已应用 4 件参考家具，跳过 1 件低可信家具', { exact: true }).waitFor()
+  await page.getByTestId('reference-draft-panel').waitFor()
+  assert.equal(await page.getByTestId('reference-recognition-status').textContent(), '识别到 6 件家具，请核对后应用', JSON.stringify(await page.evaluate(() => Object.values(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('layoutReference').tasks).map(task => ({ message: task.message, marks: task.marks, editing: task.editing })))))
   assert.equal(recognizeCalls, 1)
   assert.equal(await page.getByTestId('layout-reference-panel').count(), 0)
-  assert.equal(await page.getByTestId('reference-canvas-layer').count(), 0)
+  assert.equal(await page.getByTestId('reference-canvas-layer').count(), 1)
+  assert.equal(await page.locator('[data-reference-index]').count(), 6, '全部识别项（含 low）进入草稿')
   assert.equal(await previewItems.count(), 0)
-  assert.equal(await page.evaluate(() => Object.keys(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('layoutReference').tasks).length), 0, '成功任务已清除，不能恢复后重复应用')
-  const referenceFurniture = (await state()).objects.filter(object => object.kind === 'furniture')
-  assert.equal(referenceFurniture.length, 4)
-  assert.equal(new Set(referenceFurniture.map(item => item.id)).size, 4, '自动应用家具 ID 唯一')
+  assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 0, '识别成功不自动写正式画布')
+  assert.equal(await referenceButton.isDisabled(), true)
+  assert.equal(await referenceButton.textContent(), '参考草稿待应用')
+  assert.equal(await page.evaluate(() => Object.values(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('layoutReference').tasks)[0]?.consumed), true, '原始结果只消费一次')
+
+  // 未确认 low 阻断；显式确认后，两个 high 的重叠仍阻断且保留任务和草稿。
+  await page.getByTestId('reference-apply').click()
+  await page.getByText('还有 1 件家具待确认，请确认或删除后再应用', { exact: true }).waitFor()
+  await page.locator('[data-reference-index="1"]').click()
+  await page.getByTestId('reference-confirm-selection').click()
+  assert.equal(await page.locator('[data-reference-index="1"]').getAttribute('data-reference-confidence'), 'manual')
+  assert.equal(await page.getByTestId('reference-pending-count').textContent(), '0')
+  await page.getByTestId('reference-apply').click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="reference-recognition-problem"]')?.textContent?.includes('重叠'))
+  assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 0, '重叠时正式家具保持为空')
+  assert.equal(await page.locator('[data-reference-index]').count(), 6, '应用失败保留全部草稿')
+  assert.equal(await page.evaluate(() => Object.keys(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('layoutReference').tasks).length), 1, '应用失败保留任务')
+
+  // 拖动重叠沙发 4160mm 解除冲突；松手只更新草稿，并将该项标为 manual。
+  const overlappingReference = page.locator('[data-reference-index="5"]')
+  const referenceZoom = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zoom)
+  const referenceBefore = await overlappingReference.evaluate(el => parseFloat(el.style.left))
+  const referenceBox = await overlappingReference.boundingBox()
+  await page.mouse.move(referenceBox.x + referenceBox.width / 2, referenceBox.y + referenceBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(referenceBox.x + referenceBox.width / 2 + 4160 * referenceZoom, referenceBox.y + referenceBox.height / 2, { steps: 8 })
+  await page.mouse.up()
+  const referenceAfter = await overlappingReference.evaluate(el => parseFloat(el.style.left))
+  assert.ok(Math.abs(referenceAfter - referenceBefore - 4160) <= 2, `草稿拖动 4160mm，实际 ${referenceAfter - referenceBefore}`)
+  assert.equal(await overlappingReference.getAttribute('data-reference-confidence'), 'manual')
+  assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 0, '拖动草稿不触碰正式家具')
+
+  // 跨页恢复的是编辑快照，不重新消费原始 marks，也不丢失手动位置。
   await page.getByTestId('tab-product-selection').click()
   await page.getByTestId('tab-auto-layout').click()
-  assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 4, '再次切页不重复应用')
-  assert.equal(referenceFurniture.filter(item => item.layoutReference).length, 4)
-  assert.ok(referenceFurniture.every(item => item.layoutReference?.evidence === 'ESTIMATED'))
-  assert.ok(!referenceFurniture.some(item => item.furnitureTemplateId === 'chair-office'), '低可信项不进入画布')
+  await page.getByTestId('reference-draft-panel').waitFor()
+  assert.equal(await page.locator('[data-reference-index]').count(), 6)
+  assert.equal(await page.locator('[data-reference-index="5"]').getAttribute('data-reference-confidence'), 'manual')
+  assert.ok(Math.abs(await page.locator('[data-reference-index="5"]').evaluate(el => parseFloat(el.style.left)) - referenceAfter) <= 2)
+  assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 0)
+  await page.getByTestId('reference-apply').click()
+  await page.getByText('已应用当前方案，共 6 件参考家具', { exact: true }).waitFor()
+  await page.waitForFunction(() => (JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects || []).filter(object => object.kind === 'furniture').length === 6)
+  assert.equal(await page.getByTestId('reference-canvas-layer').count(), 0)
+  assert.equal(await page.evaluate(() => Object.keys(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('layoutReference').tasks).length), 0, '成功任务已清除，不能恢复后重复应用')
+  const referenceFurniture = (await state()).objects.filter(object => object.kind === 'furniture')
+  assert.equal(referenceFurniture.length, 6)
+  assert.equal(new Set(referenceFurniture.map(item => item.id)).size, 6, '应用家具 ID 唯一')
+  assert.ok(referenceFurniture.some(item => item.furnitureTemplateId === 'sofa-double' && Math.abs(item.x - referenceAfter) <= 2), '正式家具采用草稿调整后的位置')
+  await page.getByTestId('tab-product-selection').click()
+  await page.getByTestId('tab-auto-layout').click()
+  assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 6, '再次切页不重复应用')
+  assert.equal(referenceFurniture.filter(item => item.layoutReference).length, 6)
+  assert.deepEqual(referenceFurniture.filter(item => item.layoutReference?.evidence === 'MANUAL').map(item => item.furnitureTemplateId).sort(), ['chair-office', 'sofa-double'], '显式确认与拖动项记录人工证据')
+  assert.equal(referenceFurniture.filter(item => item.layoutReference?.evidence === 'ESTIMATED').length, 4)
   assert.ok(referenceFurniture.some(item => item.furnitureTemplateId === 'cabinet-entry'), '未选中的 entry 功能也应用')
   assert.ok(referenceFurniture.some(item => item.furnitureTemplateId === 'chair-meeting-mid-back'), '未选中的 meeting 功能也应用')
   const turnedL = page.locator('[data-id="' + referenceFurniture.find(item => item.furnitureTemplateId === 'desk-manager-l').id + '"]')
@@ -283,16 +333,29 @@ try {
   assert.ok((await state()).objects.filter(item => item.kind === 'furniture' && item.zoneId === cabinetRoom.id).every(item => !item.layoutConfirmed))
   assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true')
 
-  // 请求失败与全低可信结果都在原组合布局面板提示，不写入任何家具。
+  // 请求失败在原组合布局面板提示；全 low 结果也先进入草稿，可删除后取消，绝不自动跳过。
   await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('auto-clear-layout').click()
   await page.waitForFunction(() => !(JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects || []).some(object => object.kind === 'furniture'))
   await referenceButton.click()
-  await page.getByText('mock 识别失败', { exact: true }).waitFor()
+  await page.getByTestId('reference-recognition-problem').getByText('mock 识别失败', { exact: true }).waitFor()
   assert.equal(await referenceButton.isDisabled(), false)
   assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 0)
   await referenceButton.click()
-  await page.getByText('识别到 1 件低可信家具，已全部跳过，未应用任何家具', { exact: true }).waitFor()
+  await page.getByTestId('reference-draft-panel').waitFor()
+  await page.getByText('识别到 1 件家具，请核对后应用', { exact: true }).waitFor()
+  assert.equal(await page.locator('[data-reference-index]').count(), 1)
+  assert.equal(await page.getByTestId('reference-pending-count').textContent(), '1')
+  assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 0)
+  await page.getByTestId('reference-apply').click()
+  await page.getByText('还有 1 件家具待确认，请确认或删除后再应用', { exact: true }).waitFor()
+  await page.getByTestId('reference-draft-mark').click()
+  await page.getByTestId('reference-delete-selection').click()
+  assert.equal(await page.locator('[data-reference-index]').count(), 0)
+  assert.equal(await page.getByTestId('reference-apply').isDisabled(), true)
+  await page.getByTestId('reference-cancel-draft').click()
+  await page.getByText('已取消参考草稿，未应用家具', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => Object.keys(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('layoutReference').tasks).length), 0)
   assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 0)
 
   // 识别飞行期间画布摆上家具，结果到达时不得覆盖新排版。
@@ -362,7 +425,7 @@ try {
   assert.equal((await state()).objects.filter(object => object.layoutReference).length, 0)
   assert.equal(recognizeCalls, 7)
   assert.deepEqual(errors, [], '页面无脚本错误')
-  console.log('预览拖动 E2E 通过：单模块/组合快照应用；紫色参考按钮无选择直调、清空确认、跨页面恢复且仅自动应用一次、全功能识别、低可信跳过、方向与来源写入、旋转家具尺寸回归、失败/全低可信不写入、排版变化防覆盖、取消与写入门禁、方案作用域隔离。')
+  console.log('预览拖动 E2E 通过：单模块/组合快照应用；紫色参考按钮无选择直调、清空确认、跨页草稿恢复且不重复消费、low 逐项确认/删除、high 重叠阻断后拖动解除并显式应用、manual/estimated 证据、全功能识别、方向与来源写入、旋转家具尺寸回归、失败/全 low 不写正式画布、排版变化防覆盖、取消与写入门禁、方案作用域隔离。')
 } finally {
   if (browser) await browser.close()
   app.kill()
