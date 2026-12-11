@@ -155,10 +155,10 @@ export const useWorkspaceStore = defineStore('workspace', {
         await office.activateFloor(floor.floorId)
         if (openDrawing) await router.push(projectDrawingRoute(floorId))
         else if (router.currentRoute.value === sourceRoute && sourceRoute.query.floorId !== floorId) {
-          const { path, query } = router.currentRoute.value
+          const { name, path, query } = router.currentRoute.value
           // 楼层数据就绪后同步地址。
-          const overview = path === projectBenchPath && query.view === 'overview'
-          const design = path === '/canvas' && query.mode === 'design'
+          const overview = (name === 'workspace-project-bench' || path === projectBenchPath) && query.view === 'overview'
+          const design = (name === 'canvas' || path === '/canvas') && query.mode === 'design'
           await router.replace(overview ? projectOverviewRoute(floorId) : {
             path,
             query: { floorId, mode: design ? 'design' : undefined, view: design && query.view === 'products' ? 'products' : undefined },

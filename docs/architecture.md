@@ -176,17 +176,17 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 Office 本地商品、规格和图片表沿用 RSDP 的款式与变体模型及毫米尺寸口径。Office 本地保存时同事务记录待发送数据，由后台向已配置的接入端自动推送。RSDP 每次录入或导入建立一张审核单，按商品保存候选和审核决定。每个获准商品独立写入正式主档、变体和来源映射。现有共享目录仍以 RSDP 正式主档为准。表结构、来源、版本和接口权限见 [INTEG-003](tasks/INTEG-003-office-product-review.md)。
 
-Office 私有商品图片使用本库的 `office_product_image_embedding`。保存后的图片由后台自动编码进入 pgvector，检索只在当前工作区查找有效商品和图片。私有查询 ID 绑定用户及工作区，支持公共库关闭后的搜款。模型、部署及验证见 [CAT-015](tasks/CAT-015-office-local-product-vectors.md)。
+Office 本地商品图片使用本库的 `office_product_image_embedding`。保存后的图片由后台自动编码进入 pgvector；所有经销商工作区共用经销商来源的有效商品和图片，工厂工作区只查本区。查询 ID 继续绑定用户及其工作区，支持公共库关闭后的搜款。模型、部署及验证见 [CAT-015](tasks/CAT-015-office-local-product-vectors.md)、[CAT-024](tasks/CAT-024-shared-dealer-catalog.md)。
 
 `/api/v1/office/admin/local-products` 提供商品管理的只读接口。列表、详情、图片和 Excel 批次均校验系统管理员会话和显式选择的工作区。批次详情读取 `office_product_outbox` 的投递状态和审核单回执号；已接收表示 RSDP 收到数据，逐商品审核结论在 RSDP 查看。见 [INTEG-003](tasks/INTEG-003-office-product-review.md#office-系统管理员查看本地商品)。
 
-统一商品库 `/api/v1/products/browse` 从会话确定本地读取范围。系统管理员可读各工作区，工作区账号仅查询本区。系统管理员的公共同款覆盖集合合并已启用的工作区确认关联，工作区账号使用本区确认关联。同款排除在分页和计数前执行，仍沿用本地商品详情和图片接口的服务端授权。见 [CAT-016](tasks/CAT-016-local-overlap-and-quotation.md#系统管理员的统一商品库)。
+统一商品库 `/api/v1/products/browse` 从会话确定本地读取范围。`LocalCatalogReader.Scope` 与 `LocalProductVisibility` 统一覆盖列表、搜索、计数、分类、颜色、图片、规格和推荐：经销商共享，工厂独立，系统管理员可读全部。管理员显式选择工作区的管理入口仍严格按录入来源只读查询。公共同款覆盖集合按可读来源合并已启用的确认关联，在分页和计数前排除同款。见 [CAT-016](tasks/CAT-016-local-overlap-and-quotation.md#系统管理员的统一商品库)、[CAT-024](tasks/CAT-024-shared-dealer-catalog.md)。
 
-排版选品按当前会话工作区读取本地有效规格，商品引用沿用 `OFFICE-LOCAL-<productId>`，选品使用带同一前缀的规格引用。授权公共目录继续按现有开关读取。本地参考价用于方案参考金额，缺价可保存方案草稿。详见 [RECOMMEND-005](tasks/RECOMMEND-005-local-product-selection.md)。
+排版选品按当前会话的商品库范围读取本地有效规格，商品引用沿用 `OFFICE-LOCAL-<productId>`，选品使用带同一前缀的规格引用。共享不改变历史商品引用，项目和画布权限继续独立核验。授权公共目录继续按现有开关读取。本地参考价用于方案参考金额，缺价可保存方案草稿。详见 [RECOMMEND-005](tasks/RECOMMEND-005-local-product-selection.md)、[CAT-024](tasks/CAT-024-shared-dealer-catalog.md)。
 
-本地商品列表的 `search` 按名称和厂内型号匹配，分页行返回主图 ID，图片内容由单独的图片接口读取。列表、详情和图片继续按工作区隔离。列表和详情响应中的 `canWrite` 供界面显示录入和编辑操作，保存按当前服务端权限独立核验。同一工作区的普通商品库浏览另走 [CAT-017](tasks/CAT-017-office-local-keyword-search.md) 的规范化与 trigram 入口；本地管理列表保持这里的原始连续包含语义。
+本地商品列表的 `search` 按名称、厂内型号和厂内编码规范化召回，分页行返回主图 ID，图片内容由单独接口读取。列表、详情、图片和普通商品库浏览使用相同商品范围与 [CAT-017](tasks/CAT-017-office-local-keyword-search.md) 召回规则。响应中的 `canWrite` 供界面显示操作，保存仍独立核验当前账号维护权及商品版本。
 
-Office 本地商品以 `office_product.shelf_status` 保存 `on/off`，新建默认为 `on`；编辑保留原状态。`PUT /api/v1/office/local-products/shelf` 对当前工作区授权写入者开放，按批次幂等和商品 revision 整批核验。下架规格退出目录、推荐、选品和当前核价解析，历史画布与确认快照继续保留引用。系统管理员跨工作区查看接口保持只读。
+Office 本地商品以 `office_product.shelf_status` 保存 `on/off`，新建默认为 `on`；编辑保留原状态。`PUT /api/v1/office/local-products/shelf` 对当前账号可维护的商品库开放，按批次幂等和商品 revision 整批核验。商品保存、上下架、删除、同步和工作区类型切换共用目录事务锁，保护跨经销商型号唯一与访问范围；实际变更写回商品来源工作区。跨来源编辑按来源的供应厂绑定生成投递批次，保留真实编辑人和调用方回执。下架规格退出新选品和当前核价，历史画布与确认快照保留，管理员管理入口仍只读。
 
 `DELETE /api/v1/office/local-products/{productId}` 只允许永久删除已下架商品，清理本地商品、规格和图片并写审计，不修改公共主库或历史方案。已建立同步关系的商品在 `office_product_sync_state.deleted_at` 保留删除标记，`needsSync` 与 `apply` 均拒绝自动回导。保存、上下架、删除与商品同步使用同一工作区事务锁；保存 UPDATE 同时按 revision 作条件更新。相关迁移及已知报价确认并发窗口见 [CAT-023](tasks/CAT-023-local-product-shelf.md)。
 
@@ -211,7 +211,7 @@ Office Excel 预览新增 `existingModels`，按工作区及绑定供应厂集�
 
 `GET /api/v1/office/local-products/capacity` 读取当前会话工作区的 `office_product` 主档数量和上限。新增商品在已有工作区事务锁内、处理批次幂等重放后校验剩余名额。并发保存共用这条校验；编辑已存在的主档无需新增名额。
 
-商品库浏览入口 `GET /api/v1/products/browse` 统一返回本地和公共商品的分页结果。它从会话确定本地工作区，并按当前公共库开关决定是否读取 RSDP。普通搜索的本地关键词先做 NFKC、大小写与分隔符规范化，再按编码/型号/名称精确、前缀、连续包含、trigram 相似分层，以相似度、更新时间和商品 ID 稳定排序；trigram 阈值按词长分级，2-3 字保持严格、4-6 字放宽、7 字以上保持严格；公共商品仍接收原始关键词并按 RSDP 原规则返回。本地联想词由 `GET /api/v1/products/browse/suggestions` 按工作区、分类和颜色读取名称、型号和厂内编码，按精确、前缀、连续包含、trigram 相似排序；公共商品不参与本地联想。前端搜索框按回车或「搜索」按钮提交，不再输入即刷新。两类商品按各自目录顺序交错，在一类读尽后继续另一类。分页结果保留各自的稳定 ID 和详情入口。本地商品确认保存后即可浏览和选用。公共商品固定只返回在售，普通分页用 RSDP 的在售总数计入商品库总数，分类及高级筛选用已过滤的在售集合计数。列表 DTO 省略记录时间。选品、组合、推荐和报价各自核验当前可用性。RSDP 读取失败时接口仍返回符合筛选的本地商品，并附公共库不可用状态。`GET /api/v1/products/{rspuId}` 只向经销商主号或本区录入员（`LocalProductService.canWrite`）返回商品、规格和图片的记录时间，其他账号对应字段为空。
+商品库浏览入口 `GET /api/v1/products/browse` 统一返回本地和公共商品的分页结果。它从会话确定本地工作区，并按当前公共库开关决定是否读取 RSDP。普通搜索的本地关键词先做 NFKC、大小写与分隔符规范化，再按编码/型号/名称精确、前缀、连续包含、trigram 相似分层，以相似度、更新时间和商品 ID 稳定排序；trigram 阈值按词长分级，2-3 字保持严格、4-6 字放宽、7 字以上保持严格；职员桌、高管桌、主管桌、总裁桌的整词查询分别使用本桌型的名称别名，覆盖本地与公共目录，公共商品还匹配分类路径。这类查询在公共目录快照内完成可见性过滤和分页，其他普通公共关键词沿用 RSDP 搜索。普通商品库和去选品的联想请求在 `GET /api/v1/products/browse/suggestions` 携带 `includeShared=true`，按可见来源、分类和颜色读取本地和公共商品的名称与编码。公共候选复用浏览快照并过滤下架和本地同款覆盖。本地管理和旧客户端沿用本地联想。商品库直接回车提交输入原词，方向键选择或点选联想可提交具体款名或编码。前端搜索框按回车或「搜索」按钮提交，不再输入即刷新。两类商品按各自目录顺序交错，在一类读尽后继续另一类。分页结果保留各自的稳定 ID 和详情入口。本地商品确认保存后即可浏览和选用。公共商品固定只返回在售，普通分页用 RSDP 的在售总数计入商品库总数，分类及高级筛选用已过滤的在售集合计数。列表 DTO 省略记录时间。选品、组合、推荐和报价各自核验当前可用性。RSDP 读取失败时接口仍返回符合筛选的本地商品，并附公共库不可用状态。`GET /api/v1/products/{rspuId}` 只向经销商主号或本区录入员（`LocalProductService.canWrite`）返回商品、规格和图片的记录时间，其他账号对应字段为空。
 
 本地商品管理列表与联想词共用名称、厂内型号和厂内编码的规范化及容错召回，但列表仍按更新时间和商品 ID 排序。管理页只有显式提交才更新已提交关键词，翻页、失败重试和空结果提示均读取该快照；输入变化或失焦会作废旧联想结果及待处理响应，两个搜索框在 `isComposing` 时不把输入法选字回车当成搜索提交。
 

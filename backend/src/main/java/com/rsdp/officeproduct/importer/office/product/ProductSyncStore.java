@@ -69,7 +69,7 @@ public class ProductSyncStore {
     public void apply(ProductSyncClient.Snapshot snapshot) {
         Input input = validate(snapshot);
         String workspace = config.getWorkspaceId();
-        jdbc.query("select pg_advisory_xact_lock(hashtextextended(?, 0))", (r, i) -> 0, "office-local-products:" + workspace);
+        products.lockWorkspace(workspace);
         // 墓碑在锁内复查：删除与同步并发时，已删除的商品不会再被插回来。
         if (tombstoned(workspace, input.id())) return;
         String actor = requireLocalActor();
@@ -101,10 +101,7 @@ public class ProductSyncStore {
         } else if (jdbc.queryForObject("select count(*) from office_product where workspace_id = ?", Long.class, workspace) >= 5000) {
             fail("LOCAL_PRODUCT_CAPACITY");
         }
-        if (Boolean.TRUE.equals(jdbc.queryForObject("""
-            select exists(select 1 from office_product where workspace_id = ? and product_id <> ?
-                and factory_model = ? and (factory_code = ? or factory_code = '' or ? = ''))
-            """, Boolean.class, workspace, productId, input.factoryModel(), input.factoryCode(), input.factoryCode()))) {
+        if (products.modelExists(workspace, input.factoryCode(), input.factoryModel(), productId, true)) {
             fail("LOCAL_MODEL_CONFLICT");
         }
         for (var variant : input.variants()) checkOwner("office_product_variant", "variant_id", variantIds.getOrDefault(variant.id(), variant.id()), productId);
