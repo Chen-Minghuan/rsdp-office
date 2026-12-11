@@ -161,7 +161,7 @@ let preserveBindingRevision: number | null = null
 const number = (value: number) => Number(value.toFixed(2)).toLocaleString()
 const message = (failure: any) => failure?.data?.message || failure?.message || '读取失败，请重试'
 const isLocal = (candidate: ModuleProductCandidate) => !!localProductId(candidate.product.rspuId || '')
-const canChoose = (candidate: ModuleProductCandidate) => isLocal(candidate) || candidate.product.price > 0
+const canChoose = (candidate: ModuleProductCandidate) => isLocal(candidate) || candidate.product.projectPriced || candidate.product.price > 0
 
 watch(() => module.value?.id, () => {
   applyToSameModules.value = false

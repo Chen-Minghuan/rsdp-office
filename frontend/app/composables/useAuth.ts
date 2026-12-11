@@ -35,6 +35,7 @@ export class LoginError extends Error {
 export function useAuth() {
   const user = useState<AuthUser | null>('rsdp-auth-user', () => null)
   const storageScope = computed(() => authEnabled ? user.value?.userId || 'anonymous' : 'local-dev')
+  const isDataEntry = computed(() => user.value?.role === 'DATA_ENTRY')
   const canCreateProject = computed(() => !authEnabled
     || (user.value?.role === 'DEALER' && user.value.workspaceType !== 'FACTORY'))
 
@@ -73,5 +74,5 @@ export function useAuth() {
     }
   }
 
-  return { login, me, logout, user, storageScope, canCreateProject }
+  return { login, me, logout, user, storageScope, canCreateProject, isDataEntry }
 }

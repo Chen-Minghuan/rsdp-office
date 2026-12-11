@@ -183,7 +183,7 @@ try {
   assert.equal(await aside.getByText('最终报价', { exact: true }).count(), 0)
 
   // 目录失败只影响参考金额，清单仍可读，重试后金额恢复。
-  const catalogUrl = '**/api/v1/office/products'
+  const catalogUrl = '**/api/v1/office/products?floorId=*'
   const reference = aside.locator('.aside-summary').filter({ hasText: '参考金额' }).locator('strong')
   await context.route(catalogUrl, route => route.fulfill({
     status: 503, json: { code: 503, data: null },
@@ -256,6 +256,15 @@ try {
   await page.getByRole('button', { name: /公共椅当前目录名称/ }).click()
   await page.getByRole('dialog', { name: '公共椅当前目录名称' }).getByText('¥3,230', { exact: true }).waitFor()
   assert.equal(detailRequests, 1, '同款两件家具只补查一次详情')
+
+  // 已选公共规格的报价摘要可以没有排版尺寸，不能丢掉项目价并回退到目录售价。
+  await context.route(catalogUrl, route => route.fulfill({ json: { code: 200, data: [{
+    id: snapshot.id, rspuId: snapshot.rspuId, name: '已核价公共椅', price: 365, projectPriced: true,
+  }] } }), { times: 1 })
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByRole('button', { name: /已核价公共椅/ }).click()
+  await page.getByRole('dialog', { name: '已核价公共椅' }).getByText('¥730', { exact: true }).waitFor()
+  assert.equal(detailRequests, 1, '已核价的公共规格无需补查目录售价')
 
   // 旧空间无画布家具时，仍可直接改清单里的合并数量或设为 0 移除。
   const cartUrl = `**/api/v1/office/projects/${floorId}/cart`

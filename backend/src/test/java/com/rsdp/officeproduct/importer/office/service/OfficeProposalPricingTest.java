@@ -69,6 +69,20 @@ class OfficeProposalPricingTest {
     }
 
     @Test
+    void authenticatedCanvasOmitsLegacyAmountsAndPricingParameters() {
+        when(access.enforcementEnabled()).thenReturn(true);
+        bind(PUBLIC, 750);
+        canvas.setObjectsJson(canvas.getObjectsJson().replace("\"price\":750",
+            "\"price\":750,\"factoryPrice\":500,\"coefficient\":1.5,\"effectiveCoefficient\":1.5"));
+        JsonNode objects = json.valueToTree(office.getCanvas(FLOOR).getObjects());
+        var product = objects.get(1).path("productSelection").path("product");
+        assertEquals(VARIANT, product.path("id").asText());
+        for (String field : List.of("price", "factoryPrice", "coefficient", "effectiveCoefficient")) {
+            assertFalse(product.has(field), field);
+        }
+    }
+
+    @Test
     void keepsSnapshotPriceForDisplayButConfirmsWithLivePrice() {
         bind(PUBLIC, 750);
         var publicVariant = variant(PUBLIC, 1350);
@@ -94,7 +108,7 @@ class OfficeProposalPricingTest {
         localVariant.setId(localId);
         when(locals.variant(LOCAL, localId)).thenReturn(localVariant);
         when(locals.byVariantReferences(Set.of(localId))).thenReturn(Map.of(localId, localVariant));
-        var catalog = new QuotationCatalog(gateway, locals, links, visibility);
+        var catalog = new QuotationCatalog(gateway, locals, links, visibility, mock(OfficePricingService.class));
 
         var initial = proposals.confirm(FLOOR, request);
         var saved = savedConfirmation();

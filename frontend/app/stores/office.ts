@@ -449,7 +449,7 @@ export const useOfficeStore = defineStore('office', {
       const isCurrent = () => catalogRequests.get(this) === token && this.catalogStatus === 'loading'
         && this.workspaceId === floorId && workspace.currentFloorId === floorId && storageScope.value === scope
       try {
-        const products = await useOfficeApi().loadProducts()
+        const products = await useOfficeApi().loadProducts(floorId)
         if (!isCurrent()) return
         const available = products.length || authEnabled ? products : SAMPLE_PRODUCTS
         const byId = new Map(available.map(product => [product.id, product]))

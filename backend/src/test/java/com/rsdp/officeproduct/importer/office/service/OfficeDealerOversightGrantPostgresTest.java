@@ -130,6 +130,30 @@ class OfficeDealerOversightGrantPostgresTest {
         assertEquals(0, jdbc.queryForObject("select count(*) from office_dealer_oversight", Integer.class));
     }
 
+    @Test void dedicatedDataEntryDoesNotBelongToTheDealerRosterOrControlOversight() {
+        CurrentUserContext.set("admin");
+        var account = tx.execute(s -> workspaces.adminCreateDataEntryUser(
+            new OfficeWorkspaceService.CreateDataEntryRequest("W", "entry", "录入员", "secret1")));
+        assertNotNull(account);
+        assertEquals("DATA_ENTRY", account.getRole());
+        assertEquals(1, jdbc.queryForObject("""
+            select count(*) from office_user where user_id = ? and workspace_id = 'W'
+                and role = 'DATA_ENTRY' and source = 'DATA_ENTRY' and product_entry_enabled and not is_system_admin
+            """, Integer.class, account.getUserId()));
+        assertThrows(BusinessException.class, () -> tx.executeWithoutResult(s ->
+            workspaces.adminUpdateWorkspaceType("W", "FACTORY")));
+        CurrentUserContext.set("owner");
+        assertEquals(2, workspaces.myWorkspace().getUserCount());
+        assertEquals(List.of("member", "owner"), workspaces.listWorkspaceUsers().stream()
+            .map(row -> row.getUserId()).sorted().toList());
+        assertThrows(AccessDeniedException.class, () -> tx.executeWithoutResult(s ->
+            workspaces.setProductEntry(account.getUserId(), false)));
+        CurrentUserContext.set("entry");
+        assertThrows(AccessDeniedException.class, workspaces::listWorkspaceUsers);
+        assertThrows(AccessDeniedException.class, service::get);
+        assertThrows(AccessDeniedException.class, () -> save(true, true, 0));
+    }
+
     @Test void changingToFactoryResetsBothFlagsAndInvalidatesOldForms() {
         save(true, true, 0);
         CurrentUserContext.set("admin");

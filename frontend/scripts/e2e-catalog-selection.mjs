@@ -284,7 +284,9 @@ try {
   await tray.waitFor()
   assert.match(await tray.textContent(), /四脚访客椅/)
   assert.match(await tray.textContent(), /已选 0\/5 个位置/)
-  await page.getByTestId('catalog-selection-hint').waitFor()
+  // 普通浏览和推荐可能出现同一张商品卡，提示也会先于候选数量渲染。
+  const loadedHint = page.getByTestId('catalog-selection-hint').filter({ hasText: /候选 \d+ 个商品/ })
+  await loadedHint.waitFor()
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /四脚访客椅/)
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品 · 匹配规格 1 条/)
   // 选品上下文里搜索框、分类、颜色、高级筛选、组合、收藏入口都要保留，且推荐模式下立即可用（不能灰掉）。
@@ -340,7 +342,7 @@ try {
   // 再点槽位回到推荐视图。
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.getByTestId('product-card-WG-1938').waitFor()
-  await page.getByTestId('catalog-selection-hint').waitFor()
+  await loadedHint.waitFor()
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 商品库底部栏点击其他位置：切到该家具的框式推荐。
@@ -896,7 +898,7 @@ try {
   assert.equal(await page.getByTestId('product-card-WG-1938').count(), 0, '推荐失败时不直接落回普通商品卡')
   await page.getByRole('button', { name: '重试' }).click()
   await page.getByTestId('product-card-WG-1938').waitFor()
-  await page.getByTestId('catalog-selection-hint').waitFor()
+  await loadedHint.waitFor()
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 迟到的推荐不能覆盖用户正在进行的搜索结果。
@@ -924,7 +926,7 @@ try {
   await page.getByRole('combobox', { name: '筛选产品分类' }).selectOption('shared:椅类')
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.getByTestId('product-card-WG-1938').waitFor()
-  await page.getByTestId('catalog-selection-hint').waitFor()
+  await loadedHint.waitFor()
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 提交期间慢返回的推荐不得自动切换正在提交的规格。

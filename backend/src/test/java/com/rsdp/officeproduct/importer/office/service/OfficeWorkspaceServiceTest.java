@@ -231,6 +231,50 @@ class OfficeWorkspaceServiceTest {
         assertDoesNotThrow(() -> service.adminListWorkspaces());
     }
 
+    @Test void dedicatedEntryRequiresAdminAndCatalogWithoutChangingEmployeeRoles() {
+        var dealer = service.adminCreateWorkspace(workspaceRequest("华东经销商", "dealer-east"));
+        var factoryRequest = workspaceRequest("工厂", "factory");
+        factoryRequest.setWorkspaceType("FACTORY");
+        var factory = service.adminCreateWorkspace(factoryRequest);
+        var request = new OfficeWorkspaceService.CreateDataEntryRequest(dealer.getWorkspaceId(), "entry", "录入员", "secret1");
+        assertThrows(AccessDeniedException.class, () -> service.adminCreateDataEntryUser(request));
+        loginAs("dealer-east");
+        assertThrows(AccessDeniedException.class, () -> service.adminCreateDataEntryUser(request));
+        assertThrows(AccessDeniedException.class, () -> service.createWorkspaceUser(accountRequest("entry", "DATA_ENTRY")));
+        OfficeUser previous = addUser("staff", "USER", dealer.getWorkspaceId());
+        previous.setProductEntryEnabled(true);
+        assertEquals("USER", previous.accountRole());
+
+        addUser("admin", "ADMIN", null);
+        loginAs("admin");
+        for (String workspaceId : List.of("missing", "")) {
+            assertThrows(BusinessException.class, () -> service.adminCreateDataEntryUser(
+                new OfficeWorkspaceService.CreateDataEntryRequest(workspaceId, "entry", "录入员", "secret1")));
+        }
+        var factoryEntry = service.adminCreateDataEntryUser(new OfficeWorkspaceService.CreateDataEntryRequest(
+            factory.getWorkspaceId(), "entry-factory", "工厂录入员", "secret1"));
+        assertEquals(factory.getWorkspaceId(), users.get(factoryEntry.getUserId()).getWorkspaceId());
+        assertFalse(OfficeProjectAccessService.isFactorySales(users.get(factoryEntry.getUserId())));
+        var result = service.adminCreateDataEntryUser(request);
+        OfficeUser entry = users.get(result.getUserId());
+        assertEquals("DATA_ENTRY", result.getRole());
+        assertEquals("DATA_ENTRY", entry.accountRole());
+        assertEquals("DATA_ENTRY", entry.getSource());
+        assertTrue(result.isProductEntryEnabled());
+        assertTrue(LocalProductService.canWrite(entry));
+        assertEquals(dealer.getWorkspaceId(), entry.getWorkspaceId());
+        assertFalse(OfficeProjectAccessService.isFactorySales(entry));
+        assertNotEquals(request.password(), entry.getPasswordHash());
+        assertEquals("USR-admin", auditLogs.getLast().getActorUserId());
+        assertEquals("ACCOUNT_CREATED", auditLogs.getLast().getAction());
+        assertFalse(auditLogs.getLast().getDetail().contains(request.password()));
+        assertThrows(BusinessException.class, () -> service.adminCreateDataEntryUser(request));
+        assertEquals(2, workspaces.size());
+        loginAs("entry");
+        assertThrows(AccessDeniedException.class, service::myWorkspace);
+        assertThrows(AccessDeniedException.class, () -> service.adminCreateDataEntryUser(request));
+    }
+
     @Test void dealerCanOnlyCreateDealerEmployees() {
         var workspace = service.adminCreateWorkspace(workspaceRequest("华东经销商", "dealer-east"));
         loginAs("dealer-east");

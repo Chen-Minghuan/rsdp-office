@@ -72,7 +72,7 @@ class OfficeWorkspaceControllerTest {
         product.setVariant("1200x600");
         product.setPrice(new BigDecimal("500"));
         when(office.listCart("F1")).thenReturn(List.of(item));
-        when(office.listOfficeProducts()).thenReturn(List.of(product));
+        when(office.listFloorProducts("F1")).thenReturn(List.of(product));
         var mvc = MockMvcBuilders.standaloneSetup(new OfficeController(office, access,
                 mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class)))
             .setControllerAdvice(new GlobalExceptionHandler()).build();
@@ -80,7 +80,7 @@ class OfficeWorkspaceControllerTest {
         mvc.perform(post("/api/v1/office/projects/F1/proposal/export"))
             .andExpect(status().isOk())
             .andExpect(content().contentTypeCompatibleWith("text/csv;charset=utf-8"))
-            .andExpect(content().string(org.hamcrest.Matchers.containsString("空间区域,演示商品ID,商品名称,规格,数量,参考单价,参考小计")))
+            .andExpect(content().string(org.hamcrest.Matchers.containsString("空间区域,演示商品ID,商品名称,规格,数量,项目单价,项目小计")))
             .andExpect(content().string(org.hamcrest.Matchers.containsString("\"开放办公区\",\"P-1\",\"工位桌\",\"1200x600\",2,500,1000")));
         // 校验的是 EXPORT_PROJECT 位而非 EDIT
         verify(access).requireFloorPermission("F1", OfficeProjectPermission.EXPORT_PROJECT);

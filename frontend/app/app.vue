@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { projectBenchPath } from '~/utils/projectBenchRoutes'
 
+const { isDataEntry } = useAuth()
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const { isProjectBench, isProjectWorkflow, isDesignWorkflow, floorReady } = useWorkspaceNavigation()
@@ -16,7 +17,7 @@ const floorPending = computed(() => isProjectWorkflow.value &&
   (workspace.switching || (!!workspace.currentFloorId && !floorReady.value)))
 
 async function initializeWorkspace() {
-  if (isLoginPage.value) return
+  if (isLoginPage.value || isDataEntry.value) return
   await workspace.init()
   if (!isProjectWorkflow.value || !workspace.initialized || workspace.switching) return
   if (!store.initialized) await store.init()
@@ -34,7 +35,14 @@ watch([() => route.value.query.floorId, () => workspace.initialized, () => works
     void router.replace(projectBenchPath)
   }
 })
-onMounted(() => { void initializeWorkspace() })
+function refreshPricing() {
+  if (store.workspaceId && store.workspaceId === workspace.currentFloorId) void store.refreshProductCatalog()
+}
+onMounted(() => {
+  void initializeWorkspace()
+  window.addEventListener('office:pricing-changed', refreshPricing)
+})
+onBeforeUnmount(() => window.removeEventListener('office:pricing-changed', refreshPricing))
 watch([() => route.value.path, isProjectWorkflow], () => { void initializeWorkspace() })
 </script>
 

@@ -19,9 +19,24 @@ public final class LocalProductModels {
 
     public record Variant(String id, String name, BigDecimal widthMm, BigDecimal depthMm, BigDecimal heightMm,
                           String sizeText, String color, String material,
-                          @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal referencePrice) {
-        Variant withReferencePrice(BigDecimal price) {
-            return new Variant(id, name, widthMm, depthMm, heightMm, sizeText, color, material, price);
+                          @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal referencePrice,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal factoryPrice,
+                          @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean clearReferencePrice,
+                          @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean clearFactoryPrice) {
+        // 旧客户端可能省略价格，更新已有规格时仅显式清空指令可删除原价。
+        public Variant(String id, String name, BigDecimal widthMm, BigDecimal depthMm, BigDecimal heightMm,
+                       String sizeText, String color, String material, BigDecimal referencePrice, BigDecimal factoryPrice) {
+            this(id, name, widthMm, depthMm, heightMm, sizeText, color, material, referencePrice, factoryPrice, false, false);
+        }
+
+        // 保留已有售价契约，存量请求和 Office 同步不携带出厂价。
+        public Variant(String id, String name, BigDecimal widthMm, BigDecimal depthMm, BigDecimal heightMm,
+                       String sizeText, String color, String material, BigDecimal referencePrice) {
+            this(id, name, widthMm, depthMm, heightMm, sizeText, color, material, referencePrice, null);
+        }
+
+        Variant withPrices(BigDecimal sale, BigDecimal factory) {
+            return new Variant(id, name, widthMm, depthMm, heightMm, sizeText, color, material, sale, factory);
         }
     }
     public record ImageInput(String id, String mediaType, byte[] content) {}

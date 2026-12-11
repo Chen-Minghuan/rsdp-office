@@ -7,17 +7,24 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 
 /** 已校验的报价口径及参数。 */
-record QuotationPricing(Mode mode, BigDecimal value) {
+record QuotationPricing(Mode mode, BigDecimal value, String workspaceId) {
+    boolean managed() { return workspaceId != null; }
+
+    static BigDecimal projectUnitPrice(BigDecimal factoryPrice, BigDecimal coefficient) {
+        if (factoryPrice == null) return null;
+        BigDecimal unit = money(factoryPrice.multiply(coefficient));
+        return unit.signum() > 0 ? unit : null;
+    }
 
     static QuotationPricing of(String mode, BigDecimal value, boolean usesCatalogSalePrice) {
         Mode pricingMode = Mode.parse(mode);
         BigDecimal input = usesCatalogSalePrice && pricingMode == Mode.COEFFICIENT && value == null
             ? BigDecimal.ONE : value;
-        return new QuotationPricing(pricingMode, pricingMode.normalize(input));
+        return new QuotationPricing(pricingMode, pricingMode.normalize(input), null);
     }
 
     BigDecimal unitPrice(BigDecimal factoryPrice) {
-        return mode.calculate(factoryPrice, value);
+        return managed() ? projectUnitPrice(factoryPrice, value) : mode.calculate(factoryPrice, value);
     }
 
     BigDecimal roundAmount(BigDecimal amount) {

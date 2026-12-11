@@ -182,7 +182,9 @@ watch([previewMode, () => store.workspaceId, () => store.initialized, () => stor
         return snapshots.flatMap(snapshot => {
           const variant = detail.variants.find(row => row.variantId === snapshot.id && row.status === 'active')
           if (!variant) return []
-          const price = variant.retailPrice ?? detail.retailPrice ?? 0
+          // 项目核价暂不可用时只补名称与图片。商品库售价不能替代项目价或厂家价。
+          const managed = authEnabled && (user.value?.workspaceType === 'DEALER' || user.value?.factorySales)
+          const price = managed ? 0 : variant.retailPrice ?? detail.retailPrice ?? 0
           return [{ ...snapshot, name: detail.productName || snapshot.name, desc: detail.description || '',
             variant: variant.displayName || snapshot.variant, price: price > 0 ? price : 0,
             imageUrl: detail.primaryImageUrl || snapshot.imageUrl }]

@@ -138,7 +138,7 @@ public class OfficeUserAdminService {
         dto.setUserId(user.getUserId());
         dto.setUsername(user.getUsername());
         dto.setDisplayName(user.getDisplayName());
-        dto.setRole(Boolean.TRUE.equals(user.getIsSystemAdmin()) ? "ADMIN" : "DEALER".equals(user.getRole()) ? "DEALER" : "USER");
+        dto.setRole(user.accountRole());
         dto.setWorkspaceId(user.getWorkspaceId());
         dto.setStatus(user.getStatus());
         dto.setLastLoginAt(user.getLastLoginAt());

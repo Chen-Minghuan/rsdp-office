@@ -102,8 +102,10 @@ public class OfficeController {
     }
 
     @GetMapping("/products")
-    public Result<List<OfficeProductDto>> listProducts() {
-        return Result.ok(officeService.listOfficeProducts());
+    public Result<List<OfficeProductDto>> listProducts(@RequestParam(required = false) String floorId,
+                                                      HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        return Result.ok(floorId == null ? officeService.listOfficeProducts() : officeService.listFloorProducts(floorId));
     }
 
     @PostMapping("/projects/{projectId}/proposal/catalog-check")
@@ -116,7 +118,7 @@ public class OfficeController {
     public void exportProposal(@PathVariable String projectId, HttpServletResponse response) throws IOException {
         projectAccess.requireFloorPermission(projectId, OfficeProjectPermission.EXPORT_PROJECT);
         List<CartItemDto> cart = officeService.listCart(projectId);
-        List<OfficeProductDto> products = officeService.listOfficeProducts();
+        List<OfficeProductDto> products = officeService.listFloorProducts(projectId);
 
         response.setContentType("text/csv;charset=utf-8");
         String fileName = URLEncoder.encode("RSDP_办公方案_演示BOM", StandardCharsets.UTF_8).replaceAll("\\+", "%20");
@@ -124,7 +126,7 @@ public class OfficeController {
 
         StringBuilder sb = new StringBuilder();
         sb.append("\uFEFF");
-        sb.append("空间区域,演示商品ID,商品名称,规格,数量,参考单价,参考小计\r\n");
+        sb.append("空间区域,演示商品ID,商品名称,规格,数量,项目单价,项目小计\r\n");
         for (CartItemDto item : cart) {
             OfficeProductDto p = products.stream()
                 .filter(x -> x.getId().equals(item.getProductId())).findFirst().orElse(null);

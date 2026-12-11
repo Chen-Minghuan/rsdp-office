@@ -4,6 +4,7 @@ import type { ImportedProduct } from '~/types/imported-products'
 
 type FavoriteSection = 'project' | 'personal'
 
+const { isDataEntry } = useAuth()
 const api = useOfficeApi()
 const workspace = useWorkspaceStore()
 const dialog = ref<HTMLDialogElement | null>(null)
@@ -58,7 +59,7 @@ let projectRequest = 0
 async function open(value: ImportedProduct, section: FavoriteSection = 'personal', projectId?: string) {
   const currentSession = ++session
   product.value = value
-  activeSection.value = section
+  activeSection.value = isDataEntry.value ? 'personal' : section
   folders.value = []
   selectedFolderIds.value = new Set()
   loadedRspuId.value = null
@@ -347,7 +348,7 @@ defineExpose({ open })
       </div>
 
       <div class="mb-5 flex border-b border-line" role="tablist" aria-label="收藏类型">
-        <button id="project-favorite-tab" type="button" role="tab" aria-controls="project-favorite-panel" :aria-selected="activeSection === 'project'" class="flex-1 border-b-2 px-4 py-3 text-sm transition" :class="activeSection === 'project' ? 'border-bronze font-semibold text-bronze-dark' : 'border-transparent text-muted hover:text-ink'" :disabled="busy" @click="switchSection('project')">项目收藏</button>
+        <button v-if="!isDataEntry" id="project-favorite-tab" type="button" role="tab" aria-controls="project-favorite-panel" :aria-selected="activeSection === 'project'" class="flex-1 border-b-2 px-4 py-3 text-sm transition" :class="activeSection === 'project' ? 'border-bronze font-semibold text-bronze-dark' : 'border-transparent text-muted hover:text-ink'" :disabled="busy" @click="switchSection('project')">项目收藏</button>
         <button id="personal-favorite-tab" type="button" role="tab" aria-controls="personal-favorite-panel" :aria-selected="activeSection === 'personal'" class="flex-1 border-b-2 px-4 py-3 text-sm transition" :class="activeSection === 'personal' ? 'border-bronze font-semibold text-bronze-dark' : 'border-transparent text-muted hover:text-ink'" :disabled="busy" @click="switchSection('personal')">个人收藏</button>
       </div>
 

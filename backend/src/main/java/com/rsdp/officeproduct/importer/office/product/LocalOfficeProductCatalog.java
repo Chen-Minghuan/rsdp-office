@@ -9,6 +9,7 @@ import com.rsdp.officeproduct.importer.service.DictService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -40,8 +41,7 @@ public class LocalOfficeProductCatalog {
     }
 
     public Map<String, OfficeProductDto> byVariantReferences(Set<String> references) {
-        Set<String> ids = references.stream().filter(LocalProductReference::isLocal)
-            .map(LocalProductReference::productId).collect(Collectors.toSet());
+        Set<String> ids = localIds(references);
         if (ids.isEmpty()) return Map.of();
         return rows(null, ids).stream().collect(Collectors.toMap(OfficeProductDto::getId, Function.identity()));
     }
@@ -49,7 +49,32 @@ public class LocalOfficeProductCatalog {
     private List<OfficeProductDto> rows(String productId, Set<String> variants) {
         var user = users.currentUser();
         if (user == null || user.getWorkspaceId() == null || user.getWorkspaceId().isBlank()) return List.of();
-        var rows = reader.activeVariants(LocalCatalogReader.Scope.forUser(user), productId, variants);
+        return rows(LocalCatalogReader.Scope.forUser(user), productId, variants);
+    }
+
+    /** 调用者须先校验项目访问权限并从项目取得工作区，只传入已选的规格引用。 */
+    public List<OfficeProductDto> selectedForWorkspace(String workspaceId, Set<String> variantReferences) {
+        var scope = LocalCatalogReader.Scope.catalog(workspaceId);
+        var ids = localIds(variantReferences);
+        if (!scope.canRead() || ids.isEmpty()) return List.of();
+        return rows(scope, null, ids);
+    }
+
+    /** 专供项目定价使用，不通过普通商品目录返回成本。 */
+    public Map<String, BigDecimal> factoryPrices(String workspaceId, Set<String> variantReferences) {
+        var scope = LocalCatalogReader.Scope.catalog(workspaceId);
+        var ids = localIds(variantReferences);
+        if (!scope.canRead() || ids.isEmpty()) return Map.of();
+        return reader.factoryPrices(scope, ids);
+    }
+
+    private Set<String> localIds(Set<String> references) {
+        return references.stream().filter(LocalProductReference::isLocal)
+            .map(LocalProductReference::productId).collect(Collectors.toSet());
+    }
+
+    private List<OfficeProductDto> rows(LocalCatalogReader.Scope scope, String productId, Set<String> variants) {
+        var rows = reader.activeVariants(scope, productId, variants);
         if (rows.isEmpty()) return List.of();
         var dictionary = categories();
         return rows.stream().map(row -> {

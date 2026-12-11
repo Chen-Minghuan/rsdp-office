@@ -14,7 +14,7 @@ interface WorkspaceUserItem {
 }
 
 const api = useOfficeApi()
-const { me } = useAuth()
+const { me, user: currentUser } = useAuth()
 const authorized = ref(false)
 const checking = ref(true)
 const workspaceName = ref('')
@@ -170,6 +170,9 @@ function formatTime(value: string | null) {
           </label>
         </div>
       </section>
+
+      <PricingCoefficientPanel v-if="authEnabled && workspaceId && workspaceType === 'DEALER' && currentUser?.role === 'DEALER'"
+        :key="`pricing:${currentUser.userId}:${workspaceId}`" class="mb-5" scope="workspace" :target-id="workspaceId" />
 
       <DealerOversightGrantsPanel v-if="authEnabled && workspaceId && workspaceType === 'DEALER'"
         :key="workspaceId" :workspace-id="workspaceId" />

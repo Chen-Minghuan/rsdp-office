@@ -54,7 +54,7 @@ public class ProjectQuotationService {
         OfficeDesignProject project = requireProjectAccess(projectId);
         // 与画布/清单编辑使用相同的事务锁，试算明细与其确认 ID 来自同一状态。
         lockProjectFloors(projectId);
-        var preview = previewBuilder.build(project, QuotationPricing.of(mode, value, links.usesOfficePrices()));
+        var preview = previewBuilder.build(project, mode, value);
         Map<String, String> sources = new LinkedHashMap<>();
         for (var floor : preview.getFloors()) {
             var status = proposalConfirmations.latest(floor.getFloorId());
@@ -69,7 +69,7 @@ public class ProjectQuotationService {
     public ProjectQuotationRecordDto confirm(String projectId, ConfirmProjectQuotationRequest request) {
         OfficeDesignProject project = requireProjectAccess(projectId);
         lockProjectFloors(projectId);
-        ProjectQuotationDraftBuilder.Draft draft = draftBuilder.build(project, request);
+        ProjectQuotationDraftBuilder.Draft draft = draftBuilder.buildForConfirmation(project, request);
         requireAvailablePrices(draft);
         Map<String, String> sources = requireConfirmedSchemes(draft, request);
         OfficeQuotation quotation = draft.quotation();

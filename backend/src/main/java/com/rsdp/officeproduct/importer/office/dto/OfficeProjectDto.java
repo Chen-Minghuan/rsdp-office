@@ -27,7 +27,7 @@ public class OfficeProjectDto {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     private List<OfficeFloorDto> floors;
-    /** 所有楼层购物车中可定价商品的当前零售参考价合计。 */
+    /** 所有楼层购物车中可定价商品的预算合计。经销商项目按生效系数逐件计价。 */
     private BigDecimal budgetTotal;
     /** COMPLETE / PENDING_PRICING / UNAVAILABLE。 */
     private String budgetStatus;

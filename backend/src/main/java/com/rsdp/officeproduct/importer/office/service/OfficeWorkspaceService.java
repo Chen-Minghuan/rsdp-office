@@ -34,7 +34,7 @@ import java.util.stream.Collectors;
 /**
  * 系统管理员创建工作区与主号，主号在自己工作区内开户。
  * 工作区是项目隔离单位（office_design_project.workspace_id），主号角色为 office_user.role='DEALER'。
- * 认证关闭（开发模式）时无法解析"我的工作区"，经销商接口返回明确业务错误；管理员接口沿用放行约定。
+ * 专职数据录入员由系统管理员开通，工作区仅用于记录商品来源。
  */
 @Service
 @RequiredArgsConstructor
@@ -136,6 +136,9 @@ public class OfficeWorkspaceService {
         }
         String previousType = workspace.getWorkspaceType();
         if (!workspaceType.equals(previousType)) {
+            if (workspaceMapper.hasDataEntryUsers(workspaceId)) {
+                throw new BusinessException("该工作区仍关联专职数据录入员，变更类型会改变其商品库范围");
+            }
             if (TYPE_DEALER.equals(previousType) && workspaceMapper.hasTeams(workspaceId)) {
                 throw new BusinessException("经销商仍有小组，请先解散小组再变更工作区类型");
             }
@@ -161,6 +164,22 @@ public class OfficeWorkspaceService {
         return toDto(workspace, null);
     }
 
+    public record CreateDataEntryRequest(String workspaceId, String username, String displayName, String password) {}
+
+    /** 仅系统管理员能创建专职账号。与工作区类型切换共用行锁，确保录入范围与来源工作区一致。 */
+    @Transactional
+    public WorkspaceUserDto adminCreateDataEntryUser(CreateDataEntryRequest request) {
+        if (!currentUserService.authEnabled()) throw new AccessDeniedException("开通数据录入员需要登录系统管理员账号");
+        currentUserService.requireAdmin();
+        String type = request != null && StringUtils.hasText(request.workspaceId())
+            ? workspaceMapper.lockWorkspaceType(request.workspaceId()) : null;
+        if (!TYPE_DEALER.equals(type) && !TYPE_FACTORY.equals(type)) {
+            throw new BusinessException("请选择有效的商品来源工作区");
+        }
+        return createAccount(request.workspaceId(), request.username(), request.displayName(), request.password(),
+            OfficeUser.ROLE_DATA_ENTRY, OfficeUser.ROLE_DATA_ENTRY);
+    }
+
     // ---------- 经销商主号：本工作区账号 ----------
 
     public WorkspaceDto myWorkspace() {
@@ -174,9 +193,10 @@ public class OfficeWorkspaceService {
             .stream().map(this::toUserDto).toList();
     }
 
-    // 历史业务员也可能归属经销区。主号只能在项目候选列表看到已分配的业务员。
+    // 录入员的来源工作区仅供商品落库。历史业务员也只在获分配后的项目候选列表中展示。
     private QueryWrapper<OfficeUser> managedUsers(OfficeWorkspace workspace) {
         return new QueryWrapper<OfficeUser>().eq("workspace_id", workspace.getWorkspaceId())
+            .in("role", "DEALER", "USER")
             .and(q -> q.ne("role", "USER").or().isNull("source").or().ne("source", SOURCE_FACTORY_SALES));
     }
 
@@ -210,6 +230,11 @@ public class OfficeWorkspaceService {
     }
 
     WorkspaceUserDto createMember(String workspaceId, String rawUsername, String rawDisplayName, String rawPassword, String source) {
+        return createAccount(workspaceId, rawUsername, rawDisplayName, rawPassword, "USER", source);
+    }
+
+    private WorkspaceUserDto createAccount(String workspaceId, String rawUsername, String rawDisplayName,
+                                           String rawPassword, String role, String source) {
         String username = requireUsername(rawUsername);
         String displayName = requireDisplayName(rawDisplayName);
         String password = requirePassword(rawPassword);
@@ -219,11 +244,11 @@ public class OfficeWorkspaceService {
         user.setUsername(username);
         user.setPasswordHash(PasswordHasher.hash(password));
         user.setDisplayName(displayName);
-        user.setRole("USER");
+        user.setRole(role);
         user.setStatus("active");
         user.setWorkspaceId(workspaceId);
         user.setSource(source);
-        user.setProductEntryEnabled(false);
+        user.setProductEntryEnabled(OfficeUser.ROLE_DATA_ENTRY.equals(role));
         user.setCreatedAt(now);
         user.setUpdatedAt(now);
         try {
@@ -287,6 +312,9 @@ public class OfficeWorkspaceService {
         String value = displayName == null ? "" : displayName.trim();
         if (!StringUtils.hasText(value)) {
             throw new BusinessException("显示名称不能为空");
+        }
+        if (value.codePointCount(0, value.length()) > 255) {
+            throw new BusinessException("显示名称不能超过 255 个字符");
         }
         return value;
     }

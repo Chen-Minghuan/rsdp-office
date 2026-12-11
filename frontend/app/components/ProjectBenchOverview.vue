@@ -19,6 +19,14 @@ const retryPreviews = ref(0)
 const loadedBudget = ref<ProjectBudget>()
 const { storageScope, user } = useAuth()
 const budgetApi = useWorkspaceApi()
+const pricingRevision = ref(0)
+const canSetCoefficient = computed(() => {
+  const actor = user.value
+  if (!authEnabled || !actor || actor.workspaceType !== 'DEALER' || actor.factorySales) return false
+  if (actor.role === 'DEALER') return props.project.canGrantPermissions === true
+  return actor.role === 'USER' && props.project.leader?.userId === actor.userId
+    && !props.project.leader.factorySales && !!props.project.leader.permissions?.includes('READ')
+})
 const workspace = useWorkspaceStore()
 const referenceSaveError = ref('')
 
@@ -63,11 +71,11 @@ async function saveFloorReferences(images: ProjectReferenceImage[]) {
   }
 }
 
-watch([() => props.project.projectId, storageScope], async ([projectId], _, onCleanup) => {
+watch([() => props.project.projectId, storageScope, pricingRevision], async ([projectId], _, onCleanup) => {
   let active = true
   onCleanup(() => { active = false })
   loadedBudget.value = undefined
-  if (props.project.budgetTotal != null) return
+  if (!pricingRevision.value && props.project.budgetTotal != null) return
   try {
     const totals = await budgetApi.listProjectBudgets()
     if (active) loadedBudget.value = totals?.[projectId]
@@ -226,6 +234,9 @@ function roomRoute(zoneId: string) {
         <p class="wrap-break-word text-xs text-neutral-600" data-testid="project-team">{{ teamText }}</p>
       </div>
     </section>
+
+    <PricingCoefficientPanel v-if="canSetCoefficient" :key="`${storageScope}:${project.projectId}`"
+      scope="project" :target-id="project.projectId" @saved="pricingRevision++" />
 
     <section aria-labelledby="planning-heading">
       <div class="flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-neutral-300 pb-3">

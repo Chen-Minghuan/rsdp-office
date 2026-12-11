@@ -77,11 +77,14 @@ onBeforeUnmount(() => {
     :style="{ '--sidebar-width': `${sidebarWidth}px` }"
   >
     <button type="button" class="px-4 py-2 text-xs font-semibold text-accent-ink md:hidden" :aria-controls="sidebarContentId" :aria-expanded="mobileOpen" @click="mobileOpen = !mobileOpen">
-      项目侧栏
+      {{ auth.isDataEntry.value ? '商品侧栏' : '项目侧栏' }}
     </button>
     <div :id="sidebarContentId" class="sidebar-content max-h-[45dvh] flex-col overflow-y-auto p-3 md:flex md:h-full md:max-h-none" :class="mobileOpen ? 'flex' : 'hidden'">
-      <ProjectFloorTree class="mb-3" />
+      <ProjectFloorTree v-if="!auth.isDataEntry.value" class="mb-3" />
       <nav class="grid gap-1" aria-label="工作区导航">
+        <NuxtLink v-if="auth.isDataEntry.value" to="/products/local" class="flex items-center gap-2 px-2.5 py-2 text-sm text-neutral-700 hover:bg-neutral-100" active-class="font-semibold">
+          <AppIcon name="cube" />商品录入
+        </NuxtLink>
         <NuxtLink to="/products/import-records" class="flex items-center gap-2 px-2.5 py-2 text-sm text-neutral-700 hover:bg-neutral-100" exact-active-class="font-semibold">
           <AppIcon name="documentText" />
           导入记录

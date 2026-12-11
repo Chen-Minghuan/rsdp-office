@@ -105,8 +105,7 @@ public class AuthController {
 
     private UserResponse toResponse(OfficeUser user) {
         OfficeWorkspace workspace = user.getWorkspaceId() == null ? null : workspaces.selectById(user.getWorkspaceId());
-        String role = Boolean.TRUE.equals(user.getIsSystemAdmin()) ? "ADMIN" : "DEALER".equals(user.getRole()) ? "DEALER" : "USER";
-        return new UserResponse(user.getUserId(), user.getUsername(), user.getDisplayName(), role,
+        return new UserResponse(user.getUserId(), user.getUsername(), user.getDisplayName(), user.accountRole(),
             workspace == null ? null : workspace.getWorkspaceType(), OfficeProjectAccessService.isFactorySales(user));
     }
 

@@ -110,6 +110,7 @@ interface ProductDto {
   desc: string
   variant: string
   price: number
+  projectPriced?: boolean
   kind: Product['kind']
   uses: string[]
   widthCm: number | null
@@ -323,20 +324,21 @@ export function useOfficeApi() {
     await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart`, undefined, cartHeaders(targetFloorId))
   }
 
-  async function loadProducts(): Promise<Product[]> {
-    const list = await request<ProductDto[]>('GET', '/api/v1/office/products', undefined, undefined, 15_000)
-    return list.filter(p => p.widthCm != null && p.widthCm > 0 && p.depthCm != null && p.depthCm > 0
-      && (p.price > 0 || localProductId(p.rspuId || ''))).map((p) => ({
+  async function loadProducts(floorId: string): Promise<Product[]> {
+    const list = await request<ProductDto[]>('GET', `/api/v1/office/products?floorId=${encodeURIComponent(floorId)}`, undefined, undefined, 15_000)
+    // 已选公共规格可能只有报价摘要。保留已核验的项目单价，缺少的尺寸不能作为排版依据。
+    return list.filter(p => p.projectPriced || (p.widthCm != null && p.widthCm > 0 && p.depthCm != null && p.depthCm > 0
+      && (p.price > 0 || localProductId(p.rspuId || '')))).map((p) => ({
       id: p.id, rspuId: p.rspuId, variantId: p.variantId, widthMm: p.widthMm, depthMm: p.depthMm, heightMm: p.heightMm,
       colorPrimaryName: p.colorPrimaryName,
       name: p.name,
       desc: p.desc || '',
       variant: p.variant || '',
-      price: p.price || 0,
+      price: p.price || 0, projectPriced: p.projectPriced,
       kind: p.kind,
       uses: p.uses || [],
-      widthCm: p.widthCm!,
-      depthCm: p.depthCm!,
+      widthCm: p.widthCm ?? 0,
+      depthCm: p.depthCm ?? 0,
       imageUrl: p.imageUrl,
     }))
   }
@@ -608,6 +610,10 @@ export function useOfficeApi() {
     return await request<WorkspaceItem>('PATCH', `/api/v1/office/admin/workspaces/${encodeURIComponent(workspaceId)}/type`, { workspaceType })
   }
 
+  function createAdminDataEntryUser(payload: { workspaceId: string; username: string; displayName: string; password: string }) {
+    return request<WorkspaceUserItem>('POST', '/api/v1/office/admin/data-entry-users', payload)
+  }
+
   const salespeoplePath = '/api/v1/office/admin/salespeople'
   function listAdminSalespeople() {
     return request<AdminSalesperson[]>('GET', salespeoplePath)
@@ -798,6 +804,7 @@ export function useOfficeApi() {
     updateAdminWorkspaceType,
     listAdminSalespeople,
     createAdminSalesperson,
+    createAdminDataEntryUser,
     setSalespersonVisibility,
     getMyWorkspace,
     listWorkspaceUsers,

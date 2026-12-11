@@ -15,7 +15,9 @@ export function renderPreviewSnapshot(objects: OfficeObject[], zoneId: string): 
       .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0).map(item => {
         const projected = project(item, furnitureFields)
         if (item.kind === 'furniture' && item.productSelection?.product) {
-          const { price: _price, ...product } = item.productSelection.product
+          const product: Record<string, unknown> = { ...item.productSelection.product }
+          for (const key of ['price', 'factoryPrice', 'referencePrice', 'unitPrice', 'coefficient',
+            'pricingValue', 'pricingMode', 'projectCoefficient', 'workspaceCoefficient', 'effectiveCoefficient']) delete product[key]
           projected.productSelection = { ...item.productSelection, product }
         }
         return projected

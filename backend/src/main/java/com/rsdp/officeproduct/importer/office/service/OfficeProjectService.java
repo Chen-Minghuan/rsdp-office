@@ -29,6 +29,7 @@ import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanOperationReceiptM
 import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanPageMapper;
 import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanSourceSceneMapper;
 import com.rsdp.officeproduct.importer.office.dto.AssignableUserDto;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import com.rsdp.officeproduct.importer.office.dto.CreateOfficeFloorRequest;
 import com.rsdp.officeproduct.importer.office.dto.CreateOfficeProjectRequest;
 import com.rsdp.officeproduct.importer.office.dto.OfficeFloorDto;
@@ -218,14 +219,14 @@ public class OfficeProjectService {
             Set<String> usedVariantIds = carts.stream()
                 .filter(cart -> cart.getQty() != null && cart.getQty() > 0)
                 .map(OfficeCart::getProductId).filter(StringUtils::hasText).collect(Collectors.toSet());
-            Map<String, BigDecimal> priceByVariantId = catalog.budgetPrices(sharedCatalogService.resolveViewMode(), usedVariantIds);
+            var prices = catalog.projectBudgetPrices(sharedCatalogService.resolveViewMode(), projectIdsWithCart, usedVariantIds);
 
             for (OfficeCart cart : carts) {
                 String projectId = projectIdByFloorId.get(cart.getProjectId());
                 if (projectId == null || cart.getQty() == null || cart.getQty() <= 0) {
                     continue;
                 }
-                BigDecimal price = cart.getProductId() == null ? null : priceByVariantId.get(cart.getProductId());
+                BigDecimal price = cart.getProductId() == null ? null : prices.apply(projectId, cart.getProductId());
                 if (price == null) {
                     budgets.computeIfPresent(projectId, (ignored, budget) -> budget.pendingPricing());
                     continue;
@@ -650,6 +651,15 @@ public class OfficeProjectService {
             dto.setDisplayName(user.getDisplayName());
             return dto;
         }).toList();
+    }
+
+    List<OfficeProductDto> floorProducts(String floorId, List<OfficeProductDto> products, boolean selection) {
+        accessService.requireFloorAccess(floorId);
+        if (!accessService.enforcementEnabled()) return products;
+        var floor = floorMapper.selectById(floorId);
+        if (floor == null) throw new BusinessException("楼层不存在");
+        return catalog.forFloor(floorId, floor.getProjectId(), products,
+            isFactorySales(accessService.currentUserOrNull()), selection);
     }
 
     public void requireFloor(String floorId) {

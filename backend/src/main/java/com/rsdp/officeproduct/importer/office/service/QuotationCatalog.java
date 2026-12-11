@@ -2,20 +2,26 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
+import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
 import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
 import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 
 /** 解析当前工作区可用的商品及报价来源。 */
@@ -30,10 +36,79 @@ class QuotationCatalog {
     private final LocalOfficeProductCatalog localCatalog;
     private final OfficeCatalogLinks links;
     private final SharedCatalogService visibility;
+    private final OfficePricingService pricingService;
     private final Map<String, FactoryPriceCache> factoryPriceCache = new ConcurrentHashMap<>();
 
-    QuotationPricing pricing(String mode, BigDecimal value) {
-        return QuotationPricing.of(mode, value, links.usesOfficePrices());
+    QuotationPricing pricing(OfficeDesignProject project, String mode, BigDecimal value, boolean submitted) {
+        var rule = pricingService.rules(Set.of(project.getProjectId())).get(project.getProjectId());
+        if (rule == null) return QuotationPricing.of(mode, value, links.usesOfficePrices());
+        if (submitted && (!"COEFFICIENT".equals(mode) || value == null || value.compareTo(rule.coefficient()) != 0)) {
+            throw new BusinessException(409, "项目系数已变化，请按当前项目系数重新试算");
+        }
+        return new QuotationPricing(QuotationPricing.Mode.COEFFICIENT, rule.coefficient(), rule.workspaceId());
+    }
+
+    void lockForConfirmation(OfficeDesignProject project) {
+        pricingService.lockForConfirmation(project.getWorkspaceId(), project.getProjectId());
+    }
+
+    /** 同一规格在多个项目中的结果可能不同，仅共用批量读取的出厂价。 */
+    BiFunction<String, String, BigDecimal> projectBudgetPrices(String view, Collection<String> projectIds, Set<String> ids) {
+        var rules = pricingService.rules(projectIds);
+        var legacy = rules.size() < projectIds.size() ? budgetPrices(view, ids) : Map.<String, BigDecimal>of();
+        if (rules.isEmpty()) return (project, id) -> legacy.get(id);
+        var products = loadProducts(ids);
+        Map<String, Map<String, BigDecimal>> costs = new HashMap<>();
+        for (var rule : rules.values()) {
+            costs.computeIfAbsent(rule.workspaceId(), workspace -> factoryPrices(workspace, products, false));
+        }
+        return (project, id) -> {
+            var rule = rules.get(project);
+            return rule == null ? legacy.get(id) : rule.unitPrice(costs.get(rule.workspaceId()).get(id));
+        };
+    }
+
+    /**
+     * 返回独立副本，避免修改上游共享目录缓存。公共库按已选规格核价，避免逐款遍历整库。
+     * 厂家业务员需要从项目归属区取得实际已选的本地商品，不能使用本人的工厂目录代替。
+     */
+    List<OfficeProductDto> forFloor(String floorId, String projectId, List<OfficeProductDto> catalog,
+                                    boolean external, boolean selection) {
+        var rule = pricingService.rules(Set.of(projectId)).get(projectId);
+        if (rule == null) return external ? List.of() : catalog;
+        Set<String> selected = pricingService.selectedIds(floorId);
+        Map<String, OfficeProductDto> visible = new LinkedHashMap<>();
+        for (OfficeProductDto product : catalog) {
+            if (!external || (selected.contains(product.getId()) && !LocalProductReference.isLocal(product.getId()))) {
+                visible.put(product.getId(), product);
+            }
+        }
+        if (external) {
+            localCatalog.selectedForWorkspace(rule.workspaceId(), selected).forEach(p -> visible.put(p.getId(), p));
+        }
+        // 公共目录超时或分页时只补查当前楼层缺少的已选款，禁止用零售价替代项目价。
+        var missing = new HashSet<>(selected);
+        missing.removeAll(visible.keySet());
+        missing.removeIf(LocalProductReference::isLocal);
+        if (!missing.isEmpty()) {
+            try {
+                String view = visibility.resolveViewMode();
+                if (!"none".equals(view)) visible.putAll(visibleSharedProducts(view, missing, links.hiddenRspuIds()));
+            } catch (BusinessException unavailable) {
+                log.warn("已选公共规格暂不可用，继续显示本地选品");
+            }
+        }
+        var toPrice = new HashMap<>(visible);
+        toPrice.keySet().removeIf(id -> !selection && !LocalProductReference.isLocal(id) && !selected.contains(id));
+        var costs = factoryPrices(rule.workspaceId(), toPrice, false);
+        return visible.values().stream().map(original -> {
+            OfficeProductDto copy = new OfficeProductDto();
+            BeanUtils.copyProperties(original, copy);
+            var cost = costs.get(original.getId());
+            copy.setPrice(external ? cost : rule.unitPrice(cost));
+            copy.setProjectPriced(true);
+            return copy;
+        }).toList();
     }
 
     private Map<String, OfficeProductDto> loadProducts(Set<String> productIds) {
@@ -93,8 +168,14 @@ class QuotationCatalog {
     }
 
     /** 各行按自己的规格和来源计价。 */
-    Map<String, ProductPrice> priceProducts(Set<String> productIds) {
+    Map<String, ProductPrice> priceProducts(Set<String> productIds, QuotationPricing pricing) {
         var products = loadProducts(productIds);
+        if (pricing.managed()) {
+            var costs = factoryPrices(pricing.workspaceId(), products, true);
+            Map<String, ProductPrice> result = new HashMap<>();
+            productIds.forEach(id -> result.put(id, new ProductPrice(products.get(id), costs.get(id), null, false, true)));
+            return result;
+        }
         boolean sourcePrices = links.usesOfficePrices();
         var publicPrices = sourcePrices ? publicRetailPrices(products) : Map.<String, BigDecimal>of();
         Map<String, ProductPrice> result = new HashMap<>();
@@ -128,9 +209,28 @@ class QuotationCatalog {
         return new ProductPrice(product, prices.getOrDefault(product.getId(), prices.get("")), null, false);
     }
 
+    /** 本地只读专职录入的出厂价。公共款式只取上游已授权的工厂报价，不以零售价推算成本。 */
+    private Map<String, BigDecimal> factoryPrices(String workspaceId, Map<String, OfficeProductDto> products,
+                                                  boolean refresh) {
+        var result = new HashMap<>(localCatalog.factoryPrices(workspaceId, products.keySet()));
+        Map<String, Map<String, BigDecimal>> byProduct = new HashMap<>();
+        products.forEach((id, product) -> {
+            String rspuId = product.getRspuId();
+            if (!StringUtils.hasText(rspuId) || LocalProductReference.isLocal(rspuId)) return;
+            var prices = byProduct.computeIfAbsent(rspuId, key -> factoryPricesForProduct(key, refresh));
+            var price = prices.getOrDefault(id, prices.get(""));
+            if (positive(price)) result.put(id, price);
+        });
+        return result;
+    }
+
     private Map<String, BigDecimal> cachedFactoryPrices(String rspuId) {
+        return factoryPricesForProduct(rspuId, false);
+    }
+
+    private Map<String, BigDecimal> factoryPricesForProduct(String rspuId, boolean refresh) {
         FactoryPriceCache cached = factoryPriceCache.get(rspuId);
-        if (cached != null && System.currentTimeMillis() - cached.fetchedAt() < FACTORY_PRICE_CACHE_TTL_MS) {
+        if (!refresh && cached != null && System.currentTimeMillis() - cached.fetchedAt() < FACTORY_PRICE_CACHE_TTL_MS) {
             return cached.prices();
         }
         Map<String, BigDecimal> prices;
@@ -144,12 +244,18 @@ class QuotationCatalog {
         return prices;
     }
 
-    record ProductPrice(OfficeProductDto product, BigDecimal factoryPrice, BigDecimal retailPrice, boolean publicRetail) {
+    record ProductPrice(OfficeProductDto product, BigDecimal factoryPrice, BigDecimal retailPrice,
+                        boolean publicRetail, boolean managed) {
+        ProductPrice(OfficeProductDto product, BigDecimal factoryPrice, BigDecimal retailPrice, boolean publicRetail) {
+            this(product, factoryPrice, retailPrice, publicRetail, false);
+        }
+
         boolean local() {
             return product != null && LocalProductReference.isLocal(product.getRspuId());
         }
 
         BigDecimal suggestedUnitPrice(QuotationPricing pricing) {
+            if (managed) return positive(factoryPrice) ? pricing.unitPrice(factoryPrice) : null;
             if (local()) {
                 return pricing.mode() == QuotationPricing.Mode.MARGIN && product.getPrice() != null
                     ? pricing.roundAmount(product.getPrice()) : product.getPrice();
@@ -160,16 +266,20 @@ class QuotationCatalog {
         }
 
         boolean requiresPriceVerification() {
-            return local() || publicRetail;
+            return managed || local() || publicRetail;
         }
 
         String productName() {
             return product == null ? "商品不可用" : product.getName();
         }
 
-        String issue() {
+        String issue(QuotationPricing pricing) {
             if (product == null) {
                 return "商品已下架或不在当前商品目录，需重新选品";
+            }
+            if (managed) {
+                if (!positive(factoryPrice)) return "缺出厂价，请补齐后重新试算";
+                return pricing.unitPrice(factoryPrice) == null ? "项目单价舍入后为零，请核对出厂价和系数" : null;
             }
             if (local()) return positive(product.getPrice()) ? null : "本地商品缺参考价，请先在商品资料中补齐";
             if (publicRetail) return positive(retailPrice) ? null : "该商品暂无公共销售价，请在 RSDP 补齐";

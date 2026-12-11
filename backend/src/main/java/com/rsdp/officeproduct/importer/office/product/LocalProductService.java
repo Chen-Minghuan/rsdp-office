@@ -277,19 +277,25 @@ public class LocalProductService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Detail detail(String productId) {
         OfficeUser user = currentUser.currentUser();
-        return detailInWorkspace(productWorkspace(user, productId), productId, canWrite(user));
+        return detailInWorkspace(productWorkspace(user, productId), productId, canWrite(user), canPrice(user));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Detail detailInWorkspace(String workspace, String productId, boolean canWrite) {
+        return detailInWorkspace(workspace, productId, canWrite, false);
+    }
+
+    private Detail detailInWorkspace(String workspace, String productId, boolean canWrite, boolean canPrice) {
         Summary product = find(workspace, productId);
         List<Variant> variants = jdbc.query("""
-            select * from office_product_variant where workspace_id = ? and product_id = ? and active
+            select variant_id, display_name, width_mm, depth_mm, height_mm, size_text, color_text, material_text,
+                   reference_price, case when ? then factory_price end as factory_price
+            from office_product_variant where workspace_id = ? and product_id = ? and active
             order by position
             """, (r, i) -> new Variant(r.getString("variant_id"), r.getString("display_name"),
             r.getBigDecimal("width_mm"), r.getBigDecimal("depth_mm"), r.getBigDecimal("height_mm"),
             r.getString("size_text"), r.getString("color_text"), r.getString("material_text"),
-            r.getBigDecimal("reference_price")), workspace, productId);
+            r.getBigDecimal("reference_price"), r.getBigDecimal("factory_price")), canPrice, workspace, productId);
         List<ImageRef> images = jdbc.query("""
             select image_id, media_type from office_product_image
             where workspace_id = ? and product_id = ? and position is not null order by position, image_id
@@ -389,7 +395,7 @@ public class LocalProductService {
                 throw new BusinessException("同一批中商品或厂内型号重复");
             }
             String origin = input.id() == null ? workspace : productWorkspace(user, input.id());
-            ProductSnapshot saved = saveProduct(origin, user.getUserId(), input, boundFactory(origin) != null);
+            ProductSnapshot saved = saveProduct(origin, user.getUserId(), input, boundFactory(origin) != null, canPrice(user));
             imageBytes += saved.images().stream().mapToLong(image -> image.content().length).sum();
             if (imageBytes > MAX_BATCH_IMAGE_BYTES) throw new BusinessException("每批商品图片合计不可超过 12 MB");
             products.add(saved);
@@ -432,7 +438,7 @@ public class LocalProductService {
             }, user.getWorkspaceId(), batchId).stream().findFirst().orElse(null);
     }
 
-    private ProductSnapshot saveProduct(String workspace, String actor, Input input, boolean ownFactory) {
+    private ProductSnapshot saveProduct(String workspace, String actor, Input input, boolean ownFactory, boolean canPrice) {
         String id = input.id() == null ? UUID.randomUUID().toString() : input.id();
         int revision = 1;
         boolean duplicate = modelExists(workspace, input.factoryCode(), input.factoryModel(), id, false);
@@ -459,13 +465,30 @@ public class LocalProductService {
                 revision, actor, workspace, id, current.revision());
             if (updated != 1) throw new BusinessException(409, "商品已被修改，请刷新后重新编辑");
         }
-        List<SubmittedVariant> variants = saveVariants(workspace, id, input.variants());
+        List<SubmittedVariant> variants = saveVariants(workspace, id, input.variants(), canPrice);
         List<ImageInput> images = saveImages(workspace, id, input.images());
         return new ProductSnapshot(id, revision, input.name(), input.categoryCode(), input.factoryCode(),
             input.factoryModel(), variants, images);
     }
 
-    private List<SubmittedVariant> saveVariants(String workspace, String product, List<Variant> inputs) {
+    private List<SubmittedVariant> saveVariants(String workspace, String product, List<Variant> inputs, boolean canPrice) {
+        // 旧编辑器可能原样回传售价。只允许回传相同值，省略或置空均不删除已有价格。
+        if (!canPrice) {
+            var prices = new HashMap<String, BigDecimal>();
+            if (inputs.stream().anyMatch(v -> v.referencePrice() != null && v.id() != null)) {
+                jdbc.query("""
+                    select variant_id, reference_price from office_product_variant
+                    where workspace_id = ? and product_id = ? and active
+                    """, row -> { prices.put(row.getString(1), row.getBigDecimal(2)); }, workspace, product);
+            }
+            for (var variant : inputs) {
+                if (variant.clearFactoryPrice() || variant.clearReferencePrice() || variant.factoryPrice() != null
+                        || variant.referencePrice() != null
+                        && !variant.referencePrice().equals(prices.get(variant.id()))) {
+                    throw new AccessDeniedException("仅数据录入员可设置出厂价和售价");
+                }
+            }
+        }
         jdbc.update("update office_product_variant set active = false where workspace_id = ? and product_id = ?",
             workspace, product);
         List<SubmittedVariant> result = new ArrayList<>();
@@ -476,16 +499,21 @@ public class LocalProductService {
             if (variant.id() == null) {
                 jdbc.update("""
                     insert into office_product_variant(variant_id, workspace_id, product_id, display_name,
-                        width_mm, depth_mm, height_mm, size_text, color_text, material_text, position, reference_price)
-                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        width_mm, depth_mm, height_mm, size_text, color_text, material_text, position, reference_price, factory_price)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, id, workspace, product, variant.name(), variant.widthMm(), variant.depthMm(), variant.heightMm(),
-                    variant.sizeText(), variant.color(), variant.material(), result.size(), variant.referencePrice());
+                    variant.sizeText(), variant.color(), variant.material(), result.size(), variant.referencePrice(), variant.factoryPrice());
             } else if (jdbc.update("""
                 update office_product_variant set display_name = ?, width_mm = ?, depth_mm = ?, height_mm = ?,
-                    size_text = ?, color_text = ?, material_text = ?, position = ?, reference_price = ?, active = true
+                    size_text = ?, color_text = ?, material_text = ?, position = ?, active = true,
+                    reference_price = case when ? then ? else reference_price end,
+                    factory_price = case when ? then ? else factory_price end
                 where workspace_id = ? and product_id = ? and variant_id = ?
                 """, variant.name(), variant.widthMm(), variant.depthMm(), variant.heightMm(), variant.sizeText(),
-                variant.color(), variant.material(), result.size(), variant.referencePrice(), workspace, product, id) != 1) {
+                variant.color(), variant.material(), result.size(),
+                canPrice && (variant.referencePrice() != null || variant.clearReferencePrice()), variant.referencePrice(),
+                canPrice && (variant.factoryPrice() != null || variant.clearFactoryPrice()), variant.factoryPrice(),
+                workspace, product, id) != 1) {
                 throw new BusinessException("规格不属于当前商品");
             }
             var dimensions = new Dimensions(variant.widthMm(), variant.depthMm(), variant.heightMm(), "mm");
@@ -563,9 +591,16 @@ public class LocalProductService {
         return user;
     }
 
+    static boolean canPrice(OfficeUser user) {
+        return user != null && "DATA_ENTRY".equals(user.getRole()) && user.getWorkspaceId() != null
+            && !user.getWorkspaceId().isBlank() && !Boolean.TRUE.equals(user.getIsSystemAdmin());
+    }
+
     public static boolean canWrite(OfficeUser user) {
-        return user != null && user.getWorkspaceId() != null && !OfficeProjectAccessService.isFactorySales(user)
-            && ("DEALER".equals(user.getRole()) || Boolean.TRUE.equals(user.getProductEntryEnabled()));
+        return user != null && user.getWorkspaceId() != null && !user.getWorkspaceId().isBlank()
+            && !Boolean.TRUE.equals(user.getIsSystemAdmin()) && !OfficeProjectAccessService.isFactorySales(user)
+            && ("DEALER".equals(user.getRole()) || canPrice(user)
+                || "USER".equals(user.getRole()) && Boolean.TRUE.equals(user.getProductEntryEnabled()));
     }
 
     Input normalize(Input input, String boundFactory) {
@@ -574,10 +609,15 @@ public class LocalProductService {
         }
         var variants = input.variants().stream().map(v -> {
             if (v == null) throw new BusinessException("规格资料不能为空");
+            if ((v.clearFactoryPrice() && v.factoryPrice() != null)
+                    || (v.clearReferencePrice() && v.referencePrice() != null)) {
+                throw new BusinessException("同一项价格不能同时填写和清空");
+            }
             return new Variant(v.id(), required(v.name(), "规格名称", 128), mm(v.widthMm(), "宽度"),
                 mm(v.depthMm(), "进深"), v.heightMm() == null ? null : mm(v.heightMm(), "高度"),
                 optional(v.sizeText(), "尺寸原文", 64), optional(v.color(), "颜色", 64), optional(v.material(), "材质", 128),
-                referencePrice(v.referencePrice()));
+                price(v.referencePrice(), "售价"), price(v.factoryPrice(), "出厂价"),
+                v.clearReferencePrice(), v.clearFactoryPrice());
         }).toList();
         var images = input.images() == null ? List.<ImageInput>of() : input.images();
         if (images.size() > MAX_IMAGES) throw new BusinessException("每个商品最多 6 张图片");
@@ -612,11 +652,11 @@ public class LocalProductService {
         return value.setScale(2);
     }
 
-    static BigDecimal referencePrice(BigDecimal amount) {
+    static BigDecimal price(BigDecimal amount, String label) {
         if (amount == null) return null;
         if (amount.signum() <= 0 || amount.compareTo(new BigDecimal("9999999999.99")) > 0
                 || amount.stripTrailingZeros().scale() > 2) {
-            throw new BusinessException("参考价须为正数，最多十位整数和两位小数");
+            throw new BusinessException(label + "须为正数，最多十位整数和两位小数");
         }
         return amount.setScale(2);
     }

@@ -185,7 +185,7 @@ public class OfficeProjectAccessService {
             return null;
         }
         OfficeUser user = currentUserOrNull();
-        if (user == null || !StringUtils.hasText(user.getUserId())) {
+        if (user == null || OfficeUser.ROLE_DATA_ENTRY.equals(user.getRole()) || !StringUtils.hasText(user.getUserId())) {
             return Set.of();
         }
         Set<String> result = new LinkedHashSet<>();
@@ -223,7 +223,8 @@ public class OfficeProjectAccessService {
     }
 
     private boolean can(OfficeUser user, OfficeDesignProject project, OfficeProjectPermission permission) {
-        if (user == null) return false;
+        // 专职录入员只维护商品，历史或异常成员记录也不能产生项目权限。
+        if (user == null || OfficeUser.ROLE_DATA_ENTRY.equals(user.getRole())) return false;
         if (isFactorySales(user)) {
             if (permission != OfficeProjectPermission.READ || !StringUtils.hasText(project.getWorkspaceId())
                     || !memberMapper.visibleDealerIds(user.getUserId()).contains(project.getWorkspaceId())) return false;
@@ -247,7 +248,8 @@ public class OfficeProjectAccessService {
     }
 
     private boolean isWorkspaceOwner(OfficeUser user, String workspaceId) {
-        OfficeWorkspace workspace = user != null && StringUtils.hasText(workspaceId) ? workspaceMapper.selectById(workspaceId) : null;
+        if (user == null || OfficeUser.ROLE_DATA_ENTRY.equals(user.getRole()) || !StringUtils.hasText(workspaceId)) return false;
+        OfficeWorkspace workspace = workspaceMapper.selectById(workspaceId);
         return workspace != null && workspace.getOwnerUserId().equals(user.getUserId());
     }
 

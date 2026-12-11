@@ -42,6 +42,8 @@ const dealers = computed(() => workspaces.value.filter(item => item.workspaceTyp
 const salespeople = ref<Awaited<ReturnType<typeof api.listAdminSalespeople>>>([])
 const selectedSalespersonId = ref('')
 const selectedSalesperson = computed(() => salespeople.value.find(item => item.userId === selectedSalespersonId.value))
+const entryForm = reactive({ workspaceId: '', username: '', displayName: '', password: '' })
+const savingEntry = ref(false)
 const salesForm = reactive({ workspaceId: '', username: '', displayName: '', password: '' })
 const savingSales = ref(false)
 const revokingId = ref('')
@@ -137,6 +139,25 @@ async function saveWorkspaceType() {
     error.value = cause instanceof Error ? cause.message : '工作区类型更新失败'
   } finally {
     savingWorkspaceType.value = false
+  }
+}
+
+async function createDataEntryUser() {
+  if (savingEntry.value) return
+  error.value = ''
+  notice.value = ''
+  savingEntry.value = true
+  try {
+    const created = await api.createAdminDataEntryUser({ ...entryForm })
+    entryForm.username = ''
+    entryForm.displayName = ''
+    entryForm.password = ''
+    notice.value = `已开通数据录入员 ${created.username}，登录后可维护对应商品库的资料和价格。`
+    await Promise.all([loadUsers(), loadWorkspaces()])
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '数据录入员开户失败'
+  } finally {
+    savingEntry.value = false
   }
 }
 
@@ -249,6 +270,7 @@ function formatTime(value: string | null) {
 
 function roleLabel(user: AdminUserItem) {
   if (user.role === 'ADMIN') return '系统管理员'
+  if (user.role === 'DATA_ENTRY') return '数据录入员'
   if (user.role === 'DEALER') return workspaceOwnerLabel(workspaceTypeByOwnerId.value.get(user.userId))
   if (salespeople.value.some(person => person.userId === user.userId)) return '厂家业务员'
   if (dealers.value.some(dealer => dealer.workspaceId === user.workspaceId)) return '经销商员工'
@@ -366,6 +388,28 @@ function roleLabel(user: AdminUserItem) {
         </div>
       </section>
 
+      <section v-if="authEnabled" class="mb-5 border border-line bg-white p-4" aria-label="数据录入员管理">
+        <h2 class="text-sm font-semibold">数据录入员</h2>
+        <p class="mt-1 text-xs leading-5 text-muted">专职维护商品资料、出厂价和售价，不参与项目或报价。选择经销区后可维护经销商共享库，选择工厂后只能维护该厂商品。新商品登记在所选工作区。</p>
+        <form v-if="workspaces.length" class="mt-3 grid gap-2 md:grid-cols-3" @submit.prevent="createDataEntryUser">
+          <select v-model="entryForm.workspaceId" class="min-w-0 border border-line bg-white px-2 py-1.5 text-sm"
+            aria-label="录入员商品来源" required :disabled="savingEntry">
+            <option value="" disabled>选择商品来源工作区</option>
+            <option v-for="source in workspaces" :key="source.workspaceId" :value="source.workspaceId">
+              {{ source.name }}（{{ source.workspaceType === 'FACTORY' ? '工厂独立库' : '经销商共享库' }} · {{ source.ownerUsername }}）
+            </option>
+          </select>
+          <input v-model.trim="entryForm.username" aria-label="录入员用户名" placeholder="用户名（登录用）" maxlength="32" autocomplete="off"
+            required :disabled="savingEntry" class="min-w-0 border border-line px-2 py-1.5 text-sm">
+          <input v-model.trim="entryForm.displayName" aria-label="录入员显示名称" placeholder="显示名称" maxlength="64"
+            required :disabled="savingEntry" class="min-w-0 border border-line px-2 py-1.5 text-sm">
+          <input v-model="entryForm.password" aria-label="录入员初始密码" placeholder="初始密码（至少 6 位）" type="password" autocomplete="new-password" minlength="6"
+            required :disabled="savingEntry" class="min-w-0 border border-line px-2 py-1.5 text-sm">
+          <button class="bg-bronze px-3 py-1.5 text-sm text-white disabled:opacity-50" :disabled="savingEntry || !entryForm.workspaceId">{{ savingEntry ? '正在开通…' : '开通数据录入员' }}</button>
+        </form>
+        <p v-else class="mt-2 text-xs text-muted">请先创建工作区，供新商品记录来源。</p>
+      </section>
+
       <p v-if="error" role="alert" class="mb-2 text-xs text-red-700">{{ error }}</p>
       <p v-if="notice" class="mb-2 text-xs text-green">{{ notice }}</p>
 
@@ -387,7 +431,9 @@ function roleLabel(user: AdminUserItem) {
             <tr v-for="user in users" :key="user.userId" class="border-b border-line last:border-b-0">
               <td class="px-3 py-2 font-medium">{{ user.username }}</td>
               <td class="px-3 py-2">{{ user.displayName }}</td>
-              <td class="px-3 py-2"><span class="text-xs" :class="user.role === 'USER' ? 'text-muted' : 'text-bronze-dark font-semibold'">{{ roleLabel(user) }}</span></td>
+              <td class="px-3 py-2"><span class="text-xs" :class="user.role === 'USER' ? 'text-muted' : 'text-bronze-dark font-semibold'">{{ roleLabel(user) }}</span>
+                <span v-if="user.role === 'DATA_ENTRY'" class="block text-xs text-muted">商品来源 · {{ workspaces.find(item => item.workspaceId === user.workspaceId)?.name || '待核对' }}</span>
+              </td>
               <td class="px-3 py-2"><span class="text-xs" :class="user.status === 'active' ? 'text-green' : 'text-red-700'">{{ user.status === 'active' ? '在用' : '已停用' }}</span></td>
               <td class="px-3 py-2 text-xs text-muted">{{ formatTime(user.lastLoginAt) }}</td>
               <td class="px-3 py-2">

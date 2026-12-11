@@ -56,6 +56,7 @@ import static org.mockito.Mockito.when;
 class ProjectQuotationServiceTest {
 
     private final LocalOfficeProductCatalog localProducts = mock(LocalOfficeProductCatalog.class);
+    private final OfficePricingService pricing = mock(OfficePricingService.class);
     private final OfficeCatalogLinks links = mock(OfficeCatalogLinks.class);
     private final SharedCatalogService visibility = mock(SharedCatalogService.class);
     private static final String PROJECT_ID = "PROJ-1";
@@ -144,7 +145,7 @@ class ProjectQuotationServiceTest {
         assertNull(service.previewConfirmation(PROJECT_ID, draft).getLines().getFirst().getUnitPrice());
         assertThrows(BusinessException.class, () -> service.draftForExport(PROJECT_ID, draft));
         assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
-        var budget = new QuotationCatalog(catalogGateway, localProducts, links, visibility);
+        var budget = new QuotationCatalog(catalogGateway, localProducts, links, visibility, mock(OfficePricingService.class));
         assertEquals(Map.of(), budget.budgetPrices("full", Set.of("V-DESK")));
         verify(catalogGateway, never()).retailPrices(anyString(), any());
         verify(catalogGateway, never()).currentRetailPrices(anyString(), any());
@@ -168,7 +169,7 @@ class ProjectQuotationServiceTest {
         assertAmount("1600.00", line.getUnitPrice());
         assertAmount("1280.00", service.preview(PROJECT_ID, null, null)
             .getFloors().getFirst().getSpaces().getFirst().getLines().getFirst().getUnitPrice());
-        var budget = new QuotationCatalog(catalogGateway, localProducts, links, visibility);
+        var budget = new QuotationCatalog(catalogGateway, localProducts, links, visibility, mock(OfficePricingService.class));
         assertAmount("1280.00", budget.budgetPrices("full", Set.of("V-DESK")).get("V-DESK"));
         assertEquals(Map.of(), budget.budgetPrices("none", Set.of("V-DESK")));
         var quoteLine = confirmLine("V-DESK", 1, "1300");
@@ -777,8 +778,102 @@ class ProjectQuotationServiceTest {
         return line;
     }
 
+    @Test
+    void dealerPreviewAndConfirmationUseTheEffectiveCoefficientAndRejectTampering() {
+        stubScenario(true);
+        when(links.usesOfficePrices()).thenReturn(true);
+        when(visibility.resolveViewMode()).thenReturn("full");
+        var rule = new OfficePricingService.Rule(PROJECT_ID, "WS-1", new BigDecimal("1.275"));
+        when(pricing.rules(any())).thenReturn(Map.of(PROJECT_ID, rule));
+        var desk = product("V-DESK", "OFFICE-LOCAL-DESK", "录入的桌", "常规");
+        desk.setPrice(new BigDecimal("888.00"));
+        when(localProducts.byVariantReferences(any())).thenReturn(Map.of("V-DESK", desk));
+        when(localProducts.factoryPrices(anyString(), any())).thenReturn(Map.of("V-DESK", new BigDecimal("123.45")));
+        var service = service();
+        var preview = service.preview(PROJECT_ID, "MARGIN", new BigDecimal("0.1"));
+        assertTrue(preview.isManagedPricing());
+        assertEquals("COEFFICIENT", preview.getPricingMode());
+        assertAmount("1.275", preview.getPricingValue());
+        var spaces = preview.getFloors().getFirst().getSpaces();
+        var line = spaces.getFirst().getLines().getFirst();
+        assertAmount("123.45", line.getFactoryPrice());
+        assertAmount("157.40", line.getUnitPrice());
+        assertAmount("314.80", line.getSubtotal());
+        assertAmount("127.50", spaces.getLast().getLines().getFirst().getUnitPrice());
+        var input = confirmLine("V-DESK", 2, "157.40");
+        input.setExpectedLocalReferencePrice(new BigDecimal("157.40"));
+        var draft = request("COEFFICIENT", "1.275", "0", "0", List.of(input));
+        input.setUnitPrice(new BigDecimal("1"));
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
+        assertThrows(BusinessException.class, () -> service.draftForExport(PROJECT_ID, draft));
+        input.setUnitPrice(new BigDecimal("157.40"));
+        draft.setPricingMode("MARGIN");
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
+        draft.setPricingMode("COEFFICIENT");
+        draft.setPricingValue(new BigDecimal("1.25"));
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
+        draft.setPricingValue(new BigDecimal("1.275"));
+        var stored = confirmAndCapture(service, draft);
+        assertAmount("123.45", stored.line().getFactoryPrice());
+        assertAmount("157.40", stored.line().getUnitPrice());
+        assertAmount("1.275", stored.quotation().getPricingValue());
+        when(localProducts.factoryPrices(anyString(), any())).thenReturn(Map.of("V-DESK", new BigDecimal("130")));
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
+        when(localProducts.factoryPrices(anyString(), any())).thenReturn(Map.of());
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
+        assertNull(service.preview(PROJECT_ID, "COEFFICIENT", null).getFloors().getFirst()
+            .getSpaces().getFirst().getLines().getFirst().getUnitPrice());
+    }
+
+    @Test
+    void subCentProjectPricesStayPendingInBudgetsAndQuotes() {
+        var rule = new OfficePricingService.Rule(PROJECT_ID, "WS-1", new BigDecimal("0.0001"));
+        var cost = new BigDecimal("10");
+        assertNull(rule.unitPrice(cost));
+        stubScenario(true);
+        when(links.usesOfficePrices()).thenReturn(true);
+        when(visibility.resolveViewMode()).thenReturn("full");
+        when(pricing.rules(any())).thenReturn(Map.of(PROJECT_ID, rule));
+        var desk = product("V-DESK", "OFFICE-LOCAL-DESK", "桌", "常规");
+        when(localProducts.byVariantReferences(any())).thenReturn(Map.of("V-DESK", desk));
+        when(localProducts.factoryPrices(anyString(), any())).thenReturn(Map.of("V-DESK", cost));
+        var service = service();
+        var line = service.preview(PROJECT_ID, null, null).getFloors().getFirst().getSpaces().getFirst().getLines().getFirst();
+        assertNull(line.getUnitPrice());
+        assertTrue(line.getIssue().contains("舍入后为零"));
+        var draft = request("COEFFICIENT", "0.0001", "0", "0", List.of(confirmLine("V-DESK", 2, "0")));
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft));
+    }
+
+    @Test
+    void sameSharedProductHasSeparateProjectPricesAndSalesOnlyReceiveSelectedFactoryPrices() {
+        var a = new OfficePricingService.Rule("A", "WS-A", new BigDecimal("1.5"));
+        var b = new OfficePricingService.Rule("B", "WS-B", new BigDecimal("2.25"));
+        when(pricing.rules(any())).thenReturn(Map.of("A", a, "B", b));
+        String id = "OFFICE-LOCAL-V1";
+        var desk = product(id, "OFFICE-LOCAL-DESK", "桌", "常规");
+        desk.setPrice(new BigDecimal("800"));
+        when(localProducts.byVariantReferences(any())).thenReturn(Map.of(id, desk));
+        when(localProducts.factoryPrices(anyString(), any())).thenReturn(Map.of(id, new BigDecimal("120")));
+        var catalog = new QuotationCatalog(catalogGateway, localProducts, links, visibility, pricing);
+        var prices = catalog.projectBudgetPrices("none", List.of("A","B"), Set.of(id));
+        assertAmount("180", prices.apply("A", id));
+        assertAmount("270", prices.apply("B", id));
+        var internal = catalog.forFloor("F1", "A", List.of(desk), false, false);
+        assertAmount("180", internal.getFirst().getPrice());
+        assertTrue(catalog.forFloor("F1", "A", List.of(desk), true, false).isEmpty());
+        when(pricing.selectedIds("F1")).thenReturn(Set.of(id));
+        when(localProducts.selectedForWorkspace("WS-A", Set.of(id))).thenReturn(List.of(desk));
+        var external = catalog.forFloor("F1", "A", List.of(), true, false);
+        assertAmount("120", external.getFirst().getPrice());
+        assertAmount("800", desk.getPrice());
+        assertAmount("270", catalog.forFloor("F2", "B", List.of(desk), false, false).getFirst().getPrice());
+        assertFalse(json.valueToTree(external).get(0).has("pricingValue"));
+        assertFalse(json.valueToTree(internal).get(0).has("factoryPrice"));
+    }
+
     private ProjectQuotationService service() {
-        QuotationCatalog catalog = new QuotationCatalog(catalogGateway, localProducts, links, visibility);
+        QuotationCatalog catalog = new QuotationCatalog(catalogGateway, localProducts, links, visibility, pricing);
         return new ProjectQuotationService(accessService, projectMapper, quotationMapper, quotationLineMapper,
             auditService, new ProjectQuotationPreviewBuilder(floorMapper, canvasMapper, cartMapper, catalog, json),
             new ProjectQuotationDraftBuilder(floorMapper, catalog), new QuotationRecordAssembler(json),

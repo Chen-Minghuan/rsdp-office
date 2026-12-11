@@ -131,6 +131,27 @@ class OfficeProjectAccessServiceTest {
         assertNull(access.workspaceForProjectCreation());
     }
 
+    @Test void dataEntryCannotUseStaleProjectRolesOrEvenAnIncorrectOwnershipRecord() {
+        addWorkspace("W1", "ENTRY");
+        addProject("P1", "W1");
+        addProject("legacy", null);
+        addFloor("F1", "P1");
+        enforcementOn("ENTRY", "W1");
+        currentUser.currentUser().setRole("DATA_ENTRY");
+        for (String project : List.of("P1", "legacy")) {
+            addMember(project, "ENTRY", "LEADER");
+            members.getLast().setPermissionFlags(127);
+            for (var permission : OfficeProjectPermission.values()) assertFalse(access.can(project, permission));
+            assertFalse(access.ownsProject(project));
+            assertThrows(AccessDeniedException.class, () -> access.requireMember(project));
+            assertThrows(AccessDeniedException.class, () -> access.requireStatusManager(project));
+            assertThrows(AccessDeniedException.class, () -> access.requireWorkspaceOwner(project));
+        }
+        assertThrows(AccessDeniedException.class, () -> access.requireFloorAccess("F1"));
+        assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
+        assertTrue(access.accessibleProjectIds().isEmpty());
+    }
+
     @Test void projectCreationRequiresDealerWhoOwnsWorkspace() {
         addWorkspace("W1", "USR-DEALER");
         enforcementOn("USR-STAFF", "W1");

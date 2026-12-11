@@ -250,6 +250,32 @@ public class OfficeService {
         return officeProducts(false);
     }
 
+    /** 楼层选品及清单使用项目价格。独立商品库继续展示录入员维护的售价。 */
+    public List<OfficeProductDto> listFloorProducts(String floorId) {
+        accessService.requireFloorAccess(floorId);
+        // 业务员本人的工厂目录可能为空。其项目选品必须按项目所属经销区及已选规格独立解析。
+        boolean external = OfficeProjectAccessService.isFactorySales(accessService.currentUserOrNull());
+        return projectService.floorProducts(floorId, external ? List.of() : listOfficeProducts(), false);
+    }
+
+    void priceCandidates(String floorId, List<ModuleRecommendationDto.Candidate> candidates, boolean selection) {
+        if (candidates.isEmpty() || !accessService.enforcementEnabled()) return;
+        var byId = projectService.floorProducts(floorId, candidates.stream()
+                .map(ModuleRecommendationDto.Candidate::getProduct).toList(), selection).stream()
+            .collect(Collectors.toMap(OfficeProductDto::getId, product -> product, (a, b) -> a));
+        // 未选的推荐不向业务员暴露任何成本。
+        for (var candidate : candidates) {
+            var product = byId.get(candidate.getProduct().getId());
+            if (product == null) {
+                product = new OfficeProductDto();
+                org.springframework.beans.BeanUtils.copyProperties(candidate.getProduct(), product);
+                product.setPrice(null);
+                product.setProjectPriced(true);
+            }
+            candidate.setProduct(product);
+        }
+    }
+
     public List<OfficeProductDto> refreshOfficeProducts() {
         return officeProducts(true);
     }
@@ -392,8 +418,8 @@ public class OfficeService {
         var objects = readJsonList(c.getObjectsJson());
         JsonNode displayObjects = objectMapper.valueToTree(objects);
         OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(displayObjects);
-        // 外部成员不接收经销区保存的选品价格，仅清理响应副本。
-        if (OfficeProjectAccessService.isFactorySales(accessService.currentUserOrNull())) {
+        // 快照可能来自旧系数或其他身份。只在响应副本中去价，前端从楼层选品接口取得当前价格。
+        if (accessService.enforcementEnabled() || OfficeProjectAccessService.isFactorySales(accessService.currentUserOrNull())) {
             RenderPreviewScene.removeSelectionPrices(displayObjects);
         }
         objects = objectMapper.convertValue(displayObjects, new TypeReference<List<Object>>() {});

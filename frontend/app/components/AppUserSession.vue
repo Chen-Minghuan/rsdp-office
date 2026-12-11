@@ -28,13 +28,14 @@ let favoriteLoading = false
 let sidebarObserver: ResizeObserver | null = null
 
 const showDealerEntries = computed(() => !authEnabled || user.value?.role === 'DEALER')
-const showQuoteEntry = computed(() => showDealerEntries.value || workspace.projects.some(project =>
-  projectPermissionsFor(project, user.value?.userId).includes('QUOTE_READ')))
+const showQuoteEntry = computed(() => !auth.isDataEntry.value && (showDealerEntries.value || workspace.projects.some(project =>
+  projectPermissionsFor(project, user.value?.userId).includes('QUOTE_READ'))))
 const displayName = computed(() => user.value?.displayName || user.value?.username || (authEnabled ? '' : '本地开发'))
 const roleLabel = computed(() => {
   const account = user.value
   if (!account) return ''
   if (account.role === 'ADMIN') return '系统管理员'
+  if (account.role === 'DATA_ENTRY') return '数据录入员'
   if (account.role === 'DEALER') return workspaceOwnerLabel(account.workspaceType)
   if (account.factorySales) return '厂家业务员'
   if (!workspace.initialized) return ''

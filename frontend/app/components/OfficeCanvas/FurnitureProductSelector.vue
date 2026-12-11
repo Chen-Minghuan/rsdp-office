@@ -164,7 +164,7 @@ onBeforeUnmount(() => { sequence++ })
                 </p>
                 <button
                   class="mt-1 w-full rounded-none bg-bronze py-2 text-sm font-semibold text-white disabled:opacity-50"
-                  :disabled="applying || (current.product.price <= 0 && !localProductId(current.product.rspuId || ''))"
+                  :disabled="applying || (current.product.price <= 0 && !current.product.projectPriced && !localProductId(current.product.rspuId || ''))"
                   @click="choose"
                 >
                   {{ applying ? '保存中…' : (bulkMode ? '批量绑定该商品' : '绑定该商品') }}

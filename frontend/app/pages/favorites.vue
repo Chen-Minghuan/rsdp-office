@@ -4,11 +4,12 @@ import type { FavoriteFolder } from '~/types/favorites'
 
 type FavoriteTab = 'personal' | 'project'
 
+const { isDataEntry } = useAuth()
 const api = useOfficeApi()
 const workspace = useWorkspaceStore()
 const route = useRoute()
 
-const activeTab = ref<FavoriteTab>(route.query.tab === 'project' ? 'project' : 'personal')
+const activeTab = ref<FavoriteTab>(!isDataEntry.value && route.query.tab === 'project' ? 'project' : 'personal')
 const folders = ref<FavoriteFolder[]>([])
 const selectedFolderId = ref('')
 const allFavoriteCount = ref(0)
@@ -257,7 +258,7 @@ onMounted(() => {
     <h1 class="text-xl font-bold">我的收藏</h1>
     <div class="mt-4 flex border-b border-line" role="tablist" aria-label="收藏类型">
       <button id="favorites-personal-tab" type="button" role="tab" aria-controls="favorites-personal-panel" :aria-selected="activeTab === 'personal'" class="border-b-2 px-5 py-3 text-sm transition" :class="activeTab === 'personal' ? 'border-bronze font-semibold text-bronze-dark' : 'border-transparent text-muted hover:text-ink'" @click="switchTab('personal')">个人收藏</button>
-      <button id="favorites-project-tab" type="button" role="tab" aria-controls="favorites-project-panel" :aria-selected="activeTab === 'project'" class="border-b-2 px-5 py-3 text-sm transition" :class="activeTab === 'project' ? 'border-bronze font-semibold text-bronze-dark' : 'border-transparent text-muted hover:text-ink'" @click="switchTab('project')">项目收藏</button>
+      <button v-if="!isDataEntry" id="favorites-project-tab" type="button" role="tab" aria-controls="favorites-project-panel" :aria-selected="activeTab === 'project'" class="border-b-2 px-5 py-3 text-sm transition" :class="activeTab === 'project' ? 'border-bronze font-semibold text-bronze-dark' : 'border-transparent text-muted hover:text-ink'" @click="switchTab('project')">项目收藏</button>
     </div>
 
     <section v-if="activeTab === 'personal'" id="favorites-personal-panel" data-testid="personal-favorites-panel" role="tabpanel" aria-labelledby="favorites-personal-tab" class="mt-5 flex flex-col gap-5 lg:flex-row lg:items-start">

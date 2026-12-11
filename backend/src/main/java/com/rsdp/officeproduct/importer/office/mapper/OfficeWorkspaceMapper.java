@@ -9,6 +9,9 @@ import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface OfficeWorkspaceMapper extends BaseMapper<OfficeWorkspace> {
+    @Select("select exists(select 1 from office_user where workspace_id = #{workspaceId} and role = 'DATA_ENTRY')")
+    boolean hasDataEntryUsers(String workspaceId);
+
     @Select("select exists(select 1 from office_dealer_team where workspace_id = #{workspaceId})")
     boolean hasTeams(String workspaceId);
 

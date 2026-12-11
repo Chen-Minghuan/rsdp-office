@@ -126,7 +126,7 @@ class OfficeFloorDeleteConcurrencyPostgresTest {
                 mock(OfficeProjectAccessService.class), mock(OfficeAuditService.class), new ObjectMapper(),
                 sqlSession.getMapper(OfficeCartMapper.class),
                 new QuotationCatalog(mock(RsdpCatalogGateway.class), mock(LocalOfficeProductCatalog.class),
-                    mock(OfficeCatalogLinks.class), mock(SharedCatalogService.class)), mock(SharedCatalogService.class),
+                    mock(OfficeCatalogLinks.class), mock(SharedCatalogService.class), mock(OfficePricingService.class)), mock(SharedCatalogService.class),
                 sqlSession.getMapper(OfficeProposalConfirmationMapper.class),
                 sqlSession.getMapper(OfficeCanvasMapper.class),
                 sqlSession.getMapper(OfficeWorkspaceLockMapper.class),
