@@ -97,6 +97,13 @@ const authorized = computed(() => canPrice.value || projects.value.length > 0)
 const currentProject = computed(() => projects.value.find(project => project.projectId === projectId.value) || null)
 const canExport = computed(() => projectPermissionsFor(currentProject.value, user.value?.userId).includes('EXPORT_QUOTE'))
 
+function projectOptionLabel(project: { projectName: string; workspaceName?: string | null; auditView?: boolean }) {
+  if (auditView.value || project.auditView) {
+    return `${project.workspaceName || '未归属工作区'} · ${project.projectName}`
+  }
+  return project.projectName
+}
+
 /** 报价行涉及但方案确认缺失/已失效的楼层；stale 区分“从未确认”与“已失效需重新确认”。 */
 const blockedFloors = computed(() => (preview.value?.floors || [])
   .filter(floor => floor.spaces.some(space => space.lines.length > 0))
@@ -548,7 +555,7 @@ function modeLabel() {
       <div class="flex flex-wrap items-end justify-between gap-3">
         <label class="grid gap-1 text-sm">项目
           <select v-model="projectId" aria-label="报价所属项目" class="border border-line px-3 py-2">
-            <option v-for="project in projects" :key="project.projectId" :value="project.projectId">{{ project.projectName }}</option>
+            <option v-for="project in projects" :key="project.projectId" :value="project.projectId">{{ projectOptionLabel(project) }}</option>
           </select>
         </label>
         <button v-if="canExport && record" class="rounded-lg bg-bronze px-4 py-2 text-sm text-white" :disabled="downloading" @click="downloadConfirmedQuote">导出已确认报价</button>
@@ -584,7 +591,7 @@ function modeLabel() {
             项目
             <select v-model="projectId" class="mt-1 w-full border border-line bg-white px-2 py-1.5 text-sm text-ink">
               <option value="" disabled>请选择项目</option>
-              <option v-for="project in projects" :key="project.projectId" :value="project.projectId">{{ project.projectName }}</option>
+              <option v-for="project in projects" :key="project.projectId" :value="project.projectId">{{ projectOptionLabel(project) }}</option>
             </select>
           </label>
           <div class="flex flex-wrap items-end gap-2">
