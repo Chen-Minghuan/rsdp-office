@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { CustomOfficeModule, OfficeModuleTemplate } from '~/types/officeModule'
-import { furnitureCatalogTemplates, furnitureCategories, furnitureCategoryForItem, preferredFurnitureCategory } from '~/utils/manualFurniture'
+import { furnitureCatalogTemplates, furnitureCategories, furnitureCategoryForItem, furnitureTemplateShowsSeat, preferredFurnitureCategory } from '~/utils/manualFurniture'
 import { moduleGlyphId } from '~/utils/officeModules'
 import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { OFFICE_MODULE_DRAG_TYPE } from '~/utils/officeManualPlacement'
@@ -14,6 +14,7 @@ const items = computed(() => zone.value ? store.furnitureForZone(zone.value.id) 
 const catalogCategories = computed(() => zone.value?.zoneType === 'MEETING_ROOM' ? ['会议与洽谈', ...furnitureCategories.filter(category => category !== '会议与洽谈')] : furnitureCategories)
 const selectedItem = computed(() => items.value.find(item => item.id === selectedId.value) || null)
 const catalog = ref<HTMLElement | null>(null)
+const manualCatalogTemplates = furnitureCatalogTemplates.filter(template => !furnitureTemplateShowsSeat(template))
 const preferredCatalogCategory = computed(() => furnitureCategoryForItem(selectedItem.value) || preferredFurnitureCategory(zone.value))
 watch([() => zone.value?.id, preferredCatalogCategory], ([, category]) => {
   nextTick(() => {
@@ -155,9 +156,9 @@ function confirmLayout() {
         </details>
         <p v-if="store.furniturePlacement" class="mb-2 bg-[#eef8e7] px-2 py-1.5 text-[10px] text-[#4d713d]">正在摆放：移动到画布点击放置，空格旋转，Esc 或右键结束。</p>
         <details v-for="category in catalogCategories" :key="category" :data-catalog-category="category" class="mb-1.5">
-          <summary class="cursor-pointer py-1.5 text-[11px] text-[#5b5751]">{{ category }} <span class="text-muted">{{ furnitureCatalogTemplates.filter(module => module.category === category).length }} 款</span></summary>
+          <summary class="cursor-pointer py-1.5 text-[11px] text-[#5b5751]">{{ category }} <span class="text-muted">{{ manualCatalogTemplates.filter(module => module.category === category).length }} 款</span></summary>
           <div class="grid grid-cols-3 gap-1.5">
-            <div v-for="module in furnitureCatalogTemplates.filter(module => module.category === category)" :key="module.id" class="min-w-0 border border-line bg-white">
+            <div v-for="module in manualCatalogTemplates.filter(module => module.category === category)" :key="module.id" class="min-w-0 border border-line bg-white">
               <button
                 type="button"
                 :data-module-id="module.id"

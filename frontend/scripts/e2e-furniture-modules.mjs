@@ -41,6 +41,7 @@ try {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/v1/office/projects') return route.fulfill({ json: { code: 200, data: [{
       projectId: 'OFFICE-PROJECT-001', name: '家具图例测试',
+      leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] },
       floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
     }] } })
     const data = path.endsWith('/floor-plan/MODULE-TEST') ? source : path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : []
@@ -81,7 +82,7 @@ try {
     assert.equal(await page.getByRole('button', { name: label, exact: true }).count(), 1, 'L 型屏风卡位提供' + label)
   }
   await page.getByTestId('tab-product-selection').click()
-  // 排版目录在座席示意后追加 .layout-seat，断言线稿前先剔除（手动布局沙盒页已删除，目录线稿同源 `furnitureCatalogTemplates`）。
+  // 排版目录在座席示意后追加 .layout-seat，断言线稿前先剔除（手动目录只保留单桌，线稿仍与共享模板同源）。
   const modules = await catalog().locator('[data-module-id]').evaluateAll(cards => cards.map(card => {
     const glyph = card.querySelector('.manual-furniture-glyph').cloneNode(true)
     glyph.querySelectorAll('.layout-seat').forEach(node => node.remove())
@@ -91,10 +92,16 @@ try {
     comments.forEach(node => node.remove())
     return { id: card.dataset.moduleId, name: card.getAttribute('aria-label'), geometry: glyph.innerHTML }
   }))
-  assert.equal(modules.length, 79)
+  assert.equal(modules.length, 70)
   assert.equal(await catalog().locator('details').count(), 9)
   assert.ok(modules.every(module => module.name && module.geometry.includes('<')), '每个目录项都有名称与参数化线稿')
   assert.equal(modules.some(module => module.id === 'desk-u' || module.id === 'desk-l-rounded'), false, '不暴露隐藏目录项')
+  const seatedDeskIds = ['desk-straight', 'desk-screen-straight', 'desk-screen-l', 'desk-l', 'desk-manager', 'desk-manager-double', 'desk-manager-l', 'desk-executive', 'desk-executive-l']
+  for (const id of seatedDeskIds) {
+    assert.equal(await catalog().locator(`[data-module-id="${id}"]`).count(), 0, `${id} 带椅预设不再出现在目录`)
+    assert.equal(await catalog().locator(`[data-module-id="${id}-desk-only"]`).count(), 1, `${id} 保留对应单桌`)
+  }
+  await page.getByTestId('design-workflow-sidebar').screenshot({ path: outDir + '/00-manual-desk-only.png' })
 
   for (const [sheet, ids] of [
     ['meeting-tables', ['table-meeting-wall-high', 'table-meeting-bar-high', 'table-meeting-standing', 'table-meeting-observer', 'table-meeting-training', 'table-meeting-training-flip', 'table-conference-racetrack-straight']],
@@ -172,10 +179,9 @@ try {
   assert.ok(strictRow.every(item => item.rotation === 0), '主排布保持参考朝向')
   assert.ok(!strictRow.some(item => item.layoutClusterId?.includes(':fill:') && item.rotation % 90 !== 0), '若有边缘补位则沿墙旋转')
   assert.ok(strictRow.every(item => item.w === 1200 && item.h === 600), '严格排布不能改写家具实际宽深')
-  await page.getByRole('button', { name: '确认当前排版', exact: true }).click()
+  await page.getByTestId('auto-confirm-recommend').click()
   assert.ok((await furniture()).every(item => item.layoutConfirmed))
-  await page.getByTestId('tab-style-recommendation').click()
-  await page.getByText('排版已确认', { exact: true }).waitFor()
+  await page.getByTestId('module-product-recommendations').waitFor()
   assert.deepEqual(errors, [])
   console.log(`单位模块 UI 通过：${modules.length} 个可见图例/9 类均带名称与参数化线稿、全部图例按毫米排版、无需绑定商品、规格/自定义尺寸、圆角 L 桌、旋转宽深、无效/超大尺寸保护及撤销/刷新/确认。全部 API 模拟。`)
 } catch (failure) {
