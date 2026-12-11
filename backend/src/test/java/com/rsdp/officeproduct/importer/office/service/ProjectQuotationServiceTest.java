@@ -872,6 +872,36 @@ class ProjectQuotationServiceTest {
         assertFalse(json.valueToTree(internal).get(0).has("factoryPrice"));
     }
 
+    @Test
+    void externalPublicCostsRequireSelectedVariantAndCurrentDealerCatalogAccess() {
+        var rule = new OfficePricingService.Rule("P", "DEALER", new BigDecimal("1.45"));
+        when(pricing.rules(Set.of("P"))).thenReturn(Map.of("P", rule));
+        when(pricing.selectedIds("F")).thenReturn(Set.of("V"));
+        var desk = product("V", "R", "桌", "标准");
+        var unselected = product("V2", "R", "桌", "加长");
+        desk.setPrice(new BigDecimal("2250"));
+        var catalog = new QuotationCatalog(catalogGateway, localProducts, links, visibility, pricing);
+        var factoryRows = List.of(desk, unselected);
+
+        when(visibility.projectViewMode("DEALER")).thenReturn("none");
+        assertTrue(catalog.forFloor("F", "P", factoryRows, true, false).isEmpty());
+        verifyNoInteractions(catalogGateway);
+        when(visibility.projectViewMode("DEALER")).thenReturn("full");
+        when(catalogGateway.quotationProducts(Set.of("V"))).thenReturn(Map.of("V", desk));
+        when(links.hiddenForProject("DEALER")).thenReturn(Set.of("R"));
+        assertTrue(catalog.forFloor("F", "P", factoryRows, true, false).isEmpty());
+        verify(catalogGateway, never()).getFactoryPrices(anyString());
+
+        when(links.hiddenForProject("DEALER")).thenReturn(Set.of());
+        when(catalogGateway.getFactoryPrices("R")).thenReturn(Map.of("V", new BigDecimal("888"), "V2", new BigDecimal("999")));
+        var visible = catalog.forFloor("F", "P", List.of(), true, false);
+        assertEquals(1, visible.size());
+        assertAmount("888", visible.getFirst().getPrice());
+        assertAmount("2250", desk.getPrice());
+        verify(visibility, never()).resolveViewMode();
+        verify(links, never()).hiddenRspuIds();
+    }
+
     private ProjectQuotationService service() {
         QuotationCatalog catalog = new QuotationCatalog(catalogGateway, localProducts, links, visibility, pricing);
         return new ProjectQuotationService(accessService, projectMapper, quotationMapper, quotationLineMapper,

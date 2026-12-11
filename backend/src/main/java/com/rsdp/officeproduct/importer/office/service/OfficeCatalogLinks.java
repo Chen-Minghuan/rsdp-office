@@ -67,15 +67,24 @@ public class OfficeCatalogLinks {
             .filter(link -> variantId == null || link.localVariantId() != null).toList();
     }
 
+    /** 同一请求内，业务员自己的工厂与其获准查看的经销区分别解析同款覆盖。 */
+    Set<String> hiddenForProject(String workspaceId) {
+        return policy(LocalCatalogReader.Scope.catalog(workspaceId)).hidden();
+    }
+
     private Policy policy() {
         if (workspaces.isEmpty()) return Policy.EMPTY;
+        return policy(LocalCatalogReader.Scope.forUser(users.currentUser()));
+    }
+
+    private Policy policy(LocalCatalogReader.Scope scope) {
+        if (workspaces.isEmpty() || !scope.canRead()) return Policy.EMPTY;
         var request = RequestContextHolder.getRequestAttributes();
-        String attribute = OfficeCatalogLinks.class.getName();
+        String attribute = OfficeCatalogLinks.class.getName() + ":" + scope;
         if (request != null && request.getAttribute(attribute, RequestAttributes.SCOPE_REQUEST) instanceof Policy snapshot) {
             return snapshot;
         }
-        var user = users.currentUser();
-        var origins = user == null ? Set.<String>of() : catalog.originWorkspaces(LocalCatalogReader.Scope.forUser(user));
+        var origins = catalog.originWorkspaces(scope);
         var visible = origins.stream().filter(workspaces::contains).collect(Collectors.toSet());
         var snapshot = readPolicies(visible);
         if (request != null) request.setAttribute(attribute, snapshot, RequestAttributes.SCOPE_REQUEST);

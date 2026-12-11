@@ -1029,6 +1029,10 @@ function detailTitle(detail: Detail | null) {
               <p v-else-if="quantityInput === 0 && !quantitySaving && selectedDetail.module.qty > 0" class="qty-hint">保存为 0 将移除这条商品清单记录。</p>
             </dd>
           </div>
+          <div v-if="!previewMode && selectedDetail.module.catalogVerified && selectedDetail.module.product?.projectPriced">
+            <dt>{{ user?.factorySales ? '出厂单价' : '项目单价' }}</dt>
+            <dd>{{ referenceAmount(selectedDetail.module.product.price, true) }}</dd>
+          </div>
           <div><dt>参考小计</dt><dd class="detail-price">{{ referenceAmount(moduleTotal(selectedDetail.module), true) }}</dd></div>
         </dl>
       </template>

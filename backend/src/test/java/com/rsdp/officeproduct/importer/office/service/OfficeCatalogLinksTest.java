@@ -116,12 +116,16 @@ class OfficeCatalogLinksTest {
             RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
             assertEquals(Set.of(), links.hiddenRspuIds());
             assertEquals(1, hits.get());
+            assertEquals(Set.of("RSPU-1"), links.hiddenForProject("WS-A"));
+            assertEquals(Set.of(), links.hiddenRspuIds());
+            assertEquals(Set.of("RSPU-1"), links.hiddenForProject("WS-A"));
+            assertEquals(2, hits.get());
 
             user.setWorkspaceId("WS-A");
             response.set("{\"code\":200,\"data\":{\"links\":[]}}");
             RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
             assertEquals(Set.of(), links.hiddenRspuIds());
-            assertEquals(2, hits.get());
+            assertEquals(3, hits.get());
 
             response.set("{\"code\":200,\"data\":null}");
             RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));

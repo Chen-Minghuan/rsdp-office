@@ -336,6 +336,25 @@ class RsdpCatalogGatewayTest {
     }
 
     @Test
+    void variantRetailPriceTakesPrecedenceInOfficeCatalogAndLegacyBatchLookup() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        when(client.get("/api/v1/products?page=1&size=500&viewMode=full&status=active")).thenReturn(json.readTree("""
+            {"total":1,"rows":[{"rspuId":"P","productName":"桌","status":"active","retailPrice":190}]}
+            """));
+        when(client.get("/api/v1/products/P/variants")).thenReturn(json.readTree("""
+            [{"variantId":"V-A","retailPrice":219.95},{"variantId":"V-B"}]
+            """));
+        when(client.get("/api/v1/products/variants/retail-prices?viewMode=full&variantId=V-A&variantId=V-B"))
+            .thenThrow(new BusinessException(404, "missing batch route"));
+        var products = gateway.listOfficeProducts("full");
+        assertEquals(new BigDecimal("219.95"), products.getFirst().getPrice());
+        assertEquals(new BigDecimal("190"), products.getLast().getPrice());
+        assertEquals(Map.of("V-A", new BigDecimal("219.95"), "V-B", new BigDecimal("190")),
+            gateway.retailPrices("full", Set.of("V-A", "V-B")));
+    }
+
+    @Test
     void officeProductsFlattenActiveVariantsWithExactDimensions() throws Exception {
         RsdpClient client = mock(RsdpClient.class);
         RsdpCatalogGateway gateway = new RsdpCatalogGateway(client, json);

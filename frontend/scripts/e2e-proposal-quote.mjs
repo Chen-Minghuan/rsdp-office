@@ -259,11 +259,16 @@ try {
 
   // 已选公共规格的报价摘要可以没有排版尺寸，不能丢掉项目价并回退到目录售价。
   await context.route(catalogUrl, route => route.fulfill({ json: { code: 200, data: [{
-    id: snapshot.id, rspuId: snapshot.rspuId, name: '已核价公共椅', price: 365, projectPriced: true,
+    id: snapshot.id, rspuId: snapshot.rspuId, name: '已核价公共椅', price: 1287.60, projectPriced: true,
   }] } }), { times: 1 })
   await page.reload({ waitUntil: 'networkidle' })
   await page.getByRole('button', { name: /已核价公共椅/ }).click()
-  await page.getByRole('dialog', { name: '已核价公共椅' }).getByText('¥730', { exact: true }).waitFor()
+  const pricedChair = page.getByRole('dialog', { name: '已核价公共椅' })
+  await pricedChair.getByText('项目单价', { exact: true }).waitFor()
+  await pricedChair.getByText('¥1,287.60', { exact: true }).waitFor()
+  await pricedChair.getByText('¥2,575.20', { exact: true }).waitFor()
+  assert.doesNotMatch(await pricedChair.innerText(), /出厂单价|系数/)
+  assert.equal(await reference.textContent(), '¥2,575.20', '方案摘要和商品详情均按分显示两件公共商品的小计')
   assert.equal(detailRequests, 1, '已核价的公共规格无需补查目录售价')
 
   // 旧空间无画布家具时，仍可直接改清单里的合并数量或设为 0 移除。

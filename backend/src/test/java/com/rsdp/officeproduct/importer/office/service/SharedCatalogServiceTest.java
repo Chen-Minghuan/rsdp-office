@@ -16,7 +16,24 @@ class SharedCatalogServiceTest {
 
     private final CurrentUserService currentUserService = mock(CurrentUserService.class);
     private final OfficeWorkspaceMapper workspaceMapper = mock(OfficeWorkspaceMapper.class);
-    private final SharedCatalogService service = new SharedCatalogService(currentUserService, workspaceMapper, org.mockito.Mockito.mock(OfficeCatalogAccess.class));
+    private final OfficeCatalogAccess catalogAccess = mock(OfficeCatalogAccess.class);
+    private final SharedCatalogService service = new SharedCatalogService(currentUserService, workspaceMapper, catalogAccess);
+
+    @Test
+    void externalProjectLookupUsesOnlyTheOwningDealerAndItsFactoryBinding() {
+        workspace("DEALER", true).setWorkspaceType("DEALER");
+        workspace("FACTORY", true).setWorkspaceType("FACTORY");
+        assertEquals("full", service.projectViewMode("DEALER"));
+        assertEquals("none", service.projectViewMode("FACTORY"));
+        assertEquals("none", service.projectViewMode("MISSING"));
+
+        workspace("DEALER", false).setWorkspaceType("DEALER");
+        when(catalogAccess.boundFactoryCode("FACTORY")).thenReturn("F1");
+        assertEquals("none", service.projectViewMode("DEALER"));
+        when(catalogAccess.boundFactoryCode("DEALER")).thenReturn("F2");
+        assertEquals("managed", service.projectViewMode("DEALER"));
+        verifyNoInteractions(currentUserService);
+    }
 
     @Test
     void authDisabledDefaultsToFull() {

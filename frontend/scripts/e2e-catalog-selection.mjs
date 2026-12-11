@@ -561,6 +561,9 @@ try {
   await page.waitForFunction(() =>
     document.querySelector('[data-testid="catalog-selection-slot-C1"] [data-testid="catalog-selection-price"]')?.textContent?.trim() === '¥1,075')
 
+  await setCatalog([{ ...product, projectPriced: true, price: 1287.60 }])
+  await selectedPrice.filter({ hasText: '¥1,287.60' }).waitFor()
+
   const final = await page.evaluate(floor => JSON.parse(localStorage.getItem(`rsdp-office-v01:MOCK-USER:${floor}`)), floorId)
   assert.deepEqual(final.objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.x, item.y, item.w, item.h, item.rotation]), saved.objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.x, item.y, item.w, item.h, item.rotation]))
   assert.deepEqual(final.objects.filter(item => item.kind === 'furniture' && item.productId === variantId).map(item => item.id), ['C1', 'C2'])

@@ -550,6 +550,12 @@ function amount(n: number | null | undefined, digits = moneyDigits.value) {
   return `¥${Number(n).toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
 }
 
+// 已确认报价保持原表格的整数格式，有角分时固定显示两位，避免跟随当前试算模式。
+function recordAmount(value: number | null | undefined) {
+  if (value == null || !Number.isFinite(value)) return '—'
+  return Number.isInteger(value) ? String(value) : value.toFixed(2)
+}
+
 function modeLabel() {
   if (preview.value?.managedPricing) return `出厂价 × 项目系数 ${preview.value.pricingValue}`
   if (authEnabled) return '公共商品销售价 × ' + coefficient.value
@@ -582,7 +588,7 @@ function modeLabel() {
       <p v-else-if="loading" class="text-sm text-muted">报价加载中…</p>
       <p v-else-if="!record" class="text-sm text-muted">暂无已确认报价</p>
       <div v-if="record" class="overflow-x-auto">
-        <p class="mb-3 text-sm font-semibold">报价合计 ¥{{ record.totalAmount }}</p>
+        <p class="mb-3 text-sm font-semibold">报价合计 ¥{{ recordAmount(record.totalAmount) }}</p>
         <p v-if="showRecordCosts" class="mb-3 text-sm text-muted">{{ record.pricingMode === 'MARGIN' ? `毛利率 ${(record.pricingValue ?? 0) * 100}%` : `报价系数 ${record.pricingValue}` }}</p>
         <table class="w-full min-w-[480px] text-left text-sm">
           <thead><tr class="border-b border-line">
@@ -593,8 +599,8 @@ function modeLabel() {
           <tbody>
             <tr v-for="(line, index) in record.lines" :key="index" class="border-b border-line">
               <td class="p-2">{{ line.productName }}</td><td class="p-2">{{ line.variant || '—' }}</td><td class="p-2">{{ line.qty }}</td>
-              <td v-if="showRecordCosts" class="p-2">{{ line.factoryPrice ?? '—' }}</td>
-              <td class="p-2">{{ line.unitPrice ?? '—' }}</td><td class="p-2">{{ line.subtotal ?? '—' }}</td>
+              <td v-if="showRecordCosts" class="p-2">{{ recordAmount(line.factoryPrice) }}</td>
+              <td class="p-2">{{ recordAmount(line.unitPrice) }}</td><td class="p-2">{{ recordAmount(line.subtotal) }}</td>
               <td v-if="showRecordCosts" class="p-2">{{ line.factoryPrice != null && line.subtotal != null ? amount(line.subtotal - line.factoryPrice * line.qty) : '—' }}</td>
             </tr>
           </tbody>

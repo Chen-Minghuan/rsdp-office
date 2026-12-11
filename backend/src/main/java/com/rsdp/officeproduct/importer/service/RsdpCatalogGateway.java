@@ -339,7 +339,9 @@ public class RsdpCatalogGateway {
             dto.setFurnitureTags(product.getFurnitureTags());
             dto.setVariantName(textOrNull(v, "displayName"));
             dto.setVariant(buildVariantText(v));
-            dto.setPrice(product.getRetailPrice() != null ? product.getRetailPrice() : BigDecimal.ZERO);
+            var variantPrice = decimalOrNull(v, "retailPrice");
+            dto.setPrice(variantPrice != null ? variantPrice
+                : product.getRetailPrice() != null ? product.getRetailPrice() : BigDecimal.ZERO);
             dto.setKind("other");
             dto.setUses(List.of("OTHER"));
             dto.setImageUrl(product.getPrimaryImageUrl());

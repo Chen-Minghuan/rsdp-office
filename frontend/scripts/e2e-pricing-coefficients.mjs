@@ -64,8 +64,8 @@ try {
     }
     if (path.endsWith('/proposal-confirmation')) return send({ confirmationId: 'C', current: true })
     if (path.endsWith('/quotation/latest')) return send(user === staff ? {
-      projectId: 'P', pricingMode: 'COEFFICIENT', pricingValue: 1.35, totalAmount: 135,
-      lines: [{ productName: '工位桌', qty: 1, factoryPrice: 100, unitPrice: 135, subtotal: 135 }],
+      projectId: 'P', pricingMode: 'COEFFICIENT', pricingValue: 1.2, totalAmount: 2575.20,
+      lines: [{ productName: '工位桌', qty: 2, factoryPrice: 1073, unitPrice: 1287.60, subtotal: 2575.20 }],
     } : null)
     if (path === '/projects/Q/quotation/preview') return nextPreview.then(() => send({
       managedPricing: true, pricingMode: 'COEFFICIENT', pricingValue: 3.8888, projectId: 'Q', projectName: '北区办公项目',
@@ -134,7 +134,11 @@ try {
   user = staff
   await open('/workspace/quotes')
   await page.getByText('工位桌', { exact: true }).waitFor()
-  assert.doesNotMatch(await page.locator('main').innerText(), /出厂价|毛利|系数/)
+  await page.getByText('报价合计 ¥2575.20', { exact: true }).waitFor()
+  const staffRow = page.getByRole('row').filter({ hasText: '工位桌' })
+  await staffRow.getByText('1287.60', { exact: true }).waitFor()
+  await staffRow.getByText('2575.20', { exact: true }).waitFor()
+  assert.doesNotMatch(await page.locator('main').innerText(), /出厂价|毛利|系数|1073/)
   user = owner
   await open('/workspace/quotes')
   await page.getByText(/出厂价 × 项目系数 1.3456/).waitFor()

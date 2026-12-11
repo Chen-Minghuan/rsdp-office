@@ -70,7 +70,7 @@ class QuotationCatalog {
 
     /**
      * 返回独立副本，避免修改上游共享目录缓存。公共库按已选规格核价，避免逐款遍历整库。
-     * 厂家业务员需要从项目归属区取得实际已选的本地商品，不能使用本人的工厂目录代替。
+     * 厂家业务员只读项目归属区可见的已选规格，公共库开关和同款覆盖均按项目核验。
      */
     List<OfficeProductDto> forFloor(String floorId, String projectId, List<OfficeProductDto> catalog,
                                     boolean external, boolean selection) {
@@ -78,13 +78,10 @@ class QuotationCatalog {
         if (rule == null) return external ? List.of() : catalog;
         Set<String> selected = pricingService.selectedIds(floorId);
         Map<String, OfficeProductDto> visible = new LinkedHashMap<>();
-        for (OfficeProductDto product : catalog) {
-            if (!external || (selected.contains(product.getId()) && !LocalProductReference.isLocal(product.getId()))) {
-                visible.put(product.getId(), product);
-            }
-        }
         if (external) {
             localCatalog.selectedForWorkspace(rule.workspaceId(), selected).forEach(p -> visible.put(p.getId(), p));
+        } else {
+            catalog.forEach(p -> visible.put(p.getId(), p));
         }
         // 公共目录超时或分页时只补查当前楼层缺少的已选款，禁止用零售价替代项目价。
         var missing = new HashSet<>(selected);
@@ -92,8 +89,11 @@ class QuotationCatalog {
         missing.removeIf(LocalProductReference::isLocal);
         if (!missing.isEmpty()) {
             try {
-                String view = visibility.resolveViewMode();
-                if (!"none".equals(view)) visible.putAll(visibleSharedProducts(view, missing, links.hiddenRspuIds()));
+                String view = external ? visibility.projectViewMode(rule.workspaceId()) : visibility.resolveViewMode();
+                if (!"none".equals(view)) {
+                    var hidden = external ? links.hiddenForProject(rule.workspaceId()) : links.hiddenRspuIds();
+                    visible.putAll(visibleSharedProducts(view, missing, hidden));
+                }
             } catch (BusinessException unavailable) {
                 log.warn("已选公共规格暂不可用，继续显示本地选品");
             }

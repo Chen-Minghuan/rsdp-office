@@ -42,6 +42,14 @@ public class SharedCatalogService {
         return catalogAccess.capabilities().managed() ? "managed" : "none";
     }
 
+    /** 仅用于已核验项目访问权的外部成员，来源必须由项目记录解析。 */
+    String projectViewMode(String workspaceId) {
+        var workspace = workspaceMapper.selectById(workspaceId);
+        if (workspace == null || !"DEALER".equals(workspace.getWorkspaceType())) return "none";
+        if (Boolean.TRUE.equals(workspace.getSharedCatalogEnabled())) return "full";
+        return catalogAccess.boundFactoryCode(workspaceId) != null ? "managed" : "none";
+    }
+
     /** 当前用户是否可见公共库（仅工作区级开关；成员无个人开关）。 */
     public boolean canViewSharedCatalog(OfficeUser user) {
         if (user == null || Boolean.TRUE.equals(user.getIsSystemAdmin())) {

@@ -133,7 +133,7 @@ const teamText = computed(() => {
 const budget = computed(() => {
   const { budgetTotal, budgetStatus } = loadedBudget.value ?? props.project
   if (budgetTotal == null || budgetStatus === 'UNAVAILABLE') return '—'
-  return new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY', minimumFractionDigits: 0 }).format(budgetTotal)
+  return money(budgetTotal)
 })
 const drawing = computed(() => store.files[0])
 const drawingStatus = computed(() => {
