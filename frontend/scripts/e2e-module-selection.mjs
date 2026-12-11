@@ -98,7 +98,7 @@ try {
   await page.getByRole('button',{name:'按场地排布',exact:true}).click()
   assert.equal(Number((await page.getByTestId('module-capacity').innerText()).replace(/[^0-9]/g,'')),3)
   await page.getByTestId('apply-layout').click()
-  await page.getByRole('button',{name:'确认当前排版',exact:false}).click()
+  await page.getByTestId('auto-confirm-recommend').click()
   await page.reload({waitUntil:'networkidle'})
   await choose('cabinet-mobile','收纳')
   await page.getByTestId('layout-unchanged').waitFor()
