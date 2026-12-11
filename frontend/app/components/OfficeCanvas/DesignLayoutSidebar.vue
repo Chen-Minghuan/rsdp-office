@@ -75,12 +75,12 @@ const catalogCategories = computed(() => isMeetingSpace.value ? ['会议与洽�
 const nameSeatSuggestion = computed(() => Number(zone.value?.name.match(/(?:\(|（)?(\d+)\s*人/)?.[1] || 0))
 // LAYOUT-036：按面积推荐人数（2 ㎡/人为可调策略值，非规范）；一键采用，手动改过不覆盖。
 const areaSeatSuggestion = computed(() => zone.value ? Math.max(0, Math.floor(zoneNetAreaMm2(zone.value) / 1_000_000 / AREA_PER_SEAT_HINT_M2)) : 0)
-// LAYOUT-036：当前求解目标对应的目标值（目标人数；最大容量无目标）
-const goalCount = computed(() => (preferences.objective || 'target-seats') === 'target-seats' ? preferences.targetSeats : 0)
+// LAYOUT-036：当前求解目标对应的目标值（目标人数/兼容旧固定件数；最大容量无目标）
+const goalCount = computed(() => (preferences.objective || 'target-seats') === 'fixed-quantity' ? preferences.fixedQuantity || 0 : (preferences.objective || 'target-seats') === 'target-seats' ? preferences.targetSeats : 0)
 watch(() => zone.value?.id, () => {
   preferences.meetingTrainingArrangement = undefined
   Object.assign(preferences, defaultLayoutPreferences(), JSON.parse(JSON.stringify(zone.value?.layoutPreferences || {})))
-  if (preferences.objective === 'fixed-quantity') preferences.objective = 'target-seats'
+  preferences.scoreMode = 'legacy'
   activeStep.value = props.embedded ? 'settings' : 'module'
 }, { immediate: true })
 
@@ -147,10 +147,10 @@ watch(() => zone.value?.id, () => {
   if (!presetsForProductStyle(productStyle.value).some(preset => preset.id === presetId.value)) presetId.value = defaultPresetForProductStyle(productStyle.value).id
   delete spacing.pairMm
   const meetingDefaults = isMeetingLayout.value && settings.layoutContext !== 'meeting' ? { wallMm: 1200, aisleMm: 1200 } : {}
-  const savedSpacing = isMeetingLayout.value && settings.layoutContext !== 'meeting' ? {} : settings.spacing
-  Object.assign(spacing, OFFICE_LAYOUT_SPACING, meetingDefaults, savedSpacing)
-  if (settings.spacing.pairMm !== undefined && settings.spacing.faceGapMm === undefined && settings.mode === 'faceToFace') spacing.faceGapMm = settings.spacing.pairMm
-  if (settings.spacing.pairMm !== undefined && settings.spacing.backGapMm === undefined && settings.mode === 'backToBack') spacing.backGapMm = settings.spacing.pairMm
+  const activeDefaults = isMeetingLayout.value
+    ? { wallMm: 1200, aisleMm: 1200 }
+    : (officeArrangementPreset(presetId.value)?.defaults || {})
+  Object.assign(spacing, OFFICE_LAYOUT_SPACING, activeDefaults)
 }, { immediate: true })
 
 const availablePresets = computed(() => presetsForProductStyle(isMeetingLayout.value ? 'meeting-table' : productStyle.value))
@@ -175,6 +175,14 @@ const activeStepIndex = computed(() => layoutPanelSteps.value.findIndex(step => 
 
 const selectedSize = computed(() => selectedModule.value.sizeOptions?.some(([w, d]) => w === unitW.value && d === unitD.value)
     ? `${unitW.value},${unitD.value}` : '')
+
+const dimensionError = computed(() => !Number.isFinite(unitW.value) || !Number.isFinite(unitD.value) || unitW.value < 50 || unitD.value < 50 ? '模块宽和深需不少于 50 mm' : '')
+
+function stepDimension(axis: 'w' | 'd', delta: number) {
+  const target = axis === 'w' ? unitW : unitD
+  const current = Number.isFinite(target.value) ? target.value : 50
+  target.value = Math.max(50, Math.round(current + delta))
+}
 
 const currentFurniture = computed(() => zone.value ? store.furnitureForZone(zone.value.id) : [])
 // 通道直接读写 zone.layoutPreferences（画布拖动也写同一份），不走面板本地副本，避免双写分叉。
@@ -232,9 +240,9 @@ const ringParts = computed(() => {
   const preview = proposal.value?.furniture.find(item => item.furnitureTemplateId === selectedModule.value.id)
   return meetingRingDescription(selectedModule.value.id, preview?.w ?? unitW.value, preview?.h ?? unitD.value)
 })
-watch([proposal, showPreview, draftApplied], () => {
+watch([proposal, showPreview, draftApplied, dimensionError], () => {
   applicationMessage.value = ''
-  emit('preview', zone.value && showPreview.value ? { zoneId: zone.value.id, furniture: draftApplied.value ? [] : proposal.value?.furniture || [], replaceIds: proposal.value?.replaceIds || [], seatClearanceMm: preferences.seatClearanceMm } : null)
+  emit('preview', zone.value && showPreview.value && !dimensionError.value ? { zoneId: zone.value.id, furniture: draftApplied.value ? [] : proposal.value?.furniture || [], replaceIds: proposal.value?.replaceIds || [], seatClearanceMm: preferences.seatClearanceMm } : null)
 }, { immediate: true, deep: true })
 onUnmounted(() => emit('preview', null))
 
@@ -267,7 +275,7 @@ function selectPreset(id: OfficeArrangementPresetId) {
   if (!preset || !preset.styleIds.includes(productStyle.value)) return
   presetId.value = id
   arrangement.value = preset.baseMode
-  Object.assign(spacing, preset.defaults)
+  Object.assign(spacing, OFFICE_LAYOUT_SPACING, preset.defaults)
 }
 
 function goToStep(step: LayoutPanelStep) {
@@ -304,6 +312,7 @@ function undoModuleDeletion() {
 
 async function addToCanvas() {
   if (store.furniturePlacement) { store.cancelFurniturePlacement(); return }
+  if (dimensionError.value) { applicationMessage.value = dimensionError.value; return }
   const zoneId = zone.value?.id
   const moduleId = selectedModule.value.id
   const width = unitW.value
@@ -316,7 +325,7 @@ async function addToCanvas() {
 }
 
 async function applyLayout() {
-  if (!zone.value || !proposal.value || proposal.value.problem || draftApplied.value) return
+  if (!zone.value || !proposal.value || proposal.value.problem || dimensionError.value || draftApplied.value) return
   const live = props.currentPreview
   if (!live || live.zoneId !== zone.value.id || !live.furniture.length) {
     applicationMessage.value = '请先显示并核对当前方案预览，再应用'
@@ -457,6 +466,7 @@ defineExpose({ selectModule })
               </div>
             </div>
             <label v-if="(preferences.objective || 'target-seats') === 'target-seats'" class="flex items-center justify-between gap-1.5">{{ isGeneral ? '目标数量' : '目标人数' }}<input v-model.number="preferences.targetSeats" :aria-label="isGeneral ? '目标数量' : '目标人数'" type="number" min="0" max="500" class="w-24 rounded-none border border-line px-2 py-1"></label>
+            <p v-else-if="preferences.objective === 'fixed-quantity'" data-testid="legacy-fixed-quantity-note" class="text-[10px] text-muted">沿用旧方案固定件数（{{ preferences.fixedQuantity || 0 }} {{ isMeetingLayout ? '椅' : '件' }}），点击上方可切换目标人数或最大容量。</p>
             <p v-else class="text-[10px] text-muted">探索当前硬约束下可容纳的上限（估计值，非施工或法规核准容量）。</p>
             <p v-if="(preferences.objective || 'target-seats') === 'target-seats' && !isGeneral && areaSeatSuggestion > 0 && !preferences.targetSeats" class="text-[10px] text-muted">按面积约可容 {{ areaSeatSuggestion }} 人（策略参考值）<button type="button" data-testid="adopt-area-seats" class="ml-1 text-bronze underline decoration-dotted" @click="preferences.targetSeats = areaSeatSuggestion">采用</button></p>
             <p class="text-[10px] text-muted">{{ isGeneral ? '0 表示未指定数量；多件请选择按场地排布。' : '0 表示未指定；房名中的人数需确认后使用。' }}</p>
@@ -495,13 +505,26 @@ defineExpose({ selectModule })
             <div class="flex gap-1.5">
               <label class="flex-1">
                 <span class="text-[10px] text-muted">宽 (mm)</span>
-                <input v-model.number="unitW" aria-label="模块宽度（毫米）" type="number" min="50" step="50" class="w-full h-8 px-2 border border-line rounded-none text-xs outline-none focus:border-bronze">
+                <div class="flex h-8 border border-line focus-within:border-bronze">
+                  <input v-model.number="unitW" aria-label="模块宽度（毫米）" type="number" min="50" step="any" class="min-w-0 flex-1 h-full px-2 rounded-none text-xs outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" @keydown.up.prevent="stepDimension('w', 50)" @keydown.down.prevent="stepDimension('w', -50)">
+                  <div class="flex flex-col border-l border-line w-5">
+                    <button type="button" aria-label="模块宽度增加 50 毫米" class="flex-1 text-[8px] leading-none text-muted hover:bg-[#f7f3ef]" @click="stepDimension('w', 50)">▲</button>
+                    <button type="button" aria-label="模块宽度减少 50 毫米" class="flex-1 border-t border-line text-[8px] leading-none text-muted hover:bg-[#f7f3ef]" @click="stepDimension('w', -50)">▼</button>
+                  </div>
+                </div>
               </label>
               <label class="flex-1">
                 <span class="text-[10px] text-muted">深 (mm)</span>
-                <input v-model.number="unitD" aria-label="模块进深（毫米）" type="number" min="50" step="50" class="w-full h-8 px-2 border border-line rounded-none text-xs outline-none focus:border-bronze">
+                <div class="flex h-8 border border-line focus-within:border-bronze">
+                  <input v-model.number="unitD" aria-label="模块进深（毫米）" type="number" min="50" step="any" class="min-w-0 flex-1 h-full px-2 rounded-none text-xs outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" @keydown.up.prevent="stepDimension('d', 50)" @keydown.down.prevent="stepDimension('d', -50)">
+                  <div class="flex flex-col border-l border-line w-5">
+                    <button type="button" aria-label="模块进深增加 50 毫米" class="flex-1 text-[8px] leading-none text-muted hover:bg-[#f7f3ef]" @click="stepDimension('d', 50)">▲</button>
+                    <button type="button" aria-label="模块进深减少 50 毫米" class="flex-1 border-t border-line text-[8px] leading-none text-muted hover:bg-[#f7f3ef]" @click="stepDimension('d', -50)">▼</button>
+                  </div>
+                </div>
               </label>
             </div>
+            <p v-if="dimensionError" data-testid="module-dimension-error" class="mt-1 text-[10px] text-[#a65e4c]">{{ dimensionError }}</p>
             <p v-if="selectedModule.reference" class="text-[10px] text-muted mt-1.5">{{ selectedModule.reference.code }} · {{ selectedModule.reference.sizeSource }}尺寸</p>
             <label v-if="isTrainingLayout" class="mt-2 block text-[10px] text-muted">培训排布
               <select v-model="preferences.meetingTrainingArrangement" aria-label="培训排布" class="mt-1 block w-full border border-line bg-white p-1.5 text-xs">
@@ -620,7 +643,7 @@ defineExpose({ selectModule })
           <button
               data-testid="apply-layout"
               class="w-full px-4 py-2 rounded-none text-xs font-semibold text-white bg-bronze hover:bg-bronze-dark flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
-              :disabled="!autoPlan?.slots.length || !!proposal?.problem || draftApplied || !previewReady"
+              :disabled="!autoPlan?.slots.length || !!proposal?.problem || !!dimensionError || draftApplied || !previewReady"
               @click="applyLayout"
           >
             <AppIcon name="cube" size="3.5" />
