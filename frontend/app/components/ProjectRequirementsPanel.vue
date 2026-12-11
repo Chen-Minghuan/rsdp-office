@@ -123,7 +123,7 @@ async function saveEdit() {
     data-testid="project-requirements-panel"
     @dblclick="viewMode === 'raw' && startEdit()"
   >
-    <div class="flex items-center justify-between gap-2">
+    <div class="requirements-head flex flex-wrap items-center justify-between gap-2 gap-y-1">
       <div class="flex items-center gap-2">
         <span class="h-6 w-1 rounded-full bg-bronze" aria-hidden="true" />
         <h2 class="text-sm font-bold text-ink">项目需求</h2>

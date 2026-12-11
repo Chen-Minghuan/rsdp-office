@@ -25,6 +25,25 @@ export interface SpaceReviewConfirmation {
   confirmedAt?: string
 }
 
+export interface CustomerCommentTextBlock {
+  type: 'text'
+  text: string
+}
+
+export interface CustomerCommentProductBlock {
+  type: 'product'
+  mentionId: string
+  productId: string
+  productName: string
+}
+
+export type CustomerCommentBlock = CustomerCommentTextBlock | CustomerCommentProductBlock
+
+export interface CustomerComment {
+  version: 1
+  blocks: CustomerCommentBlock[]
+}
+
 export interface ZoneObject {
   id: string
   kind: 'zone'
@@ -36,6 +55,7 @@ export interface ZoneObject {
   zoneType: ZoneType
   seats: number
   note: string
+  customerComment?: CustomerComment
   tone: ToneKey
   calibratedWidth?: number
   calibratedHeight?: number

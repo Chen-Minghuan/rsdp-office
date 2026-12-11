@@ -163,7 +163,7 @@ async function clearAutomaticLayout() {
   <aside :class="['flex flex-none flex-col overflow-hidden border-y border-r border-line bg-white', collapsed ? 'w-12' : 'w-[360px]']" data-testid="design-workflow-sidebar">
     <div v-if="!referencePanelVisible" v-show="!collapsed" class="flex-none border-b border-line px-3 py-2.5">
       <div class="mb-2 flex items-center justify-between gap-2">
-        <button class="inline-flex items-center gap-1 text-[11px] text-muted hover:text-[#3f7f52]" @click="store.setCanvasMode('overview')">
+        <button v-if="!openSelection" class="inline-flex items-center gap-1 text-[11px] text-muted hover:text-[#3f7f52]" @click="store.setCanvasMode('overview')">
           <AppIcon name="arrowLeft" size="3.5" />
           <span>返回空间总览</span>
         </button>

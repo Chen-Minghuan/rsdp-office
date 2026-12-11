@@ -72,7 +72,7 @@ try {
     if (request.method() === 'GET' && renderFloorId) {
       const zoneId = new URL(request.url()).searchParams.get('zoneId')
       const preview = renderPreviews.get(zoneId)
-      assert.ok(!preview || preview.floorId === renderFloorId, '效果图必须从空间所属楼层查询')
+      assert.ok(!preview || preview.floorId === renderFloorId, `效果图必须从空间所属楼层查询：请求楼层=${renderFloorId}，空间楼层=${preview?.floorId}，空间=${zoneId}`)
       return respond(preview ? [preview.item] : [])
     }
     if (path === '/api/v1/office/projects' && request.method() === 'GET') {
@@ -160,7 +160,7 @@ try {
   assert.equal(await appSidebar.locator('.sidebar-content').evaluate(element => getComputedStyle(element).scrollbarWidth), 'none', '侧栏应隐藏原生纵向滚动条，但保留滚动能力')
   const sidebarResizeHandle = page.getByTestId('sidebar-resize-handle')
   assert.equal(await sidebarResizeHandle.count(), 1, '桌面端应提供侧栏宽度拖拽把手')
-  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 240, '侧栏默认宽度应为 240px')
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 176, '侧栏默认宽度应为 176px')
 
   async function dragSidebarTo(offsetX) {
     const box = await sidebarResizeHandle.boundingBox()
@@ -172,14 +172,14 @@ try {
   }
 
   await dragSidebarTo(80)
-  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 320, '向右拖动应增大侧边栏宽度')
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 256, '向右拖动应增大侧边栏宽度')
   await dragSidebarTo(1000)
-  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), await page.evaluate(() => Math.floor(innerWidth / 2)), '侧栏宽度不应超过页面可视宽度的一半')
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 320, '侧栏宽度最大为 320px')
   await dragSidebarTo(-1000)
-  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 192, '侧栏宽度不应小于 192px')
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 176, '侧栏宽度最左为默认 176px')
 
   await page.reload({ waitUntil: 'networkidle' })
-  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 240, '刷新后侧栏宽度应恢复默认值')
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 176, '刷新后应恢复上次侧栏宽度')
   await page.setViewportSize({ width: 600, height: 1000 })
   assert.equal(await sidebarResizeHandle.isVisible(), false, '窄屏不应显示侧栏宽度拖拽把手')
   await page.setViewportSize({ width: 1600, height: 1000 })
@@ -584,6 +584,14 @@ try {
   const layoutStep = mainNav.getByRole('link', { name: '产品选型', exact: true })
   const budgetStep = mainNav.getByRole('link', { name: '项目清单', exact: true })
   const budget = page.locator('.proposal-page')
+  async function expandProposalNavigation() {
+    await page.waitForTimeout(150)
+    const expand = page.getByTestId('sidebar-expand-handle')
+    if (await expand.count()) {
+      await expand.click()
+      await projectTree.waitFor()
+    }
+  }
   async function verifyProjectSteps(active, other) {
     for (const step of [overviewStep, layoutStep, budgetStep]) {
       assert.equal(new URL(await step.getAttribute('href'), baseUrl).searchParams.get('floorId'), active.floorId)
@@ -601,7 +609,7 @@ try {
     await page.getByRole('button', { name: '款式推荐', exact: true }).click()
     assert.equal(await page.getByRole('button', { name: '款式推荐', exact: true }).getAttribute('aria-pressed'), 'true')
     await budgetStep.click()
-    await budget.getByText(`${active.project} / ${active.floor}`, { exact: true }).waitFor()
+    await page.getByTestId('workspace-topbar-context').filter({ hasText: `${active.project} / ${active.floor}` }).waitFor()
     await budget.getByRole('button', { name: new RegExp(active.name) }).first().waitFor()
     await budget.locator('.aside-summary').filter({ hasText: '商品总数' }).getByText(`${active.qty} 件`, { exact: true }).waitFor()
     assert.equal(await budget.getByText(other.name, { exact: true }).count(), 0)
@@ -623,6 +631,7 @@ try {
   await page.getByRole('navigation', { name: '项目总览楼层' }).getByRole('link', { name: '一层', exact: true }).click()
   await roomRow.waitFor()
   await verifyProjectSteps(first, second)
+  await expandProposalNavigation()
 
   // 项目清单左侧空间入口必须进入新版产品选型，不能落到普通设计画布。
   const proposalSpaceButton = projectTree.getByRole('button', { name: `选择排版空间 ${first.name}`, exact: true })
@@ -651,7 +660,8 @@ try {
     && url.searchParams.get('view') === 'products')
   await page.getByTestId('product-scheme').waitFor()
   await budgetStep.click()
-  await budget.getByText(`${first.project} / ${first.floor}`, { exact: true }).waitFor()
+  await page.getByTestId('workspace-topbar-context').filter({ hasText: `${first.project} / ${first.floor}` }).waitFor()
+  await expandProposalNavigation()
 
   // 楼层树在清单内切换时，页面只显示目标楼层的选品核对结果。
   scopedCarts.set(floorTreeTarget.floorId, [{ lineId: `cart-${floorTreeTarget.floorId}`, projectId: floorTreeTarget.floorId, zoneId: floorTreeTarget.zoneId, zoneName: floorTreeTarget.name, productId: 'SAMPLE-OF-03', qty: floorTreeTarget.qty + 1 }])
@@ -669,10 +679,11 @@ try {
   const precheckModal = page.getByTestId('proposal-precheck-modal')
   await precheckModal.waitFor()
   await precheckModal.getByText('选品数量不一致', { exact: true }).waitFor()
-  await precheckModal.getByText(floorTreeTarget.name, { exact: true }).waitFor()
+  const floorSelectionIssue = precheckModal.getByRole('button').filter({ hasText: '选品数量不一致' }).filter({ hasText: floorTreeTarget.name })
+  await floorSelectionIssue.waitFor()
   await precheckModal.getByText('家具 1 件 · 清单 2 件', { exact: true }).waitFor()
   assert.equal(await precheckModal.getByText(first.name, { exact: true }).count(), 0, '弹窗不能显示来源楼层的核对结果')
-  await precheckModal.getByRole('button').filter({ hasText: floorTreeTarget.name }).first().click()
+  await floorSelectionIssue.click()
   await page.waitForURL(url => url.pathname === '/canvas'
     && url.searchParams.get('floorId') === floorTreeTarget.floorId
     && url.searchParams.get('zoneId') === floorTreeTarget.zoneId
@@ -733,9 +744,10 @@ try {
   await page.waitForURL(url => url.searchParams.get('floorId') === first.floorId && url.searchParams.get('zoneId') === first.zoneId)
   await page.getByTestId('office-design-canvas').waitFor()
   await page.goto(`${baseUrl}/proposal?floorId=${first.floorId}&preview=1`, { waitUntil: 'networkidle' })
+  await expandProposalNavigation()
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^3F/ }).click()
   await page.waitForURL(url => url.pathname === '/proposal' && url.search === '?floorId=OFLR-3')
-  await budget.getByText(`${first.project} / 3F`, { exact: true }).waitFor()
+  await page.getByTestId('workspace-topbar-context').filter({ hasText: `${first.project} / 3F` }).waitFor()
   assert.equal(await budget.getByText('方案演示', { exact: true }).count(), 0)
 
   // 删除前保留含全部楼层的旧快照，供后面"迟到的列表响应"竞态回归使用。
@@ -881,16 +893,19 @@ try {
     await assertInsideSidebar(projectTree.getByRole('button', { name: `删除空间 ${longSpaceName}`, exact: true }), `${label}删除空间按钮`)
   }
 
-  await assertLongContentLayout('240px 侧栏')
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 176)
+  await assertLongContentLayout('176px 侧栏')
   await projectListToggle.click()
   await projectList.waitFor()
   await assertContained(projectList, '长项目名项目弹层')
   await assertEllipsized(projectList.getByTitle(longProjectName, { exact: true }), '弹层项目名')
   await assertInsideSidebar(projectList, '项目弹层')
   await projectListToggle.click()
+  await dragSidebarTo(1000)
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 320)
+  await assertLongContentLayout('320px 侧栏')
   await dragSidebarTo(-1000)
-  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 192)
-  await assertLongContentLayout('192px 侧栏')
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 176)
 
   await projectTree.getByTitle('单击折叠，双击修改项目名称', { exact: true }).dblclick()
   const longProjectInput = projectTree.getByRole('textbox', { name: '双击编辑项目名称', exact: true })

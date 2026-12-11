@@ -65,7 +65,7 @@ try {
       await page.getByRole('heading', { name: '登录工作台', exact: true }).waitFor({ timeout: 10000 })
       const url = new URL(page.url())
       assert.equal(url.pathname, '/login')
-      assert.equal(url.searchParams.get('redirect'), destination === '/' ? '/workspace/project-bench?view=drawing' : destination)
+      assert.equal(url.searchParams.get('redirect'), destination === '/' ? null : destination)
       assert.equal(await page.getByRole('navigation', { name: '工作区导航' }).count(), 0)
     }
     assert.equal(workspaceRequests, 0, '匿名访问不应加载工作区 API')
@@ -136,7 +136,7 @@ try {
     }
   }, legacyDraft)
 
-  await page.goto(baseUrl, { waitUntil: 'networkidle' })
+  await page.goto(baseUrl + '/workspace/project-bench', { waitUntil: 'networkidle' })
   await page.getByTestId('project-empty-state').getByRole('alert').waitFor()
   assert.equal(await page.getByText('默认办公项目', { exact: true }).count(), 0)
   assert.equal(canvasReads.length, 0, '项目列表失败时不得读取默认画布')
@@ -186,6 +186,7 @@ try {
     await page.locator('#password').fill('test-password')
     await page.getByRole('button', { name: '登录', exact: true }).click()
     await page.waitForURL(url => !url.pathname.endsWith('/login'))
+    await page.goto(baseUrl + '/workspace/project-bench', { waitUntil: 'networkidle' })
   }
 
   await logoutAndLogin('collaborator')
@@ -246,11 +247,15 @@ try {
   await stalePage.locator('#username').fill('designer')
   await stalePage.locator('#password').fill('test-password')
   await stalePage.getByRole('button', { name: '登录', exact: true }).click()
+  await stalePage.waitForURL(url => !url.pathname.endsWith('/login'))
+  await stalePage.goto(baseUrl + '/workspace/project-bench', { waitUntil: 'domcontentloaded' })
   await stalePage.getByRole('button', { name: '退出登录', exact: true }).waitFor()
   await stalePage.getByRole('button', { name: '退出登录', exact: true }).click()
   await stalePage.locator('#username').fill('dealer')
   await stalePage.locator('#password').fill('test-password')
   await stalePage.getByRole('button', { name: '登录', exact: true }).click()
+  await stalePage.waitForURL(url => !url.pathname.endsWith('/login'))
+  await stalePage.goto(baseUrl + '/workspace/project-bench', { waitUntil: 'networkidle' })
   await openProject(stalePage, '历史项目', '旧楼层')
   releaseStale()
   await stalePage.waitForTimeout(300)

@@ -75,6 +75,10 @@
     "e2e:white-model": "node scripts/e2e-white-model.mjs",
     "e2e:proposal-3d": "node scripts/e2e-proposal-3d.mjs",
     "e2e:proposal-quote": "node scripts/e2e-proposal-quote.mjs",
+    "e2e:proposal-group-nav": "node scripts/e2e-proposal-group-nav.mjs",
+    "e2e:proposal-comments": "node scripts/e2e-proposal-comments.mjs",
+    "test:proposal-customer-comment": "node scripts/test-proposal-customer-comment.mjs",
+    "e2e:sidebar-collapse": "node scripts/e2e-sidebar-collapse.mjs",
     "e2e:floor-references": "node scripts/e2e-floor-references.mjs",
     "e2e:project-permissions": "node scripts/e2e-project-permissions.mjs",
     "e2e:channel-copy": "node scripts/e2e-channel-copy.mjs"

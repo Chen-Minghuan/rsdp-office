@@ -5,7 +5,10 @@ const workspace = useWorkspaceStore()
 const store = useOfficeStore()
 const route = useRoute()
 const showTemplate = ref(false)
+const sidebarCollapsed = useState('app-sidebar-collapsed', () => false)
 const showDesignContext = computed(() => isDesignWorkflow.value && floorReady.value)
+const isProposalPage = computed(() => route.path === '/proposal')
+const showNavExpand = computed(() => isProposalPage.value && sidebarCollapsed.value)
 watch(showDesignContext, visible => { if (!visible) showTemplate.value = false })
 
 function openTemplateLayout(zoneId: string) {
@@ -30,12 +33,15 @@ function openTemplateLayout(zoneId: string) {
         class="primary-link mx-auto px-1 py-2 text-xs font-semibold transition sm:px-3 sm:text-base lg:text-lg"
       >{{ link.label }}</NuxtLink>
     </nav>
-    <div v-if="showDesignContext" class="flex min-w-0 basis-full flex-wrap items-center gap-x-3 px-2 pt-1 text-xs text-neutral-600">
-      <span data-testid="workspace-topbar-context">{{ workspace.currentProjectName }} / {{ workspace.currentFloorName }}</span>
-      <span v-if="store.files[0]" class="hidden max-w-[24rem] truncate sm:inline" :title="store.files[0].name">{{ store.files[0].name }}</span>
-      <button v-if="store.spaceTemplate" type="button" class="text-accent-ink hover:underline" @click="showTemplate = true">
-        查看空间模板<template v-if="!store.spaceTemplateCurrent">（需更新）</template>
-      </button>
+    <div v-if="showDesignContext || showNavExpand" class="flex min-w-0 basis-full flex-wrap items-center gap-x-3 px-2 pt-1 text-xs text-neutral-600">
+      <button v-if="showNavExpand" type="button" class="topbar-nav-expand hidden md:inline-flex" data-testid="sidebar-expand-handle" aria-label="展开项目导航" title="展开项目导航" @click="sidebarCollapsed = false"><AppIcon name="arrowRight" size="3" /><span>项目导航</span></button>
+      <template v-if="showDesignContext">
+        <span data-testid="workspace-topbar-context">{{ workspace.currentProjectName }} / {{ workspace.currentFloorName }}</span>
+        <span v-if="store.files[0]" class="hidden max-w-[24rem] truncate sm:inline" :title="store.files[0].name">{{ store.files[0].name }}</span>
+        <button v-if="store.spaceTemplate" type="button" class="text-accent-ink hover:underline" @click="showTemplate = true">
+          查看空间模板<template v-if="!store.spaceTemplateCurrent">（需更新）</template>
+        </button>
+      </template>
     </div>
     <OfficeCanvasSpaceTemplateDialog
       v-if="showTemplate && showDesignContext"
@@ -49,4 +55,6 @@ function openTemplateLayout(zoneId: string) {
 .primary-link { border-radius: 0.65rem !important; }
 .primary-link:hover { background: var(--color-accent-tint); color: var(--color-accent-ink); }
 .primary-link[aria-current='page'] { background: var(--color-accent); color: white; }
+.topbar-nav-expand { align-items: center; gap: 6px; height: 24px; padding: 0 9px; border: 1px solid var(--color-accent-line); border-radius: 7px !important; background: #fff; color: var(--color-accent-ink); font-size: 11px; font-weight: 700; white-space: nowrap; }
+.topbar-nav-expand:hover { background: var(--color-accent-tint); }
 </style>

@@ -45,6 +45,7 @@ let cart = [cartLine]
 let slot = 'A', otherSlot = null, confirmation = null, submitted = null, conceptSubmitted = null
 let canvasSaves = 0
 let legacyPlanBServed = false
+let proposalExportRequests = 0
 let confirmedSlot = null
 let bundleApiMissing = true
 const seededBundleId = 'BUNDLE-1'
@@ -73,7 +74,7 @@ try {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
-  const context = await browser.newContext({ viewport: { width: 1536, height: 1000 } })
+  const context = await browser.newContext({ viewport: { width: 1536, height: 1000 }, acceptDownloads: true })
   await context.route('**/api/auth/me', route => route.fulfill({ json: {
     code: 200, data: { userId: 'TEST-USER', username: 'test', displayName: 'Alice', role: 'DEALER' },
   } }))
@@ -308,6 +309,10 @@ try {
         candidates: [{ product: { ...product, imageUrl: null, colorPrimaryName: '胡桃色' }, tier: 'EXACT', fitRatio: 1, remainingWidthMm: 100, remainingDepthMm: 100, relevanceScore: 90, matchReason: '测试匹配' }],
       })
     }
+    if (path === `/api/v1/office/projects/${floorId}/proposal/export` && method === 'POST') {
+      proposalExportRequests++
+      return route.fulfill({ status: 200, contentType: 'text/csv;charset=utf-8', body: '\uFEFF空间区域,商品名称,数量\r\n副总办公室,胡桃木办公桌,1' })
+    }
     if (path.endsWith('/proposal-confirmation')) {
       if (method === 'POST') {
         assert.deepEqual(request.postDataJSON(), { canvasRevision: canvas.revision, schemeToken: canvas.schemeToken })
@@ -378,6 +383,16 @@ try {
   } finally {
     releaseCatalog()
   }
+  const schemeBack = page.locator('.scheme-header').getByRole('button', { name: '返回空间总览', exact: true })
+  assert.equal(await schemeBack.count(), 1, '产品选型标题行应提供统一返回入口')
+  assert.equal(await page.getByTestId('design-workflow-sidebar').getByRole('button', { name: '返回空间总览', exact: true }).count(), 0,
+    '产品选型面板打开时不得保留侧栏旧返回入口')
+  assert.equal(await schemeBack.evaluate(element => getComputedStyle(element).borderTopWidth), '0px', '统一返回入口应使用无边框文字链接样式')
+  await schemeBack.click()
+  await page.getByTestId('product-scheme').waitFor({ state: 'detached' })
+  await page.goto(schemeUrl)
+  await page.getByTestId('product-scheme').waitFor()
+  await page.getByTestId('office-design-canvas').waitFor()
   const schemeZoom = page.getByTestId('canvas-zoom-control')
   const schemeZoomSlider = schemeZoom.getByRole('slider', { name: '画布缩放百分比' })
   await schemeZoomSlider.waitFor()
@@ -961,6 +976,9 @@ try {
   assert.equal(applyRequests.length, applyCount + 1)
   assert.deepEqual(applyRequests.at(-1), [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1 }], '应用组合必须按已保存数量选品')
   await page.getByRole('link', { name: '去项目清单确认' }).click()
+  const csvExportButton = page.getByRole('button', { name: '导出方案清单 CSV', exact: true })
+  await csvExportButton.waitFor()
+  assert.equal(await csvExportButton.isDisabled(), true, '方案确认前不得导出项目清单')
   // 有 Plan B 但未确认方案选择：横幅展示两个方案的家具对比，确认方案被预检查拦截
   const choiceBanner = page.getByTestId('proposal-scheme-choice-issues')
   await choiceBanner.getByText('1 个空间待确认方案', { exact: true }).waitFor()
@@ -993,6 +1011,34 @@ try {
   await page.getByText('方案已确认', { exact: true }).waitFor()
   await page.reload()
   await page.getByText('方案已确认', { exact: true }).waitFor()
+  assert.equal(await csvExportButton.isDisabled(), false, '方案确认后允许导出项目清单')
+  await csvExportButton.click()
+  const csvDialog = page.getByTestId('proposal-csv-export-dialog')
+  await csvDialog.waitFor()
+  await csvDialog.getByText('副总办公室', { exact: true }).waitFor()
+  assert.match(await csvDialog.textContent(), /胡桃木办公桌/, '预览必须复用项目清单已解析的商品资料')
+  await csvDialog.getByText('¥1,250.00', { exact: true }).first().waitFor()
+  assert.equal(await csvDialog.getByTestId('proposal-csv-space').getAttribute('rowspan'), '1')
+  await csvDialog.getByTestId('proposal-csv-space-subtotal').getByText('副总办公室合计', { exact: true }).waitFor()
+  assert.match(await csvDialog.getByTestId('proposal-csv-grand-total').textContent(), /商品合计\s*¥1,250\.00/)
+  await csvDialog.getByRole('button', { name: '取消', exact: true }).click()
+  await csvDialog.waitFor({ state: 'hidden' })
+  assert.equal(proposalExportRequests, 0, '取消预览不得发起导出')
+  await csvExportButton.click()
+  await csvDialog.waitFor()
+  const csvDownload = page.waitForEvent('download')
+  const csvExportResponse = page.waitForResponse(`**/api/v1/office/projects/${floorId}/proposal/export`)
+  await page.getByTestId('proposal-csv-export-confirm').click()
+  assert.equal((await csvExportResponse).status(), 200)
+  const download = await csvDownload
+  assert.equal(download.suggestedFilename(), 'RSDP_办公方案_演示BOM.csv')
+  assert.equal(await download.failure(), null)
+  assert.equal(proposalExportRequests, 1, '确认预览后只导出一次')
+  await csvDialog.waitFor({ state: 'hidden' })
+  const csvSuccessDialog = page.getByTestId('proposal-csv-success-dialog')
+  await csvSuccessDialog.getByText('方案清单导出成功', { exact: true }).waitFor()
+  await csvSuccessDialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await csvSuccessDialog.waitFor({ state: 'hidden' })
   await page.goto(schemeUrl)
   await page.getByRole('button', { name: '暖木自然', exact: true }).click()
   await page.getByRole('button', { name: '生成方案效果图', exact: true }).click()
