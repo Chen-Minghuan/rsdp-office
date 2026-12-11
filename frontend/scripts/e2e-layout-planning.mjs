@@ -283,9 +283,9 @@ try {
   const mixedPanel = page.getByTestId('mixed-auto-layout-panel')
   assert.equal(await page.getByTestId('mixed-spacing-presets').count(), 0, '组合面板不再提供三档间距快捷按钮')
   assert.equal(await mixedPanel.getByText('标准方案间距 · 修改后三档联动', { exact: true }).count(), 0)
-  await mixedPanel.locator('label:has-text("离墙距离") input').fill('0')
-  await mixedPanel.locator('label:has-text("组合净距") input').fill('900')
-  await mixedPanel.locator('label:has-text("距保留家具") input').fill('0')
+  for (const label of ['离墙距离', '组合净距', '距保留家具']) {
+    assert.equal(await mixedPanel.locator(`label:has-text("${label}")`).count(), 0, `组合面板不再提供${label}输入`)
+  }
   await page.getByTestId('mixed-target-seats').fill('0')
   assert.equal(await page.getByTestId('mixed-layout-count').innerText(), '4 件', '办公桌椅与沙发茶几各一套，不按空间尽量排满')
   assert.equal(await page.locator('[data-preview-id]').count(), 0, '选择功能模块不会立即出图')

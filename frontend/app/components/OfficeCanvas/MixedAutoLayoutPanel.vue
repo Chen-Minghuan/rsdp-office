@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { LayoutPreview, LayoutProposal, LayoutReference, LayoutReferenceEditing } from '~/types/layoutPlanning'
 import type { ZoneObject } from '~/types/office'
-import type { OfficeLayoutSpacing } from '~/utils/officeAutoLayout'
 import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { confirmedLayoutProblem, defaultLayoutPreferences } from '~/utils/layoutPlanning'
 import { mixedPlacementProblem, planMixedLayout, referenceLayoutSnapshot, referenceLegendHints, rotateReferenceSelection, deleteReferenceSelection, REFERENCE_TEMPLATES, MIXED_LAYOUT_CATEGORIES, MIXED_CATEGORY_IDS } from '~/utils/mixedLayout'
@@ -18,7 +17,6 @@ const store = useOfficeStore()
 const guard = useRecognitionGuard()
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
 const preferences = reactive(defaultLayoutPreferences())
-const spacing = reactive<OfficeLayoutSpacing>({ ...OFFICE_LAYOUT_SPACING })
 const applicationMessage = ref('')
 const previewReady = ref(false)
 const selectedCandidateIndex = ref(0)
@@ -57,7 +55,7 @@ const proposal = computed(() => {
   if (!room || !props.categoryIds.length) return null
   const items = store.furnitureForZone(room.id)
   const options = { objective: preferences.objective, fixedQuantity: preferences.fixedQuantity, scoreMode: preferences.scoreMode }
-  return planMixedLayout(room, items, props.categoryIds, spacing, preferences.targetSeats, options)
+  return planMixedLayout(room, items, props.categoryIds, OFFICE_LAYOUT_SPACING, preferences.targetSeats, options)
 })
 const activeProposal = computed(() => {
   const base = proposal.value
@@ -387,7 +385,7 @@ async function apply() {
   const zoneId = zone.value.id
   const proposal = activeProposal.value
   if (!await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId || activeProposal.value !== proposal || !previewReady.value) return
-  const savedPreferences = applicationPreferences(zone.value, activeCandidate.value?.spacing || spacing)
+  const savedPreferences = applicationPreferences(zone.value, activeCandidate.value?.spacing || OFFICE_LAYOUT_SPACING)
   const snapshot = withPreviewPositions(activeProposal.value)
   if (!snapshot || !store.applyLayoutProposal(zone.value.id, snapshot, savedPreferences)) { applicationMessage.value = '预览已过期或存在越界、重叠、约束冲突，请重新生成或调整'; return }
   applicationMessage.value = `已生成 ${activeProposal.value.furniture.length} 件家具的组合布局，可在产品选型中继续调整`
@@ -417,9 +415,6 @@ async function apply() {
           <label v-else-if="preferences.objective === 'fixed-quantity'" class="flex items-center justify-between gap-2">工位套数<input v-model.number="preferences.fixedQuantity" data-testid="mixed-fixed-quantity" type="number" min="0" max="500" class="w-24 rounded-none border border-line px-2 py-1"></label>
           <p v-else-if="preferences.objective === 'max-capacity'" class="text-[10px] leading-relaxed text-muted">探索当前硬约束下可容纳的工位上限（估计值，非核准容量）。</p>
         </div>
-        <label class="flex items-center justify-between gap-2">离墙距离 mm<input v-model.number="spacing.wallMm" type="number" min="0" step="100" class="w-24 rounded-none border border-line px-2 py-1"></label>
-        <label class="flex items-center justify-between gap-2">组合净距 mm<input v-model.number="spacing.aisleMm" type="number" min="0" step="100" class="w-24 rounded-none border border-line px-2 py-1"></label>
-        <label class="flex items-center justify-between gap-2" title="生成的功能组与保留家具之间的最小净距">距保留家具 mm<input v-model.number="spacing.gapMm" type="number" min="0" step="100" class="w-24 rounded-none border border-line px-2 py-1"></label>
         <label class="flex items-center justify-between gap-2 text-muted">综合评分排序<input v-model="preferences.scoreMode" type="checkbox" true-value="balanced" false-value="legacy" data-testid="mixed-score-mode" aria-label="综合评分排序"></label>
         <div class="border-t border-line pt-2">
           <button type="button" data-testid="mixed-layout-reference" class="w-full border border-accent bg-accent px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-accent-ink disabled:opacity-50" :disabled="!hasSource || referenceBusy || !!referenceEditing" @click="requestReference">{{ referenceEditing ? '参考草稿待应用' : referencePreparing ? '正在准备底图…' : referenceRunning ? '正在识别…' : '参考原图摆位' }}</button>

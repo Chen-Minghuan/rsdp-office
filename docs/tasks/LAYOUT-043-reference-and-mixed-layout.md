@@ -14,7 +14,7 @@
 
 - `GET /api/v1/office/floors/{floorId}/layout-reference/source?analysisId=…&revision=…` 返回有访问权的当前图纸栅格。
 - `POST /api/v1/office/floors/{floorId}/layout-reference/recognize` 接收同一分析版本和 PNG 裁图，可选 `hints`（图例名称/参考尺寸）与 `spaceContext`（裁图毫米宽深、房间宽深/净面积）。后端按裁图毫米与准备后图像像素计算 mm/px 并注入提示词；比例不一致、面积量级不可能或字段非法时整体降级为无比例识别。返回仍是裁图归一化家具框、方向、分组和置信度，不增加毫米字段。沿用 `DASHSCOPE_API_KEY` 和现有视觉模型配置。见 [LAYOUT-053](LAYOUT-053-reference-scale-context.md)。
-- 新组合记录 `layoutPreferences.mixed.spacing` 与家具 `mixedBundleId`。离墙、不同功能组间的组合净距和距保留家具净距在生成、拖动提示、应用、确认和 Java 保存核验中使用相同口径。已保存的历史布局沿用原有校验。
+- 新组合记录 `layoutPreferences.mixed.spacing` 与家具 `mixedBundleId`。组合面板不再提供离墙、不同功能组间组合净距和距保留家具净距的自定义输入，新组合固定使用 `OFFICE_LAYOUT_SPACING`（离墙 0、组合净距 900、距保留家具 0 mm）。默认间距在生成、拖动提示、应用、确认和 Java 保存核验中使用相同口径；算法仍接受显式间距入参，已保存的历史布局沿用各自间距校验。
 - 通路和椅后／柜前活动区是候选比较和现场复核指标。采样宽度为策略值，精确建筑通行另行核验。
 
 ## 验证范围
@@ -38,3 +38,5 @@
 已应用的家具在画布单击后打开「产品选型」并滚动到该件的尺寸编辑区。宽深仍按家具本地方向输入，改尺寸时保留旋转后外包占地的左上锚点，校验当前家具与空间边界、约束和其他家具，成功后将本空间排版置为待确认。专项 UI mock 覆盖从已确认排版直接打开详情、90° 贴墙柜从 1200 缩到 1000 mm、越界拒绝和确认失效。
 
 2026-12-10 当前入口为紫色按钮直调识别，全部有效结果进入可编辑参考草稿，处理 low 和重叠后由用户显式应用，见 [LAYOUT-055](LAYOUT-055-direct-reference-recognition.md)；此前独立参考面板、线稿卡片、手工补录及短暂自动应用版本的验证保留为历史记录，不代表当前 UI。
+
+2026-12-11 按用户要求移除组合面板的「离墙距离、组合净距、距保留家具」三个可调输入及可变状态，新组合固定使用 `OFFICE_LAYOUT_SPACING`；算法入参、默认约束、历史布局间距和参考原图全零间距均不变。前端构建、`test:mixed-layout`、`e2e:preview-drag` 通过，预览拖动专项实际断言三个输入均不存在，并继续通过组合生成、拖动、应用及参考识别流程。`e2e:layout-planning` 仍在本改动前已记录的第 198 行「undo restores associated selections」断言失败，未执行到本次组合面板段。浏览器用例使用本机 Chrome 和模拟 API；真实后端/Qwen、业务验收、独立 lint/typecheck 与统一 CI 未执行。

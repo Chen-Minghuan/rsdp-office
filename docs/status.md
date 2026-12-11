@@ -1,3 +1,5 @@
+2026-12-11 [LAYOUT-043 组合面板移除三项间距输入](tasks/LAYOUT-043-reference-and-mixed-layout.md) 删除「离墙距离、组合净距、距保留家具」三个可调输入及可变状态，新组合固定使用 `OFFICE_LAYOUT_SPACING`（0/900/0 mm）；算法、默认约束、历史布局间距及参考原图全零间距不变。前端构建、`test:mixed-layout`、`e2e:preview-drag` 通过，专项实际断言三个输入不存在并覆盖后续组合与参考流程；`e2e:layout-planning` 仍停在既有第 198 行撤销选品断言，未进入本次组合段。浏览器使用本机 Chrome 和模拟 API；真实联调、业务验收、独立 lint/typecheck 与统一 CI 未执行。
+
 2026-12-11 [LAYOUT-055 参考识别固定图例宽深提示词](tasks/LAYOUT-055-direct-reference-recognition.md) 提示词要求模型选定一条图例记录后，按固定 widthMm/depthMm、方向和有效 crop 尺度生成同中心归一化 bbox，同一 templateId 多规格不得混用，不得按绘制大小、遮挡或截断缩放；缺少尺度时低可信且不保证固定毫米尺寸。仅改提示词和请求断言，后端响应与前端家具几何不做二次覆写。JDK 21 定向 42 项通过；Java 全量 727 项，0 失败、0 错误、67 跳过；真实 Qwen 遵守提示词与固定图纸业务验收未执行。
 
 2026-12-11 [LAYOUT-055 参考草稿右键编辑](tasks/LAYOUT-055-direct-reference-recognition.md) 草稿家具右键打开共用尺寸弹窗，支持毫米宽深、原位换图例、水平镜像、复制、90°/任意角度旋转与删除；操作仅更新归一化草稿和 manual 证据，任意角度保留本地宽深，仍须显式应用并通过完整校验。前端构建、两项纯函数、`e2e:preview-drag`、`e2e:multi-furniture`、`e2e:single-space` 与 `e2e:workflows` 通过；浏览器均使用模拟 API 和本机 Chrome，真实后端/Qwen、业务验收、独立 lint/typecheck 与统一 CI 未执行。

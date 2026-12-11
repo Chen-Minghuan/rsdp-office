@@ -171,6 +171,10 @@ try {
   await page.getByText('方案一：根据固定模板布局', { exact: true }).waitFor()
   await page.getByText('方案二：根据参考图布局', { exact: true }).waitFor()
   assert.equal(await page.getByTestId('mixed-layout-reference').evaluate(el => el.parentElement?.previousElementSibling?.textContent?.includes('综合评分排序')), true, '参考原图入口位于参数设置区底部')
+  const mixedPanel = page.getByTestId('mixed-auto-layout-panel')
+  for (const label of ['离墙距离', '组合净距', '距保留家具']) {
+    assert.equal(await mixedPanel.locator(`label:has-text("${label}")`).count(), 0, `组合面板不再提供${label}输入`)
+  }
   await page.getByTestId('mixed-layout-generate').click()
   await previewItems.first().waitFor()
   // 刷新会恢复默认吸附；组合拖动仍使用无吸附的精确位移。
