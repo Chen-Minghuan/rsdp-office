@@ -1,3 +1,4 @@
+import polygonClipping from 'polygon-clipping'
 import type { FurnitureObject, ZoneObject } from '~/types/office'
 import type { LayoutExclusion } from '~/types/layoutPlanning'
 import type { LayoutRegion, SpatialFacility } from '~/types/spatial'
@@ -253,6 +254,32 @@ function betterRingDistance(candidate: RingDistance, best: RingDistance): boolea
   return !!candidate.centered && !best.centered && candidate.distanceMm <= best.distanceMm + 1e-6
 }
 
+/** 面积重叠的标注点：优先最大交集区域质心；凹形质心不在交集内时回退到交集边界顶点。 */
+function overlapAnnotationPoint(first: Ring, second: Ring): Point | null {
+  const intersection = polygonClipping.intersection([first], [second]) as Ring[][]
+  let bestArea = 0
+  let bestPoint: Point | null = null
+  for (const polygon of intersection) {
+    const outer = polygon[0]
+    if (!outer || outer.length < 3) continue
+    let crossSum = 0, cx = 0, cy = 0
+    for (let index = 0; index < outer.length; index++) {
+      const a = outer[index]!, b = outer[(index + 1) % outer.length]!
+      const cross = a[0] * b[1] - b[0] * a[1]
+      crossSum += cross
+      cx += (a[0] + b[0]) * cross
+      cy += (a[1] + b[1]) * cross
+    }
+    const area = Math.abs(crossSum) / 2
+    if (area <= 1e-9 || area <= bestArea) continue
+    let point: Point = [cx / (3 * crossSum), cy / (3 * crossSum)]
+    if (!pointInRing(first, point) || !pointInRing(second, point) || polygon.slice(1).some(hole => pointInRing(hole, point))) point = [...outer[0]!]
+    bestArea = area
+    bestPoint = point
+  }
+  return bestPoint
+}
+
 /**
  * 两个占地环的最小净距（边到边）。一个环完整包住另一个时按 0 处理，
  * 并把标注点放在被包住环的中心，避免画出穿模的负距离线。
@@ -266,6 +293,10 @@ export function ringDistance(first: Ring, second: Ring): RingDistance {
     }
   }
   if (!Number.isFinite(best.distanceMm)) return { distanceMm: 0, from: first[0] || [0, 0], to: second[0] || [0, 0] }
+  if (best.distanceMm <= 1e-6) {
+    const overlap = overlapAnnotationPoint(first, second)
+    if (overlap) return { distanceMm: 0, from: overlap, to: overlap }
+  }
   if (best.distanceMm > 1e-6) {
     const inner = pointInRing(first, second[0]!) ? second : pointInRing(second, first[0]!) ? first : null
     if (inner) {

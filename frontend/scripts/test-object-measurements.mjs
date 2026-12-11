@@ -24,6 +24,14 @@ const { ringDistance, collectMeasureTargets, linkAnnotationLabels, wallEdgeId, p
 const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
 assert.equal(ringDistance(rect(0, 0, 100, 100), rect(150, 0, 100, 100)).distanceMm, 50)
 assert.equal(ringDistance(rect(0, 0, 100, 100), rect(50, 50, 100, 100)).distanceMm, 0)
+// PR #84：部分重叠的 0mm 标注必须位于真实交集内，不得使用首条边起点。
+const overlapA = rect(0, 0, 100, 100)
+const overlapB = rect(50, -20, 100, 40)
+const overlap = ringDistance(overlapA, overlapB)
+assert.equal(overlap.distanceMm, 0)
+assert.deepEqual(overlap.from, [75, 10], '重叠交集 x=50–100、y=0–20 的中心')
+assert.deepEqual(overlap.to, overlap.from)
+assert.deepEqual(ringDistance(overlapB, overlapA).from, [75, 10], '交换端点顺序不改变交集标注点')
 const zone = { id: 'Z', polygon: rect(0, 0, 1000, 1000) }
 const furniture = [
   { id: 'A', kind: 'furniture', zoneId: 'Z', x: 100, y: 100, w: 100, h: 100, rotation: 0 },

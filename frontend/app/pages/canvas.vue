@@ -207,6 +207,7 @@ watch(bundles, (current, previous) => {
 watch(tool, value => { if (value.startsWith('constraints')) showUnderlay.value = true })
 watch(() => !!referenceEditing.value, active => {
   if (active) {
+    measureLinkActive.value = false
     tool.value = 'select'
     selectedId.value = null
     showUnderlay.value = true

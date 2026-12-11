@@ -1,4 +1,4 @@
-# BUG-084 测距二次评审三项问题
+# BUG-084 测距评审问题
 
 日期：2026-12-10
 关联：Chen-Minghuan/rsdp-office PR #84 / LAYOUT-052
@@ -38,3 +38,61 @@
 - `git diff --check`
 
 浏览器用例使用模拟 API 和独立预览服务。未执行真实后端联调、触屏验收或 Java 全量测试；本次没有 Java 改动。
+
+## 2026-12-10 第三轮评审：六项修复
+
+第 5 点 L 型桌内角命中问题按用户要求保持待定，本轮未修改。
+
+### 现象与根因
+
+1. 空间设计测距中按 Delete/Backspace 会删除房间：全局键盘入口仍进入普通删除分支，`deleteSpace` 也没有测距状态保护。
+2. 从画布选区域 3 后再从列表选区域 1，拖动仍可能作用于旧区域；显隐开关还可能被旧拖动草稿覆盖：列表只写只读 computed，没有完整初始化选择状态，旧 `regionEditPreview` 继续参与渲染。
+3. 旧布置区选中后 Shift 点设施，Delete 可能命中旧目标：设施加选没有清除异类选中状态。
+4. 参考原图摆位与测距能同时开启：两个模式之间只有单向或没有互斥，指针处理和 Esc 顺序发生冲突。
+5. 测距进入校准后取消，再做独立校准会自动回到测距：`measureResume` 在取消校准时未清理。
+6. 两个闭合环面积重叠时 0 mm 标注可能出现在 `[0,0]` 等无关角点：`segmentDistance` 相交时直接返回 `p1`，它不是实际交点，也不保证位于重叠区域内。
+
+### 修复
+
+- 测距时在 `traceKey` 拦截 Delete/Backspace，并在 `deleteSpace` 做第二层状态保护。
+- 画布与列表复用 `selectRegion`；列表只切换选中并清空旧草稿，实际顶点编辑再创建新草稿。
+- Shift 点设施保留同类多选，清除其他类型选中及编辑草稿。
+- 测距与参考原图摆位双向互斥。
+- 校准应用或取消都消费一次性 `measureResume`，只有直接从测距进入并成功应用校准才恢复测距。
+- 只在闭合环零距离时求真实面积交集，以最大交集区域质心作为标注点；不全局改变墙线、折线或正距离规则。
+
+### 验证
+
+新增断言在旧实现上分别复现了房间被删除、旧布置区继续编辑、参考面板不关闭和重叠标注点错误；修复后通过。最终执行：
+
+- `pnpm build`
+- `node scripts/test-object-measurements.mjs`
+- `node scripts/test-review-measure.mjs`
+- `node scripts/e2e-review-measure.mjs`
+- `node scripts/e2e-measure-anything.mjs`
+- `node scripts/e2e-space-review.mjs`
+- `node scripts/e2e-channel-copy.mjs`
+- `node scripts/e2e-layout-regions.mjs`
+- `node scripts/e2e-reference-measure.mjs`
+- `git diff --check`
+
+全部通过。UI 验证使用模拟 API 与独立预览服务；未执行真实后端联调、触屏验收或 Java 全量测试。真实画布待用户实测，当前改动未提交。
+
+## 2026-12-10 实测反馈：删除提示与参考家具保留
+
+### 现象与根因
+
+1. 测距中 Delete/Backspace 已阻止删除，但用户不知道操作为什么无效：键盘守卫只 `preventDefault` 后返回，没有调用反馈逻辑。
+2. 参考原图摆位中识别出的家具，在点击测距后全部消失：这些线稿由临时 `referenceEditing` 驱动，上轮互斥实现直接把状态设为 `null`，右侧面板和画布层因此同时卸载。数据未被删除，但视觉反馈等同于消失。
+
+### 修复
+
+- 删除键拦截复用 `flagMeasureError`，在测距操作条给出 2.6 秒明确提示，保留输入框正常编辑行为。
+- 开启测距时深拷贝并挂起参考编辑状态，面板关闭后仍用快照渲染只读家具；只读家具不响应拖动和 Delete，但加入测距目标，可直接点击量距。
+- Esc 或再点测距退出后恢复原参考面板；测距中主动打开新的参考摆位时不恢复旧快照，避免覆盖新状态。
+
+### 验证
+
+新增断言先在旧实现失败：删除键后仍为普通 `hint`，测距后参考画布层等待超时。修复后通过构建、三项相关纯函数及 `e2e-review-measure`、`e2e-reference-measure`、`e2e-measure-anything`、`e2e-space-review`、`e2e-channel-copy`、`e2e-layout-regions`。其中参考专项实际添加一个参考家具，验证进入测距不消失、可测距、Delete 不删除及 Esc 恢复。
+
+额外 `e2e-reference-layouts` 在早期“选择空间 测试会议室”按钮处超时，未进入本轮参考摆位路径，不记为通过。真实画布待用户复测；当前未提交、未推送。

@@ -110,6 +110,19 @@ try {
   await page.getByTestId('cancel-measure').waitFor()
   assert.equal(await hint.getAttribute('data-state'), 'hint', '校准完成后自动回到测距操作提示')
 
+  // PR #84：测距是只读工具，Delete / Backspace 不得删除此前选中的整个房间。
+  const beforeDelete = await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones))
+  await clickSource([200, 200])
+  await pendingPoint.waitFor()
+  await page.keyboard.press('Delete')
+  await page.keyboard.press('Backspace')
+  assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones)), beforeDelete, '测距中的删除键不改变房间')
+  assert.equal(await hint.getAttribute('data-state'), 'error', '删除键在测距操作条中给出明确提示')
+  assert.ok((await hint.innerText()).includes('测距中不能删除空间'), '提示说明不能删除的原因和退出方式')
+  await pendingPoint.waitFor()
+  await page.keyboard.press('Escape')
+  await page.getByTestId('tool-measure').click()
+
   // 3. 与产品选型一致：首点立即显示，悬停出现实时虚线/读数与横纵辅助线，水平近轴吸附
   await clickSource([200, 200])
   await pendingPoint.waitFor()
@@ -162,6 +175,21 @@ try {
   assert.equal(await preview.count(), 0, '退出后实时轨迹与辅助线消失')
   const afterMeasure = await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects)
   assert.equal(afterMeasure.length, beforeMeasure.length, '测距不新增空间对象')
+
+  // 7. 从测距进入校准后取消：恢复标记必须消费，下一次独立校准不得自动进入测距。
+  await page.evaluate(() => localStorage.clear())
+  await page.goto(baseUrl + '/canvas?analysisId=REVIEW-TEST', { waitUntil: 'networkidle' })
+  await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
+  await page.getByTestId('tool-measure').click()
+  await page.getByTestId('measure-start-calibration').click()
+  await page.getByTestId('cancel-calibration').click()
+  await page.getByRole('button', { name: '尺寸校准', exact: true }).click()
+  for (const point of [[100, 100], [700, 100]]) await clickSource(point)
+  await page.getByLabel('校准参考长度（毫米）').fill('6000')
+  await page.getByRole('button', { name: '应用校准', exact: true }).click()
+  await page.getByTestId('calibration-bar').waitFor({ state: 'detached' })
+  assert.equal(await page.getByTestId('cancel-measure').count(), 0, '独立校准完成后不得恢复已取消的测距')
+  assert.equal(await page.getByTestId('measure-hint').count(), 0)
   assert.deepEqual(errors, [], '页面不应有运行时错误')
   console.log('review-measure e2e passed: calibration gate, auto resume, axis snap, diagonal readout, inline error, Esc')
 } catch (failure) {

@@ -63,3 +63,27 @@
 测试调试中另修正 `e2e-channel-copy` 的合成菜单事件：显式构造带 `ctrlKey` 的 `MouseEvent`，避免普通 `Event` 丢失修饰键而误取消放置；此修正不改变产品行为。
 
 验证：新增用例先在旧实现上失败，再通过最小实现转绿。最终 `pnpm build`、`test-object-measurements`、`test-review-measure`、`e2e-measure-anything`、`e2e-channel-copy`、`e2e-review-measure`、`e2e-space-review` 与 `git diff --check` 均通过。真实画布旋转家具、跨房间点击与连续复制手感仍待人工验收；改动未提交。
+
+## 2026-12-10 PR #84 三轮评审：六项修复（第 5 点待定）
+
+本轮按用户要求只处理第 1、2、3、4、6、7 点；第 5 点 L 型桌内角命中问题未修改。
+
+1. **测距中误删空间**：`SpaceReview.traceKey` 在普通删除分支前拦截测距状态下的 Delete/Backspace，`deleteSpace` 同时增加测距保护。输入框、文本域、下拉框与可编辑元素仍保留正常键盘行为。
+2. **布置区列表切换仍编辑旧对象**：画布与列表统一走 `selectRegion` 初始化选中状态；列表入口只定位选中并清空旧 `regionEditPreview`，真正拖顶点时再建立草稿，显隐/启停始终读取最新 store 几何。
+3. **Shift 选设施后 Delete 作用于旧目标**：设施加选保留同类多选，但清除家具、通道、建筑标注和布置区等异类选中与草稿，Delete 只删除当前设施。
+4. **参考摆位与测距同时激活**：开启测距时关闭参考摆位；开启参考摆位时退出测距并恢复选择工具，避免两套指针与 Esc 语义叠加。
+5. **校准误恢复测距**：`measureResume` 改为一次性标记，应用或取消校准都会清理；仅「测距 → 校准 → 应用」自动回测距，取消后再独立校准不会误恢复。
+6. **0 mm 重叠标注落在无关角点**：仅闭合环面积重叠时使用 `polygon-clipping` 求真实交集，优先取最大交集区域质心，凹形质心不可用则回退到交集边界顶点。正距离、包含关系、折线和全局 `segmentDistance` 规则不变。
+
+验证：重叠标注、测距删除空间、布置区旧对象和参考层不关闭等新增断言先在旧实现失败，修复后通过。最终通过 `pnpm build`、`test-object-measurements`、`test-review-measure`、`e2e-review-measure`、`e2e-measure-anything`、`e2e-space-review`、`e2e-channel-copy`、`e2e-layout-regions`、新增 `e2e-reference-measure` 与 `git diff --check`。浏览器用例使用模拟 API 和独立预览服务；真实画布人工验收、真实后端联调尚未执行，改动未提交。
+
+### 2026-12-10 实测修正：删除提示与识别家具保留
+
+用户实测指出：测距中阻止 Delete/Backspace 后没有任何反馈；从参考原图摆位点击测距时，识别出的家具随右侧面板一起消失，看起来像被删除。
+
+- **删除提示**：`SpaceReview.traceKey` 拦截删除键时调用既有 `flagMeasureError`，在测距操作条显示“测距中不能删除空间，Esc 退出测距后可删除”，2.6 秒后恢复普通操作提示；房间保护和输入框例外不变。
+- **参考状态挂起而非丢弃**：`CanvasBoard` 开启测距时通过 `cloneReferenceEditing` 保存当前参考快照，再关闭编辑面板；画布改用该快照继续渲染家具，标记 `data-reference-readonly`。只读层不拦截空白取点，参考家具点击只登记测距端点，不进入拖动，Delete 也不删除。
+- **参考家具可测**：只读参考家具加入 `MeasureLinks` 的家具目标集合，仍走真实轮廓净距计算，可与另一个家具、设施、墙或底图坐标点测距。
+- **退出恢复**：Esc 或再点「测距」退出时恢复原参考面板与标记；若测距中主动重新打开参考摆位，则保留新状态并退出测距，不用旧快照覆盖。跨空间时旧快照不会恢复到新空间。
+
+验证：新增断言在旧实现分别失败为 `data-state='hint'` 和参考画布层消失；修复后 `pnpm build`、`test-object-measurements`、`test-review-measure`、`test-reference-layouts`、`e2e-review-measure`、`e2e-reference-measure`、`e2e-measure-anything`、`e2e-space-review`、`e2e-channel-copy`、`e2e-layout-regions` 通过。额外运行的 `e2e-reference-layouts` 在早期等待 `.review-rooms` 中“选择空间 测试会议室”按钮时超时，尚未进入参考摆位和本轮代码路径，因此不记为通过。真实画布仍待用户复测；未提交。

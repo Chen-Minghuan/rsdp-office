@@ -28,6 +28,7 @@ import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 import type { MeasurementChannelEntry, MeasureKind, MeasureLinkObject } from '~/utils/objectMeasurements'
 import { parseWallEdgeId, pointToSegmentDistanceMm, wallEdgeId } from '~/utils/objectMeasurements'
 import { zoneRing } from '~/utils/spatial/review'
+import { cloneReferenceEditing } from '~/utils/layoutReference'
 
 
 const store = useOfficeStore()
@@ -57,6 +58,8 @@ const layoutPreview = defineModel<LayoutPreview | null>('layoutPreview', { defau
 const activePreview = computed(() => layoutPreview.value?.zoneId === store.designZoneId ? layoutPreview.value : null)
 const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEditing', { default: null })
 const activeReference = computed(() => referenceEditing.value?.zoneId === store.designZoneId ? referenceEditing.value : null)
+/** 测距期间挂起参考编辑，但保留一份只读快照；退出后恢复，避免识别家具突然消失。 */
+const suspendedReference = ref<LayoutReferenceEditing | null>(null)
 const viewRotation = defineModel<number>('viewRotation', { default: 0 })
 const tool = defineModel<string>('tool', { default: 'select' })
 const selectedId = defineModel<string | null>('selectedId')
@@ -110,6 +113,7 @@ const operationStatus = computed(() => {
   if (regionMessage.value) return regionMessage.value
   if (facilityMessage.value) return facilityMessage.value
   if (constraintMessage.value) return constraintMessage.value
+  if (referenceReadonly.value) return '识别家具已保留为只读测距参考 · Esc 退出测距并恢复参考摆位'
   if (activeReference.value && tool.value === 'select') return referenceFeedback.value || (activeReference.value.placement ? '点击画布放置家具 · 空格旋转 · Esc 或右键取消' : '点击选中参考家具 · 拖动调整位置 · 空格旋转 · Delete 删除')
   if (activePreview.value && tool.value === 'select') return '预览家具可直接拖动调整，应用时按调整后的位置生成 · 空白处框选已排版家具'
   if (isConstraintTool.value) return constraintKind.value === 'WINDOW' ? '沿墙拖出窗线，自动贴墙；拖动端点调整长度，Esc 取消' : constraintKind.value === 'DOOR_CLEARANCE' ? '从门扇铰链角拖向开启区域，Esc 取消' : '在当前空间底图上拖出矩形标注，Esc 取消'
@@ -654,6 +658,8 @@ const measureLinkActive = defineModel<boolean>('measureLinkActive', { default: f
 const linkPending = ref<{ kind: MeasureKind; id: string; point?: [number, number] } | null>(null)
 const measureHover = ref<[number, number] | null>(null)
 const measuredPair = ref<MeasureLinkObject[]>([])
+const visibleReference = computed(() => activeReference.value || (measureLinkActive.value && suspendedReference.value?.zoneId === store.designZoneId ? suspendedReference.value : null))
+const referenceReadonly = computed(() => !!visibleReference.value && !activeReference.value)
 function measurementHighlighted(kind: MeasureKind, id: string): boolean {
   if (!measureLinkActive.value) return false
   if (linkPending.value?.kind === kind && linkPending.value.id === id) return true
@@ -738,7 +744,15 @@ function clearMeasurement() {
 }
 watch(measureLinkActive, active => {
   clearMeasurement()
-  if (!active) return
+  if (!active) {
+    const suspended = suspendedReference.value
+    suspendedReference.value = null
+    // 若用户在测距中主动重新打开参考摆位，保留新状态，不用旧快照覆盖。
+    if (suspended && !referenceEditing.value && suspended.zoneId === store.designZoneId) referenceEditing.value = suspended
+    return
+  }
+  suspendedReference.value = activeReference.value ? cloneReferenceEditing(activeReference.value) : null
+  referenceEditing.value = null
   store.cancelFurniturePlacement()
   store.cancelChannelPlacement()
   selectedChannelIds.value = []
@@ -816,13 +830,14 @@ watch(() => activeReference.value?.zoneId, () => {
   }
 })
 const referenceFurnitureItems = computed(() => {
-  const state = activeReference.value
+  const state = visibleReference.value
   if (!state?.crop) return []
   return state.marks.flatMap((mark, index) => {
     const item = referenceFurniture(mark, state.crop!, state.zoneId, 'reference-' + index)
     return item ? [{ item, index, mark }] : []
   })
 })
+const measurementFurniture = computed(() => [...dimensionFurniture.value, ...referenceFurnitureItems.value.map(entry => entry.item)])
 const selectedReference = computed(() => referenceFurnitureItems.value.find(entry => entry.index === activeReference.value?.selected)?.item)
 const editableFurniture = computed(() => activeReference.value ? referenceFurnitureItems.value.map(entry => entry.item) : furniture.value)
 function dragFurnitureItem(item: FurnitureObject) {
@@ -1109,6 +1124,26 @@ function finishSketch() {
   sketchHover.value = null
 }
 
+/** 画布与列表共用的布置区选中初始化；列表入口只选中，不启动拖动。 */
+function selectRegion(region: LayoutRegion) {
+  selectedId.value = null
+  selectedFurnitureIds.value = []
+  selectedChannelIds.value = []
+  selectedConstraintIds.value = []
+  constraintEditPreview.value = null
+  selectedFacilityIds.value = []
+  facilityEditPreview.value = null
+  selectedRegionIds.value = [region.regionId]
+  regionMessage.value = ''
+  regionEditPreview.value = JSON.parse(JSON.stringify(region)) as LayoutRegion
+}
+function selectRegionFromList(region: LayoutRegion) {
+  drag.value = null
+  selectRegion(region)
+  // 列表只定位选中，不保留拖动副本；显隐/启停等修改始终读取最新 store 几何。
+  regionEditPreview.value = null
+}
+
 /** 布置区选中 + 拖动（body 移动）；与家具/通道/建筑标注选中互斥。 */
 function onRegionPointerDown(region: LayoutRegion, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
@@ -1123,14 +1158,7 @@ function onRegionPointerDown(region: LayoutRegion, e: PointerEvent) {
     return
   }
   const p = point(e)
-  selectedId.value = null
-  selectedFurnitureIds.value = []
-  selectedChannelIds.value = []
-  selectedConstraintIds.value = []
-  selectedFacilityIds.value = []
-  selectedRegionIds.value = [region.regionId]
-  regionMessage.value = ''
-  regionEditPreview.value = JSON.parse(JSON.stringify(region)) as LayoutRegion
+  selectRegion(region)
   drag.value = { mode: 'region', id: region.regionId, cx: p.x, cy: p.y }
   canvasWindow.value.setPointerCapture(e.pointerId)
   e.preventDefault()
@@ -1181,6 +1209,14 @@ function onFacilityPointerDown(facility: SpatialFacility, e: PointerEvent) {
   if (measureLinkActive.value) { pinMeasureLink('facility', facility.facilityId, e); return }
   // Shift+左键 = 加选/取消设施，用于多对象两两测距；不进入拖动。
   if (e.shiftKey) {
+    // 同类设施仍可加选；其他类型的旧编辑目标必须退出，Delete 只作用于当前设施。
+    selectedId.value = null
+    selectedFurnitureIds.value = []
+    selectedChannelIds.value = []
+    selectedConstraintIds.value = []
+    constraintEditPreview.value = null
+    selectedRegionIds.value = []
+    regionEditPreview.value = null
     const togglingOff = selectedFacilityIds.value.includes(facility.facilityId)
     selectedFacilityIds.value = togglingOff ? selectedFacilityIds.value.filter(id => id !== facility.facilityId) : [...selectedFacilityIds.value, facility.facilityId]
     facilityMessage.value = ''
@@ -1286,6 +1322,12 @@ function referenceCenterInRoom(p: { x: number; y: number }) {
 }
 
 function onReferencePointerDown(index: number, e: PointerEvent) {
+  const entry = referenceFurnitureItems.value[index]
+  if (measureLinkActive.value) {
+    if (e.button !== 0 || tool.value !== 'select' || !entry) return
+    pinMeasureLink('furniture', entry.item.id, e)
+    return
+  }
   const state = activeReference.value
   const mark = state?.marks[index]
   if (tool.value === 'pan' || state?.placement) { onPointerDown(e); return }
@@ -2732,15 +2774,15 @@ function furnitureProduct(o: FurnitureObject) {
         </div>
       </div>
 
-      <div v-if="activeReference" class="absolute inset-0 pointer-events-none" data-testid="reference-canvas-layer">
-        <div class="absolute inset-0 pointer-events-auto" :class="activeReference.placement ? 'cursor-crosshair' : tool === 'pan' ? 'cursor-grab' : 'cursor-default'" @pointerdown.stop="onPointerDown" />
+      <div v-if="visibleReference" class="absolute inset-0 pointer-events-none" data-testid="reference-canvas-layer" :data-reference-readonly="referenceReadonly ? 'true' : undefined">
+        <div v-if="activeReference" class="absolute inset-0 pointer-events-auto" :class="activeReference.placement ? 'cursor-crosshair' : tool === 'pan' ? 'cursor-grab' : 'cursor-default'" @pointerdown.stop="onPointerDown" />
         <button v-for="{ item, index, mark } in referenceFurnitureItems" :key="item.id" type="button"
           :data-reference-index="index" :data-reference-confidence="mark.confidence" :aria-label="item.label"
-          :aria-pressed="activeReference.selected === index"
-          class="pointer-events-auto cursor-move border-0 p-0" :class="activeReference.selected === index ? 'bg-green-100/70' : mark.confidence === 'low' ? 'bg-amber-100/70 opacity-80' : 'bg-transparent'"
+          :aria-pressed="activeReference?.selected === index"
+          class="pointer-events-auto border-0 p-0" :class="[activeReference?.selected === index ? 'bg-green-100/70' : mark.confidence === 'low' ? 'bg-amber-100/70 opacity-80' : 'bg-transparent', referenceReadonly ? 'cursor-crosshair' : 'cursor-move']"
           :style="furnitureStyle(dragFurnitureItem(item))" @pointerdown.stop="onReferencePointerDown(index, $event)"
-          @click="$event.detail === 0 && !activeReference.placement && (activeReference.selected = index)">
-          <OfficeCanvasFurniturePreview :template-id="item.furnitureTemplateId!" :width-mm="item.w" :depth-mm="item.h" :stroke-scale="1 / store.zoom" :show-seat="false" :selected="activeReference.selected === index" />
+          @click="activeReference && $event.detail === 0 && !activeReference.placement && (activeReference.selected = index)">
+          <OfficeCanvasFurniturePreview :template-id="item.furnitureTemplateId!" :width-mm="item.w" :depth-mm="item.h" :stroke-scale="1 / store.zoom" :show-seat="false" :selected="activeReference?.selected === index || measurementHighlighted('furniture', item.id)" :highlight-color="measurementHighlighted('furniture', item.id) ? '#16a34a' : undefined" />
         </button>
       </div>
 
@@ -2750,7 +2792,7 @@ function furnitureProduct(o: FurnitureObject) {
         <line v-for="edge in measuredWallEdges" :key="edge.id" :x1="edge.a[0]" :y1="edge.a[1]" :x2="edge.b[0]" :y2="edge.b[1]" stroke="#16a34a" :stroke-width="4 / store.zoom" stroke-linecap="round" />
       </svg>
       <OfficeCanvasMeasureLinks v-if="mode === 'design' && designZone && (measuredPair.length || linkPending)"
-        :zone="designZone" :furniture="dimensionFurniture" :facilities="displayedFacilities" :obstacles="displayedDesignObstacles"
+        :zone="designZone" :furniture="measurementFurniture" :facilities="displayedFacilities" :obstacles="displayedDesignObstacles"
         :regions="displayedRegions" :channels="measureChannels" :links="measuredPair" :pending="linkPending" :hover="measureHover" :removable="false"
         :zoom="store.zoom" :view-rotation="viewRotation" :world="worldBounds" />
 
@@ -2820,7 +2862,7 @@ function furnitureProduct(o: FurnitureObject) {
               </div>
             </div>
             <p v-if="!designRegions.length" class="mt-1.5 text-[10px] leading-relaxed text-muted">暂无布置区。用工具栏「布置区」绘制矩形或多边形；不绘制时维持全房间可排。</p>
-            <div v-for="region in displayedRegions" :key="region.regionId" :data-region-id="region.regionId" class="mt-2 cursor-pointer border p-2" :class="selectedRegionId === region.regionId ? 'border-[#589153]' : 'border-line'" @click="selectedRegionId = region.regionId">
+            <div v-for="region in displayedRegions" :key="region.regionId" :data-region-id="region.regionId" class="mt-2 cursor-pointer border p-2" :class="selectedRegionId === region.regionId ? 'border-[#589153]' : 'border-line'" @click="selectRegionFromList(region)">
               <div class="flex items-center gap-1.5">
                 <input
                   :value="region.name"

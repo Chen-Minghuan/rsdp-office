@@ -394,7 +394,7 @@ function redoEdit() {
   store.redo()
 }
 function deleteSpace(zoneId: string) {
-  if (tracing.value || calibrating.value || drag.value) return
+  if (tracing.value || calibrating.value || measuring.value || drag.value) return
   const zone = store.zones.find(item => item.id === zoneId)
   if (!zone || !store.deleteZone(zone.id)) return
   if (selectedVertex.value?.zoneId === zoneId) selectedVertex.value = null
@@ -424,6 +424,7 @@ function startCalibration() {
 function cancelCalibration() {
   calibrating.value = false
   calibrationPoints.value = []
+  measureResume.value = false
 }
 function applyCalibration(length: number) {
   if (calibrationPoints.value.length !== 2) return
@@ -432,10 +433,11 @@ function applyCalibration(length: number) {
     notify('参考点不能重合，实际长度必须大于零')
     return
   }
+  const resumeMeasure = measureResume.value
   cancelCalibration()
   fit()
   notify('图纸比例已更新，可直接进入家具排版')
-  if (measureResume.value) startMeasure()
+  if (resumeMeasure) startMeasure()
 }
 watch(() => calibrating.value && calibrationPoints.value.length === 2, ready => {
   if (ready) nextTick(() => calibrationInput.value?.focus())
@@ -707,6 +709,13 @@ function traceKey(event: KeyboardEvent) {
   if (event.key === 'Escape' && drag.value) { event.preventDefault(); drag.value = null; selectedVertex.value = null; axisGuides.value = null; notify('已取消本次轮廓调整') }
   if (event.key === 'Escape' && booleanPicks.value.length) { event.preventDefault(); booleanPicks.value = [] }
   else if (event.key === 'Escape' && (tool.value === 'merge' || tool.value === 'subtract')) { event.preventDefault(); tool.value = 'select' }
+  if ((event.key === 'Delete' || event.key === 'Backspace') && measuring.value && !event.repeat) {
+    const target = event.target as HTMLElement | null
+    if (target?.closest('input, textarea, select, [contenteditable]')) return
+    event.preventDefault()
+    flagMeasureError('测距中不能删除空间，Esc 退出测距后可删除')
+    return
+  }
   if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat && !tracing.value && !sketching.value && !calibrating.value && !drag.value && (selectedId.value || selectedVertex.value)) {
     const target = event.target as HTMLElement | null
     if (target?.closest('input, textarea, select, [contenteditable]')) return
