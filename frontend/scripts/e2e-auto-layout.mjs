@@ -72,7 +72,7 @@ try {
   await page.getByTestId('apply-layout').click()
   let furniture = (await state()).objects.filter(object => object.kind === 'furniture' && object.zoneId === 'STRICT-ROOM')
   assert.equal(furniture.length, initialCapacity)
-  assert.ok(furniture.every(item => item.layoutSettings.arrangementPresetId === 'straight-desk-row' && item.layoutSettings.arrangementRuleVersion === '2026-10-edge-fill-v7'))
+  assert.ok(furniture.every(item => item.layoutSettings.arrangementPresetId === 'straight-desk-row' && item.layoutSettings.arrangementRuleVersion === '2026-10-edge-fill-v7' && item.layoutSettings.spacing?.faceGapMm === 1000))
 
   await page.getByRole('tab', { name: '选择排布', exact: true }).click()
   await page.getByRole('button', { name: '一字对坐', exact: true }).click()
@@ -80,6 +80,7 @@ try {
   await page.getByTestId('apply-layout').click()
   furniture = (await state()).objects.filter(object => object.kind === 'furniture' && object.zoneId === 'STRICT-ROOM')
   assert.ok(furniture.some(item => item.rotation === 180 || item.rotation === 270), '对坐应包含朝向相对的桌列')
+  assert.ok(furniture.every(item => item.layoutSettings.spacing?.faceGapMm === 1600))
 
   await page.getByTestId('tab-product-selection').click()
   await page.locator('[data-auto-module-id="desk-screen-l"]').click()
@@ -91,6 +92,9 @@ try {
   await page.getByRole('tab', { name: '调整参数', exact: true }).click()
   assert.equal(await page.getByTestId('advanced-spacing').count(), 0)
   assert.ok(Number((await page.getByTestId('module-capacity').innerText()).replace(/[^0-9]/g, '')) > 0)
+  await page.getByTestId('apply-layout').click()
+  furniture = (await state()).objects.filter(object => object.kind === 'furniture' && object.zoneId === 'STRICT-ROOM')
+  assert.ok(furniture.every(item => item.layoutSettings.spacing?.faceGapMm === 900))
   assert.deepEqual(errors, [])
   console.log('严格产品样式 UI 通过：样式兼容排布过滤、1000/1600/900mm 默认间距、L 型屏风六种拓扑和布局快照版本均通过。')
 } finally {
