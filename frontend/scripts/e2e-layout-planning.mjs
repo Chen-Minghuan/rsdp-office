@@ -154,9 +154,11 @@ try {
   const actual = await page.locator('[data-testid="office-design-canvas"] .board-element[data-id]').filter({ has: page.locator('[data-furniture-template]') }).evaluateAll(nodes => nodes.map(n => ({ x: n.style.left, y: n.style.top, w: n.style.width, h: n.style.height, transform: n.style.transform })))
   assert.deepEqual(actual, preview, 'preview and applied placement use identical geometry')
   await page.getByTestId('layout-unchanged').waitFor()
-  assert.ok(await page.getByTestId('apply-layout').isDisabled())
-  await page.getByRole('button', { name: '确认当前排版', exact: false }).click()
+  assert.equal(await page.getByTestId('apply-layout').count(), 0)
+  await page.getByTestId('auto-confirm-recommend').waitFor()
+  await page.getByTestId('auto-confirm-recommend').click()
   assert.ok((await state()).objects.filter(item => item.kind === 'furniture').every(item => item.layoutConfirmed))
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByRole('spinbutton', { name: '目标人数', exact: true }).fill('60')
   // LAYOUT-035：座位不足迁入统一预警块（红级+修改建议）。人均面积阈值触发由单测覆盖（需要密集小空间场景）。
   const shortfallWarning = page.locator('[data-warning-id="shortfall"]')
