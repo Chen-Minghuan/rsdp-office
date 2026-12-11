@@ -465,17 +465,98 @@ export function deleteReferenceSelection(state: LayoutReferenceEditing) {
   state.placement = null
 }
 
-export function rotateReferenceSelection(state: LayoutReferenceEditing) {
-  if (state.placement) {
-    state.placement.rotation = (state.placement.rotation + 90) % 360
-    return
+function selectedReferenceItem(state: LayoutReferenceEditing): FurnitureObject | null {
+  if (state.selected === null || !state.crop) return null
+  const mark = state.marks[state.selected]
+  return mark ? referenceFurniture(mark, state.crop, state.zoneId, `reference-${state.selected}`) : null
+}
+
+/** 草稿仍以裁图归一化 bbox 保存；所有弹窗编辑经同一入口换算回毫米图元。 */
+function writeReferenceFurniture(mark: LayoutReferenceMark, crop: LayoutReference['crop'], item: FurnitureObject): string | null {
+  if (![item.x, item.y, item.w, item.h, item.rotation, crop.x, crop.y, crop.w, crop.h].every(Number.isFinite)
+    || item.w < 10 || item.h < 10 || crop.w <= 0 || crop.h <= 0) return '家具尺寸、位置或底图范围无效'
+  const footprint = officeFurnitureFootprint(item)
+  const centerX = item.x + item.w / 2, centerY = item.y + item.h / 2
+  Object.assign(mark, {
+    x: (centerX - footprint.w / 2 - crop.x) / crop.w,
+    y: (centerY - footprint.h / 2 - crop.y) / crop.h,
+    width: footprint.w / crop.w,
+    depth: footprint.h / crop.h,
+    rotation: ((item.rotation % 360) + 360) % 360,
+    localWidthMm: item.w,
+    localDepthMm: item.h,
+    mirrorX: item.mirrorX || undefined,
+    confidence: 'manual',
+  })
+  return null
+}
+
+export function resizeReferenceSelection(state: LayoutReferenceEditing, widthMm: number, depthMm: number): string | null {
+  const item = selectedReferenceItem(state), mark = state.selected === null ? null : state.marks[state.selected]
+  if (!item || !mark || !state.crop) return '所选参考家具无效'
+  if (!Number.isFinite(widthMm) || !Number.isFinite(depthMm) || widthMm < 10 || depthMm < 10) return '家具尺寸无效'
+  if (item.w === widthMm && item.h === depthMm) return null
+  const resized = { ...item, w: widthMm, h: depthMm }
+  const before = officeFurnitureFootprint(item), after = officeFurnitureFootprint(resized)
+  // 与正式家具一致：固定旋转后占地的左上锚点，避免贴墙家具改尺寸后越界。
+  resized.x += before.x - after.x
+  resized.y += before.y - after.y
+  return writeReferenceFurniture(mark, state.crop, resized)
+}
+
+export function replaceReferenceSelection(state: LayoutReferenceEditing, templateId: string): string | null {
+  const item = selectedReferenceItem(state), mark = state.selected === null ? null : state.marks[state.selected]
+  const template = furnitureById.get(templateId)
+  if (!item || !mark || !state.crop || !template) return '所选参考家具或新图例无效'
+  const categoryId = REFERENCE_TEMPLATES[mark.categoryId]?.includes(templateId)
+    ? mark.categoryId
+    : Object.keys(REFERENCE_TEMPLATES).find(id => REFERENCE_TEMPLATES[id]?.includes(templateId))
+  if (!categoryId) return '该图例不支持参考草稿替换'
+  const replacement = {
+    ...item,
+    furnitureTemplateId: template.id,
+    label: template.name,
+    heightMm: template.heightMm,
+    x: item.x + (item.w - template.widthMm) / 2,
+    y: item.y + (item.h - template.depthMm) / 2,
+    w: template.widthMm,
+    h: template.depthMm,
   }
+  const problem = writeReferenceFurniture(mark, state.crop, replacement)
+  if (!problem) Object.assign(mark, { templateId: template.id, categoryId })
+  return problem
+}
+
+export function mirrorReferenceSelection(state: LayoutReferenceEditing): string | null {
   const mark = state.selected === null ? null : state.marks[state.selected]
-  const crop = state.crop
-  if (!mark || !crop) return
-  const width = mark.depth * crop.h / crop.w, depth = mark.width * crop.w / crop.h
-  Object.assign(mark, { x: mark.x + (mark.width - width) / 2, y: mark.y + (mark.depth - depth) / 2, width, depth,
-    rotation: (mark.rotation + 90) % 360, confidence: 'manual' })
+  if (!mark) return '所选参考家具无效'
+  mark.mirrorX = !mark.mirrorX
+  mark.confidence = 'manual'
+  return null
+}
+
+export function duplicateReferenceSelection(state: LayoutReferenceEditing): string | null {
+  const mark = state.selected === null ? null : state.marks[state.selected]
+  if (!mark || !state.crop) return '所选参考家具无效'
+  state.marks.push({
+    ...mark,
+    x: mark.x + 200 / state.crop.w,
+    y: mark.y + 200 / state.crop.h,
+    confidence: 'manual',
+  })
+  return null
+}
+
+export function rotateReferenceSelection(state: LayoutReferenceEditing, angleDeg = 90): string | null {
+  if (!Number.isFinite(angleDeg) || angleDeg % 360 === 0) return '请输入非零旋转角度'
+  if (state.placement) {
+    state.placement.rotation = ((state.placement.rotation + angleDeg) % 360 + 360) % 360
+    return null
+  }
+  const item = selectedReferenceItem(state), mark = state.selected === null ? null : state.marks[state.selected]
+  if (!item || !mark || !state.crop) return '所选参考家具无效'
+  item.rotation = ((item.rotation + angleDeg) % 360 + 360) % 360
+  return writeReferenceFurniture(mark, state.crop, item)
 }
 
 export function referenceFurniture(mark: LayoutReferenceMark, crop: LayoutReference['crop'], zoneId: string, id: string): FurnitureObject | null {
@@ -483,9 +564,11 @@ export function referenceFurniture(mark: LayoutReferenceMark, crop: LayoutRefere
   const footprintW = mark.width * crop.w, footprintH = mark.depth * crop.h
   if (!template || footprintW < 10 || footprintH < 10) return null
   const cx = crop.x + (mark.x + mark.width / 2) * crop.w, cy = crop.y + (mark.y + mark.depth / 2) * crop.h
-  const [w, h] = mark.rotation % 180 === 0 ? [footprintW, footprintH] : [footprintH, footprintW]
+  const [orthogonalW, orthogonalH] = mark.rotation % 180 === 0 ? [footprintW, footprintH] : [footprintH, footprintW]
+  const w = mark.localWidthMm && Number.isFinite(mark.localWidthMm) && mark.localWidthMm >= 10 ? mark.localWidthMm : orthogonalW
+  const h = mark.localDepthMm && Number.isFinite(mark.localDepthMm) && mark.localDepthMm >= 10 ? mark.localDepthMm : orthogonalH
   return {
-    id, kind: 'furniture', x: cx - w / 2, y: cy - h / 2, w, h, rotation: mark.rotation, zoneId,
+    id, kind: 'furniture', x: cx - w / 2, y: cy - h / 2, w, h, rotation: mark.rotation, mirrorX: mark.mirrorX, zoneId,
     productId: '', furnitureTemplateId: template.id, label: template.name, heightMm: template.heightMm,
     layoutRole: template.kind === 'chair' ? 'seat' : 'primary',
   }

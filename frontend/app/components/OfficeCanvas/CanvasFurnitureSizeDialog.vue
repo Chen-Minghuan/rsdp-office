@@ -1,11 +1,20 @@
 <script setup lang="ts">
 import type { FurnitureObject } from '~/types/office'
+import type { LayoutReferenceEditing } from '~/types/layoutPlanning'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { catalogProductPath } from '~/utils/catalogProductReference'
 import { money } from '~/utils/helpers'
 import { furnitureCatalogTemplates, furnitureCategories } from '~/utils/manualFurniture'
+import { deleteReferenceSelection, duplicateReferenceSelection, mirrorReferenceSelection, replaceReferenceSelection, resizeReferenceSelection, rotateReferenceSelection, REFERENCE_TEMPLATES } from '~/utils/mixedLayout'
 
-const props = defineProps<{ item: FurnitureObject | null; itemIds?: string[]; anchor?: HTMLElement | null; canEditGroup?: boolean }>()
+const props = defineProps<{
+  item: FurnitureObject | null
+  itemIds?: string[]
+  anchor?: HTMLElement | null
+  canEditGroup?: boolean
+  referenceEditing?: LayoutReferenceEditing | null
+  referenceIndex?: number | null
+}>()
 const show = defineModel<boolean>('show', { default: false })
 const emit = defineEmits<{
   (event: 'applied', message: string): void
@@ -29,10 +38,15 @@ let positionObserver: ResizeObserver | null = null
 
 // 仅单件编辑时展示绑定商品（批量改尺寸时指向单一商品会误导）
 const isSingle = computed(() => !props.itemIds?.length || props.itemIds.length <= 1)
+const isReference = computed(() => !!props.referenceEditing && props.referenceIndex !== null && props.referenceIndex !== undefined)
 const showActions = computed(() => !!props.item && isSingle.value)
+const referenceTemplateIds = new Set(Object.values(REFERENCE_TEMPLATES).flat())
 const replacementGroups = computed(() => [
-  { label: '自定义图例', templates: store.customModules },
-  ...furnitureCategories.map(label => ({ label, templates: furnitureCatalogTemplates.filter(template => template.category === label) })),
+  ...(isReference.value ? [] : [{ label: '自定义图例', templates: store.customModules }]),
+  ...furnitureCategories.map(label => ({
+    label,
+    templates: furnitureCatalogTemplates.filter(template => template.category === label && (!isReference.value || referenceTemplateIds.has(template.id))),
+  })),
 ].filter(group => group.templates.length))
 // 优先在售列表实时数据，回退 productSelection 快照（与 SelectedFurniturePanel 同口径）
 const boundProduct = computed(() => {
@@ -122,29 +136,41 @@ function replaceCurrent() {
   const item = currentItem()
   if (!item || !replacementId.value) return
   error.value = ''
-  const result = store.replaceFurnitureModule(item.id, replacementId.value)
-  if (reportOperation(result, '已替换家具图例，可点击工具栏撤销', '已替换模块')) show.value = false
+  const result = isReference.value && props.referenceEditing
+    ? replaceReferenceSelection(props.referenceEditing, replacementId.value)
+    : store.replaceFurnitureModule(item.id, replacementId.value)
+  const message = isReference.value ? '已替换草稿家具图例' : '已替换家具图例，可点击工具栏撤销'
+  if (reportOperation(result, message, '已替换')) show.value = false
 }
 
 function mirrorCurrent() {
   const item = currentItem()
   if (!item) return
   error.value = ''
-  reportOperation(store.mirrorFurnitureGroup([item.id], item.zoneId), '已水平镜像当前模块')
+  const result = isReference.value && props.referenceEditing
+    ? mirrorReferenceSelection(props.referenceEditing)
+    : store.mirrorFurnitureGroup([item.id], item.zoneId)
+  reportOperation(result, isReference.value ? '已水平镜像草稿家具' : '已水平镜像当前模块')
 }
 
 function duplicateCurrent() {
   const item = currentItem()
   if (!item) return
   error.value = ''
-  reportOperation(store.duplicateFurniture(item.id), '已复制当前模块', '已复制')
+  const result = isReference.value && props.referenceEditing
+    ? duplicateReferenceSelection(props.referenceEditing)
+    : store.duplicateFurniture(item.id)
+  reportOperation(result, isReference.value ? '已复制草稿家具' : '已复制当前模块', '已复制')
 }
 
 function rotateCurrent() {
   const item = currentItem()
   if (!item) return
   error.value = ''
-  reportOperation(store.rotateFurnitureGroup([item.id], item.zoneId), '已旋转当前模块 90°', '已旋转')
+  const result = isReference.value && props.referenceEditing
+    ? rotateReferenceSelection(props.referenceEditing)
+    : store.rotateFurnitureGroup([item.id], item.zoneId)
+  reportOperation(result, isReference.value ? '已旋转草稿家具 90°' : '已旋转当前模块 90°', '已旋转')
 }
 
 function onRotateAngleInput() {
@@ -161,8 +187,11 @@ function commitRotation() {
   rotateDirty.value = false
   emit('rotate-preview', null)
   error.value = ''
-  const result = store.rotateFurnitureGroup([item.id], item.zoneId, Number(rotateAngle.value))
-  if (!reportOperation(result, `已旋转当前模块 ${rotateAngle.value}°`, '已旋转')) rotateAngle.value = ''
+  const result = isReference.value && props.referenceEditing
+    ? rotateReferenceSelection(props.referenceEditing, Number(rotateAngle.value))
+    : store.rotateFurnitureGroup([item.id], item.zoneId, Number(rotateAngle.value))
+  const message = isReference.value ? `已旋转草稿家具 ${rotateAngle.value}°` : `已旋转当前模块 ${rotateAngle.value}°`
+  if (!reportOperation(result, message, '已旋转')) rotateAngle.value = ''
 }
 
 function discardRotation() {
@@ -184,6 +213,12 @@ function deleteCurrent() {
   const item = currentItem()
   if (!item) return
   error.value = ''
+  if (isReference.value && props.referenceEditing) {
+    deleteReferenceSelection(props.referenceEditing)
+    show.value = false
+    emit('deleted', item.id)
+    return
+  }
   if (store.deleteObject(item.id)) {
     show.value = false
     emit('deleted', item.id)
@@ -195,6 +230,21 @@ function deleteCurrent() {
 function apply() {
   if (!props.item) return
   error.value = ''
+  if (isReference.value && props.referenceEditing) {
+    if (props.item.w === width.value && props.item.h === depth.value) {
+      show.value = false
+      emit('applied', '尺寸未变化，无需更新')
+      return
+    }
+    const result = resizeReferenceSelection(props.referenceEditing, width.value, depth.value)
+    if (result) {
+      error.value = result
+      return
+    }
+    show.value = false
+    emit('applied', `已调整草稿尺寸为 ${width.value}×${depth.value}mm，应用当前方案后生效`)
+    return
+  }
   const ids = props.itemIds?.length ? props.itemIds : [props.item.id]
   const idSet = new Set(ids)
   const selectedItems = store.objects.filter((object): object is FurnitureObject => object.kind === 'furniture' && idSet.has(object.id))

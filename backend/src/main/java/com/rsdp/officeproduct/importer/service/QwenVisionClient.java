@@ -168,8 +168,9 @@ public class QwenVisionClient {
     /** Static fallback mirroring frontend REFERENCE_TEMPLATES/furnitureById when no legend hints arrive. */
     private static final List<LegendHint> DEFAULT_LEGENDS = List.of(
         new LegendHint("desk-straight", "workstation", "职员直线桌", 1200, 600),
+        new LegendHint("desk-straight", "workstation", "职员直线桌", 1400, 600),
         new LegendHint("desk-l", "workstation", "职员 L 桌", 1400, 1400),
-        new LegendHint("desk-manager", "workstation", "主管直线桌", 1400, 600),
+        new LegendHint("desk-manager", "workstation",    "主管直线桌", 1400, 600),
         new LegendHint("desk-manager-l", "workstation", "主管 L 桌", 1800, 1600),
         new LegendHint("desk-executive", "workstation", "高管直线桌", 2000, 800),
         new LegendHint("desk-executive-l", "workstation", "高管 L 桌", 2000, 1600),

@@ -39,7 +39,7 @@ const props = defineProps<{
   productMatchTargets?: SchemeProductTarget[]
   productMatchSelectedIds?: string[]
 }>()
-const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; panChange: [active: boolean]; dragChange: [active: boolean]; productMatchCancel: []; viewport: [viewport: { width: number; height: number }] }>()
+const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; editReferenceSize: [index: number, anchor?: HTMLElement]; panChange: [active: boolean]; dragChange: [active: boolean]; productMatchCancel: []; viewport: [viewport: { width: number; height: number }] }>()
 const productMatchById = computed(() => new Map((props.productMatchTargets || []).map(item => [item.moduleId, item])))
 function productMatchState(id: string) {
   if (!props.productMatchActive) return ''
@@ -105,7 +105,7 @@ const operationStatus = computed(() => {
   if (regionMessage.value) return regionMessage.value
   if (facilityMessage.value) return facilityMessage.value
   if (constraintMessage.value) return constraintMessage.value
-  if (activeReference.value && tool.value === 'select') return referenceFeedback.value || '点击选中参考家具 · 拖动调整位置 · 空格旋转 · Delete 删除'
+  if (activeReference.value && tool.value === 'select') return referenceFeedback.value || '点击选中参考家具 · 拖动调整位置 · 右键编辑 · 空格旋转 · Delete 删除'
   if (activePreview.value && tool.value === 'select') return '预览家具可直接拖动调整，应用时按调整后的位置生成 · 空白处框选已排版家具'
   if (isConstraintTool.value) return constraintKind.value === 'WINDOW' ? '沿墙拖出窗线，自动贴墙；拖动端点调整长度，Esc 取消' : constraintKind.value === 'DOOR_CLEARANCE' ? '从门扇铰链角拖向开启区域，Esc 取消' : '在当前空间底图上拖出矩形标注，Esc 取消'
   if (tool.value === 'region-rect') return '在当前空间内拖出矩形布置区，Esc 取消'
@@ -754,6 +754,19 @@ function dragFurnitureItem(item: FurnitureObject) {
   const moved = d?.mode === 'furniture' && d.ids?.includes(item.id) ? { ...item, x: item.x + (d.dx || 0), y: item.y + (d.dy || 0) } : item
   return rotatePreviewItem(moved)
 }
+/** 参考草稿与正式画布使用同一占地几何以标出冲突；拖动过程按实时位置更新双方描边。 */
+const displayedReferenceFurniture = computed(() => referenceFurnitureItems.value.map(entry => dragFurnitureItem(entry.item)))
+const referenceOverlappingIds = computed(() => new Set(furnitureOverlapPairs(displayedReferenceFurniture.value).flatMap(pair => pair.map(item => item.id))))
+const referenceOutsideIds = computed(() => {
+  const ring = designZone.value?.polygon || []
+  if (ring.length < 3) return new Set<string>()
+  return new Set(displayedReferenceFurniture.value.filter(item => !layoutRectInsideRing(officeFurnitureFootprint(item), ring)).map(item => item.id))
+})
+function referenceOutline(id: string) {
+  return referenceOverlappingIds.value.has(id) || referenceOutsideIds.value.has(id)
+    ? `${2 / store.zoom}px dashed #b74032`
+    : undefined
+}
 /** 同组家具的「组号-子序号」角标（1-1、1-2），组号与底部选品槽位顺序一致；单件组不标。 */
 const furnitureGroupBadges = computed(() => {
   if (mode.value !== 'design' || activeReference.value || !store.designZoneId) return []
@@ -1270,6 +1283,15 @@ function finishViewportPan(pointerId?: number) {
   drag.value = null
   const viewport = canvasWindow.value
   if (current.pointerId !== undefined && viewport?.hasPointerCapture(current.pointerId)) viewport.releasePointerCapture(current.pointerId)
+}
+
+function onReferenceContextMenu(index: number, event: MouseEvent) {
+  const state = activeReference.value
+  if (mode.value !== 'design' || !state?.marks[index]) return
+  state.selected = index
+  state.placement = null
+  referenceFeedback.value = ''
+  emit('editReferenceSize', index, event.currentTarget as HTMLElement | undefined)
 }
 
 function onFurnitureContextMenu(f: FurnitureObject, event: MouseEvent) {
@@ -2542,9 +2564,12 @@ function furnitureProduct(o: FurnitureObject) {
         <div class="absolute inset-0 pointer-events-auto" :class="tool === 'pan' ? 'cursor-grab' : 'cursor-default'" @pointerdown.stop="onPointerDown" />
         <button v-for="{ item, index, mark } in referenceFurnitureItems" :key="item.id" type="button"
           :data-reference-index="index" :data-reference-confidence="mark.confidence" :aria-label="item.label"
+          :data-reference-overlap="referenceOverlappingIds.has(item.id) || undefined"
+          :data-reference-outside="referenceOutsideIds.has(item.id) || undefined"
           :aria-pressed="activeReference.selected === index"
           class="pointer-events-auto cursor-move border-0 p-0" :class="activeReference.selected === index ? 'bg-green-100/70' : mark.confidence === 'low' ? 'bg-amber-100/70 opacity-80' : 'bg-transparent'"
-          :style="furnitureStyle(dragFurnitureItem(item))" @pointerdown.stop="onReferencePointerDown(index, $event)"
+          :style="{ ...furnitureStyle(dragFurnitureItem(item)), outline: referenceOutline(item.id) }" @pointerdown.stop="onReferencePointerDown(index, $event)"
+          @contextmenu.prevent.stop="onReferenceContextMenu(index, $event)"
           @click="$event.detail === 0 && (activeReference.selected = index)">
           <OfficeCanvasFurniturePreview :template-id="item.furnitureTemplateId!" :width-mm="item.w" :depth-mm="item.h" :stroke-scale="1 / store.zoom" :show-seat="false" :selected="activeReference.selected === index" />
         </button>

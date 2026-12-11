@@ -31,7 +31,7 @@ const footprintUrl = await moduleUrl('../app/utils/furnitureFootprint.ts', {
 const regionsUrl = await moduleUrl('../app/utils/spatial/layoutRegions.ts', { 'polygon-clipping': new URL('../node_modules/polygon-clipping/dist/polygon-clipping.esm.js', import.meta.url).href, './review': reviewUrl })
 const facilitiesUrl = await moduleUrl('../app/utils/spatial/facilities.ts', { './review': reviewUrl })
 const scoringUrl = await moduleUrl('../app/utils/layoutScoring.ts', { './spatial/layoutRegions': regionsUrl, './spatial/obstacles': obstaclesUrl })
-const { planMixedLayout, referenceLayoutSnapshot, referenceFurniture, mixedPlacementProblem, rotateReferenceSelection, deleteReferenceSelection } = await import(await moduleUrl('../app/utils/mixedLayout.ts', {
+const { planMixedLayout, referenceLayoutSnapshot, referenceFurniture, mixedPlacementProblem, rotateReferenceSelection, deleteReferenceSelection, resizeReferenceSelection, replaceReferenceSelection, mirrorReferenceSelection, duplicateReferenceSelection } = await import(await moduleUrl('../app/utils/mixedLayout.ts', {
   './manualFurniture': manualUrl,
   './meetingReferenceLayout': meetingLayoutUrl,
   './furnitureFootprint': footprintUrl,
@@ -203,6 +203,55 @@ assert.equal(draft.marks[0].templateId, 'cabinet-entry')
 assert.equal(draft.selected, null)
 deleteReferenceSelection(draft)
 assert.equal(draft.marks.length, 1, '未选中时不误删草稿')
+
+// 右键尺寸弹窗的草稿操作：只改写归一化草稿，几何语义与正式家具一致。
+const dialogDraft = {
+  zoneId: executive.id, crop: { x: 100, y: 200, w: 4000, h: 2000 }, selected: 0, placement: null,
+  marks: [make('desk-manager', 'workstation', 'office', .2, .3, .2, .1, 'low')],
+}
+assert.equal(resizeReferenceSelection(dialogDraft, 1000, 300), null)
+let dialogItem = referenceFurniture(dialogDraft.marks[0], dialogDraft.crop, dialogDraft.zoneId, 'dialog')
+assert.equal(dialogItem.w, 1000)
+assert.equal(dialogItem.h, 300)
+assert.ok(Math.abs(dialogItem.x - 900) < 1e-9, '未旋转改尺寸保留占地左上锚点')
+assert.ok(Math.abs(dialogItem.y - 800) < 1e-9)
+assert.equal(dialogDraft.marks[0].confidence, 'manual', '改尺寸解除 low 待确认状态并记录人工证据')
+assert.equal(rotateReferenceSelection(dialogDraft, 90), null)
+const rotatedAnchor = officeFurnitureFootprint(referenceFurniture(dialogDraft.marks[0], dialogDraft.crop, dialogDraft.zoneId, 'dialog'))
+assert.equal(resizeReferenceSelection(dialogDraft, 400, 1200), null)
+dialogItem = referenceFurniture(dialogDraft.marks[0], dialogDraft.crop, dialogDraft.zoneId, 'dialog')
+assert.equal(dialogItem.rotation, 90)
+assert.ok(Math.abs(officeFurnitureFootprint(dialogItem).x - rotatedAnchor.x) < 1e-9, '90° 改尺寸仍固定旋转后占地左边界')
+assert.ok(Math.abs(officeFurnitureFootprint(dialogItem).y - rotatedAnchor.y) < 1e-9, '90° 改尺寸仍固定旋转后占地上边界')
+const dialogCenter = { x: dialogItem.x + dialogItem.w / 2, y: dialogItem.y + dialogItem.h / 2 }
+assert.equal(rotateReferenceSelection(dialogDraft, 30), null)
+dialogItem = referenceFurniture(dialogDraft.marks[0], dialogDraft.crop, dialogDraft.zoneId, 'dialog')
+assert.equal(dialogItem.rotation, 120)
+assert.equal(dialogItem.w, 400, '任意角度旋转后保留本地宽度')
+assert.equal(dialogItem.h, 1200, '任意角度旋转后保留本地深度')
+assert.ok(Math.abs(dialogItem.x + dialogItem.w / 2 - dialogCenter.x) < 1e-9, '任意角度旋转保持中心 X')
+assert.ok(Math.abs(dialogItem.y + dialogItem.h / 2 - dialogCenter.y) < 1e-9, '任意角度旋转保持中心 Y')
+assert.equal(rotateReferenceSelection(dialogDraft, 0), '请输入非零旋转角度')
+assert.equal(mirrorReferenceSelection(dialogDraft), null)
+assert.equal(dialogDraft.marks[0].mirrorX, true)
+assert.equal(replaceReferenceSelection(dialogDraft, 'sofa-double'), null)
+assert.equal(dialogDraft.marks[0].templateId, 'sofa-double')
+assert.equal(dialogDraft.marks[0].categoryId, 'sofa', '换图例同步可应用的功能分类')
+assert.equal(dialogDraft.marks[0].mirrorX, true, '换图例保留用户镜像选择')
+const originalDialogMark = { ...dialogDraft.marks[0] }
+assert.equal(duplicateReferenceSelection(dialogDraft), null)
+assert.equal(dialogDraft.marks.length, 2)
+assert.equal(dialogDraft.selected, 0, '复制后当前编辑对象不跳转')
+assert.ok(Math.abs(dialogDraft.marks[1].x - originalDialogMark.x - 200 / dialogDraft.crop.w) < 1e-9)
+assert.ok(Math.abs(dialogDraft.marks[1].y - originalDialogMark.y - 200 / dialogDraft.crop.h) < 1e-9)
+assert.equal(dialogDraft.marks[1].confidence, 'manual')
+assert.equal(replaceReferenceSelection(dialogDraft, 'custom-local-module'), '所选参考家具或新图例无效')
+const dialogApplied = referenceLayoutSnapshot(executive, [], ['workstation'], {
+  analysisId: 'drawing', revision: 2, crop: dialogDraft.crop, marks: dialogDraft.marks, includeOtherCategories: true,
+})
+assert.equal(dialogApplied.problem, null)
+assert.ok(dialogApplied.furniture.every(item => item.mirrorX), '镜像随显式应用进入正式家具')
+assert.ok(dialogApplied.furniture.every(item => item.layoutReference?.evidence === 'MANUAL'))
 
 // LAYOUT-054：模型方向由后端换算为 rotation 后，前端只在本地宽深与旋转后 bbox 之间换算一次。
 for (const rotation of [90, 270]) {

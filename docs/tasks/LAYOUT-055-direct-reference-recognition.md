@@ -19,6 +19,8 @@
 - [x] 非空画布须显式确认清空；识别中可取消，跨页面任务和编辑快照可恢复。
 - [x] 全部有效识别项（包括 low）只进入草稿；识别成功、跨页恢复和草稿编辑均不修改正式家具。
 - [x] 草稿支持选择、毫米拖动、90° 旋转和删除；low 须逐项确认或删除，实际操作项记录 manual，不伪造成 high。
+- [x] 草稿项右键打开共用单件尺寸弹窗，可改毫米宽深、换内置图例、水平镜像、复制、旋转 90°/任意角度及删除；只修改草稿，任意角度保持本地宽深。
+- [x] 草稿重叠双方及超出当前空间轮廓的项实时显示与正式画布一致的红色虚线描边；拖动解除冲突后立即移除。
 - [x] 只有显式应用才执行完整校验并跨功能写入；未确认 low、重叠、越界、障碍、布置区、通道或来源过期时保留任务和草稿。
 - [x] 任务保留来源签名、排版签名、方案作用域和运行令牌；来源或排版变化、取消后的旧结果均不能落地。
 - [x] 普通家具与尺寸标注 `reference` 工具保留；不恢复手工补录、家具类型选择或模板修正下拉框。
@@ -42,9 +44,15 @@
 
 ### 画布编辑与证据
 
-`canvas.vue` 和 `DesignWorkflowSidebar.vue` 传递同一份 `referenceEditing` 模型。`CanvasBoard.vue` 的 `reference-canvas-layer` 使用 `referenceFurniture()` 渲染草稿，支持点击选择、拖动吸附、空格/按钮旋转以及 Delete/Backspace 删除。拖动在松手时把世界毫米位移除以外扩裁图宽深，写回归一化 bbox；拖动中心不得离开房间。完整重叠、边界和约束校验仍在显式应用时执行。
+`canvas.vue` 和 `DesignWorkflowSidebar.vue` 传递同一份 `referenceEditing` 模型。`CanvasBoard.vue` 的 `reference-canvas-layer` 使用 `referenceFurniture()` 渲染草稿，支持点击选择、拖动吸附、空格/按钮旋转以及 Delete/Backspace 删除。拖动在松手时把世界毫米位移除以外扩裁图宽深，写回归一化 bbox；拖动中心不得离开房间。
+
+草稿显示使用与正式画布相同的 `furnitureOverlapPairs()` 和旋转后 footprint：任一重叠对的双方，以及未完整落入当前空间多边形的项，都显示 `2px / zoom` 的 `#b74032` 红色虚线描边。检测读取拖动中的实时位置，因此解除重叠时双方描边同步消失。该视觉提示不提前写正式家具，也不替代显式应用时的完整重叠、边界和约束校验。
 
 显式确认只把选中的 low 改为 manual；拖动或旋转同样只修改实际操作项。最终 `layoutReference.evidence` 对 manual 记录 `MANUAL`，未编辑的 high/mid 保持 `ESTIMATED`，并保留分析 ID 和 revision。
+
+右键草稿项会选中该项并打开共用的 `CanvasFurnitureSizeDialog.vue`。弹窗在草稿模式下调用 `mixedLayout.ts` 的纯编辑函数，支持毫米宽深、参考识别范围内的内置图例替换、水平镜像、复制、90°/任意角度旋转及删除，不调用正式家具的 store 写操作，也不修改商品或购物车。图例替换同步可应用的功能分类；自定义图例不进入草稿替换列表。
+
+草稿仍保存归一化旋转后 bbox；编辑时另外保留 `localWidthMm/localDepthMm`，避免任意角度旋转后仅凭 bbox 重建图元而改变本地宽深。镜像保存为可选 `mirrorX`。改尺寸与正式家具一致，固定旋转后占地的左上锚点；复制和编辑产生的冲突继续显示红边并留待显式应用时校验。所有实际操作项记为 manual，跨页编辑快照保留这些字段；删除草稿不提示正式画布撤销。
 
 ### 显式应用
 
@@ -63,7 +71,10 @@
 | 2026-12-10 | Nuxt 生产构建 | `pnpm --dir frontend build` | 通过；仅既有重复导入和 chunk 大小警告 | 真实运行时与模型 |
 | 2026-12-10 | Node 纯函数 | `pnpm --dir frontend test:layout-reference-task` | 通过：任务键/快照、low 保留与深拷贝、排版/来源签名、尺度上下文和裁图限制 | 浏览器图像解码 |
 | 2026-12-10 | Node 纯函数 | `pnpm --dir frontend test:mixed-layout` | 通过：low 阻断、manual 证据、跨功能应用、旋转中心/归一化宽深和删除选择状态 | 真实模型 |
-| 2026-12-11 | 本机 Chrome / 模拟 API | `PLAYWRIGHT_EXECUTABLE_PATH=C:/Program Files/Google/Chrome/Application/chrome.exe pnpm --dir frontend e2e:preview-drag` | 通过：两个 high bbox 重叠时正式家具为 0，应用失败保留草稿；拖动解除后应用 6 件；low 确认/删除、manual/estimated 证据、跨页不重复消费、全功能识别、方向、失败/全 low、过期结果、取消/写入门禁和方案隔离 | 真实后端与模型 |
+| 2026-12-11 | Nuxt 生产构建与 Node 纯函数 | `pnpm --dir frontend build`、`test:mixed-layout`、`test:layout-reference-task` | 最终代码通过；覆盖右键编辑函数、旋转后改尺寸锚点、30° 任意角度保持本地宽深、换图例分类、镜像、复制、manual 证据和任务快照 | 真实模型 |
+| 2026-12-11 | 本机 Chrome / 模拟 API | `e2e:preview-drag`、`e2e:multi-furniture`、`e2e:single-space`、`e2e:workflows`（均使用本机 Chrome 环境变量） | 最终构建通过；专项实际右键打开草稿尺寸弹窗，逐项操作尺寸、镜像、90°/30° 旋转、换图例、复制和删除，确认正式家具仍为 0、跨页快照保留且应用后证据正确；正式家具弹窗和主工作流回归通过 | 真实后端、Qwen 与业务验收 |
+| 2026-12-11 | 本机 Chrome / 模拟 API | `PLAYWRIGHT_EXECUTABLE_PATH=C:/Program Files/Google/Chrome/Application/chrome.exe pnpm --dir frontend e2e:preview-drag` | 此前草稿恢复版本通过：重叠双方和越界草稿显示红边，拖动解除重叠时双方红边实时消失；两个 high bbox 重叠时正式家具为 0，应用失败保留草稿，调整后应用 6 件；low 确认/删除、manual/estimated 证据、跨页不重复消费、全功能识别、方向、失败/全 low、过期结果、取消/写入门禁和方案隔离 | 真实后端与模型 |
+| 2026-12-11 | Browser pane | 独立 3011 `preview_start` | Nuxt 登录页可启动；真实 API 返回 503/401，未进入业务画布。未停止用户已有 3001 服务，本次 3011 服务已关闭；右键交互由上述生产构建与模拟 API 浏览器专项覆盖 | 真实登录与业务画布 |
 | 2026-12-11 | 本机 Chrome / 模拟 API | `PLAYWRIGHT_EXECUTABLE_PATH=C:/Program Files/Google/Chrome/Application/chrome.exe pnpm --dir frontend e2e:workflows` | 通过：导航、上下文、筛选、分页、只读详情、旧路由、历史、重试、空/错误状态和响应式布局 | 参考识别专项 |
 | 2026-12-11 | 本机 Chrome / 模拟 API | `PLAYWRIGHT_EXECUTABLE_PATH=C:/Program Files/Google/Chrome/Application/chrome.exe pnpm --dir frontend e2e:layout-planning` | 未通过：停在既有「undo restores associated selections」，`CART-OLD` 未恢复，脚本第 198 行；本轮未修改撤销/购物车逻辑 | 后续排版规划场景 |
 | 2026-12-11 | 文档与差异 | 相对文件链接检查、`git diff --check` | 本次 9 个变更文档链接通过；差异无空白错误，仅有 LF→CRLF 提示 | 历史截图不在本轮检查范围 |

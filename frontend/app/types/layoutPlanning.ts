@@ -124,6 +124,11 @@ export interface LayoutReferenceMark {
   width: number
   depth: number
   rotation: number
+  /** 任意角度旋转后仍保留本地宽深；旧识别项缺省时按正交 bbox 换算。 */
+  localWidthMm?: number
+  localDepthMm?: number
+  /** 草稿内水平镜像只改变图例朝向，不改变占地。 */
+  mirrorX?: boolean
   confidence: 'high' | 'mid' | 'low' | 'manual'
 }
 
