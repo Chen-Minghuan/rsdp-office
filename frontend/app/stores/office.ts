@@ -421,6 +421,30 @@ export const useOfficeStore = defineStore('office', {
         this.schedulePersist()
       }
 
+      const currentDrawing = this.files[0]
+      if (currentDrawing && !drawingMatchesPlan(currentDrawing, this.floorPlan)) {
+        const zoneAnalysisId = this.zones.find(zone => zone.sourceAnalysisId)?.sourceAnalysisId
+        const restoreAnalysisId = currentDrawing.analysisId
+          || ((!currentDrawing.drawingId || !canEditFloor(workspaceId)) ? zoneAnalysisId : undefined)
+        if (restoreAnalysisId && this.zones.some(zone => zone.sourceAnalysisId === restoreAnalysisId)) {
+          try {
+            const snapshot = await useFloorPlanApi().getFloorPlan(restoreAnalysisId)
+            if (this.workspaceId === workspaceId && storageScope === useAuth().storageScope.value
+              && snapshot.analysisId === restoreAnalysisId
+              && (!snapshot.projectId || snapshot.projectId === workspaceId)
+              && !recognitionRunning(snapshot) && snapshot.status !== 'failed' && !!snapshot.rooms?.length
+              && (!!currentDrawing.analysisId || !currentDrawing.name || snapshot.sourceName === currentDrawing.name)) {
+              const existing = this.zones.filter(zone => zone.sourceAnalysisId === snapshot.analysisId)
+              const sourceRevision = snapshot.analysisRevision || 1
+              const previous = this.floorPlan?.analysisId === snapshot.analysisId ? this.floorPlan : null
+              if (existing.every(zone => (zone.sourceAnalysisRevision ?? previous?.analysisRevision ?? 1) === sourceRevision)) {
+                this.floorPlan = { ...snapshot, sourceDrawingId: currentDrawing.drawingId || snapshot.sourceDrawingId }
+              }
+            }
+          } catch { /* Keep silent and let canvas.vue handle explicit recovery/retry. */ }
+        }
+      }
+
       const templateId = this.zones[0]?.spaceTemplateId
       if (templateId?.startsWith('STPL-') && this.zones.every(zone => zone.spaceTemplateId === templateId) && !this.spaceTemplateCurrent) {
         try {

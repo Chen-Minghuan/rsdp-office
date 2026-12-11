@@ -69,6 +69,7 @@ const sizeDialogGroupTemplate = computed(() => {
 })
 
 function openSizeDialog(item: FurnitureObject, ids: string[], anchor?: HTMLElement) {
+  if (canvasReadOnly.value) return
   sizeDialogItem.value = item
   sizeDialogItemIds.value = ids
   sizeDialogAnchor.value = anchor || null
@@ -85,6 +86,7 @@ function openMeetingGroupLayout() {
   workflowRef.value?.selectModule(template, [Math.round(item.w), Math.round(item.h)])
 }
 function openBulkReplace(item: FurnitureObject, ids: string[]) {
+  if (canvasReadOnly.value) return
   bulkReplaceItem.value = item
   bulkReplaceItemIds.value = ids
   showBulkReplace.value = true
@@ -95,8 +97,10 @@ function onEditFurniture(id: string, fromGroup: boolean) {
     selectedFurnitureIds.value = [id]
     return
   }
+  if (canvasReadOnly.value) return
   workflowRef.value?.openFurniture(id, fromGroup)
 }
+const canvasReadOnly = computed(() => !!workspace.currentProject?.auditView)
 const isProductScheme = computed(() => route.query.view === 'products' && store.canvasMode === 'design')
 const schemeLayoutReady = computed(() => !!store.designZoneId && store.layoutConfirmedForZone(store.designZoneId))
 const schemeTarget = computed<SchemeFurnitureTarget | null>(() => {
@@ -266,6 +270,7 @@ watch(() => store.canvasMode, (m, oldM) => {
 // 从 URL 加载户型图分析结果
 const analysisIdFromQuery = computed(() => route.query.analysisId as string | undefined)
 const drawing = computed(() => store.files[0])
+const legacyZoneAnalysisId = computed(() => store.zones.find(zone => zone.sourceAnalysisId)?.sourceAnalysisId)
 const canvasMatchesDrawing = computed(() => drawingMatchesPlan(drawing.value, store.floorPlan)
   || (drawing.value?.mock && !!analysisIdFromQuery.value && analysisIdFromQuery.value === store.floorPlan?.analysisId))
 const targetAnalysisId = computed(() => {
@@ -273,7 +278,7 @@ const targetAnalysisId = computed(() => {
     if (store.floorPlan?.inputMode === 'manual' && canvasMatchesDrawing.value && !analysisIdFromQuery.value) return undefined
     return drawing.value.analysisId
   }
-  return analysisIdFromQuery.value || (!canvasMatchesDrawing.value ? drawing.value?.analysisId : undefined)
+  return analysisIdFromQuery.value || (!canvasMatchesDrawing.value ? (drawing.value?.analysisId || legacyZoneAnalysisId.value) : undefined)
 })
 const entryResult = ref<FloorPlanAnalysisResponse | null>(null)
 const entryLoading = ref(false), entryError = ref(''), entryRetry = ref(0)
@@ -403,8 +408,8 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :temporary-panning="temporaryPanning"
           :object-dragging="boardDragging"
           :canvas-height="canvasViewportHeight"
-          @undo="store.undo"
-          @redo="store.redo"
+          @undo="!canvasReadOnly && store.undo()"
+          @redo="!canvasReadOnly && store.redo()"
           @zoom-in="boardRef?.zoomBy(1.2)"
           @zoom-out="boardRef?.zoomBy(1 / 1.2)"
           @zoom-percent="boardRef?.setZoomPercent($event)"
@@ -429,11 +434,11 @@ watch(() => store.canEnterLayout, (confirmed) => {
           v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled"
           :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
-          :updating-scheme="schemeBusy" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"
+          :updating-scheme="schemeBusy" :read-only="canvasReadOnly" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"
           @product-match-cancel="cancelProductMatch" @pan-change="temporaryPanning = $event" @drag-change="boardDragging = $event" @viewport="onCanvasViewport"
           @edit-furniture="onEditFurniture"
           @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
-        <OfficeCanvasFurnitureStrip v-if="mode === 'design' && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)">
+        <OfficeCanvasFurnitureStrip v-if="mode === 'design' && !canvasReadOnly && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)">
           <template v-if="isProductScheme" #actions>
             <div class="canvas-selection-actions" data-testid="canvas-selection-actions">
               <button v-if="inspectedSlot && canEditScheme" type="button" data-testid="single-furniture-selection"
