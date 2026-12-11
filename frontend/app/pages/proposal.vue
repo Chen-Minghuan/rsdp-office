@@ -368,6 +368,7 @@ const commentProducts = computed(() => {
   if (selectedDetail.value?.kind !== 'comment') return []
   return selectedDetail.value.space.modules.map(module => ({
     productId: module.key, productName: module.label, variant: module.product?.variant || '', qty: module.qty,
+    imageUrl: productImageUrl(module.product),
   }))
 })
 

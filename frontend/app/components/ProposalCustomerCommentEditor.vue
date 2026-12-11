@@ -8,6 +8,7 @@ type CommentProduct = {
   productName: string
   variant: string
   qty: number
+  imageUrl?: string
 }
 
 const props = withDefaults(defineProps<{
@@ -23,7 +24,10 @@ const emit = defineEmits<{
 const editor = ref<HTMLElement>()
 const wrapper = ref<HTMLElement>()
 const listOpen = ref(false)
+const activeIndex = ref(0)
+const menuStyle = ref<Record<string, string>>({})
 const composing = ref(false)
+const menuId = useId()
 let pendingTrigger: { node: Text, offset: number } | null = null
 
 function appendText(blocks: CustomerCommentBlock[], text: string) {
@@ -141,6 +145,34 @@ function insertPlainText(text: string) {
   return node
 }
 
+function positionMentionList() {
+  if (!listOpen.value || !wrapper.value || !editor.value) return
+  const selection = window.getSelection()
+  const caret = selection?.rangeCount && editor.value.contains(selection.anchorNode)
+    ? selection.getRangeAt(0).getBoundingClientRect()
+    : editor.value.getBoundingClientRect()
+  const bounds = wrapper.value.getBoundingClientRect()
+  const width = Math.min(360, Math.max(260, bounds.width - 8))
+  const left = Math.min(Math.max(caret.left - bounds.left, 0), Math.max(0, bounds.width - width))
+  const top = Math.max(0, (caret.height ? caret.bottom : caret.top) - bounds.top + 6)
+  menuStyle.value = { left: `${left}px`, top: `${top}px`, width: `${width}px` }
+}
+
+function openMentionList() {
+  activeIndex.value = 0
+  listOpen.value = true
+  void nextTick(positionMentionList)
+}
+
+function optionId(index: number) {
+  return `${menuId}-option-${index}`
+}
+
+function moveActive(delta: number) {
+  if (!props.products.length) return
+  activeIndex.value = (activeIndex.value + delta + props.products.length) % props.products.length
+}
+
 function onBeforeInput(event: InputEvent) {
   if (props.disabled) {
     event.preventDefault()
@@ -151,7 +183,7 @@ function onBeforeInput(event: InputEvent) {
     event.preventDefault()
     const trigger = insertPlainText('@')
     pendingTrigger = { node: trigger, offset: 1 }
-    listOpen.value = true
+    openMentionList()
     syncDraft()
   } else if (listOpen.value) {
     closeList()
@@ -165,7 +197,7 @@ function openMentionAtCaret() {
   const previous = node.textContent?.[selection.anchorOffset - 1]
   if (previous !== '@' && previous !== '＠') return false
   pendingTrigger = { node, offset: selection.anchorOffset }
-  listOpen.value = true
+  openMentionList()
   return true
 }
 
@@ -219,7 +251,16 @@ function closeList() {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && listOpen.value) {
+  if (!listOpen.value || composing.value || event.isComposing) return
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    event.stopPropagation()
+    moveActive(event.key === 'ArrowDown' ? 1 : -1)
+  } else if (event.key === 'Enter' && props.products.length) {
+    event.preventDefault()
+    event.stopPropagation()
+    selectProduct(props.products[activeIndex.value] || props.products[0]!)
+  } else if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
     closeList()
@@ -263,6 +304,9 @@ defineExpose({ readValue, focusMention })
       role="textbox"
       aria-multiline="true"
       aria-label="客户批注内容"
+      :aria-expanded="listOpen"
+      :aria-controls="listOpen ? menuId : undefined"
+      :aria-activedescendant="listOpen && products.length ? optionId(activeIndex) : undefined"
       data-testid="proposal-comment-editor"
       data-placeholder="输入 @ 可引用当前空间的商品，再补充批注；点击 @商品名 可查看详情。"
       @beforeinput="onBeforeInput"
@@ -272,23 +316,46 @@ defineExpose({ readValue, focusMention })
       @compositionstart="composing = true"
       @compositionend="onCompositionEnd"
     />
-    <div v-if="listOpen" class="proposal-comment-product-list" data-testid="proposal-comment-product-list">
-      <template v-if="products.length">
+    <div v-if="listOpen" class="proposal-comment-product-list" data-testid="proposal-comment-product-list" :style="menuStyle">
+      <div class="proposal-comment-product-head" data-testid="proposal-comment-product-header">
+        <strong>引用当前空间商品</strong>
+        <span>{{ products.length }} 件</span>
+      </div>
+      <div :id="menuId" class="proposal-comment-product-scroll" role="listbox" aria-label="当前空间商品">
         <button
-          v-for="product in products"
+          v-for="(product, index) in products"
+          :id="optionId(index)"
           :key="product.productId"
           type="button"
+          role="option"
           class="proposal-comment-product-option"
+          :class="{ active: index === activeIndex }"
           data-testid="proposal-comment-product-option"
           :data-product-id="product.productId"
+          :aria-selected="index === activeIndex"
           @mousedown.prevent
+          @mouseenter="activeIndex = index"
           @click="selectProduct(product)"
         >
-          <strong>{{ product.productName }}</strong>
-          <span>{{ product.variant || '规格待补充' }} · × {{ product.qty }}</span>
+          <span class="proposal-comment-product-thumb" data-testid="proposal-comment-product-thumb">
+            <ProductImagePreview v-if="product.imageUrl" :src="product.imageUrl" :alt="product.productName" size="small" />
+            <svg v-else viewBox="0 0 40 30" fill="none" aria-hidden="true">
+              <path d="M4 12h32v9H4z" fill="#e5d8ca" />
+              <path d="M7 21v5M33 21v5M11 21v4M29 21v4M4 10h32" stroke="#8f7966" stroke-width="1.6" />
+            </svg>
+          </span>
+          <span class="proposal-comment-product-copy">
+            <strong>{{ product.productName }}</strong>
+            <span>{{ product.variant || '规格待补充' }}</span>
+          </span>
+          <span class="proposal-comment-product-qty">× {{ product.qty }}</span>
         </button>
-      </template>
-      <p v-else class="proposal-comment-product-empty">当前空间暂无可引用商品</p>
+        <p v-if="!products.length" class="proposal-comment-product-empty">当前空间暂无可引用商品</p>
+      </div>
+      <div class="proposal-comment-product-foot" data-testid="proposal-comment-product-footer">
+        <span>仅显示当前空间商品</span>
+        <span><kbd>↑</kbd><kbd>↓</kbd> 选择　<kbd>Enter</kbd> 引用　<kbd>Esc</kbd> 关闭</span>
+      </div>
     </div>
   </div>
 </template>
@@ -303,10 +370,24 @@ defineExpose({ readValue, focusMention })
 :deep(.proposal-comment-number){color:#514943;text-decoration:none}
 :deep(.proposal-comment-mention){display:inline;padding:0;border:0;background:transparent;color:#7c3aed;font:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 :deep(.proposal-comment-mention:hover){color:#5b21b6}
-.proposal-comment-product-list{position:absolute;z-index:20;top:calc(100% + 6px);left:0;right:0;max-height:224px;overflow-y:auto;padding:5px;border:1px solid #ddd6fe;border-radius:10px;background:#fff;box-shadow:0 14px 34px rgb(46 36 28 / 16%)}
-.proposal-comment-product-option{display:flex;flex-direction:column;gap:3px;width:100%;padding:9px 10px;border-radius:7px;text-align:left;color:#514943}
-.proposal-comment-product-option:hover,.proposal-comment-product-option:focus-visible{background:#f5f3ff;outline:none}
-.proposal-comment-product-option strong{font-size:12px}
-.proposal-comment-product-option span{color:#968c82;font-size:10px}
-.proposal-comment-product-empty{margin:0;padding:16px 10px;text-align:center;color:#a3988d;font-size:11px}
+.proposal-comment-product-list{position:absolute;z-index:30;display:flex;flex-direction:column;max-height:224px;overflow:hidden;border:1px solid #d8cbe8;border-radius:12px;background:#fff;box-shadow:0 16px 42px rgb(55 38 76 / 22%)}
+.proposal-comment-product-head{display:flex;flex:none;align-items:center;justify-content:space-between;gap:10px;padding:9px 11px;border-bottom:1px solid #f0eaf5;background:#fcfaff}
+.proposal-comment-product-head strong{color:#5e5268;font-size:11px}
+.proposal-comment-product-head span{color:#9a8fa2;font-size:10px}
+.proposal-comment-product-scroll{min-height:0;overflow-y:auto;padding:4px;scrollbar-width:thin;scrollbar-color:#c8b5db transparent}
+.proposal-comment-product-option{display:grid;grid-template-columns:40px minmax(0,1fr) auto;align-items:center;gap:9px;width:100%;padding:7px 8px;border:0;border-radius:8px;background:transparent;text-align:left;color:#514943;cursor:pointer}
+.proposal-comment-product-option:hover{background:#faf7fd}
+.proposal-comment-product-option.active{background:#f3ecfb;box-shadow:inset 3px 0 0 #7c3aed}
+.proposal-comment-product-thumb{display:grid;place-items:center;width:40px;height:40px;overflow:hidden;border:1px solid #ebe3f0;border-radius:7px;background:#faf7fc}
+.proposal-comment-product-thumb :deep(.relative){width:100%;height:100%}
+.proposal-comment-product-thumb :deep(img){object-fit:contain}
+.proposal-comment-product-thumb svg{width:29px;height:25px}
+.proposal-comment-product-copy{min-width:0}
+.proposal-comment-product-copy strong,.proposal-comment-product-copy span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.proposal-comment-product-copy strong{font-size:12px;color:#514943}
+.proposal-comment-product-copy span{margin-top:3px;color:#968c82;font-size:9.5px}
+.proposal-comment-product-qty{padding:3px 7px;border-radius:999px;background:#f4f0f6;color:#746979;font-size:9px;white-space:nowrap}
+.proposal-comment-product-empty{margin:0;padding:24px 10px;text-align:center;color:#a3988d;font-size:11px}
+.proposal-comment-product-foot{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-top:1px solid #f1ecf4;background:#fdfcfe;color:#9a8fa1;font-size:9px}
+.proposal-comment-product-foot kbd{padding:1px 4px;border:1px solid #dfd7e3;border-bottom-width:2px;border-radius:4px;background:#fff;color:#6e6373;font:inherit}
 </style>
