@@ -11,6 +11,7 @@ import type {
   Product,
   ProductCatalogStatus,
   ProductCombo,
+  CustomerComment,
 } from '~/types/office'
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
 import { useFloorPlanApi } from '~/composables/useFloorPlanApi'
@@ -496,6 +497,37 @@ export const useOfficeStore = defineStore('office', {
         throw new Error('当前画布已变化，请重试')
       }
       return { revision, schemeToken }
+    },
+
+    async saveCustomerComment(floorId: string, zoneId: string, customerComment: CustomerComment | null) {
+      await cartMutationQueue.catch(() => undefined)
+      if (!this.apiReady || this.workspaceId !== floorId || !canEditFloor(floorId)) throw new Error('当前楼层画布不可保存')
+      const scope = useAuth().storageScope.value
+      const baseRevision = this.canvasRevision
+      const revision = baseRevision + 1
+      const schemeToken = this.schemeToken
+      const objects = this.objects.map((object) => {
+        if (object.kind !== 'zone' || object.id !== zoneId) return object
+        if (customerComment) return { ...object, customerComment }
+        const copy = { ...object }
+        delete copy.customerComment
+        return copy
+      })
+      const saved = await useOfficeApi().saveCanvas({
+        objects, files: this.files, mode: this.canvasMode, designZoneId: this.designZoneId, revision, schemeToken, blank: this.blank,
+      }, floorId)
+      if (!saved || this.workspaceId !== floorId || this.canvasRevision !== baseRevision
+        || this.schemeToken !== schemeToken || useAuth().storageScope.value !== scope) {
+        throw new Error('当前画布已变化，请刷新后重试')
+      }
+      this.snapshotUndo()
+      this.objects = objects
+      this.canvasRevision = revision
+      if (Array.isArray(saved.objects)) this.mergeServerReviewConfirmations(saved.objects)
+      this.saveLocal()
+      this.syncState = 'saved'
+      this.syncError = null
+      return revision
     },
 
     applyRoomScheme(result: RoomSchemeResult, floorId: string) {

@@ -113,16 +113,20 @@ public class OfficeController {
         return Result.ok(null);
     }
 
+    @GetMapping("/projects/{projectId}/proposal/export-preview")
+    public Result<ProposalCsvBuilder.Preview> previewProposalExport(@PathVariable String projectId) {
+        projectAccess.requireFloorPermission(projectId, OfficeProjectPermission.EXPORT_PROJECT);
+        return Result.ok(officeService.proposalCsvPreview(projectId));
+    }
+
     @PostMapping("/projects/{projectId}/proposal/export")
     public void exportProposal(@PathVariable String projectId, HttpServletResponse response) throws IOException {
         projectAccess.requireFloorPermission(projectId, OfficeProjectPermission.EXPORT_PROJECT);
-        List<CartItemDto> cart = officeService.listCart(projectId);
-        List<OfficeProductDto> products = officeService.listOfficeProducts();
 
         response.setContentType("text/csv;charset=utf-8");
         String fileName = URLEncoder.encode("RSDP_办公方案_演示BOM", StandardCharsets.UTF_8).replaceAll("\\+", "%20");
         response.setHeader("Content-disposition", "attachment;filename=" + fileName + ".csv");
-        response.getWriter().write(ProposalCsvBuilder.build(cart, products));
+        response.getWriter().write(officeService.proposalCsv(projectId));
     }
 
     @PostMapping("/projects/{projectId}/reset")

@@ -46,6 +46,7 @@ let slot = 'A', otherSlot = null, confirmation = null, submitted = null, concept
 let canvasSaves = 0
 let legacyPlanBServed = false
 let proposalExportRequests = 0
+let proposalPreviewRequests = 0
 let confirmedSlot = null
 let bundleApiMissing = true
 const seededBundleId = 'BUNDLE-1'
@@ -307,6 +308,13 @@ try {
         moduleId: furniture.id, zoneId: zone.id, canvasRevision: canvas.revision,
         targetCategory: '办公桌', eligibleVariantCount: 1, sameModuleCount: 1, missingDimensions: 0,
         candidates: [{ product: { ...product, imageUrl: null, colorPrimaryName: '胡桃色' }, tier: 'EXACT', fitRatio: 1, remainingWidthMm: 100, remainingDepthMm: 100, relevanceScore: 90, matchReason: '测试匹配' }],
+      })
+    }
+    if (path === `/api/v1/office/projects/${floorId}/proposal/export-preview` && method === 'GET') {
+      proposalPreviewRequests++
+      return ok({
+        groups: [{ zoneName: '副总办公室', rows: [{ productId: 'SKU', name: '胡桃木办公桌', variant: '1600x800 加配版', qty: 1, price: 3230, subtotal: 3230 }], subtotal: 3230 }],
+        total: 3230,
       })
     }
     if (path === `/api/v1/office/projects/${floorId}/proposal/export` && method === 'POST') {
@@ -1016,11 +1024,13 @@ try {
   const csvDialog = page.getByTestId('proposal-csv-export-dialog')
   await csvDialog.waitFor()
   await csvDialog.getByText('副总办公室', { exact: true }).waitFor()
-  assert.match(await csvDialog.textContent(), /胡桃木办公桌/, '预览必须复用项目清单已解析的商品资料')
-  await csvDialog.getByText('¥1,250.00', { exact: true }).first().waitFor()
+  assert.match(await csvDialog.textContent(), /胡桃木办公桌/, '预览必须显示服务端补全的商品资料')
+  assert.match(await csvDialog.textContent(), /1600x800 加配版/, '预览规格必须来自服务端同一明细')
+  await csvDialog.getByText('¥3,230.00', { exact: true }).first().waitFor()
+  assert.equal(proposalPreviewRequests, 1, '打开预览应读取一次服务端统一明细')
   assert.equal(await csvDialog.getByTestId('proposal-csv-space').getAttribute('rowspan'), '1')
   await csvDialog.getByTestId('proposal-csv-space-subtotal').getByText('副总办公室合计', { exact: true }).waitFor()
-  assert.match(await csvDialog.getByTestId('proposal-csv-grand-total').textContent(), /商品合计\s*¥1,250\.00/)
+  assert.match(await csvDialog.getByTestId('proposal-csv-grand-total').textContent(), /商品合计\s*¥3,230\.00/)
   await csvDialog.getByRole('button', { name: '取消', exact: true }).click()
   await csvDialog.waitFor({ state: 'hidden' })
   assert.equal(proposalExportRequests, 0, '取消预览不得发起导出')

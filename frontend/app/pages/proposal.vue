@@ -10,6 +10,7 @@ import type { RenderPreview } from '~/types/renderPreview'
 import type { ProposalConfirmation, RoomSchemeSlots, RoomSchemeState, SchemeSlot, SchemeSlotFurniture } from '~/types/productScheme'
 import { proposalFurnitureSelectionRoute } from '~/utils/proposalFurnitureGate'
 import { buildProposalCsvTable } from '~/utils/proposalCsv'
+import type { ProposalCsvTable } from '~/utils/proposalCsv'
 import {
   normalizeProposalSelection,
   orderProposalGroupsByContent,
@@ -738,6 +739,7 @@ function selectSpace(groupId: string, spaceId: string) {
 const spaceSearchEntries = ref<ProposalSpaceSearchEntry[]>([])
 const spaceSearchLoading = ref(false)
 const spaceSearchError = ref('')
+const proposalSearchOpen = useState('proposal-space-search-open', () => false)
 let spaceSearchLoadedKey = ''
 let spaceSearchLoadVersion = 0
 
@@ -778,6 +780,10 @@ async function loadSpaceSearchIndex() {
     if (loadVersion === spaceSearchLoadVersion) spaceSearchLoading.value = false
   }
 }
+watch([proposalSearchOpen, () => store.initialized, () => workspace.currentFloorId, () => workspace.currentProjectId],
+  ([open, ready]) => {
+    if (open && ready && !previewMode.value) void loadSpaceSearchIndex()
+  }, { immediate: true })
 
 async function selectSearchResult(entry: ProposalSpaceSearchEntry) {
   if (workspace.currentFloorId !== entry.floorId || store.workspaceId !== entry.floorId) {
@@ -934,22 +940,8 @@ async function saveCustomerComment() {
   try {
     const current = normalizeCustomerComment(detail.space.zone.customerComment)
     if (JSON.stringify(current) !== JSON.stringify(draft)) {
-      const updateZone = () => {
-        const zone = store.objects.find(item => item.kind === 'zone' && item.id === zoneId)
-        if (!zone) throw new Error('当前空间不存在，请刷新后重试')
-        if (hasCustomerComment(draft)) zone.customerComment = draft
-        else delete zone.customerComment
-      }
-      if (store.apiReady) {
-        store.snapshotUndo()
-        updateZone()
-        store.canvasRevision++
-        store.saveLocal()
-      } else {
-        store.objectUpdate(updateZone)
-      }
+      await store.saveCustomerComment(floorId, zoneId, hasCustomerComment(draft) ? draft : null)
     }
-    if (store.apiReady) await store.flushSchemeCanvas(floorId)
     if (operation !== commentSaveOperation) return
     closeDetail()
     setNotice('客户批注已保存')
@@ -1172,14 +1164,26 @@ const csvLines = computed(() => {
     }
   })
 })
-const csvTable = computed(() => buildProposalCsvTable(csvLines.value))
+const csvTable = ref<ProposalCsvTable>({ groups: [], total: 0 })
+const csvLoading = ref(false)
 
-function openCsvExport() {
+async function openCsvExport() {
   if (!confirmed.value) {
     setNotice('请先确认方案后再导出')
     return
   }
-  showCsvDialog.value = true
+  if (csvLoading.value) return
+  csvLoading.value = true
+  try {
+    csvTable.value = previewMode.value
+      ? buildProposalCsvTable(csvLines.value)
+      : await catalogApi.previewProposalExport()
+    showCsvDialog.value = true
+  } catch (error) {
+    setNotice(error instanceof Error ? error.message : '方案清单读取失败，请稍后重试')
+  } finally {
+    csvLoading.value = false
+  }
 }
 
 async function confirmCsvExport() {
@@ -1387,7 +1391,7 @@ function detailTitle(detail: Detail | null) {
             <div class="aside-summary" data-testid="quotation-revision"><span>{{ showFloorQuote ? '报价版本号' : '上一次报价版本号' }}</span><strong>{{ lastQuotationRevision }}</strong></div>
             <div v-if="lastQuotationTime" class="aside-quote-hint" data-testid="quotation-time">{{ showFloorQuote ? '确认时间' : '报价记录时间' }}：{{ lastQuotationTime }}</div>
           </template>
-          <div class="aside-divider"></div><div class="aside-title small"><AppIcon name="check" size="4" /><span>确认状态</span></div><div class="confirm-state" :class="confirmed ? 'confirmed' : ''"><span class="state-dot"></span><div><strong>{{ confirmed ? '方案已确认' : '待最终确认' }}</strong><p>{{ confirmed ? '可以进入效果图与正式报价阶段。' : '确认前请逐项核对空间和商品。' }}</p></div></div><button v-if="canEdit" type="button" class="proposal-primary full" :disabled="checkingCatalog || confirmed" @click="onConfirmClick"><AppIcon name="check" size="3.5" />{{ confirmed ? '已确认方案' : '确认方案' }}</button><button v-if="canExport" type="button" class="proposal-secondary full disabled:cursor-not-allowed disabled:opacity-45" :disabled="!confirmed" :title="confirmed ? undefined : '请先确认方案后再导出'" @click="openCsvExport"><AppIcon name="documentText" size="3.5" />导出方案清单 CSV</button><NuxtLink v-if="canEdit" :to="productSchemeRoute(workspace.currentFloorId, undefined, route.query)" class="proposal-secondary full"><AppIcon name="arrowLeft" size="3.5" />返回继续设计</NuxtLink></div></aside>
+          <div class="aside-divider"></div><div class="aside-title small"><AppIcon name="check" size="4" /><span>确认状态</span></div><div class="confirm-state" :class="confirmed ? 'confirmed' : ''"><span class="state-dot"></span><div><strong>{{ confirmed ? '方案已确认' : '待最终确认' }}</strong><p>{{ confirmed ? '可以进入效果图与正式报价阶段。' : '确认前请逐项核对空间和商品。' }}</p></div></div><button v-if="canEdit" type="button" class="proposal-primary full" :disabled="checkingCatalog || confirmed" @click="onConfirmClick"><AppIcon name="check" size="3.5" />{{ confirmed ? '已确认方案' : '确认方案' }}</button><button v-if="canExport" type="button" class="proposal-secondary full disabled:cursor-not-allowed disabled:opacity-45" :disabled="!confirmed || csvLoading" :title="confirmed ? undefined : '请先确认方案后再导出'" @click="openCsvExport"><AppIcon name="documentText" size="3.5" />{{ csvLoading ? '正在读取方案清单…' : '导出方案清单 CSV' }}</button><NuxtLink v-if="canEdit" :to="productSchemeRoute(workspace.currentFloorId, undefined, route.query)" class="proposal-secondary full"><AppIcon name="arrowLeft" size="3.5" />返回继续设计</NuxtLink></div></aside>
     </div>
 
     <div v-if="notice" class="proposal-toast" role="status">

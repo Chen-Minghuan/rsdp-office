@@ -355,6 +355,20 @@ try {
   await searchResults.nth(3).waitFor()
   assert.equal([...canvasReads.values()].reduce((sum, count) => sum + count, 0), indexedReadCount,
     '重新打开搜索应继续使用已缓存索引')
+  const activeFloorBeforeLeave = await page.evaluate(() =>
+    document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace').currentFloorId)
+  await page.evaluate(floorId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({
+    path: '/canvas', query: { floorId },
+  }), activeFloorBeforeLeave)
+  await page.waitForFunction(() => new URL(location.href).pathname === '/canvas')
+  await page.evaluate(floorId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({
+    path: '/proposal', query: { floorId },
+  }), activeFloorBeforeLeave)
+  await page.waitForFunction(() => new URL(location.href).pathname === '/proposal')
+  await searchInput.waitFor()
+  assert.equal(await searchInput.inputValue(), '洗', '返回项目清单后关键词应保留')
+  await page.waitForTimeout(300)
+  assert.equal(await searchResults.count(), 4, '返回项目清单后已打开搜索必须恢复空间索引和结果')
   await nav.getByTestId('proposal-space-search-close').click()
   canvases.set('FLOOR-NAV-5', { projectId: 'FLOOR-NAV-5', revision: 1, mode: 'design', designZoneId: null,
     objects: [{ id: 'NEW-FIVE', kind: 'zone', x: 0, y: 0, w: 3000, h: 3000, name: '五楼新空间', zoneType: 'OPEN_OFFICE', reviewUnit: 'mm', polygon: [[0,0],[3000,0],[3000,3000],[0,3000]] }], files: [], blank: false, schemeToken: 'TOKEN-5' })

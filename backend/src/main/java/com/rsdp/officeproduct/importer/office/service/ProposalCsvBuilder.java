@@ -4,22 +4,46 @@ import com.rsdp.officeproduct.importer.office.dto.CartItemDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.BiFunction;
 
 public final class ProposalCsvBuilder {
 
     private static final String HEADER = "空间区域,演示商品ID,商品名称,规格,数量,参考单价,参考小计\r\n";
 
+    public record Snapshot(String productId, String rspuId) {}
+    public record Row(String productId, String name, String variant, int qty, BigDecimal price, BigDecimal subtotal) {}
+    public record Group(String zoneName, List<Row> rows, BigDecimal subtotal) {}
+    public record Preview(List<Group> groups, BigDecimal total) {}
+
     private ProposalCsvBuilder() {
     }
 
-    public static String build(List<CartItemDto> cart, List<OfficeProductDto> products) {
-        Map<String, OfficeProductDto> productsById = new LinkedHashMap<>();
-        for (OfficeProductDto product : products) {
-            productsById.put(product.getId(), product);
+    public static List<OfficeProductDto> resolveProducts(List<CartItemDto> cart, List<OfficeProductDto> directory,
+                                                          Map<String, Snapshot> snapshots,
+                                                          BiFunction<String, String, OfficeProductDto> currentVariant) {
+        List<OfficeProductDto> resolved = new ArrayList<>(directory);
+        Set<String> ids = new HashSet<>();
+        directory.forEach(product -> ids.add(product.getId()));
+        for (CartItemDto item : cart) {
+            String productId = item.getProductId();
+            if (productId == null || productId.isBlank() || !ids.add(productId)) continue;
+            Snapshot snapshot = snapshots.get(productId);
+            if (snapshot == null || snapshot.rspuId() == null || snapshot.rspuId().isBlank()) continue;
+            OfficeProductDto current = currentVariant.apply(snapshot.rspuId(), productId);
+            if (current != null) resolved.add(current);
         }
+        return resolved;
+    }
+
+    public static Preview preview(List<CartItemDto> cart, List<OfficeProductDto> products) {
+        Map<String, OfficeProductDto> productsById = new LinkedHashMap<>();
+        for (OfficeProductDto product : products) productsById.put(product.getId(), product);
 
         Map<String, SpaceRows> spaces = new LinkedHashMap<>();
         for (CartItemDto item : cart) {
@@ -27,37 +51,56 @@ public final class ProposalCsvBuilder {
             SpaceRows space = spaces.computeIfAbsent(zoneKey == null ? "" : zoneKey,
                 key -> new SpaceRows(item.getZoneName()));
             String productId = item.getProductId();
-            Row row = space.rows.computeIfAbsent(productId == null ? "" : productId,
-                key -> new Row(productId, productsById.get(productId)));
+            RowAggregate row = space.rows.computeIfAbsent(productId == null ? "" : productId,
+                key -> new RowAggregate(productId, productsById.get(productId)));
             row.qty += item.getQty() == null ? 0 : item.getQty();
         }
 
-        StringBuilder csv = new StringBuilder("\uFEFF").append(HEADER);
+        List<Group> groups = new ArrayList<>();
         BigDecimal total = BigDecimal.ZERO;
         for (SpaceRows space : spaces.values()) {
-            boolean firstRow = true;
+            List<Row> rows = new ArrayList<>();
             BigDecimal spaceTotal = BigDecimal.ZERO;
-            for (Row row : space.rows.values()) {
-                csv.append(quote(firstRow ? space.name : "")).append(',');
-                csv.append(quote(row.productId)).append(',');
-                csv.append(quote(row.product == null ? "" : row.product.getName())).append(',');
-                csv.append(quote(row.product == null ? "" : row.product.getVariant())).append(',');
-                csv.append(row.qty).append(',');
-                BigDecimal price = pricedUnit(row.product);
-                BigDecimal subtotal = price == null ? null : price.multiply(BigDecimal.valueOf(row.qty));
-                csv.append(price == null ? "" : price.toPlainString()).append(',');
-                csv.append(subtotal == null ? "" : subtotal.toPlainString()).append("\r\n");
+            for (RowAggregate source : space.rows.values()) {
+                BigDecimal price = pricedUnit(source.product);
+                BigDecimal subtotal = price == null ? null : price.multiply(BigDecimal.valueOf(source.qty));
+                rows.add(new Row(source.productId,
+                    source.product == null ? null : source.product.getName(),
+                    source.product == null ? null : source.product.getVariant(),
+                    source.qty, price, subtotal));
                 if (subtotal != null) spaceTotal = spaceTotal.add(subtotal);
+            }
+            groups.add(new Group(space.name, rows, spaceTotal));
+            total = total.add(spaceTotal);
+        }
+        return new Preview(groups, total);
+    }
+
+    public static String build(List<CartItemDto> cart, List<OfficeProductDto> products) {
+        return build(preview(cart, products));
+    }
+
+    public static String build(Preview preview) {
+        StringBuilder csv = new StringBuilder("\uFEFF").append(HEADER);
+        for (Group group : preview.groups()) {
+            boolean firstRow = true;
+            for (Row row : group.rows()) {
+                csv.append(quote(firstRow ? group.zoneName() : "")).append(',');
+                csv.append(quote(row.productId())).append(',');
+                csv.append(quote(row.name())).append(',');
+                csv.append(quote(row.variant())).append(',');
+                csv.append(row.qty()).append(',');
+                csv.append(row.price() == null ? "" : row.price().toPlainString()).append(',');
+                csv.append(row.subtotal() == null ? "" : row.subtotal().toPlainString()).append("\r\n");
                 firstRow = false;
             }
-            csv.append(quote((space.name == null ? "" : space.name) + "合计"));
+            csv.append(quote((group.zoneName() == null ? "" : group.zoneName()) + "合计"));
             emptyFields(csv, 5);
-            csv.append(',').append(spaceTotal.toPlainString()).append("\r\n");
-            total = total.add(spaceTotal);
+            csv.append(',').append(group.subtotal().toPlainString()).append("\r\n");
         }
         csv.append(quote("商品合计"));
         emptyFields(csv, 5);
-        csv.append(',').append(total.toPlainString()).append("\r\n");
+        csv.append(',').append(preview.total().toPlainString()).append("\r\n");
         return csv.toString();
     }
 
@@ -82,19 +125,19 @@ public final class ProposalCsvBuilder {
 
     private static final class SpaceRows {
         private final String name;
-        private final Map<String, Row> rows = new LinkedHashMap<>();
+        private final Map<String, RowAggregate> rows = new LinkedHashMap<>();
 
         private SpaceRows(String name) {
             this.name = name;
         }
     }
 
-    private static final class Row {
+    private static final class RowAggregate {
         private final String productId;
         private final OfficeProductDto product;
         private int qty;
 
-        private Row(String productId, OfficeProductDto product) {
+        private RowAggregate(String productId, OfficeProductDto product) {
             this.productId = productId;
             this.product = product;
         }

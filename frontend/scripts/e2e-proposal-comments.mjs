@@ -270,6 +270,7 @@ try {
   await page.locator('.comment-save-error').waitFor()
   assert.match(await page.locator('.comment-save-error').innerText(), /500|失败/)
   assert.match(await editor.innerText(), /保存失败也不能丢。/, '接口失败时必须保留批注草稿')
+  assert.doesNotMatch(await page.locator('.comment-panel').innerText(), /保存失败也不能丢。/, '接口失败时清单卡片不得提前更新')
   failCanvasSaves = false
   await page.getByTestId('proposal-comment-save').click()
   await page.getByTestId('proposal-comment-save').waitFor({ state: 'detached' })
@@ -317,6 +318,15 @@ try {
   assert.deepEqual(trailingNewlineComment.blocks, [{ type: 'text', text: '第一行\n第二行\n' }], '末尾一次 Enter 也只能产生一个换行符')
 
   await page.locator('.comment-panel').click()
+  await editor.evaluate(element => {
+    const range = document.createRange()
+    range.selectNodeContents(element)
+    range.collapse(false)
+    const selection = window.getSelection()
+    selection.removeAllRanges()
+    selection.addRange(range)
+  })
+  await page.keyboard.type(' A空间保存中。')
   let notifySaveStarted
   const saveStarted = new Promise(resolve => { notifySaveStarted = resolve })
   let releaseSave

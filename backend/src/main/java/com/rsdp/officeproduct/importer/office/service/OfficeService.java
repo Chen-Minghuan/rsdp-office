@@ -254,6 +254,45 @@ public class OfficeService {
         return officeProducts(true);
     }
 
+    /** CSV 预览与下载共用：批量目录缺规格时，按清单引用的商品快照补查当前详情与价格。 */
+    public List<OfficeProductDto> proposalCsvProducts(String projectId, List<CartItemDto> cart) {
+        List<OfficeProductDto> directory;
+        try {
+            directory = listOfficeProducts();
+        } catch (BusinessException | AccessDeniedException unavailable) {
+            directory = List.of();
+        }
+        Map<String, ProposalCsvBuilder.Snapshot> snapshots = new HashMap<>();
+        CanvasDto canvas = getCanvas(projectId);
+        if (canvas != null && canvas.getObjects() != null) {
+            for (Object object : canvas.getObjects()) {
+                JsonNode selected = objectMapper.valueToTree(object).path("productSelection").path("product");
+                String productId = selected.path("id").asText("");
+                String rspuId = selected.path("rspuId").asText("");
+                if (!productId.isBlank() && !rspuId.isBlank()) {
+                    snapshots.putIfAbsent(productId, new ProposalCsvBuilder.Snapshot(productId, rspuId));
+                }
+            }
+        }
+        return ProposalCsvBuilder.resolveProducts(cart, directory, snapshots, (rspuId, variantId) -> {
+            try {
+                return currentProductVariant(rspuId, variantId);
+            } catch (BusinessException | AccessDeniedException unavailable) {
+                return null;
+            }
+        });
+    }
+
+    public ProposalCsvBuilder.Preview proposalCsvPreview(String projectId) {
+        List<CartItemDto> cart = listCart(projectId);
+        return ProposalCsvBuilder.preview(cart, proposalCsvProducts(projectId, cart));
+    }
+
+    public String proposalCsv(String projectId) {
+        List<CartItemDto> cart = listCart(projectId);
+        return ProposalCsvBuilder.build(cart, proposalCsvProducts(projectId, cart));
+    }
+
     private List<OfficeProductDto> officeProducts(boolean refresh) {
         var local = localCatalog.list();
         try {

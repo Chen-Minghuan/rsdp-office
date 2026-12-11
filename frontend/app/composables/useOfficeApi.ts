@@ -4,6 +4,7 @@ import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPrev
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
 import { FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
+import type { ProposalCsvTable } from '~/utils/proposalCsv'
 import type { FavoriteFolder, ProjectFavoriteState } from '~/types/favorites'
 import type { WorkspaceType } from '~/utils/workspaceType'
 import type { BundleItem, ProductBundle, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeProductTargetPreview, SchemeSlot, SchemeVersion } from '~/types/productScheme'
@@ -357,6 +358,10 @@ export function useOfficeApi() {
     return await request('POST', `/api/v1/office/projects/${encodeURIComponent(floorId)}/module-products`, {
       ...requestBody, ...(schemeToken ? { schemeToken } : {}),
     })
+  }
+
+  function previewProposalExport(): Promise<ProposalCsvTable> {
+    return request<ProposalCsvTable>('GET', `/api/v1/office/projects/${requireProjectId()}/proposal/export-preview`)
   }
 
   async function exportProposal(): Promise<Blob> {
@@ -737,6 +742,7 @@ export function useOfficeApi() {
     getFloorReferenceImage,
     selectModuleProduct,
     exportProposal,
+    previewProposalExport,
       previewProjectQuotation,
     confirmProjectQuotation,
     matchProjectQuotation,
