@@ -32,18 +32,20 @@ const zoneTypeLabel = computed(() => ZONE_TYPES.find(([value]) => value === zone
           <strong class="text-[#383432]">{{ Math.round(zone.w) }} × {{ Math.round(zone.h) }}</strong>
         </div>
       </template>
-      <div class="flex justify-between text-xs text-[#78736d] my-1">
-        <span>区域说明</span>
-        <strong class="text-[#383432]">{{ zone.note || '无' }}</strong>
-      </div>
-      <div class="mt-2 pt-2 border-t border-[#efe5d7]">
-        <div class="flex items-center justify-between">
-          <span class="text-xs text-[#78736d]">布局状态</span>
-          <span :class="['text-[10px] px-1.5 py-0.5 rounded-none font-medium', layoutConfirmed ? 'bg-[#e6f5ee] text-green' : hasFurniture ? 'bg-[#fff8e6] text-[#a67c2e]' : 'bg-[#fff0f0] text-[#a65e4c]']">
-            {{ layoutConfirmed ? '排版已确认' : hasFurniture ? '待确认排版' : '待排版' }}
-          </span>
+      <template v-if="!layoutConfirmed">
+        <div class="flex justify-between text-xs text-[#78736d] my-1">
+          <span>区域说明</span>
+          <strong class="text-[#383432]">{{ zone.note || '无' }}</strong>
         </div>
-      </div>
+        <div class="mt-2 pt-2 border-t border-[#efe5d7]">
+          <div class="flex items-center justify-between">
+            <span class="text-xs text-[#78736d]">布局状态</span>
+            <span :class="['text-[10px] px-1.5 py-0.5 rounded-none font-medium', hasFurniture ? 'bg-[#fff8e6] text-[#a67c2e]' : 'bg-[#fff0f0] text-[#a65e4c]']">
+              {{ hasFurniture ? '待确认排版' : '待排版' }}
+            </span>
+          </div>
+        </div>
+      </template>
     </div>
 
     <!-- Layout pending: guidance -->
