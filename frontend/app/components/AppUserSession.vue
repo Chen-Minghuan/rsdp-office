@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { authEnabled } from '~/composables/useAuth'
+import { canViewDealerTeams } from '~/composables/useDealerTeams'
+import { UserGroupIcon } from '@heroicons/vue/24/outline'
 import { workspaceOwnerLabel } from '~/utils/workspaceType'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 
@@ -34,6 +36,7 @@ const roleLabel = computed(() => {
   if (!account) return ''
   if (account.role === 'ADMIN') return '系统管理员'
   if (account.role === 'DEALER') return workspaceOwnerLabel(account.workspaceType)
+  if (account.factorySales) return '厂家业务员'
   if (!workspace.initialized) return ''
 
   const project = workspace.currentProject
@@ -292,6 +295,16 @@ onBeforeUnmount(() => {
             <AppIcon name="documentText" size="4" />
             <span>商品报价</span>
             <span v-if="hasRecentQuote" class="ml-auto rounded-full bg-white/70 px-1.5 py-0.5 text-[9px] font-medium text-bronze-dark">最近</span>
+          </NuxtLink>
+          <NuxtLink
+            v-if="canViewDealerTeams(user)"
+            to="/workspace/teams"
+            class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition"
+            :class="route.path === '/workspace/teams' ? 'bg-accent-tint font-semibold text-bronze-dark' : 'text-muted hover:bg-accent-tint'"
+            @click="closePanel()"
+          >
+            <UserGroupIcon class="size-4" aria-hidden="true" />
+            <span>{{ user?.role === 'DEALER' ? '小组管理' : '我的小组' }}</span>
           </NuxtLink>
           <NuxtLink
             v-if="showDealerEntries"

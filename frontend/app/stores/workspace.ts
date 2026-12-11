@@ -269,6 +269,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         projectListVersion++
         project.leader = updated.leader
         project.collaborators = updated.collaborators
+        project.teams = updated.teams
         project.canAddMembers = updated.canAddMembers
         project.canRemoveMembers = updated.canRemoveMembers
         project.canGrantPermissions = updated.canGrantPermissions

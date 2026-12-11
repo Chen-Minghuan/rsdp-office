@@ -1,27 +1,24 @@
 <script setup lang="ts">
 import { authEnabled } from '~/composables/useAuth'
-import type { AssignableUser, ProjectReferenceImage } from '~/types/workspace'
+import type { AssignableUser, ProjectReferenceImage, ProjectTeamAssignment } from '~/types/workspace'
 import { parseFloorNames } from '~/utils/workspaceFloors'
 
 const emit = defineEmits<{ close: []; created: [] }>()
 const workspace = useWorkspaceStore()
-const { me } = useAuth()
+const { user } = useAuth()
 const projectName = ref('')
 const customerRequirements = ref('')
 const floorNames = ref(['1F'])
 const floorInput = ref('')
-const leader = ref<AssignableUser | null>(null)
+const leader = ref<AssignableUser | null>(authEnabled && user.value
+  ? { userId: user.value.userId, username: user.value.username, displayName: user.value.displayName }
+  : null)
+const assignment = ref<ProjectTeamAssignment>()
 const collaborators = ref<AssignableUser[]>([])
 const referenceImages = ref<ProjectReferenceImage[]>([])
 const submitting = ref(false)
 const imageUploading = ref(false)
 const error = ref('')
-
-onMounted(async () => {
-  if (!authEnabled) return
-  const user = await me()
-  if (user) leader.value = { userId: user.userId, username: user.username, displayName: user.displayName }
-})
 
 function addFloors() {
   error.value = ''
@@ -58,6 +55,7 @@ async function submit() {
       customerRequirements: customerRequirements.value.trim(),
       floors: floors.map((floorName, index) => ({ floorName, sortOrder: index + 1 })),
       leaderUserId: leader.value?.userId,
+      ...assignment.value,
       collaboratorUserIds: collaborators.value.map(user => user.userId),
       referenceImages: referenceImages.value,
     })
@@ -87,7 +85,9 @@ async function submit() {
             <textarea v-model="customerRequirements" maxlength="4000" rows="4" class="resize-none rounded-xl border border-line px-4 py-3 text-sm font-normal leading-6 outline-none focus:border-bronze" placeholder="记录客户偏好、工位数量、预算或其他需要持续提醒的事项" />
           </label>
           <div>
-            <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators" :leader-optional="!authEnabled" />
+            <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators"
+              :leader-optional="!authEnabled" :leader-disabled="submitting" :can-add="!submitting" :can-remove="!submitting"
+              @assignment="assignment = $event" />
             <p v-if="authEnabled" class="mt-2 text-xs text-muted">新成员默认拥有项目查看权限。创建项目后，可在「编辑 → 项目成员」中为内部成员调整权限。</p>
           </div>
           <ProjectReferenceImagesEditor v-model:images="referenceImages" heading="项目图片" item-label="项目图片" :max="1"

@@ -21,6 +21,8 @@ public class OfficeProjectDto {
     private Integer requirementsRevision;
     private ProjectMemberDto leader;
     private List<ProjectMemberDto> collaborators;
+    public record Team(String teamId, String name) {}
+    private List<Team> teams = List.of();
     private List<ProjectReferenceImage> referenceImages;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

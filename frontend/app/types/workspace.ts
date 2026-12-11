@@ -32,7 +32,19 @@ export interface AssignableUser {
   factorySales?: boolean
 }
 
-export interface UpdateProjectMembersRequest {
+export interface ProjectTeam {
+  teamId: string
+  name: string
+}
+
+/** 仅在调整小组关联时提交。版本只校验本次新选的小组。 */
+export interface ProjectTeamAssignment {
+  teamIds: string[]
+  teamVersions: Record<string, number>
+  expectedTeamIds?: string[]
+}
+
+export interface UpdateProjectMembersRequest extends Partial<ProjectTeamAssignment> {
   leaderUserId: string
   collaboratorUserIds: string[]
   /** 打开弹窗时的所有成员，含负责人。避免保存时覆盖他人刚添加的成员。 */
@@ -54,6 +66,7 @@ export interface WorkspaceProject {
   requirementsRevision: number
   leader: WorkspaceMember | null
   collaborators: WorkspaceMember[]
+  teams?: ProjectTeam[]
   referenceImages: ProjectReferenceImage[]
   floors: WorkspaceFloor[]
   /** 所有楼层区域(kind=zone)总数；仅项目列表返回，单项目接口为 null。 */
@@ -70,7 +83,7 @@ export interface WorkspaceRequirementsSummary {
   cacheHit: boolean
 }
 
-export interface CreateProjectRequest {
+export interface CreateProjectRequest extends Partial<ProjectTeamAssignment> {
   projectName: string
   customerRequirements: string
   floors: Array<{ floorName: string; sortOrder: number }>

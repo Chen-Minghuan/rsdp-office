@@ -1,19 +1,20 @@
 # Office 数据库账号与权限关系
 
-核对日期：2026-12-10。本文对应当前工作区的代码与迁移，包含 Office 本地商品录入和 RSDP 审核接入。部署与验证进度见 [进度表](status.md)。
+核对日期：2026-12-11。本文对应当前工作区的代码与迁移，包含 Office 本地商品录入和 RSDP 审核接入。部署与验证进度见 [进度表](status.md)。
 
 角色、主号名额和迁移规则见 [TENANT-004](tasks/TENANT-004-office-role-model.md)。
 
-本次在空的 PostgreSQL 16 数据库中运行全部启动迁移后，`public` 下有 41 张普通表，包含空间识别、商品、首页和迁移记录。以往的本机表数见 [历史清理记录](tasks/DB-003-local-office-cleanup.md)。
+本次在空的 PostgreSQL 16 数据库中运行全部启动迁移后，`public` 下有 44 张普通表，包含空间识别、商品、首页和迁移记录。以往的本机表数见 [历史清理记录](tasks/DB-003-local-office-cleanup.md)。
 
 ## 账号、工作区和项目
 
 | 业务身份 | 数据库存放 | 实际权限范围 |
 | --- | --- | --- |
 | Office 系统管理员 | `office_user.is_system_admin = true`，部分唯一索引限制最多一人 | 可开设工作区及主号、创建厂家业务员并分配其可见经销商、修改工作区类型、管理已有账号状态和密码，并按工作区只读查看本地商品和导入批次。 |
-| 经销商主号 | `office_workspace.owner_user_id` 且工作区类型为 `DEALER` | 开通本区员工、创建项目、指定负责人、增删成员和分配权限。 |
+| 经销商主号 | `office_workspace.owner_user_id` 且工作区类型为 `DEALER` | 开通本区员工、管理小组、指定组长、创建项目、指定项目负责人、增删成员和分配权限。 |
 | 工厂主号 | 工作区类型为 `FACTORY` 的主号 | 保留本区已有项目和商品管理，不能新建项目或开通业务员。 |
 | 经销商员工 | `office_user.workspace_id` 指向所属经销区 | 加入项目后按该项目身份行使权限。同一账号可在不同项目担任不同职责。 |
+| 小组组长、组员 | `office_dealer_team.leader_user_id` 和 `office_dealer_team_member` | 每个小组一名组长，员工可以参加多个小组。组长仅代表小组内职责，不自动成为项目负责人。 |
 | 项目负责人、项目协作者 | `office_project_member.role` 和 `permission_flags` | 有查看权的内部成员能添加成员，负责人还能移除成员。具体操作见 [项目权限矩阵](tasks/TENANT-006-project-members-and-sales.md)。 |
 | 厂家业务员 | `office_user.role = USER` 且 `source = FACTORY_SALES` | 系统管理员开通并分配经销商。加入具体项目后仅可查看，不能担任负责人。 |
 | 商品录入权限 | `office_user.product_entry_enabled` | 延续现有商品录入授权，厂家业务员不能使用此权限。 |
@@ -30,6 +31,12 @@ erDiagram
   OFFICE_WORKSPACE o|--o{ OFFICE_DESIGN_PROJECT : "项目归属"
   OFFICE_USER ||--o{ OFFICE_DEALER_SALESPERSON : "厂家业务员"
   OFFICE_WORKSPACE ||--o{ OFFICE_DEALER_SALESPERSON : "管理员分配可见范围"
+  OFFICE_WORKSPACE ||--o{ OFFICE_DEALER_TEAM : "管理小组"
+  OFFICE_USER ||--o{ OFFICE_DEALER_TEAM : "在本组担任组长"
+  OFFICE_DEALER_TEAM ||--|{ OFFICE_DEALER_TEAM_MEMBER : "包括组长和组员"
+  OFFICE_USER ||--o{ OFFICE_DEALER_TEAM_MEMBER : "加入小组"
+  OFFICE_DESIGN_PROJECT ||--o{ OFFICE_PROJECT_TEAM : "指派小组"
+  OFFICE_DEALER_TEAM ||--o{ OFFICE_PROJECT_TEAM : "参与项目"
   OFFICE_USER ||--o{ OFFICE_PROJECT_MEMBER : "参与项目"
   OFFICE_DESIGN_PROJECT ||--o{ OFFICE_PROJECT_MEMBER : "分配成员"
   OFFICE_DESIGN_PROJECT ||--o{ OFFICE_DESIGN_FLOOR : "包含楼层"
@@ -44,6 +51,7 @@ erDiagram
 ```
 
 - **工作区**的 `owner_user_id` 是指向 `office_user` 的唯一外键。每个工作区有一位主号，每个主号最多拥有一个工作区。`office_user.workspace_id` 指向账号所在工作区，即使是主号也写入这项归属。 [工作区迁移](../backend/src/main/resources/db/migrations/20261106_workspace_roles.sql)
+- **小组与项目**通过 [小组及项目关联表](../backend/src/main/resources/db/migrations/20261211_dealer_teams.sql) 记录。同一员工可以在甲组担任组长、在乙组担任组员，在项目中单独担任负责人或协作者。选组时仅将当时在用的员工与单独指派的人合并去重，之后的项目访问只按项目成员授权判断。组员变化与项目名单分别维护，详见 [TENANT-007](tasks/TENANT-007-dealer-teams.md)。
 - **项目与楼层**以 `office_design_project.workspace_id` 记录项目归属，楼层通过 `office_design_floor.project_id` 继承项目的访问范围。账号和项目通过 `office_project_member(project_id, user_id)` 建立多对多关系。同一账号可在项目 A 任负责人，在项目 B 任协作者。项目负责人唯一索引保证至多一位，创建和替换成员的服务保证至少一位。未归属工作区的历史项目保留内部成员原有读取范围，须补齐归属才能调整名单。 [项目成员迁移](../backend/src/main/resources/db/migrations/20261029_project_members.sql)、[项目访问校验](../backend/src/main/java/com/rsdp/officeproduct/importer/office/service/OfficeProjectAccessService.java)
 - **业务员可见范围**由 [经销商与业务员关联表](../backend/src/main/resources/db/migrations/20261210_sales_visibility.sql) 保存。旧账号不自动取得可见关系。管理员撤销时一并移除该区内的项目协作关系。原有其他经销区的分配保持不变。
 - **添加来源**记在 [项目成员的 added_by 字段](../backend/src/main/resources/db/migrations/20261210_project_member_additions.sql)。它只记录本次加入的操作人，任何成员被移出时均不级联移除他添加的人。

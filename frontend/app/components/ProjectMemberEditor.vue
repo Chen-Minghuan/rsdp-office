@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import type { AssignableUser } from '~/types/workspace'
+import { authEnabled } from '~/composables/useAuth'
+import { canViewDealerTeams } from '~/composables/useDealerTeams'
+import type { AssignableUser, ProjectTeam, ProjectTeamAssignment } from '~/types/workspace'
 
 const props = withDefaults(defineProps<{
   leader: AssignableUser | null
   collaborators: AssignableUser[]
   projectId?: string
   existingMemberIds?: string[]
+  savedTeams?: ProjectTeam[]
   canAdd?: boolean
   canRemove?: boolean
   leaderDisabled?: boolean
@@ -14,20 +17,32 @@ const props = withDefaults(defineProps<{
 }>(), { canAdd: true, canRemove: true, leaderDisabled: false, leaderOptional: false })
 
 const emit = defineEmits<{
+  assignment: [ProjectTeamAssignment | undefined]
   'update:leader': [AssignableUser | null]
   'update:collaborators': [AssignableUser[]]
 }>()
 
 const api = useWorkspaceApi()
+const { user } = useAuth()
+const showTeams = computed(() => authEnabled && canViewDealerTeams(user.value))
+const canAssignTeams = computed(() => showTeams.value && user.value?.role === 'DEALER')
+const newTeamMembers = ref<AssignableUser[]>([])
+const groupUserIds = computed(() => new Set(newTeamMembers.value.map(member => member.userId)))
+const initialLeader = props.leader
+let leaderChosen = false
+let automaticIds = new Set<string>()
 const candidates = ref<AssignableUser[]>([])
 const keyword = ref('')
 const searching = ref(false)
 const loadError = ref('')
 
 const leaderOptions = computed(() => {
-  const options = candidates.value.filter(user => !user.factorySales)
-  if (props.leader && !props.leader.factorySales && !options.some(user => user.userId === props.leader!.userId)) options.unshift(props.leader)
-  return options
+  // 搜索结果有数量上限，小组带入的人仍应可指定为负责人。
+  const options = new Map<string, AssignableUser>()
+  for (const candidate of [...candidates.value, ...newTeamMembers.value, props.leader]) {
+    if (candidate && !candidate.factorySales) options.set(candidate.userId, candidate)
+  }
+  return [...options.values()]
 })
 
 const collaboratorOptions = computed(() => candidates.value.filter(user =>
@@ -55,12 +70,40 @@ watch([() => props.projectId, () => props.canAdd, keyword], ([projectId, canAdd,
   })
 }, { immediate: true })
 
+// 自动带入的成员与手工添加的人分开记录，取消一个小组时只撤掉该组独有的新增人。
+function refreshCollaborators(leader: AssignableUser | null) {
+  const members = new Map(props.collaborators.filter(member => !automaticIds.has(member.userId))
+    .map(member => [member.userId, member]))
+  automaticIds = new Set<string>()
+  for (const member of newTeamMembers.value) {
+    if (!members.has(member.userId)) {
+      members.set(member.userId, member)
+      automaticIds.add(member.userId)
+    }
+  }
+  if (leader) members.delete(leader.userId)
+  emit('update:collaborators', [...members.values()])
+}
+
+function assignTeams(assignment: ProjectTeamAssignment | undefined, members: AssignableUser[]) {
+  if (!canAssignTeams.value || !props.canAdd || props.leaderDisabled) return
+  newTeamMembers.value = members
+  let leader = props.leader
+  if (!props.projectId && !leaderChosen) {
+    leader = members.length ? null : initialLeader
+    emit('update:leader', leader)
+  }
+  refreshCollaborators(leader)
+  emit('assignment', assignment)
+}
+
 function selectLeader(event: Event) {
   if (props.leaderDisabled) return
   const userId = (event.target as HTMLSelectElement).value
   const user = leaderOptions.value.find(item => item.userId === userId) || null
+  leaderChosen = true
   emit('update:leader', user)
-  if (user) emit('update:collaborators', props.collaborators.filter(item => item.userId !== user.userId))
+  refreshCollaborators(user)
 }
 
 function addCollaborator(user: AssignableUser) {
@@ -69,7 +112,7 @@ function addCollaborator(user: AssignableUser) {
 }
 
 function canUndoOrRemove(userId: string) {
-  return props.canRemove || (props.canAdd && !props.existingMemberIds?.includes(userId))
+  return !groupUserIds.value.has(userId) && (props.canRemove || (props.canAdd && !props.existingMemberIds?.includes(userId)))
 }
 
 function removeCollaborator(userId: string) {
@@ -84,26 +127,35 @@ function userLabel(user: AssignableUser) {
 </script>
 
 <template>
-  <section class="grid gap-3" data-testid="project-member-editor">
+  <section class="grid min-w-0 gap-3" data-testid="project-member-editor">
     <div>
       <h3 class="text-sm font-semibold">项目成员</h3>
       <p class="mt-1 text-xs leading-5 text-muted">项目负责人和项目协作者都能添加成员。仅主号和负责人可移出成员，厂家业务员只能查看项目。</p>
     </div>
-    <label class="grid gap-2 text-sm font-semibold">项目负责人
+    <ProjectTeamPicker v-if="canAssignTeams" :saved-teams="savedTeams ?? []" :editing="!!projectId"
+      :disabled="leaderDisabled || !canAdd" @change="assignTeams" />
+    <div v-else-if="showTeams && savedTeams?.length" class="flex flex-wrap items-center gap-2 text-xs" aria-label="项目小组">
+      <span class="text-muted">项目小组</span>
+      <span v-for="team in savedTeams" :key="team.teamId" class="max-w-full break-all rounded-lg bg-cream px-2 py-1">{{ team.name }}</span>
+    </div>
+    <label class="grid min-w-0 gap-2 text-sm font-semibold">项目负责人
       <select :value="leader?.userId || ''" :disabled="leaderDisabled" data-testid="leader-select"
-        class="rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal outline-none focus:border-bronze disabled:opacity-60"
+        class="w-full min-w-0 rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal outline-none focus:border-bronze disabled:opacity-60"
         @change="selectLeader">
         <option v-if="leaderOptional" value="">（暂不指定）</option>
+        <option v-else disabled value="">请选择项目负责人</option>
         <option v-for="user in leaderOptions" :key="user.userId" :value="user.userId">{{ userLabel(user) }}</option>
       </select>
     </label>
-    <div class="grid gap-2">
+    <div class="grid min-w-0 gap-2">
       <span class="text-sm font-semibold">项目协作者与厂家业务员</span>
+      <p v-if="newTeamMembers.length" class="text-xs leading-5 text-muted" aria-live="polite">小组成员已去重，可继续跨组添加个人。随组加入的成员可在保存后单独移出。</p>
       <div v-if="collaborators.length" class="flex flex-wrap gap-2">
         <span v-for="user in collaborators" :key="user.userId" data-testid="collaborator-tag"
-          class="inline-flex items-center gap-1 rounded-lg border border-line bg-white py-1.5 pl-3 pr-1.5 text-xs font-semibold">
+          class="inline-flex max-w-full flex-wrap items-center gap-1 break-all rounded-lg border border-line bg-white py-1.5 pl-3 pr-1.5 text-xs font-semibold">
           {{ userLabel(user) }}
           <span v-if="user.factorySales" class="text-xs font-normal text-muted">厂家业务员 · 仅查看</span>
+          <span v-if="groupUserIds.has(user.userId)" class="text-xs font-normal text-bronze-dark">随组加入</span>
           <button v-if="canUndoOrRemove(user.userId)" type="button" class="rounded p-1 text-muted hover:bg-cream hover:text-ink"
             :aria-label="`${existingMemberIds?.includes(user.userId) ? '移出成员' : '取消添加'} ${userLabel(user)}`" @click="removeCollaborator(user.userId)"><AppIcon name="close" size="3" /></button>
         </span>

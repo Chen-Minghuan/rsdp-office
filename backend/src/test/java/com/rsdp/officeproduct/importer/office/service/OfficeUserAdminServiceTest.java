@@ -40,6 +40,7 @@ class OfficeUserAdminServiceTest {
     private final List<OfficeWorkspace> workspaces = new ArrayList<>();
     private AuthService authService;
     private OfficeUserAdminService service;
+    private OfficeWorkspaceMapper workspaceMapper;
 
     @BeforeEach void setup() {
         users.clear();
@@ -50,7 +51,7 @@ class OfficeUserAdminServiceTest {
         OfficeUserMapper userMapper = mock(OfficeUserMapper.class);
         OfficeUserSessionMapper sessionMapper = mock(OfficeUserSessionMapper.class);
         OfficeProjectMemberMapper memberMapper = mock(OfficeProjectMemberMapper.class);
-        OfficeWorkspaceMapper workspaceMapper = mock(OfficeWorkspaceMapper.class);
+        workspaceMapper = mock(OfficeWorkspaceMapper.class);
         when(workspaceMapper.selectCount(any())).thenAnswer(call -> {
             List<String> params = params(call.getArgument(0));
             return workspaces.stream().filter(workspace -> params.contains(workspace.getOwnerUserId())).count();
@@ -184,6 +185,20 @@ class OfficeUserAdminServiceTest {
         assertTrue(sessions.isEmpty());
         assertEquals("用户不存在", assertThrows(BusinessException.class,
             () -> service.resetPassword("USR-none", "newpass9")).getMessage());
+    }
+
+    @Test void teamLeaderCanBeDisabledButMustHandOverBeforeDeletion() {
+        addUser("root", "ADMIN", "active");
+        var employee = addUser("teamlead", "USER", "active");
+        employee.setWorkspaceId("W");
+        loginAs("root");
+        when(workspaceMapper.leadsTeam(employee.getUserId())).thenReturn(true);
+        service.updateStatus(employee.getUserId(), "disabled");
+        assertEquals("disabled", employee.getStatus());
+        verify(workspaceMapper).invalidateTeamRosters(employee.getUserId());
+        assertTrue(assertThrows(BusinessException.class, () -> service.deleteUser(employee.getUserId()))
+            .getMessage().contains("组长"));
+        assertTrue(users.containsKey(employee.getUserId()));
     }
 
     @Test void deleteUserRemovesCollaboratorMembershipsAndSessions() {

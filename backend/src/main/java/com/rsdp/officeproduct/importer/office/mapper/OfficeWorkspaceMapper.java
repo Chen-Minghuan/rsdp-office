@@ -5,9 +5,28 @@ import com.rsdp.officeproduct.importer.office.entity.OfficeWorkspace;
 import com.rsdp.officeproduct.importer.office.product.LocalProductVisibility;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface OfficeWorkspaceMapper extends BaseMapper<OfficeWorkspace> {
+    @Select("select exists(select 1 from office_dealer_team where workspace_id = #{workspaceId})")
+    boolean hasTeams(String workspaceId);
+
+    @Select("select exists(select 1 from office_dealer_team where leader_user_id = #{userId})")
+    boolean leadsTeam(String userId);
+
+    /** 账号启停和删除也会改变可加入项目的名单，与项目选组按相同顺序锁小组。 */
+    @Update("""
+        with affected as (
+            select t.team_id from office_dealer_team t
+            join office_dealer_team_member m on m.team_id = t.team_id
+            where m.user_id = #{userId} order by t.team_id for update of t
+        )
+        update office_dealer_team t set version = version + 1, updated_at = now()
+        from affected where t.team_id = affected.team_id
+        """)
+    int invalidateTeamRosters(String userId);
+
     @Select("select exists(select 1 from office_dealer_salesperson where workspace_id = #{workspaceId})")
     boolean hasSalespeople(String workspaceId);
 

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { authEnabled } from '~/composables/useAuth'
-import type { AssignableUser, ProjectPermission, ProjectReferenceImage } from '~/types/workspace'
+import type { AssignableUser, ProjectPermission, ProjectReferenceImage, ProjectTeamAssignment } from '~/types/workspace'
 import { projectSettingsAccess } from '~/utils/projectPermissions'
 
 const emit = defineEmits<{ close: [] }>()
 const workspace = useWorkspaceStore()
 const { user } = useAuth()
 const project = workspace.currentProject
+const assignment = ref<ProjectTeamAssignment>()
 const projectName = ref(project?.projectName || '')
 const floors = ref((project?.floors || []).map(floor => ({ floorId: floor.floorId, floorName: floor.floorName })))
 const leader = ref<AssignableUser | null>(project?.leader ? { ...project.leader } : null)
@@ -133,7 +134,8 @@ async function save() {
         const after = permissionsFor(member.userId)
         return before.length !== after.length || before.some(permission => !after.includes(permission))
       })
-      if (membersChanged || grantsChanged) await workspace.updateMembers(projectId, {
+      if (membersChanged || grantsChanged || (canGrant.value && assignment.value)) await workspace.updateMembers(projectId, {
+        ...(canGrant.value ? assignment.value : undefined),
         leaderUserId: leader.value.userId, collaboratorUserIds, expectedMemberIds,
         permissions: canGrant.value ? Object.fromEntries(grantableMembers.value.map(member =>
           [member.userId, permissionsFor(member.userId)])) : undefined,
@@ -176,6 +178,7 @@ async function save() {
             </div>
           </section>
           <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators"
+            :saved-teams="project?.teams" @assignment="assignment = $event"
             :project-id="project?.projectId" :existing-member-ids="expectedMemberIds" :can-add="canAdd && !saving" :can-remove="canRemove && !saving"
             :leader-optional="!authEnabled" :leader-disabled="saving || (authEnabled && !canGrant)" />
           <section v-if="canGrant && grantableMembers.length" class="overflow-x-auto rounded-xl border border-line">

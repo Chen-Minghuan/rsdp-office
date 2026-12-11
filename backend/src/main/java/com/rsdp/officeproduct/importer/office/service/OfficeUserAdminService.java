@@ -48,6 +48,7 @@ public class OfficeUserAdminService {
         if (!"active".equals(next) && !"disabled".equals(next)) {
             throw new BusinessException("状态只能是 active 或 disabled");
         }
+        if (!next.equals(user.getStatus())) invalidateTeamRosters(user, false);
         user.setStatus(next);
         user.setUpdatedAt(LocalDateTime.now());
         userMapper.updateById(user);
@@ -89,9 +90,21 @@ public class OfficeUserAdminService {
         if (ownedWorkspaces > 0) {
             throw new BusinessException("该用户仍是经销商主号，请先停用或移交其工作区后再删除");
         }
+        invalidateTeamRosters(user, true);
         memberMapper.delete(new QueryWrapper<OfficeProjectMember>().eq("user_id", user.getUserId()));
         invalidateSessions(user.getUserId());
         userMapper.deleteById(user.getUserId());
+    }
+
+    /** 停用仍可立即执行，删除组长须先移交。普通员工删除后由外键清理组员关系。 */
+    private void invalidateTeamRosters(OfficeUser user, boolean deleting) {
+        if (!StringUtils.hasText(user.getWorkspaceId()) || !"USER".equals(user.getRole())
+                || OfficeProjectAccessService.isFactorySales(user)) return;
+        workspaceMapper.lockWorkspaceType(user.getWorkspaceId());
+        if (deleting && workspaceMapper.leadsTeam(user.getUserId())) {
+            throw new BusinessException("该用户仍是小组组长，请先更换组长或解散小组");
+        }
+        workspaceMapper.invalidateTeamRosters(user.getUserId());
     }
 
     /** 系统管理员唯一且不可被管理操作（停用/重置/删除）作用。 */

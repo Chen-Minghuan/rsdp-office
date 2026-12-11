@@ -24,6 +24,10 @@ import com.rsdp.officeproduct.importer.office.dto.AssignableUserDto;
 import com.rsdp.officeproduct.importer.office.dto.CreateOfficeFloorRequest;
 import com.rsdp.officeproduct.importer.office.dto.CreateOfficeProjectRequest;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProjectDto;
+import com.rsdp.officeproduct.importer.office.dto.OfficeDealerTeamDto;
+import com.rsdp.officeproduct.importer.office.dto.SaveDealerTeamRequest;
+import com.rsdp.officeproduct.importer.office.dto.ProjectMemberDto;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeDealerTeamMapper;
 import com.rsdp.officeproduct.importer.office.dto.UpdateProjectMembersRequest;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeAuditLogMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
@@ -31,6 +35,7 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectTeamMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceMapper;
@@ -69,6 +74,8 @@ class OfficeProjectMemberAccessPostgresTest {
     private TransactionTemplate transactions;
     private OfficeProjectService projects;
     private OfficeProjectAccessService access;
+    private OfficeDealerTeamService dealerTeams;
+    private OfficeWorkspaceMapper workspaces;
     private String projectId;
 
     @BeforeEach void setUp() throws Exception {
@@ -104,6 +111,8 @@ class OfficeProjectMemberAccessPostgresTest {
         config.addMapper(OfficeDesignProjectMapper.class);
         config.addMapper(OfficeDesignFloorMapper.class);
         config.addMapper(OfficeProjectMemberMapper.class);
+        config.addMapper(OfficeProjectTeamMapper.class);
+        config.addMapper(OfficeDealerTeamMapper.class);
         config.addMapper(OfficeWorkspaceMapper.class);
         config.addMapper(OfficeUserMapper.class);
         config.addMapper(OfficeAuditLogMapper.class);
@@ -122,7 +131,10 @@ class OfficeProjectMemberAccessPostgresTest {
         access = new OfficeProjectAccessService(currentUser, memberMapper, floorMapper, projectMapper,
             session.getMapper(OfficeWorkspaceMapper.class));
         var audit = new OfficeAuditService(session.getMapper(OfficeAuditLogMapper.class), currentUser);
-        projects = new OfficeProjectService(projectMapper, floorMapper, memberMapper, users, access, audit, new ObjectMapper(),
+        workspaces = session.getMapper(OfficeWorkspaceMapper.class);
+        dealerTeams = new OfficeDealerTeamService(currentUser, workspaces, session.getMapper(OfficeDealerTeamMapper.class), audit);
+        var teamAssignments = new OfficeProjectTeamService(session.getMapper(OfficeProjectTeamMapper.class), audit);
+        projects = new OfficeProjectService(projectMapper, floorMapper, memberMapper, teamAssignments, users, access, audit, new ObjectMapper(),
             mock(OfficeCartMapper.class), mock(QuotationCatalog.class), mock(SharedCatalogService.class),
             mock(OfficeProposalConfirmationMapper.class), mock(OfficeCanvasMapper.class), mock(OfficeWorkspaceLockMapper.class),
             mock(RenderPreviewMapper.class), mock(SpaceTemplateMapper.class), mock(FloorPlanAnalysisMapper.class),
@@ -148,6 +160,117 @@ class OfficeProjectMemberAccessPostgresTest {
     @AfterEach void tearDown() {
         CurrentUserContext.clear();
         if (database != null) database.execute("drop schema if exists " + schema + " cascade");
+    }
+
+    private OfficeDealerTeamDto team(String name, String leader, String... members) {
+        return transactions.execute(status -> dealerTeams.create(new SaveDealerTeamRequest(name, leader, List.of(members), null)));
+    }
+
+    private UpdateProjectMembersRequest assign(OfficeDealerTeamDto team) {
+        var request = members("a");
+        request.setTeamIds(List.of(team.teamId()));
+        request.setTeamVersions(Map.of(team.teamId(), team.version()));
+        request.setExpectedTeamIds(List.of());
+        return request;
+    }
+
+    @Test void projectCreationExpandsOverlappingTeamsButRequiresAnIndependentProjectLeader() {
+        var first = team("设计", "a", "a", "b");
+        var second = team("交付", "c", "b", "c");
+        var floor = new CreateOfficeFloorRequest();
+        floor.setName("一楼");
+        var create = new CreateOfficeProjectRequest();
+        create.setFloors(List.of(floor));
+        create.setName("两组协同");
+        create.setTeamIds(List.of(first.teamId(), second.teamId()));
+        create.setTeamVersions(Map.of(first.teamId(), first.version(), second.teamId(), second.version()));
+        create.setCollaboratorUserIds(List.of("b", "sales"));
+        assertThrows(BusinessException.class, () -> transactions.execute(status -> projects.createProject(create)));
+        create.setLeaderUserId("lead");
+        var result = transactions.execute(status -> projects.createProject(create));
+        assertEquals("lead", result.getLeader().getUserId());
+        assertEquals(2, result.getTeams().size());
+        assertEquals(List.of("a", "b", "c", "sales"), result.getCollaborators().stream()
+            .map(ProjectMemberDto::getUserId).sorted().toList());
+        CurrentUserContext.set("a");
+        assertThrows(AccessDeniedException.class, () -> access.requireStatusManager(result.getProjectId()));
+        assertEquals(2, projects.listProjects(false).stream().filter(p -> result.getProjectId().equals(p.getProjectId()))
+            .findFirst().orElseThrow().getTeams().size());
+        CurrentUserContext.set("sales");
+        assertTrue(projects.listProjects(false).getFirst().getTeams().isEmpty());
+    }
+
+    @Test void rosterChangesAndProjectLeadershipNeverPropagateToTheOtherRole() {
+        var team = team("设计", "b", "a", "b");
+        CurrentUserContext.set("b");
+        assertThrows(AccessDeniedException.class, () -> access.requireMember(projectId));
+        CurrentUserContext.set("owner");
+        var saved = replace(assign(team));
+        assertEquals("lead", saved.getLeader().getUserId());
+        assertEquals(2, saved.getCollaborators().size());
+        assertEquals(List.of(READ), saved.getCollaborators().stream().filter(m -> "b".equals(m.getUserId()))
+            .findFirst().orElseThrow().getPermissions());
+        var updated = transactions.execute(status -> dealerTeams.update(team.teamId(),
+            new SaveDealerTeamRequest("设计二组", "c", List.of("a", "c"), team.version())));
+        CurrentUserContext.set("c");
+        assertThrows(AccessDeniedException.class, () -> access.requireMember(projectId));
+        CurrentUserContext.set("b");
+        access.requireMember(projectId);
+        assertThrows(AccessDeniedException.class, () -> replace(members("b")));
+        CurrentUserContext.set("owner");
+        var transfer = members("lead", "b");
+        transfer.setLeaderUserId("a");
+        var changed = replace(transfer);
+        assertEquals("a", changed.getLeader().getUserId());
+        assertEquals("设计二组", changed.getTeams().getFirst().name());
+        assertEquals("c", dealerTeams.list().getFirst().leaderUserId());
+        CurrentUserContext.set("a");
+        var invite = members("lead", "b", "c");
+        invite.setLeaderUserId("a");
+        assertTrue(replace(invite).isCanRemoveMembers());
+        CurrentUserContext.set("owner");
+        transactions.executeWithoutResult(status -> dealerTeams.delete(updated.teamId(), updated.version()));
+        assertTrue(projects.listProjects(false).getFirst().getTeams().isEmpty());
+        assertEquals(4, projects.listMembers(projectId).size());
+    }
+
+    @Test void assignmentOnlyIncludesActiveEmployeesAndRejectsEmptyTeams() {
+        var active = team("一组", "b", "b", "c");
+        var inactive = team("二组", "c", "c");
+        jdbc.update("update office_user set status='disabled' where user_id='c'");
+        assertThrows(BusinessException.class, () -> replace(assign(inactive)));
+        var saved = replace(assign(active));
+        assertEquals(List.of("a", "b"), saved.getCollaborators().stream().map(ProjectMemberDto::getUserId).sorted().toList());
+        assertEquals(List.of(active.teamId()), saved.getTeams().stream().map(OfficeProjectDto.Team::teamId).toList());
+    }
+
+    @Test void teamSelectionRequiresOwnerScopeFreshVersionsAndDoesNotReinviteRemovedEmployees() {
+        var team = team("本区", "b", "a", "b");
+        CurrentUserContext.set("lead");
+        assertThrows(AccessDeniedException.class, () -> replace(assign(team)));
+        CurrentUserContext.set("a");
+        assertThrows(AccessDeniedException.class, () -> replace(assign(team)));
+        CurrentUserContext.set("other");
+        var other = team("别区", "outside", "outside");
+        CurrentUserContext.set("owner");
+        assertThrows(BusinessException.class, () -> replace(assign(other)));
+        var stale = assign(team);
+        transactions.executeWithoutResult(status -> workspaces.invalidateTeamRosters("b"));
+        assertEquals(409, assertThrows(BusinessException.class, () -> replace(stale)).getCode());
+        assertEquals(2, projects.listMembers(projectId).size());
+        var current = dealerTeams.list().getFirst();
+        replace(assign(current));
+        assertEquals(409, assertThrows(BusinessException.class, () -> replace(assign(current))).getCode());
+        assertEquals(3, projects.listMembers(projectId).size());
+        var removed = replace(members("a"));
+        assertEquals(1, removed.getCollaborators().size());
+        assertEquals(1, removed.getTeams().size());
+        var unlink = members("a");
+        unlink.setTeamIds(List.of());
+        unlink.setExpectedTeamIds(List.of(team.teamId()));
+        assertTrue(replace(unlink).getTeams().isEmpty());
+        assertEquals(2, projects.listMembers(projectId).size());
+        assertEquals(2, dealerTeams.list().getFirst().members().size());
     }
 
     @Test void newCollaboratorsCanContinueInvitingAndRemovingTheInviterDoesNotRemoveTheirInvitees() {

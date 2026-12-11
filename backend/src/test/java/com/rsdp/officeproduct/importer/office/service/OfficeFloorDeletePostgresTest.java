@@ -273,7 +273,7 @@ class OfficeFloorDeletePostgresTest {
             // 删除链路实际触达的 Mapper 使用真实 SQL；空数据下不进入的子表分支及外围依赖使用 mock。
             var service = new OfficeProjectService(sqlSession.getMapper(OfficeDesignProjectMapper.class),
                 sqlSession.getMapper(OfficeDesignFloorMapper.class),
-                mock(OfficeProjectMemberMapper.class), mock(OfficeUserMapper.class),
+                mock(OfficeProjectMemberMapper.class), mock(OfficeProjectTeamService.class), mock(OfficeUserMapper.class),
                 mock(OfficeProjectAccessService.class), mock(OfficeAuditService.class), new ObjectMapper(),
                 sqlSession.getMapper(OfficeCartMapper.class),
                 new QuotationCatalog(mock(RsdpCatalogGateway.class), mock(LocalOfficeProductCatalog.class),

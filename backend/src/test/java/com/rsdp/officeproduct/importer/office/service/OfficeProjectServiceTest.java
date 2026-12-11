@@ -210,7 +210,7 @@ class OfficeProjectServiceTest {
         var calibrationMapper = mock(FloorPlanCalibrationMapper.class);
         var spatialConfirmationMapper = mock(FloorPlanConfirmationMapper.class);
         var operationReceiptMapper = mock(FloorPlanOperationReceiptMapper.class);
-        service = new OfficeProjectService(projectMapper, floorMapper, memberMapper, userMapper, access,
+        service = new OfficeProjectService(projectMapper, floorMapper, memberMapper, mock(OfficeProjectTeamService.class), userMapper, access,
             auditService, new ObjectMapper(), cartMapper, new QuotationCatalog(catalogGateway, mock(LocalOfficeProductCatalog.class), mock(OfficeCatalogLinks.class), sharedCatalogService), sharedCatalogService, confirmationMapper,
             canvasMapper, workspaceLocks, renderPreviewMapper, spaceTemplateMapper, analysisMapper, roomMapper,
             sceneRevisionMapper, documentMapper, pageMapper, sourceSceneMapper, designSceneMapper,

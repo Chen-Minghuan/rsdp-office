@@ -64,6 +64,8 @@ export function useWorkspaceApi() {
       customerRequirements: payload.customerRequirements,
       floors: payload.floors.map(floor => ({ name: floor.floorName })),
       leaderUserId: payload.leaderUserId || undefined,
+      teamIds: payload.teamIds,
+      teamVersions: payload.teamVersions,
       collaboratorUserIds: payload.collaboratorUserIds?.length ? payload.collaboratorUserIds : undefined,
       referenceImages: payload.referenceImages?.length ? payload.referenceImages : undefined,
     })),

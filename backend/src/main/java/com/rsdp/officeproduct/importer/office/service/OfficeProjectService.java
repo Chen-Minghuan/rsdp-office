@@ -94,6 +94,7 @@ public class OfficeProjectService {
     private final OfficeDesignProjectMapper projectMapper;
     private final OfficeDesignFloorMapper floorMapper;
     private final OfficeProjectMemberMapper memberMapper;
+    private final OfficeProjectTeamService projectTeams;
     private final OfficeUserMapper userMapper;
     private final OfficeProjectAccessService accessService;
     private final OfficeAuditService auditService;
@@ -132,7 +133,9 @@ public class OfficeProjectService {
             .collect(Collectors.groupingBy(OfficeDesignFloor::getProjectId));
         Map<String, List<OfficeProjectMember>> membersByProject = membersByProject(projectIds);
         Map<String, OfficeUser> usersById = usersById(membersByProject);
-        Map<String, ProjectBudget> budgets = includeBudget && !isFactorySales(accessService.currentUserOrNull())
+        boolean external = isFactorySales(accessService.currentUserOrNull());
+        Map<String, List<OfficeProjectDto.Team>> teams = external ? Map.of() : projectTeams.teamsByProject(projectIds);
+        Map<String, ProjectBudget> budgets = includeBudget && !external
             ? budgetsByProject(projectIds, floors) : Map.of();
         Set<String> confirmedFloorIds = confirmedFloorIds(floors);
         Map<String, List<String>> zoneIdsByFloor = zoneIdsByFloor(floors);
@@ -141,7 +144,8 @@ public class OfficeProjectService {
             .map(project -> {
                 List<OfficeDesignFloor> projectFloors = floorsByProject.getOrDefault(project.getProjectId(), List.of());
                 OfficeProjectDto dto = toProjectDto(project, projectFloors,
-                    membersByProject.getOrDefault(project.getProjectId(), List.of()), usersById);
+                    membersByProject.getOrDefault(project.getProjectId(), List.of()), usersById,
+                    teams.getOrDefault(project.getProjectId(), List.of()));
                 dto.setZoneTotal(projectFloors.stream()
                     .mapToInt(floor -> zoneIdsByFloor.getOrDefault(floor.getFloorId(), List.of()).size()).sum());
                 int zoneDelivered = 0;
@@ -258,14 +262,21 @@ public class OfficeProjectService {
             floorNames.add(floorName);
         }
         List<ProjectReferenceImage> referenceImages = validateReferenceImages(request.getReferenceImages(), MAX_PROJECT_IMAGES, "项目图片");
-        boolean membersProvided = StringUtils.hasText(request.getLeaderUserId())
+        boolean assignTeams = request.getTeamIds() != null && !request.getTeamIds().isEmpty();
+        var change = OfficeProjectTeamService.Change.NONE;
+        boolean membersProvided = assignTeams || StringUtils.hasText(request.getLeaderUserId())
             || (request.getCollaboratorUserIds() != null && !request.getCollaboratorUserIds().isEmpty());
         List<String> collaboratorIds = List.of();
         String leaderUserId = null;
         if (membersProvided || workspaceId != null) {
             leaderUserId = requiredLeader(request.getLeaderUserId());
             collaboratorIds = collaboratorIds(leaderUserId, request.getCollaboratorUserIds());
-            validateMembers(workspaceId, leaderUserId, collaboratorIds, lockSales(workspaceId, collaboratorIds));
+            Set<String> sales = lockSales(workspaceId, collaboratorIds);
+            if (assignTeams) {
+                change = projectTeams.prepare(workspaceId, null, request.getTeamIds(), List.of(), request.getTeamVersions());
+                collaboratorIds = change.includeEmployees(leaderUserId, collaboratorIds);
+            }
+            validateMembers(workspaceId, leaderUserId, collaboratorIds, sales);
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -290,6 +301,7 @@ public class OfficeProjectService {
         List<OfficeProjectMember> members = new ArrayList<>();
         if (leaderUserId != null) {
             members = saveMembers(project.getProjectId(), leaderUserId, collaboratorIds, now, Map.of(), List.of());
+            if (assignTeams) projectTeams.apply(project, change, accessService.currentUserId());
         }
         return toProjectDto(project, floors, members, usersById(members));
     }
@@ -483,6 +495,13 @@ public class OfficeProjectService {
                 OfficeProjectMember.ROLE_LEADER.equals(member.getRole()) && leaderId.equals(member.getUserId())))) {
             throw new AccessDeniedException("只有工作区主号可以授权或更换负责人");
         }
+        var change = OfficeProjectTeamService.Change.NONE;
+        if (request.getTeamIds() != null) {
+            if (!rights.grant()) throw new AccessDeniedException("只有经销商主号可以指派项目小组");
+            change = projectTeams.prepare(project.getWorkspaceId(), projectId, request.getTeamIds(),
+                request.getExpectedTeamIds(), request.getTeamVersions());
+            collaboratorIds = change.includeEmployees(leaderId, collaboratorIds);
+        }
         Set<String> requested = new HashSet<>(collaboratorIds);
         requested.add(leaderId);
         if (!rights.remove() && !requested.containsAll(originalIds)) {
@@ -521,6 +540,7 @@ public class OfficeProjectService {
         }
         List<String> before = previous.stream().map(this::memberAuditText).toList();
         List<OfficeProjectMember> members = saveMembers(projectId, leaderId, collaboratorIds, LocalDateTime.now(), grants, previous);
+        if (request.getTeamIds() != null) projectTeams.apply(project, change, accessService.currentUserId());
         List<String> after = members.stream().map(this::memberAuditText).toList();
         auditService.record("MEMBERS_REPLACED", "PROJECT", projectId,
             "before=" + before + "; after=" + after);
@@ -930,7 +950,16 @@ public class OfficeProjectService {
 
     private OfficeProjectDto toProjectDto(OfficeDesignProject project, List<OfficeDesignFloor> floors,
                                           List<OfficeProjectMember> members, Map<String, OfficeUser> usersById) {
+        List<OfficeProjectDto.Team> teams = isFactorySales(accessService.currentUserOrNull()) ? List.of()
+            : projectTeams.teamsByProject(List.of(project.getProjectId())).getOrDefault(project.getProjectId(), List.of());
+        return toProjectDto(project, floors, members, usersById, teams);
+    }
+
+    private OfficeProjectDto toProjectDto(OfficeDesignProject project, List<OfficeDesignFloor> floors,
+                                          List<OfficeProjectMember> members, Map<String, OfficeUser> usersById,
+                                          List<OfficeProjectDto.Team> teams) {
         OfficeProjectDto dto = new OfficeProjectDto();
+        dto.setTeams(teams);
         dto.setProjectId(project.getProjectId());
         dto.setName(project.getName());
         dto.setStatus(project.getStatus() == null ? "DESIGNING" : project.getStatus());

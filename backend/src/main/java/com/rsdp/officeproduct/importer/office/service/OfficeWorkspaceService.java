@@ -136,6 +136,9 @@ public class OfficeWorkspaceService {
         }
         String previousType = workspace.getWorkspaceType();
         if (!workspaceType.equals(previousType)) {
+            if (TYPE_DEALER.equals(previousType) && workspaceMapper.hasTeams(workspaceId)) {
+                throw new BusinessException("经销商仍有小组，请先解散小组再变更工作区类型");
+            }
             if (TYPE_DEALER.equals(previousType) && workspaceMapper.hasSalespeople(workspaceId)) {
                 throw new BusinessException("请先撤销该经销商的厂家业务员可见范围，再变更工作区类型");
             }

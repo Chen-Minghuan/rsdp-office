@@ -16,6 +16,7 @@ export interface AuthUser {
   displayName: string
   role: string
   workspaceType?: WorkspaceType | null
+  factorySales?: boolean
 }
 
 export interface LoginOptions {

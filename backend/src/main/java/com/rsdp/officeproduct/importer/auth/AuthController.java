@@ -5,6 +5,7 @@ import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.entity.OfficeUserSession;
 import com.rsdp.officeproduct.importer.office.entity.OfficeWorkspace;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceMapper;
+import com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService;
 import javax.imageio.ImageIO;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -106,7 +107,7 @@ public class AuthController {
         OfficeWorkspace workspace = user.getWorkspaceId() == null ? null : workspaces.selectById(user.getWorkspaceId());
         String role = Boolean.TRUE.equals(user.getIsSystemAdmin()) ? "ADMIN" : "DEALER".equals(user.getRole()) ? "DEALER" : "USER";
         return new UserResponse(user.getUserId(), user.getUsername(), user.getDisplayName(), role,
-            workspace == null ? null : workspace.getWorkspaceType());
+            workspace == null ? null : workspace.getWorkspaceType(), OfficeProjectAccessService.isFactorySales(user));
     }
 
     private String attemptKey(String username, HttpServletRequest request) {
@@ -141,5 +142,5 @@ public class AuthController {
     }
 
     public record LoginRequest(String username, String password, Boolean rememberMe, String captchaCode) {}
-    public record UserResponse(String userId, String username, String displayName, String role, String workspaceType) {}
+    public record UserResponse(String userId, String username, String displayName, String role, String workspaceType, boolean factorySales) {}
 }

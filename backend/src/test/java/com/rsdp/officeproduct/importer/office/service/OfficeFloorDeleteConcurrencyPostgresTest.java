@@ -122,7 +122,7 @@ class OfficeFloorDeleteConcurrencyPostgresTest {
             // 删除链路无条件触达的 Mapper 走真实 SQL；条件分支（子表为空不执行）与权限/审计等外围依赖用 mock。
             var service = new OfficeProjectService(projectMapper,
                 sqlSession.getMapper(OfficeDesignFloorMapper.class),
-                mock(OfficeProjectMemberMapper.class), mock(OfficeUserMapper.class),
+                mock(OfficeProjectMemberMapper.class), mock(OfficeProjectTeamService.class), mock(OfficeUserMapper.class),
                 mock(OfficeProjectAccessService.class), mock(OfficeAuditService.class), new ObjectMapper(),
                 sqlSession.getMapper(OfficeCartMapper.class),
                 new QuotationCatalog(mock(RsdpCatalogGateway.class), mock(LocalOfficeProductCatalog.class),
