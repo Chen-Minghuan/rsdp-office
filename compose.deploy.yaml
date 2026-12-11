@@ -106,6 +106,7 @@ services:
         NUXT_APP_BASE_URL: /office/
         VITE_API_BASE_URL: /office
         NUXT_PUBLIC_API_BASE_URL: /office
+        NUXT_PUBLIC_RSDP_WEB_URL: ${NUXT_PUBLIC_RSDP_WEB_URL:-}
     image: rsdp-office-frontend-office:${IMAGE_TAG:-local}
     restart: unless-stopped
     ports:
@@ -122,6 +123,8 @@ services:
   frontend:
     build:
       context: ./frontend
+      args:
+        NUXT_PUBLIC_RSDP_WEB_URL: ${NUXT_PUBLIC_RSDP_WEB_URL:-}
     image: rsdp-office-frontend:${IMAGE_TAG:-local}
     restart: unless-stopped
     ports:

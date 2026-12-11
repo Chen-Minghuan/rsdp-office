@@ -49,7 +49,7 @@ public class LocalOfficeProductCatalog {
     private List<OfficeProductDto> rows(String productId, Set<String> variants) {
         var user = users.currentUser();
         if (user == null || user.getWorkspaceId() == null || user.getWorkspaceId().isBlank()) return List.of();
-        var rows = reader.activeVariants(user.getWorkspaceId(), productId, variants);
+        var rows = reader.activeVariants(LocalCatalogReader.Scope.forUser(user), productId, variants);
         if (rows.isEmpty()) return List.of();
         var dictionary = categories();
         return rows.stream().map(row -> {

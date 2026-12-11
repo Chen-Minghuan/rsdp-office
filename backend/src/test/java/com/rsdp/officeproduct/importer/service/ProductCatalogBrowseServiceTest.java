@@ -30,7 +30,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class ProductCatalogBrowseServiceTest {
-    private static final LocalCatalogReader.Scope WORKSPACE_SCOPE = new LocalCatalogReader.Scope("WORKSPACE", false);
+    private static final LocalCatalogReader.Scope WORKSPACE_SCOPE = new LocalCatalogReader.Scope("WORKSPACE", false, true);
     private final CurrentUserService users = mock(CurrentUserService.class);
     private final LocalCatalogReader local = mock(LocalCatalogReader.class);
     private final SharedCatalogService visibility = mock(SharedCatalogService.class);
@@ -95,7 +95,7 @@ class ProductCatalogBrowseServiceTest {
         assertThat(result.rows().getFirst().local()).isEqualTo(officeProduct);
         assertThat(result.rows().get(1).shared().getRspuId()).isEqualTo("shared-1");
         assertThat(service.facets("").localCategories()).containsExactly("TB");
-        assertThat(service.suggestions("茶几", "", "", 8)).containsExactly("Office 茶几");
+        assertThat(service.suggestions("茶几", "", "", 8, false)).containsExactly("Office 茶几");
     }
 
     @Test
@@ -299,6 +299,70 @@ class ProductCatalogBrowseServiceTest {
     }
 
     @Test
+    void staffDeskSearchReadsNamesAndCategoryPathsAcrossVisibleCatalogsBeforePaging() {
+        seedLocal(1);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        when(local.browseCounts(WORKSPACE_SCOPE, "职员桌", "", "")).thenReturn(new LocalCatalogReader.Counts(1, 1));
+        var localDesk = new CatalogItem("D1", 1, "1.2米单人位职员台左", "OF", "", "M1", null, null, false);
+        when(local.browseRows(WORKSPACE_SCOPE, "职员桌", "", "", 0, 1)).thenReturn(List.of(localDesk));
+        var byName = sharedRow(1);
+        byName.setProductName("1.2米双人位职员台");
+        byName.setCategoryPath(List.of("办公家具"));
+        var byCategory = sharedRow(2);
+        byCategory.setProductName("W20 单人位");
+        byCategory.setCategoryPath(List.of("办公家具", "员工桌"));
+        var chair = sharedRow(3);
+        chair.setProductName("职员椅");
+        var sofa = sharedRow(4);
+        sofa.setProductName("岩石沙发");
+        var off = sharedRow(5);
+        off.setProductName("职员桌");
+        off.setStatus("inactive");
+        var hidden = sharedRow(6);
+        hidden.setProductName("职员桌");
+        when(rsdp.listSharedCatalogForBrowse()).thenReturn(List.of(byName, chair, hidden, sofa, off, byCategory));
+        when(links.hiddenRspuIds()).thenReturn(Set.of(hidden.getRspuId()));
+
+        var first = service.page(1, 2, "职员桌", "", "", new CatalogProductPageRequest(), "");
+        assertThat(first.total()).isEqualTo(3);
+        assertThat(first.rows()).containsExactly(new ProductCatalogBrowseService.Row(localDesk, null),
+            new ProductCatalogBrowseService.Row(null, byName));
+        assertThat(service.page(2, 2, "职员桌", "", "", new CatalogProductPageRequest(), "").rows())
+            .containsExactly(new ProductCatalogBrowseService.Row(null, byCategory));
+
+        when(links.hiddenRspuIds()).thenReturn(Set.of());
+        when(local.browseCounts(WORKSPACE_SCOPE, "员工桌", "", "")).thenReturn(new LocalCatalogReader.Counts(1, 0));
+        assertThat(service.page(1, 20, "员工桌", "", "", new CatalogProductPageRequest(), "").total()).isEqualTo(3);
+        when(local.suggestions(WORKSPACE_SCOPE, "职员桌", "", "", 2)).thenReturn(List.of(localDesk.name(), "职员桌"));
+        assertThat(service.suggestions("职员桌", "", "", 2, false)).containsExactly("职员桌", localDesk.name());
+    }
+
+    @Test
+    void executiveDeskSearchAndSuggestionsMatchPublicNamesAndCategories() {
+        seedLocal(0);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        when(local.browseCounts(WORKSPACE_SCOPE, "高管桌", "", "")).thenReturn(new LocalCatalogReader.Counts(0, 0));
+        var named = sharedRow(1);
+        named.setProductName("2.6米高管台右");
+        named.setCategoryPath(List.of("办公家具"));
+        var classified = sharedRow(2);
+        classified.setProductName("E260 左向");
+        classified.setCategoryPath(List.of("办公家具", "大班台"));
+        var manager = sharedRow(3);
+        manager.setProductName("2米主管台");
+        var president = sharedRow(4);
+        president.setProductName("3.2米总裁台");
+        var chair = sharedRow(5);
+        chair.setProductName("高管椅");
+        when(rsdp.listSharedCatalogForBrowse()).thenReturn(List.of(named, classified, manager, president, chair));
+
+        var page = service.page(1, 20, "高管桌", "", "", new CatalogProductPageRequest(), "");
+        assertThat(page.total()).isEqualTo(2);
+        assertThat(page.rows()).extracting(ProductCatalogBrowseService.Row::shared).containsExactly(named, classified);
+        assertThat(service.suggestions("高管桌", "", "", 8, true)).containsExactlyInAnyOrder("2.6米高管台右", "E260 左向");
+    }
+
+    @Test
     void publicSearchReceivesOriginalKeywordWhileLocalBrowseUsesTheNewEntry() {
         seedLocal(1);
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);
@@ -378,9 +442,53 @@ class ProductCatalogBrowseServiceTest {
         seedLocal(1);
         when(local.suggestions(WORKSPACE_SCOPE, "桌", "", "", 20)).thenReturn(List.of("会议桌"));
 
-        assertThat(service.suggestions(" 桌 ", "", "", 100)).containsExactly("会议桌");
-        assertThat(service.suggestions("桌", "shared:桌类", "", 8)).isEmpty();
+        assertThat(service.suggestions(" 桌 ", "", "", 100, false)).containsExactly("会议桌");
+        assertThat(service.suggestions("桌", "shared:桌类", "", 8, false)).isEmpty();
         verify(local).suggestions(WORKSPACE_SCOPE, "桌", "", "", 20);
+    }
+
+    @Test
+    void catalogSuggestionsIncludeVisibleSharedNamesAndCodesAlongsideLocalLabels() {
+        seedLocal(1);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        var sharedDesk = sharedRow(1);
+        sharedDesk.setProductName("单人位职员台");
+        sharedDesk.setRspuCode("MODEL-123");
+        sharedDesk.setCategoryPath(List.of("办公家具"));
+        sharedDesk.setColorPrimaryName(" 白色 ");
+        var hidden = sharedRow(2);
+        hidden.setProductName("已覆盖职员台");
+        var inactive = sharedRow(3);
+        inactive.setProductName("下架职员台");
+        inactive.setStatus("inactive");
+        var duplicate = sharedRow(4);
+        duplicate.setProductName(sharedDesk.getProductName());
+        when(rsdp.listSharedCatalogForBrowse()).thenReturn(List.of(sharedDesk, hidden, inactive, duplicate));
+        when(links.hiddenRspuIds()).thenReturn(Set.of(hidden.getRspuId()));
+        when(local.suggestions(WORKSPACE_SCOPE, "职员桌", "", "", 2))
+            .thenReturn(List.of("本地职员台一", "本地职员台二"));
+
+        assertThat(service.suggestions("职员桌", "", "", 2, true)).containsExactly("本地职员台一", "单人位职员台");
+        assertThat(service.suggestions("职员台", "", "", 8, true)).containsExactly("单人位职员台");
+        assertThat(service.suggestions("职员桌", "shared:办公家具", "白色", 8, true)).containsExactly("单人位职员台");
+        assertThat(service.suggestions("职员桌", "shared:办公家具", "蓝色", 8, true)).isEmpty();
+        assertThat(service.suggestions("model-1", "", "", 8, true)).containsExactly("MODEL-123");
+        assertThat(service.suggestions("职员桌", "local:OF", "", 8, true)).isEmpty();
+        when(visibility.canViewSharedCatalog(any())).thenReturn(false);
+        assertThat(service.suggestions("职员桌", "shared:办公家具", "白色", 8, true)).isEmpty();
+        verify(rsdp, times(1)).listSharedCatalogForBrowse();
+    }
+
+    @Test
+    void sharedSuggestionFailurePreservesLocalLabelsAndLocalOnlyRequestsSkipTheGateway() {
+        seedLocal(1);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        when(local.suggestions(WORKSPACE_SCOPE, "桌", "", "", 8)).thenReturn(List.of("本地桌"));
+        when(rsdp.listSharedCatalogForBrowse()).thenThrow(new BusinessException("目录暂时不可用"));
+
+        assertThat(service.suggestions("桌", "", "", 8, false)).containsExactly("本地桌");
+        verifyNoInteractions(rsdp);
+        assertThat(service.suggestions("桌", "", "", 8, true)).containsExactly("本地桌");
     }
 
     private void seedLocal(int count) {
