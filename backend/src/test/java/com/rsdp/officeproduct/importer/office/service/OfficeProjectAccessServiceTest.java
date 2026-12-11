@@ -325,6 +325,7 @@ class OfficeProjectAccessServiceTest {
         assertEquals(Set.of("P1", "P2"), access.accessibleProjectIds());
         assertTrue(access.isSystemAdminView());
         assertDoesNotThrow(() -> access.requireProjectRead("P2"));
+        assertThrows(AccessDeniedException.class, () -> access.requireMember("P2"));
         assertDoesNotThrow(() -> access.requireFloorPermission("F2", OfficeProjectPermission.READ));
         assertDoesNotThrow(() -> access.requirePermission("P2", OfficeProjectPermission.QUOTE_READ));
         assertFalse(access.canManageStatus(projects.get("P2"), List.of()));

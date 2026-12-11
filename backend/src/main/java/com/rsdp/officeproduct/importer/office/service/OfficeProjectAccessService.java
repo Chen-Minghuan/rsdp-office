@@ -227,7 +227,7 @@ public class OfficeProjectAccessService {
     }
 
     private boolean canAccessProject(OfficeUser user, OfficeDesignProject project) {
-        return can(user, project, OfficeProjectPermission.READ);
+        return hasProjectPermission(user, project, OfficeProjectPermission.READ);
     }
 
     private boolean can(OfficeUser user, OfficeDesignProject project, OfficeProjectPermission permission) {
@@ -237,6 +237,11 @@ public class OfficeProjectAccessService {
             return permission == OfficeProjectPermission.READ
                 || permission == OfficeProjectPermission.QUOTE_READ;
         }
+        return hasProjectPermission(user, project, permission);
+    }
+
+    private boolean hasProjectPermission(OfficeUser user, OfficeDesignProject project, OfficeProjectPermission permission) {
+        if (user == null) return false;
         if (isWorkspaceOwner(user, project.getWorkspaceId())) return true;
         if (!sameWorkspace(user, project)) return false;
         return memberMapper.selectList(new QueryWrapper<OfficeProjectMember>()
