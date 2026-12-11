@@ -365,7 +365,7 @@ function selectSpace(id: string, nativeEvent?: PointerEvent) {
 }
 /** GEOM-014 合并/剔除：两次点选两个空间后调用 store 布尔动作，失败给出具体原因且不改动数据。 */
 function startBoolean(mode: 'merge' | 'subtract') {
-  if (tool.value === mode) { cancelBoolean(); return }
+  if (tool.value === mode) return
   notifyService.dismissScope('space-review')
   cancelCalibration()
   cancelTrace()
@@ -377,6 +377,13 @@ function startBoolean(mode: 'merge' | 'subtract') {
 function cancelBoolean() {
   booleanPicks.value = []
   if (tool.value === 'merge' || tool.value === 'subtract') tool.value = 'select'
+}
+function exitEditMode() {
+  drag.value = null
+  selectedVertex.value = null
+  axisGuides.value = null
+  rotateDirty.value = false
+  if (tool.value === 'edit') tool.value = 'select'
 }
 function booleanZoneName(id: string) {
   return store.zones.find(zone => zone.id === id)?.name || ''
@@ -694,16 +701,18 @@ function traceKey(event: KeyboardEvent) {
     redoEdit()
     return
   }
-  if (event.key === 'Escape' && tracing.value) { event.preventDefault(); cancelTrace() }
-  if (event.key === 'Escape' && sketching.value) { event.preventDefault(); cancelSketch() }
+  if (event.key === 'Escape' && tracing.value) { event.preventDefault(); cancelTrace(); return }
+  if (event.key === 'Escape' && sketching.value) { event.preventDefault(); cancelSketch(); return }
   // 逐点描 ≥3 点可按 Enter 保存（输入框聚焦时不拦截）
   if (event.key === 'Enter' && sketching.value && sketchShape.value === 'poly' && sketching.value.points.length >= 3) {
     const target = event.target as HTMLElement | null
     if (!target?.closest('input, textarea, select, [contenteditable]')) { event.preventDefault(); applySketch() }
   }
-  if (event.key === 'Escape' && labelEditing.value) { event.preventDefault(); labelEditing.value = false }
-  if (event.key === 'Escape' && drag.value) { event.preventDefault(); drag.value = null; selectedVertex.value = null; axisGuides.value = null; notify('已取消本次轮廓调整', { type: 'info', anchor: lastCanvasPointer.value ?? 'review-bottom' }) }
-  if (event.key === 'Escape' && (tool.value === 'merge' || tool.value === 'subtract')) { event.preventDefault(); cancelBoolean() }
+  if (event.key === 'Escape' && labelEditing.value) { event.preventDefault(); labelEditing.value = false; return }
+  if (event.key === 'Escape' && drag.value) { event.preventDefault(); drag.value = null; selectedVertex.value = null; axisGuides.value = null; notify('已取消本次轮廓调整', { type: 'info', anchor: lastCanvasPointer.value ?? 'review-bottom' }); return }
+  if (event.key === 'Escape' && calibrating.value) { event.preventDefault(); cancelCalibration(); return }
+  if (event.key === 'Escape' && (tool.value === 'merge' || tool.value === 'subtract')) { event.preventDefault(); cancelBoolean(); return }
+  if (event.key === 'Escape' && tool.value === 'edit') { event.preventDefault(); exitEditMode() }
   if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat && !tracing.value && !sketching.value && !calibrating.value && !drag.value && (selectedId.value || selectedVertex.value)) {
     const target = event.target as HTMLElement | null
     if (target?.closest('input, textarea, select, [contenteditable]')) return
@@ -810,29 +819,29 @@ const reviewTools = computed(() => [
   },
   {
     key: 'edit', icon: 'pencil', label: '编辑轮廓', active: tool.value === 'edit' && !temporaryPanning.value,
-    hint: '拖动顶点或边线调整轮廓，按 Esc 取消拖动或重描。',
+    hint: '拖动顶点或边线调整轮廓；按 Esc 或。',
     activate: () => { tool.value = 'edit' },
   },
   {
     key: 'sketch', icon: 'plus', label: '画新空间', active: tool.value === 'draw-space' && !temporaryPanning.value,
-    disabled: calibrating.value, hint: '拖动画区或逐点描。逐点描出至少三点后按 Enter 保存，按 Esc 取消。',
+    disabled: calibrating.value, hint: '拖动画区或逐点描。逐点描出至少三点后按 Enter 保存；按 Esc 或。',
     activate: startSketch,
   },
   {
     key: 'merge', icon: 'merge', label: '合并空间', active: tool.value === 'merge' && !temporaryPanning.value,
     disabled: calibrating.value || zones.value.length < 2, testId: 'tool-merge',
-    hint: '第 1 步点选最终保留的空间，第 2 步点选将并入并删除的空间；再点「合并空间」或按 Esc 退出。',
+    hint: '第 1 步点选最终保留的空间，第 2 步点选将并入并删除的空间；按 Esc 或。',
     activate: () => startBoolean('merge'),
   },
   {
     key: 'subtract', icon: 'scissors', label: '剔除区域', active: tool.value === 'subtract' && !temporaryPanning.value,
     disabled: calibrating.value || zones.value.length < 2, testId: 'tool-subtract',
-    hint: '第 1 步点选要裁剪的空间，第 2 步点选与它重叠且保持不变的空间；再点「剔除区域」或按 Esc 退出。',
+    hint: '第 1 步点选要裁剪的空间，第 2 步点选与它重叠且保持不变的空间；按 Esc 或。',
     activate: () => startBoolean('subtract'),
   },
   {
     key: 'calibration', icon: 'fit', label: '两点校准', active: calibrating.value && !temporaryPanning.value,
-    hint: '在底图上选取两点，输入两点之间的实际距离。',
+    hint: '在底图上选取两点，输入两点之间的实际距离；按 Esc 或。',
     activate: startCalibration,
   },
 ])
@@ -899,15 +908,18 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
             <button :disabled="!sketching.points.length" @click="sketching.points.pop()">退回一点</button>
             <button :disabled="sketching.points.length < 3" data-testid="sketch-save" @click="applySketch">保存空间</button>
           </template>
-          <button type="button" class="review-cancel-x sketch-cancel-x" title="放弃未保存的空间并退出画新空间" aria-label="放弃未保存的空间并退出画新空间" @click="cancelSketch">×</button>
+          <small>按 Esc 或</small>
+          <button type="button" class="review-cancel-x sketch-cancel-x" title="放弃未保存的空间并退出画新空间" aria-label="放弃未保存的空间并退出画新空间" data-testid="cancel-sketch" @click="cancelSketch">×</button>
         </div>
         <div v-if="tool === 'merge' || tool === 'subtract'" class="contour-edit-bar" data-testid="boolean-bar">
           <span v-if="!booleanPicks.length">{{ tool === 'merge' ? '第 1/2 步：点击最终要保留的空间。第二个点选的空间将被并入并删除。' : '第 1/2 步：点击要裁剪的空间；下一步选择与它重叠的空间。' }}</span>
           <span v-else-if="tool === 'merge'">第 2/2 步：点击要并入「{{ booleanZoneName(booleanPicks[0]) }}」的空间。该空间将被删除，家具与标注转入「{{ booleanZoneName(booleanPicks[0]) }}」。</span>
           <span v-else>第 2/2 步：点击与「{{ booleanZoneName(booleanPicks[0]) }}」重叠的空间。只裁掉「{{ booleanZoneName(booleanPicks[0]) }}」的重叠部分，后点的空间保持不变。</span>
-          <small>{{ tool === 'merge' ? '再点「合并空间」或按 Esc 退出合并空间' : '再点「剔除区域」或按 Esc 退出剔除区域' }}</small>
+          <small>按 Esc 或</small>
+          <button type="button" class="review-cancel-x" :title="tool === 'merge' ? '退出合并空间' : '退出剔除区域'" :aria-label="tool === 'merge' ? '退出合并空间' : '退出剔除区域'" data-testid="cancel-boolean" @click="cancelBoolean">×</button>
         </div>
-        <div v-if="tool === 'edit' || tracing" class="contour-edit-bar">          <template v-if="tracing">
+        <div v-if="tool === 'edit' || tracing" class="contour-edit-bar" data-testid="edit-bar">
+          <template v-if="tracing">
             <span>正在重描「{{ selected?.name }}」：沿墙内侧依次点击转角，已选 {{ tracing.points.length }} 点</span>
             <button :disabled="!tracing.points.length" @click="tracing.points.pop()">退回一点</button>
             <button :disabled="tracing.points.length < 3" @click="applyTrace">保存轮廓</button>
@@ -917,10 +929,13 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
             <span>拖动顶点可吸附横/纵辅助线；点击 ＋ 补转折点。</span>
             <button :disabled="!selectedVertex" title="也可选中顶点后按 Delete" @click="deleteSelectedVertex">删除顶点</button>
             <button :disabled="!selected" @click="startTrace">沿墙重描轮廓</button>
+            <small>按 Esc 或</small>
+            <button type="button" class="review-cancel-x" title="退出编辑轮廓" aria-label="退出编辑轮廓" data-testid="cancel-edit" @click="exitEditMode">×</button>
           </template>
         </div>
         <div v-if="calibrating" class="contour-edit-bar" data-testid="calibration-bar">
           <span>{{ calibrationPoints.length < 2 ? `两点校准：请依次点击已知尺寸边的两个端点（已选 ${calibrationPoints.length}/2 点）` : '两点校准：已选两个端点，请在画布中输入实际长度并应用' }}</span>
+          <small>按 Esc 或</small>
           <button type="button" class="review-cancel-x" title="放弃未保存的校准内容并退出校准" aria-label="放弃未保存的校准内容并退出校准" data-testid="cancel-calibration" @click="cancelCalibration">×</button>
         </div>
         <NotifyHost :scope-ids="['space-review']" />

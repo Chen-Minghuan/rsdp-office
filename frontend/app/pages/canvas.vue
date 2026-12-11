@@ -419,7 +419,6 @@ watch(() => store.canEnterLayout, (confirmed) => {
           <p :role="visibleCanvasFeedback.rotationFailed ? 'alert' : 'status'" :data-testid="visibleCanvasFeedback.rotationFailed ? 'rotate-commit-problem' : undefined">
             {{ visibleCanvasFeedback.text }}
           </p>
-          <button type="button" class="shrink-0 px-1 text-lg leading-none text-red-600 hover:text-red-700" title="不再显示这条操作提示" aria-label="不再显示这条操作提示" data-testid="guidance-dismiss" @pointerdown.stop @click.stop="notifyService.dismissGuidance(visibleCanvasFeedback.text)">×</button>
         </div>
         <NotifyHost :scope-ids="['canvas-board', 'design-layout', 'mixed-layout']" />
         <p v-if="sizeMessage" role="status" class="mx-3 mt-2 flex-none border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>

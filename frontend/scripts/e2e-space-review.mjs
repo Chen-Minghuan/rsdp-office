@@ -26,6 +26,9 @@ try {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
   const page = await context.newPage()
+  const captureReview = async name => {
+    if (process.env.SPACE_REVIEW_CAPTURE_DIR) await page.screenshot({ path: process.env.SPACE_REVIEW_CAPTURE_DIR + '/' + name + '.png', fullPage: true })
+  }
   const errors = []
   const dialogs = []
   const profileRequests = []
@@ -173,12 +176,13 @@ try {
   assert.equal(await advance().getAttribute('aria-disabled'), 'true', '待复核时进入排版按钮灰化')
   await advance().dispatchEvent('click')
   await page.locator('.review-toast').getByText('待复核', { exact: false }).waitFor()
+  await captureReview('result-without-close')
   assert.equal(await page.locator('[data-testid="unit-module-catalog"]').count(), 0, '弹出提示后不进入排版')
   assert.equal(await page.locator('.review-room-item .review-badge').first().innerText(), '待复核', '未确认空间徽标统一为待复核')
   assert.equal(await page.locator('.review-canvas-footer .pending-total').innerText(), '12 待复核', '页脚统计待复核空间数')
-  const closeReviewResults = async () => {
-    const buttons = page.getByRole('button', { name: '关闭结果提示', exact: true })
-    while (await buttons.count()) await buttons.first().click()
+  const waitForReviewResultsToExpire = async () => {
+    assert.equal(await page.getByRole('button', { name: '关闭结果提示', exact: true }).count(), 0, '结果消息不提供非退出含义的关闭 ×')
+    await page.locator('.review-toast').waitFor({ state: 'detached', timeout: 15000 })
   }
   const shrinkReviewZone = async zoneId => {
     const result = await page.evaluate(id => {
@@ -199,7 +203,7 @@ try {
     const zone = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones[0]
     return { id: zone.id, name: zone.name, polygon: zone.polygon.map(point => [...point]) }
   })
-  await closeReviewResults()
+  await waitForReviewResultsToExpire()
   const firstConfirm = page.getByTestId('confirm-review-' + firstReviewZone.id)
   let held = holdNextReview()
   await firstConfirm.click()
@@ -209,7 +213,7 @@ try {
   await page.locator('.review-toast').getByText('复核期间画布已修改', { exact: false }).waitFor()
   assert.notEqual(await page.evaluate(id => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.find(zone => zone.id === id).reviewConfirmation?.status, firstReviewZone.id), 'CONFIRMED', '单个复核旧响应不得确认修改后的几何')
   await restoreReviewZone(firstReviewZone)
-  await closeReviewResults()
+  await waitForReviewResultsToExpire()
   await firstConfirm.click()
   await page.locator('.review-toast').getByText(`已确认「${firstReviewZone.name}」空间复核`, { exact: true }).waitFor()
   assert.equal(await page.evaluate(id => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.find(zone => zone.id === id).reviewConfirmation?.status, firstReviewZone.id), 'CONFIRMED', '未修改的正常单个复核仍应成功')
@@ -218,7 +222,7 @@ try {
     const zone = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones[1]
     return { id: zone.id, name: zone.name, polygon: zone.polygon.map(point => [...point]) }
   })
-  await closeReviewResults()
+  await waitForReviewResultsToExpire()
   held = holdNextReview()
   await page.getByTestId('confirm-review-' + secondReviewZone.id).click()
   await held.started
@@ -237,7 +241,7 @@ try {
   await page.locator('.review-toast').getByText('复核期间画布已修改', { exact: false }).waitFor()
   assert.notEqual(await page.evaluate(id => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.find(zone => zone.id === id).reviewConfirmation?.status, secondReviewZone.id), 'CONFIRMED', '一键复核旧响应不得确认修改后的几何')
   await restoreReviewZone(secondReviewZone)
-  await closeReviewResults()
+  await waitForReviewResultsToExpire()
   // 一键复核：全部空间确认后按钮消失、徽标统一为「可用」、可进入排版
   await confirmAllReviews(page)
   assert.equal(await page.locator('.review-room-item .review-badge:has-text("待复核")').count(), 0, '一键复核后不再有待复核空间')
@@ -248,6 +252,7 @@ try {
   await page.waitForURL(/mode=design/)
   await page.getByTestId('functional-category-workstation').click()
   await page.getByTestId('apply-layout').waitFor()
+  assert.equal(await page.getByTestId('guidance-dismiss').count(), 0, '操作引导不保留非退出含义的 ×')
   assert.equal(Object.hasOwn(await stored(), 'project'), false, '旧项目资料从本地草稿移除')
   assert.equal(Object.hasOwn((await stored()).submitted, 'projectContext'), false, '旧需求快照不再含项目资料')
   assert.match(page.url(), /mode=design/)
@@ -256,6 +261,14 @@ try {
   assert.ok(await advance().isEnabled(), '复核确认后可进入排版')
   assert.equal(await page.getByRole('button', { name: '确认当前空间', exact: true }).count(), 0)
   assert.equal(await page.locator('[data-layer="design"]>g').count(), 12)
+  await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
+  await page.getByTestId('edit-bar').getByText('按 Esc 或', { exact: true }).waitFor()
+  await captureReview('exit-edit')
+  await page.keyboard.press('Escape')
+  await page.getByTestId('edit-bar').waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
+  await page.getByTestId('cancel-edit').click()
+  await page.getByTestId('edit-bar').waitFor({ state: 'detached' })
   await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
   assert.equal(await page.locator('[data-vertex-id]').count(), 4, '只有选中空间展示顶点')
   assert.ok(await page.locator('svg[aria-label="空间核对画布"]').evaluate(svg => {
@@ -310,6 +323,8 @@ try {
   assert.equal(await page.getByRole('button', { name: '恢复', exact: true }).isEnabled(), true, '撤销后恢复按钮可用')
   const beforeSketchRedo = (await stored()).objects
   await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  await page.getByTestId('sketch-bar').getByText('按 Esc 或', { exact: true }).waitFor()
+  await captureReview('exit-sketch')
   const sketchLayout = await page.getByTestId('sketch-bar').evaluate(bar => {
     const hint = bar.querySelector('.sketch-hint')
     const unit = bar.querySelector('.sketch-angle span')
@@ -330,7 +345,12 @@ try {
   assert.equal(await page.getByRole('button', { name: '恢复', exact: true }).isDisabled(), true, '画区期间恢复按钮禁用')
   await page.keyboard.press('Control+y')
   assert.deepEqual((await stored()).objects, beforeSketchRedo, '画区期间 Ctrl+Y 不恢复空间')
+  await page.getByTestId('cancel-sketch').click()
+  await page.getByTestId('sketch-bar').waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  await page.getByTestId('sketch-bar').waitFor()
   await page.keyboard.press('Escape')
+  await page.getByTestId('sketch-bar').waitFor({ state: 'detached' })
   await page.keyboard.press('Control+y')
   assert.equal(await selectedArea(), '36.0 m²', 'Ctrl+Y 与恢复按钮一样重做尺寸编辑')
   await page.keyboard.press('Control+z')
@@ -454,6 +474,14 @@ try {
     await page.locator('.review-toast').waitFor()
     assert.equal(await page.locator('.space-template-dialog, [role="dialog"]').count(), 0, '弹出提示后不打开模板工作台')
   }
+  await page.getByRole('button', { name: '两点校准', exact: true }).click()
+  await page.getByTestId('calibration-bar').getByText('按 Esc 或', { exact: true }).waitFor()
+  await captureReview('exit-calibration')
+  await page.keyboard.press('Escape')
+  await page.getByTestId('calibration-bar').waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: '两点校准', exact: true }).click()
+  await page.getByTestId('cancel-calibration').click()
+  await page.getByTestId('calibration-bar').waitFor({ state: 'detached' })
   await page.getByRole('button', { name: '两点校准', exact: true }).click()
   await page.getByTestId('calibration-bar').getByText('已选 0/2 点', { exact: false }).waitFor()
   assert.equal(await page.getByTestId('calibration-form').count(), 0, '未选两点前不显示实际长度输入')
@@ -990,8 +1018,13 @@ try {
     // 拒绝：从空间列表明确选择不相交空间，避免重叠轮廓造成画布命中歧义。
     await page.locator('[data-testid="tool-merge"]').click()
     await page.locator('[data-testid="boolean-bar"]').waitFor()
-    await page.getByTestId('boolean-bar').getByText('再点「合并空间」或按 Esc 退出合并空间', { exact: true }).waitFor()
+    await page.getByTestId('boolean-bar').getByText('按 Esc 或', { exact: true }).waitFor()
+    await captureReview('exit-merge')
     await worldClick((boundsA.minX + boundsA.maxX) / 2, midAY)
+    await page.getByTestId('boolean-bar').getByText('第 2/2 步：点击要并入', { exact: false }).waitFor()
+    await page.locator('[data-testid="tool-merge"]').click()
+    await page.getByTestId('boolean-bar').getByText('第 2/2 步：点击要并入', { exact: false }).waitFor()
+    assert.equal(await page.getByTestId('boolean-bar').getByText('第 1/2 步', { exact: false }).count(), 0, '再次点击合并空间不得清空第一次点选')
     let disjointZone
     for (const zone of zonesNow.slice(0, -2)) {
       const bounds = ringBounds(zone.polygon)
@@ -1012,10 +1045,10 @@ try {
     assert.equal(await mergeError.evaluate(element => getComputedStyle(element).fontSize), '15px')
     assert.equal(await mergeError.evaluate(element => getComputedStyle(element).fontWeight), '600')
     assert.equal(await mergeError.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(255, 241, 241)')
-    await mergeError.getByRole('button', { name: '关闭结果提示', exact: true }).click()
+    assert.equal(await mergeError.getByRole('button', { name: '关闭结果提示', exact: true }).count(), 0, '普通失败消息不提供非退出含义的关闭 ×')
     await page.getByTestId('boolean-bar').waitFor()
-    assert.equal(await page.locator('[data-testid="boolean-cancel"]').count(), 0, '操作条不再提供取消按钮')
-    await page.locator('[data-testid="tool-merge"]').click()
+    assert.equal(await page.locator('[data-testid="boolean-cancel"]').count(), 0, '旧取消按钮已移除')
+    await page.getByTestId('cancel-boolean').click()
     await page.getByTestId('boolean-bar').waitFor({ state: 'detached' })
     // Esc 直接退出，不再只清除第一次点选
     await page.locator('[data-testid="tool-merge"]').click()
@@ -1041,14 +1074,23 @@ try {
     assert.ok(await zoneById(mergeB.id), '撤销恢复被并入空间')
     // 拒绝：剔除不相交空间
     await page.locator('[data-testid="tool-subtract"]').click()
-    await page.getByTestId('boolean-bar').getByText('再点「剔除区域」或按 Esc 退出剔除区域', { exact: true }).waitFor()
+    await page.getByTestId('boolean-bar').getByText('按 Esc 或', { exact: true }).waitFor()
+    await captureReview('exit-subtract')
     await worldClick((boundsA.minX + boundsA.maxX) / 2, midAY)
+    await page.getByTestId('boolean-bar').getByText('第 2/2 步：点击与', { exact: false }).waitFor()
+    await page.locator('[data-testid="tool-subtract"]').click()
+    await page.getByTestId('boolean-bar').getByText('第 2/2 步：点击与', { exact: false }).waitFor()
+    assert.equal(await page.getByTestId('boolean-bar').getByText('第 1/2 步', { exact: false }).count(), 0, '再次点击剔除区域不得清空第一次点选')
     await page.locator('.review-rooms').getByRole('button', { name: '选择空间 ' + disjointZone.name, exact: true }).click()
     await page.locator('.review-toast').getByText('没有重叠区域', { exact: false }).waitFor()
     assert.deepEqual((await zoneById(mergeA.id)).polygon, mergeA.polygon, '不相交剔除不改动轮廓')
-    await page.locator('[data-testid="tool-subtract"]').click()
+    await page.getByTestId('cancel-boolean').click()
     await page.getByTestId('boolean-bar').waitFor({ state: 'detached' })
-    // 成功剔除：刀具覆盖 A 右半并超出上下边，A 收窄，刀具保持不动
+    await page.locator('[data-testid="tool-subtract"]').click()
+    await worldClick((boundsA.minX + boundsA.maxX) / 2, midAY)
+    await page.getByTestId('boolean-bar').getByText('第 2/2 步：点击与', { exact: false }).waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByTestId('boolean-bar').waitFor({ state: 'detached' })
     await page.getByRole('button', { name: '画新空间', exact: true }).click()
     await page.locator('[data-testid="sketch-shape-rect"]').click()
     await worldDrag(boundsA.minX + mergeA.actualWidthMm / 2, boundsA.minY - 400, boundsA.maxX + 600, boundsA.maxY + 400)
@@ -1194,8 +1236,10 @@ try {
   await page.getByTestId('office-design-canvas').locator('[data-id="NOTIFY-CLEANUP-B"]').click()
   await page.getByRole('button', { name: '删除选中模块', exact: true }).click()
   await deletedMessage.waitFor()
-  await page.locator('[data-scope="canvas-board"]').getByRole('button', { name: '关闭结果提示', exact: true }).click()
-  assert.equal(await page.locator('[data-scope="canvas-board"]').count(), 0, '卸载后新消息仍可正常显示和关闭')
+  assert.equal(await page.locator('[data-scope="canvas-board"]').getByRole('button', { name: '关闭结果提示', exact: true }).count(), 0, '排版结果消息不提供非退出含义的关闭 ×')
+  await page.mouse.move(0, 0)
+  await deletedMessage.waitFor({ state: 'detached', timeout: 7000 })
+  assert.equal(await page.locator('[data-scope="canvas-board"]').count(), 0, '卸载后新消息仍可正常自动消失')
   assert.ok(profileRequests.every(url => new URL(url).pathname === '/api/v1/office/projects'), '只调用新项目树接口，不调用已删除的项目资料详情接口')
   assert.deepEqual(errors, [])
   console.log('空间核对 UI 回归通过：统一坐标、原图/轮廓/尺寸图层（工具栏图层菜单）、画布左上角用途下拉、毫米编辑与撤销（画布标签内联尺寸）、复核确认门禁（未确认拦截直达地址与页脚按钮、一键复核全部确认、徽标统一待复核/可用、边界重叠阻断且计入待复核、确认后刷新恢复排版）、比例和几何校验、图片两点校准、L 形顶点拖动、凹角重描、八点自由变换/等比缩放/平移/整边推拉、缩放后坐标、取消与撤销、刷新恢复、移动布局、新识别沿用同图人工轮廓、来源与比例保留、旧错位框保护、手动画区（矩形/L 形模块拖拽与逐点描、毫米取整、90° 旋转宽深互换、逐顶点坐标、已画空间质心旋转（输入预览不落库、仅 Enter/应用提交、点空白或 Esc 放弃）与撤销、总览列表与画布标签两处改名、画布名称标签快捷编辑属性、Esc 取消、逐点描 Enter 快捷保存与撤销、空间合并/剔除（相邻合并、重叠剔除、不相连/无重叠拒绝、撤销恢复）、单空间窗标注（不扣面积、不改轮廓、撤销移除）、右栏空间属性面板整体移除）。使用模拟 API。')

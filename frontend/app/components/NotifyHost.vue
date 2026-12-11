@@ -25,7 +25,6 @@ onBeforeUnmount(() => {
       @pointerleave="resume(item.id)"
     >
       <span class="notify-message">{{ item.message }}</span>
-      <button type="button" class="notify-close" title="仅关闭这条结果提示，不退出当前操作" aria-label="关闭结果提示" @click="dismiss(item.id)">×</button>
     </div>
   </div>
 </template>
@@ -98,20 +97,4 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
   white-space: normal;
 }
-.notify-close {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  display: grid;
-  place-items: center;
-  margin: -2px -4px -2px 0;
-  border: 0;
-  background: transparent;
-  color: currentColor;
-  opacity: 0.65;
-  font-size: 18px;
-  line-height: 1;
-  cursor: pointer;
-}
-.notify-close:hover { opacity: 1; }
 </style>
