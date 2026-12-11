@@ -161,6 +161,7 @@ function clearScheme() {
 }
 const viewRotation = ref(0)
 const showDimensions = ref(true)
+const measureLinkActive = ref(false)
 const snapEnabled = ref(true)
 const showUnderlay = ref(true)
 const defaultUnderlayOpacity = 0.15
@@ -206,6 +207,7 @@ watch(bundles, (current, previous) => {
 watch(tool, value => { if (value.startsWith('constraints')) showUnderlay.value = true })
 watch(() => !!referenceEditing.value, active => {
   if (active) {
+    measureLinkActive.value = false
     tool.value = 'select'
     selectedId.value = null
     showUnderlay.value = true
@@ -387,6 +389,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
         <OfficeCanvasToolbar
           v-model:tool="tool"
           v-model:show-dimensions="showDimensions"
+          v-model:measure-link-active="measureLinkActive"
           v-model:show-underlay="showUnderlay"
           v-model:underlay-opacity="underlayOpacity"
           v-model:show-outline="showOutline"
@@ -423,7 +426,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           <button type="button" @click="cancelProductMatch">取消应用</button>
         </div>
         <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing"
-          v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled"
+          v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled" v-model:measure-link-active="measureLinkActive"
           :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
           :updating-scheme="schemeBusy" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"

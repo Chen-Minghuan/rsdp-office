@@ -76,6 +76,8 @@ export interface ZoneObject {
   /** 设施/点位标注（GEOM-018）；提示用途，不参与硬校验与净面积。 */
   facilities?: import('./spatial').SpatialFacility[]
   layoutPreferences?: import('./layoutPlanning').LayoutPreferences
+  /** 持久连线标注（LAYOUT-052）：对象间净距，随几何实时重算，不影响排版确认。 */
+  measureLinks?: import('~/utils/objectMeasurements').MeasureLinkObject[]
 }
 
 export interface NoteObject {

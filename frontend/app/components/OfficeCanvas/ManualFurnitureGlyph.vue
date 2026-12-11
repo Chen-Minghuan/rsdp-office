@@ -7,7 +7,7 @@ import { meetingFurnitureLinework } from '~/utils/meetingFurnitureLinework'
 import { meetingRingLinework } from '~/utils/meetingRingTable'
 import { tableFurnitureLinework } from '~/utils/tableFurnitureLinework'
 
-const props = defineProps<{ item: ManualFurnitureItem; selected?: boolean; invalid?: boolean; strokeScale?: number; showSeat?: boolean }>()
+const props = defineProps<{ item: ManualFurnitureItem; selected?: boolean; highlightColor?: string; invalid?: boolean; strokeScale?: number; showSeat?: boolean }>()
 const template = computed(() => furnitureById.get(props.item.templateId))
 const deskTemplateId = computed(() => template.value?.seatlessOf || props.item.templateId)
 const w = computed(() => props.item.widthMm)
@@ -46,7 +46,7 @@ const cabinetModuleCount = computed(() => Math.max(1, Math.round(w.value / 400))
 </script>
 
 <template>
-  <g v-if="template" :transform="transform" class="manual-furniture-glyph" :class="{ selected, invalid }" :style="{ strokeWidth: (selected ? 2 : 1.3) * (strokeScale ?? 1) }">
+  <g v-if="template" :transform="transform" class="manual-furniture-glyph" :class="{ selected, invalid }" :style="{ strokeWidth: (selected ? 2 : 1.3) * (strokeScale ?? 1), stroke: selected && highlightColor ? highlightColor : undefined }">
     <template v-if="ring">
       <path :d="ring.body" fill-rule="evenodd" />
       <path :d="ring.seams" fill="none" />

@@ -343,7 +343,7 @@ try {
   for (let i = 0; i < outline.length; i++) for (let axis = 0; axis < 2; axis++) assert.ok(Math.abs(traced.polygon[i][axis] - outline[i][axis]) < 0.01)
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.deepEqual((await stored()).objects, beforeTrace)
-  // 未校准：生成模板/进入排版灰化，点击弹出提示引导两点校准且不跳转
+  // 未校准：生成模板/进入排版灰化，点击弹出提示引导尺寸校准且不跳转
   {
     const advanceBtn = page.getByTestId('advance-layout')
     const templateBtn = page.getByTestId('template-workbench')
@@ -353,20 +353,20 @@ try {
     const toast = page.locator('.review-toast')
     await toast.waitFor()
     const text = await toast.innerText()
-    assert.ok(text.includes('待校准') && text.includes('两点校准'), '弹出提示说明需先两点校准：' + text)
+    assert.ok(text.includes('待校准') && text.includes('尺寸校准'), '弹出提示说明需先尺寸校准：' + text)
     await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
     assert.equal(await page.locator('[data-testid="unit-module-catalog"]').count(), 0, '弹出提示后不进入排版')
     await templateBtn.dispatchEvent('click')
     await page.locator('.review-toast').waitFor()
     assert.equal(await page.locator('.space-template-dialog, [role="dialog"]').count(), 0, '弹出提示后不打开模板工作台')
   }
-  await page.getByRole('button', { name: '两点校准', exact: true }).click()
+  await page.getByRole('button', { name: '尺寸校准', exact: true }).click()
   for (const point of [[100, 100], [700, 100]]) {
     const screen = await sourceScreenPoint(point)
     await page.mouse.click(screen.x, screen.y)
   }
   await page.locator('.calibration-inline').waitFor()
-  assert.equal(await page.getByLabel('校准参考长度（毫米）').count(), 1, '两点校准仅在画布两点旁输入，页面无重复输入框')
+  assert.equal(await page.getByLabel('校准参考长度（毫米）').count(), 1, '尺寸校准仅在画布两点旁输入，页面无重复输入框')
   await page.getByLabel('校准参考长度（毫米）').fill('6000')
   await page.getByRole('button', { name: '应用校准', exact: true }).click()
   assert.equal(await selectedArea(), '24.0 m²')
@@ -1059,7 +1059,7 @@ try {
   assert.equal(edited.actualWidthMm, 5200, '画布标签改宽度已保存并联动轮廓')
   assert.ok(profileRequests.every(url => new URL(url).pathname === '/api/v1/office/projects'), '只调用新项目树接口，不调用已删除的项目资料详情接口')
   assert.deepEqual(errors, [])
-  console.log('空间核对 UI 回归通过：统一坐标、原图/轮廓/尺寸图层（工具栏图层菜单）、画布左上角用途下拉、毫米编辑与撤销（画布标签内联尺寸）、复核确认门禁（未确认拦截直达地址与页脚按钮、一键复核全部确认、徽标统一待复核/可用、边界重叠阻断且计入待复核、确认后刷新恢复排版）、比例和几何校验、图片两点校准、L 形顶点拖动、凹角重描、八点自由变换/等比缩放/平移/整边推拉、缩放后坐标、取消与撤销、刷新恢复、移动布局、新识别沿用同图人工轮廓、来源与比例保留、旧错位框保护、手动画区（矩形/L 形模块拖拽与逐点描、毫米取整、90° 旋转宽深互换、逐顶点坐标、已画空间质心旋转（输入预览不落库、仅 Enter/应用提交、点空白或 Esc 放弃）与撤销、总览列表与画布标签两处改名、画布名称标签快捷编辑属性、Esc 取消、逐点描 Enter 快捷保存与撤销、空间合并/剔除（相邻合并、重叠剔除、不相连/无重叠拒绝、撤销恢复）、单空间窗标注（不扣面积、不改轮廓、撤销移除）、右栏空间属性面板整体移除）。使用模拟 API。')
+  console.log('空间核对 UI 回归通过：统一坐标、原图/轮廓/尺寸图层（工具栏图层菜单）、画布左上角用途下拉、毫米编辑与撤销（画布标签内联尺寸）、复核确认门禁（未确认拦截直达地址与页脚按钮、一键复核全部确认、徽标统一待复核/可用、边界重叠阻断且计入待复核、确认后刷新恢复排版）、比例和几何校验、图片尺寸校准、L 形顶点拖动、凹角重描、八点自由变换/等比缩放/平移/整边推拉、缩放后坐标、取消与撤销、刷新恢复、移动布局、新识别沿用同图人工轮廓、来源与比例保留、旧错位框保护、手动画区（矩形/L 形模块拖拽与逐点描、毫米取整、90° 旋转宽深互换、逐顶点坐标、已画空间质心旋转（输入预览不落库、仅 Enter/应用提交、点空白或 Esc 放弃）与撤销、总览列表与画布标签两处改名、画布名称标签快捷编辑属性、Esc 取消、逐点描 Enter 快捷保存与撤销、空间合并/剔除（相邻合并、重叠剔除、不相连/无重叠拒绝、撤销恢复）、单空间窗标注（不扣面积、不改轮廓、撤销移除）、右栏空间属性面板整体移除）。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

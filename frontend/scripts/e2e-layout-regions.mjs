@@ -220,9 +220,14 @@ try {
   await regionRow(third.regionId).getByTestId('region-toggle-enabled').check()
   assert.equal((await regions())[2].enabled, true)
 
-  // 6. 顶点编辑：选中区域 1 后拖动顶点手柄（手柄可能被家具遮挡，探测可用的顶点）
+  // 6. 顶点编辑：先在画布选区域 3，再从列表切到区域 1；手柄和拖动必须只作用于区域 1。
+  const thirdBeforeListSwitch = (await regions())[2].polygonMm
+  const thirdPolygon = page.locator('svg[data-testid="layout-regions"] polygon[data-region-id="' + third.regionId + '"]')
+  const thirdPoint = await polygonFreePoint(thirdPolygon, third.regionId)
+  assert.ok(thirdPoint, '区域 3 应可从画布选中')
+  await page.mouse.click(thirdPoint.x, thirdPoint.y)
   await regionRow((await regions())[0].regionId).click()
-  await page.getByTestId('region-edge-measurements').waitFor()
+  await regionRow((await regions())[0].regionId).getByTestId('region-edge-measurements').waitFor()
   const beforeVertex = (await regions())[0].polygonMm
   let vertexMoved = false
   for (let index = 0; index < beforeVertex.length && !vertexMoved; index++) {
@@ -240,7 +245,8 @@ try {
     await page.waitForTimeout(200)
     vertexMoved = JSON.stringify((await regions())[0].polygonMm) !== JSON.stringify(beforeVertex)
   }
-  assert.ok(vertexMoved, '顶点拖动更新布置区几何')
+  assert.ok(vertexMoved, '列表切换后顶点拖动更新布置区 1 几何')
+  assert.deepEqual((await regions())[2].polygonMm, thirdBeforeListSwitch, '列表切换后不得继续编辑旧布置区 3')
 
   // 7. 整体移动：探测未被家具遮挡的边界点后拖动
   const regionId0 = (await regions())[0].regionId
@@ -261,7 +267,7 @@ try {
   assert.equal((await regions())[1].isPrimary, false)
 
   // 9. 撤销恢复三个区域
-  await page.locator('button[title="撤销"]').click()
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.equal((await regions()).length, 3)
   assert.equal((await regions())[1].isPrimary, true, '撤销恢复删除前的主布置区标记')
 
@@ -283,6 +289,20 @@ try {
   const outletPolygon = page.locator('svg[data-testid="spatial-facilities"] [data-facility-id="' + outlet.facilityId + '"]')
   assert.ok(!(await outletPolygon.getAttribute('fill')).endsWith('22'), '电源点位保持实心色块（非电箱虚线半透明）')
   assert.equal(await outletPolygon.getAttribute('stroke-dasharray'), null, '电源点位色块不虚线描边')
+
+  // PR #84：旧布置区选中后 Shift 点电源，Delete 只能删除电源，不得删除旧区域。
+  const beforeFacilityDeleteRegions = await regions()
+  await regionRow(beforeFacilityDeleteRegions[0].regionId).click()
+  await outletPolygon.click({ modifiers: ['Shift'] })
+  await outletEditor.waitFor()
+  await page.keyboard.press('Delete')
+  assert.equal((await facilities()).length, 0, 'Shift 选中电源后 Delete 删除当前设施')
+  assert.deepEqual(await regions(), beforeFacilityDeleteRegions, 'Delete 不得删除此前选中的布置区')
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  assert.equal((await facilities()).length, 1, '撤销恢复设施，供后续编辑回归')
+  await outletPolygon.click()
+  await outletEditor.waitFor()
+
   const beforeOutletResize = (await facilities())[0].pointsMm
   await dragElement(page.getByTestId('facility-vertex-2'), 12, 10)
   const afterOutletResize = (await facilities())[0].pointsMm
