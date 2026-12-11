@@ -75,6 +75,8 @@ Office 系统管理员标记存于 `office_user.is_system_admin`，PostgreSQL �
 
 `GET /api/v1/office/products` 无楼层时返回目录售价。指定 `floorId` 后，服务端先校验项目访问权，复制目录结果，再按项目和身份填写 `price`。经销区项目的 `projectPriced=true` 表示采用项目口径，缺价保持待补。内部人员看到出厂价乘生效系数，厂家业务员仅获取已选款的出厂价。业务员查询已选公共规格时，以项目所属区的公共库开关、绑定工厂和同款覆盖为准。本人独立浏览商品库时继续使用所属工厂范围。目录和详情优先使用规格售价，未设置时使用款式售价。画布读取及效果图快照去除选品旧价。经销区报价试算、确认与草稿导出由服务端重新取价和核对提交值，历史报价保留确认时的快照。
 
+[公共商品报价](tasks/TENANT-010-rsku-price-validity.md) 通过 `GET /api/v1/products/{rspuId}/rsku` 读取，目录缓存不复用出厂价。同一次核价按款式合并读取，在返回的同款同规格报价中，仅接受 `status=active`、`currencyCode=CNY`、已授权的正数金额，并按 `Asia/Shanghai` 当日校验 `effectiveFrom`、`effectiveTo` 的闭区间。日期格式为 `yyyy-MM-dd`，显式 `null` 表示该端无界。缺字段或值无效则剔除该行，合格记录取最低出厂价。无有效报价时保留选品和方案、预算待核价，确认和草稿导出被阻止。楼层清单跨日、恢复前台及重新进入时刷新价格，快照仅补商品资料。
+
 2026-12-11 [TENANT-008 经销区只读监管](tasks/TENANT-008-dealer-oversight.md) 新增 `office_dealer_oversight`，以工作区为主键记录业务和财务授权。主号更新前锁定工作区并校验归属及版本，转工厂时清空两项授权。管理员使用独立的 `GET /api/v1/office/admin/dealer-oversight` 系列接口，按经销区聚合总览，再按区和项目读取限定字段。项目请求在同一事务快照中复核经销区类型、项目归属和两项开关，仅查询已获授权的资料并记录访问审计。监管不向项目成员、权限位及报价导出接口写入或传递任何授权。
 
 2026-12-11 [TENANT-007 经销商小组与跨组协作](tasks/TENANT-007-dealer-teams.md) 新增 `office_dealer_team`、`office_dealer_team_member`、`office_project_team`。组长存于小组的 `leader_user_id`，延迟外键保证其属于本组。项目负责人仍由 `office_project_member.role = 'LEADER'` 指定。新指派小组时，在同一事务内锁定小组、校验版本、合并在用员工并写入项目成员。项目访问始终检查项目身份与授权，后续组员变化不触发项目同步。账号启停或删除使相关小组版本递增，项目旧页面需重新核对名单。项目列表批量读取关联小组，业务员不获取小组信息。

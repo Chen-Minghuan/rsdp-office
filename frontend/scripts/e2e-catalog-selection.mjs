@@ -771,7 +771,7 @@ try {
   await itemDetails.waitFor()
   assert.match(await page.getByTestId('catalog-selection-item-C1').textContent(), /1-1/)
   assert.match(await page.getByTestId('catalog-selection-item-C1').textContent(), /WG-1938 四脚访客椅/)
-  assert.match(await page.getByTestId('catalog-selection-item-C1').textContent(), /¥1,075/)
+  assert.match(await page.getByTestId('catalog-selection-item-C1').textContent(), /待报价/, '关闭公共库时混合组内的公共商品也不能使用快照价')
   assert.match(await page.getByTestId('catalog-selection-item-C2').textContent(), /1-2/)
   assert.match(await page.getByTestId('catalog-selection-item-C2').textContent(), /本地访客椅/)
   assert.match(await page.getByTestId('catalog-selection-item-C2').textContent(), /待报价/)
@@ -891,7 +891,7 @@ try {
     const local = document.querySelector('[data-testid="catalog-selection-slot-C2"] [data-testid="catalog-selection-price"]')?.textContent?.trim()
     return { snapshot, local }
   })
-  assert.deepEqual(fallbackPrices, { snapshot: '¥680', local: '待报价' }, '公共商品退出缓存后回退快照，本地零价商品显示待报价')
+  assert.deepEqual(fallbackPrices, { snapshot: '待报价', local: '待报价' }, '公共商品退出目录后不得复用快照价，本地零价商品显示待报价')
 
   // 首次推荐失败（503）：应显示错误面板与重试入口，而不是直接展示普通商品列表；重试后恢复推荐。
   showShared = true

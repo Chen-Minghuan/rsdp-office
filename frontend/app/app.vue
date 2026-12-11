@@ -38,11 +38,43 @@ watch([() => route.value.query.floorId, () => workspace.initialized, () => works
 function refreshPricing() {
   if (store.workspaceId && store.workspaceId === workspace.currentFloorId) void store.refreshProductCatalog()
 }
+
+// RSDP 报价按上海自然日生效，浏览器所在时区可能不同。
+const dayMs = 24 * 60 * 60 * 1000
+const shanghaiOffsetMs = 8 * 60 * 60 * 1000
+let midnightTimer: number | undefined
+let nextMidnight = 0
+function schedulePriceCheck() {
+  window.clearTimeout(midnightTimer)
+  const now = Date.now()
+  const delay = dayMs - (now + shanghaiOffsetMs) % dayMs
+  nextMidnight = now + delay
+  midnightTimer = window.setTimeout(recheckPricing, delay)
+}
+function recheckPricing() {
+  if (document.hidden) return
+  const crossedMidnight = Date.now() >= nextMidnight
+  schedulePriceCheck()
+  if (isLoginPage.value || isDataEntry.value || workspace.switching) return
+  // 恢复前台可能同时触发 focus 和 visibilitychange。跨日时必须作废昨天仍在途的查询。
+  if (crossedMidnight || store.catalogStatus !== 'loading') refreshPricing()
+}
 onMounted(() => {
   void initializeWorkspace()
+  schedulePriceCheck()
+  document.addEventListener('visibilitychange', recheckPricing)
+  window.addEventListener('focus', recheckPricing)
   window.addEventListener('office:pricing-changed', refreshPricing)
 })
-onBeforeUnmount(() => window.removeEventListener('office:pricing-changed', refreshPricing))
+onBeforeUnmount(() => {
+  window.clearTimeout(midnightTimer)
+  document.removeEventListener('visibilitychange', recheckPricing)
+  window.removeEventListener('focus', recheckPricing)
+  window.removeEventListener('office:pricing-changed', refreshPricing)
+})
+watch(() => route.value.name === 'proposal' && route.value.query.preview !== '1', entering => {
+  if (entering && floorReady.value) recheckPricing()
+})
 watch([() => route.value.path, isProjectWorkflow], () => { void initializeWorkspace() })
 </script>
 

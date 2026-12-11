@@ -20,7 +20,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 
@@ -30,14 +29,11 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 class QuotationCatalog {
 
-    private static final long FACTORY_PRICE_CACHE_TTL_MS = 120_000L;
-
     private final RsdpCatalogGateway catalogGateway;
     private final LocalOfficeProductCatalog localCatalog;
     private final OfficeCatalogLinks links;
     private final SharedCatalogService visibility;
     private final OfficePricingService pricingService;
-    private final Map<String, FactoryPriceCache> factoryPriceCache = new ConcurrentHashMap<>();
 
     QuotationPricing pricing(OfficeDesignProject project, String mode, BigDecimal value, boolean submitted) {
         var rule = pricingService.rules(Set.of(project.getProjectId())).get(project.getProjectId());
@@ -59,8 +55,9 @@ class QuotationCatalog {
         if (rules.isEmpty()) return (project, id) -> legacy.get(id);
         var products = loadProducts(ids);
         Map<String, Map<String, BigDecimal>> costs = new HashMap<>();
+        Map<String, Map<String, BigDecimal>> byProduct = new HashMap<>();
         for (var rule : rules.values()) {
-            costs.computeIfAbsent(rule.workspaceId(), workspace -> factoryPrices(workspace, products, false));
+            costs.computeIfAbsent(rule.workspaceId(), workspace -> factoryPrices(workspace, products, byProduct));
         }
         return (project, id) -> {
             var rule = rules.get(project);
@@ -100,7 +97,7 @@ class QuotationCatalog {
         }
         var toPrice = new HashMap<>(visible);
         toPrice.keySet().removeIf(id -> !selection && !LocalProductReference.isLocal(id) && !selected.contains(id));
-        var costs = factoryPrices(rule.workspaceId(), toPrice, false);
+        var costs = factoryPrices(rule.workspaceId(), toPrice, new HashMap<>());
         return visible.values().stream().map(original -> {
             OfficeProductDto copy = new OfficeProductDto();
             BeanUtils.copyProperties(original, copy);
@@ -171,7 +168,7 @@ class QuotationCatalog {
     Map<String, ProductPrice> priceProducts(Set<String> productIds, QuotationPricing pricing) {
         var products = loadProducts(productIds);
         if (pricing.managed()) {
-            var costs = factoryPrices(pricing.workspaceId(), products, true);
+            var costs = factoryPrices(pricing.workspaceId(), products, new HashMap<>());
             Map<String, ProductPrice> result = new HashMap<>();
             productIds.forEach(id -> result.put(id, new ProductPrice(products.get(id), costs.get(id), null, false, true)));
             return result;
@@ -179,8 +176,9 @@ class QuotationCatalog {
         boolean sourcePrices = links.usesOfficePrices();
         var publicPrices = sourcePrices ? publicRetailPrices(products) : Map.<String, BigDecimal>of();
         Map<String, ProductPrice> result = new HashMap<>();
+        Map<String, Map<String, BigDecimal>> byProduct = new HashMap<>();
         for (String productId : productIds) {
-            result.put(productId, priceProduct(products.get(productId), sourcePrices, publicPrices.get(productId)));
+            result.put(productId, priceProduct(products.get(productId), sourcePrices, publicPrices.get(productId), byProduct));
         }
         return result;
     }
@@ -198,50 +196,40 @@ class QuotationCatalog {
         }
     }
 
-    private ProductPrice priceProduct(OfficeProductDto product, boolean sourcePrices, BigDecimal retailPrice) {
+    private ProductPrice priceProduct(OfficeProductDto product, boolean sourcePrices, BigDecimal retailPrice,
+                                      Map<String, Map<String, BigDecimal>> byProduct) {
         if (product == null || !StringUtils.hasText(product.getRspuId()) || LocalProductReference.isLocal(product.getRspuId())) {
             return new ProductPrice(product, null, null, false);
         }
         if (sourcePrices) {
             return new ProductPrice(product, null, retailPrice, true);
         }
-        Map<String, BigDecimal> prices = cachedFactoryPrices(product.getRspuId());
-        return new ProductPrice(product, prices.getOrDefault(product.getId(), prices.get("")), null, false);
+        Map<String, BigDecimal> prices = byProduct.computeIfAbsent(product.getRspuId(), this::factoryPricesForProduct);
+        return new ProductPrice(product, prices.get(product.getId()), null, false);
     }
 
     /** 本地只读专职录入的出厂价。公共款式只取上游已授权的工厂报价，不以零售价推算成本。 */
     private Map<String, BigDecimal> factoryPrices(String workspaceId, Map<String, OfficeProductDto> products,
-                                                  boolean refresh) {
+                                                  Map<String, Map<String, BigDecimal>> byProduct) {
         var result = new HashMap<>(localCatalog.factoryPrices(workspaceId, products.keySet()));
-        Map<String, Map<String, BigDecimal>> byProduct = new HashMap<>();
         products.forEach((id, product) -> {
             String rspuId = product.getRspuId();
             if (!StringUtils.hasText(rspuId) || LocalProductReference.isLocal(rspuId)) return;
-            var prices = byProduct.computeIfAbsent(rspuId, key -> factoryPricesForProduct(key, refresh));
-            var price = prices.getOrDefault(id, prices.get(""));
+            var prices = byProduct.computeIfAbsent(rspuId, this::factoryPricesForProduct);
+            var price = prices.get(id);
             if (positive(price)) result.put(id, price);
         });
         return result;
     }
 
-    private Map<String, BigDecimal> cachedFactoryPrices(String rspuId) {
-        return factoryPricesForProduct(rspuId, false);
-    }
-
-    private Map<String, BigDecimal> factoryPricesForProduct(String rspuId, boolean refresh) {
-        FactoryPriceCache cached = factoryPriceCache.get(rspuId);
-        if (!refresh && cached != null && System.currentTimeMillis() - cached.fetchedAt() < FACTORY_PRICE_CACHE_TTL_MS) {
-            return cached.prices();
-        }
-        Map<String, BigDecimal> prices;
+    /** 只在一次核价内按款式去重。停用、撤权或跨日后，下一次请求必须重新核价。 */
+    private Map<String, BigDecimal> factoryPricesForProduct(String rspuId) {
         try {
-            prices = catalogGateway.getFactoryPrices(rspuId);
+            return catalogGateway.getFactoryPrices(rspuId);
         } catch (RuntimeException failure) {
             log.warn("读取商品出厂价失败 rspuId={}：{}", rspuId, failure.getMessage());
-            prices = Map.of();
+            return Map.of();
         }
-        factoryPriceCache.put(rspuId, new FactoryPriceCache(prices, System.currentTimeMillis()));
-        return prices;
     }
 
     record ProductPrice(OfficeProductDto product, BigDecimal factoryPrice, BigDecimal retailPrice,
@@ -278,7 +266,9 @@ class QuotationCatalog {
                 return "商品已下架或不在当前商品目录，需重新选品";
             }
             if (managed) {
-                if (!positive(factoryPrice)) return "缺出厂价，请补齐后重新试算";
+                if (!positive(factoryPrice)) {
+                    return local() ? "缺出厂价，请补齐后重新试算" : "缺出厂价，请核对 RSDP 报价权限、状态、有效期和币种";
+                }
                 return pricing.unitPrice(factoryPrice) == null ? "项目单价舍入后为零，请核对出厂价和系数" : null;
             }
             if (local()) return positive(product.getPrice()) ? null : "本地商品缺参考价，请先在商品资料中补齐";
@@ -289,8 +279,5 @@ class QuotationCatalog {
 
     private static boolean positive(BigDecimal price) {
         return price != null && price.signum() > 0;
-    }
-
-    private record FactoryPriceCache(Map<String, BigDecimal> prices, long fetchedAt) {
     }
 }

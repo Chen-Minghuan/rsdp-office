@@ -2,7 +2,6 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
-import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import com.rsdp.officeproduct.importer.office.dto.ConfirmProjectQuotationRequest;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationLatestDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationMatchDto;
@@ -191,8 +190,7 @@ public class ProjectQuotationService {
 
     private void requireAvailablePrices(ProjectQuotationDraftBuilder.Draft draft) {
         for (OfficeQuotationLine row : draft.rows()) {
-            if (row.getIssue() != null && (row.getRspuId() == null || LocalProductReference.isLocal(row.getRspuId())
-                    || links.usesOfficePrices())) {
+            if (row.getIssue() != null) {
                 throw new BusinessException(row.getProductName() + "：" + row.getIssue());
             }
         }

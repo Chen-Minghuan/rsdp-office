@@ -200,7 +200,7 @@ class ProjectQuotationServiceTest {
     }
 
     @Test
-    void previewDraftAndConfirmSharePricingAndFactoryPriceCache() {
+    void previewDraftAndConfirmEachReadCurrentFactoryPrices() {
         stubScenario(true);
         ProjectQuotationService service = service();
         ConfirmProjectQuotationRequest request = request("MARGIN", "0.35", "1.05", "0.04",
@@ -216,7 +216,7 @@ class ProjectQuotationServiceTest {
         assertEquals(draft.getLines(), confirmed.getLines());
         assertEquals(draft.getTotalAmount(), confirmed.getTotalAmount());
         assertAmount("598.1", confirmed.getTotalAmount());
-        verify(catalogGateway).getFactoryPrices("RSPU-DESK");
+        verify(catalogGateway, times(3)).getFactoryPrices("RSPU-DESK");
     }
 
     @Test
@@ -343,16 +343,17 @@ class ProjectQuotationServiceTest {
     }
 
     @Test
-    void confirmKeepsMissingFactoryPriceLineWithIssueAndNoAmount() {
-        stubScenario(false);
-        when(quotationMapper.selectOne(any())).thenReturn(null);
+    void unavailableFactoryPriceBlocksDraftAndConfirmationEvenWithManualPrice() {
+        stubScenario(true);
+        var service = service();
+        var request = request("COEFFICIENT", "1.2", "0", "0", List.of(confirmLine("V-DESK", 1, "300")));
+        var preview = service.preview(PROJECT_ID, "COEFFICIENT", new BigDecimal("1.2"));
+        assertEquals(0, preview.getTotals().getMissingFactoryPriceLines());
 
-        ProjectQuotationRecordDto stored = service().confirm(PROJECT_ID, request("COEFFICIENT", "1.2", "0", "0",
-            List.of(confirmLine("V-DESK", 1, "300"))));
-
-        assertEquals(1, stored.getMissingPriceLines());
-        assertNull(stored.getLines().getFirst().getSubtotal());
-        assertAmount("0", stored.getTotalAmount());
+        when(catalogGateway.getFactoryPrices("RSPU-DESK")).thenReturn(Map.of("", BigDecimal.TEN));
+        assertThrows(BusinessException.class, () -> service.draftForExport(PROJECT_ID, request));
+        assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, request));
+        verify(quotationMapper, never()).insert(any(OfficeQuotation.class));
     }
 
     @Test
@@ -873,6 +874,33 @@ class ProjectQuotationServiceTest {
     }
 
     @Test
+    void publicQuoteLookupIsSharedOnlyWithinOneCalculationAndRecoversAfterFailure() {
+        var rule = new OfficePricingService.Rule("P", "DEALER", new BigDecimal("1.45"));
+        when(pricing.rules(any())).thenReturn(Map.of("P", rule));
+        var ids = Set.of("V", "V2");
+        var variants = Map.of("V", product("V", "R", "桌", "标准"), "V2", product("V2", "R", "桌", "加长"));
+        when(catalogGateway.quotationProducts(ids)).thenReturn(variants);
+        when(pricing.selectedIds("F")).thenReturn(ids);
+        when(catalogGateway.getFactoryPrices("R"))
+            .thenReturn(Map.of("V", new BigDecimal("888"), "V2", new BigDecimal("920")))
+            .thenThrow(new BusinessException("上游报价暂不可读"))
+            .thenReturn(Map.of("V2", new BigDecimal("900"), "", BigDecimal.ONE));
+        var catalog = new QuotationCatalog(catalogGateway, localProducts, links, visibility, pricing);
+        var budget = catalog.projectBudgetPrices("full", List.of("P"), ids);
+        assertAmount("1287.60", budget.apply("P", "V"));
+        assertAmount("1334.00", budget.apply("P", "V2"));
+        verify(catalogGateway).getFactoryPrices("R");
+
+        var floor = catalog.forFloor("F", "P", List.copyOf(variants.values()), false, false);
+        assertEquals(2, floor.size());
+        floor.forEach(product -> assertNull(product.getPrice()));
+        var recovered = catalog.projectBudgetPrices("full", List.of("P"), ids);
+        assertNull(recovered.apply("P", "V"));
+        assertAmount("1305.00", recovered.apply("P", "V2"));
+        verify(catalogGateway, times(3)).getFactoryPrices("R");
+    }
+
+    @Test
     void externalPublicCostsRequireSelectedVariantAndCurrentDealerCatalogAccess() {
         var rule = new OfficePricingService.Rule("P", "DEALER", new BigDecimal("1.45"));
         when(pricing.rules(Set.of("P"))).thenReturn(Map.of("P", rule));
@@ -950,7 +978,7 @@ class ProjectQuotationServiceTest {
         when(catalogGateway.getFactoryPrices("RSPU-DESK"))
             .thenReturn(withFactoryPrice ? Map.of("V-DESK", new BigDecimal("194")) : Map.of());
         when(catalogGateway.getFactoryPrices("RSPU-CHAIR"))
-            .thenReturn(withFactoryPrice ? Map.of("", new BigDecimal("100")) : Map.of());
+            .thenReturn(withFactoryPrice ? Map.of("V-CHAIR", new BigDecimal("100")) : Map.of());
 
         when(proposalConfirmations.latest(FLOOR_ID))
             .thenReturn(new OfficeProposalConfirmationService.Status("PROP-T", 1, java.time.LocalDateTime.now(), true));

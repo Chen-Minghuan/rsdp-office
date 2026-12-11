@@ -163,7 +163,7 @@ watch([previewMode, () => store.workspaceId, () => store.initialized, () => stor
     let current = true
     onCleanup(() => { current = false })
     verifiedSelections.value = new Map()
-    if (preview || !floor || !ready || (status !== 'ready' && status !== 'error')) return
+    if (preview || !floor || !ready || status !== 'ready') return
 
     const byRspu = new Map<string, Product[]>()
     for (const snapshot of missingSharedSelections.value.values()) {
@@ -184,7 +184,7 @@ watch([previewMode, () => store.workspaceId, () => store.initialized, () => stor
           if (!variant) return []
           // 项目核价暂不可用时只补名称与图片。商品库售价不能替代项目价或厂家价。
           const managed = authEnabled && (user.value?.workspaceType === 'DEALER' || user.value?.factorySales)
-          const price = managed ? 0 : variant.retailPrice ?? detail.retailPrice ?? 0
+          const price = managed || snapshot.projectPriced ? 0 : variant.retailPrice ?? detail.retailPrice ?? 0
           return [{ ...snapshot, name: detail.productName || snapshot.name, desc: detail.description || '',
             variant: variant.displayName || snapshot.variant, price: price > 0 ? price : 0,
             imageUrl: detail.primaryImageUrl || snapshot.imageUrl }]
