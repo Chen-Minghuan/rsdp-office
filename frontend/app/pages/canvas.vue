@@ -15,6 +15,7 @@ const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const route = useRoute()
 const router = useRouter()
+const notifyService = useNotify()
 
 const tool = ref('select')
 const temporaryPanning = ref(false)
@@ -184,6 +185,10 @@ function onCanvasViewport({ height }: { width: number; height: number }) {
   canvasViewportHeight.value = height
 }
 const canvasFeedback = computed(() => boardRef.value?.operationFeedback)
+const visibleCanvasFeedback = computed(() => {
+  const feedback = canvasFeedback.value
+  return feedback?.text && !notifyService.isGuidanceDismissed(feedback.text) ? feedback : null
+})
 const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
 function pickSchemeSource(source: 'project' | 'favorites' | 'style') {
   if (productMatch.value) cancelProductMatch()
@@ -410,13 +415,12 @@ watch(() => store.canEnterLayout, (confirmed) => {
           @white-model="showWhiteModel = true"
           @rotate="boardRef?.rotateView($event)"
         />
-        <div data-testid="canvas-operation-status" class="pointer-events-none relative z-[25] h-0 flex-none">
-          <p class="absolute inset-x-3 top-1 flex justify-center"
-            :role="canvasFeedback?.rotationFailed ? 'alert' : 'status'" :data-testid="canvasFeedback?.rotationFailed ? 'rotate-commit-problem' : undefined">
-            <span v-if="canvasFeedback?.text" class="max-w-full rounded border bg-white px-2 py-1 text-center text-[11px] leading-4 shadow-sm"
-              :class="canvasFeedback.warning ? 'border-red-200 text-red-700' : 'border-line text-muted'">{{ canvasFeedback.text }}</span>
+        <div v-if="visibleCanvasFeedback?.text" data-testid="canvas-operation-status" class="flex flex-none items-center justify-center gap-2 border-b border-line bg-white px-3 py-2 text-center text-[13px] leading-5 text-muted">
+          <p :role="visibleCanvasFeedback.rotationFailed ? 'alert' : 'status'" :data-testid="visibleCanvasFeedback.rotationFailed ? 'rotate-commit-problem' : undefined">
+            {{ visibleCanvasFeedback.text }}
           </p>
         </div>
+        <NotifyHost :scope-ids="['canvas-board', 'design-layout', 'mixed-layout']" />
         <p v-if="sizeMessage" role="status" class="mx-3 mt-2 flex-none border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>
         <div v-if="productMatch" class="scheme-match-banner" data-testid="scheme-product-match-banner">
           <AppIcon name="cube" size="4" /><span>正在应用：<strong>{{ productMatch.productName }}</strong> · {{ productMatch.variants.find(item => item.variantId === productMatch.variantId)?.displayName }}</span>

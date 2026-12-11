@@ -4,6 +4,33 @@ import type { SpatialGeometry, SpatialSceneSnapshot } from '~/types/spatial'
 import { inferRectangleFrame, polygonArea, polygonBounds, ringArea } from '~/utils/spatial/geometry'
 import { obstacleRing } from './obstacles'
 
+/** 复核请求发出时的固定上下文；异步返回后必须重新核对，不能读取可变状态冒充原请求。 */
+export interface SpaceReviewRequestContext {
+  workspaceId: string
+  storageScope: string
+  canvasRevision: number
+  zoneGeometrySignature?: string | null
+}
+
+export type SpaceReviewRequestStatus = 'context-changed' | 'canvas-changed' | null
+
+/** 修订号覆盖正常编辑；几何签名额外防止绕过 objectUpdate 的直接变化或目标删除。 */
+export function spaceReviewGeometrySignature(zone: ZoneObject): string {
+  return JSON.stringify({
+    polygon: zone.polygon || null,
+    reviewUnit: zone.reviewUnit,
+    mmPerSourceUnit: zone.mmPerSourceUnit,
+    zoneType: zone.zoneType,
+    obstacles: zone.obstacles || [],
+  })
+}
+
+export function spaceReviewRequestStatus(context: SpaceReviewRequestContext, current: SpaceReviewRequestContext): SpaceReviewRequestStatus {
+  if (context.workspaceId !== current.workspaceId || context.storageScope !== current.storageScope) return 'context-changed'
+  if (context.canvasRevision !== current.canvasRevision || context.zoneGeometrySignature !== current.zoneGeometrySignature) return 'canvas-changed'
+  return null
+}
+
 export function zoneRing(zone: ZoneObject): Array<[number, number]> {
   return zone.polygon?.length ? zone.polygon : []
 }

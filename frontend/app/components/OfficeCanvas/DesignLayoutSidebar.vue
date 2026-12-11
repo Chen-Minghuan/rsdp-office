@@ -27,6 +27,12 @@ const store = useOfficeStore()
 const guard = useRecognitionGuard()
 const collapsed = ref(false)
 const applicationMessage = ref('')
+const applyBtnRef = ref<HTMLElement | null>(null)
+const notifyService = useNotify()
+/** 就近提示：锚定「应用当前方案」按钮，同 scope 替换旧提示。 */
+function report(message: string, type: 'success' | 'error' | 'warning' | 'info') {
+  if (message) notifyService.notify({ message, type, anchor: applyBtnRef.value ?? 'top-center', scopeId: 'design-layout' })
+}
 type LayoutPanelStep = 'module' | 'settings' | 'style'
 const activeStep = ref<LayoutPanelStep>('module')
 const layoutPanelSteps = computed<Array<{ id: LayoutPanelStep; label: string; shortLabel: string }>>(() => [
@@ -237,6 +243,7 @@ const ringParts = computed(() => {
 })
 watch([proposal, showPreview, draftApplied], () => {
   applicationMessage.value = ''
+  notifyService.dismissScope('design-layout')
   emit('preview', zone.value && showPreview.value ? { zoneId: zone.value.id, furniture: draftApplied.value ? [] : proposal.value?.furniture || [], replaceIds: proposal.value?.replaceIds || [], seatClearanceMm: preferences.seatClearanceMm } : null)
 }, { immediate: true, deep: true })
 onUnmounted(() => emit('preview', null))
@@ -287,6 +294,7 @@ function moduleSaved(module: CustomOfficeModule) {
   selectedModule.value = module
   showModuleDialog.value = false
   applicationMessage.value = '自定义模块已保存在本机，可逐件添加或用于自动排版'
+  report(applicationMessage.value, 'success')
 }
 
 function removeModule(module: CustomOfficeModule) {
@@ -294,15 +302,17 @@ function removeModule(module: CustomOfficeModule) {
   lastDeletedModule.value = { ...module }
   if (selectedModule.value.id === module.id) selectedModule.value = builtInModules.find(source => source.id === module.glyphTemplateId) || builtInModules[0]!
   applicationMessage.value = '已删除目录模块，已放置家具保留'
+  report(applicationMessage.value, 'success')
 }
 
 function undoModuleDeletion() {
   const module = lastDeletedModule.value
   if (!module) return
-  if (!store.restoreCustomModule(module)) { applicationMessage.value = '目录已有同名模块，无法恢复，请先修改名称'; return }
+  if (!store.restoreCustomModule(module)) { applicationMessage.value = '目录已有同名模块，无法恢复，请先修改名称'; report(applicationMessage.value, 'error'); return }
   selectModule(store.customModules.find(item => item.id === module.id)!)
   lastDeletedModule.value = null
   applicationMessage.value = '已恢复目录模块'
+  report(applicationMessage.value, 'success')
 }
 
 async function addToCanvas() {
@@ -315,6 +325,7 @@ async function addToCanvas() {
   if (!zoneId || !await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId || selectedModule.value.id !== moduleId) return
   if (!store.beginFurniturePlacement(zoneId, moduleId, width, depth, placementSpacing)) {
     applicationMessage.value = '请检查当前空间、模块尺寸和间距后再添加'
+    report(applicationMessage.value, 'error')
   }
 }
 
@@ -323,6 +334,7 @@ async function applyLayout() {
   const live = props.currentPreview
   if (!live || live.zoneId !== zone.value.id || !live.furniture.length) {
     applicationMessage.value = '请先显示并核对当前方案预览，再应用'
+    report(applicationMessage.value, 'warning')
     return
   }
   const zoneId = zone.value.id
@@ -331,19 +343,22 @@ async function applyLayout() {
   if (!await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId || proposal.value !== proposalSnapshot || props.currentPreview !== live) return
   // 当前预览就是用户确认的几何快照，包含画布上的手动位置调整。
   const applied = store.applyLayoutProposal(zoneId, { ...proposalSnapshot, furniture: live.furniture, replaceIds: live.replaceIds }, preferencesSnapshot)
-  if (!applied) { applicationMessage.value = '预览已过期或存在越界、重叠、约束冲突，请重新生成或调整'; return }
+  if (!applied) { applicationMessage.value = '预览已过期或存在越界、重叠、约束冲突，请重新生成或调整'; report(applicationMessage.value, 'error'); return }
   showPreview.value = false
-  nextTick(() => { applicationMessage.value = `已应用当前预览：${live.furniture.length} 件${live.manuallyAdjusted ? '，包含手动位置调整' : ''}，保留 ${proposal.value?.retainedIds.length || 0} 件` })
+  nextTick(() => {
+    applicationMessage.value = `已应用当前预览：${live.furniture.length} 件${live.manuallyAdjusted ? '，包含手动位置调整' : ''}，保留 ${proposal.value?.retainedIds.length || 0} 件`
+    report(applicationMessage.value, 'success')
+  })
 }
 
 /** 确认排版的实时阻塞原因，展示在按钮上方，点击确认时同样使用。 */
 const confirmProblem = computed(() => zone.value && store.furnitureForZone(zone.value.id).length > 0 && !layoutConfirmed.value ? store.layoutConfirmProblem(zone.value.id) : null)
 function confirmLayout() {
   if (!zone.value) return
-  if (previewReady.value) { applicationMessage.value = '当前预览尚未应用，请先应用当前预览，再确认排版'; return }
+  if (previewReady.value) { applicationMessage.value = '当前预览尚未应用，请先应用当前预览，再确认排版'; report(applicationMessage.value, 'warning'); return }
   const problem = store.layoutConfirmProblem(zone.value.id)
-  if (problem) { applicationMessage.value = problem; return }
-  if (store.confirmLayout(zone.value.id) === false) { applicationMessage.value = '当前家具存在越界、重叠、禁放区冲突或目标不足，请检查后确认'; return }
+  if (problem) { applicationMessage.value = problem; report(problem, 'error'); return }
+  if (store.confirmLayout(zone.value.id) === false) { applicationMessage.value = '当前家具存在越界、重叠、禁放区冲突或目标不足，请检查后确认'; report(applicationMessage.value, 'error'); return }
   emit('confirmed')
 }
 
@@ -626,7 +641,6 @@ defineExpose({ selectModule })
           <p v-if="isMeetingLayout && proposal?.furniture.length" class="mt-1 text-[10px] text-muted">本次桌面实际 {{ Math.round(proposal.furniture[0]!.w) }} × {{ Math.round(proposal.furniture[0]!.h) }} mm</p>
           <p v-if="draftApplied" data-testid="layout-unchanged" class="mt-1 text-[10px] text-green">与当前布局一致</p>
           <p v-if="previewReady && currentPreview?.manuallyAdjusted" data-testid="preview-manually-adjusted" class="mt-1 text-[10px] text-[#4d713d]">已手动调整 · 应用时保留当前预览位置</p>
-          <p v-if="applicationMessage" role="status" class="mt-1 text-[10px] text-[#56636e]">{{ applicationMessage }}</p>
           <p v-if="plan?.problem" role="status" class="mt-1 text-[10px] text-[#a65e4c]">{{ plan.problem }}</p>
           <ul v-if="proposal?.problem && proposal.problemAdvice?.length" class="mt-1 list-inside list-disc text-[10px] leading-relaxed text-muted" data-testid="layout-problem-advice">
             <li v-for="advice in proposal.problemAdvice" :key="advice">{{ advice }}</li>
@@ -641,7 +655,8 @@ defineExpose({ selectModule })
             <strong data-testid="auto-layout-capacity" class="text-[#5d554c]">{{ autoPlan.slots.length }} 件</strong>
           </div>
           <button
-              data-testid="apply-layout"
+            ref="applyBtnRef"
+            data-testid="apply-layout"
               class="w-full px-4 py-2 rounded-none text-xs font-semibold text-white bg-bronze hover:bg-bronze-dark flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
               :disabled="!autoPlan?.slots.length || !!proposal?.problem || draftApplied || !previewReady"
               @click="applyLayout"

@@ -16,6 +16,12 @@ const zone = computed(() => store.zones.find(item => item.id === store.designZon
 const preferences = reactive(defaultLayoutPreferences())
 const spacing = reactive<OfficeLayoutSpacing>({ ...OFFICE_LAYOUT_SPACING })
 const applicationMessage = ref('')
+const applyBtnRef = ref<HTMLElement | null>(null)
+const notifyService = useNotify()
+/** 就近提示：锚定底部「生成/应用」按钮，同 scope 替换旧提示。 */
+function report(message: string, type: 'success' | 'error' | 'warning' | 'info') {
+  if (message) notifyService.notify({ message, type, anchor: applyBtnRef.value ?? 'top-center', scopeId: 'mixed-layout' })
+}
 const previewReady = ref(false)
 const selectedCandidateIndex = ref(0)
 const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEditing', { required: true })
@@ -67,6 +73,7 @@ watch(() => JSON.stringify([store.workspaceId, store.schemeToken, zone.value?.id
 }, { flush: 'sync' })
 watch(proposal, () => {
   applicationMessage.value = ''
+  notifyService.dismissScope('mixed-layout')
   previewReady.value = false
   selectedCandidateIndex.value = 0
 }, { immediate: true, deep: true })
@@ -115,6 +122,7 @@ async function applyReference(value: LayoutReference) {
   previewReady.value = false
   await nextTick()
   applicationMessage.value = `已应用当前方案，共 ${snapshot.furniture.length} 件参考家具`
+  report(applicationMessage.value, 'success')
 }
 /** 预览在家具 id 不变（未重新生成）时可能已被用户在画布上拖动，应用时以预览位置为准。 */
 function withPreviewPositions(base: LayoutProposal): LayoutProposal | null {
@@ -141,8 +149,9 @@ async function apply() {
   if (!await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId || activeProposal.value !== proposal || !previewReady.value) return
   const savedPreferences = applicationPreferences(zone.value, activeCandidate.value?.spacing || spacing)
   const snapshot = withPreviewPositions(activeProposal.value)
-  if (!snapshot || !store.applyLayoutProposal(zone.value.id, snapshot, savedPreferences)) { applicationMessage.value = '预览已过期或存在越界、重叠、约束冲突，请重新生成或调整'; return }
+  if (!snapshot || !store.applyLayoutProposal(zone.value.id, snapshot, savedPreferences)) { applicationMessage.value = '预览已过期或存在越界、重叠、约束冲突，请重新生成或调整'; report(applicationMessage.value, 'error'); return }
   applicationMessage.value = `已生成 ${activeProposal.value.furniture.length} 件家具的组合布局，可在产品选型中继续调整`
+  report(applicationMessage.value, 'success')
 }
 </script>
 
@@ -180,7 +189,6 @@ async function apply() {
           <p v-if="!hasSource" class="mt-1 text-[10px] text-muted">需要当前空间有已校准的上传底图</p>
         </div>
       </div>
-      <p v-if="applicationMessage" class="mt-2 text-[10px] text-[#56636e]" role="status">{{ applicationMessage }}</p>
       <div v-if="categoryIds.length" class="py-2.5 text-[11px]" data-testid="mixed-layout-results">
         <div class="flex items-center justify-between"><span class="text-muted">组合预估</span><strong data-testid="mixed-layout-count" class="text-[#4f7d3e]">{{ activeProposal?.furniture.length || 0 }} 件</strong></div>
         <template v-if="previewReady">
@@ -219,7 +227,7 @@ async function apply() {
     </div>
     <div class="flex-none space-y-1.5 border-t border-line bg-white p-3">
       <button v-if="!previewReady" data-testid="mixed-layout-generate" class="w-full rounded-none border border-dashed border-[#8bc66b] bg-[#e9f8df] px-3 py-2.5 text-xs font-semibold text-[#38682d] disabled:cursor-not-allowed disabled:opacity-50" :disabled="!categoryIds.length" @click="generate">生成组合预览</button>
-      <button v-else data-testid="mixed-layout-apply" class="w-full rounded-none border border-dashed border-[#8bc66b] bg-[#e9f8df] px-3 py-2.5 text-xs font-semibold text-[#38682d] disabled:cursor-not-allowed disabled:opacity-50" :disabled="!activeCandidate || !!activeProposal?.problem || !!liveProblem" @click="apply">{{ currentPreview?.manuallyAdjusted ? '应用当前预览（含手动调整）' : '应用所选组合' }}</button>
+      <button v-else ref="applyBtnRef" data-testid="mixed-layout-apply" class="w-full rounded-none border border-dashed border-[#8bc66b] bg-[#e9f8df] px-3 py-2.5 text-xs font-semibold text-[#38682d] disabled:cursor-not-allowed disabled:opacity-50" :disabled="!activeCandidate || !!activeProposal?.problem || !!liveProblem" @click="apply">{{ currentPreview?.manuallyAdjusted ? '应用当前预览（含手动调整）' : '应用所选组合' }}</button>
     </div>
     </template>
   </section>
