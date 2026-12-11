@@ -24,7 +24,6 @@ const emit = defineEmits<{
 const editor = ref<HTMLElement>()
 const wrapper = ref<HTMLElement>()
 const listOpen = ref(false)
-const activeIndex = ref(0)
 const menuStyle = ref<Record<string, string>>({})
 const composing = ref(false)
 const menuId = useId()
@@ -159,18 +158,8 @@ function positionMentionList() {
 }
 
 function openMentionList() {
-  activeIndex.value = 0
   listOpen.value = true
   void nextTick(positionMentionList)
-}
-
-function optionId(index: number) {
-  return `${menuId}-option-${index}`
-}
-
-function moveActive(delta: number) {
-  if (!props.products.length) return
-  activeIndex.value = (activeIndex.value + delta + props.products.length) % props.products.length
 }
 
 function onBeforeInput(event: InputEvent) {
@@ -185,8 +174,6 @@ function onBeforeInput(event: InputEvent) {
     pendingTrigger = { node: trigger, offset: 1 }
     openMentionList()
     syncDraft()
-  } else if (listOpen.value) {
-    closeList()
   }
 }
 
@@ -205,17 +192,14 @@ function onInput(event: Event) {
   syncDraft()
   if (composing.value) return
   const data = (event as InputEvent).data || ''
-  if (!data.includes('@') && !data.includes('＠')) {
-    if (listOpen.value) closeList()
-    return
-  }
+  if (!data.includes('@') && !data.includes('＠')) return
   openMentionAtCaret()
 }
 
 function onCompositionEnd() {
   composing.value = false
   syncDraft()
-  if (!openMentionAtCaret() && listOpen.value) closeList()
+  openMentionAtCaret()
 }
 
 function selectProduct(product: CommentProduct) {
@@ -248,23 +232,6 @@ function selectProduct(product: CommentProduct) {
 function closeList() {
   listOpen.value = false
   pendingTrigger = null
-}
-
-function onKeydown(event: KeyboardEvent) {
-  if (!listOpen.value || composing.value || event.isComposing) return
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    event.preventDefault()
-    event.stopPropagation()
-    moveActive(event.key === 'ArrowDown' ? 1 : -1)
-  } else if (event.key === 'Enter' && props.products.length) {
-    event.preventDefault()
-    event.stopPropagation()
-    selectProduct(props.products[activeIndex.value] || props.products[0]!)
-  } else if (event.key === 'Escape') {
-    event.preventDefault()
-    event.stopPropagation()
-    closeList()
-  }
 }
 
 function onPaste(event: ClipboardEvent) {
@@ -306,12 +273,10 @@ defineExpose({ readValue, focusMention })
       aria-label="客户批注内容"
       :aria-expanded="listOpen"
       :aria-controls="listOpen ? menuId : undefined"
-      :aria-activedescendant="listOpen && products.length ? optionId(activeIndex) : undefined"
       data-testid="proposal-comment-editor"
       data-placeholder="输入 @ 可引用当前空间的商品，再补充批注；点击 @商品名 可查看详情。"
       @beforeinput="onBeforeInput"
       @input="onInput"
-      @keydown="onKeydown"
       @paste="onPaste"
       @compositionstart="composing = true"
       @compositionend="onCompositionEnd"
@@ -321,20 +286,15 @@ defineExpose({ readValue, focusMention })
         <strong>引用当前空间商品</strong>
         <span>{{ products.length }} 件</span>
       </div>
-      <div :id="menuId" class="proposal-comment-product-scroll" role="listbox" aria-label="当前空间商品">
+      <div :id="menuId" class="proposal-comment-product-scroll" aria-label="当前空间商品">
         <button
-          v-for="(product, index) in products"
-          :id="optionId(index)"
+          v-for="product in products"
           :key="product.productId"
           type="button"
-          role="option"
           class="proposal-comment-product-option"
-          :class="{ active: index === activeIndex }"
           data-testid="proposal-comment-product-option"
           :data-product-id="product.productId"
-          :aria-selected="index === activeIndex"
           @mousedown.prevent
-          @mouseenter="activeIndex = index"
           @click="selectProduct(product)"
         >
           <span class="proposal-comment-product-thumb" data-testid="proposal-comment-product-thumb">
@@ -351,10 +311,6 @@ defineExpose({ readValue, focusMention })
           <span class="proposal-comment-product-qty">× {{ product.qty }}</span>
         </button>
         <p v-if="!products.length" class="proposal-comment-product-empty">当前空间暂无可引用商品</p>
-      </div>
-      <div class="proposal-comment-product-foot" data-testid="proposal-comment-product-footer">
-        <span>仅显示当前空间商品</span>
-        <span><kbd>↑</kbd><kbd>↓</kbd> 选择　<kbd>Enter</kbd> 引用　<kbd>Esc</kbd> 关闭</span>
       </div>
     </div>
   </div>
@@ -377,7 +333,6 @@ defineExpose({ readValue, focusMention })
 .proposal-comment-product-scroll{min-height:0;overflow-y:auto;padding:4px;scrollbar-width:thin;scrollbar-color:#c8b5db transparent}
 .proposal-comment-product-option{display:grid;grid-template-columns:40px minmax(0,1fr) auto;align-items:center;gap:9px;width:100%;padding:7px 8px;border:0;border-radius:8px;background:transparent;text-align:left;color:#514943;cursor:pointer}
 .proposal-comment-product-option:hover{background:#faf7fd}
-.proposal-comment-product-option.active{background:#f3ecfb;box-shadow:inset 3px 0 0 #7c3aed}
 .proposal-comment-product-thumb{display:grid;place-items:center;width:40px;height:40px;overflow:hidden;border:1px solid #ebe3f0;border-radius:7px;background:#faf7fc}
 .proposal-comment-product-thumb :deep(.relative){width:100%;height:100%}
 .proposal-comment-product-thumb :deep(img){object-fit:contain}
@@ -388,6 +343,4 @@ defineExpose({ readValue, focusMention })
 .proposal-comment-product-copy span{margin-top:3px;color:#968c82;font-size:9.5px}
 .proposal-comment-product-qty{padding:3px 7px;border-radius:999px;background:#f4f0f6;color:#746979;font-size:9px;white-space:nowrap}
 .proposal-comment-product-empty{margin:0;padding:24px 10px;text-align:center;color:#a3988d;font-size:11px}
-.proposal-comment-product-foot{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-top:1px solid #f1ecf4;background:#fdfcfe;color:#9a8fa1;font-size:9px}
-.proposal-comment-product-foot kbd{padding:1px 4px;border:1px solid #dfd7e3;border-bottom-width:2px;border-radius:4px;background:#fff;color:#6e6373;font:inherit}
 </style>
