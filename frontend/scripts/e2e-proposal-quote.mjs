@@ -212,7 +212,7 @@ try {
       path: '/proposal', query: { floorId },
     }), otherFloorId)
     await aside.getByText('方案摘要', { exact: true }).waitFor()
-    await page.getByRole('main').getByText('报价展示项目 / 2F', { exact: true }).waitFor()
+    await page.getByText('报价展示项目 / 2F', { exact: true }).waitFor()
     await reference.getByText('¥1,999', { exact: true }).waitFor()
     const oldResponse = page.waitForResponse(catalogUrl)
     releaseOldCatalog()

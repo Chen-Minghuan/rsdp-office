@@ -5,12 +5,24 @@ import { money } from '~/utils/helpers'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { localProductId } from '~/utils/catalogProductReference'
 import { PRODUCTS } from '~/utils/sample'
-import type { CartItem, FurnitureObject, Product, ProjectQuotationLatest, ProjectQuotationRecord, ZoneObject } from '~/types/office'
+import type { CartItem, CustomerComment, CustomerCommentProductBlock, FurnitureObject, Product, ProjectQuotationLatest, ProjectQuotationRecord, ZoneObject } from '~/types/office'
 import type { RenderPreview } from '~/types/renderPreview'
 import type { ProposalConfirmation, RoomSchemeSlots, RoomSchemeState, SchemeSlot, SchemeSlotFurniture } from '~/types/productScheme'
 import { proposalFurnitureSelectionRoute } from '~/utils/proposalFurnitureGate'
+import { buildProposalCsvTable } from '~/utils/proposalCsv'
+import type { ProposalCsvTable } from '~/utils/proposalCsv'
+import {
+  normalizeProposalSelection,
+  orderProposalGroupsByContent,
+  rememberProposalGroupSelection,
+  rememberProposalSpaceSelection,
+  resolveProposalEntrySelection,
+  type ProposalSelectionByFloor,
+  type ProposalSpaceSearchEntry,
+} from '~/utils/proposalGroupNavigation'
 import { productSchemeRoute } from '~/utils/projectBenchRoutes'
 import { zoneProblem } from '~/utils/spatial/review'
+import { customerCommentMentionNumber, hasCustomerComment, normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 
 
 type ProposalModule = {
@@ -29,6 +41,7 @@ type ProposalSpace = {
   category: string
   status: '已确认' | '待确认'
   note: string
+  customerComment: CustomerComment
   zone: ZoneObject | null
   modules: ProposalModule[]
   layoutObjects: FurnitureObject[]
@@ -68,6 +81,12 @@ const detailSelection = ref<Detail | null>(null)
 const quantityInput = ref<number | string>('')
 const quantitySaving = ref(false)
 const quantityError = ref('')
+const commentDraft = ref<CustomerComment>({ version: 1, blocks: [] })
+const commentEditor = ref<{ readValue: () => CustomerComment, focusMention: (mentionId: string) => void } | null>(null)
+const commentSaving = ref(false)
+const commentError = ref('')
+let commentSaveOperation = 0
+const referenceProductSelection = ref<{ space: ProposalSpace, module: ProposalModule, mentionId: string } | null>(null)
 // 效果图详情页签：3D 交互、AI 效果图与 2D 布局。
 const renderTab = ref<'model' | 'ai' | 'layout'>('ai')
 const demoConfirmed = ref(false)
@@ -80,20 +99,23 @@ const checkingCatalog = ref(false)
 const catalogApi = useOfficeApi()
 const notice = ref('')
 const noticeAction = ref<{ label: string; route: { path: string; query: Record<string, string> } } | null>(null)
-const collapsedGroups = ref<Set<string>>(new Set())
-const expandedSpaceIds = ref<Record<string, string | null>>({})
 const roomDetailIdPrefix = useId()
 const confirmedSpaceIds = ref<Record<string, boolean>>({})
 const renderJobs = ref<Record<string, RenderPreview[]>>({})
+const renderPreviewErrors = ref<Record<string, string>>({})
 const loadedRenderZones = new Set<string>()
-const renderApi = useRenderPreviewApi()
 // 每个空间（zone）的 Plan A/B 方案状态，切换语义与 canvas 产品方案视图一致。
 const schemeStates = ref<Record<string, RoomSchemeState>>({})
+const schemeStateErrors = ref<Record<string, string>>({})
 const schemeBusyId = ref<string | null>(null)
 const loadedSchemeZones = new Set<string>()
 // 有 Plan B 的空间的两个方案家具摘要，用于待确认方案横幅对比。
 const schemeSlots = ref<Record<string, RoomSchemeSlots>>({})
+const schemeSlotErrors = ref<Record<string, string>>({})
 const loadedSlotZones = new Set<string>()
+let renderLoadGeneration = 0
+let schemeLoadGeneration = 0
+let slotLoadGeneration = 0
 
 const previewMode = computed(() => route.query.preview === '1')
 const selectionIssues = computed(() => previewMode.value ? [] : store.proposalFurnitureCartMismatches)
@@ -287,11 +309,11 @@ function createModule(key: string, label: string, product: Product | null, qty: 
 function buildPreviewSpaces(): ProposalSpace[] {
   const chair = findProduct('SAMPLE-OF-02')
   return [
-    { zoneId: 'preview-president', name: '总裁办公室', category: '办公空间', status: '已确认', note: '靠窗位置，保留访客洽谈区；整体采用浅木色与暖白色。', zone: null, preview: true, modules: [createModule('preview-president-desk', '经理办公桌', findProduct('SAMPLE-OF-06'), 1), createModule('preview-president-chair', '人体工学办公椅', chair, 1), createModule('preview-president-cabinet', '移动文件柜', findProduct('SAMPLE-OF-07'), 1)], layoutObjects: [], total: 5520 },
-    { zoneId: 'preview-open', name: '开放办公区', category: '办公空间', status: '已确认', note: '保留连续中央通道，靠窗布置工位，入口侧预留打印和收纳位置。', zone: null, preview: true, modules: [createModule('preview-open-desk', '四人工位组合', findProduct('SAMPLE-OF-01'), 4), createModule('preview-open-chair', '人体工学办公椅', chair, 16), createModule('preview-open-cabinet', '移动文件柜', findProduct('SAMPLE-OF-07'), 4)], layoutObjects: [], total: 28880 },
-    { zoneId: 'preview-meeting-1', name: '会议室1', category: '会议空间', status: '已确认', note: '中型会议室，满足日常会议和视频会议，保留墙面显示屏位置。', zone: null, preview: true, modules: [createModule('preview-meeting-1-table', '会议桌', findProduct('SAMPLE-OF-03'), 1), createModule('preview-meeting-1-chair', '会议椅', findProduct('SAMPLE-OF-04'), 8)], layoutObjects: [], total: 14440 },
-    { zoneId: 'preview-meeting-2', name: '会议室2', category: '会议空间', status: '待确认', note: '小型讨论空间，建议使用灵活移动桌椅，方便临时拆分。', zone: null, preview: true, modules: [createModule('preview-meeting-2-table', '会议桌', findProduct('SAMPLE-OF-03'), 1), createModule('preview-meeting-2-chair', '会议椅', findProduct('SAMPLE-OF-04'), 6)], layoutObjects: [], total: 12900 },
-    { zoneId: 'preview-reception', name: '前台接待区', category: '公共空间', status: '待确认', note: '入口区域需要体现品牌形象，并保留访客等候和导视位置。', zone: null, preview: true, modules: [createModule('preview-reception-sofa', '商务接待沙发', findProduct('SAMPLE-OF-05'), 1), createModule('preview-reception-table', '茶几', findProduct('SAMPLE-OF-08'), 1)], layoutObjects: [], total: 6000 },
+    { zoneId: 'preview-president', name: '总裁办公室', category: '办公空间', status: '已确认', note: '靠窗位置，保留访客洽谈区；整体采用浅木色与暖白色。', customerComment: { version: 1, blocks: [] }, zone: null, preview: true, modules: [createModule('preview-president-desk', '经理办公桌', findProduct('SAMPLE-OF-06'), 1), createModule('preview-president-chair', '人体工学办公椅', chair, 1), createModule('preview-president-cabinet', '移动文件柜', findProduct('SAMPLE-OF-07'), 1)], layoutObjects: [], total: 5520 },
+    { zoneId: 'preview-open', name: '开放办公区', category: '办公空间', status: '已确认', note: '保留连续中央通道，靠窗布置工位，入口侧预留打印和收纳位置。', customerComment: { version: 1, blocks: [] }, zone: null, preview: true, modules: [createModule('preview-open-desk', '四人工位组合', findProduct('SAMPLE-OF-01'), 4), createModule('preview-open-chair', '人体工学办公椅', chair, 16), createModule('preview-open-cabinet', '移动文件柜', findProduct('SAMPLE-OF-07'), 4)], layoutObjects: [], total: 28880 },
+    { zoneId: 'preview-meeting-1', name: '会议室1', category: '会议空间', status: '已确认', note: '中型会议室，满足日常会议和视频会议，保留墙面显示屏位置。', customerComment: { version: 1, blocks: [] }, zone: null, preview: true, modules: [createModule('preview-meeting-1-table', '会议桌', findProduct('SAMPLE-OF-03'), 1), createModule('preview-meeting-1-chair', '会议椅', findProduct('SAMPLE-OF-04'), 8)], layoutObjects: [], total: 14440 },
+    { zoneId: 'preview-meeting-2', name: '会议室2', category: '会议空间', status: '待确认', note: '小型讨论空间，建议使用灵活移动桌椅，方便临时拆分。', customerComment: { version: 1, blocks: [] }, zone: null, preview: true, modules: [createModule('preview-meeting-2-table', '会议桌', findProduct('SAMPLE-OF-03'), 1), createModule('preview-meeting-2-chair', '会议椅', findProduct('SAMPLE-OF-04'), 6)], layoutObjects: [], total: 12900 },
+    { zoneId: 'preview-reception', name: '前台接待区', category: '公共空间', status: '待确认', note: '入口区域需要体现品牌形象，并保留访客等候和导视位置。', customerComment: { version: 1, blocks: [] }, zone: null, preview: true, modules: [createModule('preview-reception-sofa', '商务接待沙发', findProduct('SAMPLE-OF-05'), 1), createModule('preview-reception-table', '茶几', findProduct('SAMPLE-OF-08'), 1)], layoutObjects: [], total: 6000 },
   ].map(space => confirmedSpaceIds.value[space.zoneId] ? { ...space, status: '已确认' as const } : space)
 }
 
@@ -299,11 +321,11 @@ const spaces = computed<ProposalSpace[]>(() => {
   if (previewMode.value) return buildPreviewSpaces()
   const map = new Map<string, ProposalSpace>()
   for (const zone of store.zones) {
-    map.set(zone.id, { zoneId: zone.id, name: zone.name, category: categoryFor(zone, zone.name), status: confirmedSpaceIds.value[zone.id] ? '已确认' : statusFor(zone), note: zone.note || '暂无补充说明，点击查看空间需求。', zone, modules: [], layoutObjects: store.furnitureForZone(zone.id), total: 0, preview: false })
+    map.set(zone.id, { zoneId: zone.id, name: zone.name, category: categoryFor(zone, zone.name), status: confirmedSpaceIds.value[zone.id] ? '已确认' : statusFor(zone), note: zone.note || '暂无补充说明，点击查看空间需求。', customerComment: normalizeCustomerComment(zone.customerComment), zone, modules: [], layoutObjects: store.furnitureForZone(zone.id), total: 0, preview: false })
   }
   for (const item of store.cart) {
     const key = item.zoneId || `cart-${item.zoneName || '未分区'}`
-    const group = map.get(key) || { zoneId: key, name: item.zoneName || '未分区商品', category: '办公空间', status: '待确认' as const, note: '这些商品还没有绑定到已识别空间。', zone: null, modules: [], layoutObjects: [], total: 0, preview: false }
+    const group = map.get(key) || { zoneId: key, name: item.zoneName || '未分区商品', category: '办公空间', status: '待确认' as const, note: '这些商品还没有绑定到已识别空间。', customerComment: { version: 1, blocks: [] }, zone: null, modules: [], layoutObjects: [], total: 0, preview: false }
     const furniture = group.layoutObjects.find(entry => entry.productId === item.productId
       && entry.productSelection?.product?.id === item.productId) || null
     const snapshot = furniture?.productSelection?.product
@@ -335,6 +357,22 @@ const selectedDetail = computed<Detail | null>(() => {
   return module ? { ...detail, space, module } : null
 })
 
+const selectedReferenceProduct = computed(() => {
+  const selection = referenceProductSelection.value
+  if (!selection) return null
+  const space = spaces.value.find(item => item.zoneId === selection.space.zoneId)
+  const module = space?.modules.find(item => item.key === selection.module.key)
+  return space && module ? { space, module, mentionId: selection.mentionId } : null
+})
+
+const commentProducts = computed(() => {
+  if (selectedDetail.value?.kind !== 'comment') return []
+  return selectedDetail.value.space.modules.map(module => ({
+    productId: module.key, productName: module.label, variant: module.product?.variant || '', qty: module.qty,
+    imageUrl: productImageUrl(module.product),
+  }))
+})
+
 function latestRender(space: ProposalSpace) {
   const jobs = renderJobs.value[space.zoneId] || []
   return jobs.find(job => job.status === 'SUCCEEDED' && job.imageUrl) || jobs[0] || null
@@ -358,19 +396,38 @@ function rotateTransform(item: { rotation: number; x: number; y: number; w: numb
 async function loadRenderPreviews() {
   if (previewMode.value || !store.initialized) return
   const floor = store.workspaceId
+  const floorRenderApi = useRenderPreviewApi(floor)
   const ids = spaces.value.map(space => space.zoneId).filter(id => !id.startsWith('cart-') && !loadedRenderZones.has(id))
   if (!ids.length) return
+  const generation = ++renderLoadGeneration
   ids.forEach(id => loadedRenderZones.add(id))
-  const results = await Promise.allSettled(ids.map(async id => ({ id, jobs: await renderApi.list(id) })))
-  if (floor !== store.workspaceId) return
+  const results = await Promise.allSettled(ids.map(async id => ({ id, jobs: await floorRenderApi.list(id) })))
+  if (floor !== store.workspaceId || generation !== renderLoadGeneration) return
   const next = { ...renderJobs.value }
-  for (const result of results) {
-    if (result.status === 'fulfilled') next[result.value.id] = (result.value.jobs || []).slice().sort((left, right) => {
-      const rank = (job: RenderPreview) => job.purpose === 'CONFIRMED_SCHEME' && !job.stale ? 0 : job.stale ? 2 : 1
-      return rank(left) - rank(right)
-    })
-  }
+  const errors = { ...renderPreviewErrors.value }
+  results.forEach((result, index) => {
+    const id = ids[index]!
+    if (result.status === 'fulfilled') {
+      next[id] = (result.value.jobs || []).slice().sort((left, right) => {
+        const rank = (job: RenderPreview) => job.purpose === 'CONFIRMED_SCHEME' && !job.stale ? 0 : job.stale ? 2 : 1
+        return rank(left) - rank(right)
+      })
+      delete errors[id]
+    } else {
+      errors[id] = result.reason instanceof Error ? result.reason.message : '效果图记录读取失败'
+      loadedRenderZones.delete(id)
+    }
+  })
   renderJobs.value = next
+  renderPreviewErrors.value = errors
+}
+
+function retryRenderPreviews(zoneId: string) {
+  loadedRenderZones.delete(zoneId)
+  const errors = { ...renderPreviewErrors.value }
+  delete errors[zoneId]
+  renderPreviewErrors.value = errors
+  void loadRenderPreviews()
 }
 
 async function loadSchemeStates() {
@@ -378,31 +435,74 @@ async function loadSchemeStates() {
   const floor = store.workspaceId
   const ids = spaces.value.map(space => space.zoneId).filter(id => !id.startsWith('cart-') && !loadedSchemeZones.has(id))
   if (!ids.length) return
+  const generation = ++schemeLoadGeneration
   ids.forEach(id => loadedSchemeZones.add(id))
   const results = await Promise.allSettled(ids.map(async id => ({ id, scheme: await catalogApi.loadRoomScheme(floor, id) })))
-  if (floor !== store.workspaceId) return
+  if (floor !== store.workspaceId || generation !== schemeLoadGeneration) return
   const next = { ...schemeStates.value }
-  for (const result of results) {
-    if (result.status === 'fulfilled' && result.value.scheme?.activeSlot) next[result.value.id] = result.value.scheme
-  }
+  const errors = { ...schemeStateErrors.value }
+  results.forEach((result, index) => {
+    const id = ids[index]!
+    if (result.status === 'fulfilled' && result.value.scheme?.activeSlot) {
+      next[id] = result.value.scheme
+      delete errors[id]
+    } else {
+      errors[id] = result.status === 'rejected' && result.reason instanceof Error ? result.reason.message : '方案状态读取失败'
+      loadedSchemeZones.delete(id)
+    }
+  })
   schemeStates.value = next
+  schemeStateErrors.value = errors
+}
+
+function retrySchemeState(zoneId: string) {
+  loadedSchemeZones.delete(zoneId)
+  const errors = { ...schemeStateErrors.value }
+  delete errors[zoneId]
+  schemeStateErrors.value = errors
+  void loadSchemeStates()
 }
 
 // 有 Plan B 的空间才需要对比两个方案的家具；确认/取消不改变家具内容，切换方案后需重新加载。
+function isSchemeSlots(value: unknown): value is RoomSchemeSlots {
+  if (!value || typeof value !== 'object') return false
+  const slots = value as Partial<RoomSchemeSlots>
+  return (slots.activeSlot === 'A' || slots.activeSlot === 'B') && Array.isArray(slots.active) && Array.isArray(slots.inactive)
+}
+
 async function loadSchemeSlots() {
   if (previewMode.value || !store.initialized || !store.apiReady) return
   const floor = store.workspaceId
   const ids = spaces.value.map(space => space.zoneId)
     .filter(id => !id.startsWith('cart-') && schemeStates.value[id]?.alternativeSaved && !loadedSlotZones.has(id))
   if (!ids.length) return
+  const generation = ++slotLoadGeneration
   ids.forEach(id => loadedSlotZones.add(id))
   const results = await Promise.allSettled(ids.map(async id => ({ id, slots: await catalogApi.loadRoomSchemeSlots(floor, id) })))
-  if (floor !== store.workspaceId) return
+  if (floor !== store.workspaceId || generation !== slotLoadGeneration) return
   const next = { ...schemeSlots.value }
-  for (const result of results) {
-    if (result.status === 'fulfilled') next[result.value.id] = result.value.slots
-  }
+  const errors = { ...schemeSlotErrors.value }
+  results.forEach((result, index) => {
+    const id = ids[index]!
+    if (result.status === 'fulfilled' && isSchemeSlots(result.value.slots)) {
+      next[id] = result.value.slots
+      delete errors[id]
+    } else {
+      delete next[id]
+      errors[id] = result.status === 'rejected' && result.reason instanceof Error ? result.reason.message : '方案家具读取失败'
+      loadedSlotZones.delete(id)
+    }
+  })
   schemeSlots.value = next
+  schemeSlotErrors.value = errors
+}
+
+function retrySchemeSlots(zoneId: string) {
+  loadedSlotZones.delete(zoneId)
+  const errors = { ...schemeSlotErrors.value }
+  delete errors[zoneId]
+  schemeSlotErrors.value = errors
+  void loadSchemeSlots()
 }
 watch(schemeStates, () => { void loadSchemeSlots() })
 
@@ -412,6 +512,8 @@ const unconfirmedSchemeZones = computed(() => previewMode.value ? []
     const state = schemeStates.value[space.zoneId]
     return !!state?.alternativeSaved && !state.confirmedSlot
   }))
+const schemeStateErrorZones = computed(() => previewMode.value ? []
+  : spaces.value.filter(space => Boolean(schemeStateErrors.value[space.zoneId])))
 
 function schemeLocked(space: ProposalSpace) {
   return !!schemeStates.value[space.zoneId]?.confirmedSlot
@@ -486,6 +588,12 @@ async function switchSpaceScheme(space: ProposalSpace, targetSlot: SchemeSlot) {
     loadedRenderZones.delete(space.zoneId)
     void loadRenderPreviews()
     loadedSlotZones.delete(space.zoneId)
+    const nextSlots = { ...schemeSlots.value }
+    delete nextSlots[space.zoneId]
+    schemeSlots.value = nextSlots
+    const slotErrors = { ...schemeSlotErrors.value }
+    delete slotErrors[space.zoneId]
+    schemeSlotErrors.value = slotErrors
     void loadSchemeSlots()
     setNotice(`${space.name} 已切换至 Plan ${result.scheme?.activeSlot ?? targetSlot}`)
   } catch (e) {
@@ -496,15 +604,24 @@ async function switchSpaceScheme(space: ProposalSpace, targetSlot: SchemeSlot) {
 }
 
 watch(() => store.workspaceId, () => {
+  commentSaveOperation++
+  commentSaving.value = false
+  commentError.value = ''
+  referenceProductSelection.value = null
   loadedRenderZones.clear()
   renderJobs.value = {}
+  renderPreviewErrors.value = {}
+  renderLoadGeneration++
   loadedSchemeZones.clear()
   schemeStates.value = {}
+  schemeStateErrors.value = {}
+  schemeLoadGeneration++
   loadedSlotZones.clear()
   schemeSlots.value = {}
+  schemeSlotErrors.value = {}
+  slotLoadGeneration++
   schemeBusyId.value = null
   confirmedSpaceIds.value = {}
-  expandedSpaceIds.value = {}
   detailSelection.value = null
 })
 watch(() => [store.initialized, store.workspaceId, previewMode.value, spaces.value.map(space => space.zoneId).join(',')], () => { void loadRenderPreviews(); void loadSchemeStates() }, { immediate: true })
@@ -520,6 +637,184 @@ const groups = computed<ProposalGroup[]>(() => {
   }
   return Array.from(map.values())
 })
+
+function isContentSpace(space: ProposalSpace) {
+  if (!space.zone) return false
+  const furniture = store.furnitureForZone(space.zoneId)
+  return furniture.length > 0 && furniture.every(item => item.layoutConfirmed === true && Boolean(item.productId))
+}
+
+const priorityGroups = computed(() => groups.value.map(group => ({
+  ...group,
+  spaces: group.spaces.map(space => ({ ...space, hasContent: isContentSpace(space) })),
+})))
+const orderedPriorityGroups = computed(() => orderProposalGroupsByContent(priorityGroups.value))
+
+const proposalSelections = useState<ProposalSelectionByFloor>('proposal-group-selection', () => ({}))
+const activeSelection = computed(() => normalizeProposalSelection(groups.value, proposalSelections.value[workspace.currentFloorId]))
+const activeGroupId = computed(() => activeSelection.value?.groupId ?? null)
+const activeSpaceId = computed(() => activeSelection.value?.spaceId ?? null)
+const activeGroup = computed(() => groups.value.find(group => group.id === activeGroupId.value) ?? null)
+const activeSpace = computed(() => activeGroup.value?.spaces.find(space => space.zoneId === activeSpaceId.value) ?? null)
+const expandedGroupsByFloor = useState<Record<string, string[]>>('proposal-expanded-groups', () => ({}))
+const expandedGroupIds = computed(() => {
+  const validIds = groups.value.map(group => group.id)
+  const stored = expandedGroupsByFloor.value[workspace.currentFloorId]
+  if (stored !== undefined) return new Set(stored.filter(id => validIds.includes(id)))
+  const initial = activeGroupId.value && validIds.includes(activeGroupId.value) ? activeGroupId.value : validIds[0]
+  return new Set(initial ? [initial] : [])
+})
+const expandedGroupIdList = computed(() => [...expandedGroupIds.value])
+const floorOptions = computed(() => [...(workspace.currentProject?.floors || [])]
+  .sort((left, right) => left.sortOrder - right.sortOrder)
+  .map(floor => ({ floorId: floor.floorId, floorName: floor.floorName })))
+const navGroups = computed(() => orderedPriorityGroups.value.map(group => ({
+  id: group.id,
+  name: group.name,
+  floorLabel: group.floorLabel,
+  areaText: groupArea(group),
+  amountText: referenceAmount(groupTotal(group), groupModules(group) > 0),
+  moduleCount: groupModules(group),
+  spaceCount: group.spaces.length,
+  confirmed: group.spaces.every(space => space.status === '已确认'),
+  spaces: group.spaces.map(space => ({
+    zoneId: space.zoneId,
+    name: space.name,
+    areaText: areaText(space.zone, space.preview),
+    amountText: referenceAmount(space.total, space.modules.length > 0),
+    moduleCount: space.modules.reduce((sum, module) => sum + module.qty, 0),
+    status: space.status,
+  })),
+})))
+
+function writeExpandedGroups(groupIds: Set<string>) {
+  expandedGroupsByFloor.value = { ...expandedGroupsByFloor.value, [workspace.currentFloorId]: [...groupIds] }
+}
+
+function scrollGroupIntoView(groupId: string) {
+  void nextTick(() => {
+    const group = document.querySelector<HTMLElement>(`[data-group-id="${CSS.escape(groupId)}"]`)
+    const list = group?.closest<HTMLElement>('[data-testid="proposal-group-list"]')
+    if (!group || !list) return
+    const listRect = list.getBoundingClientRect()
+    const groupRect = group.getBoundingClientRect()
+    if (groupRect.top < listRect.top || groupRect.bottom > listRect.bottom) {
+      list.scrollTop = Math.max(0, groupRect.top - listRect.top + list.scrollTop - 4)
+    }
+  })
+}
+
+function expandGroup(groupId: string) {
+  contentPriorityApplied.value = true
+  if (expandedGroupIds.value.has(groupId)) return
+  const next = new Set(expandedGroupIds.value)
+  next.add(groupId)
+  writeExpandedGroups(next)
+  scrollGroupIntoView(groupId)
+}
+
+function selectGroup(groupId: string) {
+  contentPriorityApplied.value = true
+  const group = orderedPriorityGroups.value.find(item => item.id === groupId)
+  if (!group?.spaces.length) return
+  const willExpand = !expandedGroupIds.value.has(groupId)
+  const nextExpanded = new Set(expandedGroupIds.value)
+  if (willExpand) nextExpanded.add(groupId)
+  else nextExpanded.delete(groupId)
+  writeExpandedGroups(nextExpanded)
+  if (willExpand) scrollGroupIntoView(groupId)
+  if (groupId === activeGroupId.value) return
+  const floorId = workspace.currentFloorId
+  const remembered = proposalSelections.value[floorId]?.spaceByGroup?.[groupId]
+  const fallback = group.spaces.some(space => space.zoneId === remembered) ? remembered : group.spaces[0].zoneId
+  proposalSelections.value = rememberProposalGroupSelection(proposalSelections.value, floorId, groupId, fallback)
+}
+
+function selectSpace(groupId: string, spaceId: string) {
+  contentPriorityApplied.value = true
+  expandGroup(groupId)
+  proposalSelections.value = rememberProposalSpaceSelection(proposalSelections.value, workspace.currentFloorId, groupId, spaceId)
+}
+
+const spaceSearchEntries = ref<ProposalSpaceSearchEntry[]>([])
+const spaceSearchLoading = ref(false)
+const spaceSearchError = ref('')
+const proposalSearchOpen = useState('proposal-space-search-open', () => false)
+let spaceSearchLoadedKey = ''
+let spaceSearchLoadVersion = 0
+
+async function loadSpaceSearchIndex() {
+  const project = workspace.currentProject
+  if (!project || previewMode.value || spaceSearchLoading.value) return
+  const projectId = project.projectId
+  const floors = [...project.floors].sort((left, right) => left.sortOrder - right.sortOrder)
+  const indexKey = [projectId, ...floors.map(floor => floor.floorId)].join('|')
+  if (spaceSearchLoadedKey === indexKey) return
+  const loadVersion = ++spaceSearchLoadVersion
+  spaceSearchLoading.value = true
+  spaceSearchError.value = ''
+  try {
+    const entries = await Promise.all(floors.map(async floor => {
+      const objects = floor.floorId === workspace.currentFloorId && store.workspaceId === floor.floorId
+        ? store.zones
+        : (await catalogApi.loadCanvas(floor.floorId))?.objects || []
+      const zones = objects.filter((object): object is ZoneObject => object.kind === 'zone')
+      return zones.map((zone, spaceOrder) => ({
+        floorId: floor.floorId,
+        floorName: floor.floorName,
+        floorOrder: floor.sortOrder,
+        spaceOrder,
+        zoneId: zone.id,
+        name: zone.name,
+        groupName: `${floor.floorName}${categoryFor(zone, zone.name)}`,
+      }))
+    }))
+    if (loadVersion !== spaceSearchLoadVersion || workspace.currentProjectId !== projectId) return
+    spaceSearchEntries.value = entries.flat()
+    spaceSearchLoadedKey = indexKey
+  } catch {
+    if (loadVersion !== spaceSearchLoadVersion) return
+    spaceSearchEntries.value = []
+    spaceSearchError.value = '空间搜索暂时不可用，请重试'
+  } finally {
+    if (loadVersion === spaceSearchLoadVersion) spaceSearchLoading.value = false
+  }
+}
+watch([proposalSearchOpen, () => store.initialized, () => workspace.currentFloorId, () => workspace.currentProjectId],
+  ([open, ready]) => {
+    if (open && ready && !previewMode.value) void loadSpaceSearchIndex()
+  }, { immediate: true })
+
+async function selectSearchResult(entry: ProposalSpaceSearchEntry) {
+  if (workspace.currentFloorId !== entry.floorId || store.workspaceId !== entry.floorId) {
+    await workspace.activateFloor(entry.floorId)
+  }
+  if (workspace.currentFloorId !== entry.floorId || store.workspaceId !== entry.floorId || !store.initialized) return
+  await nextTick()
+  const group = orderedPriorityGroups.value.find(item => item.spaces.some(space => space.zoneId === entry.zoneId))
+  if (group) selectSpace(group.id, entry.zoneId)
+}
+
+async function selectFloor(floorId: string) {
+  if (workspace.switching || floorId === workspace.currentFloorId) return
+  await workspace.activateFloor(floorId)
+}
+
+const contentPriorityApplied = ref(false)
+watch([() => store.initialized, () => workspace.currentFloorId, () => groups.value.length], () => {
+  if (contentPriorityApplied.value || !store.initialized || !groups.value.length) return
+  contentPriorityApplied.value = true
+  const floorId = workspace.currentFloorId
+  const selection = resolveProposalEntrySelection(orderedPriorityGroups.value, proposalSelections.value[floorId])
+  if (!selection) return
+  proposalSelections.value = rememberProposalSpaceSelection(proposalSelections.value, floorId, selection.groupId, selection.spaceId)
+  const expanded = expandedGroupsByFloor.value[floorId]
+  if (expanded === undefined) {
+    writeExpandedGroups(new Set([selection.groupId]))
+  } else if (!expanded.includes(selection.groupId)) {
+    writeExpandedGroups(new Set([...expanded, selection.groupId]))
+  }
+}, { immediate: true })
 
 const totalModules = computed(() => spaces.value.reduce((sum, space) => sum + space.modules.reduce((subtotal, module) => subtotal + module.qty, 0), 0))
 const pendingPriceModules = computed(() => spaces.value.reduce((sum, space) =>
@@ -589,33 +884,73 @@ function groupArea(group: ProposalGroup) {
   return areas.length ? `${areas.reduce((sum, area) => sum + area, 0).toFixed(0)} m²` : '待校准'
 }
 function groupModules(group: ProposalGroup) { return group.spaces.reduce((sum, space) => sum + space.modules.reduce((subtotal, module) => subtotal + module.qty, 0), 0) }
-function isGroupOpen(group: ProposalGroup) { return !collapsedGroups.value.has(group.id) }
-function toggleGroup(group: ProposalGroup) { const next = new Set(collapsedGroups.value); if (next.has(group.id)) next.delete(group.id); else next.add(group.id); collapsedGroups.value = next }
-function isSpaceOpen(group: ProposalGroup, space: ProposalSpace) {
-  const expanded = expandedSpaceIds.value[group.id]
-  return space.zoneId === (expanded === undefined ? group.spaces[0]?.zoneId : expanded)
-}
-
-async function toggleSpace(group: ProposalGroup, space: ProposalSpace, event: MouseEvent) {
-  const opening = !isSpaceOpen(group, space)
-  const row = event.currentTarget as HTMLButtonElement
-  expandedSpaceIds.value[group.id] = opening ? space.zoneId : null
-  if (opening) {
-    await nextTick()
-    row.scrollIntoView({ block: 'nearest' })
-  }
-}
 
 function roomDetailId(space: ProposalSpace) {
   return `${roomDetailIdPrefix}-${encodeURIComponent(space.zoneId)}`
 }
 function openDetail(detail: Detail) {
+  commentSaveOperation++
+  commentSaving.value = false
   detailSelection.value = detail
+  referenceProductSelection.value = null
   renderTab.value = 'ai'
   quantityInput.value = detail.kind === 'module' ? detail.module.qty : ''
   quantityError.value = ''
+  commentError.value = ''
+  if (detail.kind === 'comment') commentDraft.value = normalizeCustomerComment(detail.space.customerComment)
 }
-function closeDetail() { detailSelection.value = null }
+function closeDetail() {
+  commentSaveOperation++
+  commentSaving.value = false
+  detailSelection.value = null
+  referenceProductSelection.value = null
+  commentError.value = ''
+}
+
+function openCommentProduct(block: CustomerCommentProductBlock) {
+  if (selectedDetail.value?.kind !== 'comment') return
+  const space = selectedDetail.value.space
+  const module = space.modules.find(item => item.key === block.productId)
+  if (!module) {
+    setNotice('该商品已不在当前空间清单')
+    return
+  }
+  quantityInput.value = module.qty
+  quantityError.value = ''
+  referenceProductSelection.value = { space, module, mentionId: block.mentionId }
+}
+
+async function closeReferenceProduct() {
+  const mentionId = referenceProductSelection.value?.mentionId
+  referenceProductSelection.value = null
+  if (!mentionId) return
+  await nextTick()
+  commentEditor.value?.focusMention(mentionId)
+}
+
+async function saveCustomerComment() {
+  const detail = selectedDetail.value
+  if (!canEdit.value || previewMode.value || detail?.kind !== 'comment' || !detail.space.zone || commentSaving.value) return
+  const operation = ++commentSaveOperation
+  const floorId = store.workspaceId
+  const zoneId = detail.space.zoneId
+  const draft = normalizeCustomerComment(commentEditor.value?.readValue() || commentDraft.value)
+  commentSaving.value = true
+  commentError.value = ''
+  try {
+    const current = normalizeCustomerComment(detail.space.zone.customerComment)
+    if (JSON.stringify(current) !== JSON.stringify(draft)) {
+      await store.saveCustomerComment(floorId, zoneId, hasCustomerComment(draft) ? draft : null)
+    }
+    if (operation !== commentSaveOperation) return
+    closeDetail()
+    setNotice('客户批注已保存')
+  } catch (cause) {
+    if (operation === commentSaveOperation) commentError.value = cause instanceof Error ? cause.message : '保存批注失败，请重试'
+  } finally {
+    if (operation === commentSaveOperation) commentSaving.value = false
+  }
+}
 
 // 3D 只读查看器的显隐跟随页签；只读，不发起 AI 生图，修改必须回到设计流程
 const modelViewerShow = computed({
@@ -649,7 +984,8 @@ async function saveQuantity(module: ProposalModule, quantity: number | string) {
   quantitySaving.value = true
   try {
     await store.setCartQuantity(module.cartItems.map(item => item.id), quantity)
-    if (quantity === 0 && detailSelection.value === selection) closeDetail()
+    if (quantity === 0 && referenceProductSelection.value?.module.key === module.key) await closeReferenceProduct()
+    else if (quantity === 0 && detailSelection.value === selection) closeDetail()
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : '保存数量失败，请重试'
     if (detailSelection.value === selection) quantityError.value = message
@@ -713,7 +1049,8 @@ function confirmGroup(group: ProposalGroup) {
 
 async function confirmProposal() {
   if (!canEdit.value || checkingCatalog.value || quantitySaving.value || selectionIssues.value.length || confirmed.value
-    || pendingReviewZones.value.length || layoutPendingZones.value.length || unconfirmedSchemeZones.value.length) return
+    || pendingReviewZones.value.length || layoutPendingZones.value.length || unconfirmedSchemeZones.value.length
+    || schemeStateErrorZones.value.length) return
   if (previewMode.value) {
     demoConfirmed.value = true
     setNotice('已在演示中确认')
@@ -771,6 +1108,13 @@ const precheckIssues = computed<PrecheckIssue[]>(() => {
       description: '已创建 Plan B，尚未确认使用 Plan A 还是 Plan B',
       route: { path: '/proposal', query: { floorId } },
     })),
+    ...schemeStateErrorZones.value.map(space => ({
+      key: `scheme-error-${space.zoneId}`,
+      kindLabel: '方案状态读取失败',
+      zoneName: space.name,
+      description: '无法确认该空间是否存在 Plan B，请重试读取方案状态',
+      route: { path: '/proposal', query: { floorId } },
+    })),
   ]
 })
 
@@ -786,15 +1130,12 @@ function goToPrecheckIssue(issue: PrecheckIssue) {
   precheckModalOpen.value = false
   // 方案选择确认在本页完成：展开对应空间并滚动到方案按钮，而不是跳转页面
   if (issue.key.startsWith('scheme-')) {
-    const zoneId = issue.key.slice('scheme-'.length)
+    const prefix = issue.key.startsWith('scheme-error-') ? 'scheme-error-' : 'scheme-'
+    const zoneId = issue.key.slice(prefix.length)
     const group = groups.value.find(item => item.spaces.some(space => space.zoneId === zoneId))
     if (group) {
-      if (collapsedGroups.value.has(group.id)) {
-        const next = new Set(collapsedGroups.value)
-        next.delete(group.id)
-        collapsedGroups.value = next
-      }
-      expandedSpaceIds.value = { ...expandedSpaceIds.value, [group.id]: zoneId }
+      expandGroup(group.id)
+      proposalSelections.value = rememberProposalSpaceSelection(proposalSelections.value, workspace.currentFloorId, group.id, zoneId)
       void nextTick(() => {
         document.querySelector(`[data-zone-id="${CSS.escape(zoneId)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
       })
@@ -804,11 +1145,57 @@ function goToPrecheckIssue(issue: PrecheckIssue) {
   router.push(issue.route)
 }
 
-async function exportProposal() {
+const showCsvDialog = ref(false)
+const csvSuccess = ref(false)
+const csvExporting = ref(false)
+const csvLines = computed(() => {
+  const modulesByCartItem = new Map(spaces.value.flatMap(space => space.modules)
+    .flatMap(module => module.cartItems.map(item => [item.id, module] as const)))
+  return store.cart.map(cartItem => {
+    const product = modulesByCartItem.get(cartItem.id)?.product || findProduct(cartItem.productId)
+    return {
+      zoneKey: cartItem.zoneId || cartItem.zoneName,
+      zoneName: cartItem.zoneName,
+      productId: cartItem.productId,
+      name: product?.name ?? null,
+      variant: product?.variant ?? null,
+      qty: cartItem.qty,
+      price: product?.price ?? null,
+    }
+  })
+})
+const csvTable = ref<ProposalCsvTable>({ groups: [], total: 0 })
+const csvLoading = ref(false)
+
+async function openCsvExport() {
+  if (!confirmed.value) {
+    setNotice('请先确认方案后再导出')
+    return
+  }
+  if (csvLoading.value) return
+  csvLoading.value = true
+  try {
+    csvTable.value = previewMode.value
+      ? buildProposalCsvTable(csvLines.value)
+      : await catalogApi.previewProposalExport()
+    showCsvDialog.value = true
+  } catch (error) {
+    setNotice(error instanceof Error ? error.message : '方案清单读取失败，请稍后重试')
+  } finally {
+    csvLoading.value = false
+  }
+}
+
+async function confirmCsvExport() {
+  csvExporting.value = true
   try {
     await store.exportCsv()
+    showCsvDialog.value = false
+    csvSuccess.value = true
   } catch (error) {
     setNotice(error instanceof Error ? error.message : '方案导出失败')
+  } finally {
+    csvExporting.value = false
   }
 }
 
@@ -825,7 +1212,7 @@ function detailTitle(detail: Detail | null) {
 
 <template>
   <div class="proposal-page">
-    <header class="proposal-heading"><div><div class="proposal-eyebrow">{{ previewMode ? '方案演示' : `${workspace.currentProjectName} / ${workspace.currentFloorName}` }}</div><div class="proposal-title-line"><h1>整体方案与清单</h1><span class="proposal-file">{{ store.drawingName }}</span></div><p>按楼层、空间类别和具体空间逐级核对方案，确认后进入正式交付。</p></div><span class="heading-status" :class="{ 'is-confirmed': confirmed }"><span></span>{{ confirmed ? '已确认' : '待最终确认' }}</span></header>
+    <header class="proposal-heading"><div><div class="proposal-title-line"><h1>整体方案与清单</h1><span class="proposal-file">{{ store.drawingName }}</span></div><p>按楼层、空间类别和具体空间逐级核对方案，确认后进入正式交付。</p></div><span class="heading-status" :class="{ 'is-confirmed': confirmed }"><span></span>{{ confirmed ? '已确认' : '待最终确认' }}</span></header>
     <div v-if="previewMode" class="preview-banner"><AppIcon name="info" size="3.5" /><span>界面预览数据：同一张演示户型图归入 {{ floorLabel() }}，下面按空间类别分组，不会写入项目草稿。</span></div>
 
     <details v-if="selectionIssues.length" class="proposal-selection" data-testid="proposal-selection-issues">
@@ -890,7 +1277,7 @@ function detailTitle(detail: Detail | null) {
                   <li v-for="entry in furnitureSummary(slotFurnitureFor(space, slot)!)" :key="entry.name">{{ entry.name }} × {{ entry.count }}</li>
                 </ul>
               </template>
-              <span v-else>方案家具加载中…</span>
+              <span v-else>{{ schemeSlotErrors[space.zoneId] ? '方案家具读取失败' : '方案家具加载中…' }}</span>
             </div>
           </div>
         </li>
@@ -901,41 +1288,59 @@ function detailTitle(detail: Detail | null) {
 
     <div v-else class="proposal-layout">
       <section class="proposal-main" aria-label="按空间查看清单">
-        <section class="group-list"><div class="group-list-heading"><div><span class="section-kicker">FLOOR &amp; SPACE GROUPS</span><h2>空间分组</h2></div><span>{{ floorLabel() }} · {{ groups.length }} 个类别</span></div>
-          <article v-for="group in groups" :key="group.id" class="group-card" :class="{ collapsed: !isGroupOpen(group) }">
-            <div class="group-header-row">
-              <button type="button" class="group-header" @click="toggleGroup(group)"><span class="floor-badge" :title="group.floorLabel"><span class="w-full truncate px-0.5 text-center">{{ group.floorLabel }}</span></span><span class="group-name">{{ group.name }}</span><span class="group-chevron">{{ isGroupOpen(group) ? '▼' : '▶' }}</span><span class="group-meta">面积：{{ groupArea(group) }} <i>|</i> 金额：{{ referenceAmount(groupTotal(group), groupModules(group) > 0) }} <i>|</i> {{ groupModules(group) }} 件商品</span><span class="group-status" :class="group.spaces.every(space => space.status === '已确认') ? 'is-confirmed' : 'is-pending'"><span></span>{{ group.spaces.every(space => space.status === '已确认') ? '已确认' : '待确认' }}</span></button>
-              <button v-if="canEdit" type="button" class="group-confirm-button" :class="group.spaces.every(space => space.status === '已确认') ? 'is-confirmed' : 'is-pending'" :disabled="group.spaces.every(space => space.status === '已确认')" @click="confirmGroup(group)"><AppIcon name="check" size="3" />{{ group.spaces.every(space => space.status === '已确认') ? '区域已确认' : '确认区域' }}</button>
-            </div>
-            <div v-if="isGroupOpen(group)" class="group-body">
-              <div class="space-rows">
-                <div v-for="space in group.spaces" :key="space.zoneId">
-                  <button type="button" class="space-row" :class="{ active: isSpaceOpen(group, space) }"
-                    :aria-expanded="isSpaceOpen(group, space)"
-                    :aria-controls="isSpaceOpen(group, space) ? roomDetailId(space) : undefined"
-                    :data-zone-id="space.zoneId"
-                    @click="toggleSpace(group, space, $event)">
-                    <span class="space-row-chevron" aria-hidden="true">{{ isSpaceOpen(group, space) ? '▼' : '▶' }}</span>
-                    <strong>{{ space.name }}</strong>
-                    <span>{{ areaText(space.zone, space.preview) }}</span>
-                    <span>{{ referenceAmount(space.total, space.modules.length > 0) }}</span>
-                    <span>{{ space.modules.reduce((sum, module) => sum + module.qty, 0) }} 件商品</span>
-                    <span class="space-row-status" :class="space.status === '已确认' ? 'is-confirmed' : 'is-pending'"><span></span>{{ space.status }}</span>
-                  </button>
-                  <section v-if="isSpaceOpen(group, space)" :id="roomDetailId(space)" class="space-detail-board" :aria-label="space.name + '详情'">
-                    <div class="space-detail-heading"><div><span class="section-kicker">CURRENT SPACE</span><h3>{{ space.name }}</h3><p>{{ areaText(space.zone, space.preview) }} · {{ space.modules.length }} 类模块</p></div><div class="space-detail-actions"><div v-if="space.zone && !space.preview && canEdit && schemeStates[space.zoneId]?.alternativeSaved" class="proposal-scheme-versions" aria-label="房间方案" data-testid="proposal-scheme-versions"><button v-for="slot in (['A', 'B'] as const)" :key="slot" type="button" :aria-pressed="schemeStates[space.zoneId] ? schemeStates[space.zoneId].activeSlot === slot : undefined" :disabled="schemeBusyId === space.zoneId || !store.apiReady || schemeLocked(space)" @click="switchSpaceScheme(space, slot)">Plan {{ slot }}</button><button v-if="!schemeLocked(space)" type="button" class="scheme-choice-confirm" data-testid="scheme-choice-confirm" :disabled="schemeBusyId === space.zoneId || !store.apiReady" @click="confirmSchemeChoice(space)">确认</button><button v-else type="button" class="scheme-choice-cancel" data-testid="scheme-choice-cancel" :disabled="schemeBusyId === space.zoneId || !store.apiReady" @click="cancelSchemeChoice(space)">取消</button></div><button v-if="space.zone && !space.preview" type="button" class="space-detail-status" data-testid="open-3d-view" @click="openRenderDetail(space, 'model')"><span></span>3D 交互效果</button><button type="button" class="space-detail-status" @click="openDetail({ kind: 'requirement', space: space })"><span></span>{{ space.status }} · 查看需求</button><button type="button" v-if="canEdit" class="space-confirm-button" :disabled="space.status === '已确认'" @click="confirmSpace(space)"><AppIcon name="check" size="3" />{{ space.status === '已确认' ? '空间已确认' : '确认空间' }}</button></div></div>
+        <section class="group-list">
+          <div class="group-workbench">
+            <ProposalGroupNavigation
+              :groups="navGroups"
+              :floors="floorOptions"
+              :current-floor-id="workspace.currentFloorId"
+              :active-group-id="activeGroupId"
+              :active-space-id="activeSpaceId"
+              :expanded-group-ids="expandedGroupIdList"
+              :switching="workspace.switching"
+              :search-entries="spaceSearchEntries"
+              :search-loading="spaceSearchLoading"
+              :search-error="spaceSearchError"
+              @select-floor="selectFloor"
+              @select-group="selectGroup"
+              @select-space="selectSpace"
+              @open-search="loadSpaceSearchIndex"
+              @select-search-result="selectSearchResult"
+            />
+            <div class="group-detail-pane">
+              <div v-if="activeGroup" class="active-group-summary" data-testid="proposal-active-group">
+                <div><h2>{{ activeGroup.name }}</h2><p>{{ groupArea(activeGroup) }} · {{ referenceAmount(groupTotal(activeGroup), groupModules(activeGroup) > 0) }} · {{ groupModules(activeGroup) }} 件商品 · {{ activeGroup.spaces.length }} 个空间</p></div>
+                <div class="active-group-actions">
+                  <span class="group-status" :class="activeGroup.spaces.every(space => space.status === '已确认') ? 'is-confirmed' : 'is-pending'"><span></span>{{ activeGroup.spaces.every(space => space.status === '已确认') ? '已确认' : '待确认' }}</span>
+                  <button v-if="canEdit" type="button" class="group-confirm-button" :class="activeGroup.spaces.every(space => space.status === '已确认') ? 'is-confirmed' : 'is-pending'" :disabled="activeGroup.spaces.every(space => space.status === '已确认')" @click="confirmGroup(activeGroup)"><AppIcon name="check" size="3" />{{ activeGroup.spaces.every(space => space.status === '已确认') ? '区域已确认' : '确认区域' }}</button>
+                </div>
+              </div>
+              <div v-if="!activeSpace" class="group-detail-empty">当前分组还没有可展示的空间</div>
+              <template v-for="space in (activeSpace ? [activeSpace] : [])" :key="space.zoneId">
+                  <section :id="roomDetailId(space)" class="space-detail-board" data-testid="proposal-space-detail" :aria-label="space.name + '详情'">
+                    <div class="space-detail-heading"><div><h3>{{ space.name }}</h3><p>{{ areaText(space.zone, space.preview) }} · {{ space.modules.length }} 类模块</p></div><div class="space-detail-actions"><div v-if="space.zone && !space.preview && canEdit && schemeStates[space.zoneId]?.alternativeSaved" class="proposal-scheme-versions" aria-label="房间方案" data-testid="proposal-scheme-versions"><button v-for="slot in (['A', 'B'] as const)" :key="slot" type="button" :aria-pressed="schemeStates[space.zoneId] ? schemeStates[space.zoneId].activeSlot === slot : undefined" :disabled="schemeBusyId === space.zoneId || !store.apiReady || schemeLocked(space)" @click="switchSpaceScheme(space, slot)">Plan {{ slot }}</button><button v-if="!schemeLocked(space)" type="button" class="scheme-choice-confirm" data-testid="scheme-choice-confirm" :disabled="schemeBusyId === space.zoneId || !store.apiReady" @click="confirmSchemeChoice(space)">确认</button><button v-else type="button" class="scheme-choice-cancel" data-testid="scheme-choice-cancel" :disabled="schemeBusyId === space.zoneId || !store.apiReady" @click="cancelSchemeChoice(space)">取消</button></div><button v-if="space.zone && !space.preview" type="button" class="space-detail-status" data-testid="open-3d-view" @click="openRenderDetail(space, 'model')"><span></span>3D 交互效果</button><button type="button" class="space-detail-status" @click="openDetail({ kind: 'requirement', space: space })"><span></span>{{ space.status }} · 查看需求</button><button type="button" v-if="canEdit" class="space-confirm-button" :disabled="space.status === '已确认'" @click="confirmSpace(space)"><AppIcon name="check" size="3" />{{ space.status === '已确认' ? '空间已确认' : '确认空间' }}</button></div></div>
+                    <div v-if="schemeStateErrors[space.zoneId]" class="proposal-state-error" data-testid="proposal-scheme-state-error" role="alert">
+                      <span>方案状态读取失败，暂时无法判断是否存在 Plan B。</span>
+                      <button type="button" class="proposal-state-retry" data-testid="proposal-scheme-retry" @click="retrySchemeState(space.zoneId)">重试</button>
+                    </div>
+                    <div v-if="renderPreviewErrors[space.zoneId]" class="proposal-state-error" data-testid="proposal-render-state-error" role="alert">
+                      <span>效果图记录读取失败，当前记录可能不完整。</span>
+                      <button type="button" class="proposal-state-retry" data-testid="proposal-render-retry" @click="retryRenderPreviews(space.zoneId)">重试</button>
+                    </div>
+                    <div v-if="schemeSlotErrors[space.zoneId]" class="proposal-state-error" data-testid="proposal-scheme-slots-state-error" role="alert">
+                      <span>Plan A/B 家具摘要读取失败，无法可靠比较两个方案。</span>
+                      <button type="button" class="proposal-state-retry" data-testid="proposal-scheme-slots-retry" @click="retrySchemeSlots(space.zoneId)">重试</button>
+                    </div>
                     <div class="space-modules preset-space-board">
                       <button type="button" class="preset-panel requirement-panel" @click="openDetail({ kind: 'requirement', space: space })">
                         <div class="preset-panel-title"><span>需求描述</span><AppIcon name="arrowRight" size="3" /></div>
                         <div class="requirement-copy"><strong>{{ space.name }}</strong><p>{{ space.note }}</p></div>
                         <div class="requirement-scroll"><span>需求描述框跟随滚动</span><i></i></div>
-                        <div class="preset-panel-foot"><span>{{ space.zone?.seats || '—' }} 个座位</span><small>查看空间需求</small></div>
                       </button>
                       <button type="button" class="preset-panel layout-panel" @click="openDetail({ kind: 'layout', space: space })">
                         <div class="preset-panel-title"><span>排版平面效果</span><AppIcon name="arrowRight" size="3" /></div>
                         <div class="layout-thumb preset-layout-thumb"><OfficeCanvasLayoutPlanPreview :zone="space.zone" :furniture="space.layoutObjects" :products="products" /></div>
                         <div class="layout-room-label"><strong>{{ space.name }}</strong><span>× {{ space.layoutObjects.length || 0 }} 件家具</span></div>
-                        <div class="layout-note-box"><span>备注信息</span><p>{{ space.note || '暂无布局备注' }}</p></div>
                       </button>
                       <div class="preset-panel products-panel">
                         <div class="preset-panel-title"><span>商品清单</span><AppIcon name="arrowRight" size="3" /></div>
@@ -946,7 +1351,7 @@ function detailTitle(detail: Detail | null) {
                           </button>
                         </div>
                         <div v-else class="product-grid-empty">当前空间还没有选择商品</div>
-                        <div class="preset-panel-foot"><span>{{ space.modules.reduce((sum, item) => sum + item.qty, 0) }} 件 · {{ referenceAmount(space.total, space.modules.length > 0) }}</span><small>点击商品查看详情</small></div>
+                        <div class="preset-panel-foot"><span>{{ space.modules.reduce((sum, item) => sum + item.qty, 0) }} 件 · {{ referenceAmount(space.total, space.modules.length > 0) }}</span></div>
                       </div>
                       <div v-if="renderJobsFor(space).length" class="preset-panel render-panel">
                         <div class="preset-panel-title"><span>效果图</span><AppIcon name="arrowRight" size="3" /></div>
@@ -960,15 +1365,13 @@ function detailTitle(detail: Detail | null) {
                       </div>
                       <button type="button" class="preset-panel comment-module comment-panel" @click="openDetail({ kind: 'comment', space: space })">
                         <div class="preset-panel-title"><span>客户批注</span><AppIcon name="arrowRight" size="3" /></div>
-                        <div class="comment-copy"><p>{{ space.note || '暂无客户批注' }}</p></div>
-                        <div class="preset-panel-foot"><span>批注与空间一起保存</span><small>点击编辑批注</small></div>
+                        <div class="comment-copy"><p v-if="hasCustomerComment(space.customerComment)"><template v-for="(block, blockIndex) in space.customerComment.blocks" :key="block.type === 'product' ? block.mentionId : `text-${blockIndex}`"><span v-if="block.type === 'text'">{{ block.text }}</span><span v-else>{{ customerCommentMentionNumber(space.customerComment, block.mentionId) }}.<span class="comment-mention-preview">@{{ block.productName }}</span></span></template></p><p v-else>暂无客户批注</p></div>
                       </button>
                     </div>
                   </section>
-                </div>
+                </template>
               </div>
             </div>
-          </article>
         </section>
       </section>
 
@@ -988,47 +1391,34 @@ function detailTitle(detail: Detail | null) {
             <div class="aside-summary" data-testid="quotation-revision"><span>{{ showFloorQuote ? '报价版本号' : '上一次报价版本号' }}</span><strong>{{ lastQuotationRevision }}</strong></div>
             <div v-if="lastQuotationTime" class="aside-quote-hint" data-testid="quotation-time">{{ showFloorQuote ? '确认时间' : '报价记录时间' }}：{{ lastQuotationTime }}</div>
           </template>
-          <div class="aside-divider"></div><div class="aside-title small"><AppIcon name="check" size="4" /><span>确认状态</span></div><div class="confirm-state" :class="confirmed ? 'confirmed' : ''"><span class="state-dot"></span><div><strong>{{ confirmed ? '方案已确认' : '待最终确认' }}</strong><p>{{ confirmed ? '可以进入效果图与正式报价阶段。' : '确认前请逐项核对空间和商品。' }}</p></div></div><button v-if="canEdit" type="button" class="proposal-primary full" :disabled="checkingCatalog || confirmed" @click="onConfirmClick"><AppIcon name="check" size="3.5" />{{ confirmed ? '已确认方案' : '确认方案' }}</button><button v-if="canExport" type="button" class="proposal-secondary full" @click="store.exportCsv"><AppIcon name="documentText" size="3.5" />导出方案清单 CSV</button><NuxtLink v-if="canEdit" :to="productSchemeRoute(workspace.currentFloorId, undefined, route.query)" class="proposal-secondary full"><AppIcon name="arrowLeft" size="3.5" />返回继续设计</NuxtLink><NuxtLink :to="overviewRoute" class="proposal-secondary full"><AppIcon name="map" size="3.5" />查看空间总览</NuxtLink><p class="aside-note"><AppIcon name="info" size="3.5" />本页汇总当前楼层的空间和商品，正式报价仍需锁定真实规格、供应商和服务费用。</p></div></aside>
+          <div class="aside-divider"></div><div class="aside-title small"><AppIcon name="check" size="4" /><span>确认状态</span></div><div class="confirm-state" :class="confirmed ? 'confirmed' : ''"><span class="state-dot"></span><div><strong>{{ confirmed ? '方案已确认' : '待最终确认' }}</strong><p>{{ confirmed ? '可以进入效果图与正式报价阶段。' : '确认前请逐项核对空间和商品。' }}</p></div></div><button v-if="canEdit" type="button" class="proposal-primary full" :disabled="checkingCatalog || confirmed" @click="onConfirmClick"><AppIcon name="check" size="3.5" />{{ confirmed ? '已确认方案' : '确认方案' }}</button><button v-if="canExport" type="button" class="proposal-secondary full disabled:cursor-not-allowed disabled:opacity-45" :disabled="!confirmed || csvLoading" :title="confirmed ? undefined : '请先确认方案后再导出'" @click="openCsvExport"><AppIcon name="documentText" size="3.5" />{{ csvLoading ? '正在读取方案清单…' : '导出方案清单 CSV' }}</button><NuxtLink v-if="canEdit" :to="productSchemeRoute(workspace.currentFloorId, undefined, route.query)" class="proposal-secondary full"><AppIcon name="arrowLeft" size="3.5" />返回继续设计</NuxtLink></div></aside>
     </div>
 
     <div v-if="notice" class="proposal-toast" role="status">
       <span>{{ notice }}</span>
       <button v-if="noticeAction" type="button" class="proposal-toast-action" data-testid="proposal-notice-action" @click="onNoticeAction">{{ noticeAction.label }} →</button>
     </div>
+    <ProposalCsvExportDialog v-if="showCsvDialog" :project-name="workspace.currentProjectName || '方案'" :groups="csvTable.groups" :total="csvTable.total" :exporting="csvExporting" @confirm="confirmCsvExport" @cancel="showCsvDialog = false" />
+    <ProposalCsvSuccessDialog v-if="csvSuccess" title="导出方案清单" message="方案清单导出成功" @close="csvSuccess = false" />
     <div v-if="selectedDetail" class="detail-backdrop" @click.self="closeDetail"><aside class="detail-drawer" :class="{ 'layout-detail-dialog': selectedDetail.kind === 'layout' || selectedDetail.kind === 'render' }" role="dialog" aria-modal="true" :aria-label="detailTitle(selectedDetail)"><div class="detail-header"><div><span class="section-kicker">{{ selectedDetail.space.category }} · {{ selectedDetail.space.name }}</span><h2>{{ detailTitle(selectedDetail) }}</h2></div><button type="button" class="detail-close" aria-label="关闭详情" @click="closeDetail"><AppIcon name="close" size="5" /></button></div>
       <template v-if="selectedDetail.kind === 'requirement'"><div class="detail-hero blue"><AppIcon name="documentText" size="8" /><div><strong>空间需求说明</strong><span>{{ areaText(selectedDetail.space.zone, selectedDetail.space.preview) }} · {{ selectedDetail.space.status }}</span></div></div><dl class="detail-list"><div><dt>空间类别</dt><dd>{{ selectedDetail.space.category }}</dd></div><div><dt>空间用途</dt><dd>{{ selectedDetail.space.name }}</dd></div><div><dt>备注</dt><dd>{{ selectedDetail.space.note }}</dd></div></dl></template>
       <template v-else-if="selectedDetail.kind === 'layout'"><p class="layout-detail-hint">前一步的实际家具排版 · 按空间真实比例展示</p><div class="layout-plan-detail"><OfficeCanvasLayoutPlanPreview :zone="selectedDetail.space.zone" :furniture="selectedDetail.space.layoutObjects" :products="products" /></div><div class="detail-stat-grid"><div><span>家具件数</span><strong>{{ selectedDetail.space.layoutObjects.length }}</strong></div><div><span>空间面积</span><strong>{{ areaText(selectedDetail.space.zone, selectedDetail.space.preview) }}</strong></div></div></template>
       <template v-else-if="selectedDetail.kind === 'products'"><div class="drawer-product-list"><button v-for="module in selectedDetail.space.modules" :key="module.key" type="button" class="drawer-product" @click="openDetail({ kind: 'module', space: selectedDetail.space, module })"><span class="drawer-product-art"><ProductImagePreview v-if="module.product?.imageUrl" :src="productImageUrl(module.product)" :alt="module.label" size="small" /><span v-else class="product-no-image">无图</span></span><span class="drawer-product-copy"><strong>{{ module.label }}</strong><small>{{ module.product?.variant || '未绑定商品规格' }}</small></span><span class="drawer-product-qty">× {{ module.qty }}</span><AppIcon name="arrowRight" size="3" /></button></div><div class="drawer-total"><span>空间参考金额</span><strong>{{ referenceAmount(selectedDetail.space.total, selectedDetail.space.modules.length > 0) }}</strong></div></template>
       <template v-else-if="selectedDetail.kind === 'module'">
-        <div class="detail-product-hero">
-          <span class="large-product-art">
-            <ProductImagePreview v-if="selectedDetail.module.product?.imageUrl" :src="productImageUrl(selectedDetail.module.product)" :alt="selectedDetail.module.label" size="large" />
-            <span v-else class="product-no-image">暂无图片</span>
-          </span>
-          <div>
-            <h3>{{ selectedDetail.module.label }}</h3>
-            <p v-if="moduleProductDescription(selectedDetail.module)">{{ moduleProductDescription(selectedDetail.module) }}</p>
-          </div>
-        </div>
-        <dl class="detail-list">
-          <div><dt>规格</dt><dd>{{ selectedDetail.module.product?.variant || '待补充' }}</dd></div>
-          <div><dt>尺寸</dt><dd>{{ dimensionText(selectedDetail.module.product) }}</dd></div>
-          <div>
-            <dt>数量</dt>
-            <dd>
-              <form v-if="canEdit && !previewMode && selectedDetail.module.cartItems.length" class="qty-control" novalidate @submit.prevent="saveQuantity(selectedDetail.module, quantityInput)">
-                <button type="button" aria-label="减少数量" :disabled="quantitySaving || selectedDetail.module.qty <= 0" @click="saveQuantity(selectedDetail.module, selectedDetail.module.qty - 1)">−</button>
-                <input v-model.number="quantityInput" class="qty-input" type="number" min="0" step="1" inputmode="numeric" aria-label="商品数量" :disabled="quantitySaving" @input="quantityError = ''">
-                <button type="button" aria-label="增加数量" :disabled="quantitySaving" @click="saveQuantity(selectedDetail.module, selectedDetail.module.qty + 1)">＋</button>
-                <button type="submit" class="qty-save" :disabled="quantitySaving || quantityInput === selectedDetail.module.qty">{{ quantitySaving ? '保存中…' : '保存' }}</button>
-              </form>
-              <b v-else>{{ selectedDetail.module.qty }}</b>
-              <p v-if="quantityError" class="qty-error" role="alert">{{ quantityError }}</p>
-              <p v-else-if="quantityInput === 0 && !quantitySaving && selectedDetail.module.qty > 0" class="qty-hint">保存为 0 将移除这条商品清单记录。</p>
-            </dd>
-          </div>
-          <div><dt>参考小计</dt><dd class="detail-price">{{ referenceAmount(moduleTotal(selectedDetail.module), true) }}</dd></div>
-        </dl>
+        <ProposalProductDetailContent
+          :module="selectedDetail.module"
+          :can-edit="canEdit"
+          :preview="previewMode"
+          :description="moduleProductDescription(selectedDetail.module)"
+          :image-url="productImageUrl(selectedDetail.module.product)"
+          :dimension="dimensionText(selectedDetail.module.product)"
+          :subtotal="referenceAmount(moduleTotal(selectedDetail.module), true)"
+          v-model:quantity-input="quantityInput"
+          :quantity-saving="quantitySaving"
+          :quantity-error="quantityError"
+          @save="saveQuantity(selectedDetail.module, $event)"
+          @clear-error="quantityError = ''"
+        />
       </template>
       <template v-else-if="selectedDetail.kind === 'render'">
         <div class="render-tabs" data-testid="proposal-render-tabs">
@@ -1052,8 +1442,43 @@ function detailTitle(detail: Detail | null) {
         </template>
         <button type="button" class="proposal-primary full" @click="closeDetail">返回方案确认</button>
       </template>
-      <template v-else><label class="comment-editor">客户批注<textarea :value="selectedDetail.space.note" rows="6" placeholder="记录客户对空间、材质或预算的补充要求"></textarea></label><p class="drawer-hint">批注会和空间一起进入方案快照，便于后续复核。</p><button v-if="canEdit" type="button" class="proposal-primary full" @click="closeDetail">保存批注</button></template>
+      <template v-else>
+        <label class="comment-editor">客户批注</label>
+        <ProposalCustomerCommentEditor
+          :key="selectedDetail.space.zoneId"
+          ref="commentEditor"
+          v-model="commentDraft"
+          :products="commentProducts"
+          :disabled="commentSaving || !canEdit || previewMode || !selectedDetail.space.zone"
+          @open-product="openCommentProduct"
+        />
+        <p class="drawer-hint">批注会和空间一起进入方案快照，便于后续复核。</p>
+        <p v-if="commentError" class="comment-save-error" role="alert">{{ commentError }}</p>
+        <button v-if="canEdit && selectedDetail.space.zone && !previewMode" type="button" class="proposal-primary full" data-testid="proposal-comment-save" :disabled="commentSaving" @click="saveCustomerComment">{{ commentSaving ? '保存中…' : '保存批注' }}</button>
+      </template>
     </aside></div>
+    <div v-if="selectedReferenceProduct" class="detail-backdrop reference-product-backdrop" data-testid="proposal-reference-product-detail" @click.self="closeReferenceProduct">
+      <aside class="detail-drawer" role="dialog" aria-modal="true" :aria-label="selectedReferenceProduct.module.label">
+        <div class="detail-header">
+          <div><span class="section-kicker">{{ selectedReferenceProduct.space.category }} · {{ selectedReferenceProduct.space.name }}</span><h2>{{ selectedReferenceProduct.module.label }}</h2></div>
+          <button type="button" class="detail-close" aria-label="关闭商品详情" data-testid="proposal-reference-product-close" @click="closeReferenceProduct"><AppIcon name="close" size="5" /></button>
+        </div>
+        <ProposalProductDetailContent
+          :module="selectedReferenceProduct.module"
+          :can-edit="canEdit"
+          :preview="previewMode"
+          :description="moduleProductDescription(selectedReferenceProduct.module)"
+          :image-url="productImageUrl(selectedReferenceProduct.module.product)"
+          :dimension="dimensionText(selectedReferenceProduct.module.product)"
+          :subtotal="referenceAmount(moduleTotal(selectedReferenceProduct.module), true)"
+          v-model:quantity-input="quantityInput"
+          :quantity-saving="quantitySaving"
+          :quantity-error="quantityError"
+          @save="saveQuantity(selectedReferenceProduct.module, $event)"
+          @clear-error="quantityError = ''"
+        />
+      </aside>
+    </div>
     <div v-if="precheckModalOpen" class="detail-backdrop" data-testid="proposal-precheck-modal" @click.self="precheckModalOpen = false"><aside class="detail-drawer precheck-dialog" role="dialog" aria-modal="true" aria-label="方案确认前待处理"><div class="detail-header"><div><span class="section-kicker">方案确认前待处理</span><h2>{{ precheckIssues.length }} 个空间需要先处理</h2></div><button type="button" class="detail-close" aria-label="关闭" @click="precheckModalOpen = false"><AppIcon name="close" size="5" /></button></div><p class="drawer-hint">以下空间存在待处理事项，完成后才能确认方案；点击条目跳转到对应空间。</p><ul class="precheck-issue-list"><li v-for="issue in precheckIssues" :key="issue.key"><button type="button" class="precheck-issue" @click="goToPrecheckIssue(issue)"><span class="precheck-issue-tag">{{ issue.kindLabel }}</span><span class="precheck-issue-copy"><strong>{{ issue.zoneName }}</strong><small>{{ issue.description }}</small></span><AppIcon name="arrowRight" size="3" /></button></li></ul></aside></div>
   </div>
 </template>
@@ -1064,6 +1489,88 @@ function detailTitle(detail: Detail | null) {
   border: 1px solid var(--color-accent-line);
   border-top: 0;
 }
+
+.group-workbench {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+.group-detail-pane {
+  min-width: 0;
+  padding: 14px 14px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 13px;
+  background: #fff;
+}
+
+.active-group-summary {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 2px 12px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.active-group-summary h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -.02em;
+}
+
+.active-group-summary p {
+  margin: 5px 0 0;
+  color: #8b8390;
+  font-size: 10px;
+}
+
+.active-group-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.active-group-actions .group-confirm-button {
+  margin: 0;
+  padding: 7px 10px;
+}
+
+.group-detail-empty {
+  padding: 48px 18px;
+  color: #9b9289;
+  font-size: 12px;
+  text-align: center;
+}
+
+.space-detail-board {
+  padding: 12px 2px 2px;
+}
+
+@media (max-width: 1100px) {
+  .group-workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 700px) {
+  .active-group-summary {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .active-group-actions {
+    justify-content: flex-start;
+  }
+}
+
+.proposal-state-error{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 5px 10px;padding:9px 11px;border:1px solid #ead9ad;border-radius:8px;background:#fffaf0;color:#8a6729;font-size:10px;line-height:1.6}
+.proposal-state-retry{flex:none;padding:4px 10px;border:1px solid #d9bd7b;border-radius:6px;background:#fff;color:#7b5a20;font:inherit;font-weight:700;cursor:pointer}
+.proposal-state-retry:hover{background:#fbf1dc}
 
 .proposal-selection {
   margin: 0 0 12px;
@@ -1102,7 +1609,7 @@ function detailTitle(detail: Detail | null) {
   color: var(--color-ink);
 }
 
-.proposal-page{display:flex;flex-direction:column;gap:0;min-height:100%;color:#332f2a}.proposal-heading{display:flex;justify-content:space-between;gap:24px;align-items:flex-end}.proposal-eyebrow{font-size:11px;color:#9b8d7d;margin-bottom:7px}.proposal-title-line{display:flex;align-items:center;gap:9px}.proposal-heading h1{font-size:24px;font-weight:800;letter-spacing:-.04em}.proposal-heading p{font-size:12px;color:#958d84;margin-top:6px}.proposal-file{font-size:11px;color:#8d7c68;background:var(--color-accent-tint);border:1px solid var(--color-line);border-radius:6px;padding:5px 9px}.heading-status{display:flex;align-items:center;gap:7px;color:#a47745;font-size:11px;font-weight:700}.heading-status>span{width:8px;height:8px;border-radius:50%;background:#dda94a}.preview-banner{display:flex;gap:8px;align-items:center;padding:10px 13px;border:1px solid #e4d4bc;background:#fbf5ec;color:#8e704f;border-radius:10px;font-size:11px}.proposal-layout{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:0;align-items:start}.proposal-main{min-width:0;display:flex;flex-direction:column;gap:0}.proposal-overview-card,.group-list,.aside-card{background:#fff;border:1px solid var(--color-line);border-radius:16px;box-shadow:0 12px 30px rgba(82,58,35,.045)}.proposal-overview-card{padding:20px}.section-title-row,.group-list-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}.section-kicker{display:block;color:#aa7d50;letter-spacing:.16em;font-size:9px;font-weight:800;margin-bottom:4px}.section-title-row h2,.group-list-heading h2{font-size:18px;font-weight:800;letter-spacing:-.02em}.section-help{font-size:11px;color:#958d84;line-height:1.7;margin-top:7px}.prototype-tag{display:flex;gap:5px;align-items:center;color:#5a8eb8;background:#edf6ff;border-radius:5px;padding:5px 8px;font-size:10px;white-space:nowrap}.overview-metrics{display:grid;grid-template-columns:1fr 1fr 1.35fr;gap:10px;margin-top:18px}.overview-metrics>div{background:#faf8f5;border-radius:11px;padding:13px 15px}.overview-metrics span,.overview-metrics small{display:block;color:#948b82;font-size:10px}.overview-metrics strong{display:block;font-size:23px;line-height:1.15;margin:8px 0 5px;letter-spacing:-.04em}.overview-metrics .accent strong{color:var(--color-accent-ink)}.group-list{padding:20px}.group-list-heading{align-items:end;margin-bottom:12px}.group-list-heading>span{font-size:11px;color:#9b9289}.group-card{border:1px solid var(--color-line);border-radius:12px;overflow:hidden;margin-top:12px;background:#fff}.group-card.collapsed{background:var(--color-bg)}.group-header{display:grid;grid-template-columns:38px auto 20px minmax(0,1fr) auto;align-items:center;gap:9px;width:100%;padding:13px 15px;text-align:left;background:var(--color-bg)}.group-header:hover{background:var(--color-accent-tint)}.floor-badge{display:grid;place-items:center;width:30px;height:30px;border-radius:6px;background:var(--color-accent);color:#fff;font-size:11px;font-weight:800}.group-name{display:inline-flex;align-items:center;min-width:100px;padding:6px 14px;border-radius:8px;background:#d7d7d7;color:#3f3b36;font-size:13px;font-weight:800}.group-chevron{color:#8f877e;font-size:11px}.group-meta{font-size:11px;color:#6d6258}.group-meta i{font-style:normal;color:#b2a79c;margin:0 5px}.group-status,.space-row-status,.space-detail-status{display:flex;align-items:center;gap:5px;font-size:10px;font-weight:800;white-space:nowrap}.group-status>span,.space-row-status>span,.space-detail-status>span{width:8px;height:8px;border-radius:50%;background:#dda94a}.is-confirmed{color:#438064}.is-confirmed>span{background:#65b38b}.is-pending{color:#a3783d}.group-body{padding:0 12px 12px}.space-rows{display:flex;flex-direction:column;gap:5px;padding:10px 0 8px;border-bottom:1px solid var(--color-line)}.space-row{display:grid;grid-template-columns:20px minmax(130px,1.4fr) .8fr .9fr .8fr auto;align-items:center;gap:10px;width:100%;padding:9px 10px;border:1px solid transparent;border-radius:8px;text-align:left;font-size:11px;color:#6e655d}.space-row:hover,.space-row.active{background:var(--color-accent-tint);border-color:var(--color-accent-line)}.space-row strong{font-size:12px;color:#403932}.space-row-chevron{color:var(--color-accent-ink)}.space-row-status{justify-self:end}.space-detail-board{padding:15px 4px 2px}.space-detail-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:15px;padding:0 5px 12px}.space-detail-heading h3{font-size:16px;font-weight:800}.space-detail-heading p{font-size:10px;color:#968c82;margin-top:4px}.space-detail-status{padding:7px 10px;border-radius:8px;border:1px solid var(--color-line);background:#fff}.space-modules{display:grid;grid-template-columns:1.05fr 1.15fr 1.15fr 1fr .9fr;gap:0;border-top:1px solid var(--color-line);border-bottom:1px solid var(--color-line)}.space-module{min-width:0;text-align:left;padding:12px 10px;border-right:1px solid var(--color-line);transition:background .16s,transform .16s}.space-module:last-child{border-right:0}.space-module:hover{background:var(--color-bg);transform:translateY(-1px)}.module-label{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:800;color:#5b5148}.module-label>span:nth-child(2){flex:1}.module-label>svg{color:#ad9a89}.module-icon{width:24px;height:24px;border-radius:7px;display:grid;place-items:center}.module-icon.blue{background:#e4f0fb;color:#4d83b4}.module-icon.sand{background:#f4eadc;color:#a87542}.module-icon.green{background:#e4f1e9;color:#4e8a6c}.module-icon.purple{background:#eee7f7;color:#8167ad}.module-icon.yellow{background:#fbf0ce;color:#ad8330}.space-module p{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;font-size:10px;line-height:1.65;color:#877d73;margin-top:10px;min-height:48px}.space-module small,.module-foot small{display:block;color:#ad9f93;font-size:9px;margin-top:8px}.layout-thumb{height:76px;margin-top:10px;border-radius:8px;overflow:hidden;background:#f7f2ea}.layout-thumb img{display:block;width:100%;height:100%;object-fit:contain}.layout-thumb svg{display:block;width:100%;height:100%}.layout-empty{height:100%;display:grid;place-items:center;color:#a3988d;font-size:10px}.module-foot{display:flex;justify-content:space-between;gap:5px;align-items:end;margin-top:8px;font-size:10px;color:#6d6258}.module-foot small{margin:0;white-space:nowrap}.product-strip{display:flex;gap:5px;margin-top:16px;min-height:34px;align-items:center}.product-thumb{display:grid;place-items:center;width:31px;height:31px;border-radius:7px;background:#f1e9df;color:#ae9172;overflow:hidden}.product-thumb :deep(svg){width:23px;height:23px}.product-thumb :deep(.relative){width:100%;height:100%}.product-no-image{font-size:9px;color:#a89b8e;white-space:nowrap}.product-more{font-size:10px;color:#9b8d80}.render-thumb{height:76px;margin-top:10px;border-radius:8px;background:linear-gradient(135deg,#e4d9cc,#a8866b 52%,#413d39);display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;letter-spacing:.12em;text-shadow:0 1px 2px #0008;overflow:hidden}.render-thumb img{display:block;width:100%;height:100%;object-fit:cover}.render-thumb span{font-size:10px}.render-thumb b{font-size:18px;margin-top:4px}.comment-module{background:#fffbeb}.proposal-aside{min-width:0}.sticky-card{position:sticky;top:0;padding:18px;display:flex;flex-direction:column;gap:11px}.aside-title{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:800}.aside-title.small{font-size:12px}.aside-summary{display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#8d8379;padding:4px 0}.aside-summary strong{font-size:12px;color:#4e4741}.aside-summary .price{font-size:18px;color:var(--color-accent-ink)}.aside-divider{height:1px;background:var(--color-line);margin:3px 0}.confirm-state{display:flex;gap:9px;padding:11px;border-radius:10px;background:#fbf5ec}.confirm-state.confirmed{background:#eef8f1}.state-dot{width:9px;height:9px;border-radius:50%;background:#dda94a;margin-top:4px;flex:none}.confirm-state.confirmed .state-dot{background:#58a87d}.confirm-state strong{font-size:11px}.confirm-state p{font-size:10px;color:#91867c;margin-top:4px;line-height:1.5}.proposal-primary,.proposal-secondary{display:flex;justify-content:center;align-items:center;gap:6px;border-radius:8px;padding:10px 12px;font-size:11px;font-weight:700;transition:background .16s,transform .16s}.proposal-primary{background:var(--color-accent);color:#fff}.proposal-primary:hover{background:var(--color-accent-ink);transform:translateY(-1px)}.proposal-secondary{border:1px solid var(--color-line);color:#72675c;background:#fff}.proposal-secondary:hover{background:var(--color-bg)}.proposal-primary.full,.proposal-secondary.full{width:100%}.aside-note{display:flex;gap:6px;color:#a39a91;font-size:10px;line-height:1.6;margin-top:7px}.proposal-empty{flex:1;min-height:430px;display:grid;place-items:center;text-align:center;background:#fff;border:1px solid var(--color-line);border-radius:16px;padding:40px}.proposal-empty-icon{width:60px;height:60px;display:grid;place-items:center;background:var(--color-accent-tint);color:var(--color-accent);border-radius:16px;margin:0 auto 14px}.proposal-empty h2{font-size:18px;font-weight:800}.proposal-empty p{font-size:12px;color:#958d84;margin:8px 0 18px}.proposal-toast{position:fixed;right:26px;bottom:26px;z-index:100;background:#382f28;color:#fff;border-radius:9px;padding:11px 15px;font-size:11px;box-shadow:0 12px 28px #0002}.detail-backdrop{position:fixed;inset:0;z-index:90;background:#2c241c55;display:flex;justify-content:flex-end}.detail-drawer{width:min(520px,94vw);height:100%;overflow:auto;background:#fff;padding:24px;box-shadow:-18px 0 45px #0002}.detail-header{display:flex;justify-content:space-between;gap:15px;margin-bottom:0px}.detail-header h2{font-size:21px;font-weight:800}.detail-close{width:32px;height:32px;display:grid;place-items:center;border-radius:8px;color:#81776c}.detail-close:hover{background:#f6f1eb}.detail-hero{display:flex;gap:12px;align-items:center;padding:16px;border-radius:12px}.detail-hero.blue{background:#edf5fc;color:#467eae}.detail-hero strong,.detail-hero span{display:block}.detail-hero strong{font-size:14px;color:#4d433b}.detail-hero span{font-size:11px;color:#8c8177;margin-top:5px}.detail-list{display:flex;flex-direction:column;margin-top:18px}.detail-list>div{display:grid;grid-template-columns:90px minmax(0,1fr);gap:10px;border-bottom:1px solid var(--color-line);padding:13px 0;font-size:12px}.detail-list dt{color:#968b81}.detail-list dd{color:#514943;line-height:1.7}.drawer-layout{background:#faf7f2;border-radius:12px;padding:10px}.drawer-layout img,.drawer-layout svg{display:block;width:100%;max-height:520px;height:auto;object-fit:contain}.detail-stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}.detail-stat-grid>div{background:#faf8f5;border-radius:10px;padding:13px}.detail-stat-grid span{display:block;color:#948b82;font-size:10px}.detail-stat-grid strong{display:block;font-size:18px;margin-top:7px}.drawer-product-list{display:flex;flex-direction:column;gap:8px}.drawer-product{width:100%;display:flex;align-items:center;gap:9px;padding:10px;border:1px solid var(--color-line);border-radius:10px;text-align:left}.drawer-product:hover{background:#faf7f2;border-color:#d8c4ad}.drawer-product-art{width:38px;height:38px;border-radius:8px;background:#f1e9df;display:grid;place-items:center;overflow:hidden}.drawer-product-art :deep(svg){width:27px;height:27px}.drawer-product-art :deep(.relative){width:100%;height:100%}.drawer-product-copy{flex:1;min-width:0}.drawer-product-copy strong,.drawer-product-copy small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.drawer-product-copy strong{font-size:11px}.drawer-product-copy small{font-size:10px;color:#958b82;margin-top:4px}.drawer-product-qty{font-size:11px;color:#887c70}.drawer-total{display:flex;justify-content:space-between;border-top:1px solid #ece5dc;margin-top:16px;padding-top:14px;font-size:12px}.drawer-total strong,.detail-price{color:var(--color-accent-ink);font-size:17px;font-weight:800}.detail-product-hero{display:flex;gap:13px;padding:14px;background:#faf7f2;border-radius:12px}.large-product-art{width:58px;height:58px;display:grid;place-items:center;background:#f0e5d7;border-radius:10px;overflow:hidden}.large-product-art :deep(svg){width:42px;height:42px}.large-product-art :deep(.relative){width:100%;height:100%}.detail-product-hero h3{font-size:16px;font-weight:800}.detail-product-hero p{font-size:11px;color:#8f857b;line-height:1.6;margin-top:5px}.qty-control{display:flex;align-items:center;gap:12px}.qty-control button{width:26px;height:26px;border:1px solid #e3dbd1;border-radius:6px;color:#9a704c}.drawer-render{min-height:280px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;border-radius:14px;background:linear-gradient(135deg,#ece0d2,#a48268 55%,#363331);color:#fff;padding:30px}.drawer-render img{display:block;width:100%;max-height:430px;object-fit:contain;border-radius:10px}.drawer-render-image{gap:12px}.drawer-render span{font-size:10px;letter-spacing:.2em}.drawer-render strong{font-size:21px;margin-top:13px}.drawer-render p{max-width:280px;font-size:11px;line-height:1.7;color:#f0e6db;margin-top:10px}.comment-editor{display:flex;flex-direction:column;gap:8px;font-size:12px;font-weight:700}.comment-editor textarea{width:100%;resize:vertical;border:1px solid #e1d9cf;border-radius:9px;padding:11px;font:inherit;font-size:12px;font-weight:400;line-height:1.7}.drawer-hint{font-size:11px;color:#968c82;line-height:1.7;margin:12px 0 18px}@media(max-width:1100px){.proposal-heading{align-items:flex-start;flex-direction:column}.proposal-layout{grid-template-columns:minmax(0,1fr)}.proposal-aside{order:-1}.sticky-card{position:static}.group-header{grid-template-columns:34px auto 18px 1fr auto}.group-meta{font-size:10px}.space-modules{grid-template-columns:repeat(2,minmax(0,1fr))}.space-module:nth-child(2n){border-right:0}.space-module:nth-child(n+3){border-top:1px solid var(--color-line)}}@media(max-width:700px){.proposal-page{gap:0}.proposal-heading h1{font-size:21px}.group-header{grid-template-columns:30px 1fr 16px auto}.group-meta{grid-column:2 / -1}.space-row{grid-template-columns:18px 1fr auto}.space-row>span:nth-child(3),.space-row>span:nth-child(4),.space-row>span:nth-child(5){display:none}.space-modules{grid-template-columns:1fr}.space-module{border-right:0;border-bottom:1px solid var(--color-line)}.space-module:last-child{border-bottom:0}.space-module:nth-child(n+3){border-top:0}.detail-drawer{padding:18px}}
+.proposal-page{display:flex;flex-direction:column;gap:0;min-height:100%;color:#332f2a}.proposal-heading{display:flex;justify-content:space-between;gap:24px;align-items:flex-end;padding-left:28px;margin-top:12px}.proposal-title-line{display:flex;align-items:center;gap:9px}.proposal-heading h1{font-size:24px;font-weight:800;letter-spacing:-.04em}.proposal-heading p{font-size:12px;color:#958d84;margin-top:6px}.proposal-file{font-size:11px;color:#8d7c68;background:var(--color-accent-tint);border:1px solid var(--color-line);border-radius:6px;padding:5px 9px}.heading-status{display:flex;align-items:center;gap:7px;color:#a47745;font-size:11px;font-weight:700}.heading-status>span{width:8px;height:8px;border-radius:50%;background:#dda94a}.preview-banner{display:flex;gap:8px;align-items:center;padding:10px 13px;border:1px solid #e4d4bc;background:#fbf5ec;color:#8e704f;border-radius:10px;font-size:11px}.proposal-layout{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:0;align-items:start}.proposal-main{min-width:0;display:flex;flex-direction:column;gap:0}.proposal-overview-card,.group-list,.aside-card{background:#fff;border:1px solid var(--color-line);border-radius:16px;box-shadow:0 12px 30px rgba(82,58,35,.045)}.proposal-overview-card{padding:20px}.section-title-row,.group-list-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}.section-kicker{display:block;color:#aa7d50;letter-spacing:.16em;font-size:9px;font-weight:800;margin-bottom:4px}.section-title-row h2,.group-list-heading h2{font-size:18px;font-weight:800;letter-spacing:-.02em}.section-help{font-size:11px;color:#958d84;line-height:1.7;margin-top:7px}.prototype-tag{display:flex;gap:5px;align-items:center;color:#5a8eb8;background:#edf6ff;border-radius:5px;padding:5px 8px;font-size:10px;white-space:nowrap}.overview-metrics{display:grid;grid-template-columns:1fr 1fr 1.35fr;gap:10px;margin-top:18px}.overview-metrics>div{background:#faf8f5;border-radius:11px;padding:13px 15px}.overview-metrics span,.overview-metrics small{display:block;color:#948b82;font-size:10px}.overview-metrics strong{display:block;font-size:23px;line-height:1.15;margin:8px 0 5px;letter-spacing:-.04em}.overview-metrics .accent strong{color:var(--color-accent-ink)}.group-list{padding:20px}.group-list-heading{align-items:end;margin-bottom:12px}.group-list-heading>span{font-size:11px;color:#9b9289}.group-card{border:1px solid var(--color-line);border-radius:12px;overflow:hidden;margin-top:12px;background:#fff}.group-card.collapsed{background:var(--color-bg)}.group-header{display:grid;grid-template-columns:38px auto 20px minmax(0,1fr) auto;align-items:center;gap:9px;width:100%;padding:13px 15px;text-align:left;background:var(--color-bg)}.group-header:hover{background:var(--color-accent-tint)}.floor-badge{display:grid;place-items:center;width:30px;height:30px;border-radius:6px;background:var(--color-accent);color:#fff;font-size:11px;font-weight:800}.group-name{display:inline-flex;align-items:center;min-width:100px;padding:6px 14px;border-radius:8px;background:#d7d7d7;color:#3f3b36;font-size:13px;font-weight:800}.group-chevron{color:#8f877e;font-size:11px}.group-meta{font-size:11px;color:#6d6258}.group-meta i{font-style:normal;color:#b2a79c;margin:0 5px}.group-status,.space-row-status,.space-detail-status{display:flex;align-items:center;gap:5px;font-size:10px;font-weight:800;white-space:nowrap}.group-status>span,.space-row-status>span,.space-detail-status>span{width:8px;height:8px;border-radius:50%;background:#dda94a}.is-confirmed{color:#438064}.is-confirmed>span{background:#65b38b}.is-pending{color:#a3783d}.group-body{padding:0 12px 12px}.space-rows{display:flex;flex-direction:column;gap:5px;padding:10px 0 8px;border-bottom:1px solid var(--color-line)}.space-row{display:grid;grid-template-columns:20px minmax(130px,1.4fr) .8fr .9fr .8fr auto;align-items:center;gap:10px;width:100%;padding:9px 10px;border:1px solid transparent;border-radius:8px;text-align:left;font-size:11px;color:#6e655d}.space-row:hover,.space-row.active{background:var(--color-accent-tint);border-color:var(--color-accent-line)}.space-row strong{font-size:12px;color:#403932}.space-row-chevron{color:var(--color-accent-ink)}.space-row-status{justify-self:end}.space-detail-board{padding:15px 4px 2px}.space-detail-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:15px;padding:0 5px 12px}.space-detail-heading h3{font-size:16px;font-weight:800}.space-detail-heading p{font-size:10px;color:#968c82;margin-top:4px}.space-detail-status{padding:7px 10px;border-radius:8px;border:1px solid var(--color-line);background:#fff}.space-modules{display:grid;grid-template-columns:1.05fr 1.15fr 1.15fr 1fr .9fr;gap:0;border-top:1px solid var(--color-line);border-bottom:1px solid var(--color-line)}.space-module{min-width:0;text-align:left;padding:12px 10px;border-right:1px solid var(--color-line);transition:background .16s,transform .16s}.space-module:last-child{border-right:0}.space-module:hover{background:var(--color-bg);transform:translateY(-1px)}.module-label{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:800;color:#5b5148}.module-label>span:nth-child(2){flex:1}.module-label>svg{color:#ad9a89}.module-icon{width:24px;height:24px;border-radius:7px;display:grid;place-items:center}.module-icon.blue{background:#e4f0fb;color:#4d83b4}.module-icon.sand{background:#f4eadc;color:#a87542}.module-icon.green{background:#e4f1e9;color:#4e8a6c}.module-icon.purple{background:#eee7f7;color:#8167ad}.module-icon.yellow{background:#fbf0ce;color:#ad8330}.space-module p{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;font-size:10px;line-height:1.65;color:#877d73;margin-top:10px;min-height:48px}.space-module small,.module-foot small{display:block;color:#ad9f93;font-size:9px;margin-top:8px}.layout-thumb{height:76px;margin-top:10px;border-radius:8px;overflow:hidden;background:#f7f2ea}.layout-thumb img{display:block;width:100%;height:100%;object-fit:contain}.layout-thumb svg{display:block;width:100%;height:100%}.layout-empty{height:100%;display:grid;place-items:center;color:#a3988d;font-size:10px}.module-foot{display:flex;justify-content:space-between;gap:5px;align-items:end;margin-top:8px;font-size:10px;color:#6d6258}.module-foot small{margin:0;white-space:nowrap}.product-strip{display:flex;gap:5px;margin-top:16px;min-height:34px;align-items:center}.product-thumb{display:grid;place-items:center;width:31px;height:31px;border-radius:7px;background:#f1e9df;color:#ae9172;overflow:hidden}.product-thumb :deep(svg){width:23px;height:23px}.product-thumb :deep(.relative){width:100%;height:100%}.product-no-image{font-size:9px;color:#a89b8e;white-space:nowrap}.product-more{font-size:10px;color:#9b8d80}.render-thumb{height:76px;margin-top:10px;border-radius:8px;background:linear-gradient(135deg,#e4d9cc,#a8866b 52%,#413d39);display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;letter-spacing:.12em;text-shadow:0 1px 2px #0008;overflow:hidden}.render-thumb img{display:block;width:100%;height:100%;object-fit:cover}.render-thumb span{font-size:10px}.render-thumb b{font-size:18px;margin-top:4px}.comment-module{background:#fffbeb}.proposal-aside{min-width:0}.sticky-card{position:sticky;top:0;padding:18px;display:flex;flex-direction:column;gap:11px}.aside-title{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:800}.aside-title.small{font-size:12px}.aside-summary{display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#8d8379;padding:4px 0}.aside-summary strong{font-size:12px;color:#4e4741}.aside-summary .price{font-size:18px;color:var(--color-accent-ink)}.aside-divider{height:1px;background:var(--color-line);margin:3px 0}.confirm-state{display:flex;gap:9px;padding:11px;border-radius:10px;background:#fbf5ec}.confirm-state.confirmed{background:#eef8f1}.state-dot{width:9px;height:9px;border-radius:50%;background:#dda94a;margin-top:4px;flex:none}.confirm-state.confirmed .state-dot{background:#58a87d}.confirm-state strong{font-size:11px}.confirm-state p{font-size:10px;color:#91867c;margin-top:4px;line-height:1.5}.proposal-primary,.proposal-secondary{display:flex;justify-content:center;align-items:center;gap:6px;border-radius:8px;padding:10px 12px;font-size:11px;font-weight:700;transition:background .16s,transform .16s}.proposal-primary{background:var(--color-accent);color:#fff}.proposal-primary:hover{background:var(--color-accent-ink);transform:translateY(-1px)}.proposal-secondary{border:1px solid var(--color-line);color:#72675c;background:#fff}.proposal-secondary:hover{background:var(--color-bg)}.proposal-primary.full,.proposal-secondary.full{width:100%}.proposal-empty{flex:1;min-height:430px;display:grid;place-items:center;text-align:center;background:#fff;border:1px solid var(--color-line);border-radius:16px;padding:40px}.proposal-empty-icon{width:60px;height:60px;display:grid;place-items:center;background:var(--color-accent-tint);color:var(--color-accent);border-radius:16px;margin:0 auto 14px}.proposal-empty h2{font-size:18px;font-weight:800}.proposal-empty p{font-size:12px;color:#958d84;margin:8px 0 18px}.proposal-toast{position:fixed;right:26px;bottom:26px;z-index:100;background:#382f28;color:#fff;border-radius:9px;padding:11px 15px;font-size:11px;box-shadow:0 12px 28px #0002}.detail-backdrop{position:fixed;inset:0;z-index:90;background:#2c241c55;display:flex;justify-content:flex-end}.detail-drawer{width:min(520px,94vw);height:100%;overflow:auto;background:#fff;padding:24px;box-shadow:-18px 0 45px #0002}.detail-header{display:flex;justify-content:space-between;gap:15px;margin-bottom:0px}.detail-header h2{font-size:21px;font-weight:800}.detail-close{width:32px;height:32px;display:grid;place-items:center;border-radius:8px;color:#81776c}.detail-close:hover{background:#f6f1eb}.detail-hero{display:flex;gap:12px;align-items:center;padding:16px;border-radius:12px}.detail-hero.blue{background:#edf5fc;color:#467eae}.detail-hero strong,.detail-hero span{display:block}.detail-hero strong{font-size:14px;color:#4d433b}.detail-hero span{font-size:11px;color:#8c8177;margin-top:5px}.detail-list{display:flex;flex-direction:column;margin-top:18px}.detail-list>div{display:grid;grid-template-columns:90px minmax(0,1fr);gap:10px;border-bottom:1px solid var(--color-line);padding:13px 0;font-size:12px}.detail-list dt{color:#968b81}.detail-list dd{color:#514943;line-height:1.7}.drawer-layout{background:#faf7f2;border-radius:12px;padding:10px}.drawer-layout img,.drawer-layout svg{display:block;width:100%;max-height:520px;height:auto;object-fit:contain}.detail-stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}.detail-stat-grid>div{background:#faf8f5;border-radius:10px;padding:13px}.detail-stat-grid span{display:block;color:#948b82;font-size:10px}.detail-stat-grid strong{display:block;font-size:18px;margin-top:7px}.drawer-product-list{display:flex;flex-direction:column;gap:8px}.drawer-product{width:100%;display:flex;align-items:center;gap:9px;padding:10px;border:1px solid var(--color-line);border-radius:10px;text-align:left}.drawer-product:hover{background:#faf7f2;border-color:#d8c4ad}.drawer-product-art{width:38px;height:38px;border-radius:8px;background:#f1e9df;display:grid;place-items:center;overflow:hidden}.drawer-product-art :deep(svg){width:27px;height:27px}.drawer-product-art :deep(.relative){width:100%;height:100%}.drawer-product-copy{flex:1;min-width:0}.drawer-product-copy strong,.drawer-product-copy small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.drawer-product-copy strong{font-size:11px}.drawer-product-copy small{font-size:10px;color:#958b82;margin-top:4px}.drawer-product-qty{font-size:11px;color:#887c70}.drawer-total{display:flex;justify-content:space-between;border-top:1px solid #ece5dc;margin-top:16px;padding-top:14px;font-size:12px}.drawer-total strong,.detail-price{color:var(--color-accent-ink);font-size:17px;font-weight:800}.detail-product-hero{display:flex;gap:13px;padding:14px;background:#faf7f2;border-radius:12px}.large-product-art{width:58px;height:58px;display:grid;place-items:center;background:#f0e5d7;border-radius:10px;overflow:hidden}.large-product-art :deep(svg){width:42px;height:42px}.large-product-art :deep(.relative){width:100%;height:100%}.detail-product-hero h3{font-size:16px;font-weight:800}.detail-product-hero p{font-size:11px;color:#8f857b;line-height:1.6;margin-top:5px}.qty-control{display:flex;align-items:center;gap:12px}.qty-control button{width:26px;height:26px;border:1px solid #e3dbd1;border-radius:6px;color:#9a704c}.drawer-render{min-height:280px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;border-radius:14px;background:linear-gradient(135deg,#ece0d2,#a48268 55%,#363331);color:#fff;padding:30px}.drawer-render img{display:block;width:100%;max-height:430px;object-fit:contain;border-radius:10px}.drawer-render-image{gap:12px}.drawer-render span{font-size:10px;letter-spacing:.2em}.drawer-render strong{font-size:21px;margin-top:13px}.drawer-render p{max-width:280px;font-size:11px;line-height:1.7;color:#f0e6db;margin-top:10px}.comment-editor{display:flex;flex-direction:column;gap:8px;font-size:12px;font-weight:700}.comment-editor textarea{width:100%;resize:vertical;border:1px solid #e1d9cf;border-radius:9px;padding:11px;font:inherit;font-size:12px;font-weight:400;line-height:1.7}.drawer-hint{font-size:11px;color:#968c82;line-height:1.7;margin:12px 0 18px}@media(max-width:1100px){.proposal-heading{align-items:flex-start;flex-direction:column}.proposal-layout{grid-template-columns:minmax(0,1fr)}.proposal-aside{order:-1}.sticky-card{position:static}.group-header{grid-template-columns:34px auto 18px 1fr auto}.group-meta{font-size:10px}.space-modules{grid-template-columns:repeat(2,minmax(0,1fr))}.space-module:nth-child(2n){border-right:0}.space-module:nth-child(n+3){border-top:1px solid var(--color-line)}}@media(max-width:700px){.proposal-page{gap:0}.proposal-heading h1{font-size:21px}.group-header{grid-template-columns:30px 1fr 16px auto}.group-meta{grid-column:2 / -1}.space-row{grid-template-columns:18px 1fr auto}.space-row>span:nth-child(3),.space-row>span:nth-child(4),.space-row>span:nth-child(5){display:none}.space-modules{grid-template-columns:1fr}.space-module{border-right:0;border-bottom:1px solid var(--color-line)}.space-module:last-child{border-bottom:0}.space-module:nth-child(n+3){border-top:0}.detail-drawer{padding:18px}}
 .qty-control .qty-input {
   width: 96px;
   min-width: 0;
@@ -1140,7 +1647,7 @@ function detailTitle(detail: Detail | null) {
 .proposal-toast>span{flex:1;min-width:0}
 .proposal-toast-action{flex:none;border:1px solid #ffffff55;background:#ffffff18;color:#fff;border-radius:6px;padding:5px 10px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap}
 .proposal-toast-action:hover{background:#ffffff30}
-.preset-space-board{display:grid;grid-template-columns:minmax(135px,1.05fr) minmax(150px,1.1fr) minmax(245px,1.9fr) minmax(130px,1fr) minmax(110px,.9fr);min-height:430px;border-top:1px solid var(--color-line);border-bottom:1px solid var(--color-line);overflow:hidden}
+.preset-space-board{display:grid;grid-template-columns:minmax(135px,1.05fr) minmax(150px,1.1fr) minmax(245px,1.9fr) minmax(110px,.9fr);min-height:430px;border-top:1px solid var(--color-line);border-bottom:1px solid var(--color-line);overflow:hidden}.preset-space-board:has(.render-panel){grid-template-columns:minmax(135px,1.05fr) minmax(150px,1.1fr) minmax(245px,1.9fr) minmax(130px,1fr) minmax(110px,.9fr)}
 .preset-panel{position:relative;display:flex;flex-direction:column;min-width:0;min-height:430px;padding:14px 12px;border:0;border-right:1px solid var(--color-line);text-align:left;font:inherit;color:inherit;overflow:hidden}
 .preset-panel:last-child{border-right:0}
 .preset-panel-title{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;font-weight:800;line-height:1.3}
@@ -1160,9 +1667,7 @@ function detailTitle(detail: Detail | null) {
 .layout-room-label{display:flex;justify-content:space-between;gap:8px;margin-top:10px;font-size:10px;line-height:1.4}
 .layout-room-label strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .layout-room-label span{color:#8d8379;white-space:nowrap}
-.layout-note-box{min-height:112px;margin-top:10px;padding:12px;border:1px solid #d8d1c8;border-radius:16px}
-.layout-note-box span{font-size:10px;font-weight:700}
-.layout-note-box p{margin-top:10px;font-size:10px;line-height:1.7;color:#877d73;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+
 .products-panel{padding-right:10px}
 .product-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 8px;margin-top:12px;align-content:start}
 .product-tile{display:block;min-width:0;padding:0;border:0;background:transparent;text-align:center;font:inherit;color:inherit;cursor:pointer}
@@ -1184,9 +1689,12 @@ function detailTitle(detail: Detail | null) {
 .comment-panel{background:#fdf9e7;color:#7a6420;border:1px solid #f0e6bf}
 .comment-panel:hover{background:#faf2d3}
 .comment-copy{flex:1;min-height:280px;margin-top:18px}
-.comment-copy p{font-size:11px;line-height:1.8;white-space:pre-wrap}
-@media(max-width:1100px){.preset-space-board{grid-template-columns:repeat(5,minmax(220px,1fr));overflow-x:auto;overflow-y:hidden}.preset-panel{min-height:410px}.product-grid{grid-template-columns:repeat(4,minmax(42px,1fr))}}
-@media(max-width:700px){.preset-space-board{grid-template-columns:1fr;overflow:visible}.preset-panel{min-height:270px;border-right:0;border-bottom:1px solid var(--color-line)}.preset-panel:last-child{border-bottom:0}.requirement-scroll{min-height:110px}.comment-copy{min-height:120px}.preset-layout-thumb{height:180px}}
+.comment-copy p{font-size:11px;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere}
+.comment-mention-preview{color:#7c3aed;text-decoration:underline;text-underline-offset:2px}
+.comment-save-error{margin:0 0 12px;color:#b42318;font-size:11px;line-height:1.6}
+.reference-product-backdrop{z-index:110}
+@media(max-width:1100px){.preset-space-board{grid-template-columns:repeat(4,minmax(220px,1fr));overflow-x:auto;overflow-y:hidden}.preset-space-board:has(.render-panel){grid-template-columns:repeat(5,minmax(220px,1fr))}.preset-panel{min-height:410px}.product-grid{grid-template-columns:repeat(4,minmax(42px,1fr))}}
+@media(max-width:700px){.preset-space-board,.preset-space-board:has(.render-panel){grid-template-columns:1fr;overflow:visible}.preset-panel{min-height:270px;border-right:0;border-bottom:1px solid var(--color-line)}.preset-panel:last-child{border-bottom:0}.requirement-scroll{min-height:110px}.comment-copy{min-height:120px}.preset-layout-thumb{height:180px}}
 /* Confirmation controls and compact detail modal. */
 .group-header-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:stretch;border-bottom:1px solid var(--color-line);background:var(--color-bg)}
 .group-header-row .group-header{border:0;border-radius:0}

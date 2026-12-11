@@ -350,24 +350,17 @@ if (process.env.MOCK_API === '1') {
   const floorId = new URL(page.url()).searchParams.get('floorId')
   if (floorId) previewUrl.searchParams.set('floorId', floorId)
   await page.goto(previewUrl.toString(), { waitUntil: 'networkidle' })
-  await page.getByText('方案演示', { exact: true }).waitFor()
-  const firstRoom = page.getByRole('button', { name: /^总裁办公室/ })
-  const secondRoom = page.getByRole('button', { name: /^开放办公区/ })
-  const firstDetail = page.getByRole('region', { name: '总裁办公室详情' })
-  const secondDetail = page.getByRole('region', { name: '开放办公区详情' })
-  await firstDetail.waitFor()
-  if (!await firstRoom.evaluate(row => row.nextElementSibling?.id === row.getAttribute('aria-controls'))) {
-    throw new Error('首个房间的详情必须紧跟房间行')
+  await page.getByText('界面预览数据', { exact: false }).waitFor()
+  const previewNav = page.getByTestId('proposal-group-nav')
+  const previewDetail = page.getByTestId('proposal-space-detail')
+  await previewDetail.getByText('总裁办公室', { exact: true }).first().waitFor()
+  const previewOfficeGroup = previewNav.getByTestId('proposal-group').filter({ hasText: '办公空间' })
+  if (await previewOfficeGroup.getByTestId('proposal-space-item').count() === 0) {
+    await previewOfficeGroup.getByTestId('proposal-group-item').click()
   }
-  await secondRoom.click()
-  await secondDetail.waitFor()
-  await firstDetail.waitFor({ state: 'hidden' })
-  if (!await secondRoom.evaluate(row => row.nextElementSibling?.id === row.getAttribute('aria-controls'))) {
-    throw new Error('切换后的详情必须紧跟新的房间行')
-  }
-  await secondRoom.click()
-  await secondDetail.waitFor({ state: 'hidden' })
-  console.log('  proposal opens directly; room details expand in place')
+  await previewOfficeGroup.getByTestId('proposal-space-item').filter({ hasText: '开放办公区' }).click()
+  await previewDetail.getByText('开放办公区', { exact: true }).first().waitFor()
+  console.log('  proposal preview opens directly; grouped room detail switches in place')
 }
 await page.waitForURL(url => url.pathname === '/proposal', { timeout: 10000 })
 await page.waitForSelector('h1:has-text("整体方案与清单")', { timeout: 10000 })

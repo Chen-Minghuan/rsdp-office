@@ -364,6 +364,9 @@ watch(() => store.canEnterLayout, (confirmed) => {
   <OfficeCanvasSpaceReview v-else-if="mode === 'overview'" />
   <div v-else class="flex h-full min-w-0 flex-col" :data-testid="isProductScheme ? 'product-scheme' : undefined">
     <header v-if="isProductScheme" class="scheme-header">
+      <button type="button" class="scheme-back" title="返回空间总览" @click="store.setCanvasMode('overview')">
+        <AppIcon name="arrowLeft" size="3.5" /><span>返回空间总览</span>
+      </button>
       <span class="scheme-floor">{{ workspace.currentFloorName }}</span>
       <h1>{{ schemeRoom?.name || '未选择空间' }}</h1>
       <span v-if="schemeArea">{{ schemeArea }} m²</span>
@@ -517,6 +520,25 @@ watch(() => store.canEnterLayout, (confirmed) => {
   border-bottom: 3px solid var(--color-accent);
   color: var(--color-muted);
   font-size: .8rem;
+  padding-left: 2.2rem;
+}
+
+.scheme-header .scheme-back {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #6b7280;
+  font-size: .85rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.scheme-header .scheme-back:hover {
+  color: var(--color-accent-ink);
+  text-decoration: underline;
 }
 
 .scheme-header h1 {
