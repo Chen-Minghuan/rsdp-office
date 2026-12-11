@@ -1,4 +1,5 @@
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
+import type { AuthUser } from '~/composables/useAuth'
 import type { LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
@@ -118,7 +119,38 @@ function apiUrl(path: string) {
   return `${API_BASE}${path}`
 }
 
-async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number): Promise<T> {
+async function reconcileUnauthorized(requestUserId: string | undefined, requestGeneration: number): Promise<void> {
+  if (!import.meta.client || !authEnabled) return Promise.resolve()
+  const router = useRouter()
+  const route = useRoute()
+  if (route.name === 'login') return Promise.resolve()
+  const auth = useAuth()
+  if (auth.sessionGeneration.value !== requestGeneration) return
+  try {
+    const response = await $fetch<ApiResponse<AuthUser>>(`${API_BASE}/api/auth/me`, {
+      credentials: 'include', retry: 0,
+    })
+    if (auth.sessionGeneration.value !== requestGeneration) return
+    if (response.code === 200 && response.data) {
+      auth.updateSession(response.data)
+      if (response.data.userId !== requestUserId) window.location.reload()
+      return
+    }
+    if (response.code !== 401) return
+  } catch (failure: any) {
+    if (auth.sessionGeneration.value !== requestGeneration) return
+    if (failure?.statusCode !== 401 && failure?.status !== 401 && failure?.data?.code !== 401) return
+  }
+  if (auth.sessionGeneration.value !== requestGeneration) return
+  auth.updateSession(null)
+  const login = router.resolve({ path: '/login', query: { reason: 'session-expired', redirect: route.fullPath } })
+  window.location.replace(login.href)
+}
+
+async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number, onUnauthorized?: () => void): Promise<T> {
+  const auth = import.meta.client ? useAuth() : null
+  const requestUserId = auth?.user.value?.userId
+  const requestGeneration = auth?.sessionGeneration.value ?? 0
   const res = await $fetch<ApiResponse<T>>(apiUrl(path), {
     method: method as any,
     body: body as any,
@@ -126,13 +158,21 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
     timeout,
     retry: timeout === undefined ? undefined : 0,
     headers: body instanceof FormData ? headers : { 'Content-Type': 'application/json', ...headers },
-  }).catch((failure) => {
+  }).catch(async (failure) => {
+    if (failure?.statusCode === 401 || failure?.status === 401 || failure?.data?.code === 401) {
+      onUnauthorized?.()
+      await reconcileUnauthorized(requestUserId, requestGeneration)
+    }
     if (failure?.cause?.name === 'TimeoutError' || failure?.name === 'TimeoutError') {
       throw new Error('服务响应超时，请重试')
     }
     throw failure
   })
   if (res.code !== 200) {
+    if (res.code === 401) {
+      onUnauthorized?.()
+      await reconcileUnauthorized(requestUserId, requestGeneration)
+    }
     throw Object.assign(new Error(res.message || '请求失败'), { code: res.code })
   }
   return res.data
@@ -462,14 +502,14 @@ export function useOfficeApi() {
     return await request('GET', '/api/v1/products/capabilities')
   }
 
-  function browseProductCatalog(options: { page: number, size: number, search: string, category: string, color: string, searchId?: string, filters?: CatalogProductFilters }) {
+  function browseProductCatalog(options: { page: number, size: number, search: string, category: string, color: string, searchId?: string, filters?: CatalogProductFilters }, onUnauthorized?: () => void) {
     const { page, size, filters, ...quickFilters } = options
     const query = new URLSearchParams({ page: String(page), size: String(size) })
     for (const [name, value] of Object.entries(quickFilters)) {
       if (value) query.set(name, value)
     }
     if (filters) for (const key of FILTER_KEYS) for (const value of filters[key]) query.append(key, String(value))
-    return request<CatalogBrowsePage>('GET', `/api/v1/products/browse?${query}`)
+    return request<CatalogBrowsePage>('GET', `/api/v1/products/browse?${query}`, undefined, undefined, undefined, onUnauthorized)
   }
 
   function startCatalogSmartSearch(source: string | File, scope: 'shared' | 'local' = 'shared') {

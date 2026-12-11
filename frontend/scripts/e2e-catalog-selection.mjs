@@ -25,6 +25,7 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   const floorId = 'OFFICE-PROJECT-001'
+  const selectionSearchRequests = []
   const variantId = 'WG-1938-V001'
   const product = {
     id: variantId, rspuId: 'WG-1938', variantId, name: 'WG-1938 四脚访客椅',
@@ -168,6 +169,7 @@ try {
     }
     if (path === '/api/v1/products/browse') {
       const query = new URL(request.url()).searchParams
+      if (query.get('search') === 'WG-1938') selectionSearchRequests.push(request.url())
       if (['职员桌', '员工桌', '高管桌'].includes(query.get('search')) && !query.get('category')) {
         const executive = query.get('search') === '高管桌'
         const rows = [{ local: executive ? localExecutiveDesk : localDesk, shared: null }]
@@ -286,6 +288,7 @@ try {
   assert.match(await tray.textContent(), /已选 0\/5 个位置/)
   await page.getByTestId('catalog-selection-hint').waitFor()
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /四脚访客椅/)
+  await page.waitForFunction(() => /候选 1 个商品 · 匹配规格 1 条/.test(document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent || ''))
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品 · 匹配规格 1 条/)
   // 选品上下文里搜索框、分类、颜色、高级筛选、组合、收藏入口都要保留，且推荐模式下立即可用（不能灰掉）。
   const initialSearch = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
@@ -341,6 +344,7 @@ try {
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('catalog-selection-hint').waitFor()
+  await page.waitForFunction(() => /候选 1 个商品/.test(document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent || ''))
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 商品库底部栏点击其他位置：切到该家具的框式推荐。
@@ -421,6 +425,23 @@ try {
   assert.equal(await page.getByRole('searchbox', { name: '搜索商品名称或编码' }).inputValue(), '')
   assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), '')
   await page.getByTestId('product-card-WG-1938').waitFor()
+
+  // 分类未匹配只降级一次；刷新进入该上下文后，搜索 facets 也不能清空用户关键词。
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('catalog-selection-category-fallback').waitFor()
+  const fallbackSearch = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
+  await fallbackSearch.fill('WG-1938')
+  await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/products/browse'
+      && new URL(response.url()).searchParams.get('search') === 'WG-1938'),
+    (async () => {
+      await fallbackSearch.press('Enter')
+      await fallbackSearch.press('Enter')
+    })(),
+  ])
+  await page.waitForTimeout(250)
+  assert.equal(await fallbackSearch.inputValue(), 'WG-1938', '分类 facets 刷新后仍保留用户搜索词')
+  assert.equal(selectionSearchRequests.length, 1, '选品搜索同步 URL 时只能请求一次商品列表')
 
   // 框式推荐无候选时展示空态，不回退到全库分类筛选。
   await page.getByTestId('catalog-selection-slot-X1').click()
@@ -897,6 +918,7 @@ try {
   await page.getByRole('button', { name: '重试' }).click()
   await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('catalog-selection-hint').waitFor()
+  await page.waitForFunction(() => /候选 1 个商品/.test(document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent || ''))
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 迟到的推荐不能覆盖用户正在进行的搜索结果。
@@ -925,6 +947,7 @@ try {
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('catalog-selection-hint').waitFor()
+  await page.waitForFunction(() => /候选 1 个商品/.test(document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent || ''))
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 提交期间慢返回的推荐不得自动切换正在提交的规格。

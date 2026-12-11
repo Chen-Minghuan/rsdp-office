@@ -106,7 +106,9 @@ const localImport = {
 }
 let historicalImportRequests = 0
 let currentRole = 'USER'
-await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: currentRole } } }))
+let currentUserId = 'MOCK-USER'
+let refreshedLocalName = ''
+await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: currentUserId, username: 'test', displayName: '测试用户', role: currentRole } } }))
 const reviewMock = createReviewConfirmMock()
 const defaultProject = {
   projectId: 'OFFICE-PROJECT-001', name: '默认办公项目', customerRequirements: '', requirementsRevision: 1,
@@ -235,9 +237,10 @@ await context.route('**/api/v1/**', async route => {
     localListRequests++
     localListQueries.push({ page: Number(url.searchParams.get('page') || 1), search: url.searchParams.get('search') || '' })
     if (failLocalList) return respond(null, 500)
+    if (currentUserId === 'MOCK-USER-B') return respond({ canWrite: false, products: [], hasMore: false, onCount: 0, offCount: 0 })
     const matches = [localProduct.name, localProduct.factoryModel, localProduct.factoryCode].some(value => value.toLowerCase().includes(query))
     return respond({ canWrite: catalogDealer || staffCanEditLocalProducts,
-      products: matches ? [localCatalogRow()] : [], hasMore: localListHasMore })
+      products: matches ? [{ ...localCatalogRow(), name: refreshedLocalName || localProduct.name }] : [], hasMore: localListHasMore })
   }
   if (url.pathname === `/api/v1/office/local-products/${localProduct.id}`) {
     return respond({ product: localProduct, variants: [
@@ -1210,6 +1213,26 @@ try {
   await codeSearch
   await page.getByRole('link', { name: new RegExp(localProduct.name) }).first().waitFor()
   assert.deepEqual(localListQueries.at(-1), { page: 1, search: localProduct.factoryCode })
+
+  const importRecordsLink = page.getByRole('link', { name: '导入记录', exact: true })
+  await importRecordsLink.click()
+  await heading('导入记录')
+  refreshedLocalName = `${localProduct.name} 已更新`
+  await page.goBack()
+  await localList.getByRole('link', { name: new RegExp(refreshedLocalName) }).waitFor()
+  assert.equal(await localSearch.inputValue(), localProduct.factoryCode)
+  assert.deepEqual(localListQueries.at(-1), { page: 1, search: localProduct.factoryCode })
+
+  await importRecordsLink.click()
+  await heading('导入记录')
+  currentUserId = 'MOCK-USER-B'
+  await page.goBack()
+  await localList.getByText('当前商品库暂无本地商品', { exact: true }).waitFor()
+  assert.equal(await localList.getByRole('link', { name: new RegExp(localProduct.name) }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: '新增商品', exact: true }).count(), 0)
+  assert.equal(await localSearch.inputValue(), '')
+  currentUserId = 'MOCK-USER'
+  refreshedLocalName = ''
 
   await page.getByRole('link', { name: '导入记录', exact: true }).click()
   await heading('导入记录')
