@@ -147,7 +147,7 @@ function onBeforeInput(event: InputEvent) {
     return
   }
   if (composing.value) return
-  if (event.inputType === 'insertText' && event.data === '@') {
+  if (event.inputType === 'insertText' && (event.data === '@' || event.data === '＠')) {
     event.preventDefault()
     const trigger = insertPlainText('@')
     pendingTrigger = { node: trigger, offset: 1 }
@@ -158,10 +158,38 @@ function onBeforeInput(event: InputEvent) {
   }
 }
 
+function openMentionAtCaret() {
+  const selection = window.getSelection()
+  const node = selection?.anchorNode
+  if (!(node instanceof Text) || !editor.value?.contains(node)) return false
+  const previous = node.textContent?.[selection.anchorOffset - 1]
+  if (previous !== '@' && previous !== '＠') return false
+  pendingTrigger = { node, offset: selection.anchorOffset }
+  listOpen.value = true
+  return true
+}
+
+function onInput(event: Event) {
+  syncDraft()
+  if (composing.value) return
+  const data = (event as InputEvent).data || ''
+  if (!data.includes('@') && !data.includes('＠')) {
+    if (listOpen.value) closeList()
+    return
+  }
+  openMentionAtCaret()
+}
+
+function onCompositionEnd() {
+  composing.value = false
+  syncDraft()
+  if (!openMentionAtCaret() && listOpen.value) closeList()
+}
+
 function selectProduct(product: CommentProduct) {
   if (props.disabled) return
   let range: Range
-  if (pendingTrigger?.node.isConnected && pendingTrigger.node.textContent?.[pendingTrigger.offset - 1] === '@') {
+  if (pendingTrigger?.node.isConnected && ['@', '＠'].includes(pendingTrigger.node.textContent?.[pendingTrigger.offset - 1] || '')) {
     range = document.createRange()
     range.setStart(pendingTrigger.node, pendingTrigger.offset - 1)
     range.setEnd(pendingTrigger.node, pendingTrigger.offset)
@@ -238,11 +266,11 @@ defineExpose({ readValue, focusMention })
       data-testid="proposal-comment-editor"
       data-placeholder="输入 @ 可引用当前空间的商品，再补充批注；点击 @商品名 可查看详情。"
       @beforeinput="onBeforeInput"
-      @input="syncDraft"
+      @input="onInput"
       @keydown="onKeydown"
       @paste="onPaste"
       @compositionstart="composing = true"
-      @compositionend="composing = false; syncDraft()"
+      @compositionend="onCompositionEnd"
     />
     <div v-if="listOpen" class="proposal-comment-product-list" data-testid="proposal-comment-product-list">
       <template v-if="products.length">
