@@ -47,9 +47,9 @@ try {
       const project = { projectId: 'OFFICE-PROJECT-001', name: '排版规划测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: [project] }) })
     }
-    if (path.endsWith('/cart') && route.request().method() === 'POST') {
-      const body = JSON.parse(route.request().postData() || '{}')
-      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: body }) })
+    // 撤销恢复购物车会调用新增接口；必须返回 CartDto，不能用通用空数组覆盖恢复的行 ID。
+    if (path === '/api/v1/office/projects/OFFICE-PROJECT-001/cart' && route.request().method() === 'POST') {
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: route.request().postDataJSON() }) })
     }
     const data = path.endsWith('/floor-plan/MEETING-TEST') ? source : path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : []
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
@@ -284,16 +284,11 @@ try {
   await page.getByTestId('layout-unchanged').waitFor()
   for (const width of [1440, 1100]) {
     await page.setViewportSize({ width, height: 900 })
-    const action = page.getByTestId('apply-layout')
-    const box = await action.boundingBox()
-    if (width > 1100) {
-      assert.ok(box.y >= 0 && box.y + box.height <= 900, `main action visible in 900px viewport at ${width}px: ${JSON.stringify(box)}`)
-    } else {
-      // 1100px 及以下按现有响应式契约改为纵向滚动，主操作需可滚动到达。
-      await action.scrollIntoViewIfNeeded()
-      const scrolledBox = await action.boundingBox()
-      assert.ok(scrolledBox.y >= 0 && scrolledBox.y + scrolledBox.height <= 900, `main action reachable after scrolling at ${width}px: ${JSON.stringify(scrolledBox)}`)
-    }
+    const applyButton = page.getByTestId('apply-layout')
+    // 桌面主操作首屏可见；1100px 产品选型按既有窄屏契约纵向排布，滚动后必须可达。
+    if (width === 1100) await applyButton.scrollIntoViewIfNeeded()
+    const box = await applyButton.boundingBox()
+    assert.ok(box.y >= 0 && box.y + box.height <= 900, `main action visible in 900px viewport at ${width}px: ${JSON.stringify(box)}`)
   }
   const beforeMixed = (await state()).objects
   await page.getByTestId('functional-category-sofa').click()
@@ -301,9 +296,9 @@ try {
   const mixedPanel = page.getByTestId('mixed-auto-layout-panel')
   assert.equal(await page.getByTestId('mixed-spacing-presets').count(), 0, '组合面板不再提供三档间距快捷按钮')
   assert.equal(await mixedPanel.getByText('标准方案间距 · 修改后三档联动', { exact: true }).count(), 0)
-  await mixedPanel.locator('label:has-text("离墙距离") input').fill('0')
-  await mixedPanel.locator('label:has-text("组合净距") input').fill('900')
-  await mixedPanel.locator('label:has-text("距保留家具") input').fill('0')
+  for (const label of ['离墙距离', '组合净距', '距保留家具']) {
+    assert.equal(await mixedPanel.locator(`label:has-text("${label}")`).count(), 0, `组合面板不再提供${label}输入`)
+  }
   await page.getByTestId('mixed-target-seats').fill('0')
   assert.equal(await page.getByTestId('mixed-layout-count').innerText(), '4 件', '办公桌椅与沙发茶几各一套，不按空间尽量排满')
   assert.equal(await page.locator('[data-preview-id]').count(), 0, '选择功能模块不会立即出图')

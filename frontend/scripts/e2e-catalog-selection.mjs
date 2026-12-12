@@ -341,6 +341,7 @@ try {
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('catalog-selection-hint').waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent?.includes('候选 1 个商品'))
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 商品库底部栏点击其他位置：切到该家具的框式推荐。
@@ -565,12 +566,13 @@ try {
   assert.equal(final.objects.find(item => item.id === 'D1').productId, '', '非目标家具不得被绑定')
   assert.equal(final.cart.length, 2)
 
-  // 同组角标：组号-子序号，单件组不标；画布单选家具提供「单独选品」入口。
+  // 同组角标逐件关联选品：已选显示勾加组号，单件未选组不标。
   await page.goto(`${baseUrl}/canvas?mode=design&view=products&floorId=${floorId}&zoneId=Z`, { waitUntil: 'networkidle' })
   await page.getByTestId('canvas-furniture-strip').waitFor()
-  assert.equal(await page.getByTestId('furniture-group-badge-C1').textContent(), '1-1', '同组第一把角标为组号-子序号')
-  assert.equal(await page.getByTestId('furniture-group-badge-C2').textContent(), '1-2')
-  assert.equal(await page.getByTestId('furniture-group-badge-D1').count(), 0, '单件组不显示角标')
+  assert.equal(await page.getByTestId('furniture-group-badge-C1').textContent(), '✓ 1-1', '同组第一把已选品显示勾加组号')
+  assert.equal(await page.getByTestId('furniture-group-badge-C2').textContent(), '✓ 1-2', '同组第二把已选品显示勾加组号')
+  assert.equal(await page.getByTestId('furniture-group-badge-D1').count(), 0, '单件未选组不显示角标')
+  assert.equal(await page.getByTestId('furniture-selection-badge-D1').count(), 0, '单件未选品不显示中心勾')
   await page.getByTestId('furniture-strip-item-C1').hover()
   const canvasDetails = page.getByTestId('catalog-selection-items-C1')
   await canvasDetails.waitFor()
@@ -897,6 +899,7 @@ try {
   await page.getByRole('button', { name: '重试' }).click()
   await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('catalog-selection-hint').waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent?.includes('候选 1 个商品'))
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 迟到的推荐不能覆盖用户正在进行的搜索结果。
@@ -925,6 +928,7 @@ try {
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('catalog-selection-hint').waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent?.includes('候选 1 个商品'))
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 提交期间慢返回的推荐不得自动切换正在提交的规格。

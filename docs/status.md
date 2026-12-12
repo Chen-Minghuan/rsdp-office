@@ -8,7 +8,33 @@
 
 2026-12-11 [GEOM-016 矩形布置区角点缩放](tasks/GEOM-016-layout-boundary.md#2026-12-11-矩形布置区角点缩放) 新绘制的矩形/多边形布置区分别持久化 `shape=rect/polygon`；矩形拖角固定对角、沿局部邻边非等比缩放并保持直角，支持空间旋转后的矩形，退化或翻转时保留最后有效预览。普通多边形及无 `shape` 旧区域仍只编辑单顶点，不做启发式迁移。前端构建、18 组纯函数断言、布置区/设施专项及主工作流模拟 UI 通过；真实后端/数据库、人工业务验收、独立 lint/typecheck、Java/CAD 未执行，未提交或部署。
 
+2026-12-12 [LAYOUT-055 参考原图评审修复](tasks/LAYOUT-055-direct-reference-recognition.md) 非空画布在裁图成功并复核修订后才清空；比例无效的识别项由后端降为 low。布置区显隐、改名和设主保留参考草稿。尺寸弹窗绑定打开时的家具并保留待提交尺寸，草稿越界按正式占地校验，S04 白模沿用二维的基准朝向。验证结果见任务记录。
+
+2026-12-12 [PR #98 家具选品角标评审修复](bug-records/BUG-001-furniture-selection-fill-opacity.md#pr-98-评审修复) 将组合角标的勾置于组号上方，缩小左右留白。50% 缩放时验证密集排列的相邻组号可完整读取。补齐专项脚本的 `jiti` 直接开发依赖，锁文件安装、前端构建和角标模拟 UI 回归通过。
+
+2026-12-12 家具选品角标按实测反馈恢复原紫色 `bg-accent`，家具主体填充改为不透明 `accent-tint` 浅紫；色块尺寸保持上一版固定 18px，未采用分级缩放方案。前端构建与全量浏览器回归通过，覆盖 82 个注册模板、无模板家具及 50%/100%/200% 缩放；紫色桌面 MOCK 观感已复核。组号、逐件选品、选中蓝描边和占地重叠逻辑不变，未提交、未部署。
+
+2026-12-11 家具选品展示定稿为「中心状态角标 + 极淡绿底」，废弃星标及屏幕外接框定位。单件已选显示绿色勾；同模块至少两件时沿用原 `catalogSelectionSlots` 组号，已选为 `✓ 1-1`、未选为 `1-2`，组内逐件判断并随增删自动切换；角标固定在家具中心，旋转、镜像和缩放不跳动，当前选中蓝描边与占地重叠样式不变。「② 选品」右侧显示 `✓ 已选品`。[BUG-001](bug-records/BUG-001-furniture-selection-fill-opacity.md) 修复 `fill-opacity: 0.18` 导致底图穿透的问题，家具填充统一为不透明 `#e8f6ed`。前端构建、`e2e:furniture-selection-badges`（82 个注册模板及无模板家具）、`e2e:catalog-selection`、`e2e:module-recommendations` 和桌面浏览器 MOCK 复核通过；选品脚本候选提示补充加载完成等待。真实业务联调与人工验收未执行，未提交、未部署。
+
+2026-12-11 [LAYOUT-055 分支评审补测与测试入口修复](tasks/LAYOUT-055-direct-reference-recognition.md) 规范/需求双轴评审未发现生产代码硬性契约问题；补齐三份任务元数据，修正排版规划购物车 CartDto、页签恢复和窄屏可达断言、单空间推荐前画布保存 mock，以及自动布局权限与模块选择器。前端构建、五项布局/参考纯函数、`e2e:preview-drag`、`e2e:multi-furniture`、`e2e:single-space`、`e2e:workflows`、`MOCK_API=1 e2e:smoke`、完整 `e2e:layout-planning` 与 `e2e:auto-layout` 通过；Java 全量 743 项，0 失败、0 错误、77 跳过。UI 均为本机 Chrome + 模拟 API；真实后端/Qwen、业务验收、独立 lint/typecheck、统一 CI 和 CAD 测试未执行，CAD 代码未改动。
+
+2026-12-11 [LAYOUT-043 组合面板移除综合评分排序](tasks/LAYOUT-043-reference-and-mixed-layout.md) 删除「综合评分排序」开关，组合求解不再传 `scoreMode`，自动组合和参考原图应用偏好均显式剔除该字段，固定使用默认 legacy 排序；共享 balanced 算法和单模块入口不变。前端构建、`test:mixed-layout`、`e2e:preview-drag` 通过，专项实际断言开关不存在、应用后偏好无 `scoreMode`，并继续覆盖组合生成/拖动/应用及参考识别。浏览器使用本机 Chrome 和模拟 API；真实联调、业务验收、独立 lint/typecheck 与统一 CI 未执行。
+
+2026-12-11 [LAYOUT-043 组合面板移除三项间距输入](tasks/LAYOUT-043-reference-and-mixed-layout.md) 删除「离墙距离、组合净距、距保留家具」三个可调输入及可变状态，新组合固定使用 `OFFICE_LAYOUT_SPACING`（0/900/0 mm）；算法、默认约束、历史布局间距及参考原图全零间距不变。前端构建、`test:mixed-layout`、`e2e:preview-drag` 通过，专项实际断言三个输入不存在并覆盖后续组合与参考流程；`e2e:layout-planning` 仍停在既有第 198 行撤销选品断言，未进入本次组合段。浏览器使用本机 Chrome 和模拟 API；真实联调、业务验收、独立 lint/typecheck 与统一 CI 未执行。
+
+2026-12-11 [LAYOUT-055 参考识别固定图例宽深提示词](tasks/LAYOUT-055-direct-reference-recognition.md) 提示词要求模型选定一条图例记录后，按固定 widthMm/depthMm、方向和有效 crop 尺度生成同中心归一化 bbox，同一 templateId 多规格不得混用，不得按绘制大小、遮挡或截断缩放；缺少尺度时低可信且不保证固定毫米尺寸。仅改提示词和请求断言，后端响应与前端家具几何不做二次覆写。JDK 21 定向 42 项通过；Java 全量 727 项，0 失败、0 错误、67 跳过；真实 Qwen 遵守提示词与固定图纸业务验收未执行。
+
+2026-12-11 [LAYOUT-055 参考草稿右键编辑](tasks/LAYOUT-055-direct-reference-recognition.md) 草稿家具右键打开共用尺寸弹窗，支持毫米宽深、原位换图例、水平镜像、复制、90°/任意角度旋转与删除；操作仅更新归一化草稿和 manual 证据，任意角度保留本地宽深，仍须显式应用并通过完整校验。前端构建、两项纯函数、`e2e:preview-drag`、`e2e:multi-furniture`、`e2e:single-space` 与 `e2e:workflows` 通过；浏览器均使用模拟 API 和本机 Chrome，真实后端/Qwen、业务验收、独立 lint/typecheck 与统一 CI 未执行。
+
+2026-12-11 [LAYOUT-055 紫色按钮直调参考识别与草稿确认](tasks/LAYOUT-055-direct-reference-recognition.md) 保留删除独立面板、类型/图例选择和紫色按钮直调 recognize，恢复可编辑参考草稿：全部有效项（含 low）识别后不写正式家具，用户可选择、拖动、旋转、删除；low 逐项确认或删除，实际操作记录 manual。草稿重叠双方及超出当前空间轮廓的项实时显示红色虚线，解除重叠时双方红边同步消失。只有显式「应用当前方案」才执行完整校验并写入，重叠等失败保留草稿和任务。保留实际尺度上下文、清空确认、取消、跨页编辑快照、来源/排版签名和防旧结果覆盖。前端构建、两项纯函数、`e2e:preview-drag` 与 `e2e:workflows` 通过；专项覆盖重叠/越界红边及两个 high bbox 重叠后拖动解除再应用。`e2e:layout-planning` 仍停在既有「undo restores associated selections」断言，未改撤销/购物车逻辑。浏览器均使用模拟 API 和本机 Chrome；真实后端/Qwen、业务验收、独立 lint/typecheck 与统一 CI 未执行。
+
+
 2026-12-10 [PROJECT-006 项目总览固定参考图](tasks/PROJECT-006-fixed-project-reference-cover.md) 删除项目级参考图上传、保存、DTO/实体字段及旧 PATCH，所有项目总览改用同一前端固定 PNG；保留楼层参考图、共享上传组件与历史数据库列，不识别固定图片。当前复验的前端构建、主工作流/项目楼层/楼层参考图/项目权限/模块推荐/账号隔离/项目刷新/项目阶段及模拟冒烟均通过（浏览器均拦截 API）；补测历史项目图片字段不会触发旧图请求，并按 HOME-001 修正账号隔离脚本的默认展厅流程。Java 全量 730 项、0 失败、0 错误、77 项数据库环境门控跳过。真实后端/PostgreSQL、人工业务验收、独立 lint/typecheck 与 CI 未执行；本次测试与文档补全尚未提交，未部署。
+2026-12-10 [LAYOUT-054 识别评审修复](tasks/LAYOUT-054-reference-orientation-evidence.md) 中背转椅按 S04 基准朝向额外映射 180°；方向性家具的 `NONE` 不再保留 high/mid；L 型桌在左右翼镜像尚未支持前统一 low；非法 group 的回退 ID 避开当前响应内全部合法和已分配 ID。Java 定向 42 项、前端构建及完整 `e2e:preview-drag` 通过，浏览器实际覆盖 S04 外层 180°、内部 0°。默认 JDK/Playwright 环境失败及旧构建入口超时已记录并在切换 JDK 21、本机 Chrome 和重建后解决；真实 Qwen 与业务验收未执行。
+
+2026-12-09 [LAYOUT-054 家具方向证据与确定性角度映射](tasks/LAYOUT-054-reference-orientation-evidence.md) 家具识别内部协议改为 `featureDirection/longAxis`，模型不再计算数值角度；后端固定映射 DOWN/LEFT/UP/RIGHT 为 0/90/180/270°，无方向家具按长轴换算，UNKNOWN、非法、缺失及旧式仅数值角度响应强制 low。对外 `FurnitureMark`、控制器和前端生产渲染不变；方形 L 桌仍按突出部分判断。Java 全量 726 项、0 失败、67 跳过，前端构建、混合布局纯函数及完整 `e2e:preview-drag` 通过，实际覆盖 L 桌外层 270°、内部 0° 图例和后续应用流程。测试入口同步当前选品工作区路由与款式推荐页签；真实 Qwen、用户样本及旋转版本准确率验收未执行。
+
+2026-12-09 [LAYOUT-053 家具识别实际空间比例](tasks/LAYOUT-053-reference-scale-context.md) 识别接口新增可选 `spaceContext`（裁图毫米宽深、房间宽深/净面积）；后端从准备后的裁图读取像素宽高，按裁图毫米计算 mm/px 并注入 `{{SPATIAL_CONTEXT}}`，提示词据此估算家具占地宽深、对比图例规格并判断朝向。3% 宽高比不一致、房间面积量级不可能或字段非法时整体降级为无比例识别；返回仍是归一化 bbox，不新增毫米字段。Java 全量 724 项、0 失败、67 跳过；前端构建、`test:layout-reference-task`、`test:mixed-layout`、`MOCK_API=1 e2e:smoke` 与 `e2e:workflows` 通过。`e2e:preview-drag` 在既有「家具吸附」按钮等待处超时，未进入参考识别，真实 Qwen 精度与业务验收未执行。
 
 2026-12-10 [CAT-013 本地 main 合并选品与搜索](tasks/CAT-013-catalog-selection-tray.md#本地-main-同步两库搜索与规格推荐) 四种办公桌进入商品库时带入桌型关键词，可切换至尺寸推荐；其他家具位置沿用规格推荐。
 
