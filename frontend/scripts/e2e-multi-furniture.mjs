@@ -350,8 +350,8 @@ try {
     const beforeCopy = await items()
     const originalBeforeCopy = beforeCopy.find(f => f.id === 'DIALOG-A')
     await sizeDialog.getByTestId('size-dialog-duplicate').click()
-    await page.locator('p[role="status"]').filter({ hasText: '已复制；提示：' }).waitFor()
-    assert.equal(await sizeDialog.getByRole('alert').count(), 0, '复制软提示不得显示为弹窗错误')
+    await page.locator('p[role="status"]').filter({ hasText: '已复制当前模块' }).waitFor()
+    assert.equal(await sizeDialog.getByRole('alert').count(), 0, '副本本身无净空问题时不得沿用原件的旧提示，也不显示弹窗错误')
     const afterCopy = await items()
     const originalIds = new Set(beforeCopy.map(f => f.id))
     const copy = afterCopy.find(f => !originalIds.has(f.id))
@@ -406,6 +406,7 @@ try {
       const copy = store.objects.find(item => item.kind === 'furniture' && !items.some(original => original.id === item.id))
       return {
         result: result === null || result.startsWith('已复制') ? '已复制' : result,
+        warning: result?.includes('座椅一侧离墙净空不足 560mm') || false,
         count: store.objects.filter(item => item.kind === 'furniture').length,
         copy: copy ? { x: copy.x, y: copy.y } : null,
       }
@@ -413,16 +414,99 @@ try {
     return {
       small: run([furniture('SMALL', 1000, 1000, 100, 100)], 'SMALL'),
       edge: run([furniture('EDGE', 3900, 1000, 2000, 800)], 'EDGE'),
-      overlap: run([furniture('SOURCE', 1000, 1000), furniture('BLOCKER', 1200, 1200)], 'SOURCE'),
+      overlap: run([furniture('SOURCE', 1000, 1000), furniture('BLOCKER', 1200, 1200)], 'SOURCE', { w: 6000, h: 2500 }),
       blocked: run([furniture('ONLY', 100, 100)], 'ONLY', { w: 1000, h: 700 }),
     }
   })
   assert.deepEqual(duplicateFallbacks, {
-    small: { result: '已复制', count: 2, copy: { x: 1200, y: 1200 } },
-    edge: { result: '已复制', count: 2, copy: { x: 3900, y: 2000 } },
-    overlap: { result: '已复制', count: 3, copy: { x: 2000, y: 1700 } },
-    blocked: { result: '附近没有可放置副本的空位，请先挪动原模块或腾出空间', count: 1, copy: null },
-  }, '复制应依次尝试其他方向，同时校验重叠；全部不可用时明确报错且不写入')
+    small: { result: '已复制', warning: false, count: 2, copy: { x: 1200, y: 1200 } },
+    edge: { result: '已复制', warning: false, count: 2, copy: { x: 3900, y: 2000 } },
+    overlap: { result: '已复制', warning: true, count: 3, copy: { x: 2000, y: 1700 } },
+    blocked: { result: '附近没有可放置副本的空位，请先挪动原模块或腾出空间', warning: false, count: 1, copy: null },
+  }, '复制应依次尝试其他方向，同时校验重叠；副本自身净空不足要提示；全部不可用时明确报错且不写入')
+  const pasteWarning = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects = [
+      { id: 'ROOM', kind: 'zone', x: 0, y: 0, w: 6000, h: 2500, name: 'ROOM', reviewUnit: 'mm', polygon: [[0, 0], [6000, 0], [6000, 2500], [0, 2500]] },
+      { id: 'SOURCE', kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'desk-straight', label: 'SOURCE', x: 1000, y: 1000, w: 800, h: 500, rotation: 0, layoutConfirmed: true },
+      { id: 'BLOCKER', kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'desk-straight', label: 'BLOCKER', x: 1200, y: 1200, w: 800, h: 500, rotation: 0, layoutConfirmed: true },
+    ]
+    store.copyFurnitureSelection(['SOURCE'], 'ROOM')
+    return store.pasteFurnitureClipboard('ROOM')
+  })
+  assert.match(pasteWarning || '', /^已粘贴；提示：.*座椅一侧离墙净空不足 560mm/, '粘贴也要检查副本自身的座椅净空')
+
+  const mirrorCollision = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects = [
+      { id: 'ROOM', kind: 'zone', x: 0, y: 0, w: 6000, h: 4000, name: 'ROOM', reviewUnit: 'mm', polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]] },
+      { id: 'L', kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'desk-l', label: 'L', x: 1000, y: 1000, w: 1400, h: 1400, wingWidthMm: 550, rotation: 0, layoutConfirmed: true },
+      { id: 'C', kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'chair-office', label: 'C', x: 1150, y: 1900, w: 550, h: 580, rotation: 0, layoutRole: 'seat', layoutConfirmed: true },
+    ]
+    const before = JSON.stringify(store.objects)
+    const revision = store.canvasRevision
+    const result = store.mirrorFurnitureGroup(['L'], 'ROOM', 'y')
+    return { result, unchanged: JSON.stringify(store.objects) === before, revisionUnchanged: store.canvasRevision === revision }
+  })
+  assert.match(mirrorCollision.result || '', /占地重叠/, '镜像后的 L 桌主台面与椅子重叠时必须拒绝')
+  assert.equal(mirrorCollision.unchanged, true, '镜像硬校验失败不得写入草稿')
+  assert.equal(mirrorCollision.revisionUnchanged, true, '镜像硬校验失败不得产生新修订')
+
+  const moduleReplacement = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects = [
+      { id: 'ROOM', kind: 'zone', x: 0, y: 0, w: 6000, h: 4000, name: 'ROOM', reviewUnit: 'mm', polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]] },
+      { id: 'REPLACE', kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'desk-straight', label: 'REPLACE', x: 1000, y: 1000, w: 1200, h: 600, rotation: 0, layoutConfirmed: true },
+    ]
+    const result = store.replaceFurnitureModule('REPLACE', 'desk-l')
+    return { result, templateId: store.objects.find(item => item.id === 'REPLACE').furnitureTemplateId }
+  })
+  assert.equal(moduleReplacement.result, null)
+  assert.equal(moduleReplacement.templateId, 'desk-l', '模块替换仍使用当前布局计算提示，不受复制提示修复影响')
+
+  const compactCopies = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const reset = () => {
+      store.objects = [
+        { id: 'ROOM', kind: 'zone', x: 0, y: 0, w: 2500, h: 650, name: 'ROOM', reviewUnit: 'mm', polygon: [[0, 0], [2500, 0], [2500, 650], [0, 650]] },
+        { id: 'NARROW', kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'desk-straight', label: 'NARROW', x: 50, y: 20, w: 1200, h: 600, rotation: 0, layoutConfirmed: true },
+      ]
+    }
+    const copyPosition = () => {
+      const copy = store.objects.find(item => item.kind === 'furniture' && item.id !== 'NARROW')
+      return copy ? { x: copy.x, y: copy.y } : null
+    }
+    reset()
+    const directResult = store.duplicateFurniture('NARROW')
+    const direct = copyPosition()
+    reset()
+    store.copyFurnitureSelection(['NARROW'], 'ROOM')
+    const pasteResult = store.pasteFurnitureClipboard('ROOM')
+    return { directResult, pasteResult, direct, pasted: copyPosition() }
+  })
+  assert.equal(compactCopies.directResult?.startsWith('已复制'), true, compactCopies.directResult || '窄空间直接复制应成功')
+  assert.equal(compactCopies.pasteResult?.startsWith('已粘贴'), true, compactCopies.pasteResult || '窄空间粘贴应成功')
+  assert.deepEqual(compactCopies.direct, { x: 1270, y: 20 }, '直接复制应尝试 20mm 紧凑横向间距')
+  assert.deepEqual(compactCopies.pasted, { x: 1270, y: 20 }, '粘贴与直接复制共享紧凑落位')
+
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects = [
+      { id: 'ROOM', kind: 'zone', x: 0, y: 0, w: 2500, h: 650, name: 'ROOM', reviewUnit: 'mm', polygon: [[0, 0], [2500, 0], [2500, 650], [0, 650]] },
+      { id: 'NARROW-UI', kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'desk-straight', label: 'NARROW-UI', x: 50, y: 20, w: 1200, h: 600, rotation: 0, layoutConfirmed: true },
+    ]
+  })
+  await item('NARROW-UI').waitFor()
+  await item('NARROW-UI').click()
+  await page.keyboard.press('Control+C')
+  await page.keyboard.press('Control+V')
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.furnitureForZone('ROOM').length === 2
+  })
+  const narrowPaste = (await items()).find(item => item.id !== 'NARROW-UI')
+  assert.deepEqual({ x: narrowPaste.x, y: narrowPaste.y }, { x: 1270, y: 20 }, 'Ctrl+C/V 在窄空间也能粘贴到合法位置')
+
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const zone = (id, x) => ({ id, kind: 'zone', x, y: 0, w: 6000, h: 4000, name: id, reviewUnit: 'mm', polygon: [[x, 0], [x + 6000, 0], [x + 6000, 4000], [x, 4000]] })

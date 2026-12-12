@@ -27,6 +27,7 @@ import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 
 
 const store = useOfficeStore()
+const recognitionGuard = useRecognitionGuard()
 const props = defineProps<{
   showDimensions: boolean
   floorPlanImageUrl: string
@@ -849,10 +850,14 @@ function copySelection() {
   if (store.copyFurnitureSelection(selectedFurnitureIds.value, store.designZoneId)) moveProblem.value = ''
 }
 
-function pasteSelection() {
+async function pasteSelection() {
   if (mode.value !== 'design' || !store.designZoneId || !store.furnitureClipboard) return
+  const zoneId = store.designZoneId, clipboard = store.furnitureClipboard
+  if (!await recognitionGuard.gateFurnitureEdit(zoneId)) return
+  if (mode.value !== 'design' || store.designZoneId !== zoneId || store.furnitureClipboard !== clipboard
+    || placing.value || channelPlacing.value || drag.value || activeReference.value) return
   const before = new Set(store.objects.map(item => item.id))
-  const result = store.pasteFurnitureClipboard(store.designZoneId)
+  const result = store.pasteFurnitureClipboard(zoneId)
   moveProblem.value = result || ''
   if (!result || result.startsWith('已粘贴')) selectCopiedFurniture(before)
 }
@@ -1991,7 +1996,7 @@ function onKeydown(e: KeyboardEvent) {
     }
     if (key === 'v' && store.furnitureClipboard && !placing.value && !channelPlacing.value && !drag.value && !activeReference.value) {
       e.preventDefault()
-      pasteSelection()
+      void pasteSelection()
       return
     }
     if (key === 'v' && !activeReference.value && !channelPlacing.value && store.channelClipboard?.zoneId === designZone.value.id && store.beginChannelPlacement(designZone.value.id)) {

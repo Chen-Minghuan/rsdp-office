@@ -250,12 +250,32 @@ function planFurnitureCopies(zone: ZoneObject, items: FurnitureObject[], existin
   const minY = Math.min(...footprints.map(item => item.y))
   const right = Math.max(...footprints.map(item => item.x + item.w)) - minX + 200
   const down = Math.max(...footprints.map(item => item.y + item.h)) - minY + 200
+  const groupWidth = right - 200, groupDepth = down - 200
   const offsets: Array<[number, number]> = [
     [200, 200], [right, down], [right, 0], [0, down], [right, -down],
     [-right, down], [-right, 0], [0, -down], [-right, -down],
     [right * 2, down], [right, down * 2], [-right * 2, down], [right, -down * 2],
   ]
-  for (const [dx, dy] of offsets) {
+  for (const gap of [20, 0]) {
+    const compactRight = groupWidth + gap, compactDown = groupDepth + gap
+    offsets.push(
+      [compactRight, 0], [0, compactDown], [-compactRight, 0], [0, -compactDown],
+      [compactRight, compactDown], [compactRight, -compactDown], [-compactRight, compactDown], [-compactRight, -compactDown],
+    )
+  }
+  const room = zone.polygon || []
+  if (room.length) {
+    const roomMinX = Math.min(...room.map(point => point[0])), roomMaxX = Math.max(...room.map(point => point[0]))
+    const roomMinY = Math.min(...room.map(point => point[1])), roomMaxY = Math.max(...room.map(point => point[1]))
+    const groupMaxX = minX + groupWidth, groupMaxY = minY + groupDepth
+    offsets.push(
+      [roomMinX - minX, 0], [roomMaxX - groupMaxX, 0], [0, roomMinY - minY], [0, roomMaxY - groupMaxY],
+      [roomMinX - minX, roomMinY - minY], [roomMaxX - groupMaxX, roomMinY - minY],
+      [roomMinX - minX, roomMaxY - groupMaxY], [roomMaxX - groupMaxX, roomMaxY - groupMaxY],
+    )
+  }
+  const uniqueOffsets = [...new Map(offsets.map(offset => [offset.join(','), offset])).values()]
+  for (const [dx, dy] of uniqueOffsets) {
     const copies: FurnitureObject[] = []
     for (const item of items) {
       const candidate: FurnitureObject = {
@@ -1036,7 +1056,7 @@ export const useOfficeStore = defineStore('office', {
         this.objects.push(...copies)
         current.forEach(entry => { entry.layoutConfirmed = false })
       })
-      const warning = officeFurnitureMoveWarning(zone, current)
+      const warning = officeFurnitureMoveWarning(zone, copies)
       return warning ? `已复制；提示：${warning}，确认排版时会被拦截` : null
     },
 
@@ -1064,14 +1084,23 @@ export const useOfficeStore = defineStore('office', {
         this.objects.push(...copies)
         current.forEach(entry => { entry.layoutConfirmed = false })
       })
-      const warning = officeFurnitureMoveWarning(zone, current)
+      const warning = officeFurnitureMoveWarning(zone, copies)
       return warning ? `已粘贴；提示：${warning}，确认排版时会被拦截` : null
     },
 
     mirrorFurnitureGroup(ids: string[], zoneId: string, axis: 'x' | 'y' = 'x'): string | null {
+      const zone = this.zones.find(item => item.id === zoneId)
       const selected = new Set(ids)
-      const items = this.furnitureForZone(zoneId).filter(item => selected.has(item.id))
-      if (!items.length || items.length !== selected.size) return '所选家具无效'
+      const current = this.furnitureForZone(zoneId)
+      const items = current.filter(item => selected.has(item.id))
+      if (!zone || !items.length || items.length !== selected.size) return '所选家具无效'
+      const candidates = items.map(item => axis === 'y'
+        ? { ...item, mirrorY: !item.mirrorY }
+        : { ...item, mirrorX: !item.mirrorX })
+      const remaining = current.filter(item => !selected.has(item.id))
+      const mirroredLayout = [...remaining, ...candidates]
+      const problem = candidates.map(candidate => officeFurnitureMoveProblem(zone, [candidate], mirroredLayout)).find(Boolean)
+      if (problem) return problem
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
         items.forEach(item => {

@@ -1,9 +1,9 @@
 # LAYOUT-053 家具批量复制粘贴与垂直镜像
 
-状态：已编码，专项自动化验证通过，待真实业务页面人工验收
-更新日期：2026-12-10
+状态：052/053 已创建 PR，后续复核发现的问题由 LAYOUT-054 修复并待人工验收
+更新日期：2026-12-12
 负责人：hxy（AI 会话）
-基线/交付版本：工作区（分支 `hxy/layout-furniture-copy-mirror`），未提交、未推送
+基线/交付版本：分支 `hxy/layout-furniture-copy-mirror`，[PR #91](https://github.com/Chen-Minghuan/rsdp-office/pull/91) 包含 052→053 两个提交；LAYOUT-054 后续修复已追加到同一 PR
 关联：[LAYOUT-051 通道复制](LAYOUT-051-channel-copy-placement.md)、[LAYOUT-052 多方向落位](LAYOUT-052-duplicate-furniture-fallback-placement.md)
 
 ## 背景与需求
@@ -122,4 +122,4 @@ mirrorFurnitureGroup(ids: string[], zoneId: string, axis: 'x' | 'y' = 'x'): stri
 
 ## 交付状态
 
-当前保留在 `hxy/layout-furniture-copy-mirror`，052 与 053 均未提交、未推送、未创建 PR。等待用户统一实测；只有获得明确许可后才按 052→053 分 commit，并沿用既定单 PR 流程。
+052 与 053 已按两个 commit 创建 [PR #91](https://github.com/Chen-Minghuan/rsdp-office/pull/91)，未合并。后续精确复现发现镜像校验、Java 确认、识别粘贴门禁、紧凑复制、副本提示和配椅朝向六项问题，由 [LAYOUT-054](LAYOUT-054-furniture-validation-door-wall.md) 修复；后续修复已追加到同一 PR，等待用户实测。

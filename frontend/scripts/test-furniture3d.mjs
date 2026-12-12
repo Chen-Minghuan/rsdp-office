@@ -100,6 +100,7 @@ const verticalChair = buildProceduralFurniture({ kind: 'chair', w: 650, d: 650, 
 assert.equal(verticalChair.children[0].scale.z, -1, '垂直镜像应翻转家具前后方向')
 const verticalChairFootprint = footprintOf(verticalChair)
 assert.ok(verticalChairFootprint.w <= 650.01 && verticalChairFootprint.d <= 650.01 && verticalChairFootprint.minY >= -0.01, '垂直镜像不改变椅子占地或落地高度')
+assert.ok(verticalChairFootprint.box3.max.z > 650 / 2 - 130, '垂直镜像后靠背应翻到 +z 侧，而不是只移动椅位')
 
 const lDesk = buildProceduralFurniture({ kind: 'l-desk', w: 1400, d: 1400, heightMm: 750 })
 const lf = footprintOf(lDesk)
