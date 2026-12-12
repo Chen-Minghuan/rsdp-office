@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { authEnabled } from '~/composables/useAuth'
 
-const router = useRouter()
+const route = useRoute()
+const { isProjectOverview } = useWorkspaceNavigation()
 const auth = useAuth()
 const mobileOpen = ref(false)
 const sidebarContentId = useId()
-watch(router.currentRoute, () => { mobileOpen.value = false })
+watch(route, () => { mobileOpen.value = false })
 
 const defaultSidebarWidth = 240
 const minSidebarWidth = 192
@@ -82,7 +83,7 @@ onBeforeUnmount(() => {
     <div :id="sidebarContentId" class="sidebar-content max-h-[45dvh] flex-col overflow-y-auto p-3 md:flex md:h-full md:max-h-none" :class="mobileOpen ? 'flex' : 'hidden'">
       <ProjectFloorTree class="mb-3" />
       <nav class="grid gap-1" aria-label="工作区导航">
-        <NuxtLink to="/products/import-records" class="flex items-center gap-2 px-2.5 py-2 text-sm text-neutral-700 hover:bg-neutral-100" exact-active-class="font-semibold">
+        <NuxtLink v-if="!isProjectOverview" to="/products/import-records" class="flex items-center gap-2 px-2.5 py-2 text-sm text-neutral-700 hover:bg-neutral-100" exact-active-class="font-semibold">
           <AppIcon name="documentText" />
           导入记录
         </NuxtLink>

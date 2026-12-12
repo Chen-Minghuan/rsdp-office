@@ -11,7 +11,6 @@ const project = {
   requirementsRevision: 1,
   leader: { userId: 'DEALER-1', username: 'dealer', displayName: '开发经销商主号', role: 'LEADER' },
   collaborators: [],
-  referenceImages: [],
   floors: [{ projectId: 'PROJ-1', floorId: 'FLOOR-1', name: '1F', sortOrder: 1 }],
 }
 const quote = {

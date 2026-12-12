@@ -1,6 +1,48 @@
 # GEOM-016 家具布置区（多布置区）
 
-日期：2026-10-27 起草，2026-10-30 定稿并实现。状态：已实现（单空间画布 UI、前后端校验、模拟 API 验证通过）；真实业务验收未执行。
+状态：已编码待验证（真实业务验收未执行）
+更新日期：2026-12-11
+基线/交付版本：审查基线 `main@5bb6bdf5`；功能提交至 `8464eef6`；2026-12-12 审查测试补充为未提交工作区
+关联：[产品需求](../product-requirements.md)、[架构契约](../architecture.md)、[WORKSPACE-005](WORKSPACE-005-project-overview-navigation.md)
+
+日期：2026-10-27 起草，2026-10-30 定稿并实现。历史实现与验证记录保留如下；2026-12-11 起泡泡图仅用于可视化，不再限制家具可排范围，见下方最新章节。
+
+## 2026-12-12 审查复验与数值容差补充
+
+- 矩形/椭圆控制框识别使用两类**计算容差**：相邻边点积除以两边长度乘积后的无量纲正交误差上限为 `1e-6`；第四角闭合误差上限为 `max(0.01 mm, 两邻边长度之和 × 1e-6)`。前者避免不同边长下的绝对点积尺度漂移，后者以毫米下限吸收旋转、校准和浮点变换尾差；均不是现场测量、施工或行业验收容差。
+- `test:layout-regions` 新增正交误差和闭合误差的阈值内接受、阈值外拒绝用例，并将历史遗漏的完成计数从 16 修正为实际的 24 组；最终 24 组全部通过。新增用例首次因误改固定角导致测试夹具不成立，修正为第四角偏移后通过，未修改生产几何规则。
+- 白模派生场景现在与二维一致，过滤 `visible=false` 的泡泡图；`test:white-model` 新增启用但隐藏区域用例并通过。`e2e:white-model` 补齐画布 PUT 保存回执，将装修样例移到不重叠位置以遵守现行排版门禁，并移除不再由 store 单独负责的 URL 跳转等待，最终完整通过；浏览器仍全部拦截 API。
+- 最终复验：`pnpm --dir frontend build`、`test:layout-regions` 24 组、`test:white-model`、`e2e:layout-regions`、`e2e:project-floors`、`e2e:workflows` 和 `e2e:white-model` 通过。构建保留既有重复自动导入、大 chunk 与依赖弃用警告；真实后端/PostgreSQL、人工业务验收、独立 lint/typecheck、CAD 与统一 CI 未执行。
+
+## 2026-12-11 泡泡图新增家具与取消家具边界拦截
+
+- 矩形/椭圆泡泡图快捷工具栏增加「添加家具」，打开现有家具模块目录；点击泡泡图内部进入既有家具放置链路，家具继续通过 `zoneId` 归属真实房间，不新增 `regionId` 或独立家具体系。修复泡泡图 `pointerdown.stop` 吞掉家具放置点击的问题。
+- 手动新增、移动、旋转、尺寸编辑、复制、确认、自动排版、组合排版及 Java 保存/确认核验不再使用泡泡图边界；家具可以完全或部分位于泡泡图外。`enabled`、`visible`、`isPrimary` 仅保留展示/编辑语义，泡泡图修改导致排版确认失效的既有版本规则不变。
+- 真实房间完整轮廓仍是硬边界，家具不得部分越出真实房间；碰撞、柱、门洞/禁放区、通道、组合离墙及净距规则保持。泡泡图自身仍校验自交、退化和越出真实房间，不静默裁切。
+- 前端纯函数：`pnpm --dir frontend test:layout-regions`（16 组）、`test:layout-planning`、`test:mixed-layout`、`test:auto-layout`、`test:layout-channels` 均通过。自动排版新增用例最初因 `deskRequest` 声明顺序报 TDZ，调整夹具顺序后通过。
+- Java：`mvn -f backend/pom.xml -Dtest=OfficeLayoutValidationPolicyTest test` 通过；`mvn -f backend/pom.xml test` 全量通过（退出码 0）。
+- 前端构建：`pnpm --dir frontend build` 通过，保留项目既有警告；未配置独立 lint/typecheck 或统一 CI。
+- UI（模拟 API，隔离生产构建 `http://localhost:3004`）：`e2e:layout-regions`、`e2e:multi-furniture`、`e2e:workflows` 通过。专项覆盖泡泡图快捷栏打开目录、点击区内新增真实家具、归属与撤销，以及既有区域编辑/刷新回归。初审时 `e2e:layout-planning` 失败于既有撤销恢复 `CART-OLD` 选品断言，`e2e:preview-drag` 未找到既有「家具吸附」按钮；两项续修结果见下节。
+- 初审未执行：真实后端/数据库保存回读、真实浏览器登录后的画布业务验收、CAD 与统一 CI；未提交、推送或部署。
+
+## 2026-12-11 分支审查修复与复验
+
+- 规范与需求双轴审查发现：快捷栏缺少规格要求的「添加家具」且旧测试反向断言入口不存在；全部泡泡图隐藏并关闭面板后无法恢复；项目总览额外隐藏了当时 WORKSPACE-005 要求保留的「导入记录」。已分别补齐快捷栏到现有家具目录的事件链、隐藏区域恢复入口和导入记录链接；同时清理椭圆仍参与布局校验的过期注释与文档。**同日后续 WORKSPACE-005 已改为项目总览统一隐藏导入记录，本条“常驻链接”结论不再适用，现行行为以 WORKSPACE-005 为准。**
+- 新回归先验证缺陷：旧构建等待 `region-add-furniture` 超时；项目总览导入记录断言以 `0 !== 1` 失败。修复后 `e2e:layout-regions` 与 `e2e:project-floors` 完整通过。隐藏恢复用例覆盖隐藏→关闭面板→恢复入口→重新显示；首次实现被画布指针捕获拦截，增加 `pointerdown.stop` 后通过。
+- 最终前端构建通过，保留既有重复自动导入、大 chunk 和依赖弃用警告。`test:layout-regions` 16 组及 `test:layout-planning`、`test:mixed-layout`、`test:auto-layout`、`test:layout-channels` 全部通过。
+- 最终相关模拟 UI 均通过：`e2e:layout-regions`、`e2e:multi-furniture`、`e2e:project-floors`、`e2e:floor-references`、`e2e:project-permissions`、`e2e:module-recommendations`、`e2e:workspace-isolation`、`e2e:project-refresh`、`e2e:project-status`、`e2e:workflows` 和 `MOCK_API=1 e2e:smoke`。以上均拦截 API，不属于真实服务或业务验收。
+- Java 全量复跑 728 项，0 失败、0 错误、77 项 PostgreSQL 环境门控跳过，`BUILD SUCCESS`。本次修复没有 Java/CAD 改动。
+- 初审遗留的 `e2e:layout-planning` 与 `e2e:preview-drag` 失败当时未记为通过，现已由下方续修章节闭环。
+
+## 2026-12-11 撤销购物车与预览吸附回归续修
+
+- 撤销失败根因是排版脚本的通用购物车 POST mock 返回 `data: []`，而不是历史快照漏存：服务端恢复同步将缺失的 `saved.id` 写入别名，导致 `CART-OLD` 变为 `undefined`。测试夹具现按 `CartItemDto` 返回 `lineId`；生产同步增加非空行 ID 守卫，异常响应保留本地购物车行和家具关联。`e2e:delete-modules` 新增畸形响应回归，撤销专项与完整排版规划均通过。
+- 排版脚本适配现行空间切换契约：点击空间后进入 `view=products`，后续自动排版操作显式切回「自动布局」；1440×900 仍断言主操作直接可见，1100px 及以下按现有纵向布局验证滚动后可达。未为通过测试撤销现有路由或响应式设计。
+- 预览脚本按 LAYOUT-052 保留产品选型页「家具吸附」按钮隐藏断言，通过画布现有 `snapEnabled` v-model 关闭/开启吸附；完整 `e2e:preview-drag` 通过，普通空间设计页开关由 `e2e:multi-furniture` 回归覆盖。
+- 最新 `pnpm --dir frontend build` 通过，保留既有重复自动导入、大 chunk 和依赖弃用警告。续修通过的模拟 UI：`e2e:layout-planning`、`e2e:delete-modules`、`e2e:preview-drag`、`e2e:layout-regions`、`e2e:multi-furniture`、`e2e:workflows`、`MOCK_API=1 e2e:smoke`。
+- 续修仅修改前端 store 与测试/文档，未重跑 Java/CAD；真实后端/PostgreSQL、人工业务验收、独立 lint/typecheck 与统一 CI 未执行，未提交、推送或部署。
+
+## 历史目标与实现（2026-10-30，已被上述新规则替代）
 
 > 定稿说明：旧草案（2026-10-27）设想「一个可选布局边界」。按 2026-10-30 执行要求改为**多布置区**：每个空间可有零/一/多个正向布置区，最多一个主布置区；不是单一边界对象。
 
@@ -17,7 +59,7 @@
 
 ## 实现（2026-10-30）
 
-- 契约：`frontend/app/types/spatial.ts` `LayoutRegion`（regionId/spaceId/name/polygonMm/isPrimary/visible/enabled/wallOffsetsMm）；`ZoneObject.layoutRegions` 可选数组。polygonMm 为世界毫米 Y 向上（与障碍同一约定），画布换算用 `layoutRegionRing`/`layoutRegionWorldRing`。
+- 契约：`frontend/app/types/spatial.ts` `LayoutRegion`（regionId/spaceId/name/polygonMm/shape?/ellipseBoundsMm?/color?/isPrimary/visible/enabled/wallOffsetsMm）；`ZoneObject.layoutRegions` 可选数组。polygonMm 为世界毫米 Y 向上（与障碍同一约定），画布换算用 `layoutRegionRing`/`layoutRegionWorldRing`。
 - 纯函数：`frontend/app/utils/spatial/layoutRegions.ts`（有效可排区、校验、量测、设主/删除/移动/顶点、旧数据 sanitize）。
 - 排布接入：`officeManualPlacement.officePlacementHardProblem`（手动放置/确认）、`layoutPlanning.planLayoutProposal`、`mixedLayout.planMixedLayout` 均改为按有效可排区判定（null=旧全房间；[]=无可排交集；其他=并集∩空间，逐多边形判定而非包围盒）。
 - 画布 UI：工具栏「布置区」（矩形/多边形）、画布左侧面板（列表/改名/设主/启停/显隐/删除/边长与距墙读数/需修复标记）、区域渲染（主区高亮、停用虚线、选中顶点手柄、边量测标注）、移动与顶点拖动提交。
@@ -35,3 +77,41 @@
 ## 依赖
 
 GEOM-011 障碍标注交互；LAYOUT-021 通道体系；GEOM-014 布尔运算（polygon-clipping 求并/交/差）。交接 C（布局引擎）：`LayoutRegion` 契约、`allowedPlacementAreas` 语义（null=[]=多块的三分支）、坐标换算约定、失效触发点（saveZoneLayoutRegion / updateZoneLayoutRegions 签名变化）、测试夹具（test-layout-regions.mjs 与服务端 6 例）。
+
+## 2026-12-11 矩形布置区角点缩放
+
+### 行为与实现
+
+- 修复矩形放置后拖角只移动单顶点、变成普通四边形的问题。`LayoutRegion.shape` 记录创建工具：矩形工具写 `rect`，多边形工具写 `polygon`；该字段仅决定前端编辑语义，不参与布局计算。
+- `resizeLayoutRegionRect` 固定被拖角的对角，以固定角的两条邻边为局部轴，将指针投影为两个独立缩放系数并联动重建三个相关角。宽深可非等比调整，支持 `rotateZone` 后的旋转矩形，保持顶点顺序和四角直角。
+- 非四点、非正交/非闭合矩形、非法坐标或索引、退化、面积无效及零/负缩放返回 `null`；画布保留最后有效预览，不翻转或提交退化几何。越出空间仍由既有保存校验拒绝。
+- 按用户选择，仅新绘制矩形获得该行为。无 `shape` 旧区域不推断、不迁移、不增加修订，与 `polygon` 一样继续单顶点编辑；多边形工具创建的四点矩形也保持自由改形。
+- 保存、量测刷新、整体移动、撤销、排版失效和布局引擎不变；无 API、数据库、Java 或 CAD 改动。
+
+### 验证记录
+
+- `pnpm --dir frontend test:layout-regions`：18 组断言通过，覆盖四角、非等比缩放、固定对角、旋转矩形、输入不可变、量测清除、退化/翻转、sanitize、多边形及旧数据。
+- `pnpm --dir frontend build`：通过；保留项目已有重复自动导入与大包体积警告，未声称独立 lint/typecheck。
+- `pnpm --dir frontend e2e:layout-regions`：首次因旧 `button[title="撤销"]` 选择器与当前 `title="Ctrl+Z 撤销"` 不符而超时；改用现有 `aria-label="撤销"` 定位后重跑通过。覆盖新矩形直角/对角/非等比断言、四点普通多边形单顶点编辑、无 `shape` 旧区域不迁移及刷新恢复，浏览器全部拦截 API。截图：`output/layout-regions/01-layout-regions-facilities.png`。
+- `BASE_URL=http://localhost:3002 pnpm --dir frontend e2e:workflows`：通过，连接本次生产构建的隔离预览并拦截 API。Browser 预览真实会话仅到登录页，401 不代表画布业务验收。
+- 未执行：真实后端/数据库保存回读、人工业务验收、Java/CAD、独立 lint/typecheck 与统一 CI；未提交或部署。
+
+## 2026-12-11 布置区快捷工具栏与椭圆颜色
+
+### 行为与实现
+
+- 选中可见 `rect`/`ellipse` 布置区时，区域下方显示屏幕像素尺寸的矩形工具栏；跟随移动、角点预览、缩放、平移及视图旋转，水平钳制，下方空间不足时翻到上方。普通多边形、无 `shape` 旧区域和隐藏区域不显示。
+- 形状按钮在矩形/椭圆间切换；颜色按钮展开左侧大当前色块和两行预设色板；叉号复用既有删除、删主升主和撤销链路。色板支持焦点外关闭，Escape 只关闭色板并恢复焦点，不清空区域选中。
+- `shape` 增加 `ellipse`；`color` 仅接受 `#RRGGBB`，运行时非法值回退默认绿。颜色通过 `patchRegion` 持久化，不改 `polygonMm`，不使排版确认失效；形状切换经 `saveZoneLayoutRegion` 完整校验并失效本空间排版。
+- 椭圆使用局部 U/V 半轴生成固定 64 点内接多边形并写入 `polygonMm`，新增 `ellipseBoundsMm` 保存四点矩形控制框。二维显示与白模使用同一椭圆采样轮廓；上方 2026-12-11 最新规则已取消泡泡图对家具边界的限制，因此不再用于有效可排区或服务端家具校验。无 Java、API 或数据库改动。
+- 椭圆仍显示四个控制角，拖角固定对角、独立缩放局部宽深并重新采样；切回矩形精确恢复当前控制框。移动、空间旋转和单位校准通过共享点变换同步实际环和控制框，避免漂移。
+- 椭圆不显示或保存 64 条采样弦的边长/墙距量测。白模直接使用椭圆采样轮廓，但本次颜色只改二维画布，3D 继续既有统一布置区材质。
+
+### 验证记录
+
+- `pnpm --dir frontend test:layout-regions`：23 组断言通过，新增椭圆面积、采样轮廓、精确切回、旋转局部轴、四角缩放、同步变换、颜色清洗与旧数据回归。测试编写中修正 JSON 快照丢弃 `undefined` 和旋转半轴期望值两处断言错误，最终全部通过。
+- `pnpm --dir frontend build`：通过；保留项目已有重复自动导入与大包体积警告，未声称独立 lint/typecheck。
+- `pnpm --dir frontend e2e:layout-regions`：首次因 `OfficeCanvas` 子目录组件自动导入带前缀、短名工具栏未渲染而超时；改为显式导入并重建后完整通过。覆盖工具栏贴下方、选色不改几何/排版确认、撤销、矩形/椭圆切换、椭圆缩放/移动/切回、叉号删除、普通多边形/隐藏/旧区域不显示及刷新恢复；全部拦截 API。
+- `BASE_URL=http://localhost:3002 pnpm --dir frontend e2e:workflows`：通过，使用本次生产构建的隔离预览并拦截 API。Browser 预览真实会话仅到登录页，不作为画布业务验收。
+- 截图：`output/layout-regions/01-layout-regions-facilities.png`，可见椭圆下方工具栏、大当前色块和预设色板。
+- 未执行：真实后端/数据库保存回读、人工业务验收、Java/CAD、独立 lint/typecheck 与统一 CI；未提交或部署。

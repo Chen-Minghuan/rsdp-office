@@ -91,7 +91,7 @@ try {
     }
     if (path === '/api/v1/office/projects' && request.method() === 'GET') return respond([{
       projectId: floorId, name: '选品导航测试项目', customerRequirements: '', requirementsRevision: 1,
-      leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+      leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [],
       floors: [{ projectId: floorId, floorId, name: '默认楼层', sortOrder: 1 }],
     }])
     if (path === '/api/v1/office/workspace/shared-catalog') {

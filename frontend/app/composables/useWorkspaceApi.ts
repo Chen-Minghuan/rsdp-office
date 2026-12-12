@@ -36,7 +36,6 @@ function projectFromDto(dto: ProjectDto): WorkspaceProject {
     canManageStatus: dto.canManageStatus ?? false,
     leader: dto.leader ?? null,
     collaborators: dto.collaborators ?? [],
-    referenceImages: dto.referenceImages ?? [],
     floors: (dto.floors || []).map(floorFromDto),
     zoneTotal: dto.zoneTotal ?? null,
     zoneDelivered: dto.zoneDelivered ?? null,
@@ -65,7 +64,6 @@ export function useWorkspaceApi() {
       floors: payload.floors.map(floor => ({ name: floor.floorName })),
       leaderUserId: payload.leaderUserId || undefined,
       collaboratorUserIds: payload.collaboratorUserIds?.length ? payload.collaboratorUserIds : undefined,
-      referenceImages: payload.referenceImages?.length ? payload.referenceImages : undefined,
     })),
     addFloor: async (projectId: string, floorName: string) => floorFromDto(await request<FloorDto>('POST', `/api/v1/office/projects/${projectId}/floors`, { name: floorName })),
     updateProject: async (projectId: string, projectName: string) => projectFromDto(await request<ProjectDto>('PATCH', `/api/v1/office/projects/${projectId}`, { name: projectName })),
@@ -79,7 +77,5 @@ export function useWorkspaceApi() {
     replaceMembers: async (projectId: string, leaderUserId: string, collaboratorUserIds: string[],
       permissions?: Record<string, import('~/types/workspace').ProjectPermission[]>) =>
       projectFromDto(await request<ProjectDto>('PUT', `/api/v1/office/projects/${projectId}/members`, { leaderUserId, collaboratorUserIds, permissions })),
-    updateReferences: async (projectId: string, referenceImages: ProjectReferenceImage[]) =>
-      projectFromDto(await request<ProjectDto>('PATCH', `/api/v1/office/projects/${projectId}/references`, { referenceImages })),
   }
 }

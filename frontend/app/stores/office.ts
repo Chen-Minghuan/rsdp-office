@@ -43,7 +43,7 @@ import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
 import type { LayoutChannel, LayoutPreferences, LayoutProposal } from '~/types/layoutPlanning'
 import type { LayoutRegion, SpatialFacility, SpatialObstacle } from '~/types/spatial'
 import { migrateLegacyDoorClearances, migrateLayoutExclusions, obstacleRing } from '~/utils/spatial/obstacles'
-import { layoutRegionProblem, layoutRegionRing, measureLayoutRegionWallOffsets } from '~/utils/spatial/layoutRegions'
+import { layoutRegionProblem, layoutRegionRing, measureLayoutRegionWallOffsets, transformLayoutRegionGeometry } from '~/utils/spatial/layoutRegions'
 import { facilityCanvasPoints, facilityProblem, migrateLegacyPointOutlets } from '~/utils/spatial/facilities'
 import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedLayoutWarning } from '~/utils/layoutPlanning'
 import { mixedOfficeSeats, mixedPlacementProblem } from '~/utils/mixedLayout'
@@ -1099,6 +1099,10 @@ export const useOfficeStore = defineStore('office', {
           try {
             const requestedId = currentCartLineId(line.id)
             const saved = await api.addCartItem({ ...line, id: requestedId }, workspaceId, schemeToken)
+            if (!saved.id) {
+              console.warn('恢复购物车商品响应缺少有效行 ID', requestedId)
+              continue
+            }
             if (saved.id === requestedId) continue
             cartLineIdAliases.set(requestedId, saved.id)
             if (this.workspaceId !== workspaceId || useAuth().storageScope.value !== storageScope) continue
@@ -1341,14 +1345,21 @@ export const useOfficeStore = defineStore('office', {
         if (!ring) return obstacle
         return { ...obstacle, geometry: { ...obstacle.geometry, outer: ring.map(([x, y]): [number, number] => [x, y * factor]) } }
       })
-      // 布置区与设施标注随轮廓同步旋转（GEOM-016/018）；点位/线型无面积，改用绕空间质心的逐点旋转。
+      // 布置区实际轮廓与椭圆控制框共用同一质心点变换，避免旋转后漂移。
+      const rad = angleDeg * Math.PI / 180, cos = Math.cos(rad), sin = Math.sin(rad)
       const layoutRegions = (zone.layoutRegions || []).map(region => {
-        const ring = rotateRing(layoutRegionRing(zone, region), angleDeg)
-        if (!ring) return region
-        return { ...region, polygonMm: ring.map(([x, y]): [number, number] => [x, y * factor]), wallOffsetsMm: undefined }
+        const ring = layoutRegionRing(zone, region)
+        const center = polygonCentroid({ type: 'POLYGON', coordinateSystem: 'SOURCE_PAGE', outer: ring, outerVertexIds: [], holes: [], holeVertexIds: [] })
+        if (!center) return region
+        return transformLayoutRegionGeometry(region, ([x, y]) => {
+          const canvasY = y * factor
+          return [
+            center.x + (x - center.x) * cos - (canvasY - center.y) * sin,
+            (center.y + (x - center.x) * sin + (canvasY - center.y) * cos) * factor,
+          ]
+        })
       })
       const centroid = polygonCentroid({ type: 'POLYGON', coordinateSystem: 'SOURCE_PAGE', outer: zoneRing(zone), outerVertexIds: [], holes: [], holeVertexIds: [] })
-      const rad = angleDeg * Math.PI / 180, cos = Math.cos(rad), sin = Math.sin(rad)
       const facilities = (zone.facilities || []).map(facility => {
         if (!centroid) return facility
         const points = facilityCanvasPoints(zone, facility).map(([x, y]): [number, number] => [centroid.x + (x - centroid.x) * cos - (y - centroid.y) * sin, centroid.y + (x - centroid.x) * sin + (y - centroid.y) * cos])
@@ -1469,7 +1480,7 @@ export const useOfficeStore = defineStore('office', {
           zone.polygon = ring.map(([x, y]) => [x * factor, y * factor])
           zone.obstacles?.forEach(obstacle => { obstacle.geometry.outer = obstacle.geometry.outer.map(([x, y]) => [x * factor, y * factor]) })
           // 布置区/设施与障碍同比例换算（GEOM-016/018）；旧量测随几何变化清除。
-          zone.layoutRegions?.forEach(region => { region.polygonMm = region.polygonMm.map(([x, y]) => [x * factor, y * factor]); region.wallOffsetsMm = undefined })
+          zone.layoutRegions = zone.layoutRegions?.map(region => transformLayoutRegionGeometry(region, ([x, y]) => [x * factor, y * factor]))
           zone.facilities?.forEach(facility => { facility.pointsMm = facility.pointsMm.map(([x, y]) => [x * factor, y * factor]) })
           const bounds = polygonBoundsMm(zone.polygon)
           if (bounds) Object.assign(zone, { x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY, actualWidthMm: bounds.maxX - bounds.minX, actualDepthMm: bounds.maxY - bounds.minY })
