@@ -322,7 +322,7 @@ function apply() {
       emit('applied', result)
       return
     }
-    error.value = result.includes('超出空间边界') || result.includes('超出已启用的家具布置区')
+    error.value = result.includes('超出空间边界')
       ? `${result}。请缩小宽度或深度，也可先移动家具再重试。`
       : result
     return

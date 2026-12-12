@@ -1,6 +1,5 @@
 import type { LayoutCandidate, LayoutCandidateScoreDetail, LayoutObjective, LayoutPreferences } from '~/types/layoutPlanning'
 import type { ZoneObject } from '~/types/office'
-import { allowedPlacementAreas } from './spatial/layoutRegions'
 import { zoneLayoutExclusions } from './spatial/obstacles'
 
 /**
@@ -85,7 +84,6 @@ export function selectDiverseCandidates<T extends { topologyKey?: string }>(sort
 /** 求解失败时的通用调整建议（策略性提示）。 */
 export function layoutFailureAdvice(zone: ZoneObject, goal: number): string[] {
   const advice = ['减小家具毫米规格或间距后再试', '减少目标人数/件数，或改用「最大容量」探索当前约束上限']
-  if (allowedPlacementAreas(zone) !== null) advice.push('检查布置区：启用区与空间交集过小可调整边界或启用其他区')
   if (zoneLayoutExclusions(zone).length) advice.push('核对柱/门洞/禁放区范围是否过大')
   if (goal > 0) advice.push('保留家具占用较多时可先移除部分保留件')
   return advice

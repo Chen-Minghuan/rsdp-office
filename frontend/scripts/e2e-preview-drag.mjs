@@ -70,7 +70,7 @@ try {
       return route.fulfill({ json: { code: 200, data: call === 3 ? marks.filter(mark => mark.confidence === 'low').map(mark => ({ ...mark, x: 0.98 })) : marks } })
     }
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
-      const project = { projectId: 'OFFICE-PROJECT-001', name: '预览拖动测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
+      const project = { projectId: 'OFFICE-PROJECT-001', name: '预览拖动测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: [project] }) })
     }
     const data = path.endsWith('/floor-plan/PREVIEW-DRAG') ? (floorPlanRequests++ === 0 ? source : null) : path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : []
@@ -89,6 +89,8 @@ try {
   await confirmAllReviews(page)
   await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
   await page.getByTestId('product-scheme').waitFor()
+  // LAYOUT-052：产品选型页隐藏吸附按钮；进入排版画布后通过现有 v-model 更新状态。
+  assert.equal(await page.getByRole('button', { name: '家具吸附', exact: true }).count(), 0, '产品选型页隐藏家具吸附按钮')
   // 统一入口默认进入选品工作区；本用例验证排版画布，通过客户端路由保留复核状态并去掉 view=products。
   await page.evaluate(async () => {
     const router = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router
@@ -111,8 +113,34 @@ try {
       after(result => window.previewApplyResults.push(result))
     })
   })
+  // LAYOUT-052：排版画布上通过现有 v-model 更新吸附状态，不依赖工具栏按钮。
+  async function setPreviewSnap(enabled) {
+    await page.evaluate(value => {
+      const app = document.querySelector('#__nuxt').__vue_app__
+      const root = app._instance || app._container?._vnode?.component
+      const pending = [root]
+      let target = null
+      const collect = vnode => {
+        if (!vnode || typeof vnode !== 'object') return
+        if (Array.isArray(vnode)) { vnode.forEach(collect); return }
+        if (vnode.component) pending.push(vnode.component)
+        if (vnode.suspense?.activeBranch) collect(vnode.suspense.activeBranch)
+        if (Array.isArray(vnode.children)) vnode.children.forEach(collect)
+        if (Array.isArray(vnode.dynamicChildren)) vnode.dynamicChildren.forEach(collect)
+      }
+      while (pending.length && !target) {
+        const component = pending.shift()
+        if (typeof component?.props?.snapEnabled === 'boolean' && component.vnode.props?.['onUpdate:snapEnabled']) target = component
+        else collect(component?.subTree)
+      }
+      if (!target) throw new Error('未找到画布吸附 v-model，无法设置吸附状态')
+      target.emit('update:snapEnabled', value)
+      window.previewSnapComponent = target
+    }, enabled)
+    await page.waitForFunction(value => window.previewSnapComponent?.props?.snapEnabled === value, enabled)
+  }
   // 关闭吸附，保证拖动位移可精确断言。
-  await page.getByRole('button', { name: '家具吸附', exact: true }).click()
+  await setPreviewSnap(false)
   async function dragFirstPreview(dx, dy) {
     const item = previewItems.first()
     // The canvas refits when the furniture strip appears or disappears.
@@ -182,7 +210,7 @@ try {
   await page.getByTestId('mixed-layout-generate').click()
   await previewItems.first().waitFor()
   // 刷新会恢复默认吸附；组合拖动仍使用无吸附的精确位移。
-  await page.getByRole('button', { name: '家具吸附', exact: true }).click()
+  await setPreviewSnap(false)
   await dragFirstPreview(60, 30)
   await page.getByTestId('mixed-preview-manually-adjusted').waitFor()
   assert.equal(await page.getByTestId('mixed-layout-apply').isDisabled(), true, '越界的组合预览不能提交')
@@ -234,7 +262,6 @@ try {
       enabled: true, visible: true, isPrimary: true, polygonMm: zone.polygon.map(([x, y]) => [x, -y]),
     })
   }), null)
-  await page.getByTestId('layout-region-panel-collapse').click()
 
   // 清空后跨标签页识别；回来只恢复草稿，不过滤 low、不写正式家具。
   await page.getByTestId('reference-clear-and-recognize').click()
@@ -361,12 +388,15 @@ try {
   assert.equal(await page.locator('[data-reference-index]').count(), 6, '可从弹窗删除复制出的草稿')
   assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 0, '右键全部操作均未写正式家具')
 
-  // 布置区仅改名与显隐后，跨页仍恢复此前编辑快照。
-  await page.getByTestId('layout-region-panel-toggle').click()
-  await page.getByTestId('region-toggle-visible').uncheck()
-  await page.getByTestId('region-name-input').fill('已改名的参考布置区')
-  await page.getByTestId('region-name-input').press('Tab')
-  await page.getByTestId('layout-region-panel-collapse').click()
+  // 泡泡图仅改名与显隐后，跨页仍恢复此前编辑快照。面板改为选中泡泡图后才显示，这里经 store 更新。
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = store.zones.find(item => item.id === store.designZoneId)
+    const problem = store.updateZoneLayoutRegions(zone.id, zone.layoutRegions.map(region => region.regionId === 'REFERENCE-REGION'
+      ? { ...region, name: '已改名的参考泡泡图', visible: false }
+      : region))
+    if (problem) throw new Error(problem)
+  })
   await page.getByTestId('tab-product-selection').click()
   await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('reference-draft-panel').waitFor()

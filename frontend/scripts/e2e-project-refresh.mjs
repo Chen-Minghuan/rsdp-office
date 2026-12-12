@@ -52,7 +52,7 @@ function projectDto() {
     zoneTotal: state.floors.reduce((total, floor) => total + floor.zones, 0),
     zoneDelivered: state.floors.reduce((total, floor) => total + (floor.confirmed && floor.cartQty > 0 ? floor.zones : 0), 0),
     leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER' },
-    collaborators: [], referenceImages: [],
+    collaborators: [],
     floors: state.floors.map((floor, index) => ({ projectId, floorId: floor.floorId, name: floor.name, sortOrder: index + 1 })),
   }]
 }

@@ -1,80 +1,31 @@
 <script setup lang="ts">
-import { authEnabled } from '~/composables/useAuth'
-import type { AssignableUser, ProjectReferenceImage } from '~/types/workspace'
-import { parseFloorNames } from '~/utils/workspaceFloors'
-
 const emit = defineEmits<{ close: []; created: [] }>()
-const workspace = useWorkspaceStore()
-const { me } = useAuth()
-const projectName = ref('')
-const customerRequirements = ref('')
-const floorNames = ref(['1F'])
-const floorInput = ref('')
-const leader = ref<AssignableUser | null>(null)
-const collaborators = ref<AssignableUser[]>([])
-const referenceImages = ref<ProjectReferenceImage[]>([])
-const submitting = ref(false)
-const imageUploading = ref(false)
-const error = ref('')
+const {
+  authEnabled,
+  projectName,
+  customerRequirements,
+  floorNames,
+  floorInput,
+  leader,
+  collaborators,
+  submitting,
+  error,
+  addFloors,
+  removeFloor,
+  submit,
+} = useProjectCreateForm()
 
-onMounted(async () => {
-  if (!authEnabled) return
-  const user = await me()
-  if (user) leader.value = { userId: user.userId, username: user.username, displayName: user.displayName }
-})
-
-function addFloors() {
-  error.value = ''
-  try {
-    const parsed = parseFloorNames(floorInput.value)
-    if (!parsed.length) return
-    floorNames.value = [...new Set([...floorNames.value, ...parsed])]
-    floorInput.value = ''
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '楼层格式不正确'
-  }
-}
-
-function removeFloor(index: number) {
-  if (floorNames.value.length > 1) floorNames.value.splice(index, 1)
-}
-
-async function submit() {
-  error.value = ''
-  if (imageUploading.value) { error.value = '项目图片正在上传，请等待上传完成后再创建'; return }
-  const name = projectName.value.trim()
-  const floors = floorNames.value.map(floor => floor.trim()).filter(Boolean)
-  if (!name) { error.value = '请输入项目名称'; return }
-  if (!floors.length) { error.value = '请至少保留一个楼层'; return }
-  if (new Set(floors).size !== floors.length) { error.value = '楼层名称不能重复'; return }
-  if (authEnabled && !leader.value) { error.value = '请选择项目负责人'; return }
-  if (leader.value && collaborators.value.some(user => user.userId === leader.value!.userId)) {
-    error.value = '负责人不能同时是协作者'; return
-  }
-  submitting.value = true
-  try {
-    await workspace.createProject({
-      projectName: name,
-      customerRequirements: customerRequirements.value.trim(),
-      floors: floors.map((floorName, index) => ({ floorName, sortOrder: index + 1 })),
-      leaderUserId: leader.value?.userId,
-      collaboratorUserIds: collaborators.value.map(user => user.userId),
-      referenceImages: referenceImages.value,
-    })
-    emit('created')
-    emit('close')
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '项目创建失败，请稍后重试'
-  } finally {
-    submitting.value = false
-  }
+async function submitAndClose() {
+  if (!await submit()) return
+  emit('created')
+  emit('close')
 }
 </script>
 
 <template>
   <Teleport to="body">
     <div class="fixed inset-0 z-50 grid place-items-center bg-black/30 p-4" @click.self="emit('close')">
-      <form class="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl" @submit.prevent="submit">
+      <form class="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl" @submit.prevent="submitAndClose">
         <header class="flex items-start justify-between border-b border-line px-6 py-5">
           <div><h2 class="text-xl font-bold">创建办公项目</h2><p class="mt-1 text-xs text-muted">先规划项目与楼层，进入楼层后再分别上传设计图。</p></div>
           <button type="button" class="rounded-lg p-2 text-muted hover:bg-cream" aria-label="关闭创建项目" @click="emit('close')"><AppIcon name="close" /></button>
@@ -90,8 +41,6 @@ async function submit() {
             <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators" :leader-optional="!authEnabled" />
             <p v-if="authEnabled" class="mt-2 text-xs text-muted">项目创建后，在「编辑 → 项目成员」中为成员勾选权限。</p>
           </div>
-          <ProjectReferenceImagesEditor v-model:images="referenceImages" heading="项目图片" item-label="项目图片" :max="1"
-            @uploading-change="imageUploading = $event" />
           <section class="grid gap-3">
             <div><h3 class="text-sm font-semibold">楼层规划</h3><p class="mt-1 text-xs text-muted">支持 1F、B1F 等名称；连续楼层可输入 7~9F，多个楼层用逗号分隔。</p></div>
             <div class="flex gap-2">
@@ -108,7 +57,7 @@ async function submit() {
         </div>
         <footer class="flex justify-end gap-3 border-t border-line bg-bg px-6 py-4">
           <button type="button" class="rounded-xl border border-line bg-white px-5 py-2.5 text-sm font-semibold" @click="emit('close')">取消</button>
-          <button type="submit" class="rounded-xl bg-bronze px-5 py-2.5 text-sm font-semibold text-white hover:bg-bronze-dark disabled:opacity-50" :disabled="submitting || imageUploading">{{ imageUploading ? '图片上传中…' : submitting ? '创建中…' : '创建项目' }}</button>
+          <button type="submit" class="rounded-xl bg-bronze px-5 py-2.5 text-sm font-semibold text-white hover:bg-bronze-dark disabled:opacity-50" :disabled="submitting">{{ submitting ? '创建中…' : '创建项目' }}</button>
         </footer>
       </form>
     </div>

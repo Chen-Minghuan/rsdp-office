@@ -17,12 +17,13 @@ import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZon
 import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
-import { layoutRegionRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
+import { layoutRegionRing, layoutRegionControlRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionEllipse, toggleLayoutRegionShape, layoutRegionColor, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
 import { facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, isOutletKind, scaleOutletRectMm } from '~/utils/spatial/facilities'
 import type { LayoutChannel, LayoutExclusion, LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { LayoutBlocker } from '~/utils/layoutConstraints'
 import { channelRects, channelOffsetRange, channelTravelSpan, channelTravelDeltaRange, shiftChannelTravel, clampChannelTravelEndpoint, channelPlacementAt, duplicateChannelPlacement, CHANNEL_WIDTH_HINT_MM } from '~/utils/layoutChannels'
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
+import LayoutRegionToolbar from './LayoutRegionToolbar.vue'
 
 
 const store = useOfficeStore()
@@ -39,7 +40,7 @@ const props = defineProps<{
   productMatchTargets?: SchemeProductTarget[]
   productMatchSelectedIds?: string[]
 }>()
-const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; editReferenceSize: [index: number, anchor?: HTMLElement]; panChange: [active: boolean]; dragChange: [active: boolean]; productMatchCancel: []; viewport: [viewport: { width: number; height: number }] }>()
+const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; editReferenceSize: [index: number, anchor?: HTMLElement]; panChange: [active: boolean]; dragChange: [active: boolean]; productMatchCancel: []; viewport: [viewport: { width: number; height: number }]; addFurniture: [] }>()
 const productMatchById = computed(() => new Map((props.productMatchTargets || []).map(item => [item.moduleId, item])))
 function productMatchState(id: string) {
   if (!props.productMatchActive) return ''
@@ -108,8 +109,8 @@ const operationStatus = computed(() => {
   if (activeReference.value && tool.value === 'select') return referenceFeedback.value || '点击选中参考家具 · 拖动调整位置 · 右键编辑 · 空格旋转 · Delete 删除'
   if (activePreview.value && tool.value === 'select') return '预览家具可直接拖动调整，应用时按调整后的位置生成 · 空白处框选已排版家具'
   if (isConstraintTool.value) return constraintKind.value === 'WINDOW' ? '沿墙拖出窗线，自动贴墙；拖动端点调整长度，Esc 取消' : constraintKind.value === 'DOOR_CLEARANCE' ? '从门扇铰链角拖向开启区域，Esc 取消' : '在当前空间底图上拖出矩形标注，Esc 取消'
-  if (tool.value === 'region-rect') return '在当前空间内拖出矩形布置区，Esc 取消'
-  if (tool.value === 'region-poly') return sketchPoints.value.length ? `布置区已取 ${sketchPoints.value.length} 点 · Enter/双击结束（≥3 点） · Esc 取消` : '逐点绘制布置区多边形，Enter 或双击结束，Esc 取消'
+  if (tool.value === 'region-rect') return '在当前空间内拖出矩形泡泡图，Esc 取消'
+  if (tool.value === 'region-poly') return sketchPoints.value.length ? `泡泡图已取 ${sketchPoints.value.length} 点 · Enter/双击结束（≥3 点） · Esc 取消` : '逐点绘制泡泡图多边形，Enter 或双击结束，Esc 取消'
   if (isFacilityTool.value) {
     const shape = facilityShape(facilityToolKind.value)
     if (shape === 'polyline') return `沿墙拖出${facilityLabel(facilityToolKind.value)}，自动贴墙，Esc 取消`
@@ -154,6 +155,7 @@ const facilityToolKind = computed<SpatialFacilityKind>(() => (isFacilityTool.val
 const sketchActive = computed(() => tool.value === 'region-poly')
 const selectedRegionId = ref<string | null>(null)
 const regionEditPreview = ref<LayoutRegion | null>(null)
+const regionPaletteOpen = ref(false)
 const regionMessage = ref('')
 const selectedFacilityId = ref<string | null>(null)
 const facilityEditPreview = ref<SpatialFacility | null>(null)
@@ -162,8 +164,11 @@ const sketchPoints = ref<Array<[number, number]>>([])
 const sketchHover = ref<[number, number] | null>(null)
 
 const designRegions = computed(() => designZone.value ? layoutRegionsForZone(designZone.value) : [])
+const hiddenRegions = computed(() => designRegions.value.filter(region => !region.visible))
 const displayedRegions = computed(() => designRegions.value.map(region => regionEditPreview.value?.regionId === region.regionId ? regionEditPreview.value : region))
 const selectedRegion = computed(() => displayedRegions.value.find(region => region.regionId === selectedRegionId.value) || null)
+watch(selectedRegionId, () => { regionPaletteOpen.value = false })
+watch([mode, tool], () => { regionPaletteOpen.value = false })
 /** 空间几何变化后越界/畸形的区域保留并标记「需人工修复」，不静默裁切（B1.6）。 */
 const regionProblems = computed(() => {
   const map = new Map<string, string>()
@@ -188,17 +193,13 @@ const selectedRegionEdgeLabels = computed(() => {
 function regionCanvasRing(region: LayoutRegion): Array<[number, number]> {
   return designZone.value ? layoutRegionRing(designZone.value, region) : []
 }
+function regionControlCanvasRing(region: LayoutRegion): Array<[number, number]> {
+  return designZone.value ? layoutRegionControlRing(designZone.value, region) : []
+}
 function ringCenter(ring: Array<[number, number]>): { x: number; y: number } {
   if (!ring.length) return { x: 0, y: 0 }
   return { x: ring.reduce((sum, point) => sum + point[0], 0) / ring.length, y: ring.reduce((sum, point) => sum + point[1], 0) / ring.length }
 }
-
-/** 布置区面板折叠：空状态只留胶囊不占画布；首个区域出现时自动展开。 */
-const regionPanelCollapsed = ref(true)
-watch(() => designRegions.value.length, (length, before) => {
-  if (length > 0 && !before) regionPanelCollapsed.value = false
-  if (!length) regionPanelCollapsed.value = true
-})
 
 const designFacilities = computed(() => designZone.value ? facilitiesForZone(designZone.value) : [])
 const displayedFacilities = computed(() => designFacilities.value.map(facility => facilityEditPreview.value?.facilityId === facility.facilityId ? facilityEditPreview.value : facility))
@@ -315,6 +316,13 @@ function removeSelectedChannel() {
 }
 /** 选中通道位置输入的相对基准（与排版面板「距左/距上」一致）。 */
 const designZoneBounds = computed(() => designZone.value ? canvasZoneBounds(designZone.value) : null)
+/** 世界毫米到画布窗口屏幕坐标：通道与布置区浮层共用，保持平移、缩放和视图旋转一致。 */
+function canvasWorldToScreen(wx: number, wy: number, viewport: HTMLElement) {
+  const world = worldBounds.value
+  const center = { x: world.minX + world.width / 2, y: world.minY + world.height / 2 }
+  const local = rotateCanvasVector({ x: wx - center.x, y: wy - center.y }, viewRotation.value)
+  return { x: local.x * store.zoom + viewport.clientWidth / 2 + store.panX, y: local.y * store.zoom + viewport.clientHeight / 2 + store.panY }
+}
 /** 选中通道浮动编辑卡的屏幕位置：跟随通道条带（含位置/宽度拖动预览），优先放条带右侧（横向条带放下侧），空间不足换边，并钳制在画布窗口内。 */
 const channelEditorStyle = computed(() => {
   const channel = selectedChannel.value
@@ -336,13 +344,7 @@ const channelEditorStyle = computed(() => {
     if (channel.orientation === 'vertical') { if (d.edge === 'max') w += dx; else { x += dx; w -= dx } }
     else { if (d.edge === 'max') h += dx; else { y += dx; h -= dx } }
   }
-  const world = worldBounds.value
-  const center = { x: world.minX + world.width / 2, y: world.minY + world.height / 2 }
-  const toScreen = (wx: number, wy: number) => {
-    const local = rotateCanvasVector({ x: wx - center.x, y: wy - center.y }, viewRotation.value)
-    return { x: local.x * store.zoom + v.clientWidth / 2 + store.panX, y: local.y * store.zoom + v.clientHeight / 2 + store.panY }
-  }
-  const p0 = toScreen(x, y), p1 = toScreen(x + w, y + h)
+  const p0 = canvasWorldToScreen(x, y, v), p1 = canvasWorldToScreen(x + w, y + h, v)
   const band = { minX: Math.min(p0.x, p1.x), maxX: Math.max(p0.x, p1.x), minY: Math.min(p0.y, p1.y), maxY: Math.max(p0.y, p1.y) }
   const cardW = 264, cardH = 260, gap = 12
   let left: number, top: number
@@ -362,6 +364,32 @@ const channelEditorStyle = computed(() => {
   const maxTop = Math.max(8, v.clientHeight - cardH - 8)
   top = Math.max(Math.min(96, maxTop), Math.min(top, maxTop))
   return { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` }
+})
+/** 选中矩形/椭圆快捷工具栏：默认贴区域下方；色板展开后为完整浮层预留空间。 */
+const regionToolbarLayout = computed(() => {
+  const region = selectedRegion.value, viewport = canvasWindow.value
+  if (!region || !viewport || mode.value !== 'design' || tool.value !== 'select' || !region.visible || (region.shape !== 'rect' && region.shape !== 'ellipse')) return null
+  const ring = regionControlCanvasRing(region)
+  if (ring.length !== 4) return null
+  const projected = ring.map(([x, y]) => canvasWorldToScreen(x, y, viewport))
+  const minX = Math.min(...projected.map(point => point.x)), maxX = Math.max(...projected.map(point => point.x))
+  const minY = Math.min(...projected.map(point => point.y)), maxY = Math.max(...projected.map(point => point.y))
+  const toolbarW = 148, toolbarH = 36, paletteW = 300, gap = 6
+  const paletteExtra = regionPaletteOpen.value ? 84 : 0
+  const required = toolbarH + paletteExtra
+  const belowSpace = viewport.clientHeight - 8 - (maxY + gap)
+  const aboveSpace = minY - gap - 8
+  const above = belowSpace < required && aboveSpace > belowSpace
+  let top = above ? minY - gap - toolbarH : maxY + gap
+  const minTop = above ? 8 + paletteExtra : 8
+  const maxTop = above ? viewport.clientHeight - 8 - toolbarH : viewport.clientHeight - 8 - required
+  top = Math.max(minTop, Math.min(top, Math.max(minTop, maxTop)))
+  let left = (minX + maxX) / 2 - toolbarW / 2
+  const paletteOffset = regionPaletteOpen.value ? (paletteW - toolbarW) / 2 : 0
+  const minLeft = 8 + paletteOffset
+  const maxLeft = regionPaletteOpen.value ? viewport.clientWidth - 8 - paletteW + paletteOffset : viewport.clientWidth - 8 - toolbarW
+  left = Math.max(minLeft, Math.min(left, Math.max(minLeft, maxLeft)))
+  return { above, style: { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` } }
 })
 function obstaclePoints(area: LayoutExclusion) {
   const polygon = area.polygon || [[area.x, area.y], [area.x + area.w, area.y], [area.x + area.w, area.y + area.h], [area.x, area.y + area.h]]
@@ -499,6 +527,8 @@ watch(() => store.furniturePlacement, draft => {
   placementMessage.value = ''
   if (draft) {
     tool.value = 'select'; selectedId.value = null; selectedFurnitureIds.value = []; selectedChannelId.value = null
+    selectedRegionId.value = null
+    regionEditPreview.value = null
     canvasWindow.value?.focus({ preventScroll: true })
   }
 })
@@ -684,7 +714,14 @@ const rotateAngle = ref<number | ''>(45)
 const rotatePreview = ref<{ ids: string[]; scope: string } | null>(null)
 const rotateScope = computed(() => JSON.stringify([store.workspaceId, store.designZoneId, store.schemeToken]))
 watch(rotateScope, discardRotatePreview)
-watch(selectedFurnitureIds, () => commitRotateSelection())
+watch(selectedFurnitureIds, ids => {
+  // 底部家具栏可直接改选；清除旧泡泡图选中，避免工具栏残留及 Delete 误删区域。
+  if (ids.length) {
+    selectedRegionId.value = null
+    regionEditPreview.value = null
+  }
+  commitRotateSelection()
+})
 const rotatePreviewAngle = computed(() => rotatePreview.value?.scope === rotateScope.value && rotatePreview.value.ids.length && typeof rotateAngle.value === 'number' && Number.isFinite(rotateAngle.value) && rotateAngle.value ? rotateAngle.value : null)
 function rotatePreviewItem(item: FurnitureObject) {
   const sizePreview = props.sizeRotationPreview
@@ -803,6 +840,11 @@ function furnitureStatusBadgeStyle(entry: { item: FurnitureObject; badge: string
 }
 const dragSnapGuides = ref<{ x: number | null; y: number | null }>({ x: null, y: null })
 watch(selectedId, id => {
+  // 侧栏或右键等其他入口改选对象时，同样取消旧泡泡图选中。
+  if (id) {
+    selectedRegionId.value = null
+    regionEditPreview.value = null
+  }
   if (id && furniture.value.some(item => item.id === id) && !selectedFurnitureIds.value.includes(id)) {
     selectedFurnitureIds.value = [id]
   }
@@ -978,8 +1020,8 @@ function rectCanvasRing(a: { x: number; y: number }, b: { x: number; y: number }
   return [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]]
 }
 
-/** GEOM-016 新建布置区（矩形拖绘或逐点多边形共用提交路径）。 */
-function commitNewLayoutRegion(ring: Array<[number, number]>) {
+/** GEOM-016 新建布置区（矩形拖绘或逐点多边形共用提交路径，显式保留编辑语义）。 */
+function commitNewLayoutRegion(ring: Array<[number, number]>, shape: 'rect' | 'polygon') {
   const zone = designZone.value
   if (!zone) return
   const region: LayoutRegion = {
@@ -987,6 +1029,7 @@ function commitNewLayoutRegion(ring: Array<[number, number]>) {
     spaceId: zone.id,
     name: nextLayoutRegionName(designRegions.value),
     polygonMm: layoutRegionWorldRing(zone, ring),
+    shape,
     isPrimary: !designRegions.value.length,
     visible: true,
     enabled: true,
@@ -995,7 +1038,7 @@ function commitNewLayoutRegion(ring: Array<[number, number]>) {
   if (problem) { regionMessage.value = problem; return }
   selectedRegionId.value = region.regionId
   tool.value = 'select'
-  regionMessage.value = region.isPrimary ? '布置区已保存（当前唯一区域，自动设为主布置区）' : '布置区已保存，可拖动或编辑顶点'
+  regionMessage.value = region.isPrimary ? '泡泡图已保存（当前唯一区域，自动设为主泡泡图）' : '泡泡图已保存，可拖动或编辑顶点'
 }
 
 /** GEOM-018 新建占用型设施（拖绘矩形占地）。 */
@@ -1024,15 +1067,17 @@ function finishSketch() {
   const zone = designZone.value
   const points = sketchPoints.value
   if (!zone || !sketchActive.value) { sketchPoints.value = []; sketchHover.value = null; return }
-  if (points.length < 3) { regionMessage.value = '多边形布置区至少需要 3 个点'; return }
-  commitNewLayoutRegion(points)
+  if (points.length < 3) { regionMessage.value = '多边形泡泡图至少需要 3 个点'; return }
+  commitNewLayoutRegion(points, 'polygon')
   sketchPoints.value = []
   sketchHover.value = null
 }
 
 /** 布置区选中 + 拖动（body 移动）；与家具/通道/建筑标注选中互斥。 */
 function onRegionPointerDown(region: LayoutRegion, e: PointerEvent) {
-  if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
+  // 放置家具时把点击交还画布提交，不能让泡泡图的 stop 修饰符吞掉新增操作。
+  if (placing.value) { onPointerDown(e); return }
+  if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || channelPlacing.value || !canvasWindow.value) return
   const p = point(e)
   selectedId.value = null
   selectedFurnitureIds.value = []
@@ -1065,6 +1110,20 @@ function patchRegion(regionId: string, patch: Partial<LayoutRegion>) {
   regionMessage.value = store.updateZoneLayoutRegions(zone.id, designRegions.value.map(region => region.regionId === regionId ? { ...region, ...patch } : region)) || ''
 }
 
+function toggleSelectedRegionShape() {
+  const zone = designZone.value, region = selectedRegion.value
+  if (!zone || !region) return
+  const toggled = toggleLayoutRegionShape(region)
+  if (!toggled) { regionMessage.value = '仅有效矩形或椭圆可切换形状'; return }
+  const problem = store.saveZoneLayoutRegion(zone.id, toggled)
+  regionMessage.value = problem || (toggled.shape === 'ellipse' ? '已切换为椭圆形泡泡图' : '已切换为矩形泡泡图')
+  if (!problem) regionPaletteOpen.value = false
+}
+
+function updateSelectedRegionColor(color: string) {
+  if (selectedRegion.value) patchRegion(selectedRegion.value.regionId, { color })
+}
+
 function setPrimaryRegion(regionId: string) {
   const zone = designZone.value
   if (!zone) return
@@ -1075,7 +1134,7 @@ function removeRegion(regionId: string) {
   const zone = designZone.value
   if (!zone) return
   const problem = store.updateZoneLayoutRegions(zone.id, removeLayoutRegion(designRegions.value, regionId))
-  regionMessage.value = problem || '已删除布置区，可撤销'
+  regionMessage.value = problem || '已删除泡泡图，可撤销'
   if (!problem && selectedRegionId.value === regionId) {
     selectedRegionId.value = null
     regionEditPreview.value = null
@@ -1588,6 +1647,15 @@ function onPointerMove(e: PointerEvent) {
     const original = designRegions.value.find(region => region.regionId === d.id)
     if (!original) return
     const p = point(e)
+    if (d.mode === 'region-vertex' && (original.shape === 'rect' || original.shape === 'ellipse')) {
+      // 矩形/椭圆共用固定对角局部轴缩放；椭圆缩放控制框后重新采样。
+      const target: [number, number] = [p.x, p.y * yFactor.value]
+      const resized = original.shape === 'rect'
+        ? resizeLayoutRegionRect(original, d.vertexIndex || 0, target)
+        : resizeLayoutRegionEllipse(original, d.vertexIndex || 0, target)
+      if (resized) regionEditPreview.value = resized
+      return
+    }
     regionEditPreview.value = d.mode === 'region'
       ? moveLayoutRegion(original, p.x - (d.cx || 0), (p.y - (d.cy || 0)) * yFactor.value)
       : moveLayoutRegionVertex(original, d.vertexIndex || 0, p.x, p.y * yFactor.value)
@@ -1722,8 +1790,8 @@ function onPointerUp(e: PointerEvent) {
     drawPreview.value.style.display = 'none'
     const p = point(e)
     const w = Math.abs(p.x - (d.x || 0)), h = Math.abs(p.y - (d.y || 0))
-    if (w > 50 && h > 50) commitNewLayoutRegion(rectCanvasRing({ x: d.x || 0, y: d.y || 0 }, p))
-    else regionMessage.value = '请拖出清晰的矩形布置区'
+    if (w > 50 && h > 50) commitNewLayoutRegion(rectCanvasRing({ x: d.x || 0, y: d.y || 0 }, p), 'rect')
+    else regionMessage.value = '请拖出清晰的矩形泡泡图'
   } else if (d.mode === 'facility-draw' && designZone.value) {
     drawPreview.value.style.display = 'none'
     const p = point(e)
@@ -1738,7 +1806,7 @@ function onPointerUp(e: PointerEvent) {
     const original = designRegions.value.find(region => region.regionId === d.id)
     if (JSON.stringify(original?.polygonMm) === JSON.stringify(next.polygonMm)) return
     const problem = store.saveZoneLayoutRegion(designZone.value.id, next)
-    regionMessage.value = problem || '布置区已更新，可撤销'
+    regionMessage.value = problem || '泡泡图已更新，可撤销'
     if (problem) selectedRegionId.value = d.id
   } else if ((d.mode === 'facility' || d.mode === 'facility-vertex') && d.id && designZone.value) {
     const next = facilityEditPreview.value
@@ -2029,7 +2097,6 @@ watch([mode, () => store.workspaceId, () => {
   facilityEditPreview.value = null
   sketchPoints.value = []
   sketchHover.value = null
-  regionPanelCollapsed.value = !designRegions.value.length
   moveProblem.value = ''
   nextTick(() => fitBoard())
 }, { immediate: true })
@@ -2130,6 +2197,20 @@ function furnitureProduct(o: FurnitureObject) {
     <div v-if="mode === 'design' && props.showDimensions" class="absolute right-3 bottom-12 z-10 rounded-lg border border-[#e8dfd5] bg-white/90 px-2 py-1 text-[10px] text-[#786b5d] pointer-events-none">绿色：离墙 · 棕色：组间净距<br>按家具外包占地测量，椅子为座席示意</div>
     <!-- 候选方案浮层锚点（2026-11-02 用户定稿）：排版面板的候选卡经 Teleport 落到画布右下角，随选随预览 -->
     <div v-if="mode === 'design'" id="layout-candidate-dock" data-testid="layout-candidate-dock" class="pointer-events-none absolute bottom-24 right-3 z-20 flex max-h-[50vh] w-64 flex-col gap-1.5 overflow-y-auto"></div>
+    <!-- GEOM-016 矩形/椭圆布置区快捷工具栏：屏幕坐标跟随区域，不随画布缩放。 -->
+    <LayoutRegionToolbar
+      v-if="selectedRegion && (selectedRegion.shape === 'rect' || selectedRegion.shape === 'ellipse') && regionToolbarLayout"
+      :region-id="selectedRegion.regionId"
+      :shape="selectedRegion.shape"
+      :color="layoutRegionColor(selectedRegion)"
+      :above="regionToolbarLayout.above"
+      :style="regionToolbarLayout.style"
+      v-model:palette-open="regionPaletteOpen"
+      @add-furniture="emit('addFurniture')"
+      @toggle="toggleSelectedRegionShape"
+      @color="updateSelectedRegionColor"
+      @delete="removeSelectedRegion"
+    />
     <!-- 选中通道浮动编辑卡：屏幕坐标系，不随画布缩放；编辑走 updateZoneChannels 同一入口 -->
     <div
       v-if="selectedChannel && designZoneBounds"
@@ -2361,8 +2442,10 @@ function furnitureProduct(o: FurnitureObject) {
             <polygon
               :points="regionCanvasRing(region).map(pt => pt.join(',')).join(' ')"
               :data-region-id="region.regionId"
-              :fill="region.isPrimary ? 'rgba(88,145,83,0.16)' : 'rgba(88,145,83,0.07)'"
-              :stroke="region.enabled ? '#589153' : '#9aa39a'"
+              :data-shape="region.shape || 'polygon'"
+              :fill="layoutRegionColor(region)"
+              :fill-opacity="region.isPrimary ? 0.16 : 0.07"
+              :stroke="region.enabled ? layoutRegionColor(region) : '#9aa39a'"
               :stroke-width="(selectedRegionId === region.regionId ? 3 : 1.5) / store.zoom"
               :stroke-dasharray="region.enabled ? undefined : `${6 / store.zoom} ${4 / store.zoom}`"
               class="pointer-events-auto cursor-move"
@@ -2372,7 +2455,7 @@ function furnitureProduct(o: FurnitureObject) {
               :x="ringCenter(regionCanvasRing(region)).x"
               :y="ringCenter(regionCanvasRing(region)).y"
               :font-size="11 / store.zoom"
-              :fill="region.enabled ? '#4a7a46' : '#8a9089'"
+              :fill="region.enabled ? layoutRegionColor(region) : '#8a9089'"
               text-anchor="middle"
               class="pointer-events-none select-none"
             >{{ region.name }}{{ region.isPrimary ? ' · 主' : '' }}{{ region.enabled ? '' : ' · 停用' }}{{ regionProblems.get(region.regionId) ? ' · 需修复' : '' }}</text>
@@ -2388,7 +2471,7 @@ function furnitureProduct(o: FurnitureObject) {
                 class="pointer-events-none select-none"
               >{{ label.text }}</text>
               <circle
-                v-for="(pt, index) in regionCanvasRing(region)"
+                v-for="(pt, index) in regionControlCanvasRing(region)"
                 :key="'vertex-' + index"
                 :data-testid="'region-vertex-' + index"
                 :cx="pt[0]"
@@ -2639,49 +2722,6 @@ function furnitureProduct(o: FurnitureObject) {
       </div>
       <div class="flex items-start gap-1.5">
         <div class="flex min-w-0 flex-1 flex-wrap items-start gap-1.5">
-          <!-- GEOM-016 布置区面板：列表管理（改名/设主/启用/显隐/删除）与边长/距墙量测；默认收起为小胶囊，不遮挡画布 -->
-          <div v-if="mode === 'design' && designZone && regionPanelCollapsed" class="pointer-events-auto" @pointerdown.stop>
-            <button
-              class="rounded-full border border-line bg-white/90 px-2.5 py-1 text-[10px] text-[#5b5751] shadow-sm hover:bg-white"
-              data-testid="layout-region-panel-toggle"
-              :aria-expanded="false"
-              @click="regionPanelCollapsed = false"
-            >布置区 · {{ designRegions.length }}<span v-if="designRegions.some(region => region.enabled)" class="ml-1 text-[#4a7a46]">· 启用 {{ designRegions.filter(region => region.enabled).length }}</span></button>
-          </div>
-          <div v-else-if="mode === 'design' && designZone" class="pointer-events-auto max-h-[55vh] w-64 max-w-full overflow-y-auto rounded-xl border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751] shadow-panel" data-testid="layout-region-panel" @pointerdown.stop>
-            <div class="flex items-center justify-between text-xs font-semibold text-[#4f493f]">
-              <span>布置区 · {{ designRegions.length }}</span>
-              <div class="flex items-center gap-2">
-                <span v-if="designRegions.some(region => region.enabled)" class="text-[9px] font-normal text-[#4a7a46]">已启用 {{ designRegions.filter(region => region.enabled).length }} 个</span>
-                <button class="font-normal text-muted hover:text-[#4f493f]" data-testid="layout-region-panel-collapse" aria-label="收起布置区面板" :aria-expanded="true" @click="regionPanelCollapsed = true"><AppIcon name="close" size="3.5" /></button>
-              </div>
-            </div>
-            <p v-if="!designRegions.length" class="mt-1.5 text-[10px] leading-relaxed text-muted">暂无布置区。用工具栏「布置区」绘制矩形或多边形；不绘制时维持全房间可排。</p>
-            <div v-for="region in displayedRegions" :key="region.regionId" :data-region-id="region.regionId" class="mt-2 cursor-pointer border p-2" :class="selectedRegionId === region.regionId ? 'border-[#589153]' : 'border-line'" @click="selectedRegionId = region.regionId">
-              <div class="flex items-center gap-1.5">
-                <input
-                  :value="region.name"
-                  data-testid="region-name-input"
-                  aria-label="布置区名称"
-                  class="w-full border border-line bg-white px-1 py-0.5 text-[11px]"
-                  @change="patchRegion(region.regionId, { name: ($event.target as HTMLInputElement).value })"
-                  @pointerdown.stop
-                >
-                <span v-if="region.isPrimary" class="flex-none rounded bg-[#e6f0e3] px-1 py-0.5 text-[9px] text-[#4a7a46]" data-testid="region-primary-badge">主</span>
-                <span v-if="regionProblems.get(region.regionId)" class="flex-none rounded bg-[#f7e4e0] px-1 py-0.5 text-[9px] text-[#a6483d]" data-testid="region-needs-repair" :title="regionProblems.get(region.regionId)">需修复</span>
-              </div>
-              <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px]">
-                <button v-if="!region.isPrimary" class="text-[#5d7f4c] underline" data-testid="region-set-primary" :aria-label="'设为主布置区' + region.name" @click="setPrimaryRegion(region.regionId)">设为主布置区</button>
-                <label class="flex items-center gap-0.5"><input :checked="region.enabled" type="checkbox" data-testid="region-toggle-enabled" aria-label="启用布置区" @change="patchRegion(region.regionId, { enabled: ($event.target as HTMLInputElement).checked })">启用</label>
-                <label class="flex items-center gap-0.5"><input :checked="region.visible" type="checkbox" data-testid="region-toggle-visible" aria-label="显示布置区" @change="patchRegion(region.regionId, { visible: ($event.target as HTMLInputElement).checked })">显示</label>
-                <button class="text-[#a65e4c]" data-testid="region-delete" :aria-label="'删除布置区' + region.name" @click="removeRegion(region.regionId)">删除</button>
-              </div>
-              <ul v-if="selectedRegionId === region.regionId && selectedRegionMeasurements.length" class="mt-1 text-[9px] leading-relaxed text-muted" data-testid="region-edge-measurements">
-                <li v-for="measure in selectedRegionMeasurements" :key="measure.edgeIndex">边 {{ measure.edgeIndex + 1 }}：{{ Math.round(measure.lengthMm) }} mm · 距墙 {{ Math.round(measure.wallDistanceMm) }} mm</li>
-              </ul>
-            </div>
-            <p class="mt-2 text-[9px] leading-relaxed text-muted">启用区并集 ∩ 空间轮廓 = 家具可排范围；删除主布置区时首个剩余区域自动升主。越界/畸形区域不会被静默裁切，标记「需修复」。</p>
-          </div>
           <details v-if="overlaps.length" open class="pointer-events-auto max-w-[min(340px,100%)] rounded-lg border border-red-200 bg-red-50/95 p-2.5 text-xs text-red-900 shadow-sm"
             data-testid="canvas-furniture-overlaps" @pointerdown.stop @wheel.stop>
             <summary class="cursor-pointer font-semibold">{{ overlaps.length }} 对家具占地重叠</summary>
@@ -2696,6 +2736,47 @@ function furnitureProduct(o: FurnitureObject) {
             </ul>
             <p v-if="overlaps.length > 12" class="mt-1 text-[10px]">先显示前 12 对，调整后自动更新。</p>
           </details>
+        </div>
+      </div>
+    </div>
+    <!-- 隐藏泡泡图后允许关闭面板；没有选中项时保留恢复入口，避免无法再次显示。 -->
+    <button
+      v-if="mode === 'design' && !selectedRegion && hiddenRegions.length && !selectedFacility && !selectedConstraintArea"
+      type="button"
+      class="absolute bottom-3 left-3 z-20 rounded-lg border border-line bg-white/95 px-2.5 py-2 text-[11px] text-[#4f493f] shadow-panel hover:bg-accent-tint"
+      data-testid="layout-region-hidden-toggle"
+      @pointerdown.stop
+      @click="selectedRegionId = hiddenRegions[0]?.regionId || null"
+    >显示隐藏的泡泡图（{{ hiddenRegions.length }}）</button>
+    <!-- 仅在选中泡泡图时显示管理面板；建筑/设施编辑卡优先，避免浮层互相遮挡。 -->
+    <div v-if="mode === 'design' && selectedRegion && !selectedFacility && !selectedConstraintArea" class="pointer-events-none absolute bottom-3 left-3 z-20">
+      <div class="pointer-events-auto max-h-[55vh] w-64 max-w-full overflow-y-auto rounded-xl border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751] shadow-panel" data-testid="layout-region-panel" @pointerdown.stop>
+        <div class="flex items-center justify-between text-xs font-semibold text-[#4f493f]">
+          <span>泡泡图 · {{ designRegions.length }}</span>
+          <div class="flex items-center gap-2">
+            <span v-if="designRegions.some(region => region.enabled)" class="text-[9px] font-normal text-[#4a7a46]">已启用 {{ designRegions.filter(region => region.enabled).length }} 个</span>
+            <button class="font-normal text-muted hover:text-[#4f493f]" data-testid="layout-region-panel-close" aria-label="关闭泡泡图面板" @click="selectedRegionId = null; regionEditPreview = null"><AppIcon name="close" size="3.5" /></button>
+          </div>
+        </div>
+        <div v-for="region in displayedRegions" :key="region.regionId" :data-region-id="region.regionId" class="mt-2 cursor-pointer border p-2" :class="selectedRegionId === region.regionId ? 'border-[#589153]' : 'border-line'" @click="selectedRegionId = region.regionId">
+          <div class="flex items-center gap-1.5">
+            <input
+              :value="region.name"
+              data-testid="region-name-input"
+              aria-label="泡泡图名称"
+              class="w-full border border-line bg-white px-1 py-0.5 text-[11px]"
+              @change="patchRegion(region.regionId, { name: ($event.target as HTMLInputElement).value })"
+              @pointerdown.stop
+            >
+            <span v-if="region.isPrimary" class="flex-none rounded bg-[#e6f0e3] px-1 py-0.5 text-[9px] text-[#4a7a46]" data-testid="region-primary-badge">主</span>
+            <span v-if="regionProblems.get(region.regionId)" class="flex-none rounded bg-[#f7e4e0] px-1 py-0.5 text-[9px] text-[#a6483d]" data-testid="region-needs-repair" :title="regionProblems.get(region.regionId)">需修复</span>
+          </div>
+          <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px]">
+            <button v-if="!region.isPrimary" class="text-[#5d7f4c] underline" data-testid="region-set-primary" :aria-label="'设为主泡泡图' + region.name" @click="setPrimaryRegion(region.regionId)">设为主泡泡图</button>
+            <label class="flex items-center gap-0.5"><input :checked="region.enabled" type="checkbox" data-testid="region-toggle-enabled" aria-label="启用泡泡图" @change="patchRegion(region.regionId, { enabled: ($event.target as HTMLInputElement).checked })">启用</label>
+            <label class="flex items-center gap-0.5"><input :checked="region.visible" type="checkbox" data-testid="region-toggle-visible" aria-label="显示泡泡图" @change="patchRegion(region.regionId, { visible: ($event.target as HTMLInputElement).checked })">显示</label>
+            <button class="text-[#a65e4c]" data-testid="region-delete" :aria-label="'删除泡泡图' + region.name" @click="removeRegion(region.regionId)">删除</button>
+          </div>
         </div>
       </div>
     </div>

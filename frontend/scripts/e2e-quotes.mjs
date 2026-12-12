@@ -51,7 +51,7 @@ try {
   const project = {
     projectId: 'PROJ-1', name: '报价测试项目', customerRequirements: '', requirementsRevision: 1,
     leader: { userId: 'DEALER-1', username: 'dealer', displayName: '经销商主号', role: 'LEADER' },
-    collaborators: [], referenceImages: [],
+    collaborators: [],
     floors: [{ projectId: 'PROJ-1', floorId: 'FLOOR-1', name: '1F', sortOrder: 1 }],
   }
   let previewSources
