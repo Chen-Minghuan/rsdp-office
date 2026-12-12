@@ -1,3 +1,11 @@
+2026-12-12 [LAYOUT-055 参考原图评审修复](tasks/LAYOUT-055-direct-reference-recognition.md) 非空画布在裁图成功并复核修订后才清空；比例无效的识别项由后端降为 low。布置区显隐、改名和设主保留参考草稿。尺寸弹窗绑定打开时的家具并保留待提交尺寸，草稿越界按正式占地校验，S04 白模沿用二维的基准朝向。验证结果见任务记录。
+
+2026-12-12 [PR #98 家具选品角标评审修复](bug-records/BUG-001-furniture-selection-fill-opacity.md#pr-98-评审修复) 将组合角标的勾置于组号上方，缩小左右留白。50% 缩放时验证密集排列的相邻组号可完整读取。补齐专项脚本的 `jiti` 直接开发依赖，锁文件安装、前端构建和角标模拟 UI 回归通过。
+
+2026-12-12 家具选品角标按实测反馈恢复原紫色 `bg-accent`，家具主体填充改为不透明 `accent-tint` 浅紫；色块尺寸保持上一版固定 18px，未采用分级缩放方案。前端构建与全量浏览器回归通过，覆盖 82 个注册模板、无模板家具及 50%/100%/200% 缩放；紫色桌面 MOCK 观感已复核。组号、逐件选品、选中蓝描边和占地重叠逻辑不变，未提交、未部署。
+
+2026-12-11 家具选品展示定稿为「中心状态角标 + 极淡绿底」，废弃星标及屏幕外接框定位。单件已选显示绿色勾；同模块至少两件时沿用原 `catalogSelectionSlots` 组号，已选为 `✓ 1-1`、未选为 `1-2`，组内逐件判断并随增删自动切换；角标固定在家具中心，旋转、镜像和缩放不跳动，当前选中蓝描边与占地重叠样式不变。「② 选品」右侧显示 `✓ 已选品`。[BUG-001](bug-records/BUG-001-furniture-selection-fill-opacity.md) 修复 `fill-opacity: 0.18` 导致底图穿透的问题，家具填充统一为不透明 `#e8f6ed`。前端构建、`e2e:furniture-selection-badges`（82 个注册模板及无模板家具）、`e2e:catalog-selection`、`e2e:module-recommendations` 和桌面浏览器 MOCK 复核通过；选品脚本候选提示补充加载完成等待。真实业务联调与人工验收未执行，未提交、未部署。
+
 2026-12-11 [LAYOUT-055 分支评审补测与测试入口修复](tasks/LAYOUT-055-direct-reference-recognition.md) 规范/需求双轴评审未发现生产代码硬性契约问题；补齐三份任务元数据，修正排版规划购物车 CartDto、页签恢复和窄屏可达断言、单空间推荐前画布保存 mock，以及自动布局权限与模块选择器。前端构建、五项布局/参考纯函数、`e2e:preview-drag`、`e2e:multi-furniture`、`e2e:single-space`、`e2e:workflows`、`MOCK_API=1 e2e:smoke`、完整 `e2e:layout-planning` 与 `e2e:auto-layout` 通过；Java 全量 743 项，0 失败、0 错误、77 跳过。UI 均为本机 Chrome + 模拟 API；真实后端/Qwen、业务验收、独立 lint/typecheck、统一 CI 和 CAD 测试未执行，CAD 代码未改动。
 
 2026-12-11 [LAYOUT-043 组合面板移除综合评分排序](tasks/LAYOUT-043-reference-and-mixed-layout.md) 删除「综合评分排序」开关，组合求解不再传 `scoreMode`，自动组合和参考原图应用偏好均显式剔除该字段，固定使用默认 legacy 排序；共享 balanced 算法和单模块入口不变。前端构建、`test:mixed-layout`、`e2e:preview-drag` 通过，专项实际断言开关不存在、应用后偏好无 `scoreMode`，并继续覆盖组合生成/拖动/应用及参考识别。浏览器使用本机 Chrome 和模拟 API；真实联调、业务验收、独立 lint/typecheck 与统一 CI 未执行。
