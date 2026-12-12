@@ -4,7 +4,7 @@ import { meetingRingTable } from './meetingRingTable'
 import { convexPartsOverlap, footprintsOverlap, furnitureFootprintRings } from './furnitureFootprint'
 
 type Point = [number, number]
-type Footprint = Pick<FurnitureObject, 'x' | 'y' | 'w' | 'h' | 'rotation' | 'furnitureTemplateId' | 'moduleSnapshot' | 'mirrorX' | 'wingWidthMm'>
+type Footprint = Pick<FurnitureObject, 'x' | 'y' | 'w' | 'h' | 'rotation' | 'furnitureTemplateId' | 'moduleSnapshot' | 'mirrorX' | 'mirrorY' | 'wingWidthMm'>
 const V_TABLE = 'table-meeting-video-v'
 const ROUND_TABLES = ['table-meeting-round', 'table-meeting-round-two']
 

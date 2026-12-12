@@ -150,15 +150,16 @@ function replaceCurrent() {
   if (reportOperation(result, message, '已替换')) show.value = false
 }
 
-function mirrorCurrent() {
+function mirrorCurrent(axis: 'x' | 'y' = 'x') {
   const item = currentItem()
   if (!item) return
   error.value = ''
   const target = referenceTarget.value
   const result = target
     ? mirrorReferenceSelection(target.state, target.index)
-    : store.mirrorFurnitureGroup([item.id], item.zoneId)
-  reportOperation(result, isReference.value ? '已水平镜像草稿家具' : '已水平镜像当前模块')
+    : store.mirrorFurnitureGroup([item.id], item.zoneId, axis)
+  const message = isReference.value ? '已水平镜像草稿家具' : axis === 'y' ? '已垂直镜像当前模块' : '已水平镜像当前模块'
+  reportOperation(result, message)
 }
 
 function duplicateCurrent() {
@@ -397,8 +398,11 @@ onBeforeUnmount(() => {
             <div class="absolute inset-y-3 right-3 grid w-24 auto-rows-fr gap-1 max-[420px]:static max-[420px]:w-full max-[420px]:auto-rows-[minmax(28px,auto)] max-[420px]:grid-cols-2" role="group" aria-label="当前模块操作">
               <button v-if="canEditGroup" type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-edit-group" @click="editCurrentGroup">组合尺寸调整</button>
               <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-replace" @click="openReplacement">原位换图例</button>
-              <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-mirror" @click="mirrorCurrent">水平镜像</button>
-              <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-duplicate" @click="duplicateCurrent">复制</button>
+              <div class="grid min-h-0 grid-cols-2 gap-1">
+                <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-mirror" @click="mirrorCurrent('x')">水平镜像</button>
+                <button v-if="!isReference" type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-mirror-y" @click="mirrorCurrent('y')">垂直镜像</button>
+              </div>
+              <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-duplicate" @click="duplicateCurrent">单个复制</button>
               <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-rotate-90" @click="rotateCurrent">旋转90°</button>
               <form class="flex min-h-0 items-center gap-1 text-[10px] text-[#596252]" data-testid="size-dialog-rotate-angle-form" title="输入相对当前方向的旋转角度，顺时针为正；Enter 或失焦应用，Esc 放弃" @submit.prevent="commitRotation">
                 <span class="flex-none">旋转</span>

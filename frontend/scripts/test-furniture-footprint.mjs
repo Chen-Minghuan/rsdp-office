@@ -55,7 +55,11 @@ assert.equal(furnitureFootprintRects({ ...lDesk, furnitureTemplateId: 'custom-x'
 assert.equal(furnitureFootprintRects({ ...lDesk, wingWidthMm: 0 }).length, 1)
 
 // 镜像：侧翼换到左侧
-rect(furnitureFootprintRects({ ...lDesk, mirrorX: true })[1], { x: 1000, y: 1650, w: 550, h: 750 }, '镜像侧翼')
+rect(furnitureFootprintRects({ ...lDesk, mirrorX: true })[1], { x: 1000, y: 1650, w: 550, h: 750 }, '水平镜像侧翼')
+// 垂直镜像：主台面换到底侧、右侧翼换到上侧
+const verticalBlocks = furnitureFootprintRects({ ...lDesk, mirrorY: true })
+rect(verticalBlocks[0], { x: 1000, y: 1750, w: 1400, h: 650 }, '垂直镜像主台面')
+rect(verticalBlocks[1], { x: 1850, y: 1000, w: 550, h: 750 }, '垂直镜像侧翼')
 
 // 旋转 90°：内角跟着转到左上，仍可放椅子
 const rotated = { ...lDesk, rotation: 90 }

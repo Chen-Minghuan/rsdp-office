@@ -29,6 +29,8 @@ export interface ProceduralFurnitureParams {
   screen?: boolean
   /** 水平镜像（L/U 形翼侧）。 */
   mirrorX?: boolean
+  /** 垂直镜像（前后朝向）；仅翻转家具本体，调用方后加的座椅不随动。 */
+  mirrorY?: boolean
   /** 逐实例配色微调种子（建议由稳定 ID 哈希，见 furnitureSeed）。 */
   seed?: number
   /** 目录 L 型桌的真实线稿轮廓参数；缺省保留通用左翼模型。 */
@@ -412,19 +414,27 @@ function buildWallPanel(p: ProceduralFurnitureParams): THREE.Group {
 /** 按类别构建示意模型；未知类别返回 null（调用方回退白模方块）。 */
 export function buildProceduralFurniture(p: ProceduralFurnitureParams): THREE.Group | null {
   if (![p.w, p.d, p.heightMm].every(v => Number.isFinite(v) && v > 0)) return null
+  let model: THREE.Group | null
   switch (p.kind) {
-    case 'desk': return buildDesk(p)
-    case 'l-desk': case 'rounded-l-desk': return buildLDesk(p)
-    case 'u-desk': return buildUDesk(p)
-    case 'chair': return buildChair(p)
-    case 'table': case 'round-table': case 'oval-table': return buildTable(p)
-    case 'sofa': return buildSofa(p)
-    case 'cabinet': return buildCabinet(p)
-    case 'counter': return buildCounter(p)
-    case 'plant': return buildPlant(p)
-    case 'wall': return buildWallPanel(p)
+    case 'desk': model = buildDesk(p); break
+    case 'l-desk': case 'rounded-l-desk': model = buildLDesk(p); break
+    case 'u-desk': model = buildUDesk(p); break
+    case 'chair': model = buildChair(p); break
+    case 'table': case 'round-table': case 'oval-table': model = buildTable(p); break
+    case 'sofa': model = buildSofa(p); break
+    case 'cabinet': model = buildCabinet(p); break
+    case 'counter': model = buildCounter(p); break
+    case 'plant': model = buildPlant(p); break
+    case 'wall': model = buildWallPanel(p); break
     default: return null
   }
+  if (!p.mirrorY) return model
+  const reflected = new THREE.Group()
+  reflected.scale.z = -1
+  reflected.add(model)
+  const root = new THREE.Group()
+  root.add(reflected)
+  return root
 }
 
 /** 选中提亮：逐实例材质设置 emissive；取消时恢复材质固有自发光（显示器屏幕等）。不影响其他同类家具。 */

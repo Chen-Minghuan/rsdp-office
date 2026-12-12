@@ -9,6 +9,8 @@ export interface WorkstationSeat {
   w: number
   d: number
   heightMm: number
+  /** 后添加的示意椅需要与来源桌同步翻转前后朝向。 */
+  mirrorY: boolean
   /** 附近已存在的独立办公椅，匹配后不再补示意椅。 */
   existingChairId?: string
 }
@@ -41,7 +43,7 @@ export function workstationSeats(furniture: FurnitureObject[]): WorkstationSeat[
     const geometry = workstationSeatGeometry(desk, kindOf(desk) || '')
     if (!geometry || geometry.width < 100 || geometry.depth < 100) continue
     const seat: WorkstationSeat = { deskId: desk.id, x: (desk.mirrorX ? desk.w - geometry.cx : geometry.cx) - desk.w / 2,
-      y: geometry.cy - desk.h / 2, w: geometry.width, d: geometry.depth, heightMm: 850 }
+      y: (desk.mirrorY ? desk.h - geometry.cy : geometry.cy) - desk.h / 2, w: geometry.width, d: geometry.depth, heightMm: 850, mirrorY: !!desk.mirrorY }
     seats.push(seat)
     const angle = desk.rotation * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle)
     const cx = desk.x + desk.w / 2 + seat.x * cos - seat.y * sin

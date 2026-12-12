@@ -128,6 +128,9 @@ assert.equal(scene.workstationSeats.length, 1, '办公桌默认配一把椅，�
 assert.equal(scene.workstationSeats[0].deskId, 'A')
 assert.equal(scene.workstationSeats[0].heightMm, 850)
 assert.ok(scene.workstationSeats[0].y + scene.workstationSeats[0].d / 2 <= furniture[0].h / 2 + 560, '直线桌配椅位于已有 560mm 椅位预留内')
+const verticalSeat = (await import(workstationSeating)).workstationSeats([{ id: 'VERTICAL', kind: 'furniture', zoneId: 'Z1', furnitureTemplateId: 'desk-straight', x: 0, y: 0, w: 1200, h: 600, rotation: 0, mirrorY: true }])[0]
+assert.equal(verticalSeat.y, -590, '垂直镜像后示意椅翻转到桌子另一侧')
+assert.equal(verticalSeat.mirrorY, true, '垂直镜像椅位必须携带朝向语义，供后添加的程序化椅翻转靠背')
 const { workstationSeats, workstationSeatGeometry } = await import(workstationSeating)
 const seatingSnapshot = JSON.stringify(furniture)
 const rotatedSeat = scene.workstationSeats[0]

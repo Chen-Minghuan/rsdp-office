@@ -331,10 +331,13 @@ public final class OfficeLayoutValidationPolicy {
             return List.of(rotatedBlock(rect, angle, 0, 0, rect.width, rect.height, margin));
         }
         boolean mirrorX = item.path("mirrorX").asBoolean(false);
+        boolean mirrorY = item.path("mirrorY").asBoolean(false);
         double wingX = mirrorX ? 0 : rect.width - wing;
+        double desktopY = mirrorY ? rect.height - desktopDepth : 0;
+        double wingY = mirrorY ? 0 : desktopDepth;
         return List.of(
-            rotatedBlock(rect, angle, 0, 0, rect.width, desktopDepth, margin),
-            rotatedBlock(rect, angle, wingX, desktopDepth, wing, rect.height - desktopDepth, margin));
+            rotatedBlock(rect, angle, 0, desktopY, rect.width, desktopDepth, margin),
+            rotatedBlock(rect, angle, wingX, wingY, wing, rect.height - desktopDepth, margin));
     }
 
     private static String furnitureKind(JsonNode item) {

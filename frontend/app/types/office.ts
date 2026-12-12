@@ -135,6 +135,7 @@ export interface FurnitureObject {
   rotation: number
   /** Reflect the drawn glyph within the same physical footprint. */
   mirrorX?: boolean
+  mirrorY?: boolean
   productId: string
   zoneId: string
   label?: string

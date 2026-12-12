@@ -26,6 +26,7 @@ import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 
 
 const store = useOfficeStore()
+const recognitionGuard = useRecognitionGuard()
 const props = defineProps<{
   showDimensions: boolean
   floorPlanImageUrl: string
@@ -126,7 +127,7 @@ const operationStatus = computed(() => {
 const operationFeedback = computed(() => ({
   text: operationStatus.value,
   rotationFailed: !!rotateProblem.value,
-  warning: !!(rotateProblem.value || (channelPlacing.value ? channelPlacementProblem.value : placing.value ? placementProblem.value : moveProblem.value && !moveProblem.value.startsWith('已旋转'))),
+  warning: !!(rotateProblem.value || (channelPlacing.value ? channelPlacementProblem.value : placing.value ? placementProblem.value : moveProblem.value && !/^(已旋转|已复制|已粘贴)/.test(moveProblem.value))),
 }))
 
 const zones = computed(() => store.objects.filter((o) => o.kind === 'zone') as ZoneObject[])
@@ -837,9 +838,42 @@ function rotateSelection() {
   moveProblem.value = store.rotateFurnitureGroup(selectedFurnitureIds.value, store.designZoneId) || ''
 }
 
-function mirrorSelection() {
+function mirrorSelection(axis: 'x' | 'y' = 'x') {
   if (mode.value !== 'design' || !store.designZoneId || !selectedFurnitureIds.value.length) return
-  moveProblem.value = store.mirrorFurnitureGroup(selectedFurnitureIds.value, store.designZoneId) || ''
+  moveProblem.value = store.mirrorFurnitureGroup(selectedFurnitureIds.value, store.designZoneId, axis) || ''
+}
+
+function selectCopiedFurniture(before: Set<string>) {
+  if (!store.designZoneId) return
+  const ids = store.furnitureForZone(store.designZoneId).filter(item => !before.has(item.id)).map(item => item.id)
+  if (!ids.length) return
+  selectedFurnitureIds.value = ids
+  selectedId.value = ids.length === 1 ? ids[0]! : null
+}
+
+function duplicateSelection() {
+  if (mode.value !== 'design' || !store.designZoneId || !selectedFurnitureIds.value.length) return
+  const before = new Set(store.objects.map(item => item.id))
+  const result = store.duplicateFurnitureGroup(selectedFurnitureIds.value, store.designZoneId)
+  moveProblem.value = result || ''
+  if (!result || result.startsWith('已复制')) selectCopiedFurniture(before)
+}
+
+function copySelection() {
+  if (mode.value !== 'design' || !store.designZoneId || !selectedFurnitureIds.value.length) return
+  if (store.copyFurnitureSelection(selectedFurnitureIds.value, store.designZoneId)) moveProblem.value = ''
+}
+
+async function pasteSelection() {
+  if (mode.value !== 'design' || !store.designZoneId || !store.furnitureClipboard) return
+  const zoneId = store.designZoneId, clipboard = store.furnitureClipboard
+  if (!await recognitionGuard.gateFurnitureEdit(zoneId)) return
+  if (mode.value !== 'design' || store.designZoneId !== zoneId || store.furnitureClipboard !== clipboard
+    || placing.value || channelPlacing.value || drag.value || activeReference.value) return
+  const before = new Set(store.objects.map(item => item.id))
+  const result = store.pasteFurnitureClipboard(zoneId)
+  moveProblem.value = result || ''
+  if (!result || result.startsWith('已粘贴')) selectCopiedFurniture(before)
 }
 
 function chooseTool(t: string) {
@@ -1942,7 +1976,17 @@ function onKeydown(e: KeyboardEvent) {
   }
   if (typing) return
   if ((e.ctrlKey || e.metaKey) && !e.altKey && designZone.value) {
-    const key = e.code === 'KeyV' ? 'v' : e.key.toLowerCase()
+    const key = e.code === 'KeyC' ? 'c' : e.code === 'KeyV' ? 'v' : e.key.toLowerCase()
+    if (key === 'c' && selectedFurnitureIds.value.length && !placing.value && !drag.value && !activeReference.value) {
+      e.preventDefault()
+      copySelection()
+      return
+    }
+    if (key === 'v' && store.furnitureClipboard && !placing.value && !channelPlacing.value && !drag.value && !activeReference.value) {
+      e.preventDefault()
+      void pasteSelection()
+      return
+    }
     if (key === 'v' && !activeReference.value && !channelPlacing.value && store.channelClipboard?.zoneId === designZone.value.id && store.beginChannelPlacement(designZone.value.id)) {
       e.preventDefault()
       return
@@ -2067,7 +2111,7 @@ function furnitureStyle(o: FurnitureObject) {
     top: o.y + 'px',
     width: o.w + 'px',
     height: o.h + 'px',
-    transform: o.rotation || o.mirrorX ? `${o.rotation ? `rotate(${o.rotation}deg) ` : ''}${o.mirrorX ? 'scaleX(-1)' : ''}` : undefined,
+    transform: o.rotation || o.mirrorX || o.mirrorY ? `${o.rotation ? `rotate(${o.rotation}deg) ` : ''}${o.mirrorX ? 'scaleX(-1) ' : ''}${o.mirrorY ? 'scaleY(-1)' : ''}` : undefined,
   }
 }
 
@@ -2633,7 +2677,9 @@ function furnitureProduct(o: FurnitureObject) {
           <form v-if="!selectedReference" class="flex flex-none items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
             旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="家具旋转角度（度，顺时针为正）" class="w-14 rounded border border-line px-1 py-0.5 text-xs" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotateSelection(true)" @keydown.esc.prevent="discardRotatePreview" @blur="commitRotateSelection()"><span>°</span>
           </form>
-          <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="水平镜像" data-testid="mirror-selection" @click.stop="mirrorSelection">水平镜像</button>
+          <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="水平镜像" data-testid="mirror-selection" @click.stop="mirrorSelection('x')">水平镜像</button>
+          <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="垂直镜像" data-testid="mirror-y-selection" @click.stop="mirrorSelection('y')">垂直镜像</button>
+          <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="复制选中模块；也可 Ctrl/Cmd+C 后 Ctrl/Cmd+V" data-testid="duplicate-selection" @click.stop="duplicateSelection">复制</button>
           <button class="flex-none rounded-lg px-2 py-1 text-xs text-red-600 hover:bg-red-50" title="Delete / Backspace" @click.stop="deleteSelection">删除选中模块</button>
         </div>
       </div>

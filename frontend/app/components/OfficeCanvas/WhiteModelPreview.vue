@@ -269,7 +269,7 @@ function addHitProxy(target: THREE.Object3D, volume: { id: string; label: string
 
 function addWorkstationSeat(target: THREE.Object3D, seat: WorkstationSeat) {
   if (seat.existingChairId) return
-  const chair = buildProceduralFurniture({ kind: 'chair', w: seat.w, d: seat.d, heightMm: seat.heightMm, seed: furnitureSeed(seat.deskId) })
+  const chair = buildProceduralFurniture({ kind: 'chair', w: seat.w, d: seat.d, heightMm: seat.heightMm, mirrorY: seat.mirrorY, seed: furnitureSeed(seat.deskId) })
   if (!chair) return
   // 配椅归属原工位，不生成第二份业务实例；真实模型缩放不改变配椅毫米尺寸。
   const scale = target.scale.x || 1
@@ -384,7 +384,7 @@ function rebuild() {
       const model = kind ? buildProceduralFurniture({
         kind, templateId: item?.moduleSnapshot?.glyphTemplateId || item?.furnitureTemplateId,
         w: volume.w, d: volume.d, heightMm: volume.heightMm, screen: !!item?.furnitureTemplateId?.includes('screen'),
-        mirrorX: item?.mirrorX, seed: furnitureSeed(item?.id), referenceL: referenceL || undefined,
+        mirrorX: item?.mirrorX, mirrorY: item?.mirrorY, seed: furnitureSeed(item?.id), referenceL: referenceL || undefined,
       }) : null
       if (model) {
         model.position.set(C.x(volume.cx), 0, C.z(volume.cy))

@@ -49,7 +49,7 @@ export function layoutSourceKey(zone: ZoneObject, existing: FurnitureObject[]) {
  * 归一化旋转角以避免产出视觉相同的伪候选；同一候选重算后键不变，供面板选择跟随。
  */
 export function layoutCandidateKey(candidate: Pick<LayoutCandidate, 'furniture'>): string {
-  return candidate.furniture.map(entry => [entry.furnitureTemplateId, Math.round(entry.x), Math.round(entry.y), Math.round(entry.w), Math.round(entry.h), Math.round(entry.w) === Math.round(entry.h) ? 0 : Math.round(entry.rotation), entry.mirrorX ? 1 : 0].join(':')).sort().join('|')
+  return candidate.furniture.map(entry => [entry.furnitureTemplateId, Math.round(entry.x), Math.round(entry.y), Math.round(entry.w), Math.round(entry.h), Math.round(entry.w) === Math.round(entry.h) ? 0 : Math.round(entry.rotation), entry.mirrorX ? 1 : 0, entry.mirrorY ? 1 : 0].join(':')).sort().join('|')
 }
 
 export function automaticModuleProblem(zone: ZoneObject, request: LayoutRequest): string | null {
@@ -175,7 +175,7 @@ export function planLayoutProposal(zone: ZoneObject, existing: FurnitureObject[]
   const validAdaptive = (entry: FurnitureObject, peers: FurnitureObject[]) => {
     const footprint = officeFurnitureFootprint(entry)
     const blocks = furnitureFootprintRects(entry)
-    return insideLayout(seatSideRect({ ...footprint, rotation: entry.rotation, mirrorX: entry.mirrorX }, seatWallClearance(spacing, seatOverhang), seatCorner))
+    return insideLayout(seatSideRect({ ...footprint, rotation: entry.rotation, mirrorX: entry.mirrorX, mirrorY: entry.mirrorY }, seatWallClearance(spacing, seatOverhang), seatCorner))
       && !blocks.some(block => retainedBlocks.some(other => rectOverlapsBlocker(block, other, spacing.aisleMm)))
       && !blocks.some(block => blockerAreas.some(area => rectOverlapsBlocker(block, area, spacing.aisleMm)))
       && !peers.some(other => footprintsOverlap(entry, other, spacing.gapMm))
@@ -321,6 +321,7 @@ export function planLayoutProposal(zone: ZoneObject, existing: FurnitureObject[]
         const entry = item(`plan-desk-${furniture.length}`, slot.x + (slot.w - w) / 2, slot.y + (slot.h - d) / 2, w, d, slot.rotation)
         if (general && goal > 0 && furniture.length >= neededSeats) break
         if (slot.mirrorX) entry.mirrorX = true
+        if (slot.mirrorY) entry.mirrorY = true
         entry.layoutClusterId = slot.clusterId
         if (entry.layoutSettings && plan.presetId) entry.layoutSettings.arrangementPresetId = plan.presetId
         if (entry.layoutSettings && plan.firstBlockDepthMm) entry.layoutSettings.firstBlockDepthMm = plan.firstBlockDepthMm
@@ -434,7 +435,7 @@ export function proposalDifference(current: FurnitureObject[], proposal: LayoutP
   const replaced = current.filter(item => proposal.replaceIds.includes(item.id))
   if (!proposal.furniture.length) return proposal.problem || '暂无可应用方案'
   if (replaced.length !== proposal.furniture.length) return `自动组 ${replaced.length} → ${proposal.furniture.length} 件；保留 ${proposal.retainedIds.length} 件`
-  const keys = ['furnitureTemplateId', 'x', 'y', 'w', 'h', 'rotation', 'mirrorX', 'wingWidthMm', 'heightMm', 'moduleSnapshot', 'layoutRole', 'layoutSettings'] as const
+  const keys = ['furnitureTemplateId', 'x', 'y', 'w', 'h', 'rotation', 'mirrorX', 'mirrorY', 'wingWidthMm', 'heightMm', 'moduleSnapshot', 'layoutRole', 'layoutSettings'] as const
   const signature = (items: FurnitureObject[]) => items.map(item => JSON.stringify(keys.map(key => item[key] ?? null))).sort().join('|')
   if (signature(replaced) === signature(proposal.furniture)) return '与当前布局一致'
   const sizes = (items: FurnitureObject[]) => items.map(item => `${item.furnitureTemplateId}:${item.w}:${item.h}`).sort().join('|')

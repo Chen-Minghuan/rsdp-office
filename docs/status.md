@@ -1,3 +1,7 @@
+2026-12-12 [LAYOUT-054 家具编辑校验修复](tasks/LAYOUT-054-furniture-validation-door-wall.md) 修复镜像写入校验、Java `mirrorY` 实际确认、识别中 Ctrl+V 门禁、紧凑复制、副本净空提示和白模配椅朝向；新增门洞贴墙、保存拦截和旧数据提示已按用户要求撤回，原有自由门洞能力保留。撤回后前端构建、6 组几何/布局测试、家具/识别粘贴/建筑标注 3 个浏览器专项及 Java 65 项定向测试通过；`e2e:furniture-modules` 停在既有初始化 `state=null`，真实登录页未绕过。当前修复已追加到 [PR #91](https://github.com/Chen-Minghuan/rsdp-office/pull/91)，已合并最新 `main`、解决 4 处冲突并重新回归，等待用户实测。
+
+2026-12-10 [LAYOUT-052 家具复制多方向落位](tasks/LAYOUT-052-duplicate-furniture-fallback-placement.md) / [LAYOUT-053 批量复制粘贴与垂直镜像](tasks/LAYOUT-053-furniture-batch-copy-paste-mirror.md) 家具复制修复固定右下偏移及重叠校验盲区，支持单件/批量复制、Ctrl/Cmd+C/V、双轴批量镜像和 session-only 剪贴板；镜像贯通实际占地、座椅净空、2D/3D 与效果图后端。前端构建、家具/删除/通道模拟 UI、五项前端定向测试及 Java 31 项定向测试通过；主流程和白模浏览器脚本仍有已记录失败。052/053 已创建 [PR #91](https://github.com/Chen-Minghuan/rsdp-office/pull/91)，后续六项修复见 LAYOUT-054。
+
 2026-12-12 [LAYOUT-055 参考原图评审修复](tasks/LAYOUT-055-direct-reference-recognition.md) 非空画布在裁图成功并复核修订后才清空；比例无效的识别项由后端降为 low。布置区显隐、改名和设主保留参考草稿。尺寸弹窗绑定打开时的家具并保留待提交尺寸，草稿越界按正式占地校验，S04 白模沿用二维的基准朝向。验证结果见任务记录。
 
 2026-12-12 [PR #98 家具选品角标评审修复](bug-records/BUG-001-furniture-selection-fill-opacity.md#pr-98-评审修复) 将组合角标的勾置于组号上方，缩小左右留白。50% 缩放时验证密集排列的相邻组号可完整读取。补齐专项脚本的 `jiti` 直接开发依赖，锁文件安装、前端构建和角标模拟 UI 回归通过。
