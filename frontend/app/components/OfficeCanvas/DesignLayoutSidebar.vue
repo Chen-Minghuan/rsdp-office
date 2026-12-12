@@ -14,7 +14,7 @@ import { defaultPresetForProductStyle, officeArrangementPreset, presetsForProduc
 import { meetingReferenceName, TRAINING_ARRANGEMENTS } from '~/utils/meetingReferenceLayout'
 import { meetingRingDescription } from '~/utils/meetingRingTable'
 
-const props = withDefaults(defineProps<{ embedded?: boolean; moduleId?: string; currentPreview?: LayoutPreview | null }>(), { embedded: false, moduleId: '', currentPreview: null })
+const props = withDefaults(defineProps<{ embedded?: boolean; moduleId?: string; currentPreview?: LayoutPreview | null; readOnly?: boolean }>(), { embedded: false, moduleId: '', currentPreview: null, readOnly: false })
 const emit = defineEmits<{
   preview: [value: LayoutPreview | null]
   confirmed: []
@@ -25,6 +25,7 @@ const preferences = reactive<LayoutPreferences>(defaultLayoutPreferences())
 const showPreview = ref(false)
 const store = useOfficeStore()
 const guard = useRecognitionGuard()
+const isReadOnly = computed(() => !!props.readOnly || !store.canEditCurrentFloor)
 const collapsed = ref(false)
 const applicationMessage = ref('')
 type LayoutPanelStep = 'module' | 'settings' | 'style'
@@ -39,7 +40,7 @@ const zone = computed(() => store.zones.find((z) => z.id === store.designZoneId)
 const editingZoneName = ref(false), zoneNameDraft = ref('')
 const zoneNameInput = ref<HTMLInputElement | null>(null)
 function startZoneNameEdit() {
-  if (!zone.value) return
+  if (isReadOnly.value || !zone.value) return
   zoneNameDraft.value = zone.value.name
   editingZoneName.value = true
   nextTick(() => zoneNameInput.value?.focus())
@@ -47,6 +48,7 @@ function startZoneNameEdit() {
 function commitZoneName() {
   if (!editingZoneName.value) return
   editingZoneName.value = false
+  if (isReadOnly.value) return
   const trimmed = zoneNameDraft.value.trim()
   if (zone.value && trimmed && trimmed !== zone.value.name) store.updateObject(zone.value.id, { name: trimmed } as Partial<ZoneObject>)
 }
@@ -306,6 +308,7 @@ function undoModuleDeletion() {
 }
 
 async function addToCanvas() {
+  if (isReadOnly.value) return
   if (store.furniturePlacement) { store.cancelFurniturePlacement(); return }
   const zoneId = zone.value?.id
   const moduleId = selectedModule.value.id
@@ -319,6 +322,7 @@ async function addToCanvas() {
 }
 
 async function applyLayout() {
+  if (isReadOnly.value) return
   if (!zone.value || !proposal.value || proposal.value.problem || draftApplied.value) return
   const live = props.currentPreview
   if (!live || live.zoneId !== zone.value.id || !live.furniture.length) {
@@ -339,7 +343,7 @@ async function applyLayout() {
 /** 确认排版的实时阻塞原因，展示在按钮上方，点击确认时同样使用。 */
 const confirmProblem = computed(() => zone.value && store.furnitureForZone(zone.value.id).length > 0 && !layoutConfirmed.value ? store.layoutConfirmProblem(zone.value.id) : null)
 function confirmLayout() {
-  if (!zone.value) return
+  if (isReadOnly.value || !zone.value) return
   if (previewReady.value) { applicationMessage.value = '当前预览尚未应用，请先应用当前预览，再确认排版'; return }
   const problem = store.layoutConfirmProblem(zone.value.id)
   if (problem) { applicationMessage.value = problem; return }
@@ -348,12 +352,12 @@ function confirmLayout() {
 }
 
 function unconfirmLayout() {
-  if (!zone.value) return
+  if (isReadOnly.value || !zone.value) return
   store.unconfirmLayout(zone.value.id)
 }
 
 function clearLayout() {
-  if (!zone.value) return
+  if (isReadOnly.value || !zone.value) return
   store.clearFurniture(zone.value.id)
   showPreview.value = false
   store.unconfirmLayout(zone.value.id)
@@ -641,6 +645,7 @@ defineExpose({ selectModule })
             <strong data-testid="auto-layout-capacity" class="text-[#5d554c]">{{ autoPlan.slots.length }} 件</strong>
           </div>
           <button
+              v-if="!isReadOnly"
               data-testid="apply-layout"
               class="w-full px-4 py-2 rounded-none text-xs font-semibold text-white bg-bronze hover:bg-bronze-dark flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
               :disabled="!autoPlan?.slots.length || !!proposal?.problem || draftApplied || !previewReady"
@@ -649,13 +654,13 @@ defineExpose({ selectModule })
             <AppIcon name="cube" size="3.5" />
             <span>{{ draftApplied ? '与当前布局一致' : currentPreview?.manuallyAdjusted && previewReady ? '应用当前预览（含手动调整）' : isMeetingLayout && preferences.strategy === 'recommended' ? '应用自动推荐方案' : '应用当前方案' }}</span>
           </button>
-          <div v-if="!embedded" class="grid grid-cols-2 gap-1.5">
+          <div v-if="!embedded && !isReadOnly" class="grid grid-cols-2 gap-1.5">
             <button :class="['px-2.5 py-2 rounded-none text-[11px] border font-semibold', store.furniturePlacement ? 'border-bronze bg-[#f7f0e8] text-bronze' : 'border-line hover:bg-[#f9f7f4]']" @click="addToCanvas">{{ store.furniturePlacement ? '结束逐件添加' : '逐件添加' }}</button>
             <button class="px-2.5 py-2 rounded-none text-[11px] border border-line text-[#746d65] hover:bg-[#fff5f3] hover:text-red-500" @click="clearLayout">清空排版</button>
           </div>
           <p v-if="confirmProblem" data-testid="confirm-problem" class="text-[10px] text-amber-600 leading-relaxed">暂不能确认：{{ confirmProblem }}</p>
           <button
-              v-if="store.furnitureForZone(zone.id).length > 0 && !layoutConfirmed"
+              v-if="!isReadOnly && store.furnitureForZone(zone.id).length > 0 && !layoutConfirmed"
               class="w-full px-3 py-2 rounded-none text-[11px] font-semibold bg-[#e6f5ee] text-green border border-[#d0ead9] hover:bg-[#d8f0e3] flex items-center justify-center gap-1.5"
               @click="confirmLayout"
           >
@@ -663,7 +668,7 @@ defineExpose({ selectModule })
             <span>确认当前排版</span>
           </button>
           <button
-              v-else-if="layoutConfirmed"
+              v-else-if="!isReadOnly && layoutConfirmed"
               class="w-full px-3 py-2 rounded-none text-[11px] font-semibold border border-line hover:bg-[#fff0f0] hover:text-red-500 flex items-center justify-center gap-1.5"
               @click="unconfirmLayout"
           >

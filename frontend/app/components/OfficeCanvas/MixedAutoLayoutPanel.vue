@@ -8,10 +8,11 @@ import { mixedPlacementProblem, planMixedLayout, referenceLayoutSnapshot, MIXED_
 import { AREA_PER_SEAT_HINT_M2, zoneNetAreaMm2 } from '~/utils/layoutWarnings'
 import { cloneReferenceEditing } from '~/utils/layoutReference'
 
-const props = defineProps<{ categoryIds: string[]; currentPreview?: LayoutPreview | null }>()
+const props = defineProps<{ categoryIds: string[]; currentPreview?: LayoutPreview | null; readOnly?: boolean }>()
 const emit = defineEmits<{ preview: [value: LayoutPreview | null] }>()
 const store = useOfficeStore()
 const guard = useRecognitionGuard()
+const isReadOnly = computed(() => !!props.readOnly || !store.canEditCurrentFloor)
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
 const preferences = reactive(defaultLayoutPreferences())
 const spacing = reactive<OfficeLayoutSpacing>({ ...OFFICE_LAYOUT_SPACING })
@@ -81,7 +82,7 @@ onUnmounted(() => {
   emit('preview', null)
 })
 function openReference() {
-  if (!zone.value) return
+  if (isReadOnly.value || !zone.value) return
   referenceMessage.value = ''
   // 有未放弃的识别任务时从快照恢复（进行中、结果未展示、已展示未应用；保留此前编辑），否则全新开始。
   const record = referenceTask.value
@@ -93,6 +94,7 @@ function generate() {
   previewReady.value = true
 }
 async function applyReference(value: LayoutReference) {
+  if (isReadOnly.value) return
   const room = zone.value
   if (!room || referenceEditing.value?.zoneId !== room.id || plan.value?.analysisId !== value.analysisId || (plan.value.analysisRevision || 1) !== value.revision) {
     referenceMessage.value = '当前空间或原图版本已变化，请重新打开原图参考'
@@ -135,6 +137,7 @@ function applicationPreferences(room: ZoneObject, appliedSpacing: OfficeLayoutSp
   }
 }
 async function apply() {
+  if (isReadOnly.value) return
   if (!zone.value || !activeProposal.value || activeProposal.value.problem || !previewReady.value) return
   const zoneId = zone.value.id
   const proposal = activeProposal.value
@@ -175,7 +178,7 @@ async function apply() {
         <label class="flex items-center justify-between gap-2">组合净距 mm<input v-model.number="spacing.aisleMm" type="number" min="0" step="100" class="w-24 rounded-none border border-line px-2 py-1"></label>
         <label class="flex items-center justify-between gap-2" title="生成的功能组与保留家具之间的最小净距">距保留家具 mm<input v-model.number="spacing.gapMm" type="number" min="0" step="100" class="w-24 rounded-none border border-line px-2 py-1"></label>
         <label class="flex items-center justify-between gap-2 text-muted">综合评分排序<input v-model="preferences.scoreMode" type="checkbox" true-value="balanced" false-value="legacy" data-testid="mixed-score-mode" aria-label="综合评分排序"></label>
-        <div class="border-t border-line pt-2">
+        <div v-if="!isReadOnly" class="border-t border-line pt-2">
           <button type="button" data-testid="mixed-layout-reference" class="w-full border border-line px-2 py-1.5 text-[11px] font-semibold disabled:opacity-50" :disabled="!hasSource" @click="openReference">参考原图摆位</button>
           <p v-if="!hasSource" class="mt-1 text-[10px] text-muted">需要当前空间有已校准的上传底图</p>
         </div>
@@ -217,7 +220,7 @@ async function apply() {
         <p v-if="liveProblem" class="mt-2 text-[10px] text-[#a65e4c]" role="status">{{ liveProblem }}</p>
       </div>
     </div>
-    <div class="flex-none space-y-1.5 border-t border-line bg-white p-3">
+    <div v-if="!isReadOnly" class="flex-none space-y-1.5 border-t border-line bg-white p-3">
       <button v-if="!previewReady" data-testid="mixed-layout-generate" class="w-full rounded-none border border-dashed border-[#8bc66b] bg-[#e9f8df] px-3 py-2.5 text-xs font-semibold text-[#38682d] disabled:cursor-not-allowed disabled:opacity-50" :disabled="!categoryIds.length" @click="generate">生成组合预览</button>
       <button v-else data-testid="mixed-layout-apply" class="w-full rounded-none border border-dashed border-[#8bc66b] bg-[#e9f8df] px-3 py-2.5 text-xs font-semibold text-[#38682d] disabled:cursor-not-allowed disabled:opacity-50" :disabled="!activeCandidate || !!activeProposal?.problem || !!liveProblem" @click="apply">{{ currentPreview?.manuallyAdjusted ? '应用当前预览（含手动调整）' : '应用所选组合' }}</button>
     </div>

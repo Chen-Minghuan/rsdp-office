@@ -408,6 +408,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :temporary-panning="temporaryPanning"
           :object-dragging="boardDragging"
           :canvas-height="canvasViewportHeight"
+          :read-only="canvasReadOnly"
           @undo="!canvasReadOnly && store.undo()"
           @redo="!canvasReadOnly && store.redo()"
           @zoom-in="boardRef?.zoomBy(1.2)"
@@ -458,7 +459,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
         </div>
       </div>
       <OfficeCanvasDesignWorkflowSidebar ref="workflowRef" v-model:selected-id="selectedId" v-model:reference-editing="referenceEditing"
-        :current-preview="layoutPreview" :open-selection="isProductScheme" v-model:scheme-source="schemeSource" v-model:scheme-step="schemeStep" @preview="layoutPreview = $event">
+        :current-preview="layoutPreview" :open-selection="isProductScheme" :read-only="canvasReadOnly" v-model:scheme-source="schemeSource" v-model:scheme-step="schemeStep" @preview="layoutPreview = $event">
         <template v-if="isProductScheme" #scheme-tools>
           <div class="scheme-tools">
             <template v-if="schemeStep === 'select' && schemeLayoutReady">

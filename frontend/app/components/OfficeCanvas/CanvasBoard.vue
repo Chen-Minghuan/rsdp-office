@@ -303,6 +303,7 @@ function copySelectedChannel() {
   if (zone && selectedChannel.value && store.copyZoneChannel(zone.id, selectedChannel.value.id)) store.beginChannelPlacement(zone.id)
 }
 function updateSelectedChannel(patch: Partial<LayoutChannel>) {
+  if (props.readOnly) return
   const zone = designZone.value
   if (!zone || !selectedChannelId.value) return
   const id = selectedChannelId.value
@@ -1239,6 +1240,7 @@ function placeReferenceAt(p: { x: number; y: number }) {
 }
 
 function placeCurrentChannel(p: { x: number; y: number }) {
+  if (props.readOnly) return
   placementPointer.value = p
   const zone = designZone.value, draft = store.channelPlacement
   if (!zone || !draft || !channelPlacing.value) return
@@ -1266,6 +1268,7 @@ function placeCurrentChannel(p: { x: number; y: number }) {
 }
 
 function placeCurrentFurniture(p: { x: number; y: number }) {
+  if (props.readOnly) return
   placementPointer.value = p
   const placed = placementSnap.value.item
   const problem = store.placeFurnitureAt(placed ? placed.x + placed.w / 2 : p.x, placed ? placed.y + placed.h / 2 : p.y)
@@ -1273,7 +1276,7 @@ function placeCurrentFurniture(p: { x: number; y: number }) {
 }
 
 function onModuleDragOver(e: DragEvent) {
-  if (!placing.value || !canvasWindow.value || !e.dataTransfer?.types.includes(OFFICE_MODULE_DRAG_TYPE)) return
+  if (props.readOnly || !placing.value || !canvasWindow.value || !e.dataTransfer?.types.includes(OFFICE_MODULE_DRAG_TYPE)) return
   e.preventDefault()
   e.dataTransfer.dropEffect = 'copy'
   placementPointer.value = point(e)
@@ -1281,7 +1284,7 @@ function onModuleDragOver(e: DragEvent) {
 }
 
 function onModuleDrop(e: DragEvent) {
-  if (!placing.value || !canvasWindow.value || !e.dataTransfer?.types.includes(OFFICE_MODULE_DRAG_TYPE)) return
+  if (props.readOnly || !placing.value || !canvasWindow.value || !e.dataTransfer?.types.includes(OFFICE_MODULE_DRAG_TYPE)) return
   e.preventDefault()
   placeCurrentFurniture(point(e))
 }
