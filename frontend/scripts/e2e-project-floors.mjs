@@ -575,6 +575,34 @@ try {
     elements.map(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length))
   assert.equal(projectListColumnCounts.length, 2)
   assert.ok(projectListColumnCounts.every(count => count === 1), '项目列表应保持单列')
+  await page.evaluate(() => {
+    const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
+    const template = workspace.projects[0]
+    workspace.projects.push(...Array.from({ length: 16 }, (_, index) => ({
+      ...template,
+      projectId: `OPRJ-SCROLL-${index}`,
+      projectName: `滚动测试项目 ${index + 1}`,
+      floors: template.floors.map((floor, floorIndex) => ({ ...floor, projectId: `OPRJ-SCROLL-${index}`, floorId: `OFLR-SCROLL-${index}-${floorIndex}` })),
+    })))
+  })
+  const scrollableProjectList = await projectList.evaluate(element => ({
+    clientHeight: element.clientHeight,
+    scrollHeight: element.scrollHeight,
+    maxHeight: getComputedStyle(element).maxHeight,
+    overflowY: getComputedStyle(element).overflowY,
+  }))
+  assert.equal(scrollableProjectList.maxHeight, '320px', '项目列表最大高度应为 320px')
+  assert.ok(scrollableProjectList.scrollHeight > scrollableProjectList.clientHeight, '长项目列表应产生内部滚动区域')
+  assert.equal(scrollableProjectList.overflowY, 'auto', '项目列表应启用纵向滚动')
+  await projectList.hover()
+  await page.mouse.wheel(0, 600)
+  await page.waitForFunction(() => (document.querySelector('[data-testid="project-list-popover"]')?.scrollTop || 0) > 0)
+  await page.evaluate(() => {
+    const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
+    workspace.projects.splice(2)
+    document.querySelector('[data-testid="project-list-popover"]').scrollTop = 0
+  })
+  assert.equal(await projectList.getByRole('button').count(), 2, '滚动回归后应还原项目列表')
   assert.equal(await projectListToggle.getAttribute('aria-expanded'), 'true')
   assert.ok((await projectListToggle.getAttribute('class') || '').split(/\s+/).includes('bg-cream'), '项目列表打开时按钮应显示选中状态')
   const navigationYAfter = (await projectBenchLink.boundingBox())?.y
@@ -582,7 +610,15 @@ try {
   await page.waitForTimeout(5100)
   await projectList.waitFor()
   assert.equal(await projectListToggle.getAttribute('aria-expanded'), 'true')
-  assert.ok((await projectListToggle.getAttribute('class') || '').split(/\s+/).includes('bg-cream'), '项目列表应保持打开，直到用户主动关闭或选择项目')
+  assert.ok((await projectListToggle.getAttribute('class') || '').split(/\s+/).includes('bg-cream'), '项目列表应保持打开，直到用户主动关闭、路由变化或选择项目')
+  await page.evaluate(() => {
+    const router = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router
+    return router.push({ query: { ...router.currentRoute.value.query, projectListRouteChange: '1' } })
+  })
+  await projectList.waitFor({ state: 'hidden' })
+  assert.equal(await projectListToggle.getAttribute('aria-expanded'), 'false', '路由变化应关闭项目列表')
+  await projectListToggle.click()
+  await projectList.waitFor()
   await projectTree.getByText('项目与楼层', { exact: true }).click()
   await projectList.waitFor({ state: 'hidden' })
   assert.equal(await projectListToggle.getAttribute('aria-expanded'), 'false', '点击项目列表外部应关闭列表')

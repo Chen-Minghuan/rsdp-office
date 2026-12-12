@@ -42,6 +42,8 @@ function toggleProjectList() {
   showProjectList.value = !showProjectList.value
 }
 
+watch(() => route.fullPath, closeProjectList)
+
 function closeProjectListOnOutsidePointer(event: PointerEvent) {
   if (!showProjectList.value || !(event.target instanceof Node)) return
   if (!projectListRoot.value?.contains(event.target)) closeProjectList()
@@ -180,7 +182,7 @@ async function selectFloor(floorId: string) {
           v-if="showProjectList"
           :id="projectListId"
           data-testid="project-list-popover"
-          class="absolute right-0 top-[calc(100%+4px)] z-50 max-h-[min(24rem,calc(100dvh-10rem))] w-48 max-w-full overflow-y-auto border border-line bg-white py-1"
+          class="absolute right-0 top-[calc(100%+4px)] z-50 max-h-80 w-48 max-w-full overflow-y-auto overscroll-contain border border-line bg-white py-1"
         >
           <button
             v-for="project in workspace.projects"
