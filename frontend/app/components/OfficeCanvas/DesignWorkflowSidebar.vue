@@ -228,7 +228,10 @@ async function clearAutomaticLayout() {
           :class="['rounded-none px-2 py-1.5 text-left text-[11px] font-medium transition', schemeStep === 'select' ? 'bg-accent text-white' : 'bg-bg text-[#6f776a] hover:bg-[#e8eee1]', !layoutConfirmed ? 'opacity-50' : '']"
           @click="openSelectStep"
         >
-          ② 选品
+          <span class="flex items-center justify-between gap-1">
+            <span>② 选品</span>
+            <span class="inline-flex items-center gap-0.5 whitespace-nowrap text-[9px] font-normal" data-testid="selected-product-legend" title="家具中心紫色勾表示该家具已选品"><span class="text-accent" aria-hidden="true">✓</span> 已选品</span>
+          </span>
           <span class="block text-[9px] font-normal opacity-80">{{ layoutConfirmed ? '选品库 / 收藏 / 款式推荐' : '先完成排版' }}</span>
         </button>
       </div>
