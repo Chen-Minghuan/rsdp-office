@@ -64,9 +64,16 @@ e2e 模拟复核确认使用共享助手 `frontend/scripts/helpers/review-confir
 
 实际验证：
 
-- `pnpm --dir frontend test:space-review-facilities`：3 组场景通过，覆盖阻断条件、全部设施/附属对象/购物车分类、跨空间隔离及无快照不可撤回。
-- `pnpm --dir frontend e2e:space-review-facilities`：通过，覆盖多空间独立处理、未修改带设施与空设施不弹窗、清空失败不改本地及重试、其他空间保留、一次撤销恢复、快照撤回、无快照禁用和最后自动复核。截图位于 `frontend/.tmp/rsdp-space-review-facilities/01-facility-dialog.png`。
+- `pnpm --dir frontend test:space-review-facilities`：4 组场景通过，覆盖阻断条件、全部设施/附属对象/购物车分类、跨空间隔离、无快照不可撤回，以及旧快照缺失字段精确移除和非白名单内容保留。
+- `pnpm --dir frontend e2e:space-review-facilities`：通过，覆盖本地 CONFIRMED 经保存回执转 STALE 后才拦截、多空间独立处理、未修改带设施与空设施不弹窗、清空/撤回报存失败可重试、其他空间保留、一次撤销恢复且刷新后服务端购物车仍恢复、旧快照撤回、无快照禁用和最后自动复核。弹窗最大高度为 `70vh`，头尾固定、空间列表超高滚动；480px 高视口下已实际验证鼠标滚轮与底部说明可见。截图位于 `frontend/.tmp/rsdp-space-review-facilities/01-facility-dialog.png` 和 `02-facility-dialog-scrolled.png`。
 - `pnpm --dir frontend e2e:space-review`、`pnpm --dir frontend e2e:workflows`、`MOCK_API=1 BASE_URL=http://localhost:3002 pnpm --dir frontend e2e:smoke`：均通过；浏览器用例使用模拟 API。
 - `pnpm --dir frontend build`：通过；存在既有重复自动导入、大 chunk 和 Nitro trailing-slash 警告。项目未配置独立 lint/typecheck，未声称执行。
 - 生产预览启动后无服务端错误；未登录预览的 `/api/auth/me` 返回 401，设施弹窗交互由上述模拟 API 专项实际验证。
-- 未修改 Java/CAD，未执行对应测试；真实数据库、多用户并发和人工业务验收未执行。本轮未提交、推送或部署。
+- 未修改 Java/CAD，未执行对应测试；真实数据库、多用户并发和人工业务验收未执行。已提交功能基线为 `0dbb993a`（审查固定点 main `cccddfa6`）；本次审查修复与测试补充尚未提交、推送或部署。
+
+### 2026-12-12 审查复验补充
+
+- 首次复跑 `pnpm --dir frontend test:space-review-facilities` 时，购物车分类文案已从「购物车商品行」改为「购物车」，但第 3 组测试仍断言旧文案，因而失败；同步修正测试期望后原 3 组通过。随后新增旧快照缺失 `obstacles` 等字段的恢复用例，最终 4 组通过。
+- 审查发现原撤回使用 `Object.assign` 会保留旧快照未包含的当前障碍，导致保存后仍为 STALE；现由 `applyConfirmedSpaceGeometry` 精确恢复白名单字段，并有纯函数及 UI 回归。弹窗顶部恢复“撤回或清空”二选一说明，撤回/清空共用忙碌与异常处理。
+- 本轮实际执行 `pnpm --dir frontend build`、`pnpm --dir frontend e2e:space-review-facilities`、`pnpm --dir frontend e2e:space-review`、`BASE_URL=http://127.0.0.1:3003 pnpm --dir frontend e2e:workflows` 和 `MOCK_API=1 BASE_URL=http://127.0.0.1:3003 pnpm --dir frontend e2e:smoke`，均通过；UI 均拦截/模拟 API，生产预览无服务端错误。
+- `git diff --check`、相对 main 的完整差异检查及 617 个变更文档相对文件链接检查通过。进度表 FLOW-004 汇总行已同步设施处理和当前验证边界；未把模拟 UI 结果记为真实数据库或人工业务验收。

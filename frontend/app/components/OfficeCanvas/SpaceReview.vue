@@ -211,36 +211,29 @@ async function continueAfterFacilityAction() {
   facilityReviewErrors.value = {}
   await confirmAllReviews()
 }
-async function revertFacilitySpace(zoneId: string) {
+async function runFacilityAction(zoneId: string, action: () => Promise<void>, fallbackMessage: string) {
   if (facilityReviewBusy.value || confirmingAll.value) return
   facilityReviewBusy.value = zoneId
   facilityReviewErrors.value = { ...facilityReviewErrors.value, [zoneId]: '' }
   try {
-    const restored = await store.restoreSpaceReviewSnapshot(zoneId)
-    if (!restored) {
-      const zone = store.zones.find(item => item.id === zoneId)
-      facilityReviewErrors.value = { ...facilityReviewErrors.value, [zoneId]: (zone && zoneLayoutProblem(zone, store.zones)) || '空间尚未恢复有效确认，请重试或选择清空' }
-      return
-    }
+    await action()
     await continueAfterFacilityAction()
   } catch (cause) {
-    facilityReviewErrors.value = { ...facilityReviewErrors.value, [zoneId]: cause instanceof Error ? cause.message : '撤回失败，请稍后重试' }
+    facilityReviewErrors.value = { ...facilityReviewErrors.value, [zoneId]: cause instanceof Error ? cause.message : fallbackMessage }
   } finally {
     facilityReviewBusy.value = null
   }
 }
+async function revertFacilitySpace(zoneId: string) {
+  await runFacilityAction(zoneId, async () => {
+    const restored = await store.restoreSpaceReviewSnapshot(zoneId)
+    if (restored) return
+    const zone = store.zones.find(item => item.id === zoneId)
+    throw new Error((zone && zoneLayoutProblem(zone, store.zones)) || '空间尚未恢复有效确认，请重试或选择清空')
+  }, '撤回失败，请稍后重试')
+}
 async function clearFacilitySpace(zoneId: string) {
-  if (facilityReviewBusy.value || confirmingAll.value) return
-  facilityReviewBusy.value = zoneId
-  facilityReviewErrors.value = { ...facilityReviewErrors.value, [zoneId]: '' }
-  try {
-    await store.clearSpaceFacilitiesForReview(zoneId)
-    await continueAfterFacilityAction()
-  } catch (cause) {
-    facilityReviewErrors.value = { ...facilityReviewErrors.value, [zoneId]: cause instanceof Error ? cause.message : '清空失败，请稍后重试' }
-  } finally {
-    facilityReviewBusy.value = null
-  }
+  await runFacilityAction(zoneId, () => store.clearSpaceFacilitiesForReview(zoneId), '清空失败，请稍后重试')
 }
 async function confirmAllReviews() {
   if (confirmingAll.value || confirmingReviewId.value) return

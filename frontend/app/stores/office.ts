@@ -51,6 +51,7 @@ import { mixedOfficeSeats, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { planCartLineReduction } from '~/utils/cartLineReduction'
+import { applyConfirmedSpaceGeometry } from '~/utils/spaceReviewFacilities'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 
@@ -1284,7 +1285,7 @@ export const useOfficeStore = defineStore('office', {
       if (!this.apiReady || !canEditFloor(workspaceId)) throw new Error('当前楼层画布不可保存，请刷新后重试')
       const snapshot = JSON.parse(JSON.stringify(confirmedGeometry)) as SpaceReviewGeometrySnapshot
       this.objectUpdate(() => {
-        Object.assign(zone, snapshot)
+        applyConfirmedSpaceGeometry(zone, snapshot)
         zone.confirmed = false
         zone.confirmedAt = undefined
         this.spaceTemplateDirty = true

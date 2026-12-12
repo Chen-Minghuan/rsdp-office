@@ -18,7 +18,7 @@ async function load(path) {
   return url
 }
 
-const { modifiedSpacesWithFacilities, spaceReviewFacilitySummary } = await import(await load(new URL('../app/utils/spaceReviewFacilities.ts', import.meta.url)))
+const { applyConfirmedSpaceGeometry, modifiedSpacesWithFacilities, spaceReviewFacilitySummary } = await import(await load(new URL('../app/utils/spaceReviewFacilities.ts', import.meta.url)))
 const zone = (id, status = 'STALE') => ({
   id, kind: 'zone', name: id, x: 0, y: 0, w: 6000, h: 4000,
   polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]],
@@ -72,8 +72,28 @@ const cartLine = (id, zoneId) => ({ id, zoneId, zoneName: zoneId, productId: 'P1
   const target = zone('CART-ONLY')
   target.reviewConfirmation = { status: 'STALE' }
   const [summary] = modifiedSpacesWithFacilities([target], [target], [cartLine('L1', 'CART-ONLY')])
-  assert.deepEqual(summary.groups, [{ key: 'cart', label: '购物车商品行', count: 1 }])
+  assert.deepEqual(summary.groups, [{ key: 'cart', label: '购物车', count: 1 }])
   assert.equal(summary.canRevert, false)
 }
 
-console.log('test-space-review-facilities: all 3 cases passed')
+// 4. 撤回精确恢复白名单快照：旧快照缺失字段不残留，展示字段与非白名单内容不被快照覆盖。
+{
+  const target = zone('LEGACY')
+  target.obstacles = [{ kind: 'COLUMN', obstacleId: 'NEW-COLUMN' }]
+  target.actualWidthMm = 6000
+  target.layoutRegions = [{ regionId: 'KEEP-REGION' }]
+  target.facilities = [{ facilityId: 'KEEP-FACILITY' }]
+  applyConfirmedSpaceGeometry(target, {
+    id: 'LEGACY', zoneType: 'OPEN_OFFICE', reviewUnit: 'mm', mmPerSourceUnit: 1,
+    actualDepthMm: 4000, polygon: [[0, 0], [4000, 0], [4000, 4000], [0, 4000]],
+    x: 0, y: 0, w: 4000, h: 4000, name: '不应覆盖空间名称',
+  })
+  assert.equal(target.obstacles, undefined, '旧快照没有 obstacles 时不得保留撤回前新增障碍')
+  assert.equal(target.actualWidthMm, undefined, '旧快照缺失的其他白名单字段同样移除')
+  assert.equal(target.w, 4000)
+  assert.equal(target.name, 'LEGACY')
+  assert.equal(target.layoutRegions[0].regionId, 'KEEP-REGION')
+  assert.equal(target.facilities[0].facilityId, 'KEEP-FACILITY')
+}
+
+console.log('test-space-review-facilities: all 4 cases passed')

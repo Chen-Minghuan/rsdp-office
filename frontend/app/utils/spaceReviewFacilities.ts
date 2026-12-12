@@ -1,4 +1,4 @@
-import type { CartItem, OfficeObject, ZoneObject } from '~/types/office'
+import type { CartItem, OfficeObject, SpaceReviewGeometrySnapshot, ZoneObject } from '~/types/office'
 import type { SpatialObstacleKind } from '~/types/spatial'
 
 export interface SpaceReviewFacilityGroup {
@@ -32,7 +32,7 @@ export function spaceReviewFacilitySummary(zone: ZoneObject, objects: OfficeObje
     else groups.push({ key, label, count })
   }
   const attached = objects.filter(object => object.kind !== 'zone' && object.zoneId === zone.id)
-  add('furniture', '家具/产品', attached.filter(object => object.kind === 'furniture').length)
+  add('furniture', '家具', attached.filter(object => object.kind === 'furniture').length)
   for (const obstacle of zone.obstacles || []) {
     const key = obstacle.kind === 'SHAFT' ? 'COLUMN' : obstacle.kind
     add('obstacle-' + key, OBSTACLE_LABELS[obstacle.kind] || OBSTACLE_LABELS.OTHER, 1)
@@ -42,7 +42,7 @@ export function spaceReviewFacilitySummary(zone: ZoneObject, objects: OfficeObje
   add('channels', '通道', zone.layoutPreferences?.channels?.length || 0)
   add('facilities', '设施标注', zone.facilities?.length || 0)
   add('attachments', '附属内容', attached.filter(object => object.kind !== 'furniture').length)
-  add('cart', '购物车商品行', cart.filter(item => item.zoneId === zone.id).length)
+  add('cart', '购物车', cart.filter(item => item.zoneId === zone.id).length)
   return {
     zone,
     groups,
@@ -56,4 +56,15 @@ export function modifiedSpacesWithFacilities(zones: ZoneObject[], objects: Offic
   return zones.filter(zone => zone.reviewConfirmation?.status === 'STALE')
     .map(zone => spaceReviewFacilitySummary(zone, objects, cart))
     .filter(summary => summary.groups.length > 0)
+}
+
+const CONFIRMED_GEOMETRY_KEYS = ['id', 'zoneType', 'reviewUnit', 'mmPerSourceUnit', 'actualWidthMm', 'actualDepthMm', 'polygon', 'x', 'y', 'w', 'h', 'obstacles'] as const
+
+/** 精确恢复服务端白名单快照；旧快照缺失的字段也必须从当前几何移除。 */
+export function applyConfirmedSpaceGeometry(zone: ZoneObject, snapshot: SpaceReviewGeometrySnapshot) {
+  const target = zone as Partial<ZoneObject>
+  for (const key of CONFIRMED_GEOMETRY_KEYS) {
+    if (key in snapshot) Object.assign(target, { [key]: snapshot[key] })
+    else delete target[key]
+  }
 }
