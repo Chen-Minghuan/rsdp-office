@@ -47,7 +47,8 @@
 
 - `pnpm build` 通过。
 - `e2e:account-center`、`e2e:favorites-page`、`e2e:workflows` 通过（构建产物预览端口，模拟 API）。
-- `e2e:project-floors`、`e2e:project-permissions` 通过（各自独立预览端口，模拟 API）。
+- `e2e:project-floors`、`e2e:workspace-isolation` 通过。合并 upstream/main 后按 HOME-001 调整登录落点为首页 `/home`，隔离脚本通过首页自带的退出登录返回登录页。
+- `e2e:project-permissions` 未通过：脚本在 `view=overview` 下找不到项目设置按钮，上游 aa81dda7「统一总览隐藏操作入口」后上游同版本脚本也停在同一步，属既有测试债务；本次浮层悬停段未执行。
 - 按真实页面截图核对浮层四项、分隔线、账号行无角色标签与箭头。
-- `e2e:workspace-isolation` 未通过：匿名入口旧断言已按 middleware 现状修正，但登录后落点已改为首页 `/home`，脚本在「新建项目」空状态处超时，且首页出现一条页面错误；该链路属首页改版遗留，与本次菜单改动无关，本轮未完成该脚本回归。
+- 已合并 upstream/main（33 个提交），冲突仅 `docs/status.md` 与隔离脚本注释，均保留双方内容。
 - 未执行真实后端联调、未部署。
