@@ -35,6 +35,7 @@
     "e2e:multi-furniture": "node scripts/e2e-multi-furniture.mjs",
     "e2e:custom-modules": "node scripts/e2e-custom-modules.mjs",
     "e2e:furniture-modules": "node scripts/e2e-furniture-modules.mjs",
+    "e2e:furniture-selection-badges": "node scripts/e2e-furniture-selection-badges.mjs",
     "e2e:meeting-layout": "node scripts/e2e-meeting-layout.mjs",
     "e2e:annotations": "node scripts/e2e-annotations.mjs",
     "e2e:single-space": "node scripts/e2e-single-space.mjs",

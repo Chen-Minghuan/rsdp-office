@@ -59,6 +59,7 @@
 | UI 工作流 | 在 `frontend/` 执行 `pnpm e2e:workflows` | 前端服务运行、浏览器可用；拦截 API，验证已有 UI 用例 |
 | UI 冒烟 | 在 `frontend/` 执行 `MOCK_API=1 pnpm e2e:smoke` | 前端运行；接口隔离模式，不代表真实服务结果 |
 | 项目列表刷新回归 | 在 `frontend/` 执行 `pnpm e2e:project-refresh` | 先 `pnpm build`；脚本自起 `.output` 服务并拦截 API，验证确认/失效/新增楼层后阶段与进度刷新 |
+| 家具选品角标全量回归 | 在 `frontend/` 执行 `pnpm e2e:furniture-selection-badges` | 先 `pnpm build`；直接读取家具注册表，未选品无勾/紫底，已选品有中心紫色勾和不透明主题浅紫底，并覆盖固定 18px 角标尺寸、动态组号、逐件选品、旋转、镜像、画布视角、缩放和图例 |
 | Java 测试 | `mvn -f backend/pom.xml test` | Java/Maven 和测试依赖可用 |
 | CAD 测试 | `dotnet test backend/cad-parser/tests/RsdpCadParser.Tests/RsdpCadParser.Tests.csproj` | 当前目标 `net7.0`；核对金样本是否实际存在 |
 | 差异检查 | `git diff --check`，检查相关文件差异 | 不混入无关、临时和生成文件 |
@@ -73,6 +74,7 @@ CAD 金样本缺失时部分用例会提前返回，即使报告通过也不能�
 - 识别适配：矩形、异形、未命名、多图目标、单位不明、错误响应；验证数据转换和来源映射。
 - 画布几何：正逆变换、底图对齐、负坐标/大坐标、拖动与数值编辑一致性、撤销/重做和保存恢复。
 - 排版：旋转后边界、异形凹角、孔洞/柱、家具碰撞、放不下、空间修改后布局失效。
+- 家具模块：新增模板或线稿后必须运行 `pnpm e2e:furniture-selection-badges`；已选品中心勾或不透明淡紫底缺失、未选品误显示、组号未随槽位动态切换、旋转/镜像中心偏移或绕过统一渲染入口均不得验收。
 - 流程：不能跨过未确认阶段；返回修改使正确的下游状态失效，未受影响空间保持。
 - 生成：快照一致性、过期响应、失败重试和重复提交。
 
