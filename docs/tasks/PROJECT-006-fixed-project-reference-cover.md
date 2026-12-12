@@ -1,6 +1,6 @@
 # PROJECT-006 项目总览固定参考图
 
-状态：实现与自动化验证完成，真实业务验收未执行
+状态：已编码待验证（自动化验证完成，真实业务验收未执行）
 更新日期：2026-12-10
 关联：[PROJECT-004](PROJECT-004-project-members.md)、[PROJECT-005](PROJECT-005-floor-reference-images.md)、[WORKSPACE-005](WORKSPACE-005-project-overview-navigation.md)
 

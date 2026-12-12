@@ -209,11 +209,11 @@ try {
   assert.ok(region.wallOffsetsMm?.length === 4, '保存时刷新每条边距墙量测')
   await panel.getByTestId('region-primary-badge').waitFor()
 
-  // 泡泡图快捷栏不提供添加入口；从手动布局打开家具目录，点击泡泡图空白处新增家具，随后撤销以保持后续夹具。
-  assert.equal(await page.getByTestId('region-add-furniture').count(), 0, '泡泡图快捷栏不显示添加家具按钮')
+  // 泡泡图快捷栏打开现有家具目录，点击泡泡图空白处新增家具，随后撤销以保持后续夹具。
   const beforeModuleIds = (await stored()).objects.filter(item => item.kind === 'furniture').map(item => item.id)
-  await page.getByTestId('tab-product-selection').click()
+  await page.getByTestId('region-add-furniture').click()
   await page.getByTestId('unit-module-catalog').waitFor()
+  assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true', '快捷栏应打开手动布局家具目录')
   const meetingCatalog = page.locator('[data-catalog-category="座椅"]')
   if (await meetingCatalog.evaluate(element => !element.open)) await meetingCatalog.locator('summary').click()
   await page.locator('[data-product-module-id="chair-meeting"]').click()
@@ -290,6 +290,10 @@ try {
   assert.equal((await regions())[2].visible, false)
   assert.equal(await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id="' + third.regionId + '"]').count(), 0, '隐藏只影响渲染')
   assert.equal(await page.getByTestId('region-toolbar').count(), 0, '隐藏区域不显示快捷工具栏')
+  await page.getByTestId('layout-region-panel-close').click()
+  assert.equal(await panel.count(), 0, '隐藏后仍可关闭管理面板')
+  await page.getByTestId('layout-region-hidden-toggle').click()
+  await panel.waitFor()
   await regionRow(third.regionId).getByTestId('region-toggle-visible').check()
   assert.equal((await regions())[2].visible, true)
   assert.deepEqual((await regions())[2].polygonMm, third.polygonMm, '显隐不改变几何')
@@ -612,7 +616,7 @@ try {
     if (index !== legacyVertexIndex) assert.deepEqual(legacyRegionAfter.polygonMm[index], legacyRegionBefore.polygonMm[index], '旧区域其他顶点保持不动')
   }
   assert.deepEqual(errors, [])
-  console.log('布置区/设施标注 UI 通过：快捷栏无添加入口，手动布局打开家具目录、区内点击新增及撤销；改选家具、Esc 或关闭后隐藏管理面板与快捷工具栏；矩形固定对角缩放；矩形/椭圆切换、选色工具栏与叉号删除；椭圆四角缩放及精确切回；普通多边形与旧数据仅编辑单顶点；设主、启停、显隐、移动、撤销和刷新持久化回归。使用模拟 API。')
+  console.log('布置区/设施标注 UI 通过：快捷栏打开家具目录、区内点击新增及撤销；改选家具、Esc 或关闭后隐藏管理面板与快捷工具栏；矩形固定对角缩放；矩形/椭圆切换、选色工具栏与叉号删除；椭圆四角缩放及精确切回；普通多边形与旧数据仅编辑单顶点；设主、启停、隐藏后恢复、移动、撤销和刷新持久化回归。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

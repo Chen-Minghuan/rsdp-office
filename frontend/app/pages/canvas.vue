@@ -184,7 +184,7 @@ function onCanvasViewport({ height }: { width: number; height: number }) {
   canvasViewportHeight.value = height
 }
 const canvasFeedback = computed(() => boardRef.value?.operationFeedback)
-const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
+const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; openManualLayout: () => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
 function pickSchemeSource(source: 'project' | 'favorites' | 'style') {
   if (productMatch.value) cancelProductMatch()
   schemeSource.value = source
@@ -428,6 +428,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
           :updating-scheme="schemeBusy" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"
           @product-match-cancel="cancelProductMatch" @pan-change="temporaryPanning = $event" @drag-change="boardDragging = $event" @viewport="onCanvasViewport"
+          @add-furniture="workflowRef?.openManualLayout()"
           @edit-furniture="onEditFurniture"
           @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
         <OfficeCanvasFurnitureStrip v-if="mode === 'design' && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)">

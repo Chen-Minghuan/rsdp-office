@@ -41,7 +41,7 @@ const props = defineProps<{
   productMatchTargets?: SchemeProductTarget[]
   productMatchSelectedIds?: string[]
 }>()
-const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; panChange: [active: boolean]; dragChange: [active: boolean]; productMatchCancel: []; viewport: [viewport: { width: number; height: number }] }>()
+const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; panChange: [active: boolean]; dragChange: [active: boolean]; productMatchCancel: []; viewport: [viewport: { width: number; height: number }]; addFurniture: [] }>()
 const productMatchById = computed(() => new Map((props.productMatchTargets || []).map(item => [item.moduleId, item])))
 function productMatchState(id: string) {
   if (!props.productMatchActive) return ''
@@ -165,6 +165,7 @@ const sketchPoints = ref<Array<[number, number]>>([])
 const sketchHover = ref<[number, number] | null>(null)
 
 const designRegions = computed(() => designZone.value ? layoutRegionsForZone(designZone.value) : [])
+const hiddenRegions = computed(() => designRegions.value.filter(region => !region.visible))
 const displayedRegions = computed(() => designRegions.value.map(region => regionEditPreview.value?.regionId === region.regionId ? regionEditPreview.value : region))
 const selectedRegion = computed(() => displayedRegions.value.find(region => region.regionId === selectedRegionId.value) || null)
 watch(selectedRegionId, () => { regionPaletteOpen.value = false })
@@ -374,7 +375,7 @@ const regionToolbarLayout = computed(() => {
   const projected = ring.map(([x, y]) => canvasWorldToScreen(x, y, viewport))
   const minX = Math.min(...projected.map(point => point.x)), maxX = Math.max(...projected.map(point => point.x))
   const minY = Math.min(...projected.map(point => point.y)), maxY = Math.max(...projected.map(point => point.y))
-  const toolbarW = 116, toolbarH = 36, paletteW = 300, gap = 6
+  const toolbarW = 148, toolbarH = 36, paletteW = 300, gap = 6
   const paletteExtra = regionPaletteOpen.value ? 84 : 0
   const required = toolbarH + paletteExtra
   const belowSpace = viewport.clientHeight - 8 - (maxY + gap)
@@ -2217,6 +2218,7 @@ function furnitureProduct(o: FurnitureObject) {
       :above="regionToolbarLayout.above"
       :style="regionToolbarLayout.style"
       v-model:palette-open="regionPaletteOpen"
+      @add-furniture="emit('addFurniture')"
       @toggle="toggleSelectedRegionShape"
       @color="updateSelectedRegionColor"
       @delete="removeSelectedRegion"
@@ -2739,6 +2741,15 @@ function furnitureProduct(o: FurnitureObject) {
         </div>
       </div>
     </div>
+    <!-- 隐藏泡泡图后允许关闭面板；没有选中项时保留恢复入口，避免无法再次显示。 -->
+    <button
+      v-if="mode === 'design' && !selectedRegion && hiddenRegions.length && !selectedFacility && !selectedConstraintArea"
+      type="button"
+      class="absolute bottom-3 left-3 z-20 rounded-lg border border-line bg-white/95 px-2.5 py-2 text-[11px] text-[#4f493f] shadow-panel hover:bg-accent-tint"
+      data-testid="layout-region-hidden-toggle"
+      @pointerdown.stop
+      @click="selectedRegionId = hiddenRegions[0]?.regionId || null"
+    >显示隐藏的泡泡图（{{ hiddenRegions.length }}）</button>
     <!-- 仅在选中泡泡图时显示管理面板；建筑/设施编辑卡优先，避免浮层互相遮挡。 -->
     <div v-if="mode === 'design' && selectedRegion && !selectedFacility && !selectedConstraintArea" class="pointer-events-none absolute bottom-3 left-3 z-20">
       <div class="pointer-events-auto max-h-[55vh] w-64 max-w-full overflow-y-auto rounded-xl border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751] shadow-panel" data-testid="layout-region-panel" @pointerdown.stop>

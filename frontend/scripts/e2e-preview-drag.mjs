@@ -96,8 +96,35 @@ try {
       after(result => window.previewApplyResults.push(result))
     })
   })
+  // LAYOUT-052：产品选型页隐藏吸附按钮；通过现有 v-model 更新页面状态，拖动逻辑保持不变。
+  async function setPreviewSnap(enabled) {
+    assert.equal(await page.getByRole('button', { name: '家具吸附', exact: true }).count(), 0, '产品选型页隐藏家具吸附按钮')
+    await page.evaluate(value => {
+      const app = document.querySelector('#__nuxt').__vue_app__
+      const root = app._instance || app._container?._vnode?.component
+      const pending = [root]
+      let target = null
+      const collect = vnode => {
+        if (!vnode || typeof vnode !== 'object') return
+        if (Array.isArray(vnode)) { vnode.forEach(collect); return }
+        if (vnode.component) pending.push(vnode.component)
+        if (vnode.suspense?.activeBranch) collect(vnode.suspense.activeBranch)
+        if (Array.isArray(vnode.children)) vnode.children.forEach(collect)
+        if (Array.isArray(vnode.dynamicChildren)) vnode.dynamicChildren.forEach(collect)
+      }
+      while (pending.length && !target) {
+        const component = pending.shift()
+        if (typeof component?.props?.snapEnabled === 'boolean' && component.vnode.props?.['onUpdate:snapEnabled']) target = component
+        else collect(component?.subTree)
+      }
+      if (!target) throw new Error('未找到画布吸附 v-model，无法设置吸附状态')
+      target.emit('update:snapEnabled', value)
+      window.previewSnapComponent = target
+    }, enabled)
+    await page.waitForFunction(value => window.previewSnapComponent?.props?.snapEnabled === value, enabled)
+  }
   // 关闭吸附，保证拖动位移可精确断言。
-  await page.getByRole('button', { name: '家具吸附', exact: true }).click()
+  await setPreviewSnap(false)
   async function dragFirstPreview(dx, dy) {
     const item = previewItems.first()
     // The canvas refits when the furniture strip appears or disappears.
@@ -163,7 +190,7 @@ try {
   await page.getByTestId('mixed-layout-generate').click()
   await previewItems.first().waitFor()
   // 刷新会恢复默认吸附；组合拖动仍使用无吸附的精确位移。
-  await page.getByRole('button', { name: '家具吸附', exact: true }).click()
+  await setPreviewSnap(false)
   await dragFirstPreview(60, 30)
   await page.getByTestId('mixed-preview-manually-adjusted').waitFor()
   assert.equal(await page.getByTestId('mixed-layout-apply').isDisabled(), true, '越界的组合预览不能提交')
@@ -303,7 +330,7 @@ try {
   assert.ok(Math.abs(await suggestedDesk.evaluate(el => parseFloat(el.style.left)) - beforeDeskX - 100) <= 2, '参考图例使用画布的毫米坐标拖动')
   assert.equal(await suggestedDesk.getAttribute('data-reference-confidence'), 'manual')
   assert.equal((await state()).objects.filter(item => item.layoutReference).length, 0, '参考草稿独立于已应用排版')
-  await page.getByRole('button', { name: '家具吸附', exact: true }).click()
+  await setPreviewSnap(true)
   const movingDesk = await suggestedDesk.boundingBox()
   const movingDeskX = await suggestedDesk.evaluate(el => parseFloat(el.style.left))
   await page.mouse.move(movingDesk.x + movingDesk.width / 2, movingDesk.y + movingDesk.height / 2)

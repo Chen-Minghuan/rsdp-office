@@ -10,10 +10,7 @@ const route = useRoute()
 const router = useRouter()
 const { isProjectWorkflow, isProjectOverview, floorReady } = useWorkspaceNavigation()
 const isCanvasOverview = computed(() => route.name === 'canvas' && office.canvasMode === 'overview')
-const hideOverviewActions = computed(() => route.path === projectBenchPath
-  && route.query.view === 'overview'
-  && typeof route.query.floorId === 'string'
-  && route.query.floorId.length > 0)
+const hideOverviewActions = isProjectOverview
 const showCreate = ref(false)
 const showProjectList = ref(false)
 const showSettings = ref(false)
@@ -30,6 +27,7 @@ const editingFloorId = ref('')
 const savingEdit = ref(false)
 const nameInput = ref<HTMLInputElement | HTMLInputElement[] | null>(null)
 const projectListId = 'project-list-popover'
+const projectListRoot = ref<HTMLElement | null>(null)
 const visibleProjects = computed(() => workspace.currentProject ? [workspace.currentProject] : [])
 const permissions = computed(() => projectPermissionsFor(workspace.currentProject, user.value?.userId))
 const canEditCurrentProject = computed(() => canCreateProject.value || permissions.value.includes('EDIT'))
@@ -42,6 +40,14 @@ function closeProjectList() {
 function toggleProjectList() {
   showProjectList.value = !showProjectList.value
 }
+
+function closeProjectListOnOutsidePointer(event: PointerEvent) {
+  if (!showProjectList.value || !(event.target instanceof Node)) return
+  if (!projectListRoot.value?.contains(event.target)) closeProjectList()
+}
+
+onMounted(() => document.addEventListener('pointerdown', closeProjectListOnOutsidePointer))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', closeProjectListOnOutsidePointer))
 
 function openCreateDialog() {
   closeProjectList()
@@ -157,7 +163,7 @@ async function selectFloor(floorId: string) {
     </NuxtLink>
     <div v-else class="relative mb-1 flex flex-wrap items-center justify-between gap-1 px-1">
       <span class="text-[11px] font-medium tracking-wider text-muted">项目与楼层</span>
-      <div class="flex min-w-0 flex-wrap items-center gap-0.5">
+      <div ref="projectListRoot" class="flex min-w-0 flex-wrap items-center gap-0.5">
         <button v-if="canCreateProject && !hideOverviewActions" class="px-1.5 py-0.5 text-[11px] font-semibold text-accent-ink hover:bg-accent-tint" @click="openCreateDialog">＋ 新建项目</button>
         <button
           v-if="workspace.projects.length && !hideOverviewActions"

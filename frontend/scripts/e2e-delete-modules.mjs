@@ -32,6 +32,7 @@ try {
   const cartMutations = []
   const serverCartQuantities = new Map()
   let holdSharedUpdate = null
+  let malformedHistoryRestore = false
   await context.route('**/api/v1/**', async route => {
     const url = new URL(route.request().url())
     const path = url.pathname
@@ -59,6 +60,9 @@ try {
     }
     if (path.endsWith('/cart') && route.request().method() === 'POST') {
       const body = JSON.parse(route.request().postData() || '{}')
+      if (malformedHistoryRestore && body.lineId?.includes('HISTORY-LINE')) {
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: [] }) })
+      }
       const lineId = 'RESTORED-' + body.lineId
       serverCartQuantities.set(lineId, body.qty)
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: { ...body, lineId } }) })
@@ -379,8 +383,20 @@ try {
     await removedResponse
     assert.equal([...serverCartQuantities.keys()].some(id => id.includes('HISTORY-LINE')), false)
   }
+  // 异常响应不得把已恢复的本地行 ID 和家具关联改成 undefined。
+  const malformedDelete = historyResponse('DELETE')
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').redo())
+  await malformedDelete
+  malformedHistoryRestore = true
+  const malformedRestore = historyResponse('POST')
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
+  await malformedRestore
+  const malformedState = await state()
+  const validRestoredId = malformedState.cart.find(item => item.id?.includes('HISTORY-LINE'))?.id
+  assert.ok(validRestoredId, '畸形响应保留原购物车行 ID')
+  assert.equal(malformedState.objects.find(item => item.id === 'HISTORY-A').productSelection.cartLineId, validRestoredId)
   assert.deepEqual(errors, [])
-  console.log('删除模块 UI 通过：按 cartLineId 删除对应行并保留额外行；共享行扣减、撤销、重做及延迟请求保持服务端数量一致；切楼层后请求仍发往原楼层；清空排版同步清理关联行；撤销恢复服务端行并更新关联 ID。全部 API 模拟。')
+  console.log('删除模块 UI 通过：按 cartLineId 删除对应行并保留额外行；共享行扣减、撤销、重做及延迟请求保持服务端数量一致；切楼层后请求仍发往原楼层；清空排版同步清理关联行；撤销恢复服务端行并更新关联 ID；畸形恢复响应不清空本地行 ID。全部 API 模拟。')
 } catch (failure) {
   await debugPage?.screenshot({ path: outDir + '/failure.png' }).catch(() => {})
   throw failure

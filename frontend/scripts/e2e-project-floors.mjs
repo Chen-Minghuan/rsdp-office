@@ -42,6 +42,9 @@ try {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=', 'base64')
   const projects = []
   const createBodies = []
+  let createRequestCount = 0
+  let failNextCreate = false
+  let createGate = null
   const projectReferencePatches = []
   const deletedFloorIds = []
   let addedFloorSeq = 0
@@ -89,8 +92,18 @@ try {
     if (path === '/api/v1/floor-plan/ANALYSIS-2F') {
       return respond({ analysisId: 'ANALYSIS-2F', projectId: 'OFLR-2', status: 'awaiting_confirm', rooms: [] })
     }
+    if (path === '/api/v1/office/users/assignable') return respond([
+      { userId: 'MOCK-USER', username: 'test', displayName: '测试经销商' },
+      { userId: 'USER-COLLABORATOR', username: 'collaborator', displayName: '项目协作者' },
+    ])
     if (path === '/api/v1/office/projects' && request.method() === 'POST') {
+      createRequestCount++
       const body = request.postDataJSON()
+      if (failNextCreate) {
+        failNextCreate = false
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 500, message: '模拟创建失败', data: null }) })
+      }
+      if (createGate) await createGate
       createBodies.push(body)
       const isSecondProject = projects.length > 0
       const projectId = isSecondProject ? 'OPRJ-TEST-2' : 'OPRJ-TEST'
@@ -182,18 +195,52 @@ try {
   await page.setViewportSize({ width: 600, height: 1000 })
   assert.equal(await sidebarResizeHandle.isVisible(), false, '窄屏不应显示侧栏宽度拖拽把手')
   await page.setViewportSize({ width: 1600, height: 1000 })
-  await page.getByRole('button', { name: '新建项目', exact: true }).click()
-  const createDialog = page.locator('form', { hasText: '创建办公项目' })
-  await createDialog.waitFor()
-  assert.equal(await createDialog.getByTestId('reference-images-editor').count(), 0, '创建项目不再提供项目图片上传')
-  await page.getByPlaceholder('例如：深圳 XX 集团总部办公').fill('总部办公大楼')
-  await page.getByPlaceholder('记录客户偏好、工位数量、预算或其他需要持续提醒的事项').fill('保留开放办公区，控制预算')
-  await page.getByPlaceholder('例如：1F, 2F, 7~9F, 11F').fill('2F')
-  await page.getByRole('button', { name: '添加楼层', exact: true }).click()
-  assert.deepEqual(await page.locator('form span').filter({ hasText: /^1F$|^2F$/ }).allTextContents(), ['1F', '2F'])
-  await page.getByRole('button', { name: '创建项目', exact: true }).click()
+  const createSidebar = page.getByTestId('project-create-sidebar')
+  await createSidebar.waitFor()
+  assert.equal(await page.getByTestId('project-empty-state').getByRole('button', { name: '新建项目', exact: true }).count(), 0, '空状态使用右侧创建栏，不重复提供弹窗入口')
+  await page.waitForFunction(() => document.querySelector('[data-testid="project-create-sidebar"] [data-testid="leader-select"]')?.value === 'MOCK-USER')
+  await createSidebar.getByRole('button', { name: '创建项目', exact: true }).click()
+  await createSidebar.getByRole('alert').filter({ hasText: '请输入项目名称' }).waitFor()
+  assert.equal(createRequestCount, 0, '项目名为空时不得发出创建请求')
+  await createSidebar.getByPlaceholder('例如：深圳 XX 集团总部办公').fill('总部办公大楼')
+  await createSidebar.getByPlaceholder('请输入项目地址').fill('深圳市南山区科技园')
+  await createSidebar.getByPlaceholder('请输入负责人联系方式').fill('13800000000')
+  await createSidebar.getByPlaceholder('记录客户偏好、工位数量、预算或其他需要持续提醒的事项').fill('保留开放办公区，控制预算')
+  await createSidebar.getByTestId('collaborator-search').fill('协作')
+  const collaboratorOption = createSidebar.getByTestId('collaborator-option').filter({ hasText: '项目协作者' })
+  await collaboratorOption.waitFor()
+  await collaboratorOption.click()
+  await createSidebar.getByTestId('collaborator-tag').filter({ hasText: '项目协作者' }).waitFor()
+  await createSidebar.getByPlaceholder('例如：1F, 2F, 7~9F, 11F').fill('2F')
+  await createSidebar.getByRole('button', { name: '添加楼层', exact: true }).click()
+  assert.deepEqual(await createSidebar.locator('span').filter({ hasText: /^1F$|^2F$/ }).allTextContents(), ['1F', '2F'])
+
+  failNextCreate = true
+  await createSidebar.getByRole('button', { name: '创建项目', exact: true }).click()
+  await createSidebar.getByRole('alert').filter({ hasText: '模拟创建失败' }).waitFor()
+  assert.equal(await createSidebar.getByPlaceholder('例如：深圳 XX 集团总部办公').inputValue(), '总部办公大楼')
+  assert.equal(await createSidebar.getByPlaceholder('请输入项目地址').inputValue(), '深圳市南山区科技园')
+  assert.equal(await createSidebar.getByPlaceholder('请输入负责人联系方式').inputValue(), '13800000000')
+  assert.equal(createBodies.length, 0, '创建失败不得新增项目')
+
+  let releaseCreate
+  createGate = new Promise(resolve => { releaseCreate = resolve })
+  await createSidebar.getByRole('button', { name: '创建项目', exact: true }).click()
+  const submittingButton = createSidebar.getByRole('button', { name: '创建中…', exact: true })
+  await submittingButton.waitFor()
+  assert.equal(await submittingButton.isDisabled(), true, '提交中应禁用创建按钮')
+  await createSidebar.locator('form').evaluate(form => form.requestSubmit())
+  await page.waitForTimeout(100)
+  assert.equal(createRequestCount, 2, '重复提交不得再次请求创建接口')
+  releaseCreate()
+  createGate = null
   await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
+  assert.equal(await createSidebar.count(), 0, '进入图纸页后不再显示创建侧栏')
   assert.equal(Object.hasOwn(createBodies[0], 'referenceImages'), false, '创建项目请求不再携带项目图片')
+  assert.equal(Object.hasOwn(createBodies[0], 'projectAddress'), false, '项目地址仅用于侧栏展示，不进入请求')
+  assert.equal(Object.hasOwn(createBodies[0], 'leaderContact'), false, '负责人联系方式仅用于侧栏展示，不进入请求')
+  assert.equal(Object.hasOwn(createBodies[0], 'address'), false, '不得使用其他地址字段写入请求')
+  assert.deepEqual(createBodies[0].collaboratorUserIds, ['USER-COLLABORATOR'])
   assert.equal(new URL(page.url()).pathname, workbenchPath)
   assert.match(page.url(), /floorId=OFLR-1/)
 
@@ -506,6 +553,11 @@ try {
   await projectList.waitFor()
   assert.equal(await projectListToggle.getAttribute('aria-expanded'), 'true')
   assert.ok((await projectListToggle.getAttribute('class') || '').split(/\s+/).includes('bg-cream'), '项目列表应保持打开，直到用户主动关闭或选择项目')
+  await projectTree.getByText('项目与楼层', { exact: true }).click()
+  await projectList.waitFor({ state: 'hidden' })
+  assert.equal(await projectListToggle.getAttribute('aria-expanded'), 'false', '点击项目列表外部应关闭列表')
+  await projectListToggle.click()
+  await projectList.waitFor()
   await projectList.getByRole('button', { name: '切换到项目 总部项目双击', exact: true }).click()
   await projectList.waitFor({ state: 'hidden' })
   await page.waitForURL(url => url.pathname === workbenchPath && url.searchParams.get('floorId') === 'OFLR-1')
@@ -517,6 +569,7 @@ try {
   budgetGate = new Promise(resolve => { releaseBudget = resolve })
   try {
     await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
+    await page.getByTestId('project-create-sidebar').waitFor()
     const workbenchList = page.getByRole('region', { name: '项目列表', exact: true })
     const openProject = workbenchList.getByRole('button', { name: '进入项目 总部项目双击', exact: true }).first()
     await openProject.waitFor()
@@ -531,6 +584,7 @@ try {
     budgetGate = null
   }
   await page.waitForURL(url => url.pathname === workbenchPath && url.searchParams.get('floorId') === 'OFLR-1' && url.searchParams.get('view') === 'overview')
+  assert.equal(await page.getByTestId('project-create-sidebar').count(), 0, '项目总览不显示创建侧栏')
   await page.getByTestId('project-overview-drawing').filter({ hasText: 'first.png' }).waitFor()
   await page.getByRole('link', { name: '上传或识别图纸', exact: true }).click()
   await projectTree.getByRole('button', { name: '＋ 新建项目', exact: true }).click()
@@ -624,6 +678,15 @@ try {
   await roomRow.getByRole('cell', { name: '11.0 m²', exact: true }).waitFor()
   await roomRow.getByRole('cell', { name: '2 / 2 件', exact: true }).waitFor()
   await assertSidebarActions(false, '项目总览页')
+  for (const [label, overviewPath] of [
+    ['末尾斜杠的项目总览页', `${workbenchPath}/?view=overview&floorId=${first.floorId}`],
+    ['省略楼层参数的项目总览页', `${workbenchPath}?view=overview`],
+  ]) {
+    await page.goto(`${baseUrl}${overviewPath}`, { waitUntil: 'networkidle' })
+    // 先确认当前楼层总览实际渲染，再核对侧栏与页面使用同一判定。
+    await roomRow.waitFor()
+    await assertSidebarActions(false, label)
+  }
   await page.getByRole('navigation', { name: '项目总览楼层' }).getByRole('link', { name: '2F', exact: true }).click()
   await roomTable.getByRole('link', { name: floorTreeTarget.name, exact: true }).waitFor()
   await assertSidebarActions(false, '切换楼层后的项目总览页')

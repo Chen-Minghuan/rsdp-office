@@ -5,10 +5,12 @@ import { projectStatusOptions, type ProjectStatusFilter } from '~/utils/projectS
 
 const workspace = useWorkspaceStore()
 const { isProjectDrawing, isProjectOverview } = useWorkspaceNavigation()
+const { canCreateProject } = useAuth()
+const isProjectList = computed(() => !isProjectDrawing.value && !isProjectOverview.value)
 const activeStatus = ref<ProjectStatusFilter>('ALL')
 // 列表视图每次进入时重取项目列表：方案确认/失效、新增楼层后阶段与进度由后端重新派生。
 onMounted(() => {
-  if (!isProjectDrawing.value && !isProjectOverview.value) void workspace.refreshProjects()
+  if (isProjectList.value) void workspace.refreshProjects()
 })
 // 阶段卡片与 projectStatusOptions 一一对应（设计中/交付中/已完成），均可点击筛选
 const statusCards = computed(() => [
@@ -27,20 +29,25 @@ const statusCards = computed(() => [
       <NuxtLink v-if="isProjectDrawing && workspace.currentFloorId" :to="projectOverviewRoute(workspace.currentFloorId)" class="border border-accent-line px-3 py-1 text-sm font-semibold text-accent-ink hover:bg-accent-tint">项目总览</NuxtLink>
     </header>
 
-    <section v-if="!isProjectDrawing && !isProjectOverview" class="grid flex-none grid-cols-2 gap-3 md:grid-cols-4" aria-label="项目阶段筛选">
-      <button v-for="card in statusCards" :key="card.value" type="button" class="border p-4 text-left transition focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60 sm:p-5"
-        :class="activeStatus === card.value ? 'border-accent bg-accent-tint text-accent-ink' : 'border-line bg-white hover:border-accent-line'"
-        :aria-pressed="activeStatus === card.value" :disabled="card.count === null" @click="card.count !== null && (activeStatus = card.value)">
-        <span class="block text-sm">{{ card.label }}</span>
-        <span class="mt-2 block text-3xl font-bold tabular-nums">{{ card.count !== null && workspace.initialized && !workspace.error ? card.count : '—' }}</span>
-      </button>
-    </section>
+    <div v-if="isProjectList" class="flex min-h-0 flex-1 flex-col xl:flex-row">
+      <div class="flex min-w-0 flex-col xl:min-h-0 xl:flex-1">
+        <section class="mb-[5px] grid flex-none grid-cols-2 md:grid-cols-4" aria-label="项目阶段筛选">
+          <button v-for="card in statusCards" :key="card.value" type="button" class="flex h-[95px] min-w-0 flex-col justify-center bg-[#eeeeee] px-6 text-left text-[#242424] transition-colors hover:bg-[#e7e7e7] focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60 sm:h-[99px] sm:px-7"
+            :aria-pressed="activeStatus === card.value" :disabled="card.count === null" @click="card.count !== null && (activeStatus = card.value)">
+            <span class="block text-xs leading-5">{{ card.label }}</span>
+            <span class="mt-3 block text-[32px] font-medium leading-none tracking-[-0.03em]">{{ card.count !== null && workspace.initialized && !workspace.error ? card.count : '—' }}</span>
+          </button>
+        </section>
+        <ProjectEmptyState v-if="!workspace.projects.length" external-create-entry />
+        <ProjectBenchList v-else class="min-h-0 flex-1" :status-filter="activeStatus" />
+      </div>
+      <ProjectCreateSidebar v-if="canCreateProject" class="mt-5 w-full shrink-0 xl:ml-5 xl:mt-0 xl:h-full xl:w-[320px] 2xl:w-[360px]" />
+    </div>
 
-    <ProjectEmptyState v-if="!workspace.projects.length" />
+    <ProjectEmptyState v-else-if="!workspace.projects.length" />
     <div v-else-if="isProjectDrawing && workspace.currentFloorId" class="min-h-0 flex-1">
       <ProjectDrawingRecognition :key="workspace.currentFloorId" />
     </div>
     <ProjectBenchOverview v-else-if="isProjectOverview && workspace.currentProject && workspace.currentFloorId" :project="workspace.currentProject" :floor-id="workspace.currentFloorId" />
-    <ProjectBenchList v-else :status-filter="activeStatus" />
   </div>
 </template>

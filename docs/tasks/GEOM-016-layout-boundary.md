@@ -1,5 +1,10 @@
 # GEOM-016 家具布置区（多布置区）
 
+状态：已编码待验证（真实业务验收未执行）
+更新日期：2026-12-11
+基线/交付版本：审查基线 `main@5bb6bdf5`；当前修复与复验记录为未提交工作区
+关联：[产品需求](../product-requirements.md)、[架构契约](../architecture.md)、[WORKSPACE-005](WORKSPACE-005-project-overview-navigation.md)
+
 日期：2026-10-27 起草，2026-10-30 定稿并实现。历史实现与验证记录保留如下；2026-12-11 起泡泡图仅用于可视化，不再限制家具可排范围，见下方最新章节。
 
 ## 2026-12-11 泡泡图新增家具与取消家具边界拦截
@@ -10,8 +15,25 @@
 - 前端纯函数：`pnpm --dir frontend test:layout-regions`（16 组）、`test:layout-planning`、`test:mixed-layout`、`test:auto-layout`、`test:layout-channels` 均通过。自动排版新增用例最初因 `deskRequest` 声明顺序报 TDZ，调整夹具顺序后通过。
 - Java：`mvn -f backend/pom.xml -Dtest=OfficeLayoutValidationPolicyTest test` 通过；`mvn -f backend/pom.xml test` 全量通过（退出码 0）。
 - 前端构建：`pnpm --dir frontend build` 通过，保留项目既有警告；未配置独立 lint/typecheck 或统一 CI。
-- UI（模拟 API，隔离生产构建 `http://localhost:3004`）：`e2e:layout-regions`、`e2e:multi-furniture`、`e2e:workflows` 通过。专项覆盖泡泡图快捷栏打开目录、点击区内新增真实家具、归属与撤销，以及既有区域编辑/刷新回归。`e2e:layout-planning` 失败于既有撤销恢复 `CART-OLD` 选品断言，`e2e:preview-drag` 未找到既有「家具吸附」按钮；本次未修改这些链路，未把它们记为通过。
-- 未执行：真实后端/数据库保存回读、真实浏览器登录后的画布业务验收、CAD 与统一 CI；未提交、推送或部署。
+- UI（模拟 API，隔离生产构建 `http://localhost:3004`）：`e2e:layout-regions`、`e2e:multi-furniture`、`e2e:workflows` 通过。专项覆盖泡泡图快捷栏打开目录、点击区内新增真实家具、归属与撤销，以及既有区域编辑/刷新回归。初审时 `e2e:layout-planning` 失败于既有撤销恢复 `CART-OLD` 选品断言，`e2e:preview-drag` 未找到既有「家具吸附」按钮；两项续修结果见下节。
+- 初审未执行：真实后端/数据库保存回读、真实浏览器登录后的画布业务验收、CAD 与统一 CI；未提交、推送或部署。
+
+## 2026-12-11 分支审查修复与复验
+
+- 规范与需求双轴审查发现：快捷栏缺少规格要求的「添加家具」且旧测试反向断言入口不存在；全部泡泡图隐藏并关闭面板后无法恢复；项目总览额外隐藏了 WORKSPACE-005 要求保留的「导入记录」。已分别补齐快捷栏到现有家具目录的事件链、隐藏区域恢复入口和常驻导入记录链接；同时清理椭圆仍参与布局校验的过期注释与文档。
+- 新回归先验证缺陷：旧构建等待 `region-add-furniture` 超时；项目总览导入记录断言以 `0 !== 1` 失败。修复后 `e2e:layout-regions` 与 `e2e:project-floors` 完整通过。隐藏恢复用例覆盖隐藏→关闭面板→恢复入口→重新显示；首次实现被画布指针捕获拦截，增加 `pointerdown.stop` 后通过。
+- 最终前端构建通过，保留既有重复自动导入、大 chunk 和依赖弃用警告。`test:layout-regions` 16 组及 `test:layout-planning`、`test:mixed-layout`、`test:auto-layout`、`test:layout-channels` 全部通过。
+- 最终相关模拟 UI 均通过：`e2e:layout-regions`、`e2e:multi-furniture`、`e2e:project-floors`、`e2e:floor-references`、`e2e:project-permissions`、`e2e:module-recommendations`、`e2e:workspace-isolation`、`e2e:project-refresh`、`e2e:project-status`、`e2e:workflows` 和 `MOCK_API=1 e2e:smoke`。以上均拦截 API，不属于真实服务或业务验收。
+- Java 全量复跑 728 项，0 失败、0 错误、77 项 PostgreSQL 环境门控跳过，`BUILD SUCCESS`。本次修复没有 Java/CAD 改动。
+- 初审遗留的 `e2e:layout-planning` 与 `e2e:preview-drag` 失败当时未记为通过，现已由下方续修章节闭环。
+
+## 2026-12-11 撤销购物车与预览吸附回归续修
+
+- 撤销失败根因是排版脚本的通用购物车 POST mock 返回 `data: []`，而不是历史快照漏存：服务端恢复同步将缺失的 `saved.id` 写入别名，导致 `CART-OLD` 变为 `undefined`。测试夹具现按 `CartItemDto` 返回 `lineId`；生产同步增加非空行 ID 守卫，异常响应保留本地购物车行和家具关联。`e2e:delete-modules` 新增畸形响应回归，撤销专项与完整排版规划均通过。
+- 排版脚本适配现行空间切换契约：点击空间后进入 `view=products`，后续自动排版操作显式切回「自动布局」；1440×900 仍断言主操作直接可见，1100px 及以下按现有纵向布局验证滚动后可达。未为通过测试撤销现有路由或响应式设计。
+- 预览脚本按 LAYOUT-052 保留产品选型页「家具吸附」按钮隐藏断言，通过画布现有 `snapEnabled` v-model 关闭/开启吸附；完整 `e2e:preview-drag` 通过，普通空间设计页开关由 `e2e:multi-furniture` 回归覆盖。
+- 最新 `pnpm --dir frontend build` 通过，保留既有重复自动导入、大 chunk 和依赖弃用警告。续修通过的模拟 UI：`e2e:layout-planning`、`e2e:delete-modules`、`e2e:preview-drag`、`e2e:layout-regions`、`e2e:multi-furniture`、`e2e:workflows`、`MOCK_API=1 e2e:smoke`。
+- 续修仅修改前端 store 与测试/文档，未重跑 Java/CAD；真实后端/PostgreSQL、人工业务验收、独立 lint/typecheck 与统一 CI 未执行，未提交、推送或部署。
 
 ## 历史目标与实现（2026-10-30，已被上述新规则替代）
 
@@ -74,13 +96,13 @@ GEOM-011 障碍标注交互；LAYOUT-021 通道体系；GEOM-014 布尔运算（
 - 选中可见 `rect`/`ellipse` 布置区时，区域下方显示屏幕像素尺寸的矩形工具栏；跟随移动、角点预览、缩放、平移及视图旋转，水平钳制，下方空间不足时翻到上方。普通多边形、无 `shape` 旧区域和隐藏区域不显示。
 - 形状按钮在矩形/椭圆间切换；颜色按钮展开左侧大当前色块和两行预设色板；叉号复用既有删除、删主升主和撤销链路。色板支持焦点外关闭，Escape 只关闭色板并恢复焦点，不清空区域选中。
 - `shape` 增加 `ellipse`；`color` 仅接受 `#RRGGBB`，运行时非法值回退默认绿。颜色通过 `patchRegion` 持久化，不改 `polygonMm`，不使排版确认失效；形状切换经 `saveZoneLayoutRegion` 完整校验并失效本空间排版。
-- 椭圆使用局部 U/V 半轴生成固定 64 点内接多边形并写入 `polygonMm`，新增 `ellipseBoundsMm` 保存四点矩形控制框。实际显示、有效可排区、白模和服务端校验因此使用同一椭圆采样轮廓，外接矩形角部不可排；无 Java、API 或数据库改动。
+- 椭圆使用局部 U/V 半轴生成固定 64 点内接多边形并写入 `polygonMm`，新增 `ellipseBoundsMm` 保存四点矩形控制框。二维显示与白模使用同一椭圆采样轮廓；上方 2026-12-11 最新规则已取消泡泡图对家具边界的限制，因此不再用于有效可排区或服务端家具校验。无 Java、API 或数据库改动。
 - 椭圆仍显示四个控制角，拖角固定对角、独立缩放局部宽深并重新采样；切回矩形精确恢复当前控制框。移动、空间旋转和单位校准通过共享点变换同步实际环和控制框，避免漂移。
 - 椭圆不显示或保存 64 条采样弦的边长/墙距量测。白模直接使用椭圆采样轮廓，但本次颜色只改二维画布，3D 继续既有统一布置区材质。
 
 ### 验证记录
 
-- `pnpm --dir frontend test:layout-regions`：23 组断言通过，新增椭圆面积、真实可排边界、精确切回、旋转局部轴、四角缩放、同步变换、颜色清洗与旧数据回归。测试编写中修正 JSON 快照丢弃 `undefined` 和旋转半轴期望值两处断言错误，最终全部通过。
+- `pnpm --dir frontend test:layout-regions`：23 组断言通过，新增椭圆面积、采样轮廓、精确切回、旋转局部轴、四角缩放、同步变换、颜色清洗与旧数据回归。测试编写中修正 JSON 快照丢弃 `undefined` 和旋转半轴期望值两处断言错误，最终全部通过。
 - `pnpm --dir frontend build`：通过；保留项目已有重复自动导入与大包体积警告，未声称独立 lint/typecheck。
 - `pnpm --dir frontend e2e:layout-regions`：首次因 `OfficeCanvas` 子目录组件自动导入带前缀、短名工具栏未渲染而超时；改为显式导入并重建后完整通过。覆盖工具栏贴下方、选色不改几何/排版确认、撤销、矩形/椭圆切换、椭圆缩放/移动/切回、叉号删除、普通多边形/隐藏/旧区域不显示及刷新恢复；全部拦截 API。
 - `BASE_URL=http://localhost:3002 pnpm --dir frontend e2e:workflows`：通过，使用本次生产构建的隔离预览并拦截 API。Browser 预览真实会话仅到登录页，不作为画布业务验收。

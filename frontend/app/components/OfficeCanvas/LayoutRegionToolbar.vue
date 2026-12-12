@@ -7,6 +7,7 @@ const props = withDefaults(defineProps<{
 }>(), { above: false })
 
 const emit = defineEmits<{
+  addFurniture: []
   toggle: []
   color: [value: string]
   delete: []
@@ -38,7 +39,7 @@ function closeOnEscape(event: KeyboardEvent) {
 
 <template>
   <div
-    class="absolute z-30 h-9 w-[116px]"
+    class="absolute z-30 h-9 w-[148px]"
     data-testid="region-toolbar"
     role="toolbar"
     aria-label="泡泡图快捷操作"
@@ -47,6 +48,16 @@ function closeOnEscape(event: KeyboardEvent) {
     @keydown.esc="closeOnEscape"
   >
     <div class="flex h-9 items-center gap-1 border border-line bg-white/95 p-1 text-[#5b5751]">
+      <button
+        type="button"
+        class="flex h-7 w-7 flex-none items-center justify-center hover:bg-accent-tint"
+        data-testid="region-add-furniture"
+        aria-label="添加家具"
+        title="添加家具"
+        @click="emit('addFurniture')"
+      >
+        <AppIcon name="plus" size="4" />
+      </button>
       <button
         type="button"
         class="flex h-7 w-7 flex-none items-center justify-center hover:bg-accent-tint"

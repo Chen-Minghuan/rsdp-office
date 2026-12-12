@@ -341,7 +341,7 @@ export function toggleLayoutRegionShape(region: LayoutRegion): LayoutRegion | nu
   return null
 }
 
-/** 椭圆角点缩放：缩放控制框后重新采样，显示与布局始终使用同一实际轮廓。 */
+/** 椭圆角点缩放：缩放控制框后重新采样，二维显示与白模始终使用同一实际轮廓。 */
 export function resizeLayoutRegionEllipse(region: LayoutRegion, vertexIndex: number, targetMm: [number, number]): LayoutRegion | null {
   if (region.shape !== 'ellipse' || !region.ellipseBoundsMm) return null
   const resized = resizeLayoutRegionRect({ ...region, shape: 'rect', polygonMm: region.ellipseBoundsMm, ellipseBoundsMm: undefined }, vertexIndex, targetMm)

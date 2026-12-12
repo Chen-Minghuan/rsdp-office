@@ -1099,6 +1099,10 @@ export const useOfficeStore = defineStore('office', {
           try {
             const requestedId = currentCartLineId(line.id)
             const saved = await api.addCartItem({ ...line, id: requestedId }, workspaceId, schemeToken)
+            if (!saved.id) {
+              console.warn('恢复购物车商品响应缺少有效行 ID', requestedId)
+              continue
+            }
             if (saved.id === requestedId) continue
             cartLineIdAliases.set(requestedId, saved.id)
             if (this.workspaceId !== workspaceId || useAuth().storageScope.value !== storageScope) continue

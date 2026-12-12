@@ -30,7 +30,12 @@ function openFurniture(id: string, fromGroup: boolean) {
   }
   collapsed.value = false
 }
-defineExpose({ openFurniture, selectModule })
+function openManualLayout() {
+  activePage.value = 'products'
+  if (props.openSelection) schemeStep.value = 'layout'
+  collapsed.value = false
+}
+defineExpose({ openFurniture, openManualLayout, selectModule })
 const collapsed = ref(false), autoLayout = ref<AutoLayoutPanel | null>(null), actionMessage = ref('')
 const stepMessage = ref('')
 const pages = computed<Array<{ id: WorkflowPage; label: string; testId: string }>>(() => props.openSelection

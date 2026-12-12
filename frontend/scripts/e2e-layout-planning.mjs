@@ -47,6 +47,10 @@ try {
       const project = { projectId: 'OFFICE-PROJECT-001', name: '排版规划测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: [project] }) })
     }
+    if (path.endsWith('/cart') && route.request().method() === 'POST') {
+      const body = JSON.parse(route.request().postData() || '{}')
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: body }) })
+    }
     const data = path.endsWith('/floor-plan/MEETING-TEST') ? source : path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : []
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
   })
@@ -193,7 +197,11 @@ try {
   assert.deepEqual((await state()).objects.find(item => item.id === 'KEEP-CABINET'), beforeReplan.find(item => item.id === 'KEEP-CABINET'))
   assert.equal((await state()).objects.filter(item => item.layoutGroupId).length, 7)
   assert.deepEqual((await state()).cart.map(item => item.id), ['CART-EXTRA'], 'remove group selections while retaining unrelated manual selections')
+  const cartRestoreResponse = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname.endsWith('/cart')
+    && response.request().postDataJSON()?.lineId === 'CART-OLD')
   await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await cartRestoreResponse
   assert.deepEqual((await state()).objects, beforeReplan, 'one undo restores group, preferences and confirmation')
   assert.equal((await state()).cart[0].id, 'CART-OLD', 'undo restores associated selections')
   // LAYOUT-034：应用选中的非默认候选——携带候选索引、预览与应用几何一致，撤销后恢复。
@@ -249,6 +257,7 @@ try {
   const savedMeeting = (await state()).objects.filter(item => item.kind === 'furniture' && item.zoneId === 'MEETING-ROOM')
   await page.locator('[data-space-id="OPEN-ROOM"]').click()
   await page.waitForURL(url => url.searchParams.get('zoneId') === 'OPEN-ROOM')
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   assert.equal(await page.getByRole('spinbutton', { name: '目标人数', exact: true }).inputValue(), '0')
   await page.getByRole('tab', { name: '选择排布', exact: true }).click()
@@ -269,13 +278,22 @@ try {
   assert.equal((await state()).objects.filter(item => item.layoutGroupId === 'auto:OPEN-ROOM').length, 12)
   assert.deepEqual((await state()).objects.filter(item => item.kind === 'furniture' && item.zoneId === 'MEETING-ROOM'), savedMeeting)
   await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   assert.equal(await page.getByRole('spinbutton', { name: '目标人数', exact: true }).inputValue(), '12')
   await page.getByTestId('layout-unchanged').waitFor()
   for (const width of [1440, 1100]) {
     await page.setViewportSize({ width, height: 900 })
-    const box = await page.getByTestId('apply-layout').boundingBox()
-    assert.ok(box.y >= 0 && box.y + box.height <= 900, 'main action visible in 900px viewport')
+    const action = page.getByTestId('apply-layout')
+    const box = await action.boundingBox()
+    if (width > 1100) {
+      assert.ok(box.y >= 0 && box.y + box.height <= 900, `main action visible in 900px viewport at ${width}px: ${JSON.stringify(box)}`)
+    } else {
+      // 1100px 及以下按现有响应式契约改为纵向滚动，主操作需可滚动到达。
+      await action.scrollIntoViewIfNeeded()
+      const scrolledBox = await action.boundingBox()
+      assert.ok(scrolledBox.y >= 0 && scrolledBox.y + scrolledBox.height <= 900, `main action reachable after scrolling at ${width}px: ${JSON.stringify(scrolledBox)}`)
+    }
   }
   const beforeMixed = (await state()).objects
   await page.getByTestId('functional-category-sofa').click()
@@ -361,6 +379,7 @@ try {
   await page.getByTestId('functional-category-workstation').click()
   await page.locator('[data-space-id="NARROW-ROOM"]').click()
   await page.waitForURL(url => url.searchParams.get('zoneId') === 'NARROW-ROOM')
+  await page.getByTestId('tab-auto-layout').click()
   assert.equal(await page.getByTestId('layout-candidates').count(), 0, '切到未排版空间不显示旧方案选择')
   await page.getByTestId('functional-category-workstation').click()
   await page.getByRole('tab', { name: '选择排布', exact: true }).click()

@@ -94,78 +94,77 @@ const visibleProjects = computed(() => {
 </script>
 
 <template>
-  <section class="border border-line bg-white" aria-label="项目列表">
-    <div class="flex flex-wrap items-center justify-between gap-3 px-5 pt-4 pb-3">
-      <div class="flex items-baseline gap-2">
-        <h2 class="text-sm font-semibold">项目列表</h2>
-        <span class="text-xs text-muted">共 {{ workspace.projects.length }} 个项目</span>
+  <section class="overflow-hidden border border-[#ececf0] bg-[#eeeeee]" aria-label="项目列表">
+    <div class="flex flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-6">
+      <div class="flex items-baseline gap-3">
+        <h2 class="text-base font-semibold tracking-[-0.01em] text-[#25212a]">项目列表</h2>
+        <span class="text-xs text-[#8a8490]">共 {{ workspace.projects.length }} 个项目</span>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2.5">
         <div class="relative">
-          <AppIcon name="search" :size="4" class="absolute left-3 top-2.5 text-muted" />
+          <AppIcon name="search" :size="4" class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9a94a0]" />
           <input
             v-model="search"
             type="search"
             aria-label="搜索项目名称"
             placeholder="搜索项目名称"
-            class="w-52 border border-line bg-bg py-2 pl-9 pr-3 text-sm outline-bronze"
+            class="project-list-control w-56 border border-[#e7e4ea] bg-white py-2.5 pl-10 pr-3 text-sm text-[#38323e] placeholder:text-[#aaa4af]"
           >
         </div>
-        <select v-model="sortKey" aria-label="项目排序" class="border border-line bg-white px-3 py-2 text-sm outline-bronze">
+        <select v-model="sortKey" aria-label="项目排序" class="project-list-control border border-[#e7e4ea] bg-white px-3.5 py-2.5 text-sm text-[#5f5965]">
           <option v-for="opt in sortOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
         </select>
       </div>
     </div>
 
-    <p v-if="statusError" role="alert" class="border-t border-red-100 bg-red-50 px-5 py-3 text-sm text-red-700">{{ statusError }}</p>
+    <p v-if="statusError" role="alert" class="border-t border-red-100 bg-red-50 px-6 py-3 text-sm text-red-700">{{ statusError }}</p>
 
-    <p v-if="workspace.error" role="alert" class="border-t border-line px-5 py-6 text-sm text-red-700">{{ workspace.error }}</p>
-    <p v-else-if="!workspace.initialized" class="border-t border-line px-5 py-8 text-center text-sm text-muted">正在加载项目…</p>
-    <p v-else-if="!workspace.projects.length" class="border-t border-line px-5 py-8 text-center text-sm text-muted">当前账号暂无可访问项目</p>
-    <p v-else-if="!visibleProjects.length" class="border-t border-line px-5 py-8 text-center text-sm text-muted">{{ search.trim() ? '没有匹配的项目，换个关键词试试。' : '当前分类暂无项目。' }}</p>
-    <div v-else class="relative overflow-x-auto border-t border-line">
-      <table class="w-full min-w-[600px] border-collapse text-left">
-        <thead class="bg-bg">
-          <tr class="text-xs text-muted">
-            <th scope="col" class="px-5 py-2.5 text-left font-normal">项目名</th>
-            <th scope="col" class="px-4 py-2.5 font-normal">负责人</th>
-            <th scope="col" class="px-4 py-2.5 font-normal">楼层数</th>
-            <th scope="col" class="px-4 py-2.5 font-normal">项目阶段</th>
-            <th scope="col" class="px-4 py-2.5 font-normal">进度</th>
-            <th scope="col" class="px-5 py-2.5 font-normal">项目预算</th>
-            <th scope="col" class="w-12 px-3 py-2.5"><span class="sr-only">进入项目</span></th>
+    <p v-if="workspace.error" role="alert" class="border-t border-[#e9e6ec] bg-white px-6 py-6 text-sm text-red-700">{{ workspace.error }}</p>
+    <p v-else-if="!workspace.initialized" class="border-t border-[#e9e6ec] bg-white px-6 py-10 text-center text-sm text-muted">正在加载项目…</p>
+    <p v-else-if="!workspace.projects.length" class="border-t border-[#e9e6ec] bg-white px-6 py-10 text-center text-sm text-muted">当前账号暂无可访问项目</p>
+    <p v-else-if="!visibleProjects.length" class="border-t border-[#e9e6ec] bg-white px-6 py-10 text-center text-sm text-muted">{{ search.trim() ? '没有匹配的项目，换个关键词试试。' : '当前分类暂无项目。' }}</p>
+    <div v-else class="relative overflow-x-auto border-t border-[#e9e6ec]">
+      <table class="w-full min-w-[900px] border-collapse text-left">
+        <thead class="bg-white">
+          <tr class="text-xs text-[#8a8490]">
+            <th scope="col" class="w-[25%] px-6 py-3 text-left font-normal">项目名</th>
+            <th scope="col" class="w-[12%] px-4 py-3 font-normal">负责人</th>
+            <th scope="col" class="w-[9%] px-4 py-3 font-normal">楼层数</th>
+            <th scope="col" class="w-[13%] px-4 py-3 font-normal">项目阶段</th>
+            <th scope="col" class="w-[22%] px-4 py-3 font-normal">进度</th>
+            <th scope="col" class="px-4 py-3 font-normal">项目预算</th>
+            <th scope="col" class="w-14 px-4 py-3"><span class="sr-only">进入项目</span></th>
           </tr>
         </thead>
         <tbody>
           <tr
             v-for="project in visibleProjects"
             :key="project.projectId"
-            class="group border-t border-line transition hover:bg-neutral-50"
+            class="project-list-row group border-t border-[#ececf0] bg-[#eeeeee] transition-colors hover:bg-white"
           >
-            <td class="relative px-5 py-3.5 text-left">
-              <span class="absolute left-0 top-0 h-full w-0.5 bg-bronze opacity-0 transition group-hover:opacity-100" aria-hidden="true" />
+            <td class="px-6 py-4 text-left">
               <button type="button" class="flex w-full min-w-0 items-center gap-2 text-left hover:text-[#693299] disabled:opacity-50" :aria-label="`进入项目 ${project.projectName}`" :disabled="!project.floors.length || workspace.switching" @click="openProject(project)">
-                <span class="truncate text-sm font-semibold">{{ project.projectName }}</span>
-                <span v-if="project.projectId === workspace.currentProjectId" class="flex-none border border-bronze/40 px-1.5 py-px text-[11px] leading-4 text-bronze-dark">
+                <span class="truncate text-base font-semibold leading-6 tracking-[-0.01em]">{{ project.projectName }}</span>
+                <span v-if="project.projectId === workspace.currentProjectId" class="project-current-badge flex-none border border-bronze/30 bg-white/70 px-1.5 py-px text-[11px] leading-4 text-bronze-dark">
                   当前
                 </span>
               </button>
-              <div v-if="project.collaborators.length" class="mt-1 text-xs text-muted">协作 {{ project.collaborators.length }} 人</div>
+              <div v-if="project.collaborators.length" class="mt-1.5 text-xs text-[#948d9a]">协作 {{ project.collaborators.length }} 人</div>
             </td>
-            <td class="px-4 py-3.5 text-sm">
+            <td class="px-4 py-4 text-sm">
               <span v-if="leaderName(project)">{{ leaderName(project) }}</span>
-              <span v-else class="text-muted">—</span>
+              <span v-else class="text-[#aaa4af]">—</span>
             </td>
-            <td class="px-4 py-3.5 text-sm [font-variant-numeric:tabular-nums]">{{ project.floors.length }}</td>
-            <td class="px-4 py-3.5 text-sm" @click.stop @keydown.stop>
+            <td class="px-4 py-4 text-sm [font-variant-numeric:tabular-nums]">{{ project.floors.length }}</td>
+            <td class="px-4 py-4 text-sm" @click.stop @keydown.stop>
               <select v-if="project.canManageStatus" :value="project.status" :disabled="updatingStatus[project.projectId]"
-                :aria-label="`${project.projectName}的项目阶段`" class="border border-line bg-white px-2 py-1.5 text-sm outline-bronze disabled:opacity-50" @change="changeStatus(project, $event)">
+                :aria-label="`${project.projectName}的项目阶段`" class="project-status-select border border-[#e7e4ea] bg-white px-2 py-1.5 text-sm disabled:opacity-50" @change="changeStatus(project, $event)">
                 <option v-for="option in projectStatusOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
               </select>
               <span v-else>{{ projectStatusOptions.find(option => option.value === project.status)?.label }}</span>
             </td>
             <td
-              class="px-4 py-3.5 text-sm [font-variant-numeric:tabular-nums]"
+              class="px-4 py-4 text-sm [font-variant-numeric:tabular-nums]"
               :title="progressPercent(project) !== null ? `进度 ${progressPercent(project)}%` : undefined"
             >
               <template v-if="progressPercent(project) !== null">
@@ -184,13 +183,26 @@ const visibleProjects = computed(() => {
               </template>
               <span v-else class="text-muted">—</span>
             </td>
-            <td class="px-5 py-3.5 text-sm [font-variant-numeric:tabular-nums]">
-              <span v-if="budgetsLoading" class="text-xs text-muted">加载中…</span>
+            <td class="px-4 py-4 text-sm [font-variant-numeric:tabular-nums]">
+              <span v-if="budgetsLoading" class="text-xs text-[#948d9a]">加载中…</span>
               <template v-else-if="budgetByProject[project.projectId]?.budgetTotal != null && budgetByProject[project.projectId]?.budgetStatus !== 'UNAVAILABLE'">
                 <span>{{ money(budgetByProject[project.projectId].budgetTotal) }}</span>
                 <span v-if="budgetByProject[project.projectId]?.budgetStatus === 'PENDING_PRICING'" class="ml-1 text-xs text-bronze-dark">待补价</span>
               </template>
-              <span v-else class="text-muted">—</span>
+              <span v-else class="text-[#aaa4af]">—</span>
+            </td>
+            <td class="px-4 py-4 text-right">
+              <button
+                type="button"
+                class="inline-flex h-9 w-9 items-center justify-center text-[#8c8592] transition-colors hover:bg-white hover:text-[#693299] disabled:opacity-40"
+                :aria-label="`查看项目 ${project.projectName}`"
+                :disabled="!project.floors.length || workspace.switching"
+                @click="openProject(project)"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true" class="h-5 w-5">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="m9 18 6-6-6-6" />
+                </svg>
+              </button>
             </td>
           </tr>
         </tbody>
@@ -198,3 +210,23 @@ const visibleProjects = computed(() => {
     </div>
   </section>
 </template>
+
+<style scoped>
+.project-list-control {
+  border-radius: 9px !important;
+}
+
+.project-status-select {
+  border-radius: 6px !important;
+}
+
+.project-current-badge {
+  border-radius: 4px !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-list-row {
+    transition: none;
+  }
+}
+</style>
