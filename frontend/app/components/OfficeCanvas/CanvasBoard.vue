@@ -1463,6 +1463,7 @@ function onPointerDown(e: PointerEvent) {
     if (!e.shiftKey && !e.ctrlKey && !e.metaKey) selectedFurnitureIds.value = []
     if (props.productMatchActive) return
     if (mode.value === 'design') {
+      e.preventDefault()
       drag.value = { mode: 'marquee', x: p.x, y: p.y, lastX: p.x, lastY: p.y, moved: false }
       canvasWindow.value.setPointerCapture(e.pointerId)
       if (drawPreview.value) { drawPreview.value.style.display = 'block'; updatePreview(p, p) }
@@ -1478,6 +1479,7 @@ function onPointerDown(e: PointerEvent) {
   }
 
   if (tool.value === 'zone' || tool.value === 'arrow') {
+    e.preventDefault()
     drag.value = { mode: tool.value, x: p.x, y: p.y, lastX: p.x, lastY: p.y }
     canvasWindow.value.setPointerCapture(e.pointerId)
     if (tool.value === 'zone' && drawPreview.value) {
@@ -2125,7 +2127,7 @@ function furnitureProduct(o: FurnitureObject) {
     ref="canvasWindow"
     tabindex="-1"
     data-testid="office-design-canvas"
-    class="relative min-h-0 flex-1 overflow-hidden bg-[#faf9f7] touch-none"
+    class="relative min-h-0 flex-1 overflow-hidden bg-[#faf9f7] touch-none select-none"
     :class="drag?.mode === 'pan' ? 'cursor-grabbing' : tool === 'pan' || spacePanHeld ? 'cursor-grab' : 'cursor-crosshair'"
     style="background-image: radial-gradient(var(--workspace-grid-dot) 1px, transparent 1px); background-size: 18px 18px; contain: layout paint style; isolation: isolate;"
     @wheel.prevent="onWheel"
@@ -2145,7 +2147,7 @@ function furnitureProduct(o: FurnitureObject) {
     @blur="clearSpacePan"
     @dblclick="onDoubleClick"
   >
-    <div v-if="selectedConstraintArea" class="absolute bottom-12 left-3 z-20 w-56 border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="design-constraint-editor" @pointerdown.stop>
+    <div v-if="selectedConstraintArea" class="absolute bottom-12 left-3 z-20 w-56 select-text border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="design-constraint-editor" @pointerdown.stop>
       <div class="mb-2 flex items-center justify-between"><strong>{{ obstacleLabel(selectedConstraint?.kind || 'NO_PLACEMENT') }}</strong><button class="text-[#a65e4c]" :aria-label="'删除' + obstacleLabel(selectedConstraint?.kind || 'NO_PLACEMENT')" @click="removeSelectedConstraint">删除</button></div>
       <label v-if="selectedConstraint?.kind === 'DOOR_CLEARANCE'" class="block text-[10px] text-muted">半径 mm<input :value="Math.round(Math.max(selectedConstraintArea.w, selectedConstraintArea.h))" aria-label="门洞半径（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('radius', $event)"></label>
       <label v-else-if="selectedConstraint?.kind === 'WINDOW'" class="block text-[10px] text-muted">长度 mm<input :value="Math.round(windowAreaLength(selectedConstraintArea))" aria-label="窗长度（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('length', $event)"></label>
@@ -2161,7 +2163,7 @@ function furnitureProduct(o: FurnitureObject) {
       <p class="mt-1.5 text-[9px] text-muted">拖动移动，拖角点或弧线手柄调整，Delete 删除。</p>
     </div>
     <!-- GEOM-018 设施编辑卡：提示型标注，不阻断排版、不扣净面积 -->
-    <div v-if="selectedFacility" class="absolute bottom-12 left-3 z-20 w-60 border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="facility-editor" @pointerdown.stop>
+    <div v-if="selectedFacility" class="absolute bottom-12 left-3 z-20 w-60 select-text border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="facility-editor" @pointerdown.stop>
       <div class="mb-2 flex items-center justify-between">
         <strong>{{ facilityLabel(selectedFacility.kind) }}</strong>
         <button class="text-[#a65e4c]" data-testid="facility-delete" :aria-label="'删除' + facilityLabel(selectedFacility.kind)" @click="removeSelectedFacility">删除</button>
@@ -2178,7 +2180,7 @@ function furnitureProduct(o: FurnitureObject) {
     <div
       v-if="selectedChannel && designZoneBounds"
       data-testid="channel-editor"
-      class="absolute z-20 w-64 rounded-xl border border-line bg-white/95 shadow-panel px-3 py-2.5 text-[11px] text-[#5b5751]"
+      class="absolute z-20 w-64 select-text rounded-xl border border-line bg-white/95 shadow-panel px-3 py-2.5 text-[11px] text-[#5b5751]"
       :style="channelEditorStyle"
       @pointerdown.stop
     >
@@ -2222,6 +2224,7 @@ function furnitureProduct(o: FurnitureObject) {
         <img
           v-if="floorPlanImageUrl"
           :src="floorPlanImageUrl"
+          draggable="false"
           class="absolute inset-0 w-full h-full object-fill"
           alt="户型底图"
         >
@@ -2673,7 +2676,7 @@ function furnitureProduct(o: FurnitureObject) {
         <div v-if="(selectedFurnitureItems.length || selectedReference) && !placing && !activeReference?.placement" class="pointer-events-auto ml-auto flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-line bg-white/95 px-2 py-1.5 shadow-sm" @pointerdown.stop>
           <span class="max-w-28 truncate text-xs">{{ selectedReference?.label || (selectedFurnitureItems.length === 1 ? (selectedFurniture?.label || '已选家具模块') : `已选 ${selectedFurnitureItems.length} 件模块`) }}</span>
           <button class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="旋转 90°（空格）" data-testid="rotate-selection" @click.stop="rotateSelection">旋转 90°<span class="ml-0.5 text-[10px] text-muted">（空格）</span></button>
-          <form v-if="!selectedReference" class="flex flex-none items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
+          <form v-if="!selectedReference" class="flex flex-none select-text items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
             旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="家具旋转角度（度，顺时针为正）" class="w-14 rounded border border-line px-1 py-0.5 text-xs" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotateSelection(true)" @keydown.esc.prevent="discardRotatePreview" @blur="commitRotateSelection()"><span>°</span>
           </form>
           <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="水平镜像" data-testid="mirror-selection" @click.stop="mirrorSelection">水平镜像</button>
@@ -2691,7 +2694,7 @@ function furnitureProduct(o: FurnitureObject) {
               @click="regionPanelCollapsed = false"
             >布置区 · {{ designRegions.length }}<span v-if="designRegions.some(region => region.enabled)" class="ml-1 text-[#4a7a46]">· 启用 {{ designRegions.filter(region => region.enabled).length }}</span></button>
           </div>
-          <div v-else-if="mode === 'design' && designZone" class="pointer-events-auto max-h-[55vh] w-64 max-w-full overflow-y-auto rounded-xl border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751] shadow-panel" data-testid="layout-region-panel" @pointerdown.stop>
+          <div v-else-if="mode === 'design' && designZone" class="pointer-events-auto max-h-[55vh] w-64 max-w-full select-text overflow-y-auto rounded-xl border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751] shadow-panel" data-testid="layout-region-panel" @pointerdown.stop>
             <div class="flex items-center justify-between text-xs font-semibold text-[#4f493f]">
               <span>布置区 · {{ designRegions.length }}</span>
               <div class="flex items-center gap-2">

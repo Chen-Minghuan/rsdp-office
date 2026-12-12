@@ -106,7 +106,7 @@ const screenSelected = computed(() => selected.value.map(item => {
   <svg
     :width="Math.max(1, viewport.width)"
     :height="Math.max(1, viewport.height)"
-    class="pointer-events-none absolute inset-0 z-[6] h-full w-full overflow-hidden"
+    class="pointer-events-none absolute inset-0 z-[6] h-full w-full overflow-hidden select-none"
     aria-label="排版尺寸标注"
   >
     <g v-for="d in spaceDimensions" :key="d.axis">
