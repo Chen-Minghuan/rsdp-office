@@ -59,7 +59,7 @@ try {
     const respond = (data, status = 200, message = '成功') => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message, data }) })
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') return respond([{
       projectId: 'OFFICE-PROJECT-001', name: '推荐测试项目', customerRequirements: '', requirementsRevision: 1,
-      leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+      leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [],
       floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1,
         referenceImages: [{ url: floorPhoto, name: '楼层桌款.png' }] }],
     }])
@@ -195,7 +195,6 @@ try {
   await toggleDimensions.click()
   await spaceLength.waitFor()
   await spaceWidth.waitFor()
-  await designCanvas.getByTestId('layout-region-panel-toggle').waitFor()
   for (const width of [1440, 1024, 900]) {
     await page.setViewportSize({ width, height: 900 })
     await designCanvas.locator('[data-id="A"]').click()

@@ -95,7 +95,14 @@ assert.ok(sf.box3.max.y >= 1100, '屏风应高出桌面')
 const chair = buildProceduralFurniture({ kind: 'chair', w: 650, d: 650, heightMm: 850 })
 const cf = footprintOf(chair)
 assert.ok(cf.w <= 650.01 && cf.d <= 650.01 && cf.minY >= -0.01, '椅子占地与落地')
-assert.ok(cf.box3.min.z < -650 / 2 + 130, '靠背应在 -z 侧（画布 +y，与 2D 线稿一致）')
+assert.ok(cf.box3.min.z < -650 / 2 + 80, '通用椅背在 -z 侧（画布 +y，与 2D 线稿一致）')
+
+const midBackChair = buildProceduralFurniture({ kind: 'chair', templateId: 'chair-meeting-mid-back', w: 620, d: 620, heightMm: 850 })
+const midBackFootprint = footprintOf(midBackChair)
+assert.ok(midBackFootprint.box3.max.z > 620 / 2 - 80, 'S04 靠背在 +z 侧，对应 2D 线稿上方')
+assert.ok(midBackFootprint.box3.min.z > -620 / 2 + 90, 'S04 朝向修正没有保留通用椅背')
+midBackChair.rotation.y = Math.PI
+assert.ok(footprintOf(midBackChair).box3.min.z < -620 / 2 + 80, '识别 DOWN 保存 180° 后，S04 椅背与原图同向')
 
 const lDesk = buildProceduralFurniture({ kind: 'l-desk', w: 1400, d: 1400, heightMm: 750 })
 const lf = footprintOf(lDesk)

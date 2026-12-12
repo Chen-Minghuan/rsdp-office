@@ -35,7 +35,7 @@ try {
   const authUser = { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' }
   const project = { projectId, name: '参考图项目', customerRequirements: '', requirementsRevision: 1, status: 'DESIGNING',
     leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] },
-    collaborators: [], referenceImages: [],
+    collaborators: [],
     floors: [{ floorId, projectId, name: '1F', sortOrder: 0, referenceImages: [] }] }
   let uploadCount = 0
   let referencesPutCount = 0

@@ -115,10 +115,4 @@ public class OfficeProjectController {
         MediaTypeFactory.getMediaType(image).ifPresent(response::contentType);
         return response.body(image);
     }
-
-    @PatchMapping("/{projectId}/references")
-    public Result<OfficeProjectDto> updateReferences(@PathVariable String projectId,
-                                                      @RequestBody UpdateProjectReferencesRequest request) {
-        return Result.ok(projectService.updateReferences(projectId, request));
-    }
 }

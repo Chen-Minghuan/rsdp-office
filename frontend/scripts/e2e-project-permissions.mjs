@@ -46,7 +46,6 @@ try {
     projectId, name: '权限测试项目', customerRequirements: '', requirementsRevision: 1, status: 'DESIGNING',
     leader: { ...directory['LEAD-1'], role: 'LEADER', permissions: ['READ', 'EDIT', 'MANAGE_MEMBERS'] },
     collaborators: [{ ...directory['COLLAB-1'], role: 'COLLABORATOR', permissions: [] }],
-    referenceImages: [],
     floors: [{ floorId, projectId, name: '1F', sortOrder: 0, referenceImages: [] }],
   }
   const putBodies = []

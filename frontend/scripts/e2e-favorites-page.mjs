@@ -12,7 +12,6 @@ const projects = [
     requirementsRevision: 1,
     leader: { userId: 'DEALER-1', username: 'dealer', displayName: '开发经销商主号', role: 'LEADER' },
     collaborators: [],
-    referenceImages: [],
     floors: [{ projectId: 'PROJ-1', floorId: 'FLOOR-1', name: '1F', sortOrder: 1 }],
   },
   {
@@ -22,7 +21,6 @@ const projects = [
     requirementsRevision: 1,
     leader: { userId: 'DEALER-1', username: 'dealer', displayName: '开发经销商主号', role: 'LEADER' },
     collaborators: [],
-    referenceImages: [],
     floors: [{ projectId: 'PROJ-2', floorId: 'FLOOR-2', name: '1F', sortOrder: 1 }],
   },
   {
@@ -32,7 +30,6 @@ const projects = [
     requirementsRevision: 1,
     leader: { userId: 'DEALER-1', username: 'dealer', displayName: '开发经销商主号', role: 'LEADER' },
     collaborators: [],
-    referenceImages: [],
     floors: [{ projectId: 'PROJ-3', floorId: 'FLOOR-3', name: '1F', sortOrder: 1 }],
   },
 ]

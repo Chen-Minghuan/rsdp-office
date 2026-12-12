@@ -80,7 +80,7 @@ try {
     const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: '成功', data }) })
     if (path === '/api/v1/office/projects' && method === 'GET') return respond([{
       projectId, name: '楼层竞态测试项目', customerRequirements: '', requirementsRevision: 1,
-      leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+      leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [],
       floors: [
         { projectId, floorId: floorOne, name: '一层', sortOrder: 1 },
         { projectId, floorId: floorTwo, name: '二层', sortOrder: 2 },
