@@ -77,6 +77,9 @@
 
 | 日期 | 环境 | 命令或操作 | 实际结果 | 未覆盖项 |
 | --- | --- | --- | --- | --- |
+| 2026-12-12 | PR #96 独立工作树 / JDK 21 / Node | `mvn -f backend/pom.xml test`、`pnpm build`、`test:mixed-layout`、`test:layout-reference-task`、`test:layout-planning`、`test:reference-layouts`、`test:layout-references`、`test:furniture-footprint`、`test:furniture3d`、`test:white-model` | Java 743 项，0 失败、0 错误、77 跳过。前端构建及八项纯函数测试通过，含无效尺度降级、斜向家具边界和 S04 白模朝向。 | 真实 Qwen、固定图纸样本业务验收 |
+| 2026-12-12 | 同步 PR #98 后 / 本机 Chrome / 模拟 API | `e2e:preview-drag`、`e2e:layout-planning`、`e2e:multi-furniture`、`e2e:single-space`、`e2e:auto-layout`、`e2e:workflows`、`MOCK_API=1 e2e:smoke`、`e2e:furniture-selection-badges`、`e2e:catalog-selection` | 九项通过。参考专项追加验证底图失败保留家具、布置区改名和显隐后恢复草稿、弹窗定向编辑及旋转后保留待提交宽深。 | 真实后端、Qwen 与业务验收 |
+| 2026-12-12 | 修复分支及 `main` 基线 `d547b63e` / 本机 Chrome / 模拟 API | `e2e:white-model`、`e2e:layout-regions` | 两项在修复分支与主线基线均停在相同位置。白模脚本的画布保存 mock 返回 `null`，布置区脚本仍使用旧的撤销按钮选择器。 | 失败位置之后的断言 |
 | 2026-12-11 | 当前工作区 / JDK 21 / Node / 模拟模型与纯函数 | `JAVA_HOME=D:/Java/jdk-21 mvn -f backend/pom.xml test`；`pnpm build`；`test:mixed-layout`、`test:layout-reference-task`、`test:layout-planning`、`test:reference-layouts`、`test:layout-references` | Java 全量 743 项，0 失败、0 错误、77 跳过；前端生产构建与五项纯函数测试通过。构建仅有既有重复导入和 chunk 大小警告 | 真实 Qwen、数据库业务验收、独立 lint/typecheck |
 | 2026-12-11 | 当前工作区 / 本机 Chrome / 模拟 API | `e2e:preview-drag`、`e2e:multi-furniture`、`e2e:single-space`、`e2e:workflows`、`MOCK_API=1 e2e:smoke`、`e2e:layout-planning`、`e2e:auto-layout` | 全部通过；排版规划完整执行到组合生成/应用、撤销、候选和自动清空，不再停于原购物车断言 | 真实后端、Qwen 与业务验收 |
 | 2026-12-11 | 测试入口维护 | 排版规划购物车/页签/窄屏断言、单空间画布保存 mock、自动布局权限与模块选择器 | 初次失败分别定位为购物车 POST 未返回 CartDto、切空间/刷新后未恢复自动布局页签、1100px 既改纵向布局仍要求首屏可见、推荐前保存画布返回 null，以及自动布局 mock 缺少 EDIT 权限和仍使用已删除的模块选择器；修正 mock 和断言后上述专项通过，生产代码未改 | 初次失败输出保留在本轮会话记录 |
