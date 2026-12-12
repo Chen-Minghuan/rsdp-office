@@ -2,10 +2,10 @@
 
 状态：已编码待验证（真实模型与样本业务验收未执行）
 
-更新日期：2026-12-11
+更新日期：2026-12-12
 负责人：Claude Code
 
-基线/交付版本：`05d5dcd7`；本轮验证与修复为工作区
+基线：`1a7d061e`。评审修复随 [PR #96](https://github.com/Chen-Minghuan/rsdp-office/pull/96) 交付。
 关联：[LAYOUT-043](LAYOUT-043-reference-and-mixed-layout.md)、[LAYOUT-049](LAYOUT-049-clear-and-recognize.md)、[LAYOUT-051](LAYOUT-051-reference-panel-sidebar.md)、[LAYOUT-053](LAYOUT-053-reference-scale-context.md)、[LAYOUT-054](LAYOUT-054-reference-orientation-evidence.md)
 
 ## 目标与验收
@@ -32,6 +32,8 @@
 
 `MixedAutoLayoutPanel.vue` 捕获当前楼层、空间、分析版本、方案与家具排版签名，读取当前图纸栅格并调用 `createLayoutReferenceCrop()`。裁图世界范围用于把 recognize 返回的归一化 bbox 换算为毫米几何；上传 PNG 的像素尺寸与裁图毫米范围共同生成 `spaceContext`，不把房间宽深误当成裁图比例。
 
+空间已有家具时，清空确认会绑定当前楼层、方案、空间、底图和画布修订。准备好有效裁图后再次核对，再清空并启动识别。读取或裁切失败、准备期间取消、切换到其他空间或排版修订变化均保留原有家具和购物车。
+
 请求继续复用 `useLayoutReferenceStore.runRecognition()`、运行令牌、sessionStorage 任务持久化、取消和写入门禁。接口契约不变：
 
 - `GET /api/v1/office/floors/{floorId}/layout-reference/source`
@@ -41,11 +43,11 @@
 
 提示词要求模型选定一条图例记录后，使用其固定 `widthMm/depthMm`：有有效 `spaceContext` 时按方向和 crop 计算归一化 bbox 宽深，保持可见家具中心；同一 `templateId` 多规格只能选一条，不得按图上绘制大小、遮挡或截断缩放。缺少实际尺度时结果低可信且不能保证固定毫米尺寸。示例 bbox 已按假设尺度与图例规格保持一致。
 
-本次仅修改提示词及其请求断言，不在模型响应后修改家具对象，不改变后端 bbox 透传、前端 `bbox × crop` 换算、草稿编辑或正式应用逻辑。提示词不是代码级硬校验，真实 Qwen 是否遵守仍需固定样本验收。
+后端透传模型 bbox，前端按 `bbox × crop` 换算。实际尺度缺失或校验失败时，后端统一把结果标为 low，由用户逐件核对。固定宽深仍由提示词约束，真实 Qwen 是否遵守仍需固定样本验收。
 
 ### 草稿生命周期与跨页恢复
 
-任务完成后先核验任务键、分析版本、来源签名和家具排版签名。第一次消费时把 `record.marks` 全部深拷贝到 `LayoutReferenceEditing`，包括 low；不会调用 `store.applyLayoutProposal()`。`consumed + consume()` 保证原始结果只消费一次。
+任务完成后先核验任务键、分析版本、来源签名和家具排版签名。布置区仅改名、显隐或设主时，来源签名保持有效。启用布置区的实际几何变化仍会使旧结果失效。第一次消费时把 `record.marks` 全部深拷贝到 `LayoutReferenceEditing`，包括 low；不会调用 `store.applyLayoutProposal()`。`consumed + consume()` 保证原始结果只消费一次。
 
 草稿确认、拖动、旋转和删除通过 `syncEditing()` 保存到任务快照；同步不推进 `updatedAt`，避免恢复 watch 循环。跨页面返回时只恢复编辑快照，不重新合并原始识别项，也不覆盖用户调整。取消草稿会清除任务且不写正式家具；应用失败不会清除任务或草稿。
 
@@ -53,11 +55,11 @@
 
 `canvas.vue` 和 `DesignWorkflowSidebar.vue` 传递同一份 `referenceEditing` 模型。`CanvasBoard.vue` 的 `reference-canvas-layer` 使用 `referenceFurniture()` 渲染草稿，支持点击选择、拖动吸附、空格/按钮旋转以及 Delete/Backspace 删除。拖动在松手时把世界毫米位移除以外扩裁图宽深，写回归一化 bbox；拖动中心不得离开房间。
 
-草稿显示使用与正式画布相同的 `furnitureOverlapPairs()` 和旋转后 footprint：任一重叠对的双方，以及未完整落入当前空间多边形的项，都显示 `2px / zoom` 的 `#b74032` 红色虚线描边。检测读取拖动中的实时位置，因此解除重叠时双方描边同步消失。该视觉提示不提前写正式家具，也不替代显式应用时的完整重叠、边界和约束校验。
+草稿重叠和越界分别复用 `furnitureOverlapPairs()` 与正式摆放的空间包含校验，斜向家具按旋转后的占地多边形检查：任一重叠对的双方，以及未完整落入当前空间多边形的项，都显示 `2px / zoom` 的 `#b74032` 红色虚线描边。检测读取拖动中的实时位置，因此解除重叠时双方描边同步消失。该视觉提示不提前写正式家具，也不替代显式应用时的完整重叠、边界和约束校验。
 
 显式确认只把选中的 low 改为 manual；拖动或旋转同样只修改实际操作项。最终 `layoutReference.evidence` 对 manual 记录 `MANUAL`，未编辑的 high/mid 保持 `ESTIMATED`，并保留分析 ID 和 revision。
 
-右键草稿项会选中该项并打开共用的 `CanvasFurnitureSizeDialog.vue`。弹窗在草稿模式下调用 `mixedLayout.ts` 的纯编辑函数，支持毫米宽深、参考识别范围内的内置图例替换、水平镜像、复制、90°/任意角度旋转及删除，不调用正式家具的 store 写操作，也不修改商品或购物车。图例替换同步可应用的功能分类；自定义图例不进入草稿替换列表。
+右键草稿项会选中该项并打开共用的 `CanvasFurnitureSizeDialog.vue`。弹窗在草稿模式下调用 `mixedLayout.ts` 的纯编辑函数，支持毫米宽深、参考识别范围内的内置图例替换、水平镜像、复制、90°/任意角度旋转及删除，不调用正式家具的 store 写操作，也不修改商品或购物车。图例替换同步可应用的功能分类；自定义图例不进入草稿替换列表。弹窗始终编辑打开时的标记，失焦提交旋转后也保留用户尚未提交的宽深。S04 中背转椅的程序化白模使用二维线稿的基准朝向。
 
 草稿仍保存归一化旋转后 bbox；编辑时另外保留 `localWidthMm/localDepthMm`，避免任意角度旋转后仅凭 bbox 重建图元而改变本地宽深。镜像保存为可选 `mirrorX`。改尺寸与正式家具一致，固定旋转后占地的左上锚点；复制和编辑产生的冲突继续显示红边并留待显式应用时校验。所有实际操作项记为 manual，跨页编辑快照保留这些字段；删除草稿不提示正式画布撤销。
 

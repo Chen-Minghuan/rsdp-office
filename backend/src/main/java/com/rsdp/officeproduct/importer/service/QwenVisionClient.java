@@ -309,12 +309,13 @@ public class QwenVisionClient {
             throw new BusinessException("参考识别需要 5 MB 以内的 PNG 房间裁图");
         }
         var image = imagePreparer.prepare(crop, 1);
+        var scale = scaleFor(spaceContext, image);
         ObjectNode payload = objectMapper.createObjectNode();
         payload.put("model", properties.getModel()).put("stream", false).put("enable_thinking", false)
             .put("temperature", 0).put("max_tokens", 6000);
         payload.putObject("response_format").put("type", "json_object");
         ArrayNode content = payload.putArray("messages").addObject().put("role", "user").putArray("content");
-        content.addObject().put("type", "text").put("text", furniturePrompt(hints, scaleFor(spaceContext, image)));
+        content.addObject().put("type", "text").put("text", furniturePrompt(hints, scale));
         content.addObject().put("type", "image_url").putObject("image_url").put("url", image.dataUri());
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
@@ -348,7 +349,8 @@ public class QwenVisionClient {
                 groupIds.add(group);
                 OrientationEvidence orientation = orientationEvidence(mark, template);
                 String confidence = mark.path("confidence").asText();
-                String normalizedConfidence = orientation.reliable() && Set.of("high", "mid").contains(confidence) ? confidence : "low";
+                String normalizedConfidence = scale != null && orientation.reliable() && Set.of("high", "mid").contains(confidence)
+                    ? confidence : "low";
                 marks.add(new FurnitureMark(template, category, group,
                     x / 1000, y / 1000, (right - x) / 1000, (bottom - y) / 1000,
                     orientation.rotation(), normalizedConfidence));

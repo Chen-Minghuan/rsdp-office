@@ -93,7 +93,8 @@ class QwenVisionClientTest {
                   {"templateId":"chair-office","categoryId":"workstation","group":"g","bbox":[100,100,200,200],"featureDirection":"NONE","longAxis":"NONE","confidence":"high"}
                 ]}
                 """), MediaType.APPLICATION_JSON));
-        var marks = client.recognizeFurniture(image());
+        var marks = client.recognizeFurniture(image(), List.of(),
+            new QwenVisionClient.SpaceContext(4000, 2000, null, null, null));
         assertEquals(List.of(0, 90, 180, 270, 0, 90, 0, 90, 0, 0, 0, 180, 0),
             marks.stream().map(QwenVisionClient.FurnitureMark::rotation).toList());
         assertEquals(List.of("low", "low", "low", "low", "high", "high", "mid", "low", "low", "low", "low", "high", "low"),
@@ -170,25 +171,34 @@ class QwenVisionClientTest {
     }
 
     @Test
-    void referenceFurniturePromptFallsBackWithoutScaleContext() throws Exception {
+    void referenceFurnitureFallsBackToLowWithoutScaleContext() throws Exception {
         server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
             .andExpect(content().string(containsString("未提供裁图与房间的实际尺度")))
             .andExpect(content().string(containsString("不得编造换算比例")))
             .andExpect(content().string(containsString("所有家具 confidence=low")))
             .andExpect(content().string(not(containsString("mm/px"))))
-            .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
-        assertEquals(0, client.recognizeFurniture(image()).size());
+            .andRespond(withSuccess(completion("""
+                {"furniture":[{"templateId":"chair-office","categoryId":"workstation","group":"1",
+                  "bbox":[100,100,200,200],"featureDirection":"DOWN","longAxis":"NONE","confidence":"high"}]}
+                """), MediaType.APPLICATION_JSON));
+        var marks = client.recognizeFurniture(image());
+        assertEquals(List.of("low"), marks.stream().map(QwenVisionClient.FurnitureMark::confidence).toList());
         server.verify();
     }
 
     @Test
-    void referenceFurnitureIgnoresAspectMismatchedScaleContext() throws Exception {
+    void referenceFurnitureFallsBackToLowForAspectMismatchedScaleContext() throws Exception {
         server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
             .andExpect(content().string(containsString("未提供裁图与房间的实际尺度")))
             .andExpect(content().string(not(containsString("4000×6000 mm"))))
-            .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
-        client.recognizeFurniture(image(), List.of(),
+            .andRespond(withSuccess(completion("""
+                {"furniture":[{"templateId":"coffee-rect","categoryId":"sofa","group":"1",
+                  "bbox":[100,100,200,300],"featureDirection":"NONE","longAxis":"VERTICAL","confidence":"mid"}]}
+                """), MediaType.APPLICATION_JSON));
+        var marks = client.recognizeFurniture(image(), List.of(),
             new QwenVisionClient.SpaceContext(4000, 6000, null, null, null));
+        assertEquals(List.of("low"), marks.stream().map(QwenVisionClient.FurnitureMark::confidence).toList());
+        assertEquals(90, marks.getFirst().rotation());
         server.verify();
     }
 

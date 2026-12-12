@@ -35,13 +35,17 @@ try {
   }
   let floorPlanRequests = 0
   let recognizeCalls = 0
+  let referenceSourceUnavailable = false
   const recognizeReleases = []
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
   const reviewMock = createReviewConfirmMock()
   await context.route('**/api/v1/**', async route => {
     if (fulfillReviewConfirm(reviewMock, route)) return
     const path = new URL(route.request().url()).pathname
-    if (path.endsWith('/layout-reference/source')) return route.fulfill({ contentType: 'image/svg+xml', body: decodeURIComponent(source.previewUrl.split(',')[1]) })
+    if (path.endsWith('/layout-reference/source')) {
+      if (referenceSourceUnavailable) return route.fulfill({ status: 503, body: 'mock 底图不可用' })
+      return route.fulfill({ contentType: 'image/svg+xml', body: decodeURIComponent(source.previewUrl.split(',')[1]) })
+    }
     if (path.endsWith('/layout-reference/recognize')) {
       assert.equal(route.request().method(), 'POST')
       const body = route.request().postDataBuffer()
@@ -212,6 +216,26 @@ try {
   await page.getByText('请清除当前画布上的家具', { exact: true }).waitFor()
   assert.equal(recognizeCalls, 0, '画布有家具时不发起识别请求')
 
+  referenceSourceUnavailable = true
+  const beforeSourceFailure = (await state()).objects.filter(object => object.kind === 'furniture')
+  await page.getByTestId('reference-clear-and-recognize').click()
+  await page.getByTestId('reference-clear-confirm-ok').click()
+  await page.getByTestId('reference-recognition-problem').filter({ hasText: '无法读取空间底图' }).waitFor()
+  assert.deepEqual((await state()).objects.filter(object => object.kind === 'furniture'), beforeSourceFailure, '底图不可用时保留原排版')
+  assert.equal(recognizeCalls, 0, '底图不可用时不调用家具识别')
+  referenceSourceUnavailable = false
+
+  // 测试草稿恢复时，布置区的显隐与名称不影响正式排版约束。
+  assert.equal(await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = store.zones.find(item => item.id === store.designZoneId)
+    return store.saveZoneLayoutRegion(zone.id, {
+      regionId: 'REFERENCE-REGION', spaceId: zone.id, name: '参考布置区',
+      enabled: true, visible: true, isPrimary: true, polygonMm: zone.polygon.map(([x, y]) => [x, -y]),
+    })
+  }), null)
+  await page.getByTestId('layout-region-panel-collapse').click()
+
   // 清空后跨标签页识别；回来只恢复草稿，不过滤 low、不写正式家具。
   await page.getByTestId('reference-clear-and-recognize').click()
   await page.getByTestId('reference-clear-confirm-ok').click()
@@ -277,21 +301,35 @@ try {
   await draftSizeDialog.waitFor()
   await draftSizeDialog.getByText('修改尺寸 · 职员直线桌', { exact: true }).waitFor()
   assert.equal(await draftSizeDialog.getByTestId('size-dialog-edit-group').count(), 0, '草稿不进入正式组合重算')
+  const otherDraftMark = page.getByTestId('reference-draft-mark').nth(1)
+  await otherDraftMark.focus()
+  await page.keyboard.press('Enter')
+  assert.equal(await otherDraftMark.getAttribute('aria-pressed'), 'true')
+  await draftSizeDialog.getByTestId('size-dialog-mirror').click()
+  assert.match(await draftReference.evaluate(el => el.style.transform), /scaleX\(-1\)/, '画布选中项变化后，仍镜像弹窗标题所示家具')
+  assert.doesNotMatch(await page.locator('[data-reference-index="1"]').evaluate(el => el.style.transform), /scaleX\(-1\)/)
+  await draftSizeDialog.getByTestId('size-dialog-mirror').click()
+
+  const draftAngle = draftSizeDialog.getByTestId('size-dialog-rotate-angle')
   await draftSizeDialog.getByLabel('宽度 mm').fill('1000')
   await draftSizeDialog.getByLabel('深度 mm').fill('700')
+  await draftAngle.fill('30')
   await draftSizeDialog.getByRole('button', { name: '应用尺寸' }).click()
   await draftSizeDialog.waitFor({ state: 'detached' })
+  assert.deepEqual(await draftReference.evaluate(el => ({ width: el.style.width, height: el.style.height })), { width: '1000px', height: '700px' }, '角度失焦提交后仍保留用户输入的宽深')
+  assert.match(await draftReference.evaluate(el => el.style.transform), /rotate\(30deg\)/)
   assert.equal(await draftReference.getAttribute('data-reference-confidence'), 'manual')
   assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 0, '草稿改尺寸不写正式家具')
 
   await draftReference.click({ button: 'right' })
+  await draftAngle.fill('-30')
+  await draftAngle.press('Enter')
   await draftSizeDialog.getByTestId('size-dialog-mirror').click()
   assert.match(await draftReference.evaluate(el => el.style.transform), /scaleX\(-1\)/, '镜像立即更新草稿图例')
   await draftSizeDialog.getByTestId('size-dialog-mirror').click()
   assert.doesNotMatch(await draftReference.evaluate(el => el.style.transform), /scaleX\(-1\)/)
   await draftSizeDialog.getByTestId('size-dialog-rotate-90').click()
   assert.match(await draftReference.evaluate(el => el.style.transform), /rotate\(90deg\)/)
-  const draftAngle = draftSizeDialog.getByTestId('size-dialog-rotate-angle')
   const draftSizeBeforeAngle = await draftReference.evaluate(el => ({ width: el.style.width, height: el.style.height }))
   await draftAngle.fill('30')
   assert.match(await draftReference.evaluate(el => el.style.transform), /rotate\(120deg\)/, '任意角度输入先预览')
@@ -323,7 +361,12 @@ try {
   assert.equal(await page.locator('[data-reference-index]').count(), 6, '可从弹窗删除复制出的草稿')
   assert.equal((await state()).objects.filter(object => object.kind === 'furniture').length, 0, '右键全部操作均未写正式家具')
 
-  // 跨页恢复的是编辑快照，不重新消费原始 marks，也不丢失手动位置。
+  // 布置区仅改名与显隐后，跨页仍恢复此前编辑快照。
+  await page.getByTestId('layout-region-panel-toggle').click()
+  await page.getByTestId('region-toggle-visible').uncheck()
+  await page.getByTestId('region-name-input').fill('已改名的参考布置区')
+  await page.getByTestId('region-name-input').press('Tab')
+  await page.getByTestId('layout-region-panel-collapse').click()
   await page.getByTestId('tab-product-selection').click()
   await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('reference-draft-panel').waitFor()

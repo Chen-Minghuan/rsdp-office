@@ -85,7 +85,7 @@ RECOG-013 修复语义接口切换后的丢失：主请求有效文字框可补�
 - `GET /api/v1/floor-plan/{analysisId}/dimension-calibration?analysisRevision=1&assumedUnit=mm`：重验候选及单位，assumedUnit 允许 mm/cm/m。
 - `POST /api/v1/floor-plan/{analysisId}/dimension-calibration/confirm`：JSON 为 `{ "analysisRevision": 1, "reportId": "当前报告ID", "assumedUnit": "mm" }`；服务端重验当前版本/图像/报告并返回确认凭据，不接受客户端任意比例。
 
-- `POST /api/v1/office/floors/{floorId}/layout-reference/recognize`：multipart `image`（PNG 房间裁图）、`analysisId`、`revision`，可选 `hints`（图例名称与参考尺寸）和 `spaceContext`（裁图毫米宽深、房间宽深/净面积）。后端从准备后的裁图读取实际像素宽高，按裁图毫米计算 mm/px；仅当宽高比例偏差不超过 3%、面积量级合理且字段合法时注入提示词，否则降级为无比例识别。返回裁图归一化家具框、方向、分组和置信度，不返回毫米或商品型号。
+- `POST /api/v1/office/floors/{floorId}/layout-reference/recognize`：multipart `image`（PNG 房间裁图）、`analysisId`、`revision`，可选 `hints`（图例名称与参考尺寸）和 `spaceContext`（裁图毫米宽深、房间宽深/净面积）。后端从准备后的裁图读取实际像素宽高，按裁图毫米计算 mm/px；仅当宽高比例偏差不超过 3%、面积量级合理且字段合法时注入提示词，否则降级为无比例识别，后端统一将结果置信度标为 `low`。返回裁图归一化家具框、方向、分组和置信度，不返回毫米或商品型号。
 
 后台进度 `processing`（旧同步结果可为空）：
 

@@ -29,6 +29,15 @@ const footprintUrl = await moduleUrl('../app/utils/furnitureFootprint.ts', {
   '~/utils/furniture3d/workstationSeating': workstationSeatingUrl,
 })
 const regionsUrl = await moduleUrl('../app/utils/spatial/layoutRegions.ts', { 'polygon-clipping': new URL('../node_modules/polygon-clipping/dist/polygon-clipping.esm.js', import.meta.url).href, './review': reviewUrl })
+const helpersUrl = await moduleUrl('../app/utils/helpers.ts')
+const collisionUrl = await moduleUrl('../app/utils/meetingFurnitureCollision.ts', {
+  './layoutConstraints': constraintsUrl, './meetingRingTable': ringUrl, './furnitureFootprint': footprintUrl,
+})
+const { officeFurnitureFootprintWithinRoom, officePlacementHardProblem } = await import(await moduleUrl('../app/utils/officeManualPlacement.ts', {
+  '~/utils/officeAutoLayout': autoUrl, '~/utils/manualFurniture': manualUrl, '~/utils/helpers': helpersUrl,
+  './spatial/obstacles': obstaclesUrl, './spatial/layoutRegions': regionsUrl, './layoutConstraints': constraintsUrl,
+  './meetingFurnitureCollision': collisionUrl, './meetingRingTable': ringUrl, './furnitureFootprint': footprintUrl,
+}))
 const facilitiesUrl = await moduleUrl('../app/utils/spatial/facilities.ts', { './review': reviewUrl })
 const scoringUrl = await moduleUrl('../app/utils/layoutScoring.ts', { './spatial/layoutRegions': regionsUrl, './spatial/obstacles': obstaclesUrl })
 const { planMixedLayout, referenceLayoutSnapshot, referenceFurniture, mixedPlacementProblem, rotateReferenceSelection, deleteReferenceSelection, resizeReferenceSelection, replaceReferenceSelection, mirrorReferenceSelection, duplicateReferenceSelection } = await import(await moduleUrl('../app/utils/mixedLayout.ts', {
@@ -97,6 +106,20 @@ assert.equal(rejected.furniture.length, 0, '全空间禁放时不得生成组合
 assert.ok(rejected.problem)
 const { zoneLayoutExclusions, doorClearanceObstacle } = await import(obstaclesUrl)
 const { rotatedFurnitureFootprint: officeFurnitureFootprint, rectOverlapsBlocker } = await import(constraintsUrl)
+const { layoutRectInsideRing } = await import(autoUrl)
+const diagonalRoom = {
+  ...zone,
+  polygon: [[-750, -400], [750, -400], [750, 400], [-750, 400]].map(([x, y]) =>
+    [2000 + (x - y) * Math.SQRT1_2, 2000 + (x + y) * Math.SQRT1_2]),
+}
+const rotatedDesk = { ...combined.furniture.find(item => item.furnitureTemplateId === 'desk-straight'),
+  x: 1400, y: 1700, w: 1200, h: 600, rotation: 45 }
+assert.equal(layoutRectInsideRing(officeFurnitureFootprint(rotatedDesk), diagonalRoom.polygon), false, '斜向桌的外包框探出墙外')
+assert.ok(officeFurnitureFootprintWithinRoom(rotatedDesk, diagonalRoom.polygon), '真实占地在斜墙内时草稿不标红')
+assert.equal(officePlacementHardProblem(diagonalRoom, rotatedDesk, [], spacing), null, '应用接受同一斜向占地')
+const outsideDesk = { ...rotatedDesk, x: rotatedDesk.x + 200 }
+assert.equal(officeFurnitureFootprintWithinRoom(outsideDesk, diagonalRoom.polygon), null, '真实占地越界时草稿标红')
+assert.equal(officePlacementHardProblem(diagonalRoom, outsideDesk, [], spacing), '此位置超出空间边界', '应用拒绝同一越界占地')
 const door = doorClearanceObstacle(zone.id, { x: 11000, y: -7000 }, { x: 12000, y: -6000 })
 const doorZone = { ...zone, obstacles: [door] }
 const doorCandidates = planMixedLayout(doorZone, [], ['meeting', 'entry'], spacing).candidates

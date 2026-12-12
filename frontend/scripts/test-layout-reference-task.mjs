@@ -91,4 +91,14 @@ assert.notEqual(layoutReferenceSourceSignature(plan, { ...zone, obstacles: [{ ob
 assert.notEqual(layoutReferenceSourceSignature({ ...plan, analysisRevision: 3 }, zone), signature)
 assert.notEqual(layoutReferenceSourceSignature({ ...plan, drawingBounds: { ...plan.drawingBounds, maxX: 15000 } }, zone), signature)
 
+// 布置区的显示属性不影响识别来源，启用几何实际改变时仍阻止旧结果落地。
+const region = { regionId: 'R1', spaceId: zone.id, name: '原名称', isPrimary: true, visible: true, enabled: true, polygonMm: [[0, 0], [8000, 0], [8000, -8000], [0, -8000]] }
+const regionSignature = regions => layoutReferenceSourceSignature(plan, { ...zone, layoutRegions: regions })
+assert.equal(regionSignature([{ ...region, enabled: false }]), signature)
+assert.equal(regionSignature([{ ...region, visible: false, name: '新名称', isPrimary: false, wallOffsetsMm: [{ edgeIndex: 0, distanceMm: 0 }] }]), regionSignature([region]))
+assert.notEqual(regionSignature([region]), signature)
+const otherRegion = { ...region, regionId: 'R2', polygonMm: [[8000, 0], [12000, 0], [12000, -8000], [8000, -8000]] }
+assert.notEqual(regionSignature([otherRegion]), regionSignature([region]))
+assert.equal(regionSignature([region, otherRegion]), regionSignature([otherRegion, region]))
+
 console.log('PASS: 参考识别任务键与快照、排版/来源签名、尺度上下文、120mm 裁图边距/边界截断/1600px 输出限制')

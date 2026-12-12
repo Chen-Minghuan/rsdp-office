@@ -458,17 +458,18 @@ export function referenceLegendHints(): LayoutReferenceLegendHint[] {
   return hints
 }
 
-export function deleteReferenceSelection(state: LayoutReferenceEditing) {
-  if (state.selected === null) return
-  state.marks.splice(state.selected, 1)
-  state.selected = null
+export function deleteReferenceSelection(state: LayoutReferenceEditing, index = state.selected) {
+  if (index === null || !state.marks[index]) return
+  state.marks.splice(index, 1)
+  if (state.selected === index) state.selected = null
+  else if (state.selected !== null && state.selected > index) state.selected--
   state.placement = null
 }
 
-function selectedReferenceItem(state: LayoutReferenceEditing): FurnitureObject | null {
-  if (state.selected === null || !state.crop) return null
-  const mark = state.marks[state.selected]
-  return mark ? referenceFurniture(mark, state.crop, state.zoneId, `reference-${state.selected}`) : null
+function referenceItemAt(state: LayoutReferenceEditing, index: number | null): FurnitureObject | null {
+  if (index === null || !state.crop) return null
+  const mark = state.marks[index]
+  return mark ? referenceFurniture(mark, state.crop, state.zoneId, `reference-${index}`) : null
 }
 
 /** 草稿仍以裁图归一化 bbox 保存；所有弹窗编辑经同一入口换算回毫米图元。 */
@@ -491,8 +492,8 @@ function writeReferenceFurniture(mark: LayoutReferenceMark, crop: LayoutReferenc
   return null
 }
 
-export function resizeReferenceSelection(state: LayoutReferenceEditing, widthMm: number, depthMm: number): string | null {
-  const item = selectedReferenceItem(state), mark = state.selected === null ? null : state.marks[state.selected]
+export function resizeReferenceSelection(state: LayoutReferenceEditing, widthMm: number, depthMm: number, index = state.selected): string | null {
+  const item = referenceItemAt(state, index), mark = index === null ? null : state.marks[index]
   if (!item || !mark || !state.crop) return '所选参考家具无效'
   if (!Number.isFinite(widthMm) || !Number.isFinite(depthMm) || widthMm < 10 || depthMm < 10) return '家具尺寸无效'
   if (item.w === widthMm && item.h === depthMm) return null
@@ -504,8 +505,8 @@ export function resizeReferenceSelection(state: LayoutReferenceEditing, widthMm:
   return writeReferenceFurniture(mark, state.crop, resized)
 }
 
-export function replaceReferenceSelection(state: LayoutReferenceEditing, templateId: string): string | null {
-  const item = selectedReferenceItem(state), mark = state.selected === null ? null : state.marks[state.selected]
+export function replaceReferenceSelection(state: LayoutReferenceEditing, templateId: string, index = state.selected): string | null {
+  const item = referenceItemAt(state, index), mark = index === null ? null : state.marks[index]
   const template = furnitureById.get(templateId)
   if (!item || !mark || !state.crop || !template) return '所选参考家具或新图例无效'
   const categoryId = REFERENCE_TEMPLATES[mark.categoryId]?.includes(templateId)
@@ -527,16 +528,16 @@ export function replaceReferenceSelection(state: LayoutReferenceEditing, templat
   return problem
 }
 
-export function mirrorReferenceSelection(state: LayoutReferenceEditing): string | null {
-  const mark = state.selected === null ? null : state.marks[state.selected]
+export function mirrorReferenceSelection(state: LayoutReferenceEditing, index = state.selected): string | null {
+  const mark = index === null ? null : state.marks[index]
   if (!mark) return '所选参考家具无效'
   mark.mirrorX = !mark.mirrorX
   mark.confidence = 'manual'
   return null
 }
 
-export function duplicateReferenceSelection(state: LayoutReferenceEditing): string | null {
-  const mark = state.selected === null ? null : state.marks[state.selected]
+export function duplicateReferenceSelection(state: LayoutReferenceEditing, index = state.selected): string | null {
+  const mark = index === null ? null : state.marks[index]
   if (!mark || !state.crop) return '所选参考家具无效'
   state.marks.push({
     ...mark,
@@ -547,13 +548,13 @@ export function duplicateReferenceSelection(state: LayoutReferenceEditing): stri
   return null
 }
 
-export function rotateReferenceSelection(state: LayoutReferenceEditing, angleDeg = 90): string | null {
+export function rotateReferenceSelection(state: LayoutReferenceEditing, angleDeg = 90, index = state.selected): string | null {
   if (!Number.isFinite(angleDeg) || angleDeg % 360 === 0) return '请输入非零旋转角度'
   if (state.placement) {
     state.placement.rotation = ((state.placement.rotation + angleDeg) % 360 + 360) % 360
     return null
   }
-  const item = selectedReferenceItem(state), mark = state.selected === null ? null : state.marks[state.selected]
+  const item = referenceItemAt(state, index), mark = index === null ? null : state.marks[index]
   if (!item || !mark || !state.crop) return '所选参考家具无效'
   item.rotation = ((item.rotation + angleDeg) % 360 + 360) % 360
   return writeReferenceFurniture(mark, state.crop, item)

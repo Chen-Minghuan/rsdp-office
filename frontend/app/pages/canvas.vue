@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
-  import type { LayoutPreview, LayoutReferenceEditing } from '~/types/layoutPlanning'
+import type { LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { FurnitureObject } from '~/types/office'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
 import type { ProductBundle, SchemeFurnitureTarget } from '~/types/productScheme'
@@ -28,15 +28,21 @@ const showRenderPreview = ref(false)
 const showWhiteModel = ref(false)
 const showSizeDialog = ref(false)
 const sizeDialogItemId = ref<string | null>(null)
-const sizeDialogReferenceIndex = ref<number | null>(null)
+const sizeDialogReferenceMark = shallowRef<LayoutReferenceMark | null>(null)
+const sizeDialogReferenceIndex = computed(() => {
+  const mark = sizeDialogReferenceMark.value
+  if (!mark || !referenceEditing.value) return null
+  const index = referenceEditing.value.marks.indexOf(mark)
+  return index >= 0 ? index : null
+})
 const sizeDialogItemIds = ref<string[]>([])
 const sizeDialogAnchor = ref<HTMLElement | null>(null)
 const sizeRotationPreview = ref<{ id: string; angle: number } | null>(null)
 const sizeDialogItem = computed<FurnitureObject | null>(() => {
   const index = sizeDialogReferenceIndex.value
-  if (index !== null) {
-    const state = referenceEditing.value, mark = state?.marks[index]
-    return state?.crop && mark ? referenceFurniture(mark, state.crop, state.zoneId, `reference-${index}`) : null
+  if (sizeDialogReferenceMark.value) {
+    const state = referenceEditing.value
+    return state?.crop && index !== null ? referenceFurniture(sizeDialogReferenceMark.value, state.crop, state.zoneId, `reference-${index}`) : null
   }
   return store.objects.find((object): object is FurnitureObject => object.kind === 'furniture' && object.id === sizeDialogItemId.value) || null
 })
@@ -61,11 +67,11 @@ function onSizeApplied(message: string) {
 }
 
 function onSizeDeleted(id: string) {
-  const wasReference = sizeDialogReferenceIndex.value !== null
+  const wasReference = !!sizeDialogReferenceMark.value
   if (selectedId.value === id) selectedId.value = null
   selectedFurnitureIds.value = selectedFurnitureIds.value.filter(selectedId => selectedId !== id)
   sizeDialogItemId.value = null
-  sizeDialogReferenceIndex.value = null
+  sizeDialogReferenceMark.value = null
   sizeDialogItemIds.value = []
   sizeDialogAnchor.value = null
   sizeRotationPreview.value = null
@@ -75,14 +81,14 @@ function onSizeDeleted(id: string) {
 
 const sizeDialogGroupTemplate = computed(() => {
   const item = sizeDialogItem.value
-  if (sizeDialogReferenceIndex.value !== null || !item || !isMeetingAutoLayoutPrimary(item, store.zones)) return null
+  if (sizeDialogReferenceMark.value || !item || !isMeetingAutoLayoutPrimary(item, store.zones)) return null
   const templateId = item.furnitureTemplateId || item.moduleSnapshot?.glyphTemplateId
   return templateId ? furnitureById.get(templateId) || null : null
 })
 
 function openSizeDialog(item: FurnitureObject, ids: string[], anchor?: HTMLElement) {
   sizeDialogItemId.value = item.id
-  sizeDialogReferenceIndex.value = null
+  sizeDialogReferenceMark.value = null
   sizeDialogItemIds.value = ids
   sizeDialogAnchor.value = anchor || null
   sizeRotationPreview.value = null
@@ -95,7 +101,7 @@ function openReferenceSizeDialog(index: number, anchor?: HTMLElement) {
   const item = referenceFurniture(mark, state.crop, state.zoneId, `reference-${index}`)
   if (!item) return
   sizeDialogItemId.value = null
-  sizeDialogReferenceIndex.value = index
+  sizeDialogReferenceMark.value = mark
   sizeDialogItemIds.value = [item.id]
   sizeDialogAnchor.value = anchor || null
   sizeRotationPreview.value = null

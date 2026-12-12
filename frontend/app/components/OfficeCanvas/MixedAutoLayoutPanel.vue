@@ -24,11 +24,12 @@ const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEd
 const plan = computed(() => store.floorPlan)
 const referenceTasks = useLayoutReferenceStore()
 referenceTasks.ensureHydrated()
-const referencePreparing = ref(false)
+const referencePreparation = shallowRef<ReferenceRunContext | null>(null)
+const referencePreparing = computed(() => !!referencePreparation.value)
 const referenceStatus = ref('')
 const referenceProblem = ref('')
 const referenceClearOffered = ref(false)
-const clearRevision = ref<number | null>(null)
+const clearConfirmation = shallowRef<ReferenceRunContext | null>(null)
 let disposed = false
 const referenceTaskKey = computed(() => zone.value && plan.value
   ? referenceTasks.keyFor(zone.value.id, plan.value.analysisId, plan.value.analysisRevision || 1)
@@ -70,14 +71,15 @@ const liveProblem = computed(() => {
   const final = [...store.furnitureForZone(room.id).filter(item => !preview.replaceIds.includes(item.id)), ...preview.furniture]
   return confirmedLayoutProblem(room, final) || mixedPlacementProblem(room, final, selected.spacing)
 })
-watch(() => JSON.stringify([store.workspaceId, store.schemeToken, zone.value?.id, zone.value?.polygon, zone.value?.mmPerSourceUnit, plan.value?.analysisId, plan.value?.analysisRevision]), () => {
+watch([referenceTaskKey, () => store.workspaceId, () => store.canvasMode, () => JSON.stringify([zone.value?.polygon, zone.value?.mmPerSourceUnit])], () => {
   syncReferenceDraft()
   referenceEditing.value = null
   activeReferenceTaskKey.value = ''
   referenceStatus.value = ''
   referenceProblem.value = ''
   referenceClearOffered.value = false
-  clearRevision.value = null
+  clearConfirmation.value = null
+  referencePreparation.value = null
 }, { flush: 'sync' })
 // 草稿确认、拖动、旋转和删除都同步到任务记录；隐藏草稿时保存最后一次编辑，但不重新触发任务恢复。
 watch(referenceEditing, (value, previous) => {
@@ -103,7 +105,7 @@ watch([() => referenceTask.value?.updatedAt, referenceTaskKey, () => referenceTa
     referenceStatus.value = '正在识别裁图中的家具…'
     referenceProblem.value = ''
     referenceClearOffered.value = false
-    clearRevision.value = null
+    clearConfirmation.value = null
     return
   }
   referenceStatus.value = record.message
@@ -129,7 +131,7 @@ function requestReference() {
   referenceStatus.value = ''
   referenceProblem.value = ''
   referenceClearOffered.value = false
-  clearRevision.value = null
+  clearConfirmation.value = null
   const existing = referenceTask.value
   if (existing?.status === 'done') {
     openReferenceTask(existing, referenceTaskKey.value)
@@ -154,88 +156,105 @@ interface ReferenceRunContext {
   taskKey: string
   sourceSignature: string
   layoutSignature: string
+  canvasRevision: number
 }
 
-function referenceContextCurrent(context: ReferenceRunContext) {
-  return !disposed && zone.value?.id === context.zoneId && plan.value?.analysisId === context.analysisId
-    && (plan.value.analysisRevision || 1) === context.revision && referenceTaskKey.value === context.taskKey
-    && layoutReferenceSourceSignature(plan.value, zone.value) === context.sourceSignature
-}
-
-/** 点击入口直接完成裁图与真实识别；成功结果进入可编辑参考草稿，不自动写入正式家具。 */
-async function prepareReferenceRecognition() {
+function captureReferenceContext(): ReferenceRunContext | null {
   const room = zone.value, currentPlan = plan.value
-  if (!room || !currentPlan || referenceBusy.value || !hasSource.value) return
-  const items = store.furnitureForZone(room.id)
-  if (items.length) {
-    referenceProblem.value = '请清除当前画布上的家具'
-    referenceClearOffered.value = true
-    return
-  }
-  const context: ReferenceRunContext = {
+  if (!room || !currentPlan || !hasSource.value || store.workspaceId !== api.projectId) return null
+  return {
     zoneId: room.id,
     analysisId: currentPlan.analysisId,
     revision: currentPlan.analysisRevision || 1,
     taskKey: referenceTaskKey.value,
     sourceSignature: layoutReferenceSourceSignature(currentPlan, room),
-    layoutSignature: furnitureLayoutSignature(items),
+    layoutSignature: furnitureLayoutSignature(store.furnitureForZone(room.id)),
+    canvasRevision: store.canvasRevision,
   }
-  referencePreparing.value = true
+}
+
+function referenceContextCurrent(context: ReferenceRunContext) {
+  return !disposed && store.canvasMode === 'design' && store.canEnterLayout && store.workspaceId === api.projectId
+    && zone.value?.id === context.zoneId && plan.value?.analysisId === context.analysisId
+    && (plan.value.analysisRevision || 1) === context.revision && referenceTaskKey.value === context.taskKey
+    && layoutReferenceSourceSignature(plan.value, zone.value) === context.sourceSignature
+}
+
+function referenceLayoutCurrent(context: ReferenceRunContext, clearFurniture: boolean) {
+  return (!clearFurniture || store.canvasRevision === context.canvasRevision)
+    && furnitureLayoutSignature(store.furnitureForZone(context.zoneId)) === context.layoutSignature
+}
+
+/** 裁图完成后再执行已经确认的清空，识别结果仍只进入参考草稿。 */
+async function prepareReferenceRecognition(confirmedClear?: ReferenceRunContext) {
+  const room = zone.value, currentPlan = plan.value
+  const context = confirmedClear || captureReferenceContext()
+  if (!room || !currentPlan || !context || referenceBusy.value || !referenceContextCurrent(context)) return
+  if (!referenceLayoutCurrent(context, !!confirmedClear)) {
+    referenceProblem.value = '当前画布排版已变化，请重新确认后识别'
+    return
+  }
+  referencePreparation.value = context
+  referenceClearOffered.value = false
   referenceStatus.value = '正在读取当前空间底图…'
   referenceProblem.value = ''
   try {
     const original = await api.layoutReferenceSource(context.analysisId, context.revision)
-    if (!referenceContextCurrent(context)) return
+    if (referencePreparation.value !== context || !referenceContextCurrent(context)) return
     const { upload, crop } = await createLayoutReferenceCrop(currentPlan, room, original)
-    if (!referenceContextCurrent(context)) return
-    if (furnitureLayoutSignature(store.furnitureForZone(context.zoneId)) !== context.layoutSignature) {
-      referenceProblem.value = '准备期间画布排版已变化，请清除家具后重新识别'
+    if (referencePreparation.value !== context || !referenceContextCurrent(context)) return
+    if (!referenceLayoutCurrent(context, !!confirmedClear)) {
+      referenceProblem.value = '准备期间画布排版已变化，请重新确认后识别'
+      referenceClearOffered.value = store.furnitureForZone(context.zoneId).length > 0
       return
     }
+    const hints = referenceLegendHints()
+    const spaceContext = referenceSpaceContext(crop, zoneMeasurements(room)) ?? undefined
+    if (confirmedClear && context.layoutSignature) store.clearFurniture(context.zoneId)
+    const layoutSignature = furnitureLayoutSignature(store.furnitureForZone(context.zoneId))
     previewReady.value = false
-    referenceStatus.value = '正在识别裁图中的家具…'
-    referencePreparing.value = false
-    await referenceTasks.runRecognition({
+    const recognition = referenceTasks.runRecognition({
       zoneId: context.zoneId,
       analysisId: context.analysisId,
       revision: context.revision,
       upload,
       editing: { zoneId: context.zoneId, crop, marks: [], selected: null, placement: null },
       sourceSignature: context.sourceSignature,
-      layoutSignature: context.layoutSignature,
+      layoutSignature,
       isValid: mark => !!REFERENCE_TEMPLATES[mark.categoryId]?.includes(mark.templateId) && furnitureById.has(mark.templateId),
-      hints: referenceLegendHints(),
-      spaceContext: referenceSpaceContext(crop, zoneMeasurements(room)) ?? undefined,
+      hints,
+      spaceContext,
     })
+    referenceStatus.value = '正在识别裁图中的家具…'
+    referencePreparation.value = null
+    await recognition
   } catch (error) {
-    if (referenceContextCurrent(context)) referenceProblem.value = error instanceof Error ? '无法读取空间底图 · ' + error.message : '无法读取空间底图'
+    if (referencePreparation.value === context && referenceContextCurrent(context)) {
+      referenceProblem.value = error instanceof Error ? '无法读取空间底图 · ' + error.message : '无法读取空间底图'
+      referenceClearOffered.value = store.furnitureForZone(context.zoneId).length > 0
+    }
   } finally {
-    referencePreparing.value = false
+    if (referencePreparation.value === context) {
+      referencePreparation.value = null
+      referenceStatus.value = ''
+    }
   }
 }
 
-/** 保留原有破坏性操作的两步确认；确认期间画布或空间变化则放弃。 */
 function beginClearConfirmation() {
-  if (referenceBusy.value || !zone.value) return
-  clearRevision.value = store.canvasRevision
+  if (!referenceBusy.value) clearConfirmation.value = captureReferenceContext()
 }
 
 function confirmClearAndRecognize() {
-  const requestedRevision = clearRevision.value
-  clearRevision.value = null
-  const room = zone.value, currentPlan = plan.value
-  if (requestedRevision !== store.canvasRevision || !room || !currentPlan || referenceBusy.value) return
-  const expectedKey = referenceTasks.keyFor(room.id, currentPlan.analysisId, currentPlan.analysisRevision || 1)
-  if (store.designZoneId !== room.id || expectedKey !== referenceTaskKey.value) return
-  store.clearFurniture(room.id)
-  referenceProblem.value = ''
-  referenceClearOffered.value = false
-  void prepareReferenceRecognition()
+  const context = clearConfirmation.value
+  clearConfirmation.value = null
+  if (context) void prepareReferenceRecognition(context)
 }
 
 function cancelRecognition() {
-  if (!referenceRunning.value) return
-  referenceTasks.dismiss(referenceTaskKey.value)
+  if (referencePreparing.value) referencePreparation.value = null
+  else if (referenceRunning.value) referenceTasks.dismiss(referenceTaskKey.value)
+  else return
   referenceStatus.value = '已取消识别'
   referenceProblem.value = ''
 }
@@ -277,7 +296,7 @@ function openReferenceTask(record: LayoutReferenceTask, key: string) {
   referenceStatus.value = record.message
   referenceProblem.value = ''
   referenceClearOffered.value = false
-  clearRevision.value = null
+  clearConfirmation.value = null
   previewReady.value = false
   syncReferenceDraft(draft)
   if (!record.consumed) referenceTasks.consume(key)
@@ -310,7 +329,7 @@ function cancelReferenceDraft() {
   referenceStatus.value = '已取消参考草稿，未应用家具'
   referenceProblem.value = ''
   referenceClearOffered.value = false
-  clearRevision.value = null
+  clearConfirmation.value = null
   previewReady.value = false
 }
 
@@ -351,7 +370,7 @@ async function applyReferenceDraft() {
   referenceStatus.value = ''
   referenceProblem.value = ''
   referenceClearOffered.value = false
-  clearRevision.value = null
+  clearConfirmation.value = null
   // 应用家具会触发组合 proposal watch；等其重置完成后再展示本次参考识别结果。
   await nextTick()
   if (!disposed && referenceTaskKey.value === key && !referenceTask.value) {
@@ -417,18 +436,18 @@ async function apply() {
         </div>
         <div class="border-t border-line pt-2">
           <button type="button" data-testid="mixed-layout-reference" class="w-full border border-accent bg-accent px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-accent-ink disabled:opacity-50" :disabled="!hasSource || referenceBusy || !!referenceEditing" @click="requestReference">{{ referenceEditing ? '参考草稿待应用' : referencePreparing ? '正在准备底图…' : referenceRunning ? '正在识别…' : '参考原图摆位' }}</button>
-          <button v-if="referenceRunning" type="button" data-testid="reference-cancel-recognize" class="mt-1 w-full border border-accent px-2 py-1 text-[11px] text-accent-ink hover:bg-accent-tint" @click="cancelRecognition">取消识别</button>
+          <button v-if="referenceBusy" type="button" data-testid="reference-cancel-recognize" class="mt-1 w-full border border-accent px-2 py-1 text-[11px] text-accent-ink hover:bg-accent-tint" @click="cancelRecognition">取消识别</button>
           <p v-if="!hasSource" class="mt-1 text-[10px] text-muted">需要当前空间有已校准的上传底图</p>
           <p v-if="referenceStatus" class="mt-1 text-[10px] text-muted" role="status" data-testid="reference-recognition-status">{{ referenceStatus }}</p>
           <p v-if="referenceProblem" class="mt-1 text-[10px] text-[#a65e4c]" role="status" data-testid="reference-recognition-problem">{{ referenceProblem }}</p>
           <div v-if="referenceClearOffered" class="mt-1">
-            <button v-if="clearRevision === null" type="button" data-testid="reference-clear-and-recognize" class="w-full border border-accent bg-accent-tint px-2 py-1.5 text-[11px] font-medium text-accent-ink disabled:opacity-50" :disabled="referenceBusy" @click="beginClearConfirmation">清空画布家具并继续识别</button>
+            <button v-if="!clearConfirmation" type="button" data-testid="reference-clear-and-recognize" class="w-full border border-accent bg-accent-tint px-2 py-1.5 text-[11px] font-medium text-accent-ink disabled:opacity-50" :disabled="referenceBusy" @click="beginClearConfirmation">清空画布家具并继续识别</button>
             <div v-else role="alertdialog" aria-label="确认清空画布家具" data-testid="reference-clear-confirm" class="border border-accent bg-white p-2 text-[11px]">
               <p class="font-semibold text-[#403a33]">确认清空「{{ zone?.name }}」画布上的全部家具？</p>
-              <p class="mt-0.5 text-[10px] text-muted">清空后立即继续识别原图家具，可通过工具栏撤销恢复。</p>
+              <p class="mt-0.5 text-[10px] text-muted">底图准备完成后清空并继续识别，可通过工具栏撤销清空。</p>
               <div class="mt-2 flex gap-2">
                 <button type="button" data-testid="reference-clear-confirm-ok" class="flex-1 bg-accent px-2 py-1.5 font-semibold text-white disabled:opacity-50" :disabled="referenceBusy" @click="confirmClearAndRecognize">确认清空并继续</button>
-                <button type="button" class="flex-1 border border-line px-2 py-1.5 text-muted" @click="clearRevision = null">取消</button>
+                <button type="button" class="flex-1 border border-line px-2 py-1.5 text-muted" @click="clearConfirmation = null">取消</button>
               </div>
             </div>
           </div>

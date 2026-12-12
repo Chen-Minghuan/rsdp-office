@@ -5,7 +5,7 @@ import { TONES } from '~/utils/sample'
 import type { OfficeObject, ZoneObject, FurnitureObject } from '~/types/office'
 import type { FloorPlanAnalysisResponse, FloorPlanDrawingBounds } from '~/types/floorPlan'
 import { normalizePolygon, roomsBounds } from '~/utils/floorPlan'
-import { layoutFurnitureName, manualOfficeFurniture, officePlacementHardProblem, officeFurnitureMoveProblem, officeFurnitureFootprint, OFFICE_MODULE_DRAG_TYPE } from '~/utils/officeManualPlacement'
+import { layoutFurnitureName, manualOfficeFurniture, officePlacementHardProblem, officeFurnitureMoveProblem, officeFurnitureFootprint, officeFurnitureFootprintWithinRoom, OFFICE_MODULE_DRAG_TYPE } from '~/utils/officeManualPlacement'
 import { furnitureOverlapPairs } from '~/utils/meetingFurnitureCollision'
 import { snapFurnitureEdges, FURNITURE_SNAP_TOLERANCE_MM } from '~/utils/furnitureSnap'
 import { officeFurnitureTemplateId, officeFurnitureShowsSeat } from '~/utils/officeFurniture'
@@ -760,7 +760,7 @@ const referenceOverlappingIds = computed(() => new Set(furnitureOverlapPairs(dis
 const referenceOutsideIds = computed(() => {
   const ring = designZone.value?.polygon || []
   if (ring.length < 3) return new Set<string>()
-  return new Set(displayedReferenceFurniture.value.filter(item => !layoutRectInsideRing(officeFurnitureFootprint(item), ring)).map(item => item.id))
+  return new Set(displayedReferenceFurniture.value.filter(item => !officeFurnitureFootprintWithinRoom(item, ring)).map(item => item.id))
 })
 function referenceOutline(id: string) {
   return referenceOverlappingIds.value.has(id) || referenceOutsideIds.value.has(id)

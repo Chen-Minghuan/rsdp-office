@@ -43,10 +43,15 @@ export function referenceSpaceContext(
 
 /** 识别结果只允许落回启动时的空间几何、校准和图纸版本；同 ID 空间的后续编辑也会使旧结果失效。 */
 export function layoutReferenceSourceSignature(plan: FloorPlanAnalysisResponse, zone: ZoneObject): string {
+  // 布置区显隐、名称、主标记和墙距量测都不会改变可排区域。
+  const activeRegionRings = (zone.layoutRegions || [])
+    .filter(region => region.spaceId === zone.id && region.enabled)
+    .map(region => JSON.stringify(region.polygonMm))
+    .sort()
   return JSON.stringify([
     plan.analysisId, plan.analysisRevision || 1, plan.previewBounds || plan.drawingBounds || null,
     zone.id, zone.x, zone.y, zone.w, zone.h, zone.polygon, zone.mmPerSourceUnit,
-    zone.sourceYAxis, zone.reviewUnit, zone.obstacles, zone.layoutRegions,
+    zone.sourceYAxis, zone.reviewUnit, zone.obstacles, activeRegionRings.length ? activeRegionRings : null,
   ])
 }
 
