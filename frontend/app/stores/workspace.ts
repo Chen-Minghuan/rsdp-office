@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import type { CreateProjectRequest, ProjectReferenceImage, WorkspaceProject } from '~/types/workspace'
+import type { CreateProjectRequest, WorkspaceProject } from '~/types/workspace'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectBenchPath, projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 
@@ -277,12 +277,6 @@ export const useWorkspaceStore = defineStore('workspace', {
         project.leader = updated.leader
         project.collaborators = updated.collaborators
       }
-      return updated
-    },
-    async updateReferenceImages(projectId: string, referenceImages: ProjectReferenceImage[]) {
-      const updated = await useWorkspaceApi().updateReferences(projectId, referenceImages)
-      const project = this.projects.find(item => item.projectId === projectId)
-      if (project) project.referenceImages = updated.referenceImages
       return updated
     },
   },

@@ -49,7 +49,8 @@ public class ProductCatalogBrowseController {
     public Result<List<String>> suggestions(@RequestParam(defaultValue = "") String search,
                                             @RequestParam(defaultValue = "") String category,
                                             @RequestParam(defaultValue = "") String color,
-                                            @RequestParam(defaultValue = "8") int limit) {
-        return Result.ok(products.suggestions(search, category, color, limit));
+                                            @RequestParam(defaultValue = "8") int limit,
+                                            @RequestParam(defaultValue = "false") boolean includeShared) {
+        return Result.ok(products.suggestions(search, category, color, limit, includeShared));
     }
 }

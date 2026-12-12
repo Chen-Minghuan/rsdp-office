@@ -5,7 +5,7 @@ import { layoutRectInsideRing, seatSideRect } from '~/utils/officeAutoLayout'
 import { furnitureById } from '~/utils/manualFurniture'
 import { uid } from '~/utils/helpers'
 import { zoneLayoutExclusions } from './spatial/obstacles'
-import { allowedPlacementAreas, ringWithinPlacementAreas } from './spatial/layoutRegions'
+import { ringWithinPlacementAreas } from './spatial/layoutRegions'
 import { rotatedFurnitureFootprint as officeFurnitureFootprint } from './layoutConstraints'
 import { furnitureIntersects } from './meetingFurnitureCollision'
 import { RACETRACK_TABLE } from './meetingRingTable'
@@ -38,24 +38,27 @@ export function manualOfficeFurniture(draft: OfficeFurniturePlacement, xMm: numb
   }
 }
 
+/** 返回完全落在空间内的占地多边形，供草稿提示和正式放置共用。 */
+export function officeFurnitureFootprintWithinRoom(candidate: FurnitureObject, room: Array<[number, number]>) {
+  if (room.length < 3) return null
+  if (!hasObliqueRotation(candidate)) {
+    const footprint = officeFurnitureFootprint(candidate)
+    return layoutRectInsideRing(footprint, room) ? [rectRing(footprint)] : null
+  }
+  const rings = furnitureFootprintRings(candidate)
+  const roomArea = [{ outer: room, holes: [] }]
+  return rings.every(ring => ringWithinPlacementAreas(roomArea, ring)) ? rings : null
+}
+
 /** 手动摆放/移动/旋转的硬校验：占地在轮廓内、不与他人重叠、不占入口/禁放区。座椅净空等设计建议不在这里拦截。 */
 export function officePlacementHardProblem(zone: ZoneObject, candidate: FurnitureObject, existing: FurnitureObject[], spacing: OfficeLayoutSpacing): string | null {
   if (zone.reviewUnit !== 'mm' || candidate.zoneId !== zone.id) return '请在当前已校准空间内放置'
   if (![candidate.x, candidate.y, candidate.w, candidate.h, candidate.rotation, spacing.wallMm, spacing.gapMm].every(Number.isFinite)
     || candidate.w < 10 || candidate.h < 10 || spacing.wallMm < 0 || spacing.gapMm < 0) return '家具尺寸或间距无效'
   if ((candidate.moduleSnapshot?.glyphTemplateId || candidate.furnitureTemplateId) === RACETRACK_TABLE && candidate.w <= candidate.h) return '跑道形环桌的宽度必须大于进深'
-  const room = zone.polygon || []
-  const footprint = officeFurnitureFootprint(candidate)
-  const oblique = hasObliqueRotation(candidate)
-  const rings = oblique ? furnitureFootprintRings(candidate) : [rectRing(footprint)]
-  if (room.length < 3) return '此位置超出空间边界'
-  const insideRoom = oblique
-    ? rings.every(ring => ringWithinPlacementAreas([{ outer: room, holes: [] }], ring))
-    : layoutRectInsideRing(footprint, room)
-  if (!insideRoom) return '此位置超出空间边界'
-  const areas = allowedPlacementAreas(zone)
-  if (areas !== null && !areas.length) return '启用的布置区与空间没有可排布交集'
-  if (!rings.every(ring => ringWithinPlacementAreas(areas, ring))) return '此位置超出已启用的家具布置区'
+  const rings = officeFurnitureFootprintWithinRoom(candidate, zone.polygon || [])
+  if (!rings) return '此位置超出空间边界'
+  // 泡泡图仅作布置可视化，不限制家具位置；真实房间轮廓仍是硬边界。
   // L 型桌按主台面 + 侧翼两块判定，内角可放椅子或相邻家具。
   for (const item of existing) {
     if (item.zoneId !== zone.id || !furnitureIntersects(candidate, item, spacing.gapMm)) continue

@@ -40,7 +40,8 @@
 | [当前图纸进入对应空间](tasks/UPLOAD-002-drawing-canvas-handoff.md) | 上传 ID/识别绑定、后台空间入口、旧底图/模板/家具隔离与空稿恢复 |
 | [移除项目信息](tasks/WORKSPACE-001-remove-project-info.md) | 历史上传页精简、资料接口/表移除、设计数据保留与启动迁移 |
 | [项目创建与多楼层](tasks/WORKSPACE-003-project-floors.md) | 项目/需求/楼层规划、分层上传与工作区隔离、楼层树和需求备注 |
-| [五入口导航与项目总览](tasks/WORKSPACE-005-project-overview-navigation.md) | 工作台总览、房间进度、图纸和历史概念图、兼容旧上传地址 |
+| [五入口导航与项目总览](tasks/WORKSPACE-005-project-overview-navigation.md) | 工作台总览、固定封面、房间进度、图纸和兼容旧上传地址 |
+| [项目总览固定参考图](tasks/PROJECT-006-fixed-project-reference-cover.md) | 项目级图片上传退役、前端固定封面、楼层参考图兼容与验证 |
 | [项目阶段与工作台分类](tasks/WORKSPACE-006-project-status.md) | 阶段按方案确认派生、只读展示：设计中/交付中计数、筛选与进度列（人工修改已移除） |
 | [项目需求 AI 总结](tasks/WORKSPACE-004-project-requirements-ai-summary.md) | 原文/总结双面翻转、事实抽取、版本复核、持久化缓存与真实模型验证 |
 | [工作区与经销商角色](tasks/TENANT-001-workspace-roles.md) | 经销商工作区隔离、主号开户、项目成员收紧与审计 |
@@ -58,7 +59,7 @@
 | [RSDP 商品图片向量](tasks/CAT-013-product-image-vectors.md) | 商品图库的索引回填、持续同步、覆盖统计和验证记录 |
 | [Office 商品库智能搜款](tasks/CAT-014-office-semantic-search.md) | 文搜、图搜、筛选顺序及目录权限 |
 | [Office 本地商品向量](tasks/CAT-015-office-local-product-vectors.md) | 工作区私有图片索引、存量回填和搜款 |
-| [Office 本地商品关键词搜索](tasks/CAT-017-office-local-keyword-search.md) | 规范化、精确/前缀优先、pg_trgm 容错、本地联想词与回车/按钮搜索 |
+| [Office 本地商品关键词搜索](tasks/CAT-017-office-local-keyword-search.md) | 职员桌、高管桌等桌型的跨库搜索与去选品，编码匹配与两库联想词 |
 | [排版后的款式推荐](tasks/RECOMMEND-004-style-preference-ranking.md) | 适配规格、座椅偏好卡和参考图排序 |
 | [Office 本地商品选品](tasks/RECOMMEND-005-local-product-selection.md) | 本地规格推荐、手动和批量绑定、共享目录不可用时的行为 |
 | [应用选品就地置灰与推荐列表保留](tasks/RECOMMEND-006-apply-in-place-applied-state.md) | 应用成功后按钮就地变灰「已应用」，推荐列表、筛选与滚动位置不刷新 |
@@ -93,8 +94,9 @@
 | [排版面板操作体验](tasks/LAYOUT-013-layout-panel-ux.md) | 模块、排布、参数三步导航与紧凑操作区 |
 | [推荐列表内部滚动](tasks/LAYOUT-041-recommendation-list-scroll.md) | 推荐侧栏 flex 高度约束、多候选滚轮回归与真实页面验证 |
 | [应用手动调整后的排版预览](tasks/LAYOUT-042-apply-edited-preview.md) | 单模块/组合预览快照直接应用、硬约束校验、确认失效与拖动回归 |
-| [原图参考与组合布局](tasks/LAYOUT-043-reference-and-mixed-layout.md) | 原图家具识别与手动标记、组合搜索、通路比较及净距校验 |
-| [参考面板接管侧栏与线稿图例](tasks/LAYOUT-051-reference-panel-sidebar.md) | 参考摆位占满侧栏、方案一/二分区、默认未选类型与图例、识别前校验及卡片图例尺寸 |
+| [原图参考与组合布局](tasks/LAYOUT-043-reference-and-mixed-layout.md) | 原图家具识别草稿确认、重叠调整后显式应用、组合搜索、通路比较及净距校验 |
+| [家具识别实际空间比例](tasks/LAYOUT-053-reference-scale-context.md) | 裁图/房间毫米尺度注入提示词、比例一致性校验与无比例降级 |
+| [参考按钮直调识别](tasks/LAYOUT-055-direct-reference-recognition.md) | 紫色按钮免类型选择直调 recognize、可编辑草稿、跨页恢复、显式应用与防覆盖 |
 | [会议家具线稿与尺寸联动](tasks/LAYOUT-047-meeting-furniture-reference.md) | 目录图块、会议组合、桌段规格和椅数、按尺寸重新预览 |
 | [L 型家具有效占地面](tasks/LAYOUT-045-l-desk-footprint.md) | 主台面 + 侧翼分块判定、内角可落椅、前后端同步 |
 | [目录按空间与家具展开](tasks/LAYOUT-046-contextual-catalog-expansion.md) | 主管室/总经办/员工区等分类联动、选中椅子展开座椅 |

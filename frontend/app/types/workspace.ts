@@ -51,7 +51,6 @@ export interface WorkspaceProject {
   requirementsRevision: number
   leader: WorkspaceMember | null
   collaborators: WorkspaceMember[]
-  referenceImages: ProjectReferenceImage[]
   floors: WorkspaceFloor[]
   /** 所有楼层区域(kind=zone)总数；仅项目列表返回，单项目接口为 null。 */
   zoneTotal: number | null
@@ -73,7 +72,6 @@ export interface CreateProjectRequest {
   floors: Array<{ floorName: string; sortOrder: number }>
   leaderUserId?: string
   collaboratorUserIds?: string[]
-  referenceImages?: ProjectReferenceImage[]
 }
 
 export const DEFAULT_WORKSPACE_ID = 'OFFICE-PROJECT-001'

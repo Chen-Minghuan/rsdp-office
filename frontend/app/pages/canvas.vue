@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
-  import type { LayoutPreview, LayoutReferenceEditing } from '~/types/layoutPlanning'
+import type { LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { FurnitureObject } from '~/types/office'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
 import type { ProductBundle, SchemeFurnitureTarget } from '~/types/productScheme'
@@ -11,6 +11,7 @@ import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
 import { furnitureById } from '~/utils/manualFurniture'
 import { catalogSelectionQuery, catalogSelectionSlots, slotItemBadge } from '~/utils/catalogSelection'
 import { isMeetingAutoLayoutPrimary } from '~/utils/autoLayoutPrimary'
+import { referenceFurniture } from '~/utils/mixedLayout'
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const route = useRoute()
@@ -26,10 +27,25 @@ const referenceEditing = ref<LayoutReferenceEditing | null>(null)
 const showRenderPreview = ref(false)
 const showWhiteModel = ref(false)
 const showSizeDialog = ref(false)
-const sizeDialogItem = ref<FurnitureObject | null>(null)
+const sizeDialogItemId = ref<string | null>(null)
+const sizeDialogReferenceMark = shallowRef<LayoutReferenceMark | null>(null)
+const sizeDialogReferenceIndex = computed(() => {
+  const mark = sizeDialogReferenceMark.value
+  if (!mark || !referenceEditing.value) return null
+  const index = referenceEditing.value.marks.indexOf(mark)
+  return index >= 0 ? index : null
+})
 const sizeDialogItemIds = ref<string[]>([])
 const sizeDialogAnchor = ref<HTMLElement | null>(null)
 const sizeRotationPreview = ref<{ id: string; angle: number } | null>(null)
+const sizeDialogItem = computed<FurnitureObject | null>(() => {
+  const index = sizeDialogReferenceIndex.value
+  if (sizeDialogReferenceMark.value) {
+    const state = referenceEditing.value
+    return state?.crop && index !== null ? referenceFurniture(sizeDialogReferenceMark.value, state.crop, state.zoneId, `reference-${index}`) : null
+  }
+  return store.objects.find((object): object is FurnitureObject => object.kind === 'furniture' && object.id === sizeDialogItemId.value) || null
+})
 const showBulkReplace = ref(false)
 const bulkReplaceItem = ref<FurnitureObject | null>(null)
 const bulkReplaceItemIds = ref<string[]>([])
@@ -51,31 +67,54 @@ function onSizeApplied(message: string) {
 }
 
 function onSizeDeleted(id: string) {
+  const wasReference = !!sizeDialogReferenceMark.value
   if (selectedId.value === id) selectedId.value = null
   selectedFurnitureIds.value = selectedFurnitureIds.value.filter(selectedId => selectedId !== id)
-  sizeDialogItem.value = null
+  sizeDialogItemId.value = null
+  sizeDialogReferenceMark.value = null
   sizeDialogItemIds.value = []
   sizeDialogAnchor.value = null
   sizeRotationPreview.value = null
   showSizeDialog.value = false
-  onSizeApplied('已删除模块，可点击工具栏撤销恢复')
+  onSizeApplied(wasReference ? '已删除草稿家具，尚未应用' : '已删除模块，可点击工具栏撤销恢复')
 }
 
 const sizeDialogGroupTemplate = computed(() => {
   const item = sizeDialogItem.value
-  if (!item || !isMeetingAutoLayoutPrimary(item, store.zones)) return null
+  if (sizeDialogReferenceMark.value || !item || !isMeetingAutoLayoutPrimary(item, store.zones)) return null
   const templateId = item.furnitureTemplateId || item.moduleSnapshot?.glyphTemplateId
   return templateId ? furnitureById.get(templateId) || null : null
 })
 
 function openSizeDialog(item: FurnitureObject, ids: string[], anchor?: HTMLElement) {
   if (canvasReadOnly.value) return
-  sizeDialogItem.value = item
+  sizeDialogItemId.value = item.id
+  sizeDialogReferenceMark.value = null
   sizeDialogItemIds.value = ids
   sizeDialogAnchor.value = anchor || null
   sizeRotationPreview.value = null
   showSizeDialog.value = true
 }
+
+function openReferenceSizeDialog(index: number, anchor?: HTMLElement) {
+  const state = referenceEditing.value, mark = state?.marks[index]
+  if (!state?.crop || !mark) return
+  const item = referenceFurniture(mark, state.crop, state.zoneId, `reference-${index}`)
+  if (!item) return
+  sizeDialogItemId.value = null
+  sizeDialogReferenceMark.value = mark
+  sizeDialogItemIds.value = [item.id]
+  sizeDialogAnchor.value = anchor || null
+  sizeRotationPreview.value = null
+  showSizeDialog.value = true
+}
+
+watch(sizeDialogItem, item => {
+  if (showSizeDialog.value && !item) {
+    showSizeDialog.value = false
+    sizeRotationPreview.value = null
+  }
+})
 
 function openMeetingGroupLayout() {
   const item = sizeDialogItem.value
@@ -188,7 +227,7 @@ function onCanvasViewport({ height }: { width: number; height: number }) {
   canvasViewportHeight.value = height
 }
 const canvasFeedback = computed(() => boardRef.value?.operationFeedback)
-const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
+const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; openManualLayout: () => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
 function pickSchemeSource(source: 'project' | 'favorites' | 'style') {
   if (productMatch.value) cancelProductMatch()
   schemeSource.value = source
@@ -212,6 +251,7 @@ watch(() => !!referenceEditing.value, active => {
   if (active) {
     tool.value = 'select'
     selectedId.value = null
+    selectedFurnitureIds.value = []
     showUnderlay.value = true
     store.cancelFurniturePlacement()
     store.cancelChannelPlacement()
@@ -437,8 +477,10 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
           :updating-scheme="schemeBusy" :read-only="canvasReadOnly" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"
           @product-match-cancel="cancelProductMatch" @pan-change="temporaryPanning = $event" @drag-change="boardDragging = $event" @viewport="onCanvasViewport"
+          @add-furniture="workflowRef?.openManualLayout()"
           @edit-furniture="onEditFurniture"
-          @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)" />
+          @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)"
+          @edit-reference-size="openReferenceSizeDialog" />
         <OfficeCanvasFurnitureStrip v-if="mode === 'design' && !canvasReadOnly && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)">
           <template v-if="isProductScheme" #actions>
             <div class="canvas-selection-actions" data-testid="canvas-selection-actions">
@@ -505,7 +547,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
     <OfficeCanvasRenderPreviewDialog v-model:show="showRenderPreview" :formal="renderFormal" :can-generate="canEditScheme"
       :confirmation-id="renderFormal && canEditScheme ? currentConfirmation : undefined" :initial-style="isProductScheme ? renderStyle : undefined" :initial-preview-id="selectedRenderId" />
     <OfficeCanvasWhiteModelPreview v-model:show="showWhiteModel" :readonly="isProductScheme && !canEditScheme" @ai-render="openRenderPreview()" @locate="onLocateFrom3d" />
-    <OfficeCanvasFurnitureSizeDialog v-if="store.designZoneId" v-model:show="showSizeDialog" :item="sizeDialogItem" :item-ids="sizeDialogItemIds" :anchor="sizeDialogAnchor" :can-edit-group="!!sizeDialogGroupTemplate" @applied="onSizeApplied" @deleted="onSizeDeleted" @rotate-preview="sizeRotationPreview = $event" @edit-group="openMeetingGroupLayout" />
+    <OfficeCanvasFurnitureSizeDialog v-if="store.designZoneId" v-model:show="showSizeDialog" :item="sizeDialogItem" :item-ids="sizeDialogItemIds" :anchor="sizeDialogAnchor" :can-edit-group="!!sizeDialogGroupTemplate" :reference-editing="sizeDialogReferenceIndex !== null ? referenceEditing : null" :reference-index="sizeDialogReferenceIndex" @applied="onSizeApplied" @deleted="onSizeDeleted" @rotate-preview="sizeRotationPreview = $event" @edit-group="openMeetingGroupLayout" />
     <OfficeCanvasFurnitureProductSelector v-if="store.designZoneId" v-model:show="showBulkReplace" :zone-id="store.designZoneId" :item="bulkReplaceItem" :target-ids="bulkReplaceItemIds" bulk-mode />
   </div>
 </template>

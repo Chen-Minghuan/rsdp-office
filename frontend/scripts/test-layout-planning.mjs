@@ -148,6 +148,11 @@ assert.ok(blocked.problem)
 assert.equal(blocked.furniture.length, 0)
 const open = { ...zone, zoneType: 'OPEN_OFFICE' }
 const deskRequest = { ...request, module: furnitureById.get('desk-straight'), widthMm: 1200, depthMm: 600, productStyleId: 'straight-desk', presetId: 'straight-desk-face-to-face', preferences: { ...defaults(), strategy: 'recommended', targetSeats: 12 } }
+const outOfRegionZone = { ...open, layoutRegions: [{ regionId: 'RG-OUT', spaceId: open.id, name: '独立泡泡图', polygonMm: [[20000,20000],[21000,20000],[21000,19000],[20000,19000]], enabled: true, visible: true, isPrimary: true }] }
+const outOfRegionResult = plan(outOfRegionZone, [], { ...deskRequest, preferences: { ...defaults(), strategy: 'recommended', targetSeats: 1 } })
+assert.equal(outOfRegionResult.problem, null, '泡泡图与房间无交集也不阻断自动排版')
+assert.ok(outOfRegionResult.furniture.length > 0)
+assert.equal(confirmedLayoutProblem(outOfRegionZone, outOfRegionResult.furniture), null, '自动排版结果只按真实房间及其他硬约束确认')
 const office = plan(open, [cabinet], deskRequest)
 assert.equal(office.problem, null)
 assert.equal(office.seats, 12)

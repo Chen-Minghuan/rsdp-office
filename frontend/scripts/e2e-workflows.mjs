@@ -9,6 +9,10 @@ const context = await browser.newContext({ viewport: { width: 1440, height: 960 
 const page = await context.newPage()
 const pageErrors = []
 page.on('pageerror', error => pageErrors.push(error.message))
+let retiredProjectImageRequests = 0
+page.on('request', request => {
+  if (new URL(request.url()).pathname === '/uploads/images/retired-project-reference.png') retiredProjectImageRequests++
+})
 let listMode = 'success'
 let catalogEnabled = true
 let catalogDealer = true
@@ -111,12 +115,13 @@ const reviewMock = createReviewConfirmMock()
 const defaultProject = {
   projectId: 'OFFICE-PROJECT-001', name: '默认办公项目', customerRequirements: '', requirementsRevision: 1,
   budgetTotal: 124331.15, budgetStatus: 'PENDING_PRICING',
-  leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT', 'EXPORT_PROJECT'] }, collaborators: [], referenceImages: [],
+  leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT', 'EXPORT_PROJECT'] }, collaborators: [],
+  referenceImages: [{ url: '/uploads/images/retired-project-reference.png', name: '历史项目图片' }],
   floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
 }
 const secondProject = {
   projectId: 'OFFICE-PROJECT-002', name: '第二个办公项目', customerRequirements: '', requirementsRevision: 1,
-  leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT', 'EXPORT_PROJECT'] }, collaborators: [], referenceImages: [],
+  leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT', 'EXPORT_PROJECT'] }, collaborators: [],
   floors: [{ projectId: 'OFFICE-PROJECT-002', floorId: 'OFFICE-PROJECT-002-FLOOR', name: '默认楼层', sortOrder: 1 }],
 }
 const availableProjects = [defaultProject, secondProject]
@@ -290,6 +295,9 @@ await context.route('**/api/v1/**', async route => {
       await new Promise(resolve => setTimeout(resolve, 350))
     }
     const labels = includeLocalFixture ? [localProduct.name, localProduct.factoryModel, localProduct.factoryCode] : []
+    if (url.searchParams.get('includeShared') === 'true' && catalogEnabled) {
+      labels.push(...products.filter(product => product.status === 'active').map(product => product.productName))
+    }
     return respond(labels.filter(label => !search || label.toLowerCase().includes(search)).slice(0, limit))
   }
   if (url.pathname === '/api/v1/products/browse' && request.method() === 'GET') {
@@ -755,11 +763,17 @@ try {
   await sharedCard.waitFor()
   assert.equal(await productCards().count(), 20)
   const catalogSearch = page.getByLabel('搜索商品名称或编码')
+  await catalogSearch.fill('人体工学椅')
+  await page.getByRole('listbox').getByRole('button', { name: '人体工学椅 1', exact: true }).waitFor()
+  await catalogSearch.press('ArrowDown')
+  await catalogSearch.press('Enter')
+  await sharedCard.waitFor()
+  assert.equal(await catalogSearch.inputValue(), '人体工学椅 1')
   await catalogSearch.fill('本地样品')
   await page.getByRole('listbox').waitFor()
   const enterRequest = page.waitForResponse(response => {
     const url = new URL(response.url())
-    return url.pathname === '/api/v1/products/browse' && url.searchParams.get('search') === localProduct.name
+    return url.pathname === '/api/v1/products/browse' && url.searchParams.get('search') === '本地样品'
   })
   await catalogSearch.press('Enter')
   await enterRequest
@@ -1045,11 +1059,40 @@ try {
 
   const workbenchLink = mainNav.getByRole('link', { name: '项目工作台', exact: true })
   await workbenchLink.click()
-  await heading('项目工作台')
   const workbench = page.getByTestId('project-bench-overview')
   await workbench.getByRole('heading', { name: '默认办公项目', exact: true }).waitFor()
+  const overviewSidebar = page.getByTestId('project-overview-sidebar')
+  await overviewSidebar.getByTestId('project-requirements-panel').waitFor()
+  const benchPage = page.getByTestId('project-bench-page')
+  const [benchPageBox, overviewSidebarBox] = await Promise.all([benchPage.boundingBox(), overviewSidebar.boundingBox()])
+  const benchPagePadding = await benchPage.evaluate(element => ({
+    top: parseFloat(getComputedStyle(element).paddingTop),
+    bottom: parseFloat(getComputedStyle(element).paddingBottom),
+  }))
+  assert.ok(benchPageBox && overviewSidebarBox)
+  assert.equal(Math.round(overviewSidebarBox.width), 240, '总览侧栏桌面宽度应为 240px')
+  assert.ok(Math.abs(overviewSidebarBox.y - benchPageBox.y - benchPagePadding.top) <= 1, '总览侧栏应从页面内容顶部开始')
+  assert.ok(Math.abs(benchPageBox.y + benchPageBox.height - overviewSidebarBox.y - overviewSidebarBox.height - benchPagePadding.bottom) <= 1,
+    '总览侧栏应延伸到页面内容底部')
+  await page.setViewportSize({ width: 1536, height: 960 })
+  assert.equal(Math.round((await overviewSidebar.boundingBox()).width), 270, '总览侧栏 2xl 宽度应为 270px')
+  await page.setViewportSize({ width: 390, height: 960 })
+  const [mobileWorkbenchBox, mobileSidebarBox] = await Promise.all([workbench.boundingBox(), overviewSidebar.boundingBox()])
+  assert.ok(mobileWorkbenchBox && mobileSidebarBox && mobileSidebarBox.y >= mobileWorkbenchBox.y + mobileWorkbenchBox.height,
+    '窄屏下项目需求侧栏应排列在总览主体下方')
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), '总览侧栏不得造成页面横向溢出')
+  await page.setViewportSize({ width: 1440, height: 960 })
   assert.equal(await workbenchLink.getAttribute('aria-current'), 'page')
   assert.match(await workbench.getByTestId('project-reference-budget').innerText(), /124,331\.15/)
+  const fixedCover = workbench.getByTestId('project-overview-fixed-image')
+  await fixedCover.waitFor()
+  await fixedCover.evaluate(image => image.decode())
+  assert.equal(await fixedCover.evaluate(image => image.naturalWidth), 865)
+  assert.equal(await fixedCover.evaluate(image => image.naturalHeight), 481)
+  const fixedCoverSrc = await fixedCover.getAttribute('src')
+  assert.match(fixedCoverSrc, /project-reference-cover.*\.png/)
+  assert.equal(retiredProjectImageRequests, 0, '历史项目图片字段不得再触发图片读取')
+  assert.equal(await workbench.getByText('暂无项目参考图', { exact: true }).count(), 0)
   await workbench.getByRole('button', { name: '项目需求录入与更新', exact: true }).click()
   await heading('客户需求备注')
   await page.getByPlaceholder('填写客户需求与注意事项').fill('回归测试项目需求')
@@ -1058,7 +1101,13 @@ try {
   await page.getByRole('button', { name: '关闭客户需求', exact: true }).click()
   assert.match(await workbench.getByTestId('project-reference-budget').innerText(), /124,331\.15/)
   await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
-  await page.getByRole('region', { name: '项目列表', exact: true }).getByRole('button', { name: '进入项目 默认办公项目', exact: true }).click()
+  const projectList = page.getByRole('region', { name: '项目列表', exact: true })
+  await projectList.getByRole('button', { name: '进入项目 第二个办公项目', exact: true }).click()
+  await workbench.getByRole('heading', { name: '第二个办公项目', exact: true }).waitFor()
+  assert.equal(await workbench.getByTestId('project-overview-fixed-image').getAttribute('src'), fixedCoverSrc,
+    '不同项目始终显示同一张前端固定参考图')
+  await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
+  await projectList.getByRole('button', { name: '进入项目 默认办公项目', exact: true }).click()
   const drawingLink = workbench.getByRole('link', { name: '上传或识别图纸', exact: true })
   await drawingLink.click()
   await heading('默认楼层 · 上传办公图纸')
@@ -1095,7 +1144,7 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 960 })
   await workbenchLink.click()
-  await heading('项目工作台')
+  await workbench.waitFor()
   assert.equal(await workbenchLink.getAttribute('aria-current'), 'page')
   await drawingLink.click()
   await heading('默认楼层 · 上传办公图纸')

@@ -49,7 +49,7 @@
 
 ## 现状与依赖
 
-- 项目级参考图契约与 `validateReferenceImages` 校验来自 [PROJECT-004](PROJECT-004-project-members.md)，楼层级整体复用。
+- 楼层参考图使用共享 `validateReferenceImages` 校验；项目级参考图功能已于 2026-12-10 退役，见 [PROJECT-006](PROJECT-006-fixed-project-reference-cover.md)，楼层契约和上传链路不变。
 - 报价快照来自 `GET /api/v1/office/projects/{projectId}/quotation/latest`（QUOTE-001）；页面商品口径为空间有清单取清单、无清单取画布家具。
 - 前端 `ProjectReferenceImagesEditor` 为通用编辑器（grid/names/hidden 三种列表模式），持久化由父组件负责。
 
@@ -93,7 +93,7 @@
 - 前端：`useWorkspaceApi.updateFloorReferences`、`ProjectReferenceImagesEditor` 可配置化（heading/listMode/disabled）、项目总览页楼层参考图编辑器（权限门控 + 乱序防护）、画布工具栏参考图弹层、方案页最终报价展示。
 - 测试：`OfficeProjectServiceTest`/`OfficeProjectControllerTest` 新增用例；`e2e-floor-references.mjs`（注册 `pnpm e2e:floor-references`）；`e2e-proposal-quote.mjs` 修正数据并新增一致性场景。
 - 保存回归（2026-11-25 补充）：`OfficeDesignFloorMapper.updateName`/`updateReferenceImages` 按列定点更新替代整行写；`OfficeProjectServiceTest` 新增连续编辑重读、并发保留、按列写契约 4 用例；`OfficeFloorSavePostgresTest`（RSDP_TEST_POSTGRES_URL 门控）固化真实数据库交错读写两列保留。
-- 下一步：真实后端 + 数据库的楼层参考图读写联调（含 `OfficeFloorSavePostgresTest` 实际执行）；认证开启下只读成员的真实链路验收；报价与正式方案快照的失效联动仍属 QUOTE-001 待办；项目级改名与项目参考图的同类整行写风险待评估。
+- 下一步：真实后端 + 数据库的楼层参考图读写联调（含 `OfficeFloorSavePostgresTest` 实际执行）；认证开启下只读成员的真实链路验收；报价与正式方案快照的失效联动仍属 QUOTE-001 待办。项目级参考图后续移除见 [PROJECT-006](PROJECT-006-fixed-project-reference-cover.md)，不再属于本任务待办。
 
 ## 2026-12-07 PR #62 合并复核
 
