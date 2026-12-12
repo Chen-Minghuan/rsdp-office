@@ -63,7 +63,7 @@ try {
     variants: [{
       variantId, displayName: '胡桃木色', sizeCode: '510×540×780', sizeText: '510×540×780', dimensions: '510×540×780',
       dimensionsText: '510×540×780', widthMm: 510, packageCount: 1, packageVolumeCbm: null, grossWeight: null,
-      colorCode: 'WALNUT', colorText: '胡桃木色', materialCode: 'WOOD', materialText: '实木',
+      colorCode: 'WALNUT', colorText: '胡桃木色', materialCode: 'WOOD', materialText: '实木', retailPrice: 1075,
       status: 'active', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z',
     }],
   }

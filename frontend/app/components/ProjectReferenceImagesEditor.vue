@@ -6,16 +6,29 @@ const props = withDefaults(defineProps<{
   disabled?: boolean
   max?: number
   heading?: string
+  itemLabel?: string
   hint?: string
   listMode?: 'grid' | 'names' | 'hidden'
-}>(), { disabled: false, max: 10, heading: '参考图片', hint: '', listMode: 'grid' })
+}>(), { disabled: false, max: 10, heading: '参考图片', itemLabel: '参考图片', hint: '', listMode: 'grid' })
 
-const emit = defineEmits<{ 'update:images': [ProjectReferenceImage[]] }>()
+const emit = defineEmits<{ 'update:images': [ProjectReferenceImage[]]; 'uploading-change': [boolean] }>()
 
 const officeApi = useOfficeApi()
 const uploading = ref(false)
 const error = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
+const hasOverflow = computed(() => props.images.length > props.max)
+
+function setUploading(value: boolean) {
+  uploading.value = value
+  emit('uploading-change', value)
+}
+
+const uploadButtonLabel = computed(() => {
+  if (uploading.value) return '上传中…'
+  if (props.max === 1 && props.images.length > 0) return `替换${props.itemLabel}`
+  return `上传${props.itemLabel}`
+})
 
 const uploadButtonClass = computed(() => props.listMode === 'names'
   ? 'inline-block text-left font-semibold text-accent-ink hover:underline disabled:opacity-50'
@@ -31,19 +44,24 @@ async function pickFiles(event: Event) {
   input.value = ''
   if (!files.length || props.disabled || uploading.value) return
   error.value = ''
-  if (props.images.length + files.length > props.max) {
-    error.value = `参考图片不能超过 ${props.max} 张`
+  if (props.max === 1) {
+    if (files.length > 1) {
+      error.value = `${props.itemLabel}不能超过 1 张`
+      return
+    }
+  } else if (props.images.length + files.length > props.max) {
+    error.value = `${props.itemLabel}不能超过 ${props.max} 张`
     return
   }
-  uploading.value = true
+  setUploading(true)
   try {
     const urls = await officeApi.uploadImages(files)
     const added = urls.map((url, index) => ({ url: toRelativeUploadPath(url), name: files[index]?.name?.replace(/\.[^.]+$/, '') || '' }))
-    emit('update:images', [...props.images, ...added])
+    emit('update:images', props.max === 1 ? added : [...props.images, ...added])
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '图片上传失败'
   } finally {
-    uploading.value = false
+    setUploading(false)
   }
 }
 
@@ -54,6 +72,14 @@ function removeImage(index: number) {
   next.splice(index, 1)
   emit('update:images', next)
 }
+
+function keepOnlyImage(index: number) {
+  if (props.disabled || uploading.value) return
+  const target = props.images[index]
+  if (!target) return
+  error.value = ''
+  emit('update:images', [target])
+}
 </script>
 
 <template>
@@ -61,12 +87,27 @@ function removeImage(index: number) {
     <div>
       <h3 class="text-sm font-semibold">{{ heading }}</h3>
     </div>
+    <p v-if="hasOverflow" data-testid="reference-image-overflow-hint"
+      class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
+      <template v-if="max === 1">
+        当前共有 {{ images.length }} 张历史{{ itemLabel }}，现仅支持保留 1 张：请点击某张图片的「保留此图」，或直接点击下方「替换{{ itemLabel }}」覆盖。
+      </template>
+      <template v-else>
+        当前共有 {{ images.length }} 张{{ itemLabel }}，最多保留 {{ max }} 张，请先删除多余图片。
+      </template>
+    </p>
     <div v-if="images.length && listMode === 'grid'" class="grid grid-cols-3 gap-3">
       <figure v-for="(image, index) in images" :key="image.url" data-testid="reference-image"
         class="relative overflow-hidden rounded-xl border border-line bg-bg">
-        <img :src="previewUrl(image.url)" :alt="image.name || '项目参考图片'" class="h-24 w-full object-cover">
-        <figcaption class="truncate px-2 py-1 text-xs text-muted">{{ image.name || '参考图片' }}</figcaption>
-        <button v-if="!disabled" type="button" :aria-label="`删除参考图片 ${index + 1}`" data-testid="remove-reference-image"
+        <img :src="previewUrl(image.url)" :alt="image.name || itemLabel" class="h-24 w-full object-cover">
+        <figcaption class="flex items-center justify-between gap-2 px-2 py-1 text-xs text-muted">
+          <span class="min-w-0 truncate">{{ image.name || itemLabel }}</span>
+          <button v-if="!disabled && max === 1 && images.length > 1" type="button"
+            data-testid="keep-only-reference-image" :disabled="uploading"
+            class="shrink-0 font-semibold text-bronze hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+            @click="keepOnlyImage(index)">保留此图</button>
+        </figcaption>
+        <button v-if="!disabled" type="button" :aria-label="`删除${itemLabel} ${index + 1}`" data-testid="remove-reference-image"
           :disabled="uploading" class="absolute right-1 top-1 rounded-lg bg-white/90 p-1 text-muted hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50"
           @click="removeImage(index)"><AppIcon name="trash" size="4" /></button>
       </figure>
@@ -74,15 +115,15 @@ function removeImage(index: number) {
     <div v-if="!disabled">
       <button type="button" :class="uploadButtonClass"
         :disabled="uploading" data-testid="upload-reference-image" @click="fileInput?.click()">
-        <AppIcon v-if="listMode !== 'names'" name="photo" size="4" />{{ uploading ? '上传中…' : '上传参考图片' }}
+        <AppIcon v-if="listMode !== 'names'" name="photo" size="4" />{{ uploadButtonLabel }}
       </button>
-      <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" multiple class="hidden" @change="pickFiles">
+      <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" :multiple="max > 1" class="hidden" @change="pickFiles">
     </div>
     <ul v-if="images.length && listMode === 'names'" data-testid="reference-image-names"
       class="grid gap-1 text-sm">
       <li v-for="(image, index) in images" :key="image.url" class="flex min-w-0 items-center justify-between gap-2">
-        <span class="truncate">{{ image.name || '参考图片' }}</span>
-        <button v-if="!disabled" type="button" :aria-label="`删除参考图片 ${index + 1}`" data-testid="remove-reference-image"
+        <span class="truncate">{{ image.name || itemLabel }}</span>
+        <button v-if="!disabled" type="button" :aria-label="`删除${itemLabel} ${index + 1}`" data-testid="remove-reference-image"
           :disabled="uploading" class="shrink-0 p-1 text-muted hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50"
           @click="removeImage(index)"><AppIcon name="trash" size="4" /></button>
       </li>

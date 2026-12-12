@@ -1,5 +1,5 @@
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
-import type { LayoutReferenceMark } from '~/types/layoutPlanning'
+import type { LayoutReferenceLegendHint, LayoutReferenceMark, LayoutReferenceSpaceContext } from '~/types/layoutPlanning'
 import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
 import { FILTER_KEYS } from '~/utils/productFilter'
@@ -151,11 +151,13 @@ export function useOfficeApi() {
     return store.workspaceId === floorId ? store.schemeToken : null
   }
 
-  async function recognizeLayoutReference(image: Blob, analysisId: string, revision: number) {
+  async function recognizeLayoutReference(image: Blob, analysisId: string, revision: number, hints: LayoutReferenceLegendHint[] = [], spaceContext?: LayoutReferenceSpaceContext) {
     const form = new FormData()
     form.set('image', image, 'room.png')
     form.set('analysisId', analysisId)
     form.set('revision', String(revision))
+    if (hints.length) form.set('hints', JSON.stringify(hints))
+    if (spaceContext) form.set('spaceContext', JSON.stringify(spaceContext))
     const response = await $fetch<ApiResponse<LayoutReferenceMark[]>>(apiUrl(`/api/v1/office/floors/${requireProjectId()}/layout-reference/recognize`), {
       method: 'POST', body: form, credentials: 'include',
     })
@@ -169,8 +171,8 @@ export function useOfficeApi() {
     })
   }
 
-  async function loadCanvas() {
-    const dto = await request<CanvasDto | null>('GET', `/api/v1/office/projects/${requireProjectId()}/canvas`)
+  async function loadCanvas(floorId = requireProjectId()) {
+    const dto = await request<CanvasDto | null>('GET', `/api/v1/office/projects/${encodeURIComponent(floorId)}/canvas`)
     if (!dto) return null
     return {
       objects: dto.objects || [],
@@ -486,11 +488,12 @@ export function useOfficeApi() {
     return request<CatalogBrowseFacets>('GET', `/api/v1/products/browse/facets?${query}`)
   }
 
-  function browseProductSuggestions(options: { search: string, category?: string, color?: string, limit?: number }) {
+  function browseProductSuggestions(options: { search: string, category?: string, color?: string, limit?: number, includeShared: boolean }) {
     const query = new URLSearchParams()
     if (options.search.trim()) query.set('search', options.search.trim())
     if (options.category) query.set('category', options.category)
     if (options.color) query.set('color', options.color)
+    if (options.includeShared) query.set('includeShared', 'true')
     query.set('limit', String(options.limit ?? 8))
     return request<string[]>('GET', `/api/v1/products/browse/suggestions?${query}`)
   }

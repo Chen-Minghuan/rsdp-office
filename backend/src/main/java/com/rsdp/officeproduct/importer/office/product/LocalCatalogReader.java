@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.office.product;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import com.rsdp.officeproduct.importer.service.CatalogSmartSearchService;
+import com.rsdp.officeproduct.importer.service.CatalogKeyword;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -12,6 +13,7 @@ import org.springframework.stereotype.Repository;
 import java.sql.Types;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.CatalogItem;
@@ -27,8 +29,8 @@ public class LocalCatalogReader {
                  and (i.variant_id is null or i.variant_id = v.variant_id)
                  order by case when i.variant_id = v.variant_id then 0 else 1 end, i.position, i.image_id limit 1) as image_id
         from office_product_variant v join office_product p using (workspace_id, product_id)
-        where p.workspace_id = :workspace and v.active and p.shelf_status = 'on'
-        """;
+        where
+        """ + LocalProductVisibility.predicate("p.workspace_id") + " and v.active and p.shelf_status = 'on'";
     private static final String CATALOG_COLUMNS = """
         p.product_id, p.revision, p.name, p.category_code, p.factory_code, p.factory_model, p.shelf_status,
             (select i.image_id from office_product_image i
@@ -41,8 +43,8 @@ public class LocalCatalogReader {
             select min(v.reference_price) as min_reference_price, count(*) > 1 as multiple_variants
             from office_product_variant v
             where v.workspace_id = p.workspace_id and v.product_id = p.product_id and v.active
-        ) prices where (:allWorkspaces or p.workspace_id = :workspace)
-        """;
+        ) prices where
+        """ + LocalProductVisibility.predicate("p.workspace_id");
     private static final String CATALOG_ROWS = "select " + CATALOG_COLUMNS + CATALOG_FROM;
     private static final RowMapper<CatalogItem> CATALOG_ITEM = (r, i) ->
         new CatalogItem(r.getString("product_id"), r.getInt("revision"), r.getString("name"),
@@ -72,11 +74,13 @@ public class LocalCatalogReader {
                       or starts_with(office_local_search_normalize(p.category_code), office_local_search_normalize(:search))
                       or strpos(office_local_search_normalize(p.name), office_local_search_normalize(:search)) > 0
                       or strpos(office_local_search_normalize(p.factory_model), office_local_search_normalize(:search)) > 0
-                      or (length(office_local_search_normalize(:search)) between 2 and 6
+                      or office_local_search_normalize(p.name) ~ :aliasPattern
+                      or office_local_search_normalize(p.category_code) ~ :aliasPattern
+                      or (:aliasPattern is null and length(office_local_search_normalize(:search)) between 2 and 6
                           and greatest(public.similarity(office_local_search_normalize(p.name), office_local_search_normalize(:search)),
                                        public.similarity(office_local_search_normalize(p.factory_model), office_local_search_normalize(:search)))
                               >= case when length(office_local_search_normalize(:search)) <= 3 then 0.3 else 0.1 end)
-                      or (length(office_local_search_normalize(:search)) >= 7
+                      or (:aliasPattern is null and length(office_local_search_normalize(:search)) >= 7
                           and (office_local_search_normalize(p.name) operator(public.%) office_local_search_normalize(:search)
                                or office_local_search_normalize(p.factory_model) operator(public.%) office_local_search_normalize(:search))
                           and (public.similarity(office_local_search_normalize(p.name), office_local_search_normalize(:search)) >= 0.3
@@ -97,6 +101,7 @@ public class LocalCatalogReader {
                   or starts_with(office_local_search_normalize(p.category_code), office_local_search_normalize(:search)) then 40
              when strpos(office_local_search_normalize(p.name), office_local_search_normalize(:search)) > 0
                   or strpos(office_local_search_normalize(p.factory_model), office_local_search_normalize(:search)) > 0 then 30
+             when :aliasPattern is not null then 25
              else 20 end
         """;
     private static final String BROWSE_SIMILARITY = """
@@ -119,13 +124,22 @@ public class LocalCatalogReader {
 
     public record Counts(long total, long matching) {}
     public record ShelfCounts(long on, long off) {}
-    public record Scope(String workspaceId, boolean allWorkspaces) {
+    public record Scope(String workspaceId, boolean allWorkspaces, boolean sharedDealers) {
+        public Scope(String workspaceId, boolean allWorkspaces) {
+            this(workspaceId, allWorkspaces, false);
+        }
+
         public static Scope forUser(OfficeUser user) {
-            return user == null ? workspace(null) : new Scope(user.getWorkspaceId(), Boolean.TRUE.equals(user.getIsSystemAdmin()));
+            return user == null ? workspace(null) : new Scope(user.getWorkspaceId(),
+                Boolean.TRUE.equals(user.getIsSystemAdmin()), !Boolean.TRUE.equals(user.getIsSystemAdmin()));
         }
 
         static Scope workspace(String id) {
             return new Scope(id, false);
+        }
+
+        static Scope catalog(String id) {
+            return new Scope(id, false, true);
         }
 
         public boolean canRead() {
@@ -133,14 +147,19 @@ public class LocalCatalogReader {
         }
 
         MapSqlParameterSource parameters() {
-            return new MapSqlParameterSource().addValue("workspace", workspaceId, Types.VARCHAR).addValue("allWorkspaces", allWorkspaces);
+            return new MapSqlParameterSource().addValue("workspace", workspaceId, Types.VARCHAR)
+                .addValue("allWorkspaces", allWorkspaces).addValue("sharedDealers", sharedDealers);
         }
     }
     record SelectionVariant(String categoryCode, OfficeProductDto product) {}
 
     List<SelectionVariant> activeVariants(String workspace, String productId, Collection<String> variantIds) {
+        return activeVariants(Scope.workspace(workspace), productId, variantIds);
+    }
+
+    List<SelectionVariant> activeVariants(Scope scope, String productId, Collection<String> variantIds) {
         if (variantIds != null && variantIds.isEmpty()) return List.of();
-        var parameters = new MapSqlParameterSource("workspace", workspace);
+        var parameters = scope.parameters();
         String sql = SELECT_VARIANTS;
         if (productId != null) {
             sql += " and p.product_id = :product";
@@ -177,7 +196,7 @@ public class LocalCatalogReader {
 
     public Counts counts(Scope scope, String search, String category, String color) {
         return jdbc.queryForObject("select count(*), count(*) filter (where " + MATCH + ")"
-                + " from office_product p where (:allWorkspaces or p.workspace_id = :workspace) and p.shelf_status = 'on'",
+                + " from office_product p where " + LocalProductVisibility.predicate("p.workspace_id") + " and p.shelf_status = 'on'",
             parameters(scope, search, category, color), (r, i) -> new Counts(r.getLong(1), r.getLong(2)));
     }
 
@@ -209,7 +228,7 @@ public class LocalCatalogReader {
 
     public Counts browseCounts(Scope scope, String search, String category, String color) {
         return jdbc.queryForObject("select count(*), count(*) filter (where " + BROWSE_MATCH + ")"
-                + " from office_product p where (:allWorkspaces or p.workspace_id = :workspace) and p.shelf_status = 'on'",
+                + " from office_product p where " + LocalProductVisibility.predicate("p.workspace_id") + " and p.shelf_status = 'on'",
             parameters(scope, search, category, color), (r, i) -> new Counts(r.getLong(1), r.getLong(2)));
     }
 
@@ -241,7 +260,7 @@ public class LocalCatalogReader {
                 select labels.label, p.updated_at
                 from office_product p
                 cross join lateral (values (p.name), (p.factory_model), (p.factory_code)) as labels(label)
-                where (:allWorkspaces or p.workspace_id = :workspace) and p.shelf_status = 'on'
+                where %s and p.shelf_status = 'on'
                   and (:category = '' or p.category_code = :category)
                   and (:color = '' or exists (
                       select 1 from office_product_variant v where v.workspace_id = p.workspace_id
@@ -254,10 +273,11 @@ public class LocalCatalogReader {
                    or office_local_search_normalize(label) = q.value
                    or starts_with(office_local_search_normalize(label), q.value)
                    or strpos(office_local_search_normalize(label), q.value) > 0
-                   or (length(q.value) between 2 and 6
+                   or office_local_search_normalize(label) ~ :aliasPattern
+                   or (:aliasPattern is null and length(q.value) between 2 and 6
                        and public.similarity(office_local_search_normalize(label), q.value)
                            >= case when length(q.value) <= 3 then 0.3 else 0.1 end)
-                   or (length(q.value) >= 7
+                   or (:aliasPattern is null and length(q.value) >= 7
                        and office_local_search_normalize(label) operator(public.%) q.value
                        and public.similarity(office_local_search_normalize(label), q.value) >= 0.3))
             group by office_local_search_normalize(label), q.value
@@ -269,7 +289,8 @@ public class LocalCatalogReader {
                      max(updated_at) desc,
                      min(label)
             limit :limit
-            """, parameters(scope, search, category, color).addValue("limit", limit), String.class);
+            """.replace("%s", LocalProductVisibility.predicate("p.workspace_id")),
+            parameters(scope, search, category, color).addValue("limit", limit), String.class);
     }
 
     List<CatalogItem> findByIds(Scope scope, Collection<String> ids) {
@@ -278,16 +299,20 @@ public class LocalCatalogReader {
     }
 
     public ShelfCounts shelfCounts(String workspace) {
+        return shelfCounts(Scope.workspace(workspace));
+    }
+
+    public ShelfCounts shelfCounts(Scope scope) {
         return jdbc.queryForObject("""
             select count(*) filter (where shelf_status = 'on') as on_count,
                    count(*) filter (where shelf_status = 'off') as off_count
-            from office_product where workspace_id = :workspace
-            """, new MapSqlParameterSource("workspace", workspace),
+            from office_product p where %s
+            """.formatted(LocalProductVisibility.predicate("p.workspace_id")), scope.parameters(),
             (r, i) -> new ShelfCounts(r.getLong("on_count"), r.getLong("off_count")));
     }
 
     boolean hasIndexedImages(String workspace, List<String> ids) {
-        return hasIndexedImages(Scope.workspace(workspace), ids);
+        return hasIndexedImages(Scope.catalog(workspace), ids);
     }
 
     boolean hasIndexedImages(Scope scope, List<String> ids) {
@@ -297,9 +322,9 @@ public class LocalCatalogReader {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
             select exists (
                 select 1 from office_product_image i join office_product_image_embedding e on e.image_id = i.image_id
-                where (:allWorkspaces or i.workspace_id = :workspace)
+                where %s
                   and i.position is not null and e.profile = :profile and e.embedding is not null
-            """ + filter + ")", parameters, Boolean.class));
+            """.formatted(LocalProductVisibility.predicate("i.workspace_id")) + filter + ")", parameters, Boolean.class));
     }
 
     List<CatalogItem> rankImages(Scope scope, String text, String vector, String category, String color) {
@@ -313,31 +338,37 @@ public class LocalCatalogReader {
     }
 
     List<CatalogSmartSearchService.Hit> scoreCandidates(String workspace, List<String> ids, String text, String vector) {
-        var parameters = new MapSqlParameterSource("workspace", workspace).addValue("ids", ids).addValue("text", text)
+        var parameters = Scope.catalog(workspace).parameters().addValue("ids", ids).addValue("text", text)
             .addValue("vector", vector).addValue("profile", LocalProductEmbeddingClient.PROFILE);
         String distance = vector == null ? "cast(null as double precision)" : IMAGE_DISTANCE;
         String sql = "with scores as materialized (select p.product_id, " + KEYWORD_RANK + " as keyword_rank, " + distance + """
-             as distance from office_product p where p.workspace_id = :workspace and p.shelf_status = 'on' and p.product_id in (:ids))
+             as distance from office_product p where %s and p.shelf_status = 'on' and p.product_id in (:ids))
              select * from scores where keyword_rank > 0 or distance is not null
-             """;
+             """.formatted(LocalProductVisibility.predicate("p.workspace_id"));
         return jdbc.query(sql, parameters, (r, i) -> new CatalogSmartSearchService.Hit(
             LocalProductReference.reference(r.getString("product_id")), r.getInt("keyword_rank"), r.getObject("distance", Double.class)));
     }
 
     public List<String> categories(Scope scope) {
-        return jdbc.queryForList("select distinct category_code from office_product where (:allWorkspaces or workspace_id = :workspace)",
+        return jdbc.queryForList("select distinct category_code from office_product p where " + LocalProductVisibility.predicate("p.workspace_id"),
             scope.parameters(), String.class);
     }
 
     public List<String> colors(Scope scope) {
         return jdbc.queryForList("""
-            select distinct btrim(color_text) from office_product_variant
-            where (:allWorkspaces or workspace_id = :workspace) and active and btrim(color_text) <> ''
-            """, scope.parameters(), String.class);
+            select distinct btrim(color_text) from office_product_variant v
+            where %s and active and btrim(color_text) <> ''
+            """.formatted(LocalProductVisibility.predicate("v.workspace_id")), scope.parameters(), String.class);
+    }
+
+    public Set<String> originWorkspaces(Scope scope) {
+        return Set.copyOf(jdbc.queryForList("select candidate.workspace_id from office_workspace candidate where "
+            + LocalProductVisibility.predicate("candidate.workspace_id"), scope.parameters(), String.class));
     }
 
     private MapSqlParameterSource parameters(Scope scope, String search, String category, String color) {
         return scope.parameters().addValue("search", search)
+            .addValue("aliasPattern", CatalogKeyword.aliasPattern(search), Types.VARCHAR)
             .addValue("category", category).addValue("color", color);
     }
 

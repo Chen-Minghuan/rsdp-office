@@ -188,6 +188,11 @@ class LocalFavoritePostgresTest {
 
         member.setWorkspaceId("WORKSPACE-B");
         when(shared.resolveViewMode()).thenReturn("none");
+        assertEquals(localReference, personal.listFavoriteItems(folder).getFirst().getRspuId());
+        assertEquals(localReference, project.listProjectFavoriteItems("PROJECT").getFirst().getRspuId());
+        assertTrue(bundles.list().getFirst().items().getFirst().available());
+        // A factory workspace retains the original private catalog boundary.
+        jdbc.update("update office_workspace set workspace_type='FACTORY' where workspace_id='WORKSPACE-B'");
         assertTrue(personal.listFavoriteItems(folder).isEmpty());
         assertTrue(project.listProjectFavoriteItems("PROJECT").isEmpty());
         assertThrows(BusinessException.class, () -> personal.saveProductFolders(localReference, List.of(folder)));
@@ -203,7 +208,7 @@ class LocalFavoritePostgresTest {
     private void verifyNewProductIsVisibleImmediatelyAfterSave(LocalProductService local, OfficeUser member) {
         var variant = new Variant(null, "标准规格", BigDecimal.valueOf(1200), BigDecimal.valueOf(600),
             null, null, null, null, BigDecimal.valueOf(500));
-        var product = new Input(null, null, "新商品", "TB", null, "MODEL-NEW", List.of(variant), List.of());
+        var product = new Input(null, null, "新商品", "TB", null, "NEW-ONLY-20261208", List.of(variant), List.of());
         member.setProductEntryEnabled(true);
         String productId;
         try {
@@ -212,7 +217,7 @@ class LocalFavoritePostgresTest {
             member.setProductEntryEnabled(false);
         }
 
-        var catalog = local.list(1, "MODEL-NEW");
+        var catalog = local.list(1, "NEW-ONLY-20261208");
         assertFalse(catalog.canWrite());
         assertEquals(List.of(productId), catalog.products().stream().map(row -> row.id()).toList());
         assertEquals("标准规格", local.detail(productId).variants().getFirst().name());

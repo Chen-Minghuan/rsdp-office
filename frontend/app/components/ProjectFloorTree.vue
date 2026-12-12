@@ -9,6 +9,7 @@ const { canCreateProject, user } = useAuth()
 const route = useRoute()
 const router = useRouter()
 const { isProjectWorkflow, isProjectOverview, floorReady } = useWorkspaceNavigation()
+const isCanvasOverview = computed(() => route.name === 'canvas' && office.canvasMode === 'overview')
 const showCreate = ref(false)
 const showProjectList = ref(false)
 const showSettings = ref(false)
@@ -118,13 +119,13 @@ async function addFloor() {
 }
 
 async function selectSpace(zoneId: string) {
-  if (route.path === '/canvas' && office.canvasMode === 'overview') {
+  if (isCanvasOverview.value) {
     office.setActiveZone(zoneId)
     return
   }
   if (!office.enterDesign(zoneId)) return
   const target = productSchemeRoute(workspace.currentFloorId, zoneId, route.query)
-  if (route.path !== '/canvas') await router.push(target)
+  if (route.name !== 'canvas') await router.push(target)
   // 已在画布内时替换当前视图，避免每次切换空间都堆叠历史记录；共享路由会覆盖 mode/view。
   else if (route.query.view !== 'products') await router.replace(target)
 }
@@ -214,8 +215,8 @@ async function selectFloor(floorId: string) {
             <OfficeCanvasDesignSpaceSwitcher
               v-if="floorReady && floor.floorId === workspace.currentFloorId"
               v-show="!workspace.collapsedFloorIds.includes(floor.floorId)"
-              :mode="route.path === '/canvas' && office.canvasMode === 'overview' ? 'review' : 'design'"
-              :zone-id="route.path === '/canvas' && office.canvasMode === 'overview' ? office.activeZoneId : office.designZoneId"
+              :mode="isCanvasOverview ? 'review' : 'design'"
+              :zone-id="isCanvasOverview ? office.activeZoneId : office.designZoneId"
               @select="selectSpace"
             />
           </template>

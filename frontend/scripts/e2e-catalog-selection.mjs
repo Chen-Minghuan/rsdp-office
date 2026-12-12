@@ -28,6 +28,7 @@ try {
   const variantId = 'WG-1938-V001'
   const product = {
     id: variantId, rspuId: 'WG-1938', variantId, name: 'WG-1938 四脚访客椅',
+    colorPrimaryName: '胡桃木色', imageUrl: '/api/v1/images/chair',
     widthMm: 510, depthMm: 540, heightMm: 780, widthCm: 51, depthCm: 54, price: 1075,
     desc: '', variant: '胡桃木色', kind: 'chair', uses: ['RECEPTION'],
   }
@@ -36,12 +37,17 @@ try {
     categoryPath: ['椅类'], colorPrimaryName: '胡桃木色', primaryImageUrl: null, retailPrice: 1075,
     status: 'active', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z',
   }
+  const staffDesk = { ...imported, rspuId: 'STAFF-D', productName: '1.2米双人位职员台', categoryPath: ['办公家具'] }
+  const localDesk = { id: 'LOCAL-D', name: '1.2米单人位职员台左', categoryCode: 'OF', factoryModel: 'D-1200' }
+  const executiveDesk = { ...staffDesk, rspuId: 'EXEC-D', productName: '2.6米高管台右' }
+  const localExecutiveDesk = { ...localDesk, id: 'LOCAL-E', name: '3米高管台左' }
   const detail = {
     ...imported, description: '测试商品', sourceChannel: 'SHARED', ownerFactoryCode: null,
     sourceFactoryName: null, deletedAt: null, images: [],
     variants: [{
       variantId, displayName: '胡桃木色', sizeCode: '510×540×780', sizeText: '510×540×780',
       dimensions: '510×540×780', dimensionsText: '510×540×780', widthMm: 510,
+      retailPrice: 1075,
       packageCount: 1, packageVolumeCbm: null, grossWeight: null,
       colorCode: 'WALNUT', colorText: '胡桃木色', materialCode: 'WOOD', materialText: '实木',
       status: 'active', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z',
@@ -54,17 +60,35 @@ try {
   const localCandidateProduct = { ...product, id: 'OFFICE-LOCAL-' + localVariantId,
     rspuId: 'OFFICE-LOCAL-' + local.id, variantId: localVariantId, name: local.name, price: 0 }
   let showShared = true
-  let pauseNextDraft = false
-  let releaseDraft
-  const draftGate = new Promise(resolve => { releaseDraft = resolve })
+  let pauseNextSelection = false
+  let releaseSelection
+  let selectionGate = new Promise(resolve => { releaseSelection = resolve })
+  let failNextRecommendation = false
+  let failNextSmartSearch = false
+  let overrideRecommendationCandidates = null
+  let rejectSelectionMessage = ''
+  let pauseNextRecommendation = false
+  let recommendationGate = Promise.resolve()
+  let releaseRecommendation = () => {}
+  let onRecommendationStarted = () => {}
   const candidate = { product, tier: 'CLOSE', fitRatio: 0.98, relevanceScore: 98, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类四脚结构' }
   let saved
   let selectionRequest
+  let canvasWrites = 0
+  let rejectCanvasWrites = false
+  let expiredImageRequests = 0
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
   await context.route('**/api/v1/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: '成功', data }) })
+    if (path === '/api/v1/images/expired' || path === '/api/v1/office/local-products/images/expired') {
+      expiredImageRequests++
+      return route.fulfill({ json: { code: 404, message: '图片不存在', data: null } })
+    }
+    if (path === '/api/v1/images/chair' || path === '/api/v1/office/local-products/images/reference') {
+      return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>' })
+    }
     if (path === '/api/v1/office/projects' && request.method() === 'GET') return respond([{
       projectId: floorId, name: '选品导航测试项目', customerRequirements: '', requirementsRevision: 1,
       leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
@@ -76,27 +100,80 @@ try {
     }
     if (path === `/api/v1/office/projects/${floorId}/canvas`) {
       if (request.method() === 'PUT') {
+        canvasWrites++
+        if (rejectCanvasWrites) return respond(null, 403)
         saved = request.postDataJSON()
-        if (pauseNextDraft) {
-          pauseNextDraft = false
-          await draftGate
-        }
         return respond(saved)
       }
       return respond(saved)
     }
+    if (path === '/api/v1/products/STAFF-D') return respond({ ...detail, ...staffDesk })
     if (path === '/api/v1/products/WG-1938') return respond(detail)
     if (path === '/api/v1/office/products') return respond(showShared ? [product] : [localCandidateProduct])
+    if (path === `/api/v1/office/projects/${floorId}/module-recommendations` && request.method() === 'POST') {
+      if (failNextRecommendation) {
+        failNextRecommendation = false
+        return respond(null, 503)
+      }
+      if (pauseNextRecommendation) {
+        pauseNextRecommendation = false
+        onRecommendationStarted()
+        await recommendationGate
+      }
+      const body = request.postDataJSON()
+      // 框式推荐：每个家具只返回该家具适配的候选。这里以办公椅/访客椅的公共 WG-1938
+      // 和本地 LOCAL-CHAIR-V2 为代表，其它家具返回空集合。
+      const moduleId = body.moduleId
+      const chairCandidates = overrideRecommendationCandidates
+        ? overrideRecommendationCandidates
+        : moduleId === 'C1' || moduleId === 'C2'
+          ? showShared
+            ? [{ product, tier: 'CLOSE', fitRatio: 1, relevanceScore: 98, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类 · 商品分类' }]
+            : [{ product: localCandidateProduct, tier: 'CLOSE', fitRatio: 1, relevanceScore: 98, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类 · 商品分类' }]
+          : []
+      return respond({
+        moduleId,
+        zoneId: body.zoneId,
+        canvasRevision: body.canvasRevision,
+        widthMm: 510,
+        depthMm: 540,
+        targetCategory: '访客椅',
+        sameModuleCount: 2,
+        missingDimensions: 0,
+        eligibleVariantCount: chairCandidates.length,
+        candidates: chairCandidates,
+      })
+    }
     if (path === '/api/v1/office/local-products/LOCAL-CHAIR') {
       return respond({ product: local, variants: [
         { id: 'LOCAL-CHAIR-V1', name: '本地规格 1', widthMm: 500, depthMm: 540, heightMm: 780 },
         { id: localVariantId, name: '本地规格 2', widthMm: 510, depthMm: 540, heightMm: 780 },
       ], images: [], canWrite: false })
     }
+    if (path === '/api/v1/products/browse/search' && request.method() === 'POST') {
+      if (failNextSmartSearch) {
+        failNextSmartSearch = false
+        return respond(null, 503)
+      }
+      return respond({ searchId: 'SMART-SEARCH-1', keywordOnly: false })
+    }
     if (path === '/api/v1/products/browse/facets') return respond({ localCategories: showShared ? [] : ['椅类'],
-      sharedCategories: showShared ? ['椅类', '职员桌', '家具 / 桌类 / 大班台', '家具 / 桌子'] : [], colors: ['胡桃木色'], sharedUnavailable: false, advanced: { groups: {} } })
+      sharedCategories: showShared ? ['椅类', '办公家具', '家具 / 桌子'] : [], colors: ['胡桃木色'], sharedUnavailable: false, advanced: { groups: {} } })
+    if (path === '/api/v1/products/browse/suggestions') {
+      const query = new URL(request.url()).searchParams
+      const executive = query.get('search') === '高管桌'
+      const names = [executive ? localExecutiveDesk.name : localDesk.name]
+      if (showShared && query.get('includeShared') === 'true') names.push(executive ? executiveDesk.productName : staffDesk.productName)
+      return respond(names)
+    }
     if (path === '/api/v1/products/browse') {
       const query = new URL(request.url()).searchParams
+      if (['职员桌', '员工桌', '高管桌'].includes(query.get('search')) && !query.get('category')) {
+        const executive = query.get('search') === '高管桌'
+        const rows = [{ local: executive ? localExecutiveDesk : localDesk, shared: null }]
+        if (showShared) rows.push({ local: null, shared: executive ? executiveDesk : staffDesk })
+        return respond({ rows, total: rows.length, catalogTotal: 4, localTotal: 1, canManageLocal: false, sharedUnavailable: false })
+      }
       const rows = showShared ? [{ local: null, shared: imported }]
         : !query.get('status') && !query.get('category')?.startsWith('shared:') ? [{ local, shared: null }] : []
       return respond({ rows, total: rows.length, catalogTotal: 1,
@@ -105,9 +182,18 @@ try {
     if (path === `/api/v1/office/projects/${floorId}/module-products`) {
       const body = request.postDataJSON()
       selectionRequest = body
+      if (pauseNextSelection) {
+        pauseNextSelection = false
+        await selectionGate
+      }
+      if (rejectSelectionMessage) {
+        const message = rejectSelectionMessage
+        rejectSelectionMessage = ''
+        return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 400, message }) })
+      }
       const matchProduct = body.productId === localCandidateProduct.id ? localCandidateProduct
-      : { ...product, id: body.productId, variantId: body.productId }
-    const match = { ...candidate, product: matchProduct }
+        : { ...product, id: body.productId, variantId: body.productId }
+      const match = { ...candidate, product: matchProduct }
       for (const item of saved.objects) {
         if (!body.targetIds.includes(item.id)) continue
         item.productId = body.productId
@@ -123,6 +209,21 @@ try {
   // 直接打开商品库：没有选品上下文，底部栏不应出现。
   await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
   assert.equal(await page.getByTestId('catalog-selection-tray').count(), 0, '直接进入商品库不显示底部选品栏')
+
+  const ordinarySearch = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
+  await ordinarySearch.fill('职员桌')
+  await page.getByRole('listbox').waitFor()
+  await ordinarySearch.press('Enter')
+  await page.getByTestId('product-card-STAFF-D').waitFor()
+  assert.equal(await ordinarySearch.inputValue(), '职员桌')
+  assert.equal(await page.getByTestId('product-card-WG-1938').count(), 0)
+
+  await ordinarySearch.fill('高管桌')
+  await page.getByRole('option', { name: executiveDesk.productName }).waitFor()
+  await ordinarySearch.press('Enter')
+  await page.getByTestId('product-card-EXEC-D').waitFor()
+  await page.getByText(localExecutiveDesk.name, { exact: true }).waitFor()
+  assert.equal(await ordinarySearch.inputValue(), '高管桌')
 
   await page.goto(`${baseUrl}/canvas?floorId=${floorId}`, { waitUntil: 'networkidle' })
   saved = await page.evaluate(floor => {
@@ -177,44 +278,133 @@ try {
   await action.click()
   await page.waitForURL(url => url.pathname === '/products')
   assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'C1,C2', '第一次去选品按底部栏顺序落到第一个位置')
-  assert.equal(new URL(page.url()).searchParams.get('category'), '椅类')
+  assert.equal(new URL(page.url()).searchParams.get('category'), null, '去选品不再带 category，改走框式推荐')
 
   const tray = page.getByTestId('catalog-selection-tray')
   await tray.waitFor()
   assert.match(await tray.textContent(), /四脚访客椅/)
   assert.match(await tray.textContent(), /已选 0\/5 个位置/)
-  await page.waitForFunction(() => {
-    const select = document.querySelector('select[aria-label="筛选产品分类"]')
-    return select instanceof HTMLSelectElement && select.value === 'shared:椅类'
-  })
-  assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), 'shared:椅类')
+  await page.getByTestId('catalog-selection-hint').waitFor()
+  assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /四脚访客椅/)
+  assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品 · 匹配规格 1 条/)
+  // 选品上下文里搜索框、分类、颜色、高级筛选、组合、收藏入口都要保留，且推荐模式下立即可用（不能灰掉）。
+  const initialSearch = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
+  const initialCategory = page.getByRole('combobox', { name: '筛选产品分类' })
+  const initialColor = page.getByRole('combobox', { name: '筛选商品颜色' })
+  await initialSearch.waitFor()
+  await initialCategory.waitFor()
+  await initialColor.waitFor()
+  assert.equal(await initialSearch.isDisabled(), false, '推荐模式下搜索框立即可用')
+  assert.equal(await initialCategory.isDisabled(), false, '推荐模式下分类筛选立即可用')
+  assert.equal(await initialColor.isDisabled(), false, '推荐模式下颜色筛选立即可用')
+  const facetsLoad = page.waitForResponse(res => new URL(res.url()).pathname === '/api/v1/products/browse/facets')
+  await initialCategory.focus()
+  await facetsLoad
+  await page.waitForFunction(() => !!document.querySelector('select[aria-label="筛选产品分类"] option[value="shared:椅类"]'))
+  await page.getByRole('switch', { name: '公共库' }).waitFor()
+  await page.getByTestId('product-card-WG-1938').waitFor()
   assert.equal(await page.getByRole('combobox', { name: '筛选商品状态' }).count(), 0)
 
-  // 商品库底部栏点击其他位置：切换品类筛选。
+  const recommendationCard = page.getByTestId('product-card-WG-1938')
+  await recommendationCard.getByText('1 个适配规格 · 100% 贴合').waitFor()
+  await recommendationCard.getByRole('button', { name: /项目收藏/ }).click()
+  const favoriteDialog = page.getByRole('dialog', { name: '收藏商品' })
+  await favoriteDialog.getByRole('tab', { name: '项目收藏', selected: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await recommendationCard.getByRole('button', { name: /个人收藏/ }).click()
+  await favoriteDialog.getByRole('tab', { name: '个人收藏', selected: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await recommendationCard.getByRole('button', { name: /加入组合/ }).click()
+  await page.getByRole('dialog', { name: '命名组合' }).waitFor()
+  await page.keyboard.press('Escape')
+
+  // 用户退出推荐视图后回到普通商品库（保留 selectFor 上下文，卡片仍能进入详情选品）。
+  await page.getByTestId('catalog-selection-exit').click()
+  await page.waitForFunction(() => !document.querySelector('[data-testid="catalog-selection-hint"]'))
+  await page.getByTestId('catalog-selection-context').waitFor()
+  assert.match(await page.getByTestId('catalog-selection-context').textContent(), /四脚访客椅/)
+  await page.getByTestId('product-card-WG-1938').waitFor()
+  await page.getByRole('combobox', { name: '筛选产品分类' }).selectOption('shared:椅类')
+  const writesBeforeDetail = canvasWrites
+  rejectCanvasWrites = true
+  await page.getByTestId('product-card-WG-1938').getByRole('link').click()
+  await page.getByTestId('catalog-matched-variants').waitFor()
+  assert.equal(canvasWrites, writesBeforeDetail, '打开已保存布局的详情直接读取推荐，即使写入不被允许')
+  await page.getByRole('link', { name: '返回商品库', exact: true }).first().click()
+  await page.getByTestId('product-card-WG-1938').waitFor()
+  await page.getByTestId('catalog-selection-context').waitFor()
+  await page.waitForFunction(() => document.querySelector('select[aria-label="筛选产品分类"]')?.value === 'shared:椅类')
+  assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'C1,C2')
+  assert.equal(await page.getByTestId('catalog-selection-hint').count(), 0)
+  rejectCanvasWrites = false
+  // 再点槽位回到推荐视图。
+  await page.getByTestId('catalog-selection-slot-C1').click()
+  await page.getByTestId('product-card-WG-1938').waitFor()
+  await page.getByTestId('catalog-selection-hint').waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent?.includes('候选 1 个商品'))
+  assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
+
+  // 商品库底部栏点击其他位置：切到该家具的框式推荐。
   await page.getByTestId('catalog-selection-slot-D1').click()
   await page.waitForURL(url => new URL(url).searchParams.get('targetIds') === 'D1')
-  assert.equal(new URL(page.url()).searchParams.get('category'), '职员桌')
-  await page.waitForFunction(() => {
-    const select = document.querySelector('select[aria-label="筛选产品分类"]')
-    return select instanceof HTMLSelectElement && select.value === 'shared:职员桌'
-  })
+  assert.equal(new URL(page.url()).searchParams.get('search'), '职员桌')
+  const deskSearch = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
+  await page.getByText(localDesk.name, { exact: true }).first().waitFor()
+  await page.getByTestId('product-card-STAFF-D').waitFor()
+  assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), '')
+  assert.equal(await deskSearch.inputValue(), '职员桌')
+  assert.equal(await page.getByTestId('catalog-selection-category-fallback').count(), 0)
+  assert.equal(await page.getByTestId('product-card-WG-1938').count(), 0)
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('product-card-STAFF-D').waitFor()
+  await deskSearch.fill('员工桌')
+  await deskSearch.press('Enter')
+  await page.waitForURL(url => url.searchParams.get('search') === '员工桌')
+  await page.getByTestId('product-card-STAFF-D').click()
+  await page.waitForURL(url => url.pathname === '/products/STAFF-D' && url.searchParams.get('targetIds') === 'D1')
+  await page.getByRole('link', { name: '返回商品库' }).first().click()
+  await page.waitForURL(url => url.pathname === '/products' && url.searchParams.get('search') === '员工桌')
+  await page.getByTestId('product-card-STAFF-D').waitFor()
+  assert.equal(await deskSearch.inputValue(), '员工桌')
+  const legacyDesk = new URL(page.url())
+  legacyDesk.searchParams.delete('search')
+  legacyDesk.searchParams.set('category', '职员桌')
+  await page.goto(legacyDesk.href, { waitUntil: 'networkidle' })
+  await page.getByTestId('product-card-STAFF-D').waitFor()
+  assert.equal(await deskSearch.inputValue(), '职员桌')
+  await page.getByRole('button', { name: '查看适配推荐' }).click()
+  await page.waitForFunction(() => /职员直线桌/.test(document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent || ''))
+  await page.getByTestId('catalog-selection-exit').click()
+  await page.waitForURL(url => url.searchParams.get('catalogMode') === 'browse' && !url.searchParams.has('category') && !url.searchParams.has('search'))
+  await page.reload({ waitUntil: 'networkidle' })
+  assert.equal(await deskSearch.inputValue(), '')
+  await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.waitForURL(url => new URL(url).searchParams.get('targetIds') === 'C1,C2')
 
-  // 家具分类「高管桌」按别名匹配到商品库的「大班台」路径。
   await page.getByTestId('catalog-selection-slot-G1').click()
-  await page.waitForURL(url => new URL(url).searchParams.get('targetIds') === 'G1')
-  await page.waitForFunction(() => {
-    const select = document.querySelector('select[aria-label="筛选产品分类"]')
-    return select instanceof HTMLSelectElement && select.value === 'shared:家具 / 桌类 / 大班台'
-  })
-  assert.equal(await page.getByRole('searchbox', { name: '搜索商品名称或编码' }).inputValue(), '')
+  await page.waitForURL(url => url.searchParams.get('targetIds') === 'G1' && url.searchParams.get('search') === '高管桌')
+  await page.getByTestId('product-card-EXEC-D').waitFor()
+  await page.getByText(localExecutiveDesk.name, { exact: true }).waitFor()
+  assert.equal(await deskSearch.inputValue(), '高管桌')
+  assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), '')
+  assert.equal(await page.getByTestId('catalog-selection-category-fallback').count(), 0)
+  assert.equal(await page.getByTestId('product-card-WG-1938').count(), 0)
+  const legacyExecutive = new URL(page.url())
+  legacyExecutive.searchParams.delete('search')
+  legacyExecutive.searchParams.set('category', '高管桌')
+  await page.goto(legacyExecutive.href, { waitUntil: 'networkidle' })
+  await page.getByTestId('product-card-EXEC-D').waitFor()
+  assert.equal(await deskSearch.inputValue(), '高管桌')
   assert.equal(await page.getByTestId('catalog-selection-category-fallback').count(), 0)
 
   // 会议桌应匹配公共库的通用桌子分类，而不是清空分类显示全部商品。
   await page.getByTestId('catalog-selection-slot-T1').click()
   await page.waitForURL(url => url.searchParams.get('targetIds') === 'T1')
-  assert.equal(new URL(page.url()).searchParams.get('category'), '会议与洽谈')
+  await page.getByTestId('catalog-selection-hint').waitFor()
+  const legacyMeeting = new URL(page.url())
+  legacyMeeting.searchParams.set('category', '会议与洽谈')
+  await page.goto(legacyMeeting.href, { waitUntil: 'networkidle' })
   await page.waitForFunction(() => {
     const select = document.querySelector('select[aria-label="筛选产品分类"]')
     return select instanceof HTMLSelectElement && select.value === 'shared:家具 / 桌子'
@@ -224,27 +414,40 @@ try {
   // 没有对应品类的槽位不拿家具名当搜索词，保留当前可浏览商品。
   await page.getByTestId('catalog-selection-slot-X1').click()
   await page.waitForURL(url => new URL(url).searchParams.get('targetIds') === 'X1')
+  const legacyReception = new URL(page.url())
+  legacyReception.searchParams.set('category', '前台')
+  await page.goto(legacyReception.href, { waitUntil: 'networkidle' })
   await page.getByTestId('catalog-selection-category-fallback').waitFor()
   assert.match(await page.getByTestId('catalog-selection-category-fallback').textContent(), /前台工位/)
   assert.equal(await page.getByRole('searchbox', { name: '搜索商品名称或编码' }).inputValue(), '')
   assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), '')
   await page.getByTestId('product-card-WG-1938').waitFor()
 
-  // 分类未匹配只降级一次；刷新进入该上下文后，搜索 facets 也不能清空用户关键词。
-  await page.reload({ waitUntil: 'networkidle' })
-  await page.getByTestId('catalog-selection-category-fallback').waitFor()
-  const fallbackSearch = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
-  await fallbackSearch.fill('WG-1938')
-  await Promise.all([
-    page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/products/browse'
-      && new URL(response.url()).searchParams.get('search') === 'WG-1938'),
-    fallbackSearch.press('Enter'),
-  ])
-  await page.waitForTimeout(250)
-  assert.equal(await fallbackSearch.inputValue(), 'WG-1938', '分类 facets 刷新后仍保留用户搜索词')
+  // 框式推荐无候选时展示空态，不回退到全库分类筛选。
+  await page.getByTestId('catalog-selection-slot-X1').click()
+  await page.waitForURL(url => new URL(url).searchParams.get('targetIds') === 'X1')
+  await page.waitForFunction(() => /前台工位/.test(document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent || ''))
+  await page.getByText('暂无适配的商品', { exact: true }).waitFor()
+  assert.equal(await page.getByTestId('product-card-WG-1938').count(), 0, '无候选时不展示任何商品卡')
 
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.waitForURL(url => new URL(url).searchParams.get('targetIds') === 'C1,C2')
+
+  // 更高版本的本地草稿尚未写回时，详情读取适配推荐前应保存一次。
+  await page.getByTestId('product-card-WG-1938').waitFor()
+  const writesBeforeDirtyDetail = canvasWrites
+  const dirtyRevision = await page.evaluate(() => {
+    const pinia = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia
+    const office = pinia._s.get('office')
+    office.objects.find(item => item.id === 'C1').x += 1
+    return ++office.canvasRevision
+  })
+  await page.getByTestId('product-card-WG-1938').getByRole('link').click()
+  await page.getByTestId('catalog-matched-variants').waitFor()
+  assert.equal(canvasWrites, writesBeforeDirtyDetail + 1)
+  assert.equal(saved.revision, dirtyRevision)
+  await page.getByRole('link', { name: '返回商品库', exact: true }).last().click()
+  await page.getByTestId('product-card-WG-1938').waitFor()
 
   // 商品卡片仍然进入详情；详情页右下角可选择并填入当前槽位。
   await page.getByTestId('product-card-WG-1938').click()
@@ -256,17 +459,28 @@ try {
   await chooseButton.waitFor()
   assert.match(await chooseButton.textContent(), /选择该商品/)
   const specification = page.getByLabel('选择规格', { exact: true })
-  assert.equal(await specification.inputValue(), variantId)
-  pauseNextDraft = true
-  const draftRequest = page.waitForRequest(request => request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/canvas'))
+  // 适配规格清单应可见。
+  await page.getByTestId('catalog-matched-variants').waitFor()
+  assert.equal(await page.getByTestId(`catalog-matched-variant-${variantId}`).count(), 1)
+  assert.equal(await specification.inputValue(), variantId, '选品模式默认选中框式推荐的首个适配规格')
+  const publicVariantIds = await specification.locator('option').evaluateAll(options => options.map(option => option.value))
+  assert.deepEqual(publicVariantIds, [variantId, otherVariantId], '推荐规格排首位，同时保留其余在售规格')
+  // 手动切换到非推荐在售规格：按钮保持可点，由后端核验是否可用；不通过时展示后端原因。
+  await specification.selectOption(otherVariantId)
+  assert.equal(await chooseButton.isDisabled(), false, '非推荐在售规格允许提交系统核验')
+  rejectSelectionMessage = '商品规格或品类与当前家具不匹配'
   await chooseButton.click()
-  await draftRequest
+  await page.getByText('商品规格或品类与当前家具不匹配').waitFor()
+  assert.equal(selectionRequest.productId, otherVariantId)
+  // 切回推荐适配规格完成选品。
+  await specification.selectOption(variantId)
+  assert.equal(await specification.inputValue(), variantId)
+  pauseNextSelection = true
+  const bindRequest = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/module-products'))
+  await chooseButton.click()
+  await bindRequest
   assert.equal(await specification.isDisabled(), true, '核验期间不能变更规格')
-  await specification.evaluate((select, id) => {
-    select.value = id
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-  }, otherVariantId)
-  releaseDraft()
+  releaseSelection()
 
   await page.waitForURL(url => url.pathname === '/products')
   assert.deepEqual(selectionRequest.targetIds, ['C1', 'C2'])
@@ -305,6 +519,42 @@ try {
   await page.getByTestId('product-card-OFFICE-LOCAL-' + local.id).waitFor()
   assert.equal((await selectedPrice.textContent())?.trim(), '待报价', '关库后不再显示旧公共目录价格')
   assert.match(await tray.textContent(), /已选 1\/5 个位置/)
+  // 历史公共商品图片失效，当前可见本地目录中有名称、尺寸、颜色完全相同的规格。
+  await page.waitForFunction(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').catalogStatus === 'ready')
+  const reference = { ...product, id: 'OFFICE-LOCAL-V1', rspuId: 'OFFICE-LOCAL-P1', variantId: 'V1',
+    imageUrl: '/api/v1/office/local-products/images/reference', price: 821 }
+  const setCatalog = products => page.evaluate(items => {
+    document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').products = items
+  }, products)
+  await setCatalog([reference])
+  await selectedSlot.locator('img[src$="/images/chair"]').evaluate(img => img.decode())
+  assert.doesNotMatch(await selectedSlot.textContent(), /参考图/, '有效原图优先')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    for (const item of store.objects.filter(item => ['C1', 'C2'].includes(item.id))) {
+      item.productSelection.product.imageUrl = '/api/v1/images/expired'
+    }
+  })
+  await selectedSlot.getByText('参考图', { exact: true }).waitFor()
+  await selectedSlot.hover()
+  const referenceImages = tray.locator('img[src$="/images/reference"]')
+  await referenceImages.nth(2).waitFor()
+  assert.equal(await referenceImages.count(), 3)
+  await referenceImages.evaluateAll(images => Promise.all(images.map(img => img.decode())))
+  assert.equal(expiredImageRequests, 1, '展开子项时不重复请求失效图片')
+  assert.equal((await selectedPrice.textContent())?.trim(), '待报价', '参考图不改变原选品价格')
+  const glyph = selectedSlot.locator('svg[data-furniture-template]')
+  for (const products of [[{ ...reference, colorPrimaryName: '白色' }], [{ ...reference, widthMm: 511 }],
+    [reference, { ...reference, id: 'OFFICE-LOCAL-V2', rspuId: 'OFFICE-LOCAL-P2' }]]) {
+    await setCatalog(products)
+    await glyph.waitFor()
+    assert.equal(await tray.locator('img').count(), 0, '同名但规格不符或匹配不唯一时仅展示家具示意图')
+  }
+  const failedReference = page.waitForResponse(response => response.url().endsWith('/local-products/images/expired'))
+  await setCatalog([{ ...reference, imageUrl: '/api/v1/office/local-products/images/expired' }])
+  await failedReference
+  await glyph.waitFor()
+  await page.keyboard.press('Escape')
   await sharedCatalogSwitch.click()
   await page.getByText('公共库已开启，对整个工作区生效', { exact: true }).waitFor()
   await page.waitForFunction(() =>
@@ -316,12 +566,13 @@ try {
   assert.equal(final.objects.find(item => item.id === 'D1').productId, '', '非目标家具不得被绑定')
   assert.equal(final.cart.length, 2)
 
-  // 同组角标：组号-子序号，单件组不标；画布单选家具提供「单独选品」入口。
+  // 同组角标逐件关联选品：已选显示勾加组号，单件未选组不标。
   await page.goto(`${baseUrl}/canvas?mode=design&view=products&floorId=${floorId}&zoneId=Z`, { waitUntil: 'networkidle' })
   await page.getByTestId('canvas-furniture-strip').waitFor()
-  assert.equal(await page.getByTestId('furniture-group-badge-C1').textContent(), '1-1', '同组第一把角标为组号-子序号')
-  assert.equal(await page.getByTestId('furniture-group-badge-C2').textContent(), '1-2')
-  assert.equal(await page.getByTestId('furniture-group-badge-D1').count(), 0, '单件组不显示角标')
+  assert.equal(await page.getByTestId('furniture-group-badge-C1').textContent(), '✓ 1-1', '同组第一把已选品显示勾加组号')
+  assert.equal(await page.getByTestId('furniture-group-badge-C2').textContent(), '✓ 1-2', '同组第二把已选品显示勾加组号')
+  assert.equal(await page.getByTestId('furniture-group-badge-D1').count(), 0, '单件未选组不显示角标')
+  assert.equal(await page.getByTestId('furniture-selection-badge-D1').count(), 0, '单件未选品不显示中心勾')
   await page.getByTestId('furniture-strip-item-C1').hover()
   const canvasDetails = page.getByTestId('catalog-selection-items-C1')
   await canvasDetails.waitFor()
@@ -374,7 +625,7 @@ try {
   await page.getByTestId('catalog-selection-action').click()
   await page.waitForURL(url => url.pathname === '/products')
   assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'T1', '选中会议桌位置后去选品应优先进入该位置')
-  assert.equal(new URL(page.url()).searchParams.get('category'), '会议与洽谈')
+  assert.equal(new URL(page.url()).searchParams.get('category'), null)
 
   await page.goto(canvasUrl, { waitUntil: 'networkidle' })
   await page.getByTestId('canvas-furniture-strip').waitFor()
@@ -395,7 +646,7 @@ try {
   await page.getByTestId('catalog-selection-action').click()
   await page.waitForURL(url => url.pathname === '/products')
   assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'C1,C2', '选中已选位置去选品进入整组')
-  assert.equal(new URL(page.url()).searchParams.get('category'), '椅类')
+  assert.equal(new URL(page.url()).searchParams.get('category'), null)
 
   // 悬停子项点击后底部卡片切换展示该子项，且去选品只带这一件。
   await page.goto(canvasUrl, { waitUntil: 'networkidle' })
@@ -417,7 +668,7 @@ try {
   await page.getByTestId('catalog-selection-action').click()
   await page.waitForURL(url => url.pathname === '/products')
   assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'C2', '组内单件选中后去选品只带该件')
-  assert.equal(new URL(page.url()).searchParams.get('category'), '椅类')
+  assert.equal(new URL(page.url()).searchParams.get('category'), null)
 
   // 部分已选：去选品落到该组且只带未选家具，提交不覆盖已选。
   await page.goto(`${baseUrl}/canvas?mode=design&view=products&floorId=${floorId}&zoneId=Z`, { waitUntil: 'networkidle' })
@@ -458,7 +709,9 @@ try {
   assert.equal(selectionRequest.moduleId, 'C2')
   assert.equal(selectionRequest.applyToSameModules, false)
   const c1After = await page.evaluate(floor => JSON.parse(localStorage.getItem(`rsdp-office-v01:MOCK-USER:${floor}`)).objects.find(item => item.id === 'C1').productSelection, floorId)
-  assert.deepEqual(c1After, c1Before, '已选家具的原选品不被覆盖')
+  assert.equal(c1After?.product?.id, c1Before?.product?.id, '已选家具商品 ID 不被覆盖')
+  assert.equal(c1After?.product?.variantId, c1Before?.product?.variantId, '已选家具变体 ID 不被覆盖')
+  assert.equal(c1After?.cartLineId, c1Before?.cartLineId, '已选家具清单行不被覆盖')
   await page.waitForFunction(() => /已选 1\/5 个位置/.test(document.querySelector('[data-testid="catalog-selection-tray"]')?.textContent || ''))
 
   // 全已选：详情页「整组替换 / 仅换此把」。
@@ -487,23 +740,19 @@ try {
   await page.waitForURL(url => url.pathname === '/products')
   assert.deepEqual(selectionRequest.targetIds, ['C1', 'C2'], '整组替换绑定整组')
   assert.equal(selectionRequest.applyToSameModules, true)
-  // 关闭公共库时，槽位仍能用本地品类找到商品，并绑定无参考价的具体规格。
+  // 关闭公共库时，框式推荐只返回本地候选，详情写回本地规格。
   showShared = false
-  await page.goto(`${baseUrl}/products?selectFor=1&floorId=${floorId}&zoneId=Z&targetIds=C2&category=椅类`)
+  await page.goto(`${baseUrl}/products?selectFor=1&floorId=${floorId}&zoneId=Z&targetIds=C2`)
   const localCard = page.getByTestId('product-card-OFFICE-LOCAL-' + local.id)
   await localCard.waitFor()
-  const localBrowse = page.waitForResponse(response => {
-    const url = new URL(response.url())
-    return url.pathname === '/api/v1/products/browse' && url.searchParams.get('category') === 'local:椅类'
-  })
-  await page.getByTestId('catalog-selection-slot-D1').click()
-  await page.waitForURL(url => url.searchParams.get('targetIds') === 'D1')
-  await page.getByTestId('catalog-selection-slot-C1').click()
-  assert.equal(new URL((await localBrowse).url()).searchParams.get('status'), null)
   await localCard.click()
   await page.waitForURL(url => url.pathname === '/products/local/' + local.id)
   assert.equal(new URL(page.url()).searchParams.get('selectFor'), '1')
-  await page.getByLabel('选择规格', { exact: true }).selectOption(localVariantId)
+  await page.getByTestId('catalog-matched-variants').waitFor()
+  const localSpec = page.getByLabel('选择规格', { exact: true })
+  const localSpecIds = await localSpec.locator('option').evaluateAll(options => options.map(option => option.value))
+  assert.deepEqual(localSpecIds, [localVariantId, 'LOCAL-CHAIR-V1'], '本地商品同样推荐规格优先且保留其他规格')
+  await localSpec.selectOption(localVariantId)
   await page.getByTestId('catalog-apply-scope-single').check()
   await page.getByTestId('catalog-single-target').selectOption('C2')
   await page.getByTestId('catalog-select-product').click()
@@ -641,18 +890,70 @@ try {
   })
   assert.deepEqual(fallbackPrices, { snapshot: '¥680', local: '待报价' }, '公共商品退出缓存后回退快照，本地零价商品显示待报价')
 
-  // 清空分类后进入详情，返回商品库不应恢复旧分类。
-  await page.getByRole('combobox', { name: '筛选产品分类' }).selectOption('')
-  await page.waitForFunction(() => !new URL(location.href).searchParams.has('category'))
-  const localCardAfterClear = page.getByTestId('product-card-OFFICE-LOCAL-' + local.id)
-  await localCardAfterClear.waitFor()
-  await localCardAfterClear.click()
-  await page.waitForURL(url => url.pathname === '/products/local/' + local.id)
-  assert.equal(new URL(page.url()).searchParams.has('category'), false, '清空分类后详情不应携带旧分类')
-  await page.getByRole('link', { name: '返回商品库' }).first().click()
+  // 首次推荐失败（503）：应显示错误面板与重试入口，而不是直接展示普通商品列表；重试后恢复推荐。
+  showShared = true
+  failNextRecommendation = true
+  await page.goto(`${baseUrl}/products?selectFor=1&floorId=${floorId}&zoneId=Z&targetIds=C1,C2`)
+  await page.getByText('适配推荐加载失败', { exact: true }).waitFor()
+  assert.equal(await page.getByTestId('product-card-WG-1938').count(), 0, '推荐失败时不直接落回普通商品卡')
+  await page.getByRole('button', { name: '重试' }).click()
+  await page.getByTestId('product-card-WG-1938').waitFor()
+  await page.getByTestId('catalog-selection-hint').waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent?.includes('候选 1 个商品'))
+  assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
+
+  // 迟到的推荐不能覆盖用户正在进行的搜索结果。
+  pauseNextRecommendation = true
+  recommendationGate = new Promise(resolve => { releaseRecommendation = resolve })
+  const recommendationStarted = new Promise(resolve => { onRecommendationStarted = resolve })
+  await page.goto(`${baseUrl}/products?selectFor=1&floorId=${floorId}&zoneId=Z&targetIds=C1,C2`)
+  await recommendationStarted
+  const searchbox = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
+  await searchbox.fill('黑色办公椅')
+  const browseRequest = page.waitForRequest(req => {
+    const url = new URL(req.url())
+    return url.pathname === '/api/v1/products/browse' && url.searchParams.get('search') === '黑色办公椅'
+  })
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await browseRequest
+  await page.getByTestId('catalog-selection-context').waitFor()
+  releaseRecommendation()
+  await page.waitForTimeout(300)
+  assert.equal(await page.getByTestId('catalog-selection-hint').count(), 0, '迟到推荐不得覆盖已切换的搜索结果')
+  assert.equal(await page.getByTestId('catalog-selection-context').count(), 1)
+  assert.equal(await searchbox.inputValue(), '黑色办公椅')
+
+  // 普通浏览中切换过分类后，再次点击底部槽位仍能正常回到框式推荐视图。
+  await page.getByRole('combobox', { name: '筛选产品分类' }).selectOption('shared:椅类')
+  await page.getByTestId('catalog-selection-slot-C1').click()
+  await page.getByTestId('product-card-WG-1938').waitFor()
+  await page.getByTestId('catalog-selection-hint').waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent?.includes('候选 1 个商品'))
+  assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
+
+  // 提交期间慢返回的推荐不得自动切换正在提交的规格。
+  showShared = false
+  pauseNextRecommendation = true
+  recommendationGate = new Promise(resolve => { releaseRecommendation = resolve })
+  const localRecStarted = new Promise(resolve => { onRecommendationStarted = resolve })
+  await page.goto(`${baseUrl}/products/local/${local.id}?selectFor=1&floorId=${floorId}&zoneId=Z&targetIds=C2`)
+  await localRecStarted
+  const localSpecWhilePending = page.getByLabel('选择规格', { exact: true })
+  await localSpecWhilePending.waitFor()
+  assert.equal(await localSpecWhilePending.inputValue(), 'LOCAL-CHAIR-V1', '推荐未返回前默认选中首个规格')
+  selectionGate = new Promise(resolve => { releaseSelection = resolve })
+  pauseNextSelection = true
+  const slowBindRequest = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/module-products'))
+  await page.getByTestId('catalog-select-product').click()
+  await slowBindRequest
+  // 在提交进行中放行推荐（推荐首推 LOCAL-CHAIR-V2），界面仍必须保持 LOCAL-CHAIR-V1。
+  releaseRecommendation()
+  await page.waitForTimeout(250)
+  assert.equal(await localSpecWhilePending.inputValue(), 'LOCAL-CHAIR-V1', '提交期间慢返回推荐不得自动切换界面规格')
+  releaseSelection()
   await page.waitForURL(url => url.pathname === '/products')
-  assert.equal(new URL(page.url()).searchParams.has('category'), false, '返回商品库不应恢复旧分类')
-  assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), '', '分类应保持清空')
+  assert.equal(selectionRequest.productId, 'OFFICE-LOCAL-LOCAL-CHAIR-V1', '提交请求与界面保持一致')
+  await page.getByTestId('product-card-OFFICE-LOCAL-' + local.id).waitFor()
 
   // 同组选中已经选品和待选品的两件家具，提交前明确提示会替换的数量。
   showShared = true
@@ -680,8 +981,75 @@ try {
   assert.equal(saved.objects.find(item => item.id === newChairId).productId, otherVariantId)
   assert.equal(saved.objects.find(item => item.id === 'C2').productId, unaffectedVariant, '同组未选中的家具保持原选品')
 
+  // 场景 A：推荐模式下切换公共库开关后，描述搜款返回 503 时不应卡在「正在加载商品」且刷新按钮保持可用。
+  showShared = true
+  await page.goto(canvasUrl, { waitUntil: 'networkidle' })
+  await actionReady()
+  await page.locator('[data-id="C1"]').click()
+  await page.getByTestId('catalog-selection-action').click()
+  await page.waitForURL(url => url.pathname === '/products')
+  await page.getByTestId('product-card-WG-1938').waitFor()
+  const switchBtn = page.getByRole('switch', { name: '公共库' })
+  const localRecAfterSwitch = page.waitForResponse(res => new URL(res.url()).pathname.endsWith('/module-recommendations'))
+  await switchBtn.click()
+  await localRecAfterSwitch
+  await page.getByTestId('product-card-OFFICE-LOCAL-' + local.id).waitFor()
+  await page.getByRole('button', { name: '描述搜款' }).click()
+  await page.getByRole('searchbox', { name: '输入商品描述' }).fill('黑色办公椅')
+  failNextSmartSearch = true
+  const failedSearchRes = page.waitForResponse(res => new URL(res.url()).pathname === '/api/v1/products/browse/search')
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await failedSearchRes
+  await page.getByRole('alert').waitFor()
+  assert.equal(await page.locator('[aria-label="正在加载商品"]').count(), 0, '描述搜款失败后列表不得卡在正在加载')
+  assert.equal(await page.getByTestId('catalog-selection-hint').isVisible(), true, '描述搜款失败后保留原推荐视图')
+  assert.equal(await page.getByTestId('product-card-OFFICE-LOCAL-' + local.id).isVisible(), true, '原推荐商品卡保持可见')
+  const refreshBtn = page.getByRole('button', { name: '刷新商品列表' })
+  assert.equal(await refreshBtn.isDisabled(), false, '描述搜款失败后刷新按钮仍可点击')
+  const refreshRec = page.waitForResponse(res => new URL(res.url()).pathname.endsWith('/module-recommendations'))
+  await refreshBtn.click()
+  await refreshRec
+  await page.getByTestId('product-card-OFFICE-LOCAL-' + local.id).waitFor()
+
+  // 场景 B1：推荐接口仅返回已失效旧规格 A 时，详情页过滤掉失效规格并默认选中首个在售规格，不显示「未知规格」。
+  showShared = true
+  overrideRecommendationCandidates = [{
+    product: { ...product, id: 'STALE-VARIANT-A', variantId: 'STALE-VARIANT-A', variant: '已下架旧规格' },
+    tier: 'CLOSE', fitRatio: 0.99, relevanceScore: 99, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类',
+  }]
+  const staleRecRes = page.waitForResponse(res => new URL(res.url()).pathname.endsWith('/module-recommendations'))
+  await page.goto(`${baseUrl}/products/WG-1938?selectFor=1&floorId=${floorId}&zoneId=Z&targetIds=C1`)
+  await staleRecRes
+  await page.getByText('框式推荐未匹配到本商品规格，仍可在上方选择在售规格提交系统核验。').waitFor()
+  const specSelectB1 = page.getByLabel('选择规格', { exact: true })
+  assert.equal(await specSelectB1.locator('option', { hasText: '未知规格' }).count(), 0, '不得渲染已失效的未知规格')
+  assert.equal(await specSelectB1.inputValue(), variantId, '无有效推荐规格时默认选中首个在售规格')
+  assert.equal(await page.getByTestId('catalog-select-product').isDisabled(), false, '默认选中在售规格后选择该商品可用')
+  await page.getByTestId('catalog-select-product').click()
+  await page.waitForURL(url => url.pathname === '/products')
+  assert.equal(selectionRequest.productId, variantId, '可直接提交首个在售规格')
+
+  // 场景 B2：推荐接口同时返回失效规格 A 与在售规格 B 时，过滤掉 A 并默认选中 B。
+  overrideRecommendationCandidates = [
+    {
+      product: { ...product, id: 'STALE-VARIANT-A', variantId: 'STALE-VARIANT-A', variant: '已下架旧规格' },
+      tier: 'CLOSE', fitRatio: 0.99, relevanceScore: 99, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类',
+    },
+    {
+      product: { ...product, id: otherVariantId, variantId: otherVariantId, variant: '另一规格' },
+      tier: 'CLOSE', fitRatio: 0.95, relevanceScore: 95, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类',
+    },
+  ]
+  await page.goto(`${baseUrl}/products/WG-1938?selectFor=1&floorId=${floorId}&zoneId=Z&targetIds=C1`)
+  await page.getByTestId('catalog-matched-variants').waitFor()
+  const specSelectB2 = page.getByLabel('选择规格', { exact: true })
+  assert.equal(await specSelectB2.locator('option', { hasText: '未知规格' }).count(), 0, '混合返回时也不得渲染未知规格')
+  assert.equal(await specSelectB2.inputValue(), otherVariantId, '过滤失效规格后应默认选中在售推荐规格 B')
+  assert.equal(await page.getByTestId('catalog-select-product').isDisabled(), false, '选中在售推荐规格 B 后选择该商品可用')
+  overrideRecommendationCandidates = null
+
   assert.deepEqual(errors, [], `页面不应有运行错误：${errors.join('; ')}`)
-  console.log('选品底部栏通过：直接进库不显示、全局去选品按序落位、槽位切换品类、详情选择回填且几何不变；同组角标、子项单独选品、部分已选只补选未选且不覆盖已选、整组替换/仅换此把、核验期间锁定规格、关库后绑定本地商品、多子项悬停明细、点击切换底部卡展示、八项滚动与弹层阴影。全部 API 模拟。')
+  console.log('选品底部栏通过：直接进库不显示、全局去选品按序落位、槽位切换走框式推荐、详情选择回填且几何不变；同组角标、子项单独选品、部分已选只补选未选且不覆盖已选、整组替换/仅换此把、核验期间锁定规格、关库后框式推荐返回本地候选并绑定本地规格、多子项悬停明细、点击切换底部卡展示、八项滚动与弹层阴影。全部 API 模拟。')
 } finally {
   await browser?.close()
   if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }
