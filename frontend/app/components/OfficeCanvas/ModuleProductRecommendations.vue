@@ -402,6 +402,15 @@ async function choose(candidate: ModuleProductCandidate) {
         <div v-if="!candidates.length" class="text-xs text-muted py-5 space-y-2">
           <p v-if="result.targetCategory === null">当前家具品类未确定。可回到「产品选型」选择对应的家具图例，再确认排版。</p>
           <template v-else-if="result.eligibleVariantCount === 0"><p>暂无符合推荐条件的在售规格，请核对商品和规格的在售状态。</p><NuxtLink to="/products" class="text-bronze underline">查看商品库</NuxtLink></template>
+          <template v-else-if="!sourceCandidates.length && result.missingDimensions && result.missingDimensions >= result.eligibleVariantCount">
+            <p>当前 {{ result.missingDimensions }} 个在售规格缺少可靠宽深，无法参与尺寸匹配，请先补核商品尺寸。</p>
+            <NuxtLink to="/products" class="text-bronze underline">查看商品库</NuxtLink>
+          </template>
+          <template v-else-if="!sourceCandidates.length && result.missingDimensions">
+            <p>暂无品类相关且尺寸可容纳的在售商品。</p>
+            <p>另有 {{ result.missingDimensions }} 个在售规格缺少可靠宽深，补核尺寸后可参与匹配。</p>
+            <NuxtLink to="/products" class="text-bronze underline">查看商品库</NuxtLink>
+          </template>
           <p v-else-if="!sourceCandidates.length">暂无品类相关且尺寸可容纳的在售商品。</p>
           <p v-else-if="!sizeCandidates.length">该尺寸档暂无商品，可切换其他档位。</p>
           <p v-else>当前颜色或搜索条件下无商品。<button class="text-bronze underline" @click="clearColorFilters">清空颜色与搜索</button></p>

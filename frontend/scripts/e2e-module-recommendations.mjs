@@ -30,7 +30,7 @@ try {
   const runtimeErrors = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') runtimeErrors.push(message.text()) })
-  let saved = null, empty = false, fail = false, unavailable = false, delayA = false, noCatalog = false, stall = false
+  let saved = null, empty = false, fail = false, unavailable = false, delayA = false, noCatalog = false, allMissingDimensions = false, stall = false
   let canvasSaves = 0
   let waitForSelection
   const selections = [], queries = []
@@ -128,7 +128,7 @@ try {
         && item.w === current.w && item.h === current.h
         && item.furnitureTemplateId === current.furnitureTemplateId
         && (item.heightMm ?? null) === (current.heightMm ?? null)).length
-      const response = { zoneId: body.zoneId, moduleId: body.moduleId, canvasRevision: body.canvasRevision, widthMm: current.w, depthMm: current.h, targetCategory: '办公桌', sameModuleCount, missingDimensions: noCatalog ? 0 : 1, eligibleVariantCount: noCatalog ? 0 : products.length + 1, candidates: empty || noCatalog ? [] : candidates }
+      const response = { zoneId: body.zoneId, moduleId: body.moduleId, canvasRevision: body.canvasRevision, widthMm: current.w, depthMm: current.h, targetCategory: '办公桌', sameModuleCount, missingDimensions: noCatalog ? 0 : allMissingDimensions ? 3 : 1, eligibleVariantCount: noCatalog ? 0 : allMissingDimensions ? 3 : products.length + 1, candidates: empty || noCatalog || allMissingDimensions ? [] : candidates }
       baseByModule.set(body.moduleId, response)
       if (delayA && body.moduleId === 'A' && !body.allowRotation) await new Promise(resolve => setTimeout(resolve, 900))
       if (fail) return respond(null, 503, '推荐服务暂不可用')
@@ -603,7 +603,16 @@ try {
   empty = true
   await panel.getByRole('button', { name: '重新匹配' }).click()
   await panel.getByText(/暂无品类相关且尺寸可容纳的在售商品/).waitFor()
+  await panel.getByText('另有 1 个在售规格缺少可靠宽深，补核尺寸后可参与匹配。').waitFor()
+  assert.equal(await panel.getByRole('link', { name: '查看商品库' }).getAttribute('href'), '/products')
   assert.equal(await panel.locator('[data-product-id]').count(), 0)
+  empty = false
+  allMissingDimensions = true
+  await panel.getByRole('button', { name: '重新匹配' }).click()
+  await panel.getByText('当前 3 个在售规格缺少可靠宽深，无法参与尺寸匹配，请先补核商品尺寸。').waitFor()
+  assert.equal(await panel.getByText(/暂无品类相关且尺寸可容纳的在售商品/).count(), 0)
+  assert.equal(await panel.getByRole('link', { name: '查看商品库' }).getAttribute('href'), '/products')
+  allMissingDimensions = false
   noCatalog = true
   await panel.getByRole('button', { name: '重新匹配' }).click()
   await panel.getByText('暂无符合推荐条件的在售规格，请核对商品和规格的在售状态。').waitFor()
