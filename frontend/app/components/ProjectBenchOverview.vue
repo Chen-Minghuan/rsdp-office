@@ -164,6 +164,10 @@ function roomRoute(zoneId: string) {
       </figure>
       <div class="flex min-w-0 flex-col justify-between gap-3">
         <h2 class="wrap-break-word text-xl font-bold leading-tight xl:text-2xl">{{ project.projectName }}</h2>
+        <p v-if="project.auditView" class="flex flex-wrap items-center gap-2 text-sm text-neutral-600">
+          <span class="wrap-break-word">{{ project.workspaceName || '未归属工作区' }}</span>
+          <span class="border border-bronze/40 px-1.5 py-px text-[11px] leading-4 text-bronze-dark">只读查看</span>
+        </p>
         <p class="text-sm text-neutral-600">{{ floors.length }} 个楼层</p>
       </div>
       <div class="min-w-0">
@@ -177,10 +181,10 @@ function roomRoute(zoneId: string) {
           <span class="grid text-xs leading-tight text-neutral-600"><span>距离</span><span>汇报提案</span></span>
           <span class="text-[clamp(1.65rem,3vw,3rem)] font-bold leading-none tracking-tight tabular-nums" data-testid="proposal-countdown">{{ proposalDays ?? '—' }}</span>
           <span v-if="proposalDays !== null" class="font-semibold">天</span>
-          <button type="button" aria-label="设置汇报提案日期" class="ml-auto rounded-lg p-2 text-neutral-600 hover:bg-accent-tint"
+          <button v-if="!project.auditView" type="button" aria-label="设置汇报提案日期" class="ml-auto rounded-lg p-2 text-neutral-600 hover:bg-accent-tint"
             @click="showProposalDate = true"><AppIcon name="settings" /></button>
         </p>
-        <p v-if="proposalDays === null" class="mt-1 text-xs text-neutral-600">点击右侧按钮设置提案日期</p>
+        <p v-if="proposalDays === null && !project.auditView" class="mt-1 text-xs text-neutral-600">点击右侧按钮设置提案日期</p>
         <h3 class="mb-2 mt-3 font-semibold">项目团队</h3>
         <p class="wrap-break-word text-xs text-neutral-600" data-testid="project-team">{{ teamText }}</p>
       </div>

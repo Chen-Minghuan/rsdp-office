@@ -127,6 +127,15 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.currentProjectId = floor.projectId
       this.rememberSelection()
     },
+    selectProjectContext(projectId: string) {
+      const project = this.projects.find(item => item.projectId === projectId)
+      if (!project || this.currentProjectId === project.projectId) return
+      this.currentProjectId = project.projectId
+      if (!project.floors.some(floor => floor.floorId === this.currentFloorId)) {
+        this.currentFloorId = project.floors[0]?.floorId || ''
+      }
+      this.rememberSelection()
+    },
     async activateFloor(floorId: string, openDrawing = false) {
       const floor = this.projects.flatMap(project => project.floors).find(item => item.floorId === floorId)
       if (!floor || pendingFloorDeletions.has(floorId)) return

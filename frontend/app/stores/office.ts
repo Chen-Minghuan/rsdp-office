@@ -89,9 +89,10 @@ const catalogRequests = new WeakMap<object, symbol>()
 
 function canEditFloor(floorId: string) {
   if (!authEnabled) return true
+  const project = useWorkspaceStore().projects.find(item => item.floors.some(floor => floor.floorId === floorId))
+  if (project?.auditView) return false
   const { user } = useAuth()
   if (user.value?.role === 'DEALER') return true
-  const project = useWorkspaceStore().projects.find(item => item.floors.some(floor => floor.floorId === floorId))
   return projectPermissionsFor(project, user.value?.userId).includes('EDIT')
 }
 
@@ -111,7 +112,7 @@ function currentCartLineId(id: string) {
 
 /** 串行执行购物车行的服务端删除/扣减，固定使用行所属楼层，不受楼层切换影响。 */
 function syncCartLineReductions(toDelete: CartItem[], toUpdate: Array<{ line: CartItem, qty: number }>, workspaceId: string, schemeToken: string | null) {
-  if (!toDelete.length && !toUpdate.length) return
+  if ((!toDelete.length && !toUpdate.length) || !canEditFloor(workspaceId)) return
   void enqueueCartMutation(async () => {
     const api = useOfficeApi()
     for (const entry of toUpdate) {
@@ -245,6 +246,16 @@ function singleDrawing(files: ProjectFile[] = [], sourceName?: string): ProjectF
   return file ? [file] : []
 }
 
+function syncDrawingAnalysisId(files: ProjectFile[], floorPlan: FloorPlanAnalysisResponse | null, zones: ZoneObject[]) {
+  const drawing = files[0]
+  if (!drawing || drawing.analysisId || !drawing.drawingId) return
+  if (!floorPlan?.analysisId || floorPlan.inputMode === 'manual' || recognitionRunning(floorPlan) || floorPlan.status === 'failed') return
+  if (floorPlan.sourceDrawingId !== drawing.drawingId) return
+  if (!zones.some(zone => zone.sourceAnalysisId === floorPlan.analysisId)) return
+  drawing.analysisId = floorPlan.analysisId
+  drawing.appliedAnalysisId = floorPlan.analysisId
+}
+
 function loadLocalState(workspaceId: string): Partial<OfficeState> {
   if (typeof window === 'undefined') return {}
   try {
@@ -298,6 +309,7 @@ export const useOfficeStore = defineStore('office', {
 
   getters: {
     drawingName: (state): string => state.files[0]?.name || state.floorPlan?.sourceName || '办公空间',
+    canEditCurrentFloor: (state): boolean => canEditFloor(state.workspaceId),
     zones: (state): ZoneObject[] => state.objects.filter((o) => o.kind === 'zone') as ZoneObject[],
     activeZone: (state): ZoneObject | null => {
       const list = (state.objects.filter((o) => o.kind === 'zone') as ZoneObject[])
@@ -421,6 +433,33 @@ export const useOfficeStore = defineStore('office', {
         this.schedulePersist()
       }
 
+      const currentDrawing = this.files[0]
+      if (currentDrawing && !drawingMatchesPlan(currentDrawing, this.floorPlan)) {
+        const zoneAnalysisId = this.zones.find(zone => zone.sourceAnalysisId)?.sourceAnalysisId
+        const restoreAnalysisId = currentDrawing.analysisId
+          || (!currentDrawing.drawingId ? zoneAnalysisId : undefined)
+        if (restoreAnalysisId && this.zones.some(zone => zone.sourceAnalysisId === restoreAnalysisId)) {
+          try {
+            const snapshot = await useFloorPlanApi().getFloorPlan(restoreAnalysisId)
+            if (this.workspaceId === workspaceId && storageScope === useAuth().storageScope.value
+              && snapshot.analysisId === restoreAnalysisId
+              && (!snapshot.projectId || snapshot.projectId === workspaceId)
+              && !recognitionRunning(snapshot) && snapshot.status !== 'failed' && !!snapshot.rooms?.length
+              && (!!currentDrawing.analysisId || !currentDrawing.name || snapshot.sourceName === currentDrawing.name)) {
+              const existing = this.zones.filter(zone => zone.sourceAnalysisId === snapshot.analysisId)
+              const sourceRevision = snapshot.analysisRevision || 1
+              const previous = this.floorPlan?.analysisId === snapshot.analysisId ? this.floorPlan : null
+              if (existing.every(zone => (zone.sourceAnalysisRevision ?? previous?.analysisRevision ?? 1) === sourceRevision)) {
+                this.floorPlan = {
+                  ...snapshot,
+                  sourceDrawingId: currentDrawing.analysisId ? (currentDrawing.drawingId || snapshot.sourceDrawingId) : snapshot.sourceDrawingId,
+                }
+              }
+            }
+          } catch { /* Keep silent and let canvas.vue handle explicit recovery/retry. */ }
+        }
+      }
+
       const templateId = this.zones[0]?.spaceTemplateId
       if (templateId?.startsWith('STPL-') && this.zones.every(zone => zone.spaceTemplateId === templateId) && !this.spaceTemplateCurrent) {
         try {
@@ -490,6 +529,7 @@ export const useOfficeStore = defineStore('office', {
     async flushSchemeCanvas(floorId: string) {
       await cartMutationQueue.catch(() => undefined)
       if (!this.apiReady || this.workspaceId !== floorId || !canEditFloor(floorId)) throw new Error('当前楼层画布不可保存')
+      syncDrawingAnalysisId(this.files, this.floorPlan, this.zones)
       const { canvasRevision: revision, schemeToken, objects, files, canvasMode: mode, designZoneId, blank } = this
       const saved = await useOfficeApi().saveCanvas({ objects, files, mode, designZoneId, revision, schemeToken, blank }, floorId)
       if (!saved || this.workspaceId !== floorId || this.canvasRevision !== revision || this.schemeToken !== schemeToken) {
@@ -521,6 +561,7 @@ export const useOfficeStore = defineStore('office', {
 
     schedulePersist() {
       if (!canEditFloor(this.workspaceId)) return
+      syncDrawingAnalysisId(this.files, this.floorPlan, this.zones)
       this.saveLocal()
       this.syncState = this.apiReady ? 'saving' : 'saved'
       this.syncError = null
@@ -565,6 +606,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     objectUpdate(fn: () => void) {
+      if (!canEditFloor(this.workspaceId)) return
       this.snapshotUndo()
       fn()
       this.canvasRevision++
@@ -704,6 +746,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     deleteObject(id: string) {
+      if (!canEditFloor(this.workspaceId)) return false
       const target = this.objects.find(object => object.id === id)
       if (!target) return false
       if (target.kind === 'furniture') return this.deleteFurnitureGroup([target.id], target.zoneId)
@@ -815,6 +858,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     deleteFurnitureGroup(ids: string[], zoneId: string) {
+      if (!canEditFloor(this.workspaceId)) return false
       const selected = new Set(ids)
       const items = this.furnitureForZone(zoneId).filter(item => selected.has(item.id))
       if (!items.length || items.length !== selected.size) return false
@@ -1069,7 +1113,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     async syncCartHistoryOnServer(previousCart: CartItem[]) {
-      if (!this.apiReady) return
+      if (!this.apiReady || !canEditFloor(this.workspaceId)) return
       const workspaceId = this.workspaceId
       const schemeToken = this.schemeToken
       const storageScope = useAuth().storageScope.value
@@ -1380,6 +1424,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     saveZoneObstacle(zoneId: string, obstacle: SpatialObstacle) {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || obstacle.spaceId !== zoneId) return '建筑约束归属无效'
       const obstacles = zone.obstacles?.some(item => item.obstacleId === obstacle.obstacleId)
@@ -1397,6 +1442,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     removeZoneObstacle(zoneId: string, obstacleId: string) {
+      if (!canEditFloor(this.workspaceId)) return false
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || !zone.obstacles?.some(item => item.obstacleId === obstacleId)) return false
       const stayInDesign = this.canvasMode === 'design' && this.designZoneId === zoneId
@@ -1417,6 +1463,7 @@ export const useOfficeStore = defineStore('office', {
 
     /** GEOM-016 保存/更新单个布置区（绘制、拖动、顶点编辑提交）：完整校验（含须在空间净轮廓内）后落库。 */
     saveZoneLayoutRegion(zoneId: string, region: LayoutRegion): string | null {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || region.spaceId !== zoneId) return '布置区归属无效'
       const measured = measureLayoutRegionWallOffsets(zone, region)
@@ -1436,6 +1483,7 @@ export const useOfficeStore = defineStore('office', {
      * 启用集合或多边形实际变化时才使排版确认失效；改名/显隐/设主不失效。
      */
     updateZoneLayoutRegions(zoneId: string, layoutRegions: LayoutRegion[]): string | null {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone) return '空间不存在'
       if (layoutRegions.some(region => region.spaceId !== zoneId)) return '布置区归属无效'
@@ -1452,6 +1500,7 @@ export const useOfficeStore = defineStore('office', {
 
     /** GEOM-018 保存/更新设施标注（校验通过才落库）；提示型对象，不使排版确认失效。 */
     saveZoneFacility(zoneId: string, facility: SpatialFacility): string | null {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || facility.spaceId !== zoneId) return '设施标注归属无效'
       const problem = facilityProblem(zone, facility)
@@ -1464,6 +1513,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     removeZoneFacility(zoneId: string, facilityId: string): boolean {
+      if (!canEditFloor(this.workspaceId)) return false
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || !zone.facilities?.some(item => item.facilityId === facilityId)) return false
       this.updateObject(zoneId, { facilities: zone.facilities.filter(item => item.facilityId !== facilityId) } as Partial<ZoneObject>)
@@ -1539,6 +1589,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     confirmLayout(zoneId: string) {
+      if (!canEditFloor(this.workspaceId)) return false
       if (this.layoutConfirmProblem(zoneId)) return false
       this.objectUpdate(() => {
         for (const o of this.objects) {
@@ -1551,6 +1602,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     unconfirmLayout(zoneId: string) {
+      if (!canEditFloor(this.workspaceId)) return
       // Skip the undo snapshot when nothing would change; otherwise clearing a layout needs two undos (the second entry is a redundant post-clear state).
       if (!this.objects.some(o => o.kind === 'furniture' && o.zoneId === zoneId && (o as FurnitureObject).layoutConfirmed)) return
       this.objectUpdate(() => {
@@ -1618,6 +1670,9 @@ export const useOfficeStore = defineStore('office', {
         const previous = this.floorPlan?.analysisId === plan.analysisId ? this.floorPlan : null
         const matchingRevision = existing.every(zone => (zone.sourceAnalysisRevision ?? previous?.analysisRevision ?? 1) === sourceRevision)
         if (matchingRevision) {
+          if (drawing && !drawing.analysisId && drawing.drawingId && drawing.drawingId === plan.sourceDrawingId) {
+            drawing.analysisId = plan.analysisId
+          }
           if (drawing?.analysisId === plan.analysisId) drawing.appliedAnalysisId = plan.analysisId
           this.setFloorPlan(plan)
           this.saveLocal()
@@ -1670,6 +1725,9 @@ export const useOfficeStore = defineStore('office', {
       this.objectUpdate(() => {
         this.floorPlan = plan
         this.floorPlanError = null
+        if (drawing && !drawing.analysisId && drawing.drawingId && drawing.drawingId === plan.sourceDrawingId) {
+          drawing.analysisId = plan.analysisId
+        }
         if (drawing?.analysisId === plan.analysisId) drawing.appliedAnalysisId = plan.analysisId
         this.objects = replacingDrawing ? [] : this.objects.filter((o) => o.kind !== 'zone')
         this.objects.forEach(object => { if (object.kind === 'furniture') object.layoutConfirmed = false })
@@ -1807,6 +1865,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     saveCustomModule(input: OfficeModuleInput, id?: string): CustomOfficeModule | string {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
       const problem = moduleInputProblem(input)
       if (problem) return problem
       if (id && !this.customModules.some(module => module.id === id)) return '此自定义模块已移除，请重新新增'
@@ -1820,6 +1879,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     removeCustomModule(id: string) {
+      if (!canEditFloor(this.workspaceId)) return false
       if (!this.customModules.some(module => module.id === id)) return false
       this.customModules = this.customModules.filter(module => module.id !== id)
       this.furniturePlacement = null
@@ -1828,6 +1888,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     restoreCustomModule(module: CustomOfficeModule) {
+      if (!canEditFloor(this.workspaceId)) return false
       const restored = customModuleDefinition(module.id, module)
       if (!restored || this.customModules.some(item => item.id === restored.id || item.name === restored.name)) return false
       this.customModules.push(restored)
@@ -1836,6 +1897,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     copyZoneChannel(zoneId: string, channelId: string): boolean {
+      if (!canEditFloor(this.workspaceId)) return false
       const zone = this.zones.find(zone => zone.id === zoneId)
       const source = zone?.layoutPreferences?.channels?.find(channel => channel.id === channelId)
       if (!zone || !source || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterLayout) return false
@@ -1845,6 +1907,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     beginChannelPlacement(zoneId: string): boolean {
+      if (!canEditFloor(this.workspaceId)) return false
       const copied = this.channelClipboard
       if (!copied || copied.zoneId !== zoneId || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterLayout) return false
       this.cancelFurniturePlacement()
@@ -1855,6 +1918,7 @@ export const useOfficeStore = defineStore('office', {
     cancelChannelPlacement() { this.channelPlacement = null },
 
     beginFurniturePlacement(zoneId: string, templateId: string, widthMm: number, depthMm: number, spacing: OfficeLayoutSpacing = OFFICE_LAYOUT_SPACING): boolean {
+      if (!canEditFloor(this.workspaceId)) return false
       if (!this.canEnterLayout || this.canvasMode !== 'design' || this.designZoneId !== zoneId) return false
       if (![widthMm, depthMm].every(value => Number.isFinite(value) && value >= 10) || !Object.values(spacing).every(value => Number.isFinite(value) && value >= 0)) return false
       const template = this.customModules.find(module => module.id === templateId) || furnitureById.get(templateId)
@@ -1872,6 +1936,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     placeFurnitureAt(xMm: number, yMm: number): string | null {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
       const draft = this.furniturePlacement
       const zone = this.zones.find(zone => zone.id === draft?.zoneId)
       if (!draft || !zone || this.designZoneId !== zone.id || this.canvasMode !== 'design' || !this.canEnterLayout) return '请重新选择当前空间的模块'
@@ -1892,6 +1957,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     clearFurniture(zoneId: string) {
+      if (!canEditFloor(this.workspaceId)) return
       this.cancelFurniturePlacement()
       const cleared = this.furnitureForZone(zoneId)
       if (cleared.length) this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
@@ -1905,6 +1971,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     updateZoneChannels(zoneId: string, channels: LayoutChannel[]) {
+      if (!canEditFloor(this.workspaceId)) return false
       const zone = this.zones.find(zone => zone.id === zoneId)
       if (!zone || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterLayout) return false
       // 通道（含净距）钳制在空间包围盒内，不允许拖出或输入到空间外。
@@ -1917,6 +1984,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     applyLayoutProposal(zoneId: string, proposal: LayoutProposal, preferences: LayoutPreferences) {
+      if (!canEditFloor(this.workspaceId)) return false
       const zone = this.zones.find(zone => zone.id === zoneId)
       if (!zone || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterLayout) return false
       const existing = this.furnitureForZone(zoneId)

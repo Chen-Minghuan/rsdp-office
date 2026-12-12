@@ -18,8 +18,9 @@ public class WebConfig implements WebMvcConfigurer {
 
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
-        registry.addResourceHandler("/uploads/**")
-            .addResourceLocations("file:" + System.getProperty("user.dir") + "/uploads/");
+        // 参考图仍按登录会话提供；图纸与效果图由各自控制器按项目读取权限提供。
+        registry.addResourceHandler("/uploads/images/**")
+            .addResourceLocations("file:" + System.getProperty("user.dir") + "/uploads/images/");
     }
 
     /**
@@ -58,6 +59,12 @@ public class WebConfig implements WebMvcConfigurer {
         registry.addMapping("/api/auth/**")
             .allowedOriginPatterns("*")
             .allowedMethods("GET", "POST", "OPTIONS")
+            .allowedHeaders("*")
+            .allowCredentials(true)
+            .maxAge(3600);
+        registry.addMapping("/uploads/floor-plan/**")
+            .allowedOriginPatterns("*")
+            .allowedMethods("GET")
             .allowedHeaders("*")
             .allowCredentials(true)
             .maxAge(3600);

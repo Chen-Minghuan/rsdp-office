@@ -10,6 +10,12 @@ import java.util.List;
 public class OfficeProjectDto {
     private String projectId;
     private String name;
+    /** 项目所属工作区；历史项目为空。 */
+    private String workspaceId;
+    /** 所属工作区名称；仅项目列表返回。 */
+    private String workspaceName;
+    /** 系统管理员巡查视图：只读查看全部工作区项目。 */
+    private boolean auditView;
     /** 由项目负责人或所属工作区主号人工维护：DESIGNING / DELIVERING / COMPLETED。 */
     private String status;
     /** 当前用户是否可修改项目阶段（负责人或工作区主号）。 */

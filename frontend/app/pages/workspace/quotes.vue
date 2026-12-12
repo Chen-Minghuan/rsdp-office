@@ -90,11 +90,19 @@ const moneyStep = computed(() => moneyDigits.value === 1 ? '0.1' : '0.01')
 const overrides = ref<Record<string, RowOverride>>({})
 const fees = ref<FeeRow[]>([createFee('服务费'), createFee('物流搬运安装费')])
 
-const projects = computed(() => canPrice.value ? workspace.projects : workspace.projects.filter(project =>
+const auditView = computed(() => workspace.projects.some(project => project.auditView))
+const projects = computed(() => canPrice.value || auditView.value ? workspace.projects : workspace.projects.filter(project =>
   projectPermissionsFor(project, user.value?.userId).includes('QUOTE_READ')))
 const authorized = computed(() => canPrice.value || projects.value.length > 0)
 const currentProject = computed(() => projects.value.find(project => project.projectId === projectId.value) || null)
 const canExport = computed(() => projectPermissionsFor(currentProject.value, user.value?.userId).includes('EXPORT_QUOTE'))
+
+function projectOptionLabel(project: { projectName: string; workspaceName?: string | null; auditView?: boolean }) {
+  if (auditView.value || project.auditView) {
+    return `${project.workspaceName || '未归属工作区'} · ${project.projectName}`
+  }
+  return project.projectName
+}
 
 /** 报价行涉及但方案确认缺失/已失效的楼层；stale 区分“从未确认”与“已失效需重新确认”。 */
 const blockedFloors = computed(() => (preview.value?.floors || [])
@@ -132,6 +140,7 @@ function selectAccessibleProject() {
 watch(projects, selectAccessibleProject)
 
 watch(projectId, (value, previous) => {
+  if (value) workspace.selectProjectContext(value)
   if (value !== previous) {
     resetFees()
     record.value = null
@@ -531,6 +540,9 @@ function modeLabel() {
   <div class="flex min-h-full flex-col p-4 md:p-6">
     <header class="mb-4">
       <h1 class="text-lg font-bold">商品报价</h1>
+      <p v-if="auditView" class="mt-1 text-xs font-semibold text-bronze-dark">
+        只读查看：{{ workspace.currentProject?.workspaceName || '未归属工作区' }} · 管理员巡查视图，不能确认、调整或导出报价。
+      </p>
       <p v-if="canPrice" class="mt-1 text-xs text-muted">
         按项目楼层与空间汇总已选商品，支持试算成交价、调整数量和费用。
       </p>
@@ -543,7 +555,7 @@ function modeLabel() {
       <div class="flex flex-wrap items-end justify-between gap-3">
         <label class="grid gap-1 text-sm">项目
           <select v-model="projectId" aria-label="报价所属项目" class="border border-line px-3 py-2">
-            <option v-for="project in projects" :key="project.projectId" :value="project.projectId">{{ project.projectName }}</option>
+            <option v-for="project in projects" :key="project.projectId" :value="project.projectId">{{ projectOptionLabel(project) }}</option>
           </select>
         </label>
         <button v-if="canExport && record" class="rounded-lg bg-bronze px-4 py-2 text-sm text-white" :disabled="downloading" @click="downloadConfirmedQuote">导出已确认报价</button>
@@ -579,7 +591,7 @@ function modeLabel() {
             项目
             <select v-model="projectId" class="mt-1 w-full border border-line bg-white px-2 py-1.5 text-sm text-ink">
               <option value="" disabled>请选择项目</option>
-              <option v-for="project in projects" :key="project.projectId" :value="project.projectId">{{ project.projectName }}</option>
+              <option v-for="project in projects" :key="project.projectId" :value="project.projectId">{{ projectOptionLabel(project) }}</option>
             </select>
           </label>
           <div class="flex flex-wrap items-end gap-2">

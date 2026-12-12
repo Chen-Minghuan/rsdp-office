@@ -29,6 +29,7 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceMapper;
 import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.mapper.FloorPlanAnalysisMapper;
 import com.rsdp.officeproduct.importer.mapper.FloorPlanRoomMapper;
@@ -52,6 +53,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -205,11 +207,16 @@ class OfficeProjectServiceTest {
         var calibrationMapper = mock(FloorPlanCalibrationMapper.class);
         var spatialConfirmationMapper = mock(FloorPlanConfirmationMapper.class);
         var operationReceiptMapper = mock(FloorPlanOperationReceiptMapper.class);
+        var workspaceMapper = mock(OfficeWorkspaceMapper.class);
+        when(workspaceMapper.selectBatchIds(any())).thenReturn(List.of());
+        var localCatalog = mock(LocalOfficeProductCatalog.class);
+        when(localCatalog.byVariantReferences(any(Set.class))).thenReturn(Map.of());
+        when(localCatalog.byVariantReferences(anyString(), any(Set.class))).thenReturn(Map.of());
         service = new OfficeProjectService(projectMapper, floorMapper, memberMapper, userMapper, access,
-            auditService, new ObjectMapper(), cartMapper, new QuotationCatalog(catalogGateway, mock(LocalOfficeProductCatalog.class), mock(OfficeCatalogLinks.class), sharedCatalogService), sharedCatalogService, confirmationMapper,
+            auditService, new ObjectMapper(), cartMapper, new QuotationCatalog(catalogGateway, localCatalog, mock(OfficeCatalogLinks.class), sharedCatalogService), sharedCatalogService, confirmationMapper,
             canvasMapper, workspaceLocks, renderPreviewMapper, spaceTemplateMapper, analysisMapper, roomMapper,
             sceneRevisionMapper, documentMapper, pageMapper, sourceSceneMapper, designSceneMapper,
-            designRevisionMapper, calibrationMapper, spatialConfirmationMapper, operationReceiptMapper);
+            designRevisionMapper, calibrationMapper, spatialConfirmationMapper, operationReceiptMapper, workspaceMapper);
     }
 
     private OfficeUser activeUser(String userId, String username) {
