@@ -763,14 +763,14 @@ function dragFurnitureItem(item: FurnitureObject) {
 /** 组号沿用底部选品槽位；逐件选品状态并入同一中心角标，避免单件勾与组号重叠。 */
 const furnitureStatusBadges = computed(() => {
   if (mode.value !== 'design' || activeReference.value || !store.designZoneId) return []
-  const badges = new Map<string, { badge: string; selected: boolean; label: string }>()
+  const badges = new Map<string, { badge: string; selected: boolean }>()
   for (const slot of catalogSelectionSlots(store.furnitureForZone(store.designZoneId))) {
     const grouped = slot.items.length >= 2
     for (const item of slot.items) {
       const selected = hasSelectedProduct(item)
       const badge = grouped ? slotItemBadge(slot, item.id) : ''
       if (!badge && !selected) continue
-      badges.set(item.id, { badge, selected, label: selected ? (badge ? `✓ ${badge}` : '✓') : badge })
+      badges.set(item.id, { badge, selected })
     }
   }
   return displayedFurniture.value.flatMap(item => {
@@ -778,7 +778,7 @@ const furnitureStatusBadges = computed(() => {
     return state ? [{ item, ...state }] : []
   })
 })
-function groupBadgeStyle(entry: { item: FurnitureObject; badge: string }) {
+function furnitureStatusBadgeStyle(entry: { item: FurnitureObject; badge: string }) {
   const o = dragFurnitureItem(entry.item)
   const unit = 1 / store.zoom
   return {
@@ -788,7 +788,7 @@ function groupBadgeStyle(entry: { item: FurnitureObject; badge: string }) {
     width: entry.badge ? undefined : 18 * unit + 'px',
     height: 18 * unit + 'px',
     minWidth: 18 * unit + 'px',
-    padding: entry.badge ? `0 ${5 * unit}px` : '0',
+    padding: entry.badge ? `0 ${2 * unit}px` : '0',
     fontSize: `${(entry.badge ? 10 : 12) * unit}px`,
     whiteSpace: 'nowrap',
     transform: `translate(-50%, -50%) rotate(${-viewRotation.value}deg)`,
@@ -2566,11 +2566,17 @@ function furnitureProduct(o: FurnitureObject) {
         </div>
         <div v-if="furnitureStatusBadges.length" class="pointer-events-none absolute inset-0" data-testid="furniture-status-badges">
           <span v-for="entry in furnitureStatusBadges" :key="'status-badge-' + entry.item.id"
-            class="absolute z-20 flex items-center justify-center rounded-full font-semibold"
-            :class="entry.selected ? 'bg-accent text-white' : 'border border-[#d6d3d1] bg-white/90 text-[#78736d]'"
-            :style="groupBadgeStyle(entry)" :data-furniture-id="entry.item.id"
+            class="absolute z-20 flex items-center justify-center rounded-full leading-none font-semibold"
+            :class="[
+              entry.selected ? 'bg-accent text-white' : 'border border-[#d6d3d1] bg-white/90 text-[#78736d]',
+              entry.badge && entry.selected ? 'flex-col' : '',
+            ]"
+            :style="furnitureStatusBadgeStyle(entry)" :data-furniture-id="entry.item.id"
             :data-testid="entry.badge ? 'furniture-group-badge-' + entry.item.id : 'furniture-selection-badge-' + entry.item.id"
-            :title="entry.selected ? '已选品' : '未选品'">{{ entry.label }}</span>
+            :title="entry.selected ? '已选品' : '未选品'">
+            <span v-if="entry.badge && entry.selected" class="text-[0.8em]">{{ '✓ ' }}</span>
+            <span>{{ entry.badge || '✓' }}</span>
+          </span>
         </div>
       </div>
 

@@ -159,6 +159,13 @@ try {
     })
     assert.ok(Math.abs(orientation.b) < 0.00001 && Math.abs(orientation.c) < 0.00001 && orientation.a > 0 && orientation.d > 0, `${label}：勾和组号自身不得旋转或镜像`)
   }
+  async function setCanvasZoom(percent) {
+    await page.getByRole('slider', { name: '画布缩放百分比' }).evaluate((el, value) => {
+      el.value = String(value)
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    }, percent)
+    await page.waitForFunction(value => document.querySelector('input[aria-label="画布缩放百分比"]')?.value === String(value), percent)
+  }
 
   await target.click()
   await page.waitForFunction(targetId => document.querySelector(`[data-id="${targetId}"] .manual-furniture-glyph`)?.classList.contains('selected'), targetId)
@@ -174,18 +181,10 @@ try {
   await setTargetTransform(180, true)
   await assertBadgeCentered(targetId, targetBadge, '家具旋转并水平镜像')
   for (const percent of [50, 100, 200]) {
-    await page.getByRole('slider', { name: '画布缩放百分比' }).evaluate((el, value) => {
-      el.value = String(value)
-      el.dispatchEvent(new Event('input', { bubbles: true }))
-    }, percent)
-    await page.waitForFunction(value => document.querySelector('input[aria-label="画布缩放百分比"]')?.value === String(value), percent)
+    await setCanvasZoom(percent)
     await assertBadgeCentered(targetId, targetBadge, `画布缩放 ${percent}%`)
   }
-  await page.getByRole('slider', { name: '画布缩放百分比' }).evaluate(el => {
-    el.value = '100'
-    el.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-  await page.waitForFunction(() => document.querySelector('input[aria-label="画布缩放百分比"]')?.value === '100')
+  await setCanvasZoom(100)
   await page.getByRole('button', { name: '旋转场景视图', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('[data-testid="office-scene-board"]')?.getAttribute('data-view-rotation') === '90')
   await assertBadgeCentered(targetId, targetBadge, '画布视角旋转 90°')
@@ -202,7 +201,10 @@ try {
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const zone = store.objects.find(object => object.kind === 'zone')
-    store.objects = [zone, { id: 'DYNAMIC-A', kind: 'furniture', zoneId: 'Z', furnitureTemplateId: 'chair-office', label: '动态椅', x: 1000, y: 1000, w: 700, h: 700, rotation: 0, productId: 'APPLIED', layoutConfirmed: true }]
+    store.objects = [
+      { ...zone, w: 14000, h: 10000, polygon: [[0, 0], [14000, 0], [14000, 10000], [0, 10000]] },
+      { id: 'DYNAMIC-A', kind: 'furniture', zoneId: 'Z', furnitureTemplateId: 'chair-office', label: '动态椅', x: 6200, y: 4650, w: 650, h: 650, rotation: 0, productId: 'APPLIED', layoutConfirmed: true },
+    ]
     store.saveLocal()
   })
   const singleA = page.getByTestId('furniture-selection-badge-DYNAMIC-A')
@@ -215,7 +217,7 @@ try {
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const first = store.objects.find(object => object.id === 'DYNAMIC-A')
-    store.objects.push({ ...first, id: 'DYNAMIC-B', x: 3000, productId: '' })
+    store.objects.push({ ...first, id: 'DYNAMIC-B', x: first.x + 2000, productId: '' })
     store.saveLocal()
   })
   await groupA.waitFor()
@@ -233,8 +235,55 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-testid="furniture-group-badge-DYNAMIC-B"]')?.textContent.trim() === '✓ 1-2')
   assert.equal((await groupA.textContent()).trim(), '✓ 1-1', '同组选品逐件关联，不改变另一件角标')
 
+  await page.setViewportSize({ width: 1800, height: 960 })
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const first = store.objects.find(object => object.id === 'DYNAMIC-A')
+    const second = store.objects.find(object => object.id === 'DYNAMIC-B')
+    second.x = first.x + 840
+    store.saveLocal()
+  })
+  await page.getByRole('button', { name: '适屏', exact: true }).click()
+  await setCanvasZoom(50)
+  const [chairA, chairB] = await Promise.all(['DYNAMIC-A', 'DYNAMIC-B'].map(id => canvas.locator(`[data-id="${id}"]`).boundingBox()))
+  assert.ok(chairA && chairB && chairA.x + chairA.width < chairB.x, '50% 缩放时两把办公椅互不重叠')
+
+  async function groupNumberBox(badge, number) {
+    return badge.evaluate((element, groupNumber) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const start = node.textContent.indexOf(groupNumber)
+        if (start < 0) continue
+        const range = document.createRange()
+        range.setStart(node, start)
+        range.setEnd(node, start + groupNumber.length)
+        const { left, right } = range.getBoundingClientRect()
+        return { left, right }
+      }
+      return null
+    }, number)
+  }
+  async function assertDenseBadgeNumbers(expectedFirst) {
+    assert.equal((await groupA.textContent()).trim(), expectedFirst)
+    assert.equal((await groupB.textContent()).trim(), '✓ 1-2')
+    const [boxA, boxB, numberA, numberB] = await Promise.all([
+      groupA.boundingBox(), groupB.boundingBox(), groupNumberBox(groupA, '1-1'), groupNumberBox(groupB, '1-2'),
+    ])
+    assert.ok(boxA && boxB && numberA && numberB, '密集排布仍显示两个完整组号')
+    assert.ok(numberA.right <= boxB.x && numberB.left >= boxA.x + boxA.width, '50% 缩放时相邻角标底色不得遮挡组号')
+  }
+  await assertDenseBadgeNumbers('✓ 1-1')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.find(object => object.id === 'DYNAMIC-A').productId = ''
+    store.saveLocal()
+  })
+  await page.waitForFunction(() => document.querySelector('[data-testid="furniture-group-badge-DYNAMIC-A"]')?.textContent.trim() === '1-1')
+  await assertDenseBadgeNumbers('1-1')
+
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.find(object => object.id === 'DYNAMIC-A').productId = 'APPLIED'
     store.objects = store.objects.filter(object => object.id !== 'DYNAMIC-B')
     store.saveLocal()
   })
@@ -242,7 +291,7 @@ try {
   assert.equal((await singleA.textContent()).trim(), '✓', '组内只剩一件后自动恢复单件勾')
   assert.equal(await groupA.count(), 0, '组号随单件槽位消失')
   assert.deepEqual(pageErrors, [])
-  console.log(`PASS: ${templates.length} templates plus fallback use opaque accent-tint fills and fixed 18px purple badges; dynamic grouping, mixed selection, 50/100/200% zoom, rotation, mirror, view rotation and legend verified`)
+  console.log(`PASS: ${templates.length} templates plus fallback use opaque accent-tint fills and fixed 18px purple badges; dynamic grouping, dense group numbers at 50%, mixed selection, 50/100/200% zoom, rotation, mirror, view rotation and legend verified`)
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

@@ -94,6 +94,7 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
     "@types/three": "^0.187.0",
+    "jiti": "^2.7.0",
     "playwright": "^1.64.0"
   }
 }
