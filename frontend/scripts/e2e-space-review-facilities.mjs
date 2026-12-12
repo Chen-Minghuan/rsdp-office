@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { mkdir } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+
+const cwd = fileURLToPath(new URL('../', import.meta.url))
+const reservation = createServer()
+await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
+const port = reservation.address().port
+await new Promise(resolve => reservation.close(resolve))
+const baseUrl = 'http://127.0.0.1:' + port
+const app = spawn(process.execPath, ['.output/server/index.mjs'], {
+  cwd, env: { ...process.env, PORT: String(port), NITRO_PORT: String(port), HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1' }, stdio: 'ignore',
+})
+const outDir = process.env.OUT_DIR || './.tmp/rsdp-space-review-facilities'
+let browser
+try {
+  for (let attempt = 0; ; attempt++) {
+    try { if ((await fetch(baseUrl)).ok) break } catch {}
+    if (attempt >= 75 || app.exitCode !== null) throw new Error('请先执行 pnpm build；独立预览服务未就绪')
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  await mkdir(outDir, { recursive: true })
+  browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
+  const context = await browser.newContext({ viewport: { width: 1500, height: 1000 } })
+  await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
+  const page = await context.newPage(), errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  const storageKey = 'rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001'
+  const deletedCartLineIds = []
+  let confirmAllCalls = 0
+  let failNextA2 = true
+  const snapshotFields = ['id', 'zoneType', 'reviewUnit', 'mmPerSourceUnit', 'actualWidthMm', 'actualDepthMm', 'polygon', 'x', 'y', 'w', 'h', 'obstacles']
+  const snapshotOf = zone => Object.fromEntries(snapshotFields.filter(key => zone[key] !== undefined).map(key => [key, zone[key]]))
+  let latestZones = []
+  await context.route('**/api/v1/**', async route => {
+    const request = route.request(), path = new URL(request.url()).pathname, method = request.method()
+    if (path === '/api/v1/office/projects' && method === 'GET') {
+      return route.fulfill({ json: { code: 200, data: [{ projectId: 'OFFICE-PROJECT-001', name: '设施复核测试', leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '一层' }] }] } })
+    }
+    if (path.endsWith('/canvas') && method === 'PUT') {
+      const body = request.postDataJSON()
+      latestZones = body.objects.filter(object => object.kind === 'zone').map(object => {
+        if (!object.reviewConfirmation?.confirmedGeometry) return object
+        object.reviewConfirmation.status = JSON.stringify(snapshotOf(object)) === JSON.stringify(object.reviewConfirmation.confirmedGeometry) ? 'CONFIRMED' : 'STALE'
+        return object
+      })
+      const byId = new Map(latestZones.map(zone => [zone.id, zone]))
+      return route.fulfill({ json: { code: 200, data: { ...body, objects: body.objects.map(object => byId.get(object.id) || object), schemeToken: null } } })
+    }
+    if (path.endsWith('/spaces/review-confirm-all') && method === 'POST') {
+      confirmAllCalls++
+      const confirmed = [], alreadyConfirmed = []
+      for (const zone of latestZones) {
+        const item = { spaceId: zone.id, canvasRevision: 100, status: 'CONFIRMED', confirmedCanvasRevision: 99, confirmedByUserId: 'MOCK-USER', confirmedAt: new Date().toISOString() }
+        ;(zone.reviewConfirmation?.status === 'CONFIRMED' ? alreadyConfirmed : confirmed).push(item)
+      }
+      return route.fulfill({ json: { code: 200, data: { canvasRevision: 100, confirmed, alreadyConfirmed, failed: [] } } })
+    }
+    if (path.endsWith('/canvas') && method === 'GET') {
+      latestZones = []
+      return route.fulfill({ json: { code: 200, data: null } })
+    }
+    if (/\/cart\/[^/]+$/.test(path) && method === 'DELETE') {
+      const lineId = path.split('/').pop()
+      if (lineId === 'CART-A-2' && failNextA2) {
+        failNextA2 = false
+        return route.fulfill({ json: { code: 400, message: '模拟购物车删除失败', data: null } })
+      }
+      deletedCartLineIds.push(lineId)
+      return route.fulfill({ json: { code: 200, data: null } })
+    }
+    if (path.endsWith('/cart') && method === 'POST') return route.fulfill({ json: { code: 200, data: request.postDataJSON() } })
+    if (path.endsWith('/cart') && method === 'GET') return route.fulfill({ json: { code: 200, data: [] } })
+    return route.fulfill({ json: { code: 200, data: [] } })
+  })
+
+  const state = () => page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return JSON.parse(JSON.stringify(store.$state))
+  })
+  const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+  const worldRect = (x, y, w, h) => rect(x, y, w, h).map(([px, py]) => [px, -py])
+  const zone = (id, x, status, withSnapshot = true) => {
+    const currentPolygon = rect(x, 0, 5000, 4000), confirmedPolygon = rect(x, 0, 4000, 4000)
+    const obstacles = ['DOOR_CLEARANCE', 'WINDOW', 'NO_PLACEMENT'].map((kind, index) => ({
+      obstacleId: id + '-O-' + index, kind, spaceId: id, excludesFloorArea: kind === 'NO_PLACEMENT',
+      geometry: { type: 'POLYGON', coordinateSystem: 'WORLD_MM', outer: worldRect(x + 300 + index * 800, 400, 500, 500), outerVertexIds: [], holes: [], holeVertexIds: [] },
+    }))
+    const confirmedGeometry = { id, zoneType: 'OPEN_OFFICE', reviewUnit: 'mm', mmPerSourceUnit: 1, actualWidthMm: 4000, actualDepthMm: 4000, polygon: confirmedPolygon, x, y: 0, w: 4000, h: 4000, obstacles: [] }
+    return {
+      id, kind: 'zone', name: id === 'ROOM-A' ? '会议室 A' : id === 'ROOM-B' ? '办公区 B' : id,
+      zoneType: 'MEETING_ROOM', seats: 0, note: '', tone: 'blue', reviewUnit: 'mm', mmPerSourceUnit: 1,
+      x, y: 0, w: 5000, h: 4000, actualWidthMm: 5000, actualDepthMm: 4000,
+      polygon: currentPolygon, sourcePolygon: confirmedPolygon, obstacles,
+      layoutRegions: [{ regionId: id + '-R', spaceId: id, name: '泡泡区', polygonMm: worldRect(x + 300, 300, 1000, 1000), isPrimary: true, visible: true, enabled: true }],
+      facilities: [{ facilityId: id + '-F', kind: 'POWER_OUTLET', spaceId: id, shape: 'polygon', pointsMm: worldRect(x + 400, 400, 200, 200), visible: true }],
+      layoutPreferences: { strategy: 'recommended', targetSeats: 0, includeChairs: true, resizeMeetingTable: false, seatClearanceMm: 560, channels: [{ id: id + '-C', orientation: 'vertical', offsetMm: x + 2000, widthMm: 900 }], exclusions: [{ id: id + '-E', label: '旧禁放区', x: x + 100, y: 100, w: 200, h: 200 }] },
+      reviewConfirmation: { status, ...(withSnapshot ? { confirmedGeometry } : {}) },
+    }
+  }
+  const furniture = (id, zoneId, x, cartLineId) => ({ id, kind: 'furniture', zoneId, x, y: 1000, w: 1200, h: 600, rotation: 0, productId: 'PRODUCT-' + zoneId, productSelection: { cartLineId, sourceCanvasRevision: 1 }, layoutConfirmed: false })
+  const cart = (id, zoneId) => ({ id, productId: 'PRODUCT-' + zoneId, zoneId, zoneName: zoneId, qty: 1 })
+  async function seed() {
+    latestZones = []
+    failNextA2 = true
+    deletedCartLineIds.length = 0
+    const other = zone('OTHER', 20000, 'CONFIRMED', false)
+    const empty = zone('EMPTY', 30000, 'STALE', false)
+    empty.obstacles = []
+    empty.layoutRegions = []
+    empty.facilities = []
+    empty.layoutPreferences.channels = []
+    empty.layoutPreferences.exclusions = []
+    await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
+    await page.evaluate(({ key, zones, objects, cart }) => {
+      const draft = JSON.parse(localStorage.getItem(key)) || {}
+      Object.assign(draft, { workspaceId: 'OFFICE-PROJECT-001', objects: [...zones, ...objects], cart, files: [], floorPlan: null, spaceTemplate: null, blank: false, canvasRevision: 10, schemeToken: null, canvasMode: 'overview', designZoneId: null, activeZoneId: 'ROOM-A', undoStack: [], redoStack: [] })
+      localStorage.setItem(key, JSON.stringify(draft))
+    }, {
+      key: storageKey,
+      zones: [zone('ROOM-A', 0, 'STALE'), zone('ROOM-B', 10000, 'STALE'), other, empty],
+      objects: [
+        furniture('FA-1', 'ROOM-A', 500, 'CART-A-1'), furniture('FB-1', 'ROOM-B', 10500, 'CART-B-1'), furniture('FO-1', 'OTHER', 20500, 'CART-O-1'),
+        { id: 'NOTE-A', kind: 'note', zoneId: 'ROOM-A', x: 100, y: 100, text: '便签' },
+        { id: 'ARROW-A', kind: 'arrow', zoneId: 'ROOM-A', x: 100, y: 100, x2: 300, y2: 300 },
+        { id: 'REF-A', kind: 'reference', zoneId: 'ROOM-A', x: 100, y: 100, caption: '参考' },
+      ],
+      cart: [cart('CART-A-1', 'ROOM-A'), cart('CART-A-2', 'ROOM-A'), cart('CART-B-1', 'ROOM-B'), cart('CART-O-1', 'OTHER')],
+    })
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.getByTestId('confirm-all-review').waitFor()
+  }
+
+  // 清空：多空间独立、失败不修改本地、重试、一次撤销恢复，最后自动继续复核。
+  await seed()
+  const beforeFailedClear = await state()
+  await page.getByTestId('confirm-all-review').click()
+  await page.getByTestId('review-facility-dialog').waitFor()
+  assert.equal(confirmAllCalls, 0, '存在设施阻断时不得调用一键复核接口')
+  assert.deepEqual(await page.locator('[data-review-facility-zone]').evaluateAll(rows => rows.map(row => row.dataset.reviewFacilityZone)), ['ROOM-A', 'ROOM-B'])
+  assert.equal(await page.locator('[data-review-facility-zone="OTHER"]').count(), 0, '未修改空间带设施不弹窗')
+  assert.equal(await page.locator('[data-review-facility-zone="EMPTY"]').count(), 0, 'STALE 空设施空间不弹窗')
+  await page.screenshot({ path: outDir + '/01-facility-dialog.png', animations: 'disabled' })
+  await page.getByTestId('review-facility-clear-ROOM-A').click()
+  await page.getByRole('alert').filter({ hasText: '模拟购物车删除失败' }).waitFor()
+  assert.deepEqual((await state()).objects, beforeFailedClear.objects, '购物车删除失败不得清空本地画布')
+  assert.deepEqual((await state()).cart, beforeFailedClear.cart, '购物车删除失败不得清空本地购物车')
+  assert.equal(confirmAllCalls, 0)
+  await page.getByTestId('review-facility-clear-ROOM-A').click()
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return !store.objects.some(object => object.kind !== 'zone' && object.zoneId === 'ROOM-A') && !store.cart.some(item => item.zoneId === 'ROOM-A')
+  })
+  let current = await state(), clearedA = current.objects.find(object => object.id === 'ROOM-A')
+  assert.deepEqual(clearedA.obstacles, [])
+  assert.deepEqual(clearedA.layoutRegions, [])
+  assert.deepEqual(clearedA.facilities, [])
+  assert.deepEqual(clearedA.layoutPreferences.channels, [])
+  assert.ok(!clearedA.layoutPreferences.exclusions?.length, '旧禁放区迁移后也不得保留')
+  assert.ok(current.objects.some(object => object.id === 'FB-1'), '清空 A 不得影响 B')
+  assert.ok(current.objects.some(object => object.id === 'FO-1'), '清空 A 不得影响其他已确认空间')
+  assert.ok(current.cart.some(item => item.id === 'CART-O-1'))
+  assert.equal(await page.locator('[data-review-facility-zone="ROOM-A"]').count(), 0)
+  assert.equal(await page.locator('[data-review-facility-zone="ROOM-B"]').count(), 1)
+  await page.getByRole('button', { name: '关闭设施处理窗口' }).click()
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.objects.some(object => object.id === 'FA-1') && store.cart.filter(item => item.zoneId === 'ROOM-A').length === 2
+  })
+  current = await state()
+  assert.ok(current.objects.find(object => object.id === 'ROOM-A').obstacles.length === 4, '一次撤销恢复建筑约束及迁移后的旧禁放区')
+  assert.ok(current.objects.find(object => object.id === 'ROOM-A').layoutRegions.length === 1, '一次撤销恢复泡泡区')
+  await page.getByTestId('confirm-all-review').click()
+  await page.getByTestId('review-facility-clear-ROOM-A').click()
+  await page.locator('[data-review-facility-zone="ROOM-A"]').waitFor({ state: 'detached' })
+  const confirmResponse = page.waitForResponse(response => response.url().includes('/spaces/review-confirm-all'))
+  await page.getByTestId('review-facility-clear-ROOM-B').click()
+  await confirmResponse
+  await page.getByTestId('review-facility-dialog').waitFor({ state: 'detached' })
+  assert.equal(confirmAllCalls, 1, '最后一个空间清空后自动继续一次复核')
+  current = await state()
+  assert.equal(current.objects.some(object => object.kind !== 'zone' && ['ROOM-A', 'ROOM-B'].includes(object.zoneId)), false)
+  assert.equal(current.cart.some(item => ['ROOM-A', 'ROOM-B'].includes(item.zoneId)), false)
+  assert.ok(current.objects.some(object => object.id === 'FO-1'))
+  assert.ok(current.cart.some(item => item.id === 'CART-O-1'))
+
+  // 撤回：恢复最近确认快照且不影响其他空间；无快照只能清空，处理后继续复核。
+  await seed()
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    delete store.zones.find(zone => zone.id === 'ROOM-B').reviewConfirmation.confirmedGeometry
+  })
+  const beforeRevert = await state()
+  await page.getByTestId('confirm-all-review').click()
+  await page.getByTestId('review-facility-dialog').waitFor()
+  assert.equal(await page.getByTestId('review-facility-revert-ROOM-B').isDisabled(), true, '缺少确认快照时撤回不可用')
+  await page.getByTestId('review-facility-revert-ROOM-A').click()
+  await page.locator('[data-review-facility-zone="ROOM-A"]').waitFor({ state: 'detached' })
+  current = await state()
+  const revertedA = current.objects.find(object => object.id === 'ROOM-A')
+  assert.deepEqual(revertedA.polygon, beforeRevert.objects.find(object => object.id === 'ROOM-A').reviewConfirmation.confirmedGeometry.polygon)
+  assert.equal(revertedA.w, 4000)
+  assert.equal(revertedA.zoneType, 'OPEN_OFFICE')
+  assert.deepEqual(revertedA.obstacles, [])
+  assert.equal(revertedA.reviewConfirmation.status, 'CONFIRMED', '撤回后由保存响应恢复确认')
+  assert.deepEqual(current.objects.find(object => object.id === 'ROOM-B'), beforeRevert.objects.find(object => object.id === 'ROOM-B'), '撤回 A 不影响 B')
+  assert.ok(current.objects.some(object => object.id === 'FA-1'), '撤回保留非快照设施')
+  assert.ok(current.cart.some(item => item.id === 'CART-A-1'), '撤回不改购物车')
+  const secondConfirmResponse = page.waitForResponse(response => response.url().includes('/spaces/review-confirm-all'))
+  await page.getByTestId('review-facility-clear-ROOM-B').click()
+  await secondConfirmResponse
+  assert.equal(confirmAllCalls, 2)
+  assert.deepEqual(errors, [])
+  console.log('e2e-space-review-facilities: all cases passed; screenshots in ' + outDir)
+} finally {
+  if (browser) await browser.close()
+  app.kill()
+}

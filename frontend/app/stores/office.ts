@@ -11,6 +11,7 @@ import type {
   Product,
   ProductCatalogStatus,
   ProductCombo,
+  SpaceReviewGeometrySnapshot,
 } from '~/types/office'
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
 import { useFloorPlanApi } from '~/composables/useFloorPlanApi'
@@ -1233,10 +1234,10 @@ export const useOfficeStore = defineStore('office', {
      * 一键复核：先落盘当前画布，再由服务端对全部空间逐签确认凭据。
      * 返回服务端结果（含无法确认的空间及原因），由调用方给出提示。
      */
-    async confirmAllSpaceReviews() {
+    async confirmAllSpaceReviews(beforeConfirm?: () => boolean) {
       const api = useOfficeApi()
       const workspaceId = this.workspaceId
-      await api.saveCanvas({
+      const saved = await api.saveCanvas({
         objects: this.objects,
         files: this.files,
         mode: this.canvasMode,
@@ -1244,6 +1245,11 @@ export const useOfficeStore = defineStore('office', {
         revision: this.canvasRevision,
         blank: this.blank,
       }, workspaceId)
+      if (this.workspaceId !== workspaceId) return null
+      // 先合并服务端维护的 STALE/CONFIRMED，确认前守卫才能覆盖刚保存的编辑。
+      if (saved?.objects) this.mergeServerReviewConfirmations(saved.objects)
+      this.saveLocal()
+      if (beforeConfirm && !beforeConfirm()) return null
       const result = await api.confirmAllSpaceReviews(this.canvasRevision, workspaceId)
       if (this.workspaceId !== workspaceId) return result
       for (const item of [...result.confirmed, ...result.alreadyConfirmed]) {
@@ -1267,6 +1273,79 @@ export const useOfficeStore = defineStore('office', {
       }
       this.saveLocal()
       return result
+    },
+
+    /** 一键复核弹窗的逐空间撤回：只恢复服务端最近确认快照，由后续保存重新核定凭据。 */
+    async restoreSpaceReviewSnapshot(zoneId: string) {
+      const zone = this.zones.find(item => item.id === zoneId)
+      const confirmedGeometry = zone?.reviewConfirmation?.confirmedGeometry
+      if (!zone || !confirmedGeometry || confirmedGeometry.id !== zoneId) throw new Error('未找到该空间最近已确认的快照，无法撤回')
+      const workspaceId = this.workspaceId
+      if (!this.apiReady || !canEditFloor(workspaceId)) throw new Error('当前楼层画布不可保存，请刷新后重试')
+      const snapshot = JSON.parse(JSON.stringify(confirmedGeometry)) as SpaceReviewGeometrySnapshot
+      this.objectUpdate(() => {
+        Object.assign(zone, snapshot)
+        zone.confirmed = false
+        zone.confirmedAt = undefined
+        this.spaceTemplateDirty = true
+        this.invalidateZoneLayout(zoneId)
+      })
+      const saved = await useOfficeApi().saveCanvas({
+        objects: this.objects,
+        files: this.files,
+        mode: this.canvasMode,
+        designZoneId: this.designZoneId,
+        revision: this.canvasRevision,
+        schemeToken: this.schemeToken,
+        blank: this.blank,
+      }, workspaceId)
+      if (this.workspaceId !== workspaceId) return false
+      if (saved?.objects) this.mergeServerReviewConfirmations(saved.objects)
+      this.saveLocal()
+      return this.zones.find(item => item.id === zoneId)?.reviewConfirmation?.status === 'CONFIRMED'
+    },
+
+    /** 清空一个空间的全部设施及空间购物车；服务端删除完成后才一次性写入本地撤销历史。 */
+    async clearSpaceFacilitiesForReview(zoneId: string) {
+      if (!this.zones.some(item => item.id === zoneId)) throw new Error('空间不存在或已被删除')
+      const workspaceId = this.workspaceId, schemeToken = this.schemeToken
+      const { storageScope } = useAuth()
+      const scope = storageScope.value
+      const isCurrent = () => this.workspaceId === workspaceId && this.schemeToken === schemeToken
+        && storageScope.value === scope && canEditFloor(workspaceId)
+      const lines = this.cart.filter(item => item.zoneId === zoneId)
+      const api = useOfficeApi()
+      await enqueueCartMutation(async () => {
+        if (!isCurrent() || !this.apiReady) throw new Error('当前楼层或编辑权限已变化，请刷新后重试')
+        for (const line of lines) {
+          if (!isCurrent()) throw new Error('当前楼层或房间方案已变化，请刷新后重试')
+          await api.deleteCartItem(currentCartLineId(line.id), workspaceId, schemeToken)
+        }
+      })
+      if (!isCurrent() || !this.zones.some(item => item.id === zoneId)) throw new Error('空间或楼层已变化，请刷新后重试')
+      this.objectUpdate(() => {
+        const zone = this.zones.find(item => item.id === zoneId)!
+        const hadFurniture = this.furnitureForZone(zoneId).length > 0
+        this.objects = this.objects.filter(object => object.kind === 'zone' || object.zoneId !== zoneId)
+        this.cart = this.cart.filter(item => item.zoneId !== zoneId)
+        zone.obstacles = []
+        zone.layoutRegions = []
+        zone.facilities = []
+        if (zone.layoutPreferences) {
+          zone.layoutPreferences = {
+            ...zone.layoutPreferences,
+            channels: [],
+            ...(zone.layoutPreferences.exclusions ? { exclusions: [] } : {}),
+          }
+        }
+        zone.confirmed = false
+        zone.confirmedAt = undefined
+        this.spaceTemplateDirty = true
+        if (this.furniturePlacement?.zoneId === zoneId) this.furniturePlacement = null
+        if (this.channelPlacement?.zoneId === zoneId) this.channelPlacement = null
+        if (hadFurniture) this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
+        this.invalidateZoneLayout(zoneId)
+      })
     },
 
     /** 保存后把服务端维护的复核确认状态（STALE/CONFIRMED）合并回本地空间。 */

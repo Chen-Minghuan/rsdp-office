@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { stripTypeScriptTypes } from 'node:module'
+
+const cache = new Map()
+async function load(path) {
+  if (cache.has(path.href)) return cache.get(path.href)
+  let source = stripTypeScriptTypes(await readFile(path, 'utf8'))
+  const imports = [...source.matchAll(/(?:from\s*|import\s*)['"]([^'"]+)['"]/g)]
+  for (const match of imports) {
+    const spec = match[1]
+    if (!spec.startsWith('.') && !spec.startsWith('~/')) continue
+    const resolved = new URL((spec.startsWith('~/') ? '../app/' + spec.slice(2) : spec) + (spec.endsWith('.ts') ? '' : '.ts'), spec.startsWith('~/') ? import.meta.url : path)
+    source = source.replaceAll(`'${spec}'`, `'${await load(resolved)}'`)
+  }
+  const url = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
+  cache.set(path.href, url)
+  return url
+}
+
+const { modifiedSpacesWithFacilities, spaceReviewFacilitySummary } = await import(await load(new URL('../app/utils/spaceReviewFacilities.ts', import.meta.url)))
+const zone = (id, status = 'STALE') => ({
+  id, kind: 'zone', name: id, x: 0, y: 0, w: 6000, h: 4000,
+  polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]],
+  reviewUnit: 'mm', reviewConfirmation: { status, confirmedGeometry: { id } },
+})
+const cartLine = (id, zoneId) => ({ id, zoneId, zoneName: zoneId, productId: 'P1', qty: 2 })
+
+// 1. 只有 STALE 且存在设施才阻断；CONFIRMED 带设施和 STALE 空空间都继续原流程。
+{
+  const confirmed = zone('CONFIRMED', 'CONFIRMED')
+  const staleEmpty = zone('EMPTY')
+  const staleBusy = zone('BUSY')
+  const objects = [confirmed, staleEmpty, staleBusy,
+    { id: 'F1', kind: 'furniture', zoneId: 'CONFIRMED', productId: 'P1' },
+    { id: 'F2', kind: 'furniture', zoneId: 'BUSY', productId: '' }]
+  assert.deepEqual(modifiedSpacesWithFacilities([confirmed, staleEmpty, staleBusy], objects, []).map(item => item.zone.id), ['BUSY'])
+}
+
+// 2. 家具、各类障碍、泡泡区、通道、设施标注、附属内容和购物车均完整汇总。
+{
+  const target = zone('FULL')
+  target.obstacles = ['COLUMN', 'SHAFT', 'DOOR_CLEARANCE', 'WINDOW', 'NO_PLACEMENT', 'OTHER'].map((kind, index) => ({ kind, obstacleId: String(index) }))
+  target.layoutRegions = [{ regionId: 'R1' }, { regionId: 'R2' }]
+  target.layoutPreferences = { channels: [{ id: 'C1' }], exclusions: [{ id: 'E1' }, { id: 'E2' }] }
+  target.facilities = [{ facilityId: 'FA1' }]
+  const objects = [target,
+    { id: 'F1', kind: 'furniture', zoneId: 'FULL', productId: 'P1' },
+    { id: 'N1', kind: 'note', zoneId: 'FULL' },
+    { id: 'A1', kind: 'arrow', zoneId: 'FULL' },
+    { id: 'R1', kind: 'reference', zoneId: 'FULL' },
+    { id: 'OTHER-F', kind: 'furniture', zoneId: 'OTHER', productId: 'P2' }]
+  const summary = spaceReviewFacilitySummary(target, objects, [cartLine('L1', 'FULL'), cartLine('L2', 'FULL'), cartLine('L3', 'OTHER')])
+  const counts = Object.fromEntries(summary.groups.map(group => [group.key, group.count]))
+  assert.equal(counts.furniture, 1)
+  assert.equal(counts['obstacle-COLUMN'], 2)
+  assert.equal(counts['obstacle-DOOR_CLEARANCE'], 1)
+  assert.equal(counts['obstacle-WINDOW'], 1)
+  assert.equal(counts['obstacle-NO_PLACEMENT'], 1)
+  assert.equal(counts['obstacle-OTHER'], 1)
+  assert.equal(counts['layout-regions'], 2)
+  assert.equal(counts.channels, 1)
+  assert.equal(counts['legacy-exclusions'], 2)
+  assert.equal(counts.facilities, 1)
+  assert.equal(counts.attachments, 3)
+  assert.equal(counts.cart, 2)
+  assert.equal(summary.canRevert, true)
+}
+
+// 3. 仅购物车商品也构成设施阻断；没有确认快照时不能撤回但仍可清空。
+{
+  const target = zone('CART-ONLY')
+  target.reviewConfirmation = { status: 'STALE' }
+  const [summary] = modifiedSpacesWithFacilities([target], [target], [cartLine('L1', 'CART-ONLY')])
+  assert.deepEqual(summary.groups, [{ key: 'cart', label: '购物车商品行', count: 1 }])
+  assert.equal(summary.canRevert, false)
+}
+
+console.log('test-space-review-facilities: all 3 cases passed')
