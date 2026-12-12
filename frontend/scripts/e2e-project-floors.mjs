@@ -196,8 +196,14 @@ try {
   assert.equal(await sidebarResizeHandle.isVisible(), false, '窄屏不应显示侧栏宽度拖拽把手')
   await page.setViewportSize({ width: 1600, height: 1000 })
   const createSidebar = page.getByTestId('project-create-sidebar')
+  const restoreCreateButton = page.getByTestId('project-create-restore')
+  await createSidebar.waitFor({ state: 'attached' })
+  assert.equal(await createSidebar.isVisible(), false, '项目列表默认隐藏创建侧栏')
+  await restoreCreateButton.waitFor()
+  assert.equal(await page.getByTestId('project-empty-state').getByRole('button', { name: '新建项目', exact: true }).count(), 0, '空状态使用页面恢复入口，不重复提供弹窗入口')
+  await restoreCreateButton.click()
   await createSidebar.waitFor()
-  assert.equal(await page.getByTestId('project-empty-state').getByRole('button', { name: '新建项目', exact: true }).count(), 0, '空状态使用右侧创建栏，不重复提供弹窗入口')
+  await restoreCreateButton.waitFor({ state: 'detached' })
   await page.waitForFunction(() => document.querySelector('[data-testid="project-create-sidebar"] [data-testid="leader-select"]')?.value === 'MOCK-USER')
   await createSidebar.getByRole('button', { name: '创建项目', exact: true }).click()
   await createSidebar.getByRole('alert').filter({ hasText: '请输入项目名称' }).waitFor()
@@ -214,6 +220,33 @@ try {
   await createSidebar.getByPlaceholder('例如：1F, 2F, 7~9F, 11F').fill('2F')
   await createSidebar.getByRole('button', { name: '添加楼层', exact: true }).click()
   assert.deepEqual(await createSidebar.locator('span').filter({ hasText: /^1F$|^2F$/ }).allTextContents(), ['1F', '2F'])
+
+  const createRequestsBeforeToggle = createRequestCount
+  const hideCreateButton = createSidebar.getByTestId('project-create-sidebar-hide')
+  assert.equal(await hideCreateButton.evaluate(button => getComputedStyle(button).backgroundColor), 'rgb(105, 50, 153)', '隐藏按钮应使用紫色背景')
+  await hideCreateButton.click()
+  assert.equal(await createSidebar.count(), 1, '隐藏创建侧栏不应卸载表单组件')
+  assert.equal(await createSidebar.isVisible(), false, '隐藏后创建侧栏不可见')
+  await restoreCreateButton.waitFor()
+  const [restoreZIndex, statusZIndex] = await Promise.all([
+    restoreCreateButton.evaluate(button => Number(getComputedStyle(button).zIndex)),
+    page.locator('section[aria-label="项目阶段筛选"]').evaluate(section => Number(getComputedStyle(section).zIndex)),
+  ])
+  assert.ok(restoreZIndex > statusZIndex, '新建项目恢复按钮的层级应高于项目阶段看板')
+  assert.ok(await restoreCreateButton.evaluate((button) => {
+    const rect = button.getBoundingClientRect()
+    return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.closest('[data-testid="project-create-restore"]') === button
+  }), '恢复按钮应实际位于看板上方并可点击')
+  await restoreCreateButton.click()
+  await createSidebar.waitFor()
+  await restoreCreateButton.waitFor({ state: 'detached' })
+  assert.equal(await createSidebar.getByPlaceholder('例如：深圳 XX 集团总部办公').inputValue(), '总部办公大楼')
+  assert.equal(await createSidebar.getByPlaceholder('请输入项目地址').inputValue(), '深圳市南山区科技园')
+  assert.equal(await createSidebar.getByPlaceholder('请输入负责人联系方式').inputValue(), '13800000000')
+  assert.equal(await createSidebar.getByPlaceholder('记录客户偏好、工位数量、预算或其他需要持续提醒的事项').inputValue(), '保留开放办公区，控制预算')
+  await createSidebar.getByTestId('collaborator-tag').filter({ hasText: '项目协作者' }).waitFor()
+  assert.deepEqual(await createSidebar.locator('span').filter({ hasText: /^1F$|^2F$/ }).allTextContents(), ['1F', '2F'])
+  assert.equal(createRequestCount, createRequestsBeforeToggle, '隐藏和恢复侧栏不得发起创建请求')
 
   failNextCreate = true
   await createSidebar.getByRole('button', { name: '创建项目', exact: true }).click()
@@ -569,7 +602,9 @@ try {
   budgetGate = new Promise(resolve => { releaseBudget = resolve })
   try {
     await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
-    await page.getByTestId('project-create-sidebar').waitFor()
+    await page.getByTestId('project-create-sidebar').waitFor({ state: 'attached' })
+    assert.equal(await page.getByTestId('project-create-sidebar').isVisible(), false, '返回项目列表时创建侧栏仍默认隐藏')
+    await page.getByTestId('project-create-restore').waitFor()
     const workbenchList = page.getByRole('region', { name: '项目列表', exact: true })
     const openProject = workbenchList.getByRole('button', { name: '进入项目 总部项目双击', exact: true }).first()
     await openProject.waitFor()

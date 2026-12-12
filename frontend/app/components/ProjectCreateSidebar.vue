@@ -1,4 +1,5 @@
 <script setup lang="ts">
+const emit = defineEmits<{ hide: [] }>()
 const {
   authEnabled,
   projectName,
@@ -20,14 +21,18 @@ const leaderContact = ref('')
 </script>
 
 <template>
-  <aside class="flex min-h-0 flex-col border border-[#ececf0] bg-white text-[#242424]" aria-label="新建项目" data-testid="project-create-sidebar">
+  <aside id="project-create-sidebar" class="flex min-h-0 flex-col border border-[#ececf0] bg-white text-[#242424]" aria-label="新建项目" data-testid="project-create-sidebar">
     <form class="flex min-h-0 flex-1 flex-col" @submit.prevent="submit">
       <header class="flex flex-none items-start gap-3 border-b border-[#ececf0] px-5 py-5">
         <span class="mt-1 h-6 w-1.5 flex-none rounded-full bg-[#693299]" aria-hidden="true" />
-        <div>
+        <div class="min-w-0 flex-1">
           <h2 class="text-lg font-semibold leading-6">新建项目</h2>
           <p class="mt-1 text-xs leading-5 text-muted">先规划项目与楼层，进入楼层后再分别上传设计图。</p>
         </div>
+        <button type="button" class="ml-auto inline-flex flex-none items-center gap-1 rounded-lg bg-[#693299] px-2 py-1.5 text-xs font-semibold text-white hover:bg-[#55277e] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" aria-label="隐藏新建项目侧栏" aria-controls="project-create-sidebar" data-testid="project-create-sidebar-hide" @click="emit('hide')">
+          <AppIcon name="arrowRight" size="3.5" />
+          隐藏
+        </button>
       </header>
 
       <div class="grid gap-5 px-5 py-5 xl:min-h-0 xl:flex-1 xl:overflow-y-auto">

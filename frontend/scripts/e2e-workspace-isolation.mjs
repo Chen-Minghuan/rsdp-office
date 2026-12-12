@@ -163,6 +163,8 @@ try {
 
   await logoutAndLogin('creator')
   const createSidebar = page.getByTestId('project-create-sidebar')
+  await createSidebar.waitFor({ state: 'attached' })
+  await page.getByTestId('project-create-restore').click()
   await createSidebar.waitFor()
   await createSidebar.getByPlaceholder('例如：深圳 XX 集团总部办公').fill('账号 A 的项目')
   await createSidebar.getByRole('button', { name: '创建项目', exact: true }).click()

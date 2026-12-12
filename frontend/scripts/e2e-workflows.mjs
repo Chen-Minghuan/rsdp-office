@@ -1061,6 +1061,27 @@ try {
   await workbenchLink.click()
   const workbench = page.getByTestId('project-bench-overview')
   await workbench.getByRole('heading', { name: '默认办公项目', exact: true }).waitFor()
+  const overviewSidebar = page.getByTestId('project-overview-sidebar')
+  await overviewSidebar.getByTestId('project-requirements-panel').waitFor()
+  const benchPage = page.getByTestId('project-bench-page')
+  const [benchPageBox, overviewSidebarBox] = await Promise.all([benchPage.boundingBox(), overviewSidebar.boundingBox()])
+  const benchPagePadding = await benchPage.evaluate(element => ({
+    top: parseFloat(getComputedStyle(element).paddingTop),
+    bottom: parseFloat(getComputedStyle(element).paddingBottom),
+  }))
+  assert.ok(benchPageBox && overviewSidebarBox)
+  assert.equal(Math.round(overviewSidebarBox.width), 240, '总览侧栏桌面宽度应为 240px')
+  assert.ok(Math.abs(overviewSidebarBox.y - benchPageBox.y - benchPagePadding.top) <= 1, '总览侧栏应从页面内容顶部开始')
+  assert.ok(Math.abs(benchPageBox.y + benchPageBox.height - overviewSidebarBox.y - overviewSidebarBox.height - benchPagePadding.bottom) <= 1,
+    '总览侧栏应延伸到页面内容底部')
+  await page.setViewportSize({ width: 1536, height: 960 })
+  assert.equal(Math.round((await overviewSidebar.boundingBox()).width), 270, '总览侧栏 2xl 宽度应为 270px')
+  await page.setViewportSize({ width: 390, height: 960 })
+  const [mobileWorkbenchBox, mobileSidebarBox] = await Promise.all([workbench.boundingBox(), overviewSidebar.boundingBox()])
+  assert.ok(mobileWorkbenchBox && mobileSidebarBox && mobileSidebarBox.y >= mobileWorkbenchBox.y + mobileWorkbenchBox.height,
+    '窄屏下项目需求侧栏应排列在总览主体下方')
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), '总览侧栏不得造成页面横向溢出')
+  await page.setViewportSize({ width: 1440, height: 960 })
   assert.equal(await workbenchLink.getAttribute('aria-current'), 'page')
   assert.match(await workbench.getByTestId('project-reference-budget').innerText(), /124,331\.15/)
   const fixedCover = workbench.getByTestId('project-overview-fixed-image')
