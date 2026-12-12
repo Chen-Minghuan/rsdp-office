@@ -29,20 +29,32 @@ try {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
 
   const admin = { userId: 'ADMIN-1', username: 'admin', displayName: '系统管理员', role: 'ADMIN' }
-  const project = (suffix, workspaceId, workspaceName) => ({
+  const project = (suffix, workspaceId, workspaceName, extraFloors = []) => ({
     projectId: `OPRJ-${suffix}`, name: '同名项目', workspaceId, workspaceName, auditView: true, status: 'DESIGNING',
     leader: { userId: `LEAD-${suffix}`, username: `lead${suffix}`, displayName: `负责人${suffix}`, role: 'LEADER', permissions: ['READ'] },
     collaborators: [], referenceImages: [], floors: [
       { floorId: `OFLR-${suffix}`, projectId: `OPRJ-${suffix}`, name: '一层', sortOrder: 0, referenceImages: [] },
+      ...extraFloors,
     ],
   })
-  const projects = [project('A', 'WS-A', '工作区甲'), project('B', 'WS-B', '工作区乙')]
+  const projects = [
+    project('A', 'WS-A', '工作区甲', [
+      { floorId: 'OFLR-REUPLOAD', projectId: 'OPRJ-A', name: '二层重传', sortOrder: 1, referenceImages: [] },
+      { floorId: 'OFLR-RECOGNIZED', projectId: 'OPRJ-A', name: '三层已识别', sortOrder: 2, referenceImages: [] },
+    ]),
+    project('B', 'WS-B', '工作区乙'),
+  ]
+  const cartWriteRequests = []
 
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: admin } }))
   await context.route('**/api/v1/**', route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: '成功', data }) })
+    if (path.includes('/cart') && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())) {
+      cartWriteRequests.push(`${request.method()} ${path}`)
+      return respond({ message: '只读巡查禁止修改购物车' }, 403)
+    }
     if (path === '/api/v1/office/projects' && request.method() === 'GET') return respond(projects)
     if (path === '/api/v1/office/projects/budgets') return respond({})
     if (path === '/api/v1/office/users/assignable') return respond([])
@@ -59,6 +71,20 @@ try {
         roomId: 'ZONE-AUDIT-1',
         name: '巡查测试会议室',
         roomType: 'MEETING_ROOM',
+        polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]],
+        bboxMm: [0, 0, 6000, 4000],
+      }],
+    })
+    if (path === '/api/v1/floor-plan/FPA-AUDIT-REC' && request.method() === 'GET') return respond({
+      analysisId: 'FPA-AUDIT-REC',
+      projectId: 'OFLR-RECOGNIZED',
+      sourceName: '1.png',
+      status: 'completed',
+      analysisRevision: 1,
+      rooms: [{
+        roomId: 'ZONE-REC-1',
+        name: '已识别新图纸房间',
+        roomType: 'OPEN_OFFICE',
         polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]],
         bboxMm: [0, 0, 6000, 4000],
       }],
@@ -89,6 +115,7 @@ try {
         h: 800,
         rotation: 0,
         furnitureTemplateId: 'desk-straight',
+        productId: 'PROD-AUDIT-1',
         layoutConfirmed: true,
         label: '巡查办公桌',
       }],
@@ -99,6 +126,57 @@ try {
       schemeToken: 'TOKEN-AUDIT-1',
       blank: false,
     })
+    if (path === '/api/v1/office/projects/OFLR-REUPLOAD/canvas') return respond({
+      projectId: 'OFLR-REUPLOAD',
+      objects: [{
+        id: 'ZONE-AUDIT-1',
+        kind: 'zone',
+        name: '旧图纸会议室',
+        zoneType: 'MEETING_ROOM',
+        x: 0,
+        y: 0,
+        w: 6000,
+        h: 4000,
+        polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]],
+        reviewUnit: 'mm',
+        reviewConfirmation: { status: 'CONFIRMED' },
+        evidenceKind: 'MANUAL',
+        sourceAnalysisId: 'FPA-AUDIT-1',
+      }],
+      files: [{ name: '1.png', size: 2048, drawingId: 'DRAW-NEW-2' }],
+      mode: 'overview',
+      designZoneId: null,
+      revision: 2,
+      schemeToken: 'TOKEN-REUPLOAD-1',
+      blank: false,
+    })
+    if (path === '/api/v1/office/projects/OFLR-RECOGNIZED/canvas') return respond({
+      projectId: 'OFLR-RECOGNIZED',
+      objects: [{
+        id: 'ZONE-REC-1',
+        kind: 'zone',
+        name: '已识别新图纸房间',
+        zoneType: 'OPEN_OFFICE',
+        x: 0,
+        y: 0,
+        w: 6000,
+        h: 4000,
+        polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]],
+        reviewUnit: 'mm',
+        reviewConfirmation: { status: 'CONFIRMED' },
+        evidenceKind: 'MANUAL',
+        sourceAnalysisId: 'FPA-AUDIT-REC',
+      }],
+      files: [{ name: '1.png', size: 2048, drawingId: 'DRAW-REC-1', analysisId: 'FPA-AUDIT-REC' }],
+      mode: 'overview',
+      designZoneId: null,
+      revision: 2,
+      schemeToken: 'TOKEN-REC-1',
+      blank: false,
+    })
+    if (path === '/api/v1/office/projects/OFLR-A/cart') return respond([
+      { lineId: 'CART-AUDIT-1', productId: 'PROD-AUDIT-1', zoneId: 'ZONE-AUDIT-1', qty: 1 },
+    ])
     if (path.endsWith('/canvas')) return respond(null)
     if (path.endsWith('/cart')) return respond([])
     return respond([])
@@ -158,6 +236,10 @@ try {
   const canvasBadge = page.locator('[data-testid="canvas-audit-badge"]')
   await canvasBadge.waitFor()
   assert.ok((await canvasBadge.innerText()).includes('只读查看'), '产品选型页应展示只读查看提示')
+  assert.equal(await page.locator('[data-testid="toolbar-channels"]').count(), 0, '产品选型只读巡查不得显示通道编辑入口')
+  assert.equal(await page.locator('[data-testid="toolbar-constraints"]').count(), 0, '产品选型只读巡查不得显示建筑标注入口')
+  assert.equal(await page.locator('[data-testid="toolbar-regions"]').count(), 0, '产品选型只读巡查不得显示布置区入口')
+  assert.equal(await page.locator('[data-testid="toolbar-facilities"]').count(), 0, '产品选型只读巡查不得显示设施标注入口')
   const productFurn = page.locator('[data-id="FURN-AUDIT-1"]')
   await productFurn.waitFor()
   await productFurn.click()
@@ -165,9 +247,31 @@ try {
   await page.keyboard.press('Delete')
   assert.equal(await productFurn.count(), 1, '产品选型只读画布按 Delete 不得删除家具')
 
+  await page.locator('[data-testid="tab-auto-layout"]').click()
+  assert.equal(await page.locator('[data-testid="auto-clear-layout"]').count(), 0, '产品选型自动布局页签不得显示清空排版按钮')
+  assert.equal(await page.locator('[data-testid="auto-confirm-recommend"]').count(), 0, '产品选型自动布局页签不得显示确认排版按钮')
+
+  await page.locator('[data-testid="tab-product-selection"]').click()
+  await page.locator('[data-testid="scheme-step-layout"]').click()
+  assert.equal(await page.locator('[data-testid="layout-actions"]').count(), 0, '手动布局只读态不得显示确认/清空排版按钮')
+  const moduleBtn = page.locator('[data-product-module-id="desk-straight"]')
+  assert.equal(await moduleBtn.getAttribute('draggable'), 'false', '手动布局只读态图例不得允许拖拽')
+  assert.ok(await moduleBtn.isDisabled(), '手动布局只读态图例应为禁用状态')
+  await page.evaluate(() => {
+    const board = document.querySelector('[data-testid="canvas-board"]')
+    if (!board) return
+    const dataTransfer = new DataTransfer()
+    dataTransfer.setData('application/x-rsdp-office-module', 'desk-straight')
+    board.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer }))
+    board.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }))
+  })
+  assert.equal(await page.locator('[data-id^="FURN-"]').count(), 1, '只读态模拟拖拽放置不得新增家具')
+
   await page.goto(`${baseUrl}/canvas?floorId=OFLR-A&zoneId=ZONE-AUDIT-1&mode=design`, { waitUntil: 'networkidle' })
   await canvasBadge.waitFor()
   assert.ok((await canvasBadge.innerText()).includes('只读查看'), '单空间排版页应展示只读查看提示')
+  assert.equal(await page.locator('[data-testid="toolbar-channels"]').count(), 0, '单空间排版只读巡查不得显示通道编辑入口')
+  assert.equal(await page.locator('[data-testid="auto-clear-layout"]').count(), 0, '单空间排版只读巡查不得显示清空排版按钮')
   const layoutFurn = page.locator('[data-id="FURN-AUDIT-1"]')
   await layoutFurn.waitFor()
   await layoutFurn.click()
@@ -175,6 +279,15 @@ try {
   await page.keyboard.press('Delete')
   assert.equal(await layoutFurn.count(), 1, '单空间排版只读画布按 Delete 不得删除家具')
 
+  await page.goto(`${baseUrl}/canvas?floorId=OFLR-REUPLOAD`, { waitUntil: 'networkidle' })
+  await page.locator('[data-testid="drawing-entry"]').waitFor()
+  assert.ok((await page.locator('[data-testid="drawing-entry"]').innerText()).includes('请先识别当前图纸'), '同名新图纸未识别时巡查应拦截在识别提示页')
+
+  await page.goto(`${baseUrl}/canvas?floorId=OFLR-RECOGNIZED`, { waitUntil: 'networkidle' })
+  assert.equal(await page.locator('[data-testid="drawing-entry"]').count(), 0, '带 drawingId 与 analysisId 的已识别新图纸巡查不应被误拦')
+  await page.locator('.review-rooms').getByRole('button', { name: '选择空间 已识别新图纸房间' }).waitFor()
+
+  assert.deepEqual(cartWriteRequests, [], '只读巡查期间不得发出任何购物车写入/删除请求')
   assert.deepEqual(errors, [])
   console.log('Admin audit E2E passed: workspace filter, workspace column, read-only overview, quotes sync and space-review.')
 } finally {
