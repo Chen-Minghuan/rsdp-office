@@ -4,6 +4,8 @@ import CanvasLayerMenu from './CanvasLayerMenu.vue'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { productSchemeRoute, projectDrawingRoute } from '~/utils/projectBenchRoutes'
 import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
+import SpaceReviewFacilityDialog from './SpaceReviewFacilityDialog.vue'
+import { modifiedSpacesWithFacilities, spaceReviewFacilitySummary } from '~/utils/spaceReviewFacilities'
 import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneLayoutProblem, zoneReviewMessage } from '~/utils/spatial/review'
 import { formatConfirmAllReviewMessage } from '~/utils/spaceReviewMessage'
 import { fitCameraToBoundsBySystem, toScreen } from '~/utils/spatial/camera'
@@ -189,11 +191,62 @@ async function confirmReview(zone: ZoneObject) {
   }
 }
 const confirmingAll = ref(false)
+const facilityReviewOpen = ref(false), facilityReviewZoneIds = ref<string[]>([])
+const facilityReviewBusy = ref<string | null>(null), facilityReviewErrors = ref<Record<string, string>>({})
+const facilityReviewItems = computed(() => facilityReviewZoneIds.value.flatMap(zoneId => {
+  const zone = store.zones.find(item => item.id === zoneId)
+  return zone ? [spaceReviewFacilitySummary(zone, store.objects, store.cart)] : []
+}))
+function closeFacilityReview() {
+  if (facilityReviewBusy.value || confirmingAll.value) return
+  facilityReviewOpen.value = false
+  facilityReviewZoneIds.value = []
+  facilityReviewErrors.value = {}
+}
+/** 每个空间处理后重新计算阻断项；全部解决才继续原一键复核请求。 */
+async function continueAfterFacilityAction() {
+  facilityReviewZoneIds.value = modifiedSpacesWithFacilities(store.zones, store.objects, store.cart).map(item => item.zone.id)
+  if (facilityReviewZoneIds.value.length) return
+  facilityReviewOpen.value = false
+  facilityReviewErrors.value = {}
+  await confirmAllReviews()
+}
+async function runFacilityAction(zoneId: string, action: () => Promise<void>, fallbackMessage: string) {
+  if (facilityReviewBusy.value || confirmingAll.value) return
+  facilityReviewBusy.value = zoneId
+  facilityReviewErrors.value = { ...facilityReviewErrors.value, [zoneId]: '' }
+  try {
+    await action()
+    await continueAfterFacilityAction()
+  } catch (cause) {
+    facilityReviewErrors.value = { ...facilityReviewErrors.value, [zoneId]: cause instanceof Error ? cause.message : fallbackMessage }
+  } finally {
+    facilityReviewBusy.value = null
+  }
+}
+async function revertFacilitySpace(zoneId: string) {
+  await runFacilityAction(zoneId, async () => {
+    const restored = await store.restoreSpaceReviewSnapshot(zoneId)
+    if (restored) return
+    const zone = store.zones.find(item => item.id === zoneId)
+    throw new Error((zone && zoneLayoutProblem(zone, store.zones)) || '空间尚未恢复有效确认，请重试或选择清空')
+  }, '撤回失败，请稍后重试')
+}
+async function clearFacilitySpace(zoneId: string) {
+  await runFacilityAction(zoneId, () => store.clearSpaceFacilitiesForReview(zoneId), '清空失败，请稍后重试')
+}
 async function confirmAllReviews() {
   if (confirmingAll.value || confirmingReviewId.value) return
   confirmingAll.value = true
   try {
-    const result = await store.confirmAllSpaceReviews()
+    const result = await store.confirmAllSpaceReviews(() => {
+      const blocked = modifiedSpacesWithFacilities(store.zones, store.objects, store.cart)
+      if (!blocked.length) return true
+      facilityReviewZoneIds.value = blocked.map(item => item.zone.id)
+      facilityReviewErrors.value = {}
+      facilityReviewOpen.value = true
+      return false
+    })
     if (!result) return
     const localProblems = zones.value.flatMap(zone => {
       const reason = zoneLayoutProblem(zone, zones.value)
@@ -930,6 +983,8 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
         </div>
       </aside>
     </div>
+    <SpaceReviewFacilityDialog v-if="facilityReviewOpen" :items="facilityReviewItems" :busy-zone-id="facilityReviewBusy" :errors="facilityReviewErrors"
+      @close="closeFacilityReview" @revert="revertFacilitySpace" @clear="clearFacilitySpace" />
     <SpaceTemplateDialog v-if="showTemplate" @close="showTemplate = false" @locate="locateSpace" @layout="zoneId => router.push(productSchemeRoute(workspace.currentFloorId, zoneId, { renderExperiment: route.query.renderExperiment }))" />
   </div>
 </template>

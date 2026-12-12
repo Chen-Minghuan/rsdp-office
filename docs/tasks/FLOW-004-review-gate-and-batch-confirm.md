@@ -1,7 +1,7 @@
 # FLOW-004 空间复核确认门禁与一键复核
 
 状态：已实现并通过专项验证（2026-12-02 起边界重叠升级为阻断项）
-更新日期：2026-12-07
+更新日期：2026-12-12
 依据：用户最新要求——空间识别后必须确认复核才可以进入家具排版；提供一键复核按钮；单个复核已实现（FLOW-001）；复核确认后的状态显示与「可用」统一；2026-12-02：边界重叠从提示升级为阻断——存在跨空间面积重叠的空间不得签发复核确认凭据，亦不得进入家具排版。
 
 本任务取代 FLOW-002 的「复核仅提示、不拦截排版」口径；FLOW-002 的其余结论（未知比例/无效轮廓拦截、不伪造人工确认）继续有效。
@@ -54,3 +54,26 @@ e2e 模拟复核确认使用共享助手 `frontend/scripts/helpers/review-confir
 - 重叠空间仍可生成、查看及保存模板草稿。模板展示重叠原因并禁用排版入口。项目清单的待复核列表也显示重叠原因，支持定位对应空间。
 - 保留复核状态、旧凭据及两处空间属性编辑的现有回归覆盖；补测大坐标面积与重叠模板。
 - 隔离合并候选通过前端构建、空间核对、空间模板、选品、模块推荐、家具多选、楼层切换与模拟冒烟。几何单测 `test:layout-planning`、`test:space-boolean`、`test:obstacle-window` 通过。Java 全量报告 698 项，0 失败，56 跳过。真实数据库、识别图纸及业务联调未执行。
+
+## 2026-12-12 一键复核设施处理
+
+- 一键复核保存画布并合并服务端返回的 `STALE/CONFIRMED` 后再执行新增守卫，避免刚编辑的空间因本地凭据未刷新而漏判。仅拦截 `STALE` 且仍有设施或空间购物车行的空间；未修改带设施、已修改但无设施的空间继续原流程。
+- 弹窗逐空间列出家具/产品、门窗/柱/禁放区等建筑约束、布置区、通道、设施标注、附属对象和购物车行数。每项独立提供「撤回」「清空」，有独立忙碌与错误状态；无最近确认快照时禁用撤回。
+- 撤回只恢复服务端 `confirmedGeometry` 白名单，立即保存并合并回执，不在客户端伪造 `CONFIRMED`。清空先串行调用现有幂等购物车 DELETE，全部成功后才一次性删除本地设施及空间购物车；失败不改本地、可重试。一次画布撤销可恢复清空前设施与购物车。
+- 所有阻断项处理后自动重新调用原一键复核；几何、比例、跨空间重叠及失败汇总仍沿用原逻辑。本次不修改单个复核入口、后端 API 或数据库。
+
+实际验证：
+
+- `pnpm --dir frontend test:space-review-facilities`：4 组场景通过，覆盖阻断条件、全部设施/附属对象/购物车分类、跨空间隔离、无快照不可撤回，以及旧快照缺失字段精确移除和非白名单内容保留。
+- `pnpm --dir frontend e2e:space-review-facilities`：通过，覆盖本地 CONFIRMED 经保存回执转 STALE 后才拦截、多空间独立处理、未修改带设施与空设施不弹窗、清空/撤回报存失败可重试、其他空间保留、一次撤销恢复且刷新后服务端购物车仍恢复、旧快照撤回、无快照禁用和最后自动复核。弹窗最大高度为 `70vh`，头尾固定、空间列表超高滚动；480px 高视口下已实际验证鼠标滚轮与底部说明可见。截图位于 `frontend/.tmp/rsdp-space-review-facilities/01-facility-dialog.png` 和 `02-facility-dialog-scrolled.png`。
+- `pnpm --dir frontend e2e:space-review`、`pnpm --dir frontend e2e:workflows`、`MOCK_API=1 BASE_URL=http://localhost:3002 pnpm --dir frontend e2e:smoke`：均通过；浏览器用例使用模拟 API。
+- `pnpm --dir frontend build`：通过；存在既有重复自动导入、大 chunk 和 Nitro trailing-slash 警告。项目未配置独立 lint/typecheck，未声称执行。
+- 生产预览启动后无服务端错误；未登录预览的 `/api/auth/me` 返回 401，设施弹窗交互由上述模拟 API 专项实际验证。
+- 未修改 Java/CAD，未执行对应测试；真实数据库、多用户并发和人工业务验收未执行。已提交功能基线为 `0dbb993a`（审查固定点 main `cccddfa6`）；本次审查修复与测试补充尚未提交、推送或部署。
+
+### 2026-12-12 审查复验补充
+
+- 首次复跑 `pnpm --dir frontend test:space-review-facilities` 时，购物车分类文案已从「购物车商品行」改为「购物车」，但第 3 组测试仍断言旧文案，因而失败；同步修正测试期望后原 3 组通过。随后新增旧快照缺失 `obstacles` 等字段的恢复用例，最终 4 组通过。
+- 审查发现原撤回使用 `Object.assign` 会保留旧快照未包含的当前障碍，导致保存后仍为 STALE；现由 `applyConfirmedSpaceGeometry` 精确恢复白名单字段，并有纯函数及 UI 回归。弹窗顶部恢复“撤回或清空”二选一说明，撤回/清空共用忙碌与异常处理。
+- 本轮实际执行 `pnpm --dir frontend build`、`pnpm --dir frontend e2e:space-review-facilities`、`pnpm --dir frontend e2e:space-review`、`BASE_URL=http://127.0.0.1:3003 pnpm --dir frontend e2e:workflows` 和 `MOCK_API=1 BASE_URL=http://127.0.0.1:3003 pnpm --dir frontend e2e:smoke`，均通过；UI 均拦截/模拟 API，生产预览无服务端错误。
+- `git diff --check`、相对 main 的完整差异检查及 617 个变更文档相对文件链接检查通过。进度表 FLOW-004 汇总行已同步设施处理和当前验证边界；未把模拟 UI 结果记为真实数据库或人工业务验收。

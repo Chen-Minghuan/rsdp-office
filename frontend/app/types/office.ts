@@ -17,12 +17,19 @@ export type ZoneType =
   | 'CORRIDOR'
   | 'OTHER'
 
-/** 设计复核确认（SPACE_REVIEW）；凭据由服务端签发，普通保存不能伪造。 */
+export type SpaceReviewGeometrySnapshot = Partial<Pick<ZoneObject,
+  'id' | 'zoneType' | 'reviewUnit' | 'mmPerSourceUnit' | 'actualWidthMm' | 'actualDepthMm'
+  | 'polygon' | 'x' | 'y' | 'w' | 'h' | 'obstacles'
+>>
+
+/** 设计复核确认（SPACE_REVIEW）；凭据与确认快照由服务端签发、维护。 */
 export interface SpaceReviewConfirmation {
   status: 'UNCONFIRMED' | 'CONFIRMED' | 'STALE'
   confirmedCanvasRevision?: number
   confirmedByUserId?: string
   confirmedAt?: string
+  /** 最近一次已确认的几何/用途/建筑约束快照；仅用于显式撤回，不能由客户端签发确认。 */
+  confirmedGeometry?: SpaceReviewGeometrySnapshot
 }
 
 export interface ZoneObject {
