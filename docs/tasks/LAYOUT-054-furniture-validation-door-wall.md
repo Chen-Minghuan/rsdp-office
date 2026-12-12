@@ -52,3 +52,9 @@
 - 复制仍是有限确定性候选，不承诺任意拥挤空间必能找到解。
 - 原有门洞仍可在自由位置创建；当前不提供强制贴墙或旧数据贴墙提示。
 - 修复已更新到 PR #91，等待用户实测。
+
+## main 合并记录
+
+2026-12-12 将 `upstream/main`（`0299106e`）合并到当前分支，解决 `docs/status.md`、尺寸弹窗、白模预览和家具 3D 测试 4 处冲突：保留参考草稿编辑、S04 模板朝向和 main 的其他改动，同时保留正式家具双轴镜像、配椅 `mirrorY` 与识别粘贴门禁。参考草稿仅提供其实现支持的水平镜像。
+
+合并后重新验证：前端生产构建；`test:furniture3d`、`test:white-model`、`test:layout-reference-task`、`test:mixed-layout`；`e2e:multi-furniture`、`e2e:recognition-paste`、完整 `e2e:preview-drag` 均通过。识别粘贴脚本改用 main 的紫色按钮直调识别入口。Java 定向加入 `OfficeLayoutReferenceControllerTest`、`QwenVisionClientTest`，共 107 项通过，0 失败、0 错误。
