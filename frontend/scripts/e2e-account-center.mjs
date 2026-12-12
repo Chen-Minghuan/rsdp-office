@@ -62,6 +62,9 @@ async function openAs(user) {
       return respond({ workspaceEnabled: true, dealer: true, effectiveVisible: true })
     }
     if (path === '/api/v1/products/page') return respond({ rows: [], total: 0, catalogTotal: 0, activeTotal: 0 })
+    if (path === '/api/v1/products/browse') return respond({
+      rows: [], total: 0, catalogTotal: 0, activeTotal: 0, localTotal: 0, canManageLocal: false, sharedUnavailable: false,
+    })
     if (path === '/api/v1/office/favorites/product-ids') {
       reads.favoriteProductIds += 1
       return respond([])
@@ -80,15 +83,15 @@ try {
     userId: 'DEALER-1', username: 'dealer', displayName: '开发经销商主号', role: 'DEALER', workspaceType: 'DEALER',
   })
   await dealer.page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
-  await dealer.page.getByTestId('user-session-role').filter({ hasText: /^经销商主号$/ }).waitFor()
+  const trigger = dealer.page.getByTestId('workspace-center-trigger')
+  await trigger.waitFor()
+  assert.equal(await dealer.page.getByTestId('user-session-role').count(), 0, '账号行不再显示角色标签')
   const nav = dealer.page.getByRole('navigation', { name: '工作区导航' })
   assert.equal(await nav.getByRole('link', { name: '商品报价', exact: true }).count(), 0, '商品报价不再作为侧栏独立入口')
   assert.equal(await nav.getByRole('link', { name: '工作区账号', exact: true }).count(), 0, '工作区账号不再作为侧栏独立入口')
   assert.equal(dealer.reads.latestQuote, 0, '最近报价不得在页面加载时预取')
   assert.equal(dealer.reads.workspaceUsers, 0, '工作区成员不得在页面加载时预取')
 
-  const trigger = dealer.page.getByTestId('workspace-center-trigger')
-  await trigger.waitFor()
   assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
   const sharedCatalogReadsBeforeOpen = dealer.reads.sharedCatalog
   const favoriteReadsBeforeOpen = dealer.reads.favoriteProductIds
@@ -99,8 +102,8 @@ try {
   await panel.getByText('最近', { exact: true }).waitFor()
   await dealer.page.waitForTimeout(180)
   assert.equal(dealer.reads.latestQuote, 1, '经销商展开后读取最近报价徽标')
-  assert.equal(dealer.reads.workspaceUsers, 1, '经销商展开后读取成员徽标')
-  assert.equal(dealer.reads.favoriteProductIds, favoriteReadsBeforeOpen + 1, '展开后在商品页自身加载之外再读取一次个人收藏数徽标')
+  assert.equal(dealer.reads.workspaceUsers, 0, '浮层去掉成员数后不再读取工作区成员')
+  assert.equal(dealer.reads.favoriteProductIds, favoriteReadsBeforeOpen, '浮层去掉收藏数后不再读取个人收藏')
   assert.equal(dealer.reads.sharedCatalog, sharedCatalogReadsBeforeOpen, '精简菜单不再读取公共库预览')
 
   const favoritesEntry = panel.getByRole('link', { name: /^收藏/ })
@@ -110,6 +113,9 @@ try {
   assert.match(await panel.getByRole('link').first().textContent(), /收藏/, '收藏入口位于菜单第一项')
   assert.equal(await quotesEntry.getAttribute('href'), '/workspace/quotes', '商品报价入口应直达报价页面')
   assert.equal(await accountsEntry.getAttribute('href'), '/workspace/users', '工作区账号入口应直达账号页面')
+  assert.equal(await panel.getByText('工作区中心', { exact: true }).count(), 0, '浮层不再显示工作区中心标题')
+  assert.equal((await favoritesEntry.textContent()).trim(), '收藏', '收藏右侧不再显示收藏数')
+  assert.equal((await accountsEntry.textContent()).trim(), '工作区账号', '工作区账号右侧不再显示成员数')
   assert.equal(await panel.getByText('当前账号', { exact: true }).count(), 0, '浮层不显示当前账号区域')
   assert.equal(await panel.getByText('最近报价', { exact: true }).count(), 0, '浮层不显示报价预览区域')
   assert.equal(await panel.getByTestId('workspace-center-accounts').count(), 0, '浮层不显示成员预览区域')
@@ -117,11 +123,19 @@ try {
   const panelBox = await panel.boundingBox()
   const triggerBox = await trigger.boundingBox()
   assert.ok(Math.abs(panelBox.width - 192) < 2, '浮层收缩为单列菜单宽度')
-  assert.ok(panelBox.height < 200, '浮层只保留标题和三项菜单')
+  assert.ok(panelBox.height < 200, '浮层只保留菜单项与退出登录')
   assert.ok(Math.abs(panelBox.x - 16) < 2, '浮层左对齐侧栏账号区域')
   assert.ok(Math.abs(panelBox.y + panelBox.height - (triggerBox.y - 8)) < 2, '浮层位于账号行正上方并保留 8px 间距')
   assert.equal(await panel.getByRole('link', { name: '查看全部报价', exact: true }).count(), 0, '底部报价入口已移除')
   assert.equal(await panel.getByRole('link', { name: '进入工作区账号', exact: true }).count(), 0, '底部账号入口已移除')
+
+  const logoutEntry = panel.getByRole('button', { name: '退出登录', exact: true })
+  assert.equal(await logoutEntry.count(), 1, '退出登录移入浮层')
+  const logoutBox = await logoutEntry.boundingBox()
+  const accountsBox = await accountsEntry.boundingBox()
+  assert.ok(logoutBox.y >= accountsBox.y + accountsBox.height - 1, '退出登录位于工作区账号下方')
+  assert.equal(await trigger.getByRole('button', { name: '退出登录', exact: true }).count(), 0, '账号行不再显示退出登录')
+  assert.equal(await dealer.page.getByRole('button', { name: '退出登录', exact: true }).count(), 1, '退出登录只保留浮层内一处')
 
   await panel.hover()
   await dealer.page.waitForTimeout(250)
@@ -176,11 +190,12 @@ try {
   assert.equal(await designerPanel.getByRole('link', { name: /商品报价|工作区账号/ }).count(), 0, '非经销商浮层不得出现报价/账号入口')
   assert.equal(await designerPanel.getByRole('link').count(), 1, '非经销商浮层只有收藏一个入口')
   assert.equal(await designer.page.getByRole('navigation', { name: '工作区导航' }).getByRole('link', { name: /商品报价|工作区账号/ }).count(), 0)
-  assert.equal(await designer.page.getByRole('button', { name: '退出登录', exact: true }).count(), 1, '普通成员仍保留现有退出登录')
+  assert.equal(await designerPanel.getByRole('button', { name: '退出登录', exact: true }).count(), 1, '普通成员的退出登录同样移入浮层')
+  assert.equal(await designerTrigger.getByRole('button', { name: '退出登录', exact: true }).count(), 0, '普通成员账号行不再显示退出登录')
   await designer.page.waitForTimeout(180)
   assert.equal(designer.reads.latestQuote, 0, '非经销商不得请求报价数据')
   assert.equal(designer.reads.workspaceUsers, 0, '非经销商不得请求成员数据')
-  assert.equal(designer.reads.favoriteProductIds, designerFavoriteReadsBeforeOpen + 1, '非经销商展开后同样读取个人收藏数徽标')
+  assert.equal(designer.reads.favoriteProductIds, designerFavoriteReadsBeforeOpen, '去掉收藏数后不再读取个人收藏')
   await designerPanel.getByRole('link', { name: /^收藏/ }).click()
   await designer.page.waitForURL('**/favorites')
   assert.deepEqual(designer.errors, [])
@@ -190,7 +205,7 @@ try {
     userId: 'ADMIN-1', username: 'admin', displayName: '系统管理员', role: 'ADMIN', workspaceType: null,
   })
   await admin.page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
-  await admin.page.getByTestId('user-session-role').filter({ hasText: /^系统管理员$/ }).waitFor()
+  assert.equal(await admin.page.getByTestId('user-session-role').count(), 0, '账号行不再显示角色标签')
   const adminTrigger = admin.page.getByTestId('workspace-center-trigger')
   await adminTrigger.waitFor()
   await adminTrigger.hover()
@@ -198,6 +213,7 @@ try {
   await adminPanel.waitFor()
   assert.equal(await adminPanel.getByRole('link', { name: /^收藏/ }).count(), 1, '管理员也有收藏入口')
   assert.equal(await adminPanel.getByRole('link', { name: /商品报价|工作区账号/ }).count(), 0, '管理员浮层不得出现经销商入口')
+  assert.equal(await adminPanel.getByRole('button', { name: '退出登录', exact: true }).count(), 1, '管理员也有退出登录入口')
   await admin.page.waitForTimeout(180)
   assert.equal(admin.reads.latestQuote, 0, '管理员不得请求报价数据')
   assert.equal(admin.reads.workspaceUsers, 0, '管理员不得请求成员数据')
