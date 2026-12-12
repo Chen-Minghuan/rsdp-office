@@ -47,6 +47,8 @@
 
 以上浏览器套件均拦截 API，属于模拟 UI 验证，不是真实后端联调。未执行真实后端/PostgreSQL 集成、人工业务流程验收、独立 lint/typecheck 或统一 CI；本次不涉及 CAD，未运行 CAD 测试。本次复验新增的测试与文档调整尚未提交，未推送或部署。
 
+- 2026-12-12 当前分支审查复验：`pnpm --dir frontend build`、`e2e:workflows`、`e2e:project-floors` 与 `MOCK_API=1 e2e:smoke` 通过；Java 全量 728 项，0 失败、0 错误、77 项 PostgreSQL 环境门控跳过，`BUILD SUCCESS`。功能提交基线为 `main@5bb6bdf5..8464eef6`，本轮审查修复和复验记录尚未提交；真实数据库和人工业务验收仍未执行。
+
 ### 复验与过期测试修正
 
 - 当前工作区再次执行 `pnpm --dir frontend build`、`e2e:workflows`、`e2e:project-floors`、`e2e:floor-references`、`e2e:project-permissions`、`e2e:module-recommendations` 和 `MOCK_API=1 pnpm --dir frontend e2e:smoke`，均通过；另补 `e2e:project-refresh`、`e2e:project-status`，均通过。

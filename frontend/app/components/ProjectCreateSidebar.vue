@@ -14,10 +14,6 @@ const {
   removeFloor,
   submit,
 } = useProjectCreateForm()
-
-// 仅用于创建栏展示，故意不进入共享提交参数、Pinia 或 API。
-const projectAddress = ref('')
-const leaderContact = ref('')
 </script>
 
 <template>
@@ -39,18 +35,9 @@ const leaderContact = ref('')
         <label class="grid gap-2 text-sm font-semibold">项目名称 <span class="text-xs font-normal text-muted">必填</span>
           <input v-model="projectName" maxlength="100" class="rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-[#242424] outline-none focus:border-[#693299]" placeholder="例如：深圳 XX 集团总部办公">
         </label>
-        <label class="grid gap-2 text-sm font-semibold">项目地址
-          <input v-model="projectAddress" maxlength="200" class="rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-[#242424] outline-none focus:border-[#693299]" placeholder="请输入项目地址">
-        </label>
 
         <div>
-          <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators" :leader-optional="!authEnabled">
-            <template #after-leader>
-              <label class="grid gap-2 text-sm font-semibold">负责人联系方式
-                <input v-model="leaderContact" type="tel" maxlength="50" class="rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-[#242424] outline-none focus:border-[#693299]" placeholder="请输入负责人联系方式">
-              </label>
-            </template>
-          </ProjectMemberEditor>
+          <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators" :leader-optional="!authEnabled" />
           <p v-if="authEnabled" class="mt-2 text-xs text-muted">项目创建后，在「编辑 → 项目成员」中为成员勾选权限。</p>
         </div>
 

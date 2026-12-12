@@ -318,4 +318,25 @@ const room = rect(0, 0, 9000, 6000)
   assert.deepEqual(toggleLayoutRegionShape(ellipse).polygonMm, ring, '旋转椭圆精确切回原矩形')
 }
 
-console.log('layout-regions: 16 groups of assertions passed')
+// 24. 矩形识别容差只吸收浮点尾差，超出正交或闭合阈值时拒绝。
+{
+  const skewedWithinTolerance = makeRegion(rect(1000, 1000, 3000, 2000), { shape: 'rect' })
+  skewedWithinTolerance.polygonMm[1][0] += 0.001
+  skewedWithinTolerance.polygonMm[0][0] += 0.001
+  assert.ok(toggleLayoutRegionShape(skewedWithinTolerance), '归一化正交误差不超过 1e-6 时接受')
+
+  const skewedBeyondTolerance = makeRegion(rect(1000, 1000, 3000, 2000), { shape: 'rect' })
+  skewedBeyondTolerance.polygonMm[1][0] += 0.01
+  skewedBeyondTolerance.polygonMm[0][0] += 0.01
+  assert.equal(toggleLayoutRegionShape(skewedBeyondTolerance), null, '归一化正交误差超过 1e-6 时拒绝')
+
+  const closedWithinTolerance = makeRegion(rect(1000, 1000, 3000, 2000), { shape: 'rect' })
+  closedWithinTolerance.polygonMm[2][0] += 0.005
+  assert.ok(toggleLayoutRegionShape(closedWithinTolerance), '闭合误差不超过 0.01mm 最小阈值时接受')
+
+  const openBeyondTolerance = makeRegion(rect(1000, 1000, 3000, 2000), { shape: 'rect' })
+  openBeyondTolerance.polygonMm[2][0] += 0.02
+  assert.equal(toggleLayoutRegionShape(openBeyondTolerance), null, '闭合误差超过毫米阈值时拒绝')
+}
+
+console.log('layout-regions: 24 groups of assertions passed')

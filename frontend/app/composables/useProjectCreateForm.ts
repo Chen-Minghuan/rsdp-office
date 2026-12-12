@@ -2,7 +2,7 @@ import { authEnabled } from '~/composables/useAuth'
 import type { AssignableUser } from '~/types/workspace'
 import { parseFloorNames } from '~/utils/workspaceFloors'
 
-/** 弹窗与列表侧栏共用项目创建规则；临时展示字段由各展示组件自行管理。 */
+/** 弹窗与列表侧栏共用项目创建规则。 */
 export function useProjectCreateForm() {
   const workspace = useWorkspaceStore()
   const { me } = useAuth()

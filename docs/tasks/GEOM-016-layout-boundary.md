@@ -2,10 +2,17 @@
 
 状态：已编码待验证（真实业务验收未执行）
 更新日期：2026-12-11
-基线/交付版本：审查基线 `main@5bb6bdf5`；当前修复与复验记录为未提交工作区
+基线/交付版本：审查基线 `main@5bb6bdf5`；功能提交至 `8464eef6`；2026-12-12 审查测试补充为未提交工作区
 关联：[产品需求](../product-requirements.md)、[架构契约](../architecture.md)、[WORKSPACE-005](WORKSPACE-005-project-overview-navigation.md)
 
 日期：2026-10-27 起草，2026-10-30 定稿并实现。历史实现与验证记录保留如下；2026-12-11 起泡泡图仅用于可视化，不再限制家具可排范围，见下方最新章节。
+
+## 2026-12-12 审查复验与数值容差补充
+
+- 矩形/椭圆控制框识别使用两类**计算容差**：相邻边点积除以两边长度乘积后的无量纲正交误差上限为 `1e-6`；第四角闭合误差上限为 `max(0.01 mm, 两邻边长度之和 × 1e-6)`。前者避免不同边长下的绝对点积尺度漂移，后者以毫米下限吸收旋转、校准和浮点变换尾差；均不是现场测量、施工或行业验收容差。
+- `test:layout-regions` 新增正交误差和闭合误差的阈值内接受、阈值外拒绝用例，并将历史遗漏的完成计数从 16 修正为实际的 24 组；最终 24 组全部通过。新增用例首次因误改固定角导致测试夹具不成立，修正为第四角偏移后通过，未修改生产几何规则。
+- 白模派生场景现在与二维一致，过滤 `visible=false` 的泡泡图；`test:white-model` 新增启用但隐藏区域用例并通过。`e2e:white-model` 补齐画布 PUT 保存回执，将装修样例移到不重叠位置以遵守现行排版门禁，并移除不再由 store 单独负责的 URL 跳转等待，最终完整通过；浏览器仍全部拦截 API。
+- 最终复验：`pnpm --dir frontend build`、`test:layout-regions` 24 组、`test:white-model`、`e2e:layout-regions`、`e2e:project-floors`、`e2e:workflows` 和 `e2e:white-model` 通过。构建保留既有重复自动导入、大 chunk 与依赖弃用警告；真实后端/PostgreSQL、人工业务验收、独立 lint/typecheck、CAD 与统一 CI 未执行。
 
 ## 2026-12-11 泡泡图新增家具与取消家具边界拦截
 
@@ -20,7 +27,7 @@
 
 ## 2026-12-11 分支审查修复与复验
 
-- 规范与需求双轴审查发现：快捷栏缺少规格要求的「添加家具」且旧测试反向断言入口不存在；全部泡泡图隐藏并关闭面板后无法恢复；项目总览额外隐藏了 WORKSPACE-005 要求保留的「导入记录」。已分别补齐快捷栏到现有家具目录的事件链、隐藏区域恢复入口和常驻导入记录链接；同时清理椭圆仍参与布局校验的过期注释与文档。
+- 规范与需求双轴审查发现：快捷栏缺少规格要求的「添加家具」且旧测试反向断言入口不存在；全部泡泡图隐藏并关闭面板后无法恢复；项目总览额外隐藏了当时 WORKSPACE-005 要求保留的「导入记录」。已分别补齐快捷栏到现有家具目录的事件链、隐藏区域恢复入口和导入记录链接；同时清理椭圆仍参与布局校验的过期注释与文档。**同日后续 WORKSPACE-005 已改为项目总览统一隐藏导入记录，本条“常驻链接”结论不再适用，现行行为以 WORKSPACE-005 为准。**
 - 新回归先验证缺陷：旧构建等待 `region-add-furniture` 超时；项目总览导入记录断言以 `0 !== 1` 失败。修复后 `e2e:layout-regions` 与 `e2e:project-floors` 完整通过。隐藏恢复用例覆盖隐藏→关闭面板→恢复入口→重新显示；首次实现被画布指针捕获拦截，增加 `pointerdown.stop` 后通过。
 - 最终前端构建通过，保留既有重复自动导入、大 chunk 和依赖弃用警告。`test:layout-regions` 16 组及 `test:layout-planning`、`test:mixed-layout`、`test:auto-layout`、`test:layout-channels` 全部通过。
 - 最终相关模拟 UI 均通过：`e2e:layout-regions`、`e2e:multi-furniture`、`e2e:project-floors`、`e2e:floor-references`、`e2e:project-permissions`、`e2e:module-recommendations`、`e2e:workspace-isolation`、`e2e:project-refresh`、`e2e:project-status`、`e2e:workflows` 和 `MOCK_API=1 e2e:smoke`。以上均拦截 API，不属于真实服务或业务验收。

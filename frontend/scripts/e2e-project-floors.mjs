@@ -208,9 +208,9 @@ try {
   await createSidebar.getByRole('button', { name: '创建项目', exact: true }).click()
   await createSidebar.getByRole('alert').filter({ hasText: '请输入项目名称' }).waitFor()
   assert.equal(createRequestCount, 0, '项目名为空时不得发出创建请求')
+  assert.equal(await createSidebar.getByPlaceholder('请输入项目地址').count(), 0, '不提供未持久化的项目地址输入')
+  assert.equal(await createSidebar.getByPlaceholder('请输入负责人联系方式').count(), 0, '不提供未持久化的负责人联系方式输入')
   await createSidebar.getByPlaceholder('例如：深圳 XX 集团总部办公').fill('总部办公大楼')
-  await createSidebar.getByPlaceholder('请输入项目地址').fill('深圳市南山区科技园')
-  await createSidebar.getByPlaceholder('请输入负责人联系方式').fill('13800000000')
   await createSidebar.getByPlaceholder('记录客户偏好、工位数量、预算或其他需要持续提醒的事项').fill('保留开放办公区，控制预算')
   await createSidebar.getByTestId('collaborator-search').fill('协作')
   const collaboratorOption = createSidebar.getByTestId('collaborator-option').filter({ hasText: '项目协作者' })
@@ -241,8 +241,6 @@ try {
   await createSidebar.waitFor()
   await restoreCreateButton.waitFor({ state: 'detached' })
   assert.equal(await createSidebar.getByPlaceholder('例如：深圳 XX 集团总部办公').inputValue(), '总部办公大楼')
-  assert.equal(await createSidebar.getByPlaceholder('请输入项目地址').inputValue(), '深圳市南山区科技园')
-  assert.equal(await createSidebar.getByPlaceholder('请输入负责人联系方式').inputValue(), '13800000000')
   assert.equal(await createSidebar.getByPlaceholder('记录客户偏好、工位数量、预算或其他需要持续提醒的事项').inputValue(), '保留开放办公区，控制预算')
   await createSidebar.getByTestId('collaborator-tag').filter({ hasText: '项目协作者' }).waitFor()
   assert.deepEqual(await createSidebar.locator('span').filter({ hasText: /^1F$|^2F$/ }).allTextContents(), ['1F', '2F'])
@@ -252,8 +250,6 @@ try {
   await createSidebar.getByRole('button', { name: '创建项目', exact: true }).click()
   await createSidebar.getByRole('alert').filter({ hasText: '模拟创建失败' }).waitFor()
   assert.equal(await createSidebar.getByPlaceholder('例如：深圳 XX 集团总部办公').inputValue(), '总部办公大楼')
-  assert.equal(await createSidebar.getByPlaceholder('请输入项目地址').inputValue(), '深圳市南山区科技园')
-  assert.equal(await createSidebar.getByPlaceholder('请输入负责人联系方式').inputValue(), '13800000000')
   assert.equal(createBodies.length, 0, '创建失败不得新增项目')
 
   let releaseCreate
@@ -270,8 +266,8 @@ try {
   await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
   assert.equal(await createSidebar.count(), 0, '进入图纸页后不再显示创建侧栏')
   assert.equal(Object.hasOwn(createBodies[0], 'referenceImages'), false, '创建项目请求不再携带项目图片')
-  assert.equal(Object.hasOwn(createBodies[0], 'projectAddress'), false, '项目地址仅用于侧栏展示，不进入请求')
-  assert.equal(Object.hasOwn(createBodies[0], 'leaderContact'), false, '负责人联系方式仅用于侧栏展示，不进入请求')
+  assert.equal(Object.hasOwn(createBodies[0], 'projectAddress'), false, '创建请求不携带未定义的项目地址字段')
+  assert.equal(Object.hasOwn(createBodies[0], 'leaderContact'), false, '创建请求不携带未定义的负责人联系方式字段')
   assert.equal(Object.hasOwn(createBodies[0], 'address'), false, '不得使用其他地址字段写入请求')
   assert.deepEqual(createBodies[0].collaboratorUserIds, ['USER-COLLABORATOR'])
   assert.equal(new URL(page.url()).pathname, workbenchPath)
@@ -499,9 +495,10 @@ try {
   const projectTree = page.getByRole('region', { name: '项目与楼层', exact: true })
   const workspaceNavigation = page.getByRole('navigation', { name: '工作区导航', exact: true })
   async function assertSidebarActions(visible, label) {
-    for (const name of ['＋ 新建项目', '项目列表', '需求']) {
+    for (const name of ['＋ 新建项目', '项目列表', '需求', '＋ 添加新楼层']) {
       assert.equal(await projectTree.getByRole('button', { name, exact: true }).count(), visible ? 1 : 0, `${label}：${name}按钮应${visible ? '显示' : '隐藏'}`)
     }
+    assert.equal(await projectTree.getByTitle('编辑项目名称和楼层名称', { exact: true }).count(), visible ? 1 : 0, `${label}：项目编辑按钮应${visible ? '显示' : '隐藏'}`)
     assert.equal(await workspaceNavigation.getByRole('link', { name: '导入记录', exact: true }).count(), visible ? 1 : 0, `${label}：导入记录按钮应${visible ? '显示' : '隐藏'}`)
   }
   await assertSidebarActions(true, '图纸上传页')
@@ -713,6 +710,10 @@ try {
   await roomRow.getByRole('cell', { name: '11.0 m²', exact: true }).waitFor()
   await roomRow.getByRole('cell', { name: '2 / 2 件', exact: true }).waitFor()
   await assertSidebarActions(false, '项目总览页')
+  await projectTree.getByTitle('单击折叠', { exact: true }).filter({ hasText: '总部项目双击' }).dblclick()
+  assert.equal(await projectTree.getByRole('textbox', { name: '双击编辑项目名称', exact: true }).count(), 0, '总览双击项目不得进入改名')
+  await projectTree.getByTitle('单击切换楼层', { exact: true }).filter({ hasText: '一层' }).dblclick()
+  assert.equal(await projectTree.getByRole('textbox', { name: '双击编辑楼层名称', exact: true }).count(), 0, '总览双击楼层不得进入改名')
   for (const [label, overviewPath] of [
     ['末尾斜杠的项目总览页', `${workbenchPath}/?view=overview&floorId=${first.floorId}`],
     ['省略楼层参数的项目总览页', `${workbenchPath}?view=overview`],
