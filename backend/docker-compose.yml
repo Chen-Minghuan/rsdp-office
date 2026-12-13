@@ -36,6 +36,10 @@ services:
       RSDP_OFFICE_LOCAL_PRODUCT_EMBEDDING_KEY: ${RSDP_OFFICE_LOCAL_PRODUCT_EMBEDDING_KEY:-${DASHSCOPE_API_KEY:-}}
       RSDP_OFFICE_LOCAL_PRODUCT_EMBEDDING_URL: ${RSDP_OFFICE_LOCAL_PRODUCT_EMBEDDING_URL:-https://dashscope.aliyuncs.com/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding}
       DASHSCOPE_BASE_URL: ${DASHSCOPE_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      RSDP_REQUIREMENTS_ATTACHMENTS_STORAGE_DIRECTORY: /app/private/requirement-attachments
+      RSDP_REQUIREMENTS_ATTACHMENTS_MAX_FILES_PER_PROJECT: ${RSDP_REQUIREMENTS_ATTACHMENTS_MAX_FILES_PER_PROJECT:-10}
+      RSDP_REQUIREMENTS_ATTACHMENTS_MAX_FILE_BYTES: ${RSDP_REQUIREMENTS_ATTACHMENTS_MAX_FILE_BYTES:-20971520}
+      RSDP_REQUIREMENTS_ATTACHMENTS_MAX_EXTRACTED_TEXT_CHARS: ${RSDP_REQUIREMENTS_ATTACHMENTS_MAX_EXTRACTED_TEXT_CHARS:-100000}
       RSDP_VISION_MODEL: ${RSDP_VISION_MODEL:-qwen3-vl-max}
       RSDP_VISION_URL: ${RSDP_VISION_URL:-}
       RSDP_VISION_REFINE_ROOM_CONTOURS: ${RSDP_VISION_REFINE_ROOM_CONTOURS:-true}
@@ -58,6 +62,7 @@ services:
       RSDP_BOOTSTRAP_PASSWORD: ${RSDP_BOOTSTRAP_PASSWORD:-}
     volumes:
       - render_previews:/app/uploads/render-previews
+      - requirement_attachments:/app/private/requirement-attachments
     ports:
       - "127.0.0.1:8082:8082"
     depends_on:
@@ -86,3 +91,4 @@ services:
 volumes:
   postgres_data:
   render_previews:
+  requirement_attachments:

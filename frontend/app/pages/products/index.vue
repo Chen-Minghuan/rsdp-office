@@ -5,6 +5,7 @@ import { groupSelectionCandidates, formatScore } from '~/utils/catalogRecommenda
 import { cloneProductFilters, countProductFilters, emptyProductFilters, FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
 import { localCatalogProduct } from '~/utils/localCatalogProduct'
+import { CATALOG_AUTO_PAGE_SIZE, CATALOG_PAGE_SIZE_OPTIONS, catalogPageSizeSelectValue, computeCatalogAutoPageSize } from '~/utils/catalogPageSize'
 
 const api = useOfficeApi()
 const workspace = useWorkspaceStore()
@@ -64,8 +65,13 @@ const category = ref('')
 const color = ref('')
 const currentPage = ref(1)
 const pageSize = ref(20)
+const autoPageSize = ref(20)
+const pageSizeMode = ref<'auto' | 'manual'>('auto')
 const pageInput = ref(1)
-const pageSizeOptions = [10, 20, 50, 100]
+const pageSizeOptions = CATALOG_PAGE_SIZE_OPTIONS
+const pageSizeSelectValue = computed(() => catalogPageSizeSelectValue(pageSizeMode.value === 'auto', pageSize.value))
+const productGridHost = ref<HTMLElement | null>(null)
+let autoPageSizeObserver: ResizeObserver | null = null
 const removingFavoriteProduct = ref<ImportedProduct | null>(null)
 const removingFavorite = ref(false)
 const removeFavoriteError = ref<string | null>(null)
@@ -430,7 +436,64 @@ watch(localOnly, () => {
   currentPage.value = 1
 }, { flush: 'sync' })
 watch(storageScope, () => { void loadCatalogContext() })
-onBeforeUnmount(() => { listRequest++; facetRequest++; statusRequest++; smartRequest++; selectionRequest++ })
+function updateAutoPageSize() {
+  if (pageSizeMode.value !== 'auto' || selectionRecommendationMode.value || !catalogStatusReady.value) return
+  const grid = productGridHost.value?.querySelector<HTMLElement>('.catalog-grid')
+  const firstCard = grid?.querySelector<HTMLElement>('li')
+  if (!grid || !firstCard) return
+  const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length
+  const rowGap = Number.parseFloat(getComputedStyle(grid).rowGap) || 0
+  const cardHeight = firstCard.getBoundingClientRect().height
+  if (!columns || !cardHeight) return
+  const pagination = productGridHost.value?.closest('section')?.querySelector<HTMLElement>('[aria-label="商品分页"]')
+  const footerHeight = pagination?.getBoundingClientRect().height || 56
+  const gridTop = grid.getBoundingClientRect().top
+  const viewportAvailable = window.innerHeight - gridTop - footerHeight - 12
+  const sidebar = collectionPanel.value
+  const sidebarAvailable = sidebar ? sidebar.getBoundingClientRect().bottom - gridTop - footerHeight - 12 : 0
+  const next = computeCatalogAutoPageSize({
+    columns, cardHeight, rowGap, availableHeight: Math.max(viewportAvailable, sidebarAvailable),
+  })
+  autoPageSize.value = next
+  if (pageSize.value !== next) pageSize.value = next
+}
+
+function scheduleAutoPageSize() {
+  void nextTick(() => requestAnimationFrame(updateAutoPageSize))
+}
+
+function changePageSize(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  if (value === CATALOG_AUTO_PAGE_SIZE) {
+    pageSizeMode.value = 'auto'
+    if (pageSize.value !== autoPageSize.value) pageSize.value = autoPageSize.value
+    else scheduleAutoPageSize()
+    return
+  }
+  pageSizeMode.value = 'manual'
+  pageSize.value = Number(value)
+}
+
+function observeAutoPageSizeTargets() {
+  if (!autoPageSizeObserver) return
+  autoPageSizeObserver.disconnect()
+  if (productGridHost.value) autoPageSizeObserver.observe(productGridHost.value)
+  if (collectionPanel.value) autoPageSizeObserver.observe(collectionPanel.value)
+  scheduleAutoPageSize()
+}
+watch([productGridHost, collectionPanel], observeAutoPageSizeTargets)
+onMounted(() => {
+  window.addEventListener('resize', scheduleAutoPageSize)
+  autoPageSizeObserver = new ResizeObserver(scheduleAutoPageSize)
+  observeAutoPageSizeTargets()
+  scheduleAutoPageSize()
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', scheduleAutoPageSize)
+  autoPageSizeObserver?.disconnect()
+  autoPageSizeObserver = null
+  listRequest++; facetRequest++; statusRequest++; smartRequest++; selectionRequest++
+})
 
 async function loadProducts() {
   if (!catalogStatusReady.value) return
@@ -464,7 +527,10 @@ async function loadProducts() {
     if (isCandidate) advancedError.value = message
     else listError.value = message
   } finally {
-    if (request === listRequest) isLoading.value = false
+    if (request === listRequest) {
+      isLoading.value = false
+      scheduleAutoPageSize()
+    }
   }
 }
 
@@ -798,37 +864,36 @@ onMounted(() => loadCatalogContext(restoreBrowseCategory))
 
 <template>
   <div class="flex min-h-full min-w-0 flex-col">
-  <div class="grid min-w-0 content-start gap-4 p-3 sm:p-4">
-    <header class="flex flex-wrap items-center justify-between gap-3">
-      <h1 class="text-2xl font-bold tracking-tight">商品库</h1>
+  <h1 class="sr-only">商品库</h1>
+  <div class="grid min-w-0 content-start gap-3 p-3 sm:p-4">
+    <p v-if="localOnly" class="text-xs text-muted">公共库已关闭</p>
+    <p v-if="actionError" role="alert" class="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{{ actionError }}</p>
+    <p v-if="actionMessage" role="status" class="rounded-lg bg-green/10 px-4 py-2 text-sm text-green">{{ actionMessage }}</p>
+    <p v-if="!catalogStatusReady" role="status" class="text-sm text-muted">加载中…</p>
+    <template v-else>
+    <div class="flex flex-none flex-wrap items-center justify-between gap-x-6 gap-y-2 text-xs text-muted" aria-live="polite">
+      <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
+        <span>商品总数 <strong class="ml-1 text-sm text-ink">{{ statsAvailable ? catalogTotal : '—' }}</strong></span>
+        <span>本地商品 <strong class="ml-1 text-sm text-ink">{{ statsAvailable ? localTotal : '—' }}</strong></span>
+        <span v-if="favoriteStatusError" class="text-red-800">收藏状态加载失败 <button type="button" class="font-semibold underline" @click="loadFavoriteProductIds">重试</button></span>
+        <span v-if="projectFavoriteStatusError" class="text-red-800">项目收藏状态加载失败 <button type="button" class="font-semibold underline" @click="loadProjectFavoriteProductIds()">重试</button></span>
+      </div>
       <div class="flex flex-wrap items-center gap-2">
         <button v-if="catalogStatus?.dealer" type="button" role="switch" aria-label="公共库"
           :aria-checked="catalogStatus.workspaceEnabled" :disabled="savingCatalogStatus"
-          class="inline-flex items-center gap-2 rounded-lg border border-line bg-white px-4 py-2.5 text-sm font-semibold transition hover:bg-cream disabled:opacity-60"
+          class="inline-flex items-center gap-2 rounded-lg border border-line bg-white px-4 py-2 text-sm font-semibold transition hover:bg-cream disabled:opacity-60"
           @click="toggleWorkspaceSharedCatalog">
           <span>公共库</span>
           <span class="rounded px-1.5 py-0.5 text-xs" :class="catalogStatus.workspaceEnabled ? 'bg-green/10 text-green' : 'bg-bg text-muted'">
             {{ savingCatalogStatus ? '保存中' : catalogStatus.workspaceEnabled ? '已开启' : '已关闭' }}
           </span>
         </button>
-        <NuxtLink v-if="canManageLocal" to="/products/local" class="inline-flex items-center gap-2 rounded-lg border border-line bg-white px-4 py-2.5 text-sm font-semibold transition hover:bg-cream">
+        <NuxtLink v-if="canManageLocal" to="/products/local" class="inline-flex items-center gap-2 rounded-lg border border-line bg-white px-4 py-2 text-sm font-semibold transition hover:bg-cream">
           管理本地商品
         </NuxtLink>
-        <button v-if="catalogStatusReady" type="button" class="collection-toggle border border-neutral-300 px-3 py-2 text-sm font-semibold text-accent-ink"
+        <button type="button" class="collection-toggle border border-neutral-300 px-3 py-2 text-sm font-semibold text-accent-ink"
           :aria-controls="collectionId" :aria-expanded="collectionOpen" @click="toggleCollection">收藏夹</button>
       </div>
-    </header>
-
-    <p v-if="localOnly" class="text-xs text-muted">公共库已关闭</p>
-    <p v-if="actionError" role="alert" class="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{{ actionError }}</p>
-    <p v-if="actionMessage" role="status" class="rounded-lg bg-green/10 px-4 py-2 text-sm text-green">{{ actionMessage }}</p>
-    <p v-if="!catalogStatusReady" role="status" class="text-sm text-muted">加载中…</p>
-    <template v-else>
-    <div class="flex flex-none flex-wrap items-center gap-x-6 gap-y-2 text-xs text-muted" aria-live="polite">
-      <span>商品总数 <strong class="ml-1 text-sm text-ink">{{ statsAvailable ? catalogTotal : '—' }}</strong></span>
-      <span>本地商品 <strong class="ml-1 text-sm text-ink">{{ statsAvailable ? localTotal : '—' }}</strong></span>
-      <span v-if="favoriteStatusError" class="text-red-800">收藏状态加载失败 <button type="button" class="font-semibold underline" @click="loadFavoriteProductIds">重试</button></span>
-      <span v-if="projectFavoriteStatusError" class="text-red-800">项目收藏状态加载失败 <button type="button" class="font-semibold underline" @click="loadProjectFavoriteProductIds()">重试</button></span>
     </div>
     <p v-if="selectionRecommendationMode && selectionActiveSlot" role="status" data-testid="catalog-selection-hint"
       class="rounded-lg border border-bronze/40 bg-bronze/5 px-3 py-2 text-xs leading-5 text-bronze">
@@ -994,16 +1059,18 @@ onMounted(() => loadCatalogContext(restoreBrowseCategory))
           <div class="text-center"><h2 class="mb-2 text-base font-bold">没有找到匹配的商品</h2><p class="mb-4 text-sm text-muted">{{ smartSearch ? '试试其他描述或参考图，或调整筛选条件。' : '试试其他关键词，或调整筛选条件。' }}</p><button type="button" class="rounded-lg bg-cream px-4 py-2 text-sm font-semibold text-bronze-dark" @click="resetFilters">清空筛选</button></div>
         </div>
 
-        <ProductCatalogGrid v-else>
-          <ProductCatalogCard v-for="product in pageProducts" :key="product.rspuId" :product="product"
-            :personal-favorite="favoriteProductIds.has(product.rspuId)"
-            :project-favorite="projectFavoriteProductIds.has(product.rspuId)"
-            :project-available="!!workspace.currentProjectId"
-            :bundle-available="bundlesAvailable"
-            :link-query="catalogCardLinkQuery"
-            @personal="togglePersonalFavorite(product)" @project="openFavorites(product, 'project')" @bundle="addToBundle(product)"
-          />
-        </ProductCatalogGrid>
+        <div v-else ref="productGridHost">
+          <ProductCatalogGrid>
+            <ProductCatalogCard v-for="product in pageProducts" :key="product.rspuId" :product="product"
+              :personal-favorite="favoriteProductIds.has(product.rspuId)"
+              :project-favorite="projectFavoriteProductIds.has(product.rspuId)"
+              :project-available="!!workspace.currentProjectId"
+              :bundle-available="bundlesAvailable"
+              :link-query="catalogCardLinkQuery"
+              @personal="togglePersonalFavorite(product)" @project="openFavorites(product, 'project')" @bundle="addToBundle(product)"
+            />
+          </ProductCatalogGrid>
+        </div>
 
         <div v-if="statsAvailable && resultTotal" class="border-t border-line bg-[#fcfbfa] px-4 py-4 sm:px-5" aria-label="商品分页">
           <div class="flex flex-wrap items-center justify-between gap-3">
@@ -1014,8 +1081,9 @@ onMounted(() => loadCatalogContext(restoreBrowseCategory))
             <div class="flex min-w-0 flex-wrap items-center gap-3">
               <label class="flex items-center gap-2 text-xs text-muted">
                 每页显示
-                <select v-model.number="pageSize" aria-label="每页显示数量" class="rounded-lg border border-line bg-white px-2.5 py-2 text-xs font-medium text-ink outline-bronze">
-                  <option v-for="size in pageSizeOptions" :key="size" :value="size">{{ size }} 条</option>
+                <select :value="pageSizeSelectValue" aria-label="每页显示数量" class="rounded-lg border border-line bg-white px-2.5 py-2 text-xs font-medium text-ink outline-bronze" @change="changePageSize">
+                  <option :value="CATALOG_AUTO_PAGE_SIZE">{{ autoPageSize }} 条（自动）</option>
+                  <option v-for="size in pageSizeOptions" :key="size" :value="String(size)">{{ size }} 条</option>
                 </select>
               </label>
 

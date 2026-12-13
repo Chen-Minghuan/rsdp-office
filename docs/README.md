@@ -44,6 +44,7 @@
 | [项目总览固定参考图](tasks/PROJECT-006-fixed-project-reference-cover.md) | 项目级图片上传退役、前端固定封面、楼层参考图兼容与验证 |
 | [项目阶段与工作台分类](tasks/WORKSPACE-006-project-status.md) | 阶段按方案确认派生、只读展示：设计中/交付中计数、筛选与进度列（人工修改已移除） |
 | [项目需求 AI 总结](tasks/WORKSPACE-004-project-requirements-ai-summary.md) | 原文/总结双面翻转、事实抽取、版本复核、持久化缓存与真实模型验证 |
+| [项目需求多附件与多来源总结](tasks/WORKSPACE-007-project-requirement-attachments.md) | 文字型 PDF/DOC/DOCX 上传、私有存储、手工补充与多来源 AI 总结、总结态隐藏附件 |
 | [工作区与经销商角色](tasks/TENANT-001-workspace-roles.md) | 经销商工作区隔离、主号开户、项目成员收紧与审计 |
 | [工作区账号中心](tasks/TENANT-003-workspace-account-center.md) | 账号行悬停菜单、报价/账号直达与经销商角色隔离；收藏入口由 CAT-010 扩展为全角色 |
 | [项目报价](tasks/QUOTE-001-project-quotation.md) | 主号专属报价入口、系数与毛利率、多项费用、Excel 预览/下载与确认落库 |

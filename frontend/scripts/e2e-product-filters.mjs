@@ -245,6 +245,8 @@ async function closeDialog() {
 try {
   await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
   await cards.first().waitFor()
+  await page.getByLabel('每页显示数量').selectOption('20')
+  await page.waitForFunction(() => document.body.innerText.includes('正在显示 1–20'))
   assert.equal(await cards.count(), 20)
   assert.match(await totalText(), /共 90 件商品/)
   assert.equal(await chips.count(), 0)
@@ -483,6 +485,7 @@ try {
   await page.getByLabel('输入商品描述').fill('工作区里的蓝色访客椅')
   await page.getByLabel('输入商品描述').press('Enter')
   await page.getByText(/本地商品搜款/).waitFor()
+  await cards.first().getByText('本地蓝色访客椅', { exact: true }).waitFor()
   assert.match(await cards.first().innerText(), /本地蓝色访客椅/)
   assert.equal(pageRequests.at(-1).searchId, localSearchId)
   assert.match(smartRequests.at(-1).body, /name="scope"\r\n\r\nlocal/)

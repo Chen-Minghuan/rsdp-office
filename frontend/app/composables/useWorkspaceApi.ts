@@ -1,4 +1,4 @@
-import type { AssignableUser, CreateProjectRequest, ProjectBudget, ProjectReferenceImage, WorkspaceFloor, WorkspaceProject } from '~/types/workspace'
+import type { AssignableUser, CreateProjectRequest, ProjectBudget, ProjectReferenceImage, WorkspaceFloor, WorkspaceProject, WorkspaceRequirementAttachment, WorkspaceRequirementAttachmentChange } from '~/types/workspace'
 import { apiBase } from '~/utils/apiBase'
 
 interface ApiResponse<T> {
@@ -73,6 +73,17 @@ export function useWorkspaceApi() {
       floorFromDto(await request<FloorDto>('PUT', `/api/v1/office/projects/${projectId}/floors/${floorId}/references`, { referenceImages })),
     updateRequirements: async (projectId: string, customerRequirements: string) => projectFromDto(await request<ProjectDto>('PATCH', `/api/v1/office/projects/${projectId}/requirements`, { customerRequirements })),
     summarizeRequirements: (projectId: string, requirementsRevision: number) => request<WorkspaceRequirementsSummary>('POST', `/api/v1/office/projects/${projectId}/requirements/summary`, { requirementsRevision }),
+    listRequirementAttachments: (projectId: string) => request<WorkspaceRequirementAttachment[]>('GET', `/api/v1/office/projects/${projectId}/requirements/attachments`),
+    uploadRequirementAttachment: async (projectId: string, file: File) => {
+      const body = new FormData()
+      body.append('file', file)
+      const response = await $fetch<ApiResponse<WorkspaceRequirementAttachmentChange>>(`${apiBase}/api/v1/office/projects/${projectId}/requirements/attachments`, {
+        method: 'POST', body, credentials: 'include',
+      })
+      if (response.code !== 200) throw new Error(response.message || '附件上传失败')
+      return response.data
+    },
+    deleteRequirementAttachment: (projectId: string, attachmentId: string) => request<WorkspaceRequirementAttachmentChange>('DELETE', `/api/v1/office/projects/${projectId}/requirements/attachments/${attachmentId}`),
     listAssignableUsers: async (keyword?: string) => request<AssignableUser[]>('GET', `/api/v1/office/users/assignable${keyword ? `?keyword=${encodeURIComponent(keyword)}` : ''}`),
     replaceMembers: async (projectId: string, leaderUserId: string, collaboratorUserIds: string[],
       permissions?: Record<string, import('~/types/workspace').ProjectPermission[]>) =>

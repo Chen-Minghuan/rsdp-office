@@ -164,12 +164,8 @@ async function clearAutomaticLayout() {
   <aside :class="['flex flex-none flex-col overflow-hidden border-y border-r border-line bg-white', collapsed ? 'w-12' : 'w-[360px]']" data-testid="design-workflow-sidebar">
     <div v-show="!collapsed" class="flex-none border-b border-line px-3 py-2.5">
       <div class="mb-2 flex items-center justify-between gap-2">
-        <button class="inline-flex items-center gap-1 text-[11px] text-muted hover:text-[#3f7f52]" @click="store.setCanvasMode('overview')">
-          <AppIcon name="arrowLeft" size="3.5" />
-          <span>返回空间总览</span>
-        </button>
-        <span v-if="!openSelection" class="min-w-0 flex-1 truncate text-right text-xs font-semibold text-[#4f493f]" :title="zone?.name">{{ zone?.name || '未选择空间' }}</span>
-        <button class="flex-none p-0.5 text-muted hover:bg-accent-tint" title="收起侧边栏" @click="collapsed = true"><AppIcon name="arrowRight" size="3.5" /></button>
+        <span v-if="!openSelection" class="min-w-0 flex-1 truncate text-xs font-semibold text-[#4f493f]" :title="zone?.name">{{ zone?.name || '未选择空间' }}</span>
+        <button class="ml-auto flex-none p-0.5 text-muted hover:bg-accent-tint" title="收起侧边栏" @click="collapsed = true"><AppIcon name="arrowRight" size="3.5" /></button>
       </div>
       <div :class="['grid gap-1', pages.length === 2 ? 'grid-cols-2' : 'grid-cols-3']" role="tablist" aria-label="布局选品页面">
         <button

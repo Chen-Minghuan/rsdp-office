@@ -260,6 +260,12 @@ export const useWorkspaceStore = defineStore('workspace', {
       }
       return updated
     },
+    syncRequirementsRevision(projectId: string, requirementsRevision: number) {
+      const project = this.projects.find(item => item.projectId === projectId)
+      if (project && requirementsRevision >= project.requirementsRevision) {
+        project.requirementsRevision = requirementsRevision
+      }
+    },
     async updateMembers(projectId: string, leaderUserId: string, collaboratorUserIds: string[],
       permissions?: Record<string, import('~/types/workspace').ProjectPermission[]>) {
       const updated = await useWorkspaceApi().replaceMembers(projectId, leaderUserId, collaboratorUserIds, permissions)

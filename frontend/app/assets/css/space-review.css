@@ -76,8 +76,8 @@
 .review-canvas-panel { display:flex; flex-direction:column; }
 .review-toolbar { display:flex; flex-wrap:wrap; align-items:center; padding:10px 14px; border-bottom:1px solid var(--color-line); min-height:57px; gap:8px; flex:none; }
 .review-tools { display:flex; flex-wrap:wrap; align-items:stretch; gap:4px; min-width:0; max-width:100%; }
-.review-back { display:flex; align-items:center; gap:5px; padding:9px 10px; color:var(--color-muted); border-radius:6px; font-size:11px; white-space:nowrap; flex:none; }
-.review-back:hover { background:var(--color-accent-tint); }
+.review-back { display:flex; align-items:center; gap:5px; padding:6px 10px; color:var(--color-accent-ink); border:1px solid var(--color-accent-line); border-radius:0; background:var(--color-accent-tint); font-size:11px; white-space:nowrap; flex:none; }
+.review-back:hover { background:var(--color-accent-line); }
 .review-toolbar :where(.review-tools, .review-history, .review-zoom-controls) button { display:inline-flex; align-items:center; gap:5px; padding:9px 10px; color:var(--color-muted); border:0; border-radius:6px; font-size:11px; white-space:nowrap; }
 .review-tool { position:relative; }
 .review-toolbar .review-tool > button { flex-direction:column; gap:3px; padding:7px 8px; }

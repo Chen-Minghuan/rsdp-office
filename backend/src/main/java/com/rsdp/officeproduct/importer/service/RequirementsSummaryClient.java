@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RequirementsSummaryProperties;
+import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpEntity;
@@ -28,6 +29,7 @@ import java.util.Set;
 public class RequirementsSummaryClient {
     private static final int MAX_KEY_POINTS = 8;
     private static final int MAX_KEY_POINT_LENGTH = 160;
+    private static final String SYSTEM_PROMPT = PromptResources.load("prompts/requirements/summary.md");
 
     private final RestTemplate restTemplate;
     private final RequirementsSummaryProperties properties;
@@ -35,6 +37,19 @@ public class RequirementsSummaryClient {
 
     public List<String> summarize(String sourceText) {
         validateConfiguration();
+        if (!StringUtils.hasText(sourceText)) throw new BusinessException("项目需求内容不能为空");
+        List<String> chunks = chunks(sourceText);
+        if (chunks.size() == 1) return requestSummary(sourceText);
+
+        Set<String> partialPoints = new LinkedHashSet<>();
+        for (String chunk : chunks) partialPoints.addAll(requestSummary(chunk));
+        StringBuilder mergeInput = new StringBuilder("请合并以下来自同一项目不同文档片段的需求要点，去除重复并保留冲突：");
+        int index = 1;
+        for (String point : partialPoints) mergeInput.append('\n').append(index++).append(". ").append(point);
+        return requestSummary(mergeInput.toString());
+    }
+
+    private List<String> requestSummary(String sourceText) {
         ObjectNode payload = objectMapper.createObjectNode();
         payload.put("model", properties.getModel().trim())
             .put("stream", false)
@@ -43,12 +58,7 @@ public class RequirementsSummaryClient {
             .put("max_tokens", 1200);
         payload.putObject("response_format").put("type", "json_object");
         ArrayNode messages = payload.putArray("messages");
-        messages.addObject().put("role", "system").put("content", """
-            你是办公项目的需求事实抽取器。只提取用户原文明示的需求，不创作、不补充、不推测。
-            准确保留数字、单位、预算、房间名称、风格、偏好、否定和限制条件；重复内容合并，冲突内容分别保留，信息不明确时标为待确认。
-            按原文实际有效要点数量输出，最多8条，不为凑数编造。每个关键点是一句简明中文，不超过160字。
-            只输出JSON对象：{"keyPoints":["关键点1","关键点2"]}，不要输出解释、Markdown或其他字段。
-            """);
+        messages.addObject().put("role", "system").put("content", SYSTEM_PROMPT);
         messages.addObject().put("role", "user").put("content", sourceText);
 
         HttpHeaders headers = new HttpHeaders();
@@ -82,6 +92,34 @@ public class RequirementsSummaryClient {
         } catch (java.io.IOException | IllegalArgumentException e) {
             throw new BusinessException("项目需求总结不是有效的结构化结果，请重试");
         }
+    }
+
+    private List<String> chunks(String sourceText) {
+        int maximum = properties.getChunkInputChars();
+        if (maximum <= 0) throw new IllegalStateException("项目需求分块长度配置无效");
+        List<String> chunks = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (String paragraph : sourceText.split("\\n\\n", -1)) {
+            if (paragraph.length() > maximum) {
+                if (!current.isEmpty()) {
+                    chunks.add(current.toString());
+                    current.setLength(0);
+                }
+                int offset = 0;
+                while (offset < paragraph.length()) {
+                    chunks.add(paragraph.substring(offset, Math.min(offset + maximum, paragraph.length())));
+                    offset += maximum;
+                }
+            } else if (current.length() + paragraph.length() + 2 > maximum) {
+                if (!current.isEmpty()) chunks.add(current.toString());
+                current = new StringBuilder(paragraph);
+            } else {
+                if (!current.isEmpty()) current.append("\n\n");
+                current.append(paragraph);
+            }
+        }
+        if (!current.isEmpty()) chunks.add(current.toString());
+        return chunks;
     }
 
     private List<String> readKeyPoints(JsonNode result) {

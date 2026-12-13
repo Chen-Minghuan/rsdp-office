@@ -774,7 +774,7 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
     <div class="review-columns">
       <section class="review-canvas-panel review-panel">
         <div class="review-toolbar">
-          <NuxtLink :to="projectDrawingRoute(workspace.currentFloorId)" class="review-back" data-testid="back-to-upload" title="返回上传页，可改为上传图纸识别；当前手绘空间会保留"><AppIcon name="arrowLeft" size="3.5" /> 返回上传图纸</NuxtLink><i></i>
+          <NuxtLink :to="projectDrawingRoute(workspace.currentFloorId)" class="review-back" data-testid="back-to-upload" aria-label="返回上传图纸" title="返回上传页，可改为上传图纸识别；当前手绘空间会保留"><AppIcon name="arrowLeft" size="3.5" /></NuxtLink><i></i>
           <div class="review-tools" :inert="!!tracing || !!sketching">
             <template v-for="item in reviewTools" :key="item.key">
               <i v-if="item.key === 'edit'"></i>

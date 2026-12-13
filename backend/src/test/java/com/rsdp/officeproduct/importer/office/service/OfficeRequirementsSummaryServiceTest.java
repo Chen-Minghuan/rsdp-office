@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RequirementsSummaryProperties;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
+import com.rsdp.officeproduct.importer.office.entity.OfficeRequirementAttachment;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeRequirementAttachmentMapper;
 import com.rsdp.officeproduct.importer.service.RequirementsSummaryClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +24,7 @@ import static org.mockito.Mockito.*;
 class OfficeRequirementsSummaryServiceTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private OfficeDesignProjectMapper projects;
+    private OfficeRequirementAttachmentMapper attachments;
     private OfficeProjectAccessService access;
     private RequirementsSummaryClient client;
     private OfficeRequirementsSummaryService service;
@@ -30,11 +33,13 @@ class OfficeRequirementsSummaryServiceTest {
     @BeforeEach
     void setup() {
         projects = mock(OfficeDesignProjectMapper.class);
+        attachments = mock(OfficeRequirementAttachmentMapper.class);
         access = mock(OfficeProjectAccessService.class);
         client = mock(RequirementsSummaryClient.class);
         RequirementsSummaryProperties properties = new RequirementsSummaryProperties();
         properties.setModel("qwen-turbo");
-        service = new OfficeRequirementsSummaryService(projects, access, client, properties, mapper);
+        service = new OfficeRequirementsSummaryService(projects, attachments, access, client, properties, mapper);
+        when(attachments.selectList(any())).thenReturn(List.of());
         project = new OfficeDesignProject();
         project.setProjectId("OPRJ-1");
         project.setCustomerRequirements("开放办公区60人，不要开放式会议室。");
@@ -47,7 +52,7 @@ class OfficeRequirementsSummaryServiceTest {
         project.setRequirementsSummary("{\"keyPoints\":[\"开放办公区计划容纳60人。\"]}");
         project.setRequirementsSummaryRevision(1);
         project.setRequirementsSummaryModel("qwen-turbo");
-        project.setRequirementsSummaryPromptVersion("requirements-facts-v1");
+        project.setRequirementsSummaryPromptVersion("requirements-facts-v2-multisource");
 
         var result = service.ensureSummary("OPRJ-1", 1);
 
@@ -110,6 +115,57 @@ class OfficeRequirementsSummaryServiceTest {
     }
 
     @Test
+    void summarizesManualTextAndEveryReadyAttachment() {
+        OfficeRequirementAttachment attachment = new OfficeRequirementAttachment();
+        attachment.setAttachmentId("OPRA-1");
+        attachment.setOriginalFilename("需求清单.docx");
+        attachment.setParseStatus("READY");
+        attachment.setExtractedText("会议室容纳12人，预算不超过8万元。");
+        when(attachments.selectList(any())).thenReturn(List.of(attachment));
+        when(client.summarize(anyString())).thenReturn(List.of("会议室容纳12人。"));
+        when(projects.saveRequirementsSummary(anyString(), anyInt(), anyString(), anyString(), anyString(), any())).thenReturn(1);
+
+        var result = service.ensureSummary("OPRJ-1", 1);
+
+        assertEquals(List.of("会议室容纳12人。"), result.getKeyPoints());
+        verify(client).summarize(argThat(source -> source.contains("【用户手工补充】")
+            && source.contains("【附件 1：需求清单.docx】")
+            && source.contains("会议室容纳12人，预算不超过8万元。")));
+    }
+
+    @Test
+    void allowsAttachmentOnlySummary() {
+        project.setCustomerRequirements(" ");
+        OfficeRequirementAttachment attachment = new OfficeRequirementAttachment();
+        attachment.setAttachmentId("OPRA-1");
+        attachment.setOriginalFilename("需求.pdf");
+        attachment.setParseStatus("READY");
+        attachment.setExtractedText("需要30个工位。");
+        when(attachments.selectList(any())).thenReturn(List.of(attachment));
+        when(client.summarize(anyString())).thenReturn(List.of("需要30个工位。"));
+        when(projects.saveRequirementsSummary(anyString(), anyInt(), anyString(), anyString(), anyString(), any())).thenReturn(1);
+
+        var result = service.ensureSummary("OPRJ-1", 1);
+
+        assertEquals(List.of("需要30个工位。"), result.getKeyPoints());
+    }
+
+    @Test
+    void rejectsFailedAttachmentInsteadOfSilentlySkippingIt() {
+        OfficeRequirementAttachment attachment = new OfficeRequirementAttachment();
+        attachment.setAttachmentId("OPRA-1");
+        attachment.setOriginalFilename("扫描件.pdf");
+        attachment.setParseStatus("FAILED");
+        attachment.setParseError("未读取到可总结的文字");
+        when(attachments.selectList(any())).thenReturn(List.of(attachment));
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.ensureSummary("OPRJ-1", 1));
+
+        assertTrue(error.getMessage().contains("扫描件.pdf"));
+        verifyNoInteractions(client);
+    }
+
+    @Test
     void coalescesConcurrentRequestsForSameRevision() throws Exception {
         CountDownLatch modelStarted = new CountDownLatch(1);
         CountDownLatch releaseModel = new CountDownLatch(1);
@@ -122,7 +178,7 @@ class OfficeRequirementsSummaryServiceTest {
             project.setRequirementsSummary("{\"keyPoints\":[\"开放办公区计划容纳60人。\"]}");
             project.setRequirementsSummaryRevision(1);
             project.setRequirementsSummaryModel("qwen-turbo");
-            project.setRequirementsSummaryPromptVersion("requirements-facts-v1");
+            project.setRequirementsSummaryPromptVersion("requirements-facts-v2-multisource");
             return 1;
         });
         ExecutorService pool = Executors.newFixedThreadPool(2);

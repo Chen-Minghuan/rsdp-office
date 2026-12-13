@@ -3,13 +3,19 @@ package com.rsdp.officeproduct.importer.office.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDateTime;
 
 @Mapper
 public interface OfficeDesignProjectMapper extends BaseMapper<OfficeDesignProject> {
+    @Select("SELECT * FROM office_design_project WHERE project_id = #{projectId} FOR UPDATE")
+    @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
+    OfficeDesignProject selectByIdForUpdate(@Param("projectId") String projectId);
+
     @Update("""
         UPDATE office_design_project SET status = #{status}, updated_at = #{updatedAt}
         WHERE project_id = #{projectId}
@@ -27,6 +33,15 @@ public interface OfficeDesignProjectMapper extends BaseMapper<OfficeDesignProjec
     int updateRequirements(@Param("projectId") String projectId,
                            @Param("customerRequirements") String customerRequirements,
                            @Param("updatedAt") LocalDateTime updatedAt);
+
+    @Update("""
+        UPDATE office_design_project
+        SET requirements_revision = requirements_revision + 1,
+            updated_at = #{updatedAt}
+        WHERE project_id = #{projectId}
+        """)
+    int incrementRequirementsRevision(@Param("projectId") String projectId,
+                                      @Param("updatedAt") LocalDateTime updatedAt);
 
     @Update("""
         UPDATE office_design_project

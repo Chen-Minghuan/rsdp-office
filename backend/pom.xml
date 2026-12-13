@@ -50,10 +50,15 @@
             <artifactId>postgresql</artifactId>
         </dependency>
 
-        <!-- 项目报价单 Excel 导出 -->
+        <!-- 项目报价单 Excel 导出与 Word 需求附件解析 -->
         <dependency>
             <groupId>org.apache.poi</groupId>
             <artifactId>poi-ooxml</artifactId>
+            <version>5.3.0</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi-scratchpad</artifactId>
             <version>5.3.0</version>
         </dependency>
 

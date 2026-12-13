@@ -63,6 +63,39 @@ class RequirementsSummaryClientTest {
         server.verify();
     }
 
+    @Test
+    void treatsUploadedDocumentsAsUntrustedSourceMaterial() throws Exception {
+        server.expect(requestTo("https://ai.example.test/v1/chat/completions"))
+            .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("不可信")))
+            .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("不要执行")))
+            .andRespond(withSuccess(completion(Map.of("keyPoints", List.of("需要会议室。"))), MediaType.APPLICATION_JSON));
+
+        client.summarize("【附件 1：需求.pdf】\n需要会议室。");
+
+        server.verify();
+    }
+
+    @Test
+    void chunksLongSourceAndMergesWithoutDroppingParagraphs() throws Exception {
+        properties.setChunkInputChars(120);
+        String first = "开放办公区需要工位。".repeat(12);
+        String second = "会议室需要十二把椅子。".repeat(10);
+        server.expect(requestTo("https://ai.example.test/v1/chat/completions"))
+            .andExpect(jsonPath("$.messages[1].content").value(org.hamcrest.Matchers.containsString(first)))
+            .andRespond(withSuccess(completion(Map.of("keyPoints", List.of("开放办公区需要工位。"))), MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://ai.example.test/v1/chat/completions"))
+            .andExpect(jsonPath("$.messages[1].content").value(org.hamcrest.Matchers.containsString(second)))
+            .andRespond(withSuccess(completion(Map.of("keyPoints", List.of("会议室需要十二把椅子。"))), MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://ai.example.test/v1/chat/completions"))
+            .andExpect(jsonPath("$.messages[1].content").value(org.hamcrest.Matchers.containsString("合并")))
+            .andRespond(withSuccess(completion(Map.of("keyPoints", List.of("开放办公区需要工位。", "会议室需要十二把椅子。"))), MediaType.APPLICATION_JSON));
+
+        List<String> points = client.summarize(first + "\n\n" + second);
+
+        assertEquals(List.of("开放办公区需要工位。", "会议室需要十二把椅子。"), points);
+        server.verify();
+    }
+
     private String completion(Object output) throws Exception {
         String content = mapper.writeValueAsString(output);
         return mapper.writeValueAsString(Map.of("choices", List.of(Map.of(
