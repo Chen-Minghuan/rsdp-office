@@ -1,7 +1,7 @@
 # FLOW-004 空间复核确认门禁与一键复核
 
 状态：已实现并通过专项验证（2026-12-02 起边界重叠升级为阻断项）
-更新日期：2026-12-12
+更新日期：2026-12-14
 依据：用户最新要求——空间识别后必须确认复核才可以进入家具排版；提供一键复核按钮；单个复核已实现（FLOW-001）；复核确认后的状态显示与「可用」统一；2026-12-02：边界重叠从提示升级为阻断——存在跨空间面积重叠的空间不得签发复核确认凭据，亦不得进入家具排版。
 
 本任务取代 FLOW-002 的「复核仅提示、不拦截排版」口径；FLOW-002 的其余结论（未知比例/无效轮廓拦截、不伪造人工确认）继续有效。
@@ -77,3 +77,37 @@ e2e 模拟复核确认使用共享助手 `frontend/scripts/helpers/review-confir
 - 审查发现原撤回使用 `Object.assign` 会保留旧快照未包含的当前障碍，导致保存后仍为 STALE；现由 `applyConfirmedSpaceGeometry` 精确恢复白名单字段，并有纯函数及 UI 回归。弹窗顶部恢复“撤回或清空”二选一说明，撤回/清空共用忙碌与异常处理。
 - 本轮实际执行 `pnpm --dir frontend build`、`pnpm --dir frontend e2e:space-review-facilities`、`pnpm --dir frontend e2e:space-review`、`BASE_URL=http://127.0.0.1:3003 pnpm --dir frontend e2e:workflows` 和 `MOCK_API=1 BASE_URL=http://127.0.0.1:3003 pnpm --dir frontend e2e:smoke`，均通过；UI 均拦截/模拟 API，生产预览无服务端错误。
 - `git diff --check`、相对 main 的完整差异检查及 617 个变更文档相对文件链接检查通过。进度表 FLOW-004 汇总行已同步设施处理和当前验证边界；未把模拟 UI 结果记为真实数据库或人工业务验收。
+
+## 2026-12-10 PR #82 一键复核版本一致性修复
+
+交付：[PR #86](https://github.com/Chen-Minghuan/rsdp-office/pull/86)（原修复提交 `a5b33b96`）。
+
+- 本地轮廓/重叠问题在发起送审时同步取值，汇总不再读取响应等待期间的新画布。
+- 批量复核固定画布修订号与方案令牌，保存及确认使用同一版本；返回时已切楼层/方案则忽略结果，有后续编辑则不回填旧凭据，提示「送审版本：…；画布已有后续编辑，请重新复核」。
+- 新增 `pnpm e2e:space-review-race`：分别延迟画布保存和复核响应，通过真实画区入口新增重叠空间，核对提交修订号、送审版本汇总和旧凭据隔离。该脚本模拟 API，不代替后端几何签发或并发事务验证。
+- 验证：前端构建、消息格式单测（`node scripts/test-space-review-message.mjs`）、项目图片与复核异步专项、既有空间核对、主工作流及模拟冒烟 UI 全部通过，`git diff --check` 通过。浏览器为本机 Chrome；真实后端与数据库联调、业务验收及部署未执行。异步脚本初跑因遗漏「画新空间」入口、请求监听早于路由处理及删除按钮选择器重复而失败，修正后通过；该失败不是产品代码失败。
+
+2026-12-14 合并验证：前端生产构建、复核消息单测、`e2e:space-review-race`、`e2e:space-review`、`e2e:project-floors`、`e2e:floor-references`、`e2e:workflows` 和 `MOCK_API=1 e2e:smoke` 通过。浏览器使用本机 Chrome 与模拟 API。Java/CAD 与当前主线一致，未复跑对应测试。真实后端联调、业务验收及部署未执行。
+
+## 2026-12-14 PR 87 空间着色与自动复核
+
+- 空间核对画布、列表与空间模板共用用途色板。未校准的正常空间显示「待校准」，无效轮廓、建筑约束问题或超容差重叠标红。校准快捷按钮沿用画布编辑和只读限制。
+- 复核接口与画布凭据增加可选 `confirmSource`。两点校准后、空间几何编辑后和进入家具排版时的兜底核验使用 `SYSTEM_AUTO`，凭据不含人工操作人。几何编辑仅自动核验受影响的空间，改名保存不会补签其他失效空间。历史凭据及旧版显式确认请求兼容为 `MANUAL`。
+- 系统核验通过显示「系统已核验」，满足空间核对阶段门禁。用户仍可显式单签或一键确认，在同一几何上将系统凭据升级为带操作人的 `MANUAL`。系统任务保留既有有效人工凭据。直达排版地址继续要求有效复核凭据，服务端重验几何与重叠。
+- 待执行写入绑定楼层、账号和方案。人工复核沿用送审修订并只回填同一画布版本，切楼层、切方案或后续编辑后丢弃旧回执。沿用 [PR #86](https://github.com/Chen-Minghuan/rsdp-office/pull/86) 的送审版本汇总。 [PR #87](https://github.com/Chen-Minghuan/rsdp-office/pull/87)
+
+| 验证 | 合并版本实际结果 |
+| --- | --- |
+| 构建与差异 | 锁定依赖安装、`pnpm build`、`git diff --check` 通过 |
+| Java | `mvn -f backend/pom.xml test` 共 760 项，0 失败、0 错误、78 项按环境跳过。复核和门禁定向 37 项全部通过 |
+| 前端单测 | `test:space-boolean`、`test:design-corrections` 和 `test-space-review-message.mjs` 通过。轮廓继承测试改用已有的 Jiti 解析相对依赖 |
+| 模拟浏览器专项 | `e2e:space-review`、`e2e:space-review-race`、`e2e:space-obstacles`、`e2e:templates`、`e2e:project-floors` 和 `e2e:admin-audit` 通过 |
+| 模拟浏览器通用回归 | `e2e:workflows` 和 `MOCK_API=1 e2e:smoke` 通过 |
+
+竞态回归覆盖排队时切楼层、送审后继续编辑及自动与人工来源。建筑标注回归先核对刷新保存与复核失效，再显式确认并进入排版。管理员巡查使用现行的单桌模块测试，并验证只读空间没有校准快捷入口、人工签发按钮和复核写请求。真实数据库联调、识别业务验收及部署未执行。
+
+## 2026-12-14 合并 main 与设施门禁回归
+
+- 合并 `origin/main`（`c90d719f`）。冲突集中在 `SpaceReview.vue`、`office.ts`、`package.json` 与本任务文档：`confirmAllSpaceReviews` 采用 main 的楼层串行同步、`MANUAL/SYSTEM_AUTO` 来源和送审修订一致性，同时保留设施处理守卫签名 `confirmAllSpaceReviews(source, beforeConfirm)`；守卫在服务端保存回写并合并 `STALE/CONFIRMED` 后、逐签前执行，设施拦截时返回 `null` 并由弹窗接管，界面不误报「画布已有后续编辑」。
+- 前端脚本并存 `e2e:space-review-facilities`（本分支）与 `e2e:space-review-race`（main）。
+- 验证：`pnpm --dir frontend build`、`test:space-review-facilities`、`e2e:space-review-facilities`、`e2e:space-review`、`e2e:space-review-race`、`e2e:workflows` 和 `MOCK_API=1 e2e:smoke` 均通过，`git diff --check` 通过；浏览器为本机 Chrome 与模拟 API。Java/CAD 未复跑，真实后端联调、业务验收及部署未执行。

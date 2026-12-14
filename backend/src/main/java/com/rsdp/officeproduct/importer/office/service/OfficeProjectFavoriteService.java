@@ -27,12 +27,12 @@ public class OfficeProjectFavoriteService {
     private final OfficeProjectFavoriteItemMapper itemMapper;
 
     public List<String> listProjectFavoriteProductIds(String projectId) {
-        String userId = requireProjectAccess(projectId);
+        String userId = requireProjectReadAccess(projectId);
         return itemMapper.findProductIds(projectId, userId);
     }
 
     public List<ProductListItemDto> listProjectFavoriteItems(String projectId) {
-        String userId = requireProjectAccess(projectId);
+        String userId = requireProjectReadAccess(projectId);
         List<OfficeProjectFavoriteItem> items = itemMapper.findItems(projectId, userId);
         var references = items.stream().map(OfficeProjectFavoriteItem::getRspuId).collect(Collectors.toSet());
         var products = productQueryService.collectionProducts(references);
@@ -45,7 +45,7 @@ public class OfficeProjectFavoriteService {
     }
 
     public OfficeProjectFavoriteDto getProjectFavorite(String projectId, String rspuId) {
-        String userId = requireProjectAccess(projectId);
+        String userId = requireProjectReadAccess(projectId);
         requireVisibleProduct(rspuId);
         return new OfficeProjectFavoriteDto(itemMapper.findOne(projectId, userId, rspuId) != null);
     }
@@ -70,6 +70,16 @@ public class OfficeProjectFavoriteService {
         }
         String userId = requireUserId();
         accessService.requireMember(projectId);
+        return userId;
+    }
+
+    /** 管理员巡查可读取项目收藏（只返回其本人的收藏记录），写入仍要求项目成员。 */
+    private String requireProjectReadAccess(String projectId) {
+        if (!StringUtils.hasText(projectId)) {
+            throw new BusinessException("项目不能为空");
+        }
+        String userId = requireUserId();
+        accessService.requireProjectRead(projectId);
         return userId;
     }
 

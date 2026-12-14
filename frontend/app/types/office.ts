@@ -25,6 +25,7 @@ export type SpaceReviewGeometrySnapshot = Partial<Pick<ZoneObject,
 /** 设计复核确认（SPACE_REVIEW）；凭据与确认快照由服务端签发、维护。 */
 export interface SpaceReviewConfirmation {
   status: 'UNCONFIRMED' | 'CONFIRMED' | 'STALE'
+  confirmSource?: 'MANUAL' | 'SYSTEM_AUTO'
   confirmedCanvasRevision?: number
   confirmedByUserId?: string
   confirmedAt?: string

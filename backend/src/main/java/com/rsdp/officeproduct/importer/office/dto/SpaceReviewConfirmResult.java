@@ -12,4 +12,6 @@ public class SpaceReviewConfirmResult {
     private Integer confirmedCanvasRevision;
     private String confirmedByUserId;
     private String confirmedAt;
+    /** 复核来源：MANUAL 或 SYSTEM_AUTO */
+    private String confirmSource;
 }

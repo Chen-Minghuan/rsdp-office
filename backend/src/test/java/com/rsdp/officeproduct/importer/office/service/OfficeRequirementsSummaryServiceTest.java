@@ -1,10 +1,16 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RequirementsSummaryProperties;
+import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
+import com.rsdp.officeproduct.importer.office.entity.OfficeWorkspace;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceMapper;
 import com.rsdp.officeproduct.importer.service.RequirementsSummaryClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -137,5 +143,36 @@ class OfficeRequirementsSummaryServiceTest {
             pool.shutdownNow();
         }
         verify(client, times(1)).summarize(anyString());
+    }
+
+    @Test
+    void systemAdminAuditCannotGenerateSummaryWithoutMembership() {
+        CurrentUserService currentUserService = mock(CurrentUserService.class);
+        OfficeUser admin = new OfficeUser();
+        admin.setUserId("USR-ADMIN");
+        admin.setIsSystemAdmin(true);
+        when(currentUserService.authEnabled()).thenReturn(true);
+        when(currentUserService.currentUser()).thenReturn(admin);
+
+        project.setWorkspaceId("W2");
+        OfficeWorkspace workspace = new OfficeWorkspace();
+        workspace.setWorkspaceId("W2");
+        workspace.setOwnerUserId("USR-D2");
+        var memberMapper = mock(OfficeProjectMemberMapper.class);
+        var floorMapper = mock(OfficeDesignFloorMapper.class);
+        var workspaceMapper = mock(OfficeWorkspaceMapper.class);
+        when(workspaceMapper.selectById("W2")).thenReturn(workspace);
+        when(memberMapper.selectList(any())).thenReturn(List.of());
+
+        OfficeProjectAccessService realAccess = new OfficeProjectAccessService(
+            currentUserService, memberMapper, floorMapper, projects, workspaceMapper);
+        RequirementsSummaryProperties properties = new RequirementsSummaryProperties();
+        properties.setModel("qwen-turbo");
+        OfficeRequirementsSummaryService realAccessService = new OfficeRequirementsSummaryService(
+            projects, realAccess, client, properties, mapper);
+
+        assertThrows(AccessDeniedException.class, () -> realAccessService.ensureSummary("OPRJ-1", 1));
+        verifyNoInteractions(client);
+        verify(projects, never()).saveRequirementsSummary(anyString(), anyInt(), anyString(), anyString(), anyString(), any());
     }
 }

@@ -93,7 +93,7 @@ try {
   page.on('pageerror', error => errors.push(error.message))
 
   await page.goto(baseUrl + '/canvas?floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
-  await page.evaluate(() => {
+  const initialCanvas = await page.evaluate(() => {
     const state = JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001') || '{}')
     state.objects = [
       { id: 'Z1', kind: 'zone', name: '白模测试区', x: 0, y: 0, w: 6000, h: 4000, zoneType: 'OPEN_OFFICE', tone: 'blue', reviewUnit: 'mm', reviewConfirmation: { status: 'CONFIRMED' },
@@ -107,6 +107,7 @@ try {
     ]
     state.canvasRevision = 3; state.canvasMode = 'design'; state.designZoneId = 'Z1'; state.cart = []; state.floorPlan = null; state.spaceTemplate = null
     localStorage.setItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001', JSON.stringify(state))
+    return state
   })
   await page.goto(baseUrl + '/canvas?mode=design&zoneId=Z1&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
 
@@ -429,8 +430,59 @@ try {
   assert.equal(await dialog.getAttribute('data-readonly'), null, '切回白模后恢复编辑')
   assert.ok(await project('seat:D0'), '原始白模继续展示默认示意椅')
 
+  // 已确认排版回到自动布局时无需重新保存，白模拖动后则须重新校验通道。
+  await dialog.getByRole('button', { name: '关闭 3D 预览' }).click()
+  await page.evaluate(state => {
+    const zone = state.objects.find(item => item.id === 'Z1')
+    zone.layoutPreferences = { channels: [{ id: 'WHITE-MODEL-AISLE', orientation: 'horizontal', offsetMm: 1300, widthMm: 800 }] }
+    localStorage.setItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001', JSON.stringify(state))
+  }, initialCanvas)
+  await page.goto(baseUrl + '/canvas?mode=design&zoneId=Z1&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  const autoTab = page.getByTestId('tab-auto-layout')
+  const recommendTab = page.getByTestId('tab-style-recommendation')
+  const recommend = page.getByTestId('auto-confirm-recommend')
+  const readRevision = () => page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).canvasRevision)
+  await autoTab.click()
+  assert.equal(await recommend.innerText(), '进入款式推荐')
+  const confirmedRevision = await readRevision()
+  await recommend.click()
+  assert.equal(await recommendTab.getAttribute('aria-selected'), 'true')
+  assert.equal(await readRevision(), confirmedRevision, '进入款式推荐不重复写入排版确认')
+  await autoTab.click()
+
+  await page.getByRole('button', { name: '3D 白模', exact: true }).click()
+  await page.locator('[data-testid="white-model-preview"][data-ready="true"]').waitFor()
+  const aisleDragStart = await project('A')
+  const aisleTarget = await project('point:2000,1800')
+  await page.mouse.move(aisleDragStart.x, aisleDragStart.y)
+  await page.mouse.down()
+  await page.mouse.move(aisleTarget.x, aisleTarget.y, { steps: 12 })
+  await page.mouse.up()
+  await dialog.getByTestId('white-model-notice').filter({ hasText: '已移动' }).waitFor()
+  assert.equal((await readObject('A')).layoutConfirmed, false, '白模拖动使当前家具确认失效')
+  assert.equal((await readObject('B')).layoutConfirmed, false, '白模拖动使同空间其他家具确认失效')
+  await dialog.getByRole('button', { name: '关闭 3D 预览' }).click()
+  assert.equal(await recommend.innerText(), '确认排版并进入款式推荐')
+  await recommend.click()
+  const channelConflict = page.getByTestId('auto-layout-next-actions').getByRole('status').filter({ hasText: '家具压占通道' })
+  await channelConflict.waitFor()
+  assert.equal(await autoTab.getAttribute('aria-selected'), 'true')
+
+  // 模拟旧画布保留过期的确认标记，读取后仍须核验当前家具与通道。
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.furnitureForZone('Z1').forEach(item => { item.layoutConfirmed = true })
+    store.saveLocal()
+  })
+  await page.reload({ waitUntil: 'networkidle' })
+  await autoTab.click()
+  assert.equal(await recommend.innerText(), '进入款式推荐')
+  await recommend.click()
+  await channelConflict.waitFor()
+  assert.equal(await autoTab.getAttribute('aria-selected'), 'true', '无效的旧确认不能进入款式推荐')
+
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('3D 白模 UI 通过：点选、绑定商品、旋转、拖动、AI 入口及 20 桌两套装修与双视角，排版数据保持一致。API 全部模拟。')
+  console.log('3D 白模 UI 通过：点选、绑定商品、旋转、拖动、通道冲突与推荐门禁、AI 入口及 20 桌两套装修与双视角。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill()

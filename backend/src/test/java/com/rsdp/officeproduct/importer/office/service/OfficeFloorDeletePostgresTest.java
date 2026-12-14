@@ -27,6 +27,7 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceMapper;
 import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
 import com.rsdp.officeproduct.importer.service.CadParseClient;
@@ -289,7 +290,8 @@ class OfficeFloorDeletePostgresTest {
                 mock(FloorPlanPageMapper.class), mock(FloorPlanSourceSceneMapper.class),
                 sqlSession.getMapper(FloorPlanDesignSceneMapper.class),
                 mock(FloorPlanDesignRevisionMapper.class), mock(FloorPlanCalibrationMapper.class),
-                mock(FloorPlanConfirmationMapper.class), mock(FloorPlanOperationReceiptMapper.class));
+                mock(FloorPlanConfirmationMapper.class), mock(FloorPlanOperationReceiptMapper.class),
+                mock(OfficeWorkspaceMapper.class));
 
             var mvc = MockMvcBuilders.standaloneSetup(new OfficeProjectController(service)).build();
             assertUploadWaitsForFloorDeletion(scoped, sqlSession, mvc);

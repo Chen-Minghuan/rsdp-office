@@ -46,6 +46,8 @@ try {
   let failNextCreate = false
   let createGate = null
   const projectReferencePatches = []
+  let projectDetailsGate = null
+  let projectDetailsCount = 0
   const deletedFloorIds = []
   let addedFloorSeq = 0
   const saves = []
@@ -119,6 +121,8 @@ try {
       return respond(null)
     }
     if (path === '/api/v1/office/projects/OPRJ-TEST' && request.method() === 'PATCH') {
+      projectDetailsCount++
+      if (projectDetailsGate) await projectDetailsGate
       projects[0].name = request.postDataJSON().name
       return respond(projects[0])
     }
@@ -476,8 +480,18 @@ try {
   const referencePatchesBeforeSave = projectReferencePatches.length
   await page.getByRole('textbox', { name: '编辑项目名称' }).fill('总部办公项目（已编辑）')
   await page.getByRole('textbox', { name: '编辑楼层名称 1' }).fill('首层')
+  const detailsBeforeSave = projectDetailsCount
+  let releaseProjectDetails
+  projectDetailsGate = new Promise(resolve => { releaseProjectDetails = resolve })
   await page.getByRole('button', { name: '保存修改', exact: true }).click()
+  const savingButton = settingsDialog.getByRole('button', { name: '保存中…', exact: true })
+  await savingButton.waitFor()
+  assert.ok(await savingButton.isDisabled(), '保存响应等待期间按钮不可再次提交')
+  await settingsDialog.dispatchEvent('submit', { cancelable: true, bubbles: true })
+  releaseProjectDetails()
+  projectDetailsGate = null
   await page.getByRole('heading', { name: '编辑项目与楼层', exact: true }).waitFor({ state: 'hidden' })
+  assert.equal(projectDetailsCount, detailsBeforeSave + 1, '保存等待期间重复派发提交仍只发送一次项目改名请求')
   assert.equal(projectReferencePatches.length, referencePatchesBeforeSave, '项目设置保存不得调用已移除的项目图片接口')
   await page.getByRole('heading', { name: '首层 · 上传办公图纸', exact: true }).waitFor()
   assert.equal(await page.getByRole('region', { name: '项目设计流程' }).getByText('first.png', { exact: true }).count(), 0)

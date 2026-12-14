@@ -44,6 +44,7 @@ interface SpaceReviewConfirmItem {
   spaceId: string
   canvasRevision: number
   status: 'UNCONFIRMED' | 'CONFIRMED' | 'STALE'
+  confirmSource?: 'MANUAL' | 'SYSTEM_AUTO'
   confirmedCanvasRevision?: number
   confirmedByUserId?: string
   confirmedAt?: string
@@ -261,20 +262,29 @@ export function useOfficeApi() {
   }
 
   /** 设计复核确认（SPACE_REVIEW）：服务端基于当前画布签发凭据，baseCanvasRevision 必须等于服务端当前修订。 */
-  async function confirmSpaceReview(zoneId: string, baseCanvasRevision: number, workspaceId?: string): Promise<SpaceReviewConfirmItem> {
+  async function confirmSpaceReview(
+    zoneId: string,
+    baseCanvasRevision: number,
+    workspaceId?: string,
+    confirmSource: 'MANUAL' | 'SYSTEM_AUTO' = 'MANUAL',
+  ): Promise<SpaceReviewConfirmItem> {
     const targetFloorId = workspaceId || requireProjectId()
-    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/${encodeURIComponent(zoneId)}/review-confirm`, { baseCanvasRevision })
+    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/${encodeURIComponent(zoneId)}/review-confirm`, { baseCanvasRevision, confirmSource }, undefined, 15_000)
   }
 
   /** 一键复核：服务端对当前楼层全部空间逐签确认凭据，无法确认的空间逐个返回原因。 */
-  async function confirmAllSpaceReviews(baseCanvasRevision: number, workspaceId?: string): Promise<{
+  async function confirmAllSpaceReviews(
+    baseCanvasRevision: number,
+    workspaceId?: string,
+    confirmSource: 'MANUAL' | 'SYSTEM_AUTO' = 'MANUAL',
+  ): Promise<{
     canvasRevision: number
     confirmed: SpaceReviewConfirmItem[]
     alreadyConfirmed: SpaceReviewConfirmItem[]
     failed: Array<{ spaceId: string; spaceName: string; reason: string }>
   }> {
     const targetFloorId = workspaceId || requireProjectId()
-    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/review-confirm-all`, { baseCanvasRevision })
+    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/review-confirm-all`, { baseCanvasRevision, confirmSource }, undefined, 15_000)
   }
 
   async function loadCart(): Promise<CartItem[]> {
@@ -309,11 +319,6 @@ export function useOfficeApi() {
   async function deleteCartItem(lineId: string, workspaceId?: string, schemeToken?: string | null): Promise<void> {
     const targetFloorId = workspaceId || requireProjectId()
     await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart/${encodeURIComponent(lineId)}`, undefined, cartHeaders(targetFloorId, schemeToken))
-  }
-
-  async function clearCart(workspaceId?: string): Promise<void> {
-    const targetFloorId = workspaceId || requireProjectId()
-    await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart`, undefined, cartHeaders(targetFloorId))
   }
 
   async function loadProducts(): Promise<Product[]> {
@@ -372,10 +377,6 @@ export function useOfficeApi() {
       throw new Error(result.message || '方案导出失败')
     }
     return res
-  }
-
-  async function resetProject(): Promise<void> {
-    await request<void>('POST', `/api/v1/office/projects/${requireProjectId()}/reset`, {})
   }
 
   /** 项目报价试算：仅经销商主号，只读预览，服务端强制校验身份。 */
@@ -732,7 +733,6 @@ export function useOfficeApi() {
     addCartItem,
     updateCartItemQty,
     deleteCartItem,
-    clearCart,
     loadProducts,
     recommendModule,
     recommendModuleStyles,
@@ -747,7 +747,6 @@ export function useOfficeApi() {
     exportLatestProjectQuotation,
     latestProjectQuotation,
     latestProjectQuotationRecord,
-    resetProject,
     loadImportedProducts,
     loadImportedProductPage,
     browseProductCatalog,
