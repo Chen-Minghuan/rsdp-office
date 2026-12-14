@@ -56,16 +56,16 @@ public class OfficeSpaceReviewService {
         OfficeCanvasReviewPolicy.requireZoneValid(target);
         OfficeCanvasReviewPolicy.requireZoneNoOverlapWithOthers(target, objects);
 
+        String confirmSource = resolveConfirmSource(request);
         JsonNode snapshot = OfficeSpaceReviewSupport.snapshot(objectMapper, target);
         JsonNode existing = target.path("reviewConfirmation");
-        if (existing.isObject() && "CONFIRMED".equals(existing.path("status").asText())
-            && OfficeSpaceReviewSupport.jsonEquivalent(existing.path("confirmedGeometry"), snapshot)) {
+        if (shouldSkipConfirm(existing, snapshot, confirmSource)) {
             // 同一未变更空间重复确认：返回当前有效确认，不产生无意义新修订。
             return currentConfirmation(spaceId, currentRevision, existing);
         }
 
-        OfficeUser user = currentUserService.currentUser();
-        ObjectNode confirmation = signConfirmation(currentRevision, user);
+        OfficeUser user = "MANUAL".equals(confirmSource) ? currentUserService.currentUser() : null;
+        ObjectNode confirmation = signConfirmation(currentRevision, user, confirmSource);
         confirmation.set("confirmedGeometry", snapshot);
         target.set("reviewConfirmation", confirmation);
 
@@ -78,6 +78,7 @@ public class OfficeSpaceReviewService {
         result.setConfirmedCanvasRevision(currentRevision);
         result.setConfirmedByUserId(user != null ? user.getUserId() : null);
         result.setConfirmedAt(confirmation.get("confirmedAt").asText());
+        result.setConfirmSource(confirmSource);
         return result;
     }
 
@@ -92,7 +93,8 @@ public class OfficeSpaceReviewService {
         JsonNode objects = authoritative.objects;
         int currentRevision = authoritative.revision;
 
-        OfficeUser user = currentUserService.currentUser();
+        String confirmSource = resolveConfirmSource(request);
+        OfficeUser user = "MANUAL".equals(confirmSource) ? currentUserService.currentUser() : null;
         List<SpaceReviewConfirmResult> confirmed = new ArrayList<>();
         List<SpaceReviewConfirmResult> alreadyConfirmed = new ArrayList<>();
         List<SpaceReviewConfirmAllResult.Failure> failed = new ArrayList<>();
@@ -117,12 +119,11 @@ public class OfficeSpaceReviewService {
                 failed.add(failure);
                 continue;
             }
-            if (existing.isObject() && "CONFIRMED".equals(existing.path("status").asText())
-                && OfficeSpaceReviewSupport.jsonEquivalent(existing.path("confirmedGeometry"), snapshot)) {
+            if (shouldSkipConfirm(existing, snapshot, confirmSource)) {
                 alreadyConfirmed.add(currentConfirmation(spaceId, currentRevision, existing));
                 continue;
             }
-            ObjectNode confirmation = signConfirmation(currentRevision, user);
+            ObjectNode confirmation = signConfirmation(currentRevision, user, confirmSource);
             confirmation.set("confirmedGeometry", snapshot);
             zone.set("reviewConfirmation", confirmation);
 
@@ -133,6 +134,7 @@ public class OfficeSpaceReviewService {
             item.setConfirmedCanvasRevision(currentRevision);
             item.setConfirmedByUserId(user != null ? user.getUserId() : null);
             item.setConfirmedAt(confirmation.get("confirmedAt").asText());
+            item.setConfirmSource(confirmSource);
             confirmed.add(item);
         }
         if (!anyZone) {
@@ -177,11 +179,33 @@ public class OfficeSpaceReviewService {
         return new AuthoritativeCanvas(latest, currentRevision, objects);
     }
 
-    private ObjectNode signConfirmation(int currentRevision, OfficeUser user) {
+    private String resolveConfirmSource(SpaceReviewConfirmRequest request) {
+        String source = request != null ? request.getConfirmSource() : null;
+        if (source == null || source.isBlank()) {
+            return "MANUAL";
+        }
+        if ("MANUAL".equals(source) || "SYSTEM_AUTO".equals(source)) {
+            return source;
+        }
+        throw new BusinessException("无效的复核来源");
+    }
+
+    private boolean shouldSkipConfirm(JsonNode existing, JsonNode snapshot, String confirmSource) {
+        if (!existing.isObject() || !"CONFIRMED".equals(existing.path("status").asText())
+            || !OfficeSpaceReviewSupport.jsonEquivalent(existing.path("confirmedGeometry"), snapshot)) {
+            return false;
+        }
+        String existingSource = existing.path("confirmSource").asText("MANUAL");
+        // 显式人工确认允许把既有的系统自动核验升级为人工凭据；系统自动核验不降级已有人工凭据。
+        return !("MANUAL".equals(confirmSource) && "SYSTEM_AUTO".equals(existingSource));
+    }
+
+    private ObjectNode signConfirmation(int currentRevision, OfficeUser user, String confirmSource) {
         ObjectNode confirmation = objectMapper.createObjectNode();
         confirmation.put("status", "CONFIRMED");
+        confirmation.put("confirmSource", confirmSource);
         confirmation.put("confirmedCanvasRevision", currentRevision);
-        if (user != null) {
+        if ("MANUAL".equals(confirmSource) && user != null) {
             confirmation.put("confirmedByUserId", user.getUserId());
         }
         confirmation.put("confirmedAt", Instant.now().toString());
@@ -196,6 +220,8 @@ public class OfficeSpaceReviewService {
         current.setConfirmedCanvasRevision(intOrNull(existing.path("confirmedCanvasRevision")));
         current.setConfirmedByUserId(textOrNull(existing.path("confirmedByUserId")));
         current.setConfirmedAt(textOrNull(existing.path("confirmedAt")));
+        String source = textOrNull(existing.path("confirmSource"));
+        current.setConfirmSource(source != null ? source : "MANUAL");
         return current;
     }
 

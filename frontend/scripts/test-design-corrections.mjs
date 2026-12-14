@@ -1,15 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { stripTypeScriptTypes } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { createJiti } from 'jiti'
 
-async function moduleUrl(path, dependencies = {}) {
-  let source = stripTypeScriptTypes(await readFile(new URL(path, import.meta.url), 'utf8'))
-  for (const [alias, url] of Object.entries(dependencies)) source = source.replaceAll(`'${alias}'`, `'${url}'`)
-  return 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
-}
-const geometry = await moduleUrl('../app/utils/spatial/geometry.ts')
-const review = await moduleUrl('../app/utils/spatial/review.ts', { '~/utils/spatial/geometry': geometry })
-const { applyDesignCorrections: apply, sourceContour, canRestoreSourceContour } = await import(await moduleUrl('../app/utils/spatial/designCorrections.ts', { '~/utils/spatial/review': review }))
+const jiti = createJiti(import.meta.url, { alias: { '~': fileURLToPath(new URL('../app', import.meta.url)) } })
+const { applyDesignCorrections: apply, sourceContour, canRestoreSourceContour } = await jiti.import('../app/utils/spatial/designCorrections.ts')
 const original = [[100,100],[400,100],[400,500],[100,500]]
 const corrected = [[100,100],[450,100],[450,300],[400,300],[400,600],[100,600]]
 const makeZone = () => ({ id: 'NEW', name: '休闲区', polygon: structuredClone(original), sourcePolygon: structuredClone(original), reviewUnit: 'source', confirmed: false })

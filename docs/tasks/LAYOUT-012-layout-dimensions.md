@@ -107,3 +107,11 @@
 - 将 [PR #61](https://github.com/Chen-Minghuan/rsdp-office/pull/61) 的 `c301e3f6` 与主分支 `4051098a` 整合，仅 `docs/status.md` 发生冲突，双方进度记录均保留，功能代码无需改动。
 - 在独立检出上实际执行 `corepack pnpm build`、`corepack pnpm e2e:single-space`、`corepack pnpm e2e:multi-furniture`，均通过；浏览器使用 `PLAYWRIGHT_EXECUTABLE_PATH` 指定本机 Chrome，全部 API 模拟。
 - 文档相对链接及 `git diff --check` 通过。未重复运行全工作流、真实后端联调、Java 或 CAD 测试；未执行部署或本机服务重启。
+
+## 2026-12-07 点击画布关闭工具栏弹层
+
+设计画布的「建筑标注」「布置区」「设施标注」弹层在点击画布后保持打开，挡住后续绘制和选择。现在这三类弹层在工具栏外按下指针时关闭；点击弹层内部或工具栏按钮本身不关闭。画布 `pointerdown` 使用 `stopPropagation`，监听改在 document 捕获阶段，避免收不到事件。通道弹层与楼层参考图弹层保留各自交互，不随画布点击关闭。
+
+- `frontend/app/components/OfficeCanvas/CanvasToolbar.vue`：新增 `canvasDismissedPopovers` 白名单与 document 捕获阶段 `pointerdown` 监听，组件卸载时移除；无当前空间时 `zoneBounds` 补齐 `maxX/maxY` 兜底。
+- `frontend/scripts/e2e-layout-regions.mjs`：新增三类弹层「打开 → 弹层内点击保持 → 点击画布关闭」断言，以及通道弹层不随画布点击关闭的对照；同时修正因撤销按钮 `title` 改为「Ctrl+Z 撤销」而失效的旧选择器，改为按角色和名称定位。
+- 验证：`pnpm build`、`pnpm e2e:layout-regions`、`pnpm e2e:space-obstacles` 通过，全部 API 模拟。`pnpm e2e:channel-copy` 在后续「Ctrl+左键点击通道条带」步骤超时；还原本轮工具栏改动后在同一环境复现，属既有问题，不计入本轮通过。未执行真实后端联调、部署或 Java/CAD 测试。
