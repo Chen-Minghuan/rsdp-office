@@ -12,6 +12,7 @@
     "e2e:render-preview": "node scripts/e2e-render-preview.mjs",
     "e2e:vision": "node scripts/e2e-vision.mjs",
     "e2e:space-review": "node scripts/e2e-space-review.mjs",
+    "e2e:space-review-race": "node scripts/e2e-space-review-race.mjs",
     "e2e:space-obstacles": "node scripts/e2e-space-obstacles.mjs",
     "e2e:workflows": "node scripts/e2e-workflows.mjs",
     "e2e:product-filters": "node scripts/e2e-product-filters.mjs",
@@ -78,6 +79,7 @@
     "e2e:proposal-quote": "node scripts/e2e-proposal-quote.mjs",
     "e2e:floor-references": "node scripts/e2e-floor-references.mjs",
     "e2e:project-permissions": "node scripts/e2e-project-permissions.mjs",
+    "e2e:admin-audit": "node scripts/e2e-admin-audit.mjs",
     "e2e:channel-copy": "node scripts/e2e-channel-copy.mjs"
   },
   "dependencies": {

@@ -12,6 +12,7 @@ const props = defineProps<{
   itemIds?: string[]
   anchor?: HTMLElement | null
   canEditGroup?: boolean
+  shortcutsBlocked?: boolean
   referenceEditing?: LayoutReferenceEditing | null
   referenceIndex?: number | null
 }>()
@@ -46,8 +47,8 @@ const referenceTarget = computed(() => {
 })
 const isReference = computed(() => !!referenceTarget.value)
 const showActions = computed(() => !!props.item && isSingle.value)
-// props.item 是打开弹层时的快照；撤销/恢复会用历史快照整体替换 objects，必须按 id 读实时对象。
-// 参考草稿不在 store 中，直接使用父组件按草稿实时生成的 props.item。
+// 历史更新与本轮按键处理发生在同一拍，按 ID 读取最新正式对象，不等待父组件刷新 props。
+// 参考草稿不在 store 中，直接使用父组件按草稿生成的 props.item。
 const liveItem = computed<FurnitureObject | null>(() => {
   const item = props.item
   if (!item || !isSingle.value) return null
@@ -88,8 +89,8 @@ const productDims = computed(() => {
 })
 const preferredWidth = computed(() => boundProduct.value ? 424 : showActions.value ? 360 : 256)
 
-// 草稿图元会在旋转时重新计算，用标记身份判断何时重置表单输入。
-watch([() => referenceTarget.value?.mark ?? props.item, show], () => {
+// 草稿图元会随编辑重新计算，正式对象也会在撤销/恢复时替换。只有打开弹窗或更换目标才初始化。
+watch([() => referenceTarget.value?.mark ?? props.item?.id, () => JSON.stringify(props.itemIds ?? []), show], () => {
   emit('rotate-preview', null)
   if (props.item && show.value) {
     width.value = Math.round(props.item.w)
@@ -101,7 +102,7 @@ watch([() => referenceTarget.value?.mark ?? props.item, show], () => {
     error.value = ''
     nextTick(updatePosition)
   }
-})
+}, { immediate: true })
 
 watch([boundProduct, showActions], () => {
   if (show.value) nextTick(updatePosition)
@@ -378,7 +379,7 @@ function handleEnterKey(event: KeyboardEvent) {
 }
 
 function onWindowKeydown(event: KeyboardEvent) {
-  if (!show.value || event.defaultPrevented || event.isComposing) return
+  if (!show.value || props.shortcutsBlocked || event.defaultPrevented || event.isComposing) return
   if (anotherModalIsOpen()) return
   if (event.key === 'Enter') { handleEnterKey(event); return }
   if (replacing.value || isTypingTarget(event.target)) return
@@ -389,7 +390,7 @@ function onWindowKeydown(event: KeyboardEvent) {
     deleteCurrent()
     return
   }
-  // 参考草稿不在排版历史栈中：Ctrl+Z/Y 保持交给画布处理，不误关弹窗或改动正式家具。
+  // 参考草稿不在正式排版历史栈中，Ctrl+Z/Y 不应修改正式家具。
   if (isReference.value) return
   // 与 CanvasToolbar 一致：仅 Ctrl，不带 Meta/Alt/Shift；空历史不消费事件。
   if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return

@@ -4,6 +4,12 @@ const { links, activeLink, isDesignWorkflow, floorReady } = useWorkspaceNavigati
 const workspace = useWorkspaceStore()
 const store = useOfficeStore()
 const route = useRoute()
+const auditProject = computed(() => {
+  const quoteProject = route.path === '/workspace/quotes'
+    ? workspace.projects.find(project => project.projectId === workspace.quoteProjectId)
+    : undefined
+  return quoteProject?.auditView ? quoteProject : workspace.currentProject
+})
 const showTemplate = ref(false)
 const showDesignContext = computed(() => isDesignWorkflow.value && floorReady.value)
 watch(showDesignContext, visible => { if (!visible) showTemplate.value = false })
@@ -30,6 +36,11 @@ function openTemplateLayout(zoneId: string) {
         class="primary-link mx-auto px-1 py-2 text-xs font-semibold transition sm:px-3 sm:text-base lg:text-lg"
       >{{ link.label }}</NuxtLink>
     </nav>
+    <span v-if="auditProject?.auditView" data-testid="audit-view-badge"
+      class="flex items-center gap-2 border border-bronze/40 px-3 py-1 text-[11px] font-semibold text-bronze-dark"
+      title="系统管理员巡查视图：可查看全部工作区项目，修改和导出不可用">
+      {{ auditProject.workspaceName || '未归属工作区' }} · 只读查看
+    </span>
     <div v-if="showDesignContext" class="flex min-w-0 basis-full flex-wrap items-center gap-x-3 px-2 pt-1 text-xs text-neutral-600">
       <span data-testid="workspace-topbar-context">{{ workspace.currentProjectName }} / {{ workspace.currentFloorName }}</span>
       <span v-if="store.files[0]" class="hidden max-w-[24rem] truncate sm:inline" :title="store.files[0].name">{{ store.files[0].name }}</span>

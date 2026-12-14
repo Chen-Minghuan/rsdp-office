@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { chromium } from 'playwright'
 import { createReviewConfirmMock, fulfillReviewConfirm, confirmAllReviews } from './helpers/review-confirm-mock.mjs'
+import { reviewFloorAnalysis } from './helpers/review-floor-mock.mjs'
 
 const baseUrl = process.env.BASE_URL || 'http://localhost:3001'
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
@@ -151,6 +152,10 @@ await context.route('**/api/v1/**', async route => {
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9GQAAAAASUVORK5CYII=', 'base64') })
   }
   if (url.pathname === '/api/v1/office/projects' && request.method() === 'GET') return respond(availableProjects)
+  if (url.pathname === '/api/v1/floor-plan/analyze' && request.method() === 'POST') {
+    return respond({ analysisId: reviewFloorAnalysis.analysisId })
+  }
+  if (url.pathname === `/api/v1/floor-plan/${reviewFloorAnalysis.analysisId}`) return respond(reviewFloorAnalysis)
   if (url.pathname === '/api/v1/office/projects/OFFICE-PROJECT-001/requirements' && request.method() === 'PATCH') {
     defaultProject.customerRequirements = request.postDataJSON().customerRequirements
     defaultProject.requirementsRevision++
@@ -1111,6 +1116,8 @@ try {
   const drawingLink = workbench.getByRole('link', { name: '上传或识别图纸', exact: true })
   await drawingLink.click()
   await heading('默认楼层 · 上传办公图纸')
+  await page.getByTestId('start-hand-drawing').waitFor()
+  assert.equal(await page.getByRole('button', { name: '恢复演示示例', exact: true }).count(), 0, '图纸页不提供恢复演示入口')
   assert.deepEqual(await mainNav.getByRole('link').allTextContents(), ['项目工作台', '产品库', '空间设计', '产品选型', '项目清单'])
   const overviewStep = mainNav.getByRole('link', { name: '空间设计', exact: true })
   const schemeLink = mainNav.getByRole('link', { name: '产品选型', exact: true })
@@ -1148,8 +1155,14 @@ try {
   assert.equal(await workbenchLink.getAttribute('aria-current'), 'page')
   await drawingLink.click()
   await heading('默认楼层 · 上传办公图纸')
-  await overviewStep.click()
-  await page.getByRole('button', { name: '加载工装示例（可撤销）', exact: true }).click()
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: reviewFloorAnalysis.sourceName,
+    mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=', 'base64'),
+  })
+  await page.getByRole('button', { name: '识别图纸', exact: true }).click()
+  await page.getByRole('button', { name: '进入空间总览', exact: true }).click()
+  await page.locator('[data-review-space-id]').first().waitFor()
   const enterLayout = page.getByRole('button', { name: '进入家具排版 →', exact: true })
   await confirmAllReviews(page)
   assert.equal(await enterLayout.isEnabled(), true)

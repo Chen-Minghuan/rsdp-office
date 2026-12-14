@@ -40,16 +40,32 @@ public class LocalOfficeProductCatalog {
     }
 
     public Map<String, OfficeProductDto> byVariantReferences(Set<String> references) {
+        return byVariantReferences(references, ids -> rows(null, ids));
+    }
+
+    /** 按指定工作区取本地规格；管理员巡查其他工作区项目时按项目归属核价。 */
+    public Map<String, OfficeProductDto> byVariantReferences(String workspaceId, Set<String> references) {
+        return byVariantReferences(references, ids -> rows(LocalCatalogReader.Scope.catalog(workspaceId), null, ids));
+    }
+
+    private Map<String, OfficeProductDto> byVariantReferences(Set<String> references,
+                                                             Function<Set<String>, List<OfficeProductDto>> load) {
         Set<String> ids = references.stream().filter(LocalProductReference::isLocal)
             .map(LocalProductReference::productId).collect(Collectors.toSet());
         if (ids.isEmpty()) return Map.of();
-        return rows(null, ids).stream().collect(Collectors.toMap(OfficeProductDto::getId, Function.identity()));
+        return load.apply(ids).stream()
+            .collect(Collectors.toMap(OfficeProductDto::getId, Function.identity()));
     }
 
     private List<OfficeProductDto> rows(String productId, Set<String> variants) {
         var user = users.currentUser();
         if (user == null || user.getWorkspaceId() == null || user.getWorkspaceId().isBlank()) return List.of();
-        var rows = reader.activeVariants(LocalCatalogReader.Scope.forUser(user), productId, variants);
+        return rows(LocalCatalogReader.Scope.forUser(user), productId, variants);
+    }
+
+    private List<OfficeProductDto> rows(LocalCatalogReader.Scope scope, String productId, Set<String> variants) {
+        if (scope == null || !scope.canRead()) return List.of();
+        var rows = reader.activeVariants(scope, productId, variants);
         if (rows.isEmpty()) return List.of();
         var dictionary = categories();
         return rows.stream().map(row -> {

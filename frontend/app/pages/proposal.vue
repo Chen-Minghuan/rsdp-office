@@ -827,6 +827,7 @@ function detailTitle(detail: Detail | null) {
   <div class="proposal-page">
     <header class="proposal-heading"><div><div class="proposal-eyebrow">{{ previewMode ? '方案演示' : `${workspace.currentProjectName} / ${workspace.currentFloorName}` }}</div><div class="proposal-title-line"><h1>整体方案与清单</h1><span class="proposal-file">{{ store.drawingName }}</span></div><p>按楼层、空间类别和具体空间逐级核对方案，确认后进入正式交付。</p></div><span class="heading-status" :class="{ 'is-confirmed': confirmed }"><span></span>{{ confirmed ? '已确认' : '待最终确认' }}</span></header>
     <div v-if="previewMode" class="preview-banner"><AppIcon name="info" size="3.5" /><span>界面预览数据：同一张演示户型图归入 {{ floorLabel() }}，下面按空间类别分组，不会写入项目草稿。</span></div>
+    <div v-else-if="workspace.currentProject?.auditView" class="preview-banner" data-testid="proposal-audit-banner"><AppIcon name="info" size="3.5" /><span>只读查看：{{ workspace.currentProject.workspaceName || '未归属工作区' }} · 管理员巡查视图，方案确认与报价操作不可用。</span></div>
 
     <details v-if="selectionIssues.length" class="proposal-selection" data-testid="proposal-selection-issues">
       <summary>{{ selectionIssues.length }} 个空间待核对选品</summary>

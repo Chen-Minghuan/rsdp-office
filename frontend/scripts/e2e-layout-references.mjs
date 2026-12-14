@@ -40,10 +40,15 @@ try {
   await context.route('**/api/v1/**', route => {
     if (fulfillReviewConfirm(reviewMock, route)) return
     const path = new URL(route.request().url()).pathname
+    if (path === '/api/v1/office/projects' && route.request().method() === 'GET') return route.fulfill({ json: { code: 200, data: [{
+      projectId: 'OFFICE-PROJECT-001', name: '参考排版测试',
+      leader: { userId: 'MOCK-USER', username: 'test', role: 'LEADER', permissions: ['READ', 'EDIT'] },
+      floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
+    }] } })
     const data = path.endsWith('/floor-plan/MEETING-TEST') ? source : path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : []
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
   })
-  const state = () => page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01')))
+  const state = () => page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
   const catalog = page.getByTestId('unit-module-catalog')
   await page.goto(`${baseUrl}/canvas?analysisId=MEETING-TEST`, { waitUntil: 'networkidle' })
   await page.locator('.review-rooms').getByRole('button', { name: '选择空间 测试会议室', exact: true }).waitFor()
@@ -55,8 +60,17 @@ try {
   await page.locator('[data-space-id="OPEN-ROOM"]').click()
   await page.waitForURL(url=>url.searchParams.get('zoneId')==='OPEN-ROOM')
   await page.getByTestId('tab-product-selection').click()
-  for (const id of ['desk-straight','desk-l','desk-screen-straight','desk-screen-l','desk-manager','desk-executive']) assert.equal(await catalog.locator('[data-module-id="'+id+'"] .layout-seat').count(),1,'catalogue chair for '+id)
-  await catalog.locator('[data-auto-module-id="desk-l"]').click()
+  for (const id of ['desk-straight', 'desk-l', 'desk-screen-straight', 'desk-screen-l', 'desk-manager', 'desk-executive']) {
+    assert.equal(await catalog.locator(`[data-module-id="${id}"]`).count(), 0, `手动目录隐藏带椅预设 ${id}`)
+    const singleDesk = catalog.locator(`[data-module-id="${id}-desk-only"]`)
+    assert.equal(await singleDesk.count(), 1, `手动目录保留单桌 ${id}`)
+    assert.equal(await singleDesk.locator('.layout-seat').count(), 0)
+  }
+  await page.getByTestId('tab-auto-layout').click()
+  const workstation = page.getByTestId('functional-category-workstation')
+  if (await workstation.getAttribute('aria-pressed') !== 'true') await workstation.click()
+  await page.getByRole('tab', { name: '调整参数', exact: true }).click()
+  await page.getByLabel('自动布局家具模块').selectOption('desk-l')
   const references = page.locator('[aria-label="排版尺寸标注"]')
   await references.locator('[data-clearance-kind="wall"]').first().waitFor()
   assert.equal(await references.locator('[data-clearance-kind="wall"]').count(),4,'pending previews show actual wall clearances')
@@ -101,14 +115,16 @@ try {
     return {x,y,screenX:rect.left+rect.width/2+store.panX-(y-z.y-z.h/2)*store.zoom,screenY:rect.top+rect.height/2+store.panY+(x-z.x-z.w/2)*store.zoom}
   })
   await page.getByTestId('tab-product-selection').click()
-  await page.getByRole('button',{name:'逐件添加',exact:true}).click()
+  const desks = catalog.locator('[data-catalog-category="职员桌"]')
+  if (!await desks.evaluate(element => element.open)) await desks.locator('summary').click()
+  await desks.locator('[data-module-id="desk-l-desk-only"]').click()
   await page.mouse.move(target.screenX,target.screenY)
   await page.mouse.click(target.screenX,target.screenY)
   const manual=(await state()).objects.find(item=>item.kind==='furniture'&&item.zoneId==='OPEN-ROOM'&&!item.layoutGroupId)
   assert.ok(manual&&Math.abs(manual.x+manual.w/2-target.x)<3&&Math.abs(manual.y+manual.h/2-target.y)<3,'manual placement in rotated view uses world position')
-  await page.getByRole('button',{name:'结束逐件添加',exact:true}).click()
+  await page.getByTestId('canvas-stop-placement').click()
   assert.deepEqual(errors,[])
-  console.log('PASS: preview wall/group distances, L-desk seats, 90/180/270/reset view with unchanged geometry, rotation-aware dragging/manual placement, catalogue chairs and dimension toggle')
+  console.log('PASS: preview wall/group distances, L-desk seats, 90/180/270/reset view with unchanged geometry, rotation-aware dragging/manual placement, manual single desks and dimension toggle')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

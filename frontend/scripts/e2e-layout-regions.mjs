@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { createReviewConfirmMock, fulfillReviewConfirm, confirmAllReviews } from './helpers/review-confirm-mock.mjs'
+import { reviewFloorAnalysis } from './helpers/review-floor-mock.mjs'
 
 // GEOM-016 布置区 + GEOM-018 设施标注 UI 回归（模拟 API）：
 // 布置区矩形/多边形绘制、矩形/椭圆切换、选色快捷工具栏、设主、改名、启用/显隐、量测读数、移动/角点编辑、删除、撤销、刷新持久化；
@@ -40,6 +41,7 @@ try {
     const { pathname } = new URL(route.request().url())
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, message: '成功', data }) })
     if (pathname === '/api/v1/office/projects' && route.request().method() === 'GET') return respond([defaultProject])
+    if (pathname === '/api/v1/floor-plan/' + reviewFloorAnalysis.analysisId) return respond(reviewFloorAnalysis)
     return respond(pathname.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
   const page = await context.newPage()
@@ -176,8 +178,8 @@ try {
     return [[0.45, 0.92], [0.57, 0.92]]
   }
 
-  await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
-  await page.getByRole('button', { name: '加载工装示例（可撤销）', exact: true }).click()
+  await page.goto(baseUrl + '/canvas?analysisId=' + reviewFloorAnalysis.analysisId, { waitUntil: 'networkidle' })
+  await page.locator('[data-review-space-id="ROOM-001"]').waitFor()
   await confirmAllReviews(page)
   await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
   await page.getByTestId('tab-auto-layout').click()

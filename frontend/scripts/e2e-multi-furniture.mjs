@@ -275,6 +275,40 @@ try {
     assert.deepEqual((await items()).filter(item => ['DIALOG-A', 'DIALOG-B'].includes(item.id)).map(item => ({ id: item.id, w: item.w, h: item.h })), beforeBatchResize, '批量 Enter 应用沿用一次撤销')
     await page.getByTestId('furniture-strip-item-DIALOG-A').click({ button: 'right' })
     await sizeDialog.waitFor()
+    const batchDepth = sizeDialog.getByLabel('深度 mm')
+    const closeBatchDialog = sizePanel.getByRole('button', { name: '关闭', exact: true })
+    for (const [shortcut, savedWidth, draftWidth, draftDepth] of [
+      ['Control+y', 450, '725', '645'],
+      ['Control+z', 400, '720', '640'],
+    ]) {
+      await batchWidth.fill(draftWidth)
+      await batchDepth.fill(draftDepth)
+      await closeBatchDialog.focus()
+      await page.keyboard.press(shortcut)
+      await sizeDialog.getByText(`当前占地 ${savedWidth}×400mm`, { exact: true }).waitFor()
+      const savedItems = await items()
+      for (const id of ['DIALOG-A', 'DIALOG-B']) {
+        const resized = savedItems.find(item => item.id === id)
+        assert.equal(resized.w, savedWidth, `${shortcut} 更新 ${id} 的画布宽度`)
+        assert.equal(resized.h, 400, `${shortcut} 保持 ${id} 的画布深度`)
+      }
+      assert.equal(await batchWidth.inputValue(), draftWidth, `${shortcut} 保留批量弹窗未提交的宽度`)
+      assert.equal(await batchDepth.inputValue(), draftDepth, `${shortcut} 保留批量弹窗未提交的深度`)
+    }
+    const setAuditView = auditView => page.evaluate(value => {
+      const stores = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s
+      stores.get('workspace').currentProject.auditView = value
+      return [stores.get('office').undoStack.length, stores.get('office').redoStack.length]
+    }, auditView)
+    const historyBeforeAudit = await setAuditView(true)
+    await page.getByTestId('canvas-audit-badge').waitFor()
+    await closeBatchDialog.focus()
+    await page.keyboard.press('Control+y')
+    await page.keyboard.press('Delete')
+    assert.equal(await sizeDialog.isVisible(), true, '切为巡查只读后快捷键不删除家具或关闭弹窗')
+    assert.deepEqual(await setAuditView(false), historyBeforeAudit, '切为巡查只读后弹窗快捷键不消费排版历史')
+    assert.equal(await batchWidth.inputValue(), '720')
+    assert.equal(await batchDepth.inputValue(), '640')
     await closeSizeDialog()
 
     await item('DIALOG-A').click({ button: 'right' })

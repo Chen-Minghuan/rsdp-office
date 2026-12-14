@@ -41,12 +41,6 @@ function commitRoomRename(zoneId: string) {
   if (!zone || !trimmed || trimmed === zone.name) return
   store.updateObject(zone.id, { name: trimmed } as Partial<ZoneObject>)
 }
-
-function loadExample() {
-  store.loadReviewExample()
-  store.setActiveZone(store.zones[0]?.id || null)
-  showAllSpaces.value = false
-}
 </script>
 
 <template>
@@ -97,8 +91,6 @@ function loadExample() {
       </div>
       <button v-if="store.zones.length > 6" class="show-more-rooms" @click="showAllSpaces = !showAllSpaces">{{ showAllSpaces ? '收起空间列表 ↑' : '查看其余 ' + (store.zones.length - 6) + ' 个空间 ↓' }}</button>
       <p v-if="!store.zones.length" class="inspector-hint">暂无空间：上传图纸识别，或在画布上手动画区。</p>
-      <div class="review-project-note"><p>✓ 底图与轮廓共用同一坐标变换</p><p>✓ 原始识别与编辑副本分别保留</p></div>
-      <button class="review-example-button" @click="loadExample">加载工装示例（可撤销）</button>
     </template>
 
     <template v-else>

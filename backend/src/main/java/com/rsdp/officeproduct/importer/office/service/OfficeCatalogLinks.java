@@ -67,18 +67,32 @@ public class OfficeCatalogLinks {
             .filter(link -> variantId == null || link.localVariantId() != null).toList();
     }
 
+    Set<String> hiddenForProject(String workspaceId) {
+        return policy(LocalCatalogReader.Scope.catalog(workspaceId)).hidden();
+    }
+
     private Policy policy() {
         if (workspaces.isEmpty()) return Policy.EMPTY;
+        return policy(LocalCatalogReader.Scope.forUser(users.currentUser()));
+    }
+
+    private Policy policy(LocalCatalogReader.Scope scope) {
+        if (workspaces.isEmpty() || !scope.canRead()) return Policy.EMPTY;
         var request = RequestContextHolder.getRequestAttributes();
-        String attribute = OfficeCatalogLinks.class.getName();
+        String cachePrefix = OfficeCatalogLinks.class.getName();
+        String attribute = cachePrefix + ":scope:" + scope;
         if (request != null && request.getAttribute(attribute, RequestAttributes.SCOPE_REQUEST) instanceof Policy snapshot) {
             return snapshot;
         }
-        var user = users.currentUser();
-        var origins = user == null ? Set.<String>of() : catalog.originWorkspaces(LocalCatalogReader.Scope.forUser(user));
+        var origins = catalog.originWorkspaces(scope);
         var visible = origins.stream().filter(workspaces::contains).collect(Collectors.toSet());
-        var snapshot = readPolicies(visible);
-        if (request != null) request.setAttribute(attribute, snapshot, RequestAttributes.SCOPE_REQUEST);
+        if (request == null) return readPolicies(visible);
+        // 共用目录的经销商工作区复用同一组来源的远端结果。
+        String originsAttribute = cachePrefix + ":origins:" + visible.stream().sorted().toList();
+        var snapshot = request.getAttribute(originsAttribute, RequestAttributes.SCOPE_REQUEST) instanceof Policy cached
+            ? cached : readPolicies(visible);
+        request.setAttribute(originsAttribute, snapshot, RequestAttributes.SCOPE_REQUEST);
+        request.setAttribute(attribute, snapshot, RequestAttributes.SCOPE_REQUEST);
         return snapshot;
     }
 

@@ -30,9 +30,9 @@ try {
   const runtimeErrors = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') runtimeErrors.push(message.text()) })
-  let saved = null, empty = false, fail = false, unavailable = false, delayA = false, noCatalog = false, stall = false
+  let saved = null, empty = false, fail = false, unavailable = false, delayA = false, noCatalog = false, allMissingDimensions = false, stall = false
   let canvasSaves = 0
-  let waitForSelection
+  let waitForSelection, waitForStyleRanking
   const selections = [], queries = []
   const styleQueries = []
   const baseByModule = new Map()
@@ -81,6 +81,7 @@ try {
       styleQueries.push(input)
       const sorted = [...base.candidates]
       sorted.sort((a, b) => Number(b.product.id === localSku) - Number(a.product.id === localSku))
+      if (waitForStyleRanking) await waitForStyleRanking
       return respond({ ...base, candidates: sorted, styleRanking: { applied: true, textRanked: true, imageRanked: true } })
     }
     if (path.endsWith('/cart') && route.request().method() === 'POST') {
@@ -128,7 +129,7 @@ try {
         && item.w === current.w && item.h === current.h
         && item.furnitureTemplateId === current.furnitureTemplateId
         && (item.heightMm ?? null) === (current.heightMm ?? null)).length
-      const response = { zoneId: body.zoneId, moduleId: body.moduleId, canvasRevision: body.canvasRevision, widthMm: current.w, depthMm: current.h, targetCategory: '办公桌', sameModuleCount, missingDimensions: noCatalog ? 0 : 1, eligibleVariantCount: noCatalog ? 0 : products.length + 1, candidates: empty || noCatalog ? [] : candidates }
+      const response = { zoneId: body.zoneId, moduleId: body.moduleId, canvasRevision: body.canvasRevision, widthMm: current.w, depthMm: current.h, targetCategory: '办公桌', sameModuleCount, missingDimensions: noCatalog ? 0 : allMissingDimensions ? 3 : 1, eligibleVariantCount: noCatalog ? 0 : allMissingDimensions ? 3 : products.length + 1, candidates: empty || noCatalog || allMissingDimensions ? [] : candidates }
       baseByModule.set(body.moduleId, response)
       if (delayA && body.moduleId === 'A' && !body.allowRotation) await new Promise(resolve => setTimeout(resolve, 900))
       if (fail) return respond(null, 503, '推荐服务暂不可用')
@@ -286,11 +287,26 @@ try {
   const matchingModule = panel.getByLabel('匹配单位模块')
   await card('EXACT').waitFor()
   assert.equal(await matchingModule.inputValue(), 'A', '进入推荐时使用画布已选的家具')
+  assert.equal(await page.getByText('区域说明', { exact: true }).count(), 0, '推荐页隐藏空区域说明')
+  const correctionNote = '历史编辑与本次墙线轮廓不一致，未自动套用；历史草稿已保留'
+  await page.evaluate(note => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.find(item => item.id === 'Z').note = note
+  }, correctionNote)
+  await page.getByText('区域说明', { exact: true }).waitFor()
+  await page.getByText(correctionNote, { exact: true }).waitFor()
+  assert.equal(await page.getByText('布局状态', { exact: true }).count(), 0, '推荐页不重复显示布局状态')
+  assert.equal(await panel.getByText('当前家具', { exact: true }).count(), 0, '家具下拉不再重复显示标签')
+  assert.equal(await panel.getByText(/按品类相关性和尺寸贴合度排序/).count(), 0, '不再显示排序规则说明')
+  await panel.getByText('1 个在售规格缺少可靠宽深，补核后可参与匹配。', { exact: true }).waitFor()
   await panel.getByText('款式偏好与参考图', { exact: true }).click()
   await panel.getByLabel('款式描述').fill('浅木色、黑色细脚')
   await panel.getByLabel('楼层参考图').selectOption(floorPhoto)
-  await panel.getByRole('button', { name: '按偏好排序' }).click()
-  await panel.getByText(/已按款式偏好排序/).waitFor()
+  const rankByPreference = panel.getByRole('button', { name: '按偏好排序' })
+  const rankSuccess = panel.getByRole('status').filter({ hasText: '已按款式偏好排序。' })
+  await rankByPreference.click()
+  await rankSuccess.waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-testid="module-product-recommendations"] [data-product-id]')?.getAttribute('data-product-id') === 'OFFICE-LOCAL-MEDIUM')
   await page.screenshot({ path: `${outDir}/06-style-ranking.png` })
   assert.equal(styleQueries.at(-1).description, '浅木色、黑色细脚')
   assert.equal((await panel.locator('[data-product-id]').first().getAttribute('data-product-id')), localSku)
@@ -298,6 +314,20 @@ try {
   assert.equal(await card(localSku).getByRole('link', { name: '详情' }).getAttribute('href'), '/products/local/LOCAL-MASTER?from=catalog')
   await card('EXACT').waitFor()
   assert.equal(await panel.getByTestId('color-group').count(), 0, '颜色分组不能改写款式排序')
+  const styleCandidates = () => panel.locator('[data-product-id]').evaluateAll(cards => cards.map(item => item.dataset.productId))
+  const rankedOrder = await styleCandidates()
+  let releaseStyleRanking
+  waitForStyleRanking = new Promise(resolve => { releaseStyleRanking = resolve })
+  await Promise.all([
+    page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/module-recommendations/style')),
+    rankByPreference.click(),
+  ])
+  await panel.getByRole('status').filter({ hasText: '正在为适配的款式排序…' }).waitFor()
+  assert.equal(await rankSuccess.count(), 0, '新的排序请求进行中不显示上一轮成功状态')
+  releaseStyleRanking()
+  waitForStyleRanking = undefined
+  await rankSuccess.waitFor()
+  assert.deepEqual(await styleCandidates(), rankedOrder, '候选顺序不变时仍明确反馈排序成功')
   await panel.getByRole('button', { name: '重新匹配' }).click()
   await card('EXACT').waitFor()
   await page.waitForTimeout(1000) // Let the existing debounced autosave finish before counting panel writes.
@@ -479,7 +509,7 @@ try {
   assert.equal(await detailPreview.count(), 0, '关闭按钮关闭键盘打开的预览')
   assert.equal(await card('ROTATED').count(), 1)
   assert.match(await card('ROTATED').innerText(), /需旋转 90°/)
-  await panel.getByText('推荐品类：办公桌').waitFor()
+  assert.equal(await panel.getByText('推荐品类：办公桌', { exact: true }).count(), 0, '不再重复显示推荐品类与尺寸范围')
   assert.match(await card('ROTATED').getByTestId('product-relevance').innerText(), /适配度 .*六维标签相关/)
   const rankedIds = await panel.locator('[data-product-id]').evaluateAll(cards => cards.map(item => item.dataset.productId))
   assert.ok(rankedIds.indexOf('SMALL') < rankedIds.indexOf('ROTATED'), '界面保留服务端的综合分顺序')
@@ -597,7 +627,16 @@ try {
   empty = true
   await panel.getByRole('button', { name: '重新匹配' }).click()
   await panel.getByText(/暂无品类相关且尺寸可容纳的在售商品/).waitFor()
+  await panel.getByText('另有 1 个在售规格缺少可靠宽深，补核尺寸后可参与匹配。').waitFor()
+  assert.equal(await panel.getByRole('link', { name: '查看商品库' }).getAttribute('href'), '/products')
   assert.equal(await panel.locator('[data-product-id]').count(), 0)
+  empty = false
+  allMissingDimensions = true
+  await panel.getByRole('button', { name: '重新匹配' }).click()
+  await panel.getByText('当前 3 个在售规格缺少可靠宽深，无法参与尺寸匹配，请先补核商品尺寸。').waitFor()
+  assert.equal(await panel.getByText(/暂无品类相关且尺寸可容纳的在售商品/).count(), 0)
+  assert.equal(await panel.getByRole('link', { name: '查看商品库' }).getAttribute('href'), '/products')
+  allMissingDimensions = false
   noCatalog = true
   await panel.getByRole('button', { name: '重新匹配' }).click()
   await panel.getByText('暂无符合推荐条件的在售规格，请核对商品和规格的在售状态。').waitFor()

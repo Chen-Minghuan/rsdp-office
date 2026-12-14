@@ -5,8 +5,14 @@ import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.dto.response.ProductListItemDto;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProjectFavoriteDto;
+import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
 import com.rsdp.officeproduct.importer.office.entity.OfficeProjectFavoriteItem;
+import com.rsdp.officeproduct.importer.office.entity.OfficeWorkspace;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectFavoriteItemMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceMapper;
 import com.rsdp.officeproduct.importer.service.ProductQueryService;
 import org.junit.jupiter.api.Test;
 
@@ -32,7 +38,7 @@ class OfficeProjectFavoriteServiceTest {
         when(itemMapper.findProductIds("P-A", "U1")).thenReturn(List.of("C", "B"));
 
         assertEquals(List.of("C", "B"), service.listProjectFavoriteProductIds("P-A"));
-        verify(accessService).requireMember("P-A");
+        verify(accessService).requireProjectRead("P-A");
         verify(itemMapper).findProductIds("P-A", "U1");
         verify(itemMapper, never()).findProductIds(eq("P-B"), anyString());
     }
@@ -86,6 +92,7 @@ class OfficeProjectFavoriteServiceTest {
     @Test
     void inaccessibleProjectCannotBeReadOrModified() {
         authenticate("U1");
+        doThrow(new AccessDeniedException("无权访问该项目")).when(accessService).requireProjectRead("P-B");
         doThrow(new AccessDeniedException("无权访问该项目")).when(accessService).requireMember("P-B");
 
         assertThrows(AccessDeniedException.class, () -> service.listProjectFavoriteProductIds("P-B"));
@@ -124,7 +131,7 @@ class OfficeProjectFavoriteServiceTest {
 
         assertEquals(List.of("B", "C"), result.stream().map(ProductListItemDto::getRspuId).toList());
         assertEquals("办公椅", result.get(0).getProductName());
-        verify(accessService).requireMember("P-A");
+        verify(accessService).requireProjectRead("P-A");
         verify(itemMapper).findItems("P-A", "U1");
         verify(itemMapper, never()).findItems(eq("P-B"), anyString());
         verify(itemMapper, never()).findItems(anyString(), eq("U2"));
@@ -146,7 +153,7 @@ class OfficeProjectFavoriteServiceTest {
     @Test
     void inaccessibleProjectCannotListFavoriteItems() {
         authenticate("U1");
-        doThrow(new AccessDeniedException("无权访问该项目")).when(accessService).requireMember("P-B");
+        doThrow(new AccessDeniedException("无权访问该项目")).when(accessService).requireProjectRead("P-B");
 
         assertThrows(AccessDeniedException.class, () -> service.listProjectFavoriteItems("P-B"));
         verify(itemMapper, never()).findItems(anyString(), anyString());
@@ -170,7 +177,43 @@ class OfficeProjectFavoriteServiceTest {
         assertEquals(List.of("C"), service.listProjectFavoriteProductIds("P-A"));
         verify(currentUserService, never()).currentUser();
         verify(currentUserService).ensureLocalFavoriteUser();
-        verify(accessService).requireMember("P-A");
+        verify(accessService).requireProjectRead("P-A");
+    }
+
+    @Test
+    void systemAdminAuditCanReadButCannotSaveProjectFavoriteWithoutMembership() {
+        OfficeUser admin = new OfficeUser();
+        admin.setUserId("USR-ADMIN");
+        admin.setStatus("active");
+        admin.setIsSystemAdmin(true);
+        when(currentUserService.authEnabled()).thenReturn(true);
+        when(currentUserService.currentUser()).thenReturn(admin);
+
+        var memberMapper = mock(OfficeProjectMemberMapper.class);
+        var floorMapper = mock(OfficeDesignFloorMapper.class);
+        var projectMapper = mock(OfficeDesignProjectMapper.class);
+        var workspaceMapper = mock(OfficeWorkspaceMapper.class);
+        OfficeDesignProject project = new OfficeDesignProject();
+        project.setProjectId("P2");
+        project.setWorkspaceId("W2");
+        OfficeWorkspace workspace = new OfficeWorkspace();
+        workspace.setWorkspaceId("W2");
+        workspace.setOwnerUserId("USR-D2");
+        when(projectMapper.selectById("P2")).thenReturn(project);
+        when(workspaceMapper.selectById("W2")).thenReturn(workspace);
+        when(memberMapper.selectList(any())).thenReturn(List.of());
+
+        OfficeProjectAccessService realAccess = new OfficeProjectAccessService(
+            currentUserService, memberMapper, floorMapper, projectMapper, workspaceMapper);
+        OfficeProjectFavoriteService favoriteService = new OfficeProjectFavoriteService(
+            currentUserService, realAccess, productQueryService, itemMapper);
+
+        when(itemMapper.findProductIds("P2", "USR-ADMIN")).thenReturn(List.of("C"));
+        assertEquals(List.of("C"), favoriteService.listProjectFavoriteProductIds("P2"));
+
+        assertThrows(AccessDeniedException.class, () -> favoriteService.saveProjectFavorite("P2", "C", true));
+        verify(itemMapper, never()).insertIgnore(anyString(), anyString(), anyString());
+        verify(itemMapper, never()).delete(anyString(), anyString(), anyString());
     }
 
     private void authenticate(String userId) {
