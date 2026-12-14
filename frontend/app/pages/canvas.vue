@@ -476,17 +476,20 @@ watch(() => store.canEnterLayout, (confirmed) => {
           @white-model="showWhiteModel = true"
           @rotate="boardRef?.rotateView($event)"
         />
-        <div data-testid="canvas-operation-status" class="pointer-events-none relative z-[25] h-0 flex-none">
-          <p class="absolute inset-x-3 top-1 flex justify-center"
-            :role="canvasFeedback?.rotationFailed ? 'alert' : 'status'" :data-testid="canvasFeedback?.rotationFailed ? 'rotate-commit-problem' : undefined">
-            <span v-if="canvasFeedback?.text" class="max-w-full rounded border bg-white px-2 py-1 text-center text-[11px] leading-4 shadow-sm"
-              :class="canvasFeedback.warning ? 'border-red-200 text-red-700' : 'border-line text-muted'">{{ canvasFeedback.text }}</span>
-          </p>
-        </div>
-        <p v-if="sizeMessage" role="status" class="mx-3 mt-2 flex-none border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>
         <div v-if="productMatch" class="scheme-match-banner" data-testid="scheme-product-match-banner">
           <AppIcon name="cube" size="4" /><span>正在应用：<strong>{{ productMatch.productName }}</strong> · {{ productMatch.variants.find(item => item.variantId === productMatch.variantId)?.displayName }}</span>
           <button type="button" @click="cancelProductMatch">取消应用</button>
+        </div>
+        <div data-testid="canvas-operation-status" class="pointer-events-none relative z-[25] h-0 flex-none">
+          <div class="absolute inset-x-3 top-1 grid justify-items-center gap-1">
+            <p v-if="canvasFeedback?.text" class="flex justify-center"
+              :role="canvasFeedback.rotationFailed ? 'alert' : 'status'" :data-testid="canvasFeedback.rotationFailed ? 'rotate-commit-problem' : undefined">
+              <span class="max-w-full rounded border bg-white px-2 py-1 text-center text-[11px] leading-4 shadow-sm"
+                :class="canvasFeedback.warning ? 'border-red-200 text-red-700' : 'border-line text-muted'">{{ canvasFeedback.text }}</span>
+            </p>
+            <p v-if="sizeMessage" role="status" class="max-w-full border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>
+            <NotifyHost :scope-ids="['canvas-board', 'design-layout', 'mixed-layout']" />
+          </div>
         </div>
         <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing"
           v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled"

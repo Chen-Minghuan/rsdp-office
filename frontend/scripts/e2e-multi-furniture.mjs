@@ -440,7 +440,37 @@ try {
     const resizedNoProduct = (await items()).find(f => f.id === 'DIALOG-B')
     assert.equal(resizedNoProduct.w, 450, '390px 下实际点击应用宽度')
     assert.equal(resizedNoProduct.h, 450, '390px 下实际点击应用深度')
+
     await page.setViewportSize({ width: 1750, height: 1150 })
+    await page.getByRole('button', { name: '适屏', exact: true }).click()
+    await item('DIALOG-B').click()
+    const readView = () => canvas.evaluate(element => {
+      const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+      return { zoom: office.zoom, panX: office.panX, panY: office.panY, height: element.clientHeight }
+    })
+    const fitView = await readView()
+    await page.getByRole('button', { name: '放大画布', exact: true }).click()
+    await dragBy(item('DIALOG-B'), 20, 12, 'middle')
+    const customView = await readView()
+    assert.notEqual(customView.zoom, fitView.zoom, '回归场景先手动放大画布')
+    assert.notEqual(customView.panX, fitView.panX, '回归场景先手动平移画布')
+
+    const deleteMessage = page.getByTestId('canvas-operation-status').getByText('已删除模块，可点击工具栏撤销恢复', { exact: true })
+    const deleteButton = page.getByRole('button', { name: '删除选中模块', exact: true })
+    await deleteButton.click()
+    await deleteMessage.waitFor()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.deepEqual(await readView(), customView, '提示出现时保留当前缩放、平移和视区高度')
+    await page.mouse.move(0, 0)
+    await deleteMessage.waitFor({ state: 'hidden', timeout: 7000 })
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.deepEqual(await readView(), customView, '提示消失时保留当前缩放、平移和视区高度')
+
+    await page.getByRole('button', { name: '撤销', exact: true }).click()
+    await item('DIALOG-B').click()
+    await deleteButton.click()
+    await deleteMessage.waitFor()
+    assert.equal(await deleteMessage.count(), 1, '撤销后删除同一家具会重新发出一条提示')
   }
   const duplicateFallbacks = await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
