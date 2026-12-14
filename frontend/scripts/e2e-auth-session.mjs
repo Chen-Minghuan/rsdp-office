@@ -12,10 +12,12 @@ let favoriteGateUser = ''
 let releaseFavoriteResponse
 let markFavoriteStarted
 let delayAuthReconcileOnce = false
+let delayedAuthPage
 let delayAuthMeAfterList401 = false
 let failAuthMeAfterList401 = false
 let releaseAuthReconcile
 let markAuthReconcileStarted
+let localProductWrites = 0
 const sharedProduct = {
   rspuId: 'P-1', rspuCode: 'C-1', externalCode: 'E-1', productName: '缓存测试椅',
   productLevel: 'B', colorPrimaryName: '黑色', primaryImageUrl: null, retailPrice: 199,
@@ -30,10 +32,13 @@ if (process.env.DISABLE_BROADCAST_CHANNEL === '1') {
 const errors = []
 
 await context.route('**/api/auth/me', async route => {
-  if (delayAuthReconcileOnce) {
+  if (delayAuthReconcileOnce && (!delayedAuthPage || route.request().frame().page() === delayedAuthPage)) {
     delayAuthReconcileOnce = false
-    markAuthReconcileStarted?.()
-    await new Promise(resolve => { releaseAuthReconcile = resolve })
+    delayedAuthPage = undefined
+    await new Promise(resolve => {
+      releaseAuthReconcile = resolve
+      markAuthReconcileStarted?.()
+    })
   }
   if (authMeUnavailableOnce) {
     authMeUnavailableOnce = false
@@ -62,6 +67,7 @@ await context.route('**/api/v1/**', async route => {
   }
   if (url.pathname === '/api/v1/products/P-1') return respond(sharedProduct)
   if (url.pathname === '/api/v1/office/local-products') {
+    if (request.method() === 'POST') { localProductWrites++; return respond([]) }
     return respond({ products: [], hasMore: false, canWrite: true, onCount: 0, offCount: 0 })
   }
   if (url.pathname === '/api/v1/office/favorites/product-ids') {
@@ -112,10 +118,13 @@ try {
   assert.equal(homepageRequests, 1, '首页内容必须由独立 mock 接口返回')
   assert.equal(await page.getByText('已保存内容暂时无法读取，当前展示默认内容。', { exact: true }).count(), 0)
 
-  // 同账号跨标签页重新登录：核对身份后保留未保存的新增商品草稿。
+  // 同账号跨标签页重新登录：核对期间暂停提交，核对后保留新增商品草稿。
+  const localListRequest = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/office/local-products')
   await page.goto(`${baseUrl}/products/local`, { waitUntil: 'networkidle' })
+  assert.equal((await (await localListRequest).allHeaders())['x-office-expected-user'], 'MOCK-USER', '读取本地目录时应核对当前页面账号')
   await page.getByRole('button', { name: '新增商品', exact: true }).click()
   const draftName = page.getByLabel('商品名称', { exact: true })
+  const draftSave = page.getByRole('button', { name: '保存', exact: true })
   await draftName.fill('未保存的草稿商品')
   await page.evaluate(() => { window.__sameAccountDraftMarker = 'keep' })
   const sameAccountTab = await context.newPage()
@@ -123,10 +132,20 @@ try {
   await sameAccountTab.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' })
   await sameAccountTab.locator('#username').fill('test')
   await sameAccountTab.locator('#password').fill('password')
+  delayAuthReconcileOnce = true
+  delayedAuthPage = page
+  const sameAccountStarted = new Promise(resolve => { markAuthReconcileStarted = resolve })
   const sameAccountCheck = page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/me' && response.status() === 200)
   await sameAccountTab.getByRole('button', { name: '登录', exact: true }).click()
+  await sameAccountStarted
+  await page.waitForFunction(() => document.querySelector('form fieldset button[type="submit"]')?.matches(':disabled'))
+  assert.equal(await draftSave.isDisabled(), true, '身份核对期间表单禁止提交')
+  assert.equal(await draftName.inputValue(), '未保存的草稿商品')
+  await page.keyboard.press('Enter')
+  assert.equal(localProductWrites, 0, '等待身份核对时不得发送保存请求')
+  releaseAuthReconcile()
   await sameAccountCheck
-  await page.waitForTimeout(100)
+  await page.waitForFunction(() => document.querySelector('form fieldset button[type="submit"]')?.matches(':enabled'))
   assert.equal(await page.evaluate(() => window.__sameAccountDraftMarker), 'keep', '同账号重新登录不得刷新草稿页')
   assert.equal(await draftName.inputValue(), '未保存的草稿商品', '同账号重新登录必须保留输入内容')
   assert.equal(new URL(page.url()).pathname, routePath('/products/local'))
@@ -229,6 +248,7 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes('账号B'))
   assert.equal(new URL(page.url()).pathname, routePath('/products'), '其他标签页换账号后，旧页面应在原路由重新鉴权')
 
+  await other.waitForURL(url => url.pathname === routePath('/home'))
   await other.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
   await other.getByRole('button', { name: '退出登录', exact: true }).click()
   await other.waitForURL(url => url.pathname === routePath('/login'))

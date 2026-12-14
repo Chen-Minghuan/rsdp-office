@@ -192,6 +192,8 @@ Office 本地商品图片使用本库的 `office_product_image_embedding`。保�
 
 本地商品列表的 `search` 按名称、厂内型号和厂内编码规范化召回，分页行返回主图 ID，图片内容由单独接口读取。列表、详情、图片和普通商品库浏览使用相同商品范围与 [CAT-017](tasks/CAT-017-office-local-keyword-search.md) 召回规则。响应中的 `canWrite` 供界面显示操作，保存仍独立核验当前账号维护权及商品版本。
 
+Office 前端的通用业务请求在已知当前账号时携带 `X-Office-Expected-User`。认证过滤器以 Cookie 校验出的账号为准，两者不一致时在进入业务处理前返回 HTTP 409。没有该请求头的兼容客户端仍走已有鉴权与业务权限校验。跨标签页会话通知触发重新核对，期间暂停写入。同账号确认后保留当前表单。见 [CAT-023](tasks/CAT-023-local-product-shelf.md#2026-12-14-pr-75-合并复核)。
+
 Office 本地商品以 `office_product.shelf_status` 保存 `on/off`，新建默认为 `on`；编辑保留原状态。`PUT /api/v1/office/local-products/shelf` 对当前账号可维护的商品库开放，按批次幂等和商品 revision 整批核验。商品保存、上下架、删除、同步和工作区类型切换共用目录事务锁，保护跨经销商型号唯一与访问范围；实际变更写回商品来源工作区。跨来源编辑按来源的供应厂绑定生成投递批次，保留真实编辑人和调用方回执。下架规格退出新选品和当前核价，历史画布与确认快照保留，管理员管理入口仍只读。
 
 `DELETE /api/v1/office/local-products/{productId}` 只允许永久删除已下架商品，清理本地商品、规格和图片并写审计，不修改公共主库或历史方案。已建立同步关系的商品在 `office_product_sync_state.deleted_at` 保留删除标记，`needsSync` 与 `apply` 均拒绝自动回导。保存、上下架、删除与商品同步使用同一工作区事务锁；保存 UPDATE 同时按 revision 作条件更新。相关迁移及已知报价确认并发窗口见 [CAT-023](tasks/CAT-023-local-product-shelf.md)。

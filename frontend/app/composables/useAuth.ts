@@ -33,22 +33,17 @@ export class LoginError extends Error {
 
 const AUTH_SESSION_STORAGE_KEY = 'rsdp-auth-session-changed'
 let authSessionChannel: BroadcastChannel | null | undefined
+let pendingSessionCheck: Promise<boolean> | undefined
 
-function useAuthSessionChannel(onSessionChange: () => Promise<boolean>) {
-  if (!import.meta.client || authSessionChannel !== undefined) return authSessionChannel
+function useAuthSessionChannel(onSessionChange: (reload?: boolean) => void) {
+  if (!import.meta.client || !authEnabled || authSessionChannel !== undefined) return authSessionChannel
   authSessionChannel = null
   const route = useRouter().currentRoute
-  const reloadPage = () => {
-    if (route.value.name !== 'login') window.location.reload()
-  }
-  const reconcileSessionChange = async () => {
-    if (route.value.name === 'login') return
-    // Cookie 由所有标签页共享。只有核对后仍是同一账号和权限上下文，
-    // 才能保留当前表单；其余情况仍整页刷新，避免跨账号读写。
-    if (await onSessionChange()) reloadPage()
+  const reconcileSessionChange = (reload?: boolean) => {
+    if (route.value.name !== 'login') onSessionChange(reload)
   }
   window.addEventListener('pageshow', event => {
-    if (event.persisted) reloadPage()
+    if (event.persisted) reconcileSessionChange(true)
   })
   if (typeof window.BroadcastChannel === 'function') {
     try {
@@ -83,17 +78,27 @@ function publishAuthSessionChange(channel: BroadcastChannel | null | undefined) 
   }
 }
 
+function sameSessionScope(previous: AuthUser | null, next: AuthUser | null) {
+  return previous?.userId === next?.userId
+    && previous?.role === next?.role
+    && previous?.workspaceType === next?.workspaceType
+}
+
 export function useAuth() {
   const user = useState<AuthUser | null>('rsdp-auth-user', () => null)
   const sessionGeneration = useState('rsdp-auth-session-generation', () => 0)
+  const sessionChangeVersion = useState('rsdp-auth-session-change-version', () => 0)
+  const sessionChangePending = useState('rsdp-auth-session-change-pending', () => false)
+  const sessionLookupVersion = useState('rsdp-auth-session-lookup-version', () => 0)
   const storageScope = computed(() => authEnabled ? user.value?.userId || 'anonymous' : 'local-dev')
   const canCreateProject = computed(() => !authEnabled || user.value?.role === 'DEALER')
-  let sessionChangeRequest = 0
   const sessionChannel = useAuthSessionChannel(reconcileSessionChange)
 
   function updateSession(next: AuthUser | null, force = false) {
-    if (force || user.value?.userId !== next?.userId) sessionGeneration.value++
+    const changed = !sameSessionScope(user.value, next)
+    if (force || changed) sessionGeneration.value++
     user.value = next
+    return changed
   }
 
   async function login(username: string, password: string, options: LoginOptions = {}): Promise<AuthUser> {
@@ -115,7 +120,9 @@ export function useAuth() {
 
   async function fetchSession(): Promise<{ confirmed: boolean, user: AuthUser | null }> {
     try {
-      const response = await $fetch<ApiResponse<AuthUser>>(`${API_BASE}/api/auth/me`, { credentials: 'include', retry: 0 })
+      const response = await $fetch<ApiResponse<AuthUser>>(`${API_BASE}/api/auth/me`, {
+        credentials: 'include', retry: 0, timeout: 7000,
+      })
       if (response.code === 200 && response.data) return { confirmed: true, user: response.data }
       if (response.code === 401) return { confirmed: true, user: null }
     } catch (cause: any) {
@@ -126,29 +133,53 @@ export function useAuth() {
     return { confirmed: false, user: null }
   }
 
-  function applySessionResult(result: { confirmed: boolean, user: AuthUser | null }) {
-    if (result.confirmed) updateSession(result.user)
+  async function checkSession() {
+    const generation = sessionGeneration.value
+    const version = sessionChangeVersion.value
+    const lookup = ++sessionLookupVersion.value
+    const result = await fetchSession()
+    return { ...result, isCurrent: () => generation === sessionGeneration.value
+      && version === sessionChangeVersion.value && lookup === sessionLookupVersion.value }
   }
 
   async function me(): Promise<AuthUser | null> {
-    const result = await fetchSession()
-    applySessionResult(result)
+    if (sessionChangePending.value) return user.value
+    const result = await checkSession()
+    if (result.confirmed && result.isCurrent()) updateSession(result.user)
     return user.value
   }
 
-  async function reconcileSessionChange(): Promise<boolean> {
-    const previousUser = user.value ? { ...user.value } : null
-    const generation = sessionGeneration.value
-    const request = ++sessionChangeRequest
-    const result = await fetchSession()
-    if (request !== sessionChangeRequest) return false
-    // 核对期间已有其他鉴权流程改变会话，不能再应用这份过期结果。
-    if (generation !== sessionGeneration.value) return true
-    applySessionResult(result)
-    if (!result.confirmed) return true
-    return result.user?.userId !== previousUser?.userId
-      || result.user?.role !== previousUser?.role
-      || result.user?.workspaceType !== previousUser?.workspaceType
+  function reconcileSessionChange(reload = false) {
+    sessionChangeVersion.value++
+    if (reload) {
+      pendingSessionCheck = undefined
+      sessionChangePending.value = true
+      window.location.reload()
+      return
+    }
+
+    // 共享 Cookie 可能已经换号。确认同一账号前继续保留草稿，但暂停发送写请求。
+    const previousUser = user.value
+    pendingSessionCheck = checkSession().then(result => {
+      if (!result.isCurrent()) return false
+      if (result.confirmed && result.user && sameSessionScope(previousUser, result.user)) {
+        updateSession(result.user)
+        sessionChangePending.value = false
+        return true
+      }
+      window.location.reload()
+      return false
+    })
+    sessionChangePending.value = true
+  }
+
+  async function waitForSessionChange() {
+    while (sessionChangePending.value && pendingSessionCheck) {
+      const check = pendingSessionCheck
+      const confirmed = await check
+      if (pendingSessionCheck === check) return confirmed && !sessionChangePending.value
+    }
+    return !sessionChangePending.value
   }
 
   async function logout(): Promise<void> {
@@ -160,5 +191,8 @@ export function useAuth() {
     }
   }
 
-  return { login, me, logout, user, sessionGeneration, updateSession, storageScope, canCreateProject }
+  return {
+    login, me, logout, user, sessionGeneration, sessionChangeVersion, sessionChangePending,
+    waitForSessionChange, checkSession, updateSession, storageScope, canCreateProject,
+  }
 }

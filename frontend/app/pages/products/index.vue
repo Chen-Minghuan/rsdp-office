@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CatalogBrowseFacets, CatalogBrowseRow, CatalogFacets, CatalogProductFilters, ImportedProduct } from '~/types/imported-products'
+import type { CatalogBrowseFacets, CatalogBrowseRow, CatalogProductFilters, ImportedProduct } from '~/types/imported-products'
 import { catalogSelectionKeyword, matchCatalogCategoryOption, type CatalogSelectionSlot } from '~/utils/catalogSelection'
 import { groupSelectionCandidates, formatScore } from '~/utils/catalogRecommendationSelection'
 import { cloneProductFilters, countProductFilters, emptyProductFilters, FILTER_KEYS } from '~/utils/productFilter'
@@ -191,6 +191,7 @@ const selectedCollection = ref<'project' | 'personal'>()
 const favoriteDialog = ref<{ open: (product: ImportedProduct, section?: 'project' | 'personal') => Promise<void> } | null>(null)
 const bundlePanel = ref<{ addProduct: (product: ImportedProduct) => Promise<void> } | null>(null)
 const {
+  requested: selectionRequested,
   active: selectionActive,
   floorId: selectionFloorId,
   zoneId: selectionZoneId,
@@ -212,6 +213,10 @@ const {
 const restoreBrowseCategory = selectionActive.value && catalogMode.value === 'browse'
 if (restoreBrowseCategory && /^(local|shared):/.test(catalogCategory.value)) category.value = catalogCategory.value
 onMounted(() => { if (selectionActive.value) void ensureSelectionCanvas() })
+watch([selectionActive, selectionFloorId], ([active]) => { if (active) void ensureSelectionCanvas() })
+const selectionUnavailable = computed(() => selectionRequested.value
+  && (!selectionActive.value || !!selectionLoadError.value || (selectionReady.value && !selectionActiveSlot.value)))
+const recommendationView = computed(() => selectionActive.value && catalogMode.value === 'recommendation' && !selectionUnavailable.value)
 
 function addToBundle(product: ImportedProduct) {
   collectionOpen.value = true
@@ -287,12 +292,12 @@ async function loadSelectionRecommendations(slot: CatalogSelectionSlot, moduleId
 const loadRecommendationRevision = useRecommendationDraft({ reuseSaved: true })
 const selectionKeyFor = (slot: CatalogSelectionSlot, ids: string[]) => JSON.stringify([selectionFloorId.value, selectionZoneId.value, slot.key, ids])
 const selectionSlotKey = computed(() => selectionActiveSlot.value ? selectionKeyFor(selectionActiveSlot.value, selectionTargetIds.value) : '')
-watch([selectionSlotKey, selectionActive, selectionReady, localOnly, catalogMode], ([key, active, ready, , mode]) => {
-  if (!active || !key || mode === 'browse') {
+watch([selectionSlotKey, selectionReady, localOnly, recommendationView], ([key, ready, , recommend]) => {
+  if (!key || !ready || !recommend) {
     exitRecommendationMode()
     return
   }
-  if (ready && selectionActiveSlot.value) void loadSelectionRecommendations(selectionActiveSlot.value)
+  if (selectionActiveSlot.value) void loadSelectionRecommendations(selectionActiveSlot.value)
 }, { immediate: true })
 
 function handleSelectionSlot(slot: CatalogSelectionSlot) {
@@ -302,7 +307,7 @@ function handleSelectionSlot(slot: CatalogSelectionSlot) {
   void selectSelectionSlot(slot)
 }
 
-const catalogCardLinkQuery = computed(() => selectionActive.value
+const catalogCardLinkQuery = computed(() => selectionActive.value && !selectionUnavailable.value && selectionReady.value && selectionActiveSlot.value
   ? productLinkQuery(undefined, { mode: selectionRecommendationMode.value ? 'recommendation' : 'browse', category: category.value, search: submittedSearch.value })
   : undefined)
 
@@ -538,10 +543,9 @@ watch([effectiveKeyword, searchId, category, color, pageSize], () => {
   currentPage.value = 1
   pageInput.value = 1
 }, { flush: 'sync' })
-watch([activeCacheKey, currentSelectionQuery, effectiveKeyword, searchId, category, color, pageSize, currentPage, catalogStatusReady, localOnly], () => {
+watch([activeCacheKey, currentSelectionQuery, effectiveKeyword, searchId, category, color, pageSize, currentPage, catalogStatusReady, localOnly, recommendationView], () => {
   // 推荐视图不加载普通列表；筛选重置和选品 URL 同步期间也不重复请求。
-  const recommendationView = selectionActive.value && catalogMode.value === 'recommendation'
-  if (resettingCatalogFilters > 0 || syncingSelectionSearch > 0 || selectionRecommendationMode.value || recommendationView) return
+  if (resettingCatalogFilters > 0 || syncingSelectionSearch > 0 || selectionRecommendationMode.value || recommendationView.value) return
   void loadProducts()
   void loadFacets()
 })
@@ -619,7 +623,7 @@ onBeforeUnmount(() => { listRequest++; facetRequest++; statusRequest++; refreshS
 
 /** silent：恢复缓存后的后台回源，保留当前画面；普通失败不覆盖缓存，401 则立即失效。 */
 async function loadProducts(options: { silent?: boolean, candidateFilters?: CatalogProductFilters } = {}) {
-  if (restoringCatalog || !catalogStatusReady.value || selectionRecommendationMode.value) return
+  if (restoringCatalog || !catalogStatusReady.value || selectionRecommendationMode.value || recommendationView.value) return
   const silent = options.silent === true
   if (silent && isLoading.value) return
   const request = ++listRequest
@@ -764,6 +768,10 @@ watch(advancedOpen, (open) => {
   } else {
     window.removeEventListener('resize', measureDrawerTop)
   }
+})
+
+watch([advancedOpen, catalogStatusReady, currentFacetKey], ([open, ready]) => {
+  if (open && ready) void loadFacets()
 })
 
 watch(appliedFilters, () => {
@@ -1133,10 +1141,15 @@ onMounted(() => {
       <span v-if="selectionRecommendation" class="ml-2 text-muted">候选 {{ selectionGroups.length }} 个商品 · 匹配规格 {{ selectionRecommendation.candidates.length }} 条 · 目标品类 {{ selectionRecommendation.targetCategory || '未识别' }}</span>
       <button type="button" class="ml-3 font-semibold underline" data-testid="catalog-selection-exit" @click="resetFilters">退出推荐，浏览全库</button>
     </p>
-    <p v-else-if="selectionActive && selectionActiveSlot" role="status" data-testid="catalog-selection-context"
+    <p v-else-if="selectionReady && selectionActiveSlot" role="status" data-testid="catalog-selection-context"
       class="rounded-lg border border-line bg-bg px-3 py-2 text-xs leading-5 text-muted">
       选品目标：「<strong class="text-ink">{{ selectionActiveSlot.label }}</strong>」。
       <button type="button" class="font-semibold underline" @click="setBrowseFilters('', '', 'recommendation')">查看适配推荐</button>
+    </p>
+    <p v-else-if="selectionUnavailable" role="status" data-testid="catalog-selection-unavailable"
+      class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
+      {{ selectionLoadError || '原选品位置已失效。' }} 当前可继续浏览商品。
+      <NuxtLink to="/products" class="ml-3 font-semibold underline">退出选品</NuxtLink>
     </p>
 
     <p v-if="selectionCategoryFallback" role="status" data-testid="catalog-selection-category-fallback"
@@ -1216,7 +1229,7 @@ onMounted(() => {
           <button type="button" class="text-xs font-semibold text-accent-ink hover:underline" @click="changeFilters(emptyProductFilters())">清空全部</button>
         </div>
 
-        <p v-if="facetError" class="py-2 text-xs text-red-700" role="status">
+        <p v-if="facetError && (!advancedOpen || facets)" class="py-2 text-xs text-red-700" role="status">
           {{ facetError }} <button type="button" class="underline" @click="loadFacets">重试</button>
         </p>
 
@@ -1340,8 +1353,8 @@ onMounted(() => {
       </section>
       <ProductAdvancedFilterDialog :open="advancedOpen" :filters="appliedFilters" :facets="facets"
         :top="drawerTop"
-        :saving="advancedSaving" :error="advancedError"
-        @confirm="applyAdvancedFilters" @cancel="advancedOpen = false" />
+        :saving="advancedSaving" :error="advancedError" :loading="facetLoading && !facets" :facet-error="!facets ? facetError : ''"
+        @confirm="applyAdvancedFilters" @cancel="advancedOpen = false" @retry="loadFacets" />
       <aside :id="collectionId" ref="collectionPanel" class="catalog-collections border border-neutral-200 bg-neutral-100 p-3.5"
         :class="{ 'is-open': collectionOpen }" aria-label="产品库收藏" tabindex="-1">
         <ProductComboPanel ref="bundlePanel" v-model:available="bundlesAvailable" v-model:width="collectionWidth" :products="selectionRecommendationMode ? selectionGroups.map(group => group.product) : pageProducts" class="mb-4" />

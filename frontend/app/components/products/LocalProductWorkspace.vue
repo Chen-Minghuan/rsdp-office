@@ -6,12 +6,12 @@ import { splitWorkbookProducts, workbookPreviewPageSize, workbookSize } from '~/
 import { localReferencePrice } from '~/utils/localReferencePrice'
 
 const api = useOfficeApi()
-const { storageScope } = useAuth()
+const { storageScope, user, sessionGeneration, sessionChangePending } = useAuth()
 const route = useRoute()
 const router = useRouter()
-const { user } = useAuth()
 const rows = ref<LocalProductCatalogItem[]>([])
 const canWrite = ref(false)
+const editBlocked = computed(() => !canWrite.value || sessionChangePending.value)
 const loading = ref(true)
 const busy = ref(false)
 const page = ref(1)
@@ -52,6 +52,8 @@ const {
 const mode = ref<'list' | 'edit' | 'excel'>('list')
 const error = ref('')
 const listError = ref('')
+const checkingListSession = ref(false)
+const listActionsPaused = computed(() => checkingListSession.value || sessionChangePending.value)
 const notice = ref('')
 const form = ref<LocalProductInput | null>(null)
 const categories = ref<{ dictCode: string, dictName: string }[]>([])
@@ -98,7 +100,8 @@ onMounted(async () => {
   const editId = route.query.edit
   const importing = route.query.view === 'import'
   const cached = listCache.value
-  if (typeof editId !== 'string' && !importing && cached?.scope === storageScope.value && cached.scope !== 'anonymous') {
+  const restore = cached !== null && cached.scope === storageScope.value && cached.scope !== 'anonymous'
+  if (restore) {
     rows.value = cached.rows
     page.value = cached.page
     hasMore.value = cached.hasMore
@@ -109,14 +112,14 @@ onMounted(async () => {
     search.value = cached.search
     restoringSearch = false
     submittedSearch.value = cached.submittedSearch
-    loading.value = false
-    await load(page.value, { silent: true })
-    return
+    if (typeof editId !== 'string' && !importing) loading.value = false
   }
-  await load()
+  // 恢复列表上下文，但编辑和导入权限必须以最新列表和详情响应为准。
+  const loaded = await load(page.value, { silent: restore })
   if (version !== accountVersion || disposed) return
-  if (typeof editId === 'string' && editId && !listError.value) await openProduct(editId)
-  else if (importing && canWrite.value) showExcel()
+  if (!loaded) return
+  if (typeof editId === 'string' && editId) await openProduct(editId)
+  else if (importing) showExcel()
 })
 
 watch(search, (value) => {
@@ -127,7 +130,7 @@ watch(search, (value) => {
   }
   scheduleSuggestions(value)
 }, { flush: 'sync' })
-watch(storageScope, (scope) => {
+watch([storageScope, sessionGeneration], ([scope]) => {
   accountVersion++
   listRequest++
   capacityRequest++
@@ -163,12 +166,13 @@ watch(storageScope, (scope) => {
   notice.value = ''
   categories.value = []
   listError.value = ''
+  checkingListSession.value = false
   loading.value = scope !== 'anonymous'
   if (loading.value) {
     void loadCategories()
     void load()
   }
-}, { flush: 'sync' })
+})
 onBeforeUnmount(() => { disposed = true; listRequest++; capacityRequest++; resetSuggestions() })
 
 async function loadCategories() {
@@ -182,6 +186,7 @@ async function loadCategories() {
 }
 
 function submitSearch() {
+  if (listActionsPaused.value) return
   submittedSearch.value = search.value.trim()
   resetSuggestions()
   void load(1)
@@ -227,25 +232,42 @@ function capacityWidth(used: number, limit: number) {
   return Math.min(100, used / limit * 100) + '%'
 }
 
-async function load(next = page.value, { silent = false } = {}) {
+async function load(next = page.value, { silent = false } = {}): Promise<boolean> {
   const request = ++listRequest
   const scope = storageScope.value
-  if (disposed || scope === 'anonymous') return
+  const generation = sessionGeneration.value
+  if (disposed || scope === 'anonymous') return false
   const query = { search: submittedSearch.value, status: status.value }
+  const isCurrent = () => !disposed && request === listRequest && scope === storageScope.value
+    && generation === sessionGeneration.value
+  const invalidateDeniedList = (message: string, checkingSession = false) => {
+    if (!isCurrent()) return
+    listCache.value = null
+    rows.value = []
+    canWrite.value = false
+    hasMore.value = false
+    page.value = 1
+    onCount.value = 0
+    offCount.value = 0
+    selected.value = new Set()
+    cancelShelf()
+    loading.value = false
+    checkingListSession.value = checkingSession
+    listError.value = message
+  }
   if (!silent) {
     // 新搜索、状态或页码先作废旧快照；静默回源则保留到成功响应。
     listCache.value = null
     loading.value = true
   }
+  checkingListSession.value = false
   listError.value = ''
   selected.value = new Set()
   try {
-    const data = await api.listLocalProducts(next, query.search, query.status)
-    if (request !== listRequest || scope !== storageScope.value) return
-    if (next > 1 && !data.products.length) {
-      await load(1, { silent })
-      return
-    }
+    const data = await api.listLocalProducts(next, query.search, query.status,
+      () => invalidateDeniedList('正在确认登录状态，请稍候。', true))
+    if (!isCurrent()) return false
+    if (next > 1 && !data.products.length) return await load(1, { silent })
     rows.value = data.products
     page.value = next
     hasMore.value = data.hasMore
@@ -263,37 +285,30 @@ async function load(next = page.value, { silent = false } = {}) {
       onCount: data.onCount,
       offCount: data.offCount,
     }
+    return true
   } catch (cause) {
-    if (request !== listRequest || scope !== storageScope.value) return
+    if (!isCurrent()) return false
     const failure = cause as { statusCode?: number, status?: number, code?: number, data?: { code?: number } } | null
-    const denied = [failure?.statusCode, failure?.status, failure?.code, failure?.data?.code]
-      .some(code => code === 401 || code === 403)
-    if (denied) {
-      listCache.value = null
-      rows.value = []
-      canWrite.value = false
-      hasMore.value = false
-      page.value = 1
-      onCount.value = 0
-      offCount.value = 0
-    } else if (silent) {
-      return
-    }
-    listError.value = cause instanceof Error ? cause.message : '本地商品加载失败'
+    const codes = [failure?.statusCode, failure?.status, failure?.code, failure?.data?.code]
+    const message = cause instanceof Error ? cause.message : '本地商品加载失败'
+    if (checkingListSession.value || codes.includes(401)) invalidateDeniedList('登录状态暂时无法确认，请刷新重试或重新登录。')
+    else if (codes.includes(403)) invalidateDeniedList(message)
+    else if (!silent) listError.value = message
+    return false
   } finally {
-    if (request === listRequest) loading.value = false
+    if (isCurrent()) loading.value = false
   }
 }
 
 function switchStatus(next: 'on' | 'off') {
-  if (status.value === next || shelfBusy.value) return
+  if (status.value === next || shelfBusy.value || listActionsPaused.value) return
   status.value = next
   selected.value = new Set()
   void load(1)
 }
 
 function toggleSelect(id: string) {
-  if (!canWrite.value || shelfBusy.value) return
+  if (editBlocked.value || shelfBusy.value) return
   const next = new Set(selected.value)
   if (next.has(id)) next.delete(id)
   else next.add(id)
@@ -301,7 +316,7 @@ function toggleSelect(id: string) {
 }
 
 function selectAllOnPage() {
-  if (!canWrite.value || shelfBusy.value) return
+  if (editBlocked.value || shelfBusy.value) return
   const next = new Set(selected.value)
   if (allOnPageSelected.value) rows.value.forEach(row => next.delete(row.id))
   else rows.value.forEach(row => next.add(row.id))
@@ -309,7 +324,7 @@ function selectAllOnPage() {
 }
 
 function requestShelf(target: 'on' | 'off', products: { id: string, revision: number }[]) {
-  if (!products.length || shelfBusy.value || !canWrite.value) return
+  if (!products.length || shelfBusy.value || editBlocked.value) return
   const names = products.map(product => rows.value.find(row => row.id === product.id)?.name).filter(Boolean)
   shelfError.value = ''
   pendingShelf.value = { target, products, names }
@@ -338,7 +353,7 @@ function cancelShelf() {
 
 async function confirmShelf() {
   const pending = pendingShelf.value
-  if (!pending || shelfBusy.value) return
+  if (!pending || shelfBusy.value || editBlocked.value) return
   const version = accountVersion
   const target = pending.target
   const products = pending.products
@@ -398,6 +413,7 @@ function categoryLabel(code: string) {
 }
 
 async function openProduct(id?: string) {
+  if (sessionChangePending.value) return
   if (!canWrite.value) {
     error.value = '当前账号没有商品编辑权限'
     return
@@ -429,6 +445,7 @@ async function openProduct(id?: string) {
 }
 
 function showExcel() {
+  if (editBlocked.value) return
   preview.value = null
   workbookName.value = ''
   workbookFile.value = null
@@ -455,7 +472,7 @@ async function addImages(event: Event) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
   input.value = ''
-  if (!form.value || !files.length) return
+  if (!form.value || !files.length || editBlocked.value) return
   const product = form.value
   if (product.images.length + files.length > 6) {
     error.value = '每个商品最多 6 张图片'
@@ -503,7 +520,7 @@ function dragLeave(event: DragEvent) {
 async function dropWorkbook(event: DragEvent) {
   dragActive.value = false
   const files = event.dataTransfer?.files
-  if (busy.value || !files?.length) return
+  if (busy.value || editBlocked.value || !files?.length) return
   if (files.length > 1) {
     error.value = '请一次上传一份 Excel 文件'
     return
@@ -512,7 +529,7 @@ async function dropWorkbook(event: DragEvent) {
 }
 
 async function selectWorkbook(file: File) {
-  if (busy.value) return
+  if (busy.value || editBlocked.value) return
   workbookName.value = file.name
   workbookFile.value = null
   error.value = ''
@@ -532,6 +549,7 @@ async function selectWorkbook(file: File) {
 }
 
 async function previewWorkbook(file: File, mapping?: WorkbookMappingSelection) {
+  if (editBlocked.value) return
   const version = accountVersion
   busy.value = true
   readingWorkbook.value = true
@@ -565,7 +583,7 @@ async function applyWorkbookMapping(mapping: WorkbookMappingSelection) {
 }
 
 async function save(products: LocalProductInput[]) {
-  if (!products.length || busy.value || !canWrite.value) return false
+  if (!products.length || busy.value || editBlocked.value) return false
   const version = accountVersion
   busy.value = true
   error.value = ''
@@ -588,7 +606,7 @@ async function save(products: LocalProductInput[]) {
 }
 
 async function saveWorkbook(products: LocalProductInput[], onSaved: (products: LocalProductInput[]) => void) {
-  if (!preview.value || busy.value || !canWrite.value || !products.length) return false
+  if (!preview.value || busy.value || editBlocked.value || !products.length) return false
   const { previewId, imageSizes } = preview.value
   const version = accountVersion
   busy.value = true
@@ -655,12 +673,13 @@ async function importTemplate() {
           <p v-if="user?.workspaceType === 'DEALER'" class="mt-1 text-sm text-muted">经销商工作区共用商品库，商品修改和上下架会同步生效。</p>
         </div>
         <div v-if="mode === 'list' && canWrite" class="flex gap-2">
-          <button type="button" :class="secondary" :disabled="busy" @click="showExcel">Excel 导入</button>
-          <button type="button" :class="primary" :disabled="busy" @click="openProduct()">新增商品</button>
+          <button type="button" :class="secondary" :disabled="busy || editBlocked" @click="showExcel">Excel 导入</button>
+          <button type="button" :class="primary" :disabled="busy || editBlocked" @click="openProduct()">新增商品</button>
         </div>
         <button v-if="mode !== 'list'" type="button" :class="secondary" :disabled="busy" @click="showList">返回列表</button>
       </div>
       <p v-if="notice" role="status" class="rounded-lg bg-green/10 px-4 py-2 text-sm text-green">{{ notice }}</p>
+      <p v-if="sessionChangePending" role="status" class="text-sm text-muted">正在确认登录状态，商品编辑已暂停。</p>
       <p v-if="error" role="alert" class="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{{ error }}</p>
 
       <section v-if="mode === 'list'" class="min-w-0" aria-label="本地商品列表">
@@ -679,34 +698,34 @@ async function importTemplate() {
                   <CatalogSearchSuggestions :items="suggestionItems" :open="suggestionsOpen"
                     :active-index="suggestionIndex" :query="search" @select="selectSuggestion" @highlight="suggestionIndex = $event" />
                 </span>
-                <button type="submit" class="rounded-lg bg-bronze-dark px-4 py-2.5 text-sm font-semibold text-white">搜索</button>
+                <button type="submit" :disabled="listActionsPaused" class="rounded-lg bg-bronze-dark px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">搜索</button>
               </div>
             </div>
           </form>
           <nav class="flex shrink-0 items-end gap-1 self-end" aria-label="商品上下架状态">
-            <button type="button" :class="tabClass('on')" :disabled="shelfBusy" @click="switchStatus('on')">
+            <button type="button" :class="tabClass('on')" :disabled="shelfBusy || listActionsPaused" @click="switchStatus('on')">
               上架（{{ onCount }}）
             </button>
-            <button type="button" :class="tabClass('off')" :disabled="shelfBusy" @click="switchStatus('off')">
+            <button type="button" :class="tabClass('off')" :disabled="shelfBusy || listActionsPaused" @click="switchStatus('off')">
               已下架（{{ offCount }}）
             </button>
           </nav>
         </div>
         <div v-if="canWrite" class="flex flex-wrap items-center justify-between gap-2 border-b border-line py-2 text-sm">
           <label class="flex items-center gap-2">
-            <input type="checkbox" :checked="allOnPageSelected" :disabled="shelfBusy || !rows.length"
+            <input type="checkbox" :checked="allOnPageSelected" :disabled="shelfBusy || editBlocked || !rows.length"
               class="size-4 accent-accent" aria-label="全选当前页商品" @change="selectAllOnPage">
             <span>全选当前页</span>
           </label>
           <span class="text-muted">已选 {{ selected.size }} 件</span>
-          <button type="button" :class="primary" :disabled="shelfBusy || !selected.size" @click="batchShelf">
+          <button type="button" :class="primary" :disabled="shelfBusy || editBlocked || !selected.size" @click="batchShelf">
             {{ status === 'off' ? '批量上架' : '批量下架' }}
           </button>
         </div>
         <p v-if="loading" role="status" class="p-5 text-sm text-muted">加载中…</p>
         <div v-else-if="listError" class="flex flex-wrap items-center gap-3 p-5 text-sm" role="alert">
           <span class="text-red-700">{{ listError }}</span>
-          <button type="button" :class="secondary" @click="load(1)">重新加载</button>
+          <button type="button" :class="secondary" :disabled="listActionsPaused" @click="load(1)">重新加载</button>
         </div>
         <p v-else-if="!rows.length" class="p-5 text-sm text-muted">
           {{ submittedSearch ? '没有找到匹配的本地商品' : status === 'off' ? '当前商品库暂无已下架商品' : '当前商品库暂无本地商品' }}
@@ -716,10 +735,10 @@ async function importTemplate() {
             :image-url="row.primaryImageId ? api.localProductImagePath(row.primaryImageId) : undefined"
             :to="{ path: `/products/local/${encodeURIComponent(row.id)}` }">
             <template v-if="canWrite">
-              <input type="checkbox" :checked="selected.has(row.id)" :disabled="shelfBusy"
+              <input type="checkbox" :checked="selected.has(row.id)" :disabled="shelfBusy || editBlocked"
                 class="absolute left-2 top-2 z-10 size-5 cursor-pointer accent-accent"
                 :aria-label="'选择 ' + row.name" @click.stop @change="toggleSelect(row.id)">
-              <button type="button" :disabled="shelfBusy"
+              <button type="button" :disabled="shelfBusy || editBlocked"
                 class="absolute right-2 top-2 z-10 rounded border border-line bg-white px-2 py-1 text-xs font-medium text-ink shadow-sm disabled:opacity-50"
                 @click.stop="singleShelf(row)">
                 {{ row.shelfStatus === 'off' ? '上架' : '下架' }}
@@ -733,15 +752,15 @@ async function importTemplate() {
           </ProductCatalogTile>
         </ProductCatalogGrid>
         <div v-if="page > 1 || hasMore" class="flex items-center gap-3 border-t border-line p-3 text-sm">
-          <button type="button" :class="secondary" :disabled="loading || page <= 1" @click="load(page - 1)">上一页</button>
+          <button type="button" :class="secondary" :disabled="loading || listActionsPaused || page <= 1" @click="load(page - 1)">上一页</button>
           <span>第 {{ page }} 页</span>
-          <button type="button" :class="secondary" :disabled="loading || !hasMore" @click="load(page + 1)">下一页</button>
+          <button type="button" :class="secondary" :disabled="loading || listActionsPaused || !hasMore" @click="load(page + 1)">下一页</button>
         </div>
       </section>
 
       <form v-else-if="mode === 'edit' && form" class="space-y-4 rounded-xl border border-line bg-white p-5" @submit.prevent="save([form])">
         <h2 class="text-lg font-semibold">{{ form.id ? '编辑商品' : '新增商品' }}</h2>
-        <fieldset class="space-y-5" :disabled="busy || !canWrite">
+        <fieldset class="space-y-5" :disabled="busy || editBlocked">
           <div class="grid gap-3 sm:grid-cols-2">
             <label class="space-y-1 text-sm"><span>商品名称</span><input v-model.trim="form.name" :class="control" required maxlength="200"></label>
             <ProductsCategoryField v-model="form.categoryCode" :categories="categories" required />
@@ -791,11 +810,11 @@ async function importTemplate() {
 
       <section v-else-if="mode === 'excel'" class="min-w-0 space-y-4">
         <div class="min-w-0 border border-line bg-white p-4 sm:p-5">
-          <input id="local-product-workbook" class="peer sr-only" type="file" accept=".xlsx" aria-label="选择 Excel 文件" :disabled="busy" @change="readWorkbook">
+          <input id="local-product-workbook" class="peer sr-only" type="file" accept=".xlsx" aria-label="选择 Excel 文件" :disabled="busy || editBlocked" @change="readWorkbook">
           <label v-if="!workbookName" for="local-product-workbook"
             class="grid min-h-40 cursor-pointer place-content-center justify-items-center gap-2 border border-dashed px-5 py-6 text-center transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-disabled:cursor-not-allowed"
             :class="dragActive ? 'border-accent bg-accent-tint' : 'border-accent-line bg-bg hover:bg-accent-tint'"
-            @dragenter.prevent="dragActive = !busy" @dragover.prevent @dragleave="dragLeave" @drop.prevent="dropWorkbook">
+            @dragenter.prevent="dragActive = !busy && !editBlocked" @dragover.prevent @dragleave="dragLeave" @drop.prevent="dropWorkbook">
             <span class="grid size-10 place-items-center border border-accent-line bg-white text-accent-ink">
               <AppIcon name="upload" size="5.5" aria-hidden="true" />
             </span>
@@ -811,9 +830,9 @@ async function importTemplate() {
               <p v-if="readingWorkbook" class="mt-1 text-xs text-accent-ink" role="status">正在解析文件…</p>
               <p v-else-if="workbookFile" class="mt-1 text-xs text-muted">{{ workbookSize(workbookFile.size) }}</p>
             </div>
-            <button v-if="workbookFile && !preview && !busy" type="button" :class="secondary" @click="previewWorkbook(workbookFile)">重试预览</button>
+            <button v-if="workbookFile && !preview && !busy" type="button" :class="secondary" :disabled="editBlocked" @click="previewWorkbook(workbookFile)">重试预览</button>
             <label for="local-product-workbook" class="shrink-0 cursor-pointer border border-line bg-white px-3 py-2 text-sm font-medium text-ink hover:bg-accent-tint"
-              :class="{ 'cursor-not-allowed opacity-50': busy }">更换文件</label>
+              :class="{ 'cursor-not-allowed opacity-50': busy || editBlocked }">更换文件</label>
           </div>
           <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
             <p class="text-xs text-muted">Excel 最大 {{ maxWorkbookMb }} MB · 单张内嵌图片最多 2 MB · 导入时自动分批</p>
@@ -877,10 +896,10 @@ async function importTemplate() {
               {{ showWorkbookMapping ? '返回商品预览' : '选择参考价列' }}
             </button>
           </div>
-          <ProductsWorkbookFieldMapping v-if="showWorkbookMapping && preview.mappingSheets?.length" :sheets="preview.mappingSheets" :busy="busy"
+          <ProductsWorkbookFieldMapping v-if="showWorkbookMapping && preview.mappingSheets?.length" :sheets="preview.mappingSheets" :busy="busy || editBlocked"
             @apply="applyWorkbookMapping" @busy-change="busy = $event" />
           <ProductsSupplierWorkbookReview v-if="preview.supplier && preview.supplier.products.length" v-show="!showWorkbookMapping" :key="preview.previewId ?? workbookName"
-            :preview="preview.supplier" :categories="categories" :busy="busy"
+            :preview="preview.supplier" :categories="categories" :busy="busy || editBlocked"
             :preview-id="preview.previewId" :image-sizes="preview.imageSizes ?? {}" :file-bytes="workbookFile?.size ?? 0"
             :progress="importProgress" :capacity-blocked="capacityBlocksImport" :save-batch="saveWorkbook"
             @selection-change="supplierSelectedCount = $event" @busy-change="busy = $event" />
@@ -919,7 +938,7 @@ async function importTemplate() {
             <p v-else class="px-5 py-6 text-sm text-muted">没有可导入的商品。可查看原表提示后更换文件。</p>
             <div class="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-2 border-t border-line bg-white px-4 py-3">
               <p class="text-sm text-muted">Excel {{ workbookSize(workbookFile?.size ?? 0) }} · 已选 {{ selectedCount }} 件</p>
-              <button type="button" :class="primary" :disabled="busy || !selectedCount || capacityBlocksImport" @click="importTemplate">
+              <button type="button" :class="primary" :disabled="busy || editBlocked || !selectedCount || capacityBlocksImport" @click="importTemplate">
                 {{ importProgress ? `正在导入 ${importProgress.number}/${importProgress.total}` : '确认导入' }}
               </button>
             </div>
@@ -939,7 +958,7 @@ async function importTemplate() {
         <div class="mt-6 flex justify-end gap-3 border-t border-line pt-4">
           <button v-if="!shelfError" type="button" class="rounded-lg border border-line px-5 py-2.5 text-sm disabled:opacity-50" :disabled="shelfBusy" @click="cancelShelf">取消</button>
           <button v-if="shelfError" type="button" class="rounded-lg border border-line px-5 py-2.5 text-sm" @click="cancelShelf">知道了</button>
-          <button v-if="!shelfError" type="button" class="rounded-lg bg-bronze-dark px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50" :disabled="shelfBusy" @click="confirmShelf">
+          <button v-if="!shelfError" type="button" class="rounded-lg bg-bronze-dark px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50" :disabled="shelfBusy || editBlocked" @click="confirmShelf">
             {{ shelfBusy ? '处理中…' : pendingShelf?.target === 'off' ? '确认下架' : '确认上架' }}
           </button>
         </div>

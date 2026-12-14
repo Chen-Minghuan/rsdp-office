@@ -1,5 +1,4 @@
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
-import type { AuthUser } from '~/composables/useAuth'
 import type { LayoutReferenceLegendHint, LayoutReferenceMark, LayoutReferenceSpaceContext } from '~/types/layoutPlanning'
 import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
@@ -120,63 +119,74 @@ function apiUrl(path: string) {
   return `${API_BASE}${path}`
 }
 
-async function reconcileUnauthorized(requestUserId: string | undefined, requestGeneration: number): Promise<void> {
-  if (!import.meta.client || !authEnabled) return Promise.resolve()
-  const router = useRouter()
-  const route = useRoute()
-  if (route.name === 'login') return Promise.resolve()
-  const auth = useAuth()
-  if (auth.sessionGeneration.value !== requestGeneration) return
-  try {
-    const response = await $fetch<ApiResponse<AuthUser>>(`${API_BASE}/api/auth/me`, {
-      credentials: 'include', retry: 0,
-    })
-    if (auth.sessionGeneration.value !== requestGeneration) return
-    if (response.code === 200 && response.data) {
-      auth.updateSession(response.data)
-      if (response.data.userId !== requestUserId) window.location.reload()
-      return
-    }
-    if (response.code !== 401) return
-  } catch (failure: any) {
-    if (auth.sessionGeneration.value !== requestGeneration) return
-    if (failure?.statusCode !== 401 && failure?.status !== 401 && failure?.data?.code !== 401) return
+async function reconcileUnauthorized(auth: ReturnType<typeof useAuth>, router: ReturnType<typeof useRouter>, isCurrent: () => boolean) {
+  if (!isCurrent() || router.currentRoute.value.name === 'login') return
+  const verification = await auth.checkSession()
+  const route = router.currentRoute.value
+  if (!verification.confirmed || !verification.isCurrent() || !isCurrent() || route.name === 'login') return
+  const { user } = verification
+  const changed = auth.updateSession(user)
+  if (user) {
+    if (changed) window.location.reload()
+    return
   }
-  if (auth.sessionGeneration.value !== requestGeneration) return
-  auth.updateSession(null)
   const login = router.resolve({ path: '/login', query: { reason: 'session-expired', redirect: route.fullPath } })
   window.location.replace(login.href)
 }
 
 async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number, onUnauthorized?: () => void): Promise<T> {
-  const auth = import.meta.client ? useAuth() : null
+  const auth = import.meta.client && authEnabled ? useAuth() : null
+  const router = auth ? useRouter() : null
   const requestUserId = auth?.user.value?.userId
   const requestGeneration = auth?.sessionGeneration.value ?? 0
-  const res = await $fetch<ApiResponse<T>>(apiUrl(path), {
-    method: method as any,
-    body: body as any,
-    credentials: 'include',
-    timeout,
-    retry: timeout === undefined ? undefined : 0,
-    headers: body instanceof FormData ? headers : { 'Content-Type': 'application/json', ...headers },
-  }).catch(async (failure) => {
-    if (failure?.statusCode === 401 || failure?.status === 401 || failure?.data?.code === 401) {
+  const isRead = method === 'GET' || method === 'HEAD'
+  const sameAccount = () => !auth || auth.sessionGeneration.value === requestGeneration
+
+  const requestHeaders = new Headers(headers)
+  if (!(body instanceof FormData) && !requestHeaders.has('Content-Type')) requestHeaders.set('Content-Type', 'application/json')
+  requestHeaders.delete('X-Office-Expected-User')
+  if (requestUserId) requestHeaders.set('X-Office-Expected-User', requestUserId)
+
+  async function dispatch(retryRead: boolean): Promise<T> {
+    while (auth?.sessionChangePending.value) {
+      if (!isRead) throw new Error('正在核对登录账号，请稍候重试。')
+      if (!await auth.waitForSessionChange()) throw new Error('登录会话已变更，请重试。')
+    }
+    if (!sameAccount()) throw new Error('登录会话已变更，请重试。')
+    const version = auth?.sessionChangeVersion.value
+    const isCurrent = () => !auth || (sameAccount() && !auth.sessionChangePending.value && version === auth.sessionChangeVersion.value)
+    const outcome = await $fetch<ApiResponse<T>>(apiUrl(path), {
+      method: method as any,
+      body: body as any,
+      credentials: 'include',
+      timeout,
+      retry: timeout === undefined ? undefined : 0,
+      headers: requestHeaders,
+    }).then(response => ({ response }), failure => ({ failure }))
+
+    if (!isCurrent()) {
+      // 核对同一账号后，仅重新发起一次读取。旧响应和写请求不重放。
+      if (retryRead && sameAccount()) return dispatch(false)
+      throw new Error('登录会话已变更，请重试。')
+    }
+
+    async function handleUnauthorized() {
       onUnauthorized?.()
-      await reconcileUnauthorized(requestUserId, requestGeneration)
+      if (auth && router) await reconcileUnauthorized(auth, router, isCurrent)
     }
-    if (failure?.cause?.name === 'TimeoutError' || failure?.name === 'TimeoutError') {
-      throw new Error('服务响应超时，请重试')
+
+    if ('failure' in outcome) {
+      const { failure } = outcome
+      if (failure?.statusCode === 401 || failure?.status === 401 || failure?.data?.code === 401) await handleUnauthorized()
+      if (failure?.cause?.name === 'TimeoutError' || failure?.name === 'TimeoutError') throw new Error('服务响应超时，请重试')
+      throw failure
     }
-    throw failure
-  })
-  if (res.code !== 200) {
-    if (res.code === 401) {
-      onUnauthorized?.()
-      await reconcileUnauthorized(requestUserId, requestGeneration)
-    }
+    const res = outcome.response
+    if (res.code === 200) return res.data
+    if (res.code === 401) await handleUnauthorized()
     throw Object.assign(new Error(res.message || '请求失败'), { code: res.code })
   }
-  return res.data
+  return dispatch(isRead)
 }
 
 export function useOfficeApi() {
@@ -656,11 +666,11 @@ export function useOfficeApi() {
   }
 
   const localProductsPath = '/api/v1/office/local-products'
-  function listLocalProducts(page: number, search = '', status: 'on' | 'off' = 'on') {
+  function listLocalProducts(page: number, search = '', status: 'on' | 'off' = 'on', onUnauthorized?: () => void) {
     const query = new URLSearchParams({ page: String(page) })
     if (search) query.set('search', search)
     query.set('status', status)
-    return request<LocalProductPage>('GET', `${localProductsPath}?${query}`)
+    return request<LocalProductPage>('GET', `${localProductsPath}?${query}`, undefined, undefined, undefined, onUnauthorized)
   }
   const getLocalProduct = (id: string) => request<LocalProductDetail>('GET', `${localProductsPath}/${encodeURIComponent(id)}`)
   const getLocalProductCapacity = () => request<LocalProductCapacity>('GET', `${localProductsPath}/capacity`)
@@ -715,10 +725,7 @@ export function useOfficeApi() {
     form.set('file', file)
     form.set('imageReferences', 'true')
     if (mapping) form.set('mapping', new Blob([JSON.stringify(mapping)], { type: 'application/json' }))
-    const response = await $fetch<ApiResponse<LocalProductWorkbookPreview>>(
-      apiUrl(`${localProductsPath}/excel-preview`), { method: 'POST', body: form, credentials: 'include' })
-    if (response.code !== 200) throw new Error(response.message || 'Excel 预览失败')
-    return response.data
+    return request<LocalProductWorkbookPreview>('POST', `${localProductsPath}/excel-preview`, form)
   }
 
   async function createWorkspaceUser(payload: { username: string; displayName: string; password: string; source?: string }): Promise<WorkspaceUserItem> {
