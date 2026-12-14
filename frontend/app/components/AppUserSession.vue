@@ -233,6 +233,15 @@ onBeforeUnmount(() => {
             <span v-if="hasRecentQuote" class="ml-auto rounded-full bg-white/70 px-1.5 py-0.5 text-[9px] font-medium text-bronze-dark">最近</span>
           </NuxtLink>
           <NuxtLink
+            to="/workspace/personal-center"
+            class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition"
+            :class="route.path === '/workspace/personal-center' ? 'bg-accent-tint font-semibold text-bronze-dark' : 'text-muted hover:bg-accent-tint'"
+            @click="closePanel()"
+          >
+            <AppIcon name="userCircle" size="4" />
+            <span>个人中心</span>
+          </NuxtLink>
+          <NuxtLink
             v-if="showDealerEntries"
             to="/workspace/users"
             class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition"
