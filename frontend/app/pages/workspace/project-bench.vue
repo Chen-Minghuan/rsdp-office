@@ -35,7 +35,7 @@ const statusCards = computed(() => [
       新建项目
     </button>
 
-    <div v-if="isProjectOverview && workspace.projects.length && workspace.currentProject && workspace.currentFloorId" class="flex min-h-0 flex-1 flex-col xl:flex-row">
+    <div v-if="isProjectOverview && workspace.projects.length && workspace.currentProject && workspace.currentFloorId" class="flex min-h-0 flex-1 flex-col">
       <div class="flex min-w-0 flex-col xl:min-h-0 xl:flex-1 xl:overflow-y-auto">
         <header class="flex flex-none flex-wrap items-center justify-between gap-3">
           <NuxtLink :to="projectBenchPath" aria-label="返回项目列表" title="返回项目列表" class="inline-flex items-center border border-accent-line bg-accent-tint px-2.5 py-1.5 text-accent-ink hover:bg-accent-line">
@@ -44,13 +44,6 @@ const statusCards = computed(() => [
         </header>
         <ProjectBenchOverview class="flex-none" :project="workspace.currentProject" :floor-id="workspace.currentFloorId" />
       </div>
-      <aside
-        class="mt-5 w-full shrink-0 border-t border-line pt-5 xl:ml-5 xl:mt-0 xl:h-full xl:w-[240px] xl:overflow-y-auto xl:border-l xl:border-t-0 xl:pl-5 xl:pt-0 2xl:w-[270px]"
-        aria-label="项目总览侧栏"
-        data-testid="project-overview-sidebar"
-      >
-        <ProjectRequirementsPanel />
-      </aside>
     </div>
 
     <header v-else-if="isProjectDrawing" class="flex flex-none flex-wrap items-center justify-between gap-3">
