@@ -1,9 +1,10 @@
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
 import type { LayoutReferenceLegendHint, LayoutReferenceMark, LayoutReferenceSpaceContext } from '~/types/layoutPlanning'
-import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
+import type { OfficeObject, CartItem, CustomerComment, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
 import { FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
+import type { ProposalCsvTable } from '~/utils/proposalCsv'
 import type { FavoriteFolder, ProjectFavoriteState } from '~/types/favorites'
 import type { WorkspaceType } from '~/utils/workspaceType'
 import type { BundleItem, ProductBundle, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeProductTargetPreview, SchemeSlot, SchemeVersion } from '~/types/productScheme'
@@ -271,6 +272,14 @@ export function useOfficeApi() {
     }, undefined, 15_000)
   }
 
+  function saveCustomerComment(floorId: string, zoneId: string, payload: {
+    baseCanvasRevision: number
+    schemeToken: string | null
+    customerComment: CustomerComment | null
+  }) {
+    return request<CanvasDto>('PUT', `/api/v1/office/floors/${encodeURIComponent(floorId)}/spaces/${encodeURIComponent(zoneId)}/customer-comment`, payload, undefined, 15_000)
+  }
+
   const schemePath = (floorId: string) => `/api/v1/office/floors/${encodeURIComponent(floorId)}/room-scheme`
   const confirmationPath = (floorId: string) => `/api/v1/office/floors/${encodeURIComponent(floorId)}/proposal-confirmation`
   const bundlesPath = '/api/v1/office/product-bundles'
@@ -426,10 +435,15 @@ export function useOfficeApi() {
     })
   }
 
-  async function exportProposal(): Promise<Blob> {
-    const res = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${requireProjectId()}/proposal/export`), {
+  function previewProposalExport(floorId: string, confirmationId: string): Promise<ProposalCsvTable> {
+    return request<ProposalCsvTable>('GET', `/api/v1/office/projects/${encodeURIComponent(floorId)}/proposal/export-preview?confirmationId=${encodeURIComponent(confirmationId)}`)
+  }
+
+  async function exportProposal(floorId: string, confirmationId: string): Promise<Blob> {
+    const res = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${encodeURIComponent(floorId)}/proposal/export`), {
       method: 'POST',
       credentials: 'include',
+      query: { confirmationId },
       responseType: 'blob',
     })
     if (res.type.includes('application/json')) {
@@ -773,6 +787,7 @@ export function useOfficeApi() {
     get projectId() { return selectedProjectId() },
     loadCanvas,
     saveCanvas,
+    saveCustomerComment,
     loadRoomScheme,
     changeRoomScheme,
     previewRoomProducts,
@@ -796,6 +811,7 @@ export function useOfficeApi() {
     getFloorReferenceImage,
     selectModuleProduct,
     exportProposal,
+    previewProposalExport,
       previewProjectQuotation,
     confirmProjectQuotation,
     matchProjectQuotation,

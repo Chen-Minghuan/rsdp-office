@@ -95,7 +95,8 @@ const projects = computed(() => canPrice.value || auditView.value ? workspace.pr
   projectPermissionsFor(project, user.value?.userId).includes('QUOTE_READ')))
 const authorized = computed(() => canPrice.value || projects.value.length > 0)
 const currentProject = computed(() => projects.value.find(project => project.projectId === projectId.value) || null)
-const canExport = computed(() => projectPermissionsFor(currentProject.value, user.value?.userId).includes('EXPORT_QUOTE'))
+const canExport = computed(() => !currentProject.value?.auditView
+  && projectPermissionsFor(currentProject.value, user.value?.userId).includes('EXPORT_QUOTE'))
 
 function projectOptionLabel(project: { projectName: string; workspaceName?: string | null; auditView?: boolean }) {
   if (auditView.value || project.auditView) {

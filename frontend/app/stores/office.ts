@@ -11,6 +11,7 @@ import type {
   Product,
   ProductCatalogStatus,
   ProductCombo,
+  CustomerComment,
 } from '~/types/office'
 import type { FloorPlanAnalysisResponse, FloorPlanDrawingBounds } from '~/types/floorPlan'
 import { useFloorPlanApi } from '~/composables/useFloorPlanApi'
@@ -49,6 +50,7 @@ import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedL
 import { mixedOfficeSeats, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
+import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { planCartLineReduction } from '~/utils/cartLineReduction'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
@@ -531,6 +533,7 @@ export const useOfficeStore = defineStore('office', {
           this.canvasRevision = canvas.revision
           this.schemeToken = canvas.schemeToken
           this.blank = canvas.blank
+          this.syncState = 'saved'
         }
         if (cart && (schemeChanged || cart.length || this.files[0]?.trace)) {
           this.cart = cart
@@ -672,6 +675,62 @@ export const useOfficeStore = defineStore('office', {
           throw new Error('当前画布已变化，请重试')
         }
         return { revision: payload.revision, schemeToken: context.schemeToken }
+      })
+    },
+
+    async saveCustomerComment(floorId: string, zoneId: string, customerComment: CustomerComment | null) {
+      const context = canvasSyncContext(this)
+      await cartMutationQueue.catch(() => undefined)
+      if (floorId !== context.workspaceId || !canWriteCanvas(this, context)) throw new Error('当前楼层画布不可保存')
+      return await enqueueFloorSync(floorSyncKey(floorId, context.storageScope), async () => {
+        if (!canWriteCanvas(this, context)) throw new Error('当前楼层画布不可保存')
+        const currentZone = this.zones.find(zone => zone.id === zoneId)
+        if (!currentZone) throw new Error('当前空间不存在')
+        const api = useOfficeApi()
+        const localRevision = this.canvasRevision
+        const hasCanvasDraft = this.syncState !== 'saved'
+        let baseCanvasRevision = localRevision
+        if (hasCanvasDraft) {
+          // 本地几何草稿可能领先服务端。用已保存空间的批注与版本发起修改，保留两边的几何。
+          const remote = await api.loadCanvas(floorId)
+          if (!canWriteCanvas(this, context) || (remote && remote.schemeToken !== context.schemeToken)) {
+            throw new Error('当前画布已变化，请刷新后重试')
+          }
+          if (!this.zones.some(zone => zone.id === zoneId)) throw new Error('当前空间不存在')
+          const remoteZone = remote?.objects.find((object): object is ZoneObject => object.kind === 'zone' && object.id === zoneId)
+          if (!remote || !remoteZone) throw new Error('当前空间尚未同步，请先保存画布')
+          if (JSON.stringify(normalizeCustomerComment(currentZone.customerComment))
+            !== JSON.stringify(normalizeCustomerComment(remoteZone.customerComment))) {
+            throw new Error('客户批注已变化，请刷新后重试')
+          }
+          baseCanvasRevision = remote.revision
+        }
+        const saved = await api.saveCustomerComment(floorId, zoneId, {
+          baseCanvasRevision, schemeToken: context.schemeToken, customerComment,
+        })
+        const savedZone = saved?.objects?.find((object): object is ZoneObject => object.kind === 'zone' && object.id === zoneId)
+        if (!canWriteCanvas(this, context) || !savedZone || saved.projectId !== floorId
+          || (saved.schemeToken ?? null) !== context.schemeToken
+          || (saved.revision !== baseCanvasRevision && saved.revision !== baseCanvasRevision + 1)) {
+          throw new Error('当前画布已变化，请刷新后重试')
+        }
+        const hasCanvasEdits = hasCanvasDraft || this.canvasRevision !== localRevision || this.syncState !== 'saved'
+        const zone = this.zones.find(item => item.id === zoneId)
+        if (zone && saved.revision > baseCanvasRevision) {
+          this.snapshotUndo()
+          if (savedZone.customerComment) zone.customerComment = savedZone.customerComment
+          else delete zone.customerComment
+        }
+        if (hasCanvasEdits) {
+          this.canvasRevision = Math.max(this.canvasRevision, saved.revision + 1)
+        } else {
+          this.canvasRevision = saved.revision
+          this.mergeServerReviewConfirmations(saved.objects)
+          this.syncState = 'saved'
+          this.syncError = null
+        }
+        this.saveLocal()
+        return saved.revision
       })
     },
 
@@ -2319,44 +2378,6 @@ export const useOfficeStore = defineStore('office', {
         }
         this.objects.push(...placed)
       })
-    },
-
-    async exportCsv() {
-      const api = useOfficeApi()
-      if (this.apiReady) {
-        try {
-          const blob = await api.exportProposal()
-          const url = URL.createObjectURL(blob)
-          const a = document.createElement('a')
-          a.href = url
-          a.download = 'RSDP_办公方案_演示BOM.csv'
-          a.click()
-          setTimeout(() => URL.revokeObjectURL(url), 1500)
-          return
-        } catch (e) {
-          if (authEnabled) throw e
-          console.warn('后端导出失败，使用开发模式数据', e)
-        }
-      }
-      if (authEnabled) throw new Error('请先连接项目，再导出方案')
-      const products = this.products.length ? this.products : SAMPLE_PRODUCTS
-      const cols = ['空间区域', '演示商品ID', '商品名称', '规格', '数量', '参考单价', '参考小计']
-      const rows = this.cart.map((c) => {
-        const p = products.find((x) => x.id === c.productId)
-        return [c.zoneName, p?.id, p?.name, p?.variant, c.qty, p?.price, (p?.price || 0) * c.qty]
-      })
-      const csv =
-        '\uFEFF' +
-        [cols, ...rows]
-          .map((row) => row.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
-          .join('\r\n')
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = 'RSDP_办公方案_演示BOM.csv'
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(url), 1500)
     },
   },
 })

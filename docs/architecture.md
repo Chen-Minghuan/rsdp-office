@@ -307,6 +307,10 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 个人商品组合记录主库商品、变体和数量。应用时重新核验可见性、报价、品类与毫米尺寸，只填充已确认的空闲家具模块。正式确认在 `office_proposal_confirmation` 保存楼层修订、空间与选品快照。正式生图记录带 `confirmationId`，输入变化或确认失效后，任务记录保留为历史。
 
+2026-12-11 空间的 `note` 仅表示需求描述，可选 `customerComment` 独立表示客户批注。批注使用 `version + blocks` 保存普通文本和商品引用，商品块含稳定 `mentionId`、`productId` 与插入时的 `productName`；显示编号按块顺序派生，不作为商品关联键。批注随画布 `objects_json` 持久化，正式确认另存于 `rooms.{zoneId}.customerComment`，不进入效果图场景；旧画布无该字段时按空批注处理，无需数据库迁移。
+
+批注写入使用 `PUT /api/v1/office/floors/{floorId}/spaces/{zoneId}/customer-comment`，参数为 `baseCanvasRevision`、`schemeToken`、`customerComment`。后端在楼层写锁内对照当前画布，修订或令牌已变更时返回冲突。画布修订变化使此前的方案确认转为历史。项目清单 CSV 预览与下载使用同一楼层确认 ID，服务端在生成清单前后复核；核价沿用请求时的当前商品价格。
+
 产品方案的个人组合列表、编辑草稿、待保存版本和逐组合写队列由 `product-bundles` Pinia store 统一持有。收起卡片、切换来源或站内切页不丢弃草稿；请求期间的新编辑按返回的修订继续串行保存。应用入口直接读取同一份待保存状态，不能应用旧数量。会话切换清空状态并丢弃旧响应；组合条目按服务端 `available` 显示失效状态。
 
 组合列表及保存响应为可用条目提供可选展示单价 `unitPrice`。本地商品按所选变体读取参考价，公共商品使用当前目录售价。两处组合明细共用该单价，组合快照沿用原字段。
