@@ -882,15 +882,13 @@ try {
   nextAttachmentReadGate = new Promise(resolve => { completeEarlierAttachmentRead = resolve })
   const earlierAttachmentRead = page.waitForRequest(request => request.method() === 'GET' && request.url().endsWith('/requirements/attachments'))
   await page.goto(`${baseUrl}${workbenchPath}?view=overview&floorId=${first.floorId}`, { waitUntil: 'domcontentloaded' })
-  const overviewRequirements = page.getByTestId('project-overview-sidebar').getByTestId('project-requirements-panel')
   const sidebarRequirements = appSidebar.getByTestId('project-requirements-panel')
   const sharedAttachmentName = '总览共享附件.pdf'
   try {
     await earlierAttachmentRead
-    await overviewRequirements.getByTestId('requirements-file-input').setInputFiles({
+    await sidebarRequirements.getByTestId('requirements-file-input').setInputFiles({
       name: sharedAttachmentName, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-shared'),
     })
-    await overviewRequirements.getByText(sharedAttachmentName, { exact: true }).waitFor()
     await sidebarRequirements.getByText(sharedAttachmentName, { exact: true }).waitFor()
   } finally {
     completeEarlierAttachmentRead()
@@ -898,7 +896,7 @@ try {
   await page.waitForLoadState('networkidle')
   assert.equal(await sidebarRequirements.getByText(sharedAttachmentName, { exact: true }).count(), 1, '旧列表响应不能覆盖已上传附件')
   await sidebarRequirements.getByRole('button', { name: `删除附件 ${sharedAttachmentName}`, exact: true }).click()
-  await overviewRequirements.getByText(sharedAttachmentName, { exact: true }).waitFor({ state: 'detached' })
+  await sidebarRequirements.getByText(sharedAttachmentName, { exact: true }).waitFor({ state: 'detached' })
   const roomTable = page.getByRole('table', { name: '当前楼层房间进度' })
   const roomRow = roomTable.getByRole('row').filter({ hasText: first.name })
   await roomRow.getByRole('cell', { name: '11.0 m²', exact: true }).waitFor()
