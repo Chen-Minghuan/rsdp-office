@@ -18,8 +18,8 @@ const workspace = useWorkspaceStore()
 const referenceSaveError = ref('')
 
 /** 仅具有项目 EDIT 权限的成员可上传/删除楼层参考图，只读成员不显示编辑入口。 */
-const canEditProject = computed(() => !authEnabled || user.value?.role === 'DEALER'
-  || projectPermissionsFor(props.project, user.value?.userId).includes('EDIT'))
+const canEditProject = computed(() => !props.project.auditView && (!authEnabled || user.value?.role === 'DEALER'
+  || projectPermissionsFor(props.project, user.value?.userId).includes('EDIT')))
 
 /** 楼层级参考图：按当前项目与楼层区分，整体替换保存，成功后回写工作区缓存。 */
 const floorReferences = computed(() => props.project.floors.find(floor => floor.floorId === props.floorId)?.referenceImages ?? [])
@@ -186,6 +186,10 @@ function roomRoute(zoneId: string) {
       </figure>
       <div class="flex min-w-0 flex-col justify-between gap-3">
         <h2 class="wrap-break-word text-xl font-bold leading-tight xl:text-2xl">{{ project.projectName }}</h2>
+        <p v-if="project.auditView" class="flex flex-wrap items-center gap-2 text-sm text-neutral-600">
+          <span class="wrap-break-word">{{ project.workspaceName || '未归属工作区' }}</span>
+          <span class="border border-bronze/40 px-1.5 py-px text-[11px] leading-4 text-bronze-dark">只读查看</span>
+        </p>
         <p class="text-sm text-neutral-600">{{ floors.length }} 个楼层</p>
       </div>
       <div class="min-w-0">
@@ -199,10 +203,10 @@ function roomRoute(zoneId: string) {
           <span class="grid text-xs leading-tight text-neutral-600"><span>距离</span><span>汇报提案</span></span>
           <span class="text-[clamp(1.65rem,3vw,3rem)] font-bold leading-none tracking-tight tabular-nums" data-testid="proposal-countdown">{{ proposalDays ?? '—' }}</span>
           <span v-if="proposalDays !== null" class="font-semibold">天</span>
-          <button type="button" aria-label="设置汇报提案日期" class="ml-auto rounded-lg p-2 text-neutral-600 hover:bg-accent-tint"
+          <button v-if="!project.auditView" type="button" aria-label="设置汇报提案日期" class="ml-auto rounded-lg p-2 text-neutral-600 hover:bg-accent-tint"
             @click="showProposalDate = true"><AppIcon name="settings" /></button>
         </p>
-        <p v-if="proposalDays === null" class="mt-1 text-xs text-neutral-600">点击右侧按钮设置提案日期</p>
+        <p v-if="proposalDays === null && !project.auditView" class="mt-1 text-xs text-neutral-600">点击右侧按钮设置提案日期</p>
         <h3 class="mb-2 mt-3 font-semibold">项目团队</h3>
         <p class="wrap-break-word text-xs text-neutral-600" data-testid="project-team">{{ teamText }}</p>
       </div>
@@ -214,15 +218,18 @@ function roomRoute(zoneId: string) {
         <div class="flex min-w-0 items-center gap-3">
           <ul class="media-strip flex min-w-0 flex-1 gap-3 overflow-x-auto pb-1" data-testid="project-overview-drawing">
             <li v-for="card in drawingCards" :key="card.key" class="w-44 shrink-0 border border-neutral-200 bg-white">
-              <button type="button" class="block w-full cursor-zoom-in" :aria-label="`放大${card.name || '当前楼层图纸'}`"
-                @click="previewImage = { src: card.image, alt: card.name || '当前楼层图纸' }">
-                <img :src="card.image" :alt="card.name || '当前楼层图纸'" loading="lazy"
+              <button v-if="card.name" type="button" class="block w-full cursor-zoom-in" :aria-label="`放大${card.name}`"
+                @click="previewImage = { src: card.image, alt: card.name }">
+                <img :src="card.image" :alt="card.name" loading="lazy"
                   class="aspect-[4/3] w-full bg-neutral-50 object-contain">
               </button>
+              <img v-else :src="card.image" alt="尚未上传图纸" loading="lazy"
+                class="aspect-[4/3] w-full bg-neutral-50 object-contain">
               <div v-if="card.name" class="px-2 py-1 text-xs leading-5">
                 <p class="truncate text-neutral-900">{{ card.name }}</p>
                 <p v-if="card.status" class="text-neutral-600">{{ card.status }}</p>
               </div>
+              <p v-else class="px-2 py-1 text-xs leading-5 text-neutral-600">尚未上传图纸</p>
             </li>
           </ul>
           <NuxtLink :to="projectDrawingRoute(floorId)" aria-label="上传或识别图纸" title="上传或识别图纸"
@@ -269,7 +276,7 @@ function roomRoute(zoneId: string) {
                   <td>{{ zone.selectedCount }} / {{ zone.moduleCount }} 件</td>
                   <td>{{ zone.layoutConfirmed ? '已确认' : zone.moduleCount ? '待确认' : '待排版' }}</td>
                   <td>{{ zone.review === 'CONFIRMED' ? '已复核' : zone.review === 'STALE' ? '复核失效' : '待复核' }}</td>
-                </tr>上传参考图片
+                </tr>
               </tbody>
             </table>
           </div>

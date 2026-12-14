@@ -96,6 +96,7 @@ function togglePermission(userId: string, permission: ProjectPermission, checked
 }
 
 async function save() {
+  if (saving.value) return
   error.value = ''
   const name = projectName.value.trim()
   const names = floors.value.map(floor => floor.floorName.trim())

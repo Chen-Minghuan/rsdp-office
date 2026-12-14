@@ -32,6 +32,8 @@ function projectFromDto(dto: ProjectDto): WorkspaceProject {
   return {
     ...dto,
     projectName: dto.name,
+    workspaceName: dto.workspaceName ?? null,
+    auditView: dto.auditView ?? false,
     status: dto.status ?? 'DESIGNING',
     canManageStatus: dto.canManageStatus ?? false,
     leader: dto.leader ?? null,

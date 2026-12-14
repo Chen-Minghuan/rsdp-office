@@ -10,6 +10,7 @@ import com.rsdp.officeproduct.importer.office.dto.CreateOfficeFloorRequest;
 import com.rsdp.officeproduct.importer.office.dto.CreateOfficeProjectRequest;
 import com.rsdp.officeproduct.importer.office.dto.OfficeFloorDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProjectDto;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectReferenceImage;
 import com.rsdp.officeproduct.importer.office.dto.UpdateOfficeProjectRequest;
 import com.rsdp.officeproduct.importer.office.dto.UpdateOfficeRequirementsRequest;
@@ -29,6 +30,7 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceMapper;
 import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.mapper.FloorPlanAnalysisMapper;
 import com.rsdp.officeproduct.importer.mapper.FloorPlanRoomMapper;
@@ -52,6 +54,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -79,6 +82,8 @@ class OfficeProjectServiceTest {
     private OfficeCartMapper cartMapper;
     private RsdpCatalogGateway catalogGateway;
     private SharedCatalogService sharedCatalogService;
+    private LocalOfficeProductCatalog localCatalog;
+    private OfficeCatalogLinks catalogLinks;
     private OfficeProposalConfirmationMapper confirmationMapper;
     private OfficeCanvasMapper canvasMapper;
     private OfficeWorkspaceLockMapper workspaceLocks;
@@ -205,11 +210,17 @@ class OfficeProjectServiceTest {
         var calibrationMapper = mock(FloorPlanCalibrationMapper.class);
         var spatialConfirmationMapper = mock(FloorPlanConfirmationMapper.class);
         var operationReceiptMapper = mock(FloorPlanOperationReceiptMapper.class);
+        var workspaceMapper = mock(OfficeWorkspaceMapper.class);
+        when(workspaceMapper.selectBatchIds(any())).thenReturn(List.of());
+        localCatalog = mock(LocalOfficeProductCatalog.class);
+        catalogLinks = mock(OfficeCatalogLinks.class);
+        when(localCatalog.byVariantReferences(any(Set.class))).thenReturn(Map.of());
+        when(localCatalog.byVariantReferences(anyString(), any(Set.class))).thenReturn(Map.of());
         service = new OfficeProjectService(projectMapper, floorMapper, memberMapper, userMapper, access,
-            auditService, new ObjectMapper(), cartMapper, new QuotationCatalog(catalogGateway, mock(LocalOfficeProductCatalog.class), mock(OfficeCatalogLinks.class), sharedCatalogService), sharedCatalogService, confirmationMapper,
+            auditService, new ObjectMapper(), cartMapper, new QuotationCatalog(catalogGateway, localCatalog, catalogLinks, sharedCatalogService), sharedCatalogService, confirmationMapper,
             canvasMapper, workspaceLocks, renderPreviewMapper, spaceTemplateMapper, analysisMapper, roomMapper,
             sceneRevisionMapper, documentMapper, pageMapper, sourceSceneMapper, designSceneMapper,
-            designRevisionMapper, calibrationMapper, spatialConfirmationMapper, operationReceiptMapper);
+            designRevisionMapper, calibrationMapper, spatialConfirmationMapper, operationReceiptMapper, workspaceMapper);
     }
 
     private OfficeUser activeUser(String userId, String username) {
@@ -371,6 +382,55 @@ class OfficeProjectServiceTest {
 
         assertEquals(BigDecimal.ZERO, budgetTotal(project));
         assertEquals("COMPLETE", budgetStatus(project));
+        verifyNoInteractions(catalogGateway);
+    }
+
+    @Test void auditBudgetsUseEachProjectCatalogScope() {
+        var first = request("工厂一项目", List.of("一层"));
+        first.setLeaderUserId(activeUserIn("LEADER-A", "leader-a", "FACTORY-A").getUserId());
+        var second = request("工厂二项目", List.of("一层"));
+        second.setLeaderUserId(activeUserIn("LEADER-B", "leader-b", "FACTORY-B").getUserId());
+        when(access.workspaceForProjectCreation()).thenReturn("FACTORY-A", "FACTORY-B");
+        var factoryA = service.createProject(first);
+        var factoryB = service.createProject(second);
+        String variantId = "PUBLIC-VARIANT";
+        String localId = "OFFICE-LOCAL-VARIANT";
+        cartLines.add(cart(factoryA.getFloors().getFirst().getFloorId(), variantId, 2));
+        cartLines.add(cart(factoryB.getFloors().getFirst().getFloorId(), variantId, 2));
+        cartLines.add(cart(factoryB.getFloors().getFirst().getFloorId(), localId, 1));
+
+        when(access.isSystemAdminView()).thenReturn(true);
+        when(sharedCatalogService.projectViewMode("FACTORY-A")).thenReturn("full");
+        when(sharedCatalogService.projectViewMode("FACTORY-B")).thenReturn("full");
+        when(catalogLinks.hiddenForProject("FACTORY-B")).thenReturn(Set.of("PUBLIC-PRODUCT"));
+        var publicProduct = new OfficeProductDto();
+        publicProduct.setId(variantId);
+        publicProduct.setRspuId("PUBLIC-PRODUCT");
+        var localProduct = new OfficeProductDto();
+        localProduct.setPrice(new BigDecimal("150"));
+        when(localCatalog.byVariantReferences("FACTORY-B", Set.of(variantId, localId))).thenReturn(Map.of(localId, localProduct));
+        when(catalogGateway.quotationProducts(Set.of(variantId))).thenReturn(Map.of(variantId, publicProduct));
+        when(catalogGateway.retailPrices("full", Set.of(variantId))).thenReturn(Map.of(variantId, new BigDecimal("100")));
+
+        var budgets = service.listProjectBudgets();
+
+        assertEquals(new BigDecimal("200"), budgets.get(factoryA.getProjectId()).budgetTotal());
+        assertEquals("COMPLETE", budgets.get(factoryA.getProjectId()).budgetStatus());
+        assertEquals(new BigDecimal("150"), budgets.get(factoryB.getProjectId()).budgetTotal());
+        assertEquals("PENDING_PRICING", budgets.get(factoryB.getProjectId()).budgetStatus());
+        verify(catalogGateway, times(1)).retailPrices("full", Set.of(variantId));
+        verify(sharedCatalogService, never()).resolveViewMode();
+        verify(catalogLinks, never()).hiddenRspuIds();
+    }
+
+    @Test void listsBudgetAsPendingWhenSelectedVariantIsBlank() {
+        var created = service.createProject(request("旧版项目", List.of("一层")));
+        cartLines.add(cart(created.getFloors().getFirst().getFloorId(), "", 1));
+
+        var project = project(service.listProjects(), created.getProjectId());
+
+        assertEquals(BigDecimal.ZERO, budgetTotal(project));
+        assertEquals("PENDING_PRICING", budgetStatus(project));
         verifyNoInteractions(catalogGateway);
     }
 

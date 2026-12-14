@@ -1,4 +1,4 @@
-import type { ProjectFile, OfficeObject, FurnitureObject, Product, ProductCombo } from '~/types/office'
+import type { OfficeObject, FurnitureObject, Product, ProductCombo } from '~/types/office'
 
 export const TONES = {
   blue: { stroke: '#82b5e5', fill: '#8fbcea46' },
@@ -89,12 +89,6 @@ export const PRODUCT_COMBOS: ProductCombo[] = [
     price: 5520,
   },
 ]
-
-export function sampleFiles(): ProjectFile[] {
-  return [
-    { name: '演示办公平面图.pdf', size: 12800000, type: 'PDF', mock: true },
-  ]
-}
 
 export function sampleObjects(): OfficeObject[] {
   return [
