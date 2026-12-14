@@ -23,6 +23,15 @@ const styleDescription = ref('')
 const styleFile = shallowRef<File>()
 const floorReference = ref('')
 const stylePending = ref(false), styleError = ref('')
+const styleRankStatus = computed(() => {
+  if (stylePending.value) return '正在为适配的款式排序…'
+  const ranking = result.value?.styleRanking
+  if (styleError.value || !ranking) return ''
+  if (ranking.textUnavailable || ranking.imageUnavailable) {
+    return ranking.applied ? '已按可用的款式偏好排序，部分相似度服务暂不可用。' : '部分相似度服务暂不可用，已保留适配规格。'
+  }
+  return ranking.applied ? '已按款式偏好排序。' : '这些规格暂缺款式匹配依据，继续按适配度展示。'
+})
 let styleSequence = 0
 const seatOptions: Array<{ value: ModuleSeatStyle, label: string }> = [
   { value: 'MESH_BACK', label: '网背' }, { value: 'MOLDED_SHELL', label: '塑壳' }, { value: 'UPHOLSTERED', label: '软包' },
@@ -361,11 +370,10 @@ async function choose(candidate: ModuleProductCandidate) {
                 :disabled="!seatStyle && !styleDescription.trim() && !styleFile && !floorReference" @click="rankStyles">按偏好排序</button>
             </div>
           </fieldset>
-          <p v-if="stylePending" role="status" class="mt-2 text-muted">正在为适配的款式排序…</p>
+          <p role="status" class="text-muted" :class="{ 'mt-2': styleRankStatus }">{{ styleRankStatus }}</p>
           <p v-if="styleError" role="alert" class="mt-2 text-red-700">{{ styleError }}</p>
-          <p v-if="result.styleRanking?.textUnavailable || result.styleRanking?.imageUnavailable" role="status" class="mt-2 text-muted">部分相似度服务暂不可用，已保留适配规格。</p>
-          <p v-else-if="result.styleRanking && !result.styleRanking.applied" role="status" class="mt-2 text-muted">这些规格暂缺款式匹配依据，继续按适配度展示。</p>
         </details>
+        <p v-if="sourceCandidates.length && result.missingDimensions" class="text-[10px] text-muted">{{ result.missingDimensions }} 个在售规格缺少可靠宽深，补核后可参与匹配。</p>
         <template v-for="group in groupedCandidates" :key="group.label">
           <div v-if="group.label" class="flex items-center justify-between pt-1 text-[11px] font-semibold text-muted" data-testid="color-group"><span>{{ group.label }}</span><span>{{ group.items.length }} 件</span></div>
         <article v-for="candidate in group.items" :key="candidate.product.id" :data-product-id="candidate.product.id" class="border border-line rounded-none p-2.5 space-y-1.5">

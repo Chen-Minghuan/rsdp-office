@@ -120,7 +120,9 @@ try {
     await page.getByTestId('design-workflow-sidebar').screenshot({ path: outDir + `/${sheet}.png` })
   }
 
-  for (const module of modules) {
+  // 自动布局还支持手动目录隐藏的带椅预设。
+  const automaticModules = [...modules, ...seatedDeskIds.map(id => ({ id, name: id }))]
+  for (const module of automaticModules) {
     await choose(module.id)
     await page.getByRole('tab', { name: '调整参数', exact: true }).click()
     const w = Number(await width().inputValue()), d = Number(await depth().inputValue())
@@ -169,7 +171,9 @@ try {
   await page.reload({ waitUntil: 'networkidle' })
   await canvas().waitFor()
   assert.deepEqual(await furniture(), beforeInvalid, '刷新保留图例及尺寸')
-  assert.equal(await canvas().locator('[data-furniture-template="desk-screen-l"]').count(), beforeInvalid.length)
+  const restoredSeatedDesks = canvas().locator('[data-furniture-template="desk-screen-l"]')
+  assert.equal(await restoredSeatedDesks.count(), beforeInvalid.length)
+  assert.equal(await restoredSeatedDesks.locator('.layout-seat').count(), beforeInvalid.length, '刷新后保留既有带椅家具的座席示意')
 
   await choose('desk-straight')
   await page.getByRole('tab', { name: '选择排布', exact: true }).click()
@@ -183,7 +187,7 @@ try {
   assert.ok((await furniture()).every(item => item.layoutConfirmed))
   await page.getByTestId('module-product-recommendations').waitFor()
   assert.deepEqual(errors, [])
-  console.log(`单位模块 UI 通过：${modules.length} 个可见图例/9 类均带名称与参数化线稿、全部图例按毫米排版、无需绑定商品、规格/自定义尺寸、圆角 L 桌、旋转宽深、无效/超大尺寸保护及撤销/刷新/确认。全部 API 模拟。`)
+  console.log(`单位模块 UI 通过：手动目录 ${modules.length} 个可见图例/9 类均带名称与参数化线稿，自动布局 ${automaticModules.length} 个模板按毫米排版，带椅预设及已保存座席保留。验证规格/自定义尺寸、旋转、无效尺寸保护及撤销/刷新/确认。全部 API 模拟。`)
 } catch (failure) {
   await debugPage?.screenshot({ path: outDir + '/failure.png' }).catch(() => {})
   throw failure
