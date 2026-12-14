@@ -14,7 +14,7 @@ import { deleteReferenceSelection, mixedPlacementProblem, referenceFurniture, ro
 import { catalogSelectionSlots, hasSelectedProduct, slotItemBadge } from '~/utils/catalogSelection'
 import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
 import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
-import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
+import { rectangleObstacle, moveObstacle, moveDoorOnWall, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, doorOnWall, resizeDoorClearance, rotateDoorClearance, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
 import { layoutRegionRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
@@ -226,7 +226,7 @@ const constraintCreateArea = computed<LayoutExclusion | null>(() => {
   const current = drag.value
   if (current?.mode !== 'constraints' || !['DOOR_CLEARANCE', 'WINDOW'].includes(constraintKind.value) || !designZone.value || current.lastX === undefined || current.lastY === undefined) return null
   const start = { x: current.x || 0, y: -(current.y || 0) }, end = { x: current.lastX, y: -current.lastY }
-  const obstacle = constraintKind.value === 'WINDOW' ? windowOnWall(designZone.value, start, end, 'WINDOW_DRAFT') : rectangleObstacle(designZone.value.id, 'DOOR_CLEARANCE', start, end, 'DOOR_DRAFT')
+  const obstacle = constraintKind.value === 'WINDOW' ? windowOnWall(designZone.value, start, end, 'WINDOW_DRAFT') : doorOnWall(designZone.value, start, end, 'DOOR_DRAFT')
   return obstacle ? obstacleExclusion(designZone.value, obstacle) : null
 })
 function isEditableConstraint(area: LayoutExclusion) {
@@ -942,31 +942,27 @@ function resizeSelectedConstraint(key: 'width' | 'depth' | 'radius' | 'length', 
   if (obstacle.kind === 'WINDOW' && designZone.value) {
     next = resizeWindowOnWall(designZone.value, obstacle, value)
   } else if (obstacle.kind === 'DOOR_CLEARANCE') {
-    const hinge = obstacle.geometry.outer[0], first = obstacle.geometry.outer[1], last = obstacle.geometry.outer.at(-1)
-    if (!hinge || !first || !last || key !== 'radius') return
-    next = rectangleObstacle(obstacle.spaceId!, obstacle.kind, { x: hinge[0], y: hinge[1] }, { x: hinge[0] + Math.sign(first[0] - hinge[0]) * value, y: hinge[1] + Math.sign(last[1] - hinge[1]) * value }, obstacle.obstacleId)
+    if (key !== 'radius') return
+    next = resizeDoorClearance(obstacle, value)
   } else {
     const width = key === 'width' ? value : area.w, depth = key === 'depth' ? value : area.h
     const center = { x: area.x + area.w / 2, y: area.y + area.h / 2 }
     next = rectangleObstacle(obstacle.spaceId!, obstacle.kind, { x: center.x - width / 2, y: -center.y - depth / 2 }, { x: center.x + width / 2, y: -center.y + depth / 2 }, obstacle.obstacleId)
   }
   if (!next) { constraintMessage.value = obstacle.kind === 'WINDOW' ? '窗长度无效或超过所在墙段长度' : '标注尺寸无效'; return }
-  const snapped = designZone.value && snapEnabled.value ? snapObstacleToZone(designZone.value, next, Math.min(8 / store.zoom, 20)).obstacle : next
+  const snapped = designZone.value && (obstacle.kind === 'WINDOW' || obstacle.kind === 'DOOR_CLEARANCE')
+    ? snapObstacleToZone(designZone.value, next, Infinity).obstacle
+    : designZone.value && snapEnabled.value ? snapObstacleToZone(designZone.value, next, Math.min(8 / store.zoom, 20)).obstacle : next
   const problem = store.saveZoneObstacle(obstacle.spaceId!, snapped)
   constraintMessage.value = problem || '标注尺寸已更新，可撤销'
 }
 
 function rotateSelectedConstraintDoor() {
-  const obstacle = selectedConstraint.value, area = selectedConstraintArea.value
-  if (!obstacle || obstacle.kind !== 'DOOR_CLEARANCE' || !area) return
-  const hinge = obstacle.geometry.outer[0], first = obstacle.geometry.outer[1], last = obstacle.geometry.outer.at(-1)
-  if (!hinge || !first || !last) return
-  const directions = [[1, 1], [-1, 1], [-1, -1], [1, -1]]
-  const signX = Math.sign(first[0] - hinge[0]), signY = Math.sign(last[1] - hinge[1])
-  const index = directions.findIndex(([x, y]) => x === signX && y === signY), nextDirection = directions[(index + 1) % directions.length]!
-  const radius = Math.max(area.w, area.h)
-  const next = rectangleObstacle(obstacle.spaceId!, obstacle.kind, { x: hinge[0], y: hinge[1] }, { x: hinge[0] + nextDirection[0]! * radius, y: hinge[1] + nextDirection[1]! * radius }, obstacle.obstacleId)
-  if (!next) { constraintMessage.value = '开启方向无效'; return }
+  const obstacle = selectedConstraint.value
+  if (!obstacle || obstacle.kind !== 'DOOR_CLEARANCE') return
+  const rotated = rotateDoorClearance(obstacle)
+  if (!rotated) { constraintMessage.value = '开启方向无效'; return }
+  const next = designZone.value ? snapObstacleToZone(designZone.value, rotated, Infinity).obstacle : rotated
   const problem = store.saveZoneObstacle(obstacle.spaceId!, next)
   constraintMessage.value = problem || '门洞开启方向已更新，可撤销'
 }
@@ -1571,10 +1567,12 @@ function onPointerMove(e: PointerEvent) {
       const line = windowLinePoints(original), anchor = line[d.constraintHandle === 'end-0' ? 1 : 0]
       const next = anchor ? windowOnWall(designZone.value, { x: anchor[0], y: anchor[1] }, { x: p.x, y: -p.y }, original.obstacleId) : null
       constraintEditPreview.value = next ? { ...original, geometry: next.geometry, excludesFloorArea: false } : null
+    } else if (original.kind === 'DOOR_CLEARANCE' && d.constraintHandle === 'move') {
+      constraintEditPreview.value = moveDoorOnWall(designZone.value, original, p.x - (d.cx || 0), -(p.y - (d.cy || 0))) || original
     } else constraintEditPreview.value = d.constraintHandle === 'move'
       ? moveObstacle(original, p.x - (d.cx || 0), -(p.y - (d.cy || 0)))
       : reshapeObstacle(original, d.constraintHandle || '', { x: p.x, y: -p.y })
-    if (original.kind === 'WINDOW' && constraintEditPreview.value) {
+    if ((original.kind === 'WINDOW' || (original.kind === 'DOOR_CLEARANCE' && d.constraintHandle !== 'move')) && constraintEditPreview.value) {
       const snapped = snapObstacleToZone(designZone.value, constraintEditPreview.value, Infinity)
       constraintEditPreview.value = snapped.snapped ? snapped.obstacle : original
     }
@@ -1681,8 +1679,8 @@ function onPointerUp(e: PointerEvent) {
     drawPreview.value.style.display = 'none'
     const p = point(e)
     const start = { x: d.x || 0, y: -(d.y || 0) }, end = { x: p.x, y: -p.y }
-    const raw = constraintKind.value === 'WINDOW' ? windowOnWall(designZone.value, start, end) : rectangleObstacle(designZone.value.id, constraintKind.value, start, end)
-    if (!raw) { constraintMessage.value = constraintKind.value === 'WINDOW' ? '请沿墙拖出有长度的窗线' : constraintKind.value === 'DOOR_CLEARANCE' ? '请从铰链角拖出清晰的开启区域' : '请拖出清晰的矩形区域'; return }
+    const raw = constraintKind.value === 'WINDOW' ? windowOnWall(designZone.value, start, end) : constraintKind.value === 'DOOR_CLEARANCE' ? doorOnWall(designZone.value, start, end) : rectangleObstacle(designZone.value.id, constraintKind.value, start, end)
+    if (!raw) { constraintMessage.value = constraintKind.value === 'WINDOW' ? '请沿墙拖出有长度的窗线' : constraintKind.value === 'DOOR_CLEARANCE' ? '请沿墙拖出清晰的开启区域' : '请拖出清晰的矩形区域'; return }
     const obstacle = snapEnabled.value ? snapObstacleToZone(designZone.value, raw, Math.min(8 / store.zoom, 20)).obstacle : raw
     const problem = store.saveZoneObstacle(designZone.value.id, obstacle)
     if (problem) { constraintMessage.value = problem; return }
@@ -1715,7 +1713,8 @@ function onPointerUp(e: PointerEvent) {
     if (!next) return
     const original = designZone.value.obstacles?.find(obstacle => obstacle.obstacleId === d.id)
     if (JSON.stringify(original?.geometry) === JSON.stringify(next.geometry)) return
-    const snapped = next.kind === 'WINDOW' ? snapObstacleToZone(designZone.value, next, Infinity).obstacle : snapEnabled.value ? snapObstacleToZone(designZone.value, next, Math.min(8 / store.zoom, 20)).obstacle : next
+    const wallSnapped = next.kind === 'WINDOW' || (next.kind === 'DOOR_CLEARANCE' && d.constraintHandle !== 'move')
+    const snapped = wallSnapped ? snapObstacleToZone(designZone.value, next, Infinity).obstacle : next.kind === 'DOOR_CLEARANCE' ? next : snapEnabled.value ? snapObstacleToZone(designZone.value, next, Math.min(8 / store.zoom, 20)).obstacle : next
     const problem = store.saveZoneObstacle(designZone.value.id, snapped)
     constraintMessage.value = problem || obstacleLabel(snapped.kind) + '已更新，可撤销'
   } else if (d.mode === 'region-draw' && designZone.value) {

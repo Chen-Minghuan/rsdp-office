@@ -34,7 +34,7 @@ import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { normalizePolygon, polygonBoundsMm, mapRoomType } from '~/utils/floorPlan'
 import { geometryForZone, ringProblem, ringsOverlap, zoneProblem, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } from '~/utils/spatial/geometry'
-import { subtractRings, unionRings } from '~/utils/spatial/boolean'
+import { planColumnCutouts, subtractRings, unionRings } from '~/utils/spatial/boolean'
 import type { SpaceTemplate } from '~/types/spaceTemplate'
 import { captureSpaceTemplate, templateMatches, templateLayoutProblem, zonesFromTemplate, templatePlan } from '~/utils/spatial/spaceTemplate'
 import { officeReviewExample } from '~/utils/spatial/example'
@@ -812,6 +812,46 @@ export const useOfficeStore = defineStore('office', {
         this.invalidateZoneLayout(targetId)
       })
       return null
+    },
+
+    /** 一批柱形可同时作用于多个房间；所有轮廓先在纯函数中校验，再用一个 objectUpdate 原子提交。 */
+    cutColumnsFromZones(columns: Array<Array<[number, number]>>): { zoneIds: string[] } | { problem: string } {
+      const plan = planColumnCutouts(this.zones, columns)
+      if ('problem' in plan) return plan
+      if (!plan.changes.length) return { zoneIds: [] }
+      const targets = plan.changes.map(change => ({
+        ...change,
+        zone: this.zones.find(zone => zone.id === change.zoneId)!,
+        bounds: polygonBoundsMm(change.ring),
+      }))
+      const units = new Set(targets.map(target => `${target.zone.reviewUnit}:${target.zone.mmPerSourceUnit ?? ''}`))
+      if (units.size > 1) return { problem: '涉及空间的单位基准不一致，请先完成两点校准' }
+      if (targets.some(target => !target.bounds)) return { problem: '剔除结果无效，整批未应用' }
+      this.objectUpdate(() => {
+        for (const target of targets) {
+          const { zone, ring, bounds } = target
+          zone.polygon = ring
+          zone.x = bounds!.minX
+          zone.y = bounds!.minY
+          zone.w = bounds!.maxX - bounds!.minX
+          zone.h = bounds!.maxY - bounds!.minY
+          zone.actualWidthMm = zone.reviewUnit === 'mm' ? zone.w : undefined
+          zone.actualDepthMm = zone.reviewUnit === 'mm' ? zone.h : undefined
+          zone.geometrySource = 'manual_geometry'
+          zone.confirmed = false
+          zone.confirmedAt = undefined
+          this.invalidateZoneLayout(zone.id)
+        }
+        this.spaceTemplate = null
+        this.spaceTemplateDirty = true
+        const changed = new Set(targets.map(target => target.zoneId))
+        this.zones.filter(zone => !changed.has(zone.id) && targets.some(target => ringsOverlap(target.ring, zoneRing(zone)))).forEach(zone => {
+          zone.confirmed = false
+          zone.confirmedAt = undefined
+          this.invalidateZoneLayout(zone.id)
+        })
+      })
+      return { zoneIds: targets.map(target => target.zoneId) }
     },
 
     deleteFurnitureGroup(ids: string[], zoneId: string) {

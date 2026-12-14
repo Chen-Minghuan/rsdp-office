@@ -4,6 +4,7 @@ import type { CameraTransform } from '~/utils/spatial/camera'
 import { fromScreen, toScreen } from '~/utils/spatial/camera'
 import { withApiBase } from '~/utils/apiBase'
 import { polygonCentroid, polygonBounds } from '~/utils/spatial/geometry'
+import { measureAxis } from '~/utils/spatial/reviewMeasure'
 import type { AxisGuides, ContourOperation, ResizeHandle } from '~/utils/spatial/contourTransform'
 import { obstacleLabel, windowLinePoints } from '~/utils/spatial/obstacles'
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
@@ -26,6 +27,9 @@ const props = withDefaults(defineProps<{
   calibrationPoints?: Array<{ x: number; y: number }>
   originalGeometries?: SpatialGeometry[]
   tracePoints?: Array<{ x: number; y: number }>
+  traceHoverActive?: boolean
+  traceHover?: { x: number; y: number } | null
+  draftRings?: Array<Array<{ x: number; y: number }>>
   interactionActive?: boolean
   axisGuides?: AxisGuides | null
   obstacleEditing?: boolean
@@ -40,6 +44,7 @@ const emit = defineEmits<{
   (e: 'insertVertex', spaceId: string, edgeIndex: number): void
   (e: 'transformStart', spaceId: string, operation: ContourOperation, point: { x: number; y: number }): void
   (e: 'pointerCancel'): void
+  (e: 'pointerLeave'): void
   (e: 'pointerDown', p: { x: number; y: number }): void
   (e: 'pointerMove', p: { x: number; y: number }): void
   (e: 'pointerUp', p: { x: number; y: number }): void
@@ -109,6 +114,22 @@ function pointToSvg(p: { x: number; y: number }) {
 function svgToPoint(p: { x: number; y: number }) {
   return fromScreen(p, coordinateSystem.value, props.camera)
 }
+/** 逐点重描/柱形共用：上一点到当前吸轴悬停点的实时轨迹与水平/垂直投影。 */
+const tracePreview = computed(() => {
+  const start = props.traceHoverActive ? props.tracePoints?.at(-1) : null
+  const end = props.traceHover
+  if (!start || !end) return null
+  const a = pointToSvg(start), b = pointToSvg(end)
+  const dx = b.x - a.x, dy = b.y - a.y
+  if (Math.hypot(dx, dy) < 1e-6) return null
+  return {
+    a, b,
+    corner: { x: b.x, y: a.y },
+    axis: measureAxis(start, end),
+    horizontal: Math.abs(dx) >= 1e-6,
+    vertical: Math.abs(dy) >= 1e-6,
+  }
+})
 function verticalGuideX(x: number) { return pointToSvg({ x, y: 0 }).x }
 function horizontalGuideY(y: number) { return pointToSvg({ x: 0, y }).y }
 function polygonPath(space: SpatialSpace): string {
@@ -202,6 +223,10 @@ function onPointerDown(event: PointerEvent) {
   emit('pointerDown', svgToPoint(screen))
 }
 function onPointerMove(event: PointerEvent) {
+  if (!drag.value && props.traceHoverActive && svgRef.value) {
+    emit('pointerMove', svgToPoint(screenPoint(event)))
+    return
+  }
   if (!drag.value || !svgRef.value || drag.value.pointerId !== event.pointerId) return
   const screen = screenPoint(event), start = drag.value
   if (start.spacePan) {
@@ -213,6 +238,10 @@ function onPointerMove(event: PointerEvent) {
     return
   }
   emit('pointerMove', svgToPoint(screen))
+}
+function onPointerLeave() {
+  onCanvasLeave()
+  emit('pointerLeave')
 }
 function onPointerUp(event: PointerEvent) {
   if (!svgRef.value || !drag.value || drag.value.pointerId !== event.pointerId) return
@@ -284,7 +313,7 @@ onBeforeUnmount(() => {
 <template>
   <svg ref="svgRef" role="img" aria-label="空间核对画布" tabindex="0" class="absolute inset-0 h-full w-full touch-none select-none"
     :class="drag?.pan ? 'cursor-grabbing' : (tool === 'pan' || spacePanHeld) ? 'cursor-grab' : pointerInSourceCoordinates ? 'cursor-crosshair' : 'cursor-default'"
-    @pointerenter="onCanvasEnter" @pointerleave="onCanvasLeave" @blur="clearSpacePan"
+    @pointerenter="onCanvasEnter" @pointerleave="onPointerLeave" @blur="clearSpacePan"
     @keydown.space="onSpaceDown" @keyup.space="clearSpacePan"
     @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerCancel" @lostpointercapture="onPointerCancel"
     @wheel.prevent="onWheel">
@@ -339,6 +368,17 @@ onBeforeUnmount(() => {
       <g v-if="tracePoints?.length" data-layer="trace" pointer-events="none">
         <path :d="tracePoints.map((p, i) => { const s = pointToSvg(p); return (i ? 'L' : 'M') + s.x + ',' + s.y }).join(' ') + (tracePoints.length > 2 ? 'Z' : '')" fill="var(--color-accent)" fill-opacity="0.16" stroke="var(--color-accent)" stroke-width="2" stroke-dasharray="6 3" />
         <circle v-for="(point, index) in tracePoints" :key="index" :cx="pointToSvg(point).x" :cy="pointToSvg(point).y" r="4" fill="#fff" stroke="var(--color-accent)" stroke-width="2" />
+        <g v-if="tracePreview" data-testid="trace-next-preview" :data-snap-axis="tracePreview.axis || ''" fill="none" stroke-linecap="round">
+          <line v-if="tracePreview.horizontal" :x1="tracePreview.a.x" :y1="tracePreview.a.y" :x2="tracePreview.corner.x" :y2="tracePreview.corner.y"
+            :stroke="tracePreview.axis === 'horizontal' ? '#16a34a' : '#94a3b8'" :stroke-width="tracePreview.axis === 'horizontal' ? 2.4 : 1" stroke-dasharray="2 3" data-testid="trace-horizontal-guide" />
+          <line v-if="tracePreview.vertical" :x1="tracePreview.corner.x" :y1="tracePreview.corner.y" :x2="tracePreview.b.x" :y2="tracePreview.b.y"
+            :stroke="tracePreview.axis === 'vertical' ? '#16a34a' : '#94a3b8'" :stroke-width="tracePreview.axis === 'vertical' ? 2.4 : 1" stroke-dasharray="2 3" data-testid="trace-vertical-guide" />
+          <line :x1="tracePreview.a.x" :y1="tracePreview.a.y" :x2="tracePreview.b.x" :y2="tracePreview.b.y" stroke="var(--color-accent)" stroke-width="1.5" stroke-dasharray="4 3" data-testid="trace-next-line" />
+          <circle :cx="tracePreview.b.x" :cy="tracePreview.b.y" r="4" fill="#fff" stroke="var(--color-accent)" stroke-width="1.5" data-testid="trace-next-point" />
+        </g>
+      </g>
+      <g v-if="draftRings?.length" data-layer="column-cutout-drafts" data-testid="column-cutout-drafts" pointer-events="none">
+        <path v-for="(ring, index) in draftRings" :key="index" :d="ring.map((p, i) => { const s = pointToSvg(p); return (i ? 'L' : 'M') + s.x + ',' + s.y }).join(' ') + 'Z'" fill="var(--color-accent)" fill-opacity="0.2" stroke="var(--color-accent)" stroke-width="2" stroke-dasharray="5 3" />
       </g>
       <g v-if="originalGeometries?.length" data-layer="original" fill="none" stroke="#8d8a80" stroke-width="1.5" stroke-dasharray="3 4" pointer-events="none">
         <path v-for="(geometry, index) in originalGeometries" :key="index" :d="originalPath(geometry)" />

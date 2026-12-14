@@ -15,10 +15,12 @@ import java.util.Map;
  */
 public final class OfficeSpaceReviewSupport {
 
-    /** 参与比对的字段：身份、毫米几何、比例、用途与建筑约束；名称/备注/颜色等纯展示字段不参与。 */
+    /** 参与比对的字段：身份、毫米几何、比例与用途；名称/备注/颜色等纯展示字段不参与。
+     *  建筑约束（obstacles）是设计标注而非空间几何确认对象，不参与比对——增删改柱/门/窗/禁放区
+     *  只使排版确认失效，不使空间复核失效。 */
     private static final String[] SNAPSHOT_FIELDS = {
         "id", "zoneType", "reviewUnit", "mmPerSourceUnit",
-        "actualWidthMm", "actualDepthMm", "polygon", "x", "y", "w", "h", "obstacles",
+        "actualWidthMm", "actualDepthMm", "polygon", "x", "y", "w", "h",
     };
 
     private OfficeSpaceReviewSupport() {}

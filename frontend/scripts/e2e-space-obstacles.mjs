@@ -157,7 +157,8 @@ try {
 
   await editor.getByLabel('门洞半径（毫米）').fill('500')
   await editor.getByLabel('门洞半径（毫米）').press('Tab')
-  assert.equal((await zoneState()).obstacles[1].geometry.outer[1][0] - (await zoneState()).obstacles[1].geometry.outer[0][0], 500)
+  const resizedDoorRing = (await zoneState()).obstacles[1].geometry.outer
+  assert.ok(Math.abs(Math.hypot(resizedDoorRing[1][0] - resizedDoorRing[0][0], resizedDoorRing[1][1] - resizedDoorRing[0][1]) - 500) < 0.001, '门洞半径输入在贴墙方向下仍精确生效')
   const beforeTurn = (await zoneState()).obstacles[1].geometry.outer
   await editor.getByRole('button', { name: '换向', exact: true }).click()
   assert.notDeepEqual((await zoneState()).obstacles[1].geometry.outer, beforeTurn)
@@ -175,6 +176,16 @@ try {
   await dragElement(page.locator('[data-obstacle-id="' + doorId + '"]'), 20, -14)
   const afterDoorMove = (await zoneState()).obstacles[1].geometry.outer
   assert.notDeepEqual(afterDoorMove[0], beforeDoorMove[0])
+  // 从右墙跨到顶墙：门扇可随墙旋转，但外开不能因新旧墙垂直而变成内开。
+  const doorShape = page.locator('[data-obstacle-id="' + doorId + '"]')
+  const doorBox = await doorShape.boundingBox(), crossWallRoom = await page.locator('polygon[data-id="ROOM-001"]').boundingBox()
+  assert.ok(doorBox && crossWallRoom)
+  await dragElement(doorShape,
+    crossWallRoom.x + crossWallRoom.width * 0.4 - (doorBox.x + doorBox.width / 2),
+    crossWallRoom.y + 2 - (doorBox.y + doorBox.height / 2))
+  const crossWallDoor = (await zoneState()).obstacles[1].geometry.outer
+  assert.ok(Math.abs(crossWallDoor[0][1]) < 0.001, '门洞跨墙拖动后铰链吸附顶墙')
+  assert.ok(crossWallDoor.at(-1)[1] > crossWallDoor[0][1], '外开门移动到垂直墙后仍向外开')
   await dragElement(page.getByTestId('constraint-handle-radius'), 12, 8)
   assert.notDeepEqual((await zoneState()).obstacles[1].geometry.outer, afterDoorMove)
 

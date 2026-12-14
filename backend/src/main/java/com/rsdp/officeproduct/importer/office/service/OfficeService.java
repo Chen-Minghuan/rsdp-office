@@ -49,12 +49,14 @@ public class OfficeService {
 
     public CanvasDto getCanvas(String projectId) {
         accessService.requireFloorAccess(projectId);
+        OfficeCanvas latest = latestCanvas(projectId);
+        return latest == null ? null : toCanvasDto(latest, true);
+    }
+
+    private OfficeCanvas latestCanvas(String projectId) {
         List<OfficeCanvas> list = canvasMapper.selectList(
             new QueryWrapper<OfficeCanvas>().eq("project_id", projectId).orderByDesc("created_at").orderByDesc("canvas_id").last("limit 1"));
-        if (list.isEmpty()) {
-            return null;
-        }
-        return toCanvasDto(list.get(0));
+        return list.isEmpty() ? null : list.get(0);
     }
 
     @Transactional
@@ -81,7 +83,10 @@ public class OfficeService {
         accessService.requireFloorPermission(projectId, OfficeProjectPermission.EDIT);
         workspaceLocks.lockWorkspace(projectId);
         projectService.requireFloorForWrite(projectId);
-        CanvasDto latest = getCanvas(projectId);
+        // 阶段判断必须用库内原始 mode：读取投影会把失效 design 降级为 overview，
+        // 用降级值会把"已在排版模式内的继续保存"误判为进入转换而误拦。
+        OfficeCanvas latestRow = latestCanvas(projectId);
+        CanvasDto latest = latestRow == null ? null : toCanvasDto(latestRow, false);
         int revision = request.getRevision() != null ? request.getRevision() : 1;
         String currentToken = latest == null ? null : latest.getSchemeToken();
         if (!Objects.equals(currentToken, request.getSchemeToken())) {
@@ -149,8 +154,11 @@ public class OfficeService {
                 zone.set("reviewConfirmation", previousConfirmation);
                 continue;
             }
+            // 建筑约束已移出快照：旧凭据的 confirmedGeometry 可能仍带 obstacles，比对前剥离，避免误置 STALE。
+            JsonNode confirmedGeometry = previousConfirmation.path("confirmedGeometry");
+            if (confirmedGeometry instanceof ObjectNode geometry) geometry.remove("obstacles");
             boolean unchanged = OfficeSpaceReviewSupport.jsonEquivalent(
-                OfficeSpaceReviewSupport.snapshot(objectMapper, zone), previousConfirmation.path("confirmedGeometry"));
+                OfficeSpaceReviewSupport.snapshot(objectMapper, zone), confirmedGeometry);
             if (unchanged) {
                 if ("STALE".equals(status)) {
                     ((ObjectNode) previousConfirmation).put("status", "CONFIRMED");
@@ -382,6 +390,14 @@ public class OfficeService {
     }
 
     private CanvasDto toCanvasDto(OfficeCanvas c) {
+        return toCanvasDto(c, true);
+    }
+
+    /**
+     * projectForRead=true 时叠加读取投影：按当前楼层关系重验凭据（仅展示，不落库）、
+     * 失效 design 降级为 overview；保存等内部判断用 false 取库内原始状态。
+     */
+    private CanvasDto toCanvasDto(OfficeCanvas c, boolean projectForRead) {
         CanvasDto dto = new CanvasDto();
         dto.setCanvasId(c.getCanvasId());
         dto.setProjectId(c.getProjectId());
@@ -390,14 +406,16 @@ public class OfficeService {
         dto.setMode(c.getMode());
         dto.setDesignZoneId(c.getDesignZoneId());
         var objects = readJsonList(c.getObjectsJson());
-        JsonNode displayObjects = objectMapper.valueToTree(objects);
-        OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(displayObjects);
-        // 保留选品快照价格：底部选品栏优先用实时商品缓存，缓存未命中时以快照价兜底。
-        objects = objectMapper.convertValue(displayObjects, new TypeReference<List<Object>>() {});
+        if (projectForRead) {
+            JsonNode displayObjects = objectMapper.valueToTree(objects);
+            OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(displayObjects);
+            // 保留选品快照价格：底部选品栏优先用实时商品缓存，缓存未命中时以快照价兜底。
+            objects = objectMapper.convertValue(displayObjects, new TypeReference<List<Object>>() {});
+        }
         dto.setObjects(objects);
         dto.setFiles(readJsonList(c.getFilesJson()));
         dto.setBlank(c.getBlank());
-        if ("design".equals(dto.getMode())) {
+        if (projectForRead && "design".equals(dto.getMode())) {
             try {
                 OfficeCanvasReviewPolicy.requireLayoutReady(objectMapper.valueToTree(dto.getObjects()), dto.getDesignZoneId());
                 OfficeCanvasReviewPolicy.requireSpacesReviewConfirmed(objectMapper.valueToTree(dto.getObjects()));
