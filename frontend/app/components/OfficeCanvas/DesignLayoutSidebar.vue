@@ -225,6 +225,7 @@ const warningLevelClass: Record<LayoutWarningLevel, string> = { error: 'text-[#a
 const preferencesChanged = computed(() => JSON.stringify(request.value.preferences) !== JSON.stringify(zone.value?.layoutPreferences || defaultLayoutPreferences()))
 const draftApplied = computed(() => difference.value === '与当前布局一致' && !preferencesChanged.value)
 const previewReady = computed(() => !!zone.value && props.currentPreview?.zoneId === zone.value.id && !!props.currentPreview.furniture.length)
+const showApplyAction = computed(() => !props.embedded || previewReady.value || currentFurniture.value.length === 0)
 const differenceText = computed(() => difference.value === '与当前布局一致' && preferencesChanged.value ? '需求或预留参数已变化，应用后保存新参数' : difference.value)
 const plan = computed(() => proposal.value ? { slots: proposal.value.furniture, rows: proposal.value.rows || new Set(proposal.value.furniture.filter(f => f.layoutRole === 'primary').map(f => Math.round(f.y))).size, columns: proposal.value.columns || 0, rotated: proposal.value.rotated || false, problem: proposal.value.problem } : null)
 const autoPlan = plan
@@ -533,7 +534,7 @@ defineExpose({ selectModule })
               <p class="mt-2 text-[9px] leading-relaxed text-muted">{{ isWorkstation ? '保持参考图的朝向、镜像和紧贴关系，按空间大小自动增加排数、列数或组合；横纵方向自动比较。' : '按当前家具实际尺寸及间距检查方案，已放置的其他家具会保留并避让。' }}</p>
             </details>
             <p v-if="currentFurniture.length && !draftApplied" class="mt-2 rounded-none border border-[#f0d9b3] bg-[#fff8e8] px-2.5 py-2 text-[10px] leading-relaxed text-[#8a6a2c]">
-              {{ differenceText }}。画布虚线为待应用预览，原排版保留。
+              {{ differenceText }}。<template v-if="!embedded || previewReady">画布虚线为待应用预览，原排版保留。</template>
             </p>
             <button class="mt-2 w-full rounded-none border border-[#eadfd3] bg-[#fcfaf7] px-3 py-2 text-[11px] font-semibold text-[#705a43] hover:border-bronze" @click="goToStep('style')">
               下一步：选择排布
@@ -634,28 +635,30 @@ defineExpose({ selectModule })
         </div>
 
         <!-- Actions -->
-        <div class="px-3 py-2 mt-auto border-t border-line flex flex-col gap-1.5 flex-none bg-white">
+        <div v-if="!embedded || showApplyAction || !!confirmProblem" class="px-3 py-2 mt-auto border-t border-line flex flex-col gap-1.5 flex-none bg-white">
           <div v-if="!embedded && store.furniturePlacement" class="text-[10px] text-muted">点击空间内放置，空格旋转，Esc 或右键结束。<button class="ml-1 text-bronze underline" @click="store.rotateFurniturePlacement()">旋转 90°</button></div>
-          <div v-if="autoPlan?.slots.length" class="flex items-center justify-between rounded-none bg-[#faf7f3] px-2.5 py-1.5 text-[10px] text-muted">
-            <span>{{ proposal?.label || '当前方案' }}</span>
-            <strong data-testid="auto-layout-capacity" class="text-[#5d554c]">{{ autoPlan.slots.length }} 件</strong>
-          </div>
-          <button
-              data-testid="apply-layout"
-              class="w-full px-4 py-2 rounded-none text-xs font-semibold text-white bg-bronze hover:bg-bronze-dark flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
-              :disabled="!autoPlan?.slots.length || !!proposal?.problem || draftApplied || !previewReady"
-              @click="applyLayout"
-          >
-            <AppIcon name="cube" size="3.5" />
-            <span>{{ draftApplied ? '与当前布局一致' : currentPreview?.manuallyAdjusted && previewReady ? '应用当前预览（含手动调整）' : isMeetingLayout && preferences.strategy === 'recommended' ? '应用自动推荐方案' : '应用当前方案' }}</span>
-          </button>
+          <template v-if="showApplyAction">
+            <div v-if="autoPlan?.slots.length" class="flex items-center justify-between rounded-none bg-[#faf7f3] px-2.5 py-1.5 text-[10px] text-muted">
+              <span>{{ proposal?.label || '当前方案' }}</span>
+              <strong data-testid="auto-layout-capacity" class="text-[#5d554c]">{{ autoPlan.slots.length }} 件</strong>
+            </div>
+            <button
+                data-testid="apply-layout"
+                class="w-full px-4 py-2 rounded-none text-xs font-semibold text-white bg-bronze hover:bg-bronze-dark flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                :disabled="!autoPlan?.slots.length || !!proposal?.problem || draftApplied || !previewReady"
+                @click="applyLayout"
+            >
+              <AppIcon name="cube" size="3.5" />
+              <span>{{ draftApplied ? '与当前布局一致' : currentPreview?.manuallyAdjusted && previewReady ? '应用当前预览（含手动调整）' : isMeetingLayout && preferences.strategy === 'recommended' ? '应用自动推荐方案' : '应用当前方案' }}</span>
+            </button>
+          </template>
           <div v-if="!embedded" class="grid grid-cols-2 gap-1.5">
             <button :class="['px-2.5 py-2 rounded-none text-[11px] border font-semibold', store.furniturePlacement ? 'border-bronze bg-[#f7f0e8] text-bronze' : 'border-line hover:bg-[#f9f7f4]']" @click="addToCanvas">{{ store.furniturePlacement ? '结束逐件添加' : '逐件添加' }}</button>
             <button class="px-2.5 py-2 rounded-none text-[11px] border border-line text-[#746d65] hover:bg-[#fff5f3] hover:text-red-500" @click="clearLayout">清空排版</button>
           </div>
           <p v-if="confirmProblem" data-testid="confirm-problem" class="text-[10px] text-amber-600 leading-relaxed">暂不能确认：{{ confirmProblem }}</p>
           <button
-              v-if="store.furnitureForZone(zone.id).length > 0 && !layoutConfirmed"
+              v-if="!embedded && store.furnitureForZone(zone.id).length > 0 && !layoutConfirmed"
               class="w-full px-3 py-2 rounded-none text-[11px] font-semibold bg-[#e6f5ee] text-green border border-[#d0ead9] hover:bg-[#d8f0e3] flex items-center justify-center gap-1.5"
               @click="confirmLayout"
           >
@@ -663,7 +666,7 @@ defineExpose({ selectModule })
             <span>确认当前排版</span>
           </button>
           <button
-              v-else-if="layoutConfirmed"
+              v-else-if="!embedded && layoutConfirmed"
               class="w-full px-3 py-2 rounded-none text-[11px] font-semibold border border-line hover:bg-[#fff0f0] hover:text-red-500 flex items-center justify-center gap-1.5"
               @click="unconfirmLayout"
           >

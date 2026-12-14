@@ -158,9 +158,18 @@ try {
   const actual = await page.locator('[data-testid="office-design-canvas"] .board-element[data-id]').filter({ has: page.locator('[data-furniture-template]') }).evaluateAll(nodes => nodes.map(n => ({ x: n.style.left, y: n.style.top, w: n.style.width, h: n.style.height, transform: n.style.transform })))
   assert.deepEqual(actual, preview, 'preview and applied placement use identical geometry')
   await page.getByTestId('layout-unchanged').waitFor()
-  assert.ok(await page.getByTestId('apply-layout').isDisabled())
-  await page.getByRole('button', { name: '确认当前排版', exact: false }).click()
+  assert.equal(await page.getByTestId('apply-layout').count(), 0)
+  const confirmAndRecommend = page.getByTestId('auto-confirm-recommend')
+  await confirmAndRecommend.waitFor()
+  assert.equal(await confirmAndRecommend.innerText(), '确认排版并进入款式推荐')
+  await confirmAndRecommend.click()
   assert.ok((await state()).objects.filter(item => item.kind === 'furniture').every(item => item.layoutConfirmed))
+  await page.getByTestId('tab-auto-layout').click()
+  const confirmedRevision = (await state()).canvasRevision
+  assert.equal(await confirmAndRecommend.innerText(), '进入款式推荐')
+  await confirmAndRecommend.click()
+  assert.equal((await state()).canvasRevision, confirmedRevision, '再次进入款式推荐不重复确认排版')
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByRole('spinbutton', { name: '目标人数', exact: true }).fill('60')
   // LAYOUT-035：座位不足迁入统一预警块（红级+修改建议）。人均面积阈值触发由单测覆盖（需要密集小空间场景）。
   const shortfallWarning = page.locator('[data-warning-id="shortfall"]')
@@ -241,7 +250,8 @@ try {
   await page.getByTestId('functional-category-meeting').click()
   assert.equal(await page.getByTestId('constraints-panel').count(), 0, '排版参数区不再重复设置禁放区')
   assert.ok(await page.getByTestId('toolbar-constraints').isVisible())
-  assert.ok(await page.getByTestId('apply-layout').isDisabled())
+  assert.equal(await page.getByTestId('apply-layout').count(), 0, '禁放区阻止生成可应用预览')
+  await page.getByRole('status').filter({ hasText: /放不下|无法|不足|不满足/ }).first().waitFor()
   assert.equal(await page.getByRole('button', { name: '添加入口或禁放区', exact: true }).count(), 0)
   assert.equal(await page.getByTestId('design-obstacles').locator(':scope > div').count(), 1)
   await page.evaluate(() => {
@@ -282,13 +292,13 @@ try {
   await page.getByTestId('functional-category-workstation').click()
   assert.equal(await page.getByRole('spinbutton', { name: '目标人数', exact: true }).inputValue(), '12')
   await page.getByTestId('layout-unchanged').waitFor()
+  assert.equal(await page.getByTestId('apply-layout').count(), 0)
   for (const width of [1440, 1100]) {
     await page.setViewportSize({ width, height: 900 })
-    const applyButton = page.getByTestId('apply-layout')
     // 桌面主操作首屏可见；1100px 产品选型按既有窄屏契约纵向排布，滚动后必须可达。
-    if (width === 1100) await applyButton.scrollIntoViewIfNeeded()
-    const box = await applyButton.boundingBox()
-    assert.ok(box.y >= 0 && box.y + box.height <= 900, `main action visible in 900px viewport at ${width}px: ${JSON.stringify(box)}`)
+    if (width === 1100) await confirmAndRecommend.scrollIntoViewIfNeeded()
+    const box = await confirmAndRecommend.boundingBox()
+    assert.ok(box && box.y >= 0 && box.y + box.height <= 900, `main action visible in 900px viewport at ${width}px: ${JSON.stringify(box)}`)
   }
   const beforeMixed = (await state()).objects
   await page.getByTestId('functional-category-sofa').click()
