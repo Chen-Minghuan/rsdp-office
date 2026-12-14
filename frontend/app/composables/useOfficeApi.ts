@@ -351,11 +351,6 @@ export function useOfficeApi() {
     await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart/${encodeURIComponent(lineId)}`, undefined, cartHeaders(targetFloorId, schemeToken))
   }
 
-  async function clearCart(workspaceId?: string): Promise<void> {
-    const targetFloorId = workspaceId || requireProjectId()
-    await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart`, undefined, cartHeaders(targetFloorId))
-  }
-
   async function loadProducts(): Promise<Product[]> {
     const list = await request<ProductDto[]>('GET', '/api/v1/office/products', undefined, undefined, 15_000)
     return list.filter(p => p.widthCm != null && p.widthCm > 0 && p.depthCm != null && p.depthCm > 0
@@ -412,10 +407,6 @@ export function useOfficeApi() {
       throw new Error(result.message || '方案导出失败')
     }
     return res
-  }
-
-  async function resetProject(): Promise<void> {
-    await request<void>('POST', `/api/v1/office/projects/${requireProjectId()}/reset`, {})
   }
 
   /** 项目报价试算：仅经销商主号，只读预览，服务端强制校验身份。 */
@@ -772,7 +763,6 @@ export function useOfficeApi() {
     addCartItem,
     updateCartItemQty,
     deleteCartItem,
-    clearCart,
     loadProducts,
     recommendModule,
     recommendModuleStyles,
@@ -787,7 +777,6 @@ export function useOfficeApi() {
     exportLatestProjectQuotation,
     latestProjectQuotation,
     latestProjectQuotationRecord,
-    resetProject,
     loadImportedProducts,
     loadImportedProductPage,
     browseProductCatalog,

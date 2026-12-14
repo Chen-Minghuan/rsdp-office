@@ -70,9 +70,7 @@
 .review-badge.verified { background:#e9f3ee; color:#55957c; }
 .review-badge.pending { background:#fcf0d9; color:#b08a48; }
 .show-more-rooms { display:block; width:100%; padding:14px 0; font-size:11px!important; color:#a5a99d; }
-.review-project-note { margin:12px 15px 8px; padding:10px; background:#f5f7f3; border-radius:8px; color:#89968a; font-size:10px; line-height:1.8; }
-.review-project-note p { margin:1px 0; }
-.review-example-button { font-size:10px!important; color:#9c9e92; padding:6px 0 13px; }
+.review-sketch-button { font-size:10px!important; color:#9c9e92; padding:6px 0 13px; }
 .review-canvas-panel { display:flex; flex-direction:column; }
 .review-toolbar { display:flex; flex-wrap:wrap; align-items:center; padding:10px 14px; border-bottom:1px solid var(--color-line); min-height:57px; gap:8px; flex:none; }
 .review-tools { display:flex; flex-wrap:wrap; align-items:stretch; gap:4px; min-width:0; max-width:100%; }
@@ -244,7 +242,7 @@
   .review-steps b { width:21px; height:21px; font-size:10px; }
   .review-steps>a, .review-steps>span, .review-steps>button { flex-direction:column; gap:7px; font-size:9px; }
   .review-columns { grid-template-columns:minmax(0,1fr); padding:0 10px; gap:12px; }
-  .review-project-note, .review-example-button { display:none; }
+  .review-sketch-button { display:none; }
   .review-toolbar { flex-wrap:wrap; min-height:55px; }
   .review-toolbar > i { display:none; }
   .review-tools { width:100%; }

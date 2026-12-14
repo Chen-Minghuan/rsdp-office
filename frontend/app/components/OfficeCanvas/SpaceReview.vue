@@ -193,13 +193,16 @@ async function confirmAllReviews() {
   if (confirmingAll.value || confirmingReviewId.value) return
   confirmingAll.value = true
   try {
-    const result = await store.confirmAllSpaceReviews()
-    if (!result) return
-    const localProblems = zones.value.flatMap(zone => {
-      const reason = zoneLayoutProblem(zone, zones.value)
+    // 使用与送审相同的已提交轮廓，排除画布预览及请求期间的新编辑。
+    const submittedZones = store.zones
+    const localProblems = submittedZones.flatMap(zone => {
+      const reason = zoneLayoutProblem(zone, submittedZones)
       return reason ? [{ spaceId: zone.id, spaceName: zone.name, reason }] : []
     })
-    notify(formatConfirmAllReviewMessage(result, localProblems))
+    const result = await store.confirmAllSpaceReviews()
+    if (!result) return
+    const summary = formatConfirmAllReviewMessage(result, localProblems)
+    notify(result.canvasChanged ? `送审版本：${summary}；画布已有后续编辑，请重新复核` : summary)
   } catch (cause) {
     notify(cause instanceof Error ? cause.message : '一键复核失败，请稍后重试')
   } finally {
@@ -921,7 +924,7 @@ onBeforeUnmount(() => { if (messageTimer) clearTimeout(messageTimer); window.rem
           <button v-if="zones.length > 6" class="show-more-rooms" @click="showAllSpaces = !showAllSpaces">{{ showAllSpaces ? '收起空间列表 ↑' : '查看其余 ' + (zones.length - 6) + ' 个空间 ↓' }}</button>
           <template v-if="!zones.length">
             <p class="inspector-hint">暂无空间：上传图纸识别，或直接手动画区。</p>
-            <button class="review-example-button" type="button" data-testid="sketch-start" @click="startSketch">手动画新空间</button>
+            <button class="review-sketch-button" type="button" data-testid="sketch-start" @click="startSketch">手动画新空间</button>
           </template>
         </div>
         <div class="review-room-actions">

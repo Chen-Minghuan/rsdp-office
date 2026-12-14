@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { createReviewConfirmMock, fulfillReviewConfirm, confirmAllReviews } from './helpers/review-confirm-mock.mjs'
+import { reviewFloorAnalysis } from './helpers/review-floor-mock.mjs'
 
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const reservation = createServer()
@@ -70,6 +71,9 @@ try {
       leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] },
       floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '一层' }],
     }] } })
+    if (path === '/api/v1/floor-plan/' + reviewFloorAnalysis.analysisId) {
+      return route.fulfill({ json: { code: 200, data: reviewFloorAnalysis } })
+    }
     const data = path.includes('/floor-plan/CORRECTION-TEST') ? correctionSource(path.split('/').at(-1)) : path === '/api/v1/floor-plan/REVIEW-TEST' ? source : path === '/api/v1/floor-plan/CAD-TEST' ? cadSource : path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : []
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
   })
@@ -110,6 +114,9 @@ try {
   await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   assert.equal(await page.locator('[data-review-space-id]').count(), 0, '新工作区不自动填充演示空间')
+  assert.equal(await page.getByRole('button', { name: /加载工装示例/ }).count(), 0, '空间核对不提供工装示例入口')
+  assert.equal(await page.getByText('底图与轮廓共用同一坐标变换').count(), 0)
+  assert.equal(await page.getByText('原始识别与编辑副本分别保留').count(), 0)
   assert.equal(await page.getByRole('button', { name: '撤销', exact: true }).isDisabled(), true, '无历史时撤销按钮禁用')
   assert.equal(await page.getByRole('button', { name: '撤销', exact: true }).getAttribute('title'), 'Ctrl+Z 撤销', '撤销按钮提示 Ctrl+Z')
   await page.keyboard.press('Control+z')
@@ -118,7 +125,8 @@ try {
   assert.equal(await page.getByRole('button', { name: '恢复', exact: true }).getAttribute('title'), 'Ctrl+Y 恢复', '恢复按钮提示 Ctrl+Y')
   await page.keyboard.press('Control+y')
   assert.equal(await page.locator('[data-review-space-id]').count(), 0, '无恢复历史时 Ctrl+Y 不修改空间')
-  await page.getByRole('button', { name: '加载工装示例（可撤销）', exact: true }).click()
+  await page.goto(baseUrl + '/canvas?analysisId=' + reviewFloorAnalysis.analysisId, { waitUntil: 'networkidle' })
+  await page.locator('[data-review-space-id="ROOM-001"]').waitFor()
   const reviewSpaceSwitcher = page.getByTestId('design-space-switcher')
   const reviewSpaceList = reviewSpaceSwitcher.locator(':scope > .grid')
   assert.equal(await reviewSpaceList.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length), 1, '核对模式空间列表应保持单列')
@@ -160,7 +168,7 @@ try {
   await page.locator('.review-toast').getByText('待复核', { exact: false }).waitFor()
   assert.equal(await page.locator('[data-testid="unit-module-catalog"]').count(), 0, '弹出提示后不进入排版')
   assert.equal(await page.locator('.review-room-item .review-badge').first().innerText(), '待复核', '未确认空间徽标统一为待复核')
-  assert.equal(await page.locator('.review-canvas-footer .pending-total').innerText(), '12 待复核', '页脚统计待复核空间数')
+  assert.equal(await page.locator('.review-canvas-footer .pending-total').innerText(), reviewFloorAnalysis.rooms.length + ' 待复核', '页脚统计待复核空间数')
   // 一键复核：全部空间确认后按钮消失、徽标统一为「可用」、可进入排版
   await confirmAllReviews(page)
   assert.equal(await page.locator('.review-room-item .review-badge:has-text("待复核")').count(), 0, '一键复核后不再有待复核空间')
@@ -178,7 +186,7 @@ try {
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   assert.ok(await advance().isEnabled(), '复核确认后可进入排版')
   assert.equal(await page.getByRole('button', { name: '确认当前空间', exact: true }).count(), 0)
-  assert.equal(await page.locator('[data-layer="design"]>g').count(), 12)
+  assert.equal(await page.locator('[data-layer="design"]>g').count(), reviewFloorAnalysis.rooms.length)
   await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
   assert.equal(await page.locator('[data-vertex-id]').count(), 4, '只有选中空间展示顶点')
   assert.ok(await page.locator('svg[aria-label="空间核对画布"]').evaluate(svg => {
@@ -278,7 +286,7 @@ try {
   await overlapTemplate.waitFor({ state: 'detached' })
   await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
   await page.locator('[data-vertex-id="ROOM-001-V-1"]').click()
-  assert.equal(await page.locator('.review-room-item.selected .review-room-name').innerText(), '总经办一', '重叠区域的当前空间顶点优先于后绘制空间')
+  assert.equal(await page.locator('.review-room-item.selected .review-room-name').innerText(), reviewFloorAnalysis.rooms[0].label, '重叠区域的当前空间顶点优先于后绘制空间')
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.equal(await advance().getAttribute('aria-disabled'), 'false', '撤销重叠后恢复可进入排版')
   const beforeLayout = (await stored()).objects.filter(object => object.kind === 'zone')

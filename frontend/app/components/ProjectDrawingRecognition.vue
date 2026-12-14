@@ -672,21 +672,16 @@ async function startHandDrawing() {
 
     </div>
 
-    <div class="bg-white border border-line rounded-xl p-3 flex items-center justify-between flex-none">
-      <button class="px-4 py-2.5 rounded-lg text-xs font-semibold border border-line hover:bg-[#f7f3ef] flex items-center gap-2" :disabled="uploadBusy" @click="store.loadSample">
-        <AppIcon name="reset" size="4" /> 恢复演示示例
+    <div class="bg-white border border-line rounded-xl p-3 flex flex-none flex-wrap items-center justify-end gap-2.5">
+      <button class="px-4 py-2.5 rounded-lg text-xs font-semibold border border-line hover:bg-[#f7f3ef] flex items-center gap-2" :disabled="uploadBusy" title="没有图纸时在空白画布上按毫米手绘空间" data-testid="start-hand-drawing" @click="startHandDrawing">
+        <AppIcon name="pencil" size="4" /> 手动画图
       </button>
-      <div class="flex gap-2.5">
-        <button class="px-4 py-2.5 rounded-lg text-xs font-semibold border border-line hover:bg-[#f7f3ef] flex items-center gap-2" :disabled="uploadBusy" title="没有图纸时在空白画布上按毫米手绘空间" data-testid="start-hand-drawing" @click="startHandDrawing">
-          <AppIcon name="pencil" size="4" /> 手动画图
-        </button>
-        <button class="px-4 py-2.5 rounded-lg text-xs font-semibold border border-line hover:bg-[#f7f3ef]" :disabled="uploadBusy" @click="!uploadBusy && fileInput?.click()">
-          <AppIcon name="upload" size="3" /> {{ store.files.length ? '更换图纸' : '上传图纸' }}
-        </button>
-        <button :disabled="!canOpenCurrentDrawing" :title="canOpenCurrentDrawing ? undefined : '请先识别当前图纸'" class="px-5 py-2.5 rounded-lg text-xs font-semibold text-white bg-bronze hover:bg-bronze-dark flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed" @click="enterCurrentDrawing">
-          进入空间总览 <AppIcon name="arrowRight" size="4" />
-        </button>
-      </div>
+      <button class="px-4 py-2.5 rounded-lg text-xs font-semibold border border-line hover:bg-[#f7f3ef]" :disabled="uploadBusy" @click="!uploadBusy && fileInput?.click()">
+        <AppIcon name="upload" size="3" /> {{ store.files.length ? '更换图纸' : '上传图纸' }}
+      </button>
+      <button :disabled="!canOpenCurrentDrawing" :title="canOpenCurrentDrawing ? undefined : '请先识别当前图纸'" class="px-5 py-2.5 rounded-lg text-xs font-semibold text-white bg-bronze hover:bg-bronze-dark flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed" @click="enterCurrentDrawing">
+        进入空间总览 <AppIcon name="arrowRight" size="4" />
+      </button>
     </div>
   </div>
 </template>
