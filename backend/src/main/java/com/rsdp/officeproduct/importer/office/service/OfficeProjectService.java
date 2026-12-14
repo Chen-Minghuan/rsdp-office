@@ -46,6 +46,7 @@ import com.rsdp.officeproduct.importer.office.entity.OfficeDesignFloor;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCart;
 import com.rsdp.officeproduct.importer.office.entity.OfficeProjectMember;
+import com.rsdp.officeproduct.importer.office.entity.OfficeWorkspace;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
@@ -53,6 +54,7 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceMapper;
 import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.util.IdGenerator;
 import lombok.RequiredArgsConstructor;
@@ -88,7 +90,6 @@ import static com.rsdp.officeproduct.importer.office.service.OfficeProjectAccess
 @RequiredArgsConstructor
 public class OfficeProjectService {
 
-    private static final int MAX_PROJECT_IMAGES = 1;
     private static final int MAX_REFERENCE_IMAGES = 10;
     private static final String REFERENCE_URL_PREFIX = "/uploads/images/";
     private static final int ASSIGNABLE_USER_LIMIT = 20;
@@ -122,6 +123,7 @@ public class OfficeProjectService {
     private final FloorPlanConfirmationMapper spatialConfirmationMapper;
     private final FloorPlanOperationReceiptMapper operationReceiptMapper;
     private final ApplicationEventPublisher events;
+    private final OfficeWorkspaceMapper workspaceMapper;
 
     public List<OfficeProjectDto> listProjects() {
         return listProjects(true);
@@ -139,6 +141,7 @@ public class OfficeProjectService {
         Map<String, OfficeUser> usersById = usersById(membersByProject);
         boolean external = isFactorySales(accessService.currentUserOrNull());
         Map<String, List<OfficeProjectDto.Team>> teams = external ? Map.of() : projectTeams.teamsByProject(projectIds);
+        Map<String, String> workspaceNames = workspaceNamesByProject(projects);
         Map<String, ProjectBudget> budgets = includeBudget && !external
             ? budgetsByProject(projectIds, floors) : Map.of();
         Set<String> confirmedFloorIds = confirmedFloorIds(floors);
@@ -150,6 +153,8 @@ public class OfficeProjectService {
                 OfficeProjectDto dto = toProjectDto(project, projectFloors,
                     membersByProject.getOrDefault(project.getProjectId(), List.of()), usersById,
                     teams.getOrDefault(project.getProjectId(), List.of()));
+                dto.setWorkspaceName(StringUtils.hasText(project.getWorkspaceId())
+                    ? workspaceNames.get(project.getWorkspaceId()) : null);
                 dto.setZoneTotal(projectFloors.stream()
                     .mapToInt(floor -> zoneIdsByFloor.getOrDefault(floor.getFloorId(), List.of()).size()).sum());
                 int zoneDelivered = 0;
@@ -176,7 +181,7 @@ public class OfficeProjectService {
     }
 
     public Map<String, OfficeProjectBudgetDto> listProjectBudgets() {
-        if (isFactorySales(accessService.currentUserOrNull())) return Map.of();
+        if (accessService.isSystemAdminView() || isFactorySales(accessService.currentUserOrNull())) return Map.of();
         List<String> projectIds = visibleProjects().stream().map(OfficeDesignProject::getProjectId).toList();
         if (projectIds.isEmpty()) return Map.of();
 
@@ -267,7 +272,6 @@ public class OfficeProjectService {
             }
             floorNames.add(floorName);
         }
-        List<ProjectReferenceImage> referenceImages = validateReferenceImages(request.getReferenceImages(), MAX_PROJECT_IMAGES, "项目图片");
         boolean assignTeams = request.getTeamIds() != null && !request.getTeamIds().isEmpty();
         if (createsAsLeader && assignTeams) {
             throw new AccessDeniedException("只有经销商主号可以指派项目小组");
@@ -300,7 +304,6 @@ public class OfficeProjectService {
         project.setCustomerRequirements(request.getCustomerRequirements() == null ? "" : request.getCustomerRequirements());
         project.setRequirementsRevision(1);
         project.setWorkspaceId(workspaceId);
-        project.setReferenceImages(writeReferenceImages(referenceImages));
         project.setCreatedAt(now);
         project.setUpdatedAt(now);
         projectMapper.insert(project);
@@ -481,7 +484,7 @@ public class OfficeProjectService {
     }
 
     public List<ProjectMemberDto> listMembers(String projectId) {
-        accessService.requireMember(projectId);
+        accessService.requireProjectRead(projectId);
         requireProject(projectId);
         List<OfficeProjectMember> members = members(projectId);
         Map<String, OfficeUser> usersById = usersById(members);
@@ -570,7 +573,7 @@ public class OfficeProjectService {
         return member.getRole() + ":" + member.getUserId() + "=" + OfficeProjectPermission.assigned(member.getPermissionFlags());
     }
 
-    /** 楼层级参考图：整体替换，复用项目级参考图的地址与数量校验。 */
+    /** 楼层级参考图：整体替换，使用共享的参考图地址与数量校验。 */
     @Transactional
     public OfficeFloorDto updateFloorReferences(String projectId, String floorId, UpdateProjectReferencesRequest request) {
         accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
@@ -610,22 +613,7 @@ public class OfficeProjectService {
         throw new BusinessException("楼层参考图不可用，请另选不超过 10 MB 的图片");
     }
 
-    @Transactional
-    public OfficeProjectDto updateReferences(String projectId, UpdateProjectReferencesRequest request) {
-        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
-        OfficeDesignProject project = requireProject(projectId);
-        if (request == null) {
-            throw new BusinessException("参考图片参数不能为空");
-        }
-        List<ProjectReferenceImage> images = validateReferenceImages(request.getReferenceImages(), MAX_PROJECT_IMAGES, "项目图片");
-        project.setReferenceImages(writeReferenceImages(images));
-        project.setUpdatedAt(LocalDateTime.now());
-        projectMapper.updateById(project);
-        List<OfficeDesignFloor> floors = floors(projectId);
-        List<OfficeProjectMember> members = members(projectId);
-        return toProjectDto(project, floors, members, usersById(members));
-    }
-
+    /** 搜索可作为项目成员的有效用户；认证开启时只返回当前账号同工作区的在用用户。 */
     public List<AssignableUserDto> listAssignableUsers(String keyword) {
         return listAssignableUsers(keyword, null);
     }
@@ -858,6 +846,19 @@ public class OfficeProjectService {
             .stream().collect(Collectors.groupingBy(OfficeProjectMember::getProjectId));
     }
 
+    /** 项目所属工作区名称；历史项目无工作区，返回空映射。 */
+    private Map<String, String> workspaceNamesByProject(List<OfficeDesignProject> projects) {
+        Set<String> workspaceIds = projects.stream()
+            .map(OfficeDesignProject::getWorkspaceId)
+            .filter(StringUtils::hasText)
+            .collect(Collectors.toSet());
+        if (workspaceIds.isEmpty()) {
+            return Map.of();
+        }
+        return workspaceMapper.selectBatchIds(workspaceIds).stream()
+            .collect(Collectors.toMap(OfficeWorkspace::getWorkspaceId, OfficeWorkspace::getName));
+    }
+
     private Map<String, OfficeUser> usersById(Map<String, List<OfficeProjectMember>> membersByProject) {
         Set<String> userIds = membersByProject.values().stream().flatMap(List::stream)
             .map(OfficeProjectMember::getUserId).collect(Collectors.toSet());
@@ -994,6 +995,7 @@ public class OfficeProjectService {
         dto.setTeams(teams);
         dto.setProjectId(project.getProjectId());
         dto.setName(project.getName());
+        dto.setWorkspaceId(project.getWorkspaceId());
         dto.setStatus(project.getStatus() == null ? "DESIGNING" : project.getStatus());
         var rights = accessService.memberRights(project, members);
         dto.setCanManageStatus(rights.remove());
@@ -1002,7 +1004,6 @@ public class OfficeProjectService {
         dto.setCanGrantPermissions(rights.grant());
         dto.setCustomerRequirements(project.getCustomerRequirements());
         dto.setRequirementsRevision(project.getRequirementsRevision());
-        dto.setReferenceImages(readReferenceImages(project.getReferenceImages()));
         List<OfficeProjectMember> ordered = members.stream()
             .sorted(Comparator.comparing((OfficeProjectMember member) -> !OfficeProjectMember.ROLE_LEADER.equals(member.getRole())))
             .toList();

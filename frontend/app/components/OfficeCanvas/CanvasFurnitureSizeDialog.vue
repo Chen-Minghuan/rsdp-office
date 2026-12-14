@@ -1,16 +1,27 @@
 <script setup lang="ts">
 import type { FurnitureObject } from '~/types/office'
+import type { LayoutReferenceEditing } from '~/types/layoutPlanning'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { catalogProductPath } from '~/utils/catalogProductReference'
 import { selectedProduct } from '~/utils/catalogSelection'
 import { money } from '~/utils/helpers'
 import { furnitureCatalogTemplates, furnitureCategories } from '~/utils/manualFurniture'
+import { deleteReferenceSelection, duplicateReferenceSelection, mirrorReferenceSelection, replaceReferenceSelection, resizeReferenceSelection, rotateReferenceSelection, REFERENCE_TEMPLATES } from '~/utils/mixedLayout'
 
-const props = defineProps<{ item: FurnitureObject | null; itemIds?: string[]; anchor?: HTMLElement | null; canEditGroup?: boolean }>()
+const props = defineProps<{
+  item: FurnitureObject | null
+  itemIds?: string[]
+  anchor?: HTMLElement | null
+  canEditGroup?: boolean
+  shortcutsBlocked?: boolean
+  referenceEditing?: LayoutReferenceEditing | null
+  referenceIndex?: number | null
+}>()
 const show = defineModel<boolean>('show', { default: false })
 const emit = defineEmits<{
   (event: 'applied', message: string): void
-  (event: 'deleted', id: string): void
+  (event: 'deleted', ids: string[]): void
+  (event: 'dismissed', ids: string[]): void
   (event: 'rotate-preview', preview: { id: string; angle: number } | null): void
   (event: 'edit-group'): void
 }>()
@@ -30,14 +41,43 @@ let positionObserver: ResizeObserver | null = null
 
 // 仅单件编辑时展示绑定商品（批量改尺寸时指向单一商品会误导）
 const isSingle = computed(() => !props.itemIds?.length || props.itemIds.length <= 1)
+const referenceTarget = computed(() => {
+  const { referenceEditing: state, referenceIndex: index } = props
+  const mark = index == null ? null : state?.marks[index]
+  return state && index != null && mark ? { state, index, mark } : null
+})
+const isReference = computed(() => !!referenceTarget.value)
 const showActions = computed(() => !!props.item && isSingle.value)
+// 历史更新与本轮按键处理发生在同一拍，按 ID 读取最新正式对象，不等待父组件刷新 props。
+// 参考草稿不在 store 中，直接使用父组件按草稿生成的 props.item。
+const liveItem = computed<FurnitureObject | null>(() => {
+  const item = props.item
+  if (!item || !isSingle.value) return null
+  if (isReference.value) return item
+  const found = store.objects.find(object => object.id === item.id)
+  return found?.kind === 'furniture' ? found : null
+})
+// 单件取实时对象；批量取第一个仍存在的目标，用于标题和“当前占地”。
+const displayItem = computed<FurnitureObject | null>(() => {
+  if (isReference.value) return props.item
+  const ids = props.itemIds?.length ? props.itemIds : props.item ? [props.item.id] : []
+  for (const id of ids) {
+    const found = store.objects.find(object => object.id === id)
+    if (found?.kind === 'furniture') return found
+  }
+  return props.item
+})
+const referenceTemplateIds = new Set(Object.values(REFERENCE_TEMPLATES).flat())
 const replacementGroups = computed(() => [
-  { label: '自定义图例', templates: store.customModules },
-  ...furnitureCategories.map(label => ({ label, templates: furnitureCatalogTemplates.filter(template => template.category === label) })),
+  ...(isReference.value ? [] : [{ label: '自定义图例', templates: store.customModules }]),
+  ...furnitureCategories.map(label => ({
+    label,
+    templates: furnitureCatalogTemplates.filter(template => template.category === label && (!isReference.value || referenceTemplateIds.has(template.id))),
+  })),
 ].filter(group => group.templates.length))
 const boundProduct = computed(() => {
-  const item = props.item
-  if (!item || !isSingle.value || !item.productSelection) return null
+  const item = liveItem.value
+  if (!item || !item.productSelection) return null
   return selectedProduct([item], store.products)
 })
 const productLink = computed(() => boundProduct.value?.rspuId ? catalogProductPath(boundProduct.value.rspuId) : null)
@@ -49,7 +89,8 @@ const productDims = computed(() => {
 })
 const preferredWidth = computed(() => boundProduct.value ? 424 : showActions.value ? 360 : 256)
 
-watch([() => props.item, () => show.value], () => {
+// 草稿图元会随编辑重新计算，正式对象也会在撤销/恢复时替换。只有打开弹窗或更换目标才初始化。
+watch([() => referenceTarget.value?.mark ?? props.item?.id, () => JSON.stringify(props.itemIds ?? []), show], () => {
   emit('rotate-preview', null)
   if (props.item && show.value) {
     width.value = Math.round(props.item.w)
@@ -61,7 +102,7 @@ watch([() => props.item, () => show.value], () => {
     error.value = ''
     nextTick(updatePosition)
   }
-})
+}, { immediate: true })
 
 watch([boundProduct, showActions], () => {
   if (show.value) nextTick(updatePosition)
@@ -93,7 +134,11 @@ watch(dialogElement, element => {
 })
 
 function currentItem() {
-  return props.item && isSingle.value ? props.item : null
+  return isSingle.value ? liveItem.value : null
+}
+
+function requestedIds() {
+  return props.itemIds?.length ? [...props.itemIds] : props.item ? [props.item.id] : []
 }
 
 function reportOperation(result: string | null, successMessage: string, successPrefix?: string) {
@@ -122,29 +167,46 @@ function replaceCurrent() {
   const item = currentItem()
   if (!item || !replacementId.value) return
   error.value = ''
-  const result = store.replaceFurnitureModule(item.id, replacementId.value)
-  if (reportOperation(result, '已替换家具图例，可点击工具栏撤销', '已替换模块')) show.value = false
+  const target = referenceTarget.value
+  const result = target
+    ? replaceReferenceSelection(target.state, replacementId.value, target.index)
+    : store.replaceFurnitureModule(item.id, replacementId.value)
+  const message = isReference.value ? '已替换草稿家具图例' : '已替换家具图例，可点击工具栏撤销'
+  if (reportOperation(result, message, '已替换')) show.value = false
 }
 
-function mirrorCurrent() {
+function mirrorCurrent(axis: 'x' | 'y' = 'x') {
   const item = currentItem()
   if (!item) return
   error.value = ''
-  reportOperation(store.mirrorFurnitureGroup([item.id], item.zoneId), '已水平镜像当前模块')
+  const target = referenceTarget.value
+  const result = target
+    ? mirrorReferenceSelection(target.state, target.index)
+    : store.mirrorFurnitureGroup([item.id], item.zoneId, axis)
+  const message = isReference.value ? '已水平镜像草稿家具' : axis === 'y' ? '已垂直镜像当前模块' : '已水平镜像当前模块'
+  reportOperation(result, message)
 }
 
 function duplicateCurrent() {
   const item = currentItem()
   if (!item) return
   error.value = ''
-  reportOperation(store.duplicateFurniture(item.id), '已复制当前模块', '已复制')
+  const target = referenceTarget.value
+  const result = target
+    ? duplicateReferenceSelection(target.state, target.index)
+    : store.duplicateFurniture(item.id)
+  reportOperation(result, isReference.value ? '已复制草稿家具' : '已复制当前模块', '已复制')
 }
 
 function rotateCurrent() {
   const item = currentItem()
   if (!item) return
   error.value = ''
-  reportOperation(store.rotateFurnitureGroup([item.id], item.zoneId), '已旋转当前模块 90°', '已旋转')
+  const target = referenceTarget.value
+  const result = target
+    ? rotateReferenceSelection(target.state, 90, target.index)
+    : store.rotateFurnitureGroup([item.id], item.zoneId)
+  reportOperation(result, isReference.value ? '已旋转草稿家具 90°' : '已旋转当前模块 90°', '已旋转')
 }
 
 function onRotateAngleInput() {
@@ -161,8 +223,12 @@ function commitRotation() {
   rotateDirty.value = false
   emit('rotate-preview', null)
   error.value = ''
-  const result = store.rotateFurnitureGroup([item.id], item.zoneId, Number(rotateAngle.value))
-  if (!reportOperation(result, `已旋转当前模块 ${rotateAngle.value}°`, '已旋转')) rotateAngle.value = ''
+  const target = referenceTarget.value
+  const result = target
+    ? rotateReferenceSelection(target.state, Number(rotateAngle.value), target.index)
+    : store.rotateFurnitureGroup([item.id], item.zoneId, Number(rotateAngle.value))
+  const message = isReference.value ? `已旋转草稿家具 ${rotateAngle.value}°` : `已旋转当前模块 ${rotateAngle.value}°`
+  if (!reportOperation(result, message, '已旋转')) rotateAngle.value = ''
 }
 
 function discardRotation() {
@@ -181,21 +247,66 @@ function editCurrentGroup() {
 }
 
 function deleteCurrent() {
-  const item = currentItem()
-  if (!item) return
   error.value = ''
-  if (store.deleteObject(item.id)) {
+  const target = referenceTarget.value
+  if (target) {
+    const item = currentItem()
+    if (!item) return
+    deleteReferenceSelection(target.state, target.index)
     show.value = false
-    emit('deleted', item.id)
+    emit('deleted', [item.id])
     return
   }
-  error.value = '删除失败，请刷新后重试'
+  const requested = requestedIds()
+  const ids = requested.filter(id => store.objects.some(object => object.kind === 'furniture' && object.id === id))
+  if (!ids.length) {
+    show.value = false
+    if (requested.length) emit('dismissed', requested)
+    return
+  }
+  // 历史恢复后目标可能已部分消失：不在缺失对象上做整组删除。
+  if (ids.length !== requested.length) {
+    show.value = false
+    emit('dismissed', requested)
+    return
+  }
+  const first = store.objects.find((object): object is FurnitureObject => object.kind === 'furniture' && object.id === ids[0])
+  const deleted = ids.length === 1
+    ? store.deleteObject(ids[0]!)
+    : !!first?.zoneId && store.deleteFurnitureGroup(ids, first.zoneId)
+  if (!deleted) {
+    error.value = '删除失败，请刷新后重试'
+    return
+  }
+  show.value = false
+  emit('deleted', ids)
 }
 
 function apply() {
   if (!props.item) return
   error.value = ''
-  const ids = props.itemIds?.length ? props.itemIds : [props.item.id]
+  const target = referenceTarget.value
+  if (target) {
+    if (props.item.w === width.value && props.item.h === depth.value) {
+      show.value = false
+      emit('applied', '尺寸未变化，无需更新')
+      return
+    }
+    const result = resizeReferenceSelection(target.state, width.value, depth.value, target.index)
+    if (result) {
+      error.value = result
+      return
+    }
+    show.value = false
+    emit('applied', `已调整草稿尺寸为 ${width.value}×${depth.value}mm，应用当前方案后生效`)
+    return
+  }
+  const ids = requestedIds()
+  if (!ids.length || !ids.every(id => store.objects.some(object => object.kind === 'furniture' && object.id === id))) {
+    show.value = false
+    emit('dismissed', ids)
+    return
+  }
   const idSet = new Set(ids)
   const selectedItems = store.objects.filter((object): object is FurnitureObject => object.kind === 'furniture' && idSet.has(object.id))
   const changedCount = selectedItems.filter(item => item.w !== width.value || item.h !== depth.value).length
@@ -213,7 +324,7 @@ function apply() {
       emit('applied', result)
       return
     }
-    error.value = result.includes('超出空间边界') || result.includes('超出已启用的家具布置区')
+    error.value = result.includes('超出空间边界')
       ? `${result}。请缩小宽度或深度，也可先移动家具再重试。`
       : result
     return
@@ -222,19 +333,42 @@ function apply() {
   emit('applied', `已更新 ${changedCount} 个家具尺寸为 ${width.value}×${depth.value}mm`)
 }
 
-function onWindowKeydown(event: KeyboardEvent) {
-  if (
-    !show.value
-    || replacing.value
-    || event.key !== 'Enter'
-    || event.defaultPrevented
-    || event.repeat
-    || event.isComposing
-    || event.altKey
-    || event.ctrlKey
-    || event.metaKey
-    || event.shiftKey
-  ) return
+function isTypingTarget(target: EventTarget | null) {
+  const element = target instanceof Element ? target : null
+  if (!element) return false
+  if (element instanceof HTMLElement && element.isContentEditable) return true
+  return !!element.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')
+}
+
+/** 其它弹层或原生 showModal/3D 白模在上层时，不越层操作画布。 */
+function anotherModalIsOpen() {
+  const modals = Array.from(document.querySelectorAll('[aria-modal="true"]'))
+  if (modals.some(element => element !== dialogElement.value)) return true
+  return !!document.querySelector('dialog:modal, [data-testid="white-model-preview"]')
+}
+
+/** 撤销/恢复会替换实时对象，同步输入框并放弃未提交的旋转预览。 */
+function syncDialogAfterHistory() {
+  emit('rotate-preview', null)
+  rotateAngle.value = 45
+  rotateDirty.value = false
+  error.value = ''
+  const requested = requestedIds()
+  const remaining = requested.filter(id => store.objects.some(object => object.kind === 'furniture' && object.id === id))
+  if (!remaining.length || remaining.length !== requested.length) {
+    show.value = false
+    if (requested.length) emit('dismissed', requested)
+    return
+  }
+  // 批量改尺寸的宽深是用户目标值，不用首件覆盖；只让 displayItem 更新“当前占地”。
+  if (isSingle.value && liveItem.value) {
+    width.value = Math.round(liveItem.value.w)
+    depth.value = Math.round(liveItem.value.h)
+  }
+}
+
+function handleEnterKey(event: KeyboardEvent) {
+  if (replacing.value || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
   const target = event.target
   if (target instanceof Element) {
     if (target.closest('[data-testid="size-dialog-rotate-angle-form"]')) return
@@ -243,6 +377,32 @@ function onWindowKeydown(event: KeyboardEvent) {
   }
   event.preventDefault()
   apply()
+}
+
+function onWindowKeydown(event: KeyboardEvent) {
+  if (!show.value || props.shortcutsBlocked || event.defaultPrevented || event.isComposing) return
+  if (anotherModalIsOpen()) return
+  if (event.key === 'Enter') { handleEnterKey(event); return }
+  if (replacing.value || isTypingTarget(event.target)) return
+  if (event.key === 'Delete' || event.key === 'Backspace') {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
+    // Backspace 不能触发浏览器后退。
+    event.preventDefault()
+    deleteCurrent()
+    return
+  }
+  // 参考草稿不在正式排版历史栈中，Ctrl+Z/Y 不应修改正式家具。
+  if (isReference.value) return
+  // 与 CanvasToolbar 一致：仅 Ctrl，不带 Meta/Alt/Shift；空历史不消费事件。
+  if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+  const key = event.key.toLowerCase()
+  if (key !== 'z' && key !== 'y') return
+  if (key === 'z' && !store.undoStack.length) return
+  if (key === 'y' && !store.redoStack.length) return
+  event.preventDefault()
+  if (key === 'z') store.undo()
+  else store.redo()
+  syncDialogAfterHistory()
 }
 
 function onBackdropClick() {
@@ -274,7 +434,7 @@ onBeforeUnmount(() => {
         :style="position ? { left: `${position.left}px`, top: `${position.top}px`, width: `${position.width}px` } : undefined"
       >
         <header class="flex items-center justify-between border-b border-line px-3 py-2">
-          <h2 class="text-[11px] font-bold">修改尺寸 · {{ item?.label || '家具' }}</h2>
+          <h2 class="text-[11px] font-bold">修改尺寸 · {{ displayItem?.label || '家具' }}</h2>
           <button aria-label="关闭" class="px-1 py-0.5 text-muted" @click="show = false">✕</button>
         </header>
         <form v-if="replacing" class="space-y-2 p-3" @submit.prevent="replaceCurrent" @keydown.esc.prevent.stop="cancelReplacement">
@@ -306,7 +466,7 @@ onBeforeUnmount(() => {
                 <input v-model.number="depth" type="number" min="10" step="50" data-size-dimension class="mt-1 w-full rounded-none border border-line bg-white px-2 py-1.5 text-[11px]">
               </label>
             </div>
-            <p class="mt-1.5 text-[10px] text-muted">当前占地 {{ Math.round(item?.w || 0) }}×{{ Math.round(item?.h || 0) }}mm</p>
+            <p class="mt-1.5 text-[10px] text-muted">当前占地 {{ Math.round(displayItem?.w || 0) }}×{{ Math.round(displayItem?.h || 0) }}mm</p>
             <button class="mt-2 w-full rounded-none bg-bronze py-1.5 text-[11px] font-semibold text-white" @click="apply">应用尺寸</button>
           </div>
           <div v-if="boundProduct" class="flex w-27 flex-none flex-col self-stretch max-[420px]:w-full max-[420px]:flex-row max-[420px]:items-center max-[420px]:gap-2" data-testid="size-dialog-product">
@@ -331,12 +491,17 @@ onBeforeUnmount(() => {
             <p class="mt-1 flex-none text-[6.3px] leading-tight text-muted max-[420px]:min-w-0 max-[420px]:flex-1 max-[420px]:text-[10px]" title="商品规格（mm）">{{ productDims }}</p>
           </div>
           <div v-if="showActions" class="w-24 flex-none self-stretch max-[420px]:w-full" data-testid="size-dialog-actions">
-            <div class="absolute inset-y-3 right-3 grid w-24 auto-rows-fr gap-1 max-[420px]:static max-[420px]:w-full max-[420px]:auto-rows-[minmax(28px,auto)] max-[420px]:grid-cols-2" role="group" aria-label="当前模块操作">
-              <button v-if="canEditGroup" type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-edit-group" @click="editCurrentGroup">组合尺寸调整</button>
-              <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-replace" @click="openReplacement">原位换图例</button>
-              <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-mirror" @click="mirrorCurrent">水平镜像</button>
-              <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-duplicate" @click="duplicateCurrent">复制</button>
-              <button type="button" class="min-h-0 rounded-none border border-line bg-white px-1 text-[10px] leading-none text-[#596252] hover:bg-[#f7f9f4]" data-testid="size-dialog-rotate-90" @click="rotateCurrent">旋转90°</button>
+            <!-- 桌面普通模式绝对定位、不撑高弹窗；窄屏普通模式及组合模式进入文档流，避免遮挡或按钮溢出 -->
+            <div class="grid w-24 auto-rows-auto gap-1 max-[420px]:w-full max-[420px]:auto-rows-[minmax(28px,auto)] max-[420px]:grid-cols-2" :class="canEditGroup ? 'static' : 'absolute inset-y-3 right-3 max-[420px]:static'" role="group" aria-label="当前模块操作">
+              <button v-if="canEditGroup" type="button" class="flex min-h-6 items-center justify-center rounded-none border border-line bg-white px-1 text-center text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7" data-testid="size-dialog-edit-group" @click="editCurrentGroup">组合尺寸调整</button>
+              <!-- 高频操作使用两列网格，行高随内容增加 -->
+              <div class="grid grid-cols-2 gap-1 max-[420px]:col-span-2">
+                <button type="button" class="min-h-6 flex items-center justify-center rounded-none border border-line bg-white px-0.5 text-center text-balance text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7 max-[420px]:px-2" data-testid="size-dialog-replace" @click="openReplacement">原位换图例</button>
+                <button type="button" class="min-h-6 flex items-center justify-center rounded-none border border-line bg-white px-0.5 text-center text-balance text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7 max-[420px]:px-2" data-testid="size-dialog-duplicate" @click="duplicateCurrent">单个复制</button>
+                <button type="button" class="min-h-6 flex items-center justify-center rounded-none border border-line bg-white px-0.5 text-center text-balance text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7 max-[420px]:px-2" data-testid="size-dialog-mirror" @click="mirrorCurrent('x')">水平镜像</button>
+                <button v-if="!isReference" type="button" class="min-h-6 flex items-center justify-center rounded-none border border-line bg-white px-0.5 text-center text-balance text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7 max-[420px]:px-2" data-testid="size-dialog-mirror-y" @click="mirrorCurrent('y')">垂直镜像</button>
+                <button type="button" class="min-h-6 flex items-center justify-center rounded-none border border-line bg-white px-0.5 text-center text-balance text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7 max-[420px]:px-2" :class="!isReference && 'col-span-2'" data-testid="size-dialog-rotate-90" @click="rotateCurrent">旋转90°</button>
+              </div>
               <form class="flex min-h-0 items-center gap-1 text-[10px] text-[#596252]" data-testid="size-dialog-rotate-angle-form" title="输入相对当前方向的旋转角度，顺时针为正；Enter 或失焦应用，Esc 放弃" @submit.prevent="commitRotation">
                 <span class="flex-none">旋转</span>
                 <input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="当前模块旋转角度（度，顺时针为正）" class="h-full min-w-0 flex-1 rounded-none border border-line bg-white px-1 py-0 text-[10px] leading-none" data-testid="size-dialog-rotate-angle" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotation" @keydown.esc.prevent="discardRotation" @blur="commitRotation">

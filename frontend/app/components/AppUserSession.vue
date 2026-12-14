@@ -2,7 +2,7 @@
 import { authEnabled } from '~/composables/useAuth'
 import { canViewDealerTeams } from '~/composables/useDealerTeams'
 import { UserGroupIcon } from '@heroicons/vue/24/outline'
-import { isWorkspaceEmployee, workspaceOwnerLabel } from '~/utils/workspaceType'
+import { isWorkspaceEmployee } from '~/utils/workspaceType'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 
 const auth = useAuth()
@@ -18,35 +18,16 @@ const pricingOpen = ref(false)
 const panelStyle = ref<Record<string, string>>({})
 const hasRecentQuote = ref(false)
 const accountBadge = ref<number | null>(null)
-const favoriteCount = ref<number | null>(null)
 const badgesLoading = ref(false)
 const badgesLoaded = ref(false)
 let closeTimer: ReturnType<typeof setTimeout> | null = null
 let badgeGeneration = 0
-let favoriteGeneration = 0
-let favoriteCountLoaded = false
-let favoriteLoading = false
 let sidebarObserver: ResizeObserver | null = null
 
 const showDealerEntries = computed(() => !authEnabled || user.value?.role === 'DEALER')
 const showQuoteEntry = computed(() => !auth.isDataEntry.value && (showDealerEntries.value || workspace.projects.some(project =>
   projectPermissionsFor(project, user.value?.userId).includes('QUOTE_READ'))))
 const displayName = computed(() => user.value?.displayName || user.value?.username || (authEnabled ? '' : '本地开发'))
-const roleLabel = computed(() => {
-  const account = user.value
-  if (!account) return ''
-  if (account.role === 'ADMIN') return '系统管理员'
-  if (account.role === 'DATA_ENTRY') return '数据录入员'
-  if (account.role === 'DEALER') return workspaceOwnerLabel(account.workspaceType)
-  if (account.factorySales) return '厂家业务员'
-  if (!workspace.initialized) return ''
-
-  const project = workspace.currentProject
-  if (project?.leader?.userId === account.userId) return '项目负责人'
-  const collaborator = project?.collaborators.find(member => member.userId === account.userId)
-  if (collaborator) return collaborator.factorySales ? '厂家业务员' : '项目协作者'
-  return ''
-})
 const avatarChar = computed(() => (displayName.value.trim()[0] || '').toUpperCase())
 const quoteProject = computed(() => workspace.currentProject || workspace.projects[0] || null)
 const pricingProject = computed(() => {
@@ -147,29 +128,14 @@ function handleDocumentKeydown(event: KeyboardEvent) {
 }
 
 async function loadMenuBadges(force = false) {
-  void loadFavoriteBadge(force)
-  if (showDealerEntries.value) void loadDealerBadges(force)
-}
-
-async function loadFavoriteBadge(force = false) {
-  if (favoriteLoading || (favoriteCountLoaded && !force)) return
-  favoriteLoading = true
-  const generation = ++favoriteGeneration
-  const result = await api.loadFavoriteProductIds().catch(() => null)
-  favoriteLoading = false
-  if (generation !== favoriteGeneration || result === null) return
-  favoriteCount.value = result.length
-  favoriteCountLoaded = true
-}
-
-async function loadDealerBadges(force = false) {
+  if (!showQuoteEntry.value && !showDealerEntries.value) return
   if (badgesLoading.value || (badgesLoaded.value && !force)) return
   const generation = ++badgeGeneration
   badgesLoading.value = true
   const projectId = quoteProject.value?.projectId || ''
   const [quoteResult, membersResult] = await Promise.allSettled([
     projectId ? api.latestProjectQuotation(projectId) : Promise.resolve(null),
-    api.listWorkspaceUsers(),
+    showDealerEntries.value ? api.listWorkspaceUsers() : Promise.resolve([]),
   ])
   if (generation !== badgeGeneration) return
 
@@ -177,7 +143,7 @@ async function loadDealerBadges(force = false) {
   accountBadge.value = membersResult.status === 'fulfilled'
     ? membersResult.value.filter(member => member.status === 'active' && isWorkspaceEmployee(member, user.value?.userId)).length
     : null
-  badgesLoaded.value = quoteResult.status === 'fulfilled' && membersResult.status === 'fulfilled'
+  badgesLoaded.value = true
   badgesLoading.value = false
 }
 
@@ -231,26 +197,11 @@ watch(() => route.fullPath, () => {
   badgesLoaded.value = false
   hasRecentQuote.value = false
   accountBadge.value = null
-  favoriteGeneration++
-  favoriteCountLoaded = false
-  favoriteLoading = false
-  favoriteCount.value = null
-})
-
-// 同页收藏保存/删除收藏夹后，侧栏收藏数立即失效并重取
-const favoriteCountVersion = useState('favorite-count-version', () => 0)
-watch(favoriteCountVersion, () => {
-  favoriteGeneration++
-  favoriteCountLoaded = false
-  favoriteLoading = false
-  favoriteCount.value = null
-  if (open.value) void loadFavoriteBadge(true)
 })
 
 onBeforeUnmount(() => {
   clearCloseTimer()
   badgeGeneration++
-  favoriteGeneration++
   window.removeEventListener('resize', updatePanelPosition)
   window.removeEventListener('scroll', updatePanelPosition, true)
   document.removeEventListener('pointerdown', handleDocumentPointerDown)
@@ -281,11 +232,9 @@ onBeforeUnmount(() => {
       <span v-if="avatarChar" class="grid h-8 w-8 flex-none place-items-center rounded-full bg-accent-tint text-xs font-semibold text-accent-ink" aria-hidden="true">{{ avatarChar }}</span>
       <span class="min-w-0 flex-1">
         <span class="block truncate text-xs">{{ displayName }}</span>
-        <span v-if="roleLabel" class="mt-0.5 block text-[10px] text-muted" data-testid="user-session-role">{{ roleLabel }}</span>
+        <span v-if="user?.factorySales" class="mt-0.5 block text-[10px] text-muted" data-testid="user-session-role">厂家业务员</span>
       </span>
-      <AppIcon name="chevronDown" size="3.5" class="text-muted transition" :class="{ 'rotate-180': open }" />
     </button>
-    <button v-if="authEnabled" type="button" class="flex-none rounded-lg px-2 py-1 text-xs text-muted hover:bg-cream hover:text-ink" @click="logout">退出登录</button>
 
     <Transition name="workspace-center-panel">
       <div
@@ -300,7 +249,6 @@ onBeforeUnmount(() => {
         @pointerleave="handlePointerLeave"
       >
         <aside class="bg-bg p-2.5">
-          <div class="px-2.5 pb-2 pt-1 text-[10px] tracking-[0.12em] text-muted">工作区中心</div>
           <NuxtLink
             to="/favorites"
             class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition"
@@ -309,7 +257,6 @@ onBeforeUnmount(() => {
           >
             <AppIcon name="heartSolid" size="4" />
             <span>收藏</span>
-            <span v-if="favoriteCount" class="ml-auto rounded-full bg-white/70 px-1.5 py-0.5 text-[9px] font-medium text-bronze-dark">{{ favoriteCount }}</span>
           </NuxtLink>
           <NuxtLink
             v-if="showQuoteEntry"
@@ -339,6 +286,15 @@ onBeforeUnmount(() => {
             <span>项目系数</span>
           </button>
           <NuxtLink
+            to="/workspace/personal-center"
+            class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition"
+            :class="route.path === '/workspace/personal-center' ? 'bg-accent-tint font-semibold text-bronze-dark' : 'text-muted hover:bg-accent-tint'"
+            @click="closePanel()"
+          >
+            <AppIcon name="userCircle" size="4" />
+            <span>个人中心</span>
+          </NuxtLink>
+          <NuxtLink
             v-if="showDealerEntries"
             to="/workspace/users"
             class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition"
@@ -349,6 +305,17 @@ onBeforeUnmount(() => {
             <span>工作区账号</span>
             <span v-if="accountBadge !== null" title="在用员工数" class="ml-auto rounded-full bg-white/70 px-1.5 py-0.5 text-[9px] font-medium text-bronze-dark">{{ accountBadge }}</span>
           </NuxtLink>
+          <template v-if="authEnabled">
+            <div class="my-1.5 h-px bg-line" aria-hidden="true"></div>
+            <button
+              type="button"
+              class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-muted transition hover:bg-accent-tint"
+              @click="logout"
+            >
+              <AppIcon name="door" size="4" />
+              <span>退出登录</span>
+            </button>
+          </template>
         </aside>
       </div>
     </Transition>

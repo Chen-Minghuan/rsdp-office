@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { createReviewConfirmMock, fulfillReviewConfirm, confirmAllReviews } from './helpers/review-confirm-mock.mjs'
@@ -40,28 +42,30 @@ try {
     if (fulfillReviewConfirm(reviewMock, route)) return
     const path = new URL(route.request().url()).pathname
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
-      const project = { projectId: 'OFFICE-PROJECT-001', name: '模块选择测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER' }, collaborators: [], referenceImages: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
+      const project = { projectId: 'OFFICE-PROJECT-001', name: '模块选择测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: [project] }) })
     }
     const data = path.endsWith('/floor-plan/MEETING-TEST') ? source : path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : []
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
   })
   const state = () => page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
-  const catalog = page.getByTestId('unit-module-catalog')
+  const appliedModules = async () => (await state()).objects.filter(item => item.layoutGroupId === 'auto:MEETING-ROOM')
   await page.goto(`${baseUrl}/canvas?analysisId=MEETING-TEST`, { waitUntil: 'networkidle' })
   await page.locator('.review-rooms').getByRole('button', { name: '选择空间 测试会议室', exact: true }).waitFor()
   await confirmAllReviews(page)
   await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
   const errors=[]
   page.on('pageerror',error=>errors.push(error.message))
-  const choose = async (id, category) => {
-    await page.getByTestId('tab-product-selection').click()
-    const section = catalog.locator('details').filter({hasText: category})
-    if (!await section.getAttribute('open').then(value => value !== null)) await section.locator('summary').click()
-    await catalog.locator('[data-auto-module-id="'+id+'"]').click()
-    assert.equal(await page.getByTestId('tab-auto-layout').getAttribute('aria-selected'),'true','selection returns to automatic layout')
+  const automaticModule = page.getByLabel('自动布局家具模块')
+  const choose = async (id) => {
+    await page.getByTestId('tab-auto-layout').click()
+    const category = page.getByTestId('functional-category-workstation')
+    if (await category.getAttribute('aria-pressed') !== 'true') await category.click()
+    await page.getByRole('tab', { name: '调整参数', exact: true }).click()
+    await automaticModule.selectOption(id)
+    assert.equal(await automaticModule.inputValue(), id)
   }
-  await choose('desk-straight','职员桌')
+  await choose('desk-straight')
   await page.getByRole('spinbutton',{name:'目标人数',exact:true}).fill('6')
   await page.getByRole('tab',{name:'选择排布',exact:true}).click()
   assert.equal(await page.getByRole('button',{name:'一字单排',exact:true}).count(),1)
@@ -72,13 +76,13 @@ try {
   await page.getByTestId('layout-unchanged').waitFor()
   assert.ok((await state()).objects.filter(item=>item.layoutRole==='primary').every(item=>item.furnitureTemplateId==='desk-straight'))
   await page.getByTestId('auto-confirm-recommend').click()
-  assert.equal(await page.getByTestId('tab-style-recommendation').getAttribute('aria-selected'),'true','automatic layout can confirm and open recommendations directly')
+  await page.getByTestId('scheme-step-select').waitFor()
+  assert.equal(await page.getByTestId('scheme-step-select').getAttribute('aria-pressed'), 'true', 'automatic layout can confirm and open recommendations directly')
   await page.reload({waitUntil:'networkidle'})
-  await choose('desk-straight','职员桌')
+  await choose('desk-straight')
   await page.getByTestId('layout-unchanged').waitFor()
-  await page.getByTestId('tab-product-selection').click()
-  assert.equal(await catalog.locator('[data-module-id="desk-straight"]').getAttribute('aria-pressed'),'true','刷新后重新选择职员桌')
-  await choose('desk-screen-l','职员桌')
+  assert.equal(await automaticModule.inputValue(), 'desk-straight', '刷新后重新选择职员桌')
+  await choose('desk-screen-l')
   await page.getByRole('tab',{name:'调整参数',exact:true}).click()
   await page.getByRole('spinbutton',{name:'模块宽度（毫米）',exact:true}).fill('1500')
   await page.getByRole('tab',{name:'选择排布',exact:true}).click()
@@ -87,24 +91,24 @@ try {
   await page.getByRole('tab',{name:'调整参数',exact:true}).click()
   assert.equal(await page.getByRole('spinbutton',{name:'模块宽度（毫米）',exact:true}).inputValue(),'1500','preset does not reset size')
   await page.getByTestId('apply-layout').click()
+  const appliedScreens = await appliedModules()
+  assert.ok(appliedScreens.length && appliedScreens.every(item => item.furnitureTemplateId === 'desk-screen-l' && item.w === 1500))
   await page.reload({waitUntil:'networkidle'})
-  await choose('desk-screen-l','职员桌')
-  await page.getByTestId('layout-unchanged').waitFor()
-  await page.getByTestId('tab-product-selection').click()
-  assert.equal(await catalog.locator('[data-module-id="desk-screen-l"]').getAttribute('aria-pressed'),'true')
-  await choose('cabinet-mobile','收纳')
+  await page.getByTestId('office-design-canvas').waitFor()
+  assert.deepEqual(await appliedModules(), appliedScreens, '已应用的屏风卡位和自定义宽度在刷新后保留')
+  await choose('cabinet-mobile')
   await page.getByRole('spinbutton',{name:'目标数量',exact:true}).fill('3')
   await page.getByRole('tab',{name:'选择排布',exact:true}).click()
   await page.getByRole('button',{name:'按场地排布',exact:true}).click()
   assert.equal(Number((await page.getByTestId('module-capacity').innerText()).replace(/[^0-9]/g,'')),3)
   await page.getByTestId('apply-layout').click()
-  await page.getByRole('button',{name:'确认当前排版',exact:false}).click()
+  await page.getByTestId('auto-confirm-recommend').click()
   await page.reload({waitUntil:'networkidle'})
-  await choose('cabinet-mobile','收纳')
-  await page.getByTestId('layout-unchanged').waitFor()
-  assert.equal((await state()).objects.filter(item=>item.layoutGroupId==='auto:MEETING-ROOM').length,3)
-  assert.ok((await state()).objects.filter(item=>item.layoutGroupId==='auto:MEETING-ROOM').every(item=>item.layoutConfirmed&&item.furnitureTemplateId==='cabinet-mobile'))
-  await page.screenshot({ path: process.env.MODULE_SELECTION_SCREENSHOT_PATH || 'C:/Users/cmh/AppData/Local/Temp/rsdp-module-selection.png' })
+  await page.getByTestId('office-design-canvas').waitFor()
+  const cabinets = await appliedModules()
+  assert.equal(cabinets.length, 3)
+  assert.ok(cabinets.every(item => item.layoutConfirmed && item.furnitureTemplateId === 'cabinet-mobile'))
+  await page.screenshot({ path: process.env.MODULE_SELECTION_SCREENSHOT_PATH || join(tmpdir(), 'rsdp-module-selection.png') })
   assert.deepEqual(errors,[])
   console.log('PASS: unrestricted meeting furniture, one module selector, compatible presets, no automatic tab change, size retention, screen persistence, generic quantity confirmation and reload')
 } finally {

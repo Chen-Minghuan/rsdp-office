@@ -20,6 +20,8 @@ import java.io.IOException;
 public class AuthFilter extends OncePerRequestFilter {
     public static final String SESSION_ID = "rsdp.auth.sessionId";
 
+    static final String EXPECTED_USER_HEADER = "X-Office-Expected-User";
+
     private final AuthService auth;
     private final ObjectMapper objectMapper;
 
@@ -43,12 +45,13 @@ public class AuthFilter extends OncePerRequestFilter {
         throws ServletException, IOException {
         AuthService.SessionCheck check = auth.checkSession(request);
         if (check.user() == null) {
-            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-            response.setCharacterEncoding("UTF-8");
-            Result<Void> result = Result.fail("请先登录");
-            result.setCode(HttpServletResponse.SC_UNAUTHORIZED);
-            objectMapper.writeValue(response.getWriter(), result);
+            reject(response, HttpServletResponse.SC_UNAUTHORIZED, "请先登录");
+            return;
+        }
+        // 标签页共用 Cookie。确认界面发起请求时的账号仍与当前会话一致，再交给业务处理。
+        String expectedUserId = request.getHeader(EXPECTED_USER_HEADER);
+        if (expectedUserId != null && !expectedUserId.equals(check.user().getUserId())) {
+            reject(response, HttpServletResponse.SC_CONFLICT, "登录账号已变化，请刷新页面后重试");
             return;
         }
         if (check.renewedToken() != null) {
@@ -64,5 +67,14 @@ public class AuthFilter extends OncePerRequestFilter {
         } finally {
             CurrentUserContext.clear();
         }
+    }
+
+    private void reject(HttpServletResponse response, int status, String message) throws IOException {
+        response.setStatus(status);
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        response.setCharacterEncoding("UTF-8");
+        Result<Void> result = Result.fail(message);
+        result.setCode(status);
+        objectMapper.writeValue(response.getWriter(), result);
     }
 }

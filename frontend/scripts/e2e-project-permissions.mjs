@@ -48,7 +48,6 @@ try {
     projectId, name: '权限测试项目', customerRequirements: '', requirementsRevision: 1, status: 'DESIGNING',
     leader: { ...directory['LEAD-1'], role: 'LEADER', permissions: ['READ', 'EDIT', 'MANAGE_MEMBERS'] },
     collaborators: [{ ...directory['COLLAB-1'], role: 'COLLABORATOR', permissions: [] }],
-    referenceImages: [],
     floors: [{ floorId, projectId, name: '1F', sortOrder: 0, referenceImages: [] }],
   }
   const putBodies = []
@@ -114,7 +113,7 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
 
-  const benchUrl = `${baseUrl}/workspace/project-bench?view=overview&floorId=${floorId}`
+  const benchUrl = `${baseUrl}/workspace/project-bench?floorId=${floorId}`
   const tree = page.locator('section[aria-label="项目与楼层"]')
   const dialog = page.locator('form', { hasText: /编辑项目与楼层|管理项目成员/ })
   // 需求面板也有「编辑」按钮；项目设置入口按 title 区分（随权限为「编辑项目名称和楼层名称」或「管理项目成员」）
@@ -190,7 +189,7 @@ try {
   assert.equal(await tree.getByRole('button', { name: '＋ 添加新楼层' }).count(), 0, '无 EDIT 时不得显示添加楼层入口')
   await tree.getByRole('button', { name: /权限测试项目/ }).dblclick()
   assert.equal(await page.locator('input[aria-label="双击编辑项目名称"]').count(), 0, '无 EDIT 时双击项目名不得进入编辑')
-  await page.locator('[data-testid="workspace-center-trigger"]').click()
+  await page.locator('[data-testid="workspace-center-trigger"]').hover()
   const panel = page.locator('[data-testid="workspace-center-panel"]')
   await panel.waitFor()
   assert.equal(await panel.getByText('商品报价').count(), 0, '无 QUOTE_READ 时用户面板不得显示商品报价入口')
@@ -214,12 +213,12 @@ try {
   assert.equal(await page.getByRole('button', { name: /导出方案清单 CSV/ }).count(), 0, '无 EXPORT_PROJECT 时不得显示导出方案清单入口')
   assert.equal(await page.getByRole('button', { name: /确认方案/ }).count(), 0, '无 EDIT 时不得显示确认方案入口')
   assert.equal(await page.getByRole('link', { name: /返回继续设计/ }).count(), 0, '无 EDIT 时不得显示返回继续设计入口')
-  await page.getByRole('link', { name: /查看空间总览/ }).waitFor()
+  assert.equal(await page.getByRole('link', { name: /查看空间总览/ }).count(), 0, '方案摘要不得显示查看空间总览入口')
 
   // 场景 4（QUOTE_READ 无 EXPORT_QUOTE）：报价可见，导出及毛利隐藏。
   project.collaborators[0].permissions = ['READ', 'QUOTE_READ']
   await page.goto(benchUrl, { waitUntil: 'networkidle' })
-  await page.locator('[data-testid="workspace-center-trigger"]').click()
+  await page.locator('[data-testid="workspace-center-trigger"]').hover()
   await panel.waitFor()
   await panel.getByText('商品报价').waitFor()
   await page.keyboard.press('Escape')

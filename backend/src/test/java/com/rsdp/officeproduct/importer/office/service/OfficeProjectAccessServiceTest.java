@@ -101,6 +101,14 @@ class OfficeProjectAccessServiceTest {
         when(currentUser.currentUser()).thenReturn(user);
     }
 
+    private void enforcementOnAdmin(String userId) {
+        when(currentUser.authEnabled()).thenReturn(true);
+        OfficeUser user = new OfficeUser();
+        user.setUserId(userId);
+        user.setIsSystemAdmin(true);
+        when(currentUser.currentUser()).thenReturn(user);
+    }
+
     private void addMember(String projectId, String userId, String role) {
         OfficeProjectMember member = new OfficeProjectMember();
         member.setProjectId(projectId);
@@ -371,6 +379,43 @@ class OfficeProjectAccessServiceTest {
         enforcementOn("USR-D1", "W1");
         currentUser.currentUser().setRole("DEALER");
         assertEquals(Set.of("P1", "P2"), access.accessibleProjectIds());
+    }
+
+    @Test void systemAdminUsesDedicatedOversightInsteadOfTheProjectWorkspace() {
+        addWorkspace("W1", "USR-D1");
+        addWorkspace("W2", "USR-D2");
+        addProject("P1", "W1");
+        addProject("P2", "W2");
+        addFloor("F2", "P2");
+        enforcementOnAdmin("USR-ADMIN");
+
+        assertTrue(access.accessibleProjectIds().isEmpty());
+        assertTrue(access.isSystemAdminView());
+        assertThrows(AccessDeniedException.class, () -> access.requireProjectRead("P2"));
+        assertThrows(AccessDeniedException.class, () -> access.requireMember("P2"));
+        assertThrows(AccessDeniedException.class, () -> access.requireFloorPermission("F2", OfficeProjectPermission.READ));
+        assertThrows(AccessDeniedException.class, () -> access.requirePermission("P2", OfficeProjectPermission.QUOTE_READ));
+        assertFalse(access.canManageStatus(projects.get("P2"), List.of()));
+
+        assertThrows(AccessDeniedException.class,
+            () -> access.requirePermission("P2", OfficeProjectPermission.EDIT));
+        assertThrows(AccessDeniedException.class,
+            () -> access.requirePermission("P2", OfficeProjectPermission.MARGIN_READ));
+        assertThrows(AccessDeniedException.class,
+            () -> access.requirePermission("P2", OfficeProjectPermission.EXPORT_QUOTE));
+        assertThrows(AccessDeniedException.class, () -> access.requireWorkspaceOwner("P2"));
+        assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
+    }
+
+    @Test void systemAdminWithLegacyLeaderMembershipStillAuditsReadOnly() {
+        addProject("P1", null);
+        addMember("P1", "USR-ADMIN", "LEADER");
+        enforcementOnAdmin("USR-ADMIN");
+
+        assertThrows(AccessDeniedException.class, () -> access.requireProjectRead("P1"));
+        assertFalse(access.canManageStatus(projects.get("P1"), members));
+        assertThrows(AccessDeniedException.class, () -> access.requireStatusManager("P1"));
+        assertThrows(AccessDeniedException.class, () -> access.requireMember("P1"));
     }
 
     private List<String> params(QueryWrapper<?> query) {

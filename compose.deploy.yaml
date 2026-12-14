@@ -47,6 +47,10 @@ services:
       RSDP_OFFICE_LOCAL_PRODUCT_EMBEDDING_URL: ${RSDP_OFFICE_LOCAL_PRODUCT_EMBEDDING_URL:-https://dashscope.aliyuncs.com/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding}
       DASHSCOPE_BASE_URL: ${DASHSCOPE_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
       RSDP_REQUIREMENTS_SUMMARY_MODEL: ${RSDP_REQUIREMENTS_SUMMARY_MODEL:-qwen3-vl-plus}
+      RSDP_REQUIREMENTS_ATTACHMENTS_STORAGE_DIRECTORY: /app/private/requirement-attachments
+      RSDP_REQUIREMENTS_ATTACHMENTS_MAX_FILES_PER_PROJECT: ${RSDP_REQUIREMENTS_ATTACHMENTS_MAX_FILES_PER_PROJECT:-10}
+      RSDP_REQUIREMENTS_ATTACHMENTS_MAX_FILE_BYTES: ${RSDP_REQUIREMENTS_ATTACHMENTS_MAX_FILE_BYTES:-20971520}
+      RSDP_REQUIREMENTS_ATTACHMENTS_MAX_EXTRACTED_TEXT_CHARS: ${RSDP_REQUIREMENTS_ATTACHMENTS_MAX_EXTRACTED_TEXT_CHARS:-100000}
       RSDP_VISION_MODEL: ${RSDP_VISION_MODEL:-qwen3-vl-max}
       RSDP_VISION_URL: ${RSDP_VISION_URL:-}
       RSDP_VISION_REFINE_ROOM_CONTOURS: ${RSDP_VISION_REFINE_ROOM_CONTOURS:-true}
@@ -87,6 +91,7 @@ services:
       RSDP_OFFICE_PRODUCT_SYNC_DELAY_MS: ${RSDP_OFFICE_PRODUCT_SYNC_DELAY_MS:-20000}
     volumes:
       - ${RSDP_DATA_DIR:-/opt/rsdp-office/data}/uploads:/app/uploads
+      - ${RSDP_DATA_DIR:-/opt/rsdp-office/data}/requirement-attachments:/app/private/requirement-attachments
     healthcheck:
       test: [CMD, wget, -q, --spider, http://127.0.0.1:8082/actuator/health]
       interval: 10s

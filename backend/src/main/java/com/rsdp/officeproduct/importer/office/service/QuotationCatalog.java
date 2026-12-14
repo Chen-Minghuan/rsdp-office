@@ -21,6 +21,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /** 解析当前工作区可用的商品及报价来源。 */
@@ -86,7 +88,7 @@ class QuotationCatalog {
         missing.removeIf(LocalProductReference::isLocal);
         if (!missing.isEmpty()) {
             try {
-                String view = external ? visibility.projectViewMode(rule.workspaceId()) : visibility.resolveViewMode();
+                String view = external ? visibility.externalProjectViewMode(rule.workspaceId()) : visibility.resolveViewMode();
                 if (!"none".equals(view)) {
                     var hidden = external ? links.hiddenForProject(rule.workspaceId()) : links.hiddenRspuIds();
                     visible.putAll(visibleSharedProducts(view, missing, hidden));
@@ -109,7 +111,7 @@ class QuotationCatalog {
     }
 
     private Map<String, OfficeProductDto> loadProducts(Set<String> productIds) {
-        var products = localVariants(productIds);
+        var products = new HashMap<>(localCatalog.byVariantReferences(productIds));
         var sharedIds = new HashSet<>(productIds);
         sharedIds.removeIf(LocalProductReference::isLocal);
         sharedIds.removeAll(products.keySet());
@@ -125,7 +127,18 @@ class QuotationCatalog {
     }
 
     Map<String, BigDecimal> budgetPrices(String view, Set<String> productIds) {
-        var local = localVariants(productIds);
+        return budgetPrices(view, productIds, localCatalog.byVariantReferences(productIds), links::hiddenRspuIds);
+    }
+
+    /** 巡查预算使用已授权项目的本地规格、公共库开关和同款覆盖规则。 */
+    Map<String, BigDecimal> budgetPricesForProject(String workspaceId, Set<String> productIds) {
+        String view = visibility.projectViewMode(workspaceId);
+        return budgetPrices(view, productIds, localCatalog.byVariantReferences(workspaceId, productIds),
+            () -> links.hiddenForProject(workspaceId));
+    }
+
+    private Map<String, BigDecimal> budgetPrices(String view, Set<String> productIds,
+                                                 Map<String, OfficeProductDto> local, Supplier<Set<String>> hiddenRspus) {
         var prices = new HashMap<String, BigDecimal>();
         local.forEach((id, product) -> {
             if (positive(product.getPrice())) prices.put(id, product.getPrice());
@@ -135,7 +148,7 @@ class QuotationCatalog {
         sharedIds.removeAll(local.keySet());
         if (sharedIds.isEmpty() || "none".equals(view)) return prices;
         try {
-            var hidden = links.hiddenRspuIds();
+            var hidden = hiddenRspus.get();
             if (!hidden.isEmpty()) sharedIds.retainAll(visibleSharedProducts(view, sharedIds, hidden).keySet());
             if (!sharedIds.isEmpty()) {
                 catalogGateway.retailPrices(view, sharedIds).forEach((id, price) -> {
@@ -146,10 +159,6 @@ class QuotationCatalog {
             if (local.isEmpty()) throw unavailable;
         }
         return prices;
-    }
-
-    private Map<String, OfficeProductDto> localVariants(Set<String> ids) {
-        return new HashMap<>(localCatalog.byVariantReferences(ids));
     }
 
     private Map<String, OfficeProductDto> visibleSharedProducts(String view, Set<String> ids, Set<String> hidden) {

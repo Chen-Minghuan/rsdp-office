@@ -7,13 +7,15 @@ import { meetingFurnitureLinework } from '~/utils/meetingFurnitureLinework'
 import { meetingRingLinework } from '~/utils/meetingRingTable'
 import { tableFurnitureLinework } from '~/utils/tableFurnitureLinework'
 
-const props = defineProps<{ item: ManualFurnitureItem; selected?: boolean; invalid?: boolean; strokeScale?: number; showSeat?: boolean }>()
+const props = defineProps<{ item: ManualFurnitureItem; selected?: boolean; productSelected?: boolean; invalid?: boolean; strokeScale?: number; showSeat?: boolean }>()
 const template = computed(() => furnitureById.get(props.item.templateId))
 const deskTemplateId = computed(() => template.value?.seatlessOf || props.item.templateId)
 const w = computed(() => props.item.widthMm)
 const d = computed(() => props.item.depthMm)
 const referenceCode = computed(() => template.value?.reference?.code || '')
 const referencePaths = computed(() => meetingFurnitureLinework[referenceCode.value])
+// 开放线若填充会被 SVG 自动闭合，只有闭合主体路径复制到底层填色。
+const referenceFillPaths = computed(() => referencePaths.value?.filter(path => /z/i.test(path)) || [])
 const tableLinework = computed(() => tableFurnitureLinework[referenceCode.value || props.item.templateId])
 const ring = computed(() => meetingRingLinework(props.item.templateId, w.value, d.value))
 const wing = computed(() => Math.min(props.item.wingWidthMm ?? 550, w.value / 2, d.value / 2))
@@ -46,7 +48,7 @@ const cabinetModuleCount = computed(() => Math.max(1, Math.round(w.value / 400))
 </script>
 
 <template>
-  <g v-if="template" :transform="transform" class="manual-furniture-glyph" :class="{ selected, invalid }" :style="{ strokeWidth: (selected ? 2 : 1.3) * (strokeScale ?? 1) }">
+  <g v-if="template" :transform="transform" class="manual-furniture-glyph" :class="{ selected, 'product-selected': productSelected, invalid }" :style="{ strokeWidth: (selected ? 2 : 1.3) * (strokeScale ?? 1) }">
     <template v-if="ring">
       <path :d="ring.body" fill-rule="evenodd" />
       <path :d="ring.seams" fill="none" />
@@ -57,6 +59,9 @@ const cabinetModuleCount = computed(() => Math.max(1, Math.round(w.value / 400))
       <path class="table-feature" :d="tableLinework.feature" />
     </g>
     <g v-else-if="referencePaths" :data-reference-furniture="referenceCode" :transform="`scale(${w / 100} ${d / 100})`">
+      <g v-if="productSelected" stroke="none" pointer-events="none">
+        <path v-for="(path, index) in referenceFillPaths" :key="'fill-' + index" :d="path" />
+      </g>
       <rect width="100" height="100" fill="transparent" stroke="none" />
       <path v-for="(path, index) in referencePaths" :key="index" :d="path" fill="none" />
     </g>
@@ -198,6 +203,7 @@ const cabinetModuleCount = computed(() => Math.max(1, Math.round(w.value / 400))
 .manual-furniture-glyph .reference-guide { fill: none; stroke-dasharray: 4 3; }
 .manual-furniture-glyph .table-feature { fill: none; stroke-opacity: 0.85; stroke-linecap: round; }
 .manual-furniture-glyph .table-support { fill: none; stroke-opacity: 0.6; stroke-dasharray: 3 2; }
+.manual-furniture-glyph.product-selected { fill: var(--color-accent-tint); fill-opacity: 1; }
 .manual-furniture-glyph.selected { stroke: #306fcb; stroke-width: 2; }
 .manual-furniture-glyph.invalid { stroke: #c45c4c; }
 </style>

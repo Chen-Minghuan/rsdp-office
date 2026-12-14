@@ -85,9 +85,28 @@ public class OfficeProjectAccessService {
         if (!enforcementEnabled()) {
             return;
         }
-        if (!canAccessProject(currentUserOrNull(), requireProject(projectId))) {
+        OfficeUser user = currentUserOrNull();
+        if (isSystemAdmin(user) || !canAccessProject(user, requireProject(projectId))) {
             throw new AccessDeniedException("无权访问该项目");
         }
+    }
+
+    /**
+     * 读权限：项目成员、工作区主号或系统管理员。管理员只读巡查全部工作区，
+     * 写权限（EDIT、成员管理、导出等）仍按项目授权判断。
+     */
+    public void requireProjectRead(String projectId) {
+        if (!enforcementEnabled()) {
+            return;
+        }
+        if (!can(currentUserOrNull(), requireProject(projectId), OfficeProjectPermission.READ)) {
+            throw new AccessDeniedException("无权访问该项目");
+        }
+    }
+
+    /** 系统管理员巡查视图；认证关闭的开发模式不标记。 */
+    public boolean isSystemAdminView() {
+        return enforcementEnabled() && isSystemAdmin(currentUserOrNull());
     }
 
     public boolean can(String projectId, OfficeProjectPermission permission) {
@@ -122,7 +141,7 @@ public class OfficeProjectAccessService {
         }
         OfficeUser user = currentUserOrNull();
         OfficeDesignProject project = requireProject(projectId);
-        if (user == null || !"DEALER".equalsIgnoreCase(user.getRole())
+        if (user == null || isSystemAdmin(user) || !"DEALER".equalsIgnoreCase(user.getRole())
             || !isWorkspaceOwner(user, project.getWorkspaceId())) {
             throw new AccessDeniedException("只有经销商主号可以查看项目报价");
         }
@@ -188,7 +207,7 @@ public class OfficeProjectAccessService {
         if (floor == null) {
             throw new BusinessException("楼层不存在，请先创建项目和楼层");
         }
-        if (permission == OfficeProjectPermission.READ) requireMember(floor.getProjectId());
+        if (permission == OfficeProjectPermission.READ) requireProjectRead(floor.getProjectId());
         else requirePermission(floor.getProjectId(), permission);
     }
 
@@ -258,6 +277,10 @@ public class OfficeProjectAccessService {
             .anyMatch(member -> project.getProjectId().equals(member.getProjectId())
                 && (permission != OfficeProjectPermission.MARGIN_READ || OfficeProjectMember.ROLE_LEADER.equals(member.getRole()))
                 && permission.granted(member.getPermissionFlags()));
+    }
+
+    private boolean isSystemAdmin(OfficeUser user) {
+        return user != null && Boolean.TRUE.equals(user.getIsSystemAdmin());
     }
 
     /** 历史项目（无工作区）不限制账号归属；有工作区的项目要求账号同属。 */

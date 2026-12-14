@@ -1,4 +1,5 @@
-import type { AssignableUser, CreateProjectRequest, ProjectBudget, ProjectReferenceImage, UpdateProjectMembersRequest, WorkspaceFloor, WorkspaceProject } from '~/types/workspace'
+import type { AssignableUser, CreateProjectRequest, ProjectBudget, ProjectReferenceImage, UpdateProjectMembersRequest, WorkspaceFloor, WorkspaceProject, WorkspaceRequirementAttachmentChange, WorkspaceRequirementsSnapshot, WorkspaceRequirementsSummary } from '~/types/workspace'
+import { requestOfficeApi } from '~/composables/useOfficeApi'
 import { apiBase } from '~/utils/apiBase'
 
 interface ApiResponse<T> {
@@ -32,11 +33,12 @@ function projectFromDto(dto: ProjectDto): WorkspaceProject {
   return {
     ...dto,
     projectName: dto.name,
+    workspaceName: dto.workspaceName ?? null,
+    auditView: dto.auditView ?? false,
     status: dto.status ?? 'DESIGNING',
     canManageStatus: dto.canManageStatus ?? false,
     leader: dto.leader ?? null,
     collaborators: dto.collaborators ?? [],
-    referenceImages: dto.referenceImages ?? [],
     floors: (dto.floors || []).map(floorFromDto),
     zoneTotal: dto.zoneTotal ?? null,
     zoneDelivered: dto.zoneDelivered ?? null,
@@ -62,6 +64,7 @@ export function useWorkspaceApi() {
     return data
   }
 
+  const requirementsPath = (projectId: string) => `/api/v1/office/projects/${encodeURIComponent(projectId)}/requirements`
   return {
     listProjects: async () => (await request<ProjectDto[]>('GET', '/api/v1/office/projects?includeBudget=false')).map(projectFromDto),
     listProjectBudgets: () => request<Record<string, ProjectBudget>>('GET', '/api/v1/office/projects/budgets'),
@@ -74,7 +77,6 @@ export function useWorkspaceApi() {
       teamIds: payload.teamIds,
       teamVersions: payload.teamVersions,
       collaboratorUserIds: payload.collaboratorUserIds?.length ? payload.collaboratorUserIds : undefined,
-      referenceImages: payload.referenceImages?.length ? payload.referenceImages : undefined,
     }))),
     addFloor: async (projectId: string, floorName: string) => floorFromDto(await request<FloorDto>('POST', `/api/v1/office/projects/${projectId}/floors`, { name: floorName })),
     updateProject: async (projectId: string, projectName: string) => projectFromDto(await request<ProjectDto>('PATCH', `/api/v1/office/projects/${projectId}`, { name: projectName })),
@@ -82,8 +84,23 @@ export function useWorkspaceApi() {
     deleteFloor: (projectId: string, floorId: string) => recordActivity(request<null>('DELETE', `/api/v1/office/projects/${projectId}/floors/${floorId}`)),
     updateFloorReferences: async (projectId: string, floorId: string, referenceImages: ProjectReferenceImage[]) =>
       floorFromDto(await request<FloorDto>('PUT', `/api/v1/office/projects/${projectId}/floors/${floorId}/references`, { referenceImages })),
-    updateRequirements: async (projectId: string, customerRequirements: string) => projectFromDto(await request<ProjectDto>('PATCH', `/api/v1/office/projects/${projectId}/requirements`, { customerRequirements })),
-    summarizeRequirements: (projectId: string, requirementsRevision: number) => request<WorkspaceRequirementsSummary>('POST', `/api/v1/office/projects/${projectId}/requirements/summary`, { requirementsRevision }),
+    updateRequirements: async (projectId: string, customerRequirements: string) =>
+      projectFromDto(await requestOfficeApi<ProjectDto>('PATCH', requirementsPath(projectId), { body: { customerRequirements } })),
+    summarizeRequirements: (projectId: string, requirementsRevision: number) =>
+      requestOfficeApi<WorkspaceRequirementsSummary>('POST', `${requirementsPath(projectId)}/summary`, { body: { requirementsRevision } }),
+    listRequirementAttachments: async (projectId: string) => {
+      const snapshot = await requestOfficeApi<WorkspaceRequirementsSnapshot>('GET', `${requirementsPath(projectId)}/attachments`)
+      if (!Array.isArray(snapshot?.attachments) || !Number.isInteger(snapshot.requirementsRevision)
+        || typeof snapshot.customerRequirements !== 'string') throw new Error('附件列表响应无效')
+      return snapshot
+    },
+    uploadRequirementAttachment: (projectId: string, file: File) => {
+      const body = new FormData()
+      body.append('file', file)
+      return requestOfficeApi<WorkspaceRequirementAttachmentChange>('POST', `${requirementsPath(projectId)}/attachments`, { body })
+    },
+    deleteRequirementAttachment: (projectId: string, attachmentId: string) =>
+      requestOfficeApi<WorkspaceRequirementAttachmentChange>('DELETE', `${requirementsPath(projectId)}/attachments/${encodeURIComponent(attachmentId)}`),
     listAssignableUsers: (keyword?: string, projectId?: string) => {
       const query = new URLSearchParams()
       if (keyword) query.set('keyword', keyword)
@@ -92,7 +109,5 @@ export function useWorkspaceApi() {
     },
     replaceMembers: async (projectId: string, payload: UpdateProjectMembersRequest) =>
       projectFromDto(await recordActivity(request<ProjectDto>('PUT', `/api/v1/office/projects/${encodeURIComponent(projectId)}/members`, payload))),
-    updateReferences: async (projectId: string, referenceImages: ProjectReferenceImage[]) =>
-      projectFromDto(await request<ProjectDto>('PATCH', `/api/v1/office/projects/${projectId}/references`, { referenceImages })),
   }
 }

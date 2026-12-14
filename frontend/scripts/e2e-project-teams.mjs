@@ -64,7 +64,7 @@ try {
     }
     return respond(path.endsWith('/canvas') ? null : [])
   })
-  const url = `${baseUrl}/workspace/project-bench?view=overview&floorId=${floorId}`
+  const url = `${baseUrl}/workspace/project-bench?view=drawing&floorId=${floorId}`
   const tree = page.locator('section[aria-label="项目与楼层"]')
   const settings = tree.locator('button[title="编辑项目名称和楼层名称"], button[title="管理项目成员"]')
   const editor = page.getByTestId('project-member-editor')

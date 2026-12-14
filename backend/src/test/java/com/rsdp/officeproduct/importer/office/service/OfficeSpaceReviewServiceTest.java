@@ -3,7 +3,9 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.dto.SaveCanvasRequest;
 import com.rsdp.officeproduct.importer.office.dto.SpaceReviewConfirmRequest;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCanvas;
@@ -28,6 +30,8 @@ class OfficeSpaceReviewServiceTest {
     private final ObjectMapper json = new ObjectMapper();
     private final List<OfficeCanvas> canvases = new ArrayList<>();
     private OfficeCanvasMapper canvasMapper;
+    private OfficeProjectAccessService access;
+    private CurrentUserService currentUser;
     private OfficeSpaceReviewService reviewService;
     private OfficeService officeService;
 
@@ -54,8 +58,8 @@ class OfficeSpaceReviewServiceTest {
             return sorted.isEmpty() ? List.of() : List.of(sorted.get(0));
         });
         OfficeProjectService projects = mock(OfficeProjectService.class);
-        OfficeProjectAccessService access = mock(OfficeProjectAccessService.class);
-        CurrentUserService currentUser = mock(CurrentUserService.class);
+        access = mock(OfficeProjectAccessService.class);
+        currentUser = mock(CurrentUserService.class);
         OfficeWorkspaceLockMapper locks = mock(OfficeWorkspaceLockMapper.class);
         reviewService = new OfficeSpaceReviewService(projects, access, currentUser, canvasMapper, locks, json);
         officeService = new OfficeService(locks, projects, access, canvasMapper, mock(OfficeCartMapper.class),
@@ -414,5 +418,109 @@ class OfficeSpaceReviewServiceTest {
         assertTrue(result.getFailed().isEmpty());
         assertEquals(3, result.getCanvasRevision());
         assertEquals(1, canvases.size());
+    }
+
+    @Test void systemAutoConfirmDistinguishesSourceAndManualUpgradePreservesUserId() throws Exception {
+        OfficeUser user = new OfficeUser();
+        user.setUserId("U-MANUAL");
+        when(currentUser.currentUser()).thenReturn(user);
+        seedCanvas("[" + zone("Z1", 0) + "]", 3);
+
+        SpaceReviewConfirmRequest autoReq = base(3);
+        autoReq.setConfirmSource("SYSTEM_AUTO");
+        var autoResult = reviewService.confirm("F1", "Z1", autoReq);
+        assertEquals("SYSTEM_AUTO", autoResult.getConfirmSource());
+        assertNull(autoResult.getConfirmedByUserId(), "系统自动核验不伪造人工确认账号");
+
+        // 同一几何下再次用 SYSTEM_AUTO 保持幂等
+        SpaceReviewConfirmRequest autoAgain = base(4);
+        autoAgain.setConfirmSource("SYSTEM_AUTO");
+        var autoIdempotent = reviewService.confirm("F1", "Z1", autoAgain);
+        assertEquals(4, autoIdempotent.getCanvasRevision());
+        assertEquals("SYSTEM_AUTO", autoIdempotent.getConfirmSource());
+
+        // 显式人工确认可将既有 SYSTEM_AUTO 升级为 MANUAL 并记录操作人
+        var manualUpgrade = reviewService.confirm("F1", "Z1", base(4));
+        assertEquals(5, manualUpgrade.getCanvasRevision());
+        assertEquals("MANUAL", manualUpgrade.getConfirmSource());
+        assertEquals("U-MANUAL", manualUpgrade.getConfirmedByUserId());
+
+        // 已有 MANUAL 凭据时，SYSTEM_AUTO 不降级也不覆盖操作人
+        SpaceReviewConfirmRequest autoAfterManual = base(5);
+        autoAfterManual.setConfirmSource("SYSTEM_AUTO");
+        var preserved = reviewService.confirm("F1", "Z1", autoAfterManual);
+        assertEquals(5, preserved.getCanvasRevision());
+        assertEquals("MANUAL", preserved.getConfirmSource());
+        assertEquals("U-MANUAL", preserved.getConfirmedByUserId());
+
+        // 非法来源拒绝
+        SpaceReviewConfirmRequest invalid = base(5);
+        invalid.setConfirmSource("UNKNOWN");
+        assertEquals("无效的复核来源", assertThrows(BusinessException.class,
+            () -> reviewService.confirm("F1", "Z1", invalid)).getMessage());
+    }
+
+    @Test void batchAutoReviewKeepsManualCredentialAndAllowsExplicitUpgrade() throws Exception {
+        OfficeUser originalReviewer = new OfficeUser();
+        originalReviewer.setUserId("U-ORIGINAL");
+        OfficeUser nextReviewer = new OfficeUser();
+        nextReviewer.setUserId("U-NEXT");
+        when(currentUser.currentUser()).thenReturn(originalReviewer, nextReviewer);
+        seedCanvas("[" + zone("Z1", 0) + "," + zone("Z2", 10000) + "]", 3);
+        reviewService.confirm("F1", "Z1", base(3));
+
+        SpaceReviewConfirmRequest autoRequest = base(4);
+        autoRequest.setConfirmSource("SYSTEM_AUTO");
+        var autoResult = reviewService.confirmAll("F1", autoRequest);
+        assertEquals(5, autoResult.getCanvasRevision());
+        assertEquals(1, autoResult.getConfirmed().size());
+        assertEquals("Z2", autoResult.getConfirmed().get(0).getSpaceId());
+        assertEquals("SYSTEM_AUTO", autoResult.getConfirmed().get(0).getConfirmSource());
+        assertNull(autoResult.getConfirmed().get(0).getConfirmedByUserId());
+        assertEquals(1, autoResult.getAlreadyConfirmed().size());
+        assertEquals("Z1", autoResult.getAlreadyConfirmed().get(0).getSpaceId());
+        assertEquals("MANUAL", autoResult.getAlreadyConfirmed().get(0).getConfirmSource());
+        assertEquals("U-ORIGINAL", autoResult.getAlreadyConfirmed().get(0).getConfirmedByUserId());
+        verify(currentUser).currentUser();
+
+        // 普通保存保留服务端来源，忽略请求中的确认字段。
+        var save = new SaveCanvasRequest();
+        save.setProjectId("F1");
+        save.setMode("overview");
+        save.setRevision(6);
+        save.setObjects(List.of(json.readTree(zone("Z1", 0)), json.readTree(zone("Z2", 10000))));
+        officeService.saveCanvas(save);
+        JsonNode automaticCredential = json.readTree(canvases.get(3).getObjectsJson()).get(1).path("reviewConfirmation");
+        assertEquals("SYSTEM_AUTO", automaticCredential.path("confirmSource").asText());
+        assertFalse(automaticCredential.has("confirmedByUserId"));
+
+        var upgrade = reviewService.confirmAll("F1", base(6));
+        assertEquals(7, upgrade.getCanvasRevision());
+        assertEquals(1, upgrade.getConfirmed().size());
+        assertEquals("Z2", upgrade.getConfirmed().get(0).getSpaceId());
+        assertEquals("MANUAL", upgrade.getConfirmed().get(0).getConfirmSource());
+        assertEquals("U-NEXT", upgrade.getConfirmed().get(0).getConfirmedByUserId());
+        assertEquals(1, upgrade.getAlreadyConfirmed().size());
+        assertEquals("U-ORIGINAL", upgrade.getAlreadyConfirmed().get(0).getConfirmedByUserId());
+    }
+
+    @Test void batchReviewRejectsUnknownSourceWithoutWritingRevision() {
+        seedCanvas("[" + zone("Z1", 0) + "]", 3);
+        SpaceReviewConfirmRequest request = base(3);
+        request.setConfirmSource("UNKNOWN");
+
+        assertEquals("无效的复核来源", assertThrows(BusinessException.class,
+            () -> reviewService.confirmAll("F1", request)).getMessage());
+        verify(canvasMapper, never()).insert(any(OfficeCanvas.class));
+    }
+
+    @Test void automaticReviewRequiresFloorEditPermissionBeforeReadingOrWritingCanvas() {
+        SpaceReviewConfirmRequest request = base(3);
+        request.setConfirmSource("SYSTEM_AUTO");
+        doThrow(new AccessDeniedException("无权编辑项目")).when(access).requireFloorPermission("F1", OfficeProjectPermission.EDIT);
+
+        assertThrows(AccessDeniedException.class, () -> reviewService.confirm("F1", "Z1", request));
+        assertThrows(AccessDeniedException.class, () -> reviewService.confirmAll("F1", request));
+        verifyNoInteractions(canvasMapper, currentUser);
     }
 }

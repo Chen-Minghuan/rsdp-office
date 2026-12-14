@@ -11,6 +11,7 @@ import com.rsdp.officeproduct.importer.office.dto.CreateOfficeFloorRequest;
 import com.rsdp.officeproduct.importer.office.dto.CreateOfficeProjectRequest;
 import com.rsdp.officeproduct.importer.office.dto.OfficeFloorDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProjectDto;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectReferenceImage;
 import com.rsdp.officeproduct.importer.office.dto.UpdateOfficeProjectRequest;
 import com.rsdp.officeproduct.importer.office.dto.UpdateOfficeRequirementsRequest;
@@ -30,6 +31,7 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceMapper;
 import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.mapper.FloorPlanAnalysisMapper;
 import com.rsdp.officeproduct.importer.mapper.FloorPlanRoomMapper;
@@ -54,6 +56,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -81,6 +84,8 @@ class OfficeProjectServiceTest {
     private OfficeCartMapper cartMapper;
     private RsdpCatalogGateway catalogGateway;
     private SharedCatalogService sharedCatalogService;
+    private LocalOfficeProductCatalog localCatalog;
+    private OfficeCatalogLinks catalogLinks;
     private OfficeProposalConfirmationMapper confirmationMapper;
     private OfficeCanvasMapper canvasMapper;
     private OfficeWorkspaceLockMapper workspaceLocks;
@@ -212,11 +217,17 @@ class OfficeProjectServiceTest {
         var calibrationMapper = mock(FloorPlanCalibrationMapper.class);
         var spatialConfirmationMapper = mock(FloorPlanConfirmationMapper.class);
         var operationReceiptMapper = mock(FloorPlanOperationReceiptMapper.class);
+        var workspaceMapper = mock(OfficeWorkspaceMapper.class);
+        when(workspaceMapper.selectBatchIds(any())).thenReturn(List.of());
+        localCatalog = mock(LocalOfficeProductCatalog.class);
+        catalogLinks = mock(OfficeCatalogLinks.class);
+        when(localCatalog.byVariantReferences(any(Set.class))).thenReturn(Map.of());
+        when(localCatalog.byVariantReferences(anyString(), any(Set.class))).thenReturn(Map.of());
         service = new OfficeProjectService(projectMapper, floorMapper, memberMapper, mock(OfficeProjectTeamService.class), userMapper, access,
-            auditService, mock(OfficeProjectActivityWriter.class), new ObjectMapper(), cartMapper, new QuotationCatalog(catalogGateway, mock(LocalOfficeProductCatalog.class), mock(OfficeCatalogLinks.class), sharedCatalogService, mock(OfficePricingService.class)), sharedCatalogService, confirmationMapper,
+            auditService, mock(OfficeProjectActivityWriter.class), new ObjectMapper(), cartMapper, new QuotationCatalog(catalogGateway, localCatalog, catalogLinks, sharedCatalogService, mock(OfficePricingService.class)), sharedCatalogService, confirmationMapper,
             canvasMapper, workspaceLocks, renderPreviewMapper, spaceTemplateMapper, analysisMapper, roomMapper,
             sceneRevisionMapper, documentMapper, pageMapper, sourceSceneMapper, designSceneMapper,
-            designRevisionMapper, calibrationMapper, spatialConfirmationMapper, operationReceiptMapper, mock(ApplicationEventPublisher.class));
+            designRevisionMapper, calibrationMapper, spatialConfirmationMapper, operationReceiptMapper, mock(ApplicationEventPublisher.class), workspaceMapper);
     }
 
     private OfficeUser activeUser(String userId, String username) {
@@ -382,6 +393,23 @@ class OfficeProjectServiceTest {
         verifyNoInteractions(catalogGateway);
     }
 
+    @Test void adminProjectBudgetEndpointDoesNotReadCatalogPrices() {
+        when(access.isSystemAdminView()).thenReturn(true);
+        assertTrue(service.listProjectBudgets().isEmpty());
+        verifyNoInteractions(catalogGateway);
+    }
+
+    @Test void listsBudgetAsPendingWhenSelectedVariantIsBlank() {
+        var created = service.createProject(request("旧版项目", List.of("一层")));
+        cartLines.add(cart(created.getFloors().getFirst().getFloorId(), "", 1));
+
+        var project = project(service.listProjects(), created.getProjectId());
+
+        assertEquals(BigDecimal.ZERO, budgetTotal(project));
+        assertEquals("PENDING_PRICING", budgetStatus(project));
+        verifyNoInteractions(catalogGateway);
+    }
+
     @Test void keepsProjectListAvailableWhenCatalogPricingFails() {
         var created = service.createProject(request("待价项目", List.of("一层")));
         cartLines.add(cart(created.getFloors().get(0).getFloorId(), "V-1", 1));
@@ -541,16 +569,12 @@ class OfficeProjectServiceTest {
             () -> service.requireFloor("UNKNOWN-WORKSPACE")).getMessage());
     }
 
-    @Test void createsProjectWithLeaderCollaboratorsAndReferenceImages() {
+    @Test void createsProjectWithLeaderAndCollaborators() {
         activeUser("USR-1", "leader");
         activeUser("USR-2", "collab");
         var request = request("总部", List.of("一层"));
         request.setLeaderUserId("USR-1");
         request.setCollaboratorUserIds(List.of("USR-2"));
-        var image = new ProjectReferenceImage();
-        image.setUrl("/uploads/images/abc.png");
-        image.setName("风格参考");
-        request.setReferenceImages(List.of(image));
 
         var created = service.createProject(request);
         assertEquals("USR-1", created.getLeader().getUserId());
@@ -558,17 +582,14 @@ class OfficeProjectServiceTest {
         assertEquals("leader 显示名", created.getLeader().getDisplayName());
         assertEquals(1, created.getCollaborators().size());
         assertEquals("USR-2", created.getCollaborators().get(0).getUserId());
-        assertEquals(1, created.getReferenceImages().size());
-        assertEquals("/uploads/images/abc.png", created.getReferenceImages().get(0).getUrl());
         assertEquals(2, members.size());
         assertEquals(1, members.stream().filter(member -> "LEADER".equals(member.getRole())).count());
 
         var tree = service.listProjects();
         assertEquals("USR-1", tree.get(0).getLeader().getUserId());
-        assertEquals(1, tree.get(0).getReferenceImages().size());
     }
 
-    @Test void rejectsInvalidMemberSetsAndExternalImageUrls() {
+    @Test void rejectsInvalidMemberSets() {
         activeUser("USR-1", "leader");
         activeUser("USR-2", "collab");
         var disabled = activeUser("USR-3", "disabled");
@@ -600,14 +621,6 @@ class OfficeProjectServiceTest {
         duplicated.setCollaboratorUserIds(List.of("USR-2", "USR-2"));
         assertEquals("协作者不能重复", assertThrows(BusinessException.class,
             () -> service.createProject(duplicated)).getMessage());
-
-        var externalImage = request("项目", List.of("一层"));
-        externalImage.setLeaderUserId("USR-1");
-        var image = new ProjectReferenceImage();
-        image.setUrl("https://example.com/evil.png");
-        externalImage.setReferenceImages(List.of(image));
-        assertEquals("参考图片地址无效，仅支持本站上传的图片", assertThrows(BusinessException.class,
-            () -> service.createProject(externalImage)).getMessage());
 
         assertTrue(projects.isEmpty());
         assertTrue(members.isEmpty());
@@ -893,48 +906,6 @@ class OfficeProjectServiceTest {
         var admin = activeUser("USR-9", "root");
         when(access.currentUserOrNull()).thenReturn(admin);
         assertTrue(service.listAssignableUsers(null).isEmpty());
-    }
-
-    @Test void updateReferencesReplacesImagesWithValidation() {
-        activeUser("USR-1", "leader");
-        var request = request("项目", List.of("一层"));
-        request.setLeaderUserId("USR-1");
-        var created = service.createProject(request);
-
-        var update = new UpdateProjectReferencesRequest();
-        var first = new ProjectReferenceImage();
-        first.setUrl("/uploads/images/a.png");
-        first.setName("第一张");
-        update.setReferenceImages(List.of(first));
-        var updated = service.updateReferences(created.getProjectId(), update);
-        assertEquals(1, updated.getReferenceImages().size());
-        assertEquals("/uploads/images/a.png", updated.getReferenceImages().get(0).getUrl());
-
-        var replace = new UpdateProjectReferencesRequest();
-        var second = new ProjectReferenceImage();
-        second.setUrl("/uploads/images/b.webp");
-        replace.setReferenceImages(List.of(second));
-        var replaced = service.updateReferences(created.getProjectId(), replace);
-        assertEquals(1, replaced.getReferenceImages().size());
-        assertEquals("", replaced.getReferenceImages().get(0).getName());
-
-        var two = new UpdateProjectReferencesRequest();
-        two.setReferenceImages(List.of(first, second));
-        assertEquals("项目图片不能超过 1 张", assertThrows(BusinessException.class,
-            () -> service.updateReferences(created.getProjectId(), two)).getMessage());
-
-        var createWithTwo = request("两张图项目", List.of("一层"));
-        createWithTwo.setLeaderUserId("USR-1");
-        createWithTwo.setReferenceImages(List.of(first, second));
-        assertEquals("项目图片不能超过 1 张", assertThrows(BusinessException.class,
-            () -> service.createProject(createWithTwo)).getMessage());
-
-        var invalid = new UpdateProjectReferencesRequest();
-        var bad = new ProjectReferenceImage();
-        bad.setUrl("/uploads/images/../secret.png");
-        invalid.setReferenceImages(List.of(bad));
-        assertEquals("参考图片地址无效，仅支持本站上传的图片", assertThrows(BusinessException.class,
-            () -> service.updateReferences(created.getProjectId(), invalid)).getMessage());
     }
 
     private record FloorFixture(String projectId, String floorId) {}

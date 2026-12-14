@@ -106,10 +106,9 @@ try {
   const pricingEntry = workspaceCenter.getByRole('button', { name: '项目系数', exact: true })
   const pricingDialog = page.getByRole('dialog', { name: '项目系数', exact: true })
   async function switchProject(name) {
-    const sidebar = page.getByTestId('app-sidebar')
-    await sidebar.getByRole('button', { name: '项目列表', exact: true }).click()
-    await sidebar.getByRole('button', { name: '切换到项目 ' + name }).click()
-    await sidebar.locator('article').getByText(name, { exact: true }).waitFor()
+    const floorId = name === '北区办公项目' ? 'G' : 'F'
+    await open('/workspace/project-bench?view=overview&floorId=' + floorId)
+    await page.getByRole('heading', { name, exact: true }).waitFor()
     await workspaceTrigger.hover()
     await workspaceCenter.waitFor()
   }

@@ -1,12 +1,15 @@
 package com.rsdp.officeproduct.importer.office.controller;
 
+import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.common.Result;
 import com.rsdp.officeproduct.importer.office.dto.*;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectPermission;
+import com.rsdp.officeproduct.importer.office.service.OfficeProposalConfirmationService;
 import com.rsdp.officeproduct.importer.office.service.OfficeService;
 import com.rsdp.officeproduct.importer.office.service.OfficeSpaceReviewService;
 import com.rsdp.officeproduct.importer.office.service.OfficeModuleRecommendationService;
+import com.rsdp.officeproduct.importer.office.service.ProposalCsvBuilder;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
@@ -27,6 +30,7 @@ public class OfficeController {
     private final OfficeProjectAccessService projectAccess;
     private final OfficeModuleRecommendationService moduleRecommendations;
     private final OfficeSpaceReviewService spaceReviewService;
+    private final OfficeProposalConfirmationService proposalConfirmations;
 
     @PostMapping("/floors/{floorId}/spaces/{spaceId}/review-confirm")
     public Result<SpaceReviewConfirmResult> confirmSpaceReview(@PathVariable String floorId, @PathVariable String spaceId,
@@ -67,6 +71,12 @@ public class OfficeController {
     public Result<CanvasDto> saveCanvas(@PathVariable String projectId, @RequestBody SaveCanvasRequest request) {
         request.setProjectId(projectId);
         return Result.ok(officeService.saveCanvas(request));
+    }
+
+    @PutMapping("/floors/{floorId}/spaces/{zoneId}/customer-comment")
+    public Result<CanvasDto> saveCustomerComment(@PathVariable String floorId, @PathVariable String zoneId,
+                                                  @RequestBody SaveCustomerCommentRequest request) {
+        return Result.ok(officeService.saveCustomerComment(floorId, zoneId, request));
     }
 
     @GetMapping("/projects/{projectId}/cart")
@@ -114,43 +124,41 @@ public class OfficeController {
         return Result.ok(null);
     }
 
-    @PostMapping("/projects/{projectId}/proposal/export")
-    public void exportProposal(@PathVariable String projectId, HttpServletResponse response) throws IOException {
+    @GetMapping("/projects/{projectId}/proposal/export-preview")
+    public Result<ProposalCsvBuilder.Preview> previewProposalExport(@PathVariable String projectId,
+                                                                      @RequestParam(required = false) String confirmationId) {
         projectAccess.requireFloorPermission(projectId, OfficeProjectPermission.EXPORT_PROJECT);
-        List<CartItemDto> cart = officeService.listCart(projectId);
-        List<OfficeProductDto> products = officeService.listFloorProducts(projectId);
+        String currentId = requireCurrentProposalConfirmation(projectId, confirmationId);
+        var preview = officeService.proposalCsvPreview(projectId);
+        requireCurrentProposalConfirmation(projectId, currentId);
+        return Result.ok(preview);
+    }
+
+    @PostMapping("/projects/{projectId}/proposal/export")
+    public void exportProposal(@PathVariable String projectId, @RequestParam(required = false) String confirmationId,
+                                HttpServletResponse response) throws IOException {
+        projectAccess.requireFloorPermission(projectId, OfficeProjectPermission.EXPORT_PROJECT);
+        if (confirmationId != null) requireCurrentProposalConfirmation(projectId, confirmationId);
+        String csv = officeService.proposalCsv(projectId);
+        if (confirmationId != null) requireCurrentProposalConfirmation(projectId, confirmationId);
 
         response.setContentType("text/csv;charset=utf-8");
         String fileName = URLEncoder.encode("RSDP_办公方案_演示BOM", StandardCharsets.UTF_8).replaceAll("\\+", "%20");
         response.setHeader("Content-disposition", "attachment;filename=" + fileName + ".csv");
+        response.getWriter().write(csv);
+    }
 
-        StringBuilder sb = new StringBuilder();
-        sb.append("\uFEFF");
-        sb.append("空间区域,演示商品ID,商品名称,规格,数量,项目单价,项目小计\r\n");
-        for (CartItemDto item : cart) {
-            OfficeProductDto p = products.stream()
-                .filter(x -> x.getId().equals(item.getProductId())).findFirst().orElse(null);
-            sb.append(quote(item.getZoneName())).append(",");
-            sb.append(quote(p != null ? p.getId() : item.getProductId())).append(",");
-            sb.append(quote(p != null ? p.getName() : "")).append(",");
-            sb.append(quote(p != null ? p.getVariant() : "")).append(",");
-            sb.append(item.getQty()).append(",");
-            var price = p == null ? null : p.getPrice();
-            boolean priced = price != null && price.signum() > 0;
-            sb.append(priced ? price.toPlainString() : "").append(",");
-            sb.append(priced ? price.multiply(java.math.BigDecimal.valueOf(item.getQty())).toPlainString() : "").append("\r\n");
+    private String requireCurrentProposalConfirmation(String floorId, String expectedId) {
+        var current = proposalConfirmations.latest(floorId);
+        if (current == null || !current.current() || expectedId != null && !expectedId.equals(current.confirmationId())) {
+            throw new BusinessException(409, "方案确认已变化，请重新确认并预览方案清单");
         }
-        response.getWriter().write(sb.toString());
+        return current.confirmationId();
     }
 
     @PostMapping("/projects/{projectId}/reset")
     public Result<Void> resetProject(@PathVariable String projectId) {
         officeService.resetProjectData(projectId);
         return Result.ok(null);
-    }
-
-    private String quote(String value) {
-        String v = value == null ? "" : value.replace("\"", "\"\"");
-        return "\"" + v + "\"";
     }
 }

@@ -147,6 +147,7 @@ function userLabel(user: AssignableUser) {
         <option v-for="user in leaderOptions" :key="user.userId" :value="user.userId">{{ userLabel(user) }}</option>
       </select>
     </label>
+    <slot name="after-leader" />
     <div class="grid min-w-0 gap-2">
       <span class="text-sm font-semibold">项目协作者与厂家业务员</span>
       <p v-if="newTeamMembers.length" class="text-xs leading-5 text-muted" aria-live="polite">小组成员已去重，可继续跨组添加个人。随组加入的成员可在保存后单独移出。</p>

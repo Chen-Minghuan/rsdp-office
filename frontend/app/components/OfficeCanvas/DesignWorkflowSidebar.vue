@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import type { LayoutPreview } from '~/types/layoutPlanning'
-import type { LayoutReferenceEditing } from '~/types/layoutPlanning'
+import type { LayoutPreview, LayoutReferenceEditing } from '~/types/layoutPlanning'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
 import { furnitureById } from '~/utils/manualFurniture'
 
@@ -11,8 +10,9 @@ const schemeSource = defineModel<'project' | 'favorites' | 'style'>('schemeSourc
 const schemeStep = defineModel<'layout' | 'select'>('schemeStep', { default: 'layout' })
 const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEditing', { required: true })
 /** 画布上实时（可能已被用户拖动调整）的排版预览，应用时以它为准。 */
-const props = defineProps<{ currentPreview?: LayoutPreview | null; openSelection?: boolean; allowedRspuIds?: string[] }>()
+const props = defineProps<{ currentPreview?: LayoutPreview | null; openSelection?: boolean; allowedRspuIds?: string[]; readOnly?: boolean }>()
 const emit = defineEmits<{ preview: [value: LayoutPreview | null] }>()
+const isReadOnly = computed(() => !!props.readOnly || !store.canEditCurrentFloor)
 type WorkflowPage = 'auto' | 'products' | 'recommendations'
 type AutoLayoutPanel = { selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void }
 const activePage = ref<WorkflowPage>('auto')
@@ -30,7 +30,12 @@ function openFurniture(id: string, fromGroup: boolean) {
   }
   collapsed.value = false
 }
-defineExpose({ openFurniture, selectModule })
+function openManualLayout() {
+  activePage.value = 'products'
+  if (props.openSelection) schemeStep.value = 'layout'
+  collapsed.value = false
+}
+defineExpose({ openFurniture, openManualLayout, selectModule })
 const collapsed = ref(false), autoLayout = ref<AutoLayoutPanel | null>(null), actionMessage = ref('')
 const stepMessage = ref('')
 const pages = computed<Array<{ id: WorkflowPage; label: string; testId: string }>>(() => props.openSelection
@@ -63,11 +68,9 @@ function forwardPreview(single: boolean, preview: LayoutPreview | null) {
   if (activePage.value === 'auto' && isSingleModule.value === single) emit('preview', preview)
 }
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
-/** 参考原图面板打开时接管侧栏内容，隐藏上方的页签、方案一入口与分隔线。 */
-const referencePanelVisible = computed(() => activePage.value === 'auto' && !isSingleModule.value
-  && !!referenceEditing.value && !!zone.value && !!store.floorPlan)
 const hasLayout = computed(() => zone.value ? store.furnitureForZone(zone.value.id).length > 0 : false)
 const layoutConfirmed = computed(() => zone.value ? store.layoutConfirmedForZone(zone.value.id) : false)
+const hasPendingPreview = computed(() => !!zone.value && props.currentPreview?.zoneId === zone.value.id && props.currentPreview.furniture.length > 0)
 const stepMessages = {
   needLayout: '请先完成第 1 步排版：摆放并确认当前家具',
   invalidated: '排版已变更或失效，请重新确认第 1 步排版',
@@ -105,6 +108,7 @@ function onEditorConfirmed() {
 watch([() => store.designZoneId, () => props.openSelection], ([zoneId, openSelection]) => {
   activePage.value = openSelection && zoneId ? 'products' : 'auto'
   schemeStep.value = openSelection && zoneId && store.layoutConfirmedForZone(zoneId) ? 'select' : 'layout'
+  actionMessage.value = ''
   stepMessage.value = ''
   selectedCategories.value = []
   selectedCatalogId.value = ''
@@ -132,20 +136,25 @@ function openPage(page: WorkflowPage) {
   if (page === 'products') ensureSelectableStep()
 }
 function confirmAndRecommend() {
+  if (isReadOnly.value) return
   if (!zone.value) return
-  if (props.currentPreview?.zoneId === zone.value.id && props.currentPreview.furniture.length) {
+  if (hasPendingPreview.value) {
     actionMessage.value = '当前预览尚未应用，请先应用当前预览，再确认排版'
     return
   }
   const problem = store.layoutConfirmProblem(zone.value.id)
   if (problem) { actionMessage.value = problem; return }
-  if (store.confirmLayout(zone.value.id) === false) { actionMessage.value = '当前家具存在越界、重叠或约束冲突，请调整后确认'; return }
+  if (!layoutConfirmed.value && store.confirmLayout(zone.value.id) === false) {
+    actionMessage.value = '当前家具存在越界、重叠或约束冲突，请调整后确认'
+    return
+  }
   actionMessage.value = ''
   // 与手动布局共用确认后跳转；按钮语义为进入款式推荐，选品步骤直接选中款式来源
   onEditorConfirmed()
   if (props.openSelection) schemeSource.value = 'style'
 }
 async function clearAutomaticLayout() {
+  if (isReadOnly.value) return
   const zoneId = zone.value?.id
   if (!zoneId || !await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId) return
   store.clearFurniture(zoneId)
@@ -161,14 +170,14 @@ async function clearAutomaticLayout() {
 
 <template>
   <aside :class="['flex flex-none flex-col overflow-hidden border-y border-r border-line bg-white', collapsed ? 'w-12' : 'w-[360px]']" data-testid="design-workflow-sidebar">
-    <div v-if="!referencePanelVisible" v-show="!collapsed" class="flex-none border-b border-line px-3 py-2.5">
+    <div v-show="!collapsed" class="flex-none border-b border-line px-3 py-2.5">
       <div class="mb-2 flex items-center justify-between gap-2">
-        <button class="inline-flex items-center gap-1 text-[11px] text-muted hover:text-[#3f7f52]" @click="store.setCanvasMode('overview')">
+        <button v-if="!openSelection" type="button" class="inline-flex items-center gap-1 text-[11px] text-muted hover:text-[#3f7f52]" @click="store.setCanvasMode('overview')">
           <AppIcon name="arrowLeft" size="3.5" />
           <span>返回空间总览</span>
         </button>
         <span v-if="!openSelection" class="min-w-0 flex-1 truncate text-right text-xs font-semibold text-[#4f493f]" :title="zone?.name">{{ zone?.name || '未选择空间' }}</span>
-        <button class="flex-none p-0.5 text-muted hover:bg-accent-tint" title="收起侧边栏" @click="collapsed = true"><AppIcon name="arrowRight" size="3.5" /></button>
+        <button class="ml-auto flex-none p-0.5 text-muted hover:bg-accent-tint" title="收起侧边栏" @click="collapsed = true"><AppIcon name="arrowRight" size="3.5" /></button>
       </div>
       <div :class="['grid gap-1', pages.length === 2 ? 'grid-cols-2' : 'grid-cols-3']" role="tablist" aria-label="布局选品页面">
         <button
@@ -184,7 +193,7 @@ async function clearAutomaticLayout() {
       </div>
     </div>
 
-    <template v-if="activePage === 'auto' && zone && !referencePanelVisible">
+    <template v-if="activePage === 'auto' && zone">
       <div v-show="!collapsed" class="flex-none border-b border-line px-3 py-2.5">
         <div class="flex items-center justify-between">
           <h3 class="text-[12px] font-semibold text-accent-ink">方案一：根据固定模板布局</h3>
@@ -206,7 +215,7 @@ async function clearAutomaticLayout() {
 
     </template>
 
-    <div v-if="activePage === 'auto' && zone && !collapsed && !referencePanelVisible" class="h-0.5 flex-none bg-accent" data-testid="auto-layout-divider" aria-hidden="true" />
+    <div v-if="activePage === 'auto' && zone && !collapsed" class="h-0.5 flex-none bg-accent" data-testid="auto-layout-divider" aria-hidden="true" />
 
     <div v-if="activePage === 'products' && openSelection" v-show="!collapsed" class="flex-none border-b border-line px-3 py-2">
       <div class="grid grid-cols-2 gap-1" aria-label="手动布局步骤">
@@ -228,7 +237,10 @@ async function clearAutomaticLayout() {
           :class="['rounded-none px-2 py-1.5 text-left text-[11px] font-medium transition', schemeStep === 'select' ? 'bg-accent text-white' : 'bg-bg text-[#6f776a] hover:bg-[#e8eee1]', !layoutConfirmed ? 'opacity-50' : '']"
           @click="openSelectStep"
         >
-          ② 选品
+          <span class="flex items-center justify-between gap-1">
+            <span>② 选品</span>
+            <span class="inline-flex items-center gap-0.5 whitespace-nowrap text-[9px] font-normal" data-testid="selected-product-legend" title="家具中心紫色勾表示该家具已选品"><span class="text-accent" aria-hidden="true">✓</span> 已选品</span>
+          </span>
           <span class="block text-[9px] font-normal opacity-80">{{ layoutConfirmed ? '选品库 / 收藏 / 款式推荐' : '先完成排版' }}</span>
         </button>
       </div>
@@ -237,21 +249,20 @@ async function clearAutomaticLayout() {
 
     <slot v-if="!collapsed && activePage === 'products' && openSelection" name="scheme-tools" />
     <div v-show="!collapsed" class="flex min-h-0 flex-1 flex-col">
-      <OfficeCanvasMixedAutoLayoutPanel v-if="activePage === 'auto' && !isSingleModule" v-model:reference-editing="referenceEditing" :category-ids="selectedCategories" :current-preview="currentPreview" @preview="forwardPreview(false, $event)" />
-      <OfficeCanvasDesignLayoutSidebar v-else-if="activePage === 'auto'" ref="autoLayout" embedded :module-id="automaticModuleId" :current-preview="currentPreview" @module-change="automaticModuleId = $event" @preview="forwardPreview(true, $event)" />
+      <OfficeCanvasMixedAutoLayoutPanel v-if="activePage === 'auto' && !isSingleModule" v-model:reference-editing="referenceEditing" :category-ids="selectedCategories" :current-preview="currentPreview" :read-only="isReadOnly" @preview="forwardPreview(false, $event)" />
+      <OfficeCanvasDesignLayoutSidebar v-else-if="activePage === 'auto'" ref="autoLayout" embedded :module-id="automaticModuleId" :current-preview="currentPreview" :read-only="isReadOnly" @module-change="automaticModuleId = $event" @preview="forwardPreview(true, $event)" />
       <OfficeCanvasDesignSidebar v-else-if="inStyleView" v-model:selected-id="selectedId" :allowed-rspu-ids="allowedRspuIds" :show-design-summary="!openSelection" />
       <slot v-else-if="showSchemeSources" name="scheme-content" />
-      <OfficeCanvasProductLayoutEditor v-else-if="activePage === 'products'" v-model:selected-id="selectedId" v-model:selected-catalog-id="selectedCatalogId" @confirmed="onEditorConfirmed" />
+      <OfficeCanvasProductLayoutEditor v-else-if="activePage === 'products'" v-model:selected-id="selectedId" v-model:selected-catalog-id="selectedCatalogId" :read-only="isReadOnly" @confirmed="onEditorConfirmed" />
       <OfficeCanvasDesignSidebar v-else v-model:selected-id="selectedId" :allowed-rspu-ids="allowedRspuIds" :show-design-summary="!openSelection" />
     </div>
-    <div v-if="activePage === 'auto' && hasLayout && !referenceEditing" v-show="!collapsed" class="flex-none border-t border-line bg-bg px-3 py-2.5" data-testid="auto-layout-next-actions">
-      <p class="mb-2 text-[9px] leading-relaxed text-muted">可直接确认并推荐款式，也可进入产品选型手动调整，无需按固定顺序操作。</p>
-      <div class="grid grid-cols-2 gap-1.5">
-        <button data-testid="auto-manual-layout" class="rounded-none border border-line bg-white px-2 py-2 text-[10px] font-semibold text-[#596252]" @click="activePage = 'products'; if (openSelection) schemeStep = 'layout'">产品选型 · 手动调整</button>
-        <button data-testid="auto-confirm-recommend" class="rounded-none bg-accent px-2 py-2 text-[10px] font-semibold text-white" @click="confirmAndRecommend">确认排版并进入款式推荐</button>
+    <div v-if="activePage === 'auto' && hasLayout && !referenceEditing" v-show="!collapsed" class="flex-none space-y-1.5 border-t border-line bg-bg px-3 py-2.5" data-testid="auto-layout-next-actions">
+      <button v-if="!isReadOnly && !hasPendingPreview" data-testid="auto-confirm-recommend" class="w-full rounded-none bg-accent px-3 py-2 text-[11px] font-semibold text-white" @click="confirmAndRecommend">{{ layoutConfirmed ? '进入款式推荐' : '确认排版并进入款式推荐' }}</button>
+      <div :class="['grid gap-1.5', isReadOnly ? 'grid-cols-1' : 'grid-cols-2']">
+        <button data-testid="auto-manual-layout" class="rounded-none border border-line bg-white px-2 py-1.5 text-[10px] font-semibold text-[#596252]" @click="openManualLayout">{{ isReadOnly ? '查看排版' : '手动调整' }}</button>
+        <button v-if="!isReadOnly" data-testid="auto-clear-layout" title="清空当前空间家具，并取消全部已选功能模块" class="rounded-none border border-line bg-white px-2 py-1.5 text-[10px] text-muted hover:text-[#a65e4c]" @click="clearAutomaticLayout">清空排版</button>
       </div>
-      <button data-testid="auto-clear-layout" title="清空当前空间家具，并取消全部已选功能模块" class="mt-1.5 w-full rounded-none border border-line bg-white px-3 py-1.5 text-[10px] text-muted hover:text-[#a65e4c]" @click="clearAutomaticLayout">清空排版</button>
-      <p v-if="actionMessage" role="status" class="mt-1.5 text-[10px] leading-relaxed text-[#a65e4c]">{{ actionMessage }}</p>
+      <p v-if="actionMessage" role="status" class="text-[10px] leading-relaxed text-[#a65e4c]">{{ actionMessage }}</p>
     </div>
     <div v-if="collapsed" class="flex h-full flex-col items-center py-3">
       <button class="p-1.5 text-muted hover:bg-accent-tint" title="展开侧边栏" @click="collapsed = false"><AppIcon name="arrowLeft" size="5" /></button>

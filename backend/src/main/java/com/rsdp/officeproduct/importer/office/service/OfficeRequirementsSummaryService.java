@@ -1,11 +1,14 @@
 package com.rsdp.officeproduct.importer.office.service;
 
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RequirementsSummaryProperties;
 import com.rsdp.officeproduct.importer.office.dto.OfficeRequirementsSummaryDto;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
+import com.rsdp.officeproduct.importer.office.entity.OfficeRequirementAttachment;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeRequirementAttachmentMapper;
 import com.rsdp.officeproduct.importer.service.RequirementsSummaryClient;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -21,9 +24,10 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 @RequiredArgsConstructor
 public class OfficeRequirementsSummaryService {
-    private static final String PROMPT_VERSION = "requirements-facts-v1";
+    private static final String PROMPT_VERSION = "requirements-facts-v2-multisource";
 
     private final OfficeDesignProjectMapper projectMapper;
+    private final OfficeRequirementAttachmentMapper attachmentMapper;
     private final OfficeProjectAccessService accessService;
     private final RequirementsSummaryClient summaryClient;
     private final RequirementsSummaryProperties properties;
@@ -34,11 +38,15 @@ public class OfficeRequirementsSummaryService {
         accessService.requireMember(projectId);
         OfficeDesignProject project = requireProject(projectId);
         requireRevision(project, requirementsRevision);
-        String sourceText = project.getCustomerRequirements();
+        List<OfficeRequirementAttachment> attachments = attachmentMapper.selectList(
+            new QueryWrapper<OfficeRequirementAttachment>().eq("project_id", projectId)
+                .orderByAsc("created_at", "attachment_id"));
+        requireReadyAttachments(attachments);
+        String sourceText = RequirementSourceComposer.compose(project.getCustomerRequirements(), attachments);
         if (!StringUtils.hasText(sourceText)) {
-            throw new BusinessException("请先填写项目需求，再进行AI总结");
+            throw new BusinessException("请先上传需求文件或填写项目需求，再进行AI总结");
         }
-        if (sourceText.length() > 4000) {
+        if (project.getCustomerRequirements() != null && project.getCustomerRequirements().length() > 4000) {
             throw new BusinessException("项目需求不能超过4000字，请精简后再总结");
         }
         OfficeRequirementsSummaryDto cached = readCached(project);
@@ -114,6 +122,16 @@ public class OfficeRequirementsSummaryService {
         } catch (CompletionException e) {
             if (e.getCause() instanceof BusinessException businessException) throw businessException;
             throw e;
+        }
+    }
+
+    private void requireReadyAttachments(List<OfficeRequirementAttachment> attachments) {
+        for (OfficeRequirementAttachment attachment : attachments) {
+            if (!"READY".equals(attachment.getParseStatus()) || !StringUtils.hasText(attachment.getExtractedText())) {
+                String fileName = StringUtils.hasText(attachment.getOriginalFilename())
+                    ? attachment.getOriginalFilename() : "未命名附件";
+                throw new BusinessException("附件「" + fileName + "」尚未成功解析，请删除后重新上传");
+            }
         }
     }
 

@@ -7,8 +7,10 @@ const show = defineModel<boolean>('show', { default: false })
 const props = defineProps<{ formal?: boolean; canGenerate: boolean; confirmationId?: string; initialStyle?: string; initialPreviewId?: string }>()
 const dialogElement = ref<HTMLElement | null>(null)
 const store = useOfficeStore()
+const workspace = useWorkspaceStore()
 const auth = useAuth()
 const api = useRenderPreviewApi()
+const auditView = computed(() => !!workspace.currentProject?.auditView)
 const zoneId = computed(() => store.designZoneId || '')
 const snapshot = computed(() => renderPreviewSnapshot(store.objects, zoneId.value))
 const selectedProductCount = computed(() => new Set(snapshot.value?.furniture.map(item => item.productId).filter(Boolean)).size)
@@ -150,11 +152,11 @@ function merge(job: RenderPreview) {
 
 function schedule(ticket: number) {
   clearTimeout(timer)
-  if (ticket === sequence && show.value && jobs.value.some(item => renderPreviewActive(item.status))) timer = setTimeout(() => poll(ticket), 3000)
+  if (ticket === sequence && show.value && !auditView.value && jobs.value.some(item => renderPreviewActive(item.status))) timer = setTimeout(() => poll(ticket), 3000)
 }
 
 async function poll(ticket = sequence) {
-  if (ticket !== sequence || !show.value) return
+  if (ticket !== sequence || !show.value || auditView.value) return
   const active = jobs.value.filter(item => renderPreviewActive(item.status))
   const results = await Promise.allSettled(active.map(item => api.get(item.previewId)))
   if (ticket !== sequence || !show.value) return
@@ -288,8 +290,8 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
               <span>{{ job.sourceType === 'whiteModelView' ? '白模视角' : job.view === 'ISOMETRIC' ? '鸟瞰' : '室内透视' }} · {{ statusText(job.status) }} <b v-if="stale(job)">历史布局</b></span><small>{{ job.style }} · {{ time(job.createdAt) }}</small>
             </button>
           </aside>
-          <main class="render-result" :aria-busy="submitting || (selected && renderPreviewActive(selected.status))">
-            <p v-if="error" role="alert" class="render-error">{{ error }} <button v-if="jobs.some(job => renderPreviewActive(job.status))" @click="poll()">重新查询任务</button></p>
+          <main class="render-result" :aria-busy="submitting || (!auditView && selected && renderPreviewActive(selected.status))">
+            <p v-if="error" role="alert" class="render-error">{{ error }} <button v-if="!auditView && jobs.some(job => renderPreviewActive(job.status))" @click="poll()">重新查询任务</button></p>
             <p v-if="notice" role="status" class="render-hint">{{ notice }}</p>
             <template v-if="selected">
               <div class="render-result-heading"><strong>{{ selected.zoneName }} · {{ statusText(selected.status) }}</strong><span>{{ stale(selected) ? '布局已变化，需重新生成' : '对应当前布局' }}</span></div>

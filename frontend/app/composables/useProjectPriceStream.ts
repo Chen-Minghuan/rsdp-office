@@ -6,22 +6,22 @@ import { projectPermissionsFor } from '~/utils/projectPermissions'
 export function useProjectPriceStream(preview: Readonly<Ref<boolean>>) {
   if (!import.meta.client || !authEnabled || typeof EventSource === 'undefined') return
   const workspace = useWorkspaceStore()
-  const { user, storageScope } = useAuth()
+  const { user, storageScope, sessionGeneration, sessionChangePending } = useAuth()
   const projectId = computed(() => {
     const actor = user.value
     const project = workspace.currentProject
-    if (preview.value || workspace.switching || !project || actor?.workspaceType !== 'DEALER' || actor.factorySales) return
+    if (preview.value || sessionChangePending.value || workspace.switching || !project || actor?.workspaceType !== 'DEALER' || actor.factorySales) return
     if (actor.role === 'DEALER' || (actor.role === 'USER' && projectPermissionsFor(project, actor.userId).includes('READ'))) {
       return project.projectId
     }
   })
 
-  watch([projectId, storageScope], ([id, scope], _, onCleanup) => {
+  watch([projectId, storageScope, sessionGeneration], ([id, scope, generation], _, onCleanup) => {
     if (!id) return
     const url = withApiBase('/api/v1/office/projects/' + encodeURIComponent(id) + '/price-events')
     const stream = new EventSource(url, { withCredentials: true })
     function refresh() {
-      if (projectId.value === id && storageScope.value === scope) {
+      if (projectId.value === id && storageScope.value === scope && sessionGeneration.value === generation) {
         window.dispatchEvent(new Event('office:pricing-changed'))
       }
     }

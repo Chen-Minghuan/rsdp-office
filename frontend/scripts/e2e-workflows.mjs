@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { chromium } from 'playwright'
 import { createReviewConfirmMock, fulfillReviewConfirm, confirmAllReviews } from './helpers/review-confirm-mock.mjs'
+import { reviewFloorAnalysis } from './helpers/review-floor-mock.mjs'
 
 const baseUrl = process.env.BASE_URL || 'http://localhost:3001'
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
@@ -9,6 +10,10 @@ const context = await browser.newContext({ viewport: { width: 1440, height: 960 
 const page = await context.newPage()
 const pageErrors = []
 page.on('pageerror', error => pageErrors.push(error.message))
+let retiredProjectImageRequests = 0
+page.on('request', request => {
+  if (new URL(request.url()).pathname === '/uploads/images/retired-project-reference.png') retiredProjectImageRequests++
+})
 let listMode = 'success'
 let catalogEnabled = true
 let catalogDealer = true
@@ -54,6 +59,8 @@ let localListRequests = 0
 const localListQueries = []
 let localListHasMore = false
 let failLocalList = false
+let localListDenial
+let localSessionCheck
 let delaySuggestions = false
 let importRequests = 0
 let legacyAuditDetailRequests = 0
@@ -107,17 +114,28 @@ const localImport = {
 }
 let historicalImportRequests = 0
 let currentRole = 'USER'
-await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: currentRole } } }))
+let currentUserId = 'MOCK-USER'
+let refreshedLocalName = ''
+await context.route('**/api/auth/me', async route => {
+  if (localSessionCheck) {
+    const check = localSessionCheck
+    localSessionCheck = undefined
+    await check
+    return route.fulfill({ status: 503, json: { code: 503, message: '暂时无法确认登录状态' } })
+  }
+  return route.fulfill({ json: { code: 200, data: { userId: currentUserId, username: 'test', displayName: '测试用户', role: currentRole } } })
+})
 const reviewMock = createReviewConfirmMock()
 const defaultProject = {
   projectId: 'OFFICE-PROJECT-001', name: '默认办公项目', customerRequirements: '', requirementsRevision: 1,
   budgetTotal: 124331.15, budgetStatus: 'PENDING_PRICING',
-  leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT', 'EXPORT_PROJECT'] }, collaborators: [], referenceImages: [],
+  leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT', 'EXPORT_PROJECT'] }, collaborators: [],
+  referenceImages: [{ url: '/uploads/images/retired-project-reference.png', name: '历史项目图片' }],
   floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
 }
 const secondProject = {
   projectId: 'OFFICE-PROJECT-002', name: '第二个办公项目', customerRequirements: '', requirementsRevision: 1,
-  leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT', 'EXPORT_PROJECT'] }, collaborators: [], referenceImages: [],
+  leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT', 'EXPORT_PROJECT'] }, collaborators: [],
   floors: [{ projectId: 'OFFICE-PROJECT-002', floorId: 'OFFICE-PROJECT-002-FLOOR', name: '默认楼层', sortOrder: 1 }],
 }
 const availableProjects = [defaultProject, secondProject]
@@ -148,6 +166,10 @@ await context.route('**/api/v1/**', async route => {
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9GQAAAAASUVORK5CYII=', 'base64') })
   }
   if (url.pathname === '/api/v1/office/projects' && request.method() === 'GET') return respond(availableProjects)
+  if (url.pathname === '/api/v1/floor-plan/analyze' && request.method() === 'POST') {
+    return respond({ analysisId: reviewFloorAnalysis.analysisId })
+  }
+  if (url.pathname === `/api/v1/floor-plan/${reviewFloorAnalysis.analysisId}`) return respond(reviewFloorAnalysis)
   if (url.pathname === '/api/v1/office/projects/OFFICE-PROJECT-001/requirements' && request.method() === 'PATCH') {
     defaultProject.customerRequirements = request.postDataJSON().customerRequirements
     defaultProject.requirementsRevision++
@@ -242,10 +264,19 @@ await context.route('**/api/v1/**', async route => {
     const query = (url.searchParams.get('search') || '').toLowerCase()
     localListRequests++
     localListQueries.push({ page: Number(url.searchParams.get('page') || 1), search: url.searchParams.get('search') || '' })
+    if (localListDenial) {
+      const denial = localListDenial
+      localListDenial = undefined
+      await denial.response
+      localSessionCheck = denial.sessionCheck
+      return route.fulfill({ status: denial.status, json: { code: 401, message: '登录状态待核对' } })
+    }
     if (failLocalList) return respond(null, 500)
+    if (currentUserId === 'MOCK-USER-B') return respond({ canWrite: false, products: [], hasMore: false, onCount: 0, offCount: 0 })
     const matches = [localProduct.name, localProduct.factoryModel, localProduct.factoryCode].some(value => value.toLowerCase().includes(query))
-    return respond({ canWrite: catalogDealer || staffCanEditLocalProducts,
-      products: matches ? [localCatalogRow()] : [], hasMore: localListHasMore })
+    const shelfStatus = url.searchParams.get('status') === 'off' ? 'off' : 'on'
+    return respond({ canWrite: catalogDealer || staffCanEditLocalProducts, onCount: 1, offCount: 1,
+      products: matches ? [{ ...localCatalogRow(), shelfStatus, name: refreshedLocalName || localProduct.name }] : [], hasMore: localListHasMore })
   }
   if (url.pathname === `/api/v1/office/local-products/${localProduct.id}`) {
     return respond({ product: localProduct, variants: [
@@ -454,6 +485,15 @@ const productsLink = mainNav.getByRole('link', { name: '产品库', exact: true 
 try {
   await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
   await heading('商品库')
+  assert.equal(await page.locator('h1').evaluate(element => element.classList.contains('sr-only')), true, '商品库标题只保留读屏文本')
+  const pageSizeSelect = page.getByLabel('每页显示数量')
+  await pageSizeSelect.waitFor()
+  const autoPageLabel = await pageSizeSelect.locator('option:checked').innerText()
+  assert.match(autoPageLabel, /（自动）/, '默认按屏幕自动计算每页条数')
+  const autoPageCount = Number(autoPageLabel.match(/\d+/)?.[0])
+  await page.waitForFunction(expected => document.querySelectorAll('[aria-label="商品卡片列表"] > li').length === expected, autoPageCount)
+  await pageSizeSelect.selectOption('20')
+  await page.waitForFunction(() => document.body.innerText.includes('正在显示 1–20'))
   assert.equal(await productsLink.getAttribute('aria-current'), 'page')
   assert.equal(await page.getByTestId('workspace-topbar-context').count(), 0)
   assert.equal(await productCards().count(), 20)
@@ -739,6 +779,8 @@ try {
 
   favoriteItems.push({ folderId: 'F-DEFAULT', rspuId: 'PRODUCT-2' })
   await page.reload({ waitUntil: 'networkidle' })
+  await pageSizeSelect.selectOption('20')
+  await page.waitForFunction(() => document.body.innerText.includes('正在显示 1–20'))
   await page.waitForFunction(() => document.querySelector('[aria-label="个人收藏简约办公桌 2"]')?.getAttribute('aria-pressed') === 'true')
   await secondFavoriteButton.click()
   await cancelFavoriteDialog.waitFor()
@@ -1004,8 +1046,9 @@ try {
     return url.pathname === '/api/v1/products/browse' && url.searchParams.get('page') === String(pageNumber) &&
       url.searchParams.get('size') === String(size) && url.searchParams.get('search') === search
   })
-  await Promise.all([waitForCatalogPage(1, 10), page.getByLabel('每页显示数量').selectOption('10')])
+  await page.getByLabel('每页显示数量').selectOption('10')
   await productCards().nth(9).waitFor()
+  assert.equal(await productCards().count(), 10)
   await Promise.all([waitForCatalogPage(2, 10), page.getByRole('button', { name: '下一页', exact: true }).click()])
   await page.getByText('11–20', { exact: true }).waitFor()
   assert.equal(await productCards().count(), 10)
@@ -1077,17 +1120,48 @@ try {
   await page.getByLabel('搜索商品名称或编码').press('Enter')
   await heading('没有找到匹配的商品')
   await page.getByRole('button', { name: '清空筛选' }).click()
-  await productCards().nth(19).waitFor()
-  assert.equal(await productCards().count(), 20, '清空筛选后商品库恢复在售列表')
+  const autoCount = Number((await page.getByLabel('每页显示数量').locator('option:checked').innerText()).match(/\d+/)?.[0])
+  assert.ok(autoCount > 0)
+  await productCards().nth(autoCount - 1).waitFor()
+  assert.equal(await productCards().count(), autoCount, '清空筛选后按自动每页条数恢复在售列表')
   assert.equal(await page.getByLabel('筛选商品状态').count(), 0, '商品库不再提供在售状态筛选')
 
   const workbenchLink = mainNav.getByRole('link', { name: '项目工作台', exact: true })
   await workbenchLink.click()
-  await heading('项目工作台')
   const workbench = page.getByTestId('project-bench-overview')
   await workbench.getByRole('heading', { name: '默认办公项目', exact: true }).waitFor()
+  const overviewSidebar = page.getByTestId('project-overview-sidebar')
+  await overviewSidebar.getByTestId('project-requirements-panel').waitFor()
+  const benchPage = page.getByTestId('project-bench-page')
+  const [benchPageBox, overviewSidebarBox] = await Promise.all([benchPage.boundingBox(), overviewSidebar.boundingBox()])
+  const benchPagePadding = await benchPage.evaluate(element => ({
+    top: parseFloat(getComputedStyle(element).paddingTop),
+    bottom: parseFloat(getComputedStyle(element).paddingBottom),
+  }))
+  assert.ok(benchPageBox && overviewSidebarBox)
+  assert.equal(Math.round(overviewSidebarBox.width), 240, '总览侧栏桌面宽度应为 240px')
+  assert.ok(Math.abs(overviewSidebarBox.y - benchPageBox.y - benchPagePadding.top) <= 1, '总览侧栏应从页面内容顶部开始')
+  assert.ok(Math.abs(benchPageBox.y + benchPageBox.height - overviewSidebarBox.y - overviewSidebarBox.height - benchPagePadding.bottom) <= 1,
+    '总览侧栏应延伸到页面内容底部')
+  await page.setViewportSize({ width: 1536, height: 960 })
+  assert.equal(Math.round((await overviewSidebar.boundingBox()).width), 270, '总览侧栏 2xl 宽度应为 270px')
+  await page.setViewportSize({ width: 390, height: 960 })
+  const [mobileWorkbenchBox, mobileSidebarBox] = await Promise.all([workbench.boundingBox(), overviewSidebar.boundingBox()])
+  assert.ok(mobileWorkbenchBox && mobileSidebarBox && mobileSidebarBox.y >= mobileWorkbenchBox.y + mobileWorkbenchBox.height,
+    '窄屏下项目需求侧栏应排列在总览主体下方')
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), '总览侧栏不得造成页面横向溢出')
+  await page.setViewportSize({ width: 1440, height: 960 })
   assert.equal(await workbenchLink.getAttribute('aria-current'), 'page')
   assert.match(await workbench.getByTestId('project-reference-budget').innerText(), /124,331\.15/)
+  const fixedCover = workbench.getByTestId('project-overview-fixed-image')
+  await fixedCover.waitFor()
+  await fixedCover.evaluate(image => image.decode())
+  assert.equal(await fixedCover.evaluate(image => image.naturalWidth), 865)
+  assert.equal(await fixedCover.evaluate(image => image.naturalHeight), 481)
+  const fixedCoverSrc = await fixedCover.getAttribute('src')
+  assert.match(fixedCoverSrc, /project-reference-cover.*\.png/)
+  assert.equal(retiredProjectImageRequests, 0, '历史项目图片字段不得再触发图片读取')
+  assert.equal(await workbench.getByText('暂无项目参考图', { exact: true }).count(), 0)
   await workbench.getByRole('button', { name: '项目需求录入与更新', exact: true }).click()
   await heading('客户需求备注')
   await page.getByPlaceholder('填写客户需求与注意事项').fill('回归测试项目需求')
@@ -1096,10 +1170,19 @@ try {
   await page.getByRole('button', { name: '关闭客户需求', exact: true }).click()
   assert.match(await workbench.getByTestId('project-reference-budget').innerText(), /124,331\.15/)
   await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
-  await page.getByRole('region', { name: '项目列表', exact: true }).getByRole('button', { name: '进入项目 默认办公项目', exact: true }).click()
+  const projectList = page.getByRole('region', { name: '项目列表', exact: true })
+  await projectList.getByRole('button', { name: '进入项目 第二个办公项目', exact: true }).click()
+  await workbench.getByRole('heading', { name: '第二个办公项目', exact: true }).waitFor()
+  assert.equal(await workbench.getByTestId('project-overview-fixed-image').getAttribute('src'), fixedCoverSrc,
+    '不同项目始终显示同一张前端固定参考图')
+  await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
+  await projectList.getByRole('button', { name: '进入项目 默认办公项目', exact: true }).click()
   const drawingLink = workbench.getByRole('link', { name: '上传或识别图纸', exact: true })
   await drawingLink.click()
-  await heading('默认楼层 · 上传办公图纸')
+  await heading('默认楼层 · 图纸与绘图')
+  await page.getByTestId('mode-tab-manual').click()
+  await page.getByTestId('start-hand-drawing').waitFor()
+  assert.equal(await page.getByRole('button', { name: '恢复演示示例', exact: true }).count(), 0, '图纸页不提供恢复演示入口')
   assert.deepEqual(await mainNav.getByRole('link').allTextContents(), ['项目工作台', '产品库', '空间设计', '产品选型', '项目清单'])
   const overviewStep = mainNav.getByRole('link', { name: '空间设计', exact: true })
   const schemeLink = mainNav.getByRole('link', { name: '产品选型', exact: true })
@@ -1133,12 +1216,18 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 960 })
   await workbenchLink.click()
-  await heading('项目工作台')
+  await workbench.waitFor()
   assert.equal(await workbenchLink.getAttribute('aria-current'), 'page')
   await drawingLink.click()
-  await heading('默认楼层 · 上传办公图纸')
-  await overviewStep.click()
-  await page.getByRole('button', { name: '加载工装示例（可撤销）', exact: true }).click()
+  await heading('默认楼层 · 图纸与绘图')
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({
+    name: reviewFloorAnalysis.sourceName,
+    mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=', 'base64'),
+  })
+  await page.getByRole('button', { name: '识别图纸', exact: true }).click()
+  await page.getByTestId('enter-space-design').click()
+  await page.locator('[data-review-space-id]').first().waitFor()
   const enterLayout = page.getByRole('button', { name: '进入家具排版 →', exact: true })
   await confirmAllReviews(page)
   assert.equal(await enterLayout.isEnabled(), true)
@@ -1152,6 +1241,12 @@ try {
   const schemeBox = await schemeHeader.boundingBox()
   assert.equal(Math.round(schemeBox.y), Math.round(designBar.y + designBar.height))
   assert.equal(Math.round((await designSidebar.boundingBox()).y), Math.round(schemeBox.y + schemeBox.height))
+  const backOverview = schemeHeader.getByRole('button', { name: '返回空间总览', exact: true })
+  await backOverview.waitFor()
+  const backOverviewBox = await backOverview.boundingBox()
+  const floorBox = await schemeHeader.locator('.scheme-floor').boundingBox()
+  assert.ok(backOverviewBox && floorBox && backOverviewBox.x < floorBox.x, '返回空间总览应位于空间标题栏 1F 左侧')
+  assert.equal(await designSidebar.getByRole('button', { name: '返回空间总览', exact: true }).count(), 0, '右侧工作侧栏不再保留返回空间总览')
   assert.equal(await schemeLink.getAttribute('aria-current'), 'page')
   await topbar.getByRole('button', { name: /查看空间模板/ }).click()
   await page.getByRole('dialog', { name: '空间模板', exact: true }).waitFor()
@@ -1239,6 +1334,79 @@ try {
   await codeSearch
   await page.getByRole('link', { name: new RegExp(localProduct.name) }).first().waitFor()
   assert.deepEqual(localListQueries.at(-1), { page: 1, search: localProduct.factoryCode })
+
+  const importRecordsLink = page.getByRole('link', { name: '导入记录', exact: true })
+  const currentLocalProduct = localList.getByRole('link', { name: new RegExp(localProduct.name) })
+  // 详情跳转的编辑入口和导入记录的导入入口都会重新挂载列表组件。
+  localListHasMore = true
+  await localList.getByRole('button', { name: '已下架（1）', exact: true }).click()
+  await localList.getByRole('button', { name: '下一页', exact: true }).click()
+  await localList.getByText('第 2 页', { exact: true }).waitFor()
+  await currentLocalProduct.click()
+  await page.getByRole('link', { name: '编辑商品', exact: true }).click()
+  await heading('编辑商品')
+  await page.getByRole('button', { name: '返回列表', exact: true }).click()
+  async function assertRestoredLocalQuery() {
+    await localList.getByText('第 2 页', { exact: true }).waitFor()
+    assert.equal(await localSearch.inputValue(), localProduct.factoryCode)
+    await localList.getByRole('button', { name: '批量上架', exact: true }).waitFor()
+    assert.deepEqual(localListQueries.at(-1), { page: 2, search: localProduct.factoryCode })
+  }
+  await assertRestoredLocalQuery()
+  await importRecordsLink.click()
+  await heading('导入记录')
+  await page.getByRole('link', { name: '导入 Excel', exact: true }).click()
+  await heading('Excel 商品导入')
+  await page.getByRole('button', { name: '返回列表', exact: true }).click()
+  await assertRestoredLocalQuery()
+  localListHasMore = false
+  await localList.getByRole('button', { name: '上架（1）', exact: true }).click()
+  await currentLocalProduct.waitFor()
+
+  await importRecordsLink.click()
+  await heading('导入记录')
+  refreshedLocalName = `${localProduct.name} 已更新`
+  await page.goBack()
+  await localList.getByRole('link', { name: new RegExp(refreshedLocalName) }).waitFor()
+  assert.equal(await localSearch.inputValue(), localProduct.factoryCode)
+  assert.deepEqual(localListQueries.at(-1), { page: 1, search: localProduct.factoryCode })
+
+  // 普通 HTTP 与业务 401 均应在身份核对等待期间清理同账号缓存。
+  for (const status of [401, 200]) {
+    await importRecordsLink.click()
+    await heading('导入记录')
+    let releaseList, releaseSessionCheck
+    localListDenial = {
+      status,
+      response: new Promise(resolve => { releaseList = resolve }),
+      sessionCheck: new Promise(resolve => { releaseSessionCheck = resolve }),
+    }
+    await page.goBack()
+    await currentLocalProduct.waitFor()
+    await localList.getByRole('button', { name: '上架（1）', exact: true }).waitFor()
+    releaseList()
+    const listAlert = localList.getByRole('alert')
+    await listAlert.getByText('正在确认登录状态，请稍候。', { exact: true }).waitFor()
+    assert.equal(await currentLocalProduct.count(), 0, '身份核对期间撤下旧商品')
+    assert.equal(await page.getByRole('button', { name: '新增商品', exact: true }).count(), 0)
+    assert.equal(await localList.getByRole('button', { name: '上架（0）', exact: true }).count(), 1)
+    assert.equal(await listAlert.getByRole('button', { name: '重新加载' }).isDisabled(), true)
+    releaseSessionCheck()
+    await listAlert.getByText('登录状态暂时无法确认，请刷新重试或重新登录。', { exact: true }).waitFor()
+    await listAlert.getByRole('button', { name: '重新加载' }).click()
+    await currentLocalProduct.waitFor()
+  }
+
+  await importRecordsLink.click()
+  await heading('导入记录')
+  currentUserId = 'MOCK-USER-B'
+  await page.goBack()
+  await localList.getByText('当前商品库暂无本地商品', { exact: true }).waitFor()
+  assert.equal(await localList.getByRole('link', { name: new RegExp(localProduct.name) }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: '新增商品', exact: true }).count(), 0)
+  assert.equal(await localSearch.inputValue(), '')
+  currentUserId = 'MOCK-USER'
+  refreshedLocalName = ''
 
   await page.getByRole('link', { name: '导入记录', exact: true }).click()
   await heading('导入记录')

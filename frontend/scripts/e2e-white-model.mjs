@@ -85,6 +85,7 @@ try {
         cartItems: [{ lineId: 'L1', projectId: 'OFFICE-PROJECT-001', zoneId: body.zoneId, zoneName: '白模测试区', productId: body.productId, qty: 1 }],
         match })
     }
+    if (path.endsWith('/canvas') && request.method() === 'PUT') return respond(request.postDataJSON())
     return respond(path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : [])
   })
   page = await context.newPage()
@@ -92,7 +93,7 @@ try {
   page.on('pageerror', error => errors.push(error.message))
 
   await page.goto(baseUrl + '/canvas?floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
-  await page.evaluate(() => {
+  const initialCanvas = await page.evaluate(() => {
     const state = JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001') || '{}')
     state.objects = [
       { id: 'Z1', kind: 'zone', name: '白模测试区', x: 0, y: 0, w: 6000, h: 4000, zoneType: 'OPEN_OFFICE', tone: 'blue', reviewUnit: 'mm', reviewConfirmation: { status: 'CONFIRMED' },
@@ -106,6 +107,7 @@ try {
     ]
     state.canvasRevision = 3; state.canvasMode = 'design'; state.designZoneId = 'Z1'; state.cart = []; state.floorPlan = null; state.spaceTemplate = null
     localStorage.setItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001', JSON.stringify(state))
+    return state
   })
   await page.goto(baseUrl + '/canvas?mode=design&zoneId=Z1&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
 
@@ -159,7 +161,9 @@ try {
   await page.getByTestId('white-model-product-change').click()
   const productDialog = page.getByTestId('white-model-product-dialog')
   await productDialog.waitFor()
-  await productDialog.getByText('适配度 94.4 / 100 · 同品类 · 商品名称或规格名').waitFor()
+  await productDialog.getByText('适配度 94.4 / 100 · 同品类 · 商品名称或规格名').waitFor().catch(async error => {
+    throw new Error(`白模商品推荐未显示预期候选；弹窗内容：${await productDialog.innerText()}`, { cause: error })
+  })
   await page.getByTestId('white-model-product-option-P1').click()
   await productDialog.getByRole('button', { name: '绑定该商品' }).click()
   await page.getByTestId('white-model-notice').waitFor()
@@ -384,19 +388,20 @@ try {
   assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects)), closedObjects, '关闭 3D 后快捷键不残留')
 
   // Same 20-desk layout in both themes. The sample uses the provided composition, with illustrative measurements.
-  await page.evaluate(() => {
+  const decorEntered = await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
-    store.objects.push({ id: 'DECOR', kind: 'zone', name: '20 桌装修样例', x: 0, y: 0, w: 8050, h: 8650,
+    const offset = 20000
+    store.objects.push({ id: 'DECOR', kind: 'zone', name: '20 桌装修样例', x: offset, y: offset, w: 8050, h: 8650,
       zoneType: 'OPEN_OFFICE', tone: 'blue', reviewUnit: 'mm', reviewConfirmation: { status: 'CONFIRMED' },
-      polygon: [[550, 0], [8050, 0], [8050, 8650], [0, 8650], [0, 4600], [550, 4600]] })
+      polygon: [[550 + offset, offset], [8050 + offset, offset], [8050 + offset, 8650 + offset], [offset, 8650 + offset], [offset, 4600 + offset], [550 + offset, 4600 + offset]] })
     for (let i = 0; i < 20; i++) {
       store.objects.push({ id: 'D' + i, kind: 'furniture', zoneId: 'DECOR', furnitureTemplateId: 'desk-straight',
-        label: '职员桌', x: 980 + (i % 4) * 1700, y: 520 + Math.floor(i / 4) * 1550,
+        label: '职员桌', x: offset + 980 + (i % 4) * 1700, y: offset + 520 + Math.floor(i / 4) * 1550,
         w: 1350, h: 650, rotation: 0, productId: '', layoutConfirmed: true })
     }
-    store.enterDesign('DECOR')
+    return store.enterDesign('DECOR')
   })
-  await page.waitForURL(/zoneId=DECOR/)
+  assert.ok(decorEntered, '无重叠且已复核的装修样例空间应可进入排版')
   await page.getByRole('button', { name: '3D 白模', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.ready === 'true')
   const originalScene = await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects))
@@ -425,8 +430,59 @@ try {
   assert.equal(await dialog.getAttribute('data-readonly'), null, '切回白模后恢复编辑')
   assert.ok(await project('seat:D0'), '原始白模继续展示默认示意椅')
 
+  // 已确认排版回到自动布局时无需重新保存，白模拖动后则须重新校验通道。
+  await dialog.getByRole('button', { name: '关闭 3D 预览' }).click()
+  await page.evaluate(state => {
+    const zone = state.objects.find(item => item.id === 'Z1')
+    zone.layoutPreferences = { channels: [{ id: 'WHITE-MODEL-AISLE', orientation: 'horizontal', offsetMm: 1300, widthMm: 800 }] }
+    localStorage.setItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001', JSON.stringify(state))
+  }, initialCanvas)
+  await page.goto(baseUrl + '/canvas?mode=design&zoneId=Z1&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  const autoTab = page.getByTestId('tab-auto-layout')
+  const recommendTab = page.getByTestId('tab-style-recommendation')
+  const recommend = page.getByTestId('auto-confirm-recommend')
+  const readRevision = () => page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).canvasRevision)
+  await autoTab.click()
+  assert.equal(await recommend.innerText(), '进入款式推荐')
+  const confirmedRevision = await readRevision()
+  await recommend.click()
+  assert.equal(await recommendTab.getAttribute('aria-selected'), 'true')
+  assert.equal(await readRevision(), confirmedRevision, '进入款式推荐不重复写入排版确认')
+  await autoTab.click()
+
+  await page.getByRole('button', { name: '3D 白模', exact: true }).click()
+  await page.locator('[data-testid="white-model-preview"][data-ready="true"]').waitFor()
+  const aisleDragStart = await project('A')
+  const aisleTarget = await project('point:2000,1800')
+  await page.mouse.move(aisleDragStart.x, aisleDragStart.y)
+  await page.mouse.down()
+  await page.mouse.move(aisleTarget.x, aisleTarget.y, { steps: 12 })
+  await page.mouse.up()
+  await dialog.getByTestId('white-model-notice').filter({ hasText: '已移动' }).waitFor()
+  assert.equal((await readObject('A')).layoutConfirmed, false, '白模拖动使当前家具确认失效')
+  assert.equal((await readObject('B')).layoutConfirmed, false, '白模拖动使同空间其他家具确认失效')
+  await dialog.getByRole('button', { name: '关闭 3D 预览' }).click()
+  assert.equal(await recommend.innerText(), '确认排版并进入款式推荐')
+  await recommend.click()
+  const channelConflict = page.getByTestId('auto-layout-next-actions').getByRole('status').filter({ hasText: '家具压占通道' })
+  await channelConflict.waitFor()
+  assert.equal(await autoTab.getAttribute('aria-selected'), 'true')
+
+  // 模拟旧画布保留过期的确认标记，读取后仍须核验当前家具与通道。
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.furnitureForZone('Z1').forEach(item => { item.layoutConfirmed = true })
+    store.saveLocal()
+  })
+  await page.reload({ waitUntil: 'networkidle' })
+  await autoTab.click()
+  assert.equal(await recommend.innerText(), '进入款式推荐')
+  await recommend.click()
+  await channelConflict.waitFor()
+  assert.equal(await autoTab.getAttribute('aria-selected'), 'true', '无效的旧确认不能进入款式推荐')
+
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('3D 白模 UI 通过：点选、绑定商品、旋转、拖动、AI 入口及 20 桌两套装修与双视角，排版数据保持一致。API 全部模拟。')
+  console.log('3D 白模 UI 通过：点选、绑定商品、旋转、拖动、通道冲突与推荐门禁、AI 入口及 20 桌两套装修与双视角。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill()

@@ -7,6 +7,7 @@ import com.rsdp.officeproduct.importer.office.entity.OfficeWorkspace;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 /**
  * 公共库（主项目全库商品）可见性判定：工作区级单开关。
@@ -44,6 +45,14 @@ public class SharedCatalogService {
 
     /** 仅用于已核验项目访问权的外部成员，来源必须由项目记录解析。 */
     String projectViewMode(String workspaceId) {
+        if (!StringUtils.hasText(workspaceId)) return "full";
+        OfficeWorkspace workspace = workspaceMapper.selectById(workspaceId);
+        if (workspace == null) return "none";
+        if (Boolean.TRUE.equals(workspace.getSharedCatalogEnabled())) return "full";
+        return catalogAccess.boundFactoryCode(workspaceId) == null ? "none" : "managed";
+    }
+
+    String externalProjectViewMode(String workspaceId) {
         var workspace = workspaceMapper.selectById(workspaceId);
         if (workspace == null || !"DEALER".equals(workspace.getWorkspaceType())) return "none";
         if (Boolean.TRUE.equals(workspace.getSharedCatalogEnabled())) return "full";

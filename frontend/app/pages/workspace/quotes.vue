@@ -106,7 +106,8 @@ const showRecordProfit = computed(() => record.value?.goodsGrossProfit != null
   && record.value.projectId === currentProject.value?.projectId
   && currentProject.value?.leader?.userId === user.value?.userId
   && projectPermissionsFor(currentProject.value, user.value?.userId).includes('MARGIN_READ'))
-const canExport = computed(() => projectPermissionsFor(currentProject.value, user.value?.userId).includes('EXPORT_QUOTE'))
+const canExport = computed(() => !currentProject.value?.auditView
+  && projectPermissionsFor(currentProject.value, user.value?.userId).includes('EXPORT_QUOTE'))
 
 /** 报价行涉及但方案确认缺失/已失效的楼层；stale 区分“从未确认”与“已失效需重新确认”。 */
 const blockedFloors = computed(() => (preview.value?.floors || [])

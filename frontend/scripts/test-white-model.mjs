@@ -116,6 +116,7 @@ const zone = {
   layoutRegions: [
     { regionId: 'R1', spaceId: 'Z1', name: '主布置区', polygonMm: [[100, -100], [5900, -100], [5900, -3900], [100, -3900]], isPrimary: true, visible: true, enabled: true },
     { regionId: 'R2', spaceId: 'Z1', name: '停用区', polygonMm: [[0, 0], [1, 0], [1, 1]], isPrimary: false, visible: true, enabled: false },
+    { regionId: 'R3', spaceId: 'Z1', name: '隐藏区', polygonMm: [[200, -200], [500, -200], [500, -500], [200, -500]], isPrimary: false, visible: false, enabled: true },
   ],
 }
 const furniture = [
@@ -128,6 +129,9 @@ assert.equal(scene.workstationSeats.length, 1, '办公桌默认配一把椅，�
 assert.equal(scene.workstationSeats[0].deskId, 'A')
 assert.equal(scene.workstationSeats[0].heightMm, 850)
 assert.ok(scene.workstationSeats[0].y + scene.workstationSeats[0].d / 2 <= furniture[0].h / 2 + 560, '直线桌配椅位于已有 560mm 椅位预留内')
+const verticalSeat = (await import(workstationSeating)).workstationSeats([{ id: 'VERTICAL', kind: 'furniture', zoneId: 'Z1', furnitureTemplateId: 'desk-straight', x: 0, y: 0, w: 1200, h: 600, rotation: 0, mirrorY: true }])[0]
+assert.equal(verticalSeat.y, -590, '垂直镜像后示意椅翻转到桌子另一侧')
+assert.equal(verticalSeat.mirrorY, true, '垂直镜像椅位必须携带朝向语义，供后添加的程序化椅翻转靠背')
 const { workstationSeats, workstationSeatGeometry } = await import(workstationSeating)
 const seatingSnapshot = JSON.stringify(furniture)
 const rotatedSeat = scene.workstationSeats[0]
@@ -174,8 +178,8 @@ assert.deepEqual(scene.facilities[0].points[0], [500, 3500])
 assert.equal(scene.facilities[1].clearanceMm, 1000)
 assert.equal(scene.facilities[1].label, '灭火器箱')
 
-// 布置区：仅启用的参与，同样翻转
-assert.equal(scene.regions.length, 1)
+// 布置区：仅启用且可见的参与，同样翻转
+assert.equal(scene.regions.length, 1, '停用或 visible=false 的泡泡图均不进入白模')
 assert.deepEqual(scene.regions[0][0], [100, 100])
 
 // 未校准空间（source 单位）：不翻转

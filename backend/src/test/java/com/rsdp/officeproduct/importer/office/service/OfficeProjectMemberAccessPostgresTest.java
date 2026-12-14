@@ -142,7 +142,7 @@ class OfficeProjectMemberAccessPostgresTest {
             mock(FloorPlanRoomMapper.class), mock(FloorPlanSceneRevisionMapper.class), mock(FloorPlanDocumentMapper.class),
             mock(FloorPlanPageMapper.class), mock(FloorPlanSourceSceneMapper.class), mock(FloorPlanDesignSceneMapper.class),
             mock(FloorPlanDesignRevisionMapper.class), mock(FloorPlanCalibrationMapper.class),
-            mock(FloorPlanConfirmationMapper.class), mock(FloorPlanOperationReceiptMapper.class), mock(ApplicationEventPublisher.class));
+            mock(FloorPlanConfirmationMapper.class), mock(FloorPlanOperationReceiptMapper.class), mock(ApplicationEventPublisher.class), workspaces);
 
         CurrentUserContext.set("owner");
         var floor = new CreateOfficeFloorRequest();

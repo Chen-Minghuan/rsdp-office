@@ -42,6 +42,7 @@ try {
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
     if (path === '/api/v1/office/projects') return respond([{
       projectId: 'OFFICE-PROJECT-001', name: '自定义模块测试',
+      leader: { userId: 'MOCK-USER', username: 'test', role: 'LEADER', permissions: ['READ', 'EDIT'] },
       floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
     }])
     if (path.endsWith('/floor-plan/CUSTOM-TEST')) return respond(source)
@@ -57,6 +58,19 @@ try {
   const placed = async () => (await state()).objects.filter(item => item.kind === 'furniture')
   const dialog = () => page.getByRole('dialog', { name: /单位模块$/ })
   const save = () => dialog().getByRole('button', { name: '保存模块', exact: true }).click()
+  async function openManualLayout() {
+    await page.getByTestId('tab-product-selection').click()
+    const layoutStep = page.getByTestId('scheme-step-layout')
+    if (await layoutStep.count() && await layoutStep.getAttribute('aria-pressed') !== 'true') await layoutStep.click()
+    await page.getByTestId('unit-module-catalog').waitFor()
+  }
+  async function selectAutomaticModule(id) {
+    await page.getByTestId('tab-auto-layout').click()
+    const workstation = page.getByTestId('functional-category-workstation')
+    if (await workstation.getAttribute('aria-pressed') !== 'true') await workstation.click()
+    await page.getByRole('tab', { name: '调整参数', exact: true }).click()
+    await page.getByLabel('自动布局家具模块').selectOption(id)
+  }
   async function worldScreen(x, y) {
     return page.locator('polygon[data-id="CUSTOM-ROOM"]').evaluate((polygon, point) => {
       const transformed = new DOMPoint(point.x, point.y).matrixTransform(polygon.getScreenCTM())
@@ -72,7 +86,7 @@ try {
   await page.locator('.review-rooms').getByRole('button', { name: '选择空间 模块测试空间', exact: true }).waitFor()
   await confirmAllReviews(page)
   await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
-  await page.getByTestId('tab-product-selection').click()
+  await openManualLayout()
   const productCatalog = page.getByTestId('unit-module-catalog')
   assert.equal(await productCatalog.locator('[data-auto-module-id]').count(), 0)
   assert.equal(await productCatalog.getByRole('button', { name: /逐件/ }).count(), 0)
@@ -118,15 +132,13 @@ try {
   const module = (await state()).customModules[0]
   assert.match(module.id, /^UMOD-/)
   assert.equal(module.glyphTemplateId, 'desk-l')
-  await page.getByTestId('tab-product-selection').click()
+  await openManualLayout()
   assert.equal(await page.getByRole('button', { name: '我的长 L 桌', exact: true }).getAttribute('aria-pressed'), 'true')
-  // 新建目录模块保持选中；切换到自动布局后继续用于自动排版
-  await page.locator('[data-module-id="' + module.id + '"]').click()
-  await page.getByTestId('tab-auto-layout').click()
-  await page.getByRole('tab', { name: '调整参数', exact: true }).click()
+  // 自定义目录保留选中，自动布局可独立选择同一模块及其尺寸。
+  await selectAutomaticModule(module.id)
   assert.equal(await page.getByLabel('模块宽度（毫米）').inputValue(), '1800')
   assert.equal((await placed()).length, 0, '保存目录不能自动改动画布')
-  await page.getByTestId('tab-product-selection').click()
+  await openManualLayout()
   await page.getByRole('button', { name: /新增单位模块/ }).click()
   await dialog().getByLabel('自定义模块名称').fill('我的长 L 桌')
   await save()
@@ -134,7 +146,7 @@ try {
   assert.equal((await state()).customModules.length, 1)
   await dialog().getByRole('button', { name: '取消', exact: true }).click()
   await page.reload({ waitUntil: 'networkidle' })
-  await page.getByTestId('tab-product-selection').click()
+  await openManualLayout()
   await page.getByRole('button', { name: '我的长 L 桌', exact: true }).click()
   await page.getByTestId('canvas-stop-placement').waitFor()
   assert.equal((await state()).customModules[0].id, module.id)
@@ -187,16 +199,16 @@ try {
   await page.getByRole('button', { name: '确认当前排版', exact: true }).click()
   assert.ok((await placed()).every(item => item.layoutConfirmed))
   // Add a built-in chair without replacing either custom desk, then undo.
-  await page.getByTestId('tab-product-selection').click()
+  await openManualLayout()
   const catalog = page.getByTestId('unit-module-catalog')
   const deskOnlyIds = await catalog.locator('[data-module-id$="-desk-only"]').evaluateAll(cards => cards.map(card => card.dataset.moduleId))
   assert.equal(deskOnlyIds.length, 9)
   for (const id of deskOnlyIds) {
     assert.equal(await catalog.locator(`[data-module-id="${id}"] .layout-seat`).count(), 0)
-    assert.equal(await catalog.locator(`[data-module-id="${id.replace(/-desk-only$/, '')}"] .layout-seat`).count(), 1)
+    assert.equal(await catalog.locator(`[data-module-id="${id.replace(/-desk-only$/, '')}"]`).count(), 0)
   }
   const executives = catalog.locator('details').filter({ hasText: /^高管桌/ })
-  if (!(await executives.getAttribute('open'))) await executives.locator('summary').click()
+  if (!await executives.evaluate(node => node.open)) await executives.locator('summary').click()
   const placeDeskOnly = catalog.locator('[data-module-id="desk-executive-desk-only"]')
   const deskBoard = page.getByTestId('office-design-canvas')
   const dropPoint = await worldScreen(room.x + 5500, room.y + 4500)
@@ -238,6 +250,7 @@ try {
   const executiveChair = (await placed()).find(item => item.furnitureTemplateId === 'chair-executive')
   assert.equal(executiveChair.heightMm, 1200)
   assert.equal(await deskBoard.locator('[data-id="' + executiveChair.id + '"] [data-chair-glyph="chair-executive"]').count(), 1)
+  await page.getByTestId('canvas-stop-placement').click()
   await deskBoard.locator(`[data-id="${executiveChair.id}"]`).click()
   await expectCatalogCategory('座椅')
   await page.keyboard.press('Escape')
@@ -252,7 +265,7 @@ try {
   assert.equal((await placed()).length, 2)
   assert.ok((await placed()).every(item => item.layoutConfirmed))
   const beforeEdit = await placed()
-  await page.getByTestId('tab-product-selection').click()
+  await openManualLayout()
   await page.getByRole('button', { name: '编辑模块 我的长 L 桌', exact: true }).click()
   await dialog().getByLabel('自定义模块名称').fill('我的圆桌')
   await dialog().getByLabel('自定义模块图例').selectOption('table-meeting-round')
@@ -260,8 +273,7 @@ try {
   assert.deepEqual(await placed(), beforeEdit, '编辑目录不改写已摆实例的几何和图例快照')
   assert.equal((await state()).customModules[0].glyphTemplateId, 'table-meeting-round')
   assert.equal(await page.getByTestId('office-design-canvas').locator('[data-furniture-template="desk-l"]').count(), 2)
-  await page.locator('[data-module-id="' + module.id + '"]').click()
-  await page.getByTestId('tab-auto-layout').click()
+  await selectAutomaticModule(module.id)
   await page.getByTestId('apply-layout').click()
   const afterAuto = await placed()
   const auto = afterAuto.filter(item => item.layoutGroupId === `auto:${room.id}`)
@@ -269,7 +281,7 @@ try {
   assert.ok(beforeEdit.every(item => afterAuto.some(placedItem => placedItem.id === item.id)), '自动排版保留手动放置的家具')
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.deepEqual(await placed(), beforeEdit)
-  await page.getByTestId('tab-product-selection').click()
+  await openManualLayout()
   await page.getByRole('button', { name: '删除目录模块 我的圆桌', exact: true }).click()
   assert.equal((await state()).customModules.length, 0)
   assert.deepEqual(await placed(), beforeEdit)

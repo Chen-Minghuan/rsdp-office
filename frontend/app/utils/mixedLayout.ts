@@ -1,13 +1,12 @@
 import type { FurnitureObject, ZoneObject } from '~/types/office'
-import type { LayoutCandidate, LayoutObjective, LayoutProposal, LayoutReference, LayoutReferenceEditing, LayoutReferenceMark, LayoutScoreMode } from '~/types/layoutPlanning'
+import type { LayoutCandidate, LayoutObjective, LayoutProposal, LayoutReference, LayoutReferenceEditing, LayoutReferenceLegendHint, LayoutReferenceMark, LayoutScoreMode } from '~/types/layoutPlanning'
 import type { OfficeLayoutSpacing } from './officeAutoLayout'
 import { furnitureById } from './manualFurniture'
 import { canvasZoneBounds } from './officeCanvasView'
 import { layoutRectInsideRing } from './officeAutoLayout'
 import { zoneLayoutExclusions } from './spatial/obstacles'
-import { allowedPlacementAreas, ringWithinPlacementAreas } from './spatial/layoutRegions'
+import { ringWithinPlacementAreas } from './spatial/layoutRegions'
 import { facilityLayoutHints } from './spatial/facilities'
-import type { PlacementArea } from './spatial/layoutRegions'
 import { rotatedFurnitureFootprint as officeFurnitureFootprint, rectOverlapsBlocker } from './layoutConstraints'
 import { footprintsOverlap, furnitureFootprintRings, furnitureOverlapsBlocker, hasObliqueRotation } from './furnitureFootprint'
 import { channelRects } from './layoutChannels'
@@ -133,7 +132,6 @@ type Rect = ReturnType<typeof officeFurnitureFootprint>
 type RoomGeometry = {
   zone: ZoneObject
   bounds: ReturnType<typeof canvasZoneBounds>
-  areas: PlacementArea[] | null
   blockers: ReturnType<typeof zoneLayoutExclusions>
   channels: ReturnType<typeof channelRects>
   entrances: Rect[]
@@ -168,7 +166,6 @@ export function mixedPlacementProblem(zone: ZoneObject, items: FurnitureObject[]
     if (!item.mixedBundleId) continue
     const fits = hasObliqueRotation(item)
       ? furnitureFootprintRings(item, spacing.wallMm).every(ring => ringWithinPlacementAreas([{ outer: zone.polygon || [], holes: [] }], ring))
-        && furnitureFootprintRings(item).every(ring => ringWithinPlacementAreas(geometry.areas, ring))
         && ![...geometry.blockers, ...geometry.channels].some(blocker => furnitureOverlapsBlocker(item, blocker))
       : canPlace(geometry, officeFurnitureFootprint(item), spacing.wallMm)
     if (!fits) return '组合家具越界、离墙不足或占用建筑约束或通道'
@@ -183,14 +180,12 @@ export function mixedPlacementProblem(zone: ZoneObject, items: FurnitureObject[]
 function roomGeometry(zone: ZoneObject): RoomGeometry {
   const blockers = zoneLayoutExclusions(zone)
   const entrances = blockers.filter(area => zone.obstacles?.some(obstacle => obstacle.kind === 'DOOR_CLEARANCE' && obstacle.obstacleId === area.id))
-  return { zone, bounds: canvasZoneBounds(zone), areas: allowedPlacementAreas(zone), blockers, entrances, channels: channelRects(zone, zone.layoutPreferences?.channels || []) }
+  return { zone, bounds: canvasZoneBounds(zone), blockers, entrances, channels: channelRects(zone, zone.layoutPreferences?.channels || []) }
 }
 
 function canPlace(geometry: RoomGeometry, rect: Rect, wall: number) {
   if (!layoutRectInsideRing({ x: rect.x - wall, y: rect.y - wall, w: rect.w + 2 * wall, h: rect.h + 2 * wall }, geometry.zone.polygon || [])) return false
-  const ring: Array<[number, number]> = [[rect.x, rect.y], [rect.x + rect.w, rect.y], [rect.x + rect.w, rect.y + rect.h], [rect.x, rect.y + rect.h]]
-  return (geometry.areas === null || ringWithinPlacementAreas(geometry.areas, ring))
-    && !geometry.blockers.some(blocker => rectOverlapsBlocker(rect, blocker))
+  return !geometry.blockers.some(blocker => rectOverlapsBlocker(rect, blocker))
     && !geometry.channels.some(channel => rectOverlapsBlocker(rect, channel))
 }
 
@@ -341,7 +336,6 @@ export function planMixedLayout(zone: ZoneObject, existing: FurnitureObject[], c
   if (![spacing.wallMm, spacing.aisleMm, spacing.gapMm].every(value => Number.isFinite(value) && value >= 0)
     || !Number.isInteger(goal) || goal < 0 || goal > 500) return { ...empty, problem: '请输入有效的间距与目标数量' }
   const geometry = roomGeometry(zone)
-  if (geometry.areas !== null && !geometry.areas.length) return { ...empty, problem: '启用的布置区与空间没有可排布交集，请调整布置区' }
   const required = categoryIds.includes('workstation') ? objective === 'max-capacity' ? 500 : Math.max(1, goal) : 0
   const requests = objective === 'fixed-quantity' ? required : Math.max(0, required - mixedOfficeSeats(retained))
   const netArea = Math.max(1, ringArea(zone.polygon) - geometry.blockers.reduce((sum, area) => sum + area.w * area.h, 0))
@@ -446,24 +440,118 @@ export const REFERENCE_TEMPLATES: Record<string, string[]> = {
   leisure: ['table-game', 'chair-lounge', 'plant'],
 }
 
-export function deleteReferenceSelection(state: LayoutReferenceEditing) {
-  if (state.selected === null) return
-  state.marks.splice(state.selected, 1)
-  state.selected = null
+/** 识别提示词的图例描述：名称与参考尺寸作为语义锚点，与 REFERENCE_TEMPLATES 的可识别范围一致。 */
+export function referenceLegendHints(): LayoutReferenceLegendHint[] {
+  const hints: LayoutReferenceLegendHint[] = []
+  for (const [categoryId, templateIds] of Object.entries(REFERENCE_TEMPLATES)) {
+    for (const templateId of templateIds) {
+      const item = furnitureById.get(templateId)
+      if (item) hints.push({ templateId, categoryId, name: item.name, widthMm: item.widthMm, depthMm: item.depthMm })
+    }
+  }
+  return hints
+}
+
+export function deleteReferenceSelection(state: LayoutReferenceEditing, index = state.selected) {
+  if (index === null || !state.marks[index]) return
+  state.marks.splice(index, 1)
+  if (state.selected === index) state.selected = null
+  else if (state.selected !== null && state.selected > index) state.selected--
   state.placement = null
 }
 
-export function rotateReferenceSelection(state: LayoutReferenceEditing) {
-  if (state.placement) {
-    state.placement.rotation = (state.placement.rotation + 90) % 360
-    return
+function referenceItemAt(state: LayoutReferenceEditing, index: number | null): FurnitureObject | null {
+  if (index === null || !state.crop) return null
+  const mark = state.marks[index]
+  return mark ? referenceFurniture(mark, state.crop, state.zoneId, `reference-${index}`) : null
+}
+
+/** 草稿仍以裁图归一化 bbox 保存；所有弹窗编辑经同一入口换算回毫米图元。 */
+function writeReferenceFurniture(mark: LayoutReferenceMark, crop: LayoutReference['crop'], item: FurnitureObject): string | null {
+  if (![item.x, item.y, item.w, item.h, item.rotation, crop.x, crop.y, crop.w, crop.h].every(Number.isFinite)
+    || item.w < 10 || item.h < 10 || crop.w <= 0 || crop.h <= 0) return '家具尺寸、位置或底图范围无效'
+  const footprint = officeFurnitureFootprint(item)
+  const centerX = item.x + item.w / 2, centerY = item.y + item.h / 2
+  Object.assign(mark, {
+    x: (centerX - footprint.w / 2 - crop.x) / crop.w,
+    y: (centerY - footprint.h / 2 - crop.y) / crop.h,
+    width: footprint.w / crop.w,
+    depth: footprint.h / crop.h,
+    rotation: ((item.rotation % 360) + 360) % 360,
+    localWidthMm: item.w,
+    localDepthMm: item.h,
+    mirrorX: item.mirrorX || undefined,
+    confidence: 'manual',
+  })
+  return null
+}
+
+export function resizeReferenceSelection(state: LayoutReferenceEditing, widthMm: number, depthMm: number, index = state.selected): string | null {
+  const item = referenceItemAt(state, index), mark = index === null ? null : state.marks[index]
+  if (!item || !mark || !state.crop) return '所选参考家具无效'
+  if (!Number.isFinite(widthMm) || !Number.isFinite(depthMm) || widthMm < 10 || depthMm < 10) return '家具尺寸无效'
+  if (item.w === widthMm && item.h === depthMm) return null
+  const resized = { ...item, w: widthMm, h: depthMm }
+  const before = officeFurnitureFootprint(item), after = officeFurnitureFootprint(resized)
+  // 与正式家具一致：固定旋转后占地的左上锚点，避免贴墙家具改尺寸后越界。
+  resized.x += before.x - after.x
+  resized.y += before.y - after.y
+  return writeReferenceFurniture(mark, state.crop, resized)
+}
+
+export function replaceReferenceSelection(state: LayoutReferenceEditing, templateId: string, index = state.selected): string | null {
+  const item = referenceItemAt(state, index), mark = index === null ? null : state.marks[index]
+  const template = furnitureById.get(templateId)
+  if (!item || !mark || !state.crop || !template) return '所选参考家具或新图例无效'
+  const categoryId = REFERENCE_TEMPLATES[mark.categoryId]?.includes(templateId)
+    ? mark.categoryId
+    : Object.keys(REFERENCE_TEMPLATES).find(id => REFERENCE_TEMPLATES[id]?.includes(templateId))
+  if (!categoryId) return '该图例不支持参考草稿替换'
+  const replacement = {
+    ...item,
+    furnitureTemplateId: template.id,
+    label: template.name,
+    heightMm: template.heightMm,
+    x: item.x + (item.w - template.widthMm) / 2,
+    y: item.y + (item.h - template.depthMm) / 2,
+    w: template.widthMm,
+    h: template.depthMm,
   }
-  const mark = state.selected === null ? null : state.marks[state.selected]
-  const crop = state.crop
-  if (!mark || !crop) return
-  const width = mark.depth * crop.h / crop.w, depth = mark.width * crop.w / crop.h
-  Object.assign(mark, { x: mark.x + (mark.width - width) / 2, y: mark.y + (mark.depth - depth) / 2, width, depth,
-    rotation: (mark.rotation + 90) % 360, confidence: 'manual' })
+  const problem = writeReferenceFurniture(mark, state.crop, replacement)
+  if (!problem) Object.assign(mark, { templateId: template.id, categoryId })
+  return problem
+}
+
+export function mirrorReferenceSelection(state: LayoutReferenceEditing, index = state.selected): string | null {
+  const mark = index === null ? null : state.marks[index]
+  if (!mark) return '所选参考家具无效'
+  mark.mirrorX = !mark.mirrorX
+  mark.confidence = 'manual'
+  return null
+}
+
+export function duplicateReferenceSelection(state: LayoutReferenceEditing, index = state.selected): string | null {
+  const mark = index === null ? null : state.marks[index]
+  if (!mark || !state.crop) return '所选参考家具无效'
+  state.marks.push({
+    ...mark,
+    x: mark.x + 200 / state.crop.w,
+    y: mark.y + 200 / state.crop.h,
+    confidence: 'manual',
+  })
+  return null
+}
+
+export function rotateReferenceSelection(state: LayoutReferenceEditing, angleDeg = 90, index = state.selected): string | null {
+  if (!Number.isFinite(angleDeg) || angleDeg % 360 === 0) return '请输入非零旋转角度'
+  if (state.placement) {
+    state.placement.rotation = ((state.placement.rotation + angleDeg) % 360 + 360) % 360
+    return null
+  }
+  const item = referenceItemAt(state, index), mark = index === null ? null : state.marks[index]
+  if (!item || !mark || !state.crop) return '所选参考家具无效'
+  item.rotation = ((item.rotation + angleDeg) % 360 + 360) % 360
+  return writeReferenceFurniture(mark, state.crop, item)
 }
 
 export function referenceFurniture(mark: LayoutReferenceMark, crop: LayoutReference['crop'], zoneId: string, id: string): FurnitureObject | null {
@@ -471,9 +559,11 @@ export function referenceFurniture(mark: LayoutReferenceMark, crop: LayoutRefere
   const footprintW = mark.width * crop.w, footprintH = mark.depth * crop.h
   if (!template || footprintW < 10 || footprintH < 10) return null
   const cx = crop.x + (mark.x + mark.width / 2) * crop.w, cy = crop.y + (mark.y + mark.depth / 2) * crop.h
-  const [w, h] = mark.rotation % 180 === 0 ? [footprintW, footprintH] : [footprintH, footprintW]
+  const [orthogonalW, orthogonalH] = mark.rotation % 180 === 0 ? [footprintW, footprintH] : [footprintH, footprintW]
+  const w = mark.localWidthMm && Number.isFinite(mark.localWidthMm) && mark.localWidthMm >= 10 ? mark.localWidthMm : orthogonalW
+  const h = mark.localDepthMm && Number.isFinite(mark.localDepthMm) && mark.localDepthMm >= 10 ? mark.localDepthMm : orthogonalH
   return {
-    id, kind: 'furniture', x: cx - w / 2, y: cy - h / 2, w, h, rotation: mark.rotation, zoneId,
+    id, kind: 'furniture', x: cx - w / 2, y: cy - h / 2, w, h, rotation: mark.rotation, mirrorX: mark.mirrorX, zoneId,
     productId: '', furnitureTemplateId: template.id, label: template.name, heightMm: template.heightMm,
     layoutRole: template.kind === 'chair' ? 'seat' : 'primary',
   }
@@ -486,7 +576,7 @@ export function referenceLayoutSnapshot(zone: ZoneObject, existing: FurnitureObj
   const retainedIds = existing.filter(item => !replaceIds.includes(item.id)).map(item => item.id)
   const base = { replaceIds, retainedIds, furniture: [], seats: 0, shortfall: 0, label: '参考原图', warnings: [], sourceKey: JSON.stringify([zone, existing]) }
   const marks = reference.marks.filter(mark => reference.includeOtherCategories || categoryIds.includes(mark.categoryId))
-  if (!marks.length) return { ...base, problem: '请选择要应用的家具，或勾选纳入其他功能的家具' }
+  if (!marks.length) return { ...base, problem: '没有可应用的识别家具' }
   const pending = marks.filter(mark => mark.confidence === 'low').length
   if (pending) return { ...base, problem: `还有 ${pending} 件家具待确认，请确认或删除后再应用` }
   const furniture: FurnitureObject[] = []

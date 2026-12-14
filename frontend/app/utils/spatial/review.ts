@@ -132,11 +132,11 @@ export function ringIntersectionArea(a: Array<[number, number]>, b: Array<[numbe
   return area
 }
 
-/** Only conditions that prevent reliable physical layout calculations. */
-export function zoneLayoutProblem(zone: ZoneObject, zones?: ZoneObject[]): string | null {
+/** Per-space geometry, obstacle, or cross-zone overlap errors (independent of global scale calibration). */
+export function zoneGeometryProblem(zone: ZoneObject, zones?: ZoneObject[]): string | null {
   const problem = ringProblem(zoneRing(zone))
   if (problem) return problem
-  if (zone.reviewUnit !== 'mm') return '图纸比例待校准'
+  if (zone.reviewUnit !== 'mm') return null
   for (const obstacle of zone.obstacles || []) {
     if (!['COLUMN', 'SHAFT', 'NO_PLACEMENT', 'DOOR_CLEARANCE', 'WINDOW', 'OTHER'].includes(obstacle.kind)) return '建筑约束类型无效'
     if (obstacle.spaceId !== zone.id || obstacle.geometry?.coordinateSystem !== 'WORLD_MM') return '建筑约束归属或坐标无效'
@@ -150,6 +150,14 @@ export function zoneLayoutProblem(zone: ZoneObject, zones?: ZoneObject[]): strin
     const other = zones.find(candidate => candidate.id !== zone.id && crossZoneOverlapBeyondTolerance(zone, candidate))
     if (other) return '与「' + other.name + '」边界重叠，请复核'
   }
+  return null
+}
+
+/** Only conditions that prevent reliable physical layout calculations. */
+export function zoneLayoutProblem(zone: ZoneObject, zones?: ZoneObject[]): string | null {
+  const problem = zoneGeometryProblem(zone, zones)
+  if (problem) return problem
+  if (zone.reviewUnit !== 'mm') return '图纸比例待校准'
   return null
 }
 
@@ -197,11 +205,21 @@ function workspaceFloorId(): string {
   }
 }
 
+export function planScaleMm(plan: FloorPlanAnalysisResponse | null | undefined) {
+  const unit = plan?.unitResolution as { canonicalUnit?: string; confirmed?: boolean; mmPerUnit?: number } | null | undefined
+  if (unit?.canonicalUnit !== 'mm' || unit.confirmed !== true) return null
+  const scale = unit.mmPerUnit ?? 1
+  return Number.isFinite(scale) && scale > 0 ? scale : null
+}
+
 export function reviewScene(zones: ZoneObject[], plan: FloorPlanAnalysisResponse | null, pixelBounds?: FloorPlanDrawingBounds | null): SpatialSceneSnapshot {
-  const calibrated = zones.length > 0 && zones.every(zone => zone.reviewUnit === 'mm')
+  const traceBasis = plan?.traceSourceYAxis
+  const planScale = traceBasis ? planScaleMm(plan) : null
+  const calibrated = traceBasis ? planScale !== null : zones.length > 0 && zones.every(zone => zone.reviewUnit === 'mm')
   const rawBounds = validBounds(plan?.previewBounds) ? plan.previewBounds : validBounds(plan?.drawingBounds) ? plan.drawingBounds : pixelBounds
-  const bounds = rawBounds && zones[0]?.sourceYAxis === 'up' ? { ...rawBounds, minY: -rawBounds.maxY, maxY: -rawBounds.minY } : rawBounds
-  const scale = calibrated ? zones[0]?.mmPerSourceUnit ?? 1 : 1
+  const sourceYAxis = traceBasis ?? zones[0]?.sourceYAxis
+  const bounds = rawBounds && sourceYAxis === 'up' ? { ...rawBounds, minY: -rawBounds.maxY, maxY: -rawBounds.minY } : rawBounds
+  const scale = calibrated ? (planScale ?? zones[0]?.mmPerSourceUnit ?? 1) : 1
   const evidenceKind = zones[0]?.evidenceKind ?? 'ESTIMATED'
   return {
     schemaVersion: '1.2', sceneId: plan?.analysisId ?? 'LOCAL-DRAFT', projectId: workspaceFloorId(),

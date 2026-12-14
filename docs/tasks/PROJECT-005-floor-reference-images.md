@@ -49,7 +49,7 @@
 
 ## 现状与依赖
 
-- 项目级参考图契约与 `validateReferenceImages` 校验来自 [PROJECT-004](PROJECT-004-project-members.md)，楼层级整体复用。
+- 楼层参考图使用共享 `validateReferenceImages` 校验；项目级参考图功能已于 2026-12-10 退役，见 [PROJECT-006](PROJECT-006-fixed-project-reference-cover.md)，楼层契约和上传链路不变。
 - 报价快照来自 `GET /api/v1/office/projects/{projectId}/quotation/latest`（QUOTE-001）；页面商品口径为空间有清单取清单、无清单取画布家具。
 - 前端 `ProjectReferenceImagesEditor` 为通用编辑器（grid/names/hidden 三种列表模式），持久化由父组件负责。
 
@@ -93,7 +93,7 @@
 - 前端：`useWorkspaceApi.updateFloorReferences`、`ProjectReferenceImagesEditor` 可配置化（heading/listMode/disabled）、项目总览页楼层参考图编辑器（权限门控 + 乱序防护）、画布工具栏参考图弹层、方案页最终报价展示。
 - 测试：`OfficeProjectServiceTest`/`OfficeProjectControllerTest` 新增用例；`e2e-floor-references.mjs`（注册 `pnpm e2e:floor-references`）；`e2e-proposal-quote.mjs` 修正数据并新增一致性场景。
 - 保存回归（2026-11-25 补充）：`OfficeDesignFloorMapper.updateName`/`updateReferenceImages` 按列定点更新替代整行写；`OfficeProjectServiceTest` 新增连续编辑重读、并发保留、按列写契约 4 用例；`OfficeFloorSavePostgresTest`（RSDP_TEST_POSTGRES_URL 门控）固化真实数据库交错读写两列保留。
-- 下一步：真实后端 + 数据库的楼层参考图读写联调（含 `OfficeFloorSavePostgresTest` 实际执行）；认证开启下只读成员的真实链路验收；报价与正式方案快照的失效联动仍属 QUOTE-001 待办；项目级改名与项目参考图的同类整行写风险待评估。
+- 下一步：真实后端 + 数据库的楼层参考图读写联调（含 `OfficeFloorSavePostgresTest` 实际执行）；认证开启下只读成员的真实链路验收；报价与正式方案快照的失效联动仍属 QUOTE-001 待办。项目级参考图后续移除见 [PROJECT-006](PROJECT-006-fixed-project-reference-cover.md)，不再属于本任务待办。
 
 ## 2026-12-07 PR #62 合并复核
 
@@ -102,3 +102,15 @@
 - 浏览器使用 `PLAYWRIGHT_EXECUTABLE_PATH` 指定本机 Chrome；API 和图片均模拟，未执行真实后端、真实触摸设备验收、Java/CAD 测试或部署。文档相对链接及差异检查通过。
 
 合并阶段主分支更新到 `a62e01b7`，已保留其中的通道与轮廓编辑提交，与本 PR 一并复跑构建及上述四项测试（预览定位单测、楼层参考图、项目楼层、产品选型模拟 UI），均通过。原有未提交修改单独备份保留，未重启本机服务。
+
+
+## 2026-12-10 PR #82 合并与项目图片保存竞态修复
+
+交付：[PR #86](https://github.com/Chen-Minghuan/rsdp-office/pull/86)（原修复提交 `a5b33b96`）。
+
+2026-12-14 合并适配：[PROJECT-006 固定封面](PROJECT-006-fixed-project-reference-cover.md) 已移除项目级图片编辑与保存。合并保留项目设置重复提交保护，验证移至 `e2e:project-floors`。以下项目图片验证为历史记录，楼层参考图继续使用 `e2e:floor-references`。
+
+- PR #82 已合并到远端 main（`70310ae1`）：项目图片限制 1 张，楼层参考图保留 10 张；上传期间拦截保存，存量多图可选择保留。
+- 项目编辑弹窗保存期间将图片编辑器设为禁用，替换、删除与保留入口关闭；提交处理加重复调用保护。校验、差异判断及图片提交使用同一份保存前副本，改名请求等待期间不能混入新图。
+- 新增模拟 UI 断言：延迟改名期间图片不可编辑且不重复提交；改名失败保留新图草稿并恢复编辑，重试保存并重新打开仍为新图。
+- 验证：`corepack pnpm build`、`corepack pnpm e2e:project-images`、`corepack pnpm e2e:space-review-race`、`corepack pnpm e2e:space-review`、`corepack pnpm e2e:workflows`、`MOCK_API=1 corepack pnpm e2e:smoke`、消息格式单测和 `git diff --check` 均通过；使用本机 Chrome 和模拟 API。真实后端联调、业务验收及部署未执行；此次修复未改 Java/CAD，未运行对应测试。

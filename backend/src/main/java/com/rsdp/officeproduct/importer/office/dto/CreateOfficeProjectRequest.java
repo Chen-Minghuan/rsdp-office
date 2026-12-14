@@ -16,5 +16,4 @@ public class CreateOfficeProjectRequest {
     /** 新指派的小组按此时的有效员工展开，项目负责人仍由 leaderUserId 单独指定。 */
     private List<String> teamIds;
     private Map<String, Integer> teamVersions;
-    private List<ProjectReferenceImage> referenceImages;
 }

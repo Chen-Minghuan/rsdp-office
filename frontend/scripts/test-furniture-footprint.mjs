@@ -21,6 +21,7 @@ async function load(path) {
 
 const { furnitureFootprintRects, footprintsOverlap } = await import(
   await load(new URL('../app/utils/furnitureFootprint.ts', import.meta.url)))
+const { furnitureIntersects } = await import(await load(new URL('../app/utils/meetingFurnitureCollision.ts', import.meta.url)))
 
 function rect(actual, expected, message) {
   const keys = ['x', 'y', 'w', 'h']
@@ -55,7 +56,11 @@ assert.equal(furnitureFootprintRects({ ...lDesk, furnitureTemplateId: 'custom-x'
 assert.equal(furnitureFootprintRects({ ...lDesk, wingWidthMm: 0 }).length, 1)
 
 // 镜像：侧翼换到左侧
-rect(furnitureFootprintRects({ ...lDesk, mirrorX: true })[1], { x: 1000, y: 1650, w: 550, h: 750 }, '镜像侧翼')
+rect(furnitureFootprintRects({ ...lDesk, mirrorX: true })[1], { x: 1000, y: 1650, w: 550, h: 750 }, '水平镜像侧翼')
+// 垂直镜像：主台面换到底侧、右侧翼换到上侧
+const verticalBlocks = furnitureFootprintRects({ ...lDesk, mirrorY: true })
+rect(verticalBlocks[0], { x: 1000, y: 1750, w: 1400, h: 650 }, '垂直镜像主台面')
+rect(verticalBlocks[1], { x: 1850, y: 1000, w: 550, h: 750 }, '垂直镜像侧翼')
 
 // 旋转 90°：内角跟着转到左上，仍可放椅子
 const rotated = { ...lDesk, rotation: 90 }
@@ -65,5 +70,16 @@ rect(rotatedBlocks[0], { x: 1750, y: 1000, w: 650, h: 1400 }, '旋转主台面')
 rect(rotatedBlocks[1], { x: 1000, y: 1850, w: 750, h: 550 }, '旋转侧翼')
 assert.equal(footprintsOverlap(rotated, { ...chair, x: 1100, y: 1200 }), false, '旋转后内角不应重叠')
 assert.equal(footprintsOverlap(rotated, { ...chair, x: 1200, y: 2000 }), true, '旋转后侧翼应重叠')
+
+const videoTable = { ...lDesk, furnitureTemplateId: 'table-meeting-video-v', w: 5000, h: 2000 }
+const northSeat = { ...chair, x: 3350, y: 1050, w: 300, h: 300 }
+const southSeat = { ...northSeat, y: 2650 }
+assert.equal(furnitureIntersects(videoTable, northSeat), false, 'V 桌开口内可放椅子')
+assert.equal(furnitureIntersects(videoTable, southSeat), true, 'V 桌顶角有实际占地')
+assert.equal(furnitureIntersects({ ...videoTable, mirrorY: true }, northSeat), true, '纵向镜像后顶角移到北侧')
+assert.equal(furnitureIntersects({ ...videoTable, mirrorY: true }, southSeat), false, '纵向镜像后南侧变为空位')
+const rotatedNorthSeat = { ...northSeat, x: 4200, y: 1850 }
+assert.equal(furnitureIntersects({ ...videoTable, rotation: 90 }, rotatedNorthSeat), false)
+assert.equal(furnitureIntersects({ ...videoTable, rotation: 90, mirrorY: true }, rotatedNorthSeat), true, '先沿局部轴镜像，再绕中心旋转')
 
 console.log('furniture-footprint: all assertions passed')

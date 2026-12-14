@@ -68,6 +68,63 @@ class OfficeLayoutValidationPolicyTest {
         assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
     }
 
+    @Test void mirroredLDeskConfirmationUsesTheSameInnerCornerAsTheFrontend() throws Exception {
+        ArrayNode objects = scene();
+        objects.remove(1);
+        objects.addObject().put("id", "L").put("kind", "furniture").put("zoneId", "R").put("layoutConfirmed", true)
+            .put("x", 1000).put("y", 1000).put("w", 1400).put("h", 1400).put("rotation", 0)
+            .put("mirrorY", true).put("wingWidthMm", 550).put("furnitureTemplateId", "desk-l")
+            .put("layoutRole", "primary").put("layoutGroupId", "auto:R");
+        ObjectNode chair = objects.addObject().put("id", "C").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 1150).put("y", 1100).put("w", 550).put("h", 580)
+            .put("rotation", 0).put("furnitureTemplateId", "chair-office").put("layoutRole", "seat");
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects),
+            "垂直镜像后，台面上方的内角应容纳椅子");
+        chair.put("y", 1900);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects),
+            "未镜像时的内角在垂直镜像后是主台面，不能再按旧几何接受");
+    }
+
+    @Test void doubleMirroredLDeskMatchesHalfTurnConfirmationGeometry() throws Exception {
+        ArrayNode mirrored = scene();
+        mirrored.remove(1);
+        mirrored.addObject().put("id", "L").put("kind", "furniture").put("zoneId", "R").put("layoutConfirmed", true)
+            .put("x", 1000).put("y", 1000).put("w", 1400).put("h", 1400).put("rotation", 0)
+            .put("mirrorX", true).put("mirrorY", true).put("wingWidthMm", 550).put("furnitureTemplateId", "desk-l")
+            .put("layoutRole", "primary").put("layoutGroupId", "auto:R");
+        mirrored.addObject().put("id", "C").put("kind", "furniture").put("zoneId", "R").put("layoutConfirmed", true)
+            .put("x", 1850).put("y", 1100).put("w", 550).put("h", 580).put("rotation", 0)
+            .put("furnitureTemplateId", "chair-office").put("layoutRole", "seat");
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(mirrored));
+        ((ObjectNode) mirrored.get(1)).put("mirrorX", false).put("mirrorY", false).put("rotation", 180);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(mirrored),
+            "双轴镜像与旋转 180 度应有相同确认占地");
+    }
+
+    @Test void mirroredVideoTableChecksTheReflectedContourBeforeRotation() throws Exception {
+        ArrayNode objects = scene();
+        ObjectNode table = (ObjectNode) objects.get(1);
+        table.put("furnitureTemplateId", "table-meeting-video-v").put("x", 1000).put("y", 1000)
+            .put("w", 4000).put("h", 2000);
+        ObjectNode chair = objects.addObject().put("id", "C").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 2750).put("y", 1060).put("w", 500).put("h", 500)
+            .put("rotation", 0).put("furnitureTemplateId", "chair-office").put("layoutRole", "seat");
+
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        table.put("mirrorY", true);
+        assertTrue(assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects))
+            .getMessage().contains("占地重叠"));
+        chair.put("y", 2440);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+
+        table.put("rotation", 90);
+        chair.put("x", 3440).put("y", 1750);
+        assertTrue(assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects))
+            .getMessage().contains("占地重叠"));
+        chair.put("x", 2060);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+    }
+
     @Test void overlapNamesTheConfirmedAndDraftFurnitureWhileZeroGapIsAllowed() throws Exception {
         ArrayNode objects = scene();
         ((ObjectNode) objects.get(0)).put("name", "测试会议室");
@@ -286,48 +343,30 @@ class OfficeLayoutValidationPolicyTest {
         for (double[] point : worldRing) polygon.addArray().add(point[0]).add(point[1]);
         return region;
     }
-    @Test void rejectsConfirmedFurnitureOutsideEnabledLayoutRegions() throws Exception {
+    @Test void layoutRegionsDoNotRestrictConfirmedFurnitureInsideRoom() throws Exception {
         ArrayNode objects = scene();
         addLayoutRegion(objects, "RG-1", true, 4000, 4000, 3000, 1500);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects), "家具完全在泡泡图外但位于房间内，可保存");
+        ((ObjectNode) objects.get(1)).put("x", 3900).put("y", 4200).put("w", 1200).put("h", 800);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects), "家具跨越泡泡图边缘但位于房间内，可保存");
+        ((ObjectNode) objects.get(1)).put("x", 7900);
         BusinessException error = assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
-        assertEquals("已确认家具超出已启用的家具布置区", error.getMessage());
-        ((ObjectNode) objects.get(1)).put("x", 4200).put("y", 4200);
-        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects), "家具移入布置区后可保存");
+        assertEquals("已确认家具超出空间轮廓", error.getMessage(), "真实房间边界仍然生效");
     }
     @Test void disabledLayoutRegionsKeepWholeRoomPlacement() throws Exception {
         ArrayNode objects = scene();
         addLayoutRegion(objects, "RG-1", false, 4000, 4000, 3000, 1500);
-        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects), "停用布置区不影响旧的全房间行为");
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects), "停用泡泡图不影响全房间行为");
     }
-    @Test void layoutRegionsUnionIsPolygonNotBoundingBox() throws Exception {
-        // 两个不相交区域：并集不得合并为矩形包围盒，两区之间的位置必须拒绝。
+    @Test void layoutRegionGeometryAndOwnershipDoNotRejectConfirmedLayout() throws Exception {
         ArrayNode objects = scene();
-        addLayoutRegion(objects, "RG-1", true, 500, 500, 2000, 1500);
-        addLayoutRegion(objects, "RG-2", true, 5500, 4000, 2000, 1500);
-        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects), "两区之间（包围盒内）不可排");
-        ((ObjectNode) objects.get(1)).put("x", 5600).put("y", 4100).put("w", 1400).put("h", 800);
-        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
-    }
-    @Test void concaveLayoutRegionNotchIsNotPlaceable() throws Exception {
-        // 凹形（L 形）布置区：缺口处不可排（包围盒会错误放行）。
-        ArrayNode objects = scene();
+        addLayoutRegion(objects, "RG-A", true, 500, 500, 2000, 1500);
         addLayoutRegionRing(objects, "RG-L", true, new double[][]{{0, 0}, {4000, 0}, {4000, -2000}, {2000, -2000}, {2000, -4000}, {0, -4000}});
-        ((ObjectNode) objects.get(1)).put("x", 2500).put("y", 2500);
-        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects), "L 形缺口处不可排");
-        ((ObjectNode) objects.get(1)).put("x", 100).put("y", 100);
-        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
-    }
-    @Test void malformedLayoutRegionsAreSkippedNotRejected() throws Exception {
-        // 畸形启用区（点数不足）被跳过：等效于无布置区，不因标注数据拒绝整稿保存。
-        ArrayNode objects = scene();
-        ObjectNode region = addLayoutRegion(objects, "RG-BAD", true, 4000, 4000, 3000, 1500);
-        ((ArrayNode) region.path("polygonMm")).removeAll();
-        region.putArray("polygonMm").addArray().add(1).add(1);
-        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
-        // 归属其他空间的区域同样不参与本空间计算。
-        ArrayNode other = scene();
-        addLayoutRegion(other, "RG-X", true, 4000, 4000, 3000, 1500).put("spaceId", "ELSEWHERE");
-        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(other));
+        ObjectNode malformed = addLayoutRegion(objects, "RG-BAD", true, 4000, 4000, 3000, 1500);
+        ((ArrayNode) malformed.path("polygonMm")).removeAll();
+        malformed.putArray("polygonMm").addArray().add(1).add(1);
+        addLayoutRegion(objects, "RG-X", true, 4000, 4000, 3000, 1500).put("spaceId", "ELSEWHERE");
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects), "泡泡图形状、畸形标注和归属不再参与家具边界核验");
     }
     @Test void allowsChairActivityAndWallMarginWarnings() throws Exception {
         ArrayNode objects = scene();

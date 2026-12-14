@@ -23,15 +23,15 @@ class SharedCatalogServiceTest {
     void externalProjectLookupUsesOnlyTheOwningDealerAndItsFactoryBinding() {
         workspace("DEALER", true).setWorkspaceType("DEALER");
         workspace("FACTORY", true).setWorkspaceType("FACTORY");
-        assertEquals("full", service.projectViewMode("DEALER"));
-        assertEquals("none", service.projectViewMode("FACTORY"));
-        assertEquals("none", service.projectViewMode("MISSING"));
+        assertEquals("full", service.externalProjectViewMode("DEALER"));
+        assertEquals("none", service.externalProjectViewMode("FACTORY"));
+        assertEquals("none", service.externalProjectViewMode("MISSING"));
 
         workspace("DEALER", false).setWorkspaceType("DEALER");
         when(catalogAccess.boundFactoryCode("FACTORY")).thenReturn("F1");
-        assertEquals("none", service.projectViewMode("DEALER"));
+        assertEquals("none", service.externalProjectViewMode("DEALER"));
         when(catalogAccess.boundFactoryCode("DEALER")).thenReturn("F2");
-        assertEquals("managed", service.projectViewMode("DEALER"));
+        assertEquals("managed", service.externalProjectViewMode("DEALER"));
         verifyNoInteractions(currentUserService);
     }
 
@@ -59,6 +59,21 @@ class SharedCatalogServiceTest {
         workspace("WS1", false);
         assertFalse(service.canViewSharedCatalog(user("WS1", "USER")));
         assertFalse(service.canViewSharedCatalog(user("WS1", "DEALER")));
+    }
+
+    @Test
+    void auditUsesProjectWorkspaceSwitchAndFactoryBinding() {
+        workspace("FACTORY-ON", true).setWorkspaceType("FACTORY");
+        workspace("FACTORY-OFF", false).setWorkspaceType("FACTORY");
+        workspace("DEALER-OFF", false).setWorkspaceType("DEALER");
+        when(catalogAccess.boundFactoryCode("FACTORY-OFF")).thenReturn("B001");
+
+        assertEquals("full", service.projectViewMode("FACTORY-ON"));
+        assertEquals("managed", service.projectViewMode("FACTORY-OFF"));
+        assertEquals("none", service.projectViewMode("DEALER-OFF"));
+        assertEquals("none", service.projectViewMode("UNKNOWN"));
+        assertEquals("full", service.projectViewMode(""));
+        verifyNoInteractions(currentUserService);
     }
 
     @Test

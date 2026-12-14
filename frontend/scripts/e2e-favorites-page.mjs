@@ -12,7 +12,6 @@ const projects = [
     requirementsRevision: 1,
     leader: { userId: 'DEALER-1', username: 'dealer', displayName: '开发经销商主号', role: 'LEADER' },
     collaborators: [],
-    referenceImages: [],
     floors: [{ projectId: 'PROJ-1', floorId: 'FLOOR-1', name: '1F', sortOrder: 1 }],
   },
   {
@@ -22,7 +21,6 @@ const projects = [
     requirementsRevision: 1,
     leader: { userId: 'DEALER-1', username: 'dealer', displayName: '开发经销商主号', role: 'LEADER' },
     collaborators: [],
-    referenceImages: [],
     floors: [{ projectId: 'PROJ-2', floorId: 'FLOOR-2', name: '1F', sortOrder: 1 }],
   },
   {
@@ -32,7 +30,6 @@ const projects = [
     requirementsRevision: 1,
     leader: { userId: 'DEALER-1', username: 'dealer', displayName: '开发经销商主号', role: 'LEADER' },
     collaborators: [],
-    referenceImages: [],
     floors: [{ projectId: 'PROJ-3', floorId: 'FLOOR-3', name: '1F', sortOrder: 1 }],
   },
 ]
@@ -284,14 +281,6 @@ try {
   await page.getByRole('tab', { name: '个人收藏' }).click()
   await grid.getByText('人体工学网布办公椅', { exact: true }).waitFor()
 
-  const accountTrigger = page.getByTestId('workspace-center-trigger')
-  await accountTrigger.hover()
-  const accountPanel = page.getByTestId('workspace-center-panel')
-  await accountPanel.waitFor()
-  await page.waitForFunction(() => document.querySelector('[data-testid="workspace-center-panel"] a[href="/favorites"]')?.textContent?.includes('3'), { timeout: 5000 })
-  await page.mouse.move(1200, 120)
-  await accountPanel.waitFor({ state: 'hidden' })
-
   await grid.getByRole('button', { name: '调整收藏夹人体工学网布办公椅', exact: true }).click()
   await dialog.waitFor()
   await dialog.getByRole('button', { name: '展开收藏夹默认收藏夹', exact: true }).click()
@@ -306,12 +295,6 @@ try {
   await dialog.waitFor({ state: 'hidden' })
   assert.equal(await grid.getByRole('listitem').count(), 1, '取消后默认收藏夹只剩一件商品')
   await personalPanel.getByRole('button', { name: /^全部收藏\s*2/ }).waitFor()
-
-  await accountTrigger.hover()
-  await accountPanel.waitFor()
-  await page.waitForFunction(() => document.querySelector('[data-testid="workspace-center-panel"] a[href="/favorites"]')?.textContent?.includes('2'), { timeout: 5000 })
-  await page.mouse.move(1200, 120)
-  await accountPanel.waitFor({ state: 'hidden' })
 
   // 全部收藏中点击爱心 = 从所有个人收藏夹取消收藏
   await personalPanel.getByRole('button', { name: /^全部收藏/ }).click()

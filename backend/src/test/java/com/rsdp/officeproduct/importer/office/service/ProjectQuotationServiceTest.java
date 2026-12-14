@@ -985,10 +985,10 @@ class ProjectQuotationServiceTest {
         var catalog = new QuotationCatalog(catalogGateway, localProducts, links, visibility, pricing);
         var factoryRows = List.of(desk, unselected);
 
-        when(visibility.projectViewMode("DEALER")).thenReturn("none");
+        when(visibility.externalProjectViewMode("DEALER")).thenReturn("none");
         assertTrue(catalog.forFloor("F", "P", factoryRows, true, false).isEmpty());
         verifyNoInteractions(catalogGateway);
-        when(visibility.projectViewMode("DEALER")).thenReturn("full");
+        when(visibility.externalProjectViewMode("DEALER")).thenReturn("full");
         when(catalogGateway.quotationProducts(Set.of("V"))).thenReturn(Map.of("V", desk));
         when(links.hiddenForProject("DEALER")).thenReturn(Set.of("R"));
         assertTrue(catalog.forFloor("F", "P", factoryRows, true, false).isEmpty());

@@ -2,14 +2,13 @@ import type { FurnitureObject, ZoneObject } from '~/types/office'
 import type { LayoutCandidate, LayoutCandidateScoreDetail, LayoutObjective, LayoutPreferences, LayoutProposal, LayoutRequest } from '~/types/layoutPlanning'
 import { layoutRectInsideRing, planOfficeFurniture, planMeetingFurniture, seatSideRect, seatWallClearance, workstationSeatCorner, workstationSeatOverhang, officeLayoutSpacingVariants } from './officeAutoLayout'
 import { planAdaptiveArrangement } from './officeAdaptiveLayout'
-import { officeFurnitureFootprint, officePlacementHardProblem, officePlacementSoftWarning } from './officeManualPlacement'
+import { furnitureChannelProblem, officeFurnitureFootprint, officePlacementHardProblem, officePlacementSoftWarning, savedFurnitureChannelBlockers } from './officeManualPlacement'
 import { canvasZoneBounds } from './officeCanvasView'
 import { OFFICE_ARRANGEMENT_RULE_VERSION, productStyleForTemplate, presetsForProductStyle } from './officeArrangementPresets'
 import { zoneLayoutExclusions } from './spatial/obstacles'
-import { allowedPlacementAreas, ringWithinPlacementAreas } from './spatial/layoutRegions'
 import { facilityLayoutHints } from './spatial/facilities'
 import { rectOverlapsBlocker } from './layoutConstraints'
-import { footprintsOverlap, furnitureFootprintRects, furnitureOverlapsBlocker, rectOverlapsFootprints } from './furnitureFootprint'
+import { footprintsOverlap, furnitureFootprintRects, rectOverlapsFootprints } from './furnitureFootprint'
 import { channelRects, validateChannels } from './layoutChannels'
 import { zoneNetAreaMm2 } from './layoutWarnings'
 import { furnitureIntersects } from './meetingFurnitureCollision'
@@ -49,7 +48,7 @@ export function layoutSourceKey(zone: ZoneObject, existing: FurnitureObject[]) {
  * 归一化旋转角以避免产出视觉相同的伪候选；同一候选重算后键不变，供面板选择跟随。
  */
 export function layoutCandidateKey(candidate: Pick<LayoutCandidate, 'furniture'>): string {
-  return candidate.furniture.map(entry => [entry.furnitureTemplateId, Math.round(entry.x), Math.round(entry.y), Math.round(entry.w), Math.round(entry.h), Math.round(entry.w) === Math.round(entry.h) ? 0 : Math.round(entry.rotation), entry.mirrorX ? 1 : 0].join(':')).sort().join('|')
+  return candidate.furniture.map(entry => [entry.furnitureTemplateId, Math.round(entry.x), Math.round(entry.y), Math.round(entry.w), Math.round(entry.h), Math.round(entry.w) === Math.round(entry.h) ? 0 : Math.round(entry.rotation), entry.mirrorX ? 1 : 0, entry.mirrorY ? 1 : 0].join(':')).sort().join('|')
 }
 
 export function automaticModuleProblem(zone: ZoneObject, request: LayoutRequest): string | null {
@@ -81,23 +80,21 @@ function chairActivityFootprint(item: FurnitureObject, clearance: number) {
   if (item.layoutRole !== 'seat' || clearance <= 0) return null
   const radians = item.rotation * Math.PI / 180
   const reference = furnitureById.get(item.moduleSnapshot?.glyphTemplateId || item.furnitureTemplateId || '')?.reference
-  const offset = (item.h + clearance) / 2 * (reference ? 1 : -1)
+  const direction = reference ? 1 : -1
+  const offset = (item.h + clearance) / 2 * direction * (item.mirrorY ? -1 : 1)
   const cx = item.x + item.w / 2 - Math.sin(radians) * offset
   const cy = item.y + item.h / 2 + Math.cos(radians) * offset
   return { ...item, x: cx - item.w / 2, y: cy - clearance / 2, h: clearance }
 }
 
 export function confirmedLayoutProblem(zone: ZoneObject, furniture: FurnitureObject[]) {
-  // 通道是全空间约束：「仅从二排起」的通道用已保存排版的首排深度豁免首排，没有该记录时按全深校验。
-  const savedChannels = zone.layoutPreferences?.channels || []
-  const firstBlockDepthMm = furniture.find(item => item.layoutSettings?.firstBlockDepthMm)?.layoutSettings?.firstBlockDepthMm
-  const channelBlockers = savedChannels.length ? channelRects(zone, savedChannels, firstBlockDepthMm) : []
+  const channelBlockers = savedFurnitureChannelBlockers(zone, furniture)
   for (const item of furniture) {
     const others = furniture.filter(other => other.id !== item.id)
     const saved = item.layoutGroupId && !item.mixedBundleId ? item.layoutSettings?.spacing : undefined
     const problem = officePlacementHardProblem(zone, item, others, { wallMm: item.layoutRole === 'seat' ? Math.max(saved?.wallMm || 0, saved?.aisleMm || 0) : saved?.wallMm || 0, gapMm: saved?.gapMm || 0, aisleMm: 0 })
+      || furnitureChannelProblem(item, channelBlockers)
     if (problem) return problem
-    if (channelBlockers.some(rect => furnitureOverlapsBlocker(item, rect))) return '家具压占通道，请调整家具或通道位置'
   }
   return null
 }
@@ -145,12 +142,8 @@ export function planLayoutProposal(zone: ZoneObject, existing: FurnitureObject[]
   }
   const channelProblem = channels.length ? validateChannels(zone, channels) : null
   if (channelProblem) return { ...result, problem: channelProblem }
-  // GEOM-016：有启用布置区时，自动排版把「启用区并集 ∩ 空间」当作可排轮廓（多边形，非包围盒）。
-  const placementAreas = allowedPlacementAreas(zone)
-  if (placementAreas !== null && !placementAreas.length) return { ...result, problem: '启用的布置区与空间没有可排布交集，请调整布置区', problemAdvice: layoutFailureAdvice(zone, goal) }
-  const insideLayout = (rect: { x: number; y: number; w: number; h: number }) => placementAreas === null
-    ? layoutRectInsideRing(rect, zone.polygon!)
-    : ringWithinPlacementAreas(placementAreas, [[rect.x, rect.y], [rect.x + rect.w, rect.y], [rect.x + rect.w, rect.y + rect.h], [rect.x, rect.y + rect.h]])
+  // 泡泡图只作可视化；自动排版始终使用真实房间轮廓。
+  const insideLayout = (rect: { x: number; y: number; w: number; h: number }) => layoutRectInsideRing(rect, zone.polygon!)
   const bounds = canvasZoneBounds(zone)
   // 课桌式网格由 planOfficeFurniture 原生切段排版，通道不进 blockers（否则首排豁免和贴边落子会被间距规则误杀）；
   // 会议/职员桌等排布把通道作为硬阻挡并入既有避障。
@@ -175,7 +168,7 @@ export function planLayoutProposal(zone: ZoneObject, existing: FurnitureObject[]
   const validAdaptive = (entry: FurnitureObject, peers: FurnitureObject[]) => {
     const footprint = officeFurnitureFootprint(entry)
     const blocks = furnitureFootprintRects(entry)
-    return insideLayout(seatSideRect({ ...footprint, rotation: entry.rotation, mirrorX: entry.mirrorX }, seatWallClearance(spacing, seatOverhang), seatCorner))
+    return insideLayout(seatSideRect({ ...footprint, rotation: entry.rotation, mirrorX: entry.mirrorX, mirrorY: entry.mirrorY }, seatWallClearance(spacing, seatOverhang), seatCorner))
       && !blocks.some(block => retainedBlocks.some(other => rectOverlapsBlocker(block, other, spacing.aisleMm)))
       && !blocks.some(block => blockerAreas.some(area => rectOverlapsBlocker(block, area, spacing.aisleMm)))
       && !peers.some(other => footprintsOverlap(entry, other, spacing.gapMm))
@@ -321,6 +314,7 @@ export function planLayoutProposal(zone: ZoneObject, existing: FurnitureObject[]
         const entry = item(`plan-desk-${furniture.length}`, slot.x + (slot.w - w) / 2, slot.y + (slot.h - d) / 2, w, d, slot.rotation)
         if (general && goal > 0 && furniture.length >= neededSeats) break
         if (slot.mirrorX) entry.mirrorX = true
+        if (slot.mirrorY) entry.mirrorY = true
         entry.layoutClusterId = slot.clusterId
         if (entry.layoutSettings && plan.presetId) entry.layoutSettings.arrangementPresetId = plan.presetId
         if (entry.layoutSettings && plan.firstBlockDepthMm) entry.layoutSettings.firstBlockDepthMm = plan.firstBlockDepthMm
@@ -434,7 +428,7 @@ export function proposalDifference(current: FurnitureObject[], proposal: LayoutP
   const replaced = current.filter(item => proposal.replaceIds.includes(item.id))
   if (!proposal.furniture.length) return proposal.problem || '暂无可应用方案'
   if (replaced.length !== proposal.furniture.length) return `自动组 ${replaced.length} → ${proposal.furniture.length} 件；保留 ${proposal.retainedIds.length} 件`
-  const keys = ['furnitureTemplateId', 'x', 'y', 'w', 'h', 'rotation', 'mirrorX', 'wingWidthMm', 'heightMm', 'moduleSnapshot', 'layoutRole', 'layoutSettings'] as const
+  const keys = ['furnitureTemplateId', 'x', 'y', 'w', 'h', 'rotation', 'mirrorX', 'mirrorY', 'wingWidthMm', 'heightMm', 'moduleSnapshot', 'layoutRole', 'layoutSettings'] as const
   const signature = (items: FurnitureObject[]) => items.map(item => JSON.stringify(keys.map(key => item[key] ?? null))).sort().join('|')
   if (signature(replaced) === signature(proposal.furniture)) return '与当前布局一致'
   const sizes = (items: FurnitureObject[]) => items.map(item => `${item.furnitureTemplateId}:${item.w}:${item.h}`).sort().join('|')

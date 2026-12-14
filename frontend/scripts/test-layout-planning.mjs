@@ -26,9 +26,23 @@ const { planOfficeFurniture, chairBackMinGapMm, CHAIR_BACK_PASSAGE_MM } = await 
 const { furnitureById } = await import(await load(new URL('../app/utils/manualFurniture.ts', import.meta.url)))
 const { rectangleObstacle, zoneLayoutExclusions, migrateLegacyDoorClearances, migrateLayoutExclusions, moveObstacle, reshapeObstacle, snapObstacleToZone } = await import(await load(new URL('../app/utils/spatial/obstacles.ts', import.meta.url)))
 const { rectOverlapsBlocker } = await import(await load(new URL('../app/utils/layoutConstraints.ts', import.meta.url)))
+const { furnitureChannelProblem, savedFurnitureChannelBlockers } = await import(await load(new URL('../app/utils/officeManualPlacement.ts', import.meta.url)))
 const { zoneMeasurements, reviewScene, zoneLayoutProblem } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
+const { canKeepTraceGeometry, tracePlanForFile } = await import(await load(new URL('../app/utils/drawingTrace.ts', import.meta.url)))
 const { captureSpaceTemplate, templateLayoutProblem, zonesFromTemplate } = await import(await load(new URL('../app/utils/spatial/spaceTemplate.ts', import.meta.url)))
 const zone = { id: 'ROOM', zoneType: 'MEETING_ROOM', reviewUnit: 'mm', x: -12000, y: -8000, w: 12000, h: 8000, polygon: [[-12000,-8000],[0,-8000],[0,0],[-12000,0]] }
+const cadBounds = { minX: 100, minY: 200, maxX: 900, maxY: 600 }
+const cadFile = { drawingId: 'UPLOAD-CAD', analysisId: 'CAD-1', name: '旧图.dwg' }
+const cadSource = { analysisId: 'CAD-1', analysisRevision: 2, previewBounds: cadBounds, previewUrl: '/uploads/floor-plan/cad.png' }
+assert.equal(canKeepTraceGeometry(cadFile, cadSource, cadSource, cadBounds, cadSource.previewUrl), true)
+assert.equal(canKeepTraceGeometry({ ...cadFile, analysisId: 'CAD-2' }, cadSource, cadSource, cadBounds, cadSource.previewUrl), false)
+assert.equal(canKeepTraceGeometry(cadFile, cadSource, cadSource, { ...cadBounds, minY: 0 }, cadSource.previewUrl), false)
+const trace = { version: 1, id: 'TRACE-CAD', previewUrl: cadSource.previewUrl, previewBounds: cadBounds, sourceYAxis: 'up' }
+const uncalibratedTrace = tracePlanForFile({ ...cadFile, trace })
+assert.equal(reviewScene([zone], uncalibratedTrace).calibration.status, 'UNKNOWN', '不会因旧空间的毫米坐标自动校准新底图')
+const savedTrace = tracePlanForFile({ ...cadFile, trace: { ...trace, mmPerSourceUnit: 2 } })
+assert.equal(reviewScene([], savedTrace).calibration.status, 'CONFIRMED', '空空间仍恢复已校准底图')
+assert.deepEqual(reviewScene([], savedTrace).underlays[0].imagePixelToWorld, [2, 0, 0, -2, 200, 1200], '保持 CAD 源坐标原点和 Y 轴')
 const request = { module: furnitureById.get('table-conference-rect'), widthMm: 2800, depthMm: 1200, spacing: { wallMm: 300, aisleMm: 900, gapMm: 0 }, productStyleId: 'meeting-table', presetId: 'meeting-center', preferences: { ...defaults(), targetSeats: 8 } }
 const before = JSON.stringify([zone, request])
 const column = rectangleObstacle(zone.id, 'COLUMN', { x: -6200, y: 3800 }, { x: -5800, y: 4200 }, 'COL-1')
@@ -119,6 +133,12 @@ const activity = chairActivityRect(chair, 400)
 const obstruction = { ...cabinetForTest(), ...activity, id: 'IN-ACTIVITY', zoneId: zone.id, rotation: 0 }
 assert.equal(confirmedLayoutProblem({ ...zone, layoutPreferences: request.preferences }, [...meeting.furniture, obstruction]), null, '椅子活动区不阻止确认')
 assert.match(confirmedLayoutWarning({ ...zone, layoutPreferences: request.preferences }, [...meeting.furniture, obstruction]), /活动区/)
+const nearNorthChair = { ...chair, furnitureTemplateId: 'chair-meeting', layoutGroupId: undefined, x: -7500, y: -7900, w: 550, h: 580, rotation: 0 }
+const mirroredChair = { ...nearNorthChair, mirrorY: true }
+assert.deepEqual(chairActivityRect(nearNorthChair, 400), { x: -7500, y: -8300, w: 550, h: 400 })
+assert.deepEqual(chairActivityRect(mirroredChair, 400), { x: -7500, y: -7320, w: 550, h: 400 })
+assert.match(confirmedLayoutWarning({ ...zone, layoutPreferences: defaults() }, [nearNorthChair]), /活动区/)
+assert.equal(confirmedLayoutWarning({ ...zone, layoutPreferences: defaults() }, [mirroredChair]), null, '沿纵轴镜像后活动区移到远离北墙的一侧')
 function cabinetForTest() { return { kind: 'furniture', furnitureTemplateId: 'cabinet-mobile', productId: '' } }
 assert.equal(plan(zone, [], { ...request, module: furnitureById.get('desk-l') }).furniture.length, 0)
 assert.match(plan(zone, [], { ...request, module: furnitureById.get('desk-l') }).problem, /不匹配/)
@@ -148,6 +168,11 @@ assert.ok(blocked.problem)
 assert.equal(blocked.furniture.length, 0)
 const open = { ...zone, zoneType: 'OPEN_OFFICE' }
 const deskRequest = { ...request, module: furnitureById.get('desk-straight'), widthMm: 1200, depthMm: 600, productStyleId: 'straight-desk', presetId: 'straight-desk-face-to-face', preferences: { ...defaults(), strategy: 'recommended', targetSeats: 12 } }
+const outOfRegionZone = { ...open, layoutRegions: [{ regionId: 'RG-OUT', spaceId: open.id, name: '独立泡泡图', polygonMm: [[20000,20000],[21000,20000],[21000,19000],[20000,19000]], enabled: true, visible: true, isPrimary: true }] }
+const outOfRegionResult = plan(outOfRegionZone, [], { ...deskRequest, preferences: { ...defaults(), strategy: 'recommended', targetSeats: 1 } })
+assert.equal(outOfRegionResult.problem, null, '泡泡图与房间无交集也不阻断自动排版')
+assert.ok(outOfRegionResult.furniture.length > 0)
+assert.equal(confirmedLayoutProblem(outOfRegionZone, outOfRegionResult.furniture), null, '自动排版结果只按真实房间及其他硬约束确认')
 const office = plan(open, [cabinet], deskRequest)
 assert.equal(office.problem, null)
 assert.equal(office.seats, 12)
@@ -221,6 +246,17 @@ assert.equal(confirmedLayoutProblem(channelZone, [aboveBreak]), null, '留断范
 assert.match(confirmedLayoutProblem(channelZone, [insideBreak]) || '', /压占通道/, '留断范围内仍不得压占')
 const fullSpanZone = { ...zone, layoutPreferences: { ...defaults(), channels: [{ id: 'CH', orientation: 'vertical', offsetMm: -6000, widthMm: 900 }] } }
 assert.match(confirmedLayoutProblem(fullSpanZone, [aboveBreak]) || '', /压占通道/, '缺省贯通时同一位置仍压占')
+const secondRowZone = { ...zone, layoutPreferences: { ...defaults(), channels: [{ ...fullSpanZone.layoutPreferences.channels[0], fromSecondRow: true, clearanceMm: 100 }] } }
+const savedFirstRow = { ...aboveBreak, layoutSettings: { firstBlockDepthMm: 1800 } }
+const sharedBlockers = savedFurnitureChannelBlockers(secondRowZone, [savedFirstRow, insideBreak])
+assert.equal(furnitureChannelProblem(savedFirstRow, sharedBlockers), null, '复制和镜像沿用已保存的首排豁免')
+assert.equal(confirmedLayoutProblem(secondRowZone, [savedFirstRow]), null)
+const encroachesClearance = { ...insideBreak, x: -6600, w: 550 }
+assert.match(furnitureChannelProblem(insideBreak, sharedBlockers) || '', /压占通道/)
+assert.match(furnitureChannelProblem(encroachesClearance, sharedBlockers) || '', /压占通道/, '通道两侧净距也参与候选校验')
+assert.match(furnitureChannelProblem(aboveBreak, savedFurnitureChannelBlockers(secondRowZone, [aboveBreak])) || '', /压占通道/, '无已保存首排深度时按贯通校验')
+const savedZeroDepth = { ...savedFirstRow, layoutSettings: { firstBlockDepthMm: 0 } }
+assert.match(furnitureChannelProblem(aboveBreak, savedFurnitureChannelBlockers(secondRowZone, [savedZeroDepth, savedFirstRow])) || '', /压占通道/, '首个已保存深度为 0 时与后端一致，不启用首排豁免')
 // LAYOUT-034 多方案候选：评分口径（目标达成 1000/座封顶 − 超出 1/座；未指定目标按容量；并列保持生成顺序）。
 assert.equal(layoutCandidateScore(8, 8), 8000)
 assert.equal(layoutCandidateScore(10, 8), 7998)

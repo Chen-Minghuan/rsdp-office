@@ -41,9 +41,20 @@ public class LocalOfficeProductCatalog {
     }
 
     public Map<String, OfficeProductDto> byVariantReferences(Set<String> references) {
+        return byVariantReferences(references, ids -> rows(null, ids));
+    }
+
+    /** 按指定工作区取本地规格；管理员巡查其他工作区项目时按项目归属核价。 */
+    public Map<String, OfficeProductDto> byVariantReferences(String workspaceId, Set<String> references) {
+        return byVariantReferences(references, ids -> rows(LocalCatalogReader.Scope.catalog(workspaceId), null, ids));
+    }
+
+    private Map<String, OfficeProductDto> byVariantReferences(Set<String> references,
+                                                             Function<Set<String>, List<OfficeProductDto>> load) {
         Set<String> ids = localIds(references);
         if (ids.isEmpty()) return Map.of();
-        return rows(null, ids).stream().collect(Collectors.toMap(OfficeProductDto::getId, Function.identity()));
+        return load.apply(ids).stream()
+            .collect(Collectors.toMap(OfficeProductDto::getId, Function.identity()));
     }
 
     private List<OfficeProductDto> rows(String productId, Set<String> variants) {
@@ -74,6 +85,7 @@ public class LocalOfficeProductCatalog {
     }
 
     private List<OfficeProductDto> rows(LocalCatalogReader.Scope scope, String productId, Set<String> variants) {
+        if (scope == null || !scope.canRead()) return List.of();
         var rows = reader.activeVariants(scope, productId, variants);
         if (rows.isEmpty()) return List.of();
         var dictionary = categories();

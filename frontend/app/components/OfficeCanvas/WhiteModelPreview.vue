@@ -5,7 +5,6 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import type { FurnitureObject } from '~/types/office'
 import { buildWhiteModelScene, facilityKindLabel, obstacleKindLabel, WHITE_MODEL_FLOOR_THICKNESS_MM, WHITE_MODEL_WALL_HEIGHT_MM, type WhiteModelScene } from '~/utils/whiteModel'
 import { furnitureById } from '~/utils/manualFurniture'
-import { officeFurnitureMoveProblem, officeFurnitureMoveWarning } from '~/utils/officeManualPlacement'
 import { reconcileSelection, shouldStartDrag } from '~/utils/furniture3d/selection'
 import { furnitureKeyboardDelta } from '~/utils/furniture3d/keyboard'
 import { computeModelScale, resolveFurnitureModel } from '~/utils/furniture3d/modelRegistry'
@@ -269,7 +268,7 @@ function addHitProxy(target: THREE.Object3D, volume: { id: string; label: string
 
 function addWorkstationSeat(target: THREE.Object3D, seat: WorkstationSeat) {
   if (seat.existingChairId) return
-  const chair = buildProceduralFurniture({ kind: 'chair', w: seat.w, d: seat.d, heightMm: seat.heightMm, seed: furnitureSeed(seat.deskId) })
+  const chair = buildProceduralFurniture({ kind: 'chair', w: seat.w, d: seat.d, heightMm: seat.heightMm, mirrorY: seat.mirrorY, seed: furnitureSeed(seat.deskId) })
   if (!chair) return
   // 配椅归属原工位，不生成第二份业务实例；真实模型缩放不改变配椅毫米尺寸。
   const scale = target.scale.x || 1
@@ -381,7 +380,11 @@ function rebuild() {
       const item = furniture.value.find(entry => entry.id === volume.id)
       const kind = item?.moduleSnapshot?.kind || (item?.furnitureTemplateId ? furnitureById.get(item.furnitureTemplateId)?.kind : undefined)
       const referenceL = item && kind && ['l-desk', 'rounded-l-desk'].includes(kind) && data.workstationSeats.some(seat => seat.deskId === item.id) ? workstationSeatGeometry(item, kind) : null
-      const model = kind ? buildProceduralFurniture({ kind, w: volume.w, d: volume.d, heightMm: volume.heightMm, screen: !!item?.furnitureTemplateId?.includes('screen'), mirrorX: item?.mirrorX, seed: furnitureSeed(item?.id), referenceL: referenceL || undefined }) : null
+      const model = kind ? buildProceduralFurniture({
+        kind, templateId: item?.moduleSnapshot?.glyphTemplateId || item?.furnitureTemplateId,
+        w: volume.w, d: volume.d, heightMm: volume.heightMm, screen: !!item?.furnitureTemplateId?.includes('screen'),
+        mirrorX: item?.mirrorX, mirrorY: item?.mirrorY, seed: furnitureSeed(item?.id), referenceL: referenceL || undefined,
+      }) : null
       if (model) {
         model.position.set(C.x(volume.cx), 0, C.z(volume.cy))
         model.rotation.y = mesh.rotation.y
@@ -648,19 +651,16 @@ function commitDrag(id: string, originX: number, originZ: number) {
   // 写回同一份设计几何：three → 画布坐标（含旋转后的占地近似仍以轴对齐记录）
   const cx = mesh.position.x, cy = -mesh.position.z
   const nx = Math.round(cx - item.w / 2), ny = Math.round(cy - item.h / 2)
-  if (nx === Math.round(item.x) && ny === Math.round(item.y)) return
-  // 与 2D 拖放同一套校验：越界/重叠/禁放区等硬冲突拒绝并回退，软提示放行
-  const problem = officeFurnitureMoveProblem(zone.value, [{ ...item, x: nx, y: ny }], furniture.value)
-  if (problem) {
+  const { x, y } = item
+  if (nx === Math.round(x) && ny === Math.round(y)) return
+  const result = store.moveFurnitureGroup([id], zone.value.id, nx - x, ny - y)
+  if (item.x === x && item.y === y) {
     mesh.position.set(originX, mesh.position.y, originZ)
     syncGroundMarker()
-    notice.value = `未移动「${item.label || '家具'}」：${problem}`
+    notice.value = `未移动「${item.label || '家具'}」：${result || '位置未改变'}`
     return
   }
-  store.moveObject(id, nx, ny)
-  const moved = furniture.value.find(entry => entry.id === id)
-  const warning = moved ? officeFurnitureMoveWarning(zone.value, [moved]) : null
-  notice.value = `已移动「${item.label || '家具'}」到 (${nx}, ${ny})，与 2D 排版同步${warning ? `；提示：${warning}，确认排版时会被拦截` : ''}`
+  notice.value = `已移动「${item.label || '家具'}」到 (${nx}, ${ny})，与 2D 排版同步，可撤销${result ? `；${result.replace(/^已移动；/, '')}` : ''}`
 }
 
 function onKeydown(event: KeyboardEvent) {

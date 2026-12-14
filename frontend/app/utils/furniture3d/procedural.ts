@@ -8,7 +8,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
  * 约定（与 2D 线稿 ManualFurnitureGlyph 一致）：
  * - 输出 Group 原点 = 占地中心、底面落地（y=0）；单位毫米。
  * - 模型占地绝不超出业务 w×d，业务尺寸始终是唯一事实来源。
- * - 朝向：椅子/沙发靠背在 three -z 侧（画布 +y 侧），面向 +z；显示器/屏风在 +z 侧。
+ * - 朝向：通用椅子和沙发靠背在 three -z 侧（画布 +y 侧），S04 椅背在 +z 侧；显示器/屏风在 +z 侧。
  * - 材质逐实例创建（选中高亮改 emissive 不会串色），由调用方随场景释放。
  * - 纹理为程序化生成的 CanvasTexture（木纹/织物噪点），模块级缓存共享、不随场景释放；
  *   无外部图片资源。Node 环境（单测）无 document，纹理退化为 null。
@@ -17,6 +17,8 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 
 export interface ProceduralFurnitureParams {
   kind: string
+  /** 画布图例 ID，用于识别采用不同基准朝向的图例。 */
+  templateId?: string
   /** 业务占地宽（画布 x）。 */
   w: number
   /** 业务占地深（画布 y → three z）。 */
@@ -27,6 +29,8 @@ export interface ProceduralFurnitureParams {
   screen?: boolean
   /** 水平镜像（L/U 形翼侧）。 */
   mirrorX?: boolean
+  /** 垂直镜像（前后朝向）；仅翻转家具本体，调用方后加的座椅不随动。 */
+  mirrorY?: boolean
   /** 逐实例配色微调种子（建议由稳定 ID 哈希，见 furnitureSeed）。 */
   seed?: number
   /** 目录 L 型桌的真实线稿轮廓参数；缺省保留通用左翼模型。 */
@@ -258,12 +262,13 @@ function buildChair(p: ProceduralFurnitureParams): THREE.Group {
   const seatW = p.w * 0.76, seatD = p.d * 0.64
   const fabric = tint(COLORS.chair, p.seed)
   const weave = weaveTexture()
-  // 靠背在 -z 侧（画布 +y 侧），面向 +z，轻微后仰
+  // S04 线稿的椅背在画布上方，对应 three +z；通用椅背在 -z。
+  const backDirection = p.templateId === 'chair-meeting-mid-back' ? 1 : -1
   g.add(box(seatW, 90, seatD, fabric, 0, seatH, 0, { map: weave, roughness: 0.95, radius: 26 }))
   const backH = Math.max(320, p.heightMm - seatH - 60)
   const back = box(seatW, backH, 70, fabric, 0, 0, 0, { map: weave, roughness: 0.95, radius: 30 })
-  back.position.set(0, seatH + backH / 2 + 30, -p.d / 2 + 60)
-  back.rotation.x = -0.06
+  back.position.set(0, seatH + backH / 2 + 30, backDirection * (p.d / 2 - 60))
+  back.rotation.x = backDirection * 0.06
   g.add(back)
   // 扶手：立柱 + 软包面
   for (const side of [-1, 1]) {
@@ -409,19 +414,27 @@ function buildWallPanel(p: ProceduralFurnitureParams): THREE.Group {
 /** 按类别构建示意模型；未知类别返回 null（调用方回退白模方块）。 */
 export function buildProceduralFurniture(p: ProceduralFurnitureParams): THREE.Group | null {
   if (![p.w, p.d, p.heightMm].every(v => Number.isFinite(v) && v > 0)) return null
+  let model: THREE.Group | null
   switch (p.kind) {
-    case 'desk': return buildDesk(p)
-    case 'l-desk': case 'rounded-l-desk': return buildLDesk(p)
-    case 'u-desk': return buildUDesk(p)
-    case 'chair': return buildChair(p)
-    case 'table': case 'round-table': case 'oval-table': return buildTable(p)
-    case 'sofa': return buildSofa(p)
-    case 'cabinet': return buildCabinet(p)
-    case 'counter': return buildCounter(p)
-    case 'plant': return buildPlant(p)
-    case 'wall': return buildWallPanel(p)
+    case 'desk': model = buildDesk(p); break
+    case 'l-desk': case 'rounded-l-desk': model = buildLDesk(p); break
+    case 'u-desk': model = buildUDesk(p); break
+    case 'chair': model = buildChair(p); break
+    case 'table': case 'round-table': case 'oval-table': model = buildTable(p); break
+    case 'sofa': model = buildSofa(p); break
+    case 'cabinet': model = buildCabinet(p); break
+    case 'counter': model = buildCounter(p); break
+    case 'plant': model = buildPlant(p); break
+    case 'wall': model = buildWallPanel(p); break
     default: return null
   }
+  if (!p.mirrorY) return model
+  const reflected = new THREE.Group()
+  reflected.scale.z = -1
+  reflected.add(model)
+  const root = new THREE.Group()
+  root.add(reflected)
+  return root
 }
 
 /** 选中提亮：逐实例材质设置 emissive；取消时恢复材质固有自发光（显示器屏幕等）。不影响其他同类家具。 */

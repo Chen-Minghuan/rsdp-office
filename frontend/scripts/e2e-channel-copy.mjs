@@ -39,7 +39,7 @@ try {
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: [{
         projectId: 'OFFICE-PROJECT-001', name: '通道排版测试项目', customerRequirements: '', requirementsRevision: 1,
-        leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+        leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [],
         floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
       }] }) })
     }
@@ -230,8 +230,8 @@ try {
   // Ctrl+左键点击画布条带直接复制并放置（浮动编辑卡被遮挡时的可靠入口）。
   const ctrlStrip = page.getByTestId('layout-channels').locator('[data-channel-id="' + copySource.id + '"]')
   await ctrlStrip.click({ modifiers: ['Control'] })
-  // 非 macOS 的 Chromium 不会为 Ctrl+左键发送原生菜单事件，补发该事件覆盖同一取消分支。
-  if (process.platform !== 'darwin') await ctrlStrip.dispatchEvent('contextmenu', { button: 0, ctrlKey: true })
+  // 非 macOS 的 Chromium 不会为 Ctrl+左键发送原生菜单事件，显式构造 MouseEvent 覆盖 macOS 同一取消分支。
+  if (process.platform !== 'darwin') await ctrlStrip.evaluate(element => element.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 0, ctrlKey: true })))
   await page.getByTestId('channel-placement-controls').waitFor({ timeout: 5000 })
   const ctrlPlacementSource = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').channelPlacement?.sourceId)
   assert.equal(ctrlPlacementSource, copySource.id, 'Ctrl+左键的原生菜单事件不能取消复制放置')

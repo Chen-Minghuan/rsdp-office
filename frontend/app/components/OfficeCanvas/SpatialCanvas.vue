@@ -7,6 +7,7 @@ import { polygonCentroid, polygonBounds } from '~/utils/spatial/geometry'
 import type { AxisGuides, ContourOperation, ResizeHandle } from '~/utils/spatial/contourTransform'
 import { obstacleLabel, windowLinePoints } from '~/utils/spatial/obstacles'
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
+import { SPACE_ERROR_COLOR, spaceCategoryColor } from '~/utils/spatial/spaceColors'
 
 const props = withDefaults(defineProps<{
   scene: SpatialSceneSnapshot | null
@@ -29,7 +30,8 @@ const props = withDefaults(defineProps<{
   interactionActive?: boolean
   axisGuides?: AxisGuides | null
   obstacleEditing?: boolean
-}>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true })
+  problemSpaceIds?: string[]
+}>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true, problemSpaceIds: () => [] })
 
 const emit = defineEmits<{
   (e: 'selectSpace', id: string): void
@@ -61,6 +63,23 @@ const drag = ref<{
 let observer: ResizeObserver | null = null
 const coordinateSystem = computed(() => props.scene?.workingCoordinateSystem ?? 'SOURCE_PAGE')
 const selected = computed(() => props.scene?.spaces.find(space => space.spaceId === props.selectedSpaceId))
+const problemSpaceIdSet = computed(() => new Set(props.problemSpaceIds || []))
+const isProblemSpace = (spaceId: string) => problemSpaceIdSet.value.has(spaceId)
+const spaceFill = (space: SpatialSpace) => isProblemSpace(space.spaceId) ? SPACE_ERROR_COLOR.fill : spaceCategoryColor(space.category).fill
+const spaceFillOpacity = (space: SpatialSpace) => {
+  const selectedMatch = props.selectedSpaceId === space.spaceId
+  if (isProblemSpace(space.spaceId)) return selectedMatch ? 0.34 : 0.24
+  return selectedMatch ? 0.42 : 0.28
+}
+const spaceStroke = (space: SpatialSpace) => {
+  if (isProblemSpace(space.spaceId)) return props.selectedSpaceId === space.spaceId ? SPACE_ERROR_COLOR.selectedStroke : SPACE_ERROR_COLOR.stroke
+  return spaceCategoryColor(space.category).stroke
+}
+const spaceStrokeWidth = (space: SpatialSpace) => props.selectedSpaceId === space.spaceId ? 2.5 : isProblemSpace(space.spaceId) ? 2 : 1.5
+const spaceStrokeDasharray = (space: SpatialSpace) => {
+  if (isProblemSpace(space.spaceId) || props.selectedSpaceId === space.spaceId || space.confirmation?.status === 'CONFIRMED') return undefined
+  return '5 4'
+}
 // Keep the active contour editor above every room fill so overlapping rooms cannot steal its handles.
 const editingSpace = computed(() => selected.value && props.showOutline && !props.pointerInSourceCoordinates && props.tool === 'edit' ? selected.value : null)
 const selectedObstacle = computed(() => props.scene?.obstacles.find(obstacle => obstacle.obstacleId === props.selectedObstacleId))
@@ -295,19 +314,19 @@ onBeforeUnmount(() => {
           :width="scene.underlays[0].widthPx" :height="scene.underlays[0].heightPx" preserveAspectRatio="none" />
       </g>
       <g v-if="showOutline" data-layer="design">
-        <g v-for="space in scene.spaces" :key="space.spaceId" :data-space-id="space.spaceId">
+        <g v-for="space in scene.spaces" :key="space.spaceId" :data-space-id="space.spaceId" :data-space-problem="isProblemSpace(space.spaceId) ? 'true' : undefined">
           <path :d="polygonPath(space)" fill-rule="evenodd"
-            :fill="selectedSpaceId === space.spaceId ? 'var(--color-accent)' : 'var(--color-accent-line)'"
-            :fill-opacity="selectedSpaceId === space.spaceId ? 0.14 : 0.065"
-            :stroke="selectedSpaceId === space.spaceId ? 'var(--color-accent)' : '#897799'"
-            :stroke-width="selectedSpaceId === space.spaceId ? 2 : 1.25"
-            :stroke-dasharray="selectedSpaceId === space.spaceId ? undefined : '5 4'"
-            :class="drag?.pan || tool === 'pan' || spacePanHeld ? undefined : tool === 'select' ? 'cursor-move hover:fill-opacity-20' : 'cursor-pointer hover:fill-opacity-20'" />
+            :fill="spaceFill(space)"
+            :fill-opacity="spaceFillOpacity(space)"
+            :stroke="spaceStroke(space)"
+            :stroke-width="spaceStrokeWidth(space)"
+            :stroke-dasharray="spaceStrokeDasharray(space)"
+            :class="drag?.pan || tool === 'pan' || spacePanHeld ? undefined : tool === 'select' ? 'cursor-move hover:fill-opacity-45' : 'cursor-pointer hover:fill-opacity-45'" />
           <g v-if="labelPosition(space) && labelVisible(space)" :class="labelClickable(space) ? 'space-label-editable' : 'pointer-events-none'" :transform="'translate(' + labelPosition(space)!.x + ',' + labelPosition(space)!.y + ')'"
             @pointerdown="labelClickable(space) && $event.button === 0 && $event.stopPropagation()" @click.stop="labelClickable(space) && emit('spaceLabel', space.spaceId)">
             <title v-if="labelClickable(space)">点击修改名称与属性</title>
-            <rect x="-52" y="-15" width="104" height="40" rx="4" fill="#fff" fill-opacity="0.55" />
-            <text text-anchor="middle" fill="#424e47" font-size="12" font-weight="600">{{ space.name }}</text>
+            <rect x="-52" y="-15" width="104" height="40" rx="4" :fill="isProblemSpace(space.spaceId) ? SPACE_ERROR_COLOR.labelBg : '#fff'" :fill-opacity="isProblemSpace(space.spaceId) ? 0.85 : 0.65" />
+            <text text-anchor="middle" :fill="isProblemSpace(space.spaceId) ? SPACE_ERROR_COLOR.labelText : '#424e47'" font-size="12" font-weight="600">{{ space.name }}</text>
             <text y="18" text-anchor="middle" fill="#7c8579" font-size="10">{{ space.derived.areaM2 != null ? space.derived.areaM2.toFixed(1) + ' m²' : '尺寸待校准' }}</text>
           </g>
         </g>
@@ -328,9 +347,9 @@ onBeforeUnmount(() => {
           :data-obstacle-id="selectedObstacle.obstacleId" :data-obstacle-handle="handle.handle" fill="#fff" :stroke="obstacleColor(selectedObstacle.kind)" stroke-width="2" class="cursor-move"><title>{{ selectedObstacle.kind === 'DOOR_CLEARANCE' ? '拖动调整门洞半径' : '拖动调整障碍尺寸' }}</title></rect>
       </g>
       <g v-if="selectionFrame && selected" :data-space-id="selected.spaceId" data-layer="selection-frame">
-        <rect :x="selectionFrame.x" :y="selectionFrame.y" :width="selectionFrame.width" :height="selectionFrame.height" fill="none" stroke="var(--color-accent)" stroke-width="1" stroke-dasharray="4 3" pointer-events="none" />
+        <rect :x="selectionFrame.x" :y="selectionFrame.y" :width="selectionFrame.width" :height="selectionFrame.height" fill="none" :stroke="isProblemSpace(selected.spaceId) ? SPACE_ERROR_COLOR.stroke : 'var(--color-accent)'" stroke-width="1" stroke-dasharray="4 3" pointer-events="none" />
         <rect v-for="[name, x, y, cursor] in selectionFrame.handles" :key="name" :x="x - 5" :y="y - 5" width="10" height="10" rx="1"
-          :data-resize-handle="name" :style="{ cursor }" fill="white" stroke="var(--color-accent)" stroke-width="1.8"><title>拖动缩放空间</title></rect>
+          :data-resize-handle="name" :style="{ cursor }" fill="white" :stroke="isProblemSpace(selected.spaceId) ? SPACE_ERROR_COLOR.stroke : 'var(--color-accent)'" stroke-width="1.8"><title>拖动缩放空间</title></rect>
       </g>
       <g v-if="axisGuides && (axisGuides.x !== null || axisGuides.y !== null)" data-layer="axis-guides" pointer-events="none" stroke="var(--color-accent)" stroke-width="1" stroke-dasharray="5 4" opacity="0.6">
         <line v-if="axisGuides.x !== null" data-axis-guide="x" :x1="verticalGuideX(axisGuides.x)" :x2="verticalGuideX(axisGuides.x)" y1="-100000" y2="100000" />
