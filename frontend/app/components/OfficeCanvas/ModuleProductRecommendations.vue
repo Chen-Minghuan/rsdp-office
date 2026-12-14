@@ -305,12 +305,10 @@ async function choose(candidate: ModuleProductCandidate) {
   <section data-testid="module-product-recommendations" class="flex flex-col flex-1 min-h-0">
     <div class="p-3 border-b border-line space-y-2 flex-none">
       <div class="flex items-center justify-between"><h3 class="text-sm font-bold">按家具品类和尺寸推荐</h3><button class="text-xs text-bronze disabled:opacity-50" :disabled="!module || loading || applying || stylePending" @click="refresh">重新匹配</button></div>
-      <label class="block text-[11px] text-muted">当前家具
-        <select aria-label="匹配单位模块" :value="module?.id || ''" class="mt-1 w-full rounded-none border border-line bg-white px-2 py-2 text-xs" @change="selectedId = ($event.target as HTMLSelectElement).value || null">
-          <option value="" disabled>选择家具</option>
-          <option v-for="(group, index) in moduleGroups" :key="group.key" :value="groupOptionValue(group)">{{ index + 1 }}. {{ group.representative.label || '单位模块' }} · {{ number(group.representative.w) }} × {{ number(group.representative.h) }} mm · 数量：{{ group.modules.length }}<template v-if="groupSelectedCount(group) > 0"> · 已选 {{ groupSelectedCount(group) }}/{{ group.modules.length }}</template></option>
-        </select>
-      </label>
+      <select aria-label="匹配单位模块" :value="module?.id || ''" class="block w-full rounded-none border border-line bg-white px-2 py-2 text-xs" @change="selectedId = ($event.target as HTMLSelectElement).value || null">
+        <option value="" disabled>选择家具</option>
+        <option v-for="(group, index) in moduleGroups" :key="group.key" :value="groupOptionValue(group)">{{ index + 1 }}. {{ group.representative.label || '单位模块' }} · {{ number(group.representative.w) }} × {{ number(group.representative.h) }} mm · 数量：{{ group.modules.length }}<template v-if="groupSelectedCount(group) > 0"> · 已选 {{ groupSelectedCount(group) }}/{{ group.modules.length }}</template></option>
+      </select>
       <div class="flex items-center gap-2">
         <input v-model="searchKeyword" data-testid="color-search" type="search" aria-label="搜索颜色或商品名" placeholder="搜索颜色 / 商品名" :disabled="filtersDisabled" class="min-w-0 flex-1 rounded-none border border-line bg-white px-2 py-2 text-xs disabled:opacity-50">
         <select v-model="colorFilter" data-testid="color-filter" aria-label="色系筛选" :disabled="filtersDisabled" class="w-28 flex-none rounded-none border border-line bg-white px-2 py-2 text-xs disabled:opacity-50">
@@ -323,13 +321,11 @@ async function choose(candidate: ModuleProductCandidate) {
           </optgroup>
         </select>
       </div>
-      <div v-if="module" class="rounded-none bg-[#f7f3ee] p-2 text-xs leading-relaxed"><div v-if="result?.targetCategory">推荐品类：{{ result.targetCategory }}</div>商品宽 {{ number(Math.max(0, module.w - 500)) }} ~ {{ number(module.w) }} mm，深 {{ number(Math.max(0, module.h - 500)) }} ~ {{ number(module.h) }} mm</div>
       <div v-if="module" class="flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
         <label><input v-model="allowRotation" type="checkbox" :disabled="applying"> 允许旋转 90°</label>
         <label v-if="sameModuleCount > 1"><input v-model="applyToSameModules" type="checkbox" :disabled="applying"> 同步 {{ sameModuleCount }} 个同规格模块</label>
       </div>
       <div v-if="result" class="flex flex-nowrap gap-1" data-testid="tier-row"><button v-for="entry in tiers" :key="entry.key" :class="['px-2 py-1 rounded-none text-[10px]', tier === entry.key ? 'bg-bronze text-white' : 'bg-bg text-muted']" @click="tier = entry.key" :title="entry.name">{{ entry.short }} <span>({{ entry.key === 'ALL' ? sourceCandidates.length : sourceCandidates.filter(item => item.tier === entry.key).length }})</span></button></div>
-      <p v-if="module" class="text-[10px] text-muted">{{ result?.styleRanking?.applied ? '已按款式偏好排序。' : '按品类相关性和尺寸贴合度排序。' }} 档位取宽、深占比中的较低值。</p>
     </div>
     <div :key="module?.id" class="flex-1 min-h-[160px] overflow-auto p-3 space-y-2" :aria-busy="loading || applying">
       <p v-if="!allConfirmed" class="text-xs text-muted py-5">请先确认当前空间的全部排版</p>
@@ -370,7 +366,6 @@ async function choose(candidate: ModuleProductCandidate) {
           <p v-if="result.styleRanking?.textUnavailable || result.styleRanking?.imageUnavailable" role="status" class="mt-2 text-muted">部分相似度服务暂不可用，已保留适配规格。</p>
           <p v-else-if="result.styleRanking && !result.styleRanking.applied" role="status" class="mt-2 text-muted">这些规格暂缺款式匹配依据，继续按适配度展示。</p>
         </details>
-        <p v-if="result.missingDimensions" class="text-[10px] text-muted">{{ result.missingDimensions }} 个在售规格缺少可靠宽深，待核对后参与匹配。</p>
         <template v-for="group in groupedCandidates" :key="group.label">
           <div v-if="group.label" class="flex items-center justify-between pt-1 text-[11px] font-semibold text-muted" data-testid="color-group"><span>{{ group.label }}</span><span>{{ group.items.length }} 件</span></div>
         <article v-for="candidate in group.items" :key="candidate.product.id" :data-product-id="candidate.product.id" class="border border-line rounded-none p-2.5 space-y-1.5">
@@ -407,6 +402,15 @@ async function choose(candidate: ModuleProductCandidate) {
         <div v-if="!candidates.length" class="text-xs text-muted py-5 space-y-2">
           <p v-if="result.targetCategory === null">当前家具品类未确定。可回到「产品选型」选择对应的家具图例，再确认排版。</p>
           <template v-else-if="result.eligibleVariantCount === 0"><p>暂无符合推荐条件的在售规格，请核对商品和规格的在售状态。</p><NuxtLink to="/products" class="text-bronze underline">查看商品库</NuxtLink></template>
+          <template v-else-if="!sourceCandidates.length && result.missingDimensions && result.missingDimensions >= result.eligibleVariantCount">
+            <p>当前 {{ result.missingDimensions }} 个在售规格缺少可靠宽深，无法参与尺寸匹配，请先补核商品尺寸。</p>
+            <NuxtLink to="/products" class="text-bronze underline">查看商品库</NuxtLink>
+          </template>
+          <template v-else-if="!sourceCandidates.length && result.missingDimensions">
+            <p>暂无品类相关且尺寸可容纳的在售商品。</p>
+            <p>另有 {{ result.missingDimensions }} 个在售规格缺少可靠宽深，补核尺寸后可参与匹配。</p>
+            <NuxtLink to="/products" class="text-bronze underline">查看商品库</NuxtLink>
+          </template>
           <p v-else-if="!sourceCandidates.length">暂无品类相关且尺寸可容纳的在售商品。</p>
           <p v-else-if="!sizeCandidates.length">该尺寸档暂无商品，可切换其他档位。</p>
           <p v-else>当前颜色或搜索条件下无商品。<button class="text-bronze underline" @click="clearColorFilters">清空颜色与搜索</button></p>
