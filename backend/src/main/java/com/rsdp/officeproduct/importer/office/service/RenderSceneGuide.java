@@ -23,6 +23,18 @@ public final class RenderSceneGuide {
         for(int i=0;i<points.size();i++) {var p=points.get(i); if(i==0)result.moveTo(p.x,p.y);else result.lineTo(p.x,p.y);}
         result.closePath(); return result;
     }
+
+    private static List<Point2D.Double> clockwiseCorners(List<Point2D.Double> corners) {
+        double winding = 0;
+        for (int i = 0; i < corners.size(); i++) {
+            var current = corners.get(i);
+            var next = corners.get((i + 1) % corners.size());
+            winding += current.x * next.y - next.x * current.y;
+        }
+        // The side-face test assumes clockwise edges in image coordinates.
+        return winding < 0 ? corners.reversed() : corners;
+    }
+
     /** Compatibility helper for existing diagnostic callers. */
     public static byte[] png(JsonNode scene,String view) { return render(scene,view,RenderFurnitureBindings.from(scene)).image(); }
     public static RenderedGuide render(JsonNode scene,String view,RenderFurnitureBindings.Prepared bindings) { return render(scene,view,bindings,true); }
@@ -39,7 +51,7 @@ public final class RenderSceneGuide {
         for(var item:spatial.furniture()) {
             List<Point2D.Double> corners=item.worldGroundPolygon().stream().map(point->RenderSpatialControl.project(point,0,tilt)).toList();
             Point2D.Double center=new Point2D.Double(item.centerXmm(),item.centerYmm());
-            blocks.add(new Block(corners,item.heightMm(),item.centerXmm()+item.centerYmm(),item.referenceId(),item.furnitureId(),RenderSpatialControl.project(center,item.heightMm(),tilt)));
+            blocks.add(new Block(clockwiseCorners(corners),item.heightMm(),item.centerXmm()+item.centerYmm(),item.referenceId(),item.furnitureId(),RenderSpatialControl.project(center,item.heightMm(),tilt)));
         }
         BufferedImage image=new BufferedImage(1536,1024,BufferedImage.TYPE_INT_RGB);
         Graphics2D g=image.createGraphics();

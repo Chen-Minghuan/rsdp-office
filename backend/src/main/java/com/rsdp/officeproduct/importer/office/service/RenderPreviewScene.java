@@ -17,7 +17,7 @@ public final class RenderPreviewScene {
     private RenderPreviewScene() {}
     // Keep these projections and the price omission in sync with frontend/app/utils/renderPreview.ts.
     private static final List<String> ZONE_FIELDS = List.of("id", "name", "zoneType", "reviewUnit", "polygon", "obstacles", "evidenceKind", "sourceAnalysisId", "sourceAnalysisRevision", "spaceTemplateId", "templateSpaceId", "sourceImageSha256", "mmPerSourceUnit", "sourceYAxis", "layoutPreferences");
-    private static final List<String> FURNITURE_FIELDS = List.of("id", "zoneId", "x", "y", "w", "h", "rotation", "heightMm", "wingWidthMm", "label", "furnitureTemplateId", "moduleSnapshot", "productId", "productSelection", "mirrorX", "layoutSettings", "layoutGroupId", "layoutClusterId", "layoutRole");
+    private static final List<String> FURNITURE_FIELDS = List.of("id", "zoneId", "x", "y", "w", "h", "rotation", "heightMm", "wingWidthMm", "label", "furnitureTemplateId", "moduleSnapshot", "productId", "productSelection", "mirrorX", "mirrorY", "layoutSettings", "layoutGroupId", "layoutClusterId", "layoutRole");
 
     public static ObjectNode snapshot(JsonNode objects, String zoneId) {
         if (objects == null || !objects.isArray()) throw new BusinessException("请先保存空间排版");
@@ -116,9 +116,10 @@ public final class RenderPreviewScene {
         }
         local.closePath();
         Shape shaped=local;
-        if(item.path("mirrorX").asBoolean()) shaped=AffineTransform.getScaleInstance(-1,1).createTransformedShape(local);
+        if(item.path("mirrorX").asBoolean()) shaped=AffineTransform.getScaleInstance(-1,1).createTransformedShape(shaped);
+        if(item.path("mirrorY").asBoolean()) shaped=AffineTransform.getScaleInstance(1,-1).createTransformedShape(shaped);
         AffineTransform place=new AffineTransform();place.translate(x+w/2,y+h/2);place.rotate(Math.toRadians(item.path("rotation").asDouble()));
-        place.translate(item.path("mirrorX").asBoolean()?w/2:-w/2,-h/2);
+        place.translate(item.path("mirrorX").asBoolean()?w/2:-w/2,item.path("mirrorY").asBoolean()?h/2:-h/2);
         return place.createTransformedShape(shaped);
     }
 

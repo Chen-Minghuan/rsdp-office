@@ -175,15 +175,16 @@ function replaceCurrent() {
   if (reportOperation(result, message, '已替换')) show.value = false
 }
 
-function mirrorCurrent() {
+function mirrorCurrent(axis: 'x' | 'y' = 'x') {
   const item = currentItem()
   if (!item) return
   error.value = ''
   const target = referenceTarget.value
   const result = target
     ? mirrorReferenceSelection(target.state, target.index)
-    : store.mirrorFurnitureGroup([item.id], item.zoneId)
-  reportOperation(result, isReference.value ? '已水平镜像草稿家具' : '已水平镜像当前模块')
+    : store.mirrorFurnitureGroup([item.id], item.zoneId, axis)
+  const message = isReference.value ? '已水平镜像草稿家具' : axis === 'y' ? '已垂直镜像当前模块' : '已水平镜像当前模块'
+  reportOperation(result, message)
 }
 
 function duplicateCurrent() {
@@ -493,12 +494,13 @@ onBeforeUnmount(() => {
             <!-- 桌面普通模式绝对定位、不撑高弹窗；窄屏普通模式及组合模式进入文档流，避免遮挡或按钮溢出 -->
             <div class="grid w-24 auto-rows-auto gap-1 max-[420px]:w-full max-[420px]:auto-rows-[minmax(28px,auto)] max-[420px]:grid-cols-2" :class="canEditGroup ? 'static' : 'absolute inset-y-3 right-3 max-[420px]:static'" role="group" aria-label="当前模块操作">
               <button v-if="canEditGroup" type="button" class="flex min-h-6 items-center justify-center rounded-none border border-line bg-white px-1 text-center text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7" data-testid="size-dialog-edit-group" @click="editCurrentGroup">组合尺寸调整</button>
-              <!-- 四个高频操作固定两行两列，列宽与操作区一致，行高可随内容增加 -->
+              <!-- 高频操作使用两列网格，行高随内容增加 -->
               <div class="grid grid-cols-2 gap-1 max-[420px]:col-span-2">
                 <button type="button" class="min-h-6 flex items-center justify-center rounded-none border border-line bg-white px-0.5 text-center text-balance text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7 max-[420px]:px-2" data-testid="size-dialog-replace" @click="openReplacement">原位换图例</button>
-                <button type="button" class="min-h-6 flex items-center justify-center rounded-none border border-line bg-white px-0.5 text-center text-balance text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7 max-[420px]:px-2" data-testid="size-dialog-mirror" @click="mirrorCurrent">水平镜像</button>
-                <button type="button" class="min-h-6 flex items-center justify-center rounded-none border border-line bg-white px-0.5 text-center text-balance text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7 max-[420px]:px-2" data-testid="size-dialog-duplicate" @click="duplicateCurrent">复制</button>
-                <button type="button" class="min-h-6 flex items-center justify-center rounded-none border border-line bg-white px-0.5 text-center text-balance text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7 max-[420px]:px-2" data-testid="size-dialog-rotate-90" @click="rotateCurrent">旋转90°</button>
+                <button type="button" class="min-h-6 flex items-center justify-center rounded-none border border-line bg-white px-0.5 text-center text-balance text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7 max-[420px]:px-2" data-testid="size-dialog-duplicate" @click="duplicateCurrent">单个复制</button>
+                <button type="button" class="min-h-6 flex items-center justify-center rounded-none border border-line bg-white px-0.5 text-center text-balance text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7 max-[420px]:px-2" data-testid="size-dialog-mirror" @click="mirrorCurrent('x')">水平镜像</button>
+                <button v-if="!isReference" type="button" class="min-h-6 flex items-center justify-center rounded-none border border-line bg-white px-0.5 text-center text-balance text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7 max-[420px]:px-2" data-testid="size-dialog-mirror-y" @click="mirrorCurrent('y')">垂直镜像</button>
+                <button type="button" class="min-h-6 flex items-center justify-center rounded-none border border-line bg-white px-0.5 text-center text-balance text-[10px] font-medium leading-tight text-ink transition hover:border-accent-line hover:bg-accent-tint hover:text-accent-ink max-[420px]:min-h-7 max-[420px]:px-2" :class="!isReference && 'col-span-2'" data-testid="size-dialog-rotate-90" @click="rotateCurrent">旋转90°</button>
               </div>
               <form class="flex min-h-0 items-center gap-1 text-[10px] text-[#596252]" data-testid="size-dialog-rotate-angle-form" title="输入相对当前方向的旋转角度，顺时针为正；Enter 或失焦应用，Esc 放弃" @submit.prevent="commitRotation">
                 <span class="flex-none">旋转</span>
