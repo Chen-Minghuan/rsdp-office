@@ -73,7 +73,7 @@ async function shot(name) {
 // 1. 上传页
 console.log('Step 1: upload page')
 await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
-await page.getByRole('heading', { name: /上传办公图纸$/ }).waitFor({ timeout: 10000 })
+await page.getByRole('heading', { name: /图纸与绘图$/ }).waitFor({ timeout: 10000 })
 await shot('01-upload')
 
 // 2. 空间总览

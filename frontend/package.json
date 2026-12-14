@@ -46,6 +46,7 @@
     "e2e:upload-hmr": "node scripts/e2e-upload-hmr.mjs",
     "e2e:recognition-progress": "node scripts/e2e-recognition-progress.mjs",
     "e2e:drawing-entry": "node scripts/e2e-drawing-entry.mjs",
+    "e2e:drawing-trace": "node scripts/e2e-drawing-trace.mjs",
     "test:layout-planning": "node scripts/test-layout-planning.mjs",
     "test:layout-channels": "node scripts/test-layout-channels.mjs",
     "test:space-boolean": "node scripts/test-space-boolean.mjs",
