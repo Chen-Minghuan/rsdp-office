@@ -12,7 +12,7 @@ import type {
   ProductCatalogStatus,
   ProductCombo,
 } from '~/types/office'
-import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
+import type { FloorPlanAnalysisResponse, FloorPlanDrawingBounds } from '~/types/floorPlan'
 import { useFloorPlanApi } from '~/composables/useFloorPlanApi'
 import {
   PRODUCTS as SAMPLE_PRODUCTS,
@@ -31,13 +31,15 @@ import { manualOfficeFurniture, officePlacementHardProblem, officePlacementSoftW
 import type { OfficeFurniturePlacement } from '~/utils/officeManualPlacement'
 import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { normalizePolygon, polygonBoundsMm, mapRoomType } from '~/utils/floorPlan'
-import { geometryForZone, ringProblem, ringsOverlap, zoneProblem, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
+import { geometryForZone, planScaleMm, ringProblem, ringsOverlap, zoneProblem, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } from '~/utils/spatial/geometry'
 import { subtractRings, unionRings } from '~/utils/spatial/boolean'
 import type { SpaceTemplate } from '~/types/spaceTemplate'
 import { captureSpaceTemplate, templateMatches, templateLayoutProblem, zonesFromTemplate, templatePlan } from '~/utils/spatial/spaceTemplate'
 import { applyDesignCorrections } from '~/utils/spatial/designCorrections'
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
+import { canKeepTraceGeometry, tracePlanForFile, tracePreviewUrl, traceSourceMatches, validTraceBounds } from '~/utils/drawingTrace'
+import { createUuid } from '~/utils/uuid'
 import type { LayoutChannel, LayoutPreferences, LayoutProposal } from '~/types/layoutPlanning'
 import type { LayoutRegion, SpatialFacility, SpatialObstacle } from '~/types/spatial'
 import { migrateLegacyDoorClearances, migrateLayoutExclusions, obstacleRing } from '~/utils/spatial/obstacles'
@@ -219,7 +221,10 @@ interface OfficeState {
   syncError: string | null
 }
 
-type CanvasHistorySnapshot = Pick<OfficeState, 'objects' | 'blank' | 'floorPlan' | 'spaceTemplate' | 'cart'>
+type CanvasHistorySnapshot = Pick<OfficeState, 'objects' | 'blank' | 'floorPlan' | 'spaceTemplate' | 'cart'> & {
+  traceDrawingId?: string
+  trace?: ProjectFile['trace']
+}
 type CanvasSyncState = Pick<OfficeState, 'workspaceId' | 'schemeToken'>
 type CanvasSyncContext = CanvasSyncState & { storageScope: string }
 type SpaceReviewSource = 'MANUAL' | 'SYSTEM_AUTO'
@@ -255,9 +260,11 @@ function reviewGeometryKey(zones: ZoneObject[]) {
     zone.actualWidthMm, zone.actualDepthMm, zone.polygon, zone.x, zone.y, zone.w, zone.h, zone.obstacles]))
 }
 
-function pushCanvasHistory(stack: string[], state: CanvasHistorySnapshot) {
+function pushCanvasHistory(stack: string[], state: OfficeState, traceDrawingId = state.files[0]?.drawingId) {
   const { objects, blank, floorPlan, spaceTemplate, cart } = state
-  stack.push(JSON.stringify({ objects, blank, floorPlan, spaceTemplate, cart }))
+  const trace = state.files[0]?.trace
+  stack.push(JSON.stringify({ objects, blank, floorPlan: trace?.id === floorPlan?.analysisId ? null : floorPlan,
+    spaceTemplate, cart, traceDrawingId, trace }))
   if (stack.length > CANVAS_HISTORY_LIMIT) stack.shift()
 }
 
@@ -315,6 +322,53 @@ function syncDrawingAnalysisId(files: ProjectFile[], floorPlan: FloorPlanAnalysi
   if (!zones.some(zone => zone.sourceAnalysisId === floorPlan.analysisId)) return
   drawing.analysisId = floorPlan.analysisId
   drawing.appliedAnalysisId = floorPlan.analysisId
+}
+
+function recognizedZones(plan: FloorPlanAnalysisResponse): ZoneObject[] {
+  const unit = plan.unitResolution as { canonicalUnit?: string; confirmed?: boolean } | null
+  const calibrated = unit?.canonicalUnit === 'mm' && unit.confirmed === true
+  const sourceYAxis = plan.inputMode === 'cad' || plan.geometrySource === 'cad_geometry' ? 'up' : 'down'
+
+  // 将多边形房间映射为 ZoneObject，保留 polygon 用于渲染
+  const newZones: ZoneObject[] = plan.rooms.map((room, idx) => {
+    const toneKeys = Object.keys(TONES) as Array<keyof typeof TONES>
+    const tone = toneKeys[idx % toneKeys.length]
+    const polygon = normalizePolygon(room.polygon).map(([x, y]): [number, number] => [x, sourceYAxis === 'up' ? -y : y])
+    const bounds = polygonBoundsMm(polygon)
+    return {
+      id: room.roomId,
+      kind: 'zone',
+      x: bounds ? bounds.minX : 0,
+      y: bounds ? bounds.minY : 0,
+      w: bounds ? bounds.maxX - bounds.minX : 0,
+      h: bounds ? bounds.maxY - bounds.minY : 0,
+      name: room.label || '未命名空间',
+      zoneType: mapRoomType(room.roomType),
+      seats: 0,
+      note: '',
+      tone,
+      calibratedWidth: room.widthMm ? room.widthMm / 1000 : undefined,
+      calibratedHeight: room.depthMm ? room.depthMm / 1000 : undefined,
+      actualWidthMm: room.widthMm,
+      actualDepthMm: room.depthMm,
+      polygon,
+      source: 'recognition',
+      geometrySource: room.geometrySource || plan.geometrySource,
+      confirmed: false,
+      reviewUnit: calibrated ? 'mm' : 'source',
+      mmPerSourceUnit: 1,
+      pixelToMeter: calibrated ? 0.001 : undefined,
+      sourceAnalysisId: plan.analysisId,
+      sourceAnalysisRevision: plan.analysisRevision || 1,
+      sourceImageSha256: plan.imageSha256 || undefined,
+      sourceYAxis,
+      sourcePolygon: polygon.map(([x, y]) => [x, y]),
+      evidenceKind: plan.evidenceKind || 'ESTIMATED',
+    } as ZoneObject
+  })
+
+  applyDesignCorrections(newZones, plan)
+  return newZones
 }
 
 function loadLocalState(workspaceId: string): Partial<OfficeState> {
@@ -478,7 +532,7 @@ export const useOfficeStore = defineStore('office', {
           this.schemeToken = canvas.schemeToken
           this.blank = canvas.blank
         }
-        if (cart && (schemeChanged || cart.length)) {
+        if (cart && (schemeChanged || cart.length || this.files[0]?.trace)) {
           this.cart = cart
         }
         this.combos = SAMPLE_COMBOS
@@ -497,6 +551,9 @@ export const useOfficeStore = defineStore('office', {
       }
 
       const currentDrawing = this.files[0]
+      const tracePlan = tracePlanForFile(currentDrawing)
+      if (tracePlan) this.floorPlan = tracePlan
+      else if (this.floorPlan?.traceSourceYAxis) this.floorPlan = null
       if (currentDrawing && !drawingMatchesPlan(currentDrawing, this.floorPlan)) {
         const zoneAnalysisId = this.zones.find(zone => zone.sourceAnalysisId)?.sourceAnalysisId
         const restoreAnalysisId = currentDrawing.analysisId
@@ -592,8 +649,14 @@ export const useOfficeStore = defineStore('office', {
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
       const { furniturePlacement, channelClipboard, channelPlacement, syncState, syncError, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
-      const payload = { ...persisted, undoStack: [] }
-      localStorage.setItem(storageKey(this.workspaceId), JSON.stringify(payload))
+      const trace = this.files[0]?.trace
+      const payload = { ...persisted, floorPlan: trace?.id === this.floorPlan?.analysisId ? null : this.floorPlan, undoStack: [] }
+      try {
+        localStorage.setItem(storageKey(this.workspaceId), JSON.stringify(payload))
+      } catch (error) {
+        // A full or unavailable local cache must not prevent remote saves or switching floors.
+        console.warn('无法更新本地画布缓存', error)
+      }
     },
 
     async flushSchemeCanvas(floorId: string) {
@@ -680,8 +743,8 @@ export const useOfficeStore = defineStore('office', {
       })
     },
 
-    snapshotUndo() {
-      pushCanvasHistory(this.undoStack, this)
+    snapshotUndo(traceDrawingId?: string) {
+      pushCanvasHistory(this.undoStack, this, traceDrawingId)
       this.redoStack = []
     },
 
@@ -730,6 +793,109 @@ export const useOfficeStore = defineStore('office', {
       this.schedulePersist()
     },
 
+    /** 以当前上传的底图创建可跨设备读取的描摹草稿。 */
+    async startUnderlayTracing(params: {
+      floorId: string
+      drawing: ProjectFile
+      previewUrl: string
+      previewBounds: FloorPlanDrawingBounds
+      sourcePlan?: FloorPlanAnalysisResponse | null
+      keepExistingZones: boolean
+    }) {
+      const { drawing, floorId, previewBounds, sourcePlan } = params
+      if (this.workspaceId !== floorId || useWorkspaceStore().currentFloorId !== floorId || this.files[0] !== drawing) return false
+      const previewUrl = tracePreviewUrl(params.previewUrl)
+      if (!previewUrl || !validTraceBounds(previewBounds)) throw new Error('描摹底图格式、尺寸或大小不可用')
+      const keepExisting = params.keepExistingZones && this.objects.length > 0
+      if (keepExisting && !canKeepTraceGeometry(drawing, this.floorPlan, sourcePlan, previewBounds, previewUrl)) {
+        throw new Error('新底图与当前空间的来源或坐标不一致，无法保留现有空间')
+      }
+      const matchedPlan = traceSourceMatches(drawing, sourcePlan, previewBounds, previewUrl) ? sourcePlan : null
+      const sourceYAxis = matchedPlan?.traceSourceYAxis
+        ?? (matchedPlan?.inputMode === 'cad' || matchedPlan?.geometrySource === 'cad_geometry' ? 'up' : 'down')
+      const scale = keepExisting && this.zones.length
+        ? (this.zones.every(zone => zone.reviewUnit === 'mm') ? this.zones[0]?.mmPerSourceUnit || 1 : null)
+        : planScaleMm(matchedPlan)
+      const nextDrawing: ProjectFile = { ...drawing, drawingId: drawing.drawingId || createUuid(), trace: {
+        version: 1, id: uid('TRACE'), previewUrl, previewBounds, sourceYAxis,
+        mmPerSourceUnit: scale != null && Number.isFinite(scale) && scale > 0 ? scale : undefined,
+      } }
+      return await this.saveDrawingTransition(drawing, floorId, nextDrawing, tracePlanForFile(nextDrawing)!,
+        keepExisting ? this.objects : [], !params.keepExistingZones || (!keepExisting && this.cart.length > 0))
+    },
+
+    /** Only an explicit replacement may retire a saved trace and its old room selection. */
+    async replaceTraceWithRecognition(source: FloorPlanAnalysisResponse, floorId: string, drawing: ProjectFile) {
+      if (!drawing.trace || !drawing.analysisId || source.analysisId !== drawing.analysisId
+        || (source.projectId && source.projectId !== floorId) || recognitionRunning(source)
+        || source.status === 'failed' || !source.rooms?.length) return false
+      const plan = { ...source, sourceDrawingId: drawing.drawingId }
+      const nextDrawing = { ...drawing, trace: undefined, appliedAnalysisId: plan.analysisId }
+      return await this.saveDrawingTransition(drawing, floorId, nextDrawing, plan, recognizedZones(plan), true)
+    },
+
+    async saveDrawingTransition(drawing: ProjectFile, floorId: string, nextDrawing: ProjectFile,
+                                plan: FloorPlanAnalysisResponse, objects: OfficeObject[], clearCart: boolean) {
+      const context = canvasSyncContext(this)
+      const auth = useAuth()
+      const generation = auth.sessionGeneration.value
+      const baseRevision = this.canvasRevision
+      const token = context.schemeToken
+      const current = () => this.workspaceId === floorId && useWorkspaceStore().currentFloorId === floorId
+        && auth.sessionGeneration.value === generation && !auth.sessionChangePending.value
+        && this.files[0] === drawing && sameCanvasSyncContext(this, context) && canEditFloor(floorId)
+      let applied = false
+      await enqueueCartMutation(async () => {
+        if (!current()) return
+        if (!this.apiReady) throw new Error('当前楼层无法保存，请连接服务后重试')
+        if (persistTimer) {
+          cancelScheduledPersist()
+          await this.flushPersistToApi(context)
+        }
+        await enqueueFloorSync(floorSyncKey(floorId, context.storageScope), async () => {
+          if (!current()) return
+          if (this.canvasRevision !== baseRevision) throw new Error('画布已变化，请重新打开当前底图')
+          const revision = baseRevision + 1
+          const sessionVersion = auth.sessionChangeVersion.value
+          const saved = await useOfficeApi().saveCanvas({ objects, files: [nextDrawing], mode: 'overview', designZoneId: null,
+            revision, schemeToken: token, blank: false, clearCart, expectedCanvasRevision: baseRevision }, floorId).catch(async error => {
+            if (auth.sessionChangeVersion.value === sessionVersion) throw error
+            if (await auth.waitForSessionChange() && current()) {
+              throw new Error('无法确认图纸底稿已保存，请刷新页面查看最新画布。')
+            }
+            return null
+          })
+          if (!current() || this.canvasRevision !== baseRevision) return
+          if (!saved || saved.projectId !== floorId || saved.revision !== revision) {
+            throw new Error('服务端未确认保存当前画布，请刷新后重试')
+          }
+          this.snapshotUndo(nextDrawing.drawingId)
+          this.files = [nextDrawing]
+          this.floorPlan = plan
+          this.floorPlanError = null
+          this.objects = saved.objects || objects
+          this.blank = false
+          this.canvasMode = 'overview'
+          this.designZoneId = null
+          this.canvasRevision = revision
+          this.schemeToken = saved.schemeToken ?? null
+          this.spaceTemplate = null
+          this.spaceTemplateDirty = true
+          if (clearCart) {
+            this.cart = []
+            this.activeZoneId = null
+            this.pendingAutoConfirmAll = false
+            this.pendingAutoConfirmZoneIds = []
+          }
+          this.syncState = 'saved'
+          this.syncError = null
+          this.saveLocal()
+          applied = true
+        })
+      })
+      return applied
+    },
+
     removeFile(name: string) {
       this.files = this.files.filter((f) => f.name !== name)
       this.schedulePersist()
@@ -739,23 +905,25 @@ export const useOfficeStore = defineStore('office', {
       this.objectUpdate(() => this.objects.push(o))
     },
 
-    /** 空间总览手动画区。空白画布（无图纸）直接按毫米建空间；未校准底图上以源单位记录，随两点校准统一换算。 */
+    /** 空间总览手动画区。空白画布（无图纸）或已校准底图直接按毫米建空间；未校准底图上以源单位记录，随两点校准统一换算。 */
     addDrawnZone(polygon: Array<[number, number]>, asMm: boolean) {
       const bounds = polygonBoundsMm(polygon)
       if (!bounds || ringProblem(polygon)) return null
       const count = this.zones.length
       const tone = (['blue', 'green', 'pink', 'yellow', 'purple'] as const)[count % 5]
+      const traceScale = this.floorPlan?.traceSourceYAxis ? planScaleMm(this.floorPlan) : null
+      const inheritedScale = asMm ? traceScale ?? this.zones[0]?.mmPerSourceUnit ?? 1 : 1
       const zone: ZoneObject = {
         id: uid('zone'), kind: 'zone',
         x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY,
         name: `手动空间 ${count + 1}`, zoneType: 'OPEN_OFFICE', seats: 0, note: '', tone,
-        polygon, sourcePolygon: polygon.map(([x, y]) => [x, y] as [number, number]),
-        reviewUnit: asMm ? 'mm' : 'source', mmPerSourceUnit: 1,
+        polygon, sourcePolygon: polygon.map(([x, y]) => [x / inheritedScale, y / inheritedScale] as [number, number]),
+        reviewUnit: asMm ? 'mm' : 'source', mmPerSourceUnit: inheritedScale,
         pixelToMeter: asMm ? 0.001 : undefined,
         actualWidthMm: asMm ? bounds.maxX - bounds.minX : undefined,
         actualDepthMm: asMm ? bounds.maxY - bounds.minY : undefined,
         source: 'user_annotation', geometrySource: 'manual_geometry', evidenceKind: 'MANUAL',
-        sourceYAxis: 'down', confirmed: false,
+        sourceYAxis: this.floorPlan?.traceSourceYAxis ?? this.zones[0]?.sourceYAxis ?? 'down', confirmed: false,
       }
       this.addObject(zone)
       if (asMm) this.queueAutoConfirmZones([zone.id])
@@ -1169,9 +1337,11 @@ export const useOfficeStore = defineStore('office', {
       const state = JSON.parse(snapshot) as CanvasHistorySnapshot
       this.pendingAutoConfirmAll = false
       this.pendingAutoConfirmZoneIds = []
+      const drawing = this.files[0]
+      if (drawing && state.traceDrawingId && drawing.drawingId === state.traceDrawingId) drawing.trace = state.trace
       this.objects = state.objects
       this.blank = state.blank
-      if ('floorPlan' in state) this.floorPlan = state.floorPlan
+      if ('floorPlan' in state) this.floorPlan = tracePlanForFile(drawing) ?? state.floorPlan
       if ('spaceTemplate' in state) this.spaceTemplate = state.spaceTemplate
       if ('cart' in state) this.cart = state.cart.map(item => ({ ...item, id: currentCartLineId(item.id) }))
       this.objects.forEach(object => {
@@ -1644,13 +1814,34 @@ export const useOfficeStore = defineStore('office', {
     },
 
     calibrateReviewPage(referenceDistance: number, lengthMm: number) {
-      if (!canEditFloor(this.workspaceId)) return false
-      if (!Number.isFinite(referenceDistance) || !Number.isFinite(lengthMm) || referenceDistance <= 0 || lengthMm <= 0 || !this.zones.length) return false
+      if (!canEditFloor(this.workspaceId) || !Number.isFinite(referenceDistance) || !Number.isFinite(lengthMm)
+        || referenceDistance <= 0 || lengthMm <= 0 || (!this.zones.length && !this.floorPlan)) return false
       const factor = lengthMm / referenceDistance
+      const drawing = this.files[0]
+      const trace = drawing?.trace?.id === this.floorPlan?.analysisId ? drawing?.trace : undefined
+      const prevScale = trace ? trace.mmPerSourceUnit ?? 1
+        : this.zones[0]?.mmPerSourceUnit || planScaleMm(this.floorPlan) || 1
+      const nextScale = prevScale * factor
+      if (!Number.isFinite(nextScale) || nextScale <= 0) return false
       this.objectUpdate(() => {
+        if (trace && drawing) {
+          drawing.trace = { ...trace, mmPerSourceUnit: nextScale }
+          this.floorPlan = tracePlanForFile(drawing)
+        } else if (this.floorPlan) {
+          this.floorPlan = {
+            ...this.floorPlan,
+            unitResolution: {
+              ...((this.floorPlan.unitResolution as Record<string, unknown>) || {}),
+              canonicalUnit: 'mm',
+              confirmed: true,
+              mmPerUnit: nextScale,
+            },
+          }
+        }
         this.zones.forEach(zone => {
           const ring = zoneRing(zone)
-          if (!zone.sourcePolygon) zone.sourcePolygon = ring.map(([x, y]) => [x, y])
+          const oldZoneScale = zone.mmPerSourceUnit || 1
+          if (!zone.sourcePolygon) zone.sourcePolygon = ring.map(([x, y]) => [x / oldZoneScale, y / oldZoneScale])
           zone.polygon = ring.map(([x, y]) => [x * factor, y * factor])
           zone.obstacles?.forEach(obstacle => { obstacle.geometry.outer = obstacle.geometry.outer.map(([x, y]) => [x * factor, y * factor]) })
           // 布置区/设施与障碍同比例换算（GEOM-016/018）；旧量测随几何变化清除。
@@ -1658,7 +1849,7 @@ export const useOfficeStore = defineStore('office', {
           zone.facilities?.forEach(facility => { facility.pointsMm = facility.pointsMm.map(([x, y]) => [x * factor, y * factor]) })
           const bounds = polygonBoundsMm(zone.polygon)
           if (bounds) Object.assign(zone, { x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY, actualWidthMm: bounds.maxX - bounds.minX, actualDepthMm: bounds.maxY - bounds.minY })
-          zone.mmPerSourceUnit = (zone.mmPerSourceUnit || 1) * factor
+          zone.mmPerSourceUnit = trace ? nextScale : oldZoneScale * factor
           zone.reviewUnit = 'mm'
           zone.pixelToMeter = 0.001
           zone.confirmed = false
@@ -1771,6 +1962,7 @@ export const useOfficeStore = defineStore('office', {
       const source = snapshot || this.floorPlan
       if (!source || recognitionRunning(source) || source.status === 'failed' || !source.rooms?.length) return
       const drawing = this.files[0]
+      if (tracePlanForFile(drawing)) return
       const plan = { ...source, sourceDrawingId: source.sourceDrawingId
         || (drawing?.analysisId === source.analysisId ? drawing.drawingId : undefined)
         || (this.floorPlan?.analysisId === source.analysisId ? this.floorPlan.sourceDrawingId : undefined) }
@@ -1793,49 +1985,7 @@ export const useOfficeStore = defineStore('office', {
         } else this.floorPlanError = '来源识别版本已变化，已保留当前编辑；请核对新版本后重新导入，不自动替换底图'
         return
       }
-      const unit = plan.unitResolution as { canonicalUnit?: string; confirmed?: boolean } | null
-      const calibrated = unit?.canonicalUnit === 'mm' && unit.confirmed === true
-      const sourceYAxis = plan.inputMode === 'cad' || plan.geometrySource === 'cad_geometry' ? 'up' : 'down'
-
-      // 将多边形房间映射为 ZoneObject，保留 polygon 用于渲染
-      const newZones: ZoneObject[] = plan.rooms.map((room, idx) => {
-        const toneKeys = Object.keys(TONES) as Array<keyof typeof TONES>
-        const tone = toneKeys[idx % toneKeys.length]
-        const polygon = normalizePolygon(room.polygon).map(([x, y]): [number, number] => [x, sourceYAxis === 'up' ? -y : y])
-        const bounds = polygonBoundsMm(polygon)
-        return {
-          id: room.roomId,
-          kind: 'zone',
-          x: bounds ? bounds.minX : 0,
-          y: bounds ? bounds.minY : 0,
-          w: bounds ? bounds.maxX - bounds.minX : 0,
-          h: bounds ? bounds.maxY - bounds.minY : 0,
-          name: room.label || '未命名空间',
-          zoneType: mapRoomType(room.roomType),
-          seats: 0,
-          note: '',
-          tone,
-          calibratedWidth: room.widthMm ? room.widthMm / 1000 : undefined,
-          calibratedHeight: room.depthMm ? room.depthMm / 1000 : undefined,
-          actualWidthMm: room.widthMm,
-          actualDepthMm: room.depthMm,
-          polygon,
-          source: 'recognition',
-          geometrySource: room.geometrySource || plan.geometrySource,
-          confirmed: false,
-          reviewUnit: calibrated ? 'mm' : 'source',
-          mmPerSourceUnit: 1,
-          pixelToMeter: calibrated ? 0.001 : undefined,
-          sourceAnalysisId: plan.analysisId,
-          sourceAnalysisRevision: plan.analysisRevision || 1,
-          sourceImageSha256: plan.imageSha256 || undefined,
-          sourceYAxis,
-          sourcePolygon: polygon.map(([x, y]) => [x, y]),
-          evidenceKind: plan.evidenceKind || 'ESTIMATED',
-        } as ZoneObject
-      })
-
-      applyDesignCorrections(newZones, plan)
+      const newZones = recognizedZones(plan)
       this.objectUpdate(() => {
         this.floorPlan = plan
         this.floorPlanError = null

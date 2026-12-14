@@ -87,6 +87,8 @@ Office 系统管理员标记存于 `office_user.is_system_admin`，PostgreSQL �
 
 图片/PDF 上传页通过 `/api/v1/floor-plan/analyze` 的 `background=true` 启用后台识别（直连 Qwen）。先事务保存原图和独立分析 ID，再后台转换并事务发布标准预览，之后并行请求房间/尺寸候选与独立房名框，两者完成后校正轮廓并事务保存房间。GET 在 analyzing 时即可返回 previewUrl；processing 记录实际阶段、耗时和缓存命中。前端每秒查询，刷新/导航后从 sessionStorage 续查同一任务，完成或失败停查。保存状态与 DONE 进度分次提交，客户端同时等待进度终态。结果由用户应用到画布，不自动覆盖设计稿。未指定 background、CAD、外部 RSDP_VISION_URL 服务兼容同步协议。
 
+图片描摹稿在当前 `ProjectFile.trace` 保存版本、底图、坐标范围、Y 轴方向与毫米比例。已识别图纸使用其既有预览范围及楼层资产地址。未识别位图使用有大小上限的光栅预览。恢复楼层时依据保存的图纸记录重建底图，旧识别任务的 URL 不触发替换。替换草稿核对楼层和上一个画布修订。清空旧方案时，服务端在同一事务保存画布和删除该楼层选品。停止查看进度只停浏览器轮询，保留原识别编号供续查。见 [UPLOAD-003](tasks/UPLOAD-003-drawing-workbench-redesign.md)。
+
 识别上传的历史参数 `projectId` 必须传当前楼层 ID。认证开启时，后端先从楼层查所属项目，再按画布接口的规则检查访问权限。读取识别结果、确认空间及尺寸标定按分析记录对应的楼层鉴权。识别后台任务使用提交时已保存的分析记录执行。
 
 任务池 2 个线程/8 个等待位，独立模型池 4 个线程/8 个等待位，满载明确失败。当前后台队列限单 Java 实例；进程重启时，启动扫描将遗留后台任务标为失败并保留底图，需要重新发起。标准 PNG 缓存按源 SHA256、页码、最长边、PDF DPI 和转换版本隔离，30 分钟 TTL、最多 8 项/64 MiB LRU；同键转换合并，不缓存 AI 或人工几何。详见 [RECOG-007](tasks/RECOG-007-progressive-recognition.md)。

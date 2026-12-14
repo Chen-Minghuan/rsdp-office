@@ -293,7 +293,7 @@ try {
   assert.equal(createRequestCount, 2, '重复提交不得再次请求创建接口')
   releaseCreate()
   createGate = null
-  await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
   assert.equal(await createSidebar.count(), 0, '进入图纸页后不再显示创建侧栏')
   assert.equal(Object.hasOwn(createBodies[0], 'referenceImages'), false, '创建项目请求不再携带项目图片')
   assert.equal(Object.hasOwn(createBodies[0], 'projectAddress'), false, '创建请求不携带未定义的项目地址字段')
@@ -426,32 +426,32 @@ try {
   await productLibrary.click()
   await page.waitForURL(url => url.pathname === '/products')
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^1F/ }).click()
-  await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
   assert.equal(new URL(page.url()).pathname, workbenchPath)
   assert.equal(new URL(page.url()).searchParams.get('floorId'), 'OFLR-1')
 
   await productLibrary.click()
   await page.waitForURL(url => url.pathname === '/products')
   await page.getByRole('button', { name: '2F', exact: true }).click()
-  await page.getByRole('heading', { name: '2F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '2F · 图纸与绘图', exact: true }).waitFor()
   assert.equal(new URL(page.url()).pathname, workbenchPath)
   assert.equal(new URL(page.url()).searchParams.get('floorId'), 'OFLR-2')
 
   await navigation.getByRole('link', { name: '导入记录', exact: true }).click()
   await page.waitForURL(url => url.pathname === '/products/import-records')
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^2F/ }).click()
-  await page.getByRole('heading', { name: '2F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '2F · 图纸与绘图', exact: true }).waitFor()
   assert.equal(new URL(page.url()).pathname, workbenchPath)
   assert.equal(new URL(page.url()).searchParams.get('floorId'), 'OFLR-2')
   await page.getByRole('button', { name: '1F', exact: true }).click()
-  await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
 
   await page.goto(`${baseUrl}/products?floorId=OFLR-1&mode=design&zoneId=OLD-ZONE&analysisId=OLD-ANALYSIS`, { waitUntil: 'networkidle' })
   await page.getByRole('button', { name: '2F', exact: true }).click()
-  await page.getByRole('heading', { name: '2F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '2F · 图纸与绘图', exact: true }).waitFor()
   assert.deepEqual([...new URL(page.url()).searchParams.entries()], [['floorId', 'OFLR-2']])
   await page.getByRole('button', { name: '1F', exact: true }).click()
-  await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
 
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'first.png', mimeType: 'image/png', buffer: png })
   await page.getByText('first.png', { exact: true }).last().waitFor()
@@ -462,7 +462,7 @@ try {
   await page.getByRole('button', { name: '2F', exact: true }).click()
   await page.waitForURL(url => url.pathname === workbenchPath && url.searchParams.get('floorId') === 'OFLR-2')
   assert.equal(new URL(page.url()).search, '?floorId=OFLR-2', '侧栏楼层切换应清除原页面查询参数')
-  await page.getByRole('heading', { name: '2F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '2F · 图纸与绘图', exact: true }).waitFor()
   assert.equal(await page.getByTestId('design-space-switcher').isVisible(), true)
   assert.equal(await page.getByText('first.png', { exact: true }).count(), 0)
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'second.png', mimeType: 'image/png', buffer: png })
@@ -474,7 +474,7 @@ try {
     headers: { 'Content-Type': request.headers()['content-type'] },
   }).formData()
   assert.equal(form.get('projectId'), 'OFLR-2')
-  await page.getByText('识别房间', { exact: true }).waitFor()
+  await page.getByText('识别空间', { exact: true }).waitFor()
   await page.reload({ waitUntil: 'networkidle' })
   await page.getByText('second.png', { exact: true }).last().waitFor()
   await page.getByRole('button', { name: '1F', exact: true }).click()
@@ -546,7 +546,7 @@ try {
   await page.getByRole('heading', { name: '编辑项目与楼层', exact: true }).waitFor({ state: 'hidden' })
   assert.equal(projectDetailsCount, detailsBeforeSave + 1, '保存等待期间重复派发提交仍只发送一次项目改名请求')
   assert.equal(projectReferencePatches.length, referencePatchesBeforeSave, '项目设置保存不得调用已移除的项目图片接口')
-  await page.getByRole('heading', { name: '首层 · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '首层 · 图纸与绘图', exact: true }).waitFor()
   assert.equal(await page.getByRole('region', { name: '项目设计流程' }).getByText('first.png', { exact: true }).count(), 0)
   assert.match(page.url(), /floorId=OFLR-1/)
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFLR-1')).files[0].name), 'first.png')
@@ -618,9 +618,9 @@ try {
   await page.getByRole('button', { name: '＋ 添加新楼层', exact: true }).click()
   await page.getByRole('textbox', { name: '新楼层名称' }).fill('3F')
   await page.getByRole('button', { name: '添加', exact: true }).click()
-  await page.getByRole('heading', { name: '3F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '3F · 图纸与绘图', exact: true }).waitFor()
   await page.reload({ waitUntil: 'networkidle' })
-  await page.getByRole('heading', { name: '3F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '3F · 图纸与绘图', exact: true }).waitFor()
 
   await page.getByRole('button', { name: '＋ 新建项目', exact: true }).click()
   await page.getByPlaceholder('例如：深圳 XX 集团总部办公').fill('滨江智能办公')
@@ -727,7 +727,7 @@ try {
   await page.getByRole('button', { name: '关闭创建项目', exact: true }).click()
   // 项目切换用例已回到 1F；导航回归的空间数据必须写入后续点击的 3F。
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^3F/ }).click()
-  await page.getByRole('heading', { name: '3F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '3F · 图纸与绘图', exact: true }).waitFor()
   await page.evaluate(() => {
     const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     office.$patch({ objects: [{
@@ -740,14 +740,14 @@ try {
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^3F/ }).click()
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('floorId') === 'OFLR-3')
   await page.getByRole('button', { name: '一层', exact: true }).click()
-  await page.getByRole('heading', { name: '一层 · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '一层 · 图纸与绘图', exact: true }).waitFor()
   assert.deepEqual([...new URL(page.url()).searchParams.entries()], [['floorId', 'OFLR-1']])
   await page.getByText('first.png', { exact: true }).last().waitFor()
   await page.goto(`${baseUrl}/?floorId=OFLR-1`, { waitUntil: 'networkidle' })
   await page.waitForURL(url => url.pathname === workbenchPath && url.searchParams.get('floorId') === 'OFLR-1')
-  await page.getByRole('heading', { name: '一层 · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '一层 · 图纸与绘图', exact: true }).waitFor()
   await page.goto(`${baseUrl}${workbenchPath}/?floorId=OFLR-1`, { waitUntil: 'networkidle' })
-  await page.getByRole('heading', { name: '一层 · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '一层 · 图纸与绘图', exact: true }).waitFor()
 
   const first = { floorId: 'OFLR-1', project: '总部项目双击', floor: '一层', zoneId: 'PROJECT-A-ROOM', name: '总部独立会议室', qty: 2 }
   const floorTreeTarget = { floorId: 'OFLR-2', project: '总部项目双击', floor: '2F', zoneId: 'PROJECT-A-ROOM-2', name: '总部二层独立会议室', qty: 1 }
@@ -940,7 +940,7 @@ try {
     releaseCartRead()
   }
   await page.waitForURL(url => url.pathname === workbenchPath && url.searchParams.get('floorId') === second.floorId)
-  await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
   await verifyProjectSteps(second, first)
   // 跨项目直达保留目标楼层的空间参数，同楼层切换入口不会沿用演示参数。
   await page.evaluate(({ floorId, zoneId }) => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({ path: '/canvas', query: { floorId, mode: 'design', zoneId } }), first)
@@ -1018,7 +1018,7 @@ try {
   await page.getByRole('button', { name: '＋ 添加新楼层', exact: true }).click()
   await page.getByRole('textbox', { name: '新楼层名称' }).fill('竞态层')
   await page.getByRole('button', { name: '添加', exact: true }).click()
-  await page.getByRole('heading', { name: '竞态层 · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '竞态层 · 图纸与绘图', exact: true }).waitFor()
   deletedFloorIds.length = 0
   let releaseRaceRead
   pendingCartReads.set('OFLR-1', new Promise(resolve => { releaseRaceRead = resolve }))
@@ -1034,7 +1034,7 @@ try {
   pendingCartReads.delete('OFLR-1')
   releaseRaceRead()
   await page.waitForURL(url => url.searchParams.get('floorId') === 'OFLR-EXTRA-2')
-  await page.getByRole('heading', { name: '竞态层 · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '竞态层 · 图纸与绘图', exact: true }).waitFor()
   assert.deepEqual(deletedFloorIds, ['OFLR-1'])
   assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace').currentFloorId), 'OFLR-EXTRA-2', '删除后应接管到剩余楼层')
   await page.waitForFunction(() => { const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office'); return office.workspaceId === 'OFLR-EXTRA-2' && office.initialized })

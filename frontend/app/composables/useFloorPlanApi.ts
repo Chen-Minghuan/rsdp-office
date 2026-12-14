@@ -3,38 +3,7 @@ import type {
   FloorPlanAnalyzeResponse,
   FloorPlanConfirmRequest,
 } from '~/types/floorPlan'
-
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8082'
-
-interface ApiResponse<T> {
-  code: number
-  message: string
-  data: T
-}
-
-function apiUrl(path: string) {
-  return `${API_BASE}${path}`
-}
-
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = {}
-  const options: Record<string, any> = {
-    method: method as any,
-    credentials: 'include',
-  }
-  if (body && !(body instanceof FormData)) {
-    options.body = body as any
-    headers['Content-Type'] = 'application/json'
-  }
-  if (Object.keys(headers).length > 0) {
-    options.headers = headers
-  }
-  const res = await $fetch<ApiResponse<T>>(apiUrl(path), options)
-  if (res.code !== 200) {
-    throw new Error(res.message || '请求失败')
-  }
-  return res.data
-}
+import { requestOfficeApi } from '~/composables/useOfficeApi'
 
 export function useFloorPlanApi() {
   async function analyzeFloorPlan(params: {
@@ -54,27 +23,19 @@ export function useFloorPlanApi() {
     if (params.pageNumber !== undefined) formData.append('pageNumber', String(params.pageNumber))
     if (params.image) formData.append('background', 'true')
 
-    const res = await $fetch<ApiResponse<FloorPlanAnalyzeResponse>>(apiUrl('/api/v1/floor-plan/analyze'), {
-      method: 'POST',
-      body: formData,
-      credentials: 'include',
-    })
-    if (res.code !== 200) {
-      throw new Error(res.message || '分析任务创建失败')
-    }
-    return res.data
+    return requestOfficeApi<FloorPlanAnalyzeResponse>('POST', '/api/v1/floor-plan/analyze', { body: formData })
   }
 
-  async function getFloorPlan(analysisId: string, analysisRevision?: number): Promise<FloorPlanAnalysisResponse> {
+  async function getFloorPlan(analysisId: string, analysisRevision?: number, signal?: AbortSignal): Promise<FloorPlanAnalysisResponse> {
     const query = analysisRevision !== undefined ? `?analysisRevision=${analysisRevision}` : ''
-    return request<FloorPlanAnalysisResponse>('GET', `/api/v1/floor-plan/${analysisId}${query}`)
+    return requestOfficeApi<FloorPlanAnalysisResponse>('GET', `/api/v1/floor-plan/${analysisId}${query}`, { signal })
   }
 
   async function confirmFloorPlanRooms(
     analysisId: string,
     request: FloorPlanConfirmRequest,
   ): Promise<FloorPlanAnalysisResponse> {
-    return request<FloorPlanAnalysisResponse>('PUT', `/api/v1/floor-plan/${analysisId}/rooms`, request)
+    return requestOfficeApi<FloorPlanAnalysisResponse>('PUT', `/api/v1/floor-plan/${analysisId}/rooms`, { body: request })
   }
 
   return {

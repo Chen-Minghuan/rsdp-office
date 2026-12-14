@@ -60,6 +60,8 @@ export interface FloorPlanDrawingBounds {
 export interface FloorPlanAnalysisResponse {
   /** Local upload binding; independent of names and AI image hashes. */
   sourceDrawingId?: string
+  /** Draft tracing basis; recognized underlays continue using their analysis geometry. */
+  traceSourceYAxis?: 'up' | 'down'
   processing?: FloorPlanProcessing | null
   imageSha256?: string | null
   /** Source-bound manual design overlays; recognition rooms remain unchanged. */
