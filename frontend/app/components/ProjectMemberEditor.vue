@@ -86,6 +86,7 @@ onMounted(search)
         <option v-for="user in leaderOptions" :key="user.userId" :value="user.userId">{{ userLabel(user) }}</option>
       </select>
     </label>
+    <slot name="after-leader" />
     <div class="grid gap-2">
       <span class="text-sm font-semibold">协作者</span>
       <div v-if="collaborators.length" class="flex flex-wrap gap-2">

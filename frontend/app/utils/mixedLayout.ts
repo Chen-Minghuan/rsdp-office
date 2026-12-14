@@ -5,9 +5,8 @@ import { furnitureById } from './manualFurniture'
 import { canvasZoneBounds } from './officeCanvasView'
 import { layoutRectInsideRing } from './officeAutoLayout'
 import { zoneLayoutExclusions } from './spatial/obstacles'
-import { allowedPlacementAreas, ringWithinPlacementAreas } from './spatial/layoutRegions'
+import { ringWithinPlacementAreas } from './spatial/layoutRegions'
 import { facilityLayoutHints } from './spatial/facilities'
-import type { PlacementArea } from './spatial/layoutRegions'
 import { rotatedFurnitureFootprint as officeFurnitureFootprint, rectOverlapsBlocker } from './layoutConstraints'
 import { footprintsOverlap, furnitureFootprintRings, furnitureOverlapsBlocker, hasObliqueRotation } from './furnitureFootprint'
 import { channelRects } from './layoutChannels'
@@ -133,7 +132,6 @@ type Rect = ReturnType<typeof officeFurnitureFootprint>
 type RoomGeometry = {
   zone: ZoneObject
   bounds: ReturnType<typeof canvasZoneBounds>
-  areas: PlacementArea[] | null
   blockers: ReturnType<typeof zoneLayoutExclusions>
   channels: ReturnType<typeof channelRects>
   entrances: Rect[]
@@ -168,7 +166,6 @@ export function mixedPlacementProblem(zone: ZoneObject, items: FurnitureObject[]
     if (!item.mixedBundleId) continue
     const fits = hasObliqueRotation(item)
       ? furnitureFootprintRings(item, spacing.wallMm).every(ring => ringWithinPlacementAreas([{ outer: zone.polygon || [], holes: [] }], ring))
-        && furnitureFootprintRings(item).every(ring => ringWithinPlacementAreas(geometry.areas, ring))
         && ![...geometry.blockers, ...geometry.channels].some(blocker => furnitureOverlapsBlocker(item, blocker))
       : canPlace(geometry, officeFurnitureFootprint(item), spacing.wallMm)
     if (!fits) return '组合家具越界、离墙不足或占用建筑约束或通道'
@@ -183,14 +180,12 @@ export function mixedPlacementProblem(zone: ZoneObject, items: FurnitureObject[]
 function roomGeometry(zone: ZoneObject): RoomGeometry {
   const blockers = zoneLayoutExclusions(zone)
   const entrances = blockers.filter(area => zone.obstacles?.some(obstacle => obstacle.kind === 'DOOR_CLEARANCE' && obstacle.obstacleId === area.id))
-  return { zone, bounds: canvasZoneBounds(zone), areas: allowedPlacementAreas(zone), blockers, entrances, channels: channelRects(zone, zone.layoutPreferences?.channels || []) }
+  return { zone, bounds: canvasZoneBounds(zone), blockers, entrances, channels: channelRects(zone, zone.layoutPreferences?.channels || []) }
 }
 
 function canPlace(geometry: RoomGeometry, rect: Rect, wall: number) {
   if (!layoutRectInsideRing({ x: rect.x - wall, y: rect.y - wall, w: rect.w + 2 * wall, h: rect.h + 2 * wall }, geometry.zone.polygon || [])) return false
-  const ring: Array<[number, number]> = [[rect.x, rect.y], [rect.x + rect.w, rect.y], [rect.x + rect.w, rect.y + rect.h], [rect.x, rect.y + rect.h]]
-  return (geometry.areas === null || ringWithinPlacementAreas(geometry.areas, ring))
-    && !geometry.blockers.some(blocker => rectOverlapsBlocker(rect, blocker))
+  return !geometry.blockers.some(blocker => rectOverlapsBlocker(rect, blocker))
     && !geometry.channels.some(channel => rectOverlapsBlocker(rect, channel))
 }
 
@@ -341,7 +336,6 @@ export function planMixedLayout(zone: ZoneObject, existing: FurnitureObject[], c
   if (![spacing.wallMm, spacing.aisleMm, spacing.gapMm].every(value => Number.isFinite(value) && value >= 0)
     || !Number.isInteger(goal) || goal < 0 || goal > 500) return { ...empty, problem: '请输入有效的间距与目标数量' }
   const geometry = roomGeometry(zone)
-  if (geometry.areas !== null && !geometry.areas.length) return { ...empty, problem: '启用的布置区与空间没有可排布交集，请调整布置区' }
   const required = categoryIds.includes('workstation') ? objective === 'max-capacity' ? 500 : Math.max(1, goal) : 0
   const requests = objective === 'fixed-quantity' ? required : Math.max(0, required - mixedOfficeSeats(retained))
   const netArea = Math.max(1, ringArea(zone.polygon) - geometry.blockers.reduce((sum, area) => sum + area.w * area.h, 0))

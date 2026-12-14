@@ -44,7 +44,7 @@ try {
     if (fulfillReviewConfirm(reviewMock, route)) return
     const path = new URL(route.request().url()).pathname
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
-      const project = { projectId: 'OFFICE-PROJECT-001', name: '排版规划测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [], referenceImages: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
+      const project = { projectId: 'OFFICE-PROJECT-001', name: '排版规划测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: [project] }) })
     }
     // 撤销恢复购物车会调用新增接口；必须返回 CartDto，不能用通用空数组覆盖恢复的行 ID。
@@ -197,7 +197,11 @@ try {
   assert.deepEqual((await state()).objects.find(item => item.id === 'KEEP-CABINET'), beforeReplan.find(item => item.id === 'KEEP-CABINET'))
   assert.equal((await state()).objects.filter(item => item.layoutGroupId).length, 7)
   assert.deepEqual((await state()).cart.map(item => item.id), ['CART-EXTRA'], 'remove group selections while retaining unrelated manual selections')
+  const cartRestoreResponse = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname.endsWith('/cart')
+    && response.request().postDataJSON()?.lineId === 'CART-OLD')
   await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await cartRestoreResponse
   assert.deepEqual((await state()).objects, beforeReplan, 'one undo restores group, preferences and confirmation')
   assert.equal((await state()).cart[0].id, 'CART-OLD', 'undo restores associated selections')
   // LAYOUT-034：应用选中的非默认候选——携带候选索引、预览与应用几何一致，撤销后恢复。

@@ -39,7 +39,7 @@ try {
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: [{
         projectId: 'OFFICE-PROJECT-001', name: '通道排版测试项目', customerRequirements: '', requirementsRevision: 1,
-        leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+        leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [],
         floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
       }] }) })
     }

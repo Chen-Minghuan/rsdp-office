@@ -85,6 +85,7 @@ try {
         cartItems: [{ lineId: 'L1', projectId: 'OFFICE-PROJECT-001', zoneId: body.zoneId, zoneName: '白模测试区', productId: body.productId, qty: 1 }],
         match })
     }
+    if (path.endsWith('/canvas') && request.method() === 'PUT') return respond(request.postDataJSON())
     return respond(path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : [])
   })
   page = await context.newPage()
@@ -159,7 +160,9 @@ try {
   await page.getByTestId('white-model-product-change').click()
   const productDialog = page.getByTestId('white-model-product-dialog')
   await productDialog.waitFor()
-  await productDialog.getByText('适配度 94.4 / 100 · 同品类 · 商品名称或规格名').waitFor()
+  await productDialog.getByText('适配度 94.4 / 100 · 同品类 · 商品名称或规格名').waitFor().catch(async error => {
+    throw new Error(`白模商品推荐未显示预期候选；弹窗内容：${await productDialog.innerText()}`, { cause: error })
+  })
   await page.getByTestId('white-model-product-option-P1').click()
   await productDialog.getByRole('button', { name: '绑定该商品' }).click()
   await page.getByTestId('white-model-notice').waitFor()
@@ -384,19 +387,20 @@ try {
   assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects)), closedObjects, '关闭 3D 后快捷键不残留')
 
   // Same 20-desk layout in both themes. The sample uses the provided composition, with illustrative measurements.
-  await page.evaluate(() => {
+  const decorEntered = await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
-    store.objects.push({ id: 'DECOR', kind: 'zone', name: '20 桌装修样例', x: 0, y: 0, w: 8050, h: 8650,
+    const offset = 20000
+    store.objects.push({ id: 'DECOR', kind: 'zone', name: '20 桌装修样例', x: offset, y: offset, w: 8050, h: 8650,
       zoneType: 'OPEN_OFFICE', tone: 'blue', reviewUnit: 'mm', reviewConfirmation: { status: 'CONFIRMED' },
-      polygon: [[550, 0], [8050, 0], [8050, 8650], [0, 8650], [0, 4600], [550, 4600]] })
+      polygon: [[550 + offset, offset], [8050 + offset, offset], [8050 + offset, 8650 + offset], [offset, 8650 + offset], [offset, 4600 + offset], [550 + offset, 4600 + offset]] })
     for (let i = 0; i < 20; i++) {
       store.objects.push({ id: 'D' + i, kind: 'furniture', zoneId: 'DECOR', furnitureTemplateId: 'desk-straight',
-        label: '职员桌', x: 980 + (i % 4) * 1700, y: 520 + Math.floor(i / 4) * 1550,
+        label: '职员桌', x: offset + 980 + (i % 4) * 1700, y: offset + 520 + Math.floor(i / 4) * 1550,
         w: 1350, h: 650, rotation: 0, productId: '', layoutConfirmed: true })
     }
-    store.enterDesign('DECOR')
+    return store.enterDesign('DECOR')
   })
-  await page.waitForURL(/zoneId=DECOR/)
+  assert.ok(decorEntered, '无重叠且已复核的装修样例空间应可进入排版')
   await page.getByRole('button', { name: '3D 白模', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.ready === 'true')
   const originalScene = await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects))

@@ -12,7 +12,7 @@ async function scenario(role, canManageStatus) {
   const projects = stages.map((status, index) => ({
     projectId: `P${index + 1}`, name: ['总部办公', '交付项目', '完成项目'][index], status, canManageStatus,
     customerRequirements: '', requirementsRevision: 1,
-    leader: { userId: 'LEAD', username: 'lead', displayName: '项目负责人', role: 'LEADER' }, collaborators: [], referenceImages: [],
+    leader: { userId: 'LEAD', username: 'lead', displayName: '项目负责人', role: 'LEADER' }, collaborators: [],
     floors: [{ floorId: `F${index + 1}`, projectId: `P${index + 1}`, name: '1F', sortOrder: 1 }],
   }))
   let rejectUpdate = false

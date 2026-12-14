@@ -68,6 +68,11 @@ for (const candidate of combined.candidates) {
     assert.ok(item.x >= 0 && item.y >= 0 && item.x + item.w <= zone.w && item.y + item.h <= zone.h, '组合家具必须在空间内')
   }
 }
+const outOfRegionZone = { ...zone, layoutRegions: [{ regionId: 'RG-OUT', spaceId: zone.id, name: '独立泡泡图', polygonMm: [[20000,-20000],[21000,-20000],[21000,-21000],[20000,-21000]], enabled: true, visible: true, isPrimary: true }] }
+const outOfRegionPlan = planMixedLayout(outOfRegionZone, [], ['workstation'], spacing, 1)
+assert.equal(outOfRegionPlan.problem, null, '泡泡图与房间无交集也不阻断组合排版')
+assert.ok(outOfRegionPlan.furniture.length > 0)
+assert.equal(mixedPlacementProblem(outOfRegionZone, outOfRegionPlan.furniture, spacing), null, '组合家具只受真实房间及既有障碍约束')
 const targeted = planMixedLayout(zone, [], ['workstation', 'tea'], spacing, 3)
 assert.equal(targeted.furniture.length, 9, '三组办公桌椅加一套茶桌茶椅共 9 件')
 assert.equal(targeted.furniture.filter(item => item.furnitureTemplateId === 'desk-straight').length, 3)
