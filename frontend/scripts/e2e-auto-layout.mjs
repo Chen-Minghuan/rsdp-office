@@ -38,7 +38,7 @@ try {
     if (fulfillReviewConfirm(reviewMock, route)) return
     const path = new URL(route.request().url()).pathname
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
-      const project = { projectId: 'OFFICE-PROJECT-001', name: '自动排版测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER' }, collaborators: [], referenceImages: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
+      const project = { projectId: 'OFFICE-PROJECT-001', name: '自动排版测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: [project] }) })
     }
     const data = path.endsWith('/floor-plan/STRICT-TEST') ? (floorPlanRequests++ === 0 ? source : null) : path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : []
@@ -82,8 +82,8 @@ try {
   furniture = (await state()).objects.filter(object => object.kind === 'furniture' && object.zoneId === 'STRICT-ROOM')
   assert.ok(furniture.some(item => item.rotation === 180 || item.rotation === 270), '对坐应包含朝向相对的桌列')
 
-  await page.getByTestId('tab-product-selection').click()
-  await page.locator('[data-auto-module-id="desk-screen-l"]').click()
+  await page.getByTestId('tab-auto-layout').click()
+  await page.getByLabel('自动布局家具模块').selectOption('desk-screen-l')
   await page.getByRole('tab', { name: '选择排布', exact: true }).click()
   for (const label of ['L 型单排', 'L 型对坐', 'F 型单排', 'T 型对坐', 'C 型对坐', '十字型对坐']) assert.equal(await page.getByRole('button', { name: label, exact: true }).count(), 1)
   assert.equal(await page.getByRole('button', { name: '背靠背', exact: true }).count(), 0)

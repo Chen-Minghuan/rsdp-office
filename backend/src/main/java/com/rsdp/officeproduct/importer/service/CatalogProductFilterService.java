@@ -11,7 +11,6 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -92,9 +91,9 @@ public class CatalogProductFilterService {
     }
 
     private List<Row> baseRows(List<CatalogFilterProduct> snapshot, CatalogProductPageRequest request) {
-        String term = request.normalizedSearch().toLowerCase(Locale.ROOT);
+        var matchesKeyword = CatalogKeyword.matches(request.normalizedSearch());
         return snapshot.stream()
-            .filter(row -> matchesSearch(row.summary(), term))
+            .filter(row -> matchesKeyword.test(row.summary()))
             .filter(row -> matchesStatus(row.summary(), request.getStatus()))
             .map(row -> new Row(row, ProductFilterSupport.attributes(toSource(row))))
             .toList();
@@ -159,12 +158,6 @@ public class CatalogProductFilterService {
             if (!value.isEmpty()) counts.merge(value, 1L, Long::sum);
         }
         return counts;
-    }
-
-    private static boolean matchesSearch(ProductListItemDto summary, String term) {
-        if (term.isEmpty()) return true;
-        return Stream.of(summary.getProductName(), summary.getRspuCode(), summary.getExternalCode(), summary.getRspuId())
-            .anyMatch(value -> value != null && value.toLowerCase(Locale.ROOT).contains(term));
     }
 
     private static boolean matchesStatus(ProductListItemDto summary, String status) {

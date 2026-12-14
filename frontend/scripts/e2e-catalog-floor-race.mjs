@@ -63,7 +63,7 @@ try {
     variants: [{
       variantId, displayName: '胡桃木色', sizeCode: '510×540×780', sizeText: '510×540×780', dimensions: '510×540×780',
       dimensionsText: '510×540×780', widthMm: 510, packageCount: 1, packageVolumeCbm: null, grossWeight: null,
-      colorCode: 'WALNUT', colorText: '胡桃木色', materialCode: 'WOOD', materialText: '实木',
+      colorCode: 'WALNUT', colorText: '胡桃木色', materialCode: 'WOOD', materialText: '实木', retailPrice: 1075,
       status: 'active', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z',
     }],
   }
@@ -80,7 +80,7 @@ try {
     const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: '成功', data }) })
     if (path === '/api/v1/office/projects' && method === 'GET') return respond([{
       projectId, name: '楼层竞态测试项目', customerRequirements: '', requirementsRevision: 1,
-      leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+      leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [],
       floors: [
         { projectId, floorId: floorOne, name: '一层', sortOrder: 1 },
         { projectId, floorId: floorTwo, name: '二层', sortOrder: 2 },

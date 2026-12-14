@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { createReviewConfirmMock, fulfillReviewConfirm, confirmAllReviews } from './helpers/review-confirm-mock.mjs'
+import { reviewFloorAnalysis } from './helpers/review-floor-mock.mjs'
 
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const outDir = process.env.OUT_DIR || '../output/space-obstacles'
@@ -29,7 +30,7 @@ try {
   const reviewMock = createReviewConfirmMock()
   const defaultProject = {
     projectId: 'OFFICE-PROJECT-001', name: '默认办公项目', customerRequirements: '', requirementsRevision: 1,
-    leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+    leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [],
     floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
   }
   await context.route('**/api/v1/**', route => {
@@ -37,6 +38,7 @@ try {
     const { pathname } = new URL(route.request().url())
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, message: '成功', data }) })
     if (pathname === '/api/v1/office/projects' && route.request().method() === 'GET') return respond([defaultProject])
+    if (pathname === '/api/v1/floor-plan/' + reviewFloorAnalysis.analysisId) return respond(reviewFloorAnalysis)
     return respond(pathname.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
   const page = await context.newPage()
@@ -73,8 +75,8 @@ try {
     await editor.waitFor()
   }
 
-  await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
-  await page.getByRole('button', { name: '加载工装示例（可撤销）', exact: true }).click()
+  await page.goto(baseUrl + '/canvas?analysisId=' + reviewFloorAnalysis.analysisId, { waitUntil: 'networkidle' })
+  await page.locator('[data-review-space-id="ROOM-001"]').waitFor()
   for (const label of ['标柱', '门洞净空', '窗', '禁放区']) {
     assert.equal(await page.getByRole('button', { name: label, exact: true }).count(), 0, '空间总览不再提供' + label)
   }

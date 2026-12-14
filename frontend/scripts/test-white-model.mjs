@@ -116,6 +116,7 @@ const zone = {
   layoutRegions: [
     { regionId: 'R1', spaceId: 'Z1', name: '主布置区', polygonMm: [[100, -100], [5900, -100], [5900, -3900], [100, -3900]], isPrimary: true, visible: true, enabled: true },
     { regionId: 'R2', spaceId: 'Z1', name: '停用区', polygonMm: [[0, 0], [1, 0], [1, 1]], isPrimary: false, visible: true, enabled: false },
+    { regionId: 'R3', spaceId: 'Z1', name: '隐藏区', polygonMm: [[200, -200], [500, -200], [500, -500], [200, -500]], isPrimary: false, visible: false, enabled: true },
   ],
 }
 const furniture = [
@@ -174,8 +175,8 @@ assert.deepEqual(scene.facilities[0].points[0], [500, 3500])
 assert.equal(scene.facilities[1].clearanceMm, 1000)
 assert.equal(scene.facilities[1].label, '灭火器箱')
 
-// 布置区：仅启用的参与，同样翻转
-assert.equal(scene.regions.length, 1)
+// 布置区：仅启用且可见的参与，同样翻转
+assert.equal(scene.regions.length, 1, '停用或 visible=false 的泡泡图均不进入白模')
 assert.deepEqual(scene.regions[0][0], [100, 100])
 
 // 未校准空间（source 单位）：不翻转

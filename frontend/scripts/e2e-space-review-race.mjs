@@ -67,6 +67,7 @@ try {
   await page.goto(`${baseUrl}/canvas?floorId=${projectId}`, { waitUntil: 'networkidle' })
   const canvas = page.getByRole('img', { name: '空间核对画布', exact: true })
   await canvas.waitFor()
+  const spaceRows = page.locator('.review-rooms .review-room-item')
   const draw = async (left, top, right, bottom) => {
     const box = await canvas.boundingBox()
     await page.mouse.move(box.x + box.width * left, box.y + box.height * top)
@@ -76,7 +77,7 @@ try {
   }
   await page.getByRole('button', { name: '开始画空间', exact: true }).click()
   await draw(0.3, 0.25, 0.6, 0.6)
-  assert.equal(await page.locator('[data-review-space-id]').count(), 1)
+  assert.equal(await spaceRows.count(), 1)
 
   // 保存响应等待期间继续编辑，确认请求仍须使用保存时的修订号。
   let releaseSave, releaseReview
@@ -88,7 +89,7 @@ try {
   await page.getByRole('button', { name: '画新空间', exact: true }).click()
   await page.getByTestId('sketch-shape-rect').click()
   await draw(0.4, 0.35, 0.7, 0.7)
-  assert.equal(await page.locator('[data-review-space-id]').count(), 2)
+  assert.equal(await spaceRows.count(), 2)
   const reviewStarted = page.waitForRequest(request => request.url().endsWith('/spaces/review-confirm-all'))
   releaseSave()
   const reviewRequest = await reviewStarted

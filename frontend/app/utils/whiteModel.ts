@@ -246,7 +246,7 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
 
   const facilities = (zone.facilities || []).filter(item => item.visible !== false).map(item => facilityToCanvas(zone, item))
   const regions = (zone.layoutRegions || [])
-    .filter(region => region.enabled && region.polygonMm?.length >= 3)
+    .filter(region => region.enabled && region.visible !== false && region.polygonMm?.length >= 3)
     .map(region => {
       const factor = zone.reviewUnit === 'mm' ? -1 : 1
       return region.polygonMm.map(([x, y]) => [x, y * factor] as [number, number])

@@ -11,6 +11,12 @@
 
 验证：Nuxt 生产构建通过；`node scripts/e2e-delete-modules.mjs` 核验共享行扣减/撤销/重做的服务端模拟数量、延迟请求后的最新数量、三次恢复生成新 ID 后的关联，以及既有跨楼层和清空场景；模块推荐、项目楼层和工作流 UI 回归通过；购物车扣减 6 个用例、路由判断及 `git diff --check` 通过。UI 全部拦截 API，未执行真实服务或服务器发布。本轮仅修改前端，Java 沿用 PR 复核的 303 项、0 失败、3 跳过结果，未重复执行。
 
+## 2026-12-11 异常恢复响应保护
+
+- 排查 `e2e:layout-planning` 的 `CART-OLD` 撤销断言发现：历史快照与本地几何/商品恢复正确，通用 mock 却对购物车 POST 返回 `data: []`，同步代码把缺失的 `saved.id` 写入别名映射，随后将本地行 ID 改为 `undefined`。
+- `syncCartHistoryOnServer` 现在只接受非空服务端行 ID；异常响应保留本地行和家具关联并记录警告，不再生成无效别名。排版测试按 `CartItemDto` 返回请求体中的 `lineId`，模块删除专项新增一次畸形恢复响应，验证本地 ID 与 `productSelection.cartLineId` 均保持有效。
+- `pnpm --dir frontend build`、`e2e:layout-planning`、`e2e:delete-modules` 通过；相关主工作流与模拟冒烟回归通过。所有 UI 均拦截 API，未执行真实后端/PostgreSQL 业务验收，未提交或部署。
+
 ## 目标与验收
 
 删除已选择商品的家具实例时，同步移除该实例关联的购物车行；不影响同商品的其他模块、手动购物车项或其他空间。无有效选品关联的家具删除行为保持不变。撤销需恢复模块、购物车行及有效选品关联。

@@ -12,5 +12,4 @@ public class CreateOfficeProjectRequest {
     /** 项目负责人；认证开启时必填，必须为有效用户。 */
     private String leaderUserId;
     private List<String> collaboratorUserIds;
-    private List<ProjectReferenceImage> referenceImages;
 }

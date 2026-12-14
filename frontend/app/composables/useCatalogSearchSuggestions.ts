@@ -1,5 +1,5 @@
-/** 商品库本地联想词：输入防抖、请求取消和键盘高亮状态。 */
-export function useCatalogSearchSuggestions() {
+/** 商品搜索联想词：输入防抖、请求取消和键盘高亮状态。 */
+export function useCatalogSearchSuggestions(scope: 'catalog' | 'local') {
   const api = useOfficeApi()
   const items = ref<string[]>([])
   const open = ref(false)
@@ -42,12 +42,12 @@ export function useCatalogSearchSuggestions() {
     const current = ++request
     loading.value = true
     try {
-      const values = await api.browseProductSuggestions({ search, category, color })
+      const values = await api.browseProductSuggestions({ search, category, color, includeShared: scope === 'catalog' })
       if (current !== request) return
       items.value = values
       open.value = values.length > 0
       const query = search.trim().toLowerCase()
-      activeIndex.value = query ? values.findIndex(value => value.toLowerCase().includes(query)) : -1
+      activeIndex.value = scope === 'local' && query ? values.findIndex(value => value.toLowerCase().includes(query)) : -1
     } catch {
       if (current === request) {
         items.value = []
@@ -60,7 +60,8 @@ export function useCatalogSearchSuggestions() {
 
   function move(step: number) {
     if (!open.value || !items.value.length) return
-    activeIndex.value = (activeIndex.value + step + items.value.length) % items.value.length
+    if (activeIndex.value < 0) activeIndex.value = step > 0 ? 0 : items.value.length - 1
+    else activeIndex.value = (activeIndex.value + step + items.value.length) % items.value.length
   }
 
   function current() {
