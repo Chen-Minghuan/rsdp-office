@@ -87,6 +87,12 @@
 
 未执行：真实 Office 后端/数据库联调、真实浏览器人工验收、独立 lint/typecheck 与统一 CI（项目当前未配置后两者）。浏览器用例均拦截 API，不能替代真实业务验收。
 
+## 2026-12-14 PR #83 合并复核
+
+- [PR #83](https://github.com/Chen-Minghuan/rsdp-office/pull/83) 保留点外关闭和组合尺寸弹窗防溢出。按家具目标 ID 或参考标记初始化表单，撤销重做后仅单件宽深跟随实际尺寸，批量未提交值保持原样。
+- 只读、方案忙碌和对象拖动期间停用尺寸弹窗窗口快捷键。切换楼层、空间或方案时关闭原尺寸弹窗。参考草稿继续绑定打开时的标记，主线白模巡查只读条件继续生效。
+- `pnpm build` 与 `e2e:multi-furniture`、`e2e:delete-modules`、`e2e:single-space`、`e2e:layout-regions`、`e2e:preview-drag`、`e2e:workflows`、`MOCK_API=1 e2e:smoke` 通过。家具多选新增批量宽深撤销、重做与巡查只读快捷键回归。浏览器使用本机 Chrome 和模拟 API，未执行真实联调或业务验收。PR 无 Java/CAD 改动。
+
 ## 后续
 
 - 两处快捷键守卫目前分别实现；若后续新增快捷键，可抽出共享的键盘事件守卫，避免输入框、弹层和 `inert` 判断分叉。
