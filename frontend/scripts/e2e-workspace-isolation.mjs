@@ -139,7 +139,7 @@ try {
     }
   }, legacyDraft)
 
-  await page.goto(baseUrl, { waitUntil: 'networkidle' })
+  await page.goto(baseUrl + '/workspace/project-bench', { waitUntil: 'networkidle' })
   await page.getByTestId('project-empty-state').getByRole('alert').waitFor()
   assert.equal(await page.getByText('默认办公项目', { exact: true }).count(), 0)
   assert.equal(canvasReads.length, 0, '项目列表失败时不得读取默认画布')
@@ -261,6 +261,8 @@ try {
   await stalePage.locator('#username').fill('designer')
   await stalePage.locator('#password').fill('test-password')
   await stalePage.getByRole('button', { name: '登录', exact: true }).click()
+  await stalePage.waitForURL(url => !url.pathname.endsWith('/login'))
+  await stalePage.goto(baseUrl + '/workspace/project-bench', { waitUntil: 'domcontentloaded' })
   await stalePage.getByRole('button', { name: '退出登录', exact: true }).waitFor()
   await stalePage.getByRole('button', { name: '退出登录', exact: true }).click()
   await stalePage.locator('#username').fill('dealer')

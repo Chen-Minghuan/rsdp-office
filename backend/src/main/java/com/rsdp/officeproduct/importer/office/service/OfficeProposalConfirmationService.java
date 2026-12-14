@@ -155,6 +155,7 @@ public class OfficeProposalConfirmationService {
                 ObjectNode room = rooms.putObject(id);
                 room.set("scene", RenderPreviewScene.snapshot(objects, id));
                 room.set("geometry", OfficeSpaceReviewSupport.snapshot(json, item));
+                if (item.hasNonNull("customerComment")) room.set("customerComment", item.get("customerComment").deepCopy());
                 room.put("review", item.path("reviewConfirmation").path("status").asText());
             } else if ("furniture".equals(item.path("kind").asText())) {
                 furniture.add(item);

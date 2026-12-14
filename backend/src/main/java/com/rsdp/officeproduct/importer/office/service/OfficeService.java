@@ -49,12 +49,90 @@ public class OfficeService {
 
     public CanvasDto getCanvas(String projectId) {
         accessService.requireFloorAccess(projectId);
+        OfficeCanvas canvas = latestCanvas(projectId);
+        return canvas == null ? null : toCanvasDto(canvas);
+    }
+
+    private OfficeCanvas latestCanvas(String floorId) {
         List<OfficeCanvas> list = canvasMapper.selectList(
-            new QueryWrapper<OfficeCanvas>().eq("project_id", projectId).orderByDesc("created_at").orderByDesc("canvas_id").last("limit 1"));
-        if (list.isEmpty()) {
-            return null;
+            new QueryWrapper<OfficeCanvas>().eq("project_id", floorId).orderByDesc("created_at").orderByDesc("canvas_id").last("limit 1"));
+        return list.isEmpty() ? null : list.getFirst();
+    }
+
+    @Transactional
+    public CanvasDto saveCustomerComment(String floorId, String zoneId, SaveCustomerCommentRequest request) {
+        projectService.requireFloor(floorId);
+        accessService.requireFloorPermission(floorId, OfficeProjectPermission.EDIT);
+        workspaceLocks.lockWorkspace(floorId);
+        projectService.requireFloorForWrite(floorId);
+        OfficeCanvas current = latestCanvas(floorId);
+        if (current == null || request == null || request.baseCanvasRevision() == null
+            || !Objects.equals(current.getRevision(), request.baseCanvasRevision())
+            || !Objects.equals(current.getSchemeToken(), request.schemeToken())) {
+            throw new BusinessException(409, "当前画布已变化，请刷新后重新保存批注");
         }
-        return toCanvasDto(list.get(0));
+
+        JsonNode objects;
+        try {
+            objects = objectMapper.readTree(current.getObjectsJson());
+        } catch (JsonProcessingException | IllegalArgumentException invalid) {
+            throw new BusinessException("当前画布数据无效，请刷新后重试");
+        }
+        if (objects == null || !objects.isArray()) throw new BusinessException("当前画布数据无效，请刷新后重试");
+        ObjectNode target = null;
+        for (JsonNode item : objects) {
+            if (item instanceof ObjectNode zone && "zone".equals(item.path("kind").asText())
+                && zoneId.equals(item.path("id").asText())) {
+                if (target != null) throw new BusinessException("当前画布的空间 ID 重复，请刷新后重试");
+                target = zone;
+            }
+        }
+        if (target == null) throw new BusinessException("空间不存在或已被删除");
+        JsonNode comment = request.customerComment();
+        JsonNode previous = target.get("customerComment");
+        if (comment == null || comment.isNull()) {
+            if (previous == null || previous.isNull()) return toCanvasDto(current);
+            target.remove("customerComment");
+        } else {
+            validateCustomerComment(comment);
+            if (comment.equals(previous)) return toCanvasDto(current);
+            target.set("customerComment", comment);
+        }
+
+        OfficeCanvas updated = new OfficeCanvas();
+        updated.setProjectId(floorId);
+        updated.setRevision(current.getRevision() + 1);
+        updated.setSchemeToken(current.getSchemeToken());
+        updated.setMode(current.getMode());
+        updated.setDesignZoneId(current.getDesignZoneId());
+        updated.setFilesJson(current.getFilesJson());
+        updated.setBlank(current.getBlank());
+        updated.setCreatedAt(LocalDateTime.now());
+        try {
+            updated.setObjectsJson(objectMapper.writeValueAsString(objects));
+        } catch (JsonProcessingException invalid) {
+            throw new BusinessException("客户批注无法保存，请重试");
+        }
+        canvasMapper.insert(updated);
+        canvasMapper.retireProposalConfirmations(floorId);
+        return toCanvasDto(updated);
+    }
+
+    private void validateCustomerComment(JsonNode comment) {
+        JsonNode version = comment.path("version");
+        JsonNode blocks = comment.path("blocks");
+        if (!version.isIntegralNumber() || !version.canConvertToInt() || version.intValue() != 1 || !blocks.isArray()) {
+            throw new BusinessException("客户批注格式无效");
+        }
+        for (JsonNode block : blocks) {
+            boolean valid = switch (block.path("type").asText()) {
+                case "text" -> block.path("text").isTextual();
+                case "product" -> List.of("mentionId", "productId", "productName").stream()
+                    .allMatch(field -> block.path(field).isTextual() && StringUtils.hasText(block.path(field).asText()));
+                default -> false;
+            };
+            if (!valid) throw new BusinessException("客户批注格式无效");
+        }
     }
 
     @Transactional
@@ -275,6 +353,56 @@ public class OfficeService {
 
     public List<OfficeProductDto> refreshOfficeProducts() {
         return officeProducts(true);
+    }
+
+    /** CSV 预览与下载共用：批量目录缺规格时，按清单引用的商品快照补查当前详情与价格。 */
+    private List<OfficeProductDto> proposalCsvProducts(String projectId, List<CartItemDto> cart) {
+        if (cart.isEmpty()) return List.of();
+        List<OfficeProductDto> directory;
+        boolean directoryUnavailable = false;
+        try {
+            directory = listOfficeProducts();
+        } catch (BusinessException unavailable) {
+            directory = List.of();
+            directoryUnavailable = true;
+        } catch (AccessDeniedException denied) {
+            directory = List.of();
+        }
+        Map<String, ProposalCsvBuilder.Snapshot> snapshots = new HashMap<>();
+        CanvasDto canvas = getCanvas(projectId);
+        if (canvas != null && canvas.getObjects() != null) {
+            for (Object object : canvas.getObjects()) {
+                JsonNode selected = objectMapper.valueToTree(object).path("productSelection").path("product");
+                String productId = selected.path("id").asText("");
+                String rspuId = selected.path("rspuId").asText("");
+                if (!productId.isBlank() && !rspuId.isBlank()) {
+                    snapshots.putIfAbsent(productId, new ProposalCsvBuilder.Snapshot(productId, rspuId));
+                }
+            }
+        }
+        if (directoryUnavailable && cart.stream().anyMatch(item -> !snapshots.containsKey(item.getProductId()))) {
+            throw new BusinessException("暂时无法核验方案商品价格，请稍后重试");
+        }
+        return ProposalCsvBuilder.resolveProducts(cart, directory, snapshots, (rspuId, variantId) -> {
+            try {
+                return currentProductVariant(rspuId, variantId);
+            } catch (AccessDeniedException denied) {
+                return null;
+            } catch (BusinessException unavailable) {
+                if (unavailable.getCode() == 404) return null;
+                throw new BusinessException("暂时无法核验方案商品价格，请稍后重试", unavailable);
+            }
+        });
+    }
+
+    public ProposalCsvBuilder.Preview proposalCsvPreview(String projectId) {
+        List<CartItemDto> cart = listCart(projectId);
+        return ProposalCsvBuilder.preview(cart, proposalCsvProducts(projectId, cart));
+    }
+
+    public String proposalCsv(String projectId) {
+        List<CartItemDto> cart = listCart(projectId);
+        return ProposalCsvBuilder.build(cart, proposalCsvProducts(projectId, cart));
     }
 
     private List<OfficeProductDto> officeProducts(boolean refresh) {

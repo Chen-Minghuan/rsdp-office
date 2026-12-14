@@ -32,7 +32,10 @@ try {
     projectId: `OPRJ-${suffix}`, name: '同名项目', workspaceId, workspaceName, auditView: true, status: 'DESIGNING',
     customerRequirements: '保留三间独立会议室', requirementsRevision: 1,
     leader: { userId: `LEAD-${suffix}`, username: `lead${suffix}`, displayName: `负责人${suffix}`, role: 'LEADER', permissions: ['READ'] },
-    collaborators: [], referenceImages: [], floors: [
+    collaborators: suffix === 'A' ? [{
+      userId: admin.userId, username: admin.username, displayName: admin.displayName, role: 'COLLABORATOR',
+      permissions: ['READ', 'EDIT', 'EXPORT_PROJECT', 'QUOTE_READ', 'EXPORT_QUOTE'],
+    }] : [], referenceImages: [], floors: [
       { floorId: `OFLR-${suffix}`, projectId: `OPRJ-${suffix}`, name: '一层', sortOrder: 0, referenceImages: [] },
       ...extraFloors,
     ],
@@ -70,13 +73,16 @@ try {
     const request = route.request()
     const path = new URL(request.url()).pathname
     const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: '成功', data }) })
-    if (/\/(cart|canvas|requirements|review-confirm(?:-all)?)(\/|$)/.test(path) && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())) {
+    if (/\/(cart|canvas|requirements|customer-comment|review-confirm(?:-all)?)(\/|$)/.test(path) && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())) {
       projectWriteRequests.push(`${request.method()} ${path}`)
       return respond({ message: '只读巡查禁止修改项目' }, 403)
     }
     if (path === '/api/v1/office/projects' && request.method() === 'GET') return respond(projects)
     if (path === '/api/v1/office/projects/budgets') return respond({})
     if (path === '/api/v1/office/users/assignable') return respond([])
+    if (path === '/api/v1/office/projects/OPRJ-A/quotation/latest') return respond({
+      quotationId: 'QUOTE-AUDIT-1', projectId: 'OPRJ-A', totalAmount: 300, lines: [],
+    })
     if (path.endsWith('/quotation/latest') || path.endsWith('/quotation/latest-record')) return respond(null)
     if (path.endsWith('/room-scheme')) return respond({ activeSlot: 'A', alternativeSaved: false, confirmedSlot: null })
     if (path.endsWith('/room-scheme/slots')) return respond({ activeSlot: 'A', active: [], inactive: [] })
@@ -96,6 +102,7 @@ try {
         polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]],
         reviewUnit: 'mm',
         reviewConfirmation: { status: 'CONFIRMED', confirmSource: 'SYSTEM_AUTO' },
+        customerComment: { version: 1, blocks: [{ type: 'text', text: '客户希望增配电源插座。' }] },
         evidenceKind: 'MANUAL',
         sourceAnalysisId: 'FPA-AUDIT-1',
         layoutPreferences: { channels: [{ id: 'AUDIT-CHANNEL', orientation: 'vertical', offsetMm: 4200, widthMm: 700 }] },
@@ -209,7 +216,9 @@ try {
 
   await page.goto(`${baseUrl}/workspace/quotes`, { waitUntil: 'networkidle' })
   await page.getByText(/管理员巡查视图，不能确认、调整或导出报价/).waitFor()
+  await page.getByText('报价合计 ¥300', { exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: '确认报价' }).count(), 0, '只读视图不得显示确认报价入口')
+  assert.equal(await page.getByRole('button', { name: '导出已确认报价' }).count(), 0, '历史成员进入巡查后不得导出报价')
   const topbarBadge = page.locator('[data-testid="audit-view-badge"]')
   assert.ok((await topbarBadge.innerText()).includes('工作区甲'), '进入报价页时顶栏应显示当前项目所属工作区甲')
   const quoteSelect = page.getByLabel('报价所属项目')
@@ -221,6 +230,16 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-testid="audit-view-badge"]')?.textContent?.includes('工作区乙'))
   assert.ok(!(await topbarBadge.innerText()).includes('工作区甲'), '报价页切换项目后顶栏不得继续显示旧工作区')
   assert.equal(await spaceLink.getAttribute('href'), activeFloorHref, '巡查报价时保留空间设计所属楼层')
+
+  await page.goto(`${baseUrl}/proposal?floorId=OFLR-A`, { waitUntil: 'networkidle' })
+  await page.getByTestId('proposal-audit-banner').waitFor()
+  assert.equal(await page.getByRole('button', { name: '确认方案', exact: true }).count(), 0, '历史成员进入巡查后不得确认方案')
+  assert.equal(await page.getByRole('button', { name: '导出方案清单 CSV' }).count(), 0, '历史成员进入巡查后不得导出方案')
+  await page.locator('.comment-panel').click()
+  const commentDrawer = page.getByRole('dialog', { name: '客户批注' })
+  await commentDrawer.getByText('客户希望增配电源插座。', { exact: true }).waitFor()
+  assert.equal(await commentDrawer.getByTestId('proposal-comment-editor').getAttribute('contenteditable'), 'false', '巡查只能查看客户批注')
+  assert.equal(await commentDrawer.getByTestId('proposal-comment-save').count(), 0, '历史成员进入巡查后不得保存批注')
 
   await page.goto(`${baseUrl}/canvas?floorId=OFLR-A`, { waitUntil: 'networkidle' })
   assert.equal(await page.locator('[data-testid="drawing-entry"]').count(), 0, '已识别楼层巡查不应被拦截在识别图纸页')

@@ -588,6 +588,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
   border-bottom: 3px solid var(--color-accent);
   color: var(--color-muted);
   font-size: .8rem;
+  padding-left: 2.2rem;
 }
 
 .scheme-header h1 {
