@@ -66,21 +66,57 @@ try {
   assert.equal(await page.getByRole('button', { name: '一字单排', exact: true }).count(), 1)
   assert.equal(await page.getByRole('button', { name: '一字对坐', exact: true }).count(), 1)
   await page.getByRole('tab', { name: '调整参数', exact: true }).click()
-  assert.equal(await page.getByLabel('图例组间净距（毫米）').inputValue(), '1000')
+  assert.equal(await page.getByTestId('advanced-spacing').getAttribute('open'), null, '高级间距默认折叠')
+  const width = page.getByRole('spinbutton', { name: '模块宽度（毫米）', exact: true })
+  const depth = page.getByRole('spinbutton', { name: '模块进深（毫米）', exact: true })
+  const initialWidth = Number(await width.inputValue()), initialDepth = Number(await depth.inputValue())
+  await width.press('ArrowUp')
+  assert.equal(Number(await width.inputValue()), initialWidth + 50, '宽度方向键按 50 mm 增加')
+  await width.press('ArrowDown')
+  assert.equal(Number(await width.inputValue()), initialWidth)
+  await page.getByRole('button', { name: '模块进深减少 50 毫米', exact: true }).click()
+  assert.equal(Number(await depth.inputValue()), initialDepth - 50, '进深按钮按 50 mm 减少')
+  await page.getByRole('button', { name: '模块进深增加 50 毫米', exact: true }).click()
+  assert.equal(Number(await depth.inputValue()), initialDepth)
   const initialCapacity = Number((await page.getByTestId('module-capacity').innerText()).replace(/[^0-9]/g, ''))
   assert.ok(initialCapacity > 0)
   await page.getByTestId('apply-layout').click()
   let furniture = (await state()).objects.filter(object => object.kind === 'furniture' && object.zoneId === 'STRICT-ROOM')
   assert.equal(furniture.length, initialCapacity)
-  assert.ok(furniture.every(item => item.layoutSettings.arrangementPresetId === 'straight-desk-row' && item.layoutSettings.arrangementRuleVersion === '2026-10-edge-fill-v7'))
+  assert.ok(furniture.every(item => item.layoutSettings.arrangementPresetId === 'straight-desk-row' && item.layoutSettings.arrangementRuleVersion === '2026-10-edge-fill-v7' && item.layoutSettings.spacing?.faceGapMm === 1000))
 
+  async function reopenScoreMode(scoreMode) {
+    await page.evaluate(mode => {
+      const key = 'rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001'
+      const draft = JSON.parse(localStorage.getItem(key))
+      const prefs = draft.objects.find(item => item.id === 'STRICT-ROOM').layoutPreferences
+      if (mode === undefined) delete prefs.scoreMode
+      else prefs.scoreMode = mode
+      localStorage.setItem(key, JSON.stringify(draft))
+    }, scoreMode)
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.getByTestId('tab-auto-layout').click()
+    await page.getByTestId('functional-category-workstation').click()
+  }
+
+  const originalIds = furniture.map(item => item.id)
+  for (const scoreMode of [undefined, 'legacy']) {
+    await reopenScoreMode(scoreMode)
+    await page.getByTestId('layout-unchanged').waitFor()
+    assert.equal(await page.getByTestId('apply-layout').count(), 0, '已应用的旧默认评分方案不产生待应用预览')
+    await page.getByTestId('auto-confirm-recommend').waitFor()
+    assert.deepEqual((await state()).objects.filter(item => item.kind === 'furniture').map(item => item.id), originalIds)
+  }
+  await reopenScoreMode('balanced')
+  assert.equal(await page.getByTestId('score-mode-balanced').count(), 0, '新界面不提供综合评分开关')
   await page.getByRole('tab', { name: '选择排布', exact: true }).click()
   await page.getByRole('button', { name: '一字对坐', exact: true }).click()
   await page.getByRole('tab', { name: '调整参数', exact: true }).click()
-  assert.equal(await page.getByLabel('图例组间净距（毫米）').inputValue(), '1600')
   await page.getByTestId('apply-layout').click()
   furniture = (await state()).objects.filter(object => object.kind === 'furniture' && object.zoneId === 'STRICT-ROOM')
   assert.ok(furniture.some(item => item.rotation === 180 || item.rotation === 270), '对坐应包含朝向相对的桌列')
+  assert.ok(furniture.every(item => item.layoutSettings.spacing?.faceGapMm === 1600))
+  assert.equal((await state()).objects.find(item => item.id === 'STRICT-ROOM').layoutPreferences.scoreMode, 'balanced', '重排继续使用已保存的综合评分')
 
   await page.getByTestId('tab-auto-layout').click()
   await page.getByLabel('自动布局家具模块').selectOption('desk-screen-l')
@@ -90,12 +126,23 @@ try {
   assert.equal(await page.getByRole('button', { name: '中间通道', exact: true }).count(), 0)
   await page.getByRole('button', { name: '十字型对坐', exact: true }).click()
   await page.getByRole('tab', { name: '调整参数', exact: true }).click()
-  assert.equal(await page.getByLabel('图例组间净距（毫米）').inputValue(), '900')
-  assert.equal(await page.getByLabel('排间净距（毫米）').count(), 0)
-  assert.equal(await page.getByLabel('对排中缝（毫米）').count(), 0)
+  assert.equal(await page.getByTestId('advanced-spacing').getAttribute('open'), null, '切换图例不展开高级间距')
   assert.ok(Number((await page.getByTestId('module-capacity').innerText()).replace(/[^0-9]/g, '')) > 0)
+  await page.getByTestId('apply-layout').click()
+  furniture = (await state()).objects.filter(object => object.kind === 'furniture' && object.zoneId === 'STRICT-ROOM')
+  assert.ok(furniture.length > 0 && furniture.every(item => item.layoutSettings.spacing?.faceGapMm === 900))
+
+  await page.getByLabel('自动布局家具模块').selectOption('cabinet-mobile')
+  await width.fill('40')
+  await width.press('ArrowUp')
+  assert.equal(await width.inputValue(), '90')
+  await width.press('ArrowDown')
+  assert.equal(await width.inputValue(), '40', '50 mm 步进保留低于 50 mm 的合法尺寸')
+  await page.getByTestId('apply-layout').click()
+  furniture = (await state()).objects.filter(object => object.kind === 'furniture' && object.zoneId === 'STRICT-ROOM')
+  assert.ok(furniture.some(item => item.furnitureTemplateId === 'cabinet-mobile' && item.w === 40), '40 mm 规格按实际尺寸应用')
   assert.deepEqual(errors, [])
-  console.log('严格产品样式 UI 通过：样式兼容排布过滤、1000/1600/900mm 默认间距、L 型屏风六种拓扑和布局快照版本均通过。')
+  console.log('严格产品样式 UI 通过：布局快照、默认间距、50 mm 步进、40 mm 尺寸和旧评分偏好恢复。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }
