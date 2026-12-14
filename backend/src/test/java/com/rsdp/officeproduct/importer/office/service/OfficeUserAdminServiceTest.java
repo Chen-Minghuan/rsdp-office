@@ -41,6 +41,7 @@ class OfficeUserAdminServiceTest {
     private AuthService authService;
     private OfficeUserAdminService service;
     private OfficeWorkspaceMapper workspaceMapper;
+    private OfficeWorkspaceService workspaceService;
 
     @BeforeEach void setup() {
         users.clear();
@@ -52,6 +53,11 @@ class OfficeUserAdminServiceTest {
         OfficeUserSessionMapper sessionMapper = mock(OfficeUserSessionMapper.class);
         OfficeProjectMemberMapper memberMapper = mock(OfficeProjectMemberMapper.class);
         workspaceMapper = mock(OfficeWorkspaceMapper.class);
+        workspaceService = mock(OfficeWorkspaceService.class);
+        when(workspaceMapper.selectList(any())).thenReturn(workspaces);
+        when(workspaceService.requireOwnedWorkspace()).thenAnswer(call -> workspaces.stream()
+            .filter(w -> users.get(w.getOwnerUserId()).getUsername().equals(CurrentUserContext.currentUsername()))
+            .findFirst().orElseThrow(() -> new AccessDeniedException("只有经销商主号可以管理工作区账号")));
         when(workspaceMapper.selectCount(any())).thenAnswer(call -> {
             List<String> params = params(call.getArgument(0));
             return workspaces.stream().filter(workspace -> params.contains(workspace.getOwnerUserId())).count();
@@ -96,7 +102,7 @@ class OfficeUserAdminServiceTest {
             return removed;
         });
         service = new OfficeUserAdminService(userMapper, sessionMapper, memberMapper, workspaceMapper,
-            new CurrentUserService(authService, userMapper));
+            new CurrentUserService(authService, userMapper), workspaceService);
     }
 
     @AfterEach void tearDown() {
@@ -136,6 +142,16 @@ class OfficeUserAdminServiceTest {
         members.add(member);
     }
 
+    private void assignToDealer(OfficeUser employee) {
+        var owner = addUser("localdealer", "DEALER", "active");
+        var area = new OfficeWorkspace();
+        area.setWorkspaceId("AREA-A");
+        area.setOwnerUserId(owner.getUserId());
+        workspaces.add(area);
+        employee.setWorkspaceId(area.getWorkspaceId());
+        loginAs(owner.getUsername());
+    }
+
     @Test void nonAdminCannotManageUsers() {
         addUser("root", "ADMIN", "active");
         addUser("bob", "USER", "active");
@@ -143,12 +159,36 @@ class OfficeUserAdminServiceTest {
         assertEquals("只有系统管理员可以管理用户", assertThrows(AccessDeniedException.class,
             () -> service.listUsers()).getMessage());
         loginAs("root");
-        assertEquals(2, service.listUsers().size());
+        assertEquals(1, service.listUsers().size());
+    }
+
+    @Test void administratorCannotChangeDealerStaffButTheirOwnerCan() {
+        addUser("root", "ADMIN", "active");
+        var employee = addUser("employee", "USER", "active");
+        var outside = addUser("outside", "USER", "active");
+        outside.setWorkspaceId("AREA-B");
+        var specialist = addUser("entry", "DATA_ENTRY", "active");
+        assignToDealer(employee);
+        specialist.setWorkspaceId(employee.getWorkspaceId());
+        loginAs("root");
+        assertEquals(List.of("root", "entry", "localdealer"), service.listUsers().stream().map(AdminUserDto::getUsername).toList());
+        assertThrows(AccessDeniedException.class, () -> service.updateStatus(employee.getUserId(), "disabled"));
+        assertThrows(AccessDeniedException.class, () -> service.resetPassword(employee.getUserId(), "newpass9"));
+        assertThrows(AccessDeniedException.class, () -> service.deleteUser(employee.getUserId()));
+        loginAs("localdealer");
+        assertThrows(AccessDeniedException.class, () -> service.deleteWorkspaceUser(outside.getUserId()));
+        assertThrows(AccessDeniedException.class, () -> service.deleteWorkspaceUser(specialist.getUserId()));
+        service.updateWorkspaceStatus(employee.getUserId(), "disabled");
+        assertEquals("disabled", employee.getStatus());
+        service.resetWorkspacePassword(employee.getUserId(), "newpass9");
+        assertTrue(PasswordHasher.matches("newpass9", employee.getPasswordHash()));
+        service.deleteWorkspaceUser(employee.getUserId());
+        assertNull(users.get(employee.getUserId()));
     }
 
     @Test void disableRulesAndSessionInvalidation() {
         OfficeUser root = addUser("root", "ADMIN", "active");
-        OfficeUser bob = addUser("bob", "USER", "active");
+        OfficeUser bob = addUser("bob", "DATA_ENTRY", "active");
         loginAs("root");
         // 系统管理员账号（含自己）不可被停用
         assertEquals("不能操作系统管理员账号", assertThrows(BusinessException.class,
@@ -173,6 +213,7 @@ class OfficeUserAdminServiceTest {
     @Test void resetPasswordChangesHashAndInvalidatesSessions() {
         OfficeUser root = addUser("root", "ADMIN", "active");
         OfficeUser bob = addUser("bob", "USER", "active");
+        bob.setSource("FACTORY_SALES");
         loginAs("root");
         assertEquals("新密码至少 6 位", assertThrows(BusinessException.class,
             () -> service.resetPassword(bob.getUserId(), "123")).getMessage());
@@ -190,13 +231,12 @@ class OfficeUserAdminServiceTest {
     @Test void teamLeaderCanBeDisabledButMustHandOverBeforeDeletion() {
         addUser("root", "ADMIN", "active");
         var employee = addUser("teamlead", "USER", "active");
-        employee.setWorkspaceId("W");
-        loginAs("root");
+        assignToDealer(employee);
         when(workspaceMapper.leadsTeam(employee.getUserId())).thenReturn(true);
-        service.updateStatus(employee.getUserId(), "disabled");
+        service.updateWorkspaceStatus(employee.getUserId(), "disabled");
         assertEquals("disabled", employee.getStatus());
         verify(workspaceMapper).invalidateTeamRosters(employee.getUserId());
-        assertTrue(assertThrows(BusinessException.class, () -> service.deleteUser(employee.getUserId()))
+        assertTrue(assertThrows(BusinessException.class, () -> service.deleteWorkspaceUser(employee.getUserId()))
             .getMessage().contains("组长"));
         assertTrue(users.containsKey(employee.getUserId()));
     }
@@ -204,17 +244,17 @@ class OfficeUserAdminServiceTest {
     @Test void deleteUserRemovesCollaboratorMembershipsAndSessions() {
         addUser("root", "ADMIN", "active");
         OfficeUser bob = addUser("bob", "USER", "active");
-        loginAs("root");
+        assignToDealer(bob);
         addMember("P1", bob.getUserId(), OfficeProjectMember.ROLE_COLLABORATOR);
         addMember("P2", bob.getUserId(), OfficeProjectMember.ROLE_COLLABORATOR);
         addSession(bob.getUserId(), "S1");
 
-        service.deleteUser(bob.getUserId());
+        service.deleteWorkspaceUser(bob.getUserId());
         assertNull(users.get(bob.getUserId()));
         assertTrue(members.isEmpty());
         assertTrue(sessions.isEmpty());
         assertEquals("用户不存在", assertThrows(BusinessException.class,
-            () -> service.deleteUser(bob.getUserId())).getMessage());
+            () -> service.deleteWorkspaceUser(bob.getUserId())).getMessage());
     }
 
     @Test void deleteUserBlocksAdminLeaderAndWorkspaceOwner() {
@@ -226,8 +266,9 @@ class OfficeUserAdminServiceTest {
             () -> service.deleteUser(root.getUserId())).getMessage());
 
         addMember("P1", bob.getUserId(), OfficeProjectMember.ROLE_LEADER);
+        assignToDealer(bob);
         assertEquals("该用户仍是 1 个项目的负责人，请先在项目中更换负责人", assertThrows(BusinessException.class,
-            () -> service.deleteUser(bob.getUserId())).getMessage());
+            () -> service.deleteWorkspaceUser(bob.getUserId())).getMessage());
         assertNotNull(users.get(bob.getUserId()));
 
         // 开发模式无操作人身份：目标角色规则仍生效

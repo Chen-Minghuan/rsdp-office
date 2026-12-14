@@ -197,13 +197,32 @@ public class ProjectQuotationService {
     }
 
     public ProjectQuotationRecordDto latest(String projectId) {
+        return latest(projectId, true);
+    }
+
+    private ProjectQuotationRecordDto latest(String projectId, boolean includeProfit) {
         accessService.requirePermission(projectId, OfficeProjectPermission.QUOTE_READ);
         OfficeQuotation quotation = findLatest(projectId, true);
         if (quotation == null) {
             return null;
         }
         List<OfficeQuotationLine> rows = quotationLineMapper.findByQuotationId(quotation.getQuotationId());
-        return visibleRecord(projectId, quotation, rows);
+        ProjectQuotationRecordDto record = visibleRecord(projectId, quotation, rows);
+        if (includeProfit && accessService.canViewQuotationProfit(projectId)) {
+            record.setGoodsGrossProfit(goodsGrossProfit(rows));
+        }
+        return record;
+    }
+
+    private BigDecimal goodsGrossProfit(List<OfficeQuotationLine> rows) {
+        if (rows.isEmpty()) return null;
+        BigDecimal profit = BigDecimal.ZERO;
+        for (OfficeQuotationLine row : rows) {
+            if (row.getFactoryPrice() == null || row.getUnitPrice() == null) return null;
+            profit = profit.add(row.getUnitPrice().subtract(row.getFactoryPrice())
+                .multiply(BigDecimal.valueOf(row.getQty())));
+        }
+        return QuotationPricing.money(profit);
     }
 
     /** 最新报价和按历史 ID 导出的报价采用相同的成本与系数可见规则。 */
@@ -260,7 +279,7 @@ public class ProjectQuotationService {
 
     public ProjectQuotationRecordDto latestForExport(String projectId) {
         accessService.requirePermission(projectId, OfficeProjectPermission.EXPORT_QUOTE);
-        ProjectQuotationRecordDto record = latest(projectId);
+        ProjectQuotationRecordDto record = latest(projectId, false);
         if (record == null) throw new BusinessException("项目暂无已确认报价");
         return record;
     }

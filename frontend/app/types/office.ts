@@ -298,6 +298,7 @@ export interface ProjectQuotationRecord {
   pricingMode: QuotationPricingMode
   pricingValue: number
   goodsTotal: number
+  goodsGrossProfit?: number
   serviceFee: number
   logisticsFee: number
   fees: QuotationFee[]

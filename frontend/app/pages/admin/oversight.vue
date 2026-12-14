@@ -4,6 +4,7 @@ import { useDealerOversight } from '~/composables/useDealerOversight'
 import { projectStatusOptions, type ProjectStatusFilter } from '~/utils/projectStatus'
 
 const { user } = useAuth()
+const route = useRoute()
 const authorized = computed(() => authEnabled && user.value?.role === 'ADMIN')
 const { workspaceId, projectId, list, area, project } = useDealerOversight()
 const { data: dealers, loading, error } = list
@@ -48,6 +49,9 @@ function resetFilters() {
   status.value = 'ALL'
 }
 watch(() => user.value?.userId, () => { workspaceId.value = ''; search.value = '' })
+watch(() => [authorized.value, route.query.workspaceId, dealers.value] as const, ([admin, requested, areas]) => {
+  if (admin && typeof requested === 'string' && areas?.some(area => area.workspaceId === requested)) workspaceId.value = requested
+}, { immediate: true })
 watch(workspaceId, () => { section.value = 'projects'; resetFilters() }, { flush: 'sync' })
 watch(section, resetFilters)
 watch([filter, status], () => { projectId.value = '' })
@@ -56,7 +60,7 @@ function refresh() {
   if (workspaceId.value) area.reload()
   else list.reload()
 }
-// 返回浏览器标签页后需重新打开项目，让后端按最新授权重新裁剪业务和财务资料。
+// 标签页隐藏时收起客户需求，返回后由管理员重新展开。
 function clearHiddenProject() {
   if (document.hidden) projectId.value = ''
 }
@@ -74,7 +78,6 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', clearHidd
             <h1 class="text-xl font-semibold">经销区监管</h1>
             <span class="flex items-center gap-1 bg-accent-tint px-2 py-1 text-xs text-accent-ink"><AppIcon name="eye" size="4" />只读</span>
           </div>
-          <p class="mt-1 leading-6 text-muted">人员分工和项目进度由经销商管理。业务、财务资料由各区主号分别授权。</p>
         </div>
         <button type="button" class="flex items-center gap-1.5 border border-line px-3 py-2 hover:bg-bg disabled:opacity-50"
           :disabled="loading || areaLoading" @click="refresh"><AppIcon name="reset" size="4" />刷新</button>
@@ -138,10 +141,13 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', clearHidd
                 主号 {{ detail.overview.ownerDisplayName }} · {{ detail.overview.ownerUsername }}
                 <span v-if="detail.overview.ownerStatus !== 'active'" class="text-red-700">已停用</span>
               </p>
-              <p class="mt-1 text-xs leading-5 text-muted">在用员工 {{ detail.overview.activeEmployeeCount }} / {{ detail.overview.employeeCount }}
-                · 业务{{ detail.businessEnabled ? '已授权' : '未授权' }} · 财务{{ detail.financeEnabled ? '已授权' : '未授权' }}</p>
+              <p class="mt-1 text-xs leading-5 text-muted">在用员工 {{ detail.overview.activeEmployeeCount }} / {{ detail.overview.employeeCount }}</p>
             </div>
-            <DealerOversightProgress :counts="detail.overview" />
+            <div>
+              <DealerOversightProgress :counts="detail.overview" />
+              <NuxtLink :to="{ path: '/workspace/project-activity', query: { workspaceId } }"
+                class="mt-2 inline-block text-sm font-semibold text-accent-ink hover:underline">查看本区项目动态</NuxtLink>
+            </div>
           </div>
           <nav aria-label="经销区信息" class="mt-4 flex flex-wrap gap-1 border-b border-line">
             <button v-for="(name, key) in sections" :key="key" type="button" :aria-pressed="section === key"
@@ -177,7 +183,11 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', clearHidd
                 <p v-else-if="projectError" role="alert" class="bg-red-50 p-4 text-red-800">
                   {{ projectError }} <button class="ml-2 underline" @click="project.reload">重新加载</button>
                 </p>
-                <DealerOversightProject v-else-if="selected?.projectId === item.projectId" :project="selected" />
+                <div v-else-if="selected?.projectId === item.projectId">
+                  <NuxtLink :to="{ path: '/workspace/project-activity', query: { workspaceId, projectId: item.projectId, range: 'all' } }"
+                    class="inline-block px-3 py-2 text-sm font-semibold text-accent-ink hover:underline">查看项目时间线</NuxtLink>
+                  <DealerOversightProject :project="selected" />
+                </div>
               </template>
             </article>
           </template>

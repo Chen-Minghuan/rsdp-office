@@ -58,7 +58,7 @@ public class LocalProductService {
 
     public Page list(int page, String search, String status) {
         OfficeUser user = requireMember();
-        return listInScope(LocalCatalogReader.Scope.forUser(user), page, search, canWrite(user), normalizeShelf(status));
+        return listInScope(LocalCatalogReader.Scope.forUser(user), page, search, canWrite(user, currentUser), normalizeShelf(status));
     }
 
     Page listInWorkspace(String workspace, int page, String search, boolean canWrite) {
@@ -83,7 +83,7 @@ public class LocalProductService {
     public ShelfResult shelf(ShelfRequest request) {
         OfficeUser user = requireWriter();
         String workspace = user.getWorkspaceId();
-        lockWorkspace(workspace);
+        lockWorkspaceForWriter(user);
         List<ShelfProduct> products = validatedProducts(request);
         String target = request.shelfStatus().strip();
         List<String> sortedIds = products.stream().map(ShelfProduct::id).sorted().toList();
@@ -151,7 +151,7 @@ public class LocalProductService {
     public void delete(String productId) {
         OfficeUser user = requireWriter();
         String workspace = user.getWorkspaceId();
-        lockWorkspace(workspace);
+        lockWorkspaceForWriter(user);
         if (productId == null || productId.isBlank()) throw new BusinessException("商品编号不能为空");
         String id = productId.strip();
         workspace = productWorkspace(user, id);
@@ -277,7 +277,7 @@ public class LocalProductService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Detail detail(String productId) {
         OfficeUser user = currentUser.currentUser();
-        return detailInWorkspace(productWorkspace(user, productId), productId, canWrite(user), canPrice(user));
+        return detailInWorkspace(productWorkspace(user, productId), productId, canWrite(user, currentUser), canPrice(user));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -339,7 +339,7 @@ public class LocalProductService {
         }
         String boundFactory = boundFactory(workspace);
         // 商品维护与同步共用事务锁，保护共享目录的型号唯一及原来源名额、批次和版本。
-        lockWorkspace(workspace);
+        lockWorkspaceForWriter(user);
         boolean usesPreview = request.previewId() != null;
         boolean hashRequest = usesPreview || request.skipExisting();
         String requestHash = hashRequest ? hash(writeJson(request)) : null;
@@ -557,8 +557,16 @@ public class LocalProductService {
 
     OfficeUser requireWriter() {
         OfficeUser user = requireMember();
-        if (!canWrite(user)) throw new AccessDeniedException("当前账号没有商品录入权限");
+        if (!canWrite(user, currentUser)) throw new AccessDeniedException("当前账号没有商品录入权限");
         return user;
+    }
+
+    private void lockWorkspaceForWriter(OfficeUser user) {
+        lockWorkspace(user.getWorkspaceId());
+        // 工作区转为经销区时使用同一商品库锁，持锁后复核工厂员工授权。
+        if ("USER".equals(user.getRole()) && !canWrite(user, currentUser)) {
+            throw new AccessDeniedException("当前账号没有商品录入权限");
+        }
     }
 
     String boundFactory(String workspace) {
@@ -596,11 +604,12 @@ public class LocalProductService {
             && !user.getWorkspaceId().isBlank() && !Boolean.TRUE.equals(user.getIsSystemAdmin());
     }
 
-    public static boolean canWrite(OfficeUser user) {
+    public static boolean canWrite(OfficeUser user, CurrentUserService users) {
         return user != null && user.getWorkspaceId() != null && !user.getWorkspaceId().isBlank()
             && !Boolean.TRUE.equals(user.getIsSystemAdmin()) && !OfficeProjectAccessService.isFactorySales(user)
             && ("DEALER".equals(user.getRole()) || canPrice(user)
-                || "USER".equals(user.getRole()) && Boolean.TRUE.equals(user.getProductEntryEnabled()));
+                || "USER".equals(user.getRole()) && Boolean.TRUE.equals(user.getProductEntryEnabled())
+                    && users.hasFactoryProductEntry(user));
     }
 
     Input normalize(Input input, String boundFactory) {

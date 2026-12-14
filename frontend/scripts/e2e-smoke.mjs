@@ -26,6 +26,7 @@ if (process.env.MOCK_API === '1') {
     const request = route.request()
     const { pathname } = new URL(request.url())
     const respond = data => route.fulfill({ json: { code: 200, message: '成功', data } })
+    if (pathname === '/api/v1/office/project-activity') return respond({ items: [], nextCursor: null })
     if (pathname === '/api/v1/office/projects' && request.method() === 'GET') return respond([defaultProject])
     if (pathname === '/api/v1/office/products') return respond([product])
     if (pathname.endsWith('/canvas')) {

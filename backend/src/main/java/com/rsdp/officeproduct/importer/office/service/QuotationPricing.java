@@ -10,9 +10,12 @@ import java.math.RoundingMode;
 record QuotationPricing(Mode mode, BigDecimal value, String workspaceId) {
     boolean managed() { return workspaceId != null; }
 
-    static BigDecimal projectUnitPrice(BigDecimal factoryPrice, BigDecimal coefficient) {
+    static BigDecimal projectUnitPrice(BigDecimal factoryPrice, BigDecimal coefficient, Mode mode) {
         if (factoryPrice == null) return null;
-        BigDecimal unit = money(factoryPrice.multiply(coefficient));
+        // 经销区两种方式均直接舍入到分，避免先舍入到角或先将毛利率换算成近似倍数。
+        BigDecimal unit = mode == Mode.MARGIN
+            ? factoryPrice.divide(BigDecimal.ONE.subtract(coefficient), 2, RoundingMode.HALF_UP)
+            : money(factoryPrice.multiply(coefficient));
         return unit.signum() > 0 ? unit : null;
     }
 
@@ -24,11 +27,11 @@ record QuotationPricing(Mode mode, BigDecimal value, String workspaceId) {
     }
 
     BigDecimal unitPrice(BigDecimal factoryPrice) {
-        return managed() ? projectUnitPrice(factoryPrice, value) : mode.calculate(factoryPrice, value);
+        return managed() ? projectUnitPrice(factoryPrice, value, mode) : mode.calculate(factoryPrice, value);
     }
 
     BigDecimal roundAmount(BigDecimal amount) {
-        return mode == Mode.MARGIN ? amount.setScale(MARGIN_AMOUNT_SCALE, RoundingMode.HALF_UP) : money(amount);
+        return !managed() && mode == Mode.MARGIN ? amount.setScale(MARGIN_AMOUNT_SCALE, RoundingMode.HALF_UP) : money(amount);
     }
 
     private static final int MARGIN_AMOUNT_SCALE = 1;

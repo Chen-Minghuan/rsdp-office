@@ -7,7 +7,7 @@ import { chromium } from 'playwright'
 // 项目成员权限 UI 回归：独立端口 + 模拟 API。
 // 覆盖：主号勾选权限的级联规则与 PUT 请求体（权限真实发出）、取消「项目查看」级联清空、
 // 无改动不发请求、协作者只能添加成员、报价和导出入口按授权显示、
-// 报价查看与报价导出分离、毛利字段随 pricingMode 为 null 隐藏（后端 MARGIN_READ 软校验契约）、
+// 报价查看与报价导出分离、授权负责人的商品毛利合计不依赖价格参数或出厂价、
 // 新协作者可继续添加、厂家业务员只读、负责人可移出、工厂主号不能新建项目。
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const reservation = createServer()
@@ -52,9 +52,10 @@ try {
     floors: [{ floorId, projectId, name: '1F', sortOrder: 0, referenceImages: [] }],
   }
   const putBodies = []
+  const createBodies = []
   const candidateQueries = []
   const projects = [project]
-  // 模拟无 MARGIN_READ 时后端置 null 的软校验契约：pricingMode/pricingValue/factoryPrice 均为 null
+  // 报价回读不传原价或计价参数，只有授权负责人能收到商品毛利合计。
   const quotationRecord = {
     quotationId: 'QT-1', projectId, projectName: '权限测试项目', revision: 1, status: 'CONFIRMED',
     pricingMode: null, pricingValue: null, totalAmount: 412.8, missingPriceLines: 0,
@@ -70,6 +71,20 @@ try {
     const path = new URL(request.url()).pathname
     const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: '成功', data }) })
     if (path === '/api/v1/office/projects' && request.method() === 'GET') return respond(projects)
+    if (path === '/api/v1/office/projects' && request.method() === 'POST') {
+      const body = request.postDataJSON()
+      createBodies.push(body)
+      const created = {
+        ...project, projectId: 'NEW-PROJECT', name: body.name,
+        leader: { ...directory[body.leaderUserId], role: 'LEADER', permissions: ['READ'] },
+        collaborators: body.collaboratorUserIds.map(id => ({ ...directory[id], role: 'COLLABORATOR', permissions: ['READ'] })),
+        floors: body.floors.map((floor, index) => ({
+          ...floor, floorId: 'NEW-FLOOR-' + index, projectId: 'NEW-PROJECT', sortOrder: index, referenceImages: [],
+        })),
+      }
+      projects.push(created)
+      return respond(created)
+    }
     if (path === '/api/v1/office/projects/budgets') return respond({})
     if (path === '/api/v1/office/users/assignable') {
       candidateQueries.push(new URL(request.url()).searchParams)
@@ -201,7 +216,7 @@ try {
   assert.equal(await page.getByRole('link', { name: /返回继续设计/ }).count(), 0, '无 EDIT 时不得显示返回继续设计入口')
   await page.getByRole('link', { name: /查看空间总览/ }).waitFor()
 
-  // 场景 4（QUOTE_READ 无 EXPORT_QUOTE）：报价可见、导出隐藏；pricingMode 为 null 时毛利字段不展示
+  // 场景 4（QUOTE_READ 无 EXPORT_QUOTE）：报价可见，导出及毛利隐藏。
   project.collaborators[0].permissions = ['READ', 'QUOTE_READ']
   await page.goto(benchUrl, { waitUntil: 'networkidle' })
   await page.locator('[data-testid="workspace-center-trigger"]').click()
@@ -211,13 +226,25 @@ try {
   await page.goto(`${baseUrl}/workspace/quotes`, { waitUntil: 'networkidle' })
   await page.getByText('行政桌 1200').waitFor()
   await page.getByText('报价合计 ¥412.8').waitFor()
-  assert.equal(await page.getByRole('columnheader', { name: '出厂价' }).count(), 0, 'pricingMode 为 null（无毛利查看）时不得显示出厂价列')
-  assert.equal(await page.getByRole('columnheader', { name: '商品毛利' }).count(), 0, 'pricingMode 为 null（无毛利查看）时不得显示商品毛利列')
+  assert.equal(await page.getByRole('columnheader', { name: '出厂价' }).count(), 0)
+  assert.equal(await page.getByTestId('quotation-goods-profit').count(), 0, '协作者不显示毛利')
   assert.equal(await page.getByRole('button', { name: '导出已确认报价' }).count(), 0, '无 EXPORT_QUOTE 时不得显示导出已确认报价按钮')
   project.collaborators[0].permissions = ['READ', 'QUOTE_READ', 'EXPORT_QUOTE']
   await page.reload({ waitUntil: 'networkidle' })
   await page.getByText('行政桌 1200').waitFor()
   await page.getByRole('button', { name: '导出已确认报价' }).waitFor()
+
+  const previousLeaderPermissions = project.leader.permissions
+  project.leader.permissions = ['READ', 'QUOTE_READ', 'MARGIN_READ']
+  authUser = { ...directory['LEAD-1'], role: 'USER' }
+  quotationRecord.goodsGrossProfit = 112.8
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('quotation-goods-profit').getByText('商品毛利合计 ¥112.80').waitFor()
+  assert.equal(await page.getByRole('columnheader', { name: '出厂价' }).count(), 0)
+  assert.equal(await page.getByText(/报价系数|毛利率/).count(), 0)
+  project.leader.permissions = previousLeaderPermissions
+  authUser = collaboratorAccount
+  delete quotationRecord.goodsGrossProfit
 
   // 场景 5：协作者能添加、能撤销本次选择，不能移出已加入的人或授权。
   project.collaborators[0].permissions = ['READ']
@@ -320,6 +347,24 @@ try {
   await openSettings()
   assert.equal(await dialog.getByRole('button', { name: /移出成员|取消添加/ }).count(), 0)
   assert.equal(putBodies.length, beforeSwitch)
+  // 项目负责人按经销区获得创建入口，在当前协作的项目页面也可以新建。
+  authUser = { ...collaboratorAccount, workspaceType: 'DEALER' }
+  await page.goto(benchUrl, { waitUntil: 'networkidle' })
+  await tree.getByRole('button', { name: /新建项目/ }).click()
+  const create = page.locator('form', { has: page.getByRole('heading', { name: '创建办公项目' }) })
+  const leadField = create.getByTestId('leader-select')
+  assert.ok(await leadField.isDisabled())
+  assert.equal(await leadField.inputValue(), 'COLLAB-1')
+  await create.getByPlaceholder(/深圳 XX/).fill('负责人新建项目')
+  await create.getByTestId('collaborator-option').filter({ hasText: '协作丙' }).click()
+  await create.getByRole('button', { name: '创建项目', exact: true }).click()
+  await create.waitFor({ state: 'detached' })
+  assert.equal(createBodies.length, 1)
+  assert.equal(createBodies[0].name, '负责人新建项目')
+  assert.equal(createBodies[0].leaderUserId, 'COLLAB-1')
+  assert.deepEqual(createBodies[0].collaboratorUserIds, ['USR-3'])
+  assert.equal('teamIds' in createBodies[0], false)
+  await tree.getByText('负责人新建项目', { exact: true }).waitFor()
 
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
   console.log('项目成员权限 UI 回归通过，覆盖权限勾选与回读、报价与导出、协作者连续邀请、负责人移出、厂家只读和工厂主号创建限制。API 全部模拟。')

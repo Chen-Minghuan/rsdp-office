@@ -196,7 +196,7 @@ class OfficeWorkspaceServiceTest {
 
         loginAs("weihao-office");
         assertEquals("FACTORY", service.myWorkspace().getWorkspaceType());
-        assertTrue(LocalProductService.canWrite(users.get(workspace.getOwnerUserId())));
+        assertTrue(LocalProductService.canWrite(users.get(workspace.getOwnerUserId()), mock(CurrentUserService.class)));
         assertThrows(AccessDeniedException.class, () -> service.createWorkspaceUser(accountRequest("weihao-staff", null)));
         assertThrows(AccessDeniedException.class,
             () -> service.adminUpdateWorkspaceType(workspace.getWorkspaceId(), "DEALER"));
@@ -205,7 +205,7 @@ class OfficeWorkspaceServiceTest {
     @Test void adminCreateWorkspaceValidatesInput() {
         assertEquals("工作区名称不能为空", assertThrows(BusinessException.class,
             () -> service.adminCreateWorkspace(workspaceRequest(" ", "dealer1"))).getMessage());
-        assertEquals("用户名需为 2-32 位字母、数字或 _ . -", assertThrows(BusinessException.class,
+        assertEquals("账号需为 2-32 位字母、数字或 _ . -", assertThrows(BusinessException.class,
             () -> service.adminCreateWorkspace(workspaceRequest("经销商", "坏 名"))).getMessage());
         var shortPassword = workspaceRequest("经销商", "dealer1");
         shortPassword.setOwnerPassword("123");
@@ -213,7 +213,7 @@ class OfficeWorkspaceServiceTest {
             () -> service.adminCreateWorkspace(shortPassword)).getMessage());
 
         addUser("dealer1", "DEALER", null);
-        assertEquals("用户名已存在", assertThrows(BusinessException.class,
+        assertEquals("账号已存在", assertThrows(BusinessException.class,
             () -> service.adminCreateWorkspace(workspaceRequest("经销商", "dealer1"))).getMessage());
         assertTrue(workspaces.isEmpty());
         assertTrue(auditLogs.isEmpty());
@@ -261,7 +261,7 @@ class OfficeWorkspaceServiceTest {
         assertEquals("DATA_ENTRY", entry.accountRole());
         assertEquals("DATA_ENTRY", entry.getSource());
         assertTrue(result.isProductEntryEnabled());
-        assertTrue(LocalProductService.canWrite(entry));
+        assertTrue(LocalProductService.canWrite(entry, mock(CurrentUserService.class)));
         assertEquals(dealer.getWorkspaceId(), entry.getWorkspaceId());
         assertFalse(OfficeProjectAccessService.isFactorySales(entry));
         assertNotEquals(request.password(), entry.getPasswordHash());
@@ -286,7 +286,7 @@ class OfficeWorkspaceServiceTest {
 
         assertThrows(AccessDeniedException.class, () -> service.createWorkspaceUser(accountRequest("bob", "factory_sales")));
         assertThrows(AccessDeniedException.class, () -> service.createWorkspaceUser(accountRequest("carol", "ADMIN")));
-        assertEquals("用户名已存在", assertThrows(BusinessException.class,
+        assertEquals("账号已存在", assertThrows(BusinessException.class,
             () -> service.createWorkspaceUser(accountRequest("alice", null))).getMessage());
 
         // 其他工作区账号不出现在本工作区列表
@@ -325,13 +325,22 @@ class OfficeWorkspaceServiceTest {
         assertNotEquals(request.password(), sales.getPasswordHash());
         assertEquals("USR-admin", auditLogs.get(auditLogs.size() - 1).getActorUserId());
         sales.setProductEntryEnabled(true); // 历史录入标记不能绕过业务员限制
-        assertFalse(LocalProductService.canWrite(sales));
+        assertFalse(LocalProductService.canWrite(sales, mock(CurrentUserService.class)));
         assertThrows(BusinessException.class, () -> salesService.setVisibility(factory.getOwnerUserId(), dealerId, true));
         assertThrows(BusinessException.class, () -> salesService.setVisibility(sales.getUserId(), factory.getWorkspaceId(), true));
         assertThrows(BusinessException.class, () -> salesService.setVisibility(sales.getUserId(), dealerId, null));
         sales.setStatus("disabled");
         assertThrows(BusinessException.class, () -> salesService.setVisibility(sales.getUserId(), dealerId, true));
         verifyNoInteractions(salesMapper);
+    }
+
+    @Test void dealerOwnerCannotDelegateProductEntryToEmployees() {
+        var area = service.adminCreateWorkspace(workspaceRequest("华东经销区", "dealer-east"));
+        var employee = addUser("employee", "USER", area.getWorkspaceId());
+        loginAs("dealer-east");
+        var error = assertThrows(AccessDeniedException.class, () -> service.setProductEntry(employee.getUserId(), true));
+        assertTrue(error.getMessage().contains("不能分配商品录入权限"));
+        assertFalse(Boolean.TRUE.equals(employee.getProductEntryEnabled()));
     }
 
     @Test void dealerEndpointsRejectNonDealerAndDevMode() {

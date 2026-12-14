@@ -406,6 +406,44 @@ class ProjectQuotationServiceTest {
     }
 
     @Test
+    void confirmedGoodsProfitIsIndependentOfCostFieldsAndOnlyReturnedToGrantedLeader() {
+        when(links.usesOfficePrices()).thenReturn(true);
+        OfficeQuotation quote = new OfficeQuotation();
+        quote.setProjectId(PROJECT_ID);
+        quote.setQuotationId("QT-MARGIN");
+        quote.setStatus("CONFIRMED");
+        quote.setFeesJson("[{\"name\":\"服务费\",\"amount\":50}]");
+        quote.setPricingMode("COEFFICIENT");
+        quote.setPricingValue(new BigDecimal("1.45"));
+        OfficeQuotationLine line = new OfficeQuotationLine();
+        line.setQty(2);
+        line.setFactoryPrice(new BigDecimal("888"));
+        line.setUnitPrice(new BigDecimal("1287.60"));
+        when(quotationMapper.selectOne(any())).thenReturn(quote);
+        when(quotationMapper.selectById(quote.getQuotationId())).thenReturn(quote);
+        when(quotationLineMapper.findByQuotationId(quote.getQuotationId())).thenReturn(List.of(line));
+        when(accessService.canViewQuotationProfit(PROJECT_ID)).thenReturn(true);
+        ProjectQuotationService service = service();
+
+        var visible = service.latest(PROJECT_ID);
+        assertAmount("799.20", visible.getGoodsGrossProfit());
+        assertAmount("50", visible.getServiceFee());
+        assertNull(visible.getPricingMode());
+        assertNull(visible.getPricingValue());
+        assertNull(visible.getLines().getFirst().getFactoryPrice());
+        assertNull(service.latestForExport(PROJECT_ID).getGoodsGrossProfit());
+        assertNull(service.forExportById(PROJECT_ID, quote.getQuotationId()).getGoodsGrossProfit());
+
+        line.setUnitPrice(line.getFactoryPrice());
+        assertAmount("0", service.latest(PROJECT_ID).getGoodsGrossProfit());
+        line.setFactoryPrice(null);
+        assertNull(service.latest(PROJECT_ID).getGoodsGrossProfit());
+        line.setFactoryPrice(new BigDecimal("888"));
+        when(accessService.canViewQuotationProfit(PROJECT_ID)).thenReturn(false);
+        assertNull(service.latest(PROJECT_ID).getGoodsGrossProfit());
+    }
+
+    @Test
     void previewConfirmationUsesSameTotalsWithoutPersistence() {
         stubScenario(true);
         ConfirmProjectQuotationRequest request = request("COEFFICIENT", "1.25", "100", "50",
@@ -784,7 +822,7 @@ class ProjectQuotationServiceTest {
         stubScenario(true);
         when(links.usesOfficePrices()).thenReturn(true);
         when(visibility.resolveViewMode()).thenReturn("full");
-        var rule = new OfficePricingService.Rule(PROJECT_ID, "WS-1", new BigDecimal("1.275"));
+        var rule = new OfficePricingService.Rule(PROJECT_ID, "WS-1", new BigDecimal("1.275"), QuotationPricing.Mode.COEFFICIENT);
         when(pricing.rules(any())).thenReturn(Map.of(PROJECT_ID, rule));
         var desk = product("V-DESK", "OFFICE-LOCAL-DESK", "录入的桌", "常规");
         desk.setPrice(new BigDecimal("888.00"));
@@ -827,8 +865,44 @@ class ProjectQuotationServiceTest {
     }
 
     @Test
+    void dealerMarginPricesUseCentsAcrossCatalogBudgetDraftAndConfirmation() {
+        stubScenario(true);
+        when(links.usesOfficePrices()).thenReturn(true);
+        when(visibility.resolveViewMode()).thenReturn("full");
+        var rule = new OfficePricingService.Rule(PROJECT_ID, "WS-1", new BigDecimal("0.20"), QuotationPricing.Mode.MARGIN);
+        when(pricing.rules(any())).thenReturn(Map.of(PROJECT_ID, rule));
+        var desk = product("V-DESK", "OFFICE-LOCAL-DESK", "桌", "常规");
+        when(localProducts.byVariantReferences(any())).thenReturn(Map.of("V-DESK", desk));
+        when(localProducts.factoryPrices(anyString(), any())).thenReturn(Map.of("V-DESK", new BigDecimal("123.45")));
+        var catalog = new QuotationCatalog(catalogGateway, localProducts, links, visibility, pricing);
+        assertAmount("154.31", catalog.projectBudgetPrices("full", Set.of(PROJECT_ID), Set.of("V-DESK"))
+            .apply(PROJECT_ID, "V-DESK"));
+        assertAmount("154.31", catalog.forFloor(FLOOR_ID, PROJECT_ID, List.of(desk), false, true).getFirst().getPrice());
+        var service = service();
+        var preview = service.preview(PROJECT_ID, "COEFFICIENT", new BigDecimal("1.5"));
+        assertEquals("MARGIN", preview.getPricingMode());
+        assertAmount("0.2", preview.getPricingValue());
+        var spaces = preview.getFloors().getFirst().getSpaces();
+        assertAmount("154.31", spaces.getFirst().getLines().getFirst().getUnitPrice());
+        assertAmount("308.62", spaces.getFirst().getLines().getFirst().getSubtotal());
+        assertAmount("125.00", spaces.getLast().getLines().getFirst().getUnitPrice());
+        var draft = request("COEFFICIENT", "0.20", "0", "0", List.of(confirmLine("V-DESK", 2, "154.31")));
+        assertEquals(409, assertThrows(BusinessException.class, () -> service.confirm(PROJECT_ID, draft)).getCode());
+        assertThrows(BusinessException.class, () -> service.draftForExport(PROJECT_ID, draft));
+        draft.setPricingMode("MARGIN");
+        var exported = service.draftForExport(PROJECT_ID, draft);
+        assertNull(exported.getPricingMode());
+        assertAmount("308.62", exported.getTotalAmount());
+        var stored = confirmAndCapture(service, draft);
+        assertEquals("MARGIN", stored.quotation().getPricingMode());
+        assertAmount("0.2", stored.quotation().getPricingValue());
+        assertAmount("154.31", stored.line().getUnitPrice());
+        assertAmount("308.62", stored.quotation().getTotalAmount());
+    }
+
+    @Test
     void subCentProjectPricesStayPendingInBudgetsAndQuotes() {
-        var rule = new OfficePricingService.Rule(PROJECT_ID, "WS-1", new BigDecimal("0.0001"));
+        var rule = new OfficePricingService.Rule(PROJECT_ID, "WS-1", new BigDecimal("0.0001"), QuotationPricing.Mode.COEFFICIENT);
         var cost = new BigDecimal("10");
         assertNull(rule.unitPrice(cost));
         stubScenario(true);
@@ -848,8 +922,8 @@ class ProjectQuotationServiceTest {
 
     @Test
     void sameSharedProductHasSeparateProjectPricesAndSalesOnlyReceiveSelectedFactoryPrices() {
-        var a = new OfficePricingService.Rule("A", "WS-A", new BigDecimal("1.5"));
-        var b = new OfficePricingService.Rule("B", "WS-B", new BigDecimal("2.25"));
+        var a = new OfficePricingService.Rule("A", "WS-A", new BigDecimal("1.5"), QuotationPricing.Mode.COEFFICIENT);
+        var b = new OfficePricingService.Rule("B", "WS-B", new BigDecimal("2.25"), QuotationPricing.Mode.COEFFICIENT);
         when(pricing.rules(any())).thenReturn(Map.of("A", a, "B", b));
         String id = "OFFICE-LOCAL-V1";
         var desk = product(id, "OFFICE-LOCAL-DESK", "桌", "常规");
@@ -875,7 +949,7 @@ class ProjectQuotationServiceTest {
 
     @Test
     void publicQuoteLookupIsSharedOnlyWithinOneCalculationAndRecoversAfterFailure() {
-        var rule = new OfficePricingService.Rule("P", "DEALER", new BigDecimal("1.45"));
+        var rule = new OfficePricingService.Rule("P", "DEALER", new BigDecimal("1.45"), QuotationPricing.Mode.COEFFICIENT);
         when(pricing.rules(any())).thenReturn(Map.of("P", rule));
         var ids = Set.of("V", "V2");
         var variants = Map.of("V", product("V", "R", "桌", "标准"), "V2", product("V2", "R", "桌", "加长"));
@@ -902,7 +976,7 @@ class ProjectQuotationServiceTest {
 
     @Test
     void externalPublicCostsRequireSelectedVariantAndCurrentDealerCatalogAccess() {
-        var rule = new OfficePricingService.Rule("P", "DEALER", new BigDecimal("1.45"));
+        var rule = new OfficePricingService.Rule("P", "DEALER", new BigDecimal("1.45"), QuotationPricing.Mode.COEFFICIENT);
         when(pricing.rules(Set.of("P"))).thenReturn(Map.of("P", rule));
         when(pricing.selectedIds("F")).thenReturn(Set.of("V"));
         var desk = product("V", "R", "桌", "标准");

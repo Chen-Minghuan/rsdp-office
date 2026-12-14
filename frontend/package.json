@@ -17,6 +17,7 @@
     "e2e:product-filters": "node scripts/e2e-product-filters.mjs",
     "e2e:quotes": "node scripts/e2e-quotes.mjs",
     "e2e:account-center": "node scripts/e2e-account-center.mjs",
+    "e2e:workspace-accounts": "node scripts/e2e-workspace-accounts.mjs",
     "e2e:data-entry": "node scripts/e2e-data-entry.mjs",
     "e2e:pricing-coefficients": "node scripts/e2e-pricing-coefficients.mjs",
     "e2e:dealer-oversight": "node scripts/e2e-dealer-oversight.mjs",

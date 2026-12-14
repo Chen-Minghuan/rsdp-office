@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.mapper.OfficeUserMapper;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
@@ -44,6 +45,7 @@ import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanPageMapper;
 import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanSourceSceneMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationEventPublisher;
 import org.mockito.InOrder;
 
 import java.math.BigDecimal;
@@ -211,10 +213,10 @@ class OfficeProjectServiceTest {
         var spatialConfirmationMapper = mock(FloorPlanConfirmationMapper.class);
         var operationReceiptMapper = mock(FloorPlanOperationReceiptMapper.class);
         service = new OfficeProjectService(projectMapper, floorMapper, memberMapper, mock(OfficeProjectTeamService.class), userMapper, access,
-            auditService, new ObjectMapper(), cartMapper, new QuotationCatalog(catalogGateway, mock(LocalOfficeProductCatalog.class), mock(OfficeCatalogLinks.class), sharedCatalogService, mock(OfficePricingService.class)), sharedCatalogService, confirmationMapper,
+            auditService, mock(OfficeProjectActivityWriter.class), new ObjectMapper(), cartMapper, new QuotationCatalog(catalogGateway, mock(LocalOfficeProductCatalog.class), mock(OfficeCatalogLinks.class), sharedCatalogService, mock(OfficePricingService.class)), sharedCatalogService, confirmationMapper,
             canvasMapper, workspaceLocks, renderPreviewMapper, spaceTemplateMapper, analysisMapper, roomMapper,
             sceneRevisionMapper, documentMapper, pageMapper, sourceSceneMapper, designSceneMapper,
-            designRevisionMapper, calibrationMapper, spatialConfirmationMapper, operationReceiptMapper);
+            designRevisionMapper, calibrationMapper, spatialConfirmationMapper, operationReceiptMapper, mock(ApplicationEventPublisher.class));
     }
 
     private OfficeUser activeUser(String userId, String username) {
@@ -845,6 +847,33 @@ class OfficeProjectServiceTest {
         assertTrue(auditLogs.isEmpty());
     }
 
+    @Test void existingProjectLeaderCreatesInOwnWorkspaceWithSelfAsNewLeader() {
+        var creator = activeUserIn("LEAD", "leader", "W1");
+        activeUserIn("COLLAB", "collaborator", "W1");
+        activeUserIn("OTHER", "outside", "W2");
+        when(access.workspaceForProjectCreation()).thenReturn("W1");
+        when(access.currentUserOrNull()).thenReturn(creator);
+        when(access.currentUserId()).thenReturn(creator.getUserId());
+        var request = request("新项目", List.of("一层"));
+        request.setLeaderUserId("COLLAB");
+        assertThrows(AccessDeniedException.class, () -> service.createProject(request));
+        request.setLeaderUserId(null);
+        request.setTeamIds(List.of("TEAM"));
+        assertThrows(AccessDeniedException.class, () -> service.createProject(request));
+        request.setTeamIds(null);
+        request.setCollaboratorUserIds(List.of("OTHER"));
+        assertThrows(BusinessException.class, () -> service.createProject(request));
+        assertTrue(projects.isEmpty());
+
+        request.setCollaboratorUserIds(List.of("COLLAB"));
+        var project = service.createProject(request);
+        assertEquals("W1", projects.get(project.getProjectId()).getWorkspaceId());
+        assertEquals("LEAD", project.getLeader().getUserId());
+        assertEquals(List.of(OfficeProjectPermission.READ), project.getLeader().getPermissions());
+        assertEquals("COLLAB", project.getCollaborators().getFirst().getUserId());
+        assertEquals("LEAD", member(project.getProjectId(), "COLLAB").getAddedBy());
+    }
+
     @Test void assignableUsersScopedToOperatorWorkspaceWhenEnforced() {
         when(access.enforcementEnabled()).thenReturn(true);
         var operator = activeUserIn("USR-1", "alpha", "W1");
@@ -857,6 +886,8 @@ class OfficeProjectServiceTest {
         var result = service.listAssignableUsers(null);
         assertEquals(2, result.size());
         assertTrue(result.stream().noneMatch(user -> user.getUserId().equals("USR-3")));
+        operator.setRole("USER");
+        assertEquals(result, service.listAssignableUsers(null), "可创建项目的负责人能读取本区候选成员");
 
         // 无工作区账号（如系统管理员）看不到任何账号池
         var admin = activeUser("USR-9", "root");

@@ -33,15 +33,6 @@ public interface OfficeWorkspaceMapper extends BaseMapper<OfficeWorkspace> {
     @Select("select exists(select 1 from office_dealer_salesperson where workspace_id = #{workspaceId})")
     boolean hasSalespeople(String workspaceId);
 
-    /** 转为工厂时使已打开的授权表单一并失效，转回经销商也须重新授权。 */
-    @Update("""
-        insert into office_dealer_oversight(workspace_id) values (#{workspaceId})
-        on conflict (workspace_id) do update
-        set business_enabled = false, finance_enabled = false,
-            version = office_dealer_oversight.version + 1, updated_at = now()
-        """)
-    int resetOversightGrants(String workspaceId);
-
     @Select("select workspace_type from office_workspace where workspace_id = #{workspaceId} for no key update")
     String lockWorkspaceType(String workspaceId);
 

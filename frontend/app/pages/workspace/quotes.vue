@@ -2,7 +2,7 @@
 import { authEnabled } from '~/composables/useAuth'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { projectOverviewRoute } from '~/utils/projectBenchRoutes'
-import { validCoefficient } from '~/composables/usePricingCoefficient'
+import { pricingLabel, validCoefficient } from '~/composables/usePricingCoefficient'
 import { createUuid } from '~/utils/uuid'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { localProductId } from '~/utils/catalogProductReference'
@@ -89,7 +89,7 @@ const projectId = ref('')
 const mode = ref<QuotationPricingMode>('COEFFICIENT')
 const coefficient = ref(authEnabled ? 1 : 1.2)
 const marginPercent = ref(35)
-const moneyDigits = computed(() => (preview.value?.pricingMode ?? mode.value) === 'MARGIN' ? 1 : 2)
+const moneyDigits = computed(() => !managed.value && (preview.value?.pricingMode ?? mode.value) === 'MARGIN' ? 1 : 2)
 const moneyStep = computed(() => moneyDigits.value === 1 ? '0.1' : '0.01')
 const overrides = ref<Record<string, RowOverride>>({})
 const fees = ref<FeeRow[]>([createFee('服务费'), createFee('物流搬运安装费')])
@@ -102,7 +102,9 @@ const projects = computed(() => {
 })
 const authorized = computed(() => canPrice.value || projects.value.length > 0)
 const currentProject = computed(() => projects.value.find(project => project.projectId === projectId.value) || null)
-const showRecordCosts = computed(() => !!record.value?.pricingMode && currentProject.value?.leader?.userId === user.value?.userId
+const showRecordProfit = computed(() => record.value?.goodsGrossProfit != null
+  && record.value.projectId === currentProject.value?.projectId
+  && currentProject.value?.leader?.userId === user.value?.userId
   && projectPermissionsFor(currentProject.value, user.value?.userId).includes('MARGIN_READ'))
 const canExport = computed(() => projectPermissionsFor(currentProject.value, user.value?.userId).includes('EXPORT_QUOTE'))
 
@@ -203,7 +205,7 @@ async function loadPreview() {
     const result = await api.previewProjectQuotation(requestProject, mode.value, currentPricingValue())
     if (read !== previewRead || requestProject !== projectId.value) return
     if (result.projectId !== requestProject) throw new Error('项目已切换，请重新试算')
-    if (result.managedPricing && (result.pricingMode !== 'COEFFICIENT' || !validCoefficient(result.pricingValue))) {
+    if (result.managedPricing && !validCoefficient(result.pricingValue, result.pricingMode)) {
       throw new Error('无法核对项目系数，请重新试算')
     }
     preview.value = result
@@ -557,7 +559,10 @@ function recordAmount(value: number | null | undefined) {
 }
 
 function modeLabel() {
-  if (preview.value?.managedPricing) return `出厂价 × 项目系数 ${preview.value.pricingValue}`
+  if (preview.value?.managedPricing) {
+    const { pricingMode, pricingValue } = preview.value
+    return pricingMode === 'MARGIN' ? `出厂价 ÷（1 − ${pricingLabel(pricingValue, pricingMode)}）` : `出厂价 × 项目系数 ${pricingValue}`
+  }
   if (authEnabled) return '公共商品销售价 × ' + coefficient.value
   return mode.value === 'MARGIN' ? `毛利率 ${marginPercent.value}%` : `系数 ${coefficient.value}`
 }
@@ -589,19 +594,16 @@ function modeLabel() {
       <p v-else-if="!record" class="text-sm text-muted">暂无已确认报价</p>
       <div v-if="record" class="overflow-x-auto">
         <p class="mb-3 text-sm font-semibold">报价合计 ¥{{ recordAmount(record.totalAmount) }}</p>
-        <p v-if="showRecordCosts" class="mb-3 text-sm text-muted">{{ record.pricingMode === 'MARGIN' ? `毛利率 ${(record.pricingValue ?? 0) * 100}%` : `报价系数 ${record.pricingValue}` }}</p>
+        <p v-if="showRecordProfit" class="mb-3 text-sm text-muted" data-testid="quotation-goods-profit">商品毛利合计 {{ amount(record.goodsGrossProfit, 2) }}</p>
         <table class="w-full min-w-[480px] text-left text-sm">
           <thead><tr class="border-b border-line">
             <th class="p-2">商品</th><th class="p-2">规格</th><th class="p-2">数量</th>
-            <th v-if="showRecordCosts" class="p-2">出厂价</th><th class="p-2">成交单价</th><th class="p-2">小计</th>
-            <th v-if="showRecordCosts" class="p-2">商品毛利</th>
+            <th class="p-2">成交单价</th><th class="p-2">小计</th>
           </tr></thead>
           <tbody>
             <tr v-for="(line, index) in record.lines" :key="index" class="border-b border-line">
               <td class="p-2">{{ line.productName }}</td><td class="p-2">{{ line.variant || '—' }}</td><td class="p-2">{{ line.qty }}</td>
-              <td v-if="showRecordCosts" class="p-2">{{ recordAmount(line.factoryPrice) }}</td>
               <td class="p-2">{{ recordAmount(line.unitPrice) }}</td><td class="p-2">{{ recordAmount(line.subtotal) }}</td>
-              <td v-if="showRecordCosts" class="p-2">{{ line.factoryPrice != null && line.subtotal != null ? amount(line.subtotal - line.factoryPrice * line.qty) : '—' }}</td>
             </tr>
           </tbody>
         </table>
@@ -634,7 +636,9 @@ function modeLabel() {
               >毛利率</button>
             </div>
             <div v-if="managed" class="flex flex-wrap items-center gap-3 py-2 text-xs text-muted">
-              <span>项目系数 <strong class="text-sm text-ink tabular-nums">{{ preview?.pricingValue }}</strong></span>
+              <span v-if="preview">{{ preview.pricingMode === 'MARGIN' ? '项目毛利率' : '项目系数' }}
+                <strong class="text-sm text-ink tabular-nums">{{ pricingLabel(preview.pricingValue, preview.pricingMode) }}</strong>
+              </span>
               <NuxtLink v-if="currentProject?.floors[0]" class="text-accent-ink underline"
                 :to="projectOverviewRoute(currentProject.floors[0].floorId)">到项目总览调整</NuxtLink>
             </div>
@@ -815,7 +819,7 @@ function modeLabel() {
         </div>
       </div>
 
-      <p v-if="preview" class="mt-2 text-xs text-muted">试算时间 {{ preview.generatedAt }} · {{ managed ? '成交单价由出厂价与项目系数计算。' : '本地商品使用规格参考价，公共商品使用 RSDP 销售价。' }}确认后保存当时的成交价。</p>
+      <p v-if="preview" class="mt-2 text-xs text-muted">试算时间 {{ preview.generatedAt }} · {{ managed ? '成交单价按项目计价方式计算。' : '本地商品使用规格参考价，公共商品使用 RSDP 销售价。' }}确认后保存当时的成交价。</p>
 
       <QuotationPreviewDialog
         v-if="draft"

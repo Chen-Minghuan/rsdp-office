@@ -6,6 +6,7 @@ import { parseFloorNames } from '~/utils/workspaceFloors'
 const emit = defineEmits<{ close: []; created: [] }>()
 const workspace = useWorkspaceStore()
 const { user } = useAuth()
+const createsAsLeader = computed(() => authEnabled && user.value?.role === 'USER')
 const projectName = ref('')
 const customerRequirements = ref('')
 const floorNames = ref(['1F'])
@@ -86,9 +87,10 @@ async function submit() {
           </label>
           <div>
             <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators"
-              :leader-optional="!authEnabled" :leader-disabled="submitting" :can-add="!submitting" :can-remove="!submitting"
+              :leader-optional="!authEnabled" :leader-disabled="submitting || createsAsLeader" :can-add="!submitting" :can-remove="!submitting"
               @assignment="assignment = $event" />
-            <p v-if="authEnabled" class="mt-2 text-xs text-muted">新成员默认拥有项目查看权限。创建项目后，可在「编辑 → 项目成员」中为内部成员调整权限。</p>
+            <p v-if="createsAsLeader" class="mt-2 text-xs text-muted">你将担任新项目的负责人。新成员默认拥有项目查看权限，其他项目权限由经销商主号分配。</p>
+            <p v-else-if="authEnabled" class="mt-2 text-xs text-muted">新成员默认拥有项目查看权限。创建项目后，可在「编辑 → 项目成员」中为内部成员调整权限。</p>
           </div>
           <ProjectReferenceImagesEditor v-model:images="referenceImages" heading="项目图片" item-label="项目图片" :max="1"
             @uploading-change="imageUploading = $event" />

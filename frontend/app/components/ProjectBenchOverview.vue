@@ -20,13 +20,6 @@ const loadedBudget = ref<ProjectBudget>()
 const { storageScope, user } = useAuth()
 const budgetApi = useWorkspaceApi()
 const pricingRevision = ref(0)
-const canSetCoefficient = computed(() => {
-  const actor = user.value
-  if (!authEnabled || !actor || actor.workspaceType !== 'DEALER' || actor.factorySales) return false
-  if (actor.role === 'DEALER') return props.project.canGrantPermissions === true
-  return actor.role === 'USER' && props.project.leader?.userId === actor.userId
-    && !props.project.leader.factorySales && !!props.project.leader.permissions?.includes('READ')
-})
 const workspace = useWorkspaceStore()
 const referenceSaveError = ref('')
 
@@ -103,14 +96,17 @@ function onProposalDateSave(date: string) {
 
 const todayStamp = ref(new Date().toDateString())
 function refreshToday() { todayStamp.value = new Date().toDateString() }
+function refreshBudget() { pricingRevision.value++ }
 let todayTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
   todayTimer = setInterval(refreshToday, 60_000)
   document.addEventListener('visibilitychange', refreshToday)
+  window.addEventListener('office:pricing-changed', refreshBudget)
 })
 onBeforeUnmount(() => {
   clearInterval(todayTimer)
   document.removeEventListener('visibilitychange', refreshToday)
+  window.removeEventListener('office:pricing-changed', refreshBudget)
 })
 
 const proposalDays = computed(() => {
@@ -235,8 +231,7 @@ function roomRoute(zoneId: string) {
       </div>
     </section>
 
-    <PricingCoefficientPanel v-if="canSetCoefficient" :key="`${storageScope}:${project.projectId}`"
-      scope="project" :target-id="project.projectId" @saved="pricingRevision++" />
+    <ProjectActivityTimeline :key="project.projectId" :project-id="project.projectId" />
 
     <section aria-labelledby="planning-heading">
       <div class="flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-neutral-300 pb-3">

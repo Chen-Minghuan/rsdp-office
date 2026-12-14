@@ -57,6 +57,17 @@ class OfficeProjectAccessServiceTest {
             List<String> params = params(call.getArgument(0));
             return members.stream().filter(member -> params.contains(member.getUserId())).toList();
         });
+        when(memberMapper.leadsReadableDealerProject(anyString(), anyString(), eq(1))).thenAnswer(call -> {
+            String userId = call.getArgument(0);
+            String workspaceId = call.getArgument(1);
+            OfficeWorkspace workspace = workspaces.get(workspaceId);
+            return workspace != null && "DEALER".equals(workspace.getWorkspaceType())
+                && members.stream().anyMatch(member -> userId.equals(member.getUserId())
+                    && OfficeProjectMember.ROLE_LEADER.equals(member.getRole())
+                    && OfficeProjectPermission.READ.granted(member.getPermissionFlags())
+                    && projects.containsKey(member.getProjectId())
+                    && workspaceId.equals(projects.get(member.getProjectId()).getWorkspaceId()));
+        });
         when(floorMapper.selectById(anyString())).thenAnswer(call -> floors.get(call.getArgument(0)));
         when(projectMapper.selectById(anyString())).thenAnswer(call -> projects.get(call.getArgument(0)));
         when(projectMapper.selectBatchIds(any())).thenAnswer(call -> {
@@ -152,13 +163,30 @@ class OfficeProjectAccessServiceTest {
         assertTrue(access.accessibleProjectIds().isEmpty());
     }
 
-    @Test void projectCreationRequiresDealerWhoOwnsWorkspace() {
+    @Test void projectCreationAllowsOwnerOrReadableProjectLeaderInOwnDealerWorkspace() {
         addWorkspace("W1", "USR-DEALER");
+        addWorkspace("W2", "USR-OTHER-DEALER");
+        addProject("P1", "W1");
+        addProject("P2", "W2");
         enforcementOn("USR-STAFF", "W1");
         var staff = currentUser.currentUser();
-        staff.setRole("USER");
-        assertEquals("请联系经销商创建项目并分配给你", assertThrows(AccessDeniedException.class,
+        addMember("P2", "USR-STAFF", "LEADER");
+        addMember("P1", "USR-STAFF", "COLLABORATOR");
+        assertEquals("只有本区经销商主号或项目负责人可以创建项目", assertThrows(AccessDeniedException.class,
             access::workspaceForProjectCreation).getMessage());
+
+        var membership = members.getLast();
+        membership.setRole("LEADER");
+        assertEquals("W1", access.workspaceForProjectCreation());
+        staff.setSource("FACTORY_SALES");
+        assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
+        staff.setSource(null);
+        membership.setPermissionFlags(0);
+        assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
+        membership.setPermissionFlags(1);
+        workspaces.get("W1").setWorkspaceType("FACTORY");
+        assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
+        workspaces.get("W1").setWorkspaceType("DEALER");
 
         staff.setRole("ADMIN");
         assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
@@ -245,10 +273,15 @@ class OfficeProjectAccessServiceTest {
             List.of(OfficeProjectPermission.READ, OfficeProjectPermission.QUOTE_READ,
                 OfficeProjectPermission.MARGIN_READ, OfficeProjectPermission.EXPORT_QUOTE)));
         assertThrows(AccessDeniedException.class, () -> access.requirePermission("P1", OfficeProjectPermission.MARGIN_READ));
+        assertFalse(access.canViewQuotationProfit("P1"));
         members.getFirst().setRole(OfficeProjectMember.ROLE_LEADER);
         assertDoesNotThrow(() -> access.requirePermission("P1", OfficeProjectPermission.MARGIN_READ));
+        assertTrue(access.canViewQuotationProfit("P1"));
         assertDoesNotThrow(() -> access.requirePermission("P1", OfficeProjectPermission.EXPORT_QUOTE));
         assertThrows(AccessDeniedException.class, () -> access.requirePermission("P1", OfficeProjectPermission.EDIT));
+        members.getFirst().setPermissionFlags(OfficeProjectPermission.encode(
+            List.of(OfficeProjectPermission.READ, OfficeProjectPermission.QUOTE_READ)));
+        assertFalse(access.canViewQuotationProfit("P1"));
     }
 
     @Test void floorAccessResolvesOwningProjectBeforeMembershipCheck() {

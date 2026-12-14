@@ -55,11 +55,18 @@ export function toRelativeUploadPath(url: string): string {
 }
 
 export function useWorkspaceApi() {
+  const activityVersion = useProjectActivityVersion()
+  async function recordActivity<T>(result: Promise<T>): Promise<T> {
+    const data = await result
+    activityVersion.value++
+    return data
+  }
+
   return {
     listProjects: async () => (await request<ProjectDto[]>('GET', '/api/v1/office/projects?includeBudget=false')).map(projectFromDto),
     listProjectBudgets: () => request<Record<string, ProjectBudget>>('GET', '/api/v1/office/projects/budgets'),
-    updateProjectStatus: (projectId: string, status: import('~/types/workspace').ProjectStatus) => request<{ status: import('~/types/workspace').ProjectStatus }>('PATCH', `/api/v1/office/projects/${encodeURIComponent(projectId)}/status`, { status }),
-    createProject: async (payload: CreateProjectRequest) => projectFromDto(await request<ProjectDto>('POST', '/api/v1/office/projects', {
+    updateProjectStatus: (projectId: string, status: import('~/types/workspace').ProjectStatus) => recordActivity(request<{ status: import('~/types/workspace').ProjectStatus }>('PATCH', `/api/v1/office/projects/${encodeURIComponent(projectId)}/status`, { status })),
+    createProject: async (payload: CreateProjectRequest) => projectFromDto(await recordActivity(request<ProjectDto>('POST', '/api/v1/office/projects', {
       name: payload.projectName,
       customerRequirements: payload.customerRequirements,
       floors: payload.floors.map(floor => ({ name: floor.floorName })),
@@ -68,11 +75,11 @@ export function useWorkspaceApi() {
       teamVersions: payload.teamVersions,
       collaboratorUserIds: payload.collaboratorUserIds?.length ? payload.collaboratorUserIds : undefined,
       referenceImages: payload.referenceImages?.length ? payload.referenceImages : undefined,
-    })),
+    }))),
     addFloor: async (projectId: string, floorName: string) => floorFromDto(await request<FloorDto>('POST', `/api/v1/office/projects/${projectId}/floors`, { name: floorName })),
     updateProject: async (projectId: string, projectName: string) => projectFromDto(await request<ProjectDto>('PATCH', `/api/v1/office/projects/${projectId}`, { name: projectName })),
     updateFloor: async (projectId: string, floorId: string, floorName: string) => floorFromDto(await request<FloorDto>('PATCH', `/api/v1/office/projects/${projectId}/floors/${floorId}`, { name: floorName })),
-    deleteFloor: (projectId: string, floorId: string) => request<null>('DELETE', `/api/v1/office/projects/${projectId}/floors/${floorId}`),
+    deleteFloor: (projectId: string, floorId: string) => recordActivity(request<null>('DELETE', `/api/v1/office/projects/${projectId}/floors/${floorId}`)),
     updateFloorReferences: async (projectId: string, floorId: string, referenceImages: ProjectReferenceImage[]) =>
       floorFromDto(await request<FloorDto>('PUT', `/api/v1/office/projects/${projectId}/floors/${floorId}/references`, { referenceImages })),
     updateRequirements: async (projectId: string, customerRequirements: string) => projectFromDto(await request<ProjectDto>('PATCH', `/api/v1/office/projects/${projectId}/requirements`, { customerRequirements })),
@@ -84,7 +91,7 @@ export function useWorkspaceApi() {
       return request<AssignableUser[]>('GET', `/api/v1/office/users/assignable${query.size ? `?${query}` : ''}`)
     },
     replaceMembers: async (projectId: string, payload: UpdateProjectMembersRequest) =>
-      projectFromDto(await request<ProjectDto>('PUT', `/api/v1/office/projects/${encodeURIComponent(projectId)}/members`, payload)),
+      projectFromDto(await recordActivity(request<ProjectDto>('PUT', `/api/v1/office/projects/${encodeURIComponent(projectId)}/members`, payload))),
     updateReferences: async (projectId: string, referenceImages: ProjectReferenceImage[]) =>
       projectFromDto(await request<ProjectDto>('PATCH', `/api/v1/office/projects/${projectId}/references`, { referenceImages })),
   }

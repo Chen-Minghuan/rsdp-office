@@ -38,10 +38,10 @@ class QuotationCatalog {
     QuotationPricing pricing(OfficeDesignProject project, String mode, BigDecimal value, boolean submitted) {
         var rule = pricingService.rules(Set.of(project.getProjectId())).get(project.getProjectId());
         if (rule == null) return QuotationPricing.of(mode, value, links.usesOfficePrices());
-        if (submitted && (!"COEFFICIENT".equals(mode) || value == null || value.compareTo(rule.coefficient()) != 0)) {
-            throw new BusinessException(409, "项目系数已变化，请按当前项目系数重新试算");
+        if (submitted && (!rule.mode().name().equals(mode) || value == null || value.compareTo(rule.coefficient()) != 0)) {
+            throw new BusinessException(409, "项目计价方式或数值已变化，请重新试算");
         }
-        return new QuotationPricing(QuotationPricing.Mode.COEFFICIENT, rule.coefficient(), rule.workspaceId());
+        return new QuotationPricing(rule.mode(), rule.coefficient(), rule.workspaceId());
     }
 
     void lockForConfirmation(OfficeDesignProject project) {

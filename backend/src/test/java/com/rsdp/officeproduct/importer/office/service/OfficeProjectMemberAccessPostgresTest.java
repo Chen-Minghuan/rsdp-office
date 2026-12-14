@@ -44,6 +44,7 @@ import com.rsdp.officeproduct.importer.util.CurrentUserContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationEventPublisher;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -134,14 +135,14 @@ class OfficeProjectMemberAccessPostgresTest {
         workspaces = session.getMapper(OfficeWorkspaceMapper.class);
         dealerTeams = new OfficeDealerTeamService(currentUser, workspaces, session.getMapper(OfficeDealerTeamMapper.class), audit);
         var teamAssignments = new OfficeProjectTeamService(session.getMapper(OfficeProjectTeamMapper.class), audit);
-        projects = new OfficeProjectService(projectMapper, floorMapper, memberMapper, teamAssignments, users, access, audit, new ObjectMapper(),
+        projects = new OfficeProjectService(projectMapper, floorMapper, memberMapper, teamAssignments, users, access, audit, mock(OfficeProjectActivityWriter.class), new ObjectMapper(),
             mock(OfficeCartMapper.class), mock(QuotationCatalog.class), mock(SharedCatalogService.class),
             mock(OfficeProposalConfirmationMapper.class), mock(OfficeCanvasMapper.class), mock(OfficeWorkspaceLockMapper.class),
             mock(RenderPreviewMapper.class), mock(SpaceTemplateMapper.class), mock(FloorPlanAnalysisMapper.class),
             mock(FloorPlanRoomMapper.class), mock(FloorPlanSceneRevisionMapper.class), mock(FloorPlanDocumentMapper.class),
             mock(FloorPlanPageMapper.class), mock(FloorPlanSourceSceneMapper.class), mock(FloorPlanDesignSceneMapper.class),
             mock(FloorPlanDesignRevisionMapper.class), mock(FloorPlanCalibrationMapper.class),
-            mock(FloorPlanConfirmationMapper.class), mock(FloorPlanOperationReceiptMapper.class));
+            mock(FloorPlanConfirmationMapper.class), mock(FloorPlanOperationReceiptMapper.class), mock(ApplicationEventPublisher.class));
 
         CurrentUserContext.set("owner");
         var floor = new CreateOfficeFloorRequest();
@@ -172,6 +173,29 @@ class OfficeProjectMemberAccessPostgresTest {
         request.setTeamVersions(Map.of(team.teamId(), team.version()));
         request.setExpectedTeamIds(List.of());
         return request;
+    }
+
+    @Test void onlyHandoffsInvolvingTheOwnerResetTheProjectPrice() {
+        jdbc.update("update office_design_project set pricing_coefficient = 1.7 where project_id = ?", projectId);
+        var toEmployee = members("lead");
+        toEmployee.setLeaderUserId("a");
+        replace(toEmployee);
+        assertEquals(1, jdbc.queryForObject("""
+            select pricing_version from office_design_project where project_id = ? and pricing_coefficient = 1.7
+            """, Integer.class, projectId));
+        var toOwner = members("lead", "a");
+        toOwner.setLeaderUserId("owner");
+        replace(toOwner);
+        assertEquals(2, jdbc.queryForObject("""
+            select pricing_version from office_design_project where project_id = ? and pricing_coefficient is null
+            """, Integer.class, projectId));
+        replace(toOwner);
+        // 模拟旧版本主号名下遗留的单独设置。再交给员工不得自动恢复。
+        jdbc.update("update office_design_project set pricing_coefficient = 1.9 where project_id = ?", projectId);
+        replace(members("a"));
+        assertEquals(3, jdbc.queryForObject("""
+            select pricing_version from office_design_project where project_id = ? and pricing_coefficient is null
+            """, Integer.class, projectId));
     }
 
     @Test void projectCreationExpandsOverlappingTeamsButRequiresAnIndependentProjectLeader() {

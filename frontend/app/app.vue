@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { projectBenchPath } from '~/utils/projectBenchRoutes'
 
-const { isDataEntry } = useAuth()
+const { isDataEntry, storageScope } = useAuth()
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const { isProjectBench, isProjectWorkflow, isDesignWorkflow, floorReady } = useWorkspaceNavigation()
@@ -35,8 +35,25 @@ watch([() => route.value.query.floorId, () => workspace.initialized, () => works
     void router.replace(projectBenchPath)
   }
 })
+let priceRefreshTimer: number | undefined
 function refreshPricing() {
-  if (store.workspaceId && store.workspaceId === workspace.currentFloorId) void store.refreshProductCatalog()
+  window.clearTimeout(priceRefreshTimer)
+  if (!store.workspaceId || store.workspaceId !== workspace.currentFloorId) return
+  if (route.value.name === 'proposal' && route.value.query.preview !== '1') void store.loadProductCatalog(true)
+  else void store.refreshProductCatalog()
+}
+
+function schedulePriceRefresh() {
+  // 合并本页保存、推送和返回前台时相邻的事件。切换账号、楼层或页面后丢弃旧请求。
+  const scope = storageScope.value
+  const floorId = workspace.currentFloorId
+  const path = route.value.fullPath
+  window.clearTimeout(priceRefreshTimer)
+  priceRefreshTimer = window.setTimeout(() => {
+    if (scope === storageScope.value && floorId === workspace.currentFloorId && path === route.value.fullPath) {
+      refreshPricing()
+    }
+  }, 80)
 }
 
 // RSDP 报价按上海自然日生效，浏览器所在时区可能不同。
@@ -56,21 +73,23 @@ function recheckPricing() {
   const crossedMidnight = Date.now() >= nextMidnight
   schedulePriceCheck()
   if (isLoginPage.value || isDataEntry.value || workspace.switching) return
-  // 恢复前台可能同时触发 focus 和 visibilitychange。跨日时必须作废昨天仍在途的查询。
-  if (crossedMidnight || store.catalogStatus !== 'loading') refreshPricing()
+  // 跨日时必须立即作废昨天仍在途的查询。
+  if (crossedMidnight) refreshPricing()
+  else if (store.catalogStatus !== 'loading') schedulePriceRefresh()
 }
 onMounted(() => {
   void initializeWorkspace()
   schedulePriceCheck()
   document.addEventListener('visibilitychange', recheckPricing)
   window.addEventListener('focus', recheckPricing)
-  window.addEventListener('office:pricing-changed', refreshPricing)
+  window.addEventListener('office:pricing-changed', schedulePriceRefresh)
 })
 onBeforeUnmount(() => {
   window.clearTimeout(midnightTimer)
+  window.clearTimeout(priceRefreshTimer)
   document.removeEventListener('visibilitychange', recheckPricing)
   window.removeEventListener('focus', recheckPricing)
-  window.removeEventListener('office:pricing-changed', refreshPricing)
+  window.removeEventListener('office:pricing-changed', schedulePriceRefresh)
 })
 watch(() => route.value.name === 'proposal' && route.value.query.preview !== '1', entering => {
   if (entering && floorReady.value) recheckPricing()

@@ -437,16 +437,19 @@ export const useOfficeStore = defineStore('office', {
       this.initialized = true
     },
 
-    async loadProductCatalog() {
+    async loadProductCatalog(reprice = false) {
       const workspace = useWorkspaceStore()
       const floorId = this.workspaceId
-      if (!floorId || workspace.currentFloorId !== floorId || this.catalogStatus === 'loading' || this.catalogStatus === 'ready') return
+      if (!floorId || workspace.currentFloorId !== floorId) return
+      if (!reprice && (this.catalogStatus === 'loading' || this.catalogStatus === 'ready')) return
       const { storageScope } = useAuth()
       const scope = storageScope.value
       const token = Symbol()
       catalogRequests.set(this, token)
-      this.catalogStatus = 'loading'
-      const isCurrent = () => catalogRequests.get(this) === token && this.catalogStatus === 'loading'
+      // 清单后台核价时保留当前显示，等新价格到齐再替换，避免单价和小计闪成零。
+      const previous = reprice ? new Set(this.products) : null
+      if (!reprice || this.catalogStatus !== 'ready') this.catalogStatus = 'loading'
+      const isCurrent = () => catalogRequests.get(this) === token
         && this.workspaceId === floorId && workspace.currentFloorId === floorId && storageScope.value === scope
       try {
         const products = await useOfficeApi().loadProducts(floorId)
@@ -454,11 +457,16 @@ export const useOfficeStore = defineStore('office', {
         const available = products.length || authEnabled ? products : SAMPLE_PRODUCTS
         const byId = new Map(available.map(product => [product.id, product]))
         // 保留等待期间用户新选的、已经由后端核验过的商品。
-        for (const product of this.products) byId.set(product.id, product)
+        for (const product of this.products) {
+          if (!previous?.has(product)) byId.set(product.id, product)
+        }
         this.products = [...byId.values()]
         this.catalogStatus = 'ready'
       } catch {
-        if (isCurrent()) this.catalogStatus = 'error'
+        if (isCurrent()) {
+          if (reprice) this.products = []
+          this.catalogStatus = 'error'
+        }
       }
     },
 

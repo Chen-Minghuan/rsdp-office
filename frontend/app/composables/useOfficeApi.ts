@@ -83,7 +83,7 @@ interface WorkspaceItem {
   createdAt: string | null
 }
 
-interface WorkspaceUserItem {
+export interface WorkspaceUserItem {
   userId: string
   username: string
   displayName: string
@@ -149,6 +149,7 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
 }
 
 export function useOfficeApi() {
+  const activityVersion = useProjectActivityVersion()
   const favoriteCountVersion = useState('favorite-count-version', () => 0)
   const selectedProjectId = () => useWorkspaceStore().currentFloorId || ''
   const requireProjectId = () => {
@@ -252,8 +253,10 @@ export function useOfficeApi() {
     return request<ProposalConfirmation | null>('GET', confirmationPath(floorId))
   }
 
-  function confirmProposal(floorId: string, version: SchemeVersion) {
-    return request<ProposalConfirmation>('POST', confirmationPath(floorId), { canvasRevision: version.revision, schemeToken: version.schemeToken })
+  async function confirmProposal(floorId: string, version: SchemeVersion) {
+    const result = await request<ProposalConfirmation>('POST', confirmationPath(floorId), { canvasRevision: version.revision, schemeToken: version.schemeToken })
+    activityVersion.value++
+    return result
   }
 
   function loadProductBundles() {
@@ -395,7 +398,9 @@ export function useOfficeApi() {
 
   /** 确认报价：落库持久化，服务端按提交明细重算金额。 */
   async function confirmProjectQuotation(projectId: string, payload: ConfirmQuotationRequest): Promise<ProjectQuotationRecord> {
-    return await request<ProjectQuotationRecord>('POST', `/api/v1/office/projects/${projectId}/quotation/confirm`, payload)
+    const result = await request<ProjectQuotationRecord>('POST', `/api/v1/office/projects/${projectId}/quotation/confirm`, payload)
+    activityVersion.value++
+    return result
   }
 
   /** 核对草稿是否已与最近一次确认报价完全一致；只读，不落库。 */
@@ -636,6 +641,18 @@ export function useOfficeApi() {
     return await request<WorkspaceUserItem[]>('GET', '/api/v1/office/workspace/users')
   }
 
+  function updateWorkspaceUserStatus(userId: string, status: 'active' | 'disabled') {
+    return request<void>('PATCH', `/api/v1/office/workspace/users/${encodeURIComponent(userId)}/status`, { status })
+  }
+
+  function resetWorkspaceUserPassword(userId: string, password: string) {
+    return request<void>('POST', `/api/v1/office/workspace/users/${encodeURIComponent(userId)}/password`, { password })
+  }
+
+  function deleteWorkspaceUser(userId: string) {
+    return request<void>('DELETE', `/api/v1/office/workspace/users/${encodeURIComponent(userId)}`)
+  }
+
   function setWorkspaceProductEntry(userId: string, enabled: boolean) {
     return request<void>('PUT', `/api/v1/office/workspace/users/${encodeURIComponent(userId)}/product-entry`, { enabled })
   }
@@ -808,6 +825,9 @@ export function useOfficeApi() {
     setSalespersonVisibility,
     getMyWorkspace,
     listWorkspaceUsers,
+    updateWorkspaceUserStatus,
+    resetWorkspaceUserPassword,
+    deleteWorkspaceUser,
     setWorkspaceProductEntry,
     listLocalProducts,
     getLocalProductCapacity,

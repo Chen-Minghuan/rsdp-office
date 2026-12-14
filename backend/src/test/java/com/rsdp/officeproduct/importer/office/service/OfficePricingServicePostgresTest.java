@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -31,12 +32,15 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @EnabledIfEnvironmentVariable(named = "RSDP_TEST_POSTGRES_URL", matches = ".+")
 class OfficePricingServicePostgresTest {
     private final String schema = "pricing_" + UUID.randomUUID().toString().replace("-", "");
     private final AuthService auth = mock(AuthService.class);
+    private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     private JdbcTemplate database;
     private JdbcTemplate jdbc;
     private TransactionTemplate tx;
@@ -66,7 +70,7 @@ class OfficePricingServicePostgresTest {
         when(auth.isEnabled()).thenReturn(true);
         var current = new CurrentUserService(auth, session.getMapper(OfficeUserMapper.class));
         service = new OfficePricingService(current, jdbc, session.getMapper(OfficeProjectMemberMapper.class),
-            new OfficeAuditService(session.getMapper(OfficeAuditLogMapper.class), current));
+            new OfficeAuditService(session.getMapper(OfficeAuditLogMapper.class), current), events);
         CurrentUserContext.set("owner");
     }
 
@@ -75,19 +79,71 @@ class OfficePricingServicePostgresTest {
         if (database != null) database.execute("drop schema if exists " + schema + " cascade");
     }
 
+    @Test void priceStreamRequiresAnActiveSessionAndInternalProjectReadAccess() {
+        jdbc.execute("""
+            insert into office_user_session(session_id, user_id, expires_at)
+            select 's-' || user_id, user_id, now() + interval '1 hour' from office_user
+            """);
+        var stream = new OfficePriceStream(jdbc);
+        for (String id : List.of("owner", "lead", "staff")) {
+            assertNotNull(stream.subscribe("P", "s-" + id));
+            assertThrows(AccessDeniedException.class, () -> stream.subscribe("Q", "s-" + id));
+        }
+        for (String id : List.of("other", "admin", "sales", "entry", "factory", "wrongOwner", "unknown")) {
+            assertThrows(AccessDeniedException.class, () -> stream.subscribe("P", "s-" + id));
+        }
+        assertThrows(AccessDeniedException.class, () -> stream.subscribe("P", null));
+        assertThrows(AccessDeniedException.class, () -> stream.subscribe("H", "s-staff"));
+        jdbc.update("update office_project_member set permission_flags=0 where user_id='staff'");
+        jdbc.update("update office_user_session set expires_at=now() - interval '1 day' where user_id='lead'");
+        jdbc.update("delete from office_user_session where user_id='owner'");
+        for (String id : List.of("staff", "lead", "owner")) {
+            assertThrows(AccessDeniedException.class, () -> stream.subscribe("P", "s-" + id));
+        }
+    }
+
+    @Test void pricingChangesPublishOnlyTheirScopeAndSkipNoOpsAndRejectedWrites() {
+        region("1.3", 1);
+        region("1.3", 2);
+        CurrentUserContext.set("lead");
+        project("P", "1.5", 1, 2);
+        project("P", "1.5", 2, 2);
+        assertThrows(BusinessException.class, () -> project("P", "1.2", 2, 2));
+        verify(events).publishEvent(OfficePriceStream.Change.workspace("W"));
+        verify(events).publishEvent(OfficePriceStream.Change.project("P"));
+        verifyNoMoreInteractions(events);
+    }
+
     @Test void defaultAndExplicitValuesAreIndependentAcrossDealersAndUseFactoryPrices() {
-        assertEquals(new WorkspacePricing("W", price("1.2"), 1), service.workspace());
-        assertEquals(new ProjectPricing("P", price("1.2"), null, price("1.2"), 1, 1), service.project("P"));
-        assertEquals(new WorkspacePricing("W", price("1.3456"), 2), region("1.3456", 1));
+        assertEquals(new WorkspacePricing("W", price("1.2"), 1, "COEFFICIENT"), service.workspace());
+        assertEquals(new ProjectPricing("P", price("1.2"), null, price("1.2"), 1, 1, "COEFFICIENT"), service.project("P"));
+        assertEquals(new WorkspacePricing("W", price("1.3456"), 2, "COEFFICIENT"), region("1.3456", 1));
         assertEquals(price("1.3456"), service.project("P").effectiveCoefficient());
         CurrentUserContext.set("other");
-        assertEquals(new WorkspacePricing("X", price("1.2"), 1), service.workspace());
+        assertEquals(new WorkspacePricing("X", price("1.2"), 1, "COEFFICIENT"), service.workspace());
         assertEquals(price("1.2"), service.project("Q").effectiveCoefficient());
         var rules = service.rules(List.of("P", "Q", "legacy", "plant"));
         assertEquals(Set.of("P", "Q"), rules.keySet());
         assertEquals(new BigDecimal("13.47"), rules.get("P").unitPrice(new BigDecimal("10.01")));
         assertEquals(new BigDecimal("12.01"), rules.get("Q").unitPrice(new BigDecimal("10.01")));
         assertNull(rules.get("P").unitPrice(null));
+    }
+
+    @Test void ownerLedProjectAlwaysUsesTheRegionForAllViewersEvenWithAnOldOverride() {
+        project("P", "1.9", 1, 1);
+        jdbc.update("update office_project_member set user_id='owner' where project_id='P' and role='LEADER'");
+        denyProject("P");
+        assertEquals(price("1.2"), service.rules(List.of("P")).get("P").coefficient());
+        region("1.35", 1);
+        CurrentUserContext.set("staff");
+        denyProject("P");
+        assertEquals(new BigDecimal("135.00"), service.rules(List.of("P")).get("P").unitPrice(new BigDecimal("100")));
+        CurrentUserContext.set("owner");
+        region("MARGIN", "0.2", 2);
+        jdbc.update("update office_design_project set pricing_coefficient=0.4 where project_id='P'");
+        assertEquals(new BigDecimal("125.00"), service.rules(List.of("P")).get("P").unitPrice(new BigDecimal("100")));
+        assertThrows(AccessDeniedException.class, () -> service.updateProject("P",
+            new UpdateProject("P", price("0.3"), 3, 3, "MARGIN")));
     }
 
     @Test void onlyActualOwnerOrReadableProjectLeaderCanManagePricing() {
@@ -102,7 +158,7 @@ class OfficePricingServicePostgresTest {
         CurrentUserContext.set("owner");
         denyProject("Q");
         denyProject("legacy");
-        assertThrows(AccessDeniedException.class, () -> service.updateProject("P", new UpdateProject("Q", price("1.5"), 1, 1)));
+        assertThrows(AccessDeniedException.class, () -> service.updateProject("P", new UpdateProject("Q", price("1.5"), 1, 1, "COEFFICIENT")));
         CurrentUserContext.set("lead");
         denyRegion();
         denyProject("H");
@@ -130,26 +186,63 @@ class OfficePricingServicePostgresTest {
         assertEquals(409, assertThrows(BusinessException.class, () -> region("1.5", 1)).getCode());
         assertEquals(409, assertThrows(BusinessException.class, () -> project("P", null, 2, 1)).getCode());
         var reset = project("P", null, 2, 2);
-        assertEquals(new ProjectPricing("P", price("1.3"), null, price("1.3"), 3, 2), reset);
+        assertEquals(new ProjectPricing("P", price("1.3"), null, price("1.3"), 3, 2, "COEFFICIENT"), reset);
         assertEquals(reset, project("P", null, 3, 2));
         assertEquals(3, jdbc.queryForObject("select count(*) from office_audit_log", Integer.class));
     }
 
-    @Test void raisingFloorClearsOnlyLowerOverridesAndLoweringItDoesNotReviveThem() {
+    @Test void dealerSeesEachProjectPriceAndLoweringTheMinimumRestoresTheLeadersPrice() {
+        jdbc.update("""
+            insert into office_project_member(project_id, user_id, role, permission_flags)
+            values ('H','lead','LEADER',1), ('E','lead','LEADER',1)
+            """);
+        CurrentUserContext.set("lead");
+        project("P", "1.5", 1, 1);
+        project("H", "1.8", 1, 1);
+
+        CurrentUserContext.set("owner");
+        var factoryPrice = new BigDecimal("100.00");
+        var projects = List.of("P", "H", "E");
+        var before = service.rules(projects);
+        assertEquals(new BigDecimal("150.00"), before.get("P").unitPrice(factoryPrice));
+        assertEquals(new BigDecimal("180.00"), before.get("H").unitPrice(factoryPrice));
+        assertEquals(new BigDecimal("120.00"), before.get("E").unitPrice(factoryPrice));
+
+        region("1.6", 1);
+        var after = service.rules(projects);
+        assertEquals(new BigDecimal("160.00"), after.get("P").unitPrice(factoryPrice));
+        assertEquals(new BigDecimal("180.00"), after.get("H").unitPrice(factoryPrice));
+        assertEquals(new BigDecimal("160.00"), after.get("E").unitPrice(factoryPrice));
+        CurrentUserContext.set("lead");
+        assertEquals(new ProjectPricing("P", price("1.6"), price("1.5"), price("1.6"), 2, 2, "COEFFICIENT"), service.project("P"));
+        assertEquals(price("1.8"), service.project("H").projectCoefficient());
+        assertNull(service.project("E").projectCoefficient());
+        assertEquals(409, assertThrows(BusinessException.class, () -> project("P", "1.7", 2, 1)).getCode());
+        assertThrows(BusinessException.class, () -> project("P", "1.55", 2, 2));
+
+        CurrentUserContext.set("owner");
+        region("1.2", 2);
+        assertEquals(before, service.rules(projects));
+        assertEquals(new ProjectPricing("P", price("1.2"), price("1.5"), price("1.5"), 2, 3, "COEFFICIENT"), service.project("P"));
+    }
+
+    @Test void onlyExplicitFollowOrReplacementChangesProjectSettingsWhileTheFloorIsHigher() {
         project("P", "1.3", 1, 1);
         project("H", "1.7", 1, 1);
         project("E", "1.5", 1, 1);
         region("1.5", 1);
-        assertEquals(new ProjectPricing("P", price("1.5"), null, price("1.5"), 3, 2), service.project("P"));
-        assertEquals(new ProjectPricing("H", price("1.5"), price("1.7"), price("1.7"), 2, 2), service.project("H"));
+        assertEquals(new ProjectPricing("P", price("1.5"), price("1.3"), price("1.5"), 2, 2, "COEFFICIENT"), service.project("P"));
+        assertEquals(new ProjectPricing("H", price("1.5"), price("1.7"), price("1.7"), 2, 2, "COEFFICIENT"), service.project("H"));
         assertEquals(price("1.5"), service.project("E").projectCoefficient());
         assertEquals(1, jdbc.queryForObject("""
             select count(*) from office_audit_log where actor_user_id = 'owner' and target_id = 'W'
-              and action = 'WORKSPACE_PRICING_UPDATED' and detail like '%resetProjects=1%'
+              and action = 'WORKSPACE_PRICING_UPDATED' and detail like '%resetProjects=0%'
             """, Integer.class));
+        project("P", null, 2, 2);
+        project("H", "1.8", 2, 2);
         region("1.1", 2);
-        assertEquals(new ProjectPricing("P", price("1.1"), null, price("1.1"), 3, 3), service.project("P"));
-        assertEquals(price("1.7"), service.project("H").effectiveCoefficient());
+        assertEquals(new ProjectPricing("P", price("1.1"), null, price("1.1"), 3, 3, "COEFFICIENT"), service.project("P"));
+        assertEquals(price("1.8"), service.project("H").effectiveCoefficient());
         assertEquals(price("1.5"), service.project("E").effectiveCoefficient());
     }
 
@@ -170,9 +263,95 @@ class OfficePricingServicePostgresTest {
     @Test void auditFailureRollsBackBothWorkspaceChangeAndProjectReset() {
         project("P", "1.3", 1, 1);
         jdbc.execute("alter table office_audit_log add constraint refuse_change check (action <> 'WORKSPACE_PRICING_UPDATED')");
-        assertThrows(DataIntegrityViolationException.class, () -> region("1.6", 1));
-        assertEquals(new WorkspacePricing("W", price("1.2"), 1), service.workspace());
-        assertEquals(new ProjectPricing("P", price("1.2"), price("1.3"), price("1.3"), 2, 1), service.project("P"));
+        assertThrows(DataIntegrityViolationException.class, () -> region("MARGIN", "0.2", 1));
+        assertEquals(new WorkspacePricing("W", price("1.2"), 1, "COEFFICIENT"), service.workspace());
+        assertEquals(new ProjectPricing("P", price("1.2"), price("1.3"), price("1.3"), 2, 1, "COEFFICIENT"), service.project("P"));
+    }
+
+    @Test void ownerMustConfirmModeEvenWhenKeepingDefaultAndLeadersCannotChangeIt() {
+        jdbc.update("update office_workspace set pricing_mode=null where workspace_id='W'");
+        assertNull(service.workspace().pricingMode());
+        assertEquals(new BigDecimal("120.00"), service.rules(Set.of("P")).get("P").unitPrice(new BigDecimal("100")));
+        assertThrows(BusinessException.class, () -> region(null, "1.2", 1));
+        assertThrows(BusinessException.class, () -> region("OTHER", "1.2", 1));
+        CurrentUserContext.set("lead");
+        assertNull(service.project("P").pricingMode());
+        assertThrows(BusinessException.class, () -> project("P", "1.4", 1, 1));
+        CurrentUserContext.set("owner");
+        assertEquals(2, region("1.2", 1).version());
+        CurrentUserContext.set("lead");
+        assertEquals("COEFFICIENT", service.project("P").pricingMode());
+        assertEquals(409, assertThrows(BusinessException.class, () -> margin("P", "0.25", 1, 2)).getCode());
+        assertEquals(price("1.4"), project("P", "1.4", 1, 2).effectiveCoefficient());
+    }
+
+    @Test void marginUsesDealerFloorAndChangingModesResetsAllOverridesInOnlyThisWorkspace() {
+        project("P", "1.6", 1, 1);
+        project("H", "2.1", 1, 1);
+        CurrentUserContext.set("other");
+        project("Q", "1.5", 1, 1);
+        CurrentUserContext.set("owner");
+        for (String invalid : List.of("0", "-0.1", "1", "20", "0.20001")) {
+            assertThrows(BusinessException.class, () -> region("MARGIN", invalid, 1));
+        }
+        assertEquals(2, region("MARGIN", "0.20", 1).version());
+        assertNull(service.project("H").projectCoefficient());
+        assertEquals(new ProjectPricing("P", price("0.2"), null, price("0.2"), 3, 2, "MARGIN"), service.project("P"));
+        assertEquals(new BigDecimal("125.00"), service.rules(Set.of("P")).get("P").unitPrice(new BigDecimal("100")));
+        CurrentUserContext.set("lead");
+        assertThrows(AccessDeniedException.class, () -> region("MARGIN", "0.30", 2));
+        assertThrows(BusinessException.class, () -> project("P", "1.6", 3, 2));
+        assertEquals(409, assertThrows(BusinessException.class, () -> margin("P", "0.25", 2, 1)).getCode());
+        for (String invalid : List.of("0.1999", "1", "0.20001")) {
+            assertThrows(BusinessException.class, () -> margin("P", invalid, 3, 2));
+        }
+        assertEquals(price("0.2"), margin("P", "0.2", 3, 2).projectCoefficient());
+        assertEquals(price("0.25"), margin("P", "0.25", 4, 2).effectiveCoefficient());
+        var rules = service.rules(Set.of("P", "Q"));
+        assertEquals(new BigDecimal("133.33"), rules.get("P").unitPrice(new BigDecimal("100")));
+        assertEquals(new BigDecimal("150.00"), rules.get("Q").unitPrice(new BigDecimal("100")));
+        CurrentUserContext.set("owner");
+        margin("H", "0.35", 3, 2);
+        region("MARGIN", "0.3", 2);
+        assertEquals(price("0.25"), service.project("P").projectCoefficient());
+        assertEquals(price("0.3"), service.project("P").effectiveCoefficient());
+        assertEquals(new BigDecimal("142.86"), service.rules(Set.of("P")).get("P").unitPrice(new BigDecimal("100")));
+        assertEquals(price("0.35"), service.project("H").projectCoefficient());
+        region("MARGIN", "0.2", 3);
+        assertEquals(price("0.25"), service.project("P").effectiveCoefficient());
+        assertEquals(new BigDecimal("133.33"), service.rules(Set.of("P")).get("P").unitPrice(new BigDecimal("100")));
+        // 相同数值、不同方式同样必须重置。
+        region("0.2", 4);
+        assertNull(service.project("P").projectCoefficient());
+        assertNull(service.project("H").projectCoefficient());
+        assertEquals("COEFFICIENT", service.project("P").pricingMode());
+        assertEquals(409, assertThrows(BusinessException.class, () -> margin("E", "0.4", 1, 4)).getCode());
+        CurrentUserContext.set("other");
+        assertEquals(price("1.5"), service.project("Q").projectCoefficient());
+    }
+
+    @Test void modeMigrationPreservesLegacyOverridesAndNeverReinterpretsSavedMargin() {
+        jdbc.update("update office_workspace set pricing_mode=null");
+        jdbc.update("update office_design_project set pricing_coefficient=1.7 where project_id='P'");
+        var script = new org.springframework.core.io.ClassPathResource("db/migrations/20261212_dealer_pricing_mode.sql");
+        var migration = new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(script);
+        migration.execute(jdbc.getDataSource());
+        assertEquals("COEFFICIENT", service.workspace().pricingMode());
+        assertEquals(price("1.7"), service.project("P").effectiveCoefficient());
+        region("MARGIN", "0.25", 1);
+        migration.execute(jdbc.getDataSource());
+        assertEquals("MARGIN", service.workspace().pricingMode());
+        CurrentUserContext.set("other");
+        assertNull(service.workspace().pricingMode());
+    }
+
+    private WorkspacePricing region(String mode, String value, int version) {
+        return tx.execute(status -> service.updateWorkspace(new WorkspacePricing("W", amount(value), version, mode)));
+    }
+
+    private ProjectPricing margin(String id, String value, int version, int workspaceVersion) {
+        return tx.execute(status -> service.updateProject(id,
+            new UpdateProject(id, amount(value), version, workspaceVersion, "MARGIN")));
     }
 
     private void denyRegion() {
@@ -186,11 +365,11 @@ class OfficePricingServicePostgresTest {
     }
 
     private WorkspacePricing region(String value, int version) {
-        return tx.execute(status -> service.updateWorkspace(new WorkspacePricing("W", amount(value), version)));
+        return region("COEFFICIENT", value, version);
     }
 
     private ProjectPricing project(String id, String value, int version, int workspaceVersion) {
-        return tx.execute(status -> service.updateProject(id, new UpdateProject(id, amount(value), version, workspaceVersion)));
+        return tx.execute(status -> service.updateProject(id, new UpdateProject(id, amount(value), version, workspaceVersion, "COEFFICIENT")));
     }
 
     private static BigDecimal amount(String value) {
@@ -208,6 +387,7 @@ class OfficePricingServicePostgresTest {
                    ('factory','factory','!','工厂主号','DEALER',false), ('admin','admin','!','管理员','ADMIN',true);
             insert into office_workspace(workspace_id, name, owner_user_id, dealer_slot_no, workspace_type)
             values ('W','甲区','owner',1,'DEALER'), ('X','乙区','other',2,'DEALER'), ('F','工厂','factory',3,'FACTORY');
+            update office_workspace set pricing_mode='COEFFICIENT' where workspace_type='DEALER';
             update office_user u set workspace_id = w.workspace_id from office_workspace w where u.user_id = w.owner_user_id;
             insert into office_user(user_id, username, password_hash, display_name, role, workspace_id, source, product_entry_enabled)
             values ('lead','lead','!','负责人','USER','W','DEALER_STAFF',false),

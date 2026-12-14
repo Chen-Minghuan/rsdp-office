@@ -96,6 +96,7 @@ const schemeSlots = ref<Record<string, RoomSchemeSlots>>({})
 const loadedSlotZones = new Set<string>()
 
 const previewMode = computed(() => route.query.preview === '1')
+useProjectPriceStream(previewMode)
 const selectionIssues = computed(() => previewMode.value ? [] : store.proposalFurnitureCartMismatches)
 // 方案确认前置条件：空间复核确认（服务端签发）与排版确认（逐家具 layoutConfirmed）。
 // 排版只统计有家具的空间，无家具空间不算阻塞（对齐后端确认语义）。

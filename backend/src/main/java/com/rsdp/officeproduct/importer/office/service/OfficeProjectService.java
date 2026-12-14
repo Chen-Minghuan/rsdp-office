@@ -57,6 +57,7 @@ import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.util.IdGenerator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -99,6 +100,7 @@ public class OfficeProjectService {
     private final OfficeUserMapper userMapper;
     private final OfficeProjectAccessService accessService;
     private final OfficeAuditService auditService;
+    private final OfficeProjectActivityWriter activity;
     private final ObjectMapper objectMapper;
     private final OfficeCartMapper cartMapper;
     private final QuotationCatalog catalog;
@@ -119,6 +121,7 @@ public class OfficeProjectService {
     private final FloorPlanCalibrationMapper calibrationMapper;
     private final FloorPlanConfirmationMapper spatialConfirmationMapper;
     private final FloorPlanOperationReceiptMapper operationReceiptMapper;
+    private final ApplicationEventPublisher events;
 
     public List<OfficeProjectDto> listProjects() {
         return listProjects(true);
@@ -246,6 +249,8 @@ public class OfficeProjectService {
         if (request == null) {
             throw new BusinessException("项目参数不能为空");
         }
+        OfficeUser creator = workspaceId == null ? null : accessService.currentUserOrNull();
+        boolean createsAsLeader = creator != null && "USER".equalsIgnoreCase(creator.getRole());
         String projectName = requiredName(request.getName(), "项目名称");
         if (request.getFloors() == null || request.getFloors().isEmpty()) {
             throw new BusinessException("至少规划一个楼层");
@@ -264,13 +269,20 @@ public class OfficeProjectService {
         }
         List<ProjectReferenceImage> referenceImages = validateReferenceImages(request.getReferenceImages(), MAX_PROJECT_IMAGES, "项目图片");
         boolean assignTeams = request.getTeamIds() != null && !request.getTeamIds().isEmpty();
+        if (createsAsLeader && assignTeams) {
+            throw new AccessDeniedException("只有经销商主号可以指派项目小组");
+        }
+        if (createsAsLeader && StringUtils.hasText(request.getLeaderUserId())
+                && !creator.getUserId().equals(request.getLeaderUserId().trim())) {
+            throw new AccessDeniedException("项目负责人创建项目时须由本人担任负责人");
+        }
         var change = OfficeProjectTeamService.Change.NONE;
         boolean membersProvided = assignTeams || StringUtils.hasText(request.getLeaderUserId())
             || (request.getCollaboratorUserIds() != null && !request.getCollaboratorUserIds().isEmpty());
         List<String> collaboratorIds = List.of();
         String leaderUserId = null;
         if (membersProvided || workspaceId != null) {
-            leaderUserId = requiredLeader(request.getLeaderUserId());
+            leaderUserId = createsAsLeader ? creator.getUserId() : requiredLeader(request.getLeaderUserId());
             collaboratorIds = collaboratorIds(leaderUserId, request.getCollaboratorUserIds());
             Set<String> sales = lockSales(workspaceId, collaboratorIds);
             if (assignTeams) {
@@ -304,6 +316,7 @@ public class OfficeProjectService {
             members = saveMembers(project.getProjectId(), leaderUserId, collaboratorIds, now, Map.of(), List.of());
             if (assignTeams) projectTeams.apply(project, change, accessService.currentUserId());
         }
+        activity.created(project.getProjectId(), creator);
         return toProjectDto(project, floors, members, usersById(members));
     }
 
@@ -348,10 +361,9 @@ public class OfficeProjectService {
         if (status == null || !Set.of("DESIGNING", "DELIVERING", "COMPLETED").contains(status)) {
             throw new BusinessException("项目阶段必须为设计中、交付中或已完成");
         }
-        if (projectMapper.updateStatus(projectId, status, LocalDateTime.now()) != 1) {
-            throw new BusinessException("项目不存在，请刷新项目列表");
+        if (projectMapper.updateStatus(projectId, status, LocalDateTime.now()) == 1) {
+            auditService.record("PROJECT_STATUS_CHANGED", "PROJECT", projectId, "status=" + status);
         }
-        auditService.record("PROJECT_STATUS_CHANGED", "PROJECT", projectId, "status=" + status);
         return status;
     }
 
@@ -540,11 +552,17 @@ public class OfficeProjectService {
             });
         }
         List<String> before = previous.stream().map(this::memberAuditText).toList();
+        String previousLeader = previous.stream().filter(member -> OfficeProjectMember.ROLE_LEADER.equals(member.getRole()))
+            .map(OfficeProjectMember::getUserId).findFirst().orElse(null);
+        boolean leaderChanged = !leaderId.equals(previousLeader);
         List<OfficeProjectMember> members = saveMembers(projectId, leaderId, collaboratorIds, LocalDateTime.now(), grants, previous);
+        boolean followRegion = leaderChanged && projectMapper.followRegionOnOwnerHandoff(projectId, previousLeader, leaderId) > 0;
         if (request.getTeamIds() != null) projectTeams.apply(project, change, accessService.currentUserId());
         List<String> after = members.stream().map(this::memberAuditText).toList();
         auditService.record("MEMBERS_REPLACED", "PROJECT", projectId,
-            "before=" + before + "; after=" + after);
+            "before=" + before + "; after=" + after + (followRegion ? "; pricing=FOLLOW_WORKSPACE" : ""));
+        activity.membersChanged(projectId, accessService.currentUserOrNull(), originalIds, requested, leaderChanged);
+        if (followRegion) events.publishEvent(OfficePriceStream.Change.project(projectId));
         return toProjectDto(project, floors(projectId), members, users);
     }
 
@@ -620,8 +638,12 @@ public class OfficeProjectService {
             if (operator == null || isFactorySales(operator) || !StringUtils.hasText(operator.getWorkspaceId())) return List.of();
             String dealer;
             if (!StringUtils.hasText(projectId)) {
-                if (!"DEALER".equals(operator.getRole())) return List.of();
-                dealer = accessService.workspaceForProjectCreation();
+                try {
+                    dealer = accessService.workspaceForProjectCreation();
+                } catch (AccessDeniedException denied) {
+                    return List.of();
+                }
+                if (!StringUtils.hasText(dealer)) return List.of();
             } else {
                 OfficeDesignProject project = requireProject(projectId);
                 if (!accessService.memberRights(project, members(projectId)).add()) {

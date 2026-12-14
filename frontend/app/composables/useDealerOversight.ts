@@ -41,26 +41,14 @@ interface DealerDetail {
     teamIds: string[]
     floorCount: number
   }[]
-  businessEnabled: boolean
-  financeEnabled: boolean
 }
 
 export interface OversightProjectDetail {
   projectId: string
   members: { userId: string; displayName: string; role: string; factorySales: boolean }[]
-  business?: {
+  business: {
     customerRequirements: string
     floors: { name: string; confirmedAt?: string | null }[]
-  }
-  finance?: {
-    quotation?: {
-      revision: number
-      createdAt: string
-      totalAmount: number
-      pricingMode: string
-      pricingValue: number
-      productGrossProfit?: number | null
-    } | null
   }
 }
 
@@ -106,11 +94,5 @@ export function useDealerOversight() {
   const area = useRead<DealerDetail>(areaPath)
   const project = useRead<OversightProjectDetail>(() => area.data.value?.overview.workspaceId === workspaceId.value && projectId.value
     ? `${areaPath()}/projects/${encodeURIComponent(projectId.value)}` : null)
-  // 经销商可能在监管页打开期间撤回授权，按项目接口最新返回的范围同步页头。
-  watch(project.data, result => {
-    const current = area.data.value
-    if (!result || !current || result.projectId !== projectId.value || current.overview.workspaceId !== workspaceId.value) return
-    area.data.value = { ...current, businessEnabled: !!result.business, financeEnabled: !!result.finance }
-  })
   return { workspaceId, projectId, list, area, project }
 }

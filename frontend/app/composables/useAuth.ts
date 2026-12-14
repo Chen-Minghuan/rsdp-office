@@ -36,8 +36,15 @@ export function useAuth() {
   const user = useState<AuthUser | null>('rsdp-auth-user', () => null)
   const storageScope = computed(() => authEnabled ? user.value?.userId || 'anonymous' : 'local-dev')
   const isDataEntry = computed(() => user.value?.role === 'DATA_ENTRY')
-  const canCreateProject = computed(() => !authEnabled
-    || (user.value?.role === 'DEALER' && user.value.workspaceType !== 'FACTORY'))
+  const workspace = useWorkspaceStore()
+  const canCreateProject = computed(() => {
+    if (!authEnabled) return true
+    const actor = user.value
+    if (!actor || actor.factorySales) return false
+    if (actor.role === 'DEALER') return actor.workspaceType !== 'FACTORY'
+    return actor.role === 'USER' && actor.workspaceType === 'DEALER' && workspace.projects.some(project =>
+      project.canAddMembers === true && project.leader?.userId === actor.userId && !project.leader.factorySales)
+  })
 
   async function login(username: string, password: string, options: LoginOptions = {}): Promise<AuthUser> {
     try {

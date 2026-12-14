@@ -126,6 +126,7 @@ await context.route('**/api/v1/**', async route => {
   const request = route.request()
   const url = new URL(request.url())
   const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: status === 200 ? '成功' : '服务暂不可用', data }) })
+  if (url.pathname === '/api/v1/office/project-activity') return respond({ items: [], nextCursor: null })
   const adminCatalog = '/api/v1/office/admin/local-products'
   if (url.pathname === '/api/v1/office/admin/workspaces') return respond([
     { workspaceId: 'WS-A', name: '甲工作区' }, { workspaceId: 'WS-B', name: '乙工作区' },

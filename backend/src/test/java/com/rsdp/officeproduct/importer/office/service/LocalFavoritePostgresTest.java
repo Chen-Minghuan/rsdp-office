@@ -213,12 +213,13 @@ class LocalFavoritePostgresTest {
         var variant = new Variant(null, "标准规格", BigDecimal.valueOf(1200), BigDecimal.valueOf(600),
             null, null, null, null, null);
         var product = new Input(null, null, "新商品", "TB", null, "NEW-ONLY-20261208", List.of(variant), List.of());
-        member.setProductEntryEnabled(true);
+        String previousRole = member.getRole();
+        member.setRole(OfficeUser.ROLE_DATA_ENTRY);
         String productId;
         try {
             productId = local.save(new SaveRequest(UUID.randomUUID(), List.of(product), null)).getFirst().id();
         } finally {
-            member.setProductEntryEnabled(false);
+            member.setRole(previousRole);
         }
 
         var catalog = local.list(1, "NEW-ONLY-20261208");

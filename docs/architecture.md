@@ -71,13 +71,19 @@ Viewport（平移、缩放）独立于上述物理几何
 
 Office 系统管理员标记存于 `office_user.is_system_admin`，PostgreSQL 部分唯一索引限制最多一人。`/api/v1/office/admin/users` 提供现有账号的列表、状态管理、重置密码和删除，服务端逐请求校验管理员。工作区主号随工作区一并创建，经销商员工由所属主号开通，厂家业务员由系统管理员开通。账号停用或重置密码时会话立即失效，仍任项目负责人或工作区主号的账号不能直接删除。见 [AUTH-003](tasks/AUTH-003-user-admin.md) 和 [TENANT-004](tasks/TENANT-004-office-role-model.md)。
 
-2026-12-11 [TENANT-009 录入员与两级系数](tasks/TENANT-009-data-entry-pricing.md) 更新下文旧版商品参考价及报价约定。独立 `DATA_ENTRY` 账号沿用来源工作区划分商品范围，普通员工录入标志不授予定价权。经销区、项目分别保存 `pricing_coefficient` 与 `pricing_version`。项目未填时按所属区计算，调高区域系数后将低于下限的单独设置清空。仅真实主号可维护本区系数，项目系数也向对应项目负责人开放。监管授权范围保持原约定。
+2026-12-11 [TENANT-009 录入员与两级系数](tasks/TENANT-009-data-entry-pricing.md) 更新下文旧版商品参考价及报价约定。独立 `DATA_ENTRY` 账号沿用来源工作区划分商品范围，普通员工录入标志不授予定价权。管理员的监管范围不包含任何项目计价参数。
+
+2026-12-12 [TENANT-012 经销区乘除计价](tasks/TENANT-012-pricing-modes.md) 仅在 `office_workspace.pricing_mode` 保存经销商选定的方式。项目继承该方式，经销区与项目分别保存 `pricing_coefficient` 和 `pricing_version`。主号本人负责时直接采用经销区数值。主号接手或交出项目时，在同一事务内清空项目单独设置并递增项目计价版本。仅切换登录账号不触发交接。乘法使用倍数，除法使用毛利率小数。新区域未确认时沿用 ×1.2，项目暂不可单独设值。切换方式后在同一事务清空本区项目覆盖值，同方式下调整下限只更新经销区及其版本，项目原值和版本不变。读取时用 `greatest` 取本区下限与项目原值中的较高值，未设置时跟随本区。选品、预算及报价按相同的单价算法舍入到分，已确认快照不变。
+
+[项目清单实时更新](tasks/TENANT-012-pricing-modes.md#清单实时更新) 使用 `GET /api/v1/office/projects/{projectId}/price-events` 建立 SSE 连接。项目、经销区调价以及主号交接恢复跟随时，Spring 在事务提交后按范围分发 `price-changed`。单实例内维护订阅，建连和发送前核验会话、本区身份和项目查看权。事件不携带任何计价数据。清单按当前账号和楼层重新读取商品，合并相邻事件，忽略过期响应。断线重连补查最新值，历史报价保持原快照。
 
 `GET /api/v1/office/products` 无楼层时返回目录售价。指定 `floorId` 后，服务端先校验项目访问权，复制目录结果，再按项目和身份填写 `price`。经销区项目的 `projectPriced=true` 表示采用项目口径，缺价保持待补。内部人员看到出厂价乘生效系数，厂家业务员仅获取已选款的出厂价。业务员查询已选公共规格时，以项目所属区的公共库开关、绑定工厂和同款覆盖为准。本人独立浏览商品库时继续使用所属工厂范围。目录和详情优先使用规格售价，未设置时使用款式售价。画布读取及效果图快照去除选品旧价。经销区报价试算、确认与草稿导出由服务端重新取价和核对提交值，历史报价保留确认时的快照。
 
 [公共商品报价](tasks/TENANT-010-rsku-price-validity.md) 通过 `GET /api/v1/products/{rspuId}/rsku` 读取，目录缓存不复用出厂价。同一次核价按款式合并读取，在返回的同款同规格报价中，仅接受 `status=active`、`currencyCode=CNY`、已授权的正数金额，并按 `Asia/Shanghai` 当日校验 `effectiveFrom`、`effectiveTo` 的闭区间。日期格式为 `yyyy-MM-dd`，显式 `null` 表示该端无界。缺字段或值无效则剔除该行，合格记录取最低出厂价。无有效报价时保留选品和方案、预算待核价，确认和草稿导出被阻止。楼层清单跨日、恢复前台及重新进入时刷新价格，快照仅补商品资料。
 
-2026-12-11 [TENANT-008 经销区只读监管](tasks/TENANT-008-dealer-oversight.md) 新增 `office_dealer_oversight`，以工作区为主键记录业务和财务授权。主号更新前锁定工作区并校验归属及版本，转工厂时清空两项授权。管理员使用独立的 `GET /api/v1/office/admin/dealer-oversight` 系列接口，按经销区聚合总览，再按区和项目读取限定字段。项目请求在同一事务快照中复核经销区类型、项目归属和两项开关，仅查询已获授权的资料并记录访问审计。监管不向项目成员、权限位及报价导出接口写入或传递任何授权。
+2026-12-12 [PROJECT-006 项目动态与时间线](tasks/PROJECT-006-project-activity.md) 将业务里程碑保存在 `office_project_activity`，随项目保留。创建和分工变更由项目服务在事务内写入，阶段、图纸识别、方案和报价由各自的持久化状态采集。动态查询重新核对项目访问权及监管范围，按时间和事件 ID 分页，可使用上海时区自然日过滤。
+
+2026-12-12 [TENANT-008 经销区只读监管](tasks/TENANT-008-dealer-oversight.md) 使用独立的 `GET /api/v1/office/admin/dealer-oversight` 系列接口。管理员按经销区查询人员和进度，展开项目时复核经销区类型与项目归属，读取客户需求和楼层方案确认情况并写入访问审计。监管不查询报价表，动态只返回基础及设计事件。旧授权接口已移除，`office_dealer_oversight` 历史数据不再参与权限判断。
 
 2026-12-11 [TENANT-007 经销商小组与跨组协作](tasks/TENANT-007-dealer-teams.md) 新增 `office_dealer_team`、`office_dealer_team_member`、`office_project_team`。组长存于小组的 `leader_user_id`，延迟外键保证其属于本组。项目负责人仍由 `office_project_member.role = 'LEADER'` 指定。新指派小组时，在同一事务内锁定小组、校验版本、合并在用员工并写入项目成员。项目访问始终检查项目身份与授权，后续组员变化不触发项目同步。账号启停或删除使相关小组版本递增，项目旧页面需重新核对名单。项目列表批量读取关联小组，业务员不获取小组信息。
 
@@ -296,6 +302,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 2026-12-01 `confirmed-match` 增加报价行楼层的方案确认来源比较：商品、金额等可见内容相同但方案确认 ID 不同仍按未匹配处理；无报价行楼层的额外来源不参与比较，报价行来源缺失时不匹配。正式确认的当前方案门禁和版本分配不变。
 
 2026-12-02 报价核对与正式确认共用楼层方案校验。草稿来源缺失、失效或已换版时，核对响应返回 `proposalError`，弹窗提示重新试算。`POST .../quotation/export` 下载草稿且不生成版本。`GET .../quotation/{quotationId}/export` 导出已确认版本的持久化金额。毛利率报价金额统一按 `HALF_UP` 计算到角，历史报价按原金额导出。
+
+2026-12-11 已确认报价接口 `GET .../quotation/latest` 仅向同时拥有报价查看和毛利查看权限的当前项目负责人返回 `goodsGrossProfit`。商品毛利合计由确认快照中的商品价差与数量计算，排除附加费用。快照缺少完整价格时省略该字段。响应禁止缓存。出厂价掩码、计价参数和导出权限沿用原有规则。
 
 ### 5.3 房间方案和楼层确认（FLOW-007）
 

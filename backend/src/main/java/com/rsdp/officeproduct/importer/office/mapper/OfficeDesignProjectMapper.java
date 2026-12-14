@@ -10,9 +10,20 @@ import java.time.LocalDateTime;
 
 @Mapper
 public interface OfficeDesignProjectMapper extends BaseMapper<OfficeDesignProject> {
+    /** 主号接手或交出项目时恢复跟随，递增版本使交接前打开的表单失效。 */
+    @Update("""
+        UPDATE office_design_project p
+        SET pricing_coefficient = NULL, pricing_version = p.pricing_version + 1, updated_at = now()
+        FROM office_workspace w
+        WHERE p.project_id = #{projectId} AND w.workspace_id = p.workspace_id
+          AND w.workspace_type = 'DEALER' AND w.owner_user_id IN (#{previousLeader}, #{nextLeader})
+        """)
+    int followRegionOnOwnerHandoff(@Param("projectId") String projectId, @Param("previousLeader") String previousLeader,
+                                   @Param("nextLeader") String nextLeader);
+
     @Update("""
         UPDATE office_design_project SET status = #{status}, updated_at = #{updatedAt}
-        WHERE project_id = #{projectId}
+        WHERE project_id = #{projectId} AND status IS DISTINCT FROM #{status}
         """)
     int updateStatus(@Param("projectId") String projectId, @Param("status") String status,
                      @Param("updatedAt") LocalDateTime updatedAt);

@@ -364,8 +364,46 @@ try {
   await aside.getByTestId('floor-quote-total').getByText('¥412.80', { exact: true }).waitFor()
   assert.doesNotMatch(await aside.innerText(), /¥1,234/, '刷新失败不能沿用之前的项目价')
 
+  // 已打开的清单收到推送后静默重查当前楼层，断线重连时补查，预览模式不保留订阅。
+  await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: {
+    userId: 'MOCK-USER', username: 'test', displayName: '测试负责人', role: 'USER', workspaceType: 'DEALER',
+  } } }))
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventTarget {
+      constructor(url, options) {
+        super()
+        this.url = url
+        this.withCredentials = options.withCredentials
+        window.priceSource = this
+      }
+      close() { this.closed = true }
+    }
+  })
+  await page.reload({ waitUntil: 'networkidle' })
+  await reference.getByText('¥1,234', { exact: true }).waitFor()
+  const source = await page.evaluate(() => [window.priceSource.url, window.priceSource.withCredentials])
+  assert.ok(source[0].endsWith('/api/v1/office/projects/' + projectId + '/price-events'))
+  assert.equal(source[1], true)
+  const beforePush = catalogReads
+  projectPrice = 1500
+  await page.evaluate(() => {
+    window.priceSource.dispatchEvent(new MessageEvent('price-changed', { data: '1' }))
+    window.priceSource.dispatchEvent(new MessageEvent('price-changed', { data: '1' }))
+  })
+  await reference.getByText('¥1,500', { exact: true }).waitFor()
+  assert.equal(catalogReads, beforePush + 1)
+  projectPrice = 1300
+  await page.evaluate(() => window.priceSource.dispatchEvent(new Event('open')))
+  await reference.getByText('¥1,300', { exact: true }).waitFor()
+  assert.equal(catalogReads, beforePush + 2)
+  await aside.getByTestId('floor-quote-total').getByText('¥412.80', { exact: true }).waitFor()
+  await page.evaluate(floorId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({
+    path: '/proposal', query: { floorId, preview: '1' },
+  }), floorId)
+  await page.waitForFunction(() => window.priceSource.closed)
+
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('项目清单 UI 通过：历史小计、跨日与前台核价、楼层切换、数量输入、失败重试及移除。API 全部模拟。')
+  console.log('项目清单 UI 通过：历史小计、SSE 更新与重连、跨日与前台核价、楼层切换、数量输入、失败重试及移除。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill()

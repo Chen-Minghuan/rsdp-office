@@ -23,9 +23,11 @@ public class ProductSyncStore {
 
     String requireLocalActor() {
         return jdbc.query("""
-            select user_id from office_user where username = ? and workspace_id = ? and status = 'active'
-                and not is_system_admin and (role in ('DEALER', 'DATA_ENTRY')
-                    or (role = 'USER' and product_entry_enabled and upper(source) is distinct from 'FACTORY_SALES'))
+            select u.user_id from office_user u join office_workspace w on w.workspace_id = u.workspace_id
+            where u.username = ? and u.workspace_id = ? and u.status = 'active'
+              and not u.is_system_admin and (u.role in ('DEALER', 'DATA_ENTRY')
+                or (u.role = 'USER' and w.workspace_type = 'FACTORY' and u.product_entry_enabled
+                    and upper(u.source) is distinct from 'FACTORY_SALES'))
             """, (r, i) -> r.getString(1), config.getLocalUsername(), config.getWorkspaceId())
             .stream().findFirst().orElseThrow(() -> new ProductSyncClient.SyncException("LOCAL_ACTOR_UNAVAILABLE"));
     }

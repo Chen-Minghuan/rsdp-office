@@ -31,6 +31,9 @@ const permissionChoices: { key: ProjectPermission; label: string }[] = [
   { key: 'EXPORT_QUOTE', label: '报价导出' },
 ]
 const originalLeaderId = project?.leader?.userId
+const ownerTakingOver = computed(() => canGrant.value && user.value?.role === 'DEALER'
+  && user.value.workspaceType === 'DEALER' && leader.value?.userId === user.value.userId
+  && originalLeaderId !== user.value.userId)
 const originalMembers = [...(project?.leader ? [project.leader] : []), ...(project?.collaborators ?? [])]
 const expectedMemberIds = originalMembers.map(member => member.userId)
 const originalGrants = Object.fromEntries(originalMembers.map(member => [
@@ -134,12 +137,15 @@ async function save() {
         const after = permissionsFor(member.userId)
         return before.length !== after.length || before.some(permission => !after.includes(permission))
       })
-      if (membersChanged || grantsChanged || (canGrant.value && assignment.value)) await workspace.updateMembers(projectId, {
-        ...(canGrant.value ? assignment.value : undefined),
-        leaderUserId: leader.value.userId, collaboratorUserIds, expectedMemberIds,
-        permissions: canGrant.value ? Object.fromEntries(grantableMembers.value.map(member =>
-          [member.userId, permissionsFor(member.userId)])) : undefined,
-      })
+      if (membersChanged || grantsChanged || (canGrant.value && assignment.value)) {
+        const updated = await workspace.updateMembers(projectId, {
+          ...(canGrant.value ? assignment.value : undefined),
+          leaderUserId: leader.value.userId, collaboratorUserIds, expectedMemberIds,
+          permissions: canGrant.value ? Object.fromEntries(grantableMembers.value.map(member =>
+            [member.userId, permissionsFor(member.userId)])) : undefined,
+        })
+        if (updated && ownerTakingOver.value) window.dispatchEvent(new Event('office:pricing-changed'))
+      }
     }
     if (canEdit.value && imagesChanged) await workspace.updateReferenceImages(projectId, referenceImages.value)
     emit('close')
@@ -181,6 +187,9 @@ async function save() {
             :saved-teams="project?.teams" @assignment="assignment = $event"
             :project-id="project?.projectId" :existing-member-ids="expectedMemberIds" :can-add="canAdd && !saving" :can-remove="canRemove && !saving"
             :leader-optional="!authEnabled" :leader-disabled="saving || (authEnabled && !canGrant)" />
+          <p v-if="ownerTakingOver" role="status" class="text-xs text-amber-800">
+            主号接手后，项目将清除单独设置并跟随经销区计价。已确认报价不变。
+          </p>
           <section v-if="canGrant && grantableMembers.length" class="overflow-x-auto rounded-xl border border-line">
             <table class="w-full whitespace-nowrap text-left text-xs" aria-label="项目成员权限">
               <thead class="bg-cream text-muted"><tr>

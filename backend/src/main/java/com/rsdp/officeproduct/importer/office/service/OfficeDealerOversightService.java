@@ -75,9 +75,6 @@ public class OfficeDealerOversightService {
         requireAdmin();
         Overview overview = jdbc.query(OVERVIEW + " and w.workspace_id = ?", this::overview, workspaceId)
             .stream().findFirst().orElseThrow(() -> new BusinessException(404, "经销区不存在"));
-        Scope scope = jdbc.query("""
-            select business_enabled, finance_enabled from office_dealer_oversight where workspace_id = ?
-            """, this::scope, workspaceId).stream().findFirst().orElse(Scope.BASIC);
         List<Person> employees = jdbc.query("""
             select u.user_id, u.username, u.display_name, u.status
             from office_user u where u.workspace_id = ? and %s order by u.username
@@ -95,30 +92,25 @@ public class OfficeDealerOversightService {
             from office_dealer_team t where t.workspace_id = ? order by t.name, t.team_id
             """, (rs, n) -> new Team(rs.getString("team_id"), rs.getString("name"),
                 rs.getString("leader_user_id"), ids(rs, "member_ids")), workspaceId);
-        return new Detail(overview, employees, teams, salespeople, projects(workspaceId), scope.business(), scope.finance());
+        return new Detail(overview, employees, teams, salespeople, projects(workspaceId));
     }
 
-    /** 仅为敏感访问写审计。授权与对应数据在同一事务快照中读取，每次展开都重新校验。 */
+    /** 按区核验项目归属，读取业务详情时仅写入访问审计。 */
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public ProjectDetail project(String workspaceId, String projectId) {
         requireAdmin();
-        Scope scope = jdbc.query("""
-            select g.business_enabled, g.finance_enabled
+        String requirements = jdbc.query("""
+            select p.customer_requirements
             from office_workspace w join office_design_project p on p.workspace_id = w.workspace_id
-            left join office_dealer_oversight g on g.workspace_id = w.workspace_id
             where w.workspace_type = 'DEALER' and w.workspace_id = ? and p.project_id = ?
-            """, this::scope, workspaceId, projectId).stream().findFirst()
+            """, (rs, n) -> rs.getString("customer_requirements"), workspaceId, projectId).stream().findFirst()
             .orElseThrow(() -> new BusinessException(404, "经销区项目不存在"));
         List<Member> members = jdbc.query(MEMBERS + " and p.project_id = ? order by m.role desc, u.username",
             (rs, n) -> new Member(rs.getString("user_id"), rs.getString("display_name"),
                 rs.getString("role"), rs.getBoolean("factory_sales")), workspaceId, projectId);
-        Business business = scope.business() ? business(workspaceId, projectId) : null;
-        Finance finance = scope.finance() ? finance(workspaceId, projectId) : null;
-        if (scope.business() || scope.finance()) {
-            audit.record("DEALER_OVERSIGHT_VIEWED", "PROJECT", projectId,
-                "workspace=" + workspaceId + ", business=" + scope.business() + ", finance=" + scope.finance());
-        }
-        return new ProjectDetail(projectId, members, business, finance);
+        Business business = new Business(requirements, floors(projectId));
+        audit.record("DEALER_OVERSIGHT_VIEWED", "PROJECT", projectId, "workspace=" + workspaceId + ", business=true");
+        return new ProjectDetail(projectId, members, business);
     }
 
     private List<Project> projects(String workspaceId) {
@@ -143,31 +135,12 @@ public class OfficeDealerOversightService {
             workspaceId, workspaceId);
     }
 
-    private Business business(String workspaceId, String projectId) {
-        String requirements = jdbc.queryForObject("""
-            select customer_requirements from office_design_project where workspace_id = ? and project_id = ?
-            """, String.class, workspaceId, projectId);
-        List<Floor> floors = jdbc.query("""
+    private List<Floor> floors(String projectId) {
+        return jdbc.query("""
             select f.name, (select max(c.confirmed_at) from office_proposal_confirmation c
                             where c.floor_id = f.floor_id and not c.retired) confirmed_at
             from office_design_floor f where f.project_id = ? order by f.sort_order, f.created_at, f.floor_id
             """, (rs, n) -> new Floor(rs.getString("name"), rs.getObject("confirmed_at", LocalDateTime.class)), projectId);
-        return new Business(requirements, floors);
-    }
-
-    private Finance finance(String workspaceId, String projectId) {
-        // 只统计确认时保存的商品价差，不混入费用，不以当前目录价格补算旧报价。
-        Quotation quotation = jdbc.query("""
-            select q.revision, q.created_at, q.total_amount, q.pricing_mode, q.pricing_value,
-                   (select case when bool_and(l.unit_price is not null and l.factory_price is not null)
-                                then sum((l.unit_price - l.factory_price) * l.qty) end
-                    from office_quotation_line l where l.quotation_id = q.quotation_id) gross_profit
-            from office_quotation q
-            where q.workspace_id = ? and q.project_id = ? and q.status = 'CONFIRMED'
-            """, (rs, n) -> new Quotation(rs.getInt("revision"), rs.getObject("created_at", LocalDateTime.class),
-                rs.getBigDecimal("total_amount"), rs.getString("pricing_mode"), rs.getBigDecimal("pricing_value"),
-                rs.getBigDecimal("gross_profit")), workspaceId, projectId).stream().findFirst().orElse(null);
-        return new Finance(quotation);
     }
 
     private void requireAdmin() {
@@ -187,16 +160,7 @@ public class OfficeDealerOversightService {
             rs.getString("status"));
     }
 
-    private Scope scope(ResultSet rs, int row) throws SQLException {
-        // 未建立授权记录时 LEFT JOIN 的两个 NULL 均按 false 处理。
-        return new Scope(rs.getBoolean("business_enabled"), rs.getBoolean("finance_enabled"));
-    }
-
     private List<String> ids(ResultSet rs, String column) throws SQLException {
         return List.of((String[]) rs.getArray(column).getArray());
-    }
-
-    private record Scope(boolean business, boolean finance) {
-        static final Scope BASIC = new Scope(false, false);
     }
 }

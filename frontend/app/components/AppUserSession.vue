@@ -2,7 +2,7 @@
 import { authEnabled } from '~/composables/useAuth'
 import { canViewDealerTeams } from '~/composables/useDealerTeams'
 import { UserGroupIcon } from '@heroicons/vue/24/outline'
-import { workspaceOwnerLabel } from '~/utils/workspaceType'
+import { isWorkspaceEmployee, workspaceOwnerLabel } from '~/utils/workspaceType'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 
 const auth = useAuth()
@@ -14,6 +14,7 @@ const route = useRoute()
 const root = ref<HTMLElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
 const open = ref(false)
+const pricingOpen = ref(false)
 const panelStyle = ref<Record<string, string>>({})
 const hasRecentQuote = ref(false)
 const accountBadge = ref<number | null>(null)
@@ -48,6 +49,15 @@ const roleLabel = computed(() => {
 })
 const avatarChar = computed(() => (displayName.value.trim()[0] || '').toUpperCase())
 const quoteProject = computed(() => workspace.currentProject || workspace.projects[0] || null)
+const pricingProject = computed(() => {
+  const actor = user.value
+  const project = workspace.currentProject
+  if (!authEnabled || !project || workspace.switching || actor?.role !== 'USER'
+    || actor.workspaceType !== 'DEALER' || actor.factorySales) return null
+  const leader = project.leader
+  return leader && leader.userId === actor.userId && !leader.factorySales
+    && leader.permissions?.includes('READ') ? project : null
+})
 
 function clearCloseTimer() {
   if (closeTimer) clearTimeout(closeTimer)
@@ -95,6 +105,17 @@ function scheduleClose() {
 function togglePanel() {
   if (open.value) closePanel()
   else openPanel()
+}
+
+function openProjectPricing() {
+  if (!pricingProject.value) return
+  closePanel()
+  pricingOpen.value = true
+}
+
+function closeProjectPricing() {
+  pricingOpen.value = false
+  nextTick(() => trigger.value?.focus())
 }
 
 function handlePointerEnter(event: PointerEvent) {
@@ -153,8 +174,8 @@ async function loadDealerBadges(force = false) {
   if (generation !== badgeGeneration) return
 
   hasRecentQuote.value = quoteResult.status === 'fulfilled' && Boolean(quoteResult.value)
-  accountBadge.value = membersResult.status === 'fulfilled' && membersResult.value.length
-    ? membersResult.value.filter(member => member.status === 'active').length
+  accountBadge.value = membersResult.status === 'fulfilled'
+    ? membersResult.value.filter(member => member.status === 'active' && isWorkspaceEmployee(member, user.value?.userId)).length
     : null
   badgesLoaded.value = quoteResult.status === 'fulfilled' && membersResult.status === 'fulfilled'
   badgesLoading.value = false
@@ -190,7 +211,8 @@ watch(open, opened => {
   }
 })
 
-watch(() => quoteProject.value?.projectId, () => {
+const employeeVersion = useState('workspace-employees-version', () => 0)
+watch([() => quoteProject.value?.projectId, employeeVersion], () => {
   badgeGeneration++
   badgesLoading.value = false
   badgesLoaded.value = false
@@ -199,8 +221,11 @@ watch(() => quoteProject.value?.projectId, () => {
   if (open.value) void loadMenuBadges(true)
 })
 
+watch([auth.storageScope, () => pricingProject.value?.projectId], () => { pricingOpen.value = false }, { flush: 'sync' })
+
 watch(() => route.fullPath, () => {
   closePanel()
+  pricingOpen.value = false
   badgeGeneration++
   badgesLoading.value = false
   badgesLoaded.value = false
@@ -307,6 +332,12 @@ onBeforeUnmount(() => {
             <UserGroupIcon class="size-4" aria-hidden="true" />
             <span>{{ user?.role === 'DEALER' ? '小组管理' : '我的小组' }}</span>
           </NuxtLink>
+          <button v-if="pricingProject" type="button" aria-haspopup="dialog"
+            class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-muted transition hover:bg-accent-tint"
+            @click="openProjectPricing">
+            <AppIcon name="settings" size="4" />
+            <span>项目系数</span>
+          </button>
           <NuxtLink
             v-if="showDealerEntries"
             to="/workspace/users"
@@ -316,11 +347,13 @@ onBeforeUnmount(() => {
           >
             <AppIcon name="user" size="4" />
             <span>工作区账号</span>
-            <span v-if="accountBadge !== null" class="ml-auto rounded-full bg-white/70 px-1.5 py-0.5 text-[9px] font-medium text-bronze-dark">{{ accountBadge }}</span>
+            <span v-if="accountBadge !== null" title="在用员工数" class="ml-auto rounded-full bg-white/70 px-1.5 py-0.5 text-[9px] font-medium text-bronze-dark">{{ accountBadge }}</span>
           </NuxtLink>
         </aside>
       </div>
     </Transition>
+    <ProjectPricingDialog v-if="pricingOpen && pricingProject" :key="`${auth.storageScope.value}:${pricingProject.projectId}`"
+      :project-id="pricingProject.projectId" :project-name="pricingProject.projectName" @close="closeProjectPricing" />
   </div>
 </template>
 

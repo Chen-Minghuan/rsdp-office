@@ -25,7 +25,6 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
 
@@ -33,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** 在独立 schema 中使用实际管理员身份、授权查询、报价快照和审计写入。 */
+/** 在独立 schema 中核验管理员只读范围、旧授权兼容和业务详情访问审计。 */
 @EnabledIfEnvironmentVariable(named = "RSDP_TEST_POSTGRES_URL", matches = ".+")
 class OfficeDealerOversightServicePostgresTest {
     private final String schema = "oversight_" + UUID.randomUUID().toString().replace("-", "");
@@ -102,8 +101,8 @@ class OfficeDealerOversightServicePostgresTest {
 
         JsonNode detail = json.valueToTree(service.detail("W"));
         assertEquals(w, detail.get("overview"));
-        assertFalse(detail.get("businessEnabled").asBoolean());
-        assertFalse(detail.get("financeEnabled").asBoolean());
+        assertFalse(detail.has("businessEnabled"));
+        assertFalse(detail.has("financeEnabled"));
         assertEquals(List.of("a", "b", "off"), detail.get("employees").findValuesAsText("userId").stream().sorted().toList());
         assertEquals(List.of("sales"), detail.get("salespeople").findValuesAsText("userId"));
         JsonNode team = find(detail.get("teams"), "teamId", "T");
@@ -114,20 +113,17 @@ class OfficeDealerOversightServicePostgresTest {
         assertEquals(2, project.get("floorCount").asInt());
         assertEquals(2, project.get("teamIds").size());
         assertEquals(3, project.get("memberCount").asInt());
-        JsonNode basic = project();
-        assertEquals(List.of("a", "b", "sales"), basic.get("members").findValuesAsText("userId").stream().sorted().toList());
-        assertTrue(find(basic.get("members"), "userId", "sales").get("factorySales").asBoolean());
-        assertFalse(basic.has("business"));
-        assertFalse(basic.has("finance"));
-        for (var response : List.of(list, detail, basic)) {
+        JsonNode read = project();
+        assertEquals(List.of("a", "b", "sales"), read.get("members").findValuesAsText("userId").stream().sorted().toList());
+        assertTrue(find(read.get("members"), "userId", "sales").get("factorySales").asBoolean());
+        for (var response : List.of(list, detail)) {
             assertFalse(response.toString().contains("保密"));
-            assertNull(response.findValue("pricingValue"));
-            assertNull(response.findValue("totalAmount"));
+            assertNull(response.findValue("business"));
+            assertNoFinance(response);
         }
     }
 
-    @Test void rejectsForgedWorkspaceProjectPairsAndNonAdminSessionsEvenWithBothGrants() {
-        grant(true, true);
+    @Test void rejectsForgedWorkspaceProjectPairsAndNonAdminSessions() {
         for (String id : List.of("F", "missing")) {
             assertThrows(BusinessException.class, () -> service.detail(id));
             assertThrows(BusinessException.class, () -> service.project(id, "R"));
@@ -138,7 +134,7 @@ class OfficeDealerOversightServicePostgresTest {
         assertThrows(BusinessException.class, () -> service.project("X", "P"));
         JsonNode other = json.valueToTree(service.project("X", "Q"));
         assertFalse(other.has("finance"));
-        assertFalse(other.has("business"));
+        assertEquals("乙区保密需求", other.at("/business/customerRequirements").asText());
         for (String user : List.of("owner", "b", "sales", "off", "other")) {
             CurrentUserContext.set(user);
             assertThrows(AccessDeniedException.class, service::list);
@@ -147,12 +143,11 @@ class OfficeDealerOversightServicePostgresTest {
         }
     }
 
-    @Test void readingBothSummariesDoesNotGiveTheAdministratorOperationalAccess() {
-        grant(true, true);
+    @Test void readingBusinessDetailsDoesNotGiveTheAdministratorOperationalAccess() {
         var members = jdbc.queryForList("select * from office_project_member where project_id='P' order by user_id");
         JsonNode read = project();
         assertTrue(read.hasNonNull("business"));
-        assertTrue(read.hasNonNull("finance"));
+        assertNoFinance(read);
         assertEquals(members, jdbc.queryForList("select * from office_project_member where project_id='P' order by user_id"));
         assertTrue(access.accessibleProjectIds().isEmpty());
         assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
@@ -161,63 +156,56 @@ class OfficeDealerOversightServicePostgresTest {
         assertThrows(AccessDeniedException.class, () -> access.requireWorkspaceOwner("P"));
     }
 
-    @Test void independentGrantsExposeOnlySummariesAndRevocationAppliesToTheNextRead() {
-        grant(true, false);
-        JsonNode businessOnly = project();
-        assertFalse(businessOnly.has("finance"));
-        JsonNode business = businessOnly.get("business");
-        assertEquals("客户保密需求", business.get("customerRequirements").asText());
-        var floors = business.get("floors");
+    @Test void businessOnlyDetailsIgnoreAllLegacyGrantsAndAuditWithoutStoringSensitiveValues() {
+        JsonNode expected = project();
+        assertNoFinance(expected);
+        assertEquals("客户保密需求", expected.at("/business/customerRequirements").asText());
+        var floors = expected.at("/business/floors");
         assertEquals(2, floors.size());
         assertTrue(find(floors, "name", "首层").hasNonNull("confirmedAt"));
         assertFalse(find(floors, "name", "二层").hasNonNull("confirmedAt"));
-        assertFalse(businessOnly.toString().contains("保密快照"));
-        assertFalse(businessOnly.toString().contains("保密图纸"));
-
-        grant(false, true);
-        JsonNode financeOnly = project();
-        assertFalse(financeOnly.has("business"));
-        assertFalse(financeOnly.toString().contains("保密"));
-        JsonNode quote = financeOnly.at("/finance/quotation");
-        assertEquals(2, quote.get("revision").asInt());
-        assertEquals("COEFFICIENT", quote.get("pricingMode").asText());
-        assertEquals(0, new BigDecimal("1.30").compareTo(quote.get("pricingValue").decimalValue()));
-        assertEquals(0, new BigDecimal("410.50").compareTo(quote.get("totalAmount").decimalValue()));
-        assertEquals(0, new BigDecimal("70.50").compareTo(quote.get("productGrossProfit").decimalValue()));
-        assertNull(quote.findValue("factoryPrice"));
-
-        grant(true, true);
-        JsonNode both = project();
-        assertEquals(business, both.get("business"));
-        assertEquals(quote, both.at("/finance/quotation"));
-        assertFalse(json.valueToTree(service.detail("W")).toString().contains("保密"));
-        grant(false, false);
-        JsonNode revoked = project();
-        assertFalse(revoked.has("business"));
-        assertFalse(revoked.has("finance"));
-        var logs = jdbc.queryForList("select detail from office_audit_log where actor_user_id='admin'", String.class);
-        assertTrue(logs.size() >= 3);
+        assertFalse(expected.toString().contains("保密快照"));
+        assertFalse(expected.toString().contains("保密图纸"));
+        for (boolean business : List.of(false, true)) {
+            for (boolean finance : List.of(false, true)) {
+                legacyGrant(business, finance);
+                assertEquals(expected, project());
+            }
+        }
+        var logs = jdbc.queryForList("""
+            select detail from office_audit_log where actor_user_id='admin'
+              and action='DEALER_OVERSIGHT_VIEWED' and target_id='P'
+            """, String.class);
+        assertEquals(5, logs.size());
         assertFalse(logs.toString().contains("保密"));
         assertFalse(logs.toString().contains("410.50"));
     }
 
-    @Test void missingCostsOrLinesDoNotInventProfitAndForeignOrSupersededQuotesStayHidden() {
-        grant(false, true);
-        jdbc.update("update office_quotation_line set factory_price = null where quotation_id='new' and line_no=1");
-        assertFalse(project().at("/finance/quotation").hasNonNull("productGrossProfit"));
-        jdbc.update("delete from office_quotation_line where quotation_id='new'");
-        assertFalse(project().at("/finance/quotation").hasNonNull("productGrossProfit"));
-        jdbc.update("update office_quotation set workspace_id='X' where quotation_id='new'");
-        assertFalse(project().get("finance").hasNonNull("quotation"));
-        jdbc.update("delete from office_quotation where quotation_id='new'");
-        assertFalse(project().get("finance").hasNonNull("quotation"));
+    @Test void historicalMembershipCannotGrantQuoteOrEditAccessToAdmin() {
+        jdbc.update("""
+            insert into office_project_member(project_id, user_id, role, permission_flags)
+            values ('legacy', 'admin', 'LEADER', 127)
+            """);
+        assertTrue(access.accessibleProjectIds().isEmpty());
+        for (var permission : OfficeProjectPermission.values()) {
+            assertFalse(access.can("legacy", permission), permission.name());
+        }
+        assertThrows(AccessDeniedException.class, () -> access.requireStatusManager("legacy"));
+    }
+
+    private static void assertNoFinance(JsonNode response) {
+        for (String key : List.of("finance", "quotation", "totalAmount", "pricingMode", "pricingValue",
+                "productGrossProfit", "factoryPrice", "unitPrice")) {
+            assertNull(response.findValue(key), key);
+        }
+        assertFalse(response.toString().contains("410.50"));
     }
 
     private JsonNode project() {
         return json.valueToTree(tx.execute(status -> service.project("W", "P")));
     }
 
-    private void grant(boolean business, boolean finance) {
+    private void legacyGrant(boolean business, boolean finance) {
         jdbc.update("""
             insert into office_dealer_oversight(workspace_id, business_enabled, finance_enabled) values ('W', ?, ?)
             on conflict (workspace_id) do update set business_enabled = excluded.business_enabled,

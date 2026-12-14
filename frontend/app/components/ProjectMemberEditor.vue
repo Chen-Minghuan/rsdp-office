@@ -162,7 +162,7 @@ function userLabel(user: AssignableUser) {
       </div>
       <template v-if="canAdd">
         <input v-model="keyword" class="rounded-xl border border-line px-4 py-2.5 text-sm outline-none focus:border-bronze"
-          placeholder="按用户名或显示名搜索成员" data-testid="collaborator-search" @keydown.enter.prevent>
+          placeholder="按账号或用户名搜索成员" data-testid="collaborator-search" @keydown.enter.prevent>
         <div v-if="collaboratorOptions.length" class="grid gap-1 rounded-xl border border-line bg-bg p-2">
           <button v-for="user in collaboratorOptions" :key="user.userId" type="button" data-testid="collaborator-option"
             class="flex items-center justify-between rounded-lg px-3 py-2 text-left text-sm hover:bg-white"

@@ -7,12 +7,15 @@
 | [项目规则](../AGENTS.md) | 修改项目时要遵守哪些约定 |
 | [产品需求与验收](product-requirements.md) | 用户要完成什么，每一步怎样算完成 |
 | [架构与空间数据契约](architecture.md) | 识别、画布、排版、商品和效果图如何对应 |
-| [数据录入员、双价与项目计价](tasks/TENANT-009-data-entry-pricing.md) | 谁维护售价和出厂价，项目如何继承经销区系数，各角色能看到什么 |
+| [数据录入员、双价与项目计价](tasks/TENANT-009-data-entry-pricing.md) | 谁维护售价和出厂价，各角色能看到什么 |
+| [经销区乘除计价](tasks/TENANT-012-pricing-modes.md) | 经销商选择乘法或除法，负责人可调的范围及切换方式对已有项目的影响 |
 | [公共商品报价有效性](tasks/TENANT-010-rsku-price-validity.md) | 如何筛选有效出厂价，失效时如何处理项目预算、报价及历史快照 |
-| [经销区只读监管与授权](tasks/TENANT-008-dealer-oversight.md) | 管理员默认能看什么，经销商如何分别开放或撤回业务和财务资料 |
+| [经销区只读监管](tasks/TENANT-008-dealer-oversight.md) | 管理员可查看的业务详情、项目动态以及报价和毛利隔离规则 |
 | [经销商小组与跨组项目协作](tasks/TENANT-007-dealer-teams.md) | 小组组长和项目负责人如何分开指定，调组后哪些数据保持不变 |
 | [项目成员与厂家业务员权限](tasks/TENANT-006-project-members-and-sales.md) | 谁能添加、移除和授权，管理员如何分配业务员，旧数据怎样迁移 |
+| [项目动态与时间线](tasks/PROJECT-006-project-activity.md) | 记录哪些事件、历史保留多久、不同角色能查看哪些动态 |
 | [Office 数据库账号与权限关系](office-database-roles.md) | 系统账号、工作区、项目成员、本地商品录入和 RSDP 审核如何关联 |
+| [按经销区管理账号](tasks/TENANT-011-admin-by-dealer-area.md) | 管理员和主号分别管理哪些账号，以及商品录入授权边界 |
 | [Java 内置商品同步](tasks/DEV-001-test-product-sync.md) | 鉴权拉取工作区商品、规格、图片和参考价，保留本机项目及排版 |
 | [闲置图纸识别表清理](tasks/DB-001-retire-unused-floor-plan-storage.md) | 存量核对、24 张默认表的迁移和业务回归 |
 | [旧助手消息清理](tasks/DB-002-retire-unused-agent-messages.md) | 默认库 23 张表、旧助手接口和存量迁移 |

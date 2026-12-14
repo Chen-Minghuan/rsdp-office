@@ -55,6 +55,7 @@ try {
     if (path === `/api/v1/office/projects/${projectId}/members` && request.method() === 'PUT') {
       const body = request.postDataJSON()
       changes.push(body)
+      project.leader = { ...users[body.leaderUserId], role: 'LEADER', permissions: ['READ'] }
       if (body.teamIds) project.teams = teams.filter(t => body.teamIds.includes(t.teamId)).map(({ teamId, name }) => ({ teamId, name }))
       const old = project.collaborators
       project.collaborators = body.collaboratorUserIds.map(id => ({ ...users[id], role: 'COLLABORATOR',
@@ -141,6 +142,19 @@ try {
   assert.deepEqual(unlinked.expectedTeamIds, ['AA', 'BB'])
   assert.deepEqual(unlinked.teamIds, ['AA'])
   assert.deepEqual(unlinked.collaboratorUserIds.sort(), ['a', 'b', 'common'], '取消指派不应移出已有项目成员')
+
+  await openSettings()
+  await leader.selectOption('boss')
+  const handoff = page.getByText(/主号接手后，项目将清除单独设置/)
+  await handoff.waitFor()
+  await leader.selectOption('other')
+  assert.equal(await handoff.count(), 0)
+  await leader.selectOption('boss')
+  await page.evaluate(() => window.addEventListener('office:pricing-changed', () => {
+    document.body.dataset.priceRefresh = 'yes'
+  }, { once: true }))
+  assert.equal((await save()).leaderUserId, 'boss')
+  assert.equal(await page.locator('body').getAttribute('data-price-refresh'), 'yes', '主号接手后刷新价格')
 
   const previousReads = teamReads
   current = users.a

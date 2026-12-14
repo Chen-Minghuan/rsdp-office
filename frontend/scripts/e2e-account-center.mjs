@@ -61,7 +61,12 @@ async function openAs(user) {
       reads.sharedCatalog += 1
       return respond({ workspaceEnabled: true, dealer: true, effectiveVisible: true })
     }
-    if (path === '/api/v1/products/page') return respond({ rows: [], total: 0, catalogTotal: 0, activeTotal: 0 })
+    if (path === '/api/v1/products/browse') {
+      return respond({ rows: [], total: 0, catalogTotal: 0, localTotal: 0, canManageLocal: false, sharedUnavailable: false })
+    }
+    if (path === '/api/v1/products/browse/facets') {
+      return respond({ localCategories: [], sharedCategories: [], colors: [], sharedUnavailable: false })
+    }
     if (path === '/api/v1/office/favorites/product-ids') {
       reads.favoriteProductIds += 1
       return respond([])
@@ -112,6 +117,8 @@ try {
   assert.match(await panel.getByRole('link').first().textContent(), /收藏/, '收藏入口位于菜单第一项')
   assert.equal(await quotesEntry.getAttribute('href'), '/workspace/quotes', '商品报价入口应直达报价页面')
   assert.equal(await accountsEntry.getAttribute('href'), '/workspace/users', '工作区账号入口应直达账号页面')
+  await accountsEntry.getByText('2', { exact: true }).waitFor()
+  assert.equal(await accountsEntry.getByTitle('在用员工数').innerText(), '2', '入口人数排除主号和停用员工')
   assert.equal(await panel.getByText('当前账号', { exact: true }).count(), 0, '浮层不显示当前账号区域')
   assert.equal(await panel.getByText('最近报价', { exact: true }).count(), 0, '浮层不显示报价预览区域')
   assert.equal(await panel.getByTestId('workspace-center-accounts').count(), 0, '浮层不显示成员预览区域')
@@ -204,7 +211,7 @@ try {
   await admin.page.waitForTimeout(180)
   assert.equal(admin.reads.latestQuote, 0, '管理员不得请求报价数据')
   assert.equal(admin.reads.workspaceUsers, 0, '管理员不得请求成员数据')
-  assert.equal(await admin.page.getByRole('navigation', { name: '工作区导航' }).getByRole('link', { name: '用户管理', exact: true }).count(), 1, '管理员原有系统管理入口保留')
+  assert.equal(await admin.page.getByRole('navigation', { name: '工作区导航' }).getByRole('link', { name: '经销区管理', exact: true }).count(), 1, '管理员原有系统管理入口保留')
   assert.deepEqual(admin.errors, [])
   await admin.context.close()
 

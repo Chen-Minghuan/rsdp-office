@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 
-// 对运行中的前端使用模拟 API，覆盖只读入口、跨区切换与两个相互独立的敏感信息授权。
+// 模拟 API，覆盖只读业务详情、跨区切换和旧响应中的财务字段隔离。
 const baseUrl = process.env.BASE_URL || 'http://localhost:3001'
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
 const api = '/api/v1/office/admin/dealer-oversight'
@@ -24,7 +24,7 @@ const project = (projectId, name, status, leaderUserId, leaderName, teamIds = []
 const northDetail = {
   overview: north, employees: [account('LIN', '林晓'), account('WANG', '王明'), account('LI', '李芳', 'disabled')],
   teams: [{ teamId: 'T1', name: '一组', leaderUserId: 'LIN', memberUserIds: ['LIN', 'WANG'] }],
-  salespeople: [account('SALES', '郭平')], businessEnabled: true, financeEnabled: false,
+  salespeople: [account('SALES', '郭平')],
   projects: [project('P1', '研发中心', 'DESIGNING', 'WANG', '王明', ['T1']), project('P2', '旧门店', 'DELIVERING', 'LIN', '林晓')],
 }
 const southDetail = {
@@ -33,7 +33,7 @@ const southDetail = {
 }
 let currentUser = admin
 let areaUnavailable = false
-let quote = { revision: 3, createdAt: '2026-12-10T11:11:00', totalAmount: 12050, productGrossProfit: 1850, pricingMode: 'MARGIN', pricingValue: 0.15 }
+const legacyQuote = { revision: 3, createdAt: '2026-12-10T11:11:00', totalAmount: 12050, productGrossProfit: 1850, pricingMode: 'MARGIN', pricingValue: 0.15 }
 let release
 const delayed = new Promise(resolve => { release = resolve })
 const requests = []
@@ -60,7 +60,7 @@ try {
         { userId: 'WANG', displayName: '王明', role: 'LEADER', factorySales: false },
         { userId: 'SALES', displayName: '郭平', role: 'COLLABORATOR', factorySales: true },
       ],
-      ...(northDetail.businessEnabled ? { business: { customerRequirements: '北区专属需求', floors: [{ name: '北区一层', confirmedAt: '2026-12-10T13:35:00' }] } } : {}),
+      business: { customerRequirements: '北区专属需求', floors: [{ name: '北区一层', confirmedAt: '2026-12-10T13:35:00' }] },
     })
     if (path === api + '/NORTH/projects/P2') {
       await delayed
@@ -68,7 +68,8 @@ try {
     }
     if (path === api + '/SOUTH/projects/P3') return respond({
       projectId: 'P3', members: [{ userId: 'LU', displayName: '陆宁', role: 'LEADER', factorySales: false }],
-      finance: { quotation: quote },
+      business: { customerRequirements: '南区需求', floors: [] },
+      finance: { quotation: legacyQuote },
     })
     errors.push('意外请求 ' + path)
     return respond(null, 404, '记录不存在')
@@ -97,16 +98,13 @@ try {
   await button('项目 · 2').click()
   await button('查看研发中心详情').click()
   await main.getByText('北区专属需求').waitFor()
-  await main.getByText('经销商未授权查看财务资料').waitFor()
   await main.getByText(/已确认 · 2026-12-10/).waitFor()
+  assert.doesNotMatch(await main.innerText(), /授权|财务|毛利|报价/)
   assert.ok((await main.getByRole('article', { name: '研发中心' }).innerText()).includes('郭平'))
-  // 监管页不刷新时，重新展开也必须看到撤回结果，页头与详情一致。
-  northDetail.businessEnabled = false
   await button('收起研发中心详情').click()
-  await button('查看研发中心详情').click()
-  await main.getByText('经销商未授权查看业务资料').waitFor()
-  await main.getByText(/业务未授权 · 财务未授权/).waitFor()
   assert.doesNotMatch(await main.innerText(), /北区专属需求/)
+  await button('查看研发中心详情').click()
+  await main.getByText('北区专属需求').waitFor()
   await page.setViewportSize({ width: 375, height: 812 })
   await narrowCheck()
   const pending = page.waitForRequest(req => req.url().endsWith('/NORTH/projects/P2'))
@@ -115,31 +113,31 @@ try {
   assert.equal(await main.getByText('北区专属需求').count(), 0)
   await area.selectOption('SOUTH')
   await button('查看南区展厅详情').click()
-  await main.getByText('经销商未授权查看业务资料').waitFor()
-  await main.getByText('15%', { exact: true }).waitFor()
-  await main.getByText(/12,050\.00/).waitFor()
+  await main.getByText('南区需求').waitFor()
+  await main.getByText('暂无楼层').waitFor()
   release()
   await narrowCheck()
-  assert.doesNotMatch(await main.innerText(), /过期需求|北区专属需求|研发中心/)
-  quote = null
-  await button('收起南区展厅详情').click()
-  await button('查看南区展厅详情').click()
-  await main.getByText('暂无已确认报价').waitFor()
+  assert.doesNotMatch(await main.innerText(), /过期需求|北区专属需求|研发中心|财务|授权|毛利|报价|12,050|1,850|15%/)
   areaUnavailable = true
   await area.selectOption('NORTH')
   await main.getByRole('alert').filter({ hasText: '当前经销区不可用' }).waitFor()
   assert.doesNotMatch(await main.innerText(), /南区展厅|12,050/)
   areaUnavailable = false
-  northDetail.businessEnabled = false
   await button('重新加载').click()
   await button('查看研发中心详情').click()
-  await main.getByText('经销商未授权查看业务资料').waitFor()
-  await main.getByText('经销商未授权查看财务资料').waitFor()
-  assert.doesNotMatch(await main.innerText(), /北区专属需求|过期需求/)
+  await main.getByText('北区专属需求').waitFor()
+  assert.doesNotMatch(await main.innerText(), /南区需求|过期需求/)
   await button('全部经销区').click()
   await button('查看华北经销区').waitFor()
   await narrowCheck()
   await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto(baseUrl + '/workspace/project-activity?workspaceId=NORTH')
+  await main.getByRole('heading', { name: '经销区项目动态' }).waitFor()
+  const types = await main.getByLabel('动态类型').locator('option').allTextContents()
+  assert.ok(types.includes('方案已确认'))
+  assert.ok(!types.includes('报价已确认'))
+  await page.goto(baseUrl + '/admin/oversight')
+  await button('查看华北经销区').waitFor()
   const previousReads = requests.length
   currentUser = { ...account('OWNER', '经销商主号'), role: 'DEALER', workspaceType: 'DEALER' }
   await page.reload()
@@ -148,7 +146,7 @@ try {
   assert.equal(requests.length, previousReads, '非管理员直达页面不能发起监管查询')
   assert.deepEqual(writes, [], '监管页不应写入任何数据')
   assert.deepEqual(errors, [])
-  console.log('经销区监管模拟回归通过，已验证只读、授权隔离、跨区迟到响应、错误重试和窄屏布局。')
+  console.log('经销区只读监管模拟回归通过，覆盖业务详情、财务隔离、动态筛选、切区、重试和窄屏。')
 } finally {
   release()
   await browser.close()

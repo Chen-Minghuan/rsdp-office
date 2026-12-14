@@ -7,6 +7,7 @@ import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
 import com.rsdp.officeproduct.importer.office.product.LocalProductVisibility;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -30,16 +31,25 @@ public class OfficePricingService {
     private final JdbcTemplate jdbc;
     private final OfficeProjectMemberMapper members;
     private final OfficeAuditService audit;
+    private final ApplicationEventPublisher events;
 
-    public record WorkspacePricing(String workspaceId, BigDecimal coefficient, Integer version) {}
+    // 按项目归属和负责人判断，与当前查看报价、预算或选品的人无关。
+    private static final String OWNER_LEADS = """
+        exists (select 1 from office_project_member lead
+                where lead.project_id = p.project_id and lead.role = 'LEADER'
+                  and lead.user_id = w.owner_user_id)
+        """;
+
+    /** pricingMode 只存于工作区。MARGIN 的数值是小数，例 20% 存为 0.2000。 */
+    public record WorkspacePricing(String workspaceId, BigDecimal coefficient, Integer version, String pricingMode) {}
     public record ProjectPricing(String projectId, BigDecimal workspaceCoefficient, BigDecimal projectCoefficient,
-                                 BigDecimal effectiveCoefficient, int version, int workspaceVersion) {}
+                                 BigDecimal effectiveCoefficient, int version, int workspaceVersion, String pricingMode) {}
     public record UpdateProject(String projectId, @JsonProperty(required = true) BigDecimal projectCoefficient,
-                                Integer version, Integer workspaceVersion) {}
+                                Integer version, Integer workspaceVersion, String pricingMode) {}
 
-    record Rule(String projectId, String workspaceId, BigDecimal coefficient) {
+    record Rule(String projectId, String workspaceId, BigDecimal coefficient, QuotationPricing.Mode mode) {
         BigDecimal unitPrice(BigDecimal factoryPrice) {
-            return QuotationPricing.projectUnitPrice(factoryPrice, coefficient);
+            return QuotationPricing.projectUnitPrice(factoryPrice, coefficient, mode);
         }
     }
 
@@ -53,20 +63,27 @@ public class OfficePricingService {
         WorkspacePricing before = ownedWorkspace(true);
         if (input == null || !before.workspaceId().equals(input.workspaceId())) throw denied();
         if (!before.version().equals(input.version())) throw stale();
-        BigDecimal value = validate(input.coefficient());
-        if (before.coefficient().compareTo(value) == 0) return before;
+        String mode = input.pricingMode();
+        if (!"COEFFICIENT".equals(mode) && !"MARGIN".equals(mode)) {
+            throw new BusinessException("请选择乘法或除法计价");
+        }
+        BigDecimal value = validate(input.coefficient(), mode);
+        boolean modeChanged = !mode.equals(before.pricingMode());
+        if (!modeChanged && before.coefficient().compareTo(value) == 0) return before;
         jdbc.update("""
-            update office_workspace set pricing_coefficient = ?, pricing_version = pricing_version + 1,
+            update office_workspace set pricing_mode = ?, pricing_coefficient = ?, pricing_version = pricing_version + 1,
                 updated_at = now() where workspace_id = ?
-            """, value, before.workspaceId());
-        // 提高下限后，失效的覆盖值永久改为跟随本区。降价时不会重新启用旧值。
-        int reset = jdbc.update("""
+            """, mode, value, before.workspaceId());
+        // 同一方式调价只改本区下限，读取时取两者较大值。倍数与毛利率不能跨方式沿用。
+        int reset = modeChanged ? jdbc.update("""
             update office_design_project set pricing_coefficient = null, pricing_version = pricing_version + 1,
-                updated_at = now() where workspace_id = ? and pricing_coefficient < ?
-            """, before.workspaceId(), value);
+                updated_at = now() where workspace_id = ? and pricing_coefficient is not null
+            """, before.workspaceId()) : 0;
         audit.record("WORKSPACE_PRICING_UPDATED", "WORKSPACE", before.workspaceId(),
-            "before=" + before.coefficient() + ", after=" + value + ", resetProjects=" + reset);
-        return new WorkspacePricing(before.workspaceId(), value, before.version() + 1);
+            "before=" + before.pricingMode() + ":" + before.coefficient() + ", after=" + mode + ":" + value
+                + ", resetProjects=" + reset);
+        events.publishEvent(OfficePriceStream.Change.workspace(before.workspaceId()));
+        return new WorkspacePricing(before.workspaceId(), value, before.version() + 1, mode);
     }
 
     @Transactional(readOnly = true)
@@ -80,9 +97,12 @@ public class OfficePricingService {
         ProjectPricing before = authorizedProject(projectId, true);
         if (!Integer.valueOf(before.version()).equals(input.version())
                 || !Integer.valueOf(before.workspaceVersion()).equals(input.workspaceVersion())) throw stale();
-        BigDecimal value = input.projectCoefficient() == null ? null : validate(input.projectCoefficient());
+        String mode = before.pricingMode();
+        if (mode == null) throw new BusinessException("请先由经销商主号设置经销区计价方式");
+        if (!mode.equals(input.pricingMode())) throw new BusinessException(409, "项目须沿用经销区计价方式，请重新加载");
+        BigDecimal value = input.projectCoefficient() == null ? null : validate(input.projectCoefficient(), mode);
         if (value != null && value.compareTo(before.workspaceCoefficient()) < 0) {
-            throw new BusinessException("项目系数不能低于经销区系数");
+            throw new BusinessException("MARGIN".equals(mode) ? "项目毛利率不能低于经销区毛利率" : "项目系数不能低于经销区系数");
         }
         if (Objects.equals(before.projectCoefficient(), value)) return before;
         jdbc.update("""
@@ -90,19 +110,20 @@ public class OfficePricingService {
                 updated_at = now() where project_id = ?
             """, value, projectId);
         audit.record("PROJECT_PRICING_UPDATED", "PROJECT", projectId,
-            "before=" + before.projectCoefficient() + ", after=" + value + ", workspaceFloor=" + before.workspaceCoefficient());
+            "mode=" + mode + ", before=" + before.projectCoefficient() + ", after=" + value + ", workspaceFloor=" + before.workspaceCoefficient());
+        events.publishEvent(OfficePriceStream.Change.project(projectId));
         return new ProjectPricing(projectId, before.workspaceCoefficient(), value,
-            value == null ? before.workspaceCoefficient() : value, before.version() + 1, before.workspaceVersion());
+            value == null ? before.workspaceCoefficient() : value, before.version() + 1, before.workspaceVersion(), mode);
     }
 
     private WorkspacePricing ownedWorkspace(boolean lock) {
         OfficeUser actor = actor();
         if (!"DEALER".equals(actor.getRole())) throw denied();
         return jdbc.query("""
-            select workspace_id, pricing_coefficient, pricing_version from office_workspace
+            select workspace_id, pricing_coefficient, pricing_version, pricing_mode from office_workspace
             where workspace_id = ? and owner_user_id = ? and workspace_type = 'DEALER'
             """ + (lock ? " for update" : ""), (r, n) -> new WorkspacePricing(r.getString(1),
-            r.getBigDecimal(2), r.getInt(3)), actor.getWorkspaceId(), actor.getUserId())
+            r.getBigDecimal(2), r.getInt(3), r.getString(4)), actor.getWorkspaceId(), actor.getUserId())
             .stream().findFirst().orElseThrow(this::denied);
     }
 
@@ -117,15 +138,16 @@ public class OfficePricingService {
         boolean owner = "DEALER".equals(actor.getRole());
         return jdbc.query("""
             select p.project_id, w.pricing_coefficient, p.pricing_coefficient,
-                   greatest(w.pricing_coefficient, p.pricing_coefficient), p.pricing_version, w.pricing_version
+                   greatest(w.pricing_coefficient, p.pricing_coefficient), p.pricing_version, w.pricing_version, w.pricing_mode
             from office_design_project p join office_workspace w on w.workspace_id = p.workspace_id
             where p.project_id = ? and w.workspace_id = ? and w.workspace_type = 'DEALER'
+              and not %s
               and ((? and w.owner_user_id = ?) or (? and exists (
                    select 1 from office_project_member m where m.project_id = p.project_id
                    and m.user_id = ? and m.role = 'LEADER' and (m.permission_flags & 1) = 1)))
-            """ + (lock ? " for update of p" : ""),
+            """.formatted(OWNER_LEADS) + (lock ? " for update of p" : ""),
             (r, n) -> new ProjectPricing(r.getString(1), r.getBigDecimal(2), r.getBigDecimal(3),
-                r.getBigDecimal(4), r.getInt(5), r.getInt(6)),
+                r.getBigDecimal(4), r.getInt(5), r.getInt(6), r.getString(7)),
             id, actor.getWorkspaceId(), owner, actor.getUserId(), !owner, actor.getUserId())
             .stream().findFirst().orElseThrow(this::denied);
     }
@@ -143,10 +165,14 @@ public class OfficePricingService {
     Map<String, Rule> rules(Collection<String> projectIds) {
         if (projectIds.isEmpty() || !current.authEnabled()) return Map.of();
         return new NamedParameterJdbcTemplate(jdbc).query("""
-            select p.project_id, p.workspace_id, greatest(w.pricing_coefficient, p.pricing_coefficient)
+            select p.project_id, p.workspace_id,
+                   case when %s then w.pricing_coefficient
+                        else greatest(w.pricing_coefficient, p.pricing_coefficient) end,
+                   coalesce(w.pricing_mode, 'COEFFICIENT')
             from office_design_project p join office_workspace w on w.workspace_id = p.workspace_id
             where w.workspace_type = 'DEALER' and p.project_id in (:ids)
-            """, Map.of("ids", projectIds), (r, n) -> new Rule(r.getString(1), r.getString(2), r.getBigDecimal(3)))
+            """.formatted(OWNER_LEADS), Map.of("ids", projectIds), (r, n) -> new Rule(r.getString(1), r.getString(2), r.getBigDecimal(3),
+                QuotationPricing.Mode.valueOf(r.getString(4))))
             .stream().collect(Collectors.toMap(Rule::projectId, Function.identity()));
     }
 
@@ -176,7 +202,11 @@ public class OfficePricingService {
                 (r, n) -> 1, workspaceId, projectId).isEmpty()) throw stale();
     }
 
-    private BigDecimal validate(BigDecimal value) {
+    private BigDecimal validate(BigDecimal value, String mode) {
+        if ("MARGIN".equals(mode) && (value == null || value.signum() <= 0
+                || value.compareTo(BigDecimal.ONE) >= 0 || value.stripTrailingZeros().scale() > 4)) {
+            throw new BusinessException("毛利率须大于 0% 且小于 100%，百分数最多保留两位小数");
+        }
         if (value == null || value.signum() <= 0 || value.compareTo(BigDecimal.valueOf(100)) > 0
                 || value.stripTrailingZeros().scale() > 4) {
             throw new BusinessException("系数须大于 0 且不超过 100，最多保留四位小数");
@@ -185,7 +215,7 @@ public class OfficePricingService {
     }
 
     private AccessDeniedException denied() {
-        return new AccessDeniedException("仅所属经销商主号可管理经销区系数，项目负责人也可管理本人负责的项目系数");
+        return new AccessDeniedException("无权操作此项计价设置。主号负责的项目直接使用经销区系数");
     }
 
     private BusinessException stale() {

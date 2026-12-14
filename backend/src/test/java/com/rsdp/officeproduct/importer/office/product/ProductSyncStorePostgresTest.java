@@ -145,8 +145,11 @@ class ProductSyncStorePostgresTest {
     }
 
     @Test
-    void staleProductEntryFlagDoesNotAllowFactorySalesToSync() {
+    void staleProductEntryFlagDoesNotAuthorizeSalespeopleOrDealerStaffToSync() {
         jdbc.update("update office_user set role='USER',source='FACTORY_SALES',product_entry_enabled=true where user_id='WRITER'");
+        assertEquals("LOCAL_ACTOR_UNAVAILABLE", assertThrows(ProductSyncClient.SyncException.class,
+            () -> apply(snapshot("P", 1))).getMessage());
+        jdbc.update("update office_user set source='DEALER_STAFF' where user_id='WRITER'");
         assertEquals("LOCAL_ACTOR_UNAVAILABLE", assertThrows(ProductSyncClient.SyncException.class,
             () -> apply(snapshot("P", 1))).getMessage());
     }

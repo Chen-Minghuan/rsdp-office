@@ -10,10 +10,12 @@ import com.rsdp.officeproduct.importer.office.service.OfficeCatalogAccess;
 import com.rsdp.officeproduct.importer.service.DictService;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
@@ -136,13 +138,14 @@ class SharedDealerCatalogPostgresTest {
 
         actor.setRole("USER");
         actor.setProductEntryEnabled(true);
-        assertTrue(products.detail("PA").canWrite());
+        assertFalse(products.detail("PA").canWrite());
         assertFalse(new ObjectMapper().writeValueAsString(products.detail("PA")).contains("factoryPrice"));
         assertThrows(AccessDeniedException.class, () -> transaction.executeWithoutResult(status ->
             products.save(pricedEdit("PA", sale, cost))));
         assertThrows(AccessDeniedException.class, () -> transaction.executeWithoutResult(status ->
             products.save(pricedEdit("PA", BigDecimal.ONE, null))));
-        transaction.executeWithoutResult(status -> products.save(pricedEdit("PA", null, null)));
+        assertThrows(AccessDeniedException.class, () -> transaction.executeWithoutResult(status ->
+            products.save(pricedEdit("PA", null, null))));
         login("C");
         assertEquals(sale, products.detail("PA").variants().getFirst().referencePrice());
         assertNull(products.detail("PA").variants().getFirst().factoryPrice());
@@ -157,6 +160,26 @@ class SharedDealerCatalogPostgresTest {
         assertThrows(AccessDeniedException.class, () -> transaction.executeWithoutResult(status ->
             products.save(new SaveRequest(UUID.randomUUID(), List.of(attempted)))));
         assertTrue(products.list(1, "UNAUTHORIZED").products().isEmpty());
+    }
+
+    @Test void revocationMigrationClearsOnlyDealerStaffFlagsAndCanRunAgain() {
+        var migration = new ResourceDatabasePopulator(new ClassPathResource("db/migrations/20261211_revoke_dealer_staff_product_entry.sql"));
+        transaction.executeWithoutResult(status -> {
+            jdbc.update("update office_user set product_entry_enabled=true where user_id='MEMBER'");
+            jdbc.update("""
+                insert into office_user (user_id, username, password_hash, display_name, role, workspace_id, source, product_entry_enabled)
+                values ('FACTORY-STAFF', 'factory-staff', 'unused', '工厂员工', 'USER', 'F', null, true),
+                       ('ENTRY-A', 'entry-a', 'unused', '专职录入员', 'DATA_ENTRY', 'A', 'DATA_ENTRY', true)
+                """);
+            var db = java.util.Objects.requireNonNull(jdbc.getDataSource());
+            migration.execute(db);
+            migration.execute(db);
+            assertFalse(Boolean.TRUE.equals(jdbc.queryForObject("select product_entry_enabled from office_user where user_id='MEMBER'", Boolean.class)));
+            assertEquals(2, jdbc.queryForObject("""
+                select count(*) from office_user where user_id in ('FACTORY-STAFF','ENTRY-A') and product_entry_enabled
+                """, Integer.class));
+            status.setRollbackOnly();
+        });
     }
 
     @Test void missingPricesPreserveBothValuesAndOnlyEntryMayExplicitlyClear() throws Exception {

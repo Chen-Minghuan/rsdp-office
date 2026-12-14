@@ -13,6 +13,19 @@ import java.util.List;
 @Mapper
 public interface OfficeProjectMemberMapper extends BaseMapper<OfficeProjectMember> {
     @Select("""
+        select exists (
+            select 1 from office_project_member m
+            join office_design_project p on p.project_id = m.project_id
+            join office_workspace w on w.workspace_id = p.workspace_id
+            where m.user_id = #{userId} and m.role = 'LEADER'
+              and (m.permission_flags & #{readFlag}) <> 0
+              and p.workspace_id = #{workspaceId} and w.workspace_type = 'DEALER'
+        )
+        """)
+    boolean leadsReadableDealerProject(@Param("userId") String userId, @Param("workspaceId") String workspaceId,
+                                       @Param("readFlag") int readFlag);
+
+    @Select("""
         select ds.workspace_id from office_dealer_salesperson ds
         join office_workspace w on w.workspace_id = ds.workspace_id and w.workspace_type = 'DEALER'
         where ds.salesperson_id = #{userId}
