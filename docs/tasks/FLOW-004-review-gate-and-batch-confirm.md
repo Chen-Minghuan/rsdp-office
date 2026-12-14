@@ -108,6 +108,6 @@ e2e 模拟复核确认使用共享助手 `frontend/scripts/helpers/review-confir
 
 ## 2026-12-14 合并 main 与设施门禁回归
 
-- 合并 `origin/main`（`c90d719f`）。冲突集中在 `SpaceReview.vue`、`office.ts`、`package.json` 与本任务文档：`confirmAllSpaceReviews` 采用 main 的楼层串行同步、`MANUAL/SYSTEM_AUTO` 来源和送审修订一致性，同时保留设施处理守卫签名 `confirmAllSpaceReviews(source, beforeConfirm)`；守卫在服务端保存回写并合并 `STALE/CONFIRMED` 后、逐签前执行，设施拦截时返回 `null` 并由弹窗接管，界面不误报「画布已有后续编辑」。
+- 合并 `origin/main`（`078e5b3e`）。冲突集中在 `SpaceReview.vue`、`office.ts`、`package.json` 与本任务文档：`confirmAllSpaceReviews` 采用 main 的楼层串行同步、`MANUAL/SYSTEM_AUTO` 来源和送审修订一致性，同时保留设施处理守卫签名 `confirmAllSpaceReviews(source, beforeConfirm)`；守卫在服务端保存回写并合并 `STALE/CONFIRMED` 后、逐签前执行，设施拦截时返回 `null` 并由弹窗接管，界面不误报「画布已有后续编辑」。
 - 前端脚本并存 `e2e:space-review-facilities`（本分支）与 `e2e:space-review-race`（main）。
-- 验证：`pnpm --dir frontend build`、`test:space-review-facilities`、`e2e:space-review-facilities`、`e2e:space-review`、`e2e:space-review-race`、`e2e:workflows` 和 `MOCK_API=1 e2e:smoke` 均通过，`git diff --check` 通过；浏览器为本机 Chrome 与模拟 API。Java/CAD 未复跑，真实后端联调、业务验收及部署未执行。
+- 验证：`pnpm --dir frontend build`、`test:space-review-facilities`、`e2e:space-review-facilities`、`e2e:space-review`、`e2e:space-review-race`、`e2e:catalog-selection`、`e2e:auth-session`、`e2e:workflows` 和 `MOCK_API=1 e2e:smoke` 均通过，`git diff --check` 通过；浏览器为本机 Chrome 与模拟 API。Java/CAD 未复跑，真实后端联调、业务验收及部署未执行。

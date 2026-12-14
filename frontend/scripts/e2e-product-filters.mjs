@@ -2,6 +2,14 @@ import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 
 const baseUrl = process.env.BASE_URL || 'http://localhost:3001'
+let localSearchExpired = false
+let browseUnauthorizedOnce = false
+let delayUnauthorizedOnce = false
+let releaseLateUnauthorized
+let markLateUnauthorizedStarted
+let activeUserId = 'MOCK-USER'
+let authMeRequests = 0
+const localSearchProduct = { id: 'LOCAL-MOCK-CHAIR', revision: 1, name: '本地蓝色访客椅', categoryCode: 'CHR', factoryModel: 'LOCAL-01' }
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
 const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
 const page = await context.newPage()
@@ -106,9 +114,11 @@ function buildFacets(base) {
 
 let failNextPage = false
 let delayNextPageMs = 0
+let delayListOnceMs = 0
 const pageRequests = []
 const facetRequests = []
 let nextFacetDelayMs = 0
+let dynamicFacetCategories = false
 let sharedEnabled = true
 const smartRequests = []
 const textSearchId = 'd50708ae-e6a7-4f3a-a1bf-8627c7c80638'
@@ -121,11 +131,17 @@ function filterBase(params) {
   ))
 }
 
-await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
+await context.route('**/api/auth/me', route => { authMeRequests++; return route.fulfill({ json: activeUserId
+  ? { code: 200, data: { userId: activeUserId, username: 'test', displayName: activeUserId === 'MOCK-USER-B' ? '账号B' : '测试用户', role: 'USER' } }
+  : { code: 401, message: '登录会话已失效', data: null } }) })
 await context.route('**/api/v1/**', async route => {
   const request = route.request()
   const url = new URL(request.url())
   const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: status === 200 ? '成功' : '服务暂不可用', data }) })
+  if (url.pathname === '/api/v1/office/local-products/imports') return respond({ records: [], hasMore: false, canWrite: false })
+  if (url.pathname === `/api/v1/office/local-products/${localSearchProduct.id}`) {
+    return respond({ product: localSearchProduct, variants: [], images: [], canWrite: false })
+  }
   if (url.pathname === '/api/v1/products/capabilities') return respond({ managed: false })
   if (url.pathname === '/api/v1/office/workspace/shared-catalog') {
     if (request.method() !== 'GET') sharedEnabled = request.postDataJSON().enabled
@@ -148,13 +164,23 @@ await context.route('**/api/v1/**', async route => {
     nextFacetDelayMs = 0
     if (delay) await new Promise(resolve => setTimeout(resolve, delay))
     return respond({
-      localCategories: [], sharedCategories: ['DESK', 'CABINET', 'CHAIR'], sharedUnavailable: false,
+      localCategories: [], sharedCategories: dynamicFacetCategories
+        ? [...new Set(filterBase(params).flatMap(product => product.categoryPath))]
+        : ['DESK', 'CABINET', 'CHAIR'],
+      sharedUnavailable: false,
       colors: [...new Set(products.map(product => product.colorPrimaryName).filter(Boolean))],
       advanced: buildFacets(filterBase(params)),
     })
   }
   if (url.pathname === '/api/v1/products/browse/suggestions') return respond([])
   if (url.pathname === '/api/v1/products/browse' && request.method() === 'GET') {
+    if (delayUnauthorizedOnce) {
+      delayUnauthorizedOnce = false
+      markLateUnauthorizedStarted()
+      await new Promise(resolve => { releaseLateUnauthorized = resolve })
+      return respond(null, 401)
+    }
+    if (browseUnauthorizedOnce) { browseUnauthorizedOnce = false; return respond(null, 401) }
     const params = {
       page: Number(url.searchParams.get('page') || 1),
       size: Number(url.searchParams.get('size') || 20),
@@ -173,9 +199,14 @@ await context.route('**/api/v1/**', async route => {
     }
     pageRequests.push(params)
     if (failNextPage) return respond(null, 500)
+    if (activeUserId === 'MOCK-USER-B') return respond({ rows: [], total: 0, catalogTotal: 0, localTotal: 0, canManageLocal: false, sharedUnavailable: false })
     if (delayNextPageMs) { const delay = delayNextPageMs; delayNextPageMs = 0; await new Promise(resolve => setTimeout(resolve, delay)) }
+    if (delayListOnceMs) { const delay = delayListOnceMs; delayListOnceMs = 0; await new Promise(resolve => setTimeout(resolve, delay)) }
+    if (params.searchId === localSearchId && localSearchExpired) {
+      return route.fulfill({ json: { code: 410, message: '本地商品搜款已失效，请重新提交描述或参考图', data: null } })
+    }
     if (params.searchId === localSearchId) return respond({
-      rows: [{ local: { id: 'LOCAL-MOCK-CHAIR', revision: 1, name: '本地蓝色访客椅', categoryCode: 'CHR', factoryModel: 'LOCAL-01' }, shared: null }],
+      rows: [{ local: localSearchProduct, shared: null }],
       total: 1, catalogTotal: 1, localTotal: 1, canManageLocal: false, sharedUnavailable: false,
     })
     const matching = (sharedEnabled ? filterBase(params) : []).filter(product => (
@@ -403,12 +434,83 @@ try {
   await page.getByRole('button', { name: '下一页' }).click()
   await page.waitForFunction(() => document.body.innerText.includes('正在显示 21–40'))
   await openDialog()
+  const pageTwoFilterRequests = pageRequests.length
+  delayListOnceMs = 1500
   await pickGroup('产品等级', 'B级')
+  await page.getByText('应用中…', { exact: true }).waitFor()
   await page.waitForFunction(() => document.body.innerText.includes('正在显示 1–20'))
+  await page.getByText('应用中…', { exact: true }).waitFor({ state: 'hidden' })
+  assert.equal(pageRequests.length, pageTwoFilterRequests + 1, '第二页应用高级筛选只能请求一次第一页')
   assert.equal(pageRequests.at(-1).page, 1)
   await closeDialog()
 
   // 清空条件恢复全部
+  await page.getByRole('button', { name: '清空条件', exact: true }).click()
+  await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
+  assert.equal(pageRequests.at(-1).search, '')
+  assert.deepEqual(pageRequests.at(-1).levels, [])
+  assert.deepEqual(pageRequests.at(-1).productTypes, [])
+
+  // 清空条件后立即离开再返回，旧关键词不得复活
+  await page.getByLabel('搜索商品名称或编码').fill('办公椅')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
+  await page.waitForFunction(() => document.body.innerText.includes('共 5 件商品'))
+  await page.waitForFunction(() => { const el = document.querySelector('[aria-label="搜索商品名称或编码"]'); return el && el.value === '办公椅' })
+  delayListOnceMs = 1500
+  await page.getByRole('button', { name: '清空条件', exact: true }).click()
+  await page.getByRole('link', { name: '导入记录', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/products/import-records')
+  await page.goBack()
+  await page.waitForURL(url => url.pathname === '/products')
+  await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
+  const searchValueAfterReturn = await page.evaluate(() => document.querySelector('[aria-label="搜索商品名称或编码"]')?.value)
+  assert.equal(searchValueAfterReturn, '', '清空条件后离开再返回，旧关键词不得复活')
+  assert.equal(await chips.count(), 0)
+
+  // 普通搜索也应立即作废旧快照，不只覆盖“清空条件”按钮
+  await page.getByLabel('搜索商品名称或编码').fill('办公椅')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
+  await page.waitForFunction(() => document.body.innerText.includes('共 5 件商品'))
+  delayListOnceMs = 1500
+  const delayedSearch = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/products/browse'
+    && new URL(request.url()).searchParams.get('search') === '职员台')
+  await page.getByLabel('搜索商品名称或编码').fill('职员台')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
+  await delayedSearch
+  await page.getByRole('link', { name: '导入记录', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/products/import-records')
+  await page.goBack()
+  await page.waitForURL(url => url.pathname === '/products')
+  await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
+  assert.equal(await page.getByLabel('搜索商品名称或编码').inputValue(), '', '搜索请求未返回就离开，旧关键词不得复活')
+  assert.equal(await chips.count(), 0)
+
+  // 列表先返回、facets 后返回时，缓存不得拼成“新列表 + 旧 facets”
+  dynamicFacetCategories = true
+  const chairFacets = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/products/browse/facets'
+    && new URL(response.url()).searchParams.get('search') === '办公椅')
+  await page.getByLabel('搜索商品名称或编码').fill('办公椅')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
+  await chairFacets
+  await page.waitForFunction(() => document.body.innerText.includes('共 5 件商品'))
+  await page.waitForFunction(() => {
+    const options = [...document.querySelectorAll('select[aria-label="筛选产品分类"] option')].map(option => option.value)
+    return options.includes('shared:CHAIR') && !options.includes('shared:DESK')
+  })
+  nextFacetDelayMs = 1500
+  await page.getByLabel('搜索商品名称或编码').fill('职员台')
+  await page.getByLabel('搜索商品名称或编码').press('Enter')
+  await page.waitForFunction(() => document.body.innerText.includes('共 60 件商品'))
+  await page.getByRole('link', { name: '导入记录', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/products/import-records')
+  nextFacetDelayMs = 1500
+  await page.goBack()
+  await page.waitForURL(url => url.pathname === '/products')
+  await page.waitForFunction(() => document.body.innerText.includes('共 60 件商品'))
+  assert.equal(await page.locator('select[aria-label="筛选产品分类"] option[value="shared:CHAIR"]').count(), 0,
+    '新关键词列表不得恢复旧关键词 facets')
+  await page.waitForFunction(() => document.querySelector('select[aria-label="筛选产品分类"] option[value="shared:DESK"]'))
+  dynamicFacetCategories = false
   await page.getByRole('button', { name: '清空条件', exact: true }).click()
   await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
 
@@ -486,6 +588,14 @@ try {
   assert.match(await cards.first().innerText(), /本地蓝色访客椅/)
   assert.equal(pageRequests.at(-1).searchId, localSearchId)
   assert.match(smartRequests.at(-1).body, /name="scope"\r\n\r\nlocal/)
+  await cards.first().getByRole('link').click()
+  await page.waitForURL(/\/products\/local\/LOCAL-MOCK-CHAIR/)
+  localSearchExpired = true
+  await page.goBack()
+  await page.getByText('智能搜款已过期，请重新提交描述或参考图。', { exact: true }).waitFor()
+  await page.waitForFunction(() => !document.body.innerText.includes('本地蓝色访客椅'))
+  assert.equal(pageRequests.at(-1).searchId, '')
+  assert.equal(await page.getByRole('button', { name: '退出智能搜款' }).count(), 0)
   await page.getByRole('switch', { name: '公共库' }).click()
   await page.getByRole('button', { name: '参考图搜款' }).waitFor()
 
@@ -500,6 +610,41 @@ try {
   await closeDialog()
 
   assert.deepEqual(pageErrors, [], `页面脚本错误: ${pageErrors.join('; ')}`)
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  const lateRequestStarted = new Promise(resolve => { markLateUnauthorizedStarted = resolve })
+  delayUnauthorizedOnce = true
+  await page.getByRole('button', { name: '刷新商品列表' }).click()
+  await lateRequestStarted
+  activeUserId = 'MOCK-USER-B'
+  await page.getByRole('link', { name: '导入记录', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/products/import-records')
+  await page.getByText('账号B', { exact: true }).waitFor()
+  const authChecksBeforeLateResponse = authMeRequests
+  await page.evaluate(() => { window.__accountBPageReady = true })
+  const lateResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/products/browse' && response.status() === 401)
+  releaseLateUnauthorized()
+  await lateResponse
+  await page.waitForTimeout(200)
+  assert.equal(authMeRequests, authChecksBeforeLateResponse, 'A 的迟到 401 不得重新检查 B 的会话')
+  assert.equal(await page.evaluate(() => window.__accountBPageReady), true, 'A 的迟到 401 不得刷新 B 页面')
+  assert.equal(new URL(page.url()).pathname, '/products/import-records')
+  assert.deepEqual(pageErrors, [], `迟到 401 后页面脚本错误: ${pageErrors.join('; ')}`)
+
+  activeUserId = 'MOCK-USER'
+  await page.goto(`${baseUrl}/products`)
+  activeUserId = 'MOCK-USER-B'
+  browseUnauthorizedOnce = true
+  await page.getByRole('button', { name: '刷新商品列表' }).click()
+  await page.getByText('账号B', { exact: true }).waitFor()
+  await page.getByText('商品库还是空的', { exact: true }).waitFor()
+  assert.equal(await page.locator('[data-testid^="product-card-"]').count(), 0)
+  assert.equal(new URL(page.url()).pathname, '/products')
+
+  activeUserId = null
+  browseUnauthorizedOnce = true
+  await page.getByRole('button', { name: '刷新商品列表' }).click()
+  await page.waitForURL(url => url.pathname === '/login' && url.searchParams.get('redirect') === '/products')
+  await page.getByText('登录已失效，请重新登录。', { exact: true }).waitFor()
   console.log('e2e-product-filters: all assertions passed')
 } catch (error) {
   await page.screenshot({ path: 'C:/Users/34717/AppData/Local/Temp/merge-debug.png' }).catch(() => {})
