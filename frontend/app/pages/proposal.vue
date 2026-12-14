@@ -9,7 +9,7 @@ import type { CartItem, CustomerComment, CustomerCommentProductBlock, FurnitureO
 import type { RenderPreview } from '~/types/renderPreview'
 import type { ProposalConfirmation, RoomSchemeSlots, RoomSchemeState, SchemeSlot, SchemeSlotFurniture } from '~/types/productScheme'
 import { proposalFurnitureSelectionRoute } from '~/utils/proposalFurnitureGate'
-import { buildProposalCsvTable } from '~/utils/proposalCsv'
+import { buildProposalCsvTable, formatDemoProposalCsv } from '~/utils/proposalCsv'
 import type { ProposalCsvTable } from '~/utils/proposalCsv'
 import {
   normalizeProposalSelection,
@@ -74,7 +74,7 @@ type PrecheckIssue = {
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
-const { user } = useAuth()
+const { user, storageScope } = useAuth()
 const route = useRoute()
 const router = useRouter()
 const detailSelection = ref<Detail | null>(null)
@@ -83,9 +83,11 @@ const quantitySaving = ref(false)
 const quantityError = ref('')
 const commentDraft = ref<CustomerComment>({ version: 1, blocks: [] })
 const commentEditor = ref<{ readValue: () => CustomerComment, focusMention: (mentionId: string) => void } | null>(null)
-const commentSaving = ref(false)
+const commentDetailVersion = ref(0)
+const savingCommentDetail = ref<number | null>(null)
+const commentSaving = computed(() => savingCommentDetail.value !== null)
+const currentCommentSaving = computed(() => savingCommentDetail.value === commentDetailVersion.value)
 const commentError = ref('')
-let commentSaveOperation = 0
 const referenceProductSelection = ref<{ space: ProposalSpace, module: ProposalModule, mentionId: string } | null>(null)
 // 效果图详情页签：3D 交互、AI 效果图与 2D 布局。
 const renderTab = ref<'model' | 'ai' | 'layout'>('ai')
@@ -101,21 +103,18 @@ const notice = ref('')
 const noticeAction = ref<{ label: string; route: { path: string; query: Record<string, string> } } | null>(null)
 const roomDetailIdPrefix = useId()
 const confirmedSpaceIds = ref<Record<string, boolean>>({})
-const renderJobs = ref<Record<string, RenderPreview[]>>({})
-const renderPreviewErrors = ref<Record<string, string>>({})
-const loadedRenderZones = new Set<string>()
+const renderReads = createRoomReads<RenderPreview[]>()
+const renderJobs = renderReads.values
+const renderPreviewErrors = renderReads.errors
 // 每个空间（zone）的 Plan A/B 方案状态，切换语义与 canvas 产品方案视图一致。
-const schemeStates = ref<Record<string, RoomSchemeState>>({})
-const schemeStateErrors = ref<Record<string, string>>({})
+const schemeReads = createRoomReads<RoomSchemeState>()
+const schemeStates = schemeReads.values
+const schemeStateErrors = schemeReads.errors
 const schemeBusyId = ref<string | null>(null)
-const loadedSchemeZones = new Set<string>()
 // 有 Plan B 的空间的两个方案家具摘要，用于待确认方案横幅对比。
-const schemeSlots = ref<Record<string, RoomSchemeSlots>>({})
-const schemeSlotErrors = ref<Record<string, string>>({})
-const loadedSlotZones = new Set<string>()
-let renderLoadGeneration = 0
-let schemeLoadGeneration = 0
-let slotLoadGeneration = 0
+const slotReads = createRoomReads<RoomSchemeSlots>()
+const schemeSlots = slotReads.values
+const schemeSlotErrors = slotReads.errors
 
 const previewMode = computed(() => route.query.preview === '1')
 const selectionIssues = computed(() => previewMode.value ? [] : store.proposalFurnitureCartMismatches)
@@ -160,8 +159,10 @@ watch([previewMode, () => store.initialized, () => store.workspaceId, () => work
   latestQuotationAny.value = anyRecord.status === 'fulfilled' ? anyRecord.value : null
 }, { immediate: true })
 const projectPermissions = computed(() => projectPermissionsFor(workspace.currentProject, user.value?.userId))
-const canEdit = computed(() => previewMode.value || !authEnabled || user.value?.role === 'DEALER' || projectPermissions.value.includes('EDIT'))
-const canExport = computed(() => !authEnabled || user.value?.role === 'DEALER' || projectPermissions.value.includes('EXPORT_PROJECT'))
+const canEdit = computed(() => !workspace.currentProject?.auditView
+  && (previewMode.value || !authEnabled || user.value?.role === 'DEALER' || projectPermissions.value.includes('EDIT')))
+const canExport = computed(() => !workspace.currentProject?.auditView
+  && (!authEnabled || user.value?.role === 'DEALER' || projectPermissions.value.includes('EXPORT_PROJECT')))
 const overviewRoute = computed(() => ({ path: '/canvas', query: { floorId: workspace.currentFloorId } }))
 const products = computed(() => previewMode.value ? (store.products.length ? store.products : PRODUCTS) : store.products)
 const productsById = computed(() => new Map(products.value.map(product => [product.id, product])))
@@ -393,74 +394,74 @@ function rotateTransform(item: { rotation: number; x: number; y: number; w: numb
   return `rotate(${item.rotation} ${item.x + item.w / 2} ${item.y + item.h / 2})`
 }
 
-async function loadRenderPreviews() {
-  if (previewMode.value || !store.initialized) return
-  const floor = store.workspaceId
-  const floorRenderApi = useRenderPreviewApi(floor)
-  const ids = spaces.value.map(space => space.zoneId).filter(id => !id.startsWith('cart-') && !loadedRenderZones.has(id))
-  if (!ids.length) return
-  const generation = ++renderLoadGeneration
-  ids.forEach(id => loadedRenderZones.add(id))
-  const results = await Promise.allSettled(ids.map(async id => ({ id, jobs: await floorRenderApi.list(id) })))
-  if (floor !== store.workspaceId || generation !== renderLoadGeneration) return
-  const next = { ...renderJobs.value }
-  const errors = { ...renderPreviewErrors.value }
-  results.forEach((result, index) => {
-    const id = ids[index]!
-    if (result.status === 'fulfilled') {
-      next[id] = (result.value.jobs || []).slice().sort((left, right) => {
-        const rank = (job: RenderPreview) => job.purpose === 'CONFIRMED_SCHEME' && !job.stale ? 0 : job.stale ? 2 : 1
-        return rank(left) - rank(right)
-      })
+function createRoomReads<T>() {
+  return {
+    values: shallowRef<Record<string, T>>({}),
+    errors: shallowRef<Record<string, string>>({}),
+    requests: new Map<string, symbol>(),
+  }
+}
+
+const proposalRooms = computed(() => spaces.value.filter(space => space.zone !== null))
+const roomIds = computed(() => proposalRooms.value.map(space => space.zoneId))
+
+async function loadRoomRecords<T>(reads: ReturnType<typeof createRoomReads<T>>, ids: string[],
+  read: (floorId: string, zoneId: string) => Promise<T>, failure: string, refreshId?: string) {
+  const floorId = store.workspaceId
+  if (previewMode.value || workspace.switching || !store.initialized || !store.apiReady || !floorId
+    || workspace.currentFloorId !== floorId) return
+  const requestedIds = refreshId === undefined
+    ? ids.filter(id => !Object.hasOwn(reads.values.value, id) && !Object.hasOwn(reads.errors.value, id) && !reads.requests.has(id))
+    : ids.filter(id => id === refreshId)
+  await Promise.all(requestedIds.map(async (id) => {
+    // 单个房间完成后立即更新。更换楼层或重新读取该房间后，旧响应失效。
+    const request = Symbol()
+    reads.requests.set(id, request)
+    if (refreshId !== undefined) {
+      const values = { ...reads.values.value }
+      const errors = { ...reads.errors.value }
+      delete values[id]
       delete errors[id]
-    } else {
-      errors[id] = result.reason instanceof Error ? result.reason.message : '效果图记录读取失败'
-      loadedRenderZones.delete(id)
+      reads.values.value = values
+      reads.errors.value = errors
     }
-  })
-  renderJobs.value = next
-  renderPreviewErrors.value = errors
+    const current = () => reads.requests.get(id) === request && workspace.currentFloorId === floorId
+    try {
+      const value = await read(floorId, id)
+      if (current()) reads.values.value = { ...reads.values.value, [id]: value }
+    } catch (e) {
+      if (current()) reads.errors.value = { ...reads.errors.value, [id]: e instanceof Error && e.message ? e.message : failure }
+    } finally {
+      if (reads.requests.get(id) === request) reads.requests.delete(id)
+    }
+  }))
+}
+
+function loadRenderPreviews(zoneId?: string) {
+  return loadRoomRecords(renderReads, roomIds.value, async (floorId, id) => {
+    const jobs = await useRenderPreviewApi(floorId).list(id)
+    const rank = (job: RenderPreview) => job.purpose === 'CONFIRMED_SCHEME' && !job.stale ? 0 : job.stale ? 2 : 1
+    return (jobs || []).slice().sort((left, right) => rank(left) - rank(right))
+  }, '效果图记录读取失败', zoneId)
 }
 
 function retryRenderPreviews(zoneId: string) {
-  loadedRenderZones.delete(zoneId)
-  const errors = { ...renderPreviewErrors.value }
-  delete errors[zoneId]
-  renderPreviewErrors.value = errors
-  void loadRenderPreviews()
+  void loadRenderPreviews(zoneId)
 }
 
-async function loadSchemeStates() {
-  if (previewMode.value || !store.initialized || !store.apiReady) return
-  const floor = store.workspaceId
-  const ids = spaces.value.map(space => space.zoneId).filter(id => !id.startsWith('cart-') && !loadedSchemeZones.has(id))
-  if (!ids.length) return
-  const generation = ++schemeLoadGeneration
-  ids.forEach(id => loadedSchemeZones.add(id))
-  const results = await Promise.allSettled(ids.map(async id => ({ id, scheme: await catalogApi.loadRoomScheme(floor, id) })))
-  if (floor !== store.workspaceId || generation !== schemeLoadGeneration) return
-  const next = { ...schemeStates.value }
-  const errors = { ...schemeStateErrors.value }
-  results.forEach((result, index) => {
-    const id = ids[index]!
-    if (result.status === 'fulfilled' && result.value.scheme?.activeSlot) {
-      next[id] = result.value.scheme
-      delete errors[id]
-    } else {
-      errors[id] = result.status === 'rejected' && result.reason instanceof Error ? result.reason.message : '方案状态读取失败'
-      loadedSchemeZones.delete(id)
+function loadSchemeStates(zoneId?: string) {
+  return loadRoomRecords(schemeReads, roomIds.value, async (floorId, id) => {
+    const state = await catalogApi.loadRoomScheme(floorId, id)
+    if ((state?.activeSlot !== 'A' && state?.activeSlot !== 'B') || typeof state.alternativeSaved !== 'boolean'
+      || (state.confirmedSlot != null && state.confirmedSlot !== 'A' && state.confirmedSlot !== 'B')) {
+      throw new Error('方案状态读取失败')
     }
-  })
-  schemeStates.value = next
-  schemeStateErrors.value = errors
+    return state
+  }, '方案状态读取失败', zoneId)
 }
 
 function retrySchemeState(zoneId: string) {
-  loadedSchemeZones.delete(zoneId)
-  const errors = { ...schemeStateErrors.value }
-  delete errors[zoneId]
-  schemeStateErrors.value = errors
-  void loadSchemeStates()
+  void loadSchemeStates(zoneId)
 }
 
 // 有 Plan B 的空间才需要对比两个方案的家具；确认/取消不改变家具内容，切换方案后需重新加载。
@@ -470,50 +471,31 @@ function isSchemeSlots(value: unknown): value is RoomSchemeSlots {
   return (slots.activeSlot === 'A' || slots.activeSlot === 'B') && Array.isArray(slots.active) && Array.isArray(slots.inactive)
 }
 
-async function loadSchemeSlots() {
-  if (previewMode.value || !store.initialized || !store.apiReady) return
-  const floor = store.workspaceId
-  const ids = spaces.value.map(space => space.zoneId)
-    .filter(id => !id.startsWith('cart-') && schemeStates.value[id]?.alternativeSaved && !loadedSlotZones.has(id))
-  if (!ids.length) return
-  const generation = ++slotLoadGeneration
-  ids.forEach(id => loadedSlotZones.add(id))
-  const results = await Promise.allSettled(ids.map(async id => ({ id, slots: await catalogApi.loadRoomSchemeSlots(floor, id) })))
-  if (floor !== store.workspaceId || generation !== slotLoadGeneration) return
-  const next = { ...schemeSlots.value }
-  const errors = { ...schemeSlotErrors.value }
-  results.forEach((result, index) => {
-    const id = ids[index]!
-    if (result.status === 'fulfilled' && isSchemeSlots(result.value.slots)) {
-      next[id] = result.value.slots
-      delete errors[id]
-    } else {
-      delete next[id]
-      errors[id] = result.status === 'rejected' && result.reason instanceof Error ? result.reason.message : '方案家具读取失败'
-      loadedSlotZones.delete(id)
-    }
-  })
-  schemeSlots.value = next
-  schemeSlotErrors.value = errors
+function loadSchemeSlots(zoneId?: string) {
+  const ids = roomIds.value.filter(id => schemeStates.value[id]?.alternativeSaved)
+  return loadRoomRecords(slotReads, ids, async (floorId, id) => {
+    const slots = await catalogApi.loadRoomSchemeSlots(floorId, id)
+    if (!isSchemeSlots(slots)) throw new Error('方案家具读取失败')
+    return slots
+  }, '方案家具读取失败', zoneId)
 }
 
 function retrySchemeSlots(zoneId: string) {
-  loadedSlotZones.delete(zoneId)
-  const errors = { ...schemeSlotErrors.value }
-  delete errors[zoneId]
-  schemeSlotErrors.value = errors
-  void loadSchemeSlots()
+  void loadSchemeSlots(zoneId)
 }
 watch(schemeStates, () => { void loadSchemeSlots() })
 
 // 已创建 Plan B 但尚未确认使用哪个方案的空间：阻塞楼层方案确认。
-const unconfirmedSchemeZones = computed(() => previewMode.value ? []
-  : spaces.value.filter((space) => {
-    const state = schemeStates.value[space.zoneId]
-    return !!state?.alternativeSaved && !state.confirmedSlot
-  }))
-const schemeStateErrorZones = computed(() => previewMode.value ? []
-  : spaces.value.filter(space => Boolean(schemeStateErrors.value[space.zoneId])))
+const unconfirmedSchemeZones = computed(() => proposalRooms.value.filter((space) => {
+  const state = schemeStates.value[space.zoneId]
+  return !!state?.alternativeSaved && !state.confirmedSlot
+}))
+const schemeStateErrorZones = computed(() => proposalRooms.value.filter(space => Object.hasOwn(schemeStateErrors.value, space.zoneId)))
+const schemeStatePending = computed(() => !previewMode.value && (workspace.switching || !store.initialized
+  || (store.apiReady && roomIds.value.some(id => !Object.hasOwn(schemeStates.value, id) && !Object.hasOwn(schemeStateErrors.value, id)))))
+const schemeStateUnavailable = computed(() => !previewMode.value
+  && (!store.apiReady || !store.workspaceId || workspace.currentFloorId !== store.workspaceId))
+const confirmationBlocked = computed(() => schemeStatePending.value || schemeStateUnavailable.value || Boolean(schemeBusyId.value))
 
 function schemeLocked(space: ProposalSpace) {
   return !!schemeStates.value[space.zoneId]?.confirmedSlot
@@ -585,16 +567,8 @@ async function switchSpaceScheme(space: ProposalSpace, targetSlot: SchemeSlot) {
     if (store.workspaceId !== floorId) return
     store.applyRoomScheme(result, floorId)
     if (result.scheme) schemeStates.value = { ...schemeStates.value, [space.zoneId]: result.scheme }
-    loadedRenderZones.delete(space.zoneId)
-    void loadRenderPreviews()
-    loadedSlotZones.delete(space.zoneId)
-    const nextSlots = { ...schemeSlots.value }
-    delete nextSlots[space.zoneId]
-    schemeSlots.value = nextSlots
-    const slotErrors = { ...schemeSlotErrors.value }
-    delete slotErrors[space.zoneId]
-    schemeSlotErrors.value = slotErrors
-    void loadSchemeSlots()
+    void loadRenderPreviews(space.zoneId)
+    void loadSchemeSlots(space.zoneId)
     setNotice(`${space.name} 已切换至 Plan ${result.scheme?.activeSlot ?? targetSlot}`)
   } catch (e) {
     if (store.workspaceId === floorId) setNotice(e instanceof Error ? e.message : '方案切换失败，请稍后重试')
@@ -604,27 +578,30 @@ async function switchSpaceScheme(space: ProposalSpace, targetSlot: SchemeSlot) {
 }
 
 watch(() => store.workspaceId, () => {
-  commentSaveOperation++
-  commentSaving.value = false
+  commentDetailVersion.value++
   commentError.value = ''
   referenceProductSelection.value = null
-  loadedRenderZones.clear()
-  renderJobs.value = {}
-  renderPreviewErrors.value = {}
-  renderLoadGeneration++
-  loadedSchemeZones.clear()
-  schemeStates.value = {}
-  schemeStateErrors.value = {}
-  schemeLoadGeneration++
-  loadedSlotZones.clear()
-  schemeSlots.value = {}
-  schemeSlotErrors.value = {}
-  slotLoadGeneration++
   schemeBusyId.value = null
   confirmedSpaceIds.value = {}
   detailSelection.value = null
 })
-watch(() => [store.initialized, store.workspaceId, previewMode.value, spaces.value.map(space => space.zoneId).join(',')], () => { void loadRenderPreviews(); void loadSchemeStates() }, { immediate: true })
+const roomReads = [renderReads, schemeReads, slotReads]
+watch([() => store.workspaceId, () => workspace.currentFloorId, previewMode], () => {
+  for (const reads of roomReads) {
+    reads.requests.clear()
+    reads.values.value = {}
+    reads.errors.value = {}
+  }
+}, { flush: 'sync' })
+onScopeDispose(() => {
+  for (const reads of roomReads) reads.requests.clear()
+})
+watch([() => store.initialized, () => store.apiReady, () => store.workspaceId, () => workspace.currentFloorId,
+  () => workspace.switching, previewMode, () => JSON.stringify(roomIds.value)], () => {
+  void loadRenderPreviews()
+  void loadSchemeStates()
+  void loadSchemeSlots()
+}, { immediate: true })
 
 const groups = computed<ProposalGroup[]>(() => {
   const floor = floorLabel()
@@ -742,14 +719,26 @@ const spaceSearchError = ref('')
 const proposalSearchOpen = useState('proposal-space-search-open', () => false)
 let spaceSearchLoadedKey = ''
 let spaceSearchLoadVersion = 0
+const spaceSearchIndexKey = computed(() => {
+  const project = workspace.currentProject
+  return project && !previewMode.value
+    ? JSON.stringify([storageScope.value, project.projectId,
+      project.floors.map(floor => [floor.floorId, floor.floorName, floor.sortOrder])])
+    : ''
+})
+watch(spaceSearchIndexKey, () => {
+  spaceSearchLoadVersion++
+  spaceSearchLoadedKey = ''
+  spaceSearchEntries.value = []
+  spaceSearchError.value = ''
+  spaceSearchLoading.value = false
+}, { flush: 'sync' })
 
 async function loadSpaceSearchIndex() {
   const project = workspace.currentProject
-  if (!project || previewMode.value || spaceSearchLoading.value) return
-  const projectId = project.projectId
+  const indexKey = spaceSearchIndexKey.value
+  if (!project || !indexKey || spaceSearchLoading.value || spaceSearchLoadedKey === indexKey) return
   const floors = [...project.floors].sort((left, right) => left.sortOrder - right.sortOrder)
-  const indexKey = [projectId, ...floors.map(floor => floor.floorId)].join('|')
-  if (spaceSearchLoadedKey === indexKey) return
   const loadVersion = ++spaceSearchLoadVersion
   spaceSearchLoading.value = true
   spaceSearchError.value = ''
@@ -769,7 +758,7 @@ async function loadSpaceSearchIndex() {
         groupName: `${floor.floorName}${categoryFor(zone, zone.name)}`,
       }))
     }))
-    if (loadVersion !== spaceSearchLoadVersion || workspace.currentProjectId !== projectId) return
+    if (loadVersion !== spaceSearchLoadVersion) return
     spaceSearchEntries.value = entries.flat()
     spaceSearchLoadedKey = indexKey
   } catch {
@@ -780,7 +769,7 @@ async function loadSpaceSearchIndex() {
     if (loadVersion === spaceSearchLoadVersion) spaceSearchLoading.value = false
   }
 }
-watch([proposalSearchOpen, () => store.initialized, () => workspace.currentFloorId, () => workspace.currentProjectId],
+watch([proposalSearchOpen, () => store.initialized, spaceSearchIndexKey],
   ([open, ready]) => {
     if (open && ready && !previewMode.value) void loadSpaceSearchIndex()
   }, { immediate: true })
@@ -889,8 +878,7 @@ function roomDetailId(space: ProposalSpace) {
   return `${roomDetailIdPrefix}-${encodeURIComponent(space.zoneId)}`
 }
 function openDetail(detail: Detail) {
-  commentSaveOperation++
-  commentSaving.value = false
+  commentDetailVersion.value++
   detailSelection.value = detail
   referenceProductSelection.value = null
   renderTab.value = 'ai'
@@ -900,8 +888,7 @@ function openDetail(detail: Detail) {
   if (detail.kind === 'comment') commentDraft.value = normalizeCustomerComment(detail.space.customerComment)
 }
 function closeDetail() {
-  commentSaveOperation++
-  commentSaving.value = false
+  commentDetailVersion.value++
   detailSelection.value = null
   referenceProductSelection.value = null
   commentError.value = ''
@@ -930,25 +917,26 @@ async function closeReferenceProduct() {
 
 async function saveCustomerComment() {
   const detail = selectedDetail.value
-  if (!canEdit.value || previewMode.value || detail?.kind !== 'comment' || !detail.space.zone || commentSaving.value) return
-  const operation = ++commentSaveOperation
+  if (!canEdit.value || previewMode.value || detail?.kind !== 'comment' || !detail.space.zone || commentSaving.value || workspace.switching) return
+  const detailVersion = commentDetailVersion.value
   const floorId = store.workspaceId
   const zoneId = detail.space.zoneId
   const draft = normalizeCustomerComment(commentEditor.value?.readValue() || commentDraft.value)
-  commentSaving.value = true
+  savingCommentDetail.value = detailVersion
+  const isCurrentDetail = () => detailVersion === commentDetailVersion.value && floorId === workspace.currentFloorId
   commentError.value = ''
   try {
     const current = normalizeCustomerComment(detail.space.zone.customerComment)
     if (JSON.stringify(current) !== JSON.stringify(draft)) {
       await store.saveCustomerComment(floorId, zoneId, hasCustomerComment(draft) ? draft : null)
     }
-    if (operation !== commentSaveOperation) return
+    if (!isCurrentDetail()) return
     closeDetail()
     setNotice('客户批注已保存')
   } catch (cause) {
-    if (operation === commentSaveOperation) commentError.value = cause instanceof Error ? cause.message : '保存批注失败，请重试'
+    if (isCurrentDetail()) commentError.value = cause instanceof Error ? cause.message : '保存批注失败，请重试'
   } finally {
-    if (operation === commentSaveOperation) commentSaving.value = false
+    savingCommentDetail.value = null
   }
 }
 
@@ -1048,9 +1036,8 @@ function confirmGroup(group: ProposalGroup) {
 }
 
 async function confirmProposal() {
-  if (!canEdit.value || checkingCatalog.value || quantitySaving.value || selectionIssues.value.length || confirmed.value
-    || pendingReviewZones.value.length || layoutPendingZones.value.length || unconfirmedSchemeZones.value.length
-    || schemeStateErrorZones.value.length) return
+  if (!canEdit.value || checkingCatalog.value || quantitySaving.value || confirmed.value
+    || confirmationBlocked.value || precheckIssues.value.length) return
   if (previewMode.value) {
     demoConfirmed.value = true
     setNotice('已在演示中确认')
@@ -1060,6 +1047,7 @@ async function confirmProposal() {
   checkingCatalog.value = true
   try {
     const version = await store.flushSchemeCanvas(floorId)
+    if (store.workspaceId !== floorId || confirmationBlocked.value || precheckIssues.value.length) return
     const result = await catalogApi.confirmProposal(floorId, version)
     if (store.workspaceId !== floorId || store.canvasRevision !== version.revision) return
     if (!result?.current) throw new Error('服务端未返回有效的方案确认')
@@ -1145,7 +1133,6 @@ function goToPrecheckIssue(issue: PrecheckIssue) {
   router.push(issue.route)
 }
 
-const showCsvDialog = ref(false)
 const csvSuccess = ref(false)
 const csvExporting = ref(false)
 const csvLines = computed(() => {
@@ -1164,38 +1151,74 @@ const csvLines = computed(() => {
     }
   })
 })
-const csvTable = ref<ProposalCsvTable>({ groups: [], total: 0 })
+const csvDialog = shallowRef<{ projectName: string; table: ProposalCsvTable } | null>(null)
 const csvLoading = ref(false)
+const csvContext = computed(() => {
+  if (!canExport.value || !confirmed.value || workspace.switching) return null
+  if (previewMode.value) return { preview: true as const }
+  const floorId = workspace.currentFloorId
+  const confirmationId = savedConfirmation.value?.confirmationId
+  if (!floorId || store.workspaceId !== floorId || !confirmationId) return null
+  return { preview: false as const, floorId, confirmationId }
+})
+const csvContextKey = computed(() => {
+  const context = csvContext.value
+  if (!context) return ''
+  return JSON.stringify([storageScope.value, workspace.currentFloorId, store.canvasRevision,
+    context.preview ? 'preview' : context.confirmationId])
+})
+let csvContextVersion = 0
+watch(csvContextKey, () => {
+  csvContextVersion++
+  csvDialog.value = null
+  csvSuccess.value = false
+  csvLoading.value = false
+  csvExporting.value = false
+}, { flush: 'sync' })
+onBeforeUnmount(() => { csvContextVersion++ })
 
 async function openCsvExport() {
-  if (!confirmed.value) {
-    setNotice('请先确认方案后再导出')
-    return
-  }
-  if (csvLoading.value) return
+  const context = csvContext.value
+  if (!context || csvLoading.value || csvExporting.value) return
+  const version = csvContextVersion
+  const projectName = workspace.currentProjectName || '方案'
   csvLoading.value = true
   try {
-    csvTable.value = previewMode.value
+    const table = context.preview
       ? buildProposalCsvTable(csvLines.value)
-      : await catalogApi.previewProposalExport()
-    showCsvDialog.value = true
+      : await catalogApi.previewProposalExport(context.floorId, context.confirmationId)
+    if (version === csvContextVersion) csvDialog.value = { projectName, table }
   } catch (error) {
-    setNotice(error instanceof Error ? error.message : '方案清单读取失败，请稍后重试')
+    if (version === csvContextVersion) setNotice(error instanceof Error ? error.message : '方案清单读取失败，请稍后重试')
   } finally {
-    csvLoading.value = false
+    if (version === csvContextVersion) csvLoading.value = false
   }
 }
 
 async function confirmCsvExport() {
+  const context = csvContext.value
+  const dialog = csvDialog.value
+  if (!context || !dialog || csvExporting.value) return
+  const version = csvContextVersion
+  const isCurrent = () => version === csvContextVersion
   csvExporting.value = true
   try {
-    await store.exportCsv()
-    showCsvDialog.value = false
+    const blob = context.preview
+      ? new Blob([formatDemoProposalCsv(dialog.table)], { type: 'text/csv;charset=utf-8' })
+      : await catalogApi.exportProposal(context.floorId, context.confirmationId)
+    if (!isCurrent()) return
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = context.preview ? 'RSDP_办公方案_演示BOM.csv' : 'RSDP_办公方案_清单.csv'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1500)
+    csvDialog.value = null
     csvSuccess.value = true
   } catch (error) {
-    setNotice(error instanceof Error ? error.message : '方案导出失败')
+    if (isCurrent()) setNotice(error instanceof Error ? error.message : '方案导出失败')
   } finally {
-    csvExporting.value = false
+    if (isCurrent()) csvExporting.value = false
   }
 }
 
@@ -1214,6 +1237,7 @@ function detailTitle(detail: Detail | null) {
   <div class="proposal-page">
     <header class="proposal-heading"><div><div class="proposal-title-line"><h1>整体方案与清单</h1><span class="proposal-file">{{ store.drawingName }}</span></div><p>按楼层、空间类别和具体空间逐级核对方案，确认后进入正式交付。</p></div><span class="heading-status" :class="{ 'is-confirmed': confirmed }"><span></span>{{ confirmed ? '已确认' : '待最终确认' }}</span></header>
     <div v-if="previewMode" class="preview-banner"><AppIcon name="info" size="3.5" /><span>界面预览数据：同一张演示户型图归入 {{ floorLabel() }}，下面按空间类别分组，不会写入项目草稿。</span></div>
+    <div v-else-if="workspace.currentProject?.auditView" class="preview-banner" data-testid="proposal-audit-banner"><AppIcon name="info" size="3.5" /><span>只读查看：{{ workspace.currentProject.workspaceName || '未归属工作区' }} · 管理员巡查视图，方案确认与报价操作不可用。</span></div>
 
     <details v-if="selectionIssues.length" class="proposal-selection" data-testid="proposal-selection-issues">
       <summary>{{ selectionIssues.length }} 个空间待核对选品</summary>
@@ -1391,14 +1415,16 @@ function detailTitle(detail: Detail | null) {
             <div class="aside-summary" data-testid="quotation-revision"><span>{{ showFloorQuote ? '报价版本号' : '上一次报价版本号' }}</span><strong>{{ lastQuotationRevision }}</strong></div>
             <div v-if="lastQuotationTime" class="aside-quote-hint" data-testid="quotation-time">{{ showFloorQuote ? '确认时间' : '报价记录时间' }}：{{ lastQuotationTime }}</div>
           </template>
-          <div class="aside-divider"></div><div class="aside-title small"><AppIcon name="check" size="4" /><span>确认状态</span></div><div class="confirm-state" :class="confirmed ? 'confirmed' : ''"><span class="state-dot"></span><div><strong>{{ confirmed ? '方案已确认' : '待最终确认' }}</strong><p>{{ confirmed ? '可以进入效果图与正式报价阶段。' : '确认前请逐项核对空间和商品。' }}</p></div></div><button v-if="canEdit" type="button" class="proposal-primary full" :disabled="checkingCatalog || confirmed" @click="onConfirmClick"><AppIcon name="check" size="3.5" />{{ confirmed ? '已确认方案' : '确认方案' }}</button><button v-if="canExport" type="button" class="proposal-secondary full disabled:cursor-not-allowed disabled:opacity-45" :disabled="!confirmed || csvLoading" :title="confirmed ? undefined : '请先确认方案后再导出'" @click="openCsvExport"><AppIcon name="documentText" size="3.5" />{{ csvLoading ? '正在读取方案清单…' : '导出方案清单 CSV' }}</button><NuxtLink v-if="canEdit" :to="productSchemeRoute(workspace.currentFloorId, undefined, route.query)" class="proposal-secondary full"><AppIcon name="arrowLeft" size="3.5" />返回继续设计</NuxtLink></div></aside>
+          <div class="aside-divider"></div><div class="aside-title small"><AppIcon name="check" size="4" /><span>确认状态</span></div><div class="confirm-state" :class="confirmed ? 'confirmed' : ''"><span class="state-dot"></span><div><strong>{{ confirmed ? '方案已确认' : '待最终确认' }}</strong><p v-if="canEdit && !confirmed && schemeStatePending" role="status">正在读取方案状态…</p><p v-else-if="canEdit && !confirmed && schemeStateUnavailable" role="status">楼层服务暂不可用，请稍后重试。</p><p v-else>{{ confirmed ? '可以进入效果图与正式报价阶段。' : '确认前请逐项核对空间和商品。' }}</p></div></div>
+          <button v-if="canEdit" type="button" class="proposal-primary full disabled:cursor-not-allowed disabled:opacity-45" :disabled="checkingCatalog || confirmed || workspace.switching || (confirmationBlocked && !precheckIssues.length)" @click="onConfirmClick"><AppIcon name="check" size="3.5" />{{ confirmed ? '已确认方案' : '确认方案' }}</button>
+          <button v-if="canExport" type="button" class="proposal-secondary full disabled:cursor-not-allowed disabled:opacity-45" :disabled="!csvContext || csvLoading || csvExporting" :title="confirmed ? undefined : '请先确认方案后再导出'" @click="openCsvExport"><AppIcon name="documentText" size="3.5" />{{ csvLoading ? '正在读取方案清单…' : '导出方案清单 CSV' }}</button><NuxtLink v-if="canEdit" :to="productSchemeRoute(workspace.currentFloorId, undefined, route.query)" class="proposal-secondary full"><AppIcon name="arrowLeft" size="3.5" />返回继续设计</NuxtLink></div></aside>
     </div>
 
     <div v-if="notice" class="proposal-toast" role="status">
       <span>{{ notice }}</span>
       <button v-if="noticeAction" type="button" class="proposal-toast-action" data-testid="proposal-notice-action" @click="onNoticeAction">{{ noticeAction.label }} →</button>
     </div>
-    <ProposalCsvExportDialog v-if="showCsvDialog" :project-name="workspace.currentProjectName || '方案'" :groups="csvTable.groups" :total="csvTable.total" :exporting="csvExporting" @confirm="confirmCsvExport" @cancel="showCsvDialog = false" />
+    <ProposalCsvExportDialog v-if="csvDialog" :project-name="csvDialog.projectName" :groups="csvDialog.table.groups" :total="csvDialog.table.total" :exporting="csvExporting" @confirm="confirmCsvExport" @cancel="csvDialog = null" />
     <ProposalCsvSuccessDialog v-if="csvSuccess" title="导出方案清单" message="方案清单导出成功" @close="csvSuccess = false" />
     <div v-if="selectedDetail" class="detail-backdrop" @click.self="closeDetail"><aside class="detail-drawer" :class="{ 'layout-detail-dialog': selectedDetail.kind === 'layout' || selectedDetail.kind === 'render' }" role="dialog" aria-modal="true" :aria-label="detailTitle(selectedDetail)"><div class="detail-header"><div><span class="section-kicker">{{ selectedDetail.space.category }} · {{ selectedDetail.space.name }}</span><h2>{{ detailTitle(selectedDetail) }}</h2></div><button type="button" class="detail-close" aria-label="关闭详情" @click="closeDetail"><AppIcon name="close" size="5" /></button></div>
       <template v-if="selectedDetail.kind === 'requirement'"><div class="detail-hero blue"><AppIcon name="documentText" size="8" /><div><strong>空间需求说明</strong><span>{{ areaText(selectedDetail.space.zone, selectedDetail.space.preview) }} · {{ selectedDetail.space.status }}</span></div></div><dl class="detail-list"><div><dt>空间类别</dt><dd>{{ selectedDetail.space.category }}</dd></div><div><dt>空间用途</dt><dd>{{ selectedDetail.space.name }}</dd></div><div><dt>备注</dt><dd>{{ selectedDetail.space.note }}</dd></div></dl></template>
@@ -1449,12 +1475,12 @@ function detailTitle(detail: Detail | null) {
           ref="commentEditor"
           v-model="commentDraft"
           :products="commentProducts"
-          :disabled="commentSaving || !canEdit || previewMode || !selectedDetail.space.zone"
+          :disabled="currentCommentSaving || !canEdit || previewMode || !selectedDetail.space.zone"
           @open-product="openCommentProduct"
         />
         <p class="drawer-hint">批注会和空间一起进入方案快照，便于后续复核。</p>
         <p v-if="commentError" class="comment-save-error" role="alert">{{ commentError }}</p>
-        <button v-if="canEdit && selectedDetail.space.zone && !previewMode" type="button" class="proposal-primary full" data-testid="proposal-comment-save" :disabled="commentSaving" @click="saveCustomerComment">{{ commentSaving ? '保存中…' : '保存批注' }}</button>
+        <button v-if="canEdit && selectedDetail.space.zone && !previewMode" type="button" class="proposal-primary full" data-testid="proposal-comment-save" :disabled="commentSaving || workspace.switching" @click="saveCustomerComment">{{ currentCommentSaving ? '保存中…' : commentSaving ? '等待上一条批注保存…' : '保存批注' }}</button>
       </template>
     </aside></div>
     <div v-if="selectedReferenceProduct" class="detail-backdrop reference-product-backdrop" data-testid="proposal-reference-product-detail" @click.self="closeReferenceProduct">

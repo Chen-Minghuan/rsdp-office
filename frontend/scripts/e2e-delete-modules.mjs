@@ -32,6 +32,7 @@ try {
   const cartMutations = []
   const serverCartQuantities = new Map()
   let holdSharedUpdate = null
+  let malformedHistoryRestore = false
   await context.route('**/api/v1/**', async route => {
     const url = new URL(route.request().url())
     const path = url.pathname
@@ -42,7 +43,7 @@ try {
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
       const project = {
         projectId: 'OFFICE-PROJECT-001', name: '删除测试项目', customerRequirements: '', requirementsRevision: 1,
-        leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [], referenceImages: [],
+        leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [],
         floors: [
           { projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 },
           { projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-FLOOR-002', name: '二层', sortOrder: 2 },
@@ -59,6 +60,9 @@ try {
     }
     if (path.endsWith('/cart') && route.request().method() === 'POST') {
       const body = JSON.parse(route.request().postData() || '{}')
+      if (malformedHistoryRestore && body.lineId?.includes('HISTORY-LINE')) {
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: [] }) })
+      }
       const lineId = 'RESTORED-' + body.lineId
       serverCartQuantities.set(lineId, body.qty)
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: { ...body, lineId } }) })
@@ -152,14 +156,42 @@ try {
   await keyboardDeleteResponse
   assert.equal((await furniture()).some(item => item.id === 'DELETE-A'), false)
   assert.deepEqual((await state()).cart.map(item => item.id), ['CART-DELETE-B', 'CART-EXTRA'])
-  // 尺寸弹层打开时不响应快捷键撤销；关闭后恢复。
+  // 尺寸弹层打开时 Ctrl+Z / Ctrl+Y 直接操作画布历史；弹层保持打开并同步实时尺寸。
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.resizeFurniture('DELETE-B', 1400, 700)
+  })
+  const deleteBWidthIs = width => page.waitForFunction(expected => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.objects.find(item => item.id === 'DELETE-B')?.w === expected
+  }, width)
+  await deleteBWidthIs(1400)
   await page.getByTestId('office-design-canvas').locator('[data-id="DELETE-B"]').click({ button: 'right' })
   const shortcutSizeDialog = page.getByTestId('furniture-size-dialog')
   await shortcutSizeDialog.waitFor()
-  const beforeDialogUndo = (await state()).objects
+  const shortcutWidth = shortcutSizeDialog.getByLabel('宽度 mm')
+  const shortcutDepth = shortcutSizeDialog.getByLabel('深度 mm')
+  assert.equal(await shortcutWidth.inputValue(), '1400', '尺寸弹层显示当前宽度')
   await page.keyboard.press('Control+z')
-  assert.deepEqual((await state()).objects, beforeDialogUndo, '弹层打开时 Ctrl+Z 不撤销画布')
-  assert.equal((await furniture()).some(item => item.id === 'DELETE-A'), false, '弹层打开时历史不被消费')
+  await deleteBWidthIs(1200)
+  assert.equal(await shortcutSizeDialog.isVisible(), true, '弹层打开时 Ctrl+Z 撤销后保持打开')
+  assert.equal(await shortcutWidth.inputValue(), '1200', '撤销后宽度输入同步实时尺寸')
+  assert.equal(await shortcutDepth.inputValue(), '600', '撤销后深度输入同步实时尺寸')
+  await shortcutSizeDialog.getByText('当前占地 1200×600mm').waitFor()
+  await page.keyboard.press('Control+y')
+  await deleteBWidthIs(1400)
+  assert.equal(await shortcutSizeDialog.isVisible(), true, '弹层打开时 Ctrl+Y 恢复后保持打开')
+  assert.equal(await shortcutWidth.inputValue(), '1400', '恢复后宽度输入同步实时尺寸')
+  assert.equal(await shortcutDepth.inputValue(), '700', '恢复后深度输入同步实时尺寸')
+  await shortcutSizeDialog.getByText('当前占地 1400×700mm').waitFor()
+  // 再撤销一次，恢复后续原生弹窗用例需要的撤销栈起点。
+  await page.keyboard.press('Control+z')
+  await deleteBWidthIs(1200)
+  assert.equal(await shortcutWidth.inputValue(), '1200', '再次撤销后宽度输入同步')
+  assert.equal(await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.objects.some(item => item.id === 'DELETE-A')
+  }), false, '弹层内撤销只作用于尺寸历史')
   await shortcutSizeDialog.getByRole('dialog', { name: '修改尺寸' }).getByRole('button', { name: '关闭', exact: true }).click()
   await shortcutSizeDialog.waitFor({ state: 'detached' })
   // 原生收藏确认弹窗使用 showModal()，没有 aria-modal 属性。
@@ -379,8 +411,36 @@ try {
     await removedResponse
     assert.equal([...serverCartQuantities.keys()].some(id => id.includes('HISTORY-LINE')), false)
   }
+  // 异常响应不得把已恢复的本地行 ID 和家具关联改成 undefined。
+  const malformedDelete = historyResponse('DELETE')
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').redo())
+  await malformedDelete
+  malformedHistoryRestore = true
+  const malformedRestore = historyResponse('POST')
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
+  await malformedRestore
+  const malformedState = await state()
+  const validRestoredId = malformedState.cart.find(item => item.id?.includes('HISTORY-LINE'))?.id
+  assert.ok(validRestoredId, '畸形响应保留原购物车行 ID')
+  assert.equal(malformedState.objects.find(item => item.id === 'HISTORY-A').productSelection.cartLineId, validRestoredId)
+
+  // 尺寸弹层打开时 Backspace 删除当前模块并关闭弹层。
+  const finalDialogDeleteResponse = page.waitForResponse(response =>
+    response.request().method() === 'DELETE' && new URL(response.url()).pathname.includes('/cart/'))
+  await page.getByTestId('office-design-canvas').locator('[data-id="DELETE-A"]').click({ button: 'right' })
+  const finalSizeDialog = page.getByTestId('furniture-size-dialog')
+  await finalSizeDialog.waitFor()
+  await page.keyboard.press('Backspace')
+  await finalSizeDialog.waitFor({ state: 'detached' })
+  await finalDialogDeleteResponse
+  const deletedFromDialog = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return !store.objects.some(item => item.id === 'DELETE-A')
+  })
+  assert.equal(deletedFromDialog, true, '尺寸弹层打开时 Backspace 删除当前模块')
+  await page.getByRole('status').filter({ hasText: '已删除模块，可点击工具栏撤销恢复' }).waitFor()
   assert.deepEqual(errors, [])
-  console.log('删除模块 UI 通过：按 cartLineId 删除对应行并保留额外行；共享行扣减、撤销、重做及延迟请求保持服务端数量一致；切楼层后请求仍发往原楼层；清空排版同步清理关联行；撤销恢复服务端行并更新关联 ID。全部 API 模拟。')
+  console.log('删除模块 UI 通过：按 cartLineId 删除对应行并保留额外行；共享行扣减、撤销、重做及延迟请求保持服务端数量一致；切楼层后请求仍发往原楼层；清空排版同步清理关联行；撤销恢复服务端行并更新关联 ID；尺寸弹层支持 Backspace 删除；畸形恢复响应不清空本地行 ID。全部 API 模拟。')
 } catch (failure) {
   await debugPage?.screenshot({ path: outDir + '/failure.png' }).catch(() => {})
   throw failure

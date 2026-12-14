@@ -517,6 +517,87 @@ try {
   assert.equal(await page.getByTestId('scheme-choice-confirm').isVisible(), true,
     'A→B→A 后迟到的旧楼层状态不得覆盖新的 Plan B')
 
+  const schemeReadPath = `**/api/v1/office/floors/${floor1}/room-scheme?zoneId=`
+  const slotReadPath = `**/api/v1/office/floors/${floor1}/room-scheme/slots?zoneId=`
+  const renderReadPath = `**/api/v1/office/projects/${floor1}/render-previews?zoneId=`
+  await chooseFloor(floor2)
+  await page.waitForURL(url => url.searchParams.get('floorId') === floor2)
+  for (const path of [schemeReadPath, slotReadPath, renderReadPath]) {
+    for (const zoneId of ['BOSS', 'OPEN']) {
+      await context.route(path + zoneId, route =>
+        route.fulfill({ status: 503, json: { code: 503, message: '房间读取暂不可用' } }), { times: 1 })
+    }
+  }
+  await chooseFloor(floor1)
+  await page.waitForURL(url => url.searchParams.get('floorId') === floor1)
+
+  async function selectRoom(group, name) {
+    const rooms = group.getByTestId('proposal-space-item')
+    if (!await rooms.count()) await group.getByTestId('proposal-group-item').click()
+    await rooms.filter({ hasText: name }).click()
+  }
+
+  async function retryBothRooms(path, retryId, resultFor, checkOpen, checkBoss) {
+    let releaseBoss
+    const bossGate = new Promise(resolve => { releaseBoss = resolve })
+    await selectRoom(managerGroup, '总经理办一')
+    const retry = detail.getByTestId(retryId)
+    await retry.waitFor()
+    await context.route(path + 'BOSS', async (route) => {
+      await bossGate
+      return route.fulfill({ json: { code: 200, data: resultFor('BOSS') } })
+    }, { times: 1 })
+    try {
+      const bossStarted = page.waitForRequest(path + 'BOSS')
+      await retry.click()
+      await bossStarted
+      await selectRoom(officeGroup, '开放办公区')
+      await retry.waitFor()
+      await context.route(path + 'OPEN', route => route.fulfill({
+        json: { code: 200, data: resultFor('OPEN') },
+      }), { times: 1 })
+      const openFinished = page.waitForResponse(path + 'OPEN')
+      await retry.click()
+      assert.equal((await openFinished).status(), 200)
+      await retry.waitFor({ state: 'detached' })
+      await checkOpen()
+      releaseBoss()
+      await selectRoom(managerGroup, '总经理办一')
+      await checkBoss()
+    } finally {
+      releaseBoss()
+    }
+  }
+
+  await retryBothRooms(schemeReadPath, 'proposal-scheme-retry',
+    zoneId => ({ activeSlot: zoneId === 'OPEN' ? 'B' : 'A', alternativeSaved: true, confirmedSlot: zoneId === 'OPEN' ? 'B' : null }),
+    async () => {
+      await detail.getByTestId('scheme-choice-cancel').waitFor()
+      await page.getByText('正在读取方案状态…', { exact: true }).waitFor()
+      assert.equal(await page.getByRole('button', { name: '确认方案', exact: true }).isDisabled(), true,
+        '其他空间状态已读取时，仍应等待读取中的空间才能确认楼层方案')
+    },
+    () => detail.getByTestId('scheme-choice-confirm').waitFor())
+
+  const schemeIssues = page.getByTestId('proposal-scheme-choice-issues')
+  await schemeIssues.locator('summary').click()
+  await retryBothRooms(slotReadPath, 'proposal-scheme-slots-retry',
+    zoneId => ({
+      activeSlot: zoneId === 'OPEN' ? 'B' : 'A',
+      active: [{ id: zoneId, label: '用于重试的家具', productName: null, w: 1800, h: 800 }],
+      inactive: [],
+    }),
+    async () => {
+      await schemeIssues.getByText('方案家具加载中…', { exact: true }).first().waitFor()
+    },
+    () => schemeIssues.getByText('用于重试的家具 × 1', { exact: true }).waitFor())
+  await schemeIssues.locator('summary').click()
+
+  await retryBothRooms(renderReadPath, 'proposal-render-retry',
+    zoneId => [{ previewId: zoneId, status: 'FAILED' }],
+    () => detail.getByText('1 条效果图记录', { exact: true }).waitFor(),
+    () => detail.getByText('1 条效果图记录', { exact: true }).waitFor())
+
   assert.deepEqual(errors, [])
   console.log('Proposal A3 navigation passed: floor dropdown, group expansion, space detail and per-floor memory')
 } finally {

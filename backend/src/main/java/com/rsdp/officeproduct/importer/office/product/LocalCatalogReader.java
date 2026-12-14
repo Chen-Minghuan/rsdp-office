@@ -138,7 +138,7 @@ public class LocalCatalogReader {
             return new Scope(id, false);
         }
 
-        static Scope catalog(String id) {
+        public static Scope catalog(String id) {
             return new Scope(id, false, true);
         }
 

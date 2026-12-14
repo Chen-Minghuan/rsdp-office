@@ -42,10 +42,19 @@ const cart = [
 ]
 const canvas = { projectId: floorId, revision: 1, mode: 'design', designZoneId: null, objects: [...zones, ...furniture], files: [], blank: false, schemeToken: 'TOKEN-COMMENT' }
 const savedCanvases = []
-let failCanvasSaves = false
-let canvasSaveGate = null
-let canvasSaveStarted = null
+let canvasWrites = 0
+let commentWrites = 0
+let failCommentSave = false
+let pauseCommentSave
 let browser
+
+function delayNextCommentSave() {
+  let started, release
+  const ready = new Promise(resolve => { started = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  pauseCommentSave = { started, gate }
+  return { ready, release }
+}
 
 try {
   for (let attempt = 0; ; attempt++) {
@@ -75,15 +84,32 @@ try {
     if (path === '/api/v1/office/products') return ok(products)
     if (path === `/api/v1/office/projects/${floorId}/canvas`) {
       if (method === 'PUT') {
-        if (canvasSaveGate) {
-          canvasSaveStarted?.()
-          await canvasSaveGate
-        }
-        if (failCanvasSaves) return route.fulfill({ status: 500, json: { code: 500, message: '模拟批注保存失败' } })
-        const payload = request.postDataJSON()
-        savedCanvases.push(structuredClone(payload))
-        Object.assign(canvas, payload)
+        canvasWrites++
+        Object.assign(canvas, request.postDataJSON())
       }
+      return ok(canvas)
+    }
+    const commentPath = `/api/v1/office/floors/${floorId}/spaces/`
+    if (method === 'PUT' && path.startsWith(commentPath) && path.endsWith('/customer-comment')) {
+      commentWrites++
+      const zoneId = path.slice(commentPath.length).split('/')[0]
+      const payload = request.postDataJSON()
+      const pause = pauseCommentSave
+      if (pause) {
+        pauseCommentSave = undefined
+        pause.started()
+        await pause.gate
+      }
+      if (failCommentSave) return route.fulfill({ status: 500, json: { code: 500, message: '模拟批注保存失败' } })
+      assert.deepEqual(Object.keys(payload).sort(), ['baseCanvasRevision', 'customerComment', 'schemeToken'])
+      assert.equal(payload.baseCanvasRevision, canvas.revision)
+      assert.equal(payload.schemeToken, canvas.schemeToken)
+      const zone = canvas.objects.find(object => object.kind === 'zone' && object.id === zoneId)
+      assert.ok(zone)
+      if (payload.customerComment) zone.customerComment = payload.customerComment
+      else delete zone.customerComment
+      canvas.revision++
+      savedCanvases.push(structuredClone(canvas))
       return ok(canvas)
     }
     if (path === `/api/v1/office/projects/${floorId}/cart`) return ok(cart)
@@ -208,9 +234,10 @@ try {
   assert.match(await editor.innerText(), /换成白色。2\.@单人位职员桌/, '关闭商品详情必须保留批注草稿')
 
   const savesBeforeExplicitSave = savedCanvases.length
+  const canvasWritesBeforeExplicitSave = canvasWrites
   await page.getByTestId('proposal-comment-save').click()
   await page.getByTestId('proposal-comment-save').waitFor({ state: 'detached' })
-  assert.ok(savedCanvases.length > 0, '保存批注必须实际提交画布')
+  assert.ok(savedCanvases.length > 0, '保存批注必须实际提交空间批注')
   const savedZone = savedCanvases.at(-1).objects.find(object => object.id === 'BOSS')
   assert.equal(savedZone.note, '原始空间需求，不应成为客户批注')
   assert.deepEqual(savedZone.customerComment, {
@@ -228,6 +255,7 @@ try {
   assert.match(await page.locator('.comment-panel').innerText(), /1\.@单人位职员桌 换成白色。2\.@单人位职员桌/)
   await page.waitForTimeout(950)
   assert.equal(savedCanvases.length - savesBeforeExplicitSave, 1, '一次明确保存不得在防抖窗口后再重复写入')
+  assert.equal(canvasWrites, canvasWritesBeforeExplicitSave, '清洁画布上的批注保存不提交全量画布')
 
   await page.reload({ waitUntil: 'networkidle' })
   await page.locator('.comment-panel').click()
@@ -265,13 +293,13 @@ try {
     selection.addRange(range)
   })
   await page.keyboard.type(' 保存失败也不能丢。')
-  failCanvasSaves = true
+  failCommentSave = true
   await page.getByTestId('proposal-comment-save').click()
   await page.locator('.comment-save-error').waitFor()
   assert.match(await page.locator('.comment-save-error').innerText(), /500|失败/)
   assert.match(await editor.innerText(), /保存失败也不能丢。/, '接口失败时必须保留批注草稿')
   assert.doesNotMatch(await page.locator('.comment-panel').innerText(), /保存失败也不能丢。/, '接口失败时清单卡片不得提前更新')
-  failCanvasSaves = false
+  failCommentSave = false
   await page.getByTestId('proposal-comment-save').click()
   await page.getByTestId('proposal-comment-save').waitFor({ state: 'detached' })
 
@@ -327,35 +355,58 @@ try {
     selection.addRange(range)
   })
   await page.keyboard.type(' A空间保存中。')
-  let notifySaveStarted
-  const saveStarted = new Promise(resolve => { notifySaveStarted = resolve })
-  let releaseSave
-  canvasSaveGate = new Promise(resolve => { releaseSave = resolve })
-  canvasSaveStarted = notifySaveStarted
-  const savesBeforeDelayedSave = savedCanvases.length
-  await page.getByTestId('proposal-comment-save').click()
-  await saveStarted
-  const disabledDuringSave = await editor.getAttribute('contenteditable')
-  await page.getByRole('dialog', { name: '客户批注' }).getByRole('button', { name: '关闭详情' }).click()
+  const save = page.getByTestId('proposal-comment-save')
+  const commentDialog = page.getByRole('dialog', { name: '客户批注' })
+  const closeComment = commentDialog.getByRole('button', { name: '关闭详情' })
+  const firstSave = delayNextCommentSave()
+  await save.click()
+  await firstSave.ready
+  assert.equal(await editor.getAttribute('contenteditable'), 'false', '保存请求未返回时原编辑器必须锁定')
+  await closeComment.click()
   const nav = page.getByTestId('proposal-group-nav')
   const officeGroup = nav.getByTestId('proposal-group').filter({ hasText: '办公空间' })
-  if (await officeGroup.getByTestId('proposal-space-item').count() === 0) await officeGroup.getByTestId('proposal-group-item').click()
-  await officeGroup.getByTestId('proposal-space-item').filter({ hasText: '开放办公区' }).click()
-  await page.getByTestId('proposal-space-detail').getByText('开放办公区', { exact: true }).first().waitFor()
+  const openOfficeSpace = async () => {
+    await officeGroup.waitFor()
+    if (await officeGroup.getByTestId('proposal-space-item').count() === 0) await officeGroup.getByTestId('proposal-group-item').click()
+    await officeGroup.getByTestId('proposal-space-item').filter({ hasText: '开放办公区' }).click()
+    await page.getByTestId('proposal-space-detail').getByText('开放办公区', { exact: true }).first().waitFor()
+  }
+  await openOfficeSpace()
   await page.locator('.comment-panel').click()
   await editor.click()
   await page.keyboard.type('B空间未保存草稿')
-  releaseSave()
-  canvasSaveGate = null
-  for (let attempt = 0; savedCanvases.length === savesBeforeDelayedSave && attempt < 50; attempt++) {
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
-  await page.waitForTimeout(100)
-  assert.equal(disabledDuringSave, 'false', '保存请求未返回时编辑器必须锁定')
+  assert.equal(await save.isDisabled(), true, '旧空间写入期间允许在另一空间起草并暂停提交')
+  firstSave.release()
+  await commentDialog.getByRole('button', { name: '保存批注', exact: true }).waitFor()
   assert.equal(await editor.isVisible(), true, '空间A的旧保存响应不得关闭空间B的批注')
   assert.match(await editor.innerText(), /B空间未保存草稿/, '空间A的旧保存响应不得清除空间B的草稿')
+  await save.click()
+  await save.waitFor({ state: 'detached' })
+  assert.match(await page.locator('.comment-panel').innerText(), /B空间未保存草稿/)
+
+  await page.locator('.comment-panel').click()
+  await editor.fill('重新打开前已提交的批注')
+  const previousSave = delayNextCommentSave()
+  await save.click()
+  await previousSave.ready
+  const writesWithOnePending = commentWrites
+  await closeComment.click()
+  await page.locator('.comment-panel').click()
+  await editor.fill('最新批注应在刷新后保留')
+  assert.equal(await save.isDisabled(), true, '关闭重开不能同时提交同一修订的旧批注与新批注')
+  assert.equal(commentWrites, writesWithOnePending)
+  previousSave.release()
+  await commentDialog.getByRole('button', { name: '保存批注', exact: true }).waitFor()
+  assert.equal(await editor.innerText(), '最新批注应在刷新后保留')
+  await save.click()
+  await save.waitFor({ state: 'detached' })
+  assert.equal(commentWrites, writesWithOnePending + 1)
+  await page.reload({ waitUntil: 'networkidle' })
+  await openOfficeSpace()
+  const retainedComment = page.getByTestId('proposal-space-detail').locator('.comment-panel')
+  await retainedComment.getByText('最新批注应在刷新后保留', { exact: true }).waitFor()
   assert.deepEqual(errors, [], '页面不得出现运行时错误')
-  console.log('Proposal customer comments passed: candidates, numbering, links, detail draft, save/reload and failure recovery')
+  console.log('Proposal customer comments passed: candidates, numbering, links, detail draft, save/reload, failure recovery and ordered saves')
 } finally {
   await browser?.close()
   app.kill('SIGTERM')

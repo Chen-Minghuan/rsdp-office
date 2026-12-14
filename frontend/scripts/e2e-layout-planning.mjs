@@ -44,8 +44,12 @@ try {
     if (fulfillReviewConfirm(reviewMock, route)) return
     const path = new URL(route.request().url()).pathname
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
-      const project = { projectId: 'OFFICE-PROJECT-001', name: '排版规划测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [], referenceImages: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
+      const project = { projectId: 'OFFICE-PROJECT-001', name: '排版规划测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: [project] }) })
+    }
+    // 撤销恢复购物车会调用新增接口；必须返回 CartDto，不能用通用空数组覆盖恢复的行 ID。
+    if (path === '/api/v1/office/projects/OFFICE-PROJECT-001/cart' && route.request().method() === 'POST') {
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: route.request().postDataJSON() }) })
     }
     const data = path.endsWith('/floor-plan/MEETING-TEST') ? source : path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : []
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
@@ -154,9 +158,18 @@ try {
   const actual = await page.locator('[data-testid="office-design-canvas"] .board-element[data-id]').filter({ has: page.locator('[data-furniture-template]') }).evaluateAll(nodes => nodes.map(n => ({ x: n.style.left, y: n.style.top, w: n.style.width, h: n.style.height, transform: n.style.transform })))
   assert.deepEqual(actual, preview, 'preview and applied placement use identical geometry')
   await page.getByTestId('layout-unchanged').waitFor()
-  assert.ok(await page.getByTestId('apply-layout').isDisabled())
-  await page.getByRole('button', { name: '确认当前排版', exact: false }).click()
+  assert.equal(await page.getByTestId('apply-layout').count(), 0)
+  const confirmAndRecommend = page.getByTestId('auto-confirm-recommend')
+  await confirmAndRecommend.waitFor()
+  assert.equal(await confirmAndRecommend.innerText(), '确认排版并进入款式推荐')
+  await confirmAndRecommend.click()
   assert.ok((await state()).objects.filter(item => item.kind === 'furniture').every(item => item.layoutConfirmed))
+  await page.getByTestId('tab-auto-layout').click()
+  const confirmedRevision = (await state()).canvasRevision
+  assert.equal(await confirmAndRecommend.innerText(), '进入款式推荐')
+  await confirmAndRecommend.click()
+  assert.equal((await state()).canvasRevision, confirmedRevision, '再次进入款式推荐不重复确认排版')
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByRole('spinbutton', { name: '目标人数', exact: true }).fill('60')
   // LAYOUT-035：座位不足迁入统一预警块（红级+修改建议）。人均面积阈值触发由单测覆盖（需要密集小空间场景）。
   const shortfallWarning = page.locator('[data-warning-id="shortfall"]')
@@ -193,7 +206,11 @@ try {
   assert.deepEqual((await state()).objects.find(item => item.id === 'KEEP-CABINET'), beforeReplan.find(item => item.id === 'KEEP-CABINET'))
   assert.equal((await state()).objects.filter(item => item.layoutGroupId).length, 7)
   assert.deepEqual((await state()).cart.map(item => item.id), ['CART-EXTRA'], 'remove group selections while retaining unrelated manual selections')
+  const cartRestoreResponse = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname.endsWith('/cart')
+    && response.request().postDataJSON()?.lineId === 'CART-OLD')
   await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await cartRestoreResponse
   assert.deepEqual((await state()).objects, beforeReplan, 'one undo restores group, preferences and confirmation')
   assert.equal((await state()).cart[0].id, 'CART-OLD', 'undo restores associated selections')
   // LAYOUT-034：应用选中的非默认候选——携带候选索引、预览与应用几何一致，撤销后恢复。
@@ -233,7 +250,8 @@ try {
   await page.getByTestId('functional-category-meeting').click()
   assert.equal(await page.getByTestId('constraints-panel').count(), 0, '排版参数区不再重复设置禁放区')
   assert.ok(await page.getByTestId('toolbar-constraints').isVisible())
-  assert.ok(await page.getByTestId('apply-layout').isDisabled())
+  assert.equal(await page.getByTestId('apply-layout').count(), 0, '禁放区阻止生成可应用预览')
+  await page.getByRole('status').filter({ hasText: /放不下|无法|不足|不满足/ }).first().waitFor()
   assert.equal(await page.getByRole('button', { name: '添加入口或禁放区', exact: true }).count(), 0)
   assert.equal(await page.getByTestId('design-obstacles').locator(':scope > div').count(), 1)
   await page.evaluate(() => {
@@ -249,6 +267,7 @@ try {
   const savedMeeting = (await state()).objects.filter(item => item.kind === 'furniture' && item.zoneId === 'MEETING-ROOM')
   await page.locator('[data-space-id="OPEN-ROOM"]').click()
   await page.waitForURL(url => url.searchParams.get('zoneId') === 'OPEN-ROOM')
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   assert.equal(await page.getByRole('spinbutton', { name: '目标人数', exact: true }).inputValue(), '0')
   await page.getByRole('tab', { name: '选择排布', exact: true }).click()
@@ -269,13 +288,17 @@ try {
   assert.equal((await state()).objects.filter(item => item.layoutGroupId === 'auto:OPEN-ROOM').length, 12)
   assert.deepEqual((await state()).objects.filter(item => item.kind === 'furniture' && item.zoneId === 'MEETING-ROOM'), savedMeeting)
   await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   assert.equal(await page.getByRole('spinbutton', { name: '目标人数', exact: true }).inputValue(), '12')
   await page.getByTestId('layout-unchanged').waitFor()
+  assert.equal(await page.getByTestId('apply-layout').count(), 0)
   for (const width of [1440, 1100]) {
     await page.setViewportSize({ width, height: 900 })
-    const box = await page.getByTestId('apply-layout').boundingBox()
-    assert.ok(box.y >= 0 && box.y + box.height <= 900, 'main action visible in 900px viewport')
+    // 桌面主操作首屏可见；1100px 产品选型按既有窄屏契约纵向排布，滚动后必须可达。
+    if (width === 1100) await confirmAndRecommend.scrollIntoViewIfNeeded()
+    const box = await confirmAndRecommend.boundingBox()
+    assert.ok(box && box.y >= 0 && box.y + box.height <= 900, `main action visible in 900px viewport at ${width}px: ${JSON.stringify(box)}`)
   }
   const beforeMixed = (await state()).objects
   await page.getByTestId('functional-category-sofa').click()
@@ -283,9 +306,9 @@ try {
   const mixedPanel = page.getByTestId('mixed-auto-layout-panel')
   assert.equal(await page.getByTestId('mixed-spacing-presets').count(), 0, '组合面板不再提供三档间距快捷按钮')
   assert.equal(await mixedPanel.getByText('标准方案间距 · 修改后三档联动', { exact: true }).count(), 0)
-  await mixedPanel.locator('label:has-text("离墙距离") input').fill('0')
-  await mixedPanel.locator('label:has-text("组合净距") input').fill('900')
-  await mixedPanel.locator('label:has-text("距保留家具") input').fill('0')
+  for (const label of ['离墙距离', '组合净距', '距保留家具']) {
+    assert.equal(await mixedPanel.locator(`label:has-text("${label}")`).count(), 0, `组合面板不再提供${label}输入`)
+  }
   await page.getByTestId('mixed-target-seats').fill('0')
   assert.equal(await page.getByTestId('mixed-layout-count').innerText(), '4 件', '办公桌椅与沙发茶几各一套，不按空间尽量排满')
   assert.equal(await page.locator('[data-preview-id]').count(), 0, '选择功能模块不会立即出图')
@@ -361,6 +384,7 @@ try {
   await page.getByTestId('functional-category-workstation').click()
   await page.locator('[data-space-id="NARROW-ROOM"]').click()
   await page.waitForURL(url => url.searchParams.get('zoneId') === 'NARROW-ROOM')
+  await page.getByTestId('tab-auto-layout').click()
   assert.equal(await page.getByTestId('layout-candidates').count(), 0, '切到未排版空间不显示旧方案选择')
   await page.getByTestId('functional-category-workstation').click()
   await page.getByRole('tab', { name: '选择排布', exact: true }).click()

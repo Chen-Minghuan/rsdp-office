@@ -1,21 +1,23 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { createReviewConfirmMock, fulfillReviewConfirm, confirmAllReviews } from './helpers/review-confirm-mock.mjs'
+import { reviewFloorAnalysis } from './helpers/review-floor-mock.mjs'
 import { mkdir } from 'node:fs/promises'
 
 const baseUrl = process.env.BASE_URL || 'http://localhost:3001'
 const outDir = process.env.OUT_DIR || './screenshots'
+const mockApi = process.env.MOCK_API === '1'
 
 await mkdir(outDir, { recursive: true })
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
-if (process.env.MOCK_API === '1') {
+if (mockApi) {
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
   const reviewMock = createReviewConfirmMock()
   const defaultProject = {
     projectId: 'OFFICE-PROJECT-001', name: '默认办公项目', customerRequirements: '', requirementsRevision: 1,
-    leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+    leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [],
     floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
   }
   let savedCanvas = null
@@ -27,6 +29,7 @@ if (process.env.MOCK_API === '1') {
     const { pathname } = new URL(request.url())
     const respond = data => route.fulfill({ json: { code: 200, message: '成功', data } })
     if (pathname === '/api/v1/office/projects' && request.method() === 'GET') return respond([defaultProject])
+    if (pathname === `/api/v1/floor-plan/${reviewFloorAnalysis.analysisId}`) return respond(reviewFloorAnalysis)
     if (pathname === '/api/v1/office/products') return respond([product])
     if (pathname.endsWith('/canvas')) {
       if (request.method() === 'PUT') savedCanvas = request.postDataJSON()
@@ -75,12 +78,13 @@ await shot('01-upload')
 
 // 2. 空间总览
 console.log('Step 2: overview')
-await page.goto(`${baseUrl}/canvas`, { waitUntil: 'networkidle' })
+const overviewUrl = `${baseUrl}/canvas${mockApi ? `?analysisId=${reviewFloorAnalysis.analysisId}` : ''}`
+await page.goto(overviewUrl, { waitUntil: 'networkidle' })
 await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor({ timeout: 10000 })
-await page.getByRole('button', { name: '加载工装示例（可撤销）', exact: true }).click()
+await page.locator('[data-review-space-id]').first().waitFor({ timeout: 10000 })
 await shot('02-overview')
 
-if (process.env.MOCK_API === '1') {
+if (mockApi) {
   const canvas = page.getByRole('img', { name: '空间核对画布', exact: true })
   const outside = page.locator('.contour-edit-bar')
   const selectButton = page.getByRole('button', { name: '选择 / 缩放', exact: true })
@@ -340,7 +344,7 @@ await shot('04-design-with-cart')
 // 5. 整体方案
 console.log('Step 5: proposal')
 await page.getByRole('link', { name: '去项目清单确认', exact: true }).click()
-if (process.env.MOCK_API === '1') {
+if (mockApi) {
   await page.waitForURL(url => url.pathname === '/proposal')
   await page.getByRole('heading', { name: '整体方案与清单' }).waitFor()
   assert.equal(await page.getByRole('dialog').count(), 0, '项目清单入口直接打开独立页面')

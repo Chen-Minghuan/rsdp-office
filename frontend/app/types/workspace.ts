@@ -37,6 +37,12 @@ export interface AssignableUser {
 export interface WorkspaceProject {
   projectId: string
   projectName: string
+  /** 项目所属工作区；历史项目为空。 */
+  workspaceId?: string | null
+  /** 所属工作区名称；仅项目列表返回。 */
+  workspaceName?: string | null
+  /** 系统管理员巡查视图：只读查看全部工作区项目。 */
+  auditView?: boolean
   /** 由项目负责人或所属工作区主号人工维护。 */
   status: ProjectStatus
   /** 当前用户是否可修改项目阶段（负责人或工作区主号），由后端按成员关系计算。 */
@@ -45,7 +51,6 @@ export interface WorkspaceProject {
   requirementsRevision: number
   leader: WorkspaceMember | null
   collaborators: WorkspaceMember[]
-  referenceImages: ProjectReferenceImage[]
   floors: WorkspaceFloor[]
   /** 所有楼层区域(kind=zone)总数；仅项目列表返回，单项目接口为 null。 */
   zoneTotal: number | null
@@ -67,7 +72,6 @@ export interface CreateProjectRequest {
   floors: Array<{ floorName: string; sortOrder: number }>
   leaderUserId?: string
   collaboratorUserIds?: string[]
-  referenceImages?: ProjectReferenceImage[]
 }
 
 export const DEFAULT_WORKSPACE_ID = 'OFFICE-PROJECT-001'

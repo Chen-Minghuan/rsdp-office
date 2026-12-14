@@ -1,6 +1,6 @@
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
-import type { LayoutReferenceMark } from '~/types/layoutPlanning'
-import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
+import type { LayoutReferenceLegendHint, LayoutReferenceMark, LayoutReferenceSpaceContext } from '~/types/layoutPlanning'
+import type { OfficeObject, CartItem, CustomerComment, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
 import { FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
@@ -45,6 +45,7 @@ interface SpaceReviewConfirmItem {
   spaceId: string
   canvasRevision: number
   status: 'UNCONFIRMED' | 'CONFIRMED' | 'STALE'
+  confirmSource?: 'MANUAL' | 'SYSTEM_AUTO'
   confirmedCanvasRevision?: number
   confirmedByUserId?: string
   confirmedAt?: string
@@ -152,11 +153,13 @@ export function useOfficeApi() {
     return store.workspaceId === floorId ? store.schemeToken : null
   }
 
-  async function recognizeLayoutReference(image: Blob, analysisId: string, revision: number) {
+  async function recognizeLayoutReference(image: Blob, analysisId: string, revision: number, hints: LayoutReferenceLegendHint[] = [], spaceContext?: LayoutReferenceSpaceContext) {
     const form = new FormData()
     form.set('image', image, 'room.png')
     form.set('analysisId', analysisId)
     form.set('revision', String(revision))
+    if (hints.length) form.set('hints', JSON.stringify(hints))
+    if (spaceContext) form.set('spaceContext', JSON.stringify(spaceContext))
     const response = await $fetch<ApiResponse<LayoutReferenceMark[]>>(apiUrl(`/api/v1/office/floors/${requireProjectId()}/layout-reference/recognize`), {
       method: 'POST', body: form, credentials: 'include',
     })
@@ -207,6 +210,14 @@ export function useOfficeApi() {
       files: payload.files,
       blank: payload.blank,
     }, undefined, 15_000)
+  }
+
+  function saveCustomerComment(floorId: string, zoneId: string, payload: {
+    baseCanvasRevision: number
+    schemeToken: string | null
+    customerComment: CustomerComment | null
+  }) {
+    return request<CanvasDto>('PUT', `/api/v1/office/floors/${encodeURIComponent(floorId)}/spaces/${encodeURIComponent(zoneId)}/customer-comment`, payload, undefined, 15_000)
   }
 
   const schemePath = (floorId: string) => `/api/v1/office/floors/${encodeURIComponent(floorId)}/room-scheme`
@@ -260,20 +271,29 @@ export function useOfficeApi() {
   }
 
   /** 设计复核确认（SPACE_REVIEW）：服务端基于当前画布签发凭据，baseCanvasRevision 必须等于服务端当前修订。 */
-  async function confirmSpaceReview(zoneId: string, baseCanvasRevision: number, workspaceId?: string): Promise<SpaceReviewConfirmItem> {
+  async function confirmSpaceReview(
+    zoneId: string,
+    baseCanvasRevision: number,
+    workspaceId?: string,
+    confirmSource: 'MANUAL' | 'SYSTEM_AUTO' = 'MANUAL',
+  ): Promise<SpaceReviewConfirmItem> {
     const targetFloorId = workspaceId || requireProjectId()
-    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/${encodeURIComponent(zoneId)}/review-confirm`, { baseCanvasRevision })
+    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/${encodeURIComponent(zoneId)}/review-confirm`, { baseCanvasRevision, confirmSource }, undefined, 15_000)
   }
 
   /** 一键复核：服务端对当前楼层全部空间逐签确认凭据，无法确认的空间逐个返回原因。 */
-  async function confirmAllSpaceReviews(baseCanvasRevision: number, workspaceId?: string): Promise<{
+  async function confirmAllSpaceReviews(
+    baseCanvasRevision: number,
+    workspaceId?: string,
+    confirmSource: 'MANUAL' | 'SYSTEM_AUTO' = 'MANUAL',
+  ): Promise<{
     canvasRevision: number
     confirmed: SpaceReviewConfirmItem[]
     alreadyConfirmed: SpaceReviewConfirmItem[]
     failed: Array<{ spaceId: string; spaceName: string; reason: string }>
   }> {
     const targetFloorId = workspaceId || requireProjectId()
-    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/review-confirm-all`, { baseCanvasRevision })
+    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/review-confirm-all`, { baseCanvasRevision, confirmSource }, undefined, 15_000)
   }
 
   async function loadCart(): Promise<CartItem[]> {
@@ -308,11 +328,6 @@ export function useOfficeApi() {
   async function deleteCartItem(lineId: string, workspaceId?: string, schemeToken?: string | null): Promise<void> {
     const targetFloorId = workspaceId || requireProjectId()
     await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart/${encodeURIComponent(lineId)}`, undefined, cartHeaders(targetFloorId, schemeToken))
-  }
-
-  async function clearCart(workspaceId?: string): Promise<void> {
-    const targetFloorId = workspaceId || requireProjectId()
-    await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart`, undefined, cartHeaders(targetFloorId))
   }
 
   async function loadProducts(): Promise<Product[]> {
@@ -360,14 +375,15 @@ export function useOfficeApi() {
     })
   }
 
-  function previewProposalExport(): Promise<ProposalCsvTable> {
-    return request<ProposalCsvTable>('GET', `/api/v1/office/projects/${requireProjectId()}/proposal/export-preview`)
+  function previewProposalExport(floorId: string, confirmationId: string): Promise<ProposalCsvTable> {
+    return request<ProposalCsvTable>('GET', `/api/v1/office/projects/${encodeURIComponent(floorId)}/proposal/export-preview?confirmationId=${encodeURIComponent(confirmationId)}`)
   }
 
-  async function exportProposal(): Promise<Blob> {
-    const res = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${requireProjectId()}/proposal/export`), {
+  async function exportProposal(floorId: string, confirmationId: string): Promise<Blob> {
+    const res = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${encodeURIComponent(floorId)}/proposal/export`), {
       method: 'POST',
       credentials: 'include',
+      query: { confirmationId },
       responseType: 'blob',
     })
     if (res.type.includes('application/json')) {
@@ -375,10 +391,6 @@ export function useOfficeApi() {
       throw new Error(result.message || '方案导出失败')
     }
     return res
-  }
-
-  async function resetProject(): Promise<void> {
-    await request<void>('POST', `/api/v1/office/projects/${requireProjectId()}/reset`, {})
   }
 
   /** 项目报价试算：仅经销商主号，只读预览，服务端强制校验身份。 */
@@ -718,6 +730,7 @@ export function useOfficeApi() {
     get projectId() { return selectedProjectId() },
     loadCanvas,
     saveCanvas,
+    saveCustomerComment,
     loadRoomScheme,
     changeRoomScheme,
     previewRoomProducts,
@@ -735,7 +748,6 @@ export function useOfficeApi() {
     addCartItem,
     updateCartItemQty,
     deleteCartItem,
-    clearCart,
     loadProducts,
     recommendModule,
     recommendModuleStyles,
@@ -751,7 +763,6 @@ export function useOfficeApi() {
     exportLatestProjectQuotation,
     latestProjectQuotation,
     latestProjectQuotationRecord,
-    resetProject,
     loadImportedProducts,
     loadImportedProductPage,
     browseProductCatalog,

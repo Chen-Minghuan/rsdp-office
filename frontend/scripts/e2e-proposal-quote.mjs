@@ -49,7 +49,7 @@ try {
     const path = new URL(route.request().url()).pathname
     const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: '成功', data }) })
     if (path === '/api/v1/office/projects') return respond([{ projectId, name: '报价展示项目', leader: {
-      userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'],
+      userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT', 'EXPORT_PROJECT'],
     }, floors: [{ floorId, projectId, name: '1F' }, { floorId: otherFloorId, projectId, name: '2F' }] }])
     if (path === '/api/v1/office/products') return respond([P1, P2, P3])
     if (path === `/api/v1/office/projects/${projectId}/quotation/latest`) return respond(latestRecord)
@@ -313,8 +313,68 @@ try {
     { method: 'DELETE', lineId: 'OLD-1', quantity: 0 },
   ])
 
+  // 预览与下载都绑定点击时的确认版本，迟到的源楼层响应不能打开弹窗。
+  await writePageState(['P1'], floorId)
+  await writePageState(['P1'], otherFloorId)
+  await context.route('**/api/v1/office/floors/*/proposal-confirmation', route => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-2)
+    return route.fulfill({ json: { code: 200, data: {
+      confirmationId: `CONFIRM-${id}`, canvasRevision: 3, confirmedAt: '2026-12-12T10:00:00', current: true,
+    } } })
+  })
+  const previewPattern = '**/api/v1/office/projects/*/proposal/export-preview?*'
+  const downloadPattern = '**/api/v1/office/projects/*/proposal/export?*'
+  let releasePreview
+  const delayedPreview = new Promise(resolve => { releasePreview = resolve })
+  const exportCalls = []
+  await context.route(previewPattern, async route => {
+    const request = new URL(route.request().url())
+    const id = request.pathname.split('/').at(-3)
+    exportCalls.push(['preview', id, request.searchParams.get('confirmationId')])
+    if (id === floorId) await delayedPreview
+    return route.fulfill({ json: { code: 200, data: { total: 1999, groups: [{
+      zoneName: id === floorId ? '一层清单' : '二层清单',
+      rows: [{ productId: 'P1', name: P1.name, variant: P1.variant, qty: 1, price: 1999, subtotal: 1999 }],
+      subtotal: 1999,
+    }] } } })
+  })
+  await context.route(downloadPattern, route => {
+    const request = new URL(route.request().url())
+    exportCalls.push(['download', request.pathname.split('/').at(-3), request.searchParams.get('confirmationId')])
+    return route.fulfill({ contentType: 'text/csv', body: '二层清单,1999' })
+  })
+  try {
+    await page.goto(url, { waitUntil: 'networkidle' })
+    const exportButton = aside.getByRole('button', { name: '导出方案清单 CSV' })
+    const started = page.waitForRequest(previewPattern)
+    await exportButton.click()
+    await started
+    const floorSelect = page.getByTestId('proposal-floor-select')
+    await floorSelect.click()
+    await page.getByTestId('proposal-floor-option').filter({ hasText: '2F' }).click()
+    await page.getByTestId('workspace-topbar-context').filter({ hasText: '/ 2F' }).waitFor()
+    const staleResponse = page.waitForResponse(previewPattern)
+    releasePreview()
+    await (await staleResponse).finished()
+    await page.waitForLoadState('networkidle')
+    const csvDialog = page.getByTestId('proposal-csv-export-dialog')
+    assert.equal(await csvDialog.count(), 0, '切楼后不得显示迟到的来源楼层 CSV 预览')
+    await exportButton.click()
+    await csvDialog.getByText('二层清单', { exact: true }).waitFor()
+    const downloaded = page.waitForEvent('download')
+    await page.getByTestId('proposal-csv-export-confirm').click()
+    await downloaded
+    assert.deepEqual(exportCalls, [
+      ['preview', floorId, `CONFIRM-${floorId}`],
+      ['preview', otherFloorId, `CONFIRM-${otherFloorId}`],
+      ['download', otherFloorId, `CONFIRM-${otherFloorId}`],
+    ])
+  } finally {
+    releasePreview()
+  }
+
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('项目清单 UI 通过：历史小计、规格核价、楼层切换、数量输入、失败重试及移除。API 全部模拟。')
+  console.log('项目清单 UI 通过：历史小计、规格核价、楼层切换、数量录入、失败重试及 CSV 确认绑定。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill()

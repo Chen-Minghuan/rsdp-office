@@ -1,5 +1,11 @@
 <script setup lang="ts">
+import { authEnabled } from '~/composables/useAuth'
+import { projectPermissionsFor } from '~/utils/projectPermissions'
+
 const workspace = useWorkspaceStore()
+const auth = useAuth()
+const canEdit = computed(() => !workspace.currentProject?.auditView && (!authEnabled || auth.user.value?.role === 'DEALER'
+  || projectPermissionsFor(workspace.currentProject, auth.user.value?.userId).includes('EDIT')))
 const showRequirements = ref(false)
 const editing = ref(false)
 const viewMode = ref<'raw' | 'summary'>('raw')
@@ -41,7 +47,7 @@ watch(() => [workspace.currentProjectId, workspace.currentProject?.requirementsR
 })
 
 function startEdit() {
-  if (!workspace.currentProject || saving.value) return
+  if (!canEdit.value || !workspace.currentProject || saving.value) return
   summaryRequestId.value++
   summaryLoading.value = false
   error.value = ''
@@ -129,8 +135,9 @@ async function saveEdit() {
         <h2 class="text-sm font-bold text-ink">项目需求</h2>
       </div>
       <div class="flex gap-1.5">
-        <button type="button" class="requirements-edit-button h-[26px] w-[52px] rounded-full border border-accent-line bg-accent-tint text-[10px] leading-none text-accent-ink transition hover:border-accent" @click="openRequirements" @dblclick.stop>编辑</button>
+        <button v-if="canEdit" type="button" class="requirements-edit-button h-[26px] w-[52px] rounded-full border border-accent-line bg-accent-tint text-[10px] leading-none text-accent-ink transition hover:border-accent" @click="openRequirements" @dblclick.stop>编辑</button>
         <button
+          v-if="canEdit"
           type="button"
           role="switch"
           aria-label="总结"

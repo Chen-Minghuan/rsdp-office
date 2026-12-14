@@ -162,6 +162,20 @@ class OfficeProposalPricingTest {
         assertFalse(renderScene.path("zone").has("customerComment"), "客户批注不得进入效果图生成场景");
     }
 
+    @Test
+    void csvReportsPriceLookupFailureInsteadOfExportingAnApparentZeroTotal() {
+        bind(PUBLIC, 750);
+        when(gateway.listOfficeProducts("full")).thenThrow(new BusinessException("公共商品目录暂不可用"));
+        when(gateway.currentVariant("full", PUBLIC, VARIANT)).thenThrow(new BusinessException("供应商请求超时"));
+
+        assertTrue(assertThrows(BusinessException.class, () -> office.proposalCsvPreview(FLOOR)).getMessage().contains("请稍后重试"));
+        assertThrows(BusinessException.class, () -> office.proposalCsv(FLOOR));
+
+        doReturn(variant(PUBLIC, 1350)).when(gateway).currentVariant("full", PUBLIC, VARIANT);
+        assertEquals(BigDecimal.valueOf(1350), office.proposalCsvPreview(FLOOR).total());
+        assertTrue(office.proposalCsv(FLOOR).contains(",1,1350,1350\r\n"));
+    }
+
     private OfficeProposalConfirmationMapper.Row savedConfirmation() {
         var stored = ArgumentCaptor.forClass(OfficeProposalConfirmationMapper.Row.class);
         verify(confirmations).insert(stored.capture());
@@ -177,6 +191,21 @@ class OfficeProposalPricingTest {
               "productSelection":{"cartLineId":"LINE","product":{"id":"VARIANT","rspuId":"%s","price":%d,
               "widthMm":1200,"depthMm":600,"heightMm":750}}}]
             """.formatted(rspuId, capturedPrice));
+    }
+
+    @Test
+    void budgetPricesResolveLocalReferencePriceForAuditedProjectWorkspace() {
+        String localId = "OFFICE-LOCAL-" + VARIANT;
+        var localVariant = variant(LOCAL, 0);
+        localVariant.setId(localId);
+        localVariant.setPrice(new BigDecimal("980.00"));
+        when(locals.byVariantReferences(Set.of(localId))).thenReturn(Map.of());
+        when(locals.byVariantReferences("W2", Set.of(localId))).thenReturn(Map.of(localId, localVariant));
+        when(visibility.projectViewMode("W2")).thenReturn("full");
+        var catalog = new QuotationCatalog(gateway, locals, links, visibility);
+
+        assertEquals(new BigDecimal("980.00"), catalog.budgetPricesForProject("W2", Set.of(localId)).get(localId));
+        assertTrue(catalog.budgetPrices("full", Set.of(localId)).isEmpty());
     }
 
     private OfficeProductDto variant(String rspuId, int price) {

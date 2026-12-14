@@ -62,3 +62,16 @@ export function buildProposalCsvTable(lines: ProposalCsvLine[]): ProposalCsvTabl
   }
   return { groups: [...groups.values()], total: roundMoney(total) }
 }
+
+export function formatDemoProposalCsv(table: ProposalCsvTable): string {
+  const rows = [['空间区域', '演示商品ID', '商品名称', '规格', '数量', '参考单价', '参考小计']]
+  for (const group of table.groups) {
+    for (const row of group.rows) {
+      rows.push([group.zoneName, row.productId, row.name ?? '', row.variant ?? '',
+        String(row.qty), row.price?.toFixed(2) ?? '', row.subtotal?.toFixed(2) ?? ''])
+    }
+    rows.push([group.zoneName, '', '空间合计', '', '', '', group.subtotal.toFixed(2)])
+  }
+  rows.push(['', '', '商品合计', '', '', '', table.total.toFixed(2)])
+  return '\uFEFF' + rows.map(row => row.map(value => `"${value.replace(/"/g, '""')}"`).join(',')).join('\r\n')
+}

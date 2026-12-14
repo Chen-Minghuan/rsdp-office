@@ -27,7 +27,7 @@ try {
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
   const project = {
     projectId: 'OFFICE-PROJECT-001', name: '家具多选测试',
-    leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [], referenceImages: [],
+    leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [],
     floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
   }
   await context.route('**/api/v1/**', route => {
@@ -275,6 +275,40 @@ try {
     assert.deepEqual((await items()).filter(item => ['DIALOG-A', 'DIALOG-B'].includes(item.id)).map(item => ({ id: item.id, w: item.w, h: item.h })), beforeBatchResize, '批量 Enter 应用沿用一次撤销')
     await page.getByTestId('furniture-strip-item-DIALOG-A').click({ button: 'right' })
     await sizeDialog.waitFor()
+    const batchDepth = sizeDialog.getByLabel('深度 mm')
+    const closeBatchDialog = sizePanel.getByRole('button', { name: '关闭', exact: true })
+    for (const [shortcut, savedWidth, draftWidth, draftDepth] of [
+      ['Control+y', 450, '725', '645'],
+      ['Control+z', 400, '720', '640'],
+    ]) {
+      await batchWidth.fill(draftWidth)
+      await batchDepth.fill(draftDepth)
+      await closeBatchDialog.focus()
+      await page.keyboard.press(shortcut)
+      await sizeDialog.getByText(`当前占地 ${savedWidth}×400mm`, { exact: true }).waitFor()
+      const savedItems = await items()
+      for (const id of ['DIALOG-A', 'DIALOG-B']) {
+        const resized = savedItems.find(item => item.id === id)
+        assert.equal(resized.w, savedWidth, `${shortcut} 更新 ${id} 的画布宽度`)
+        assert.equal(resized.h, 400, `${shortcut} 保持 ${id} 的画布深度`)
+      }
+      assert.equal(await batchWidth.inputValue(), draftWidth, `${shortcut} 保留批量弹窗未提交的宽度`)
+      assert.equal(await batchDepth.inputValue(), draftDepth, `${shortcut} 保留批量弹窗未提交的深度`)
+    }
+    const setAuditView = auditView => page.evaluate(value => {
+      const stores = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s
+      stores.get('workspace').currentProject.auditView = value
+      return [stores.get('office').undoStack.length, stores.get('office').redoStack.length]
+    }, auditView)
+    const historyBeforeAudit = await setAuditView(true)
+    await page.getByTestId('canvas-audit-badge').waitFor()
+    await closeBatchDialog.focus()
+    await page.keyboard.press('Control+y')
+    await page.keyboard.press('Delete')
+    assert.equal(await sizeDialog.isVisible(), true, '切为巡查只读后快捷键不删除家具或关闭弹窗')
+    assert.deepEqual(await setAuditView(false), historyBeforeAudit, '切为巡查只读后弹窗快捷键不消费排版历史')
+    assert.equal(await batchWidth.inputValue(), '720')
+    assert.equal(await batchDepth.inputValue(), '640')
     await closeSizeDialog()
 
     await item('DIALOG-A').click({ button: 'right' })
@@ -284,9 +318,11 @@ try {
     const productBox = await sizeDialog.getByTestId('size-dialog-product').boundingBox()
     const actions = sizeDialog.getByTestId('size-dialog-actions')
     const actionsBox = await actions.boundingBox()
-    const controlsBox = await actions.getByRole('group', { name: '当前模块操作' }).boundingBox()
+    const controls = actions.getByRole('group', { name: '当前模块操作' })
+    const controlsBox = await controls.boundingBox()
     assert.ok(singlePanelBox && productBox && actionsBox && controlsBox)
     assert.ok(Math.abs(singlePanelBox.height - batchPanelBox.height) < 1, '新增操作列不得撑高尺寸弹窗')
+    assert.equal(await controls.evaluate(element => getComputedStyle(element).position), 'absolute', '普通模式操作列保持绝对定位，不撑高弹窗')
     assert.ok(actionsBox.x >= productBox.x + productBox.width - 1, '操作列位于商品预览右侧')
     assert.ok(controlsBox.y >= singlePanelBox.y && controlsBox.y + controlsBox.height <= singlePanelBox.y + singlePanelBox.height, `操作控件保持在原弹窗范围内：${JSON.stringify({ panel: singlePanelBox, controls: controlsBox })}`)
     for (const testId of ['size-dialog-replace', 'size-dialog-mirror', 'size-dialog-duplicate', 'size-dialog-rotate-90', 'size-dialog-rotate-angle', 'size-dialog-delete']) {
@@ -382,7 +418,21 @@ try {
     assert.equal(await actions.isVisible(), true, '无商品单件仍显示操作列')
     const noProductPanelBox = await sizePanel.boundingBox()
     assert.ok(noProductPanelBox && Math.abs(noProductPanelBox.height - batchPanelBox.height) < 1, '无商品操作列同样不撑高弹窗')
-    await closeSizeDialog()
+    await page.setViewportSize({ width: 390, height: 844 })
+    const narrowControlsPosition = await controls.evaluate(element => getComputedStyle(element).position)
+    for (const name of ['宽度 mm', '深度 mm']) {
+      const input = sizePanel.getByLabel(name)
+      await input.click()
+      assert.equal(await input.evaluate(element => element === document.activeElement), true, `390px 下${name}点击后获得焦点`)
+      await input.fill('450')
+      assert.equal(await input.inputValue(), '450', `390px 下${name}可输入尺寸`)
+    }
+    await sizePanel.getByRole('button', { name: '应用尺寸', exact: true }).click()
+    await sizeDialog.waitFor({ state: 'detached' })
+    assert.equal(narrowControlsPosition, 'static', '390px 下普通模式操作列进入文档流')
+    const resizedNoProduct = (await items()).find(f => f.id === 'DIALOG-B')
+    assert.equal(resizedNoProduct.w, 450, '390px 下实际点击应用宽度')
+    assert.equal(resizedNoProduct.h, 450, '390px 下实际点击应用深度')
   }
   assert.deepEqual(errors, [])
   console.log('家具多选 UI 通过：Shift/Ctrl 多选、框选、整组移动、旋转 90°/水平镜像（含拒绝与撤销）、任意角度旋转（预览、Enter/切换选中/点画布自动应用、零角度拒绝）、尺寸弹窗单件操作、输入即画布预览与固定高度、碰撞/越界拒绝、一次撤销、刷新、批量删除与其他空间隔离；API 模拟。')

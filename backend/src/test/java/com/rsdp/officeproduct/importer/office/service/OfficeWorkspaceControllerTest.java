@@ -11,6 +11,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -20,10 +21,17 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class OfficeWorkspaceControllerTest {
+    private final OfficeProposalConfirmationService confirmations = mock(OfficeProposalConfirmationService.class);
+
+    private OfficeController controller(OfficeService office, OfficeProjectAccessService access) {
+        return new OfficeController(office, access, mock(OfficeModuleRecommendationService.class),
+            mock(OfficeSpaceReviewService.class), confirmations);
+    }
+
     @Test
     void legacyProjectProfileRoutesAreRemoved() throws Exception {
         var office = mock(OfficeService.class);
-        var mvc = MockMvcBuilders.standaloneSetup(new OfficeController(office, mock(OfficeProjectAccessService.class), mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class))).build();
+        var mvc = MockMvcBuilders.standaloneSetup(controller(office, mock(OfficeProjectAccessService.class))).build();
         mvc.perform(get("/api/v1/office/projects/P")).andExpect(status().isNotFound());
         mvc.perform(put("/api/v1/office/projects/P").contentType(MediaType.APPLICATION_JSON).content("{}")).andExpect(status().isNotFound());
         verifyNoInteractions(office);
@@ -34,11 +42,32 @@ class OfficeWorkspaceControllerTest {
         var office = mock(OfficeService.class);
         var saved = new CanvasDto(); saved.setProjectId("P"); saved.setRevision(1);
         when(office.saveCanvas(any())).thenReturn(saved);
-        var mvc = MockMvcBuilders.standaloneSetup(new OfficeController(office, mock(OfficeProjectAccessService.class), mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class))).build();
+        var mvc = MockMvcBuilders.standaloneSetup(controller(office, mock(OfficeProjectAccessService.class))).build();
         mvc.perform(put("/api/v1/office/projects/P/canvas").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"revision\":1,\"mode\":\"overview\",\"objects\":[],\"files\":[],\"blank\":true}"))
             .andExpect(status().isOk()).andExpect(jsonPath("$.data.projectId").value("P"));
         verify(office).saveCanvas(argThat(request -> "P".equals(request.getProjectId()) && request.getRevision() == 1));
+        verifyNoMoreInteractions(office);
+    }
+
+    @Test
+    void customerCommentUsesFloorAndZoneWithExplicitNullForRemoval() throws Exception {
+        var office = mock(OfficeService.class);
+        var saved = new CanvasDto();
+        saved.setProjectId("F1");
+        saved.setRevision(8);
+        when(office.saveCustomerComment(eq("F1"), eq("Z1"), any())).thenReturn(saved);
+        var mvc = MockMvcBuilders.standaloneSetup(controller(office, mock(OfficeProjectAccessService.class))).build();
+
+        mvc.perform(put("/api/v1/office/floors/F1/spaces/Z1/customer-comment").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"baseCanvasRevision\":7,\"schemeToken\":\"TOKEN\",\"customerComment\":null}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.revision").value(8));
+        verify(office).saveCustomerComment(eq("F1"), eq("Z1"), argThat(request -> request.baseCanvasRevision() == 7
+            && "TOKEN".equals(request.schemeToken()) && (request.customerComment() == null || request.customerComment().isNull())));
+
+        mvc.perform(put("/api/v1/office/floors/F1/spaces/Z1/customer-comment").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"baseCanvasRevision\":7,\"schemeToken\":\"TOKEN\"}"))
+            .andExpect(status().isBadRequest());
         verifyNoMoreInteractions(office);
     }
 
@@ -48,14 +77,15 @@ class OfficeWorkspaceControllerTest {
         var access = mock(OfficeProjectAccessService.class);
         doThrow(new AccessDeniedException("无权执行该项目操作"))
             .when(access).requireFloorPermission("F1", OfficeProjectPermission.EXPORT_PROJECT);
-        var mvc = MockMvcBuilders.standaloneSetup(new OfficeController(office, access,
-                mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class)))
+        var mvc = MockMvcBuilders.standaloneSetup(controller(office, access))
             .setControllerAdvice(new GlobalExceptionHandler()).build();
 
         mvc.perform(post("/api/v1/office/projects/F1/proposal/export"))
             .andExpect(jsonPath("$.code").value(403));
+        mvc.perform(get("/api/v1/office/projects/F1/proposal/export-preview"))
+            .andExpect(jsonPath("$.code").value(403));
         // 拒绝时不读购物车、不产出 CSV（后端真实校验，而非仅 UI 禁用按钮）
-        verifyNoInteractions(office);
+        verifyNoInteractions(office, confirmations);
     }
 
     @Test
@@ -72,8 +102,7 @@ class OfficeWorkspaceControllerTest {
         product.setVariant("1200x600");
         product.setPrice(new BigDecimal("500"));
         when(office.proposalCsv("F1")).thenReturn(ProposalCsvBuilder.build(List.of(item), List.of(product)));
-        var mvc = MockMvcBuilders.standaloneSetup(new OfficeController(office, access,
-                mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class)))
+        var mvc = MockMvcBuilders.standaloneSetup(controller(office, access))
             .setControllerAdvice(new GlobalExceptionHandler()).build();
 
         mvc.perform(post("/api/v1/office/projects/F1/proposal/export"))
@@ -106,8 +135,7 @@ class OfficeWorkspaceControllerTest {
         chair.setVariant("标准");
         chair.setPrice(new BigDecimal("100"));
         when(office.proposalCsv("F1")).thenReturn(ProposalCsvBuilder.build(cart, List.of(desk, chair)));
-        var mvc = MockMvcBuilders.standaloneSetup(new OfficeController(office, access,
-                mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class)))
+        var mvc = MockMvcBuilders.standaloneSetup(controller(office, access))
             .setControllerAdvice(new GlobalExceptionHandler()).build();
 
         mvc.perform(post("/api/v1/office/projects/F1/proposal/export"))
@@ -136,17 +164,39 @@ class OfficeWorkspaceControllerTest {
                     new BigDecimal("3230"), new BigDecimal("3230"))
             ), new BigDecimal("3230"))
         ), new BigDecimal("3230")));
-        var mvc = MockMvcBuilders.standaloneSetup(new OfficeController(office, access,
-                mock(OfficeModuleRecommendationService.class), mock(OfficeSpaceReviewService.class)))
+        when(confirmations.latest("F1")).thenReturn(confirmation("PROP-F1"));
+        var mvc = MockMvcBuilders.standaloneSetup(controller(office, access))
             .setControllerAdvice(new GlobalExceptionHandler()).build();
 
-        mvc.perform(get("/api/v1/office/projects/F1/proposal/export-preview"))
+        mvc.perform(get("/api/v1/office/projects/F1/proposal/export-preview").param("confirmationId", "PROP-F1"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.total").value(3230))
             .andExpect(jsonPath("$.data.groups[0].rows[0].name").value("职员台"))
             .andExpect(jsonPath("$.data.groups[0].rows[0].variant").value("1600x800"))
             .andExpect(jsonPath("$.data.groups[0].rows[0].subtotal").value(3230));
         verify(access).requireFloorPermission("F1", OfficeProjectPermission.EXPORT_PROJECT);
+    }
+
+    @Test
+    void proposalCsvRejectsConfirmationFromAnotherFloorAndDoesNotWriteAnOutdatedDownload() throws Exception {
+        var office = mock(OfficeService.class);
+        var mvc = MockMvcBuilders.standaloneSetup(controller(office, mock(OfficeProjectAccessService.class)))
+            .setControllerAdvice(new GlobalExceptionHandler()).build();
+        when(confirmations.latest("F2")).thenReturn(confirmation("PROP-F2"));
+        mvc.perform(get("/api/v1/office/projects/F2/proposal/export-preview").param("confirmationId", "PROP-F1"))
+            .andExpect(jsonPath("$.code").value(409));
+        verifyNoInteractions(office);
+
+        when(confirmations.latest("F1")).thenReturn(confirmation("PROP-F1"), confirmation("PROP-UPDATED"));
+        when(office.proposalCsv("F1")).thenReturn("old csv");
+        mvc.perform(post("/api/v1/office/projects/F1/proposal/export").param("confirmationId", "PROP-F1"))
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+            .andExpect(header().doesNotExist("Content-disposition"))
+            .andExpect(jsonPath("$.code").value(409));
+    }
+
+    private static OfficeProposalConfirmationService.Status confirmation(String id) {
+        return new OfficeProposalConfirmationService.Status(id, 7, LocalDateTime.of(2026, 12, 14, 0, 0), true);
     }
 
     private static CartItemDto cartItem(String zoneId, String zoneName, String productId, int qty) {

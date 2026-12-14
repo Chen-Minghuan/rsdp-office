@@ -5,6 +5,7 @@ import { ZONE_TYPES } from '~/utils/sample'
 const store = useOfficeStore()
 
 const zone = computed(() => store.zones.find((z) => z.id === store.designZoneId) || null)
+const zoneNote = computed(() => zone.value?.note?.trim() || '')
 const hasFurniture = computed(() => zone.value ? store.furnitureForZone(zone.value.id).length > 0 : false)
 const layoutConfirmed = computed(() => zone.value ? store.layoutConfirmedForZone(zone.value.id) : false)
 const layoutReviewNotice = computed(() => layoutConfirmed.value && zone.value ? store.layoutReviewWarning(zone.value.id) : null)
@@ -21,7 +22,7 @@ const zoneTypeLabel = computed(() => ZONE_TYPES.find(([value]) => value === zone
     <div class="flex-1 min-h-0 overflow-y-auto flex flex-col" data-testid="sidebar-fallback-scroll">
 
     <!-- Zone info -->
-    <div v-if="zone" class="px-4 py-3 bg-bg border-b border-line flex-none">
+    <div v-if="zone && (showDesignSummary || zoneNote || !layoutConfirmed)" class="px-4 py-3 bg-bg border-b border-line flex-none">
       <template v-if="showDesignSummary">
         <div class="flex justify-between text-xs text-[#78736d] my-1">
           <span>功能类型</span>
@@ -32,17 +33,15 @@ const zoneTypeLabel = computed(() => ZONE_TYPES.find(([value]) => value === zone
           <strong class="text-[#383432]">{{ Math.round(zone.w) }} × {{ Math.round(zone.h) }}</strong>
         </div>
       </template>
-      <div class="flex justify-between text-xs text-[#78736d] my-1">
-        <span>区域说明</span>
-        <strong class="text-[#383432]">{{ zone.note || '无' }}</strong>
+      <div v-if="zoneNote" class="my-1 flex items-start justify-between gap-2 text-xs text-[#78736d]">
+        <span class="shrink-0">区域说明</span>
+        <strong class="min-w-0 break-words text-right text-[#383432]">{{ zoneNote }}</strong>
       </div>
-      <div class="mt-2 pt-2 border-t border-[#efe5d7]">
-        <div class="flex items-center justify-between">
-          <span class="text-xs text-[#78736d]">布局状态</span>
-          <span :class="['text-[10px] px-1.5 py-0.5 rounded-none font-medium', layoutConfirmed ? 'bg-[#e6f5ee] text-green' : hasFurniture ? 'bg-[#fff8e6] text-[#a67c2e]' : 'bg-[#fff0f0] text-[#a65e4c]']">
-            {{ layoutConfirmed ? '排版已确认' : hasFurniture ? '待确认排版' : '待排版' }}
-          </span>
-        </div>
+      <div v-if="!layoutConfirmed" class="flex items-center justify-between" :class="{ 'mt-2 border-t border-[#efe5d7] pt-2': showDesignSummary || zoneNote }">
+        <span class="text-xs text-[#78736d]">布局状态</span>
+        <span :class="['text-[10px] px-1.5 py-0.5 rounded-none font-medium', hasFurniture ? 'bg-[#fff8e6] text-[#a67c2e]' : 'bg-[#fff0f0] text-[#a65e4c]']">
+          {{ hasFurniture ? '待确认排版' : '待排版' }}
+        </span>
       </div>
     </div>
 
