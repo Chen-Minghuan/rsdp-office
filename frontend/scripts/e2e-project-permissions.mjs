@@ -91,7 +91,7 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
 
-  const benchUrl = `${baseUrl}/workspace/project-bench?view=overview&floorId=${floorId}`
+  const benchUrl = `${baseUrl}/workspace/project-bench?floorId=${floorId}`
   const tree = page.locator('section[aria-label="项目与楼层"]')
   const dialog = page.locator('form', { hasText: '编辑项目与楼层' })
   // 需求面板也有「编辑」按钮；项目设置入口按 title 区分（随权限为「编辑项目名称和楼层名称」或「管理项目成员」）
