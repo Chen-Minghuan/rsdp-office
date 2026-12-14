@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { ProjectBudget, ProjectReferenceImage, WorkspaceProject } from '~/types/workspace'
 import projectReferenceCover from '~/assets/project-reference-cover.png'
+import floorPlanPlaceholder from '~/assets/floor-plan-placeholder.svg'
 import { drawingMatchesPlan } from '~/utils/drawingContext'
+import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
@@ -9,7 +11,6 @@ import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
 
 const props = defineProps<{ project: WorkspaceProject; floorId: string }>()
 const store = useOfficeStore()
-const showRequirements = ref(false)
 const loadedBudget = ref<ProjectBudget>()
 const { storageScope, user } = useAuth()
 const budgetApi = useWorkspaceApi()
@@ -128,6 +129,27 @@ const drawingStatus = computed(() => {
   return drawing.value?.analysisId ? '已提交识别' : '待识别'
 })
 
+/** 当前楼层识别结果的预览图；仅在与图纸匹配时作为卡片图片使用。 */
+const floorPlanPreview = computed(() => sameOriginAssetUrl(
+  store.floorPlan?.previewUrl || store.floorPlan?.referenceImageUrl || store.floorPlan?.imageUrl || '',
+))
+
+/** 图纸卡片：以图片横向展示，无预览时使用占位图，保证始终以图片呈现。 */
+const drawingCards = computed(() => store.files.length
+  ? store.files.map(file => {
+      const matchesPlan = drawingMatchesPlan(file, store.floorPlan)
+      return {
+        key: file.drawingId || file.name,
+        name: file.name,
+        image: matchesPlan && floorPlanPreview.value ? floorPlanPreview.value : floorPlanPlaceholder,
+        status: matchesPlan ? drawingStatus.value : '待识别',
+      }
+    })
+  : [{ key: 'placeholder', name: '', image: floorPlanPlaceholder, status: '' }])
+
+/** 点击图纸卡片后的放大预览。 */
+const previewImage = ref<{ src: string; alt: string } | null>(null)
+
 const zoneRows = computed(() => {
   const mismatches = new Map(store.proposalFurnitureCartMismatches.map(item => [item.zoneId, item]))
   return store.zones.map(zone => {
@@ -186,6 +208,37 @@ function roomRoute(zoneId: string) {
       </div>
     </section>
 
+    <section class="grid gap-5 md:grid-cols-2" aria-label="当前楼层图纸与楼层参考图">
+      <div class="min-w-0">
+        <h3 class="mb-2 text-sm font-semibold">当前楼层图纸</h3>
+        <div class="flex min-w-0 items-center gap-3">
+          <ul class="media-strip flex min-w-0 flex-1 gap-3 overflow-x-auto pb-1" data-testid="project-overview-drawing">
+            <li v-for="card in drawingCards" :key="card.key" class="w-44 shrink-0 border border-neutral-200 bg-white">
+              <button type="button" class="block w-full cursor-zoom-in" :aria-label="`放大${card.name || '当前楼层图纸'}`"
+                @click="previewImage = { src: card.image, alt: card.name || '当前楼层图纸' }">
+                <img :src="card.image" :alt="card.name || '当前楼层图纸'" loading="lazy"
+                  class="aspect-[4/3] w-full bg-neutral-50 object-contain">
+              </button>
+              <div v-if="card.name" class="px-2 py-1 text-xs leading-5">
+                <p class="truncate text-neutral-900">{{ card.name }}</p>
+                <p v-if="card.status" class="text-neutral-600">{{ card.status }}</p>
+              </div>
+            </li>
+          </ul>
+          <NuxtLink :to="projectDrawingRoute(floorId)" aria-label="上传或识别图纸" title="上传或识别图纸"
+            class="drawing-upload-button inline-flex h-10 w-10 shrink-0 items-center justify-center bg-[#693299] text-white hover:bg-[#55277e]">
+            <AppIcon name="plus" size="7" />
+          </NuxtLink>
+        </div>
+      </div>
+      <div class="min-w-0 border-neutral-400 text-sm md:border-l-2 md:pl-5">
+        <ProjectReferenceImagesEditor :images="floorReferences" heading="楼层参考图" list-mode="cards"
+          :disabled="!canEditProject || referenceSaving" data-testid="floor-reference-editor" @update:images="saveFloorReferences" />
+        <p v-if="referenceSaving" class="mt-1 text-xs text-neutral-600">正在保存…</p>
+        <p v-if="referenceSaveError" role="alert" class="mt-1 text-xs text-red-700">{{ referenceSaveError }}</p>
+      </div>
+    </section>
+
     <section aria-labelledby="planning-heading">
       <div class="flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-neutral-300 pb-3">
         <h2 id="planning-heading" class="text-xl font-semibold">空间规划</h2>
@@ -197,7 +250,7 @@ function roomRoute(zoneId: string) {
         </nav>
       </div>
 
-      <div class="overview-content grid min-w-0 gap-5 pt-4">
+      <div class="min-w-0 pt-4">
         <div class="min-w-0 space-y-5">
           <div v-if="zoneRows.length" class="overflow-x-auto">
             <table class="w-full min-w-[29rem] border-collapse text-left text-sm" aria-label="当前楼层房间进度">
@@ -216,47 +269,31 @@ function roomRoute(zoneId: string) {
                   <td>{{ zone.selectedCount }} / {{ zone.moduleCount }} 件</td>
                   <td>{{ zone.layoutConfirmed ? '已确认' : zone.moduleCount ? '待确认' : '待排版' }}</td>
                   <td>{{ zone.review === 'CONFIRMED' ? '已复核' : zone.review === 'STALE' ? '复核失效' : '待复核' }}</td>
-                </tr>
+                </tr>上传参考图片
               </tbody>
             </table>
           </div>
           <p v-else class="preview-message">当前楼层暂无空间。可上传图纸识别，或前往空间设计进行手绘。</p>
         </div>
-
-        <aside class="overview-files space-y-4" aria-label="楼层图纸与项目需求">
-          <button type="button" class="w-full border border-neutral-300 px-3 py-2 text-left font-semibold text-accent-ink hover:bg-accent-tint" @click="showRequirements = true">项目需求录入与更新</button>
-          <div class="space-y-2 text-sm">
-            <h3 class="font-semibold">当前楼层图纸</h3>
-            <template v-if="drawing">
-              <p class="wrap-break-word" data-testid="project-overview-drawing">{{ drawing.name }}</p>
-              <p class="text-xs text-neutral-600">{{ drawingStatus }}</p>
-            </template>
-            <p v-else class="text-neutral-600">尚未上传图纸</p>
-            <NuxtLink :to="projectDrawingRoute(floorId)" class="inline-block font-semibold text-accent-ink hover:underline">上传或识别图纸</NuxtLink>
-          </div>
-          <div class="text-sm">
-            <ProjectReferenceImagesEditor :images="floorReferences" heading="楼层参考图" list-mode="names"
-              :disabled="!canEditProject || referenceSaving" data-testid="floor-reference-editor" @update:images="saveFloorReferences" />
-            <p v-if="referenceSaving" class="mt-1 text-xs text-neutral-600">正在保存…</p>
-            <p v-if="referenceSaveError" role="alert" class="mt-1 text-xs text-red-700">{{ referenceSaveError }}</p>
-          </div>
-        </aside>
       </div>
     </section>
-    <CustomerRequirementsDialog v-if="showRequirements" :key="project.projectId" @close="showRequirements = false" />
     <ProposalTargetDateDialog v-if="showProposalDate" :date="proposalTargetDate"
       @save="onProposalDateSave" @close="showProposalDate = false" />
+    <ImageLightbox v-if="previewImage" :src="previewImage.src" :alt="previewImage.alt"
+      @close="previewImage = null" />
   </div>
 </template>
 
 <style scoped>
 .overview-hero { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.overview-content { grid-template-columns: minmax(0, 1fr); }
 .floor-link:hover { background: var(--color-accent-tint); color: var(--color-accent-ink); }
 .floor-link[aria-current='page'] { background: var(--color-accent); color: white; }
 .preview-message { background: #f5f5f5; color: #525252; padding: 1.1rem; font-size: 0.875rem; }
 th, td { padding: 0.65rem 0.5rem; }
-.overview-files { border-top: 1px solid #d4d4d4; padding-top: 0.75rem; }
+.media-strip { scrollbar-width: none; -ms-overflow-style: none; }
+.media-strip::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.drawing-upload-button { border-radius: 999px !important; }
+.drawing-upload-button :deep(svg) { stroke-width: 3; }
 
 @media (max-width: 520px) {
   table { min-width: 0; font-size: 0.75rem; }
@@ -265,7 +302,5 @@ th, td { padding: 0.65rem 0.5rem; }
 
 @media (min-width: 1120px) {
   .overview-hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 1.25fr) minmax(0, 0.8fr); }
-  .overview-content { grid-template-columns: minmax(0, 1fr) minmax(12rem, 22%); }
-  .overview-files { border-top: 0; border-left: 1px solid #d4d4d4; padding: 0 0 0 0.75rem; }
 }
 </style>
