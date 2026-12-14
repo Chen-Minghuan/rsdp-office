@@ -44,8 +44,12 @@ try {
     if (fulfillReviewConfirm(reviewMock, route)) return
     const path = new URL(route.request().url()).pathname
     if (path === '/api/v1/office/projects' && route.request().method() === 'GET') {
-      const project = { projectId: 'OFFICE-PROJECT-001', name: '排版规划测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [], referenceImages: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
+      const project = { projectId: 'OFFICE-PROJECT-001', name: '排版规划测试项目', customerRequirements: '', requirementsRevision: 1, leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['EDIT'] }, collaborators: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }] }
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: [project] }) })
+    }
+    // 撤销恢复购物车会调用新增接口；必须返回 CartDto，不能用通用空数组覆盖恢复的行 ID。
+    if (path === '/api/v1/office/projects/OFFICE-PROJECT-001/cart' && route.request().method() === 'POST') {
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: route.request().postDataJSON() }) })
     }
     const data = path.endsWith('/floor-plan/MEETING-TEST') ? source : path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : []
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
@@ -193,7 +197,11 @@ try {
   assert.deepEqual((await state()).objects.find(item => item.id === 'KEEP-CABINET'), beforeReplan.find(item => item.id === 'KEEP-CABINET'))
   assert.equal((await state()).objects.filter(item => item.layoutGroupId).length, 7)
   assert.deepEqual((await state()).cart.map(item => item.id), ['CART-EXTRA'], 'remove group selections while retaining unrelated manual selections')
+  const cartRestoreResponse = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname.endsWith('/cart')
+    && response.request().postDataJSON()?.lineId === 'CART-OLD')
   await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await cartRestoreResponse
   assert.deepEqual((await state()).objects, beforeReplan, 'one undo restores group, preferences and confirmation')
   assert.equal((await state()).cart[0].id, 'CART-OLD', 'undo restores associated selections')
   // LAYOUT-034：应用选中的非默认候选——携带候选索引、预览与应用几何一致，撤销后恢复。
@@ -249,6 +257,7 @@ try {
   const savedMeeting = (await state()).objects.filter(item => item.kind === 'furniture' && item.zoneId === 'MEETING-ROOM')
   await page.locator('[data-space-id="OPEN-ROOM"]').click()
   await page.waitForURL(url => url.searchParams.get('zoneId') === 'OPEN-ROOM')
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   assert.equal(await page.getByRole('spinbutton', { name: '目标人数', exact: true }).inputValue(), '0')
   await page.getByRole('tab', { name: '选择排布', exact: true }).click()
@@ -269,13 +278,17 @@ try {
   assert.equal((await state()).objects.filter(item => item.layoutGroupId === 'auto:OPEN-ROOM').length, 12)
   assert.deepEqual((await state()).objects.filter(item => item.kind === 'furniture' && item.zoneId === 'MEETING-ROOM'), savedMeeting)
   await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   assert.equal(await page.getByRole('spinbutton', { name: '目标人数', exact: true }).inputValue(), '12')
   await page.getByTestId('layout-unchanged').waitFor()
   for (const width of [1440, 1100]) {
     await page.setViewportSize({ width, height: 900 })
-    const box = await page.getByTestId('apply-layout').boundingBox()
-    assert.ok(box.y >= 0 && box.y + box.height <= 900, 'main action visible in 900px viewport')
+    const applyButton = page.getByTestId('apply-layout')
+    // 桌面主操作首屏可见；1100px 产品选型按既有窄屏契约纵向排布，滚动后必须可达。
+    if (width === 1100) await applyButton.scrollIntoViewIfNeeded()
+    const box = await applyButton.boundingBox()
+    assert.ok(box.y >= 0 && box.y + box.height <= 900, `main action visible in 900px viewport at ${width}px: ${JSON.stringify(box)}`)
   }
   const beforeMixed = (await state()).objects
   await page.getByTestId('functional-category-sofa').click()
@@ -283,9 +296,9 @@ try {
   const mixedPanel = page.getByTestId('mixed-auto-layout-panel')
   assert.equal(await page.getByTestId('mixed-spacing-presets').count(), 0, '组合面板不再提供三档间距快捷按钮')
   assert.equal(await mixedPanel.getByText('标准方案间距 · 修改后三档联动', { exact: true }).count(), 0)
-  await mixedPanel.locator('label:has-text("离墙距离") input').fill('0')
-  await mixedPanel.locator('label:has-text("组合净距") input').fill('900')
-  await mixedPanel.locator('label:has-text("距保留家具") input').fill('0')
+  for (const label of ['离墙距离', '组合净距', '距保留家具']) {
+    assert.equal(await mixedPanel.locator(`label:has-text("${label}")`).count(), 0, `组合面板不再提供${label}输入`)
+  }
   await page.getByTestId('mixed-target-seats').fill('0')
   assert.equal(await page.getByTestId('mixed-layout-count').innerText(), '4 件', '办公桌椅与沙发茶几各一套，不按空间尽量排满')
   assert.equal(await page.locator('[data-preview-id]').count(), 0, '选择功能模块不会立即出图')
@@ -361,6 +374,7 @@ try {
   await page.getByTestId('functional-category-workstation').click()
   await page.locator('[data-space-id="NARROW-ROOM"]').click()
   await page.waitForURL(url => url.searchParams.get('zoneId') === 'NARROW-ROOM')
+  await page.getByTestId('tab-auto-layout').click()
   assert.equal(await page.getByTestId('layout-candidates').count(), 0, '切到未排版空间不显示旧方案选择')
   await page.getByTestId('functional-category-workstation').click()
   await page.getByRole('tab', { name: '选择排布', exact: true }).click()

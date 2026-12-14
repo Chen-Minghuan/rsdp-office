@@ -114,7 +114,7 @@ export interface LayoutCandidate {
   spacing?: OfficeLayoutSpacing
 }
 
-/** Furniture evidence is stored separately from the live design until the user applies a preview. */
+/** Recognition evidence becomes live design furniture only after the current task passes application validation. */
 export interface LayoutReferenceMark {
   templateId: string
   categoryId: string
@@ -124,7 +124,30 @@ export interface LayoutReferenceMark {
   width: number
   depth: number
   rotation: number
+  /** 任意角度旋转后仍保留本地宽深；旧识别项缺省时按正交 bbox 换算。 */
+  localWidthMm?: number
+  localDepthMm?: number
+  /** 草稿内水平镜像只改变图例朝向，不改变占地。 */
+  mirrorX?: boolean
   confidence: 'high' | 'mid' | 'low' | 'manual'
+}
+
+/** Legend description sent with recognition; name and size anchor the visual match. */
+export interface LayoutReferenceLegendHint {
+  templateId: string
+  categoryId: string
+  name: string
+  widthMm: number
+  depthMm: number
+}
+
+/** 仅随识别请求发送的裁图/房间尺度，不写入已确认几何。 */
+export interface LayoutReferenceSpaceContext {
+  cropWidthMm: number
+  cropDepthMm: number
+  roomWidthMm?: number
+  roomDepthMm?: number
+  roomAreaM2?: number
 }
 
 export interface LayoutReference {
@@ -135,6 +158,7 @@ export interface LayoutReference {
   includeOtherCategories: boolean
 }
 
+/** 可编辑的参考识别草稿；识别结果先在此确认和调整，显式应用后才成为正式画布家具。 */
 export interface LayoutReferenceEditing {
   zoneId: string
   crop: LayoutReference['crop'] | null

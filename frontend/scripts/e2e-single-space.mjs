@@ -51,6 +51,10 @@ try {
         floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
       }] }) })
     }
+    // 推荐前先冲刷画布；flushSchemeCanvas 要求有效的 CanvasDto，而不是通用 null。
+    if (path.endsWith(`/office/projects/${encodeURIComponent('OFFICE-PROJECT-001')}/canvas`) && route.request().method() === 'PUT') {
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: route.request().postDataJSON() }) })
+    }
     if (path.endsWith(`/office/projects/${encodeURIComponent('OFFICE-PROJECT-001')}/module-recommendations`)) {
       const req = await route.request().postDataJSON()
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: { moduleId: req.moduleId, zoneId: req.zoneId, canvasRevision: req.canvasRevision, widthMm: 1200, depthMm: 600, targetCategory: '职员桌', sameModuleCount: 2, missingDimensions: 0, eligibleVariantCount: 2, candidates: [

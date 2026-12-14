@@ -29,6 +29,7 @@ try {
   const variantId = 'WG-1938-V001'
   const product = {
     id: variantId, rspuId: 'WG-1938', variantId, name: 'WG-1938 四脚访客椅',
+    colorPrimaryName: '胡桃木色', imageUrl: '/api/v1/images/chair',
     widthMm: 510, depthMm: 540, heightMm: 780, widthCm: 51, depthCm: 54, price: 1075,
     desc: '', variant: '胡桃木色', kind: 'chair', uses: ['RECEPTION'],
   }
@@ -76,14 +77,22 @@ try {
   let selectionRequest
   let canvasWrites = 0
   let rejectCanvasWrites = false
+  let expiredImageRequests = 0
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
   await context.route('**/api/v1/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: '成功', data }) })
+    if (path === '/api/v1/images/expired' || path === '/api/v1/office/local-products/images/expired') {
+      expiredImageRequests++
+      return route.fulfill({ json: { code: 404, message: '图片不存在', data: null } })
+    }
+    if (path === '/api/v1/images/chair' || path === '/api/v1/office/local-products/images/reference') {
+      return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>' })
+    }
     if (path === '/api/v1/office/projects' && request.method() === 'GET') return respond([{
       projectId: floorId, name: '选品导航测试项目', customerRequirements: '', requirementsRevision: 1,
-      leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [], referenceImages: [],
+      leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [],
       floors: [{ projectId: floorId, floorId, name: '默认楼层', sortOrder: 1 }],
     }])
     if (path === '/api/v1/office/workspace/shared-catalog') {
@@ -335,7 +344,7 @@ try {
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('catalog-selection-hint').waitFor()
-  await page.waitForFunction(() => /候选 1 个商品/.test(document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent || ''))
+  await page.waitForFunction(() => document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent?.includes('候选 1 个商品'))
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 商品库底部栏点击其他位置：切到该家具的框式推荐。
@@ -530,6 +539,42 @@ try {
   await page.getByTestId('product-card-OFFICE-LOCAL-' + local.id).waitFor()
   assert.equal((await selectedPrice.textContent())?.trim(), '待报价', '关库后不再显示旧公共目录价格')
   assert.match(await tray.textContent(), /已选 1\/5 个位置/)
+  // 历史公共商品图片失效，当前可见本地目录中有名称、尺寸、颜色完全相同的规格。
+  await page.waitForFunction(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').catalogStatus === 'ready')
+  const reference = { ...product, id: 'OFFICE-LOCAL-V1', rspuId: 'OFFICE-LOCAL-P1', variantId: 'V1',
+    imageUrl: '/api/v1/office/local-products/images/reference', price: 821 }
+  const setCatalog = products => page.evaluate(items => {
+    document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').products = items
+  }, products)
+  await setCatalog([reference])
+  await selectedSlot.locator('img[src$="/images/chair"]').evaluate(img => img.decode())
+  assert.doesNotMatch(await selectedSlot.textContent(), /参考图/, '有效原图优先')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    for (const item of store.objects.filter(item => ['C1', 'C2'].includes(item.id))) {
+      item.productSelection.product.imageUrl = '/api/v1/images/expired'
+    }
+  })
+  await selectedSlot.getByText('参考图', { exact: true }).waitFor()
+  await selectedSlot.hover()
+  const referenceImages = tray.locator('img[src$="/images/reference"]')
+  await referenceImages.nth(2).waitFor()
+  assert.equal(await referenceImages.count(), 3)
+  await referenceImages.evaluateAll(images => Promise.all(images.map(img => img.decode())))
+  assert.equal(expiredImageRequests, 1, '展开子项时不重复请求失效图片')
+  assert.equal((await selectedPrice.textContent())?.trim(), '待报价', '参考图不改变原选品价格')
+  const glyph = selectedSlot.locator('svg[data-furniture-template]')
+  for (const products of [[{ ...reference, colorPrimaryName: '白色' }], [{ ...reference, widthMm: 511 }],
+    [reference, { ...reference, id: 'OFFICE-LOCAL-V2', rspuId: 'OFFICE-LOCAL-P2' }]]) {
+    await setCatalog(products)
+    await glyph.waitFor()
+    assert.equal(await tray.locator('img').count(), 0, '同名但规格不符或匹配不唯一时仅展示家具示意图')
+  }
+  const failedReference = page.waitForResponse(response => response.url().endsWith('/local-products/images/expired'))
+  await setCatalog([{ ...reference, imageUrl: '/api/v1/office/local-products/images/expired' }])
+  await failedReference
+  await glyph.waitFor()
+  await page.keyboard.press('Escape')
   await sharedCatalogSwitch.click()
   await page.getByText('公共库已开启，对整个工作区生效', { exact: true }).waitFor()
   await page.waitForFunction(() =>
@@ -541,12 +586,13 @@ try {
   assert.equal(final.objects.find(item => item.id === 'D1').productId, '', '非目标家具不得被绑定')
   assert.equal(final.cart.length, 2)
 
-  // 同组角标：组号-子序号，单件组不标；画布单选家具提供「单独选品」入口。
+  // 同组角标逐件关联选品：已选显示勾加组号，单件未选组不标。
   await page.goto(`${baseUrl}/canvas?mode=design&view=products&floorId=${floorId}&zoneId=Z`, { waitUntil: 'networkidle' })
   await page.getByTestId('canvas-furniture-strip').waitFor()
-  assert.equal(await page.getByTestId('furniture-group-badge-C1').textContent(), '1-1', '同组第一把角标为组号-子序号')
-  assert.equal(await page.getByTestId('furniture-group-badge-C2').textContent(), '1-2')
-  assert.equal(await page.getByTestId('furniture-group-badge-D1').count(), 0, '单件组不显示角标')
+  assert.equal(await page.getByTestId('furniture-group-badge-C1').textContent(), '✓ 1-1', '同组第一把已选品显示勾加组号')
+  assert.equal(await page.getByTestId('furniture-group-badge-C2').textContent(), '✓ 1-2', '同组第二把已选品显示勾加组号')
+  assert.equal(await page.getByTestId('furniture-group-badge-D1').count(), 0, '单件未选组不显示角标')
+  assert.equal(await page.getByTestId('furniture-selection-badge-D1').count(), 0, '单件未选品不显示中心勾')
   await page.getByTestId('furniture-strip-item-C1').hover()
   const canvasDetails = page.getByTestId('catalog-selection-items-C1')
   await canvasDetails.waitFor()
@@ -873,7 +919,7 @@ try {
   await page.getByRole('button', { name: '重试' }).click()
   await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('catalog-selection-hint').waitFor()
-  await page.waitForFunction(() => /候选 1 个商品/.test(document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent || ''))
+  await page.waitForFunction(() => document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent?.includes('候选 1 个商品'))
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 迟到的推荐不能覆盖用户正在进行的搜索结果。
@@ -902,7 +948,7 @@ try {
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('catalog-selection-hint').waitFor()
-  await page.waitForFunction(() => /候选 1 个商品/.test(document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent || ''))
+  await page.waitForFunction(() => document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent?.includes('候选 1 个商品'))
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 提交期间慢返回的推荐不得自动切换正在提交的规格。

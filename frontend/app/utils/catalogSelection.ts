@@ -1,4 +1,5 @@
 import type { FurnitureObject, Product } from '~/types/office'
+import { localProductId } from '~/utils/catalogProductReference'
 import { furnitureById } from '~/utils/manualFurniture'
 
 /** 底部选品栏的一个槽位：同一模块（同名称、尺寸、模板）的所有家具共用一个槽位。 */
@@ -104,6 +105,18 @@ function selectedProduct(items: FurnitureObject[], products: Product[]) {
     if (snapshot) return snapshot
   }
   return null
+}
+
+/** 旧公共选品原图失效时，仅给出可明确标注的本地参考图，不替换商品、规格或价格。 */
+export function catalogSelectionReferenceImage(product: Product, products: Product[]) {
+  if (!product.rspuId || localProductId(product.rspuId)) return
+  const name = product.name?.trim()
+  const color = product.colorPrimaryName?.trim()
+  if (!name || !color || ![product.widthMm, product.depthMm, product.heightMm].every(mm => mm != null && mm > 0)) return
+  const matches = products.filter(candidate => localProductId(candidate.rspuId || '')
+    && candidate.name?.trim() === name && candidate.colorPrimaryName?.trim() === color
+    && candidate.widthMm === product.widthMm && candidate.depthMm === product.depthMm && candidate.heightMm === product.heightMm)
+  return matches.length === 1 ? matches[0]?.imageUrl : undefined
 }
 
 export function catalogSelectionSlots(items: FurnitureObject[], products: Product[] = []): CatalogSelectionSlot[] {
