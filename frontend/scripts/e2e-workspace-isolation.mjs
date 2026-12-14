@@ -35,11 +35,11 @@ const legacyDraft = {
   cart: [], chat: [], undoStack: [],
 }
 
-async function openProject(page, projectName, floorName) {
+async function openProject(page, projectName, floorName, drawingAction = '上传或识别图纸') {
   const projects = page.getByRole('region', { name: '项目列表', exact: true })
   await projects.getByRole('button', { name: `进入项目 ${projectName}`, exact: true }).first().click()
-  await page.getByRole('link', { name: '上传或识别图纸', exact: true }).click()
-  await page.getByRole('heading', { name: `${floorName} · 上传办公图纸`, exact: true }).waitFor()
+  await page.getByRole('link', { name: drawingAction, exact: true }).click()
+  await page.getByRole('heading', { name: `${floorName} · 图纸与绘图`, exact: true }).waitFor()
 }
 
 let browser
@@ -168,7 +168,7 @@ try {
   await createSidebar.waitFor()
   await createSidebar.getByPlaceholder('例如：深圳 XX 集团总部办公').fill('账号 A 的项目')
   await createSidebar.getByRole('button', { name: '创建项目', exact: true }).click()
-  await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
   await page.getByTestId('user-session-role').filter({ hasText: /^经销商主号$/ }).waitFor()
   await page.locator('input[type="file"]').setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: Buffer.from('account-a-file') })
   await page.getByText('a.png', { exact: true }).last().waitFor()
@@ -197,7 +197,8 @@ try {
   }
 
   await logoutAndLogin('collaborator')
-  await openProject(page, '历史项目', '旧楼层')
+  await openProject(page, '历史项目', '旧楼层', '查看图纸')
+  assert.equal(await page.getByLabel('上传一张办公图纸', { exact: true }).count(), 0, '只读协作者不能上传图纸')
   await page.getByTestId('user-session-role').filter({ hasText: /^项目协作者$/ }).waitFor()
   assert.equal(await page.getByRole('button', { name: /新建项目/ }).count(), 0)
   assert.equal(await page.getByTestId('project-create-sidebar').count(), 0, '协作者不显示右侧创建栏')
@@ -221,7 +222,7 @@ try {
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:USER-A:OFLR-A')).files[0].name), 'a.png')
 
   await logoutAndLogin('admin')
-  await page.getByText('系统管理员用于管理账号和工作区。请使用工作区主号或成员账号进入项目设计。', { exact: true }).waitFor()
+  await page.getByRole('heading', { name: '系统暂无项目', exact: true }).waitFor()
   await page.getByTestId('user-session-role').filter({ hasText: /^系统管理员$/ }).waitFor()
   assert.equal(await page.getByRole('button', { name: '新建项目', exact: true }).count(), 0)
   assert.equal(await page.getByTestId('project-create-sidebar').count(), 0, '系统管理员不显示右侧创建栏')
@@ -268,7 +269,7 @@ try {
   await openProject(stalePage, '历史项目', '旧楼层')
   releaseStale()
   await stalePage.waitForTimeout(300)
-  await stalePage.getByRole('heading', { name: '旧楼层 · 上传办公图纸', exact: true }).waitFor()
+  await stalePage.getByRole('heading', { name: '旧楼层 · 图纸与绘图', exact: true }).waitFor()
   assert.equal(await stalePage.getByRole('heading', { name: '暂无可访问项目', exact: true }).count(), 0)
   await staleContext.close()
 

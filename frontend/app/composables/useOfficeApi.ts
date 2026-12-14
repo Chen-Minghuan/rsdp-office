@@ -135,7 +135,7 @@ async function reconcileUnauthorized(auth: ReturnType<typeof useAuth>, router: R
   window.location.replace(login.href)
 }
 
-async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number, onUnauthorized?: () => void): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number, onUnauthorized?: () => void, signal?: AbortSignal): Promise<T> {
   const auth = import.meta.client && authEnabled ? useAuth() : null
   const router = auth ? useRouter() : null
   const requestUserId = auth?.user.value?.userId
@@ -154,6 +154,7 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
       if (!await auth.waitForSessionChange()) throw new Error('登录会话已变更，请重试。')
     }
     if (!sameAccount()) throw new Error('登录会话已变更，请重试。')
+    signal?.throwIfAborted()
     const version = auth?.sessionChangeVersion.value
     const isCurrent = () => !auth || (sameAccount() && !auth.sessionChangePending.value && version === auth.sessionChangeVersion.value)
     const outcome = await $fetch<ApiResponse<T>>(apiUrl(path), {
@@ -163,6 +164,7 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
       timeout,
       retry: timeout === undefined ? undefined : 0,
       headers: requestHeaders,
+      signal,
     }).then(response => ({ response }), failure => ({ failure }))
 
     if (!isCurrent()) {
@@ -188,6 +190,10 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
     throw Object.assign(new Error(res.message || '请求失败'), { code: res.code })
   }
   return dispatch(isRead)
+}
+
+export function requestOfficeApi<T>(method: string, path: string, options: { body?: unknown; signal?: AbortSignal } = {}) {
+  return request<T>(method, path, options.body, undefined, undefined, undefined, options.signal)
 }
 
 export function useOfficeApi() {
@@ -245,6 +251,8 @@ export function useOfficeApi() {
     revision: number
     schemeToken?: string | null
     blank: boolean
+    clearCart?: boolean
+    expectedCanvasRevision?: number
   }, workspaceId?: string): Promise<CanvasDto | null> {
     // 调用方可能传入空字符串（尚未选择项目/楼层），此时回退到当前楼层；
     // 仍然为空则抛出明确提示，避免拼出 /projects//canvas 这类 404 地址。
@@ -259,6 +267,8 @@ export function useOfficeApi() {
       objects: payload.objects,
       files: payload.files,
       blank: payload.blank,
+      ...(payload.clearCart ? { clearCart: true } : {}),
+      ...(payload.expectedCanvasRevision !== undefined ? { expectedCanvasRevision: payload.expectedCanvasRevision } : {}),
     }, undefined, 15_000)
   }
 
