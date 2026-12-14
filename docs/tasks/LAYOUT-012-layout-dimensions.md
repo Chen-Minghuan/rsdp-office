@@ -1,7 +1,7 @@
 # LAYOUT-012 排版画布尺寸标注
 
 状态：已编码待验证
-更新日期：2026-12-07
+更新日期：2026-12-14
 负责人：Codex
 关联：LAYOUT-001、LAYOUT-010、LAYOUT-011、GEOM-002
 
@@ -115,3 +115,11 @@
 - `frontend/app/components/OfficeCanvas/CanvasToolbar.vue`：新增 `canvasDismissedPopovers` 白名单与 document 捕获阶段 `pointerdown` 监听，组件卸载时移除；无当前空间时 `zoneBounds` 补齐 `maxX/maxY` 兜底。
 - `frontend/scripts/e2e-layout-regions.mjs`：新增三类弹层「打开 → 弹层内点击保持 → 点击画布关闭」断言，以及通道弹层不随画布点击关闭的对照；同时修正因撤销按钮 `title` 改为「Ctrl+Z 撤销」而失效的旧选择器，改为按角色和名称定位。
 - 验证：`pnpm build`、`pnpm e2e:layout-regions`、`pnpm e2e:space-obstacles` 通过，全部 API 模拟。`pnpm e2e:channel-copy` 在后续「Ctrl+左键点击通道条带」步骤超时；还原本轮工具栏改动后在同一环境复现，属既有问题，不计入本轮通过。未执行真实后端联调、部署或 Java/CAD 测试。
+
+## 2026-12-14 PR #99 合并修复
+
+- 画布容器隔离布局和绘制，取消世界画板的强制合成层。尺寸、建筑与设施文字、泡泡图与通道文字、家具选品角标使用视口像素绘制，锚点通过与指针逆变换配对的相机投影定位。平移由各覆盖层整体应用。
+- 低倍率保留外接长宽、离墙距离和选中家具宽深，暂隐密集的组间净距文字。贴墙 `0 mm` 保留 6 px 刻度。已选品勾、组号、密集角标边框和只读保护沿用主分支行为。
+- 滚轮按事件顺序限制在适屏倍率的 10%–500%，每帧应用一次。底图禁止原生拖动，框选屏蔽浏览器文字选择，浮动编辑卡仍可选择文字和输入。
+- 在合入 PR #91 的主线基础上完成隔离构建，`pnpm build`、`pnpm test:furniture-footprint` 和 `git diff --check` 通过。Chrome 模拟 API 回归通过 `e2e:canvas-dimensions`、`e2e:furniture-selection-badges`、`e2e:multi-furniture`、`e2e:space-obstacles`、`e2e:layout-regions`、`e2e:project-permissions`、`e2e:preview-drag`、`e2e:recognition-paste`、`e2e:channel-copy`、`e2e:workflows` 和 `MOCK_API=1 pnpm e2e:smoke`。
+- 真实图纸在原故障浏览器和显卡环境中的白块与工具栏回归待复验。未执行真实后端联调、Java/CAD 测试或部署。

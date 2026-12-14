@@ -18,7 +18,11 @@ const guard = useRecognitionGuard()
 const isReadOnly = computed(() => !!props.readOnly || !store.canEditCurrentFloor)
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
 const preferences = reactive(defaultLayoutPreferences())
-const applicationMessage = ref('')
+const notifications = useNotify()
+const notificationScope = 'mixed-layout'
+function report(message: string, type: 'success' | 'error') {
+  notifications.notify({ message, type, scopeId: notificationScope })
+}
 const previewReady = ref(false)
 const selectedCandidateIndex = ref(0)
 const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEditing', { required: true })
@@ -88,7 +92,6 @@ watch(referenceEditing, (value, previous) => {
   else if (previous?.crop) syncReferenceDraft(previous)
 }, { deep: true })
 watch(proposal, () => {
-  applicationMessage.value = ''
   previewReady.value = false
   selectedCandidateIndex.value = 0
 }, { immediate: true, deep: true })
@@ -119,6 +122,7 @@ watch([() => referenceTask.value?.updatedAt, referenceTaskKey, () => referenceTa
 }, { immediate: true })
 onUnmounted(() => {
   disposed = true
+  notifications.dismissScope(notificationScope)
   syncReferenceDraft()
   referenceEditing.value = null
   activeReferenceTaskKey.value = ''
@@ -128,7 +132,7 @@ function requestReference() {
   if (isReadOnly.value) return
   const room = zone.value
   if (!room || !plan.value || referenceBusy.value || referenceEditing.value) return
-  applicationMessage.value = ''
+  notifications.dismissScope(notificationScope)
   referenceStatus.value = ''
   referenceProblem.value = ''
   referenceClearOffered.value = false
@@ -372,11 +376,7 @@ async function applyReferenceDraft() {
   referenceProblem.value = ''
   referenceClearOffered.value = false
   clearConfirmation.value = null
-  // 应用家具会触发组合 proposal watch；等其重置完成后再展示本次参考识别结果。
-  await nextTick()
-  if (!disposed && referenceTaskKey.value === key && !referenceTask.value) {
-    applicationMessage.value = `已应用当前方案，共 ${snapshot.furniture.length} 件参考家具`
-  }
+  report(`已应用当前方案，共 ${snapshot.furniture.length} 件参考家具`, 'success')
 }
 
 function generate() {
@@ -410,8 +410,11 @@ async function apply() {
   if (!await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId || activeProposal.value !== proposal || !previewReady.value) return
   const savedPreferences = applicationPreferences(zone.value, activeCandidate.value?.spacing || OFFICE_LAYOUT_SPACING)
   const snapshot = withPreviewPositions(activeProposal.value)
-  if (!snapshot || !store.applyLayoutProposal(zone.value.id, snapshot, savedPreferences)) { applicationMessage.value = '预览已过期或存在越界、重叠、约束冲突，请重新生成或调整'; return }
-  applicationMessage.value = `已生成 ${activeProposal.value.furniture.length} 件家具的组合布局，可在产品选型中继续调整`
+  if (!snapshot || !store.applyLayoutProposal(zoneId, snapshot, savedPreferences)) {
+    report('预览已过期或存在越界、重叠、约束冲突，请重新生成或调整', 'error')
+    return
+  }
+  report(`已生成 ${snapshot.furniture.length} 件家具的组合布局，可在产品选型中继续调整`, 'success')
 }
 </script>
 
@@ -473,7 +476,6 @@ async function apply() {
           <p v-if="!referenceEditing.marks.length" class="text-[10px] text-muted">草稿中已没有家具，可取消草稿后重新识别。</p>
         </div>
       </div>
-      <p v-if="applicationMessage" class="mt-2 text-[10px] text-[#56636e]" role="status">{{ applicationMessage }}</p>
       <div v-if="categoryIds.length && !referenceEditing" class="py-2.5 text-[11px]" data-testid="mixed-layout-results">
         <div class="flex items-center justify-between"><span class="text-muted">组合预估</span><strong data-testid="mixed-layout-count" class="text-[#4f7d3e]">{{ activeProposal?.furniture.length || 0 }} 件</strong></div>
         <template v-if="previewReady">

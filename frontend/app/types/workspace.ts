@@ -66,6 +66,27 @@ export interface WorkspaceRequirementsSummary {
   cacheHit: boolean
 }
 
+export interface WorkspaceRequirementAttachment {
+  attachmentId: string
+  fileName: string
+  fileType: 'pdf' | 'doc' | 'docx'
+  fileSize: number
+  parseStatus: 'READY' | 'FAILED' | 'PARSING'
+  parseError: string | null
+  uploadedAt: string
+}
+
+export interface WorkspaceRequirementAttachmentChange {
+  attachment: WorkspaceRequirementAttachment
+  requirementsRevision: number
+}
+
+export interface WorkspaceRequirementsSnapshot {
+  attachments: WorkspaceRequirementAttachment[]
+  requirementsRevision: number
+  customerRequirements: string
+}
+
 export interface CreateProjectRequest {
   projectName: string
   customerRequirements: string

@@ -38,9 +38,13 @@ final class OfficeMeetingFootprint {
         } else {
             return blocks;
         }
-        return local.stream().map(part -> part.stream().map(p -> new Point(
-            x + w / 2 + (p.x - w / 2) * cos - (p.y - h / 2) * sin,
-            y + h / 2 + (p.x - w / 2) * sin + (p.y - h / 2) * cos)).toList()).toList();
+        int mirrorX = item.path("mirrorX").asBoolean() ? -1 : 1;
+        int mirrorY = item.path("mirrorY").asBoolean() ? -1 : 1;
+        return local.stream().map(part -> part.stream().map(p -> {
+            double dx = (p.x - w / 2) * mirrorX;
+            double dy = (p.y - h / 2) * mirrorY;
+            return new Point(x + w / 2 + dx * cos - dy * sin, y + h / 2 + dx * sin + dy * cos);
+        }).toList()).toList();
     }
 
     private static List<Point> curvedOutline(double rx, double ry, double run) {

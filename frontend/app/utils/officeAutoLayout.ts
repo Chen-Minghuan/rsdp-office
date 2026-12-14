@@ -108,12 +108,13 @@ export function layoutRectInsideRing(rect: Rect, ring: Array<[number, number]>):
  * mirrorX flips them. Chairs need an aisle behind them, so callers pass the
  * larger of the wall clearance, the aisle and the straight-desk seat overhang.
  */
-export function seatSideRect(slot: { x: number; y: number; w: number; h: number; rotation?: number; mirrorX?: boolean }, clearance: number, corner = false): Rect {
+export function seatSideRect(slot: { x: number; y: number; w: number; h: number; rotation?: number; mirrorX?: boolean; mirrorY?: boolean }, clearance: number, corner = false): Rect {
   if (!clearance) return slot
   const side = ((slot.rotation || 0) % 360 + 360) % 360
   const base = corner ? (slot.mirrorX ? ['S', 'E'] : ['S', 'W']) : ['S']
+  const mirrored = slot.mirrorY ? base.map(dir => dir === 'S' ? 'N' : dir === 'N' ? 'S' : dir) : base
   const cw: Record<string, string> = { N: 'E', E: 'S', S: 'W', W: 'N' }
-  const sides = base.map(dir => { let d = dir; for (let i = 0; i < side / 90; i++) d = cw[d]!; return d })
+  const sides = mirrored.map(dir => { let d = dir; for (let i = 0; i < side / 90; i++) d = cw[d]!; return d })
   return {
     x: slot.x - (sides.includes('W') ? clearance : 0),
     y: slot.y - (sides.includes('N') ? clearance : 0),

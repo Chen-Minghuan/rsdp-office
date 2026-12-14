@@ -1,9 +1,10 @@
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
 import type { LayoutReferenceLegendHint, LayoutReferenceMark, LayoutReferenceSpaceContext } from '~/types/layoutPlanning'
-import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
+import type { OfficeObject, CartItem, CustomerComment, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
 import { FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
+import type { ProposalCsvTable } from '~/utils/proposalCsv'
 import type { FavoriteFolder, ProjectFavoriteState } from '~/types/favorites'
 import type { WorkspaceType } from '~/utils/workspaceType'
 import type { BundleItem, ProductBundle, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeProductTargetPreview, SchemeSlot, SchemeVersion } from '~/types/productScheme'
@@ -134,7 +135,7 @@ async function reconcileUnauthorized(auth: ReturnType<typeof useAuth>, router: R
   window.location.replace(login.href)
 }
 
-async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number, onUnauthorized?: () => void): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number, onUnauthorized?: () => void, signal?: AbortSignal): Promise<T> {
   const auth = import.meta.client && authEnabled ? useAuth() : null
   const router = auth ? useRouter() : null
   const requestUserId = auth?.user.value?.userId
@@ -153,6 +154,7 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
       if (!await auth.waitForSessionChange()) throw new Error('登录会话已变更，请重试。')
     }
     if (!sameAccount()) throw new Error('登录会话已变更，请重试。')
+    signal?.throwIfAborted()
     const version = auth?.sessionChangeVersion.value
     const isCurrent = () => !auth || (sameAccount() && !auth.sessionChangePending.value && version === auth.sessionChangeVersion.value)
     const outcome = await $fetch<ApiResponse<T>>(apiUrl(path), {
@@ -162,6 +164,7 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
       timeout,
       retry: timeout === undefined ? undefined : 0,
       headers: requestHeaders,
+      signal,
     }).then(response => ({ response }), failure => ({ failure }))
 
     if (!isCurrent()) {
@@ -189,8 +192,11 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
   return dispatch(isRead)
 }
 
+export function requestOfficeApi<T>(method: string, path: string, options: { body?: unknown; signal?: AbortSignal } = {}) {
+  return request<T>(method, path, options.body, undefined, undefined, undefined, options.signal)
+}
+
 export function useOfficeApi() {
-  const favoriteCountVersion = useState('favorite-count-version', () => 0)
   const selectedProjectId = () => useWorkspaceStore().currentFloorId || ''
   const requireProjectId = () => {
     const projectId = selectedProjectId()
@@ -244,6 +250,8 @@ export function useOfficeApi() {
     revision: number
     schemeToken?: string | null
     blank: boolean
+    clearCart?: boolean
+    expectedCanvasRevision?: number
   }, workspaceId?: string): Promise<CanvasDto | null> {
     // 调用方可能传入空字符串（尚未选择项目/楼层），此时回退到当前楼层；
     // 仍然为空则抛出明确提示，避免拼出 /projects//canvas 这类 404 地址。
@@ -258,7 +266,17 @@ export function useOfficeApi() {
       objects: payload.objects,
       files: payload.files,
       blank: payload.blank,
+      ...(payload.clearCart ? { clearCart: true } : {}),
+      ...(payload.expectedCanvasRevision !== undefined ? { expectedCanvasRevision: payload.expectedCanvasRevision } : {}),
     }, undefined, 15_000)
+  }
+
+  function saveCustomerComment(floorId: string, zoneId: string, payload: {
+    baseCanvasRevision: number
+    schemeToken: string | null
+    customerComment: CustomerComment | null
+  }) {
+    return request<CanvasDto>('PUT', `/api/v1/office/floors/${encodeURIComponent(floorId)}/spaces/${encodeURIComponent(zoneId)}/customer-comment`, payload, undefined, 15_000)
   }
 
   const schemePath = (floorId: string) => `/api/v1/office/floors/${encodeURIComponent(floorId)}/room-scheme`
@@ -416,10 +434,15 @@ export function useOfficeApi() {
     })
   }
 
-  async function exportProposal(): Promise<Blob> {
-    const res = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${requireProjectId()}/proposal/export`), {
+  function previewProposalExport(floorId: string, confirmationId: string): Promise<ProposalCsvTable> {
+    return request<ProposalCsvTable>('GET', `/api/v1/office/projects/${encodeURIComponent(floorId)}/proposal/export-preview?confirmationId=${encodeURIComponent(confirmationId)}`)
+  }
+
+  async function exportProposal(floorId: string, confirmationId: string): Promise<Blob> {
+    const res = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${encodeURIComponent(floorId)}/proposal/export`), {
       method: 'POST',
       credentials: 'include',
+      query: { confirmationId },
       responseType: 'blob',
     })
     if (res.type.includes('application/json')) {
@@ -560,12 +583,10 @@ export function useOfficeApi() {
 
   async function saveProductFavoriteFolders(rspuId: string, folderIds: string[]): Promise<void> {
     await request<void>('PUT', `/api/v1/office/favorites/products/${encodeURIComponent(rspuId)}`, { folderIds })
-    favoriteCountVersion.value++
   }
 
   async function deleteFavoriteFolder(folderId: string): Promise<void> {
     await request<void>('DELETE', `/api/v1/office/favorites/folders/${encodeURIComponent(folderId)}`)
-    favoriteCountVersion.value++
   }
 
   async function loadFavoriteProductIds(): Promise<string[]> {
@@ -763,6 +784,7 @@ export function useOfficeApi() {
     get projectId() { return selectedProjectId() },
     loadCanvas,
     saveCanvas,
+    saveCustomerComment,
     loadRoomScheme,
     changeRoomScheme,
     previewRoomProducts,
@@ -786,6 +808,7 @@ export function useOfficeApi() {
     getFloorReferenceImage,
     selectModuleProduct,
     exportProposal,
+    previewProposalExport,
       previewProjectQuotation,
     confirmProjectQuotation,
     matchProjectQuotation,

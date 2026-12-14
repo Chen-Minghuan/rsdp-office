@@ -55,6 +55,13 @@ try {
   const pendingCartReads = new Map()
   const summaryRequests = []
   const summaryPlans = []
+  const requirementAttachments = []
+  let attachmentUploadSequence = 0
+  let attachmentUploadAttempts = 0
+  let failNextAttachmentUpload = false
+  let rejectNextAttachmentUploadForSessionChange = false
+  let nextAttachmentReadGate
+  let nextAttachmentUploadGate
   function planSummary(fail = false) {
     let release
     const promise = new Promise(resolve => { release = resolve })
@@ -73,6 +80,9 @@ try {
     if (request.method() === 'GET' && cartFloorId && scopedCarts.has(cartFloorId)) {
       await pendingCartReads.get(cartFloorId)
       return respond(scopedCarts.get(cartFloorId))
+    }
+    if (request.method() === 'GET' && path.endsWith('/room-scheme')) {
+      return respond({ activeSlot: 'A', alternativeSaved: false, confirmedSlot: null })
     }
     if (path === '/api/v1/office/projects' && request.method() === 'GET') {
       assert.equal(new URL(request.url()).searchParams.get('includeBudget'), 'false')
@@ -137,6 +147,50 @@ try {
       projects[0].floors = projects[0].floors.filter(item => item.floorId !== floorId)
       return respond(null)
     }
+    if (path.includes('/requirements')) {
+      assert.equal(request.headers()['x-office-expected-user'], 'MOCK-USER', '需求请求应核验当前账号')
+    }
+    const attachmentListProject = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/requirements\/attachments$/)?.[1]
+    if (attachmentListProject && request.method() === 'GET') {
+      const project = projects.find(item => item.projectId === attachmentListProject)
+      const snapshot = {
+        attachments: attachmentListProject === 'OPRJ-TEST' ? [...requirementAttachments] : [],
+        customerRequirements: project.customerRequirements,
+        requirementsRevision: project.requirementsRevision,
+      }
+      const gate = nextAttachmentReadGate
+      nextAttachmentReadGate = undefined
+      if (gate) await gate
+      return respond(snapshot)
+    }
+    if (path === '/api/v1/office/projects/OPRJ-TEST/requirements/attachments' && request.method() === 'POST') {
+      attachmentUploadAttempts++
+      if (rejectNextAttachmentUploadForSessionChange) {
+        rejectNextAttachmentUploadForSessionChange = false
+        return route.fulfill({ status: 409, json: { code: 409, message: '登录账号已变化，请刷新页面后重试' } })
+      }
+      if (failNextAttachmentUpload) {
+        failNextAttachmentUpload = false
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 500, message: '模拟附件上传失败', data: null }) })
+      }
+      const form = await new Response(request.postDataBuffer(), { headers: { 'Content-Type': request.headers()['content-type'] } }).formData()
+      const file = form.get('file')
+      const gate = nextAttachmentUploadGate
+      nextAttachmentUploadGate = undefined
+      if (gate) await gate
+      const attachment = { attachmentId: `OPRA-${++attachmentUploadSequence}`, fileName: file.name, fileType: file.name.split('.').at(-1), fileSize: file.size, parseStatus: 'READY', parseError: null, uploadedAt: '2026-12-13T09:00:00' }
+      requirementAttachments.push(attachment)
+      projects[0].requirementsRevision++
+      return respond({ attachment, requirementsRevision: projects[0].requirementsRevision })
+    }
+    const attachmentDelete = path.match(/^\/api\/v1\/office\/projects\/OPRJ-TEST\/requirements\/attachments\/([^/]+)$/)
+    if (attachmentDelete && request.method() === 'DELETE') {
+      const index = requirementAttachments.findIndex(item => item.attachmentId === attachmentDelete[1])
+      assert.ok(index >= 0, '删除附件必须存在')
+      const [attachment] = requirementAttachments.splice(index, 1)
+      projects[0].requirementsRevision++
+      return respond({ attachment, requirementsRevision: projects[0].requirementsRevision })
+    }
     if (path === '/api/v1/office/projects/OPRJ-TEST/requirements/summary' && request.method() === 'POST') {
       const body = request.postDataJSON()
       summaryRequests.push(body)
@@ -176,7 +230,7 @@ try {
   assert.equal(await appSidebar.locator('.sidebar-content').evaluate(element => getComputedStyle(element).scrollbarWidth), 'none', '侧栏应隐藏原生纵向滚动条，但保留滚动能力')
   const sidebarResizeHandle = page.getByTestId('sidebar-resize-handle')
   assert.equal(await sidebarResizeHandle.count(), 1, '桌面端应提供侧栏宽度拖拽把手')
-  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 240, '侧栏默认宽度应为 240px')
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 176, '侧栏默认宽度应为 176px')
 
   async function dragSidebarTo(offsetX) {
     const box = await sidebarResizeHandle.boundingBox()
@@ -188,14 +242,14 @@ try {
   }
 
   await dragSidebarTo(80)
-  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 320, '向右拖动应增大侧边栏宽度')
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 256, '向右拖动应增大侧边栏宽度')
   await dragSidebarTo(1000)
-  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), await page.evaluate(() => Math.floor(innerWidth / 2)), '侧栏宽度不应超过页面可视宽度的一半')
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 320, '侧栏宽度最大为 320px')
   await dragSidebarTo(-1000)
-  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 192, '侧栏宽度不应小于 192px')
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 176, '侧栏宽度最左为默认 176px')
 
   await page.reload({ waitUntil: 'networkidle' })
-  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 240, '刷新后侧栏宽度应恢复默认值')
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 176, '刷新后应恢复上次侧栏宽度')
   await page.setViewportSize({ width: 600, height: 1000 })
   assert.equal(await sidebarResizeHandle.isVisible(), false, '窄屏不应显示侧栏宽度拖拽把手')
   await page.setViewportSize({ width: 1600, height: 1000 })
@@ -267,7 +321,7 @@ try {
   assert.equal(createRequestCount, 2, '重复提交不得再次请求创建接口')
   releaseCreate()
   createGate = null
-  await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
   assert.equal(await createSidebar.count(), 0, '进入图纸页后不再显示创建侧栏')
   assert.equal(Object.hasOwn(createBodies[0], 'referenceImages'), false, '创建项目请求不再携带项目图片')
   assert.equal(Object.hasOwn(createBodies[0], 'projectAddress'), false, '创建请求不携带未定义的项目地址字段')
@@ -287,15 +341,21 @@ try {
   await userSession.waitFor()
   const sessionBox = await userSession.boundingBox()
   const sidebarBox = await appSidebar.boundingBox()
-  assert.ok(sessionBox && sidebarBox && sidebarBox.y + sidebarBox.height - sessionBox.y - sessionBox.height <= 24, '用户信息与退出登录应位于侧栏底部')
+  assert.ok(sessionBox && sidebarBox && sidebarBox.y + sidebarBox.height - sessionBox.y - sessionBox.height <= 24, '用户信息应位于侧栏底部')
   assert.equal(await page.locator('header').getByRole('button', { name: '退出登录', exact: true }).count(), 0, '顶栏不再显示退出登录')
-  assert.equal(await appSidebar.getByRole('button', { name: '退出登录', exact: true }).count(), 1, '退出登录应移到侧栏底部')
+  assert.equal(await appSidebar.getByRole('button', { name: '退出登录', exact: true }).count(), 0, '退出登录收在账号浮层内，不常驻侧栏')
+  await userSession.getByTestId('workspace-center-trigger').hover()
+  const userMenu = page.getByTestId('workspace-center-panel')
+  await userMenu.waitFor()
+  assert.equal(await userMenu.getByRole('button', { name: '退出登录', exact: true }).count(), 1, '退出登录位于账号浮层底部')
+  await page.keyboard.press('Escape')
+  await userMenu.waitFor({ state: 'hidden' })
   const rawRequirements = requirementsPanel.getByRole('textbox', { name: '项目需求原文', exact: true })
   await rawRequirements.waitFor()
   assert.equal(await rawRequirements.inputValue(), '保留开放办公区，控制预算')
   assert.equal(await rawRequirements.evaluate(element => element.readOnly), true, '原文展示面应使用只读文本框')
   assert.equal(await requirementsPanel.getByTestId('requirements-summary-face').getAttribute('aria-hidden'), 'true', '初始应显示原文而不是演示总结')
-  const editRequirementsButton = requirementsPanel.getByRole('button', { name: '编辑', exact: true })
+  const uploadRequirementsButton = requirementsPanel.getByRole('button', { name: '上传文件', exact: true })
   const summarizeButton = requirementsPanel.getByRole('switch', { name: '总结', exact: true })
   const flipCard = requirementsPanel.getByTestId('requirements-flip-card')
   const summaryThumb = summarizeButton.getByTestId('summary-switch-thumb')
@@ -309,7 +369,7 @@ try {
   const summaryTextarea = summaryFace.locator('textarea[aria-label="AI总结关键点"]')
   assert.equal(await summaryTextarea.count(), 1, '总结面应使用独立文本框')
   assert.equal(await summaryTextarea.evaluate(element => element.readOnly), true, 'AI总结文本框应只读')
-  for (const [name, locator] of [['编辑按钮', editRequirementsButton], ['总结开关', summarizeButton], ['原文卡片', rawFace], ['总结卡片', summaryFace]]) {
+  for (const [name, locator] of [['上传按钮', uploadRequirementsButton], ['总结开关', summarizeButton], ['原文卡片', rawFace], ['总结卡片', summaryFace]]) {
     assert.notEqual(await locator.evaluate(element => getComputedStyle(element).borderTopLeftRadius), '0px', `${name}应显示圆角`)
   }
   assert.equal(await summaryThumb.evaluate(element => getComputedStyle(element).borderTopLeftRadius), '50%', '滑钮应为圆形')
@@ -318,6 +378,28 @@ try {
   assert.equal(await summaryTextarea.evaluate(element => getComputedStyle(element).scrollbarWidth), 'none', '总结文本框不应出现第二条滚动条')
   assert.equal(await summaryTextarea.evaluate(element => getComputedStyle(element).overflowY), 'hidden', '总结文本框自身不滚动')
   assert.equal(await flipCard.getAttribute('data-view'), 'raw')
+  const requirementsFileInput = requirementsPanel.getByTestId('requirements-file-input')
+  rejectNextAttachmentUploadForSessionChange = true
+  const attemptsBeforeRejection = attachmentUploadAttempts
+  await requirementsFileInput.setInputFiles([
+    { name: '账号变化.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-session') },
+    { name: '应停止上传.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-next') },
+  ])
+  await requirementsPanel.getByRole('alert').filter({ hasText: '登录账号已变化' }).waitFor()
+  await requirementsPanel.getByRole('button', { name: '上传文件', exact: true }).waitFor()
+  assert.equal(attachmentUploadAttempts, attemptsBeforeRejection + 1, '账号不一致后不得继续发送同一批次的其他文件')
+  assert.equal(requirementAttachments.length, 0, '拒绝旧账号请求后不得保存附件')
+  failNextAttachmentUpload = true
+  await requirementsFileInput.setInputFiles({ name: 'broken.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-broken') })
+  await requirementsPanel.getByRole('alert').filter({ hasText: '模拟附件上传失败' }).waitFor()
+  await requirementsFileInput.setInputFiles([
+    { name: '河南项目需求.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-requirements') },
+    { name: '办公家具清单.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from('PK-word-requirements') },
+  ])
+  const attachmentList = requirementsPanel.getByTestId('requirement-attachment-list')
+  await attachmentList.getByText('河南项目需求.pdf', { exact: true }).waitFor()
+  await attachmentList.getByText('办公家具清单.docx', { exact: true }).waitFor()
+  assert.equal(requirementAttachments.length, 2, '单个上传失败后其余文件应继续上传')
   const summaryRequest = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/office/projects/OPRJ-TEST/requirements/summary')
   await summarizeButton.click()
   await summaryRequest
@@ -328,8 +410,9 @@ try {
   assert.equal(await flipCard.getAttribute('data-view'), 'summary', '第一次点击总结应在AI返回后翻到总结面')
   assert.equal(await rawFace.getAttribute('aria-hidden'), 'true')
   assert.equal(await summaryFace.getAttribute('aria-hidden'), 'false')
+  assert.equal(await attachmentList.isVisible(), false, '总结状态不得展示上传文件卡片')
   assert.equal(await requirementsPanel.getByText('演示数据', { exact: true }).count(), 0, '真实接口接入后不应再显示演示标记')
-  assert.deepEqual(summaryRequests, [{ requirementsRevision: 1 }], '总结请求必须携带当前原文版本')
+  assert.deepEqual(summaryRequests, [{ requirementsRevision: 3 }], '上传附件后总结请求必须携带最新需求来源版本')
   assert.match(await summaryTextarea.inputValue(), /^1\. 总裁办公室采用现代简约风格，整体偏深色系。[\s\S]*4\. 会议室配置长桌、会议椅及饮水设备。$/, 'AI关键点应在文本框内按编号换行')
   await page.waitForTimeout(1000)
   assert.match(await flipCard.evaluate(element => getComputedStyle(element).transform), /^matrix3d\(/, '原文面与总结面应作为正反两面一起3D翻转')
@@ -356,12 +439,20 @@ try {
   assert.equal(await flipCard.evaluate(element => getComputedStyle(element).transform), 'none', '返回原文时整卡应翻回正面')
   assert.equal(await rawFace.getAttribute('aria-hidden'), 'false')
   assert.equal(await summaryFace.getAttribute('aria-hidden'), 'true')
+  assert.equal(await attachmentList.isVisible(), true, '返回原文后应恢复文件卡片')
   await summarizeButton.click()
   assert.equal(summaryRequests.length, 1, '同一版本再次查看总结不应重复调用生成接口')
-  await editRequirementsButton.click()
-  await page.getByRole('heading', { name: '客户需求备注', exact: true }).waitFor()
-  await page.getByRole('button', { name: '关闭', exact: true }).click()
-  await rawRequirements.waitFor()
+  await summarizeButton.click()
+  await attachmentList.getByRole('button', { name: '删除附件 办公家具清单.docx', exact: true }).click()
+  await attachmentList.getByText('办公家具清单.docx', { exact: true }).waitFor({ state: 'detached' })
+  assert.equal(requirementAttachments.length, 1)
+  assert.equal(await flipCard.getAttribute('data-view'), 'raw', '删除附件后必须返回原文并使旧总结失效')
+  const deletedAttachmentSummary = planSummary(false)
+  await summarizeButton.click()
+  deletedAttachmentSummary.release()
+  await page.waitForFunction(() => document.querySelector('[data-testid="requirements-flip-card"]')?.getAttribute('data-view') === 'summary')
+  assert.equal(summaryRequests.length, 2, '删除附件后应按新版本重新总结')
+  assert.equal(summaryRequests[1].requirementsRevision, 4)
   await summarizeButton.click()
   await page.reload({ waitUntil: 'networkidle' })
   await rawRequirements.waitFor()
@@ -373,34 +464,34 @@ try {
   await productLibrary.click()
   await page.waitForURL(url => url.pathname === '/products')
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^1F/ }).click()
-  await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
   assert.equal(new URL(page.url()).pathname, workbenchPath)
   assert.equal(new URL(page.url()).searchParams.get('floorId'), 'OFLR-1')
 
   await productLibrary.click()
   await page.waitForURL(url => url.pathname === '/products')
   await page.getByRole('button', { name: '2F', exact: true }).click()
-  await page.getByRole('heading', { name: '2F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '2F · 图纸与绘图', exact: true }).waitFor()
   assert.equal(new URL(page.url()).pathname, workbenchPath)
   assert.equal(new URL(page.url()).searchParams.get('floorId'), 'OFLR-2')
 
   await navigation.getByRole('link', { name: '导入记录', exact: true }).click()
   await page.waitForURL(url => url.pathname === '/products/import-records')
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^2F/ }).click()
-  await page.getByRole('heading', { name: '2F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '2F · 图纸与绘图', exact: true }).waitFor()
   assert.equal(new URL(page.url()).pathname, workbenchPath)
   assert.equal(new URL(page.url()).searchParams.get('floorId'), 'OFLR-2')
   await page.getByRole('button', { name: '1F', exact: true }).click()
-  await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
 
   await page.goto(`${baseUrl}/products?floorId=OFLR-1&mode=design&zoneId=OLD-ZONE&analysisId=OLD-ANALYSIS`, { waitUntil: 'networkidle' })
   await page.getByRole('button', { name: '2F', exact: true }).click()
-  await page.getByRole('heading', { name: '2F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '2F · 图纸与绘图', exact: true }).waitFor()
   assert.deepEqual([...new URL(page.url()).searchParams.entries()], [['floorId', 'OFLR-2']])
   await page.getByRole('button', { name: '1F', exact: true }).click()
-  await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
 
-  await page.locator('input[type="file"]').setInputFiles({ name: 'first.png', mimeType: 'image/png', buffer: png })
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'first.png', mimeType: 'image/png', buffer: png })
   await page.getByText('first.png', { exact: true }).last().waitFor()
   await page.getByRole('button', { name: '折叠1F空间', exact: true }).click()
   assert.equal(await page.getByTestId('design-space-switcher').isVisible(), false)
@@ -409,10 +500,10 @@ try {
   await page.getByRole('button', { name: '2F', exact: true }).click()
   await page.waitForURL(url => url.pathname === workbenchPath && url.searchParams.get('floorId') === 'OFLR-2')
   assert.equal(new URL(page.url()).search, '?floorId=OFLR-2', '侧栏楼层切换应清除原页面查询参数')
-  await page.getByRole('heading', { name: '2F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '2F · 图纸与绘图', exact: true }).waitFor()
   assert.equal(await page.getByTestId('design-space-switcher').isVisible(), true)
   assert.equal(await page.getByText('first.png', { exact: true }).count(), 0)
-  await page.locator('input[type="file"]').setInputFiles({ name: 'second.png', mimeType: 'image/png', buffer: png })
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'second.png', mimeType: 'image/png', buffer: png })
   await page.getByText('second.png', { exact: true }).last().waitFor()
   const recognitionRequest = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/floor-plan/analyze')
   await page.getByRole('button', { name: '识别图纸', exact: true }).click()
@@ -421,7 +512,7 @@ try {
     headers: { 'Content-Type': request.headers()['content-type'] },
   }).formData()
   assert.equal(form.get('projectId'), 'OFLR-2')
-  await page.getByText('识别房间', { exact: true }).waitFor()
+  await page.getByText('识别空间', { exact: true }).waitFor()
   await page.reload({ waitUntil: 'networkidle' })
   await page.getByText('second.png', { exact: true }).last().waitFor()
   await page.getByRole('button', { name: '1F', exact: true }).click()
@@ -493,7 +584,7 @@ try {
   await page.getByRole('heading', { name: '编辑项目与楼层', exact: true }).waitFor({ state: 'hidden' })
   assert.equal(projectDetailsCount, detailsBeforeSave + 1, '保存等待期间重复派发提交仍只发送一次项目改名请求')
   assert.equal(projectReferencePatches.length, referencePatchesBeforeSave, '项目设置保存不得调用已移除的项目图片接口')
-  await page.getByRole('heading', { name: '首层 · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '首层 · 图纸与绘图', exact: true }).waitFor()
   assert.equal(await page.getByRole('region', { name: '项目设计流程' }).getByText('first.png', { exact: true }).count(), 0)
   assert.match(page.url(), /floorId=OFLR-1/)
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFLR-1')).files[0].name), 'first.png')
@@ -565,9 +656,9 @@ try {
   await page.getByRole('button', { name: '＋ 添加新楼层', exact: true }).click()
   await page.getByRole('textbox', { name: '新楼层名称' }).fill('3F')
   await page.getByRole('button', { name: '添加', exact: true }).click()
-  await page.getByRole('heading', { name: '3F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '3F · 图纸与绘图', exact: true }).waitFor()
   await page.reload({ waitUntil: 'networkidle' })
-  await page.getByRole('heading', { name: '3F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '3F · 图纸与绘图', exact: true }).waitFor()
 
   await page.getByRole('button', { name: '＋ 新建项目', exact: true }).click()
   await page.getByPlaceholder('例如：深圳 XX 集团总部办公').fill('滨江智能办公')
@@ -645,6 +736,31 @@ try {
   await projectTree.getByRole('button', { name: /总部项目双击/ }).waitFor()
   assert.equal(await projectTree.getByRole('button', { name: /滨江智能办公/ }).count(), 0, '切换后只保留新当前项目的树')
 
+  // 附件请求结束前切换项目，回来后应同时恢复原项目的附件和需求来源版本。
+  let completeProjectSwitchUpload
+  nextAttachmentUploadGate = new Promise(resolve => { completeProjectSwitchUpload = resolve })
+  const attachmentUpload = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/requirements/attachments'))
+  await requirementsFileInput.setInputFiles({ name: '切项目期间上传.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-project-switch') })
+  await attachmentUpload
+  try {
+    await projectListToggle.click()
+    await projectList.getByRole('button', { name: '切换到项目 滨江智能办公', exact: true }).click()
+    await page.waitForURL(url => url.searchParams.get('floorId') === 'OFLR-SECOND-1')
+  } finally {
+    completeProjectSwitchUpload()
+  }
+  await page.waitForLoadState('networkidle')
+  await projectListToggle.click()
+  await projectList.getByRole('button', { name: '切换到项目 总部项目双击', exact: true }).click()
+  await page.waitForURL(url => url.searchParams.get('floorId') === 'OFLR-1')
+  await attachmentList.getByText('切项目期间上传.pdf', { exact: true }).waitFor()
+  const projectSwitchSummary = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/requirements/summary'))
+  await summarizeButton.click()
+  assert.equal((await projectSwitchSummary).postDataJSON().requirementsRevision, projects[0].requirementsRevision, '返回原项目后应按最新需求版本总结')
+  await summaryFace.waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-testid="requirements-flip-card"]')?.getAttribute('data-view') === 'summary')
+  await summarizeButton.click()
+
   let releaseBudget
   budgetGate = new Promise(resolve => { releaseBudget = resolve })
   try {
@@ -674,7 +790,7 @@ try {
   await page.getByRole('button', { name: '关闭创建项目', exact: true }).click()
   // 项目切换用例已回到 1F；导航回归的空间数据必须写入后续点击的 3F。
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^3F/ }).click()
-  await page.getByRole('heading', { name: '3F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '3F · 图纸与绘图', exact: true }).waitFor()
   await page.evaluate(() => {
     const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     office.$patch({ objects: [{
@@ -687,14 +803,14 @@ try {
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^3F/ }).click()
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('floorId') === 'OFLR-3')
   await page.getByRole('button', { name: '一层', exact: true }).click()
-  await page.getByRole('heading', { name: '一层 · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '一层 · 图纸与绘图', exact: true }).waitFor()
   assert.deepEqual([...new URL(page.url()).searchParams.entries()], [['floorId', 'OFLR-1']])
   await page.getByText('first.png', { exact: true }).last().waitFor()
   await page.goto(`${baseUrl}/?floorId=OFLR-1`, { waitUntil: 'networkidle' })
   await page.waitForURL(url => url.pathname === workbenchPath && url.searchParams.get('floorId') === 'OFLR-1')
-  await page.getByRole('heading', { name: '一层 · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '一层 · 图纸与绘图', exact: true }).waitFor()
   await page.goto(`${baseUrl}${workbenchPath}/?floorId=OFLR-1`, { waitUntil: 'networkidle' })
-  await page.getByRole('heading', { name: '一层 · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '一层 · 图纸与绘图', exact: true }).waitFor()
 
   const first = { floorId: 'OFLR-1', project: '总部项目双击', floor: '一层', zoneId: 'PROJECT-A-ROOM', name: '总部独立会议室', qty: 2 }
   const floorTreeTarget = { floorId: 'OFLR-2', project: '总部项目双击', floor: '2F', zoneId: 'PROJECT-A-ROOM-2', name: '总部二层独立会议室', qty: 1 }
@@ -732,6 +848,14 @@ try {
   const layoutStep = mainNav.getByRole('link', { name: '产品选型', exact: true })
   const budgetStep = mainNav.getByRole('link', { name: '项目清单', exact: true })
   const budget = page.locator('.proposal-page')
+  async function expandProposalNavigation() {
+    await page.waitForTimeout(150)
+    const expand = page.getByTestId('sidebar-expand-handle')
+    if (await expand.count()) {
+      await expand.click()
+      await projectTree.waitFor()
+    }
+  }
   async function verifyProjectSteps(active, other) {
     for (const step of [overviewStep, layoutStep, budgetStep]) {
       assert.equal(new URL(await step.getAttribute('href'), baseUrl).searchParams.get('floorId'), active.floorId)
@@ -749,12 +873,32 @@ try {
     await page.getByRole('button', { name: '款式推荐', exact: true }).click()
     assert.equal(await page.getByRole('button', { name: '款式推荐', exact: true }).getAttribute('aria-pressed'), 'true')
     await budgetStep.click()
-    await budget.getByText(`${active.project} / ${active.floor}`, { exact: true }).waitFor()
+    await page.getByTestId('workspace-topbar-context').filter({ hasText: `${active.project} / ${active.floor}` }).waitFor()
     await budget.getByRole('button', { name: new RegExp(active.name) }).first().waitFor()
     await budget.locator('.aside-summary').filter({ hasText: '商品总数' }).getByText(`${active.qty} 件`, { exact: true }).waitFor()
     assert.equal(await budget.getByText(other.name, { exact: true }).count(), 0)
   }
-  await page.goto(`${baseUrl}${workbenchPath}?view=overview&floorId=${first.floorId}`, { waitUntil: 'networkidle' })
+  let completeEarlierAttachmentRead
+  nextAttachmentReadGate = new Promise(resolve => { completeEarlierAttachmentRead = resolve })
+  const earlierAttachmentRead = page.waitForRequest(request => request.method() === 'GET' && request.url().endsWith('/requirements/attachments'))
+  await page.goto(`${baseUrl}${workbenchPath}?view=overview&floorId=${first.floorId}`, { waitUntil: 'domcontentloaded' })
+  const overviewRequirements = page.getByTestId('project-overview-sidebar').getByTestId('project-requirements-panel')
+  const sidebarRequirements = appSidebar.getByTestId('project-requirements-panel')
+  const sharedAttachmentName = '总览共享附件.pdf'
+  try {
+    await earlierAttachmentRead
+    await overviewRequirements.getByTestId('requirements-file-input').setInputFiles({
+      name: sharedAttachmentName, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-shared'),
+    })
+    await overviewRequirements.getByText(sharedAttachmentName, { exact: true }).waitFor()
+    await sidebarRequirements.getByText(sharedAttachmentName, { exact: true }).waitFor()
+  } finally {
+    completeEarlierAttachmentRead()
+  }
+  await page.waitForLoadState('networkidle')
+  assert.equal(await sidebarRequirements.getByText(sharedAttachmentName, { exact: true }).count(), 1, '旧列表响应不能覆盖已上传附件')
+  await sidebarRequirements.getByRole('button', { name: `删除附件 ${sharedAttachmentName}`, exact: true }).click()
+  await overviewRequirements.getByText(sharedAttachmentName, { exact: true }).waitFor({ state: 'detached' })
   const roomTable = page.getByRole('table', { name: '当前楼层房间进度' })
   const roomRow = roomTable.getByRole('row').filter({ hasText: first.name })
   await roomRow.getByRole('cell', { name: '11.0 m²', exact: true }).waitFor()
@@ -770,7 +914,8 @@ try {
   ]) {
     await page.goto(`${baseUrl}${overviewPath}`, { waitUntil: 'networkidle' })
     // 先确认当前楼层总览实际渲染，再核对侧栏与页面使用同一判定。
-    await roomRow.waitFor()
+    await roomRow.getByRole('cell', { name: '11.0 m²', exact: true }).waitFor()
+    await roomRow.getByRole('cell', { name: '2 / 2 件', exact: true }).waitFor()
     await assertSidebarActions(false, label)
   }
   await page.getByRole('navigation', { name: '项目总览楼层' }).getByRole('link', { name: '2F', exact: true }).click()
@@ -784,6 +929,7 @@ try {
   await page.getByRole('navigation', { name: '项目总览楼层' }).getByRole('link', { name: '一层', exact: true }).click()
   await roomRow.waitFor()
   await verifyProjectSteps(first, second)
+  await expandProposalNavigation()
 
   // 项目清单左侧空间入口必须进入新版产品选型，不能落到普通设计画布。
   const proposalSpaceButton = projectTree.getByRole('button', { name: `选择排版空间 ${first.name}`, exact: true })
@@ -812,7 +958,8 @@ try {
     && url.searchParams.get('view') === 'products')
   await page.getByTestId('product-scheme').waitFor()
   await budgetStep.click()
-  await budget.getByText(`${first.project} / ${first.floor}`, { exact: true }).waitFor()
+  await page.getByTestId('workspace-topbar-context').filter({ hasText: `${first.project} / ${first.floor}` }).waitFor()
+  await expandProposalNavigation()
 
   // 楼层树在清单内切换时，页面只显示目标楼层的选品核对结果。
   scopedCarts.set(floorTreeTarget.floorId, [{ lineId: `cart-${floorTreeTarget.floorId}`, projectId: floorTreeTarget.floorId, zoneId: floorTreeTarget.zoneId, zoneName: floorTreeTarget.name, productId: 'SAMPLE-OF-03', qty: floorTreeTarget.qty + 1 }])
@@ -830,10 +977,11 @@ try {
   const precheckModal = page.getByTestId('proposal-precheck-modal')
   await precheckModal.waitFor()
   await precheckModal.getByText('选品数量不一致', { exact: true }).waitFor()
-  await precheckModal.getByText(floorTreeTarget.name, { exact: true }).waitFor()
+  const floorSelectionIssue = precheckModal.getByRole('button').filter({ hasText: '选品数量不一致' }).filter({ hasText: floorTreeTarget.name })
+  await floorSelectionIssue.waitFor()
   await precheckModal.getByText('家具 1 件 · 清单 2 件', { exact: true }).waitFor()
   assert.equal(await precheckModal.getByText(first.name, { exact: true }).count(), 0, '弹窗不能显示来源楼层的核对结果')
-  await precheckModal.getByRole('button').filter({ hasText: floorTreeTarget.name }).first().click()
+  await floorSelectionIssue.click()
   await page.waitForURL(url => url.pathname === '/canvas'
     && url.searchParams.get('floorId') === floorTreeTarget.floorId
     && url.searchParams.get('zoneId') === floorTreeTarget.zoneId
@@ -864,7 +1012,7 @@ try {
   await page.waitForURL(url => url.pathname === '/proposal' && url.searchParams.get('floorId') === second.floorId)
   await budget.getByRole('button', { name: new RegExp(second.name) }).first().waitFor()
   assert.equal(await selectionIssues.count(), 0, '目标楼层数量一致时应移除核对提示')
-  assert.equal(await page.getByRole('button', { name: '确认方案', exact: true }).isEnabled(), true)
+  await page.locator('button:enabled').filter({ hasText: /^确认方案$/ }).waitFor()
 
   // 后续跨项目加载遮罩场景从第一项目开始，确保点击项目列表确实触发目标楼层读取。
   await page.evaluate(floorId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({ path: '/canvas', query: { floorId } }), first.floorId)
@@ -887,16 +1035,17 @@ try {
     releaseCartRead()
   }
   await page.waitForURL(url => url.pathname === workbenchPath && url.searchParams.get('floorId') === second.floorId)
-  await page.getByRole('heading', { name: '1F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
   await verifyProjectSteps(second, first)
   // 跨项目直达保留目标楼层的空间参数，同楼层切换入口不会沿用演示参数。
   await page.evaluate(({ floorId, zoneId }) => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({ path: '/canvas', query: { floorId, mode: 'design', zoneId } }), first)
   await page.waitForURL(url => url.searchParams.get('floorId') === first.floorId && url.searchParams.get('zoneId') === first.zoneId)
   await page.getByTestId('office-design-canvas').waitFor()
   await page.goto(`${baseUrl}/proposal?floorId=${first.floorId}&preview=1`, { waitUntil: 'networkidle' })
+  await expandProposalNavigation()
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^3F/ }).click()
   await page.waitForURL(url => url.pathname === '/proposal' && url.search === '?floorId=OFLR-3')
-  await budget.getByText(`${first.project} / 3F`, { exact: true }).waitFor()
+  await page.getByTestId('workspace-topbar-context').filter({ hasText: `${first.project} / 3F` }).waitFor()
   assert.equal(await budget.getByText('方案演示', { exact: true }).count(), 0)
 
   // 删除前保留含全部楼层的旧快照，供后面"迟到的列表响应"竞态回归使用。
@@ -965,7 +1114,7 @@ try {
   await page.getByRole('button', { name: '＋ 添加新楼层', exact: true }).click()
   await page.getByRole('textbox', { name: '新楼层名称' }).fill('竞态层')
   await page.getByRole('button', { name: '添加', exact: true }).click()
-  await page.getByRole('heading', { name: '竞态层 · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '竞态层 · 图纸与绘图', exact: true }).waitFor()
   deletedFloorIds.length = 0
   let releaseRaceRead
   pendingCartReads.set('OFLR-1', new Promise(resolve => { releaseRaceRead = resolve }))
@@ -981,7 +1130,7 @@ try {
   pendingCartReads.delete('OFLR-1')
   releaseRaceRead()
   await page.waitForURL(url => url.searchParams.get('floorId') === 'OFLR-EXTRA-2')
-  await page.getByRole('heading', { name: '竞态层 · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '竞态层 · 图纸与绘图', exact: true }).waitFor()
   assert.deepEqual(deletedFloorIds, ['OFLR-1'])
   assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace').currentFloorId), 'OFLR-EXTRA-2', '删除后应接管到剩余楼层')
   await page.waitForFunction(() => { const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office'); return office.workspaceId === 'OFLR-EXTRA-2' && office.initialized })
@@ -1042,16 +1191,19 @@ try {
     await assertInsideSidebar(projectTree.getByRole('button', { name: `删除空间 ${longSpaceName}`, exact: true }), `${label}删除空间按钮`)
   }
 
-  await assertLongContentLayout('240px 侧栏')
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 176)
+  await assertLongContentLayout('176px 侧栏')
   await projectListToggle.click()
   await projectList.waitFor()
   await assertContained(projectList, '长项目名项目弹层')
   await assertEllipsized(projectList.getByTitle(longProjectName, { exact: true }), '弹层项目名')
   await assertInsideSidebar(projectList, '项目弹层')
   await projectListToggle.click()
+  await dragSidebarTo(1000)
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 320)
+  await assertLongContentLayout('320px 侧栏')
   await dragSidebarTo(-1000)
-  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 192)
-  await assertLongContentLayout('192px 侧栏')
+  assert.equal(Math.round(await appSidebar.evaluate(element => element.getBoundingClientRect().width)), 176)
 
   await projectTree.getByTitle('单击折叠，双击修改项目名称', { exact: true }).dblclick()
   const longProjectInput = projectTree.getByRole('textbox', { name: '双击编辑项目名称', exact: true })

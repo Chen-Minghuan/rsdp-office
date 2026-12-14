@@ -111,3 +111,9 @@ e2e 模拟复核确认使用共享助手 `frontend/scripts/helpers/review-confir
 - 合并 `origin/main`（最终合并点 `813b81f8`，期间依次同步 `c90d719f`、`078e5b3e`、`813b81f8`；后两批仅 `docs/status.md` 存在文档冲突或完全无冲突）。第一批冲突集中在 `SpaceReview.vue`、`office.ts`、`package.json` 与本任务文档：`confirmAllSpaceReviews` 采用 main 的楼层串行同步、`MANUAL/SYSTEM_AUTO` 来源和送审修订一致性，同时保留设施处理守卫签名 `confirmAllSpaceReviews(source, beforeConfirm)`；守卫在服务端保存回写并合并 `STALE/CONFIRMED` 后、逐签前执行，设施拦截时返回 `null` 并由弹窗接管，界面不误报「画布已有后续编辑」。
 - 前端脚本并存 `e2e:space-review-facilities`（本分支）与 `e2e:space-review-race`（main）。
 - 验证：`pnpm --dir frontend build`、`test:space-review-facilities`、`e2e:space-review-facilities`、`e2e:space-review`、`e2e:space-review-race`、`e2e:catalog-selection`、`e2e:auth-session`、`e2e:auto-layout`、`e2e:workflows` 和 `MOCK_API=1 e2e:smoke` 均通过，`git diff --check` 通过；浏览器为本机 Chrome 与模拟 API。Java/CAD 未复跑，真实后端联调、业务验收及部署未执行。
+
+## 2026-12-14 再次合并 main（`a0fdaac1`）
+
+- 合并 `origin/main`（`a0fdaac1`，领先本分支 55 个提交）。文本冲突 3 处：`docs/status.md` 保留双方新增条目并去掉与正文重复的 PR #75 记录；`SpaceReview.vue` 的一键复核结果处理同时保留设施门禁接管（`facilityBlocked` 时不误报画布变更）与 main 的 `showReviewSummary` 分级提示；`office.ts` 同时导入 `SpaceReviewGeometrySnapshot` 与 main 的 `CustomerComment`。
+- 语义冲突 1 处：main 新增的空间核对回归在「改宽度后加家具再一键复核」步骤会落入设施处理门禁并停留弹窗。按门禁语义调整脚本，改为先复核确认再添加家具（添加家具本身不使复核失效），后续断言不变。
+- 验证：`pnpm build`、`test:space-review-facilities`、`e2e:space-review-facilities`、`e2e:space-review`、`e2e:space-review-race`、`e2e:workflows`、`MOCK_API=1 e2e:smoke` 和 `git diff --check` 通过；浏览器为 Playwright Chromium 与模拟 API。后端目录与 `origin/main` 完全一致，Java/CAD 未复跑；真实后端联调、业务验收及部署未执行。

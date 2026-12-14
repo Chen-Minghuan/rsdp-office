@@ -6,8 +6,9 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RequirementsSummaryProperties;
-import lombok.RequiredArgsConstructor;
+import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -17,6 +18,7 @@ import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestTemplate;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -24,17 +26,51 @@ import java.util.Set;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class RequirementsSummaryClient {
     private static final int MAX_KEY_POINTS = 8;
     private static final int MAX_KEY_POINT_LENGTH = 160;
+    private static final int MAX_CHUNKS = 12;
+    private static final long SUMMARY_BUDGET_NANOS = Duration.ofMinutes(2).toNanos();
+    private static final String SYSTEM_PROMPT = PromptResources.load("prompts/requirements/summary.md");
 
     private final RestTemplate restTemplate;
     private final RequirementsSummaryProperties properties;
     private final ObjectMapper objectMapper;
 
+    public RequirementsSummaryClient(@Qualifier("requirementsSummaryRestTemplate") RestTemplate restTemplate,
+                                     RequirementsSummaryProperties properties, ObjectMapper objectMapper) {
+        this.restTemplate = restTemplate;
+        this.properties = properties;
+        this.objectMapper = objectMapper;
+    }
+
     public List<String> summarize(String sourceText) {
         validateConfiguration();
+        if (!StringUtils.hasText(sourceText)) throw new BusinessException("项目需求内容不能为空");
+        long startedAt = System.nanoTime();
+        List<String> chunks = chunks(sourceText);
+        if (chunks.size() > MAX_CHUNKS) {
+            throw new BusinessException("需求资料总量超过单次总结上限，请精简附件或手工补充后重试");
+        }
+        if (chunks.size() == 1) {
+            return requireKeyPoints(requestSummary(chunks.getFirst(), startedAt));
+        }
+
+        Set<String> partialPoints = new LinkedHashSet<>();
+        for (String chunk : chunks) {
+            partialPoints.addAll(requestSummary(chunk, startedAt));
+        }
+        if (partialPoints.isEmpty()) {
+            throw new BusinessException("未从项目需求资料中提取到明确需求");
+        }
+        StringBuilder mergeInput = new StringBuilder("请合并以下来自同一项目不同文档片段的需求要点，去除重复并保留冲突：");
+        int index = 1;
+        for (String point : partialPoints) mergeInput.append('\n').append(index++).append(". ").append(point);
+        return requireKeyPoints(requestSummary(mergeInput.toString(), startedAt));
+    }
+
+    private List<String> requestSummary(String sourceText, long startedAt) {
+        requireTimeRemaining(startedAt);
         ObjectNode payload = objectMapper.createObjectNode();
         payload.put("model", properties.getModel().trim())
             .put("stream", false)
@@ -43,12 +79,7 @@ public class RequirementsSummaryClient {
             .put("max_tokens", 1200);
         payload.putObject("response_format").put("type", "json_object");
         ArrayNode messages = payload.putArray("messages");
-        messages.addObject().put("role", "system").put("content", """
-            你是办公项目的需求事实抽取器。只提取用户原文明示的需求，不创作、不补充、不推测。
-            准确保留数字、单位、预算、房间名称、风格、偏好、否定和限制条件；重复内容合并，冲突内容分别保留，信息不明确时标为待确认。
-            按原文实际有效要点数量输出，最多8条，不为凑数编造。每个关键点是一句简明中文，不超过160字。
-            只输出JSON对象：{"keyPoints":["关键点1","关键点2"]}，不要输出解释、Markdown或其他字段。
-            """);
+        messages.addObject().put("role", "system").put("content", SYSTEM_PROMPT);
         messages.addObject().put("role", "user").put("content", sourceText);
 
         HttpHeaders headers = new HttpHeaders();
@@ -57,6 +88,7 @@ public class RequirementsSummaryClient {
         String endpoint = properties.getBaseUrl().trim().replaceAll("/+$", "") + "/chat/completions";
         try {
             String body = restTemplate.postForObject(endpoint, new HttpEntity<>(payload.toString(), headers), String.class);
+            requireTimeRemaining(startedAt);
             JsonNode choice = objectMapper.readTree(body == null ? "" : body).path("choices").path(0);
             if (!"stop".equals(choice.path("finish_reason").asText())) {
                 throw new BusinessException("项目需求总结返回不完整，请重试");
@@ -84,6 +116,48 @@ public class RequirementsSummaryClient {
         }
     }
 
+    private static void requireTimeRemaining(long startedAt) {
+        if (System.nanoTime() - startedAt >= SUMMARY_BUDGET_NANOS) {
+            throw new BusinessException("项目需求总结耗时过长，请精简资料后重试");
+        }
+    }
+
+    private static List<String> requireKeyPoints(List<String> points) {
+        if (points.isEmpty()) {
+            throw new BusinessException("未从项目需求资料中提取到明确需求");
+        }
+        return points;
+    }
+
+    private List<String> chunks(String sourceText) {
+        int maximum = properties.getChunkInputChars();
+        if (maximum <= 0) throw new IllegalStateException("项目需求分块长度配置无效");
+        List<String> chunks = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (String paragraph : sourceText.split("\\n\\n", -1)) {
+            if (!StringUtils.hasText(paragraph)) continue;
+            if (paragraph.length() > maximum) {
+                if (!current.isEmpty()) {
+                    chunks.add(current.toString());
+                    current.setLength(0);
+                }
+                int offset = 0;
+                while (offset < paragraph.length()) {
+                    chunks.add(paragraph.substring(offset, Math.min(offset + maximum, paragraph.length())));
+                    offset += maximum;
+                }
+            } else if (current.length() + paragraph.length() + 2 > maximum) {
+                if (!current.isEmpty()) chunks.add(current.toString());
+                current = new StringBuilder(paragraph);
+            } else {
+                if (!current.isEmpty()) current.append("\n\n");
+                current.append(paragraph);
+            }
+        }
+        if (!current.isEmpty()) chunks.add(current.toString());
+        return chunks;
+    }
+
     private List<String> readKeyPoints(JsonNode result) {
         if (result == null || !result.isObject() || !result.path("keyPoints").isArray()) {
             throw new BusinessException("项目需求总结缺少关键点列表");
@@ -99,7 +173,7 @@ public class RequirementsSummaryClient {
             }
             unique.add(point);
         }
-        if (unique.isEmpty() || unique.size() > MAX_KEY_POINTS) {
+        if (unique.size() > MAX_KEY_POINTS) {
             throw new BusinessException("项目需求总结关键点数量不符合要求");
         }
         return new ArrayList<>(unique);

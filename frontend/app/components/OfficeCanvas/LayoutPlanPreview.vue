@@ -40,7 +40,7 @@ function templateId(item: FurnitureObject) {
   <svg v-if="scene" class="layout-plan-preview" :viewBox="scene.viewBox" role="img" :aria-label="`${zone?.name}排版平面图`">
     <polygon :points="scene.points" fill="#fffdf9" stroke="#a77b51" stroke-width="2" vector-effect="non-scaling-stroke" />
     <g v-for="item in furniture" :key="item.id" :data-placement-id="item.id"
-      :transform="`translate(${item.x + item.w / 2} ${item.y + item.h / 2}) rotate(${item.rotation || 0}) scale(${item.mirrorX ? -1 : 1} 1) translate(${-item.w / 2} ${-item.h / 2})`">
+      :transform="`translate(${item.x + item.w / 2} ${item.y + item.h / 2}) rotate(${item.rotation || 0}) scale(${item.mirrorX ? -1 : 1} ${item.mirrorY ? -1 : 1}) translate(${-item.w / 2} ${-item.h / 2})`">
       <foreignObject x="0" y="0" :width="item.w" :height="item.h" overflow="visible">
         <OfficeCanvasFurniturePreview v-if="templateId(item)" :template-id="templateId(item)!"
           :width-mm="item.w" :depth-mm="item.h" :wing-width-mm="item.wingWidthMm"

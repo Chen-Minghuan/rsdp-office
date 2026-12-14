@@ -250,7 +250,8 @@ try {
 
   await other.waitForURL(url => url.pathname === routePath('/home'))
   await other.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
-  await other.getByRole('button', { name: '退出登录', exact: true }).click()
+  await other.getByTestId('workspace-center-trigger').hover()
+  await other.getByTestId('workspace-center-panel').getByRole('button', { name: '退出登录', exact: true }).click()
   await other.waitForURL(url => url.pathname === routePath('/login'))
   await page.waitForURL(url => url.pathname === routePath('/login'))
   assert.equal(new URL(page.url()).pathname, routePath('/login'), '其他标签页退出后，旧页面必须重新鉴权')

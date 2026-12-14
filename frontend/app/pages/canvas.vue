@@ -326,6 +326,7 @@ const legacyZoneAnalysisId = computed(() => store.zones.find(zone => zone.source
 const canvasMatchesDrawing = computed(() => drawingMatchesPlan(drawing.value, store.floorPlan)
   || (drawing.value?.mock && !!analysisIdFromQuery.value && analysisIdFromQuery.value === store.floorPlan?.analysisId))
 const targetAnalysisId = computed(() => {
+  if (store.floorPlan?.inputMode === 'manual' && store.floorPlan.analysisId.startsWith('TRACE-') && canvasMatchesDrawing.value) return undefined
   if (drawing.value?.drawingId) {
     if (store.floorPlan?.inputMode === 'manual' && canvasMatchesDrawing.value && !analysisIdFromQuery.value) return undefined
     return drawing.value.analysisId
@@ -425,6 +426,9 @@ watch(() => store.canEnterLayout, (confirmed) => {
       只读查看：{{ workspace.currentProject.workspaceName || '未归属工作区' }} · 管理员巡查视图，画布修改不会保存。
     </div>
     <header v-if="isProductScheme" class="scheme-header">
+      <button type="button" data-testid="back-to-overview" class="scheme-back-overview" aria-label="返回空间总览" title="返回空间总览" @click="store.setCanvasMode('overview')">
+        <AppIcon name="arrowLeft" size="3.5" />
+      </button>
       <span class="scheme-floor">{{ workspace.currentFloorName }}</span>
       <h1>{{ schemeRoom?.name || '未选择空间' }}</h1>
       <span v-if="schemeArea">{{ schemeArea }} m²</span>
@@ -472,17 +476,20 @@ watch(() => store.canEnterLayout, (confirmed) => {
           @white-model="showWhiteModel = true"
           @rotate="boardRef?.rotateView($event)"
         />
-        <div data-testid="canvas-operation-status" class="pointer-events-none relative z-[25] h-0 flex-none">
-          <p class="absolute inset-x-3 top-1 flex justify-center"
-            :role="canvasFeedback?.rotationFailed ? 'alert' : 'status'" :data-testid="canvasFeedback?.rotationFailed ? 'rotate-commit-problem' : undefined">
-            <span v-if="canvasFeedback?.text" class="max-w-full rounded border bg-white px-2 py-1 text-center text-[11px] leading-4 shadow-sm"
-              :class="canvasFeedback.warning ? 'border-red-200 text-red-700' : 'border-line text-muted'">{{ canvasFeedback.text }}</span>
-          </p>
-        </div>
-        <p v-if="sizeMessage" role="status" class="mx-3 mt-2 flex-none border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>
         <div v-if="productMatch" class="scheme-match-banner" data-testid="scheme-product-match-banner">
           <AppIcon name="cube" size="4" /><span>正在应用：<strong>{{ productMatch.productName }}</strong> · {{ productMatch.variants.find(item => item.variantId === productMatch.variantId)?.displayName }}</span>
           <button type="button" @click="cancelProductMatch">取消应用</button>
+        </div>
+        <div data-testid="canvas-operation-status" class="pointer-events-none relative z-[25] h-0 flex-none">
+          <div class="absolute inset-x-3 top-1 grid justify-items-center gap-1">
+            <p v-if="canvasFeedback?.text" class="flex justify-center"
+              :role="canvasFeedback.rotationFailed ? 'alert' : 'status'" :data-testid="canvasFeedback.rotationFailed ? 'rotate-commit-problem' : undefined">
+              <span class="max-w-full rounded border bg-white px-2 py-1 text-center text-[11px] leading-4 shadow-sm"
+                :class="canvasFeedback.warning ? 'border-red-200 text-red-700' : 'border-line text-muted'">{{ canvasFeedback.text }}</span>
+            </p>
+            <p v-if="sizeMessage" role="status" class="max-w-full border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>
+            <NotifyHost :scope-ids="['canvas-board', 'design-layout', 'mixed-layout']" />
+          </div>
         </div>
         <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing"
           v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled"
@@ -584,6 +591,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
   border-bottom: 3px solid var(--color-accent);
   color: var(--color-muted);
   font-size: .8rem;
+  padding-left: 2.2rem;
 }
 
 .scheme-header h1 {
@@ -630,6 +638,18 @@ watch(() => store.canEnterLayout, (confirmed) => {
   background: white;
   font-size: .75rem;
   font-weight: 600;
+}
+
+.scheme-header .scheme-back-overview {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 0;
+  background: var(--color-accent-tint);
+}
+
+.scheme-header .scheme-back-overview:hover {
+  background: var(--color-accent-line);
 }
 
 .scheme-header button[aria-pressed=true],
