@@ -16,11 +16,12 @@ function apiUrl(path: string) {
   return `${API_BASE}${path}`
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = {}
   const options: Record<string, any> = {
     method: method as any,
     credentials: 'include',
+    signal,
   }
   if (body && !(body instanceof FormData)) {
     options.body = body as any
@@ -65,9 +66,9 @@ export function useFloorPlanApi() {
     return res.data
   }
 
-  async function getFloorPlan(analysisId: string, analysisRevision?: number): Promise<FloorPlanAnalysisResponse> {
+  async function getFloorPlan(analysisId: string, analysisRevision?: number, signal?: AbortSignal): Promise<FloorPlanAnalysisResponse> {
     const query = analysisRevision !== undefined ? `?analysisRevision=${analysisRevision}` : ''
-    return request<FloorPlanAnalysisResponse>('GET', `/api/v1/floor-plan/${analysisId}${query}`)
+    return request<FloorPlanAnalysisResponse>('GET', `/api/v1/floor-plan/${analysisId}${query}`, undefined, signal)
   }
 
   async function confirmFloorPlanRooms(

@@ -166,12 +166,22 @@ export type ToneKey = 'blue' | 'green' | 'yellow' | 'purple' | 'pink'
 
 export type CanvasMode = 'overview' | 'design'
 
+export interface DrawingTrace {
+  version: 1
+  id: string
+  previewUrl: string
+  previewBounds: import('~/types/floorPlan').FloorPlanDrawingBounds
+  sourceYAxis: 'up' | 'down'
+  mmPerSourceUnit?: number
+}
+
 export interface ProjectFile {
   /** Stable identity for this upload; replacing a same-named file creates a new identity. */
   drawingId?: string
   analysisId?: string
   appliedAnalysisId?: string
   analysisPageNumber?: number
+  trace?: DrawingTrace
   name: string
   size: number
   type: string

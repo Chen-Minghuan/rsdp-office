@@ -193,6 +193,8 @@ export function useOfficeApi() {
     revision: number
     schemeToken?: string | null
     blank: boolean
+    clearCart?: boolean
+    expectedCanvasRevision?: number
   }, workspaceId?: string): Promise<CanvasDto | null> {
     // 调用方可能传入空字符串（尚未选择项目/楼层），此时回退到当前楼层；
     // 仍然为空则抛出明确提示，避免拼出 /projects//canvas 这类 404 地址。
@@ -207,6 +209,8 @@ export function useOfficeApi() {
       objects: payload.objects,
       files: payload.files,
       blank: payload.blank,
+      ...(payload.clearCart ? { clearCart: true } : {}),
+      ...(payload.expectedCanvasRevision !== undefined ? { expectedCanvasRevision: payload.expectedCanvasRevision } : {}),
     }, undefined, 15_000)
   }
 

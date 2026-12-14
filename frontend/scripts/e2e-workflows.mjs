@@ -1115,7 +1115,8 @@ try {
   await projectList.getByRole('button', { name: '进入项目 默认办公项目', exact: true }).click()
   const drawingLink = workbench.getByRole('link', { name: '上传或识别图纸', exact: true })
   await drawingLink.click()
-  await heading('默认楼层 · 上传办公图纸')
+  await heading('默认楼层 · 图纸与绘图')
+  await page.getByTestId('mode-tab-manual').click()
   await page.getByTestId('start-hand-drawing').waitFor()
   assert.equal(await page.getByRole('button', { name: '恢复演示示例', exact: true }).count(), 0, '图纸页不提供恢复演示入口')
   assert.deepEqual(await mainNav.getByRole('link').allTextContents(), ['项目工作台', '产品库', '空间设计', '产品选型', '项目清单'])
@@ -1154,14 +1155,14 @@ try {
   await workbench.waitFor()
   assert.equal(await workbenchLink.getAttribute('aria-current'), 'page')
   await drawingLink.click()
-  await heading('默认楼层 · 上传办公图纸')
-  await page.locator('input[type="file"]').first().setInputFiles({
+  await heading('默认楼层 · 图纸与绘图')
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({
     name: reviewFloorAnalysis.sourceName,
     mimeType: 'image/png',
     buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=', 'base64'),
   })
   await page.getByRole('button', { name: '识别图纸', exact: true }).click()
-  await page.getByRole('button', { name: '进入空间总览', exact: true }).click()
+  await page.getByTestId('enter-space-design').click()
   await page.locator('[data-review-space-id]').first().waitFor()
   const enterLayout = page.getByRole('button', { name: '进入家具排版 →', exact: true })
   await confirmAllReviews(page)

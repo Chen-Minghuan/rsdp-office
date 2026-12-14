@@ -43,11 +43,14 @@ try {
   let stage = 'PREPARING'
   let status = 'analyzing'
   let preview = false
+  let cacheHit = true
+  let labelRequestFinished = false
   let offline = false
   let posts = 0
   let gets = 0
   let currentId = 'PROGRESS-1'
   let lateRelease
+  let savedRemoteCanvas = null
   const startedAt = new Date().toISOString()
   await context.route('**/api/v1/**', async route => {
     const request = route.request()
@@ -70,11 +73,12 @@ try {
         errorMessage: status === 'failed' ? '模型超时，请重试' : null,
         previewUrl: preview ? `data:image/png;base64,${png.toString('base64')}` : null,
         unitResolution: { canonicalUnit: 'px', confirmed: false, pageNumber: 2, pageCount: 3 },
-        processing: { stage, startedAt, elapsedMs: 6500, cacheHit: preview,
-          timingsMs: { ...(preview ? { prepare: 125 } : {}), ...(['REFINING', 'SAVING', 'DONE'].includes(stage) ? { spaces: 5000, labels: 4000 } : {}), ...(stage === 'DONE' ? { contours: 200, save: 30 } : {}) } },
+        processing: { stage, startedAt, elapsedMs: 6500, cacheHit: preview && cacheHit,
+          timingsMs: { ...(preview ? { prepare: 125 } : {}), ...(labelRequestFinished ? { labels: 4000 } : {}), ...(['REFINING', 'SAVING', 'DONE'].includes(stage) ? { spaces: 5000, labels: 4000 } : {}), ...(stage === 'DONE' ? { contours: 200, save: 30 } : {}) } },
         rooms: status === 'awaiting_confirm' ? [{ roomId: 'R1', label: '最终会议室', roomType: 'MEETING_ROOM', dimensionConfidence: 'high' }] : [],
       })
     }
+    if (path.endsWith('/canvas') && request.method() === 'GET') return respond(savedRemoteCanvas)
     return respond(path.includes('/canvas') || path.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
   await page.goto(baseUrl, { waitUntil: 'networkidle' })
@@ -94,8 +98,7 @@ try {
   await page.getByText('正在识别空间', { exact: true }).waitFor()
   assert.ok(await page.getByAltText('图纸预览').isVisible())
   assert.equal(await page.getByRole('button', { name: /应用.*画布/ }).count(), 0)
-  await page.getByText('处理图片 ✓ 0.1 秒', { exact: true }).waitFor()
-  await page.getByText('已复用相同图纸、页码和处理参数的标准底图', { exact: true }).waitFor()
+  await page.getByText('已复用相同图纸标准底图，正在加速识别空间…', { exact: true }).waitFor()
   await page.screenshot({ path: '/tmp/rsdp-recognition-running.png' })
   // 兼容更新前只在 sessionStorage 存任务、文件尚未存分析绑定的页面。
   await page.evaluate(({ taskKey, draftKey }) => {
@@ -111,6 +114,54 @@ try {
   assert.equal(await page.getByLabel('progress.pdf 识别页码').inputValue(), '2')
   assert.equal(posts, 1, '刷新只恢复查询，不能重复调用模型')
   assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).files[0].analysisId, draftKey), 'PROGRESS-1')
+
+  // 模型只提供房名请求耗时，没有定位成功的证据。
+  cacheHit = false
+  labelRequestFinished = true
+  await page.getByText('房名定位请求已结束，正在提取空间轮廓…', { exact: true }).waitFor()
+  assert.equal(await page.getByText('房间名称已定位，正在提取空间轮廓…', { exact: true }).count(), 0)
+
+  // 停止的是浏览器轮询。弹窗 Escape 保留查看，确认后保留原任务和底图。
+  const stopTracking = page.getByTestId('stop-recognition-tracking')
+  const stopDialog = page.getByTestId('stop-recognition-tracking-dialog')
+  await stopTracking.click()
+  await stopDialog.waitFor()
+  assert.equal(await stopDialog.getByRole('button', { name: '继续查看', exact: true }).evaluate(button => button === document.activeElement), true)
+  await page.keyboard.press('Escape')
+  await stopDialog.waitFor({ state: 'hidden' })
+  await stopTracking.click()
+  await stopDialog.getByRole('button', { name: '停止查看进度', exact: true }).click()
+  const paused = page.getByTestId('recognition-tracking-paused')
+  await paused.waitFor()
+  assert.match(await paused.textContent(), /后台.*继续/)
+  assert.ok(await page.getByAltText('图纸预览').isVisible())
+  assert.equal(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)).analysisId, taskKey), 'PROGRESS-1')
+  assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).files[0].analysisId, draftKey), 'PROGRESS-1')
+  const readsWhilePaused = gets
+  await page.waitForTimeout(1300)
+  assert.equal(gets, readsWhilePaused, '停止查看后不继续轮询')
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await paused.waitFor()
+  assert.equal(gets, readsWhilePaused, '刷新保留用户停止查看的偏好')
+  await page.getByRole('button', { name: '继续查询识别进度', exact: true }).click()
+  await page.getByText('正在识别空间', { exact: true }).waitFor()
+  assert.equal(posts, 1, '继续查看复用同一识别任务')
+
+  // 模拟从服务端读取同一图纸的新会话，没有浏览器任务或画布缓存。
+  savedRemoteCanvas = await page.evaluate(({ taskKey, draftKey }) => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    sessionStorage.removeItem(taskKey)
+    localStorage.removeItem(draftKey)
+    return { projectId: store.workspaceId, files: store.files, objects: store.objects, revision: store.canvasRevision,
+      schemeToken: store.schemeToken, mode: store.canvasMode, designZoneId: store.designZoneId, blank: store.blank }
+  }, { taskKey, draftKey })
+  assert.equal(savedRemoteCanvas.files[0].analysisId, 'PROGRESS-1')
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.getByText('正在识别空间', { exact: true }).waitFor()
+  assert.equal(posts, 1, '新会话从已保存图纸恢复进行中的任务，只查询同一 ID')
+  assert.equal(await page.getByLabel('progress.pdf 识别页码').inputValue(), '2')
+  savedRemoteCanvas = null
+
   offline = true
   await page.getByRole('button', { name: '继续查询识别进度', exact: true }).waitFor()
   assert.ok(await page.getByAltText('图纸预览').isVisible())
@@ -118,7 +169,6 @@ try {
   stage = 'REFINING'
   await page.getByRole('button', { name: '继续查询识别进度', exact: true }).click()
   await page.getByText('正在校正轮廓', { exact: true }).waitFor()
-  await page.getByText('识别空间 ✓ 5.0 秒', { exact: true }).waitFor()
   assert.equal(posts, 1)
   status = 'awaiting_confirm'
   stage = 'SAVING'
@@ -126,8 +176,8 @@ try {
   assert.equal(await page.getByText('最终会议室', { exact: true }).count(), 0)
   stage = 'DONE'
   await page.getByText('识别完成', { exact: true }).waitFor()
-  await page.getByText('最终会议室', { exact: true }).waitFor()
-  await page.getByText('校正轮廓 ✓ 0.2 秒', { exact: true }).waitFor()
+  await page.getByTestId('recognition-progress').getByText('100%', { exact: false }).waitFor()
+  await page.getByText('已识别 1 个空间区域 · 点击右下角「进入空间设计」校准与微调', { exact: true }).waitFor()
   assert.equal(await page.evaluate(key => sessionStorage.getItem(key), taskKey), null)
   const settledGets = gets
   await page.waitForTimeout(1300)
@@ -170,7 +220,7 @@ try {
   await page.getByText('正在识别空间', { exact: true }).waitFor()
   status = 'awaiting_confirm'
   stage = 'DONE'
-  await page.getByText('最终会议室', { exact: true }).waitFor()
+  await page.getByText('识别完成', { exact: true }).waitFor()
   assert.equal(posts, 3)
   assert.deepEqual(await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
@@ -178,7 +228,7 @@ try {
   }), [{ id: 'KEEP-EDIT', x: 5, y: 6 }], '后台识别、刷新和失败不能修改已有设计稿')
   assert.deepEqual(errors, [])
   await page.screenshot({ path: '/tmp/rsdp-progressive-recognition.png', fullPage: true })
-  console.log('渐进识别模拟 UI 通过：底图先到、真实阶段/耗时/缓存提示、刷新与页面返回续查、首轮/后续查询失败重试、完成停查及失败保留底图。未调用真实 AI。')
+  console.log('渐进识别模拟 UI 通过：底图先到、阶段与缓存提示、停止查看与续查、刷新与页面返回续查、首轮/后续查询失败重试、完成停查及失败保留底图。未调用真实 AI。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) {

@@ -197,11 +197,21 @@ function workspaceFloorId(): string {
   }
 }
 
+export function planScaleMm(plan: FloorPlanAnalysisResponse | null | undefined) {
+  const unit = plan?.unitResolution as { canonicalUnit?: string; confirmed?: boolean; mmPerUnit?: number } | null | undefined
+  if (unit?.canonicalUnit !== 'mm' || unit.confirmed !== true) return null
+  const scale = unit.mmPerUnit ?? 1
+  return Number.isFinite(scale) && scale > 0 ? scale : null
+}
+
 export function reviewScene(zones: ZoneObject[], plan: FloorPlanAnalysisResponse | null, pixelBounds?: FloorPlanDrawingBounds | null): SpatialSceneSnapshot {
-  const calibrated = zones.length > 0 && zones.every(zone => zone.reviewUnit === 'mm')
+  const traceBasis = plan?.traceSourceYAxis
+  const planScale = traceBasis ? planScaleMm(plan) : null
+  const calibrated = traceBasis ? planScale !== null : zones.length > 0 && zones.every(zone => zone.reviewUnit === 'mm')
   const rawBounds = validBounds(plan?.previewBounds) ? plan.previewBounds : validBounds(plan?.drawingBounds) ? plan.drawingBounds : pixelBounds
-  const bounds = rawBounds && zones[0]?.sourceYAxis === 'up' ? { ...rawBounds, minY: -rawBounds.maxY, maxY: -rawBounds.minY } : rawBounds
-  const scale = calibrated ? zones[0]?.mmPerSourceUnit ?? 1 : 1
+  const sourceYAxis = traceBasis ?? zones[0]?.sourceYAxis
+  const bounds = rawBounds && sourceYAxis === 'up' ? { ...rawBounds, minY: -rawBounds.maxY, maxY: -rawBounds.minY } : rawBounds
+  const scale = calibrated ? (planScale ?? zones[0]?.mmPerSourceUnit ?? 1) : 1
   const evidenceKind = zones[0]?.evidenceKind ?? 'ESTIMATED'
   return {
     schemaVersion: '1.2', sceneId: plan?.analysisId ?? 'LOCAL-DRAFT', projectId: workspaceFloorId(),

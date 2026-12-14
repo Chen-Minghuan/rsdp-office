@@ -258,13 +258,13 @@ try {
   await page.locator('[data-testid="tab-product-selection"]').click()
   await page.locator('[data-testid="scheme-step-layout"]').click()
   assert.equal(await page.locator('[data-testid="layout-actions"]').count(), 0, '手动布局只读态不得显示确认/清空排版按钮')
-  const moduleBtn = page.locator('[data-product-module-id="desk-straight"]')
+  const moduleBtn = page.locator('[data-product-module-id="desk-straight-desk-only"]')
   assert.equal(await moduleBtn.getAttribute('draggable'), 'false', '手动布局只读态图例不得允许拖拽')
   assert.ok(await moduleBtn.isDisabled(), '手动布局只读态图例应为禁用状态')
   const drop = await page.getByTestId('office-design-canvas').evaluate(async board => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     // 模拟权限撤回时仍在途的模块拖拽，确保画布收到带有摆放草稿的真实投放事件。
-    const template = { id: 'desk-straight', name: '职员直线桌', category: '职员桌', kind: 'desk', widthMm: 1200, depthMm: 600 }
+    const template = { id: 'desk-straight-desk-only', name: '职员直线桌（单桌）', category: '职员桌', kind: 'desk', widthMm: 1200, depthMm: 600, seatlessOf: 'desk-straight' }
     store.furniturePlacement = { zoneId: store.designZoneId, template, widthMm: 1200, depthMm: 600, rotation: 0, spacing: { wallMm: 0, aisleMm: 900, gapMm: 0 } }
     await new Promise(resolve => requestAnimationFrame(resolve))
     const dataTransfer = new DataTransfer()
@@ -331,12 +331,15 @@ try {
 
   for (const [floorId, roomName] of [['OFLR-RECOGNIZED', '已识别新图纸房间'], ['OFLR-UNAPPLIED', '待应用的识别房间']]) {
     await page.goto(`${baseUrl}/workspace/project-bench?floorId=${floorId}`, { waitUntil: 'networkidle' })
-    const results = page.getByText('图纸识别结果', { exact: true }).locator('../..')
-    await results.getByText(roomName, { exact: true }).waitFor()
-    const preview = results.getByRole('img', { name: '图纸预览', exact: true })
+    await page.getByRole('heading', { name: '图纸识别结果', exact: true }).waitFor()
+    await page.getByText('房间明细', { exact: true }).click()
+    await page.getByRole('listitem').filter({ hasText: roomName }).waitFor()
+    const preview = page.getByRole('img', { name: '图纸预览', exact: true })
     assert.equal(new URL(await preview.getAttribute('src'), baseUrl).pathname, drawingPreviewUrl, '巡查可读取本楼层图纸预览')
     assert.ok(await preview.evaluate(async image => { await image.decode(); return image.naturalWidth > 0 }), '巡查预览图实际加载成功')
-    assert.equal(await page.getByRole('button', { name: '应用到无限画布' }).count(), 0, '巡查不能应用识别结果')
+    assert.equal(await page.getByTestId('mode-tab-manual').count(), 0, '巡查不能进入手绘和描摹')
+    assert.equal(await page.getByLabel('上传一张办公图纸', { exact: true }).count(), 0, '巡查不能上传或替换图纸')
+    assert.equal(await page.getByTestId('enter-space-design').isEnabled(), floorId === 'OFLR-RECOGNIZED', '巡查仅能进入已应用空间的图纸')
   }
   await page.goto(`${baseUrl}/canvas?floorId=OFLR-UNAPPLIED`, { waitUntil: 'networkidle' })
   await page.getByTestId('drawing-entry').waitFor()
