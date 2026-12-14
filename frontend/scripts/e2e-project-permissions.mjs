@@ -153,7 +153,7 @@ try {
   assert.equal(await tree.getByRole('button', { name: '＋ 添加新楼层' }).count(), 0, '无 EDIT 时不得显示添加楼层入口')
   await tree.getByRole('button', { name: /权限测试项目/ }).dblclick()
   assert.equal(await page.locator('input[aria-label="双击编辑项目名称"]').count(), 0, '无 EDIT 时双击项目名不得进入编辑')
-  await page.locator('[data-testid="workspace-center-trigger"]').click()
+  await page.locator('[data-testid="workspace-center-trigger"]').hover()
   const panel = page.locator('[data-testid="workspace-center-panel"]')
   await panel.waitFor()
   assert.equal(await panel.getByText('商品报价').count(), 0, '无 QUOTE_READ 时用户面板不得显示商品报价入口')
@@ -182,7 +182,7 @@ try {
   // 场景 4（QUOTE_READ 无 EXPORT_QUOTE）：报价可见、导出隐藏；pricingMode 为 null 时毛利字段不展示
   project.collaborators[0].permissions = ['READ', 'QUOTE_READ']
   await page.goto(benchUrl, { waitUntil: 'networkidle' })
-  await page.locator('[data-testid="workspace-center-trigger"]').click()
+  await page.locator('[data-testid="workspace-center-trigger"]').hover()
   await panel.waitFor()
   await panel.getByText('商品报价').waitFor()
   await page.keyboard.press('Escape')

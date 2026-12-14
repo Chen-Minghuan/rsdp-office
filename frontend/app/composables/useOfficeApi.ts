@@ -197,7 +197,6 @@ export function requestOfficeApi<T>(method: string, path: string, options: { bod
 }
 
 export function useOfficeApi() {
-  const favoriteCountVersion = useState('favorite-count-version', () => 0)
   const selectedProjectId = () => useWorkspaceStore().currentFloorId || ''
   const requireProjectId = () => {
     const projectId = selectedProjectId()
@@ -584,12 +583,10 @@ export function useOfficeApi() {
 
   async function saveProductFavoriteFolders(rspuId: string, folderIds: string[]): Promise<void> {
     await request<void>('PUT', `/api/v1/office/favorites/products/${encodeURIComponent(rspuId)}`, { folderIds })
-    favoriteCountVersion.value++
   }
 
   async function deleteFavoriteFolder(folderId: string): Promise<void> {
     await request<void>('DELETE', `/api/v1/office/favorites/folders/${encodeURIComponent(folderId)}`)
-    favoriteCountVersion.value++
   }
 
   async function loadFavoriteProductIds(): Promise<string[]> {

@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import type { CreateProjectRequest, WorkspaceProject } from '~/types/workspace'
+import type { CreateProjectRequest, WorkspaceProject, WorkspaceRequirementAttachment, WorkspaceRequirementAttachmentChange } from '~/types/workspace'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectBenchPath, projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 
@@ -9,6 +9,24 @@ let activeFloorTransition: { floorId: string, completion: Promise<void> } | null
 const pendingFloorDeletions = new Set<string>()
 // 项目列表在本地增删改后递增；先于这些修改发出的列表重取响应不得覆盖本地结果。
 let projectListVersion = 0
+
+interface RequirementAttachmentState {
+  sessionGeneration: number
+  items: WorkspaceRequirementAttachment[]
+  listError: string
+  actionError: string
+  requestId: number
+  loading: boolean
+  operation: 'upload' | 'delete' | null
+}
+
+function attachmentFailure(cause: unknown) {
+  const error = cause as { statusCode?: number, code?: number, data?: { code?: number, message?: string } } | null
+  return {
+    code: error?.statusCode ?? error?.data?.code ?? error?.code,
+    message: error?.data?.message || (cause instanceof Error ? cause.message : ''),
+  }
+}
 
 function selectionStorageKey() {
   return authEnabled ? `${SELECTION_KEY}:${useAuth().storageScope.value}` : SELECTION_KEY
@@ -23,6 +41,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     collapsedProjectIds: [] as string[],
     collapsedFloorIds: [] as string[],
     statusOverrides: {} as Record<string, { status: import('~/types/workspace').ProjectStatus, at: number }>,
+    requirementAttachmentStates: {} as Record<string, RequirementAttachmentState>,
     initialized: false,
     loading: false,
     switching: false,
@@ -258,8 +277,114 @@ export const useWorkspaceStore = defineStore('workspace', {
       if (project && updated.requirementsRevision >= project.requirementsRevision) {
         project.customerRequirements = updated.customerRequirements
         project.requirementsRevision = updated.requirementsRevision
+        projectListVersion++
       }
       return updated
+    },
+    requirementAttachmentState(projectId: string) {
+      const sessionGeneration = useAuth().sessionGeneration.value
+      const existing = this.requirementAttachmentStates[projectId]
+      if (existing?.sessionGeneration === sessionGeneration) return existing
+      this.requirementAttachmentStates[projectId] = {
+        sessionGeneration, items: [], listError: '', actionError: '', requestId: 0, loading: false, operation: null,
+      }
+      return this.requirementAttachmentStates[projectId]!
+    },
+    async loadRequirementAttachments(projectId: string, refresh = false) {
+      const auth = useAuth()
+      const state = this.requirementAttachmentState(projectId)
+      if (state.loading && !refresh) return
+      const requestedRevision = this.projects.find(item => item.projectId === projectId)?.requirementsRevision
+      const requestId = ++state.requestId
+      const isCurrent = () => state.requestId === requestId
+        && state.sessionGeneration === auth.sessionGeneration.value
+        && this.requirementAttachmentStates[projectId] === state
+      state.loading = true
+      state.listError = ''
+      try {
+        const snapshot = await useWorkspaceApi().listRequirementAttachments(projectId)
+        if (!isCurrent()) return
+        const project = this.projects.find(item => item.projectId === projectId)
+        if (!project || snapshot.requirementsRevision < project.requirementsRevision) return
+        if (project.requirementsRevision !== snapshot.requirementsRevision) projectListVersion++
+        project.customerRequirements = snapshot.customerRequirements
+        project.requirementsRevision = snapshot.requirementsRevision
+        state.items = snapshot.attachments
+      } catch (cause) {
+        if (!isCurrent()) return
+        const project = this.projects.find(item => item.projectId === projectId)
+        if (project?.requirementsRevision !== requestedRevision) return
+        state.items = []
+        state.listError = attachmentFailure(cause).message || '附件列表加载失败'
+      } finally {
+        if (isCurrent()) state.loading = false
+      }
+    },
+    applyRequirementAttachmentChange(projectId: string, change: WorkspaceRequirementAttachmentChange, deleted = false) {
+      const project = this.projects.find(item => item.projectId === projectId)
+      if (!project || change.requirementsRevision < project.requirementsRevision) return
+      const state = this.requirementAttachmentState(projectId)
+      const items = state.items.filter(item => item.attachmentId !== change.attachment.attachmentId)
+      state.items = deleted ? items : [...items, change.attachment]
+      project.requirementsRevision = change.requirementsRevision
+      projectListVersion++
+    },
+    async uploadRequirementAttachments(projectId: string, files: File[]) {
+      const auth = useAuth()
+      const state = this.requirementAttachmentState(projectId)
+      if (!files.length || state.operation || auth.sessionChangePending.value) return
+      const sessionChangeVersion = auth.sessionChangeVersion.value
+      const isCurrent = () => state.sessionGeneration === auth.sessionGeneration.value
+        && this.requirementAttachmentStates[projectId] === state
+      const canContinue = () => isCurrent() && !auth.sessionChangePending.value
+        && sessionChangeVersion === auth.sessionChangeVersion.value
+      const api = useWorkspaceApi()
+      state.operation = 'upload'
+      state.actionError = ''
+      try {
+        for (const file of files) {
+          if (!canContinue()) break
+          if (!/\.(pdf|doc|docx)$/i.test(file.name)) {
+            state.actionError = `${file.name}：仅支持 PDF、DOC、DOCX 文件`
+            continue
+          }
+          try {
+            const change = await api.uploadRequirementAttachment(projectId, file)
+            if (!canContinue()) break
+            this.applyRequirementAttachmentChange(projectId, change)
+          } catch (cause) {
+            if (!canContinue()) break
+            const failure = attachmentFailure(cause)
+            state.actionError = `${file.name}：${failure.message || '附件上传失败'}`
+            if (failure.code === 401 || failure.code === 409) break
+          }
+        }
+      } finally {
+        if (isCurrent()) {
+          state.operation = null
+          void this.loadRequirementAttachments(projectId, true)
+        }
+      }
+    },
+    async deleteRequirementAttachment(projectId: string, attachmentId: string) {
+      const auth = useAuth()
+      const state = this.requirementAttachmentState(projectId)
+      if (state.operation || auth.sessionChangePending.value) return
+      const isCurrent = () => state.sessionGeneration === auth.sessionGeneration.value
+        && this.requirementAttachmentStates[projectId] === state
+      state.operation = 'delete'
+      state.actionError = ''
+      try {
+        const change = await useWorkspaceApi().deleteRequirementAttachment(projectId, attachmentId)
+        if (isCurrent()) this.applyRequirementAttachmentChange(projectId, change, true)
+      } catch (cause) {
+        if (isCurrent()) state.actionError = attachmentFailure(cause).message || '附件删除失败'
+      } finally {
+        if (isCurrent()) {
+          state.operation = null
+          void this.loadRequirementAttachments(projectId, true)
+        }
+      }
     },
     async updateMembers(projectId: string, leaderUserId: string, collaboratorUserIds: string[],
       permissions?: Record<string, import('~/types/workspace').ProjectPermission[]>) {

@@ -88,7 +88,7 @@ try {
   const upload = page.getByLabel('上传一张办公图纸', { exact: true })
   const replace = async () => {
     await upload.setInputFiles({ name: '7.png', mimeType: 'image/png', buffer: png })
-    await page.waitForFunction(() => !document.querySelector('input[type="file"]').disabled)
+    await page.waitForFunction(() => !document.querySelector('input[aria-label="上传一张办公图纸"]').disabled)
   }
   await replace()
   const firstUploadId = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).files[0].drawingId, draftKey)
@@ -170,7 +170,7 @@ try {
   assert.ok(releaseQuery)
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' })
   await upload.setInputFiles({ name: '9.png', mimeType: 'image/png', buffer: png })
-  await page.waitForFunction(() => !document.querySelector('input[type="file"]').disabled)
+  await page.waitForFunction(() => !document.querySelector('input[aria-label="上传一张办公图纸"]').disabled)
   releaseQuery()
   await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
   await page.getByRole('heading', { name: '当前图纸：9.png', exact: true }).waitFor()
@@ -189,7 +189,7 @@ try {
   assert.ok(releaseQuery)
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' })
   await upload.setInputFiles({ name: '9.png', mimeType: 'image/png', buffer: png })
-  await page.waitForFunction(() => !document.querySelector('input[type="file"]').disabled)
+  await page.waitForFunction(() => !document.querySelector('input[aria-label="上传一张办公图纸"]').disabled)
   releaseQuery()
   await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
   await page.getByRole('heading', { name: '当前图纸：9.png', exact: true }).waitFor()

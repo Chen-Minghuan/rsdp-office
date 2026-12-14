@@ -6,6 +6,7 @@ const workspace = useWorkspaceStore()
 const auth = useAuth()
 const canEdit = computed(() => !workspace.currentProject?.auditView && (!authEnabled || auth.user.value?.role === 'DEALER'
   || projectPermissionsFor(workspace.currentProject, auth.user.value?.userId).includes('EDIT')))
+const canChange = computed(() => canEdit.value && !auth.sessionChangePending.value)
 const showRequirements = ref(false)
 const editing = ref(false)
 const viewMode = ref<'raw' | 'summary'>('raw')
@@ -23,6 +24,13 @@ const summaryRequestId = ref(0)
 const summaryText = computed(() => summaryPoints.value.map((point, index) => `${index + 1}. ${point}`).join('\n\n'))
 const rawText = ref<HTMLTextAreaElement | null>(null)
 const summaryTextEl = ref<HTMLTextAreaElement | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const attachmentState = computed(() => {
+  const state = workspace.requirementAttachmentStates[workspace.currentProjectId]
+  if (!auth.sessionChangePending.value && state?.sessionGeneration === auth.sessionGeneration.value) return state
+})
+const attachments = computed(() => attachmentState.value?.items ?? [])
+const attachmentBusy = computed(() => Boolean(attachmentState.value?.operation))
 
 async function fitTextareas() {
   await nextTick()
@@ -33,25 +41,44 @@ async function fitTextareas() {
   }
 }
 
-onMounted(fitTextareas)
-watch(() => [workspace.currentProject?.customerRequirements, summaryText.value, viewMode.value, editing.value], fitTextareas)
-
-watch(() => [workspace.currentProjectId, workspace.currentProject?.requirementsRevision], () => {
+function invalidateSummary() {
   summaryRequestId.value++
   viewMode.value = 'raw'
-  editing.value = false
   summaryPoints.value = []
   summarySourceRevision.value = null
   summaryLoading.value = false
   summaryError.value = ''
+}
+
+function loadAttachments() {
+  if (workspace.currentProject) void workspace.loadRequirementAttachments(workspace.currentProject.projectId)
+}
+
+onMounted(() => {
+  void fitTextareas()
+  void loadAttachments()
+})
+watch(() => [workspace.currentProject?.customerRequirements, summaryText.value, viewMode.value, editing.value, attachments.value.length], fitTextareas)
+watch(() => workspace.currentProject?.requirementsRevision, invalidateSummary)
+watch(() => workspace.currentProjectId, () => {
+  invalidateSummary()
+  editing.value = false
+  showRequirements.value = false
+  error.value = ''
+  loadAttachments()
+})
+watch(auth.sessionGeneration, () => {
+  invalidateSummary()
+  editing.value = false
+  showRequirements.value = false
+  error.value = ''
+  loadAttachments()
 })
 
 function startEdit() {
-  if (!canEdit.value || !workspace.currentProject || saving.value) return
-  summaryRequestId.value++
-  summaryLoading.value = false
+  if (!canChange.value || !workspace.currentProject || saving.value) return
+  invalidateSummary()
   error.value = ''
-  viewMode.value = 'raw'
   projectId.value = workspace.currentProject.projectId
   value.value = workspace.currentProject.customerRequirements
   original.value = value.value
@@ -60,11 +87,31 @@ function startEdit() {
 }
 
 function openRequirements() {
+  if (!canChange.value) return
   summaryRequestId.value++
   summaryLoading.value = false
   viewMode.value = 'raw'
   summaryError.value = ''
   showRequirements.value = true
+}
+
+function chooseFiles() {
+  if (canChange.value && !attachmentBusy.value) fileInput.value?.click()
+}
+
+function uploadFiles(event: Event) {
+  const target = event.target as HTMLInputElement
+  const files = Array.from(target.files || [])
+  target.value = ''
+  if (canChange.value && workspace.currentProject) {
+    void workspace.uploadRequirementAttachments(workspace.currentProject.projectId, files)
+  }
+}
+
+function deleteAttachment(attachmentId: string) {
+  if (canChange.value && workspace.currentProject) {
+    void workspace.deleteRequirementAttachment(workspace.currentProject.projectId, attachmentId)
+  }
 }
 
 async function toggleSummary() {
@@ -73,7 +120,7 @@ async function toggleSummary() {
     return
   }
   const project = workspace.currentProject
-  if (!project || summaryLoading.value) return
+  if (!project || summaryLoading.value || !canChange.value || attachmentBusy.value) return
   if (summarySourceRevision.value === project.requirementsRevision && summaryPoints.value.length) {
     viewMode.value = 'summary'
     return
@@ -105,7 +152,7 @@ function cancelEdit() {
 }
 
 async function saveEdit() {
-  if (!editing.value || saving.value) return
+  if (!editing.value || saving.value || !canChange.value) return
   const trimmed = value.value.trim()
   if (trimmed === original.value.trim()) { editing.value = false; return }
   saving.value = true
@@ -134,8 +181,10 @@ async function saveEdit() {
         <span class="h-6 w-1 rounded-full bg-bronze" aria-hidden="true" />
         <h2 class="text-sm font-bold text-ink">项目需求</h2>
       </div>
-      <div class="flex gap-1.5">
-        <button v-if="canEdit" type="button" class="requirements-edit-button h-[26px] w-[52px] rounded-full border border-accent-line bg-accent-tint text-[10px] leading-none text-accent-ink transition hover:border-accent" @click="openRequirements" @dblclick.stop>编辑</button>
+      <div class="flex min-w-0 flex-wrap justify-end gap-1.5">
+        <input v-if="canEdit" ref="fileInput" data-testid="requirements-file-input" type="file" accept=".pdf,.doc,.docx" multiple class="hidden" :disabled="!canChange || attachmentBusy" @change="uploadFiles" @dblclick.stop>
+        <button v-if="canEdit" type="button" class="requirements-edit-button h-[26px] w-[64px] rounded-full border border-accent-line bg-accent-tint text-[10px] leading-none text-accent-ink transition hover:border-accent disabled:opacity-60" :disabled="!canChange || attachmentBusy" @click="chooseFiles" @dblclick.stop>{{ attachmentState?.operation === 'upload' ? '上传中…' : '上传文件' }}</button>
+        <button v-if="canEdit" type="button" class="requirements-edit-button h-[26px] w-[52px] rounded-full border border-accent-line bg-accent-tint text-[10px] leading-none text-accent-ink transition hover:border-accent disabled:opacity-60" :disabled="!canChange" @click="openRequirements" @dblclick.stop>编辑</button>
         <button
           v-if="canEdit"
           type="button"
@@ -144,7 +193,7 @@ async function saveEdit() {
           class="requirements-summary-switch"
           :aria-checked="viewMode === 'summary'"
           :aria-busy="summaryLoading"
-          :disabled="summaryLoading"
+          :disabled="summaryLoading || !canChange || attachmentBusy"
           @click="toggleSummary"
           @dblclick.stop
         >
@@ -165,7 +214,7 @@ async function saveEdit() {
       >
         <section
           data-testid="requirements-raw-face"
-          class="requirements-face rounded-[24px] border border-accent-line bg-white px-4 py-4"
+          class="requirements-face flex flex-col rounded-[24px] border border-accent-line bg-white px-4 py-4"
           :aria-hidden="viewMode !== 'raw'"
           :inert="viewMode !== 'raw'"
         >
@@ -173,7 +222,17 @@ async function saveEdit() {
             <textarea ref="input" v-model="value" rows="9" maxlength="4000" class="w-full resize-y rounded-xl border border-bronze bg-white px-3 py-2 text-[11px] leading-5 outline-none" aria-label="双击填写客户需求" :disabled="saving" placeholder="填写项目需求与注意事项" @dblclick.stop @keydown.ctrl.enter.prevent="saveEdit" @keydown.meta.enter.prevent="saveEdit" @keydown.esc.prevent="cancelEdit" @blur="saveEdit" />
             <p class="mt-2 text-[9px] text-muted">Ctrl+Enter 保存 · Esc 取消</p>
           </template>
-          <textarea v-else ref="rawText" :value="workspace.currentProject.customerRequirements" readonly class="min-h-[252px] w-full resize-none border-0 bg-transparent text-[10px] leading-5 text-muted outline-none" aria-label="项目需求原文" placeholder="暂无项目需求，双击填写" />
+          <textarea v-else ref="rawText" :value="workspace.currentProject.customerRequirements" readonly class="w-full flex-1 resize-none border-0 bg-transparent text-[10px] leading-5 text-muted outline-none" :class="attachments.length ? 'min-h-[140px]' : 'min-h-[252px]'" aria-label="项目需求原文" placeholder="暂无项目需求，双击填写" />
+          <div v-if="viewMode === 'raw' && attachments.length" data-testid="requirement-attachment-list" class="mt-3 grid shrink-0 grid-cols-1 gap-2" @dblclick.stop>
+            <div v-for="attachment in attachments" :key="attachment.attachmentId" class="flex min-w-0 items-center gap-2 rounded-xl border border-accent-line bg-accent-tint px-2.5 py-2">
+              <span class="shrink-0 rounded-md bg-white px-1.5 py-1 text-[8px] font-semibold uppercase text-accent-ink">{{ attachment.fileType }}</span>
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-[9px] leading-4 text-ink" :title="attachment.fileName">{{ attachment.fileName }}</p>
+                <p v-if="attachment.parseStatus === 'FAILED'" class="truncate text-[8px] leading-3 text-red-700" :title="attachment.parseError || '附件解析失败'">解析失败</p>
+              </div>
+              <button v-if="canEdit" type="button" class="shrink-0 rounded-full px-1 text-sm leading-none text-muted hover:text-ink disabled:opacity-40" :disabled="!canChange || attachmentBusy" :aria-label="`删除附件 ${attachment.fileName}`" @click="deleteAttachment(attachment.attachmentId)">×</button>
+            </div>
+          </div>
         </section>
         <section
           data-testid="requirements-summary-face"
@@ -188,6 +247,8 @@ async function saveEdit() {
       </div>
     </div>
     <p v-if="summaryError" role="alert" class="mt-2 min-w-0 wrap-break-word text-[10px] leading-4 text-red-700">{{ summaryError }}</p>
+    <p v-if="attachmentState?.actionError" role="alert" class="mt-1 min-w-0 wrap-break-word text-[10px] leading-4 text-red-700">{{ attachmentState.actionError }}</p>
+    <p v-else-if="attachmentState?.listError" role="status" class="mt-1 min-w-0 wrap-break-word text-[10px] leading-4 text-red-700">{{ attachmentState.listError }}</p>
     <p v-if="error" role="alert" class="mt-1 min-w-0 wrap-break-word text-[10px] leading-4 text-red-700">{{ error }}</p>
     <CustomerRequirementsDialog v-if="showRequirements" @close="showRequirements = false" />
   </div>

@@ -397,7 +397,8 @@ try {
   assert.equal(await schemeBack.count(), 1, '产品选型标题行应提供统一返回入口')
   assert.equal(await page.getByTestId('design-workflow-sidebar').getByRole('button', { name: '返回空间总览', exact: true }).count(), 0,
     '产品选型面板打开时不得保留侧栏旧返回入口')
-  assert.equal(await schemeBack.evaluate(element => getComputedStyle(element).borderTopWidth), '0px', '统一返回入口应使用无边框文字链接样式')
+  assert.equal(await schemeBack.evaluate(element => getComputedStyle(element).borderRadius), '0px', '标题栏返回按钮使用直角样式')
+  assert.equal(await schemeBack.textContent().then(text => text.trim()), '', '返回图标保留无障碍名称，按钮内不显示文字')
   await schemeBack.click()
   await page.getByTestId('product-scheme').waitFor({ state: 'detached' })
   await page.goto(schemeUrl)

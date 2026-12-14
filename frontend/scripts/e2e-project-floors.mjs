@@ -55,6 +55,13 @@ try {
   const pendingCartReads = new Map()
   const summaryRequests = []
   const summaryPlans = []
+  const requirementAttachments = []
+  let attachmentUploadSequence = 0
+  let attachmentUploadAttempts = 0
+  let failNextAttachmentUpload = false
+  let rejectNextAttachmentUploadForSessionChange = false
+  let nextAttachmentReadGate
+  let nextAttachmentUploadGate
   function planSummary(fail = false) {
     let release
     const promise = new Promise(resolve => { release = resolve })
@@ -139,6 +146,50 @@ try {
       deletedFloorIds.push(floorId)
       projects[0].floors = projects[0].floors.filter(item => item.floorId !== floorId)
       return respond(null)
+    }
+    if (path.includes('/requirements')) {
+      assert.equal(request.headers()['x-office-expected-user'], 'MOCK-USER', '需求请求应核验当前账号')
+    }
+    const attachmentListProject = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/requirements\/attachments$/)?.[1]
+    if (attachmentListProject && request.method() === 'GET') {
+      const project = projects.find(item => item.projectId === attachmentListProject)
+      const snapshot = {
+        attachments: attachmentListProject === 'OPRJ-TEST' ? [...requirementAttachments] : [],
+        customerRequirements: project.customerRequirements,
+        requirementsRevision: project.requirementsRevision,
+      }
+      const gate = nextAttachmentReadGate
+      nextAttachmentReadGate = undefined
+      if (gate) await gate
+      return respond(snapshot)
+    }
+    if (path === '/api/v1/office/projects/OPRJ-TEST/requirements/attachments' && request.method() === 'POST') {
+      attachmentUploadAttempts++
+      if (rejectNextAttachmentUploadForSessionChange) {
+        rejectNextAttachmentUploadForSessionChange = false
+        return route.fulfill({ status: 409, json: { code: 409, message: '登录账号已变化，请刷新页面后重试' } })
+      }
+      if (failNextAttachmentUpload) {
+        failNextAttachmentUpload = false
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 500, message: '模拟附件上传失败', data: null }) })
+      }
+      const form = await new Response(request.postDataBuffer(), { headers: { 'Content-Type': request.headers()['content-type'] } }).formData()
+      const file = form.get('file')
+      const gate = nextAttachmentUploadGate
+      nextAttachmentUploadGate = undefined
+      if (gate) await gate
+      const attachment = { attachmentId: `OPRA-${++attachmentUploadSequence}`, fileName: file.name, fileType: file.name.split('.').at(-1), fileSize: file.size, parseStatus: 'READY', parseError: null, uploadedAt: '2026-12-13T09:00:00' }
+      requirementAttachments.push(attachment)
+      projects[0].requirementsRevision++
+      return respond({ attachment, requirementsRevision: projects[0].requirementsRevision })
+    }
+    const attachmentDelete = path.match(/^\/api\/v1\/office\/projects\/OPRJ-TEST\/requirements\/attachments\/([^/]+)$/)
+    if (attachmentDelete && request.method() === 'DELETE') {
+      const index = requirementAttachments.findIndex(item => item.attachmentId === attachmentDelete[1])
+      assert.ok(index >= 0, '删除附件必须存在')
+      const [attachment] = requirementAttachments.splice(index, 1)
+      projects[0].requirementsRevision++
+      return respond({ attachment, requirementsRevision: projects[0].requirementsRevision })
     }
     if (path === '/api/v1/office/projects/OPRJ-TEST/requirements/summary' && request.method() === 'POST') {
       const body = request.postDataJSON()
@@ -290,15 +341,21 @@ try {
   await userSession.waitFor()
   const sessionBox = await userSession.boundingBox()
   const sidebarBox = await appSidebar.boundingBox()
-  assert.ok(sessionBox && sidebarBox && sidebarBox.y + sidebarBox.height - sessionBox.y - sessionBox.height <= 24, '用户信息与退出登录应位于侧栏底部')
+  assert.ok(sessionBox && sidebarBox && sidebarBox.y + sidebarBox.height - sessionBox.y - sessionBox.height <= 24, '用户信息应位于侧栏底部')
   assert.equal(await page.locator('header').getByRole('button', { name: '退出登录', exact: true }).count(), 0, '顶栏不再显示退出登录')
-  assert.equal(await appSidebar.getByRole('button', { name: '退出登录', exact: true }).count(), 1, '退出登录应移到侧栏底部')
+  assert.equal(await appSidebar.getByRole('button', { name: '退出登录', exact: true }).count(), 0, '退出登录收在账号浮层内，不常驻侧栏')
+  await userSession.getByTestId('workspace-center-trigger').hover()
+  const userMenu = page.getByTestId('workspace-center-panel')
+  await userMenu.waitFor()
+  assert.equal(await userMenu.getByRole('button', { name: '退出登录', exact: true }).count(), 1, '退出登录位于账号浮层底部')
+  await page.keyboard.press('Escape')
+  await userMenu.waitFor({ state: 'hidden' })
   const rawRequirements = requirementsPanel.getByRole('textbox', { name: '项目需求原文', exact: true })
   await rawRequirements.waitFor()
   assert.equal(await rawRequirements.inputValue(), '保留开放办公区，控制预算')
   assert.equal(await rawRequirements.evaluate(element => element.readOnly), true, '原文展示面应使用只读文本框')
   assert.equal(await requirementsPanel.getByTestId('requirements-summary-face').getAttribute('aria-hidden'), 'true', '初始应显示原文而不是演示总结')
-  const editRequirementsButton = requirementsPanel.getByRole('button', { name: '编辑', exact: true })
+  const uploadRequirementsButton = requirementsPanel.getByRole('button', { name: '上传文件', exact: true })
   const summarizeButton = requirementsPanel.getByRole('switch', { name: '总结', exact: true })
   const flipCard = requirementsPanel.getByTestId('requirements-flip-card')
   const summaryThumb = summarizeButton.getByTestId('summary-switch-thumb')
@@ -312,7 +369,7 @@ try {
   const summaryTextarea = summaryFace.locator('textarea[aria-label="AI总结关键点"]')
   assert.equal(await summaryTextarea.count(), 1, '总结面应使用独立文本框')
   assert.equal(await summaryTextarea.evaluate(element => element.readOnly), true, 'AI总结文本框应只读')
-  for (const [name, locator] of [['编辑按钮', editRequirementsButton], ['总结开关', summarizeButton], ['原文卡片', rawFace], ['总结卡片', summaryFace]]) {
+  for (const [name, locator] of [['上传按钮', uploadRequirementsButton], ['总结开关', summarizeButton], ['原文卡片', rawFace], ['总结卡片', summaryFace]]) {
     assert.notEqual(await locator.evaluate(element => getComputedStyle(element).borderTopLeftRadius), '0px', `${name}应显示圆角`)
   }
   assert.equal(await summaryThumb.evaluate(element => getComputedStyle(element).borderTopLeftRadius), '50%', '滑钮应为圆形')
@@ -321,6 +378,28 @@ try {
   assert.equal(await summaryTextarea.evaluate(element => getComputedStyle(element).scrollbarWidth), 'none', '总结文本框不应出现第二条滚动条')
   assert.equal(await summaryTextarea.evaluate(element => getComputedStyle(element).overflowY), 'hidden', '总结文本框自身不滚动')
   assert.equal(await flipCard.getAttribute('data-view'), 'raw')
+  const requirementsFileInput = requirementsPanel.getByTestId('requirements-file-input')
+  rejectNextAttachmentUploadForSessionChange = true
+  const attemptsBeforeRejection = attachmentUploadAttempts
+  await requirementsFileInput.setInputFiles([
+    { name: '账号变化.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-session') },
+    { name: '应停止上传.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-next') },
+  ])
+  await requirementsPanel.getByRole('alert').filter({ hasText: '登录账号已变化' }).waitFor()
+  await requirementsPanel.getByRole('button', { name: '上传文件', exact: true }).waitFor()
+  assert.equal(attachmentUploadAttempts, attemptsBeforeRejection + 1, '账号不一致后不得继续发送同一批次的其他文件')
+  assert.equal(requirementAttachments.length, 0, '拒绝旧账号请求后不得保存附件')
+  failNextAttachmentUpload = true
+  await requirementsFileInput.setInputFiles({ name: 'broken.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-broken') })
+  await requirementsPanel.getByRole('alert').filter({ hasText: '模拟附件上传失败' }).waitFor()
+  await requirementsFileInput.setInputFiles([
+    { name: '河南项目需求.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-requirements') },
+    { name: '办公家具清单.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from('PK-word-requirements') },
+  ])
+  const attachmentList = requirementsPanel.getByTestId('requirement-attachment-list')
+  await attachmentList.getByText('河南项目需求.pdf', { exact: true }).waitFor()
+  await attachmentList.getByText('办公家具清单.docx', { exact: true }).waitFor()
+  assert.equal(requirementAttachments.length, 2, '单个上传失败后其余文件应继续上传')
   const summaryRequest = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/office/projects/OPRJ-TEST/requirements/summary')
   await summarizeButton.click()
   await summaryRequest
@@ -331,8 +410,9 @@ try {
   assert.equal(await flipCard.getAttribute('data-view'), 'summary', '第一次点击总结应在AI返回后翻到总结面')
   assert.equal(await rawFace.getAttribute('aria-hidden'), 'true')
   assert.equal(await summaryFace.getAttribute('aria-hidden'), 'false')
+  assert.equal(await attachmentList.isVisible(), false, '总结状态不得展示上传文件卡片')
   assert.equal(await requirementsPanel.getByText('演示数据', { exact: true }).count(), 0, '真实接口接入后不应再显示演示标记')
-  assert.deepEqual(summaryRequests, [{ requirementsRevision: 1 }], '总结请求必须携带当前原文版本')
+  assert.deepEqual(summaryRequests, [{ requirementsRevision: 3 }], '上传附件后总结请求必须携带最新需求来源版本')
   assert.match(await summaryTextarea.inputValue(), /^1\. 总裁办公室采用现代简约风格，整体偏深色系。[\s\S]*4\. 会议室配置长桌、会议椅及饮水设备。$/, 'AI关键点应在文本框内按编号换行')
   await page.waitForTimeout(1000)
   assert.match(await flipCard.evaluate(element => getComputedStyle(element).transform), /^matrix3d\(/, '原文面与总结面应作为正反两面一起3D翻转')
@@ -359,12 +439,20 @@ try {
   assert.equal(await flipCard.evaluate(element => getComputedStyle(element).transform), 'none', '返回原文时整卡应翻回正面')
   assert.equal(await rawFace.getAttribute('aria-hidden'), 'false')
   assert.equal(await summaryFace.getAttribute('aria-hidden'), 'true')
+  assert.equal(await attachmentList.isVisible(), true, '返回原文后应恢复文件卡片')
   await summarizeButton.click()
   assert.equal(summaryRequests.length, 1, '同一版本再次查看总结不应重复调用生成接口')
-  await editRequirementsButton.click()
-  await page.getByRole('heading', { name: '客户需求备注', exact: true }).waitFor()
-  await page.getByRole('button', { name: '关闭', exact: true }).click()
-  await rawRequirements.waitFor()
+  await summarizeButton.click()
+  await attachmentList.getByRole('button', { name: '删除附件 办公家具清单.docx', exact: true }).click()
+  await attachmentList.getByText('办公家具清单.docx', { exact: true }).waitFor({ state: 'detached' })
+  assert.equal(requirementAttachments.length, 1)
+  assert.equal(await flipCard.getAttribute('data-view'), 'raw', '删除附件后必须返回原文并使旧总结失效')
+  const deletedAttachmentSummary = planSummary(false)
+  await summarizeButton.click()
+  deletedAttachmentSummary.release()
+  await page.waitForFunction(() => document.querySelector('[data-testid="requirements-flip-card"]')?.getAttribute('data-view') === 'summary')
+  assert.equal(summaryRequests.length, 2, '删除附件后应按新版本重新总结')
+  assert.equal(summaryRequests[1].requirementsRevision, 4)
   await summarizeButton.click()
   await page.reload({ waitUntil: 'networkidle' })
   await rawRequirements.waitFor()
@@ -403,7 +491,7 @@ try {
   await page.getByRole('button', { name: '1F', exact: true }).click()
   await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
 
-  await page.locator('input[type="file"]').setInputFiles({ name: 'first.png', mimeType: 'image/png', buffer: png })
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'first.png', mimeType: 'image/png', buffer: png })
   await page.getByText('first.png', { exact: true }).last().waitFor()
   await page.getByRole('button', { name: '折叠1F空间', exact: true }).click()
   assert.equal(await page.getByTestId('design-space-switcher').isVisible(), false)
@@ -415,7 +503,7 @@ try {
   await page.getByRole('heading', { name: '2F · 图纸与绘图', exact: true }).waitFor()
   assert.equal(await page.getByTestId('design-space-switcher').isVisible(), true)
   assert.equal(await page.getByText('first.png', { exact: true }).count(), 0)
-  await page.locator('input[type="file"]').setInputFiles({ name: 'second.png', mimeType: 'image/png', buffer: png })
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'second.png', mimeType: 'image/png', buffer: png })
   await page.getByText('second.png', { exact: true }).last().waitFor()
   const recognitionRequest = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/floor-plan/analyze')
   await page.getByRole('button', { name: '识别图纸', exact: true }).click()
@@ -648,6 +736,31 @@ try {
   await projectTree.getByRole('button', { name: /总部项目双击/ }).waitFor()
   assert.equal(await projectTree.getByRole('button', { name: /滨江智能办公/ }).count(), 0, '切换后只保留新当前项目的树')
 
+  // 附件请求结束前切换项目，回来后应同时恢复原项目的附件和需求来源版本。
+  let completeProjectSwitchUpload
+  nextAttachmentUploadGate = new Promise(resolve => { completeProjectSwitchUpload = resolve })
+  const attachmentUpload = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/requirements/attachments'))
+  await requirementsFileInput.setInputFiles({ name: '切项目期间上传.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-project-switch') })
+  await attachmentUpload
+  try {
+    await projectListToggle.click()
+    await projectList.getByRole('button', { name: '切换到项目 滨江智能办公', exact: true }).click()
+    await page.waitForURL(url => url.searchParams.get('floorId') === 'OFLR-SECOND-1')
+  } finally {
+    completeProjectSwitchUpload()
+  }
+  await page.waitForLoadState('networkidle')
+  await projectListToggle.click()
+  await projectList.getByRole('button', { name: '切换到项目 总部项目双击', exact: true }).click()
+  await page.waitForURL(url => url.searchParams.get('floorId') === 'OFLR-1')
+  await attachmentList.getByText('切项目期间上传.pdf', { exact: true }).waitFor()
+  const projectSwitchSummary = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/requirements/summary'))
+  await summarizeButton.click()
+  assert.equal((await projectSwitchSummary).postDataJSON().requirementsRevision, projects[0].requirementsRevision, '返回原项目后应按最新需求版本总结')
+  await summaryFace.waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-testid="requirements-flip-card"]')?.getAttribute('data-view') === 'summary')
+  await summarizeButton.click()
+
   let releaseBudget
   budgetGate = new Promise(resolve => { releaseBudget = resolve })
   try {
@@ -765,7 +878,27 @@ try {
     await budget.locator('.aside-summary').filter({ hasText: '商品总数' }).getByText(`${active.qty} 件`, { exact: true }).waitFor()
     assert.equal(await budget.getByText(other.name, { exact: true }).count(), 0)
   }
-  await page.goto(`${baseUrl}${workbenchPath}?view=overview&floorId=${first.floorId}`, { waitUntil: 'networkidle' })
+  let completeEarlierAttachmentRead
+  nextAttachmentReadGate = new Promise(resolve => { completeEarlierAttachmentRead = resolve })
+  const earlierAttachmentRead = page.waitForRequest(request => request.method() === 'GET' && request.url().endsWith('/requirements/attachments'))
+  await page.goto(`${baseUrl}${workbenchPath}?view=overview&floorId=${first.floorId}`, { waitUntil: 'domcontentloaded' })
+  const overviewRequirements = page.getByTestId('project-overview-sidebar').getByTestId('project-requirements-panel')
+  const sidebarRequirements = appSidebar.getByTestId('project-requirements-panel')
+  const sharedAttachmentName = '总览共享附件.pdf'
+  try {
+    await earlierAttachmentRead
+    await overviewRequirements.getByTestId('requirements-file-input').setInputFiles({
+      name: sharedAttachmentName, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-shared'),
+    })
+    await overviewRequirements.getByText(sharedAttachmentName, { exact: true }).waitFor()
+    await sidebarRequirements.getByText(sharedAttachmentName, { exact: true }).waitFor()
+  } finally {
+    completeEarlierAttachmentRead()
+  }
+  await page.waitForLoadState('networkidle')
+  assert.equal(await sidebarRequirements.getByText(sharedAttachmentName, { exact: true }).count(), 1, '旧列表响应不能覆盖已上传附件')
+  await sidebarRequirements.getByRole('button', { name: `删除附件 ${sharedAttachmentName}`, exact: true }).click()
+  await overviewRequirements.getByText(sharedAttachmentName, { exact: true }).waitFor({ state: 'detached' })
   const roomTable = page.getByRole('table', { name: '当前楼层房间进度' })
   const roomRow = roomTable.getByRole('row').filter({ hasText: first.name })
   await roomRow.getByRole('cell', { name: '11.0 m²', exact: true }).waitFor()

@@ -273,9 +273,47 @@ async function closeDialog() {
   await dialog.waitFor({ state: 'hidden' })
 }
 
+function settleCatalogLayout() {
+  return page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+}
+
 try {
   await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
   await cards.first().waitFor()
+  const pageSize = page.getByLabel('每页显示数量')
+  const pager = page.getByRole('navigation', { name: '商品列表页码' })
+  const pageTwo = pager.locator('[aria-current="page"]').filter({ hasText: /^2$/ })
+  const nextPage = pager.getByRole('button', { name: '下一页' })
+
+  assert.equal(await pageSize.inputValue(), 'auto')
+  const automaticLabel = await pageSize.locator('option:checked').textContent()
+  await nextPage.click()
+  await pageTwo.waitFor()
+  await cards.first().waitFor()
+  const browseCallsBeforeDrawer = pageRequests.length
+  await openDialog()
+  await dialog.getByRole('button', { name: '关闭全部筛选' }).click()
+  await dialog.waitFor({ state: 'hidden' })
+  await settleCatalogLayout()
+  await pageTwo.waitFor()
+  assert.equal(await pageSize.locator('option:checked').textContent(), automaticLabel)
+  assert.equal(pageRequests.length, browseCallsBeforeDrawer, '打开并取消筛选时保留自动分页和当前列表')
+
+  await pageSize.selectOption('50')
+  await page.getByTestId('product-card-P-1').waitFor()
+  await nextPage.click()
+  const firstCardOnManualPage = page.getByTestId('product-card-P-51')
+  await firstCardOnManualPage.getByRole('link').click()
+  await page.waitForURL('**/products/P-51')
+  await page.getByRole('link', { name: '返回商品库' }).click()
+  await page.waitForURL('**/products')
+  await firstCardOnManualPage.waitFor()
+  await settleCatalogLayout()
+  assert.equal(await pageSize.inputValue(), '50', '从详情返回时保留手动设置')
+  await pageTwo.waitFor()
+
+  await pageSize.selectOption('20')
+  await page.waitForFunction(() => document.body.innerText.includes('正在显示 1–20'))
   assert.equal(await cards.count(), 20)
   assert.match(await totalText(), /共 90 件商品/)
   assert.equal(await chips.count(), 0)
@@ -585,6 +623,7 @@ try {
   await page.getByLabel('输入商品描述').fill('工作区里的蓝色访客椅')
   await page.getByLabel('输入商品描述').press('Enter')
   await page.getByText(/本地商品搜款/).waitFor()
+  await cards.first().getByText('本地蓝色访客椅', { exact: true }).waitFor()
   assert.match(await cards.first().innerText(), /本地蓝色访客椅/)
   assert.equal(pageRequests.at(-1).searchId, localSearchId)
   assert.match(smartRequests.at(-1).body, /name="scope"\r\n\r\nlocal/)
@@ -599,6 +638,9 @@ try {
   await page.getByRole('switch', { name: '公共库' }).click()
   await page.getByRole('button', { name: '参考图搜款' }).waitFor()
 
+  // 后续 401 由点击刷新触发，避免测试调整视口时的自动回源抢先消耗模拟响应。
+  await pageSize.selectOption('20')
+  await cards.first().waitFor()
   // 手机 390×844 全屏弹层
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: /^全部筛选/ }).click()
@@ -631,7 +673,8 @@ try {
   assert.deepEqual(pageErrors, [], `迟到 401 后页面脚本错误: ${pageErrors.join('; ')}`)
 
   activeUserId = 'MOCK-USER'
-  await page.goto(`${baseUrl}/products`)
+  await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
+  await cards.first().waitFor()
   activeUserId = 'MOCK-USER-B'
   browseUnauthorizedOnce = true
   await page.getByRole('button', { name: '刷新商品列表' }).click()
