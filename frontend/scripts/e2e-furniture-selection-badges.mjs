@@ -127,6 +127,8 @@ try {
   assert.deepEqual(selected.filter(item => !item.productSelected || item.tintShapeCount === 0), [], '全部已选品模板必须实际显示不透明淡紫底')
   assert.deepEqual(new Set(await badges.evaluateAll(items => items.map(item => item.getAttribute('data-furniture-id')))), new Set([...templates.map(template => template.id), fallbackId]), '全部注册模板、识别来源家具和无模板家具都显示中心勾')
   assert.ok(await badges.evaluateAll(items => items.every(item => item.closest('[data-testid="furniture-status-badges"]'))), '选品勾与组号必须共用独立覆盖层')
+  const statusOverlay = canvas.getByTestId('furniture-status-badges')
+  assert.equal(await statusOverlay.evaluate(el => el.closest('[data-testid="office-scene-board"]') === null), true, '覆盖层使用画布视口坐标')
   assert.ok(await badges.evaluateAll(items => items.every(item => item.textContent.trim() === '✓')), '无组号的已选品单件只显示勾')
   const fallbackClasses = await canvas.locator(`[data-id="${fallbackId}"] > div`).evaluate(el => [...el.classList])
   assert.ok(fallbackClasses.includes('bg-accent-tint'), '无模板已选品家具显示不透明淡紫底')
@@ -153,8 +155,12 @@ try {
     assert.ok(Math.abs(badgeBox.y + badgeBox.height / 2 - (furnitureBox.y + furnitureBox.height / 2)) <= 1.5, `${label}：角标不随旋转跳动`)
     assert.ok(Math.abs(badgeBox.height - 18) <= 0.5, `${label}：角标保持上一版 18px 屏幕高度`)
     const orientation = await badge.evaluate(el => {
-      const board = document.querySelector('[data-testid="office-scene-board"]')
-      const matrix = new DOMMatrix(getComputedStyle(board).transform).multiply(new DOMMatrix(getComputedStyle(el).transform))
+      const viewport = el.closest('[data-testid="office-design-canvas"]')
+      const matrix = new DOMMatrix()
+      for (let node = el; node && node !== viewport; node = node.parentElement) {
+        const transform = getComputedStyle(node).transform
+        if (transform !== 'none') matrix.preMultiplySelf(new DOMMatrix(transform))
+      }
       return { a: matrix.a, b: matrix.b, c: matrix.c, d: matrix.d }
     })
     assert.ok(Math.abs(orientation.b) < 0.00001 && Math.abs(orientation.c) < 0.00001 && orientation.a > 0 && orientation.d > 0, `${label}：勾和组号自身不得旋转或镜像`)
@@ -180,7 +186,7 @@ try {
   }
   await setTargetTransform(180, true)
   await assertBadgeCentered(targetId, targetBadge, '家具旋转并水平镜像')
-  for (const percent of [50, 100, 200]) {
+  for (const percent of [10, 50, 100, 200]) {
     await setCanvasZoom(percent)
     await assertBadgeCentered(targetId, targetBadge, `画布缩放 ${percent}%`)
   }
@@ -192,6 +198,18 @@ try {
   await page.getByRole('button', { name: '放大画布', exact: true }).click()
   await page.waitForFunction(previous => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zoom !== previous, previousZoom)
   await assertBadgeCentered(targetId, targetBadge, '画布旋转并放大后')
+  await setCanvasZoom(10)
+  const [viewportBox, beforePan] = await Promise.all([canvas.boundingBox(), target.boundingBox()])
+  assert.ok(viewportBox && beforePan)
+  const startX = viewportBox.x + viewportBox.width / 2
+  const startY = viewportBox.y + viewportBox.height / 2
+  await page.mouse.move(startX, startY)
+  await page.mouse.down({ button: 'middle' })
+  await page.mouse.move(startX + 75, startY + 35, { steps: 6 })
+  await page.mouse.up({ button: 'middle' })
+  const afterPan = await target.boundingBox()
+  assert.ok(afterPan && Math.abs(afterPan.x - beforePan.x - 75) <= 1 && Math.abs(afterPan.y - beforePan.y - 35) <= 1, '中键拖动使旋转后的画布平移')
+  await assertBadgeCentered(targetId, targetBadge, '旋转后以 10% 缩放平移画布')
   await page.getByRole('button', { name: '复位场景视图', exact: true }).click()
   await page.getByRole('button', { name: '适屏', exact: true }).click()
   await setTargetTransform(45)
@@ -270,7 +288,8 @@ try {
       groupA.boundingBox(), groupB.boundingBox(), groupNumberBox(groupA, '1-1'), groupNumberBox(groupB, '1-2'),
     ])
     assert.ok(boxA && boxB && numberA && numberB, '密集排布仍显示两个完整组号')
-    assert.ok(numberA.right <= boxB.x && numberB.left >= boxA.x + boxA.width, '50% 缩放时相邻角标底色不得遮挡组号')
+    assert.ok(numberA.right <= boxB.x && numberB.left >= boxA.x + boxA.width,
+      `50% 缩放时相邻角标底色不得遮挡组号，实际边界 ${JSON.stringify({ boxA, boxB, numberA, numberB })}`)
   }
   await assertDenseBadgeNumbers('✓ 1-1')
   await page.evaluate(() => {
@@ -291,7 +310,7 @@ try {
   assert.equal((await singleA.textContent()).trim(), '✓', '组内只剩一件后自动恢复单件勾')
   assert.equal(await groupA.count(), 0, '组号随单件槽位消失')
   assert.deepEqual(pageErrors, [])
-  console.log(`PASS: ${templates.length} templates plus fallback use opaque accent-tint fills and fixed 18px purple badges; dynamic grouping, dense group numbers at 50%, mixed selection, 50/100/200% zoom, rotation, mirror, view rotation and legend verified`)
+  console.log(`PASS: ${templates.length} templates plus fallback use opaque accent-tint fills and fixed 18px purple badges; dynamic grouping, dense group numbers at 50%, mixed selection, 10/50/100/200% zoom, rotation, mirror, panning and legend verified`)
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

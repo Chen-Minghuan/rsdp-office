@@ -13,7 +13,7 @@ import { chairActivityRect } from '~/utils/layoutPlanning'
 import { deleteReferenceSelection, mixedPlacementProblem, referenceFurniture, rotateReferenceSelection } from '~/utils/mixedLayout'
 import { catalogSelectionSlots, hasSelectedProduct, slotItemBadge } from '~/utils/catalogSelection'
 import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
-import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
+import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, canvasWorldToScreen, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
 import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
@@ -67,6 +67,7 @@ const WORLD_PADDING = 240
 
 const canvasWindow = ref<HTMLDivElement | null>(null)
 const canvasHeight = ref(0)
+const viewportSize = ref({ width: 0, height: 0 })
 const board = ref<HTMLDivElement | null>(null)
 const drawPreview = ref<HTMLDivElement | null>(null)
 const { spacePanHeld, onCanvasEnter, onCanvasLeave, holdSpace, takeSpacePan, releaseSpace, clearSpacePan } = useCanvasSpacePan()
@@ -253,10 +254,9 @@ const designChannels = computed(() => {
     return segments.map((rect, index) => ({ channel, rect, primary: rect === largest, key: `${channel.id}:${index}` }))
   })
 })
-function channelStyle(entry: { channel: LayoutChannel; rect: LayoutBlocker }) {
+function channelBounds(entry: { channel: LayoutChannel; rect: LayoutBlocker }) {
   const d = drag.value
   const vertical = entry.channel.orientation === 'vertical'
-  const selected = selectedChannelId.value === entry.channel.id
   let { x, y, w, h } = entry.rect
   if (d?.mode === 'channel' && d.channelId === entry.channel.id) {
     // 位置拖动预览：垂直分量平移位置，走向分量平移起止窗口（裁剪分段仅整体平移，松手后按真实几何重算）
@@ -273,6 +273,11 @@ function channelStyle(entry: { channel: LayoutChannel; rect: LayoutBlocker }) {
     if (vertical) { if (d.edge === 'max') w += dx; else { x += dx; w -= dx } }
     else { if (d.edge === 'max') h += dx; else { y += dx; h -= dx } }
   }
+  return { x, y, w, h }
+}
+function channelStyle(entry: { channel: LayoutChannel; rect: LayoutBlocker }) {
+  const { x, y, w, h } = channelBounds(entry)
+  const selected = selectedChannelId.value === entry.channel.id
   return {
     left: x + 'px',
     top: y + 'px',
@@ -321,13 +326,6 @@ function removeSelectedChannel() {
 }
 /** 选中通道位置输入的相对基准（与排版面板「距左/距上」一致）。 */
 const designZoneBounds = computed(() => designZone.value ? canvasZoneBounds(designZone.value) : null)
-/** 世界毫米到画布窗口屏幕坐标：通道与布置区浮层共用，保持平移、缩放和视图旋转一致。 */
-function canvasWorldToScreen(wx: number, wy: number, viewport: HTMLElement) {
-  const world = worldBounds.value
-  const center = { x: world.minX + world.width / 2, y: world.minY + world.height / 2 }
-  const local = rotateCanvasVector({ x: wx - center.x, y: wy - center.y }, viewRotation.value)
-  return { x: local.x * store.zoom + viewport.clientWidth / 2 + store.panX, y: local.y * store.zoom + viewport.clientHeight / 2 + store.panY }
-}
 /** 选中通道浮动编辑卡的屏幕位置：跟随通道条带（含位置/宽度拖动预览），优先放条带右侧（横向条带放下侧），空间不足换边，并钳制在画布窗口内。 */
 const channelEditorStyle = computed(() => {
   const channel = selectedChannel.value
@@ -335,21 +333,9 @@ const channelEditorStyle = computed(() => {
   if (!channel || !v) return {}
   const entry = designChannels.value.find(item => item.channel.id === channel.id && item.primary) || designChannels.value.find(item => item.channel.id === channel.id)
   if (!entry) return {}
-  let { x, y, w, h } = entry.rect
-  const d = drag.value
-  if (d?.mode === 'channel' && d.channelId === channel.id) {
-    if (channel.orientation === 'vertical') { x += d.dx || 0; y += d.dt || 0 }
-    else { y += d.dx || 0; x += d.dt || 0 }
-  } else if (d?.mode === 'channel-travel' && d.channelId === channel.id) {
-    const dx = d.dx || 0
-    if (channel.orientation === 'vertical') { if (d.edge === 'max') h += dx; else { y += dx; h -= dx } }
-    else { if (d.edge === 'max') w += dx; else { x += dx; w -= dx } }
-  } else if (d?.mode === 'channel-width' && d.channelId === channel.id) {
-    const dx = d.dx || 0
-    if (channel.orientation === 'vertical') { if (d.edge === 'max') w += dx; else { x += dx; w -= dx } }
-    else { if (d.edge === 'max') h += dx; else { y += dx; h -= dx } }
-  }
-  const p0 = canvasWorldToScreen(x, y, v), p1 = canvasWorldToScreen(x + w, y + h, v)
+  const { x, y, w, h } = channelBounds(entry)
+  const p0 = canvasWorldToScreen({ x, y }, viewportSize.value, worldBounds.value, store, viewRotation.value)
+  const p1 = canvasWorldToScreen({ x: x + w, y: y + h }, viewportSize.value, worldBounds.value, store, viewRotation.value)
   const band = { minX: Math.min(p0.x, p1.x), maxX: Math.max(p0.x, p1.x), minY: Math.min(p0.y, p1.y), maxY: Math.max(p0.y, p1.y) }
   const cardW = 264, cardH = 260, gap = 12
   let left: number, top: number
@@ -376,7 +362,7 @@ const regionToolbarLayout = computed(() => {
   if (!region || !viewport || mode.value !== 'design' || tool.value !== 'select' || !region.visible || (region.shape !== 'rect' && region.shape !== 'ellipse')) return null
   const ring = regionControlCanvasRing(region)
   if (ring.length !== 4) return null
-  const projected = ring.map(([x, y]) => canvasWorldToScreen(x, y, viewport))
+  const projected = ring.map(([x, y]) => canvasWorldToScreen({ x, y }, viewportSize.value, worldBounds.value, store, viewRotation.value))
   const minX = Math.min(...projected.map(point => point.x)), maxX = Math.max(...projected.map(point => point.x))
   const minY = Math.min(...projected.map(point => point.y)), maxY = Math.max(...projected.map(point => point.y))
   const toolbarW = 148, toolbarH = 36, paletteW = 300, gap = 6
@@ -607,6 +593,84 @@ function zonePolygonPoints(zone: ZoneObject): string {
   return `${zone.x},${zone.y} ${zone.x + zone.w},${zone.y} ${zone.x + zone.w},${zone.y + zone.h} ${zone.x},${zone.y + zone.h}`
 }
 
+// 覆盖层随视图投影，平移由外层一次应用。
+const overlayCamera = computed(() => ({ zoom: store.zoom, panX: 0, panY: 0 }))
+function projectOverlayPoint(x: number, y: number) {
+  return canvasWorldToScreen({ x, y }, viewportSize.value, worldBounds.value, overlayCamera.value, viewRotation.value)
+}
+
+type CanvasLabel = {
+  id: string
+  x: number
+  y: number
+  text: string
+  color: string
+  size: number
+  align?: 'start' | 'middle'
+  weight?: 600
+  testId?: string
+  obstacleId?: string
+  offset?: { x: number; y: number }
+}
+
+const canvasLabels = computed(() => {
+  if (mode.value !== 'design' || !designZone.value) return []
+  const labels: CanvasLabel[] = []
+  for (const area of displayedDesignObstacles.value) {
+    if (isWindowArea(area)) {
+      const [a, b] = windowAreaLine(area)
+      labels.push({
+        id: 'obstacle-' + area.id, obstacleId: area.id, testId: 'window-label',
+        x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, offset: { x: 0, y: -6 },
+        text: '窗', color: '#4a7fbf', size: 11, weight: 600,
+      })
+    } else {
+      labels.push({
+        id: 'obstacle-' + area.id, x: area.x, y: area.y, offset: { x: 4, y: 14 },
+        text: area.label, color: area.label === '门洞净空' ? '#2586a0' : '#b44f45', size: 11, weight: 600, align: 'start',
+      })
+    }
+  }
+  for (const region of displayedRegions.value) {
+    if (!region.visible) continue
+    const center = ringCenter(regionCanvasRing(region))
+    labels.push({
+      id: 'region-' + region.regionId, ...center, color: region.enabled ? layoutRegionColor(region) : '#8a9089', size: 11,
+      text: region.name + (region.isPrimary ? ' · 主' : '') + (region.enabled ? '' : ' · 停用') + (regionProblems.value.get(region.regionId) ? ' · 需修复' : ''),
+    })
+  }
+  if (selectedRegion.value?.visible) {
+    selectedRegionEdgeLabels.value.forEach((label, index) => {
+      labels.push({ id: 'region-edge-' + index, ...label, color: '#4a7a46', size: 9 })
+    })
+  }
+  for (const facility of displayedFacilities.value) {
+    if (!facility.visible) continue
+    const anchor = facilityLabelAnchor(facility)
+    if (!anchor) continue
+    labels.push({
+      id: 'facility-' + facility.facilityId, testId: 'facility-label-' + facility.facilityId,
+      x: anchor[0], y: anchor[1], offset: { x: 0, y: -12 },
+      text: facility.name || facilityLabel(facility.kind), color: FACILITY_COLORS[facility.kind], size: 10,
+    })
+  }
+  for (const entry of designChannels.value) {
+    if (!entry.primary) continue
+    const { channel } = entry, { x, y, w } = channelBounds(entry)
+    const clearance = channel.clearanceMm ? `+2×${channel.clearanceMm}` : ''
+    const fromSecondRow = channel.fromSecondRow && channel.orientation === 'vertical' ? ' · 二排起' : ''
+    labels.push({
+      id: 'channel-' + entry.key, x: x + Math.max(1, w) / 2, y, offset: { x: 0, y: 14 },
+      text: `通道 ${channel.widthMm}${clearance}${fromSecondRow}`, color: 'var(--color-accent)', size: 11, weight: 600,
+    })
+  }
+  return labels.map(label => {
+    const anchor = projectOverlayPoint(label.x, label.y)
+    const offset = label.offset ? rotateCanvasVector(label.offset, viewRotation.value) : { x: 0, y: 0 }
+    return { ...label, x: anchor.x + offset.x, y: anchor.y + offset.y }
+  })
+})
+
 function placeBoard() {
   if (!board.value) return
   board.value.style.transform = `translate(calc(-50% + ${store.panX}px), calc(-50% + ${store.panY}px)) rotate(${viewRotation.value}deg) scale(${store.zoom})`
@@ -615,10 +679,14 @@ function placeBoard() {
 const fittedZoom = ref(1)
 const zoomPercent = computed(() => Math.round(store.zoom / Math.max(0.00001, fittedZoom.value) * 100))
 
-function setZoom(next: number) {
-  // 缩放范围与共享滑块统一：适屏倍率的 10%–500%，滑块/按钮/滚轮不再脱节（PR #41 评审）
+function clampZoom(next: number) {
+  // 缩放范围与共享滑块统一：适屏倍率的 10%–500%。
   const min = Math.max(0.00001, fittedZoom.value * CANVAS_ZOOM_MIN_PERCENT / 100)
-  const zoom = Math.max(min, Math.min(fittedZoom.value * CANVAS_ZOOM_MAX_PERCENT / 100, next))
+  return Math.max(min, Math.min(fittedZoom.value * CANVAS_ZOOM_MAX_PERCENT / 100, next))
+}
+function setZoom(next: number) {
+  cancelWheelZoom()
+  const zoom = clampZoom(next)
   const ratio = zoom / Math.max(0.00001, store.zoom)
   store.panX *= ratio
   store.panY *= ratio
@@ -635,6 +703,7 @@ function setZoomPercent(percent: number) {
 }
 
 function fitBoard() {
+  cancelWheelZoom()
   if (mode.value === 'design' && designZone.value) {
     fitZone(designZone.value)
     return
@@ -652,6 +721,7 @@ function fitBoard() {
 function fitZone(z: Parameters<typeof fitCanvasZone>[0], padding = 80) {
   const v = canvasWindow.value
   if (!v || !v.clientWidth || !v.clientHeight) return
+  cancelWheelZoom()
   const camera = fitCanvasZone(z, worldBounds.value, Math.max(80, v.clientWidth - 110), Math.max(80, v.clientHeight - 110), padding, viewRotation.value)
   store.zoom = camera.zoom
   fittedZoom.value = camera.zoom
@@ -829,19 +899,18 @@ const furnitureStatusBadges = computed(() => {
   })
 })
 function furnitureStatusBadgeStyle(entry: { item: FurnitureObject; badge: string }) {
-  const o = dragFurnitureItem(entry.item)
-  const unit = 1 / store.zoom
+  const item = dragFurnitureItem(entry.item)
+  const screen = projectOverlayPoint(item.x + item.w / 2, item.y + item.h / 2)
   return {
-    // 中心点不随家具自身旋转/镜像移动；nowrap 防止组号角标被挤压换行。
-    left: o.x + o.w / 2 + 'px',
-    top: o.y + o.h / 2 + 'px',
-    width: entry.badge ? undefined : 18 * unit + 'px',
-    height: 18 * unit + 'px',
-    minWidth: 18 * unit + 'px',
-    padding: entry.badge ? `0 ${2 * unit}px` : '0',
-    fontSize: `${(entry.badge ? 10 : 12) * unit}px`,
+    left: screen.x + 'px',
+    top: screen.y + 'px',
+    width: entry.badge ? undefined : '18px',
+    height: '18px',
+    minWidth: '18px',
+    padding: entry.badge ? '0 2px' : '0',
+    fontSize: entry.badge ? '10px' : '12px',
     whiteSpace: 'nowrap',
-    transform: `translate(-50%, -50%) rotate(${-viewRotation.value}deg)`,
+    transform: 'translate(-50%, -50%)',
   }
 }
 const dragSnapGuides = ref<{ x: number | null; y: number | null }>({ x: null, y: null })
@@ -945,9 +1014,26 @@ function chooseTool(t: string) {
   moveProblem.value = ''
 }
 
+let wheelRafId: number | null = null
+let pendingWheelZoom: number | null = null
+
+function cancelWheelZoom() {
+  if (wheelRafId !== null) cancelAnimationFrame(wheelRafId)
+  wheelRafId = null
+  pendingWheelZoom = null
+}
+
 function onWheel(e: WheelEvent) {
-  e.preventDefault()
-  zoomBy(e.deltaY < 0 ? 1.09 : 1 / 1.09)
+  if (!e.deltaY) return
+  const factor = e.deltaY < 0 ? 1.09 : 1 / 1.09
+  pendingWheelZoom = clampZoom((pendingWheelZoom ?? store.zoom) * factor)
+  if (wheelRafId !== null) return
+  wheelRafId = requestAnimationFrame(() => {
+    const zoom = pendingWheelZoom
+    wheelRafId = null
+    pendingWheelZoom = null
+    if (zoom !== null && zoom !== store.zoom) setZoom(zoom)
+  })
 }
 
 function onChannelPointerDown(channel: LayoutChannel, e: PointerEvent) {
@@ -1549,6 +1635,7 @@ function onPointerDown(e: PointerEvent) {
     if (!e.shiftKey && !e.ctrlKey && !e.metaKey) selectedFurnitureIds.value = []
     if (props.productMatchActive) return
     if (mode.value === 'design') {
+      e.preventDefault()
       drag.value = { mode: 'marquee', x: p.x, y: p.y, lastX: p.x, lastY: p.y, moved: false }
       canvasWindow.value.setPointerCapture(e.pointerId)
       if (drawPreview.value) { drawPreview.value.style.display = 'block'; updatePreview(p, p) }
@@ -1564,6 +1651,7 @@ function onPointerDown(e: PointerEvent) {
   }
 
   if (tool.value === 'zone' || tool.value === 'arrow') {
+    e.preventDefault()
     drag.value = { mode: tool.value, x: p.x, y: p.y, lastX: p.x, lastY: p.y }
     canvasWindow.value.setPointerCapture(e.pointerId)
     if (tool.value === 'zone' && drawPreview.value) {
@@ -2125,7 +2213,9 @@ function onKeydown(e: KeyboardEvent) {
 
 function reportViewport() {
   const viewport = canvasWindow.value
-  if (viewport) emit('viewport', { width: viewport.clientWidth, height: viewport.clientHeight })
+  if (!viewport) return
+  viewportSize.value = { width: viewport.clientWidth, height: viewport.clientHeight }
+  emit('viewport', { width: viewport.clientWidth, height: viewport.clientHeight })
 }
 let resizeObserver: ResizeObserver | undefined
 onMounted(() => {
@@ -2142,6 +2232,7 @@ onMounted(() => {
   })
 })
 onUnmounted(() => {
+  cancelWheelZoom()
   store.cancelFurniturePlacement()
   store.cancelChannelPlacement()
   resizeObserver?.disconnect()
@@ -2225,9 +2316,9 @@ function furnitureProduct(o: FurnitureObject) {
     ref="canvasWindow"
     tabindex="-1"
     data-testid="office-design-canvas"
-    class="relative min-h-0 flex-1 overflow-hidden bg-[#faf9f7] touch-none"
+    class="relative min-h-0 flex-1 overflow-hidden bg-[#faf9f7] touch-none select-none"
     :class="drag?.mode === 'pan' ? 'cursor-grabbing' : tool === 'pan' || spacePanHeld ? 'cursor-grab' : 'cursor-crosshair'"
-    style="background-image: radial-gradient(var(--workspace-grid-dot) 1px, transparent 1px); background-size: 18px 18px;"
+    style="background-image: radial-gradient(var(--workspace-grid-dot) 1px, transparent 1px); background-size: 18px 18px; contain: layout paint style; isolation: isolate;"
     @wheel.prevent="onWheel"
     @pointerdown.capture="onCanvasPointerDownCapture"
     @pointerdown="onPointerDown"
@@ -2245,7 +2336,7 @@ function furnitureProduct(o: FurnitureObject) {
     @blur="clearSpacePan"
     @dblclick="onDoubleClick"
   >
-    <div v-if="selectedConstraintArea" class="absolute bottom-12 left-3 z-20 w-56 border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="design-constraint-editor" @pointerdown.stop>
+    <div v-if="selectedConstraintArea" class="absolute bottom-12 left-3 z-20 w-56 select-text border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="design-constraint-editor" @pointerdown.stop>
       <div class="mb-2 flex items-center justify-between"><strong>{{ obstacleLabel(selectedConstraint?.kind || 'NO_PLACEMENT') }}</strong><button v-if="!props.readOnly" class="text-[#a65e4c]" :aria-label="'删除' + obstacleLabel(selectedConstraint?.kind || 'NO_PLACEMENT')" @click="removeSelectedConstraint">删除</button></div>
       <label v-if="selectedConstraint?.kind === 'DOOR_CLEARANCE'" class="block text-[10px] text-muted">半径 mm<input :value="Math.round(Math.max(selectedConstraintArea.w, selectedConstraintArea.h))" aria-label="门洞半径（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('radius', $event)"></label>
       <label v-else-if="selectedConstraint?.kind === 'WINDOW'" class="block text-[10px] text-muted">长度 mm<input :value="Math.round(windowAreaLength(selectedConstraintArea))" aria-label="窗长度（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('length', $event)"></label>
@@ -2261,7 +2352,7 @@ function furnitureProduct(o: FurnitureObject) {
       <p class="mt-1.5 text-[9px] text-muted">拖动移动，拖角点或弧线手柄调整，Delete 删除。</p>
     </div>
     <!-- GEOM-018 设施编辑卡：提示型标注，不阻断排版、不扣净面积 -->
-    <div v-if="selectedFacility" class="absolute bottom-12 left-3 z-20 w-60 border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="facility-editor" @pointerdown.stop>
+    <div v-if="selectedFacility" class="absolute bottom-12 left-3 z-20 w-60 select-text border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="facility-editor" @pointerdown.stop>
       <div class="mb-2 flex items-center justify-between">
         <strong>{{ facilityLabel(selectedFacility.kind) }}</strong>
         <button v-if="!props.readOnly" class="text-[#a65e4c]" data-testid="facility-delete" :aria-label="'删除' + facilityLabel(selectedFacility.kind)" @click="removeSelectedFacility">删除</button>
@@ -2292,7 +2383,7 @@ function furnitureProduct(o: FurnitureObject) {
     <div
       v-if="selectedChannel && designZoneBounds"
       data-testid="channel-editor"
-      class="absolute z-20 w-64 rounded-xl border border-line bg-white/95 shadow-panel px-3 py-2.5 text-[11px] text-[#5b5751]"
+      class="absolute z-20 w-64 select-text rounded-xl border border-line bg-white/95 shadow-panel px-3 py-2.5 text-[11px] text-[#5b5751]"
       :style="channelEditorStyle"
       @pointerdown.stop
     >
@@ -2323,7 +2414,6 @@ function furnitureProduct(o: FurnitureObject) {
         width: `${worldBounds.width}px`,
         height: `${worldBounds.height}px`,
         transformOrigin: 'center center',
-        willChange: 'transform',
       }"
     >
       <div class="absolute inset-0" :style="{ transform: `translate(${-worldBounds.minX}px, ${-worldBounds.minY}px)` }">
@@ -2337,6 +2427,7 @@ function furnitureProduct(o: FurnitureObject) {
         <img
           v-if="floorPlanImageUrl"
           :src="floorPlanImageUrl"
+          draggable="false"
           class="absolute inset-0 w-full h-full object-fill"
           alt="户型底图"
         >
@@ -2488,11 +2579,9 @@ function furnitureProduct(o: FurnitureObject) {
               <template v-if="isWindowArea(area)">
                 <line :x1="windowAreaLine(area)[0][0] - area.x" :y1="windowAreaLine(area)[0][1] - area.y" :x2="windowAreaLine(area)[1][0] - area.x" :y2="windowAreaLine(area)[1][1] - area.y" stroke="transparent" :stroke-width="14 / store.zoom" style="pointer-events: stroke" />
                 <line data-testid="window-line" :x1="windowAreaLine(area)[0][0] - area.x" :y1="windowAreaLine(area)[0][1] - area.y" :x2="windowAreaLine(area)[1][0] - area.x" :y2="windowAreaLine(area)[1][1] - area.y" stroke="#4a7fbf" :stroke-width="(selectedConstraintId === area.id ? 4 : 3) / store.zoom" style="pointer-events: none" />
-                <text data-testid="window-label" :x="(windowAreaLine(area)[0][0] + windowAreaLine(area)[1][0]) / 2 - area.x" :y="(windowAreaLine(area)[0][1] + windowAreaLine(area)[1][1]) / 2 - area.y - 6 / store.zoom" :font-size="11 / store.zoom" fill="#4a7fbf" font-weight="600" text-anchor="middle" style="pointer-events: none">窗</text>
                 <title>窗 · {{ Math.round(windowAreaLength(area)) }} mm</title>
               </template>
               <polygon v-else :points="obstaclePoints(area)" :fill="area.label === '门洞净空' ? '#2586a022' : '#b44f4522'" :stroke="area.label === '门洞净空' ? '#2586a0' : '#b44f45'" :stroke-width="(selectedConstraintId === area.id ? 3 : 2) / store.zoom" stroke-dasharray="6 3" />
-              <text v-if="!isWindowArea(area)" x="4" y="14" :fill="area.label === '门洞净空' ? '#2586a0' : '#b44f45'" :font-size="11 / store.zoom" font-weight="600">{{ area.label }}</text>
               <template v-if="selectedConstraintId === area.id && isEditableConstraint(area)">
                 <rect
                   v-for="handle in constraintHandles(area)"
@@ -2528,25 +2617,7 @@ function furnitureProduct(o: FurnitureObject) {
               class="pointer-events-auto cursor-move"
               @pointerdown.stop="onRegionPointerDown(region, $event)"
             />
-            <text
-              :x="ringCenter(regionCanvasRing(region)).x"
-              :y="ringCenter(regionCanvasRing(region)).y"
-              :font-size="11 / store.zoom"
-              :fill="region.enabled ? layoutRegionColor(region) : '#8a9089'"
-              text-anchor="middle"
-              class="pointer-events-none select-none"
-            >{{ region.name }}{{ region.isPrimary ? ' · 主' : '' }}{{ region.enabled ? '' : ' · 停用' }}{{ regionProblems.get(region.regionId) ? ' · 需修复' : '' }}</text>
             <template v-if="selectedRegionId === region.regionId">
-              <text
-                v-for="(label, index) in selectedRegionEdgeLabels"
-                :key="'edge-' + index"
-                :x="label.x"
-                :y="label.y"
-                :font-size="9 / store.zoom"
-                fill="#4a7a46"
-                text-anchor="middle"
-                class="pointer-events-none select-none"
-              >{{ label.text }}</text>
               <circle
                 v-for="(pt, index) in regionControlCanvasRing(region)"
                 :key="'vertex-' + index"
@@ -2595,7 +2666,6 @@ function furnitureProduct(o: FurnitureObject) {
                 @pointerdown.stop="onFacilityPointerDown(facility, $event)"
               />
             </template>
-            <text v-if="facilityLabelAnchor(facility)" :data-testid="'facility-label-' + facility.facilityId" :x="facilityLabelAnchor(facility)![0]" :y="facilityLabelAnchor(facility)![1] - 12 / store.zoom" :font-size="10 / store.zoom" :fill="FACILITY_COLORS[facility.kind]" text-anchor="middle" class="pointer-events-none select-none">{{ facility.name || facilityLabel(facility.kind) }}</text>
             <template v-if="selectedFacilityId === facility.facilityId && facility.shape !== 'point'">
               <circle
                 v-for="(pt, index) in facilityPoints(facility)"
@@ -2625,7 +2695,6 @@ function furnitureProduct(o: FurnitureObject) {
             :style="channelStyle(entry)"
             @pointerdown.stop="onChannelPointerDown(entry.channel, $event)"
           >
-            <span v-if="entry.primary" class="absolute left-1/2 -translate-x-1/2 whitespace-nowrap font-semibold pointer-events-none" :style="{ top: 4 / store.zoom + 'px', fontSize: 11 / store.zoom + 'px', color: 'var(--color-accent)' }">通道 {{ entry.channel.widthMm }}{{ entry.channel.clearanceMm ? `+2×${entry.channel.clearanceMm}` : '' }}{{ entry.channel.fromSecondRow && entry.channel.orientation === 'vertical' ? ' · 二排起' : '' }}</span>
             <!-- 选中后显示宽度拖柄（恒定屏幕尺寸，挂在最大分段上） -->
             <template v-if="!props.readOnly && entry.primary && selectedChannelId === entry.channel.id">
               <div
@@ -2705,20 +2774,6 @@ function furnitureProduct(o: FurnitureObject) {
             :selected="selectedFurnitureIds.includes(f.id)" :product-selected="hasSelectedProduct(f)" :stroke-scale="1 / store.zoom" />
           <div v-else class="h-full w-full border border-[#78736d] flex items-center justify-center text-[10px]" :class="hasSelectedProduct(f) ? 'bg-accent-tint' : 'bg-white/90'">{{ f.label || furnitureProduct(f)?.name || '家具' }}</div>
         </div>
-        <div v-if="furnitureStatusBadges.length" class="pointer-events-none absolute inset-0" data-testid="furniture-status-badges">
-          <span v-for="entry in furnitureStatusBadges" :key="'status-badge-' + entry.item.id"
-            class="absolute z-20 flex items-center justify-center rounded-full leading-none font-semibold"
-            :class="[
-              entry.selected ? 'bg-accent text-white' : 'border border-[#d6d3d1] bg-white/90 text-[#78736d]',
-              entry.badge && entry.selected ? 'flex-col' : '',
-            ]"
-            :style="furnitureStatusBadgeStyle(entry)" :data-furniture-id="entry.item.id"
-            :data-testid="entry.badge ? 'furniture-group-badge-' + entry.item.id : 'furniture-selection-badge-' + entry.item.id"
-            :title="entry.selected ? '已选品' : '未选品'">
-            <span v-if="entry.badge && entry.selected" class="text-[0.8em]">{{ '✓ ' }}</span>
-            <span>{{ entry.badge || '✓' }}</span>
-          </span>
-        </div>
       </div>
 
       <div v-if="mode === 'design' && activePreview" class="absolute inset-0 pointer-events-none" data-testid="layout-plan-preview">
@@ -2749,8 +2804,6 @@ function furnitureProduct(o: FurnitureObject) {
         </button>
       </div>
 
-      <OfficeCanvasLayoutDimensions v-if="mode === 'design' && designZone && props.showDimensions" :zone="designZone" :items="dimensionFurniture" :selected-ids="selectedFurnitureIds" :zoom="store.zoom" :view-rotation="viewRotation" :world="worldBounds" />
-
       <div v-if="visiblePlacement" data-testid="furniture-placement-preview" class="absolute pointer-events-none opacity-60"
         :data-valid="!visiblePlacementInvalid" :style="{ ...furnitureStyle(visiblePlacement), outline: `${2 / store.zoom}px dashed ${visiblePlacementInvalid ? '#c45c4c' : 'var(--color-accent)'}` }">
         <OfficeCanvasFurniturePreview :template-id="officeFurnitureTemplateId(visiblePlacement)!" :width-mm="visiblePlacement.w" :depth-mm="visiblePlacement.h" :stroke-scale="1 / store.zoom" />
@@ -2776,6 +2829,53 @@ function furnitureProduct(o: FurnitureObject) {
       </div>
     </div>
 
+    <!-- 固定屏幕字号，绘制范围限制在画布窗口内。 -->
+    <svg v-if="canvasLabels.length" class="pointer-events-none absolute inset-0 z-[5] h-full w-full overflow-hidden" data-testid="canvas-annotation-labels">
+      <g :transform="`translate(${store.panX} ${store.panY})`">
+        <text
+          v-for="label in canvasLabels"
+          :key="label.id"
+          :data-testid="label.testId"
+          :data-obstacle-label-id="label.obstacleId"
+          :x="label.x"
+          :y="label.y"
+          :transform="viewRotation ? `rotate(${viewRotation} ${label.x} ${label.y})` : undefined"
+          :fill="label.color"
+          :font-size="label.size"
+          :font-weight="label.weight"
+          :text-anchor="label.align || 'middle'"
+        >{{ label.text }}</text>
+      </g>
+    </svg>
+    <OfficeCanvasLayoutDimensions
+      v-if="mode === 'design' && designZone && props.showDimensions"
+      :zone="designZone"
+      :items="dimensionFurniture"
+      :selected-ids="selectedFurnitureIds"
+      :zoom="store.zoom"
+      :view-rotation="viewRotation"
+      :world="worldBounds"
+      :viewport="viewportSize"
+      :pan-x="store.panX"
+      :pan-y="store.panY"
+    />
+    <div v-if="furnitureStatusBadges.length" class="pointer-events-none absolute inset-0 z-[8]" data-testid="furniture-status-badges">
+      <div class="absolute inset-0" :style="{ transform: `translate(${store.panX}px, ${store.panY}px)` }">
+        <span v-for="entry in furnitureStatusBadges" :key="'status-badge-' + entry.item.id"
+          class="absolute flex items-center justify-center rounded-full leading-none font-semibold"
+          :class="[
+            entry.selected ? 'bg-accent text-white' : 'bg-white/90 text-[#78736d] inset-ring-1 inset-ring-[#d6d3d1]',
+            entry.badge && entry.selected ? 'flex-col' : '',
+          ]"
+          :style="furnitureStatusBadgeStyle(entry)" :data-furniture-id="entry.item.id"
+          :data-testid="entry.badge ? 'furniture-group-badge-' + entry.item.id : 'furniture-selection-badge-' + entry.item.id"
+          :title="entry.selected ? '已选品' : '未选品'">
+          <span v-if="entry.badge && entry.selected" class="text-[0.8em]">{{ '✓ ' }}</span>
+          <span>{{ entry.badge || '✓' }}</span>
+        </span>
+      </div>
+    </div>
+
     <div class="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-1.5">
       <div v-if="placing || channelPlacing || selectedFurnitureItems.length || selectedReference" class="flex flex-wrap items-start gap-1.5">
         <div v-if="placing" class="pointer-events-auto ml-auto flex min-w-0 max-w-full items-center gap-2 rounded-md border border-line bg-white px-2 py-1.5 text-xs" @pointerdown.stop>
@@ -2791,7 +2891,7 @@ function furnitureProduct(o: FurnitureObject) {
           <span class="max-w-28 truncate text-xs">{{ selectedReference?.label || (selectedFurnitureItems.length === 1 ? (selectedFurniture?.label || '已选家具模块') : `已选 ${selectedFurnitureItems.length} 件模块`) }}</span>
           <template v-if="!props.readOnly">
             <button class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="旋转 90°（空格）" data-testid="rotate-selection" @click.stop="rotateSelection">旋转 90°<span class="ml-0.5 text-[10px] text-muted">（空格）</span></button>
-            <form v-if="!selectedReference" class="flex flex-none items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
+            <form v-if="!selectedReference" class="flex flex-none select-text items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
               旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="家具旋转角度（度，顺时针为正）" class="w-14 rounded border border-line px-1 py-0.5 text-xs" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotateSelection(true)" @keydown.esc.prevent="discardRotatePreview" @blur="commitRotateSelection()"><span>°</span>
             </form>
             <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="水平镜像" data-testid="mirror-selection" @click.stop="mirrorSelection('x')">水平镜像</button>
@@ -2831,7 +2931,7 @@ function furnitureProduct(o: FurnitureObject) {
     >显示隐藏的泡泡图（{{ hiddenRegions.length }}）</button>
     <!-- 仅在选中泡泡图时显示管理面板；建筑/设施编辑卡优先，避免浮层互相遮挡。 -->
     <div v-if="mode === 'design' && selectedRegion && !selectedFacility && !selectedConstraintArea" class="pointer-events-none absolute bottom-3 left-3 z-20">
-      <div class="pointer-events-auto max-h-[55vh] w-64 max-w-full overflow-y-auto rounded-xl border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751] shadow-panel" data-testid="layout-region-panel" @pointerdown.stop>
+      <div class="pointer-events-auto max-h-[55vh] w-64 max-w-full select-text overflow-y-auto rounded-xl border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751] shadow-panel" data-testid="layout-region-panel" @pointerdown.stop>
         <div class="flex items-center justify-between text-xs font-semibold text-[#4f493f]">
           <span>泡泡图 · {{ designRegions.length }}</span>
           <div class="flex items-center gap-2">
