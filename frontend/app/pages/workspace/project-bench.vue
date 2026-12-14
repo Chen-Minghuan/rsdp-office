@@ -36,7 +36,7 @@ const statusCards = computed(() => [
     </button>
 
     <div v-if="isProjectOverview && workspace.projects.length && workspace.currentProject && workspace.currentFloorId" class="flex min-h-0 flex-1 flex-col xl:flex-row">
-      <div class="flex min-w-0 flex-col xl:min-h-0 xl:flex-1 xl:overflow-y-auto">
+      <div class="project-bench-scroll flex min-w-0 flex-col xl:min-h-0 xl:flex-1 xl:overflow-y-auto">
         <header class="flex flex-none flex-wrap items-center justify-between gap-3">
           <NuxtLink :to="projectBenchPath" class="inline-flex items-center gap-1.5 border border-transparent px-3 py-1 text-sm font-semibold text-accent-ink hover:bg-accent-tint">
             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true" data-slot="icon" class="shrink-0" style="width: 14px; height: 14px; min-width: 14px; min-height: 14px;"><path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18"></path></svg>
@@ -63,7 +63,7 @@ const statusCards = computed(() => [
     </header>
 
     <div v-if="isProjectList" class="flex min-h-0 flex-1 flex-col xl:flex-row">
-      <div class="flex min-w-0 flex-col xl:min-h-0 xl:flex-1">
+      <div class="project-bench-scroll flex min-w-0 flex-col overflow-y-auto xl:min-h-0 xl:flex-1">
         <section class="relative z-0 mb-[5px] grid flex-none grid-cols-2 md:grid-cols-4" aria-label="项目阶段筛选">
           <button v-for="card in statusCards" :key="card.value" type="button" class="flex h-[95px] min-w-0 flex-col justify-center bg-[#eeeeee] px-6 text-left text-[#242424] transition-colors hover:bg-[#e7e7e7] focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60 sm:h-[99px] sm:px-7"
             :aria-pressed="activeStatus === card.value" :disabled="card.count === null" @click="card.count !== null && (activeStatus = card.value)">
@@ -83,3 +83,16 @@ const statusCards = computed(() => [
     </div>
   </div>
 </template>
+
+<style scoped>
+.project-bench-scroll {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.project-bench-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+</style>
