@@ -378,6 +378,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 排版标注从实际/待应用家具的旋转外包占地派生；离墙距离以实际 polygon 射线相交求得，组间距使用共截面的最近相邻家具，紧贴模块不算通道。预览携带 replaceIds，用于排除即将替换的自动组，同时保留人工家具；拖动期间测量当前拖动几何。所有数据为毫米，椅子图例仅示意、不会添加实例。视图角度留在页面相机模型，CSS 变换与指针逆变换共用中心、角度、zoom、屏幕 pan；适屏按旋转范围计算，旋转不触发设计保存或确认失效。见 [LAYOUT-018](tasks/LAYOUT-018-reference-dimensions-and-view-rotation.md)。
 
+画布将毫米锚点经同一相机投影到固定视口，在屏幕像素中绘制标注和选品角标，平移由覆盖层整体应用。外接尺寸、离墙距离和选中家具宽深在低倍率保留显示，组间净距按投影空间大小隐藏文字。见 [LAYOUT-012](tasks/LAYOUT-012-layout-dimensions.md#2026-12-14-pr-99-合并修复)。
+
 ### 效果预览的商品外观附件（RENDER-003）
 
 生图从已保存家具 productId 核验可用商品并读取商品库本地图片，P编号映射家具清单序号，最多两张商品板加布局图。图片缺失/商品失效在供应商调用前阻断。不可变商品附件存于预览 snapshot_json.renderProductReferences，响应拆为 productReferences 与 productImagesUsed，几何 snapshot 投影仍与客户端一致，不引入迁移列。任务保留原图摘要与已发送参考板，旧任务不能冒充使用商品照片；未选品概念预览保持可用。见 [RENDER-003](tasks/RENDER-003-selected-product-image-references.md)。

@@ -53,6 +53,18 @@ export function rotateCanvasVector(point: { x: number; y: number }, degrees: num
   return { x: point.x * Math.cos(angle) - point.y * Math.sin(angle), y: point.x * Math.sin(angle) + point.y * Math.cos(angle) }
 }
 
+/** Project world geometry into viewport pixels using the canvas camera. */
+export function canvasWorldToScreen(point: { x: number; y: number }, viewport: { width: number; height: number }, world: { minX: number; minY: number; width: number; height: number }, camera: { zoom: number; panX: number; panY: number }, rotation = 0) {
+  const local = rotateCanvasVector({
+    x: point.x - world.minX - world.width / 2,
+    y: point.y - world.minY - world.height / 2,
+  }, rotation)
+  return {
+    x: viewport.width / 2 + camera.panX + local.x * camera.zoom,
+    y: viewport.height / 2 + camera.panY + local.y * camera.zoom,
+  }
+}
+
 /** Pointer inversion uses the same center/rotation as CSS; pan remains in screen pixels. */
 export function canvasPointerWorld(point: { x: number; y: number }, viewport: { width: number; height: number }, world: { minX: number; minY: number; width: number; height: number }, camera: { zoom: number; panX: number; panY: number }, rotation = 0) {
   const local = rotateCanvasVector({ x: (point.x - viewport.width / 2 - camera.panX) / camera.zoom, y: (point.y - viewport.height / 2 - camera.panY) / camera.zoom }, -rotation)
