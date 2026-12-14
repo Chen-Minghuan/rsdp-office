@@ -26,7 +26,6 @@ import java.util.regex.Pattern;
 public class RenderPreviewAssetController {
 
     private static final Pattern FILE_NAME = Pattern.compile("(RPRE-[0-9a-fA-F-]{36})(?:-[A-Za-z0-9-]+)?\\.png");
-    private static final long MAX_ASSET_SIZE = 20_000_000;
 
     private final RenderPreviewMapper previewMapper;
     private final OfficeProjectAccessService access;
@@ -64,7 +63,7 @@ public class RenderPreviewAssetController {
         try {
             Path root = Path.of(properties.getStorageDirectory()).toAbsolutePath().toRealPath();
             Path file = root.resolve(filename).toRealPath();
-            if (!file.startsWith(root) || !Files.isRegularFile(file) || Files.size(file) > MAX_ASSET_SIZE) {
+            if (!file.startsWith(root) || !Files.isRegularFile(file)) {
                 return null;
             }
             return file;

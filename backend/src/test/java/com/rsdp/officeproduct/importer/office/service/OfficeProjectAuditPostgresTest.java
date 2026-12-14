@@ -95,16 +95,21 @@ class OfficeProjectAuditPostgresTest {
 
             when(currentUser.currentUser()).thenReturn(user("USR-ADMIN", null, true));
             List<OfficeProjectDto> audited = service.listProjects();
-            assertEquals(Set.of("OPRJ-A", "OPRJ-B"),
+            assertEquals(Set.of("OPRJ-A", "OPRJ-B", "OPRJ-LEGACY"),
                 audited.stream().map(OfficeProjectDto::getProjectId).collect(Collectors.toSet()));
             assertTrue(audited.stream().allMatch(OfficeProjectDto::isAuditView));
             assertEquals(Map.of("OPRJ-A", "工作区甲", "OPRJ-B", "工作区乙"),
-                audited.stream().collect(Collectors.toMap(OfficeProjectDto::getProjectId, OfficeProjectDto::getWorkspaceName)));
+                audited.stream().filter(project -> project.getWorkspaceName() != null)
+                    .collect(Collectors.toMap(OfficeProjectDto::getProjectId, OfficeProjectDto::getWorkspaceName)));
             assertEquals(Set.of("OFLR-A"), floorIds(audited, "OPRJ-A"));
             assertEquals(Set.of("OFLR-B"), floorIds(audited, "OPRJ-B"));
             assertDoesNotThrow(() -> access.requireFloorAccess("OFLR-B"));
             assertThrows(AccessDeniedException.class,
                 () -> access.requirePermission("OPRJ-B", OfficeProjectPermission.EDIT));
+            assertTrue(audited.stream().noneMatch(OfficeProjectDto::isCanManageStatus));
+            assertThrows(AccessDeniedException.class, () -> service.updateStatus("OPRJ-LEGACY", "COMPLETED"));
+            assertThrows(AccessDeniedException.class, () -> access.requireMember("OPRJ-LEGACY"));
+            assertEquals("DESIGNING", projectMapper.selectById("OPRJ-LEGACY").getStatus());
 
             when(currentUser.currentUser()).thenReturn(user("USR-MEMBER", "WS-A", false));
             List<OfficeProjectDto> scopedProjects = service.listProjects();
@@ -136,7 +141,8 @@ class OfficeProjectAuditPostgresTest {
             statement.execute("""
                 insert into office_design_project(project_id, name, status, workspace_id)
                 values ('OPRJ-A', '同名项目', 'DESIGNING', 'WS-A'),
-                       ('OPRJ-B', '同名项目', 'DESIGNING', 'WS-B')
+                       ('OPRJ-B', '同名项目', 'DESIGNING', 'WS-B'),
+                       ('OPRJ-LEGACY', '历史项目', 'DESIGNING', null)
                 """);
             statement.execute("""
                 insert into office_design_floor(floor_id, project_id, name, sort_order)
@@ -144,7 +150,8 @@ class OfficeProjectAuditPostgresTest {
                 """);
             statement.execute("""
                 insert into office_project_member(project_id, user_id, role, permission_flags)
-                values ('OPRJ-A', 'USR-MEMBER', 'COLLABORATOR', 1)
+                values ('OPRJ-A', 'USR-MEMBER', 'COLLABORATOR', 1),
+                       ('OPRJ-LEGACY', 'USR-ADMIN', 'LEADER', 3)
                 """);
         }
     }

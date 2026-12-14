@@ -161,9 +161,10 @@ class OfficeProposalPricingTest {
         localVariant.setPrice(new BigDecimal("980.00"));
         when(locals.byVariantReferences(Set.of(localId))).thenReturn(Map.of());
         when(locals.byVariantReferences("W2", Set.of(localId))).thenReturn(Map.of(localId, localVariant));
+        when(visibility.projectViewMode("W2")).thenReturn("full");
         var catalog = new QuotationCatalog(gateway, locals, links, visibility);
 
-        assertEquals(new BigDecimal("980.00"), catalog.budgetPrices("W2", "full", Set.of(localId)).get(localId));
+        assertEquals(new BigDecimal("980.00"), catalog.budgetPricesForProject("W2", Set.of(localId)).get(localId));
         assertTrue(catalog.budgetPrices("full", Set.of(localId)).isEmpty());
     }
 

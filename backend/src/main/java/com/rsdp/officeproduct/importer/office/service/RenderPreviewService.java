@@ -197,6 +197,12 @@ public class RenderPreviewService {
 
     public ObjectNode get(String projectId,String previewId) {
         project(projectId);id(previewId,"预览 ID");access.requireFloorAccess(projectId);
+        // Admin audits expose the saved status without starting a provider poll or updating the job.
+        if (access.isSystemAdminView()) {
+            RenderPreview entry = previews.findByFloorAndId(projectId, previewId);
+            if (entry == null) throw new BusinessException("效果预览不存在或不属于当前项目");
+            return response(entry);
+        }
         PollStart start=inTransaction(()->beginPoll(projectId,previewId));
         RenderPreview entry=start.entry();
         if(!start.poll())return response(entry);

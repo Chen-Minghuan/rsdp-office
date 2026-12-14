@@ -29,6 +29,9 @@ public interface RenderPreviewMapper {
     @Select("SELECT *, snapshot_json::text AS snapshot_json FROM office_render_preview WHERE preview_id=#{previewId}")
     RenderPreview byId(@Param("previewId") String previewId);
 
+    @Select("SELECT *, snapshot_json::text AS snapshot_json FROM office_render_preview WHERE project_id=#{projectId} AND preview_id=#{previewId}")
+    RenderPreview findByFloorAndId(@Param("projectId") String projectId, @Param("previewId") String previewId);
+
     @Select("SELECT *, snapshot_json::text AS snapshot_json FROM office_render_preview WHERE project_id=#{projectId} AND client_change_id=#{changeId}")
     RenderPreview byChange(@Param("projectId") String projectId, @Param("changeId") String changeId);
 

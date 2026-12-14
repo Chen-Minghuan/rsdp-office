@@ -80,7 +80,8 @@ public class OfficeProjectAccessService {
         if (!enforcementEnabled()) {
             return;
         }
-        if (!canAccessProject(currentUserOrNull(), requireProject(projectId))) {
+        OfficeUser user = currentUserOrNull();
+        if (isSystemAdmin(user) || !canAccessProject(user, requireProject(projectId))) {
             throw new AccessDeniedException("无权访问该项目");
         }
     }
@@ -127,7 +128,7 @@ public class OfficeProjectAccessService {
         }
         OfficeUser user = currentUserOrNull();
         OfficeDesignProject project = requireProject(projectId);
-        if (user == null || !"DEALER".equalsIgnoreCase(user.getRole())
+        if (user == null || isSystemAdmin(user) || !"DEALER".equalsIgnoreCase(user.getRole())
             || !isWorkspaceOwner(user, project.getWorkspaceId())) {
             throw new AccessDeniedException("只有经销商主号可以查看项目报价");
         }
@@ -147,7 +148,7 @@ public class OfficeProjectAccessService {
     public boolean canManageStatus(OfficeDesignProject project, List<OfficeProjectMember> members) {
         if (!enforcementEnabled()) return true;
         OfficeUser user = currentUserOrNull();
-        if (user == null) return false;
+        if (user == null || isSystemAdmin(user)) return false;
         if ("DEALER".equalsIgnoreCase(user.getRole()) && isWorkspaceOwner(user, project.getWorkspaceId())) return true;
         return sameWorkspace(user, project) && members.stream().anyMatch(member ->
             project.getProjectId().equals(member.getProjectId()) && user.getUserId().equals(member.getUserId())

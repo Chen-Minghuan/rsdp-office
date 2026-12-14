@@ -17,8 +17,8 @@ const workspace = useWorkspaceStore()
 const referenceSaveError = ref('')
 
 /** 仅具有项目 EDIT 权限的成员可上传/删除楼层参考图，只读成员不显示编辑入口。 */
-const canEditProject = computed(() => !authEnabled || user.value?.role === 'DEALER'
-  || projectPermissionsFor(props.project, user.value?.userId).includes('EDIT'))
+const canEditProject = computed(() => !props.project.auditView && (!authEnabled || user.value?.role === 'DEALER'
+  || projectPermissionsFor(props.project, user.value?.userId).includes('EDIT')))
 
 /** 楼层级参考图：按当前项目与楼层区分，整体替换保存，成功后回写工作区缓存。 */
 const floorReferences = computed(() => props.project.floors.find(floor => floor.floorId === props.floorId)?.referenceImages ?? [])
@@ -228,7 +228,7 @@ function roomRoute(zoneId: string) {
         </div>
 
         <aside class="overview-files space-y-4" aria-label="楼层图纸与项目需求">
-          <button type="button" class="w-full border border-neutral-300 px-3 py-2 text-left font-semibold text-accent-ink hover:bg-accent-tint" @click="showRequirements = true">项目需求录入与更新</button>
+          <button type="button" class="w-full border border-neutral-300 px-3 py-2 text-left font-semibold text-accent-ink hover:bg-accent-tint" @click="showRequirements = true">{{ canEditProject ? '项目需求录入与更新' : '查看项目需求' }}</button>
           <div class="space-y-2 text-sm">
             <h3 class="font-semibold">当前楼层图纸</h3>
             <template v-if="drawing">
@@ -236,7 +236,7 @@ function roomRoute(zoneId: string) {
               <p class="text-xs text-neutral-600">{{ drawingStatus }}</p>
             </template>
             <p v-else class="text-neutral-600">尚未上传图纸</p>
-            <NuxtLink :to="projectDrawingRoute(floorId)" class="inline-block font-semibold text-accent-ink hover:underline">上传或识别图纸</NuxtLink>
+            <NuxtLink :to="projectDrawingRoute(floorId)" class="inline-block font-semibold text-accent-ink hover:underline">{{ canEditProject ? '上传或识别图纸' : '查看图纸' }}</NuxtLink>
           </div>
           <div class="text-sm">
             <ProjectReferenceImagesEditor :images="floorReferences" heading="楼层参考图" list-mode="names"
@@ -247,7 +247,7 @@ function roomRoute(zoneId: string) {
         </aside>
       </div>
     </section>
-    <CustomerRequirementsDialog v-if="showRequirements" :key="project.projectId" @close="showRequirements = false" />
+    <CustomerRequirementsDialog v-if="showRequirements" :key="project.projectId" :readonly="!canEditProject" @close="showRequirements = false" />
     <ProposalTargetDateDialog v-if="showProposalDate" :date="proposalTargetDate"
       @save="onProposalDateSave" @close="showProposalDate = false" />
   </div>

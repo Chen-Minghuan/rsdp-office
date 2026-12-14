@@ -40,16 +40,20 @@ public class LocalOfficeProductCatalog {
     }
 
     public Map<String, OfficeProductDto> byVariantReferences(Set<String> references) {
-        var user = users.currentUser();
-        return byVariantReferences(user == null ? null : user.getWorkspaceId(), references);
+        return byVariantReferences(references, ids -> rows(null, ids));
     }
 
     /** 按指定工作区取本地规格；管理员巡查其他工作区项目时按项目归属核价。 */
     public Map<String, OfficeProductDto> byVariantReferences(String workspaceId, Set<String> references) {
+        return byVariantReferences(references, ids -> rows(LocalCatalogReader.Scope.catalog(workspaceId), null, ids));
+    }
+
+    private Map<String, OfficeProductDto> byVariantReferences(Set<String> references,
+                                                             Function<Set<String>, List<OfficeProductDto>> load) {
         Set<String> ids = references.stream().filter(LocalProductReference::isLocal)
             .map(LocalProductReference::productId).collect(Collectors.toSet());
         if (ids.isEmpty()) return Map.of();
-        return rows(LocalCatalogReader.Scope.catalog(workspaceId), null, ids).stream()
+        return load.apply(ids).stream()
             .collect(Collectors.toMap(OfficeProductDto::getId, Function.identity()));
     }
 

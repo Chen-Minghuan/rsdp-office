@@ -19,6 +19,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     projects: [] as WorkspaceProject[],
     currentProjectId: '',
     currentFloorId: '',
+    quoteProjectId: '',
     collapsedProjectIds: [] as string[],
     collapsedFloorIds: [] as string[],
     statusOverrides: {} as Record<string, { status: import('~/types/workspace').ProjectStatus, at: number }>,
@@ -125,15 +126,6 @@ export const useWorkspaceStore = defineStore('workspace', {
       if (!floor) return
       this.currentFloorId = floor.floorId
       this.currentProjectId = floor.projectId
-      this.rememberSelection()
-    },
-    selectProjectContext(projectId: string) {
-      const project = this.projects.find(item => item.projectId === projectId)
-      if (!project || this.currentProjectId === project.projectId) return
-      this.currentProjectId = project.projectId
-      if (!project.floors.some(floor => floor.floorId === this.currentFloorId)) {
-        this.currentFloorId = project.floors[0]?.floorId || ''
-      }
       this.rememberSelection()
     },
     async activateFloor(floorId: string, openDrawing = false) {

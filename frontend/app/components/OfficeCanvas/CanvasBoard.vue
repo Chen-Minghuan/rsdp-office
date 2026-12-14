@@ -285,6 +285,7 @@ function channelStyle(entry: { channel: LayoutChannel; rect: LayoutBlocker }) {
 }
 /** 条带光标：设了端点留断的有限通道两轴都可拖（位置 + 走向平移）用 move；贯通通道走向无可动空间，保持垂直走向的 resize 光标。 */
 function channelCursor(channel: LayoutChannel) {
+  if (props.readOnly) return 'cursor-pointer'
   const canTravel = Number.isFinite(channel.startMm) || Number.isFinite(channel.endMm)
   if (canTravel) return 'cursor-move'
   return channel.orientation === 'vertical' ? 'cursor-ew-resize' : 'cursor-ns-resize'
@@ -908,7 +909,7 @@ function onWheel(e: WheelEvent) {
 function onChannelPointerDown(channel: LayoutChannel, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
   // Ctrl/Cmd+左键点条带 = 复制并立即连续放置（浮动编辑卡可能被顶部提示遮挡时的可靠入口）。
-  if (e.ctrlKey || e.metaKey) {
+  if (!props.readOnly && (e.ctrlKey || e.metaKey)) {
     e.preventDefault()
     const zone = designZone.value
     if (zone && store.copyZoneChannel(zone.id, channel.id)) {
@@ -916,13 +917,14 @@ function onChannelPointerDown(channel: LayoutChannel, e: PointerEvent) {
     }
     return
   }
-  const p = point(e)
   // 点选条带即选中通道（与家具/对象选中互斥），拖动提交后选中保持。
   selectedId.value = null
   selectedFurnitureIds.value = []
   selectedRegionId.value = null
   selectedFacilityId.value = null
   selectedChannelId.value = channel.id
+  if (props.readOnly) return
+  const p = point(e)
   drag.value = { mode: 'channel', channelId: channel.id, orientation: channel.orientation, cx: p.x, cy: p.y, ox: channel.offsetMm, dx: 0 }
   canvasWindow.value.setPointerCapture(e.pointerId)
   e.preventDefault()
@@ -930,6 +932,7 @@ function onChannelPointerDown(channel: LayoutChannel, e: PointerEvent) {
 
 /** 宽度拖柄：拖 max 边只改宽度；拖 min 边同时改位置与宽度（远端固定）。净距不变，钳制使禁放带不出包围盒。 */
 function onChannelEdgePointerDown(channel: LayoutChannel, edge: 'min' | 'max', e: PointerEvent) {
+  if (props.readOnly) return
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
   const p = point(e)
   selectedId.value = null
@@ -942,6 +945,7 @@ function onChannelEdgePointerDown(channel: LayoutChannel, edge: 'min' | 'max', e
 
 /** 走向端点拖柄（LAYOUT-040）：min=走向起点、max=终点；ox 记录按下时该端的有效值（缺省端取包围盒边界），拖动经 clampChannelTravelEndpoint 钳制，拖回边界恢复贯通。 */
 function onChannelTravelPointerDown(channel: LayoutChannel, edge: 'min' | 'max', e: PointerEvent) {
+  if (props.readOnly) return
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value || !designZone.value) return
   const span = channelTravelSpan(designZone.value, channel)
   if (!span) return
@@ -2243,16 +2247,16 @@ function furnitureProduct(o: FurnitureObject) {
           <button class="font-normal text-bronze underline" aria-label="移除选中通道" @click="removeSelectedChannel">移除</button>
         </div>
       </div>
-      <div class="grid grid-cols-2 gap-1.5 mt-2">
+      <fieldset :disabled="props.readOnly" class="grid min-w-0 grid-cols-2 gap-1.5 mt-2">
         <label>宽度 mm<input :value="selectedChannel.widthMm" type="number" min="1" step="100" aria-label="通道属性宽度（毫米）" class="w-full border border-line px-1" @change="updateSelectedChannel({ widthMm: Math.max(1, Number(($event.target as HTMLInputElement).value) || selectedChannel!.widthMm) })"></label>
         <label>两侧净距 mm<input :value="selectedChannel.clearanceMm || 0" type="number" min="0" step="50" aria-label="通道属性净距（毫米）" class="w-full border border-line px-1" @change="updateSelectedChannel({ clearanceMm: Math.max(0, Number(($event.target as HTMLInputElement).value) || 0) })"></label>
         <label class="col-span-2">位置 mm（{{ selectedChannel.orientation === 'vertical' ? '距左' : '距上' }}）<input :value="Math.round(selectedChannel.offsetMm - (selectedChannel.orientation === 'vertical' ? designZoneBounds.minX : designZoneBounds.minY))" type="number" step="100" aria-label="通道属性位置（毫米）" class="w-full border border-line px-1" @change="updateSelectedChannel({ offsetMm: Number(($event.target as HTMLInputElement).value) + (selectedChannel!.orientation === 'vertical' ? designZoneBounds!.minX : designZoneBounds!.minY) })"></label>
         <label :title="'沿走向相对' + (selectedChannel.orientation === 'vertical' ? '上侧' : '左侧') + '，留空=贯通'">起点 mm（空=贯通）<input :value="selectedChannel.startMm === undefined ? '' : Math.round(selectedChannel.startMm - (selectedChannel.orientation === 'vertical' ? designZoneBounds.minY : designZoneBounds.minX))" type="number" step="100" aria-label="通道属性起点（毫米）" class="w-full border border-line px-1" @change="updateSelectedChannel({ startMm: ($event.target as HTMLInputElement).value === '' ? undefined : Number(($event.target as HTMLInputElement).value) + (selectedChannel!.orientation === 'vertical' ? designZoneBounds!.minY : designZoneBounds!.minX) })"></label>
         <label :title="'沿走向相对' + (selectedChannel.orientation === 'vertical' ? '上侧' : '左侧') + '，留空=贯通'">终点 mm（空=贯通）<input :value="selectedChannel.endMm === undefined ? '' : Math.round(selectedChannel.endMm - (selectedChannel.orientation === 'vertical' ? designZoneBounds.minY : designZoneBounds.minX))" type="number" step="100" aria-label="通道属性终点（毫米）" class="w-full border border-line px-1" @change="updateSelectedChannel({ endMm: ($event.target as HTMLInputElement).value === '' ? undefined : Number(($event.target as HTMLInputElement).value) + (selectedChannel!.orientation === 'vertical' ? designZoneBounds!.minY : designZoneBounds!.minX) })"></label>
-      </div>
-      <label v-if="selectedChannel.orientation === 'vertical'" class="mt-1.5 block"><input :checked="!!selectedChannel.fromSecondRow" type="checkbox" aria-label="通道属性首排不断开" @change="updateSelectedChannel({ fromSecondRow: ($event.target as HTMLInputElement).checked })"> 仅从二排起（首排桌列不断开）</label>
+        <label v-if="selectedChannel.orientation === 'vertical'" class="col-span-2"><input :checked="!!selectedChannel.fromSecondRow" type="checkbox" aria-label="通道属性首排不断开" @change="updateSelectedChannel({ fromSecondRow: ($event.target as HTMLInputElement).checked })"> 仅从二排起（首排桌列不断开）</label>
+      </fieldset>
       <p v-if="selectedChannel.widthMm < CHANNEL_WIDTH_HINT_MM" data-testid="channel-editor-width-hint" class="mt-1 text-[10px] text-amber-600">宽度低于 {{ CHANNEL_WIDTH_HINT_MM }}mm 通行提示阈值（策略提示，非规范强制）</p>
-      <p class="mt-1 text-[10px] text-muted">起点/终点沿走向相对{{ selectedChannel.orientation === 'vertical' ? '上侧' : '左侧' }} · Ctrl/Cmd+左键点条带复制并放置 · Delete 移除 · Esc 取消选中 · 两端紫色手柄调起止（拖到边界恢复贯通）</p>
+      <p v-if="!props.readOnly" class="mt-1 text-[10px] text-muted">起点/终点沿走向相对{{ selectedChannel.orientation === 'vertical' ? '上侧' : '左侧' }} · Ctrl/Cmd+左键点条带复制并放置 · Delete 移除 · Esc 取消选中 · 两端紫色手柄调起止（拖到边界恢复贯通）</p>
     </div>
     <div
       ref="board"
@@ -2561,13 +2565,13 @@ function furnitureProduct(o: FurnitureObject) {
             :data-channel-id="entry.channel.id"
             class="pointer-events-auto absolute select-none"
             :class="channelCursor(entry.channel)"
-            :title="`通道 ${entry.channel.widthMm} mm${entry.channel.clearanceMm ? ` + 两侧净距 ${entry.channel.clearanceMm} mm` : ''}${entry.channel.fromSecondRow && entry.channel.orientation === 'vertical' ? ' · 仅从二排起' : ''} · 拖动调整位置${Number.isFinite(entry.channel.startMm) || Number.isFinite(entry.channel.endMm) ? '（含沿走向平移）' : ''}，选中后拖两侧手柄改宽度、拖两端手柄改起止 · Ctrl/Cmd+左键复制并放置`"
+            :title="`通道 ${entry.channel.widthMm} mm${entry.channel.clearanceMm ? ` + 两侧净距 ${entry.channel.clearanceMm} mm` : ''}${entry.channel.fromSecondRow && entry.channel.orientation === 'vertical' ? ' · 仅从二排起' : ''}${props.readOnly ? '' : ` · 拖动调整位置${Number.isFinite(entry.channel.startMm) || Number.isFinite(entry.channel.endMm) ? '（含沿走向平移）' : ''}，选中后拖两侧手柄改宽度、拖两端手柄改起止 · Ctrl/Cmd+左键复制并放置`}`"
             :style="channelStyle(entry)"
             @pointerdown.stop="onChannelPointerDown(entry.channel, $event)"
           >
             <span v-if="entry.primary" class="absolute left-1/2 -translate-x-1/2 whitespace-nowrap font-semibold pointer-events-none" :style="{ top: 4 / store.zoom + 'px', fontSize: 11 / store.zoom + 'px', color: 'var(--color-accent)' }">通道 {{ entry.channel.widthMm }}{{ entry.channel.clearanceMm ? `+2×${entry.channel.clearanceMm}` : '' }}{{ entry.channel.fromSecondRow && entry.channel.orientation === 'vertical' ? ' · 二排起' : '' }}</span>
             <!-- 选中后显示宽度拖柄（恒定屏幕尺寸，挂在最大分段上） -->
-            <template v-if="entry.primary && selectedChannelId === entry.channel.id">
+            <template v-if="!props.readOnly && entry.primary && selectedChannelId === entry.channel.id">
               <div
                 v-for="edge in (['min', 'max'] as const)"
                 :key="edge"

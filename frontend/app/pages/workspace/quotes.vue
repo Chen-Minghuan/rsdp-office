@@ -138,9 +138,10 @@ function selectAccessibleProject() {
 }
 
 watch(projects, selectAccessibleProject)
+watch([auditView, projectId], ([auditing, id]) => { workspace.quoteProjectId = auditing ? id : '' })
+onUnmounted(() => { workspace.quoteProjectId = '' })
 
 watch(projectId, (value, previous) => {
-  if (value) workspace.selectProjectContext(value)
   if (value !== previous) {
     resetFees()
     record.value = null
@@ -541,7 +542,7 @@ function modeLabel() {
     <header class="mb-4">
       <h1 class="text-lg font-bold">商品报价</h1>
       <p v-if="auditView" class="mt-1 text-xs font-semibold text-bronze-dark">
-        只读查看：{{ workspace.currentProject?.workspaceName || '未归属工作区' }} · 管理员巡查视图，不能确认、调整或导出报价。
+        只读查看：{{ currentProject?.workspaceName || '未归属工作区' }} · 管理员巡查视图，不能确认、调整或导出报价。
       </p>
       <p v-if="canPrice" class="mt-1 text-xs text-muted">
         按项目楼层与空间汇总已选商品，支持试算成交价、调整数量和费用。

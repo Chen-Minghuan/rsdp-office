@@ -26,7 +26,7 @@ import static org.mockito.ArgumentMatchers.any;
 
 class OfficeCatalogLinksTest {
     @Test
-    void administratorCombinesConfirmedLinksAcrossConfiguredWorkspaces() throws Exception {
+    void auditUsesProjectCatalogScopeWithoutChangingAdministratorCatalog() throws Exception {
         String key = "test-office-catalog-link-read-key-only";
         String localA = "bdb492de-b39d-4971-8013-1df70936c8b2";
         String localB = "407cf73d-579f-4f4e-a394-963e85f74837";
@@ -36,11 +36,13 @@ class OfficeCatalogLinksTest {
             hits.incrementAndGet();
             String query = exchange.getRequestURI().getRawQuery();
             boolean workspaceB = "workspaceId=WS-B".equals(query);
-            boolean allowed = (workspaceB || "workspaceId=WS-A".equals(query))
+            boolean factory = "workspaceId=WS-F".equals(query);
+            boolean allowed = (workspaceB || factory || "workspaceId=WS-A".equals(query))
                 && key.equals(exchange.getRequestHeaders().getFirst("X-Office-Link-Key"));
+            String rspuId = factory ? "RSPU-F" : workspaceB ? "RSPU-B" : "RSPU-A";
             byte[] body = """
                 {"code":200,"data":{"links":[{"localProductId":"%s","rspuId":"%s","variants":{}}]}}
-                """.formatted(workspaceB ? localB : localA, workspaceB ? "RSPU-B" : "RSPU-A").getBytes(StandardCharsets.UTF_8);
+                """.formatted(workspaceB ? localB : localA, rspuId).getBytes(StandardCharsets.UTF_8);
             try (exchange) {
                 exchange.sendResponseHeaders(allowed ? 200 : 403, body.length);
                 exchange.getResponseBody().write(body);
@@ -54,19 +56,30 @@ class OfficeCatalogLinksTest {
         var main = new RsdpMainProperties();
         main.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
         var catalog = mock(LocalCatalogReader.class);
-        when(catalog.originWorkspaces(any())).thenReturn(Set.of("WS-A", "WS-B"));
-        var links = new OfficeCatalogLinks(users, main, new ObjectMapper(), catalog, key, "WS-A", "WS-B");
+        when(catalog.originWorkspaces(any())).thenAnswer(call -> {
+            LocalCatalogReader.Scope scope = call.getArgument(0);
+            if (scope.allWorkspaces()) return Set.of("WS-A", "WS-B", "WS-F");
+            if ("WS-F".equals(scope.workspaceId())) return Set.of("WS-F");
+            return scope.sharedDealers() ? Set.of("WS-A", "WS-B") : Set.of(scope.workspaceId());
+        });
+        var links = new OfficeCatalogLinks(users, main, new ObjectMapper(), catalog, key, "WS-A,WS-F", "WS-B");
         try {
             RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
-            assertEquals(Set.of("RSPU-A", "RSPU-B"), links.hiddenRspuIds());
+            assertEquals(Set.of("RSPU-A", "RSPU-B", "RSPU-F"), links.hiddenRspuIds());
             assertEquals(List.of(new OfficeCatalogLinks.Replacement(localB, null)), links.replacements("RSPU-B", null));
-            assertEquals(2, hits.get());
+            assertEquals(3, hits.get());
+
+            assertEquals(Set.of(), links.hiddenForProject(""));
+            assertEquals(Set.of("RSPU-A", "RSPU-B"), links.hiddenForProject("WS-A"));
+            assertEquals(Set.of("RSPU-A", "RSPU-B"), links.hiddenForProject("WS-B"));
+            assertEquals(Set.of("RSPU-F"), links.hiddenForProject("WS-F"));
+            assertEquals(6, hits.get());
 
             user.setIsSystemAdmin(false);
             user.setWorkspaceId("WS-A");
             RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
             assertEquals(Set.of("RSPU-A", "RSPU-B"), links.hiddenRspuIds());
-            assertEquals(4, hits.get());
+            assertEquals(8, hits.get());
         } finally {
             RequestContextHolder.resetRequestAttributes();
             server.stop(0);

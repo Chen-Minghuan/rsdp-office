@@ -341,6 +341,17 @@ class OfficeProjectAccessServiceTest {
         assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
     }
 
+    @Test void systemAdminWithLegacyLeaderMembershipStillAuditsReadOnly() {
+        addProject("P1", null);
+        addMember("P1", "USR-ADMIN", "LEADER");
+        enforcementOnAdmin("USR-ADMIN");
+
+        assertDoesNotThrow(() -> access.requireProjectRead("P1"));
+        assertFalse(access.canManageStatus(projects.get("P1"), members));
+        assertThrows(AccessDeniedException.class, () -> access.requireStatusManager("P1"));
+        assertThrows(AccessDeniedException.class, () -> access.requireMember("P1"));
+    }
+
     private List<String> params(QueryWrapper<?> query) {
         query.getSqlSegment();
         return query.getParamNameValuePairs().values().stream().flatMap(value -> {

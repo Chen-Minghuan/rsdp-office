@@ -131,12 +131,11 @@ public class OfficeProjectService {
         Map<String, List<OfficeProjectMember>> membersByProject = membersByProject(projectIds);
         Map<String, OfficeUser> usersById = usersById(membersByProject);
         Map<String, String> workspaceNames = workspaceNamesByProject(projects);
-        Map<String, ProjectBudget> budgets = includeBudget ? budgetsByProject(projects, floors) : Map.of();
+        boolean auditView = accessService.isSystemAdminView();
+        Map<String, ProjectBudget> budgets = includeBudget ? budgetsByProject(projects, floors, auditView) : Map.of();
         Set<String> confirmedFloorIds = confirmedFloorIds(floors);
         Map<String, List<String>> zoneIdsByFloor = zoneIdsByFloor(floors);
         Map<String, Map<String, Integer>> cartQtyByZoneByFloor = cartQtyByZoneByFloor(floors);
-        // 每个请求只解析一次当前用户，避免列表逐项目查询会话身份。
-        boolean auditView = accessService.isSystemAdminView();
         return projects.stream()
             .map(project -> {
                 List<OfficeDesignFloor> projectFloors = floorsByProject.getOrDefault(project.getProjectId(), List.of());
@@ -175,7 +174,7 @@ public class OfficeProjectService {
         List<String> projectIds = projects.stream().map(OfficeDesignProject::getProjectId).toList();
         if (projectIds.isEmpty()) return Map.of();
 
-        return budgetsByProject(projects, floorsByProjectIds(projectIds)).entrySet().stream()
+        return budgetsByProject(projects, floorsByProjectIds(projectIds), accessService.isSystemAdminView()).entrySet().stream()
             .collect(Collectors.toMap(Map.Entry::getKey,
                 entry -> new OfficeProjectBudgetDto(entry.getValue().total(), entry.getValue().status())));
     }
@@ -195,12 +194,14 @@ public class OfficeProjectService {
             .in("project_id", projectIds).orderByAsc("sort_order").orderByAsc("created_at").orderByAsc("floor_id"));
     }
 
-    private Map<String, ProjectBudget> budgetsByProject(List<OfficeDesignProject> projects, List<OfficeDesignFloor> floors) {
+    private Map<String, ProjectBudget> budgetsByProject(List<OfficeDesignProject> projects, List<OfficeDesignFloor> floors,
+                                                         boolean auditView) {
         Map<String, ProjectBudget> budgets = new HashMap<>();
         Map<String, String> workspaceIdByProject = new HashMap<>();
         projects.forEach(project -> {
             budgets.put(project.getProjectId(), ProjectBudget.complete());
-            workspaceIdByProject.put(project.getProjectId(), project.getWorkspaceId());
+            String workspaceId = project.getWorkspaceId();
+            workspaceIdByProject.put(project.getProjectId(), auditView && StringUtils.hasText(workspaceId) ? workspaceId : "");
         });
         if (floors.isEmpty()) {
             return budgets;
@@ -213,39 +214,24 @@ public class OfficeProjectService {
             return budgets;
         }
 
-        // 本地商品按项目所属工作区取参考价：管理员巡查其他工作区的项目时没有自己的工作区，
-        // 不能沿用当前账号的工作区解析，否则预算会显示待补价。
+        // 巡查按项目所属工作区分批核价。普通成员沿用会话的目录范围和一次批量查价。
         Map<String, Set<String>> variantIdsByWorkspace = new HashMap<>();
-        Set<String> projectIdsWithCart = new HashSet<>();
         for (OfficeCart cart : carts) {
             String projectId = projectIdByFloorId.get(cart.getProjectId());
             if (projectId == null || cart.getQty() == null || cart.getQty() <= 0 || !StringUtils.hasText(cart.getProductId())) {
                 continue;
             }
-            projectIdsWithCart.add(projectId);
-            variantIdsByWorkspace.computeIfAbsent(workspaceKey(workspaceIdByProject.get(projectId)),
+            variantIdsByWorkspace.computeIfAbsent(workspaceIdByProject.get(projectId),
                 ignored -> new HashSet<>()).add(cart.getProductId());
-        }
-        if (variantIdsByWorkspace.isEmpty()) {
-            return budgets;
-        }
-
-        String view;
-        try {
-            view = sharedCatalogService.resolveViewMode();
-        } catch (RuntimeException catalogUnavailable) {
-            log.warn("项目预算读取商品目录失败，将展示为不可用: {}", catalogUnavailable.getMessage());
-            projectIdsWithCart.forEach(projectId -> budgets.put(projectId, ProjectBudget.unavailable()));
-            return budgets;
         }
 
         Map<String, Map<String, BigDecimal>> pricesByWorkspace = new HashMap<>();
         Set<String> failedWorkspaces = new HashSet<>();
         for (Map.Entry<String, Set<String>> entry : variantIdsByWorkspace.entrySet()) {
             try {
-                pricesByWorkspace.put(entry.getKey(), entry.getKey().isEmpty()
-                    ? catalog.budgetPrices(view, entry.getValue())
-                    : catalog.budgetPrices(entry.getKey(), view, entry.getValue()));
+                pricesByWorkspace.put(entry.getKey(), auditView
+                    ? catalog.budgetPricesForProject(entry.getKey(), entry.getValue())
+                    : catalog.budgetPrices(sharedCatalogService.resolveViewMode(), entry.getValue()));
             } catch (RuntimeException catalogUnavailable) {
                 log.warn("项目预算批量查价失败（工作区 {}），将展示为不可用: {}", entry.getKey(), catalogUnavailable.getMessage());
                 failedWorkspaces.add(entry.getKey());
@@ -257,12 +243,13 @@ public class OfficeProjectService {
             if (projectId == null || cart.getQty() == null || cart.getQty() <= 0) {
                 continue;
             }
-            String workspaceKey = workspaceKey(workspaceIdByProject.get(projectId));
+            String workspaceKey = workspaceIdByProject.get(projectId);
             if (failedWorkspaces.contains(workspaceKey)) {
                 budgets.computeIfPresent(projectId, (ignored, budget) -> budget.unavailable());
                 continue;
             }
-            BigDecimal price = pricesByWorkspace.getOrDefault(workspaceKey, Map.of()).get(cart.getProductId());
+            BigDecimal price = StringUtils.hasText(cart.getProductId())
+                ? pricesByWorkspace.getOrDefault(workspaceKey, Map.of()).get(cart.getProductId()) : null;
             if (price == null) {
                 budgets.computeIfPresent(projectId, (ignored, budget) -> budget.pendingPricing());
                 continue;
@@ -270,11 +257,6 @@ public class OfficeProjectService {
             budgets.computeIfPresent(projectId, (ignored, budget) -> budget.add(price.multiply(BigDecimal.valueOf(cart.getQty()))));
         }
         return budgets;
-    }
-
-    /** 无工作区项目沿用当前账号工作区核价；空串作为按工作区分组的键。 */
-    private static String workspaceKey(String workspaceId) {
-        return StringUtils.hasText(workspaceId) ? workspaceId : "";
     }
 
     @Transactional

@@ -9,10 +9,17 @@ import com.rsdp.officeproduct.importer.office.entity.RenderPreview;
 import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.http.MediaType;
 
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -66,5 +73,31 @@ class ProjectAssetControllersTest {
 
         assertEquals(404, controller.image(preview.getPreviewId() + "-space-guide-reference.png")
             .getStatusCode().value());
+    }
+
+    @Test
+    void authorizedRenderAssetCanExceedTheProviderDownloadLimit(@TempDir Path storage) throws IOException {
+        var preview = new RenderPreview();
+        preview.setPreviewId("RPRE-11111111-1111-1111-1111-111111111111");
+        preview.setProjectId("FLOOR-2");
+        var previewMapper = mock(RenderPreviewMapper.class);
+        when(previewMapper.byId(preview.getPreviewId())).thenReturn(preview);
+        var access = mock(OfficeProjectAccessService.class);
+        var properties = new RenderProperties();
+        properties.setStorageDirectory(storage.toString());
+        String filename = preview.getPreviewId() + ".png";
+        long storedSize = 20_000_001;
+        try (var file = new RandomAccessFile(storage.resolve(filename).toFile(), "rw")) {
+            file.setLength(storedSize);
+        }
+
+        var response = new RenderPreviewAssetController(previewMapper, access, properties).image(filename);
+
+        verify(access).requireFloorAccess("FLOOR-2");
+        assertEquals(200, response.getStatusCode().value());
+        assertEquals(MediaType.IMAGE_PNG, response.getHeaders().getContentType());
+        assertEquals("no-store", response.getHeaders().getCacheControl());
+        var resource = assertInstanceOf(FileSystemResource.class, response.getBody());
+        assertEquals(storedSize, resource.contentLength());
     }
 }

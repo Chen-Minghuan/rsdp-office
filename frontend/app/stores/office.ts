@@ -438,7 +438,8 @@ export const useOfficeStore = defineStore('office', {
         const zoneAnalysisId = this.zones.find(zone => zone.sourceAnalysisId)?.sourceAnalysisId
         const restoreAnalysisId = currentDrawing.analysisId
           || (!currentDrawing.drawingId ? zoneAnalysisId : undefined)
-        if (restoreAnalysisId && this.zones.some(zone => zone.sourceAnalysisId === restoreAnalysisId)) {
+        const emptyAppliedDraft = this.blank && !this.zones.length && currentDrawing.appliedAnalysisId === restoreAnalysisId
+        if (restoreAnalysisId && (emptyAppliedDraft || this.zones.some(zone => zone.sourceAnalysisId === restoreAnalysisId))) {
           try {
             const snapshot = await useFloorPlanApi().getFloorPlan(restoreAnalysisId)
             if (this.workspaceId === workspaceId && storageScope === useAuth().storageScope.value
@@ -1023,6 +1024,7 @@ export const useOfficeStore = defineStore('office', {
       return null
     },
     moveObject(id: string, x: number, y: number) {
+      if (!canEditFloor(this.workspaceId)) return
       const o = this.objects.find((o) => o.id === id)
       if (!o) return
       if (o.kind === 'zone' && o.polygon?.length) {

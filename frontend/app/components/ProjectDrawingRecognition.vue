@@ -12,7 +12,8 @@ const workspace = useWorkspaceStore()
 const api = useOfficeApi()
 const auth = useAuth()
 // 系统管理员巡查视图没有项目 EDIT；图纸页只保留浏览、识别结果与进入画布。
-const canEdit = computed(() => !workspace.currentProject?.auditView && (!authEnabled || auth.user.value?.role === 'DEALER'
+const auditView = computed(() => workspace.currentProject?.auditView === true)
+const canEdit = computed(() => !auditView.value && (!authEnabled || auth.user.value?.role === 'DEALER'
   || projectPermissionsFor(workspace.currentProject, auth.user.value?.userId).includes('EDIT')))
 const floorPlanApi = useFloorPlanApi()
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -45,12 +46,16 @@ function forgetRecognitionTask() {
 async function pollRecognition(id: string, ticket: number) {
   if (disposed || ticket !== recognitionSequence || analysisId.value !== id) return
   recognitionPoll = undefined
+  const auditFloor = auditView.value ? api.projectId : undefined
   try {
     const detail = await floorPlanApi.getFloorPlan(id)
     if (disposed || ticket !== recognitionSequence || analysisId.value !== id) return
+    if (auditFloor && (detail.analysisId !== id || (detail.projectId && detail.projectId !== auditFloor))) {
+      throw new Error('识别结果与当前楼层图纸不一致')
+    }
     const reveal = !recognitionResult.value || (!recognitionResult.value.previewUrl && detail.previewUrl)
     recognitionResult.value = detail
-    if (reveal) {
+    if (reveal && !auditFloor) {
       await nextTick()
       if (disposed || ticket !== recognitionSequence) return
       recognitionPanel.value?.scrollIntoView({ block: 'start' })
@@ -58,14 +63,14 @@ async function pollRecognition(id: string, ticket: number) {
     if (detail.status === 'failed') {
       parseError.value = detail.errorMessage || '图纸识别失败'
       isParsing.value = false
-      sessionStorage.removeItem(taskStorageKey())
+      if (!auditFloor) sessionStorage.removeItem(taskStorageKey())
       return
     }
     if (isRecognitionRunning(detail)) {
       recognitionPoll = setTimeout(() => pollRecognition(id, ticket), 1000)
     } else {
       isParsing.value = false
-      sessionStorage.removeItem(taskStorageKey())
+      if (!auditFloor) sessionStorage.removeItem(taskStorageKey())
     }
   } catch (error) {
     if (disposed || ticket !== recognitionSequence) return
@@ -82,9 +87,34 @@ function resumeRecognition() {
   void pollRecognition(analysisId.value, ++recognitionSequence)
 }
 
+const savedAuditAnalysisId = computed(() => {
+  const drawing = store.files[0]
+  if (!drawing) return undefined
+  if (drawing.analysisId) return drawing.analysisId
+  const plan = store.floorPlan
+  if (!drawing.drawingId && plan?.inputMode !== 'manual' && drawingMatchesPlan(drawing, plan)) return plan?.analysisId
+})
+
 onMounted(() => {
+  watch([auditView, () => store.initialized, () => api.projectId, savedAuditAnalysisId], ([audit, ready, floorId, id]) => {
+    if (!audit) return
+    clearTimeout(recognitionPoll)
+    recognitionSequence++
+    recognitionResult.value = null
+    parseError.value = null
+    isParsing.value = false
+    analysisId.value = ready && floorId === store.workspaceId ? id ?? null : null
+    if (!analysisId.value) return
+    const plan = store.floorPlan
+    if (plan?.analysisId === analysisId.value && (!plan.projectId || plan.projectId === floorId)
+      && !isRecognitionRunning(plan) && plan.status !== 'failed') {
+      recognitionResult.value = plan
+      return
+    }
+    resumeRecognition()
+  }, { immediate: true })
   watch(() => store.initialized, ready => {
-    if (!ready || isParsing.value) return
+    if (!ready || !canEdit.value || isParsing.value) return
     try {
       const task = JSON.parse(sessionStorage.getItem(taskStorageKey()) || 'null')
       const drawing = store.files[0]
@@ -416,6 +446,7 @@ async function applyRecognitionToCanvas() {
 
 const canOpenCurrentDrawing = computed(() => {
   const drawing = store.files[0]
+  if (auditView.value) return store.initialized && drawingMatchesPlan(drawing, store.floorPlan)
   return !isUploading.value && !isApplying.value && (!isParsing.value || !!analysisId.value)
     && (!!drawing?.analysisId || drawingMatchesPlan(drawing, store.floorPlan))
 })
@@ -556,7 +587,7 @@ async function startHandDrawing() {
               {{ statusText(recognitionResult.parseStatus) }}
             </span>
             <span v-else-if="isParsing || hasRunningResult" class="text-xs text-muted">后台处理中</span>
-            <span v-else class="text-xs text-muted">选择文件点击「识别图纸」</span>
+            <span v-else class="text-xs text-muted">{{ auditView ? '当前图纸暂无识别结果' : '选择文件点击「识别图纸」' }}</span>
           </div>
 
           <RecognitionProgress v-if="isParsing || recognitionResult?.processing" :progress="recognitionResult?.processing" :pending="isParsing || hasRunningResult" />
@@ -570,7 +601,8 @@ async function startHandDrawing() {
           <div v-if="!recognitionResult && !parseError" class="flex-1 grid place-items-center text-center py-8 text-xs text-[#958f87] bg-[#faf9f7] rounded-xl border border-dashed border-line">
             <div>
               <AppIcon name="photo" size="8" class="mx-auto mb-2 text-muted" />
-              上传 PDF/PNG 或 CAD 后点击识别<br>将解析房间、面积与空间布局
+              <template v-if="auditView">识别完成后可查看图纸预览和房间明细。</template>
+              <template v-else>上传 PDF/PNG 或 CAD 后点击识别<br>将解析房间、面积与空间布局</template>
             </div>
           </div>
 
@@ -690,7 +722,7 @@ async function startHandDrawing() {
       <button v-if="canEdit" class="px-4 py-2.5 rounded-lg text-xs font-semibold border border-line hover:bg-[#f7f3ef]" :disabled="uploadBusy" @click="!uploadBusy && fileInput?.click()">
         <AppIcon name="upload" size="3" /> {{ store.files.length ? '更换图纸' : '上传图纸' }}
       </button>
-      <button :disabled="!canOpenCurrentDrawing" :title="canOpenCurrentDrawing ? undefined : '请先识别当前图纸'" class="px-5 py-2.5 rounded-lg text-xs font-semibold text-white bg-bronze hover:bg-bronze-dark flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed" @click="enterCurrentDrawing">
+      <button :disabled="!canOpenCurrentDrawing" :title="canOpenCurrentDrawing ? undefined : auditView ? '当前图纸尚未应用到空间' : '请先识别当前图纸'" class="px-5 py-2.5 rounded-lg text-xs font-semibold text-white bg-bronze hover:bg-bronze-dark flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed" @click="enterCurrentDrawing">
         进入空间总览 <AppIcon name="arrowRight" size="4" />
       </button>
     </div>
