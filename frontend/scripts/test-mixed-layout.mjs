@@ -36,6 +36,7 @@ const collisionUrl = await moduleUrl('../app/utils/meetingFurnitureCollision.ts'
 const { officeFurnitureFootprintWithinRoom, officePlacementHardProblem } = await import(await moduleUrl('../app/utils/officeManualPlacement.ts', {
   '~/utils/officeAutoLayout': autoUrl, '~/utils/manualFurniture': manualUrl, '~/utils/helpers': helpersUrl,
   './spatial/obstacles': obstaclesUrl, './spatial/layoutRegions': regionsUrl, './layoutConstraints': constraintsUrl,
+  './layoutChannels': channelsUrl,
   './meetingFurnitureCollision': collisionUrl, './meetingRingTable': ringUrl, './furnitureFootprint': footprintUrl,
 }))
 const facilitiesUrl = await moduleUrl('../app/utils/spatial/facilities.ts', { './review': reviewUrl })
