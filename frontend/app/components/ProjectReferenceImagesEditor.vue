@@ -31,7 +31,7 @@ const uploadButtonLabel = computed(() => {
   return `上传${props.itemLabel}`
 })
 
-const uploadButtonClass = computed(() => props.listMode === 'names' || props.listMode === 'cards'
+const uploadButtonClass = computed(() => props.listMode === 'names'
   ? 'inline-block text-left font-semibold text-accent-ink hover:underline disabled:opacity-50'
   : 'inline-flex items-center gap-2 rounded-xl border border-line px-4 py-2.5 text-sm font-semibold hover:bg-cream disabled:opacity-50')
 
@@ -96,7 +96,7 @@ function keepOnlyImage(index: number) {
     <p v-if="hasOverflow" data-testid="reference-image-overflow-hint"
       class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
       <template v-if="max === 1">
-        当前共有 {{ images.length }} 张历史{{ itemLabel }}，现仅支持保留 1 张：请点击某张图片的「保留此图」，或直接点击下方「替换{{ itemLabel }}」覆盖。
+        当前共有 {{ images.length }} 张历史{{ itemLabel }}，现仅支持保留 1 张：请点击某张图片的「保留此图」，或直接点击「替换{{ itemLabel }}」覆盖。
       </template>
       <template v-else>
         当前共有 {{ images.length }} 张{{ itemLabel }}，最多保留 {{ max }} 张，请先删除多余图片。

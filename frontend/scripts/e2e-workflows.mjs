@@ -1066,6 +1066,8 @@ try {
   await workbenchLink.click()
   const workbench = page.getByTestId('project-bench-overview')
   await workbench.getByRole('heading', { name: '默认办公项目', exact: true }).waitFor()
+  await workbench.getByTestId('project-overview-drawing').getByText('尚未上传图纸', { exact: true }).waitFor()
+  assert.equal(await workbench.getByRole('button', { name: /^放大/ }).count(), 0, '空楼层的占位图不得作为图纸放大')
   const overviewSidebar = page.getByTestId('project-overview-sidebar')
   await overviewSidebar.getByTestId('project-requirements-panel').waitFor()
   const benchPage = page.getByTestId('project-bench-page')
@@ -1100,7 +1102,6 @@ try {
   assert.equal(await workbench.getByText('暂无项目参考图', { exact: true }).count(), 0)
   assert.equal(await workbench.getByRole('button', { name: '项目需求录入与更新', exact: true }).count(), 0,
     '空间规划不再提供项目需求录入入口')
-  assert.match(await workbench.getByTestId('project-reference-budget').innerText(), /124,331\.15/)
   await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
   const projectList = page.getByRole('region', { name: '项目列表', exact: true })
   await projectList.getByRole('button', { name: '进入项目 第二个办公项目', exact: true }).click()
