@@ -41,6 +41,7 @@ try {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/v1/office/projects') return route.fulfill({ json: { code: 200, data: [{
       projectId: 'OFFICE-PROJECT-001', name: '家具图例测试',
+      leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] },
       floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
     }] } })
     const data = path.endsWith('/floor-plan/MODULE-TEST') ? source : path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : []
@@ -147,11 +148,11 @@ try {
   await page.screenshot({ path: outDir + '/01-shared-legend.png' })
   const beforeInvalid = await furniture()
   await width().fill('0')
-  assert.ok(await page.getByTestId('apply-layout').isDisabled())
+  assert.equal(await page.getByTestId('apply-layout').count(), 0)
   assert.deepEqual(await furniture(), beforeInvalid)
   await width().fill('20000')
   assert.equal(await page.getByTestId('module-capacity').innerText(), '0 件')
-  assert.ok(await page.getByTestId('apply-layout').isDisabled())
+  assert.equal(await page.getByTestId('apply-layout').count(), 0)
   assert.deepEqual(await furniture(), beforeInvalid, '无效或放不下不能清空已有布局')
 
   await choose('table-meeting-boat')
@@ -172,9 +173,8 @@ try {
   assert.ok(strictRow.every(item => item.rotation === 0), '主排布保持参考朝向')
   assert.ok(!strictRow.some(item => item.layoutClusterId?.includes(':fill:') && item.rotation % 90 !== 0), '若有边缘补位则沿墙旋转')
   assert.ok(strictRow.every(item => item.w === 1200 && item.h === 600), '严格排布不能改写家具实际宽深')
-  await page.getByRole('button', { name: '确认当前排版', exact: true }).click()
+  await page.getByTestId('auto-confirm-recommend').click()
   assert.ok((await furniture()).every(item => item.layoutConfirmed))
-  await page.getByTestId('tab-style-recommendation').click()
   await page.getByText('排版已确认', { exact: true }).waitFor()
   assert.deepEqual(errors, [])
   console.log(`单位模块 UI 通过：${modules.length} 个可见图例/9 类均带名称与参数化线稿、全部图例按毫米排版、无需绑定商品、规格/自定义尺寸、圆角 L 桌、旋转宽深、无效/超大尺寸保护及撤销/刷新/确认。全部 API 模拟。`)

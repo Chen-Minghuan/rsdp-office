@@ -10,11 +10,12 @@ import { furnitureById } from '~/utils/manualFurniture'
 import { zoneMeasurements } from '~/utils/spatial/review'
 import type { LayoutReferenceTask } from '~/stores/layoutReference'
 
-const props = defineProps<{ categoryIds: string[]; currentPreview?: LayoutPreview | null }>()
+const props = defineProps<{ categoryIds: string[]; currentPreview?: LayoutPreview | null; readOnly?: boolean }>()
 const emit = defineEmits<{ preview: [value: LayoutPreview | null] }>()
 const api = useOfficeApi()
 const store = useOfficeStore()
 const guard = useRecognitionGuard()
+const isReadOnly = computed(() => !!props.readOnly || !store.canEditCurrentFloor)
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
 const preferences = reactive(defaultLayoutPreferences())
 const applicationMessage = ref('')
@@ -123,8 +124,8 @@ onUnmounted(() => {
   activeReferenceTaskKey.value = ''
   emit('preview', null)
 })
-
 function requestReference() {
+  if (isReadOnly.value) return
   const room = zone.value
   if (!room || !plan.value || referenceBusy.value || referenceEditing.value) return
   applicationMessage.value = ''
@@ -402,6 +403,7 @@ function applicationPreferences(room: ZoneObject, appliedSpacing: OfficeLayoutSp
   }
 }
 async function apply() {
+  if (isReadOnly.value) return
   if (!zone.value || !activeProposal.value || activeProposal.value.problem || !previewReady.value) return
   const zoneId = zone.value.id
   const proposal = activeProposal.value
@@ -434,7 +436,7 @@ async function apply() {
           <label v-else-if="preferences.objective === 'fixed-quantity'" class="flex items-center justify-between gap-2">工位套数<input v-model.number="preferences.fixedQuantity" data-testid="mixed-fixed-quantity" type="number" min="0" max="500" class="w-24 rounded-none border border-line px-2 py-1"></label>
           <p v-else-if="preferences.objective === 'max-capacity'" class="text-[10px] leading-relaxed text-muted">探索当前硬约束下可容纳的工位上限（估计值，非核准容量）。</p>
         </div>
-        <div class="border-t border-line pt-2">
+        <div v-if="!isReadOnly" class="border-t border-line pt-2">
           <button type="button" data-testid="mixed-layout-reference" class="w-full border border-accent bg-accent px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-accent-ink disabled:opacity-50" :disabled="!hasSource || referenceBusy || !!referenceEditing" @click="requestReference">{{ referenceEditing ? '参考草稿待应用' : referencePreparing ? '正在准备底图…' : referenceRunning ? '正在识别…' : '参考原图摆位' }}</button>
           <button v-if="referenceBusy" type="button" data-testid="reference-cancel-recognize" class="mt-1 w-full border border-accent px-2 py-1 text-[11px] text-accent-ink hover:bg-accent-tint" @click="cancelRecognition">取消识别</button>
           <p v-if="!hasSource" class="mt-1 text-[10px] text-muted">需要当前空间有已校准的上传底图</p>
@@ -508,7 +510,7 @@ async function apply() {
         <p v-if="liveProblem" class="mt-2 text-[10px] text-[#a65e4c]" role="status">{{ liveProblem }}</p>
       </div>
     </div>
-    <div class="flex-none space-y-1.5 border-t border-line bg-white p-3">
+    <div v-if="!isReadOnly" class="flex-none space-y-1.5 border-t border-line bg-white p-3">
       <template v-if="referenceEditing">
         <button type="button" data-testid="reference-apply" class="w-full bg-accent px-3 py-2.5 text-xs font-semibold text-white disabled:opacity-50" :disabled="referenceBusy || !referenceEditing.crop || !referenceEditing.marks.length" @click="applyReferenceDraft">应用当前方案</button>
         <button type="button" data-testid="reference-cancel-draft" class="w-full border border-line px-3 py-2 text-xs text-muted" @click="cancelReferenceDraft">取消草稿</button>

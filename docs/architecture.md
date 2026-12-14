@@ -77,6 +77,8 @@ Office 系统管理员标记存于 `office_user.is_system_admin`，PostgreSQL �
 
 2026-11-06 工作区与经销商角色（TENANT-001）：在全局角色与项目角色之间新增工作区（经销商）隔离层。`office_workspace(workspace_id, name, owner_user_id 唯一)` 一个经销商主号恰好一个工作区；`office_user.role` 增加第三档 `DEALER`（经销商主号），`office_user.workspace_id` 记录账号归属、`office_user.source` 预留来源标记（`DEALER_STAFF`/`FACTORY_SALES`，一期不参与鉴权）；`office_design_project.workspace_id` 使项目唯一归属一个工作区（旧项目为空，保持 PROJECT-004 纯成员判定，补录留待后续）。访问规则（仅 `rsdp.auth.enabled=true` 强制）：项目有工作区时访问者须为同工作区且具有对应权限的项目成员，或为该工作区主号；跨工作区成员关系写入拒绝、读取双重校验；创建项目仅限经销商主号，项目归属该主号拥有的工作区；`/users/assignable` 限定本工作区账号池。系统管理员经 `GET/POST /api/v1/office/admin/workspaces` 创建工作区+主号（单事务）；经销商主号经 `/api/v1/office/workspace/me|users` 开户（仅 USER 角色）。`office_audit_log` 记录成员替换（前后集合）、开户与建工作区，与业务写入同事务；成员移出按请求实时查库即时生效（含已登录会话）。经销商主号可停用（工作区/项目/账号保留、会话失效）但拥有工作区时拒绝删除。开发模式下项目/成员接口放行，经销商主号接口因无法解析归属明确报错。现有表中的项目授权、主号名额和已确认报价的字段级权限见 [TENANT-004](tasks/TENANT-004-office-role-model.md)。见 [TENANT-001](tasks/TENANT-001-workspace-roles.md)。
 
+系统管理员项目巡查（TENANT-006）以 `office_user.is_system_admin` 判定。`accessibleProjectIds` 返回全部项目；`requireProjectRead` 与楼层 `READ` 放行；`can()` 仅授予 `READ` 与 `QUOTE_READ`。历史负责人关系也不授予项目阶段变更与成员写操作。项目列表用 `workspaceId`、`workspaceName`、`auditView` 支持工作区筛选和只读标识。已确认报价隐藏成本字段，巡查预算按项目所属工作区核验公共目录、同款覆盖和本地参考价。图纸及效果图文件由资产控制器按楼层 `READ` 提供，`/uploads` 静态目录仅保留参考图。管理员读取效果图详情时仅返回已存状态。详见 [TENANT-006](tasks/TENANT-006-admin-project-audit.md)。
+
 2026-11-14 历史项目归属与账号隔离（TENANT-002）：本机旧 `OFFICE-PROJECT-001` 保留原项目/楼层 ID 和全部画布修订，补录为「示例经销商」工作区项目，`dealer1` 任负责人、`designer1` 任协作者；其他环境不得复用本机工作区 ID，需逐环境确认归属。前端项目列表只接受服务端真实项目，空列表显示空状态、失败显示错误，不再生成默认项目或请求默认画布。登录与退出在重置 Pinia 后按 Nuxt baseURL 完整跳转；认证开启时，项目选择、画布 localStorage、识别 sessionStorage、效果图待提交参数和 IndexedDB 文件记录均包含会话用户 ID，项目/画布初始化与保存响应同时校验用户作用域和楼层，过期响应不得覆盖新账号。旧未分账号的默认草稿仅由该项目负责人迁移一次；IndexedDB 旧原图按授权楼层读取并复制到当前用户记录键，不删除旧文件。认证关闭的开发模式保留原缓存键。见 [TENANT-002](tasks/TENANT-002-project-ownership-session-isolation.md)。
 
 当前上传页和 office_canvas.files_json 使用零或一张当前图纸；后端保存拒绝多文件。旧草稿恢复时优先选择与底图同名的文件，否则保留首个。更换文件只更新上传文件和二进制缓存、清除上传页旧识别预览，不删除已保存几何或历史识别；见 [UPLOAD-001](tasks/UPLOAD-001-single-drawing.md)。
@@ -252,6 +254,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 兼容画布 JSON 的 ZoneObject 增加可选 `layoutPreferences`：策略、明确目标人数、桌长调整/椅子生成、拉椅毫米预留与入口/禁放矩形。FurnitureObject 增加可选 `layoutGroupId` 与 `layoutRole`，新自动组为 `auto:{spaceId}`、角色 primary/seat。未标记手动实例保留；旧自动设置仅在同模块时兼容归组。空间身份、毫米世界坐标和目录快照保持既有契约。
 
 `planLayoutProposal` 是候选生成的纯函数；草稿预览通过页面局部状态传给画布，不写入持久化对象。应用检查空间/家具输入 sourceKey，并直接提交当前预览快照（包含手动拖动后的完整家具数据），不再重新求解；提交前对最终几何做硬约束校验，同步替换自动组、保存需求、清除本空间确认及失效选品，单次撤销恢复关联状态。仅改预览不取消当前已保存方案确认。前端与 Java 保存/推荐入口独立检查已确认家具的物理轮廓、冲突、预留及座位条件。未知建筑通道仍需现场核验；详情见 [LAYOUT-014](tasks/LAYOUT-014-layout-planning-review.md) 和 [LAYOUT-042](tasks/LAYOUT-042-apply-edited-preview.md)。
+
+自动布局入口在打开款式推荐前复核当前排版约束，已有有效确认时跳过重复保存。白模鼠标拖动和二维画布提交使用同一 `moveFurnitureGroup` 动作，落位后记录撤销并使当前空间排版确认失效。见 [PR #95 合并修复](tasks/LAYOUT-042-apply-edited-preview.md#2026-12-14-pr-95-自动布局入口合并修复)。
 
 2026-10-29 组合布局采用整体候选：选择功能模块不立即出图，生成后比较工位集中、会客优先和沿墙收纳方案，再按目标缺口、跳过品类与紧凑度选择。`planMixedLayout` 输出最多 3 个候选；当前与单模块统一由 `applyLayoutProposal` 直接应用选中的实时预览快照，不再按索引重算。候选统一校验轮廓、保留家具、建筑约束和通道，`zoneLayoutExclusions` 已输出画布排版坐标，组合布局直接复用，禁止二次翻转。功能包按真实使用关系组织：会议桌居中，长边两排椅子相对桌面中心排列且短边座椅相向，沙发/会客形成交流区，不再使用主家具与配件逐行拼接。候选排序先比较会议区中心偏移，再比较紧凑度，玄关/吧台提供不同沿墙位置，避免主要场景挤在角落。
 

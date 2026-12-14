@@ -21,7 +21,7 @@ let sidebarObserver: ResizeObserver | null = null
 
 const showDealerEntries = computed(() => !authEnabled || user.value?.role === 'DEALER')
 const showQuoteEntry = computed(() => showDealerEntries.value || workspace.projects.some(project =>
-  projectPermissionsFor(project, user.value?.userId).includes('QUOTE_READ')))
+  project.auditView || projectPermissionsFor(project, user.value?.userId).includes('QUOTE_READ')))
 const displayName = computed(() => user.value?.displayName || user.value?.username || (authEnabled ? '' : '本地开发'))
 const avatarChar = computed(() => (displayName.value.trim()[0] || '').toUpperCase())
 const quoteProject = computed(() => workspace.currentProject || workspace.projects[0] || null)

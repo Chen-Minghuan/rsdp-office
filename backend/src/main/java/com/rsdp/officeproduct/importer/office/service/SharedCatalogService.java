@@ -7,6 +7,7 @@ import com.rsdp.officeproduct.importer.office.entity.OfficeWorkspace;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 /**
  * 公共库（主项目全库商品）可见性判定：工作区级单开关。
@@ -40,6 +41,16 @@ public class SharedCatalogService {
             return "full";
         }
         return catalogAccess.capabilities().managed() ? "managed" : "none";
+    }
+
+    /** 巡查预算按已授权项目的所属工作区核验公共目录。 */
+    String projectViewMode(String workspaceId) {
+        // 无归属的历史项目没有工作区目录限制。
+        if (!StringUtils.hasText(workspaceId)) return "full";
+        OfficeWorkspace workspace = workspaceMapper.selectById(workspaceId);
+        if (workspace == null) return "none";
+        if (Boolean.TRUE.equals(workspace.getSharedCatalogEnabled())) return "full";
+        return catalogAccess.boundFactoryCode(workspaceId) == null ? "none" : "managed";
     }
 
     /** 当前用户是否可见公共库（仅工作区级开关；成员无个人开关）。 */

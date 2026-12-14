@@ -19,6 +19,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     projects: [] as WorkspaceProject[],
     currentProjectId: '',
     currentFloorId: '',
+    quoteProjectId: '',
     collapsedProjectIds: [] as string[],
     collapsedFloorIds: [] as string[],
     statusOverrides: {} as Record<string, { status: import('~/types/workspace').ProjectStatus, at: number }>,

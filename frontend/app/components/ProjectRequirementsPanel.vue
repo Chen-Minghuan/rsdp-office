@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import type { WorkspaceRequirementAttachment } from '~/types/workspace'
+import { authEnabled } from '~/composables/useAuth'
+import { projectPermissionsFor } from '~/utils/projectPermissions'
 
 const workspace = useWorkspaceStore()
+const auth = useAuth()
+const canEdit = computed(() => !workspace.currentProject?.auditView && (!authEnabled || auth.user.value?.role === 'DEALER'
+  || projectPermissionsFor(workspace.currentProject, auth.user.value?.userId).includes('EDIT')))
+const showRequirements = ref(false)
 const editing = ref(false)
 const viewMode = ref<'raw' | 'summary'>('raw')
 const value = ref('')
@@ -78,7 +84,7 @@ watch(() => workspace.currentProjectId, () => {
 })
 
 function startEdit() {
-  if (!workspace.currentProject || saving.value) return
+  if (!canEdit.value || !workspace.currentProject || saving.value) return
   invalidateSummary()
   error.value = ''
   projectId.value = workspace.currentProject.projectId
@@ -86,6 +92,14 @@ function startEdit() {
   original.value = value.value
   editing.value = true
   nextTick(() => input.value?.focus())
+}
+
+function openRequirements() {
+  summaryRequestId.value++
+  summaryLoading.value = false
+  viewMode.value = 'raw'
+  summaryError.value = ''
+  showRequirements.value = true
 }
 
 function chooseFiles() {
@@ -211,10 +225,12 @@ async function saveEdit() {
         <span class="h-6 w-1 rounded-full bg-bronze" aria-hidden="true" />
         <h2 class="text-sm font-bold text-ink">项目需求</h2>
       </div>
-      <div class="flex gap-1.5">
-        <input ref="fileInput" data-testid="requirements-file-input" type="file" accept=".pdf,.doc,.docx" multiple class="hidden" @change="uploadFiles" @dblclick.stop>
-        <button type="button" class="requirements-edit-button h-[26px] w-[64px] rounded-full border border-accent-line bg-accent-tint text-[10px] leading-none text-accent-ink transition hover:border-accent disabled:opacity-60" :disabled="uploadLoading" @click="chooseFiles" @dblclick.stop>{{ uploadLoading ? '上传中…' : '上传文件' }}</button>
+      <div class="flex min-w-0 flex-wrap justify-end gap-1.5">
+        <input v-if="canEdit" ref="fileInput" data-testid="requirements-file-input" type="file" accept=".pdf,.doc,.docx" multiple class="hidden" @change="uploadFiles" @dblclick.stop>
+        <button v-if="canEdit" type="button" class="requirements-edit-button h-[26px] w-[64px] rounded-full border border-accent-line bg-accent-tint text-[10px] leading-none text-accent-ink transition hover:border-accent disabled:opacity-60" :disabled="uploadLoading" @click="chooseFiles" @dblclick.stop>{{ uploadLoading ? '上传中…' : '上传文件' }}</button>
+        <button v-if="canEdit" type="button" class="requirements-edit-button h-[26px] w-[52px] rounded-full border border-accent-line bg-accent-tint text-[10px] leading-none text-accent-ink transition hover:border-accent" @click="openRequirements" @dblclick.stop>编辑</button>
         <button
+          v-if="canEdit"
           type="button"
           role="switch"
           aria-label="总结"
@@ -277,6 +293,7 @@ async function saveEdit() {
     <p v-if="summaryError" role="alert" class="mt-2 min-w-0 wrap-break-word text-[10px] leading-4 text-red-700">{{ summaryError }}</p>
     <p v-if="attachmentError" role="alert" class="mt-1 min-w-0 wrap-break-word text-[10px] leading-4 text-red-700">{{ attachmentError }}</p>
     <p v-if="error" role="alert" class="mt-1 min-w-0 wrap-break-word text-[10px] leading-4 text-red-700">{{ error }}</p>
+    <CustomerRequirementsDialog v-if="showRequirements" @close="showRequirements = false" />
   </div>
 </template>
 

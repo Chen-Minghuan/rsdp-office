@@ -33,6 +33,8 @@ let confirmation = null
 let conceptSubmitted = null
 const formalRequests = []
 const formalHistory = []
+const auditedPreviewId = 'RPRE-AUDIT-ACTIVE'
+let auditedDetailReads = 0
 let canvasWrites = 0
 let renderWrites = 0
 let role = 'DEALER'
@@ -55,6 +57,7 @@ try {
     const ok = data => route.fulfill({ json: { code: 200, data } })
     if (path === '/api/v1/office/projects') {
       return ok([{ projectId, name: '办公总部', customerRequirements: '',
+        workspaceId: 'WS-ENTRY', workspaceName: '测试工作区', auditView: role === 'ADMIN',
         collaborators: [{ userId: 'TEST-USER', permissions: ['READ'] }],
         floors: [{ projectId, floorId, name: '11F' }] }])
     }
@@ -70,6 +73,10 @@ try {
     if (path.endsWith('/room-scheme/slots')) return ok({ activeSlot: 'A', active: [], inactive: [] })
     if (path.endsWith('/proposal-confirmation')) return ok(confirmation)
     if (path.endsWith('/product-bundles')) return ok([])
+    if (path.endsWith(`/render-previews/${auditedPreviewId}`)) {
+      auditedDetailReads++
+      return ok(formalHistory.find(job => job.previewId === auditedPreviewId))
+    }
     if (path.endsWith('/render-previews')) {
       if (method === 'GET') return ok(formalHistory)
       renderWrites++
@@ -182,8 +189,27 @@ try {
   assert.equal(canvasWrites, writesBeforeReading)
   assert.equal(renderWrites, rendersBeforeReading)
 
+  // 6. 管理员巡查只读保存记录，手动刷新可查看已落库的新状态。
+  role = 'ADMIN'
+  const auditedJob = { ...formalHistory[1], previewId: auditedPreviewId, zoneName: zone.name, status: 'RUNNING', errorMessage: null,
+    createdAt: new Date(Date.now() + 2000).toISOString() }
+  formalHistory.unshift(auditedJob)
+  await page.reload()
+  await page.getByTestId('canvas-audit-badge').waitFor()
+  await recordsButton.click()
+  await formal.getByText(`${zone.name} · 生成中`, { exact: true }).waitFor()
+  await formal.getByText('正在读取记录…', { exact: true }).waitFor({ state: 'hidden' })
+  assert.equal(auditedDetailReads, 0, '打开巡查记录时不查询进行中任务详情')
+  auditedJob.status = 'FAILED'
+  auditedJob.errorMessage = '查看已保存的供应商状态'
+  await formal.getByRole('button', { name: '刷新记录', exact: true }).click()
+  await formal.getByText('查看已保存的供应商状态', { exact: true }).waitFor()
+  assert.equal(auditedDetailReads, 0, '手动刷新巡查记录只读取已保存的列表')
+  assert.equal(canvasWrites, writesBeforeReading)
+  assert.equal(renderWrites, rendersBeforeReading)
+
   assert.deepEqual(pageErrors, [])
-  console.log('产品选型效果图入口通过：概念和正式请求、正式重试与失效记录、只读权限、空房间白模。API 全部模拟。')
+  console.log('产品选型效果图入口通过：概念和正式请求、正式重试与失效记录、只读权限、巡查记录刷新、空房间白模。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill('SIGTERM')

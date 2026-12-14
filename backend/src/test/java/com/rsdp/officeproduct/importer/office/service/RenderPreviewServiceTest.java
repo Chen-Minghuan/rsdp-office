@@ -34,9 +34,10 @@ class RenderPreviewServiceTest {
     private final RenderProperties properties=new RenderProperties();
     private final Map<String,RenderPreview> records=new HashMap<>();
     private final OfficeProposalConfirmationService confirmations=mock(OfficeProposalConfirmationService.class);
+    private final OfficeProjectAccessService access=mock(OfficeProjectAccessService.class);
     private final TransactionOperations transactions=mock(TransactionOperations.class);
     private final RenderPreviewService service=new RenderPreviewService(office,products,productAudit,geometryAudit,physicalContext,projects,mapper,provider,files,properties,json,
-        confirmations,mock(OfficeProjectAccessService.class),transactions);
+        confirmations,access,transactions);
     private CanvasDto canvas;
     private ArrayNode objects;
 
@@ -73,6 +74,27 @@ class RenderPreviewServiceTest {
         assertEquals("F1", module.path("furnitureId").asText());
         assertFalse(module.has("nearest"));
         verifyNoInteractions(provider, mapper, products);
+    }
+
+    @Test void adminReadsActiveRenderWithoutAdvancingItsStatus() {
+        var pending = new RenderPreview();
+        pending.setPreviewId("PREVIEW");
+        pending.setProjectId("PROJECT");
+        pending.setZoneId("ROOM");
+        pending.setStatus("RUNNING");
+        pending.setSnapshotJson(RenderPreviewScene.snapshot(objects, "ROOM").toString());
+        when(access.isSystemAdminView()).thenReturn(true);
+        when(mapper.findByFloorAndId("PROJECT", "PREVIEW")).thenReturn(pending);
+
+        var response = service.get("PROJECT", "PREVIEW");
+
+        assertEquals("RUNNING", response.path("status").asText());
+        assertEquals("RUNNING", pending.getStatus());
+        assertEquals("ROOM", response.path("snapshot").path("zone").path("id").asText());
+        verify(access).requireFloorAccess("PROJECT");
+        verify(mapper).findByFloorAndId("PROJECT", "PREVIEW");
+        verifyNoMoreInteractions(mapper);
+        verifyNoInteractions(transactions, provider, files, productAudit, geometryAudit);
     }
     private RenderPreviewRequest request() {
         RenderPreviewRequest r=new RenderPreviewRequest(); r.setClientChangeId("CHANGE-1"); r.setZoneId("ROOM"); r.setCanvasRevision(3);
