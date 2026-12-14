@@ -7,6 +7,8 @@ import { OFFICE_MODULE_DRAG_TYPE } from '~/utils/officeManualPlacement'
 
 const store = useOfficeStore()
 const guard = useRecognitionGuard()
+const props = defineProps<{ readOnly?: boolean }>()
+const isReadOnly = computed(() => !!props.readOnly || !store.canEditCurrentFloor)
 const selectedId = defineModel<string | null>('selectedId')
 const emit = defineEmits<{ confirmed: [] }>()
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
@@ -32,6 +34,7 @@ const lastDeletedModule = ref<CustomOfficeModule | null>(null)
 const selectedCatalogId = defineModel<string>('selectedCatalogId', { default: '' })
 
 async function clearLayout() {
+  if (isReadOnly.value) return
   const zoneId = zone.value?.id
   if (!zoneId || !await guard.gateFurnitureEdit(zoneId) || zone.value?.id !== zoneId) return
   store.clearFurniture(zoneId)
@@ -40,6 +43,7 @@ async function clearLayout() {
   message.value = '已清空当前空间排版，可撤销'
 }
 async function addModule(module: OfficeModuleTemplate) {
+  if (isReadOnly.value) return
   const zoneId = zone.value?.id
   if (!zoneId) return
   const tasks = useLayoutReferenceStore()
@@ -52,6 +56,7 @@ async function addModule(module: OfficeModuleTemplate) {
   message.value = started ? '' : '当前空间或模块尺寸无法用于摆放'
 }
 function startModuleDrag(module: OfficeModuleTemplate, event: DragEvent) {
+  if (isReadOnly.value) { event.preventDefault(); return }
   if (!zone.value || !event.dataTransfer) return
   const tasks = useLayoutReferenceStore()
   tasks.ensureHydrated()
@@ -67,6 +72,7 @@ function endModuleDrag(module: OfficeModuleTemplate, event: DragEvent) {
   if (store.furniturePlacement?.template.id === module.id) store.cancelFurniturePlacement()
 }
 function openModuleDialog(module: CustomOfficeModule | null = null) {
+  if (isReadOnly.value) return
   store.cancelFurniturePlacement()
   editingModule.value = module
   showModuleDialog.value = true
@@ -76,11 +82,13 @@ function moduleSaved(module: CustomOfficeModule) {
   selectedCatalogId.value = module.id
 }
 function removeModule(module: CustomOfficeModule) {
+  if (isReadOnly.value) return
   if (!store.removeCustomModule(module.id)) return
   lastDeletedModule.value = { ...module }
   message.value = '已删除目录模块，已放置家具保留'
 }
 function undoModuleDeletion() {
+  if (isReadOnly.value) return
   const module = lastDeletedModule.value
   if (!module) return
   if (!store.restoreCustomModule(module)) { message.value = '目录已有同名模块，无法恢复，请先修改名称'; return }
@@ -88,6 +96,7 @@ function undoModuleDeletion() {
   addModule(module)
 }
 function confirmLayout() {
+  if (isReadOnly.value) return
   if (!zone.value) return
   const problem = store.layoutConfirmProblem(zone.value.id)
   if (problem) { message.value = problem; return }
@@ -128,7 +137,7 @@ function confirmLayout() {
           <span class="text-[9px] text-muted">全部品类均可选择</span>
         </div>
         <p class="mb-2 text-[9px] leading-relaxed text-muted">点击图例后在画布点击放置，或直接把图例拖到画布中。</p>
-        <button class="mb-2 w-full border border-dashed border-[#a8c99a] px-3 py-2 text-[11px] text-[#4d713d]" @click="openModuleDialog()">＋ 新增单位模块</button>
+        <button v-if="!isReadOnly" class="mb-2 w-full border border-dashed border-[#a8c99a] px-3 py-2 text-[11px] text-[#4d713d]" @click="openModuleDialog()">＋ 新增单位模块</button>
         <div v-if="lastDeletedModule" role="status" class="mb-2 flex items-center justify-between gap-2 text-[10px] text-muted"><span>已删除 {{ lastDeletedModule.name }}</span><button class="flex-none text-[#4d713d] underline" @click="undoModuleDeletion">撤销删除目录模块</button></div>
         <details v-if="store.customModules.length" open class="mb-1.5">
           <summary class="cursor-pointer py-1.5 text-[11px] text-[#5b5751]">我的模块 · 本机 {{ store.customModules.length }} 款</summary>
@@ -138,9 +147,10 @@ function confirmLayout() {
                 :data-module-id="module.id"
                 :aria-label="module.name"
                 :aria-pressed="selectedCatalogId === module.id"
-                :title="`${module.name}：点击后移动到画布放置，或拖拽到画布`"
-                draggable="true"
-                class="w-full cursor-grab p-1.5 text-left hover:bg-[#f5f9f1] active:cursor-grabbing"
+                :title="isReadOnly ? `${module.name}（只读模式不可放置）` : `${module.name}：点击后移动到画布放置，或拖拽到画布`"
+                :draggable="!isReadOnly"
+                :disabled="isReadOnly"
+                :class="['w-full p-1.5 text-left', isReadOnly ? 'cursor-not-allowed opacity-70' : 'cursor-grab hover:bg-[#f5f9f1] active:cursor-grabbing']"
                 @click="addModule(module)"
                 @dragstart="startModuleDrag(module, $event)"
                 @dragend="endModuleDrag(module, $event)"
@@ -149,7 +159,7 @@ function confirmLayout() {
                 <span class="block truncate text-[10px] font-medium">{{ module.name }}</span>
                 <span class="block mt-0.5 text-[8px] text-muted">{{ module.widthMm }}×{{ module.depthMm }}</span>
               </button>
-              <div class="flex border-t border-line text-[9px]"><button class="flex-1 py-1" :aria-label="'编辑模块 ' + module.name" @click="openModuleDialog(module)">编辑</button><button class="flex-1 py-1 text-muted" :aria-label="'删除目录模块 ' + module.name" @click="removeModule(module)">删除</button></div>
+              <div v-if="!isReadOnly" class="flex border-t border-line text-[9px]"><button class="flex-1 py-1" :aria-label="'编辑模块 ' + module.name" @click="openModuleDialog(module)">编辑</button><button class="flex-1 py-1 text-muted" :aria-label="'删除目录模块 ' + module.name" @click="removeModule(module)">删除</button></div>
             </div>
           </div>
         </details>
@@ -164,9 +174,10 @@ function confirmLayout() {
                 :data-product-module-id="module.id"
                 :aria-label="module.name"
                 :aria-pressed="selectedCatalogId === module.id"
-                :title="`${module.name}：点击后移动到画布放置，或拖拽到画布`"
-                draggable="true"
-                class="w-full cursor-grab p-1.5 text-left hover:bg-[#f5f9f1] active:cursor-grabbing"
+                :title="isReadOnly ? `${module.name}（只读模式不可放置）` : `${module.name}：点击后移动到画布放置，或拖拽到画布`"
+                :draggable="!isReadOnly"
+                :disabled="isReadOnly"
+                :class="['w-full p-1.5 text-left', isReadOnly ? 'cursor-not-allowed opacity-70' : 'cursor-grab hover:bg-[#f5f9f1] active:cursor-grabbing']"
                 @click="addModule(module)"
                 @dragstart="startModuleDrag(module, $event)"
                 @dragend="endModuleDrag(module, $event)"
@@ -185,7 +196,7 @@ function confirmLayout() {
       <p v-if="message" role="status" class="mb-1.5 text-[10px] leading-relaxed text-[#66745e]">{{ message }}</p>
       <button v-if="store.furniturePlacement" class="mb-1.5 w-full rounded-none border border-line bg-white px-3 py-2 text-[11px] font-semibold text-[#4d713d]" @click="store.cancelFurniturePlacement()">结束摆放</button>
       <p v-if="confirmProblem" data-testid="confirm-problem" class="mb-1.5 text-[10px] leading-relaxed text-amber-600">暂不能确认：{{ confirmProblem }}</p>
-      <div v-if="items.length" class="grid grid-cols-2 gap-1.5" data-testid="layout-actions">
+      <div v-if="items.length && !isReadOnly" class="grid grid-cols-2 gap-1.5" data-testid="layout-actions">
         <button v-if="!confirmed" class="w-full rounded-none bg-accent px-3 py-2 text-[11px] font-semibold text-white" @click="confirmLayout">确认当前排版</button>
         <button v-else class="w-full rounded-none bg-accent px-3 py-2 text-[11px] font-semibold text-white" @click="store.unconfirmLayout(zone!.id)">重新调整排版</button>
         <button class="w-full rounded-none border border-line px-3 py-1.5 text-[10px] text-muted hover:text-[#a65e4c]" @click="clearLayout">清空排版</button>
