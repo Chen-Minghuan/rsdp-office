@@ -69,12 +69,28 @@ public class OfficeService {
     }
 
     private CanvasDto saveCanvas(SaveCanvasRequest request, boolean rotateSchemeToken) {
-        OfficeLayoutValidationPolicy.requireConfirmedValid(objectMapper.valueToTree(request.getObjects()));
+        JsonNode objects = objectMapper.valueToTree(request.getObjects());
+        OfficeLayoutValidationPolicy.requireConfirmedValid(objects);
         if (request.getFiles() != null && request.getFiles().size() > 1) {
             throw new BusinessException("一次只能上传一张图纸，请移除多余文件");
         }
+        JsonNode files = objectMapper.valueToTree(request.getFiles());
+        OfficeDrawingTracePolicy.requireValid(files);
+        boolean clearCart = Boolean.TRUE.equals(request.getClearCart());
+        Integer expectedCanvasRevision = request.getExpectedCanvasRevision();
+        if (clearCart) {
+            if (expectedCanvasRevision == null || !"overview".equals(request.getMode())
+                || request.getDesignZoneId() != null || !objects.isArray()) {
+                throw new BusinessException("只能在空间总览替换草稿并清除选品清单");
+            }
+            for (JsonNode object : objects) {
+                if (!"zone".equals(object.path("kind").asText())) {
+                    throw new BusinessException("替换草稿前请先移除旧家具和标注");
+                }
+            }
+        }
         if ("design".equals(request.getMode())) {
-            OfficeCanvasReviewPolicy.requireLayoutReady(objectMapper.valueToTree(request.getObjects()), request.getDesignZoneId());
+            OfficeCanvasReviewPolicy.requireLayoutReady(objects, request.getDesignZoneId());
         }
         String projectId = request.getProjectId();
         projectService.requireFloor(projectId);
@@ -90,8 +106,13 @@ public class OfficeService {
         if (latest != null && latest.getRevision() != null && revision < latest.getRevision()) {
             throw new BusinessException("画布版本已过期，请刷新后重新操作");
         }
+        if (expectedCanvasRevision != null) {
+            int currentRevision = latest == null || latest.getRevision() == null ? 1 : latest.getRevision();
+            if (expectedCanvasRevision != currentRevision || revision != (long) expectedCanvasRevision + 1) {
+                throw new BusinessException("画布已变化，请刷新后重新替换草稿");
+            }
+        }
 
-        JsonNode objects = objectMapper.valueToTree(request.getObjects());
         maintainSpaceReviewConfirmations(objects, latest);
 
         // 只在「总览 → 排版」的进入转换上强制全部空间已完成复核确认；
@@ -105,7 +126,7 @@ public class OfficeService {
         OfficeCanvas canvas = new OfficeCanvas();
         canvas.setProjectId(projectId);
         canvas.setRevision(request.getRevision() != null ? request.getRevision() : 1);
-        canvas.setSchemeToken(rotateSchemeToken ? UUID.randomUUID().toString() : currentToken);
+        canvas.setSchemeToken(rotateSchemeToken || clearCart ? UUID.randomUUID().toString() : currentToken);
         canvas.setMode(StringUtils.hasText(request.getMode()) ? request.getMode() : "overview");
         canvas.setDesignZoneId(request.getDesignZoneId());
         canvas.setObjectsJson(writeJson(objects));
@@ -113,7 +134,8 @@ public class OfficeService {
         canvas.setBlank(request.getBlank() != null ? request.getBlank() : false);
         canvas.setCreatedAt(LocalDateTime.now());
         canvasMapper.insert(canvas);
-        if (latest != null && revision > latest.getRevision()) canvasMapper.retireProposalConfirmations(projectId);
+        if (clearCart) cartMapper.delete(new QueryWrapper<OfficeCart>().eq("project_id", projectId));
+        if (clearCart || latest != null && revision > latest.getRevision()) canvasMapper.retireProposalConfirmations(projectId);
         return toCanvasDto(canvas);
     }
 

@@ -27,8 +27,21 @@ const { furnitureById } = await import(await load(new URL('../app/utils/manualFu
 const { rectangleObstacle, zoneLayoutExclusions, migrateLegacyDoorClearances, migrateLayoutExclusions, moveObstacle, reshapeObstacle, snapObstacleToZone } = await import(await load(new URL('../app/utils/spatial/obstacles.ts', import.meta.url)))
 const { rectOverlapsBlocker } = await import(await load(new URL('../app/utils/layoutConstraints.ts', import.meta.url)))
 const { zoneMeasurements, reviewScene, zoneLayoutProblem } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
+const { canKeepTraceGeometry, tracePlanForFile } = await import(await load(new URL('../app/utils/drawingTrace.ts', import.meta.url)))
 const { captureSpaceTemplate, templateLayoutProblem, zonesFromTemplate } = await import(await load(new URL('../app/utils/spatial/spaceTemplate.ts', import.meta.url)))
 const zone = { id: 'ROOM', zoneType: 'MEETING_ROOM', reviewUnit: 'mm', x: -12000, y: -8000, w: 12000, h: 8000, polygon: [[-12000,-8000],[0,-8000],[0,0],[-12000,0]] }
+const cadBounds = { minX: 100, minY: 200, maxX: 900, maxY: 600 }
+const cadFile = { drawingId: 'UPLOAD-CAD', analysisId: 'CAD-1', name: '旧图.dwg' }
+const cadSource = { analysisId: 'CAD-1', analysisRevision: 2, previewBounds: cadBounds, previewUrl: '/uploads/floor-plan/cad.png' }
+assert.equal(canKeepTraceGeometry(cadFile, cadSource, cadSource, cadBounds, cadSource.previewUrl), true)
+assert.equal(canKeepTraceGeometry({ ...cadFile, analysisId: 'CAD-2' }, cadSource, cadSource, cadBounds, cadSource.previewUrl), false)
+assert.equal(canKeepTraceGeometry(cadFile, cadSource, cadSource, { ...cadBounds, minY: 0 }, cadSource.previewUrl), false)
+const trace = { version: 1, id: 'TRACE-CAD', previewUrl: cadSource.previewUrl, previewBounds: cadBounds, sourceYAxis: 'up' }
+const uncalibratedTrace = tracePlanForFile({ ...cadFile, trace })
+assert.equal(reviewScene([zone], uncalibratedTrace).calibration.status, 'UNKNOWN', '不会因旧空间的毫米坐标自动校准新底图')
+const savedTrace = tracePlanForFile({ ...cadFile, trace: { ...trace, mmPerSourceUnit: 2 } })
+assert.equal(reviewScene([], savedTrace).calibration.status, 'CONFIRMED', '空空间仍恢复已校准底图')
+assert.deepEqual(reviewScene([], savedTrace).underlays[0].imagePixelToWorld, [2, 0, 0, -2, 200, 1200], '保持 CAD 源坐标原点和 Y 轴')
 const request = { module: furnitureById.get('table-conference-rect'), widthMm: 2800, depthMm: 1200, spacing: { wallMm: 300, aisleMm: 900, gapMm: 0 }, productStyleId: 'meeting-table', presetId: 'meeting-center', preferences: { ...defaults(), targetSeats: 8 } }
 const before = JSON.stringify([zone, request])
 const column = rectangleObstacle(zone.id, 'COLUMN', { x: -6200, y: 3800 }, { x: -5800, y: 4200 }, 'COL-1')
