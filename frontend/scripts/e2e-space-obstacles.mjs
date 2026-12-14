@@ -74,6 +74,14 @@ try {
     await dragOnZone(left, top, right, bottom, beforeUp)
     await editor.waitFor()
   }
+  async function reenterDesignAfterObstacleChange() {
+    await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
+    assert.equal((await zoneState()).reviewConfirmation?.status, 'STALE', '建筑标注变更需要重新复核')
+    assert.equal(await page.getByTestId('design-obstacles').count(), 0, '旧凭据失效后刷新停留在空间核对')
+    await confirmAllReviews(page)
+    await page.getByTestId('advance-layout').click()
+    await page.getByTestId('design-obstacles').waitFor()
+  }
 
   await page.goto(baseUrl + '/canvas?analysisId=' + reviewFloorAnalysis.analysisId, { waitUntil: 'networkidle' })
   await page.locator('[data-review-space-id="ROOM-001"]').waitFor()
@@ -212,6 +220,7 @@ try {
   await page.screenshot({ path: outDir + '/window-line.png', fullPage: true })
   await page.reload({ waitUntil: 'networkidle' })
   assert.deepEqual((await zoneState()).obstacles[2], windowBeforeReload, '刷新保留窗线与稳定 ID')
+  await reenterDesignAfterObstacleChange()
   await dragElement(windowShape.locator('line').first(), 0, 0)
   await editor.getByRole('button', { name: /^删除/ }).click()
   assert.equal((await zoneState()).obstacles.length, 2)
@@ -249,6 +258,7 @@ try {
   await page.screenshot({ path: outDir + '/02-layout-obstacles.png', fullPage: true })
   await page.reload({ waitUntil: 'networkidle' })
   assert.deepEqual((await zoneState()).obstacles, beforeReload)
+  await reenterDesignAfterObstacleChange()
   await page.getByTestId('design-underlay').waitFor()
 
   // 返回上一级空间核对：建筑标注数据保留，但不跨层显示图形、图例或数量；重新进入设计后仍可见。

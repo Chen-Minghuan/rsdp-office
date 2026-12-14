@@ -57,7 +57,10 @@ try {
   const analyses = {
     'FPA-AUDIT-1': analysis('FPA-AUDIT-1', 'OFLR-A', 'ZONE-AUDIT-1', '巡查测试会议室'),
     'FPA-AUDIT-OLD': analysis('FPA-AUDIT-OLD', 'OFLR-REUPLOAD', 'ZONE-OLD-1', '旧图纸会议室'),
-    'FPA-AUDIT-REC': analysis('FPA-AUDIT-REC', 'OFLR-RECOGNIZED', 'ZONE-REC-1', '已识别新图纸房间'),
+    'FPA-AUDIT-REC': {
+      ...analysis('FPA-AUDIT-REC', 'OFLR-RECOGNIZED', 'ZONE-REC-1', '已识别新图纸房间'),
+      previewBounds: { minX: 0, minY: 0, maxX: 6000, maxY: 4000 },
+    },
     'FPA-AUDIT-UNAPPLIED': analysis('FPA-AUDIT-UNAPPLIED', 'OFLR-UNAPPLIED', 'ZONE-UNAPPLIED-1', '待应用的识别房间'),
   }
 
@@ -67,7 +70,7 @@ try {
     const request = route.request()
     const path = new URL(request.url()).pathname
     const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: '成功', data }) })
-    if (/\/(cart|canvas|requirements)(\/|$)/.test(path) && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())) {
+    if (/\/(cart|canvas|requirements|review-confirm(?:-all)?)(\/|$)/.test(path) && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())) {
       projectWriteRequests.push(`${request.method()} ${path}`)
       return respond({ message: '只读巡查禁止修改项目' }, 403)
     }
@@ -92,7 +95,7 @@ try {
         h: 4000,
         polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]],
         reviewUnit: 'mm',
-        reviewConfirmation: { status: 'CONFIRMED' },
+        reviewConfirmation: { status: 'CONFIRMED', confirmSource: 'SYSTEM_AUTO' },
         evidenceKind: 'MANUAL',
         sourceAnalysisId: 'FPA-AUDIT-1',
         layoutPreferences: { channels: [{ id: 'AUDIT-CHANNEL', orientation: 'vertical', offsetMm: 4200, widthMm: 700 }] },
@@ -153,8 +156,7 @@ try {
         w: 6000,
         h: 4000,
         polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]],
-        reviewUnit: 'mm',
-        reviewConfirmation: { status: 'CONFIRMED' },
+        reviewUnit: 'source',
         evidenceKind: 'MANUAL',
         sourceAnalysisId: 'FPA-AUDIT-REC',
       }],
@@ -227,7 +229,9 @@ try {
   assert.ok((await reviewBadge.innerText()).includes('工作区甲'), '空间核对页应展示工作区甲只读巡查提示')
   const roomCard = page.locator('.review-rooms').getByRole('button', { name: '选择空间 巡查测试会议室' })
   await roomCard.waitFor()
+  await roomCard.getByText('系统已核验', { exact: true }).waitFor()
   assert.equal(await page.locator('.review-room-delete').count(), 0, '只读空间核对页不得显示删除空间按钮')
+  assert.equal(await page.getByTestId('confirm-review-ZONE-AUDIT-1').count(), 0, '只读空间不能将系统核验升级为人工确认')
   assert.equal(await page.locator('[data-testid="confirm-all-review"]').count(), 0, '只读空间核对页不得显示一键复核按钮')
   assert.equal(await page.locator('[data-testid="tool-merge"]').count(), 0, '只读空间核对页不得显示合并空间按钮')
   assert.equal(await page.locator('[data-testid="tool-subtract"]').count(), 0, '只读空间核对页不得显示剔除区域按钮')
@@ -258,13 +262,13 @@ try {
   await page.locator('[data-testid="tab-product-selection"]').click()
   await page.locator('[data-testid="scheme-step-layout"]').click()
   assert.equal(await page.locator('[data-testid="layout-actions"]').count(), 0, '手动布局只读态不得显示确认/清空排版按钮')
-  const moduleBtn = page.locator('[data-product-module-id="desk-straight"]')
+  const moduleBtn = page.locator('[data-product-module-id="desk-straight-desk-only"]')
   assert.equal(await moduleBtn.getAttribute('draggable'), 'false', '手动布局只读态图例不得允许拖拽')
   assert.ok(await moduleBtn.isDisabled(), '手动布局只读态图例应为禁用状态')
   const drop = await page.getByTestId('office-design-canvas').evaluate(async board => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     // 模拟权限撤回时仍在途的模块拖拽，确保画布收到带有摆放草稿的真实投放事件。
-    const template = { id: 'desk-straight', name: '职员直线桌', category: '职员桌', kind: 'desk', widthMm: 1200, depthMm: 600 }
+    const template = { id: 'desk-straight-desk-only', name: '职员直线桌（单桌）', category: '职员桌', kind: 'desk', widthMm: 1200, depthMm: 600, seatlessOf: 'desk-straight' }
     store.furniturePlacement = { zoneId: store.designZoneId, template, widthMm: 1200, depthMm: 600, rotation: 0, spacing: { wallMm: 0, aisleMm: 900, gapMm: 0 } }
     await new Promise(resolve => requestAnimationFrame(resolve))
     const dataTransfer = new DataTransfer()
@@ -327,7 +331,10 @@ try {
 
   await page.goto(`${baseUrl}/canvas?floorId=OFLR-RECOGNIZED`, { waitUntil: 'networkidle' })
   assert.equal(await page.locator('[data-testid="drawing-entry"]').count(), 0, '带 drawingId 与 analysisId 的已识别新图纸巡查不应被误拦')
-  await page.locator('.review-rooms').getByRole('button', { name: '选择空间 已识别新图纸房间' }).waitFor()
+  const uncalibratedRoom = page.locator('.review-rooms').getByRole('button', { name: '选择空间 已识别新图纸房间' })
+  await uncalibratedRoom.getByText('待校准', { exact: true }).waitFor()
+  await page.locator('[data-layer="underlay"] image').waitFor()
+  assert.equal(await page.getByRole('button', { name: '去校准', exact: true }).count(), 0, '只读待校准空间不得显示校准快捷入口')
 
   for (const [floorId, roomName] of [['OFLR-RECOGNIZED', '已识别新图纸房间'], ['OFLR-UNAPPLIED', '待应用的识别房间']]) {
     await page.goto(`${baseUrl}/workspace/project-bench?floorId=${floorId}`, { waitUntil: 'networkidle' })
@@ -342,7 +349,7 @@ try {
   await page.getByTestId('drawing-entry').waitFor()
   assert.equal(await page.getByRole('button', { name: '选择空间 待应用的识别房间' }).count(), 0, '巡查不能通过画布直达地址应用空间')
 
-  assert.deepEqual(projectWriteRequests, [], '只读巡查期间不得发出购物车、画布或项目需求写请求')
+  assert.deepEqual(projectWriteRequests, [], '只读巡查期间不得发出购物车、画布、空间复核或项目需求写请求')
   assert.deepEqual(errors, [])
 
   const dealerContext = await browser.newContext()
