@@ -333,6 +333,19 @@ try {
   assert.ok(groupButtonBox && meetingPanelBox)
   assert.ok(groupButtonBox.x >= meetingPanelBox.x && groupButtonBox.x + groupButtonBox.width <= meetingPanelBox.x + meetingPanelBox.width, '组合入口完整位于弹窗内')
   assert.ok(groupButtonBox.y >= meetingPanelBox.y && groupButtonBox.y + groupButtonBox.height <= meetingPanelBox.y + meetingPanelBox.height, '第六行组合入口不溢出弹窗')
+  // 组合模式多一行后操作列改为文档流：底部按钮与旋转输入都必须留在弹窗内，不能溢出。
+  for (const controlId of ['size-dialog-edit-group', 'size-dialog-replace', 'size-dialog-mirror', 'size-dialog-duplicate', 'size-dialog-rotate-90', 'size-dialog-rotate-angle', 'size-dialog-delete']) {
+    const controlBox = await sizeDialog.getByTestId(controlId).boundingBox()
+    assert.ok(controlBox, `组合模式 ${controlId} 应可见`)
+    assert.ok(controlBox.x >= meetingPanelBox.x - 1 && controlBox.x + controlBox.width <= meetingPanelBox.x + meetingPanelBox.width + 1, `组合模式 ${controlId} 横向位于弹窗内`)
+    assert.ok(controlBox.y >= meetingPanelBox.y - 1 && controlBox.y + controlBox.height <= meetingPanelBox.y + meetingPanelBox.height + 1, `组合模式 ${controlId} 纵向位于弹窗内，不溢出底部`)
+  }
+  const groupLayout = await sizeDialog.getByRole('group', { name: '当前模块操作' }).evaluate(element => {
+    const panel = element.closest('[role="dialog"]')
+    return { position: getComputedStyle(element).position, height: element.getBoundingClientRect().height, panelHeight: panel?.getBoundingClientRect().height || 0 }
+  })
+  assert.equal(groupLayout.position, 'static', '组合模式操作列使用文档流，不依赖弹窗固定高度')
+  assert.ok(groupLayout.height <= groupLayout.panelHeight, '组合模式操作列高度不超过弹窗')
   await sizeDialog.locator('input').first().fill('400')
   await sizeDialog.getByRole('button', { name: '应用尺寸' }).click()
   await sizeDialog.waitFor({ state: 'detached', timeout: 5000 })

@@ -66,3 +66,20 @@ e2e 模拟复核确认使用共享助手 `frontend/scripts/helpers/review-confir
 - 验证：前端构建、消息格式单测（`node scripts/test-space-review-message.mjs`）、项目图片与复核异步专项、既有空间核对、主工作流及模拟冒烟 UI 全部通过，`git diff --check` 通过。浏览器为本机 Chrome；真实后端与数据库联调、业务验收及部署未执行。异步脚本初跑因遗漏「画新空间」入口、请求监听早于路由处理及删除按钮选择器重复而失败，修正后通过；该失败不是产品代码失败。
 
 2026-12-14 合并验证：前端生产构建、复核消息单测、`e2e:space-review-race`、`e2e:space-review`、`e2e:project-floors`、`e2e:floor-references`、`e2e:workflows` 和 `MOCK_API=1 e2e:smoke` 通过。浏览器使用本机 Chrome 与模拟 API。Java/CAD 与当前主线一致，未复跑对应测试。真实后端联调、业务验收及部署未执行。
+
+## 2026-12-14 PR 87 空间着色与自动复核
+
+- 空间核对画布、列表与空间模板共用用途色板。未校准的正常空间显示「待校准」，无效轮廓、建筑约束问题或超容差重叠标红。校准快捷按钮沿用画布编辑和只读限制。
+- 复核接口与画布凭据增加可选 `confirmSource`。两点校准后、空间几何编辑后和进入家具排版时的兜底核验使用 `SYSTEM_AUTO`，凭据不含人工操作人。几何编辑仅自动核验受影响的空间，改名保存不会补签其他失效空间。历史凭据及旧版显式确认请求兼容为 `MANUAL`。
+- 系统核验通过显示「系统已核验」，满足空间核对阶段门禁。用户仍可显式单签或一键确认，在同一几何上将系统凭据升级为带操作人的 `MANUAL`。系统任务保留既有有效人工凭据。直达排版地址继续要求有效复核凭据，服务端重验几何与重叠。
+- 待执行写入绑定楼层、账号和方案。人工复核沿用送审修订并只回填同一画布版本，切楼层、切方案或后续编辑后丢弃旧回执。沿用 [PR #86](https://github.com/Chen-Minghuan/rsdp-office/pull/86) 的送审版本汇总。 [PR #87](https://github.com/Chen-Minghuan/rsdp-office/pull/87)
+
+| 验证 | 合并版本实际结果 |
+| --- | --- |
+| 构建与差异 | 锁定依赖安装、`pnpm build`、`git diff --check` 通过 |
+| Java | `mvn -f backend/pom.xml test` 共 760 项，0 失败、0 错误、78 项按环境跳过。复核和门禁定向 37 项全部通过 |
+| 前端单测 | `test:space-boolean`、`test:design-corrections` 和 `test-space-review-message.mjs` 通过。轮廓继承测试改用已有的 Jiti 解析相对依赖 |
+| 模拟浏览器专项 | `e2e:space-review`、`e2e:space-review-race`、`e2e:space-obstacles`、`e2e:templates`、`e2e:project-floors` 和 `e2e:admin-audit` 通过 |
+| 模拟浏览器通用回归 | `e2e:workflows` 和 `MOCK_API=1 e2e:smoke` 通过 |
+
+竞态回归覆盖排队时切楼层、送审后继续编辑及自动与人工来源。建筑标注回归先核对刷新保存与复核失效，再显式确认并进入排版。管理员巡查使用现行的单桌模块测试，并验证只读空间没有校准快捷入口、人工签发按钮和复核写请求。真实数据库联调、识别业务验收及部署未执行。

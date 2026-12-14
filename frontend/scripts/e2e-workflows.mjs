@@ -58,6 +58,8 @@ let localListRequests = 0
 const localListQueries = []
 let localListHasMore = false
 let failLocalList = false
+let localListDenial
+let localSessionCheck
 let delaySuggestions = false
 let importRequests = 0
 let legacyAuditDetailRequests = 0
@@ -111,7 +113,17 @@ const localImport = {
 }
 let historicalImportRequests = 0
 let currentRole = 'USER'
-await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: currentRole } } }))
+let currentUserId = 'MOCK-USER'
+let refreshedLocalName = ''
+await context.route('**/api/auth/me', async route => {
+  if (localSessionCheck) {
+    const check = localSessionCheck
+    localSessionCheck = undefined
+    await check
+    return route.fulfill({ status: 503, json: { code: 503, message: '暂时无法确认登录状态' } })
+  }
+  return route.fulfill({ json: { code: 200, data: { userId: currentUserId, username: 'test', displayName: '测试用户', role: currentRole } } })
+})
 const reviewMock = createReviewConfirmMock()
 const defaultProject = {
   projectId: 'OFFICE-PROJECT-001', name: '默认办公项目', customerRequirements: '', requirementsRevision: 1,
@@ -244,10 +256,19 @@ await context.route('**/api/v1/**', async route => {
     const query = (url.searchParams.get('search') || '').toLowerCase()
     localListRequests++
     localListQueries.push({ page: Number(url.searchParams.get('page') || 1), search: url.searchParams.get('search') || '' })
+    if (localListDenial) {
+      const denial = localListDenial
+      localListDenial = undefined
+      await denial.response
+      localSessionCheck = denial.sessionCheck
+      return route.fulfill({ status: denial.status, json: { code: 401, message: '登录状态待核对' } })
+    }
     if (failLocalList) return respond(null, 500)
+    if (currentUserId === 'MOCK-USER-B') return respond({ canWrite: false, products: [], hasMore: false, onCount: 0, offCount: 0 })
     const matches = [localProduct.name, localProduct.factoryModel, localProduct.factoryCode].some(value => value.toLowerCase().includes(query))
-    return respond({ canWrite: catalogDealer || staffCanEditLocalProducts,
-      products: matches ? [localCatalogRow()] : [], hasMore: localListHasMore })
+    const shelfStatus = url.searchParams.get('status') === 'off' ? 'off' : 'on'
+    return respond({ canWrite: catalogDealer || staffCanEditLocalProducts, onCount: 1, offCount: 1,
+      products: matches ? [{ ...localCatalogRow(), shelfStatus, name: refreshedLocalName || localProduct.name }] : [], hasMore: localListHasMore })
   }
   if (url.pathname === `/api/v1/office/local-products/${localProduct.id}`) {
     return respond({ product: localProduct, variants: [
@@ -1283,6 +1304,79 @@ try {
   await codeSearch
   await page.getByRole('link', { name: new RegExp(localProduct.name) }).first().waitFor()
   assert.deepEqual(localListQueries.at(-1), { page: 1, search: localProduct.factoryCode })
+
+  const importRecordsLink = page.getByRole('link', { name: '导入记录', exact: true })
+  const currentLocalProduct = localList.getByRole('link', { name: new RegExp(localProduct.name) })
+  // 详情跳转的编辑入口和导入记录的导入入口都会重新挂载列表组件。
+  localListHasMore = true
+  await localList.getByRole('button', { name: '已下架（1）', exact: true }).click()
+  await localList.getByRole('button', { name: '下一页', exact: true }).click()
+  await localList.getByText('第 2 页', { exact: true }).waitFor()
+  await currentLocalProduct.click()
+  await page.getByRole('link', { name: '编辑商品', exact: true }).click()
+  await heading('编辑商品')
+  await page.getByRole('button', { name: '返回列表', exact: true }).click()
+  async function assertRestoredLocalQuery() {
+    await localList.getByText('第 2 页', { exact: true }).waitFor()
+    assert.equal(await localSearch.inputValue(), localProduct.factoryCode)
+    await localList.getByRole('button', { name: '批量上架', exact: true }).waitFor()
+    assert.deepEqual(localListQueries.at(-1), { page: 2, search: localProduct.factoryCode })
+  }
+  await assertRestoredLocalQuery()
+  await importRecordsLink.click()
+  await heading('导入记录')
+  await page.getByRole('link', { name: '导入 Excel', exact: true }).click()
+  await heading('Excel 商品导入')
+  await page.getByRole('button', { name: '返回列表', exact: true }).click()
+  await assertRestoredLocalQuery()
+  localListHasMore = false
+  await localList.getByRole('button', { name: '上架（1）', exact: true }).click()
+  await currentLocalProduct.waitFor()
+
+  await importRecordsLink.click()
+  await heading('导入记录')
+  refreshedLocalName = `${localProduct.name} 已更新`
+  await page.goBack()
+  await localList.getByRole('link', { name: new RegExp(refreshedLocalName) }).waitFor()
+  assert.equal(await localSearch.inputValue(), localProduct.factoryCode)
+  assert.deepEqual(localListQueries.at(-1), { page: 1, search: localProduct.factoryCode })
+
+  // 普通 HTTP 与业务 401 均应在身份核对等待期间清理同账号缓存。
+  for (const status of [401, 200]) {
+    await importRecordsLink.click()
+    await heading('导入记录')
+    let releaseList, releaseSessionCheck
+    localListDenial = {
+      status,
+      response: new Promise(resolve => { releaseList = resolve }),
+      sessionCheck: new Promise(resolve => { releaseSessionCheck = resolve }),
+    }
+    await page.goBack()
+    await currentLocalProduct.waitFor()
+    await localList.getByRole('button', { name: '上架（1）', exact: true }).waitFor()
+    releaseList()
+    const listAlert = localList.getByRole('alert')
+    await listAlert.getByText('正在确认登录状态，请稍候。', { exact: true }).waitFor()
+    assert.equal(await currentLocalProduct.count(), 0, '身份核对期间撤下旧商品')
+    assert.equal(await page.getByRole('button', { name: '新增商品', exact: true }).count(), 0)
+    assert.equal(await localList.getByRole('button', { name: '上架（0）', exact: true }).count(), 1)
+    assert.equal(await listAlert.getByRole('button', { name: '重新加载' }).isDisabled(), true)
+    releaseSessionCheck()
+    await listAlert.getByText('登录状态暂时无法确认，请刷新重试或重新登录。', { exact: true }).waitFor()
+    await listAlert.getByRole('button', { name: '重新加载' }).click()
+    await currentLocalProduct.waitFor()
+  }
+
+  await importRecordsLink.click()
+  await heading('导入记录')
+  currentUserId = 'MOCK-USER-B'
+  await page.goBack()
+  await localList.getByText('当前商品库暂无本地商品', { exact: true }).waitFor()
+  assert.equal(await localList.getByRole('link', { name: new RegExp(localProduct.name) }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: '新增商品', exact: true }).count(), 0)
+  assert.equal(await localSearch.inputValue(), '')
+  currentUserId = 'MOCK-USER'
+  refreshedLocalName = ''
 
   await page.getByRole('link', { name: '导入记录', exact: true }).click()
   await heading('导入记录')

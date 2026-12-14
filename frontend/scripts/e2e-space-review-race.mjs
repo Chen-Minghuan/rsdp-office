@@ -136,7 +136,82 @@ try {
   await toast.filter({ hasText: '送审版本：已确认 1 个空间复核' }).waitFor()
   assert.equal(await toast.innerText(), '送审版本：已确认 1 个空间复核；画布已有后续编辑，请重新复核')
   assert.deepEqual(errors, [])
-  console.log('复核异步 UI 回归通过：保存与确认延迟期间画重叠空间，送审修订固定、汇总不混版本、旧凭据不覆盖。API 为模拟。')
+
+  // 一层自动保存阻塞队列，排入人工复核后切到二层。二层画布不得提交给一层。
+  const switchingContext = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
+  const firstFloor = 'REVIEW-FLOOR-A', secondFloor = 'REVIEW-FLOOR-B'
+  const floorProject = { ...project, projectId: firstFloor, floors: [
+    { projectId: firstFloor, floorId: firstFloor, name: '1F' },
+    { projectId: firstFloor, floorId: secondFloor, name: '2F' },
+  ] }
+  const floorCanvas = (id, name, revision) => ({
+    mode: 'overview', revision, schemeToken: null, files: [],
+    objects: [{ id, name, kind: 'zone', x: 0, y: 0, w: 4000, h: 3000, tone: 'blue', zoneType: 'MEETING_ROOM',
+      polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]], reviewUnit: 'mm' }],
+  })
+  const floorCanvases = new Map([[firstFloor, floorCanvas('ROOM-A', '一层会议室', 3)], [secondFloor, floorCanvas('ROOM-B', '二层会议室', 30)]])
+  const writes = []
+  const reviewedFloors = []
+  let holdNextFirstFloorSave = false
+  let releaseBackgroundSave
+  const saveDelay = new Promise(resolve => { releaseBackgroundSave = resolve })
+  await switchingContext.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', role: 'USER' } } }))
+  await switchingContext.route('**/api/v1/**', async route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    const respond = data => route.fulfill({ json: { code: 200, data } })
+    if (pathname === '/api/v1/office/projects') return respond([floorProject])
+    const targetFloor = pathname.split('/').find(segment => floorCanvases.has(segment))
+    if (targetFloor && pathname.endsWith('/canvas')) {
+      if (request.method() === 'PUT') {
+        const body = request.postDataJSON()
+        writes.push({ targetFloor, objects: body.objects })
+        if (targetFloor === firstFloor && holdNextFirstFloorSave) {
+          holdNextFirstFloorSave = false
+          await saveDelay
+        }
+        if (body.revision >= floorCanvases.get(targetFloor).revision) floorCanvases.set(targetFloor, body)
+      }
+      return respond(floorCanvases.get(targetFloor))
+    }
+    if (targetFloor && pathname.endsWith('/spaces/review-confirm-all')) {
+      reviewedFloors.push(targetFloor)
+      const { revision, objects } = floorCanvases.get(targetFloor)
+      const { confirmSource } = request.postDataJSON()
+      return respond({ canvasRevision: revision + 1, alreadyConfirmed: [], failed: [], confirmed: objects.map(zone => ({
+        spaceId: zone.id, status: 'CONFIRMED', confirmSource, confirmedCanvasRevision: revision,
+      })) })
+    }
+    if (pathname.endsWith('/budgets')) return respond({})
+    return respond([])
+  })
+  const switchingPage = await switchingContext.newPage()
+  await switchingPage.goto(`${baseUrl}/canvas?floorId=${firstFloor}`, { waitUntil: 'networkidle' })
+  await switchingPage.locator('.review-rooms').getByRole('button', { name: '选择空间 一层会议室', exact: true }).waitFor()
+  const backgroundSave = switchingPage.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith(`/projects/${firstFloor}/canvas`)
+    && request.postDataJSON().objects.some(item => item.name === '一层会议室改名'))
+  holdNextFirstFloorSave = true
+  await switchingPage.locator('.review-rooms .review-room-name').click()
+  const floorRename = switchingPage.locator('.review-room-rename-form input')
+  await floorRename.fill('一层会议室改名')
+  await floorRename.press('Enter')
+  await backgroundSave
+  await switchingPage.getByTestId('confirm-all-review').click()
+  const secondFloorReady = switchingPage.locator('.review-rooms').getByRole('button', { name: '选择空间 二层会议室', exact: true })
+  await switchingPage.getByRole('button', { name: '2F', exact: true }).click()
+  // 有些实现会等一层保存完成才展示二层。两种切换顺序都检验最终写入的归属。
+  try { await secondFloorReady.waitFor({ timeout: 1500 }) } catch (error) {
+    if (error.name !== 'TimeoutError') throw error
+  } finally {
+    releaseBackgroundSave()
+  }
+  await secondFloorReady.waitFor()
+  await switchingPage.evaluate(floorId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').waitForFloorSync(floorId), firstFloor)
+  assert.ok(writes.some(write => write.targetFloor === firstFloor && write.objects.some(item => item.name === '一层会议室改名')), '保留切换前的一层编辑')
+  assert.ok(writes.filter(write => write.targetFloor === firstFloor).every(write => write.objects.some(item => item.id === 'ROOM-A') && write.objects.every(item => item.id !== 'ROOM-B')), '一层保存请求只能提交一层画布')
+  assert.equal(reviewedFloors.includes(firstFloor), false, '离开楼层后取消还未送审的复核请求')
+  await switchingContext.close()
+  console.log('复核异步 UI 回归通过：送审修订固定、汇总不混版本、旧凭据不覆盖、切楼层时排队请求不串写。API 为模拟。')
 } finally {
   await browser?.close()
   app.kill('SIGTERM')
