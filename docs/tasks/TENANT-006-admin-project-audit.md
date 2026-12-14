@@ -81,3 +81,9 @@
 - 巡查预算以所属工作区的公共库开关、同款覆盖和本地规格价格为准。存量清单中有数量但缺少商品标识的行标记待补价。
 - 图纸页从当前图纸已保存的识别编号读取预览和房间结果，旧图纸只使用已核对的来源关联。识别结果尚未应用时仍可查看预览，巡查视图不会把结果导入画布。
 - 空间核对保留主分支的手动画区和演示入口移除。3D 白模、通道属性和项目需求支持只读查看。报价顶栏显示所选报价项目的工作区，报价筛选不改变正在编辑的楼层。
+
+本轮整合以 `main` 的 `07026d1c` 为基线，保留 PR #86 的一键复核修订检查和 PR #95 的新排版操作方式。修复提交为 `736597f9`。
+
+- `mvn -f backend/pom.xml test` 共 756 项，678 项通过，78 项跳过。`OfficeProjectAuditPostgresTest` 在临时 PostgreSQL 16 另行实跑，覆盖两个工作区和有管理员负责人关系的历史项目。
+- `pnpm install --frozen-lockfile` 与 `pnpm build` 通过。Chromium 模拟 API 通过 `e2e:admin-audit`、`e2e:scheme-render-entries`、`e2e:drawing-entry`、`e2e:quotes`、`e2e:space-review`、`e2e:space-review-race`、`e2e:module-selection`、`e2e:layout-planning`、`e2e:preview-drag`、`e2e:white-model`、`e2e:workflows` 和 `MOCK_API=1 pnpm e2e:smoke`。
+- 本轮未执行真实账号巡查、真实商品主库或生图服务联调及生产部署。
