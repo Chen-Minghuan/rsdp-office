@@ -132,7 +132,7 @@ const confirmed = computed(() => previewMode.value ? demoConfirmed.value
   : !!savedConfirmation.value?.current && savedConfirmation.value.canvasRevision === store.canvasRevision)
 const cartSignature = computed(() => JSON.stringify(store.cart.map(item => [item.id, item.zoneId, item.productId, item.qty])))
 let confirmationRead = 0
-watch([previewMode, () => store.initialized, () => store.workspaceId, () => store.canvasRevision, cartSignature], async ([preview, ready, floorId]) => {
+watch([previewMode, () => store.initialized, () => store.workspaceId, () => store.canvasRevision, () => store.schemeToken, cartSignature], async ([preview, ready, floorId]) => {
   const read = ++confirmationRead
   savedConfirmation.value = null
   demoConfirmed.value = false
@@ -1047,9 +1047,10 @@ async function confirmProposal() {
   checkingCatalog.value = true
   try {
     const version = await store.flushSchemeCanvas(floorId)
-    if (store.workspaceId !== floorId || confirmationBlocked.value || precheckIssues.value.length) return
+    if (store.workspaceId !== floorId || store.canvasRevision !== version.revision || store.schemeToken !== version.schemeToken
+      || confirmationBlocked.value || precheckIssues.value.length) return
     const result = await catalogApi.confirmProposal(floorId, version)
-    if (store.workspaceId !== floorId || store.canvasRevision !== version.revision) return
+    if (store.workspaceId !== floorId || store.canvasRevision !== version.revision || store.schemeToken !== version.schemeToken) return
     if (!result?.current) throw new Error('服务端未返回有效的方案确认')
     confirmationRead++
     savedConfirmation.value = result
@@ -1210,7 +1211,7 @@ async function confirmCsvExport() {
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = context.preview ? 'RSDP_办公方案_演示BOM.csv' : 'RSDP_办公方案_清单.csv'
+    link.download = 'RSDP_办公方案_演示BOM.csv'
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1500)
     csvDialog.value = null

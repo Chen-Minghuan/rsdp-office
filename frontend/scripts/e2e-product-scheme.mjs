@@ -311,6 +311,7 @@ try {
       })
     }
     if (path === `/api/v1/office/projects/${floorId}/proposal/export-preview` && method === 'GET') {
+      assert.equal(new URL(request.url()).searchParams.get('confirmationId'), confirmation?.confirmationId)
       proposalPreviewRequests++
       return ok({
         groups: [{ zoneName: '副总办公室', rows: [{ productId: 'SKU', name: '胡桃木办公桌', variant: '1600x800 加配版', qty: 1, price: 3230, subtotal: 3230 }], subtotal: 3230 }],
@@ -318,6 +319,7 @@ try {
       })
     }
     if (path === `/api/v1/office/projects/${floorId}/proposal/export` && method === 'POST') {
+      assert.equal(new URL(request.url()).searchParams.get('confirmationId'), confirmation?.confirmationId)
       proposalExportRequests++
       return route.fulfill({ status: 200, contentType: 'text/csv;charset=utf-8', body: '\uFEFF空间区域,商品名称,数量\r\n副总办公室,胡桃木办公桌,1' })
     }
@@ -1037,7 +1039,8 @@ try {
   await csvExportButton.click()
   await csvDialog.waitFor()
   const csvDownload = page.waitForEvent('download')
-  const csvExportResponse = page.waitForResponse(`**/api/v1/office/projects/${floorId}/proposal/export`)
+  const csvExportResponse = page.waitForResponse(response =>
+    new URL(response.url()).pathname === `/api/v1/office/projects/${floorId}/proposal/export`)
   await page.getByTestId('proposal-csv-export-confirm').click()
   assert.equal((await csvExportResponse).status(), 200)
   const download = await csvDownload

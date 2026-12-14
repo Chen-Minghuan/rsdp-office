@@ -1,11 +1,16 @@
 package com.rsdp.officeproduct.importer.auth;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rsdp.officeproduct.importer.entity.OfficeUser;
+import jakarta.servlet.FilterChain;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AuthFilterTest {
@@ -54,5 +59,43 @@ class AuthFilterTest {
     void skipsEverythingWhenAuthDisabled() {
         AuthFilter filter = filter(false);
         assertTrue(filter.shouldNotFilter(new MockHttpServletRequest("GET", "/api/v1/products")));
+    }
+
+    @Test
+    void rejectsRequestWhenExpectedAccountDiffersFromTheSession() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/office/local-products");
+        request.addHeader(AuthFilter.EXPECTED_USER_HEADER, "account-a");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        FilterChain chain = mock(FilterChain.class);
+
+        filterForSession(request).doFilter(request, response, chain);
+
+        assertEquals(409, response.getStatus());
+        assertEquals(409, new ObjectMapper().readTree(response.getContentAsString()).path("code").asInt());
+        verifyNoInteractions(chain);
+    }
+
+    @Test
+    void acceptsMatchingAndOlderRequestsWithoutExpectedAccountHeader() throws Exception {
+        for (boolean hasHeader : new boolean[] { true, false }) {
+            MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/office/local-products");
+            if (hasHeader) request.addHeader(AuthFilter.EXPECTED_USER_HEADER, "account-b");
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            FilterChain chain = mock(FilterChain.class);
+
+            filterForSession(request).doFilter(request, response, chain);
+
+            verify(chain).doFilter(request, response);
+        }
+    }
+
+    private AuthFilter filterForSession(MockHttpServletRequest request) {
+        OfficeUser user = new OfficeUser();
+        user.setUserId("account-b");
+        user.setUsername("test");
+        AuthService auth = mock(AuthService.class);
+        when(auth.isEnabled()).thenReturn(true);
+        when(auth.checkSession(request)).thenReturn(new AuthService.SessionCheck(user, null, null));
+        return new AuthFilter(auth, new ObjectMapper());
     }
 }

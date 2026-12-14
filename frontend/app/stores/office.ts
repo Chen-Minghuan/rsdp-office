@@ -48,6 +48,7 @@ import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedL
 import { mixedOfficeSeats, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
+import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { planCartLineReduction } from '~/utils/cartLineReduction'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
@@ -478,6 +479,7 @@ export const useOfficeStore = defineStore('office', {
           this.canvasRevision = canvas.revision
           this.schemeToken = canvas.schemeToken
           this.blank = canvas.blank
+          this.syncState = 'saved'
         }
         if (cart && (schemeChanged || cart.length)) {
           this.cart = cart
@@ -619,14 +621,26 @@ export const useOfficeStore = defineStore('office', {
       if (floorId !== context.workspaceId || !canWriteCanvas(this, context)) throw new Error('当前楼层画布不可保存')
       return await enqueueFloorSync(floorSyncKey(floorId, context.storageScope), async () => {
         if (!canWriteCanvas(this, context)) throw new Error('当前楼层画布不可保存')
-        if (!this.zones.some(zone => zone.id === zoneId)) throw new Error('当前空间不存在')
+        const currentZone = this.zones.find(zone => zone.id === zoneId)
+        if (!currentZone) throw new Error('当前空间不存在')
         const api = useOfficeApi()
-        const baseCanvasRevision = this.canvasRevision
-        if (this.syncState === 'saving' || this.syncState === 'error') {
-          const savedCanvas = await api.saveCanvas(canvasSavePayload(this), floorId)
-          if (!savedCanvas || !canWriteCanvas(this, context) || this.canvasRevision !== baseCanvasRevision) {
-            throw new Error('当前画布已变化，请重试')
+        const localRevision = this.canvasRevision
+        const hasCanvasDraft = this.syncState !== 'saved'
+        let baseCanvasRevision = localRevision
+        if (hasCanvasDraft) {
+          // 本地几何草稿可能领先服务端。用已保存空间的批注与版本发起修改，保留两边的几何。
+          const remote = await api.loadCanvas(floorId)
+          if (!canWriteCanvas(this, context) || (remote && remote.schemeToken !== context.schemeToken)) {
+            throw new Error('当前画布已变化，请刷新后重试')
           }
+          if (!this.zones.some(zone => zone.id === zoneId)) throw new Error('当前空间不存在')
+          const remoteZone = remote?.objects.find((object): object is ZoneObject => object.kind === 'zone' && object.id === zoneId)
+          if (!remote || !remoteZone) throw new Error('当前空间尚未同步，请先保存画布')
+          if (JSON.stringify(normalizeCustomerComment(currentZone.customerComment))
+            !== JSON.stringify(normalizeCustomerComment(remoteZone.customerComment))) {
+            throw new Error('客户批注已变化，请刷新后重试')
+          }
+          baseCanvasRevision = remote.revision
         }
         const saved = await api.saveCustomerComment(floorId, zoneId, {
           baseCanvasRevision, schemeToken: context.schemeToken, customerComment,
@@ -637,24 +651,22 @@ export const useOfficeStore = defineStore('office', {
           || (saved.revision !== baseCanvasRevision && saved.revision !== baseCanvasRevision + 1)) {
           throw new Error('当前画布已变化，请刷新后重试')
         }
-        const hasLaterEdits = this.canvasRevision !== baseCanvasRevision
+        const hasCanvasEdits = hasCanvasDraft || this.canvasRevision !== localRevision || this.syncState !== 'saved'
         const zone = this.zones.find(item => item.id === zoneId)
         if (zone && saved.revision > baseCanvasRevision) {
           this.snapshotUndo()
           if (savedZone.customerComment) zone.customerComment = savedZone.customerComment
           else delete zone.customerComment
         }
-        if (hasLaterEdits) {
-          // 远端只保存了批注，保留期间的本地编辑并继续以更新的修订保存。
+        if (hasCanvasEdits) {
           this.canvasRevision = Math.max(this.canvasRevision, saved.revision + 1)
-          this.schedulePersist()
         } else {
           this.canvasRevision = saved.revision
           this.mergeServerReviewConfirmations(saved.objects)
-          this.saveLocal()
           this.syncState = 'saved'
           this.syncError = null
         }
+        this.saveLocal()
         return saved.revision
       })
     },

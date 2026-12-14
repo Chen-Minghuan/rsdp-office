@@ -255,7 +255,7 @@ try {
   assert.match(await page.locator('.comment-panel').innerText(), /1\.@单人位职员桌 换成白色。2\.@单人位职员桌/)
   await page.waitForTimeout(950)
   assert.equal(savedCanvases.length - savesBeforeExplicitSave, 1, '一次明确保存不得在防抖窗口后再重复写入')
-  assert.equal(canvasWrites, canvasWritesBeforeExplicitSave, '清洁画布上的批注保存不提交全量画布')
+  assert.equal(canvasWrites, canvasWritesBeforeExplicitSave, '没有待同步修改时保存批注不会提交整张画布')
 
   await page.reload({ waitUntil: 'networkidle' })
   await page.locator('.comment-panel').click()
@@ -405,8 +405,44 @@ try {
   await openOfficeSpace()
   const retainedComment = page.getByTestId('proposal-space-detail').locator('.comment-panel')
   await retainedComment.getByText('最新批注应在刷新后保留', { exact: true }).waitFor()
+
+  const draftKey = `rsdp-office-v01:MOCK-USER:${floorId}`
+  const localChairX = 8100
+  await page.evaluate(({ key, x }) => {
+    const draft = JSON.parse(localStorage.getItem(key))
+    draft.canvasRevision += 4
+    draft.objects.find(object => object.id === 'F-CHAIR').x = x
+    localStorage.setItem(key, JSON.stringify(draft))
+  }, { key: draftKey, x: localChairX })
+  const remoteChair = canvas.objects.find(object => object.id === 'F-CHAIR')
+  remoteChair.x = 8300
+  canvas.revision++
+  await page.reload({ waitUntil: 'networkidle' })
+  await openOfficeSpace()
+  await retainedComment.click()
+  await editor.fill('另存批注不影响两侧的排版')
+  const canvasWritesBeforeDraft = canvasWrites
+  await save.click()
+  await save.waitFor({ state: 'detached' })
+  assert.equal(canvasWrites, canvasWritesBeforeDraft, '恢复本地画布草稿后保存批注也不能提交全量画布')
+  assert.equal(canvas.objects.find(object => object.id === 'F-CHAIR').x, 8300, '保留其他成员已保存的几何修改')
+  const persistedChairX = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).objects.find(object => object.id === 'F-CHAIR').x, draftKey)
+  assert.equal(persistedChairX, localChairX, '保存批注后保留未同步的本地排版')
+
+  canvas.objects.find(object => object.id === 'OPEN').customerComment = {
+    version: 1, blocks: [{ type: 'text', text: '其他成员新保存的批注' }],
+  }
+  canvas.revision++
+  await retainedComment.click()
+  await editor.fill('保留有冲突的批注草稿')
+  const writesBeforeConflict = commentWrites
+  await save.click()
+  await commentDialog.getByText('客户批注已变化，请刷新后重试', { exact: true }).waitFor()
+  assert.equal(await editor.innerText(), '保留有冲突的批注草稿')
+  assert.equal(commentWrites, writesBeforeConflict, '已知批注冲突时不得覆盖其他成员的修改')
+  assert.equal(canvasWrites, canvasWritesBeforeDraft)
   assert.deepEqual(errors, [], '页面不得出现运行时错误')
-  console.log('Proposal customer comments passed: candidates, numbering, links, detail draft, save/reload, failure recovery and ordered saves')
+  console.log('Proposal customer comments passed: mentions, reload, failure recovery, ordered saves, draft geometry and comment conflicts')
 } finally {
   await browser?.close()
   app.kill('SIGTERM')

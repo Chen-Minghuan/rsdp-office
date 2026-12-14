@@ -51,9 +51,11 @@ const zones = [
 ]
 const furniture = [
   { id: 'F-BOSS', kind: 'furniture', zoneId: 'BOSS', x: 900, y: 700, w: 1800, h: 800, rotation: 0,
-    furnitureTemplateId: 'desk-straight', layoutConfirmed: true, label: '高管桌', productId: 'SKU-BOSS' },
+    furnitureTemplateId: 'desk-straight', layoutConfirmed: true, label: '高管桌', productId: 'SKU-BOSS',
+    productSelection: { cartLineId: 'L-BOSS', product: products[0] } },
   { id: 'F-OPEN', kind: 'furniture', zoneId: 'OPEN', x: 7800, y: 700, w: 1400, h: 700, rotation: 0,
-    furnitureTemplateId: 'desk-straight', layoutConfirmed: true, label: '职员桌', productId: 'SKU-OPEN' },
+    furnitureTemplateId: 'desk-straight', layoutConfirmed: true, label: '职员桌', productId: 'SKU-OPEN',
+    productSelection: { cartLineId: 'L-OPEN', product: products[1] } },
 ]
 const cart = [
   { lineId: 'L-BOSS', projectId: floor1, zoneId: 'BOSS', zoneName: '总经理办一', productId: 'SKU-BOSS', qty: 1 },
@@ -525,7 +527,7 @@ try {
   for (const path of [schemeReadPath, slotReadPath, renderReadPath]) {
     for (const zoneId of ['BOSS', 'OPEN']) {
       await context.route(path + zoneId, route =>
-        route.fulfill({ status: 503, json: { code: 503, message: '房间读取暂不可用' } }), { times: 1 })
+        route.fulfill({ json: { code: 503, message: '房间读取暂不可用' } }), { times: 1 })
     }
   }
   await chooseFloor(floor1)

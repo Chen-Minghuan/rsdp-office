@@ -74,6 +74,9 @@ try {
       await pendingCartReads.get(cartFloorId)
       return respond(scopedCarts.get(cartFloorId))
     }
+    if (request.method() === 'GET' && path.endsWith('/room-scheme')) {
+      return respond({ activeSlot: 'A', alternativeSaved: false, confirmedSlot: null })
+    }
     if (path === '/api/v1/office/projects' && request.method() === 'GET') {
       assert.equal(new URL(request.url()).searchParams.get('includeBudget'), 'false')
       if (delayNextProjects) {
@@ -876,7 +879,7 @@ try {
   await page.waitForURL(url => url.pathname === '/proposal' && url.searchParams.get('floorId') === second.floorId)
   await budget.getByRole('button', { name: new RegExp(second.name) }).first().waitFor()
   assert.equal(await selectionIssues.count(), 0, '目标楼层数量一致时应移除核对提示')
-  assert.equal(await page.getByRole('button', { name: '确认方案', exact: true }).isEnabled(), true)
+  await page.locator('button:enabled').filter({ hasText: /^确认方案$/ }).waitFor()
 
   // 后续跨项目加载遮罩场景从第一项目开始，确保点击项目列表确实触发目标楼层读取。
   await page.evaluate(floorId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({ path: '/canvas', query: { floorId } }), first.floorId)

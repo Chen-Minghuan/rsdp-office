@@ -19,11 +19,14 @@ export function useCatalogSelection() {
   const category = computed(() => queryText('category'))
   const search = computed(() => queryText('search'))
   const catalogMode = computed(() => queryText('catalogMode') === 'browse' || category.value || search.value ? 'browse' : 'recommendation')
-  const active = computed(() => queryText('selectFor') === '1' && !!zoneId.value && targetIds.value.length > 0)
+  const requested = computed(() => queryText('selectFor') === '1')
+  const active = computed(() => requested.value && !!zoneId.value && targetIds.value.length > 0)
 
-  const ready = ref(false)
+  const loadedFloorId = ref('')
+  const ready = computed(() => !!floorId.value && loadedFloorId.value === floorId.value)
   const loadError = ref('')
   let pending: Promise<boolean> | null = null
+  let pendingFloor = ''
 
   const slots = computed(() => zoneId.value && store.workspaceId === floorId.value
     ? catalogSelectionSlots(store.furnitureForZone(zoneId.value), store.products)
@@ -32,14 +35,23 @@ export function useCatalogSelection() {
 
   async function ensureCanvas(): Promise<boolean> {
     if (!import.meta.client) return false
-    if (!active.value || !floorId.value) return false
-    if (store.initialized && store.workspaceId === floorId.value) {
-      ready.value = true
+    if (!active.value) return false
+    const requestedFloor = queryText('floorId')
+    const isCurrent = () => active.value && queryText('floorId') === requestedFloor
+    if (pending) {
+      if (pendingFloor === requestedFloor) return pending
+      await pending
+      return isCurrent() && await ensureCanvas()
+    }
+    if (floorId.value && store.initialized && store.workspaceId === floorId.value && store.apiReady) {
+      loadedFloorId.value = floorId.value
       loadError.value = ''
       return true
     }
-    if (pending) return pending
-    pending = (async () => {
+    loadedFloorId.value = ''
+    loadError.value = ''
+    pendingFloor = requestedFloor
+    pending = Promise.resolve().then(async () => {
       try {
         // 应用外壳可能正在初始化项目列表，等待同一轮初始化结束再定位楼层。
         if (!workspace.initialized) {
@@ -51,22 +63,24 @@ export function useCatalogSelection() {
             })
           }
         }
+        if (!isCurrent()) return false
         const floor = workspace.projects.flatMap(project => project.floors).find(item => item.floorId === floorId.value)
         if (!floor) throw new Error('未找到选品对应楼层，请从产品选型重新进入')
         if (workspace.currentFloorId !== floor.floorId) workspace.selectFloorContext(floor.floorId)
         if (!(store.initialized && store.workspaceId === floor.floorId)) await store.activateFloor(floor.floorId)
-        ready.value = store.initialized && store.workspaceId === floor.floorId
-        if (!ready.value) throw new Error('选品清单加载失败，请从产品选型重新进入')
-        loadError.value = ''
+        if (!isCurrent() || floorId.value !== floor.floorId) return false
+        if (!store.initialized || store.workspaceId !== floor.floorId || !store.apiReady) {
+          throw new Error('选品清单加载失败，请刷新页面或从产品选型重新进入')
+        }
+        loadedFloorId.value = floor.floorId
         return true
       } catch (failure) {
-        ready.value = false
-        loadError.value = failure instanceof Error ? failure.message : '选品清单加载失败'
+        if (isCurrent()) loadError.value = failure instanceof Error ? failure.message : '选品清单加载失败'
         return false
       } finally {
         pending = null
       }
-    })()
+    })
     return pending
   }
 
@@ -117,6 +131,7 @@ export function useCatalogSelection() {
     category,
     catalogMode,
     search,
+    requested,
     active,
     ready,
     loadError,
