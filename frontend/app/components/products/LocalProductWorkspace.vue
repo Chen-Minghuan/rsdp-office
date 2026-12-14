@@ -6,6 +6,7 @@ import { splitWorkbookProducts, workbookPreviewPageSize, workbookSize } from '~/
 import { localReferencePrice } from '~/utils/localReferencePrice'
 
 const api = useOfficeApi()
+const { storageScope } = useAuth()
 const route = useRoute()
 const router = useRouter()
 const { user } = useAuth()
@@ -17,6 +18,18 @@ const page = ref(1)
 const hasMore = ref(false)
 const search = ref('')
 const submittedSearch = ref('')
+interface LocalProductListCache {
+  scope: string
+  rows: LocalProductCatalogItem[]
+  page: number
+  hasMore: boolean
+  search: string
+  submittedSearch: string
+  status: 'on' | 'off'
+  onCount: number
+  offCount: number
+}
+const listCache = useState<LocalProductListCache | null>('office-local-product-list-cache', () => null)
 const status = ref<'on' | 'off'>('on')
 const onCount = ref(0)
 const offCount = ref(0)
@@ -57,6 +70,9 @@ const allOnPageSelected = computed(() => rows.value.length > 0 && rows.value.eve
 const lastSave = shallowRef<{ body: string, id: string, workbook: boolean }>()
 let listRequest = 0
 let capacityRequest = 0
+let accountVersion = 0
+let disposed = false
+let restoringSearch = false
 const capacity = ref<LocalProductCapacity>()
 const capacityError = ref(false)
 const capacityLoading = ref(false)
@@ -77,21 +93,93 @@ const secondary = 'rounded-lg border border-line bg-white px-4 py-2 text-sm font
 const primary = 'rounded-lg bg-bronze-dark px-4 py-2 text-sm font-semibold text-white disabled:opacity-50'
 
 onMounted(async () => {
-  void api.listLocalProductCategories().then(data => { categories.value = data }).catch(() => {})
+  const version = accountVersion
+  void loadCategories()
+  const editId = route.query.edit
+  const importing = route.query.view === 'import'
+  const cached = listCache.value
+  if (typeof editId !== 'string' && !importing && cached?.scope === storageScope.value && cached.scope !== 'anonymous') {
+    rows.value = cached.rows
+    page.value = cached.page
+    hasMore.value = cached.hasMore
+    status.value = cached.status ?? 'on'
+    onCount.value = cached.onCount ?? 0
+    offCount.value = cached.offCount ?? 0
+    restoringSearch = true
+    search.value = cached.search
+    restoringSearch = false
+    submittedSearch.value = cached.submittedSearch
+    loading.value = false
+    await load(page.value, { silent: true })
+    return
+  }
   await load()
-  const id = route.query.edit
-  if (typeof id === 'string' && id && !listError.value) await openProduct(id)
-  else if (route.query.view === 'import' && canWrite.value) showExcel()
+  if (version !== accountVersion || disposed) return
+  if (typeof editId === 'string' && editId && !listError.value) await openProduct(editId)
+  else if (importing && canWrite.value) showExcel()
 })
 
 watch(search, (value) => {
+  if (restoringSearch) return
   if (!value.trim()) {
     resetSuggestions()
     return
   }
   scheduleSuggestions(value)
 }, { flush: 'sync' })
-onBeforeUnmount(() => { listRequest++; capacityRequest++; resetSuggestions() })
+watch(storageScope, (scope) => {
+  accountVersion++
+  listRequest++
+  capacityRequest++
+  listCache.value = null
+  rows.value = []
+  canWrite.value = false
+  page.value = 1
+  hasMore.value = false
+  status.value = 'on'
+  onCount.value = 0
+  offCount.value = 0
+  search.value = ''
+  submittedSearch.value = ''
+  selected.value = new Set()
+  pendingShelf.value = undefined
+  shelfIntent.value = undefined
+  shelfBusy.value = false
+  shelfError.value = ''
+  shelfDialog.value?.close()
+  form.value = null
+  preview.value = null
+  workbookFile.value = null
+  workbookName.value = ''
+  readingWorkbook.value = false
+  importProgress.value = null
+  capacity.value = undefined
+  capacityLoading.value = false
+  capacityError.value = false
+  lastSave.value = undefined
+  busy.value = false
+  mode.value = 'list'
+  error.value = ''
+  notice.value = ''
+  categories.value = []
+  listError.value = ''
+  loading.value = scope !== 'anonymous'
+  if (loading.value) {
+    void loadCategories()
+    void load()
+  }
+}, { flush: 'sync' })
+onBeforeUnmount(() => { disposed = true; listRequest++; capacityRequest++; resetSuggestions() })
+
+async function loadCategories() {
+  const version = accountVersion
+  try {
+    const data = await api.listLocalProductCategories()
+    if (!disposed && version === accountVersion) categories.value = data
+  } catch {
+    // 商品列表独立加载，分类字典失败时继续显示分类编码。
+  }
+}
 
 function submitSearch() {
   submittedSearch.value = search.value.trim()
@@ -139,22 +227,59 @@ function capacityWidth(used: number, limit: number) {
   return Math.min(100, used / limit * 100) + '%'
 }
 
-async function load(next = page.value) {
+async function load(next = page.value, { silent = false } = {}) {
   const request = ++listRequest
-  loading.value = true
+  const scope = storageScope.value
+  if (disposed || scope === 'anonymous') return
+  const query = { search: submittedSearch.value, status: status.value }
+  if (!silent) {
+    // 新搜索、状态或页码先作废旧快照；静默回源则保留到成功响应。
+    listCache.value = null
+    loading.value = true
+  }
   listError.value = ''
   selected.value = new Set()
   try {
-    const data = await api.listLocalProducts(next, submittedSearch.value, status.value)
-    if (request !== listRequest) return
+    const data = await api.listLocalProducts(next, query.search, query.status)
+    if (request !== listRequest || scope !== storageScope.value) return
+    if (next > 1 && !data.products.length) {
+      await load(1, { silent })
+      return
+    }
     rows.value = data.products
     page.value = next
     hasMore.value = data.hasMore
     canWrite.value = data.canWrite
     onCount.value = data.onCount
     offCount.value = data.offCount
+    listCache.value = {
+      scope,
+      rows: data.products,
+      page: next,
+      hasMore: data.hasMore,
+      search: search.value,
+      submittedSearch: query.search,
+      status: query.status,
+      onCount: data.onCount,
+      offCount: data.offCount,
+    }
   } catch (cause) {
-    if (request === listRequest) listError.value = cause instanceof Error ? cause.message : '本地商品加载失败'
+    if (request !== listRequest || scope !== storageScope.value) return
+    const failure = cause as { statusCode?: number, status?: number, code?: number, data?: { code?: number } } | null
+    const denied = [failure?.statusCode, failure?.status, failure?.code, failure?.data?.code]
+      .some(code => code === 401 || code === 403)
+    if (denied) {
+      listCache.value = null
+      rows.value = []
+      canWrite.value = false
+      hasMore.value = false
+      page.value = 1
+      onCount.value = 0
+      offCount.value = 0
+    } else if (silent) {
+      return
+    }
+    listError.value = cause instanceof Error ? cause.message : '本地商品加载失败'
   } finally {
     if (request === listRequest) loading.value = false
   }
@@ -214,6 +339,7 @@ function cancelShelf() {
 async function confirmShelf() {
   const pending = pendingShelf.value
   if (!pending || shelfBusy.value) return
+  const version = accountVersion
   const target = pending.target
   const products = pending.products
   const verb = target === 'off' ? '下架' : '上架'
@@ -227,6 +353,7 @@ async function confirmShelf() {
   shelfError.value = ''
   try {
     await api.shelfLocalProducts(batchId, target, products)
+    if (version !== accountVersion || disposed) return
     notice.value = `已${verb} ${products.length} 件商品`
     shelfIntent.value = undefined
     pendingShelf.value = undefined
@@ -234,9 +361,9 @@ async function confirmShelf() {
     selected.value = new Set()
     await load(1)
   } catch (cause) {
-    shelfError.value = cause instanceof Error ? cause.message : `${verb}失败`
+    if (version === accountVersion) shelfError.value = cause instanceof Error ? cause.message : `${verb}失败`
   } finally {
-    shelfBusy.value = false
+    if (version === accountVersion) shelfBusy.value = false
   }
 }
 
@@ -275,6 +402,7 @@ async function openProduct(id?: string) {
     error.value = '当前账号没有商品编辑权限'
     return
   }
+  const version = accountVersion
   error.value = ''
   notice.value = ''
   lastSave.value = undefined
@@ -282,6 +410,7 @@ async function openProduct(id?: string) {
   try {
     if (id) {
       const detail = await api.getLocalProduct(id)
+      if (version !== accountVersion || disposed) return
       if (detail.canWrite !== true) {
         canWrite.value = false
         error.value = '当前账号没有商品编辑权限'
@@ -293,9 +422,9 @@ async function openProduct(id?: string) {
     }
     mode.value = 'edit'
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '商品读取失败'
+    if (version === accountVersion) error.value = cause instanceof Error ? cause.message : '商品读取失败'
   } finally {
-    busy.value = false
+    if (version === accountVersion) busy.value = false
   }
 }
 
@@ -403,11 +532,13 @@ async function selectWorkbook(file: File) {
 }
 
 async function previewWorkbook(file: File, mapping?: WorkbookMappingSelection) {
+  const version = accountVersion
   busy.value = true
   readingWorkbook.value = true
   error.value = ''
   try {
     const result = await api.previewLocalProductWorkbook(file, mapping)
+    if (version !== accountVersion || disposed) return
     const existing = new Set(result.existingModels ?? [])
     result.products = result.products.filter(product => !existing.has(product.factoryModel.trim()))
     if (result.supplier) {
@@ -420,10 +551,12 @@ async function previewWorkbook(file: File, mapping?: WorkbookMappingSelection) {
     templatePage.value = 1
     void refreshCapacity()
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'Excel 预览失败'
+    if (version === accountVersion) error.value = cause instanceof Error ? cause.message : 'Excel 预览失败'
   } finally {
-    readingWorkbook.value = false
-    busy.value = false
+    if (version === accountVersion) {
+      readingWorkbook.value = false
+      busy.value = false
+    }
   }
 }
 
@@ -433,6 +566,7 @@ async function applyWorkbookMapping(mapping: WorkbookMappingSelection) {
 
 async function save(products: LocalProductInput[]) {
   if (!products.length || busy.value || !canWrite.value) return false
+  const version = accountVersion
   busy.value = true
   error.value = ''
   try {
@@ -440,21 +574,23 @@ async function save(products: LocalProductInput[]) {
     const body = JSON.stringify(inputs)
     if (body !== lastSave.value?.body) lastSave.value = { body, id: createUuid(), workbook: false }
     await api.saveLocalProducts(lastSave.value.id, inputs)
+    if (version !== accountVersion || disposed) return false
     notice.value = '商品已保存'
     showList()
     await load(1)
-    return true
+    return version === accountVersion && !disposed
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '保存失败'
+    if (version === accountVersion) error.value = cause instanceof Error ? cause.message : '保存失败'
     return false
   } finally {
-    busy.value = false
+    if (version === accountVersion) busy.value = false
   }
 }
 
 async function saveWorkbook(products: LocalProductInput[], onSaved: (products: LocalProductInput[]) => void) {
   if (!preview.value || busy.value || !canWrite.value || !products.length) return false
   const { previewId, imageSizes } = preview.value
+  const version = accountVersion
   busy.value = true
   error.value = ''
   notice.value = ''
@@ -464,6 +600,7 @@ async function saveWorkbook(products: LocalProductInput[], onSaved: (products: L
     const batches = splitWorkbookProducts(products.map(({ factoryCode, ...product }) => product), imageSizes ?? {})
     const retrying = lastSave.value?.workbook && lastSave.value.body === JSON.stringify({ previewId, batch: batches[0] })
     await refreshCapacity()
+    if (version !== accountVersion || disposed) return false
     if (!retrying && remainingCapacity.value !== null && products.length > remainingCapacity.value) {
       throw new Error(`还可录入 ${remainingCapacity.value} 件商品，请减少本次选择。`)
     }
@@ -472,6 +609,7 @@ async function saveWorkbook(products: LocalProductInput[], onSaved: (products: L
       const body = JSON.stringify({ previewId, batch })
       if (body !== lastSave.value?.body) lastSave.value = { body, id: createUuid(), workbook: true }
       const saved = await api.saveLocalProducts(lastSave.value.id, batch, previewId, true)
+      if (version !== accountVersion || disposed) return false
       savedCount += saved.length
       skippedCount += batch.length - saved.length
       lastSave.value = undefined
@@ -480,15 +618,18 @@ async function saveWorkbook(products: LocalProductInput[], onSaved: (products: L
     notice.value = `已导入 ${savedCount} 件商品` + (skippedCount ? `，已跳过 ${skippedCount} 件已有型号商品` : '')
     return true
   } catch (cause) {
+    if (version !== accountVersion || disposed) return false
     if (cause instanceof Error && 'code' in cause && cause.code === 409) lastSave.value = undefined
     const message = cause instanceof Error ? cause.message : '导入失败'
     error.value = savedCount || skippedCount
       ? `已导入 ${savedCount} 件，已跳过 ${skippedCount} 件已有型号商品，剩余商品可继续确认。${message}` : message
     return false
   } finally {
-    importProgress.value = null
-    await Promise.all([refreshCapacity(), savedCount ? load(1) : undefined])
-    busy.value = false
+    if (version === accountVersion && !disposed) {
+      importProgress.value = null
+      await Promise.all([refreshCapacity(), savedCount ? load(1) : undefined])
+      if (version === accountVersion) busy.value = false
+    }
   }
 }
 
