@@ -34,6 +34,8 @@ Jenkins 构建节点与 Docker、部署目录位于同一台 Linux 服务器。�
 
 项目需求 AI 总结复用 `DASHSCOPE_API_KEY` 和 `DASHSCOPE_BASE_URL`，模型由 `RSDP_REQUIREMENTS_SUMMARY_MODEL` 指定，默认 `qwen3-vl-plus`。部署 Compose 将该变量传入后端容器；修改服务器 `.env` 后需重新执行部署、重新创建后端容器以应用配置。
 
+项目需求附件保存在 `${RSDP_DATA_DIR}/requirement-attachments`，由部署 Compose 挂入后端私有目录。恢复项目时应使用相互对应的数据库备份和附件目录备份。部署脚本中的 `pg_dump` 仅包含附件元数据与提取正文，原始文件需要随该目录单独备份。
+
 首次部署必须提供引导密码；账号创建后不会在下次启动时覆盖其密码。可清空引导密码，但预检会通过正在运行的 PostgreSQL 检查已有 active 用户；数据库停止时需先恢复数据库或暂留引导配置。
 
 ## Jenkins 使用

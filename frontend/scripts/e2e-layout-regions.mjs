@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { createReviewConfirmMock, fulfillReviewConfirm, confirmAllReviews } from './helpers/review-confirm-mock.mjs'
+import { reviewFloorAnalysis } from './helpers/review-floor-mock.mjs'
 
 // GEOM-016 布置区 + GEOM-018 设施标注 UI 回归（模拟 API）：
 // 布置区矩形/多边形绘制、矩形/椭圆切换、选色快捷工具栏、设主、改名、启用/显隐、量测读数、移动/角点编辑、删除、撤销、刷新持久化；
@@ -40,6 +41,7 @@ try {
     const { pathname } = new URL(route.request().url())
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, message: '成功', data }) })
     if (pathname === '/api/v1/office/projects' && route.request().method() === 'GET') return respond([defaultProject])
+    if (pathname === '/api/v1/floor-plan/' + reviewFloorAnalysis.analysisId) return respond(reviewFloorAnalysis)
     return respond(pathname.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
   const page = await context.newPage()
@@ -176,8 +178,8 @@ try {
     return [[0.45, 0.92], [0.57, 0.92]]
   }
 
-  await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
-  await page.getByRole('button', { name: '加载工装示例（可撤销）', exact: true }).click()
+  await page.goto(baseUrl + '/canvas?analysisId=' + reviewFloorAnalysis.analysisId, { waitUntil: 'networkidle' })
+  await page.locator('[data-review-space-id="ROOM-001"]').waitFor()
   await confirmAllReviews(page)
   await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
   await page.getByTestId('tab-auto-layout').click()
@@ -186,6 +188,34 @@ try {
   const originalPolygon = (await zoneState()).polygon
   assert.equal((await zoneState()).layoutRegions, undefined, '旧画布没有布置区字段，不得自动创建')
   assert.equal((await zoneState()).facilities, undefined, '旧画布没有设施字段，不得自动创建')
+
+  // 工具栏弹层：点击画布关闭；点击弹层内部保持打开。通道弹层有自身交互，不随画布点击关闭。
+  const regionCanvasBox = await page.getByTestId('office-design-canvas').boundingBox()
+  assert.ok(regionCanvasBox, '设计画布应可见')
+  const regionCanvasBlank = { x: regionCanvasBox.x + 8, y: regionCanvasBox.y + 8 }
+  for (const [buttonId, popoverId] of [
+    ['toolbar-constraints', 'constraint-popover'],
+    ['toolbar-regions', 'region-popover'],
+    ['toolbar-facilities', 'facility-popover'],
+  ]) {
+    const toolbarButton = page.getByTestId(buttonId)
+    const popover = page.getByTestId(popoverId)
+    await toolbarButton.click()
+    await popover.waitFor()
+    assert.equal(await toolbarButton.getAttribute('aria-expanded'), 'true', buttonId + ' 展开弹层')
+    await popover.locator('strong').click()
+    assert.equal(await popover.isVisible(), true, buttonId + ' 点击弹层内部不关闭')
+    await page.mouse.click(regionCanvasBlank.x, regionCanvasBlank.y)
+    await popover.waitFor({ state: 'detached' })
+    assert.equal(await toolbarButton.getAttribute('aria-expanded'), 'false', buttonId + ' 点击画布后关闭')
+  }
+  await page.getByTestId('toolbar-channels').click()
+  const regionChannelPopover = page.getByTestId('channel-popover')
+  await regionChannelPopover.waitFor()
+  await page.mouse.click(regionCanvasBlank.x, regionCanvasBlank.y)
+  assert.equal(await regionChannelPopover.isVisible(), true, '通道弹层保留自身交互，不随画布点击关闭')
+  await page.getByTestId('toolbar-channels').click()
+  await regionChannelPopover.waitFor({ state: 'detached' })
 
   // 空状态且未选中泡泡图：不显示管理面板或旧折叠入口
   assert.equal(await panel.count(), 0, '未选中泡泡图时隐藏管理面板')

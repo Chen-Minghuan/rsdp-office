@@ -3,19 +3,9 @@ import { computed, reactive } from 'vue'
 export type NotifyType = 'success' | 'error' | 'warning' | 'info'
 export type NotifyDisplayPlacement = 'top' | 'canvas-center'
 
-export type NotifyAnchor =
-  | PointerEvent
-  | MouseEvent
-  | HTMLElement
-  | { x: number; y: number }
-  | 'top-center'
-  | 'review-bottom'
-  | undefined
-
 export interface NotifyOptions {
   message: string
   type?: NotifyType
-  anchor?: NotifyAnchor
   /** 毫秒；0 = 不自动消失。缺省按 type 分级 */
   duration?: number
   /** 同 scope 的新提示替换旧提示 */
@@ -32,7 +22,6 @@ export interface NotifyItem {
   id: string
   message: string
   type: NotifyType
-  anchor: NotifyAnchor
   duration: number
   scopeId: string
   placement: NotifyDisplayPlacement
@@ -49,31 +38,11 @@ const DEFAULT_DURATION: Record<NotifyType, number> = {
 
 const MAX_VISIBLE = 2
 
-interface NotifyState {
-  items: NotifyItem[]
-  /** 'review-bottom' 锚点由 SpaceReview 注册画布容器矩形，供定位换算 */
-  reviewRect: { left: number; top: number; width: number; height: number } | null
-  /** 已永久关闭的画布引导（按文案记忆） */
-  dismissedGuidance: string[]
-}
-
-const state = reactive<NotifyState>({ items: [], reviewRect: null, dismissedGuidance: [] })
+const state = reactive({ items: [] as NotifyItem[] })
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
 const remaining = new Map<string, number>()
 const startedAt = new Map<string, number>()
 let seq = 0
-let guidanceLoaded = false
-
-const GUIDANCE_KEY = 'canvas-guidance-dismissed'
-
-function loadGuidance() {
-  if (guidanceLoaded) return
-  guidanceLoaded = true
-  try {
-    const raw = localStorage.getItem(GUIDANCE_KEY)
-    if (raw) state.dismissedGuidance = JSON.parse(raw)
-  } catch { /* 忽略损坏数据 */ }
-}
 
 export function useNotify() {
   function dismiss(id: string) {
@@ -94,7 +63,6 @@ export function useNotify() {
       id,
       message: opts.message,
       type,
-      anchor: opts.anchor,
       duration,
       scopeId: opts.scopeId ?? '',
       placement: opts.placement ?? 'top',
@@ -137,32 +105,12 @@ export function useNotify() {
     timers.set(id, setTimeout(() => dismiss(id), left))
   }
 
-  function registerReviewRect(rect: NotifyState['reviewRect']) {
-    state.reviewRect = rect
-  }
-
-  function dismissGuidance(text: string) {
-    loadGuidance()
-    if (state.dismissedGuidance.includes(text)) return
-    state.dismissedGuidance.push(text)
-    try { localStorage.setItem(GUIDANCE_KEY, JSON.stringify(state.dismissedGuidance)) } catch { /* 存储不可用时仅本会话生效 */ }
-  }
-
-  function isGuidanceDismissed(text: string): boolean {
-    loadGuidance()
-    return state.dismissedGuidance.includes(text)
-  }
-
   return {
     items: computed(() => [...state.items]),
-    reviewRect: computed(() => state.reviewRect),
     notify,
     dismiss,
     dismissScope,
     pause,
     resume,
-    registerReviewRect,
-    dismissGuidance,
-    isGuidanceDismissed,
   }
 }

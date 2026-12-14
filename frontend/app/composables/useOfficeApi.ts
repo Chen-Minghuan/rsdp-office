@@ -1,9 +1,10 @@
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
 import type { LayoutReferenceLegendHint, LayoutReferenceMark, LayoutReferenceSpaceContext } from '~/types/layoutPlanning'
-import type { OfficeObject, CartItem, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
+import type { OfficeObject, CartItem, CustomerComment, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
 import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, CatalogProductFilters, CatalogProductPage, ImportedProduct, ProductDetail } from '~/types/imported-products'
 import { FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
+import type { ProposalCsvTable } from '~/utils/proposalCsv'
 import type { FavoriteFolder, ProjectFavoriteState } from '~/types/favorites'
 import type { WorkspaceType } from '~/utils/workspaceType'
 import type { BundleItem, ProductBundle, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeProductTargetPreview, SchemeSlot, SchemeVersion } from '~/types/productScheme'
@@ -44,6 +45,7 @@ interface SpaceReviewConfirmItem {
   spaceId: string
   canvasRevision: number
   status: 'UNCONFIRMED' | 'CONFIRMED' | 'STALE'
+  confirmSource?: 'MANUAL' | 'SYSTEM_AUTO'
   confirmedCanvasRevision?: number
   confirmedByUserId?: string
   confirmedAt?: string
@@ -118,28 +120,83 @@ function apiUrl(path: string) {
   return `${API_BASE}${path}`
 }
 
-async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number): Promise<T> {
-  const res = await $fetch<ApiResponse<T>>(apiUrl(path), {
-    method: method as any,
-    body: body as any,
-    credentials: 'include',
-    timeout,
-    retry: timeout === undefined ? undefined : 0,
-    headers: body instanceof FormData ? headers : { 'Content-Type': 'application/json', ...headers },
-  }).catch((failure) => {
-    if (failure?.cause?.name === 'TimeoutError' || failure?.name === 'TimeoutError') {
-      throw new Error('服务响应超时，请重试')
+async function reconcileUnauthorized(auth: ReturnType<typeof useAuth>, router: ReturnType<typeof useRouter>, isCurrent: () => boolean) {
+  if (!isCurrent() || router.currentRoute.value.name === 'login') return
+  const verification = await auth.checkSession()
+  const route = router.currentRoute.value
+  if (!verification.confirmed || !verification.isCurrent() || !isCurrent() || route.name === 'login') return
+  const { user } = verification
+  const changed = auth.updateSession(user)
+  if (user) {
+    if (changed) window.location.reload()
+    return
+  }
+  const login = router.resolve({ path: '/login', query: { reason: 'session-expired', redirect: route.fullPath } })
+  window.location.replace(login.href)
+}
+
+async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>, timeout?: number, onUnauthorized?: () => void, signal?: AbortSignal): Promise<T> {
+  const auth = import.meta.client && authEnabled ? useAuth() : null
+  const router = auth ? useRouter() : null
+  const requestUserId = auth?.user.value?.userId
+  const requestGeneration = auth?.sessionGeneration.value ?? 0
+  const isRead = method === 'GET' || method === 'HEAD'
+  const sameAccount = () => !auth || auth.sessionGeneration.value === requestGeneration
+
+  const requestHeaders = new Headers(headers)
+  if (!(body instanceof FormData) && !requestHeaders.has('Content-Type')) requestHeaders.set('Content-Type', 'application/json')
+  requestHeaders.delete('X-Office-Expected-User')
+  if (requestUserId) requestHeaders.set('X-Office-Expected-User', requestUserId)
+
+  async function dispatch(retryRead: boolean): Promise<T> {
+    while (auth?.sessionChangePending.value) {
+      if (!isRead) throw new Error('正在核对登录账号，请稍候重试。')
+      if (!await auth.waitForSessionChange()) throw new Error('登录会话已变更，请重试。')
     }
-    throw failure
-  })
-  if (res.code !== 200) {
+    if (!sameAccount()) throw new Error('登录会话已变更，请重试。')
+    signal?.throwIfAborted()
+    const version = auth?.sessionChangeVersion.value
+    const isCurrent = () => !auth || (sameAccount() && !auth.sessionChangePending.value && version === auth.sessionChangeVersion.value)
+    const outcome = await $fetch<ApiResponse<T>>(apiUrl(path), {
+      method: method as any,
+      body: body as any,
+      credentials: 'include',
+      timeout,
+      retry: timeout === undefined ? undefined : 0,
+      headers: requestHeaders,
+      signal,
+    }).then(response => ({ response }), failure => ({ failure }))
+
+    if (!isCurrent()) {
+      // 核对同一账号后，仅重新发起一次读取。旧响应和写请求不重放。
+      if (retryRead && sameAccount()) return dispatch(false)
+      throw new Error('登录会话已变更，请重试。')
+    }
+
+    async function handleUnauthorized() {
+      onUnauthorized?.()
+      if (auth && router) await reconcileUnauthorized(auth, router, isCurrent)
+    }
+
+    if ('failure' in outcome) {
+      const { failure } = outcome
+      if (failure?.statusCode === 401 || failure?.status === 401 || failure?.data?.code === 401) await handleUnauthorized()
+      if (failure?.cause?.name === 'TimeoutError' || failure?.name === 'TimeoutError') throw new Error('服务响应超时，请重试')
+      throw failure
+    }
+    const res = outcome.response
+    if (res.code === 200) return res.data
+    if (res.code === 401) await handleUnauthorized()
     throw Object.assign(new Error(res.message || '请求失败'), { code: res.code })
   }
-  return res.data
+  return dispatch(isRead)
+}
+
+export function requestOfficeApi<T>(method: string, path: string, options: { body?: unknown; signal?: AbortSignal } = {}) {
+  return request<T>(method, path, options.body, undefined, undefined, undefined, options.signal)
 }
 
 export function useOfficeApi() {
-  const favoriteCountVersion = useState('favorite-count-version', () => 0)
   const selectedProjectId = () => useWorkspaceStore().currentFloorId || ''
   const requireProjectId = () => {
     const projectId = selectedProjectId()
@@ -193,6 +250,8 @@ export function useOfficeApi() {
     revision: number
     schemeToken?: string | null
     blank: boolean
+    clearCart?: boolean
+    expectedCanvasRevision?: number
   }, workspaceId?: string): Promise<CanvasDto | null> {
     // 调用方可能传入空字符串（尚未选择项目/楼层），此时回退到当前楼层；
     // 仍然为空则抛出明确提示，避免拼出 /projects//canvas 这类 404 地址。
@@ -207,7 +266,17 @@ export function useOfficeApi() {
       objects: payload.objects,
       files: payload.files,
       blank: payload.blank,
+      ...(payload.clearCart ? { clearCart: true } : {}),
+      ...(payload.expectedCanvasRevision !== undefined ? { expectedCanvasRevision: payload.expectedCanvasRevision } : {}),
     }, undefined, 15_000)
+  }
+
+  function saveCustomerComment(floorId: string, zoneId: string, payload: {
+    baseCanvasRevision: number
+    schemeToken: string | null
+    customerComment: CustomerComment | null
+  }) {
+    return request<CanvasDto>('PUT', `/api/v1/office/floors/${encodeURIComponent(floorId)}/spaces/${encodeURIComponent(zoneId)}/customer-comment`, payload, undefined, 15_000)
   }
 
   const schemePath = (floorId: string) => `/api/v1/office/floors/${encodeURIComponent(floorId)}/room-scheme`
@@ -261,20 +330,29 @@ export function useOfficeApi() {
   }
 
   /** 设计复核确认（SPACE_REVIEW）：服务端基于当前画布签发凭据，baseCanvasRevision 必须等于服务端当前修订。 */
-  async function confirmSpaceReview(zoneId: string, baseCanvasRevision: number, workspaceId?: string): Promise<SpaceReviewConfirmItem> {
+  async function confirmSpaceReview(
+    zoneId: string,
+    baseCanvasRevision: number,
+    workspaceId?: string,
+    confirmSource: 'MANUAL' | 'SYSTEM_AUTO' = 'MANUAL',
+  ): Promise<SpaceReviewConfirmItem> {
     const targetFloorId = workspaceId || requireProjectId()
-    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/${encodeURIComponent(zoneId)}/review-confirm`, { baseCanvasRevision })
+    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/${encodeURIComponent(zoneId)}/review-confirm`, { baseCanvasRevision, confirmSource }, undefined, 15_000)
   }
 
   /** 一键复核：服务端对当前楼层全部空间逐签确认凭据，无法确认的空间逐个返回原因。 */
-  async function confirmAllSpaceReviews(baseCanvasRevision: number, workspaceId?: string): Promise<{
+  async function confirmAllSpaceReviews(
+    baseCanvasRevision: number,
+    workspaceId?: string,
+    confirmSource: 'MANUAL' | 'SYSTEM_AUTO' = 'MANUAL',
+  ): Promise<{
     canvasRevision: number
     confirmed: SpaceReviewConfirmItem[]
     alreadyConfirmed: SpaceReviewConfirmItem[]
     failed: Array<{ spaceId: string; spaceName: string; reason: string }>
   }> {
     const targetFloorId = workspaceId || requireProjectId()
-    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/review-confirm-all`, { baseCanvasRevision })
+    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/review-confirm-all`, { baseCanvasRevision, confirmSource }, undefined, 15_000)
   }
 
   async function loadCart(): Promise<CartItem[]> {
@@ -309,11 +387,6 @@ export function useOfficeApi() {
   async function deleteCartItem(lineId: string, workspaceId?: string, schemeToken?: string | null): Promise<void> {
     const targetFloorId = workspaceId || requireProjectId()
     await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart/${encodeURIComponent(lineId)}`, undefined, cartHeaders(targetFloorId, schemeToken))
-  }
-
-  async function clearCart(workspaceId?: string): Promise<void> {
-    const targetFloorId = workspaceId || requireProjectId()
-    await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart`, undefined, cartHeaders(targetFloorId))
   }
 
   async function loadProducts(): Promise<Product[]> {
@@ -361,10 +434,15 @@ export function useOfficeApi() {
     })
   }
 
-  async function exportProposal(): Promise<Blob> {
-    const res = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${requireProjectId()}/proposal/export`), {
+  function previewProposalExport(floorId: string, confirmationId: string): Promise<ProposalCsvTable> {
+    return request<ProposalCsvTable>('GET', `/api/v1/office/projects/${encodeURIComponent(floorId)}/proposal/export-preview?confirmationId=${encodeURIComponent(confirmationId)}`)
+  }
+
+  async function exportProposal(floorId: string, confirmationId: string): Promise<Blob> {
+    const res = await $fetch<Blob>(apiUrl(`/api/v1/office/projects/${encodeURIComponent(floorId)}/proposal/export`), {
       method: 'POST',
       credentials: 'include',
+      query: { confirmationId },
       responseType: 'blob',
     })
     if (res.type.includes('application/json')) {
@@ -372,10 +450,6 @@ export function useOfficeApi() {
       throw new Error(result.message || '方案导出失败')
     }
     return res
-  }
-
-  async function resetProject(): Promise<void> {
-    await request<void>('POST', `/api/v1/office/projects/${requireProjectId()}/reset`, {})
   }
 
   /** 项目报价试算：仅经销商主号，只读预览，服务端强制校验身份。 */
@@ -464,14 +538,14 @@ export function useOfficeApi() {
     return await request('GET', '/api/v1/products/capabilities')
   }
 
-  function browseProductCatalog(options: { page: number, size: number, search: string, category: string, color: string, searchId?: string, filters?: CatalogProductFilters }) {
+  function browseProductCatalog(options: { page: number, size: number, search: string, category: string, color: string, searchId?: string, filters?: CatalogProductFilters }, onUnauthorized?: () => void) {
     const { page, size, filters, ...quickFilters } = options
     const query = new URLSearchParams({ page: String(page), size: String(size) })
     for (const [name, value] of Object.entries(quickFilters)) {
       if (value) query.set(name, value)
     }
     if (filters) for (const key of FILTER_KEYS) for (const value of filters[key]) query.append(key, String(value))
-    return request<CatalogBrowsePage>('GET', `/api/v1/products/browse?${query}`)
+    return request<CatalogBrowsePage>('GET', `/api/v1/products/browse?${query}`, undefined, undefined, undefined, onUnauthorized)
   }
 
   function startCatalogSmartSearch(source: string | File, scope: 'shared' | 'local' = 'shared') {
@@ -509,12 +583,10 @@ export function useOfficeApi() {
 
   async function saveProductFavoriteFolders(rspuId: string, folderIds: string[]): Promise<void> {
     await request<void>('PUT', `/api/v1/office/favorites/products/${encodeURIComponent(rspuId)}`, { folderIds })
-    favoriteCountVersion.value++
   }
 
   async function deleteFavoriteFolder(folderId: string): Promise<void> {
     await request<void>('DELETE', `/api/v1/office/favorites/folders/${encodeURIComponent(folderId)}`)
-    favoriteCountVersion.value++
   }
 
   async function loadFavoriteProductIds(): Promise<string[]> {
@@ -615,11 +687,11 @@ export function useOfficeApi() {
   }
 
   const localProductsPath = '/api/v1/office/local-products'
-  function listLocalProducts(page: number, search = '', status: 'on' | 'off' = 'on') {
+  function listLocalProducts(page: number, search = '', status: 'on' | 'off' = 'on', onUnauthorized?: () => void) {
     const query = new URLSearchParams({ page: String(page) })
     if (search) query.set('search', search)
     query.set('status', status)
-    return request<LocalProductPage>('GET', `${localProductsPath}?${query}`)
+    return request<LocalProductPage>('GET', `${localProductsPath}?${query}`, undefined, undefined, undefined, onUnauthorized)
   }
   const getLocalProduct = (id: string) => request<LocalProductDetail>('GET', `${localProductsPath}/${encodeURIComponent(id)}`)
   const getLocalProductCapacity = () => request<LocalProductCapacity>('GET', `${localProductsPath}/capacity`)
@@ -674,10 +746,7 @@ export function useOfficeApi() {
     form.set('file', file)
     form.set('imageReferences', 'true')
     if (mapping) form.set('mapping', new Blob([JSON.stringify(mapping)], { type: 'application/json' }))
-    const response = await $fetch<ApiResponse<LocalProductWorkbookPreview>>(
-      apiUrl(`${localProductsPath}/excel-preview`), { method: 'POST', body: form, credentials: 'include' })
-    if (response.code !== 200) throw new Error(response.message || 'Excel 预览失败')
-    return response.data
+    return request<LocalProductWorkbookPreview>('POST', `${localProductsPath}/excel-preview`, form)
   }
 
   async function createWorkspaceUser(payload: { username: string; displayName: string; password: string; source?: string }): Promise<WorkspaceUserItem> {
@@ -715,6 +784,7 @@ export function useOfficeApi() {
     get projectId() { return selectedProjectId() },
     loadCanvas,
     saveCanvas,
+    saveCustomerComment,
     loadRoomScheme,
     changeRoomScheme,
     previewRoomProducts,
@@ -732,13 +802,13 @@ export function useOfficeApi() {
     addCartItem,
     updateCartItemQty,
     deleteCartItem,
-    clearCart,
     loadProducts,
     recommendModule,
     recommendModuleStyles,
     getFloorReferenceImage,
     selectModuleProduct,
     exportProposal,
+    previewProposalExport,
       previewProjectQuotation,
     confirmProjectQuotation,
     matchProjectQuotation,
@@ -747,7 +817,6 @@ export function useOfficeApi() {
     exportLatestProjectQuotation,
     latestProjectQuotation,
     latestProjectQuotationRecord,
-    resetProject,
     loadImportedProducts,
     loadImportedProductPage,
     browseProductCatalog,

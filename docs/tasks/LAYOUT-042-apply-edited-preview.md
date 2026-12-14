@@ -54,3 +54,21 @@
 ## 交付与下一步
 
 生产变更集中于预览类型、画布拖动标记、单/组合面板和统一 Store 提交动作；候选算法未改。代码未提交、未部署。需要用户在当前真实空间重新执行“生成预览 → 手动拖动 → 应用当前预览”做业务复核；真实数据库保存回读不在本轮模拟证据范围内。
+
+## 2026-12-14 PR 95 自动布局入口合并修复
+
+- [PR #95](https://github.com/Chen-Minghuan/rsdp-office/pull/95) 收拢自动布局底部入口。已有家具时，当前空间有待应用预览则展示应用入口，落图后展示确认并推荐。应用含手动调整的预览也遵循同一规则。
+- 打开款式推荐前实时检查排版约束。已有有效确认时直接进入推荐，保留画布版本。旧草稿即使残留确认标记，家具压占通道时仍会被拦截并提示。
+- 3D 白模鼠标拖动复用二维移动操作。移动成功后使当前空间的排版确认失效，并支持撤销。原图识别流程以主分支现有行为为准。
+
+合并版本验证记录
+
+| 范围 | 实际结果 |
+| --- | --- |
+| 前端构建与差异检查 | `pnpm build`、`git diff --check` 通过 |
+| 纯函数测试 | `test:layout-planning`、`test:mixed-layout`、`test:white-model` 通过 |
+| 模拟浏览器专项 | `e2e:layout-planning`、`e2e:module-selection`、`e2e:preview-drag`、`e2e:furniture-modules`、`e2e:white-model`、`e2e:product-scheme`、`e2e:space-review-race` 通过 |
+| 模拟浏览器通用回归 | `e2e:workflows`、`MOCK_API=1 e2e:smoke` 通过 |
+| 既有失败 | `e2e:reference-layouts` 在主分支基线及合并版本均超时等待「选择空间 测试会议室」。当前参考识别和草稿应用交互由 `e2e:preview-drag` 覆盖 |
+
+本轮 UI 全部拦截 API。真实识别、数据库回读和人工业务验收未执行。

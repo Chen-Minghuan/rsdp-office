@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { createReviewConfirmMock, fulfillReviewConfirm, confirmAllReviews } from './helpers/review-confirm-mock.mjs'
+import { reviewFloorAnalysis } from './helpers/review-floor-mock.mjs'
 
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const outDir = process.env.OUT_DIR || '../output/space-obstacles'
@@ -37,6 +38,7 @@ try {
     const { pathname } = new URL(route.request().url())
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, message: '成功', data }) })
     if (pathname === '/api/v1/office/projects' && route.request().method() === 'GET') return respond([defaultProject])
+    if (pathname === '/api/v1/floor-plan/' + reviewFloorAnalysis.analysisId) return respond(reviewFloorAnalysis)
     return respond(pathname.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
   const page = await context.newPage()
@@ -72,9 +74,17 @@ try {
     await dragOnZone(left, top, right, bottom, beforeUp)
     await editor.waitFor()
   }
+  async function reenterDesignAfterObstacleChange() {
+    await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
+    assert.equal((await zoneState()).reviewConfirmation?.status, 'STALE', '建筑标注变更需要重新复核')
+    assert.equal(await page.getByTestId('design-obstacles').count(), 0, '旧凭据失效后刷新停留在空间核对')
+    await confirmAllReviews(page)
+    await page.getByTestId('advance-layout').click()
+    await page.getByTestId('design-obstacles').waitFor()
+  }
 
-  await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
-  await page.getByRole('button', { name: '加载工装示例（可撤销）', exact: true }).click()
+  await page.goto(baseUrl + '/canvas?analysisId=' + reviewFloorAnalysis.analysisId, { waitUntil: 'networkidle' })
+  await page.locator('[data-review-space-id="ROOM-001"]').waitFor()
   for (const label of ['标柱', '门洞净空', '窗', '禁放区']) {
     assert.equal(await page.getByRole('button', { name: label, exact: true }).count(), 0, '空间总览不再提供' + label)
   }
@@ -210,6 +220,7 @@ try {
   await page.screenshot({ path: outDir + '/window-line.png', fullPage: true })
   await page.reload({ waitUntil: 'networkidle' })
   assert.deepEqual((await zoneState()).obstacles[2], windowBeforeReload, '刷新保留窗线与稳定 ID')
+  await reenterDesignAfterObstacleChange()
   await dragElement(windowShape.locator('line').first(), 0, 0)
   await editor.getByRole('button', { name: /^删除/ }).click()
   assert.equal((await zoneState()).obstacles.length, 2)
@@ -247,6 +258,7 @@ try {
   await page.screenshot({ path: outDir + '/02-layout-obstacles.png', fullPage: true })
   await page.reload({ waitUntil: 'networkidle' })
   assert.deepEqual((await zoneState()).obstacles, beforeReload)
+  await reenterDesignAfterObstacleChange()
   await page.getByTestId('design-underlay').waitFor()
 
   // 返回上一级空间核对：建筑标注数据保留，但不跨层显示图形、图例或数量；重新进入设计后仍可见。

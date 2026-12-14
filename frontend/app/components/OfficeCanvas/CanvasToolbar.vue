@@ -9,7 +9,7 @@ import CanvasLayerMenu from './CanvasLayerMenu.vue'
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
-const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean }>()
+const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean; readOnly?: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
 const tool = defineModel<string>('tool', { default: 'select' })
@@ -40,7 +40,11 @@ const designTools = [
 
 const tools = computed(() => {
   if (mode.value !== 'design') return overviewTools
-  return props.previewInFooter ? designTools.filter(tool => tool.key !== 'white-model' && tool.key !== 'render') : designTools
+  return designTools.filter(tool => {
+    if (props.previewInFooter && (tool.key === 'white-model' || tool.key === 'render')) return false
+    if (props.readOnly && ['constraints', 'regions', 'facilities', 'channels'].includes(tool.key)) return false
+    return true
+  })
 })
 
 const emit = defineEmits<{
@@ -56,7 +60,7 @@ const emit = defineEmits<{
 }>()
 const rootElement = ref<HTMLElement | null>(null)
 /** 拖动对象期间历史快照与拖动中的引用不一致；按钮与 Ctrl+Z/Ctrl+Y 共用此禁用条件。 */
-const historyBlocked = computed(() => !!props.objectDragging)
+const historyBlocked = computed(() => !!props.objectDragging || !!props.readOnly)
 
 /** 撤销/恢复快捷键：与工具栏按钮同条件；对应历史为空（按钮禁用）时不响应。 */
 function onHistoryShortcut(event: KeyboardEvent) {
@@ -82,8 +86,22 @@ function onHistoryShortcut(event: KeyboardEvent) {
     emit('redo')
   }
 }
-onMounted(() => window.addEventListener('keydown', onHistoryShortcut))
-onBeforeUnmount(() => window.removeEventListener('keydown', onHistoryShortcut))
+/** 点击工具栏外（画布等）时关闭的弹层；通道与参考图弹层有自己的交互，不在此列。 */
+const canvasDismissedPopovers = new Set<ToolbarPopover>(['constraints', 'regions', 'facilities'])
+/** 画布对 pointerdown 有 stopPropagation，需用 capture 阶段才能收到；工具栏内部的点击不关闭。 */
+function closePopoverOnOutsidePointerDown(event: PointerEvent) {
+  if (!openPopover.value || !canvasDismissedPopovers.has(openPopover.value)) return
+  if (event.target instanceof Node && rootElement.value?.contains(event.target)) return
+  openPopover.value = null
+}
+onMounted(() => {
+  window.addEventListener('keydown', onHistoryShortcut)
+  document.addEventListener('pointerdown', closePopoverOnOutsidePointerDown, true)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onHistoryShortcut)
+  document.removeEventListener('pointerdown', closePopoverOnOutsidePointerDown, true)
+})
 
 /** 临时平移（中键/空格）期间高亮“拖动”，并抑制原工具高亮，与空间核对页一致。 */
 function toolActive(key: string) {
@@ -120,16 +138,19 @@ watch(() => props.hasDrawingUnderlay, available => {
   if (!available && openPopover.value === 'layers') openPopover.value = null
 })
 function startConstraint(kind: 'COLUMN' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
+  if (props.readOnly) return
   tool.value = 'constraints-' + kind
   openPopover.value = null
 }
 /** GEOM-016 布置区绘制入口：矩形拖绘或逐点多边形，绘制提交走 store.saveZoneLayoutRegion。 */
 function startRegionTool(shape: 'rect' | 'poly') {
+  if (props.readOnly) return
   tool.value = 'region-' + shape
   openPopover.value = null
 }
 /** GEOM-018 设施标注入口：点型单击、线型逐点、占用型拖绘矩形。 */
 function startFacilityTool(kind: SpatialFacilityKind) {
+  if (props.readOnly) return
   tool.value = 'facility-' + kind
   openPopover.value = null
 }
@@ -143,7 +164,7 @@ const facilityTools: Array<{ kind: SpatialFacilityKind; label: string; hint: str
 const expandedChannelId = ref<string | null>(null)
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
 const channels = computed<LayoutChannel[]>(() => zone.value?.layoutPreferences?.channels || [])
-const zoneBounds = computed(() => zone.value ? canvasZoneBounds(zone.value) : { minX: 0, minY: 0 })
+const zoneBounds = computed(() => zone.value ? canvasZoneBounds(zone.value) : { minX: 0, minY: 0, maxX: 0, maxY: 0 })
 const canPasteChannel = computed(() => !!zone.value && store.channelClipboard?.zoneId === zone.value.id)
 watch(() => store.designZoneId, () => { openPopover.value = null; expandedChannelId.value = null })
 watch(() => store.channelPlacement, draft => {
@@ -155,10 +176,11 @@ watch(channels, items => {
   if (expandedChannelId.value && !items.some(item => item.id === expandedChannelId.value)) expandedChannelId.value = null
 })
 function saveChannels(next: LayoutChannel[]) {
+  if (props.readOnly) return
   if (zone.value) store.updateZoneChannels(zone.value.id, next)
 }
 function addChannel(orientation: LayoutChannel['orientation']) {
-  if (!zone.value) return
+  if (props.readOnly || !zone.value) return
   store.cancelChannelPlacement()
   const center = orientation === 'vertical' ? (zoneBounds.value.minX + zoneBounds.value.maxX) / 2 : (zoneBounds.value.minY + zoneBounds.value.maxY) / 2
   const channel: LayoutChannel = { id: uid('ch'), orientation, offsetMm: Math.round(center - DEFAULT_CHANNEL_WIDTH_MM / 2), widthMm: DEFAULT_CHANNEL_WIDTH_MM }
@@ -166,19 +188,22 @@ function addChannel(orientation: LayoutChannel['orientation']) {
   expandedChannelId.value = channel.id
 }
 function copyChannel(id: string) {
-  if (!zone.value) return
+  if (props.readOnly || !zone.value) return
   if (store.copyZoneChannel(zone.value.id, id) && store.beginChannelPlacement(zone.value.id)) openPopover.value = null
 }
 function pasteChannel() {
+  if (props.readOnly) return
   if (zone.value && store.beginChannelPlacement(zone.value.id)) openPopover.value = null
 }
 function toggleChannelDetails(id: string) {
   expandedChannelId.value = expandedChannelId.value === id ? null : id
 }
 function updateChannel(id: string, patch: Partial<LayoutChannel>) {
+  if (props.readOnly) return
   saveChannels(channels.value.map(channel => channel.id === id ? { ...channel, ...patch } : channel))
 }
 function removeChannel(id: string) {
+  if (props.readOnly) return
   saveChannels(channels.value.filter(channel => channel.id !== id))
   if (expandedChannelId.value === id) expandedChannelId.value = null
 }

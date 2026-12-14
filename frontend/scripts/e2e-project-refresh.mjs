@@ -184,7 +184,7 @@ try {
   await page.getByRole('button', { name: '＋ 添加新楼层', exact: true }).click()
   await page.getByRole('textbox', { name: '新楼层名称' }).fill('2F')
   await page.getByRole('button', { name: '添加', exact: true }).click()
-  await page.getByRole('heading', { name: '2F · 上传办公图纸', exact: true }).waitFor()
+  await page.getByRole('heading', { name: '2F · 图纸与绘图', exact: true }).waitFor()
   await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
   await row().getByText('设计中', { exact: true }).waitFor()
   assert.ok((await row().innerText()).includes('2'), '新增楼层后列表显示 2 个楼层')

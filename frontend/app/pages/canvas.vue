@@ -16,7 +16,6 @@ const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const route = useRoute()
 const router = useRouter()
-const notifyService = useNotify()
 
 const tool = ref('select')
 const temporaryPanning = ref(false)
@@ -67,17 +66,26 @@ function onSizeApplied(message: string) {
   sizeMessageTimer = setTimeout(() => { sizeMessage.value = '' }, 4000)
 }
 
-function onSizeDeleted(id: string) {
-  const wasReference = !!sizeDialogReferenceMark.value
-  if (selectedId.value === id) selectedId.value = null
-  selectedFurnitureIds.value = selectedFurnitureIds.value.filter(selectedId => selectedId !== id)
+function clearSizeDialogSelection(ids: string[]) {
+  const removed = new Set(ids)
+  if (selectedId.value && removed.has(selectedId.value)) selectedId.value = null
+  selectedFurnitureIds.value = selectedFurnitureIds.value.filter(id => !removed.has(id))
   sizeDialogItemId.value = null
   sizeDialogReferenceMark.value = null
   sizeDialogItemIds.value = []
   sizeDialogAnchor.value = null
   sizeRotationPreview.value = null
   showSizeDialog.value = false
+}
+
+function onSizeDeleted(ids: string[]) {
+  const wasReference = !!sizeDialogReferenceMark.value
+  clearSizeDialogSelection(ids)
   onSizeApplied(wasReference ? '已删除草稿家具，尚未应用' : '已删除模块，可点击工具栏撤销恢复')
+}
+
+function onSizeDismissed(ids: string[]) {
+  clearSizeDialogSelection(ids)
 }
 
 const sizeDialogGroupTemplate = computed(() => {
@@ -88,6 +96,7 @@ const sizeDialogGroupTemplate = computed(() => {
 })
 
 function openSizeDialog(item: FurnitureObject, ids: string[], anchor?: HTMLElement) {
+  if (canvasReadOnly.value) return
   sizeDialogItemId.value = item.id
   sizeDialogReferenceMark.value = null
   sizeDialogItemIds.value = ids
@@ -115,6 +124,9 @@ watch(sizeDialogItem, item => {
     sizeRotationPreview.value = null
   }
 })
+watch([() => store.workspaceId, () => store.designZoneId, () => store.schemeToken], () => {
+  if (showSizeDialog.value) clearSizeDialogSelection(sizeDialogItemIds.value)
+})
 
 function openMeetingGroupLayout() {
   const item = sizeDialogItem.value
@@ -125,6 +137,7 @@ function openMeetingGroupLayout() {
   workflowRef.value?.selectModule(template, [Math.round(item.w), Math.round(item.h)])
 }
 function openBulkReplace(item: FurnitureObject, ids: string[]) {
+  if (canvasReadOnly.value) return
   bulkReplaceItem.value = item
   bulkReplaceItemIds.value = ids
   showBulkReplace.value = true
@@ -135,8 +148,10 @@ function onEditFurniture(id: string, fromGroup: boolean) {
     selectedFurnitureIds.value = [id]
     return
   }
+  if (canvasReadOnly.value) return
   workflowRef.value?.openFurniture(id, fromGroup)
 }
+const canvasReadOnly = computed(() => !!workspace.currentProject?.auditView)
 const isProductScheme = computed(() => route.query.view === 'products' && store.canvasMode === 'design')
 const schemeLayoutReady = computed(() => !!store.designZoneId && store.layoutConfirmedForZone(store.designZoneId))
 const schemeTarget = computed<SchemeFurnitureTarget | null>(() => {
@@ -224,10 +239,6 @@ function onCanvasViewport({ height }: { width: number; height: number }) {
   canvasViewportHeight.value = height
 }
 const canvasFeedback = computed(() => boardRef.value?.operationFeedback)
-const visibleCanvasFeedback = computed(() => {
-  const feedback = canvasFeedback.value
-  return feedback?.text && !notifyService.isGuidanceDismissed(feedback.text) ? feedback : null
-})
 const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; openManualLayout: () => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
 function pickSchemeSource(source: 'project' | 'favorites' | 'style') {
   if (productMatch.value) cancelProductMatch()
@@ -311,14 +322,16 @@ watch(() => store.canvasMode, (m, oldM) => {
 // 从 URL 加载户型图分析结果
 const analysisIdFromQuery = computed(() => route.query.analysisId as string | undefined)
 const drawing = computed(() => store.files[0])
+const legacyZoneAnalysisId = computed(() => store.zones.find(zone => zone.sourceAnalysisId)?.sourceAnalysisId)
 const canvasMatchesDrawing = computed(() => drawingMatchesPlan(drawing.value, store.floorPlan)
   || (drawing.value?.mock && !!analysisIdFromQuery.value && analysisIdFromQuery.value === store.floorPlan?.analysisId))
 const targetAnalysisId = computed(() => {
+  if (store.floorPlan?.inputMode === 'manual' && store.floorPlan.analysisId.startsWith('TRACE-') && canvasMatchesDrawing.value) return undefined
   if (drawing.value?.drawingId) {
     if (store.floorPlan?.inputMode === 'manual' && canvasMatchesDrawing.value && !analysisIdFromQuery.value) return undefined
     return drawing.value.analysisId
   }
-  return analysisIdFromQuery.value || (!canvasMatchesDrawing.value ? drawing.value?.analysisId : undefined)
+  return analysisIdFromQuery.value || (!canvasMatchesDrawing.value ? (drawing.value?.analysisId || legacyZoneAnalysisId.value) : undefined)
 })
 const entryResult = ref<FloorPlanAnalysisResponse | null>(null)
 const entryLoading = ref(false), entryError = ref(''), entryRetry = ref(0)
@@ -345,6 +358,7 @@ watch([targetAnalysisId, () => store.initialized, () => drawing.value?.drawingId
       if (snapshot.status === 'failed') throw new Error(snapshot.errorMessage || '当前图纸识别失败，请返回上传页重新识别')
       if (recognitionRunning(snapshot)) { timer = setTimeout(load, 1000); return }
       if (!snapshot.rooms?.length) throw new Error('当前图纸未识别出可用空间，请返回上传页重新识别')
+      if (canvasReadOnly.value) throw new Error('当前图纸尚未应用到空间，可返回图纸页查看识别结果')
       // Preserve intentionally empty legacy drafts; a newly selected drawing is an explicit new import.
       if (!store.blank || store.zones.length || drawing.value?.analysisId === id && drawing.value.appliedAnalysisId !== id) {
         store.importFloorPlanToZones({ ...snapshot, sourceDrawingId: drawing.value?.analysisId === id ? drawing.value.drawingId : undefined })
@@ -408,7 +422,13 @@ watch(() => store.canEnterLayout, (confirmed) => {
   </section>
   <OfficeCanvasSpaceReview v-else-if="mode === 'overview'" />
   <div v-else class="flex h-full min-w-0 flex-col" :data-testid="isProductScheme ? 'product-scheme' : undefined">
+    <div v-if="workspace.currentProject?.auditView" class="flex-none border-b border-bronze/40 bg-cream px-4 py-1 text-[11px] font-semibold text-bronze-dark" data-testid="canvas-audit-badge">
+      只读查看：{{ workspace.currentProject.workspaceName || '未归属工作区' }} · 管理员巡查视图，画布修改不会保存。
+    </div>
     <header v-if="isProductScheme" class="scheme-header">
+      <button type="button" data-testid="back-to-overview" class="scheme-back-overview" aria-label="返回空间总览" title="返回空间总览" @click="store.setCanvasMode('overview')">
+        <AppIcon name="arrowLeft" size="3.5" />
+      </button>
       <span class="scheme-floor">{{ workspace.currentFloorName }}</span>
       <h1>{{ schemeRoom?.name || '未选择空间' }}</h1>
       <span v-if="schemeArea">{{ schemeArea }} m²</span>
@@ -445,8 +465,9 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :temporary-panning="temporaryPanning"
           :object-dragging="boardDragging"
           :canvas-height="canvasViewportHeight"
-          @undo="store.undo"
-          @redo="store.redo"
+          :read-only="canvasReadOnly"
+          @undo="!canvasReadOnly && store.undo()"
+          @redo="!canvasReadOnly && store.redo()"
           @zoom-in="boardRef?.zoomBy(1.2)"
           @zoom-out="boardRef?.zoomBy(1 / 1.2)"
           @zoom-percent="boardRef?.setZoomPercent($event)"
@@ -455,30 +476,32 @@ watch(() => store.canEnterLayout, (confirmed) => {
           @white-model="showWhiteModel = true"
           @rotate="boardRef?.rotateView($event)"
         />
-        <div data-testid="canvas-operation-status" class="pointer-events-none relative z-[25] h-0 flex-none">
-          <p class="absolute inset-x-3 top-1 flex justify-center"
-            :role="visibleCanvasFeedback?.rotationFailed ? 'alert' : 'status'" :data-testid="visibleCanvasFeedback?.rotationFailed ? 'rotate-commit-problem' : undefined">
-            <span v-if="visibleCanvasFeedback?.text" class="max-w-full rounded border bg-white px-2 py-1 text-center text-[11px] leading-4 shadow-sm"
-              :class="visibleCanvasFeedback.warning ? 'border-red-200 text-red-700' : 'border-line text-muted'">{{ visibleCanvasFeedback.text }}</span>
-          </p>
-        </div>
-        <NotifyHost :scope-ids="['canvas-board', 'design-layout', 'mixed-layout']" />
-        <p v-if="sizeMessage" role="status" class="mx-3 mt-2 flex-none border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>
         <div v-if="productMatch" class="scheme-match-banner" data-testid="scheme-product-match-banner">
           <AppIcon name="cube" size="4" /><span>正在应用：<strong>{{ productMatch.productName }}</strong> · {{ productMatch.variants.find(item => item.variantId === productMatch.variantId)?.displayName }}</span>
           <button type="button" @click="cancelProductMatch">取消应用</button>
+        </div>
+        <div data-testid="canvas-operation-status" class="pointer-events-none relative z-[25] h-0 flex-none">
+          <div class="absolute inset-x-3 top-1 grid justify-items-center gap-1">
+            <p v-if="canvasFeedback?.text" class="flex justify-center"
+              :role="canvasFeedback.rotationFailed ? 'alert' : 'status'" :data-testid="canvasFeedback.rotationFailed ? 'rotate-commit-problem' : undefined">
+              <span class="max-w-full rounded border bg-white px-2 py-1 text-center text-[11px] leading-4 shadow-sm"
+                :class="canvasFeedback.warning ? 'border-red-200 text-red-700' : 'border-line text-muted'">{{ canvasFeedback.text }}</span>
+            </p>
+            <p v-if="sizeMessage" role="status" class="max-w-full border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>
+            <NotifyHost :scope-ids="['canvas-board', 'design-layout', 'mixed-layout']" />
+          </div>
         </div>
         <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing"
           v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled"
           :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
-          :updating-scheme="schemeBusy" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"
+          :updating-scheme="schemeBusy" :read-only="canvasReadOnly" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"
           @product-match-cancel="cancelProductMatch" @pan-change="temporaryPanning = $event" @drag-change="boardDragging = $event" @viewport="onCanvasViewport"
           @add-furniture="workflowRef?.openManualLayout()"
           @edit-furniture="onEditFurniture"
           @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)"
           @edit-reference-size="openReferenceSizeDialog" />
-        <OfficeCanvasFurnitureStrip v-if="mode === 'design' && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)">
+        <OfficeCanvasFurnitureStrip v-if="mode === 'design' && !canvasReadOnly && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)">
           <template v-if="isProductScheme" #actions>
             <div class="canvas-selection-actions" data-testid="canvas-selection-actions">
               <button v-if="inspectedSlot && canEditScheme" type="button" data-testid="single-furniture-selection"
@@ -498,7 +521,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
         </div>
       </div>
       <OfficeCanvasDesignWorkflowSidebar ref="workflowRef" v-model:selected-id="selectedId" v-model:reference-editing="referenceEditing"
-        :current-preview="layoutPreview" :open-selection="isProductScheme" v-model:scheme-source="schemeSource" v-model:scheme-step="schemeStep" @preview="layoutPreview = $event">
+        :current-preview="layoutPreview" :open-selection="isProductScheme" :read-only="canvasReadOnly" v-model:scheme-source="schemeSource" v-model:scheme-step="schemeStep" @preview="layoutPreview = $event">
         <template v-if="isProductScheme" #scheme-tools>
           <div class="scheme-tools">
             <template v-if="schemeStep === 'select' && schemeLayoutReady">
@@ -543,8 +566,11 @@ watch(() => store.canEnterLayout, (confirmed) => {
       @close="closeApplicationDialog" @apply-preview="applyPreviewedProducts" />
     <OfficeCanvasRenderPreviewDialog v-model:show="showRenderPreview" :formal="renderFormal" :can-generate="canEditScheme"
       :confirmation-id="renderFormal && canEditScheme ? currentConfirmation : undefined" :initial-style="isProductScheme ? renderStyle : undefined" :initial-preview-id="selectedRenderId" />
-    <OfficeCanvasWhiteModelPreview v-model:show="showWhiteModel" :readonly="isProductScheme && !canEditScheme" @ai-render="openRenderPreview()" @locate="onLocateFrom3d" />
-    <OfficeCanvasFurnitureSizeDialog v-if="store.designZoneId" v-model:show="showSizeDialog" :item="sizeDialogItem" :item-ids="sizeDialogItemIds" :anchor="sizeDialogAnchor" :can-edit-group="!!sizeDialogGroupTemplate" :reference-editing="sizeDialogReferenceIndex !== null ? referenceEditing : null" :reference-index="sizeDialogReferenceIndex" @applied="onSizeApplied" @deleted="onSizeDeleted" @rotate-preview="sizeRotationPreview = $event" @edit-group="openMeetingGroupLayout" />
+    <OfficeCanvasWhiteModelPreview v-model:show="showWhiteModel" :readonly="canvasReadOnly || (isProductScheme && !canEditScheme)" @ai-render="openRenderPreview()" @locate="onLocateFrom3d" />
+    <OfficeCanvasFurnitureSizeDialog v-if="store.designZoneId" v-model:show="showSizeDialog" :item="sizeDialogItem" :item-ids="sizeDialogItemIds" :anchor="sizeDialogAnchor"
+      :can-edit-group="!!sizeDialogGroupTemplate" :reference-editing="sizeDialogReferenceIndex !== null ? referenceEditing : null" :reference-index="sizeDialogReferenceIndex"
+      :shortcuts-blocked="canvasReadOnly || !store.canEditCurrentFloor || schemeBusy || boardDragging"
+      @applied="onSizeApplied" @deleted="onSizeDeleted" @dismissed="onSizeDismissed" @rotate-preview="sizeRotationPreview = $event" @edit-group="openMeetingGroupLayout" />
     <OfficeCanvasFurnitureProductSelector v-if="store.designZoneId" v-model:show="showBulkReplace" :zone-id="store.designZoneId" :item="bulkReplaceItem" :target-ids="bulkReplaceItemIds" bulk-mode />
   </div>
 </template>
@@ -565,6 +591,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
   border-bottom: 3px solid var(--color-accent);
   color: var(--color-muted);
   font-size: .8rem;
+  padding-left: 2.2rem;
 }
 
 .scheme-header h1 {
@@ -611,6 +638,18 @@ watch(() => store.canEnterLayout, (confirmed) => {
   background: white;
   font-size: .75rem;
   font-weight: 600;
+}
+
+.scheme-header .scheme-back-overview {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 0;
+  background: var(--color-accent-tint);
+}
+
+.scheme-header .scheme-back-overview:hover {
+  background: var(--color-accent-line);
 }
 
 .scheme-header button[aria-pressed=true],

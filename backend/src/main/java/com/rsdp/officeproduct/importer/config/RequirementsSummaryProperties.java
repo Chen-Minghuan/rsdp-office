@@ -13,4 +13,5 @@ public class RequirementsSummaryProperties {
     private String apiKey;
     private String baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1";
     private String model = "qwen-turbo";
+    private int chunkInputChars = 12_000;
 }

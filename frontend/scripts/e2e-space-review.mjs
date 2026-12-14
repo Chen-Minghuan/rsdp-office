@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import { createReviewConfirmMock, fulfillReviewConfirm, confirmAllReviews } from './helpers/review-confirm-mock.mjs'
+import { reviewFloorAnalysis } from './helpers/review-floor-mock.mjs'
 
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const reservation = createServer()
@@ -32,8 +33,12 @@ try {
   const errors = []
   const dialogs = []
   const profileRequests = []
+  const reviewRequests = []
   context.on('request', request => {
     if (/^\/api\/v1\/office\/projects(?:\/[^/]+)?$/.test(new URL(request.url()).pathname)) profileRequests.push(request.url())
+    if (request.method() === 'POST' && /\/review-confirm(?:-all)?$/.test(new URL(request.url()).pathname)) {
+      reviewRequests.push(request.postDataJSON())
+    }
   })
   page.on('pageerror', error => errors.push(error.message))
   page.on('dialog', dialog => { dialogs.push(dialog.message()); void dialog.dismiss() })
@@ -65,29 +70,17 @@ try {
     ],
   })
   const reviewMock = createReviewConfirmMock()
-  let pendingReviewGate = null
-  function holdNextReview() {
-    let markStarted, resume
-    const gate = { started: new Promise(resolve => { markStarted = resolve }), released: new Promise(resolve => { resume = resolve }) }
-    gate.release = () => resume()
-    gate.markStarted = () => markStarted()
-    pendingReviewGate = gate
-    return gate
-  }
-  await context.route('**/api/v1/**', async route => {
-    const path = new URL(route.request().url()).pathname
-    if (pendingReviewGate && /\/review-confirm(?:-all)?$/.test(path)) {
-      const gate = pendingReviewGate
-      pendingReviewGate = null
-      gate.markStarted()
-      await gate.released
-    }
+  await context.route('**/api/v1/**', route => {
     if (fulfillReviewConfirm(reviewMock, route)) return
+    const path = new URL(route.request().url()).pathname
     if (path === '/api/v1/office/projects') return route.fulfill({ json: { code: 200, data: [{
       projectId: 'OFFICE-PROJECT-001', name: '空间核对测试',
       leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] },
       floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '一层' }],
     }] } })
+    if (path === '/api/v1/floor-plan/' + reviewFloorAnalysis.analysisId) {
+      return route.fulfill({ json: { code: 200, data: reviewFloorAnalysis } })
+    }
     const data = path.includes('/floor-plan/CORRECTION-TEST') ? correctionSource(path.split('/').at(-1)) : path === '/api/v1/floor-plan/REVIEW-TEST' ? source : path === '/api/v1/floor-plan/CAD-TEST' ? cadSource : path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : []
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
   })
@@ -128,6 +121,9 @@ try {
   await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   assert.equal(await page.locator('[data-review-space-id]').count(), 0, '新工作区不自动填充演示空间')
+  assert.equal(await page.getByRole('button', { name: /加载工装示例/ }).count(), 0, '空间核对不提供工装示例入口')
+  assert.equal(await page.getByText('底图与轮廓共用同一坐标变换').count(), 0)
+  assert.equal(await page.getByText('原始识别与编辑副本分别保留').count(), 0)
   assert.equal(await page.getByRole('button', { name: '撤销', exact: true }).isDisabled(), true, '无历史时撤销按钮禁用')
   assert.equal(await page.getByRole('button', { name: '撤销', exact: true }).getAttribute('title'), 'Ctrl+Z 撤销', '撤销按钮提示 Ctrl+Z')
   await page.keyboard.press('Control+z')
@@ -136,7 +132,8 @@ try {
   assert.equal(await page.getByRole('button', { name: '恢复', exact: true }).getAttribute('title'), 'Ctrl+Y 恢复', '恢复按钮提示 Ctrl+Y')
   await page.keyboard.press('Control+y')
   assert.equal(await page.locator('[data-review-space-id]').count(), 0, '无恢复历史时 Ctrl+Y 不修改空间')
-  await page.getByRole('button', { name: '加载工装示例（可撤销）', exact: true }).click()
+  await page.goto(baseUrl + '/canvas?analysisId=' + reviewFloorAnalysis.analysisId, { waitUntil: 'networkidle' })
+  await page.locator('[data-review-space-id="ROOM-001"]').waitFor()
   const reviewSpaceSwitcher = page.getByTestId('design-space-switcher')
   const reviewSpaceList = reviewSpaceSwitcher.locator(':scope > .grid')
   assert.equal(await reviewSpaceList.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length), 1, '核对模式空间列表应保持单列')
@@ -172,80 +169,47 @@ try {
   await page.goto(baseUrl + '/canvas?mode=design&view=products&zoneId=ROOM-001', { waitUntil: 'networkidle' })
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   assert.doesNotMatch(page.url(), /mode=design/, '未完成复核确认不能绕过门禁直达排版')
-  // 页脚按钮灰化但可点击，弹出引导提示；徽标统一为「待复核」
-  assert.equal(await advance().getAttribute('aria-disabled'), 'true', '待复核时进入排版按钮灰化')
-  await advance().dispatchEvent('click')
-  await page.locator('.review-toast').getByText('待复核', { exact: false }).waitFor()
-  await captureReview('result-without-close')
-  assert.equal(await page.locator('[data-testid="unit-module-catalog"]').count(), 0, '弹出提示后不进入排版')
-  assert.equal(await page.locator('.review-room-item .review-badge').first().innerText(), '待复核', '未确认空间徽标统一为待复核')
-  assert.equal(await page.locator('.review-canvas-footer .pending-total').innerText(), '12 待复核', '页脚统计待复核空间数')
-  const waitForReviewResultsToExpire = async () => {
-    assert.equal(await page.getByRole('button', { name: '关闭结果提示', exact: true }).count(), 0, '结果消息不提供非退出含义的关闭 ×')
-    await page.locator('.review-toast').waitFor({ state: 'detached', timeout: 15000 })
-  }
-  const shrinkReviewZone = async zoneId => {
-    const result = await page.evaluate(id => {
-      const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
-      const zone = store.zones.find(item => item.id === id)
-      const center = zone.polygon.reduce((sum, point) => [sum[0] + point[0] / zone.polygon.length, sum[1] + point[1] / zone.polygon.length], [0, 0])
-      const polygon = zone.polygon.map(([x, y]) => [center[0] + (x - center[0]) * 0.9, center[1] + (y - center[1]) * 0.9])
-      return { polygon, updated: store.updateZonePolygon(id, polygon) }
-    }, zoneId)
-    assert.ok(result.updated, '测试应实际修改空间几何')
-    return result.polygon
-  }
-  const restoreReviewZone = zone => page.evaluate(({ id, polygon }) => {
+  // 改名保存不自动重签同楼层其他空间的旧失效凭据。
+  await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
-    store.updateZonePolygon(id, polygon)
-  }, zone)
-  const firstReviewZone = await page.evaluate(() => {
-    const zone = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones[0]
-    return { id: zone.id, name: zone.name, polygon: zone.polygon.map(point => [...point]) }
+    store.zones.find(zone => zone.id === 'ROOM-002').reviewConfirmation = { status: 'STALE' }
   })
-  await waitForReviewResultsToExpire()
-  const firstConfirm = page.getByTestId('confirm-review-' + firstReviewZone.id)
-  let held = holdNextReview()
-  await firstConfirm.click()
-  await held.started
-  await shrinkReviewZone(firstReviewZone.id)
-  held.release()
-  await page.locator('.review-toast').getByText('复核期间画布已修改', { exact: false }).waitFor()
-  assert.notEqual(await page.evaluate(id => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.find(zone => zone.id === id).reviewConfirmation?.status, firstReviewZone.id), 'CONFIRMED', '单个复核旧响应不得确认修改后的几何')
-  await restoreReviewZone(firstReviewZone)
-  await waitForReviewResultsToExpire()
-  await firstConfirm.click()
-  await page.locator('.review-toast').getByText(`已确认「${firstReviewZone.name}」空间复核`, { exact: true }).waitFor()
-  assert.equal(await page.evaluate(id => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.find(zone => zone.id === id).reviewConfirmation?.status, firstReviewZone.id), 'CONFIRMED', '未修改的正常单个复核仍应成功')
-
-  const secondReviewZone = await page.evaluate(() => {
-    const zone = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones[1]
-    return { id: zone.id, name: zone.name, polygon: zone.polygon.map(point => [...point]) }
-  })
-  await waitForReviewResultsToExpire()
-  held = holdNextReview()
-  await page.getByTestId('confirm-review-' + secondReviewZone.id).click()
-  await held.started
-  await page.evaluate(() => { document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').workspaceId = 'FLOOR-CHANGED' })
-  held.release()
-  await page.waitForTimeout(250)
-  assert.equal(await page.locator('.review-toast').count(), 0, '切楼层后不得显示旧复核成功提示')
-  assert.notEqual(await page.evaluate(id => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.find(zone => zone.id === id).reviewConfirmation?.status, secondReviewZone.id), 'CONFIRMED', '切楼层后不得合并旧复核结果')
-  await page.evaluate(() => { document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').workspaceId = 'OFFICE-PROJECT-001' })
-
-  held = holdNextReview()
-  await page.getByTestId('confirm-all-review').click()
-  await held.started
-  await shrinkReviewZone(secondReviewZone.id)
-  held.release()
-  await page.locator('.review-toast').getByText('复核期间画布已修改', { exact: false }).waitFor()
-  assert.notEqual(await page.evaluate(id => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.find(zone => zone.id === id).reviewConfirmation?.status, secondReviewZone.id), 'CONFIRMED', '一键复核旧响应不得确认修改后的几何')
-  await restoreReviewZone(secondReviewZone)
-  await waitForReviewResultsToExpire()
-  // 一键复核：全部空间确认后按钮消失、徽标统一为「可用」、可进入排版
+  const originalReviewName = reviewFloorAnalysis.rooms[0].label
+  const previousReviewCount = reviewRequests.length
+  const renameSaved = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/canvas'))
+  await page.locator('.review-room-item').first().locator('.review-room-name').click()
+  const renameRoomInput = page.locator('.review-room-rename-form input')
+  await renameRoomInput.fill(originalReviewName + '-改名')
+  await renameRoomInput.press('Enter')
+  await renameSaved
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').waitForFloorSync())
+  assert.equal(reviewRequests.length, previousReviewCount, '仅修改房间名称不得自动签发复核凭据')
+  assert.equal((await stored()).objects.find(zone => zone.id === 'ROOM-002').reviewConfirmation?.status, 'STALE')
+  await page.locator('.review-room-item').first().locator('.review-room-name').click()
+  await page.locator('.review-room-rename-form input').fill(originalReviewName)
+  await page.locator('.review-room-rename-form input').press('Enter')
+  assert.equal(await advance().getAttribute('aria-disabled'), 'false', '无几何/重叠阻断时允许点击进入家具排版并自动复核')
+  assert.equal(await page.locator('.review-room-item .review-badge').first().innerText(), '待复核', '未确认空间徽标统一为待复核')
+  assert.equal(await page.locator('[data-layer="design"]>[data-space-problem="true"]').count(), 0, '待复核正常空间不标红')
+  assert.equal(await page.locator('[data-layer="design"]>[data-space-id="ROOM-001"] path').getAttribute('fill'), '#f4c2d4', '待复核空间保留按用途划分的颜色')
+  assert.equal(await page.locator('.review-canvas-footer .pending-total').innerText(), reviewFloorAnalysis.rooms.length + ' 待复核', '页脚统计待复核空间数')
+  await advance().click()
+  await page.waitForURL(/mode=design/)
+  assert.equal(reviewRequests.at(-1)?.confirmSource, 'SYSTEM_AUTO', '点击进入排版仅签发系统核验凭据')
+  const automaticallyChecked = (await stored()).objects.filter(item => item.kind === 'zone')
+  assert.equal(automaticallyChecked.length, reviewFloorAnalysis.rooms.length)
+  assert.ok(automaticallyChecked.every(zone => zone.reviewConfirmation?.confirmSource === 'SYSTEM_AUTO' && !zone.reviewConfirmation.confirmedByUserId))
+  await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
+  await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
+  assert.equal(await page.locator('.review-room-item .review-badge:has-text("待复核")').count(), 0, '自动复核后不再有待复核空间')
+  assert.equal(await page.locator('.review-room-item .review-badge[data-review-source="SYSTEM_AUTO"]').first().innerText(), '系统已核验')
+  await page.getByTestId('confirm-review-ROOM-001').click()
+  await page.getByTestId('confirm-review-ROOM-001').waitFor({ state: 'detached' })
+  assert.equal(reviewRequests.at(-1)?.confirmSource, 'MANUAL', '用户可对系统已核验空间执行人工确认')
   await confirmAllReviews(page)
-  assert.equal(await page.locator('.review-room-item .review-badge:has-text("待复核")').count(), 0, '一键复核后不再有待复核空间')
-  assert.equal(await page.locator('.review-room-item .review-badge').first().innerText(), '可用', '复核确认后徽标统一为可用')
+  assert.equal(reviewRequests.at(-1)?.confirmSource, 'MANUAL', '一键复核保留显式人工确认')
+  assert.ok((await stored()).objects.filter(item => item.kind === 'zone').every(zone => zone.reviewConfirmation?.confirmSource === 'MANUAL'))
+  assert.equal(await page.locator('.review-room-item .review-badge').first().innerText(), '可用', '人工确认后显示可用')
   assert.equal(await advance().getAttribute('aria-disabled'), 'false', '复核确认后进入排版按钮可用')
   // A fresh direct link waits for source loading, and now passes the review gate after confirmation.
   await page.goto(baseUrl + '/canvas?mode=design&zoneId=ROOM-001', { waitUntil: 'networkidle' })
@@ -260,7 +224,7 @@ try {
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   assert.ok(await advance().isEnabled(), '复核确认后可进入排版')
   assert.equal(await page.getByRole('button', { name: '确认当前空间', exact: true }).count(), 0)
-  assert.equal(await page.locator('[data-layer="design"]>g').count(), 12)
+  assert.equal(await page.locator('[data-layer="design"]>g').count(), reviewFloorAnalysis.rooms.length)
   await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
   await page.getByTestId('edit-bar').getByText('按 Esc 或', { exact: true }).waitFor()
   await captureReview('exit-edit')
@@ -328,7 +292,7 @@ try {
   const sketchLayout = await page.getByTestId('sketch-bar').evaluate(bar => {
     const hint = bar.querySelector('.sketch-hint')
     const unit = bar.querySelector('.sketch-angle span')
-    const cancel = bar.querySelector('.sketch-cancel-x')
+    const cancel = bar.querySelector('[data-testid="cancel-sketch"]')
     const range = document.createRange()
     range.selectNodeContents(hint)
     return {
@@ -370,6 +334,10 @@ try {
   await inputUndoForm.getByRole('button', { name: '放弃未保存的名称编辑并关闭', exact: true }).click()
   await labelResize(8000)
   assert.equal(await page.locator('.review-room-item.selected .review-badge').innerText(), '需修正', '边界重叠使复核状态回到需修正')
+  assert.match(await page.locator('.review-room-item.selected .review-badge').getAttribute('class') || '', /\berror\b/, '需修正徽标使用红色警示样式')
+  assert.equal(await page.locator('[data-layer="design"]>[data-space-id="ROOM-001"]').getAttribute('data-space-problem'), 'true', '需修正空间标记异常状态')
+  assert.equal(await page.locator('[data-layer="design"]>[data-space-id="ROOM-001"] path').getAttribute('fill'), '#f87171', '需修正空间画布填充标红')
+  assert.equal(await page.locator('[data-layer="design"]>[data-space-id="ROOM-001"] path').getAttribute('stroke'), '#b91c1c', '选中态需修正空间保留红色描边')
   assert.match(await page.locator('.review-room-item.selected .review-room-hint').innerText(), /边界重叠/, '边界重叠原因展示在卡片提示行')
   assert.equal(await advance().getAttribute('aria-disabled'), 'true', '边界重叠阻断进入家具排版')
   assert.equal(await page.locator('.pending-total').innerText(), '2 待复核', '旧已确认空间发生重叠，两边均计入待复核')
@@ -388,11 +356,12 @@ try {
   assert.ok(await overlapTemplate.getByRole('button', { name: '按当前空间重新生成' }).isEnabled())
   assert.ok(await overlapTemplate.getByRole('button', { name: '保存空间模板' }).isEnabled())
   assert.ok(await overlapTemplate.getByRole('button', { name: /基于模板进入排版/ }).isDisabled(), '重叠模板保留草稿但拦截排版')
+  assert.equal(await overlapTemplate.locator('[data-template-space="ROOM-001"] path').getAttribute('fill'), '#f4c2d4', '空间模板按用途展示颜色，不随核对态标红')
   await overlapTemplate.getByRole('button', { name: '关闭空间模板' }).click()
   await overlapTemplate.waitFor({ state: 'detached' })
   await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
   await page.locator('[data-vertex-id="ROOM-001-V-1"]').click()
-  assert.equal(await page.locator('.review-room-item.selected .review-room-name').innerText(), '总经办一', '重叠区域的当前空间顶点优先于后绘制空间')
+  assert.equal(await page.locator('.review-room-item.selected .review-room-name').innerText(), reviewFloorAnalysis.rooms[0].label, '重叠区域的当前空间顶点优先于后绘制空间')
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.equal(await advance().getAttribute('aria-disabled'), 'false', '撤销重叠后恢复可进入排版')
   const beforeLayout = (await stored()).objects.filter(object => object.kind === 'zone')
@@ -457,8 +426,11 @@ try {
   for (let i = 0; i < outline.length; i++) for (let axis = 0; axis < 2; axis++) assert.ok(Math.abs(traced.polygon[i][axis] - outline[i][axis]) < 0.01)
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.deepEqual((await stored()).objects, beforeTrace)
-  // 未校准：生成模板/进入排版灰化，点击弹出提示引导两点校准且不跳转
+  // 未校准：生成模板/进入排版灰化，点击弹出提示引导两点校准且不跳转；但画布与列表不标红
   {
+    assert.equal(await page.locator('[data-layer="design"]>[data-space-problem="true"]').count(), 0, '未校准图纸不把正常空间标红')
+    assert.equal(await page.locator('.review-room-item .review-badge').first().innerText(), '待校准', '未校准空间显示待校准徽标')
+    assert.doesNotMatch(await page.locator('.review-room-item .review-badge').first().getAttribute('class') || '', /\berror\b/, '待校准不使用红色错误徽标')
     const advanceBtn = page.getByTestId('advance-layout')
     const templateBtn = page.getByTestId('template-workbench')
     assert.equal(await advanceBtn.getAttribute('aria-disabled'), 'true', '未校准进入排版灰化')
@@ -482,7 +454,13 @@ try {
   await page.getByRole('button', { name: '两点校准', exact: true }).click()
   await page.getByTestId('cancel-calibration').click()
   await page.getByTestId('calibration-bar').waitFor({ state: 'detached' })
-  await page.getByRole('button', { name: '两点校准', exact: true }).click()
+  const calibrationShortcut = page.getByRole('button', { name: '去校准', exact: true })
+  await calibrationShortcut.waitFor()
+  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  await page.getByTestId('sketch-shape-poly').click()
+  assert.ok(!await calibrationShortcut.isVisible() || await calibrationShortcut.isDisabled(), '手动画区时不能启动校准')
+  await page.getByTestId('cancel-sketch').click()
+  await calibrationShortcut.click()
   await page.getByTestId('calibration-bar').getByText('已选 0/2 点', { exact: false }).waitFor()
   assert.equal(await page.getByTestId('calibration-form').count(), 0, '未选两点前不显示实际长度输入')
   for (const point of [[100, 100], [700, 100]]) {
@@ -497,6 +475,12 @@ try {
   await page.getByRole('button', { name: '应用校准', exact: true }).click()
   assert.equal(await selectedArea(), '24.0 m²')
   await assertAlignment([100, 100])
+  await page.locator('.review-room-item.selected .review-badge[data-review-confirm="CONFIRMED"]').waitFor({ timeout: 5000 })
+  {
+    const calibratedRoom = (await stored()).objects.find(o => o.id === 'TEST-ROOM')
+    assert.equal(calibratedRoom.reviewConfirmation?.confirmSource, 'SYSTEM_AUTO', '两点校准自动复核标记为 SYSTEM_AUTO')
+    assert.equal(calibratedRoom.reviewConfirmation?.confirmedByUserId ?? null, null, '系统自动复核不记录人工确认账号')
+  }
   // 画布左上角用途下拉：直接保存到当前选中空间
   await page.getByTestId('canvas-space-category').selectOption('OPEN_OFFICE')
   assert.equal((await stored()).objects.find(o => o.id === 'TEST-ROOM').zoneType, 'OPEN_OFFICE', '画布左上角用途下拉直接保存')
@@ -514,6 +498,57 @@ try {
   await page.reload({ waitUntil: 'networkidle' })
   await page.locator('.review-rooms').getByRole('button', { name: '选择空间 测试会议室', exact: true }).waitFor()
   assert.equal(await selectedArea(), '20.0 m²', '刷新不得重导入而覆盖设计副本')
+  // 延迟响应竞态回归：后台自动复核在途且尚未回包时点击「进入家具排版」，须等待在途复核并同步最新修订后再继续，不得报「画布版本已过期」
+  {
+    await page.evaluate(() => {
+      const key = 'rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001'
+      const state = JSON.parse(localStorage.getItem(key))
+      const target = state.objects.find(item => item.id === 'TEST-ROOM')
+      if (target) target.reviewConfirmation = { status: 'STALE' }
+      localStorage.setItem(key, JSON.stringify(state))
+    })
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.locator('.review-rooms').getByRole('button', { name: '选择空间 测试会议室', exact: true }).waitFor()
+    let delayedInFlight = false
+    let resolveDelayedStart
+    const delayedStarted = new Promise(resolve => { resolveDelayedStart = resolve })
+    let delayedCompletedRevision = 0
+    const recordedRevisions = []
+    const raceHandler = async route => {
+      const req = route.request()
+      const url = req.url()
+      if (req.method() === 'POST' && /\/review-confirm$/.test(url) && !delayedInFlight) {
+        delayedInFlight = true
+        resolveDelayedStart()
+        const body = req.postDataJSON()
+        delayedCompletedRevision = (body?.baseCanvasRevision || 0) + 1
+        await new Promise(resolve => setTimeout(resolve, 450))
+        return route.fallback()
+      }
+      if (req.method() === 'PUT' && /\/canvas$/.test(url) && delayedInFlight) {
+        const body = req.postDataJSON()
+        if (Number.isFinite(body?.revision)) recordedRevisions.push(body.revision)
+      }
+      if (req.method() === 'POST' && /\/review-confirm-all$/.test(url) && delayedInFlight) {
+        const body = req.postDataJSON()
+        if (Number.isFinite(body?.baseCanvasRevision)) recordedRevisions.push(body.baseCanvasRevision)
+      }
+      return route.fallback()
+    }
+    await page.route('**/api/v1/**', raceHandler)
+    await labelResize(5200)
+    await delayedStarted
+    // 在途自动复核尚未回包时立刻点击「进入家具排版」
+    await advance().click()
+    await page.waitForURL(/mode=design/, { timeout: 10000 })
+    assert.equal(await page.locator('.review-toast', { hasText: '画布版本已过期' }).count(), 0, '串行队列应等待在途复核完成，不报画布版本已过期')
+    assert.ok(recordedRevisions.every(rev => rev >= delayedCompletedRevision), `后续保存/复核请求应使用最新修订 >= ${delayedCompletedRevision}，实际: ${JSON.stringify(recordedRevisions)}`)
+    await page.unroute('**/api/v1/**', raceHandler)
+    await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
+    await page.locator('.review-rooms').getByRole('button', { name: '选择空间 测试会议室', exact: true }).waitFor()
+    await labelResize(5000)
+    await page.waitForTimeout(1000)
+  }
   await choose('L 形办公区')
   await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
   assert.equal(await page.locator('[data-vertex-id]').count(), 6)
@@ -702,8 +737,8 @@ try {
     assert.equal(imported.contourCorrection.sourceAnalysisId, 'PREVIOUS-ANALYSIS')
     assert.deepEqual((await stored()).objects.find(o => o.id === id + '-TEST-ROOM').polygon, source.rooms[0].polygon, '旧错位框不覆盖新定位的封闭房间')
     await choose('测试会议室')
-    assert.equal(await page.locator('.review-room-item.selected .review-badge').innerText(), '需修正', '继承轮廓未校准比例在空间列表标记需修正')
-    assert.match(await page.locator('.review-room-item.selected .review-room-hint').innerText(), /待校准/, '未校准原因作为提示信息显示')
+    assert.equal(await page.locator('.review-room-item.selected .review-badge').innerText(), '待校准', '继承轮廓未校准比例在空间列表标记待校准')
+    assert.equal(await page.locator('[data-layer="design"]>[data-space-problem="true"]').count(), 0, '继承轮廓未校准不标红')
     await choose('L 形办公区')
     await page.reload({ waitUntil: 'networkidle' })
     assert.deepEqual((await stored()).objects.find(o => o.id === imported.id).polygon, correctedOutline)
@@ -1040,8 +1075,9 @@ try {
     assert.equal(await zoneCount(), before + 2, '不相连合并不改动空间')
     assert.deepEqual((await zoneById(mergeA.id)).polygon, mergeA.polygon, '不相连合并不改动轮廓')
     await page.getByTestId('boolean-bar').getByText('第 1/2 步', { exact: false }).waitFor()
-    const mergeError = page.locator('.review-toast[data-type="error"]')
-    assert.equal(await mergeError.evaluate(element => getComputedStyle(element).position), 'static', '错误结果位于页面文档流而非浮动 Toast')
+    const mergeError = page.locator('.review-result-host .review-toast[data-type="error"]')
+    await mergeError.waitFor()
+    assert.equal(await mergeError.evaluate(element => getComputedStyle(element.closest('.review-result-host')).position), 'absolute', '顶部提示脱离布局，避免改变画布坐标')
     assert.equal(await mergeError.evaluate(element => getComputedStyle(element).fontSize), '15px')
     assert.equal(await mergeError.evaluate(element => getComputedStyle(element).fontWeight), '600')
     assert.equal(await mergeError.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(255, 241, 241)')

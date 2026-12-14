@@ -32,11 +32,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .notify-host {
   display: grid;
-  flex: none;
   gap: 6px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--color-line);
-  background: #fff;
+  width: min(760px, 100%);
+  pointer-events: none;
 }
 .notify-host--canvas-center {
   position: absolute;
@@ -47,11 +45,9 @@ onBeforeUnmount(() => {
   width: min(760px, calc(100% - 32px));
   max-height: calc(100% - 32px);
   overflow-y: auto;
-  padding: 0;
-  border-bottom: 0;
-  background: transparent;
 }
 .notify-toast {
+  pointer-events: auto;
   display: flex;
   align-items: flex-start;
   gap: 10px;

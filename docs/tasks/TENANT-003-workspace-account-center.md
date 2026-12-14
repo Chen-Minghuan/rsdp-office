@@ -35,3 +35,20 @@
 - 徽标接口失败时不显示徽标，不影响链接跳转；下次展开重试。
 - 悬停用于桌面；触屏和键盘可通过点击/Enter 展开，不依赖悬停。
 - 当前代码未提交、未推送。
+
+## 2026-12-11 账号浮层精简
+
+- 去掉浮层内的「工作区中心」标题，收藏作为第一项；收藏与工作区账号不再显示数字徽标，仅保留商品报价的「最近」标记。
+- 退出登录从账号行右侧移入浮层最后一项，与上方管理入口以分隔线分开；账号行只保留头像与姓名，去掉角色标签和展开箭头。
+- 展开浮层只按需读取最近报价，不再请求工作区成员列表和个人收藏数。角色边界不变：收藏对所有登录角色可见，商品报价按经销商主号或 `QUOTE_READ`，工作区账号仅经销商主号。
+- 涉及 [AppUserSession.vue](../../frontend/app/components/AppUserSession.vue) 与 [useOfficeApi.ts](../../frontend/app/composables/useOfficeApi.ts)（移除已无消费者的收藏数失效信号）。
+
+验证记录（2026-12-11）：
+
+- `pnpm build` 通过。
+- `e2e:account-center`、`e2e:favorites-page`、`e2e:workflows` 通过（构建产物预览端口，模拟 API）。
+- `e2e:project-floors`、`e2e:workspace-isolation` 通过。合并 upstream/main 后按 HOME-001 调整登录落点为首页 `/home`，隔离脚本通过首页自带的退出登录返回登录页。
+- `e2e:project-permissions` 未通过：脚本在 `view=overview` 下找不到项目设置按钮，上游 aa81dda7「统一总览隐藏操作入口」后上游同版本脚本也停在同一步，属既有测试债务；本次浮层悬停段未执行。
+- 按真实页面截图核对浮层四项、分隔线、账号行无角色标签与箭头。
+- 已合并 upstream/main（33 个提交），冲突仅 `docs/status.md` 与隔离脚本注释，均保留双方内容。
+- 未执行真实后端联调、未部署。

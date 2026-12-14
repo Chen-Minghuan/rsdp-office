@@ -1,10 +1,10 @@
 # UI-001 空间设计顶部步骤与结果提示
 
-状态：已编码并完成模拟验证，待用户实测
-更新日期：2026-12-11
+状态：合并验证见下方记录，待真实业务验收
+更新日期：2026-12-14
 负责人：hxy（AI 会话）
 分支：`hxy/nearby-notify`（从 `dev/hxy` 切出并跟踪 `dev/hxy`）
-关联：产品需求「空间核对 / 单空间设计」交互；不改后端接口或数据契约，补齐前端复核竞态与提示生命周期防护
+关联：产品需求「空间核对 / 单空间设计」交互、前端复核提示与消息生命周期
 
 ## 最终目标
 
@@ -13,21 +13,16 @@
 1. **持续步骤/操作区**：展示当前工具的使用说明、真实操作按钮和未保存内容的退出入口。
 2. **自动消失结果区**：集中展示成功、失败和普通提醒，不提供手动关闭 ×，到期自动消失并支持悬停暂停。按 2026-12-11 用户实测要求，**仅复核失败例外显示在画布中央**，其他结果仍留顶部。
 
-范围包括 `/canvas` 的 SpaceReview、CanvasBoard、DesignLayoutSidebar、MixedAutoLayoutPanel，共 84 个既有业务触发点。调用方现有 anchor 参数暂时保留，顶部宿主不再读取这些参数，避免无意义地逐个重写业务调用。
+范围包括 `/canvas` 的 SpaceReview、CanvasBoard、DesignLayoutSidebar 和 MixedAutoLayoutPanel。
 
 ## 已实现行为
 
-- [x] `NotifyHost` 默认使用正常文档流的页面内顶部结果栏，按 `scopeIds` 与 `placement` 过滤当前页面消息；复核失败使用独立的 `canvas-center` 宿主，以 absolute 在画布容器内居中，不使用 fixed。
-- [x] `app.vue` 不再挂全局宿主；SpaceReview 使用 `['space-review']`，设计页使用 `['canvas-board', 'design-layout', 'mixed-layout']`。
-- [x] 成功浅绿、信息浅蓝、警告浅黄、错误浅红；错误为 15px / 600 字重，其他消息为 13px；长文案完整换行。
-- [x] 默认时长：success 4 秒、info 5 秒、warning 8 秒、error 10 秒；悬停暂停，同 scope 替换旧结果，全局最多两条。
-- [x] 单个复核失败、一键复核全部/部分失败和请求异常显式显示 12 秒，并在画布中央展示；成功与普通操作失败仍在顶部。
-- [x] 结果消息不显示关闭按钮；只有表示退出当前工具/放弃未保存内容的操作入口保留红色 ×，避免相同符号承担不同含义。
-- [x] 去除结果替换时的离场动画，避免新旧消息短暂同时存在、重复匹配和文档流跳动。
-- [x] 设计页工具引导保留顶部正常文档流，但移除「以后不再显示这条操作提示」的红色 ×；非退出含义的符号不再与工具退出混用。
-- [x] 单个/一键复核固定原账号、楼层和画布修订；保存后及响应后均检查。单个复核额外比较空间几何签名，旧响应不得确认已修改或删除的空间。
-- [x] store 以 `applied / canvas-changed / context-changed` 区分实际应用、同页修改和上下文变化；组件以操作序号与卸载状态过滤迟到提示，旧 `finally` 不得清掉新操作忙碌状态。
-- [x] `NotifyHost` 卸载时按自身 `visibleItems` 的消息 ID 调用 `dismiss`，同时清理暂停状态与计时器；顶部/居中宿主不互相清空另一位置的消息。
+- `NotifyHost` 按作用域和位置筛选当前页面的消息。普通结果显示在画布顶部，复核失败显示在画布中央。提示的出现和消失不改变画布尺寸。
+- 成功浅绿、信息浅蓝、警告浅黄、错误浅红。普通结果自动消失，悬停暂停，同一作用域的新结果替换旧结果。
+- 单个复核失败、一键复核部分或全部失败和请求异常显示在画布中央。复核成功和其他操作结果保留顶部反馈。
+- 结果消息不带关闭按钮。红色 × 表示退出当前工具或放弃未保存内容。旋转失败保留主线的即时错误反馈。
+- 沿用主线的楼层同步队列、方案令牌和人工/系统复核来源。页面切换账号、楼层、方案或路由时更新复核操作上下文，迟到回执不能产生当前页面的提示。
+- 通知宿主卸载时清除自身消息和计时器。空间核对页面变更上下文时清除原页面通知。
 
 ## 合并空间 / 剔除区域
 
@@ -74,9 +69,9 @@
 
 保留原位：整页门禁错误、每行复核状态、实时校验原因、表单内联错误和其他页面自有提示。`ProductLayoutEditor`、`DesignWorkflowSidebar`、proposal/products/users 不在本期迁移范围。
 
-## 验证记录
+## 2026-12-11 分支验证记录
 
-以下均为当前最终方案的验证，不沿用初版浮动 Toast 的结论。
+下表记录原功能分支的模拟验证。合并候选使用下方 2026-12-14 的结果。
 
 | 环境 | 命令或操作 | 结果 |
 | --- | --- | --- |
@@ -103,25 +98,23 @@
 
 - `frontend/app/components/NotifyHost.vue`
 - `frontend/app/composables/useNotify.ts`
-- `frontend/app/app.vue`
 - `frontend/app/pages/canvas.vue`
 - `frontend/app/components/OfficeCanvas/SpaceReview.vue`
-- `frontend/app/components/OfficeCanvas/CanvasBoard.vue`（既有提交中的注释与现行顶部结果栏一致；当前家具任务未提交改动不属于本次修复）
-- `frontend/app/stores/office.ts`
-- `frontend/app/utils/spatial/review.ts`
+- `frontend/app/components/OfficeCanvas/CanvasBoard.vue`
+- `frontend/app/components/OfficeCanvas/DesignLayoutSidebar.vue`
+- `frontend/app/components/OfficeCanvas/MixedAutoLayoutPanel.vue`
 - `frontend/app/assets/css/space-review.css`
 - `frontend/scripts/e2e-space-review.mjs`
-- `frontend/scripts/test-review-request-context.mjs`
-- `docs/bug-records/BUG-001-review-response-lifecycle.md`
+- `frontend/scripts/e2e-space-review-race.mjs`
+- `docs/bug-records/BUG-002-review-response-lifecycle.md`
 - `docs/tasks/UI-001-nearby-notifications.md`
 - `docs/status.md`
 
-初版提交 `8c748e5a` 已包含统一通知服务、84 个触发点及 SpatialCanvas 指针事件透传；本轮未重写这些业务逻辑。
+初版提交 `8c748e5a` 使用鼠标坐标和操作按钮的矩形定位浮动提示。合并版本由各画布的宿主决定位置。
 
-## 验证边界与交付
+## 2026-12-14 PR #94 合并修复
 
-- 浏览器验证全部使用模拟 API；未执行真实后端联调、真实图纸业务验收或部署。
-- 同楼层 ID 的账号变化已由状态规则与 store 调用路径覆盖，但原始跨账号 E2E 因首页 redirect 基线断言提前失败，不能视为真实多账号验收。
-- 未配置独立 lint/typecheck 与统一 CI，本次没有声称执行这些检查。
-- 本次五个编辑类工具的 ×/Esc 退出、结果消息无关闭 × 及操作引导无忽略 × 调整归入 PR #94；模拟验证已完成，真实业务验收待用户实测。
-- Obsidian MCP 本次连接失败（ECONNREFUSED），知识库同步未完成；项目文档已更新。
+- 保留主线 #87 的自动复核、人工升级和过期回执校验，继续按 #86 的规则展示送审版本摘要。保留巡查只读与 #92 的无效尺寸排版门禁。
+- 垫图描摹继续按 #90 的入口规则初始化。未校准的描摹稿进入两点校准，校准后可直接画区。即使没有任何已画空间，也可以使用这个入口。
+- 普通提示与画布中央的复核失败提示独立于画布尺寸。保留表单及校验原因的内联文案。组合排版结果由统一提示区反馈。
+- 数据库缺列排查见 [FIX-001](FIX-001-floor-plan-analysis-missing-columns.md)。此前补列方案已经撤回。
