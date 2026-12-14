@@ -15,7 +15,6 @@ import type {
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
 import { useFloorPlanApi } from '~/composables/useFloorPlanApi'
 import {
-  sampleFiles,
   PRODUCTS as SAMPLE_PRODUCTS,
   PRODUCT_COMBOS as SAMPLE_COMBOS,
   TONES,
@@ -37,7 +36,6 @@ import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } fro
 import { subtractRings, unionRings } from '~/utils/spatial/boolean'
 import type { SpaceTemplate } from '~/types/spaceTemplate'
 import { captureSpaceTemplate, templateMatches, templateLayoutProblem, zonesFromTemplate, templatePlan } from '~/utils/spatial/spaceTemplate'
-import { officeReviewExample } from '~/utils/spatial/example'
 import { applyDesignCorrections } from '~/utils/spatial/designCorrections'
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
 import type { LayoutChannel, LayoutPreferences, LayoutProposal } from '~/types/layoutPlanning'
@@ -264,6 +262,8 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
       return value
     }) as OfficeState & { chat?: unknown }
     delete parsed.chat
+    // 旧示例底图已下线，已保存的空间和来源标记继续保留。
+    if (parsed.floorPlan?.previewUrl === '/examples/office-review.svg') delete parsed.floorPlan.previewUrl
     parsed.files = singleDrawing(parsed.files, parsed.floorPlan?.sourceName)
     const objects = parsed.objects ?? []
     const changedLayoutZones = migrateLegacyCanvasObjects(objects)
@@ -409,7 +409,7 @@ export const useOfficeStore = defineStore('office', {
         this.combos = SAMPLE_COMBOS
       } catch (e) {
         if (this.workspaceId !== workspaceId || storageScope !== useAuth().storageScope.value) return
-        console.warn('后端不可用，使用本地演示数据', e)
+        console.warn('后端不可用，当前使用本地画布', e)
         this.apiReady = false
         this.combos = SAMPLE_COMBOS
       }
@@ -569,47 +569,6 @@ export const useOfficeStore = defineStore('office', {
       fn()
       this.canvasRevision++
       this.schedulePersist()
-    },
-
-    loadSampleLocal() {
-      const example = officeReviewExample()
-      this.$patch({
-        files: sampleFiles(),
-        objects: example.zones,
-        floorPlan: example.plan,
-        blank: false,
-        canvasRevision: 1,
-        canvasMode: 'overview',
-        designZoneId: null,
-        cart: [],
-        activeZoneId: null,
-        undoStack: [],
-        redoStack: [],
-      })
-      this.saveLocal()
-    },
-
-    async loadSample() {
-      this.loadSampleLocal()
-      const api = useOfficeApi()
-      if (this.apiReady) {
-        try {
-          await api.resetProject()
-          this.schemeToken = null
-          await api.saveCanvas({
-            objects: this.objects,
-            files: this.files,
-            mode: this.canvasMode,
-            designZoneId: this.designZoneId,
-            revision: this.canvasRevision,
-            blank: this.blank,
-          })
-          await api.clearCart()
-          this.cart = []
-        } catch (e) {
-          console.warn('重置后端演示数据失败', e)
-        }
-      }
     },
 
     reset() {
@@ -1493,18 +1452,6 @@ export const useOfficeStore = defineStore('office', {
         })
       })
       return true
-    },
-
-    loadReviewExample() {
-      const example = officeReviewExample()
-      this.objectUpdate(() => {
-        this.floorPlan = example.plan
-        this.floorPlanError = null
-        this.objects = example.zones
-        this.canvasMode = 'overview'
-        this.designZoneId = null
-        this.blank = false
-      })
     },
 
     /** 确认排版前的具体阻塞原因（越界/压占通道/目标人数等）；null 表示可确认。 */
