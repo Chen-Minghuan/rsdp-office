@@ -39,6 +39,12 @@ try {
     const path = new URL(route.request().url()).pathname
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
     if (path === '/api/v1/office/projects') return respond([project])
+    if (path === '/api/v1/office/floors/OFFICE-PROJECT-001/room-scheme') {
+      const zoneId = new URL(route.request().url()).searchParams.get('zoneId')
+      return respond(zoneId === 'ROOM-2'
+        ? { activeSlot: 'A', alternativeSaved: true, confirmedSlot: 'B' }
+        : { activeSlot: 'A', alternativeSaved: false, confirmedSlot: null })
+    }
     if (path === '/api/v1/floor-plan/analyze') return respond({ analysisId: 'OVERVIEW-1' })
     if (path === '/api/v1/floor-plan/OVERVIEW-1') return respond({
       analysisId: 'OVERVIEW-1', sourceName: '7.png', status: complete ? 'awaiting_confirm' : 'analyzing', inputMode: 'image', previewUrl: preview,
@@ -97,6 +103,61 @@ try {
   const switcherTop = await spaceSwitcher.boundingBox()
   const uploadBottom = await uploadAside.getByTestId('floor-drawing-upload-entry').boundingBox()
   assert.ok(switcherTop && uploadBottom && switcherTop.y >= uploadBottom.y + uploadBottom.height - 1, '空间列表应位于楼层图纸上传按钮下方')
+
+  const roomTable = page.getByRole('table', { name: '当前楼层房间进度' })
+  const roomRows = roomTable.locator('tbody tr')
+  const filterPanel = page.getByTestId('zone-table-filter-panel')
+  await roomTable.getByText('已确认（Plan B）', { exact: true }).waitFor()
+  assert.equal(await roomRows.count(), 2, '筛选前显示全部空间')
+
+  const nameFilterTrigger = page.getByTestId('filter-room-name')
+  await nameFilterTrigger.click()
+  const nameFilterInput = page.getByTestId('room-name-filter-input')
+  await nameFilterInput.fill('议室')
+  assert.equal(await roomRows.count(), 1, '房间名称输入变化时立即筛选')
+  assert.match(await roomRows.first().innerText(), /会议室 B/, '名称片段应模糊匹配房间')
+  await nameFilterInput.press('Escape')
+  await filterPanel.waitFor({ state: 'hidden' })
+  assert.equal(await nameFilterTrigger.evaluate(element => element === document.activeElement), true, 'Esc 关闭后焦点返回筛选按钮')
+  assert.equal(await roomRows.count(), 1, '关闭浮层后保留名称筛选')
+  await nameFilterTrigger.click()
+  assert.equal(await nameFilterInput.inputValue(), '议室', '重新打开后保留搜索关键词')
+  await page.getByRole('button', { name: '清除房间名称搜索', exact: true }).click()
+  assert.equal(await roomRows.count(), 2, '清除关键词后恢复全部空间')
+  await nameFilterInput.fill('不存在的空间')
+  await page.getByText('未找到符合当前筛选条件的空间', { exact: true }).waitFor()
+  await page.getByTestId('clear-zone-filters').click()
+  assert.equal(await roomRows.count(), 2, '无结果状态可一键清除筛选')
+
+  const categoryFilterTrigger = page.getByTestId('filter-space-category')
+  await categoryFilterTrigger.click()
+  assert.deepEqual((await filterPanel.getByTestId('zone-filter-option').allTextContents()).map(text => text.trim()),
+    ['全部空间分类', '办公空间', '会议空间'], '分类选项来自当前表格且不重复')
+  await filterPanel.getByRole('button', { name: '会议空间', exact: true }).click()
+  assert.equal(await roomRows.count(), 1, '选择分类后仅显示该分类空间')
+  assert.match(await roomRows.first().innerText(), /会议室 B/)
+  await categoryFilterTrigger.click()
+  await filterPanel.getByRole('button', { name: '全部空间分类', exact: true }).click()
+  assert.equal(await roomRows.count(), 2, '选择全部分类后恢复全部空间')
+
+  const statusFilterTrigger = page.getByTestId('filter-confirm-status')
+  await statusFilterTrigger.click()
+  assert.deepEqual((await filterPanel.getByTestId('zone-filter-option').allTextContents()).map(text => text.trim()),
+    ['全部确认状态', '未完成', '已确认（Plan B）'], '确认状态选项来自当前表格且不重复')
+  await filterPanel.getByRole('button', { name: '已确认（Plan B）', exact: true }).click()
+  assert.equal(await roomRows.count(), 1, '选择确认状态后仅显示对应空间')
+  assert.match(await roomRows.first().innerText(), /会议室 B/)
+  await statusFilterTrigger.click()
+  await filterPanel.getByRole('button', { name: '未完成', exact: true }).click()
+  assert.equal(await roomRows.count(), 1)
+  assert.match(await roomRows.first().innerText(), /新办公区/)
+  await statusFilterTrigger.click()
+  await filterPanel.getByRole('button', { name: '全部确认状态', exact: true }).click()
+  assert.equal(await roomRows.count(), 2, '选择全部状态后恢复全部空间')
+  await categoryFilterTrigger.click()
+  await page.getByRole('heading', { name: '空间规划', exact: true }).click()
+  await filterPanel.waitFor({ state: 'hidden' })
+
   assert.deepEqual(errors, [])
   await spaceButton.click()
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('floorId') === 'OFFICE-PROJECT-001' && !url.searchParams.has('zoneId'), { timeout: 10000 })
@@ -105,7 +166,7 @@ try {
   assert.equal(await canvasRoomList.getByRole('button', { name: '选择空间 新办公区', exact: true }).getAttribute('aria-pressed'), 'true', '跳转画布后选中来源列表的空间')
   assert.equal(await canvasRoomList.getByRole('button', { name: '选择空间 会议室 B', exact: true }).count(), 1, '跳转画布后其他空间仍然可见')
   assert.equal(await page.locator('.space-review [data-layer="design"] > g').count(), 2, '跳转画布后画布保留整层空间')
-  console.log('项目总览上传 UI 通过：选图后自动识别并应用，停留在总览且不显示识别/应用按钮；上传按钮下方空间列表可进入空间并保持整层可见。API 全部模拟。')
+  console.log('项目总览上传 UI 通过：选图后自动识别并应用，停留在总览且不显示识别/应用按钮；空间表格支持名称即时搜索、分类与客户确认状态筛选、清除条件及浮层关闭；上传按钮下方空间列表可进入空间并保持整层可见。API 全部模拟。')
 } finally {
   await browser?.close()
   if (app.exitCode === null) {

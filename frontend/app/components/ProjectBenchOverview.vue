@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ZoneObject } from '~/types/office'
 import type { ProjectBudget, ProjectReferenceImage, WorkspaceProject } from '~/types/workspace'
+import type { RoomSchemeState } from '~/types/productScheme'
 import projectReferenceCover from '~/assets/project-reference-cover.png'
 import floorPlanPlaceholder from '~/assets/floor-plan-placeholder.svg'
 import { drawingMatchesPlan } from '~/utils/drawingContext'
@@ -9,10 +10,12 @@ import { projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
+import { proposalSpaceCategory } from '~/utils/proposalSpaceCategory'
 
 const props = defineProps<{ project: WorkspaceProject; floorId: string }>()
 const store = useOfficeStore()
 const router = useRouter()
+const officeApi = useOfficeApi()
 const loadedBudget = ref<ProjectBudget>()
 const { storageScope, user } = useAuth()
 const budgetApi = useWorkspaceApi()
@@ -82,6 +85,96 @@ watch([() => props.project.projectId, storageScope], async ([projectId], _, onCl
 }, { immediate: true })
 
 const floors = computed(() => [...props.project.floors].sort((a, b) => a.sortOrder - b.sortOrder))
+
+/** 楼层名称行内编辑与新增楼层状态。 */
+const addingFloor = ref(false)
+const editingFloorId = ref('')
+const editingFloorName = ref('')
+const editingFloorOriginal = ref('')
+const savingFloorName = ref(false)
+const floorActionError = ref('')
+const floorNameInput = ref<HTMLInputElement | HTMLInputElement[] | null>(null)
+
+watch(() => props.project.projectId, () => {
+  editingFloorId.value = ''
+  floorActionError.value = ''
+})
+
+function focusFloorNameInput(select = false) {
+  const input = Array.isArray(floorNameInput.value) ? floorNameInput.value[0] : floorNameInput.value
+  input?.focus()
+  if (select) input?.select()
+}
+
+/** 生成不与现有楼层重名的默认名称，如已存在 3F 则顺延。 */
+function nextFloorName() {
+  const existing = new Set(floors.value.map(floor => floor.floorName.trim().toLowerCase()))
+  let index = floors.value.length + 1
+  let name = `${index}F`
+  while (existing.has(name.toLowerCase())) {
+    index += 1
+    name = `${index}F`
+  }
+  return name
+}
+
+async function addFloor() {
+  if (!canEditProject.value || addingFloor.value) return
+  const projectId = props.project.projectId
+  floorActionError.value = ''
+  addingFloor.value = true
+  try {
+    const floor = await workspace.createFloor(projectId, nextFloorName())
+    if (props.project.projectId !== projectId) return
+    startFloorRename(floor)
+  } catch (cause) {
+    if (props.project.projectId !== projectId) return
+    floorActionError.value = cause instanceof Error ? cause.message : '新增楼层失败'
+  } finally {
+    addingFloor.value = false
+  }
+}
+
+function startFloorRename(floor: { floorId: string; floorName: string }) {
+  if (!canEditProject.value || savingFloorName.value) return
+  floorActionError.value = ''
+  editingFloorId.value = floor.floorId
+  editingFloorName.value = floor.floorName
+  editingFloorOriginal.value = floor.floorName
+  nextTick(() => focusFloorNameInput(true))
+}
+
+function cancelFloorRename() {
+  if (!savingFloorName.value) editingFloorId.value = ''
+}
+
+async function saveFloorName() {
+  if (!editingFloorId.value || savingFloorName.value) return
+  const projectId = props.project.projectId
+  const floorId = editingFloorId.value
+  const name = editingFloorName.value.trim()
+  if (!name) {
+    floorActionError.value = '楼层名称不能为空'
+    nextTick(() => focusFloorNameInput())
+    return
+  }
+  if (name === editingFloorOriginal.value) {
+    editingFloorId.value = ''
+    return
+  }
+  savingFloorName.value = true
+  floorActionError.value = ''
+  try {
+    await workspace.updateFloorName(projectId, floorId, name)
+    if (editingFloorId.value === floorId) editingFloorId.value = ''
+  } catch (cause) {
+    if (props.project.projectId !== projectId) return
+    floorActionError.value = cause instanceof Error ? cause.message : '楼层名称保存失败'
+    nextTick(() => focusFloorNameInput())
+  } finally {
+    savingFloorName.value = false
+  }
+}
 
 const showProposalDate = ref(false)
 const proposalTargetDate = ref('')
@@ -162,24 +255,228 @@ const drawingCards = computed(() => {
 /** 点击图纸卡片后的放大预览。 */
 const previewImage = ref<{ src: string; alt: string } | null>(null)
 
+/** 当前楼层各空间的 Plan A/B 方案状态：与方案确认页共用同一后端状态。 */
+const zoneSchemeStates = reactive<Record<string, RoomSchemeState>>({})
+const zoneSchemeErrors = reactive<Record<string, string>>({})
+const zoneSchemeRequests = new Map<string, symbol>()
+const zoneIdsKey = computed(() => store.zones.map(zone => zone.id).join('|'))
+
+function clearZoneSchemeReads() {
+  zoneSchemeRequests.clear()
+  for (const key of Object.keys(zoneSchemeStates)) delete zoneSchemeStates[key]
+  for (const key of Object.keys(zoneSchemeErrors)) delete zoneSchemeErrors[key]
+}
+
+async function loadZoneSchemes() {
+  const floorId = props.floorId
+  const projectId = props.project.projectId
+  if (!floorId || !store.apiReady || store.workspaceId !== floorId) return
+  const pendingIds = store.zones
+    .map(zone => zone.id)
+    .filter(id => !Object.hasOwn(zoneSchemeStates, id) && !Object.hasOwn(zoneSchemeErrors, id) && !zoneSchemeRequests.has(id))
+  await Promise.all(pendingIds.map(async (id) => {
+    const request = Symbol()
+    zoneSchemeRequests.set(id, request)
+    const current = () => zoneSchemeRequests.get(id) === request
+      && props.floorId === floorId && props.project.projectId === projectId
+    try {
+      const state = await officeApi.loadRoomScheme(floorId, id)
+      if (!current()) return
+      if (!state || (state.activeSlot !== 'A' && state.activeSlot !== 'B')
+        || (state.confirmedSlot != null && state.confirmedSlot !== 'A' && state.confirmedSlot !== 'B')) {
+        throw new Error('方案状态读取失败')
+      }
+      zoneSchemeStates[id] = {
+        activeSlot: state.activeSlot,
+        alternativeSaved: state.alternativeSaved === true,
+        confirmedSlot: state.confirmedSlot ?? null,
+      }
+    } catch (cause) {
+      if (current()) {
+        zoneSchemeErrors[id] = cause instanceof Error && cause.message ? cause.message : '方案状态读取失败'
+      }
+    } finally {
+      if (zoneSchemeRequests.get(id) === request) zoneSchemeRequests.delete(id)
+    }
+  }))
+}
+
+watch([() => props.floorId, () => props.project.projectId, zoneIdsKey, () => store.apiReady,
+  () => store.workspaceId, storageScope], () => {
+  clearZoneSchemeReads()
+  void loadZoneSchemes()
+}, { immediate: true })
+
+onBeforeUnmount(() => {
+  zoneSchemeRequests.clear()
+})
+
+/**
+ * 客户确认状态：
+ * 未完成（空间尚无方案）→ Plan A | Plan B（存在方案）→ 已确认（Plan X）（方案页确认后）。
+ */
+function zoneCustomerConfirmStatus(zoneId: string) {
+  if (Object.hasOwn(zoneSchemeErrors, zoneId)) return { label: '—', title: zoneSchemeErrors[zoneId] }
+  const state = zoneSchemeStates[zoneId]
+  if (!state) return { label: '—', title: '正在读取方案状态' }
+  if (state.confirmedSlot) return { label: `已确认（Plan ${state.confirmedSlot}）`, title: '' }
+  if (state.alternativeSaved) return { label: 'Plan A | Plan B', title: '' }
+  return { label: '未完成', title: '' }
+}
+
 const zoneRows = computed(() => {
   const mismatches = new Map(store.proposalFurnitureCartMismatches.map(item => [item.zoneId, item]))
   return store.zones.map(zone => {
     const modules = store.furnitureForZone(zone.id)
     const missing = mismatches.get(zone.id)?.missing.reduce((total, item) => total + item.quantity, 0) ?? 0
     const area = zone.polygon && !ringProblem(zone.polygon) ? zoneMeasurements(zone).area : null
+    const confirmStatus = zoneCustomerConfirmStatus(zone.id)
     return {
       id: zone.id,
       name: zone.name,
+      category: proposalSpaceCategory(zone, zone.name),
       demo: zone.evidenceKind === 'DEMO',
       area: area === null ? (zone.reviewUnit === 'mm' ? '待修正' : '待校准') : `${area.toFixed(1)} m²`,
       selectedCount: modules.length - missing,
       moduleCount: modules.length,
-      review: zone.reviewConfirmation?.status,
-      layoutConfirmed: store.layoutConfirmedForZone(zone.id),
+      customerConfirmStatus: confirmStatus.label,
+      customerConfirmTitle: confirmStatus.title,
     }
   })
 })
+
+type ZoneFilterKind = 'name' | 'category' | 'status'
+
+/** 表头筛选只影响总览展示；分类与状态选项始终来自当前楼层的完整空间列表。 */
+const zoneNameQuery = ref('')
+const zoneCategoryFilter = ref('')
+const zoneConfirmStatusFilter = ref('')
+const activeZoneFilter = ref<ZoneFilterKind | null>(null)
+const activeZoneFilterTrigger = ref<HTMLButtonElement | null>(null)
+const zoneFilterPanel = ref<HTMLElement | null>(null)
+const zoneNameInput = ref<HTMLInputElement | null>(null)
+const zoneFilterPanelStyle = ref<Record<string, string>>({})
+
+const zoneCategoryOptions = computed(() => [...new Set(zoneRows.value.map(zone => zone.category))])
+const zoneConfirmStatusOptions = computed(() => [...new Set(zoneRows.value.map(zone => zone.customerConfirmStatus))])
+const normalizedZoneNameQuery = computed(() => zoneNameQuery.value.normalize('NFKC').trim().toLocaleLowerCase())
+const filteredZoneRows = computed(() => zoneRows.value.filter((zone) => {
+  const nameMatches = !normalizedZoneNameQuery.value
+    || zone.name.normalize('NFKC').toLocaleLowerCase().includes(normalizedZoneNameQuery.value)
+  return nameMatches
+    && (!zoneCategoryFilter.value || zone.category === zoneCategoryFilter.value)
+    && (!zoneConfirmStatusFilter.value || zone.customerConfirmStatus === zoneConfirmStatusFilter.value)
+}))
+const hasZoneFilters = computed(() => Boolean(
+  normalizedZoneNameQuery.value || zoneCategoryFilter.value || zoneConfirmStatusFilter.value,
+))
+const zoneFilterChoices = computed(() => {
+  if (activeZoneFilter.value === 'category') {
+    return [
+      { value: '', label: '全部空间分类' },
+      ...zoneCategoryOptions.value.map(value => ({ value, label: value })),
+    ]
+  }
+  if (activeZoneFilter.value === 'status') {
+    return [
+      { value: '', label: '全部确认状态' },
+      ...zoneConfirmStatusOptions.value.map(value => ({ value, label: value })),
+    ]
+  }
+  return []
+})
+const selectedZoneFilterChoice = computed(() => activeZoneFilter.value === 'category'
+  ? zoneCategoryFilter.value
+  : zoneConfirmStatusFilter.value)
+const zoneFilterPanelTitle = computed(() => activeZoneFilter.value === 'name'
+  ? '搜索房间名称'
+  : activeZoneFilter.value === 'category' ? '按空间分类筛选' : '按客户确认状态筛选')
+
+function zoneFilterActive(kind: ZoneFilterKind) {
+  if (kind === 'name') return Boolean(normalizedZoneNameQuery.value)
+  return Boolean(kind === 'category' ? zoneCategoryFilter.value : zoneConfirmStatusFilter.value)
+}
+
+function updateZoneFilterPosition() {
+  const trigger = activeZoneFilterTrigger.value
+  if (!trigger || !activeZoneFilter.value) return
+  const rect = trigger.getBoundingClientRect()
+  const width = Math.min(activeZoneFilter.value === 'name' ? 224 : 208, window.innerWidth - 16)
+  const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))
+  let top = rect.bottom + 6
+  const panelHeight = zoneFilterPanel.value?.offsetHeight ?? 0
+  if (panelHeight && top + panelHeight > window.innerHeight - 8) {
+    top = Math.max(8, rect.top - panelHeight - 6)
+  }
+  zoneFilterPanelStyle.value = { width: `${width}px`, left: `${left}px`, top: `${top}px` }
+}
+
+function setZoneFilterListeners(listen: boolean) {
+  const method = listen ? 'addEventListener' : 'removeEventListener'
+  window[method]('resize', updateZoneFilterPosition)
+  window[method]('scroll', updateZoneFilterPosition, true)
+  document[method]('pointerdown', onZoneFilterDocumentPointerDown)
+  document[method]('keydown', onZoneFilterDocumentKeydown)
+}
+
+function toggleZoneFilter(kind: ZoneFilterKind, event: Event) {
+  if (activeZoneFilter.value === kind) {
+    closeZoneFilter()
+    return
+  }
+  activeZoneFilterTrigger.value = event.currentTarget as HTMLButtonElement
+  activeZoneFilter.value = kind
+}
+
+function closeZoneFilter(restoreFocus = false) {
+  if (!activeZoneFilter.value) return
+  activeZoneFilter.value = null
+  if (restoreFocus) void nextTick(() => activeZoneFilterTrigger.value?.focus())
+}
+
+function selectZoneFilterChoice(value: string) {
+  if (activeZoneFilter.value === 'category') zoneCategoryFilter.value = value
+  if (activeZoneFilter.value === 'status') zoneConfirmStatusFilter.value = value
+  closeZoneFilter(true)
+}
+
+function clearZoneNameQuery() {
+  zoneNameQuery.value = ''
+  void nextTick(() => zoneNameInput.value?.focus())
+}
+
+function resetZoneFilters() {
+  zoneNameQuery.value = ''
+  zoneCategoryFilter.value = ''
+  zoneConfirmStatusFilter.value = ''
+  closeZoneFilter()
+}
+
+function onZoneFilterDocumentPointerDown(event: PointerEvent) {
+  const target = event.target
+  if (!(target instanceof Element) || !target.closest('[data-zone-filter-root]')) closeZoneFilter()
+}
+
+function onZoneFilterDocumentKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !activeZoneFilter.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  closeZoneFilter(true)
+}
+
+watch(activeZoneFilter, (kind) => {
+  setZoneFilterListeners(Boolean(kind))
+  if (!kind) return
+  void nextTick(() => {
+    updateZoneFilterPosition()
+    if (kind === 'name') zoneNameInput.value?.focus()
+    else zoneFilterPanel.value?.querySelector<HTMLButtonElement>('button')?.focus()
+  })
+})
+
+watch([() => props.project.projectId, () => props.floorId, storageScope], resetZoneFilters)
+
+onBeforeUnmount(() => setZoneFilterListeners(false))
 
 function roomRoute(zoneId: string) {
   return {
@@ -191,6 +488,10 @@ function roomRoute(zoneId: string) {
 function openRoom(zoneId: string) {
   // 空间列表点击进入整层空间核对画布并选中目标空间；不携带 mode=design，避免只渲染当前空间。
   store.setActiveZone(zoneId)
+  return router.push({ path: '/canvas', query: { floorId: props.floorId } })
+}
+
+function openCanvasEdit() {
   return router.push({ path: '/canvas', query: { floorId: props.floorId } })
 }
 
@@ -271,16 +572,32 @@ async function confirmRoomReview(zone: ZoneObject) {
     <section aria-labelledby="planning-heading">
       <div class="flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-neutral-300 pb-3">
         <h2 id="planning-heading" class="text-xl font-semibold">空间规划</h2>
-        <nav class="flex max-w-full flex-wrap gap-2" aria-label="项目总览楼层">
-          <NuxtLink v-for="floor in floors" :key="floor.floorId" :to="projectOverviewRoute(floor.floorId)"
-            :aria-current="floor.floorId === floorId ? 'page' : undefined"
-            class="floor-link px-3 py-1.5 text-sm font-semibold"
-          >{{ floor.floorName }}</NuxtLink>
-        </nav>
+        <div class="flex max-w-full flex-wrap items-center gap-2">
+          <nav class="flex max-w-full flex-wrap gap-2" aria-label="项目总览楼层">
+            <template v-for="floor in floors" :key="floor.floorId">
+              <input v-if="canEditProject && editingFloorId === floor.floorId" ref="floorNameInput" v-model="editingFloorName"
+                maxlength="200" aria-label="编辑楼层名称" :disabled="savingFloorName"
+                class="w-32 border border-accent-line bg-white px-3 py-1.5 text-sm font-semibold text-neutral-900 outline-none focus:border-accent"
+                @keydown.enter.prevent="saveFloorName" @keydown.esc.prevent="cancelFloorRename" @blur="saveFloorName">
+              <NuxtLink v-else :to="projectOverviewRoute(floor.floorId)"
+                :aria-current="floor.floorId === floorId ? 'page' : undefined"
+                :title="canEditProject ? '双击修改楼层名称' : undefined"
+                class="floor-link px-3 py-1.5 text-sm font-semibold"
+                @dblclick.stop.prevent="startFloorRename(floor)"
+              >{{ floor.floorName }}</NuxtLink>
+            </template>
+          </nav>
+          <button v-if="canEditProject" type="button" aria-label="新增楼层" title="新增楼层"
+            class="floor-add-button grid size-8 shrink-0 cursor-pointer place-items-center bg-accent text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="addingFloor || savingFloorName" @click="addFloor">
+            <AppIcon name="plus" size="4" />
+          </button>
+        </div>
+        <p v-if="floorActionError" role="alert" class="w-full text-xs text-red-700">{{ floorActionError }}</p>
       </div>
 
       <div class="min-w-0 pt-4">
-        <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_24rem]">
           <div class="min-w-0 space-y-5">
           <section class="grid gap-5 md:grid-cols-[13rem_minmax(0,1fr)]" aria-label="当前楼层图纸与楼层参考图">
             <div class="min-w-0">
@@ -310,22 +627,75 @@ async function confirmRoomReview(zone: ZoneObject) {
             </div>
           </section>
           <div v-if="zoneRows.length" class="overflow-x-auto">
-            <table class="w-full min-w-[29rem] border-collapse text-left text-sm" aria-label="当前楼层房间进度">
+            <table class="w-full min-w-[32rem] table-fixed border-collapse text-left text-sm" aria-label="当前楼层房间进度">
+              <colgroup>
+                <col class="w-[27%]">
+                <col class="w-[16%]">
+                <col class="w-[14%]">
+                <col class="w-[17%]">
+                <col class="w-[26%]">
+              </colgroup>
               <thead class="text-neutral-600">
                 <tr>
-                  <th scope="col">房间名称</th><th scope="col">面积</th><th scope="col">已选品</th><th scope="col">排版</th><th scope="col">空间复核</th>
+                  <th scope="col">
+                    <div class="flex items-center justify-between gap-1">
+                      <span>房间名称</span>
+                      <button type="button" aria-label="筛选房间名称" title="筛选房间名称" aria-controls="zone-table-filter-panel"
+                        :aria-expanded="activeZoneFilter === 'name'" :data-active="zoneFilterActive('name') || undefined"
+                        data-testid="filter-room-name" data-zone-filter-root
+                        class="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-400 hover:bg-accent-tint hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent"
+                        :class="{ 'bg-accent-tint text-accent-ink': activeZoneFilter === 'name' || zoneFilterActive('name') }"
+                        @click="toggleZoneFilter('name', $event)">
+                        <AppIcon name="filter" size="3.5" />
+                      </button>
+                    </div>
+                  </th>
+                  <th scope="col">
+                    <div class="flex items-center justify-between gap-1">
+                      <span>空间分类</span>
+                      <button type="button" aria-label="筛选空间分类" title="筛选空间分类" aria-controls="zone-table-filter-panel"
+                        :aria-expanded="activeZoneFilter === 'category'" :data-active="zoneFilterActive('category') || undefined"
+                        data-testid="filter-space-category" data-zone-filter-root
+                        class="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-400 hover:bg-accent-tint hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent"
+                        :class="{ 'bg-accent-tint text-accent-ink': activeZoneFilter === 'category' || zoneFilterActive('category') }"
+                        @click="toggleZoneFilter('category', $event)">
+                        <AppIcon name="filter" size="3.5" />
+                      </button>
+                    </div>
+                  </th>
+                  <th scope="col">面积</th><th scope="col">已选品</th>
+                  <th scope="col">
+                    <div class="flex items-center justify-between gap-1">
+                      <span>客户确认状态</span>
+                      <button type="button" aria-label="筛选客户确认状态" title="筛选客户确认状态" aria-controls="zone-table-filter-panel"
+                        :aria-expanded="activeZoneFilter === 'status'" :data-active="zoneFilterActive('status') || undefined"
+                        data-testid="filter-confirm-status" data-zone-filter-root
+                        class="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-400 hover:bg-accent-tint hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent"
+                        :class="{ 'bg-accent-tint text-accent-ink': activeZoneFilter === 'status' || zoneFilterActive('status') }"
+                        @click="toggleZoneFilter('status', $event)">
+                        <AppIcon name="filter" size="3.5" />
+                      </button>
+                    </div>
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="zone in zoneRows" :key="zone.id" class="border-t border-neutral-200">
-                  <th scope="row">
+                <tr v-for="zone in filteredZoneRows" :key="zone.id" class="border-t border-neutral-200">
+                  <th scope="row" class="wrap-break-word">
                     <NuxtLink :to="roomRoute(zone.id)" class="font-semibold text-accent-ink hover:underline">{{ zone.name }}</NuxtLink>
                     <span v-if="zone.demo" class="ml-1 text-xs font-normal text-neutral-600">演示</span>
                   </th>
-                  <td>{{ zone.area }}</td>
-                  <td>{{ zone.selectedCount }} / {{ zone.moduleCount }} 件</td>
-                  <td>{{ zone.layoutConfirmed ? '已确认' : zone.moduleCount ? '待确认' : '待排版' }}</td>
-                  <td>{{ zone.review === 'CONFIRMED' ? '已复核' : zone.review === 'STALE' ? '复核失效' : '待复核' }}</td>
+                  <td data-testid="overview-zone-category" class="whitespace-nowrap">{{ zone.category }}</td>
+                  <td class="whitespace-nowrap">{{ zone.area }}</td>
+                  <td class="whitespace-nowrap">{{ zone.selectedCount }} / {{ zone.moduleCount }} 件</td>
+                  <td data-testid="overview-zone-customer-confirm" class="whitespace-nowrap" :title="zone.customerConfirmTitle || undefined">{{ zone.customerConfirmStatus }}</td>
+                </tr>
+                <tr v-if="!filteredZoneRows.length" class="border-t border-neutral-200">
+                  <td colspan="5" class="text-center text-neutral-600">
+                    <p>未找到符合当前筛选条件的空间</p>
+                    <button type="button" class="mt-2 cursor-pointer font-medium text-accent-ink hover:underline"
+                      data-testid="clear-zone-filters" @click="resetZoneFilters">清除筛选</button>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -333,12 +703,12 @@ async function confirmRoomReview(zone: ZoneObject) {
           <p v-else class="preview-message">当前楼层暂无空间。可上传图纸识别，或前往空间设计进行手绘。</p>
           </div>
           <aside class="min-w-0 self-stretch" aria-label="楼层图纸上传">
-            <div class="rounded-2xl border border-line bg-white p-4">
+            <div class="rounded-2xl bg-white p-4">
               <FloorDrawingUploadPanel :upload="upload" :can-edit="canEditProject" :show-recognize-button="false" bar-only>
                 <template #trigger="{ openFilePicker, busy, editable, recognizing, progressPercent, progressStage }">
                   <button type="button" aria-label="上传楼层图纸" data-testid="floor-drawing-upload-entry"
                     :disabled="!editable || busy"
-                    class="drawing-upload-panel block w-full cursor-pointer overflow-hidden rounded-xl border border-neutral-300 bg-white text-center text-neutral-900 transition-colors active:border-[#693299] disabled:cursor-not-allowed disabled:opacity-60"
+                    class="drawing-upload-panel flex min-h-[11rem] w-full cursor-pointer flex-col justify-center overflow-hidden rounded-xl border border-neutral-300 bg-white text-center text-neutral-900 transition-colors active:border-[#693299] disabled:cursor-not-allowed disabled:opacity-60"
                     @click="openFilePicker">
                     <span v-if="recognizing" class="flex flex-col items-center px-4 pb-5 pt-5">
                       <span class="text-2xl font-bold leading-tight tracking-wide">正在识别</span>
@@ -372,6 +742,14 @@ async function confirmRoomReview(zone: ZoneObject) {
                 @delete="deleteRoom"
                 @confirm="confirmRoomReview"
               />
+              <button type="button" data-testid="overview-open-canvas-edit"
+                class="canvas-edit-button mt-3 flex w-full cursor-pointer items-center justify-between rounded-full bg-accent-tint py-2 pl-4 pr-2 text-sm font-medium text-neutral-900 transition-opacity hover:opacity-90"
+                @click="openCanvasEdit">
+                <span class="flex-1 text-center">直接跳转到空间编辑</span>
+                <span class="grid size-11 shrink-0 place-items-center rounded-full bg-accent text-white">
+                  <AppIcon name="arrowRight" size="5" />
+                </span>
+              </button>
               <p v-if="spaceActionError" role="alert" class="mt-1 text-xs text-red-700">{{ spaceActionError }}</p>
             </div>
           </aside>
@@ -382,12 +760,53 @@ async function confirmRoomReview(zone: ZoneObject) {
       @save="onProposalDateSave" @close="showProposalDate = false" />
     <ImageLightbox v-if="previewImage" :src="previewImage.src" :alt="previewImage.alt"
       @close="previewImage = null" />
+    <Teleport to="body">
+      <div v-if="activeZoneFilter" id="zone-table-filter-panel" ref="zoneFilterPanel"
+        class="fixed z-[85] rounded-lg border border-line bg-white p-3 text-sm text-neutral-900 shadow-xl"
+        :style="zoneFilterPanelStyle" role="dialog" aria-modal="false" :aria-label="zoneFilterPanelTitle"
+        data-testid="zone-table-filter-panel" data-zone-filter-root>
+        <div class="mb-2 flex items-center justify-between gap-2">
+          <span class="text-xs font-semibold text-neutral-600">{{ zoneFilterPanelTitle }}</span>
+          <button type="button" aria-label="关闭筛选" title="关闭筛选"
+            class="grid size-6 cursor-pointer place-items-center rounded text-neutral-500 hover:bg-accent-tint hover:text-accent-ink"
+            @click="closeZoneFilter(true)"><AppIcon name="close" size="3.5" /></button>
+        </div>
+        <template v-if="activeZoneFilter === 'name'">
+          <div class="flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-2 focus-within:border-accent">
+            <input ref="zoneNameInput" v-model="zoneNameQuery" type="search" maxlength="200"
+              aria-label="搜索房间名称" placeholder="输入房间名称" data-testid="room-name-filter-input"
+              class="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none [&::-webkit-search-cancel-button]:hidden">
+            <button v-if="zoneNameQuery" type="button" aria-label="清除房间名称搜索" title="清除房间名称搜索"
+              class="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-500 hover:bg-accent-tint hover:text-accent-ink"
+              @click="clearZoneNameQuery"><AppIcon name="close" size="3.5" /></button>
+          </div>
+          <p class="mt-2 text-xs text-neutral-600" aria-live="polite">匹配 {{ filteredZoneRows.length }} / {{ zoneRows.length }} 个空间</p>
+        </template>
+        <ul v-else class="max-h-60 overflow-y-auto" :aria-label="zoneFilterPanelTitle">
+          <li v-for="choice in zoneFilterChoices" :key="choice.value || 'all'">
+            <button type="button" :aria-pressed="selectedZoneFilterChoice === choice.value"
+              class="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-2 text-left hover:bg-accent-tint"
+              :class="{ 'bg-accent-tint font-medium text-accent-ink': selectedZoneFilterChoice === choice.value }"
+              data-testid="zone-filter-option" @click="selectZoneFilterChoice(choice.value)">
+              <span class="grid size-4 shrink-0 place-items-center">
+                <AppIcon v-if="selectedZoneFilterChoice === choice.value" name="check" size="3.5" />
+              </span>
+              <span class="min-w-0 flex-1 wrap-break-word">{{ choice.label }}</span>
+            </button>
+          </li>
+        </ul>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
 .overview-hero { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .floor-link:hover { background: var(--color-accent-tint); color: var(--color-accent-ink); }
+/* 全局样式重置了 border-radius，这里显式覆盖为圆形。 */
+.floor-add-button { border-radius: 9999px !important; }
+.canvas-edit-button,
+.canvas-edit-button > span:last-child { border-radius: 9999px !important; }
 .floor-link[aria-current='page'] { background: var(--color-accent); color: white; }
 .preview-message { background: #f5f5f5; color: #525252; padding: 1.1rem; font-size: 0.875rem; }
 th, td { padding: 0.65rem 0.5rem; }
@@ -395,7 +814,7 @@ th, td { padding: 0.65rem 0.5rem; }
 .media-strip::-webkit-scrollbar { display: none; width: 0; height: 0; }
 
 @media (max-width: 520px) {
-  table { min-width: 0; font-size: 0.75rem; }
+  table { font-size: 0.75rem; }
   th, td { padding: 0.55rem 0.25rem; }
 }
 

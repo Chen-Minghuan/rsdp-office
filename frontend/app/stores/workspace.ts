@@ -225,6 +225,17 @@ export const useWorkspaceStore = defineStore('workspace', {
       await this.activateFloor(floor.floorId, true)
       return floor
     },
+    /** 仅创建楼层并回写项目缓存，不切换当前楼层（供项目总览等页内新增使用）。 */
+    async createFloor(projectId: string, floorName: string) {
+      const floor = await useWorkspaceApi().addFloor(projectId, floorName)
+      const project = this.projects.find(item => item.projectId === projectId)
+      if (project) {
+        project.floors.push(floor)
+        project.floors.sort((a, b) => a.sortOrder - b.sortOrder)
+      }
+      projectListVersion++
+      return floor
+    },
     async updateProjectName(projectId: string, projectName: string) {
       const updated = await useWorkspaceApi().updateProject(projectId, projectName)
       const project = this.projects.find(item => item.projectId === projectId)
