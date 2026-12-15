@@ -53,6 +53,11 @@ export function rotateCanvasVector(point: { x: number; y: number }, degrees: num
   return { x: point.x * Math.cos(angle) - point.y * Math.sin(angle), y: point.x * Math.sin(angle) + point.y * Math.cos(angle) }
 }
 
+/** 场景视图按 90° 步进旋转；奇数次旋转后屏幕水平/垂直对应另一根画布轴。 */
+export function canvasMirrorAxisForView(axis: 'x' | 'y', viewRotation = 0): 'x' | 'y' {
+  return Math.abs(Math.round(viewRotation / 90)) % 2 === 1 ? (axis === 'x' ? 'y' : 'x') : axis
+}
+
 /** Project world geometry into viewport pixels using the canvas camera. */
 export function canvasWorldToScreen(point: { x: number; y: number }, viewport: { width: number; height: number }, world: { minX: number; minY: number; width: number; height: number }, camera: { zoom: number; panX: number; panY: number }, rotation = 0) {
   const local = rotateCanvasVector({
