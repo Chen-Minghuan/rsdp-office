@@ -50,3 +50,11 @@
 ## 待实测
 
 重点验证沙发旋转 90° 后的左右/上下镜像、任意角度视觉、批量镜像和撤销。镜像后角度从 90° 变为 270° 是实现画布镜像的预期数据表现，不是额外旋转一次。
+
+## PR #105 评审修复：场景视图旋转
+
+评审指出：家具旋转 90° 后，再把场景视图转到 90° 或 270°，屏幕上的水平/垂直镜像仍会互换。根因是首次修复只处理了家具 `rotation`，没有处理整个画布的 `viewRotation`。
+
+补充 `canvasMirrorAxisForView`：场景视图按 90° 步进旋转，奇数次旋转交换屏幕轴对应的画布轴，0°/180° 保持原轴。`CanvasBoard` 工具条和 `CanvasFurnitureSizeDialog` 都在调用 store 前换算；弹窗由 `canvas.vue` 接收同一 `viewRotation`。store、占地校验和保存仍使用换算后的画布镜像候选，不改变首次修复公式。
+
+新增用例先在旧实现以“视图 90° 下屏幕水平镜像应换算为画布 y 轴”失败（`mirrorY` 实际为 `undefined`）。修复后覆盖视图 90°/180°/270° 的工具条，以及视图 270° 的尺寸弹窗。`pnpm build`、`e2e:multi-furniture`、`test:layout-references`、`test:auto-layout`、`test:mixed-layout`、`test:furniture-footprint`、`e2e:layout-references`、`e2e:preview-drag` 全部通过；浏览器仍使用模拟 API，真实视觉待复验。
