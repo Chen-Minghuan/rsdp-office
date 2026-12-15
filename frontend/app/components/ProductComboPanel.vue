@@ -386,7 +386,7 @@ defineExpose({ addProduct })
       class="absolute -left-1.5 top-0 z-10 hidden h-full w-3 cursor-ew-resize md:block" @pointerdown="startResize" />
     <div class="border-b border-line p-4">
       <h2 class="text-lg font-bold">自选组合</h2>
-      <p class="mt-2 rounded-lg bg-cream px-3 py-2 text-xs text-muted">拖拽商品到组合卡，或点组合空位＋添加；保存后可在产品方案页应用。</p>
+      <p class="mt-2 rounded-lg bg-cream px-3 py-2 text-xs text-muted">拖入组合卡或点 ＋ 添加，保存后可在方案页应用。</p>
     </div>
     <div v-if="panelError" class="border-b border-red-100 bg-red-50 px-4 py-2 text-xs text-red-800" role="alert">{{ panelError }}</div>
     <div v-if="notice" class="border-b border-green/20 bg-green/10 px-4 py-2 text-xs text-green" role="status">{{ notice }}</div>

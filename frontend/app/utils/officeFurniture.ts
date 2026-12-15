@@ -59,7 +59,7 @@ export function furnitureMatchesPlan(items: FurnitureObject[], templateId: strin
     const turned = item.rotation === 90 || item.rotation === 270
     const w = turned ? item.h : item.w, h = turned ? item.w : item.h
     return (item.heightMm ?? null) === (heightMm ?? null) && item.furnitureTemplateId === templateId && (!glyphTemplateId || officeFurnitureTemplateId(item) === glyphTemplateId) && near(item.w, widthMm) && near(item.h, depthMm)
-      && item.rotation === slot.rotation && !!item.mirrorX === !!slot.mirrorX && near(w, slot.w) && near(h, slot.h)
+      && item.rotation === slot.rotation && !!item.mirrorX === !!slot.mirrorX && !!item.mirrorY === !!slot.mirrorY && near(w, slot.w) && near(h, slot.h)
       && near(item.x + (item.w - w) / 2, slot.x) && near(item.y + (item.h - h) / 2, slot.y)
   })
 }
@@ -83,7 +83,7 @@ export function createTemplateFurniture(
       id: uid('f'), kind: 'furniture', furnitureTemplateId: template.id,
       ...('custom' in template ? { moduleSnapshot: { ...template } } : {}),
       x: slot.x + (slot.w - w) / 2, y: slot.y + (slot.h - h) / 2,
-      w, h, rotation: slot.rotation, ...(slot.mirrorX ? { mirrorX: true } : {}), productId: '', zoneId: zone.id,
+      w, h, rotation: slot.rotation, ...(slot.mirrorX ? { mirrorX: true } : {}), ...(slot.mirrorY ? { mirrorY: true } : {}), productId: '', zoneId: zone.id,
       label: `${template.name} ${index + 1}`, wingWidthMm: 550, heightMm: template.heightMm,
       layoutConfirmed: false,
       layoutSettings: { mode: arrangement, spacing: { ...(spacing || OFFICE_LAYOUT_SPACING) }, ...(meta || {}) },

@@ -1,12 +1,16 @@
 package com.rsdp.officeproduct.importer.office.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import javax.imageio.ImageIO;
+import java.awt.Color;
 import java.awt.geom.Point2D;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RenderSpatialControlTest {
@@ -67,11 +71,41 @@ class RenderSpatialControlTest {
         ObjectNode item=json.createObjectNode().put("x",0).put("y",0).put("w",2000).put("h",1000).put("rotation",0).put("furnitureTemplateId","desk-l");
         var plain=RenderPreviewScene.furnitureShape(item);assertFalse(plain.contains(100,900));assertTrue(plain.contains(1500,900));
         item.put("mirrorX",true);var mirrored=RenderPreviewScene.furnitureShape(item);assertTrue(mirrored.contains(100,900));assertFalse(mirrored.contains(1900,900));
-        item.put("mirrorX",false);double area=new java.awt.geom.Area(plain).getBounds2D().getWidth()*new java.awt.geom.Area(plain).getBounds2D().getHeight();
+        item.put("mirrorX",false);item.put("mirrorY",true);var vertical=RenderPreviewScene.furnitureShape(item);assertTrue(vertical.contains(1500,100));assertFalse(vertical.contains(100,100));assertTrue(vertical.contains(100,900));
+        item.put("mirrorY",false);double area=new java.awt.geom.Area(plain).getBounds2D().getWidth()*new java.awt.geom.Area(plain).getBounds2D().getHeight();
         for(int rotation:new int[]{0,90,180,270,37}) {
             item.put("rotation",rotation);var shape=RenderPreviewScene.furnitureShape(item);assertEquals(rotation%180==0?2000:rotation%180==90?1000:shape.getBounds2D().getWidth(),shape.getBounds2D().getWidth(),.001);
             assertTrue(new java.awt.geom.Area(shape).getBounds2D().getWidth()>0);assertTrue(area>0);
         }
         item.put("rotation",90);assertEquals(1000,RenderPreviewScene.furnitureShape(item).getBounds2D().getWidth(),.001);assertEquals(2000,RenderPreviewScene.furnitureShape(item).getBounds2D().getHeight(),.001);
+    }
+
+    @Test void guideKeepsTheVisibleDeskFacesWithEitherSingleAxisMirror() throws Exception {
+        ObjectNode scene = meetingScene(json);
+        ObjectNode desk = scene.withArray("furniture").removeAll().addObject().put("id", "DESK")
+            .put("furnitureTemplateId", "desk-straight").put("x", 3100).put("y", 2500)
+            .put("w", 1500).put("h", 600).put("heightMm", 740).put("rotation", 0);
+        int originalFaces = deskSideFacePixels(scene);
+        assertTrue(originalFaces > 100);
+
+        for (String axis : List.of("mirrorX", "mirrorY")) {
+            desk.put(axis, true);
+            assertEquals(originalFaces, deskSideFacePixels(scene), originalFaces * 0.01, axis);
+            desk.remove(axis);
+        }
+    }
+
+    private static int deskSideFacePixels(JsonNode scene) throws Exception {
+        BufferedImage image = ImageIO.read(new ByteArrayInputStream(RenderSceneGuide.png(scene, "ISOMETRIC")));
+        int dark = new Color(172, 184, 187).getRGB();
+        int light = new Color(192, 202, 203).getRGB();
+        int total = 0;
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                int pixel = image.getRGB(x, y);
+                if (pixel == dark || pixel == light) total++;
+            }
+        }
+        return total;
     }
 }

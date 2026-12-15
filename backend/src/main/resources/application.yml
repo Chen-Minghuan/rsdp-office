@@ -19,7 +19,7 @@ spring:
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
   global-config:
     db-config:
       logic-delete-field: deletedAt
@@ -66,6 +66,12 @@ rsdp:
     api-key: ${DASHSCOPE_API_KEY:}
     base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
     model: ${RSDP_REQUIREMENTS_SUMMARY_MODEL:qwen3-vl-plus}
+    chunk-input-chars: ${RSDP_REQUIREMENTS_SUMMARY_CHUNK_INPUT_CHARS:12000}
+  requirements-attachments:
+    storage-directory: ${RSDP_REQUIREMENTS_ATTACHMENTS_STORAGE_DIRECTORY:private/requirement-attachments}
+    max-files-per-project: ${RSDP_REQUIREMENTS_ATTACHMENTS_MAX_FILES_PER_PROJECT:10}
+    max-file-bytes: ${RSDP_REQUIREMENTS_ATTACHMENTS_MAX_FILE_BYTES:20971520}
+    max-extracted-text-chars: ${RSDP_REQUIREMENTS_ATTACHMENTS_MAX_EXTRACTED_TEXT_CHARS:100000}
   local-product-vectors:
     enabled: ${RSDP_OFFICE_LOCAL_PRODUCT_VECTORS_ENABLED:false}
     api-key: ${RSDP_OFFICE_LOCAL_PRODUCT_EMBEDDING_KEY:${DASHSCOPE_API_KEY:}}
@@ -90,3 +96,5 @@ rsdp:
 logging:
   level:
     com.rsdp.officeproduct.importer: debug
+    com.rsdp.officeproduct.importer.office.mapper.OfficeRequirementAttachmentMapper: warn
+    com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper: warn

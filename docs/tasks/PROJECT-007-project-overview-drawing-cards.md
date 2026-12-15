@@ -1,7 +1,7 @@
 # PROJECT-007 项目总览图纸卡片与放大预览
 
 状态：已编码待验证（自动化验证完成，真实业务验收未执行）
-更新日期：2026-12-14
+更新日期：2026-12-15
 关联：[WORKSPACE-005](WORKSPACE-005-project-overview-navigation.md)、[PROJECT-005](PROJECT-005-floor-reference-images.md)、[PROJECT-006](PROJECT-006-fixed-project-reference-cover.md)、[TENANT-006](TENANT-006-admin-project-audit.md)
 
 ## 目标与验收
@@ -13,7 +13,7 @@
 - [x] 放大预览是模态对话框：Tab 不离开弹层，Esc 不触发背后的其他键盘处理。
 - [x] 空楼层不再把占位图伪装成可放大的图纸：占位卡片不可点击，并显示「尚未上传图纸」。
 - [x] 楼层参考图沿用原有上传、替换、删除、保存中禁用和只读权限；卡片模式复用同一 `ProjectReferenceImagesEditor`。
-- [x] 项目需求的唯一入口保留为工作台右侧 `ProjectRequirementsPanel`；总览主体不再显示「项目需求录入与更新」按钮。
+- [x] 项目需求的唯一入口保留为工作台左侧栏中的 `ProjectRequirementsPanel`（总览主体不显示「项目需求录入与更新」按钮，原总览右侧栏已由主线移除）。
 - [ ] 真实后端、真实登录账号和人工业务验收（本轮未执行）。
 
 ## 决策与过程
@@ -33,6 +33,7 @@
 | 2026-12-14 | 上传面板缩小字号，移除页码、「自动识别空间」和「识别进度条」 | 用户要求精简参考面板内容 | 仅保留标题、拖放提示、单张限制与支持格式 |
 | 2026-12-14 | 上传面板增加灰色边框，按下时边框变为品牌紫色 | 用户要求按钮默认灰色边框、点击时紫色 | 点击事件仍未接线，仅提供视觉反馈 |
 | 2026-12-14 | 删除「当前楼层图纸」标题旁的「上传图片」链接，把跳转图纸上传/识别页的点击行为移到右侧楼层图纸上传面板 | 用户要求上传入口统一为楼层图纸上传按钮 | E2E 改用按钮「上传楼层图纸」进入图纸页 |
+| 2026-12-15 | 解决合并 `origin/main`（`4bec9861`）产生的冲突 | 主线移除总览右侧需求栏并把需求面板保留在应用左侧栏；主线新增图纸附件上传输入框，导致旧 `input[type="file"].first()` 选择器命中需求面板输入框 | 总览保留本分支隐藏滚动条与图纸卡片，移除 `xl:flex-row` 与右侧侧栏断言；E2E 改用 `上传一张办公图纸` 与 `图纸与绘图` 选择器，并继续验证只读协作者不能上传 |
 
 ## 验证记录
 
@@ -52,9 +53,12 @@
 | 2026-12-14 | 生产预览，模拟 API | `pnpm --dir frontend e2e:project-floors`、`e2e:workflows` | 通过 | 真实接口未执行 |
 | 2026-12-14 | 生产预览，模拟 API | `pnpm --dir frontend e2e:recognition-progress` | 通过；经新的「上传楼层图纸」按钮进入图纸页 | 真实 AI 未调用 |
 | 2026-12-14 | 生产预览，模拟 API | `pnpm --dir frontend e2e:workspace-isolation` | 未通过：项目切换与「上传楼层图纸」按钮步骤已通过；后续管理员登录断言仍查找已不存在的文案「系统管理员用于管理账号和工作区…」 | 属既有失效断言，与本次上传入口改动无关，待单独修复 |
+| 2026-12-15 | 工作区（合并 `origin/main` `4bec9861` 后） | `pnpm --dir frontend build` | 通过 | 独立 typecheck、lint 未配置 |
+| 2026-12-15 | 生产预览，模拟 API | `pnpm --dir frontend e2e:workflows` | 通过；空楼层占位图、右侧需求栏不存在、左侧需求面板保留与主工作流 | 真实接口未执行 |
+| 2026-12-15 | 自起预览，模拟 API | `pnpm --dir frontend e2e:workspace-isolation`、`e2e:admin-audit`、`e2e:project-floors`、`e2e:floor-references`、`e2e:recognition-progress` | 全部通过；隔离脚本改用「上传楼层图纸」与「图纸与绘图」，管理员巡查断言改为应用左侧栏需求面板 | 真实账号、真实后端与真实图纸未执行 |
 
 以上浏览器套件均拦截 API，属于模拟 UI 验证。未执行真实后端、PostgreSQL、人工业务验收、独立 lint/typecheck 或统一 CI；本次不涉及 CAD，未运行 CAD 测试。修改过的 E2E 脚本通过 `node --check`，全部改动通过 `git diff --check`。
 
 ## 交付与下一步
 
-变更集中在 `frontend/app/components/ProjectBenchOverview.vue`、`frontend/app/components/ProjectReferenceImagesEditor.vue`、`frontend/app/components/ImageLightbox.vue`、新增占位图资源及相关 E2E 脚本。与 origin/main 的合并在 `46083eb0`；本轮补全改动尚未提交或推送，真实环境和人工验收待执行。
+变更集中在 `frontend/app/components/ProjectBenchOverview.vue`、`frontend/app/components/ProjectReferenceImagesEditor.vue`、`frontend/app/components/ImageLightbox.vue`、新增占位图资源及相关 E2E 脚本。与 origin/main 的合并先在 `46083eb0`，2026-12-15 再次同步 `origin/main`（`4bec9861`）并解决冲突；真实环境和人工验收待执行。

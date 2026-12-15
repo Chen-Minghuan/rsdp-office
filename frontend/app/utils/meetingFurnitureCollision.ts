@@ -4,7 +4,7 @@ import { meetingRingTable } from './meetingRingTable'
 import { convexPartsOverlap, footprintsOverlap, furnitureFootprintRings } from './furnitureFootprint'
 
 type Point = [number, number]
-type Footprint = Pick<FurnitureObject, 'x' | 'y' | 'w' | 'h' | 'rotation' | 'furnitureTemplateId' | 'moduleSnapshot' | 'mirrorX' | 'wingWidthMm'>
+type Footprint = Pick<FurnitureObject, 'x' | 'y' | 'w' | 'h' | 'rotation' | 'furnitureTemplateId' | 'moduleSnapshot' | 'mirrorX' | 'mirrorY' | 'wingWidthMm'>
 const V_TABLE = 'table-meeting-video-v'
 const ROUND_TABLES = ['table-meeting-round', 'table-meeting-round-two']
 
@@ -42,10 +42,11 @@ function parts(item: Footprint): Point[][] {
   } else return blocks
   const radians = item.rotation * Math.PI / 180
   const c = Math.cos(radians), s = Math.sin(radians)
-  return local.map(part => part.map(([x, y]) => [
-    item.x + w / 2 + (x - w / 2) * c - (y - h / 2) * s,
-    item.y + h / 2 + (x - w / 2) * s + (y - h / 2) * c,
-  ]))
+  const signX = item.mirrorX ? -1 : 1, signY = item.mirrorY ? -1 : 1
+  return local.map(part => part.map(([x, y]) => {
+    const dx = (x - w / 2) * signX, dy = (y - h / 2) * signY
+    return [item.x + w / 2 + dx * c - dy * s, item.y + h / 2 + dx * s + dy * c]
+  }))
 }
 
 export function furnitureIntersects(a: Footprint, b: Footprint, gap = 0) {

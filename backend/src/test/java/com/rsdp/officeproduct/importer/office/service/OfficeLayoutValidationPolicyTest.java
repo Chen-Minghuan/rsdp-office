@@ -68,6 +68,63 @@ class OfficeLayoutValidationPolicyTest {
         assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
     }
 
+    @Test void mirroredLDeskConfirmationUsesTheSameInnerCornerAsTheFrontend() throws Exception {
+        ArrayNode objects = scene();
+        objects.remove(1);
+        objects.addObject().put("id", "L").put("kind", "furniture").put("zoneId", "R").put("layoutConfirmed", true)
+            .put("x", 1000).put("y", 1000).put("w", 1400).put("h", 1400).put("rotation", 0)
+            .put("mirrorY", true).put("wingWidthMm", 550).put("furnitureTemplateId", "desk-l")
+            .put("layoutRole", "primary").put("layoutGroupId", "auto:R");
+        ObjectNode chair = objects.addObject().put("id", "C").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 1150).put("y", 1100).put("w", 550).put("h", 580)
+            .put("rotation", 0).put("furnitureTemplateId", "chair-office").put("layoutRole", "seat");
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects),
+            "垂直镜像后，台面上方的内角应容纳椅子");
+        chair.put("y", 1900);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects),
+            "未镜像时的内角在垂直镜像后是主台面，不能再按旧几何接受");
+    }
+
+    @Test void doubleMirroredLDeskMatchesHalfTurnConfirmationGeometry() throws Exception {
+        ArrayNode mirrored = scene();
+        mirrored.remove(1);
+        mirrored.addObject().put("id", "L").put("kind", "furniture").put("zoneId", "R").put("layoutConfirmed", true)
+            .put("x", 1000).put("y", 1000).put("w", 1400).put("h", 1400).put("rotation", 0)
+            .put("mirrorX", true).put("mirrorY", true).put("wingWidthMm", 550).put("furnitureTemplateId", "desk-l")
+            .put("layoutRole", "primary").put("layoutGroupId", "auto:R");
+        mirrored.addObject().put("id", "C").put("kind", "furniture").put("zoneId", "R").put("layoutConfirmed", true)
+            .put("x", 1850).put("y", 1100).put("w", 550).put("h", 580).put("rotation", 0)
+            .put("furnitureTemplateId", "chair-office").put("layoutRole", "seat");
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(mirrored));
+        ((ObjectNode) mirrored.get(1)).put("mirrorX", false).put("mirrorY", false).put("rotation", 180);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(mirrored),
+            "双轴镜像与旋转 180 度应有相同确认占地");
+    }
+
+    @Test void mirroredVideoTableChecksTheReflectedContourBeforeRotation() throws Exception {
+        ArrayNode objects = scene();
+        ObjectNode table = (ObjectNode) objects.get(1);
+        table.put("furnitureTemplateId", "table-meeting-video-v").put("x", 1000).put("y", 1000)
+            .put("w", 4000).put("h", 2000);
+        ObjectNode chair = objects.addObject().put("id", "C").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 2750).put("y", 1060).put("w", 500).put("h", 500)
+            .put("rotation", 0).put("furnitureTemplateId", "chair-office").put("layoutRole", "seat");
+
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        table.put("mirrorY", true);
+        assertTrue(assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects))
+            .getMessage().contains("占地重叠"));
+        chair.put("y", 2440);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+
+        table.put("rotation", 90);
+        chair.put("x", 3440).put("y", 1750);
+        assertTrue(assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects))
+            .getMessage().contains("占地重叠"));
+        chair.put("x", 2060);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+    }
+
     @Test void overlapNamesTheConfirmedAndDraftFurnitureWhileZeroGapIsAllowed() throws Exception {
         ArrayNode objects = scene();
         ((ObjectNode) objects.get(0)).put("name", "测试会议室");

@@ -26,6 +26,25 @@ export interface SpaceReviewConfirmation {
   confirmedAt?: string
 }
 
+export interface CustomerCommentTextBlock {
+  type: 'text'
+  text: string
+}
+
+export interface CustomerCommentProductBlock {
+  type: 'product'
+  mentionId: string
+  productId: string
+  productName: string
+}
+
+export type CustomerCommentBlock = CustomerCommentTextBlock | CustomerCommentProductBlock
+
+export interface CustomerComment {
+  version: 1
+  blocks: CustomerCommentBlock[]
+}
+
 export interface ZoneObject {
   id: string
   kind: 'zone'
@@ -37,6 +56,7 @@ export interface ZoneObject {
   zoneType: ZoneType
   seats: number
   note: string
+  customerComment?: CustomerComment
   tone: ToneKey
   calibratedWidth?: number
   calibratedHeight?: number
@@ -136,6 +156,7 @@ export interface FurnitureObject {
   rotation: number
   /** Reflect the drawn glyph within the same physical footprint. */
   mirrorX?: boolean
+  mirrorY?: boolean
   productId: string
   zoneId: string
   label?: string
@@ -167,12 +188,22 @@ export type ToneKey = 'blue' | 'green' | 'yellow' | 'purple' | 'pink'
 
 export type CanvasMode = 'overview' | 'design'
 
+export interface DrawingTrace {
+  version: 1
+  id: string
+  previewUrl: string
+  previewBounds: import('~/types/floorPlan').FloorPlanDrawingBounds
+  sourceYAxis: 'up' | 'down'
+  mmPerSourceUnit?: number
+}
+
 export interface ProjectFile {
   /** Stable identity for this upload; replacing a same-named file creates a new identity. */
   drawingId?: string
   analysisId?: string
   appliedAnalysisId?: string
   analysisPageNumber?: number
+  trace?: DrawingTrace
   name: string
   size: number
   type: string

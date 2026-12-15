@@ -59,6 +59,8 @@ Viewport（平移、缩放）独立于上述物理几何
 
 2026-11-20 项目需求增加只读展示用 AI 总结：`POST /api/v1/office/projects/{projectId}/requirements/summary` 按 `requirementsRevision` 获取或生成结构化 `keyPoints`，后端核验项目权限并读取当前原文。原文仍由 `customerRequirements` 保存，AI 总结单独写入 JSONB 及原文修订、模型、提示词版本和生成时间；总结不参与下游排版、推荐或报价输入。需求修订由专用 Mapper 原子递增，总结写入使用显式 JSONB 转换和原文修订条件；旧响应与过期结果不得成为当前展示。缓存请求合并当前仅覆盖单 JVM。实现和验证边界见 [WORKSPACE-004](tasks/WORKSPACE-004-project-requirements-ai-summary.md)。
 
+2026-12-14 项目需求支持多附件与多来源总结。新增 `office_project_requirement_attachment`，保存项目归属、附件 ID、元数据、私有存储键、解析正文与状态。文件存于独立私有目录，附件列表仅提供元数据。 `GET /api/v1/office/projects/{projectId}/requirements/attachments` 沿用项目读权限，在同一数据库快照中返回 `attachments`、`requirementsRevision` 和 `customerRequirements`，系统管理员可只读巡查。上传和删除要求项目 EDIT，成功后原子递增 `requirements_revision`，同项目并发上传用项目行锁串行化数量检查。前端附件操作绑定当前会话，项目内多个面板共享附件状态，迟到的旧修订不能覆盖新状态。总结按稳定顺序组合手工补充和 READY 附件，任何 FAILED 附件阻断；长文档允许中间分块无明确要点，并限制同步分块数量和调用耗时。实现和验证见 [WORKSPACE-007](tasks/WORKSPACE-007-project-requirement-attachments.md)。
+
 项目工作台用 `GET /api/v1/office/projects?includeBudget=false` 加载项目、楼层和成员，再用 `GET /api/v1/office/projects/budgets` 异步读取以项目 ID 为键的预算。两个接口独立核验当前账号的项目可见范围。预算根据可见项目楼层的购物车规格 ID 向 RSDP 批量读取零售价，每批最多 50 条，按数量汇总并保留 `COMPLETE`、`PENDING_PRICING`、`UNAVAILABLE` 三种状态。`GET /api/v1/office/projects` 默认继续随项目返回预算。报价按选中规格批量读取展示资料，供应商出厂价仍使用原 RSKU 授权。商品库页面用 `GET /api/v1/products/page` 读取服务器过滤后的当前页，页面和预算的可见范围都由 Office 会话决定，RSDP 再按目录账号的上限判定。楼层页面等待画布、购物车和必要的空间模板恢复，设计用商品目录在后台加载。目录响应按当前账号、楼层和请求实例核对，清单参考金额等待目录就绪。后端目录的 30 秒缓存合并同范围的并发冷刷新。见 [PERF-001](tasks/PERF-001-office-read-performance.md)、[PERF-002](tasks/PERF-002-batch-prices-catalog-pagination.md) 和 [PERF-004](tasks/PERF-004-canvas-catalog-loading.md)。
 
 2026-10-29 项目成员（PROJECT-004）：`office_project_member(project_id, user_id, role)` 记录项目成员——每项目恰好一位 `LEADER`（服务层保证至少一位、`role='LEADER'` 偏唯一索引保证至多一位）、零至多位 `COLLABORATOR`（不与负责人重合、不重复、须为有效在用用户）；创建项目单事务写入项目/楼层/成员，成员替换在事务内完成。主号可换负责人并配置权限，获授成员管理权限的项目成员可调整协作者。访问控制集中在 `OfficeProjectAccessService`（楼层→项目→成员解析），仅在 `rsdp.auth.enabled=true` 时强制：非成员访问项目数据返回 `Result.code=403`（`AccessDeniedException`）；关闭时保持开发行为。项目接口：`GET/PUT /api/v1/office/projects/{projectId}/members`、`GET /api/v1/office/users/assignable`（按用户名/显示名模糊搜索在用用户，≤20 条）。画布/选品/消息等既有楼层接口已接入 `requireFloorAccess`；图纸识别、效果图、模板接口的鉴权收口与旧项目成员补录留待后续。见 [PROJECT-004](tasks/PROJECT-004-project-members.md)。
@@ -84,6 +86,8 @@ Office 系统管理员标记存于 `office_user.is_system_admin`，PostgreSQL �
 当前上传记录带 drawingId（同名同大小重传也更新）、analysisId、analysisPageNumber、appliedAnalysisId，原样保存在现有 files_json，无新增表。前端 floorPlan.sourceDrawingId 关联本地来源；旧草稿仅保留有限名称兼容。上传页和空间页按当前任务进入；未识别/识别中/失败显示当前图纸提示或预览，不展示旧几何。进入空间明确应用新图，导入前保留撤销快照，跨图替换移除旧坐标对象和模板；同分析恢复只补来源、不覆盖设计编辑，appliedAnalysisId 防止清空后的空间重填。详见 [UPLOAD-002](tasks/UPLOAD-002-drawing-canvas-handoff.md)。
 
 图片/PDF 上传页通过 `/api/v1/floor-plan/analyze` 的 `background=true` 启用后台识别（直连 Qwen）。先事务保存原图和独立分析 ID，再后台转换并事务发布标准预览，之后并行请求房间/尺寸候选与独立房名框，两者完成后校正轮廓并事务保存房间。GET 在 analyzing 时即可返回 previewUrl；processing 记录实际阶段、耗时和缓存命中。前端每秒查询，刷新/导航后从 sessionStorage 续查同一任务，完成或失败停查。保存状态与 DONE 进度分次提交，客户端同时等待进度终态。结果由用户应用到画布，不自动覆盖设计稿。未指定 background、CAD、外部 RSDP_VISION_URL 服务兼容同步协议。
+
+图片描摹稿在当前 `ProjectFile.trace` 保存版本、底图、坐标范围、Y 轴方向与毫米比例。已识别图纸使用其既有预览范围及楼层资产地址。未识别位图使用有大小上限的光栅预览。恢复楼层时依据保存的图纸记录重建底图，旧识别任务的 URL 不触发替换。替换草稿核对楼层和上一个画布修订。清空旧方案时，服务端在同一事务保存画布和删除该楼层选品。停止查看进度只停浏览器轮询，保留原识别编号供续查。见 [UPLOAD-003](tasks/UPLOAD-003-drawing-workbench-redesign.md)。
 
 识别上传的历史参数 `projectId` 必须传当前楼层 ID。认证开启时，后端先从楼层查所属项目，再按画布接口的规则检查访问权限。读取识别结果、确认空间及尺寸标定按分析记录对应的楼层鉴权。识别后台任务使用提交时已保存的分析记录执行。
 
@@ -169,6 +173,8 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 接口、配置、幂等、失败恢复与窗口轮询的时限见 [生图配置](render-configuration.md)。楼层确认后的效果图继续使用此任务管线，详见 [FLOW-007](tasks/FLOW-007-product-scheme.md)。
 
 家具布局单元先保存 `placementId`、`spaceId`、类型、需求宽深/高度、位置、旋转和占地轮廓。
+
+编辑器按局部坐标先镜像后旋转，家具占地、椅子活动区、白模和效果图参考沿用相同的朝向。复制、粘贴和镜像在写入草稿前校验已保存通道，与确认排版共用首排豁免与通道净距口径。剪贴板只在当前会话和来源空间内使用，副本重新生成实例 ID，确认后再选品。见 [PR #91 合并修复](tasks/LAYOUT-054-furniture-validation-door-wall.md#2026-12-14-pr-91-合并修复)。
 推荐前允许 `productId/variantId` 为空；推荐后另建选择映射，不能把商品 ID 当作布局单元 ID。
 需求尺寸与实际商品尺寸分开记录，不能修改真实商品尺寸以迎合排版。
 
@@ -191,6 +197,8 @@ Office 本地商品图片使用本库的 `office_product_image_embedding`。保�
 排版选品按当前会话的商品库范围读取本地有效规格，商品引用沿用 `OFFICE-LOCAL-<productId>`，选品使用带同一前缀的规格引用。共享不改变历史商品引用，项目和画布权限继续独立核验。授权公共目录继续按现有开关读取。本地参考价用于方案参考金额，缺价可保存方案草稿。详见 [RECOMMEND-005](tasks/RECOMMEND-005-local-product-selection.md)、[CAT-024](tasks/CAT-024-shared-dealer-catalog.md)。
 
 本地商品列表的 `search` 按名称、厂内型号和厂内编码规范化召回，分页行返回主图 ID，图片内容由单独接口读取。列表、详情、图片和普通商品库浏览使用相同商品范围与 [CAT-017](tasks/CAT-017-office-local-keyword-search.md) 召回规则。响应中的 `canWrite` 供界面显示操作，保存仍独立核验当前账号维护权及商品版本。
+
+Office 前端的通用业务请求在已知当前账号时携带 `X-Office-Expected-User`。认证过滤器以 Cookie 校验出的账号为准，两者不一致时在进入业务处理前返回 HTTP 409。没有该请求头的兼容客户端仍走已有鉴权与业务权限校验。跨标签页会话通知触发重新核对，期间暂停写入。同账号确认后保留当前表单。见 [CAT-023](tasks/CAT-023-local-product-shelf.md#2026-12-14-pr-75-合并复核)。
 
 Office 本地商品以 `office_product.shelf_status` 保存 `on/off`，新建默认为 `on`；编辑保留原状态。`PUT /api/v1/office/local-products/shelf` 对当前账号可维护的商品库开放，按批次幂等和商品 revision 整批核验。商品保存、上下架、删除、同步和工作区类型切换共用目录事务锁，保护跨经销商型号唯一与访问范围；实际变更写回商品来源工作区。跨来源编辑按来源的供应厂绑定生成投递批次，保留真实编辑人和调用方回执。下架规格退出新选品和当前核价，历史画布与确认快照保留，管理员管理入口仍只读。
 
@@ -303,6 +311,10 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 个人商品组合记录主库商品、变体和数量。应用时重新核验可见性、报价、品类与毫米尺寸，只填充已确认的空闲家具模块。正式确认在 `office_proposal_confirmation` 保存楼层修订、空间与选品快照。正式生图记录带 `confirmationId`，输入变化或确认失效后，任务记录保留为历史。
 
+2026-12-11 空间的 `note` 仅表示需求描述，可选 `customerComment` 独立表示客户批注。批注使用 `version + blocks` 保存普通文本和商品引用，商品块含稳定 `mentionId`、`productId` 与插入时的 `productName`；显示编号按块顺序派生，不作为商品关联键。批注随画布 `objects_json` 持久化，正式确认另存于 `rooms.{zoneId}.customerComment`，不进入效果图场景；旧画布无该字段时按空批注处理，无需数据库迁移。
+
+批注写入使用 `PUT /api/v1/office/floors/{floorId}/spaces/{zoneId}/customer-comment`，参数为 `baseCanvasRevision`、`schemeToken`、`customerComment`。后端在楼层写锁内对照当前画布，修订或令牌已变更时返回冲突。画布修订变化使此前的方案确认转为历史。项目清单 CSV 预览与下载使用同一楼层确认 ID，服务端在生成清单前后复核；核价沿用请求时的当前商品价格。
+
 产品方案的个人组合列表、编辑草稿、待保存版本和逐组合写队列由 `product-bundles` Pinia store 统一持有。收起卡片、切换来源或站内切页不丢弃草稿；请求期间的新编辑按返回的修订继续串行保存。应用入口直接读取同一份待保存状态，不能应用旧数量。会话切换清空状态并丢弃旧响应；组合条目按服务端 `available` 显示失效状态。
 
 组合列表及保存响应为可用条目提供可选展示单价 `unitPrice`。本地商品按所选变体读取参考价，公共商品使用当前目录售价。两处组合明细共用该单价，组合快照沿用原字段。
@@ -365,6 +377,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 ### 排版参考测量与相机旋转（LAYOUT-018）
 
 排版标注从实际/待应用家具的旋转外包占地派生；离墙距离以实际 polygon 射线相交求得，组间距使用共截面的最近相邻家具，紧贴模块不算通道。预览携带 replaceIds，用于排除即将替换的自动组，同时保留人工家具；拖动期间测量当前拖动几何。所有数据为毫米，椅子图例仅示意、不会添加实例。视图角度留在页面相机模型，CSS 变换与指针逆变换共用中心、角度、zoom、屏幕 pan；适屏按旋转范围计算，旋转不触发设计保存或确认失效。见 [LAYOUT-018](tasks/LAYOUT-018-reference-dimensions-and-view-rotation.md)。
+
+画布将毫米锚点经同一相机投影到固定视口，在屏幕像素中绘制标注和选品角标，平移由覆盖层整体应用。外接尺寸、离墙距离和选中家具宽深在低倍率保留显示，组间净距按投影空间大小隐藏文字。见 [LAYOUT-012](tasks/LAYOUT-012-layout-dimensions.md#2026-12-14-pr-99-合并修复)。
 
 ### 效果预览的商品外观附件（RENDER-003）
 

@@ -6,7 +6,8 @@ import { furnitureById } from '~/utils/manualFurniture'
 import { uid } from '~/utils/helpers'
 import { zoneLayoutExclusions } from './spatial/obstacles'
 import { ringWithinPlacementAreas } from './spatial/layoutRegions'
-import { rotatedFurnitureFootprint as officeFurnitureFootprint } from './layoutConstraints'
+import { rotatedFurnitureFootprint as officeFurnitureFootprint, type LayoutBlocker } from './layoutConstraints'
+import { channelRects } from './layoutChannels'
 import { furnitureIntersects } from './meetingFurnitureCollision'
 import { RACETRACK_TABLE } from './meetingRingTable'
 import { furnitureFootprintRings, furnitureOverlapsBlocker, hasObliqueRotation, rectRing } from './furnitureFootprint'
@@ -72,6 +73,19 @@ export function officePlacementHardProblem(zone: ZoneObject, candidate: Furnitur
   return null
 }
 
+/** Like server confirmation, use the first finite saved depth; zero leaves the channel unshortened. */
+export function savedFurnitureChannelBlockers(zone: ZoneObject, furniture: FurnitureObject[]): LayoutBlocker[] {
+  const channels = zone.layoutPreferences?.channels || []
+  if (!channels.length) return []
+  const firstLayout = furniture.find(item => Number.isFinite(item.layoutSettings?.firstBlockDepthMm))?.layoutSettings
+  return channelRects(zone, channels, firstLayout?.firstBlockDepthMm)
+}
+
+export function furnitureChannelProblem(item: FurnitureObject, blockers: LayoutBlocker[]): string | null {
+  return blockers.some(blocker => furnitureOverlapsBlocker(item, blocker))
+    ? '家具压占通道，请调整家具或通道位置' : null
+}
+
 /** 座椅净空软提示：桌子座椅侧净空（默认 560mm）延伸出轮廓时返回提示文案；手动操作和确认均不据此拦截。 */
 export function officePlacementSoftWarning(zone: ZoneObject, candidate: FurnitureObject, spacing: OfficeLayoutSpacing): string | null {
   const footprint = officeFurnitureFootprint(candidate)
@@ -84,7 +98,7 @@ export function officePlacementSoftWarning(zone: ZoneObject, candidate: Furnitur
   const seatWall = Math.max(spacing.wallMm, kind === 'desk' ? 560 : 0)
   const wallChecked = candidate.layoutRole === 'seat'
     ? { x: footprint.x - spacing.wallMm, y: footprint.y - spacing.wallMm, w: footprint.w + spacing.wallMm * 2, h: footprint.h + spacing.wallMm * 2 }
-    : seatSideRect({ ...footprint, rotation: candidate.rotation, mirrorX: candidate.mirrorX }, seatWall, corner)
+    : seatSideRect({ ...footprint, rotation: candidate.rotation, mirrorX: candidate.mirrorX, mirrorY: candidate.mirrorY }, seatWall, corner)
   if (!layoutRectInsideRing(wallChecked, zone.polygon || [])) return '座椅一侧离墙净空不足 560mm'
   return null
 }

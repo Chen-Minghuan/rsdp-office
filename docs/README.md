@@ -38,6 +38,7 @@
 | [尺寸标注与比例确认](tasks/RECOG-003-dimension-calibration.md) | 自动读取标注、一致性校验、用户确认和真实图纸实测 |
 | [单张图纸上传](tasks/UPLOAD-001-single-drawing.md) | 单图选择/拖放、更换与旧识别预览清理 |
 | [当前图纸进入对应空间](tasks/UPLOAD-002-drawing-canvas-handoff.md) | 上传 ID/识别绑定、后台空间入口、旧底图/模板/家具隔离与空稿恢复 |
+| [图纸工作台与垫图描摹](tasks/UPLOAD-003-drawing-workbench-redesign.md) | 上传与手绘入口、描摹坐标与保存、识别进度续查 |
 | [移除项目信息](tasks/WORKSPACE-001-remove-project-info.md) | 历史上传页精简、资料接口/表移除、设计数据保留与启动迁移 |
 | [项目创建与多楼层](tasks/WORKSPACE-003-project-floors.md) | 项目/需求/楼层规划、分层上传与工作区隔离、楼层树和需求备注 |
 | [五入口导航与项目总览](tasks/WORKSPACE-005-project-overview-navigation.md) | 工作台总览、固定封面、房间进度、图纸和兼容旧上传地址 |
@@ -45,6 +46,7 @@
 | [项目总览图纸卡片与放大预览](tasks/PROJECT-007-project-overview-drawing-cards.md) | 图纸横向卡片、占位图、图片放大预览与焦点归还、楼层参考图卡片模式 |
 | [项目阶段与工作台分类](tasks/WORKSPACE-006-project-status.md) | 阶段按方案确认派生、只读展示：设计中/交付中计数、筛选与进度列（人工修改已移除） |
 | [项目需求 AI 总结](tasks/WORKSPACE-004-project-requirements-ai-summary.md) | 原文/总结双面翻转、事实抽取、版本复核、持久化缓存与真实模型验证 |
+| [项目需求多附件与多来源总结](tasks/WORKSPACE-007-project-requirement-attachments.md) | 文字型 PDF/DOC/DOCX 上传、私有存储、手工补充与多来源 AI 总结、总结态隐藏附件 |
 | [工作区与经销商角色](tasks/TENANT-001-workspace-roles.md) | 经销商工作区隔离、主号开户、项目成员收紧与审计 |
 | [工作区账号中心](tasks/TENANT-003-workspace-account-center.md) | 账号行悬停菜单、报价/账号直达与经销商角色隔离；收藏入口由 CAT-010 扩展为全角色 |
 | [系统管理员跨工作区项目巡查](tasks/TENANT-006-admin-project-audit.md) | 管理员只读查看全部工作区项目与金额；工作区筛选、列表/详情标识与读写权限边界 |
@@ -109,6 +111,7 @@
 | [空间模板与布局复用](tasks/GEOM-004-space-template.md) | 彩色整层模板、保存/读取、独立布局副本与来源版本 |
 | [空间复核确认门禁与一键复核](tasks/FLOW-004-review-gate-and-batch-confirm.md) | 全部空间确认复核才能进入排版、一键复核批量确认、徽标统一 |
 | [空间复核提示规则](tasks/FLOW-002-advisory-space-review.md) | 已被 FLOW-004 取代；未知比例/无效轮廓拦截结论保留 |
+| [空间操作提示与工具退出](tasks/UI-001-nearby-notifications.md) | 画布操作结果、复核失败位置、提示生命周期和校准等工具退出 |
 | [方案确认服务端购物车数量复核](tasks/FLOW-006-server-proposal-cart-validation.md) | 方案确认时服务端逐空间复核画布家具、购物车数量及选品关联 |
 | [产品方案和确认效果图](tasks/FLOW-007-product-scheme.md) | 商品组合、房间 Plan A/B、楼层确认与效果图快照 |
 | [产品选型入口路由与预览工具归位](tasks/FLOW-008-product-scheme-routing.md) | 统一进入产品选型、预览 footer、概念/正式效果图与 grid 工作区布局 |

@@ -6,6 +6,8 @@ const props = defineProps<{
   open: boolean
   filters: CatalogProductFilters
   facets: CatalogFacets | null
+  loading: boolean
+  facetError: string
   saving: boolean
   error: string
   top?: number
@@ -14,6 +16,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   confirm: [value: CatalogProductFilters]
   cancel: []
+  retry: []
 }>()
 
 const GROUP_LABELS: Record<string, string> = {
@@ -169,7 +172,13 @@ function onClose() {
         <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m6 3 5 5-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
       </button>
     </div>
-    <div ref="bodyEl" class="af-body" @scroll.passive="onBodyScroll">
+    <div v-if="loading" class="af-body">
+      <p role="status" class="af-empty">正在加载筛选选项…</p>
+    </div>
+    <div v-else-if="facetError" class="af-body">
+      <p role="alert" class="af-error">{{ facetError }} <button type="button" class="underline" @click="emit('retry')">重试</button></p>
+    </div>
+    <div v-else ref="bodyEl" class="af-body" @scroll.passive="onBodyScroll">
       <section v-for="key in FILTER_KEYS" :key="key" :ref="(el: unknown) => setSectionRef(key, el)"
         class="af-group" :aria-label="GROUP_LABELS[key]">
         <h3 class="af-group-title">

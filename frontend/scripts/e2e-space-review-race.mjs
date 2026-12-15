@@ -137,6 +137,20 @@ try {
   assert.equal(await toast.innerText(), '送审版本：已确认 1 个空间复核；画布已有后续编辑，请重新复核')
   assert.deepEqual(errors, [])
 
+  // 当前修订复核失败时居中显示，短消息的顶部覆盖层不改变画布坐标。
+  submitted = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return JSON.parse(JSON.stringify({ objects: store.objects, revision: store.canvasRevision }))
+  })
+  reviewGate = null
+  const canvasBeforeFailure = await canvas.boundingBox()
+  await page.getByTestId('confirm-all-review').click()
+  const reviewFailure = page.locator('.review-canvas .notify-host--canvas-center .review-toast')
+  await reviewFailure.getByText(/2 个无法确认/).waitFor()
+  assert.equal(await reviewFailure.getAttribute('role'), 'alert')
+  assert.equal(await reviewFailure.getByRole('button').count(), 0)
+  assert.deepEqual(await canvas.boundingBox(), canvasBeforeFailure, '错误提示不得改变画布位置或尺寸')
+
   // 一层自动保存阻塞队列，排入人工复核后切到二层。二层画布不得提交给一层。
   const switchingContext = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
   const firstFloor = 'REVIEW-FLOOR-A', secondFloor = 'REVIEW-FLOOR-B'
@@ -153,6 +167,7 @@ try {
   const writes = []
   const reviewedFloors = []
   let holdNextFirstFloorSave = false
+  let singleReviewGate
   let releaseBackgroundSave
   const saveDelay = new Promise(resolve => { releaseBackgroundSave = resolve })
   await switchingContext.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', role: 'USER' } } }))
@@ -173,6 +188,12 @@ try {
         if (body.revision >= floorCanvases.get(targetFloor).revision) floorCanvases.set(targetFloor, body)
       }
       return respond(floorCanvases.get(targetFloor))
+    }
+    if (targetFloor === secondFloor && pathname.endsWith('/spaces/ROOM-B/review-confirm')) {
+      await singleReviewGate
+      const { baseCanvasRevision, confirmSource } = request.postDataJSON()
+      return respond({ spaceId: 'ROOM-B', status: 'CONFIRMED', confirmSource,
+        canvasRevision: baseCanvasRevision + 1, confirmedCanvasRevision: baseCanvasRevision })
     }
     if (targetFloor && pathname.endsWith('/spaces/review-confirm-all')) {
       reviewedFloors.push(targetFloor)
@@ -210,8 +231,28 @@ try {
   assert.ok(writes.some(write => write.targetFloor === firstFloor && write.objects.some(item => item.name === '一层会议室改名')), '保留切换前的一层编辑')
   assert.ok(writes.filter(write => write.targetFloor === firstFloor).every(write => write.objects.some(item => item.id === 'ROOM-A') && write.objects.every(item => item.id !== 'ROOM-B')), '一层保存请求只能提交一层画布')
   assert.equal(reviewedFloors.includes(firstFloor), false, '离开楼层后取消还未送审的复核请求')
+  // 单个复核已经送审，从真实楼层树切回一层，待二层回执返回后才允许画布切换完成。
+  let releaseSingleReview
+  singleReviewGate = new Promise(resolve => { releaseSingleReview = resolve })
+  const singleReviewStarted = switchingPage.waitForRequest(request => request.url().endsWith(`/floors/${secondFloor}/spaces/ROOM-B/review-confirm`))
+  await switchingPage.getByTestId('confirm-review-ROOM-B').click()
+  await singleReviewStarted
+  await switchingPage.getByRole('button', { name: '1F', exact: true }).click()
+  try {
+    await switchingPage.waitForFunction(({ firstFloor, secondFloor }) => {
+      const stores = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s
+      return stores.get('workspace').currentFloorId === firstFloor && stores.get('office').workspaceId === secondFloor
+    }, { firstFloor, secondFloor })
+  } finally {
+    releaseSingleReview()
+  }
+  await switchingPage.locator('.review-rooms').getByRole('button', { name: '选择空间 一层会议室改名', exact: true }).waitFor()
+  const sourceSave = writes.findLast(write => write.targetFloor === secondFloor)
+  assert.ok(sourceSave?.objects.some(item => item.id === 'ROOM-B' && item.reviewConfirmation?.status !== 'CONFIRMED'),
+    '切层已开始后不得把迟到的二层凭据合入离开前的保存')
+  assert.equal(await switchingPage.locator('.review-toast').count(), 0, '切到一层后不得显示二层成功提示')
   await switchingContext.close()
-  console.log('复核异步 UI 回归通过：送审修订固定、汇总不混版本、旧凭据不覆盖、切楼层时排队请求不串写。API 为模拟。')
+  console.log('复核异步 UI 回归通过：送审修订固定、旧凭据不覆盖、现版本失败居中提示、真实切楼忽略旧回执。API 为模拟。')
 } finally {
   await browser?.close()
   app.kill('SIGTERM')
