@@ -150,12 +150,15 @@ try {
   assert.equal((await items()).find(f => f.id === 'C').layoutConfirmed, false)
   await page.getByTestId('mirror-selection').click()
   assert.equal((await items()).find(f => f.id === 'C').mirrorX, true)
+  assert.equal((await items()).find(f => f.id === 'C').rotation, 270, '旋转 90° 后水平镜像应反向旋转，以保持画布左右翻转语义')
+  assert.match(await item('C').evaluate(element => element.style.transform), /rotate\(270deg\).*scaleX\(-1\)/, '画布使用反向旋转加局部镜像实现世界水平镜像')
   await page.getByTestId('office-design-canvas').focus()
   await page.keyboard.press('Space')
-  assert.equal((await items()).find(f => f.id === 'C').rotation, 180)
+  assert.equal((await items()).find(f => f.id === 'C').rotation, 0)
   await page.getByRole('button', { name: '撤销', exact: true }).click()
-  assert.equal((await items()).find(f => f.id === 'C').rotation, 90)
+  assert.equal((await items()).find(f => f.id === 'C').rotation, 270)
   await page.getByRole('button', { name: '撤销', exact: true }).click()
+  assert.equal((await items()).find(f => f.id === 'C').rotation, 90, '撤销镜像同时恢复原旋转角')
   assert.equal((await items()).find(f => f.id === 'C').mirrorX, undefined)
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.equal((await items()).find(f => f.id === 'C').rotation, 0)
@@ -585,6 +588,92 @@ try {
   assert.match(mirrorCollision.result || '', /占地重叠/, '镜像后的 L 桌主台面与椅子重叠时必须拒绝')
   assert.equal(mirrorCollision.unchanged, true, '镜像硬校验失败不得写入草稿')
   assert.equal(mirrorCollision.revisionUnchanged, true, '镜像硬校验失败不得产生新修订')
+
+  const canvasMirrors = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const matrix = item => {
+      const radians = item.rotation * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians)
+      const sx = item.mirrorX ? -1 : 1, sy = item.mirrorY ? -1 : 1
+      return [cos * sx, sin * sx, -sin * sy, cos * sy]
+    }
+    const multiply = (a, b) => [
+      a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+      a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+    ]
+    const geometry = item => ({ x: item.x, y: item.y, w: item.w, h: item.h, rotation: item.rotation, mirrorX: !!item.mirrorX, mirrorY: !!item.mirrorY })
+    const results = []
+    for (const rotation of [0, 90, 180, 270, 45]) for (const axis of ['x', 'y']) {
+      store.objects = [
+        { id: 'ROOM', kind: 'zone', x: 0, y: 0, w: 12000, h: 8000, name: 'ROOM', reviewUnit: 'mm', polygon: [[0, 0], [12000, 0], [12000, 8000], [0, 8000]] },
+        { id: 'CANVAS-MIRROR', kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'sofa-double', label: '画布镜像', x: 4000, y: 3000, w: 1440, h: 800, rotation, mirrorX: rotation === 180 || undefined, mirrorY: rotation === 45 || undefined, layoutConfirmed: true },
+      ]
+      const before = geometry(store.objects[1])
+      const firstResult = store.mirrorFurnitureGroup(['CANVAS-MIRROR'], 'ROOM', axis)
+      const mirrored = store.objects[1]
+      const actual = matrix(mirrored)
+      const expected = multiply(axis === 'x' ? [-1, 0, 0, 1] : [1, 0, 0, -1], matrix(before))
+      const firstGeometry = geometry(mirrored)
+      const secondResult = store.mirrorFurnitureGroup(['CANVAS-MIRROR'], 'ROOM', axis)
+      results.push({ rotation, axis, firstResult, secondResult, actual, expected, firstGeometry, before, restored: geometry(store.objects[1]) })
+    }
+    return results
+  })
+  for (const scenario of canvasMirrors) {
+    const label = `${scenario.rotation}° ${scenario.axis} 轴画布镜像`
+    assert.equal(scenario.firstResult, null, `${label} 应成功`)
+    assert.equal(scenario.secondResult, null, `${label} 第二次操作应成功`)
+    assert.equal(scenario.firstGeometry.rotation, (360 - scenario.rotation) % 360, `${label} 应使用反向旋转`)
+    scenario.actual.forEach((value, index) => assert.ok(Math.abs(value - scenario.expected[index]) < 1e-8, `${label} 必须等于对原画面做世界镜像：${JSON.stringify(scenario)}`))
+    assert.deepEqual(scenario.restored, scenario.before, `${label} 连续两次应恢复原几何`)
+  }
+
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects = [
+      { id: 'ROOM', kind: 'zone', x: 0, y: 0, w: 12000, h: 8000, name: 'ROOM', reviewUnit: 'mm', polygon: [[0, 0], [12000, 0], [12000, 8000], [0, 8000]] },
+      { id: 'VIEW-MIRROR', kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'sofa-double', label: '视图镜像', x: 4000, y: 3000, w: 1440, h: 800, rotation: 90, layoutConfirmed: true },
+    ]
+  })
+  await item('VIEW-MIRROR').waitFor()
+  await fit.click()
+  const sceneBoard = page.getByTestId('office-scene-board')
+  for (const viewAngle of [90, 180, 270]) {
+    if (await sceneBoard.getAttribute('data-view-rotation') !== '0') {
+      await page.getByRole('button', { name: '复位场景视图', exact: true }).click()
+      await page.waitForFunction(() => document.querySelector('[data-testid="office-scene-board"]')?.getAttribute('data-view-rotation') === '0')
+    }
+    for (let angle = 90; angle <= viewAngle; angle += 90) {
+      await page.getByRole('button', { name: '旋转场景视图', exact: true }).click()
+      await page.waitForFunction(expected => document.querySelector('[data-testid="office-scene-board"]')?.getAttribute('data-view-rotation') === String(expected), angle)
+    }
+    await page.evaluate(() => {
+      const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+      Object.assign(store.objects.find(item => item.id === 'VIEW-MIRROR'), { rotation: 90, mirrorX: undefined, mirrorY: undefined })
+    })
+    await item('VIEW-MIRROR').click()
+    await page.getByTestId('mirror-selection').click()
+    const mirrored = (await items()).find(item => item.id === 'VIEW-MIRROR')
+    assert.equal(mirrored.rotation, 270, `视图 ${viewAngle}° 下仍使用画布镜像公式`)
+    const expectedFlag = viewAngle === 180 ? 'mirrorX' : 'mirrorY'
+    const unexpectedFlag = viewAngle === 180 ? 'mirrorY' : 'mirrorX'
+    assert.equal(mirrored[expectedFlag], true, `视图 ${viewAngle}° 下屏幕水平镜像应换算为画布 ${expectedFlag === 'mirrorX' ? 'x' : 'y'} 轴`)
+    assert.equal(!!mirrored[unexpectedFlag], false, `视图 ${viewAngle}° 下屏幕水平镜像不得直接写错画布轴`)
+  }
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    Object.assign(store.objects.find(item => item.id === 'VIEW-MIRROR'), { rotation: 90, mirrorX: undefined, mirrorY: undefined })
+  })
+  await item('VIEW-MIRROR').click({ button: 'right' })
+  const viewSizeDialog = page.getByTestId('furniture-size-dialog')
+  await viewSizeDialog.waitFor()
+  await viewSizeDialog.getByTestId('size-dialog-mirror-y').click()
+  const dialogViewMirror = (await items()).find(item => item.id === 'VIEW-MIRROR')
+  assert.equal(dialogViewMirror.rotation, 270, '尺寸弹窗沿用画布镜像公式')
+  assert.equal(dialogViewMirror.mirrorX, true, '视图 270° 下屏幕垂直镜像应换算为画布 x 轴')
+  assert.equal(!!dialogViewMirror.mirrorY, false, '尺寸弹窗不得忽略场景视图角度')
+  await viewSizeDialog.getByRole('dialog', { name: '修改尺寸' }).getByRole('button', { name: '关闭', exact: true }).click()
+  await viewSizeDialog.waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: '复位场景视图', exact: true }).click()
 
   const moduleReplacement = await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')

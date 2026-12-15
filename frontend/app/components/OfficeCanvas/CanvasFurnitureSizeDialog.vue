@@ -6,6 +6,7 @@ import { catalogProductPath } from '~/utils/catalogProductReference'
 import { selectedProduct } from '~/utils/catalogSelection'
 import { money } from '~/utils/helpers'
 import { furnitureCatalogTemplates, furnitureCategories } from '~/utils/manualFurniture'
+import { canvasMirrorAxisForView } from '~/utils/officeCanvasView'
 import { deleteReferenceSelection, duplicateReferenceSelection, mirrorReferenceSelection, replaceReferenceSelection, resizeReferenceSelection, rotateReferenceSelection, REFERENCE_TEMPLATES } from '~/utils/mixedLayout'
 
 const props = defineProps<{
@@ -13,6 +14,7 @@ const props = defineProps<{
   itemIds?: string[]
   anchor?: HTMLElement | null
   canEditGroup?: boolean
+  viewRotation?: number
   shortcutsBlocked?: boolean
   referenceEditing?: LayoutReferenceEditing | null
   referenceIndex?: number | null
@@ -182,7 +184,7 @@ function mirrorCurrent(axis: 'x' | 'y' = 'x') {
   const target = referenceTarget.value
   const result = target
     ? mirrorReferenceSelection(target.state, target.index)
-    : store.mirrorFurnitureGroup([item.id], item.zoneId, axis)
+    : store.mirrorFurnitureGroup([item.id], item.zoneId, canvasMirrorAxisForView(axis, props.viewRotation))
   const message = isReference.value ? '已水平镜像草稿家具' : axis === 'y' ? '已垂直镜像当前模块' : '已水平镜像当前模块'
   reportOperation(result, message)
 }
