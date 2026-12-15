@@ -34,10 +34,22 @@ try {
     collaborators: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
   }
   const preview = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="50"/>').toString('base64')
+  const activityItems = Array.from({ length: 10 }, (_, index) => ({
+    id: index + 1, projectId: project.projectId, projectName: project.name, type: 'PROJECT_CREATED',
+    actorName: index === 9 ? null : `操作人 ${index + 1}`, floorId: null, floorName: null, detail: null,
+    occurredAt: new Date(Date.UTC(2026, 11, 15, 10, index)).toISOString(),
+  }))
+  const activityLimits = []
   let complete = false
   await context.route('**/api/v1/**', route => {
-    const path = new URL(route.request().url()).pathname
+    const url = new URL(route.request().url())
+    const path = url.pathname
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
+    if (path === '/api/v1/office/project-activity') {
+      if (!url.searchParams.get('projectId')) return respond({ items: [], nextCursor: null })
+      activityLimits.push(url.searchParams.get('limit'))
+      return respond({ items: activityItems, nextCursor: null })
+    }
     if (path === '/api/v1/office/projects') return respond([project])
     if (path === '/api/v1/office/floors/OFFICE-PROJECT-001/room-scheme') {
       const zoneId = new URL(route.request().url()).searchParams.get('zoneId')
@@ -62,6 +74,46 @@ try {
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
   await page.getByTestId('project-bench-overview').waitFor()
+  const timelineTrack = page.getByTestId('project-activity-timeline-track')
+  await timelineTrack.waitFor()
+  assert.equal(await timelineTrack.getByTestId('project-activity-item').count(), 10, '项目时间线显示最近 10 个节点')
+  assert.ok(activityLimits.includes('10'), '项目时间线按 10 条请求动态')
+  const timelineActors = timelineTrack.getByTestId('project-activity-actor')
+  assert.equal(await timelineActors.count(), 10, '每个时间线节点都显示操作人')
+  assert.equal(await timelineActors.first().innerText(), '操作人 1')
+  assert.equal(await timelineActors.first().getAttribute('title'), null, '操作人不显示悬停标题')
+  assert.equal(await timelineActors.last().innerText(), '—', '无操作人姓名的历史动态显示占位符')
+  const firstAction = await timelineTrack.getByTestId('project-activity-item').first().locator('p').first().boundingBox()
+  const firstActor = await timelineActors.first().boundingBox()
+  assert.ok(firstAction && firstActor && firstActor.y >= firstAction.y + firstAction.height, '操作人位于操作内容下一行')
+  const timelineSize = await timelineTrack.evaluate(element => ({
+    clientWidth: element.clientWidth, scrollWidth: element.scrollWidth, maxWidth: getComputedStyle(element).maxWidth,
+  }))
+  assert.notEqual(timelineSize.maxWidth, 'none', '时间线轨道设置最大宽度')
+  assert.ok(timelineSize.scrollWidth > timelineSize.clientWidth, '10 个节点超出最大宽度时在轨道内部滚动')
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, '时间线不得撑宽页面')
+  await timelineTrack.hover()
+  await page.mouse.wheel(0, 240)
+  await page.waitForFunction(() => {
+    const track = document.querySelector('[data-testid="project-activity-timeline-track"]')
+    return track && track.scrollLeft > 0
+  })
+  const timelineToggle = page.getByTestId('project-activity-toggle')
+  const timelineToggleIcon = page.getByTestId('project-activity-toggle-icon')
+  assert.equal(await timelineToggle.innerText(), '', '时间线隐藏按钮仅显示三角形')
+  assert.equal(await timelineToggle.getAttribute('aria-label'), '隐藏项目时间线')
+  const expandedIconTransform = await timelineToggleIcon.evaluate(element => getComputedStyle(element).transform)
+  await timelineToggle.click()
+  await timelineTrack.waitFor({ state: 'hidden' })
+  assert.equal(await timelineToggle.getAttribute('aria-label'), '显示项目时间线', '隐藏后按钮提供恢复显示入口')
+  assert.equal(await timelineToggle.getAttribute('aria-expanded'), 'false')
+  const hiddenIconTransform = await timelineToggleIcon.evaluate(element => getComputedStyle(element).transform)
+  assert.notEqual(hiddenIconTransform, expandedIconTransform, '隐藏和显示状态的三角形角度不同')
+  await timelineToggle.click()
+  await timelineTrack.waitFor({ state: 'visible' })
+  assert.equal(await timelineToggle.getAttribute('aria-label'), '隐藏项目时间线')
+  assert.equal(await timelineToggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(await timelineToggleIcon.evaluate(element => getComputedStyle(element).transform), expandedIconTransform)
   const overviewUrl = page.url()
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: '7.png', mimeType: 'image/png', buffer: Buffer.from('mock image') })
   await page.getByTestId('recognition-progress').waitFor()
@@ -179,7 +231,7 @@ try {
   assert.equal(await canvasRoomList.getByRole('button', { name: '选择空间 新办公区', exact: true }).getAttribute('aria-pressed'), 'true', '跳转画布后选中来源列表的空间')
   assert.equal(await canvasRoomList.getByRole('button', { name: '选择空间 会议室 B', exact: true }).count(), 1, '跳转画布后其他空间仍然可见')
   assert.equal(await page.locator('.space-review [data-layer="design"] > g').count(), 2, '跳转画布后画布保留整层空间')
-  console.log('项目总览上传 UI 通过：选图后自动识别并应用，停留在总览且不显示识别/应用按钮；空间表格支持名称即时搜索、分类与客户确认状态筛选、清除条件及浮层关闭；上传按钮下方空间列表可进入空间并保持整层可见。API 全部模拟。')
+  console.log('项目总览上传 UI 通过：时间线显示 10 个节点及逐节点操作人，限制最大宽度并支持滚轮横向翻阅、不同角度三角形隐藏与恢复显示；选图后自动识别并应用，停留在总览且不显示识别/应用按钮；空间表格支持名称即时搜索、分类与客户确认状态筛选、清除条件及浮层关闭；上传按钮下方空间列表可进入空间并保持整层可见。API 全部模拟。')
 } finally {
   await browser?.close()
   if (app.exitCode === null) {
