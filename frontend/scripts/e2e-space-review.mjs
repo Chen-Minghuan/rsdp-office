@@ -430,6 +430,7 @@ try {
   {
     assert.equal(await page.locator('[data-layer="design"]>[data-space-problem="true"]').count(), 0, '未校准图纸不把正常空间标红')
     assert.equal(await page.locator('.review-room-item .review-badge').first().innerText(), '待校准', '未校准空间显示待校准徽标')
+    assert.equal(await page.locator('.review-room-item .review-room-area').first().innerText(), '面积待校准', '未校准空间不得把来源坐标面积标成平方米')
     assert.doesNotMatch(await page.locator('.review-room-item .review-badge').first().getAttribute('class') || '', /\berror\b/, '待校准不使用红色错误徽标')
     const advanceBtn = page.getByTestId('advance-layout')
     const templateBtn = page.getByTestId('template-workbench')

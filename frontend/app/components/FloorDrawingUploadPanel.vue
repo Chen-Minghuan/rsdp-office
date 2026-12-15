@@ -91,7 +91,7 @@ async function confirmStopRecognitionTracking() {
         @change="onFileChange"
       >
 
-      <div @drop.prevent="canEdit && upload.onDrop" @dragover.prevent="canEdit">
+      <div @drop.prevent="canEdit && upload.onDrop($event)" @dragover.prevent="canEdit">
         <slot name="trigger" :open-file-picker="openFilePicker" :busy="upload.busy" :editable="canEdit"
           :recognizing="recognitionActive" :progress-percent="recognitionPercent" :progress-stage="recognitionStageLabel" />
         <RecognitionProgress
@@ -254,6 +254,20 @@ async function confirmStopRecognitionTracking() {
     </div>
 
     <template v-if="barOnly">
+      <div v-if="canEdit && upload.currentFile && drawingFileKind(upload.currentFile.name) === 'PDF'
+        && (!upload.currentFile.analysisId || upload.parseError) && !upload.isParsing && !upload.hasRunningResult"
+        class="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-white p-3 text-xs text-ink"
+        data-testid="overview-pdf-page-controls">
+        <label class="flex items-center gap-1">
+          识别第
+          <input v-model.number="upload.pdfPages[upload.currentFile.name]" type="number" min="1" step="1" placeholder="1"
+            :aria-label="`${upload.currentFile.name} 识别页码`" class="w-14 rounded border border-line px-1 py-1 text-center">
+          页
+        </label>
+        <button type="button" class="rounded bg-accent px-3 py-1.5 font-semibold text-white disabled:opacity-50"
+          :disabled="upload.busy || upload.hasPendingTask || auth.sessionChangePending.value"
+          @click="upload.currentFile && upload.recognizeFile(upload.currentFile)">确认页码并识别</button>
+      </div>
       <div v-if="upload.uploadError" role="alert" class="rounded-xl border border-[#f5d8d8] bg-[#fff5f5] p-2.5 text-xs text-[#9e3a3a]">
         {{ upload.uploadError }}
       </div>
@@ -261,6 +275,10 @@ async function confirmStopRecognitionTracking() {
         <AppIcon name="warning" size="4" class="mt-0.5 shrink-0" />
         <span>{{ upload.parseError }}</span>
       </div>
+      <button v-if="upload.canResumeTracking" type="button" data-testid="resume-recognition-tracking"
+        class="self-start text-xs font-semibold text-accent-ink underline" @click="upload.resumeRecognition">
+        继续查询识别进度
+      </button>
       <slot name="result-actions" />
     </template>
 

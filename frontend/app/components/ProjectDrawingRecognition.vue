@@ -429,8 +429,8 @@ function onPreviewPointerUp(e: PointerEvent) {
                 <span class="text-xs font-semibold text-ink">点击或拖拽上传底图（推荐 PNG/JPG）</span>
               </div>
 
-              <div v-if="traceError" role="alert" class="rounded-xl border border-[#f5d8d8] bg-[#fff5f5] p-2.5 text-xs text-[#9e3a3a]">
-                {{ traceError }}
+              <div v-if="traceError || upload.uploadError" role="alert" class="rounded-xl border border-[#f5d8d8] bg-[#fff5f5] p-2.5 text-xs text-[#9e3a3a]">
+                {{ traceError || upload.uploadError }}
               </div>
 
               <div v-if="needsPdfOrCadPreviewHint" class="rounded-xl border border-[#f1d7ad] bg-[#fffaf1] p-2.5 text-[11px] leading-relaxed text-[#8b6b42]">

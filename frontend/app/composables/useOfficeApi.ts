@@ -446,8 +446,11 @@ export function useOfficeApi() {
   }
 
   function getProjectReferenceImage(projectId: string) {
+    const auth = import.meta.client && authEnabled ? useAuth() : null
+    const expectedUser = auth?.user.value?.userId
     return $fetch<Blob>(`${API_BASE}/api/v1/office/projects/${encodeURIComponent(projectId)}/reference-image`, {
       credentials: 'include', responseType: 'blob', timeout: 10_000, retry: 0,
+      headers: expectedUser ? { 'X-Office-Expected-User': expectedUser } : undefined,
     })
   }
 

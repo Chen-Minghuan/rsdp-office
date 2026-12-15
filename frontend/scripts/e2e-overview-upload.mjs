@@ -41,14 +41,46 @@ try {
   }))
   const activityLimits = []
   let complete = false
+  let analysisSequence = 0
+  let activeAnalysisId = ''
+  const analysisRequests = []
+  const analysisSources = new Map()
+  const recognitionReadIds = []
+  let failRecognitionReads = false
+  const floorCreates = []
+  const floorRenames = []
+  const coverImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9GQAAAAASUVORK5CYII=', 'base64')
+  let coverUploaded = false
+  let failNextCoverUpload = false
+  let failCoverRead = false
+  const coverUploads = []
+  const coverReadUserIds = []
   await context.route('**/api/v1/**', route => {
     const url = new URL(route.request().url())
     const path = url.pathname
+    const request = route.request()
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
     if (path === '/api/v1/office/project-activity') {
       if (!url.searchParams.get('projectId')) return respond({ items: [], nextCursor: null })
       activityLimits.push(url.searchParams.get('limit'))
       return respond({ items: activityItems, nextCursor: null })
+    }
+    if (/^\/api\/v1\/office\/projects\/[^/]+\/reference-image$/.test(path)) {
+      if (request.method() === 'GET') {
+        coverReadUserIds.push(request.headers()['x-office-expected-user'])
+        if (failCoverRead) return route.fulfill({ status: 500, json: { code: 500, message: '模拟封面读取失败', data: null } })
+        if (!coverUploaded) return route.fulfill({ status: 404, body: '' })
+        return route.fulfill({ contentType: 'image/png', body: coverImage })
+      }
+      if (request.method() === 'POST') {
+        coverUploads.push({ contentType: request.headers()['content-type'], body: request.postData() || '' })
+        if (failNextCoverUpload) {
+          failNextCoverUpload = false
+          return route.fulfill({ status: 500, json: { code: 500, message: '模拟封面保存失败', data: null } })
+        }
+        coverUploaded = true
+        return respond(null)
+      }
     }
     if (path === '/api/v1/office/projects') return respond([project])
     if (path === '/api/v1/office/floors/OFFICE-PROJECT-001/room-scheme') {
@@ -57,16 +89,46 @@ try {
         ? { activeSlot: 'A', alternativeSaved: true, confirmedSlot: 'B' }
         : { activeSlot: 'A', alternativeSaved: false, confirmedSlot: null })
     }
-    if (path === '/api/v1/floor-plan/analyze') return respond({ analysisId: 'OVERVIEW-1' })
-    if (path === '/api/v1/floor-plan/OVERVIEW-1') return respond({
-      analysisId: 'OVERVIEW-1', sourceName: '7.png', status: complete ? 'awaiting_confirm' : 'analyzing', inputMode: 'image', previewUrl: preview,
+    if (path === '/api/v1/office/projects/OFFICE-PROJECT-001/floors' && request.method() === 'POST') {
+      const name = request.postDataJSON().name
+      floorCreates.push(name)
+      return respond({ projectId: project.projectId, floorId: 'OFFICE-PROJECT-002', name, sortOrder: 2 })
+    }
+    if (path === '/api/v1/office/projects/OFFICE-PROJECT-001/floors/OFFICE-PROJECT-002' && request.method() === 'PATCH') {
+      const name = request.postDataJSON().name
+      floorRenames.push(name)
+      return respond({ projectId: project.projectId, floorId: 'OFFICE-PROJECT-002', name, sortOrder: 2 })
+    }
+    if (path === '/api/v1/office/projects/OFFICE-PROJECT-001/floors/OFFICE-PROJECT-001' && request.method() === 'PATCH') {
+      const name = request.postDataJSON().name
+      floorRenames.push(name)
+      return respond({ projectId: project.projectId, floorId: 'OFFICE-PROJECT-001', name, sortOrder: 1 })
+    }
+    if (path === '/api/v1/floor-plan/analyze') {
+      activeAnalysisId = `OVERVIEW-${++analysisSequence}`
+      const body = request.postDataBuffer().toString()
+      const sourceName = body.match(/name="sourceName"\r\n\r\n([^\r]+)/)?.[1] || ''
+      analysisRequests.push({ analysisId: activeAnalysisId, body })
+      analysisSources.set(activeAnalysisId, sourceName)
+      return respond({ analysisId: activeAnalysisId })
+    }
+    const recognitionMatch = path.match(/^\/api\/v1\/floor-plan\/(OVERVIEW-\d+)$/)
+    if (recognitionMatch) {
+      const analysisId = recognitionMatch[1]
+      recognitionReadIds.push(analysisId)
+      if (failRecognitionReads) {
+        return route.fulfill({ status: 503, json: { code: 503, message: '模拟识别进度查询失败', data: null } })
+      }
+      return respond({
+      analysisId, sourceName: analysisSources.get(analysisId), status: complete ? 'awaiting_confirm' : 'analyzing', inputMode: 'image', previewUrl: preview,
       unitResolution: { canonicalUnit: 'mm', confirmed: true },
       rooms: complete ? [
         { roomId: 'ROOM-1', label: '新办公区', roomType: 'OPEN_OFFICE', polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]], geometrySource: 'ai_vision' },
         { roomId: 'ROOM-2', label: '会议室 B', roomType: 'MEETING_ROOM', polygon: [[5000, 0], [8000, 0], [8000, 3000], [5000, 3000]], geometrySource: 'ai_vision' },
       ] : [],
       processing: { stage: complete ? 'DONE' : 'RECOGNIZING' },
-    })
+      })
+    }
     return respond(path.includes('/canvas') || path.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
   const page = await context.newPage()
@@ -78,6 +140,11 @@ try {
   await timelineTrack.waitFor()
   assert.equal(await timelineTrack.getByTestId('project-activity-item').count(), 10, '项目时间线显示最近 10 个节点')
   assert.ok(activityLimits.includes('10'), '项目时间线按 10 条请求动态')
+  const allActivityHref = await page.getByRole('link', { name: '筛选此项目的动态', exact: true }).getAttribute('href')
+  const allActivityUrl = new URL(allActivityHref, baseUrl)
+  assert.equal(allActivityUrl.pathname, '/workspace/project-activity')
+  assert.equal(allActivityUrl.searchParams.get('projectId'), project.projectId)
+  assert.equal(allActivityUrl.searchParams.get('range'), 'all', '最近 10 条之外保留全部历史查询入口')
   const timelineActors = timelineTrack.getByTestId('project-activity-actor')
   assert.equal(await timelineActors.count(), 10, '每个时间线节点都显示操作人')
   assert.equal(await timelineActors.first().innerText(), '操作人 1')
@@ -114,9 +181,62 @@ try {
   assert.equal(await timelineToggle.getAttribute('aria-label'), '隐藏项目时间线')
   assert.equal(await timelineToggle.getAttribute('aria-expanded'), 'true')
   assert.equal(await timelineToggleIcon.evaluate(element => getComputedStyle(element).transform), expandedIconTransform)
+
+  const cover = page.getByTestId('project-overview-fixed-image')
+  const coverInput = page.getByTestId('project-reference-image-input')
+  const coverButton = page.getByTestId('project-reference-image-upload')
+  await page.waitForFunction(() => document.querySelector('[data-testid="project-overview-fixed-image"]')?.naturalWidth === 865)
+  assert.equal(await coverButton.getAttribute('aria-label'), '上传项目参考图')
+  assert.ok(coverReadUserIds.includes('MOCK-USER'), '参考图读取携带当前账号身份头')
+  await coverInput.setInputFiles({ name: 'cover.txt', mimeType: 'text/plain', buffer: Buffer.from('not an image') })
+  await page.getByRole('alert').filter({ hasText: '仅支持上传 JPG、PNG 格式的图片' }).waitFor()
+  assert.equal(coverUploads.length, 0, '非法格式不得提交参考图上传')
+
+  failNextCoverUpload = true
+  await coverInput.setInputFiles({ name: 'cover.png', mimeType: 'image/png', buffer: coverImage })
+  await page.getByRole('alert').filter({ hasText: '模拟封面保存失败' }).waitFor()
+  assert.equal(await cover.evaluate(image => image.naturalWidth), 865, '上传失败保留默认参考图')
+  await coverInput.setInputFiles({ name: 'cover.png', mimeType: 'image/png', buffer: coverImage })
+  await page.waitForFunction(() => {
+    const image = document.querySelector('[data-testid="project-overview-fixed-image"]')
+    return image?.naturalWidth === 1 && image.src.startsWith('blob:')
+  })
+  assert.equal(await coverButton.getAttribute('aria-label'), '更换项目参考图')
+  assert.equal(coverUploads.length, 2, '失败后可重新提交参考图')
+  assert.match(coverUploads[0].contentType, /^multipart\/form-data; boundary=/)
+  assert.match(coverUploads[1].body, /filename="cover\.png"/)
+
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForFunction(() => document.querySelector('[data-testid="project-overview-fixed-image"]')?.naturalWidth === 1)
+  failCoverRead = true
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByRole('alert').filter({ hasText: '项目参考图读取失败，请稍后重试' }).waitFor()
+  assert.equal(await cover.evaluate(image => image.naturalWidth), 865, '读取失败显示默认图并给出明确错误')
+  failCoverRead = false
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForFunction(() => document.querySelector('[data-testid="project-overview-fixed-image"]')?.naturalWidth === 1)
+
   const overviewUrl = page.url()
-  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: '7.png', mimeType: 'image/png', buffer: Buffer.from('mock image') })
+  const pageDropTransfer = await page.evaluateHandle(() => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File(['mock image'], '7.png', { type: 'image/png' }))
+    return transfer
+  })
+  const planningHeading = page.getByRole('heading', { name: '空间规划', exact: true })
+  const pageDropOverlay = page.getByTestId('floor-drawing-page-drop-overlay')
+  await planningHeading.dispatchEvent('dragenter', { dataTransfer: pageDropTransfer })
+  await pageDropOverlay.waitFor()
+  await planningHeading.dispatchEvent('dragleave', { dataTransfer: pageDropTransfer })
+  await pageDropOverlay.waitFor({ state: 'hidden' })
+  await planningHeading.dispatchEvent('dragenter', { dataTransfer: pageDropTransfer })
+  await planningHeading.dispatchEvent('dragover', { dataTransfer: pageDropTransfer })
+  await pageDropOverlay.waitFor()
+  await planningHeading.dispatchEvent('drop', { dataTransfer: pageDropTransfer })
+  await pageDropTransfer.dispose()
+  await pageDropOverlay.waitFor({ state: 'hidden' })
   await page.getByTestId('recognition-progress').waitFor()
+  assert.equal(analysisSequence, 1, '从总览空白区域拖入图纸只创建一个识别任务')
+  assert.equal(analysisSources.get(activeAnalysisId), '7.png', '总览页面拖放复用当前楼层上传与识别流程')
   assert.equal(await page.getByText('手动画图 / 图纸与绘图', { exact: true }).count(), 0, '上传按钮下方不再显示手动画图入口')
   const gap = await page.evaluate(() => {
     const button = document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getBoundingClientRect()
@@ -208,12 +328,12 @@ try {
   const statusFilterTrigger = page.getByTestId('filter-confirm-status')
   await statusFilterTrigger.click()
   assert.deepEqual((await filterPanel.getByTestId('zone-filter-option').allTextContents()).map(text => text.trim()),
-    ['全部确认状态', '已确认', '已确认|Plan B'], '确认状态选项来自当前表格且不重复')
+    ['全部确认状态', '待确认', '已确认|Plan B'], '确认状态选项来自当前表格且不重复，未确认 Plan A 不得误标已确认')
   await filterPanel.getByRole('button', { name: '已确认|Plan B', exact: true }).click()
   assert.equal(await roomRows.count(), 1, '选择确认状态后仅显示对应空间')
   assert.match(await roomRows.first().innerText(), /会议室 B/)
   await statusFilterTrigger.click()
-  await filterPanel.getByRole('button', { name: '已确认', exact: true }).click()
+  await filterPanel.getByRole('button', { name: '待确认', exact: true }).click()
   assert.equal(await roomRows.count(), 1)
   assert.match(await roomRows.first().innerText(), /新办公区/)
   await statusFilterTrigger.click()
@@ -223,7 +343,27 @@ try {
   await page.getByRole('heading', { name: '空间规划', exact: true }).click()
   await filterPanel.waitFor({ state: 'hidden' })
 
-  assert.deepEqual(errors, [])
+  const zonesBeforeReplacement = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return JSON.stringify(store.zones)
+  })
+  const buttonDropTransfer = await page.evaluateHandle(() => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File(['replacement image'], 'replacement.png', { type: 'image/png' }))
+    return transfer
+  })
+  const postsBeforeButtonDrop = analysisSequence
+  await page.getByTestId('floor-drawing-upload-entry').dispatchEvent('drop', { dataTransfer: buttonDropTransfer })
+  await buttonDropTransfer.dispose()
+  await page.getByText('识别已完成；为保护现有设计编辑，未自动应用。请前往图纸与绘图核对后手动应用。', { exact: true }).waitFor()
+  assert.equal(analysisSequence, postsBeforeButtonDrop + 1, '按钮原有拖放区域不得与页面拖放重复上传')
+  assert.equal(analysisSources.get(activeAnalysisId), 'replacement.png')
+  const zonesAfterReplacement = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return JSON.stringify(store.zones)
+  })
+  assert.equal(zonesAfterReplacement, zonesBeforeReplacement, '再次识别不得自动覆盖已有空间编辑')
+
   await spaceButton.click()
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('floorId') === 'OFFICE-PROJECT-001' && !url.searchParams.has('zoneId'), { timeout: 10000 })
   const canvasRoomList = page.locator('.space-review .review-room-list')
@@ -231,7 +371,90 @@ try {
   assert.equal(await canvasRoomList.getByRole('button', { name: '选择空间 新办公区', exact: true }).getAttribute('aria-pressed'), 'true', '跳转画布后选中来源列表的空间')
   assert.equal(await canvasRoomList.getByRole('button', { name: '选择空间 会议室 B', exact: true }).count(), 1, '跳转画布后其他空间仍然可见')
   assert.equal(await page.locator('.space-review [data-layer="design"] > g').count(), 2, '跳转画布后画布保留整层空间')
-  console.log('项目总览上传 UI 通过：时间线显示 10 个节点及逐节点操作人，限制最大宽度并支持滚轮横向翻阅、不同角度三角形隐藏与恢复显示；选图后自动识别并应用，停留在总览且不显示识别/应用按钮；空间表格支持名称即时搜索、分类与客户确认状态筛选、清除条件及浮层关闭；上传按钮下方空间列表可进入空间并保持整层可见。API 全部模拟。')
+  assert.equal(await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return JSON.stringify(store.zones)
+  }), zonesBeforeReplacement, '进入和返回画布也不得恢复导入未应用的新识别结果')
+
+  await page.goto(overviewUrl, { waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  const postsBeforePdf = analysisSequence
+  complete = false
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'overview.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-overview') })
+  const pdfControls = page.getByTestId('overview-pdf-page-controls')
+  await pdfControls.waitFor()
+  await page.waitForTimeout(1100)
+  assert.equal(analysisSequence, postsBeforePdf, '总览选择 PDF 后不得按默认第一页自动识别')
+  await page.getByLabel('overview.pdf 识别页码').fill('3')
+  failRecognitionReads = true
+  await pdfControls.getByRole('button', { name: '确认页码并识别', exact: true }).click()
+  await page.getByRole('alert').filter({ hasText: '可继续查询，无需重新识别' }).waitFor()
+  const resumeRecognition = page.getByTestId('resume-recognition-tracking')
+  await resumeRecognition.waitFor()
+  const pdfAnalysisId = activeAnalysisId
+  assert.equal(analysisSequence, postsBeforePdf + 1)
+  assert.match(analysisRequests.at(-1).body, /name="pageNumber"\r\n\r\n3/, '总览 PDF 使用用户确认的页码')
+  failRecognitionReads = false
+  await resumeRecognition.click()
+  await page.getByTestId('recognition-progress').waitFor()
+  assert.equal(analysisSequence, postsBeforePdf + 1, '查询失败后续查同一任务，不重新识别')
+  assert.equal(activeAnalysisId, pdfAnalysisId)
+  complete = true
+  await page.getByText('识别已完成；为保护现有设计编辑，未自动应用。请前往图纸与绘图核对后手动应用。', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return JSON.stringify(store.zones)
+  }), zonesBeforeReplacement, 'PDF 续查完成也不得覆盖已有空间')
+
+  const floorNavigation = page.getByRole('navigation', { name: '项目总览楼层' })
+  await page.getByRole('button', { name: '新增楼层', exact: true }).click()
+  const floorNameInput = page.getByRole('textbox', { name: '编辑楼层名称', exact: true })
+  await floorNameInput.waitFor()
+  assert.deepEqual(floorCreates, ['2F'], '总览新增楼层使用不重复的默认名称')
+  await floorNameInput.fill('二层')
+  await floorNameInput.press('Enter')
+  await floorNavigation.getByRole('link', { name: '二层', exact: true }).waitFor()
+  assert.deepEqual(floorRenames, ['二层'])
+  await floorNavigation.getByRole('link', { name: '默认楼层', exact: true }).dblclick()
+  await floorNameInput.fill('不保存的名称')
+  await floorNameInput.press('Escape')
+  assert.deepEqual(floorRenames, ['二层'], 'Esc 取消总览楼层改名')
+  await floorNavigation.getByRole('link', { name: '默认楼层', exact: true }).dblclick()
+  await floorNameInput.fill('主楼层')
+  await floorNameInput.press('Enter')
+  await floorNavigation.getByRole('link', { name: '主楼层', exact: true }).waitFor()
+  assert.deepEqual(floorRenames, ['二层', '主楼层'], '总览双击楼层可保存新名称')
+
+  complete = false
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'switch.png', mimeType: 'image/png', buffer: Buffer.from('switch image') })
+  await page.getByTestId('recognition-progress').waitFor()
+  const switchingAnalysisId = activeAnalysisId
+  await floorNavigation.getByRole('link', { name: '二层', exact: true }).click()
+  await page.waitForURL(url => url.searchParams.get('floorId') === 'OFFICE-PROJECT-002')
+  await page.getByTestId('project-bench-overview').waitFor()
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.workspaceId === 'OFFICE-PROJECT-002'
+  })
+  assert.equal(await page.getByTestId('recognition-progress').count(), 0, '切层清除旧楼层识别进度')
+  assert.equal(await page.getByTestId('resume-recognition-tracking').count(), 0, '新楼层不显示旧任务续查入口')
+  assert.equal(await page.getByTestId('recognition-tracking-paused').count(), 0, '新楼层不残留停止查看标记')
+  assert.deepEqual(await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return { files: store.files.length, zones: store.zones.length }
+  }), { files: 0, zones: 0 }, '旧楼层图纸和空间不得进入新楼层')
+  const readsAfterSwitch = recognitionReadIds.length
+  await page.waitForTimeout(1100)
+  assert.equal(recognitionReadIds.length, readsAfterSwitch, '切层后旧任务不继续轮询')
+
+  await floorNavigation.getByRole('link', { name: '主楼层', exact: true }).click()
+  await page.waitForURL(url => url.searchParams.get('floorId') === 'OFFICE-PROJECT-001')
+  await page.getByTestId('recognition-progress').waitFor()
+  assert.equal(activeAnalysisId, switchingAnalysisId, '返回原楼层恢复同一识别任务')
+  assert.equal(analysisSequence, postsBeforePdf + 2, 'PDF 与切层恢复均不得额外创建识别任务')
+  assert.ok(recognitionReadIds.slice(readsAfterSwitch).includes(switchingAnalysisId), '返回原楼层后继续查询原任务')
+  assert.deepEqual(errors, [])
+  console.log('项目总览上传 UI 通过：时间线横向翻阅与隐藏恢复；项目参考图上传/回读/失败；页面空白处与按钮拖放上传且不重复创建任务；图片自动识别、PDF 确认页码与失败续查；已有设计防覆盖；空间表格筛选与整层跳转；总览新增/改名楼层；识别中切层清理并返回续查。API 全部模拟。')
 } finally {
   await browser?.close()
   if (app.exitCode === null) {

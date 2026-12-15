@@ -12,6 +12,11 @@ import org.springframework.mock.web.MockMultipartFile;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -33,6 +38,7 @@ class OfficeProjectCoverServiceTest {
 
     private String originalUserDir;
     private OfficeDesignProjectMapper projectMapper;
+    private OfficeProjectAccessService accessService;
     private OfficeProjectCoverService service;
 
     @BeforeEach
@@ -40,10 +46,11 @@ class OfficeProjectCoverServiceTest {
         originalUserDir = System.getProperty("user.dir");
         System.setProperty("user.dir", tempDir.toString());
         projectMapper = mock(OfficeDesignProjectMapper.class);
+        accessService = mock(OfficeProjectAccessService.class);
         var project = new OfficeDesignProject();
         project.setProjectId("OPRJ-1");
         when(projectMapper.selectById("OPRJ-1")).thenReturn(project);
-        service = new OfficeProjectCoverService(projectMapper, mock(OfficeProjectAccessService.class));
+        service = new OfficeProjectCoverService(projectMapper, accessService);
     }
 
     @AfterEach
@@ -88,5 +95,76 @@ class OfficeProjectCoverServiceTest {
         assertThrows(BusinessException.class, () -> service.save("OPRJ-1", text));
         var webp = new MockMultipartFile("file", "cover.webp", "image/webp", WEBP);
         assertThrows(BusinessException.class, () -> service.save("OPRJ-1", webp));
+    }
+
+    @Test
+    void checksReadAndEditPermissionsAndRejectsUnknownProject() {
+        service.save("OPRJ-1", new MockMultipartFile("file", "cover.png", "image/png", PNG));
+        assertNotNull(service.find("OPRJ-1"));
+        verify(accessService).requirePermission("OPRJ-1", OfficeProjectPermission.EDIT);
+        verify(accessService).requireProjectRead("OPRJ-1");
+
+        assertThrows(BusinessException.class, () -> service.find("OPRJ-MISSING"));
+        verify(accessService).requireProjectRead("OPRJ-MISSING");
+    }
+
+    @Test
+    void rejectsEmptyAndOversizedUploadsBeforeWriting() {
+        var empty = new MockMultipartFile("file", "cover.png", "image/png", new byte[0]);
+        assertThrows(BusinessException.class, () -> service.save("OPRJ-1", empty));
+        var oversized = new MockMultipartFile("file", "cover.png", "image/png", new byte[10 * 1024 * 1024 + 1]);
+        assertThrows(BusinessException.class, () -> service.save("OPRJ-1", oversized));
+        assertFalse(Files.exists(tempDir.resolve("uploads/project-cover/OPRJ-1.png")));
+    }
+
+    @Test
+    void reportsStaleFormatCleanupFailureAndDoesNotLeaveTheNewTarget() throws Exception {
+        service.save("OPRJ-1", new MockMultipartFile("file", "cover.png", "image/png", PNG));
+        Path oldPng = tempDir.resolve("uploads/project-cover/OPRJ-1.png");
+        Files.delete(oldPng);
+        Files.createDirectory(oldPng);
+        Files.writeString(oldPng.resolve("blocker"), "non-empty directory prevents replacement cleanup");
+
+        assertThrows(BusinessException.class,
+            () -> service.save("OPRJ-1", new MockMultipartFile("file", "cover.jpg", "image/jpeg", JPG)));
+        assertFalse(Files.exists(tempDir.resolve("uploads/project-cover/OPRJ-1.jpg")));
+    }
+
+    @Test
+    void serializesConcurrentFormatReplacement() throws Exception {
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 30; round++) {
+                CountDownLatch start = new CountDownLatch(1);
+                Future<?> png = executor.submit(() -> {
+                    start.await();
+                    service.save("OPRJ-1", new MockMultipartFile("file", "cover.png", "image/png", PNG));
+                    return null;
+                });
+                Future<?> jpg = executor.submit(() -> {
+                    start.await();
+                    service.save("OPRJ-1", new MockMultipartFile("file", "cover.jpg", "image/jpeg", JPG));
+                    return null;
+                });
+                start.countDown();
+                png.get(5, TimeUnit.SECONDS);
+                jpg.get(5, TimeUnit.SECONDS);
+
+                Path directory = tempDir.resolve("uploads/project-cover");
+                try (var paths = Files.list(directory)) {
+                    List<String> covers = paths.map(path -> path.getFileName().toString())
+                        .filter(name -> name.equals("OPRJ-1.png") || name.equals("OPRJ-1.jpg"))
+                        .sorted()
+                        .toList();
+                    assertEquals(1, covers.size(), "并发替换后必须恰好保留一种格式: " + covers);
+                }
+                var cover = service.find("OPRJ-1");
+                assertNotNull(cover);
+                assertTrue(Files.isRegularFile(cover.path()));
+            }
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
     }
 }

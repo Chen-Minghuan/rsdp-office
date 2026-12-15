@@ -17,6 +17,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 项目参考图落盘存储：文件保存在 uploads/project-cover 下，文件名为“项目 ID + 原图格式扩展名”（如 OPRJ-1.png）。
@@ -32,6 +34,7 @@ public class OfficeProjectCoverService {
 
     private final OfficeDesignProjectMapper projectMapper;
     private final OfficeProjectAccessService accessService;
+    private final Map<String, Object> coverLocks = new ConcurrentHashMap<>();
 
     public void save(String projectId, MultipartFile file) {
         accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
@@ -59,6 +62,12 @@ public class OfficeProjectCoverService {
         if (!StringUtils.hasText(baseId) || !baseId.matches(FILE_ID)) {
             throw new BusinessException("项目 ID 无效，无法保存参考图");
         }
+        synchronized (coverLocks.computeIfAbsent(baseId, ignored -> new Object())) {
+            saveFile(baseId, format, content);
+        }
+    }
+
+    private static void saveFile(String baseId, CoverFormat format, byte[] content) {
         Path directory = directory();
         Path temp = null;
         try {
@@ -76,10 +85,17 @@ public class OfficeProjectCoverService {
                 Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
             }
             temp = null;
-            // 更换格式后删除旧扩展名的图片，保证每个项目仅保留一张参考图。
+            // 更换格式后删除旧扩展名；失败时撤销新目标并明确报错，不能让旧图继续冒充替换结果。
             for (String extension : SUPPORTED_EXTENSIONS) {
                 Path stale = root.resolve(baseId + "." + extension).normalize();
-                if (!stale.equals(target)) deleteQuietly(stale);
+                if (!stale.equals(target)) {
+                    try {
+                        Files.deleteIfExists(stale);
+                    } catch (IOException error) {
+                        deleteQuietly(target);
+                        throw error;
+                    }
+                }
             }
             deleteQuietly(root.resolve(baseId).normalize());
         } catch (IOException error) {
@@ -91,7 +107,7 @@ public class OfficeProjectCoverService {
         }
     }
 
-    /** 读取项目参考图；项目没有上传过或文件不可用时返回 null。 */
+    /** 读取项目参考图；项目没有上传过或没有有效图片时返回 null，文件读取异常明确失败。 */
     public ProjectCover find(String projectId) {
         accessService.requireProjectRead(projectId);
         requireProject(projectId);
@@ -112,7 +128,7 @@ public class OfficeProjectCoverService {
             }
             return null;
         } catch (IOException error) {
-            return null;
+            throw new BusinessException("项目参考图读取失败，请稍后重试", error);
         }
     }
 

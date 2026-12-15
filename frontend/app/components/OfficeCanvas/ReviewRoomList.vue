@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ZoneObject } from '~/types/office'
 import { ZONE_TYPES } from '~/utils/sample'
-import { zoneMeasurements, zoneGeometryProblem, zoneReviewMessage } from '~/utils/spatial/review'
+import { ringProblem, zoneMeasurements, zoneGeometryProblem, zoneReviewMessage } from '~/utils/spatial/review'
 import { SPACE_ERROR_COLOR, spaceCategoryColor } from '~/utils/spatial/spaceColors'
 
 const props = withDefaults(defineProps<{
@@ -51,6 +51,12 @@ function dimensions(zone: ZoneObject) {
   if (zone.reviewUnit !== 'mm') return '尺寸待校准'
   const metrics = zoneMeasurements(zone)
   return metrics.width && metrics.depth ? Math.round(metrics.width).toLocaleString() + ' × ' + Math.round(metrics.depth).toLocaleString() + ' mm' : '轮廓待补充'
+}
+function area(zone: ZoneObject) {
+  if (zone.reviewUnit !== 'mm') return '面积待校准'
+  if (ringProblem(zone.polygon || [])) return '面积待修正'
+  const value = zoneMeasurements(zone).area
+  return value == null || !Number.isFinite(value) ? '面积待修正' : `${value.toFixed(1)} m²`
 }
 function reviewSource(zone: ZoneObject) {
   return zone.reviewConfirmation?.status === 'CONFIRMED' ? zone.reviewConfirmation.confirmSource || 'MANUAL' : null
@@ -116,7 +122,7 @@ function commitRoomRename(zoneId: string) {
           </span>
           <span class="review-badge" :class="statusClass(zone)" :data-review-confirm="zone.reviewConfirmation?.status || null" :data-review-source="reviewSource(zone)">{{ status(zone) }}</span>
         </div>
-        <div><small class="review-room-use">{{ zoneTypeLabel(zone.zoneType) }}</small><small class="review-room-dims" :title="dimensions(zone)">{{ dimensions(zone) }}</small><small class="review-room-area">{{ zoneMeasurements(zone).area?.toFixed(1) ?? '—' }} m²</small></div>
+        <div><small class="review-room-use">{{ zoneTypeLabel(zone.zoneType) }}</small><small class="review-room-dims" :title="dimensions(zone)">{{ dimensions(zone) }}</small><small class="review-room-area">{{ area(zone) }}</small></div>
         <small v-if="reviewHint(zone)" class="review-room-hint" :title="reviewHint(zone) || undefined">{{ reviewHint(zone) }}</small>
         <button v-if="canConfirmReview(zone)" class="review-confirm-button" type="button" :disabled="reviewActionBlocked" :aria-label="reviewActionLabel(zone)" :data-tip="confirmingReviewId === zone.id ? '确认中…' : '确认该空间轮廓、尺寸与比例已人工核对'" :data-testid="'confirm-review-' + zone.id" @click.stop="emit('confirm', zone)"><AppIcon name="check" size="3" /></button>
         <button v-if="!readonly" class="review-room-delete" type="button" :disabled="deleteDisabled" :aria-label="'删除空间 ' + zone.name" data-tip="删除空间" @click.stop="emit('delete', zone.id)"><AppIcon name="close" size="3" /></button>

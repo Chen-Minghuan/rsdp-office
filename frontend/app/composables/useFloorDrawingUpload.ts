@@ -91,6 +91,7 @@ export function useFloorDrawingUpload(options: {
     state.recognitionSource = null
     state.analysisId = null
     state.parseError = null
+    state.trackingPaused = false
   }
 
   const currentFile = computed(() => store.files[0] ?? null)
@@ -155,7 +156,13 @@ export function useFloorDrawingUpload(options: {
           activityVersion.value++
           sessionStorage.removeItem(taskStorageKey())
         }
-        if (options.autoApplyRecognition && !auditing) void applyRecognitionToCanvas()
+        if (options.autoApplyRecognition && !auditing) {
+          if (store.objects.length || store.floorPlan || store.blank) {
+            state.parseError = '识别已完成；为保护现有设计编辑，未自动应用。请前往图纸与绘图核对后手动应用。'
+          } else {
+            void applyRecognitionToCanvas()
+          }
+        }
       }
     } catch (error) {
       if (!isCurrent()) return
@@ -214,8 +221,13 @@ export function useFloorDrawingUpload(options: {
         resumeRecognition()
       }, { immediate: true })
 
-    watch([() => store.initialized, options.canEdit], ([ready, editable]) => {
-      if (!ready || !editable || state.isParsing) return
+    watch([() => store.initialized, options.canEdit, () => api.projectId], ([ready, editable]) => {
+      if (options.auditView.value) return
+      stopRecognitionPolling()
+      resetRecognitionView()
+      state.isParsing = false
+      state.uploadError = null
+      if (!ready || !editable) return
       const drawing = store.files[0]
       const floorId = api.projectId
       if (!drawing || drawing.mock || !floorId || store.workspaceId !== floorId) return
@@ -284,6 +296,9 @@ export function useFloorDrawingUpload(options: {
       return
     }
     const file = list[0]!
+    const previousDrawing = store.files[0]
+    const floorId = api.projectId
+    const scope = auth.storageScope.value
     state.isUploading = true
     let drawing: ProjectFile | undefined
     try {
@@ -296,13 +311,17 @@ export function useFloorDrawingUpload(options: {
       syncLocalPreview()
       resetRecognitionView()
       for (const name of Object.keys(state.pdfPages)) delete state.pdfPages[name]
-      await persistFloorFile(file, auth.storageScope.value, api.projectId, drawing.drawingId)
+      await persistFloorFile(file, scope, floorId, drawing.drawingId)
+      if (previousDrawing && (previousDrawing.drawingId !== drawing.drawingId || previousDrawing.name !== drawing.name)) {
+        await deleteFloorFile(previousDrawing.name, scope, floorId, previousDrawing.drawingId)
+      }
     } catch (error) {
       state.uploadError = error instanceof Error ? error.message : '上传图纸失败'
     } finally {
       state.isUploading = false
     }
     if (drawing && options.autoRecognize && options.canEdit.value && !state.uploadError
+      && drawingFileKind(drawing.name) !== 'PDF'
       && store.files[0]?.drawingId === drawing.drawingId) {
       await recognizeFile(drawing)
     }

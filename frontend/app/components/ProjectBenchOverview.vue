@@ -88,8 +88,12 @@ watch([() => props.project.projectId, storageScope], async ([projectId], _, onCl
     if (!active || token !== referenceImageLoadToken) return
     blobUrl = URL.createObjectURL(blob)
     uploadedReferenceImageUrl.value = blobUrl
-  } catch {
-    // 项目尚未上传参考图或读取失败时保持默认参考图。
+  } catch (cause) {
+    if (!active || token !== referenceImageLoadToken) return
+    const error = cause as { status?: number; statusCode?: number; response?: { status?: number } }
+    const status = error?.response?.status ?? error?.statusCode ?? error?.status
+    // 只有明确不存在上传图时静默回退；读取失败须与无图片状态区分。
+    if (status !== 404) referenceImageError.value = '项目参考图读取失败，请稍后重试'
   }
 }, { immediate: true })
 
@@ -105,6 +109,51 @@ const upload = useFloorDrawingUpload({
   autoRecognize: true,
   autoApplyRecognition: true,
 })
+
+/** 总览内容区均可接收图纸文件；进入子元素时累计层级，避免提示层在元素间移动时闪烁。 */
+const floorDrawingDragActive = ref(false)
+let floorDrawingDragDepth = 0
+
+function hasDraggedFiles(event: DragEvent) {
+  return Array.from(event.dataTransfer?.types ?? []).includes('Files')
+}
+
+function resetFloorDrawingDrag() {
+  floorDrawingDragDepth = 0
+  floorDrawingDragActive.value = false
+}
+
+function onFloorDrawingDragEnter(event: DragEvent) {
+  if (!hasDraggedFiles(event) || !canEditProject.value || upload.busy) return
+  event.preventDefault()
+  floorDrawingDragDepth += 1
+  floorDrawingDragActive.value = true
+}
+
+function onFloorDrawingDragOver(event: DragEvent) {
+  if (!hasDraggedFiles(event)) return
+  // 即使只读或忙碌也阻止浏览器直接打开文件，但不提供上传反馈。
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = canEditProject.value && !upload.busy ? 'copy' : 'none'
+}
+
+function onFloorDrawingDragLeave() {
+  if (!floorDrawingDragDepth) return
+  floorDrawingDragDepth -= 1
+  if (!floorDrawingDragDepth) floorDrawingDragActive.value = false
+}
+
+function onFloorDrawingDrop(event: DragEvent) {
+  resetFloorDrawingDrag()
+  // 按钮自身的上传面板已经处理过的 drop 不再冒泡重复上传。
+  if (event.defaultPrevented || !hasDraggedFiles(event)) return
+  event.preventDefault()
+  if (!canEditProject.value || upload.busy) return
+  void upload.onDrop(event)
+}
+
+watch([() => props.project.projectId, () => props.floorId, storageScope], resetFloorDrawingDrag)
+
 /** 当前楼层已有图纸，或识别成功后，上传按钮改为展示正在使用的图纸名称。 */
 const currentDrawingName = computed(() => upload.currentFile?.name
   || (upload.recognitionResult && !upload.hasRunningResult && upload.recognitionResult.status !== 'failed'
@@ -389,15 +438,13 @@ onBeforeUnmount(() => {
 })
 
 /**
- * 客户确认状态：
- * 仅有 Plan A（无 Plan B）→ 已确认；已保存 Plan B 且未确认 → 待确认；
- * 方案页确认后 → 已确认|Plan A 或 已确认|Plan B。
+ * 客户确认状态：只有 confirmedSlot 非空才表示已确认；
+ * 仅有 Plan A 或已保存 Plan B 但未确认，都显示待确认。
  */
 function zoneCustomerConfirmStatus(zoneId: string) {
   if (Object.hasOwn(zoneSchemeErrors, zoneId)) return { label: '—', title: zoneSchemeErrors[zoneId], tone: '' }
   const state = zoneSchemeStates[zoneId]
   if (!state) return { label: '—', title: '正在读取方案状态', tone: '' }
-  if (!state.alternativeSaved) return { label: '已确认', title: '', tone: 'confirmed' }
   if (state.confirmedSlot) return { label: `已确认|Plan ${state.confirmedSlot}`, title: '', tone: 'confirmed' }
   return { label: '待确认', title: '', tone: 'pending' }
 }
@@ -658,7 +705,9 @@ async function confirmRoomReview(zone: ZoneObject) {
 </script>
 
 <template>
-  <div class="grid gap-5 text-neutral-900" data-testid="project-bench-overview">
+  <div class="grid gap-5 text-neutral-900" data-testid="project-bench-overview"
+    @dragenter="onFloorDrawingDragEnter" @dragover="onFloorDrawingDragOver"
+    @dragleave="onFloorDrawingDragLeave" @drop="onFloorDrawingDrop">
     <section class="overview-hero grid items-stretch gap-4 border-y border-neutral-200 py-4" aria-label="项目概况">
       <figure class="m-0 min-w-0">
         <button type="button" :aria-label="uploadedReferenceImageUrl ? '更换项目参考图' : '上传项目参考图'"
@@ -932,6 +981,14 @@ async function confirmRoomReview(zone: ZoneObject) {
     <ImageLightbox v-if="previewImage" :src="previewImage.src" :alt="previewImage.alt"
       @close="previewImage = null" />
     <Teleport to="body">
+      <div v-if="floorDrawingDragActive" aria-hidden="true" data-testid="floor-drawing-page-drop-overlay"
+        class="pointer-events-none fixed inset-0 z-[90] grid place-items-center bg-[#693299]/10 p-6">
+        <div class="rounded-2xl border-2 border-dashed border-accent bg-white/95 px-8 py-6 text-center shadow-xl">
+          <AppIcon name="upload" size="8" class="mx-auto text-accent-ink" />
+          <p class="mt-3 text-lg font-semibold text-neutral-900">释放以上传楼层图纸</p>
+          <p class="mt-1 text-xs text-neutral-600">一次一张，支持 PDF、PNG、JPG、DWG、DXF</p>
+        </div>
+      </div>
       <div v-if="activeZoneFilter && activeZoneFilter !== 'name'" id="zone-table-filter-panel" ref="zoneFilterPanel"
         class="fixed z-[85] rounded-lg border border-line bg-white p-3 text-sm text-neutral-900 shadow-xl"
         :style="zoneFilterPanelStyle" role="dialog" aria-modal="false" :aria-label="zoneFilterPanelTitle"
