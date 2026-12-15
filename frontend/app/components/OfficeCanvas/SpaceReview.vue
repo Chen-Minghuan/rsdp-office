@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import SpatialCanvas from './SpatialCanvas.vue'
-import CanvasLayerMenu from './CanvasLayerMenu.vue'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { productSchemeRoute, projectDrawingRoute } from '~/utils/projectBenchRoutes'
 import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
@@ -8,6 +7,7 @@ import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ring
 import { formatConfirmAllReviewMessage } from '~/utils/spaceReviewMessage'
 import { fitCameraToBoundsBySystem, toScreen } from '~/utils/spatial/camera'
 import { CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
+import type { SpaceToolbarToolState } from '~/types/spaceToolbar'
 import type { CameraTransform } from '~/utils/spatial/camera'
 import type { FloorPlanDrawingBounds } from '~/types/floorPlan'
 import type { ZoneObject } from '~/types/office'
@@ -33,7 +33,6 @@ const showUnderlay = ref(true), showOutline = ref(true), showDimensions = ref(tr
 const comparingOriginal = ref(false)
 const underlayOpacity = ref(0.75)
 const layerMenuOpen = ref(false)
-const dismissedToolHint = ref<string | null>(null)
 const camera = ref<CameraTransform>({ zoom: 1, panX: 0, panY: 0 })
 const viewport = ref({ width: 0, height: 0 }), fittedZoom = ref(1)
 const pixelBounds = ref<FloorPlanDrawingBounds | null>(null)
@@ -453,9 +452,9 @@ watch(imageUrl, (url) => {
   image.src = url
 }, { immediate: true })
 
-function fit() {
+function fit(showAll = false) {
   if (!viewport.value.width || !viewport.value.height) return
-  const selectedBounds = focusedZoneId.value && selectedSpace.value ? polygonBounds(selectedSpace.value.designGeometry) : null
+  const selectedBounds = !showAll && focusedZoneId.value && selectedSpace.value ? polygonBounds(selectedSpace.value.designGeometry) : null
   const padding = selectedBounds ? Math.max(600, Math.max(selectedBounds.maxX - selectedBounds.minX, selectedBounds.maxY - selectedBounds.minY) * 0.12) : 0
   const blankManual = !store.floorPlan && !store.zones.length
   const bounds = selectedBounds ? { minX: selectedBounds.minX - padding, minY: selectedBounds.minY - padding, maxX: selectedBounds.maxX + padding, maxY: selectedBounds.maxY + padding } : blankManual ? { minX: 0, minY: 0, maxX: 12000, maxY: 8000 } : reviewSceneBounds(scene.value)
@@ -1022,6 +1021,13 @@ const pointerTools = computed(() => [
   },
 ])
 
+const toolStates = computed<Record<string, SpaceToolbarToolState>>(() => ({
+  mirror: { disabled: true, hint: '请先进入房间后使用' },
+  rotate: { disabled: true, hint: '请先进入房间后使用' },
+  brush: { disabled: true, hint: '功能开发中' },
+  ...Object.fromEntries(reviewTools.value.map(item => [item.key, item])),
+}))
+
 onMounted(() => {
   window.addEventListener('keydown', traceKey)
   window.addEventListener('keyup', keyUp)
@@ -1049,79 +1055,16 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
     </div>
     <div class="review-columns">
       <section class="review-canvas-panel review-panel">
-        <div class="review-toolbar">
-          <button
-            type="button"
-            class="review-enter-room"
-            data-testid="enter-room"
-            :disabled="!selectedId || reviewActionBlocked"
-            :aria-disabled="!selectedId || !!enterRoomBlocker || reviewActionBlocked"
-            :title="enterRoomBlocker || '进入选中房间的家具排版与选品'"
-            @click="onEnterRoom"
-          >
-            <span>进入房间</span>
-            <OfficeCanvasSpaceToolbarIcon name="enterRoom" :size="26" />
-          </button><i></i>
-          <div class="review-tools" :inert="!!tracing || !!sketching">
-            <template v-for="item in reviewTools" :key="item.key">
-              <i v-if="!readOnly && (item.key === 'sketch' || item.key === 'regions')"></i>
-              <div class="review-tool" @mouseenter="dismissedToolHint = null">
-                <button type="button" :class="{ active: item.active }" :disabled="item.disabled" :data-testid="item.testId"
-                  :aria-describedby="'review-' + item.key + '-shortcut'"
-                  @focus="dismissedToolHint = null" @keydown.esc="dismissedToolHint = item.key" @click="item.activate">
-                  <span>{{ item.label }}</span>
-                  <OfficeCanvasSpaceToolbarIcon :name="item.icon" :size="26" />
-                </button>
-                <span v-show="dismissedToolHint !== item.key" :id="'review-' + item.key + '-shortcut'" class="review-tool-shortcut" role="tooltip">{{ item.hint }}</span>
-              </div>
-            </template>
-            <i></i>
-            <div class="review-tool review-tool-mirror" title="请先进入房间后使用">
-              <span>镜像</span>
-              <div class="review-mirror-icons">
-                <button type="button" disabled aria-label="水平镜像"><OfficeCanvasSpaceToolbarIcon name="mirrorH" :size="24" /></button>
-                <button type="button" disabled aria-label="垂直镜像"><OfficeCanvasSpaceToolbarIcon name="mirrorV" :size="24" /></button>
-              </div>
-            </div>
-            <div class="review-tool" title="请先进入房间后使用">
-              <button type="button" disabled>
-                <span>旋转</span>
-                <OfficeCanvasSpaceToolbarIcon name="rotate90" :size="26" />
-              </button>
-            </div>
-            <div class="review-tool" title="功能开发中">
-              <button type="button" disabled>
-                <span>笔刷</span>
-                <OfficeCanvasSpaceToolbarIcon name="brush" :size="26" />
-              </button>
-            </div>
-          </div>
-          <div class="review-zoom">
-            <div v-if="!readOnly" class="review-history" :inert="historyBlocked">
-              <button :disabled="undoDisabled" title="Ctrl+Z 撤销" @click="undoEdit()"><AppIcon name="undo" size="5" /></button>
-              <button :disabled="redoDisabled" title="Ctrl+Y 恢复" @click="redoEdit()"><AppIcon name="redo" size="5" /></button>
-            </div>
-            <i></i>
-            <div class="review-tools" :inert="!!tracing || !!sketching">
-              <div v-for="item in pointerTools" :key="item.key" class="review-tool" @mouseenter="dismissedToolHint = null">
-                <button type="button" :class="{ active: item.active }"
-                  :aria-describedby="'review-' + item.key + '-shortcut'"
-                  @focus="dismissedToolHint = null" @keydown.esc="dismissedToolHint = item.key" @click="item.activate">
-                  <AppIcon :name="item.icon" size="5" :title="item.label" />
-                </button>
-                <span v-show="dismissedToolHint !== item.key" :id="'review-' + item.key + '-shortcut'" class="review-tool-shortcut" role="tooltip">{{ item.hint }}</span>
-              </div>
-            </div>
-            <div class="review-zoom-controls">
-              <i></i>
-              <OfficeCanvasZoomControl :percent="zoomPercent" @zoom-out="zoom(1 / 1.2)" @zoom-in="zoom(1.2)" @update:percent="setZoomPercent" @fit="fit" />
-            </div>
-            <CanvasLayerMenu v-if="!pointCollecting" v-model:open="layerMenuOpen" id-prefix="review-underlay" align-right class="ml-1.5"
-              :min-opacity-percent="10" :original-label="store.floorPlan?.inputMode === 'manual' ? '模板原始轮廓' : '原始识别轮廓'"
-              v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity" v-model:show-outline="showOutline"
-              v-model:show-original="showOriginal" v-model:show-dimensions="showDimensions" />
-          </div>
-        </div>
+        <OfficeCanvasSpaceToolbar
+          v-model:settings-open="layerMenuOpen" v-model:show-dimensions="showDimensions" v-model:show-outline="showOutline"
+          v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity"
+          :primary="{ label: '进入房间', icon: 'enterRoom', testId: 'enter-room', disabled: !selectedId || reviewActionBlocked, ariaDisabled: !selectedId || !!enterRoomBlocker || reviewActionBlocked, title: enterRoomBlocker || '进入选中房间的家具排版与选品' }"
+          :tools="toolStates" :pointer-tools="pointerTools" :zoom-percent="zoomPercent" :inert="!!tracing || !!sketching"
+          :hide-history="readOnly" :history-blocked="historyBlocked" :undo-disabled="undoDisabled" :redo-disabled="redoDisabled"
+          :hide-settings="pointCollecting"
+          @primary="onEnterRoom" @undo="undoEdit()" @redo="redoEdit()" @zoom-out="zoom(1 / 1.2)" @zoom-in="zoom(1.2)"
+          @zoom-percent="setZoomPercent" @fit="fit()" @fit-all="fit(true)"
+        />
         <div v-if="showTraceGuide" data-testid="trace-guide-bar" class="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-accent-tint/60 px-3 py-2 text-xs">
           <div class="flex flex-wrap items-center gap-2">
             <span class="font-semibold text-accent-ink">垫图描摹引导：</span>

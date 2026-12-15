@@ -5,7 +5,7 @@ import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { DEFAULT_CHANNEL_WIDTH_MM } from '~/utils/layoutChannels'
 import { canvasZoneBounds } from '~/utils/officeCanvasView'
 import { uid } from '~/utils/helpers'
-import CanvasLayerMenu from './CanvasLayerMenu.vue'
+import type { SpaceToolbarPointerTool, SpaceToolbarToolState } from '~/types/spaceToolbar'
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
@@ -27,35 +27,11 @@ const overviewTools = [
   { key: 'reference', icon: 'reference', label: '参考图' },
 ]
 
-const designTools = [
-  { key: 'calibration', icon: 'calibrate', label: '尺寸校准', disabled: true, hint: '退出房间后可用', customIcon: true },
-  { key: 'sketch', icon: 'newRoom', label: '新建房间', disabled: true, hint: '退出房间后可用', customIcon: true },
-  { key: 'edit', icon: 'editContour', label: '编辑轮廓', disabled: true, hint: '退出房间后可用', customIcon: true },
-  { key: 'merge', icon: 'mergeSpace', label: '合并空间', disabled: true, hint: '退出房间后可用', customIcon: true },
-  { key: 'split', icon: 'splitSpace', label: '拆分空间', disabled: true, hint: '退出房间后可用', customIcon: true },
-  { key: 'subtract', icon: 'subtractSpace', label: '剔除区域', disabled: true, hint: '退出房间后可用', customIcon: true },
-  { key: 'regions', icon: 'bubbleMark', label: '泡泡标注', disabled: false, hint: '', customIcon: true },
-  { key: 'constraints', icon: 'archMark', label: '建筑标注', disabled: false, hint: '', customIcon: true },
-  { key: 'facilities', icon: 'facilityMark', label: '设施标注', disabled: false, hint: '', customIcon: true },
-  { key: 'channels', icon: 'channelMark', label: '通道标注', disabled: false, hint: '', customIcon: true },
-  { key: 'white-model', icon: 'cube', label: '3D 白模', disabled: false, hint: '', customIcon: false },
-  { key: 'render', icon: 'reference', label: 'AI 效果图', disabled: false, hint: '', customIcon: false },
-]
+const designToolKeys: string[] = []
+const annotationKeys = ['regions', 'constraints', 'facilities', 'channels'] as const
+const annotationTestIds: Record<string, string> = { regions: 'toolbar-regions', constraints: 'toolbar-constraints', facilities: 'toolbar-facilities', channels: 'toolbar-channels' }
 
-const pointerTools = [
-  { key: 'select', icon: 'cursor', label: '选择' },
-  { key: 'pan', icon: 'hand', label: '拖动' },
-]
-
-const tools = computed(() => {
-  if (mode.value !== 'design') return overviewTools
-  return designTools.filter(tool => {
-    if (props.previewInFooter && (tool.key === 'white-model' || tool.key === 'render')) return false
-    if (props.readOnly && ['constraints', 'regions', 'facilities', 'channels'].includes(tool.key)) return false
-    return true
-  })
-})
-
+const tools = computed(() => mode.value !== 'design' ? overviewTools : designToolKeys.map(key => ({ key })))
 const emit = defineEmits<{
   undo: []
   redo: []
@@ -219,153 +195,88 @@ function removeChannel(id: string) {
   saveChannels(channels.value.filter(channel => channel.id !== id))
   if (expandedChannelId.value === id) expandedChannelId.value = null
 }
+
+/** 房间排版页的按钮状态：与空间核对页共用同一个工具栏，仅按页面能力置灰。 */
+const designToolStates = computed<Record<string, SpaceToolbarToolState>>(() => {
+  const exitHint = '退出房间后可用'
+  const states: Record<string, SpaceToolbarToolState> = {
+    calibration: { disabled: true, hint: exitHint },
+    sketch: { disabled: true, hint: exitHint },
+    edit: { disabled: true, hint: exitHint },
+    merge: { disabled: true, hint: exitHint },
+    split: { disabled: true, hint: exitHint },
+    subtract: { disabled: true, hint: exitHint },
+    brush: { disabled: true, hint: '功能开发中' },
+  }
+  if (props.readOnly) {
+    states.mirror = { hidden: true }
+    states.rotate = { hidden: true }
+    return states
+  }
+  for (const key of annotationKeys) {
+    states[key] = { active: openPopover.value === key, expanded: openPopover.value === key, testId: annotationTestIds[key], activate: () => togglePopover(key) }
+  }
+  states.mirror = { disabled: !props.canMirror, hint: props.canMirror ? '' : '请先选中家具' }
+  states.rotate = { disabled: !props.canRotate, hint: props.canRotate ? '旋转 90°（空格）' : '请先选中家具', testId: 'rotate-selection', activate: () => emit('rotateFurniture') }
+  return states
+})
+const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
+  { key: 'select', icon: 'cursor', label: '选择', active: toolActive('select'), hint: '单击选择家具，按住 Shift、Ctrl 或 ⌘ 可多选。在空白处拖出选框，拖动任一已选家具可一起移动。', activate: () => { tool.value = 'select' } },
+  { key: 'pan', icon: 'hand', label: '拖动', active: toolActive('pan'), hint: '先点击画布，再按住空格用左键拖动，也可用中键拖动', activate: () => { tool.value = 'pan' } },
+])
 </script>
 
 <template>
-  <div ref="rootElement" class="relative flex min-h-14 flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-white px-3.5 py-2">
-    <button
+  <div ref="rootElement" :class="mode === 'design' ? 'relative flex-none bg-white' : 'relative flex min-h-14 flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-white px-3.5 py-2'">
+    <OfficeCanvasSpaceToolbar
       v-if="mode === 'design'"
-      type="button"
-      class="flex flex-none flex-col items-center gap-0.5 rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-accent-ink transition hover:bg-accent-tint"
-      data-testid="exit-room"
-      aria-label="退出房间"
-      title="退出房间，返回全层空间视图"
-      @click="emit('exitRoom')"
+      v-model:settings-open="layersOpen" v-model:show-dimensions="showDimensions" v-model:show-outline="showOutline"
+      v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity"
+      :primary="{ label: '退出房间', icon: 'exitRoom', testId: 'exit-room', title: '退出房间，返回全层空间视图' }"
+      :tools="designToolStates" :pointer-tools="designPointerTools" :zoom-percent="props.zoomPercent ?? Math.round(store.zoom * 100)"
+      :history-blocked="historyBlocked" :undo-disabled="!store.undoStack.length || historyBlocked" :redo-disabled="!store.redoStack.length || historyBlocked"
+      @primary="emit('exitRoom')" @undo="emit('undo')" @redo="emit('redo')" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')"
+      @zoom-percent="emit('zoomPercent', $event)" @fit="emit('fit')" @fit-all="emit('fit')" @mirror="emit('mirror', $event)"
     >
-      <span>退出房间</span>
-      <OfficeCanvasSpaceToolbarIcon name="exitRoom" :size="18" />
-    </button>
-    <div v-if="mode === 'design'" class="mx-1 h-5 w-px bg-[#e7e4dc]" aria-hidden="true" />
-    <div class="flex min-w-0 max-w-full flex-wrap items-center gap-1">
-      <template v-for="t in tools" :key="t.key">
-        <div v-if="mode === 'design' && (t.key === 'sketch' || (t.key === 'regions' && !props.readOnly))" class="mx-1 h-5 w-px self-center bg-[#e7e4dc]" aria-hidden="true" />
-        <button
-          type="button"
-          :disabled="mode === 'design' && t.disabled"
-          :title="mode === 'design' && t.disabled ? t.hint : undefined"
-          :class="[
-            'flex flex-col items-center gap-0.5 px-2 py-1.5 min-w-[48px] text-[11px] transition',
-            mode === 'design' && t.disabled
-              ? 'rounded-md text-muted opacity-40 cursor-not-allowed'
-              : (openPopover === t.key || (mode !== 'design' && toolActive(t.key)))
-                ? 'rounded-t-md bg-accent-tint text-accent-ink font-semibold border-b-2 border-accent'
-                : 'rounded-md text-muted hover:bg-accent-tint',
-          ]"
-          :data-testid="t.key === 'constraints' ? 'toolbar-constraints' : t.key === 'channels' ? 'toolbar-channels' : t.key === 'regions' ? 'toolbar-regions' : t.key === 'facilities' ? 'toolbar-facilities' : undefined"
-          :aria-expanded="t.key === 'constraints' || t.key === 'channels' || t.key === 'regions' || t.key === 'facilities' ? openPopover === t.key : undefined"
-          @click="t.disabled ? undefined : t.key === 'render' ? emit('render') : t.key === 'white-model' ? emit('whiteModel') : t.key === 'constraints' || t.key === 'channels' || t.key === 'regions' || t.key === 'facilities' ? togglePopover(t.key) : tool = t.key"
-        >
-          <span>{{ t.label }}</span>
-          <OfficeCanvasSpaceToolbarIcon v-if="'customIcon' in t && t.customIcon" :name="t.icon" :size="18" />
-          <AppIcon v-else :name="t.icon" size="3.5" />
-        </button>
-      </template>
-      <template v-if="mode === 'design' && !props.readOnly">
-        <div class="mx-1 h-5 w-px self-center bg-[#e7e4dc]" aria-hidden="true" />
-        <div class="flex flex-col items-center gap-0.5 px-1.5 py-1 text-[11px] text-muted" :class="{ 'opacity-40': !props.canMirror }">
-          <span>镜像</span>
-          <div class="flex items-center gap-0.5">
-            <button
-              type="button"
-              class="rounded p-0.5 transition hover:bg-accent-tint hover:text-accent-ink disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted"
-              data-testid="mirror-selection"
-              :disabled="!props.canMirror"
-              :title="props.canMirror ? '水平镜像' : '请先选中家具'"
-              aria-label="水平镜像"
-              @click="emit('mirror', 'x')"
-            >
-              <OfficeCanvasSpaceToolbarIcon name="mirrorH" :size="16" />
-            </button>
-            <button
-              type="button"
-              class="rounded p-0.5 transition hover:bg-accent-tint hover:text-accent-ink disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted"
-              data-testid="mirror-y-selection"
-              :disabled="!props.canMirror"
-              :title="props.canMirror ? '垂直镜像' : '请先选中家具'"
-              aria-label="垂直镜像"
-              @click="emit('mirror', 'y')"
-            >
-              <OfficeCanvasSpaceToolbarIcon name="mirrorV" :size="16" />
-            </button>
-          </div>
-        </div>
-        <button
-          type="button"
-          class="flex flex-col items-center gap-0.5 rounded-md px-2 py-1.5 min-w-[44px] text-[11px] text-muted transition hover:bg-accent-tint hover:text-accent-ink disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted"
-          data-testid="rotate-selection"
-          :disabled="!props.canRotate"
-          :title="props.canRotate ? '旋转 90°（空格）' : '请先选中家具'"
-          @click="emit('rotateFurniture')"
-        >
-          <span>旋转</span>
-          <OfficeCanvasSpaceToolbarIcon name="rotate90" :size="18" />
-        </button>
-      </template>
-    </div>
-    <div class="ml-auto flex flex-wrap items-center gap-1 text-sm">
-      <button class="flex flex-col items-center gap-0.5 rounded-md px-2 py-1.5 text-[11px] text-muted hover:bg-accent-tint disabled:opacity-40 disabled:hover:bg-transparent" aria-label="撤销" title="Ctrl+Z 撤销" :disabled="!store.undoStack.length || historyBlocked" @click="emit('undo')">
-        <AppIcon name="undo" size="3.5" />
-        <span>撤销</span>
-      </button>
-      <button class="flex flex-col items-center gap-0.5 rounded-md px-2 py-1.5 text-[11px] text-muted hover:bg-accent-tint disabled:opacity-40 disabled:hover:bg-transparent" aria-label="恢复" title="Ctrl+Y 恢复" :disabled="!store.redoStack.length || historyBlocked" @click="emit('redo')">
-        <AppIcon name="redo" size="3.5" />
-        <span>恢复</span>
-      </button>
-      <template v-if="mode === 'design'">
-        <div class="mx-1 h-5 w-px bg-[#e7e4dc]" aria-hidden="true" />
-        <div v-for="t in pointerTools" :key="t.key" class="flex items-stretch"
-          :class="{ 'group/pan relative': t.key === 'pan', 'group/select relative': t.key === 'select' }"
-          @mouseenter="t.key === 'select' && (selectionHelpDismissed = false)">
-          <button
-            type="button"
-            :class="[
-              'flex flex-col items-center gap-0.5 px-2 py-1.5 min-w-[44px] text-[11px] transition',
-              toolActive(t.key)
-                ? 'rounded-t-md bg-accent-tint text-accent-ink font-semibold border-b-2 border-accent'
-                : 'rounded-md text-muted hover:bg-accent-tint',
-              t.key === 'pan' && 'peer/pan',
-              t.key === 'select' && 'peer/select',
-            ]"
-            :aria-label="t.key === 'pan' ? t.label : undefined"
-            :aria-describedby="t.key === 'pan' ? 'layout-pan-shortcut' : t.key === 'select' ? 'canvas-selection-help' : undefined"
-            @focus="t.key === 'select' && (selectionHelpDismissed = false)"
-            @keydown.esc="t.key === 'select' && (selectionHelpDismissed = true)"
-            @click="tool = t.key"
-          >
-            <AppIcon :name="t.icon" size="3.5" />
-            <span>{{ t.label }}</span>
-          </button>
-          <p v-if="t.key === 'pan'" id="layout-pan-shortcut" role="tooltip"
-            class="invisible absolute right-0 top-full z-30 w-56 border border-line bg-white px-2.5 py-2 text-[11px] leading-relaxed text-muted shadow-sm group-hover/pan:visible peer-focus-visible/pan:visible">
-            先点击画布，再按住空格用左键拖动，也可用中键拖动
-          </p>
-          <p v-if="t.key === 'select'" v-show="!selectionHelpDismissed" id="canvas-selection-help" role="tooltip"
-            class="invisible absolute right-0 top-full z-30 w-56 border border-line bg-white px-2.5 py-2 text-[11px] leading-relaxed text-muted shadow-sm group-hover/select:visible peer-focus-visible/select:visible">
-            单击选择家具，按住 Shift、Ctrl 或 ⌘ 可多选。在空白处拖出选框，拖动任一已选家具可一起移动。
-          </p>
-        </div>
-        <div class="mx-1 h-5 w-px bg-[#e7e4dc]" aria-hidden="true" />
-        <button type="button"
-          class="flex flex-none flex-col items-center gap-0.5 rounded-md px-2 py-1.5 text-[11px] transition"
-          :class="openPopover === 'floorReferences' ? 'bg-accent-tint text-accent-ink font-semibold' : 'text-muted hover:bg-accent-tint'"
+      <template #extras>
+        <button type="button" class="flex flex-none flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] leading-[1.2] transition"
+          :class="openPopover === 'floorReferences' ? 'bg-accent-tint text-accent-ink font-semibold' : 'text-[rgb(100,106,115)] hover:bg-accent-tint'"
           data-testid="toolbar-floor-references" :aria-expanded="openPopover === 'floorReferences'" aria-label="当前楼层参考图列表"
           @click="togglePopover('floorReferences')">
-          <AppIcon name="reference" size="3.5" />
           <span>参考图</span>
+          <AppIcon name="reference" size="5" />
         </button>
-        <button class="px-2 py-1.5 rounded-md text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': showDimensions }"
+        <button class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': showDimensions }"
           :aria-pressed="showDimensions" aria-label="尺寸标注" @click="showDimensions = !showDimensions">尺寸</button>
-        <button v-if="!props.previewInFooter" class="px-2 py-1.5 rounded-md text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
-        <button class="px-2 py-1.5 rounded-md text-[11px] border border-line" aria-label="旋转场景视图" title="顺时针旋转视图 90°，不改变排版" @click="emit('rotate', 90)">↻ {{ props.viewRotation || 0 }}°</button>
-        <button v-if="props.viewRotation" class="px-2 py-1.5 rounded-md text-[11px] border border-line" aria-label="复位场景视图" @click="emit('rotate', -props.viewRotation)">复位</button>
+        <button v-if="!props.previewInFooter" class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
+        <button class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" aria-label="旋转场景视图" title="顺时针旋转视图 90°，不改变排版" @click="emit('rotate', 90)">↻ {{ props.viewRotation || 0 }}°</button>
+        <button v-if="props.viewRotation" class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" aria-label="复位场景视图" @click="emit('rotate', -props.viewRotation)">复位</button>
+        <template v-if="!props.previewInFooter">
+          <button type="button" class="flex flex-none flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] leading-[1.2] text-[rgb(100,106,115)] hover:bg-accent-tint" @click="emit('whiteModel')"><span>3D 白模</span><AppIcon name="cube" size="5" /></button>
+          <button type="button" class="flex flex-none flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] leading-[1.2] text-[rgb(100,106,115)] hover:bg-accent-tint" @click="emit('render')"><span>AI 效果图</span><AppIcon name="reference" size="5" /></button>
+        </template>
       </template>
-      <div class="flex flex-none items-center gap-1">
-        <OfficeCanvasZoomControl :percent="props.zoomPercent ?? Math.round(store.zoom * 100)" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')" @update:percent="emit('zoomPercent', $event)" @fit="emit('fit')" />
-        <CanvasLayerMenu v-if="mode === 'design' && props.hasDrawingUnderlay" v-model:open="layersOpen" id-prefix="design-underlay" align-right
-          v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity"
-          v-model:show-outline="showOutline" v-model:show-original="showOriginal" />
+    </OfficeCanvasSpaceToolbar>
+    <template v-else>
+      <div class="flex min-w-0 max-w-full flex-wrap items-center gap-1">
+        <button v-for="t in tools" :key="t.key" type="button"
+          :class="['flex flex-col items-center gap-[5px] px-2 py-[7px] min-w-[48px] text-[10px] leading-[1.2] transition', toolActive(t.key) ? 'rounded-t-md bg-accent-tint text-accent-ink font-semibold border-b-2 border-accent' : 'rounded-md text-[rgb(100,106,115)] hover:bg-accent-tint']"
+          @click="tool = t.key">
+          <span>{{ (t as { label: string }).label }}</span>
+          <AppIcon :name="(t as { icon: string }).icon" size="5" />
+        </button>
       </div>
-    </div>
+      <div class="ml-auto flex flex-wrap items-center gap-1 text-sm">
+        <button class="flex flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] text-[rgb(100,106,115)] hover:bg-accent-tint disabled:opacity-40 disabled:hover:bg-transparent" aria-label="撤销" title="Ctrl+Z 撤销" :disabled="!store.undoStack.length || historyBlocked" @click="emit('undo')"><AppIcon name="undo" size="5" /></button>
+        <button class="flex flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] text-[rgb(100,106,115)] hover:bg-accent-tint disabled:opacity-40 disabled:hover:bg-transparent" aria-label="恢复" title="Ctrl+Y 恢复" :disabled="!store.redoStack.length || historyBlocked" @click="emit('redo')"><AppIcon name="redo" size="5" /></button>
+        <button type="button" class="flex flex-none flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] leading-[1.2] transition"
+          :class="openPopover === 'floorReferences' ? 'bg-accent-tint text-accent-ink font-semibold' : 'text-[rgb(100,106,115)] hover:bg-accent-tint'"
+          data-testid="toolbar-floor-references" :aria-expanded="openPopover === 'floorReferences'" aria-label="当前楼层参考图列表" @click="togglePopover('floorReferences')">
+          <span>参考图</span><AppIcon name="reference" size="5" />
+        </button>
+        <OfficeCanvasZoomControl :percent="props.zoomPercent ?? Math.round(store.zoom * 100)" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')" @update:percent="emit('zoomPercent', $event)" @fit="emit('fit')" />
+      </div>
+    </template>
     <div v-if="openPopover === 'floorReferences'" class="absolute right-2 top-full z-30 flex max-h-72 w-64 flex-col overflow-hidden border border-line bg-white p-2 text-[11px] text-[#5f5b56]" :style="{ maxHeight: floorReferenceMaxHeight }" data-testid="floor-reference-popover" @click.stop>
       <strong class="block flex-none px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>
       <div v-if="floorReferenceImages.length" class="grid min-h-0 grid-cols-1 gap-2 overflow-y-auto" data-testid="floor-reference-list">

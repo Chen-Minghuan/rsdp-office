@@ -90,7 +90,8 @@
 .review-toolbar :where(.review-tools, .review-history, .review-zoom-controls) button { display:inline-flex; align-items:center; gap:5px; padding:9px 10px; color:var(--color-muted); border:0; border-radius:6px; font-size:11px; white-space:nowrap; }
 .review-tool { position:relative; }
 .review-toolbar .review-tool > button { flex-direction:column; gap:3px; padding:7px 8px; }
-.review-tool-mirror { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; padding:7px 8px; color:var(--color-muted); font-size:11px; opacity:.38; cursor:not-allowed; }
+.review-tool-mirror { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; padding:7px 8px; color:var(--color-muted); font-size:11px; }
+.review-tool-mirror.is-disabled { opacity:.38; cursor:not-allowed; }
 .review-mirror-icons { display:flex; align-items:center; gap:2px; }
 .review-toolbar .review-mirror-icons button { padding:1px 2px; border:0; background:transparent; }
 .review-toolbar .review-tool > button, .review-enter-room, .review-tool-mirror { font-size:10px; line-height:1.2; gap:5px; }
