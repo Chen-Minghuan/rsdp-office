@@ -38,7 +38,7 @@ const legacyDraft = {
 async function openProject(page, projectName, floorName) {
   const projects = page.getByRole('region', { name: '项目列表', exact: true })
   await projects.getByRole('button', { name: `进入项目 ${projectName}`, exact: true }).first().click()
-  await page.getByRole('link', { name: '上传或识别图纸', exact: true }).click()
+  await page.getByRole('button', { name: '上传楼层图纸', exact: true }).click()
   await page.getByRole('heading', { name: `${floorName} · 上传办公图纸`, exact: true }).waitFor()
 }
 

@@ -134,18 +134,18 @@ const floorPlanPreview = computed(() => sameOriginAssetUrl(
   store.floorPlan?.previewUrl || store.floorPlan?.referenceImageUrl || store.floorPlan?.imageUrl || '',
 ))
 
-/** 图纸卡片：以图片横向展示，无预览时使用占位图，保证始终以图片呈现。 */
-const drawingCards = computed(() => store.files.length
-  ? store.files.map(file => {
-      const matchesPlan = drawingMatchesPlan(file, store.floorPlan)
-      return {
-        key: file.drawingId || file.name,
-        name: file.name,
-        image: matchesPlan && floorPlanPreview.value ? floorPlanPreview.value : floorPlanPlaceholder,
-        status: matchesPlan ? drawingStatus.value : '待识别',
-      }
-    })
-  : [{ key: 'placeholder', name: '', image: floorPlanPlaceholder, status: '' }])
+/** 图纸卡片：仅展示当前楼层的第一张图纸，以图片呈现，无预览时使用占位图。 */
+const drawingCards = computed(() => {
+  const file = drawing.value
+  if (!file) return [{ key: 'placeholder', name: '', image: floorPlanPlaceholder, status: '' }]
+  const matchesPlan = drawingMatchesPlan(file, store.floorPlan)
+  return [{
+    key: file.drawingId || file.name,
+    name: file.name,
+    image: matchesPlan && floorPlanPreview.value ? floorPlanPreview.value : floorPlanPlaceholder,
+    status: matchesPlan ? drawingStatus.value : '待识别',
+  }]
+})
 
 /** 点击图纸卡片后的放大预览。 */
 const previewImage = ref<{ src: string; alt: string } | null>(null)
@@ -212,40 +212,6 @@ function roomRoute(zoneId: string) {
       </div>
     </section>
 
-    <section class="grid gap-5 md:grid-cols-2" aria-label="当前楼层图纸与楼层参考图">
-      <div class="min-w-0">
-        <h3 class="mb-2 text-sm font-semibold">当前楼层图纸</h3>
-        <div class="flex min-w-0 items-center gap-3">
-          <ul class="media-strip flex min-w-0 flex-1 gap-3 overflow-x-auto pb-1" data-testid="project-overview-drawing">
-            <li v-for="card in drawingCards" :key="card.key" class="w-44 shrink-0 border border-neutral-200 bg-white">
-              <button v-if="card.name" type="button" class="block w-full cursor-zoom-in" :aria-label="`放大${card.name}`"
-                @click="previewImage = { src: card.image, alt: card.name }">
-                <img :src="card.image" :alt="card.name" loading="lazy"
-                  class="aspect-[4/3] w-full bg-neutral-50 object-contain">
-              </button>
-              <img v-else :src="card.image" alt="尚未上传图纸" loading="lazy"
-                class="aspect-[4/3] w-full bg-neutral-50 object-contain">
-              <div v-if="card.name" class="px-2 py-1 text-xs leading-5">
-                <p class="truncate text-neutral-900">{{ card.name }}</p>
-                <p v-if="card.status" class="text-neutral-600">{{ card.status }}</p>
-              </div>
-              <p v-else class="px-2 py-1 text-xs leading-5 text-neutral-600">尚未上传图纸</p>
-            </li>
-          </ul>
-          <NuxtLink :to="projectDrawingRoute(floorId)" aria-label="上传或识别图纸" title="上传或识别图纸"
-            class="drawing-upload-button inline-flex h-10 w-10 shrink-0 items-center justify-center bg-[#693299] text-white hover:bg-[#55277e]">
-            <AppIcon name="plus" size="7" />
-          </NuxtLink>
-        </div>
-      </div>
-      <div class="min-w-0 border-neutral-400 text-sm md:border-l-2 md:pl-5">
-        <ProjectReferenceImagesEditor :images="floorReferences" heading="楼层参考图" list-mode="cards"
-          :disabled="!canEditProject || referenceSaving" data-testid="floor-reference-editor" @update:images="saveFloorReferences" />
-        <p v-if="referenceSaving" class="mt-1 text-xs text-neutral-600">正在保存…</p>
-        <p v-if="referenceSaveError" role="alert" class="mt-1 text-xs text-red-700">{{ referenceSaveError }}</p>
-      </div>
-    </section>
-
     <section aria-labelledby="planning-heading">
       <div class="flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-neutral-300 pb-3">
         <h2 id="planning-heading" class="text-xl font-semibold">空间规划</h2>
@@ -258,7 +224,35 @@ function roomRoute(zoneId: string) {
       </div>
 
       <div class="min-w-0 pt-4">
-        <div class="min-w-0 space-y-5">
+        <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
+          <div class="min-w-0 space-y-5">
+          <section class="grid gap-5 md:grid-cols-[13rem_minmax(0,1fr)]" aria-label="当前楼层图纸与楼层参考图">
+            <div class="min-w-0">
+              <h3 class="mb-2 text-sm font-semibold">当前楼层图纸</h3>
+              <ul class="media-strip flex min-w-0 gap-3 overflow-x-auto pb-1" data-testid="project-overview-drawing">
+                <li v-for="card in drawingCards" :key="card.key" class="w-44 shrink-0 border border-neutral-200 bg-white">
+                  <button v-if="card.name" type="button" class="block w-full cursor-zoom-in" :aria-label="`放大${card.name}`"
+                    @click="previewImage = { src: card.image, alt: card.name }">
+                    <img :src="card.image" :alt="card.name" loading="lazy"
+                      class="aspect-[4/3] w-full bg-neutral-50 object-contain">
+                  </button>
+                  <img v-else :src="card.image" alt="尚未上传图纸" loading="lazy"
+                    class="aspect-[4/3] w-full bg-neutral-50 object-contain">
+                  <div v-if="card.name" class="px-2 py-1 text-xs leading-5">
+                    <p class="truncate text-neutral-900">{{ card.name }}</p>
+                    <p v-if="card.status" class="text-neutral-600">{{ card.status }}</p>
+                  </div>
+                  <p v-else class="px-2 py-1 text-xs leading-5 text-neutral-600">尚未上传图纸</p>
+                </li>
+              </ul>
+            </div>
+            <div class="min-w-0 border-neutral-400 text-sm md:border-l-2 md:pl-5">
+              <ProjectReferenceImagesEditor :images="floorReferences" heading="楼层参考图" list-mode="cards"
+                :disabled="!canEditProject || referenceSaving" data-testid="floor-reference-editor" @update:images="saveFloorReferences" />
+              <p v-if="referenceSaving" class="mt-1 text-xs text-neutral-600">正在保存…</p>
+              <p v-if="referenceSaveError" role="alert" class="mt-1 text-xs text-red-700">{{ referenceSaveError }}</p>
+            </div>
+          </section>
           <div v-if="zoneRows.length" class="overflow-x-auto">
             <table class="w-full min-w-[29rem] border-collapse text-left text-sm" aria-label="当前楼层房间进度">
               <thead class="text-neutral-600">
@@ -281,6 +275,19 @@ function roomRoute(zoneId: string) {
             </table>
           </div>
           <p v-else class="preview-message">当前楼层暂无空间。可上传图纸识别，或前往空间设计进行手绘。</p>
+          </div>
+          <aside class="min-w-0 self-stretch" aria-label="楼层图纸上传">
+            <button type="button" aria-label="上传楼层图纸" data-testid="floor-drawing-upload-entry"
+              class="drawing-upload-panel block w-full cursor-pointer overflow-hidden rounded-xl border border-neutral-300 bg-white text-center text-neutral-900 transition-colors active:border-[#693299]"
+              @click="navigateTo(projectDrawingRoute(floorId))">
+              <span class="flex flex-col items-center px-4 pb-5 pt-5">
+                <span class="text-2xl font-bold leading-tight tracking-wide">平面图</span>
+                <span class="mt-2 text-sm font-bold leading-5">点击或拖放以更换图纸</span>
+                <span class="text-xs leading-5">一次只能上传一张图纸（&lt;10mb）</span>
+                <span class="text-xs leading-5">支持PDF、PNG、JPG、DWG、DXF</span>
+              </span>
+            </button>
+          </aside>
         </div>
       </div>
     </section>
@@ -299,8 +306,6 @@ function roomRoute(zoneId: string) {
 th, td { padding: 0.65rem 0.5rem; }
 .media-strip { scrollbar-width: none; -ms-overflow-style: none; }
 .media-strip::-webkit-scrollbar { display: none; width: 0; height: 0; }
-.drawing-upload-button { border-radius: 999px !important; }
-.drawing-upload-button :deep(svg) { stroke-width: 3; }
 
 @media (max-width: 520px) {
   table { min-width: 0; font-size: 0.75rem; }

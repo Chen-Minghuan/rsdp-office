@@ -676,7 +676,7 @@ try {
   await drawingLightbox.waitFor({ state: 'detached' })
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '放大first.png',
     '关闭图纸放大预览后焦点应回到图纸卡片')
-  await page.getByRole('link', { name: '上传或识别图纸', exact: true }).click()
+  await page.getByRole('button', { name: '上传楼层图纸', exact: true }).click()
   await projectTree.getByRole('button', { name: '＋ 新建项目', exact: true }).click()
   await page.getByRole('heading', { name: '创建办公项目', exact: true }).waitFor()
   await page.getByRole('button', { name: '关闭创建项目', exact: true }).click()

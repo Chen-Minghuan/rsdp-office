@@ -1110,7 +1110,7 @@ try {
     '不同项目始终显示同一张前端固定参考图')
   await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
   await projectList.getByRole('button', { name: '进入项目 默认办公项目', exact: true }).click()
-  const drawingLink = workbench.getByRole('link', { name: '上传或识别图纸', exact: true })
+  const drawingLink = workbench.getByRole('button', { name: '上传楼层图纸', exact: true })
   await drawingLink.click()
   await heading('默认楼层 · 上传办公图纸')
   await page.getByTestId('start-hand-drawing').waitFor()
