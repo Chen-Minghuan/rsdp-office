@@ -168,7 +168,7 @@ public class OfficeService {
             }
         }
         if ("design".equals(request.getMode())) {
-            OfficeCanvasReviewPolicy.requireLayoutReady(objects, request.getDesignZoneId());
+            OfficeCanvasReviewPolicy.requireZoneLayoutReady(objects, request.getDesignZoneId());
         }
         String projectId = request.getProjectId();
         projectService.requireFloor(projectId);
@@ -198,7 +198,7 @@ public class OfficeService {
         boolean enteringDesign = "design".equals(request.getMode())
             && (latest == null || !"design".equals(latest.getMode()));
         if (enteringDesign) {
-            OfficeCanvasReviewPolicy.requireSpacesReviewConfirmed(objects);
+            OfficeCanvasReviewPolicy.requireZoneReviewConfirmed(objects, request.getDesignZoneId());
         }
 
         OfficeCanvas canvas = new OfficeCanvas();
@@ -261,7 +261,6 @@ public class OfficeService {
             }
             zone.set("reviewConfirmation", previousConfirmation);
         }
-        OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(objects);
     }
 
     public List<CartItemDto> listCart(String projectId) {
@@ -569,7 +568,6 @@ public class OfficeService {
         dto.setDesignZoneId(c.getDesignZoneId());
         var objects = readJsonList(c.getObjectsJson());
         JsonNode displayObjects = objectMapper.valueToTree(objects);
-        OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(displayObjects);
         // 快照可能来自旧系数或其他身份。只在响应副本中去价，前端从楼层选品接口取得当前价格。
         if (accessService.enforcementEnabled() || OfficeProjectAccessService.isFactorySales(accessService.currentUserOrNull())) {
             RenderPreviewScene.removeSelectionPrices(displayObjects);
@@ -580,8 +578,8 @@ public class OfficeService {
         dto.setBlank(c.getBlank());
         if ("design".equals(dto.getMode())) {
             try {
-                OfficeCanvasReviewPolicy.requireLayoutReady(objectMapper.valueToTree(dto.getObjects()), dto.getDesignZoneId());
-                OfficeCanvasReviewPolicy.requireSpacesReviewConfirmed(objectMapper.valueToTree(dto.getObjects()));
+                OfficeCanvasReviewPolicy.requireZoneLayoutReady(objectMapper.valueToTree(dto.getObjects()), dto.getDesignZoneId());
+                OfficeCanvasReviewPolicy.requireZoneReviewConfirmed(objectMapper.valueToTree(dto.getObjects()), dto.getDesignZoneId());
             } catch (BusinessException invalidDraft) {
                 dto.setMode("overview");
                 dto.setDesignZoneId(null);

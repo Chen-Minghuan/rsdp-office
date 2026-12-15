@@ -54,7 +54,6 @@ public class OfficeSpaceReviewService {
             throw new BusinessException("空间不存在或已被删除");
         }
         OfficeCanvasReviewPolicy.requireZoneValid(target);
-        OfficeCanvasReviewPolicy.requireZoneNoOverlapWithOthers(target, objects);
 
         String confirmSource = resolveConfirmSource(request);
         JsonNode snapshot = OfficeSpaceReviewSupport.snapshot(objectMapper, target);
@@ -98,7 +97,7 @@ public class OfficeSpaceReviewService {
         List<SpaceReviewConfirmResult> confirmed = new ArrayList<>();
         List<SpaceReviewConfirmResult> alreadyConfirmed = new ArrayList<>();
         List<SpaceReviewConfirmAllResult.Failure> failed = new ArrayList<>();
-        boolean invalidated = OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(objects);
+        boolean invalidated = false;
         boolean anyZone = false;
         for (JsonNode node : objects) {
             if (!(node instanceof ObjectNode zone) || !"zone".equals(zone.path("kind").asText())) {
@@ -110,7 +109,6 @@ public class OfficeSpaceReviewService {
             JsonNode existing = zone.path("reviewConfirmation");
             try {
                 OfficeCanvasReviewPolicy.requireZoneValid(zone);
-                OfficeCanvasReviewPolicy.requireZoneNoOverlapWithOthers(zone, objects);
             } catch (BusinessException invalid) {
                 SpaceReviewConfirmAllResult.Failure failure = new SpaceReviewConfirmAllResult.Failure();
                 failure.setSpaceId(spaceId);
