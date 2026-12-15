@@ -10,15 +10,18 @@ import com.rsdp.officeproduct.importer.office.service.OfficeCatalogAccess;
 import com.rsdp.officeproduct.importer.service.DictService;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -106,7 +109,128 @@ class SharedDealerCatalogPostgresTest {
 
     SaveRequest fresh(String model) {
         return new SaveRequest(UUID.randomUUID(), List.of(new Input(null, null, "新增 " + model, "TB", "", model,
-            List.of(new Variant(null, "标准", new BigDecimal("1200"), new BigDecimal("600"), null, null, "胡桃色", "板材", new BigDecimal("200"))), List.of())));
+            List.of(new Variant(null, "标准", new BigDecimal("1200"), new BigDecimal("600"), null, null, "胡桃色", "板材", null)), List.of())));
+    }
+
+    private SaveRequest pricedEdit(String product, BigDecimal sale, BigDecimal factory) {
+        var original = edit(product, "资料修改").products().getFirst();
+        var variant = original.variants().getFirst().withPrices(sale, factory);
+        return new SaveRequest(UUID.randomUUID(), List.of(new Input(product, original.revision(), original.name(),
+            original.categoryCode(), original.factoryCode(), original.factoryModel(), List.of(variant), original.images())));
+    }
+
+    @Test void onlyDedicatedEntryMaySetBothPricesAndSharedCatalogHidesCosts() throws Exception {
+        var actor = users.currentUser();
+        actor.setUserId("MEMBER");
+        actor.setRole("DATA_ENTRY");
+        var sale = new BigDecimal("1088.30");
+        var cost = new BigDecimal("653.05");
+        var write = pricedEdit("PA", sale, cost);
+        transaction.executeWithoutResult(status -> products.save(write));
+        var stored = products.detail("PA").variants().getFirst();
+        assertEquals(cost, stored.factoryPrice());
+        assertEquals(sale, stored.referencePrice());
+        assertEquals(sale, products.list(1, "MODEL-A").products().getFirst().minReferencePrice());
+        assertNull(products.detailInWorkspace("A", "PA", false).variants().getFirst().factoryPrice());
+        assertFalse(jdbc.queryForObject("select coalesce(bool_or(payload::text like '%653.05%'),false) from office_product_outbox", Boolean.class));
+        assertThrows(BusinessException.class, () -> transaction.executeWithoutResult(status ->
+            products.save(pricedEdit("PA", sale, new BigDecimal("1.005")))));
+
+        actor.setRole("USER");
+        actor.setProductEntryEnabled(true);
+        assertFalse(products.detail("PA").canWrite());
+        assertFalse(new ObjectMapper().writeValueAsString(products.detail("PA")).contains("factoryPrice"));
+        assertThrows(AccessDeniedException.class, () -> transaction.executeWithoutResult(status ->
+            products.save(pricedEdit("PA", sale, cost))));
+        assertThrows(AccessDeniedException.class, () -> transaction.executeWithoutResult(status ->
+            products.save(pricedEdit("PA", BigDecimal.ONE, null))));
+        assertThrows(AccessDeniedException.class, () -> transaction.executeWithoutResult(status ->
+            products.save(pricedEdit("PA", null, null))));
+        login("C");
+        assertEquals(sale, products.detail("PA").variants().getFirst().referencePrice());
+        assertNull(products.detail("PA").variants().getFirst().factoryPrice());
+        assertThrows(AccessDeniedException.class, () -> transaction.executeWithoutResult(status ->
+            products.save(pricedEdit("PA", BigDecimal.ONE, null))));
+        transaction.executeWithoutResult(status -> products.save(edit("PA", "不改两价")));
+        assertEquals(cost, jdbc.queryForObject("select factory_price from office_product_variant where product_id='PA'", BigDecimal.class));
+        assertEquals(sale, products.detail("PA").variants().getFirst().referencePrice());
+        var unpriced = fresh("UNAUTHORIZED").products().getFirst();
+        var attempted = new Input(null, null, unpriced.name(), unpriced.categoryCode(), null, unpriced.factoryModel(),
+            List.of(unpriced.variants().getFirst().withPrices(sale, cost)), List.of());
+        assertThrows(AccessDeniedException.class, () -> transaction.executeWithoutResult(status ->
+            products.save(new SaveRequest(UUID.randomUUID(), List.of(attempted)))));
+        assertTrue(products.list(1, "UNAUTHORIZED").products().isEmpty());
+    }
+
+    @Test void revocationMigrationClearsOnlyDealerStaffFlagsAndCanRunAgain() {
+        var migration = new ResourceDatabasePopulator(new ClassPathResource("db/migrations/20261211_revoke_dealer_staff_product_entry.sql"));
+        transaction.executeWithoutResult(status -> {
+            jdbc.update("update office_user set product_entry_enabled=true where user_id='MEMBER'");
+            jdbc.update("""
+                insert into office_user (user_id, username, password_hash, display_name, role, workspace_id, source, product_entry_enabled)
+                values ('FACTORY-STAFF', 'factory-staff', 'unused', '工厂员工', 'USER', 'F', null, true),
+                       ('ENTRY-A', 'entry-a', 'unused', '专职录入员', 'DATA_ENTRY', 'A', 'DATA_ENTRY', true)
+                """);
+            var db = java.util.Objects.requireNonNull(jdbc.getDataSource());
+            migration.execute(db);
+            migration.execute(db);
+            assertFalse(Boolean.TRUE.equals(jdbc.queryForObject("select product_entry_enabled from office_user where user_id='MEMBER'", Boolean.class)));
+            assertEquals(2, jdbc.queryForObject("""
+                select count(*) from office_user where user_id in ('FACTORY-STAFF','ENTRY-A') and product_entry_enabled
+                """, Integer.class));
+            status.setRollbackOnly();
+        });
+    }
+
+    @Test void missingPricesPreserveBothValuesAndOnlyEntryMayExplicitlyClear() throws Exception {
+        var user = users.currentUser();
+        user.setRole("DATA_ENTRY");
+        user.setUserId("MEMBER");
+        var sale = new BigDecimal("799.99");
+        var factory = new BigDecimal("421.50");
+        transaction.executeWithoutResult(status -> products.save(pricedEdit("PA", sale, factory)));
+        var mapper = new ObjectMapper();
+        var legacyEdit = mapper.valueToTree(pricedEdit("PA", null, null));
+        assertFalse(legacyEdit.toString().contains("factoryPrice"));
+        assertFalse(legacyEdit.toString().contains("referencePrice"));
+        var request = mapper.treeToValue(legacyEdit, SaveRequest.class);
+        transaction.executeWithoutResult(status -> products.save(request));
+        var stored = products.detail("PA").variants().getFirst();
+        assertEquals(sale, stored.referencePrice());
+        assertEquals(factory, stored.factoryPrice());
+
+        var clear = mapper.valueToTree(pricedEdit("PA", null, null));
+        ((com.fasterxml.jackson.databind.node.ObjectNode) clear.at("/products/0/variants/0")).put("clearFactoryPrice", true);
+        var clearRequest = mapper.treeToValue(clear, SaveRequest.class);
+        user.setRole("USER");
+        user.setProductEntryEnabled(true);
+        assertThrows(AccessDeniedException.class, () -> transaction.executeWithoutResult(status -> products.save(clearRequest)));
+        user.setRole("DATA_ENTRY");
+        transaction.executeWithoutResult(status -> products.save(clearRequest));
+        var cleared = products.detail("PA").variants().getFirst();
+        assertNull(cleared.factoryPrice());
+        assertEquals(sale, cleared.referencePrice());
+    }
+
+    @Test void selectedProductsAndFactoryPricesUseProjectWorkspaceAndRequireActiveListedVariants() {
+        jdbc.update("update office_product_variant set factory_price=123.45 where product_id in ('PA','PF')");
+        var catalog = new LocalOfficeProductCatalog(reader, users, mock(DictService.class));
+        String a = LocalProductReference.reference("V-PA");
+        String b = LocalProductReference.reference("V-PB");
+        String f = LocalProductReference.reference("V-PF");
+        var refs = Set.of(a, b, f, "PUBLIC");
+        login("F");
+        assertEquals(Map.of(a, new BigDecimal("123.45")), catalog.factoryPrices("B", refs));
+        assertEquals(Map.of(f, new BigDecimal("123.45")), catalog.factoryPrices("F", refs));
+        assertEquals(List.of(a, b), catalog.selectedForWorkspace("B", refs).stream().map(row -> row.getId()).toList());
+        assertEquals(List.of(f), catalog.selectedForWorkspace("F", refs).stream().map(row -> row.getId()).toList());
+        assertTrue(catalog.factoryPrices(null, refs).isEmpty());
+        assertTrue(catalog.selectedForWorkspace("B", Set.of()).isEmpty());
+        jdbc.update("update office_product set shelf_status='off' where product_id='PA'");
+        jdbc.update("update office_product_variant set active=false where product_id='PF'");
+        assertTrue(catalog.factoryPrices("B", refs).isEmpty());
+        assertTrue(catalog.factoryPrices("F", refs).isEmpty());
+        assertTrue(catalog.selectedForWorkspace("B", Set.of(a)).isEmpty());
     }
 
     @Test void dealerMembersShareBrowseDetailsImagesAndSelectionWithoutMovingRecords() {

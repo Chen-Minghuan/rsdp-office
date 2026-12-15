@@ -2,7 +2,6 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
-import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import com.rsdp.officeproduct.importer.office.dto.ConfirmProjectQuotationRequest;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationLatestDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationMatchDto;
@@ -54,7 +53,7 @@ public class ProjectQuotationService {
         OfficeDesignProject project = requireProjectAccess(projectId);
         // 与画布/清单编辑使用相同的事务锁，试算明细与其确认 ID 来自同一状态。
         lockProjectFloors(projectId);
-        var preview = previewBuilder.build(project, QuotationPricing.of(mode, value, links.usesOfficePrices()));
+        var preview = previewBuilder.build(project, mode, value);
         Map<String, String> sources = new LinkedHashMap<>();
         for (var floor : preview.getFloors()) {
             var status = proposalConfirmations.latest(floor.getFloorId());
@@ -69,7 +68,7 @@ public class ProjectQuotationService {
     public ProjectQuotationRecordDto confirm(String projectId, ConfirmProjectQuotationRequest request) {
         OfficeDesignProject project = requireProjectAccess(projectId);
         lockProjectFloors(projectId);
-        ProjectQuotationDraftBuilder.Draft draft = draftBuilder.build(project, request);
+        ProjectQuotationDraftBuilder.Draft draft = draftBuilder.buildForConfirmation(project, request);
         requireAvailablePrices(draft);
         Map<String, String> sources = requireConfirmedSchemes(draft, request);
         OfficeQuotation quotation = draft.quotation();
@@ -191,20 +190,43 @@ public class ProjectQuotationService {
 
     private void requireAvailablePrices(ProjectQuotationDraftBuilder.Draft draft) {
         for (OfficeQuotationLine row : draft.rows()) {
-            if (row.getIssue() != null && (row.getRspuId() == null || LocalProductReference.isLocal(row.getRspuId())
-                    || links.usesOfficePrices())) {
+            if (row.getIssue() != null) {
                 throw new BusinessException(row.getProductName() + "：" + row.getIssue());
             }
         }
     }
 
     public ProjectQuotationRecordDto latest(String projectId) {
+        return latest(projectId, true);
+    }
+
+    private ProjectQuotationRecordDto latest(String projectId, boolean includeProfit) {
         accessService.requirePermission(projectId, OfficeProjectPermission.QUOTE_READ);
         OfficeQuotation quotation = findLatest(projectId, true);
         if (quotation == null) {
             return null;
         }
         List<OfficeQuotationLine> rows = quotationLineMapper.findByQuotationId(quotation.getQuotationId());
+        ProjectQuotationRecordDto record = visibleRecord(projectId, quotation, rows);
+        if (includeProfit && accessService.canViewQuotationProfit(projectId)) {
+            record.setGoodsGrossProfit(goodsGrossProfit(rows));
+        }
+        return record;
+    }
+
+    private BigDecimal goodsGrossProfit(List<OfficeQuotationLine> rows) {
+        if (rows.isEmpty()) return null;
+        BigDecimal profit = BigDecimal.ZERO;
+        for (OfficeQuotationLine row : rows) {
+            if (row.getFactoryPrice() == null || row.getUnitPrice() == null) return null;
+            profit = profit.add(row.getUnitPrice().subtract(row.getFactoryPrice())
+                .multiply(BigDecimal.valueOf(row.getQty())));
+        }
+        return QuotationPricing.money(profit);
+    }
+
+    /** 最新报价和按历史 ID 导出的报价采用相同的成本与系数可见规则。 */
+    private ProjectQuotationRecordDto visibleRecord(String projectId, OfficeQuotation quotation, List<OfficeQuotationLine> rows) {
         ProjectQuotationRecordDto record = recordAssembler.assemble(quotation, rows, recordAssembler.readFees(quotation.getFeesJson()));
         if (links.usesOfficePrices()) {
             hideCostBasis(record);
@@ -257,7 +279,7 @@ public class ProjectQuotationService {
 
     public ProjectQuotationRecordDto latestForExport(String projectId) {
         accessService.requirePermission(projectId, OfficeProjectPermission.EXPORT_QUOTE);
-        ProjectQuotationRecordDto record = latest(projectId);
+        ProjectQuotationRecordDto record = latest(projectId, false);
         if (record == null) throw new BusinessException("项目暂无已确认报价");
         return record;
     }
@@ -274,10 +296,7 @@ public class ProjectQuotationService {
             throw new BusinessException("报价记录不存在");
         }
         List<OfficeQuotationLine> rows = quotationLineMapper.findByQuotationId(quotationId);
-        ProjectQuotationRecordDto record = recordAssembler.assemble(quotation, rows,
-            recordAssembler.readFees(quotation.getFeesJson()));
-        if (links.usesOfficePrices()) hideCostBasis(record);
-        return record;
+        return visibleRecord(projectId, quotation, rows);
     }
 
     /** 报价行涉及的每个楼层都必须持有当前有效的方案确认快照；缺失或已失效即拒绝确认报价。预览/试算不调用此门禁。 */

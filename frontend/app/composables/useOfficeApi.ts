@@ -62,6 +62,15 @@ interface AdminUserItem {
   createdAt: string | null
 }
 
+interface AdminSalesperson {
+  userId: string
+  username: string
+  displayName: string
+  workspaceId: string | null
+  status: string
+  dealerWorkspaceIds: string[]
+}
+
 interface WorkspaceItem {
   workspaceId: string
   name: string
@@ -76,7 +85,7 @@ interface WorkspaceItem {
   createdAt: string | null
 }
 
-interface WorkspaceUserItem {
+export interface WorkspaceUserItem {
   userId: string
   username: string
   displayName: string
@@ -103,6 +112,7 @@ interface ProductDto {
   desc: string
   variant: string
   price: number
+  projectPriced?: boolean
   kind: Product['kind']
   uses: string[]
   widthCm: number | null
@@ -197,6 +207,7 @@ export function requestOfficeApi<T>(method: string, path: string, options: { bod
 }
 
 export function useOfficeApi() {
+  const activityVersion = useProjectActivityVersion()
   const selectedProjectId = () => useWorkspaceStore().currentFloorId || ''
   const requireProjectId = () => {
     const projectId = selectedProjectId()
@@ -313,8 +324,10 @@ export function useOfficeApi() {
     return request<ProposalConfirmation | null>('GET', confirmationPath(floorId))
   }
 
-  function confirmProposal(floorId: string, version: SchemeVersion) {
-    return request<ProposalConfirmation>('POST', confirmationPath(floorId), { canvasRevision: version.revision, schemeToken: version.schemeToken })
+  async function confirmProposal(floorId: string, version: SchemeVersion) {
+    const result = await request<ProposalConfirmation>('POST', confirmationPath(floorId), { canvasRevision: version.revision, schemeToken: version.schemeToken })
+    activityVersion.value++
+    return result
   }
 
   function loadProductBundles() {
@@ -389,20 +402,21 @@ export function useOfficeApi() {
     await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart/${encodeURIComponent(lineId)}`, undefined, cartHeaders(targetFloorId, schemeToken))
   }
 
-  async function loadProducts(): Promise<Product[]> {
-    const list = await request<ProductDto[]>('GET', '/api/v1/office/products', undefined, undefined, 15_000)
-    return list.filter(p => p.widthCm != null && p.widthCm > 0 && p.depthCm != null && p.depthCm > 0
-      && (p.price > 0 || localProductId(p.rspuId || ''))).map((p) => ({
+  async function loadProducts(floorId: string): Promise<Product[]> {
+    const list = await request<ProductDto[]>('GET', `/api/v1/office/products?floorId=${encodeURIComponent(floorId)}`, undefined, undefined, 15_000)
+    // 已选公共规格可能只有报价摘要。保留已核验的项目单价，缺少的尺寸不能作为排版依据。
+    return list.filter(p => p.projectPriced || (p.widthCm != null && p.widthCm > 0 && p.depthCm != null && p.depthCm > 0
+      && (p.price > 0 || localProductId(p.rspuId || '')))).map((p) => ({
       id: p.id, rspuId: p.rspuId, variantId: p.variantId, widthMm: p.widthMm, depthMm: p.depthMm, heightMm: p.heightMm,
       colorPrimaryName: p.colorPrimaryName,
       name: p.name,
       desc: p.desc || '',
       variant: p.variant || '',
-      price: p.price || 0,
+      price: p.price || 0, projectPriced: p.projectPriced,
       kind: p.kind,
       uses: p.uses || [],
-      widthCm: p.widthCm!,
-      depthCm: p.depthCm!,
+      widthCm: p.widthCm ?? 0,
+      depthCm: p.depthCm ?? 0,
       imageUrl: p.imageUrl,
     }))
   }
@@ -460,7 +474,9 @@ export function useOfficeApi() {
 
   /** 确认报价：落库持久化，服务端按提交明细重算金额。 */
   async function confirmProjectQuotation(projectId: string, payload: ConfirmQuotationRequest): Promise<ProjectQuotationRecord> {
-    return await request<ProjectQuotationRecord>('POST', `/api/v1/office/projects/${projectId}/quotation/confirm`, payload)
+    const result = await request<ProjectQuotationRecord>('POST', `/api/v1/office/projects/${projectId}/quotation/confirm`, payload)
+    activityVersion.value++
+    return result
   }
 
   /** 核对草稿是否已与最近一次确认报价完全一致；只读，不落库。 */
@@ -673,6 +689,23 @@ export function useOfficeApi() {
     return await request<WorkspaceItem>('PATCH', `/api/v1/office/admin/workspaces/${encodeURIComponent(workspaceId)}/type`, { workspaceType })
   }
 
+  function createAdminDataEntryUser(payload: { workspaceId: string; username: string; displayName: string; password: string }) {
+    return request<WorkspaceUserItem>('POST', '/api/v1/office/admin/data-entry-users', payload)
+  }
+
+  const salespeoplePath = '/api/v1/office/admin/salespeople'
+  function listAdminSalespeople() {
+    return request<AdminSalesperson[]>('GET', salespeoplePath)
+  }
+
+  function createAdminSalesperson(payload: { workspaceId: string; username: string; displayName: string; password: string }) {
+    return request<WorkspaceUserItem>('POST', salespeoplePath, payload)
+  }
+
+  function setSalespersonVisibility(userId: string, workspaceId: string, visible: boolean) {
+    return request<void>('PUT', `${salespeoplePath}/${encodeURIComponent(userId)}/dealers/${encodeURIComponent(workspaceId)}`, { visible })
+  }
+
   /** 经销商主号的工作区账号管理；只能操作自己拥有的工作区。 */
   async function getMyWorkspace(): Promise<WorkspaceItem> {
     return await request<WorkspaceItem>('GET', '/api/v1/office/workspace/me')
@@ -680,6 +713,18 @@ export function useOfficeApi() {
 
   async function listWorkspaceUsers(): Promise<WorkspaceUserItem[]> {
     return await request<WorkspaceUserItem[]>('GET', '/api/v1/office/workspace/users')
+  }
+
+  function updateWorkspaceUserStatus(userId: string, status: 'active' | 'disabled') {
+    return request<void>('PATCH', `/api/v1/office/workspace/users/${encodeURIComponent(userId)}/status`, { status })
+  }
+
+  function resetWorkspaceUserPassword(userId: string, password: string) {
+    return request<void>('POST', `/api/v1/office/workspace/users/${encodeURIComponent(userId)}/password`, { password })
+  }
+
+  function deleteWorkspaceUser(userId: string) {
+    return request<void>('DELETE', `/api/v1/office/workspace/users/${encodeURIComponent(userId)}`)
   }
 
   function setWorkspaceProductEntry(userId: string, enabled: boolean) {
@@ -749,7 +794,7 @@ export function useOfficeApi() {
     return request<LocalProductWorkbookPreview>('POST', `${localProductsPath}/excel-preview`, form)
   }
 
-  async function createWorkspaceUser(payload: { username: string; displayName: string; password: string; source?: string }): Promise<WorkspaceUserItem> {
+  async function createWorkspaceUser(payload: { username: string; displayName: string; password: string; source?: 'DEALER_STAFF' }): Promise<WorkspaceUserItem> {
     return await request<WorkspaceUserItem>('POST', '/api/v1/office/workspace/users', payload)
   }
 
@@ -845,8 +890,15 @@ export function useOfficeApi() {
     listAdminWorkspaces,
     createAdminWorkspace,
     updateAdminWorkspaceType,
+    listAdminSalespeople,
+    createAdminSalesperson,
+    createAdminDataEntryUser,
+    setSalespersonVisibility,
     getMyWorkspace,
     listWorkspaceUsers,
+    updateWorkspaceUserStatus,
+    resetWorkspaceUserPassword,
+    deleteWorkspaceUser,
     setWorkspaceProductEntry,
     listLocalProducts,
     getLocalProductCapacity,

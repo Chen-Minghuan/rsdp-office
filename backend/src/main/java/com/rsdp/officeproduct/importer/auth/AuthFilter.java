@@ -18,6 +18,7 @@ import java.io.IOException;
 @Component
 @RequiredArgsConstructor
 public class AuthFilter extends OncePerRequestFilter {
+    public static final String SESSION_ID = "rsdp.auth.sessionId";
 
     static final String EXPECTED_USER_HEADER = "X-Office-Expected-User";
 
@@ -60,6 +61,7 @@ public class AuthFilter extends OncePerRequestFilter {
             response.addHeader("Set-Cookie", cookie.build().toString());
         }
         try {
+            request.setAttribute(SESSION_ID, check.session().getSessionId());
             CurrentUserContext.set(check.user().getUsername());
             chain.doFilter(request, response);
         } finally {

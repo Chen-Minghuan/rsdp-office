@@ -1,4 +1,4 @@
-import type { AssignableUser, CreateProjectRequest, ProjectBudget, ProjectReferenceImage, SpaceDocumentInspect, SpaceStructure, SpaceStructureDraft, WorkspaceFloor, WorkspaceProject, WorkspaceRequirementAttachmentChange, WorkspaceRequirementsSnapshot, WorkspaceRequirementsSummary } from '~/types/workspace'
+import type { AssignableUser, CreateProjectRequest, ProjectBudget, ProjectReferenceImage, SpaceDocumentInspect, SpaceStructure, SpaceStructureDraft, UpdateProjectMembersRequest, WorkspaceFloor, WorkspaceProject, WorkspaceRequirementAttachmentChange, WorkspaceRequirementsSnapshot, WorkspaceRequirementsSummary } from '~/types/workspace'
 import { requestOfficeApi } from '~/composables/useOfficeApi'
 import { apiBase } from '~/utils/apiBase'
 
@@ -57,23 +57,32 @@ export function toRelativeUploadPath(url: string): string {
 }
 
 export function useWorkspaceApi() {
+  const activityVersion = useProjectActivityVersion()
+  async function recordActivity<T>(result: Promise<T>): Promise<T> {
+    const data = await result
+    activityVersion.value++
+    return data
+  }
+
   const requirementsPath = (projectId: string) => `/api/v1/office/projects/${encodeURIComponent(projectId)}/requirements`
   const spaceStructurePath = (projectId: string) => `/api/v1/office/projects/${encodeURIComponent(projectId)}/space-structure`
   return {
     listProjects: async () => (await request<ProjectDto[]>('GET', '/api/v1/office/projects?includeBudget=false')).map(projectFromDto),
     listProjectBudgets: () => request<Record<string, ProjectBudget>>('GET', '/api/v1/office/projects/budgets'),
-    updateProjectStatus: (projectId: string, status: import('~/types/workspace').ProjectStatus) => request<{ status: import('~/types/workspace').ProjectStatus }>('PATCH', `/api/v1/office/projects/${encodeURIComponent(projectId)}/status`, { status }),
-    createProject: async (payload: CreateProjectRequest) => projectFromDto(await request<ProjectDto>('POST', '/api/v1/office/projects', {
+    updateProjectStatus: (projectId: string, status: import('~/types/workspace').ProjectStatus) => recordActivity(request<{ status: import('~/types/workspace').ProjectStatus }>('PATCH', `/api/v1/office/projects/${encodeURIComponent(projectId)}/status`, { status })),
+    createProject: async (payload: CreateProjectRequest) => projectFromDto(await recordActivity(request<ProjectDto>('POST', '/api/v1/office/projects', {
       name: payload.projectName,
       customerRequirements: payload.customerRequirements,
       floors: payload.floors.map(floor => ({ name: floor.floorName })),
       leaderUserId: payload.leaderUserId || undefined,
+      teamIds: payload.teamIds,
+      teamVersions: payload.teamVersions,
       collaboratorUserIds: payload.collaboratorUserIds?.length ? payload.collaboratorUserIds : undefined,
-    })),
+    }))),
     addFloor: async (projectId: string, floorName: string) => floorFromDto(await request<FloorDto>('POST', `/api/v1/office/projects/${projectId}/floors`, { name: floorName })),
     updateProject: async (projectId: string, projectName: string) => projectFromDto(await request<ProjectDto>('PATCH', `/api/v1/office/projects/${projectId}`, { name: projectName })),
     updateFloor: async (projectId: string, floorId: string, floorName: string) => floorFromDto(await request<FloorDto>('PATCH', `/api/v1/office/projects/${projectId}/floors/${floorId}`, { name: floorName })),
-    deleteFloor: (projectId: string, floorId: string) => request<null>('DELETE', `/api/v1/office/projects/${projectId}/floors/${floorId}`),
+    deleteFloor: (projectId: string, floorId: string) => recordActivity(request<null>('DELETE', `/api/v1/office/projects/${projectId}/floors/${floorId}`)),
     updateFloorReferences: async (projectId: string, floorId: string, referenceImages: ProjectReferenceImage[]) =>
       floorFromDto(await request<FloorDto>('PUT', `/api/v1/office/projects/${projectId}/floors/${floorId}/references`, { referenceImages })),
     updateRequirements: async (projectId: string, customerRequirements: string) =>
@@ -130,9 +139,13 @@ export function useWorkspaceApi() {
       if (!draft || !Array.isArray(draft.floors)) throw new Error('解析结果响应无效')
       return draft
     },
-    listAssignableUsers: async (keyword?: string) => request<AssignableUser[]>('GET', `/api/v1/office/users/assignable${keyword ? `?keyword=${encodeURIComponent(keyword)}` : ''}`),
-    replaceMembers: async (projectId: string, leaderUserId: string, collaboratorUserIds: string[],
-      permissions?: Record<string, import('~/types/workspace').ProjectPermission[]>) =>
-      projectFromDto(await request<ProjectDto>('PUT', `/api/v1/office/projects/${projectId}/members`, { leaderUserId, collaboratorUserIds, permissions })),
+    listAssignableUsers: (keyword?: string, projectId?: string) => {
+      const query = new URLSearchParams()
+      if (keyword) query.set('keyword', keyword)
+      if (projectId) query.set('projectId', projectId)
+      return request<AssignableUser[]>('GET', `/api/v1/office/users/assignable${query.size ? `?${query}` : ''}`)
+    },
+    replaceMembers: async (projectId: string, payload: UpdateProjectMembersRequest) =>
+      projectFromDto(await recordActivity(request<ProjectDto>('PUT', `/api/v1/office/projects/${encodeURIComponent(projectId)}/members`, payload))),
   }
 }

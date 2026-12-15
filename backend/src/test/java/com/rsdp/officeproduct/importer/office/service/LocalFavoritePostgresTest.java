@@ -104,7 +104,7 @@ class LocalFavoritePostgresTest {
         }
     }
 
-    private void verifyWorkspaceCollections(DriverManagerDataSource database, SqlSession session, OfficeUser member) {
+    private void verifyWorkspaceCollections(DriverManagerDataSource database, SqlSession session, OfficeUser member) throws Exception {
         var jdbc = new JdbcTemplate(database);
         jdbc.update("""
             insert into office_user(user_id, username, password_hash, display_name, role)
@@ -191,6 +191,10 @@ class LocalFavoritePostgresTest {
         assertEquals(localReference, personal.listFavoriteItems(folder).getFirst().getRspuId());
         assertEquals(localReference, project.listProjectFavoriteItems("PROJECT").getFirst().getRspuId());
         assertTrue(bundles.list().getFirst().items().getFirst().available());
+        var displayed = json.writeValueAsString(List.of(personal.listFavoriteItems(folder),
+            project.listProjectFavoriteItems("PROJECT"), bundles.list()));
+        assertFalse(displayed.contains("factoryPrice"));
+        assertFalse(displayed.contains("462.72"));
         // A factory workspace retains the original private catalog boundary.
         jdbc.update("update office_workspace set workspace_type='FACTORY' where workspace_id='WORKSPACE-B'");
         assertTrue(personal.listFavoriteItems(folder).isEmpty());
@@ -207,14 +211,15 @@ class LocalFavoritePostgresTest {
 
     private void verifyNewProductIsVisibleImmediatelyAfterSave(LocalProductService local, OfficeUser member) {
         var variant = new Variant(null, "标准规格", BigDecimal.valueOf(1200), BigDecimal.valueOf(600),
-            null, null, null, null, BigDecimal.valueOf(500));
+            null, null, null, null, null);
         var product = new Input(null, null, "新商品", "TB", null, "NEW-ONLY-20261208", List.of(variant), List.of());
-        member.setProductEntryEnabled(true);
+        String previousRole = member.getRole();
+        member.setRole(OfficeUser.ROLE_DATA_ENTRY);
         String productId;
         try {
             productId = local.save(new SaveRequest(UUID.randomUUID(), List.of(product), null)).getFirst().id();
         } finally {
-            member.setProductEntryEnabled(false);
+            member.setRole(previousRole);
         }
 
         var catalog = local.list(1, "NEW-ONLY-20261208");
@@ -224,12 +229,14 @@ class LocalFavoritePostgresTest {
     }
 
     private void verifyReferencePrice(LocalProductService local, OfficeUser member) {
-        member.setProductEntryEnabled(true);
+        String previousRole = member.getRole();
+        member.setRole("DATA_ENTRY");
         try {
             var price = new BigDecimal("1380.50");
             var width = BigDecimal.valueOf(1200);
             var depth = BigDecimal.valueOf(600);
-            var standard = new Variant("STANDARD", "1.2 米", width, depth, null, null, null, null, price);
+            var cost = new BigDecimal("462.72");
+            var standard = new Variant("STANDARD", "1.2 米", width, depth, null, null, null, null, price, cost);
             var unpriced = new Variant(null, "加长款", width.add(BigDecimal.valueOf(200)), depth, null, null, null, null, null);
             var product = new Input("TEA-TABLE", 1, "本地茶几", "TB", null, "MODEL-A", List.of(standard, unpriced), List.of());
             local.save(new SaveRequest(UUID.randomUUID(), List.of(product), null));
@@ -241,13 +248,14 @@ class LocalFavoritePostgresTest {
             assertEquals(price, card.minReferencePrice());
             assertTrue(card.multipleVariants());
 
-            var cleared = new Variant("STANDARD", "1.2 米", width, depth, null, null, null, null, null);
+            var cleared = new Variant("STANDARD", "1.2 米", width, depth, null, null, null, null, null, null, true, false);
             var update = new Input("TEA-TABLE", detail.product().revision(), "本地茶几", "TB", null, "MODEL-A", List.of(cleared), List.of());
             local.save(new SaveRequest(UUID.randomUUID(), List.of(update), null));
             assertNull(local.detail("TEA-TABLE").variants().getFirst().referencePrice());
+            assertEquals(cost, local.detail("TEA-TABLE").variants().getFirst().factoryPrice());
             assertNull(local.list(1, "MODEL-A").products().getFirst().minReferencePrice());
         } finally {
-            member.setProductEntryEnabled(false);
+            member.setRole(previousRole);
         }
     }
 }

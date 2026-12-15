@@ -5,6 +5,9 @@ import { projectBenchPath } from '~/utils/projectBenchRoutes'
 const route = useRoute()
 const auth = useAuth()
 const workspace = useWorkspaceStore()
+const showProjectActivity = computed(() => route.path === projectBenchPath
+  && !auth.isDataEntry.value && (!authEnabled || !!auth.user.value && auth.user.value.role !== 'ADMIN')
+  && workspace.projects.length > 0)
 const props = defineProps<{ collapsible?: boolean }>()
 const isCanvasPage = computed(() => route.name === 'canvas' || route.path.replace(/\/$/, '') === '/canvas')
 const mobileOpen = ref(false)
@@ -152,41 +155,59 @@ onBeforeUnmount(() => {
   >
     <button v-if="collapsible && !collapsed" type="button" class="sidebar-collapse-button hidden md:flex" data-testid="sidebar-collapse-toggle" aria-label="收起项目导航" title="收起项目导航" @click="toggleSidebar"><AppIcon name="arrowLeft" size="3" /><span>收起</span></button>
     <button type="button" class="px-4 py-2 text-xs font-semibold text-accent-ink md:hidden" :aria-controls="sidebarContentId" :aria-expanded="mobileOpen" @click="mobileOpen = !mobileOpen">
-      项目侧栏
+      {{ auth.isDataEntry.value ? '商品侧栏' : '项目侧栏' }}
     </button>
     <div :id="sidebarContentId" class="sidebar-content max-h-[45dvh] flex-col overflow-y-auto md:flex md:h-full md:max-h-none" :class="[mobileOpen ? 'flex' : 'hidden', { 'is-collapsed-desktop': collapsible && collapsed }]">
-      <div v-if="workspace.currentProject" class="sidebar-head flex flex-none items-center justify-between gap-2">
-        <strong class="min-w-0 truncate text-[15px] font-bold text-[#1a1a1e]" :title="workspace.currentProject.projectName">{{ workspace.currentProject.projectName }}</strong>
-        <NuxtLink :to="projectBenchPath" class="sidebar-back-btn flex-none">返回项目列表</NuxtLink>
-      </div>
-      <div
-        ref="splitRoot"
-        class="sidebar-split flex min-h-0 flex-1 flex-col"
-        :style="{ '--tree-share': treeShare, '--req-share': 1 - treeShare }"
-      >
-        <SpatialStructureSection class="split-pane split-pane-tree" :class="{ 'split-pane-third': isCanvasPage }" />
-        <template v-if="isCanvasPage">
-          <FloorReferencesSection class="split-pane split-pane-third split-pane-ref" />
-          <ProjectRequirementsSection class="split-pane split-pane-third" />
-        </template>
-        <template v-else>
-          <div
-            role="separator"
-            aria-orientation="horizontal"
-            aria-label="调整空间结构树与项目需求高度"
-            title="拖拽调整上下区域高度"
-            data-testid="sidebar-split-handle"
-            class="split-handle flex-none"
-            :class="{ 'is-dragging': isSplitResizing }"
-            @pointerdown="startSplitResize"
-            @lostpointercapture="endSplitResize"
-          ></div>
-          <ProjectRequirementsSection class="split-pane split-pane-req" />
-        </template>
-      </div>
-      <div class="sidebar-account flex-none">
-        <AppUserSession />
-      </div>
+      <template v-if="auth.isDataEntry.value">
+        <nav class="grid gap-1 p-3" aria-label="工作区导航">
+          <NuxtLink to="/products/local" class="flex items-center gap-2 px-2.5 py-2 text-sm text-neutral-700 hover:bg-neutral-100" active-class="font-semibold">
+            <AppIcon name="cube" />商品录入
+          </NuxtLink>
+        </nav>
+        <div class="mt-auto border-t border-line pt-2">
+          <AppUserSession />
+        </div>
+      </template>
+      <template v-else>
+        <div v-if="workspace.currentProject" class="sidebar-head flex flex-none items-center justify-between gap-2">
+          <strong class="min-w-0 truncate text-[15px] font-bold text-[#1a1a1e]" :title="workspace.currentProject.projectName">{{ workspace.currentProject.projectName }}</strong>
+          <NuxtLink :to="projectBenchPath" class="sidebar-back-btn flex-none">返回项目列表</NuxtLink>
+        </div>
+        <nav v-if="isAdmin" class="sidebar-admin-nav flex flex-none flex-wrap items-center" aria-label="工作区导航">
+          <NuxtLink to="/products/admin" exact-active-class="font-semibold"><AppIcon name="cube" size="3.5" />商品管理</NuxtLink>
+          <NuxtLink to="/admin/oversight" exact-active-class="font-semibold"><AppIcon name="chartPie" size="3.5" />经销区监管</NuxtLink>
+          <NuxtLink to="/users" exact-active-class="font-semibold"><AppIcon name="user" size="3.5" />经销区管理</NuxtLink>
+        </nav>
+        <ProjectActivitySidebar v-if="showProjectActivity" class="sidebar-activity flex-none" />
+        <div
+          ref="splitRoot"
+          class="sidebar-split flex min-h-0 flex-1 flex-col"
+          :style="{ '--tree-share': treeShare, '--req-share': 1 - treeShare }"
+        >
+          <SpatialStructureSection class="split-pane split-pane-tree" :class="{ 'split-pane-third': isCanvasPage }" />
+          <template v-if="isCanvasPage">
+            <FloorReferencesSection class="split-pane split-pane-third split-pane-ref" />
+            <ProjectRequirementsSection class="split-pane split-pane-third" />
+          </template>
+          <template v-else>
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="调整空间结构树与项目需求高度"
+              title="拖拽调整上下区域高度"
+              data-testid="sidebar-split-handle"
+              class="split-handle flex-none"
+              :class="{ 'is-dragging': isSplitResizing }"
+              @pointerdown="startSplitResize"
+              @lostpointercapture="endSplitResize"
+            ></div>
+            <ProjectRequirementsSection class="split-pane split-pane-req" />
+          </template>
+        </div>
+        <div class="sidebar-account flex-none">
+          <AppUserSession />
+        </div>
+      </template>
     </div>
     <div
       v-if="!collapsible || !collapsed"
@@ -223,6 +244,10 @@ onBeforeUnmount(() => {
 .sidebar-account { border-top: 1px solid #e5e1e9; }
 .sidebar-account :deep([data-testid="user-session"]) { border-top: 0; padding: 8px 10px; }
 .sidebar-account :deep([data-testid="user-session"] span[aria-hidden="true"]) { border-radius: 9999px !important; }
+.sidebar-admin-nav { gap: 4px 12px; padding: 6px 14px; border-bottom: 1px solid #e8e5e5; }
+.sidebar-admin-nav a { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #5b2a80; }
+.sidebar-admin-nav a:hover { text-decoration: underline; }
+.sidebar-activity { border-bottom: 1px solid #e8e5e5; overflow-y: auto; max-height: 190px; }
 
 .sidebar-resize-handle {
   position: absolute;

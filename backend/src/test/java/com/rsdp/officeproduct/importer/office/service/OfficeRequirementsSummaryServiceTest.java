@@ -109,6 +109,14 @@ class OfficeRequirementsSummaryServiceTest {
             () -> service.updatePoint("OPRJ-1", 1, 0, "   "));
         assertTrue(blank.getMessage().contains("不能为空"));
         verify(projects, never()).saveRequirementsSummary(anyString(), anyInt(), anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void readOnlyUserCannotTriggerModelOrWriteSharedSummary() {
+        doThrow(new AccessDeniedException("无权执行该项目操作"))
+            .when(access).requirePermission("OPRJ-1", OfficeProjectPermission.EDIT);
+        assertThrows(AccessDeniedException.class,
+            () -> service.ensureSummary("OPRJ-1", 1));
         verifyNoInteractions(client);
     }
 

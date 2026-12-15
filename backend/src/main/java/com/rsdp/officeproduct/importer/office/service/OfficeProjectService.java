@@ -1,6 +1,7 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -28,6 +29,7 @@ import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanOperationReceiptM
 import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanPageMapper;
 import com.rsdp.officeproduct.importer.mapper.spatial.FloorPlanSourceSceneMapper;
 import com.rsdp.officeproduct.importer.office.dto.AssignableUserDto;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import com.rsdp.officeproduct.importer.office.dto.CreateOfficeFloorRequest;
 import com.rsdp.officeproduct.importer.office.dto.CreateOfficeProjectRequest;
 import com.rsdp.officeproduct.importer.office.dto.OfficeFloorDto;
@@ -57,6 +59,7 @@ import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.util.IdGenerator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -75,9 +78,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+
+import static com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService.isFactorySales;
 
 @Slf4j
 @Service
@@ -91,9 +97,11 @@ public class OfficeProjectService {
     private final OfficeDesignProjectMapper projectMapper;
     private final OfficeDesignFloorMapper floorMapper;
     private final OfficeProjectMemberMapper memberMapper;
+    private final OfficeProjectTeamService projectTeams;
     private final OfficeUserMapper userMapper;
     private final OfficeProjectAccessService accessService;
     private final OfficeAuditService auditService;
+    private final OfficeProjectActivityWriter activity;
     private final ObjectMapper objectMapper;
     private final OfficeCartMapper cartMapper;
     private final QuotationCatalog catalog;
@@ -114,6 +122,7 @@ public class OfficeProjectService {
     private final FloorPlanCalibrationMapper calibrationMapper;
     private final FloorPlanConfirmationMapper spatialConfirmationMapper;
     private final FloorPlanOperationReceiptMapper operationReceiptMapper;
+    private final ApplicationEventPublisher events;
     private final OfficeWorkspaceMapper workspaceMapper;
 
     public List<OfficeProjectDto> listProjects() {
@@ -130,9 +139,11 @@ public class OfficeProjectService {
             .collect(Collectors.groupingBy(OfficeDesignFloor::getProjectId));
         Map<String, List<OfficeProjectMember>> membersByProject = membersByProject(projectIds);
         Map<String, OfficeUser> usersById = usersById(membersByProject);
+        boolean external = isFactorySales(accessService.currentUserOrNull());
+        Map<String, List<OfficeProjectDto.Team>> teams = external ? Map.of() : projectTeams.teamsByProject(projectIds);
         Map<String, String> workspaceNames = workspaceNamesByProject(projects);
-        boolean auditView = accessService.isSystemAdminView();
-        Map<String, ProjectBudget> budgets = includeBudget ? budgetsByProject(projects, floors, auditView) : Map.of();
+        Map<String, ProjectBudget> budgets = includeBudget && !external
+            ? budgetsByProject(projectIds, floors) : Map.of();
         Set<String> confirmedFloorIds = confirmedFloorIds(floors);
         Map<String, List<String>> zoneIdsByFloor = zoneIdsByFloor(floors);
         Map<String, Map<String, Integer>> cartQtyByZoneByFloor = cartQtyByZoneByFloor(floors);
@@ -140,8 +151,8 @@ public class OfficeProjectService {
             .map(project -> {
                 List<OfficeDesignFloor> projectFloors = floorsByProject.getOrDefault(project.getProjectId(), List.of());
                 OfficeProjectDto dto = toProjectDto(project, projectFloors,
-                    membersByProject.getOrDefault(project.getProjectId(), List.of()), usersById);
-                dto.setAuditView(auditView);
+                    membersByProject.getOrDefault(project.getProjectId(), List.of()), usersById,
+                    teams.getOrDefault(project.getProjectId(), List.of()));
                 dto.setWorkspaceName(StringUtils.hasText(project.getWorkspaceId())
                     ? workspaceNames.get(project.getWorkspaceId()) : null);
                 dto.setZoneTotal(projectFloors.stream()
@@ -170,11 +181,11 @@ public class OfficeProjectService {
     }
 
     public Map<String, OfficeProjectBudgetDto> listProjectBudgets() {
-        List<OfficeDesignProject> projects = visibleProjects();
-        List<String> projectIds = projects.stream().map(OfficeDesignProject::getProjectId).toList();
+        if (accessService.isSystemAdminView() || isFactorySales(accessService.currentUserOrNull())) return Map.of();
+        List<String> projectIds = visibleProjects().stream().map(OfficeDesignProject::getProjectId).toList();
         if (projectIds.isEmpty()) return Map.of();
 
-        return budgetsByProject(projects, floorsByProjectIds(projectIds), accessService.isSystemAdminView()).entrySet().stream()
+        return budgetsByProject(projectIds, floorsByProjectIds(projectIds)).entrySet().stream()
             .collect(Collectors.toMap(Map.Entry::getKey,
                 entry -> new OfficeProjectBudgetDto(entry.getValue().total(), entry.getValue().status())));
     }
@@ -194,15 +205,9 @@ public class OfficeProjectService {
             .in("project_id", projectIds).orderByAsc("sort_order").orderByAsc("created_at").orderByAsc("floor_id"));
     }
 
-    private Map<String, ProjectBudget> budgetsByProject(List<OfficeDesignProject> projects, List<OfficeDesignFloor> floors,
-                                                         boolean auditView) {
+    private Map<String, ProjectBudget> budgetsByProject(List<String> projectIds, List<OfficeDesignFloor> floors) {
         Map<String, ProjectBudget> budgets = new HashMap<>();
-        Map<String, String> workspaceIdByProject = new HashMap<>();
-        projects.forEach(project -> {
-            budgets.put(project.getProjectId(), ProjectBudget.complete());
-            String workspaceId = project.getWorkspaceId();
-            workspaceIdByProject.put(project.getProjectId(), auditView && StringUtils.hasText(workspaceId) ? workspaceId : "");
-        });
+        projectIds.forEach(projectId -> budgets.put(projectId, ProjectBudget.complete()));
         if (floors.isEmpty()) {
             return budgets;
         }
@@ -214,47 +219,31 @@ public class OfficeProjectService {
             return budgets;
         }
 
-        // 巡查按项目所属工作区分批核价。普通成员沿用会话的目录范围和一次批量查价。
-        Map<String, Set<String>> variantIdsByWorkspace = new HashMap<>();
-        for (OfficeCart cart : carts) {
-            String projectId = projectIdByFloorId.get(cart.getProjectId());
-            if (projectId == null || cart.getQty() == null || cart.getQty() <= 0 || !StringUtils.hasText(cart.getProductId())) {
-                continue;
-            }
-            variantIdsByWorkspace.computeIfAbsent(workspaceIdByProject.get(projectId),
-                ignored -> new HashSet<>()).add(cart.getProductId());
-        }
+        Set<String> projectIdsWithCart = carts.stream()
+            .map(cart -> projectIdByFloorId.get(cart.getProjectId()))
+            .filter(Objects::nonNull)
+            .collect(Collectors.toSet());
+        try {
+            Set<String> usedVariantIds = carts.stream()
+                .filter(cart -> cart.getQty() != null && cart.getQty() > 0)
+                .map(OfficeCart::getProductId).filter(StringUtils::hasText).collect(Collectors.toSet());
+            var prices = catalog.projectBudgetPrices(sharedCatalogService.resolveViewMode(), projectIdsWithCart, usedVariantIds);
 
-        Map<String, Map<String, BigDecimal>> pricesByWorkspace = new HashMap<>();
-        Set<String> failedWorkspaces = new HashSet<>();
-        for (Map.Entry<String, Set<String>> entry : variantIdsByWorkspace.entrySet()) {
-            try {
-                pricesByWorkspace.put(entry.getKey(), auditView
-                    ? catalog.budgetPricesForProject(entry.getKey(), entry.getValue())
-                    : catalog.budgetPrices(sharedCatalogService.resolveViewMode(), entry.getValue()));
-            } catch (RuntimeException catalogUnavailable) {
-                log.warn("项目预算批量查价失败（工作区 {}），将展示为不可用: {}", entry.getKey(), catalogUnavailable.getMessage());
-                failedWorkspaces.add(entry.getKey());
+            for (OfficeCart cart : carts) {
+                String projectId = projectIdByFloorId.get(cart.getProjectId());
+                if (projectId == null || cart.getQty() == null || cart.getQty() <= 0) {
+                    continue;
+                }
+                BigDecimal price = cart.getProductId() == null ? null : prices.apply(projectId, cart.getProductId());
+                if (price == null) {
+                    budgets.computeIfPresent(projectId, (ignored, budget) -> budget.pendingPricing());
+                    continue;
+                }
+                budgets.computeIfPresent(projectId, (ignored, budget) -> budget.add(price.multiply(BigDecimal.valueOf(cart.getQty()))));
             }
-        }
-
-        for (OfficeCart cart : carts) {
-            String projectId = projectIdByFloorId.get(cart.getProjectId());
-            if (projectId == null || cart.getQty() == null || cart.getQty() <= 0) {
-                continue;
-            }
-            String workspaceKey = workspaceIdByProject.get(projectId);
-            if (failedWorkspaces.contains(workspaceKey)) {
-                budgets.computeIfPresent(projectId, (ignored, budget) -> budget.unavailable());
-                continue;
-            }
-            BigDecimal price = StringUtils.hasText(cart.getProductId())
-                ? pricesByWorkspace.getOrDefault(workspaceKey, Map.of()).get(cart.getProductId()) : null;
-            if (price == null) {
-                budgets.computeIfPresent(projectId, (ignored, budget) -> budget.pendingPricing());
-                continue;
-            }
-            budgets.computeIfPresent(projectId, (ignored, budget) -> budget.add(price.multiply(BigDecimal.valueOf(cart.getQty()))));
+        } catch (RuntimeException catalogUnavailable) {
+            log.warn("项目预算批量查价失败，将展示为不可用: {}", catalogUnavailable.getMessage());
+            projectIdsWithCart.forEach(projectId -> budgets.put(projectId, ProjectBudget.unavailable()));
         }
         return budgets;
     }
@@ -265,6 +254,8 @@ public class OfficeProjectService {
         if (request == null) {
             throw new BusinessException("项目参数不能为空");
         }
+        OfficeUser creator = workspaceId == null ? null : accessService.currentUserOrNull();
+        boolean createsAsLeader = creator != null && "USER".equalsIgnoreCase(creator.getRole());
         String projectName = requiredName(request.getName(), "项目名称");
         if (request.getFloors() == null || request.getFloors().isEmpty()) {
             throw new BusinessException("至少规划一个楼层");
@@ -281,13 +272,28 @@ public class OfficeProjectService {
             }
             floorNames.add(floorName);
         }
-        boolean membersProvided = StringUtils.hasText(request.getLeaderUserId())
+        boolean assignTeams = request.getTeamIds() != null && !request.getTeamIds().isEmpty();
+        if (createsAsLeader && assignTeams) {
+            throw new AccessDeniedException("只有经销商主号可以指派项目小组");
+        }
+        if (createsAsLeader && StringUtils.hasText(request.getLeaderUserId())
+                && !creator.getUserId().equals(request.getLeaderUserId().trim())) {
+            throw new AccessDeniedException("项目负责人创建项目时须由本人担任负责人");
+        }
+        var change = OfficeProjectTeamService.Change.NONE;
+        boolean membersProvided = assignTeams || StringUtils.hasText(request.getLeaderUserId())
             || (request.getCollaboratorUserIds() != null && !request.getCollaboratorUserIds().isEmpty());
         List<String> collaboratorIds = List.of();
         String leaderUserId = null;
         if (membersProvided || workspaceId != null) {
-            leaderUserId = request.getLeaderUserId();
-            collaboratorIds = validateMemberSet(workspaceId, leaderUserId, request.getCollaboratorUserIds());
+            leaderUserId = createsAsLeader ? creator.getUserId() : requiredLeader(request.getLeaderUserId());
+            collaboratorIds = collaboratorIds(leaderUserId, request.getCollaboratorUserIds());
+            Set<String> sales = lockSales(workspaceId, collaboratorIds);
+            if (assignTeams) {
+                change = projectTeams.prepare(workspaceId, null, request.getTeamIds(), List.of(), request.getTeamVersions());
+                collaboratorIds = change.includeEmployees(leaderUserId, collaboratorIds);
+            }
+            validateMembers(workspaceId, leaderUserId, collaboratorIds, sales);
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -310,8 +316,10 @@ public class OfficeProjectService {
         }
         List<OfficeProjectMember> members = new ArrayList<>();
         if (leaderUserId != null) {
-            members = insertMembers(project.getProjectId(), leaderUserId, collaboratorIds, now, Map.of());
+            members = saveMembers(project.getProjectId(), leaderUserId, collaboratorIds, now, Map.of(), List.of());
+            if (assignTeams) projectTeams.apply(project, change, accessService.currentUserId());
         }
+        activity.created(project.getProjectId(), creator);
         return toProjectDto(project, floors, members, usersById(members));
     }
 
@@ -356,10 +364,9 @@ public class OfficeProjectService {
         if (status == null || !Set.of("DESIGNING", "DELIVERING", "COMPLETED").contains(status)) {
             throw new BusinessException("项目阶段必须为设计中、交付中或已完成");
         }
-        if (projectMapper.updateStatus(projectId, status, LocalDateTime.now()) != 1) {
-            throw new BusinessException("项目不存在，请刷新项目列表");
+        if (projectMapper.updateStatus(projectId, status, LocalDateTime.now()) == 1) {
+            auditService.record("PROJECT_STATUS_CHANGED", "PROJECT", projectId, "status=" + status);
         }
-        auditService.record("PROJECT_STATUS_CHANGED", "PROJECT", projectId, "status=" + status);
         return status;
     }
 
@@ -484,45 +491,82 @@ public class OfficeProjectService {
         return members.stream().map(member -> toMemberDto(member, usersById.get(member.getUserId()))).toList();
     }
 
-    /**
-     * 原子替换负责人与协作者集合：同事务先删后写，依赖
-     * uk_office_project_one_leader 偏索引兜底并发双负责人。
-     * 成员必须同属项目工作区；替换前后集合写入审计日志。
-     */
+    /** 在项目锁内比对实际变更。客户端提交完整名单也不能借此越权移人、换负责人或改授权。 */
     @Transactional
     public OfficeProjectDto replaceMembers(String projectId, UpdateProjectMembersRequest request) {
-        memberMapper.lockProjectMembers(projectId);
-        accessService.requireLeader(projectId);
+        if (request == null) throw new BusinessException("成员参数不能为空");
         OfficeDesignProject project = requireProject(projectId);
-        if (request == null) {
-            throw new BusinessException("成员参数不能为空");
-        }
-        List<String> collaboratorIds = validateMemberSet(
-            project.getWorkspaceId(), request.getLeaderUserId(), request.getCollaboratorUserIds());
+        String leaderId = requiredLeader(request.getLeaderUserId());
+        List<String> collaboratorIds = collaboratorIds(leaderId, request.getCollaboratorUserIds());
+        Set<String> sales = lockSales(project.getWorkspaceId(), collaboratorIds);
+        memberMapper.lockProjectMembers(projectId);
         List<OfficeProjectMember> previous = members(projectId);
-        String leaderId = request.getLeaderUserId().trim();
-        if (!accessService.ownsProject(projectId) && (request.getPermissions() != null || previous.stream().noneMatch(member ->
+        var rights = accessService.memberRights(project, previous);
+        if (!rights.add()) throw new AccessDeniedException("无权添加项目成员");
+        Set<String> originalIds = previous.stream().map(OfficeProjectMember::getUserId).collect(Collectors.toSet());
+        if (request.getExpectedMemberIds() != null && !originalIds.equals(new HashSet<>(request.getExpectedMemberIds()))) {
+            throw new BusinessException(409, "项目成员已变更，请刷新后重试");
+        }
+        if (!rights.grant() && (request.getPermissions() != null || previous.stream().noneMatch(member ->
                 OfficeProjectMember.ROLE_LEADER.equals(member.getRole()) && leaderId.equals(member.getUserId())))) {
             throw new AccessDeniedException("只有工作区主号可以授权或更换负责人");
         }
+        var change = OfficeProjectTeamService.Change.NONE;
+        if (request.getTeamIds() != null) {
+            if (!rights.grant()) throw new AccessDeniedException("只有经销商主号可以指派项目小组");
+            change = projectTeams.prepare(project.getWorkspaceId(), projectId, request.getTeamIds(),
+                request.getExpectedTeamIds(), request.getTeamVersions());
+            collaboratorIds = change.includeEmployees(leaderId, collaboratorIds);
+        }
+        Set<String> requested = new HashSet<>(collaboratorIds);
+        requested.add(leaderId);
+        if (!rights.remove() && !requested.containsAll(originalIds)) {
+            throw new AccessDeniedException("只有经销商或项目负责人可以移除成员");
+        }
+        Map<String, OfficeUser> users = validateMembers(project.getWorkspaceId(), leaderId, collaboratorIds, sales);
         var grants = new HashMap<String, Integer>();
-        previous.forEach(member -> grants.put(member.getUserId(), member.getPermissionFlags() == null ? 0 : member.getPermissionFlags()));
+        for (OfficeProjectMember member : previous) {
+            String id = member.getUserId();
+            if (!requested.contains(id)) continue;
+            boolean wasLeader = OfficeProjectMember.ROLE_LEADER.equals(member.getRole());
+            boolean isLeader = leaderId.equals(id);
+            // 仅变更名单时，原有授权（包括显式撤销的查看权）不得被其他成员改写。
+            int flags = member.getPermissionFlags();
+            if (wasLeader != isLeader) {
+                flags = OfficeProjectPermission.forMember(flags, false, isFactorySales(users.get(id)));
+                if (isLeader) flags |= READ_ONLY;
+            }
+            grants.put(id, flags);
+        }
         if (request.getPermissions() != null) {
             request.getPermissions().forEach((userId, permissions) -> {
-                if (!leaderId.equals(userId) && !collaboratorIds.contains(userId)) {
-                    throw new BusinessException("授权对象必须是本项目成员");
+                if (!requested.contains(userId)) throw new BusinessException("授权对象必须是本项目成员");
+                int flags = OfficeProjectPermission.writableFlags(permissions);
+                if (isFactorySales(users.get(userId)) && flags != READ_ONLY) {
+                    throw new BusinessException("厂家业务员只能查看已分配的项目");
                 }
-                grants.put(userId, OfficeProjectPermission.encode(permissions));
+                if (!leaderId.equals(userId) && OfficeProjectPermission.MARGIN_READ.granted(flags)) {
+                    throw new BusinessException("项目协作者不能查看出厂价和系数");
+                }
+                if (leaderId.equals(userId) && !OfficeProjectPermission.READ.granted(flags)) {
+                    throw new BusinessException("项目负责人必须有项目查看权限");
+                }
+                grants.put(userId, flags);
             });
         }
         List<String> before = previous.stream().map(this::memberAuditText).toList();
-        memberMapper.delete(new QueryWrapper<OfficeProjectMember>().eq("project_id", projectId));
-        List<OfficeProjectMember> members = insertMembers(projectId, leaderId, collaboratorIds, LocalDateTime.now(), grants);
+        String previousLeader = previous.stream().filter(member -> OfficeProjectMember.ROLE_LEADER.equals(member.getRole()))
+            .map(OfficeProjectMember::getUserId).findFirst().orElse(null);
+        boolean leaderChanged = !leaderId.equals(previousLeader);
+        List<OfficeProjectMember> members = saveMembers(projectId, leaderId, collaboratorIds, LocalDateTime.now(), grants, previous);
+        boolean followRegion = leaderChanged && projectMapper.followRegionOnOwnerHandoff(projectId, previousLeader, leaderId) > 0;
+        if (request.getTeamIds() != null) projectTeams.apply(project, change, accessService.currentUserId());
         List<String> after = members.stream().map(this::memberAuditText).toList();
         auditService.record("MEMBERS_REPLACED", "PROJECT", projectId,
-            "before=" + before + "; after=" + after);
-        List<OfficeDesignFloor> floors = floors(projectId);
-        return toProjectDto(project, floors, members, usersById(members));
+            "before=" + before + "; after=" + after + (followRegion ? "; pricing=FOLLOW_WORKSPACE" : ""));
+        activity.membersChanged(projectId, accessService.currentUserOrNull(), originalIds, requested, leaderChanged);
+        if (followRegion) events.publishEvent(OfficePriceStream.Change.project(projectId));
+        return toProjectDto(project, floors(projectId), members, users);
     }
 
     private String memberAuditText(OfficeProjectMember member) {
@@ -571,14 +615,38 @@ public class OfficeProjectService {
 
     /** 搜索可作为项目成员的有效用户；认证开启时只返回当前账号同工作区的在用用户。 */
     public List<AssignableUserDto> listAssignableUsers(String keyword) {
+        return listAssignableUsers(keyword, null);
+    }
+
+    /** 候选范围由服务端取得，经销区内不按小组过滤。业务员即使是历史同区账号也必须有可见关系。 */
+    public List<AssignableUserDto> listAssignableUsers(String keyword, String projectId) {
         QueryWrapper<OfficeUser> query = new QueryWrapper<OfficeUser>().eq("status", "active");
         if (accessService.enforcementEnabled()) {
             OfficeUser operator = accessService.currentUserOrNull();
-            String workspaceId = operator != null ? operator.getWorkspaceId() : null;
-            if (!StringUtils.hasText(workspaceId)) {
-                return List.of();
+            if (operator == null || isFactorySales(operator) || !StringUtils.hasText(operator.getWorkspaceId())) return List.of();
+            String dealer;
+            if (!StringUtils.hasText(projectId)) {
+                try {
+                    dealer = accessService.workspaceForProjectCreation();
+                } catch (AccessDeniedException denied) {
+                    return List.of();
+                }
+                if (!StringUtils.hasText(dealer)) return List.of();
+            } else {
+                OfficeDesignProject project = requireProject(projectId);
+                if (!accessService.memberRights(project, members(projectId)).add()) {
+                    throw new AccessDeniedException("无权添加项目成员");
+                }
+                dealer = project.getWorkspaceId();
             }
-            query.eq("workspace_id", workspaceId);
+            List<String> sales = memberMapper.visibleSalespersonIds(dealer);
+            query.and(scope -> {
+                scope.nested(internal -> internal.eq("workspace_id", dealer).in("role", "USER", "DEALER")
+                    .and(role -> role.eq("role", "DEALER").or().isNull("source").or().ne("source", "FACTORY_SALES")));
+                if (!sales.isEmpty()) {
+                    scope.or(external -> external.eq("role", "USER").eq("source", "FACTORY_SALES").in("user_id", sales));
+                }
+            });
         }
         if (StringUtils.hasText(keyword)) {
             String like = keyword.trim();
@@ -588,10 +656,20 @@ public class OfficeProjectService {
         return userMapper.selectList(query).stream().map(user -> {
             AssignableUserDto dto = new AssignableUserDto();
             dto.setUserId(user.getUserId());
+            dto.setFactorySales(isFactorySales(user));
             dto.setUsername(user.getUsername());
             dto.setDisplayName(user.getDisplayName());
             return dto;
         }).toList();
+    }
+
+    List<OfficeProductDto> floorProducts(String floorId, List<OfficeProductDto> products, boolean selection) {
+        accessService.requireFloorAccess(floorId);
+        if (!accessService.enforcementEnabled()) return products;
+        var floor = floorMapper.selectById(floorId);
+        if (floor == null) throw new BusinessException("楼层不存在");
+        return catalog.forFloor(floorId, floor.getProjectId(), products,
+            isFactorySales(accessService.currentUserOrNull()), selection);
     }
 
     public void requireFloor(String floorId) {
@@ -620,72 +698,90 @@ public class OfficeProjectService {
      * 负责人必填且为有效用户；协作者不得重复、不得与负责人重合、必须为有效用户。
      * 项目已归属工作区时，所有成员账号必须同属该工作区；历史项目（无工作区）暂不限制。
      */
-    private List<String> validateMemberSet(String workspaceId, String leaderUserId, List<String> collaboratorUserIds) {
-        if (!StringUtils.hasText(leaderUserId)) {
-            throw new BusinessException("项目负责人不能为空");
-        }
-        requireActiveUser(leaderUserId.trim(), "项目负责人不存在或已停用");
-        requireWorkspaceMember(workspaceId, leaderUserId.trim(), "项目负责人不属于本项目工作区");
-        List<String> collaboratorIds = collaboratorUserIds == null ? List.of()
-            : collaboratorUserIds.stream().filter(StringUtils::hasText).map(String::trim).toList();
-        Set<String> unique = new LinkedHashSet<>(collaboratorIds);
-        if (unique.size() != collaboratorIds.size()) {
-            throw new BusinessException("协作者不能重复");
-        }
-        if (unique.contains(leaderUserId.trim())) {
-            throw new BusinessException("负责人不能同时是协作者");
-        }
-        for (String userId : unique) {
-            requireActiveUser(userId, "协作者不存在或已停用");
-            requireWorkspaceMember(workspaceId, userId, "协作者不属于本项目工作区");
-        }
-        return List.copyOf(unique);
+    private static final int READ_ONLY = OfficeProjectPermission.encode(List.of(OfficeProjectPermission.READ));
+
+    private String requiredLeader(String leaderUserId) {
+        if (!StringUtils.hasText(leaderUserId)) throw new BusinessException("项目负责人不能为空");
+        return leaderUserId.trim();
     }
 
-    private void requireWorkspaceMember(String workspaceId, String userId, String message) {
-        if (!StringUtils.hasText(workspaceId)) {
-            return;
-        }
-        OfficeUser user = userMapper.selectById(userId);
-        if (user == null || !workspaceId.equals(user.getWorkspaceId())) {
-            throw new BusinessException(message);
-        }
+    private List<String> collaboratorIds(String leaderId, List<String> supplied) {
+        List<String> ids = supplied == null ? List.of()
+            : supplied.stream().filter(StringUtils::hasText).map(String::trim).toList();
+        Set<String> unique = new LinkedHashSet<>(ids);
+        if (unique.size() != ids.size()) throw new BusinessException("协作者不能重复");
+        if (unique.contains(leaderId)) throw new BusinessException("负责人不能同时是协作者");
+        return ids;
     }
 
-    private void requireActiveUser(String userId, String message) {
-        OfficeUser user = userMapper.selectById(userId);
-        if (user == null || !"active".equalsIgnoreCase(user.getStatus())) {
-            throw new BusinessException(message);
-        }
+    private Set<String> lockSales(String workspaceId, List<String> ids) {
+        if (!StringUtils.hasText(workspaceId) || ids.isEmpty()) return Set.of();
+        return new HashSet<>(memberMapper.lockVisibleSalespeople(workspaceId, ids));
     }
 
-    private List<OfficeProjectMember> insertMembers(String projectId, String leaderUserId,
-                                                    List<String> collaboratorIds, LocalDateTime now, Map<String, Integer> grants) {
-        List<OfficeProjectMember> members = new ArrayList<>();
-        OfficeProjectMember leader = newMember(projectId, leaderUserId, OfficeProjectMember.ROLE_LEADER, now);
-        leader.setPermissionFlags(grants.getOrDefault(leaderUserId, 0));
-        try {
-            memberMapper.insert(leader);
-        } catch (DuplicateKeyException e) {
-            throw new BusinessException("项目负责人冲突，请刷新后重试");
+    private Map<String, OfficeUser> validateMembers(String workspaceId, String leaderId,
+                                                    List<String> collaborators, Set<String> sales) {
+        Set<String> ids = new LinkedHashSet<>();
+        ids.add(leaderId);
+        ids.addAll(collaborators);
+        Map<String, OfficeUser> users = usersById(ids);
+        for (String id : ids) {
+            OfficeUser user = users.get(id);
+            boolean leader = leaderId.equals(id);
+            String label = leader ? "项目负责人" : "协作者";
+            if (user == null || !"active".equalsIgnoreCase(user.getStatus())) {
+                throw new BusinessException(label + "不存在或已停用");
+            }
+            if (isFactorySales(user)) {
+                if (leader || !sales.contains(id)) throw new BusinessException("该厂家业务员不可分配到此项目或担任负责人");
+            } else if (!("USER".equals(user.getRole()) || "DEALER".equals(user.getRole()))
+                    || (StringUtils.hasText(workspaceId) && !workspaceId.equals(user.getWorkspaceId()))) {
+                throw new BusinessException(label + "不属于本项目工作区");
+            }
         }
-        members.add(leader);
-        for (String userId : collaboratorIds) {
-            OfficeProjectMember collaborator = newMember(projectId, userId, OfficeProjectMember.ROLE_COLLABORATOR, now);
-            collaborator.setPermissionFlags(grants.getOrDefault(userId, 0));
-            memberMapper.insert(collaborator);
-            members.add(collaborator);
-        }
-        return members;
+        return users;
     }
 
-    private OfficeProjectMember newMember(String projectId, String userId, String role, LocalDateTime now) {
-        OfficeProjectMember member = new OfficeProjectMember();
-        member.setProjectId(projectId);
-        member.setUserId(userId);
-        member.setRole(role);
-        member.setCreatedAt(now);
-        return member;
+    /** 保留既有关系的添加人和时间。先移除/降级旧负责人，再提升新负责人，符合唯一负责人索引。 */
+    private List<OfficeProjectMember> saveMembers(String projectId, String leaderId, List<String> collaborators,
+            LocalDateTime now, Map<String, Integer> grants, List<OfficeProjectMember> previous) {
+        Map<String, OfficeProjectMember> existing = previous.stream()
+            .collect(Collectors.toMap(OfficeProjectMember::getUserId, Function.identity()));
+        Set<String> desired = new LinkedHashSet<>(collaborators);
+        desired.add(leaderId);
+        Set<String> removed = new HashSet<>(existing.keySet());
+        removed.removeAll(desired);
+        if (!removed.isEmpty()) {
+            memberMapper.delete(new QueryWrapper<OfficeProjectMember>().eq("project_id", projectId).in("user_id", removed));
+        }
+        String actor = accessService.currentUserId();
+        List<OfficeProjectMember> result = new ArrayList<>();
+        for (String id : desired) {
+            String role = leaderId.equals(id) ? OfficeProjectMember.ROLE_LEADER : OfficeProjectMember.ROLE_COLLABORATOR;
+            int flags = grants.getOrDefault(id, READ_ONLY);
+            OfficeProjectMember member = existing.get(id);
+            if (member == null) {
+                member = new OfficeProjectMember();
+                member.setProjectId(projectId);
+                member.setUserId(id);
+                member.setRole(role);
+                member.setPermissionFlags(flags);
+                member.setCreatedAt(now);
+                member.setAddedBy(actor);
+                try {
+                    memberMapper.insert(member);
+                } catch (DuplicateKeyException conflict) {
+                    throw new BusinessException(409, "项目成员冲突，请刷新后重试");
+                }
+            } else if (!role.equals(member.getRole()) || !Objects.equals(flags, member.getPermissionFlags())) {
+                memberMapper.update(null, new UpdateWrapper<OfficeProjectMember>()
+                    .eq("project_id", projectId).eq("user_id", id).set("role", role).set("permission_flags", flags));
+                member.setRole(role);
+                member.setPermissionFlags(flags);
+            }
+            result.add(member);
+        }
+        return result;
     }
 
     private List<ProjectReferenceImage> validateReferenceImages(List<ProjectReferenceImage> images, int maxImages, String limitLabel) {
@@ -887,12 +983,25 @@ public class OfficeProjectService {
 
     private OfficeProjectDto toProjectDto(OfficeDesignProject project, List<OfficeDesignFloor> floors,
                                           List<OfficeProjectMember> members, Map<String, OfficeUser> usersById) {
+        List<OfficeProjectDto.Team> teams = isFactorySales(accessService.currentUserOrNull()) ? List.of()
+            : projectTeams.teamsByProject(List.of(project.getProjectId())).getOrDefault(project.getProjectId(), List.of());
+        return toProjectDto(project, floors, members, usersById, teams);
+    }
+
+    private OfficeProjectDto toProjectDto(OfficeDesignProject project, List<OfficeDesignFloor> floors,
+                                          List<OfficeProjectMember> members, Map<String, OfficeUser> usersById,
+                                          List<OfficeProjectDto.Team> teams) {
         OfficeProjectDto dto = new OfficeProjectDto();
+        dto.setTeams(teams);
         dto.setProjectId(project.getProjectId());
         dto.setName(project.getName());
         dto.setWorkspaceId(project.getWorkspaceId());
         dto.setStatus(project.getStatus() == null ? "DESIGNING" : project.getStatus());
-        dto.setCanManageStatus(accessService.canManageStatus(project, members));
+        var rights = accessService.memberRights(project, members);
+        dto.setCanManageStatus(rights.remove());
+        dto.setCanAddMembers(rights.add());
+        dto.setCanRemoveMembers(rights.add() && rights.remove());
+        dto.setCanGrantPermissions(rights.grant());
         dto.setCustomerRequirements(project.getCustomerRequirements());
         dto.setRequirementsRevision(project.getRequirementsRevision());
         List<OfficeProjectMember> ordered = members.stream()
@@ -941,7 +1050,9 @@ public class OfficeProjectService {
         dto.setUsername(user != null ? user.getUsername() : "");
         dto.setDisplayName(user != null ? user.getDisplayName() : "");
         dto.setRole(member.getRole());
-        dto.setPermissions(OfficeProjectPermission.assigned(member.getPermissionFlags()));
+        dto.setFactorySales(isFactorySales(user));
+        dto.setPermissions(OfficeProjectPermission.assigned(OfficeProjectPermission.forMember(member.getPermissionFlags(),
+            OfficeProjectMember.ROLE_LEADER.equals(member.getRole()), isFactorySales(user))));
         return dto;
     }
 

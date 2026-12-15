@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { projectBenchPath } from '~/utils/projectBenchRoutes'
 
+const { isDataEntry, storageScope } = useAuth()
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const sidebarCollapsed = useState('app-sidebar-collapsed', () => false)
@@ -18,7 +19,7 @@ const floorPending = computed(() => route.value.path !== '/proposal' && isProjec
   (workspace.switching || (!!workspace.currentFloorId && !floorReady.value)))
 
 async function initializeWorkspace() {
-  if (isLoginPage.value) return
+  if (isLoginPage.value || isDataEntry.value) return
   await workspace.init()
   if (!isProjectWorkflow.value || !workspace.initialized || workspace.switching) return
   if (!store.initialized) await store.init()
@@ -39,7 +40,65 @@ watch([() => route.value.query.floorId, () => workspace.initialized, () => works
 watch(() => route.value.path, path => {
   sidebarCollapsed.value = path === '/proposal'
 }, { immediate: true })
-onMounted(() => { void initializeWorkspace() })
+let priceRefreshTimer: number | undefined
+function refreshPricing() {
+  window.clearTimeout(priceRefreshTimer)
+  if (!store.workspaceId || store.workspaceId !== workspace.currentFloorId) return
+  if (route.value.name === 'proposal' && route.value.query.preview !== '1') void store.loadProductCatalog(true)
+  else void store.refreshProductCatalog()
+}
+
+function schedulePriceRefresh() {
+  // 合并本页保存、推送和返回前台时相邻的事件。切换账号、楼层或页面后丢弃旧请求。
+  const scope = storageScope.value
+  const floorId = workspace.currentFloorId
+  const path = route.value.fullPath
+  window.clearTimeout(priceRefreshTimer)
+  priceRefreshTimer = window.setTimeout(() => {
+    if (scope === storageScope.value && floorId === workspace.currentFloorId && path === route.value.fullPath) {
+      refreshPricing()
+    }
+  }, 80)
+}
+
+// RSDP 报价按上海自然日生效，浏览器所在时区可能不同。
+const dayMs = 24 * 60 * 60 * 1000
+const shanghaiOffsetMs = 8 * 60 * 60 * 1000
+let midnightTimer: number | undefined
+let nextMidnight = 0
+function schedulePriceCheck() {
+  window.clearTimeout(midnightTimer)
+  const now = Date.now()
+  const delay = dayMs - (now + shanghaiOffsetMs) % dayMs
+  nextMidnight = now + delay
+  midnightTimer = window.setTimeout(recheckPricing, delay)
+}
+function recheckPricing() {
+  if (document.hidden) return
+  const crossedMidnight = Date.now() >= nextMidnight
+  schedulePriceCheck()
+  if (isLoginPage.value || isDataEntry.value || workspace.switching) return
+  // 跨日时必须立即作废昨天仍在途的查询。
+  if (crossedMidnight) refreshPricing()
+  else if (store.catalogStatus !== 'loading') schedulePriceRefresh()
+}
+onMounted(() => {
+  void initializeWorkspace()
+  schedulePriceCheck()
+  document.addEventListener('visibilitychange', recheckPricing)
+  window.addEventListener('focus', recheckPricing)
+  window.addEventListener('office:pricing-changed', schedulePriceRefresh)
+})
+onBeforeUnmount(() => {
+  window.clearTimeout(midnightTimer)
+  window.clearTimeout(priceRefreshTimer)
+  document.removeEventListener('visibilitychange', recheckPricing)
+  window.removeEventListener('focus', recheckPricing)
+  window.removeEventListener('office:pricing-changed', schedulePriceRefresh)
+})
+watch(() => route.value.name === 'proposal' && route.value.query.preview !== '1', entering => {
+  if (entering && floorReady.value) recheckPricing()
+})
 watch([() => route.value.path, isProjectWorkflow], () => { void initializeWorkspace() })
 </script>
 

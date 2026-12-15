@@ -98,6 +98,7 @@ public class OfficeModuleRecommendationService {
         result.setTargetCategory(target == null ? null : target.label);
         result.setSeatStyleAvailable(target != null && target.allowsSeatStyle());
         result.setSameModuleCount(context.sameModules().size());
+        office.priceCandidates(context.canvas().getProjectId(), matches, false);
         result.setCandidates(matches); result.setMissingDimensions(missing); result.setEligibleVariantCount(catalog.size());
         return result;
     }
@@ -177,6 +178,7 @@ public class OfficeModuleRecommendationService {
         }
         ModuleRecommendationDto.Selection selection = new ModuleRecommendationDto.Selection();
         selection.setCanvas(office.saveCanvas(nextCanvas(context.canvas(), context.objects())));
+        office.priceCandidates(projectId, List.of(match), true);
         selection.setCartItems(lines); selection.setMatch(match);
         return selection;
     }

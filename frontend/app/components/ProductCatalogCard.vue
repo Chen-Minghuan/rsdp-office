@@ -4,6 +4,7 @@ import type { ImportedProduct } from '~/types/imported-products'
 import { catalogProductPath, localProductId } from '~/utils/catalogProductReference'
 import { localReferencePrice } from '~/utils/localReferencePrice'
 
+const { isDataEntry } = useAuth()
 const props = defineProps<{
   product: ImportedProduct
   personalFavorite: boolean
@@ -56,7 +57,7 @@ function dragProduct(event: DragEvent) {
     <button v-if="product.status === 'active'" type="button"
       class="border-t border-line px-2.5 py-1.5 text-left text-xs font-medium text-accent-ink enabled:hover:bg-accent-tint disabled:opacity-45"
       :aria-label="`加入组合 ${name}`" :disabled="!bundleAvailable" @click="emit('bundle')">加入组合</button>
-    <button type="button" class="favorite-action absolute top-2 left-2 z-10 grid size-8 place-items-center border border-neutral-200 bg-white text-accent-ink disabled:opacity-40"
+    <button v-if="!isDataEntry" type="button" class="favorite-action absolute top-2 left-2 z-10 grid size-8 place-items-center border border-neutral-200 bg-white text-accent-ink disabled:opacity-40"
       :class="{ 'is-saved': projectFavorite }" :aria-label="`项目收藏${product.productName || '商品'}`"
       :aria-pressed="projectFavorite" :disabled="!projectAvailable" :title="projectActionTitle" @click="emit('project')">
       <AppIcon name="plus" size="5" />

@@ -26,6 +26,9 @@ public class OfficeProductDto {
     private String desc;
     private String variant;
     private BigDecimal price;
+    /** 项目上下文中缺少价格时不能回退到目录售价。 */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+    private boolean projectPriced;
     private String kind;
     private List<String> uses;
     private Integer widthCm;

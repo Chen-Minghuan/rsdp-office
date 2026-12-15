@@ -50,6 +50,16 @@ class OfficeProjectMemberPermissionsPostgresTest {
                     """);
                 var migration = new ClassPathResource("db/migrations/20261124_simple_office_permissions.sql");
                 ScriptUtils.executeSqlScript(connection, migration);
+                var additions = new ClassPathResource("db/migrations/20261210_project_member_additions.sql");
+                ScriptUtils.executeSqlScript(connection, additions);
+                statement.executeUpdate("update office_project_member set added_by = 'U-LEAD' where user_id = 'U-COLLAB'");
+                ScriptUtils.executeSqlScript(connection, additions);
+                try (var rows = statement.executeQuery("select user_id, added_by from office_project_member order by user_id")) {
+                    assertTrue(rows.next());
+                    assertEquals("U-LEAD", rows.getString("added_by"));
+                    assertTrue(rows.next());
+                    assertNull(rows.getString("added_by"), "旧成员历史来源未知，不应自动填充");
+                }
                 assertEquals(1 | 2 | 16 | 32, flags(statement, "U-LEAD"), "存量负责人回填 查看|编辑|方案导出|成员管理");
                 assertEquals(1 | 2 | 16, flags(statement, "U-COLLAB"), "存量协作者回填 查看|编辑|方案导出");
 
@@ -61,7 +71,7 @@ class OfficeProjectMemberPermissionsPostgresTest {
 
                 // 列默认 0 且 NOT NULL
                 statement.execute("insert into office_project_member(project_id, user_id, role) values ('P1','U-NEW','COLLABORATOR')");
-                assertEquals(0, flags(statement, "U-NEW"), "新成员默认无授权");
+                assertEquals(0, flags(statement, "U-NEW"), "仅依赖数据库默认值插入时无授权，应用服务显式授予 READ");
             }
             try (var connection = scoped.getConnection(); var statement = connection.createStatement()) {
                 // check 约束：权限位掩码不允许超出 0..127
@@ -86,9 +96,11 @@ class OfficeProjectMemberPermissionsPostgresTest {
                 granted.setPermissionFlags(OfficeProjectPermission.encode(List.of(OfficeProjectPermission.READ,
                     OfficeProjectPermission.QUOTE_READ, OfficeProjectPermission.EXPORT_QUOTE)));
                 granted.setCreatedAt(LocalDateTime.now());
+                granted.setAddedBy("U-LEAD");
                 mapper.insert(granted);
                 var readBack = mapper.selectList(null).stream()
                     .filter(member -> "U-GRANTED".equals(member.getUserId())).findFirst().orElseThrow();
+                assertEquals("U-LEAD", readBack.getAddedBy());
                 assertEquals(69, readBack.getPermissionFlags());
                 assertEquals(List.of(OfficeProjectPermission.READ, OfficeProjectPermission.QUOTE_READ,
                     OfficeProjectPermission.EXPORT_QUOTE), OfficeProjectPermission.assigned(readBack.getPermissionFlags()));

@@ -30,6 +30,7 @@ let rejectCatalogChange = false
 const catalogUpdates = []
 const localProduct = { id: 'LOCAL-TEA-TABLE', revision: 1, name: '本地样品茶几', categoryCode: 'CODE-1', factoryModel: 'LOCAL-001', factoryCode: 'FC-LOCAL' }
 let localReferencePrice = 1380.5
+let localFactoryPrice = 800
 const localCatalogRow = () => ({ ...localProduct, primaryImageId: localImageId, minReferencePrice: localReferencePrice, multipleVariants: true })
 const localImageId = 'LOCAL-IMAGE'
 const localSideImageId = 'LOCAL-SIDE-IMAGE'
@@ -151,6 +152,7 @@ await context.route('**/api/v1/**', async route => {
   const request = route.request()
   const url = new URL(request.url())
   const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: status === 200 ? '成功' : '服务暂不可用', data }) })
+  if (url.pathname === '/api/v1/office/project-activity') return respond({ items: [], nextCursor: null })
   const adminCatalog = '/api/v1/office/admin/local-products'
   if (url.pathname === '/api/v1/office/admin/workspaces') return respond([
     { workspaceId: 'WS-A', name: '甲工作区' }, { workspaceId: 'WS-B', name: '乙工作区' },
@@ -252,7 +254,13 @@ await context.route('**/api/v1/**', async route => {
     if (request.method() === 'POST') {
       const { products, skipExisting } = request.postDataJSON()
       if (products[0]?.id === localProduct.id) {
-        localReferencePrice = products[0].variants[0].referencePrice
+        const variant = products[0].variants[0]
+        if (currentRole === 'DATA_ENTRY') {
+          localReferencePrice = variant.clearReferencePrice ? null : variant.referencePrice ?? localReferencePrice
+          localFactoryPrice = variant.clearFactoryPrice ? null : variant.factoryPrice ?? localFactoryPrice
+        } else {
+          assert.equal('referencePrice' in variant || 'factoryPrice' in variant || 'clearReferencePrice' in variant || 'clearFactoryPrice' in variant, false)
+        }
         return respond([{ id: localProduct.id, name: localProduct.name, revision: 2 }])
       }
       capacitySaves.push(products)
@@ -280,7 +288,8 @@ await context.route('**/api/v1/**', async route => {
   }
   if (url.pathname === `/api/v1/office/local-products/${localProduct.id}`) {
     return respond({ product: localProduct, variants: [
-      { id: 'STANDARD', name: '默认规格', widthMm: 1200, depthMm: 600, heightMm: 450, color: '胡桃色', material: 'PB', referencePrice: localReferencePrice },
+      { id: 'STANDARD', name: '默认规格', widthMm: 1200, depthMm: 600, heightMm: 450, color: '胡桃色', material: 'PB', referencePrice: localReferencePrice,
+        ...(currentRole === 'DATA_ENTRY' ? { factoryPrice: localFactoryPrice } : {}) },
       { id: 'LARGE', name: '加长规格', widthMm: 1400, depthMm: 600, heightMm: 450, color: '深木色', material: '碳晶板' },
     ], images: [localImageId, localSideImageId].map(id => ({ id, mediaType: 'image/png' })),
     canWrite: currentRole !== 'ADMIN' && (catalogDealer || staffCanEditLocalProducts) })
@@ -1000,10 +1009,30 @@ try {
   await heading('编辑商品')
   assert.equal(await page.getByLabel('宽（mm）').first().inputValue(), '1200')
   assert.equal(await page.getByLabel('宽（mm）').first().isEnabled(), true)
-  await page.getByLabel('参考价（元）').first().fill('1420.5')
+  assert.equal(await page.getByLabel('出厂价（元）').count(), 0)
+  assert.equal(await page.getByLabel('售价（元）').count(), 0)
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await page.getByText('商品已保存', { exact: true }).waitFor()
+  assert.equal(localReferencePrice, 1380.5)
+  currentRole = 'DATA_ENTRY'
+  await page.goto(`${baseUrl}/products/local?edit=${localProduct.id}`)
+  await heading('编辑商品')
+  assert.equal(await page.getByLabel('出厂价（元）').first().inputValue(), '800')
+  assert.equal(await page.getByLabel('售价（元）').first().inputValue(), '1380.5')
+  await page.getByLabel('出厂价（元）').first().fill('825.25')
+  await page.getByLabel('售价（元）').first().fill('1420.5')
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await page.getByText('¥ 1,420.50', { exact: true }).waitFor()
   assert.equal(localReferencePrice, 1420.5)
+  assert.equal(localFactoryPrice, 825.25)
+  await page.goto(`${baseUrl}/products/local?edit=${localProduct.id}`)
+  await heading('编辑商品')
+  await page.getByLabel('出厂价（元）').first().fill('')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await page.getByText('商品已保存', { exact: true }).waitFor()
+  assert.equal(localFactoryPrice, null)
+  assert.equal(localReferencePrice, 1420.5)
+  currentRole = 'USER'
   staffCanEditLocalProducts = false
   await page.goto(`${baseUrl}/products`)
   await localCard.waitFor()
@@ -1409,7 +1438,8 @@ try {
   await page.getByText('已导入 1 件商品', { exact: true }).waitFor()
   await page.waitForFunction(() => document.querySelector('[aria-label="本地商品录入占用率"][role="progressbar"]')?.getAttribute('aria-valuenow') === '5000')
   assert.deepEqual(capacitySaves.map(products => products.map(product => product.factoryModel)), [['LIMIT-1']])
-  assert.equal(capacitySaves[0][0].variants[0].referencePrice, 1380.5)
+  assert.equal('referencePrice' in capacitySaves[0][0].variants[0], false)
+  assert.equal('factoryPrice' in capacitySaves[0][0].variants[0], false)
   await page.getByRole('checkbox', { name: '选择 LIMIT-2' }).check()
   assert.equal(await confirmWorkbook.isDisabled(), true)
   supplierCapacityPreview = true
@@ -1424,14 +1454,14 @@ try {
   await page.getByText('本次已选 1 件 · 导入后预计 100%', { exact: true }).waitFor()
   assert.equal(await confirmWorkbook.isEnabled(), true)
   await page.getByText('用途不明确的价格列默认留空，可以直接导入商品。', { exact: true }).waitFor()
-  await page.getByRole('button', { name: '选择参考价列' }).click()
+  await page.getByRole('button', { name: '选择价格列' }).click()
   await page.getByRole('group', { name: '确认表头和字段' }).waitFor()
   await page.getByRole('button', { name: '返回商品预览' }).click()
   assert.equal(await page.getByRole('checkbox', { name: '选择 LIMIT-1' }).isChecked(), true)
   await confirmWorkbook.click()
   await page.getByText('已导入 1 件商品', { exact: true }).waitFor()
   assert.equal(capacitySaves.length, 2)
-  assert.equal(capacitySaves[1][0].variants[0].referencePrice, null)
+  assert.equal('referencePrice' in capacitySaves[1][0].variants[0], false)
   assert.equal(capacitySaves[1][0].variants[0].material, '中密度纤维板、钢板', '最终确认保存后台自动补充的材质')
 
   localCapacityUsed = 4998

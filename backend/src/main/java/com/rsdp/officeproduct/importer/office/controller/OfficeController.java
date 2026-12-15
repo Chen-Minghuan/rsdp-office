@@ -112,8 +112,10 @@ public class OfficeController {
     }
 
     @GetMapping("/products")
-    public Result<List<OfficeProductDto>> listProducts() {
-        return Result.ok(officeService.listOfficeProducts());
+    public Result<List<OfficeProductDto>> listProducts(@RequestParam(required = false) String floorId,
+                                                      HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        return Result.ok(floorId == null ? officeService.listOfficeProducts() : officeService.listFloorProducts(floorId));
     }
 
     @PostMapping("/projects/{projectId}/proposal/catalog-check")

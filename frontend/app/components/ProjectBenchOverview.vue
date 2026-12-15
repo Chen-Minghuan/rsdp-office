@@ -14,6 +14,7 @@ const loadedBudget = ref<ProjectBudget>()
 const { storageScope, user } = useAuth()
 const budgetApi = useWorkspaceApi()
 const referenceSaver = useFloorReferenceSaver()
+const pricingRevision = ref(0)
 
 /** 仅具有项目 EDIT 权限的成员可上传/删除楼层参考图，只读成员不显示编辑入口。 */
 const canEditProject = computed(() => !props.project.auditView && (!authEnabled || user.value?.role === 'DEALER'
@@ -29,11 +30,11 @@ function saveFloorReferences(images: ProjectReferenceImage[]) {
   void referenceSaver.saveFloorReferences(props.project.projectId, props.floorId, images)
 }
 
-watch([() => props.project.projectId, storageScope], async ([projectId], _, onCleanup) => {
+watch([() => props.project.projectId, storageScope, pricingRevision], async ([projectId], _, onCleanup) => {
   let active = true
   onCleanup(() => { active = false })
   loadedBudget.value = undefined
-  if (props.project.budgetTotal != null) return
+  if (!pricingRevision.value && props.project.budgetTotal != null) return
   try {
     const totals = await budgetApi.listProjectBudgets()
     if (active) loadedBudget.value = totals?.[projectId]
@@ -60,14 +61,17 @@ function onProposalDateSave(date: string) {
 
 const todayStamp = ref(new Date().toDateString())
 function refreshToday() { todayStamp.value = new Date().toDateString() }
+function refreshBudget() { pricingRevision.value++ }
 let todayTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
   todayTimer = setInterval(refreshToday, 60_000)
   document.addEventListener('visibilitychange', refreshToday)
+  window.addEventListener('office:pricing-changed', refreshBudget)
 })
 onBeforeUnmount(() => {
   clearInterval(todayTimer)
   document.removeEventListener('visibilitychange', refreshToday)
+  window.removeEventListener('office:pricing-changed', refreshBudget)
 })
 
 const proposalDays = computed(() => {
@@ -90,7 +94,7 @@ const teamText = computed(() => {
 const budget = computed(() => {
   const { budgetTotal, budgetStatus } = loadedBudget.value ?? props.project
   if (budgetTotal == null || budgetStatus === 'UNAVAILABLE') return '—'
-  return new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY', minimumFractionDigits: 0 }).format(budgetTotal)
+  return money(budgetTotal)
 })
 const drawing = computed(() => store.files[0])
 const drawingStatus = computed(() => {
@@ -161,6 +165,8 @@ function roomRoute(zoneId: string) {
         <p class="wrap-break-word text-xs text-neutral-600" data-testid="project-team">{{ teamText }}</p>
       </div>
     </section>
+
+    <ProjectActivityTimeline :key="project.projectId" :project-id="project.projectId" />
 
     <section aria-labelledby="planning-heading">
       <div class="flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-neutral-300 pb-3">

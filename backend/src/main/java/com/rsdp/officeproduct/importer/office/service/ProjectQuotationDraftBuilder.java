@@ -35,6 +35,11 @@ class ProjectQuotationDraftBuilder {
     private final OfficeDesignFloorMapper floorMapper;
     private final QuotationCatalog catalog;
 
+    Draft buildForConfirmation(OfficeDesignProject project, ConfirmProjectQuotationRequest request) {
+        catalog.lockForConfirmation(project);
+        return build(project, request);
+    }
+
     Draft build(OfficeDesignProject project, ConfirmProjectQuotationRequest request) {
         if (request == null || request.getLines() == null || request.getLines().isEmpty()) {
             throw new BusinessException("没有可确认的报价明细");
@@ -42,7 +47,7 @@ class ProjectQuotationDraftBuilder {
         if (request.getLines().size() > MAX_LINES) {
             throw new BusinessException("报价明细不能超过 " + MAX_LINES + " 行，请拆分后再确认");
         }
-        QuotationPricing pricing = catalog.pricing(request.getPricingMode(), request.getPricingValue());
+        QuotationPricing pricing = catalog.pricing(project, request.getPricingMode(), request.getPricingValue(), true);
         List<QuotationFeeDto> fees = normalizeFees(request.getFees(), pricing);
         BigDecimal feeTotal = fees.stream().map(QuotationFeeDto::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
 
@@ -52,7 +57,7 @@ class ProjectQuotationDraftBuilder {
                 LinkedHashMap::new));
         Set<String> productIds = request.getLines().stream().filter(Objects::nonNull)
             .map(ConfirmProjectQuotationRequest.Line::getProductId).filter(StringUtils::hasText).collect(Collectors.toSet());
-        Map<String, QuotationCatalog.ProductPrice> pricesById = catalog.priceProducts(productIds);
+        Map<String, QuotationCatalog.ProductPrice> pricesById = catalog.priceProducts(productIds, pricing);
 
         BigDecimal goodsTotal = BigDecimal.ZERO;
         List<OfficeQuotationLine> rows = new ArrayList<>();
@@ -101,7 +106,7 @@ class ProjectQuotationDraftBuilder {
         row.setQty(qty);
         row.setProductName(pricedProduct.productName());
         row.setFactoryPrice(pricedProduct.factoryPrice());
-        row.setIssue(pricedProduct.issue());
+        row.setIssue(pricedProduct.issue(pricing));
         OfficeProductDto product = pricedProduct.product();
         if (product != null) {
             row.setRspuId(product.getRspuId());
@@ -111,6 +116,14 @@ class ProjectQuotationDraftBuilder {
         if (row.getIssue() == null) {
             var suggested = pricedProduct.suggestedUnitPrice(pricing);
             var expected = pricedProduct.local() ? line.getExpectedLocalReferencePrice() : line.getExpectedDisplayPrice();
+            if (pricing.managed()) {
+                if ((line.getUnitPrice() != null && suggested.compareTo(line.getUnitPrice()) != 0)
+                        || (expected != null && suggested.compareTo(expected) != 0)) {
+                    throw new BusinessException(409, "商品「" + row.getProductName() + "」项目单价需核对，请重新试算");
+                }
+                row.setUnitPrice(suggested);
+                return row;
+            }
             if (pricedProduct.requiresPriceVerification() && (expected != null
                     ? suggested.compareTo(expected) != 0 : line.getUnitPrice() != null)) {
                 throw new BusinessException("商品「" + row.getProductName() + "」报价来源价格需核对，请重新试算");

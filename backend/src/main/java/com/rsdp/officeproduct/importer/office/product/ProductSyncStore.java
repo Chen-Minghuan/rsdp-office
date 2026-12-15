@@ -23,8 +23,11 @@ public class ProductSyncStore {
 
     String requireLocalActor() {
         return jdbc.query("""
-            select user_id from office_user where username = ? and workspace_id = ? and status = 'active'
-                and (role = 'DEALER' or product_entry_enabled)
+            select u.user_id from office_user u join office_workspace w on w.workspace_id = u.workspace_id
+            where u.username = ? and u.workspace_id = ? and u.status = 'active'
+              and not u.is_system_admin and (u.role in ('DEALER', 'DATA_ENTRY')
+                or (u.role = 'USER' and w.workspace_type = 'FACTORY' and u.product_entry_enabled
+                    and upper(u.source) is distinct from 'FACTORY_SALES'))
             """, (r, i) -> r.getString(1), config.getLocalUsername(), config.getWorkspaceId())
             .stream().findFirst().orElseThrow(() -> new ProductSyncClient.SyncException("LOCAL_ACTOR_UNAVAILABLE"));
     }
@@ -195,7 +198,9 @@ public class ProductSyncStore {
         var variants = new HashSet<String>();
         if (detail.variants() == null) fail("INVALID_SOURCE_PRODUCT");
         for (var variant : detail.variants()) {
-            if (variant == null) fail("INVALID_SOURCE_PRODUCT");
+            // 同步沿用来源目录售价，禁止接受跨系统传入的成本及本地清价指令。
+            if (variant == null || variant.factoryPrice() != null
+                    || variant.clearFactoryPrice() || variant.clearReferencePrice()) fail("INVALID_SOURCE_PRODUCT");
             id(variant.id());
             if (!variants.add(variant.id())) fail("INVALID_SOURCE_PRODUCT");
         }

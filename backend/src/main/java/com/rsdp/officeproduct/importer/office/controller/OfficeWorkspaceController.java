@@ -3,13 +3,18 @@ package com.rsdp.officeproduct.importer.office.controller;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.common.Result;
 import com.rsdp.officeproduct.importer.office.dto.CreateWorkspaceUserRequest;
+import com.rsdp.officeproduct.importer.office.dto.ResetOfficeUserPasswordRequest;
+import com.rsdp.officeproduct.importer.office.dto.UpdateOfficeUserStatusRequest;
 import com.rsdp.officeproduct.importer.office.dto.WorkspaceDto;
 import com.rsdp.officeproduct.importer.office.dto.WorkspaceUserDto;
 import com.rsdp.officeproduct.importer.office.service.OfficeWorkspaceService;
+import com.rsdp.officeproduct.importer.office.service.OfficeUserAdminService;
 import com.rsdp.officeproduct.importer.office.service.SharedCatalogService;
 import com.rsdp.officeproduct.importer.office.service.SharedCatalogService.SharedCatalogStatus;
 import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -27,6 +32,7 @@ import java.util.Map;
 public class OfficeWorkspaceController {
 
     private final OfficeWorkspaceService workspaceService;
+    private final OfficeUserAdminService userAdminService;
     private final SharedCatalogService sharedCatalogService;
 
     @GetMapping("/me")
@@ -42,6 +48,24 @@ public class OfficeWorkspaceController {
     @PostMapping("/users")
     public Result<WorkspaceUserDto> createUser(@RequestBody CreateWorkspaceUserRequest request) {
         return Result.ok(workspaceService.createWorkspaceUser(request));
+    }
+
+    @PatchMapping("/users/{userId}/status")
+    public Result<Void> updateUserStatus(@PathVariable String userId, @RequestBody UpdateOfficeUserStatusRequest request) {
+        userAdminService.updateWorkspaceStatus(userId, request.getStatus());
+        return Result.ok(null);
+    }
+
+    @PostMapping("/users/{userId}/password")
+    public Result<Void> resetUserPassword(@PathVariable String userId, @RequestBody ResetOfficeUserPasswordRequest request) {
+        userAdminService.resetWorkspacePassword(userId, request.getPassword());
+        return Result.ok(null);
+    }
+
+    @DeleteMapping("/users/{userId}")
+    public Result<Void> deleteUser(@PathVariable String userId) {
+        userAdminService.deleteWorkspaceUser(userId);
+        return Result.ok(null);
     }
 
     @PutMapping("/users/{userId}/product-entry")

@@ -237,6 +237,7 @@ export interface Product {
   desc: string
   variant: string
   price: number
+  projectPriced?: boolean
   kind: 'workstation' | 'chair' | 'meeting' | 'sofa' | 'desk' | 'cabinet' | 'other'
   uses: ZoneType[]
   widthCm: number
@@ -286,6 +287,8 @@ export interface QuotationTotals {
 }
 
 export interface ProjectQuotationPreview {
+  /** 按经销区及项目设置锁定系数和单价，旧版试算未返回该字段。 */
+  managedPricing?: boolean
   proposalConfirmationIds?: Record<string, string>
   projectId: string
   projectName: string
@@ -329,6 +332,7 @@ export interface ProjectQuotationRecord {
   pricingMode: QuotationPricingMode
   pricingValue: number
   goodsTotal: number
+  goodsGrossProfit?: number
   serviceFee: number
   logisticsFee: number
   fees: QuotationFee[]

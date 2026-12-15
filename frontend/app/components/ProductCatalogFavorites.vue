@@ -2,6 +2,7 @@
 import type { ImportedProduct } from '~/types/imported-products'
 import { catalogProductPath } from '~/utils/catalogProductReference'
 
+const { isDataEntry } = useAuth()
 defineProps<{
   section: 'personal' | 'project'
   projectName: string
@@ -25,7 +26,7 @@ const emit = defineEmits<{
       <NuxtLink :to="{ path: '/favorites', query: section === 'project' ? { tab: 'project' } : {} }"
         class="text-xs font-semibold text-accent-ink hover:underline">打开收藏中心</NuxtLink>
     </div>
-    <div class="grid grid-cols-2 gap-1" role="group" aria-label="收藏范围">
+    <div v-if="!isDataEntry" class="grid grid-cols-2 gap-1" role="group" aria-label="收藏范围">
       <button type="button" class="favorite-scope px-1.5 py-2 text-sm font-semibold" :aria-pressed="section === 'project'" @click="emit('select', 'project')">项目收藏</button>
       <button type="button" class="favorite-scope px-1.5 py-2 text-sm font-semibold" :aria-pressed="section === 'personal'" @click="emit('select', 'personal')">个人收藏</button>
     </div>

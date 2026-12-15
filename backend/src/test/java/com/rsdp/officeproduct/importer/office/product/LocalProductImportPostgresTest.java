@@ -62,7 +62,7 @@ class LocalProductImportPostgresTest {
         jdbc.execute("truncate office_product_image, office_product_variant, office_product, office_product_outbox cascade");
         var users = mock(CurrentUserService.class);
         var writer = new OfficeUser();
-        writer.setWorkspaceId("W"); writer.setUserId("WRITER"); writer.setRole("DEALER");
+        writer.setWorkspaceId("W"); writer.setUserId("WRITER"); writer.setRole("DATA_ENTRY");
         when(users.currentUser()).thenReturn(writer);
         access = mock(OfficeCatalogAccess.class);
         cache = new WorkbookPreviewCache();

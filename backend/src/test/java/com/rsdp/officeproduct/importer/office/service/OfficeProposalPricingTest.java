@@ -47,7 +47,8 @@ class OfficeProposalPricingTest {
     private final SharedCatalogService visibility = mock(SharedCatalogService.class);
     private final LocalOfficeProductCatalog locals = mock(LocalOfficeProductCatalog.class);
     private final OfficeCatalogLinks links = mock(OfficeCatalogLinks.class);
-    private final OfficeService office = new OfficeService(locks, mock(OfficeProjectService.class), access, canvases, carts,
+    private final OfficeProjectService projects = mock(OfficeProjectService.class);
+    private final OfficeService office = new OfficeService(locks, projects, access, canvases, carts,
         gateway, visibility, links, json, locals, mock(SpaceStructureCanvasSynchronizer.class));
     private final OfficeProposalConfirmationService proposals = new OfficeProposalConfirmationService(office, access, locks,
         confirmations, mock(OfficeRoomSchemeMapper.class), json);
@@ -66,6 +67,20 @@ class OfficeProposalPricingTest {
         when(carts.selectList(any())).thenReturn(List.of(line));
         when(links.usesOfficePrices()).thenReturn(true);
         when(visibility.resolveViewMode()).thenReturn("full");
+    }
+
+    @Test
+    void authenticatedCanvasOmitsLegacyAmountsAndPricingParameters() {
+        when(access.enforcementEnabled()).thenReturn(true);
+        bind(PUBLIC, 750);
+        canvas.setObjectsJson(canvas.getObjectsJson().replace("\"price\":750",
+            "\"price\":750,\"factoryPrice\":500,\"coefficient\":1.5,\"effectiveCoefficient\":1.5"));
+        JsonNode objects = json.valueToTree(office.getCanvas(FLOOR).getObjects());
+        var product = objects.get(1).path("productSelection").path("product");
+        assertEquals(VARIANT, product.path("id").asText());
+        for (String field : List.of("price", "factoryPrice", "coefficient", "effectiveCoefficient")) {
+            assertFalse(product.has(field), field);
+        }
     }
 
     @Test
@@ -94,7 +109,7 @@ class OfficeProposalPricingTest {
         localVariant.setId(localId);
         when(locals.variant(LOCAL, localId)).thenReturn(localVariant);
         when(locals.byVariantReferences(Set.of(localId))).thenReturn(Map.of(localId, localVariant));
-        var catalog = new QuotationCatalog(gateway, locals, links, visibility);
+        var catalog = new QuotationCatalog(gateway, locals, links, visibility, mock(OfficePricingService.class));
 
         var initial = proposals.confirm(FLOOR, request);
         var saved = savedConfirmation();
@@ -172,6 +187,7 @@ class OfficeProposalPricingTest {
         assertThrows(BusinessException.class, () -> office.proposalCsv(FLOOR));
 
         doReturn(variant(PUBLIC, 1350)).when(gateway).currentVariant("full", PUBLIC, VARIANT);
+        when(projects.floorProducts(eq(FLOOR), anyList(), eq(false))).thenAnswer(call -> call.getArgument(1));
         assertEquals(BigDecimal.valueOf(1350), office.proposalCsvPreview(FLOOR).total());
         assertTrue(office.proposalCsv(FLOOR).contains(",1,1350,1350\r\n"));
     }
@@ -202,7 +218,7 @@ class OfficeProposalPricingTest {
         when(locals.byVariantReferences(Set.of(localId))).thenReturn(Map.of());
         when(locals.byVariantReferences("W2", Set.of(localId))).thenReturn(Map.of(localId, localVariant));
         when(visibility.projectViewMode("W2")).thenReturn("full");
-        var catalog = new QuotationCatalog(gateway, locals, links, visibility);
+        var catalog = new QuotationCatalog(gateway, locals, links, visibility, mock(OfficePricingService.class));
 
         assertEquals(new BigDecimal("980.00"), catalog.budgetPricesForProject("W2", Set.of(localId)).get(localId));
         assertTrue(catalog.budgetPrices("full", Set.of(localId)).isEmpty());

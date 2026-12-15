@@ -48,6 +48,7 @@ const trackingPaused = ref(false)
 const recognitionResult = ref<any>(null)
 const activeFile = ref<string | null>(null)
 const recognitionSource = ref<'cad' | 'vision' | null>(null)
+const activityVersion = useProjectActivityVersion()
 const analysisId = ref<string | null>(null)
 const pdfPages = reactive<Record<string, number>>({})
 const taskStorageKey = () => `rsdp-office-recognition-task-v1:${auth.storageScope.value}:${api.projectId}`
@@ -143,7 +144,10 @@ async function pollRecognition(id: string, ticket: number) {
       recognitionPoll = setTimeout(() => pollRecognition(id, ticket), 1000)
     } else {
       isParsing.value = false
-      if (!auditing) sessionStorage.removeItem(taskStorageKey())
+      if (!auditing) {
+        activityVersion.value++
+        sessionStorage.removeItem(taskStorageKey())
+      }
     }
   } catch (error) {
     if (!isCurrent()) return

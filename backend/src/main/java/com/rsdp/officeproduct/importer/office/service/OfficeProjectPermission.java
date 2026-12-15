@@ -9,6 +9,7 @@ import java.util.List;
 public enum OfficeProjectPermission {
     READ(1), EDIT(2), QUOTE_READ(4), MARGIN_READ(8), EXPORT_PROJECT(16), MANAGE_MEMBERS(32), EXPORT_QUOTE(64);
 
+    // MANAGE_MEMBERS 仅兼容历史位掩码。新授权不再写入，成员增删由项目身份决定。
     private final int bit;
 
     OfficeProjectPermission(int bit) { this.bit = bit; }
@@ -19,6 +20,20 @@ public enum OfficeProjectPermission {
 
     public static List<OfficeProjectPermission> assigned(Integer flags) {
         return Arrays.stream(values()).filter(permission -> flags != null && (flags & permission.bit) != 0).toList();
+    }
+
+    static int forMember(Integer flags, boolean leader, boolean external) {
+        if (flags == null || !READ.granted(flags)) return 0;
+        if (external) return READ.bit;
+        int allowed = flags & ~MANAGE_MEMBERS.bit;
+        return leader ? allowed : allowed & ~MARGIN_READ.bit;
+    }
+
+    static int writableFlags(List<OfficeProjectPermission> permissions) {
+        if (permissions != null && permissions.contains(MANAGE_MEMBERS)) {
+            throw new BusinessException("成员增删权限由项目身份决定");
+        }
+        return encode(permissions);
     }
 
     static int encode(List<OfficeProjectPermission> permissions) {

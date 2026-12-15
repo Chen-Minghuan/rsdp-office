@@ -26,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.*;
@@ -53,9 +54,9 @@ public class LocalProductWorkbook {
     public record ImageCandidate(String key, boolean selected) {}
     public enum MaterialSource { COLUMN, DESCRIPTION }
     public record VariantEvidence(String description, Source descriptionCell, MaterialSource materialSource, Source referencePriceCell,
-                                  String materialText, List<String> imageKeys, Source specificationCell) {
+                                  String materialText, List<String> imageKeys, Source specificationCell, Source factoryPriceCell) {
         public VariantEvidence(String description, Source descriptionCell, MaterialSource materialSource, Source referencePriceCell) {
-            this(description, descriptionCell, materialSource, referencePriceCell, null, List.of(), null);
+            this(description, descriptionCell, materialSource, referencePriceCell, null, List.of(), null, null);
         }
     }
     public record SupplierProduct(Input product, List<Source> sources, List<ImageCandidate> images, String sourceCategory,
@@ -75,12 +76,13 @@ public class LocalProductWorkbook {
     }
 
     public byte[] template() throws IOException {
-        products.requireWriter();
+        boolean canPrice = LocalProductService.canPrice(products.requireWriter());
         try (var workbook = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {
             var sheet = workbook.createSheet("本地商品");
             var header = sheet.createRow(0);
             var fields = new ArrayList<>(REQUIRED);
-            fields.addAll(List.of("高(mm)", "尺寸原文", "颜色", "材质", "说明", WorkbookReferencePrice.TEMPLATE_HEADER));
+            fields.addAll(List.of("高(mm)", "尺寸原文", "颜色", "材质", "说明"));
+            if (canPrice) fields.addAll(List.of(WorkbookReferencePrice.FACTORY_HEADER, WorkbookReferencePrice.TEMPLATE_HEADER));
             for (int i = 0; i < fields.size(); i++) {
                 header.createCell(i).setCellValue(fields.get(i));
                 sheet.setColumnWidth(i, 4608);
@@ -114,7 +116,7 @@ public class LocalProductWorkbook {
             try (var cached = imageReferences ? previewCache.open(actor, workbookSource(file)) : null;
                  var archive = OPCPackage.open(upload.toFile(), PackageAccess.READ);
                  var workbook = new XSSFWorkbook(archive)) {
-                var preview = previewWorkbook(workbook, workspace, boundFactory, mapping, cached);
+                var preview = previewWorkbook(workbook, boundFactory, mapping, cached, LocalProductService.canPrice(actor));
                 var models = new LinkedHashSet<String>();
                 preview.products().forEach(product -> models.add(product.factoryModel().strip()));
                 if (preview.supplier() != null) preview.supplier().products().forEach(item -> models.add(item.product().factoryModel().strip()));
@@ -152,21 +154,27 @@ public class LocalProductWorkbook {
         return new WorkbookPreviewCache.WorkbookSource(name.substring(0, name.offsetByCodePoints(0, nameLength)), file.getSize());
     }
 
-    private Preview previewWorkbook(XSSFWorkbook workbook, String workspace, String boundFactory, SupplierWorkbookMapping.Selection mapping,
-                                    WorkbookPreviewCache.Session cached)
+    private Preview previewWorkbook(XSSFWorkbook workbook, String boundFactory, SupplierWorkbookMapping.Selection mapping,
+                                    WorkbookPreviewCache.Session cached, boolean canPrice)
             throws IOException, InvalidFormatException {
         if (workbook.getNumberOfSheets() == 0) throw new BusinessException("工作簿没有工作表");
         var sheet = workbook.getSheetAt(0);
         var header = sheet.getRow(0);
         var formatter = new DataFormatter();
         formatter.setUseCachedValuesForFormulaCells(true);
-        if (mapping != null) return new SupplierProductWorkbook(workbook, formatter).preview(mapping, cached);
+        if (mapping != null) return new SupplierProductWorkbook(workbook, formatter, canPrice).preview(mapping, cached);
         var columns = new HashMap<String, Integer>();
-        if (header != null) header.forEach(cell -> columns.put(formatter.formatCellValue(cell).strip(), cell.getColumnIndex()));
+        // 保留每一列的表头，避免同名价格列在名称索引中互相覆盖后被误选。
+        var headerNames = new ArrayList<String>();
+        if (header != null) header.forEach(cell -> {
+            String name = formatter.formatCellValue(cell).strip();
+            headerNames.add(name);
+            columns.put(name, cell.getColumnIndex());
+        });
         columns.remove(FACTORY_COLUMN);
         var missing = REQUIRED.stream().filter(name -> !columns.containsKey(name)).toList();
         if (!missing.isEmpty()) {
-            var supplier = new SupplierProductWorkbook(workbook, formatter).preview(null, cached);
+            var supplier = new SupplierProductWorkbook(workbook, formatter, canPrice).preview(null, cached);
             if (supplier != null) return supplier;
             var mappingSheets = SupplierWorkbookMapping.inspect(workbook, formatter);
             if (!mappingSheets.isEmpty()) return new Preview(List.of(), List.of(), null, mappingSheets);
@@ -185,13 +193,11 @@ public class LocalProductWorkbook {
         }
         var groups = new LinkedHashMap<List<String>, Input>();
         var errors = new ArrayList<RowError>();
-        var priceHeaders = columns.keySet().stream().filter(name -> WorkbookReferencePrice.HEADERS
-            .contains(SupplierProductWorkbook.label(name))).toList();
-        if (priceHeaders.size() > 1) throw new BusinessException("Office 模板只接受一个参考价列，请核对表头");
-        String priceHeader = priceHeaders.isEmpty() ? null : priceHeaders.getFirst();
-        if (priceHeader == null && columns.keySet().stream().map(SupplierProductWorkbook::label)
+        String priceHeader = canPrice ? priceHeader(headerNames, WorkbookReferencePrice.HEADERS, "售价") : null;
+        String factoryHeader = canPrice ? priceHeader(headerNames, WorkbookReferencePrice.FACTORY_PRICE_HEADERS, "出厂价") : null;
+        if (canPrice && priceHeader == null && columns.keySet().stream().map(SupplierProductWorkbook::label)
                 .anyMatch(WorkbookReferencePrice.AMBIGUOUS_HEADERS::contains)) {
-            return new Preview(List.of(), List.of(new RowError(1, "请为价格列选择参考价用途，或在原表中使用「参考价（元）」表头")),
+            return new Preview(List.of(), List.of(new RowError(1, "请为价格列指定用途，或使用「售价（元）」「出厂价（元）」表头")),
                 null, SupplierWorkbookMapping.inspect(workbook, formatter));
         }
         long totalImageBytes = 0;
@@ -212,7 +218,8 @@ public class LocalProductWorkbook {
                 }
                 var variant = new Variant(null, cells.get("规格名称"), decimal(cells.get("宽(mm)")),
                     decimal(cells.get("深(mm)")), decimal(cells.get("高(mm)")), cells.get("尺寸原文"),
-                    cells.get("颜色"), material, priceHeader == null ? null : WorkbookReferencePrice.parse(cells.get(priceHeader)));
+                    cells.get("颜色"), material, priceHeader == null ? null : WorkbookReferencePrice.parse(cells.get(priceHeader), "售价"),
+                    factoryHeader == null ? null : WorkbookReferencePrice.parse(cells.get(factoryHeader), "出厂价"));
                 Input item = products.normalize(new Input(null, null, cells.get("商品名称"), cells.get("分类编码"),
                     null, cells.get("厂内型号"), List.of(variant), images), boundFactory);
                 List<String> key = List.of(item.factoryCode(), item.factoryModel());
@@ -223,7 +230,7 @@ public class LocalProductWorkbook {
                 }
                 List<Variant> variants = new ArrayList<>(old == null ? List.of() : old.variants());
                 Variant normalized = item.variants().getFirst();
-                if (variants.stream().anyMatch(existing -> existing.withReferencePrice(null).equals(normalized.withReferencePrice(null)))) {
+                if (variants.stream().anyMatch(existing -> existing.withPrices(null, null).equals(normalized.withPrices(null, null)))) {
                     throw new BusinessException("同型号的规格重复");
                 }
                 variants.add(normalized);
@@ -251,6 +258,12 @@ public class LocalProductWorkbook {
             }
         }
         return new Preview(List.copyOf(groups.values()), errors);
+    }
+
+    private String priceHeader(List<String> headerNames, Set<String> recognized, String label) {
+        var headers = headerNames.stream().filter(name -> recognized.contains(SupplierProductWorkbook.label(name))).toList();
+        if (headers.size() > 1) throw new BusinessException("Office 模板只接受一个" + label + "列，请核对表头");
+        return headers.isEmpty() ? null : headers.getFirst();
     }
 
     private List<ImageInput> readPictures(List<XSSFPicture> pictures) throws IOException {

@@ -219,7 +219,7 @@ try {
   const dialog = page.getByTestId('space-structure-dialog')
   await dialog.waitFor()
   await dialog.getByRole('heading', { name: '编辑项目与楼层', exact: true }).waitFor()
-  assert.equal(await dialog.locator('table[aria-label="项目成员权限"]').count(), 0, '成员权限编辑区不再出现在弹窗中')
+  await dialog.locator('table[aria-label="项目成员权限"]').waitFor()
   await dialog.getByLabel('编辑空间名称 会议区 1').waitFor()
   assert.equal(await dialog.getByLabel('编辑空间名称 会议区 1').inputValue(), '洽谈室')
   assert.equal(await dialog.getByLabel('编辑未分区空间名称 2F 1').inputValue(), '办公室1')
@@ -332,6 +332,7 @@ try {
   assert.equal(await rows.filter({ hasText: '画布新名称' }).locator('[data-testid="sidebar-space-dot"]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(196, 196, 196)', '文档手画未分区空间色块保持灰色')
 
   // 只读成员：仍可打开弹窗查看，但不可编辑/上传/保存
+  Object.assign(project, { canAddMembers: false, canRemoveMembers: false, canGrantPermissions: false })
   authUser = { userId: 'READ-USER', username: 'reader', displayName: '只读成员', role: 'USER' }
   await page.goto(benchUrl, { waitUntil: 'networkidle' })
   await tree.waitFor()

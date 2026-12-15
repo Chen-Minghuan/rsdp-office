@@ -181,7 +181,7 @@ class OfficeProjectFavoriteServiceTest {
     }
 
     @Test
-    void systemAdminAuditCanReadButCannotSaveProjectFavoriteWithoutMembership() {
+    void systemAdminWithoutProjectMembershipCannotReadOrSaveProjectFavorite() {
         OfficeUser admin = new OfficeUser();
         admin.setUserId("USR-ADMIN");
         admin.setStatus("active");
@@ -208,8 +208,7 @@ class OfficeProjectFavoriteServiceTest {
         OfficeProjectFavoriteService favoriteService = new OfficeProjectFavoriteService(
             currentUserService, realAccess, productQueryService, itemMapper);
 
-        when(itemMapper.findProductIds("P2", "USR-ADMIN")).thenReturn(List.of("C"));
-        assertEquals(List.of("C"), favoriteService.listProjectFavoriteProductIds("P2"));
+        assertThrows(AccessDeniedException.class, () -> favoriteService.listProjectFavoriteProductIds("P2"));
 
         assertThrows(AccessDeniedException.class, () -> favoriteService.saveProjectFavorite("P2", "C", true));
         verify(itemMapper, never()).insertIgnore(anyString(), anyString(), anyString());

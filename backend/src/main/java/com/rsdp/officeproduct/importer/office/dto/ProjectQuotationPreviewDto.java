@@ -15,6 +15,8 @@ public class ProjectQuotationPreviewDto {
     private String projectName;
     /** COEFFICIENT=出厂价×系数；MARGIN=出厂价÷(1−毛利率)。 */
     private String pricingMode;
+    /** 经销区项目的单价按服务端生效系数计算，不能由草稿改写。 */
+    private boolean managedPricing;
     /** 系数倍数，或毛利率小数（如 0.35 表示 35%）。 */
     private BigDecimal pricingValue;
     private LocalDateTime generatedAt;

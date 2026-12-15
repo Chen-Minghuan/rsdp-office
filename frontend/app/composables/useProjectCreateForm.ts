@@ -1,24 +1,31 @@
 import { authEnabled } from '~/composables/useAuth'
-import type { AssignableUser } from '~/types/workspace'
+import type { AssignableUser, ProjectTeamAssignment } from '~/types/workspace'
 import { parseFloorNames } from '~/utils/workspaceFloors'
 
 /** 弹窗与列表侧栏共用项目创建规则。 */
 export function useProjectCreateForm() {
   const workspace = useWorkspaceStore()
-  const { me } = useAuth()
+  const { me, user } = useAuth()
+  const createsAsLeader = computed(() => authEnabled && user.value?.role === 'USER')
   const projectName = ref('')
   const customerRequirements = ref('')
   const floorNames = ref(['1F'])
   const floorInput = ref('')
-  const leader = ref<AssignableUser | null>(null)
+  const initialAccount = authEnabled ? user.value : null
+  const leader = ref<AssignableUser | null>(initialAccount
+    ? { userId: initialAccount.userId, username: initialAccount.username, displayName: initialAccount.displayName }
+    : null)
   const collaborators = ref<AssignableUser[]>([])
+  const assignment = ref<ProjectTeamAssignment>()
   const submitting = ref(false)
   const error = ref('')
 
   onMounted(async () => {
-    if (!authEnabled) return
-    const user = await me()
-    if (user) leader.value = { userId: user.userId, username: user.username, displayName: user.displayName }
+    if (!authEnabled || initialAccount) return
+    const account = await me()
+    if (account && !leader.value) {
+      leader.value = { userId: account.userId, username: account.username, displayName: account.displayName }
+    }
   })
 
   function addFloors() {
@@ -45,6 +52,10 @@ export function useProjectCreateForm() {
     if (!name) { error.value = '请输入项目名称'; return false }
     if (!floors.length) { error.value = '请至少保留一个楼层'; return false }
     if (new Set(floors).size !== floors.length) { error.value = '楼层名称不能重复'; return false }
+    if (createsAsLeader.value && leader.value?.userId !== user.value?.userId) {
+      error.value = '项目负责人须由本人担任'
+      return false
+    }
     if (authEnabled && !leader.value) { error.value = '请选择项目负责人'; return false }
     if (leader.value && collaborators.value.some(user => user.userId === leader.value!.userId)) {
       error.value = '负责人不能同时是协作者'; return false
@@ -56,6 +67,7 @@ export function useProjectCreateForm() {
         customerRequirements: customerRequirements.value.trim(),
         floors: floors.map((floorName, index) => ({ floorName, sortOrder: index + 1 })),
         leaderUserId: leader.value?.userId,
+        ...assignment.value,
         collaboratorUserIds: collaborators.value.map(user => user.userId),
       })
       return true
@@ -75,6 +87,8 @@ export function useProjectCreateForm() {
     floorInput,
     leader,
     collaborators,
+    createsAsLeader,
+    assignment,
     submitting,
     error,
     addFloors,

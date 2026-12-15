@@ -16,6 +16,7 @@ export interface AuthUser {
   displayName: string
   role: string
   workspaceType?: WorkspaceType | null
+  factorySales?: boolean
 }
 
 export interface LoginOptions {
@@ -91,7 +92,16 @@ export function useAuth() {
   const sessionChangePending = useState('rsdp-auth-session-change-pending', () => false)
   const sessionLookupVersion = useState('rsdp-auth-session-lookup-version', () => 0)
   const storageScope = computed(() => authEnabled ? user.value?.userId || 'anonymous' : 'local-dev')
-  const canCreateProject = computed(() => !authEnabled || user.value?.role === 'DEALER')
+  const isDataEntry = computed(() => user.value?.role === 'DATA_ENTRY')
+  const workspace = useWorkspaceStore()
+  const canCreateProject = computed(() => {
+    if (!authEnabled) return true
+    const actor = user.value
+    if (!actor || actor.factorySales) return false
+    if (actor.role === 'DEALER') return actor.workspaceType !== 'FACTORY'
+    return actor.role === 'USER' && actor.workspaceType === 'DEALER' && workspace.projects.some(project =>
+      project.canAddMembers === true && project.leader?.userId === actor.userId && !project.leader.factorySales)
+  })
   const sessionChannel = useAuthSessionChannel(reconcileSessionChange)
 
   function updateSession(next: AuthUser | null, force = false) {
@@ -193,6 +203,6 @@ export function useAuth() {
 
   return {
     login, me, logout, user, sessionGeneration, sessionChangeVersion, sessionChangePending,
-    waitForSessionChange, checkSession, updateSession, storageScope, canCreateProject,
+    waitForSessionChange, checkSession, updateSession, storageScope, canCreateProject, isDataEntry,
   }
 }

@@ -42,8 +42,8 @@ public class LocalProductController {
     }
 
     @GetMapping("/{productId}")
-    public Result<Detail> detail(@PathVariable String productId) {
-        return Result.ok(products.detail(productId));
+    public ResponseEntity<Result<Detail>> detail(@PathVariable String productId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Result.ok(products.detail(productId)));
     }
 
     @GetMapping("/capacity")

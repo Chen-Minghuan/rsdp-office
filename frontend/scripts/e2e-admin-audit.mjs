@@ -215,21 +215,9 @@ try {
   await page.getByRole('button', { name: '关闭客户需求' }).click()
 
   await page.goto(`${baseUrl}/workspace/quotes`, { waitUntil: 'networkidle' })
-  await page.getByText(/管理员巡查视图，不能确认、调整或导出报价/).waitFor()
-  await page.getByText('报价合计 ¥300', { exact: true }).waitFor()
-  assert.equal(await page.getByRole('button', { name: '确认报价' }).count(), 0, '只读视图不得显示确认报价入口')
-  assert.equal(await page.getByRole('button', { name: '导出已确认报价' }).count(), 0, '历史成员进入巡查后不得导出报价')
-  const topbarBadge = page.locator('[data-testid="audit-view-badge"]')
-  assert.ok((await topbarBadge.innerText()).includes('工作区甲'), '进入报价页时顶栏应显示当前项目所属工作区甲')
-  const quoteSelect = page.getByLabel('报价所属项目')
-  const spaceLink = page.getByRole('link', { name: '空间设计', exact: true })
-  const activeFloorHref = await spaceLink.getAttribute('href')
-  const optionTexts = await quoteSelect.locator('option').allTextContents()
-  assert.deepEqual(optionTexts, ['工作区甲 · 同名项目', '工作区乙 · 同名项目'], '报价下拉框应区分跨工作区同名项目')
-  await quoteSelect.selectOption('OPRJ-B')
-  await page.waitForFunction(() => document.querySelector('[data-testid="audit-view-badge"]')?.textContent?.includes('工作区乙'))
-  assert.ok(!(await topbarBadge.innerText()).includes('工作区甲'), '报价页切换项目后顶栏不得继续显示旧工作区')
-  assert.equal(await spaceLink.getAttribute('href'), activeFloorHref, '巡查报价时保留空间设计所属楼层')
+  await page.getByText('当前账号暂无报价查看权限。').waitFor()
+  assert.equal(await page.getByLabel('报价所属项目').count(), 0, '管理员不进入报价项目列表')
+  assert.equal(await page.getByText('报价合计 ¥300', { exact: true }).count(), 0, '管理员巡查隐藏报价金额')
 
   await page.goto(`${baseUrl}/proposal?floorId=OFLR-A`, { waitUntil: 'networkidle' })
   await page.getByTestId('proposal-audit-banner').waitFor()
@@ -401,7 +389,7 @@ try {
   await dealerPage.waitForURL('**/canvas?floorId=OFLR-RECOGNIZED')
   await dealerContext.close()
 
-  console.log('管理员巡查 UI 通过：跨工作区筛选、只读需求和报价、图纸恢复及同名重传隔离、二维通道、模块拖放、3D 白模和经销商楼层上下文。全部 API 模拟。')
+  console.log('管理员巡查 UI 通过：跨工作区筛选、只读需求、报价隐藏、图纸恢复及同名重传隔离、二维通道、模块拖放、3D 白模和经销商楼层上下文。全部 API 模拟。')
 } finally {
   await browser?.close()
   app.kill()

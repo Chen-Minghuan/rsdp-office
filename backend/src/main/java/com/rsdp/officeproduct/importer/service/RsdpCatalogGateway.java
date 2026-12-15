@@ -22,7 +22,10 @@ import java.math.RoundingMode;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -339,7 +342,9 @@ public class RsdpCatalogGateway {
             dto.setFurnitureTags(product.getFurnitureTags());
             dto.setVariantName(textOrNull(v, "displayName"));
             dto.setVariant(buildVariantText(v));
-            dto.setPrice(product.getRetailPrice() != null ? product.getRetailPrice() : BigDecimal.ZERO);
+            var variantPrice = decimalOrNull(v, "retailPrice");
+            dto.setPrice(variantPrice != null ? variantPrice
+                : product.getRetailPrice() != null ? product.getRetailPrice() : BigDecimal.ZERO);
             dto.setKind("other");
             dto.setUses(List.of("OTHER"));
             dto.setImageUrl(product.getPrimaryImageUrl());
@@ -730,19 +735,41 @@ public class RsdpCatalogGateway {
         return dto;
     }
 
-    /** 读取主项目授权的工厂报价，仅供 Office 报价服务使用。 */
+    /** 只在同一公共规格的当前有效人民币报价中取最低价。 */
     public Map<String, BigDecimal> getFactoryPrices(String rspuId) {
         JsonNode quotes = rsdpClient.get("/api/v1/products/" + rspuId + "/rsku");
+        return currentFactoryPrices(rspuId, quotes, LocalDate.now(ZoneId.of("Asia/Shanghai")));
+    }
+
+    static Map<String, BigDecimal> currentFactoryPrices(String rspuId, JsonNode quotes, LocalDate today) {
+        if (!StringUtils.hasText(rspuId) || quotes == null || !quotes.isArray()) return Map.of();
         Map<String, BigDecimal> prices = new HashMap<>();
-        if (quotes.isArray()) {
-            for (JsonNode quote : quotes) {
-                BigDecimal price = decimalOrNull(quote, "factoryPrice");
-                if (price != null) {
-                    prices.merge(quote.path("variantId").asText(""), price, BigDecimal::min);
-                }
+        for (JsonNode quote : quotes) {
+            String variantId = quote.path("variantId").textValue();
+            if (!rspuId.equals(quote.path("rspuId").textValue()) || !StringUtils.hasText(variantId)
+                    || !"active".equals(quote.path("status").textValue())
+                    || !"CNY".equals(quote.path("currencyCode").textValue())
+                    || quote.hasNonNull("deletedAt") || !withinValidity(quote, today)) {
+                continue;
+            }
+            JsonNode amount = quote.path("factoryPrice");
+            if (amount.isNumber() && amount.decimalValue().signum() > 0) {
+                prices.merge(variantId, amount.decimalValue(), BigDecimal::min);
             }
         }
         return prices;
+    }
+
+    // RSDP 用显式 null 表示该端不限期。旧接口缺字段、格式错误均不能证明报价有效。
+    private static boolean withinValidity(JsonNode quote, LocalDate today) {
+        JsonNode from = quote.path("effectiveFrom");
+        JsonNode to = quote.path("effectiveTo");
+        try {
+            return (from.isNull() || from.isTextual() && !LocalDate.parse(from.textValue()).isAfter(today))
+                && (to.isNull() || to.isTextual() && !LocalDate.parse(to.textValue()).isBefore(today));
+        } catch (DateTimeParseException malformedDate) {
+            return false;
+        }
     }
 
     /** 拉取主项目字典。 */

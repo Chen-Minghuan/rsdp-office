@@ -117,6 +117,7 @@ const schemeSlots = slotReads.values
 const schemeSlotErrors = slotReads.errors
 
 const previewMode = computed(() => route.query.preview === '1')
+useProjectPriceStream(previewMode)
 const selectionIssues = computed(() => previewMode.value ? [] : store.proposalFurnitureCartMismatches)
 // 方案确认前置条件：空间复核确认（服务端签发）与排版确认（逐家具 layoutConfirmed）。
 // 排版只统计有家具的空间，无家具空间不算阻塞（对齐后端确认语义）。
@@ -186,7 +187,7 @@ watch([previewMode, () => store.workspaceId, () => store.initialized, () => stor
     let current = true
     onCleanup(() => { current = false })
     verifiedSelections.value = new Map()
-    if (preview || !floor || !ready || (status !== 'ready' && status !== 'error')) return
+    if (preview || !floor || !ready || status !== 'ready') return
 
     const byRspu = new Map<string, Product[]>()
     for (const snapshot of missingSharedSelections.value.values()) {
@@ -205,7 +206,9 @@ watch([previewMode, () => store.workspaceId, () => store.initialized, () => stor
         return snapshots.flatMap(snapshot => {
           const variant = detail.variants.find(row => row.variantId === snapshot.id && row.status === 'active')
           if (!variant) return []
-          const price = variant.retailPrice ?? detail.retailPrice ?? 0
+          // 项目核价暂不可用时只补名称与图片。商品库售价不能替代项目价或厂家价。
+          const managed = authEnabled && (user.value?.workspaceType === 'DEALER' || user.value?.factorySales)
+          const price = managed || snapshot.projectPriced ? 0 : variant.retailPrice ?? detail.retailPrice ?? 0
           return [{ ...snapshot, name: detail.productName || snapshot.name, desc: detail.description || '',
             variant: variant.displayName || snapshot.variant, price: price > 0 ? price : 0,
             imageUrl: detail.primaryImageUrl || snapshot.imageUrl }]
@@ -1439,6 +1442,9 @@ function detailTitle(detail: Detail | null) {
           :description="moduleProductDescription(selectedDetail.module)"
           :image-url="productImageUrl(selectedDetail.module.product)"
           :dimension="dimensionText(selectedDetail.module.product)"
+          :unit-price="!previewMode && selectedDetail.module.catalogVerified && selectedDetail.module.product?.projectPriced
+            ? referenceAmount(selectedDetail.module.product.price, true) : undefined"
+          :price-label="user?.factorySales ? '出厂单价' : '项目单价'"
           :subtotal="referenceAmount(moduleTotal(selectedDetail.module), true)"
           v-model:quantity-input="quantityInput"
           :quantity-saving="quantitySaving"

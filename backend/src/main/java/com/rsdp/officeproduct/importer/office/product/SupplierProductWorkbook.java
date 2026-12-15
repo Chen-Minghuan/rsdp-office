@@ -48,14 +48,14 @@ final class SupplierProductWorkbook {
     private static final Pattern SINGLE_DIMENSION = Pattern.compile("^" + DIMENSION + MILLIMETRES + "$", Pattern.CASE_INSENSITIVE);
 
     private record Columns(int model, int name, int picture, int size, int width, int depth, int height,
-                           int color, int material, int category, int description, int referencePrice) {
+                           int color, int material, int category, int description, int referencePrice, int factoryPrice) {
         boolean hasSize() { return size >= 0 || width >= 0 || depth >= 0; }
     }
     private record Entry(Source source, String model, String name, Row row, Columns columns) {}
     private record Price(BigDecimal amount, Source cell) {}
     private record DimensionCells(String raw, String width, String depth, String height) {}
     private record LocatedRow(Entry entry, Map<String, Boolean> pictures, String description, Source descriptionCell,
-                              Price price, DimensionCells dimensions, String materialText) {}
+                              Price price, Price factoryPrice, DimensionCells dimensions, String materialText) {}
     private record CatalogSection(List<Entry> rows, int start, int end) {}
     private record PictureDescription(String code, String qualifier) {}
     private record CatalogHeader(List<Integer> models, List<PriceHeader> prices) {}
@@ -69,11 +69,13 @@ final class SupplierProductWorkbook {
 
     private final XSSFWorkbook workbook;
     private final DataFormatter formatter;
+    private final boolean canPrice;
     private final List<RowError> errors = new ArrayList<>();
     private int sourceRows;
     private boolean unassignedPriceColumn;
 
-    SupplierProductWorkbook(XSSFWorkbook workbook, DataFormatter formatter) {
+    SupplierProductWorkbook(XSSFWorkbook workbook, DataFormatter formatter, boolean canPrice) {
+        this.canPrice = canPrice;
         this.workbook = workbook;
         this.formatter = formatter;
     }
@@ -131,24 +133,26 @@ final class SupplierProductWorkbook {
                         : mergedValueRow(merges, entry.row().getRowNum(), materialColumn, section.start());
                     products.computeIfAbsent(entry.model(), key -> new ArrayList<>())
                         .add(new LocatedRow(entry, candidates, description, descriptionCell,
-                            readPrice(sheet.getKey(), entry, section, merges), readDimensions(entry, merges, section.start()),
+                            readPrice(sheet.getKey(), entry, section, merges, entry.columns().referencePrice(), "售价"),
+                            readPrice(sheet.getKey(), entry, section, merges, entry.columns().factoryPrice(), "出厂价"),
+                            readDimensions(entry, merges, section.start()),
                             text(sheet.getKey().getRow(materialRow), materialColumn)));
                 }
             }
         }
         if (products.isEmpty()) throw new BusinessException("已识别供应商表头，未找到可预览的商品行");
-        var mappingSheets = mapping == null && unassignedPriceColumn ? SupplierWorkbookMapping.inspect(workbook, formatter) : List.<SupplierWorkbookMapping.Sheet>of();
+        var mappingSheets = canPrice && mapping == null && unassignedPriceColumn ? SupplierWorkbookMapping.inspect(workbook, formatter) : List.<SupplierWorkbookMapping.Sheet>of();
         return new Preview(List.of(), errors,
             new SupplierPreview(products.values().stream().map(this::product).toList(), pictures.includedImages()), mappingSheets);
     }
 
-    private Price readPrice(XSSFSheet sheet, Entry entry, CatalogSection section, List<CellRangeAddress> merges) {
-        int column = entry.columns().referencePrice();
-        if (column < 0) return null;
+    private Price readPrice(XSSFSheet sheet, Entry entry, CatalogSection section, List<CellRangeAddress> merges,
+                            int column, String label) {
+        if (!canPrice || column < 0) return null;
         int row = mergedValueRow(merges, entry.row().getRowNum(), column, section.start());
         var cell = new Source(sheet.getSheetName(), row, column);
         try {
-            BigDecimal value = WorkbookReferencePrice.parse(text(sheet.getRow(row), column));
+            BigDecimal value = WorkbookReferencePrice.parse(text(sheet.getRow(row), column), label);
             return value == null ? null : new Price(value, cell);
         } catch (BusinessException error) {
             errors.add(cell.issue(error.getMessage()));
@@ -199,7 +203,8 @@ final class SupplierProductWorkbook {
     private List<CatalogSection> mappedSections(XSSFSheet sheet, SupplierWorkbookMapping.Selection mapping) {
         var block = new Columns(mapping.column(MODEL), mapping.column(NAME), mapping.column(PICTURE), mapping.column(SIZE),
             mapping.column(WIDTH_MM), mapping.column(DEPTH_MM), mapping.column(HEIGHT_MM), mapping.column(COLOR),
-            mapping.column(MATERIAL), mapping.column(CATEGORY), mapping.column(DESCRIPTION), mapping.column(REFERENCE_PRICE));
+            mapping.column(MATERIAL), mapping.column(CATEGORY), mapping.column(DESCRIPTION), mapping.column(REFERENCE_PRICE),
+            mapping.column(FACTORY_PRICE));
         var header = sheet.getRow(mapping.headerRow() - 1);
         var sections = new ArrayList<CatalogSection>();
         var entries = new ArrayList<Entry>();
@@ -290,6 +295,7 @@ final class SupplierProductWorkbook {
             if (WorkbookReferencePrice.FACTORY_PRICE_HEADERS.contains(first) || WorkbookReferencePrice.FACTORY_PRICE_HEADERS.contains(second)) {
                 factory.add(column);
             } else if (WorkbookReferencePrice.factoryHeader(first) || WorkbookReferencePrice.factoryHeader(second)) {
+                unassignedPriceColumn = true;
                 if (!reachedPrice) layout.add(first.isEmpty() ? second : first);
                 continue;
             } else if (WorkbookReferencePrice.HEADERS.contains(first) || WorkbookReferencePrice.HEADERS.contains(second)) {
@@ -315,7 +321,7 @@ final class SupplierProductWorkbook {
             result.add(new Columns(code, code + 1, photo, field(row, code + 2, end, SIZE_HEADERS), -1, -1, -1,
                 field(row, code + 2, end, COLOR_HEADERS), field(row, code + 2, end, MATERIAL_HEADERS),
                 field(row, code + 2, end, CATEGORY_HEADERS), field(row, code + 2, end, WorkbookMaterial.DESCRIPTION_HEADERS),
-                referencePriceColumn(header.prices().get(index), priceRoles)));
+                referencePriceColumn(header.prices().get(index), priceRoles), factoryPriceColumn(header.prices().get(index))));
         }
         return result;
     }
@@ -325,6 +331,11 @@ final class SupplierProductWorkbook {
             if (names.contains(label(text(row, column)))) return column;
         }
         return -1;
+    }
+
+    private int factoryPriceColumn(PriceHeader price) {
+        if (price.factory().size() > 1) unassignedPriceColumn = true;
+        return price.factory().size() == 1 ? price.factory().getFirst() : -1;
     }
 
     private int referencePriceColumn(PriceHeader price, Map<List<String>, Set<PriceRoles>> knownRoles) {
@@ -437,14 +448,33 @@ final class SupplierProductWorkbook {
         return number >= Integer.parseInt(range.group(2)) && number <= Integer.parseInt(range.group(3));
     }
 
+    /** 每个价格独立处理同一规格的重复行。有冲突的一列留空待核对。 */
+    private final class VariantPrices {
+        private final String label;
+        private final Map<Variant, Price> values = new HashMap<>();
+        private final Set<Variant> conflicts = new HashSet<>();
+
+        VariantPrices(String label) { this.label = label; }
+
+        void add(Variant variant, Price price) {
+            if (price == null) return;
+            Price earlier = values.putIfAbsent(variant, price);
+            if (earlier != null && earlier.amount().compareTo(price.amount()) != 0 && conflicts.add(variant)) {
+                errors.add(price.cell().issue("同一规格有多个" + label + "，请在商品预览中核对"));
+            }
+        }
+
+        Price get(Variant variant) { return conflicts.contains(variant) ? null : values.get(variant); }
+    }
+
     private SupplierProduct product(List<LocatedRow> rows) {
         // A price-only layout can repeat a model already described in the main catalog.
         List<LocatedRow> detailed = rows.stream().filter(r -> r.entry().columns().hasSize()).toList();
         List<LocatedRow> specifications = detailed.isEmpty() ? rows : detailed;
         var first = specifications.getFirst().entry();
         var variants = new LinkedHashMap<Variant, VariantEvidence>();
-        var prices = new LinkedHashMap<Variant, Price>();
-        var conflicts = new HashSet<Variant>();
+        var prices = new VariantPrices("售价");
+        var factoryPrices = new VariantPrices("出厂价");
         for (var row : specifications) {
             var entry = row.entry();
             String rawMaterial = row.materialText();
@@ -454,15 +484,11 @@ final class SupplierProductWorkbook {
             String material = explicit.isEmpty() ? WorkbookMaterial.fromDescription(scoped) : explicit;
             MaterialSource source = !explicit.isEmpty() ? MaterialSource.COLUMN : material.isEmpty() ? null : MaterialSource.DESCRIPTION;
             var evidence = new VariantEvidence(row.description(), row.descriptionCell(), source, null, rawMaterial,
-                row.pictures().entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey).toList(), entry.source());
+                row.pictures().entrySet().stream().filter(Map.Entry::getValue).map(Map.Entry::getKey).toList(), entry.source(), null);
             for (Variant variant : variants(entry, row.dimensions(), material)) {
                 variants.merge(variant, evidence, (firstEvidence, next) -> firstEvidence.description().isEmpty() ? next : firstEvidence);
-                if (row.price() != null) {
-                    Price earlier = prices.putIfAbsent(variant, row.price());
-                    if (earlier != null && earlier.amount().compareTo(row.price().amount()) != 0 && conflicts.add(variant)) {
-                        errors.add(row.price().cell().issue("同一规格有多个参考价，请在商品预览中核对"));
-                    }
-                }
+                prices.add(variant, row.price());
+                factoryPrices.add(variant, row.factoryPrice());
             }
         }
         var candidates = new LinkedHashMap<String, Boolean>();
@@ -478,10 +504,12 @@ final class SupplierProductWorkbook {
         var resolvedVariants = new ArrayList<Variant>();
         var resolvedEvidence = new ArrayList<VariantEvidence>();
         variants.forEach((variant, evidence) -> {
-            Price price = conflicts.contains(variant) ? null : prices.get(variant);
-            resolvedVariants.add(price == null ? variant : variant.withReferencePrice(price.amount()));
+            Price price = prices.get(variant);
+            Price factory = factoryPrices.get(variant);
+            resolvedVariants.add(variant.withPrices(price == null ? null : price.amount(), factory == null ? null : factory.amount()));
             resolvedEvidence.add(new VariantEvidence(evidence.description(), evidence.descriptionCell(), evidence.materialSource(),
-                price == null ? null : price.cell(), evidence.materialText(), evidence.imageKeys(), evidence.specificationCell()));
+                price == null ? null : price.cell(), evidence.materialText(), evidence.imageKeys(), evidence.specificationCell(),
+                factory == null ? null : factory.cell()));
         });
         var input = new Input(null, null, first.name(), "", "", first.model(), resolvedVariants, List.of());
         var categories = rows.stream().map(LocatedRow::entry).map(entry -> text(entry.row(), entry.columns().category()))

@@ -54,7 +54,7 @@ public class LocalProductImportHistory {
         var user = users.currentUser();
         if (user == null || user.getWorkspaceId() == null) return new Page(false, false, List.of());
         return list(scope(user.getWorkspaceId(), user.getUserId(), "DEALER".equals(user.getRole())), page, search,
-            LocalProductService.canWrite(user));
+            LocalProductService.canWrite(user, users));
     }
 
     Page listInWorkspace(String workspace, int page, String search) {

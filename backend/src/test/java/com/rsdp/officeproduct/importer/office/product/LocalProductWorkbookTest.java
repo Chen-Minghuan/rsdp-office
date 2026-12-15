@@ -69,6 +69,36 @@ class LocalProductWorkbookTest {
         assertEquals(new LocalProductWorkbook.Source("供应商目录", 3, "F"),
             products.getFirst().variantEvidence().getFirst().referencePriceCell());
         assertNull(products.getLast().product().variants().getFirst().referencePrice());
+        assertEquals("2969.00", products.getFirst().product().variants().getFirst().factoryPrice().toPlainString());
+        assertEquals(new LocalProductWorkbook.Source("供应商目录", 3, "H"),
+            products.getFirst().variantEvidence().getFirst().factoryPriceCell());
+        assertNull(products.getLast().product().variants().getFirst().factoryPrice());
+    }
+
+    @Test
+    void wholesaleOrCostColumnsNeedManualConfirmationBeforeBecomingFactoryPrices() throws Exception {
+        byte[] file;
+        try (var workbook = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {
+            var sheet = workbook.createSheet("目录");
+            row(sheet, 0, "图片", "商品编号", "商品名称", "尺寸", "售价", "批发价");
+            row(sheet, 1, "", "A1", "会议桌", "1200x600x750", "1000", "500");
+            workbook.write(output);
+            file = output.toByteArray();
+        }
+        var upload = new MockMultipartFile("file", "supplier.xlsx", null, file);
+        var service = workbookService();
+        var preview = service.preview(upload);
+        var variant = preview.supplier().products().getFirst().product().variants().getFirst();
+        assertNull(variant.factoryPrice());
+        assertEquals("1000.00", variant.referencePrice().toPlainString());
+        assertTrue(!preview.mappingSheets().isEmpty());
+        var mapping = new SupplierWorkbookMapping.Selection(0, 1,
+            Map.of(MODEL, 1, NAME, 2, SIZE, 3, REFERENCE_PRICE, 4, FACTORY_PRICE, 5));
+        var mapped = service.preview(upload, mapping).supplier().products().getFirst().product().variants().getFirst();
+        assertEquals("500.00", mapped.factoryPrice().toPlainString());
+        assertEquals("1000.00", mapped.referencePrice().toPlainString());
+        assertThrows(BusinessException.class, () -> service.preview(upload,
+            new SupplierWorkbookMapping.Selection(0, 1, Map.of(MODEL, 1, NAME, 2, SIZE, 3, FACTORY_PRICE, 4))));
     }
 
     @Test
@@ -204,7 +234,9 @@ class LocalProductWorkbookTest {
             assertEquals("厂内型号", sheet.getRow(0).getCell(2).getStringCellValue());
             row(sheet, 1, "会议桌", "OF", "DESK", "默认", "1200", "600");
             int priceColumn = sheet.getRow(0).getLastCellNum() - 1;
-            assertEquals("参考价（元）", sheet.getRow(0).getCell(priceColumn).getStringCellValue());
+            assertEquals("售价（元）", sheet.getRow(0).getCell(priceColumn).getStringCellValue());
+            assertEquals("出厂价（元）", sheet.getRow(0).getCell(priceColumn - 1).getStringCellValue());
+            sheet.getRow(1).createCell(priceColumn - 1).setCellValue("800");
             sheet.getRow(1).createCell(priceColumn).setCellValue("1,300.50");
             workbook.write(output);
             file = output.toByteArray();
@@ -212,6 +244,7 @@ class LocalProductWorkbookTest {
         var bound = factoryWorkbook.preview(new MockMultipartFile("file", "factory.xlsx", null, file));
         assertEquals("B001", bound.products().getFirst().factoryCode());
         assertTrue(bound.errors().isEmpty());
+        assertEquals("800.00", bound.products().getFirst().variants().getFirst().factoryPrice().toPlainString());
         assertEquals("1300.50", bound.products().getFirst().variants().getFirst().referencePrice().toPlainString());
 
         try (var workbook = new XSSFWorkbook(new ByteArrayInputStream(workbookService().template()));
@@ -226,6 +259,53 @@ class LocalProductWorkbookTest {
         assertEquals("B001", factoryWorkbook.preview(legacy).products().getFirst().factoryCode());
         assertEquals("", workbookService().preview(legacy).products().getFirst().factoryCode());
         assertNull(productService(settings).boundFactory("WS-OTHER-FACILITY"));
+    }
+
+    @Test
+    void rejectsRepeatedIdenticalPriceHeadersInOfficeTemplate() throws Exception {
+        for (String price : List.of("出厂价", "售价")) {
+            try (var workbook = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {
+                var sheet = workbook.createSheet("商品");
+                String header = price + "（元）";
+                row(sheet, 0, "商品名称", "分类编码", "厂内型号", "规格名称", "宽(mm)", "深(mm)", header, header);
+                row(sheet, 1, "办公桌", "OF", "DT-01", "标准", "1200", "600", "200", "500");
+                workbook.write(output);
+                var file = new MockMultipartFile("file", "prices.xlsx", null, output.toByteArray());
+                var error = assertThrows(BusinessException.class, () -> workbookService().preview(file));
+                assertEquals("Office 模板只接受一个" + price + "列，请核对表头", error.getMessage());
+            }
+        }
+    }
+
+    @Test
+    void keepsLegacySaleSeparateAndSkipsBothPricesForOrdinaryWriters() throws Exception {
+        byte[] file;
+        try (var workbook = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {
+            var sheet = workbook.createSheet("商品");
+            row(sheet, 0, "商品名称", "分类编码", "厂内型号", "规格名称", "宽(mm)", "深(mm)", "参考价（元）", "出厂价");
+            row(sheet, 1, "办公桌", "OF", "DT-01", "标准", "1200", "600", "1250", "");
+            row(sheet, 2, "办公桌", "OF", "DT-02", "标准", "1300", "600", "1350", "825.55");
+            workbook.write(output);
+            file = output.toByteArray();
+        }
+        var preview = workbookService().preview(new MockMultipartFile("file", "prices.xlsx", null, file));
+        assertEquals("1250.00", preview.products().getFirst().variants().getFirst().referencePrice().toPlainString());
+        assertNull(preview.products().getFirst().variants().getFirst().factoryPrice());
+        assertEquals("825.55", preview.products().getLast().variants().getFirst().factoryPrice().toPlainString());
+
+        var currentUser = mock(CurrentUserService.class);
+        var dealer = new OfficeUser();
+        dealer.setWorkspaceId("WS-TEST");
+        dealer.setRole("DEALER");
+        when(currentUser.currentUser()).thenReturn(dealer);
+        var service = new LocalProductService(mock(JdbcTemplate.class), new ObjectMapper(), currentUser,
+            mock(OfficeCatalogAccess.class), new WorkbookPreviewCache(), mock(LocalCatalogReader.class), new ProductSyncProperties());
+        var ordinary = new LocalProductWorkbook(service, new WorkbookPreviewCache());
+        var result = ordinary.preview(new MockMultipartFile("file", "prices.xlsx", null, file));
+        assertTrue(result.errors().isEmpty());
+        assertEquals(2, result.products().size());
+        assertNull(result.products().getLast().variants().getFirst().referencePrice());
+        assertNull(result.products().getLast().variants().getFirst().factoryPrice());
     }
 
     @Test
@@ -558,6 +638,7 @@ class LocalProductWorkbookTest {
         OfficeUser member = new OfficeUser();
         member.setWorkspaceId("WS-TEST");
         member.setUserId("USR-TEST");
+        member.setRole("DATA_ENTRY");
         member.setProductEntryEnabled(true);
         when(users.currentUser()).thenReturn(member);
         return new LocalProductService(mock(JdbcTemplate.class), new ObjectMapper(), users,

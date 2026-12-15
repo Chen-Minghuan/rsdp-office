@@ -183,7 +183,7 @@ try {
   assert.equal(await aside.getByText('最终报价', { exact: true }).count(), 0)
 
   // 目录失败只影响参考金额，清单仍可读，重试后金额恢复。
-  const catalogUrl = '**/api/v1/office/products'
+  const catalogUrl = '**/api/v1/office/products?floorId=*'
   const reference = aside.locator('.aside-summary').filter({ hasText: '参考金额' }).locator('strong')
   await context.route(catalogUrl, route => route.fulfill({
     status: 503, json: { code: 503, data: null },
@@ -256,6 +256,20 @@ try {
   await page.getByRole('button', { name: /公共椅当前目录名称/ }).click()
   await page.getByRole('dialog', { name: '公共椅当前目录名称' }).getByText('¥3,230', { exact: true }).waitFor()
   assert.equal(detailRequests, 1, '同款两件家具只补查一次详情')
+
+  // 已选公共规格的报价摘要可以没有排版尺寸，不能丢掉项目价并回退到目录售价。
+  await context.route(catalogUrl, route => route.fulfill({ json: { code: 200, data: [{
+    id: snapshot.id, rspuId: snapshot.rspuId, name: '已核价公共椅', price: 1287.60, projectPriced: true,
+  }] } }), { times: 1 })
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByRole('button', { name: /已核价公共椅/ }).click()
+  const pricedChair = page.getByRole('dialog', { name: '已核价公共椅' })
+  await pricedChair.getByText('项目单价', { exact: true }).waitFor()
+  await pricedChair.getByText('¥1,287.60', { exact: true }).waitFor()
+  await pricedChair.getByText('¥2,575.20', { exact: true }).waitFor()
+  assert.doesNotMatch(await pricedChair.innerText(), /出厂单价|系数/)
+  assert.equal(await reference.textContent(), '¥2,575.20', '方案摘要和商品详情均按分显示两件公共商品的小计')
+  assert.equal(detailRequests, 1, '已核价的公共规格无需补查目录售价')
 
   // 旧空间无画布家具时，仍可直接改清单里的合并数量或设为 0 移除。
   const cartUrl = `**/api/v1/office/projects/${floorId}/cart`
@@ -373,8 +387,83 @@ try {
     releasePreview()
   }
 
+  // 上海零点、返回前台和同楼层重新进入方案均重新核价；已确认的历史快照保持原值。
+  await writePageState(['P1'])
+  latestAnyRecord = null
+  latestRecord = { ...baseRecord, lineCount: 1, lines: [{ ...baseLine, subtotal: 412.8, issue: null }] }
+  let projectPrice = 1999
+  let catalogReads = 0
+  await context.route(catalogUrl, route => {
+    catalogReads++
+    return route.fulfill({ json: { code: 200, data: [{ ...P1, projectPriced: true, price: projectPrice }] } })
+  })
+  await page.clock.install({ time: new Date('2026-12-11T23:55:00+08:00') })
+  await page.goto(url, { waitUntil: 'networkidle' })
+  await reference.getByText('¥1,999', { exact: true }).waitFor()
+  assert.equal(catalogReads, 1, '首次进入方案仅加载一次目录')
+  projectPrice = null
+  await page.clock.fastForward(5 * 60_000)
+  await reference.getByText('待核价', { exact: true }).waitFor()
+  assert.equal(catalogReads, 2, '上海零点应重新核价')
+  assert.match(await aside.getByTestId('floor-quote-total').textContent(), /¥412\.80/)
+
+  projectPrice = 1234
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('focus'))
+  })
+  await reference.getByText('¥1,234', { exact: true }).waitFor()
+  assert.equal(catalogReads, 3, '同一次返回前台只应发起一次核价')
+  await context.route(catalogUrl, route => route.fulfill({ status: 503, json: { code: 503, data: null } }), { times: 1 })
+  await page.evaluate(async floorId => {
+    const router = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router
+    await router.push({ path: '/proposal', query: { floorId, preview: '1' } })
+    await router.push({ path: '/proposal', query: { floorId } })
+  }, floorId)
+  await reference.getByText('暂不可用', { exact: true }).waitFor()
+  await aside.getByTestId('floor-quote-total').getByText('¥412.80', { exact: true }).waitFor()
+  assert.doesNotMatch(await aside.innerText(), /¥1,234/, '刷新失败不能沿用之前的项目价')
+
+  // 已打开的清单收到推送后静默重查当前楼层，断线重连时补查，预览模式不保留订阅。
+  await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: {
+    userId: 'MOCK-USER', username: 'test', displayName: '测试负责人', role: 'USER', workspaceType: 'DEALER',
+  } } }))
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventTarget {
+      constructor(url, options) {
+        super()
+        this.url = url
+        this.withCredentials = options.withCredentials
+        window.priceSource = this
+      }
+      close() { this.closed = true }
+    }
+  })
+  await page.reload({ waitUntil: 'networkidle' })
+  await reference.getByText('¥1,234', { exact: true }).waitFor()
+  const source = await page.evaluate(() => [window.priceSource.url, window.priceSource.withCredentials])
+  assert.ok(source[0].endsWith('/api/v1/office/projects/' + projectId + '/price-events'))
+  assert.equal(source[1], true)
+  const beforePush = catalogReads
+  projectPrice = 1500
+  await page.evaluate(() => {
+    window.priceSource.dispatchEvent(new MessageEvent('price-changed', { data: '1' }))
+    window.priceSource.dispatchEvent(new MessageEvent('price-changed', { data: '1' }))
+  })
+  await reference.getByText('¥1,500', { exact: true }).waitFor()
+  assert.equal(catalogReads, beforePush + 1)
+  projectPrice = 1300
+  await page.evaluate(() => window.priceSource.dispatchEvent(new Event('open')))
+  await reference.getByText('¥1,300', { exact: true }).waitFor()
+  assert.equal(catalogReads, beforePush + 2)
+  await aside.getByTestId('floor-quote-total').getByText('¥412.80', { exact: true }).waitFor()
+  await page.evaluate(floorId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({
+    path: '/proposal', query: { floorId, preview: '1' },
+  }), floorId)
+  await page.waitForFunction(() => window.priceSource.closed)
+
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('项目清单 UI 通过：历史小计、规格核价、楼层切换、数量录入、失败重试及 CSV 确认绑定。API 全部模拟。')
+  console.log('项目清单 UI 通过：历史小计、SSE 更新与重连、跨日与前台核价、楼层切换、数量输入、失败重试、移除及 CSV 确认绑定。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill()

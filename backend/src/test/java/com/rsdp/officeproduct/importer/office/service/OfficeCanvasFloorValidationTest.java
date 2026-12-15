@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.entity.OfficeUser;
+import com.rsdp.officeproduct.importer.office.entity.OfficeCanvas;
 import com.rsdp.officeproduct.importer.office.dto.SaveCanvasRequest;
 import com.rsdp.officeproduct.importer.office.dto.SaveCustomerCommentRequest;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCanvas;
@@ -23,6 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
 class OfficeCanvasFloorValidationTest {
@@ -35,6 +39,24 @@ class OfficeCanvasFloorValidationTest {
     private final SpaceStructureCanvasSynchronizer spaceStructures = mock(SpaceStructureCanvasSynchronizer.class);
     private final OfficeService service = new OfficeService(locks, projects, access, canvases, cart,
         mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), mock(OfficeCatalogLinks.class), json, mock(LocalOfficeProductCatalog.class), spaceStructures);
+
+    @Test void salesCannotReadDealerSelectionPricesAndDoNotChangeTheSavedCanvas() {
+        var saved = new OfficeCanvas();
+        saved.setObjectsJson("""
+            [{"kind":"furniture","productSelection":{"product":{"price":789,"name":"desk"}}}]
+            """);
+        saved.setFilesJson("[]");
+        when(canvases.selectList(any())).thenReturn(List.of(saved));
+        var user = new OfficeUser();
+        user.setRole("USER");
+        user.setSource("FACTORY_SALES");
+        when(access.currentUserOrNull()).thenReturn(user);
+        String external = service.getCanvas("F").getObjects().toString();
+        assertTrue(external.contains("desk"));
+        assertFalse(external.contains("789"));
+        user.setSource("DEALER_STAFF");
+        assertTrue(service.getCanvas("F").getObjects().toString().contains("789"));
+    }
 
     @Test void explicitLegacyFloorRemainsUsable() {
         var request = new SaveCanvasRequest();
