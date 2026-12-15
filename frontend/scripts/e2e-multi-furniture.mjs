@@ -150,12 +150,15 @@ try {
   assert.equal((await items()).find(f => f.id === 'C').layoutConfirmed, false)
   await page.getByTestId('mirror-selection').click()
   assert.equal((await items()).find(f => f.id === 'C').mirrorX, true)
+  assert.equal((await items()).find(f => f.id === 'C').rotation, 270, '旋转 90° 后水平镜像应反向旋转，以保持画布左右翻转语义')
+  assert.match(await item('C').evaluate(element => element.style.transform), /rotate\(270deg\).*scaleX\(-1\)/, '画布使用反向旋转加局部镜像实现世界水平镜像')
   await page.getByTestId('office-design-canvas').focus()
   await page.keyboard.press('Space')
-  assert.equal((await items()).find(f => f.id === 'C').rotation, 180)
+  assert.equal((await items()).find(f => f.id === 'C').rotation, 0)
   await page.getByRole('button', { name: '撤销', exact: true }).click()
-  assert.equal((await items()).find(f => f.id === 'C').rotation, 90)
+  assert.equal((await items()).find(f => f.id === 'C').rotation, 270)
   await page.getByRole('button', { name: '撤销', exact: true }).click()
+  assert.equal((await items()).find(f => f.id === 'C').rotation, 90, '撤销镜像同时恢复原旋转角')
   assert.equal((await items()).find(f => f.id === 'C').mirrorX, undefined)
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.equal((await items()).find(f => f.id === 'C').rotation, 0)
@@ -585,6 +588,44 @@ try {
   assert.match(mirrorCollision.result || '', /占地重叠/, '镜像后的 L 桌主台面与椅子重叠时必须拒绝')
   assert.equal(mirrorCollision.unchanged, true, '镜像硬校验失败不得写入草稿')
   assert.equal(mirrorCollision.revisionUnchanged, true, '镜像硬校验失败不得产生新修订')
+
+  const canvasMirrors = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const matrix = item => {
+      const radians = item.rotation * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians)
+      const sx = item.mirrorX ? -1 : 1, sy = item.mirrorY ? -1 : 1
+      return [cos * sx, sin * sx, -sin * sy, cos * sy]
+    }
+    const multiply = (a, b) => [
+      a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+      a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+    ]
+    const geometry = item => ({ x: item.x, y: item.y, w: item.w, h: item.h, rotation: item.rotation, mirrorX: !!item.mirrorX, mirrorY: !!item.mirrorY })
+    const results = []
+    for (const rotation of [0, 90, 180, 270, 45]) for (const axis of ['x', 'y']) {
+      store.objects = [
+        { id: 'ROOM', kind: 'zone', x: 0, y: 0, w: 12000, h: 8000, name: 'ROOM', reviewUnit: 'mm', polygon: [[0, 0], [12000, 0], [12000, 8000], [0, 8000]] },
+        { id: 'CANVAS-MIRROR', kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'sofa-double', label: '画布镜像', x: 4000, y: 3000, w: 1440, h: 800, rotation, mirrorX: rotation === 180 || undefined, mirrorY: rotation === 45 || undefined, layoutConfirmed: true },
+      ]
+      const before = geometry(store.objects[1])
+      const firstResult = store.mirrorFurnitureGroup(['CANVAS-MIRROR'], 'ROOM', axis)
+      const mirrored = store.objects[1]
+      const actual = matrix(mirrored)
+      const expected = multiply(axis === 'x' ? [-1, 0, 0, 1] : [1, 0, 0, -1], matrix(before))
+      const firstGeometry = geometry(mirrored)
+      const secondResult = store.mirrorFurnitureGroup(['CANVAS-MIRROR'], 'ROOM', axis)
+      results.push({ rotation, axis, firstResult, secondResult, actual, expected, firstGeometry, before, restored: geometry(store.objects[1]) })
+    }
+    return results
+  })
+  for (const scenario of canvasMirrors) {
+    const label = `${scenario.rotation}° ${scenario.axis} 轴画布镜像`
+    assert.equal(scenario.firstResult, null, `${label} 应成功`)
+    assert.equal(scenario.secondResult, null, `${label} 第二次操作应成功`)
+    assert.equal(scenario.firstGeometry.rotation, (360 - scenario.rotation) % 360, `${label} 应使用反向旋转`)
+    scenario.actual.forEach((value, index) => assert.ok(Math.abs(value - scenario.expected[index]) < 1e-8, `${label} 必须等于对原画面做世界镜像：${JSON.stringify(scenario)}`))
+    assert.deepEqual(scenario.restored, scenario.before, `${label} 连续两次应恢复原几何`)
+  }
 
   const moduleReplacement = await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
