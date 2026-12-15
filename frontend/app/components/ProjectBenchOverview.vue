@@ -11,6 +11,7 @@ import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
 import { proposalSpaceCategory } from '~/utils/proposalSpaceCategory'
+import { loadProjectReferenceImage, persistProjectReferenceImage } from '~/utils/projectReferenceImageStorage'
 
 const props = defineProps<{ project: WorkspaceProject; floorId: string }>()
 const store = useOfficeStore()
@@ -25,6 +26,74 @@ const referenceSaveError = ref('')
 /** 仅具有项目 EDIT 权限的成员可上传/删除楼层参考图，只读成员不显示编辑入口。 */
 const canEditProject = computed(() => !props.project.auditView && (!authEnabled || user.value?.role === 'DEALER'
   || projectPermissionsFor(props.project, user.value?.userId).includes('EDIT')))
+
+/** 项目参考图：优先进度本地按项目 ID 保存的上传图，没有时显示默认参考图。 */
+const referenceImageInput = ref<HTMLInputElement | null>(null)
+const uploadedReferenceImageUrl = ref('')
+const referenceImageError = ref('')
+const referenceImageSrc = computed(() => uploadedReferenceImageUrl.value || projectReferenceCover)
+let referenceImageLoadToken = 0
+
+function chooseReferenceImage() {
+  if (!canEditProject.value) return
+  referenceImageError.value = ''
+  referenceImageInput.value?.click()
+}
+
+async function onReferenceImageSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !file.type.startsWith('image/')) {
+    if (file) referenceImageError.value = '请选择图片文件'
+    return
+  }
+  const projectId = props.project.projectId
+  const token = ++referenceImageLoadToken
+  referenceImageError.value = ''
+  try {
+    await persistProjectReferenceImage(projectId, file)
+    if (props.project.projectId !== projectId || token !== referenceImageLoadToken) return
+    const url = URL.createObjectURL(file)
+    if (uploadedReferenceImageUrl.value) URL.revokeObjectURL(uploadedReferenceImageUrl.value)
+    uploadedReferenceImageUrl.value = url
+  } catch {
+    if (props.project.projectId === projectId && token === referenceImageLoadToken) {
+      referenceImageError.value = '参考图保存失败，请稍后重试'
+    }
+  }
+}
+
+watch([() => props.project.projectId, storageScope], async ([projectId], _, onCleanup) => {
+  let active = true
+  let blobUrl = ''
+  const token = ++referenceImageLoadToken
+  if (uploadedReferenceImageUrl.value) {
+    URL.revokeObjectURL(uploadedReferenceImageUrl.value)
+    uploadedReferenceImageUrl.value = ''
+  }
+  referenceImageError.value = ''
+  onCleanup(() => {
+    active = false
+    if (blobUrl) URL.revokeObjectURL(blobUrl)
+  })
+  const blob = await loadProjectReferenceImage(projectId)
+  if (!blob) return
+  blobUrl = URL.createObjectURL(blob)
+  if (!active || token !== referenceImageLoadToken) {
+    URL.revokeObjectURL(blobUrl)
+    blobUrl = ''
+    return
+  }
+  uploadedReferenceImageUrl.value = blobUrl
+}, { immediate: true })
+
+onBeforeUnmount(() => {
+  if (uploadedReferenceImageUrl.value) {
+    URL.revokeObjectURL(uploadedReferenceImageUrl.value)
+    uploadedReferenceImageUrl.value = ''
+  }
+})
 const upload = useFloorDrawingUpload({
   canEdit: canEditProject,
   auditView: computed(() => props.project.auditView === true),
@@ -538,8 +607,23 @@ async function confirmRoomReview(zone: ZoneObject) {
   <div class="grid gap-5 text-neutral-900" data-testid="project-bench-overview">
     <section class="overview-hero grid items-stretch gap-4 border-y border-neutral-200 py-4" aria-label="项目概况">
       <figure class="m-0 min-w-0">
-        <img :src="projectReferenceCover" alt="项目参考图" width="865" height="481" data-testid="project-overview-fixed-image"
-          class="aspect-[865/481] w-full border border-neutral-200 object-cover">
+        <button type="button" :aria-label="uploadedReferenceImageUrl ? '更换项目参考图' : '上传项目参考图'"
+          :disabled="!canEditProject"
+          class="group relative block w-full overflow-hidden border border-neutral-200 disabled:cursor-default"
+          :class="canEditProject ? 'cursor-pointer' : 'cursor-default'"
+          data-testid="project-reference-image-upload" @click="chooseReferenceImage">
+          <img :src="referenceImageSrc" alt="项目参考图" width="865" height="481" data-testid="project-overview-fixed-image"
+            class="aspect-[865/481] w-full object-cover">
+          <span v-if="canEditProject"
+            class="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+            <span class="reference-upload-icon grid size-12 place-items-center bg-white/90 text-neutral-900 shadow">
+              <AppIcon name="upload" size="6" />
+            </span>
+          </span>
+        </button>
+        <input ref="referenceImageInput" type="file" accept="image/*" class="hidden"
+          data-testid="project-reference-image-input" @change="onReferenceImageSelected">
+        <p v-if="referenceImageError" role="alert" class="mt-1 text-xs text-red-700">{{ referenceImageError }}</p>
       </figure>
       <div class="flex min-w-0 flex-col justify-between gap-3">
         <h2 class="wrap-break-word text-xl font-bold leading-tight xl:text-2xl">{{ project.projectName }}</h2>
@@ -805,6 +889,7 @@ async function confirmRoomReview(zone: ZoneObject) {
 .floor-link:hover { background: var(--color-accent-tint); color: var(--color-accent-ink); }
 /* 全局样式重置了 border-radius，这里显式覆盖为圆形。 */
 .floor-add-button { border-radius: 9999px !important; }
+.reference-upload-icon { border-radius: 9999px !important; }
 .canvas-edit-button,
 .canvas-edit-button > span:last-child { border-radius: 9999px !important; }
 .floor-link[aria-current='page'] { background: var(--color-accent); color: white; }
