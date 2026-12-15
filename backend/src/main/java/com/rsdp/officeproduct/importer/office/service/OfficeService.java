@@ -46,6 +46,7 @@ public class OfficeService {
     private final OfficeCatalogLinks links;
     private final ObjectMapper objectMapper;
     private final LocalOfficeProductCatalog localCatalog;
+    private final SpaceStructureCanvasSynchronizer spaceStructureSynchronizer;
 
     public CanvasDto getCanvas(String projectId) {
         accessService.requireFloorAccess(projectId);
@@ -213,6 +214,7 @@ public class OfficeService {
         canvas.setBlank(request.getBlank() != null ? request.getBlank() : false);
         canvas.setCreatedAt(LocalDateTime.now());
         canvasMapper.insert(canvas);
+        spaceStructureSynchronizer.syncFloorFromCanvas(projectId);
         if (clearCart) cartMapper.delete(new QueryWrapper<OfficeCart>().eq("project_id", projectId));
         if (clearCart || latest != null && revision > latest.getRevision()) canvasMapper.retireProposalConfirmations(projectId);
         return toCanvasDto(canvas);

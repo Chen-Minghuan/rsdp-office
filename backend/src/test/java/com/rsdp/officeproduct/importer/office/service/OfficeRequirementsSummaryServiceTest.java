@@ -69,6 +69,50 @@ class OfficeRequirementsSummaryServiceTest {
     }
 
     @Test
+    void updatesSingleSummaryPointForCurrentRevisionWithoutRegenerating() {
+        project.setRequirementsSummary("{\"keyPoints\":[\"开放办公区60人。\",\"保留会议室。\"]}");
+        project.setRequirementsSummaryRevision(1);
+        project.setRequirementsSummaryModel("qwen-turbo");
+        project.setRequirementsSummaryPromptVersion("requirements-facts-v2-multisource");
+        when(projects.selectByIdForUpdate("OPRJ-1")).thenReturn(project);
+        when(projects.saveRequirementsSummary(anyString(), anyInt(), anyString(), anyString(), anyString(), any())).thenReturn(1);
+
+        var result = service.updatePoint("OPRJ-1", 1, 1, "  取消开放会议室。  ");
+
+        assertEquals(List.of("开放办公区60人。", "取消开放会议室。"), result.getKeyPoints());
+        assertEquals(1, result.getSourceRevision());
+        assertTrue(result.isCacheHit());
+        verify(projects).saveRequirementsSummary(eq("OPRJ-1"), eq(1),
+            eq("{\"keyPoints\":[\"开放办公区60人。\",\"取消开放会议室。\"]}"),
+            eq("qwen-turbo"), eq("requirements-facts-v2-multisource"), any());
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void rejectsInvalidSummaryPointEdits() {
+        when(projects.selectByIdForUpdate("OPRJ-1")).thenReturn(project);
+        BusinessException missing = assertThrows(BusinessException.class,
+            () -> service.updatePoint("OPRJ-1", 1, 0, "新内容"));
+        assertTrue(missing.getMessage().contains("请先生成"));
+        project.setRequirementsSummary("{\"keyPoints\":[\"开放办公区60人。\"]}");
+        project.setRequirementsSummaryRevision(1);
+        project.setRequirementsSummaryModel("qwen-turbo");
+        project.setRequirementsSummaryPromptVersion("requirements-facts-v2-multisource");
+
+        BusinessException stale = assertThrows(BusinessException.class,
+            () -> service.updatePoint("OPRJ-1", 0, 0, "新内容"));
+        assertTrue(stale.getMessage().contains("已变化"));
+        BusinessException range = assertThrows(BusinessException.class,
+            () -> service.updatePoint("OPRJ-1", 1, 3, "新内容"));
+        assertTrue(range.getMessage().contains("不存在"));
+        BusinessException blank = assertThrows(BusinessException.class,
+            () -> service.updatePoint("OPRJ-1", 1, 0, "   "));
+        assertTrue(blank.getMessage().contains("不能为空"));
+        verify(projects, never()).saveRequirementsSummary(anyString(), anyInt(), anyString(), anyString(), anyString(), any());
+        verifyNoInteractions(client);
+    }
+
+    @Test
     void generatesAndPersistsStructuredSummary() {
         when(client.summarize(project.getCustomerRequirements())).thenReturn(List.of("开放办公区计划容纳60人。"));
         when(projects.saveRequirementsSummary(anyString(), anyInt(), anyString(), anyString(), anyString(), any())).thenReturn(1);

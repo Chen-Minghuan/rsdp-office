@@ -63,7 +63,7 @@ try {
     await page.goto(baseUrl + path, { waitUntil: 'networkidle' })
     await sidebar.waitFor()
     await assertNoCollapseControls()
-    assert.equal(await sidebarWidth(), 176, `${path} 应保持正常展开侧栏`)
+    assert.equal(await sidebarWidth(), 340, `${path} 应保持正常展开侧栏`)
   }
 
   await page.goto(baseUrl + '/proposal', { waitUntil: 'networkidle' })
@@ -87,7 +87,7 @@ try {
 
   await handle.click()
   await toggle.waitFor()
-  assert.equal(await sidebarWidth(), 176, '项目清单可手动展开项目导航')
+  assert.equal(await sidebarWidth(), 340, '项目清单可手动展开项目导航')
   const expandedToggleBox = await toggle.boundingBox()
   assert.ok(expandedToggleBox && expandedToggleBox.width > expandedToggleBox.height, '收起导航按钮也应横向摆放')
   await toggle.click()
@@ -96,7 +96,7 @@ try {
 
   await page.goto(baseUrl + '/products', { waitUntil: 'networkidle' })
   await assertNoCollapseControls()
-  assert.equal(await sidebarWidth(), 176, '离开项目清单后应恢复正常侧栏')
+  assert.equal(await sidebarWidth(), 340, '离开项目清单后应恢复正常侧栏')
   const resizeHandle = page.getByTestId('sidebar-resize-handle')
   async function dragSidebar(offsetX) {
     const box = await resizeHandle.boundingBox()
@@ -108,20 +108,20 @@ try {
   }
 
   await dragSidebar(1000)
-  assert.equal(await sidebarWidth(), 320, '向右拖动最大只能到 320px')
+  assert.equal(await sidebarWidth(), 400, '向右拖动最大只能到 400px')
   await dragSidebar(-1000)
-  assert.equal(await sidebarWidth(), 176, '向左拖动最小就是默认 176px')
+  assert.equal(await sidebarWidth(), 240, '向左拖动最小就是 240px')
   await dragSidebar(80)
-  assert.equal(await sidebarWidth(), 256)
+  assert.equal(await sidebarWidth(), 320)
   await page.reload({ waitUntil: 'networkidle' })
-  assert.equal(await sidebarWidth(), 256, '刷新后应记住上次拖拽宽度')
+  assert.equal(await sidebarWidth(), 320, '刷新后应记住上次拖拽宽度')
   await assertNoCollapseControls()
   await page.goto(baseUrl + '/proposal', { waitUntil: 'networkidle' })
   await handle.waitFor()
   assert.equal(await sidebarWidth(), 0, '重新进入项目清单仍默认收起')
   await handle.click()
   await toggle.waitFor()
-  assert.equal(await sidebarWidth(), 256, '项目清单展开后沿用上次侧栏宽度')
+  assert.equal(await sidebarWidth(), 320, '项目清单展开后沿用上次侧栏宽度')
 
   assert.deepEqual(errors, [])
   console.log('Sidebar navigation passed: proposal-only default collapsed horizontal controls, normal sidebars elsewhere and remembered width')

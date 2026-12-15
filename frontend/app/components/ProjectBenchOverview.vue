@@ -13,8 +13,7 @@ const showRequirements = ref(false)
 const loadedBudget = ref<ProjectBudget>()
 const { storageScope, user } = useAuth()
 const budgetApi = useWorkspaceApi()
-const workspace = useWorkspaceStore()
-const referenceSaveError = ref('')
+const referenceSaver = useFloorReferenceSaver()
 
 /** 仅具有项目 EDIT 权限的成员可上传/删除楼层参考图，只读成员不显示编辑入口。 */
 const canEditProject = computed(() => !props.project.auditView && (!authEnabled || user.value?.role === 'DEALER'
@@ -22,39 +21,12 @@ const canEditProject = computed(() => !props.project.auditView && (!authEnabled 
 
 /** 楼层级参考图：按当前项目与楼层区分，整体替换保存，成功后回写工作区缓存。 */
 const floorReferences = computed(() => props.project.floors.find(floor => floor.floorId === props.floorId)?.referenceImages ?? [])
+const referenceSaving = computed(() => referenceSaver.isSaving(props.project.projectId, props.floorId))
+const referenceSaveError = computed(() => referenceSaver.errorFor(props.project.projectId, props.floorId))
 
-/** 各楼层保存请求的单调序号：同一楼层连续保存时仅最后一次响应生效，避免乱序覆盖。 */
-const referenceSaveSeq = new Map<string, number>()
-
-/** 保存中的楼层 key：上一次保存返回前禁用编辑入口，保证同一楼层的保存按顺序到达后端。 */
-const referenceSavingKeys = reactive(new Set<string>())
-const referenceSaving = computed(() => referenceSavingKeys.has(`${props.project.projectId}/${props.floorId}`))
-
-async function saveFloorReferences(images: ProjectReferenceImage[]) {
+function saveFloorReferences(images: ProjectReferenceImage[]) {
   if (!canEditProject.value) return
-  // 请求前固定 ID：响应可能到达时已切换楼层，结果仍属于发起时的项目与楼层。
-  const projectId = props.project.projectId
-  const floorId = props.floorId
-  const key = `${projectId}/${floorId}`
-  // 串行保存：上一次保存未返回前不再发新请求，避免旧请求晚到覆盖服务器新列表。
-  if (referenceSavingKeys.has(key)) return
-  const seq = (referenceSaveSeq.get(key) ?? 0) + 1
-  referenceSaveSeq.set(key, seq)
-  referenceSaveError.value = ''
-  referenceSavingKeys.add(key)
-  try {
-    const floor = await budgetApi.updateFloorReferences(projectId, floorId, images)
-    if (referenceSaveSeq.get(key) !== seq) return
-    const target = workspace.projects
-      .find(project => project.projectId === projectId)?.floors
-      .find(item => item.floorId === floorId)
-    if (target) target.referenceImages = floor.referenceImages
-  } catch (cause) {
-    if (referenceSaveSeq.get(key) !== seq || props.floorId !== floorId) return
-    referenceSaveError.value = cause instanceof Error ? cause.message : '楼层参考图保存失败'
-  } finally {
-    referenceSavingKeys.delete(key)
-  }
+  void referenceSaver.saveFloorReferences(props.project.projectId, props.floorId, images)
 }
 
 watch([() => props.project.projectId, storageScope], async ([projectId], _, onCleanup) => {

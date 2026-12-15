@@ -951,6 +951,7 @@ public class OfficeProjectService {
         dto.setProjectId(floor.getProjectId());
         dto.setName(floor.getName());
         dto.setSortOrder(floor.getSortOrder());
+        dto.setSpaceMode(floor.getSpaceMode());
         dto.setReferenceImages(readReferenceImages(floor.getReferenceImages()));
         dto.setCreatedAt(floor.getCreatedAt());
         dto.setUpdatedAt(floor.getUpdatedAt());

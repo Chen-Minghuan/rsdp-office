@@ -99,6 +99,8 @@ public class SchemaInitializer {
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261204_office_homepage.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261204_office_homepage_case_order.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261212_office_project_requirement_attachment.sql"));
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261215_office_project_space_structure.sql"));
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261215_floor_space_mode.sql"));
             connection.commit();
             log.info("项目信息表清理完成；设计工作区数据保留");
             log.info("用户认证表迁移完成");

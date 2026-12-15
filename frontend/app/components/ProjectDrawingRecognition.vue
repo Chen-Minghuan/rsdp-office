@@ -19,10 +19,14 @@ const auth = useAuth()
 const auditView = computed(() => workspace.currentProject?.auditView === true)
 const canEdit = computed(() => !auditView.value && (!authEnabled || auth.user.value?.role === 'DEALER'
   || projectPermissionsFor(workspace.currentProject, auth.user.value?.userId).includes('EDIT')))
+const isDocumentManualFloor = computed(() => workspace.currentFloor?.spaceMode === 'DOCUMENT_MANUAL')
 const floorPlanApi = useFloorPlanApi()
 
 const fileInput = ref<HTMLInputElement | null>(null)
 const activeTab = ref<'upload' | 'manual'>('upload')
+watch(isDocumentManualFloor, manual => {
+  if (manual) activeTab.value = 'manual'
+}, { immediate: true })
 const manualMode = ref<'blank' | 'trace'>('blank')
 const traceKeepExisting = ref(true)
 const previewZoom = ref(100)
@@ -381,6 +385,10 @@ async function removeFile(name: string) {
 const currentFile = computed(() => store.files[0] ?? null)
 
 async function recognizeFile(file: ProjectFile) {
+  if (isDocumentManualFloor.value) {
+    parseError.value = '当前楼层已选择文档手画空间，不能再上传图纸；如需识别，请清空楼层数据后重选'
+    return
+  }
   if (!canEdit.value || uploadBusy.value || hasPendingTask.value) return
   if (auth.sessionChangePending.value) {
     parseError.value = '正在核对登录账号，请稍候重试。'
@@ -752,6 +760,8 @@ function onPreviewPointerUp(e: PointerEvent) {
           role="tab"
           data-testid="mode-tab-upload"
           :aria-selected="activeTab === 'upload'"
+          :disabled="isDocumentManualFloor"
+          :title="isDocumentManualFloor ? '当前楼层已选择文档手画空间，不能上传图纸' : undefined"
           class="flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold transition"
           :class="activeTab === 'upload'
             ? 'bg-accent text-white shadow-xs'
@@ -776,13 +786,14 @@ function onPreviewPointerUp(e: PointerEvent) {
           <span>手动画图</span>
         </button>
       </div>
+      <p v-if="isDocumentManualFloor" class="text-xs text-muted">当前楼层已选择文档手画空间，不能上传图纸；如需识别，请清空楼层数据后重选。</p>
     </div>
 
     <input
       v-if="canEdit"
       ref="fileInput"
       type="file"
-      :disabled="uploadBusy"
+      :disabled="uploadBusy || isDocumentManualFloor"
       aria-label="上传一张办公图纸"
       accept=".pdf,.png,.jpg,.jpeg,.dwg,.dxf"
       hidden

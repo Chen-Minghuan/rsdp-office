@@ -1,0 +1,351 @@
+import assert from 'node:assert/strict'
+import { mkdir } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+
+const cwd = fileURLToPath(new URL('../', import.meta.url))
+const reservation = createServer()
+await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
+const port = reservation.address().port
+await new Promise(resolve => reservation.close(resolve))
+const baseUrl = `http://127.0.0.1:${port}`
+const app = spawn(process.execPath, ['.output/server/index.mjs'], {
+  cwd, env: { ...process.env, PORT: String(port), NITRO_PORT: String(port), HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1' }, stdio: 'ignore',
+})
+let browser
+try {
+  let ready = false
+  for (let attempt = 0; attempt < 75; attempt++) {
+    try { if ((await fetch(baseUrl)).ok) { ready = true; break } } catch {}
+    if (app.exitCode !== null) throw new Error('测试预览服务启动失败，请先执行 pnpm build')
+    await new Promise(resolve => setTimeout(resolve, 200))
+  }
+  assert.ok(ready)
+
+  const projectId = 'OPRJ-SPACE'
+  const project = {
+    projectId, name: '空间树项目', customerRequirements: '', requirementsRevision: 1, status: 'DESIGNING',
+    leader: { userId: 'BOSS-1', username: 'boss', displayName: '主号', role: 'LEADER', permissions: ['READ', 'EDIT'] },
+    collaborators: [{ userId: 'READ-USER', username: 'reader', displayName: '只读成员', role: 'COLLABORATOR', permissions: ['READ'] }],
+    floors: [
+      { projectId, floorId: 'OFLR-1', name: '1F', sortOrder: 0, referenceImages: [] },
+      { projectId, floorId: 'OFLR-2', name: '2F', sortOrder: 1, referenceImages: [] },
+    ],
+  }
+  let authUser = { userId: 'BOSS-1', username: 'boss', displayName: '主号', role: 'DEALER' }
+  let structure = {
+    projectId,
+    floors: [
+      {
+        floorId: 'OFLR-1', floorName: '1F', sortOrder: 0,
+        zones: [{
+          zoneId: 'OSZ-1', name: '会议区', color: '#FACC15', sortOrder: 0,
+          spaces: [{ spaceId: 'OSP-1', name: '洽谈室', sortOrder: 0, canvasZoneId: null }],
+        }],
+        ungroupedSpaces: [],
+      },
+      {
+        floorId: 'OFLR-2', floorName: '2F', sortOrder: 1,
+        zones: [],
+        ungroupedSpaces: [{ spaceId: 'OSP-2', name: '办公室1', sortOrder: 0, canvasZoneId: 'CZ-2' }],
+      },
+    ],
+  }
+  let floorSeq = 0
+  let zoneSeq = 0
+  let spaceSeq = 0
+  const putBodies = []
+  const canvasPutBodies = []
+  let parsePages = null
+  let inspectCount = 0
+  let structureGetCount = 0
+
+  function applyStructureSave(body) {
+    for (const floor of body.floors) {
+      let target = floor.floorId ? project.floors.find(item => item.floorId === floor.floorId) : null
+      if (!target) {
+        target = { projectId, floorId: `OFLR-NEW-${++floorSeq}`, name: floor.floorName, sortOrder: project.floors.length, referenceImages: [] }
+        project.floors.push(target)
+      } else {
+        target.name = floor.floorName
+      }
+      floor.floorId = target.floorId
+      const hasStructure = floor.zones.some(zone => zone.spaces.length > 0) || floor.ungroupedSpaces.length > 0
+      if (hasStructure) {
+        floor.spaceMode = 'DOCUMENT_MANUAL'
+        target.spaceMode = 'DOCUMENT_MANUAL'
+      }
+      for (const zone of floor.zones) {
+        if (!zone.zoneId) zone.zoneId = `OSZ-NEW-${++zoneSeq}`
+        for (const space of zone.spaces) if (!space.spaceId) space.spaceId = `OSP-NEW-${++spaceSeq}`
+      }
+      for (const space of floor.ungroupedSpaces) if (!space.spaceId) space.spaceId = `OSP-NEW-${++spaceSeq}`
+    }
+    project.floors = project.floors.filter(floor => body.floors.some(item => item.floorId === floor.floorId))
+    structure = { projectId, floors: body.floors }
+    return structure
+  }
+
+  browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
+  const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
+  await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: authUser } }))
+  await context.route('**/api/v1/**', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const path = url.pathname
+    const method = request.method()
+    const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
+    if (path === '/api/v1/office/projects' && method === 'GET') return respond([project])
+    if (path === '/api/v1/office/projects/budgets') return respond({})
+    if (path === `/api/v1/office/projects/${projectId}/space-structure` && method === 'GET') {
+      structureGetCount++
+      return respond(structure)
+    }
+    if (path === `/api/v1/office/projects/${projectId}/space-structure` && method === 'PUT') {
+      const body = request.postDataJSON()
+      putBodies.push(JSON.parse(JSON.stringify(body)))
+      return respond(applyStructureSave(body))
+    }
+    if (path === `/api/v1/office/projects/${projectId}/space-structure/inspect` && method === 'POST') {
+      inspectCount++
+      return respond({ pageCount: 5 })
+    }
+    if (path === `/api/v1/office/projects/${projectId}/space-structure/parse` && method === 'POST') {
+      parsePages = url.searchParams.get('pages')
+      return respond({
+        floors: [
+          {
+            floorName: '1F',
+            zones: [
+              { name: '会议区', color: '#FACC15', spaces: ['洽谈室', '大会议室'] },
+              { name: '接待区', color: '#22C55E', spaces: ['前台'] },
+            ],
+            ungroupedSpaces: ['储物间'],
+          },
+          { floorName: '3F', zones: [{ name: '研发区', color: '#3B82F6', spaces: ['开放办公区'] }], ungroupedSpaces: [] },
+        ],
+      })
+    }
+    if (path === `/api/v1/office/projects/${projectId}/requirements/attachments` && method === 'GET') {
+      return respond({ attachments: [], customerRequirements: '', requirementsRevision: 1 })
+    }
+    if (path === `/api/v1/office/projects/${projectId}/requirements/summary` && method === 'POST') {
+      return respond({ keyPoints: ['需求要点'], sourceRevision: 1, cacheHit: false })
+    }
+    if (path.endsWith('/room-scheme')) return respond({ activeSlot: 'A', alternativeSaved: false, confirmedSlot: null })
+    if (path === '/api/v1/office/projects/OFLR-1/canvas' && method === 'PUT') {
+      const body = request.postDataJSON()
+      canvasPutBodies.push(JSON.parse(JSON.stringify(body)))
+      const renamed = body.objects.find(object => object.kind === 'zone' && object.id === 'CZ-SYNC')
+      if (renamed) {
+        for (const floor of structure.floors) {
+          for (const zone of floor.zones) {
+            for (const space of zone.spaces) if (space.canvasZoneId === 'CZ-SYNC') space.name = renamed.name
+          }
+          for (const space of floor.ungroupedSpaces) if (space.canvasZoneId === 'CZ-SYNC') space.name = renamed.name
+        }
+      }
+      const boundZone = body.objects.find(object => object.kind === 'zone' && object.structureSpaceId)
+      if (boundZone) {
+        for (const floor of structure.floors) {
+          for (const zone of floor.zones) {
+            for (const space of zone.spaces) if (space.spaceId === boundZone.structureSpaceId) space.canvasZoneId = boundZone.id
+          }
+          for (const space of floor.ungroupedSpaces) if (space.spaceId === boundZone.structureSpaceId) space.canvasZoneId = boundZone.id
+        }
+      }
+      return respond({
+        projectId: 'OFLR-1', revision: body.revision, schemeToken: body.schemeToken, mode: body.mode,
+        designZoneId: body.designZoneId, objects: body.objects, files: body.files, blank: false,
+      })
+    }
+    if (path.endsWith('/canvas')) return respond(null)
+    return respond([])
+  })
+
+  const page = await context.newPage()
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  const sidebar = page.getByTestId('app-sidebar')
+  const tree = sidebar.getByTestId('spatial-structure-tree')
+  const benchUrl = `${baseUrl}/workspace/project-bench?floorId=OFLR-1`
+
+  await page.goto(benchUrl, { waitUntil: 'networkidle' })
+  await tree.waitFor()
+  await tree.locator('[data-space-id]').first().waitFor()
+  assert.match(await tree.locator('.summary').innerText(), /全部空间\s*（2 个空间）/, '左侧树统计所有楼层空间')
+  assert.deepEqual(await tree.locator('[data-space-id]').allTextContents(), ['洽谈室'], '当前楼层只展示本楼层空间')
+  assert.equal(await tree.getByText('会议区', { exact: true }).count(), 0, '左侧树不展示功能分区层级')
+  assert.equal(await tree.locator('[data-testid="sidebar-space-dot"]').first().evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(250, 204, 21)', '空间圆点使用所属功能分区颜色')
+  const firstSpaceNameBox = await tree.locator('[data-space-id]').first().locator('span.truncate').boundingBox()
+  const firstSwatchBox = await tree.locator('[data-testid="sidebar-space-dot"]').first().boundingBox()
+  assert.ok(firstSpaceNameBox && firstSwatchBox && firstSwatchBox.x > firstSpaceNameBox.x + firstSpaceNameBox.width, '分类色块位于空间名称最右侧')
+  assert.equal(await tree.locator('.floors').evaluate(el => getComputedStyle(el, '::before').content), 'none', '移除最外层竖线')
+  assert.equal(await tree.locator('.floor-node').first().evaluate(el => getComputedStyle(el, '::before').content), 'none', '移除楼层左侧连接横线')
+  assert.equal(await tree.locator('.floor-chev').count(), 0, '楼层右侧收起展开箭头不显示')
+  const spaceSearchToggle = tree.getByRole('button', { name: '搜索空间', exact: true })
+  assert.equal(await tree.locator('input[aria-label="搜索空间"]').count(), 0, '空间结构树搜索框默认隐藏')
+  await spaceSearchToggle.click()
+  const spaceSearch = tree.locator('input[aria-label="搜索空间"]')
+  await spaceSearch.waitFor()
+  await spaceSearch.fill('办公')
+  await tree.getByText('办公室1', { exact: true }).waitFor()
+  await spaceSearch.fill('不存在')
+  await tree.getByText('没有匹配的空间', { exact: true }).waitFor()
+  await spaceSearch.fill('')
+  await spaceSearchToggle.click()
+  assert.equal(await tree.locator('input[aria-label="搜索空间"]').count(), 0, '再次点击搜索图标关闭搜索框')
+  assert.equal(await tree.getByText('办公室1', { exact: true }).count(), 0, '关闭搜索后恢复原楼层折叠状态')
+  const secondFloorButton = tree.locator('[data-floor-id="OFLR-2"]')
+  assert.equal(await secondFloorButton.getAttribute('aria-expanded'), 'false', '多个楼层默认只展开第一个楼层')
+  await secondFloorButton.click()
+  assert.equal(await secondFloorButton.getAttribute('aria-expanded'), 'true', '点击楼层可展开该楼层空间')
+  await tree.getByText('办公室1', { exact: true }).waitFor()
+  assert.equal(await tree.getByText('洽谈室', { exact: true }).count(), 1, '展开第二个楼层时第一个楼层保持展开')
+  assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace').currentFloorId), 'OFLR-1', '折叠展开不切换当前工作楼层')
+  await mkdir('screenshots/space-structure', { recursive: true })
+  await page.screenshot({ path: 'screenshots/space-structure/sidebar.png' })
+  await secondFloorButton.click()
+  assert.equal(await secondFloorButton.getAttribute('aria-expanded'), 'false', '再次点击可收起该楼层空间')
+  assert.equal(await tree.getByText('办公室1', { exact: true }).count(), 0, '收起后隐藏该楼层空间')
+  assert.equal(await tree.getByText('洽谈室', { exact: true }).count(), 1, '收起第二个楼层不影响第一个楼层')
+
+  // 铅笔入口：所有登录用户可点；弹窗打开后加载空间树并上传文档解析预览
+  const pencil = tree.getByRole('button', { name: '编辑项目设置', exact: true })
+  assert.equal(await pencil.isDisabled(), false, '铅笔按钮对当前登录用户可用')
+  await pencil.click()
+  const dialog = page.getByTestId('space-structure-dialog')
+  await dialog.waitFor()
+  await dialog.getByRole('heading', { name: '编辑项目与楼层', exact: true }).waitFor()
+  assert.equal(await dialog.locator('table[aria-label="项目成员权限"]').count(), 0, '成员权限编辑区不再出现在弹窗中')
+  await dialog.getByLabel('编辑空间名称 会议区 1').waitFor()
+  assert.equal(await dialog.getByLabel('编辑空间名称 会议区 1').inputValue(), '洽谈室')
+  assert.equal(await dialog.getByLabel('编辑未分区空间名称 2F 1').inputValue(), '办公室1')
+
+  const pdf = Buffer.from('%PDF-1.4 mock')
+  await dialog.getByLabel('上传空间结构文档').setInputFiles({ name: '空间需求.pdf', mimeType: 'application/pdf', buffer: pdf })
+  await dialog.getByLabel('起始页码').waitFor()
+  assert.equal(inspectCount, 1, '选择 PDF 后读取页数')
+  await dialog.getByLabel('起始页码').fill('2')
+  await dialog.getByLabel('结束页码').fill('3')
+  await dialog.getByTestId('space-parse-button').click()
+  await dialog.getByText('AI 解析完成，请检查并调整楼层、功能分区和空间后点击保存', { exact: true }).waitFor()
+  assert.equal(parsePages, '2-3', '超过 3 页的 PDF 按所选页码范围解析')
+
+  // 预览合并：同名保留原节点，新名新增，未解析到的旧楼层保持不动
+  assert.equal(await dialog.locator('[data-testid="draft-floor"]').count(), 3, '解析出的新楼层追加到预览')
+  assert.equal(await dialog.getByLabel('编辑空间名称 会议区 1').inputValue(), '洽谈室')
+  assert.equal(await dialog.getByLabel('编辑空间名称 会议区 2').inputValue(), '大会议室')
+  assert.equal(await dialog.getByLabel('编辑空间名称 接待区 1').inputValue(), '前台')
+  assert.equal(await dialog.getByLabel('编辑未分区空间名称 1F 1').inputValue(), '储物间')
+  assert.equal(await dialog.getByLabel('编辑未分区空间名称 2F 1').inputValue(), '办公室1')
+  assert.equal(await dialog.getByLabel('编辑空间名称 研发区 1').inputValue(), '开放办公区')
+
+  // 预览可编辑：改名、改分区颜色、把未分区空间移入功能分区
+  await dialog.getByLabel('编辑空间名称 会议区 1').fill('洽谈室A')
+  await dialog.getByLabel('功能分区颜色 接待区').evaluate(el => {
+    el.value = '#ff0000'
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await dialog.getByLabel('所属功能分区 储物间').selectOption({ label: '会议区' })
+  await dialog.getByLabel('编辑空间名称 会议区 3').waitFor()
+  assert.equal(await dialog.getByLabel('编辑空间名称 会议区 3').inputValue(), '储物间')
+
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal(putBodies.length, 1, '只有点击保存才提交空间结构')
+  const saved = putBodies[0]
+  assert.equal(saved.floors.length, 3)
+  assert.equal(saved.floors[0].floorId, 'OFLR-1')
+  assert.equal(saved.floors[0].zones[0].zoneId, 'OSZ-1')
+  assert.equal(saved.floors[0].zones[0].spaces[0].spaceId, 'OSP-1', '同名空间保留原 ID')
+  assert.equal(saved.floors[0].zones[0].spaces[0].name, '洽谈室A')
+  assert.equal(saved.floors[0].zones[0].spaces[2].name, '储物间', '移入分区的空间保存到新分区')
+  assert.equal(saved.floors[0].zones[1].color, '#FF0000', '自定义分区颜色随保存提交')
+  assert.equal(saved.floors[2].floorId, null, '项目里没有的楼层以新楼层保存')
+  assert.equal(saved.floors[2].floorName, '3F')
+
+  await tree.getByText('3F', { exact: true }).waitFor()
+  assert.match(await tree.locator('.summary').innerText(), /全部空间\s*（6 个空间）/, '保存后左侧树显示全部楼层空间')
+  const rows = tree.locator('[data-space-id]')
+  await rows.filter({ hasText: '洽谈室A' }).waitFor()
+  await rows.filter({ hasText: '大会议室' }).waitFor()
+  await rows.filter({ hasText: '前台' }).waitFor()
+  assert.equal(await rows.filter({ hasText: '前台' }).locator('[data-testid="sidebar-space-dot"]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 0, 0)', '左侧树圆点同步自定义分区颜色')
+  assert.equal(await rows.filter({ hasText: '洽谈室A' }).locator('[data-testid="sidebar-space-dot"]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(250, 204, 21)')
+  assert.equal(await rows.filter({ hasText: '洽谈室A' }).locator('span.truncate').evaluate(el => getComputedStyle(el).color), 'rgb(141, 138, 138)', '文档空间未手画时名称为灰色')
+  assert.equal(await rows.filter({ hasText: '洽谈室A' }).locator('[data-testid="sidebar-space-dot"]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(250, 204, 21)', '未画名称变灰不影响功能分区色块')
+  await page.goto(benchUrl, { waitUntil: 'networkidle' })
+  await page.getByRole('tab', { name: '手动画图', exact: true }).waitFor()
+  assert.equal(await page.getByRole('tab', { name: '上传图纸', exact: true }).isDisabled(), true, '文档手画楼层禁用上传图纸')
+  assert.equal(await page.getByRole('tab', { name: '手动画图', exact: true }).getAttribute('aria-selected'), 'true', '文档手画楼层默认进入手动画图')
+  await rows.filter({ hasText: '洽谈室A' }).click()
+  await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('drawSpaceId') === 'OSP-1')
+  await page.getByTestId('sketch-bar').waitFor()
+  const sketchCanvas = page.getByRole('img', { name: '空间核对画布', exact: true })
+  const sketchBox = await sketchCanvas.boundingBox()
+  await page.mouse.move(sketchBox.x + sketchBox.width * 0.3, sketchBox.y + sketchBox.height * 0.25)
+  await page.mouse.down()
+  await page.mouse.move(sketchBox.x + sketchBox.width * 0.55, sketchBox.y + sketchBox.height * 0.5, { steps: 5 })
+  const savedDrawResponse = page.waitForResponse(response =>
+    response.url().endsWith('/api/v1/office/projects/OFLR-1/canvas') && response.request().method() === 'PUT')
+  await page.mouse.up()
+  await savedDrawResponse
+  await page.waitForLoadState('networkidle')
+  const drawnZone = canvasPutBodies.at(-1).objects.find(object => object.structureSpaceId === 'OSP-1')
+  assert.ok(drawnZone, '手画空间应携带文档空间 structureSpaceId')
+  assert.equal(drawnZone.name, '洽谈室A', '手画空间沿用文档空间名称')
+  assert.equal(drawnZone.geometrySource, 'manual_geometry')
+  await page.waitForFunction(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').syncState === 'saved', undefined, { timeout: 5000 })
+  await page.waitForFunction(() => {
+    const row = [...document.querySelectorAll('[data-space-id]')].find(el => el.textContent.includes('洽谈室A'))
+    return row && !row.classList.contains('pending-manual')
+  }, undefined, { timeout: 5000 })
+  assert.equal(await rows.filter({ hasText: '洽谈室A' }).locator('[data-testid="sidebar-space-dot"]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(250, 204, 21)', '手画完成后仍保留功能分区色块')
+  await page.screenshot({ path: 'screenshots/space-structure/hand-drawn.png' })
+  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  await page.getByText('请从左侧空间树选择要手画的文档空间', { exact: true }).waitFor()
+  assert.equal(await page.getByTestId('sketch-bar').count(), 0, '文档手画楼层只能从工作树选择空间手画')
+  assert.equal(await tree.getByText('接待区', { exact: true }).count(), 0, '左侧树不展示功能分区层级')
+
+  // 画布改名：本地编辑未保存前不刷新空间树，画布保存成功后再读取同步结果
+  structure.floors[0].ungroupedSpaces.push({
+    spaceId: 'OSP-SYNC', name: '画布旧名称', sortOrder: 99, canvasZoneId: 'CZ-SYNC',
+  })
+  const structureReadsBeforeEdit = structureGetCount
+  await page.evaluate(() => {
+    const pinia = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia
+    const office = pinia._s.get('office')
+    office.$patch({
+      workspaceId: 'OFLR-1', initialized: true, apiReady: true, canvasRevision: 1, schemeToken: 'SYNC-TOKEN',
+      syncState: 'saved', files: [], canvasMode: 'overview', designZoneId: null, blank: false,
+      objects: [{ id: 'CZ-SYNC', kind: 'zone', name: '画布旧名称', zoneType: 'MEETING_ROOM', x: 0, y: 0, w: 4000, h: 3000 }],
+    })
+    office.objectUpdate(() => { office.objects[0].name = '画布新名称' })
+  })
+  await page.waitForTimeout(150)
+  assert.equal(structureGetCount, structureReadsBeforeEdit, '本地画布编辑未保存前不得刷新空间结构')
+  await tree.getByText('画布新名称', { exact: true }).waitFor()
+  assert.ok(structureGetCount > structureReadsBeforeEdit, '画布保存完成后应重新读取空间结构')
+  assert.equal(await rows.filter({ hasText: '画布新名称' }).locator('[data-testid="sidebar-space-dot"]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(196, 196, 196)', '文档手画未分区空间色块保持灰色')
+
+  // 只读成员：仍可打开弹窗查看，但不可编辑/上传/保存
+  authUser = { userId: 'READ-USER', username: 'reader', displayName: '只读成员', role: 'USER' }
+  await page.goto(benchUrl, { waitUntil: 'networkidle' })
+  await tree.waitFor()
+  await pencil.click()
+  const readDialog = page.getByTestId('space-structure-dialog')
+  await readDialog.getByLabel('编辑空间名称 会议区 1').waitFor()
+  assert.equal(await readDialog.getByLabel('编辑项目名称').isDisabled(), true, '无编辑权限不可改项目名')
+  assert.equal(await readDialog.getByLabel('编辑空间名称 会议区 1').isDisabled(), true, '无编辑权限不可改空间名')
+  assert.equal(await readDialog.getByLabel('上传空间结构文档').isDisabled(), true, '无编辑权限不可上传文档')
+  assert.equal(await readDialog.getByRole('button', { name: '保存', exact: true }).isDisabled(), true, '无编辑权限不可保存')
+
+  assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
+  console.log('空间结构树弹窗与颜色回归通过：铅笔入口、PDF 页码、AI 解析预览合并、改名/改色/移动分区、保存合并新建楼层、左侧树颜色、画布保存后刷新与只读权限。API 全部模拟。')
+} finally {
+  await browser?.close()
+  app.kill()
+}

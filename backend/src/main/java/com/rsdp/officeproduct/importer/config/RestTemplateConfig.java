@@ -27,4 +27,12 @@ public class RestTemplateConfig {
             .setReadTimeout(Duration.ofSeconds(25))
             .build();
     }
+
+    @Bean
+    public RestTemplate spaceStructureRestTemplate(RestTemplateBuilder builder) {
+        return builder
+            .setConnectTimeout(Duration.ofSeconds(10))
+            .setReadTimeout(Duration.ofMinutes(3))
+            .build();
+    }
 }

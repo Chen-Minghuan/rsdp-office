@@ -119,9 +119,22 @@ public class OfficeRequirementAttachmentService {
         }
     }
 
+    /** 弹窗 AI 解析预览：只抽取文字，不落盘、不写附件表、不递增需求版本。 */
+    String extractForPreview(MultipartFile file) {
+        UploadMetadata metadata = metadata(file);
+        byte[] content = readLimited(file);
+        validateSignature(metadata.extension(), content);
+        try {
+            return parser(metadata.extension()).parse(metadata.extension(), content).text();
+        } catch (BusinessException error) {
+            throw new BusinessException("文件「" + metadata.fileName() + "」无法解析：" + error.getMessage());
+        } catch (RuntimeException error) {
+            throw new BusinessException("文件「" + metadata.fileName() + "」无法解析，请确认文件完整");
+        }
+    }
+
     @Transactional
-    public OfficeRequirementAttachmentChangeDto delete(String projectId, String attachmentId) {
-        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
+    public OfficeRequirementAttachmentChangeDto delete(String projectId, String attachmentId) {        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
         OfficeRequirementAttachment attachment = StringUtils.hasText(attachmentId)
             ? attachmentMapper.selectById(attachmentId) : null;
         if (attachment == null || !projectId.equals(attachment.getProjectId())) {

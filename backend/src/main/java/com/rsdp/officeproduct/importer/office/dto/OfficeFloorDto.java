@@ -11,6 +11,7 @@ public class OfficeFloorDto {
     private String projectId;
     private String name;
     private Integer sortOrder;
+    private String spaceMode;
     private List<ProjectReferenceImage> referenceImages = List.of();
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

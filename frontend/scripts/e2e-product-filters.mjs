@@ -17,6 +17,14 @@ const pageErrors = []
 page.on('pageerror', error => pageErrors.push(error.message))
 page.on('console', message => { if (message.type() === 'error') console.error('CONSOLE:', message.text().slice(0, 300)) })
 
+async function openImportRecords() {
+  await page.evaluate(async () => {
+    const router = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router
+    await router.push('/products/import-records')
+  })
+  await page.waitForURL(url => url.pathname === '/products/import-records')
+}
+
 const SPACE_RULES = [['职员台', 'STAFF'], ['主管台', 'MANAGER'], ['高管台', 'SENIOR_MANAGER'], ['总裁台', 'PRESIDENT'],
   ['会议台', 'MEETING'], ['洽谈台', 'NEGOTIATION'], ['前台', 'RECEPTION'], ['茶台', 'PANTRY'], ['茶水柜', 'PANTRY']]
 const STORAGE_RULES = [['活动小柜', 'MOBILE_SMALL_CABINET'], ['长副柜', 'LONG_SIDE_CABINET'], ['高柜', 'HIGH_CABINET'],
@@ -496,8 +504,7 @@ try {
   await page.waitForFunction(() => { const el = document.querySelector('[aria-label="搜索商品名称或编码"]'); return el && el.value === '办公椅' })
   delayListOnceMs = 1500
   await page.getByRole('button', { name: '清空条件', exact: true }).click()
-  await page.getByRole('link', { name: '导入记录', exact: true }).click()
-  await page.waitForURL(url => url.pathname === '/products/import-records')
+  await openImportRecords()
   await page.goBack()
   await page.waitForURL(url => url.pathname === '/products')
   await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
@@ -515,8 +522,7 @@ try {
   await page.getByLabel('搜索商品名称或编码').fill('职员台')
   await page.getByLabel('搜索商品名称或编码').press('Enter')
   await delayedSearch
-  await page.getByRole('link', { name: '导入记录', exact: true }).click()
-  await page.waitForURL(url => url.pathname === '/products/import-records')
+  await openImportRecords()
   await page.goBack()
   await page.waitForURL(url => url.pathname === '/products')
   await page.waitForFunction(() => document.body.innerText.includes('共 90 件商品'))
@@ -539,8 +545,7 @@ try {
   await page.getByLabel('搜索商品名称或编码').fill('职员台')
   await page.getByLabel('搜索商品名称或编码').press('Enter')
   await page.waitForFunction(() => document.body.innerText.includes('共 60 件商品'))
-  await page.getByRole('link', { name: '导入记录', exact: true }).click()
-  await page.waitForURL(url => url.pathname === '/products/import-records')
+  await openImportRecords()
   nextFacetDelayMs = 1500
   await page.goBack()
   await page.waitForURL(url => url.pathname === '/products')
@@ -658,8 +663,7 @@ try {
   await page.getByRole('button', { name: '刷新商品列表' }).click()
   await lateRequestStarted
   activeUserId = 'MOCK-USER-B'
-  await page.getByRole('link', { name: '导入记录', exact: true }).click()
-  await page.waitForURL(url => url.pathname === '/products/import-records')
+  await openImportRecords()
   await page.getByText('账号B', { exact: true }).waitFor()
   const authChecksBeforeLateResponse = authMeRequests
   await page.evaluate(() => { window.__accountBPageReady = true })

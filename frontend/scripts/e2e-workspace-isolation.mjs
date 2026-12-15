@@ -158,7 +158,7 @@ try {
   assert.equal(await catalogCollection.getByRole('button', { name: '个人收藏', exact: true }).getAttribute('aria-pressed'), 'true')
   assert.equal(await page.getByRole('button', { name: '项目收藏独立浏览商品', exact: true }).isDisabled(), true)
   assert.deepEqual(projectFavoriteReads, [], '无项目仍可浏览和读取个人收藏，无需请求项目收藏')
-  await page.getByRole('link', { name: /项目与楼层/ }).click()
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '项目工作台', exact: true }).click()
   await page.getByTestId('project-empty-state').getByText('请联系经销商创建项目并分配给你。', { exact: true }).waitFor()
 
   await logoutAndLogin('creator')

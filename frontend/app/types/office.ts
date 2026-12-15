@@ -61,6 +61,8 @@ export interface ZoneObject {
   calibratedWidth?: number
   calibratedHeight?: number
   pixelToMeter?: number
+  /** 文档空间 ID；手画保存时用于明确绑定，不参与名称匹配。 */
+  structureSpaceId?: string
   /** 识别来源多边形（毫米坐标），存在时优先渲染真实轮廓。 */
   polygon?: Array<[number, number]>
   /** 来源：recognition / user_annotation。 */

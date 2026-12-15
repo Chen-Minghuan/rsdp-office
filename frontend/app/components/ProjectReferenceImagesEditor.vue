@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ProjectReferenceImage } from '~/types/workspace'
+import { FLOOR_REFERENCE_ACCEPT, FLOOR_REFERENCE_MAX, floorReferenceFromUpload } from '~/utils/floorReferences'
 
 const props = withDefaults(defineProps<{
   images: ProjectReferenceImage[]
@@ -9,7 +10,7 @@ const props = withDefaults(defineProps<{
   itemLabel?: string
   hint?: string
   listMode?: 'grid' | 'names' | 'hidden'
-}>(), { disabled: false, max: 10, heading: '参考图片', itemLabel: '参考图片', hint: '', listMode: 'grid' })
+}>(), { disabled: false, max: FLOOR_REFERENCE_MAX, heading: '参考图片', itemLabel: '参考图片', hint: '', listMode: 'grid' })
 
 const emit = defineEmits<{ 'update:images': [ProjectReferenceImage[]]; 'uploading-change': [boolean] }>()
 
@@ -56,7 +57,7 @@ async function pickFiles(event: Event) {
   setUploading(true)
   try {
     const urls = await officeApi.uploadImages(files)
-    const added = urls.map((url, index) => ({ url: toRelativeUploadPath(url), name: files[index]?.name?.replace(/\.[^.]+$/, '') || '' }))
+    const added = urls.map((url, index) => floorReferenceFromUpload(url, files[index]))
     emit('update:images', props.max === 1 ? added : [...props.images, ...added])
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '图片上传失败'
@@ -117,7 +118,7 @@ function keepOnlyImage(index: number) {
         :disabled="uploading" data-testid="upload-reference-image" @click="fileInput?.click()">
         <AppIcon v-if="listMode !== 'names'" name="photo" size="4" />{{ uploadButtonLabel }}
       </button>
-      <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" :multiple="max > 1" class="hidden" @change="pickFiles">
+      <input ref="fileInput" type="file" :accept="FLOOR_REFERENCE_ACCEPT" :multiple="max > 1" class="hidden" @change="pickFiles">
     </div>
     <ul v-if="images.length && listMode === 'names'" data-testid="reference-image-names"
       class="grid gap-1 text-sm">

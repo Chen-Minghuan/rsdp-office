@@ -231,7 +231,7 @@ try {
   await admin.page.waitForTimeout(180)
   assert.equal(admin.reads.latestQuote, 0, '管理员不得请求报价数据')
   assert.equal(admin.reads.workspaceUsers, 0, '管理员不得请求成员数据')
-  assert.equal(await admin.page.getByRole('navigation', { name: '工作区导航' }).getByRole('link', { name: '用户管理', exact: true }).count(), 1, '管理员原有系统管理入口保留')
+  assert.equal(await admin.page.getByRole('navigation', { name: '工作区导航' }).getByRole('link', { name: '用户管理', exact: true }).count(), 0, '侧栏精简后管理员入口暂不显示')
   assert.deepEqual(admin.errors, [])
   await admin.context.close()
 

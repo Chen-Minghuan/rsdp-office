@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import type { LayoutChannel } from '~/types/layoutPlanning'
 import type { SpatialFacilityKind } from '~/types/spatial'
-import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { DEFAULT_CHANNEL_WIDTH_MM } from '~/utils/layoutChannels'
 import { canvasZoneBounds } from '~/utils/officeCanvasView'
 import { uid } from '~/utils/helpers'
 import CanvasLayerMenu from './CanvasLayerMenu.vue'
 
 const store = useOfficeStore()
-const workspace = useWorkspaceStore()
 const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean; readOnly?: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
@@ -86,7 +84,7 @@ function onHistoryShortcut(event: KeyboardEvent) {
     emit('redo')
   }
 }
-/** 点击工具栏外（画布等）时关闭的弹层；通道与参考图弹层有自己的交互，不在此列。 */
+/** 点击工具栏外（画布等）时关闭的弹层；通道弹层有自己的交互，不在此列。 */
 const canvasDismissedPopovers = new Set<ToolbarPopover>(['constraints', 'regions', 'facilities'])
 /** 画布对 pointerdown 有 stopPropagation，需用 capture 阶段才能收到；工具栏内部的点击不关闭。 */
 function closePopoverOnOutsidePointerDown(event: PointerEvent) {
@@ -114,7 +112,7 @@ watch(tools, () => {
     tool.value = 'select'
   }
 })
-type ToolbarPopover = 'floorReferences' | 'constraints' | 'regions' | 'facilities' | 'channels' | 'layers'
+type ToolbarPopover = 'constraints' | 'regions' | 'facilities' | 'channels' | 'layers'
 const openPopover = ref<ToolbarPopover | null>(null)
 const layersOpen = computed({
   get: () => openPopover.value === 'layers',
@@ -124,12 +122,6 @@ const layersOpen = computed({
   },
 })
 const selectionHelpDismissed = ref(false)
-/** 楼层参考图列表：数据来自项目总览页上传的楼层参考图，随工作区缓存联动。 */
-const floorReferenceImages = computed(() => workspace.currentFloor?.referenceImages ?? [])
-const floorReferenceMaxHeight = computed(() => {
-  const height = props.canvasHeight || 0
-  return Number.isFinite(height) && height > 0 ? `${Math.floor(height)}px` : undefined
-})
 /** 弹出层互斥：同一时间只展开一个工具面板。 */
 function togglePopover(which: ToolbarPopover) {
   openPopover.value = openPopover.value === which ? null : which
@@ -211,14 +203,6 @@ function removeChannel(id: string) {
 
 <template>
   <div ref="rootElement" class="relative flex min-h-14 flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-white px-2.5 py-1">
-    <button type="button"
-      class="flex flex-none flex-col items-center gap-0.5 rounded-none px-2.5 py-1.5 text-[10px] transition"
-      :class="openPopover === 'floorReferences' ? 'bg-accent-tint text-accent-ink' : 'text-muted hover:bg-bg'"
-      data-testid="toolbar-floor-references" :aria-expanded="openPopover === 'floorReferences'" aria-label="当前楼层参考图列表"
-      @click="togglePopover('floorReferences')">
-      <AppIcon name="reference" size="4" />
-      <span>参考图</span>
-    </button>
     <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
       <span class="text-[10px] px-1.5 py-0.5 rounded-none bg-accent-tint text-accent-ink">
         {{ mode === 'design' ? '单空间设计' : '空间总览' }}
@@ -276,18 +260,6 @@ function removeChannel(id: string) {
           v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity"
           v-model:show-outline="showOutline" v-model:show-original="showOriginal" />
       </div>
-    </div>
-    <div v-if="openPopover === 'floorReferences'" class="absolute left-0 top-full z-30 flex max-h-72 w-64 flex-col overflow-hidden border border-line bg-white p-2 text-[11px] text-[#5f5b56]" :style="{ maxHeight: floorReferenceMaxHeight }" data-testid="floor-reference-popover" @click.stop>
-      <strong class="block flex-none px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>
-      <div v-if="floorReferenceImages.length" class="grid min-h-0 grid-cols-1 gap-2 overflow-y-auto" data-testid="floor-reference-list">
-        <a v-for="image in floorReferenceImages" :key="image.url" :href="sameOriginAssetUrl(image.url)" target="_blank" rel="noopener noreferrer" class="grid gap-1 hover:underline">
-          <div class="relative aspect-[1.4] w-full border border-line bg-bg">
-            <ProductImagePreview :src="image.url" :alt="image.name || '楼层参考图'" size="small" />
-          </div>
-          <span class="truncate">{{ image.name || '参考图' }}</span>
-        </a>
-      </div>
-      <p v-else class="px-1 py-2 text-muted">当前楼层暂无参考图，可在项目总览页上传。</p>
     </div>
     <div v-if="openPopover === 'constraints' && zone" class="absolute left-48 top-full z-30 w-40 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="constraint-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">建筑标注</strong>

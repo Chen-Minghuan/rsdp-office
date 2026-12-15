@@ -32,8 +32,9 @@ class OfficeCanvasFloorValidationTest {
     private final OfficeCanvasMapper canvases = mock(OfficeCanvasMapper.class);
     private final OfficeCartMapper cart = mock(OfficeCartMapper.class);
     private final ObjectMapper json = new ObjectMapper();
+    private final SpaceStructureCanvasSynchronizer spaceStructures = mock(SpaceStructureCanvasSynchronizer.class);
     private final OfficeService service = new OfficeService(locks, projects, access, canvases, cart,
-        mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), mock(OfficeCatalogLinks.class), json, mock(LocalOfficeProductCatalog.class));
+        mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), mock(OfficeCatalogLinks.class), json, mock(LocalOfficeProductCatalog.class), spaceStructures);
 
     @Test void explicitLegacyFloorRemainsUsable() {
         var request = new SaveCanvasRequest();
@@ -47,6 +48,20 @@ class OfficeCanvasFloorValidationTest {
         order.verify(locks).lockWorkspace("OFFICE-PROJECT-001");
         order.verify(projects).requireFloorForWrite("OFFICE-PROJECT-001");
         order.verify(canvases).insert(any(com.rsdp.officeproduct.importer.office.entity.OfficeCanvas.class));
+    }
+
+    @Test void canvasSaveSynchronizesSpaceStructureAfterInsert() {
+        var request = new SaveCanvasRequest();
+        request.setProjectId("FLOOR-SYNC");
+        request.setMode("overview");
+        request.setObjects(List.of());
+        request.setFiles(List.of());
+
+        service.saveCanvas(request);
+
+        var order = inOrder(canvases, spaceStructures);
+        order.verify(canvases).insert(any(OfficeCanvas.class));
+        order.verify(spaceStructures).syncFloorFromCanvas("FLOOR-SYNC");
     }
 
     @Test void blankScopeIsRejectedWithoutSavingToLegacyFloor() {

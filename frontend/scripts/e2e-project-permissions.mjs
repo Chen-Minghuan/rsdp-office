@@ -4,11 +4,11 @@ import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 
-// 项目成员权限 UI 回归：独立端口 + 模拟 API。
-// 覆盖：主号勾选权限的级联规则与 PUT 请求体（权限真实发出）、取消「项目查看」级联清空、
-// 无改动不发请求、只读协作者全部入口关闭（EDIT/MANAGE_MEMBERS/QUOTE_READ/EXPORT_PROJECT/EXPORT_QUOTE）、
+// 项目权限与空间结构弹窗回归：独立端口 + 模拟 API。
+// 覆盖：弹窗不再包含成员权限编辑区、主号可编辑、只读协作者可打开弹窗但不可保存、
+// 只读协作者入口关闭（EDIT/MANAGE_MEMBERS/QUOTE_READ/EXPORT_PROJECT/EXPORT_QUOTE）、
 // 报价查看与报价导出分离、毛利字段随 pricingMode 为 null 隐藏（后端 MARGIN_READ 软校验契约）、
-// 仅 MANAGE_MEMBERS 协作者可管成员但不可编辑内容、不可授权（PUT 不含 permissions）。
+// 仅 MANAGE_MEMBERS 协作者可打开弹窗但不可编辑内容。
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const reservation = createServer()
 await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
@@ -77,6 +77,14 @@ try {
         apply(userId, 'COLLABORATOR', project.collaborators.find(member => member.userId === userId)?.permissions))
       return respond(project)
     }
+    if (path === `/api/v1/office/projects/${projectId}/space-structure` && request.method() === 'GET') {
+      return respond({
+        projectId,
+        floors: project.floors.map(floor => ({
+          floorId: floor.floorId, floorName: floor.name, sortOrder: floor.sortOrder, zones: [], ungroupedSpaces: [],
+        })),
+      })
+    }
     if (path === `/api/v1/office/projects/${projectId}/quotation/latest`) return respond(quotationRecord)
     if (path === `/api/v1/office/projects/${projectId}/quotation/latest-record`) return respond(quotationRecord)
     if (path === '/api/v1/office/products') return respond([
@@ -92,67 +100,45 @@ try {
   page.on('pageerror', error => errors.push(error.message))
 
   const benchUrl = `${baseUrl}/workspace/project-bench?floorId=${floorId}`
-  const tree = page.locator('section[aria-label="项目与楼层"]')
+  const sidebar = page.getByTestId('app-sidebar')
+  const tree = sidebar.getByTestId('spatial-structure-tree')
   const dialog = page.locator('form', { hasText: '编辑项目与楼层' })
-  // 需求面板也有「编辑」按钮；项目设置入口按 title 区分（随权限为「编辑项目名称和楼层名称」或「管理项目成员」）
-  const settingsEntry = tree.locator('button[title="编辑项目名称和楼层名称"], button[title="管理项目成员"]')
+  // 项目设置入口位于空间结构树工具栏，按权限禁用
+  const settingsEntry = sidebar.getByRole('button', { name: '编辑项目设置', exact: true })
   const openSettings = async () => {
     await settingsEntry.click()
     await dialog.waitFor()
-    // 等待成员候选加载完成（ProjectMemberEditor 挂载即请求 assignable 用户）
-    await dialog.locator('[data-testid="collaborator-search"]').waitFor()
+    await dialog.getByLabel('编辑楼层名称 1').waitFor()
   }
-  const save = () => dialog.getByRole('button', { name: '保存修改' }).click()
 
-  // 场景 1（主号）：勾选「毛利查看」级联勾上「报价查看」「项目查看」；保存后 PUT 请求体含全部四项
+  // 场景 1（主号）：铅笔入口可打开弹窗，弹窗内不再提供成员权限编辑区
   await page.goto(benchUrl, { waitUntil: 'networkidle' })
+  await sidebar.locator('.sidebar-head strong').filter({ hasText: '权限测试项目' }).waitFor()
   await openSettings()
-  await dialog.locator('table[aria-label="项目成员权限"]').waitFor()
-  await page.getByLabel('协作甲的毛利查看').check()
-  assert.ok(await page.getByLabel('协作甲的项目查看').isChecked(), '勾选毛利查看应级联勾上项目查看')
-  assert.ok(await page.getByLabel('协作甲的报价查看').isChecked(), '勾选毛利查看应级联勾上报价查看')
-  await page.getByLabel('协作甲的报价导出').check()
-  const firstPut = page.waitForRequest(request => request.method() === 'PUT' && request.url().includes(`/projects/${projectId}/members`))
-  await save()
-  const grantBody = (await firstPut).postDataJSON()
-  assert.equal(grantBody.leaderUserId, 'LEAD-1', 'PUT 应携带负责人')
-  assert.deepEqual(grantBody.collaboratorUserIds, ['COLLAB-1'], 'PUT 应携带协作者集合')
-  assert.deepEqual([...grantBody.permissions['COLLAB-1']].sort(), ['EXPORT_QUOTE', 'MARGIN_READ', 'QUOTE_READ', 'READ'],
-    '勾选毛利查看+报价导出应发出 READ/QUOTE_READ/MARGIN_READ/EXPORT_QUOTE 四项权限')
-  assert.deepEqual([...grantBody.permissions['LEAD-1']].sort(), ['EDIT', 'MANAGE_MEMBERS', 'READ'],
-    '负责人未改动的权限应原样发出')
-  await page.waitForLoadState('networkidle')
-  await dialog.waitFor({ state: 'detached' })
-  // 回读链路：刷新后重开弹窗，权限勾选态来自项目数据
-  await page.reload({ waitUntil: 'networkidle' })
-  await openSettings()
-  assert.ok(await page.getByLabel('协作甲的毛利查看').isChecked(), '刷新后毛利查看应回读为已勾选')
-  assert.ok(await page.getByLabel('协作甲的报价导出').isChecked(), '刷新后报价导出应回读为已勾选')
+  assert.equal(await settingsEntry.isDisabled(), false, '主号可打开项目编辑入口')
+  assert.equal(await dialog.locator('table[aria-label="项目成员权限"]').count(), 0, '弹窗不再包含成员权限编辑区')
+  assert.equal(await page.getByLabel('编辑项目名称').isDisabled(), false, '有 EDIT 权限时项目名称可编辑')
+  assert.equal(await dialog.getByLabel('上传空间结构文档').isDisabled(), false, '有 EDIT 权限时可上传空间结构文档')
+  assert.equal(await dialog.getByRole('button', { name: '保存', exact: true }).isDisabled(), false, '有 EDIT 权限时可保存')
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await dialog.waitFor({ state: 'hidden' })
 
-  // 场景 2（主号）：取消「项目查看」级联清空该成员其余权限；无任何改动时保存不发 PUT
-  await page.getByLabel('协作甲的项目查看').uncheck()
-  for (const label of ['项目编辑', '报价查看', '毛利查看', '方案导出', '报价导出', '成员管理']) {
-    assert.ok(!(await page.getByLabel(`协作甲的${label}`).isChecked()), `取消项目查看后「${label}」应被级联清空`)
-  }
-  const secondPut = page.waitForRequest(request => request.method() === 'PUT' && request.url().includes(`/projects/${projectId}/members`))
-  await save()
-  assert.deepEqual((await secondPut).postDataJSON().permissions['COLLAB-1'], [], '取消项目查看后该成员权限应为空数组')
-  await dialog.waitFor({ state: 'detached' })
-  await openSettings()
-  const putsBeforeNoop = putBodies.length
-  await save()
-  await dialog.waitFor({ state: 'detached' })
-  assert.equal(putBodies.length, putsBeforeNoop, '权限与成员均无改动时不得发出 PUT members 请求')
-
-  // 场景 3（只读协作者，仅 READ）：编辑/成员管理/报价/导出入口全部关闭
+  // 场景 2（只读协作者，仅 READ）：铅笔仍可打开弹窗，但只读不可保存；编辑/报价/导出入口保持关闭
   authUser = collaboratorAccount
   project.collaborators[0].permissions = ['READ']
   await page.goto(benchUrl, { waitUntil: 'networkidle' })
-  await tree.getByText('权限测试项目').waitFor()
-  assert.equal(await settingsEntry.count(), 0, '无 MANAGE_MEMBERS/EDIT 时不得显示项目编辑入口')
-  assert.equal(await tree.getByRole('button', { name: '＋ 添加新楼层' }).count(), 0, '无 EDIT 时不得显示添加楼层入口')
-  await tree.getByRole('button', { name: /权限测试项目/ }).dblclick()
-  assert.equal(await page.locator('input[aria-label="双击编辑项目名称"]').count(), 0, '无 EDIT 时双击项目名不得进入编辑')
+  await sidebar.locator('.sidebar-head strong').filter({ hasText: '权限测试项目' }).waitFor()
+  assert.equal(await settingsEntry.isDisabled(), false, '当前登录用户均可点击铅笔入口')
+  await openSettings()
+  assert.equal(await page.getByLabel('编辑项目名称').isDisabled(), true, '无 EDIT 时项目名称不可编辑')
+  assert.equal(await dialog.getByLabel('编辑楼层名称 1').isDisabled(), true, '无 EDIT 时楼层名称不可编辑')
+  assert.equal(await dialog.locator('table[aria-label="项目成员权限"]').count(), 0, '弹窗不包含成员权限区')
+  assert.equal(await dialog.getByRole('button', { name: '保存', exact: true }).isDisabled(), true, '无 EDIT 时保存按钮禁用')
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await dialog.waitFor({ state: 'hidden' })
+  assert.equal(await tree.getByRole('button', { name: '＋ 添加新楼层' }).count(), 0, '侧栏已隐藏添加楼层入口')
+  await sidebar.locator('.sidebar-head strong').filter({ hasText: '权限测试项目' }).dblclick()
+  assert.equal(await page.locator('input[aria-label="双击编辑项目名称"]').count(), 0, '侧栏项目名不提供双击改名')
   await page.locator('[data-testid="workspace-center-trigger"]').hover()
   const panel = page.locator('[data-testid="workspace-center-panel"]')
   await panel.waitFor()
@@ -197,28 +183,22 @@ try {
   await page.getByText('行政桌 1200').waitFor()
   await page.getByRole('button', { name: '导出已确认报价' }).waitFor()
 
-  // 场景 5（MANAGE_MEMBERS 无 EDIT）：可管成员但不可改内容、不可授权
+  // 场景 5（MANAGE_MEMBERS 无 EDIT）：可打开弹窗但无编辑权限，成员管理不再位于弹窗
   project.collaborators[0].permissions = ['READ', 'MANAGE_MEMBERS']
   await page.goto(benchUrl, { waitUntil: 'networkidle' })
   const manageEntry = settingsEntry
   await manageEntry.waitFor()
-  assert.equal(await manageEntry.getAttribute('title'), '管理项目成员', '仅 MANAGE_MEMBERS 时入口提示应为管理项目成员')
+  assert.equal(await manageEntry.isDisabled(), false, '仅 MANAGE_MEMBERS 时可打开项目编辑入口')
   await manageEntry.click()
-  await dialog.waitFor()
-
+  await dialog.getByLabel('编辑楼层名称 1').waitFor()
   assert.ok(await page.getByLabel('编辑项目名称').isDisabled(), '无 EDIT 时项目名称不可编辑')
-  assert.equal(await dialog.locator('table[aria-label="项目成员权限"]').count(), 0, '非主号不得渲染权限授权表格')
-  await dialog.locator('[data-testid="collaborator-option"]', { hasText: '协作丙' }).click()
-  await dialog.locator('[data-testid="collaborator-tag"]', { hasText: '协作丙' }).waitFor()
-  const thirdPut = page.waitForRequest(request => request.method() === 'PUT' && request.url().includes(`/projects/${projectId}/members`))
-  await save()
-  const membersBody = (await thirdPut).postDataJSON()
-  assert.ok(!('permissions' in membersBody), '非主号保存成员时 PUT 不得携带 permissions 字段')
-  assert.deepEqual([...membersBody.collaboratorUserIds].sort(), ['COLLAB-1', 'USR-3'], '协作者集合应包含新增成员')
-  await page.waitForLoadState('networkidle')
+  assert.ok(await dialog.getByRole('button', { name: '保存', exact: true }).isDisabled(), '无 EDIT 时保存按钮禁用')
+  assert.equal(await dialog.locator('table[aria-label="项目成员权限"]').count(), 0, '成员权限编辑区不在弹窗中')
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await dialog.waitFor({ state: 'hidden' })
 
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('项目成员权限 UI 通过：勾选级联与 PUT 请求体、取消级联清空、无改动不请求、只读协作者入口全关、报价查看/导出分离与毛利列隐藏、仅成员管理协作者五场景。API 全部模拟。')
+  console.log('项目权限 UI 通过：弹窗不含成员权限区、只读/MANAGE_MEMBERS 仅查看不可保存、报价查看/导出分离与毛利列隐藏。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill()

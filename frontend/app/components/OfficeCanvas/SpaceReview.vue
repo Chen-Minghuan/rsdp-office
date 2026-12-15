@@ -63,6 +63,19 @@ const labelWidth = ref<number | null>(null), labelDepth = ref<number | null>(nul
 const sketchShape = ref<SketchShapeKind | 'poly'>('rect')
 const sketchAngle = ref(0)
 const sketchDrag = ref<{ start: { x: number; y: number }; current: { x: number; y: number } } | null>(null)
+const sketchTargetSpaceId = ref<string | null>(null)
+const sketchTarget = computed(() => {
+  const spaceId = sketchTargetSpaceId.value
+  if (!spaceId || workspace.spaceStructureProjectId !== workspace.currentProjectId) return null
+  const floor = workspace.spaceStructure?.floors.find(floor => floor.floorId === workspace.currentFloorId)
+  if (!floor || floor.spaceMode !== 'DOCUMENT_MANUAL') return null
+  for (const zone of floor.zones) {
+    const space = zone.spaces.find(space => space.spaceId === spaceId && !space.canvasZoneId)
+    if (space) return { spaceId, name: space.name }
+  }
+  const space = floor.ungroupedSpaces.find(space => space.spaceId === spaceId && !space.canvasZoneId)
+  return space ? { spaceId, name: space.name } : null
+})
 const showTemplate = ref(false)
 const entryMode = computed(() => route.query.entry as 'blank' | 'trace' | undefined)
 const traceGuideDismissed = ref(false)
@@ -649,6 +662,10 @@ function applyTrace() {
 }
 function startSketch() {
   if (readOnly.value) return
+  if (workspace.currentFloor?.spaceMode === 'DOCUMENT_MANUAL' && !sketchTarget.value) {
+    notify('请从左侧空间树选择要手画的文档空间', { type: 'error' })
+    return
+  }
   selectedVertex.value = null
   axisGuides.value = null
   notifyService.dismissScope('space-review')
@@ -658,6 +675,12 @@ function startSketch() {
   tool.value = 'draw-space'
   sketching.value = { points: [] }
 }
+watch(() => route.query.drawSpaceId, value => {
+  sketchTargetSpaceId.value = typeof value === 'string' ? value : null
+}, { immediate: true })
+watch(sketchTarget, target => {
+  if (target && !sketching.value) startSketch()
+}, { immediate: true })
 function cancelSketch() {
   sketching.value = null
   sketchDrag.value = null
@@ -673,8 +696,13 @@ function saveSketchRing(raw: Array<[number, number]>, snapMm: boolean) {
   if (ring.length > 3 && Math.hypot(ring[0]![0] - ring.at(-1)![0], ring[0]![1] - ring.at(-1)![1]) < 0.01) ring.pop()
   const problem = ringProblem(ring)
   if (problem) { notify(problem + '，请调整后再保存', { type: 'error' }); return }
-  const zone = store.addDrawnZone(ring, asMm)
+  const target = sketchTarget.value
+  const zone = store.addDrawnZone(ring, asMm, target ? { structureSpaceId: target.spaceId, name: target.name } : undefined)
   if (!zone) { notify('空间未保存，请重新绘制', { type: 'error' }); return }
+  if (target) {
+    sketchTargetSpaceId.value = null
+    if (route.query.drawSpaceId) router.replace({ query: { ...route.query, drawSpaceId: undefined } })
+  }
   cancelSketch()
   selectedId.value = zone.id
   if (store.zones.length === 1) nextTick(fit)

@@ -38,7 +38,7 @@ const {
 
         <div>
           <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators" :leader-optional="!authEnabled" />
-          <p v-if="authEnabled" class="mt-2 text-xs text-muted">项目创建后，在「编辑 → 项目成员」中为成员勾选权限。</p>
+          <p v-if="authEnabled" class="mt-2 text-xs text-muted">项目创建后，成员权限由经销商主号维护。</p>
         </div>
 
         <label class="grid gap-2 text-sm font-semibold">客户需求 <span class="text-xs font-normal text-muted">全流程备注，可在过程中修改</span>
