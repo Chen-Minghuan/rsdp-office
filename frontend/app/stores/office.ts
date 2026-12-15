@@ -1459,9 +1459,12 @@ export const useOfficeStore = defineStore('office', {
       const current = this.furnitureForZone(zoneId)
       const items = current.filter(item => selected.has(item.id))
       if (!zone || !items.length || items.length !== selected.size) return '所选家具无效'
-      const candidates = items.map(item => axis === 'y'
-        ? { ...item, mirrorY: !item.mirrorY }
-        : { ...item, mirrorX: !item.mirrorX })
+      // M·R(θ)·S = R(-θ)·M·S：按钮始终相对画布镜像，底层仍使用局部镜像几何。
+      const candidates = items.map(item => ({
+        ...item,
+        rotation: (360 - item.rotation) % 360,
+        ...(axis === 'y' ? { mirrorY: !item.mirrorY } : { mirrorX: !item.mirrorX }),
+      }))
       const remaining = current.filter(item => !selected.has(item.id))
       const mirroredLayout = [...remaining, ...candidates]
       const channelBlockers = savedFurnitureChannelBlockers(zone, current)
@@ -1471,9 +1474,11 @@ export const useOfficeStore = defineStore('office', {
       }
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
-        items.forEach(item => {
-          if (axis === 'y') item.mirrorY = !item.mirrorY
-          else item.mirrorX = !item.mirrorX
+        items.forEach((item, index) => {
+          const candidate = candidates[index]!
+          item.rotation = candidate.rotation
+          item.mirrorX = candidate.mirrorX
+          item.mirrorY = candidate.mirrorY
         })
         this.furnitureForZone(zoneId).forEach(item => { item.layoutConfirmed = false })
       })

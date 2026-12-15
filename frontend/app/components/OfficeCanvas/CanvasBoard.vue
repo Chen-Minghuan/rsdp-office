@@ -13,7 +13,7 @@ import { chairActivityRect } from '~/utils/layoutPlanning'
 import { deleteReferenceSelection, mixedPlacementProblem, referenceFurniture, rotateReferenceSelection } from '~/utils/mixedLayout'
 import { catalogSelectionSlots, hasSelectedProduct, slotItemBadge } from '~/utils/catalogSelection'
 import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
-import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, canvasWorldToScreen, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
+import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, canvasWorldToScreen, canvasMirrorAxisForView, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
 import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
@@ -982,7 +982,7 @@ function rotateSelection() {
 
 function mirrorSelection(axis: 'x' | 'y' = 'x') {
   if (props.readOnly || mode.value !== 'design' || !store.designZoneId || !selectedFurnitureIds.value.length) return
-  report(store.mirrorFurnitureGroup(selectedFurnitureIds.value, store.designZoneId, axis), 'error')
+  report(store.mirrorFurnitureGroup(selectedFurnitureIds.value, store.designZoneId, canvasMirrorAxisForView(axis, viewRotation.value)), 'error')
 }
 
 function selectCopiedFurniture(before: Set<string>) {
