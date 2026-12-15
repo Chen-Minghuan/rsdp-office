@@ -81,11 +81,24 @@
 .review-canvas-panel { display:flex; flex-direction:column; }
 .review-toolbar { display:flex; flex-wrap:wrap; align-items:center; padding:10px 14px; border-bottom:1px solid var(--color-line); min-height:57px; gap:8px; flex:none; }
 .review-tools { display:flex; flex-wrap:wrap; align-items:stretch; gap:4px; min-width:0; max-width:100%; }
+.review-enter-room { display:inline-flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; padding:7px 10px; color:var(--color-accent-ink); border:0; border-radius:6px; background:transparent; font-size:11px; font-weight:600; white-space:nowrap; flex:none; }
+.review-enter-room:hover:not(:disabled) { background:var(--color-accent-tint); }
+.review-enter-room:disabled, .review-enter-room[aria-disabled="true"] { opacity:.38; cursor:not-allowed; }
+.review-enter-room:disabled:hover { background:transparent; }
 .review-back { display:flex; align-items:center; gap:5px; padding:6px 10px; color:var(--color-accent-ink); border:1px solid var(--color-accent-line); border-radius:0; background:var(--color-accent-tint); font-size:11px; white-space:nowrap; flex:none; }
 .review-back:hover { background:var(--color-accent-line); }
 .review-toolbar :where(.review-tools, .review-history, .review-zoom-controls) button { display:inline-flex; align-items:center; gap:5px; padding:9px 10px; color:var(--color-muted); border:0; border-radius:6px; font-size:11px; white-space:nowrap; }
 .review-tool { position:relative; }
 .review-toolbar .review-tool > button { flex-direction:column; gap:3px; padding:7px 8px; }
+.review-tool-mirror { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; padding:7px 8px; color:var(--color-muted); font-size:11px; opacity:.38; cursor:not-allowed; }
+.review-mirror-icons { display:flex; align-items:center; gap:2px; }
+.review-toolbar .review-mirror-icons button { padding:1px 2px; border:0; background:transparent; }
+.review-toolbar .review-tool > button, .review-enter-room, .review-tool-mirror { font-size:10px; line-height:1.2; gap:5px; }
+.review-toolbar .review-tool > button, .review-toolbar .review-tool-mirror, .review-toolbar .review-history > button { color:rgb(100,106,115); }
+.review-toolbar .review-tool > button.active { color:var(--color-accent-ink); }
+.review-toolbar .review-tool > button > svg, .review-tool-mirror svg { color:inherit; }
+.review-enter-room > svg { color:var(--color-accent-ink); }
+.review-toolbar .review-tool > button { min-width:48px; }
 .review-tool-shortcut {
   position:absolute; top:100%; left:0; z-index:30; width:max-content; max-width:14rem; visibility:hidden; pointer-events:none;
   border:1px solid var(--color-line); background:white; padding:8px 10px; color:var(--color-muted); font-size:11px; line-height:1.5;
@@ -97,9 +110,10 @@
   .review-tool:hover > .review-tool-shortcut { visibility:visible; }
 }
 .review-tools > i { align-self:center; }
-.review-toolbar button:hover { background:var(--color-accent-tint); }
-.review-toolbar button.active { color:var(--color-accent-ink); background:var(--color-accent-tint); font-weight:600; }
-.review-toolbar button:disabled { opacity:.4; cursor:not-allowed; }
+.review-toolbar button:hover:not(:disabled) { background:var(--color-accent-tint); }
+.review-toolbar button.active { color:var(--color-accent-ink); background:var(--color-accent-tint); border-bottom:2px solid var(--color-accent); border-radius:6px 6px 0 0; font-weight:600; }
+.review-toolbar button:disabled { opacity:.38; cursor:not-allowed; }
+.review-toolbar button:disabled:hover { background:transparent; }
 .review-toolbar i { height:20px; width:1px; background:#e7e4dc; margin:0 8px; }
 .review-zoom { display:flex; align-items:center; gap:0; margin-left:auto; flex:none; font-size:11px; color:var(--color-muted); }
 .review-history { display:flex; align-items:stretch; gap:4px; flex:none; }
@@ -155,6 +169,7 @@
 .review-canvas-footer>div { display:flex; gap:16px; color:#8b9588; font-size:10px; white-space:nowrap; }
 .review-canvas-footer b { color:#608b74; }
 .review-canvas-footer .pending-total, .review-canvas-footer .pending-total b { color:#b28b4c; }
+.review-canvas-footer .review-footer-warning { color:#b91c1c; font-weight:600; }
 .review-canvas-footer>button { padding:12px 14px; border-radius:8px; background:var(--color-accent); color:white; font-size:11px; white-space:nowrap; }
 .review-canvas-footer>button:disabled, .review-canvas-footer>button[aria-disabled="true"] { cursor:not-allowed; background:#e9e6df; color:#b2b1a4; }
 /* 浮层只让开关/滑杆本身可点，其余区域穿透到画布，避免遮挡空间拖动手柄。 */
@@ -301,3 +316,13 @@
 .calibration-inline-actions .review-cancel-x { flex:0 0 28px; margin-left:auto; padding:0; border-color:#efc4c4; background:#fff7f7; color:#c83e3e; font-size:20px; }
 
 .review-columns { gap:0; padding:0; }
+
+.review-overlap-backdrop { position:fixed; inset:0; z-index:60; display:grid; place-items:center; padding:16px; background:rgba(28,24,36,.36); }
+.review-overlap-dialog { width:min(420px, 100%); padding:20px; border:1px solid var(--color-line); border-radius:12px; background:#fff; box-shadow:0 16px 40px rgba(24,18,36,.16); }
+.review-overlap-dialog h3 { margin:0 0 10px; font-size:15px; font-weight:700; color:#27202e; }
+.review-overlap-desc { margin:0 0 18px; font-size:12px; line-height:1.7; color:var(--color-muted); }
+.review-overlap-actions { display:flex; justify-content:flex-end; gap:10px; }
+.review-overlap-cancel { padding:8px 14px; border:1px solid var(--color-line); border-radius:8px; background:#fff; color:#5f5b56; font-size:12px; font-weight:600; }
+.review-overlap-cancel:hover { background:var(--color-bg); }
+.review-overlap-confirm { padding:8px 14px; border:1px solid var(--color-accent); border-radius:8px; background:var(--color-accent); color:#fff; font-size:12px; font-weight:600; }
+.review-overlap-confirm:hover { opacity:.92; }
