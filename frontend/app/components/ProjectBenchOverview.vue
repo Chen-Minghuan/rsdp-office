@@ -11,7 +11,6 @@ import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
 import { proposalSpaceCategory } from '~/utils/proposalSpaceCategory'
-import { loadProjectReferenceImage, persistProjectReferenceImage } from '~/utils/projectReferenceImageStorage'
 
 const props = defineProps<{ project: WorkspaceProject; floorId: string }>()
 const store = useOfficeStore()
@@ -27,12 +26,18 @@ const referenceSaveError = ref('')
 const canEditProject = computed(() => !props.project.auditView && (!authEnabled || user.value?.role === 'DEALER'
   || projectPermissionsFor(props.project, user.value?.userId).includes('EDIT')))
 
-/** 项目参考图：优先进度本地按项目 ID 保存的上传图，没有时显示默认参考图。 */
+/** 项目参考图：优先显示后端 uploads/project-cover 按项目 ID 保存的上传图，没有时显示默认参考图。 */
 const referenceImageInput = ref<HTMLInputElement | null>(null)
 const uploadedReferenceImageUrl = ref('')
 const referenceImageError = ref('')
 const referenceImageSrc = computed(() => uploadedReferenceImageUrl.value || projectReferenceCover)
 let referenceImageLoadToken = 0
+
+function referenceImageUploadError(cause: unknown) {
+  const message = (cause as { data?: { message?: string } } | null)?.data?.message
+  if (message) return message
+  return cause instanceof Error && cause.message ? cause.message : '参考图保存失败，请稍后重试'
+}
 
 function chooseReferenceImage() {
   if (!canEditProject.value) return
@@ -44,22 +49,22 @@ async function onReferenceImageSelected(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file || !file.type.startsWith('image/')) {
-    if (file) referenceImageError.value = '请选择图片文件'
+  if (!file || !/\.(png|jpe?g)$/i.test(file.name) || !['image/png', 'image/jpeg'].includes(file.type)) {
+    if (file) referenceImageError.value = '仅支持上传 JPG、PNG 格式的图片'
     return
   }
   const projectId = props.project.projectId
   const token = ++referenceImageLoadToken
   referenceImageError.value = ''
   try {
-    await persistProjectReferenceImage(projectId, file)
+    await officeApi.uploadProjectReferenceImage(projectId, file)
     if (props.project.projectId !== projectId || token !== referenceImageLoadToken) return
     const url = URL.createObjectURL(file)
     if (uploadedReferenceImageUrl.value) URL.revokeObjectURL(uploadedReferenceImageUrl.value)
     uploadedReferenceImageUrl.value = url
-  } catch {
+  } catch (cause) {
     if (props.project.projectId === projectId && token === referenceImageLoadToken) {
-      referenceImageError.value = '参考图保存失败，请稍后重试'
+      referenceImageError.value = referenceImageUploadError(cause)
     }
   }
 }
@@ -77,15 +82,14 @@ watch([() => props.project.projectId, storageScope], async ([projectId], _, onCl
     active = false
     if (blobUrl) URL.revokeObjectURL(blobUrl)
   })
-  const blob = await loadProjectReferenceImage(projectId)
-  if (!blob) return
-  blobUrl = URL.createObjectURL(blob)
-  if (!active || token !== referenceImageLoadToken) {
-    URL.revokeObjectURL(blobUrl)
-    blobUrl = ''
-    return
+  try {
+    const blob = await officeApi.getProjectReferenceImage(projectId)
+    if (!active || token !== referenceImageLoadToken) return
+    blobUrl = URL.createObjectURL(blob)
+    uploadedReferenceImageUrl.value = blobUrl
+  } catch {
+    // 项目尚未上传参考图或读取失败时保持默认参考图。
   }
-  uploadedReferenceImageUrl.value = blobUrl
 }, { immediate: true })
 
 onBeforeUnmount(() => {
@@ -457,9 +461,8 @@ const zoneFilterChoices = computed(() => {
 const selectedZoneFilterChoice = computed(() => activeZoneFilter.value === 'category'
   ? zoneCategoryFilter.value
   : zoneConfirmStatusFilter.value)
-const zoneFilterPanelTitle = computed(() => activeZoneFilter.value === 'name'
-  ? '搜索房间名称'
-  : activeZoneFilter.value === 'category' ? '按空间分类筛选' : '按客户确认状态筛选')
+const zoneFilterPanelTitle = computed(() => activeZoneFilter.value === 'category'
+  ? '按空间分类筛选' : '按客户确认状态筛选')
 
 function zoneFilterActive(kind: ZoneFilterKind) {
   if (kind === 'name') return Boolean(normalizedZoneNameQuery.value)
@@ -470,8 +473,17 @@ function updateZoneFilterPosition() {
   const trigger = activeZoneFilterTrigger.value
   if (!trigger || !activeZoneFilter.value) return
   const rect = trigger.getBoundingClientRect()
-  const width = Math.min(activeZoneFilter.value === 'name' ? 224 : 208, window.innerWidth - 16)
-  const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))
+  let width = Math.min(activeZoneFilter.value === 'name' ? 224 : 208, window.innerWidth - 16)
+  let anchorLeft = rect.right - width
+  if (activeZoneFilter.value !== 'name') {
+    // 列表筛选浮层宽度与左边缘均以所在列为准，避免超出当前列覆盖相邻列。
+    const column = trigger.closest('th')?.getBoundingClientRect()
+    if (column) {
+      width = Math.min(column.width, window.innerWidth - 16)
+      anchorLeft = column.left
+    }
+  }
+  const left = Math.max(8, Math.min(anchorLeft, window.innerWidth - width - 8))
   let top = rect.bottom + 6
   const panelHeight = zoneFilterPanel.value?.offsetHeight ?? 0
   if (panelHeight && top + panelHeight > window.innerHeight - 8) {
@@ -509,11 +521,6 @@ function selectZoneFilterChoice(value: string) {
   closeZoneFilter(true)
 }
 
-function clearZoneNameQuery() {
-  zoneNameQuery.value = ''
-  void nextTick(() => zoneNameInput.value?.focus())
-}
-
 function resetZoneFilters() {
   zoneNameQuery.value = ''
   zoneCategoryFilter.value = ''
@@ -537,9 +544,12 @@ watch(activeZoneFilter, (kind) => {
   setZoneFilterListeners(Boolean(kind))
   if (!kind) return
   void nextTick(() => {
+    if (kind === 'name') {
+      zoneNameInput.value?.focus()
+      return
+    }
     updateZoneFilterPosition()
-    if (kind === 'name') zoneNameInput.value?.focus()
-    else zoneFilterPanel.value?.querySelector<HTMLButtonElement>('button')?.focus()
+    zoneFilterPanel.value?.querySelector<HTMLButtonElement>('button')?.focus()
   })
 })
 
@@ -621,7 +631,7 @@ async function confirmRoomReview(zone: ZoneObject) {
             </span>
           </span>
         </button>
-        <input ref="referenceImageInput" type="file" accept="image/*" class="hidden"
+        <input ref="referenceImageInput" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" class="hidden"
           data-testid="project-reference-image-input" @change="onReferenceImageSelected">
         <p v-if="referenceImageError" role="alert" class="mt-1 text-xs text-red-700">{{ referenceImageError }}</p>
       </figure>
@@ -722,25 +732,28 @@ async function confirmRoomReview(zone: ZoneObject) {
               <thead class="text-neutral-600">
                 <tr>
                   <th scope="col">
-                    <div class="flex items-center justify-between gap-1">
-                      <span>房间名称</span>
+                    <div class="flex min-w-0 items-center overflow-hidden" data-zone-filter-root>
+                      <span class="shrink-0">房间名称</span>
                       <button type="button" aria-label="筛选房间名称" title="筛选房间名称" aria-controls="zone-table-filter-panel"
                         :aria-expanded="activeZoneFilter === 'name'" :data-active="zoneFilterActive('name') || undefined"
-                        data-testid="filter-room-name" data-zone-filter-root
-                        class="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-400 hover:bg-accent-tint hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent"
+                        data-testid="filter-room-name"
+                        class="ml-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-400 hover:bg-accent-tint hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent"
                         :class="{ 'bg-accent-tint text-accent-ink': activeZoneFilter === 'name' || zoneFilterActive('name') }"
                         @click="toggleZoneFilter('name', $event)">
                         <AppIcon name="filter" size="3.5" />
                       </button>
+                      <input v-if="activeZoneFilter === 'name'" ref="zoneNameInput" v-model="zoneNameQuery" type="search"
+                        maxlength="200" aria-label="搜索房间名称" placeholder="搜索房间名称" data-testid="room-name-filter-input"
+                        class="room-name-filter-input ml-1 w-0 min-w-0 max-w-full flex-1 rounded border border-accent-line bg-white px-1 py-0.5 text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-accent [&::-webkit-search-cancel-button]:hidden">
                     </div>
                   </th>
                   <th scope="col">
-                    <div class="flex items-center justify-between gap-1">
-                      <span>空间分类</span>
+                    <div class="flex min-w-0 items-center">
+                      <span class="shrink-0">空间分类</span>
                       <button type="button" aria-label="筛选空间分类" title="筛选空间分类" aria-controls="zone-table-filter-panel"
                         :aria-expanded="activeZoneFilter === 'category'" :data-active="zoneFilterActive('category') || undefined"
                         data-testid="filter-space-category" data-zone-filter-root
-                        class="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-400 hover:bg-accent-tint hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent"
+                        class="ml-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-400 hover:bg-accent-tint hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent"
                         :class="{ 'bg-accent-tint text-accent-ink': activeZoneFilter === 'category' || zoneFilterActive('category') }"
                         @click="toggleZoneFilter('category', $event)">
                         <AppIcon name="filter" size="3.5" />
@@ -749,12 +762,12 @@ async function confirmRoomReview(zone: ZoneObject) {
                   </th>
                   <th scope="col">面积</th><th scope="col">已选品</th>
                   <th scope="col">
-                    <div class="flex items-center justify-between gap-1">
-                      <span>客户确认状态</span>
+                    <div class="flex min-w-0 items-center">
+                      <span class="shrink-0">客户确认状态</span>
                       <button type="button" aria-label="筛选客户确认状态" title="筛选客户确认状态" aria-controls="zone-table-filter-panel"
                         :aria-expanded="activeZoneFilter === 'status'" :data-active="zoneFilterActive('status') || undefined"
                         data-testid="filter-confirm-status" data-zone-filter-root
-                        class="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-400 hover:bg-accent-tint hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent"
+                        class="ml-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-400 hover:bg-accent-tint hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent"
                         :class="{ 'bg-accent-tint text-accent-ink': activeZoneFilter === 'status' || zoneFilterActive('status') }"
                         @click="toggleZoneFilter('status', $event)">
                         <AppIcon name="filter" size="3.5" />
@@ -845,7 +858,7 @@ async function confirmRoomReview(zone: ZoneObject) {
     <ImageLightbox v-if="previewImage" :src="previewImage.src" :alt="previewImage.alt"
       @close="previewImage = null" />
     <Teleport to="body">
-      <div v-if="activeZoneFilter" id="zone-table-filter-panel" ref="zoneFilterPanel"
+      <div v-if="activeZoneFilter && activeZoneFilter !== 'name'" id="zone-table-filter-panel" ref="zoneFilterPanel"
         class="fixed z-[85] rounded-lg border border-line bg-white p-3 text-sm text-neutral-900 shadow-xl"
         :style="zoneFilterPanelStyle" role="dialog" aria-modal="false" :aria-label="zoneFilterPanelTitle"
         data-testid="zone-table-filter-panel" data-zone-filter-root>
@@ -855,18 +868,7 @@ async function confirmRoomReview(zone: ZoneObject) {
             class="grid size-6 cursor-pointer place-items-center rounded text-neutral-500 hover:bg-accent-tint hover:text-accent-ink"
             @click="closeZoneFilter(true)"><AppIcon name="close" size="3.5" /></button>
         </div>
-        <template v-if="activeZoneFilter === 'name'">
-          <div class="flex items-center gap-1 rounded-md border border-neutral-300 bg-white px-2 focus-within:border-accent">
-            <input ref="zoneNameInput" v-model="zoneNameQuery" type="search" maxlength="200"
-              aria-label="搜索房间名称" placeholder="输入房间名称" data-testid="room-name-filter-input"
-              class="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none [&::-webkit-search-cancel-button]:hidden">
-            <button v-if="zoneNameQuery" type="button" aria-label="清除房间名称搜索" title="清除房间名称搜索"
-              class="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-500 hover:bg-accent-tint hover:text-accent-ink"
-              @click="clearZoneNameQuery"><AppIcon name="close" size="3.5" /></button>
-          </div>
-          <p class="mt-2 text-xs text-neutral-600" aria-live="polite">匹配 {{ filteredZoneRows.length }} / {{ zoneRows.length }} 个空间</p>
-        </template>
-        <ul v-else class="max-h-60 overflow-y-auto" :aria-label="zoneFilterPanelTitle">
+        <ul class="max-h-60 overflow-y-auto" :aria-label="zoneFilterPanelTitle">
           <li v-for="choice in zoneFilterChoices" :key="choice.value || 'all'">
             <button type="button" :aria-pressed="selectedZoneFilterChoice === choice.value"
               class="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-2 text-left hover:bg-accent-tint"
@@ -895,6 +897,7 @@ async function confirmRoomReview(zone: ZoneObject) {
 .floor-link[aria-current='page'] { background: var(--color-accent); color: white; }
 .preview-message { background: #f5f5f5; color: #525252; padding: 1.1rem; font-size: 0.875rem; }
 th, td { padding: 0.65rem 0.5rem; }
+.room-name-filter-input { font-size: inherit; line-height: 1.25; box-sizing: border-box; }
 .media-strip { scrollbar-width: none; -ms-overflow-style: none; }
 .media-strip::-webkit-scrollbar { display: none; width: 0; height: 0; }
 

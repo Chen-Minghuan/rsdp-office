@@ -425,6 +425,18 @@ export function useOfficeApi() {
     })
   }
 
+  function uploadProjectReferenceImage(projectId: string, file: File) {
+    const form = new FormData()
+    form.set('file', file)
+    return request<null>('POST', `/api/v1/office/projects/${encodeURIComponent(projectId)}/reference-image`, form, undefined, 20_000)
+  }
+
+  function getProjectReferenceImage(projectId: string) {
+    return $fetch<Blob>(`${API_BASE}/api/v1/office/projects/${encodeURIComponent(projectId)}/reference-image`, {
+      credentials: 'include', responseType: 'blob', timeout: 10_000, retry: 0,
+    })
+  }
+
   async function selectModuleProduct(requestBody: ModuleRecommendationRequest, context?: { floorId?: string; schemeToken?: string | null }): Promise<ModuleProductSelection> {
     const floorId = context?.floorId || requireProjectId()
     // 显式传入发起时的方案 token；未传时保持旧调用方行为。
@@ -806,6 +818,8 @@ export function useOfficeApi() {
     recommendModule,
     recommendModuleStyles,
     getFloorReferenceImage,
+    uploadProjectReferenceImage,
+    getProjectReferenceImage,
     selectModuleProduct,
     exportProposal,
     previewProposalExport,

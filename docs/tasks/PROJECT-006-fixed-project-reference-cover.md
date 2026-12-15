@@ -55,3 +55,7 @@
 - 当前 `mvn -f backend/pom.xml test` 复跑为 730 项，0 失败、0 错误、77 跳过，`BUILD SUCCESS`；跳过项仍属 PostgreSQL 环境门控，不计真实数据库验收。
 - `e2e:workspace-isolation` 初跑仍停在匿名 `/` 的旧回跳断言。HOME-001 已规定无显式回跳时登录默认进入 `/home`，因此将根路径期望修正为无 `redirect`，保留 `/canvas`、`/products` 的显式回跳断言；同时补齐首页空快照 mock，重新登录后先断言 `/home`，再点击“项目工作台”继续原隔离场景。完整脚本复跑通过，未修改生产登录代码。
 - 固定 PNG 实测为 865 × 481、498706 字节，SHA256 与上文一致；构建产物包含 `_nuxt/project-reference-cover.WcnV_jDL.png`。全部 E2E 脚本 `node --check`、相关文档相对文件链接及差异格式检查通过。
+
+## 2026-12-15 后续更新：项目参考图上传
+
+固定 PNG 继续作为无上传图时的默认参考图。新增后端接口 `GET/POST /api/v1/office/projects/{projectId}/reference-image`：上传要求项目 EDIT 权限，仅接受 JPG/PNG 且不超过 10MB，文件保存在 `uploads/project-cover/` 下并以“项目 ID + 格式扩展名”命名（如 `OPRJ-xxx.png` / `.jpg`），更换格式时删除旧文件；读取要求项目 READ 权限，未找到文件时返回 404。项目总览点击参考图可上传替换，悬停显示上传图标；原浏览器 IndexedDB 存储已移除。前端构建通过，新增 Java 服务测试与既有项目控制器测试通过，真实浏览器和后端联调未执行。
