@@ -304,7 +304,9 @@ try {
   await tray.waitFor()
   assert.match(await tray.textContent(), /四脚访客椅/)
   assert.match(await tray.textContent(), /已选 0\/5 个位置/)
-  await page.getByTestId('catalog-selection-hint').waitFor()
+  // 普通浏览和推荐可能出现同一张商品卡，提示也会先于候选数量渲染。
+  const loadedHint = page.getByTestId('catalog-selection-hint').filter({ hasText: /候选 \d+ 个商品/ })
+  await loadedHint.waitFor()
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /四脚访客椅/)
   await page.waitForFunction(() => /候选 1 个商品 · 匹配规格 1 条/.test(document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent || ''))
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品 · 匹配规格 1 条/)
@@ -374,8 +376,7 @@ try {
   // 再点槽位回到推荐视图。
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.getByTestId('product-card-WG-1938').waitFor()
-  await page.getByTestId('catalog-selection-hint').waitFor()
-  await page.waitForFunction(() => document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent?.includes('候选 1 个商品'))
+  await loadedHint.waitFor()
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 商品库底部栏点击其他位置：切到该家具的框式推荐。
@@ -611,6 +612,9 @@ try {
   await page.waitForFunction(() =>
     document.querySelector('[data-testid="catalog-selection-slot-C1"] [data-testid="catalog-selection-price"]')?.textContent?.trim() === '¥1,075')
 
+  await setCatalog([{ ...product, projectPriced: true, price: 1287.60 }])
+  await selectedPrice.filter({ hasText: '¥1,287.60' }).waitFor()
+
   const final = await page.evaluate(floor => JSON.parse(localStorage.getItem(`rsdp-office-v01:MOCK-USER:${floor}`)), floorId)
   assert.deepEqual(final.objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.x, item.y, item.w, item.h, item.rotation]), saved.objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.x, item.y, item.w, item.h, item.rotation]))
   assert.deepEqual(final.objects.filter(item => item.kind === 'furniture' && item.productId === variantId).map(item => item.id), ['C1', 'C2'])
@@ -819,7 +823,7 @@ try {
   await itemDetails.waitFor()
   assert.match(await page.getByTestId('catalog-selection-item-C1').textContent(), /1-1/)
   assert.match(await page.getByTestId('catalog-selection-item-C1').textContent(), /WG-1938 四脚访客椅/)
-  assert.match(await page.getByTestId('catalog-selection-item-C1').textContent(), /¥1,075/)
+  assert.match(await page.getByTestId('catalog-selection-item-C1').textContent(), /待报价/, '关闭公共库时混合组内的公共商品也不能使用快照价')
   assert.match(await page.getByTestId('catalog-selection-item-C2').textContent(), /1-2/)
   assert.match(await page.getByTestId('catalog-selection-item-C2').textContent(), /本地访客椅/)
   assert.match(await page.getByTestId('catalog-selection-item-C2').textContent(), /待报价/)
@@ -939,7 +943,7 @@ try {
     const local = document.querySelector('[data-testid="catalog-selection-slot-C2"] [data-testid="catalog-selection-price"]')?.textContent?.trim()
     return { snapshot, local }
   })
-  assert.deepEqual(fallbackPrices, { snapshot: '¥680', local: '待报价' }, '公共商品退出缓存后回退快照，本地零价商品显示待报价')
+  assert.deepEqual(fallbackPrices, { snapshot: '待报价', local: '待报价' }, '公共商品退出目录后不得复用快照价，本地零价商品显示待报价')
 
   // 首次推荐失败（503）：应显示错误面板与重试入口，而不是直接展示普通商品列表；重试后恢复推荐。
   showShared = true
@@ -949,8 +953,7 @@ try {
   assert.equal(await page.getByTestId('product-card-WG-1938').count(), 0, '推荐失败时不直接落回普通商品卡')
   await page.getByRole('button', { name: '重试' }).click()
   await page.getByTestId('product-card-WG-1938').waitFor()
-  await page.getByTestId('catalog-selection-hint').waitFor()
-  await page.waitForFunction(() => document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent?.includes('候选 1 个商品'))
+  await loadedHint.waitFor()
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 迟到的推荐不能覆盖用户正在进行的搜索结果。
@@ -978,8 +981,7 @@ try {
   await page.getByRole('combobox', { name: '筛选产品分类' }).selectOption('shared:椅类')
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.getByTestId('product-card-WG-1938').waitFor()
-  await page.getByTestId('catalog-selection-hint').waitFor()
-  await page.waitForFunction(() => document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent?.includes('候选 1 个商品'))
+  await loadedHint.waitFor()
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品/)
 
   // 提交期间慢返回的推荐不得自动切换正在提交的规格。

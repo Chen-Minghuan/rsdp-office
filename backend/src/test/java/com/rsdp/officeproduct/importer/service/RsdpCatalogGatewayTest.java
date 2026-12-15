@@ -7,6 +7,7 @@ import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -320,19 +321,75 @@ class RsdpCatalogGatewayTest {
     }
 
     @Test
-    void factoryPriceLookupKeepsLowestAuthorizedPricePerVariant() throws Exception {
+    void factoryPricesRequireExplicitValidityAndKeepLowestEligiblePricePerVariant() throws Exception {
         RsdpClient client = mock(RsdpClient.class);
-        RsdpCatalogGateway gateway = new RsdpCatalogGateway(client, json);
-        when(client.get("/api/v1/products/RSPU-1/rsku")).thenReturn(json.readTree("""
-            [{"variantId":"A","factoryPrice":60.25},{"variantId":"A","factoryPrice":52.75},
-             {"variantId":"B","factoryPrice":null},{"factoryPrice":85}]
+        var gateway = new RsdpCatalogGateway(client, json);
+        var rows = json.createArrayNode();
+        var quote = json.createObjectNode().put("rspuId", "RSPU-1").put("variantId", "A")
+            .put("status", "active").put("currencyCode", "CNY").putNull("effectiveFrom").putNull("effectiveTo")
+            .put("factoryPrice", 1);
+        rows.add(quote.deepCopy().put("factoryPrice", 60.25));
+        rows.add(quote.deepCopy().put("factoryPrice", 52.75));
+        rows.add(quote.deepCopy().put("variantId", "B").put("factoryPrice", 85));
+        for (String field : List.of("rspuId", "variantId", "status", "currencyCode", "effectiveFrom", "effectiveTo", "factoryPrice")) {
+            var missing = quote.deepCopy();
+            missing.remove(field);
+            rows.add(missing);
+        }
+        for (String status : List.of("inactive", "expired", "suspended", "discontinued", "ACTIVE")) {
+            rows.add(quote.deepCopy().put("status", status));
+        }
+        rows.add(quote.deepCopy().put("currencyCode", "USD"));
+        rows.add(quote.deepCopy().put("rspuId", "OTHER"));
+        rows.add(quote.deepCopy().put("variantId", "  "));
+        rows.add(quote.deepCopy().putNull("factoryPrice"));
+        rows.add(quote.deepCopy().put("factoryPrice", "1"));
+        rows.add(quote.deepCopy().put("factoryPrice", 0));
+        rows.add(quote.deepCopy().put("factoryPrice", -1));
+        rows.add(quote.deepCopy().put("deletedAt", "2026-12-10"));
+        rows.add(json.readTree("{\"variantId\":\"A\",\"factoryPrice\":1}"));
+        when(client.get("/api/v1/products/RSPU-1/rsku")).thenReturn(rows);
+
+        assertEquals(Map.of("A", new BigDecimal("52.75"), "B", new BigDecimal("85")), gateway.getFactoryPrices("RSPU-1"));
+    }
+
+    @Test
+    void bothDateBoundsAreInclusiveAndOnlyExplicitNullIsUnbounded() {
+        var rows = json.createArrayNode();
+        var quote = json.createObjectNode().put("rspuId", "R").put("status", "active")
+            .put("currencyCode", "CNY").putNull("effectiveFrom").putNull("effectiveTo").put("factoryPrice", 50);
+        String today = "2026-12-11";
+        rows.add(quote.deepCopy().put("variantId", "both").put("effectiveFrom", today).put("effectiveTo", today));
+        rows.add(quote.deepCopy().put("variantId", "start").put("effectiveFrom", today));
+        rows.add(quote.deepCopy().put("variantId", "end").put("effectiveTo", today));
+        rows.add(quote.deepCopy().put("variantId", "expired").put("effectiveTo", "2026-12-10"));
+        rows.add(quote.deepCopy().put("variantId", "future").put("effectiveFrom", "2026-12-12"));
+        rows.add(quote.deepCopy().put("variantId", "reverse").put("effectiveFrom", today).put("effectiveTo", "2026-12-10"));
+        rows.add(quote.deepCopy().put("variantId", "invalid").put("effectiveFrom", "2026-02-29"));
+        rows.add(quote.deepCopy().put("variantId", "blank").put("effectiveTo", ""));
+        rows.add(quote.deepCopy().put("variantId", "numeric").put("effectiveFrom", 20260101));
+
+        assertEquals(Set.of("both", "start", "end"),
+            RsdpCatalogGateway.currentFactoryPrices("R", rows, LocalDate.parse(today)).keySet());
+    }
+
+    @Test
+    void variantRetailPriceTakesPrecedenceInOfficeCatalogAndLegacyBatchLookup() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        when(client.get("/api/v1/products?page=1&size=500&viewMode=full&status=active")).thenReturn(json.readTree("""
+            {"total":1,"rows":[{"rspuId":"P","productName":"桌","status":"active","retailPrice":190}]}
             """));
-
-        var prices = gateway.getFactoryPrices("RSPU-1");
-
-        assertEquals(new BigDecimal("52.75"), prices.get("A"));
-        assertEquals(new BigDecimal("85"), prices.get(""));
-        assertFalse(prices.containsKey("B"));
+        when(client.get("/api/v1/products/P/variants")).thenReturn(json.readTree("""
+            [{"variantId":"V-A","retailPrice":219.95},{"variantId":"V-B"}]
+            """));
+        when(client.get("/api/v1/products/variants/retail-prices?viewMode=full&variantId=V-A&variantId=V-B"))
+            .thenThrow(new BusinessException(404, "missing batch route"));
+        var products = gateway.listOfficeProducts("full");
+        assertEquals(new BigDecimal("219.95"), products.getFirst().getPrice());
+        assertEquals(new BigDecimal("190"), products.getLast().getPrice());
+        assertEquals(Map.of("V-A", new BigDecimal("219.95"), "V-B", new BigDecimal("190")),
+            gateway.retailPrices("full", Set.of("V-A", "V-B")));
     }
 
     @Test

@@ -13,7 +13,10 @@ import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
 import com.rsdp.officeproduct.importer.office.entity.OfficeWorkspace;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeAuditLogMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectMemberMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeSalespersonMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceMapper;
+import com.rsdp.officeproduct.importer.office.product.LocalProductService;
 import com.rsdp.officeproduct.importer.util.CurrentUserContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,6 +43,8 @@ class OfficeWorkspaceServiceTest {
     private final List<OfficeAuditLog> auditLogs = new ArrayList<>();
     private AuthService authService;
     private OfficeWorkspaceService service;
+    private OfficeSalespersonService salesService;
+    private OfficeSalespersonMapper salesMapper;
 
     @BeforeEach void setup() {
         users.clear();
@@ -49,6 +54,10 @@ class OfficeWorkspaceServiceTest {
         authService = mock(AuthService.class);
         OfficeUserMapper userMapper = mock(OfficeUserMapper.class);
         OfficeWorkspaceMapper workspaceMapper = mock(OfficeWorkspaceMapper.class);
+        when(workspaceMapper.lockWorkspaceType(anyString())).thenAnswer(call -> {
+            OfficeWorkspace workspace = workspaces.get(call.getArgument(0));
+            return workspace == null ? null : workspace.getWorkspaceType();
+        });
         when(workspaceMapper.nextDealerSlot()).thenAnswer(call -> workspaces.size() < 20 ? workspaces.size() + 1 : null);
         OfficeDesignProjectMapper projectMapper = mock(OfficeDesignProjectMapper.class);
         OfficeAuditLogMapper auditLogMapper = mock(OfficeAuditLogMapper.class);
@@ -105,8 +114,11 @@ class OfficeWorkspaceServiceTest {
         });
 
         var currentUserService = new CurrentUserService(authService, userMapper);
-        service = new OfficeWorkspaceService(workspaceMapper, userMapper, projectMapper, currentUserService,
-            new OfficeAuditService(auditLogMapper, currentUserService));
+        var audit = new OfficeAuditService(auditLogMapper, currentUserService);
+        service = new OfficeWorkspaceService(workspaceMapper, userMapper, projectMapper, currentUserService, audit);
+        salesMapper = mock(OfficeSalespersonMapper.class);
+        salesService = new OfficeSalespersonService(currentUserService, service, workspaceMapper, userMapper,
+            salesMapper, mock(OfficeProjectMemberMapper.class), audit);
     }
 
     @AfterEach void tearDown() {
@@ -174,7 +186,7 @@ class OfficeWorkspaceServiceTest {
         assertEquals(dto.getWorkspaceId(), listed.get(0).getWorkspaceId());
     }
 
-    @Test void factoryWorkspaceReusesOwnerRoleAndDefaultsNewMembersToFactoryStaff() {
+    @Test void factoryOwnerIsNotASalespersonAndCannotCreateOne() {
         var request = workspaceRequest("伟豪办公", "weihao-office");
         request.setWorkspaceType("FACTORY");
         var workspace = service.adminCreateWorkspace(request);
@@ -184,9 +196,8 @@ class OfficeWorkspaceServiceTest {
 
         loginAs("weihao-office");
         assertEquals("FACTORY", service.myWorkspace().getWorkspaceType());
-        var member = service.createWorkspaceUser(accountRequest("weihao-staff", null));
-        assertEquals("USER", member.getRole());
-        assertEquals("FACTORY_SALES", member.getSource());
+        assertTrue(LocalProductService.canWrite(users.get(workspace.getOwnerUserId()), mock(CurrentUserService.class)));
+        assertThrows(AccessDeniedException.class, () -> service.createWorkspaceUser(accountRequest("weihao-staff", null)));
         assertThrows(AccessDeniedException.class,
             () -> service.adminUpdateWorkspaceType(workspace.getWorkspaceId(), "DEALER"));
     }
@@ -194,7 +205,7 @@ class OfficeWorkspaceServiceTest {
     @Test void adminCreateWorkspaceValidatesInput() {
         assertEquals("工作区名称不能为空", assertThrows(BusinessException.class,
             () -> service.adminCreateWorkspace(workspaceRequest(" ", "dealer1"))).getMessage());
-        assertEquals("用户名需为 2-32 位字母、数字或 _ . -", assertThrows(BusinessException.class,
+        assertEquals("账号需为 2-32 位字母、数字或 _ . -", assertThrows(BusinessException.class,
             () -> service.adminCreateWorkspace(workspaceRequest("经销商", "坏 名"))).getMessage());
         var shortPassword = workspaceRequest("经销商", "dealer1");
         shortPassword.setOwnerPassword("123");
@@ -202,7 +213,7 @@ class OfficeWorkspaceServiceTest {
             () -> service.adminCreateWorkspace(shortPassword)).getMessage());
 
         addUser("dealer1", "DEALER", null);
-        assertEquals("用户名已存在", assertThrows(BusinessException.class,
+        assertEquals("账号已存在", assertThrows(BusinessException.class,
             () -> service.adminCreateWorkspace(workspaceRequest("经销商", "dealer1"))).getMessage());
         assertTrue(workspaces.isEmpty());
         assertTrue(auditLogs.isEmpty());
@@ -220,7 +231,51 @@ class OfficeWorkspaceServiceTest {
         assertDoesNotThrow(() -> service.adminListWorkspaces());
     }
 
-    @Test void dealerCreatesWorkspaceAccountsWithSource() {
+    @Test void dedicatedEntryRequiresAdminAndCatalogWithoutChangingEmployeeRoles() {
+        var dealer = service.adminCreateWorkspace(workspaceRequest("华东经销商", "dealer-east"));
+        var factoryRequest = workspaceRequest("工厂", "factory");
+        factoryRequest.setWorkspaceType("FACTORY");
+        var factory = service.adminCreateWorkspace(factoryRequest);
+        var request = new OfficeWorkspaceService.CreateDataEntryRequest(dealer.getWorkspaceId(), "entry", "录入员", "secret1");
+        assertThrows(AccessDeniedException.class, () -> service.adminCreateDataEntryUser(request));
+        loginAs("dealer-east");
+        assertThrows(AccessDeniedException.class, () -> service.adminCreateDataEntryUser(request));
+        assertThrows(AccessDeniedException.class, () -> service.createWorkspaceUser(accountRequest("entry", "DATA_ENTRY")));
+        OfficeUser previous = addUser("staff", "USER", dealer.getWorkspaceId());
+        previous.setProductEntryEnabled(true);
+        assertEquals("USER", previous.accountRole());
+
+        addUser("admin", "ADMIN", null);
+        loginAs("admin");
+        for (String workspaceId : List.of("missing", "")) {
+            assertThrows(BusinessException.class, () -> service.adminCreateDataEntryUser(
+                new OfficeWorkspaceService.CreateDataEntryRequest(workspaceId, "entry", "录入员", "secret1")));
+        }
+        var factoryEntry = service.adminCreateDataEntryUser(new OfficeWorkspaceService.CreateDataEntryRequest(
+            factory.getWorkspaceId(), "entry-factory", "工厂录入员", "secret1"));
+        assertEquals(factory.getWorkspaceId(), users.get(factoryEntry.getUserId()).getWorkspaceId());
+        assertFalse(OfficeProjectAccessService.isFactorySales(users.get(factoryEntry.getUserId())));
+        var result = service.adminCreateDataEntryUser(request);
+        OfficeUser entry = users.get(result.getUserId());
+        assertEquals("DATA_ENTRY", result.getRole());
+        assertEquals("DATA_ENTRY", entry.accountRole());
+        assertEquals("DATA_ENTRY", entry.getSource());
+        assertTrue(result.isProductEntryEnabled());
+        assertTrue(LocalProductService.canWrite(entry, mock(CurrentUserService.class)));
+        assertEquals(dealer.getWorkspaceId(), entry.getWorkspaceId());
+        assertFalse(OfficeProjectAccessService.isFactorySales(entry));
+        assertNotEquals(request.password(), entry.getPasswordHash());
+        assertEquals("USR-admin", auditLogs.getLast().getActorUserId());
+        assertEquals("ACCOUNT_CREATED", auditLogs.getLast().getAction());
+        assertFalse(auditLogs.getLast().getDetail().contains(request.password()));
+        assertThrows(BusinessException.class, () -> service.adminCreateDataEntryUser(request));
+        assertEquals(2, workspaces.size());
+        loginAs("entry");
+        assertThrows(AccessDeniedException.class, service::myWorkspace);
+        assertThrows(AccessDeniedException.class, () -> service.adminCreateDataEntryUser(request));
+    }
+
+    @Test void dealerCanOnlyCreateDealerEmployees() {
         var workspace = service.adminCreateWorkspace(workspaceRequest("华东经销商", "dealer-east"));
         loginAs("dealer-east");
 
@@ -229,22 +284,63 @@ class OfficeWorkspaceServiceTest {
         assertEquals(OfficeWorkspaceService.SOURCE_DEALER_STAFF, staff.getSource());
         assertEquals(workspace.getWorkspaceId(), users.get(staff.getUserId()).getWorkspaceId());
 
-        var sales = service.createWorkspaceUser(accountRequest("bob", "factory_sales"));
-        assertEquals(OfficeWorkspaceService.SOURCE_FACTORY_SALES, sales.getSource());
-
-        assertEquals("账号来源只能是经销商员工或厂家业务员", assertThrows(BusinessException.class,
-            () -> service.createWorkspaceUser(accountRequest("carol", "ADMIN"))).getMessage());
-        assertEquals("用户名已存在", assertThrows(BusinessException.class,
+        assertThrows(AccessDeniedException.class, () -> service.createWorkspaceUser(accountRequest("bob", "factory_sales")));
+        assertThrows(AccessDeniedException.class, () -> service.createWorkspaceUser(accountRequest("carol", "ADMIN")));
+        assertEquals("账号已存在", assertThrows(BusinessException.class,
             () -> service.createWorkspaceUser(accountRequest("alice", null))).getMessage());
 
         // 其他工作区账号不出现在本工作区列表
         addUser("outsider", "USER", "OWKS-OTHER");
         var list = service.listWorkspaceUsers();
-        assertEquals(3, list.size()); // 主号 + alice + bob
+        assertEquals(2, list.size()); // 主号 + alice
         assertTrue(list.stream().noneMatch(user -> user.getUsername().equals("outsider")));
 
-        assertEquals(2, auditLogs.stream().filter(log -> "ACCOUNT_CREATED".equals(log.getAction())).count());
+        assertEquals(1, auditLogs.stream().filter(log -> "ACCOUNT_CREATED".equals(log.getAction())).count());
         assertEquals(workspace.getOwnerUserId(), auditLogs.get(auditLogs.size() - 1).getActorUserId());
+    }
+
+    @Test void onlyAdminCanOpenFactorySalesAccountsAndGrantDealerVisibility() {
+        var factoryRequest = workspaceRequest("工厂", "factory");
+        factoryRequest.setWorkspaceType("FACTORY");
+        var factory = service.adminCreateWorkspace(factoryRequest);
+        var dealer = service.adminCreateWorkspace(workspaceRequest("经销商", "dealer"));
+        String dealerId = dealer.getWorkspaceId();
+        var request = new OfficeSalespersonService.CreateRequest(factory.getWorkspaceId(), "sales", "厂家业务员", "secret1");
+        assertThrows(AccessDeniedException.class, () -> salesService.create(request));
+        loginAs("dealer");
+        assertThrows(AccessDeniedException.class, salesService::list);
+        assertThrows(AccessDeniedException.class, () -> salesService.create(request));
+        assertThrows(AccessDeniedException.class, () -> salesService.setVisibility("sales", dealerId, true));
+
+        addUser("admin", "ADMIN", null);
+        loginAs("admin");
+        assertThrows(BusinessException.class, () -> salesService.create(
+            new OfficeSalespersonService.CreateRequest(dealerId, "sales", "厂家业务员", "secret1")));
+        var created = salesService.create(request);
+        OfficeUser sales = users.get(created.getUserId());
+        assertEquals("FACTORY_SALES", sales.getSource());
+        assertEquals("USER", sales.getRole());
+        assertEquals(factory.getWorkspaceId(), sales.getWorkspaceId());
+        assertFalse(created.isProductEntryEnabled());
+        assertNotEquals(request.password(), sales.getPasswordHash());
+        assertEquals("USR-admin", auditLogs.get(auditLogs.size() - 1).getActorUserId());
+        sales.setProductEntryEnabled(true); // 历史录入标记不能绕过业务员限制
+        assertFalse(LocalProductService.canWrite(sales, mock(CurrentUserService.class)));
+        assertThrows(BusinessException.class, () -> salesService.setVisibility(factory.getOwnerUserId(), dealerId, true));
+        assertThrows(BusinessException.class, () -> salesService.setVisibility(sales.getUserId(), factory.getWorkspaceId(), true));
+        assertThrows(BusinessException.class, () -> salesService.setVisibility(sales.getUserId(), dealerId, null));
+        sales.setStatus("disabled");
+        assertThrows(BusinessException.class, () -> salesService.setVisibility(sales.getUserId(), dealerId, true));
+        verifyNoInteractions(salesMapper);
+    }
+
+    @Test void dealerOwnerCannotDelegateProductEntryToEmployees() {
+        var area = service.adminCreateWorkspace(workspaceRequest("华东经销区", "dealer-east"));
+        var employee = addUser("employee", "USER", area.getWorkspaceId());
+        loginAs("dealer-east");
+        var error = assertThrows(AccessDeniedException.class, () -> service.setProductEntry(employee.getUserId(), true));
+        assertTrue(error.getMessage().contains("不能分配商品录入权限"));
+        assertFalse(Boolean.TRUE.equals(employee.getProductEntryEnabled()));
     }
 
     @Test void dealerEndpointsRejectNonDealerAndDevMode() {

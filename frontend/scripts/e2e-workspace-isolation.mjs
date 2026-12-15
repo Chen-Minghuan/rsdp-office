@@ -163,7 +163,7 @@ try {
   assert.equal(await page.getByRole('button', { name: '项目收藏独立浏览商品', exact: true }).isDisabled(), true)
   assert.deepEqual(projectFavoriteReads, [], '无项目仍可浏览和读取个人收藏，无需请求项目收藏')
   await page.getByRole('link', { name: /项目与楼层/ }).click()
-  await page.getByTestId('project-empty-state').getByText('请联系经销商创建项目并分配给你。', { exact: true }).waitFor()
+  await page.getByTestId('project-empty-state').getByText('请联系经销商或项目负责人创建项目并邀请你。', { exact: true }).waitFor()
 
   await logoutAndLogin('creator')
   const createSidebar = page.getByTestId('project-create-sidebar')
@@ -242,7 +242,7 @@ try {
   let staleUser = users.designer
   let releaseStale
   const staleGate = new Promise(resolve => { releaseStale = resolve })
-  let delayNext = true
+  let delayNext = false
   await staleContext.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: staleUser } }))
   await staleContext.route('**/api/auth/logout', route => route.fulfill({ json: { code: 200, data: null } }))
   await staleContext.route('**/api/auth/login', route => {
@@ -268,6 +268,14 @@ try {
   await stalePage.getByRole('button', { name: '登录', exact: true }).click()
   await stalePage.waitForURL(url => !url.pathname.endsWith('/login'))
   await stalePage.goto(baseUrl + '/workspace/project-bench', { waitUntil: 'domcontentloaded' })
+  await stalePage.getByTestId('workspace-center-trigger').waitFor()
+  delayNext = true
+  const staleRequest = stalePage.waitForRequest(req => new URL(req.url()).pathname === '/api/v1/office/projects')
+  await stalePage.evaluate(() => {
+    const app = document.querySelector('#__nuxt').__vue_app__
+    void app.config.globalProperties.$pinia._s.get('workspace').refreshProjects()
+  })
+  await staleRequest
   await stalePage.getByTestId('workspace-center-trigger').hover()
   await stalePage.getByTestId('workspace-center-panel').getByRole('button', { name: '退出登录', exact: true }).click()
   await stalePage.locator('#username').fill('dealer')

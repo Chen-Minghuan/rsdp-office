@@ -30,6 +30,7 @@ import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationEventPublisher;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -123,11 +124,11 @@ class OfficeFloorDeleteConcurrencyPostgresTest {
             // 删除链路无条件触达的 Mapper 走真实 SQL；条件分支（子表为空不执行）与权限/审计等外围依赖用 mock。
             var service = new OfficeProjectService(projectMapper,
                 sqlSession.getMapper(OfficeDesignFloorMapper.class),
-                mock(OfficeProjectMemberMapper.class), mock(OfficeUserMapper.class),
-                mock(OfficeProjectAccessService.class), mock(OfficeAuditService.class), new ObjectMapper(),
+                mock(OfficeProjectMemberMapper.class), mock(OfficeProjectTeamService.class), mock(OfficeUserMapper.class),
+                mock(OfficeProjectAccessService.class), mock(OfficeAuditService.class), mock(OfficeProjectActivityWriter.class), new ObjectMapper(),
                 sqlSession.getMapper(OfficeCartMapper.class),
                 new QuotationCatalog(mock(RsdpCatalogGateway.class), mock(LocalOfficeProductCatalog.class),
-                    mock(OfficeCatalogLinks.class), mock(SharedCatalogService.class)), mock(SharedCatalogService.class),
+                    mock(OfficeCatalogLinks.class), mock(SharedCatalogService.class), mock(OfficePricingService.class)), mock(SharedCatalogService.class),
                 sqlSession.getMapper(OfficeProposalConfirmationMapper.class),
                 sqlSession.getMapper(OfficeCanvasMapper.class),
                 sqlSession.getMapper(OfficeWorkspaceLockMapper.class),
@@ -140,7 +141,7 @@ class OfficeFloorDeleteConcurrencyPostgresTest {
                 sqlSession.getMapper(FloorPlanDesignSceneMapper.class),
                 mock(FloorPlanDesignRevisionMapper.class), mock(FloorPlanCalibrationMapper.class),
                 mock(FloorPlanConfirmationMapper.class), mock(FloorPlanOperationReceiptMapper.class),
-                mock(OfficeWorkspaceMapper.class));
+                mock(ApplicationEventPublisher.class), mock(OfficeWorkspaceMapper.class));
 
             String projectId = "OPRJ-CONC";
             // 控制连接预先持有项目级 advisory lock，保证两个删除线程都阻塞在 lockProject 上、形成真实争用后再放行。

@@ -19,7 +19,8 @@ public class OfficeUserController {
     private final OfficeProjectService projectService;
 
     @GetMapping("/assignable")
-    public Result<List<AssignableUserDto>> listAssignableUsers(@RequestParam(required = false) String keyword) {
-        return Result.ok(projectService.listAssignableUsers(keyword));
+    public Result<List<AssignableUserDto>> listAssignableUsers(
+            @RequestParam(required = false) String keyword, @RequestParam(required = false) String projectId) {
+        return Result.ok(projectService.listAssignableUsers(keyword, projectId));
     }
 }

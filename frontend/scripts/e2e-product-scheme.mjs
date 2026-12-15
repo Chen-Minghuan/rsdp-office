@@ -380,12 +380,12 @@ try {
 
   let releaseCatalog
   const catalogGate = new Promise(resolve => { releaseCatalog = resolve })
-  await context.route('**/api/v1/office/products', async route => {
+  await context.route('**/api/v1/office/products?floorId=*', async route => {
     await catalogGate
     return route.fulfill({ json: { code: 200, data: [] } })
   }, { times: 1 })
   try {
-    const catalogRequested = page.waitForRequest('**/api/v1/office/products')
+    const catalogRequested = page.waitForRequest('**/api/v1/office/products?floorId=*')
     await page.goto(schemeUrl)
     await catalogRequested
     await page.getByTestId('product-scheme').waitFor({ timeout: 5000 })

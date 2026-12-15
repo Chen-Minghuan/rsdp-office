@@ -2,6 +2,7 @@ package com.rsdp.officeproduct.importer.auth;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
+import com.rsdp.officeproduct.importer.entity.OfficeUserSession;
 import jakarta.servlet.FilterChain;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -85,6 +86,7 @@ class AuthFilterTest {
 
             filterForSession(request).doFilter(request, response, chain);
 
+            assertEquals("test-session", request.getAttribute(AuthFilter.SESSION_ID));
             verify(chain).doFilter(request, response);
         }
     }
@@ -95,7 +97,9 @@ class AuthFilterTest {
         user.setUsername("test");
         AuthService auth = mock(AuthService.class);
         when(auth.isEnabled()).thenReturn(true);
-        when(auth.checkSession(request)).thenReturn(new AuthService.SessionCheck(user, null, null));
+        var session = new OfficeUserSession();
+        session.setSessionId("test-session");
+        when(auth.checkSession(request)).thenReturn(new AuthService.SessionCheck(user, session, null));
         return new AuthFilter(auth, new ObjectMapper());
     }
 }

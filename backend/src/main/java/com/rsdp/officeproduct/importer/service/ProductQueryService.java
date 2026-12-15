@@ -68,7 +68,7 @@ public class ProductQueryService {
         }
         ProductDetailDto product = rsdpCatalogGateway.getProductDetail(rspuId);
         // 详情的商品、规格和图片记录时间只向经销商主号和获授权录入员开放。
-        if (!LocalProductService.canWrite(users.currentUser())) {
+        if (!LocalProductService.canWrite(users.currentUser(), users)) {
             product.setCreatedAt(null);
             product.setUpdatedAt(null);
             product.setDeletedAt(null);

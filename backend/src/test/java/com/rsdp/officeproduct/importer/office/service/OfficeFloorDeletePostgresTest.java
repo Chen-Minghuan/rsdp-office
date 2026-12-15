@@ -38,6 +38,7 @@ import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import com.rsdp.officeproduct.importer.service.VisionRecognitionClient;
 import com.rsdp.officeproduct.importer.service.spatial.SpatialGeometryService;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationEventPublisher;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -274,11 +275,11 @@ class OfficeFloorDeletePostgresTest {
             // 删除链路实际触达的 Mapper 使用真实 SQL；空数据下不进入的子表分支及外围依赖使用 mock。
             var service = new OfficeProjectService(sqlSession.getMapper(OfficeDesignProjectMapper.class),
                 sqlSession.getMapper(OfficeDesignFloorMapper.class),
-                mock(OfficeProjectMemberMapper.class), mock(OfficeUserMapper.class),
-                mock(OfficeProjectAccessService.class), mock(OfficeAuditService.class), new ObjectMapper(),
+                mock(OfficeProjectMemberMapper.class), mock(OfficeProjectTeamService.class), mock(OfficeUserMapper.class),
+                mock(OfficeProjectAccessService.class), mock(OfficeAuditService.class), mock(OfficeProjectActivityWriter.class), new ObjectMapper(),
                 sqlSession.getMapper(OfficeCartMapper.class),
                 new QuotationCatalog(mock(RsdpCatalogGateway.class), mock(LocalOfficeProductCatalog.class),
-                    mock(OfficeCatalogLinks.class), mock(SharedCatalogService.class)), mock(SharedCatalogService.class),
+                    mock(OfficeCatalogLinks.class), mock(SharedCatalogService.class), mock(OfficePricingService.class)), mock(SharedCatalogService.class),
                 sqlSession.getMapper(OfficeProposalConfirmationMapper.class),
                 sqlSession.getMapper(OfficeCanvasMapper.class),
                 sqlSession.getMapper(OfficeWorkspaceLockMapper.class),
@@ -291,7 +292,7 @@ class OfficeFloorDeletePostgresTest {
                 sqlSession.getMapper(FloorPlanDesignSceneMapper.class),
                 mock(FloorPlanDesignRevisionMapper.class), mock(FloorPlanCalibrationMapper.class),
                 mock(FloorPlanConfirmationMapper.class), mock(FloorPlanOperationReceiptMapper.class),
-                mock(OfficeWorkspaceMapper.class));
+                mock(ApplicationEventPublisher.class), mock(OfficeWorkspaceMapper.class));
 
             var mvc = MockMvcBuilders.standaloneSetup(new OfficeProjectController(service)).build();
             assertUploadWaitsForFloorDeletion(scoped, sqlSession, mvc);

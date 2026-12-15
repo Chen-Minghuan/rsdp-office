@@ -7,7 +7,13 @@ export interface LocalProductVariant {
   sizeText?: string
   color?: string
   material?: string
+  /** 兼容既有商品目录的售价字段。 */
   referencePrice?: number | null
+  /** 仅数据录入员维护商品时可读写。 */
+  factoryPrice?: number | null
+  /** 仅更新已有规格时使用。省略价格保留原值，主动清空须显式标记。 */
+  clearReferencePrice?: boolean
+  clearFactoryPrice?: boolean
 }
 
 export interface LocalProductImage {
@@ -106,6 +112,7 @@ export interface LocalProductWorkbookIssue {
 export interface WorkbookVariantEvidence {
   description: string
   descriptionCell?: { sheet: string, row: number, column: string } | null
+  factoryPriceCell?: { sheet: string, row: number, column: string } | null
   referencePriceCell?: { sheet: string, row: number, column: string } | null
   materialSource?: 'COLUMN' | 'DESCRIPTION' | null
   materialText?: string | null
@@ -146,7 +153,7 @@ export interface WorkbookImportProgress {
   total: number
 }
 
-export type WorkbookField = 'MODEL' | 'NAME' | 'PICTURE' | 'SIZE' | 'WIDTH_MM' | 'DEPTH_MM' | 'HEIGHT_MM' | 'COLOR' | 'MATERIAL' | 'CATEGORY' | 'DESCRIPTION' | 'REFERENCE_PRICE'
+export type WorkbookField = 'MODEL' | 'NAME' | 'PICTURE' | 'SIZE' | 'WIDTH_MM' | 'DEPTH_MM' | 'HEIGHT_MM' | 'COLOR' | 'MATERIAL' | 'CATEGORY' | 'DESCRIPTION' | 'REFERENCE_PRICE' | 'FACTORY_PRICE'
 export type WorkbookFieldColumns = Partial<Record<WorkbookField, number>>
 
 export interface WorkbookMappingSheet {

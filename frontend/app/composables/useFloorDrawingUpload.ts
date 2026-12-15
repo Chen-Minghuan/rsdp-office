@@ -20,6 +20,7 @@ export function useFloorDrawingUpload(options: {
   const api = useOfficeApi()
   const auth = useAuth()
   const floorPlanApi = useFloorPlanApi()
+  const activityVersion = useProjectActivityVersion()
 
   const state = reactive({
     isUploading: false,
@@ -150,7 +151,10 @@ export function useFloorDrawingUpload(options: {
         recognitionPoll = setTimeout(() => pollRecognition(id, ticket), 1000)
       } else {
         state.isParsing = false
-        if (!auditing) sessionStorage.removeItem(taskStorageKey())
+        if (!auditing) {
+          activityVersion.value++
+          sessionStorage.removeItem(taskStorageKey())
+        }
         if (options.autoApplyRecognition && !auditing) void applyRecognitionToCanvas()
       }
     } catch (error) {

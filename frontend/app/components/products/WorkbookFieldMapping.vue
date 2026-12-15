@@ -4,6 +4,7 @@ import type { WorkbookField, WorkbookFieldColumns, WorkbookMappingSelection, Wor
 const props = defineProps<{ sheets: WorkbookMappingSheet[], busy: boolean }>()
 const emit = defineEmits<{ apply: [mapping: WorkbookMappingSelection], busyChange: [busy: boolean] }>()
 const api = useOfficeApi()
+const { user } = useAuth()
 
 const sheetIndex = ref(props.sheets[0]!.index)
 const sheet = computed(() => props.sheets.find(item => item.index === sheetIndex.value)!)
@@ -12,7 +13,7 @@ const header = computed(() => sheet.value.headers.find(row => row.row === header
 const columns = ref<WorkbookFieldColumns>({})
 const message = ref('')
 const error = ref('')
-const fields: { key: WorkbookField, label: string }[] = [
+const allFields: { key: WorkbookField, label: string }[] = [
   { key: 'MODEL', label: '厂内型号（必填）' },
   { key: 'NAME', label: '商品名称（必填）' },
   { key: 'SIZE', label: '组合尺寸' },
@@ -22,10 +23,13 @@ const fields: { key: WorkbookField, label: string }[] = [
   { key: 'PICTURE', label: '商品图片' },
   { key: 'COLOR', label: '颜色' },
   { key: 'MATERIAL', label: '材质' },
-  { key: 'REFERENCE_PRICE', label: '参考价（元）' },
+  { key: 'FACTORY_PRICE', label: '出厂价（元）' },
+  { key: 'REFERENCE_PRICE', label: '售价（元）' },
   { key: 'DESCRIPTION', label: '说明／备注' },
   { key: 'CATEGORY', label: '原表品类' },
 ]
+const fields = computed(() => user.value?.role === 'DATA_ENTRY'
+  ? allFields : allFields.filter(field => !['REFERENCE_PRICE', 'FACTORY_PRICE'].includes(field.key)))
 const control = 'w-full rounded-md border border-line bg-white px-2 py-1.5 text-sm'
 const button = 'rounded-md border border-line bg-white px-3 py-2 text-sm font-semibold disabled:opacity-50'
 const duplicate = computed(() => {
@@ -62,7 +66,7 @@ async function suggest() {
     const suggestions = await api.suggestWorkbookFields(Object.fromEntries(labelled.value.map(column => [column.index, column.label])))
     const occupied = new Set(Object.values(columns.value))
     let added = 0
-    for (const { key } of fields) {
+    for (const { key } of fields.value) {
       const suggestion = suggestions[key]
       if (columns.value[key] !== undefined || suggestion === undefined || occupied.has(suggestion)) continue
       columns.value[key] = suggestion

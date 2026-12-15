@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { authEnabled } from '~/composables/useAuth'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
+import { projectOverviewRoute } from '~/utils/projectBenchRoutes'
+import { pricingLabel, validCoefficient } from '~/composables/usePricingCoefficient'
 import { createUuid } from '~/utils/uuid'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { localProductId } from '~/utils/catalogProductReference'
@@ -64,6 +66,7 @@ const loading = ref(false)
 const error = ref('')
 const notice = ref('')
 const preview = ref<ProjectQuotationPreview | null>(null)
+const managed = computed(() => preview.value?.managedPricing === true)
 const record = ref<ProjectQuotationRecord | null>(null)
 const confirming = ref(false)
 const downloading = ref(false)
@@ -79,31 +82,32 @@ const proposalError = computed(() => confirmedMatch.value?.proposalError || '')
 const floorConfirmations = ref<Record<string, ProposalConfirmation | null>>({})
 const confirmationsLoading = ref(false)
 let previewRead = 0
+let latestRead = 0
 let confirmationRead = 0
 
 const projectId = ref('')
 const mode = ref<QuotationPricingMode>('COEFFICIENT')
 const coefficient = ref(authEnabled ? 1 : 1.2)
 const marginPercent = ref(35)
-const moneyDigits = computed(() => (preview.value?.pricingMode ?? mode.value) === 'MARGIN' ? 1 : 2)
+const moneyDigits = computed(() => !managed.value && (preview.value?.pricingMode ?? mode.value) === 'MARGIN' ? 1 : 2)
 const moneyStep = computed(() => moneyDigits.value === 1 ? '0.1' : '0.01')
 const overrides = ref<Record<string, RowOverride>>({})
 const fees = ref<FeeRow[]>([createFee('服务费'), createFee('物流搬运安装费')])
 
-const auditView = computed(() => workspace.projects.some(project => project.auditView))
-const projects = computed(() => canPrice.value || auditView.value ? workspace.projects : workspace.projects.filter(project =>
-  projectPermissionsFor(project, user.value?.userId).includes('QUOTE_READ')))
+const projects = computed(() => {
+  if (canPrice.value) return workspace.projects
+  const viewer = user.value
+  if (viewer?.role !== 'USER' || viewer.factorySales) return []
+  return workspace.projects.filter(project => projectPermissionsFor(project, viewer.userId).includes('QUOTE_READ'))
+})
 const authorized = computed(() => canPrice.value || projects.value.length > 0)
 const currentProject = computed(() => projects.value.find(project => project.projectId === projectId.value) || null)
+const showRecordProfit = computed(() => record.value?.goodsGrossProfit != null
+  && record.value.projectId === currentProject.value?.projectId
+  && currentProject.value?.leader?.userId === user.value?.userId
+  && projectPermissionsFor(currentProject.value, user.value?.userId).includes('MARGIN_READ'))
 const canExport = computed(() => !currentProject.value?.auditView
   && projectPermissionsFor(currentProject.value, user.value?.userId).includes('EXPORT_QUOTE'))
-
-function projectOptionLabel(project: { projectName: string; workspaceName?: string | null; auditView?: boolean }) {
-  if (auditView.value || project.auditView) {
-    return `${project.workspaceName || '未归属工作区'} · ${project.projectName}`
-  }
-  return project.projectName
-}
 
 /** 报价行涉及但方案确认缺失/已失效的楼层；stale 区分“从未确认”与“已失效需重新确认”。 */
 const blockedFloors = computed(() => (preview.value?.floors || [])
@@ -139,11 +143,18 @@ function selectAccessibleProject() {
 }
 
 watch(projects, selectAccessibleProject)
-watch([auditView, projectId], ([auditing, id]) => { workspace.quoteProjectId = auditing ? id : '' })
-onUnmounted(() => { workspace.quoteProjectId = '' })
 
-watch(projectId, (value, previous) => {
-  if (value !== previous) {
+watch([projectId, () => user.value?.userId], ([value, actor], [previous, previousActor]) => {
+  if (value !== previous || actor !== previousActor) {
+    ++latestRead
+    preview.value = null
+    overrides.value = {}
+    mode.value = 'COEFFICIENT'
+    coefficient.value = authEnabled ? 1 : 1.2
+    marginPercent.value = 35
+    loading.value = false
+    confirmationsLoading.value = false
+    error.value = ''
     resetFees()
     record.value = null
     ++previewRead
@@ -194,6 +205,10 @@ async function loadPreview() {
   try {
     const result = await api.previewProjectQuotation(requestProject, mode.value, currentPricingValue())
     if (read !== previewRead || requestProject !== projectId.value) return
+    if (result.projectId !== requestProject) throw new Error('项目已切换，请重新试算')
+    if (result.managedPricing && !validCoefficient(result.pricingValue, result.pricingMode)) {
+      throw new Error('无法核对项目系数，请重新试算')
+    }
     preview.value = result
     resetOverrides()
     await loadFloorConfirmations(result.floors.map(floor => floor.floorId))
@@ -208,6 +223,7 @@ async function loadPreview() {
 }
 
 async function loadLatest() {
+  const read = ++latestRead
   if (!projectId.value) {
     record.value = null
     return
@@ -219,14 +235,14 @@ async function loadLatest() {
   }
   try {
     const latest = await api.latestProjectQuotation(requestProject)
-    if (requestProject === projectId.value) record.value = latest
+    if (read === latestRead && requestProject === projectId.value && latest?.projectId === requestProject) record.value = latest
   } catch (cause) {
-    if (requestProject === projectId.value) {
+    if (read === latestRead && requestProject === projectId.value) {
       record.value = null
       if (!canPrice.value) error.value = cause instanceof Error ? cause.message : '报价读取失败'
     }
   } finally {
-    if (!canPrice.value && requestProject === projectId.value) loading.value = false
+    if (read === latestRead && !canPrice.value && requestProject === projectId.value) loading.value = false
   }
 }
 
@@ -251,6 +267,7 @@ async function downloadConfirmedQuote() {
 }
 
 function currentPricingValue() {
+  if (preview.value?.managedPricing) return preview.value.pricingValue
   // 服务端按 numeric(12,4) 统一 4 位小数，前端同口径避免误报“报价口径已修改”。
   return mode.value === 'MARGIN'
     ? Math.round(marginPercent.value * 100) / 10000
@@ -311,15 +328,18 @@ function openConfirmation() {
   resetMatchCheck()
   try {
     if (!preview.value || !projectId.value || !rows.value.length || loading.value || confirmationsLoading.value) return
+    if (managed.value && missingPriceLines.value) {
+      throw new Error('出厂价缺失或商品不可用，请补全商品资料后重新试算')
+    }
     if (blockedFloors.value.length) {
       throw new Error(`楼层「${blockedFloors.value.map(floor => floor.floorName).join('、')}」的方案尚未确认或已失效，请先在项目清单页确认当前方案`)
     }
-    if (preview.value.pricingMode !== mode.value || Number(preview.value.pricingValue) !== Number(currentPricingValue())) {
+    if (!managed.value && (preview.value.pricingMode !== mode.value || Number(preview.value.pricingValue) !== Number(currentPricingValue()))) {
       throw new Error('报价口径已修改，请先重新试算')
     }
     for (const row of rows.value) {
       if (!Number.isInteger(row.qty) || row.qty < 0) throw new Error(`${row.line.productName} 的数量须为不小于 0 的整数`)
-      const unitPrice = overrides.value[row.key]?.unitPrice ?? row.line.unitPrice
+      const unitPrice = row.unitPrice
       if (unitPrice !== null && (!Number.isFinite(unitPrice) || unitPrice < 0)) {
         throw new Error(`${row.line.productName} 的成交单价须为不小于 0 的有效数字`)
       }
@@ -350,7 +370,7 @@ function openConfirmation() {
       proposalConfirmationIds: { ...preview.value.proposalConfirmationIds },
       projectId: projectId.value,
       projectName: preview.value.projectName,
-      pricingMode: mode.value,
+      pricingMode: preview.value.pricingMode,
       pricingValue: currentPricingValue(),
       pricingLabel: modeLabel(),
       generatedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
@@ -500,7 +520,7 @@ const rows = computed<QuotationTableRow[]>(() => {
     const key = rowKey(floor.floorId, space.zoneId, line.productId)
     const override = overrides.value[key] || {}
     const qty = Number(override.qty ?? line.qty)
-    const rawUnitPrice = override.unitPrice ?? line.unitPrice
+    const rawUnitPrice = managed.value ? line.unitPrice : override.unitPrice ?? line.unitPrice
     const unitPrice = rawUnitPrice === null || rawUnitPrice === undefined ? null : roundMoney(Number(rawUnitPrice))
     const subtotal = unitPrice === null || !Number.isFinite(unitPrice) || !Number.isFinite(qty)
       ? null : roundMoney(unitPrice * qty)
@@ -518,7 +538,8 @@ const rows = computed<QuotationTableRow[]>(() => {
   })))
 })
 
-const missingPriceLines = computed(() => rows.value.filter(row => row.line.issue).length)
+const missingPriceLines = computed(() => rows.value.filter(row => row.line.issue
+  || (managed.value && (row.unitPrice == null || !Number.isFinite(row.unitPrice) || row.unitPrice < 0))).length)
 const missingLocalPrices = computed(() => rows.value.filter(row =>
   localProductId(row.line.rspuId || '') && row.line.issue).length)
 const missingPublicPrices = computed(() => rows.value.some(row =>
@@ -532,7 +553,17 @@ function amount(n: number | null | undefined, digits = moneyDigits.value) {
   return `¥${Number(n).toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
 }
 
+// 已确认报价保持原表格的整数格式，有角分时固定显示两位，避免跟随当前试算模式。
+function recordAmount(value: number | null | undefined) {
+  if (value == null || !Number.isFinite(value)) return '—'
+  return Number.isInteger(value) ? String(value) : value.toFixed(2)
+}
+
 function modeLabel() {
+  if (preview.value?.managedPricing) {
+    const { pricingMode, pricingValue } = preview.value
+    return pricingMode === 'MARGIN' ? `出厂价 ÷（1 − ${pricingLabel(pricingValue, pricingMode)}）` : `出厂价 × 项目系数 ${pricingValue}`
+  }
   if (authEnabled) return '公共商品销售价 × ' + coefficient.value
   return mode.value === 'MARGIN' ? `毛利率 ${marginPercent.value}%` : `系数 ${coefficient.value}`
 }
@@ -542,9 +573,6 @@ function modeLabel() {
   <div class="flex min-h-full flex-col p-4 md:p-6">
     <header class="mb-4">
       <h1 class="text-lg font-bold">商品报价</h1>
-      <p v-if="auditView" class="mt-1 text-xs font-semibold text-bronze-dark">
-        只读查看：{{ currentProject?.workspaceName || '未归属工作区' }} · 管理员巡查视图，不能确认、调整或导出报价。
-      </p>
       <p v-if="canPrice" class="mt-1 text-xs text-muted">
         按项目楼层与空间汇总已选商品，支持试算成交价、调整数量和费用。
       </p>
@@ -557,7 +585,7 @@ function modeLabel() {
       <div class="flex flex-wrap items-end justify-between gap-3">
         <label class="grid gap-1 text-sm">项目
           <select v-model="projectId" aria-label="报价所属项目" class="border border-line px-3 py-2">
-            <option v-for="project in projects" :key="project.projectId" :value="project.projectId">{{ projectOptionLabel(project) }}</option>
+            <option v-for="project in projects" :key="project.projectId" :value="project.projectId">{{ project.projectName }}</option>
           </select>
         </label>
         <button v-if="canExport && record" class="rounded-lg bg-bronze px-4 py-2 text-sm text-white" :disabled="downloading" @click="downloadConfirmedQuote">导出已确认报价</button>
@@ -566,20 +594,17 @@ function modeLabel() {
       <p v-else-if="loading" class="text-sm text-muted">报价加载中…</p>
       <p v-else-if="!record" class="text-sm text-muted">暂无已确认报价</p>
       <div v-if="record" class="overflow-x-auto">
-        <p class="mb-3 text-sm font-semibold">报价合计 ¥{{ record.totalAmount }}</p>
-        <p v-if="record.pricingMode" class="mb-3 text-sm text-muted">{{ record.pricingMode === 'MARGIN' ? `毛利率 ${(record.pricingValue ?? 0) * 100}%` : `报价系数 ${record.pricingValue}` }}</p>
+        <p class="mb-3 text-sm font-semibold">报价合计 ¥{{ recordAmount(record.totalAmount) }}</p>
+        <p v-if="showRecordProfit" class="mb-3 text-sm text-muted" data-testid="quotation-goods-profit">商品毛利合计 {{ amount(record.goodsGrossProfit, 2) }}</p>
         <table class="w-full min-w-[480px] text-left text-sm">
           <thead><tr class="border-b border-line">
             <th class="p-2">商品</th><th class="p-2">规格</th><th class="p-2">数量</th>
-            <th v-if="record.pricingMode" class="p-2">出厂价</th><th class="p-2">成交单价</th><th class="p-2">小计</th>
-            <th v-if="record.pricingMode" class="p-2">商品毛利</th>
+            <th class="p-2">成交单价</th><th class="p-2">小计</th>
           </tr></thead>
           <tbody>
             <tr v-for="(line, index) in record.lines" :key="index" class="border-b border-line">
               <td class="p-2">{{ line.productName }}</td><td class="p-2">{{ line.variant || '—' }}</td><td class="p-2">{{ line.qty }}</td>
-              <td v-if="record.pricingMode" class="p-2">{{ line.factoryPrice ?? '—' }}</td>
-              <td class="p-2">{{ line.unitPrice ?? '—' }}</td><td class="p-2">{{ line.subtotal ?? '—' }}</td>
-              <td v-if="record.pricingMode" class="p-2">{{ line.factoryPrice != null && line.subtotal != null ? amount(line.subtotal - line.factoryPrice * line.qty) : '—' }}</td>
+              <td class="p-2">{{ recordAmount(line.unitPrice) }}</td><td class="p-2">{{ recordAmount(line.subtotal) }}</td>
             </tr>
           </tbody>
         </table>
@@ -593,11 +618,11 @@ function modeLabel() {
             项目
             <select v-model="projectId" class="mt-1 w-full border border-line bg-white px-2 py-1.5 text-sm text-ink">
               <option value="" disabled>请选择项目</option>
-              <option v-for="project in projects" :key="project.projectId" :value="project.projectId">{{ projectOptionLabel(project) }}</option>
+              <option v-for="project in projects" :key="project.projectId" :value="project.projectId">{{ project.projectName }}</option>
             </select>
           </label>
           <div class="flex flex-wrap items-end gap-2">
-            <div v-if="!authEnabled" role="group" aria-label="报价口径" class="inline-flex border border-line">
+            <div v-if="!authEnabled && !managed" role="group" aria-label="报价口径" class="inline-flex border border-line">
               <button
                 type="button"
                 class="px-3 py-1.5 text-sm"
@@ -611,11 +636,18 @@ function modeLabel() {
                 @click="mode = 'MARGIN'; loadPreview()"
               >毛利率</button>
             </div>
-            <label v-if="canPrice && mode === 'COEFFICIENT'" class="text-xs text-muted">
+            <div v-if="managed" class="flex flex-wrap items-center gap-3 py-2 text-xs text-muted">
+              <span v-if="preview">{{ preview.pricingMode === 'MARGIN' ? '项目毛利率' : '项目系数' }}
+                <strong class="text-sm text-ink tabular-nums">{{ pricingLabel(preview.pricingValue, preview.pricingMode) }}</strong>
+              </span>
+              <NuxtLink v-if="currentProject?.floors[0]" class="text-accent-ink underline"
+                :to="projectOverviewRoute(currentProject.floors[0].floorId)">到项目总览调整</NuxtLink>
+            </div>
+            <label v-else-if="preview && mode === 'COEFFICIENT'" class="text-xs text-muted">
               报价系数
               <input v-model.number="coefficient" type="number" min="0.01" max="100" step="0.01" class="ml-1 w-24 border border-line px-2 py-1.5 text-sm text-ink" aria-label="报价系数">
             </label>
-            <label v-else-if="!authEnabled" class="text-xs text-muted">
+            <label v-else-if="!authEnabled && mode === 'MARGIN'" class="text-xs text-muted">
               毛利率（%）
               <input v-model.number="marginPercent" type="number" min="1" max="99" step="1" class="ml-1 w-24 border border-line px-2 py-1.5 text-sm text-ink" aria-label="毛利率百分比">
             </label>
@@ -624,7 +656,7 @@ function modeLabel() {
             </button>
           </div>
         </div>
-        <p class="mt-2 text-xs text-muted">当前口径：{{ modeLabel() }}<span v-if="currentProject"> · 项目：{{ currentProject.projectName }}</span></p>
+        <p v-if="preview" class="mt-2 text-xs text-muted">当前口径为{{ modeLabel() }}<span v-if="currentProject"> · 项目：{{ currentProject.projectName }}</span></p>
       </section>
 
       <p v-if="error" role="alert" class="mb-3 border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{{ error }}</p>
@@ -712,7 +744,7 @@ function modeLabel() {
                 <td v-if="!authEnabled" class="px-4 py-2 text-right tabular-nums">{{ amount(row.line.factoryPrice, 2) }}</td>
                 <td class="px-4 py-2 text-right">
                   <input
-                    v-if="overrides[row.key] && !row.line.issue"
+                    v-if="!managed && overrides[row.key] && !row.line.issue"
                     v-model.number="overrides[row.key].unitPrice"
                     type="number"
                     min="0"
@@ -769,8 +801,9 @@ function modeLabel() {
             <span>商品小计 <span class="font-semibold text-ink tabular-nums">{{ amount(goodsTotal) }}</span></span>
             <span>费用合计 <span class="tabular-nums">{{ amount(feeTotal) }}</span></span>
             <span v-if="missingPriceLines" class="text-red-700">缺价 {{ missingPriceLines }} 行</span>
-            <span v-if="missingLocalPrices" class="text-red-700">本地商品参考价待补</span>
-            <span v-if="missingPublicPrices" class="text-red-700">公共商品销售价待补</span>
+            <span v-if="managed && missingPriceLines" class="text-red-700">请核对出厂价和商品状态</span>
+            <span v-else-if="missingLocalPrices" class="text-red-700">本地商品参考价待补</span>
+            <span v-if="!managed && missingPublicPrices" class="text-red-700">公共商品销售价待补</span>
           </div>
           <div class="flex items-center gap-3">
             <div class="flex items-baseline gap-2">
@@ -780,14 +813,14 @@ function modeLabel() {
             <button
               type="button"
               class="bg-bronze px-4 py-2 text-sm text-white disabled:opacity-50"
-              :disabled="!rows.length || loading || confirmationsLoading || blockedFloors.length > 0 || missingLocalPrices > 0 || missingPublicPrices"
+              :disabled="!rows.length || loading || confirmationsLoading || blockedFloors.length > 0 || (managed ? missingPriceLines > 0 : missingLocalPrices > 0 || missingPublicPrices)"
               @click="openConfirmation"
             >确认报价</button>
           </div>
         </div>
       </div>
 
-      <p v-if="preview" class="mt-2 text-xs text-muted">试算时间：{{ preview.generatedAt }} · 本地商品使用规格参考价，公共商品使用 RSDP 销售价。确认后保存当时的成交价。</p>
+      <p v-if="preview" class="mt-2 text-xs text-muted">试算时间 {{ preview.generatedAt }} · {{ managed ? '成交单价按项目计价方式计算。' : '本地商品使用规格参考价，公共商品使用 RSDP 销售价。' }}确认后保存当时的成交价。</p>
 
       <QuotationPreviewDialog
         v-if="draft"

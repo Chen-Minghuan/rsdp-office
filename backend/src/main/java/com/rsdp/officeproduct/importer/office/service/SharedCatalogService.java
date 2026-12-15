@@ -43,14 +43,20 @@ public class SharedCatalogService {
         return catalogAccess.capabilities().managed() ? "managed" : "none";
     }
 
-    /** 巡查预算按已授权项目的所属工作区核验公共目录。 */
+    /** 仅用于已核验项目访问权的外部成员，来源必须由项目记录解析。 */
     String projectViewMode(String workspaceId) {
-        // 无归属的历史项目没有工作区目录限制。
         if (!StringUtils.hasText(workspaceId)) return "full";
         OfficeWorkspace workspace = workspaceMapper.selectById(workspaceId);
         if (workspace == null) return "none";
         if (Boolean.TRUE.equals(workspace.getSharedCatalogEnabled())) return "full";
         return catalogAccess.boundFactoryCode(workspaceId) == null ? "none" : "managed";
+    }
+
+    String externalProjectViewMode(String workspaceId) {
+        var workspace = workspaceMapper.selectById(workspaceId);
+        if (workspace == null || !"DEALER".equals(workspace.getWorkspaceType())) return "none";
+        if (Boolean.TRUE.equals(workspace.getSharedCatalogEnabled())) return "full";
+        return catalogAccess.boundFactoryCode(workspaceId) != null ? "managed" : "none";
     }
 
     /** 当前用户是否可见公共库（仅工作区级开关；成员无个人开关）。 */

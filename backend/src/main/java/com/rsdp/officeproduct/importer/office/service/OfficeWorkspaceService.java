@@ -34,7 +34,7 @@ import java.util.stream.Collectors;
 /**
  * 系统管理员创建工作区与主号，主号在自己工作区内开户。
  * 工作区是项目隔离单位（office_design_project.workspace_id），主号角色为 office_user.role='DEALER'。
- * 认证关闭（开发模式）时无法解析"我的工作区"，经销商接口返回明确业务错误；管理员接口沿用放行约定。
+ * 专职数据录入员由系统管理员开通，工作区仅用于记录商品来源。
  */
 @Service
 @RequiredArgsConstructor
@@ -102,7 +102,7 @@ public class OfficeWorkspaceService {
         try {
             userMapper.insert(owner);
         } catch (DuplicateKeyException e) {
-            throw new BusinessException("用户名已存在");
+            throw new BusinessException("账号已存在");
         }
 
         OfficeWorkspace workspace = new OfficeWorkspace();
@@ -129,12 +129,22 @@ public class OfficeWorkspaceService {
         currentUserService.requireAdmin();
         String workspaceType = requireWorkspaceType(requestedType);
         workspaceMapper.lockProductCatalog();
-        OfficeWorkspace workspace = workspaceMapper.selectById(workspaceId);
+        OfficeWorkspace workspace = workspaceMapper.selectOne(new QueryWrapper<OfficeWorkspace>()
+            .eq("workspace_id", workspaceId).last("FOR UPDATE"));
         if (workspace == null) {
             throw new BusinessException("工作区不存在");
         }
         String previousType = workspace.getWorkspaceType();
         if (!workspaceType.equals(previousType)) {
+            if (workspaceMapper.hasDataEntryUsers(workspaceId)) {
+                throw new BusinessException("该工作区仍关联专职数据录入员，变更类型会改变其商品库范围");
+            }
+            if (TYPE_DEALER.equals(previousType) && workspaceMapper.hasTeams(workspaceId)) {
+                throw new BusinessException("经销商仍有小组，请先解散小组再变更工作区类型");
+            }
+            if (TYPE_DEALER.equals(previousType) && workspaceMapper.hasSalespeople(workspaceId)) {
+                throw new BusinessException("请先撤销该经销商的厂家业务员可见范围，再变更工作区类型");
+            }
             int updated = workspaceMapper.update(null, new LambdaUpdateWrapper<OfficeWorkspace>()
                 .eq(OfficeWorkspace::getWorkspaceId, workspaceId)
                 .eq(OfficeWorkspace::getWorkspaceType, previousType)
@@ -143,6 +153,9 @@ public class OfficeWorkspaceService {
             if (updated != 1) {
                 throw new BusinessException("工作区已变更，请刷新后重试");
             }
+            if (TYPE_DEALER.equals(workspaceType)) {
+                userMapper.revokeEmployeeProductEntry(workspaceId);
+            }
             auditService.record("WORKSPACE_TYPE_UPDATED", "WORKSPACE", workspaceId,
                 "before=" + previousType + "; after=" + workspaceType);
             workspace.setWorkspaceType(workspaceType);
@@ -150,24 +163,51 @@ public class OfficeWorkspaceService {
         return toDto(workspace, null);
     }
 
+    public record CreateDataEntryRequest(String workspaceId, String username, String displayName, String password) {}
+
+    /** 仅系统管理员能创建专职账号。与工作区类型切换共用行锁，确保录入范围与来源工作区一致。 */
+    @Transactional
+    public WorkspaceUserDto adminCreateDataEntryUser(CreateDataEntryRequest request) {
+        if (!currentUserService.authEnabled()) throw new AccessDeniedException("开通数据录入员需要登录系统管理员账号");
+        currentUserService.requireAdmin();
+        String type = request != null && StringUtils.hasText(request.workspaceId())
+            ? workspaceMapper.lockWorkspaceType(request.workspaceId()) : null;
+        if (!TYPE_DEALER.equals(type) && !TYPE_FACTORY.equals(type)) {
+            throw new BusinessException("请选择有效的商品来源工作区");
+        }
+        return createAccount(request.workspaceId(), request.username(), request.displayName(), request.password(),
+            OfficeUser.ROLE_DATA_ENTRY, OfficeUser.ROLE_DATA_ENTRY);
+    }
+
     // ---------- 经销商主号：本工作区账号 ----------
 
     public WorkspaceDto myWorkspace() {
-        return toDto(requireOwnedWorkspace(), null);
+        OfficeWorkspace workspace = requireOwnedWorkspace();
+        return toDto(workspace, null, managedUsers(workspace));
     }
 
     public List<WorkspaceUserDto> listWorkspaceUsers() {
         OfficeWorkspace workspace = requireOwnedWorkspace();
-        return userMapper.selectList(new QueryWrapper<OfficeUser>()
-                .eq("workspace_id", workspace.getWorkspaceId()).orderByAsc("created_at"))
+        return userMapper.selectList(managedUsers(workspace).orderByAsc("created_at"))
             .stream().map(this::toUserDto).toList();
+    }
+
+    // 录入员的来源工作区仅供商品落库。历史业务员也只在获分配后的项目候选列表中展示。
+    private QueryWrapper<OfficeUser> managedUsers(OfficeWorkspace workspace) {
+        return new QueryWrapper<OfficeUser>().eq("workspace_id", workspace.getWorkspaceId())
+            .in("role", "DEALER", "USER")
+            .and(q -> q.ne("role", "USER").or().isNull("source").or().ne("source", SOURCE_FACTORY_SALES));
     }
 
     @Transactional
     public void setProductEntry(String userId, boolean enabled) {
         OfficeWorkspace workspace = requireOwnedWorkspace();
+        if (!TYPE_FACTORY.equals(workspaceMapper.lockWorkspaceType(workspace.getWorkspaceId()))) {
+            throw new AccessDeniedException("经销商主号不能分配商品录入权限，请联系系统管理员开通数据录入员");
+        }
         int updated = userMapper.update(null, new UpdateWrapper<OfficeUser>()
             .eq("user_id", userId).eq("workspace_id", workspace.getWorkspaceId()).eq("role", "USER")
+            .and(q -> q.isNull("source").or().ne("source", SOURCE_FACTORY_SALES))
             .set("product_entry_enabled", enabled).set("updated_at", LocalDateTime.now()));
         if (updated != 1) {
             throw new AccessDeniedException("只能修改本工作区普通成员的商品录入权限");
@@ -176,46 +216,55 @@ public class OfficeWorkspaceService {
             "workspace=" + workspace.getWorkspaceId());
     }
 
-    /** 在本工作区内开户：角色固定 USER，来源仅允许经销商员工/厂家业务员（一期不参与鉴权）。 */
+    /** 经销商主号不能通过来源参数创建厂家业务员。 */
     @Transactional
     public WorkspaceUserDto createWorkspaceUser(CreateWorkspaceUserRequest request) {
         OfficeWorkspace workspace = requireOwnedWorkspace();
         if (request == null) {
             throw new BusinessException("用户参数不能为空");
         }
-        String username = requireUsername(request.getUsername());
-        String displayName = requireDisplayName(request.getDisplayName());
-        String password = requirePassword(request.getPassword());
-        String source = StringUtils.hasText(request.getSource())
-            ? request.getSource().trim().toUpperCase() : defaultMemberSource(workspace.getWorkspaceType());
-        if (!SOURCE_DEALER_STAFF.equals(source) && !SOURCE_FACTORY_SALES.equals(source)) {
-            throw new BusinessException("账号来源只能是经销商员工或厂家业务员");
+        if (!TYPE_DEALER.equals(workspace.getWorkspaceType())
+            || (StringUtils.hasText(request.getSource()) && !SOURCE_DEALER_STAFF.equalsIgnoreCase(request.getSource().trim()))) {
+            throw new AccessDeniedException("经销商主号只能开通经销商员工账号，厂家业务员由系统管理员开通");
         }
-        OfficeUser duplicate = userMapper.selectOne(
-            new QueryWrapper<OfficeUser>().eq("username", username).last("limit 1"));
-        if (duplicate != null) {
-            throw new BusinessException("用户名已存在");
-        }
+        return createMember(workspace.getWorkspaceId(), request.getUsername(), request.getDisplayName(),
+            request.getPassword(), SOURCE_DEALER_STAFF);
+    }
+
+    WorkspaceUserDto createMember(String workspaceId, String rawUsername, String rawDisplayName, String rawPassword, String source) {
+        return createAccount(workspaceId, rawUsername, rawDisplayName, rawPassword, "USER", source);
+    }
+
+    private WorkspaceUserDto createAccount(String workspaceId, String rawUsername, String rawDisplayName,
+                                           String rawPassword, String role, String source) {
+        String username = requireUsername(rawUsername);
+        String displayName = requireDisplayName(rawDisplayName);
+        String password = requirePassword(rawPassword);
         LocalDateTime now = LocalDateTime.now();
         OfficeUser user = new OfficeUser();
         user.setUserId("USR-" + UUID.randomUUID().toString().replace("-", ""));
         user.setUsername(username);
         user.setPasswordHash(PasswordHasher.hash(password));
         user.setDisplayName(displayName);
-        user.setRole("USER");
+        user.setRole(role);
         user.setStatus("active");
-        user.setWorkspaceId(workspace.getWorkspaceId());
+        user.setWorkspaceId(workspaceId);
         user.setSource(source);
+        user.setProductEntryEnabled(OfficeUser.ROLE_DATA_ENTRY.equals(role));
         user.setCreatedAt(now);
         user.setUpdatedAt(now);
-        userMapper.insert(user);
+        try {
+            userMapper.insert(user);
+        } catch (DuplicateKeyException e) {
+            throw new BusinessException("账号已存在");
+        }
         auditService.record("ACCOUNT_CREATED", "USER", user.getUserId(),
-            "workspace=" + workspace.getWorkspaceId() + "; username=" + username + "; source=" + source);
+            "workspace=" + workspaceId + "; username=" + username + "; source=" + source);
         return toUserDto(user);
     }
 
     /** 当前登录的经销商主号拥有的工作区；开发模式或非主号明确报错。 */
-    private OfficeWorkspace requireOwnedWorkspace() {
+    OfficeWorkspace requireOwnedWorkspace() {
         if (!currentUserService.authEnabled()) {
             throw new BusinessException("工作区接口需要开启认证并登录经销商主号后使用");
         }
@@ -256,7 +305,7 @@ public class OfficeWorkspaceService {
     private String requireUsername(String username) {
         String value = username == null ? "" : username.trim();
         if (!USERNAME_PATTERN.matcher(value).matches()) {
-            throw new BusinessException("用户名需为 2-32 位字母、数字或 _ . -");
+            throw new BusinessException("账号需为 2-32 位字母、数字或 _ . -");
         }
         return value;
     }
@@ -264,7 +313,10 @@ public class OfficeWorkspaceService {
     private String requireDisplayName(String displayName) {
         String value = displayName == null ? "" : displayName.trim();
         if (!StringUtils.hasText(value)) {
-            throw new BusinessException("显示名称不能为空");
+            throw new BusinessException("用户名不能为空");
+        }
+        if (value.codePointCount(0, value.length()) > 255) {
+            throw new BusinessException("用户名不能超过 255 个字符");
         }
         return value;
     }
@@ -277,6 +329,10 @@ public class OfficeWorkspaceService {
     }
 
     private WorkspaceDto toDto(OfficeWorkspace workspace, OfficeUser owner) {
+        return toDto(workspace, owner, new QueryWrapper<OfficeUser>().eq("workspace_id", workspace.getWorkspaceId()));
+    }
+
+    private WorkspaceDto toDto(OfficeWorkspace workspace, OfficeUser owner, QueryWrapper<OfficeUser> accounts) {
         OfficeUser resolvedOwner = owner != null ? owner : userMapper.selectById(workspace.getOwnerUserId());
         WorkspaceDto dto = new WorkspaceDto();
         dto.setWorkspaceId(workspace.getWorkspaceId());
@@ -287,8 +343,7 @@ public class OfficeWorkspaceService {
         dto.setOwnerUsername(resolvedOwner != null ? resolvedOwner.getUsername() : "");
         dto.setOwnerDisplayName(resolvedOwner != null ? resolvedOwner.getDisplayName() : "");
         dto.setOwnerStatus(resolvedOwner != null ? resolvedOwner.getStatus() : "");
-        dto.setUserCount(userMapper.selectCount(new QueryWrapper<OfficeUser>()
-            .eq("workspace_id", workspace.getWorkspaceId())));
+        dto.setUserCount(userMapper.selectCount(accounts));
         dto.setProjectCount(projectMapper.selectCount(
             new QueryWrapper<OfficeDesignProject>().eq("workspace_id", workspace.getWorkspaceId())));
         dto.setCreatedAt(workspace.getCreatedAt());

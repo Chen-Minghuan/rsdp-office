@@ -98,6 +98,17 @@ public class SchemaInitializer {
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261207_office_product_sync_tombstone.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261204_office_homepage.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261204_office_homepage_case_order.sql"));
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261210_project_member_additions.sql"));
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261210_sales_visibility.sql"));
+            ScriptUtils.executeSqlScript(connection, new EncodedResource(new ClassPathResource("db/migrations/20261211_dealer_teams.sql")), false, false, "--",
+                ScriptUtils.EOF_STATEMENT_SEPARATOR, "/*", "*/");
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261211_dealer_oversight.sql"));
+            ScriptUtils.executeSqlScript(connection, new EncodedResource(new ClassPathResource("db/migrations/20261211_dealer_pricing.sql")), false, false, "--",
+                ScriptUtils.EOF_STATEMENT_SEPARATOR, "/*", "*/");
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261211_revoke_dealer_staff_product_entry.sql"));
+            ScriptUtils.executeSqlScript(connection, new EncodedResource(new ClassPathResource("db/migrations/20261212_project_activity.sql")),
+                false, false, "--", ScriptUtils.EOF_STATEMENT_SEPARATOR, "/*", "*/");
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261212_dealer_pricing_mode.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261212_office_project_requirement_attachment.sql"));
             connection.commit();
             log.info("项目信息表清理完成；设计工作区数据保留");
