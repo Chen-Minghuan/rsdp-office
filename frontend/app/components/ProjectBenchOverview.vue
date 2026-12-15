@@ -1,16 +1,18 @@
 <script setup lang="ts">
+import type { ZoneObject } from '~/types/office'
 import type { ProjectBudget, ProjectReferenceImage, WorkspaceProject } from '~/types/workspace'
 import projectReferenceCover from '~/assets/project-reference-cover.png'
 import floorPlanPlaceholder from '~/assets/floor-plan-placeholder.svg'
 import { drawingMatchesPlan } from '~/utils/drawingContext'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
-import { projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
+import { projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
 
 const props = defineProps<{ project: WorkspaceProject; floorId: string }>()
 const store = useOfficeStore()
+const router = useRouter()
 const loadedBudget = ref<ProjectBudget>()
 const { storageScope, user } = useAuth()
 const budgetApi = useWorkspaceApi()
@@ -20,6 +22,16 @@ const referenceSaveError = ref('')
 /** 仅具有项目 EDIT 权限的成员可上传/删除楼层参考图，只读成员不显示编辑入口。 */
 const canEditProject = computed(() => !props.project.auditView && (!authEnabled || user.value?.role === 'DEALER'
   || projectPermissionsFor(props.project, user.value?.userId).includes('EDIT')))
+const upload = useFloorDrawingUpload({
+  canEdit: canEditProject,
+  auditView: computed(() => props.project.auditView === true),
+  autoRecognize: true,
+  autoApplyRecognition: true,
+})
+/** 当前楼层已有图纸，或识别成功后，上传按钮改为展示正在使用的图纸名称。 */
+const currentDrawingName = computed(() => upload.currentFile?.name
+  || (upload.recognitionResult && !upload.hasRunningResult && upload.recognitionResult.status !== 'failed'
+    ? upload.recognitionResult.sourceName || '' : ''))
 
 /** 楼层级参考图：按当前项目与楼层区分，整体替换保存，成功后回写工作区缓存。 */
 const floorReferences = computed(() => props.project.floors.find(floor => floor.floorId === props.floorId)?.referenceImages ?? [])
@@ -175,6 +187,50 @@ function roomRoute(zoneId: string) {
     query: { floorId: props.floorId, zoneId, ...(!store.layoutEntryBlocker ? { mode: 'design', view: 'products' } : {}) },
   }
 }
+
+function openRoom(zoneId: string) {
+  // 空间列表点击进入整层空间核对画布并选中目标空间；不携带 mode=design，避免只渲染当前空间。
+  store.setActiveZone(zoneId)
+  return router.push({ path: '/canvas', query: { floorId: props.floorId } })
+}
+
+const confirmingReviewId = ref<string | null>(null)
+const spaceActionError = ref('')
+const reviewActionBlocked = computed(() => !!confirmingReviewId.value)
+watch([() => props.project.projectId, () => props.floorId, storageScope], () => {
+  confirmingReviewId.value = null
+  spaceActionError.value = ''
+})
+
+function renameRoom(zoneId: string, name: string) {
+  if (!canEditProject.value) return
+  const zone = store.zones.find(item => item.id === zoneId)
+  if (!zone || !name || name === zone.name) return
+  store.updateObject(zone.id, { name } as Partial<ZoneObject>)
+}
+
+function deleteRoom(zoneId: string) {
+  if (!canEditProject.value) return
+  store.deleteZone(zoneId)
+}
+
+async function confirmRoomReview(zone: ZoneObject) {
+  if (!canEditProject.value || reviewActionBlocked.value) return
+  const projectId = props.project.projectId
+  const floorId = props.floorId
+  spaceActionError.value = ''
+  confirmingReviewId.value = zone.id
+  try {
+    const applied = await store.confirmSpaceReview(zone.id)
+    if (props.project.projectId !== projectId || props.floorId !== floorId) return
+    if (!applied) spaceActionError.value = '画布已有后续编辑，请重新复核'
+  } catch (cause) {
+    if (props.project.projectId !== projectId || props.floorId !== floorId) return
+    spaceActionError.value = cause instanceof Error ? cause.message : '复核确认失败，请稍后重试'
+  } finally {
+    if (props.project.projectId === projectId && props.floorId === floorId) confirmingReviewId.value = null
+  }
+}
 </script>
 
 <template>
@@ -277,16 +333,47 @@ function roomRoute(zoneId: string) {
           <p v-else class="preview-message">当前楼层暂无空间。可上传图纸识别，或前往空间设计进行手绘。</p>
           </div>
           <aside class="min-w-0 self-stretch" aria-label="楼层图纸上传">
-            <button type="button" aria-label="上传楼层图纸" data-testid="floor-drawing-upload-entry"
-              class="drawing-upload-panel block w-full cursor-pointer overflow-hidden rounded-xl border border-neutral-300 bg-white text-center text-neutral-900 transition-colors active:border-[#693299]"
-              @click="navigateTo(projectDrawingRoute(floorId))">
-              <span class="flex flex-col items-center px-4 pb-5 pt-5">
-                <span class="text-2xl font-bold leading-tight tracking-wide">平面图</span>
-                <span class="mt-2 text-sm font-bold leading-5">点击或拖放以更换图纸</span>
-                <span class="text-xs leading-5">一次只能上传一张图纸（&lt;10mb）</span>
-                <span class="text-xs leading-5">支持PDF、PNG、JPG、DWG、DXF</span>
-              </span>
-            </button>
+            <div class="rounded-2xl border border-line bg-white p-4">
+              <FloorDrawingUploadPanel :upload="upload" :can-edit="canEditProject" :show-recognize-button="false" bar-only>
+                <template #trigger="{ openFilePicker, busy, editable, recognizing, progressPercent, progressStage }">
+                  <button type="button" aria-label="上传楼层图纸" data-testid="floor-drawing-upload-entry"
+                    :disabled="!editable || busy"
+                    class="drawing-upload-panel block w-full cursor-pointer overflow-hidden rounded-xl border border-neutral-300 bg-white text-center text-neutral-900 transition-colors active:border-[#693299] disabled:cursor-not-allowed disabled:opacity-60"
+                    @click="openFilePicker">
+                    <span v-if="recognizing" class="flex flex-col items-center px-4 pb-5 pt-5">
+                      <span class="text-2xl font-bold leading-tight tracking-wide">正在识别</span>
+                      <span class="mt-2 text-sm font-bold leading-5">
+                        <span data-testid="overview-recognition-stage">{{ progressStage }}</span>
+                        <span data-testid="overview-recognition-percent" class="ml-1 tabular-nums">{{ progressPercent }}%</span>
+                      </span>
+                    </span>
+                    <span v-else-if="currentDrawingName" class="flex flex-col items-center px-4 pb-5 pt-5">
+                      <span class="text-2xl font-bold leading-tight tracking-wide">当前图纸</span>
+                      <span :title="currentDrawingName" data-testid="overview-current-drawing-name"
+                        class="mx-auto mt-2 block w-full max-w-[12rem] truncate text-sm font-bold leading-5">{{ currentDrawingName }}</span>
+                    </span>
+                    <span v-else class="flex flex-col items-center px-4 pb-5 pt-5">
+                      <span class="text-2xl font-bold leading-tight tracking-wide">平面图</span>
+                      <span class="mt-2 text-sm font-bold leading-5">点击或拖放以更换图纸</span>
+                      <span class="text-xs leading-5">一次只能上传一张图纸（&lt;10mb）</span>
+                      <span class="text-xs leading-5">支持PDF、PNG、JPG、DWG、DXF</span>
+                    </span>
+                  </button>
+                </template>
+              </FloorDrawingUploadPanel>
+              <OfficeCanvasReviewRoomList
+                class="mt-3 border-t border-line pt-1"
+                :zones="store.zones"
+                :readonly="!canEditProject"
+                :confirming-review-id="confirmingReviewId"
+                :review-action-blocked="reviewActionBlocked"
+                @select="openRoom"
+                @rename="renameRoom"
+                @delete="deleteRoom"
+                @confirm="confirmRoomReview"
+              />
+              <p v-if="spaceActionError" role="alert" class="mt-1 text-xs text-red-700">{{ spaceActionError }}</p>
+            </div>
           </aside>
         </div>
       </div>

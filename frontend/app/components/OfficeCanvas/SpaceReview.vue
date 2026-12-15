@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import SpatialCanvas from './SpatialCanvas.vue'
 import CanvasLayerMenu from './CanvasLayerMenu.vue'
+import ReviewRoomList from './ReviewRoomList.vue'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { productSchemeRoute, projectDrawingRoute } from '~/utils/projectBenchRoutes'
 import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
-import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneReviewMessage } from '~/utils/spatial/review'
+import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem } from '~/utils/spatial/review'
 import { formatConfirmAllReviewMessage } from '~/utils/spaceReviewMessage'
 import { fitCameraToBoundsBySystem, toScreen } from '~/utils/spatial/camera'
 import { CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
@@ -15,7 +16,6 @@ import { snapPointToAxisGuides, transformContour } from '~/utils/spatial/contour
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { ZONE_TYPES } from '~/utils/sample'
-import { SPACE_ERROR_COLOR, spaceCategoryColor } from '~/utils/spatial/spaceColors'
 import type { SketchShapeKind } from '~/utils/spatial/geometry'
 import type { NotifyDisplayPlacement, NotifyType } from '~/composables/useNotify'
 
@@ -26,7 +26,7 @@ const workspace = useWorkspaceStore()
 const { storageScope } = useAuth()
 const selectedId = ref<string | null>(store.activeZoneId)
 const focusedZoneId = ref<string | null>(null)
-const tool = ref('select'), temporaryPanning = ref(false), showAllSpaces = ref(false)
+const tool = ref('select'), temporaryPanning = ref(false)
 /** GEOM-014 合并/剔除两步点选：第一项为保留/被裁剪空间。 */
 const booleanPicks = ref<string[]>([])
 const showUnderlay = ref(true), showOutline = ref(true), showDimensions = ref(true), showOriginal = ref(false)
@@ -56,7 +56,6 @@ const cameraTouched = ref(false)
 const shiftPressed = ref(false)
 const tracing = ref<{ zoneId: string; points: Array<{ x: number; y: number }> } | null>(null)
 const sketching = ref<{ points: Array<{ x: number; y: number }> } | null>(null)
-const renamingId = ref<string | null>(null), renameDraft = ref('')
 const labelEditing = ref(false)
 const labelName = ref(''), labelCategory = ref<ZoneObject['zoneType']>('OPEN_OFFICE')
 const labelWidth = ref<number | null>(null), labelDepth = ref<number | null>(null)
@@ -129,7 +128,6 @@ watch(readOnly, value => {
   cancelSketch()
   cancelBoolean()
   cancelInteraction()
-  renamingId.value = null
   tool.value = 'select'
 })
 watch(pointCollecting, collecting => { if (collecting) layerMenuOpen.value = false })
@@ -231,45 +229,14 @@ function withCalibrationHint(blocker: string | null) {
 /** 模板可以保留待修正的空间重叠；排版仍须通过复核门禁。 */
 const templateBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.templateGeometryBlocker))
 const advanceBlocker = computed(() => interactionBlocker.value || withCalibrationHint(readOnly.value ? store.layoutEntryBlocker : store.layoutBlocker))
-const displayedZones = computed(() => showAllSpaces.value ? zones.value : zones.value.slice(0, 6))
 const geometryProblems = computed(() => new Map(zones.value.map(zone => [zone.id, zoneGeometryProblem(zone, zones.value)])))
 const problemSpaceIds = computed(() => [...geometryProblems.value].filter(([, reason]) => reason).map(([id]) => id))
 function reviewSource(zone: ZoneObject) {
   return zone.reviewConfirmation?.status === 'CONFIRMED' ? zone.reviewConfirmation.confirmSource || 'MANUAL' : null
 }
-function status(zone: ZoneObject) {
-  if (geometryProblems.value.get(zone.id)) return '需修正'
-  if (zone.reviewUnit !== 'mm') return '待校准'
-  const source = reviewSource(zone)
-  if (source) return source === 'SYSTEM_AUTO' ? '系统已核验' : '可用'
-  return zone.reviewConfirmation?.status === 'STALE' ? '复核失效' : '待复核'
-}
-function statusClass(zone: ZoneObject) {
-  const label = status(zone)
-  if (label === '需修正') return 'error'
-  return label === '可用' || label === '系统已核验' ? 'verified' : 'pending'
-}
-function roomSwatchStyle(zone: ZoneObject) {
-  const colors = geometryProblems.value.get(zone.id) ? SPACE_ERROR_COLOR : spaceCategoryColor(zone.zoneType)
-  return { background: colors.fill, borderColor: colors.stroke }
-}
-/** 阻断原因（几何/边界重叠）与提示性信息（继承修正/识别来源）共用同一行展示；未校准状态由顶部校准栏统一提示。 */
-function reviewHint(zone: ZoneObject) {
-  const geomProblem = geometryProblems.value.get(zone.id)
-  if (geomProblem) return geomProblem
-  if (zone.reviewUnit !== 'mm') return null
-  return zoneReviewMessage(zone, zones.value)
-}
-function canConfirmReview(zone: ZoneObject) {
-  return !readOnly.value && zone.reviewUnit === 'mm' && !geometryProblems.value.get(zone.id) && reviewSource(zone) !== 'MANUAL'
-}
-function reviewActionLabel(zone: ZoneObject) {
-  if (reviewSource(zone) === 'SYSTEM_AUTO') return `人工确认复核 ${zone.name}`
-  return `${zone.reviewConfirmation?.status === 'STALE' ? '重新确认复核' : '确认复核'} ${zone.name}`
-}
 const reviewActionBlocked = computed(() => !!confirmingReviewId.value || confirmingAll.value || advancingLayout.value || !!interactionBlocker.value)
 async function confirmReview(zone: ZoneObject) {
-  if (!canConfirmReview(zone) || reviewActionBlocked.value) return
+  if (readOnly.value || reviewActionBlocked.value) return
   const context = reviewContextVersion
   confirmingReviewId.value = zone.id
   try {
@@ -318,14 +285,12 @@ function showReviewSummary(
   }
 }
 
-/** 用途区域标签（开放办公区/会议室等），未知类型回退原始值。 */
-function zoneTypeLabel(type: string | undefined) {
-  return ZONE_TYPES.find(([value]) => value === type)?.[1] || type || '未设置用途'
-}
-function dimensions(zone: ZoneObject) {
-  if (zone.reviewUnit !== 'mm') return '尺寸待校准'
-  const metrics = zoneMeasurements(zone)
-  return metrics.width && metrics.depth ? Math.round(metrics.width).toLocaleString() + ' × ' + Math.round(metrics.depth).toLocaleString() + ' mm' : '轮廓待补充'
+function renameRoom(zoneId: string, name: string) {
+  if (readOnly.value) return
+  const zone = store.zones.find(item => item.id === zoneId)
+  if (!zone || !name || name === zone.name) return
+  store.updateObject(zone.id, { name } as Partial<ZoneObject>)
+  notify(`已重命名为「${name}」`, { type: 'success' })
 }
 const pendingCount = computed(() => store.pendingReviewZones.length)
 const manualReviewCount = computed(() => store.zones.filter(zone => reviewSource(zone) !== 'MANUAL'
@@ -687,21 +652,6 @@ function applySketch() {
   const points = draft.points
   if (points.length > 3 && Math.hypot(points[0]!.x - points.at(-1)!.x, points[0]!.y - points.at(-1)!.y) * camera.value.zoom < 8) points.pop()
   saveSketchRing(points.map((point): [number, number] => [point.x, point.y]), false)
-}
-function startRoomRename(zone: ZoneObject) {
-  if (readOnly.value || tracing.value || calibrating.value || sketching.value) return
-  renamingId.value = zone.id
-  renameDraft.value = zone.name
-  nextTick(() => (document.querySelector('.review-room-rename-form input') as HTMLInputElement | null)?.focus())
-}
-function commitRoomRename(zoneId: string) {
-  if (readOnly.value) { renamingId.value = null; return }
-  if (renamingId.value !== zoneId) return
-  renamingId.value = null
-  const zone = store.zones.find(item => item.id === zoneId), trimmed = renameDraft.value.trim()
-  if (!zone || !trimmed || trimmed === zone.name) return
-  store.updateObject(zone.id, { name: trimmed } as Partial<ZoneObject>)
-  notify(`已重命名为「${trimmed}」`, { type: 'success' })
 }
 /** 点画布上选中空间的名称标签：就地改名称、用途与矩形尺寸。 */
 function onSpaceLabel(zoneId: string) {
@@ -1152,32 +1102,10 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
       </section>
       <aside class="review-rooms review-panel">
         <div class="review-requirements"><CustomerRequirementsBlock /></div>
-        <div class="review-room-list">
-          <div class="section-heading"><h4>识别空间</h4><small>{{ zones.length }} 个</small></div>
-          <div v-for="zone in displayedZones" :key="zone.id" class="review-room-item" :class="{ selected: zone.id === selectedId }">
-            <form v-if="renamingId === zone.id" class="review-room-rename-form" @submit.prevent="commitRoomRename(zone.id)">
-              <input v-model="renameDraft" :aria-label="'重命名空间 ' + zone.name" maxlength="40" @blur="commitRoomRename(zone.id)" @keydown.esc.prevent="renamingId = null">
-            </form>
-            <div v-else class="review-room-card" :class="{ selected: zone.id === selectedId, 'has-problem': geometryProblems.get(zone.id) }" role="button" tabindex="0" :aria-pressed="zone.id === selectedId" :aria-label="'选择空间 ' + zone.name" @click="selectSpace(zone.id)" @keydown.enter.prevent="selectSpace(zone.id)" @keydown.space.prevent="selectSpace(zone.id)">
-              <div>
-                <span class="review-room-title">
-                  <i class="review-room-swatch" :style="roomSwatchStyle(zone)" aria-hidden="true"></i>
-                  <strong class="review-room-name" :title="readOnly ? zone.name : '点击改名：' + zone.name" @click.stop="!readOnly && startRoomRename(zone)">{{ zone.name }}</strong>
-                </span>
-                <span class="review-badge" :class="statusClass(zone)" :data-review-confirm="zone.reviewConfirmation?.status || null" :data-review-source="reviewSource(zone)">{{ status(zone) }}</span>
-              </div>
-              <div><small class="review-room-use">{{ zoneTypeLabel(zone.zoneType) }}</small><small class="review-room-dims" :title="dimensions(zone)">{{ dimensions(zone) }}</small><small class="review-room-area">{{ zoneMeasurements(zone).area?.toFixed(1) ?? '—' }} m²</small></div>
-              <small v-if="reviewHint(zone)" class="review-room-hint" :title="reviewHint(zone) || undefined">{{ reviewHint(zone) }}</small>
-              <button v-if="canConfirmReview(zone)" class="review-confirm-button" type="button" :disabled="reviewActionBlocked" :aria-label="reviewActionLabel(zone)" :data-tip="confirmingReviewId === zone.id ? '确认中…' : '确认该空间轮廓、尺寸与比例已人工核对'" :data-testid="'confirm-review-' + zone.id" @click.stop="confirmReview(zone)"><AppIcon name="check" size="3" /></button>
-              <button v-if="!readOnly" class="review-room-delete" type="button" :disabled="!!tracing || calibrating" :aria-label="'删除空间 ' + zone.name" data-tip="删除空间" @click.stop="deleteSpace(zone.id)"><AppIcon name="close" size="3" /></button>
-            </div>
-          </div>
-          <button v-if="zones.length > 6" class="show-more-rooms" @click="showAllSpaces = !showAllSpaces">{{ showAllSpaces ? '收起空间列表 ↑' : '查看其余 ' + (zones.length - 6) + ' 个空间 ↓' }}</button>
-          <template v-if="!zones.length">
-            <p class="inspector-hint">{{ readOnly ? '暂无空间。' : '暂无空间：上传图纸识别，或直接手动画区。' }}</p>
-            <button v-if="!readOnly" class="review-sketch-button" type="button" data-testid="sketch-start" @click="startSketch">手动画新空间</button>
-          </template>
-        </div>
+        <ReviewRoomList :zones="zones" :selected-id="selectedId" :readonly="readOnly" :confirming-review-id="confirmingReviewId"
+          :review-action-blocked="reviewActionBlocked" :rename-blocked="!!tracing || calibrating || sketching"
+          :delete-disabled="!!tracing || calibrating" show-sketch
+          @select="selectSpace" @confirm="confirmReview" @delete="deleteSpace" @rename="renameRoom" @sketch="startSketch" />
         <div class="review-room-actions">
           <button v-if="!readOnly || !!store.spaceTemplate" class="template-workbench-button" :aria-disabled="!!templateBlocker" :title="templateBlocker || undefined" data-testid="template-workbench" @click="onTemplateWorkbench">{{ store.spaceTemplate ? '查看空间模板' : '生成空间模板' }}</button>
           <button v-if="!readOnly && manualReviewCount" class="review-all-button" type="button" :disabled="reviewActionBlocked" title="确认已人工核对全层空间；无法确认的空间会列出原因" data-testid="confirm-all-review" @click="confirmAllReviews">{{ confirmingAll ? '复核确认中…' : '一键复核（' + manualReviewCount + '）' }}</button>
@@ -1187,5 +1115,3 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
     <SpaceTemplateDialog v-if="showTemplate" @close="showTemplate = false" @locate="locateSpace" @layout="zoneId => router.push(productSchemeRoute(workspace.currentFloorId, zoneId, { renderExperiment: route.query.renderExperiment }))" />
   </div>
 </template>
-
-<style src="~/assets/css/space-review.css"></style>

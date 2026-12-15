@@ -38,7 +38,11 @@ const legacyDraft = {
 async function openProject(page, projectName, floorName) {
   const projects = page.getByRole('region', { name: '项目列表', exact: true })
   await projects.getByRole('button', { name: `进入项目 ${projectName}`, exact: true }).first().click()
-  await page.getByRole('button', { name: '上传楼层图纸', exact: true }).click()
+  await page.evaluate(async () => {
+    const app = document.querySelector('#__nuxt').__vue_app__
+    const floorId = new URL(location.href).searchParams.get('floorId') || app.config.globalProperties.$pinia._s.get('workspace').currentFloorId
+    await app.config.globalProperties.$router.push({ path: '/workspace/project-bench', query: { view: 'drawing', floorId } })
+  })
   await page.getByRole('heading', { name: `${floorName} · 图纸与绘图`, exact: true }).waitFor()
 }
 

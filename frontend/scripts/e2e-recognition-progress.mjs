@@ -236,7 +236,11 @@ try {
   lateRelease.resolve()
   lateRelease = null
   await projectList.getByRole('button', { name: '进入项目 识别进度测试项目', exact: true }).first().click()
-  await page.getByRole('button', { name: '上传楼层图纸', exact: true }).click()
+  await page.evaluate(async () => {
+    const app = document.querySelector('#__nuxt').__vue_app__
+    const floorId = new URL(location.href).searchParams.get('floorId') || app.config.globalProperties.$pinia._s.get('workspace').currentFloorId
+    await app.config.globalProperties.$router.push({ path: '/workspace/project-bench', query: { view: 'drawing', floorId } })
+  })
   await page.getByText('正在识别空间', { exact: true }).waitFor()
   status = 'awaiting_confirm'
   stage = 'DONE'

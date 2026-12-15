@@ -1,0 +1,509 @@
+import type { ProjectFile } from '~/types/office'
+import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
+import { drawingFileDescriptor, drawingFileKind } from '~/utils/drawingUpload'
+import { deleteFloorFile, loadFloorFile, persistFloorFile } from '~/utils/floorFileStorage'
+import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
+import { sameOriginAssetUrl } from '~/utils/apiBase'
+import { createUuid } from '~/utils/uuid'
+
+/**
+ * 当前楼层的图纸上传与识别流程，项目总览和「图纸与绘图」页共用。
+ * 原图保存在当前楼层的 IndexedDB 中，识别任务可在页面切换或刷新后通过 sessionStorage 恢复。
+ */
+export function useFloorDrawingUpload(options: {
+  canEdit: Ref<boolean>
+  auditView: Ref<boolean>
+  autoRecognize?: boolean
+  autoApplyRecognition?: boolean
+}) {
+  const store = useOfficeStore()
+  const api = useOfficeApi()
+  const auth = useAuth()
+  const floorPlanApi = useFloorPlanApi()
+
+  const state = reactive({
+    isUploading: false,
+    isApplying: false,
+    isParsing: false,
+    uploadError: null as string | null,
+    parseError: null as string | null,
+    recognitionResult: null as FloorPlanAnalysisResponse | null,
+    activeFile: null as string | null,
+    recognitionSource: null as 'cad' | 'vision' | null,
+    analysisId: null as string | null,
+    pdfPages: {} as Record<string, number>,
+    trackingPaused: false,
+    localPreviewUrl: null as string | null,
+  })
+
+  const fileMap = new Map<string, File>()
+  let recognitionSequence = 0
+  let recognitionPoll: ReturnType<typeof setTimeout> | undefined
+  let recognitionQuery: AbortController | null = null
+  let disposed = false
+
+  const taskStorageKey = () => `rsdp-office-recognition-task-v1:${auth.storageScope.value}:${api.projectId}`
+
+  type RecognitionTask = {
+    analysisId: string
+    name: string
+    size: number
+    drawingId?: string
+    projectId: string
+    pageNumber: number
+    source: 'cad' | 'vision'
+    trackingPaused?: boolean
+  }
+
+  function revokeLocalPreview() {
+    if (state.localPreviewUrl) {
+      URL.revokeObjectURL(state.localPreviewUrl)
+      state.localPreviewUrl = null
+    }
+  }
+
+  function syncLocalPreview() {
+    revokeLocalPreview()
+    const current = store.files[0]
+    if (!current || drawingFileKind(current.name) !== 'IMAGE') return
+    const raw = fileMap.get(current.name)
+    if (raw) state.localPreviewUrl = URL.createObjectURL(raw)
+  }
+
+  function stopRecognitionPolling() {
+    recognitionSequence++
+    clearTimeout(recognitionPoll)
+    recognitionPoll = undefined
+    recognitionQuery?.abort()
+    recognitionQuery = null
+  }
+
+  function forgetRecognitionTask() {
+    stopRecognitionPolling()
+    state.trackingPaused = false
+    sessionStorage.removeItem(taskStorageKey())
+  }
+
+  function resetRecognitionView() {
+    state.activeFile = null
+    state.recognitionResult = null
+    state.recognitionSource = null
+    state.analysisId = null
+    state.parseError = null
+  }
+
+  const currentFile = computed(() => store.files[0] ?? null)
+
+  const hasRunningResult = computed(() => recognitionRunning(state.recognitionResult))
+  const hasPendingTask = computed(() => !!state.analysisId && (!state.recognitionResult || hasRunningResult.value))
+  const canStopTracking = computed(() => options.canEdit.value && state.isParsing && hasPendingTask.value)
+  const canResumeTracking = computed(() => !state.isParsing && hasPendingTask.value
+    && (state.trackingPaused || !!state.parseError))
+  const busy = computed(() => state.isParsing || state.isUploading || state.isApplying)
+
+  const totalRecognizedRooms = computed(() => {
+    if (!state.recognitionResult || hasRunningResult.value || state.recognitionResult.status === 'failed') return 0
+    return (state.recognitionResult.rooms?.length || 0) + (state.recognitionResult.unnamedRegions?.length || 0)
+  })
+
+  const activeTrace = computed(() => {
+    const plan = store.floorPlan
+    return plan?.inputMode === 'manual' && plan.analysisId.startsWith('TRACE-')
+      && drawingMatchesPlan(store.files[0], plan)
+  })
+
+  const canOpenCurrentDrawing = computed(() => {
+    const drawing = store.files[0]
+    if (options.auditView.value) return store.initialized && drawingMatchesPlan(drawing, store.floorPlan)
+    return !state.isUploading && !state.isApplying && (!state.isParsing || !!state.analysisId)
+      && (!!drawing?.analysisId || drawingMatchesPlan(drawing, store.floorPlan))
+  })
+
+  const canApplyRecognition = computed(() => options.canEdit.value && !!currentFile.value?.analysisId
+    && currentFile.value.analysisId === state.analysisId && !!state.recognitionResult
+    && !hasRunningResult.value && state.recognitionResult.status !== 'failed' && !state.isApplying)
+
+  async function pollRecognition(id: string, ticket: number) {
+    if (disposed || ticket !== recognitionSequence || state.analysisId !== id) return
+    recognitionPoll = undefined
+    const floorId = api.projectId
+    const generation = auth.sessionGeneration.value
+    const isCurrent = () => !disposed && ticket === recognitionSequence && state.analysisId === id
+      && api.projectId === floorId && auth.sessionGeneration.value === generation
+    const auditing = options.auditView.value
+    const controller = new AbortController()
+    recognitionQuery = controller
+    try {
+      const detail = await floorPlanApi.getFloorPlan(id, undefined, controller.signal)
+      if (!isCurrent()) return
+      if (detail.analysisId !== id || (detail.projectId && detail.projectId !== floorId)) {
+        throw new Error('识别结果与当前楼层图纸不一致')
+      }
+      state.recognitionResult = detail
+      if (detail.status === 'failed') {
+        state.parseError = detail.errorMessage || '图纸识别失败'
+        state.isParsing = false
+        if (!auditing) sessionStorage.removeItem(taskStorageKey())
+        return
+      }
+      if (recognitionRunning(detail)) {
+        recognitionPoll = setTimeout(() => pollRecognition(id, ticket), 1000)
+      } else {
+        state.isParsing = false
+        if (!auditing) sessionStorage.removeItem(taskStorageKey())
+        if (options.autoApplyRecognition && !auditing) void applyRecognitionToCanvas()
+      }
+    } catch (error) {
+      if (!isCurrent()) return
+      state.parseError = (error instanceof Error ? error.message : '任务查询失败') + '；可继续查询，无需重新识别。'
+      state.isParsing = false
+    } finally {
+      if (recognitionQuery === controller) recognitionQuery = null
+    }
+  }
+
+  function setTrackingPaused(paused: boolean) {
+    state.trackingPaused = paused
+    if (!options.canEdit.value) return
+    const key = taskStorageKey()
+    try {
+      const task = JSON.parse(sessionStorage.getItem(key) || 'null')
+      if (task && task.analysisId === state.analysisId) {
+        sessionStorage.setItem(key, JSON.stringify({ ...task, trackingPaused: paused }))
+      }
+    } catch { /* The current view can stop or resume even if session storage is unavailable. */ }
+  }
+
+  function resumeRecognition() {
+    if (!state.analysisId) return
+    stopRecognitionPolling()
+    if (state.trackingPaused) setTrackingPaused(false)
+    state.parseError = null
+    state.isParsing = true
+    void pollRecognition(state.analysisId, recognitionSequence)
+  }
+
+  const savedAuditAnalysisId = computed(() => {
+    const drawing = store.files[0]
+    if (!drawing) return undefined
+    if (drawing.analysisId) return drawing.analysisId
+    const plan = store.floorPlan
+    if (!drawing.drawingId && plan?.inputMode !== 'manual' && drawingMatchesPlan(drawing, plan)) return plan?.analysisId
+  })
+
+  onMounted(() => {
+    watch([options.auditView, () => store.initialized, () => api.projectId, savedAuditAnalysisId],
+      ([audit, ready, floorId, id]) => {
+        if (!audit) return
+        stopRecognitionPolling()
+        state.recognitionResult = null
+        state.parseError = null
+        state.isParsing = false
+        state.analysisId = ready && floorId === store.workspaceId ? id ?? null : null
+        if (!state.analysisId) return
+        const plan = store.floorPlan
+        if (plan?.analysisId === state.analysisId && (!plan.projectId || plan.projectId === floorId)
+          && !recognitionRunning(plan) && plan.status !== 'failed') {
+          state.recognitionResult = plan
+          return
+        }
+        resumeRecognition()
+      }, { immediate: true })
+
+    watch([() => store.initialized, options.canEdit], ([ready, editable]) => {
+      if (!ready || !editable || state.isParsing) return
+      const drawing = store.files[0]
+      const floorId = api.projectId
+      if (!drawing || drawing.mock || !floorId || store.workspaceId !== floorId) return
+      const key = taskStorageKey()
+      let stored: RecognitionTask | null = null
+      try {
+        stored = JSON.parse(sessionStorage.getItem(key) || 'null')
+      } catch { /* A saved drawing can still supply the current task. */ }
+      const storedMatches = !!stored?.analysisId && stored.projectId === floorId && stored.name === drawing.name
+        && stored.size === drawing.size && (!stored.drawingId || stored.drawingId === drawing.drawingId)
+        && (!drawing.analysisId || drawing.analysisId === stored.analysisId)
+      const task: RecognitionTask | null = storedMatches ? stored : drawing.analysisId ? {
+        analysisId: drawing.analysisId, name: drawing.name, size: drawing.size, drawingId: drawing.drawingId,
+        projectId: floorId, pageNumber: drawing.analysisPageNumber ?? 1,
+        source: drawingFileKind(drawing.name) === 'CAD' ? 'cad' : 'vision',
+      } : null
+      if (!task) return
+      if (storedMatches && (!drawing.drawingId || drawing.analysisId !== task.analysisId)) {
+        const bound = { ...drawing, drawingId: drawing.drawingId || createUuid(), analysisId: task.analysisId, analysisPageNumber: task.pageNumber }
+        store.$patch({ files: [bound] })
+        store.schedulePersist()
+        task.drawingId = bound.drawingId
+      }
+      state.activeFile = task.name
+      state.pdfPages[task.name] = task.pageNumber
+      state.analysisId = task.analysisId
+      state.recognitionSource = task.source
+      state.trackingPaused = task.trackingPaused === true
+      const plan = store.floorPlan
+      if (!storedMatches && plan?.analysisId === task.analysisId && !recognitionRunning(plan) && plan.status !== 'failed') {
+        state.recognitionResult = plan
+        return
+      }
+      try { sessionStorage.setItem(key, JSON.stringify(task)) } catch { /* In-memory tracking is still available. */ }
+      if (!state.trackingPaused) resumeRecognition()
+    }, { immediate: true })
+
+    watch([options.canEdit, () => store.initialized, () => store.files[0]], async ([editable, ready, drawing], _, onCleanup) => {
+      if (!editable || !ready || !drawing || drawing.mock || drawingFileKind(drawing.name) !== 'IMAGE') {
+        revokeLocalPreview()
+        return
+      }
+      if (fileMap.has(drawing.name) && state.localPreviewUrl) return
+      let cancelled = false
+      onCleanup(() => { cancelled = true })
+      try {
+        const restored = await loadFloorFile(drawing.name, auth.storageScope.value, api.projectId, drawing.drawingId)
+        if (disposed || cancelled || !restored) return
+        fileMap.set(drawing.name, restored)
+        syncLocalPreview()
+      } catch { /* Saved recognition and trace previews remain available. */ }
+    }, { immediate: true })
+  })
+
+  onBeforeUnmount(() => {
+    disposed = true
+    stopRecognitionPolling()
+    revokeLocalPreview()
+  })
+
+  async function acceptDrawing(list: FileList | null) {
+    if (!options.canEdit.value || !list?.length || busy.value) return
+    state.uploadError = null
+    if (list.length !== 1) {
+      state.uploadError = '一次只能上传一张图纸，请只选择一个文件。'
+      return
+    }
+    const file = list[0]!
+    state.isUploading = true
+    let drawing: ProjectFile | undefined
+    try {
+      drawing = drawingFileDescriptor(file)
+      forgetRecognitionTask()
+      store.$patch({ files: [drawing] })
+      store.schedulePersist()
+      fileMap.clear()
+      fileMap.set(file.name, file)
+      syncLocalPreview()
+      resetRecognitionView()
+      for (const name of Object.keys(state.pdfPages)) delete state.pdfPages[name]
+      await persistFloorFile(file, auth.storageScope.value, api.projectId, drawing.drawingId)
+    } catch (error) {
+      state.uploadError = error instanceof Error ? error.message : '上传图纸失败'
+    } finally {
+      state.isUploading = false
+    }
+    if (drawing && options.autoRecognize && options.canEdit.value && !state.uploadError
+      && store.files[0]?.drawingId === drawing.drawingId) {
+      await recognizeFile(drawing)
+    }
+  }
+
+  async function onDrop(e: DragEvent) {
+    if (!options.canEdit.value) return
+    await acceptDrawing(e.dataTransfer?.files || null)
+  }
+
+  async function removeFile(name: string) {
+    if (!options.canEdit.value || busy.value) return
+    state.isUploading = true
+    state.uploadError = null
+    try {
+      const drawingId = store.files.find(file => file.name === name)?.drawingId
+      forgetRecognitionTask()
+      store.removeFile(name)
+      fileMap.delete(name)
+      syncLocalPreview()
+      if (state.activeFile === name) resetRecognitionView()
+      await deleteFloorFile(name, auth.storageScope.value, api.projectId, drawingId)
+    } finally {
+      state.isUploading = false
+    }
+  }
+
+  async function recognizeFile(file: ProjectFile) {
+    if (!options.canEdit.value || busy.value || hasPendingTask.value) return
+    if (auth.sessionChangePending.value) {
+      state.parseError = '正在核对登录账号，请稍候重试。'
+      return
+    }
+    const floorId = api.projectId
+    const scope = auth.storageScope.value
+    const generation = auth.sessionGeneration.value
+    if (!floorId) {
+      state.parseError = '请先选择项目和楼层，再识别图纸'
+      return
+    }
+    forgetRecognitionTask()
+    const ticket = recognitionSequence
+    const isCurrent = () => !disposed && options.canEdit.value && ticket === recognitionSequence
+      && api.projectId === floorId && store.workspaceId === floorId && auth.storageScope.value === scope
+      && auth.sessionGeneration.value === generation
+    state.activeFile = file.name
+    state.isParsing = true
+    state.parseError = null
+    state.recognitionResult = null
+    state.recognitionSource = null
+    state.analysisId = null
+
+    try {
+      let rawFile = fileMap.get(file.name)
+      if (!rawFile && !file.mock) {
+        rawFile = await loadFloorFile(file.name, scope, floorId, file.drawingId)
+        if (!isCurrent()) return
+        if (rawFile) {
+          fileMap.set(file.name, rawFile)
+          syncLocalPreview()
+        }
+      }
+      if (!rawFile) {
+        state.parseError = '找不到对应的文件，请重新上传'
+        return
+      }
+
+      const kind = drawingFileKind(file.name)
+      const isCad = kind === 'CAD'
+      const pageNumber = kind === 'PDF' ? (state.pdfPages[file.name] ?? 1) : 1
+      if (!Number.isInteger(pageNumber) || pageNumber < 1) {
+        throw new Error('请输入从 1 开始的整数 PDF 页码')
+      }
+      const result = await floorPlanApi.analyzeFloorPlan({
+        image: isCad ? undefined : rawFile,
+        cad: isCad ? rawFile : undefined,
+        floorId,
+        sourceName: file.name,
+        pageNumber,
+      })
+      if (!isCurrent()) return
+      state.recognitionSource = isCad ? 'cad' : 'vision'
+      state.analysisId = result.analysisId
+      store.$patch({ files: store.files.map(drawing => drawing === file || drawing.drawingId && drawing.drawingId === file.drawingId
+        ? { ...drawing, analysisId: result.analysisId, analysisPageNumber: pageNumber } : drawing) })
+      store.schedulePersist()
+      sessionStorage.setItem(taskStorageKey(), JSON.stringify({
+        analysisId: result.analysisId, name: file.name, size: file.size,
+        drawingId: file.drawingId, projectId: floorId, pageNumber, source: state.recognitionSource,
+      }))
+      await pollRecognition(result.analysisId, ticket)
+    } catch (e: any) {
+      if (!isCurrent()) return
+      state.parseError = e?.message || '图纸识别失败'
+    } finally {
+      if (!recognitionPoll && ticket === recognitionSequence) state.isParsing = false
+    }
+  }
+
+  async function stopTracking() {
+    if (!canStopTracking.value) return
+    stopRecognitionPolling()
+    setTrackingPaused(true)
+    state.isParsing = false
+    state.parseError = null
+  }
+
+  async function applyRecognitionToCanvas() {
+    if (!options.canEdit.value) return false
+    if (!state.analysisId) {
+      state.parseError = '尚未完成图纸分析'
+      return false
+    }
+    if (busy.value || hasRunningResult.value || state.recognitionResult?.status === 'failed') return false
+    const id = state.analysisId
+    const drawing = store.files[0]
+    const floorId = api.projectId
+    const scope = auth.storageScope.value
+    const generation = auth.sessionGeneration.value
+    const ticket = recognitionSequence
+    const replacingTrace = activeTrace.value
+    if (!drawing || !floorId || drawing.analysisId !== id) return false
+    if (replacingTrace && !window.confirm('应用识别结果将替换当前描摹稿中的空间、家具和选品。是否继续？')) return false
+    const isCurrent = () => !disposed && options.canEdit.value && ticket === recognitionSequence
+      && api.projectId === floorId && store.workspaceId === floorId && auth.storageScope.value === scope
+      && auth.sessionGeneration.value === generation && !auth.sessionChangePending.value
+    state.isApplying = true
+    try {
+      const detail = await floorPlanApi.getFloorPlan(id)
+      if (!isCurrent() || store.files[0] !== drawing) return false
+      if (detail.analysisId !== id) throw new Error('识别结果与当前图纸任务不一致，请重新识别')
+      if (detail.projectId && detail.projectId !== floorId) throw new Error('识别结果不属于当前楼层')
+      if (recognitionRunning(detail) || detail.status === 'failed') throw new Error('空间识别尚未完成，请稍后再应用')
+      if (!detail.rooms?.length) throw new Error('当前图纸未识别出可用空间，请重新识别')
+      if (replacingTrace) {
+        if (!await store.replaceTraceWithRecognition(detail, floorId, drawing) || !isCurrent()) return false
+      } else {
+        store.importFloorPlanToZones({ ...detail, sourceDrawingId: drawing.drawingId })
+      }
+      return true
+    } catch (error) {
+      if (isCurrent()) state.parseError = error instanceof Error ? error.message : '导入空间失败'
+      return false
+    } finally {
+      state.isApplying = false
+    }
+  }
+
+  /** 手动画图前清除识别状态与本地原图；返回清除前的图纸信息，由页面完成并发保护与画布重置。 */
+  async function clearForBlankCanvas(floorId: string, scope: string) {
+    forgetRecognitionTask()
+    const current = store.files[0]
+    fileMap.clear()
+    revokeLocalPreview()
+    resetRecognitionView()
+    state.uploadError = null
+    for (const name of Object.keys(state.pdfPages)) delete state.pdfPages[name]
+    if (current) await deleteFloorFile(current.name, scope, floorId, current.drawingId)
+    return current
+  }
+
+  function recognizedPreviewImage() {
+    if (state.recognitionResult?.previewUrl) return sameOriginAssetUrl(state.recognitionResult.previewUrl)
+    if (state.recognitionResult?.preview?.pngBase64) return `data:image/png;base64,${state.recognitionResult.preview.pngBase64}`
+    if (currentFile.value && drawingMatchesPlan(currentFile.value, store.floorPlan)) {
+      const fallback = store.floorPlan?.previewUrl || store.floorPlan?.referenceImageUrl || store.floorPlan?.imageUrl
+      if (fallback) return sameOriginAssetUrl(fallback)
+    }
+    return null
+  }
+
+  return reactive({
+    isUploading: computed(() => state.isUploading),
+    isApplying: computed(() => state.isApplying),
+    isParsing: computed(() => state.isParsing),
+    uploadError: computed(() => state.uploadError),
+    parseError: computed(() => state.parseError),
+    recognitionResult: computed(() => state.recognitionResult),
+    activeFile: computed(() => state.activeFile),
+    recognitionSource: computed(() => state.recognitionSource),
+    analysisId: computed(() => state.analysisId),
+    pdfPages: state.pdfPages,
+    trackingPaused: computed(() => state.trackingPaused),
+    localPreviewUrl: computed(() => state.localPreviewUrl),
+    currentFile,
+    busy,
+    hasRunningResult,
+    hasPendingTask,
+    canStopTracking,
+    canResumeTracking,
+    totalRecognizedRooms,
+    activeTrace,
+    canOpenCurrentDrawing,
+    canApplyRecognition,
+    acceptDrawing,
+    onDrop,
+    removeFile,
+    recognizeFile,
+    resumeRecognition,
+    stopTracking,
+    applyRecognitionToCanvas,
+    clearForBlankCanvas,
+    recognizedPreviewImage,
+    revokeLocalPreview,
+  })
+}
+
+export type FloorDrawingUpload = ReturnType<typeof useFloorDrawingUpload>

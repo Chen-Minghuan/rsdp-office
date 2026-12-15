@@ -1,15 +1,11 @@
 <script setup lang="ts">
-import type { ProjectFile } from '~/types/office'
 import type { FloorPlanAnalysisResponse, FloorPlanDrawingBounds } from '~/types/floorPlan'
-import { drawingFileDescriptor } from '~/utils/drawingUpload'
-import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
+import { drawingFileKind } from '~/utils/drawingUpload'
+import { drawingMatchesPlan } from '~/utils/drawingContext'
 import { canKeepTraceGeometry, MAX_TRACE_DATA_URL_LENGTH, validTraceBounds } from '~/utils/drawingTrace'
-import { createUuid } from '~/utils/uuid'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
-import { mapRoomType } from '~/utils/floorPlan'
-import { ZONE_TYPES } from '~/utils/sample'
 
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
@@ -19,9 +15,9 @@ const auth = useAuth()
 const auditView = computed(() => workspace.currentProject?.auditView === true)
 const canEdit = computed(() => !auditView.value && (!authEnabled || auth.user.value?.role === 'DEALER'
   || projectPermissionsFor(workspace.currentProject, auth.user.value?.userId).includes('EDIT')))
-const floorPlanApi = useFloorPlanApi()
+const upload = useFloorDrawingUpload({ canEdit, auditView })
+const currentFile = computed(() => upload.currentFile)
 
-const fileInput = ref<HTMLInputElement | null>(null)
 const activeTab = ref<'upload' | 'manual'>('upload')
 const manualMode = ref<'blank' | 'trace'>('blank')
 const traceKeepExisting = ref(true)
@@ -30,545 +26,90 @@ const previewPan = reactive({ x: 0, y: 0 })
 const isDraggingPreview = ref(false)
 let previewDragOrigin = { x: 0, y: 0, panX: 0, panY: 0 }
 
-const isParsing = ref(false)
-const isUploading = ref(false)
-const isApplying = ref(false)
 const isPreparingTrace = ref(false)
-const uploadError = ref<string | null>(null)
-const uploadBusy = computed(() => isParsing.value || isUploading.value || isApplying.value || isPreparingTrace.value)
-const parseError = ref<string | null>(null)
-const recognitionPanel = ref<HTMLElement | null>(null)
-const stopTrackingDialog = ref<HTMLDialogElement | null>(null)
-const resumeTrackingButton = ref<HTMLButtonElement | null>(null)
-const trackingPaused = ref(false)
-const recognitionResult = ref<any>(null)
-const activeFile = ref<string | null>(null)
-const recognitionSource = ref<'cad' | 'vision' | null>(null)
-const analysisId = ref<string | null>(null)
-const pdfPages = reactive<Record<string, number>>({})
-const taskStorageKey = () => `rsdp-office-recognition-task-v1:${auth.storageScope.value}:${api.projectId}`
-type RecognitionTask = {
-  analysisId: string
-  name: string
-  size: number
-  drawingId?: string
-  projectId: string
-  pageNumber: number
-  source: 'cad' | 'vision'
-  trackingPaused?: boolean
-}
-const isRecognitionRunning = recognitionRunning
-const hasRunningResult = computed(() => isRecognitionRunning(recognitionResult.value))
-const hasPendingTask = computed(() => !!analysisId.value && (!recognitionResult.value || hasRunningResult.value))
-const canStopTracking = computed(() => canEdit.value && isParsing.value && hasPendingTask.value)
-const canResumeTracking = computed(() => !isParsing.value && hasPendingTask.value && (trackingPaused.value || !!parseError.value))
-let recognitionSequence = 0
-let recognitionPoll: ReturnType<typeof setTimeout> | undefined
-let recognitionQuery: AbortController | null = null
+const traceError = ref<string | null>(null)
+const manualFileInput = ref<HTMLInputElement | null>(null)
+const uploadBusy = computed(() => upload.busy || isPreparingTrace.value)
 let disposed = false
 
-watch(canStopTracking, canStop => {
-  if (!canStop) stopTrackingDialog.value?.close()
-})
-
-// 保留真实 File 对象，用于图纸识别与本地图片垫图预览
-const fileMap = ref<Map<string, File>>(new Map())
-const localPreviewUrl = ref<string | null>(null)
-
-function revokeLocalPreview() {
-  if (localPreviewUrl.value) {
-    URL.revokeObjectURL(localPreviewUrl.value)
-    localPreviewUrl.value = null
-  }
+function openManualFilePicker() {
+  if (!canEdit.value || uploadBusy.value) return
+  manualFileInput.value?.click()
 }
 
-function syncLocalPreview() {
-  revokeLocalPreview()
-  const current = store.files[0]
-  if (!current || fileType(current.name) !== 'IMAGE') return
-  const raw = fileMap.value.get(current.name)
-  if (raw) {
-    localPreviewUrl.value = URL.createObjectURL(raw)
-  }
-}
-
-function stopRecognitionPolling() {
-  recognitionSequence++
-  clearTimeout(recognitionPoll)
-  recognitionPoll = undefined
-  recognitionQuery?.abort()
-  recognitionQuery = null
-}
-
-function forgetRecognitionTask() {
-  stopRecognitionPolling()
-  trackingPaused.value = false
-  sessionStorage.removeItem(taskStorageKey())
-}
-
-async function pollRecognition(id: string, ticket: number) {
-  if (disposed || ticket !== recognitionSequence || analysisId.value !== id) return
-  recognitionPoll = undefined
-  const floorId = api.projectId
-  const generation = auth.sessionGeneration.value
-  const isCurrent = () => !disposed && ticket === recognitionSequence && analysisId.value === id
-    && api.projectId === floorId && auth.sessionGeneration.value === generation
-  const auditing = auditView.value
-  const controller = new AbortController()
-  recognitionQuery = controller
-  try {
-    const detail = await floorPlanApi.getFloorPlan(id, undefined, controller.signal)
-    if (!isCurrent()) return
-    if (detail.analysisId !== id || (detail.projectId && detail.projectId !== floorId)) {
-      throw new Error('识别结果与当前楼层图纸不一致')
-    }
-    const reveal = !recognitionResult.value || (!recognitionResult.value.previewUrl && detail.previewUrl)
-    recognitionResult.value = detail
-    if (reveal && !auditing) {
-      await nextTick()
-      if (!isCurrent()) return
-      recognitionPanel.value?.scrollIntoView({ block: 'start' })
-    }
-    if (detail.status === 'failed') {
-      parseError.value = detail.errorMessage || '图纸识别失败'
-      isParsing.value = false
-      if (!auditing) sessionStorage.removeItem(taskStorageKey())
-      return
-    }
-    if (isRecognitionRunning(detail)) {
-      recognitionPoll = setTimeout(() => pollRecognition(id, ticket), 1000)
-    } else {
-      isParsing.value = false
-      if (!auditing) sessionStorage.removeItem(taskStorageKey())
-    }
-  } catch (error) {
-    if (!isCurrent()) return
-    parseError.value = (error instanceof Error ? error.message : '任务查询失败') + '；可继续查询，无需重新识别。'
-    isParsing.value = false
-  } finally {
-    if (recognitionQuery === controller) recognitionQuery = null
-  }
-}
-
-function setTrackingPaused(paused: boolean) {
-  trackingPaused.value = paused
-  if (!canEdit.value) return
-  const key = taskStorageKey()
-  try {
-    const task = JSON.parse(sessionStorage.getItem(key) || 'null')
-    if (task && task.analysisId === analysisId.value) {
-      sessionStorage.setItem(key, JSON.stringify({ ...task, trackingPaused: paused }))
-    }
-  } catch { /* The current view can stop or resume even if session storage is unavailable. */ }
-}
-
-function resumeRecognition() {
-  if (!analysisId.value) return
-  stopRecognitionPolling()
-  if (trackingPaused.value) setTrackingPaused(false)
-  parseError.value = null
-  isParsing.value = true
-  void pollRecognition(analysisId.value, recognitionSequence)
-}
-
-const savedAuditAnalysisId = computed(() => {
-  const drawing = store.files[0]
-  if (!drawing) return undefined
-  if (drawing.analysisId) return drawing.analysisId
-  const plan = store.floorPlan
-  if (!drawing.drawingId && plan?.inputMode !== 'manual' && drawingMatchesPlan(drawing, plan)) return plan?.analysisId
-})
-
-onMounted(() => {
-  watch([auditView, () => store.initialized, () => api.projectId, savedAuditAnalysisId], ([audit, ready, floorId, id]) => {
-    if (!audit) return
-    stopRecognitionPolling()
-    recognitionResult.value = null
-    parseError.value = null
-    isParsing.value = false
-    analysisId.value = ready && floorId === store.workspaceId ? id ?? null : null
-    if (!analysisId.value) return
-    const plan = store.floorPlan
-    if (plan?.analysisId === analysisId.value && (!plan.projectId || plan.projectId === floorId)
-      && !isRecognitionRunning(plan) && plan.status !== 'failed') {
-      recognitionResult.value = plan
-      return
-    }
-    resumeRecognition()
-  }, { immediate: true })
-  watch([() => store.initialized, canEdit], ([ready, editable]) => {
-    if (!ready || !editable || isParsing.value) return
-    const drawing = store.files[0]
-    const floorId = api.projectId
-    if (!drawing || drawing.mock || !floorId || store.workspaceId !== floorId) return
-    const key = taskStorageKey()
-    let stored: RecognitionTask | null = null
-    try {
-      stored = JSON.parse(sessionStorage.getItem(key) || 'null')
-    } catch { /* A saved drawing can still supply the current task. */ }
-    const storedMatches = !!stored?.analysisId && stored.projectId === floorId && stored.name === drawing.name
-      && stored.size === drawing.size && (!stored.drawingId || stored.drawingId === drawing.drawingId)
-      && (!drawing.analysisId || drawing.analysisId === stored.analysisId)
-    const task: RecognitionTask | null = storedMatches ? stored : drawing.analysisId ? {
-      analysisId: drawing.analysisId, name: drawing.name, size: drawing.size, drawingId: drawing.drawingId,
-      projectId: floorId, pageNumber: drawing.analysisPageNumber ?? 1, source: fileType(drawing.name) === 'CAD' ? 'cad' : 'vision',
-    } : null
-    if (!task) return
-    if (storedMatches && (!drawing.drawingId || drawing.analysisId !== task.analysisId)) {
-      const bound = { ...drawing, drawingId: drawing.drawingId || createUuid(), analysisId: task.analysisId, analysisPageNumber: task.pageNumber }
-      store.$patch({ files: [bound] })
-      store.schedulePersist()
-      task.drawingId = bound.drawingId
-    }
-    activeFile.value = task.name
-    pdfPages[task.name] = task.pageNumber
-    analysisId.value = task.analysisId
-    recognitionSource.value = task.source
-    trackingPaused.value = task.trackingPaused === true
-    const plan = store.floorPlan
-    if (!storedMatches && plan?.analysisId === task.analysisId && !isRecognitionRunning(plan) && plan.status !== 'failed') {
-      recognitionResult.value = plan
-      return
-    }
-    try { sessionStorage.setItem(key, JSON.stringify(task)) } catch { /* In-memory tracking is still available. */ }
-    if (!trackingPaused.value) resumeRecognition()
-  }, { immediate: true })
-})
-
-onMounted(() => {
-  watch([canEdit, () => store.initialized, () => store.files[0]], async ([editable, ready, drawing], _, onCleanup) => {
-    if (!editable || !ready || !drawing || drawing.mock || fileType(drawing.name) !== 'IMAGE') {
-      revokeLocalPreview()
-      return
-    }
-    if (fileMap.value.has(drawing.name) && localPreviewUrl.value) return
-    let cancelled = false
-    onCleanup(() => { cancelled = true })
-    try {
-      const restored = await loadFloorFile(drawing.name, auth.storageScope.value, api.projectId, drawing.drawingId)
-      if (disposed || cancelled || !restored) return
-      fileMap.value.set(drawing.name, restored)
-      syncLocalPreview()
-    } catch { /* Saved recognition and trace previews remain available. */ }
-  }, { immediate: true })
-})
-
-onBeforeUnmount(() => {
-  disposed = true
-  stopRecognitionPolling()
-  stopTrackingDialog.value?.close()
-  revokeLocalPreview()
-})
-
-function fileType(name: string) {
-  const ext = (name.split('.').pop() || '').toUpperCase()
-  if (ext === 'PDF') return 'PDF'
-  if (['PNG', 'JPG', 'JPEG', 'WEBP'].includes(ext)) return 'IMAGE'
-  if (['DWG', 'DXF'].includes(ext)) return 'CAD'
-  return 'OTHER'
-}
-
-function isRecognizable(name: string) {
-  const t = fileType(name)
-  return t === 'CAD' || t === 'IMAGE' || t === 'PDF'
-}
-
-function recognizeLabel(name: string, mock: boolean) {
-  if (mock) return '演示文件'
-  return fileType(name) === 'CAD' ? '识别 CAD' : '识别图纸'
-}
-
-function canRecognize(f: ProjectFile) {
-  return isRecognizable(f.name) && !f.mock
-}
-
-function fileIcon(type: string) {
-  if (type === 'PDF') return 'file'
-  if (type === 'IMAGE') return 'photo'
-  if (type === 'CAD') return 'cube'
-  return 'folder'
-}
-
-function fileLabel(type: string) {
-  if (type === 'PDF') return 'PDF 文档'
-  if (type === 'IMAGE') return '图片'
-  if (type === 'CAD') return 'CAD 图纸'
-  return '文件'
-}
-
-function roomTypeText(type?: string) {
-  if (!type) return '未命名空间'
-  const zoneType = mapRoomType(type)
-  return ZONE_TYPES.find(([key]) => key === zoneType)?.[1] ?? '未命名空间'
-}
-
-function fmtSize(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-}
-
-async function acceptDrawing(list: FileList | null) {
-  if (!canEdit.value || !list?.length || uploadBusy.value) return
-  uploadError.value = null
-  if (list.length !== 1) {
-    uploadError.value = '一次只能上传一张图纸，请只选择一个文件。'
-    return
-  }
-  const file = list[0]!
-  isUploading.value = true
-  try {
-    const drawing = drawingFileDescriptor(file)
-    forgetRecognitionTask()
-    store.$patch({ files: [drawing] })
-    store.schedulePersist()
-    fileMap.value.clear()
-    fileMap.value.set(file.name, file)
-    syncLocalPreview()
-    resetPreviewView()
-    activeFile.value = null
-    recognitionResult.value = null
-    recognitionSource.value = null
-    analysisId.value = null
-    parseError.value = null
-    for (const name of Object.keys(pdfPages)) delete pdfPages[name]
-    await persistFloorFile(file, auth.storageScope.value, api.projectId, drawing.drawingId)
-  } catch (error) {
-    uploadError.value = error instanceof Error ? error.message : '上传图纸失败'
-  } finally {
-    isUploading.value = false
-  }
-}
-
-async function onDrop(e: DragEvent) {
-  if (!canEdit.value) return
-  await acceptDrawing(e.dataTransfer?.files || null)
-}
-
-async function onFileChange(e: Event) {
-  if (!canEdit.value) return
+async function onManualFileChange(e: Event) {
   const input = e.target as HTMLInputElement
   try {
-    await acceptDrawing(input.files)
+    await upload.acceptDrawing(input.files)
   } finally {
     input.value = ''
   }
 }
 
-async function removeFile(name: string) {
-  if (!canEdit.value || uploadBusy.value) return
-  isUploading.value = true
-  uploadError.value = null
-  try {
-    const drawingId = store.files.find(file => file.name === name)?.drawingId
-    forgetRecognitionTask()
-    store.removeFile(name)
-    fileMap.value.delete(name)
-    syncLocalPreview()
-    if (activeFile.value === name) {
-      activeFile.value = null
-      recognitionResult.value = null
-      recognitionSource.value = null
-      analysisId.value = null
-      parseError.value = null
-    }
-    await deleteFloorFile(name, auth.storageScope.value, api.projectId, drawingId)
-  } finally {
-    isUploading.value = false
-  }
+function traceFileIcon(name: string) {
+  const kind = drawingFileKind(name)
+  if (kind === 'PDF') return 'file'
+  if (kind === 'IMAGE') return 'photo'
+  if (kind === 'CAD') return 'cube'
+  return 'folder'
 }
 
-const currentFile = computed(() => store.files[0] ?? null)
-
-async function recognizeFile(file: ProjectFile) {
-  if (!canEdit.value || uploadBusy.value || hasPendingTask.value) return
-  if (auth.sessionChangePending.value) {
-    parseError.value = '正在核对登录账号，请稍候重试。'
-    return
-  }
-  const floorId = api.projectId
-  const scope = auth.storageScope.value
-  const generation = auth.sessionGeneration.value
-  if (!floorId) {
-    parseError.value = '请先选择项目和楼层，再识别图纸'
-    return
-  }
-  forgetRecognitionTask()
-  const ticket = recognitionSequence
-  const isCurrent = () => !disposed && canEdit.value && ticket === recognitionSequence
-    && api.projectId === floorId && store.workspaceId === floorId && auth.storageScope.value === scope
-    && auth.sessionGeneration.value === generation
-  activeFile.value = file.name
-  isParsing.value = true
-  parseError.value = null
-  recognitionResult.value = null
-  recognitionSource.value = null
-  analysisId.value = null
-
-  try {
-    let rawFile = fileMap.value.get(file.name)
-    if (!rawFile && !file.mock) {
-      rawFile = await loadFloorFile(file.name, scope, floorId, file.drawingId)
-      if (!isCurrent()) return
-      if (rawFile) {
-        fileMap.value.set(file.name, rawFile)
-        syncLocalPreview()
-      }
-    }
-    if (!rawFile) {
-      parseError.value = '找不到对应的文件，请重新上传'
-      return
-    }
-
-    const type = fileType(file.name)
-    const isCad = type === 'CAD'
-    const pageNumber = type === 'PDF' ? (pdfPages[file.name] ?? 1) : 1
-    if (!Number.isInteger(pageNumber) || pageNumber < 1) {
-      throw new Error('请输入从 1 开始的整数 PDF 页码')
-    }
-    const result = await floorPlanApi.analyzeFloorPlan({
-      image: isCad ? undefined : rawFile,
-      cad: isCad ? rawFile : undefined,
-      floorId,
-      sourceName: file.name,
-      pageNumber,
-    })
-    if (!isCurrent()) return
-    recognitionSource.value = isCad ? 'cad' : 'vision'
-    analysisId.value = result.analysisId
-    store.$patch({ files: store.files.map(drawing => drawing === file || drawing.drawingId && drawing.drawingId === file.drawingId
-      ? { ...drawing, analysisId: result.analysisId, analysisPageNumber: pageNumber } : drawing) })
-    store.schedulePersist()
-    sessionStorage.setItem(taskStorageKey(), JSON.stringify({
-      analysisId: result.analysisId, name: file.name, size: file.size,
-      drawingId: file.drawingId, projectId: floorId, pageNumber, source: recognitionSource.value,
-    }))
-    await pollRecognition(result.analysisId, ticket)
-  } catch (e: any) {
-    if (!isCurrent()) return
-    parseError.value = e?.message || '图纸识别失败'
-  } finally {
-    if (!recognitionPoll && ticket === recognitionSequence) isParsing.value = false
-  }
-}
-
-async function confirmStopRecognitionTracking() {
-  if (!canStopTracking.value) return
-  stopTrackingDialog.value?.close()
-  stopRecognitionPolling()
-  setTrackingPaused(true)
-  isParsing.value = false
-  parseError.value = null
-  await nextTick()
-  resumeTrackingButton.value?.focus()
-}
-
-function recognizedPreviewImage(): string | null {
-  if (recognitionResult.value?.previewUrl) return sameOriginAssetUrl(recognitionResult.value.previewUrl)
-  if (recognitionResult.value?.preview?.pngBase64) return `data:image/png;base64,${recognitionResult.value.preview.pngBase64}`
-  if (currentFile.value && drawingMatchesPlan(currentFile.value, store.floorPlan)) {
-    const fallback = store.floorPlan?.previewUrl || store.floorPlan?.referenceImageUrl || store.floorPlan?.imageUrl
-    if (fallback) return sameOriginAssetUrl(fallback)
-  }
-  return null
-}
-
-const traceDraftPreview = computed(() => activeTrace.value && store.floorPlan?.previewUrl
-  ? sameOriginAssetUrl(store.floorPlan.previewUrl) : null)
-const displayPreviewUrl = computed(() => (activeTab.value === 'manual' ? traceDraftPreview.value : null)
-  || recognizedPreviewImage() || localPreviewUrl.value)
-const displayPreviewAlt = computed(() => (recognizedPreviewImage() ? '图纸预览' : '本地图纸预览'))
-
-const totalRecognizedRooms = computed(() => {
-  if (!recognitionResult.value || hasRunningResult.value || recognitionResult.value.status === 'failed') return 0
-  return (recognitionResult.value.rooms?.length || 0) + (recognitionResult.value.unnamedRegions?.length || 0)
+onBeforeUnmount(() => {
+  disposed = true
 })
 
+watch(() => upload.currentFile?.drawingId || upload.currentFile?.name, () => resetPreviewView())
+
+function recognizedPreviewImage() {
+  return upload.recognizedPreviewImage()
+}
+
+const traceDraftPreview = computed(() => upload.activeTrace && store.floorPlan?.previewUrl
+  ? sameOriginAssetUrl(store.floorPlan.previewUrl) : null)
+const displayPreviewUrl = computed(() => (activeTab.value === 'manual' ? traceDraftPreview.value : null)
+  || recognizedPreviewImage() || upload.localPreviewUrl)
+const displayPreviewAlt = computed(() => (recognizedPreviewImage() ? '图纸预览' : '本地图纸预览'))
+
 const uploadSummaryHint = computed(() => {
-  if (trackingPaused.value) return '后台识别继续进行，可随时继续查询'
-  if (isParsing.value || hasRunningResult.value) return '正在识别图纸空间，完成后即可进入空间设计'
-  if (activeTrace.value) return '描摹稿已就绪，可继续编辑现有空间'
-  if (recognitionResult.value && recognitionResult.value.status !== 'failed') {
-    const count = totalRecognizedRooms.value
+  if (upload.trackingPaused) return '后台识别继续进行，可随时继续查询'
+  if (upload.isParsing || upload.hasRunningResult) return '正在识别图纸空间，完成后即可进入空间设计'
+  if (upload.activeTrace) return '描摹稿已就绪，可继续编辑现有空间'
+  if (upload.recognitionResult && upload.recognitionResult.status !== 'failed') {
+    const count = upload.totalRecognizedRooms
     return count > 0
       ? `已识别 ${count} 个空间区域 · 点击右侧进入空间设计微调与校准`
       : '识别已完成 · 点击右侧进入空间设计核对与补充'
   }
-  if (canOpenCurrentDrawing.value) return '图纸已就绪，点击右侧进入空间设计'
+  if (upload.canOpenCurrentDrawing) return '图纸已就绪，点击右侧进入空间设计'
   return '上传并识别图纸后即可进入空间设计'
 })
 
-const activeTrace = computed(() => {
-  const plan = store.floorPlan
-  return plan?.inputMode === 'manual' && plan.analysisId.startsWith('TRACE-') && drawingMatchesPlan(store.files[0], plan)
-})
-
-async function applyRecognitionToCanvas() {
+async function applyAndEnterSpaceDesign() {
   if (!canEdit.value) return
-  if (!analysisId.value) {
-    parseError.value = '尚未完成图纸分析'
-    return
-  }
-
-  if (uploadBusy.value || hasRunningResult.value || recognitionResult.value?.status === 'failed') return
-  const id = analysisId.value
-  const drawing = store.files[0]
+  const id = upload.analysisId
   const floorId = api.projectId
-  const scope = auth.storageScope.value
-  const generation = auth.sessionGeneration.value
-  const ticket = recognitionSequence
-  const replacingTrace = activeTrace.value
-  if (!drawing || !floorId || drawing.analysisId !== id) return
-  if (replacingTrace && !window.confirm('应用识别结果将替换当前描摹稿中的空间、家具和选品。是否继续？')) return
-  const isCurrent = () => !disposed && canEdit.value && ticket === recognitionSequence
-    && api.projectId === floorId && store.workspaceId === floorId && auth.storageScope.value === scope
-    && auth.sessionGeneration.value === generation && !auth.sessionChangePending.value
-  isApplying.value = true
-  try {
-    const detail = await floorPlanApi.getFloorPlan(id)
-    if (!isCurrent() || store.files[0] !== drawing) return
-    if (detail.analysisId !== id) throw new Error('识别结果与当前图纸任务不一致，请重新识别')
-    if (detail.projectId && detail.projectId !== floorId) throw new Error('识别结果不属于当前楼层')
-    if (isRecognitionRunning(detail) || detail.status === 'failed') throw new Error('空间识别尚未完成，请稍后再应用')
-    if (!detail.rooms?.length) throw new Error('当前图纸未识别出可用空间，请重新识别')
-    if (replacingTrace) {
-      if (!await store.replaceTraceWithRecognition(detail, floorId, drawing) || !isCurrent()) return
-    } else {
-      store.importFloorPlanToZones({ ...detail, sourceDrawingId: drawing.drawingId })
-    }
-    await navigateTo({ path: '/canvas', query: { analysisId: id, mode: 'overview', floorId } })
-  } catch (error) {
-    if (!isCurrent()) return
-    parseError.value = error instanceof Error ? error.message : '导入空间失败'
-  } finally {
-    isApplying.value = false
-  }
+  if (!id || !floorId) return
+  if (!await upload.applyRecognitionToCanvas() || api.projectId !== floorId) return
+  await navigateTo({ path: '/canvas', query: { analysisId: id, mode: 'overview', floorId } })
 }
 
-const canOpenCurrentDrawing = computed(() => {
-  const drawing = store.files[0]
-  if (auditView.value) return store.initialized && drawingMatchesPlan(drawing, store.floorPlan)
-  return !isUploading.value && !isApplying.value && (!isParsing.value || !!analysisId.value)
-    && (!!drawing?.analysisId || drawingMatchesPlan(drawing, store.floorPlan))
-})
+const hasCanvasContent = computed(() => !!store.files.length || !!store.floorPlan || !!store.zones.length)
 
 async function enterCurrentDrawing() {
-  if (!canOpenCurrentDrawing.value) return
+  if (!upload.canOpenCurrentDrawing) return
   if (store.floorPlan?.inputMode === 'manual' && drawingMatchesPlan(store.files[0], store.floorPlan)) {
     await navigateTo({ path: '/canvas', query: { mode: 'overview', floorId: api.projectId } })
     return
   }
   const id = store.files[0]?.analysisId
-  if (canEdit.value && id && id === analysisId.value && recognitionResult.value && !hasRunningResult.value && recognitionResult.value.status !== 'failed') {
-    await applyRecognitionToCanvas()
+  if (canEdit.value && id && id === upload.analysisId && upload.canApplyRecognition) {
+    await applyAndEnterSpaceDesign()
   } else {
     await navigateTo(id
       ? { path: '/canvas', query: { analysisId: id, mode: 'overview', floorId: api.projectId } }
       : { path: '/canvas', query: { floorId: api.projectId } })
   }
 }
-
-const hasCanvasContent = computed(() => !!store.files.length || !!store.floorPlan || !!store.zones.length)
 
 async function startHandDrawing() {
   if (!canEdit.value || uploadBusy.value || auth.sessionChangePending.value) return
@@ -578,34 +119,24 @@ async function startHandDrawing() {
   const revision = store.canvasRevision
   if (!floorId || store.workspaceId !== floorId) return
   if (hasCanvasContent.value && !window.confirm('手动画图将从空白画布开始：当前图纸与已绘空间会被清空（空间可在画布中撤销，图纸需重新上传）。是否继续？')) return
-  forgetRecognitionTask()
-  const current = store.files[0]
-  fileMap.value.clear()
-  revokeLocalPreview()
-  activeFile.value = null
-  recognitionResult.value = null
-  recognitionSource.value = null
-  analysisId.value = null
-  parseError.value = null
-  uploadError.value = null
-  for (const name of Object.keys(pdfPages)) delete pdfPages[name]
-  if (current) await deleteFloorFile(current.name, scope, floorId, current.drawingId)
+  const current = upload.currentFile
+  await upload.clearForBlankCanvas(floorId, scope)
   if (disposed || !canEdit.value || api.projectId !== floorId || store.workspaceId !== floorId
     || auth.storageScope.value !== scope || auth.sessionGeneration.value !== generation || auth.sessionChangePending.value
-    || store.files[0] !== current || store.canvasRevision !== revision) return
+    || (store.files[0] ?? null) !== current || store.canvasRevision !== revision) return
   store.startHandDrawing()
   await navigateTo({ path: '/canvas', query: { mode: 'overview', entry: 'blank', floorId } })
 }
 
-const traceImageUrl = computed(() => traceDraftPreview.value || recognizedPreviewImage() || localPreviewUrl.value)
+const traceImageUrl = computed(() => traceDraftPreview.value || recognizedPreviewImage() || upload.localPreviewUrl)
 const traceSourcePlan = computed<FloorPlanAnalysisResponse | null>(() => {
   const file = currentFile.value
   const url = traceImageUrl.value
-  if (!file || !url || url === localPreviewUrl.value) return null
+  if (!file || !url || url === upload.localPreviewUrl) return null
   const saved = store.floorPlan
   if (saved && drawingMatchesPlan(file, saved)
     && sameOriginAssetUrl(saved.previewUrl || saved.referenceImageUrl || saved.imageUrl || '') === url) return saved
-  const recognized = recognitionResult.value
+  const recognized = upload.recognitionResult
   if (file.analysisId && recognized?.analysisId === file.analysisId
     && (!recognized.projectId || recognized.projectId === api.projectId)) return recognized
   return null
@@ -624,7 +155,7 @@ const canStartUnderlayTracing = computed(() => canEdit.value && !uploadBusy.valu
   && (!store.zones.length || !traceKeepExisting.value || traceCanKeepExisting.value))
 const needsPdfOrCadPreviewHint = computed(() => {
   if (!currentFile.value) return false
-  const t = fileType(currentFile.value.name)
+  const t = drawingFileKind(currentFile.value.name)
   return (t === 'PDF' || t === 'CAD') && !traceImageUrl.value
 })
 
@@ -676,9 +207,9 @@ async function startUnderlayTracing() {
   if (!keepExistingZones && (store.objects.length || store.cart.length)
     && !window.confirm('重新描摹将清空当前楼层的空间、家具和选品。是否继续？')) return
   isPreparingTrace.value = true
-  uploadError.value = null
+  traceError.value = null
   try {
-    const asset = await prepareTraceAsset(imageUrl, imageUrl === localPreviewUrl.value)
+    const asset = await prepareTraceAsset(imageUrl, imageUrl === upload.localPreviewUrl)
     if (!isCurrent() || currentFile.value !== file || store.canvasRevision !== revision) return
     const previewBounds: FloorPlanDrawingBounds = sourceBounds ?? { minX: 0, minY: 0, maxX: asset.width, maxY: asset.height }
     const started = await store.startUnderlayTracing({
@@ -691,7 +222,7 @@ async function startUnderlayTracing() {
     })
     if (started && isCurrent()) await navigateTo({ path: '/canvas', query: { mode: 'overview', entry: 'trace', floorId } })
   } catch (error) {
-    if (isCurrent()) uploadError.value = error instanceof Error ? error.message : '准备描摹底图失败'
+    if (isCurrent()) traceError.value = error instanceof Error ? error.message : '准备描摹底图失败'
   } finally {
     isPreparingTrace.value = false
   }
@@ -778,35 +309,21 @@ function onPreviewPointerUp(e: PointerEvent) {
       </div>
     </div>
 
-    <input
-      v-if="canEdit"
-      ref="fileInput"
-      type="file"
-      :disabled="uploadBusy"
-      aria-label="上传一张办公图纸"
-      accept=".pdf,.png,.jpg,.jpeg,.dwg,.dxf"
-      hidden
-      @change="onFileChange"
-    >
-
     <!-- 2. 主体两栏：左窄通高一体卡片 + 右宽展示区 -->
     <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[290px_1fr]">
       <!-- 左栏 -->
       <aside class="flex h-full min-h-0 flex-col gap-4 overflow-auto rounded-2xl border border-line bg-white p-4">
         <!-- Tab 1: 上传图纸左栏 -->
-        <template v-if="!canEdit || activeTab === 'upload'">
-          <div class="flex flex-col gap-3">
+        <FloorDrawingUploadPanel v-if="!canEdit || activeTab === 'upload'" :upload="upload" :can-edit="canEdit">
+          <template v-if="canEdit" #trigger="{ openFilePicker, busy: panelBusy }">
             <div
-              v-if="canEdit"
               role="button"
-              :tabindex="uploadBusy ? -1 : 0"
-              :aria-disabled="uploadBusy"
+              :tabindex="panelBusy ? -1 : 0"
+              :aria-disabled="panelBusy"
               class="flex min-h-[156px] cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-accent-line bg-[#faf9fc] px-3 py-4 text-center transition hover:border-accent hover:bg-accent-tint/50"
-              @click="!uploadBusy && fileInput?.click()"
-              @keydown.enter.prevent="!uploadBusy && fileInput?.click()"
-              @keydown.space.prevent="!uploadBusy && fileInput?.click()"
-              @drop.prevent="onDrop"
-              @dragover.prevent
+              @click="openFilePicker"
+              @keydown.enter.prevent="openFilePicker"
+              @keydown.space.prevent="openFilePicker"
             >
               <div class="grid h-10 w-10 place-items-center rounded-full bg-accent-tint text-accent-ink">
                 <AppIcon name="upload" size="5" />
@@ -819,156 +336,22 @@ function onPreviewPointerUp(e: PointerEvent) {
                 <span class="rounded-md border border-line bg-white px-2 py-0.5 text-[10px] text-muted">DWG/DXF</span>
               </div>
             </div>
-
-            <div v-if="uploadError" role="alert" class="rounded-xl border border-[#f5d8d8] bg-[#fff5f5] p-2.5 text-xs text-[#9e3a3a]">
-              {{ uploadError }}
-            </div>
-
-            <!-- 当前已选文件 -->
-            <div
-              v-if="currentFile"
-              class="flex items-center gap-2.5 rounded-xl border border-line bg-[#faf9fc] px-3 py-2.5"
-            >
-              <div class="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-accent-tint text-accent-ink">
-                <AppIcon :name="fileIcon(fileType(currentFile.name))" size="4" />
-              </div>
-              <div class="min-w-0 flex-1">
-                <div class="truncate text-xs font-semibold text-ink">{{ currentFile.name }}</div>
-                <div class="text-[11px] text-muted">{{ fileLabel(fileType(currentFile.name)) }} · {{ fmtSize(currentFile.size) }}</div>
-              </div>
-              <label v-if="canEdit && fileType(currentFile.name) === 'PDF' && !currentFile.mock" class="flex items-center gap-1 text-[11px] text-muted">
-                第
-                <input
-                  v-model.number="pdfPages[currentFile.name]"
-                  placeholder="1"
-                  type="number"
-                  min="1"
-                  step="1"
-                  :disabled="uploadBusy || hasPendingTask"
-                  :aria-label="`${currentFile.name} 识别页码`"
-                  class="w-11 rounded border border-line bg-white px-1 py-0.5 text-center text-xs text-ink"
-                  @click.stop
-                >
-                页
-              </label>
-              <button
-                v-if="canEdit"
-                type="button"
-                class="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-white hover:text-[#9e3a3a]"
-                :disabled="uploadBusy"
-                :aria-label="`移除 ${currentFile.name}`"
-                @click.stop="removeFile(currentFile.name)"
-              >
-                <AppIcon name="close" size="3.5" />
-              </button>
-            </div>
-
-            <!-- 识别与停止轮询 -->
-            <div v-if="canEdit" class="flex items-center gap-2">
-              <button
-                type="button"
-                data-testid="recognize-drawing"
-                class="flex flex-1 items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-ink disabled:cursor-not-allowed disabled:opacity-50"
-                :disabled="uploadBusy || hasPendingTask || auth.sessionChangePending.value || !currentFile || !canRecognize(currentFile)"
-                :title="currentFile?.mock ? '演示文件无法识别，请重新上传真实文件' : ''"
-                @click="currentFile && recognizeFile(currentFile)"
-              >
-                <AppIcon name="fitScreen" size="4" />
-                <span v-if="isParsing">{{ activeFile === currentFile?.name ? '识别中…' : '处理中…' }}</span>
-                <span v-else>{{ currentFile ? recognizeLabel(currentFile.name, currentFile.mock) : '识别图纸' }}</span>
-              </button>
-              <button
-                v-if="canStopTracking"
-                type="button"
-                data-testid="stop-recognition-tracking"
-                class="shrink-0 rounded-xl border border-line bg-white px-3 py-2.5 text-xs font-semibold text-muted transition hover:bg-[#faf9fc] hover:text-ink"
-                @click="stopTrackingDialog?.showModal()"
-              >
-                停止查看进度
-              </button>
-            </div>
-
-            <div
-              v-if="trackingPaused"
-              role="status"
-              data-testid="recognition-tracking-paused"
-              class="rounded-xl border border-line bg-[#faf9fc] px-3 py-2 text-xs text-muted"
-            >
-              已停止查看进度，后台会继续识别。
-            </div>
-          </div>
-
-          <div ref="recognitionPanel" class="flex flex-col gap-3">
-            <h3 v-if="!canEdit" class="text-sm font-semibold text-ink">图纸识别结果</h3>
-            <!-- 识别进度条 -->
-            <RecognitionProgress
-              v-if="isParsing || recognitionResult?.processing"
-              :progress="recognitionResult?.processing"
-              :pending="isParsing"
-              :room-count="totalRecognizedRooms"
-              :source="recognitionSource"
-            />
-
-            <!-- 识别完成概览（填补左栏重心） -->
-            <div
-              v-if="recognitionResult && !hasRunningResult && recognitionResult.status !== 'failed'"
-              class="grid grid-cols-2 gap-2"
-            >
-              <div class="rounded-xl border border-line bg-[#faf9fc] px-3 py-2.5">
-                <div class="text-[11px] text-muted">识别空间</div>
-                <div class="mt-0.5 text-base font-bold text-ink tabular-nums">{{ totalRecognizedRooms }} 个</div>
-              </div>
-              <div class="rounded-xl border border-line bg-[#faf9fc] px-3 py-2.5">
-                <div class="text-[11px] text-muted">尺寸状态</div>
-                <div class="mt-0.5 text-sm font-bold" :class="recognitionResult?.unitResolution?.canonicalUnit === 'px' ? 'text-[#c97d1a]' : 'text-accent-ink'">
-                  {{ recognitionResult?.unitResolution?.canonicalUnit === 'px' ? '待校准' : '已校准' }}
-                </div>
-              </div>
-            </div>
-
-            <details v-if="!canEdit && !hasRunningResult && recognitionResult?.rooms?.length" class="text-xs text-muted">
-              <summary class="font-semibold text-ink">房间明细</summary>
-              <ul class="mt-2 space-y-1">
-                <li v-for="room in recognitionResult.rooms" :key="room.roomId">{{ room.label || roomTypeText(room.roomType) }}</li>
-              </ul>
-            </details>
-
-            <!-- 未开始识别时的轻量流程指引 -->
-            <div
-              v-if="canEdit && !isParsing && !recognitionResult && !parseError && !trackingPaused"
-              class="rounded-xl border border-line bg-[#faf9fc] p-3 text-[11px] text-muted space-y-2"
-            >
-              <div class="font-semibold text-ink">识别流程</div>
-              <ol class="space-y-1.5">
-                <li class="flex items-center gap-2"><span class="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-white border border-line text-[10px]">1</span>上传平面图纸（PDF / 图片 / CAD）</li>
-                <li class="flex items-center gap-2"><span class="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-white border border-line text-[10px]">2</span>解析生成标准底图</li>
-                <li class="flex items-center gap-2"><span class="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-white border border-line text-[10px]">3</span>提取空间轮廓与房间名称</li>
-                <li class="flex items-center gap-2"><span class="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-white border border-line text-[10px]">4</span>进入空间设计校准与微调</li>
-              </ol>
-            </div>
-            <p v-if="!canEdit && !isParsing && !recognitionResult && !parseError" class="text-xs text-muted">当前图纸暂无识别结果</p>
-
-            <div v-if="parseError" role="alert" class="flex flex-col gap-2 rounded-xl border border-[#f5d8d8] bg-[#fff5f5] p-3 text-xs text-[#9e3a3a]">
-              <div class="flex items-start gap-2">
-                <AppIcon name="warning" size="4" class="mt-0.5 shrink-0" />
-                <span>{{ parseError }}</span>
-              </div>
-            </div>
-            <button
-              v-if="canResumeTracking"
-              ref="resumeTrackingButton"
-              type="button"
-              class="self-start text-xs font-semibold text-accent-ink underline"
-              @click="resumeRecognition"
-            >
-              继续查询识别进度
-            </button>
-          </div>
-        </template>
+          </template>
+        </FloorDrawingUploadPanel>
 
         <!-- Tab 2: 手动画图左栏 -->
         <template v-else>
           <div class="flex flex-col gap-3">
+            <input
+              v-if="canEdit"
+              ref="manualFileInput"
+              type="file"
+              :disabled="uploadBusy"
+              aria-label="上传一张办公图纸"
+              accept=".pdf,.png,.jpg,.jpeg,.dwg,.dxf"
+              hidden
+              @change="onManualFileChange"
+            >
             <div class="text-xs font-semibold text-ink">选择手动画图起手方式</div>
 
             <button
@@ -1014,7 +397,7 @@ function onPreviewPointerUp(e: PointerEvent) {
                   type="button"
                   class="text-xs font-semibold text-accent-ink hover:underline"
                   :disabled="uploadBusy"
-                  @click="!uploadBusy && fileInput?.click()"
+                  @click="openManualFilePicker"
                 >
                   {{ currentFile ? '更换图纸' : '上传图纸' }}
                 </button>
@@ -1022,7 +405,7 @@ function onPreviewPointerUp(e: PointerEvent) {
 
               <div v-if="currentFile" class="flex items-center gap-2.5 rounded-xl border border-line bg-[#faf9fc] px-3 py-2.5">
                 <div class="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-accent-tint text-accent-ink">
-                  <AppIcon :name="fileIcon(fileType(currentFile.name))" size="4" />
+                  <AppIcon :name="traceFileIcon(currentFile.name)" size="4" />
                 </div>
                 <div class="min-w-0 flex-1">
                   <div class="truncate text-xs font-semibold text-ink">{{ currentFile.name }}</div>
@@ -1036,18 +419,18 @@ function onPreviewPointerUp(e: PointerEvent) {
                 :tabindex="uploadBusy ? -1 : 0"
                 :aria-disabled="uploadBusy"
                 class="flex min-h-[120px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-accent-line bg-[#faf9fc] px-3 py-4 text-center transition hover:border-accent hover:bg-accent-tint/50"
-                @click="!uploadBusy && fileInput?.click()"
-                @keydown.enter.prevent="!uploadBusy && fileInput?.click()"
-                @keydown.space.prevent="!uploadBusy && fileInput?.click()"
-                @drop.prevent="onDrop"
+                @click="openManualFilePicker"
+                @keydown.enter.prevent="openManualFilePicker"
+                @keydown.space.prevent="openManualFilePicker"
+                @drop.prevent="upload.onDrop"
                 @dragover.prevent
               >
                 <AppIcon name="upload" size="5" class="text-accent-ink" />
                 <span class="text-xs font-semibold text-ink">点击或拖拽上传底图（推荐 PNG/JPG）</span>
               </div>
 
-              <div v-if="uploadError" role="alert" class="rounded-xl border border-[#f5d8d8] bg-[#fff5f5] p-2.5 text-xs text-[#9e3a3a]">
-                {{ uploadError }}
+              <div v-if="traceError" role="alert" class="rounded-xl border border-[#f5d8d8] bg-[#fff5f5] p-2.5 text-xs text-[#9e3a3a]">
+                {{ traceError }}
               </div>
 
               <div v-if="needsPdfOrCadPreviewHint" class="rounded-xl border border-[#f1d7ad] bg-[#fffaf1] p-2.5 text-[11px] leading-relaxed text-[#8b6b42]">
@@ -1152,15 +535,15 @@ function onPreviewPointerUp(e: PointerEvent) {
           <template v-if="!canEdit || activeTab === 'upload'">
             <span class="text-xs text-muted">{{ canEdit ? uploadSummaryHint : '可查看已保存的图纸和空间' }}</span>
             <button
-              v-if="canEdit && activeTrace && recognitionResult?.rooms?.length && !hasRunningResult && recognitionResult.status !== 'failed'"
+              v-if="canEdit && upload.activeTrace && upload.recognitionResult?.rooms?.length && !upload.hasRunningResult && upload.recognitionResult.status !== 'failed'"
               type="button" class="px-3 py-2 text-xs font-semibold text-accent-ink underline" :disabled="uploadBusy"
-              @click="applyRecognitionToCanvas"
+              @click="applyAndEnterSpaceDesign"
             >应用识别结果</button>
             <button
               type="button"
               data-testid="enter-space-design"
-              :disabled="!canOpenCurrentDrawing"
-              :title="canOpenCurrentDrawing ? undefined : '请先上传并识别当前图纸'"
+              :disabled="!upload.canOpenCurrentDrawing"
+              :title="upload.canOpenCurrentDrawing ? undefined : '请先上传并识别当前图纸'"
               class="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-ink disabled:cursor-not-allowed disabled:opacity-50"
               @click="enterCurrentDrawing"
             >
@@ -1202,34 +585,5 @@ function onPreviewPointerUp(e: PointerEvent) {
       </section>
     </div>
 
-    <dialog
-      ref="stopTrackingDialog"
-      aria-labelledby="stop-recognition-tracking-title"
-      data-testid="stop-recognition-tracking-dialog"
-      class="m-auto w-11/12 max-w-sm rounded-2xl border border-line bg-white p-0 text-ink shadow-xl backdrop:bg-black/35"
-      @click.self="stopTrackingDialog?.close()"
-    >
-      <div class="space-y-4 p-5">
-        <h3 id="stop-recognition-tracking-title" class="text-sm font-bold">停止查看进度？</h3>
-        <p class="text-xs leading-relaxed text-muted">「{{ activeFile || currentFile?.name || '当前图纸' }}」会在后台继续识别。稍后可继续查询同一任务。</p>
-        <div class="flex items-center justify-end gap-2 pt-1">
-          <button
-            type="button"
-            autofocus
-            class="rounded-xl border border-line bg-white px-4 py-2 text-xs font-semibold transition hover:bg-[#f8f7fa]"
-            @click="stopTrackingDialog?.close()"
-          >
-            继续查看
-          </button>
-          <button
-            type="button"
-            class="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white transition hover:bg-accent-ink"
-            @click="confirmStopRecognitionTracking"
-          >
-            停止查看进度
-          </button>
-        </div>
-      </div>
-    </dialog>
   </div>
 </template>

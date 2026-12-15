@@ -1132,8 +1132,7 @@ try {
     '不同项目始终显示同一张前端固定参考图')
   await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
   await projectList.getByRole('button', { name: '进入项目 默认办公项目', exact: true }).click()
-  const drawingLink = workbench.getByRole('button', { name: '上传楼层图纸', exact: true })
-  await drawingLink.click()
+  await page.goto(baseUrl + '/workspace/project-bench?view=drawing&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
   await heading('默认楼层 · 图纸与绘图')
   await page.getByTestId('mode-tab-manual').click()
   await page.getByTestId('start-hand-drawing').waitFor()
@@ -1173,7 +1172,7 @@ try {
   await workbenchLink.click()
   await workbench.waitFor()
   assert.equal(await workbenchLink.getAttribute('aria-current'), 'page')
-  await drawingLink.click()
+  await page.goto(baseUrl + '/workspace/project-bench?view=drawing&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
   await heading('默认楼层 · 图纸与绘图')
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({
     name: reviewFloorAnalysis.sourceName,

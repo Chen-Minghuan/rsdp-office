@@ -14,6 +14,8 @@
 - [x] 空楼层不再把占位图伪装成可放大的图纸：占位卡片不可点击，并显示「尚未上传图纸」。
 - [x] 楼层参考图沿用原有上传、替换、删除、保存中禁用和只读权限；卡片模式复用同一 `ProjectReferenceImagesEditor`。
 - [x] 项目需求的唯一入口保留为工作台左侧栏中的 `ProjectRequirementsPanel`（总览主体不显示「项目需求录入与更新」按钮，原总览右侧栏已由主线移除）。
+- [x] 右侧楼层图纸上传面板与图纸页左侧栏共用上传、识别、进度、错误与恢复流程：点击保留原样式的「平面图」按钮或拖放选择单张图纸，上传完成后立即自动识别，总览不显示「识别图纸」或「应用识别结果」按钮；识别成功后自动应用并停留在总览，房间表格随之更新。原图保存在楼层本地缓存，只读成员不能上传；上传面板下方不提供手动画图入口。
+- [x] 右侧楼层图纸上传按钮下方复用从 `SpaceReview` 抽离的 `ReviewRoomList`（原 `review-room-list`）展示当前楼层空间状态、用途、尺寸、面积与复核徽标；点击空间列表按钮进入 `/canvas?floorId=<当前楼层>` 并在整层空间核对画布中选中对应空间，其他空间保持可见（不进入仅显示当前空间的单空间设计视图）；编辑成员可改名、删除与确认复核，只读成员与管理员巡查不显示改名、删除与确认入口。
 - [ ] 真实后端、真实登录账号和人工业务验收（本轮未执行）。
 
 ## 决策与过程
@@ -33,6 +35,14 @@
 | 2026-12-14 | 上传面板缩小字号，移除页码、「自动识别空间」和「识别进度条」 | 用户要求精简参考面板内容 | 仅保留标题、拖放提示、单张限制与支持格式 |
 | 2026-12-14 | 上传面板增加灰色边框，按下时边框变为品牌紫色 | 用户要求按钮默认灰色边框、点击时紫色 | 点击事件仍未接线，仅提供视觉反馈 |
 | 2026-12-14 | 删除「当前楼层图纸」标题旁的「上传图片」链接，把跳转图纸上传/识别页的点击行为移到右侧楼层图纸上传面板 | 用户要求上传入口统一为楼层图纸上传按钮 | E2E 改用按钮「上传楼层图纸」进入图纸页 |
+| 2026-12-15 | 移除总览上传面板下方的「手动画图 / 图纸与绘图」文字链接 | 用户要求去除按钮下方入口 | 导航型 E2E 改为直接进入图纸地址或使用路由跳转 |
+| 2026-12-15 | 识别成功后自动应用结果并停留在项目总览，移除「应用识别结果」按钮 | 用户要求无需手动确认或跳转 | `useFloorDrawingUpload` 增加 `autoApplyRecognition`，总览开启；图纸页仍保留手动应用与进入空间设计 |
+| 2026-12-15 | 已有当前图纸或识别成功后，上传按钮显示「当前图纸」和文件名，文件名最大宽度 12rem 并省略超出部分 | 用户要求按钮显示正在使用的图纸名称并限制宽度 | 识别中仍优先显示阶段与百分比；`e2e-overview-upload` 校验文案、最大宽度与省略样式 |
+| 2026-12-15 | 识别中上传按钮第一行改为「正在识别」，第二行显示当前阶段与百分比 | 用户要求按钮直接反馈识别阶段和进度 | 阶段与百分比由 `RecognitionProgress` 发出，与进度条同源；`e2e-overview-upload` 校验两行文案和百分比格式 |
+| 2026-12-15 | 总览识别进度改为紧贴上传按钮下方的纯进度条，隐藏文件卡片、流程说明、结果统计等文字 | 用户要求进度条贴紧按钮且只显示进度条 | `RecognitionProgress` 增加 `bar-only`；`e2e-overview-upload` 断言按钮与进度条间距不超过 1px 且进度区域无文字 |
+| 2026-12-15 | 总览选图后自动开始识别并隐藏「识别图纸」按钮 | 用户要求上传后无需再点识别 | 图纸页保留手动识别按钮；`e2e-overview-upload` 断言按钮不存在并直接等待识别完成 |
+| 2026-12-15 | 总览上传面板改为复用图纸页的上传识别流程；按钮保留原样式，仅改为选择/拖放文件 | 原按钮只跳转图纸页，无法在总览完成上传；共享逻辑放在 `useFloorDrawingUpload` 与 `FloorDrawingUploadPanel`，避免两处行为漂移 | 图纸页保留手动画图/描摹；总览增加进入图纸页的文字链接。导航型 E2E 改用该链接，并新增 `e2e:overview-upload` |
+| 2026-12-15 | 楼层图纸上传按钮下方改用从 `SpaceReview` 抽离的 `ReviewRoomList`（原 `review-room-list`），移除总览中的 `DesignSpaceSwitcher`；点击空间列表按钮设置当前空间并跳转到整层画布 `/canvas?floorId=<当前楼层>`（不携带 `mode=design` 或 `zoneId`），选中对应空间且其他空间保持可见；编辑成员可改名、删除与确认复核 | 用户要求使用空间核对页的 `review-room-list` 展示空间，并明确列表按钮跳转整层画布且选中对应空间；原有带 `mode=design`/`zoneId` 跳转会进入单空间设计或触发聚焦过滤，导致其他空间消失 | `e2e-overview-upload` 断言 `review-room-list` 位置、编辑入口、跳转 URL、选中状态及整层两空间仍可见；`e2e-space-review`、`e2e-space-review-race` 与 `e2e-admin-audit` 回归原核对列表与只读 |
 | 2026-12-15 | 解决合并 `origin/main`（`4bec9861`）产生的冲突 | 主线移除总览右侧需求栏并把需求面板保留在应用左侧栏；主线新增图纸附件上传输入框，导致旧 `input[type="file"].first()` 选择器命中需求面板输入框 | 总览保留本分支隐藏滚动条与图纸卡片，移除 `xl:flex-row` 与右侧侧栏断言；E2E 改用 `上传一张办公图纸` 与 `图纸与绘图` 选择器，并继续验证只读协作者不能上传 |
 
 ## 验证记录
@@ -56,9 +66,13 @@
 | 2026-12-15 | 工作区（合并 `origin/main` `4bec9861` 后） | `pnpm --dir frontend build` | 通过 | 独立 typecheck、lint 未配置 |
 | 2026-12-15 | 生产预览，模拟 API | `pnpm --dir frontend e2e:workflows` | 通过；空楼层占位图、右侧需求栏不存在、左侧需求面板保留与主工作流 | 真实接口未执行 |
 | 2026-12-15 | 自起预览，模拟 API | `pnpm --dir frontend e2e:workspace-isolation`、`e2e:admin-audit`、`e2e:project-floors`、`e2e:floor-references`、`e2e:recognition-progress` | 全部通过；隔离脚本改用「上传楼层图纸」与「图纸与绘图」，管理员巡查断言改为应用左侧栏需求面板 | 真实账号、真实后端与真实图纸未执行 |
+| 2026-12-15 | 工作区（总览直传改造后） | `pnpm --dir frontend build` | 通过 | 独立 typecheck、lint 未配置 |
+| 2026-12-15 | 自起预览，模拟 API | `e2e-overview-upload` | 通过；进度条紧贴上传按钮且无任何文字，选图后自动识别，应用后进入空间核对 | 真实上传服务、AI 识别未执行 |
+| 2026-12-15 | 自起预览，模拟 API | `e2e-overview-upload`、`e2e-drawing-entry`、`e2e-project-floors`、`e2e-recognition-progress`、`e2e-workflows` | 通过；总览内上传与识别不离开页面，应用后进入空间核对；图纸页上传、手绘/描摹与工作流无回归 | 真实上传服务、AI 识别与真实账号未执行；`e2e-workspace-isolation` 仅更新导航选择器，未重跑 |
+| 2026-12-15 | 自起预览，模拟 API | `pnpm --dir frontend build`、`pnpm --dir frontend e2e:overview-upload` | 通过；总览上传按钮下方展示 `ReviewRoomList`，点击空间后跳转 `/canvas?floorId=<当前楼层>`，选中来源空间且整层其他空间仍可见 | 真实上传服务、真实账号与人工验收未执行 |
 
 以上浏览器套件均拦截 API，属于模拟 UI 验证。未执行真实后端、PostgreSQL、人工业务验收、独立 lint/typecheck 或统一 CI；本次不涉及 CAD，未运行 CAD 测试。修改过的 E2E 脚本通过 `node --check`，全部改动通过 `git diff --check`。
 
 ## 交付与下一步
 
-变更集中在 `frontend/app/components/ProjectBenchOverview.vue`、`frontend/app/components/ProjectReferenceImagesEditor.vue`、`frontend/app/components/ImageLightbox.vue`、新增占位图资源及相关 E2E 脚本。与 origin/main 的合并先在 `46083eb0`，2026-12-15 再次同步 `origin/main`（`4bec9861`）并解决冲突；真实环境和人工验收待执行。
+变更集中在 `frontend/app/components/ProjectBenchOverview.vue`、`frontend/app/components/OfficeCanvas/ReviewRoomList.vue`、`frontend/app/components/OfficeCanvas/SpaceReview.vue`、`frontend/app/components/ProjectReferenceImagesEditor.vue`、`frontend/app/components/ImageLightbox.vue`、新增占位图资源及相关 E2E 脚本。与 origin/main 的合并先在 `46083eb0`，2026-12-15 再次同步 `origin/main`（`4bec9861`）并解决冲突；真实环境和人工验收待执行。

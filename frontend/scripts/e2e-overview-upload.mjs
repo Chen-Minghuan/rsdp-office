@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { once } from 'node:events'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+
+// 项目总览直接上传、识别并应用当前楼层图纸；API 全部模拟。
+const cwd = fileURLToPath(new URL('../', import.meta.url))
+const reservation = createServer()
+await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
+const port = reservation.address().port
+await new Promise(resolve => reservation.close(resolve))
+const baseUrl = `http://127.0.0.1:${port}`
+const app = spawn(process.execPath, ['.output/server/index.mjs'], {
+  cwd, env: { ...process.env, PORT: String(port), NITRO_PORT: String(port), HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1' },
+  stdio: 'ignore',
+})
+let browser
+try {
+  let ready = false
+  for (let attempt = 0; attempt < 75; attempt++) {
+    try { if ((await fetch(baseUrl)).ok) { ready = true; break } } catch {}
+    if (app.exitCode !== null) throw new Error('测试预览服务启动失败，请先执行 pnpm build')
+    await new Promise(resolve => setTimeout(resolve, 200))
+  }
+  assert.ok(ready)
+  browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
+  const context = await browser.newContext()
+  await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
+  const project = {
+    projectId: 'OFFICE-PROJECT-001', name: '图纸上传测试项目',
+    leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] },
+    collaborators: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
+  }
+  const preview = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="50"/>').toString('base64')
+  let complete = false
+  await context.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
+    if (path === '/api/v1/office/projects') return respond([project])
+    if (path === '/api/v1/floor-plan/analyze') return respond({ analysisId: 'OVERVIEW-1' })
+    if (path === '/api/v1/floor-plan/OVERVIEW-1') return respond({
+      analysisId: 'OVERVIEW-1', sourceName: '7.png', status: complete ? 'awaiting_confirm' : 'analyzing', inputMode: 'image', previewUrl: preview,
+      unitResolution: { canonicalUnit: 'mm', confirmed: true },
+      rooms: complete ? [
+        { roomId: 'ROOM-1', label: '新办公区', roomType: 'OPEN_OFFICE', polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]], geometrySource: 'ai_vision' },
+        { roomId: 'ROOM-2', label: '会议室 B', roomType: 'MEETING_ROOM', polygon: [[5000, 0], [8000, 0], [8000, 3000], [5000, 3000]], geometrySource: 'ai_vision' },
+      ] : [],
+      processing: { stage: complete ? 'DONE' : 'RECOGNIZING' },
+    })
+    return respond(path.includes('/canvas') || path.endsWith('/OFFICE-PROJECT-001') ? null : [])
+  })
+  const page = await context.newPage()
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  const overviewUrl = page.url()
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: '7.png', mimeType: 'image/png', buffer: Buffer.from('mock image') })
+  await page.getByTestId('recognition-progress').waitFor()
+  assert.equal(await page.getByText('手动画图 / 图纸与绘图', { exact: true }).count(), 0, '上传按钮下方不再显示手动画图入口')
+  const gap = await page.evaluate(() => {
+    const button = document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getBoundingClientRect()
+    const bar = document.querySelector('[data-testid="recognition-progress"]')?.getBoundingClientRect()
+    return button && bar ? bar.top - button.bottom : null
+  })
+  assert.ok(gap !== null && Math.abs(gap) <= 1, `进度条应紧贴上传按钮，实际间距 ${gap}`)
+  assert.equal(await page.getByTestId('recognition-progress').innerText(), '', '进度条区域不显示文字')
+  await page.getByTestId('overview-recognition-stage').filter({ hasText: '正在识别空间' }).waitFor()
+  const uploadButtonText = await page.getByTestId('floor-drawing-upload-entry').innerText()
+  assert.match(uploadButtonText, /正在识别\s*\n?\s*正在识别空间\s*\d+%/, '识别中按钮应显示当前阶段与百分比')
+  assert.match(await page.getByTestId('overview-recognition-percent').innerText(), /^\d+%$/)
+  assert.equal(await page.getByText('识别流程', { exact: true }).count(), 0, '总览不显示识别说明文字')
+  complete = true
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.zones.some(zone => zone.name === '新办公区')
+  })
+  assert.equal(page.url(), overviewUrl, '自动应用后停留在项目总览')
+  assert.equal(await page.getByRole('button', { name: '应用识别结果', exact: true }).count(), 0, '总览不显示应用识别结果按钮')
+  assert.equal(await page.getByRole('button', { name: '识别图纸', exact: true }).count(), 0, '总览不显示识别图纸按钮')
+  const uploadAside = page.getByRole('complementary', { name: '楼层图纸上传' })
+  assert.equal(await uploadAside.getByText('识别空间', { exact: true }).count(), 1, '仅空间列表显示识别空间标题，上传面板不显示识别结果统计')
+  assert.match(await page.getByTestId('floor-drawing-upload-entry').innerText(), /当前图纸\s*\n?\s*7\.png/, '识别成功后按钮显示当前图纸名称')
+  const nameStyle = await page.getByTestId('overview-current-drawing-name').evaluate(element => ({
+    maxWidth: getComputedStyle(element).maxWidth,
+    textOverflow: getComputedStyle(element).textOverflow,
+  }))
+  assert.notEqual(nameStyle.maxWidth, 'none', '图纸文件名应有最大显示宽度')
+  assert.equal(nameStyle.textOverflow, 'ellipsis', '过长的图纸文件名应截断显示')
+  assert.equal(await uploadAside.getByTestId('design-space-switcher').count(), 0, '上传栏不再使用 DesignSpaceSwitcher')
+  const spaceSwitcher = uploadAside.locator('.review-room-list')
+  const spaceButton = spaceSwitcher.getByRole('button', { name: '选择空间 新办公区', exact: true })
+  await spaceButton.waitFor()
+  assert.equal(await spaceSwitcher.getByRole('button', { name: '删除空间 新办公区', exact: true }).count(), 1, '有编辑权限时空间列表保留删除入口')
+  const switcherTop = await spaceSwitcher.boundingBox()
+  const uploadBottom = await uploadAside.getByTestId('floor-drawing-upload-entry').boundingBox()
+  assert.ok(switcherTop && uploadBottom && switcherTop.y >= uploadBottom.y + uploadBottom.height - 1, '空间列表应位于楼层图纸上传按钮下方')
+  assert.deepEqual(errors, [])
+  await spaceButton.click()
+  await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('floorId') === 'OFFICE-PROJECT-001' && !url.searchParams.has('zoneId'), { timeout: 10000 })
+  const canvasRoomList = page.locator('.space-review .review-room-list')
+  await canvasRoomList.getByRole('button', { name: '选择空间 新办公区', exact: true }).waitFor()
+  assert.equal(await canvasRoomList.getByRole('button', { name: '选择空间 新办公区', exact: true }).getAttribute('aria-pressed'), 'true', '跳转画布后选中来源列表的空间')
+  assert.equal(await canvasRoomList.getByRole('button', { name: '选择空间 会议室 B', exact: true }).count(), 1, '跳转画布后其他空间仍然可见')
+  assert.equal(await page.locator('.space-review [data-layer="design"] > g').count(), 2, '跳转画布后画布保留整层空间')
+  console.log('项目总览上传 UI 通过：选图后自动识别并应用，停留在总览且不显示识别/应用按钮；上传按钮下方空间列表可进入空间并保持整层可见。API 全部模拟。')
+} finally {
+  await browser?.close()
+  if (app.exitCode === null) {
+    const exited = once(app, 'exit')
+    app.kill('SIGTERM')
+    await exited
+  }
+}
