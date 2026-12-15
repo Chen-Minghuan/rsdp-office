@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
 
-const props = withDefaults(defineProps<{ percent: number; min?: number; max?: number; step?: number }>(), {
+const props = withDefaults(defineProps<{ percent: number; min?: number; max?: number; step?: number; showFitAll?: boolean }>(), {
   min: CANVAS_ZOOM_MIN_PERCENT,
   max: CANVAS_ZOOM_MAX_PERCENT,
   step: 5,
@@ -12,6 +12,7 @@ const emit = defineEmits<{
   zoomIn: []
   'update:percent': [percent: number]
   fit: []
+  fitAll: []
 }>()
 
 const hintVisible = ref(false)
@@ -41,7 +42,10 @@ onBeforeUnmount(() => { if (hintTimer) clearTimeout(hintTimer) })
       <div v-if="hintVisible" class="canvas-zoom-tip">可以通过 ALT + 滚轮进行调整</div>
     </div>
     <i></i>
-    <button type="button" class="canvas-fit-button" aria-label="适屏" @click="emit('fit')"><AppIcon name="fitScreen" size="5" /></button>
+    <button type="button" class="canvas-fit-button" aria-label="适屏" title="空间适应显示" @click="emit('fit')"><AppIcon name="fitScreen" size="5" /></button>
+    <button v-if="props.showFitAll" type="button" class="canvas-fit-button" aria-label="显示全部空间" title="显示全部空间" data-testid="fit-all-spaces" @click="emit('fitAll')">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15" /></svg>
+    </button>
   </div>
 </template>
 
