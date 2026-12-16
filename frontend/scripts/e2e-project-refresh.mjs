@@ -152,7 +152,7 @@ try {
   assert.equal(await cards.getByRole('button', { name: /设计中/ }).innerText(), '设计中\n1')
 
   // 场景 1：确认方案 → 返回工作台，进度前进 100%；阶段为人工维护，不随确认自动变化
-  await nav.getByRole('link', { name: '项目清单', exact: true }).click()
+  await nav.getByRole('link', { name: '全案清单', exact: true }).click()
   await page.waitForURL(url => url.pathname === '/proposal')
   await page.getByRole('button', { name: '确认方案', exact: true }).click()
   await page.getByText('方案已确认', { exact: true }).waitFor()

@@ -55,8 +55,8 @@ try {
   const toggle = page.getByTestId('sidebar-collapse-toggle')
   const handle = page.getByTestId('sidebar-expand-handle')
   async function assertNoCollapseControls() {
-    assert.equal(await toggle.count(), 0, '非项目清单页面不得显示收起按钮')
-    assert.equal(await handle.count(), 0, '非项目清单页面不得显示展开按钮')
+    assert.equal(await toggle.count(), 0, '非全案清单页面不得显示收起按钮')
+    assert.equal(await handle.count(), 0, '非全案清单页面不得显示展开按钮')
     assert.equal(await mainPadding(), '0px', '其他页面不得为项目导航按钮预留左侧空白')
   }
   for (const path of ['/products', '/workspace/project-bench', '/canvas', '/canvas?mode=design&view=products']) {
@@ -68,35 +68,35 @@ try {
 
   await page.goto(baseUrl + '/proposal', { waitUntil: 'networkidle' })
   await handle.waitFor()
-  assert.equal(await sidebarWidth(), 0, '项目清单进入时项目导航应默认收起')
+  assert.equal(await sidebarWidth(), 0, '全案清单进入时项目导航应默认收起')
   assert.equal(await mainPadding(), '0px', '横向导航按钮不得占用竖条空间')
   const collapsedHandleBox = await handle.boundingBox()
-  assert.ok(collapsedHandleBox && collapsedHandleBox.width > collapsedHandleBox.height, '项目清单展开按钮应横向摆放')
+  assert.ok(collapsedHandleBox && collapsedHandleBox.width > collapsedHandleBox.height, '全案清单展开按钮应横向摆放')
   assert.equal(await handle.evaluate(element => getComputedStyle(element).writingMode), 'horizontal-tb', '项目导航文字不得竖排')
   assert.equal(await handle.evaluate(element => Boolean(element.closest('[data-testid="workspace-topbar"]'))), true,
     '项目导航展开按钮应位于顶栏 RSDP 下方')
-  assert.equal(await page.locator('.proposal-context-row').count(), 0, '项目清单标题上方不应再保留上下文行')
-  assert.equal(await page.locator('.proposal-eyebrow').count(), 0, '项目清单不应重复显示项目与楼层标签')
+  assert.equal(await page.locator('.proposal-context-row').count(), 0, '全案清单标题上方不应再保留上下文行')
+  assert.equal(await page.locator('.proposal-eyebrow').count(), 0, '全案清单不应重复显示项目与楼层标签')
   assert.equal(await page.locator('.proposal-heading').evaluate(element => getComputedStyle(element).paddingLeft), '28px',
-    '项目清单标题应右移 28px 留出左边距')
+    '全案清单标题应右移 28px 留出左边距')
   assert.equal(await toggle.count(), 0, '导航收起时不显示侧栏内的收起按钮')
   await page.reload({ waitUntil: 'networkidle' })
   await handle.waitFor()
-  assert.equal(await sidebarWidth(), 0, '刷新项目清单后仍应默认收起')
+  assert.equal(await sidebarWidth(), 0, '刷新全案清单后仍应默认收起')
   assert.equal(await page.evaluate(() => localStorage.getItem('rsdp-office:sidebar-collapsed')), null, '收起状态不写入本地存储')
 
   await handle.click()
   await toggle.waitFor()
-  assert.equal(await sidebarWidth(), 340, '项目清单可手动展开项目导航')
+  assert.equal(await sidebarWidth(), 340, '全案清单可手动展开项目导航')
   const expandedToggleBox = await toggle.boundingBox()
   assert.ok(expandedToggleBox && expandedToggleBox.width > expandedToggleBox.height, '收起导航按钮也应横向摆放')
   await toggle.click()
   await handle.waitFor()
-  assert.equal(await sidebarWidth(), 0, '项目清单可再次收起项目导航')
+  assert.equal(await sidebarWidth(), 0, '全案清单可再次收起项目导航')
 
   await page.goto(baseUrl + '/products', { waitUntil: 'networkidle' })
   await assertNoCollapseControls()
-  assert.equal(await sidebarWidth(), 340, '离开项目清单后应恢复正常侧栏')
+  assert.equal(await sidebarWidth(), 340, '离开全案清单后应恢复正常侧栏')
   const resizeHandle = page.getByTestId('sidebar-resize-handle')
   async function dragSidebar(offsetX) {
     const box = await resizeHandle.boundingBox()
@@ -118,10 +118,10 @@ try {
   await assertNoCollapseControls()
   await page.goto(baseUrl + '/proposal', { waitUntil: 'networkidle' })
   await handle.waitFor()
-  assert.equal(await sidebarWidth(), 0, '重新进入项目清单仍默认收起')
+  assert.equal(await sidebarWidth(), 0, '重新进入全案清单仍默认收起')
   await handle.click()
   await toggle.waitFor()
-  assert.equal(await sidebarWidth(), 320, '项目清单展开后沿用上次侧栏宽度')
+  assert.equal(await sidebarWidth(), 320, '全案清单展开后沿用上次侧栏宽度')
 
   assert.deepEqual(errors, [])
   console.log('Sidebar navigation passed: proposal-only default collapsed horizontal controls, normal sidebars elsewhere and remembered width')

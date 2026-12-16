@@ -537,7 +537,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
                 :disabled="schemeActionsUnavailable || !schemeState || schemeLocked" @click="switchScheme('B')">新建 Plan B</button>
             </div>
             <button type="button" :disabled="schemeActionsUnavailable || !canClear" @click="clearScheme">清空选品</button>
-            <p v-if="schemeLocked" class="scheme-feedback text-muted">已确认使用 Plan {{ schemeState?.confirmedSlot }}，请在项目清单取消确认后切换。</p>
+            <p v-if="schemeLocked" class="scheme-feedback text-muted">已确认使用 Plan {{ schemeState?.confirmedSlot }}，请在全案清单取消确认后切换。</p>
             <p v-if="(schemeError || schemeMessage) && !productMatch && !applicationDialog" class="scheme-feedback"
               :class="{ 'text-red-700': schemeError }" :role="schemeError ? 'alert' : 'status'">{{ schemeError || schemeMessage }}</p>
           </div>
@@ -574,7 +574,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
         <button type="button" :disabled="!schemeRoom" @click="showWhiteModel = true">3D 白模</button>
         <button v-if="canEditScheme" type="button" @click="openRenderPreview()">AI 效果图</button>
         <button v-if="canEditScheme && currentConfirmation" class="scheme-generate" type="button" @click="openRenderPreview(undefined, true)">生成方案效果图</button>
-        <NuxtLink v-else-if="canEditScheme" class="scheme-generate" :to="proposalRoute">去项目清单确认</NuxtLink>
+        <NuxtLink v-else-if="canEditScheme" class="scheme-generate" :to="proposalRoute">去全案清单确认</NuxtLink>
         <button type="button" @click="openRenderPreview(undefined, true)">生成记录</button>
         <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.style + '效果图'" @click="openRenderPreview(image.previewId, true)">
           <img :src="renderFiles.imageUrl(image.imageUrl)" :alt="image.style" :class="{ 'opacity-50': image.stale }">

@@ -105,8 +105,10 @@ watch([() => route.value.path, isProjectWorkflow], () => { void initializeWorksp
 <template>
   <NuxtPage v-if="isLoginPage || isHomepage" />
   <div v-else :class="isSpatialWorkbench ? '' : 'flex h-dvh min-h-[600px] flex-col overflow-hidden bg-white text-ink'">
-    <AppTopbar v-if="!isSpatialWorkbench" />
-    <div :class="isSpatialWorkbench ? '' : 'flex flex-1 min-h-0 flex-col md:flex-row'">
+    <AppTopbar v-if="!isSpatialWorkbench" :inert="store.canvasCartBusy" />
+    <div v-if="store.canvasCartBusy" role="status" class="absolute left-1/2 top-4 z-50 -translate-x-1/2 rounded-md bg-white px-4 py-2 text-xs shadow">正在提交画布和选品…</div>
+    <NotifyHost class="fixed left-1/2 top-14 z-50 -translate-x-1/2" :scope-ids="['canvas-cart']" />
+    <div :inert="store.canvasCartBusy" :class="isSpatialWorkbench ? '' : 'flex flex-1 min-h-0 flex-col md:flex-row'">
       <AppSidebar v-if="!isSpatialWorkbench" :collapsible="isProposalPage" />
       <main :class="isSpatialWorkbench ? '' : 'flex flex-1 flex-col min-w-0 min-h-0 overflow-y-auto'">
         <div v-if="floorPending" class="grid flex-1 place-items-center text-sm text-muted">正在加载当前楼层…</div>

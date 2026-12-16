@@ -13,6 +13,10 @@ const localSearchProduct = { id: 'LOCAL-MOCK-CHAIR', revision: 1, name: '本地�
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
 const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
 const page = await context.newPage()
+async function openImportRecords() {
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/products/import-records'))
+  await page.waitForURL(url => url.pathname === '/products/import-records')
+}
 const pageErrors = []
 page.on('pageerror', error => pageErrors.push(error.message))
 page.on('console', message => { if (message.type() === 'error') console.error('CONSOLE:', message.text().slice(0, 300)) })

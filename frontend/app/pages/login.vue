@@ -33,7 +33,7 @@ async function submit() {
     useWorkspaceStore().$reset()
     useOfficeStore().$reset()
     const requested = route.query.redirect
-    const landing = account.role === 'DATA_ENTRY' ? '/products/local' : homepagePath
+    const landing = account.role === 'DATA_ENTRY' ? '/products' : homepagePath
     const redirect = typeof requested === 'string' && /^\/(?![\/\\])/.test(requested) ? requested : landing
     window.location.replace(router.resolve(redirect).href)
   } catch (cause) {

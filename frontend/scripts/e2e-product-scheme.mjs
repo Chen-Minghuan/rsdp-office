@@ -190,10 +190,18 @@ try {
       if (method === 'PUT') {
         canvasSaves++
         const draft = request.postDataJSON()
-        assert.equal(draft.schemeToken, canvas.schemeToken)
+        assert.equal(draft.schemeToken ?? null, canvas.schemeToken ?? null)
         canvas = draft
       }
       return ok(canvas)
+    }
+    if (path.endsWith('/canvas/cart-transaction')) {
+      const { canvas: draft, cart: rows } = request.postDataJSON()
+      assert.equal(draft.expectedCanvasRevision, canvas.revision)
+      assert.equal(draft.schemeToken ?? null, canvas.schemeToken ?? null)
+      canvas = { ...draft, projectId: floorId, schemeToken: 'transaction-' + draft.revision }
+      cart = rows.map(row => ({ ...row, projectId: floorId }))
+      return ok({ canvas, cart })
     }
     if (path.endsWith('/cart')) return ok(cart)
     if (path.endsWith('/room-scheme')) return ok({ activeSlot: slot, alternativeSaved: !!otherSlot, confirmedSlot })
@@ -474,11 +482,11 @@ try {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return store.syncState === 'saved'
   })
-  const idAfterRealDelete = await page.evaluate(() => {
+  const idAfterRealDelete = await page.evaluate(async () => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const zone = JSON.parse(JSON.stringify(store.zones[0]))
     store.addObject({ ...zone, id: 'TMP-ZONE', name: '临时空间' })
-    store.deleteZone('TMP-ZONE')
+    if (!await store.deleteZone('TMP-ZONE')) throw new Error(store.syncError)
     store.enterDesign('ROOM')
     return store.zones.find(item => item.id === 'ROOM')?.spaceTemplateId
   })
@@ -986,10 +994,10 @@ try {
   await page.getByText('已更新当前房间选品，剩余 0 件家具待选').waitFor()
   assert.equal(applyRequests.length, applyCount + 1)
   assert.deepEqual(applyRequests.at(-1), [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1 }], '应用组合必须按已保存数量选品')
-  await page.getByRole('link', { name: '去项目清单确认' }).click()
+  await page.getByRole('link', { name: '去全案清单确认' }).click()
   const csvExportButton = page.getByRole('button', { name: '导出方案清单 CSV', exact: true })
   await csvExportButton.waitFor()
-  assert.equal(await csvExportButton.isDisabled(), true, '方案确认前不得导出项目清单')
+  assert.equal(await csvExportButton.isDisabled(), true, '方案确认前不得导出全案清单')
   // 有 Plan B 但未确认方案选择：横幅展示两个方案的家具对比，确认方案被预检查拦截
   const choiceBanner = page.getByTestId('proposal-scheme-choice-issues')
   await choiceBanner.getByText('1 个空间待确认方案', { exact: true }).waitFor()
@@ -1022,7 +1030,7 @@ try {
   await page.getByText('方案已确认', { exact: true }).waitFor()
   await page.reload()
   await page.getByText('方案已确认', { exact: true }).waitFor()
-  assert.equal(await csvExportButton.isDisabled(), false, '方案确认后允许导出项目清单')
+  assert.equal(await csvExportButton.isDisabled(), false, '方案确认后允许导出全案清单')
   await csvExportButton.click()
   const csvDialog = page.getByTestId('proposal-csv-export-dialog')
   await csvDialog.waitFor()

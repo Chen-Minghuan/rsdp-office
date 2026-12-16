@@ -320,7 +320,7 @@ public class ProjectQuotationService {
         }
         if (!unconfirmed.isEmpty()) {
             throw new BusinessException("楼层「" + String.join("、", unconfirmed)
-                + "」的方案尚未确认或已失效，请先在项目清单页确认当前方案后再确认报价");
+                + "」的方案尚未确认或已失效，请先在全案清单页确认当前方案后再确认报价");
         }
         return sources;
     }

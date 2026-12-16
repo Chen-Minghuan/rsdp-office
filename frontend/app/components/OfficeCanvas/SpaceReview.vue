@@ -20,12 +20,15 @@ import { ZONE_TYPES } from '~/utils/sample'
 import { spaceStructureColors } from '~/utils/spaceStructureDraft'
 import type { SketchShapeKind } from '~/utils/spatial/geometry'
 import type { NotifyDisplayPlacement, NotifyType } from '~/composables/useNotify'
+import { authEnabled } from '~/composables/useAuth'
+import { projectPermissionsFor } from '~/utils/projectPermissions'
 
 const notifyService = useNotify()
 
 const store = useOfficeStore(), router = useRouter(), route = useRoute()
 const workspace = useWorkspaceStore()
-const { storageScope } = useAuth()
+const auth = useAuth()
+const { storageScope } = auth
 const structureFloor = computed(() => workspace.spaceStructureProjectId === workspace.currentProjectId
   ? workspace.spaceStructure?.floors.find(floor => floor.floorId === workspace.currentFloorId) || null
   : null)
@@ -165,7 +168,9 @@ const calibrated = computed(() => scene.value.workingCoordinateSystem === 'WORLD
 const pointCollecting = computed(() => measuring.value || !!tracing.value || !!sketching.value || calibrating.value || measuring.value || tool.value === 'merge' || tool.value === 'subtract')
 // 轮廓拖动保留开始时的草稿，提交或取消后方可操作历史。
 const readOnly = computed(() => !!workspace.currentProject?.auditView)
-const historyBlocked = computed(() => readOnly.value || !!drag.value || !!tracing.value || !!sketching.value)
+const canBatchEdit = computed(() => !readOnly.value && (!authEnabled || auth.user.value?.role === 'DEALER'
+  || projectPermissionsFor(workspace.currentProject, auth.user.value?.userId).includes('EDIT')))
+const historyBlocked = computed(() => store.canvasCartBusy || readOnly.value || !!drag.value || !!tracing.value || !!sketching.value)
 const undoDisabled = computed(() => historyBlocked.value || (columnCutting.value ? !columnPoints.value.length && !columnDrafts.value.length && !store.undoStack.length : !store.undoStack.length))
 const redoDisabled = computed(() => historyBlocked.value || (columnCutting.value ? !columnPointRedo.value.length && !columnDraftRedo.value.length && !store.redoStack.length : !store.redoStack.length))
 watch(readOnly, value => {
@@ -207,7 +212,7 @@ const confirmingAll = ref(false)
 const confirmingReviewId = ref<string | null>(null)
 const overlapEnterDialog = ref<{ zoneId: string; zoneName: string; overlapNames: string[] } | null>(null)
 let reviewContextVersion = 0
-watch([() => router.currentRoute.value.fullPath, () => workspace.currentFloorId, () => store.workspaceId, () => store.schemeToken, storageScope, readOnly], () => {
+watch([() => router.currentRoute.value.fullPath, () => workspace.currentFloorId, () => store.workspaceId, () => store.schemeToken, storageScope, readOnly, canBatchEdit], () => {
   reviewContextVersion++
   advancingLayout.value = false
   confirmingAll.value = false
@@ -347,13 +352,14 @@ function withCalibrationHint(blocker: string | null) {
 /** 模板可以保留待修正的空间重叠；排版仍须通过复核门禁。 */
 const templateBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.templateGeometryBlocker))
 const advanceBlocker = computed(() => interactionBlocker.value || withCalibrationHint(readOnly.value ? store.layoutEntryBlocker : store.layoutBlocker))
+const completedReviewCount = computed(() => Math.max(0, zones.value.length - store.pendingReviewZones.length))
 const geometryProblems = computed(() => new Map(zones.value.map(zone => [zone.id, zoneGeometryProblem(zone)])))
 const overlapNamesByZone = computed(() => new Map(zones.value.map(zone => [zone.id, zoneOverlapNames(zone, zones.value)])))
 const problemSpaceIds = computed(() => zones.value.filter(zone => !!geometryProblems.value.get(zone.id) || !!(overlapNamesByZone.value.get(zone.id)?.length)).map(zone => zone.id))
 function reviewSource(zone: ZoneObject) {
   return zone.reviewConfirmation?.status === 'CONFIRMED' ? zone.reviewConfirmation.confirmSource || 'MANUAL' : null
 }
-const reviewActionBlocked = computed(() => !!confirmingReviewId.value || confirmingAll.value || advancingLayout.value || !!interactionBlocker.value)
+const reviewActionBlocked = computed(() => store.canvasCartBusy || !!confirmingReviewId.value || confirmingAll.value || advancingLayout.value || !!interactionBlocker.value)
 async function confirmReview(zone: ZoneObject) {
   if (readOnly.value || reviewActionBlocked.value) return
   const context = reviewContextVersion
@@ -702,14 +708,26 @@ function redoEdit() {
   axisGuides.value = null
   store.redo()
 }
-function deleteSpace(zoneId: string) {
+async function deleteSpace(zoneId: string) {
   if (readOnly.value || tracing.value || calibrating.value || measuring.value || drag.value) return
   const zone = store.zones.find(item => item.id === zoneId)
-  if (!zone || !store.deleteZone(zone.id)) return
+  if (!zone || !await store.deleteZone(zone.id)) return
   if (selectedVertex.value?.zoneId === zoneId) selectedVertex.value = null
   if (selectedId.value === zone.id) selectedId.value = store.zones[0]?.id || null
   if (focusedZoneId.value === zone.id) focusedZoneId.value = null
   notify(`已删除「${zone.name}」，可点击“撤销”恢复`, { type: 'success' })
+}
+async function deleteCheckedSpaces(zoneIds: string[]) {
+  if (!canBatchEdit.value || reviewActionBlocked.value) return
+  const requested = new Set(zoneIds)
+  const targets = store.zones.filter(zone => requested.has(zone.id))
+  if (!targets.length) return
+  const deletedIds = new Set(targets.map(zone => zone.id))
+  if (!await store.deleteZones([...deletedIds])) return
+  if (selectedVertex.value && deletedIds.has(selectedVertex.value.zoneId)) selectedVertex.value = null
+  if (selectedId.value && deletedIds.has(selectedId.value)) selectedId.value = store.zones[0]?.id || null
+  if (focusedZoneId.value && deletedIds.has(focusedZoneId.value)) focusedZoneId.value = null
+  notify(`已删除 ${targets.length} 个空间，可点击“撤销”恢复`, { type: 'success' })
 }
 function deleteSelectedSpace() {
   if (selectedId.value) deleteSpace(selectedId.value)
@@ -1022,6 +1040,7 @@ function insertVertex(zoneId: string, index: number) {
   drag.value = { zoneId, index: index + 1, polygon, inserted: true }
 }
 function traceKey(event: KeyboardEvent) {
+  if (store.canvasCartBusy) return
   shiftPressed.value = event.shiftKey
   // 模板等弹层打开时不响应画布快捷键，避免在弹层内撤销或删除底层空间。
   if (event.defaultPrevented || document.querySelector('[aria-modal="true"], dialog:modal')) return
@@ -1482,8 +1501,9 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
         <div class="review-requirements"><CustomerRequirementsBlock /></div>
         <ReviewRoomList :zones="zones" :selected-id="selectedId" :readonly="readOnly" :confirming-review-id="confirmingReviewId"
           :space-colors="structureColors.byCanvasZoneId" :review-action-blocked="reviewActionBlocked" :rename-blocked="!!tracing || calibrating || sketching"
-          :delete-disabled="!!tracing || calibrating" show-sketch
-          @select="selectSpace" @confirm="confirmReview" @delete="deleteSpace" @rename="renameRoom" @sketch="startSketch" />
+          :delete-disabled="!!tracing || calibrating" show-sketch batch-enabled :can-batch-edit="canBatchEdit"
+          :completed-count="completedReviewCount" :context-key="reviewContextVersion" :allow-single-delete="false" :show-swatches="false"
+          @select="selectSpace" @confirm="confirmReview" @delete="deleteSpace" @delete-many="deleteCheckedSpaces" @rename="renameRoom" @sketch="startSketch" />
         <div class="review-room-actions">
           <button v-if="!readOnly || !!store.spaceTemplate" class="template-workbench-button" :aria-disabled="!!templateBlocker" :title="templateBlocker || undefined" data-testid="template-workbench" @click="onTemplateWorkbench">{{ store.spaceTemplate ? '查看空间模板' : '生成空间模板' }}</button>
           <button v-if="!readOnly && manualReviewCount" class="review-all-button" type="button" :disabled="reviewActionBlocked" title="确认已人工核对全层空间；无法确认的空间会列出原因" data-testid="confirm-all-review" @click="confirmAllReviews">{{ confirmingAll ? '复核确认中…' : '一键复核（' + manualReviewCount + '）' }}</button>

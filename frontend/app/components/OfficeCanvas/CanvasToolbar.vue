@@ -47,7 +47,7 @@ const emit = defineEmits<{
 }>()
 const rootElement = ref<HTMLElement | null>(null)
 /** 拖动对象期间历史快照与拖动中的引用不一致；按钮与 Ctrl+Z/Ctrl+Y 共用此禁用条件。 */
-const historyBlocked = computed(() => !!props.objectDragging || !!props.readOnly)
+const historyBlocked = computed(() => store.canvasCartBusy || !!props.objectDragging || !!props.readOnly)
 
 /** 撤销/恢复快捷键：与工具栏按钮同条件；对应历史为空（按钮禁用）时不响应。 */
 function onHistoryShortcut(event: KeyboardEvent) {
