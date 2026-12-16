@@ -7,7 +7,6 @@ import type { ProductBundle, SchemeFurnitureTarget } from '~/types/productScheme
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { projectDrawingRoute } from '~/utils/projectBenchRoutes'
-import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
 import { furnitureById } from '~/utils/manualFurniture'
 import { catalogSelectionQuery, catalogSelectionSlots, slotItemBadge } from '~/utils/catalogSelection'
 import { isMeetingAutoLayoutPrimary } from '~/utils/autoLayoutPrimary'
@@ -167,18 +166,13 @@ const schemeTarget = computed<SchemeFurnitureTarget | null>(() => {
 })
 const {
   state: schemeState, busy: schemeBusy, error: schemeError, message: schemeMessage, source: schemeSource, step: schemeStep, favoriteSection,
-  sourceError, bundles, bundleId, clipboard, room: schemeRoom, furniture: schemeFurniture, selectedCount,
+  sourceError, bundles, bundleId, clipboard, room: schemeRoom, selectedCount,
   canEdit: canEditScheme, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, change: changeScheme, copy: copyScheme,
   applicationDialog, applicationBusy, applyingRspuId, productMatch, applyProduct, changeProductMatchVariant, cancelProductMatch, confirmProductMatch,
   closeApplicationDialog, applyBundle, applyPreviewedProducts,
 } = useProductScheme(isProductScheme, schemeTarget)
 const canApplySingle = computed(() => canEditScheme.value && schemeLayoutReady.value && (!!schemeTarget.value || canApply.value))
 watch(showRenderPreview, open => { if (!open && isProductScheme.value) void refreshRenders() })
-const schemeArea = computed(() => {
-  const zone = schemeRoom.value
-  if (!zone?.polygon || ringProblem(zone.polygon)) return null
-  return zoneMeasurements(zone).area?.toFixed(1)
-})
 const renderStyles = ['现代简约', '暖木自然', '深色商务']
 const renderStyle = ref(renderStyles[0])
 const renderFiles = useRenderPreviewApi()
@@ -204,14 +198,18 @@ const proposalRoute = computed(() => ({ path: '/proposal', query: { floorId: wor
 const hasPlanB = computed(() => !!schemeState.value?.alternativeSaved)
 // 在方案确认页确认使用某个 Plan 后锁定切换，需先取消确认（后端同样拒绝 activate）
 const schemeLocked = computed(() => !!schemeState.value?.confirmedSlot)
+const schemeActionsUnavailable = computed(() => canvasReadOnly.value || !canEditScheme.value || !store.canEditCurrentFloor
+  || schemeBusy.value || applicationBusy.value || !store.apiReady || !schemeRoom.value)
 async function switchScheme(targetSlot: 'A' | 'B') {
-  if (!await changeScheme('activate', { targetSlot })) return
+  if (schemeActionsUnavailable.value || !schemeState.value || schemeLocked.value || !await changeScheme('activate', { targetSlot })) return
   layoutPreview.value = null
   referenceEditing.value = null
   selectedId.value = null
+  selectedFurnitureIds.value = []
   tool.value = 'select'
 }
 function clearScheme() {
+  if (schemeActionsUnavailable.value || !canClear.value) return
   if (window.confirm('清空当前房间方案中的商品？家具排版将保留。')) void changeScheme('clear-selection')
 }
 const viewRotation = ref(0)
@@ -515,6 +513,22 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
       </div>
       <OfficeCanvasDesignWorkflowSidebar ref="workflowRef" v-model:selected-id="selectedId" v-model:reference-editing="referenceEditing"
         :current-preview="layoutPreview" :open-selection="isProductScheme" :read-only="canvasReadOnly" v-model:scheme-source="schemeSource" v-model:scheme-step="schemeStep" @preview="layoutPreview = $event">
+        <template v-if="isProductScheme" #room-scheme>
+          <div class="scheme-versions">
+            <div role="group" aria-label="房间方案" class="scheme-sources">
+              <button type="button" :aria-pressed="schemeState?.activeSlot === 'A'"
+                :disabled="schemeActionsUnavailable || !schemeState || schemeLocked" @click="switchScheme('A')">Plan A</button>
+              <button v-if="hasPlanB" type="button" :aria-pressed="schemeState?.activeSlot === 'B'"
+                :disabled="schemeActionsUnavailable || schemeLocked" @click="switchScheme('B')">Plan B</button>
+              <button v-else type="button" title="以 Plan A 为起点创建 Plan B"
+                :disabled="schemeActionsUnavailable || !schemeState || schemeLocked" @click="switchScheme('B')">新建 Plan B</button>
+            </div>
+            <button type="button" :disabled="schemeActionsUnavailable || !canClear" @click="clearScheme">清空选品</button>
+            <p v-if="schemeLocked" class="scheme-feedback text-muted">已确认使用 Plan {{ schemeState?.confirmedSlot }}，请在项目清单取消确认后切换。</p>
+            <p v-if="(schemeError || schemeMessage) && !productMatch && !applicationDialog" class="scheme-feedback"
+              :class="{ 'text-red-700': schemeError }" :role="schemeError ? 'alert' : 'status'">{{ schemeError || schemeMessage }}</p>
+          </div>
+        </template>
         <template v-if="isProductScheme" #scheme-tools>
           <div class="scheme-tools">
             <template v-if="schemeStep === 'select' && schemeLayoutReady">
@@ -524,7 +538,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
                 <button type="button" :aria-pressed="schemeSource === 'style'" @click="pickSchemeSource('style')">款式推荐</button>
               </div>
               <p v-if="sourceError" role="alert" class="text-xs text-red-700">{{ sourceError }}</p>
-                          </template>
+            </template>
             <button v-if="schemeStep !== 'select'" type="button" class="scheme-auto" :disabled="!canApply" @click="changeScheme('apply-products', { automatic: true })">一键匹配待选家具</button>
           </div>
         </template>
@@ -583,6 +597,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
 .scheme-output button,
 .scheme-output a,
 .scheme-tools button,
+.scheme-versions button,
 .scheme-tools select {
   padding: .37rem .55rem;
   border: 1px solid var(--color-accent-line);
@@ -593,6 +608,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
 }
 
 .scheme-tools button[aria-pressed=true],
+.scheme-versions button[aria-pressed=true],
 .scheme-output .scheme-generate,
 .scheme-output button[aria-pressed=true] {
   background: var(--color-accent);
@@ -601,7 +617,8 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
 }
 
 .scheme-output button:disabled,
-.scheme-tools button:disabled {
+.scheme-tools button:disabled,
+.scheme-versions button:disabled {
   opacity: .45;
 }
 
@@ -619,6 +636,16 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
 }
 .scheme-match-banner span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scheme-match-banner button { flex: none; margin-left: auto; border: 0; background: transparent; color: var(--color-accent-ink); font-size: .68rem; }
+
+.scheme-versions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem;
+  margin-bottom: .5rem;
+}
+.scheme-versions > button { margin-left: auto; }
+.scheme-feedback { flex-basis: 100%; font-size: .68rem; }
 
 .scheme-tools {
   display: grid;

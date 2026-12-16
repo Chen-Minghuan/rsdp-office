@@ -32,7 +32,7 @@ import { furnitureChannelProblem, identifyManualFurniture, manualOfficeFurniture
 import type { OfficeFurniturePlacement } from '~/utils/officeManualPlacement'
 import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { normalizePolygon, polygonBoundsMm, mapRoomType } from '~/utils/floorPlan'
-import { geometryForZone, planScaleMm, ringProblem, ringsOverlap, zoneProblem, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
+import { geometryForZone, planScaleMm, ringProblem, ringsOverlap, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } from '~/utils/spatial/geometry'
 import { subtractRings, unionRings } from '~/utils/spatial/boolean'
 import type { SpaceTemplate } from '~/types/spaceTemplate'
@@ -571,7 +571,7 @@ export const useOfficeStore = defineStore('office', {
     },
     allZonesConfirmed(): boolean {
       if (this.floorPlanLoading || this.floorPlanError) return false
-      return this.zones.length > 0 && this.zones.every((z) => z.confirmed && !zoneProblem(z, this.zones))
+      return this.zones.length > 0 && this.zones.every((z) => z.confirmed && !zoneLayoutProblem(z))
     },
     layoutConfirmedForZone(): (zoneId: string) => boolean {
       return (zoneId: string) => {
@@ -1691,7 +1691,7 @@ export const useOfficeStore = defineStore('office', {
 
     confirmZone(id: string) {
       const zone = this.zones.find(item => item.id === id)
-      if (!zone || zoneProblem(zone, this.zones)) return false
+      if (!zone || zoneLayoutProblem(zone)) return false
       this.updateObject(id, { confirmed: true, confirmedAt: Date.now() } as Partial<OfficeObject>)
       return true
     },
