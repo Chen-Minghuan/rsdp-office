@@ -533,13 +533,10 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
                 :disabled="schemeActionsUnavailable || !schemeState || schemeLocked" @click="switchScheme('A')">Plan A</button>
               <button v-if="hasPlanB" type="button" :aria-pressed="schemeState?.activeSlot === 'B'"
                 :disabled="schemeActionsUnavailable || schemeLocked" @click="switchScheme('B')">Plan B</button>
-              <button v-else type="button" title="以 Plan A 为起点创建 Plan B"
-                :disabled="schemeActionsUnavailable || !schemeState || schemeLocked" @click="switchScheme('B')">新建 Plan B</button>
+              <button v-else type="button" class="scheme-add-plan" title="以 Plan A 为起点创建 Plan B" aria-label="新建 Plan B"
+                :disabled="schemeActionsUnavailable || !schemeState || schemeLocked" @click="switchScheme('B')">+</button>
             </div>
             <button type="button" :disabled="schemeActionsUnavailable || !canClear" @click="clearScheme">清空选品</button>
-            <p v-if="schemeLocked" class="scheme-feedback text-muted">已确认使用 Plan {{ schemeState?.confirmedSlot }}，请在全案清单取消确认后切换。</p>
-            <p v-if="(schemeError || schemeMessage) && !productMatch && !applicationDialog" class="scheme-feedback"
-              :class="{ 'text-red-700': schemeError }" :role="schemeError ? 'alert' : 'status'">{{ schemeError || schemeMessage }}</p>
           </div>
         </template>
         <template v-if="isProductScheme" #scheme-tools>
@@ -678,6 +675,13 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
 
 .scheme-sources button {
   flex: 1 1 auto;
+}
+
+.scheme-sources .scheme-add-plan {
+  flex: none;
+  min-width: 1.75rem;
+  padding: .37rem .45rem;
+  font-weight: 700;
 }
 
 .scheme-bundle select {
