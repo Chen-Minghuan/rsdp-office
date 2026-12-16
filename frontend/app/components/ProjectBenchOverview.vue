@@ -660,7 +660,7 @@ function openCanvasEdit() {
 
 const confirmingReviewId = ref<string | null>(null)
 const spaceActionError = ref('')
-const reviewActionBlocked = computed(() => !!confirmingReviewId.value)
+const reviewActionBlocked = computed(() => store.canvasCartBusy || !!confirmingReviewId.value)
 watch([() => props.project.projectId, () => props.floorId, storageScope], () => {
   confirmingReviewId.value = null
   spaceActionError.value = ''

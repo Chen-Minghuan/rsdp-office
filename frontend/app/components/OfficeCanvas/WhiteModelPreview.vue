@@ -663,15 +663,18 @@ function commitDrag(id: string, originX: number, originZ: number) {
   notice.value = `已移动「${item.label || '家具'}」到 (${nx}, ${ny})，与 2D 排版同步，可撤销${result ? `；${result.replace(/^已移动；/, '')}` : ''}`
 }
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || !show.value || inspectionOnly.value || !ready3d.value || !camera || !zone.value
+async function onKeydown(event: KeyboardEvent) {
+  if (store.canvasCartBusy || event.defaultPrevented || !show.value || inspectionOnly.value || !ready3d.value || !camera || !zone.value
     || dragging || pointerDown || showProductSelector.value) return
   const target = event.target instanceof HTMLElement ? event.target : null
   if (target?.isContentEditable || target?.closest('input, textarea, select, [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
     event.preventDefault()
     event.stopPropagation()
-    if (store.undoStack.length) { store.undo(); notice.value = '已撤销上一步修改，与 2D 排版同步' }
+    if (store.undoStack.length) {
+      const undone = await store.undo()
+      if (undone !== false) notice.value = '已撤销上一步修改，与 2D 排版同步'
+    }
     return
   }
   const item = selectedItem.value

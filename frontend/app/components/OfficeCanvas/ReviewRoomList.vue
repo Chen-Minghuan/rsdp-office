@@ -62,7 +62,9 @@ watch([() => props.readonly, () => props.canBatchEdit, () => props.contextKey], 
 })
 watch(() => props.zones.map(zone => zone.id).join(','), () => {
   const validIds = new Set(props.zones.map(zone => zone.id))
-  checkedZoneIds.value = checkedZoneIds.value.filter(id => validIds.has(id))
+  const retained = checkedZoneIds.value.filter(id => validIds.has(id))
+  if (checkedZoneIds.value.length && !retained.length) clearBatchSelection()
+  else checkedZoneIds.value = retained
   if (renamingId.value && !validIds.has(renamingId.value)) renamingId.value = null
 })
 
@@ -144,7 +146,6 @@ function deleteCheckedSpaces() {
   const ids = props.zones.filter(zone => checkedZoneIdSet.value.has(zone.id)).map(zone => zone.id)
   if (!ids.length) return
   emit('deleteMany', ids)
-  clearBatchSelection()
 }
 function startRoomRename(zone: ZoneObject) {
   if (props.readonly || props.renameBlocked || batchMode.value) return

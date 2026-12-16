@@ -282,6 +282,16 @@ export function useOfficeApi() {
     }, undefined, 15_000)
   }
 
+  async function saveCanvasAndCart(floorId: string, canvas: Parameters<typeof saveCanvas>[0],
+    previousCart: CartItem[], cart: CartItem[]) {
+    const toDto = ({ id, productId, zoneId, zoneName, qty }: CartItem): CartDto => ({ lineId: id, productId, zoneId, zoneName, qty })
+    const result = await request<{ canvas: CanvasDto; cart: CartDto[] }>('PUT',
+      `/api/v1/office/projects/${encodeURIComponent(floorId)}/canvas/cart-transaction`, {
+        canvas, previousCart: previousCart.map(toDto), cart: cart.map(toDto),
+      }, undefined, 15_000)
+    return { canvas: result.canvas, cart: result.cart.map(cartItem) }
+  }
+
   function saveCustomerComment(floorId: string, zoneId: string, payload: {
     baseCanvasRevision: number
     schemeToken: string | null
@@ -844,6 +854,7 @@ export function useOfficeApi() {
     get projectId() { return selectedProjectId() },
     loadCanvas,
     saveCanvas,
+    saveCanvasAndCart,
     saveCustomerComment,
     loadRoomScheme,
     changeRoomScheme,

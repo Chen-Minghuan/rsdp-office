@@ -14,6 +14,18 @@ public interface OfficeCanvasMapper extends BaseMapper<OfficeCanvas> {
     @Select("SELECT scheme_token FROM office_canvas WHERE project_id=#{floorId} ORDER BY created_at DESC, canvas_id DESC LIMIT 1")
     String selectLatestSchemeToken(@Param("floorId") String floorId);
 
+    @Select("""
+        SELECT zone::text
+        FROM office_canvas c
+        CROSS JOIN LATERAL jsonb_array_elements(
+            CASE WHEN jsonb_typeof(c.objects_json) = 'array' THEN c.objects_json ELSE '[]'::jsonb END
+        ) zone
+        WHERE c.project_id = #{floorId} AND zone->>'kind' = 'zone' AND zone->>'id' = #{zoneId}
+        ORDER BY c.created_at DESC, c.canvas_id DESC
+        LIMIT 1
+        """)
+    String selectLastSavedZone(@Param("floorId") String floorId, @Param("zoneId") String zoneId);
+
     @Delete("DELETE FROM office_room_scheme WHERE floor_id=#{floorId}")
     void deleteRoomSchemes(@Param("floorId") String floorId);
 

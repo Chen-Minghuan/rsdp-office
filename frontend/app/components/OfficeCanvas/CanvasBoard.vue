@@ -2356,7 +2356,7 @@ function onWindowBlur() {
 
 function onKeydown(e: KeyboardEvent) {
   // 弹层打开时画布不处理按键，避免监听器注册顺序影响 Esc 行为。
-  if (props.updatingScheme || document.querySelector('[aria-modal="true"]')) return
+  if (store.canvasCartBusy || props.updatingScheme || document.querySelector('[aria-modal="true"]')) return
   const active = document.activeElement as HTMLElement
   const typing = active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || active.isContentEditable)
   if (e.key === 'Escape' && props.productMatchActive) {

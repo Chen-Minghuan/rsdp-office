@@ -190,10 +190,18 @@ try {
       if (method === 'PUT') {
         canvasSaves++
         const draft = request.postDataJSON()
-        assert.equal(draft.schemeToken, canvas.schemeToken)
+        assert.equal(draft.schemeToken ?? null, canvas.schemeToken ?? null)
         canvas = draft
       }
       return ok(canvas)
+    }
+    if (path.endsWith('/canvas/cart-transaction')) {
+      const { canvas: draft, cart: rows } = request.postDataJSON()
+      assert.equal(draft.expectedCanvasRevision, canvas.revision)
+      assert.equal(draft.schemeToken ?? null, canvas.schemeToken ?? null)
+      canvas = { ...draft, projectId: floorId, schemeToken: 'transaction-' + draft.revision }
+      cart = rows.map(row => ({ ...row, projectId: floorId }))
+      return ok({ canvas, cart })
     }
     if (path.endsWith('/cart')) return ok(cart)
     if (path.endsWith('/room-scheme')) return ok({ activeSlot: slot, alternativeSaved: !!otherSlot, confirmedSlot })
@@ -474,11 +482,11 @@ try {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return store.syncState === 'saved'
   })
-  const idAfterRealDelete = await page.evaluate(() => {
+  const idAfterRealDelete = await page.evaluate(async () => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const zone = JSON.parse(JSON.stringify(store.zones[0]))
     store.addObject({ ...zone, id: 'TMP-ZONE', name: '临时空间' })
-    store.deleteZone('TMP-ZONE')
+    if (!await store.deleteZone('TMP-ZONE')) throw new Error(store.syncError)
     store.enterDesign('ROOM')
     return store.zones.find(item => item.id === 'ROOM')?.spaceTemplateId
   })
