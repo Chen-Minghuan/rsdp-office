@@ -6,6 +6,7 @@ const showDimensions = defineModel<boolean>('showDimensions', { required: true }
 const showOutline = defineModel<boolean>('showOutline', { required: true })
 const showUnderlay = defineModel<boolean>('showUnderlay', { required: true })
 const underlayOpacity = defineModel<number>('underlayOpacity', { required: true })
+const showToolbarLabels = defineModel<boolean>('showToolbarLabels', { default: true })
 const button = ref<HTMLButtonElement | null>(null)
 
 function closeOnBlur(event: FocusEvent) {
@@ -42,6 +43,10 @@ function closeOnEscape(event: KeyboardEvent) {
       <label class="row">
         <span class="label"><i class="gap" />原始底图</span>
         <input v-model="showUnderlay" :data-testid="idPrefix + '-toggle'" type="checkbox" role="switch" aria-label="原始底图">
+      </label>
+      <label class="row">
+        <span class="label"><i class="gap" />显示图标注解</span>
+        <input v-model="showToolbarLabels" :data-testid="idPrefix + '-toolbar-labels-toggle'" type="checkbox" role="switch" aria-label="显示图标注解">
       </label>
       <div class="row opacity">
         <label :for="idPrefix + '-opacity'">底图透明度</label>

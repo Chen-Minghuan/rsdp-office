@@ -38,6 +38,7 @@ const showOutline = defineModel<boolean>('showOutline', { required: true })
 const showUnderlay = defineModel<boolean>('showUnderlay', { required: true })
 const underlayOpacity = defineModel<number>('underlayOpacity', { required: true })
 
+const showToolbarLabels = useState<boolean>('space-toolbar-show-labels', () => true)
 const dismissedToolHint = ref<string | null>(null)
 
 const defs: Record<string, { label: string; icon: string }> = {
@@ -72,7 +73,7 @@ function state(key: string): SpaceToolbarToolState {
 </script>
 
 <template>
-  <div class="review-toolbar">
+  <div class="review-toolbar" :class="{ 'hide-labels': !showToolbarLabels }">
     <button
       type="button"
       class="review-enter-room"
@@ -80,31 +81,33 @@ function state(key: string): SpaceToolbarToolState {
       :disabled="primary.disabled"
       :aria-disabled="primary.ariaDisabled ?? primary.disabled"
       :aria-label="primary.label"
-      :title="primary.title"
+      :title="primary.title || (!showToolbarLabels ? primary.label : undefined)"
       @click="emit('primary')"
     >
-      <span>{{ primary.label }}</span>
-      <OfficeCanvasSpaceToolbarIcon :name="primary.icon" :size="26" />
+      <span class="review-tool-label" :aria-hidden="!showToolbarLabels || undefined">{{ primary.label }}</span>
+      <OfficeCanvasSpaceToolbarIcon :name="primary.icon" :size="22" />
     </button><i></i>
     <div class="review-tools" :inert="inert">
       <template v-for="(keys, index) in visibleGroups" :key="keys[0]">
         <i v-if="index > 0"></i>
         <template v-for="key in keys" :key="key">
-          <div v-if="key === 'mirror'" class="review-tool review-tool-mirror" :class="{ 'is-disabled': state('mirror').disabled }" :title="state('mirror').hint || undefined">
-            <span>镜像</span>
+          <div v-if="key === 'mirror'" class="review-tool review-tool-mirror" :class="{ 'is-disabled': state('mirror').disabled }" :title="state('mirror').hint || (!showToolbarLabels ? '镜像' : undefined)">
+            <span class="review-tool-label" :aria-hidden="!showToolbarLabels || undefined">镜像</span>
             <div class="review-mirror-icons">
-              <button type="button" data-testid="mirror-selection" :disabled="state('mirror').disabled" aria-label="水平镜像" @click="emit('mirror', 'x')"><OfficeCanvasSpaceToolbarIcon name="mirrorH" :size="24" /></button>
-              <button type="button" data-testid="mirror-y-selection" :disabled="state('mirror').disabled" aria-label="垂直镜像" @click="emit('mirror', 'y')"><OfficeCanvasSpaceToolbarIcon name="mirrorV" :size="24" /></button>
+              <button type="button" data-testid="mirror-selection" :disabled="state('mirror').disabled" aria-label="水平镜像" @click="emit('mirror', 'x')"><OfficeCanvasSpaceToolbarIcon name="mirrorH" :size="20" /></button>
+              <button type="button" data-testid="mirror-y-selection" :disabled="state('mirror').disabled" aria-label="垂直镜像" @click="emit('mirror', 'y')"><OfficeCanvasSpaceToolbarIcon name="mirrorV" :size="20" /></button>
             </div>
           </div>
           <div v-else class="review-tool" @mouseenter="dismissedToolHint = null">
             <button type="button" :class="{ active: state(key).active }" :disabled="state(key).disabled" :data-testid="state(key).testId"
+              :aria-label="defs[key]!.label" :title="!showToolbarLabels && !state(key).hint ? defs[key]!.label : undefined"
               :aria-expanded="state(key).expanded" :aria-describedby="state(key).hint ? 'review-' + key + '-shortcut' : undefined"
               @focus="dismissedToolHint = null" @keydown.esc="dismissedToolHint = key" @click="state(key).activate?.()">
-              <span>{{ defs[key]!.label }}</span>
-              <OfficeCanvasSpaceToolbarIcon :name="defs[key]!.icon" :size="26" />
+              <span class="review-tool-label" :aria-hidden="!showToolbarLabels || undefined">{{ defs[key]!.label }}</span>
+              <OfficeCanvasSpaceToolbarIcon :name="defs[key]!.icon" :size="22" />
             </button>
-            <span v-if="state(key).hint" v-show="dismissedToolHint !== key" :id="'review-' + key + '-shortcut'" class="review-tool-shortcut" role="tooltip">{{ state(key).hint }}</span>
+            <slot :name="'popover-' + key" />
+            <span v-if="state(key).hint && !state(key).expanded" v-show="dismissedToolHint !== key" :id="'review-' + key + '-shortcut'" class="review-tool-shortcut" role="tooltip">{{ state(key).hint }}</span>
           </div>
         </template>
       </template>
@@ -131,8 +134,10 @@ function state(key: string): SpaceToolbarToolState {
           @update:percent="emit('zoomPercent', $event)" @fit="emit('fit')" @fit-all="emit('fitAll')" />
       </div>
       <CanvasSettingsMenu v-if="!hideSettings" v-model:open="settingsOpen" id-prefix="review-underlay" class="ml-1.5" :min-opacity-percent="10"
-        v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity" v-model:show-outline="showOutline" v-model:show-dimensions="showDimensions" />
+        v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity" v-model:show-outline="showOutline" v-model:show-dimensions="showDimensions" v-model:show-toolbar-labels="showToolbarLabels" />
       <CanvasHelpMenu class="ml-1.5" />
     </div>
   </div>
 </template>
+
+<style src="~/assets/css/space-review.css"></style>

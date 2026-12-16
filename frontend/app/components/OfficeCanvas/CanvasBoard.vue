@@ -18,7 +18,7 @@ import { rectangleObstacle, moveObstacle, moveDoorOnWall, reshapeObstacle, obsta
 import { snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
-import { layoutRegionRing, layoutRegionControlRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionEllipse, toggleLayoutRegionShape, layoutRegionColor, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
+import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionRing, layoutRegionControlRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionEllipse, toggleLayoutRegionShape, layoutRegionColor, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
 import { facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, isOutletKind, scaleOutletRectMm } from '~/utils/spatial/facilities'
 import type { LayoutChannel, LayoutExclusion, LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { LayoutBlocker } from '~/utils/layoutConstraints'
@@ -131,8 +131,8 @@ const operationStatus = computed(() => {
   if (activeReference.value && tool.value === 'select') return (activeReference.value.placement ? '点击画布放置家具 · 空格旋转 · Esc 或右键取消' : '点击选中参考家具 · 拖动调整位置 · 空格旋转 · Delete 删除')
   if (activePreview.value && tool.value === 'select') return '预览家具可直接拖动调整，应用时按调整后的位置生成 · 空白处框选已排版家具'
   if (isConstraintTool.value) return constraintKind.value === 'WINDOW' ? '沿墙拖出窗线，自动贴墙；拖动端点调整长度，Esc 取消' : constraintKind.value === 'DOOR_CLEARANCE' ? '从门扇铰链角拖向开启区域，Esc 取消' : '在当前空间底图上拖出矩形标注，Esc 取消'
-  if (tool.value === 'region-rect') return '在当前空间内拖出矩形泡泡图，Esc 取消'
-  if (tool.value === 'region-poly') return sketchPoints.value.length ? `泡泡图已取 ${sketchPoints.value.length} 点 · Enter/双击结束（≥3 点） · Esc 取消` : '逐点绘制泡泡图多边形，Enter 或双击结束，Esc 取消'
+  if (tool.value === 'region-rect' || tool.value === 'region-ellipse') return ''
+  if (tool.value === 'region-poly') return sketchPoints.value.length ? `已选 ${sketchPoints.value.length} 点 · Enter/双击完成` : '逐点绘制泡泡图，Enter 或双击完成，Esc 取消'
   if (isFacilityTool.value) {
     const shape = facilityShape(facilityToolKind.value)
     if (shape === 'polyline') return `沿墙拖出${facilityLabel(facilityToolKind.value)}，自动贴墙，Esc 取消`
@@ -170,7 +170,7 @@ const selectedConstraint = computed(() => designZone.value?.obstacles?.find(obst
 const selectedConstraintArea = computed(() => displayedDesignObstacles.value.find(area => area.id === selectedConstraintId.value) || null)
 
 // GEOM-016 布置区 / GEOM-018 设施标注：工具状态与画布数据
-const isRegionTool = computed(() => tool.value === 'region-rect' || tool.value === 'region-poly')
+const isRegionTool = computed(() => tool.value === 'region-rect' || tool.value === 'region-ellipse' || tool.value === 'region-poly')
 const isFacilityTool = computed(() => tool.value.startsWith('facility-'))
 const facilityToolKind = computed<SpatialFacilityKind>(() => (isFacilityTool.value ? tool.value.slice('facility-'.length) : 'POWER_OUTLET') as SpatialFacilityKind)
 /** 逐点绘制工具：多边形布置区（踢脚线已改为复用窗的沿墙拖绘）。 */
@@ -700,6 +700,12 @@ function fitBoard() {
     fitZone(designZone.value)
     return
   }
+  fitAllBoard()
+}
+
+/** 显示整张画布全貌；不受是否已进入房间影响。 */
+function fitAllBoard() {
+  cancelWheelZoom()
   const v = canvasWindow.value
   if (!v || !v.clientWidth || !v.clientHeight) return
   const b = worldBounds.value
@@ -1312,16 +1318,26 @@ function rectCanvasRing(a: { x: number; y: number }, b: { x: number; y: number }
   return [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]]
 }
 
-/** GEOM-016 新建布置区（矩形拖绘或逐点多边形共用提交路径，显式保留编辑语义）。 */
-function commitNewLayoutRegion(ring: Array<[number, number]>, shape: 'rect' | 'polygon') {
+/** GEOM-016 新建布置区（矩形/椭圆拖绘或逐点多边形共用提交路径，显式保留编辑语义）。 */
+function commitNewLayoutRegion(ring: Array<[number, number]>, shape: 'rect' | 'ellipse' | 'polygon') {
   const zone = designZone.value
   if (!zone) return
+  const worldRing = layoutRegionWorldRing(zone, ring)
+  let polygonMm = worldRing
+  let ellipseBoundsMm: Array<[number, number]> | undefined
+  if (shape === 'ellipse') {
+    const sampled = ellipseRingFromBounds(worldRing)
+    if (!sampled) { report('请拖出清晰的圆形范围', 'warning'); return }
+    polygonMm = sampled
+    ellipseBoundsMm = worldRing
+  }
   const region: LayoutRegion = {
     regionId: uid('rg'),
     spaceId: zone.id,
     name: nextLayoutRegionName(designRegions.value),
-    polygonMm: layoutRegionWorldRing(zone, ring),
+    polygonMm,
     shape,
+    ellipseBoundsMm,
     isPrimary: !designRegions.value.length,
     visible: true,
     enabled: true,
@@ -1762,12 +1778,17 @@ function onPointerDown(e: PointerEvent) {
     return
   }
 
-  // GEOM-016 矩形布置区 / GEOM-018 占用型设施：拖绘矩形。
-  if (!props.readOnly && (tool.value === 'region-rect' || (isFacilityTool.value && facilityShape(facilityToolKind.value) === 'polygon')) && designZone.value) {
-
-    drag.value = { mode: tool.value === 'region-rect' ? 'region-draw' : 'facility-draw', x: p.x, y: p.y }
+  // GEOM-016 矩形/椭圆布置区 / GEOM-018 占用型设施：拖绘。
+  if (!props.readOnly && (tool.value === 'region-rect' || tool.value === 'region-ellipse' || (isFacilityTool.value && facilityShape(facilityToolKind.value) === 'polygon')) && designZone.value) {
+    const isRegionDraw = tool.value === 'region-rect' || tool.value === 'region-ellipse'
+    drag.value = { mode: isRegionDraw ? 'region-draw' : 'facility-draw', x: p.x, y: p.y }
     canvasWindow.value.setPointerCapture(e.pointerId)
-    if (drawPreview.value) { drawPreview.value.style.display = 'block'; updatePreview(p, p) }
+    if (drawPreview.value) {
+      if (tool.value === 'region-ellipse') drawPreview.value.style.setProperty('border-radius', '50%', 'important')
+      else drawPreview.value.style.removeProperty('border-radius')
+      drawPreview.value.style.display = 'block'
+      updatePreview(p, p)
+    }
     e.preventDefault()
     return
   }
@@ -2014,7 +2035,11 @@ function onPointerMove(e: PointerEvent) {
       const snapped = snapObstacleToZone(designZone.value, constraintEditPreview.value, Infinity)
       constraintEditPreview.value = snapped.snapped ? snapped.obstacle : original
     }
-  } else if (d.mode === 'region-draw' || d.mode === 'facility-draw') {
+  } else if (d.mode === 'region-draw') {
+    const raw = point(e)
+    const end = tool.value === 'region-ellipse' ? constrainSquareEnd({ x: d.x || 0, y: d.y || 0 }, raw, e.shiftKey) : raw
+    updatePreview(d, end)
+  } else if (d.mode === 'facility-draw') {
     updatePreview(d, point(e))
   } else if (d.mode === 'facility-line') {
     const p = point(e)
@@ -2166,10 +2191,14 @@ function onPointerUp(e: PointerEvent) {
     report(problem || obstacleLabel(snapped.kind) + '已更新，可撤销', problem ? 'error' : 'success')
   } else if (d.mode === 'region-draw' && designZone.value) {
     drawPreview.value.style.display = 'none'
-    const p = point(e)
-    const w = Math.abs(p.x - (d.x || 0)), h = Math.abs(p.y - (d.y || 0))
-    if (w > 50 && h > 50) commitNewLayoutRegion(rectCanvasRing({ x: d.x || 0, y: d.y || 0 }, p), 'rect')
-    else { report('请拖出清晰的矩形泡泡图', 'warning') }
+    drawPreview.value.style.removeProperty('border-radius')
+    const start = { x: d.x || 0, y: d.y || 0 }
+    const raw = point(e)
+    const isEllipse = tool.value === 'region-ellipse'
+    const p = isEllipse ? constrainSquareEnd(start, raw, e.shiftKey) : raw
+    const w = Math.abs(p.x - start.x), h = Math.abs(p.y - start.y)
+    if (w > 50 && h > 50) commitNewLayoutRegion(rectCanvasRing(start, p), isEllipse ? 'ellipse' : 'rect')
+    else { report(isEllipse ? '请拖出清晰的圆形范围' : '请拖出清晰的矩形泡泡图', 'warning') }
   } else if (d.mode === 'facility-draw' && designZone.value) {
     drawPreview.value.style.display = 'none'
     const p = point(e)
@@ -2515,7 +2544,7 @@ function onDoubleClick() {
 const canRotateSelection = computed(() => !props.readOnly && !placing.value && (selectedFurnitureItems.value.length > 0 || !!selectedReference.value))
 const canMirrorSelection = computed(() => !props.readOnly && !placing.value && selectedFurnitureItems.value.length > 0 && !selectedReference.value)
 
-defineExpose({ fitBoard, rotateView, zoomBy, setZoomPercent, zoomPercent, operationFeedback, rotateSelection, mirrorSelection, canRotateSelection, canMirrorSelection })
+defineExpose({ fitBoard, fitAllBoard, rotateView, zoomBy, setZoomPercent, zoomPercent, operationFeedback, rotateSelection, mirrorSelection, canRotateSelection, canMirrorSelection })
 
 function objectStyle(o: OfficeObject) {
   const base: Record<string, string> = { position: 'absolute', left: o.x + 'px', top: o.y + 'px' }
