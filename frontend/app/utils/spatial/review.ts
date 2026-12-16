@@ -186,6 +186,14 @@ function crossZoneOverlapBeyondTolerance(zone: ZoneObject, other: ZoneObject): b
   return intersection > threshold + CROSS_ZONE_OVERLAP_EPSILON_MM2
 }
 
+/** 返回与指定空间存在超容差重叠的其他空间名称列表（仅用于提示，不阻断进入房间或家具摆放）。 */
+export function zoneOverlapNames(zone: ZoneObject, zones: ZoneObject[]): string[] {
+  if (!zones?.length || zone.reviewUnit !== 'mm') return []
+  return zones
+    .filter(candidate => candidate.id !== zone.id && crossZoneOverlapBeyondTolerance(zone, candidate))
+    .map(candidate => candidate.name || candidate.id)
+}
+
 /** 与 zoneLayoutProblem(zone, zones) 等价；保留独立导出以兼容历史调用方。 */
 export function zoneProblem(zone: ZoneObject, zones: ZoneObject[]): string | null {
   return zoneLayoutProblem(zone, zones)

@@ -157,8 +157,8 @@ public class OfficeRoomSchemeService {
     private CanvasDto lockCurrent(String floorId, OfficeSchemeDtos.Change change) {
         CanvasDto canvas = lockVersion(floorId, change);
         JsonNode objects = json.valueToTree(canvas.getObjects());
-        OfficeCanvasReviewPolicy.requireLayoutReady(objects, change.zoneId());
-        OfficeCanvasReviewPolicy.requireSpacesReviewConfirmed(objects);
+        OfficeCanvasReviewPolicy.requireZoneLayoutReady(objects, change.zoneId());
+        OfficeCanvasReviewPolicy.requireZoneReviewConfirmed(objects, change.zoneId());
         return canvas;
     }
 

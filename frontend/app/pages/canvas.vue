@@ -233,6 +233,10 @@ const boardRef = ref<{
   setZoomPercent: (percent: number) => void
   zoomPercent: number
   operationFeedback: { text: string; rotationFailed: boolean; warning: boolean }
+  rotateSelection: () => void
+  mirrorSelection: (axis: 'x' | 'y') => void
+  canRotateSelection: boolean
+  canMirrorSelection: boolean
 } | null>(null)
 const canvasViewportHeight = ref(0)
 function onCanvasViewport({ height }: { width: number; height: number }) {
@@ -287,17 +291,23 @@ watch(mode, value => {
 // Sync URL query -> store (browser back/forward, direct links)
 watch([() => route.query, () => store.initialized, () => workspace.loading], ([q, initialized]) => {
   if (!initialized) return
-  const urlMode = q.mode === 'design' && !store.layoutEntryBlocker ? 'design' : 'overview'
-  const urlZoneId = typeof q.zoneId === 'string' ? q.zoneId : undefined
+  const requestedZoneId = typeof q.zoneId === 'string' ? q.zoneId : undefined
+  const targetZoneId = requestedZoneId && store.zones.some(zone => zone.id === requestedZoneId)
+    ? requestedZoneId
+    : store.activeZoneId && store.zones.some(zone => zone.id === store.activeZoneId)
+      ? store.activeZoneId
+      : store.zones[0]?.id || ''
+  const urlMode = q.mode === 'design' && !!targetZoneId && !store.zoneEntryBlocker(targetZoneId) ? 'design' : 'overview'
+  const urlZoneId = urlMode === 'design' ? targetZoneId : undefined
   if (urlMode !== store.canvasMode || urlZoneId !== store.designZoneId) {
-    if (urlMode === 'design') store.enterDesign(urlZoneId && store.zones.some(zone => zone.id === urlZoneId) ? urlZoneId : store.zones[0]?.id || '')
+    if (urlMode === 'design') store.enterDesign(targetZoneId)
     else { store.canvasMode = 'overview'; store.designZoneId = null }
   }
-  if (q.mode !== 'design' && urlZoneId && store.zones.some(zone => zone.id === urlZoneId)) {
-    store.reviewFocusZoneId = urlZoneId
+  if (q.mode !== 'design' && requestedZoneId && store.zones.some(zone => zone.id === requestedZoneId)) {
+    store.reviewFocusZoneId = requestedZoneId
   }
   // 楼层数据加载途中门禁条件会短暂不满足，等加载结束再决定是否剥离设计入口参数，避免误丢 zoneId
-  if (q.mode === 'design' && !!store.layoutEntryBlocker && !workspace.loading) {
+  if (q.mode === 'design' && (!targetZoneId || !!store.zoneEntryBlocker(targetZoneId)) && !workspace.loading) {
     const { mode, zoneId, view, ...query } = q
     router.replace({ path: '/canvas', query })
   }
@@ -401,7 +411,7 @@ function fitBoard() {
   boardRef.value?.fitBoard()
 }
 
-watch(() => store.canEnterLayout, (confirmed) => {
+watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), (confirmed) => {
   if (!confirmed && store.canvasMode === 'design') store.setCanvasMode('overview')
 })
 
@@ -425,28 +435,6 @@ watch(() => store.canEnterLayout, (confirmed) => {
     <div v-if="workspace.currentProject?.auditView" class="flex-none border-b border-bronze/40 bg-cream px-4 py-1 text-[11px] font-semibold text-bronze-dark" data-testid="canvas-audit-badge">
       只读查看：{{ workspace.currentProject.workspaceName || '未归属工作区' }} · 管理员巡查视图，画布修改不会保存。
     </div>
-    <header v-if="isProductScheme" class="scheme-header">
-      <button type="button" data-testid="back-to-overview" class="scheme-back-overview" aria-label="返回空间总览" title="返回空间总览" @click="store.setCanvasMode('overview')">
-        <AppIcon name="arrowLeft" size="3.5" />
-      </button>
-      <span class="scheme-floor">{{ workspace.currentFloorName }}</span>
-      <h1>{{ schemeRoom?.name || '未选择空间' }}</h1>
-      <span v-if="schemeArea">{{ schemeArea }} m²</span>
-      <span>已选 <strong>{{ selectedCount }}</strong> / {{ schemeFurniture.length }} 件</span>
-      <div class="scheme-versions" aria-label="房间方案" :title="schemeLocked ? `已在方案确认页确认使用 Plan ${schemeState?.confirmedSlot}，取消后才可切换` : undefined">
-        <button type="button"
-          :aria-pressed="schemeState ? schemeState.activeSlot === 'A' : undefined" :disabled="!canEditScheme || schemeBusy || !store.apiReady || !schemeRoom || schemeLocked"
-          @click="switchScheme('A')">Plan A</button>
-        <button v-if="hasPlanB" type="button"
-          :aria-pressed="schemeState ? schemeState.activeSlot === 'B' : undefined" :disabled="!canEditScheme || schemeBusy || !store.apiReady || !schemeRoom || schemeLocked"
-          @click="switchScheme('B')">Plan B</button>
-        <button v-else type="button" class="scheme-add" aria-label="新建 Plan B" title="以 Plan A 为起点创建 Plan B"
-          :disabled="!schemeState || !canEditScheme || schemeBusy || !store.apiReady || !schemeRoom || schemeLocked"
-          @click="switchScheme('B')">+</button>
-      </div>
-      <button type="button" :disabled="!canEditScheme || schemeBusy || !store.apiReady || !canClear" @click="clearScheme">清空选品</button>
-      <p v-if="(schemeError || schemeMessage) && !productMatch" class="scheme-feedback" :role="schemeError ? 'alert' : 'status'">{{ schemeError || schemeMessage }}</p>
-    </header>
     <div class="flex-1 min-h-0" :class="{ 'scheme-body': isProductScheme, flex: !isProductScheme }" :inert="schemeBusy || undefined">
       <div class="flex-1 min-w-0 flex flex-col overflow-hidden border-y border-r border-line bg-white" :class="{ 'scheme-board': isProductScheme }">
         <OfficeCanvasToolbar
@@ -466,6 +454,8 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :object-dragging="boardDragging"
           :canvas-height="canvasViewportHeight"
           :read-only="canvasReadOnly"
+          :can-mirror="!canvasReadOnly && !!boardRef?.canMirrorSelection"
+          :can-rotate="!canvasReadOnly && !!boardRef?.canRotateSelection"
           @undo="!canvasReadOnly && store.undo()"
           @redo="!canvasReadOnly && store.redo()"
           @zoom-in="boardRef?.zoomBy(1.2)"
@@ -475,6 +465,9 @@ watch(() => store.canEnterLayout, (confirmed) => {
           @render="openRenderPreview()"
           @white-model="showWhiteModel = true"
           @rotate="boardRef?.rotateView($event)"
+          @exit-room="store.setCanvasMode('overview')"
+          @mirror="boardRef?.mirrorSelection($event)"
+          @rotate-furniture="boardRef?.rotateSelection()"
         />
         <div v-if="productMatch" class="scheme-match-banner" data-testid="scheme-product-match-banner">
           <AppIcon name="cube" size="4" /><span>正在应用：<strong>{{ productMatch.productName }}</strong> · {{ productMatch.variants.find(item => item.variantId === productMatch.variantId)?.displayName }}</span>
@@ -577,7 +570,6 @@ watch(() => store.canEnterLayout, (confirmed) => {
 </template>
 
 <style scoped>
-.scheme-header,
 .scheme-output {
   display: flex;
   flex-wrap: wrap;
@@ -588,47 +580,6 @@ watch(() => store.canEnterLayout, (confirmed) => {
   padding: .7rem;
 }
 
-.scheme-header {
-  border-bottom: 3px solid var(--color-accent);
-  color: var(--color-muted);
-  font-size: .8rem;
-  padding-left: 2.2rem;
-}
-
-.scheme-header h1 {
-  font-size: 1.08rem;
-  font-weight: 700;
-  color: #27202e;
-  margin-right: .4rem;
-}
-
-.scheme-header strong {
-  color: var(--color-accent-ink);
-}
-
-.scheme-floor {
-  background: var(--color-accent);
-  color: white;
-  padding: .22rem .45rem;
-  font-weight: 700;
-}
-
-.scheme-versions {
-  display: flex;
-  gap: .25rem;
-  margin-left: auto;
-}
-
-.scheme-add {
-  min-width: 2rem;
-}
-
-/* 方案选择确认锁定后：当前选中的 Plan 保持选中样式 */
-.scheme-versions button[aria-pressed=true]:disabled {
-  opacity: 1;
-}
-
-.scheme-header button,
 .scheme-output button,
 .scheme-output a,
 .scheme-tools button,
@@ -641,19 +592,6 @@ watch(() => store.canEnterLayout, (confirmed) => {
   font-weight: 600;
 }
 
-.scheme-header .scheme-back-overview {
-  display: inline-flex;
-  align-items: center;
-  padding: 6px 10px;
-  border-radius: 0;
-  background: var(--color-accent-tint);
-}
-
-.scheme-header .scheme-back-overview:hover {
-  background: var(--color-accent-line);
-}
-
-.scheme-header button[aria-pressed=true],
 .scheme-tools button[aria-pressed=true],
 .scheme-output .scheme-generate,
 .scheme-output button[aria-pressed=true] {
@@ -662,19 +600,9 @@ watch(() => store.canEnterLayout, (confirmed) => {
   border-color: var(--color-accent);
 }
 
-.scheme-header button:disabled,
 .scheme-output button:disabled,
 .scheme-tools button:disabled {
   opacity: .45;
-}
-
-.scheme-feedback {
-  width: 100%;
-  margin: 0;
-}
-
-.scheme-feedback[role=alert] {
-  color: #992d39;
 }
 
 .scheme-match-banner {

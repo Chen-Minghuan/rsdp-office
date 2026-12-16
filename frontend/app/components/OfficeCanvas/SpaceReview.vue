@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import SpatialCanvas from './SpatialCanvas.vue'
-import CanvasLayerMenu from './CanvasLayerMenu.vue'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { productSchemeRoute, projectDrawingRoute } from '~/utils/projectBenchRoutes'
 import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
-import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneReviewMessage } from '~/utils/spatial/review'
+import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneOverlapNames, zoneReviewMessage } from '~/utils/spatial/review'
 import { formatConfirmAllReviewMessage } from '~/utils/spaceReviewMessage'
 import { fitCameraToBoundsBySystem, toScreen } from '~/utils/spatial/camera'
 import { CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
+import type { SpaceToolbarToolState } from '~/types/spaceToolbar'
 import type { CameraTransform } from '~/utils/spatial/camera'
 import type { FloorPlanDrawingBounds } from '~/types/floorPlan'
 import type { ZoneObject } from '~/types/office'
@@ -33,7 +33,6 @@ const showUnderlay = ref(true), showOutline = ref(true), showDimensions = ref(tr
 const comparingOriginal = ref(false)
 const underlayOpacity = ref(0.75)
 const layerMenuOpen = ref(false)
-const dismissedToolHint = ref<string | null>(null)
 const camera = ref<CameraTransform>({ zoom: 1, panX: 0, panY: 0 })
 const viewport = ref({ width: 0, height: 0 }), fittedZoom = ref(1)
 const pixelBounds = ref<FloorPlanDrawingBounds | null>(null)
@@ -160,12 +159,14 @@ function onTemplateWorkbench() {
 const advancingLayout = ref(false)
 const confirmingAll = ref(false)
 const confirmingReviewId = ref<string | null>(null)
+const overlapEnterDialog = ref<{ zoneId: string; zoneName: string; overlapNames: string[] } | null>(null)
 let reviewContextVersion = 0
 watch([() => router.currentRoute.value.fullPath, () => workspace.currentFloorId, () => store.workspaceId, () => store.schemeToken, storageScope, readOnly], () => {
   reviewContextVersion++
   advancingLayout.value = false
   confirmingAll.value = false
   confirmingReviewId.value = null
+  overlapEnterDialog.value = null
   notifyService.dismissScope('space-review')
 }, { flush: 'sync' })
 onBeforeUnmount(() => {
@@ -184,6 +185,73 @@ function submittedReviewProblems() {
 function advanceGeometrySnapshot() {
   // Waiting for background review can update the confirmation and revision without editing any space.
   return JSON.stringify(store.zones.map(({ reviewConfirmation, confirmed, confirmedAt, ...geometry }) => geometry))
+}
+
+const enterRoomBlocker = computed(() => {
+  if (interactionBlocker.value) return interactionBlocker.value
+  if (!selectedId.value) return '请先在画布或右侧列表中选择一个空间'
+  return withCalibrationHint(store.zoneLayoutBlocker(selectedId.value))
+})
+
+async function proceedEnterRoom(zoneId: string) {
+  if (!zoneId || advancingLayout.value || confirmingAll.value || confirmingReviewId.value) return
+  if (enterRoomBlocker.value) { notify(enterRoomBlocker.value, { type: 'warning' }); return }
+  if (readOnly.value) {
+    const entryBlocker = store.zoneEntryBlocker(zoneId)
+    if (entryBlocker) { notify(withCalibrationHint(entryBlocker) || entryBlocker, { type: 'warning' }); return }
+    router.push(productSchemeRoute(workspace.currentFloorId, zoneId, route.query))
+    return
+  }
+
+  const context = reviewContextVersion
+  const geometry = advanceGeometrySnapshot()
+  advancingLayout.value = true
+  try {
+    await store.waitForFloorSync(store.workspaceId)
+    if (context !== reviewContextVersion) return
+    const currentBlocker = enterRoomBlocker.value
+    if (currentBlocker) { notify(currentBlocker, { type: 'warning' }); return }
+    if (advanceGeometrySnapshot() !== geometry) { notify('画布已有后续编辑，请重新点击进入房间'); return }
+    const targetZone = store.zones.find(zone => zone.id === zoneId)
+    if (!targetZone) { notify('空间不存在或已被删除', { type: 'warning' }); return }
+    if (targetZone.reviewConfirmation?.status !== 'CONFIRMED' || zoneLayoutProblem(targetZone)) {
+      const confirmed = await store.confirmSpaceReview(zoneId, 'SYSTEM_AUTO')
+      if (context !== reviewContextVersion) return
+      if (!confirmed) { notify('画布已有后续编辑，请重新点击进入房间'); return }
+    }
+    if (store.zoneEntryBlocker(zoneId)) {
+      notify(withCalibrationHint(store.zoneEntryBlocker(zoneId)) || '当前空间暂不可进入房间', { type: 'warning' })
+      return
+    }
+    router.push(productSchemeRoute(workspace.currentFloorId, zoneId, route.query))
+  } catch (cause) {
+    if (context === reviewContextVersion) notifyReviewFailure(cause instanceof Error ? cause.message : '进入房间核验失败，请稍后重试')
+  } finally {
+    if (context === reviewContextVersion) advancingLayout.value = false
+  }
+}
+
+async function onEnterRoom() {
+  const zoneId = selectedId.value
+  if (!zoneId || advancingLayout.value || confirmingAll.value || confirmingReviewId.value) return
+  if (enterRoomBlocker.value) { notify(enterRoomBlocker.value, { type: 'warning' }); return }
+  const overlapNames = overlapNamesByZone.value.get(zoneId) || []
+  if (overlapNames.length) {
+    const zone = zones.value.find(item => item.id === zoneId)
+    overlapEnterDialog.value = { zoneId, zoneName: zone?.name || '当前空间', overlapNames }
+    return
+  }
+  await proceedEnterRoom(zoneId)
+}
+
+async function confirmEnterOverlappingRoom() {
+  const pending = overlapEnterDialog.value
+  overlapEnterDialog.value = null
+  if (pending) await proceedEnterRoom(pending.zoneId)
+}
+
+function onEnterProductCanvas() {
+  notify('产品画布功能即将上线，敬请期待', { type: 'info' })
 }
 
 async function onAdvanceLayout() {
@@ -232,8 +300,9 @@ function withCalibrationHint(blocker: string | null) {
 const templateBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.templateGeometryBlocker))
 const advanceBlocker = computed(() => interactionBlocker.value || withCalibrationHint(readOnly.value ? store.layoutEntryBlocker : store.layoutBlocker))
 const displayedZones = computed(() => showAllSpaces.value ? zones.value : zones.value.slice(0, 6))
-const geometryProblems = computed(() => new Map(zones.value.map(zone => [zone.id, zoneGeometryProblem(zone, zones.value)])))
-const problemSpaceIds = computed(() => [...geometryProblems.value].filter(([, reason]) => reason).map(([id]) => id))
+const geometryProblems = computed(() => new Map(zones.value.map(zone => [zone.id, zoneGeometryProblem(zone)])))
+const overlapNamesByZone = computed(() => new Map(zones.value.map(zone => [zone.id, zoneOverlapNames(zone, zones.value)])))
+const problemSpaceIds = computed(() => zones.value.filter(zone => !!geometryProblems.value.get(zone.id) || !!(overlapNamesByZone.value.get(zone.id)?.length)).map(zone => zone.id))
 function reviewSource(zone: ZoneObject) {
   return zone.reviewConfirmation?.status === 'CONFIRMED' ? zone.reviewConfirmation.confirmSource || 'MANUAL' : null
 }
@@ -249,8 +318,11 @@ function statusClass(zone: ZoneObject) {
   if (label === '需修正') return 'error'
   return label === '可用' || label === '系统已核验' ? 'verified' : 'pending'
 }
+function hasVisualProblem(zoneId: string) {
+  return !!geometryProblems.value.get(zoneId) || !!(overlapNamesByZone.value.get(zoneId)?.length)
+}
 function roomSwatchStyle(zone: ZoneObject) {
-  const colors = geometryProblems.value.get(zone.id) ? SPACE_ERROR_COLOR : spaceCategoryColor(zone.zoneType)
+  const colors = hasVisualProblem(zone.id) ? SPACE_ERROR_COLOR : spaceCategoryColor(zone.zoneType)
   return { background: colors.fill, borderColor: colors.stroke }
 }
 /** 阻断原因（几何/边界重叠）与提示性信息（继承修正/识别来源）共用同一行展示；未校准状态由顶部校准栏统一提示。 */
@@ -258,6 +330,8 @@ function reviewHint(zone: ZoneObject) {
   const geomProblem = geometryProblems.value.get(zone.id)
   if (geomProblem) return geomProblem
   if (zone.reviewUnit !== 'mm') return null
+  const overlapNames = overlapNamesByZone.value.get(zone.id)
+  if (overlapNames?.length) return `与「${overlapNames.join('」「')}」存在空间重叠，不影响各自家具摆放`
   return zoneReviewMessage(zone, zones.value)
 }
 function canConfirmReview(zone: ZoneObject) {
@@ -378,9 +452,9 @@ watch(imageUrl, (url) => {
   image.src = url
 }, { immediate: true })
 
-function fit() {
+function fit(showAll = false) {
   if (!viewport.value.width || !viewport.value.height) return
-  const selectedBounds = focusedZoneId.value && selectedSpace.value ? polygonBounds(selectedSpace.value.designGeometry) : null
+  const selectedBounds = !showAll && focusedZoneId.value && selectedSpace.value ? polygonBounds(selectedSpace.value.designGeometry) : null
   const padding = selectedBounds ? Math.max(600, Math.max(selectedBounds.maxX - selectedBounds.minX, selectedBounds.maxY - selectedBounds.minY) * 0.12) : 0
   const blankManual = !store.floorPlan && !store.zones.length
   const bounds = selectedBounds ? { minX: selectedBounds.minX - padding, minY: selectedBounds.minY - padding, maxX: selectedBounds.maxX + padding, maxY: selectedBounds.maxY + padding } : blankManual ? { minX: 0, minY: 0, maxX: 12000, maxY: 8000 } : reviewSceneBounds(scene.value)
@@ -889,50 +963,70 @@ function advance() {
 }
 
 const reviewTools = computed(() => {
-  const base = [
-    {
-      key: 'select', icon: 'cursor', label: '选择 / 缩放', active: tool.value === 'select' && !temporaryPanning.value,
-      hint: readOnly.value ? '点击选择空间查看尺寸与属性，滚轮缩放画布。' : '左拖移动空间，拉边调整宽深，拉角缩放，滚轮缩放画布。',
-      activate: () => { tool.value = 'select' },
-    },
-    {
-      key: 'pan', icon: 'hand', label: '拖动画布', active: tool.value === 'pan' || temporaryPanning.value,
-      hint: '先点击画布，再按住空格用左键拖动，也可用中键拖动。',
-      activate: () => { tool.value = 'pan' },
-    },
+  const roomAnnotationTools = [
+    { key: 'regions', icon: 'bubbleMark', label: '泡泡标注', active: false, disabled: true, hint: '请先进入房间后使用', activate: () => {} },
+    { key: 'constraints', icon: 'archMark', label: '建筑标注', active: false, disabled: true, hint: '请先进入房间后使用', activate: () => {} },
+    { key: 'facilities', icon: 'facilityMark', label: '设施标注', active: false, disabled: true, hint: '请先进入房间后使用', activate: () => {} },
+    { key: 'channels', icon: 'channelMark', label: '通道标注', active: false, disabled: true, hint: '请先进入房间后使用', activate: () => {} },
   ]
-  if (readOnly.value) return base
+  if (readOnly.value) return roomAnnotationTools
   return [
-    ...base,
     {
-      key: 'edit', icon: 'pencil', label: '编辑轮廓', active: tool.value === 'edit' && !temporaryPanning.value,
-      hint: '拖动顶点或边线调整轮廓。使用操作栏的退出按钮或按 Esc 退出。',
-      activate: () => { tool.value = 'edit' },
+      key: 'calibration', icon: 'calibrate', label: '尺寸校准', active: calibrating.value && !temporaryPanning.value,
+      hint: '在底图上选取两点，输入两点之间的实际距离。按 Esc 或点击 × 退出。',
+      activate: startCalibration,
     },
     {
-      key: 'sketch', icon: 'plus', label: '画新空间', active: tool.value === 'draw-space' && !temporaryPanning.value,
+      key: 'sketch', icon: 'newRoom', label: '新建房间', active: tool.value === 'draw-space' && !temporaryPanning.value,
       disabled: calibrating.value, hint: '拖动画区或逐点描。逐点描出至少三点后按 Enter 保存，按 Esc 或点击 × 退出。',
       activate: startSketch,
     },
     {
-      key: 'merge', icon: 'merge', label: '合并空间', active: tool.value === 'merge' && !temporaryPanning.value,
+      key: 'edit', icon: 'editContour', label: '编辑轮廓', active: tool.value === 'edit' && !temporaryPanning.value,
+      hint: '拖动顶点或边线调整轮廓。使用操作栏的退出按钮或按 Esc 退出。',
+      activate: () => { tool.value = 'edit' },
+    },
+    {
+      key: 'merge', icon: 'mergeSpace', label: '合并空间', active: tool.value === 'merge' && !temporaryPanning.value,
       disabled: calibrating.value || zones.value.length < 2, testId: 'tool-merge',
       hint: '先点击要保留的空间，再点击要并入并删除的空间。按 Esc 或点击 × 退出。',
       activate: () => startBoolean('merge'),
     },
     {
-      key: 'subtract', icon: 'scissors', label: '剔除区域', active: tool.value === 'subtract' && !temporaryPanning.value,
+      key: 'split', icon: 'splitSpace', label: '拆分空间', active: false,
+      disabled: calibrating.value, testId: 'tool-split',
+      hint: '拆分空间功能即将上线，敬请期待。',
+      activate: () => notify('拆分空间功能即将上线，敬请期待', { type: 'info' }),
+    },
+    {
+      key: 'subtract', icon: 'subtractSpace', label: '剔除区域', active: tool.value === 'subtract' && !temporaryPanning.value,
       disabled: calibrating.value || zones.value.length < 2, testId: 'tool-subtract',
       hint: '先点击要裁剪的空间，再点击与它重叠且保持不变的空间。按 Esc 或点击 × 退出。',
       activate: () => startBoolean('subtract'),
     },
-    {
-      key: 'calibration', icon: 'fit', label: '两点校准', active: calibrating.value && !temporaryPanning.value,
-      hint: '在底图上选取两点，输入两点之间的实际距离。按 Esc 或点击 × 退出。',
-      activate: startCalibration,
-    },
+    ...roomAnnotationTools,
   ]
 })
+
+const pointerTools = computed(() => [
+  {
+    key: 'select', icon: 'cursor', label: '选择', active: tool.value === 'select' && !temporaryPanning.value,
+    hint: readOnly.value ? '点击选择空间查看尺寸与属性，滚轮缩放画布。' : '左拖移动空间，拉边调整宽深，拉角缩放，滚轮缩放画布。',
+    activate: () => { tool.value = 'select' },
+  },
+  {
+    key: 'pan', icon: 'hand', label: '拖动', active: tool.value === 'pan' || temporaryPanning.value,
+    hint: '先点击画布，再按住空格用左键拖动，也可用中键拖动。',
+    activate: () => { tool.value = 'pan' },
+  },
+])
+
+const toolStates = computed<Record<string, SpaceToolbarToolState>>(() => ({
+  mirror: { disabled: true, hint: '请先进入房间后使用' },
+  rotate: { disabled: true, hint: '请先进入房间后使用' },
+  brush: { disabled: true, hint: '功能开发中' },
+  ...Object.fromEntries(reviewTools.value.map(item => [item.key, item])),
+}))
 
 onMounted(() => {
   window.addEventListener('keydown', traceKey)
@@ -961,37 +1055,16 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
     </div>
     <div class="review-columns">
       <section class="review-canvas-panel review-panel">
-        <div class="review-toolbar">
-          <NuxtLink :to="projectDrawingRoute(workspace.currentFloorId)" class="review-back" data-testid="back-to-upload" aria-label="返回上传图纸" title="返回上传页，可改为上传图纸识别；当前手绘空间会保留"><AppIcon name="arrowLeft" size="3.5" /></NuxtLink><i></i>
-          <div class="review-tools" :inert="!!tracing || !!sketching">
-            <template v-for="item in reviewTools" :key="item.key">
-              <i v-if="item.key === 'edit'"></i>
-              <div class="review-tool" @mouseenter="dismissedToolHint = null">
-                <button type="button" :class="{ active: item.active }" :disabled="item.disabled" :data-testid="item.testId"
-                  :aria-describedby="'review-' + item.key + '-shortcut'"
-                  @focus="dismissedToolHint = null" @keydown.esc="dismissedToolHint = item.key" @click="item.activate">
-                  <AppIcon :name="item.icon" size="3.5" />
-                  <span>{{ item.label }}</span>
-                </button>
-                <span v-show="dismissedToolHint !== item.key" :id="'review-' + item.key + '-shortcut'" class="review-tool-shortcut" role="tooltip">{{ item.hint }}</span>
-              </div>
-            </template>
-          </div>
-          <div class="review-zoom">
-            <div v-if="!readOnly" class="review-history" :inert="historyBlocked">
-              <button :disabled="undoDisabled" title="Ctrl+Z 撤销" @click="undoEdit()"><AppIcon name="undo" size="3.5" /> 撤销</button>
-              <button :disabled="redoDisabled" title="Ctrl+Y 恢复" @click="redoEdit()"><AppIcon name="redo" size="3.5" /> 恢复</button>
-            </div>
-            <div class="review-zoom-controls">
-              <i></i>
-              <OfficeCanvasZoomControl :percent="zoomPercent" @zoom-out="zoom(1 / 1.2)" @zoom-in="zoom(1.2)" @update:percent="setZoomPercent" @fit="fit" />
-            </div>
-            <CanvasLayerMenu v-if="!pointCollecting" v-model:open="layerMenuOpen" id-prefix="review-underlay" align-right class="ml-1.5"
-              :min-opacity-percent="10" :original-label="store.floorPlan?.inputMode === 'manual' ? '模板原始轮廓' : '原始识别轮廓'"
-              v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity" v-model:show-outline="showOutline"
-              v-model:show-original="showOriginal" v-model:show-dimensions="showDimensions" />
-          </div>
-        </div>
+        <OfficeCanvasSpaceToolbar
+          v-model:settings-open="layerMenuOpen" v-model:show-dimensions="showDimensions" v-model:show-outline="showOutline"
+          v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity"
+          :primary="{ label: '进入房间', icon: 'enterRoom', testId: 'enter-room', disabled: !selectedId || reviewActionBlocked, ariaDisabled: !selectedId || !!enterRoomBlocker || reviewActionBlocked, title: enterRoomBlocker || '进入选中房间的家具排版与选品' }"
+          :tools="toolStates" :pointer-tools="pointerTools" :zoom-percent="zoomPercent" :inert="!!tracing || !!sketching"
+          :hide-history="readOnly" :history-blocked="historyBlocked" :undo-disabled="undoDisabled" :redo-disabled="redoDisabled"
+          :hide-settings="pointCollecting"
+          @primary="onEnterRoom" @undo="undoEdit()" @redo="redoEdit()" @zoom-out="zoom(1 / 1.2)" @zoom-in="zoom(1.2)"
+          @zoom-percent="setZoomPercent" @fit="fit()" @fit-all="fit(true)"
+        />
         <div v-if="showTraceGuide" data-testid="trace-guide-bar" class="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-accent-tint/60 px-3 py-2 text-xs">
           <div class="flex flex-wrap items-center gap-2">
             <span class="font-semibold text-accent-ink">垫图描摹引导：</span>
@@ -1145,9 +1218,12 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
           </div>
         </div>
         <footer class="review-canvas-footer">
-          <div><span><b>{{ zones.length }}</b> 个空间</span><span class="pending-total"><b>{{ pendingCount }}</b> 待复核</span></div>
-          <button :aria-disabled="!!advanceBlocker || reviewActionBlocked" :title="advanceBlocker || (pendingCount ? '由系统核验待复核的空间，通过后进入家具排版' : undefined)"
-            data-testid="advance-layout" @click="onAdvanceLayout">{{ advancingLayout ? '正在核验…' : '进入家具排版 →' }}</button>
+          <div>
+            <span><b>{{ zones.length }}</b> 个空间</span>
+            <span class="pending-total"><b>{{ pendingCount }}</b> 待复核</span>
+            <span v-if="problemSpaceIds.length" class="review-footer-warning" data-testid="review-footer-warning">空间不可用时，影响自动家具排列！</span>
+          </div>
+          <button type="button" data-testid="enter-product-canvas" @click="onEnterProductCanvas">进入产品画布</button>
         </footer>
       </section>
       <aside class="review-rooms review-panel">
@@ -1158,7 +1234,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
             <form v-if="renamingId === zone.id" class="review-room-rename-form" @submit.prevent="commitRoomRename(zone.id)">
               <input v-model="renameDraft" :aria-label="'重命名空间 ' + zone.name" maxlength="40" @blur="commitRoomRename(zone.id)" @keydown.esc.prevent="renamingId = null">
             </form>
-            <div v-else class="review-room-card" :class="{ selected: zone.id === selectedId, 'has-problem': geometryProblems.get(zone.id) }" role="button" tabindex="0" :aria-pressed="zone.id === selectedId" :aria-label="'选择空间 ' + zone.name" @click="selectSpace(zone.id)" @keydown.enter.prevent="selectSpace(zone.id)" @keydown.space.prevent="selectSpace(zone.id)">
+            <div v-else class="review-room-card" :class="{ selected: zone.id === selectedId, 'has-problem': hasVisualProblem(zone.id) }" role="button" tabindex="0" :aria-pressed="zone.id === selectedId" :aria-label="'选择空间 ' + zone.name" @click="selectSpace(zone.id)" @keydown.enter.prevent="selectSpace(zone.id)" @keydown.space.prevent="selectSpace(zone.id)">
               <div>
                 <span class="review-room-title">
                   <i class="review-room-swatch" :style="roomSwatchStyle(zone)" aria-hidden="true"></i>
@@ -1185,6 +1261,19 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
       </aside>
     </div>
     <SpaceTemplateDialog v-if="showTemplate" @close="showTemplate = false" @locate="locateSpace" @layout="zoneId => router.push(productSchemeRoute(workspace.currentFloorId, zoneId, { renderExperiment: route.query.renderExperiment }))" />
+    <div v-if="overlapEnterDialog" class="review-overlap-backdrop" role="presentation" @click.self="overlapEnterDialog = null" @keydown.esc.window="overlapEnterDialog = null">
+      <div class="review-overlap-dialog" role="dialog" aria-modal="true" aria-labelledby="overlap-enter-title" data-testid="overlap-enter-dialog">
+        <h3 id="overlap-enter-title">检测到空间重叠</h3>
+        <p class="review-overlap-desc">
+          「{{ overlapEnterDialog.zoneName }}」与「{{ overlapEnterDialog.overlapNames.join('」「') }}」存在边界重叠。
+          各空间画布相互隔离，互不影响各自的家具摆放，您可以直接忽略并进入家具摆放，或返回调整轮廓。
+        </p>
+        <div class="review-overlap-actions">
+          <button type="button" class="review-overlap-cancel" data-testid="overlap-enter-cancel" @click="overlapEnterDialog = null">返回调整</button>
+          <button type="button" class="review-overlap-confirm" data-testid="overlap-enter-confirm" @click="confirmEnterOverlappingRoom">忽略并进入家具摆放</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 

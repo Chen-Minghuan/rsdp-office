@@ -524,7 +524,7 @@ export const useOfficeStore = defineStore('office', {
     layoutBlocker(): string | null {
       if (this.templateGeometryBlocker) return this.templateGeometryBlocker
       for (const zone of this.zones) {
-        const problem = zoneLayoutProblem(zone, this.zones)
+        const problem = zoneLayoutProblem(zone)
         if (problem) return zone.name + '：' + problem
       }
       return null
@@ -532,9 +532,33 @@ export const useOfficeStore = defineStore('office', {
     canEnterLayout(): boolean {
       return !this.layoutBlocker
     },
+    /** 单个空间进入精确排版的几何与比例校验，不被楼层内其他空间阻塞。 */
+    zoneLayoutBlocker(): (zoneId: string) => string | null {
+      return (zoneId: string) => {
+        if (this.floorPlanLoading) return '正在加载图纸'
+        if (this.floorPlanError) return this.floorPlanError
+        if (!drawingMatchesPlan(this.files[0], this.floorPlan)) return '当前图纸尚未应用识别结果，请先识别并进入对应空间'
+        const zone = this.zones.find(item => item.id === zoneId)
+        if (!zone) return '请选择有效的空间'
+        const problem = zoneLayoutProblem(zone)
+        return problem ? zone.name + '：' + problem : null
+      }
+    },
+    canEnterZoneLayout(): (zoneId: string) => boolean {
+      return (zoneId: string) => !this.zoneLayoutBlocker(zoneId)
+    },
+    /** 单个空间进入房间的门禁：几何可排版之外，要求该空间已完成复核确认。 */
+    zoneEntryBlocker(): (zoneId: string) => string | null {
+      return (zoneId: string) => {
+        const blocker = this.zoneLayoutBlocker(zoneId)
+        if (blocker) return blocker
+        const zone = this.zones.find(item => item.id === zoneId)
+        return zone?.reviewConfirmation?.status !== 'CONFIRMED' ? '当前空间待复核确认' : null
+      }
+    },
     /** 尚未持有有效复核确认（服务端签发且未失效）的空间；进入家具排版前必须为零。 */
     pendingReviewZones(): ZoneObject[] {
-      return this.zones.filter(zone => zone.reviewConfirmation?.status !== 'CONFIRMED' || zoneLayoutProblem(zone, this.zones))
+      return this.zones.filter(zone => zone.reviewConfirmation?.status !== 'CONFIRMED' || zoneLayoutProblem(zone))
     },
     /** 进入排版的门禁：几何可排版之外，还要求全部空间已完成复核确认。 */
     layoutEntryBlocker(): string | null {
@@ -655,7 +679,7 @@ export const useOfficeStore = defineStore('office', {
         } catch { /* Keep the editable canvas even if its saved template cannot currently be fetched. */ }
       }
       if (this.workspaceId !== workspaceId || storageScope !== useAuth().storageScope.value) return
-      if (this.layoutEntryBlocker) {
+      if (this.canvasMode === 'design' ? (!this.designZoneId || this.zoneEntryBlocker(this.designZoneId)) : false) {
         this.canvasMode = 'overview'
         this.designZoneId = null
       }
@@ -1533,7 +1557,10 @@ export const useOfficeStore = defineStore('office', {
         object.productSelection.cartLineId = currentCartLineId(object.productSelection.cartLineId)
       })
       if (this.activeZoneId && !this.zones.some(zone => zone.id === this.activeZoneId)) this.activeZoneId = this.zones[0]?.id || null
-      if (!this.canEnterLayout) { this.canvasMode = 'overview'; this.designZoneId = null }
+      if (this.canvasMode === 'design' && (!this.designZoneId || !this.canEnterZoneLayout(this.designZoneId))) {
+        this.canvasMode = 'overview'
+        this.designZoneId = null
+      }
       this.canvasRevision++
       this.schedulePersist()
     },
@@ -1597,8 +1624,11 @@ export const useOfficeStore = defineStore('office', {
     },
 
     setCanvasMode(mode: CanvasMode, zoneId?: string | null) {
-      if (mode === 'design' && this.layoutEntryBlocker) return false
-      if (mode === 'design') return this.enterDesign(zoneId || this.zones[0]?.id || '')
+      if (mode === 'design') {
+        const targetId = zoneId || this.activeZoneId || this.zones[0]?.id || ''
+        if (!targetId || this.zoneEntryBlocker(targetId)) return false
+        return this.enterDesign(targetId)
+      }
       this.canvasMode = mode
       this.designZoneId = zoneId ?? null
       this.schedulePersist()
@@ -1632,8 +1662,8 @@ export const useOfficeStore = defineStore('office', {
       return zone?.id || null
     },
     enterDesign(zoneId: string) {
-      if (this.layoutEntryBlocker || !this.zones.some(zone => zone.id === zoneId)) return false
-      if (!this.spaceTemplateCurrent) {
+      if (this.zoneEntryBlocker(zoneId) || !this.zones.some(zone => zone.id === zoneId)) return false
+      if (!this.templateGeometryBlocker && !this.spaceTemplateCurrent) {
         // 空间仍统一绑定某模板、而内存模板缺失或指向其他模板时，内容并未因此变化：
         // 重建内存模板但沿用原 ID，避免无意义的 UUID 轮换改变方案确认指纹。
         const sharedId = this.zones.length && this.zones.every(zone => zone.spaceTemplateId && zone.spaceTemplateId === this.zones[0]!.spaceTemplateId)
@@ -1648,8 +1678,10 @@ export const useOfficeStore = defineStore('office', {
           this.spaceTemplate = captured
         }
       }
-      this.spaceTemplateDirty = false
-      this.zones.forEach(zone => { zone.spaceTemplateId = this.spaceTemplate!.templateId; zone.templateSpaceId = zone.id })
+      if (this.spaceTemplate) {
+        this.spaceTemplateDirty = false
+        this.zones.forEach(zone => { zone.spaceTemplateId = this.spaceTemplate!.templateId; zone.templateSpaceId = zone.id })
+      }
       this.canvasMode = 'design'
       this.designZoneId = zoneId
       this.activeZoneId = zoneId
@@ -1668,7 +1700,7 @@ export const useOfficeStore = defineStore('office', {
      * 设计复核确认（SPACE_REVIEW）：先落盘当前画布，再由服务端按当前修订签发凭据。
      * 与排版确认、客户方案确认相互独立；几何失效由服务端在后续保存时比对快照置 STALE。
      */
-    async confirmSpaceReview(zoneId: string) {
+    async confirmSpaceReview(zoneId: string, source: SpaceReviewSource = 'MANUAL') {
       if (!this.zones.some(zone => zone.id === zoneId)) throw new Error('空间不存在或已被删除')
       const context = canvasSyncContext(this)
       const geometry = reviewGeometryKey(this.zones)
@@ -1681,9 +1713,9 @@ export const useOfficeStore = defineStore('office', {
         const saved = await api.saveCanvas(payload, context.workspaceId)
         if (!isCurrent()) return false
         if (typeof saved?.revision === 'number' && saved.revision !== payload.revision) throw new Error('画布版本已变化，请重新复核')
-        const result = await api.confirmSpaceReview(zoneId, payload.revision, context.workspaceId, 'MANUAL')
+        const result = await api.confirmSpaceReview(zoneId, payload.revision, context.workspaceId, source)
         if (!isCurrent() || this.canvasRevision !== payload.revision) return false
-        this.applySpaceReviewResult(result, 'MANUAL')
+        this.applySpaceReviewResult(result, source)
         this.pendingAutoConfirmZoneIds = this.pendingAutoConfirmZoneIds.filter(id => id !== zoneId)
         this.saveLocal()
         this.syncState = 'saved'
@@ -1762,13 +1794,13 @@ export const useOfficeStore = defineStore('office', {
       const isCurrent = () => canWriteCanvas(this, context) && useWorkspaceStore().currentFloorId === context.workspaceId
         && this.canvasMode === 'overview' && this.canvasRevision === revision
       if (!isCurrent()) return revision
-      const canConfirm = (zone: ZoneObject) => zone.reviewConfirmation?.status !== 'CONFIRMED' && !zoneLayoutProblem(zone, this.zones)
+      const canConfirm = (zone: ZoneObject) => zone.reviewConfirmation?.status !== 'CONFIRMED' && !zoneLayoutProblem(zone)
       const api = useOfficeApi()
       const floorId = context.workspaceId
       try {
         if (this.pendingAutoConfirmAll) {
           const eligible = this.zones.filter(canConfirm)
-          if (eligible.length && this.zones.every(zone => !zoneLayoutProblem(zone, this.zones))) {
+          if (eligible.length && this.zones.every(zone => !zoneLayoutProblem(zone))) {
             const result = await api.confirmAllSpaceReviews(revision, floorId, 'SYSTEM_AUTO')
             if (!isCurrent()) return revision
             this.applySpaceReviewBatch(result, 'SYSTEM_AUTO')
@@ -1911,7 +1943,7 @@ export const useOfficeStore = defineStore('office', {
       if (problem) return problem
       const stayInDesign = this.canvasMode === 'design' && this.designZoneId === zoneId
       this.updateObject(zoneId, { obstacles } as Partial<ZoneObject>)
-      if (stayInDesign && this.canEnterLayout) {
+      if (stayInDesign && this.canEnterZoneLayout(zoneId)) {
         this.canvasMode = 'design'
         this.designZoneId = zoneId
       }
@@ -1924,7 +1956,7 @@ export const useOfficeStore = defineStore('office', {
       if (!zone || !zone.obstacles?.some(item => item.obstacleId === obstacleId)) return false
       const stayInDesign = this.canvasMode === 'design' && this.designZoneId === zoneId
       this.updateObject(zoneId, { obstacles: zone.obstacles.filter(item => item.obstacleId !== obstacleId) } as Partial<ZoneObject>)
-      if (stayInDesign && this.canEnterLayout) {
+      if (stayInDesign && this.canEnterZoneLayout(zoneId)) {
         this.canvasMode = 'design'
         this.designZoneId = zoneId
       }
@@ -2051,7 +2083,8 @@ export const useOfficeStore = defineStore('office', {
       const items = this.objects.filter((o): o is FurnitureObject => o.kind === 'furniture' && o.zoneId === zoneId)
       const zone = this.zones.find(zone => zone.id === zoneId)
       if (!zone) return '空间不存在'
-      if (!this.canEnterLayout) return this.layoutBlocker
+      const zoneBlocker = this.zoneLayoutBlocker(zoneId)
+      if (zoneBlocker) return zoneBlocker
       if (!items.length) return '当前空间还没有已放置家具'
       const mixed = zone.layoutPreferences?.mixed
       const problem = confirmedLayoutProblem(zone, items) || (mixed ? mixedPlacementProblem(zone, items, mixed.spacing) : null)
@@ -2348,7 +2381,7 @@ export const useOfficeStore = defineStore('office', {
       if (!canEditFloor(this.workspaceId)) return false
       const zone = this.zones.find(zone => zone.id === zoneId)
       const source = zone?.layoutPreferences?.channels?.find(channel => channel.id === channelId)
-      if (!zone || !source || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterLayout) return false
+      if (!zone || !source || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterZoneLayout(zoneId)) return false
       this.furnitureClipboard = null
       this.channelClipboard = { zoneId, sourceId: source.id, channel: { ...source } }
       this.channelPlacement = null
@@ -2358,7 +2391,7 @@ export const useOfficeStore = defineStore('office', {
     beginChannelPlacement(zoneId: string): boolean {
       if (!canEditFloor(this.workspaceId)) return false
       const copied = this.channelClipboard
-      if (!copied || copied.zoneId !== zoneId || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterLayout) return false
+      if (!copied || copied.zoneId !== zoneId || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterZoneLayout(zoneId)) return false
       this.cancelFurniturePlacement()
       this.channelPlacement = { zoneId, sourceId: copied.sourceId, channel: { ...copied.channel } }
       return true
@@ -2368,11 +2401,11 @@ export const useOfficeStore = defineStore('office', {
 
     beginFurniturePlacement(zoneId: string, templateId: string, widthMm: number, depthMm: number, spacing: OfficeLayoutSpacing = OFFICE_LAYOUT_SPACING): boolean {
       if (!canEditFloor(this.workspaceId)) return false
-      if (!this.canEnterLayout || this.canvasMode !== 'design' || this.designZoneId !== zoneId) return false
+      if (!this.canEnterZoneLayout(zoneId) || this.canvasMode !== 'design' || this.designZoneId !== zoneId) return false
       if (![widthMm, depthMm].every(value => Number.isFinite(value) && value >= 10) || !Object.values(spacing).every(value => Number.isFinite(value) && value >= 0)) return false
       const template = this.customModules.find(module => module.id === templateId) || furnitureById.get(templateId)
       if (!template) return false
-      if (!this.spaceTemplateCurrent && !this.enterDesign(zoneId)) return false
+      if (!this.templateGeometryBlocker && !this.spaceTemplateCurrent && !this.enterDesign(zoneId)) return false
       this.channelPlacement = null
       this.furniturePlacement = { zoneId, template: { ...template }, widthMm, depthMm, rotation: 0, spacing: { ...spacing } }
       return true
@@ -2388,14 +2421,16 @@ export const useOfficeStore = defineStore('office', {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
       const draft = this.furniturePlacement
       const zone = this.zones.find(zone => zone.id === draft?.zoneId)
-      if (!draft || !zone || this.designZoneId !== zone.id || this.canvasMode !== 'design' || !this.canEnterLayout) return '请重新选择当前空间的模块'
-      if (!this.spaceTemplateCurrent) return '空间已修改，请重新开始添加'
+      if (!draft || !zone || this.designZoneId !== zone.id || this.canvasMode !== 'design' || !this.canEnterZoneLayout(zone.id)) return '请重新选择当前空间的模块'
+      if (!this.templateGeometryBlocker && !this.spaceTemplateCurrent) return '空间已修改，请重新开始添加'
       const candidate = manualOfficeFurniture(draft, xMm, yMm)
       const problem = officePlacementHardProblem(zone, candidate, this.furnitureForZone(zone.id), draft.spacing)
       if (problem) return problem
       const item = identifyManualFurniture(candidate)
-      item.spaceTemplateId = this.spaceTemplate!.templateId
-      item.templateSpaceId = zone.id
+      if (this.spaceTemplate?.templateId) {
+        item.spaceTemplateId = this.spaceTemplate.templateId
+        item.templateSpaceId = zone.id
+      }
       this.objectUpdate(() => {
         this.furnitureForZone(zone.id).forEach(furniture => { furniture.layoutConfirmed = false })
       this.lastManualFurnitureEdit = { zoneId: zone.id, at: Date.now() }
@@ -2422,7 +2457,7 @@ export const useOfficeStore = defineStore('office', {
     updateZoneChannels(zoneId: string, channels: LayoutChannel[]) {
       if (!canEditFloor(this.workspaceId)) return false
       const zone = this.zones.find(zone => zone.id === zoneId)
-      if (!zone || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterLayout) return false
+      if (!zone || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterZoneLayout(zoneId)) return false
       // 通道（含净距）钳制在空间包围盒内，不允许拖出或输入到空间外。
       const clamped = clampChannelsToZone(zone, channels)
       this.objectUpdate(() => {
@@ -2435,7 +2470,7 @@ export const useOfficeStore = defineStore('office', {
     applyLayoutProposal(zoneId: string, proposal: LayoutProposal, preferences: LayoutPreferences) {
       if (!canEditFloor(this.workspaceId)) return false
       const zone = this.zones.find(zone => zone.id === zoneId)
-      if (!zone || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterLayout) return false
+      if (!zone || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterZoneLayout(zoneId)) return false
       const existing = this.furnitureForZone(zoneId)
       if (proposal.sourceKey !== layoutSourceKey(zone, existing) || proposal.problem || !proposal.furniture.length) return false
       const chosenFurniture = proposal.furniture
@@ -2445,12 +2480,12 @@ export const useOfficeStore = defineStore('office', {
       const finalFurniture = [...retained, ...chosenFurniture]
       if (confirmedLayoutProblem(zone, finalFurniture) || (preferences.mixed && mixedPlacementProblem(zone, finalFurniture, preferences.mixed.spacing))) return false
       this.cancelFurniturePlacement()
-      if (!this.spaceTemplateCurrent && !this.enterDesign(zoneId)) return false
+      if (!this.templateGeometryBlocker && !this.spaceTemplateCurrent && !this.enterDesign(zoneId)) return false
       this.objectUpdate(() => {
         const removedProducts = new Map<string, number>()
         for (const item of existing) if (proposal.replaceIds.includes(item.id) && item.productId) removedProducts.set(item.productId, (removedProducts.get(item.productId) || 0) + 1)
         this.objects = this.objects.filter(object => !proposal.replaceIds.includes(object.id))
-        for (const furniture of chosenFurniture) this.objects.push({ ...furniture, id: uid('f'), spaceTemplateId: this.spaceTemplate!.templateId, templateSpaceId: zoneId })
+        for (const furniture of chosenFurniture) this.objects.push({ ...furniture, id: uid('f'), ...(this.spaceTemplate?.templateId ? { spaceTemplateId: this.spaceTemplate.templateId, templateSpaceId: zoneId } : {}) })
         zone.layoutPreferences = JSON.parse(JSON.stringify(preferences))
         this.furnitureForZone(zoneId).forEach(item => { item.layoutConfirmed = false })
         this.cart = this.cart.flatMap(item => {
@@ -2473,15 +2508,15 @@ export const useOfficeStore = defineStore('office', {
       spacing?: OfficeLayoutSpacing,
       meta?: OfficeLayoutSettingsMeta,
     ) {
-      if (!this.canEnterLayout) return false
+      if (!this.canEnterZoneLayout(zoneId)) return false
       const zone = this.zones.find(zone => zone.id === zoneId)
       const template = this.customModules.find(module => module.id === templateId) || furnitureById.get(templateId)
       if (!zone || !template) return false
       const placed = createTemplateFurniture(zone, template, widthMm, depthMm, arrangement, spacing, meta, zone.layoutPreferences?.seatClearanceMm)
       if (!placed.length) return false
       this.cancelFurniturePlacement()
-      if (!this.spaceTemplateCurrent && !this.enterDesign(zoneId)) return false
-      placed.forEach(item => { item.spaceTemplateId = this.spaceTemplate!.templateId; item.templateSpaceId = zoneId })
+      if (!this.templateGeometryBlocker && !this.spaceTemplateCurrent && !this.enterDesign(zoneId)) return false
+      if (this.spaceTemplate?.templateId) placed.forEach(item => { item.spaceTemplateId = this.spaceTemplate!.templateId; item.templateSpaceId = zoneId })
       this.objectUpdate(() => {
         this.objects = this.objects.filter(object => !(object.kind === 'furniture' && object.zoneId === zoneId))
         this.objects.push(...placed)
@@ -2490,13 +2525,13 @@ export const useOfficeStore = defineStore('office', {
     },
 
     layoutFurniture(zoneId: string, productId: string, unitW: number, unitD: number, arrangement: string) {
-      if (!this.canEnterLayout) return
+      if (!this.canEnterZoneLayout(zoneId)) return
       const zone = this.zones.find((z) => z.id === zoneId)
       const product = this.products.find((p) => p.id === productId) || SAMPLE_PRODUCTS.find((p) => p.id === productId)
       if (!zone || !product) return
-      if (!this.spaceTemplateCurrent && !this.enterDesign(zoneId)) return
+      if (!this.templateGeometryBlocker && !this.spaceTemplateCurrent && !this.enterDesign(zoneId)) return
       const placed = createFurnitureObjects(zone, product.id, product.name, unitW, unitD, arrangement as any)
-      placed.forEach(item => { item.spaceTemplateId = this.spaceTemplate!.templateId; item.templateSpaceId = zoneId })
+      if (this.spaceTemplate?.templateId) placed.forEach(item => { item.spaceTemplateId = this.spaceTemplate!.templateId; item.templateSpaceId = zoneId })
       this.objectUpdate(() => {
         this.objects = this.objects.filter((o) => !(o.kind === 'furniture' && o.zoneId === zoneId))
         for (const f of placed) {
