@@ -961,7 +961,7 @@ async function confirmRoomReview(zone: ZoneObject) {
                 @confirm="confirmRoomReview"
               />
               <button type="button" data-testid="overview-open-canvas-edit"
-                class="canvas-edit-button mt-3 flex w-full cursor-pointer items-center justify-between rounded-full bg-accent-tint py-2 pl-4 pr-2 text-sm font-medium text-neutral-900 transition-opacity hover:opacity-90"
+                class="canvas-edit-button fixed bottom-6 right-6 z-[80] flex min-w-64 cursor-pointer items-center justify-between rounded-full bg-accent-tint py-2 pl-4 pr-2 text-sm font-medium text-neutral-900 transition-opacity hover:opacity-90"
                 @click="openCanvasEdit">
                 <span class="flex-1 text-center">直接跳转到空间编辑</span>
                 <span class="grid size-11 shrink-0 place-items-center rounded-full bg-accent text-white">
