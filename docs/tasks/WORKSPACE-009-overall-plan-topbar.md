@@ -20,3 +20,10 @@
 - 需求：左侧栏不再显示「导入记录」入口（普通账号与数据录入员账号均移除），页面路由保留。
 - 实现：`AppSidebar.vue` 删除「导入记录」导航链接及未使用的 `isProjectOverview`；`/products/import-records` 页面继续保留。
 - 验证：`e2e-topbar-nav` 增加普通账号与数据录入员侧栏均无「导入记录」入口断言；`e2e-product-filters`、`e2e-project-floors`、`e2e-workflows` 改为通过路由跳转进入导入记录页并移除入口显示断言。基线构建先失败，移除后重建通过。
+
+## 2026-12-16 顶栏用户信息
+
+- `AppTopbar.vue` 在「全案清单」右侧复用 `AppUserSession`，`AppSidebar.vue` 移除原侧栏账号入口；窄屏账号信息与导航分行，数据录入员同样显示账号信息。
+- `AppUserSession.vue` 新增 `topbar` 展示变体：菜单向下并与触发器右对齐，应用只挂载这一处账号菜单；权限门控、菜单内容、徽标加载与退出登录逻辑继续共用，弹层使用唯一 ID 并沿用既有测试标识。
+- `e2e-topbar-nav` 增加账号名、全案清单右侧位置、菜单入口、向下 8px 定位、Esc 焦点归还及 390px 无横向溢出断言；`e2e-account-center` 改用顶栏浮层定位，`e2e-project-floors` 断言侧栏不再显示用户信息。
+- 验证：`pnpm build`、`e2e:topbar-nav`、`e2e:account-center` 与 `e2e:project-floors` 通过（浏览器使用本机 Chrome，API 均为模拟）；`git diff --check` 通过。真实后端、真实账号与人工业务验收未执行。

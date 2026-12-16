@@ -132,8 +132,8 @@ try {
   const triggerBox = await trigger.boundingBox()
   assert.ok(Math.abs(panelBox.width - 192) < 2, '浮层收缩为单列菜单宽度')
   assert.ok(panelBox.height < 240, '浮层只保留菜单项与退出登录')
-  assert.ok(Math.abs(panelBox.x - 16) < 2, '浮层左对齐侧栏账号区域')
-  assert.ok(Math.abs(panelBox.y + panelBox.height - (triggerBox.y - 8)) < 2, '浮层位于账号行正上方并保留 8px 间距')
+  assert.ok(Math.abs(panelBox.x + panelBox.width - (triggerBox.x + triggerBox.width)) < 2, '浮层右对齐顶栏账号入口')
+  assert.ok(Math.abs(panelBox.y - (triggerBox.y + triggerBox.height + 8)) < 2, '浮层位于顶栏账号入口下方并保留 8px 间距')
   assert.equal(await panel.getByRole('link', { name: '查看全部报价', exact: true }).count(), 0, '底部报价入口已移除')
   assert.equal(await panel.getByRole('link', { name: '进入工作区账号', exact: true }).count(), 0, '底部账号入口已移除')
 

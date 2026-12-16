@@ -91,6 +91,30 @@ try {
   assert.equal(new URL(await listLink.getAttribute('href'), baseUrl).pathname, '/proposal')
   assert.equal(new URL(await listLink.getAttribute('href'), baseUrl).searchParams.get('floorId'), 'FLOOR-NAV')
 
+  const topbarUser = page.getByTestId('user-session')
+  await topbarUser.getByText('测试用户', { exact: true }).waitFor()
+  const listBox = await listLink.boundingBox()
+  const userBox = await topbarUser.boundingBox()
+  assert.ok(userBox.x >= listBox.x + listBox.width, '用户信息位于全案清单右侧')
+  const topbarTrigger = page.getByTestId('workspace-center-trigger')
+  await topbarTrigger.hover()
+  const topbarPanel = page.getByTestId('workspace-center-panel')
+  await topbarPanel.waitFor()
+  await page.waitForTimeout(160)
+  const panelBox = await topbarPanel.boundingBox()
+  const triggerBox = await topbarTrigger.boundingBox()
+  assert.ok(Math.abs(panelBox.y - (triggerBox.y + triggerBox.height + 8)) < 2, '顶栏用户菜单向触发器下方展开')
+  assert.deepEqual(
+    await topbarPanel.getByRole('link').evaluateAll(elements => elements.map(element => element.getAttribute('href'))),
+    ['/favorites', '/workspace/quotes', '/workspace/personal-center', '/workspace/users'],
+    '顶栏用户菜单与侧栏账号菜单使用相同入口',
+  )
+  assert.equal(await topbarPanel.getByRole('button', { name: '退出登录', exact: true }).count(), 1)
+  await page.keyboard.press('Escape')
+  await topbarPanel.waitFor({ state: 'hidden' })
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'workspace-center-trigger',
+    'Esc 关闭后焦点返回顶栏用户入口')
+
   await bookLink.click()
   await page.waitForURL(url => url.pathname === '/proposal-book')
   await page.getByTestId('proposal-book-page').waitFor()
@@ -111,6 +135,15 @@ try {
   await entryPage.waitForFunction(() => document.querySelectorAll('nav[aria-label="主导航"] a').length === 1)
   const entryLabels = await entryNav.getByRole('link').evaluateAll(elements => elements.map(element => element.textContent.trim()))
   assert.deepEqual(entryLabels, ['产品库'], '数据录入员顶部导航只保留产品库')
+  await entryPage.getByTestId('user-session').getByText('测试用户', { exact: true }).waitFor()
+  await entryPage.setViewportSize({ width: 390, height: 844 })
+  const mobileLayout = await entryPage.evaluate(() => {
+    const user = document.querySelector('[data-testid="user-session"]').getBoundingClientRect()
+    const nav = document.querySelector('nav[aria-label="主导航"]').getBoundingClientRect()
+    return { userBottom: user.bottom, navTop: nav.top, horizontalOverflow: document.querySelector('[data-testid="workspace-topbar"]').scrollWidth > window.innerWidth }
+  })
+  assert.ok(mobileLayout.userBottom <= mobileLayout.navTop + 1, '窄屏用户信息与导航分行显示')
+  assert.equal(mobileLayout.horizontalOverflow, false, '窄屏顶栏不横向溢出')
   assert.equal(await entryPage.getByTestId('workspace-topbar').getByText('商品录入', { exact: true }).count(), 0,
     '顶部导航不再提供独立的商品录入按钮')
   const entryProductsLink = entryNav.getByRole('link', { name: '产品库', exact: true })

@@ -128,9 +128,6 @@ onBeforeUnmount(() => {
           经销区管理
         </NuxtLink>
       </nav>
-      <div class="mt-auto border-t border-line pt-2">
-        <AppUserSession />
-      </div>
     </div>
     <div
       v-if="!collapsible || !collapsed"
