@@ -30,3 +30,22 @@ export function planCartLineReduction(cart: CartItem[], items: FurnitureObject[]
   })
   return { nextCart, toDelete, toUpdate }
 }
+
+/**
+ * 删除空间时先按被删家具引用扣减共享行，再删除已无剩余引用的本空间行。
+ * 这样未绑家具的选品会随空间删除，而其他空间仍引用的共享行不会被误删。
+ */
+export function planZoneCartReduction(cart: CartItem[], furniture: FurnitureObject[], deletedZoneIds: ReadonlySet<string>): CartLineReductionPlan {
+  const deletedItems = furniture.filter(item => deletedZoneIds.has(item.zoneId))
+  const remainingLineIds = new Set(furniture.filter(item => !deletedZoneIds.has(item.zoneId))
+    .map(item => item.productSelection?.cartLineId).filter((id): id is string => !!id))
+  const plan = planCartLineReduction(cart, deletedItems)
+  const orphanedIds = new Set(plan.nextCart.filter(line => line.zoneId && deletedZoneIds.has(line.zoneId) && !remainingLineIds.has(line.id))
+    .map(line => line.id))
+  if (!orphanedIds.size) return plan
+  return {
+    nextCart: plan.nextCart.filter(line => !orphanedIds.has(line.id)),
+    toDelete: [...plan.toDelete, ...plan.nextCart.filter(line => orphanedIds.has(line.id))],
+    toUpdate: plan.toUpdate.filter(entry => !orphanedIds.has(entry.line.id)),
+  }
+}

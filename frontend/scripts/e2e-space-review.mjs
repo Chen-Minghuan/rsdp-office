@@ -34,6 +34,7 @@ try {
   const dialogs = []
   const profileRequests = []
   const reviewRequests = []
+  const serverCart = new Map()
   context.on('request', request => {
     if (/^\/api\/v1\/office\/projects(?:\/[^/]+)?$/.test(new URL(request.url()).pathname)) profileRequests.push(request.url())
     if (request.method() === 'POST' && /\/review-confirm(?:-all)?$/.test(new URL(request.url()).pathname)) {
@@ -80,6 +81,24 @@ try {
     }] } })
     if (path === '/api/v1/floor-plan/' + reviewFloorAnalysis.analysisId) {
       return route.fulfill({ json: { code: 200, data: reviewFloorAnalysis } })
+    }
+    const cartLine = path.match(/^\/api\/v1\/office\/projects\/[^/]+\/cart\/([^/]+)$/)
+    if (path.endsWith('/cart') && route.request().method() === 'GET') {
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: [...serverCart.values()] }) })
+    }
+    if (path.endsWith('/cart') && route.request().method() === 'POST') {
+      const body = route.request().postDataJSON()
+      serverCart.set(body.lineId, body)
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: body }) })
+    }
+    if (cartLine && route.request().method() === 'PUT') {
+      const line = serverCart.get(cartLine[1])
+      if (line) line.qty = Number(new URL(route.request().url()).searchParams.get('qty'))
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: line || null }) })
+    }
+    if (cartLine && route.request().method() === 'DELETE') {
+      serverCart.delete(cartLine[1])
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: null }) })
     }
     const data = path.includes('/floor-plan/CORRECTION-TEST') ? correctionSource(path.split('/').at(-1)) : path === '/api/v1/floor-plan/REVIEW-TEST' ? source : path === '/api/v1/floor-plan/CAD-TEST' ? cadSource : path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : []
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
@@ -134,6 +153,97 @@ try {
   assert.equal(await page.locator('[data-review-space-id]').count(), 0, '无恢复历史时 Ctrl+Y 不修改空间')
   await page.goto(baseUrl + '/canvas?analysisId=' + reviewFloorAnalysis.analysisId, { waitUntil: 'networkidle' })
   await page.locator('[data-review-space-id="ROOM-001"]').waitFor()
+  assert.match(await page.getByTestId('review-completion-count').innerText(), /0\s*\/\s*2/, '完成空间使用复核门禁口径')
+  assert.equal(await page.locator('.review-room-heading h4').evaluate(element => getComputedStyle(element).textAlign), 'center', '房间信息标题居中')
+  const headingStyle = await page.locator('.review-room-heading').evaluate(element => {
+    const title = element.querySelector('h4')
+    const count = element.querySelector('[data-testid="review-completion-count"]')
+    const titleBox = title.getBoundingClientRect(), countBox = count.getBoundingClientRect()
+    return { background: getComputedStyle(element).backgroundColor, fontSize: parseFloat(getComputedStyle(title).fontSize), fontWeight: Number(getComputedStyle(title).fontWeight), topDelta: Math.abs(titleBox.top - countBox.top), overlap: titleBox.right - countBox.left }
+  })
+  assert.equal(headingStyle.background, 'rgb(243, 237, 248)', '房间信息标题栏使用淡紫底色')
+  assert.ok(headingStyle.fontSize >= 14 && headingStyle.fontWeight >= 700, '房间信息标题加大加粗')
+  assert.ok(headingStyle.topDelta <= 1, '房间信息与完成空间计数同一行对齐')
+  assert.ok(headingStyle.overlap <= 1, '房间信息与完成空间计数不重叠')
+  assert.equal(await page.locator('.review-rooms .review-room-delete').count(), 0, '右侧列表不再显示单项删除 ×')
+  assert.equal(await page.locator('.review-room-list .review-room-swatch').count(), 0, '右侧房间名称前不再显示彩色用途方块')
+  const batchToggle = page.getByTestId('batch-space-toggle')
+  const batchDelete = page.getByTestId('batch-delete-spaces')
+  const editPermissions = await page.evaluate(() => {
+    const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
+    const member = workspace.currentProject.leader
+    const permissions = [...member.permissions]
+    member.permissions = ['READ']
+    return permissions
+  })
+  assert.equal(await batchToggle.isDisabled(), true, '只有 READ 权限时批量选择入口禁用')
+  assert.equal(await batchDelete.isDisabled(), true, '只有 READ 权限时批量删除入口禁用')
+  assert.equal(await page.locator('.review-batch-toolbar').count(), 0, '只读成员不能进入批量选择')
+  await page.evaluate(permissions => {
+    document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace').currentProject.leader.permissions = permissions
+  }, editPermissions)
+  assert.equal(await batchToggle.isEnabled(), true, '恢复 EDIT 权限后批量选择入口可用')
+  assert.equal(await batchDelete.isVisible(), true, '未进入批量模式时删除按钮也保持显示')
+  assert.equal(await batchDelete.isDisabled(), true, '普通模式的常驻删除按钮保持禁用')
+  assert.equal(await page.locator('.review-room-heading [data-testid="batch-space-toggle"]').count(), 0, '减号位于标题下方的独立操作栏')
+  await batchToggle.click()
+  const compactButtons = await page.locator('.review-room-commandbar').evaluate(element => {
+    const toggle = element.querySelector('[data-testid="batch-space-toggle"]').getBoundingClientRect()
+    const remove = element.querySelector('[data-testid="batch-delete-spaces"]').getBoundingClientRect()
+    return { toggleWidth: toggle.width, toggleHeight: toggle.height, deleteHeight: remove.height }
+  })
+  assert.ok(compactButtons.toggleWidth <= 22 && compactButtons.toggleHeight <= 22, '减号按钮使用紧凑尺寸')
+  assert.ok(compactButtons.deleteHeight <= 26, '删除按钮使用紧凑尺寸')
+  assert.equal(await page.locator('.review-room-batch-check').count(), 2, '减号显示逐项勾选框')
+  assert.equal(await batchDelete.isDisabled(), true, '空选择时批量删除禁用')
+  assert.equal(await page.getByTestId('batch-selected-count').count(), 0, '未选择时隐藏已选零项')
+  assert.equal(await page.getByTestId('batch-select-available').innerText(), '可用', '可用筛选按钮使用简短文案')
+  assert.equal(await page.getByTestId('batch-select-pending').innerText(), '待复核', '待复核筛选按钮使用简短文案')
+  assert.equal(await page.getByRole('button', { name: /批量重命名/ }).count(), 0, '本期不提供批量重命名')
+  const activeBeforeBatchCheck = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').activeZoneId)
+  await page.getByRole('checkbox', { name: '批量选择 测试办公室二', exact: true }).check()
+  assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').activeZoneId), activeBeforeBatchCheck, '勾选不改变画布当前空间')
+  assert.match(await page.getByTestId('batch-selected-count').innerText(), /1/)
+  await page.getByTestId('batch-select-pending').click()
+  assert.equal(await page.locator('.review-room-batch-check:checked').count(), 2, '待复核选择全部未完成空间')
+  await page.getByTestId('batch-select-all').click()
+  assert.equal(await page.locator('.review-room-batch-check:checked').count(), 0, '全部选中时再次全选可清空')
+  assert.equal(await page.getByTestId('batch-selected-count').count(), 0, '清空勾选后隐藏零选择计数')
+  await page.getByTestId('batch-select-available').click()
+  assert.equal(await page.locator('.review-room-batch-check:checked').count(), 0, '可用不误选待复核空间')
+  await page.getByTestId('batch-select-pending').click()
+  for (const width of [1024, 768]) {
+    await page.setViewportSize({ width, height: 900 })
+    assert.ok(await page.locator('.review-batch-toolbar').evaluate(element => element.scrollWidth <= element.clientWidth + 1), width + 'px 批量工具栏不横向溢出')
+    assert.ok(await page.locator('.review-rooms').evaluate(element => element.scrollWidth <= element.clientWidth + 1), width + 'px 空间面板不横向溢出')
+    assert.ok(await page.locator('.review-room-heading').evaluate(element => {
+      const title = element.querySelector('h4').getBoundingClientRect()
+      const count = element.querySelector('small').getBoundingClientRect()
+      return title.right <= count.left + 1
+    }), width + 'px 标题与完成计数不挤压')
+  }
+  await page.setViewportSize({ width: 1600, height: 1000 })
+  await captureReview('batch-selection')
+  await batchToggle.click()
+  assert.equal(await page.locator('.review-room-batch-check').count(), 0, '退出批量模式隐藏勾选框并清空选择')
+  assert.equal(await batchDelete.isVisible(), true, '退出批量模式后删除按钮仍保持显示')
+  assert.equal(await batchDelete.isDisabled(), true, '退出批量模式后常驻删除按钮恢复禁用')
+  const originalBatchListObjects = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const original = JSON.parse(JSON.stringify(store.objects))
+    const copies = Array.from({ length: 12 }, (_, index) => ({ ...JSON.parse(JSON.stringify(store.zones[1])), id: 'ROOM-COPY-' + index, name: '长列表空间 ' + index }))
+    store.objects = [...store.objects, ...copies]
+    return original
+  })
+  await page.locator('.review-room-item').nth(13).waitFor()
+  assert.equal(await page.locator('.review-room-item').count(), 14, '空间列表不再只展示前六项')
+  assert.equal(await page.locator('.review-room-list .show-more-rooms').count(), 0, '完整列表不需要查看其余按钮')
+  assert.ok(await page.locator('.review-room-list').evaluate(element => element.scrollHeight > element.clientHeight), '长空间列表在面板内部滚动')
+  await page.evaluate(original => {
+    document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects = original
+  }, originalBatchListObjects)
+  await page.locator('.review-room-item').nth(1).waitFor()
+  assert.equal(await page.locator('.review-room-item').count(), 2)
   const reviewSpaceSwitcher = page.getByTestId('design-space-switcher')
   const reviewSpaceList = reviewSpaceSwitcher.locator(':scope > .grid')
   assert.equal(await reviewSpaceList.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length), 1, '核对模式空间列表应保持单列')
@@ -174,6 +284,10 @@ try {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.zones.find(zone => zone.id === 'ROOM-002').reviewConfirmation = { status: 'STALE' }
   })
+  await batchToggle.click()
+  await page.getByTestId('batch-select-pending').click()
+  assert.equal(await page.locator('.review-room-batch-check:checked').count(), 2, '待复核选择包含复核失效空间')
+  await batchToggle.click()
   const originalReviewName = reviewFloorAnalysis.rooms[0].label
   const previousReviewCount = reviewRequests.length
   const renameSaved = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/canvas'))
@@ -203,6 +317,12 @@ try {
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   assert.equal(await page.locator('.review-room-item .review-badge:has-text("待复核")').count(), 0, '自动复核后不再有待复核空间')
   assert.equal(await page.locator('.review-room-item .review-badge[data-review-source="SYSTEM_AUTO"]').first().innerText(), '系统已核验')
+  await batchToggle.click()
+  await page.getByTestId('batch-select-available').click()
+  assert.equal(await page.locator('.review-room-batch-check:checked').count(), 2, '可用选择包含系统已核验空间')
+  await page.getByTestId('batch-select-pending').click()
+  assert.equal(await page.locator('.review-room-batch-check:checked').count(), 0, '待复核不选择系统已核验空间')
+  await batchToggle.click()
   await page.getByTestId('confirm-review-ROOM-001').click()
   await page.getByTestId('confirm-review-ROOM-001').waitFor({ state: 'detached' })
   assert.equal(reviewRequests.at(-1)?.confirmSource, 'MANUAL', '用户可对系统已核验空间执行人工确认')
@@ -210,6 +330,13 @@ try {
   assert.equal(reviewRequests.at(-1)?.confirmSource, 'MANUAL', '一键复核保留显式人工确认')
   assert.ok((await stored()).objects.filter(item => item.kind === 'zone').every(zone => zone.reviewConfirmation?.confirmSource === 'MANUAL'))
   assert.equal(await page.locator('.review-room-item .review-badge').first().innerText(), '可用', '人工确认后显示可用')
+  assert.match(await page.getByTestId('review-completion-count').innerText(), /2\s*\/\s*2/, '人工确认后完成空间计数同步更新')
+  await batchToggle.click()
+  await page.getByTestId('batch-select-available').click()
+  assert.equal(await page.locator('.review-room-batch-check:checked').count(), 2, '选中可用匹配全部人工确认空间')
+  await page.getByTestId('batch-select-pending').click()
+  assert.equal(await page.locator('.review-room-batch-check:checked').count(), 0, '选中待复核不误选可用空间')
+  await batchToggle.click()
   assert.equal(await advance().getAttribute('aria-disabled'), 'false', '复核确认后进入排版按钮可用')
   // A fresh direct link waits for source loading, and now passes the review gate after confirmation.
   await page.goto(baseUrl + '/canvas?mode=design&zoneId=ROOM-001', { waitUntil: 'networkidle' })
@@ -335,6 +462,12 @@ try {
   await labelResize(8000)
   assert.equal(await page.locator('.review-room-item.selected .review-badge').innerText(), '需修正', '边界重叠使复核状态回到需修正')
   assert.match(await page.locator('.review-room-item.selected .review-badge').getAttribute('class') || '', /\berror\b/, '需修正徽标使用红色警示样式')
+  await batchToggle.click()
+  await page.getByTestId('batch-select-pending').click()
+  assert.equal(await page.locator('.review-room-batch-check:checked').count(), 2, '待复核选择包含全部需修正空间')
+  assert.equal(await page.getByTestId('batch-check-ROOM-001').isChecked(), true)
+  assert.equal(await page.getByTestId('batch-check-ROOM-002').isChecked(), true)
+  await batchToggle.click()
   assert.equal(await page.locator('[data-layer="design"]>[data-space-id="ROOM-001"]').getAttribute('data-space-problem'), 'true', '需修正空间标记异常状态')
   assert.equal(await page.locator('[data-layer="design"]>[data-space-id="ROOM-001"] path').getAttribute('fill'), '#f87171', '需修正空间画布填充标红')
   assert.equal(await page.locator('[data-layer="design"]>[data-space-id="ROOM-001"] path').getAttribute('stroke'), '#b91c1c', '选中态需修正空间保留红色描边')
@@ -743,10 +876,91 @@ try {
     await page.reload({ waitUntil: 'networkidle' })
     assert.deepEqual((await stored()).objects.find(o => o.id === imported.id).polygon, correctedOutline)
   }
+  // A shared cart line survives deleting one of two spaces and is reduced by reference count.
+  serverCart.set('CART-SHARED-ZONE', { lineId: 'CART-SHARED-ZONE', projectId: 'OFFICE-PROJECT-001', productId: 'SHARED-ZONE-PRODUCT', zoneId: 'CORRECTION-TEST-2-TEST-L', zoneName: 'L 形办公区', qty: 2 })
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const sharedFurniture = (id, zoneId) => ({ id, kind: 'furniture', zoneId, furnitureTemplateId: 'desk-straight', productId: 'SHARED-ZONE-PRODUCT', label: id, x: 0, y: 0, w: 1200, h: 600, rotation: 0, layoutConfirmed: true, productSelection: { product: { id: 'SHARED-ZONE-PRODUCT' }, cartLineId: 'CART-SHARED-ZONE', sourceCanvasRevision: 1 } })
+    store.objects.push(
+      sharedFurniture('BATCH-SHARED-L', 'CORRECTION-TEST-2-TEST-L'),
+      sharedFurniture('BATCH-SHARED-ROOM', 'CORRECTION-TEST-2-TEST-ROOM'),
+    )
+    store.cart.push({ id: 'CART-SHARED-ZONE', projectId: 'OFFICE-PROJECT-001', productId: 'SHARED-ZONE-PRODUCT', zoneId: 'CORRECTION-TEST-2-TEST-L', zoneName: 'L 形办公区', qty: 2 })
+    store.saveLocal()
+  })
+  await batchToggle.click()
+  await page.getByTestId('batch-check-CORRECTION-TEST-2-TEST-L').check()
+  const sharedZoneUpdate = page.waitForResponse(response => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname.endsWith('/cart/CART-SHARED-ZONE')
+    && new URL(response.url()).searchParams.get('qty') === '1')
+  await batchDelete.click()
+  await sharedZoneUpdate
+  assert.equal(await page.locator('.review-room-item').count(), 1, '共享行测试只删除勾选一个空间')
+  assert.equal((await stored()).cart.find(item => item.id === 'CART-SHARED-ZONE')?.qty, 1, '删除一个空间后共享选品行只扣减一件')
+  assert.equal(serverCart.get('CART-SHARED-ZONE')?.qty, 1, '共享选品扣减同步到服务端')
+  assert.equal((await stored()).objects.some(object => object.id === 'BATCH-SHARED-ROOM'), true, '其他空间的共享家具保持不动')
+  const sharedZoneUndo = page.waitForResponse(response => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname.endsWith('/cart/CART-SHARED-ZONE')
+    && new URL(response.url()).searchParams.get('qty') === '2')
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await sharedZoneUndo
+  assert.equal((await stored()).objects.some(object => object.id === 'BATCH-SHARED-L'), true, '撤销恢复被删空间的共享家具')
+  assert.equal((await stored()).cart.find(item => item.id === 'CART-SHARED-ZONE')?.qty, 2, '撤销恢复共享选品数量')
+  assert.equal(serverCart.get('CART-SHARED-ZONE')?.qty, 2, '撤销后的共享数量同步到服务端')
+  // Batch deletion is one history entry and removes associated objects/cart atomically.
+  serverCart.set('BATCH-CART-L', { lineId: 'BATCH-CART-L', projectId: 'OFFICE-PROJECT-001', productId: 'BATCH-PRODUCT', zoneId: 'CORRECTION-TEST-2-TEST-L', zoneName: 'L 形办公区', qty: 1 })
+  const beforeBatchDelete = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.push({ id: 'BATCH-NOTE-L', kind: 'note', zoneId: 'CORRECTION-TEST-2-TEST-L', x: 0, y: 0, text: '批量删除关联对象' })
+    store.cart.push({ id: 'BATCH-CART-L', productId: 'BATCH-PRODUCT', zoneId: 'CORRECTION-TEST-2-TEST-L', zoneName: 'L 形办公区', qty: 1 })
+    store.saveLocal()
+    return {
+      objects: JSON.parse(JSON.stringify(store.objects)), cart: JSON.parse(JSON.stringify(store.cart)),
+      undo: store.undoStack.length, revision: store.canvasRevision,
+    }
+  })
+  await batchToggle.click()
+  await page.getByTestId('batch-select-pending').click()
+  assert.equal(await page.locator('.review-room-batch-check:checked').count(), 2, '待复核选择包含待校准空间')
+  assert.equal(await batchDelete.isEnabled(), true)
+  const waitBatchCartDelete = id => page.waitForResponse(response => response.request().method() === 'DELETE' && new URL(response.url()).pathname.endsWith('/cart/' + id))
+  const waitBatchCartRestore = id => page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/cart') && response.request().postDataJSON()?.lineId === id)
+  const batchDeleteResponses = ['BATCH-CART-L', 'CART-SHARED-ZONE'].map(waitBatchCartDelete)
+  await batchDelete.click()
+  await Promise.all(batchDeleteResponses)
+  assert.equal(serverCart.size, 0, '整批删除同步清空对应服务端选品行')
+  assert.equal(await page.locator('.review-room-item').count(), 0, '批量删除移除全部勾选空间')
+  assert.equal((await stored()).objects.some(object => object.id === 'BATCH-NOTE-L'), false, '批量删除同步移除关联对象')
+  assert.equal((await stored()).cart.some(item => item.id === 'BATCH-CART-L'), false, '批量删除同步移除关联选品')
+  assert.equal((await stored()).blank, true, '批量删除全部空间保存空稿标记')
+  assert.equal(await page.locator('.review-room-batch-check').count(), 0, '批量删除完成后退出批量模式')
+  const afterBatchDelete = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return { undo: store.undoStack.length, revision: store.canvasRevision }
+  })
+  assert.equal(afterBatchDelete.undo, beforeBatchDelete.undo + 1, '整批删除只增加一条撤销记录')
+  assert.equal(afterBatchDelete.revision, beforeBatchDelete.revision + 1, '整批删除只增加一次画布修订')
+  const batchUndoResponses = ['BATCH-CART-L', 'CART-SHARED-ZONE'].map(waitBatchCartRestore)
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await Promise.all(batchUndoResponses)
+  assert.deepEqual((await stored()).objects, beforeBatchDelete.objects, '一次撤销恢复整批空间及关联对象')
+  assert.deepEqual((await stored()).cart, beforeBatchDelete.cart, '一次撤销恢复整批选品')
+  assert.equal(serverCart.get('BATCH-CART-L')?.qty, 1, '撤销恢复服务端独立选品行')
+  assert.equal(serverCart.get('CART-SHARED-ZONE')?.qty, 2, '撤销恢复服务端共享选品行')
+  const batchRedoResponses = ['BATCH-CART-L', 'CART-SHARED-ZONE'].map(waitBatchCartDelete)
+  await page.getByRole('button', { name: '恢复', exact: true }).click()
+  await Promise.all(batchRedoResponses)
+  assert.equal(await page.locator('.review-room-item').count(), 0, '一次重做再次应用整批删除')
+  assert.equal((await stored()).blank, true)
+  assert.equal(serverCart.size, 0, '重做同步删除服务端选品行')
+  const batchSecondUndoResponses = ['BATCH-CART-L', 'CART-SHARED-ZONE'].map(waitBatchCartRestore)
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await Promise.all(batchSecondUndoResponses)
+  assert.deepEqual((await stored()).objects, beforeBatchDelete.objects, '重做后仍可一次撤销恢复')
   // Removing an unused space excludes it from the current layout/template and remains undoable.
   await choose('L 形办公区')
-  await page.locator('.review-rooms').getByRole('button', { name: '删除空间 L 形办公区', exact: true }).click()
-  assert.equal((await stored()).objects.some(object => object.id === 'CORRECTION-TEST-2-TEST-L'), false, '空间列表删除按钮同步移除空间')
+  await page.keyboard.press('Delete')
+  assert.equal((await stored()).objects.some(object => object.id === 'CORRECTION-TEST-2-TEST-L'), false, '键盘 Delete 删除当前空间')
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.equal((await stored()).objects.some(object => object.id === 'CORRECTION-TEST-2-TEST-L'), true, '删除空间可撤销恢复')
   // 右侧空间属性面板已整体移除；Delete 键删除选中空间并可撤销
@@ -759,9 +973,9 @@ try {
   // Deleting the last remaining space keeps the canvas intentionally empty
   // even when the route reloads and tries to auto-import the source analysis.
   await page.locator('.review-rooms').getByRole('button', { name: '选择空间 L 形办公区', exact: true }).click()
-  await page.locator('.review-rooms').getByRole('button', { name: '删除空间 L 形办公区', exact: true }).click()
+  await page.keyboard.press('Delete')
   await page.locator('.review-rooms').getByRole('button', { name: '选择空间 测试会议室', exact: true }).click()
-  await page.locator('.review-rooms').getByRole('button', { name: '删除空间 测试会议室', exact: true }).click()
+  await page.keyboard.press('Delete')
   assert.equal(await page.locator('[data-review-space-id]').count(), 0, '删除最后空间后列表为空')
   assert.equal((await stored()).blank, true, '最后空间删除后保存空画布标记')
   assert.deepEqual(dialogs, [], '删除空间不再弹出确认框')
@@ -772,6 +986,8 @@ try {
   })
   await page.reload({ waitUntil: 'networkidle' })
   assert.equal(await page.locator('[data-review-space-id]').count(), 0, '刷新不会自动恢复已删除空间')
+  assert.equal(serverCart.size, 0, '刷新不会从服务端读回已删除空间的选品')
+  assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').cart.length), 0, '刷新后的前端选品清单与服务端一致')
   // 空白画布（无图纸）手动画区：形状模块拖出毫米空间
   await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
   await page.evaluate(() => {
@@ -1161,7 +1377,7 @@ try {
     const sel = page.locator('.review-rooms').getByRole('button', { name: '选择空间 ' + name, exact: true })
     if (await sel.count() === 0) continue
     await sel.click()
-    await page.locator('.review-rooms').getByRole('button', { name: '删除空间 ' + name, exact: true }).click()
+    await page.keyboard.press('Delete')
   }
   // 窗标注（GEOM-015）：单空间焦点内沿墙拖出窗矩形；仅标注——不扣面积、不改轮廓、可撤销
   {
@@ -1213,7 +1429,7 @@ try {
     await page.locator('.review-rooms').getByRole('button', { name: '选择空间 手动空间 4', exact: true }).click()
   }
   // L 形空间没有矩形宽度字段；用真实画区入口创建独立矩形，恢复完整编辑覆盖。
-  await page.locator('.review-rooms').getByRole('button', { name: '删除空间 手动空间 4', exact: true }).click()
+  await page.keyboard.press('Delete')
   await page.getByRole('button', { name: '开始画空间', exact: true }).click()
   await page.getByTestId('sketch-shape-rect').click()
   await sketchDragBox(0.3, 0.25, 0.65, 0.6)

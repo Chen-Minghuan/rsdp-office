@@ -51,7 +51,7 @@ import { mixedOfficeSeats, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
-import { planCartLineReduction } from '~/utils/cartLineReduction'
+import { planCartLineReduction, planZoneCartReduction } from '~/utils/cartLineReduction'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 
@@ -1117,24 +1117,39 @@ export const useOfficeStore = defineStore('office', {
     },
 
     deleteZone(id: string) {
-      const target = this.zones.find(zone => zone.id === id)
-      if (!target) return false
-      const overlapIds = this.overlappingZoneIdsFor(target)
+      return this.deleteZones([id])
+    },
+
+    /** 批量删除只生成一份历史快照和一次画布修订；关联对象、选品与空稿状态在同次提交更新。 */
+    deleteZones(ids: string[]) {
+      if (!canEditFloor(this.workspaceId)) return false
+      const requested = new Set(ids)
+      const targets = this.zones.filter(zone => requested.has(zone.id))
+      if (!targets.length) return false
+      const deletedIds = new Set(targets.map(zone => zone.id))
+      const furniture = this.objects.filter((object): object is FurnitureObject => object.kind === 'furniture')
+      const { nextCart, toDelete, toUpdate } = planZoneCartReduction(this.cart, furniture, deletedIds)
+      const workspaceId = this.workspaceId
+      const overlapIds = [...new Set(targets.flatMap(zone => this.overlappingZoneIdsFor(zone)))]
+        .filter(id => !deletedIds.has(id))
       this.objectUpdate(() => {
-        const remaining = this.objects.filter(object => object.kind === 'zone' ? object.id !== id : object.zoneId !== id)
+        const remaining = this.objects.filter(object => object.kind === 'zone'
+          ? !deletedIds.has(object.id)
+          : !deletedIds.has(object.zoneId || ''))
         this.objects = remaining
-        this.cart = this.cart.filter(item => item.zoneId !== id)
+        this.cart = nextCart
         this.spaceTemplate = null
         this.spaceTemplateDirty = true
         // An empty canvas is an intentional user decision. Persist it so a
         // route carrying analysisId does not silently re-import deleted rooms.
         this.blank = !remaining.some(object => object.kind === 'zone')
-        if (this.activeZoneId === id) this.activeZoneId = this.zones[0]?.id || null
-        if (this.designZoneId === id) {
+        if (this.activeZoneId && deletedIds.has(this.activeZoneId)) this.activeZoneId = this.zones[0]?.id || null
+        if (this.designZoneId && deletedIds.has(this.designZoneId)) {
           this.canvasMode = 'overview'
           this.designZoneId = null
         }
       })
+      if (this.apiReady) syncCartLineReductions(toDelete, toUpdate, workspaceId, this.schemeToken)
       if (overlapIds.length) this.queueAutoConfirmZones(overlapIds)
       return true
     },

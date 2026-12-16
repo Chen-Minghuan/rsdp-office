@@ -15,18 +15,21 @@ import { snapPointToAxisGuides, transformContour } from '~/utils/spatial/contour
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { ZONE_TYPES } from '~/utils/sample'
-import { SPACE_ERROR_COLOR, spaceCategoryColor } from '~/utils/spatial/spaceColors'
 import type { SketchShapeKind } from '~/utils/spatial/geometry'
 import type { NotifyDisplayPlacement, NotifyType } from '~/composables/useNotify'
+import { authEnabled } from '~/composables/useAuth'
+import { projectPermissionsFor } from '~/utils/projectPermissions'
 
 const notifyService = useNotify()
 
 const store = useOfficeStore(), router = useRouter(), route = useRoute()
 const workspace = useWorkspaceStore()
-const { storageScope } = useAuth()
+const auth = useAuth()
+const { storageScope } = auth
 const selectedId = ref<string | null>(store.activeZoneId)
 const focusedZoneId = ref<string | null>(null)
-const tool = ref('select'), temporaryPanning = ref(false), showAllSpaces = ref(false)
+const tool = ref('select'), temporaryPanning = ref(false)
+const batchMode = ref(false), checkedZoneIds = ref<string[]>([])
 /** GEOM-014 合并/剔除两步点选：第一项为保留/被裁剪空间。 */
 const booleanPicks = ref<string[]>([])
 const showUnderlay = ref(true), showOutline = ref(true), showDimensions = ref(true), showOriginal = ref(false)
@@ -119,6 +122,8 @@ const calibrated = computed(() => scene.value.workingCoordinateSystem === 'WORLD
 const pointCollecting = computed(() => !!tracing.value || !!sketching.value || calibrating.value || tool.value === 'merge' || tool.value === 'subtract')
 // 轮廓拖动保留开始时的草稿，提交或取消后方可操作历史。
 const readOnly = computed(() => !!workspace.currentProject?.auditView)
+const canBatchEdit = computed(() => !readOnly.value && (!authEnabled || auth.user.value?.role === 'DEALER'
+  || projectPermissionsFor(workspace.currentProject, auth.user.value?.userId).includes('EDIT')))
 const historyBlocked = computed(() => readOnly.value || !!drag.value || !!tracing.value || !!sketching.value)
 const undoDisabled = computed(() => historyBlocked.value || !store.undoStack.length)
 const redoDisabled = computed(() => historyBlocked.value || !store.redoStack.length)
@@ -161,11 +166,12 @@ const advancingLayout = ref(false)
 const confirmingAll = ref(false)
 const confirmingReviewId = ref<string | null>(null)
 let reviewContextVersion = 0
-watch([() => router.currentRoute.value.fullPath, () => workspace.currentFloorId, () => store.workspaceId, () => store.schemeToken, storageScope, readOnly], () => {
+watch([() => router.currentRoute.value.fullPath, () => workspace.currentFloorId, () => store.workspaceId, () => store.schemeToken, storageScope, readOnly, canBatchEdit], () => {
   reviewContextVersion++
   advancingLayout.value = false
   confirmingAll.value = false
   confirmingReviewId.value = null
+  clearBatchSelection()
   notifyService.dismissScope('space-review')
 }, { flush: 'sync' })
 onBeforeUnmount(() => {
@@ -231,7 +237,9 @@ function withCalibrationHint(blocker: string | null) {
 /** 模板可以保留待修正的空间重叠；排版仍须通过复核门禁。 */
 const templateBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.templateGeometryBlocker))
 const advanceBlocker = computed(() => interactionBlocker.value || withCalibrationHint(readOnly.value ? store.layoutEntryBlocker : store.layoutBlocker))
-const displayedZones = computed(() => showAllSpaces.value ? zones.value : zones.value.slice(0, 6))
+const checkedZoneIdSet = computed(() => new Set(checkedZoneIds.value))
+const allZonesChecked = computed(() => zones.value.length > 0 && zones.value.every(zone => checkedZoneIdSet.value.has(zone.id)))
+const completedReviewCount = computed(() => Math.max(0, zones.value.length - store.pendingReviewZones.length))
 const geometryProblems = computed(() => new Map(zones.value.map(zone => [zone.id, zoneGeometryProblem(zone, zones.value)])))
 const problemSpaceIds = computed(() => [...geometryProblems.value].filter(([, reason]) => reason).map(([id]) => id))
 function reviewSource(zone: ZoneObject) {
@@ -248,10 +256,6 @@ function statusClass(zone: ZoneObject) {
   const label = status(zone)
   if (label === '需修正') return 'error'
   return label === '可用' || label === '系统已核验' ? 'verified' : 'pending'
-}
-function roomSwatchStyle(zone: ZoneObject) {
-  const colors = geometryProblems.value.get(zone.id) ? SPACE_ERROR_COLOR : spaceCategoryColor(zone.zoneType)
-  return { background: colors.fill, borderColor: colors.stroke }
 }
 /** 阻断原因（几何/边界重叠）与提示性信息（继承修正/识别来源）共用同一行展示；未校准状态由顶部校准栏统一提示。 */
 function reviewHint(zone: ZoneObject) {
@@ -355,6 +359,8 @@ watch(() => store.activeZoneId, id => {
   if (id && id !== selectedId.value && store.zones.some(zone => zone.id === id)) selectSpace(id)
 })
 watch(() => store.zones.map(zone => zone.id).join(','), () => {
+  const validIds = new Set(store.zones.map(zone => zone.id))
+  checkedZoneIds.value = checkedZoneIds.value.filter(id => validIds.has(id))
   if (!store.zones.some(zone => zone.id === selectedId.value)) selectedId.value = store.zones.find(zone => zone.id === store.activeZoneId)?.id || store.zones[0]?.id || null
   if (focusedZoneId.value && !store.zones.some(zone => zone.id === focusedZoneId.value)) focusedZoneId.value = null
   if (tracing.value && !store.zones.some(zone => zone.id === tracing.value?.zoneId)) cancelTrace()
@@ -415,6 +421,30 @@ function zoom(factor: number) {
 function setZoomPercent(percent: number) {
   if (!fittedZoom.value) return
   if (Number.isFinite(percent)) zoom(fittedZoom.value * percent / 100 / camera.value.zoom)
+}
+function clearBatchSelection() {
+  batchMode.value = false
+  checkedZoneIds.value = []
+}
+function toggleBatchMode() {
+  if (!canBatchEdit.value) return
+  if (batchMode.value) { clearBatchSelection(); return }
+  renamingId.value = null
+  batchMode.value = true
+}
+function toggleZoneChecked(zoneId: string) {
+  checkedZoneIds.value = checkedZoneIdSet.value.has(zoneId)
+    ? checkedZoneIds.value.filter(id => id !== zoneId)
+    : [...checkedZoneIds.value, zoneId]
+}
+function selectAllZones() {
+  checkedZoneIds.value = allZonesChecked.value ? [] : zones.value.map(zone => zone.id)
+}
+function selectZonesByStatus(label: '可用' | '待复核') {
+  const completedLabels = new Set(['可用', '系统已核验'])
+  checkedZoneIds.value = zones.value
+    .filter(zone => completedLabels.has(status(zone)) === (label === '可用'))
+    .map(zone => zone.id)
 }
 function selectSpace(id: string) {
   if (tracing.value) return
@@ -525,6 +555,18 @@ function deleteSpace(zoneId: string) {
   if (selectedId.value === zone.id) selectedId.value = store.zones[0]?.id || null
   if (focusedZoneId.value === zone.id) focusedZoneId.value = null
   notify(`已删除「${zone.name}」，可点击“撤销”恢复`, { type: 'success' })
+}
+function deleteCheckedSpaces() {
+  if (!canBatchEdit.value || reviewActionBlocked.value) return
+  const targets = store.zones.filter(zone => checkedZoneIdSet.value.has(zone.id))
+  if (!targets.length) return
+  const deletedIds = new Set(targets.map(zone => zone.id))
+  if (!store.deleteZones([...deletedIds])) return
+  if (selectedVertex.value && deletedIds.has(selectedVertex.value.zoneId)) selectedVertex.value = null
+  if (selectedId.value && deletedIds.has(selectedId.value)) selectedId.value = store.zones[0]?.id || null
+  if (focusedZoneId.value && deletedIds.has(focusedZoneId.value)) focusedZoneId.value = null
+  clearBatchSelection()
+  notify(`已删除 ${targets.length} 个空间，可点击“撤销”恢复`, { type: 'success' })
 }
 function deleteSelectedSpace() {
   if (selectedId.value) deleteSpace(selectedId.value)
@@ -689,7 +731,7 @@ function applySketch() {
   saveSketchRing(points.map((point): [number, number] => [point.x, point.y]), false)
 }
 function startRoomRename(zone: ZoneObject) {
-  if (readOnly.value || tracing.value || calibrating.value || sketching.value) return
+  if (readOnly.value || batchMode.value || tracing.value || calibrating.value || sketching.value) return
   renamingId.value = zone.id
   renameDraft.value = zone.name
   nextTick(() => (document.querySelector('.review-room-rename-form input') as HTMLInputElement | null)?.focus())
@@ -1153,26 +1195,39 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
       <aside class="review-rooms review-panel">
         <div class="review-requirements"><CustomerRequirementsBlock /></div>
         <div class="review-room-list">
-          <div class="section-heading"><h4>识别空间</h4><small>{{ zones.length }} 个</small></div>
-          <div v-for="zone in displayedZones" :key="zone.id" class="review-room-item" :class="{ selected: zone.id === selectedId }">
+          <div class="section-heading review-room-heading">
+            <h4>房间信息</h4>
+            <small data-testid="review-completion-count">完成空间：<b>{{ completedReviewCount }}</b> / {{ zones.length }}</small>
+          </div>
+          <div v-if="!readOnly && zones.length" class="review-room-commandbar">
+            <button type="button" class="review-batch-toggle" :class="{ active: batchMode }" data-testid="batch-space-toggle" :disabled="!canBatchEdit" :aria-label="batchMode ? '退出批量选择' : '进入批量选择'" :aria-expanded="batchMode" :title="!canBatchEdit ? '当前成员仅有查看权限' : batchMode ? '退出批量选择并清空勾选' : '批量选择空间'" @click="toggleBatchMode"><AppIcon name="minus" size="3.5" /></button>
+            <span v-if="batchMode && checkedZoneIds.length" class="review-batch-selected" data-testid="batch-selected-count">已选 {{ checkedZoneIds.length }} 项</span>
+            <button type="button" class="review-batch-delete" data-testid="batch-delete-spaces" :disabled="!canBatchEdit || !batchMode || !checkedZoneIds.length || reviewActionBlocked" :title="!canBatchEdit ? '当前成员仅有查看权限' : interactionBlocker || (batchMode ? '删除勾选空间，可一次撤销恢复' : '点击减号进入批量选择后可删除')" @click="deleteCheckedSpaces"><AppIcon name="trash" size="3" />删除</button>
+          </div>
+          <div v-if="batchMode" class="review-batch-toolbar">
+            <div class="review-batch-filters">
+              <button type="button" data-testid="batch-select-all" aria-label="全选空间" @click="selectAllZones">{{ allZonesChecked ? '清空' : '全选' }}</button>
+              <button type="button" data-testid="batch-select-available" @click="selectZonesByStatus('可用')">可用</button>
+              <button type="button" data-testid="batch-select-pending" @click="selectZonesByStatus('待复核')">待复核</button>
+            </div>
+          </div>
+          <div v-for="zone in zones" :key="zone.id" class="review-room-item" :class="{ selected: zone.id === selectedId, 'batch-mode': batchMode, 'batch-checked': batchMode && checkedZoneIdSet.has(zone.id) }">
+            <input v-if="batchMode" class="review-room-batch-check" type="checkbox" :checked="checkedZoneIdSet.has(zone.id)" :aria-label="'批量选择 ' + zone.name" :data-testid="'batch-check-' + zone.id" @click.stop @change="toggleZoneChecked(zone.id)">
             <form v-if="renamingId === zone.id" class="review-room-rename-form" @submit.prevent="commitRoomRename(zone.id)">
               <input v-model="renameDraft" :aria-label="'重命名空间 ' + zone.name" maxlength="40" @blur="commitRoomRename(zone.id)" @keydown.esc.prevent="renamingId = null">
             </form>
-            <div v-else class="review-room-card" :class="{ selected: zone.id === selectedId, 'has-problem': geometryProblems.get(zone.id) }" role="button" tabindex="0" :aria-pressed="zone.id === selectedId" :aria-label="'选择空间 ' + zone.name" @click="selectSpace(zone.id)" @keydown.enter.prevent="selectSpace(zone.id)" @keydown.space.prevent="selectSpace(zone.id)">
+            <div v-else class="review-room-card" :class="{ selected: zone.id === selectedId, 'batch-checked': batchMode && checkedZoneIdSet.has(zone.id), 'has-problem': geometryProblems.get(zone.id) }" role="button" tabindex="0" :aria-pressed="zone.id === selectedId" :aria-label="'选择空间 ' + zone.name" @click="selectSpace(zone.id)" @keydown.enter.prevent="selectSpace(zone.id)" @keydown.space.prevent="selectSpace(zone.id)">
               <div>
                 <span class="review-room-title">
-                  <i class="review-room-swatch" :style="roomSwatchStyle(zone)" aria-hidden="true"></i>
-                  <strong class="review-room-name" :title="readOnly ? zone.name : '点击改名：' + zone.name" @click.stop="!readOnly && startRoomRename(zone)">{{ zone.name }}</strong>
+                  <strong class="review-room-name" :title="readOnly || batchMode ? zone.name : '点击改名：' + zone.name" @click.stop="!readOnly && !batchMode && startRoomRename(zone)">{{ zone.name }}</strong>
                 </span>
                 <span class="review-badge" :class="statusClass(zone)" :data-review-confirm="zone.reviewConfirmation?.status || null" :data-review-source="reviewSource(zone)">{{ status(zone) }}</span>
               </div>
               <div><small class="review-room-use">{{ zoneTypeLabel(zone.zoneType) }}</small><small class="review-room-dims" :title="dimensions(zone)">{{ dimensions(zone) }}</small><small class="review-room-area">{{ zoneMeasurements(zone).area?.toFixed(1) ?? '—' }} m²</small></div>
               <small v-if="reviewHint(zone)" class="review-room-hint" :title="reviewHint(zone) || undefined">{{ reviewHint(zone) }}</small>
-              <button v-if="canConfirmReview(zone)" class="review-confirm-button" type="button" :disabled="reviewActionBlocked" :aria-label="reviewActionLabel(zone)" :data-tip="confirmingReviewId === zone.id ? '确认中…' : '确认该空间轮廓、尺寸与比例已人工核对'" :data-testid="'confirm-review-' + zone.id" @click.stop="confirmReview(zone)"><AppIcon name="check" size="3" /></button>
-              <button v-if="!readOnly" class="review-room-delete" type="button" :disabled="!!tracing || calibrating" :aria-label="'删除空间 ' + zone.name" data-tip="删除空间" @click.stop="deleteSpace(zone.id)"><AppIcon name="close" size="3" /></button>
+              <button v-if="!batchMode && canConfirmReview(zone)" class="review-confirm-button" type="button" :disabled="reviewActionBlocked" :aria-label="reviewActionLabel(zone)" :data-tip="confirmingReviewId === zone.id ? '确认中…' : '确认该空间轮廓、尺寸与比例已人工核对'" :data-testid="'confirm-review-' + zone.id" @click.stop="confirmReview(zone)"><AppIcon name="check" size="3" /></button>
             </div>
           </div>
-          <button v-if="zones.length > 6" class="show-more-rooms" @click="showAllSpaces = !showAllSpaces">{{ showAllSpaces ? '收起空间列表 ↑' : '查看其余 ' + (zones.length - 6) + ' 个空间 ↓' }}</button>
           <template v-if="!zones.length">
             <p class="inspector-hint">{{ readOnly ? '暂无空间。' : '暂无空间：上传图纸识别，或直接手动画区。' }}</p>
             <button v-if="!readOnly" class="review-sketch-button" type="button" data-testid="sketch-start" @click="startSketch">手动画新空间</button>

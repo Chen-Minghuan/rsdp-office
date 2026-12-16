@@ -18,7 +18,7 @@ async function load(path) {
   return url
 }
 
-const { planCartLineReduction } = await import(await load(new URL('../app/utils/cartLineReduction.ts', import.meta.url)))
+const { planCartLineReduction, planZoneCartReduction } = await import(await load(new URL('../app/utils/cartLineReduction.ts', import.meta.url)))
 
 const furniture = (id, lineId, productId = 'P1') => ({
   id, kind: 'furniture', zoneId: 'Z1', x: 0, y: 0, w: 1200, h: 600,
@@ -86,4 +86,42 @@ const line = (id, qty, productId = 'P1', zoneId = 'Z1') => ({ id, projectId: 'F1
   assert.equal(plan.nextCart[0].qty, 3)
 }
 
-console.log('test-cart-line-reduction: all 6 cases passed')
+// 7. 删除空间：未被任何剩余家具引用的归属行删除，其他空间行保留
+{
+  const cart = [line('L1', 3), line('L2', 2, 'P2', 'Z2')]
+  const plan = planZoneCartReduction(cart, [], new Set(['Z1']))
+  assert.deepEqual(plan.toDelete.map(item => item.id), ['L1'])
+  assert.deepEqual(plan.toUpdate, [])
+  assert.deepEqual(plan.nextCart.map(item => item.id), ['L2'])
+}
+
+// 8. 删除空间：共享行仍被其他空间家具引用时只扣减被删家具数量
+{
+  const cart = [line('L1', 2)]
+  const items = [furniture('F-A', 'L1'), { ...furniture('F-B', 'L1'), zoneId: 'Z2' }]
+  const plan = planZoneCartReduction(cart, items, new Set(['Z1']))
+  assert.equal(plan.toDelete.length, 0, '其他空间仍引用的共享行不得删除')
+  assert.equal(plan.toUpdate[0].qty, 1)
+  assert.equal(plan.nextCart[0].qty, 1)
+}
+
+// 9. 删除空间：没有剩余家具引用时，包含历史手动数量的归属行也整行删除
+{
+  const cart = [line('L1', 5)]
+  const plan = planZoneCartReduction(cart, [furniture('F-A', 'L1')], new Set(['Z1']))
+  assert.deepEqual(plan.toDelete.map(item => item.id), ['L1'])
+  assert.deepEqual(plan.toUpdate, [], '整行删除后不应再发送数量更新')
+  assert.deepEqual(plan.nextCart, [])
+}
+
+// 10. 归属空间被删但仍被其他空间引用、且本空间无对应家具时，原行保持不变
+{
+  const cart = [line('L1', 1)]
+  const remaining = { ...furniture('F-B', 'L1'), zoneId: 'Z2' }
+  const plan = planZoneCartReduction(cart, [remaining], new Set(['Z1']))
+  assert.deepEqual(plan.toDelete, [])
+  assert.deepEqual(plan.toUpdate, [])
+  assert.deepEqual(plan.nextCart, cart)
+}
+
+console.log('test-cart-line-reduction: all 10 cases passed')
