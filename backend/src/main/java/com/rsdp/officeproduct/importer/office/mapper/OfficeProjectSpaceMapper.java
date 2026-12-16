@@ -35,4 +35,13 @@ public interface OfficeProjectSpaceMapper extends BaseMapper<OfficeProjectSpace>
         WHERE space_id = #{spaceId}
         """)
     int clearCanvasBinding(@Param("spaceId") String spaceId, @Param("updatedAt") LocalDateTime updatedAt);
+
+    @Update("""
+        UPDATE office_project_space
+        SET canvas_zone_id = NULL,
+            updated_at = #{updatedAt}
+        WHERE floor_id = #{floorId}
+          AND canvas_zone_id IS NOT NULL
+        """)
+    int clearCanvasBindingsByFloor(@Param("floorId") String floorId, @Param("updatedAt") LocalDateTime updatedAt);
 }

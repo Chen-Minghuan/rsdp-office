@@ -45,11 +45,13 @@ try {
   let attachmentUploadSequence = 0
   const structureSpacesByFloor = {}
   let structureSpaceSeq = 0
+  let structureRevision = 0
 
   const projectStructurePayload = () => {
     const project = projects.find(item => item.projectId === 'OPRJ-TEST') || { floors: [] }
     return {
       projectId: 'OPRJ-TEST',
+      revision: structureRevision,
       floors: [...project.floors]
         .sort((left, right) => (left.sortOrder ?? 0) - (right.sortOrder ?? 0))
         .map((floor, index) => ({
@@ -203,6 +205,7 @@ try {
         })
       }
       project.floors = nextFloors
+      structureRevision += 1
       return respond(projectStructurePayload())
     }
     if (path.endsWith('/canvas') && request.method() === 'PUT') { saves.push({ path, body: request.postDataJSON() }); return respond(null) }

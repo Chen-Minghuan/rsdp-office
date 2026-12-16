@@ -36,7 +36,7 @@ try {
   }
   let authUser = { userId: 'BOSS-1', username: 'boss', displayName: '主号', role: 'DEALER' }
   let structure = {
-    projectId,
+    projectId, revision: 0,
     floors: [
       {
         floorId: 'OFLR-1', floorName: '1F', sortOrder: 0,
@@ -83,8 +83,12 @@ try {
       }
       for (const space of floor.ungroupedSpaces) if (!space.spaceId) space.spaceId = `OSP-NEW-${++spaceSeq}`
     }
-    project.floors = project.floors.filter(floor => body.floors.some(item => item.floorId === floor.floorId))
-    structure = { projectId, floors: body.floors }
+    project.floors = project.floors.filter(floor => body.floors.some(item => item.floorId === floor.floorId)
+      || !(body.deletedFloorIds ?? []).includes(floor.floorId))
+    const deletedFloors = new Set(body.deletedFloorIds ?? [])
+    const preserved = structure.floors.filter(floor => !body.floors.some(item => item.floorId === floor.floorId)
+      && !deletedFloors.has(floor.floorId))
+    structure = { projectId, revision: (body.revision ?? 0) + 1, floors: [...body.floors, ...preserved] }
     return structure
   }
 
@@ -105,6 +109,9 @@ try {
     }
     if (path === `/api/v1/office/projects/${projectId}/space-structure` && method === 'PUT') {
       const body = request.postDataJSON()
+      if (body.revision !== structure.revision) {
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 409, message: '空间结构已更新，请刷新后重试', data: null }) })
+      }
       putBodies.push(JSON.parse(JSON.stringify(body)))
       return respond(applyStructureSave(body))
     }
@@ -219,10 +226,43 @@ try {
   const dialog = page.getByTestId('space-structure-dialog')
   await dialog.waitFor()
   await dialog.getByRole('heading', { name: '编辑项目与楼层', exact: true }).waitFor()
-  await dialog.locator('table[aria-label="项目成员权限"]').waitFor()
+  assert.equal(await dialog.getByText('项目成员与权限', { exact: true }).count(), 0, '弹窗不再显示项目成员与权限区块')
+  assert.equal(await dialog.locator('table[aria-label="项目成员权限"]').count(), 0, '弹窗不再渲染成员权限矩阵')
+  assert.equal(await dialog.getByText('空间/房间', { exact: true }).count(), 0, '空间行标签已改为空间')
+  assert.ok(await dialog.getByText('空间', { exact: true }).count() > 0, '空间行使用空间标签')
   await dialog.getByLabel('编辑空间名称 会议区 1').waitFor()
   assert.equal(await dialog.getByLabel('编辑空间名称 会议区 1').inputValue(), '洽谈室')
+  const expandedFloorChevron = dialog.getByRole('button', { name: '收起楼层 1F', exact: true }).locator('.chevron')
+  assert.equal(await expandedFloorChevron.getAttribute('data-direction'), 'down', '展开的楼层箭头朝下')
+  const collapsedFloorChevron = dialog.getByRole('button', { name: '展开楼层 2F', exact: true }).locator('.chevron')
+  assert.equal(await collapsedFloorChevron.getAttribute('data-direction'), 'right', '收起的楼层箭头朝右')
+  assert.notEqual(
+    await expandedFloorChevron.locator('svg').innerHTML(),
+    await collapsedFloorChevron.locator('svg').innerHTML(),
+    '收起与展开使用不同方向的箭头图标',
+  )
+  assert.equal(await dialog.getByLabel('编辑未分区空间名称 2F 1').count(), 0, '非首层默认折叠')
+  await dialog.screenshot({ path: 'screenshots/space-structure/dialog-default.png' })
+  await dialog.getByRole('button', { name: '展开楼层 2F', exact: true }).click()
+  await dialog.getByLabel('编辑未分区空间名称 2F 1').waitFor()
   assert.equal(await dialog.getByLabel('编辑未分区空间名称 2F 1').inputValue(), '办公室1')
+  const dotsBefore = await dialog.locator('[data-testid="draft-space-dot"]').count()
+  await dialog.getByRole('button', { name: '收起功能分区 会议区', exact: true }).click()
+  const collapsedZoneChevron = dialog.getByRole('button', { name: '展开功能分区 会议区', exact: true }).locator('.chevron')
+  assert.equal(await collapsedZoneChevron.getAttribute('data-direction'), 'right', '收起的功能分区箭头朝右')
+  await dialog.screenshot({ path: 'screenshots/space-structure/dialog-zone-collapsed.png' })
+  assert.equal(await dialog.getByLabel('编辑空间名称 会议区 1').count(), 0, '收起功能分区隐藏空间行')
+  assert.equal(await dialog.getByLabel('所属功能分区 洽谈室').count(), 0, '收起功能分区隐藏空间标签下拉')
+  assert.equal(await dialog.locator('[data-testid="draft-space-dot"]').count(), dotsBefore - 1, '收起功能分区隐藏空间色块')
+  await dialog.getByRole('button', { name: '展开功能分区 会议区', exact: true }).click()
+  await dialog.getByLabel('编辑空间名称 会议区 1').waitFor()
+  const expandedZoneChevron = dialog.getByRole('button', { name: '收起功能分区 会议区', exact: true }).locator('.chevron')
+  assert.equal(await expandedZoneChevron.getAttribute('data-direction'), 'down', '展开的功能分区箭头朝下')
+  await dialog.getByRole('button', { name: '收起楼层 1F', exact: true }).click()
+  assert.equal(await dialog.getByLabel('编辑功能分区名称 1F 1').count(), 0, '收起楼层隐藏功能分区')
+  assert.equal(await dialog.getByLabel('编辑空间名称 会议区 1').count(), 0, '收起楼层隐藏空间行')
+  await dialog.getByRole('button', { name: '展开楼层 1F', exact: true }).click()
+  await dialog.getByLabel('编辑空间名称 会议区 1').waitFor()
 
   const pdf = Buffer.from('%PDF-1.4 mock')
   await dialog.getByLabel('上传空间结构文档').setInputFiles({ name: '空间需求.pdf', mimeType: 'application/pdf', buffer: pdf })
@@ -241,6 +281,12 @@ try {
   assert.equal(await dialog.getByLabel('编辑空间名称 接待区 1').inputValue(), '前台')
   assert.equal(await dialog.getByLabel('编辑未分区空间名称 1F 1').inputValue(), '储物间')
   assert.equal(await dialog.getByLabel('编辑未分区空间名称 2F 1').inputValue(), '办公室1')
+  assert.equal(await dialog.getByLabel('编辑空间名称 研发区 1').count(), 0, '解析新增的非首层默认折叠')
+  await dialog.getByRole('button', { name: '展开楼层 3F', exact: true }).click()
+  assert.equal(await dialog.getByLabel('编辑功能分区名称 3F 1').count(), 1, '展开新楼层显示功能分区')
+  assert.equal(await dialog.getByLabel('编辑空间名称 研发区 1').count(), 0, '展开非首层后其功能分区仍默认折叠')
+  await dialog.getByRole('button', { name: '展开功能分区 研发区', exact: true }).click()
+  await dialog.getByLabel('编辑空间名称 研发区 1').waitFor()
   assert.equal(await dialog.getByLabel('编辑空间名称 研发区 1').inputValue(), '开放办公区')
 
   // 预览可编辑：改名、改分区颜色、把未分区空间移入功能分区
@@ -257,6 +303,10 @@ try {
   await dialog.waitFor({ state: 'detached' })
   assert.equal(putBodies.length, 1, '只有点击保存才提交空间结构')
   const saved = putBodies[0]
+  assert.equal(saved.revision, 0, '保存携带读取到的空间结构版本')
+  assert.deepEqual(saved.deletedFloorIds, [], '无删除时不提交楼层删除列表')
+  assert.deepEqual(saved.deletedZoneIds, [], '无删除时不提交分区删除列表')
+  assert.deepEqual(saved.deletedSpaceIds, [], '无删除时不提交空间删除列表')
   assert.equal(saved.floors.length, 3)
   assert.equal(saved.floors[0].floorId, 'OFLR-1')
   assert.equal(saved.floors[0].zones[0].zoneId, 'OSZ-1')
@@ -275,7 +325,7 @@ try {
   await rows.filter({ hasText: '前台' }).waitFor()
   assert.equal(await rows.filter({ hasText: '前台' }).locator('[data-testid="sidebar-space-dot"]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 0, 0)', '左侧树圆点同步自定义分区颜色')
   assert.equal(await rows.filter({ hasText: '洽谈室A' }).locator('[data-testid="sidebar-space-dot"]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(250, 204, 21)')
-  assert.equal(await rows.filter({ hasText: '洽谈室A' }).locator('span.truncate').evaluate(el => getComputedStyle(el).color), 'rgb(141, 138, 138)', '文档空间未手画时名称为灰色')
+  assert.equal(await rows.filter({ hasText: '洽谈室A' }).locator('span.truncate').evaluate(el => getComputedStyle(el).color), 'rgb(179, 176, 179)', '文档空间未手画时名称为更淡的灰色')
   assert.equal(await rows.filter({ hasText: '洽谈室A' }).locator('[data-testid="sidebar-space-dot"]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(250, 204, 21)', '未画名称变灰不影响功能分区色块')
   await page.goto(benchUrl, { waitUntil: 'networkidle' })
   await page.getByRole('tab', { name: '手动画图', exact: true }).waitFor()
@@ -283,12 +333,20 @@ try {
   assert.equal(await page.getByRole('tab', { name: '手动画图', exact: true }).getAttribute('aria-selected'), 'true', '文档手画楼层默认进入手动画图')
   await rows.filter({ hasText: '洽谈室A' }).click()
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('drawSpaceId') === 'OSP-1')
+  const activePendingRow = tree.locator('[data-space-id="planned:OSP-1"]')
+  await activePendingRow.waitFor()
+  assert.ok(await activePendingRow.evaluate(el => el.classList.contains('active')), '点击未编辑空间后左侧行明显高亮')
+  assert.equal(await activePendingRow.locator('span.truncate').evaluate(el => getComputedStyle(el).color), 'rgb(91, 42, 128)', '未编辑行选中高亮文字清晰可见')
   await page.getByTestId('sketch-bar').waitFor()
   const sketchCanvas = page.getByRole('img', { name: '空间核对画布', exact: true })
   const sketchBox = await sketchCanvas.boundingBox()
   await page.mouse.move(sketchBox.x + sketchBox.width * 0.3, sketchBox.y + sketchBox.height * 0.25)
   await page.mouse.down()
   await page.mouse.move(sketchBox.x + sketchBox.width * 0.55, sketchBox.y + sketchBox.height * 0.5, { steps: 5 })
+  const tracePath = page.locator('[data-layer="trace"] path')
+  await tracePath.waitFor()
+  assert.equal(await tracePath.getAttribute('stroke'), '#FACC15', '绘制预览轮廓使用空间树颜色')
+  assert.equal(await tracePath.getAttribute('fill'), '#FACC15', '绘制预览填充使用空间树颜色')
   const savedDrawResponse = page.waitForResponse(response =>
     response.url().endsWith('/api/v1/office/projects/OFLR-1/canvas') && response.request().method() === 'PUT')
   await page.mouse.up()
@@ -303,7 +361,16 @@ try {
     const row = [...document.querySelectorAll('[data-space-id]')].find(el => el.textContent.includes('洽谈室A'))
     return row && !row.classList.contains('pending-manual')
   }, undefined, { timeout: 5000 })
+  assert.equal(await rows.filter({ hasText: '洽谈室A' }).evaluate(el => el.classList.contains('pending-manual')), false, '已画空间不再标记未编辑')
   assert.equal(await rows.filter({ hasText: '洽谈室A' }).locator('[data-testid="sidebar-space-dot"]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(250, 204, 21)', '手画完成后仍保留功能分区色块')
+  const drawnCanvasPath = page.locator(`[data-layer="design"] > [data-space-id="${drawnZone.id}"] > path`)
+  await drawnCanvasPath.waitFor()
+  assert.equal(await drawnCanvasPath.getAttribute('fill'), '#FACC15', '画布空间填充与空间树颜色一致')
+  assert.equal(await drawnCanvasPath.getAttribute('stroke'), '#FACC15', '画布空间描边与空间树颜色一致')
+  const roomSwatch = page.locator('.review-rooms .review-room-card').filter({ hasText: '洽谈室A' }).locator('.review-room-swatch')
+  await roomSwatch.waitFor()
+  assert.equal(await roomSwatch.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(250, 204, 21)', '右侧识别空间色块与空间树颜色一致')
+  assert.equal(await roomSwatch.evaluate(el => getComputedStyle(el).borderColor), 'rgb(250, 204, 21)', '右侧识别空间色块边框与空间树颜色一致')
   await page.screenshot({ path: 'screenshots/space-structure/hand-drawn.png' })
   await page.getByRole('button', { name: '画新空间', exact: true }).click()
   await page.getByText('请从左侧空间树选择要手画的文档空间', { exact: true }).waitFor()
@@ -338,7 +405,9 @@ try {
   await tree.waitFor()
   await pencil.click()
   const readDialog = page.getByTestId('space-structure-dialog')
+  await readDialog.getByRole('heading', { name: '查看项目与楼层', exact: true }).waitFor()
   await readDialog.getByLabel('编辑空间名称 会议区 1').waitFor()
+  assert.equal(await readDialog.getByText('项目成员与权限', { exact: true }).count(), 0)
   assert.equal(await readDialog.getByLabel('编辑项目名称').isDisabled(), true, '无编辑权限不可改项目名')
   assert.equal(await readDialog.getByLabel('编辑空间名称 会议区 1').isDisabled(), true, '无编辑权限不可改空间名')
   assert.equal(await readDialog.getByLabel('上传空间结构文档').isDisabled(), true, '无编辑权限不可上传文档')

@@ -135,6 +135,18 @@ class OfficeProjectServiceTest {
             project.setUpdatedAt(call.getArgument(2));
             return 1;
         });
+        when(projectMapper.bumpSpaceStructureRevision(anyString(), any())).thenAnswer(call -> {
+            OfficeDesignProject project = projects.get(call.getArgument(0));
+            if (project == null) return 0;
+            project.setSpaceStructureRevision((project.getSpaceStructureRevision() == null ? 0 : project.getSpaceStructureRevision()) + 1);
+            return 1;
+        });
+        when(projectMapper.setSpaceStructureRevision(anyString(), anyInt(), any())).thenAnswer(call -> {
+            OfficeDesignProject project = projects.get(call.getArgument(0));
+            if (project == null) return 0;
+            project.setSpaceStructureRevision(call.getArgument(1));
+            return 1;
+        });
         when(projectMapper.selectList(any())).thenAnswer(call -> new ArrayList<>(projects.values()));
         when(floorMapper.insert(any(OfficeDesignFloor.class))).thenAnswer(call -> { floors.put(call.getArgument(0, OfficeDesignFloor.class).getFloorId(), call.getArgument(0)); return 1; });
         when(floorMapper.selectById(anyString())).thenAnswer(call -> floors.get(call.getArgument(0)));
@@ -471,6 +483,24 @@ class OfficeProjectServiceTest {
             () -> service.addFloor(created.getProjectId(), floor)).getMessage());
         floor.setName("一 层");
         assertDoesNotThrow(() -> service.addFloor(created.getProjectId(), floor));
+    }
+
+    @Test void floorMutationsBumpSpaceStructureRevision() {
+        var created = service.createProject(request("版本项目", List.of("一层", "二层")));
+        String projectId = created.getProjectId();
+        assertEquals(0, projects.get(projectId).getSpaceStructureRevision());
+
+        var floorRequest = new CreateOfficeFloorRequest();
+        floorRequest.setName("三层");
+        service.addFloor(projectId, floorRequest);
+        assertEquals(1, projects.get(projectId).getSpaceStructureRevision());
+
+        floorRequest.setName("首层改名");
+        service.updateFloor(projectId, created.getFloors().get(0).getFloorId(), floorRequest);
+        assertEquals(2, projects.get(projectId).getSpaceStructureRevision());
+
+        service.deleteFloor(projectId, created.getFloors().get(1).getFloorId());
+        assertEquals(3, projects.get(projectId).getSpaceStructureRevision());
     }
 
     @Test void deleteFloorRemovesFloorAndCleansRelatedData() {

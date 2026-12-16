@@ -1,6 +1,6 @@
 import type { SpaceStructure, SpaceStructureDraft, SpaceStructureFloor, SpaceStructureSpace, WorkspaceFloor } from '~/types/workspace'
 import type { ZoneObject } from '~/types/office'
-import { spaceCategoryColor } from './spatial/spaceColors.ts'
+import { spaceCategoryColor, type SpaceColorPair } from './spatial/spaceColors.ts'
 
 export const SPACE_STRUCTURE_PALETTE = [
   '#FACC15', '#22C55E', '#3B82F6', '#EC4899', '#F97316', '#8B5CF6',
@@ -221,8 +221,40 @@ function checkSpaceName(name: string, seen: Set<string>) {
   return null
 }
 
-export function toSpaceStructurePayload(structure: DraftStructure, projectId?: string): SpaceStructure {
-  return {
+export interface SpaceStructureSaveOptions {
+  revision?: number
+  original?: SpaceStructure | null
+}
+
+interface StructureIdCarrier {
+  floors: Array<{
+    floorId: string | null
+    zones: Array<{ zoneId: string | null, spaces: Array<{ spaceId: string | null }> }>
+    ungroupedSpaces: Array<{ spaceId: string | null }>
+  }>
+}
+
+function collectStructureIds(structure: StructureIdCarrier) {
+  const floorIds = new Set<string>()
+  const zoneIds = new Set<string>()
+  const spaceIds = new Set<string>()
+  for (const floor of structure.floors ?? []) {
+    if (floor.floorId) floorIds.add(floor.floorId)
+    for (const zone of floor.zones ?? []) {
+      if (zone.zoneId) zoneIds.add(zone.zoneId)
+      for (const space of zone.spaces ?? []) if (space.spaceId) spaceIds.add(space.spaceId)
+    }
+    for (const space of floor.ungroupedSpaces ?? []) if (space.spaceId) spaceIds.add(space.spaceId)
+  }
+  return { floorIds, zoneIds, spaceIds }
+}
+
+function removedIds(before: Set<string>, after: Set<string>) {
+  return [...before].filter(id => !after.has(id))
+}
+
+export function toSpaceStructurePayload(structure: DraftStructure, projectId?: string, options: SpaceStructureSaveOptions = {}): SpaceStructure {
+  const payload: SpaceStructure = {
     projectId,
     floors: structure.floors.map((floor, floorIndex) => ({
       floorId: floor.floorId,
@@ -246,6 +278,15 @@ export function toSpaceStructurePayload(structure: DraftStructure, projectId?: s
       })),
     })),
   }
+  if (options.revision !== undefined) payload.revision = options.revision
+  if (options.original) {
+    const before = collectStructureIds(options.original)
+    const after = collectStructureIds(structure)
+    payload.deletedFloorIds = removedIds(before.floorIds, after.floorIds)
+    payload.deletedZoneIds = removedIds(before.zoneIds, after.zoneIds)
+    payload.deletedSpaceIds = removedIds(before.spaceIds, after.spaceIds)
+  }
+  return payload
 }
 
 export interface SidebarSpaceItem {
@@ -258,25 +299,64 @@ export interface SidebarSpaceItem {
   pendingManual: boolean
 }
 
+export type CanvasZoneColorRef = Pick<ZoneObject, 'id' | 'zoneType' | 'structureSpaceId'>
+
+export interface SpaceStructureColorIndex {
+  bySpaceId: Map<string, SpaceColorPair>
+  byCanvasZoneId: Map<string, SpaceColorPair>
+}
+
+export function spaceStructureColors(
+  floor: SpaceStructureFloor | null | undefined,
+  canvasZones: CanvasZoneColorRef[] = [],
+): SpaceStructureColorIndex {
+  const bySpaceId = new Map<string, SpaceColorPair>()
+  const byCanvasZoneId = new Map<string, SpaceColorPair>()
+  if (!floor) return { bySpaceId, byCanvasZoneId }
+  const manualFloor = floor.spaceMode === 'DOCUMENT_MANUAL'
+  const canvasZoneById = new Map(canvasZones.map(zone => [zone.id, zone]))
+  const canvasZoneBySpaceId = new Map<string, CanvasZoneColorRef>()
+  for (const canvasZone of canvasZones) {
+    if (canvasZone.structureSpaceId) canvasZoneBySpaceId.set(canvasZone.structureSpaceId, canvasZone)
+  }
+  const neutral: SpaceColorPair = { fill: NEUTRAL_SPACE_COLOR, stroke: NEUTRAL_SPACE_COLOR }
+  const bind = (space: SpaceStructureSpace, colors: SpaceColorPair) => {
+    bySpaceId.set(space.spaceId, colors)
+    const canvasZoneId = space.canvasZoneId || canvasZoneBySpaceId.get(space.spaceId)?.id
+    if (canvasZoneId && canvasZoneById.has(canvasZoneId)) byCanvasZoneId.set(canvasZoneId, colors)
+  }
+  for (const zone of floor.zones ?? []) {
+    const color = zone.color || NEUTRAL_SPACE_COLOR
+    const colors: SpaceColorPair = { fill: color, stroke: color }
+    for (const space of zone.spaces ?? []) bind(space, colors)
+  }
+  for (const space of floor.ungroupedSpaces ?? []) {
+    const canvasZone = canvasZoneBySpaceId.get(space.spaceId)
+      || (space.canvasZoneId ? canvasZoneById.get(space.canvasZoneId) : undefined)
+    const colors = !manualFloor && canvasZone ? spaceCategoryColor(canvasZone.zoneType) : neutral
+    bind(space, colors)
+  }
+  return { bySpaceId, byCanvasZoneId }
+}
+
 export function sidebarSpacesForFloor(
   floor: SpaceStructureFloor | null | undefined,
-  canvasZones: Array<Pick<ZoneObject, 'id' | 'zoneType'>> = [],
+  canvasZones: CanvasZoneColorRef[] = [],
 ): SidebarSpaceItem[] {
   if (!floor) return []
-  const canvasZoneById = new Map(canvasZones.map(zone => [zone.id, zone]))
   const manualFloor = floor.spaceMode === 'DOCUMENT_MANUAL'
+  const colors = spaceStructureColors(floor, canvasZones).bySpaceId
+  const fallback: SpaceColorPair = { fill: NEUTRAL_SPACE_COLOR, stroke: NEUTRAL_SPACE_COLOR }
   const items: SidebarSpaceItem[] = []
   for (const zone of floor.zones ?? []) {
     for (const space of zone.spaces ?? []) {
-      items.push(sidebarItem(space, zone.color || NEUTRAL_SPACE_COLOR, zone.color || NEUTRAL_SPACE_COLOR, manualFloor))
+      const pair = colors.get(space.spaceId) || fallback
+      items.push(sidebarItem(space, pair.fill, pair.stroke, manualFloor))
     }
   }
   for (const space of floor.ungroupedSpaces ?? []) {
-    const canvasZone = space.canvasZoneId ? canvasZoneById.get(space.canvasZoneId) : null
-    const palette = !manualFloor && canvasZone
-      ? spaceCategoryColor(canvasZone.zoneType)
-      : { fill: NEUTRAL_SPACE_COLOR, stroke: NEUTRAL_SPACE_COLOR }
-    items.push(sidebarItem(space, palette.fill, palette.stroke, manualFloor))
+    const pair = colors.get(space.spaceId) || fallback
+    items.push(sidebarItem(space, pair.fill, pair.stroke, manualFloor))
   }
   return items
 }

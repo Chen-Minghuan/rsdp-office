@@ -16,6 +16,7 @@ import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { ZONE_TYPES } from '~/utils/sample'
 import { SPACE_ERROR_COLOR, spaceCategoryColor } from '~/utils/spatial/spaceColors'
+import { spaceStructureColors } from '~/utils/spaceStructureDraft'
 import type { SketchShapeKind } from '~/utils/spatial/geometry'
 import type { NotifyDisplayPlacement, NotifyType } from '~/composables/useNotify'
 
@@ -24,6 +25,10 @@ const notifyService = useNotify()
 const store = useOfficeStore(), router = useRouter(), route = useRoute()
 const workspace = useWorkspaceStore()
 const { storageScope } = useAuth()
+const structureFloor = computed(() => workspace.spaceStructureProjectId === workspace.currentProjectId
+  ? workspace.spaceStructure?.floors.find(floor => floor.floorId === workspace.currentFloorId) || null
+  : null)
+const structureColors = computed(() => spaceStructureColors(structureFloor.value, store.zones))
 const selectedId = ref<string | null>(store.activeZoneId)
 const focusedZoneId = ref<string | null>(null)
 const tool = ref('select'), temporaryPanning = ref(false), showAllSpaces = ref(false)
@@ -66,8 +71,8 @@ const sketchDrag = ref<{ start: { x: number; y: number }; current: { x: number; 
 const sketchTargetSpaceId = ref<string | null>(null)
 const sketchTarget = computed(() => {
   const spaceId = sketchTargetSpaceId.value
-  if (!spaceId || workspace.spaceStructureProjectId !== workspace.currentProjectId) return null
-  const floor = workspace.spaceStructure?.floors.find(floor => floor.floorId === workspace.currentFloorId)
+  if (!spaceId) return null
+  const floor = structureFloor.value
   if (!floor || floor.spaceMode !== 'DOCUMENT_MANUAL') return null
   for (const zone of floor.zones) {
     const space = zone.spaces.find(space => space.spaceId === spaceId && !space.canvasZoneId)
@@ -75,6 +80,10 @@ const sketchTarget = computed(() => {
   }
   const space = floor.ungroupedSpaces.find(space => space.spaceId === spaceId && !space.canvasZoneId)
   return space ? { spaceId, name: space.name } : null
+})
+const sketchTargetColor = computed(() => {
+  const target = sketchTarget.value
+  return target ? structureColors.value.bySpaceId.get(target.spaceId) || null : null
 })
 const showTemplate = ref(false)
 const entryMode = computed(() => route.query.entry as 'blank' | 'trace' | undefined)
@@ -126,6 +135,11 @@ const sketchPreview = computed(() => {
     return ring ? ring.map(([x, y]) => ({ x, y })) : sketching.value?.points
   }
   return sketching.value?.points
+})
+const traceColor = computed(() => {
+  if (sketching.value) return sketchTargetColor.value
+  if (tracing.value) return structureColors.value.byCanvasZoneId.get(tracing.value.zoneId) || null
+  return null
 })
 const calibrated = computed(() => scene.value.workingCoordinateSystem === 'WORLD_MM')
 /** 画布采点期间（逐点描、重描、校准、合并剔除）收起浮层，避免遮挡画布点击。 */
@@ -263,7 +277,9 @@ function statusClass(zone: ZoneObject) {
   return label === '可用' || label === '系统已核验' ? 'verified' : 'pending'
 }
 function roomSwatchStyle(zone: ZoneObject) {
-  const colors = geometryProblems.value.get(zone.id) ? SPACE_ERROR_COLOR : spaceCategoryColor(zone.zoneType)
+  const colors = geometryProblems.value.get(zone.id)
+    ? SPACE_ERROR_COLOR
+    : structureColors.value.byCanvasZoneId.get(zone.id) || spaceCategoryColor(zone.zoneType)
   return { background: colors.fill, borderColor: colors.stroke }
 }
 /** 阻断原因（几何/边界重叠）与提示性信息（继承修正/识别来源）共用同一行展示；未校准状态由顶部校准栏统一提示。 */
@@ -1132,7 +1148,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
             </div>
           </div>
           <span v-if="isExample" class="example-label">界面示例 · 演示几何</span>
-          <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :problem-space-ids="problemSpaceIds"
+          <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :problem-space-ids="problemSpaceIds" :space-colors="structureColors.byCanvasZoneId" :trace-color="traceColor"
             :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching" :axis-guides="axisGuides" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay || comparingOriginal" :show-outline="showOutline && !comparingOriginal"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="comparingOriginal ? [] : originalGeometries"

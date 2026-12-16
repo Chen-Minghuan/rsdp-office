@@ -153,10 +153,8 @@ public class SpaceStructureCanvasSynchronizer {
     public void propagateZoneRenamesToCanvas(String floorId, Map<String, String> renames, LocalDateTime now) {
         workspaceLocks.lockWorkspace(floorId);
         projectService.requireFloorForWrite(floorId);
-        List<OfficeCanvas> latestList = canvasMapper.selectLatestByFloorIds(List.of(floorId));
-        if (latestList == null || latestList.isEmpty()) return;
-        OfficeCanvas latest = latestList.get(0);
-        if (!StringUtils.hasText(latest.getObjectsJson())) return;
+        OfficeCanvas latest = canvasMapper.selectLatestFullByFloor(floorId);
+        if (latest == null || !StringUtils.hasText(latest.getObjectsJson())) return;
         try {
             JsonNode root = objectMapper.readTree(latest.getObjectsJson());
             if (!root.isArray()) return;
@@ -172,7 +170,7 @@ public class SpaceStructureCanvasSynchronizer {
             if (!changed) return;
             OfficeCanvas clone = new OfficeCanvas();
             clone.setProjectId(latest.getProjectId());
-            clone.setRevision(latest.getRevision());
+            clone.setRevision((latest.getRevision() == null ? 1 : latest.getRevision()) + 1);
             clone.setSchemeToken(latest.getSchemeToken());
             clone.setMode(latest.getMode());
             clone.setDesignZoneId(latest.getDesignZoneId());
@@ -184,6 +182,16 @@ public class SpaceStructureCanvasSynchronizer {
         } catch (Exception error) {
             log.warn("空间结构改名同步到画布失败，floorId={}: {}", floorId, error.getMessage());
         }
+    }
+
+    /** 清空楼层数据时解除结构空间与画布几何的绑定，并让楼层重新选择录入方式。 */
+    @Transactional
+    public void resetFloorForDataClear(String floorId) {
+        if (!StringUtils.hasText(floorId)) return;
+        workspaceLocks.lockWorkspace(floorId);
+        projectService.requireFloorForWrite(floorId);
+        spaceMapper.clearCanvasBindingsByFloor(floorId, LocalDateTime.now());
+        floorModeService.resetMode(floorId);
     }
 
     private List<CanvasZone> readCanvasZones(String objectsJson) {

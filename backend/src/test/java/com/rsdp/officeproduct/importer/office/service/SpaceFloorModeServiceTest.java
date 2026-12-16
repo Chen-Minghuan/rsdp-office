@@ -32,7 +32,8 @@ class SpaceFloorModeServiceTest {
 
         service.markDrawingRecognition("OFLR-1");
         assertEquals("DOCUMENT_MANUAL", floor.getSpaceMode(), "已选模式不被后续标记覆盖");
-        verify(floorMapper, times(1)).updateById(any(OfficeDesignFloor.class));
+        verify(floorMapper, times(1)).updateSpaceMode(eq("OFLR-1"), eq("DOCUMENT_MANUAL"), any());
+        verify(floorMapper, never()).updateById(any(OfficeDesignFloor.class));
     }
 
     @Test
@@ -45,6 +46,17 @@ class SpaceFloorModeServiceTest {
         assertTrue(error.getMessage().contains("不能再上传图纸"));
         assertTrue(error.getMessage().contains("清空楼层数据"));
         verify(floorMapper, never()).updateById(any(OfficeDesignFloor.class));
+    }
+
+    @Test
+    void resetModeRestoresUndecidedAndAllowsDrawingAgain() {
+        floor.setSpaceMode("DOCUMENT_MANUAL");
+
+        service.resetMode("OFLR-1");
+
+        assertEquals("UNDECIDED", floor.getSpaceMode());
+        verify(floorMapper).updateSpaceMode(eq("OFLR-1"), eq("UNDECIDED"), any());
+        service.requireDrawingAllowed("OFLR-1");
     }
 
     @Test

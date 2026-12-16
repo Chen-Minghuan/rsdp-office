@@ -25,7 +25,22 @@ const floorReferences = computed(() => props.project.floors.find(floor => floor.
 const referenceSaving = computed(() => referenceSaver.isSaving(props.project.projectId, props.floorId))
 const referenceSaveError = computed(() => referenceSaver.errorFor(props.project.projectId, props.floorId))
 
-function saveFloorReferences(images: ProjectReferenceImage[]) {
+function addFloorReferences(images: ProjectReferenceImage[]) {
+  if (!canEditProject.value) return
+  void referenceSaver.addFloorReferences(props.project.projectId, props.floorId, images)
+}
+
+function removeFloorReference(url: string) {
+  if (!canEditProject.value) return
+  void referenceSaver.removeFloorReference(props.project.projectId, props.floorId, url)
+}
+
+function keepOnlyFloorReference(url: string) {
+  if (!canEditProject.value) return
+  void referenceSaver.keepOnlyFloorReference(props.project.projectId, props.floorId, url)
+}
+
+function replaceFloorReferences(images: ProjectReferenceImage[]) {
   if (!canEditProject.value) return
   void referenceSaver.saveFloorReferences(props.project.projectId, props.floorId, images)
 }
@@ -218,7 +233,9 @@ function roomRoute(zoneId: string) {
           </div>
           <div class="text-sm">
             <ProjectReferenceImagesEditor :images="floorReferences" heading="楼层参考图" list-mode="names"
-              :disabled="!canEditProject || referenceSaving" data-testid="floor-reference-editor" @update:images="saveFloorReferences" />
+              :disabled="!canEditProject || referenceSaving" data-testid="floor-reference-editor"
+              @add-images="addFloorReferences" @remove-image="removeFloorReference"
+              @keep-only-image="keepOnlyFloorReference" @replace-images="replaceFloorReferences" />
             <p v-if="referenceSaving" class="mt-1 text-xs text-neutral-600">正在保存…</p>
             <p v-if="referenceSaveError" role="alert" class="mt-1 text-xs text-red-700">{{ referenceSaveError }}</p>
           </div>

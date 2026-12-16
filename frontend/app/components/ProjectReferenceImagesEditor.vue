@@ -12,7 +12,13 @@ const props = withDefaults(defineProps<{
   listMode?: 'grid' | 'names' | 'hidden'
 }>(), { disabled: false, max: FLOOR_REFERENCE_MAX, heading: '参考图片', itemLabel: '参考图片', hint: '', listMode: 'grid' })
 
-const emit = defineEmits<{ 'update:images': [ProjectReferenceImage[]]; 'uploading-change': [boolean] }>()
+const emit = defineEmits<{
+  'add-images': [ProjectReferenceImage[]]
+  'remove-image': [string]
+  'keep-only-image': [string]
+  'replace-images': [ProjectReferenceImage[]]
+  'uploading-change': [boolean]
+}>()
 
 const officeApi = useOfficeApi()
 const uploading = ref(false)
@@ -58,7 +64,8 @@ async function pickFiles(event: Event) {
   try {
     const urls = await officeApi.uploadImages(files)
     const added = urls.map((url, index) => floorReferenceFromUpload(url, files[index]))
-    emit('update:images', props.max === 1 ? added : [...props.images, ...added])
+    if (props.max === 1) emit('replace-images', added)
+    else emit('add-images', added)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '图片上传失败'
   } finally {
@@ -69,9 +76,8 @@ async function pickFiles(event: Event) {
 function removeImage(index: number) {
   // 上传完成前保留原列表，避免删除保存与上传结果同时提交。
   if (props.disabled || uploading.value) return
-  const next = [...props.images]
-  next.splice(index, 1)
-  emit('update:images', next)
+  const target = props.images[index]
+  if (target) emit('remove-image', target.url)
 }
 
 function keepOnlyImage(index: number) {
@@ -79,7 +85,7 @@ function keepOnlyImage(index: number) {
   const target = props.images[index]
   if (!target) return
   error.value = ''
-  emit('update:images', [target])
+  emit('keep-only-image', target.url)
 }
 </script>
 

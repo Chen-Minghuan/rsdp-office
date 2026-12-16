@@ -32,7 +32,11 @@ const fallbackCurrentSpaces = computed(() => {
 })
 const totalSpaceCount = computed(() => structure.value ? countStructureSpaces(structure.value) : fallbackCurrentSpaces.value.length)
 const hasMatchingSpaces = computed(() => floors.value.some(floor => spacesFor(floor).length > 0))
-const activeSpaceId = computed(() => isCanvasOverview.value ? office.activeZoneId : office.designZoneId)
+const drawSpaceId = computed(() => typeof route.query.drawSpaceId === 'string' ? route.query.drawSpaceId : '')
+const activeSpaceId = computed(() => {
+  if (isCanvasOverview.value) return drawSpaceId.value ? `planned:${drawSpaceId.value}` : office.activeZoneId
+  return office.designZoneId
+})
 
 function floorSpaces(floor: WorkspaceFloor) {
   if (structure.value) {
@@ -199,9 +203,10 @@ async function selectSpace(space: { id: string, spaceId: string | null, bound: b
 .row-swatch { margin-left: auto; }
 .floor-line > span, .row > span:not(.space-dot) { min-width: 0; }
 .row::before { content: ''; position: absolute; left: -13px; top: 50%; width: 9px; height: 1px; background: #e2dfdf; }
-.row.pending-manual > span.truncate { color: #8d8a8a; }
+.row.pending-manual > span.truncate { color: #b3b0b3; }
 .row:hover { background: #efeaea; }
 .row.active { background: #e9e2ef; color: #5b2a80; font-weight: 600; }
+.row.pending-manual.active > span.truncate { color: #5b2a80; }
 .tree-empty { padding: 8px 6px; font-size: 12px; color: #8d8a8a; }
 .tree-empty-inline { padding: 4px 6px; }
 </style>

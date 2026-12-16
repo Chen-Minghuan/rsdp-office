@@ -6,6 +6,8 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.time.LocalDateTime;
+
 @Service
 public class SpaceFloorModeService {
     public static final String UNDECIDED = "UNDECIDED";
@@ -31,6 +33,13 @@ public class SpaceFloorModeService {
         mark(floorId, DRAWING_RECOGNITION);
     }
 
+    /** 清空楼层数据后恢复为未选择，让用户可重新选择文档手画或图纸识别。 */
+    public void resetMode(String floorId) {
+        OfficeDesignFloor floor = requireFloor(floorId);
+        floor.setSpaceMode(UNDECIDED);
+        floorMapper.updateSpaceMode(floorId, UNDECIDED, LocalDateTime.now());
+    }
+
     public void requireDrawingAllowed(String floorId) {
         if (DOCUMENT_MANUAL.equals(modeOf(floorId))) {
             throw new BusinessException("当前楼层已选择文档手画空间，不能再上传图纸；如需识别，请清空楼层数据后重选");
@@ -41,7 +50,7 @@ public class SpaceFloorModeService {
         OfficeDesignFloor floor = requireFloor(floorId);
         if (!StringUtils.hasText(floor.getSpaceMode()) || UNDECIDED.equals(floor.getSpaceMode())) {
             floor.setSpaceMode(targetMode);
-            floorMapper.updateById(floor);
+            floorMapper.updateSpaceMode(floorId, targetMode, LocalDateTime.now());
         }
     }
 

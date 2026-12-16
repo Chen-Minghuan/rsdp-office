@@ -26,7 +26,7 @@ try {
 
   const projectId = 'OPRJ-REQ'
   const floorId = 'OFLR-REQ'
-  let requirementsText = '1、会议室配置长桌与会议椅\n2、开放办公区需要 60 个工位\n3、会议室保留投影设备与白板\n4、预留客户接待区'
+  let requirementsText = '1、会议室配置长桌与会议椅\n2、开放办公区需要 60 个工位\n3、会议室保留投影设备与白板\n4、预留客户接待区\n1.2 米以上净高'
   let requirementsRevision = 1
   let attachments = [{
     attachmentId: 'OPRA-1', fileName: '已有需求.pdf', fileType: 'pdf', fileSize: 12,
@@ -121,7 +121,8 @@ try {
   const section = page.getByTestId('project-requirements-section')
   const checklistItems = section.getByTestId('requirement-checklist-item')
   await checklistItems.first().waitFor()
-  assert.equal(await checklistItems.count(), 4)
+  assert.equal(await checklistItems.count(), 5)
+  assert.match(await checklistItems.nth(4).innerText(), /^5、1\.2 米以上净高$/, '行首小数未被当作列表编号')
   assert.equal(await section.getByRole('checkbox').count(), 0, '需求要点不再提供勾选按钮')
   assert.equal(await section.locator('.box').count(), 0)
   assert.equal(summaryPostRequests, 0, '进入页面不自动调用百炼生成要点')
@@ -144,7 +145,7 @@ try {
   await section.getByLabel('编辑需求要点 1').waitFor({ state: 'detached' })
   assert.match(await checklistItems.nth(0).innerText(), /^1、会议室配置圆桌与会议椅$/)
   assert.equal(patchBodies.at(-1).customerRequirements,
-    '1、会议室配置圆桌与会议椅\n2、开放办公区需要 60 个工位\n3、会议室保留投影设备与白板\n4、预留客户接待区')
+    '1、会议室配置圆桌与会议椅\n2、开放办公区需要 60 个工位\n3、会议室保留投影设备与白板\n4、预留客户接待区\n1.2 米以上净高')
   const editsAfterEnter = patchBodies.length
 
   await checklistItems.nth(1).click()
@@ -164,18 +165,19 @@ try {
   await section.getByLabel('编辑需求要点 3').waitFor({ state: 'detached' })
   assert.match(await checklistItems.nth(2).innerText(), /^3、会议室保留投影与白板$/)
   assert.equal(patchBodies.at(-1).customerRequirements,
-    '1、会议室配置圆桌与会议椅\n2、开放办公区需要 60 个工位\n3、会议室保留投影与白板\n4、预留客户接待区')
+    '1、会议室配置圆桌与会议椅\n2、开放办公区需要 60 个工位\n3、会议室保留投影与白板\n4、预留客户接待区\n1.2 米以上净高')
   await page.reload({ waitUntil: 'networkidle' })
   await checklistItems.first().waitFor()
   assert.match(await checklistItems.nth(0).innerText(), /^1、会议室配置圆桌与会议椅$/, '刷新后保留修改后的要点')
   assert.match(await checklistItems.nth(2).innerText(), /^3、会议室保留投影与白板$/)
+  assert.match(await checklistItems.nth(4).innerText(), /^5、1\.2 米以上净高$/, '编辑其它条目不得把行首小数 1.2 改成 2')
   assert.equal(summaryPostRequests, 0, '行内编辑与刷新均不调用百炼')
 
   // 搜索：全部保留、高亮、默认定位第一条、上下循环
   await section.getByRole('button', { name: '搜索项目需求', exact: true }).click()
   const searchInput = section.getByLabel('筛选需求要点')
   await searchInput.fill('会议室')
-  assert.equal(await checklistItems.count(), 4, '搜索时保留全部需求条目')
+  assert.equal(await checklistItems.count(), 5, '搜索时保留全部需求条目')
   assert.equal(await section.locator('mark.req-highlight').count(), 2, '命中关键词高亮显示')
   await page.screenshot({ path: 'screenshots/requirements-entry/search-highlight.png' })
   assert.equal(await checklistItems.nth(0).evaluate(el => el.classList.contains('current-match')), true, '自动定位第一条命中项')
@@ -191,7 +193,7 @@ try {
   await prevMatch.click()
   assert.equal(await section.getByTestId('requirement-match-count').innerText(), '2/2', '上一条在开头循环到最后一条')
   await searchInput.fill('不存在')
-  assert.equal(await checklistItems.count(), 4, '无匹配时仍显示全部条目')
+  assert.equal(await checklistItems.count(), 5, '无匹配时仍显示全部条目')
   assert.equal(await section.locator('mark.req-highlight').count(), 0)
   await section.getByTestId('requirement-search-empty').waitFor()
   assert.equal(await nextMatch.isDisabled(), true)

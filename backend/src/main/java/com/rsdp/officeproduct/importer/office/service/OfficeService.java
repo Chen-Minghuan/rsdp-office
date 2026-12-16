@@ -559,6 +559,7 @@ public class OfficeService {
         canvasMapper.retireProposalConfirmations(projectId);
         canvasMapper.delete(new QueryWrapper<OfficeCanvas>().eq("project_id", projectId));
         cartMapper.delete(new QueryWrapper<OfficeCart>().eq("project_id", projectId));
+        spaceStructureSynchronizer.resetFloorForDataClear(projectId);
     }
 
     private CanvasDto toCanvasDto(OfficeCanvas c) {

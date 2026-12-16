@@ -146,7 +146,11 @@ export interface SpaceStructureFloor {
 
 export interface SpaceStructure {
   projectId?: string
+  revision?: number
   floors: SpaceStructureFloor[]
+  deletedFloorIds?: string[]
+  deletedZoneIds?: string[]
+  deletedSpaceIds?: string[]
 }
 
 export interface SpaceStructureDraft {

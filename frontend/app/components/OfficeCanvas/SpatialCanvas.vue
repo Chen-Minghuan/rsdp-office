@@ -7,7 +7,7 @@ import { polygonCentroid, polygonBounds } from '~/utils/spatial/geometry'
 import type { AxisGuides, ContourOperation, ResizeHandle } from '~/utils/spatial/contourTransform'
 import { obstacleLabel, windowLinePoints } from '~/utils/spatial/obstacles'
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
-import { SPACE_ERROR_COLOR, spaceCategoryColor } from '~/utils/spatial/spaceColors'
+import { SPACE_ERROR_COLOR, spaceCategoryColor, type SpaceColorPair } from '~/utils/spatial/spaceColors'
 
 const props = withDefaults(defineProps<{
   scene: SpatialSceneSnapshot | null
@@ -31,6 +31,8 @@ const props = withDefaults(defineProps<{
   axisGuides?: AxisGuides | null
   obstacleEditing?: boolean
   problemSpaceIds?: string[]
+  spaceColors?: Map<string, SpaceColorPair>
+  traceColor?: SpaceColorPair | null
 }>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true, problemSpaceIds: () => [] })
 
 const emit = defineEmits<{
@@ -65,7 +67,8 @@ const coordinateSystem = computed(() => props.scene?.workingCoordinateSystem ?? 
 const selected = computed(() => props.scene?.spaces.find(space => space.spaceId === props.selectedSpaceId))
 const problemSpaceIdSet = computed(() => new Set(props.problemSpaceIds || []))
 const isProblemSpace = (spaceId: string) => problemSpaceIdSet.value.has(spaceId)
-const spaceFill = (space: SpatialSpace) => isProblemSpace(space.spaceId) ? SPACE_ERROR_COLOR.fill : spaceCategoryColor(space.category).fill
+const spaceColorsFor = (space: SpatialSpace) => props.spaceColors?.get(space.spaceId) || spaceCategoryColor(space.category)
+const spaceFill = (space: SpatialSpace) => isProblemSpace(space.spaceId) ? SPACE_ERROR_COLOR.fill : spaceColorsFor(space).fill
 const spaceFillOpacity = (space: SpatialSpace) => {
   const selectedMatch = props.selectedSpaceId === space.spaceId
   if (isProblemSpace(space.spaceId)) return selectedMatch ? 0.34 : 0.24
@@ -73,8 +76,11 @@ const spaceFillOpacity = (space: SpatialSpace) => {
 }
 const spaceStroke = (space: SpatialSpace) => {
   if (isProblemSpace(space.spaceId)) return props.selectedSpaceId === space.spaceId ? SPACE_ERROR_COLOR.selectedStroke : SPACE_ERROR_COLOR.stroke
-  return spaceCategoryColor(space.category).stroke
+  return spaceColorsFor(space).stroke
 }
+const traceStroke = computed(() => props.traceColor?.stroke || 'var(--color-accent)')
+const traceFill = computed(() => props.traceColor?.fill || 'var(--color-accent)')
+const traceFillOpacity = computed(() => props.traceColor ? 0.24 : 0.16)
 const spaceStrokeWidth = (space: SpatialSpace) => props.selectedSpaceId === space.spaceId ? 2.5 : isProblemSpace(space.spaceId) ? 2 : 1.5
 const spaceStrokeDasharray = (space: SpatialSpace) => {
   if (isProblemSpace(space.spaceId) || props.selectedSpaceId === space.spaceId || space.confirmation?.status === 'CONFIRMED') return undefined
@@ -356,8 +362,8 @@ onBeforeUnmount(() => {
         <line v-if="axisGuides.y !== null" data-axis-guide="y" :y1="horizontalGuideY(axisGuides.y)" :y2="horizontalGuideY(axisGuides.y)" x1="-100000" x2="100000" />
       </g>
       <g v-if="tracePoints?.length" data-layer="trace" pointer-events="none">
-        <path :d="tracePoints.map((p, i) => { const s = pointToSvg(p); return (i ? 'L' : 'M') + s.x + ',' + s.y }).join(' ') + (tracePoints.length > 2 ? 'Z' : '')" fill="var(--color-accent)" fill-opacity="0.16" stroke="var(--color-accent)" stroke-width="2" stroke-dasharray="6 3" />
-        <circle v-for="(point, index) in tracePoints" :key="index" :cx="pointToSvg(point).x" :cy="pointToSvg(point).y" r="4" fill="#fff" stroke="var(--color-accent)" stroke-width="2" />
+        <path :d="tracePoints.map((p, i) => { const s = pointToSvg(p); return (i ? 'L' : 'M') + s.x + ',' + s.y }).join(' ') + (tracePoints.length > 2 ? 'Z' : '')" :fill="traceFill" :fill-opacity="traceFillOpacity" :stroke="traceStroke" stroke-width="2" stroke-dasharray="6 3" />
+        <circle v-for="(point, index) in tracePoints" :key="index" :cx="pointToSvg(point).x" :cy="pointToSvg(point).y" r="4" fill="#fff" :stroke="traceStroke" stroke-width="2" />
       </g>
       <g v-if="originalGeometries?.length" data-layer="original" fill="none" stroke="#8d8a80" stroke-width="1.5" stroke-dasharray="3 4" pointer-events="none">
         <path v-for="(geometry, index) in originalGeometries" :key="index" :d="originalPath(geometry)" />

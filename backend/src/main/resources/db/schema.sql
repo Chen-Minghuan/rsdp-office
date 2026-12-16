@@ -85,6 +85,7 @@ create table if not exists office_design_project (
         constraint ck_office_project_status check (status in ('DESIGNING', 'DELIVERING', 'COMPLETED')),
     customer_requirements text not null default '',
     requirements_revision integer not null default 1,
+    space_structure_revision integer not null default 0,
     requirements_summary jsonb,
     requirements_summary_revision integer,
     requirements_summary_model varchar(100),

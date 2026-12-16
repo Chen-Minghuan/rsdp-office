@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
-import { cycleMatchIndex, formatRequirementPoints, matchingRequirementIndexes, parseRequirementPoints, splitRequirementHighlights } from '~/utils/requirementSearch'
+import { cycleMatchIndex, matchingRequirementIndexes, parseRequirementPoints, replaceRequirementPoint, splitRequirementHighlights } from '~/utils/requirementSearch'
 
 const workspace = useWorkspaceStore()
 const auth = useAuth()
@@ -29,9 +29,10 @@ const attachmentState = computed(() => {
 const attachmentBusy = computed(() => Boolean(attachmentState.value?.operation))
 const attachmentErrors = computed(() => [attachmentState.value?.listError, attachmentState.value?.actionError]
   .filter((message): message is string => Boolean(message)))
-const requirementsText = computed(() => workspace.currentProject?.customerRequirements?.trim() || '')
+const rawRequirementsText = computed(() => workspace.currentProject?.customerRequirements || '')
+const requirementsText = computed(() => rawRequirementsText.value.trim())
 const filterText = computed(() => keyword.value.trim())
-const requirementPoints = computed(() => parseRequirementPoints(requirementsText.value))
+const requirementPoints = computed(() => parseRequirementPoints(rawRequirementsText.value))
 const items = computed(() => requirementPoints.value.map((text, index) => ({ text, index })))
 const matchIndexes = computed(() => matchingRequirementIndexes(requirementPoints.value, keyword.value))
 const currentMatch = computed(() => matchIndexes.value.length
@@ -105,12 +106,15 @@ async function saveEdit(item: { text: string, index: number }) {
   }
   const project = workspace.currentProject
   if (!project) return
-  const nextPoints = [...requirementPoints.value]
-  nextPoints[item.index] = next
+  const updatedText = replaceRequirementPoint(rawRequirementsText.value, item.index, next)
+  if (updatedText === null) {
+    editError.value = '需求要点已变化，请重新编辑'
+    return
+  }
   savingEdit.value = true
   editError.value = ''
   try {
-    await workspace.updateRequirements(formatRequirementPoints(nextPoints), project.projectId)
+    await workspace.updateRequirements(updatedText, project.projectId)
     editingIndex.value = null
     editDraft.value = ''
     void nextTick(scrollToCurrentMatch)

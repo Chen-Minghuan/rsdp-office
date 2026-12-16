@@ -5,6 +5,7 @@ import {
   mergeParsedDraft,
   sidebarSpacesForFloor,
   nextZoneColor,
+  spaceStructureColors,
   toDraftStructure,
   toSpaceStructurePayload,
   validateDraftStructure,
@@ -73,6 +74,36 @@ assert.equal(payload.floors[0].floorName, '1F')
 assert.equal(payload.floors[0].zones[0].spaces[1].spaceId, null)
 assert.equal(payload.floors[0].ungroupedSpaces[0].name, '储物间')
 
+// 保存负载：携带结构版本，只有原结构中存在且草稿已删除的节点才进入显式删除列表
+const originalStructure = {
+  projectId: 'OPRJ-1', revision: 4,
+  floors: [
+    { floorId: 'OFLR-1', floorName: '1F', zones: [{ zoneId: 'OSZ-1', name: '会议区', color: '#FACC15', spaces: [
+      { spaceId: 'OSP-1', name: '会议室' }, { spaceId: 'OSP-2', name: '大会议室' },
+    ] }], ungroupedSpaces: [{ spaceId: 'OSP-3', name: '储物间' }] },
+    { floorId: 'OFLR-2', floorName: '2F', zones: [{ zoneId: 'OSZ-2', name: '办公区', color: '#3B82F6', spaces: [
+      { spaceId: 'OSP-4', name: '开放办公区' },
+    ] }], ungroupedSpaces: [] },
+  ],
+}
+const loadedDraft = toDraftStructure(originalStructure)
+const unchangedPayload = toSpaceStructurePayload(loadedDraft, 'OPRJ-1', { revision: 4, original: originalStructure })
+assert.equal(unchangedPayload.revision, 4)
+assert.deepEqual(unchangedPayload.deletedFloorIds, [])
+assert.deepEqual(unchangedPayload.deletedZoneIds, [])
+assert.deepEqual(unchangedPayload.deletedSpaceIds, [])
+const editedDraft = {
+  floors: [{
+    ...loadedDraft.floors[0],
+    zones: [{ ...loadedDraft.floors[0].zones[0], spaces: loadedDraft.floors[0].zones[0].spaces.filter(space => space.spaceId !== 'OSP-2') }],
+    ungroupedSpaces: [],
+  }],
+}
+const editedPayload = toSpaceStructurePayload(editedDraft, 'OPRJ-1', { revision: 4, original: originalStructure })
+assert.deepEqual(editedPayload.deletedFloorIds, ['OFLR-2'])
+assert.deepEqual(editedPayload.deletedZoneIds, ['OSZ-2'])
+assert.deepEqual([...editedPayload.deletedSpaceIds].sort(), ['OSP-2', 'OSP-3', 'OSP-4'])
+
 // 左侧树：只平铺空间，颜色跟功能分区，未分区为灰色
 const sidebar = sidebarSpacesForFloor(structure.floors[0])
 assert.deepEqual(sidebar.map(item => [item.id, item.name, item.color, item.bound]), [
@@ -104,6 +135,27 @@ const manualDrawnFloor = {
   zones: [{ ...manualFloor.zones[0], spaces: [{ ...manualFloor.zones[0].spaces[0], canvasZoneId: 'CZ-M' }] }],
 }
 assert.equal(sidebarSpacesForFloor(manualDrawnFloor, [])[0].pendingManual, false, '手画绑定后不再标记为未画')
+
+// 画布/右栏颜色索引：有功能分区颜色的空间按 structureSpaceId 或 canvasZoneId 映射同一个颜色
+const unboundManualFloor = {
+  floorId: 'OFLR-U', floorName: '1F', spaceMode: 'DOCUMENT_MANUAL',
+  zones: [{ zoneId: 'OSZ-U', name: '接待会议区', color: '#22C55E', spaces: [{ spaceId: 'OSP-U', name: '培训室', canvasZoneId: null }] }],
+  ungroupedSpaces: [],
+}
+const unboundColors = spaceStructureColors(unboundManualFloor, [
+  { id: 'CZ-NEW', zoneType: 'OPEN_OFFICE', structureSpaceId: 'OSP-U' },
+])
+assert.deepEqual(unboundColors.bySpaceId.get('OSP-U'), { fill: '#22C55E', stroke: '#22C55E' }, '未画空间按功能分区色提供绘制颜色')
+assert.deepEqual(unboundColors.byCanvasZoneId.get('CZ-NEW'), { fill: '#22C55E', stroke: '#22C55E' }, '画布空间按 structureSpaceId 对应空间树颜色')
+const boundManualFloor = {
+  ...unboundManualFloor,
+  ungroupedSpaces: [{ spaceId: 'OSP-MU', name: '画布新名称', canvasZoneId: 'CZ-SYNC' }],
+}
+const boundManualColors = spaceStructureColors(boundManualFloor, [{ id: 'CZ-SYNC', zoneType: 'MEETING_ROOM' }])
+assert.deepEqual(boundManualColors.byCanvasZoneId.get('CZ-SYNC'), { fill: NEUTRAL_SPACE_COLOR, stroke: NEUTRAL_SPACE_COLOR }, '文档手画未分区空间画布与树同为灰色')
+const recognizedStructureColors = spaceStructureColors({ ...recognizedFloor, spaceMode: 'DRAWING_RECOGNITION' }, [{ id: 'CZ-9', zoneType: 'MEETING_ROOM' }])
+assert.deepEqual(recognizedStructureColors.byCanvasZoneId.get('CZ-9'), { fill: '#bce9c9', stroke: '#459661' }, '无功能分区颜色的识别空间沿用空间用途配色')
+assert.equal(spaceStructureColors(null, [{ id: 'CZ-1', zoneType: 'OPEN_OFFICE' }]).byCanvasZoneId.size, 0)
 
 const manyZones = []
 for (let index = 0; index < 13; index++) {

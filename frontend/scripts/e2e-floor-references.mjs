@@ -277,8 +277,41 @@ try {
   await toggleDelete.waitFor()
   await thumbItems().first().waitFor()
 
+  // 场景 6：画布侧栏上传未结束时，在工作台删除同楼层旧图；上传完成只合入新增项，不写回刚删除的旧图。
+  let releaseRaceUpload
+  uploadGate = new Promise(resolve => { releaseRaceUpload = resolve })
+  const raceUploadStarted = page.waitForRequest(request => request.url().includes('/images/upload'))
+  await sidebarUploadInput.setInputFiles({ name: '竞态上传.png', mimeType: 'image/png', buffer: png })
+  await raceUploadStarted
+  await page.evaluate(({ floorId }) => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({
+    path: '/workspace/project-bench', query: { view: 'overview', floorId },
+  }), { floorId })
+  await editor.waitFor()
+  await names().getByText('参考图2', { exact: true }).waitFor()
+  const putsBeforeRaceDelete = referencesPutCount
+  let releaseRaceDeletePut
+  putGate = new Promise(resolve => { releaseRaceDeletePut = resolve })
+  const raceDeleteRequest = page.waitForRequest(isReferencesPut)
+  await editor.getByTestId('remove-reference-image').first().click()
+  await raceDeleteRequest
+  const raceUploadFinished = page.waitForResponse(response => response.url().includes('/images/upload'))
+  releaseRaceUpload()
+  await raceUploadFinished
+  await page.waitForTimeout(100)
+  assert.equal(referencesPutCount, putsBeforeRaceDelete + 1, '上传合入应等待删除保存完成后再提交')
+  const raceAddRequest = page.waitForRequest(isReferencesPut)
+  releaseRaceDeletePut()
+  const raceAddBody = (await raceAddRequest).postDataJSON()
+  assert.ok(!raceAddBody.referenceImages.some(image => image.url.endsWith('/pop-2.png')), '上传完成不能把刚删除的旧图写回')
+  assert.ok(raceAddBody.referenceImages.some(image => image.name === '竞态上传'), '上传完成只合入本次新增参考图')
+  await names().getByText('竞态上传', { exact: true }).waitFor()
+  assert.equal(await names().getByText('参考图2', { exact: true }).count(), 0, '已删除旧图不应重新出现')
+  await page.reload({ waitUntil: 'networkidle' })
+  await names().getByText('竞态上传', { exact: true }).waitFor()
+  assert.equal(await names().getByText('参考图2', { exact: true }).count(), 0, '刷新后仍不出现已删除旧图')
+
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('楼层参考图 UI 通过：项目工作台上传/保存期间禁用编辑、连续新增及删除后刷新恢复、失败重试、只读权限；空间设计侧栏参考图三块均分、缩略图切换大图与滚轮滚动、补传、铅笔删除状态、保存失败与只读权限。API 和图片来源均为模拟。')
+  console.log('楼层参考图 UI 通过：项目工作台上传/保存期间禁用编辑、连续新增及删除后刷新恢复、失败重试、只读权限；空间设计侧栏参考图三块均分、缩略图切换大图与滚轮滚动、补传、铅笔删除状态、保存失败与只读权限；跨入口上传与删除并发不覆盖。API 和图片来源均为模拟。')
 } finally {
   await browser?.close()
   app.kill()

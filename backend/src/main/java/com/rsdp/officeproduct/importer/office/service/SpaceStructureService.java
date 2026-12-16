@@ -80,8 +80,16 @@ public class SpaceStructureService {
     @Transactional
     public SpaceStructureDto save(String projectId, SpaceStructureDto request) {
         accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
-        OfficeDesignProject project = requireProject(projectId);
+        requireProject(projectId);
         workspaceLocks.lockProject(projectId);
+        OfficeDesignProject lockedProject = requireProject(projectId);
+        if (request == null) {
+            throw new BusinessException("空间结构参数不能为空");
+        }
+        int currentRevision = lockedProject.getSpaceStructureRevision() == null ? 0 : lockedProject.getSpaceStructureRevision();
+        if (request.revision() == null || request.revision() != currentRevision) {
+            throw new BusinessException(409, "空间结构已更新，请刷新后重试");
+        }
 
         List<OfficeDesignFloor> existingFloors = loadFloors(projectId);
         List<OfficeProjectSpaceZone> existingZones = loadZones(projectId);
@@ -91,6 +99,27 @@ public class SpaceStructureService {
         Map<String, OfficeProjectSpace> spaceById = indexById(existingSpaces, OfficeProjectSpace::getSpaceId);
 
         List<SpaceStructureDto.Floor> normalizedFloors = validateAndNormalize(request, floorById, zoneById, spaceById);
+        Set<String> deleteFloorIds = cleanIdSet(request.deletedFloorIds());
+        Set<String> deleteZoneIds = cleanIdSet(request.deletedZoneIds());
+        Set<String> deleteSpaceIds = cleanIdSet(request.deletedSpaceIds());
+        Set<String> requestFloorIds = new HashSet<>();
+        Set<String> requestZoneIds = new HashSet<>();
+        Set<String> requestSpaceIds = new HashSet<>();
+        for (SpaceStructureDto.Floor floor : normalizedFloors) {
+            if (floor.floorId() != null) requestFloorIds.add(floor.floorId());
+            for (SpaceStructureDto.Zone zone : floor.zones() == null ? List.<SpaceStructureDto.Zone>of() : floor.zones()) {
+                if (zone.zoneId() != null) requestZoneIds.add(zone.zoneId());
+                for (SpaceStructureDto.Space space : zone.spaces() == null ? List.<SpaceStructureDto.Space>of() : zone.spaces()) {
+                    if (space.spaceId() != null) requestSpaceIds.add(space.spaceId());
+                }
+            }
+            for (SpaceStructureDto.Space space : floor.ungroupedSpaces() == null ? List.<SpaceStructureDto.Space>of() : floor.ungroupedSpaces()) {
+                if (space.spaceId() != null) requestSpaceIds.add(space.spaceId());
+            }
+        }
+        if (intersects(requestFloorIds, deleteFloorIds) || intersects(requestZoneIds, deleteZoneIds) || intersects(requestSpaceIds, deleteSpaceIds)) {
+            throw new BusinessException("同一节点不能同时保存和删除");
+        }
 
         List<String> resolvedFloorIds = new ArrayList<>();
         for (SpaceStructureDto.Floor floor : normalizedFloors) {
@@ -111,7 +140,7 @@ public class SpaceStructureService {
         }
         Set<String> keptFloorIds = new HashSet<>(resolvedFloorIds);
         for (OfficeDesignFloor existing : existingFloors) {
-            if (!keptFloorIds.contains(existing.getFloorId())) {
+            if (deleteFloorIds.contains(existing.getFloorId()) && !keptFloorIds.contains(existing.getFloorId())) {
                 projectService.deleteFloor(projectId, existing.getFloorId());
             }
         }
@@ -163,13 +192,14 @@ public class SpaceStructureService {
                     keptSpaceIds, canvasRenamesByFloor);
             }
         }
+        // 只删除客户端明确提交的删除项；旧表单漏传的节点保持不动，避免误删他人新增内容。
         for (OfficeProjectSpace existing : existingSpaces) {
-            if (!keptSpaceIds.contains(existing.getSpaceId())) {
+            if (!keptSpaceIds.contains(existing.getSpaceId()) && deleteSpaceIds.contains(existing.getSpaceId())) {
                 spaceMapper.deleteById(existing.getSpaceId());
             }
         }
         for (OfficeProjectSpaceZone existing : existingZones) {
-            if (!keptZoneIds.contains(existing.getZoneId())) {
+            if (!keptZoneIds.contains(existing.getZoneId()) && deleteZoneIds.contains(existing.getZoneId())) {
                 zoneMapper.deleteById(existing.getZoneId());
             }
         }
@@ -180,13 +210,22 @@ public class SpaceStructureService {
         }
         for (int index = 0; index < normalizedFloors.size(); index++) {
             SpaceStructureDto.Floor floor = normalizedFloors.get(index);
+            String floorId = resolvedFloorIds.get(index);
             boolean hasStructure = (floor.zones() != null && !floor.zones().isEmpty())
                 || (floor.ungroupedSpaces() != null && !floor.ungroupedSpaces().isEmpty());
-            if (hasStructure) floorModeService.markDocumentManual(resolvedFloorIds.get(index));
+            if (hasStructure) {
+                floorModeService.markDocumentManual(floorId);
+            } else {
+                OfficeDesignFloor existing = floorById.get(floorId);
+                if (existing != null && SpaceFloorModeService.DOCUMENT_MANUAL.equals(existing.getSpaceMode())) {
+                    floorModeService.resetMode(floorId);
+                }
+            }
         }
         for (String floorId : resolvedFloorIds) {
             canvasSynchronizer.syncFloorFromCanvas(floorId);
         }
+        projectMapper.setSpaceStructureRevision(projectId, currentRevision + 1, now);
         return get(projectId);
     }
 
@@ -332,7 +371,8 @@ public class SpaceStructureService {
             floorDtos.add(new SpaceStructureDto.Floor(floor.getFloorId(), floor.getName(), floor.getSortOrder(),
                 zoneDtos, ungrouped, floor.getSpaceMode()));
         }
-        return new SpaceStructureDto(project.getProjectId(), floorDtos);
+        int revision = project.getSpaceStructureRevision() == null ? 0 : project.getSpaceStructureRevision();
+        return new SpaceStructureDto(project.getProjectId(), revision, floorDtos, List.of(), List.of(), List.of());
     }
 
     private SpaceStructureDto.Space toSpaceDto(OfficeProjectSpace space) {
@@ -381,6 +421,23 @@ public class SpaceStructureService {
 
     private static String cleanId(String value) {
         return StringUtils.hasText(value) ? value.trim() : null;
+    }
+
+    private static Set<String> cleanIdSet(List<String> ids) {
+        Set<String> result = new HashSet<>();
+        if (ids == null) return result;
+        for (String value : ids) {
+            String id = cleanId(value);
+            if (id != null) result.add(id);
+        }
+        return result;
+    }
+
+    private static boolean intersects(Set<String> left, Set<String> right) {
+        for (String id : left) {
+            if (right.contains(id)) return true;
+        }
+        return false;
     }
 
     private static String nameKey(String name) {

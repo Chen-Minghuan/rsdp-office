@@ -16,16 +16,76 @@ const props = defineProps<{
 const draft = defineModel<DraftStructure>('draft', { required: true })
 const deleteDialog = ref<HTMLDialogElement | null>(null)
 const deletingFloor = ref<DraftFloor | null>(null)
+const expandedFloorKeys = ref<Set<string>>(new Set())
+const expandedZoneKeys = ref<Set<string>>(new Set())
+const knownZoneKeys = new Set<string>()
+let firstFloorKey = ''
+
+function isFloorExpanded(floor: DraftFloor) {
+  return expandedFloorKeys.value.has(floor.key)
+}
+
+function isZoneExpanded(zone: DraftZone) {
+  return expandedZoneKeys.value.has(zone.key)
+}
+
+function toggleFloor(floor: DraftFloor) {
+  const next = new Set(expandedFloorKeys.value)
+  if (next.has(floor.key)) next.delete(floor.key)
+  else next.add(floor.key)
+  expandedFloorKeys.value = next
+}
+
+function toggleZone(zone: DraftZone) {
+  const next = new Set(expandedZoneKeys.value)
+  if (next.has(zone.key)) next.delete(zone.key)
+  else next.add(zone.key)
+  expandedZoneKeys.value = next
+}
+
+function syncExpansionDefaults() {
+  const floors = draft.value.floors
+  const nextFirstFloorKey = floors[0]?.key ?? ''
+  if (nextFirstFloorKey !== firstFloorKey) {
+    firstFloorKey = nextFirstFloorKey
+    expandedFloorKeys.value = new Set(nextFirstFloorKey ? [nextFirstFloorKey] : [])
+    expandedZoneKeys.value = new Set(floors[0]?.zones.map(zone => zone.key) ?? [])
+    knownZoneKeys.clear()
+    for (const floor of floors) {
+      for (const zone of floor.zones) knownZoneKeys.add(zone.key)
+    }
+    return
+  }
+  let nextExpandedZones: Set<string> | null = null
+  for (const zone of floors[0]?.zones ?? []) {
+    if (knownZoneKeys.has(zone.key)) continue
+    if (!nextExpandedZones) nextExpandedZones = new Set(expandedZoneKeys.value)
+    nextExpandedZones.add(zone.key)
+  }
+  if (nextExpandedZones) expandedZoneKeys.value = nextExpandedZones
+  knownZoneKeys.clear()
+  for (const floor of floors) {
+    for (const zone of floor.zones) knownZoneKeys.add(zone.key)
+  }
+}
+
+watch(
+  () => draft.value.floors.map(floor => `${floor.key}:${floor.zones.map(zone => zone.key).join(',')}`).join('|'),
+  syncExpansionDefaults,
+  { immediate: true },
+)
 
 function addFloor() {
   if (!props.canEdit || props.saving) return
-  draft.value.floors.push({
+  const floor: DraftFloor = {
     key: nextDraftKey('floor'),
     floorId: null,
     floorName: `新楼层 ${draft.value.floors.length + 1}`,
     zones: [],
     ungroupedSpaces: [],
-  })
+  }
+  draft.value.floors.push(floor)
+  expandedFloorKeys.value = new Set(expandedFloorKeys.value).add(floor.key)
 }
 
 function removeFloor(floor: DraftFloor) {
@@ -57,13 +117,15 @@ function confirmDeleteFloor() {
 
 function addZone(floor: DraftFloor) {
   if (!props.canEdit || props.saving) return
-  floor.zones.push({
+  const zone: DraftZone = {
     key: nextDraftKey('zone'),
     zoneId: null,
     name: '新功能分区',
     color: nextZoneColor(floor.zones),
     spaces: [],
-  })
+  }
+  floor.zones.push(zone)
+  expandedZoneKeys.value = new Set(expandedZoneKeys.value).add(zone.key)
 }
 
 function removeZone(floor: DraftFloor, zone: DraftZone) {
@@ -127,15 +189,35 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
     <div class="tree-scroll">
       <div v-for="(floor, floorIndex) in draft.floors" :key="floor.key" class="floor-block" data-testid="draft-floor">
         <div class="floor-row">
+          <button
+            type="button"
+            class="collapse-btn"
+            :aria-expanded="isFloorExpanded(floor)"
+            :aria-label="`${isFloorExpanded(floor) ? '收起' : '展开'}楼层 ${floor.floorName}`"
+            :title="isFloorExpanded(floor) ? '收起楼层' : '展开楼层'"
+            @click="toggleFloor(floor)"
+          >
+            <span class="chevron" :data-direction="isFloorExpanded(floor) ? 'down' : 'right'"><AppIcon :name="isFloorExpanded(floor) ? 'chevronDown' : 'chevronRight'" size="4" /></span>
+          </button>
           <span class="row-label">楼层{{ floorIndex + 1 }}</span>
           <input v-model="floor.floorName" :disabled="!canEdit || saving" maxlength="200" class="row-input floor-name" :aria-label="`编辑楼层名称 ${floorIndex + 1}`">
           <button type="button" class="icon-btn" :disabled="!canEdit || saving || draft.floors.length <= 1" :title="draft.floors.length <= 1 ? '项目至少需要保留一个楼层' : '删除楼层'" :aria-label="`删除楼层 ${floor.floorName}`" @click="askDeleteFloor(floor)">
             <AppIcon name="trash" size="4" />
           </button>
         </div>
-        <div class="floor-children">
+        <div v-if="isFloorExpanded(floor)" class="floor-children">
           <div v-for="(zone, zoneIndex) in floor.zones" :key="zone.key" class="zone-block" data-testid="draft-zone">
             <div class="zone-row">
+              <button
+                type="button"
+                class="collapse-btn"
+                :aria-expanded="isZoneExpanded(zone)"
+                :aria-label="`${isZoneExpanded(zone) ? '收起' : '展开'}功能分区 ${zone.name}`"
+                :title="isZoneExpanded(zone) ? '收起功能分区' : '展开功能分区'"
+                @click="toggleZone(zone)"
+              >
+                <span class="chevron" :data-direction="isZoneExpanded(zone) ? 'down' : 'right'"><AppIcon :name="isZoneExpanded(zone) ? 'chevronDown' : 'chevronRight'" size="4" /></span>
+              </button>
               <span class="row-label">功能分区</span>
               <input v-model="zone.name" :disabled="!canEdit || saving" maxlength="200" class="row-input" :aria-label="`编辑功能分区名称 ${floor.floorName} ${zoneIndex + 1}`">
               <label class="color-picker" title="自定义分区颜色">
@@ -146,9 +228,9 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
                 <AppIcon name="trash" size="4" />
               </button>
             </div>
-            <div class="zone-children">
+            <div v-if="isZoneExpanded(zone)" class="zone-children">
               <div v-for="(space, spaceIndex) in zone.spaces" :key="space.key" class="space-row" data-testid="draft-space">
-                <span class="row-label">空间/房间</span>
+                <span class="row-label">空间</span>
                 <input v-model="space.name" :disabled="!canEdit || saving" maxlength="200" class="row-input" :aria-label="`编辑空间名称 ${zone.name} ${spaceIndex + 1}`">
                 <select class="zone-select" :value="zone.key" :disabled="!canEdit || saving" :aria-label="`所属功能分区 ${space.name}`" @change="moveSpace(floor, zone, space, $event)">
                   <option v-for="option in floor.zones" :key="option.key" :value="option.key">{{ option.name || '未命名功能分区' }}</option>
@@ -164,7 +246,7 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
           </div>
 
           <div v-for="(space, spaceIndex) in floor.ungroupedSpaces" :key="space.key" class="space-row ungrouped" data-testid="draft-space">
-            <span class="row-label">空间/房间</span>
+            <span class="row-label">空间</span>
             <input v-model="space.name" :disabled="!canEdit || saving" maxlength="200" class="row-input" :aria-label="`编辑未分区空间名称 ${floor.floorName} ${spaceIndex + 1}`">
             <select class="zone-select" value="" :disabled="!canEdit || saving || !floor.zones.length" :aria-label="`所属功能分区 ${space.name}`" @change="moveUngroupedSpace(floor, space, $event)">
               <option value="">未分区</option>
@@ -213,6 +295,10 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
 .tree-scroll { display: flex; flex-direction: column; gap: 14px; }
 .floor-block { display: flex; flex-direction: column; gap: 6px; }
 .floor-row, .zone-row, .space-row { display: flex; align-items: center; gap: 10px; }
+.collapse-btn { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #7d767d; cursor: pointer; }
+.collapse-btn:hover { background: #f3eff5; color: #5f5765; }
+.collapse-btn:focus-visible { outline: 2px solid #9a5ac2; outline-offset: 1px; }
+.chevron { display: inline-flex; }
 .row-label { flex: none; min-width: 68px; color: #7d767d; font-size: 13px; }
 .row-input { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #e4e0e2; border-radius: 6px; background: #fff; font: inherit; font-size: 13px; color: #2f2a2f; outline: none; }
 .floor-name { font-weight: 600; }

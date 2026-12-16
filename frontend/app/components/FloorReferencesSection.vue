@@ -52,9 +52,8 @@ async function pickFiles(event: Event) {
   if (!files.length || !canChange.value || uploading.value || saving.value) return
   const targetProjectId = projectId.value
   const targetFloorId = floorId.value
-  const existing = [...images.value]
   uploadError.value = ''
-  if (existing.length + files.length > FLOOR_REFERENCE_MAX) {
+  if (images.value.length + files.length > FLOOR_REFERENCE_MAX) {
     uploadError.value = `参考图片不能超过 ${FLOOR_REFERENCE_MAX} 张`
     return
   }
@@ -62,7 +61,7 @@ async function pickFiles(event: Event) {
   try {
     const urls = await officeApi.uploadImages(files)
     const added = urls.map((url, index) => floorReferenceFromUpload(url, files[index]))
-    await referenceSaver.saveFloorReferences(targetProjectId, targetFloorId, [...existing, ...added])
+    await referenceSaver.addFloorReferences(targetProjectId, targetFloorId, added)
   } catch (cause) {
     if (projectId.value === targetProjectId && floorId.value === targetFloorId) {
       uploadError.value = cause instanceof Error ? cause.message : '图片上传失败'
@@ -74,9 +73,10 @@ async function pickFiles(event: Event) {
 
 async function removeImage(index: number) {
   if (!canChange.value || uploading.value || saving.value) return
+  const target = images.value[index]
+  if (!target) return
   uploadError.value = ''
-  const next = images.value.filter((_, itemIndex) => itemIndex !== index)
-  await referenceSaver.saveFloorReferences(projectId.value, floorId.value, next)
+  await referenceSaver.removeFloorReference(projectId.value, floorId.value, target.url)
 }
 </script>
 

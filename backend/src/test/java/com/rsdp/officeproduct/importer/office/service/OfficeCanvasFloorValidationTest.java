@@ -86,6 +86,19 @@ class OfficeCanvasFloorValidationTest {
         order.verify(spaceStructures).syncFloorFromCanvas("FLOOR-SYNC");
     }
 
+    @Test void resetFloorDataAlsoClearsStructureBindingsAndRestoresFloorMode() {
+        service.resetProjectData("FLOOR-RESET");
+
+        var order = inOrder(access, locks, canvases, cart, spaceStructures);
+        order.verify(access).requireFloorPermission("FLOOR-RESET", OfficeProjectPermission.EDIT);
+        order.verify(locks).lockWorkspace("FLOOR-RESET");
+        order.verify(canvases).deleteRoomSchemes("FLOOR-RESET");
+        order.verify(canvases).retireProposalConfirmations("FLOOR-RESET");
+        order.verify(canvases).delete(any());
+        order.verify(cart).delete(any());
+        order.verify(spaceStructures).resetFloorForDataClear("FLOOR-RESET");
+    }
+
     @Test void blankScopeIsRejectedWithoutSavingToLegacyFloor() {
         var request = new SaveCanvasRequest();
         request.setMode("overview");

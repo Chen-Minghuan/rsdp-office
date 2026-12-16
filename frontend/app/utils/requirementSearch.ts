@@ -34,12 +34,47 @@ export function cycleMatchIndex(current: number, count: number, delta: number): 
   return ((current % count) + count + delta) % count
 }
 
+export interface RequirementPointLine {
+  lineIndex: number
+  prefix: string
+  text: string
+}
+
+const LIST_PREFIX = /^(\d+\s*(?:[、)）]|[.．](?!\d))\s*)(.*)$/
+
+function splitRequirementLine(line: string) {
+  const trimmed = line.trim()
+  if (!trimmed) return null
+  const match = trimmed.match(LIST_PREFIX)
+  const prefix = match ? match[1] : ''
+  const text = (match ? match[2] : trimmed).trim()
+  return text ? { prefix, text } : null
+}
+
+/** 按原始行定位需求条目：区分列表编号与小数点，保留空行和原行顺序。 */
+export function parseRequirementLines(text: string): RequirementPointLine[] {
+  const result: RequirementPointLine[] = []
+  text.split(/\r?\n/).forEach((line, lineIndex) => {
+    const entry = splitRequirementLine(line)
+    if (entry) result.push({ lineIndex, ...entry })
+  })
+  return result
+}
+
 export function parseRequirementPoints(text: string): string[] {
-  return text.split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(Boolean)
-    .map(line => line.replace(/^\d+\s*[、.．)]\s*/, '').trim())
-    .filter(Boolean)
+  return parseRequirementLines(text).map(line => line.text)
+}
+
+/** 只替换被编辑的原始行，保留行号前缀、其余行文本、空行与换行风格。 */
+export function replaceRequirementPoint(text: string, index: number, nextText: string): string | null {
+  const entry = parseRequirementLines(text)[index]
+  if (!entry) return null
+  const lineEnding = text.includes('\r\n') ? '\r\n' : '\n'
+  const lines = text.split(/\r?\n/)
+  const original = lines[entry.lineIndex] ?? ''
+  const indent = original.match(/^\s*/)?.[0] ?? ''
+  lines[entry.lineIndex] = `${indent}${entry.prefix}${nextText}`
+  return lines.join(lineEnding)
 }
 
 export function formatRequirementPoints(points: string[]): string {
