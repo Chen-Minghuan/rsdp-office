@@ -29,7 +29,7 @@
 
 新增测试先在旧实现失败：纯函数缺少空间级计划，READ 权限断言得到 `false !== true`。修复后 `pnpm test:cart-line-reduction` 10 项、`pnpm build`、`pnpm e2e:space-review`、`pnpm e2e:delete-modules`、`pnpm e2e:project-permissions` 均通过。空间核对模拟服务端覆盖共享行 2→1、撤销恢复 2、整批删除/重做、刷新不读回旧选品和 READ 禁用；本地免登录组件预览确认一次删除/撤销的空间与历史状态。全部为 mock 或注入测试数据，真实后端/数据库及人工业务验收未执行。
 
-合并 `upstream/main`（`7840d88d`）时保留柱形剔除、重叠提示、单房间进入与本功能批量操作，卡片同时使用重叠可视提示和批量选中样式。main 已移除旧「进入家具排版」入口，原 `e2e:space-review` 保留主干版本，不将过时的全量 UI 迁移混入本任务；新增 `pnpm e2e:batch-delete` 独立覆盖状态筛选、READ 禁用、共享行扣减、服务端删除/恢复、一次撤销/重做及空稿刷新并通过。合并后 `pnpm build`、10 项选品纯函数、`e2e:delete-modules`、`e2e:room-editing`、`e2e:space-cutouts-and-doors` 均通过。
+合并 `upstream/main`（`7840d88d`）时保留柱形剔除、重叠提示、单房间进入与本功能批量操作，卡片同时使用重叠可视提示和批量选中样式。main 已移除旧「进入家具排版」入口，原 `e2e:space-review` 保留主干版本，不将过时的全量 UI 迁移混入本任务；新增 `pnpm e2e:batch-delete` 独立覆盖状态筛选、READ 禁用、共享行扣减、服务端删除/恢复、一次撤销/重做及空稿刷新并通过。合并后 `pnpm build`、10 项选品纯函数、`e2e:delete-modules`、`e2e:room-editing`、`e2e:space-cutouts-and-doors` 均通过。随后合入测距及项目总览更新（`f2011fef`），批量临时状态迁入共用 `ReviewRoomList`，空间页仅处理实际删除；项目总览默认保持原最多 6 项、单项删除和用途色块。`e2e:batch-delete`、`e2e:room-editing`、`e2e:measure-anything` 通过；`e2e:overview-upload` 首次在延迟识别请求等待处超时，原样重跑通过。
 
 ## 验证
 

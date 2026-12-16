@@ -88,7 +88,7 @@ try {
     return respond(path.includes('/canvas') || path.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
   await page.goto(baseUrl, { waitUntil: 'networkidle' })
-  await page.locator('input[type="file"]').first().setInputFiles({ name: 'progress.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7\nUI-fixture') })
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'progress.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7\nUI-fixture') })
   await page.waitForFunction(() => !document.querySelector('input[type="file"]').disabled)
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
@@ -236,7 +236,11 @@ try {
   lateRelease.resolve()
   lateRelease = null
   await projectList.getByRole('button', { name: '进入项目 识别进度测试项目', exact: true }).first().click()
-  await page.getByRole('link', { name: '上传或识别图纸', exact: true }).click()
+  await page.evaluate(async () => {
+    const app = document.querySelector('#__nuxt').__vue_app__
+    const floorId = new URL(location.href).searchParams.get('floorId') || app.config.globalProperties.$pinia._s.get('workspace').currentFloorId
+    await app.config.globalProperties.$router.push({ path: '/workspace/project-bench', query: { view: 'drawing', floorId } })
+  })
   await page.getByText('正在识别空间', { exact: true }).waitFor()
   status = 'awaiting_confirm'
   stage = 'DONE'

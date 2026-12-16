@@ -87,6 +87,14 @@ try {
   assert.equal(putBody.referenceImages[0].url, '/uploads/images/e2e-1.png', '保存应使用上传接口返回的地址')
   assert.equal(putBody.referenceImages[0].name, '风格', '名称应取去扩展名的文件名')
   await names().getByText('风格', { exact: true }).waitFor()
+  const referenceCard = editor.getByRole('button', { name: '放大风格', exact: true })
+  await referenceCard.click()
+  const referenceLightbox = page.getByRole('dialog', { name: '风格放大预览', exact: true })
+  await referenceLightbox.waitFor()
+  await page.keyboard.press('Escape')
+  await referenceLightbox.waitFor({ state: 'detached' })
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '放大风格',
+    '关闭参考图放大预览后焦点应回到参考图卡片')
   await page.reload({ waitUntil: 'networkidle' })
   await names().getByText('风格', { exact: true }).waitFor()
 

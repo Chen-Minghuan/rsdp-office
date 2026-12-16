@@ -23,6 +23,7 @@ import {
 import { productSchemeRoute } from '~/utils/projectBenchRoutes'
 import { zoneLayoutProblem } from '~/utils/spatial/review'
 import { customerCommentMentionNumber, hasCustomerComment, normalizeCustomerComment } from '~/utils/proposalCustomerComment'
+import { proposalSpaceCategory } from '~/utils/proposalSpaceCategory'
 
 
 type ProposalModule = {
@@ -300,10 +301,7 @@ function floorLabel() {
 }
 
 function categoryFor(zone: ZoneObject | null, name: string) {
-  if (/会议|洽谈/.test(name) || zone?.zoneType === 'MEETING_ROOM') return '会议空间'
-  if (/总裁|经理|主管|董事/.test(name) || zone?.zoneType === 'EXECUTIVE_OFFICE') return '管理空间'
-  if (/接待|前台|茶水|休闲/.test(name) || zone?.zoneType === 'RECEPTION' || zone?.zoneType === 'COLLABORATION') return '公共空间'
-  return '办公空间'
+  return proposalSpaceCategory(zone, name)
 }
 
 function createModule(key: string, label: string, product: Product | null, qty: number, furniture: FurnitureObject | null = null, cartItem: CartItem | null = null): ProposalModule {

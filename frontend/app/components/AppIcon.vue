@@ -57,6 +57,7 @@ import {
   WindowIcon,
   ArrowRightOnRectangleIcon,
   HeartIcon,
+  FunnelIcon,
 } from '@heroicons/vue/24/outline'
 import { HeartIcon as HeartSolidIcon } from '@heroicons/vue/24/solid'
 
@@ -120,6 +121,7 @@ const icons: Record<string, any> = {
   door: ArrowRightOnRectangleIcon,
   heart: HeartIcon,
   heartSolid: HeartSolidIcon,
+  filter: FunnelIcon,
 }
 
 const props = defineProps<{

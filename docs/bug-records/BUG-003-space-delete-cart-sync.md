@@ -31,6 +31,7 @@
 - `pnpm build`：通过；保留 Node 22.19.0 版本提示、重复导入、CSS sourcemap 和 chunk 大小警告。
 - `pnpm e2e:space-review`：合并 main 前通过。模拟服务端购物车记录 GET/POST/PUT/DELETE，验证跨空间共享行 2→1、撤销 1→2、整批删除/重做删除、刷新不读回旧选品及 READ 权限禁用。
 - 合并 `upstream/main`（`7840d88d`）后，`pnpm e2e:batch-delete`：通过，独立覆盖上述批量删除与权限场景。main 的旧 `e2e:space-review` 仍包含已移除的排版入口，本分支保留其主干版本，不声称该旧脚本通过。
+- 最终合入 `f2011fef` 后，批量状态迁入 `ReviewRoomList`，构建、独立批量删除、房间编辑、测距及总览上传模拟回归通过；总览上传首次延迟请求超时，原样重跑通过。
 - `pnpm e2e:delete-modules`：通过，既有家具共享行、延迟响应、切楼层和历史恢复行为未回归。
 - `pnpm e2e:project-permissions`：通过，API 全部模拟。
 - 本地免登录开发预览注入两个测试空间：勾选后删除启用，删除只增加一条撤销记录和一次修订，一次撤销恢复两个空间。未执行真实业务删除。
