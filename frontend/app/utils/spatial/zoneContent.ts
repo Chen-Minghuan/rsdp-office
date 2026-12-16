@@ -10,8 +10,18 @@ export interface ZoneStructuralContent {
   layoutRegions: number
   channels: number
   facilities: number
+  legacyExclusions: number
   cartLines: number
   total: number
+}
+
+export type GeometryGuardDecision = 'undo' | 'clear'
+export interface GeometryGuardRow {
+  zoneId: string
+  zoneName: string
+  content: ZoneStructuralContent
+  /** 合并等操作补充说明，例如被并入空间名称。 */
+  note?: string
 }
 
 const OBSTACLE_KINDS: SpatialObstacleKind[] = ['DOOR_CLEARANCE', 'WINDOW', 'NO_PLACEMENT', 'COLUMN', 'SHAFT', 'OTHER']
@@ -25,7 +35,7 @@ export function structuralContentForZones(zones: ZoneObject[], objects: OfficeOb
   const zoneIds = new Set(zones.map(zone => zone.id))
   const furniture = objects.filter(object => object.kind === 'furniture' && zoneIds.has(object.zoneId))
   const obstacleKinds = emptyObstacleCounts()
-  let obstacles = 0, layoutRegions = 0, facilities = 0, channels = 0
+  let obstacles = 0, layoutRegions = 0, facilities = 0, channels = 0, legacyExclusions = 0
   for (const zone of zones) {
     for (const obstacle of zone.obstacles || []) {
       obstacles++
@@ -35,6 +45,7 @@ export function structuralContentForZones(zones: ZoneObject[], objects: OfficeOb
     layoutRegions += zone.layoutRegions?.length || 0
     facilities += zone.facilities?.length || 0
     channels += zone.layoutPreferences?.channels?.length || 0
+    legacyExclusions += zone.layoutPreferences?.exclusions?.length || 0
   }
   const referencedLines = new Set(furniture.map(item => item.productSelection?.cartLineId).filter((id): id is string => !!id))
   const cartLines = cart.filter(row => (row.zoneId ? zoneIds.has(row.zoneId) : false) || referencedLines.has(row.id)).length
@@ -47,8 +58,9 @@ export function structuralContentForZones(zones: ZoneObject[], objects: OfficeOb
     layoutRegions,
     channels,
     facilities,
+    legacyExclusions,
     cartLines,
-    total: furniture.length + obstacles + layoutRegions + channels + facilities + cartLines,
+    total: furniture.length + obstacles + layoutRegions + channels + facilities + legacyExclusions + cartLines,
   }
 }
 

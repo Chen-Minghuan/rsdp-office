@@ -28,6 +28,8 @@ assert.equal(detectTranslation(ring, [[0, 0], [4000, 0], [4000, 3000], [0, 3100]
 assert.equal(detectTranslation(ring, [[0, 0], [4000, 0], [4000, 3000], [0, 3000]]), null, '未移动不触发内容平移')
 assert.equal(detectTranslation(ring, ring.slice(0, 3)), null)
 assert.equal(detectTranslation(undefined, ring), null)
+assert.deepEqual(detectTranslation(ring, ring.map(([x, y], index) => [x + 300 + (index === 1 ? 5e-7 : 0), y])), { dx: 300, dy: 0 }, '1e-6 内仅吸收浮点误差')
+assert.equal(detectTranslation(ring, ring.map(([x, y], index) => [x + 300 + (index === 1 ? 2e-6 : 0), y])), null, '超过坐标浮点容差的顶点差异不是纯平移')
 
 // 2. 毫米空间：画布 Y 向下，障碍/布置区/设施为 WORLD_MM Y 向上。
 const mmZone = {

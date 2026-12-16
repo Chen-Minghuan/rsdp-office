@@ -35,6 +35,7 @@ const floorSource = (() => {
     ],
   }
 })()
+let activeFloorSource = floorSource
 
 const OBSTACLE_KINDS = ['DOOR_CLEARANCE', 'WINDOW', 'NO_PLACEMENT', 'COLUMN', 'SHAFT', 'OTHER']
 function obstacle(zoneId, kind, index, x, y = -500) {
@@ -108,10 +109,12 @@ function richZoneContent(zone, productId, lineId, noteId) {
 let canvas = null
 let serverCart = []
 let revisionSeq = 100
+let failNextCartTransaction = false
+const cartTransactions = []
 function setServerCanvas(state) {
   canvas = {
     projectId: floorId, revision: ++revisionSeq, mode: 'overview', designZoneId: null, files: [], blank: false,
-    objects: state.objects || [], schemeToken: null,
+    objects: state.objects || [], schemeToken: 'scheme-' + revisionSeq,
   }
   serverCart = (state.cart || []).map(row => ({ ...row }))
 }
@@ -141,7 +144,20 @@ try {
         floors: [{ projectId, floorId, name: '一层', sortOrder: 1 }],
       }])
     }
-    if (path === '/api/v1/floor-plan/' + floorSource.analysisId) return ok(floorSource)
+    if (path === '/api/v1/floor-plan/' + floorSource.analysisId) return ok(activeFloorSource)
+    if (path.endsWith('/canvas/cart-transaction') && request.method() === 'PUT') {
+      const body = request.postDataJSON()
+      cartTransactions.push(body)
+      if (failNextCartTransaction) {
+        failNextCartTransaction = false
+        return route.fulfill({ status: 500, json: { code: 500, message: '模拟事务保存失败' } })
+      }
+      const cartIdentity = rows => rows.map(({ lineId, productId, qty, zoneId, zoneName }) => ({ lineId, productId, qty, zoneId, zoneName }))
+      assert.deepEqual(cartIdentity(body.previousCart), cartIdentity(serverCart), '事务提交前的购物车必须与服务端一致')
+      canvas = { ...body.canvas, projectId: floorId, schemeToken: 'scheme-' + body.canvas.revision }
+      serverCart = body.cart.map(row => ({ ...row, projectId: floorId }))
+      return ok({ canvas, cart: serverCart })
+    }
     if (path.endsWith('/canvas')) {
       if (request.method() === 'PUT') {
         const body = request.postDataJSON()
@@ -190,6 +206,8 @@ try {
       objects: store.objects,
       zones: store.zones,
       cart: store.cart,
+      floorPlan: store.floorPlan,
+      syncError: store.syncError,
       undoCount: store.undoStack.length,
       redoCount: store.redoStack.length,
     }))
@@ -205,6 +223,16 @@ try {
   async function dialogGone() {
     await dialog().waitFor({ state: 'detached' })
   }
+  async function transact(action) {
+    const response = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/canvas/cart-transaction'))
+    await action()
+    await response
+    await page.waitForFunction(() => !document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').canvasCartBusy)
+  }
+  async function clearZone(zoneId) {
+    await transact(() => page.getByTestId('geometry-guard-clear-' + zoneId).click())
+    await dialogGone()
+  }
   async function openSavedScenario(stateFactory) {
     setServerCanvas(stateFactory())
     await page.evaluate(() => localStorage.clear())
@@ -212,7 +240,8 @@ try {
     await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
     await page.locator('[data-review-space-id]').first().waitFor()
   }
-  async function openFloorScenario() {
+  async function openFloorScenario(source = floorSource) {
+    activeFloorSource = source
     setServerCanvas({ objects: [], cart: [] })
     await page.evaluate(() => localStorage.clear())
     await page.goto(baseUrl + '/canvas?floorId=' + floorId, { waitUntil: 'networkidle' })
@@ -258,6 +287,7 @@ try {
         { id: 'L-GB', projectId: 'GUARD-FLOOR', zoneId: 'G-B', zoneName: '空间B', productId: 'P-GB', qty: 1 },
       )
     })
+    serverCart = [cartDto('L-GA', 'P-GA', 1, 'G-A', '空间A'), cartDto('L-GB', 'P-GB', 1, 'G-B', '空间B')]
   }
   async function sourceScreenPoint(point) {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
@@ -350,8 +380,7 @@ try {
     await form.getByLabel('画布空间宽度（毫米）').fill('3500')
     await form.getByRole('button', { name: '保存', exact: true }).click()
     await waitDialog()
-    await page.getByTestId('geometry-guard-clear-A').click()
-    await dialogGone()
+    await clearZone('A')
     await page.waitForTimeout(150)
     current = await state()
     const afterA = zoneOf(current, 'A')
@@ -380,6 +409,18 @@ try {
     ], '共享购物车行按保留空间扣减改挂，A 自有及手动行删除，B 行保留')
     const sharedB = furnitureOf(current, 'B').find(item => item.id === 'F-SHARED-B')
     assert.equal(sharedB.productSelection.cartLineId, 'L-SHARED', '保留家具购物车行引用有效')
+    assert.deepEqual(serverCart.map(row => [row.lineId, row.zoneId, row.qty]), current.cart.map(row => [row.id, row.zoneId, row.qty]), '共享行改挂与数量在同一事务写入服务端')
+    assert.equal(current.undoCount, beforeUndo + 1, '几何修改与清空只产生一条撤销历史')
+    const transactionCount = cartTransactions.length
+    await transact(() => page.getByRole('button', { name: '撤销', exact: true }).click())
+    current = await state()
+    assert.deepEqual(zoneOf(current, 'A').polygon, beforeA.polygon, '一次撤销同时恢复原几何')
+    assert.deepEqual(zoneOf(current, 'A').obstacles, beforeA.obstacles, '一次撤销同时恢复障碍')
+    assert.equal(furnitureOf(current, 'A').length, 2, '一次撤销同时恢复家具')
+    assert.deepEqual(current.cart, baseline.cart, '一次撤销同时恢复共享及手动购物车行')
+    assert.deepEqual(serverCart.map(row => [row.lineId, row.zoneId, row.qty]), current.cart.map(row => [row.id, row.zoneId, row.qty]), '撤销也通过事务恢复服务端购物车')
+    assert.equal(cartTransactions.length, transactionCount + 1)
+    assert.equal(current.undoCount, beforeUndo)
     assert.equal(await page.locator('.review-room-item.selected .review-room-name').innerText(), '空间A')
   }
 
@@ -414,13 +455,23 @@ try {
     current = await state()
     assert.deepEqual(zoneOf(current, 'A').polygon, beforePolygon, '撤销删除顶点保持顶点与轮廓')
     assert.equal(furnitureOf(current, 'A').length, 1)
+    await page.getByRole('button', { name: '删除顶点', exact: true }).click()
+    await waitDialog()
+    await clearZone('A')
+    current = await state()
+    assert.equal(zoneOf(current, 'A').polygon.length, beforePolygon.length - 1, '清空后应用删除顶点轮廓')
+    assert.equal(furnitureOf(current, 'A').length, 0, '删除顶点选择清空后移除家具')
+    assert.deepEqual(zoneOf(current, 'A').obstacles, [])
+    await transact(() => page.getByRole('button', { name: '撤销', exact: true }).click())
+    current = await state()
+    assert.deepEqual(zoneOf(current, 'A').polygon, beforePolygon)
+    assert.equal(furnitureOf(current, 'A').length, 1)
     await page.getByTestId('cancel-edit').click()
     await page.getByTestId('edit-bar').waitFor({ state: 'detached' })
 
     await page.getByTestId('rotate-90').click()
     await waitDialog()
-    await page.getByTestId('geometry-guard-clear-A').click()
-    await dialogGone()
+    await clearZone('A')
     await page.waitForTimeout(150)
     current = await state()
     const after = zoneOf(current, 'A')
@@ -464,8 +515,7 @@ try {
     assert.equal(await page.getByTestId('geometry-guard-undo-A').isDisabled(), true)
     let current = await state()
     assert.deepEqual(zoneOf(current, 'A').polygon, zoneOf(baseline, 'A').polygon, '全部决定前不提交任何空间几何')
-    await page.getByTestId('geometry-guard-clear-B').click()
-    await dialogGone()
+    await clearZone('B')
     await page.waitForTimeout(150)
     current = await state()
     const afterA = zoneOf(current, 'A')
@@ -511,8 +561,7 @@ try {
     assert.equal(furnitureOf(current, 'G-A').length, 1, '撤销重描保留家具')
     await page.getByRole('button', { name: '保存轮廓', exact: true }).click()
     await waitDialog()
-    await page.getByTestId('geometry-guard-clear-G-A').click()
-    await dialogGone()
+    await clearZone('G-A')
     await page.waitForTimeout(150)
     current = await state()
     const afterA = zoneOf(current, 'G-A')
@@ -553,8 +602,7 @@ try {
     assert.equal(await dialog().isVisible(), true)
     const during = await state()
     assert.deepEqual(zoneOf(during, 'G-B').polygon, before['G-B'], '全部决定前不应用校准缩放')
-    await page.getByTestId('geometry-guard-clear-G-B').click()
-    await dialogGone()
+    await clearZone('G-B')
     await page.waitForTimeout(200)
     const current = await state()
     assert.deepEqual(zoneOf(current, 'G-A').polygon, before['G-A'], '撤销行保持原几何与面积')
@@ -573,6 +621,131 @@ try {
     before['G-C'].forEach(([x, y], index) => {
       assert.ok(Math.abs(afterC.polygon[index][0] - x * 2) < 0.01 && Math.abs(afterC.polygon[index][1] - y * 2) < 0.01, '无内容空间自动校准')
     })
+    assert.ok(Math.abs(current.floorPlan.unitResolution.mmPerUnit - 2) < 1e-6, '底图使用新的全局比例，而非被撤销空间的首个旧比例')
+    assert.ok(current.zones.every(zone => zone.reviewUnit === 'mm'), '重新校准后所有空间保持统一 WORLD_MM 框架')
+    assert.equal(zoneOf(current, 'G-A').mmPerSourceUnit, 1)
+    assert.ok(Math.abs(afterB.mmPerSourceUnit - 2) < 1e-6)
+    assert.ok(Math.abs(afterC.mmPerSourceUnit - 2) < 1e-6)
+
+    // 再次校准：此前撤销的 A 从旧比例 1 到新比例 8，其余空间从 2 到 8。
+    await page.getByRole('button', { name: '尺寸校准', exact: true }).click()
+    await page.getByTestId('calibration-bar').waitFor()
+    for (const point of [[500, 500], [1500, 500]]) {
+      const screen = await sourceScreenPoint(point)
+      await page.mouse.click(screen.x, screen.y)
+    }
+    await page.getByTestId('calibration-form').waitFor()
+    await page.getByLabel('校准参考长度（毫米）').fill('8000')
+    await page.getByRole('button', { name: '应用校准', exact: true }).click()
+    await waitDialog()
+    assert.equal(await page.getByTestId('geometry-guard-row').count(), 1, '第二次校准仅 A 仍有结构内容')
+    await clearZone('G-A')
+    const second = await state()
+    before['G-A'].forEach(([x, y], index) => {
+      assert.ok(Math.abs(zoneOf(second, 'G-A').polygon[index][0] - x * 8) < 0.01
+        && Math.abs(zoneOf(second, 'G-A').polygon[index][1] - y * 8) < 0.01, '此前撤销空间按自身旧比例换算到新全局比例')
+    })
+    for (const id of ['G-B', 'G-C']) {
+      before[id].forEach(([x, y], index) => {
+        assert.ok(Math.abs(zoneOf(second, id).polygon[index][0] - x * 8) < 0.01
+          && Math.abs(zoneOf(second, id).polygon[index][1] - y * 8) < 0.01, id + ' 最终回到源坐标的八倍，首次浮点误差不被二次放大')
+      })
+    }
+    assert.ok(Math.abs(second.floorPlan.unitResolution.mmPerUnit - 8) < 1e-6)
+    assert.ok(second.zones.every(zone => Math.abs(zone.mmPerSourceUnit - 8) < 1e-6 && zone.reviewUnit === 'mm'))
+  }
+
+  // 6. 首次校准：任何源坐标空间选择撤销都整单拒绝，避免混合 SOURCE_PAGE / WORLD_MM。
+  {
+    await openFloorScenario({ ...floorSource, unitResolution: { canonicalUnit: 'px', confirmed: false } })
+    await injectFloorContent()
+    const baseline = await state()
+    const transactionCount = cartTransactions.length
+    await page.getByRole('button', { name: '尺寸校准', exact: true }).click()
+    await page.getByTestId('calibration-bar').waitFor()
+    for (const point of [[500, 500], [1500, 500]]) {
+      const screen = await sourceScreenPoint(point)
+      await page.mouse.click(screen.x, screen.y)
+    }
+    await page.getByTestId('calibration-form').waitFor()
+    await page.getByLabel('校准参考长度（毫米）').fill('2000')
+    await page.getByRole('button', { name: '应用校准', exact: true }).click()
+    await waitDialog()
+    await page.getByTestId('geometry-guard-undo-G-A').click()
+    await page.getByTestId('geometry-guard-clear-G-B').click()
+    await dialogGone()
+    await page.locator('.review-toast').getByText('首次校准必须统一应用到全部空间', { exact: false }).waitFor()
+    const current = await state()
+    assert.deepEqual(current.objects, baseline.objects, '首次校准存在撤销行时所有空间几何与对象保持不变')
+    assert.deepEqual(current.cart, baseline.cart)
+    assert.equal(current.floorPlan.unitResolution.canonicalUnit, 'px')
+    assert.ok(current.zones.every(zone => zone.reviewUnit === 'source'))
+    assert.equal(cartTransactions.length, transactionCount, '坐标框架冲突不得提交清空事务')
+    await page.getByTestId('cancel-calibration').click()
+  }
+
+  // 7. 旧 exclusions 禁放区加载时迁移为建筑禁放区，同样触发拦截，清空后保留其他排版偏好。
+  {
+    const roomA = savedRoom('A', '空间A', 0)
+    roomA.layoutPreferences = { targetSeats: 2, exclusions: [{ id: 'LEGACY-EXCLUSION', x: 500, y: 500, w: 400, h: 300 }] }
+    await openSavedScenario(() => ({ objects: [roomA], cart: [] }))
+    await choose('空间A')
+    await page.locator('.space-label-editable').click()
+    const form = page.getByTestId('label-inline')
+    await form.getByLabel('画布空间宽度（毫米）').fill('3500')
+    await form.getByRole('button', { name: '保存', exact: true }).click()
+    await waitDialog()
+    assert.match(await page.getByTestId('geometry-guard-content-A').innerText(), /禁放区 1/)
+    await clearZone('A')
+    const current = await state()
+    assert.equal(zoneOf(current, 'A').actualWidthMm, 3500)
+    assert.deepEqual(zoneOf(current, 'A').layoutPreferences, { targetSeats: 2 })
+  }
+
+  // 8. 共享行已只被 B 家具引用：清空原属 A 时仅改挂也必须提交。
+  {
+    const roomA = savedRoom('A', '空间A', 0)
+    const roomB = savedRoom('B', '空间B', 5000)
+    const sharedB = furniture('F-SHARED-B', 'B', 6200, 1200, { productId: 'P-SHARED', productSelection: selection('P-SHARED', 'L-SHARED') })
+    await openSavedScenario(() => ({ objects: [roomA, roomB, sharedB], cart: [cartDto('L-SHARED', 'P-SHARED', 1, 'A', '空间A')] }))
+    await choose('空间A')
+    await page.locator('.space-label-editable').click()
+    const form = page.getByTestId('label-inline')
+    await form.getByLabel('画布空间宽度（毫米）').fill('3500')
+    await form.getByRole('button', { name: '保存', exact: true }).click()
+    await waitDialog()
+    assert.match(await page.getByTestId('geometry-guard-content-A').innerText(), /购物车 1 行/)
+    await clearZone('A')
+    const current = await state()
+    assert.deepEqual(current.cart.map(row => [row.id, row.zoneId, row.zoneName, row.qty]), [['L-SHARED', 'B', '空间B', 1]])
+    assert.deepEqual(serverCart.map(row => [row.lineId, row.zoneId, row.zoneName, row.qty]), [['L-SHARED', 'B', '空间B', 1]], '仅归属变化也同步到服务端')
+    assert.equal(furnitureOf(current, 'B')[0].productSelection.cartLineId, 'L-SHARED')
+  }
+
+  // 9. 事务失败：不清空本地对象、不写服务端，也不显示清空成功。
+  {
+    const roomA = savedRoom('A', '空间A', 0)
+    const content = richZoneContent(roomA, 'P-A', 'L-A', 'N-A')
+    await openSavedScenario(() => ({ objects: [roomA, ...content.objects], cart: content.cart }))
+    await choose('空间A')
+    const baseline = await state()
+    const beforeServerCart = structuredClone(serverCart)
+    const beforeServerObjects = structuredClone(canvas.objects)
+    await page.locator('.space-label-editable').click()
+    const form = page.getByTestId('label-inline')
+    await form.getByLabel('画布空间宽度（毫米）').fill('3500')
+    await form.getByRole('button', { name: '保存', exact: true }).click()
+    await waitDialog()
+    failNextCartTransaction = true
+    await clearZone('A')
+    await page.locator('.review-toast').getByText('清空内容未保存', { exact: false }).waitFor()
+    const current = await state()
+    assert.equal(furnitureOf(current, 'A').length, 1, '事务失败不清空本地家具')
+    assert.deepEqual(zoneOf(current, 'A').obstacles, zoneOf(baseline, 'A').obstacles)
+    assert.equal(zoneOf(current, 'A').actualWidthMm, 3500, '几何修改保留为可恢复的本地草稿')
+    assert.ok(current.syncError, '事务失败保留明确保存错误')
+    assert.deepEqual(serverCart, beforeServerCart, '失败事务不改变服务端购物车')
+    assert.deepEqual(canvas.objects, beforeServerObjects, '失败事务不改变服务端画布')
   }
 
   assert.deepEqual(pageErrors, [], '拦截流程无页面异常')

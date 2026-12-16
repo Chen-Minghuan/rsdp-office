@@ -35,7 +35,7 @@ export function planCartLineReduction(cart: CartItem[], items: FurnitureObject[]
 interface ZoneLineContext {
   furnitureByLine: Map<string, FurnitureObject[]>
   zones: Map<string, ZoneObject>
-  affectedRows: Map<string, CartItem[]>
+  affectedRows: Map<string, CartItem>
 }
 
 /** 收集家具对购物车行的引用以及受影响行（所属空间或引用家具位于待清理空间）。 */

@@ -42,7 +42,7 @@ corner.obstacles = [cornerDoor]
 const desk = zone => ({ id: 'DESK-' + zone.id, zoneId: zone.id, kind: 'furniture', x: zone.x + 1500, y: zone.y + 1300,
   w: 1200, h: 600, rotation: 0, label: '办公桌', furnitureTemplateId: 'desk-straight', layoutConfirmed: true })
 let canvas = { projectId: floorId, revision: 10, mode: 'overview', designZoneId: null, files: [], blank: false,
-  objects: [target, neighbor, slope, corner, desk(target), desk(neighbor)] }
+  objects: [target, neighbor, slope, corner, desk(target), desk(neighbor)], schemeToken: 'geometry-scheme' }
 let browser
 try {
   for (let attempt = 0; ; attempt++) {
@@ -58,6 +58,11 @@ try {
     const path = new URL(request.url()).pathname
     const ok = data => route.fulfill({ json: { code: 200, data } })
     if (path === '/api/v1/office/projects') return ok([{ projectId, name: '建筑几何回归', floors: [{ projectId, floorId, name: '1F' }] }])
+    if (path.endsWith('/canvas/cart-transaction') && request.method() === 'PUT') {
+      const body = request.postDataJSON()
+      canvas = { ...body.canvas, projectId: floorId, schemeToken: body.canvas.schemeToken || 'geometry-scheme' }
+      return ok({ canvas, cart: [] })
+    }
     if (path.endsWith('/canvas')) {
       if (request.method() === 'PUT') canvas = { ...canvas, ...request.postDataJSON() }
       return ok(canvas)
@@ -91,7 +96,8 @@ try {
   }
   await page.keyboard.press('Enter')
   await page.getByTestId('column-cutout-drafts').waitFor()
-  const cutSave = page.waitForRequest(request => request.method() === 'PUT' && request.postDataJSON()?.objects?.some(item => item.id === 'A' && JSON.stringify(item.polygon) !== JSON.stringify(target.polygon)))
+  const cutSave = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/canvas/cart-transaction')
+    && request.postDataJSON()?.canvas?.objects?.some(item => item.id === 'A' && JSON.stringify(item.polygon) !== JSON.stringify(target.polygon)))
   await page.getByTestId('apply-column-cutout').click()
   await page.getByTestId('geometry-guard-dialog').waitFor()
   assert.equal(await page.getByTestId('geometry-guard-row').count(), 1, '仅列出受剔除影响且有结构对象的空间 A')
@@ -101,7 +107,7 @@ try {
   await cutSave
   assert.notDeepEqual((await object('A')).polygon, target.polygon)
   assert.equal(await object('DESK-A'), undefined, '选择清空后应用剔除并移除 A 空间家具')
-  assert.deepEqual(await object('B'), neighborBefore, '未裁剪邻室的几何与复核凭据保持完整')
+  assert.deepEqual(JSON.parse(JSON.stringify(await object('B'))), JSON.parse(JSON.stringify(neighborBefore)), '未裁剪邻室的几何与复核凭据保持完整')
   assert.equal((await object('DESK-B')).layoutConfirmed, true, '20 mm 容差内重叠的邻室排版保持确认')
 
   const openRoom = async id => {

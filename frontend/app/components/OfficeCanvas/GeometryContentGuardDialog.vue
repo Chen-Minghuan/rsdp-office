@@ -1,16 +1,6 @@
 <script setup lang="ts">
-import type { ZoneStructuralContent } from '~/utils/spatial/zoneContent'
+import type { GeometryGuardDecision, GeometryGuardRow } from '~/utils/spatial/zoneContent'
 import type { SpatialObstacleKind } from '~/types/spatial'
-
-interface GeometryGuardRow {
-  zoneId: string
-  zoneName: string
-  content: ZoneStructuralContent
-  /** 合并等操作补充说明，例如被并入空间名称。 */
-  note?: string
-}
-
-type GeometryGuardDecision = 'undo' | 'clear'
 
 const props = defineProps<{
   title: string
@@ -34,7 +24,7 @@ const OBSTACLE_LABELS: Array<[SpatialObstacleKind, string]> = [
   ['OTHER', '其他障碍'],
 ]
 
-function contentParts(content: ZoneStructuralContent): string[] {
+function contentParts(content: GeometryGuardRow['content']): string[] {
   const parts: string[] = []
   if (content.furniture) parts.push(`家具 ${content.furniture} 件`)
   if (content.selectedProducts) parts.push(`已选商品 ${content.selectedProducts} 件`)
@@ -44,6 +34,7 @@ function contentParts(content: ZoneStructuralContent): string[] {
   }
   if (content.layoutRegions) parts.push(`泡泡区 ${content.layoutRegions}`)
   if (content.channels) parts.push(`通道 ${content.channels}`)
+  if (content.legacyExclusions) parts.push(`旧禁放区 ${content.legacyExclusions}`)
   if (content.facilities) parts.push(`设施 ${content.facilities}`)
   if (content.cartLines) parts.push(`购物车 ${content.cartLines} 行`)
   return parts

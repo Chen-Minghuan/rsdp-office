@@ -4,6 +4,7 @@ import { polygonBoundsMm } from '~/utils/floorPlan'
 export type Point = [number, number]
 export type ZoneTranslation = { dx: number; dy: number }
 
+// 仅吸收浮点加减误差的坐标比较容差：1e-6 个当前坐标单位（毫米场景即 1e-6 mm），不是业务几何容差。
 const EPSILON = 1e-6
 
 /**

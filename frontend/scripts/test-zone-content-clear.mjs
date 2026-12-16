@@ -77,9 +77,10 @@ const clone = value => JSON.parse(JSON.stringify(value))
   })
   assert.equal(content.layoutRegions, 1)
   assert.equal(content.channels, 2)
+  assert.equal(content.legacyExclusions, 1)
   assert.equal(content.facilities, 1)
   assert.equal(content.cartLines, 2, '自有行 L2 与被本空间家具引用的共享行 L1 去重计入')
-  assert.equal(content.total, 3 + 6 + 1 + 2 + 1 + 2)
+  assert.equal(content.total, 3 + 6 + 1 + 2 + 1 + 1 + 2)
   assert.equal(hasStructuralContent(content), true)
   const both = structuralContentForZones([z, z2], objects, cart)
   assert.equal(both.furniture, 4)
@@ -96,6 +97,15 @@ const clone = value => JSON.parse(JSON.stringify(value))
   assert.equal(empty.total, 0)
   assert.equal(empty.cartLines, 0)
   assert.equal(hasStructuralContent(empty), false, '只有批注/箭头/参考图/测距不触发拦截')
+
+  const legacyOnly = zone('Z4', {
+    obstacles: [], layoutRegions: [], facilities: [],
+    layoutPreferences: { targetSeats: 2, exclusions: [{ id: 'LEGACY-ONLY' }] },
+  })
+  const legacyContent = zoneStructuralContent(legacyOnly, [legacyOnly], [])
+  assert.equal(legacyContent.legacyExclusions, 1)
+  assert.equal(legacyContent.total, 1)
+  assert.equal(hasStructuralContent(legacyContent), true, '只有旧禁放区也必须触发拦截')
 }
 
 // 2. 清空补丁：仅移除结构字段与 channels/旧 exclusions，保留名称、轮廓、测距与其他排版偏好。
@@ -201,6 +211,18 @@ const clone = value => JSON.parse(JSON.stringify(value))
   const plan = planZoneContentClear([z1, z2], cart, ['Z1'], () => 'unused')
   assert.deepEqual(plan.removedFurniture, [])
   assert.deepEqual(plan.cart, [cart[1]])
+}
+
+// 6. 共享行已只被保留空间引用时，清空原属空间仍须改挂行归属。
+{
+  const z1 = zone('Z1', { obstacles: [], layoutRegions: [], facilities: [], layoutPreferences: {} })
+  const z2 = zone('Z2', { obstacles: [], layoutRegions: [], facilities: [], layoutPreferences: {} })
+  const objects = [z1, z2, furniture('F-B', 'Z2', 'P1', 'L-SHARED')]
+  const cart = [cartLine('L-SHARED', 1, 'Z1')]
+  const plan = planZoneContentClear(objects, cart, ['Z1'], () => 'unused')
+  assert.deepEqual(plan.removedFurniture, [])
+  assert.deepEqual(plan.cart.map(row => [row.id, row.zoneId, row.zoneName, row.qty]), [['L-SHARED', 'Z2', '空间Z2', 1]])
+  assert.equal(plan.objects.find(object => object.id === 'F-B').productSelection.cartLineId, 'L-SHARED')
 }
 
 console.log('test-zone-content-clear: all cases passed')

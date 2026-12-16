@@ -2210,10 +2210,12 @@ export const useOfficeStore = defineStore('office', {
         || referenceDistance <= 0 || lengthMm <= 0 || (!this.zones.length && !this.floorPlan)) return false
       const factor = lengthMm / referenceDistance
       const excluded = new Set(excludedZoneIds)
+      // 首次校准必须整稿从 SOURCE_PAGE 进入 WORLD_MM，不能留下部分源坐标空间。
+      if (excluded.size && this.zones.some(zone => zone.reviewUnit !== 'mm')) return false
       const drawing = this.files[0]
       const trace = drawing?.trace?.id === this.floorPlan?.analysisId ? drawing?.trace : undefined
       const prevScale = trace ? trace.mmPerSourceUnit ?? 1
-        : this.zones[0]?.mmPerSourceUnit || planScaleMm(this.floorPlan) || 1
+        : planScaleMm(this.floorPlan) || this.zones[0]?.mmPerSourceUnit || 1
       const nextScale = prevScale * factor
       if (!Number.isFinite(nextScale) || nextScale <= 0) return false
       this.objectUpdate(() => {
@@ -2235,15 +2237,16 @@ export const useOfficeStore = defineStore('office', {
           if (excluded.has(zone.id)) return
           const ring = zoneRing(zone)
           const oldZoneScale = zone.mmPerSourceUnit || 1
+          const zoneFactor = nextScale / oldZoneScale
           if (!zone.sourcePolygon) zone.sourcePolygon = ring.map(([x, y]) => [x / oldZoneScale, y / oldZoneScale])
-          zone.polygon = ring.map(([x, y]) => [x * factor, y * factor])
-          zone.obstacles?.forEach(obstacle => { obstacle.geometry.outer = obstacle.geometry.outer.map(([x, y]) => [x * factor, y * factor]) })
+          zone.polygon = ring.map(([x, y]) => [x * zoneFactor, y * zoneFactor])
+          zone.obstacles?.forEach(obstacle => { obstacle.geometry.outer = obstacle.geometry.outer.map(([x, y]) => [x * zoneFactor, y * zoneFactor]) })
           // 布置区/设施与障碍同比例换算（GEOM-016/018）；旧量测随几何变化清除。
-          zone.layoutRegions = zone.layoutRegions?.map(region => transformLayoutRegionGeometry(region, ([x, y]) => [x * factor, y * factor]))
-          zone.facilities?.forEach(facility => { facility.pointsMm = facility.pointsMm.map(([x, y]) => [x * factor, y * factor]) })
+          zone.layoutRegions = zone.layoutRegions?.map(region => transformLayoutRegionGeometry(region, ([x, y]) => [x * zoneFactor, y * zoneFactor]))
+          zone.facilities?.forEach(facility => { facility.pointsMm = facility.pointsMm.map(([x, y]) => [x * zoneFactor, y * zoneFactor]) })
           const bounds = polygonBoundsMm(zone.polygon)
           if (bounds) Object.assign(zone, { x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY, actualWidthMm: bounds.maxX - bounds.minX, actualDepthMm: bounds.maxY - bounds.minY })
-          zone.mmPerSourceUnit = trace ? nextScale : oldZoneScale * factor
+          zone.mmPerSourceUnit = nextScale
           zone.reviewUnit = 'mm'
           zone.pixelToMeter = 0.001
           zone.confirmed = false
@@ -2619,8 +2622,8 @@ export const useOfficeStore = defineStore('office', {
     },
 
     /** 清空空间内的结构类对象（家具/选购行、障碍、布置区、通道、设施），保留批注/参考图等非结构内容。
-     *  一次 objectUpdate 原子提交，并同步服务端购物车行。 */
-    clearZoneObjects(zoneIds: string | string[]) {
+     *  与紧随其前的几何修改共用一次画布/购物车事务及一条撤销历史。 */
+    async clearZoneObjects(zoneIds: string | string[]) {
       if (!canEditFloor(this.workspaceId) || this.canvasCartBusy) return false
       const ids = new Set(Array.isArray(zoneIds) ? zoneIds : [zoneIds])
       const targets = this.zones.filter(zone => ids.has(zone.id))
@@ -2631,19 +2634,33 @@ export const useOfficeStore = defineStore('office', {
         !!zone.obstacles?.length || !!zone.layoutRegions?.length || !!zone.facilities?.length
         || !!zone.layoutPreferences?.channels?.length || !!zone.layoutPreferences?.exclusions?.length)
       const cartChanged = previousCart.length !== plan.cart.length
-        || plan.cart.some((line, index) => line.id !== previousCart[index].id || line.qty !== previousCart[index].qty)
+        || plan.cart.some((line, index) => line.id !== previousCart[index].id || line.qty !== previousCart[index].qty
+          || line.zoneId !== previousCart[index].zoneId || line.zoneName !== previousCart[index].zoneName)
       if (!plan.removedFurniture.length && !hasZoneStructure && !cartChanged) return false
-      const editedZoneId = targets.find(zone => plan.removedFurniture.some(item => item.zoneId === zone.id))?.id
-      this.objectUpdate(() => {
-        this.objects = plan.objects
-        this.cart = plan.cart
-        if (this.furniturePlacement && ids.has(this.furniturePlacement.zoneId)) this.furniturePlacement = null
-        if (this.furnitureClipboard && ids.has(this.furnitureClipboard.zoneId)) this.furnitureClipboard = null
-        if (this.channelPlacement && ids.has(this.channelPlacement.zoneId)) this.channelPlacement = null
-        if (this.channelClipboard && ids.has(this.channelClipboard.zoneId)) this.channelClipboard = null
-        if (editedZoneId) this.lastManualFurnitureEdit = { zoneId: editedZoneId, at: Date.now() }
+      const previousHistory = this.undoStack.at(-1)
+      let removedFurniture: FurnitureObject[] = []
+      const cleared = await this.commitCanvasCart(() => {
+        const snapshot = canvasHistorySnapshot(this)
+        const next = planZoneContentClear(snapshot.objects, snapshot.cart, ids, createUuid)
+        removedFurniture = next.removedFurniture
+        const target = { ...snapshot, objects: next.objects, cart: next.cart }
+        return { target, recordHistory: () => {
+          if (previousHistory && this.undoStack.at(-1) === previousHistory) {
+            const history = JSON.parse(previousHistory) as CanvasHistorySnapshot
+            this.undoStack[this.undoStack.length - 1] = JSON.stringify({ ...history, atomicCart: true })
+          } else {
+            pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
+          }
+          this.redoStack = []
+        } }
       })
-      void this.syncCartHistoryOnServer(previousCart)
+      if (!cleared) return false
+      if (this.furniturePlacement && ids.has(this.furniturePlacement.zoneId)) this.furniturePlacement = null
+      if (this.furnitureClipboard && ids.has(this.furnitureClipboard.zoneId)) this.furnitureClipboard = null
+      if (this.channelPlacement && ids.has(this.channelPlacement.zoneId)) this.channelPlacement = null
+      if (this.channelClipboard && ids.has(this.channelClipboard.zoneId)) this.channelClipboard = null
+      const editedZoneId = targets.find(zone => removedFurniture.some(item => item.zoneId === zone.id))?.id
+      if (editedZoneId) this.lastManualFurnitureEdit = { zoneId: editedZoneId, at: Date.now() }
       return true
     },
 

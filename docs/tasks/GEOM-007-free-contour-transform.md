@@ -49,3 +49,4 @@
 - `updateZonePolygon` 对纯平移轮廓调用 `utils/spatial/zoneTranslation.ts`：空间轮廓、家具（含商品引用）、障碍（柱/井道/禁放区/门洞净空/窗）、泡泡布置区（保留墙距量测）、设施、通道（含有限起止端点）、带 `zoneId` 的批注/箭头/参考图及测距自由点在同一 `objectUpdate` 历史记录内按同一位移移动；画布坐标直接平移，WORLD_MM Y 向上几何按 `reviewUnit` 取反 Y 增量，`sourcePolygon` 不变。缩放、顶点/边编辑、重描不触发内容平移。
 - 新增 `pnpm test:zone-translation` 与 `pnpm e2e:zone-move`（模拟 API 下拖动毫米空间并断言全部内容位移及一次撤销整体恢复）。`pnpm test:zone-translation`、`pnpm build`、`pnpm e2e:zone-move` 通过。
 - 空间列表警告抑制：`SpaceReview.vue` 在整体拖动（`operation === 'move'`）由 `zoneHasContent` 判定为有内容空间时向 `ReviewRoomList.vue` 传入 `suppress-warnings`，拖动期间不显示障碍相交/重叠等临时警告及“需修正”；松手后拖动状态清空且内容已随空间提交，空间列表恢复几何检查。`pnpm e2e:zone-move` 增加拖动中无警告/松手后无误报/真实越界障碍可再次触发警告的断言并通过。
+- 2026-12-16 评审补充：`EPSILON = 1e-6` 注释明确仅吸收浮点加减误差，毫米场景即 `1e-6 mm`，不是业务几何容差；`pnpm test:zone-translation` 新增 `5e-7` 接受、`2e-6` 拒绝的边界用例并通过。本轮 `pnpm e2e:zone-move`、前端构建、模拟工作流和冒烟通过；真实后端/数据库与人工业务验收未执行。
