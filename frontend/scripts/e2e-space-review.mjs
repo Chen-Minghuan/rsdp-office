@@ -409,7 +409,25 @@ try {
   const beforeTrace = (await stored()).objects
   await page.getByRole('button', { name: '沿墙重描轮廓', exact: true }).click()
   const outline = [[100, 100], [700, 100], [700, 500], [500, 500], [500, 550], [100, 550]]
-  for (const point of outline) {
+  const firstTracePoint = await sourceScreenPoint(outline[0])
+  await page.mouse.click(firstTracePoint.x, firstTracePoint.y)
+  const secondTracePoint = await sourceScreenPoint(outline[1])
+  await page.mouse.move(secondTracePoint.x, secondTracePoint.y + 4)
+  await page.getByTestId('trace-next-preview').waitFor()
+  assert.equal(await page.getByTestId('trace-next-preview').getAttribute('data-snap-axis'), 'horizontal', '重描下一点显示水平吸附辅助线')
+  assert.equal(await page.getByTestId('trace-vertical-guide').count(), 0, '水平吸附后无垂直分量')
+  await page.mouse.click(secondTracePoint.x, secondTracePoint.y + 4)
+  const thirdTracePoint = await sourceScreenPoint(outline[2])
+  await page.mouse.move(thirdTracePoint.x + 4, thirdTracePoint.y)
+  assert.equal(await page.getByTestId('trace-next-preview').getAttribute('data-snap-axis'), 'vertical', '重描下一点显示垂直吸附辅助线')
+  assert.equal(await page.getByTestId('trace-horizontal-guide').count(), 0, '垂直吸附后无水平分量')
+  await page.mouse.click(thirdTracePoint.x + 4, thirdTracePoint.y)
+  const diagonalTracePoint = await sourceScreenPoint([550, 450])
+  await page.mouse.move(diagonalTracePoint.x, diagonalTracePoint.y)
+  assert.equal(await page.getByTestId('trace-next-preview').getAttribute('data-snap-axis'), '', '斜向连线不错误吸轴')
+  assert.equal(await page.getByTestId('trace-horizontal-guide').count(), 1, '斜向显示水平投影')
+  assert.equal(await page.getByTestId('trace-vertical-guide').count(), 1, '斜向显示垂直投影')
+  for (const point of outline.slice(3)) {
     const screen = await sourceScreenPoint(point)
     await page.mouse.click(screen.x, screen.y)
   }
@@ -1112,6 +1130,8 @@ try {
     await page.locator('[data-testid="tool-subtract"]').click()
     await page.getByTestId('boolean-bar').getByText('按 Esc 或', { exact: true }).waitFor()
     await captureReview('exit-subtract')
+
+    await page.locator('[data-testid="subtract-mode-zones"]').click()
     await worldClick((boundsA.minX + boundsA.maxX) / 2, midAY)
     await page.getByTestId('boolean-bar').getByText('第 2/2 步：点击与', { exact: false }).waitFor()
     await page.locator('[data-testid="tool-subtract"]').click()
@@ -1134,6 +1154,7 @@ try {
     const cutter = zonesNow[zonesNow.length - 1]
     const cutterLeft = ringBounds(cutter.polygon).minX
     await page.locator('[data-testid="tool-subtract"]').click()
+    await page.locator('[data-testid="subtract-mode-zones"]').click()
     await worldClick(boundsA.minX + 150, midAY)
     await worldClick(boundsA.maxX + 300, midAY)
     await page.locator('.review-toast').getByText('裁掉与', { exact: false }).waitFor()
@@ -1162,6 +1183,101 @@ try {
     if (await sel.count() === 0) continue
     await sel.click()
     await page.locator('.review-rooms').getByRole('button', { name: '删除空间 ' + name, exact: true }).click()
+  }
+  // 干净画布上的多房间柱剔除：一个柱形跨共享墙，一次提交、一次撤销/恢复两个房间。
+  {
+    const base = (await stored()).objects.find(object => object.kind === 'zone' && object.name === '手动空间 4')
+    const bounds = ring => ({ minX: Math.min(...ring.map(p => p[0])), maxX: Math.max(...ring.map(p => p[0])), minY: Math.min(...ring.map(p => p[1])), maxY: Math.max(...ring.map(p => p[1])) })
+    const baseBounds = bounds(base.polygon)
+    const worldToClient = async (sx, sy) => {
+      const zone = (await stored()).objects.find(object => object.kind === 'zone' && object.polygon?.length >= 3)
+      const d = await page.locator(`svg[aria-label="空间核对画布"] [data-space-id="${zone.id}"] path`).first().getAttribute('d')
+      const svgBox = await page.locator('.space-review svg[aria-label="空间核对画布"]').first().boundingBox()
+      const pts = [...d.matchAll(/(-?[\d.]+),(-?[\d.]+)/g)].map(m => [Number(m[1]), Number(m[2])])
+      const world = zone.polygon.map(([x, y]) => [x, -y])
+      const sMinX = Math.min(...pts.map(p => p[0])), sMaxX = Math.max(...pts.map(p => p[0]))
+      const sMinY = Math.min(...pts.map(p => p[1])), sMaxY = Math.max(...pts.map(p => p[1]))
+      const wMinX = Math.min(...world.map(p => p[0])), wMaxX = Math.max(...world.map(p => p[0]))
+      const wMinY = Math.min(...world.map(p => p[1])), wMaxY = Math.max(...world.map(p => p[1]))
+      const kx = (sMaxX - sMinX) / (wMaxX - wMinX), ky = (sMaxY - sMinY) / (wMaxY - wMinY)
+      return { x: svgBox.x + sMinX + (sx - wMinX) * kx, y: svgBox.y + sMaxY - (-sy - wMinY) * ky }
+    }
+    const worldDrag = async (x1, y1, x2, y2) => {
+      const a = await worldToClient(x1, y1), b = await worldToClient(x2, y2)
+      await page.mouse.move(a.x, a.y); await page.mouse.down(); await page.mouse.move(b.x, b.y, { steps: 5 }); await page.mouse.up()
+    }
+    const worldClick = async (x, y) => { const point = await worldToClient(x, y); await page.mouse.click(point.x, point.y) }
+    await page.getByRole('button', { name: '画新空间', exact: true }).click()
+    await page.locator('[data-testid="sketch-shape-rect"]').click()
+    const neighborStart = Math.ceil(baseBounds.maxX / 100) * 100
+    await worldDrag(neighborStart, baseBounds.minY, neighborStart + 600, baseBounds.maxY)
+    const zones = (await stored()).objects.filter(object => object.kind === 'zone')
+    const neighbor = zones.find(zone => zone.id !== base.id)
+    const neighborBounds = bounds(neighbor.polygon)
+    assert.equal(neighborBounds.minX, neighborStart, '干净画布上准备好相邻房间')
+    await page.locator('[data-testid="tool-subtract"]').click()
+    await page.getByRole('button', { name: '画柱子剔除', exact: true }).waitFor()
+    assert.equal(await page.getByRole('button', { name: '完成此柱形', exact: true }).count(), 0, '点击起点或 Enter 已完成柱形，不重复显示完成按钮')
+    const cutTop = Math.min(baseBounds.minY, neighborBounds.minY) - 100
+    const cutLeft = baseBounds.maxX - 137.25, cutRight = neighborBounds.minX + 100, cutBottom = cutTop + 300
+    await worldClick(cutLeft, cutTop)
+    const columnHorizontal = await worldToClient(cutRight, cutTop)
+    await page.mouse.move(columnHorizontal.x, columnHorizontal.y + 4)
+    await page.getByTestId('trace-next-preview').waitFor()
+    assert.equal(await page.getByTestId('trace-next-preview').getAttribute('data-snap-axis'), 'horizontal', '柱形下一点显示水平吸附辅助线')
+    await page.mouse.click(columnHorizontal.x, columnHorizontal.y + 4)
+    const columnVertical = await worldToClient(cutRight, cutBottom)
+    await page.mouse.move(columnVertical.x + 4, columnVertical.y)
+    assert.equal(await page.getByTestId('trace-next-preview').getAttribute('data-snap-axis'), 'vertical', '柱形下一点显示垂直吸附辅助线')
+    await page.mouse.click(columnVertical.x + 4, columnVertical.y)
+    await worldClick(cutLeft, cutBottom)
+    const columnDiagonal = await worldToClient(cutLeft + 100, cutTop + 100)
+    await page.mouse.move(columnDiagonal.x, columnDiagonal.y)
+    assert.equal(await page.getByTestId('trace-next-preview').getAttribute('data-snap-axis'), '', '柱形斜向预览不吸轴')
+    assert.equal(await page.getByTestId('trace-horizontal-guide').count(), 1, '柱形斜向显示水平投影')
+    assert.equal(await page.getByTestId('trace-vertical-guide').count(), 1, '柱形斜向显示垂直投影')
+    assert.equal(await page.locator('[data-layer="trace"] > circle').count(), 4, '逐次点击生成四个精确连线顶点')
+    await page.keyboard.press('Control+z')
+    assert.equal(await page.locator('[data-layer="trace"] > circle').count(), 3, 'Ctrl+Z 撤回当前柱形的一个顶点')
+    await page.keyboard.press('Control+y')
+    assert.equal(await page.locator('[data-layer="trace"] > circle').count(), 4, 'Ctrl+Y 恢复当前柱形的顶点')
+    await page.keyboard.press('Enter')
+    assert.equal(await page.getByTestId('column-cutout-drafts').locator('path').count(), 1, 'Enter 完成当前柱形并保持范围')
+    await page.locator('[data-testid="apply-column-cutout"]').click()
+    await page.locator('.review-toast').waitFor()
+    assert.match(await page.locator('.review-toast').textContent(), /已从 2 个空间剔除相交区域/)
+    const zoneById = async id => (await stored()).objects.find(object => object.id === id)
+    const cutBase = await zoneById(base.id), cutNeighbor = await zoneById(neighbor.id)
+    assert.notDeepEqual(cutBase.polygon, base.polygon, '跨墙柱形剔除原房间')
+    assert.ok(cutBase.polygon.some(([x]) => Math.abs(x - cutLeft) < 0.001), '非整百点击坐标原样进入剔除结果，不在完成时自动取整')
+    assert.notDeepEqual(cutNeighbor.polygon, neighbor.polygon, '同一柱形同时剔除相邻房间')
+    await page.getByRole('button', { name: '撤销', exact: true }).click(); await page.waitForTimeout(200)
+    assert.deepEqual((await zoneById(base.id)).polygon, base.polygon, '一次撤销恢复原房间')
+    assert.deepEqual((await zoneById(neighbor.id)).polygon, neighbor.polygon, '同一撤销恢复相邻房间')
+    await page.getByRole('button', { name: '恢复', exact: true }).click(); await page.waitForTimeout(200)
+    assert.deepEqual((await zoneById(base.id)).polygon, cutBase.polygon, '一次恢复重新应用原房间')
+    assert.deepEqual((await zoneById(neighbor.id)).polygon, cutNeighbor.polygon, '同一恢复重新应用相邻房间')
+    await page.getByRole('button', { name: '撤销', exact: true }).click(); await page.waitForTimeout(200)
+    // 完全不相交的柱形：静默结束、不改轮廓，并保留此前一次剔除的恢复栈。
+    await page.locator('[data-testid="tool-subtract"]').click()
+    const missLeft = baseBounds.maxX + 10, missRight = neighborBounds.minX - 10
+    assert.ok(missRight - missLeft > 20, '使用两个房间之间的真实空隙绘制无交集柱形')
+    const missTop = Math.max(baseBounds.minY, neighborBounds.minY) + 100, missBottom = missTop + 200
+    for (const [x, y] of [[missLeft, missTop], [missRight, missTop], [missRight, missBottom], [missLeft, missBottom]]) await worldClick(x, y)
+    assert.equal(await page.locator('[data-layer="trace"] > circle').count(), 4, '无交集柱形的四次点击都落在有效画布内')
+    await page.keyboard.press('Enter')
+    await page.locator('[data-testid="apply-column-cutout"]').click()
+    await page.waitForTimeout(200)
+    assert.equal(await page.getByTestId('boolean-bar').count(), 0, '无交集提交应退出模式；页面状态：' + await page.locator('.review-toast').allTextContents() + ' / ' + await page.getByTestId('boolean-bar').allTextContents())
+    assert.equal(await page.locator('.review-toast').count(), 0, '整批无交集时不显示错误提示')
+    assert.deepEqual((await zoneById(base.id)).polygon, base.polygon, '无交集柱形不修改原房间')
+    assert.deepEqual((await zoneById(neighbor.id)).polygon, neighbor.polygon, '无交集柱形不修改相邻房间')
+    await page.getByRole('button', { name: '恢复', exact: true }).click(); await page.waitForTimeout(200)
+    assert.deepEqual((await zoneById(base.id)).polygon, cutBase.polygon, '无交集提交没有清空此前的恢复记录')
+    assert.deepEqual((await zoneById(neighbor.id)).polygon, cutNeighbor.polygon, '恢复记录仍是此前一次多房间剔除')
+    await page.getByRole('button', { name: '撤销', exact: true }).click(); await page.waitForTimeout(200)
+    await page.locator('.review-rooms').getByRole('button', { name: '删除空间 ' + neighbor.name, exact: true }).click()
+    await choose('手动空间 4')
   }
   // 窗标注（GEOM-015）：单空间焦点内沿墙拖出窗矩形；仅标注——不扣面积、不改轮廓、可撤销
   {

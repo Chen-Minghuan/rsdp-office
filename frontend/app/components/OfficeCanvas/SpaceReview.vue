@@ -12,6 +12,7 @@ import type { CameraTransform } from '~/utils/spatial/camera'
 import type { FloorPlanDrawingBounds } from '~/types/floorPlan'
 import type { ZoneObject } from '~/types/office'
 import { snapPointToAxisGuides, transformContour } from '~/utils/spatial/contourTransform'
+import { snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { ZONE_TYPES } from '~/utils/sample'
@@ -27,6 +28,8 @@ const { storageScope } = useAuth()
 const selectedId = ref<string | null>(store.activeZoneId)
 const focusedZoneId = ref<string | null>(null)
 const tool = ref('select'), temporaryPanning = ref(false), showAllSpaces = ref(false)
+const subtractMode = ref<'columns' | 'zones'>('columns')
+const columnCutting = computed(() => tool.value === 'subtract' && subtractMode.value === 'columns')
 /** GEOM-014 合并/剔除两步点选：第一项为保留/被裁剪空间。 */
 const booleanPicks = ref<string[]>([])
 const showUnderlay = ref(true), showOutline = ref(true), showDimensions = ref(true), showOriginal = ref(false)
@@ -62,6 +65,17 @@ const labelWidth = ref<number | null>(null), labelDepth = ref<number | null>(nul
 const sketchShape = ref<SketchShapeKind | 'poly'>('rect')
 const sketchAngle = ref(0)
 const sketchDrag = ref<{ start: { x: number; y: number }; current: { x: number; y: number } } | null>(null)
+type ReviewPoint = { x: number; y: number }
+const columnDrafts = ref<Array<Array<ReviewPoint>>>([])
+const columnDraftRedo = ref<Array<Array<ReviewPoint>>>([])
+const columnPoints = ref<ReviewPoint[]>([])
+const columnPointRedo = ref<ReviewPoint[]>([])
+const pointHover = ref<ReviewPoint | null>(null)
+/** 与 hxy/canvas-selection-clearances 一致：预览和落点共用屏幕 8px 的水平/垂直吸轴。 */
+function snapChainPoint(points: ReviewPoint[], point: ReviewPoint) {
+  const start = points.at(-1)
+  return start ? snapAxisPoint(start, point, 8 / camera.value.zoom).point : point
+}
 const showTemplate = ref(false)
 const entryMode = computed(() => route.query.entry as 'blank' | 'trace' | undefined)
 const traceGuideDismissed = ref(false)
@@ -119,8 +133,8 @@ const pointCollecting = computed(() => !!tracing.value || !!sketching.value || c
 // 轮廓拖动保留开始时的草稿，提交或取消后方可操作历史。
 const readOnly = computed(() => !!workspace.currentProject?.auditView)
 const historyBlocked = computed(() => readOnly.value || !!drag.value || !!tracing.value || !!sketching.value)
-const undoDisabled = computed(() => historyBlocked.value || !store.undoStack.length)
-const redoDisabled = computed(() => historyBlocked.value || !store.redoStack.length)
+const undoDisabled = computed(() => historyBlocked.value || (columnCutting.value ? !columnPoints.value.length && !columnDrafts.value.length && !store.undoStack.length : !store.undoStack.length))
+const redoDisabled = computed(() => historyBlocked.value || (columnCutting.value ? !columnPointRedo.value.length && !columnDraftRedo.value.length && !store.redoStack.length : !store.redoStack.length))
 watch(readOnly, value => {
   if (!value) return
   cancelCalibration()
@@ -288,6 +302,7 @@ async function onAdvanceLayout() {
 /** 页脚按钮的交互阻塞（校准/描边中）。 */
 const interactionBlocker = computed(() => {
   if (calibrating.value) return '正在两点校准：在底图上选两个端点并输入实际长度后即可继续'
+  if (columnCutting.value) return '请先完成或取消区域剔除'
   if (tracing.value || sketching.value) return '请先保存或取消当前描边/画区'
   if (drag.value || tool.value === 'merge' || tool.value === 'subtract') return '请先完成当前轮廓编辑'
   return null
@@ -416,9 +431,16 @@ const originalGeometries = computed(() => !showOriginal.value ? [] : store.zones
 const scaleWidth = computed(() => 2000 * camera.value.zoom)
 const zoomPercent = computed(() => Math.round(camera.value.zoom / fittedZoom.value * 100))
 
-watch(tool, value => {
+watch(tool, (value, previous) => {
   labelEditing.value = false
+  pointHover.value = null
   booleanPicks.value = []
+  if (previous === 'subtract' && value !== 'subtract') {
+    columnPoints.value = []
+    columnPointRedo.value = []
+    columnDrafts.value = []
+    columnDraftRedo.value = []
+  }
   if (value !== 'edit') { selectedVertex.value = null; axisGuides.value = null }
 })
 watch(selectedId, id => {
@@ -491,24 +513,34 @@ function setZoomPercent(percent: number) {
   if (Number.isFinite(percent)) zoom(fittedZoom.value * percent / 100 / camera.value.zoom)
 }
 function selectSpace(id: string) {
-  if (tracing.value) return
+  if (tracing.value || columnCutting.value) return
   if (tool.value === 'merge' || tool.value === 'subtract') { pickBooleanZone(id); return }
   discardRotatePreview()
   selectedId.value = id
 }
-/** GEOM-014 合并/剔除：两次点选两个空间后调用 store 布尔动作，失败给出具体原因且不改动数据。 */
+/** 合并与“空间相减”沿用两次点选；逐点柱形剔除在同一入口内作为另一种操作。 */
 function startBoolean(mode: 'merge' | 'subtract') {
-  if (readOnly.value || tool.value === mode) return
+  if (readOnly.value || (tool.value === mode && !columnCutting.value)) return
   notifyService.dismissScope('space-review')
   cancelCalibration()
   cancelTrace()
   if (sketching.value) cancelSketch()
   drag.value = null
   booleanPicks.value = []
+  columnPoints.value = []
+  columnPointRedo.value = []
+  columnDrafts.value = []
+  columnDraftRedo.value = []
+  if (mode === 'subtract') subtractMode.value = 'zones'
   tool.value = mode
 }
 function cancelBoolean() {
+  pointHover.value = null
   booleanPicks.value = []
+  columnPoints.value = []
+  columnPointRedo.value = []
+  columnDrafts.value = []
+  columnDraftRedo.value = []
   if (tool.value === 'merge' || tool.value === 'subtract') tool.value = 'select'
 }
 function exitEditMode() {
@@ -517,6 +549,83 @@ function exitEditMode() {
   axisGuides.value = null
   rotateDirty.value = false
   if (tool.value === 'edit') tool.value = 'select'
+}
+
+function startColumnCutout() {
+  if (readOnly.value || columnCutting.value) return
+  notifyService.dismissScope('space-review')
+  cancelCalibration()
+  cancelTrace()
+  if (sketching.value) cancelSketch()
+  drag.value = null
+  booleanPicks.value = []
+  subtractMode.value = 'columns'
+  tool.value = 'subtract'
+  columnDrafts.value = []
+  columnDraftRedo.value = []
+  columnPoints.value = []
+  columnPointRedo.value = []
+  focusedZoneId.value = null
+  showUnderlay.value = true
+  cameraTouched.value = false
+  nextTick(fit)
+}
+function cancelColumnCutout() {
+  pointHover.value = null
+  columnPoints.value = []
+  columnPointRedo.value = []
+  columnDrafts.value = []
+  columnDraftRedo.value = []
+  if (columnCutting.value) tool.value = 'select'
+}
+function finishColumnDraft() {
+  if (columnPoints.value.length < 3) { notify('当前柱形至少需要三个顶点，请继续点击连线'); return false }
+  const polygon = columnPoints.value.map((point): [number, number] => [point.x, calibrated.value ? -point.y : point.y])
+  const problem = ringProblem(polygon)
+  if (problem) { notify('柱形未闭合：' + problem); return false }
+  columnDrafts.value.push(columnPoints.value.map(point => ({ ...point })))
+  columnPoints.value = []
+  pointHover.value = null
+  columnPointRedo.value = []
+  columnDraftRedo.value = []
+  return true
+}
+function addColumnPoint(point: ReviewPoint) {
+  const first = columnPoints.value[0]
+  if (first && columnPoints.value.length >= 3 && Math.hypot(point.x - first.x, point.y - first.y) * camera.value.zoom < 8) {
+    finishColumnDraft()
+    return
+  }
+  const previous = columnPoints.value.at(-1)
+  const next = snapChainPoint(columnPoints.value, point)
+  if (previous && Math.hypot(next.x - previous.x, next.y - previous.y) * camera.value.zoom < 3) return
+  columnPoints.value.push({ ...next })
+  columnPointRedo.value = []
+  columnDraftRedo.value = []
+}
+function undoColumnDraft() {
+  pointHover.value = null
+  const point = columnPoints.value.pop()
+  if (point) { columnPointRedo.value.push(point); return }
+  const last = columnDrafts.value.pop()
+  if (last) columnDraftRedo.value.push(last)
+}
+function redoColumnDraft() {
+  pointHover.value = null
+  const draft = columnDraftRedo.value.pop()
+  if (draft) { columnDrafts.value.push(draft); return }
+  const point = columnPointRedo.value.pop()
+  if (point) columnPoints.value.push(point)
+}
+function applyColumnCutout() {
+  if (columnPoints.value.length && !finishColumnDraft()) return
+  if (!columnDrafts.value.length) return
+  const columns = columnDrafts.value.map(ring => ring.map((point): [number, number] => [point.x, calibrated.value ? -point.y : point.y]))
+  const result = store.cutColumnsFromZones(columns)
+  if ('problem' in result) { notify('剔除未应用：' + result.problem); return }
+  const zoneCount = result.zoneIds.length
+  cancelColumnCutout()
+  if (zoneCount) notify(`已从 ${zoneCount} 个空间剔除相交区域，可撤销或恢复`)
 }
 function booleanZoneName(id: string) {
   return store.zones.find(zone => zone.id === id)?.name || ''
@@ -579,6 +688,9 @@ function locateSpace(zoneId: string) {
 }
 function undoEdit() {
   if (readOnly.value) return
+
+  if (columnCutting.value && (columnPoints.value.length || columnDrafts.value.length)) { undoColumnDraft(); return }
+  columnDraftRedo.value = []
   drag.value = null
   selectedVertex.value = null
   axisGuides.value = null
@@ -586,6 +698,8 @@ function undoEdit() {
 }
 function redoEdit() {
   if (readOnly.value) return
+
+  if (columnCutting.value && (columnPointRedo.value.length || columnDraftRedo.value.length)) { redoColumnDraft(); return }
   drag.value = null
   selectedVertex.value = null
   axisGuides.value = null
@@ -657,16 +771,23 @@ function applyCalibrationInput() {
 }
 
 function pointerDown(point: { x: number; y: number }) {
+  pointHover.value = null
   if (drag.value && !drag.value.operation && drag.value.index >= 0 && !drag.value.start) drag.value.start = { ...point }
   discardRotatePreview()
   labelEditing.value = false
+  if (columnCutting.value) {
+    addColumnPoint(point)
+    return
+  }
   if (sketching.value && sketchShape.value !== 'poly') {
     sketchDrag.value = { start: point, current: point }
     return
   }
   if (tracing.value || sketching.value) {
-    const points = (tracing.value || sketching.value)!.points, previous = points.at(-1)
-    if (!previous || Math.hypot(point.x - previous.x, point.y - previous.y) * camera.value.zoom > 3) points.push(point)
+    const points = (tracing.value || sketching.value)!.points
+    const next = tracing.value ? snapChainPoint(points, point) : point
+    const previous = points.at(-1)
+    if (!previous || Math.hypot(next.x - previous.x, next.y - previous.y) * camera.value.zoom > 3) points.push(next)
     return
   }
   if (calibrating.value && calibrationPoints.value.length < 2) calibrationPoints.value.push(point)
@@ -678,6 +799,7 @@ function startTrace() {
   notifyService.dismissScope('space-review')
   cancelCalibration()
   drag.value = null
+  pointHover.value = null
   tool.value = 'trace'
   showUnderlay.value = true
   tracing.value = { zoneId: selected.value.id, points: [] }
@@ -706,6 +828,7 @@ function rotate90() {
 
 function cancelTrace() {
   tracing.value = null
+  pointHover.value = null
   if (tool.value === 'trace') tool.value = 'edit'
 }
 function applyTrace() {
@@ -853,6 +976,24 @@ function traceKey(event: KeyboardEvent) {
   }
   if (event.key === 'Escape' && tracing.value) { event.preventDefault(); cancelTrace(); return }
   if (event.key === 'Escape' && sketching.value) { event.preventDefault(); cancelSketch(); return }
+  if (event.key === 'Escape' && columnCutting.value) {
+    event.preventDefault()
+    if (columnPoints.value.length) { columnPoints.value = []; columnPointRedo.value = [] }
+    else cancelColumnCutout()
+    return
+  }
+  if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat && columnCutting.value) {
+    const target = event.target as HTMLElement | null
+    if (target?.closest('input, textarea, select, [contenteditable]')) return
+    event.preventDefault()
+    undoColumnDraft()
+    return
+  }
+  if (event.key === 'Enter' && columnCutting.value && columnPoints.value.length) {
+    const target = event.target as HTMLElement | null
+    if (!target?.closest('input, textarea, select, [contenteditable]')) { event.preventDefault(); finishColumnDraft() }
+    return
+  }
   // 逐点描 ≥3 点可按 Enter 保存（输入框聚焦时不拦截）
   if (event.key === 'Enter' && sketching.value && sketchShape.value === 'poly' && sketching.value.points.length >= 3) {
     const target = event.target as HTMLElement | null
@@ -881,7 +1022,7 @@ function traceKey(event: KeyboardEvent) {
   }
 }
 function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey }
-function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; labelEditing.value = false; shiftPressed.value = false; temporaryPanning.value = false }
+function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; labelEditing.value = false; shiftPressed.value = false; temporaryPanning.value = false }
 function startTransform(zoneId: string, operation: ContourOperation, point: ContourPoint) {
   if (readOnly.value || calibrating.value || tracing.value || sketching.value) return
   selectedVertex.value = null
@@ -905,6 +1046,12 @@ function selectVertex(zoneId: string, vertexId: string) {
 }
 function pointerMove(point: { x: number; y: number }) {
   axisGuides.value = null
+  if (tracing.value || columnCutting.value) {
+    const points = tracing.value?.points || columnPoints.value
+    pointHover.value = points.length ? snapChainPoint(points, point) : null
+    return
+  }
+  pointHover.value = null
   if (sketchDrag.value) { sketchDrag.value.current = point; return }
   if (!drag.value) return
   const draft = drag.value
@@ -1000,9 +1147,9 @@ const reviewTools = computed(() => {
     },
     {
       key: 'subtract', icon: 'subtractSpace', label: '剔除区域', active: tool.value === 'subtract' && !temporaryPanning.value,
-      disabled: calibrating.value || zones.value.length < 2, testId: 'tool-subtract',
-      hint: '先点击要裁剪的空间，再点击与它重叠且保持不变的空间。按 Esc 或点击 × 退出。',
-      activate: () => startBoolean('subtract'),
+      disabled: calibrating.value || !zones.value.length, testId: 'tool-subtract',
+      hint: '逐点绘制柱形，或切换为空间相减。按 Esc 或点击 × 退出。',
+      activate: () => { if (tool.value !== 'subtract') startColumnCutout() },
     },
     ...roomAnnotationTools,
   ]
@@ -1125,7 +1272,16 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
           </div>
         </div>
         <div v-if="tool === 'merge' || tool === 'subtract'" class="contour-edit-bar" data-testid="boolean-bar">
-          <span v-if="!booleanPicks.length">{{ tool === 'merge' ? '第 1/2 步：点击最终要保留的空间。第二个点选的空间将被并入并删除。' : '第 1/2 步：点击要裁剪的空间；下一步选择与它重叠的空间。' }}</span>
+          <span v-if="tool === 'subtract'" class="sketch-shapes" role="group" aria-label="剔除方式">
+            <button :class="{ active: columnCutting }" data-testid="subtract-mode-columns" @click="startColumnCutout">画柱子剔除</button>
+            <button :class="{ active: !columnCutting }" data-testid="subtract-mode-zones" :disabled="zones.length < 2" @click="startBoolean('subtract')">空间相减</button>
+          </span>
+          <template v-if="columnCutting">
+            <span>沿墙逐点点击连线，近水平/垂直自动吸轴并显示辅助线；点击起点或 Enter 完成当前柱形；已完成 {{ columnDrafts.length }} 个，当前 {{ columnPoints.length }} 点</span>
+            <button :disabled="!columnPoints.length && !columnDrafts.length" data-testid="column-cutout-undo-draft" @click="undoColumnDraft">撤回一点 / 柱形</button>
+            <button :disabled="!columnDrafts.length && !columnPoints.length" data-testid="apply-column-cutout" @click="applyColumnCutout">一键剔除（{{ columnDrafts.length + (columnPoints.length >= 3 ? 1 : 0) }}）</button>
+          </template>
+          <span v-else-if="!booleanPicks.length">{{ tool === 'merge' ? '第 1/2 步：点击最终要保留的空间。第二个点选的空间将被并入并删除。' : '第 1/2 步：点击要裁剪的空间；下一步选择与它重叠的空间。' }}</span>
           <span v-else-if="tool === 'merge'">第 2/2 步：点击要并入「{{ booleanZoneName(booleanPicks[0]) }}」的空间。该空间将被删除，家具与标注转入「{{ booleanZoneName(booleanPicks[0]) }}」。</span>
           <span v-else>第 2/2 步：点击与「{{ booleanZoneName(booleanPicks[0]) }}」重叠的空间。只裁掉「{{ booleanZoneName(booleanPicks[0]) }}」的重叠部分，后点的空间保持不变。</span>
           <div class="review-tool-exit">
@@ -1135,7 +1291,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
         </div>
         <div v-if="tool === 'edit' || tracing" class="contour-edit-bar" data-testid="edit-bar">
           <template v-if="tracing">
-            <span>正在重描「{{ selected?.name }}」：沿墙内侧依次点击转角，已选 {{ tracing.points.length }} 点</span>
+            <span>正在重描「{{ selected?.name }}」：沿墙内侧逐点点击，近水平或垂直时自动吸轴，已选 {{ tracing.points.length }} 点</span>
             <button :disabled="!tracing.points.length" @click="tracing.points.pop()">退回一点</button>
             <button :disabled="tracing.points.length < 3" @click="applyTrace">保存轮廓</button>
             <button type="button" class="review-cancel-x" title="放弃未保存的轮廓并退出重描" aria-label="放弃未保存的轮廓并退出重描" @click="cancelTrace">×</button>
@@ -1178,11 +1334,11 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
           </div>
           <span v-if="isExample" class="example-label">界面示例 · 演示几何</span>
           <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :problem-space-ids="problemSpaceIds"
-            :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching" :axis-guides="axisGuides" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview"
+            :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching || columnCutting" :axis-guides="axisGuides" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview || columnPoints" :trace-hover-active="!!tracing || columnCutting" :trace-hover="pointHover" :draft-rings="columnDrafts"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay || comparingOriginal" :show-outline="showOutline && !comparingOriginal"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="comparingOriginal ? [] : originalGeometries"
             @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
-            @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" />
+            @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointHover = null" />
           <NotifyHost :scope-ids="['space-review']" placement="canvas-center" />
           <div v-if="!imageReady && !sketching && (store.floorPlan || !zones.length)" class="missing-source-note">
             <template v-if="!store.floorPlan">
@@ -1214,7 +1370,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
           <div class="review-legend"><span><i class="category-swatch"></i>空间用途分区</span><span><i class="problem"></i>需修正 / 不可用</span><span><i class="selected"></i>当前选中</span></div>
           <div class="review-scale" v-if="calibrated && scaleWidth > 20 && scaleWidth < viewport.width / 2" :style="{ width: scaleWidth + 'px' }"><span>0</span><span>2 m</span><i :style="{ width: scaleWidth + 'px' }"></i></div>
           <div class="review-canvas-bottom">
-            <div v-if="!tracing" class="review-canvas-actions"><button @pointerdown="comparingOriginal = true" @pointerup="comparingOriginal = false" @pointerleave="comparingOriginal = false" @pointercancel="comparingOriginal = false" @keydown.space.prevent="comparingOriginal = true" @keyup.space="comparingOriginal = false" @blur="comparingOriginal = false">{{ store.floorPlan?.inputMode === 'manual' ? '按住对照模板' : '按住对照原图' }}</button><button v-if="!focusedZoneId" :disabled="!selectedId" @click="focusSelectedSpace">放大核对当前空间</button><button @click="showEverySpace">显示全部空间</button></div>
+            <div v-if="!tracing && !columnCutting" class="review-canvas-actions"><button @pointerdown="comparingOriginal = true" @pointerup="comparingOriginal = false" @pointerleave="comparingOriginal = false" @pointercancel="comparingOriginal = false" @keydown.space.prevent="comparingOriginal = true" @keyup.space="comparingOriginal = false" @blur="comparingOriginal = false">{{ store.floorPlan?.inputMode === 'manual' ? '按住对照模板' : '按住对照原图' }}</button><button v-if="!focusedZoneId" :disabled="!selectedId" @click="focusSelectedSpace">放大核对当前空间</button><button @click="showEverySpace">显示全部空间</button></div>
           </div>
         </div>
         <footer class="review-canvas-footer">

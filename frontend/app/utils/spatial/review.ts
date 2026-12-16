@@ -132,6 +132,25 @@ export function ringIntersectionArea(a: Array<[number, number]>, b: Array<[numbe
   return area
 }
 
+function segmentsTouch(a: number[], b: number[], c: number[], d: number[]) {
+  const epsilon = 0.001
+  const on = (p: number[], q: number[], r: number[]) => Math.abs(cross(p, q, r)) <= epsilon
+    && r[0] >= Math.min(p[0], q[0]) - epsilon && r[0] <= Math.max(p[0], q[0]) + epsilon
+    && r[1] >= Math.min(p[1], q[1]) - epsilon && r[1] <= Math.max(p[1], q[1]) + epsilon
+  return (cross(a, b, c) * cross(a, b, d) <= 0 && cross(c, d, a) * cross(c, d, b) <= 0)
+    && (on(a, b, c) || on(a, b, d) || on(c, d, a) || on(c, d, b)
+      || (cross(a, b, c) * cross(a, b, d) < 0 && cross(c, d, a) * cross(c, d, b) < 0))
+}
+
+/** 门洞挂在空间边界上：朝内开有面积重叠，朝外开与墙线接触；两者均合法。 */
+export function ringOverlapsOrTouchesBoundary(space: Array<[number, number]>, ring: Array<[number, number]>) {
+  if (ringsOverlap(space, ring)) return true
+  for (let i = 0; i < space.length; i++) for (let j = 0; j < ring.length; j++) {
+    if (segmentsTouch(space[i]!, space[(i + 1) % space.length]!, ring[j]!, ring[(j + 1) % ring.length]!)) return true
+  }
+  return false
+}
+
 /** Per-space geometry, obstacle, or cross-zone overlap errors (independent of global scale calibration). */
 export function zoneGeometryProblem(zone: ZoneObject, zones?: ZoneObject[]): string | null {
   const problem = ringProblem(zoneRing(zone))
@@ -142,7 +161,8 @@ export function zoneGeometryProblem(zone: ZoneObject, zones?: ZoneObject[]): str
     if (obstacle.spaceId !== zone.id || obstacle.geometry?.coordinateSystem !== 'WORLD_MM') return '建筑约束归属或坐标无效'
     const ring = obstacleRing(zone, obstacle)
     if (ringProblem(ring)) return '柱或禁放区轮廓无效'
-    if (!ringsOverlap(zoneRing(zone), ring)) return '柱或禁放区未与所属空间相交，请调整'
+    const attached = obstacle.kind === 'DOOR_CLEARANCE' ? ringOverlapsOrTouchesBoundary(zoneRing(zone), ring) : ringsOverlap(zoneRing(zone), ring)
+    if (!attached) return obstacle.kind === 'DOOR_CLEARANCE' ? '门洞净空未贴附所属空间墙线，请调整' : '柱或禁放区未与所属空间相交，请调整'
   }
   const solid = (zone.obstacles || []).filter(obstacle => obstacle.excludesFloorArea)
   for (let i = 0; i < solid.length; i++) for (let j = i + 1; j < solid.length; j++) if (ringsOverlap(obstacleRing(zone, solid[i]), obstacleRing(zone, solid[j]))) return '实体障碍占地重叠，请合并或调整'

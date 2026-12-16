@@ -1,5 +1,5 @@
 import polygonClipping from 'polygon-clipping'
-import { ringProblem } from './review'
+import { ringProblem, ringsOverlap } from './review'
 
 /**
  * GEOM-014 空间轮廓布尔运算（合并/剔除）。
@@ -55,4 +55,36 @@ export function subtractRings(a: Array<[number, number]>, b: Array<[number, numb
     split: '剔除会把空间分成互不相连的多块，当前空间轮廓不支持',
     hole: '剔除区域完全在空间内部会形成孔洞：请改用「禁放区」标注该区域，或将剔除范围延伸到空间边缘',
   })
+}
+
+/** 批量剔除柱形：按当前剩余轮廓逐项判断，无交集直接跳过；有效项全部成功才返回最终轮廓。 */
+export function subtractColumnsFromRing(source: Array<[number, number]>, columns: Array<Array<[number, number]>>): RingBooleanResult {
+  if (!columns.length) return { problem: '请先绘制要剔除的柱形' }
+  let ring = source.map(([x, y]): [number, number] => [x, y])
+  for (let index = 0; index < columns.length; index++) {
+    const column = columns[index]!
+    if (!ringsOverlap(ring, column)) continue
+    const result = subtractRings(ring, column)
+    if ('problem' in result) return { problem: `第 ${index + 1} 个柱形：${result.problem}` }
+    ring = result.ring
+  }
+  return { ring }
+}
+
+/** 多房间共享同一批柱形：无交集一律忽略；没有实际变化返回空修改集，有效房间任一项失败则整批不修改。 */
+export function planColumnCutouts(
+  zones: Array<{ id: string, name: string, polygon?: Array<[number, number]> }>,
+  columns: Array<Array<[number, number]>>,
+): { changes: Array<{ zoneId: string, ring: Array<[number, number]> }> } | { problem: string } {
+  if (!columns.length) return { problem: '请先绘制要剔除的柱形' }
+  const changes: Array<{ zoneId: string, ring: Array<[number, number]> }> = []
+  for (const zone of zones) {
+    if (!zone.polygon?.length) continue
+    const overlapping = columns.filter(column => ringsOverlap(zone.polygon!, column))
+    if (!overlapping.length) continue
+    const result = subtractColumnsFromRing(zone.polygon, overlapping)
+    if ('problem' in result) return { problem: `「${zone.name}」${result.problem}` }
+    changes.push({ zoneId: zone.id, ring: result.ring })
+  }
+  return { changes }
 }
