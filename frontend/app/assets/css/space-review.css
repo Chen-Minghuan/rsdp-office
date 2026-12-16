@@ -209,6 +209,7 @@
 .review-result-overlay { position:relative; z-index:7; flex:none; height:0; }
 .review-result-host { position:absolute; top:0; left:50%; transform:translateX(-50%); width:min(760px, calc(100% - 24px)); }
 
+.measure-readout { position:absolute; z-index:3; transform:translate(-50%,-50%); padding:7px 12px; border:1px solid #bcd6cd; border-radius:7px; background:#f4faf7f2; color:#0f766e; font-size:12px; font-weight:600; white-space:nowrap; pointer-events:none; }
 .missing-source-note { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:310px; background:#fffcf4f5; padding:20px; border:1px solid #eadcbc; border-radius:10px; color:#9a855e; font-size:12px; line-height:1.8; text-align:center; }
 .missing-source-note p { font-size:11px; }
 .missing-source-note a { color:#9e7348; }
@@ -297,6 +298,7 @@
 .contour-edit-bar .sketch-shapes { flex:0 0 auto; min-width:0; display:flex; gap:4px; }
 .contour-edit-bar .sketch-shapes button.active { color:var(--color-accent-ink); border-color:var(--color-accent); background:var(--color-accent-tint); font-weight:600; }
 .contour-edit-bar button:disabled { opacity:0.45; cursor:default; }
+.contour-edit-bar.measure-operation-bar.error { background:#fdf3ee; color:#b04a35; border-color:#e4b7a8; }
 .label-inline { min-width:190px; }
 .label-inline select { border:1px solid #dedfd3; padding:4px; border-radius:5px; background:#fff; font-size:11px; color:#5c6558; }
 .space-label-editable { cursor:pointer; }

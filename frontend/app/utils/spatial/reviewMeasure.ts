@@ -24,3 +24,14 @@ export function measureAxis(a: MeasurePoint, b: MeasurePoint): MeasureAxis {
   if (dy < 1e-6 && dx >= 1e-6) return 'horizontal'
   return null
 }
+
+function mm(value: number): string {
+  return Math.round(value).toLocaleString()
+}
+
+/** 读数：吸轴时给单向长度，斜向给宽深分量与斜距。 */
+export function measureText(a: MeasurePoint, b: MeasurePoint): string {
+  const width = Math.abs(b.x - a.x), depth = Math.abs(b.y - a.y)
+  const length = Math.hypot(width, depth)
+  return measureAxis(a, b) ? `${mm(length)} mm` : `宽 ${mm(width)} × 深 ${mm(depth)} mm · 斜距 ${mm(length)} mm`
+}

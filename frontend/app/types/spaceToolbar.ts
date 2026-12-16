@@ -15,6 +15,8 @@ export interface SpaceToolbarPointerTool {
   icon: string
   label: string
   active?: boolean
+  pressed?: boolean
+  testId?: string
   hint?: string
   activate: () => void
 }
