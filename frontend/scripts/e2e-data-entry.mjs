@@ -41,6 +41,10 @@ try {
     if (path === '/api/v1/office/local-products') {
       return respond({ canWrite: true, products: [], hasMore: false, onCount: 0, offCount: 0 })
     }
+    if (path === '/api/v1/products/capabilities') return respond({ managed: true })
+    if (path === '/api/v1/products/page') return respond({ rows: [], total: 0, catalogTotal: 0, activeTotal: 0, page: 1, size: 20 })
+    if (path === '/api/v1/products/browse') return respond({ rows: [], total: 0, catalogTotal: 0, localTotal: 0, canManageLocal: true })
+    if (path === '/api/v1/products/browse/facets') return respond({ categories: [], colors: [], tags: [], suppliers: [], priceBands: [] })
     return respond([])
   })
 
@@ -70,9 +74,13 @@ try {
   await page.getByLabel('密码', { exact: true }).fill('secret1')
   await page.getByRole('button', { name: '登录', exact: true }).click()
   const checkEntry = async () => {
-    await page.waitForURL(baseUrl + '/products/local')
-    await page.getByRole('button', { name: '新增商品' }).waitFor()
-    await page.getByTestId('user-session').getByText('数据录入员', { exact: true }).waitFor()
+    await page.waitForURL(baseUrl + '/products')
+    await page.getByRole('link', { name: '管理本地商品', exact: true }).waitFor()
+    await page.getByTestId('user-session').getByText('录入员甲', { exact: true }).waitFor()
+    const nav = page.getByRole('navigation', { name: '主导航' })
+    assert.deepEqual(await nav.getByRole('link').evaluateAll(elements => elements.map(element => element.textContent.trim())), ['产品库'])
+    assert.equal(await page.getByTestId('workspace-topbar').getByText('商品录入', { exact: true }).count(), 0,
+      '数据录入员顶部导航不再单独提供商品录入按钮')
     assert.doesNotMatch(await page.locator('body').innerText(), /项目工作台|项目与楼层|报价管理|商品报价|经销区管理|经销区监管|小组管理/)
   }
   await checkEntry()

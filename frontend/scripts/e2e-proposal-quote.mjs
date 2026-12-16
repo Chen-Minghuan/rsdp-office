@@ -463,7 +463,7 @@ try {
   await page.waitForFunction(() => window.priceSource.closed)
 
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('项目清单 UI 通过：历史小计、SSE 更新与重连、跨日与前台核价、楼层切换、数量输入、失败重试、移除及 CSV 确认绑定。API 全部模拟。')
+  console.log('全案清单 UI 通过：历史小计、SSE 更新与重连、跨日与前台核价、楼层切换、数量输入、失败重试、移除及 CSV 确认绑定。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill()

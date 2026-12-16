@@ -128,7 +128,7 @@ try {
   await detail.getByRole('button', { name: '空间已确认', exact: true }).waitFor()
   scheme = { ...scheme, confirmedSlot: 'B' }
   await page.goto(`${baseUrl}/canvas?floorId=${floorId}&mode=design&view=products&zoneId=${target.id}`)
-  await page.getByText('已确认使用 Plan B，请在项目清单取消确认后切换。', { exact: true }).waitFor()
+  await page.getByText('已确认使用 Plan B，请在全案清单取消确认后切换。', { exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: 'Plan A', exact: true }).isDisabled(), true)
   assert.equal(await page.getByRole('button', { name: 'Plan B', exact: true }).isDisabled(), true)
   await page.getByTestId('exit-room').click()

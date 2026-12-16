@@ -479,6 +479,10 @@ await context.route('**/api/v1/**', async route => {
 async function heading(text) {
   await page.getByRole('heading', { name: text, exact: true }).waitFor()
 }
+async function openImportRecords() {
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/products/import-records'))
+  await page.waitForURL(url => url.pathname === '/products/import-records')
+}
 
 const productCards = () => page.getByRole('list', { name: '商品卡片列表' }).getByRole('listitem')
 const mainNav = page.getByRole('navigation', { name: '主导航' })
@@ -1169,9 +1173,9 @@ try {
   await page.getByTestId('mode-tab-manual').click()
   await page.getByTestId('start-hand-drawing').waitFor()
   assert.equal(await page.getByRole('button', { name: '恢复演示示例', exact: true }).count(), 0, '图纸页不提供恢复演示入口')
-  assert.deepEqual(await mainNav.getByRole('link').allTextContents(), ['项目工作台', '产品库', '空间设计', '产品选型', '项目清单'])
-  const overviewStep = mainNav.getByRole('link', { name: '空间设计', exact: true })
-  const schemeLink = mainNav.getByRole('link', { name: '产品选型', exact: true })
+  assert.deepEqual(await mainNav.getByRole('link').allTextContents(), ['产品库', '项目工作台', '空间编辑', '提案册', '全案清单'])
+  const overviewStep = mainNav.getByRole('link', { name: '空间编辑', exact: true })
+  const schemeLink = mainNav.getByRole('link', { name: '空间编辑', exact: true })
   await overviewStep.click()
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   assert.equal(await overviewStep.getAttribute('aria-current'), 'page')
@@ -1321,7 +1325,6 @@ try {
   await page.getByRole('link', { name: new RegExp(localProduct.name) }).first().waitFor()
   assert.deepEqual(localListQueries.at(-1), { page: 1, search: localProduct.factoryCode })
 
-  const importRecordsLink = page.getByRole('link', { name: '导入记录', exact: true })
   const currentLocalProduct = localList.getByRole('link', { name: new RegExp(localProduct.name) })
   // 详情跳转的编辑入口和导入记录的导入入口都会重新挂载列表组件。
   localListHasMore = true
@@ -1339,7 +1342,7 @@ try {
     assert.deepEqual(localListQueries.at(-1), { page: 2, search: localProduct.factoryCode })
   }
   await assertRestoredLocalQuery()
-  await importRecordsLink.click()
+  await openImportRecords()
   await heading('导入记录')
   await page.getByRole('link', { name: '导入 Excel', exact: true }).click()
   await heading('Excel 商品导入')
@@ -1349,7 +1352,7 @@ try {
   await localList.getByRole('button', { name: '上架（1）', exact: true }).click()
   await currentLocalProduct.waitFor()
 
-  await importRecordsLink.click()
+  await openImportRecords()
   await heading('导入记录')
   refreshedLocalName = `${localProduct.name} 已更新`
   await page.goBack()
@@ -1359,7 +1362,7 @@ try {
 
   // 普通 HTTP 与业务 401 均应在身份核对等待期间清理同账号缓存。
   for (const status of [401, 200]) {
-    await importRecordsLink.click()
+    await openImportRecords()
     await heading('导入记录')
     let releaseList, releaseSessionCheck
     localListDenial = {
@@ -1383,7 +1386,7 @@ try {
     await currentLocalProduct.waitFor()
   }
 
-  await importRecordsLink.click()
+  await openImportRecords()
   await heading('导入记录')
   currentUserId = 'MOCK-USER-B'
   await page.goBack()
@@ -1394,7 +1397,7 @@ try {
   currentUserId = 'MOCK-USER'
   refreshedLocalName = ''
 
-  await page.getByRole('link', { name: '导入记录', exact: true }).click()
+  await openImportRecords()
   await heading('导入记录')
   await page.getByText(localImport.fileName, { exact: true }).waitFor()
   await page.getByText('3.00 MB', { exact: true }).waitFor()
@@ -1689,7 +1692,7 @@ try {
   await catalogFavorites.waitFor()
   assert.equal(await collectionToggle.getAttribute('aria-expanded'), 'true')
   await page.getByRole('button', { name: '项目侧栏', exact: true }).click()
-  await page.getByRole('link', { name: '导入记录', exact: true }).click()
+  await openImportRecords()
   await heading('导入记录')
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
 
