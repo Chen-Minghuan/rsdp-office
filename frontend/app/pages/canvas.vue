@@ -335,7 +335,16 @@ const drawing = computed(() => store.files[0])
 const legacyZoneAnalysisId = computed(() => store.zones.find(zone => zone.sourceAnalysisId)?.sourceAnalysisId)
 const canvasMatchesDrawing = computed(() => drawingMatchesPlan(drawing.value, store.floorPlan)
   || (drawing.value?.mock && !!analysisIdFromQuery.value && analysisIdFromQuery.value === store.floorPlan?.analysisId))
+// 总览重新识别只生成待核对结果；没有显式 analysisId 时，进入画布不得借恢复流程覆盖已有设计。
+const protectedUnappliedDrawing = computed(() => {
+  const current = drawing.value
+  const id = current?.analysisId
+  return !!current?.drawingId && !!id && current.appliedAnalysisId !== id
+    && !analysisIdFromQuery.value && !canvasMatchesDrawing.value
+    && (store.objects.length > 0 || !!store.floorPlan || store.blank)
+})
 const targetAnalysisId = computed(() => {
+  if (protectedUnappliedDrawing.value) return undefined
   if (store.floorPlan?.inputMode === 'manual' && store.floorPlan.analysisId.startsWith('TRACE-') && canvasMatchesDrawing.value) return undefined
   if (drawing.value?.drawingId) {
     if (store.floorPlan?.inputMode === 'manual' && canvasMatchesDrawing.value && !analysisIdFromQuery.value) return undefined
@@ -345,7 +354,8 @@ const targetAnalysisId = computed(() => {
 })
 const entryResult = ref<FloorPlanAnalysisResponse | null>(null)
 const entryLoading = ref(false), entryError = ref(''), entryRetry = ref(0)
-const entryBlocked = computed(() => entryLoading.value || !!entryError.value || !canvasMatchesDrawing.value)
+const entryBlocked = computed(() => entryLoading.value || !!entryError.value
+  || (!canvasMatchesDrawing.value && !protectedUnappliedDrawing.value))
 watch([targetAnalysisId, () => store.initialized, () => drawing.value?.drawingId, entryRetry], ([id, initialized], _, onCleanup) => {
   let cancelled = false
   let timer: ReturnType<typeof setTimeout> | undefined
