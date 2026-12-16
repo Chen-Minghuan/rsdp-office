@@ -92,6 +92,7 @@
 | [主项目变体尺寸归一化](tasks/SHARED-004-main-variant-dimension-normalization.md) | 主项目真实尺寸格式、单位兼容、8 并发与网络重试及真实推荐验证 |
 | [单位模块删除](tasks/LAYOUT-006-delete-modules.md) | 画布选中删除、快捷键/撤销、确认失效与目录独立删除 |
 | [家具多选与整组操作](tasks/LAYOUT-008-multi-furniture-selection.md) | Shift/Ctrl 点选、框选、组移/批删及边界与撤销校验 |
+| [空间编辑入房与方案回归](tasks/FLOW-009-room-editing-regressions.md) | 房间方案操作、重叠确认、底图摆位与切换反馈 |
 | [楼层树下切换空间](tasks/LAYOUT-009-design-space-switcher.md) | 楼层下空间列表/折叠、前后选择、排版状态、家具保留与单空间隔离 |
 | [自定义模块与逐件添加](tasks/LAYOUT-005-custom-and-manual-modules.md) | 本机自定义目录、尺寸/图例快照、逐件点击与旋转及不覆盖已有家具 |
 | [自动排版入口与结果反馈](tasks/LAYOUT-004-apply-auto-layout.md) | 恢复旧单排后直接自动多排、当前/预估件数与实际应用状态 |

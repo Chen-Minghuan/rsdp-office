@@ -48,18 +48,12 @@ class OfficeCanvasReviewPolicyTest {
         assertDoesNotThrow(() -> OfficeCanvasReviewPolicy.requireLayoutReady(objects(room("A", true, "mm", concave), room("B", true, "mm", rect(2000, 2000, 4000, 4000))), "A"));
     }
 
-    @Test void requireSpacesReviewConfirmedRejectsLegacyConfirmedButOverlappingZones() {
-        // 旧项目数据：两个空间相互重叠（Z2 起点 2000 与 Z1 (0,0,4000,3000) 重叠 2000×1000=2M mm²）
-        // 但 reviewConfirmation.status 都是 CONFIRMED（方案 A 之前签发，无重叠校验）。
-        // 状态字段检查通过，但 requireSpacesReviewConfirmed 追加的重叠校验应拦截。
-        // 该入口被 saveCanvas / confirmProposal / confirmAll 共用，policy 层测试即覆盖所有调用方。
+    @Test void requireSpacesReviewConfirmedAllowsLegacyConfirmedAndOverlappingZones() {
         var z1 = new java.util.HashMap<String, Object>(room("Z1", true, "mm", rect(0, 0, 4000, 3000)));
         z1.put("reviewConfirmation", Map.of("status", "CONFIRMED"));
         var z2 = new java.util.HashMap<String, Object>(room("Z2", true, "mm", rect(2000, 2000, 4000, 3000)));
         z2.put("reviewConfirmation", Map.of("status", "CONFIRMED"));
-        BusinessException error = assertThrows(BusinessException.class,
-            () -> OfficeCanvasReviewPolicy.requireSpacesReviewConfirmed(objects(z1, z2)));
-        assertTrue(error.getMessage().contains("边界重叠"), error.getMessage());
+        assertDoesNotThrow(() -> OfficeCanvasReviewPolicy.requireSpacesReviewConfirmed(objects(z1, z2)));
     }
 
     @Test void requireSpacesReviewConfirmedAllowsTinyOverlapWithinTolerance() {
@@ -102,5 +96,26 @@ class OfficeCanvasReviewPolicyTest {
             () -> OfficeCanvasReviewPolicy.requireZoneNoOverlapWithOthers(
                 json.valueToTree(z1), objects(z1, z2)));
         assertTrue(error.getMessage().contains("边界重叠"), error.getMessage());
+    }
+
+    @Test void requireZoneLayoutReadyAndConfirmedAllowTargetWhenOtherRoomsUncalibrated() {
+        var z1 = new java.util.HashMap<String, Object>(room("Z1", true, "mm", rect(0, 0, 4000, 3000)));
+        z1.put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        var z2 = room("Z2", false, "source", rect(5000, 0, 3000, 3000));
+        var payload = objects(z1, z2);
+        assertDoesNotThrow(() -> OfficeCanvasReviewPolicy.requireZoneLayoutReady(payload, "Z1"));
+        assertDoesNotThrow(() -> OfficeCanvasReviewPolicy.requireZoneReviewConfirmed(payload, "Z1"));
+    }
+
+    @Test void requireZoneReviewConfirmedRejectsUnconfirmedAndAllowsOverlappingTarget() {
+        var z1Unconfirmed = room("Z1", false, "mm", rect(0, 0, 4000, 3000));
+        var z2 = room("Z2", false, "mm", rect(6000, 0, 3000, 3000));
+        assertThrows(BusinessException.class,
+            () -> OfficeCanvasReviewPolicy.requireZoneReviewConfirmed(objects(z1Unconfirmed, z2), "Z1"));
+
+        var z1Confirmed = new java.util.HashMap<String, Object>(room("Z1", true, "mm", rect(0, 0, 4000, 3000)));
+        z1Confirmed.put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        var z2Overlapping = room("Z2", false, "mm", rect(2000, 1000, 4000, 3000));
+        assertDoesNotThrow(() -> OfficeCanvasReviewPolicy.requireZoneReviewConfirmed(objects(z1Confirmed, z2Overlapping), "Z1"));
     }
 }

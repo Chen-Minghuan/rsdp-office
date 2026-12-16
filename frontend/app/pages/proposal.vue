@@ -21,7 +21,7 @@ import {
   type ProposalSpaceSearchEntry,
 } from '~/utils/proposalGroupNavigation'
 import { productSchemeRoute } from '~/utils/projectBenchRoutes'
-import { zoneProblem } from '~/utils/spatial/review'
+import { zoneLayoutProblem } from '~/utils/spatial/review'
 import { customerCommentMentionNumber, hasCustomerComment, normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { proposalSpaceCategory } from '~/utils/proposalSpaceCategory'
 
@@ -1005,7 +1005,7 @@ function confirmSpace(space: ProposalSpace) {
     return
   }
   if (!store.confirmZone(space.zoneId)) {
-    const reason = zoneProblem(space.zone, store.zones)
+    const reason = zoneLayoutProblem(space.zone)
     setNotice(
       `${space.name} 暂不能确认${reason ? '：' + reason : '，请先处理空间校验问题'}`,
       { label: '前往空间设计处理', route: { path: '/canvas', query: { floorId: workspace.currentFloorId ?? '', zoneId: space.zoneId } } },
@@ -1026,7 +1026,7 @@ function confirmGroup(group: ProposalGroup) {
       continue
     }
     if (store.confirmZone(space.zoneId)) confirmedSpaceIds.value = { ...confirmedSpaceIds.value, [space.zoneId]: true }
-    else failed.push({ space, reason: zoneProblem(space.zone, store.zones) })
+    else failed.push({ space, reason: zoneLayoutProblem(space.zone) })
   }
   if (!failed.length) { setNotice(`${group.name} 已全部确认`); return }
   const first = failed[0]!
@@ -1088,7 +1088,7 @@ const precheckIssues = computed<PrecheckIssue[]>(() => {
       key: `review-${zone.id}`,
       kindLabel: '待复核确认',
       zoneName: zone.name,
-      description: zoneProblem(zone, store.zones) || '空间复核确认未完成',
+      description: zoneLayoutProblem(zone) || '空间复核确认未完成',
       route: { path: '/canvas', query: { floorId, zoneId: zone.id } },
     })),
     ...unconfirmedSchemeZones.value.map(space => ({
@@ -1272,7 +1272,7 @@ function detailTitle(detail: Detail | null) {
         <li v-for="zone in pendingReviewZones" :key="`review-${zone.id}`">
           <div>
             <strong>{{ zone.name }}</strong>
-            <div>{{ zoneProblem(zone, store.zones) || '空间复核确认未完成，确认方案前需要先完成复核' }}</div>
+            <div>{{ zoneLayoutProblem(zone) || '空间复核确认未完成，确认方案前需要先完成复核' }}</div>
           </div>
           <NuxtLink :to="{ path: '/canvas', query: { floorId: workspace.currentFloorId, zoneId: zone.id } }" class="text-accent-ink font-semibold hover:underline">去复核空间</NuxtLink>
         </li>

@@ -34,6 +34,22 @@ public final class OfficeCanvasReviewPolicy {
         OfficeLayoutValidationPolicy.requireConfirmedValid(objects);
     }
 
+    /** 单个空间进入排版或单空间保存/推荐：仅校验目标空间自身的几何与比例，不被楼层内其他未校准空间阻塞。 */
+    public static void requireZoneLayoutReady(JsonNode objects, String designZoneId) {
+        if (objects == null || !objects.isArray()) throw new BusinessException("请先提供空间轮廓");
+        Set<String> ids = new HashSet<>();
+        JsonNode targetZone = null;
+        for (JsonNode zone : objects) {
+            if (!"zone".equals(zone.path("kind").asText())) continue;
+            String id = zone.path("id").asText();
+            if (id.isBlank() || !ids.add(id)) throw new BusinessException("空间 ID 缺失或重复");
+            if (id.equals(designZoneId)) targetZone = zone;
+        }
+        if (ids.isEmpty() || designZoneId == null || targetZone == null) throw new BusinessException("请选择有效的排版空间");
+        requireZoneValid(targetZone);
+        OfficeLayoutValidationPolicy.requireConfirmedValid(objects);
+    }
+
     /**
      * 进入家具排版前：全部空间必须持有服务端签发的有效复核确认（CONFIRMED）。
      * 凭据由复核确认接口签发、普通保存时按几何快照维护（伪造剥离/变更置 STALE），
@@ -46,12 +62,28 @@ public final class OfficeCanvasReviewPolicy {
         for (JsonNode zone : objects) {
             if (!"zone".equals(zone.path("kind").asText())) continue;
             zones++;
-            // 旧版凭据只绑定单空间几何，不能证明当前楼层仍无跨空间重叠。
-            requireZoneNoOverlapWithOthers(zone, objects);
             if (!"CONFIRMED".equals(zone.path("reviewConfirmation").path("status").asText())) unconfirmed++;
         }
         if (zones == 0) throw new BusinessException("请先识别或创建空间");
         if (unconfirmed > 0) throw new BusinessException("还有 " + unconfirmed + " 个空间未完成复核确认，请逐个确认或使用「一键复核」后再进入家具排版");
+    }
+
+    /** 单个空间进入房间或单空间选品：仅校验目标空间自身是否持有有效复核确认且与周边无超容差重叠。 */
+    public static void requireZoneReviewConfirmed(JsonNode objects, String designZoneId) {
+        if (objects == null || !objects.isArray()) throw new BusinessException("请先提供空间轮廓");
+        if (designZoneId == null || designZoneId.isBlank()) throw new BusinessException("请选择有效的排版空间");
+        JsonNode targetZone = null;
+        for (JsonNode zone : objects) {
+            if (!"zone".equals(zone.path("kind").asText())) continue;
+            if (designZoneId.equals(zone.path("id").asText())) {
+                targetZone = zone;
+                break;
+            }
+        }
+        if (targetZone == null) throw new BusinessException("请选择有效的排版空间");
+        if (!"CONFIRMED".equals(targetZone.path("reviewConfirmation").path("status").asText())) {
+            throw new BusinessException("当前空间尚未完成复核确认，请先复核该空间后再进入房间");
+        }
     }
 
     /** 单个空间进入精确排版/设计复核确认前的几何与比例校验。 */

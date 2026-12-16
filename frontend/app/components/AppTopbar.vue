@@ -35,7 +35,7 @@ function openTemplateLayout(zoneId: string) {
       <NuxtLink to="/products/local" class="primary-link px-3 py-2">商品录入</NuxtLink>
       <NuxtLink to="/products" class="primary-link px-3 py-2">产品库</NuxtLink>
     </nav>
-    <nav v-else class="grid w-full grid-cols-5 items-center gap-1 text-center md:w-auto md:flex-1" aria-label="主导航">
+    <nav v-else class="grid w-full grid-cols-4 items-center gap-1 text-center md:w-auto md:flex-1" aria-label="主导航">
       <NuxtLink
         v-for="link in links"
         :key="link.id"

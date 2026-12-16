@@ -54,10 +54,9 @@ public class OfficeSpaceReviewService {
             throw new BusinessException("空间不存在或已被删除");
         }
         OfficeCanvasReviewPolicy.requireZoneValid(target);
-        OfficeCanvasReviewPolicy.requireZoneNoOverlapWithOthers(target, objects);
 
         String confirmSource = resolveConfirmSource(request);
-        JsonNode snapshot = OfficeSpaceReviewSupport.snapshot(objectMapper, target);
+        JsonNode snapshot = OfficeSpaceReviewSupport.reviewSnapshot(objectMapper, target);
         JsonNode existing = target.path("reviewConfirmation");
         if (shouldSkipConfirm(existing, snapshot, confirmSource)) {
             // 同一未变更空间重复确认：返回当前有效确认，不产生无意义新修订。
@@ -98,7 +97,7 @@ public class OfficeSpaceReviewService {
         List<SpaceReviewConfirmResult> confirmed = new ArrayList<>();
         List<SpaceReviewConfirmResult> alreadyConfirmed = new ArrayList<>();
         List<SpaceReviewConfirmAllResult.Failure> failed = new ArrayList<>();
-        boolean invalidated = OfficeSpaceReviewSupport.invalidateOverlappingConfirmations(objects);
+        boolean invalidated = false;
         boolean anyZone = false;
         for (JsonNode node : objects) {
             if (!(node instanceof ObjectNode zone) || !"zone".equals(zone.path("kind").asText())) {
@@ -106,11 +105,10 @@ public class OfficeSpaceReviewService {
             }
             anyZone = true;
             String spaceId = zone.path("id").asText();
-            JsonNode snapshot = OfficeSpaceReviewSupport.snapshot(objectMapper, zone);
+            JsonNode snapshot = OfficeSpaceReviewSupport.reviewSnapshot(objectMapper, zone);
             JsonNode existing = zone.path("reviewConfirmation");
             try {
                 OfficeCanvasReviewPolicy.requireZoneValid(zone);
-                OfficeCanvasReviewPolicy.requireZoneNoOverlapWithOthers(zone, objects);
             } catch (BusinessException invalid) {
                 SpaceReviewConfirmAllResult.Failure failure = new SpaceReviewConfirmAllResult.Failure();
                 failure.setSpaceId(spaceId);
@@ -192,7 +190,7 @@ public class OfficeSpaceReviewService {
 
     private boolean shouldSkipConfirm(JsonNode existing, JsonNode snapshot, String confirmSource) {
         if (!existing.isObject() || !"CONFIRMED".equals(existing.path("status").asText())
-            || !OfficeSpaceReviewSupport.jsonEquivalent(existing.path("confirmedGeometry"), snapshot)) {
+            || !OfficeSpaceReviewSupport.jsonEquivalent(OfficeSpaceReviewSupport.normalizeReviewGeometry(existing.path("confirmedGeometry")), snapshot)) {
             return false;
         }
         String existingSource = existing.path("confirmSource").asText("MANUAL");

@@ -155,7 +155,7 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 首期矩形修改宽深默认固定局部左下角并显示锚点，用户可以切换；沿矩形局部轴更新对应顶点。
 异形空间首期以顶点/边界和选中边长度编辑为主；整体轴向缩放须显式预览，禁止简单替换成矩形。
 稳定顶点 ID 与持久局部轴防止重排顶点后宽深互换；边长自由/正交局部模式按几何附件明确固定点和传播顶点。
-邻接关系不自动移动邻室。全部空间完成复核确认才能进入家具排版；自 2026-12-02 起，跨空间重叠超过 max(0.01 mm², 较小空间面积 × 1%) 时阻断复核与排版，旧确认凭据同样重验。
+邻接关系不自动移动邻室。进入单个房间要求该空间完成复核。跨空间重叠超过 max(0.01 mm², 较小空间面积 × 1%) 时展示提示，用户可继续当前房间的家具排版。
 
 空间复核凭据通过 `confirmSource` 区分 `SYSTEM_AUTO` 和 `MANUAL`。有效系统凭据可通过排版门禁，校准、几何编辑和进入排版的自动核验使用系统来源。显式人工确认可升级既有系统凭据。前端在同一楼层下串行处理保存与复核，回填前核对账号、方案和画布修订。见 [FLOW-004](tasks/FLOW-004-review-gate-and-batch-confirm.md#2026-12-14-pr-87-空间着色与自动复核)。
 面积等派生值由几何推导，不能分别维护一套人工面积与一套未更新的几何并都声称为当前值。
@@ -355,7 +355,7 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 - 保存几何变更时更新修订与派生值，并使受影响确认/布局/推荐/渲染状态失效。
 - 缩放和平移属于视图，不更新几何版本。
 - 原子化保存相关几何、版本与失效状态；版本冲突明确反馈，不能静默覆盖其他版本。
-- 进入家具排版实行复核确认门禁（2026-11-06，FLOW-004）：canEnterLayout / 后端 requireLayoutReady 核验可靠单位、ID 和可计算轮廓之外，前端 layoutEntryBlocker 与服务端 saveCanvas 进入转换还要求全部空间持有有效 reviewConfirmation（CONFIRMED）；识别候选保留来源提示；超容差边界重叠阻断复核与排版，旧凭据不能豁免。核对页提供「一键复核」批量确认。详见 [FLOW-004](tasks/FLOW-004-review-gate-and-batch-confirm.md)；[FLOW-002](tasks/FLOW-002-advisory-space-review.md) 的提示口径已被取代，其未知比例/无效轮廓拦截结论保留。
+- 楼层排版入口原先采用整层复核门禁（2026-11-06，FLOW-004）：canEnterLayout / 后端 requireLayoutReady 核验可靠单位、ID 和可计算轮廓之外，前端 layoutEntryBlocker 与服务端 saveCanvas 进入转换还要求全部空间持有有效 reviewConfirmation（CONFIRMED）；识别候选保留来源提示；超容差边界重叠阻断复核与排版，旧凭据不能豁免。核对页提供「一键复核」批量确认。详见 [FLOW-004](tasks/FLOW-004-review-gate-and-batch-confirm.md)；[FLOW-002](tasks/FLOW-002-advisory-space-review.md) 的提示口径已被取代，其未知比例/无效轮廓拦截结论保留。
 - 草稿可包含待解决问题，确认快照必须通过阶段校验；后端不能只信任前端按钮是否禁用。
 
 2026-10-29 office_canvas 空间复核确认（SPACE_REVIEW，FLOW-001）：`POST /api/v1/office/floors/{floorId}/spaces/{spaceId}/review-confirm` 以严格 `baseCanvasRevision`（须等于服务端当前修订）+ 项目成员访问 + 空间几何有效（`OfficeCanvasReviewPolicy.requireZoneValid`：毫米单位、≥3 顶点、无退化边/自交、正面积）为前置，由服务端在空间对象写入 `reviewConfirmation` 凭据（`status=CONFIRMED`、`confirmedCanvasRevision`、`confirmedByUserId`、`confirmedAt`）并追加新画布修订；几何未变的重复确认幂等返回、不增修订。确认时服务端保存几何白名单快照（`id/zoneType/reviewUnit/mmPerSourceUnit/actualWidthMm/actualDepthMm/polygon/x/y/w/h/obstacles`，名称/备注/颜色不影响确认）；此后每次 `saveCanvas` 由服务端重建凭据——无服务端记录的一律剥离（客户端不能伪造确认状态）、白名单几何变化转 `STALE`、改回与快照一致恢复 `CONFIRMED`（数字按数值等价比较）。该确认独立于排版确认与方案确认；普通 `saveCanvas` 仍按客户端递增修订，全量保存的严格版本锁留待后续评估。见 [FLOW-001](tasks/FLOW-001-spatial-confirmation.md)。
@@ -363,6 +363,10 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 2026-11-06 起该确认从可选项转为进入家具排版的门禁（FLOW-004）：新增 `POST /api/v1/office/floors/{floorId}/spaces/review-confirm-all` 一键复核全部空间（同一事务逐签、已确认幂等跳过、不满足确认条件的空间逐个返回原因、有新增确认才追加一个修订）；服务端在 `saveCanvas` 的「总览 → 排版」进入转换上强制 `requireSpacesReviewConfirmed`（凭据先经服务端维护再判定，伪造无效），排版模式内的继续保存不受阻，读取已存排版稿时凭据失效降级回总览；前端 `layoutEntryBlocker` 统一约束页脚按钮、URL 直达、刷新恢复与 store 入口。核对页空间徽标统一为单一口径：需修正（几何/比例问题）/ 可用（已确认）/ 复核失效（STALE）/ 待复核；超容差重叠显示「需修正」并计入待复核；继承修正等来源信息保留为提示行。见 [FLOW-004](tasks/FLOW-004-review-gate-and-batch-confirm.md)。
 
 2026-12-07 PR #60 修复：`requireSpacesReviewConfirmed` 在排版进入、方案确认等阶段入口重新核验当前楼层重叠关系。画布读取将重叠的旧 CONFIRMED 凭据投影为 STALE，读取不落库；正常保存和批量复核将该失效随画布修订落盘。批量复核先校验再判断幂等；仅有凭据失效时也新增一次修订，重复失败不增加修订。未移动的邻室同样失效，空间几何和来源快照保留；草稿编辑继续允许暂存待修正几何。前端待复核统计同时检查几何，使旧凭据不会隐藏一键复核入口。详见 [FLOW-004](tasks/FLOW-004-review-gate-and-batch-confirm.md#2026-12-07-pr-60-合并与旧凭据重验)。
+
+2026-12-16 PR #106 将入房复核收窄为当前房间。前端 `zoneEntryBlocker` 与后端目标空间复核凭据检查用于入房，跨房间重叠在空间核对中提示。项目清单的单空间和分组确认沿用单空间几何校验，正式方案确认仍检查全部房间的服务端复核凭据和排版。原图摆位在发起底图请求和接受异步结果时检查当前房间、图纸版本及方案作用域。房间方案切换、创建与清空选品在右侧栏操作，保留现有事务锁和方案选择锁定。详见 [FLOW-009](tasks/FLOW-009-room-editing-regressions.md)。
+
+2026-12-16 PR #102 以库内原始画布模式判断进入排版和继续保存。设计复核快照绑定轮廓、比例和用途，建筑标注仍纳入排版和方案几何快照。柱形剔除一次提交实际裁剪的房间，仅这些房间的排版确认失效。外开门径向边采用 0.001 mm 的有限墙段贴附容差，换向贴墙失败时保留原门洞。见 [合并及验证记录](bug-records/BUG-002-space-review-design-save-gate.md#2026-12-16-合并与评审修复)。
 
 ## 7. 当前迁移重点
 

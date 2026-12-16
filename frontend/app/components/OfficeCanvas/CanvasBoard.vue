@@ -14,7 +14,7 @@ import { deleteReferenceSelection, mixedPlacementProblem, referenceFurniture, ro
 import { catalogSelectionSlots, hasSelectedProduct, slotItemBadge } from '~/utils/catalogSelection'
 import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
 import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, canvasWorldToScreen, canvasMirrorAxisForView, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
-import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
+import { rectangleObstacle, moveObstacle, moveDoorOnWall, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, doorOnWall, resizeDoorClearance, rotateDoorClearance, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
 import { layoutRegionRing, layoutRegionControlRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionEllipse, toggleLayoutRegionShape, layoutRegionColor, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
@@ -238,7 +238,7 @@ const constraintCreateArea = computed<LayoutExclusion | null>(() => {
   const current = drag.value
   if (current?.mode !== 'constraints' || !['DOOR_CLEARANCE', 'WINDOW'].includes(constraintKind.value) || !designZone.value || current.lastX === undefined || current.lastY === undefined) return null
   const start = { x: current.x || 0, y: -(current.y || 0) }, end = { x: current.lastX, y: -current.lastY }
-  const obstacle = constraintKind.value === 'WINDOW' ? windowOnWall(designZone.value, start, end, 'WINDOW_DRAFT') : rectangleObstacle(designZone.value.id, 'DOOR_CLEARANCE', start, end, 'DOOR_DRAFT')
+  const obstacle = constraintKind.value === 'WINDOW' ? windowOnWall(designZone.value, start, end, 'WINDOW_DRAFT') : doorOnWall(designZone.value, start, end, 'DOOR_DRAFT')
   return obstacle ? obstacleExclusion(designZone.value, obstacle) : null
 })
 function isEditableConstraint(area: LayoutExclusion) {
@@ -1151,33 +1151,33 @@ function resizeSelectedConstraint(key: 'width' | 'depth' | 'radius' | 'length', 
   if (obstacle.kind === 'WINDOW' && designZone.value) {
     next = resizeWindowOnWall(designZone.value, obstacle, value)
   } else if (obstacle.kind === 'DOOR_CLEARANCE') {
-    const hinge = obstacle.geometry.outer[0], first = obstacle.geometry.outer[1], last = obstacle.geometry.outer.at(-1)
-    if (!hinge || !first || !last || key !== 'radius') return
-    next = rectangleObstacle(obstacle.spaceId!, obstacle.kind, { x: hinge[0], y: hinge[1] }, { x: hinge[0] + Math.sign(first[0] - hinge[0]) * value, y: hinge[1] + Math.sign(last[1] - hinge[1]) * value }, obstacle.obstacleId)
+    if (key !== 'radius') return
+    next = resizeDoorClearance(obstacle, value)
   } else {
     const width = key === 'width' ? value : area.w, depth = key === 'depth' ? value : area.h
     const center = { x: area.x + area.w / 2, y: area.y + area.h / 2 }
     next = rectangleObstacle(obstacle.spaceId!, obstacle.kind, { x: center.x - width / 2, y: -center.y - depth / 2 }, { x: center.x + width / 2, y: -center.y + depth / 2 }, obstacle.obstacleId)
   }
   if (!next) { report(obstacle.kind === 'WINDOW' ? '窗长度无效或超过所在墙段长度' : '标注尺寸无效', 'error'); return }
-  const snapped = designZone.value && snapEnabled.value ? snapObstacleToZone(designZone.value, next, Math.min(8 / store.zoom, 20)).obstacle : next
+  const snapped = designZone.value && (obstacle.kind === 'WINDOW' || obstacle.kind === 'DOOR_CLEARANCE')
+    ? snapObstacleToZone(designZone.value, next, Infinity).obstacle
+    : designZone.value && snapEnabled.value ? snapObstacleToZone(designZone.value, next, Math.min(8 / store.zoom, 20)).obstacle : next
   const problem = store.saveZoneObstacle(obstacle.spaceId!, snapped)
   report(problem || '标注尺寸已更新，可撤销', problem ? 'error' : 'success')
 }
 
 function rotateSelectedConstraintDoor() {
   if (props.readOnly) return
-  const obstacle = selectedConstraint.value, area = selectedConstraintArea.value
-  if (!obstacle || obstacle.kind !== 'DOOR_CLEARANCE' || !area) return
-  const hinge = obstacle.geometry.outer[0], first = obstacle.geometry.outer[1], last = obstacle.geometry.outer.at(-1)
-  if (!hinge || !first || !last) return
-  const directions = [[1, 1], [-1, 1], [-1, -1], [1, -1]]
-  const signX = Math.sign(first[0] - hinge[0]), signY = Math.sign(last[1] - hinge[1])
-  const index = directions.findIndex(([x, y]) => x === signX && y === signY), nextDirection = directions[(index + 1) % directions.length]!
-  const radius = Math.max(area.w, area.h)
-  const next = rectangleObstacle(obstacle.spaceId!, obstacle.kind, { x: hinge[0], y: hinge[1] }, { x: hinge[0] + nextDirection[0]! * radius, y: hinge[1] + nextDirection[1]! * radius }, obstacle.obstacleId)
-  if (!next) { report('开启方向无效', 'error'); return }
-  const problem = store.saveZoneObstacle(obstacle.spaceId!, next)
+  const obstacle = selectedConstraint.value, zone = designZone.value
+  if (!zone || !obstacle || obstacle.kind !== 'DOOR_CLEARANCE') return
+  const rotated = rotateDoorClearance(obstacle)
+  if (!rotated) { report('开启方向无效', 'error'); return }
+  const placement = snapObstacleToZone(zone, rotated, Infinity)
+  if (!placement.snapped) {
+    report('门洞换向后无法贴墙，请先移动铰链或调整开启方向', 'error')
+    return
+  }
+  const problem = store.saveZoneObstacle(zone.id, placement.obstacle)
   report(problem || '门洞开启方向已更新，可撤销', problem ? 'error' : 'success')
 }
 
@@ -1809,10 +1809,12 @@ function onPointerMove(e: PointerEvent) {
       const line = windowLinePoints(original), anchor = line[d.constraintHandle === 'end-0' ? 1 : 0]
       const next = anchor ? windowOnWall(designZone.value, { x: anchor[0], y: anchor[1] }, { x: p.x, y: -p.y }, original.obstacleId) : null
       constraintEditPreview.value = next ? { ...original, geometry: next.geometry, excludesFloorArea: false } : null
+    } else if (original.kind === 'DOOR_CLEARANCE' && d.constraintHandle === 'move') {
+      constraintEditPreview.value = moveDoorOnWall(designZone.value, original, p.x - (d.cx || 0), -(p.y - (d.cy || 0))) || original
     } else constraintEditPreview.value = d.constraintHandle === 'move'
       ? moveObstacle(original, p.x - (d.cx || 0), -(p.y - (d.cy || 0)))
       : reshapeObstacle(original, d.constraintHandle || '', { x: p.x, y: -p.y })
-    if (original.kind === 'WINDOW' && constraintEditPreview.value) {
+    if ((original.kind === 'WINDOW' || (original.kind === 'DOOR_CLEARANCE' && d.constraintHandle !== 'move')) && constraintEditPreview.value) {
       const snapped = snapObstacleToZone(designZone.value, constraintEditPreview.value, Infinity)
       constraintEditPreview.value = snapped.snapped ? snapped.obstacle : original
     }
@@ -1928,7 +1930,7 @@ function onPointerUp(e: PointerEvent) {
     drawPreview.value.style.display = 'none'
     const p = point(e)
     const start = { x: d.x || 0, y: -(d.y || 0) }, end = { x: p.x, y: -p.y }
-    const raw = constraintKind.value === 'WINDOW' ? windowOnWall(designZone.value, start, end) : rectangleObstacle(designZone.value.id, constraintKind.value, start, end)
+    const raw = constraintKind.value === 'WINDOW' ? windowOnWall(designZone.value, start, end) : constraintKind.value === 'DOOR_CLEARANCE' ? doorOnWall(designZone.value, start, end) : rectangleObstacle(designZone.value.id, constraintKind.value, start, end)
     if (!raw) { report(constraintKind.value === 'WINDOW' ? '请沿墙拖出有长度的窗线' : constraintKind.value === 'DOOR_CLEARANCE' ? '请从铰链角拖出清晰的开启区域' : '请拖出清晰的矩形区域', 'warning'); return }
     const obstacle = snapEnabled.value ? snapObstacleToZone(designZone.value, raw, Math.min(8 / store.zoom, 20)).obstacle : raw
     const problem = store.saveZoneObstacle(designZone.value.id, obstacle)
@@ -1962,7 +1964,8 @@ function onPointerUp(e: PointerEvent) {
     if (!next) return
     const original = designZone.value.obstacles?.find(obstacle => obstacle.obstacleId === d.id)
     if (JSON.stringify(original?.geometry) === JSON.stringify(next.geometry)) return
-    const snapped = next.kind === 'WINDOW' ? snapObstacleToZone(designZone.value, next, Infinity).obstacle : snapEnabled.value ? snapObstacleToZone(designZone.value, next, Math.min(8 / store.zoom, 20)).obstacle : next
+    const wallSnapped = next.kind === 'WINDOW' || (next.kind === 'DOOR_CLEARANCE' && d.constraintHandle !== 'move')
+    const snapped = wallSnapped ? snapObstacleToZone(designZone.value, next, Infinity).obstacle : next.kind === 'DOOR_CLEARANCE' ? next : snapEnabled.value ? snapObstacleToZone(designZone.value, next, Math.min(8 / store.zoom, 20)).obstacle : next
     const problem = store.saveZoneObstacle(designZone.value.id, snapped)
     report(problem || obstacleLabel(snapped.kind) + '已更新，可撤销', problem ? 'error' : 'success')
   } else if (d.mode === 'region-draw' && designZone.value) {
@@ -2307,7 +2310,10 @@ function onDoubleClick() {
   if (sketchActive.value && sketchPoints.value.length) finishSketch()
 }
 
-defineExpose({ fitBoard, rotateView, zoomBy, setZoomPercent, zoomPercent, operationFeedback })
+const canRotateSelection = computed(() => !props.readOnly && !placing.value && (selectedFurnitureItems.value.length > 0 || !!selectedReference.value))
+const canMirrorSelection = computed(() => !props.readOnly && !placing.value && selectedFurnitureItems.value.length > 0 && !selectedReference.value)
+
+defineExpose({ fitBoard, rotateView, zoomBy, setZoomPercent, zoomPercent, operationFeedback, rotateSelection, mirrorSelection, canRotateSelection, canMirrorSelection })
 
 function objectStyle(o: OfficeObject) {
   const base: Record<string, string> = { position: 'absolute', left: o.x + 'px', top: o.y + 'px' }
@@ -2923,12 +2929,9 @@ function furnitureProduct(o: FurnitureObject) {
         <div v-if="(selectedFurnitureItems.length || selectedReference) && !placing" class="pointer-events-auto ml-auto flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-line bg-white/95 px-2 py-1.5 shadow-sm" @pointerdown.stop>
           <span class="max-w-28 truncate text-xs">{{ selectedReference?.label || (selectedFurnitureItems.length === 1 ? (selectedFurniture?.label || '已选家具模块') : `已选 ${selectedFurnitureItems.length} 件模块`) }}</span>
           <template v-if="!props.readOnly">
-            <button class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="旋转 90°（空格）" data-testid="rotate-selection" @click.stop="rotateSelection">旋转 90°<span class="ml-0.5 text-[10px] text-muted">（空格）</span></button>
             <form v-if="!selectedReference" class="flex flex-none select-text items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
               旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="家具旋转角度（度，顺时针为正）" class="w-14 rounded border border-line px-1 py-0.5 text-xs" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotateSelection(true)" @keydown.esc.prevent="discardRotatePreview" @blur="commitRotateSelection()"><span>°</span>
             </form>
-            <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="水平镜像" data-testid="mirror-selection" @click.stop="mirrorSelection('x')">水平镜像</button>
-            <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="垂直镜像" data-testid="mirror-y-selection" @click.stop="mirrorSelection('y')">垂直镜像</button>
             <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="复制选中模块；也可 Ctrl/Cmd+C 后 Ctrl/Cmd+V" data-testid="duplicate-selection" @click.stop="duplicateSelection">复制</button>
             <button class="flex-none rounded-lg px-2 py-1 text-xs text-red-600 hover:bg-red-50" title="Delete / Backspace" @click.stop="deleteSelection">删除选中模块</button>
           </template>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ZoneObject } from '~/types/office'
 import { ZONE_TYPES } from '~/utils/sample'
-import { ringProblem, zoneMeasurements, zoneGeometryProblem, zoneReviewMessage } from '~/utils/spatial/review'
+import { ringProblem, zoneMeasurements, zoneGeometryProblem, zoneOverlapNames, zoneReviewMessage } from '~/utils/spatial/review'
 import { SPACE_ERROR_COLOR, spaceCategoryColor } from '~/utils/spatial/spaceColors'
 
 const props = withDefaults(defineProps<{
@@ -34,7 +34,12 @@ const showAllSpaces = ref(false)
 const renamingId = ref<string | null>(null)
 const renameDraft = ref('')
 const displayedZones = computed(() => showAllSpaces.value ? props.zones : props.zones.slice(0, 6))
-const geometryProblems = computed(() => new Map(props.zones.map(zone => [zone.id, zoneGeometryProblem(zone, props.zones)])))
+const geometryProblems = computed(() => new Map(props.zones.map(zone => [zone.id, zoneGeometryProblem(zone)])))
+
+const overlapNamesByZone = computed(() => new Map(props.zones.map(zone => [zone.id, zoneOverlapNames(zone, props.zones)])))
+function hasVisualProblem(zoneId: string) {
+  return !!geometryProblems.value.get(zoneId) || !!overlapNamesByZone.value.get(zoneId)?.length
+}
 
 watch(() => props.readonly, value => {
   if (value) renamingId.value = null
@@ -74,7 +79,7 @@ function statusClass(zone: ZoneObject) {
   return label === '可用' || label === '系统已核验' ? 'verified' : 'pending'
 }
 function roomSwatchStyle(zone: ZoneObject) {
-  const colors = geometryProblems.value.get(zone.id) ? SPACE_ERROR_COLOR : spaceCategoryColor(zone.zoneType)
+  const colors = hasVisualProblem(zone.id) ? SPACE_ERROR_COLOR : spaceCategoryColor(zone.zoneType)
   return { background: colors.fill, borderColor: colors.stroke }
 }
 /** 阻断原因（几何/边界重叠）与提示性信息（继承修正/识别来源）共用同一行展示；未校准状态由顶部校准栏统一提示。 */
@@ -82,6 +87,8 @@ function reviewHint(zone: ZoneObject) {
   const geomProblem = geometryProblems.value.get(zone.id)
   if (geomProblem) return geomProblem
   if (zone.reviewUnit !== 'mm') return null
+  const overlapNames = overlapNamesByZone.value.get(zone.id)
+  if (overlapNames?.length) return `与「${overlapNames.join('」「')}」存在空间重叠，不影响各自家具摆放`
   return zoneReviewMessage(zone, props.zones)
 }
 function canConfirmReview(zone: ZoneObject) {
@@ -114,7 +121,7 @@ function commitRoomRename(zoneId: string) {
       <form v-if="renamingId === zone.id" class="review-room-rename-form" @submit.prevent="commitRoomRename(zone.id)">
         <input v-model="renameDraft" :aria-label="'重命名空间 ' + zone.name" maxlength="40" @blur="commitRoomRename(zone.id)" @keydown.esc.prevent="renamingId = null">
       </form>
-      <div v-else class="review-room-card" :class="{ selected: zone.id === selectedId, 'has-problem': geometryProblems.get(zone.id) }" role="button" tabindex="0" :aria-pressed="zone.id === selectedId" :aria-label="'选择空间 ' + zone.name" @click="emit('select', zone.id)" @keydown.enter.prevent="emit('select', zone.id)" @keydown.space.prevent="emit('select', zone.id)">
+      <div v-else class="review-room-card" :class="{ selected: zone.id === selectedId, 'has-problem': hasVisualProblem(zone.id) }" role="button" tabindex="0" :aria-pressed="zone.id === selectedId" :aria-label="'选择空间 ' + zone.name" @click="emit('select', zone.id)" @keydown.enter.prevent="emit('select', zone.id)" @keydown.space.prevent="emit('select', zone.id)">
         <div>
           <span class="review-room-title">
             <i class="review-room-swatch" :style="roomSwatchStyle(zone)" aria-hidden="true"></i>

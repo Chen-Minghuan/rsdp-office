@@ -15,7 +15,7 @@ import java.util.Map;
  */
 public final class OfficeSpaceReviewSupport {
 
-    /** 参与比对的字段：身份、毫米几何、比例、用途与建筑约束；名称/备注/颜色等纯展示字段不参与。 */
+    /** 方案与排版快照依赖毫米几何、比例、用途和建筑约束。 */
     private static final String[] SNAPSHOT_FIELDS = {
         "id", "zoneType", "reviewUnit", "mmPerSourceUnit",
         "actualWidthMm", "actualDepthMm", "polygon", "x", "y", "w", "h", "obstacles",
@@ -49,6 +49,22 @@ public final class OfficeSpaceReviewSupport {
             }
         }
         return snapshot;
+    }
+
+    /** 空间复核凭据只绑定房间轮廓、用途和比例。 */
+    public static ObjectNode reviewSnapshot(ObjectMapper mapper, JsonNode zone) {
+        return withoutObstacles(snapshot(mapper, zone));
+    }
+
+    /** 兼容旧版含建筑标注的复核凭据。 */
+    public static JsonNode normalizeReviewGeometry(JsonNode geometry) {
+        return geometry instanceof ObjectNode object && object.has("obstacles")
+            ? withoutObstacles(object.deepCopy()) : geometry;
+    }
+
+    private static ObjectNode withoutObstacles(ObjectNode geometry) {
+        geometry.remove("obstacles");
+        return geometry;
     }
 
     /** 深度等价：数值按 double 比较（1200 与 1200.0 视为相同），数组按顺序，对象按字段集合。 */
