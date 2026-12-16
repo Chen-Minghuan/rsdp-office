@@ -3,19 +3,25 @@ import SpatialCanvas from './SpatialCanvas.vue'
 import ReviewRoomList from './ReviewRoomList.vue'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { productSchemeRoute, projectDrawingRoute } from '~/utils/projectBenchRoutes'
-import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
-import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneOverlapNames } from '~/utils/spatial/review'
+import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneOverlapNames, zoneReviewMessage } from '~/utils/spatial/review'
 import { formatConfirmAllReviewMessage } from '~/utils/spaceReviewMessage'
 import { fitCameraToBoundsBySystem, toScreen } from '~/utils/spatial/camera'
 import { CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
 import type { SpaceToolbarToolState } from '~/types/spaceToolbar'
+import type { AnnotationPopoverKind } from './SpaceAnnotationPopovers.vue'
 import type { CameraTransform } from '~/utils/spatial/camera'
 import type { FloorPlanDrawingBounds } from '~/types/floorPlan'
 import type { ZoneObject } from '~/types/office'
+import type { LayoutRegion } from '~/types/layoutPlanning'
+import type { SpatialFacility, SpatialFacilityKind, SpatialObstacleKind } from '~/types/spatial'
 import { snapPointToAxisGuides, transformContour } from '~/utils/spatial/contourTransform'
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
+import { doorClearanceObstacle, lineOnZoneWall, obstacleLabel, rectangleObstacle, windowOnWall } from '~/utils/spatial/obstacles'
+import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
+import { facilityLabel } from '~/utils/spatial/facilities'
+import { uid } from '~/utils/helpers'
 import { ZONE_TYPES } from '~/utils/sample'
 import type { SketchShapeKind } from '~/utils/spatial/geometry'
 import type { NotifyDisplayPlacement, NotifyType } from '~/composables/useNotify'
@@ -85,7 +91,6 @@ function snapChainPoint(points: ReviewPoint[], point: ReviewPoint) {
   const start = points.at(-1)
   return start ? snapAxisPoint(start, point, 8 / camera.value.zoom).point : point
 }
-const showTemplate = ref(false)
 const entryMode = computed(() => route.query.entry as 'blank' | 'trace' | undefined)
 const traceGuideDismissed = ref(false)
 
@@ -113,11 +118,11 @@ const zones = computed(() => store.zones.map(zone => {
 const scene = computed(() => reviewScene(zones.value, store.floorPlan, pixelBounds.value))
 const selected = computed(() => zones.value.find(zone => zone.id === selectedId.value) || null)
 const selectedSpace = computed(() => scene.value.spaces.find(space => space.spaceId === selectedId.value) || null)
-/** 空间核对只展示空间轮廓；建筑标注保留在 zone 数据中，仅在单空间设计画布展示与编辑。 */
+/** 空间核对展示空间轮廓与各空间标注（建筑、泡泡、设施、通道）。 */
 const sceneForView = computed(() => ({
   ...scene.value,
   spaces: focusedZoneId.value ? scene.value.spaces.filter(space => space.spaceId === focusedZoneId.value) : scene.value.spaces,
-  obstacles: [],
+  obstacles: focusedZoneId.value ? scene.value.obstacles.filter(obstacle => obstacle.spaceId === focusedZoneId.value) : scene.value.obstacles,
 }))
 /** 端点先取整再旋转，保持模块形状的直角；角度在屏幕上顺时针为正（毫米场景 Y 向上，符号取反）。 */
 function sketchSnap(v: number) {
@@ -137,8 +142,138 @@ const sketchPreview = computed(() => {
   return sketching.value?.points
 })
 const calibrated = computed(() => scene.value.workingCoordinateSystem === 'WORLD_MM')
-/** 画布采点期间（逐点描、重描、校准、合并剔除）收起浮层，避免遮挡画布点击。 */
-const pointCollecting = computed(() => measuring.value || !!tracing.value || !!sketching.value || calibrating.value || measuring.value || tool.value === 'merge' || tool.value === 'subtract')
+const openSketchPopover = ref(false)
+const toolbarRoot = ref<HTMLElement | null>(null)
+const openAnnotationPopover = ref<AnnotationPopoverKind | null>(null)
+const annotationDrag = ref<{ zoneId: string; start: { x: number; y: number }; current: { x: number; y: number } } | null>(null)
+const annotationPolyPoints = ref<Array<{ x: number; y: number }>>([])
+const isAnnotationTool = computed(() => tool.value.startsWith('constraints-') || tool.value.startsWith('region-') || tool.value.startsWith('facility-'))
+const activeConstraintKind = computed<SpatialObstacleKind>(() => tool.value.startsWith('constraints-') ? tool.value.slice('constraints-'.length) as SpatialObstacleKind : 'NO_PLACEMENT')
+const activeFacilityKind = computed<SpatialFacilityKind>(() => (tool.value.startsWith('facility-') ? tool.value.slice('facility-'.length) : 'POWER_OUTLET') as SpatialFacilityKind)
+const annotationFacilityColors: Record<SpatialFacilityKind, string> = {
+  FIRE_FACILITY: '#dc2626',
+  ELECTRICAL_BOX: '#d97706',
+  SKIRTING: '#7c3aed',
+  POWER_OUTLET: '#2563eb',
+  DATA_OUTLET: '#0891b2',
+}
+const obstacleDraftPreview = computed(() => {
+  if (!annotationDrag.value || !tool.value.startsWith('constraints-')) return null
+  const { zoneId, start, current } = annotationDrag.value
+  const zone = zones.value.find(item => item.id === zoneId)
+  if (!zone) return null
+  const kind = activeConstraintKind.value
+  const startW = { x: start.x, y: start.y }
+  const endW = { x: current.x, y: current.y }
+  const obstacle = kind === 'WINDOW' ? windowOnWall(zone, startW, endW) : kind === 'DOOR_CLEARANCE' ? doorClearanceObstacle(zone.id, startW, endW) : rectangleObstacle(zone.id, kind, startW, endW)
+  return obstacle?.geometry ?? null
+})
+const annotationDraftPreview = computed(() => {
+  if (tool.value === 'region-poly' && annotationPolyPoints.value.length) {
+    return { shape: 'poly' as const, points: annotationPolyPoints.value, color: '#589153' }
+  }
+  if (!annotationDrag.value || (!tool.value.startsWith('region-') && !tool.value.startsWith('facility-'))) return null
+  const { start, current } = annotationDrag.value
+  if (tool.value === 'region-rect') return { shape: 'rect' as const, points: [start, current], color: '#589153' }
+  if (tool.value === 'region-ellipse') {
+    const end = constrainSquareEnd(start, current, shiftPressed.value)
+    return { shape: 'ellipse' as const, points: [start, end], color: '#589153' }
+  }
+  if (tool.value.startsWith('facility-')) {
+    const kind = activeFacilityKind.value
+    return { shape: (kind === 'SKIRTING' ? 'line' : 'rect') as 'line' | 'rect', points: [start, current], color: annotationFacilityColors[kind] }
+  }
+  return null
+})
+const annotationBarHint = computed(() => {
+  if (tool.value === 'region-poly') return `已选 ${annotationPolyPoints.value.length} 点`
+  if (tool.value.startsWith('constraints-')) return `在「${selected.value?.name || '当前空间'}」底图上拖出「${obstacleLabel(activeConstraintKind.value)}」，Esc 取消。`
+  if (tool.value.startsWith('facility-')) {
+    const kind = activeFacilityKind.value
+    return kind === 'SKIRTING'
+      ? `沿「${selected.value?.name || '当前空间'}」墙边拖出踢脚线，自动贴墙，Esc 取消。`
+      : `在「${selected.value?.name || '当前空间'}」内拖出「${facilityLabel(kind)}」标记，Esc 取消。`
+  }
+  return ''
+})
+watch(selectedId, () => {
+  openSketchPopover.value = false
+  openAnnotationPopover.value = null
+  annotationDrag.value = null
+  annotationPolyPoints.value = []
+  if (isAnnotationTool.value) tool.value = 'select'
+})
+function toggleSketchPopover() {
+  if (readOnly.value || calibrating.value) return
+  openAnnotationPopover.value = null
+  openSketchPopover.value = !openSketchPopover.value
+}
+function startSketchWithShape(shape: 'rect' | 'poly') {
+  openSketchPopover.value = false
+  sketchShape.value = shape
+  sketchAngle.value = 0
+  startSketch()
+}
+function cancelAnnotationTool() {
+  annotationDrag.value = null
+  annotationPolyPoints.value = []
+  openAnnotationPopover.value = null
+  if (isAnnotationTool.value) tool.value = 'select'
+}
+function toggleAnnotationPopover(kind: AnnotationPopoverKind) {
+  if (readOnly.value || calibrating.value) return
+  openSketchPopover.value = false
+  if (!selected.value) { notify('请先选择一个空间后再进行标注', { type: 'warning' }); return }
+  if (!calibrated.value) { notify('请先完成尺寸校准后再进行标注', { type: 'warning' }); return }
+  openAnnotationPopover.value = openAnnotationPopover.value === kind ? null : kind
+}
+function startAnnotationConstraint(kind: 'COLUMN' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
+  if (readOnly.value || !selected.value || !calibrated.value) return
+  cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
+  drag.value = null; annotationDrag.value = null; annotationPolyPoints.value = []
+  openSketchPopover.value = false
+  openAnnotationPopover.value = null
+  tool.value = 'constraints-' + kind
+}
+function startAnnotationRegion(shape: 'rect' | 'ellipse' | 'poly') {
+  if (readOnly.value || !selected.value || !calibrated.value) return
+  cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
+  drag.value = null; annotationDrag.value = null; annotationPolyPoints.value = []
+  openSketchPopover.value = false
+  openAnnotationPopover.value = null
+  tool.value = 'region-' + shape
+}
+function startAnnotationFacility(kind: SpatialFacilityKind) {
+  if (readOnly.value || !selected.value || !calibrated.value) return
+  cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
+  drag.value = null; annotationDrag.value = null; annotationPolyPoints.value = []
+  openSketchPopover.value = false
+  openAnnotationPopover.value = null
+  tool.value = 'facility-' + kind
+}
+function commitAnnotationPolyRegion() {
+  const zone = selected.value
+  const pts = annotationPolyPoints.value
+  if (!zone || tool.value !== 'region-poly') { cancelAnnotationTool(); return }
+  if (pts.length < 3) { notify('多边形泡泡图至少需要 3 个点', { type: 'warning' }); return }
+  const region: LayoutRegion = {
+    regionId: uid('rg'),
+    spaceId: zone.id,
+    name: nextLayoutRegionName(layoutRegionsForZone(zone)),
+    polygonMm: pts.map(p => [p.x, p.y]),
+    shape: 'polygon',
+    isPrimary: !layoutRegionsForZone(zone).length,
+    visible: true,
+    enabled: true,
+  }
+  const problem = store.saveZoneLayoutRegion(zone.id, region)
+  if (problem) { notify(problem, { type: 'error' }); return }
+  cancelAnnotationTool()
+  notify('泡泡图已保存，可在进入房间后调整详情', { type: 'success' })
+}
+/** 画布采点期间（逐点描、重描、校准、测距、合并拆分剔除、标注绘制）收起浮层，避免遮挡画布点击。 */
+const isBooleanTool = computed(() => tool.value === 'merge' || tool.value === 'split' || tool.value === 'subtract')
+const pointCollecting = computed(() => measuring.value || !!tracing.value || !!sketching.value || calibrating.value || isBooleanTool.value || isAnnotationTool.value)
 // 轮廓拖动保留开始时的草稿，提交或取消后方可操作历史。
 const readOnly = computed(() => !!workspace.currentProject?.auditView)
 const canBatchEdit = computed(() => !readOnly.value && (!authEnabled || auth.user.value?.role === 'DEALER'
@@ -176,10 +311,6 @@ const labelEditAnchor = computed(() => {
     y: Math.max(8, Math.min(screen.y, Math.max(8, viewport.value.height - 170))),
   }
 })
-function onTemplateWorkbench() {
-  if (templateBlocker.value) { notify(templateBlocker.value, { type: 'warning' }); return }
-  showTemplate.value = true
-}
 const advancingLayout = ref(false)
 const confirmingAll = ref(false)
 const confirmingReviewId = ref<string | null>(null)
@@ -315,15 +446,14 @@ const interactionBlocker = computed(() => {
   if (columnCutting.value) return '请先完成或取消区域剔除'
   if (measuring.value) return '请先退出测距'
   if (tracing.value || sketching.value) return '请先保存或取消当前描边/画区'
-  if (drag.value || tool.value === 'merge' || tool.value === 'subtract') return '请先完成当前轮廓编辑'
+  if (isAnnotationTool.value) return '请先完成或取消当前标注'
+  if (drag.value || isBooleanTool.value) return '请先完成当前轮廓编辑'
   return null
 })
 /** 未校准优先指向尺寸校准。 */
 function withCalibrationHint(blocker: string | null) {
   return blocker?.includes('待校准') ? blocker + '，请先用工具条「尺寸校准」确认图纸尺寸比例' : blocker
 }
-/** 模板可以保留待修正的空间重叠；排版仍须通过复核门禁。 */
-const templateBlocker = computed(() => interactionBlocker.value || withCalibrationHint(store.templateGeometryBlocker))
 const advanceBlocker = computed(() => interactionBlocker.value || withCalibrationHint(readOnly.value ? store.layoutEntryBlocker : store.layoutBlocker))
 const completedReviewCount = computed(() => Math.max(0, zones.value.length - store.pendingReviewZones.length))
 const geometryProblems = computed(() => new Map(zones.value.map(zone => [zone.id, zoneGeometryProblem(zone)])))
@@ -448,9 +578,11 @@ watch(imageUrl, (url) => {
   image.src = url
 }, { immediate: true })
 
-function fit(showAll = false) {
+/** auto：初始/重识别时的默认适配；selected：把选中的房间适配到屏幕；all：显示整张画布全貌。 */
+function fit(target: 'auto' | 'selected' | 'all' = 'auto') {
   if (!viewport.value.width || !viewport.value.height) return
-  const selectedBounds = !showAll && focusedZoneId.value && selectedSpace.value ? polygonBounds(selectedSpace.value.designGeometry) : null
+  const useSelected = target === 'selected' || (target === 'auto' && !!focusedZoneId.value)
+  const selectedBounds = useSelected && selectedSpace.value ? polygonBounds(selectedSpace.value.designGeometry) : null
   const padding = selectedBounds ? Math.max(600, Math.max(selectedBounds.maxX - selectedBounds.minX, selectedBounds.maxY - selectedBounds.minY) * 0.12) : 0
   const blankManual = !store.floorPlan && !store.zones.length
   const bounds = selectedBounds ? { minX: selectedBounds.minX - padding, minY: selectedBounds.minY - padding, maxX: selectedBounds.maxX + padding, maxY: selectedBounds.maxY + padding } : blankManual ? { minX: 0, minY: 0, maxX: 12000, maxY: 8000 } : reviewSceneBounds(scene.value)
@@ -487,13 +619,14 @@ function setZoomPercent(percent: number) {
   if (Number.isFinite(percent)) zoom(fittedZoom.value * percent / 100 / camera.value.zoom)
 }
 function selectSpace(id: string) {
-  if (tracing.value || columnCutting.value) return
-  if (tool.value === 'merge' || tool.value === 'subtract') { pickBooleanZone(id); return }
+  if (tracing.value || columnCutting.value || isAnnotationTool.value) return
+  if (isBooleanTool.value) { pickBooleanZone(id); return }
+  openAnnotationPopover.value = null
   discardRotatePreview()
   selectedId.value = id
 }
-/** 合并与“空间相减”沿用两次点选；逐点柱形剔除在同一入口内作为另一种操作。 */
-function startBoolean(mode: 'merge' | 'subtract') {
+/** 合并/拆分/剔除：两次点选两个空间后调用 store 布尔动作，失败给出具体原因且不改动数据。 */
+function startBoolean(mode: 'merge' | 'split' | 'subtract') {
   if (readOnly.value || (tool.value === mode && !columnCutting.value)) return
   notifyService.dismissScope('space-review')
   cancelCalibration()
@@ -516,7 +649,7 @@ function cancelBoolean() {
   columnPointRedo.value = []
   columnDrafts.value = []
   columnDraftRedo.value = []
-  if (tool.value === 'merge' || tool.value === 'subtract') tool.value = 'select'
+  if (isBooleanTool.value) tool.value = 'select'
 }
 function exitEditMode() {
   drag.value = null
@@ -614,24 +747,37 @@ function pickBooleanZone(id: string) {
     selectedId.value = id
     return
   }
-  const merging = tool.value === 'merge'
+  const mode = tool.value as 'merge' | 'split' | 'subtract'
   const firstName = booleanZoneName(first)
   if (first === id) {
-    const message = merging
+    const message = mode === 'merge'
       ? `「${firstName}」已经是保留空间。请点击另一个要并入它的空间。`
-      : `「${firstName}」已经是被裁剪空间。请点击另一个与它重叠的空间。`
+      : mode === 'split'
+        ? `已选中「${firstName}」，请点击另一个与它重叠的空间进行拆分。`
+        : `已选中「${firstName}」，请点击另一个与它重叠的空间取交集。`
     notify(message, { type: 'warning' })
     return
   }
   const secondName = booleanZoneName(id)
-  const problem = merging ? store.mergeZones(first, id) : store.subtractZone(first, id)
+  const problem = mode === 'merge'
+    ? store.mergeZones(first, id)
+    : mode === 'split'
+      ? store.splitZones(first, id)
+      : store.subtractZone(first, id)
   booleanPicks.value = []
-  if (problem) { notify((merging ? '无法合并：' : '无法剔除：') + problem, { type: 'error' }); return }
+  if (problem) {
+    const prefix = mode === 'merge' ? '无法合并：' : mode === 'split' ? '无法拆分：' : '无法剔除：'
+    notify(prefix + problem, { type: 'error' })
+    return
+  }
   tool.value = 'select'
-  selectedId.value = first
-  notify(merging
+  selectedId.value = store.activeZoneId || store.zones[0]?.id || null
+  const successMsg = mode === 'merge'
     ? `已将「${secondName}」并入「${firstName}」。「${secondName}」已删除，其家具、标注、设施与选品已转入「${firstName}」；复核与排版需重新确认，可撤销`
-    : `已从「${firstName}」裁掉与「${secondName}」重叠的区域，「${secondName}」保持不变；复核与排版需重新确认，可撤销`, { type: 'success' })
+    : mode === 'split'
+      ? `已拆分「${firstName}」与「${secondName}」的重叠部分，可撤销`
+      : `已保留「${firstName}」与「${secondName}」的相交区域并生成新空间，原两个空间已删除，可撤销`
+  notify(successMsg, { type: 'success' })
 }
 function focusSelectedSpace() {
   if (!selectedId.value) return
@@ -645,22 +791,6 @@ function showEverySpace() {
   tool.value = 'select'
   cameraTouched.value = false
   nextTick(fit)
-}
-/** 从空间模板定位：关闭对话框后选中该空间并把视图居中放大到它，整层其他空间保持可见。 */
-function locateSpace(zoneId: string) {
-  showTemplate.value = false
-  const zone = store.zones.find(zone => zone.id === zoneId)
-  if (!zone) return
-  selectSpace(zoneId)
-  focusedZoneId.value = null
-  tool.value = 'select'
-  nextTick(() => {
-    const bounds = polygonBounds(geometryForZone(zone))
-    const padding = Math.max(600, Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY) * 0.12)
-    camera.value = fitCameraToBoundsBySystem({ minX: bounds.minX - padding, minY: bounds.minY - padding, maxX: bounds.maxX + padding, maxY: bounds.maxY + padding }, viewport.value.width, viewport.value.height, scene.value.workingCoordinateSystem, viewport.value.width > 800 ? 72 : 50)
-    fittedZoom.value = camera.value.zoom
-    cameraTouched.value = true
-  })
 }
 function undoEdit() {
   if (readOnly.value) return
@@ -814,6 +944,8 @@ function startCalibrationForMeasure() {
 
 function pointerDown(point: { x: number; y: number }) {
   pointHover.value = null
+  openSketchPopover.value = false
+  openAnnotationPopover.value = null
   if (drag.value && !drag.value.operation && drag.value.index >= 0 && !drag.value.start) drag.value.start = { ...point }
   discardRotatePreview()
   labelEditing.value = false
@@ -833,6 +965,15 @@ function pointerDown(point: { x: number; y: number }) {
   }
   if (columnCutting.value) {
     addColumnPoint(point)
+    return
+  }
+  if (isAnnotationTool.value && selected.value) {
+    if (tool.value === 'region-poly') {
+      const prev = annotationPolyPoints.value.at(-1)
+      if (!prev || Math.hypot(point.x - prev.x, point.y - prev.y) * camera.value.zoom > 3) annotationPolyPoints.value.push(point)
+    } else {
+      annotationDrag.value = { zoneId: selected.value.id, start: point, current: point }
+    }
     return
   }
   if (sketching.value && sketchShape.value !== 'poly') {
@@ -903,6 +1044,8 @@ function applyTrace() {
 }
 function startSketch() {
   if (readOnly.value) return
+  openSketchPopover.value = false
+  openAnnotationPopover.value = null
   selectedVertex.value = null
   axisGuides.value = null
   notifyService.dismissScope('space-review')
@@ -1019,6 +1162,13 @@ function traceKey(event: KeyboardEvent) {
     return
   }
   if (event.key === 'Escape' && measuring.value) { event.preventDefault(); cancelMeasure(); return }
+  if (event.key === 'Escape' && openSketchPopover.value) { event.preventDefault(); openSketchPopover.value = false; return }
+  if (event.key === 'Escape' && openAnnotationPopover.value) { event.preventDefault(); openAnnotationPopover.value = null; return }
+  if (event.key === 'Escape' && isAnnotationTool.value) { event.preventDefault(); cancelAnnotationTool(); return }
+  if (event.key === 'Enter' && tool.value === 'region-poly' && annotationPolyPoints.value.length >= 3) {
+    const target = event.target as HTMLElement | null
+    if (!target?.closest('input, textarea, select, [contenteditable]')) { event.preventDefault(); commitAnnotationPolyRegion(); return }
+  }
   if (event.key === 'Escape' && tracing.value) { event.preventDefault(); cancelTrace(); return }
   if (event.key === 'Escape' && sketching.value) { event.preventDefault(); cancelSketch(); return }
   if (event.key === 'Escape' && columnCutting.value) {
@@ -1054,7 +1204,7 @@ function traceKey(event: KeyboardEvent) {
     return
   }
   if (event.key === 'Escape' && calibrating.value) { event.preventDefault(); cancelCalibration(); return }
-  if (event.key === 'Escape' && (tool.value === 'merge' || tool.value === 'subtract')) { event.preventDefault(); cancelBoolean(); return }
+  if (event.key === 'Escape' && isBooleanTool.value) { event.preventDefault(); cancelBoolean(); return }
   if (event.key === 'Escape' && tool.value === 'edit') { event.preventDefault(); exitEditMode(); return }
   if ((event.key === 'Delete' || event.key === 'Backspace') && measuring.value && !event.repeat) {
     const target = event.target as HTMLElement | null
@@ -1110,6 +1260,7 @@ function pointerMove(point: { x: number; y: number }) {
       ? snapAxisPoint(start, point, 8 / camera.value.zoom).point : null
     return
   }
+  if (annotationDrag.value) { annotationDrag.value.current = point; return }
   if (sketchDrag.value) { sketchDrag.value.current = point; return }
   if (!drag.value) return
   const draft = drag.value
@@ -1141,6 +1292,92 @@ function pointerMove(point: { x: number; y: number }) {
 }
 function pointerUp() {
   axisGuides.value = null
+  if (annotationDrag.value) {
+    const draft = annotationDrag.value
+    annotationDrag.value = null
+    const zone = store.zones.find(item => item.id === draft.zoneId)
+    if (!zone) { cancelAnnotationTool(); return }
+    const startW = { x: draft.start.x, y: draft.start.y }
+    const endW = { x: draft.current.x, y: draft.current.y }
+    if (Math.hypot(draft.current.x - draft.start.x, draft.current.y - draft.start.y) * camera.value.zoom < 6) {
+      notify('请拖出清晰范围后松开', { type: 'warning' })
+      return
+    }
+    if (tool.value.startsWith('constraints-')) {
+      const kind = activeConstraintKind.value
+      const obstacle = kind === 'WINDOW' ? windowOnWall(zone, startW, endW) : kind === 'DOOR_CLEARANCE' ? doorClearanceObstacle(zone.id, startW, endW) : rectangleObstacle(zone.id, kind, startW, endW)
+      if (!obstacle) { notify(kind === 'WINDOW' ? '请沿选中空间的墙边拖出窗' : '标注尺寸无效，请重新拖绘', { type: 'warning' }); return }
+      const problem = store.saveZoneObstacle(zone.id, obstacle)
+      if (problem) { notify(problem, { type: 'error' }); return }
+      cancelAnnotationTool()
+      notify(obstacleLabel(kind) + '已保存', { type: 'success' })
+    } else if (tool.value === 'region-rect') {
+      const minX = Math.min(startW.x, endW.x), maxX = Math.max(startW.x, endW.x)
+      const minY = Math.min(startW.y, endW.y), maxY = Math.max(startW.y, endW.y)
+      const region: LayoutRegion = {
+        regionId: uid('rg'),
+        spaceId: zone.id,
+        name: nextLayoutRegionName(layoutRegionsForZone(zone)),
+        polygonMm: [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]],
+        shape: 'rect',
+        isPrimary: !layoutRegionsForZone(zone).length,
+        visible: true,
+        enabled: true,
+      }
+      const problem = store.saveZoneLayoutRegion(zone.id, region)
+      if (problem) { notify(problem, { type: 'error' }); return }
+      cancelAnnotationTool()
+      notify('泡泡图已保存', { type: 'success' })
+    } else if (tool.value === 'region-ellipse') {
+      const constrained = constrainSquareEnd(startW, endW, shiftPressed.value)
+      const minX = Math.min(startW.x, constrained.x), maxX = Math.max(startW.x, constrained.x)
+      const minY = Math.min(startW.y, constrained.y), maxY = Math.max(startW.y, constrained.y)
+      const boundsMm: Array<[number, number]> = [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]]
+      const polygonMm = ellipseRingFromBounds(boundsMm)
+      if (!polygonMm) { notify('请拖出清晰的圆形范围', { type: 'warning' }); return }
+      const region: LayoutRegion = {
+        regionId: uid('rg'),
+        spaceId: zone.id,
+        name: nextLayoutRegionName(layoutRegionsForZone(zone)),
+        polygonMm,
+        shape: 'ellipse',
+        ellipseBoundsMm: boundsMm,
+        isPrimary: !layoutRegionsForZone(zone).length,
+        visible: true,
+        enabled: true,
+      }
+      const problem = store.saveZoneLayoutRegion(zone.id, region)
+      if (problem) { notify(problem, { type: 'error' }); return }
+      cancelAnnotationTool()
+      notify('泡泡图已保存', { type: 'success' })
+    } else if (tool.value.startsWith('facility-')) {
+      const kind = activeFacilityKind.value
+      let pointsMm: Array<[number, number]> | null = null
+      if (kind === 'SKIRTING') {
+        const line = lineOnZoneWall(zone, startW, endW)
+        if (!line) { notify('请沿选中空间的墙边拖出踢脚线', { type: 'warning' }); return }
+        pointsMm = line
+      } else {
+        const minX = Math.min(startW.x, endW.x), maxX = Math.max(startW.x, endW.x)
+        const minY = Math.min(startW.y, endW.y), maxY = Math.max(startW.y, endW.y)
+        pointsMm = [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]]
+      }
+      const facility: SpatialFacility = {
+        facilityId: uid('fa'),
+        kind,
+        spaceId: zone.id,
+        shape: kind === 'SKIRTING' ? 'polyline' : 'polygon',
+        pointsMm,
+        visible: true,
+        source: 'MANUAL',
+      }
+      const problem = store.saveZoneFacility(zone.id, facility)
+      if (problem) { notify(problem, { type: 'error' }); return }
+      cancelAnnotationTool()
+      notify(facilityLabel(kind) + '已保存', { type: 'success' })
+    }
+    return
+  }
   if (sketchDrag.value) {
     const draft = sketchDrag.value
     sketchDrag.value = null
@@ -1169,10 +1406,10 @@ function advance() {
 
 const reviewTools = computed(() => {
   const roomAnnotationTools = [
-    { key: 'regions', icon: 'bubbleMark', label: '泡泡标注', active: false, disabled: true, hint: '请先进入房间后使用', activate: () => {} },
-    { key: 'constraints', icon: 'archMark', label: '建筑标注', active: false, disabled: true, hint: '请先进入房间后使用', activate: () => {} },
-    { key: 'facilities', icon: 'facilityMark', label: '设施标注', active: false, disabled: true, hint: '请先进入房间后使用', activate: () => {} },
-    { key: 'channels', icon: 'channelMark', label: '通道标注', active: false, disabled: true, hint: '请先进入房间后使用', activate: () => {} },
+    { key: 'regions', icon: 'bubbleMark', label: '泡泡标注', active: openAnnotationPopover.value === 'regions' || tool.value.startsWith('region-'), disabled: readOnly.value || calibrating.value, expanded: openAnnotationPopover.value === 'regions', testId: 'toolbar-regions', activate: () => toggleAnnotationPopover('regions') },
+    { key: 'constraints', icon: 'archMark', label: '建筑标注', active: openAnnotationPopover.value === 'constraints' || tool.value.startsWith('constraints-'), disabled: readOnly.value || calibrating.value, expanded: openAnnotationPopover.value === 'constraints', testId: 'toolbar-constraints', hint: '标柱、门洞净空、窗、禁放区', activate: () => toggleAnnotationPopover('constraints') },
+    { key: 'facilities', icon: 'facilityMark', label: '设施标注', active: openAnnotationPopover.value === 'facilities' || tool.value.startsWith('facility-'), disabled: readOnly.value || calibrating.value, expanded: openAnnotationPopover.value === 'facilities', testId: 'toolbar-facilities', hint: '消防、电箱、踢脚线、电源、弱电', activate: () => toggleAnnotationPopover('facilities') },
+    { key: 'channels', icon: 'channelMark', label: '通道标注', active: openAnnotationPopover.value === 'channels', disabled: readOnly.value || calibrating.value, expanded: openAnnotationPopover.value === 'channels', testId: 'toolbar-channels', activate: () => toggleAnnotationPopover('channels') },
   ]
   if (readOnly.value) return roomAnnotationTools
   return [
@@ -1182,9 +1419,9 @@ const reviewTools = computed(() => {
       activate: startCalibration,
     },
     {
-      key: 'sketch', icon: 'newRoom', label: '新建房间', active: tool.value === 'draw-space' && !temporaryPanning.value,
-      disabled: calibrating.value, hint: '拖动画区或逐点描。逐点描出至少三点后按 Enter 保存，按 Esc 或点击 × 退出。',
-      activate: startSketch,
+      key: 'sketch', icon: 'newRoom', label: '新建房间', active: (openSketchPopover.value || tool.value === 'draw-space') && !temporaryPanning.value,
+      disabled: calibrating.value, expanded: openSketchPopover.value, testId: 'tool-sketch',
+      activate: toggleSketchPopover,
     },
     {
       key: 'edit', icon: 'editContour', label: '编辑轮廓', active: tool.value === 'edit' && !temporaryPanning.value,
@@ -1198,16 +1435,16 @@ const reviewTools = computed(() => {
       activate: () => startBoolean('merge'),
     },
     {
-      key: 'split', icon: 'splitSpace', label: '拆分空间', active: false,
-      disabled: calibrating.value, testId: 'tool-split',
-      hint: '拆分空间功能即将上线，敬请期待。',
-      activate: () => notify('拆分空间功能即将上线，敬请期待', { type: 'info' }),
+      key: 'split', icon: 'splitSpace', label: '拆分空间', active: tool.value === 'split' && !temporaryPanning.value,
+      disabled: calibrating.value || zones.value.length < 2, testId: 'tool-split',
+      hint: '分别点击两个重叠的空间，去掉相交部分并拆分为独立空间。按 Esc 或点击 × 退出。',
+      activate: () => startBoolean('split'),
     },
     {
       key: 'subtract', icon: 'subtractSpace', label: '剔除区域', active: tool.value === 'subtract' && !temporaryPanning.value,
-      disabled: calibrating.value || !zones.value.length, testId: 'tool-subtract',
-      hint: '逐点绘制柱形，或切换为空间相减。按 Esc 或点击 × 退出。',
-      activate: () => { if (tool.value !== 'subtract') startColumnCutout() },
+      disabled: calibrating.value || zones.value.length < 2, testId: 'tool-subtract',
+      hint: '分别点击两个重叠的空间，仅保留它们的相交区域。按 Esc 或点击 × 退出。',
+      activate: () => startBoolean('subtract'),
     },
     ...roomAnnotationTools,
   ]
@@ -1239,10 +1476,17 @@ const toolStates = computed<Record<string, SpaceToolbarToolState>>(() => ({
   ...Object.fromEntries(reviewTools.value.map(item => [item.key, item])),
 }))
 
+function closePopoversOnOutsidePointerDown(event: PointerEvent) {
+  if (!openSketchPopover.value && !openAnnotationPopover.value) return
+  if (event.target instanceof Node && toolbarRoot.value?.contains(event.target)) return
+  openSketchPopover.value = false
+  openAnnotationPopover.value = null
+}
 onMounted(() => {
   window.addEventListener('keydown', traceKey)
   window.addEventListener('keyup', keyUp)
   window.addEventListener('blur', cancelInteraction)
+  document.addEventListener('pointerdown', closePopoversOnOutsidePointerDown, true)
   nextTick(() => {
     if (readOnly.value) return
     if (entryMode.value === 'blank' && store.zones.length === 0 && !store.floorPlan) {
@@ -1255,7 +1499,7 @@ onMounted(() => {
     }
   })
 })
-onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); window.removeEventListener('keydown', traceKey); window.removeEventListener('keyup', keyUp); window.removeEventListener('blur', cancelInteraction) })
+onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); window.removeEventListener('keydown', traceKey); window.removeEventListener('keyup', keyUp); window.removeEventListener('blur', cancelInteraction); document.removeEventListener('pointerdown', closePopoversOnOutsidePointerDown, true) })
 </script>
 
 <template>
@@ -1266,16 +1510,41 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
     </div>
     <div class="review-columns">
       <section class="review-canvas-panel review-panel">
-        <OfficeCanvasSpaceToolbar
-          v-model:settings-open="layerMenuOpen" v-model:show-dimensions="showDimensions" v-model:show-outline="showOutline"
-          v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity"
-          :primary="{ label: '进入房间', icon: 'enterRoom', testId: 'enter-room', disabled: !selectedId || reviewActionBlocked, ariaDisabled: !selectedId || !!enterRoomBlocker || reviewActionBlocked, title: enterRoomBlocker || '进入选中房间的家具排版与选品' }"
-          :tools="toolStates" :pointer-tools="pointerTools" :zoom-percent="zoomPercent" :inert="!!tracing || !!sketching"
-          :hide-history="readOnly" :history-blocked="historyBlocked" :undo-disabled="undoDisabled" :redo-disabled="redoDisabled"
-          :hide-settings="pointCollecting"
-          @primary="onEnterRoom" @undo="undoEdit()" @redo="redoEdit()" @zoom-out="zoom(1 / 1.2)" @zoom-in="zoom(1.2)"
-          @zoom-percent="setZoomPercent" @fit="fit()" @fit-all="fit(true)"
-        />
+        <div ref="toolbarRoot" class="relative flex-none">
+          <OfficeCanvasSpaceToolbar
+            v-model:settings-open="layerMenuOpen" v-model:show-dimensions="showDimensions" v-model:show-outline="showOutline"
+            v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity"
+            :primary="{ label: '进入房间', icon: 'enterRoom', testId: 'enter-room', disabled: !selectedId || reviewActionBlocked, ariaDisabled: !selectedId || !!enterRoomBlocker || reviewActionBlocked, title: enterRoomBlocker || '进入选中房间的家具排版与选品' }"
+            :tools="toolStates" :pointer-tools="pointerTools" :zoom-percent="zoomPercent" :inert="!!tracing || !!sketching"
+            :hide-history="readOnly" :history-blocked="historyBlocked" :undo-disabled="undoDisabled" :redo-disabled="redoDisabled"
+            :hide-settings="pointCollecting"
+            @primary="onEnterRoom" @undo="undoEdit()" @redo="redoEdit()" @zoom-out="zoom(1 / 1.2)" @zoom-in="zoom(1.2)"
+            @zoom-percent="setZoomPercent" @fit="fit('selected')" @fit-all="fit('all')"
+          >
+            <template #popover-sketch>
+              <div v-if="openSketchPopover" class="toolbar-shape-popover" data-testid="sketch-popover" @click.stop>
+                <button type="button" class="toolbar-shape-btn" :class="{ active: sketching && sketchShape === 'rect' }" data-testid="sketch-shape-rect" title="矩形" aria-label="矩形新建房间" @click="startSketchWithShape('rect')">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="1" /></svg>
+                </button>
+                <button type="button" class="toolbar-shape-btn" :class="{ active: sketching && sketchShape === 'poly' }" data-testid="sketch-shape-poly" title="描点画图" aria-label="描点画图新建房间" @click="startSketchWithShape('poly')">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 16h5V7h7v8h6" /></svg>
+                </button>
+              </div>
+            </template>
+            <template #popover-regions>
+              <OfficeCanvasSpaceAnnotationPopovers v-if="openAnnotationPopover === 'regions'" open-popover="regions" :zone="selected" :read-only="readOnly" :allow-channel-placement="false" @close="openAnnotationPopover = null" @start-region="startAnnotationRegion" />
+            </template>
+            <template #popover-constraints>
+              <OfficeCanvasSpaceAnnotationPopovers v-if="openAnnotationPopover === 'constraints'" open-popover="constraints" :zone="selected" :read-only="readOnly" :allow-channel-placement="false" @close="openAnnotationPopover = null" @start-constraint="startAnnotationConstraint" />
+            </template>
+            <template #popover-facilities>
+              <OfficeCanvasSpaceAnnotationPopovers v-if="openAnnotationPopover === 'facilities'" open-popover="facilities" :zone="selected" :read-only="readOnly" :allow-channel-placement="false" @close="openAnnotationPopover = null" @start-facility="startAnnotationFacility" />
+            </template>
+            <template #popover-channels>
+              <OfficeCanvasSpaceAnnotationPopovers v-if="openAnnotationPopover === 'channels'" open-popover="channels" :zone="selected" :read-only="readOnly" :allow-channel-placement="false" @close="openAnnotationPopover = null" />
+            </template>
+          </OfficeCanvasSpaceToolbar>
+        </div>
         <div v-if="showTraceGuide" data-testid="trace-guide-bar" class="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-accent-tint/60 px-3 py-2 text-xs">
           <div class="flex flex-wrap items-center gap-2">
             <span class="font-semibold text-accent-ink">垫图描摹引导：</span>
@@ -1316,41 +1585,23 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
             <button type="button" data-testid="rotate-90" title="立即绕中心顺时针旋转 90°，可撤销" @click="rotate90">旋转 90°</button>
           </form>
         </div>
-        <div v-if="sketching" class="contour-edit-bar" data-testid="sketch-bar">
-          <span class="sketch-shapes" role="group" aria-label="空间形状模块">
-            <button :class="{ active: sketchShape === 'rect' }" data-testid="sketch-shape-rect" @click="sketchShape = 'rect'">矩形</button>
-            <button :class="{ active: sketchShape === 'L' }" data-testid="sketch-shape-L" @click="sketchShape = 'L'">L 形</button>
-            <button :class="{ active: sketchShape === 'U' }" data-testid="sketch-shape-U" @click="sketchShape = 'U'">U 形</button>
-            <button :class="{ active: sketchShape === 'poly' }" data-testid="sketch-shape-poly" @click="sketchShape = 'poly'">逐点描</button>
-          </span>
-          <label v-if="sketchShape !== 'poly'" class="sketch-angle">旋转<input v-model.number="sketchAngle" type="number" min="-180" max="180" step="5" aria-label="画区旋转角度（度）"><span>°</span></label>
-          <span class="sketch-hint" v-else>沿墙依次点击转角，已选 {{ sketching.points.length }} 点{{ sketching.points.length >= 3 ? '（Enter 保存）' : '' }}{{ store.floorPlan ? '' : '（空白画布，单位毫米）' }}</span>
-          <span class="sketch-hint" v-if="sketchShape !== 'poly'">在画布上拖出空间范围，松开即生成{{ sketchShape === 'rect' ? '矩形' : sketchShape === 'L' ? 'L 形' : 'U 形' }}轮廓{{ sketchAngle ? '（顺时针 ' + sketchAngle + '°）' : '' }}{{ calibrated || !store.floorPlan ? '，自动取整 100mm' : '' }}，生成后可用「编辑轮廓」微调</span>
-          <template v-if="sketchShape === 'poly'">
-            <button :disabled="!sketching.points.length" @click="sketching.points.pop()">退回一点</button>
-            <button :disabled="sketching.points.length < 3" data-testid="sketch-save" @click="applySketch">保存空间</button>
-          </template>
+        <div v-if="sketching && sketchShape === 'poly'" class="contour-edit-bar" data-testid="sketch-bar">
+          <span>已选 {{ sketching.points.length }} 点</span>
+          <button :disabled="!sketching.points.length" @click="sketching.points.pop()">退回一点</button>
+          <button :disabled="sketching.points.length < 3" data-testid="sketch-save" @click="applySketch">完成</button>
           <div class="review-tool-exit">
             <small>按 Esc 或</small>
             <button type="button" class="review-cancel-x" title="放弃未保存的空间并退出画新空间" aria-label="放弃未保存的空间并退出画新空间" data-testid="cancel-sketch" @click="cancelSketch">×</button>
           </div>
         </div>
-        <div v-if="tool === 'merge' || tool === 'subtract'" class="contour-edit-bar" data-testid="boolean-bar">
-          <span v-if="tool === 'subtract'" class="sketch-shapes" role="group" aria-label="剔除方式">
-            <button :class="{ active: columnCutting }" data-testid="subtract-mode-columns" @click="startColumnCutout">画柱子剔除</button>
-            <button :class="{ active: !columnCutting }" data-testid="subtract-mode-zones" :disabled="zones.length < 2" @click="startBoolean('subtract')">空间相减</button>
-          </span>
-          <template v-if="columnCutting">
-            <span>沿墙逐点点击连线，近水平/垂直自动吸轴并显示辅助线；点击起点或 Enter 完成当前柱形；已完成 {{ columnDrafts.length }} 个，当前 {{ columnPoints.length }} 点</span>
-            <button :disabled="!columnPoints.length && !columnDrafts.length" data-testid="column-cutout-undo-draft" @click="undoColumnDraft">撤回一点 / 柱形</button>
-            <button :disabled="!columnDrafts.length && !columnPoints.length" data-testid="apply-column-cutout" @click="applyColumnCutout">一键剔除（{{ columnDrafts.length + (columnPoints.length >= 3 ? 1 : 0) }}）</button>
-          </template>
-          <span v-else-if="!booleanPicks.length">{{ tool === 'merge' ? '第 1/2 步：点击最终要保留的空间。第二个点选的空间将被并入并删除。' : '第 1/2 步：点击要裁剪的空间；下一步选择与它重叠的空间。' }}</span>
+        <div v-if="isBooleanTool" class="contour-edit-bar" data-testid="boolean-bar">
+          <span v-if="!booleanPicks.length">{{ tool === 'merge' ? '第 1/2 步：点击最终要保留的空间。第二个点选的空间将被并入并删除。' : tool === 'split' ? '第 1/2 步：点击第一个重叠空间；下一步点击第二个空间，去掉两者相交部分。' : '第 1/2 步：点击第一个空间；下一步点击第二个空间，只保留两者相交区域。' }}</span>
           <span v-else-if="tool === 'merge'">第 2/2 步：点击要并入「{{ booleanZoneName(booleanPicks[0]) }}」的空间。该空间将被删除，家具与标注转入「{{ booleanZoneName(booleanPicks[0]) }}」。</span>
-          <span v-else>第 2/2 步：点击与「{{ booleanZoneName(booleanPicks[0]) }}」重叠的空间。只裁掉「{{ booleanZoneName(booleanPicks[0]) }}」的重叠部分，后点的空间保持不变。</span>
+          <span v-else-if="tool === 'split'">第 2/2 步：点击与「{{ booleanZoneName(booleanPicks[0]) }}」重叠的另一个空间，去掉相交部分。</span>
+          <span v-else>第 2/2 步：点击与「{{ booleanZoneName(booleanPicks[0]) }}」重叠的另一个空间，仅保留相交区域。</span>
           <div class="review-tool-exit">
             <small>按 Esc 或</small>
-            <button type="button" class="review-cancel-x" :title="tool === 'merge' ? '退出合并空间' : '退出剔除区域'" :aria-label="tool === 'merge' ? '退出合并空间' : '退出剔除区域'" data-testid="cancel-boolean" @click="cancelBoolean">×</button>
+            <button type="button" class="review-cancel-x" :title="tool === 'merge' ? '退出合并空间' : tool === 'split' ? '退出拆分空间' : '退出剔除区域'" :aria-label="tool === 'merge' ? '退出合并空间' : tool === 'split' ? '退出拆分空间' : '退出剔除区域'" data-testid="cancel-boolean" @click="cancelBoolean">×</button>
           </div>
         </div>
         <div v-if="tool === 'edit' || tracing" class="contour-edit-bar" data-testid="edit-bar">
@@ -1369,6 +1620,17 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
               <button type="button" class="review-cancel-x" title="退出编辑轮廓" aria-label="退出编辑轮廓" data-testid="cancel-edit" @click="exitEditMode">×</button>
             </div>
           </template>
+        </div>
+        <div v-if="isAnnotationTool && tool !== 'region-rect' && tool !== 'region-ellipse'" class="contour-edit-bar" data-testid="annotation-bar">
+          <span>{{ annotationBarHint }}</span>
+          <template v-if="tool === 'region-poly'">
+            <button type="button" :disabled="!annotationPolyPoints.length" @click="annotationPolyPoints.pop()">退回一点</button>
+            <button type="button" :disabled="annotationPolyPoints.length < 3" data-testid="annotation-poly-save" @click="commitAnnotationPolyRegion">完成</button>
+          </template>
+          <div class="review-tool-exit">
+            <small>按 Esc 或</small>
+            <button type="button" class="review-cancel-x" title="取消当前标注" aria-label="取消当前标注" data-testid="cancel-annotation" @click="cancelAnnotationTool">×</button>
+          </div>
         </div>
         <div v-if="calibrating" class="contour-edit-bar" data-testid="calibration-bar">
           <span>{{ calibrationPoints.length < 2 ? `两点校准：请依次点击已知尺寸边的两个端点（已选 ${calibrationPoints.length}/2 点）` : '两点校准：已选两个端点，请在画布中输入实际长度并应用' }}</span>
@@ -1407,6 +1669,7 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
           <span v-if="isExample" class="example-label">界面示例 · 演示几何</span>
           <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :problem-space-ids="problemSpaceIds"
             :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching || columnCutting || measuring" :measure-active="measuring" :measure-points="measurePoints" :measure-hover="measureHover" :axis-guides="axisGuides" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview || columnPoints" :trace-hover-active="!!tracing || columnCutting" :trace-hover="pointHover" :draft-rings="columnDrafts"
+            :annotation-zones="focusedZoneId ? zones.filter(z => z.id === focusedZoneId) : zones" :annotation-draft="annotationDraftPreview" :obstacle-draft="obstacleDraftPreview" :obstacle-draft-kind="activeConstraintKind"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay || comparingOriginal" :show-outline="showOutline && !comparingOriginal"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="comparingOriginal ? [] : originalGeometries"
             @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
@@ -1452,7 +1715,6 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
             <span class="pending-total"><b>{{ pendingCount }}</b> 待复核</span>
             <span v-if="problemSpaceIds.length" class="review-footer-warning" data-testid="review-footer-warning">空间不可用时，影响自动家具排列！</span>
           </div>
-          <button type="button" data-testid="enter-product-canvas" @click="onEnterProductCanvas">进入产品画布</button>
         </footer>
       </section>
       <aside class="review-rooms review-panel">
@@ -1463,12 +1725,24 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
           :completed-count="completedReviewCount" :context-key="reviewContextVersion" :allow-single-delete="false" :show-swatches="false"
           @select="selectSpace" @confirm="confirmReview" @delete="deleteSpace" @delete-many="deleteCheckedSpaces" @rename="renameRoom" @sketch="startSketch" />
         <div class="review-room-actions">
-          <button v-if="!readOnly || !!store.spaceTemplate" class="template-workbench-button" :aria-disabled="!!templateBlocker" :title="templateBlocker || undefined" data-testid="template-workbench" @click="onTemplateWorkbench">{{ store.spaceTemplate ? '查看空间模板' : '生成空间模板' }}</button>
           <button v-if="!readOnly && manualReviewCount" class="review-all-button" type="button" :disabled="reviewActionBlocked" title="确认已人工核对全层空间；无法确认的空间会列出原因" data-testid="confirm-all-review" @click="confirmAllReviews">{{ confirmingAll ? '复核确认中…' : '一键复核（' + manualReviewCount + '）' }}</button>
+          <button
+            v-else
+            class="enter-product-canvas-button"
+            type="button"
+            :disabled="!zones.length"
+            :title="!zones.length ? '请先识别或新建空间' : undefined"
+            data-testid="enter-product-canvas"
+            @click="onEnterProductCanvas"
+          >
+            <span class="enter-product-canvas-label">进入产品画布</span>
+            <span class="enter-product-canvas-arrow" aria-hidden="true">
+              <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M11 5l5 5-5 5" /></svg>
+            </span>
+          </button>
         </div>
       </aside>
     </div>
-    <SpaceTemplateDialog v-if="showTemplate" @close="showTemplate = false" @locate="locateSpace" @layout="zoneId => router.push(productSchemeRoute(workspace.currentFloorId, zoneId, { renderExperiment: route.query.renderExperiment }))" />
     <div v-if="overlapEnterDialog" class="review-overlap-backdrop" role="presentation" @click.self="overlapEnterDialog = null" @keydown.esc.window="overlapEnterDialog = null">
       <div class="review-overlap-dialog" role="dialog" aria-modal="true" aria-labelledby="overlap-enter-title" data-testid="overlap-enter-dialog">
         <h3 id="overlap-enter-title">检测到空间重叠</h3>
