@@ -90,6 +90,7 @@ create table if not exists office_design_project (
     requirements_summary_model varchar(100),
     requirements_summary_prompt_version varchar(64),
     requirements_summary_generated_at timestamp,
+    decision_answers jsonb,
     created_at timestamp not null default now(),
     updated_at timestamp not null default now()
 );

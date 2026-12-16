@@ -1,6 +1,7 @@
 import type { AssignableUser, CreateProjectRequest, ProjectBudget, ProjectReferenceImage, UpdateProjectMembersRequest, WorkspaceFloor, WorkspaceProject, WorkspaceRequirementAttachmentChange, WorkspaceRequirementsSnapshot, WorkspaceRequirementsSummary } from '~/types/workspace'
 import { requestOfficeApi } from '~/composables/useOfficeApi'
 import { apiBase } from '~/utils/apiBase'
+import type { DecisionExtractResponse, DecisionProfile, DecisionSaveResponse } from '~/utils/decisionCard'
 
 interface ApiResponse<T> {
   code: number
@@ -88,6 +89,10 @@ export function useWorkspaceApi() {
       projectFromDto(await requestOfficeApi<ProjectDto>('PATCH', requirementsPath(projectId), { body: { customerRequirements } })),
     summarizeRequirements: (projectId: string, requirementsRevision: number) =>
       requestOfficeApi<WorkspaceRequirementsSummary>('POST', `${requirementsPath(projectId)}/summary`, { body: { requirementsRevision } }),
+    extractDecisionCard: (projectId: string, requirementsRevision: number) =>
+      requestOfficeApi<DecisionExtractResponse>('POST', `${requirementsPath(projectId)}/decision-card/extract`, { body: { requirementsRevision } }),
+    saveDecisionAnswers: (projectId: string, answers: DecisionProfile) =>
+      requestOfficeApi<DecisionSaveResponse>('PUT', `${requirementsPath(projectId)}/decision-card/answers`, { body: { answers } }),
     listRequirementAttachments: async (projectId: string) => {
       const snapshot = await requestOfficeApi<WorkspaceRequirementsSnapshot>('GET', `${requirementsPath(projectId)}/attachments`)
       if (!Array.isArray(snapshot?.attachments) || !Number.isInteger(snapshot.requirementsRevision)
