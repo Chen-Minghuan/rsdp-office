@@ -1,0 +1,22 @@
+# WORKSPACE-009 顶部导航图标化与提案册入口
+
+## 2026-12-16 全案清单改名、提案册占位与数据录入员入口调整
+
+- 需求：顶部导航改为图标在上、文字在下；普通工作区账号按「产品库 → 项目工作台 → 空间编辑 → 提案册 → 全案清单」排序，其中提案册为新增占位入口，原「项目清单」统一改名「全案清单」。数据录入员顶部导航只保留「产品库」，不再单独提供「商品录入」按钮与界面入口；登录和受限路径默认落到产品库，本地商品管理页 `/products/local` 保留并从产品库的「管理本地商品」进入。文案改名同步覆盖页面提示、跳转按钮、报错文案与测试脚本。
+- 实现：
+  - `useWorkspaceNavigation.ts` 重排 5 项导航、新增 `/proposal-book` 提案册链接与高亮判断，改名 `全案清单`；`AppTopbar.vue` 改为图标+文字布局，普通账号显示 5 项，数据录入员只保留产品库并调整 logo 返回地址。
+  - 新增 `TopbarNavIcon.vue`（沙发、宫格、房子、播放方框、圆圈 ¥ 内联 SVG）和 `proposal-book.vue` 占位页（提案册 · 功能敬请期待）。
+  - `login.vue` 与 `auth.global.ts` 将数据录入员落点由 `/products/local` 改为 `/products`；`RenderPreviewDialog.vue`、`canvas.vue`、`quotes.vue`、`cartLineReduction.ts` 及后端 `OfficeProposalConfirmationService`、`ProjectQuotationService`、`OfficePriceStream` 的提示文案统一改名 `全案清单`。
+  - 更新相关 e2e 脚本中的导航名、跳转文案与数据录入员落点断言，并新增 `scripts/e2e-topbar-nav.mjs`、`package.json` 的 `e2e:topbar-nav`。
+- 验证：
+  - `pnpm build` 通过。
+  - `e2e-topbar-nav` 通过：5 项顺序/文案/图标在上、提案册占位页与高亮、全案清单改名、数据录入员仅产品库入口、根路径落点与产品库内「管理本地商品」入口。
+  - `e2e-data-entry`、`e2e-sidebar-collapse`、`e2e-quotes`、`test-cart-line-reduction`、`test-proposal-customer-comment`、`git diff --check` 通过；后端 `mvn -DskipTests compile` 通过。
+  - 真机截图核对桌面普通账号、提案册占位页、数据录入员与 390px 窄屏导航。
+  - `e2e-workflows` 在既有用例等待的「进入家具排版 →」按钮处失败（当前主分支空间核对页已无该文案），`e2e-smoke` 在既有用例等待的「选择 / 缩放」按钮处失败（当前主分支工具栏已无该控件），两者均为基线既有断言漂移，与本次顶部导航改动无关；真实后端/账号与人工业务验收未执行。
+
+## 2026-12-16 移除侧栏导入记录入口
+
+- 需求：左侧栏不再显示「导入记录」入口（普通账号与数据录入员账号均移除），页面路由保留。
+- 实现：`AppSidebar.vue` 删除「导入记录」导航链接及未使用的 `isProjectOverview`；`/products/import-records` 页面继续保留。
+- 验证：`e2e-topbar-nav` 增加普通账号与数据录入员侧栏均无「导入记录」入口断言；`e2e-product-filters`、`e2e-project-floors`、`e2e-workflows` 改为通过路由跳转进入导入记录页并移除入口显示断言。基线构建先失败，移除后重建通过。

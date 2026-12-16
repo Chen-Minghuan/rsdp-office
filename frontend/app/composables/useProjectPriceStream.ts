@@ -2,7 +2,7 @@ import { authEnabled } from '~/composables/useAuth'
 import { withApiBase } from '~/utils/apiBase'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 
-/** 只为已打开的项目清单保持一条连接，不订阅演示、工厂账号或外部业务员。 */
+/** 只为已打开的全案清单保持一条连接，不订阅演示、工厂账号或外部业务员。 */
 export function useProjectPriceStream(preview: Readonly<Ref<boolean>>) {
   if (!import.meta.client || !authEnabled || typeof EventSource === 'undefined') return
   const workspace = useWorkspaceStore()

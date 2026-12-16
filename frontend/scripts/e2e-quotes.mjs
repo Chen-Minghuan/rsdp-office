@@ -141,7 +141,7 @@ try {
   await blockers.waitFor()
   assert.match(await blockers.innerText(), /1F/)
   assert.match(await blockers.innerText(), /尚未确认方案/)
-  assert.match(await blockers.innerText(), /去项目清单确认/)
+  assert.match(await blockers.innerText(), /去全案清单确认/)
   assert.equal(await confirmButton.isDisabled(), true, '楼层方案未确认时确认报价按钮禁用')
 
   proposalConfirmation = { confirmationId: 'PROP-1', canvasRevision: 1, confirmedAt: '2026-11-18T14:00:00', current: false }

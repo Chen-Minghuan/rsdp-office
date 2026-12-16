@@ -64,7 +64,7 @@ export function planZoneDeletion(objects: OfficeObject[], cart: CartItem[], dele
       const quantity = Math.max(0, line.qty - removed)
       if (!groups.size) return !ownerDeleted && quantity > 0 ? [{ ...line, qty: quantity }] : []
       const linkedCount = [...groups.values()].reduce((sum, items) => sum + items.length, 0)
-      if (quantity < linkedCount) throw new Error('共享选品数量不足，请先核对项目清单')
+      if (quantity < linkedCount) throw new Error('共享选品数量不足，请先核对全案清单')
       const keepId = line.zoneId && groups.has(line.zoneId) ? line.zoneId : groups.keys().next().value!
       const next = [...groups].map(([zoneId, items]) => {
         const id = zoneId === keepId ? line.id : newLineId()

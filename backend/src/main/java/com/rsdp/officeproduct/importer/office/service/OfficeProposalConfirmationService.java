@@ -95,7 +95,7 @@ public class OfficeProposalConfirmationService {
     public JsonNode requireRenderScene(String floorId, String zoneId, String confirmationId) {
         Status latest = latest(floorId);
         if (latest == null || !latest.current() || !latest.confirmationId().equals(confirmationId)) {
-            throw new BusinessException("请在项目清单确认当前方案后重新生成效果图");
+            throw new BusinessException("请在全案清单确认当前方案后重新生成效果图");
         }
         office.checkProposalCatalog(floorId);
         var row = confirmations.latest(floorId);
