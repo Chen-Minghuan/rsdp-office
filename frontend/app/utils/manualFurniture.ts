@@ -7,12 +7,13 @@ const builtInFurniture: FurnitureTemplate[] = [
   { id: 'desk-straight', name: '职员直线桌', category: '职员桌', kind: 'desk', widthMm: 1200, depthMm: 600,
     sizeOptions: [[1200, 600], [1400, 600], [1400, 700], [1600, 700]] },
   { id: 'desk-screen-straight', name: '一字屏风卡位', category: '职员桌', kind: 'desk', widthMm: 1200, depthMm: 600,
-    sizeOptions: [[1200, 600], [1400, 600], [1400, 700], [1600, 700]] },
-  { id: 'desk-screen-l', name: 'L 型屏风卡位', category: '职员桌', kind: 'rounded-l-desk', widthMm: 1400, depthMm: 1400,
+    sizeOptions: [[1200, 600], [1400, 600], [1400, 700], [1600, 700]], catalogHidden: true },
+  { id: 'desk-screen-l', name: '弧形职员L桌', category: '职员桌', kind: 'rounded-l-desk', widthMm: 1400, depthMm: 1400,
     sizeOptions: [[1400, 1400], [1500, 1500], [1600, 1600]] },
   { id: 'desk-l', name: '职员 L 桌', category: '职员桌', kind: 'l-desk', widthMm: 1400, depthMm: 1400,
     sizeOptions: [[1200, 1200], [1400, 1400], [1600, 1400]] },
-  // 行业上圆角 L 桌即 L 型屏风卡位，目录只保留 desk-screen-l；本项为旧实例保留图例。
+  { id: 'desk-y', name: '职员 Y 桌', category: '职员桌', kind: 'y-desk', widthMm: 2312, depthMm: 2010, heightMm: 750, seatCount: 3 },
+  // 旧圆角 L 桌实例保留图例，目录使用 desk-screen-l 的“弧形职员L桌”。
   { id: 'desk-l-rounded', name: '职员圆角 L 桌', category: '职员桌', kind: 'rounded-l-desk', widthMm: 1400, depthMm: 1400,
     sizeOptions: [[1400, 1400], [1500, 1500], [1600, 1600]], catalogHidden: true },
   { id: 'desk-u', name: 'U 形办公桌', category: '职员桌', kind: 'u-desk', widthMm: 2000, depthMm: 1600, catalogHidden: true },
@@ -63,13 +64,26 @@ export function furnitureTemplateShowsSeat(template?: FurnitureTemplate) {
 }
 
 export const MANUAL_FURNITURE_TEMPLATES = builtInFurniture.flatMap(template =>
-  !template.catalogHidden && furnitureTemplateShowsSeat(template) ? [
+  furnitureTemplateShowsSeat(template) ? [
     template,
-    { ...template, id: template.id + '-desk-only', name: template.name + '（单桌）', seatlessOf: template.id },
+    { ...template, id: template.id + '-desk-only',
+      name: template.category === '职员桌' ? template.name : template.name + '（单桌）', seatlessOf: template.id },
   ] : [template])
 
 export const furnitureById = new Map<string, FurnitureTemplate>(MANUAL_FURNITURE_TEMPLATES.map(template => [template.id, template]))
 export const furnitureCatalogTemplates = MANUAL_FURNITURE_TEMPLATES.filter(template => !template.catalogHidden)
+
+export function manualFurnitureDisplayName(name: string | undefined, category?: string | null) {
+  const value = name?.trim() || ''
+  return category === '职员桌' ? value.replace(/[（(]\s*单桌\s*[）)]/g, '').trim() : value
+}
+
+export function manualFurnitureSeatCount(item: Pick<FurnitureObject, 'furnitureTemplateId' | 'moduleSnapshot'>) {
+  const id = item.moduleSnapshot?.glyphTemplateId || item.furnitureTemplateId || ''
+  const template = furnitureById.get(id)
+  const source = template?.seatlessOf ? furnitureById.get(template.seatlessOf) : template
+  return Math.max(1, source?.seatCount || 1)
+}
 export const furnitureCategories: FurnitureCategory[] = [
   '职员桌', '主管桌', '高管桌', '前台', '座椅', '会议与洽谈', '收纳', '接待休闲', '设备辅助',
 ]

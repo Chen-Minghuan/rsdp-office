@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import { yDeskGeometry } from '../yDeskGeometry'
 
 /**
  * 类别默认示意模型（RENDER-004 P2）：按家具类别用参数化几何体拼装的轻量模型，
@@ -401,6 +402,29 @@ function buildPlant(p: ProceduralFurnitureParams): THREE.Group {
   return g
 }
 
+function buildYDesk(p: ProceduralFurnitureParams): THREE.Group {
+  const group = new THREE.Group()
+  const geometry = yDeskGeometry(p.w, p.d)
+  const shape = new THREE.Shape()
+  geometry.outline.forEach(([x, y], index) => {
+    if (index === 0) shape.moveTo(x - p.w / 2, y - p.d / 2)
+    else shape.lineTo(x - p.w / 2, y - p.d / 2)
+  })
+  shape.closePath()
+  const top = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 36, bevelEnabled: false }),
+    mat(tint(COLORS.wood, p.seed), { map: grainTexture(), roughness: 0.55 }))
+  top.geometry.rotateX(-Math.PI / 2)
+  top.position.y = p.heightMm - 36
+  top.castShadow = true
+  top.receiveShadow = true
+  group.add(top)
+  for (const arm of geometry.arms) {
+    const x = arm.anchor[0] - p.w / 2, z = -(arm.anchor[1] - p.d / 2)
+    group.add(cylinder(24, 30, p.heightMm - 36, COLORS.metal, x * 0.82, (p.heightMm - 36) / 2, z * 0.82, METAL))
+  }
+  return group
+}
+
 function buildWallPanel(p: ProceduralFurnitureParams): THREE.Group {
   const g = new THREE.Group()
   const h = Math.max(p.heightMm, 1200)
@@ -419,6 +443,7 @@ export function buildProceduralFurniture(p: ProceduralFurnitureParams): THREE.Gr
     case 'desk': model = buildDesk(p); break
     case 'l-desk': case 'rounded-l-desk': model = buildLDesk(p); break
     case 'u-desk': model = buildUDesk(p); break
+    case 'y-desk': model = buildYDesk(p); break
     case 'chair': model = buildChair(p); break
     case 'table': case 'round-table': case 'oval-table': model = buildTable(p); break
     case 'sofa': model = buildSofa(p); break
