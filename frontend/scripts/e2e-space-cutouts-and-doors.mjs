@@ -91,11 +91,16 @@ try {
   }
   await page.keyboard.press('Enter')
   await page.getByTestId('column-cutout-drafts').waitFor()
-  const cutSave = page.waitForRequest(request => request.method() === 'PUT' && request.postDataJSON()?.objects?.some(item => item.id === 'DESK-A' && item.layoutConfirmed === false))
+  const cutSave = page.waitForRequest(request => request.method() === 'PUT' && request.postDataJSON()?.objects?.some(item => item.id === 'A' && JSON.stringify(item.polygon) !== JSON.stringify(target.polygon)))
   await page.getByTestId('apply-column-cutout').click()
-  await page.getByText('已从 1 个空间剔除相交区域，可撤销或恢复', { exact: true }).waitFor()
+  await page.getByTestId('geometry-guard-dialog').waitFor()
+  assert.equal(await page.getByTestId('geometry-guard-row').count(), 1, '仅列出受剔除影响且有结构对象的空间 A')
+  assert.equal(await page.getByTestId('geometry-guard-row').first().getAttribute('data-zone-id'), 'A')
+  await page.getByTestId('geometry-guard-clear-A').click()
+  await page.getByText('已从 1 个空间剔除相交区域；已清空 1 个空间的结构类对象，可撤销或恢复', { exact: true }).waitFor()
   await cutSave
   assert.notDeepEqual((await object('A')).polygon, target.polygon)
+  assert.equal(await object('DESK-A'), undefined, '选择清空后应用剔除并移除 A 空间家具')
   assert.deepEqual(await object('B'), neighborBefore, '未裁剪邻室的几何与复核凭据保持完整')
   assert.equal((await object('DESK-B')).layoutConfirmed, true, '20 mm 容差内重叠的邻室排版保持确认')
 

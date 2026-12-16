@@ -16,7 +16,7 @@ async function load(path) {
   cache.set(path.href, url)
   return url
 }
-const { detectTranslation, translateZonePatch, shiftZoneOwnedObjects } = await import(await load(new URL('../app/utils/spatial/zoneTranslation.ts', import.meta.url)))
+const { detectTranslation, translateZonePatch, shiftZoneOwnedObjects, zoneHasContent } = await import(await load(new URL('../app/utils/spatial/zoneTranslation.ts', import.meta.url)))
 
 const near = (actual, expected, message) => assert.ok(Math.abs(actual - expected) < 1e-6, `${message || ''} expected ${expected}, got ${actual}`)
 
@@ -138,5 +138,14 @@ assert.deepEqual([shifted[4].x, shifted[4].y, shifted[4].x2, shifted[4].y2], [30
 assert.deepEqual([shifted[5].x, shifted[5].y], [307, 208])
 assert.equal(shifted[6], freeNote, '无所属批注不变')
 assert.equal(objects[1], furniture, '原对象数组不就地修改')
+
+// 5. 空间是否有挂载内容：决定整体拖动期间是否抑制空间列表的临时警告。
+const emptyZone = { id: 'Z3', kind: 'zone', polygon: ring, x: 0, y: 0, w: 4000, h: 3000 }
+assert.equal(zoneHasContent(emptyZone, [emptyZone, furniture, otherFurniture]), false, '无内容空间不抑制')
+assert.equal(zoneHasContent({ ...emptyZone, obstacles: [] }, [{ id: 'f0', kind: 'furniture', zoneId: 'Z1', x: 0, y: 0 }]), false, '其他空间内容不属于当前空间')
+assert.equal(zoneHasContent(emptyZone, [emptyZone, { ...furniture, zoneId: 'Z3' }]), true, '归属家具算内容')
+assert.equal(zoneHasContent(mmZone, []), true, '障碍/布置区/设施/通道算内容')
+assert.equal(zoneHasContent({ ...emptyZone, facilities: [{ facilityId: 'F9' }] }, []), true, '设施算内容')
+assert.equal(zoneHasContent({ ...emptyZone, measureLinks: [{ id: 'L9' }] }, []), true, '测距算内容')
 
 console.log('zone translation tests passed')

@@ -106,6 +106,13 @@ export function translateZonePatch(zone: ZoneObject, dx: number, dy: number): Pa
   return patch
 }
 
+/** 空间是否挂有会随空间移动的内容（建筑标注/布置区/设施/通道/测距或归属对象）。 */
+export function zoneHasContent(zone: ZoneObject, objects: OfficeObject[]): boolean {
+  if (zone.obstacles?.length || zone.layoutRegions?.length || zone.facilities?.length
+    || zone.layoutPreferences?.channels?.length || zone.measureLinks?.length) return true
+  return objects.some(object => object.kind !== 'zone' && 'zoneId' in object && object.zoneId === zone.id)
+}
+
 /** 平移归属该空间的对象（家具及其商品引用、带 zoneId 的批注/箭头/参考图）；其他对象保持原引用。 */
 export function shiftZoneOwnedObjects(objects: OfficeObject[], zoneId: string, dx: number, dy: number): OfficeObject[] {
   return objects.map(object => {

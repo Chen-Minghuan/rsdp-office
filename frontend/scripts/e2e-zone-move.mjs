@@ -65,7 +65,8 @@ try {
     zone.obstacles = [{
       obstacleId: 'E2E-OB', kind: 'NO_PLACEMENT', spaceId: zone.id, excludesFloorArea: false,
       geometry: { type: 'POLYGON', coordinateSystem: 'WORLD_MM',
-        outer: toWorldRing([[1000, 1000], [1400, 1000], [1400, 1400], [1000, 1400]]),
+        // 靠近空间左上角：拖动预览轮廓移开后障碍暂未随动，是最容易触发“未与所属空间相交”临时警告的位置。
+        outer: toWorldRing([[40, 40], [160, 40], [160, 160], [40, 160]]),
         outerVertexIds: [], holes: [], holeVertexIds: [] },
     }]
     zone.layoutRegions = [{
@@ -100,10 +101,52 @@ try {
   })
   assert.equal(seeded.reviewUnit, 'mm', '校准后的毫米空间使用 WORLD_MM 换算')
   const moveStart = await sourceScreenPoint([1000, 1000])
+  const roomCardState = () => page.locator('.review-room-item', { hasText: '测试会议室' }).evaluate((item) => {
+    const card = item.querySelector('.review-room-card')
+    return {
+      hasProblem: !!card?.classList.contains('has-problem'),
+      badge: item.querySelector('.review-badge')?.textContent?.trim() || '',
+      hint: item.querySelector('.review-room-hint')?.textContent?.trim() || '',
+    }
+  })
   await page.mouse.move(moveStart.x, moveStart.y)
   await page.mouse.down()
   await page.mouse.move(moveStart.x + 40, moveStart.y + 30, { steps: 5 })
+  // 松手前：空间内容尚未提交同步，空间列表不得显示“柱或禁放区未与所属空间相交”等临时警告或“需修正”。
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  const draggingState = await roomCardState()
+  assert.equal(draggingState.hasProblem, false, `拖动期间空间列表不应标记问题: ${JSON.stringify(draggingState)}`)
+  assert.notEqual(draggingState.badge, '需修正', '拖动期间不应显示需修正')
+  assert.ok(!draggingState.hint.includes('禁放区'), `拖动期间不应显示临时障碍警告: ${draggingState.hint}`)
   await page.mouse.up()
+  // 松手后：空间与内容已原子平移，空间列表恢复检查且不出现误报。
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  const droppedState = await roomCardState()
+  assert.equal(droppedState.hasProblem, false, `松手后空间列表不应误报: ${JSON.stringify(droppedState)}`)
+  assert.notEqual(droppedState.badge, '需修正', '松手后不应显示需修正')
+  assert.ok(!droppedState.hint.includes('禁放区'), `松手后不应显示障碍警告: ${droppedState.hint}`)
+  // 松手后空间列表恢复检查：制造真实越界障碍应立即重新出现警告（验证抑制未卡在拖动状态）。
+  const probeState = await page.evaluate(async () => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = store.zones.find(item => item.id === 'TEST-ROOM')
+    const original = zone.obstacles
+    const copy = JSON.parse(JSON.stringify(original))
+    const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    zone.obstacles = [{ ...copy[0], geometry: { ...copy[0].geometry, outer: [[20000, 0], [20100, 0], [20100, 100], [20000, 100]] } }]
+    await frames()
+    const item = [...document.querySelectorAll('.review-room-item')].find(el => el.textContent?.includes('测试会议室'))
+    const result = {
+      hasProblem: !!item?.querySelector('.review-room-card.has-problem'),
+      badge: item?.querySelector('.review-badge')?.textContent?.trim() || '',
+      hint: item?.querySelector('.review-room-hint')?.textContent?.trim() || '',
+    }
+    zone.obstacles = original
+    await frames()
+    return result
+  })
+  assert.equal(probeState.hasProblem, true, `松手后应恢复问题检查: ${JSON.stringify(probeState)}`)
+  assert.equal(probeState.badge, '需修正')
+  assert.ok(probeState.hint.includes('禁放区'), `松手后应能再次显示障碍警告: ${probeState.hint}`)
   const afterMove = await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const zone = store.zones.find(item => item.id === 'TEST-ROOM')

@@ -19,6 +19,7 @@ const props = withDefaults(defineProps<{
   contextKey?: string | number
   allowSingleDelete?: boolean
   showSwatches?: boolean
+  suppressWarnings?: boolean
 }>(), {
   selectedId: null,
   readonly: false,
@@ -33,6 +34,7 @@ const props = withDefaults(defineProps<{
   contextKey: '',
   allowSingleDelete: true,
   showSwatches: true,
+  suppressWarnings: false,
 })
 const emit = defineEmits<{
   select: [zoneId: string]
@@ -50,8 +52,8 @@ const batchMode = ref(false), checkedZoneIds = ref<string[]>([])
 const displayedZones = computed(() => props.batchEnabled || showAllSpaces.value ? props.zones : props.zones.slice(0, 6))
 const checkedZoneIdSet = computed(() => new Set(checkedZoneIds.value))
 const allZonesChecked = computed(() => props.zones.length > 0 && props.zones.every(zone => checkedZoneIdSet.value.has(zone.id)))
-const geometryProblems = computed(() => new Map(props.zones.map(zone => [zone.id, zoneGeometryProblem(zone)])))
-const overlapNamesByZone = computed(() => new Map(props.zones.map(zone => [zone.id, zoneOverlapNames(zone, props.zones)])))
+const geometryProblems = computed(() => new Map(props.suppressWarnings ? [] : props.zones.map(zone => [zone.id, zoneGeometryProblem(zone)])))
+const overlapNamesByZone = computed(() => new Map(props.suppressWarnings ? [] : props.zones.map(zone => [zone.id, zoneOverlapNames(zone, props.zones)])))
 function hasVisualProblem(zoneId: string) {
   return !!geometryProblems.value.get(zoneId) || !!overlapNamesByZone.value.get(zoneId)?.length
 }
@@ -104,6 +106,7 @@ function roomSwatchStyle(zone: ZoneObject) {
 }
 /** 阻断原因（几何/边界重叠）与提示性信息（继承修正/识别来源）共用同一行展示；未校准状态由顶部校准栏统一提示。 */
 function reviewHint(zone: ZoneObject) {
+  if (props.suppressWarnings) return null
   const geomProblem = geometryProblems.value.get(zone.id)
   if (geomProblem) return geomProblem
   if (zone.reviewUnit !== 'mm') return null
