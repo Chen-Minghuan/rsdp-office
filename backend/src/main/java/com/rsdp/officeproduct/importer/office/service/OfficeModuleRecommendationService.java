@@ -41,7 +41,7 @@ public class OfficeModuleRecommendationService {
         CanvasDto canvas = office.getCanvas(projectId);
         if (canvas == null || !Objects.equals(canvas.getRevision(), request.getCanvasRevision())) throw new BusinessException("排版版本已变化，请重新读取推荐");
         JsonNode array = json.valueToTree(canvas.getObjects());
-        OfficeCanvasReviewPolicy.requireLayoutReady(array, request.getZoneId());
+        OfficeCanvasReviewPolicy.requireZoneLayoutReady(array, request.getZoneId());
         List<JsonNode> objects = new ArrayList<>(); array.forEach(objects::add);
         List<JsonNode> modules = confirmedModules(objects, request.getZoneId());
         JsonNode module = modules.stream().filter(item -> request.getModuleId().equals(item.path("id").asText())).findFirst().orElseThrow(() -> new BusinessException("当前空间不存在此单位模块"));
@@ -98,6 +98,7 @@ public class OfficeModuleRecommendationService {
         result.setTargetCategory(target == null ? null : target.label);
         result.setSeatStyleAvailable(target != null && target.allowsSeatStyle());
         result.setSameModuleCount(context.sameModules().size());
+        office.priceCandidates(context.canvas().getProjectId(), matches, false);
         result.setCandidates(matches); result.setMissingDimensions(missing); result.setEligibleVariantCount(catalog.size());
         return result;
     }
@@ -177,6 +178,7 @@ public class OfficeModuleRecommendationService {
         }
         ModuleRecommendationDto.Selection selection = new ModuleRecommendationDto.Selection();
         selection.setCanvas(office.saveCanvas(nextCanvas(context.canvas(), context.objects())));
+        office.priceCandidates(projectId, List.of(match), true);
         selection.setCartItems(lines); selection.setMatch(match);
         return selection;
     }
@@ -211,8 +213,8 @@ public class OfficeModuleRecommendationService {
         if (canvas == null || !Objects.equals(canvas.getRevision(), request.revision())
             || !Objects.equals(canvas.getSchemeToken(), request.schemeToken())) throw new BusinessException("房间方案已变化，请刷新后重试");
         JsonNode array = json.valueToTree(canvas.getObjects());
-        OfficeCanvasReviewPolicy.requireSpacesReviewConfirmed(array);
-        OfficeCanvasReviewPolicy.requireLayoutReady(array, request.zoneId());
+        OfficeCanvasReviewPolicy.requireZoneReviewConfirmed(array, request.zoneId());
+        OfficeCanvasReviewPolicy.requireZoneLayoutReady(array, request.zoneId());
         List<JsonNode> objects = new ArrayList<>();
         array.forEach(objects::add);
         JsonNode zone = objects.stream().filter(item -> "zone".equals(item.path("kind").asText())
@@ -236,8 +238,8 @@ public class OfficeModuleRecommendationService {
         if (canvas == null || !Objects.equals(canvas.getRevision(), request.revision())
             || !Objects.equals(canvas.getSchemeToken(), request.schemeToken())) throw new BusinessException("房间方案已变化，请刷新后重试");
         JsonNode array = json.valueToTree(canvas.getObjects());
-        OfficeCanvasReviewPolicy.requireSpacesReviewConfirmed(array);
-        OfficeCanvasReviewPolicy.requireLayoutReady(array, request.zoneId());
+        OfficeCanvasReviewPolicy.requireZoneReviewConfirmed(array, request.zoneId());
+        OfficeCanvasReviewPolicy.requireZoneLayoutReady(array, request.zoneId());
         List<JsonNode> objects = new ArrayList<>();
         array.forEach(objects::add);
         JsonNode zone = objects.stream().filter(item -> "zone".equals(item.path("kind").asText())
@@ -314,8 +316,8 @@ public class OfficeModuleRecommendationService {
         if (canvas == null || !Objects.equals(canvas.getRevision(), request.revision())
             || !Objects.equals(canvas.getSchemeToken(), request.schemeToken())) throw new BusinessException("房间方案已变化，请刷新后重试");
         JsonNode array = json.valueToTree(canvas.getObjects());
-        OfficeCanvasReviewPolicy.requireSpacesReviewConfirmed(array);
-        OfficeCanvasReviewPolicy.requireLayoutReady(array, request.zoneId());
+        OfficeCanvasReviewPolicy.requireZoneReviewConfirmed(array, request.zoneId());
+        OfficeCanvasReviewPolicy.requireZoneLayoutReady(array, request.zoneId());
         List<JsonNode> objects = new ArrayList<>();
         array.forEach(objects::add);
         JsonNode zone = objects.stream().filter(item -> "zone".equals(item.path("kind").asText())

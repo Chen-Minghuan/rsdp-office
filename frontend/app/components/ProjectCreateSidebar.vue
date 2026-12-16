@@ -8,6 +8,8 @@ const {
   floorInput,
   leader,
   collaborators,
+  createsAsLeader,
+  assignment,
   submitting,
   error,
   addFloors,
@@ -37,7 +39,9 @@ const {
         </label>
 
         <div>
-          <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators" :leader-optional="!authEnabled" />
+          <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators" :leader-optional="!authEnabled"
+            :leader-disabled="submitting || createsAsLeader" :can-add="!submitting" :can-remove="!submitting"
+            @assignment="assignment = $event" />
           <p v-if="authEnabled" class="mt-2 text-xs text-muted">项目创建后，在「编辑 → 项目成员」中为成员勾选权限。</p>
         </div>
 

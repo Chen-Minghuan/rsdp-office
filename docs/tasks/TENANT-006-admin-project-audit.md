@@ -1,5 +1,7 @@
 # TENANT-006 系统管理员跨工作区项目巡查
 
+当前分支采用 [经销区只读监管](TENANT-008-dealer-oversight.md)。系统管理员从经销区监管查看业务详情，报价与毛利保持隐藏。以下记录描述主分支合并前的巡查方案。
+
 更新日期：2026-12-14
 
 关联 [TENANT-001 工作区与经销商角色](TENANT-001-workspace-roles.md)、[TENANT-004 角色与授权](TENANT-004-office-role-model.md)、[项目报价](QUOTE-001-project-quotation.md)、[项目阶段](WORKSPACE-006-project-status.md)

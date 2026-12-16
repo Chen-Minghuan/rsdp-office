@@ -97,23 +97,22 @@ const cartLine = (id, zoneId) => ({ id, zoneId, zoneName: zoneId, productId: 'P1
   assert.equal(target.facilities[0].facilityId, 'KEEP-FACILITY')
 }
 
-// 5. 空房间移入有家具的邻室：两边都 STALE，但重叠中的空间不进入设施清单，只给出重叠对；共用边不算重叠。
+// 5. 跨空间重叠检测覆盖容差与边界；主线允许重叠，不再从设施门禁中排除重叠空间。
 {
   const movedEmpty = zone('A', 'STALE', 31000)
   const neighbor = zone('B', 'STALE', 34000)
   const objects = [{ id: 'FB', kind: 'furniture', zoneId: 'B', productId: 'P1' }]
   const cart = [cartLine('LB', 'B')]
   assert.deepEqual(zoneOverlapPairs([movedEmpty, neighbor]).map(pair => [pair.first.id, pair.second.id]), [['A', 'B']])
-  assert.deepEqual(modifiedSpacesWithFacilities([movedEmpty, neighbor], objects, cart), [], '重叠导致的失效不得提供清空或撤回')
+  assert.deepEqual(modifiedSpacesWithFacilities([movedEmpty, neighbor], objects, cart).map(item => item.zone.id), ['B'], '重叠空间仍按服务端 STALE 与设施决定是否进入门禁')
 
-  // 共用边（零面积交集）和小容差接触都合法，不触发重叠指引。
+  // 共用边（零面积交集）和小容差接触都合法，不产生重叠对。
   const adjacent = zone('A', 'STALE', 28000)
   assert.deepEqual(zoneOverlapPairs([adjacent, neighbor]), [])
   const withinTolerance = zone('A', 'STALE', 28010)
   assert.deepEqual(zoneOverlapPairs([withinTolerance, neighbor]), [], '1% 容差内的接触不阻断复核')
   const clearlyOverlapping = zone('A', 'STALE', 28300)
   assert.equal(zoneOverlapPairs([clearlyOverlapping, neighbor]).length, 1)
-  // 离开重叠后，设施门禁仍只依据服务端给出的 STALE 状态决定是否列出。
   assert.deepEqual(modifiedSpacesWithFacilities([adjacent, neighbor], objects, cart).map(item => item.zone.id), ['B'])
 }
 

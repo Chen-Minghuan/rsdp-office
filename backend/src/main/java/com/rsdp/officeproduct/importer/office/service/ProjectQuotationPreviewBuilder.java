@@ -45,7 +45,8 @@ class ProjectQuotationPreviewBuilder {
     private final QuotationCatalog catalog;
     private final ObjectMapper objectMapper;
 
-    ProjectQuotationPreviewDto build(OfficeDesignProject project, QuotationPricing pricing) {
+    ProjectQuotationPreviewDto build(OfficeDesignProject project, String mode, BigDecimal value) {
+        QuotationPricing pricing = catalog.pricing(project, mode, value, false);
         List<OfficeDesignFloor> floors = floorMapper.selectList(new QueryWrapper<OfficeDesignFloor>()
             .eq("project_id", project.getProjectId()).orderByAsc("sort_order").orderByAsc("created_at"));
         List<FloorProducts> floorProducts = floors.stream().map(this::collectFloor).toList();
@@ -53,12 +54,13 @@ class ProjectQuotationPreviewBuilder {
             .flatMap(floor -> floor.spaces().stream())
             .flatMap(space -> space.quantities().keySet().stream())
             .collect(Collectors.toCollection(LinkedHashSet::new));
-        Map<String, QuotationCatalog.ProductPrice> prices = catalog.priceProducts(productIds);
+        Map<String, QuotationCatalog.ProductPrice> prices = catalog.priceProducts(productIds, pricing);
 
         ProjectQuotationPreviewDto preview = new ProjectQuotationPreviewDto();
         preview.setProjectId(project.getProjectId());
         preview.setProjectName(project.getName());
         preview.setPricingMode(pricing.mode().name());
+        preview.setManagedPricing(pricing.managed());
         preview.setPricingValue(pricing.value());
         preview.setGeneratedAt(LocalDateTime.now());
 
@@ -114,7 +116,7 @@ class ProjectQuotationPreviewBuilder {
         line.setProductId(productId);
         line.setQty(Math.max(quantity, 1));
         line.setProductName(pricedProduct.productName());
-        line.setIssue(pricedProduct.issue());
+        line.setIssue(pricedProduct.issue(pricing));
         line.setRequiresPriceVerification(pricedProduct.requiresPriceVerification());
         OfficeProductDto product = pricedProduct.product();
         if (product != null) {

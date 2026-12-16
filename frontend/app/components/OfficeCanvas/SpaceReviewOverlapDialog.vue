@@ -21,7 +21,8 @@ onBeforeUnmount(() => previousFocus?.focus())
         class="flex max-h-[70vh] w-full max-w-2xl flex-col rounded-2xl bg-white shadow-xl outline-none" @keydown.esc.stop.prevent="emit('close')">
         <header class="flex shrink-0 items-start justify-between gap-4 border-b border-line px-5 py-4">
           <div>
-            <h2 id="review-overlap-title" class="text-lg font-bold text-[#403a33]">先消除空间重叠</h2>
+            <h2 id="review-overlap-title" class="text-lg font-bold text-[#403a33]">定位空间重叠</h2>
+            <p class="mt-1 text-xs text-muted">空间重叠不影响各自家具摆放；可定位双方轮廓就近调整，或直接关闭后继续。</p>
           </div>
           <button type="button" aria-label="关闭空间重叠提示" class="p-1 text-xl leading-none text-muted" @click="emit('close')">×</button>
         </header>

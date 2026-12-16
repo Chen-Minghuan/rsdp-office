@@ -22,6 +22,7 @@ let rejectCatalogChange = false
 const catalogUpdates = []
 const localProduct = { id: 'LOCAL-TEA-TABLE', revision: 1, name: '本地样品茶几', categoryCode: 'CODE-1', factoryModel: 'LOCAL-001', factoryCode: 'FC-LOCAL' }
 let localReferencePrice = 1380.5
+let localFactoryPrice = 800
 const localCatalogRow = () => ({ ...localProduct, primaryImageId: localImageId, minReferencePrice: localReferencePrice, multipleVariants: true })
 const localImageId = 'LOCAL-IMAGE'
 const localSideImageId = 'LOCAL-SIDE-IMAGE'
@@ -143,6 +144,10 @@ await context.route('**/api/v1/**', async route => {
   const request = route.request()
   const url = new URL(request.url())
   const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: status === 200 ? '成功' : '服务暂不可用', data }) })
+  if (url.pathname === '/api/v1/office/project-activity') return respond({ items: [], nextCursor: null })
+  if (/^\/api\/v1\/office\/projects\/[^/]+\/reference-image$/.test(url.pathname) && request.method() === 'GET') {
+    return route.fulfill({ status: 404, body: '' })
+  }
   const adminCatalog = '/api/v1/office/admin/local-products'
   if (url.pathname === '/api/v1/office/admin/workspaces') return respond([
     { workspaceId: 'WS-A', name: '甲工作区' }, { workspaceId: 'WS-B', name: '乙工作区' },
@@ -244,7 +249,13 @@ await context.route('**/api/v1/**', async route => {
     if (request.method() === 'POST') {
       const { products, skipExisting } = request.postDataJSON()
       if (products[0]?.id === localProduct.id) {
-        localReferencePrice = products[0].variants[0].referencePrice
+        const variant = products[0].variants[0]
+        if (currentRole === 'DATA_ENTRY') {
+          localReferencePrice = variant.clearReferencePrice ? null : variant.referencePrice ?? localReferencePrice
+          localFactoryPrice = variant.clearFactoryPrice ? null : variant.factoryPrice ?? localFactoryPrice
+        } else {
+          assert.equal('referencePrice' in variant || 'factoryPrice' in variant || 'clearReferencePrice' in variant || 'clearFactoryPrice' in variant, false)
+        }
         return respond([{ id: localProduct.id, name: localProduct.name, revision: 2 }])
       }
       capacitySaves.push(products)
@@ -272,7 +283,8 @@ await context.route('**/api/v1/**', async route => {
   }
   if (url.pathname === `/api/v1/office/local-products/${localProduct.id}`) {
     return respond({ product: localProduct, variants: [
-      { id: 'STANDARD', name: '默认规格', widthMm: 1200, depthMm: 600, heightMm: 450, color: '胡桃色', material: 'PB', referencePrice: localReferencePrice },
+      { id: 'STANDARD', name: '默认规格', widthMm: 1200, depthMm: 600, heightMm: 450, color: '胡桃色', material: 'PB', referencePrice: localReferencePrice,
+        ...(currentRole === 'DATA_ENTRY' ? { factoryPrice: localFactoryPrice } : {}) },
       { id: 'LARGE', name: '加长规格', widthMm: 1400, depthMm: 600, heightMm: 450, color: '深木色', material: '碳晶板' },
     ], images: [localImageId, localSideImageId].map(id => ({ id, mediaType: 'image/png' })),
     canWrite: currentRole !== 'ADMIN' && (catalogDealer || staffCanEditLocalProducts) })
@@ -991,10 +1003,30 @@ try {
   await heading('编辑商品')
   assert.equal(await page.getByLabel('宽（mm）').first().inputValue(), '1200')
   assert.equal(await page.getByLabel('宽（mm）').first().isEnabled(), true)
-  await page.getByLabel('参考价（元）').first().fill('1420.5')
+  assert.equal(await page.getByLabel('出厂价（元）').count(), 0)
+  assert.equal(await page.getByLabel('售价（元）').count(), 0)
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await page.getByText('商品已保存', { exact: true }).waitFor()
+  assert.equal(localReferencePrice, 1380.5)
+  currentRole = 'DATA_ENTRY'
+  await page.goto(`${baseUrl}/products/local?edit=${localProduct.id}`)
+  await heading('编辑商品')
+  assert.equal(await page.getByLabel('出厂价（元）').first().inputValue(), '800')
+  assert.equal(await page.getByLabel('售价（元）').first().inputValue(), '1380.5')
+  await page.getByLabel('出厂价（元）').first().fill('825.25')
+  await page.getByLabel('售价（元）').first().fill('1420.5')
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await page.getByText('¥ 1,420.50', { exact: true }).waitFor()
   assert.equal(localReferencePrice, 1420.5)
+  assert.equal(localFactoryPrice, 825.25)
+  await page.goto(`${baseUrl}/products/local?edit=${localProduct.id}`)
+  await heading('编辑商品')
+  await page.getByLabel('出厂价（元）').first().fill('')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await page.getByText('商品已保存', { exact: true }).waitFor()
+  assert.equal(localFactoryPrice, null)
+  assert.equal(localReferencePrice, 1420.5)
+  currentRole = 'USER'
   staffCanEditLocalProducts = false
   await page.goto(`${baseUrl}/products`)
   await localCard.waitFor()
@@ -1101,26 +1133,15 @@ try {
   await workbenchLink.click()
   const workbench = page.getByTestId('project-bench-overview')
   await workbench.getByRole('heading', { name: '默认办公项目', exact: true }).waitFor()
-  const overviewSidebar = page.getByTestId('project-overview-sidebar')
-  await overviewSidebar.getByTestId('project-requirements-panel').waitFor()
+  await workbench.getByTestId('project-overview-drawing').getByText('尚未上传图纸', { exact: true }).waitFor()
+  assert.equal(await workbench.getByRole('button', { name: /^放大/ }).count(), 0, '空楼层的占位图不得作为图纸放大')
+  assert.equal(await page.getByTestId('project-overview-sidebar').count(), 0, '总览不再显示右侧项目需求栏')
+  await page.getByTestId('app-sidebar').getByTestId('project-requirements-panel').first().waitFor()
   const benchPage = page.getByTestId('project-bench-page')
-  const [benchPageBox, overviewSidebarBox] = await Promise.all([benchPage.boundingBox(), overviewSidebar.boundingBox()])
-  const benchPagePadding = await benchPage.evaluate(element => ({
-    top: parseFloat(getComputedStyle(element).paddingTop),
-    bottom: parseFloat(getComputedStyle(element).paddingBottom),
-  }))
-  assert.ok(benchPageBox && overviewSidebarBox)
-  assert.equal(Math.round(overviewSidebarBox.width), 240, '总览侧栏桌面宽度应为 240px')
-  assert.ok(Math.abs(overviewSidebarBox.y - benchPageBox.y - benchPagePadding.top) <= 1, '总览侧栏应从页面内容顶部开始')
-  assert.ok(Math.abs(benchPageBox.y + benchPageBox.height - overviewSidebarBox.y - overviewSidebarBox.height - benchPagePadding.bottom) <= 1,
-    '总览侧栏应延伸到页面内容底部')
-  await page.setViewportSize({ width: 1536, height: 960 })
-  assert.equal(Math.round((await overviewSidebar.boundingBox()).width), 270, '总览侧栏 2xl 宽度应为 270px')
+  const benchPageBox = await benchPage.boundingBox()
+  assert.ok(benchPageBox)
   await page.setViewportSize({ width: 390, height: 960 })
-  const [mobileWorkbenchBox, mobileSidebarBox] = await Promise.all([workbench.boundingBox(), overviewSidebar.boundingBox()])
-  assert.ok(mobileWorkbenchBox && mobileSidebarBox && mobileSidebarBox.y >= mobileWorkbenchBox.y + mobileWorkbenchBox.height,
-    '窄屏下项目需求侧栏应排列在总览主体下方')
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), '总览侧栏不得造成页面横向溢出')
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), '总览不得造成页面横向溢出')
   await page.setViewportSize({ width: 1440, height: 960 })
   assert.equal(await workbenchLink.getAttribute('aria-current'), 'page')
   assert.match(await workbench.getByTestId('project-reference-budget').innerText(), /124,331\.15/)
@@ -1133,13 +1154,8 @@ try {
   assert.match(fixedCoverSrc, /project-reference-cover.*\.png/)
   assert.equal(retiredProjectImageRequests, 0, '历史项目图片字段不得再触发图片读取')
   assert.equal(await workbench.getByText('暂无项目参考图', { exact: true }).count(), 0)
-  await workbench.getByRole('button', { name: '项目需求录入与更新', exact: true }).click()
-  await heading('客户需求备注')
-  await page.getByPlaceholder('填写客户需求与注意事项').fill('回归测试项目需求')
-  await page.getByRole('button', { name: '保存备注', exact: true }).click()
-  await page.getByText('已保存。既有推荐和方案请结合新需求重新复核。', { exact: true }).waitFor()
-  await page.getByRole('button', { name: '关闭客户需求', exact: true }).click()
-  assert.match(await workbench.getByTestId('project-reference-budget').innerText(), /124,331\.15/)
+  assert.equal(await workbench.getByRole('button', { name: '项目需求录入与更新', exact: true }).count(), 0,
+    '空间规划不再提供项目需求录入入口')
   await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
   const projectList = page.getByRole('region', { name: '项目列表', exact: true })
   await projectList.getByRole('button', { name: '进入项目 第二个办公项目', exact: true }).click()
@@ -1148,8 +1164,7 @@ try {
     '不同项目始终显示同一张前端固定参考图')
   await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
   await projectList.getByRole('button', { name: '进入项目 默认办公项目', exact: true }).click()
-  const drawingLink = workbench.getByRole('link', { name: '上传或识别图纸', exact: true })
-  await drawingLink.click()
+  await page.goto(baseUrl + '/workspace/project-bench?view=drawing&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
   await heading('默认楼层 · 图纸与绘图')
   await page.getByTestId('mode-tab-manual').click()
   await page.getByTestId('start-hand-drawing').waitFor()
@@ -1189,7 +1204,7 @@ try {
   await workbenchLink.click()
   await workbench.waitFor()
   assert.equal(await workbenchLink.getAttribute('aria-current'), 'page')
-  await drawingLink.click()
+  await page.goto(baseUrl + '/workspace/project-bench?view=drawing&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
   await heading('默认楼层 · 图纸与绘图')
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({
     name: reviewFloorAnalysis.sourceName,
@@ -1413,7 +1428,8 @@ try {
   await page.getByText('已导入 1 件商品', { exact: true }).waitFor()
   await page.waitForFunction(() => document.querySelector('[aria-label="本地商品录入占用率"][role="progressbar"]')?.getAttribute('aria-valuenow') === '5000')
   assert.deepEqual(capacitySaves.map(products => products.map(product => product.factoryModel)), [['LIMIT-1']])
-  assert.equal(capacitySaves[0][0].variants[0].referencePrice, 1380.5)
+  assert.equal('referencePrice' in capacitySaves[0][0].variants[0], false)
+  assert.equal('factoryPrice' in capacitySaves[0][0].variants[0], false)
   await page.getByRole('checkbox', { name: '选择 LIMIT-2' }).check()
   assert.equal(await confirmWorkbook.isDisabled(), true)
   supplierCapacityPreview = true
@@ -1428,14 +1444,14 @@ try {
   await page.getByText('本次已选 1 件 · 导入后预计 100%', { exact: true }).waitFor()
   assert.equal(await confirmWorkbook.isEnabled(), true)
   await page.getByText('用途不明确的价格列默认留空，可以直接导入商品。', { exact: true }).waitFor()
-  await page.getByRole('button', { name: '选择参考价列' }).click()
+  await page.getByRole('button', { name: '选择价格列' }).click()
   await page.getByRole('group', { name: '确认表头和字段' }).waitFor()
   await page.getByRole('button', { name: '返回商品预览' }).click()
   assert.equal(await page.getByRole('checkbox', { name: '选择 LIMIT-1' }).isChecked(), true)
   await confirmWorkbook.click()
   await page.getByText('已导入 1 件商品', { exact: true }).waitFor()
   assert.equal(capacitySaves.length, 2)
-  assert.equal(capacitySaves[1][0].variants[0].referencePrice, null)
+  assert.equal('referencePrice' in capacitySaves[1][0].variants[0], false)
   assert.equal(capacitySaves[1][0].variants[0].material, '中密度纤维板、钢板', '最终确认保存后台自动补充的材质')
 
   localCapacityUsed = 4998

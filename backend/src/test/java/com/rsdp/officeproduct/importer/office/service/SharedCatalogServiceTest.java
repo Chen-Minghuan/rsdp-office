@@ -20,6 +20,22 @@ class SharedCatalogServiceTest {
     private final SharedCatalogService service = new SharedCatalogService(currentUserService, workspaceMapper, catalogAccess);
 
     @Test
+    void externalProjectLookupUsesOnlyTheOwningDealerAndItsFactoryBinding() {
+        workspace("DEALER", true).setWorkspaceType("DEALER");
+        workspace("FACTORY", true).setWorkspaceType("FACTORY");
+        assertEquals("full", service.externalProjectViewMode("DEALER"));
+        assertEquals("none", service.externalProjectViewMode("FACTORY"));
+        assertEquals("none", service.externalProjectViewMode("MISSING"));
+
+        workspace("DEALER", false).setWorkspaceType("DEALER");
+        when(catalogAccess.boundFactoryCode("FACTORY")).thenReturn("F1");
+        assertEquals("none", service.externalProjectViewMode("DEALER"));
+        when(catalogAccess.boundFactoryCode("DEALER")).thenReturn("F2");
+        assertEquals("managed", service.externalProjectViewMode("DEALER"));
+        verifyNoInteractions(currentUserService);
+    }
+
+    @Test
     void authDisabledDefaultsToFull() {
         when(currentUserService.authEnabled()).thenReturn(false);
         assertEquals("full", service.resolveViewMode());

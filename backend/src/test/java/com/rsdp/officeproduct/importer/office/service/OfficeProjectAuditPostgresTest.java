@@ -57,7 +57,7 @@ import static org.mockito.Mockito.when;
 class OfficeProjectAuditPostgresTest {
 
     @Test
-    void adminAuditsEveryWorkspaceWhileMemberStaysScoped() throws Exception {
+    void adminUsesDedicatedOversightWhileMemberStaysScoped() throws Exception {
         String url = System.getenv("RSDP_TEST_POSTGRES_URL");
         String user = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_USER", "postgres");
         String password = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_PASSWORD", "");
@@ -94,19 +94,11 @@ class OfficeProjectAuditPostgresTest {
             var service = service(projectMapper, floorMapper, memberMapper, workspaceMapper, access);
 
             when(currentUser.currentUser()).thenReturn(user("USR-ADMIN", null, true));
-            List<OfficeProjectDto> audited = service.listProjects();
-            assertEquals(Set.of("OPRJ-A", "OPRJ-B", "OPRJ-LEGACY"),
-                audited.stream().map(OfficeProjectDto::getProjectId).collect(Collectors.toSet()));
-            assertTrue(audited.stream().allMatch(OfficeProjectDto::isAuditView));
-            assertEquals(Map.of("OPRJ-A", "工作区甲", "OPRJ-B", "工作区乙"),
-                audited.stream().filter(project -> project.getWorkspaceName() != null)
-                    .collect(Collectors.toMap(OfficeProjectDto::getProjectId, OfficeProjectDto::getWorkspaceName)));
-            assertEquals(Set.of("OFLR-A"), floorIds(audited, "OPRJ-A"));
-            assertEquals(Set.of("OFLR-B"), floorIds(audited, "OPRJ-B"));
-            assertDoesNotThrow(() -> access.requireFloorAccess("OFLR-B"));
+            assertTrue(service.listProjects().isEmpty());
+            assertTrue(service.listProjectBudgets().isEmpty());
+            assertThrows(AccessDeniedException.class, () -> access.requireFloorAccess("OFLR-B"));
             assertThrows(AccessDeniedException.class,
                 () -> access.requirePermission("OPRJ-B", OfficeProjectPermission.EDIT));
-            assertTrue(audited.stream().noneMatch(OfficeProjectDto::isCanManageStatus));
             assertThrows(AccessDeniedException.class, () -> service.updateStatus("OPRJ-LEGACY", "COMPLETED"));
             assertThrows(AccessDeniedException.class, () -> access.requireMember("OPRJ-LEGACY"));
             assertEquals("DESIGNING", projectMapper.selectById("OPRJ-LEGACY").getStatus());
@@ -167,17 +159,17 @@ class OfficeProjectAuditPostgresTest {
         when(cartMapper.selectList(any())).thenReturn(List.of());
         var userMapper = mock(OfficeUserMapper.class);
         when(userMapper.selectBatchIds(any(Collection.class))).thenReturn(List.of());
-        return new OfficeProjectService(projectMapper, floorMapper, memberMapper, userMapper, access,
-            mock(OfficeAuditService.class), new ObjectMapper(), cartMapper,
+        return new OfficeProjectService(projectMapper, floorMapper, memberMapper, mock(OfficeProjectTeamService.class), userMapper, access,
+            mock(OfficeAuditService.class), mock(OfficeProjectActivityWriter.class), new ObjectMapper(), cartMapper,
             new QuotationCatalog(mock(RsdpCatalogGateway.class), mock(LocalOfficeProductCatalog.class),
-                mock(OfficeCatalogLinks.class), mock(SharedCatalogService.class)),
+                mock(OfficeCatalogLinks.class), mock(SharedCatalogService.class), mock(OfficePricingService.class)),
             mock(SharedCatalogService.class), confirmationMapper, canvasMapper,
             mock(OfficeWorkspaceLockMapper.class), mock(RenderPreviewMapper.class), mock(SpaceTemplateMapper.class),
             mock(FloorPlanAnalysisMapper.class), mock(FloorPlanRoomMapper.class), mock(FloorPlanSceneRevisionMapper.class),
             mock(FloorPlanDocumentMapper.class), mock(FloorPlanPageMapper.class), mock(FloorPlanSourceSceneMapper.class),
             mock(FloorPlanDesignSceneMapper.class), mock(FloorPlanDesignRevisionMapper.class),
             mock(FloorPlanCalibrationMapper.class), mock(FloorPlanConfirmationMapper.class),
-            mock(FloorPlanOperationReceiptMapper.class), workspaceMapper);
+            mock(FloorPlanOperationReceiptMapper.class), mock(org.springframework.context.ApplicationEventPublisher.class), workspaceMapper);
     }
 
     private Set<String> floorIds(List<OfficeProjectDto> projects, String projectId) {

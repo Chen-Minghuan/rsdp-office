@@ -57,6 +57,17 @@ class OfficeProjectAccessServiceTest {
             List<String> params = params(call.getArgument(0));
             return members.stream().filter(member -> params.contains(member.getUserId())).toList();
         });
+        when(memberMapper.leadsReadableDealerProject(anyString(), anyString(), eq(1))).thenAnswer(call -> {
+            String userId = call.getArgument(0);
+            String workspaceId = call.getArgument(1);
+            OfficeWorkspace workspace = workspaces.get(workspaceId);
+            return workspace != null && "DEALER".equals(workspace.getWorkspaceType())
+                && members.stream().anyMatch(member -> userId.equals(member.getUserId())
+                    && OfficeProjectMember.ROLE_LEADER.equals(member.getRole())
+                    && OfficeProjectPermission.READ.granted(member.getPermissionFlags())
+                    && projects.containsKey(member.getProjectId())
+                    && workspaceId.equals(projects.get(member.getProjectId()).getWorkspaceId()));
+        });
         when(floorMapper.selectById(anyString())).thenAnswer(call -> floors.get(call.getArgument(0)));
         when(projectMapper.selectById(anyString())).thenAnswer(call -> projects.get(call.getArgument(0)));
         when(projectMapper.selectBatchIds(any())).thenAnswer(call -> {
@@ -85,6 +96,7 @@ class OfficeProjectAccessServiceTest {
         when(currentUser.authEnabled()).thenReturn(true);
         OfficeUser user = new OfficeUser();
         user.setUserId(userId);
+        user.setRole("USER");
         user.setWorkspaceId(workspaceId);
         when(currentUser.currentUser()).thenReturn(user);
     }
@@ -124,26 +136,65 @@ class OfficeProjectAccessServiceTest {
         OfficeWorkspace workspace = new OfficeWorkspace();
         workspace.setWorkspaceId(workspaceId);
         workspace.setOwnerUserId(ownerUserId);
+        workspace.setWorkspaceType("DEALER");
         workspaces.put(workspaceId, workspace);
     }
 
     @Test void devModeSkipsAllChecks() {
         when(currentUser.authEnabled()).thenReturn(false);
         assertDoesNotThrow(() -> access.requireMember("P1"));
-        assertDoesNotThrow(() -> access.requireLeader("P1"));
+        assertDoesNotThrow(() -> access.requireStatusManager("P1"));
         assertDoesNotThrow(() -> access.requireFloorAccess("UNKNOWN"));
         assertNull(access.accessibleProjectIds());
         assertNull(access.currentUserId());
         assertNull(access.workspaceForProjectCreation());
     }
 
-    @Test void projectCreationRequiresDealerWhoOwnsWorkspace() {
+    @Test void dataEntryCannotUseStaleProjectRolesOrEvenAnIncorrectOwnershipRecord() {
+        addWorkspace("W1", "ENTRY");
+        addProject("P1", "W1");
+        addProject("legacy", null);
+        addFloor("F1", "P1");
+        enforcementOn("ENTRY", "W1");
+        currentUser.currentUser().setRole("DATA_ENTRY");
+        for (String project : List.of("P1", "legacy")) {
+            addMember(project, "ENTRY", "LEADER");
+            members.getLast().setPermissionFlags(127);
+            for (var permission : OfficeProjectPermission.values()) assertFalse(access.can(project, permission));
+            assertFalse(access.ownsProject(project));
+            assertThrows(AccessDeniedException.class, () -> access.requireMember(project));
+            assertThrows(AccessDeniedException.class, () -> access.requireStatusManager(project));
+            assertThrows(AccessDeniedException.class, () -> access.requireWorkspaceOwner(project));
+        }
+        assertThrows(AccessDeniedException.class, () -> access.requireFloorAccess("F1"));
+        assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
+        assertTrue(access.accessibleProjectIds().isEmpty());
+    }
+
+    @Test void projectCreationAllowsOwnerOrReadableProjectLeaderInOwnDealerWorkspace() {
         addWorkspace("W1", "USR-DEALER");
+        addWorkspace("W2", "USR-OTHER-DEALER");
+        addProject("P1", "W1");
+        addProject("P2", "W2");
         enforcementOn("USR-STAFF", "W1");
         var staff = currentUser.currentUser();
-        staff.setRole("USER");
-        assertEquals("请联系经销商创建项目并分配给你", assertThrows(AccessDeniedException.class,
+        addMember("P2", "USR-STAFF", "LEADER");
+        addMember("P1", "USR-STAFF", "COLLABORATOR");
+        assertEquals("只有本区经销商主号或项目负责人可以创建项目", assertThrows(AccessDeniedException.class,
             access::workspaceForProjectCreation).getMessage());
+
+        var membership = members.getLast();
+        membership.setRole("LEADER");
+        assertEquals("W1", access.workspaceForProjectCreation());
+        staff.setSource("FACTORY_SALES");
+        assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
+        staff.setSource(null);
+        membership.setPermissionFlags(0);
+        assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
+        membership.setPermissionFlags(1);
+        workspaces.get("W1").setWorkspaceType("FACTORY");
+        assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
+        workspaces.get("W1").setWorkspaceType("DEALER");
 
         staff.setRole("ADMIN");
         assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
@@ -153,6 +204,8 @@ class OfficeProjectAccessServiceTest {
         enforcementOn("USR-DEALER", "W1");
         currentUser.currentUser().setRole("DEALER");
         assertEquals("W1", access.workspaceForProjectCreation());
+        workspaces.get("W1").setWorkspaceType("FACTORY");
+        assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
     }
 
     @Test void onlyOwningMainAccountOrActualReadableProjectLeaderCanManageStatus() {
@@ -187,17 +240,21 @@ class OfficeProjectAccessServiceTest {
         addMember("P1", "USR-1", "LEADER");
         addMember("P1", "USR-2", "COLLABORATOR");
         assertDoesNotThrow(() -> access.requireMember("P1"));
-        assertDoesNotThrow(() -> access.requireLeader("P1"));
+        assertDoesNotThrow(() -> access.requireStatusManager("P1"));
         members.getFirst().setPermissionFlags(OfficeProjectPermission.encode(List.of(OfficeProjectPermission.READ)));
-        assertThrows(AccessDeniedException.class, () -> access.requireLeader("P1"));
+        assertDoesNotThrow(() -> access.requireStatusManager("P1"));
 
         enforcementOn("USR-2");
         assertDoesNotThrow(() -> access.requireMember("P1"));
-        assertEquals("无权管理项目成员", assertThrows(AccessDeniedException.class,
-            () -> access.requireLeader("P1")).getMessage());
+        assertEquals("只有项目负责人或所属工作区主号可以修改项目阶段", assertThrows(AccessDeniedException.class,
+            () -> access.requireStatusManager("P1")).getMessage());
         members.get(1).setPermissionFlags(OfficeProjectPermission.encode(
             List.of(OfficeProjectPermission.READ, OfficeProjectPermission.MANAGE_MEMBERS)));
-        assertDoesNotThrow(() -> access.requireLeader("P1"));
+        assertThrows(AccessDeniedException.class, () -> access.requireStatusManager("P1"));
+        var rights = access.memberRights(projects.get("P1"), members);
+        assertFalse(rights.add(), "无归属的历史项目不可跨区邀请");
+        assertFalse(rights.remove());
+        assertFalse(rights.grant());
         assertThrows(AccessDeniedException.class, () -> access.requirePermission("P1", OfficeProjectPermission.EDIT));
 
         enforcementOn("USR-9");
@@ -219,13 +276,20 @@ class OfficeProjectAccessServiceTest {
             OfficeProjectPermission.EXPORT_QUOTE, OfficeProjectPermission.MANAGE_MEMBERS)) {
             assertThrows(AccessDeniedException.class, () -> access.requirePermission("P1", denied));
         }
-        // 补授毛利查看与报价导出后放行
+        // 历史毛利位不能让协作者看到成本。转为负责人后仍须保有该项授权。
         members.getFirst().setPermissionFlags(OfficeProjectPermission.encode(
             List.of(OfficeProjectPermission.READ, OfficeProjectPermission.QUOTE_READ,
                 OfficeProjectPermission.MARGIN_READ, OfficeProjectPermission.EXPORT_QUOTE)));
+        assertThrows(AccessDeniedException.class, () -> access.requirePermission("P1", OfficeProjectPermission.MARGIN_READ));
+        assertFalse(access.canViewQuotationProfit("P1"));
+        members.getFirst().setRole(OfficeProjectMember.ROLE_LEADER);
         assertDoesNotThrow(() -> access.requirePermission("P1", OfficeProjectPermission.MARGIN_READ));
+        assertTrue(access.canViewQuotationProfit("P1"));
         assertDoesNotThrow(() -> access.requirePermission("P1", OfficeProjectPermission.EXPORT_QUOTE));
         assertThrows(AccessDeniedException.class, () -> access.requirePermission("P1", OfficeProjectPermission.EDIT));
+        members.getFirst().setPermissionFlags(OfficeProjectPermission.encode(
+            List.of(OfficeProjectPermission.READ, OfficeProjectPermission.QUOTE_READ)));
+        assertFalse(access.canViewQuotationProfit("P1"));
     }
 
     @Test void floorAccessResolvesOwningProjectBeforeMembershipCheck() {
@@ -255,7 +319,7 @@ class OfficeProjectAccessServiceTest {
         // USR-1 账号归属 W1，却是 W2 项目的成员（异常数据）：写入端拒绝之外，读取端同样拦截。
         enforcementOn("USR-1", "W1");
         assertThrows(AccessDeniedException.class, () -> access.requireMember("P1"));
-        assertThrows(AccessDeniedException.class, () -> access.requireLeader("P1"));
+        assertThrows(AccessDeniedException.class, () -> access.requireStatusManager("P1"));
     }
 
     @Test void sameWorkspaceMemberAllowed() {
@@ -265,9 +329,9 @@ class OfficeProjectAccessServiceTest {
         addMember("P1", "USR-2", "COLLABORATOR");
         enforcementOn("USR-2", "W1");
         assertDoesNotThrow(() -> access.requireMember("P1"));
-        assertThrows(AccessDeniedException.class, () -> access.requireLeader("P1"));
+        assertThrows(AccessDeniedException.class, () -> access.requireStatusManager("P1"));
         enforcementOn("USR-1", "W1");
-        assertDoesNotThrow(() -> access.requireLeader("P1"));
+        assertDoesNotThrow(() -> access.requireStatusManager("P1"));
     }
 
     @Test void dealerOwnerAccessesAndManagesWorkspaceProjectsWithoutMembership() {
@@ -275,8 +339,9 @@ class OfficeProjectAccessServiceTest {
         addProject("P1", "W1");
         addMember("P1", "USR-1", "LEADER");
         enforcementOn("USR-D1", "W1");
+        currentUser.currentUser().setRole("DEALER");
         assertDoesNotThrow(() -> access.requireMember("P1"));
-        assertDoesNotThrow(() -> access.requireLeader("P1"));
+        assertDoesNotThrow(() -> access.requireStatusManager("P1"));
     }
 
     @Test void dealerOwnerCannotTouchOtherWorkspaceProjects() {
@@ -284,8 +349,9 @@ class OfficeProjectAccessServiceTest {
         addWorkspace("W2", "USR-D2");
         addProject("P2", "W2");
         enforcementOn("USR-D1", "W1");
+        currentUser.currentUser().setRole("DEALER");
         assertThrows(AccessDeniedException.class, () -> access.requireMember("P2"));
-        assertThrows(AccessDeniedException.class, () -> access.requireLeader("P2"));
+        assertThrows(AccessDeniedException.class, () -> access.requireStatusManager("P2"));
     }
 
     @Test void accessibleProjectsComeFromMembership() {
@@ -311,10 +377,11 @@ class OfficeProjectAccessServiceTest {
         assertEquals(Set.of("P1"), access.accessibleProjectIds());
         // 经销商主号可见本工作区全部项目，无论是否成员。
         enforcementOn("USR-D1", "W1");
+        currentUser.currentUser().setRole("DEALER");
         assertEquals(Set.of("P1", "P2"), access.accessibleProjectIds());
     }
 
-    @Test void systemAdminAuditsEveryWorkspaceReadOnly() {
+    @Test void systemAdminUsesDedicatedOversightInsteadOfTheProjectWorkspace() {
         addWorkspace("W1", "USR-D1");
         addWorkspace("W2", "USR-D2");
         addProject("P1", "W1");
@@ -322,12 +389,12 @@ class OfficeProjectAccessServiceTest {
         addFloor("F2", "P2");
         enforcementOnAdmin("USR-ADMIN");
 
-        assertEquals(Set.of("P1", "P2"), access.accessibleProjectIds());
+        assertTrue(access.accessibleProjectIds().isEmpty());
         assertTrue(access.isSystemAdminView());
-        assertDoesNotThrow(() -> access.requireProjectRead("P2"));
+        assertThrows(AccessDeniedException.class, () -> access.requireProjectRead("P2"));
         assertThrows(AccessDeniedException.class, () -> access.requireMember("P2"));
-        assertDoesNotThrow(() -> access.requireFloorPermission("F2", OfficeProjectPermission.READ));
-        assertDoesNotThrow(() -> access.requirePermission("P2", OfficeProjectPermission.QUOTE_READ));
+        assertThrows(AccessDeniedException.class, () -> access.requireFloorPermission("F2", OfficeProjectPermission.READ));
+        assertThrows(AccessDeniedException.class, () -> access.requirePermission("P2", OfficeProjectPermission.QUOTE_READ));
         assertFalse(access.canManageStatus(projects.get("P2"), List.of()));
 
         assertThrows(AccessDeniedException.class,
@@ -336,7 +403,6 @@ class OfficeProjectAccessServiceTest {
             () -> access.requirePermission("P2", OfficeProjectPermission.MARGIN_READ));
         assertThrows(AccessDeniedException.class,
             () -> access.requirePermission("P2", OfficeProjectPermission.EXPORT_QUOTE));
-        assertThrows(AccessDeniedException.class, () -> access.requireLeader("P2"));
         assertThrows(AccessDeniedException.class, () -> access.requireWorkspaceOwner("P2"));
         assertThrows(AccessDeniedException.class, access::workspaceForProjectCreation);
     }
@@ -346,7 +412,7 @@ class OfficeProjectAccessServiceTest {
         addMember("P1", "USR-ADMIN", "LEADER");
         enforcementOnAdmin("USR-ADMIN");
 
-        assertDoesNotThrow(() -> access.requireProjectRead("P1"));
+        assertThrows(AccessDeniedException.class, () -> access.requireProjectRead("P1"));
         assertFalse(access.canManageStatus(projects.get("P1"), members));
         assertThrows(AccessDeniedException.class, () -> access.requireStatusManager("P1"));
         assertThrows(AccessDeniedException.class, () -> access.requireMember("P1"));

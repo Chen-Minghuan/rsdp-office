@@ -1,5 +1,7 @@
 # FLOW-004 空间复核确认门禁与一键复核
 
+> 2026-12-16 起，单房间入场采用当前空间复核，跨房间重叠改为提示。当前行为见 [FLOW-009](FLOW-009-room-editing-regressions.md)。
+
 状态：已实现并通过专项验证（2026-12-02 起边界重叠升级为阻断项）
 更新日期：2026-12-14
 依据：用户最新要求——空间识别后必须确认复核才可以进入家具排版；提供一键复核按钮；单个复核已实现（FLOW-001）；复核确认后的状态显示与「可用」统一；2026-12-02：边界重叠从提示升级为阻断——存在跨空间面积重叠的空间不得签发复核确认凭据，亦不得进入家具排版。
@@ -123,3 +125,9 @@ e2e 模拟复核确认使用共享助手 `frontend/scripts/helpers/review-confir
 - 合并 `origin/main`（`a0fdaac1`，领先本分支 55 个提交）。文本冲突 3 处：`docs/status.md` 保留双方新增条目并去掉与正文重复的 PR #75 记录；`SpaceReview.vue` 的一键复核结果处理同时保留设施门禁接管（`facilityBlocked` 时不误报画布变更）与 main 的 `showReviewSummary` 分级提示；`office.ts` 同时导入 `SpaceReviewGeometrySnapshot` 与 main 的 `CustomerComment`。
 - 语义冲突 1 处：main 新增的空间核对回归在「改宽度后加家具再一键复核」步骤会落入设施处理门禁并停留弹窗。按门禁语义调整脚本，改为先复核确认再添加家具（添加家具本身不使复核失效），后续断言不变。
 - 验证：`pnpm build`、`test:space-review-facilities`、`e2e:space-review-facilities`、`e2e:space-review`、`e2e:space-review-race`、`e2e:workflows`、`MOCK_API=1 e2e:smoke` 和 `git diff --check` 通过；浏览器为 Playwright Chromium 与模拟 API。后端目录与 `origin/main` 完全一致，Java/CAD 未复跑；真实后端联调、业务验收及部署未执行。
+
+## 2026-12-16 合并 main（PR #106 单房间复核与允许重叠）
+
+- 合并 `origin/main`（`f2011fef`）。冲突：`docs/architecture.md`、`docs/product-requirements.md`、`docs/status.md` 保留双方记录并采用主线单房间入房与允许重叠口径；`SpaceReview.vue` 以主线 PR #106 为基合并本分支设施处理门禁与重叠定位指引。
+- 语义调整：主线已允许跨空间重叠且不再因重叠签发失败或作废凭据，因此本分支不再在推进排版/一键复核/设施处理后以重叠阻断，`modifiedSpacesWithFacilities` 恢复为仅依据服务端 `STALE` 与设施/购物车；重叠定位改为从入房重叠弹窗「返回调整」展开，保留定位双方轮廓与相机框选能力。
+- 验证：`pnpm build`、`test:space-review-facilities`（5 组）、`test-space-review-message.mjs`、`e2e-room-editing`、`e2e-space-review-facilities` 通过（模拟 API）；`mvn -f backend/pom.xml -Djava.awt.headless=true test` 共 948 项，0 失败、0 错误、126 项跳过；`git diff --check` 通过。真实 PostgreSQL 回滚用例、真实后端联调、独立 lint/typecheck、统一 CI 与人工验收未执行。

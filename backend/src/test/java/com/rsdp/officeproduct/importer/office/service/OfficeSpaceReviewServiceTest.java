@@ -199,7 +199,7 @@ class OfficeSpaceReviewServiceTest {
             () -> reviewService.confirmAll("F1", base(4))).getMessage());
     }
 
-    @Test void enteringDesignRequiresAllSpacesReviewConfirmed() throws Exception {
+    @Test void enteringDesignRequiresTargetZoneReviewConfirmed() throws Exception {
         seedCanvas("[" + zone("Z1", 0) + "," + zone("Z2", 10000) + "]", 3);
         var enter = new SaveCanvasRequest();
         enter.setProjectId("F1");
@@ -207,10 +207,10 @@ class OfficeSpaceReviewServiceTest {
         enter.setDesignZoneId("Z1");
         enter.setRevision(4);
         enter.setObjects(List.of(json.readTree(zone("Z1", 0)), json.readTree(zone("Z2", 10000))));
-        assertEquals("还有 2 个空间未完成复核确认，请逐个确认或使用「一键复核」后再进入家具排版",
+        assertEquals("当前空间尚未完成复核确认，请先复核该空间后再进入房间",
             assertThrows(BusinessException.class, () -> officeService.saveCanvas(enter)).getMessage());
 
-        reviewService.confirmAll("F1", base(3));
+        reviewService.confirm("F1", "Z1", base(3));
         enter.setRevision(4);
         var saved = officeService.saveCanvas(enter);
         assertEquals("design", saved.getMode());
@@ -244,6 +244,43 @@ class OfficeSpaceReviewServiceTest {
         assertNull(reloaded.getDesignZoneId());
     }
 
+    @Test void designContinuationSaveAfterStalePersistedIsNotGated() throws Exception {
+        seedCanvas("[" + zone("Z1", 0) + "]", 3);
+        reviewService.confirmAll("F1", base(3));
+        var enter = new SaveCanvasRequest();
+        enter.setProjectId("F1");
+        enter.setMode("design");
+        enter.setDesignZoneId("Z1");
+        enter.setRevision(4);
+        enter.setObjects(List.of(json.readTree(zone("Z1", 0))));
+        officeService.saveCanvas(enter);
+
+        // 排版模式内改动几何（如放门洞净空）：保存成功，凭据置 STALE 并落库。
+        var changeGeometry = new SaveCanvasRequest();
+        changeGeometry.setProjectId("F1");
+        changeGeometry.setMode("design");
+        changeGeometry.setDesignZoneId("Z1");
+        changeGeometry.setRevision(5);
+        changeGeometry.setObjects(List.of(json.readTree(zone("Z1", 500))));
+        officeService.saveCanvas(changeGeometry);
+        assertEquals("STALE", json.readTree(canvases.get(canvases.size() - 1).getObjectsJson())
+            .get(0).path("reviewConfirmation").path("status").asText());
+
+        // STALE 落库后的继续保存（排版/选品同步）：不得被进入门禁误拦——
+        // 读取投影会把失效 design 降级为 overview，阶段判断须用库内原始 mode。
+        var continueDesign = new SaveCanvasRequest();
+        continueDesign.setProjectId("F1");
+        continueDesign.setMode("design");
+        continueDesign.setDesignZoneId("Z1");
+        continueDesign.setRevision(6);
+        continueDesign.setObjects(List.of(json.readTree(zone("Z1", 500))));
+        officeService.saveCanvas(continueDesign);
+        OfficeCanvas stored = canvases.get(canvases.size() - 1);
+        assertEquals("design", stored.getMode());
+        JsonNode zoneNode = json.readTree(stored.getObjectsJson()).get(0);
+        assertEquals("STALE", zoneNode.path("reviewConfirmation").path("status").asText());
+    }
+
     @Test void saveCanvasStripsForgedConfirmation() throws Exception {
         var request = new SaveCanvasRequest();
         request.setProjectId("F1");
@@ -256,21 +293,19 @@ class OfficeSpaceReviewServiceTest {
         assertTrue(saved.path("reviewConfirmation").isMissingNode());
     }
 
-    @Test void confirmRejectsZoneOverlappingAnotherZone() {
+    @Test void confirmAllowsZoneOverlappingAnotherZone() {
         seedCanvas("[" + zone("Z1", 0) + "," + zone("Z2", 2000) + "]", 3);
-        BusinessException error = assertThrows(BusinessException.class, () -> reviewService.confirm("F1", "Z1", base(3)));
-        assertTrue(error.getMessage().contains("边界重叠"), error.getMessage());
-        assertEquals(1, canvases.size());
+        var result = reviewService.confirm("F1", "Z1", base(3));
+        assertEquals("CONFIRMED", result.getStatus());
+        assertEquals(2, canvases.size());
     }
 
-    @Test void confirmAllReportsOverlappingZonesAsFailures() {
+    @Test void confirmAllAllowsOverlappingZones() {
         seedCanvas("[" + zone("Z1", 0) + "," + zone("Z2", 2000) + "," + zone("Z3", 20000) + "]", 3);
         var result = reviewService.confirmAll("F1", base(3));
-        assertEquals(4, result.getCanvasRevision(), "Z3 确认成功，产生一个新修订");
-        assertEquals(1, result.getConfirmed().size());
-        assertEquals("Z3", result.getConfirmed().get(0).getSpaceId());
-        assertEquals(2, result.getFailed().size());
-        assertTrue(result.getFailed().stream().allMatch(item -> item.getReason().contains("边界重叠")));
+        assertEquals(4, result.getCanvasRevision(), "全部空间确认成功");
+        assertEquals(3, result.getConfirmed().size());
+        assertEquals(0, result.getFailed().size());
     }
 
     @Test void confirmAllowsAdjacentZonesSharingAnEdge() {
@@ -298,16 +333,15 @@ class OfficeSpaceReviewServiceTest {
         assertEquals(2, result.getConfirmed().size());
     }
 
-    @Test void confirmRejectsOverlapBeyondTolerance() {
-        // Z1 (0,0,4000,3000)，Z2 (3900,0,7900,3000)：重叠带 100mm × 3000mm = 300,000 mm²，
-        // 占 Z1 面积 12,000,000 mm² 的 2.5% > 1% 容差 → 复核签发拒绝。
+    @Test void confirmAllowsOverlapBeyondTolerance() {
+        // Z1 (0,0,4000,3000)，Z2 (3900,0,7900,3000)：跨空间重叠不再阻断单空间复核。
         String over = """
             {"id":"Z2","kind":"zone","x":3900,"y":0,"w":4000,"h":3000,"name":"隔壁","zoneType":"MEETING_ROOM",
              "reviewUnit":"mm","polygon":[[3900,0],[7900,0],[7900,3000],[3900,3000]]}
             """;
         seedCanvas("[" + zone("Z1", 0) + "," + over + "]", 3);
-        BusinessException error = assertThrows(BusinessException.class, () -> reviewService.confirm("F1", "Z1", base(3)));
-        assertTrue(error.getMessage().contains("边界重叠"), error.getMessage());
+        var result = reviewService.confirm("F1", "Z1", base(3));
+        assertEquals("CONFIRMED", result.getStatus());
     }
 
     @Test void saveCanvasMarksStaleOnGeometryChangeAndKeepsNameOnlyChange() throws Exception {
@@ -342,6 +376,46 @@ class OfficeSpaceReviewServiceTest {
         assertEquals("CONFIRMED", afterRevert.path("reviewConfirmation").path("status").asText());
     }
 
+    @Test void obstacleChangeDoesNotInvalidateReviewConfirmation() throws Exception {
+        seedCanvas("[" + zone("Z1", 0) + "]", 3);
+        reviewService.confirmAll("F1", base(3));
+
+        // 增删改建筑约束（柱/门/窗/禁放区）是设计标注，不应使空间复核失效。
+        var withObstacle = new SaveCanvasRequest();
+        withObstacle.setProjectId("F1");
+        withObstacle.setMode("overview");
+        withObstacle.setRevision(5);
+        String zoneWithColumn = zone("Z1", 0).replace("}",
+            ",\"obstacles\":[{\"obstacleId\":\"C1\",\"kind\":\"COLUMN\",\"spaceId\":\"Z1\",\"excludesFloorArea\":true,"
+            + "\"geometry\":{\"type\":\"POLYGON\",\"coordinateSystem\":\"WORLD_MM\",\"outer\":[[100,-100],[200,-100],[200,-200],[100,-200]],\"holes\":[]}}]}");
+        withObstacle.setObjects(List.of(json.readTree(zoneWithColumn)));
+        officeService.saveCanvas(withObstacle);
+        JsonNode zoneNode = json.readTree(canvases.get(canvases.size() - 1).getObjectsJson()).get(0);
+        assertEquals("CONFIRMED", zoneNode.path("reviewConfirmation").path("status").asText(), "建筑约束变化不使复核失效");
+    }
+
+    @Test void legacyCredentialWithObstacleSnapshotStaysConfirmed() throws Exception {
+        // 旧凭据的 confirmedGeometry 带 obstacles：比对前剥离，几何一致则保持 CONFIRMED 且快照被规范化。
+        var z = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(zone("Z1", 0));
+        var confirmation = json.createObjectNode().put("status", "CONFIRMED");
+        var geometry = OfficeSpaceReviewSupport.snapshot(json, z);
+        geometry.set("obstacles", json.readTree("[{\"kind\":\"DOOR_CLEARANCE\"}]"));
+        confirmation.set("confirmedGeometry", geometry);
+        z.set("reviewConfirmation", confirmation);
+        seedCanvas(json.writeValueAsString(json.createArrayNode().add(z)), 3);
+
+        var save = new SaveCanvasRequest();
+        save.setProjectId("F1");
+        save.setMode("overview");
+        save.setRevision(4);
+        save.setObjects(List.of(json.readTree(zone("Z1", 0))));
+        officeService.saveCanvas(save);
+        JsonNode confirmationNode = json.readTree(canvases.get(canvases.size() - 1).getObjectsJson())
+            .get(0).path("reviewConfirmation");
+        assertEquals("CONFIRMED", confirmationNode.path("status").asText());
+        assertTrue(confirmationNode.path("confirmedGeometry").path("obstacles").isMissingNode(), "比对后快照中的 obstacles 已被剥离");
+    }
+
     private JsonNode legacyConfirmedZones(double secondOrigin) throws Exception {
         var objects = json.createArrayNode();
         for (String raw : List.of(zone("Z1", 0), zone("Z2", secondOrigin))) {
@@ -354,26 +428,21 @@ class OfficeSpaceReviewServiceTest {
         return objects;
     }
 
-    @Test void batchRechecksLegacyConfirmedOverlapAndPersistsStaleOnce() throws Exception {
+    @Test void batchRechecksLegacyConfirmedOverlapStaysConfirmedAndIdempotent() throws Exception {
         seedCanvas(json.writeValueAsString(legacyConfirmedZones(2000)), 3);
         var result = reviewService.confirmAll("F1", base(3));
-        assertEquals(0, result.getAlreadyConfirmed().size());
+        assertEquals(2, result.getAlreadyConfirmed().size());
         assertEquals(0, result.getConfirmed().size());
-        assertEquals(2, result.getFailed().size());
-        assertTrue(result.getFailed().stream().allMatch(item -> item.getReason().contains("边界重叠")));
-        assertEquals(4, result.getCanvasRevision());
-        var saved = json.readTree(canvases.get(1).getObjectsJson());
-        for (JsonNode z : saved) assertEquals("STALE", z.path("reviewConfirmation").path("status").asText());
-        var repeat = reviewService.confirmAll("F1", base(4));
-        assertEquals(4, repeat.getCanvasRevision(), "重复失败不增加修订");
-        assertEquals(2, canvases.size());
+        assertEquals(0, result.getFailed().size());
+        assertEquals(3, result.getCanvasRevision(), "幂等不产生新修订");
+        assertEquals(1, canvases.size());
     }
 
-    @Test void legacyOverlapIsStaleOnReadAndCannotEnterDesign() throws Exception {
+    @Test void legacyOverlapStaysConfirmedOnReadAndCanEnterDesign() throws Exception {
         var objects = legacyConfirmedZones(2000);
         seedCanvas(json.writeValueAsString(objects), 3);
         var displayed = json.valueToTree(officeService.getCanvas("F1").getObjects());
-        for (JsonNode z : displayed) assertEquals("STALE", z.path("reviewConfirmation").path("status").asText());
+        for (JsonNode z : displayed) assertEquals("CONFIRMED", z.path("reviewConfirmation").path("status").asText());
         assertEquals(1, canvases.size(), "读取不写数据库或新增修订");
         var enter = new SaveCanvasRequest();
         enter.setProjectId("F1");
@@ -381,16 +450,11 @@ class OfficeSpaceReviewServiceTest {
         enter.setDesignZoneId("Z1");
         enter.setRevision(4);
         enter.setObjects(List.of(objects.get(0), objects.get(1)));
-        assertTrue(assertThrows(BusinessException.class, () -> officeService.saveCanvas(enter)).getMessage().contains("边界重叠"));
-        assertEquals(1, canvases.size());
-        // 阶段校验本身也须拒绝旧凭据，覆盖方案确认/选品等共用调用方。
-        assertThrows(BusinessException.class, () -> OfficeCanvasReviewPolicy.requireSpacesReviewConfirmed(objects));
-        canvases.get(0).setMode("design");
-        canvases.get(0).setDesignZoneId("Z1");
-        assertEquals("overview", officeService.getCanvas("F1").getMode(), "旧排版稿刷新降级为总览");
+        var saved = officeService.saveCanvas(enter);
+        assertEquals("design", saved.getMode());
     }
 
-    @Test void movingNeighborInvalidatesBothSpacesAndFixCanBeReviewed() throws Exception {
+    @Test void movingNeighborOnlyInvalidatesMovedSpace() throws Exception {
         seedCanvas("[" + zone("Z1", 0) + "," + zone("Z2", 10000) + "]", 3);
         reviewService.confirmAll("F1", base(3));
         var change = new SaveCanvasRequest();
@@ -399,15 +463,12 @@ class OfficeSpaceReviewServiceTest {
         change.setRevision(5);
         change.setObjects(List.of(json.readTree(zone("Z1", 0)), json.readTree(zone("Z2", 2000))));
         officeService.saveCanvas(change);
-        for (JsonNode z : json.readTree(canvases.get(canvases.size() - 1).getObjectsJson())) {
-            assertEquals("STALE", z.path("reviewConfirmation").path("status").asText(), "未移动的邻室也失效");
-        }
-        change.setRevision(6);
-        change.setObjects(List.of(json.readTree(zone("Z1", 0)), json.readTree(zone("Z2", 15000))));
-        officeService.saveCanvas(change);
-        var reviewed = reviewService.confirmAll("F1", base(6));
+        JsonNode savedZones = json.readTree(canvases.get(canvases.size() - 1).getObjectsJson());
+        assertEquals("CONFIRMED", savedZones.get(0).path("reviewConfirmation").path("status").asText(), "未移动的邻室保持有效");
+        assertEquals("STALE", savedZones.get(1).path("reviewConfirmation").path("status").asText(), "移动后的空间失效");
+        var reviewed = reviewService.confirmAll("F1", base(5));
         assertEquals(0, reviewed.getFailed().size());
-        assertEquals(1, reviewed.getAlreadyConfirmed().size(), "未变更空间恢复原凭据");
+        assertEquals(1, reviewed.getAlreadyConfirmed().size(), "未变更空间保持原凭据");
         assertEquals(1, reviewed.getConfirmed().size(), "移动后的空间重新复核");
     }
 

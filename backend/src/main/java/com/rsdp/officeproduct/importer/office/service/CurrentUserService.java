@@ -25,6 +25,10 @@ public class CurrentUserService {
         return authService.isEnabled();
     }
 
+    public boolean hasFactoryProductEntry(OfficeUser user) {
+        return userMapper.hasFactoryProductEntry(user.getUserId(), user.getWorkspaceId());
+    }
+
     /** 仅为关闭认证的本地收藏补齐外键身份；该账号禁用登录且不属于任何工作区。 */
     public String ensureLocalFavoriteUser() {
         if (authService.isEnabled()) {

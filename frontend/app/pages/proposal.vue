@@ -21,8 +21,9 @@ import {
   type ProposalSpaceSearchEntry,
 } from '~/utils/proposalGroupNavigation'
 import { productSchemeRoute } from '~/utils/projectBenchRoutes'
-import { zoneProblem } from '~/utils/spatial/review'
+import { zoneLayoutProblem } from '~/utils/spatial/review'
 import { customerCommentMentionNumber, hasCustomerComment, normalizeCustomerComment } from '~/utils/proposalCustomerComment'
+import { proposalSpaceCategory } from '~/utils/proposalSpaceCategory'
 
 
 type ProposalModule = {
@@ -117,6 +118,7 @@ const schemeSlots = slotReads.values
 const schemeSlotErrors = slotReads.errors
 
 const previewMode = computed(() => route.query.preview === '1')
+useProjectPriceStream(previewMode)
 const selectionIssues = computed(() => previewMode.value ? [] : store.proposalFurnitureCartMismatches)
 // 方案确认前置条件：空间复核确认（服务端签发）与排版确认（逐家具 layoutConfirmed）。
 // 排版只统计有家具的空间，无家具空间不算阻塞（对齐后端确认语义）。
@@ -186,7 +188,7 @@ watch([previewMode, () => store.workspaceId, () => store.initialized, () => stor
     let current = true
     onCleanup(() => { current = false })
     verifiedSelections.value = new Map()
-    if (preview || !floor || !ready || (status !== 'ready' && status !== 'error')) return
+    if (preview || !floor || !ready || status !== 'ready') return
 
     const byRspu = new Map<string, Product[]>()
     for (const snapshot of missingSharedSelections.value.values()) {
@@ -205,7 +207,9 @@ watch([previewMode, () => store.workspaceId, () => store.initialized, () => stor
         return snapshots.flatMap(snapshot => {
           const variant = detail.variants.find(row => row.variantId === snapshot.id && row.status === 'active')
           if (!variant) return []
-          const price = variant.retailPrice ?? detail.retailPrice ?? 0
+          // 项目核价暂不可用时只补名称与图片。商品库售价不能替代项目价或厂家价。
+          const managed = authEnabled && (user.value?.workspaceType === 'DEALER' || user.value?.factorySales)
+          const price = managed || snapshot.projectPriced ? 0 : variant.retailPrice ?? detail.retailPrice ?? 0
           return [{ ...snapshot, name: detail.productName || snapshot.name, desc: detail.description || '',
             variant: variant.displayName || snapshot.variant, price: price > 0 ? price : 0,
             imageUrl: detail.primaryImageUrl || snapshot.imageUrl }]
@@ -297,10 +301,7 @@ function floorLabel() {
 }
 
 function categoryFor(zone: ZoneObject | null, name: string) {
-  if (/会议|洽谈/.test(name) || zone?.zoneType === 'MEETING_ROOM') return '会议空间'
-  if (/总裁|经理|主管|董事/.test(name) || zone?.zoneType === 'EXECUTIVE_OFFICE') return '管理空间'
-  if (/接待|前台|茶水|休闲/.test(name) || zone?.zoneType === 'RECEPTION' || zone?.zoneType === 'COLLABORATION') return '公共空间'
-  return '办公空间'
+  return proposalSpaceCategory(zone, name)
 }
 
 function createModule(key: string, label: string, product: Product | null, qty: number, furniture: FurnitureObject | null = null, cartItem: CartItem | null = null): ProposalModule {
@@ -1004,7 +1005,7 @@ function confirmSpace(space: ProposalSpace) {
     return
   }
   if (!store.confirmZone(space.zoneId)) {
-    const reason = zoneProblem(space.zone, store.zones)
+    const reason = zoneLayoutProblem(space.zone)
     setNotice(
       `${space.name} 暂不能确认${reason ? '：' + reason : '，请先处理空间校验问题'}`,
       { label: '前往空间设计处理', route: { path: '/canvas', query: { floorId: workspace.currentFloorId ?? '', zoneId: space.zoneId } } },
@@ -1025,7 +1026,7 @@ function confirmGroup(group: ProposalGroup) {
       continue
     }
     if (store.confirmZone(space.zoneId)) confirmedSpaceIds.value = { ...confirmedSpaceIds.value, [space.zoneId]: true }
-    else failed.push({ space, reason: zoneProblem(space.zone, store.zones) })
+    else failed.push({ space, reason: zoneLayoutProblem(space.zone) })
   }
   if (!failed.length) { setNotice(`${group.name} 已全部确认`); return }
   const first = failed[0]!
@@ -1087,7 +1088,7 @@ const precheckIssues = computed<PrecheckIssue[]>(() => {
       key: `review-${zone.id}`,
       kindLabel: '待复核确认',
       zoneName: zone.name,
-      description: zoneProblem(zone, store.zones) || '空间复核确认未完成',
+      description: zoneLayoutProblem(zone) || '空间复核确认未完成',
       route: { path: '/canvas', query: { floorId, zoneId: zone.id } },
     })),
     ...unconfirmedSchemeZones.value.map(space => ({
@@ -1271,7 +1272,7 @@ function detailTitle(detail: Detail | null) {
         <li v-for="zone in pendingReviewZones" :key="`review-${zone.id}`">
           <div>
             <strong>{{ zone.name }}</strong>
-            <div>{{ zoneProblem(zone, store.zones) || '空间复核确认未完成，确认方案前需要先完成复核' }}</div>
+            <div>{{ zoneLayoutProblem(zone) || '空间复核确认未完成，确认方案前需要先完成复核' }}</div>
           </div>
           <NuxtLink :to="{ path: '/canvas', query: { floorId: workspace.currentFloorId, zoneId: zone.id } }" class="text-accent-ink font-semibold hover:underline">去复核空间</NuxtLink>
         </li>
@@ -1439,6 +1440,9 @@ function detailTitle(detail: Detail | null) {
           :description="moduleProductDescription(selectedDetail.module)"
           :image-url="productImageUrl(selectedDetail.module.product)"
           :dimension="dimensionText(selectedDetail.module.product)"
+          :unit-price="!previewMode && selectedDetail.module.catalogVerified && selectedDetail.module.product?.projectPriced
+            ? referenceAmount(selectedDetail.module.product.price, true) : undefined"
+          :price-label="user?.factorySales ? '出厂单价' : '项目单价'"
           :subtotal="referenceAmount(moduleTotal(selectedDetail.module), true)"
           v-model:quantity-input="quantityInput"
           :quantity-saving="quantitySaving"

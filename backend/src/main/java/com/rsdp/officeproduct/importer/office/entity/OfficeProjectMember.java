@@ -22,5 +22,6 @@ public class OfficeProjectMember {
     private String userId;
     private String role;
     private Integer permissionFlags;
+    private String addedBy;
     private LocalDateTime createdAt;
 }

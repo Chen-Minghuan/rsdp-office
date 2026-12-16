@@ -7,7 +7,15 @@
 | [项目规则](../AGENTS.md) | 修改项目时要遵守哪些约定 |
 | [产品需求与验收](product-requirements.md) | 用户要完成什么，每一步怎样算完成 |
 | [架构与空间数据契约](architecture.md) | 识别、画布、排版、商品和效果图如何对应 |
+| [数据录入员、双价与项目计价](tasks/TENANT-009-data-entry-pricing.md) | 谁维护售价和出厂价，各角色能看到什么 |
+| [经销区乘除计价](tasks/TENANT-012-pricing-modes.md) | 经销商选择乘法或除法，负责人可调的范围及切换方式对已有项目的影响 |
+| [公共商品报价有效性](tasks/TENANT-010-rsku-price-validity.md) | 如何筛选有效出厂价，失效时如何处理项目预算、报价及历史快照 |
+| [经销区只读监管](tasks/TENANT-008-dealer-oversight.md) | 管理员可查看的业务详情、项目动态以及报价和毛利隔离规则 |
+| [经销商小组与跨组项目协作](tasks/TENANT-007-dealer-teams.md) | 小组组长和项目负责人如何分开指定，调组后哪些数据保持不变 |
+| [项目成员与厂家业务员权限](tasks/TENANT-006-project-members-and-sales.md) | 谁能添加、移除和授权，管理员如何分配业务员，旧数据怎样迁移 |
+| [项目动态与时间线](tasks/PROJECT-006-project-activity.md) | 记录哪些事件、历史保留多久、不同角色能查看哪些动态 |
 | [Office 数据库账号与权限关系](office-database-roles.md) | 系统账号、工作区、项目成员、本地商品录入和 RSDP 审核如何关联 |
+| [按经销区管理账号](tasks/TENANT-011-admin-by-dealer-area.md) | 管理员和主号分别管理哪些账号，以及商品录入授权边界 |
 | [Java 内置商品同步](tasks/DEV-001-test-product-sync.md) | 鉴权拉取工作区商品、规格、图片和参考价，保留本机项目及排版 |
 | [闲置图纸识别表清理](tasks/DB-001-retire-unused-floor-plan-storage.md) | 存量核对、24 张默认表的迁移和业务回归 |
 | [旧助手消息清理](tasks/DB-002-retire-unused-agent-messages.md) | 默认库 23 张表、旧助手接口和存量迁移 |
@@ -43,6 +51,7 @@
 | [项目创建与多楼层](tasks/WORKSPACE-003-project-floors.md) | 项目/需求/楼层规划、分层上传与工作区隔离、楼层树和需求备注 |
 | [五入口导航与项目总览](tasks/WORKSPACE-005-project-overview-navigation.md) | 工作台总览、固定封面、房间进度、图纸和兼容旧上传地址 |
 | [项目总览固定参考图](tasks/PROJECT-006-fixed-project-reference-cover.md) | 项目级图片上传退役、前端固定封面、楼层参考图兼容与验证 |
+| [项目总览图纸卡片与放大预览](tasks/PROJECT-007-project-overview-drawing-cards.md) | 图纸横向卡片、占位图、图片放大预览与焦点归还、楼层参考图卡片模式 |
 | [项目阶段与工作台分类](tasks/WORKSPACE-006-project-status.md) | 阶段按方案确认派生、只读展示：设计中/交付中计数、筛选与进度列（人工修改已移除） |
 | [项目需求 AI 总结](tasks/WORKSPACE-004-project-requirements-ai-summary.md) | 原文/总结双面翻转、事实抽取、版本复核、持久化缓存与真实模型验证 |
 | [项目需求多附件与多来源总结](tasks/WORKSPACE-007-project-requirement-attachments.md) | 文字型 PDF/DOC/DOCX 上传、私有存储、手工补充与多来源 AI 总结、总结态隐藏附件 |
@@ -83,6 +92,7 @@
 | [主项目变体尺寸归一化](tasks/SHARED-004-main-variant-dimension-normalization.md) | 主项目真实尺寸格式、单位兼容、8 并发与网络重试及真实推荐验证 |
 | [单位模块删除](tasks/LAYOUT-006-delete-modules.md) | 画布选中删除、快捷键/撤销、确认失效与目录独立删除 |
 | [家具多选与整组操作](tasks/LAYOUT-008-multi-furniture-selection.md) | Shift/Ctrl 点选、框选、组移/批删及边界与撤销校验 |
+| [空间编辑入房与方案回归](tasks/FLOW-009-room-editing-regressions.md) | 房间方案操作、重叠确认、底图摆位与切换反馈 |
 | [楼层树下切换空间](tasks/LAYOUT-009-design-space-switcher.md) | 楼层下空间列表/折叠、前后选择、排版状态、家具保留与单空间隔离 |
 | [自定义模块与逐件添加](tasks/LAYOUT-005-custom-and-manual-modules.md) | 本机自定义目录、尺寸/图例快照、逐件点击与旋转及不覆盖已有家具 |
 | [自动排版入口与结果反馈](tasks/LAYOUT-004-apply-auto-layout.md) | 恢复旧单排后直接自动多排、当前/预估件数与实际应用状态 |

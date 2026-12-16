@@ -51,8 +51,17 @@ const pendingReferenceCount = computed(() => referenceEditing.value?.marks.filte
 const referenceLabel = (id: string) => furnitureById.get(id)?.name || id
 const referenceRunning = computed(() => referenceTask.value?.status === 'running' && !referenceTask.value.dismissed)
 const referenceBusy = computed(() => referencePreparing.value || referenceRunning.value)
-const hasSource = computed(() => !!(plan.value && (plan.value.previewUrl || plan.value.referenceImageUrl || plan.value.imageUrl)
-  && (plan.value.previewBounds || plan.value.drawingBounds) && zone.value?.mmPerSourceUnit && zone.value.reviewUnit === 'mm'))
+const referenceEntryProblem = computed(() => {
+  const room = zone.value, currentPlan = plan.value
+  if (!room || store.canvasMode !== 'design') return '请先进入要摆位的房间'
+  const blocker = store.zoneEntryBlocker(room.id)
+  if (blocker) return blocker
+  if (store.workspaceId !== api.projectId) return '正在切换楼层，请稍后重试'
+  if (!currentPlan || !(currentPlan.previewUrl || currentPlan.referenceImageUrl || currentPlan.imageUrl)) return '当前房间没有可用的上传底图'
+  if (!(currentPlan.previewBounds || currentPlan.drawingBounds)) return '底图缺少可用于裁图的坐标范围'
+  if (!room.mmPerSourceUnit || !Number.isFinite(room.mmPerSourceUnit) || room.mmPerSourceUnit <= 0) return '请先校准当前房间的底图比例'
+  return null
+})
 const categoryLabels = computed(() => props.categoryIds.map(id => MIXED_LAYOUT_CATEGORIES[MIXED_CATEGORY_IDS.indexOf(id)]?.label).filter(Boolean))
 // LAYOUT-036：按面积推荐人数（2 ㎡/人为可调策略值，非规范）；一键采用，手动改过不覆盖。
 const recommendedSeats = computed(() => zone.value ? Math.max(0, Math.floor(zoneNetAreaMm2(zone.value) / 1_000_000 / AREA_PER_SEAT_HINT_M2)) : 0)
@@ -131,7 +140,7 @@ onUnmounted(() => {
 function requestReference() {
   if (isReadOnly.value) return
   const room = zone.value
-  if (!room || !plan.value || referenceBusy.value || referenceEditing.value) return
+  if (!room || referenceEntryProblem.value || referenceBusy.value || referenceEditing.value) return
   notifications.dismissScope(notificationScope)
   referenceStatus.value = ''
   referenceProblem.value = ''
@@ -140,10 +149,6 @@ function requestReference() {
   const existing = referenceTask.value
   if (existing?.status === 'done') {
     openReferenceTask(existing, referenceTaskKey.value)
-    return
-  }
-  if (!hasSource.value) {
-    referenceProblem.value = '需要当前空间有已校准的上传底图'
     return
   }
   if (store.furnitureForZone(room.id).length > 0) {
@@ -166,7 +171,7 @@ interface ReferenceRunContext {
 
 function captureReferenceContext(): ReferenceRunContext | null {
   const room = zone.value, currentPlan = plan.value
-  if (!room || !currentPlan || !hasSource.value || store.workspaceId !== api.projectId) return null
+  if (!room || !currentPlan || referenceEntryProblem.value) return null
   return {
     zoneId: room.id,
     analysisId: currentPlan.analysisId,
@@ -179,7 +184,7 @@ function captureReferenceContext(): ReferenceRunContext | null {
 }
 
 function referenceContextCurrent(context: ReferenceRunContext) {
-  return !disposed && store.canvasMode === 'design' && store.canEnterLayout && store.workspaceId === api.projectId
+  return !disposed && !referenceEntryProblem.value
     && zone.value?.id === context.zoneId && plan.value?.analysisId === context.analysisId
     && (plan.value.analysisRevision || 1) === context.revision && referenceTaskKey.value === context.taskKey
     && layoutReferenceSourceSignature(plan.value, zone.value) === context.sourceSignature
@@ -194,7 +199,11 @@ function referenceLayoutCurrent(context: ReferenceRunContext, clearFurniture: bo
 async function prepareReferenceRecognition(confirmedClear?: ReferenceRunContext) {
   const room = zone.value, currentPlan = plan.value
   const context = confirmedClear || captureReferenceContext()
-  if (!room || !currentPlan || !context || referenceBusy.value || !referenceContextCurrent(context)) return
+  if (referenceBusy.value) return
+  if (!room || !currentPlan || !context || !referenceContextCurrent(context)) {
+    referenceProblem.value = referenceEntryProblem.value || '当前房间或底图已变化，请重新发起识别'
+    return
+  }
   if (!referenceLayoutCurrent(context, !!confirmedClear)) {
     referenceProblem.value = '当前画布排版已变化，请重新确认后识别'
     return
@@ -440,9 +449,9 @@ async function apply() {
           <p v-else-if="preferences.objective === 'max-capacity'" class="text-[10px] leading-relaxed text-muted">探索当前硬约束下可容纳的工位上限（估计值，非核准容量）。</p>
         </div>
         <div v-if="!isReadOnly" class="border-t border-line pt-2">
-          <button type="button" data-testid="mixed-layout-reference" class="w-full border border-accent bg-accent px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-accent-ink disabled:opacity-50" :disabled="!hasSource || referenceBusy || !!referenceEditing" @click="requestReference">{{ referenceEditing ? '参考草稿待应用' : referencePreparing ? '正在准备底图…' : referenceRunning ? '正在识别…' : '参考原图摆位' }}</button>
+          <button type="button" data-testid="mixed-layout-reference" class="w-full border border-accent bg-accent px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-accent-ink disabled:opacity-50" :disabled="!!referenceEntryProblem || referenceBusy || !!referenceEditing" @click="requestReference">{{ referenceEditing ? '参考草稿待应用' : referencePreparing ? '正在准备底图…' : referenceRunning ? '正在识别…' : '参考原图摆位' }}</button>
           <button v-if="referenceBusy" type="button" data-testid="reference-cancel-recognize" class="mt-1 w-full border border-accent px-2 py-1 text-[11px] text-accent-ink hover:bg-accent-tint" @click="cancelRecognition">取消识别</button>
-          <p v-if="!hasSource" class="mt-1 text-[10px] text-muted">需要当前空间有已校准的上传底图</p>
+          <p v-if="referenceEntryProblem" class="mt-1 text-[10px] text-muted" role="status">{{ referenceEntryProblem }}</p>
           <p v-if="referenceStatus" class="mt-1 text-[10px] text-muted" role="status" data-testid="reference-recognition-status">{{ referenceStatus }}</p>
           <p v-if="referenceProblem" class="mt-1 text-[10px] text-[#a65e4c]" role="status" data-testid="reference-recognition-problem">{{ referenceProblem }}</p>
           <div v-if="referenceClearOffered" class="mt-1">

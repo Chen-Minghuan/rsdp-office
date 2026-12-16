@@ -15,6 +15,8 @@ const props = defineProps<{
   description: string
   imageUrl: string
   dimension: string
+  unitPrice?: string
+  priceLabel?: string
   subtotal: string
   quantityInput: number | string
   quantitySaving: boolean
@@ -61,6 +63,7 @@ function updateQuantity(event: Event) {
         <p v-else-if="quantityInput === 0 && !quantitySaving && module.qty > 0" class="qty-hint">保存为 0 将移除这条商品清单记录。</p>
       </dd>
     </div>
+    <div v-if="unitPrice"><dt>{{ priceLabel }}</dt><dd>{{ unitPrice }}</dd></div>
     <div><dt>参考小计</dt><dd class="detail-price">{{ subtotal }}</dd></div>
   </dl>
 </template>

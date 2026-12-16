@@ -14,7 +14,7 @@ final class SupplierWorkbookMapping {
     static final int MAX_COLUMNS = 128;
     static final int MAX_LABEL_LENGTH = 120;
 
-    enum Field { MODEL, NAME, PICTURE, SIZE, WIDTH_MM, DEPTH_MM, HEIGHT_MM, COLOR, MATERIAL, CATEGORY, DESCRIPTION, REFERENCE_PRICE }
+    enum Field { MODEL, NAME, PICTURE, SIZE, WIDTH_MM, DEPTH_MM, HEIGHT_MM, COLOR, MATERIAL, CATEGORY, DESCRIPTION, REFERENCE_PRICE, FACTORY_PRICE }
 
     record Column(int index, String label) {}
     record Header(int row, List<Column> columns) {}
@@ -37,7 +37,11 @@ final class SupplierWorkbookMapping {
             }
             if (column(Field.REFERENCE_PRICE) >= 0 && WorkbookReferencePrice.factoryHeader(SupplierProductWorkbook.label(
                 new DataFormatter().formatCellValue(header.getCell(column(Field.REFERENCE_PRICE)))))) {
-                throw new BusinessException("所选列是工厂报价或成本，请选择用于展示的参考价列");
+                throw new BusinessException("所选列是工厂报价或成本，请选择用于展示的售价列");
+            }
+            if (column(Field.FACTORY_PRICE) >= 0 && WorkbookReferencePrice.HEADERS.contains(SupplierProductWorkbook.label(
+                new DataFormatter().formatCellValue(header.getCell(column(Field.FACTORY_PRICE)))))) {
+                throw new BusinessException("所选列是售价，请选择出厂价列");
             }
         }
     }

@@ -6,7 +6,9 @@ const props = defineProps<{
   pending: boolean
   roomCount?: number | null
   source?: 'cad' | 'vision' | null
+  barOnly?: boolean
 }>()
+const emit = defineEmits<{ 'progress-change': [value: { percent: number; stageLabel: string }] }>()
 
 const DURATION_STORAGE_KEY = 'rsdp-office-recognition-duration-ms-v1'
 
@@ -249,10 +251,27 @@ const summaryText = computed(() => {
 
 const isFailed = computed(() => props.progress?.stage === 'FAILED')
 const isDone = computed(() => props.progress?.stage === 'DONE')
+
+watch([roundedPercent, statusLabel], ([percent, stageLabel]) => {
+  emit('progress-change', { percent, stageLabel })
+}, { immediate: true })
 </script>
 
 <template>
+  <section v-if="barOnly" data-testid="recognition-progress" role="status" class="w-full">
+    <div class="h-1.5 w-full overflow-hidden bg-accent-tint">
+      <div
+        class="h-full transition-all duration-150"
+        :class="[
+          isFailed ? 'bg-[#d14343]' : 'bg-accent',
+          pending && !isDone && !isFailed ? 'animate-pulse' : '',
+        ]"
+        :style="{ width: `${roundedPercent}%` }"
+      />
+    </div>
+  </section>
   <section
+    v-else
     data-testid="recognition-progress"
     role="status"
     class="rounded-xl border border-line bg-[#faf9fc] p-3 space-y-2.5 text-xs"

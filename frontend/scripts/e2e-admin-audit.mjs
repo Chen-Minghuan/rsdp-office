@@ -53,7 +53,7 @@ try {
   const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4+vXrfwAJoQPf1gvoUgAAAABJRU5ErkJggg==', 'base64')
   const polygon = [[0, 0], [6000, 0], [6000, 4000], [0, 4000]]
   const analysis = (analysisId, projectId, roomId, label) => ({
-    analysisId, projectId, sourceName: '1.png', status: 'completed', analysisRevision: 1, parseStatus: 'SUCCESS',
+    analysisId, projectId, sourceName: '1.png', status: 'awaiting_confirm', analysisRevision: 1, parseStatus: 'SUCCESS',
     inputMode: 'image', previewUrl: drawingPreviewUrl,
     rooms: [{ roomId, label, roomType: 'MEETING_ROOM', polygon, bboxMm: [0, 0, 6000, 4000] }],
   })
@@ -204,32 +204,17 @@ try {
   await projectEntries.first().click()
   await page.locator('[data-testid="project-bench-overview"]').waitFor()
   await page.getByText('只读查看').first().waitFor()
-  assert.equal(await page.locator('[data-testid="project-overview-drawing"]').innerText(), '1.png')
+  assert.match(await page.locator('[data-testid="project-overview-drawing"]').innerText(), /1\.png/)
   await page.getByText('空间已导入').waitFor()
   assert.equal(await page.getByRole('button', { name: '设置汇报提案日期' }).count(), 0, '只读视图不得显示提案日期设置')
-  await page.getByRole('button', { name: '查看项目需求', exact: true }).click()
-  const requirements = page.getByPlaceholder('填写客户需求与注意事项')
-  assert.equal(await requirements.inputValue(), '保留三间独立会议室')
-  assert.equal(await requirements.isEditable(), false, '巡查只能浏览项目需求')
-  assert.equal(await page.getByRole('button', { name: '保存备注' }).count(), 0, '巡查不得显示保存备注入口')
-  await page.getByRole('button', { name: '关闭客户需求' }).click()
+  const requirementsPanel = page.getByTestId('app-sidebar').getByTestId('project-requirements-panel')
+  assert.equal(await requirementsPanel.getByLabel('项目需求原文').inputValue(), '保留三间独立会议室')
+  assert.equal(await requirementsPanel.getByRole('button', { name: '编辑', exact: true }).count(), 0, '巡查不得显示需求编辑入口')
 
   await page.goto(`${baseUrl}/workspace/quotes`, { waitUntil: 'networkidle' })
-  await page.getByText(/管理员巡查视图，不能确认、调整或导出报价/).waitFor()
-  await page.getByText('报价合计 ¥300', { exact: true }).waitFor()
-  assert.equal(await page.getByRole('button', { name: '确认报价' }).count(), 0, '只读视图不得显示确认报价入口')
-  assert.equal(await page.getByRole('button', { name: '导出已确认报价' }).count(), 0, '历史成员进入巡查后不得导出报价')
-  const topbarBadge = page.locator('[data-testid="audit-view-badge"]')
-  assert.ok((await topbarBadge.innerText()).includes('工作区甲'), '进入报价页时顶栏应显示当前项目所属工作区甲')
-  const quoteSelect = page.getByLabel('报价所属项目')
-  const spaceLink = page.getByRole('link', { name: '空间设计', exact: true })
-  const activeFloorHref = await spaceLink.getAttribute('href')
-  const optionTexts = await quoteSelect.locator('option').allTextContents()
-  assert.deepEqual(optionTexts, ['工作区甲 · 同名项目', '工作区乙 · 同名项目'], '报价下拉框应区分跨工作区同名项目')
-  await quoteSelect.selectOption('OPRJ-B')
-  await page.waitForFunction(() => document.querySelector('[data-testid="audit-view-badge"]')?.textContent?.includes('工作区乙'))
-  assert.ok(!(await topbarBadge.innerText()).includes('工作区甲'), '报价页切换项目后顶栏不得继续显示旧工作区')
-  assert.equal(await spaceLink.getAttribute('href'), activeFloorHref, '巡查报价时保留空间设计所属楼层')
+  await page.getByText('当前账号暂无报价查看权限。').waitFor()
+  assert.equal(await page.getByLabel('报价所属项目').count(), 0, '管理员不进入报价项目列表')
+  assert.equal(await page.getByText('报价合计 ¥300', { exact: true }).count(), 0, '管理员巡查隐藏报价金额')
 
   await page.goto(`${baseUrl}/proposal?floorId=OFLR-A`, { waitUntil: 'networkidle' })
   await page.getByTestId('proposal-audit-banner').waitFor()
@@ -356,7 +341,18 @@ try {
   assert.equal(await page.getByRole('button', { name: '去校准', exact: true }).count(), 0, '只读待校准空间不得显示校准快捷入口')
 
   for (const [floorId, roomName] of [['OFLR-RECOGNIZED', '已识别新图纸房间'], ['OFLR-UNAPPLIED', '待应用的识别房间']]) {
-    await page.goto(`${baseUrl}/workspace/project-bench?floorId=${floorId}`, { waitUntil: 'networkidle' })
+    await page.goto(`${baseUrl}/workspace/project-bench?view=overview&floorId=${floorId}`, { waitUntil: 'networkidle' })
+    const drawingCard = page.getByTestId('project-overview-drawing')
+    await drawingCard.getByText(floorId === 'OFLR-UNAPPLIED' ? '已识别' : '空间已导入', { exact: true }).waitFor()
+    await drawingCard.getByRole('button', { name: '放大1.png' }).click()
+    const lightbox = page.getByRole('dialog', { name: '1.png放大预览' })
+    const enlarged = lightbox.getByRole('img')
+    assert.equal(new URL(await enlarged.getAttribute('src'), baseUrl).pathname, drawingPreviewUrl, '只读总览弹层读取当前楼层图纸')
+    await lightbox.getByRole('button', { name: '关闭图片预览' }).click()
+    assert.equal(await page.getByRole('button', { name: '上传楼层图纸', exact: true }).count(), 0, '巡查总览只提供查看入口')
+    assert.equal(await page.getByLabel('上传一张办公图纸', { exact: true }).count(), 0)
+    await page.getByRole('link', { name: '查看图纸', exact: true }).click()
+    await page.waitForURL(url => url.searchParams.get('floorId') === floorId && !url.searchParams.has('view'))
     await page.getByRole('heading', { name: '图纸识别结果', exact: true }).waitFor()
     await page.getByText('房间明细', { exact: true }).click()
     await page.getByRole('listitem').filter({ hasText: roomName }).waitFor()
@@ -392,7 +388,7 @@ try {
   await dealerPage.getByTestId('workspace-center-trigger').hover()
   await dealerPage.getByTestId('workspace-center-panel').getByRole('link', { name: '商品报价', exact: true }).click()
   await dealerPage.waitForURL('**/workspace/quotes')
-  const dealerSpaceLink = dealerPage.getByRole('link', { name: '空间设计', exact: true })
+  const dealerSpaceLink = dealerPage.getByRole('link', { name: '空间编辑', exact: true })
   const dealerActiveFloorHref = await dealerSpaceLink.getAttribute('href')
   assert.equal(dealerActiveFloorHref, '/canvas?floorId=OFLR-RECOGNIZED')
   await dealerPage.getByRole('region', { name: '报价条件' }).locator('select').first().selectOption('OPRJ-B')
@@ -401,7 +397,7 @@ try {
   await dealerPage.waitForURL('**/canvas?floorId=OFLR-RECOGNIZED')
   await dealerContext.close()
 
-  console.log('管理员巡查 UI 通过：跨工作区筛选、只读需求和报价、图纸恢复及同名重传隔离、二维通道、模块拖放、3D 白模和经销商楼层上下文。全部 API 模拟。')
+  console.log('管理员巡查 UI 通过：跨工作区筛选、只读需求、报价隐藏、图纸恢复及同名重传隔离、二维通道、模块拖放、3D 白模和经销商楼层上下文。全部 API 模拟。')
 } finally {
   await browser?.close()
   app.kill()

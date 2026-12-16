@@ -9,6 +9,8 @@ import com.rsdp.officeproduct.importer.office.dto.ProjectQuotationRecordDto;
 import com.rsdp.officeproduct.importer.office.service.ProjectQuotationService;
 import com.rsdp.officeproduct.importer.office.service.ProjectQuotationWorkbookBuilder;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -93,8 +95,8 @@ public class OfficeQuotationController {
 
     /** 最近一次确认的报价单，用于页面回显；没有确认记录时 data 为空。 */
     @GetMapping("/latest")
-    public Result<ProjectQuotationRecordDto> latest(@PathVariable String projectId) {
-        return Result.ok(quotationService.latest(projectId));
+    public ResponseEntity<Result<ProjectQuotationRecordDto>> latest(@PathVariable String projectId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Result.ok(quotationService.latest(projectId)));
     }
 
     /** 最近一条报价记录（任意状态）的状态与时间，用于方案确认页展示上一次报价时间；没有报价记录时 data 为空。 */

@@ -3,5 +3,6 @@ export function uid(prefix: string): string {
 }
 
 export function money(n: number): string {
-  return `¥${(Number(n) || 0).toLocaleString('zh-CN', { maximumFractionDigits: 0 })}`
+  const value = Number(n) || 0
+  return `¥${value.toLocaleString('zh-CN', { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 2 })}`
 }

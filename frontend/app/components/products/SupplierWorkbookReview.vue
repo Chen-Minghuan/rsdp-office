@@ -15,6 +15,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ busyChange: [busy: boolean], selectionChange: [count: number] }>()
 const api = useOfficeApi()
+const { user } = useAuth()
+const canPrice = computed(() => user.value?.role === 'DATA_ENTRY')
 type CategorySource = 'workbook' | 'default' | 'ai' | 'manual'
 type MaterialOrigin = 'COLUMN' | 'DESCRIPTION' | 'QWEN' | 'QWEN_IMAGE' | 'QWEN_OCR' | null
 type DraftVariant = LocalProductVariant & {
@@ -209,16 +211,11 @@ function issue({ product }: Draft) {
     || (variant.color?.length ?? 0) > 64 || (variant.material?.length ?? 0) > 128)) {
     return '待核对规格资料'
   }
-  if (product.variants.some(({ referencePrice }) => referencePrice != null
-    && (referencePrice <= 0 || !/^\d{1,10}(?:\.\d{1,2})?$/.test(String(referencePrice))))) return '待核对参考价'
+  if (canPrice.value && product.variants.some(variant => [variant.referencePrice, variant.factoryPrice].some(value =>
+    value != null && (value <= 0 || !/^\d{1,10}(?:\.\d{1,2})?$/.test(String(value)))))) return '待核对价格'
   if (product.variants.some(variant => !variant.material?.trim())) return '待补充材质'
   if (product.variants.some(variant => variant.materialOrigin === 'DESCRIPTION' || variant.materialSuggestion?.requiresReview)) return '待核对材质'
   return ''
-}
-
-function updateReferencePrice(variant: DraftVariant, event: Event) {
-  const input = event.target as HTMLInputElement
-  variant.referencePrice = input.value ? input.valueAsNumber : null
 }
 
 function millimetres(value: unknown) {
@@ -438,6 +435,7 @@ async function confirm() {
       ...variant,
       heightMm: variant.heightMm || null,
       referencePrice: variant.referencePrice ?? null,
+      factoryPrice: variant.factoryPrice ?? null,
     })),
     images: draft.images.filter(image => image.selected).map(image => props.preview.images[image.key]!),
   }))
@@ -638,13 +636,12 @@ async function confirm() {
                 <label class="space-y-1 text-xs"><span class="font-medium">高（mm）</span><input v-model.number="variant.heightMm" :class="control" type="number" min="0.01" max="100000" step="0.01"></label>
                 <label class="space-y-1 text-xs"><span class="font-medium">尺寸原文</span><input v-model.trim="variant.sizeText" :class="control" maxlength="64"></label>
                 <label class="space-y-1 text-xs"><span class="font-medium">颜色</span><input v-model.trim="variant.color" :class="control" maxlength="64"></label>
-                <label class="space-y-1 text-xs"><span class="font-medium">参考价（元）</span>
-                  <input :value="variant.referencePrice ?? ''" :class="control" type="number" min="0.01" max="9999999999.99" step="0.01"
-                    placeholder="待补" @input="updateReferencePrice(variant, $event)">
-                  <span v-if="variant.evidence?.referencePriceCell" class="block text-muted">
-                    原表 {{ variant.evidence.referencePriceCell.column }}{{ variant.evidence.referencePriceCell.row }}
-                  </span>
-                </label>
+                <template v-if="canPrice">
+                  <ProductsVariantPriceInput v-model="variant.factoryPrice" :source="variant.evidence?.factoryPriceCell"
+                    label="出厂价（元）" :control="control" class="text-xs" />
+                  <ProductsVariantPriceInput v-model="variant.referencePrice" :source="variant.evidence?.referencePriceCell"
+                    label="售价（元）" :control="control" class="text-xs" />
+                </template>
                 <div class="min-w-0 space-y-1 text-xs">
                   <label :for="materialInputId + '-' + index" class="font-medium">材质</label>
                   <input :id="materialInputId + '-' + index" v-model.trim="variant.material" :class="control"

@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import type { CreateProjectRequest, WorkspaceProject, WorkspaceRequirementAttachment, WorkspaceRequirementAttachmentChange } from '~/types/workspace'
+import type { CreateProjectRequest, UpdateProjectMembersRequest, WorkspaceProject, WorkspaceRequirementAttachment, WorkspaceRequirementAttachmentChange } from '~/types/workspace'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectBenchPath, projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 
@@ -225,6 +225,17 @@ export const useWorkspaceStore = defineStore('workspace', {
       await this.activateFloor(floor.floorId, true)
       return floor
     },
+    /** 仅创建楼层并回写项目缓存，不切换当前楼层（供项目总览等页内新增使用）。 */
+    async createFloor(projectId: string, floorName: string) {
+      const floor = await useWorkspaceApi().addFloor(projectId, floorName)
+      const project = this.projects.find(item => item.projectId === projectId)
+      if (project) {
+        project.floors.push(floor)
+        project.floors.sort((a, b) => a.sortOrder - b.sortOrder)
+      }
+      projectListVersion++
+      return floor
+    },
     async updateProjectName(projectId: string, projectName: string) {
       const updated = await useWorkspaceApi().updateProject(projectId, projectName)
       const project = this.projects.find(item => item.projectId === projectId)
@@ -386,13 +397,20 @@ export const useWorkspaceStore = defineStore('workspace', {
         }
       }
     },
-    async updateMembers(projectId: string, leaderUserId: string, collaboratorUserIds: string[],
-      permissions?: Record<string, import('~/types/workspace').ProjectPermission[]>) {
-      const updated = await useWorkspaceApi().replaceMembers(projectId, leaderUserId, collaboratorUserIds, permissions)
+    async updateMembers(projectId: string, payload: UpdateProjectMembersRequest) {
+      const scope = useAuth().storageScope.value
+      const updated = await useWorkspaceApi().replaceMembers(projectId, payload)
+      if (scope !== useAuth().storageScope.value) return
       const project = this.projects.find(item => item.projectId === projectId)
       if (project) {
+        projectListVersion++
         project.leader = updated.leader
         project.collaborators = updated.collaborators
+        project.teams = updated.teams
+        project.canAddMembers = updated.canAddMembers
+        project.canRemoveMembers = updated.canRemoveMembers
+        project.canGrantPermissions = updated.canGrantPermissions
+        project.canManageStatus = updated.canManageStatus
       }
       return updated
     },

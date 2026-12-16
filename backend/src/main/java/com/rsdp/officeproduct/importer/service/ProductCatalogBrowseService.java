@@ -95,7 +95,7 @@ public class ProductCatalogBrowseService {
         List<CatalogItem> localRows = localLimit > 0
             ? local.browseRows(scope, keyword, localCategory, color, localStart, localLimit) : List.of();
         return new Page(total, localCounts.total() + shared.catalogTotal(), localCounts.total(),
-            LocalProductService.canWrite(user), shared.unavailable(), merge(localRows, shared.rows(), start));
+            LocalProductService.canWrite(user, users), shared.unavailable(), merge(localRows, shared.rows(), start));
     }
 
     public List<String> suggestions(String search, String category, String color, int limit, boolean includeShared) {
@@ -179,7 +179,7 @@ public class ProductCatalogBrowseService {
         long localTotal = local.counts(LocalCatalogReader.Scope.forUser(user), "", "", "").total();
         int from = (int) Math.min((page - 1L) * size, matches.size());
         int to = Math.min(from + size, matches.size());
-        return new Page(matches.size(), localTotal, localTotal, LocalProductService.canWrite(user), false,
+        return new Page(matches.size(), localTotal, localTotal, LocalProductService.canWrite(user, users), false,
             matches.subList(from, to).stream().map(row -> new Row(row, null)).toList());
     }
 

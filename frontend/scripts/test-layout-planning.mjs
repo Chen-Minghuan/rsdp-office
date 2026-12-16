@@ -24,12 +24,21 @@ const { planLayoutProposal: plan, defaultLayoutPreferences: defaults, proposalDi
 const { layoutPanelWarnings, layoutWarningTestId, zoneNetAreaMm2, AREA_PER_SEAT_HINT_M2 } = await import(await load(new URL('../app/utils/layoutWarnings.ts', import.meta.url)))
 const { planOfficeFurniture, chairBackMinGapMm, CHAIR_BACK_PASSAGE_MM } = await import(await load(new URL('../app/utils/officeAutoLayout.ts', import.meta.url)))
 const { furnitureById } = await import(await load(new URL('../app/utils/manualFurniture.ts', import.meta.url)))
-const { rectangleObstacle, zoneLayoutExclusions, migrateLegacyDoorClearances, migrateLayoutExclusions, moveObstacle, reshapeObstacle, snapObstacleToZone } = await import(await load(new URL('../app/utils/spatial/obstacles.ts', import.meta.url)))
+const { rectangleObstacle, zoneLayoutExclusions, migrateLegacyDoorClearances, migrateLayoutExclusions, moveObstacle, moveDoorOnWall, reshapeObstacle, snapObstacleToZone, doorOnWall, resizeDoorClearance, rotateDoorClearance, windowLineObstacle } = await import(await load(new URL('../app/utils/spatial/obstacles.ts', import.meta.url)))
 const { rectOverlapsBlocker } = await import(await load(new URL('../app/utils/layoutConstraints.ts', import.meta.url)))
 const { furnitureChannelProblem, savedFurnitureChannelBlockers } = await import(await load(new URL('../app/utils/officeManualPlacement.ts', import.meta.url)))
 const { zoneMeasurements, reviewScene, zoneLayoutProblem } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
 const { canKeepTraceGeometry, tracePlanForFile } = await import(await load(new URL('../app/utils/drawingTrace.ts', import.meta.url)))
 const { captureSpaceTemplate, templateLayoutProblem, zonesFromTemplate } = await import(await load(new URL('../app/utils/spatial/spaceTemplate.ts', import.meta.url)))
+const { subtractColumnsFromRing, planColumnCutouts } = await import(await load(new URL('../app/utils/spatial/boolean.ts', import.meta.url)))
+const { snapAxisPoint, measureAxis } = await import(await load(new URL('../app/utils/spatial/reviewMeasure.ts', import.meta.url)))
+const axisStart = { x: 1000, y: 2000 }
+assert.deepEqual(snapAxisPoint(axisStart, { x: 2200, y: 2006 }, 10), { point: { x: 2200, y: 2000 }, axis: 'horizontal' })
+assert.deepEqual(snapAxisPoint(axisStart, { x: 995, y: 800 }, 10), { point: { x: 1000, y: 800 }, axis: 'vertical' })
+assert.deepEqual(snapAxisPoint(axisStart, { x: 2200, y: 900 }, 10), { point: { x: 2200, y: 900 }, axis: null })
+assert.equal(snapAxisPoint(axisStart, { x: 1004, y: 2003 }, 10).axis, null, 'a nearby point inside both tolerances is not force-snapped')
+assert.equal(measureAxis(axisStart, { x: 2200, y: 2000 }), 'horizontal')
+assert.equal(measureAxis(axisStart, { x: 1000, y: 800 }), 'vertical')
 const zone = { id: 'ROOM', zoneType: 'MEETING_ROOM', reviewUnit: 'mm', x: -12000, y: -8000, w: 12000, h: 8000, polygon: [[-12000,-8000],[0,-8000],[0,0],[-12000,0]] }
 const cadBounds = { minX: 100, minY: 200, maxX: 900, maxY: 600 }
 const cadFile = { drawingId: 'UPLOAD-CAD', analysisId: 'CAD-1', name: '旧图.dwg' }
@@ -69,8 +78,113 @@ const nearBottom = rectangleObstacle('SNAP', 'COLUMN', { x: 1000, y: -7212 }, { 
 assert.equal(snapObstacleToZone(snapZone, nearBottom, 20).obstacle.geometry.outer[0][1], -7200)
 const outsideTolerance = rectangleObstacle('SNAP', 'COLUMN', { x: 30, y: -2000 }, { x: 430, y: -1600 }, 'SNAP-FAR')
 assert.equal(snapObstacleToZone(snapZone, outsideTolerance, 20).snapped, false)
-const doorNearWall = rectangleObstacle('SNAP', 'DOOR_CLEARANCE', { x: 0, y: -2000 }, { x: 800, y: -2800 }, 'SNAP-DOOR')
-assert.equal(snapObstacleToZone(snapZone, doorNearWall, 20).snapped, false)
+const doorNearWall = rectangleObstacle('SNAP', 'DOOR_CLEARANCE', { x: 12, y: -2000 }, { x: 812, y: -2800 }, 'SNAP-DOOR')
+const doorSnap = snapObstacleToZone(snapZone, doorNearWall, 20)
+assert.equal(doorSnap.snapped, true, 'door hinge within tolerance snaps onto the wall')
+assert.equal(doorSnap.obstacle.geometry.outer[0][0], 0)
+assert.equal(doorSnap.obstacle.geometry.outer[0][1], -2000)
+assert.equal(doorSnap.obstacle.obstacleId, doorNearWall.obstacleId)
+assert.equal(snapObstacleToZone(snapZone, doorNearWall, 5).snapped, false, 'no snap beyond tolerance')
+const doorForced = snapObstacleToZone(snapZone, moveObstacle(doorNearWall, 500, 0), Infinity)
+assert.equal(doorForced.snapped, true, 'forced wall placement snaps regardless of distance')
+assert.equal(doorForced.obstacle.geometry.outer[0][0], 0)
+assert.equal(doorForced.obstacle.geometry.outer[0][1], -2000)
+const wallDoor = doorOnWall(snapZone, { x: 3000, y: -100 }, { x: 3800, y: -900 }, 'WALL-DOOR')
+assert.equal(wallDoor.geometry.outer[0][0], 3000)
+assert.equal(wallDoor.geometry.outer[0][1], 0, 'hinge projected onto the nearest wall')
+assert.equal(wallDoor.obstacleId, 'WALL-DOOR')
+assert.equal(doorOnWall({ ...snapZone, reviewUnit: 'source' }, { x: 3000, y: -100 }, { x: 3800, y: -900 }), null, 'uncalibrated zone has no wall to snap')
+assert.deepEqual(wallDoor.geometry.outer[1], [3800, 0], 'door leaf follows the wall')
+assert.equal(zoneLayoutProblem({ ...snapZone, obstacles: [wallDoor] }), null, 'inward wall door is valid')
+const outwardDoor = doorOnWall(snapZone, { x: 3000, y: -100 }, { x: 3800, y: 700 }, 'OUTWARD-DOOR')
+assert.equal(zoneLayoutProblem({ ...snapZone, obstacles: [outwardDoor] }), null, 'outward door touching the wall is valid without area overlap')
+const shortWallDoor = doorOnWall(snapZone, { x: 5900, y: -100 }, { x: 6700, y: -900 }, 'SHORT-WALL-DOOR')
+assert.deepEqual(shortWallDoor.geometry.outer[1], [6000, 0], 'door width is clamped to the remaining wall length')
+const slantedZone = { id: 'SLANTED', reviewUnit: 'mm', polygon: [[0,0],[6000,3000],[3000,9000],[-3000,6000]] }
+const slantedDoor = doorOnWall(slantedZone, { x: 2900, y: -1350 }, { x: 3700, y: -950 }, 'SLANTED-DOOR')
+const slantedHinge = slantedDoor.geometry.outer[0], slantedLeaf = slantedDoor.geometry.outer[1]
+assert.ok(Math.abs((slantedLeaf[0] - slantedHinge[0]) * -3000 - (slantedLeaf[1] - slantedHinge[1]) * 6000) < 0.001, 'slanted wall aligns the door leaf')
+const reviewSlope = { id: 'REVIEW-SLOPE', reviewUnit: 'mm', polygon: [[0, 0], [5300, 1370], [5300, 4370], [0, 3000]] }
+const reviewDoor = doorOnWall(reviewSlope, { x: 2320, y: -620 }, { x: 3120, y: -110 }, 'REVIEW-DOOR')
+assert.ok(reviewDoor, 'the reported slanted wall can host an outward door')
+const wallLength = Math.hypot(5300, 1370)
+const offsetOutside = distance => moveObstacle(reviewDoor, distance * 1370 / wallLength, distance * 5300 / wallLength)
+assert.equal(zoneLayoutProblem({ ...reviewSlope, obstacles: [reviewDoor] }), null, 'outward door on the reported slanted wall is valid')
+assert.equal(zoneLayoutProblem({ ...reviewSlope, obstacles: [offsetOutside(0.0005)] }), null, 'sub-tolerance wall projection remains attached without polygon overlap')
+assert.match(zoneLayoutProblem({ ...reviewSlope, obstacles: [offsetOutside(0.01)] }), /未贴附/, 'a door outside the millimetre tolerance is detached')
+const cornerOnly = rectangleObstacle(snapZone.id, 'DOOR_CLEARANCE', { x: 0, y: 0 }, { x: -800, y: 800 }, 'CORNER-ONLY')
+assert.match(zoneLayoutProblem({ ...snapZone, obstacles: [cornerOnly] }), /未贴附/, 'hinge contact alone is insufficient for an external door')
+const resizedWallDoor = resizeDoorClearance(slantedDoor, 500)
+assert.ok(Math.abs(Math.hypot(resizedWallDoor.geometry.outer[1][0] - slantedHinge[0], resizedWallDoor.geometry.outer[1][1] - slantedHinge[1]) - 500) < 0.001, 'radius editing preserves slanted orientation')
+let rotatedWallDoor = slantedDoor
+for (let index = 0; index < 4; index++) rotatedWallDoor = rotateDoorClearance(rotatedWallDoor)
+assert.ok(rotatedWallDoor.geometry.outer.every((point, index) => Math.hypot(point[0] - slantedDoor.geometry.outer[index][0], point[1] - slantedDoor.geometry.outer[index][1]) < 0.000001), 'four direction changes restore the door')
+const concaveZone = { id: 'CONCAVE', reviewUnit: 'mm', polygon: [[0,0],[6000,0],[6000,2000],[2000,2000],[2000,6000],[0,6000]] }
+const concaveDoor = doorOnWall(concaveZone, { x: 500, y: 100 }, { x: 6000, y: -5000 }, 'CONCAVE-DOOR')
+const concaveHinge = concaveDoor.geometry.outer[0], concaveLeaf = concaveDoor.geometry.outer[1]
+const concaveRadius = Math.hypot(concaveLeaf[0] - concaveHinge[0], concaveLeaf[1] - concaveHinge[1])
+assert.ok(concaveRadius > 2400 && concaveRadius <= 2510, 'concave inner wall limits the door radius beyond the host wall length: ' + concaveRadius)
+const windowBand = windowLineObstacle('SNAP', { x: 3500, y: 0 }, { x: 4500, y: 0 }, 'HOST-WINDOW')
+const windowLimitedDoor = doorOnWall({ ...snapZone, obstacles: [windowBand] }, { x: 3000, y: 100 }, { x: 5000, y: -900 }, 'WINDOW-LIMITED-DOOR')
+assert.deepEqual(windowLimitedDoor.geometry.outer[1], [3500, 0], 'door leaf stops before an existing window')
+const outwardLeftDoor = doorOnWall(snapZone, { x: 0, y: -3000 }, { x: -800, y: -2200 }, 'OUTWARD-LEFT')
+const inwardLeftDoor = doorOnWall(snapZone, { x: 0, y: -3000 }, { x: 800, y: -2200 }, 'INWARD-LEFT')
+const outwardBottomDoor = moveDoorOnWall(snapZone, outwardLeftDoor, 2500, 3000)
+const inwardBottomDoor = moveDoorOnWall(snapZone, inwardLeftDoor, 2500, 3000)
+assert.deepEqual(outwardBottomDoor.geometry.outer[0], [2500, 0], 'moving a door projects its hinge onto the target wall')
+assert.ok(outwardBottomDoor.geometry.outer.at(-1)[1] > 0, 'an outward door stays outward after moving to a perpendicular wall')
+assert.ok(inwardBottomDoor.geometry.outer.at(-1)[1] < 0, 'an inward door stays inward after moving to a perpendicular wall')
+const outwardRightDoor = moveDoorOnWall(snapZone, outwardBottomDoor, 3500, -3000)
+assert.ok(outwardRightDoor.geometry.outer.at(-1)[0] > 6000, 'outward direction survives repeated moves across walls')
+const inwardRightDoor = moveDoorOnWall(snapZone, inwardBottomDoor, 3500, -3000)
+assert.ok(inwardRightDoor.geometry.outer.at(-1)[0] < 6000, 'inward direction survives repeated moves across walls')
+const originalSnapRing = JSON.stringify(snapZone.polygon)
+const batchCut = subtractColumnsFromRing(snapZone.polygon, [
+  [[0,0],[500,0],[500,500],[0,500]],
+  [[5500,0],[6000,0],[6000,500],[5500,500]],
+])
+assert.ok('ring' in batchCut, 'two edge columns can be cut in one operation')
+assert.ok(Math.abs(zoneMeasurements({ ...snapZone, polygon: batchCut.ring }).boundaryArea - 42.7) < 0.000001, 'both column areas are removed')
+assert.equal(JSON.stringify(snapZone.polygon), originalSnapRing, 'batch cut does not mutate the source ring')
+const interiorCut = subtractColumnsFromRing(snapZone.polygon, [[[1000,1000],[1500,1000],[1500,1500],[1000,1500]]])
+assert.match(interiorCut.problem, /孔洞/, 'interior columns requiring holes are rejected with guidance')
+assert.equal(JSON.stringify(snapZone.polygon), originalSnapRing, 'failed batch cut leaves the source unchanged')
+const cutZones = [
+  { id: 'CUT-A', name: '房间 A', reviewUnit: 'mm', polygon: [[0,0],[1000,0],[1000,1000],[0,1000]] },
+  { id: 'CUT-B', name: '房间 B', reviewUnit: 'mm', polygon: [[1000,0],[2000,0],[2000,1000],[1000,1000]] },
+  { id: 'CUT-C', name: '未命中房间', reviewUnit: 'mm', polygon: [[3000,0],[4000,0],[4000,1000],[3000,1000]] },
+]
+const cutZonesBefore = JSON.stringify(cutZones)
+const sharedCut = planColumnCutouts(cutZones, [[[900,-100],[1100,-100],[1100,200],[900,200]]])
+assert.deepEqual(sharedCut.changes.map(change => change.zoneId), ['CUT-A', 'CUT-B'], 'one rectangle crossing a shared wall cuts both rooms')
+for (const change of sharedCut.changes) {
+  const source = cutZones.find(item => item.id === change.zoneId)
+  assert.ok(Math.abs(zoneMeasurements({ ...source, polygon: change.ring }).boundaryArea - 0.98) < 0.000001, 'only the intersecting part is removed from each room')
+}
+const separateCuts = planColumnCutouts(cutZones, [
+  [[-100,0],[200,0],[200,200],[-100,200]],
+  [[1800,800],[2100,800],[2100,1100],[1800,1100]],
+  [[5000,0],[5100,0],[5100,100],[5000,100]],
+])
+assert.deepEqual(separateCuts.changes.map(change => change.zoneId), ['CUT-A', 'CUT-B'], 'different rectangles can target different rooms while disjoint drafts are ignored')
+assert.ok(!separateCuts.changes.some(change => change.zoneId === 'CUT-C'), 'an untouched room is not included in the commit')
+const partiallyOverlappingCuts = subtractColumnsFromRing(snapZone.polygon, [
+  [[0,0],[500,0],[500,500],[0,500]],
+  [[250,250],[400,250],[400,400],[250,400]],
+])
+assert.ok('ring' in partiallyOverlappingCuts, 'a later draft wholly covered by an earlier cut is skipped against the remaining ring')
+assert.ok(Math.abs(zoneMeasurements({ ...snapZone, polygon: partiallyOverlappingCuts.ring }).boundaryArea - 42.95) < 0.000001, 'a disjoint later draft does not remove area twice')
+const rejectedMultiCut = planColumnCutouts(cutZones, [
+  [[-100,0],[200,0],[200,200],[-100,200]],
+  [[1300,300],[1600,300],[1600,600],[1300,600]],
+])
+assert.match(rejectedMultiCut.problem, /房间 B.*孔洞/, 'a hole in any target rejects the whole multi-room operation')
+assert.ok(!('changes' in rejectedMultiCut), 'an invalid room prevents every room from being changed')
+const disjointPlan = planColumnCutouts(cutZones, [[[5000,0],[5100,0],[5100,100],[5000,100]]])
+assert.deepEqual(disjointPlan, { changes: [] }, 'a wholly disjoint batch is a successful no-op without a problem')
+const splitCut = subtractColumnsFromRing(cutZones[0].polygon, [[[400,-100],[600,-100],[600,1100],[400,1100]]])
+assert.match(splitCut.problem, /互不相连/, 'split rejection remains unchanged')
+assert.equal(JSON.stringify(cutZones), cutZonesBefore, 'multi-room planning never mutates source polygons')
 assert.ok(doorClearance.geometry.outer.length > 4, 'door clearance uses a quarter-sector arc')
 const legacyDoor = { ...doorClearance, geometry: { ...doorClearance.geometry, outer: [[-1000,0],[0,0],[0,1000],[-1000,1000]] } }
 const legacyZone = { ...zone, kind: 'zone', obstacles: [legacyDoor] }

@@ -1,4 +1,4 @@
-import { productSchemeRoute, projectBenchPath, projectOverviewRoute } from '~/utils/projectBenchRoutes'
+import { projectBenchPath, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 
 export function useWorkspaceNavigation() {
   const route = useRouter().currentRoute
@@ -20,23 +20,19 @@ export function useWorkspaceNavigation() {
 
   const links = computed(() => {
     const floorId = workspace.currentFloorId || undefined
-    const activeZone = store.designZoneId ?? store.activeZoneId
-    const zoneId = floorReady.value && store.zones.some(zone => zone.id === activeZone) ? activeZone : undefined
     return [
       { id: 'workbench', label: '项目工作台', to: floorId ? projectOverviewRoute(floorId) : projectBenchPath },
       { id: 'products', label: '产品库', to: '/products' },
-      { id: 'space', label: '空间设计', to: { path: '/canvas', query: { floorId } } },
-      { id: 'scheme', label: '产品选型', to: productSchemeRoute(floorId, zoneId, route.value.query) },
+      { id: 'space', label: '空间编辑', to: { path: '/canvas', query: { floorId } } },
       { id: 'proposal', label: '项目清单', to: { path: '/proposal', query: { floorId } } },
     ]
   })
   const activeLink = computed(() => {
-    const { name, path, query } = route.value
+    const { name, path } = route.value
     if (isProjectBench.value) return 'workbench'
     if (String(name).startsWith('products') || path === '/products' || path.startsWith('/products/')) return 'products'
     if (name === 'proposal' || path === '/proposal') return 'proposal'
-    if (name === 'agent' || path === '/agent' || ((name === 'canvas' || path === '/canvas') && query.mode === 'design' && query.view === 'products')) return 'scheme'
-    if (name === 'canvas' || path === '/canvas') return 'space'
+    if (name === 'canvas' || path === '/canvas' || name === 'agent' || path === '/agent') return 'space'
   })
 
   return { isProjectBench, isProjectDrawing, isProjectOverview, isDesignWorkflow, isProjectWorkflow, floorReady, links, activeLink }

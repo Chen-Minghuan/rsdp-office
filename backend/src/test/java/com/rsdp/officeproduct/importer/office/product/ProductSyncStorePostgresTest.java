@@ -2,6 +2,7 @@ package com.rsdp.officeproduct.importer.office.product;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.config.SchemaInitializer;
+import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.service.CurrentUserService;
 import com.rsdp.officeproduct.importer.office.service.OfficeCatalogAccess;
 import org.junit.jupiter.api.*;
@@ -23,6 +24,7 @@ import java.util.UUID;
 import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @EnabledIfEnvironmentVariable(named = "RSDP_TEST_POSTGRES_URL", matches = ".+")
 class ProductSyncStorePostgresTest {
@@ -31,6 +33,7 @@ class ProductSyncStorePostgresTest {
     private static String schema;
     private static JdbcTemplate jdbc;
     private static ProductSyncStore store;
+    private static LocalProductService products;
     private static TransactionTemplate transaction;
     private static final byte[] PNG = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aT1EAAAAASUVORK5CYII=");
 
@@ -53,7 +56,18 @@ class ProductSyncStorePostgresTest {
         properties.setSource("test");
         properties.setWorkspaceId("W");
         properties.setLocalUsername("writer");
-        var products = new LocalProductService(jdbc, new ObjectMapper(), mock(CurrentUserService.class),
+        jdbc.update("""
+            insert into office_user(user_id,username,password_hash,display_name,role,source,workspace_id,product_entry_enabled)
+            values ('ENTRY','entry','unused','价格录入','DATA_ENTRY','DATA_ENTRY','W',true)
+            """);
+        var entry = new OfficeUser();
+        entry.setWorkspaceId("W");
+        entry.setUserId("ENTRY");
+        entry.setRole("DATA_ENTRY");
+        entry.setProductEntryEnabled(true);
+        var users = mock(CurrentUserService.class);
+        when(users.currentUser()).thenReturn(entry);
+        products = new LocalProductService(jdbc, new ObjectMapper(), users,
             mock(OfficeCatalogAccess.class), mock(WorkbookPreviewCache.class), new LocalCatalogReader(new NamedParameterJdbcTemplate(jdbc)),
             properties);
         store = new ProductSyncStore(jdbc, properties, products);
@@ -67,8 +81,8 @@ class ProductSyncStorePostgresTest {
 
     @BeforeEach
     void reset() {
-        jdbc.execute("truncate office_product_image_embedding,office_product_image,office_product_variant,office_product,office_product_sync_state,office_product_sync_run cascade");
-        jdbc.update("update office_user set status='active', role='DEALER', workspace_id='W' where user_id='WRITER'");
+        jdbc.execute("truncate office_product_image_embedding,office_product_image,office_product_variant,office_product,office_product_outbox,office_product_sync_state,office_product_sync_run cascade");
+        jdbc.update("update office_user set status='active', role='DEALER', workspace_id='W', source=null, product_entry_enabled=false where user_id='WRITER'");
     }
 
     private ProductSyncClient.Snapshot snapshot(String id, int revision, BigDecimal width, BigDecimal price) {
@@ -107,6 +121,37 @@ class ProductSyncStorePostgresTest {
         assertFalse(jdbc.queryForObject("select active from office_product_variant where variant_id='V-P'", Boolean.class));
         assertNull(jdbc.queryForObject("select position from office_product_image where image_id='I-P'", Integer.class));
         assertEquals(1, jdbc.queryForObject("select count(*) from office_product_image_embedding", Integer.class));
+    }
+
+    @Test
+    void syncRejectsIncomingFactoryPricesAndProtectsEntryPricing() {
+        var remote = snapshot("P", 1);
+        var detail = remote.detail();
+        var priced = detail.variants().getFirst().withPrices(new BigDecimal("678.90"), new BigDecimal("234.56"));
+        var unexpected = new ProductSyncClient.Snapshot(
+            new Detail(detail.product(), List.of(priced), detail.images(), true), remote.images());
+        assertEquals("INVALID_SOURCE_PRODUCT", assertThrows(ProductSyncClient.SyncException.class,
+            () -> apply(unexpected)).getMessage());
+        apply(remote);
+        assertNull(products.detail("P").variants().getFirst().factoryPrice());
+        var update = new Input("P", 1, detail.product().name(), "TB", "", "MODEL-P", List.of(priced),
+            List.of(new ImageInput("I-P", null, null)));
+        transaction.executeWithoutResult(status -> products.save(new SaveRequest(UUID.randomUUID(), List.of(update))));
+        assertEquals("LOCAL_PRODUCT_CONFLICT", assertThrows(ProductSyncClient.SyncException.class,
+            () -> apply(snapshot("P", 2))).getMessage());
+        var local = products.detail("P").variants().getFirst();
+        assertEquals(priced.referencePrice(), local.referencePrice());
+        assertEquals(priced.factoryPrice(), local.factoryPrice());
+    }
+
+    @Test
+    void staleProductEntryFlagDoesNotAuthorizeSalespeopleOrDealerStaffToSync() {
+        jdbc.update("update office_user set role='USER',source='FACTORY_SALES',product_entry_enabled=true where user_id='WRITER'");
+        assertEquals("LOCAL_ACTOR_UNAVAILABLE", assertThrows(ProductSyncClient.SyncException.class,
+            () -> apply(snapshot("P", 1))).getMessage());
+        jdbc.update("update office_user set source='DEALER_STAFF' where user_id='WRITER'");
+        assertEquals("LOCAL_ACTOR_UNAVAILABLE", assertThrows(ProductSyncClient.SyncException.class,
+            () -> apply(snapshot("P", 1))).getMessage());
     }
 
     @Test

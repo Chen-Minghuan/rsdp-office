@@ -9,6 +9,7 @@ const api = useOfficeApi()
 const { storageScope, user, sessionGeneration, sessionChangePending } = useAuth()
 const route = useRoute()
 const router = useRouter()
+const canPrice = computed(() => user.value?.role === 'DATA_ENTRY')
 const rows = ref<LocalProductCatalogItem[]>([])
 const canWrite = ref(false)
 const editBlocked = computed(() => !canWrite.value || sessionChangePending.value)
@@ -402,9 +403,16 @@ function emptyVariant(): LocalProductVariant {
   return { name: '', widthMm: null, depthMm: null, heightMm: null }
 }
 
-function updateReferencePrice(variant: LocalProductVariant, event: Event) {
-  const input = event.target as HTMLInputElement
-  variant.referencePrice = input.value ? input.valueAsNumber : null
+function writableProduct({ factoryCode, ...product }: LocalProductInput) {
+  const variants = product.variants.map(({ referencePrice, factoryPrice, clearReferencePrice, clearFactoryPrice, ...variant }) => {
+    if (!canPrice.value) return variant
+    return {
+      ...variant, referencePrice, factoryPrice,
+      ...(variant.id && referencePrice === null ? { clearReferencePrice: true } : {}),
+      ...(variant.id && factoryPrice === null ? { clearFactoryPrice: true } : {}),
+    }
+  })
+  return { ...product, variants }
 }
 
 function categoryLabel(code: string) {
@@ -588,7 +596,7 @@ async function save(products: LocalProductInput[]) {
   busy.value = true
   error.value = ''
   try {
-    const inputs = products.map(({ factoryCode, ...product }) => product)
+    const inputs = products.map(writableProduct)
     const body = JSON.stringify(inputs)
     if (body !== lastSave.value?.body) lastSave.value = { body, id: createUuid(), workbook: false }
     await api.saveLocalProducts(lastSave.value.id, inputs)
@@ -615,7 +623,7 @@ async function saveWorkbook(products: LocalProductInput[], onSaved: (products: L
   let savedCount = 0
   let skippedCount = preview.value.existingModels?.length ?? 0
   try {
-    const batches = splitWorkbookProducts(products.map(({ factoryCode, ...product }) => product), imageSizes ?? {})
+    const batches = splitWorkbookProducts(products.map(writableProduct), imageSizes ?? {})
     const retrying = lastSave.value?.workbook && lastSave.value.body === JSON.stringify({ previewId, batch: batches[0] })
     await refreshCapacity()
     if (version !== accountVersion || disposed) return false
@@ -772,6 +780,9 @@ async function importTemplate() {
               <h3 class="font-semibold">规格</h3>
               <button v-if="canWrite" type="button" :class="secondary" :disabled="form.variants.length >= 30" @click="form.variants.push(emptyVariant())">添加规格</button>
             </div>
+            <p class="text-xs text-muted">{{ canPrice
+              ? '商品库展示售价，项目按出厂价和生效系数计价。缺价可留空待补。'
+              : '价格由数据录入员统一维护，保存其他资料会保留原价。' }}</p>
             <div v-for="(variant, index) in form.variants" :key="variant.id ?? index" class="space-y-3 rounded-lg border border-line p-3">
               <div class="grid gap-2 sm:grid-cols-4">
                 <label class="space-y-1 text-sm"><span>规格名称</span><input v-model.trim="variant.name" :class="control" maxlength="128" required></label>
@@ -781,10 +792,14 @@ async function importTemplate() {
                 <label class="space-y-1 text-sm"><span>尺寸原文</span><input v-model.trim="variant.sizeText" :class="control" maxlength="64"></label>
                 <label class="space-y-1 text-sm"><span>颜色</span><input v-model.trim="variant.color" :class="control" maxlength="64"></label>
                 <label class="space-y-1 text-sm"><span>材质</span><input v-model.trim="variant.material" :class="control" maxlength="128"></label>
-                <label class="space-y-1 text-sm"><span>参考价（元）</span>
-                  <input :value="variant.referencePrice ?? ''" :class="control" type="number" min="0.01" max="9999999999.99" step="0.01"
-                    placeholder="待补" @input="updateReferencePrice(variant, $event)">
-                </label>
+                <template v-if="canPrice">
+                  <ProductsVariantPriceInput v-model="variant.factoryPrice" label="出厂价（元）" :control="control" class="text-sm" />
+                  <ProductsVariantPriceInput v-model="variant.referencePrice" label="售价（元）" :control="control" class="text-sm" />
+                </template>
+                <div v-else class="space-y-1 text-sm">
+                  <span>售价</span>
+                  <p class="py-2 text-muted">{{ localReferencePrice(variant.referencePrice) }}</p>
+                </div>
                 <button v-if="canWrite && form.variants.length > 1" type="button" class="justify-self-end self-end px-2 py-2 text-sm text-red-700 hover:underline" @click="form.variants.splice(index, 1)">移除此规格</button>
               </div>
             </div>
@@ -809,6 +824,9 @@ async function importTemplate() {
       </form>
 
       <section v-else-if="mode === 'excel'" class="min-w-0 space-y-4">
+        <p class="text-sm text-muted">{{ canPrice
+          ? '可分别导入出厂价和售价。旧模板的参考价作为售价，缺价留空待补。'
+          : '只能导入商品资料，表格中的价格由数据录入员另行维护。' }}</p>
         <div class="min-w-0 border border-line bg-white p-4 sm:p-5">
           <input id="local-product-workbook" class="peer sr-only" type="file" accept=".xlsx" aria-label="选择 Excel 文件" :disabled="busy || editBlocked" @change="readWorkbook">
           <label v-if="!workbookName" for="local-product-workbook"
@@ -893,7 +911,7 @@ async function importTemplate() {
             <span class="text-muted">用途不明确的价格列默认留空，可以直接导入商品。</span>
             <button type="button" class="font-semibold text-accent-ink hover:underline" :disabled="busy"
               :aria-expanded="showWorkbookMapping" @click="showWorkbookMapping = !showWorkbookMapping">
-              {{ showWorkbookMapping ? '返回商品预览' : '选择参考价列' }}
+              {{ showWorkbookMapping ? '返回商品预览' : '选择价格列' }}
             </button>
           </div>
           <ProductsWorkbookFieldMapping v-if="showWorkbookMapping && preview.mappingSheets?.length" :sheets="preview.mappingSheets" :busy="busy || editBlocked"
@@ -926,10 +944,10 @@ async function importTemplate() {
                 <span class="break-words text-muted">{{ categoryLabel(product.categoryCode) }}</span>
                 <div class="space-y-1 text-muted">
                   <span>{{ product.variants.length }} 个规格 · {{ product.images.length }} 张图</span>
-                  <details v-if="product.variants.some(variant => variant.referencePrice != null)">
-                    <summary class="cursor-pointer">规格参考价</summary>
+                  <details v-if="canPrice && product.variants.some(variant => variant.referencePrice != null || variant.factoryPrice != null)">
+                    <summary class="cursor-pointer">规格价格</summary>
                     <div v-for="(variant, index) in product.variants" :key="index" class="text-xs">
-                      {{ variant.name }} · {{ localReferencePrice(variant.referencePrice) }}
+                      {{ variant.name }} · 出厂价 {{ localReferencePrice(variant.factoryPrice) }} · 售价 {{ localReferencePrice(variant.referencePrice) }}
                     </div>
                   </details>
                 </div>

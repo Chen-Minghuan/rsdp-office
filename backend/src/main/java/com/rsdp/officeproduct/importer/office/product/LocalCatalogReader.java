@@ -10,9 +10,12 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
+import java.math.BigDecimal;
 import java.sql.Types;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -152,6 +155,21 @@ public class LocalCatalogReader {
         }
     }
     record SelectionVariant(String categoryCode, OfficeProductDto product) {}
+
+    /** 成本只用于项目计价。普通目录与商品规格 DTO 不携带本查询的结果。 */
+    Map<String, BigDecimal> factoryPrices(Scope scope, Collection<String> variantIds) {
+        if (!scope.canRead() || variantIds.isEmpty()) return Map.of();
+        var prices = new HashMap<String, BigDecimal>();
+        jdbc.query("""
+            select v.variant_id, v.factory_price
+            from office_product_variant v join office_product p using (workspace_id, product_id)
+            where v.active and p.shelf_status = 'on' and v.factory_price > 0 and v.variant_id in (:variants)
+              and
+            """ + LocalProductVisibility.predicate("p.workspace_id"),
+            scope.parameters().addValue("variants", variantIds),
+            row -> { prices.put(LocalProductReference.reference(row.getString(1)), row.getBigDecimal(2)); });
+        return prices;
+    }
 
     List<SelectionVariant> activeVariants(String workspace, String productId, Collection<String> variantIds) {
         return activeVariants(Scope.workspace(workspace), productId, variantIds);

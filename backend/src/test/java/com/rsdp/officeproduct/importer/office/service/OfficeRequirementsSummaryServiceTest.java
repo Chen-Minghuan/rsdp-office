@@ -69,6 +69,15 @@ class OfficeRequirementsSummaryServiceTest {
     }
 
     @Test
+    void readOnlyUserCannotTriggerModelOrWriteSharedSummary() {
+        doThrow(new AccessDeniedException("无权执行该项目操作"))
+            .when(access).requirePermission("OPRJ-1", OfficeProjectPermission.EDIT);
+        assertThrows(AccessDeniedException.class,
+            () -> service.ensureSummary("OPRJ-1", 1));
+        verifyNoInteractions(client);
+    }
+
+    @Test
     void generatesAndPersistsStructuredSummary() {
         when(client.summarize(project.getCustomerRequirements())).thenReturn(List.of("开放办公区计划容纳60人。"));
         when(projects.saveRequirementsSummary(anyString(), anyInt(), anyString(), anyString(), anyString(), any())).thenReturn(1);

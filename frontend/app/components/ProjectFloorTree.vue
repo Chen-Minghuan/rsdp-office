@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { projectPermissionsFor } from '~/utils/projectPermissions'
+import { authEnabled } from '~/composables/useAuth'
+import { projectSettingsAccess } from '~/utils/projectPermissions'
 import { productSchemeRoute, projectBenchPath, projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 
 withDefaults(defineProps<{ compact?: boolean; requirements?: boolean }>(), { compact: false, requirements: true })
@@ -29,10 +30,12 @@ const nameInput = ref<HTMLInputElement | HTMLInputElement[] | null>(null)
 const projectListId = 'project-list-popover'
 const projectListRoot = ref<HTMLElement | null>(null)
 const visibleProjects = computed(() => workspace.currentProject ? [workspace.currentProject] : [])
-const permissions = computed(() => projectPermissionsFor(workspace.currentProject, user.value?.userId))
-const canEditCurrentProject = computed(() => canCreateProject.value || permissions.value.includes('EDIT'))
+const access = computed(() => projectSettingsAccess(workspace.currentProject, user.value))
+const canEditCurrentProject = computed(() => !authEnabled || access.value.canEdit)
 const canRenameCurrentProject = computed(() => canEditCurrentProject.value && !hideOverviewActions.value)
-const canOpenSettings = computed(() => canEditCurrentProject.value || permissions.value.includes('MANAGE_MEMBERS'))
+const canOpenSettings = computed(() => canEditCurrentProject.value || access.value.canAdd || access.value.canRemove || access.value.canGrant)
+
+watch(() => workspace.currentProjectId, () => { showSettings.value = false })
 
 function closeProjectList() {
   showProjectList.value = false
@@ -132,10 +135,17 @@ async function addFloor() {
 }
 
 async function selectSpace(zoneId: string) {
+  actionError.value = ''
   if (isCanvasOverview.value) {
     office.setActiveZone(zoneId)
     return
   }
+  const blocker = office.zoneEntryBlocker(zoneId)
+  if (blocker) {
+    actionError.value = blocker
+    return
+  }
+  if (route.name === 'canvas' && zoneId === office.designZoneId) return
   if (!office.enterDesign(zoneId)) return
   const target = productSchemeRoute(workspace.currentFloorId, zoneId, route.query)
   if (route.name !== 'canvas') await router.push(target)
@@ -145,6 +155,7 @@ async function selectSpace(zoneId: string) {
 
 async function selectFloor(floorId: string) {
   if (workspace.switching) return
+  actionError.value = ''
   await workspace.activateFloor(floorId)
   if (workspace.currentFloorId !== floorId || workspace.error || isProjectOverview.value) return
   if (!office.zones.length || !isProjectWorkflow.value) {
@@ -210,7 +221,7 @@ async function selectFloor(floorId: string) {
             <span v-if="project.leader" class="mt-0.5 block min-w-0 truncate text-[10px] text-muted">负责人 {{ project.leader.displayName || project.leader.username }}<template v-if="project.collaborators.length"> · 协作 {{ project.collaborators.length }} 人</template></span>
           </button>
           <div v-if="project.projectId === workspace.currentProjectId" class="mr-1.5 flex shrink-0 items-center gap-0.5">
-            <button v-if="canOpenSettings && !hideOverviewActions" class="rounded-none px-1 py-0.5 text-[10px] text-bronze-dark hover:bg-white" :title="canEditCurrentProject ? '编辑项目名称和楼层名称' : '管理项目成员'" @click="showSettings = true">编辑</button>
+            <button v-if="canOpenSettings && !hideOverviewActions" class="rounded-none px-1 py-0.5 text-[10px] text-bronze-dark hover:bg-white" :title="canEditCurrentProject ? '编辑项目名称和楼层名称' : '管理项目成员'" @click="showSettings = true">{{ canEditCurrentProject ? '编辑' : '成员' }}</button>
             <button v-if="!hideOverviewActions" class="rounded-none px-1 py-0.5 text-[10px] text-bronze-dark hover:bg-white" title="查看或修改客户需求" @click="showRequirements = true">需求</button>
           </div>
         </div>
@@ -244,7 +255,7 @@ async function selectFloor(floorId: string) {
     </form>
     <p v-if="actionError || workspace.error" role="alert" class="mt-1.5 min-w-0 wrap-break-word px-1 text-[10px] leading-4 text-red-700">{{ actionError || workspace.error }}</p>
     <ProjectCreateDialog v-if="showCreate && canCreateProject && !hideOverviewActions" @close="showCreate = false" />
-    <ProjectSettingsDialog v-if="showSettings && !hideOverviewActions" @close="showSettings = false" />
+    <ProjectSettingsDialog v-if="showSettings && canOpenSettings && !hideOverviewActions" @close="showSettings = false" />
     <CustomerRequirementsDialog v-if="showRequirements && !hideOverviewActions" :readonly="!canEditCurrentProject" @close="showRequirements = false" />
   </section>
 </template>

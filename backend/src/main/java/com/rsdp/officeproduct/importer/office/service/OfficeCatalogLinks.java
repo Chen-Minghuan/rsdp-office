@@ -67,6 +67,7 @@ public class OfficeCatalogLinks {
             .filter(link -> variantId == null || link.localVariantId() != null).toList();
     }
 
+    /** 同一请求内，业务员自己的工厂与其获准查看的经销区分别解析同款覆盖。 */
     Set<String> hiddenForProject(String workspaceId) {
         return policy(LocalCatalogReader.Scope.catalog(workspaceId)).hidden();
     }

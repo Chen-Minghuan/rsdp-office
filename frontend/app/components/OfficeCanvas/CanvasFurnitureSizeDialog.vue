@@ -3,8 +3,10 @@ import type { FurnitureObject } from '~/types/office'
 import type { LayoutReferenceEditing } from '~/types/layoutPlanning'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { catalogProductPath } from '~/utils/catalogProductReference'
+import { selectedProduct } from '~/utils/catalogSelection'
 import { money } from '~/utils/helpers'
 import { furnitureCatalogTemplates, furnitureCategories } from '~/utils/manualFurniture'
+import { canvasMirrorAxisForView } from '~/utils/officeCanvasView'
 import { deleteReferenceSelection, duplicateReferenceSelection, mirrorReferenceSelection, replaceReferenceSelection, resizeReferenceSelection, rotateReferenceSelection, REFERENCE_TEMPLATES } from '~/utils/mixedLayout'
 
 const props = defineProps<{
@@ -12,6 +14,7 @@ const props = defineProps<{
   itemIds?: string[]
   anchor?: HTMLElement | null
   canEditGroup?: boolean
+  viewRotation?: number
   shortcutsBlocked?: boolean
   referenceEditing?: LayoutReferenceEditing | null
   referenceIndex?: number | null
@@ -74,11 +77,10 @@ const replacementGroups = computed(() => [
     templates: furnitureCatalogTemplates.filter(template => template.category === label && (!isReference.value || referenceTemplateIds.has(template.id))),
   })),
 ].filter(group => group.templates.length))
-// 优先在售列表实时数据，回退 productSelection 快照（与 SelectedFurniturePanel 同口径）
 const boundProduct = computed(() => {
   const item = liveItem.value
   if (!item || !item.productSelection) return null
-  return store.products.find(product => product.id === item.productId) || item.productSelection.product || null
+  return selectedProduct([item], store.products)
 })
 const productLink = computed(() => boundProduct.value?.rspuId ? catalogProductPath(boundProduct.value.rspuId) : null)
 const fmtDim = (value?: number) => value ? `${Math.round(value)}` : '—'
@@ -182,7 +184,7 @@ function mirrorCurrent(axis: 'x' | 'y' = 'x') {
   const target = referenceTarget.value
   const result = target
     ? mirrorReferenceSelection(target.state, target.index)
-    : store.mirrorFurnitureGroup([item.id], item.zoneId, axis)
+    : store.mirrorFurnitureGroup([item.id], item.zoneId, canvasMirrorAxisForView(axis, props.viewRotation))
   const message = isReference.value ? '已水平镜像草稿家具' : axis === 'y' ? '已垂直镜像当前模块' : '已水平镜像当前模块'
   reportOperation(result, message)
 }

@@ -1,5 +1,6 @@
 package com.rsdp.officeproduct.importer.office.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Data;
 
 import java.math.BigDecimal;
@@ -20,6 +21,9 @@ public class ProjectQuotationRecordDto {
     private String pricingMode;
     private BigDecimal pricingValue;
     private BigDecimal goodsTotal;
+    /** 只向获授权的项目负责人返回确认快照中的商品毛利合计。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private BigDecimal goodsGrossProfit;
     private BigDecimal serviceFee;
     private BigDecimal logisticsFee;
     private List<QuotationFeeDto> fees = new ArrayList<>();

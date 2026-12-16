@@ -7,6 +7,8 @@ const {
   floorNames,
   floorInput,
   leader,
+  createsAsLeader,
+  assignment,
   collaborators,
   submitting,
   error,
@@ -38,8 +40,11 @@ async function submitAndClose() {
             <textarea v-model="customerRequirements" maxlength="4000" rows="4" class="resize-none rounded-xl border border-line px-4 py-3 text-sm font-normal leading-6 outline-none focus:border-bronze" placeholder="记录客户偏好、工位数量、预算或其他需要持续提醒的事项" />
           </label>
           <div>
-            <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators" :leader-optional="!authEnabled" />
-            <p v-if="authEnabled" class="mt-2 text-xs text-muted">项目创建后，在「编辑 → 项目成员」中为成员勾选权限。</p>
+            <ProjectMemberEditor v-model:leader="leader" v-model:collaborators="collaborators"
+              :leader-optional="!authEnabled" :leader-disabled="submitting || createsAsLeader" :can-add="!submitting" :can-remove="!submitting"
+              @assignment="assignment = $event" />
+            <p v-if="createsAsLeader" class="mt-2 text-xs text-muted">你将担任新项目的负责人。新成员默认拥有项目查看权限，其他项目权限由经销商主号分配。</p>
+            <p v-else-if="authEnabled" class="mt-2 text-xs text-muted">新成员默认拥有项目查看权限。创建项目后，可在「编辑 → 项目成员」中为内部成员调整权限。</p>
           </div>
           <section class="grid gap-3">
             <div><h3 class="text-sm font-semibold">楼层规划</h3><p class="mt-1 text-xs text-muted">支持 1F、B1F 等名称；连续楼层可输入 7~9F，多个楼层用逗号分隔。</p></div>

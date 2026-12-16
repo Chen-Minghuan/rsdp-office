@@ -26,14 +26,15 @@ async function submit() {
   error.value = ''
   submitting.value = true
   try {
-    await auth.login(username.value.trim(), password.value, {
+    const account = await auth.login(username.value.trim(), password.value, {
       rememberMe: rememberMe.value,
       captchaCode: captchaRequired.value ? captchaCode.value : undefined,
     })
     useWorkspaceStore().$reset()
     useOfficeStore().$reset()
     const requested = route.query.redirect
-    const redirect = typeof requested === 'string' && /^\/(?![\/\\])/.test(requested) ? requested : homepagePath
+    const landing = account.role === 'DATA_ENTRY' ? '/products/local' : homepagePath
+    const redirect = typeof requested === 'string' && /^\/(?![\/\\])/.test(requested) ? requested : landing
     window.location.replace(router.resolve(redirect).href)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '登录失败，请重试'

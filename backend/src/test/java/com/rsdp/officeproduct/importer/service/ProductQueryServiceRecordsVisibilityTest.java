@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** 商品记录时间戳只下发给经销商主号和获授权录入员。 */
+/** 商品记录时间戳随本地商品维护权限返回。 */
 class ProductQueryServiceRecordsVisibilityTest {
     private static final LocalDateTime CREATED = LocalDateTime.of(2026, 11, 20, 9, 30);
     private static final LocalDateTime UPDATED = LocalDateTime.of(2026, 11, 26, 15, 0);
@@ -34,18 +34,20 @@ class ProductQueryServiceRecordsVisibilityTest {
 
     @ParameterizedTest
     @CsvSource({
-        "DEALER, false, true",
-        "DEALER, true,  true",
-        "USER,   true,  true",
-        "USER,   false, false",
-        "ADMIN,  false, false",
+        "DEALER,     false, false, true",
+        "DATA_ENTRY, true,  false, true",
+        "USER,       true,  false, false",
+        "USER,       true,  true,  true",
+        "USER,       false, false, false",
+        "ADMIN,      false, false, false",
     })
-    void sharesRecordsOnlyWithDealerOwnersAndAuthorizedEntryClerks(String role, boolean productEntry, boolean visible) {
+    void sharesRecordsWithAuthorizedWriters(String role, boolean productEntry, boolean factoryEntry, boolean visible) {
         OfficeUser user = new OfficeUser();
         user.setWorkspaceId("WORKSPACE");
         user.setRole(role);
         user.setProductEntryEnabled(productEntry);
         when(users.currentUser()).thenReturn(user);
+        when(users.hasFactoryProductEntry(user)).thenReturn(factoryEntry);
         when(access.capabilities()).thenReturn(new OfficeCatalogAccess.Capabilities(false));
         when(shared.resolveViewMode()).thenReturn("full");
         when(gateway.inView("RSPU-1", "full")).thenReturn(true);
