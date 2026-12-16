@@ -372,7 +372,7 @@ try {
   assert.equal(await roomSwatch.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(250, 204, 21)', '右侧识别空间色块与空间树颜色一致')
   assert.equal(await roomSwatch.evaluate(el => getComputedStyle(el).borderColor), 'rgb(250, 204, 21)', '右侧识别空间色块边框与空间树颜色一致')
   await page.screenshot({ path: 'screenshots/space-structure/hand-drawn.png' })
-  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  await page.getByRole('button', { name: '新建房间', exact: true }).click()
   await page.getByText('请从左侧空间树选择要手画的文档空间', { exact: true }).waitFor()
   assert.equal(await page.getByTestId('sketch-bar').count(), 0, '文档手画楼层只能从工作树选择空间手画')
   assert.equal(await tree.getByText('接待区', { exact: true }).count(), 0, '左侧树不展示功能分区层级')

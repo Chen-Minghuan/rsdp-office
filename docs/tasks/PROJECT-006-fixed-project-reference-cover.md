@@ -1,7 +1,7 @@
 # PROJECT-006 项目总览固定参考图
 
 状态：已编码待验证（自动化验证完成，真实业务验收未执行）
-更新日期：2026-12-10
+更新日期：2026-12-15
 关联：[PROJECT-004](PROJECT-004-project-members.md)、[PROJECT-005](PROJECT-005-floor-reference-images.md)、[WORKSPACE-005](WORKSPACE-005-project-overview-navigation.md)
 
 ## 目标与验收
@@ -55,3 +55,9 @@
 - 当前 `mvn -f backend/pom.xml test` 复跑为 730 项，0 失败、0 错误、77 跳过，`BUILD SUCCESS`；跳过项仍属 PostgreSQL 环境门控，不计真实数据库验收。
 - `e2e:workspace-isolation` 初跑仍停在匿名 `/` 的旧回跳断言。HOME-001 已规定无显式回跳时登录默认进入 `/home`，因此将根路径期望修正为无 `redirect`，保留 `/canvas`、`/products` 的显式回跳断言；同时补齐首页空快照 mock，重新登录后先断言 `/home`，再点击“项目工作台”继续原隔离场景。完整脚本复跑通过，未修改生产登录代码。
 - 固定 PNG 实测为 865 × 481、498706 字节，SHA256 与上文一致；构建产物包含 `_nuxt/project-reference-cover.WcnV_jDL.png`。全部 E2E 脚本 `node --check`、相关文档相对文件链接及差异格式检查通过。
+
+## 2026-12-15 后续更新：项目参考图上传
+
+固定 PNG 继续作为无上传图时的默认参考图。新增后端接口 `GET/POST /api/v1/office/projects/{projectId}/reference-image`：上传要求项目 EDIT 权限，仅接受 JPG/PNG 且不超过 10MB，文件保存在 `uploads/project-cover/` 下并以“项目 ID + 格式扩展名”命名（如 `OPRJ-xxx.png` / `.jpg`），同一项目的 PNG/JPG 替换串行执行，更换格式时删除旧文件；旧格式清理失败会撤销新目标并明确报错。读取要求项目 READ 权限并携带当前账号身份头，未找到文件时返回 404，其他读取异常在页面显示失败，不再伪装成无图片。项目总览点击参考图可上传替换，悬停显示上传图标；原浏览器 IndexedDB 存储已移除。
+
+2026-12-15 审查复验：前端生产构建、项目参考图上传/回读/失败模拟 UI、主工作流及模拟冒烟通过；`OfficeProjectCoverServiceTest` 8 项与新增 `OfficeProjectCoverControllerTest` 3 项定向测试通过，覆盖空文件、10MB 上限、格式、权限、404、图片字节、`Cache-Control: no-store`、旧格式清理失败及 30 轮并发 PNG/JPG 替换。Java 全量 937 项，0 失败、0 错误、125 项 PostgreSQL 环境门控跳过，`BUILD SUCCESS`。真实后端文件系统、真实登录账号和人工业务验收未执行。

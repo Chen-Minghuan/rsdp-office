@@ -132,6 +132,25 @@ export function ringIntersectionArea(a: Array<[number, number]>, b: Array<[numbe
   return area
 }
 
+/** 贴墙端点容差，单位 mm，用于吸收墙线投影产生的浮点误差。 */
+const DOOR_WALL_TOLERANCE_MM = 0.001
+
+function pointOnWall(point: [number, number], start: [number, number], end: [number, number]) {
+  const dx = end[0] - start[0], dy = end[1] - start[1]
+  const t = Math.max(0, Math.min(1, ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / (dx * dx + dy * dy)))
+  return Math.hypot(point[0] - start[0] - t * dx, point[1] - start[1] - t * dy) <= DOOR_WALL_TOLERANCE_MM
+}
+
+/** 兼容有室内占地的旧门洞；纯外开扇形需要一条径向边连续贴附同一墙段。 */
+function doorClearanceAttached(space: Array<[number, number]>, ring: Array<[number, number]>) {
+  if (ringsOverlap(space, ring)) return true
+  const hinge = ring[0]!, first = ring[1]!, last = ring.at(-1)!
+  return space.some((start, index) => {
+    const end = space[(index + 1) % space.length]!
+    return pointOnWall(hinge, start, end) && (pointOnWall(first, start, end) || pointOnWall(last, start, end))
+  })
+}
+
 /** Per-space geometry, obstacle, or cross-zone overlap errors (independent of global scale calibration). */
 export function zoneGeometryProblem(zone: ZoneObject, zones?: ZoneObject[]): string | null {
   const problem = ringProblem(zoneRing(zone))
@@ -142,7 +161,8 @@ export function zoneGeometryProblem(zone: ZoneObject, zones?: ZoneObject[]): str
     if (obstacle.spaceId !== zone.id || obstacle.geometry?.coordinateSystem !== 'WORLD_MM') return '建筑约束归属或坐标无效'
     const ring = obstacleRing(zone, obstacle)
     if (ringProblem(ring)) return '柱或禁放区轮廓无效'
-    if (!ringsOverlap(zoneRing(zone), ring)) return '柱或禁放区未与所属空间相交，请调整'
+    const attached = obstacle.kind === 'DOOR_CLEARANCE' ? doorClearanceAttached(zoneRing(zone), ring) : ringsOverlap(zoneRing(zone), ring)
+    if (!attached) return obstacle.kind === 'DOOR_CLEARANCE' ? '门洞净空未贴附所属空间墙线，请调整' : '柱或禁放区未与所属空间相交，请调整'
   }
   const solid = (zone.obstacles || []).filter(obstacle => obstacle.excludesFloorArea)
   for (let i = 0; i < solid.length; i++) for (let j = i + 1; j < solid.length; j++) if (ringsOverlap(obstacleRing(zone, solid[i]), obstacleRing(zone, solid[j]))) return '实体障碍占地重叠，请合并或调整'
@@ -184,6 +204,14 @@ function crossZoneOverlapBeyondTolerance(zone: ZoneObject, other: ZoneObject): b
   const minArea = Math.min(areaA, areaB)
   const threshold = Math.max(CROSS_ZONE_OVERLAP_TOLERANCE_MIN_MM2, minArea * CROSS_ZONE_OVERLAP_TOLERANCE_RATIO)
   return intersection > threshold + CROSS_ZONE_OVERLAP_EPSILON_MM2
+}
+
+/** 返回与指定空间存在超容差重叠的其他空间名称列表（仅用于提示，不阻断进入房间或家具摆放）。 */
+export function zoneOverlapNames(zone: ZoneObject, zones: ZoneObject[]): string[] {
+  if (!zones?.length || zone.reviewUnit !== 'mm') return []
+  return zones
+    .filter(candidate => candidate.id !== zone.id && crossZoneOverlapBeyondTolerance(zone, candidate))
+    .map(candidate => candidate.name || candidate.id)
 }
 
 /** 与 zoneLayoutProblem(zone, zones) 等价；保留独立导出以兼容历史调用方。 */

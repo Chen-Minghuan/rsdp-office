@@ -7,7 +7,6 @@ import type { ProductBundle, SchemeFurnitureTarget } from '~/types/productScheme
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { projectDrawingRoute } from '~/utils/projectBenchRoutes'
-import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
 import { furnitureById } from '~/utils/manualFurniture'
 import { catalogSelectionQuery, catalogSelectionSlots, slotItemBadge } from '~/utils/catalogSelection'
 import { isMeetingAutoLayoutPrimary } from '~/utils/autoLayoutPrimary'
@@ -167,18 +166,13 @@ const schemeTarget = computed<SchemeFurnitureTarget | null>(() => {
 })
 const {
   state: schemeState, busy: schemeBusy, error: schemeError, message: schemeMessage, source: schemeSource, step: schemeStep, favoriteSection,
-  sourceError, bundles, bundleId, clipboard, room: schemeRoom, furniture: schemeFurniture, selectedCount,
+  sourceError, bundles, bundleId, clipboard, room: schemeRoom, selectedCount,
   canEdit: canEditScheme, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, change: changeScheme, copy: copyScheme,
   applicationDialog, applicationBusy, applyingRspuId, productMatch, applyProduct, changeProductMatchVariant, cancelProductMatch, confirmProductMatch,
   closeApplicationDialog, applyBundle, applyPreviewedProducts,
 } = useProductScheme(isProductScheme, schemeTarget)
 const canApplySingle = computed(() => canEditScheme.value && schemeLayoutReady.value && (!!schemeTarget.value || canApply.value))
 watch(showRenderPreview, open => { if (!open && isProductScheme.value) void refreshRenders() })
-const schemeArea = computed(() => {
-  const zone = schemeRoom.value
-  if (!zone?.polygon || ringProblem(zone.polygon)) return null
-  return zoneMeasurements(zone).area?.toFixed(1)
-})
 const renderStyles = ['现代简约', '暖木自然', '深色商务']
 const renderStyle = ref(renderStyles[0])
 const renderFiles = useRenderPreviewApi()
@@ -204,18 +198,23 @@ const proposalRoute = computed(() => ({ path: '/proposal', query: { floorId: wor
 const hasPlanB = computed(() => !!schemeState.value?.alternativeSaved)
 // 在方案确认页确认使用某个 Plan 后锁定切换，需先取消确认（后端同样拒绝 activate）
 const schemeLocked = computed(() => !!schemeState.value?.confirmedSlot)
+const schemeActionsUnavailable = computed(() => canvasReadOnly.value || !canEditScheme.value || !store.canEditCurrentFloor
+  || schemeBusy.value || applicationBusy.value || !store.apiReady || !schemeRoom.value)
 async function switchScheme(targetSlot: 'A' | 'B') {
-  if (!await changeScheme('activate', { targetSlot })) return
+  if (schemeActionsUnavailable.value || !schemeState.value || schemeLocked.value || !await changeScheme('activate', { targetSlot })) return
   layoutPreview.value = null
   referenceEditing.value = null
   selectedId.value = null
+  selectedFurnitureIds.value = []
   tool.value = 'select'
 }
 function clearScheme() {
+  if (schemeActionsUnavailable.value || !canClear.value) return
   if (window.confirm('清空当前房间方案中的商品？家具排版将保留。')) void changeScheme('clear-selection')
 }
 const viewRotation = ref(0)
 const showDimensions = ref(true)
+const measureLinkActive = ref(false)
 const snapEnabled = ref(true)
 const showUnderlay = ref(true)
 const defaultUnderlayOpacity = 0.15
@@ -233,6 +232,10 @@ const boardRef = ref<{
   setZoomPercent: (percent: number) => void
   zoomPercent: number
   operationFeedback: { text: string; rotationFailed: boolean; warning: boolean }
+  rotateSelection: () => void
+  mirrorSelection: (axis: 'x' | 'y') => void
+  canRotateSelection: boolean
+  canMirrorSelection: boolean
 } | null>(null)
 const canvasViewportHeight = ref(0)
 function onCanvasViewport({ height }: { width: number; height: number }) {
@@ -261,6 +264,7 @@ watch(bundles, (current, previous) => {
 watch(tool, value => { if (value.startsWith('constraints')) showUnderlay.value = true })
 watch(() => !!referenceEditing.value, active => {
   if (active) {
+    measureLinkActive.value = false
     tool.value = 'select'
     selectedId.value = null
     selectedFurnitureIds.value = []
@@ -287,17 +291,23 @@ watch(mode, value => {
 // Sync URL query -> store (browser back/forward, direct links)
 watch([() => route.query, () => store.initialized, () => workspace.loading], ([q, initialized]) => {
   if (!initialized) return
-  const urlMode = q.mode === 'design' && !store.layoutEntryBlocker ? 'design' : 'overview'
-  const urlZoneId = typeof q.zoneId === 'string' ? q.zoneId : undefined
+  const requestedZoneId = typeof q.zoneId === 'string' ? q.zoneId : undefined
+  const targetZoneId = requestedZoneId && store.zones.some(zone => zone.id === requestedZoneId)
+    ? requestedZoneId
+    : store.activeZoneId && store.zones.some(zone => zone.id === store.activeZoneId)
+      ? store.activeZoneId
+      : store.zones[0]?.id || ''
+  const urlMode = q.mode === 'design' && !!targetZoneId && !store.zoneEntryBlocker(targetZoneId) ? 'design' : 'overview'
+  const urlZoneId = urlMode === 'design' ? targetZoneId : undefined
   if (urlMode !== store.canvasMode || urlZoneId !== store.designZoneId) {
-    if (urlMode === 'design') store.enterDesign(urlZoneId && store.zones.some(zone => zone.id === urlZoneId) ? urlZoneId : store.zones[0]?.id || '')
+    if (urlMode === 'design') store.enterDesign(targetZoneId)
     else { store.canvasMode = 'overview'; store.designZoneId = null }
   }
-  if (q.mode !== 'design' && urlZoneId && store.zones.some(zone => zone.id === urlZoneId)) {
-    store.reviewFocusZoneId = urlZoneId
+  if (q.mode !== 'design' && requestedZoneId && store.zones.some(zone => zone.id === requestedZoneId)) {
+    store.reviewFocusZoneId = requestedZoneId
   }
   // 楼层数据加载途中门禁条件会短暂不满足，等加载结束再决定是否剥离设计入口参数，避免误丢 zoneId
-  if (q.mode === 'design' && !!store.layoutEntryBlocker && !workspace.loading) {
+  if (q.mode === 'design' && (!targetZoneId || !!store.zoneEntryBlocker(targetZoneId)) && !workspace.loading) {
     const { mode, zoneId, view, ...query } = q
     router.replace({ path: '/canvas', query })
   }
@@ -325,7 +335,16 @@ const drawing = computed(() => store.files[0])
 const legacyZoneAnalysisId = computed(() => store.zones.find(zone => zone.sourceAnalysisId)?.sourceAnalysisId)
 const canvasMatchesDrawing = computed(() => drawingMatchesPlan(drawing.value, store.floorPlan)
   || (drawing.value?.mock && !!analysisIdFromQuery.value && analysisIdFromQuery.value === store.floorPlan?.analysisId))
+// 总览重新识别只生成待核对结果；没有显式 analysisId 时，进入画布不得借恢复流程覆盖已有设计。
+const protectedUnappliedDrawing = computed(() => {
+  const current = drawing.value
+  const id = current?.analysisId
+  return !!current?.drawingId && !!id && current.appliedAnalysisId !== id
+    && !analysisIdFromQuery.value && !canvasMatchesDrawing.value
+    && (store.objects.length > 0 || !!store.floorPlan || store.blank)
+})
 const targetAnalysisId = computed(() => {
+  if (protectedUnappliedDrawing.value) return undefined
   if (store.floorPlan?.inputMode === 'manual' && store.floorPlan.analysisId.startsWith('TRACE-') && canvasMatchesDrawing.value) return undefined
   if (drawing.value?.drawingId) {
     if (store.floorPlan?.inputMode === 'manual' && canvasMatchesDrawing.value && !analysisIdFromQuery.value) return undefined
@@ -335,7 +354,8 @@ const targetAnalysisId = computed(() => {
 })
 const entryResult = ref<FloorPlanAnalysisResponse | null>(null)
 const entryLoading = ref(false), entryError = ref(''), entryRetry = ref(0)
-const entryBlocked = computed(() => entryLoading.value || !!entryError.value || !canvasMatchesDrawing.value)
+const entryBlocked = computed(() => entryLoading.value || !!entryError.value
+  || (!canvasMatchesDrawing.value && !protectedUnappliedDrawing.value))
 watch([targetAnalysisId, () => store.initialized, () => drawing.value?.drawingId, entryRetry], ([id, initialized], _, onCleanup) => {
   let cancelled = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -401,7 +421,7 @@ function fitBoard() {
   boardRef.value?.fitBoard()
 }
 
-watch(() => store.canEnterLayout, (confirmed) => {
+watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), (confirmed) => {
   if (!confirmed && store.canvasMode === 'design') store.setCanvasMode('overview')
 })
 
@@ -425,33 +445,12 @@ watch(() => store.canEnterLayout, (confirmed) => {
     <div v-if="workspace.currentProject?.auditView" class="flex-none border-b border-bronze/40 bg-cream px-4 py-1 text-[11px] font-semibold text-bronze-dark" data-testid="canvas-audit-badge">
       只读查看：{{ workspace.currentProject.workspaceName || '未归属工作区' }} · 管理员巡查视图，画布修改不会保存。
     </div>
-    <header v-if="isProductScheme" class="scheme-header">
-      <button type="button" data-testid="back-to-overview" class="scheme-back-overview" aria-label="返回空间总览" title="返回空间总览" @click="store.setCanvasMode('overview')">
-        <AppIcon name="arrowLeft" size="3.5" />
-      </button>
-      <span class="scheme-floor">{{ workspace.currentFloorName }}</span>
-      <h1>{{ schemeRoom?.name || '未选择空间' }}</h1>
-      <span v-if="schemeArea">{{ schemeArea }} m²</span>
-      <span>已选 <strong>{{ selectedCount }}</strong> / {{ schemeFurniture.length }} 件</span>
-      <div class="scheme-versions" aria-label="房间方案" :title="schemeLocked ? `已在方案确认页确认使用 Plan ${schemeState?.confirmedSlot}，取消后才可切换` : undefined">
-        <button type="button"
-          :aria-pressed="schemeState ? schemeState.activeSlot === 'A' : undefined" :disabled="!canEditScheme || schemeBusy || !store.apiReady || !schemeRoom || schemeLocked"
-          @click="switchScheme('A')">Plan A</button>
-        <button v-if="hasPlanB" type="button"
-          :aria-pressed="schemeState ? schemeState.activeSlot === 'B' : undefined" :disabled="!canEditScheme || schemeBusy || !store.apiReady || !schemeRoom || schemeLocked"
-          @click="switchScheme('B')">Plan B</button>
-        <button v-else type="button" class="scheme-add" aria-label="新建 Plan B" title="以 Plan A 为起点创建 Plan B"
-          :disabled="!schemeState || !canEditScheme || schemeBusy || !store.apiReady || !schemeRoom || schemeLocked"
-          @click="switchScheme('B')">+</button>
-      </div>
-      <button type="button" :disabled="!canEditScheme || schemeBusy || !store.apiReady || !canClear" @click="clearScheme">清空选品</button>
-      <p v-if="(schemeError || schemeMessage) && !productMatch" class="scheme-feedback" :role="schemeError ? 'alert' : 'status'">{{ schemeError || schemeMessage }}</p>
-    </header>
     <div class="flex-1 min-h-0" :class="{ 'scheme-body': isProductScheme, flex: !isProductScheme }" :inert="schemeBusy || undefined">
       <div class="flex-1 min-w-0 flex flex-col overflow-hidden border-y border-r border-line bg-white" :class="{ 'scheme-board': isProductScheme }">
         <OfficeCanvasToolbar
           v-model:tool="tool"
           v-model:show-dimensions="showDimensions"
+          v-model:measure-link-active="measureLinkActive"
           v-model:show-underlay="showUnderlay"
           v-model:underlay-opacity="underlayOpacity"
           v-model:show-outline="showOutline"
@@ -466,6 +465,8 @@ watch(() => store.canEnterLayout, (confirmed) => {
           :object-dragging="boardDragging"
           :canvas-height="canvasViewportHeight"
           :read-only="canvasReadOnly"
+          :can-mirror="!canvasReadOnly && !!boardRef?.canMirrorSelection"
+          :can-rotate="!canvasReadOnly && !!boardRef?.canRotateSelection"
           @undo="!canvasReadOnly && store.undo()"
           @redo="!canvasReadOnly && store.redo()"
           @zoom-in="boardRef?.zoomBy(1.2)"
@@ -475,6 +476,9 @@ watch(() => store.canEnterLayout, (confirmed) => {
           @render="openRenderPreview()"
           @white-model="showWhiteModel = true"
           @rotate="boardRef?.rotateView($event)"
+          @exit-room="store.setCanvasMode('overview')"
+          @mirror="boardRef?.mirrorSelection($event)"
+          @rotate-furniture="boardRef?.rotateSelection()"
         />
         <div v-if="productMatch" class="scheme-match-banner" data-testid="scheme-product-match-banner">
           <AppIcon name="cube" size="4" /><span>正在应用：<strong>{{ productMatch.productName }}</strong> · {{ productMatch.variants.find(item => item.variantId === productMatch.variantId)?.displayName }}</span>
@@ -492,7 +496,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
           </div>
         </div>
         <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing"
-          v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled"
+          v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled" v-model:measure-link-active="measureLinkActive"
           :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
           :updating-scheme="schemeBusy" :read-only="canvasReadOnly" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"
@@ -522,6 +526,22 @@ watch(() => store.canEnterLayout, (confirmed) => {
       </div>
       <OfficeCanvasDesignWorkflowSidebar ref="workflowRef" v-model:selected-id="selectedId" v-model:reference-editing="referenceEditing"
         :current-preview="layoutPreview" :open-selection="isProductScheme" :read-only="canvasReadOnly" v-model:scheme-source="schemeSource" v-model:scheme-step="schemeStep" @preview="layoutPreview = $event">
+        <template v-if="isProductScheme" #room-scheme>
+          <div class="scheme-versions">
+            <div role="group" aria-label="房间方案" class="scheme-sources">
+              <button type="button" :aria-pressed="schemeState?.activeSlot === 'A'"
+                :disabled="schemeActionsUnavailable || !schemeState || schemeLocked" @click="switchScheme('A')">Plan A</button>
+              <button v-if="hasPlanB" type="button" :aria-pressed="schemeState?.activeSlot === 'B'"
+                :disabled="schemeActionsUnavailable || schemeLocked" @click="switchScheme('B')">Plan B</button>
+              <button v-else type="button" title="以 Plan A 为起点创建 Plan B"
+                :disabled="schemeActionsUnavailable || !schemeState || schemeLocked" @click="switchScheme('B')">新建 Plan B</button>
+            </div>
+            <button type="button" :disabled="schemeActionsUnavailable || !canClear" @click="clearScheme">清空选品</button>
+            <p v-if="schemeLocked" class="scheme-feedback text-muted">已确认使用 Plan {{ schemeState?.confirmedSlot }}，请在项目清单取消确认后切换。</p>
+            <p v-if="(schemeError || schemeMessage) && !productMatch && !applicationDialog" class="scheme-feedback"
+              :class="{ 'text-red-700': schemeError }" :role="schemeError ? 'alert' : 'status'">{{ schemeError || schemeMessage }}</p>
+          </div>
+        </template>
         <template v-if="isProductScheme" #scheme-tools>
           <div class="scheme-tools">
             <template v-if="schemeStep === 'select' && schemeLayoutReady">
@@ -531,7 +551,7 @@ watch(() => store.canEnterLayout, (confirmed) => {
                 <button type="button" :aria-pressed="schemeSource === 'style'" @click="pickSchemeSource('style')">款式推荐</button>
               </div>
               <p v-if="sourceError" role="alert" class="text-xs text-red-700">{{ sourceError }}</p>
-                          </template>
+            </template>
             <button v-if="schemeStep !== 'select'" type="button" class="scheme-auto" :disabled="!canApply" @click="changeScheme('apply-products', { automatic: true })">一键匹配待选家具</button>
           </div>
         </template>
@@ -577,7 +597,6 @@ watch(() => store.canEnterLayout, (confirmed) => {
 </template>
 
 <style scoped>
-.scheme-header,
 .scheme-output {
   display: flex;
   flex-wrap: wrap;
@@ -588,50 +607,10 @@ watch(() => store.canEnterLayout, (confirmed) => {
   padding: .7rem;
 }
 
-.scheme-header {
-  border-bottom: 3px solid var(--color-accent);
-  color: var(--color-muted);
-  font-size: .8rem;
-  padding-left: 2.2rem;
-}
-
-.scheme-header h1 {
-  font-size: 1.08rem;
-  font-weight: 700;
-  color: #27202e;
-  margin-right: .4rem;
-}
-
-.scheme-header strong {
-  color: var(--color-accent-ink);
-}
-
-.scheme-floor {
-  background: var(--color-accent);
-  color: white;
-  padding: .22rem .45rem;
-  font-weight: 700;
-}
-
-.scheme-versions {
-  display: flex;
-  gap: .25rem;
-  margin-left: auto;
-}
-
-.scheme-add {
-  min-width: 2rem;
-}
-
-/* 方案选择确认锁定后：当前选中的 Plan 保持选中样式 */
-.scheme-versions button[aria-pressed=true]:disabled {
-  opacity: 1;
-}
-
-.scheme-header button,
 .scheme-output button,
 .scheme-output a,
 .scheme-tools button,
+.scheme-versions button,
 .scheme-tools select {
   padding: .37rem .55rem;
   border: 1px solid var(--color-accent-line);
@@ -641,20 +620,8 @@ watch(() => store.canEnterLayout, (confirmed) => {
   font-weight: 600;
 }
 
-.scheme-header .scheme-back-overview {
-  display: inline-flex;
-  align-items: center;
-  padding: 6px 10px;
-  border-radius: 0;
-  background: var(--color-accent-tint);
-}
-
-.scheme-header .scheme-back-overview:hover {
-  background: var(--color-accent-line);
-}
-
-.scheme-header button[aria-pressed=true],
 .scheme-tools button[aria-pressed=true],
+.scheme-versions button[aria-pressed=true],
 .scheme-output .scheme-generate,
 .scheme-output button[aria-pressed=true] {
   background: var(--color-accent);
@@ -662,19 +629,10 @@ watch(() => store.canEnterLayout, (confirmed) => {
   border-color: var(--color-accent);
 }
 
-.scheme-header button:disabled,
 .scheme-output button:disabled,
-.scheme-tools button:disabled {
+.scheme-tools button:disabled,
+.scheme-versions button:disabled {
   opacity: .45;
-}
-
-.scheme-feedback {
-  width: 100%;
-  margin: 0;
-}
-
-.scheme-feedback[role=alert] {
-  color: #992d39;
 }
 
 .scheme-match-banner {
@@ -691,6 +649,16 @@ watch(() => store.canEnterLayout, (confirmed) => {
 }
 .scheme-match-banner span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scheme-match-banner button { flex: none; margin-left: auto; border: 0; background: transparent; color: var(--color-accent-ink); font-size: .68rem; }
+
+.scheme-versions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem;
+  margin-bottom: .5rem;
+}
+.scheme-versions > button { margin-left: auto; }
+.scheme-feedback { flex-basis: 100%; font-size: .68rem; }
 
 .scheme-tools {
   display: grid;

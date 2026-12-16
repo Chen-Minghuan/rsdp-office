@@ -99,6 +99,8 @@ export interface ZoneObject {
   /** 设施/点位标注（GEOM-018）；提示用途，不参与硬校验与净面积。 */
   facilities?: import('./spatial').SpatialFacility[]
   layoutPreferences?: import('./layoutPlanning').LayoutPreferences
+  /** 兼容曾保存的连线标注。当前测距读数仅在页面内保留。 */
+  measureLinks?: import('~/utils/objectMeasurements').MeasureLinkObject[]
 }
 
 export interface NoteObject {

@@ -14,6 +14,7 @@ import {
   MinusIcon,
   ArrowRightIcon,
   ArrowLeftIcon,
+  ArrowsRightLeftIcon,
   CheckIcon,
   XMarkIcon,
   PencilIcon,
@@ -57,6 +58,7 @@ import {
   WindowIcon,
   ArrowRightOnRectangleIcon,
   HeartIcon,
+  FunnelIcon,
 } from '@heroicons/vue/24/outline'
 import { HeartIcon as HeartSolidIcon } from '@heroicons/vue/24/solid'
 
@@ -82,6 +84,7 @@ const icons: Record<string, any> = {
   zone: Square2StackIcon,
   note: ClipboardDocumentIcon,
   arrow: ArrowLongRightIcon,
+  measure: ArrowsRightLeftIcon,
   reference: PhotoIcon,
   zoomIn: MagnifyingGlassPlusIcon,
   zoomOut: MagnifyingGlassMinusIcon,
@@ -120,6 +123,7 @@ const icons: Record<string, any> = {
   door: ArrowRightOnRectangleIcon,
   heart: HeartIcon,
   heartSolid: HeartSolidIcon,
+  filter: FunnelIcon,
 }
 
 const props = defineProps<{

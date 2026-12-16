@@ -11,6 +11,7 @@ const props = withDefaults(defineProps<{
   showSeat?: boolean
   selected?: boolean
   productSelected?: boolean
+  highlightColor?: string
   thumbnail?: boolean
   strokeScale?: number
 }>(), { showSeat: undefined })
@@ -31,6 +32,6 @@ const viewBox = computed(() => {
 
 <template>
   <svg :viewBox="viewBox" :data-furniture-template="templateId" class="block h-full w-full overflow-visible" aria-hidden="true">
-    <ManualFurnitureGlyph v-if="item" :item="item" :selected="selected" :product-selected="productSelected" :stroke-scale="strokeScale" :show-seat="seatVisible" />
+    <ManualFurnitureGlyph v-if="item" :item="item" :selected="selected" :product-selected="productSelected" :highlight-color="highlightColor" :stroke-scale="strokeScale" :show-seat="seatVisible" />
   </svg>
 </template>

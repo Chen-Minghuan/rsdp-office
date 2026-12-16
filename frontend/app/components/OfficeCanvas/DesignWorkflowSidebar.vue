@@ -179,6 +179,7 @@ async function clearAutomaticLayout() {
         <span v-if="!openSelection" class="min-w-0 flex-1 truncate text-right text-xs font-semibold text-[#4f493f]" :title="zone?.name">{{ zone?.name || '未选择空间' }}</span>
         <button class="ml-auto flex-none p-0.5 text-muted hover:bg-accent-tint" title="收起侧边栏" @click="collapsed = true"><AppIcon name="arrowRight" size="3.5" /></button>
       </div>
+      <slot name="room-scheme" />
       <div :class="['grid gap-1', pages.length === 2 ? 'grid-cols-2' : 'grid-cols-3']" role="tablist" aria-label="布局选品页面">
         <button
           v-for="page in pages"

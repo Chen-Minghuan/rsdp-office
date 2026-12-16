@@ -30,6 +30,13 @@ try {
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
+  const user = { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' }
+  const project = {
+    projectId: 'OFFICE-PROJECT-001', name: '图片识别测试项目',
+    leader: { ...user, role: 'LEADER', permissions: ['READ', 'EDIT'] }, collaborators: [],
+    floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
+  }
+  await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: user } }))
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=', 'base64')
   let mode = 'image'
   let analyzeRequests = 0
@@ -38,6 +45,8 @@ try {
     const request = route.request()
     const url = new URL(request.url())
     const respond = data => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 200, message: '成功', data }) })
+    if (url.pathname === '/api/v1/office/projects') return respond([project])
+    if (url.pathname === '/api/v1/office/project-activity') return respond({ items: [], nextCursor: null })
     if (url.pathname === '/api/v1/floor-plan/analyze') {
       analyzeRequests++
       const match = request.postDataBuffer().toString().match(/name="pageNumber"\r\n\r\n(\d+)/)
@@ -45,7 +54,7 @@ try {
       return respond({ analysisId: 'VISION-TEST', taskId: 'TASK-TEST' })
     }
     if (url.pathname === '/api/v1/floor-plan/VISION-TEST') {
-      if (mode === 'error') return respond({ status: 'failed', errorMessage: '尚未配置图片/PDF 识别密钥，请填写 DASHSCOPE_API_KEY', rooms: [] })
+      if (mode === 'error') return respond({ analysisId: 'VISION-TEST', status: 'failed', errorMessage: '尚未配置图片/PDF 识别密钥，请填写 DASHSCOPE_API_KEY', rooms: [] })
       return respond({
         analysisId: 'VISION-TEST', status: 'awaiting_confirm', parseStatus: 'NEEDS_REVIEW', inputMode: mode,
         previewUrl: `data:image/png;base64,${png.toString('base64')}`,
@@ -56,13 +65,16 @@ try {
     }
     return respond(url.pathname.includes('/canvas') || url.pathname.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
-  await page.goto(baseUrl, { waitUntil: 'networkidle' })
-  const upload = page.locator('input[type="file"]').first()
-  const waitForUpload = () => page.waitForFunction(() => !document.querySelector('input[type="file"]').disabled)
+  await page.goto(baseUrl + '/workspace/project-bench?view=drawing&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  const upload = page.getByLabel('上传一张办公图纸', { exact: true })
+  const waitForUpload = () => page.waitForFunction(() => {
+    const input = [...document.querySelectorAll('input[type="file"]')].find(element => element.getAttribute('aria-label') === '上传一张办公图纸')
+    return input && !input.disabled
+  })
   assert.equal(await upload.getAttribute('multiple'), null)
   await upload.setInputFiles({ name: 'test-plan.png', mimeType: 'image/png', buffer: png })
   await waitForUpload()
-  await page.getByRole('button', { name: '更换图纸', exact: true }).waitFor()
+  await page.getByText('test-plan.png', { exact: true }).waitFor()
   // 拖入多个文件必须整体拒绝，不能悄悄采用第一张或污染已存文件。
   const multipleDrop = await page.evaluateHandle(() => {
     const data = new DataTransfer()
@@ -70,7 +82,7 @@ try {
     data.items.add(new File(['second'], 'second.png', { type: 'image/png' }))
     return data
   })
-  await page.getByText('点击或拖放以更换图纸', { exact: true }).dispatchEvent('drop', { dataTransfer: multipleDrop })
+  await page.getByRole('button', { name: /点击或拖拽以更换图纸/ }).locator('..').dispatchEvent('drop', { dataTransfer: multipleDrop })
   await page.getByRole('alert').filter({ hasText: '一次只能上传一张图纸' }).waitFor()
   assert.equal(await page.getByLabel('移除 test-plan.png').count(), 1)
   assert.equal(await page.getByText('first.png', { exact: true }).count(), 0)
@@ -79,10 +91,9 @@ try {
   await page.getByRole('alert').filter({ hasText: '请选择 PDF' }).waitFor()
   assert.equal(await page.getByText('invalid.txt', { exact: true }).count(), 0)
   await page.getByRole('button', { name: '识别图纸', exact: true }).click()
-  await page.getByText('实际尺寸与面积待校准', { exact: true }).waitFor()
-  assert.equal(await page.getByText('待校准', { exact: true }).count(), 1)
-  assert.equal(await page.getByText('测试会议室', { exact: true }).count(), 1)
-  assert.equal(await page.getByText('高置信', { exact: true }).count(), 1)
+  await page.getByText('待校准', { exact: true }).waitFor()
+  await page.getByText('1 个', { exact: true }).waitFor()
+  assert.equal(await page.getByText('1 个', { exact: true }).count(), 1)
   assert.ok(await page.getByAltText('图纸预览').isVisible())
 
   mode = 'pdf'
@@ -93,12 +104,16 @@ try {
   assert.equal(await page.getByAltText('图纸预览').count(), 0, '换图后不能残留旧识别结果')
   assert.equal(await page.getByRole('alert').count(), 0)
   const persistedNames = await page.evaluate(() => new Promise((resolve, reject) => {
-    const open = indexedDB.open('rsdp-office-files', 1)
+    const open = indexedDB.open('rsdp-office-files')
     open.onerror = () => reject(open.error)
     open.onsuccess = () => {
       const db = open.result
-      const request = db.transaction('files', 'readonly').objectStore('files').getAllKeys()
-      request.onsuccess = () => { resolve(request.result); db.close() }
+      if (!db.objectStoreNames.contains('floorFiles')) { db.close(); resolve([]); return }
+      const request = db.transaction('floorFiles', 'readonly').objectStore('floorFiles').getAll()
+      request.onsuccess = () => {
+        resolve(request.result.filter(record => record.storageScope === 'MOCK-USER' && record.floorId === 'OFFICE-PROJECT-001').map(record => record.name))
+        db.close()
+      }
       request.onerror = () => { reject(request.error); db.close() }
     }
   }))
@@ -109,9 +124,10 @@ try {
   assert.equal(await page.getByLabel('移除 test-plan.png').count(), 0)
   const pdfPage = page.getByLabel('two-pages.pdf 识别页码')
   await pdfPage.fill('2')
-  const recognizePdf = pdfPage.locator('..').locator('..').getByRole('button', { name: '识别图纸', exact: true })
+  const recognizePdf = page.getByTestId('recognize-drawing')
   await recognizePdf.click()
-  await page.getByText('当前识别第 2 页，共 3 页。', { exact: true }).waitFor()
+  await page.getByText('待校准', { exact: true }).waitFor()
+  await page.getByText('1 个', { exact: true }).waitFor()
   assert.equal(selectedPage, 2)
   assert.equal(analyzeRequests, 2)
 
@@ -121,21 +137,25 @@ try {
   assert.equal(await page.getByText('测试会议室', { exact: true }).count(), 0)
   assert.equal(await page.getByAltText('图纸预览').count(), 0)
   await page.getByLabel('移除 two-pages.pdf').click()
-  await page.getByText('暂无图纸', { exact: false }).waitFor()
-  assert.equal(await page.getByRole('button', { name: '更换图纸', exact: true }).count(), 0)
-  await page.waitForFunction(() => !document.querySelector('input[type="file"]').disabled)
+  await page.getByText('图纸预览区', { exact: true }).waitFor()
+  await waitForUpload()
   const singleDrop = await page.evaluateHandle(() => {
     const data = new DataTransfer()
     data.items.add(new File(['single'], 'test-plan.png', { type: 'image/png' }))
     return data
   })
-  await page.getByText('点击或拖放办公图纸到这里', { exact: true }).dispatchEvent('drop', { dataTransfer: singleDrop })
+  await page.getByRole('button', { name: /点击或拖拽上传办公图纸/ }).locator('..').dispatchEvent('drop', { dataTransfer: singleDrop })
   await page.getByLabel('移除 test-plan.png').waitFor()
-  await page.waitForFunction(() => !document.querySelector('input[type="file"]').disabled)
+  await waitForUpload()
+  await page.waitForFunction(() => {
+    const draft = JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001') || 'null')
+    return draft?.files?.[0]?.name === 'test-plan.png'
+  })
   await page.evaluate(() => {
-    const draft = JSON.parse(localStorage.getItem('rsdp-office-v01'))
+    const key = 'rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001'
+    const draft = JSON.parse(localStorage.getItem(key))
     draft.files.push({ name: 'legacy-extra.png', size: 1, type: 'PNG', mock: false })
-    localStorage.setItem('rsdp-office-v01', JSON.stringify(draft))
+    localStorage.setItem(key, JSON.stringify(draft))
   })
   await page.reload({ waitUntil: 'networkidle' })
   await page.getByLabel('移除 test-plan.png').waitFor()

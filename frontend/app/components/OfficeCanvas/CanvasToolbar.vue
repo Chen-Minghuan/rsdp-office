@@ -4,11 +4,12 @@ import type { SpatialFacilityKind } from '~/types/spatial'
 import { DEFAULT_CHANNEL_WIDTH_MM } from '~/utils/layoutChannels'
 import { canvasZoneBounds } from '~/utils/officeCanvasView'
 import { uid } from '~/utils/helpers'
-import CanvasLayerMenu from './CanvasLayerMenu.vue'
+import type { SpaceToolbarPointerTool, SpaceToolbarToolState } from '~/types/spaceToolbar'
 
 const store = useOfficeStore()
-const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean; readOnly?: boolean }>()
+const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean; readOnly?: boolean; canMirror?: boolean; canRotate?: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
+const measureLinkActive = defineModel<boolean>('measureLinkActive', { default: false })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
 const tool = defineModel<string>('tool', { default: 'select' })
 const mode = defineModel<'overview' | 'design'>('mode', { default: 'overview' })
@@ -25,26 +26,11 @@ const overviewTools = [
   { key: 'reference', icon: 'reference', label: '参考图' },
 ]
 
-const designTools = [
-  { key: 'select', icon: 'pencil', label: '选择' },
-  { key: 'pan', icon: 'hand', label: '拖动' },
-  { key: 'white-model', icon: 'cube', label: '3D 白模' },
-  { key: 'render', icon: 'reference', label: 'AI 效果图' },
-  { key: 'constraints', icon: 'door', label: '建筑标注' },
-  { key: 'regions', icon: 'zone', label: '泡泡图' },
-  { key: 'facilities', icon: 'tag', label: '设施标注' },
-  { key: 'channels', icon: 'merge', label: '通道' },
-]
+const designToolKeys: string[] = []
+const annotationKeys = ['regions', 'constraints', 'facilities', 'channels'] as const
+const annotationTestIds: Record<string, string> = { regions: 'toolbar-regions', constraints: 'toolbar-constraints', facilities: 'toolbar-facilities', channels: 'toolbar-channels' }
 
-const tools = computed(() => {
-  if (mode.value !== 'design') return overviewTools
-  return designTools.filter(tool => {
-    if (props.previewInFooter && (tool.key === 'white-model' || tool.key === 'render')) return false
-    if (props.readOnly && ['constraints', 'regions', 'facilities', 'channels'].includes(tool.key)) return false
-    return true
-  })
-})
-
+const tools = computed(() => mode.value !== 'design' ? overviewTools : designToolKeys.map(key => ({ key })))
 const emit = defineEmits<{
   undo: []
   redo: []
@@ -55,6 +41,9 @@ const emit = defineEmits<{
   render: []
   whiteModel: []
   rotate: [degrees: number]
+  exitRoom: []
+  mirror: [axis: 'x' | 'y']
+  rotateFurniture: []
 }>()
 const rootElement = ref<HTMLElement | null>(null)
 /** 拖动对象期间历史快照与拖动中的引用不一致；按钮与 Ctrl+Z/Ctrl+Y 共用此禁用条件。 */
@@ -84,7 +73,7 @@ function onHistoryShortcut(event: KeyboardEvent) {
     emit('redo')
   }
 }
-/** 点击工具栏外（画布等）时关闭的弹层；通道弹层有自己的交互，不在此列。 */
+/** 点击工具栏外（画布等）时关闭的弹层；通道与参考图弹层有自己的交互，不在此列。 */
 const canvasDismissedPopovers = new Set<ToolbarPopover>(['constraints', 'regions', 'facilities'])
 /** 画布对 pointerdown 有 stopPropagation，需用 capture 阶段才能收到；工具栏内部的点击不关闭。 */
 function closePopoverOnOutsidePointerDown(event: PointerEvent) {
@@ -134,6 +123,24 @@ function startConstraint(kind: 'COLUMN' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLAC
   tool.value = 'constraints-' + kind
   openPopover.value = null
 }
+const measureHintVisible = ref(false)
+let measureHintTimer: ReturnType<typeof setTimeout> | undefined
+function showMeasureHint() {
+  measureHintVisible.value = true
+  if (measureHintTimer) clearTimeout(measureHintTimer)
+  measureHintTimer = setTimeout(() => {
+    measureHintVisible.value = false
+    measureHintTimer = undefined
+  }, 3000)
+}
+function toggleMeasureLink() {
+  measureLinkActive.value = !measureLinkActive.value
+  if (measureLinkActive.value) { showUnderlay.value = true; tool.value = 'select' }
+  showMeasureHint()
+}
+onBeforeUnmount(() => {
+  if (measureHintTimer) clearTimeout(measureHintTimer)
+})
 /** GEOM-016 布置区绘制入口：矩形拖绘或逐点多边形，绘制提交走 store.saveZoneLayoutRegion。 */
 function startRegionTool(shape: 'rect' | 'poly') {
   if (props.readOnly) return
@@ -199,68 +206,84 @@ function removeChannel(id: string) {
   saveChannels(channels.value.filter(channel => channel.id !== id))
   if (expandedChannelId.value === id) expandedChannelId.value = null
 }
+
+/** 房间排版页的按钮状态：与空间核对页共用同一个工具栏，仅按页面能力置灰。 */
+const designToolStates = computed<Record<string, SpaceToolbarToolState>>(() => {
+  const exitHint = '退出房间后可用'
+  const states: Record<string, SpaceToolbarToolState> = {
+    calibration: { disabled: true, hint: exitHint },
+    sketch: { disabled: true, hint: exitHint },
+    edit: { disabled: true, hint: exitHint },
+    merge: { disabled: true, hint: exitHint },
+    split: { disabled: true, hint: exitHint },
+    subtract: { disabled: true, hint: exitHint },
+    brush: { disabled: true, hint: '功能开发中' },
+  }
+  if (props.readOnly) {
+    states.mirror = { hidden: true }
+    states.rotate = { hidden: true }
+    return states
+  }
+  for (const key of annotationKeys) {
+    states[key] = { active: openPopover.value === key, expanded: openPopover.value === key, testId: annotationTestIds[key], activate: () => togglePopover(key) }
+  }
+  states.mirror = { disabled: !props.canMirror, hint: props.canMirror ? '' : '请先选中家具' }
+  states.rotate = { disabled: !props.canRotate, hint: props.canRotate ? '旋转 90°（空格）' : '请先选中家具', testId: 'rotate-selection', activate: () => emit('rotateFurniture') }
+  return states
+})
+const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
+  { key: 'select', icon: 'cursor', label: '选择', active: toolActive('select'), hint: '单击选择家具，按住 Shift、Ctrl 或 ⌘ 可多选。在空白处拖出选框，拖动任一已选家具可一起移动。', activate: () => { tool.value = 'select' } },
+  { key: 'pan', icon: 'hand', label: '拖动', active: toolActive('pan'), hint: '先点击画布，再按住空格用左键拖动，也可用中键拖动', activate: () => { tool.value = 'pan' } },
+])
 </script>
 
 <template>
-  <div ref="rootElement" class="relative flex min-h-14 flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-white px-2.5 py-1">
-    <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-      <span class="text-[10px] px-1.5 py-0.5 rounded-none bg-accent-tint text-accent-ink">
-        {{ mode === 'design' ? '单空间设计' : '空间总览' }}
-      </span>
-      <div class="flex flex-wrap gap-1">
-        <div v-for="t in tools" :key="t.key" class="flex items-stretch"
-          :class="{ 'group/pan relative': t.key === 'pan', 'group/select relative': t.key === 'select' }"
-          @mouseenter="t.key === 'select' && (selectionHelpDismissed = false)">
-          <button
-            :class="[
-              'flex flex-col items-center gap-0.5 px-2.5 py-1.5 rounded-none min-w-[52px] text-[10px] transition',
-              toolActive(t.key) ? 'bg-accent-tint text-accent-ink' : 'text-muted hover:bg-bg',
-              t.key === 'pan' && 'peer/pan',
-              t.key === 'select' && 'peer/select',
-            ]"
-            :data-testid="t.key === 'constraints' ? 'toolbar-constraints' : t.key === 'channels' ? 'toolbar-channels' : t.key === 'regions' ? 'toolbar-regions' : t.key === 'facilities' ? 'toolbar-facilities' : undefined"
-            :aria-expanded="t.key === 'constraints' || t.key === 'channels' || t.key === 'regions' || t.key === 'facilities' ? openPopover === t.key : undefined"
-            :aria-label="t.key === 'pan' ? t.label : undefined"
-            :aria-describedby="t.key === 'pan' ? 'layout-pan-shortcut' : t.key === 'select' && mode === 'design' ? 'canvas-selection-help' : undefined"
-            @focus="t.key === 'select' && (selectionHelpDismissed = false)"
-            @keydown.esc="t.key === 'select' && (selectionHelpDismissed = true)"
-            @click="t.key === 'render' ? emit('render') : t.key === 'white-model' ? emit('whiteModel') : t.key === 'constraints' || t.key === 'channels' || t.key === 'regions' || t.key === 'facilities' ? togglePopover(t.key) : tool = t.key"
-          >
-            <AppIcon :name="t.icon" size="4" />
-            <span>{{ t.label }}</span>
-          </button>
-          <p v-if="t.key === 'pan'" id="layout-pan-shortcut" role="tooltip"
-            class="invisible absolute -left-8 top-full z-30 w-56 border border-line bg-white px-2.5 py-2 text-[11px] leading-relaxed text-muted shadow-sm group-hover/pan:visible peer-focus-visible/pan:visible">
-            先点击画布，再按住空格用左键拖动，也可用中键拖动
-          </p>
-          <p v-if="mode === 'design' && t.key === 'select'" v-show="!selectionHelpDismissed" id="canvas-selection-help" role="tooltip"
-            class="invisible absolute left-0 top-full z-30 w-56 border border-line bg-white px-2.5 py-2 text-[11px] leading-relaxed text-muted shadow-sm group-hover/select:visible peer-focus-visible/select:visible">
-            单击选择家具，按住 Shift、Ctrl 或 ⌘ 可多选。在空白处拖出选框，拖动任一已选家具可一起移动。
+  <div ref="rootElement" :class="mode === 'design' ? 'relative flex-none bg-white' : 'relative flex min-h-14 flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-white px-3.5 py-2'">
+    <OfficeCanvasSpaceToolbar
+      v-if="mode === 'design'"
+      v-model:settings-open="layersOpen" v-model:show-dimensions="showDimensions" v-model:show-outline="showOutline"
+      v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity"
+      :primary="{ label: '退出房间', icon: 'exitRoom', testId: 'exit-room', title: '退出房间，返回全层空间视图' }"
+      :tools="designToolStates" :pointer-tools="designPointerTools" :zoom-percent="props.zoomPercent ?? Math.round(store.zoom * 100)"
+      :history-blocked="historyBlocked" :undo-disabled="!store.undoStack.length || historyBlocked" :redo-disabled="!store.redoStack.length || historyBlocked"
+      @primary="emit('exitRoom')" @undo="emit('undo')" @redo="emit('redo')" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')"
+      @zoom-percent="emit('zoomPercent', $event)" @fit="emit('fit')" @fit-all="emit('fit')" @mirror="emit('mirror', $event)"
+    >
+      <template #extras>
+        <button class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': showDimensions }"
+          :aria-pressed="showDimensions" aria-label="尺寸标注" @click="showDimensions = !showDimensions">尺寸</button>
+        <div class="relative">
+          <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': measureLinkActive }"
+            :aria-pressed="measureLinkActive" :aria-describedby="measureHintVisible ? 'measure-toolbar-hint' : undefined" aria-label="测距" @click="toggleMeasureLink">测距</button>
+          <p v-if="measureHintVisible" id="measure-toolbar-hint" role="tooltip" data-testid="measure-toolbar-hint"
+            class="pointer-events-none absolute right-0 top-full z-40 mt-1 w-72 border border-line bg-white px-2.5 py-2 text-[11px] leading-relaxed text-muted shadow-sm">
+            点两个物体测最短净距，或点底图两点量尺寸；移动时显示轨迹与横纵辅助线，靠近轴线自动吸附；Esc 退出
           </p>
         </div>
-      </div>
-    </div>
-    <div class="ml-auto flex flex-wrap items-center gap-1 text-sm">
-      <template v-if="mode === 'design'">
-        <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': showDimensions }"
-          :aria-pressed="showDimensions" aria-label="尺寸标注" @click="showDimensions = !showDimensions">尺寸</button>
-        <button v-if="!props.previewInFooter" class="px-2 py-1.5 rounded-none text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
-        <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="旋转场景视图" title="顺时针旋转视图 90°，不改变排版" @click="emit('rotate', 90)">↻ {{ props.viewRotation || 0 }}°</button>
-        <button v-if="props.viewRotation" class="px-2 py-1.5 rounded-none text-[11px] border border-line" aria-label="复位场景视图" @click="emit('rotate', -props.viewRotation)">复位</button>
+        <button v-if="!props.previewInFooter" class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
+        <button class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" aria-label="旋转场景视图" title="顺时针旋转视图 90°，不改变排版" @click="emit('rotate', 90)">↻ {{ props.viewRotation || 0 }}°</button>
+        <button v-if="props.viewRotation" class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" aria-label="复位场景视图" @click="emit('rotate', -props.viewRotation)">复位</button>
+        <template v-if="!props.previewInFooter">
+          <button type="button" class="flex flex-none flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] leading-[1.2] text-[rgb(100,106,115)] hover:bg-accent-tint" @click="emit('whiteModel')"><span>3D 白模</span><AppIcon name="cube" size="5" /></button>
+          <button type="button" class="flex flex-none flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] leading-[1.2] text-[rgb(100,106,115)] hover:bg-accent-tint" @click="emit('render')"><span>AI 效果图</span><AppIcon name="reference" size="5" /></button>
+        </template>
       </template>
-      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="撤销" title="Ctrl+Z 撤销" :disabled="!store.undoStack.length || historyBlocked" @click="emit('undo')">
-        <AppIcon name="undo" size="4" />
-      </button>
-      <button class="p-1.5 rounded-none text-[11px] border border-line hover:bg-accent-tint disabled:opacity-40" aria-label="恢复" title="Ctrl+Y 恢复" :disabled="!store.redoStack.length || historyBlocked" @click="emit('redo')">
-        <AppIcon name="redo" size="4" />
-      </button>
-      <div class="flex flex-none items-center gap-1">
-        <OfficeCanvasZoomControl :percent="props.zoomPercent ?? Math.round(store.zoom * 100)" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')" @update:percent="emit('zoomPercent', $event)" @fit="emit('fit')" />
-        <CanvasLayerMenu v-if="mode === 'design' && props.hasDrawingUnderlay" v-model:open="layersOpen" id-prefix="design-underlay" align-right
-          v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity"
-          v-model:show-outline="showOutline" v-model:show-original="showOriginal" />
+    </OfficeCanvasSpaceToolbar>
+    <template v-else>
+      <div class="flex min-w-0 max-w-full flex-wrap items-center gap-1">
+        <button v-for="t in tools" :key="t.key" type="button"
+          :class="['flex flex-col items-center gap-[5px] px-2 py-[7px] min-w-[48px] text-[10px] leading-[1.2] transition', toolActive(t.key) ? 'rounded-t-md bg-accent-tint text-accent-ink font-semibold border-b-2 border-accent' : 'rounded-md text-[rgb(100,106,115)] hover:bg-accent-tint']"
+          @click="tool = t.key">
+          <span>{{ (t as { label: string }).label }}</span>
+          <AppIcon :name="(t as { icon: string }).icon" size="5" />
+        </button>
       </div>
-    </div>
+      <div class="ml-auto flex flex-wrap items-center gap-1 text-sm">
+        <button class="flex flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] text-[rgb(100,106,115)] hover:bg-accent-tint disabled:opacity-40 disabled:hover:bg-transparent" aria-label="撤销" title="Ctrl+Z 撤销" :disabled="!store.undoStack.length || historyBlocked" @click="emit('undo')"><AppIcon name="undo" size="5" /></button>
+        <button class="flex flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] text-[rgb(100,106,115)] hover:bg-accent-tint disabled:opacity-40 disabled:hover:bg-transparent" aria-label="恢复" title="Ctrl+Y 恢复" :disabled="!store.redoStack.length || historyBlocked" @click="emit('redo')"><AppIcon name="redo" size="5" /></button>
+        <OfficeCanvasZoomControl :percent="props.zoomPercent ?? Math.round(store.zoom * 100)" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')" @update:percent="emit('zoomPercent', $event)" @fit="emit('fit')" />
+      </div>
+    </template>
     <div v-if="openPopover === 'constraints' && zone" class="absolute left-48 top-full z-30 w-40 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="constraint-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">建筑标注</strong>
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="constraint-tool-COLUMN" @click="startConstraint('COLUMN')">标柱</button>

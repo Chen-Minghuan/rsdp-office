@@ -153,6 +153,9 @@ await context.route('**/api/v1/**', async route => {
   const url = new URL(request.url())
   const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: status === 200 ? '成功' : '服务暂不可用', data }) })
   if (url.pathname === '/api/v1/office/project-activity') return respond({ items: [], nextCursor: null })
+  if (/^\/api\/v1\/office\/projects\/[^/]+\/reference-image$/.test(url.pathname) && request.method() === 'GET') {
+    return route.fulfill({ status: 404, body: '' })
+  }
   const adminCatalog = '/api/v1/office/admin/local-products'
   if (url.pathname === '/api/v1/office/admin/workspaces') return respond([
     { workspaceId: 'WS-A', name: '甲工作区' }, { workspaceId: 'WS-B', name: '乙工作区' },
@@ -1139,6 +1142,8 @@ try {
   await workbenchLink.click()
   const workbench = page.getByTestId('project-bench-overview')
   await workbench.getByRole('heading', { name: '默认办公项目', exact: true }).waitFor()
+  await workbench.getByTestId('project-overview-drawing').getByText('尚未上传图纸', { exact: true }).waitFor()
+  assert.equal(await workbench.getByRole('button', { name: /^放大/ }).count(), 0, '空楼层的占位图不得作为图纸放大')
   assert.equal(await page.getByTestId('project-overview-sidebar').count(), 0, '总览不再显示右侧项目需求栏')
   await page.getByTestId('app-sidebar').getByTestId('spatial-structure-tree').waitFor()
   await page.getByTestId('app-sidebar').getByTestId('project-requirements-section').waitFor()
@@ -1159,13 +1164,8 @@ try {
   assert.match(fixedCoverSrc, /project-reference-cover.*\.png/)
   assert.equal(retiredProjectImageRequests, 0, '历史项目图片字段不得再触发图片读取')
   assert.equal(await workbench.getByText('暂无项目参考图', { exact: true }).count(), 0)
-  await workbench.getByRole('button', { name: '项目需求录入与更新', exact: true }).click()
-  await heading('客户需求备注')
-  await page.getByPlaceholder('填写客户需求与注意事项').fill('回归测试项目需求')
-  await page.getByRole('button', { name: '保存备注', exact: true }).click()
-  await page.getByText('已保存。既有推荐和方案请结合新需求重新复核。', { exact: true }).waitFor()
-  await page.getByRole('button', { name: '关闭客户需求', exact: true }).click()
-  assert.match(await workbench.getByTestId('project-reference-budget').innerText(), /124,331\.15/)
+  assert.equal(await workbench.getByRole('button', { name: '项目需求录入与更新', exact: true }).count(), 0,
+    '空间规划不再提供项目需求录入入口')
   await page.getByTestId('app-sidebar').getByRole('link', { name: '返回项目列表', exact: true }).click()
   const projectList = page.getByRole('region', { name: '项目列表', exact: true })
   await projectList.getByRole('button', { name: '进入项目 第二个办公项目', exact: true }).click()
@@ -1174,8 +1174,7 @@ try {
     '不同项目始终显示同一张前端固定参考图')
   await page.getByTestId('app-sidebar').getByRole('link', { name: '返回项目列表', exact: true }).click()
   await projectList.getByRole('button', { name: '进入项目 默认办公项目', exact: true }).click()
-  const drawingLink = workbench.getByRole('link', { name: '上传或识别图纸', exact: true })
-  await drawingLink.click()
+  await page.goto(baseUrl + '/workspace/project-bench?view=drawing&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
   await heading('默认楼层 · 图纸与绘图')
   await page.getByTestId('mode-tab-manual').click()
   await page.getByTestId('start-hand-drawing').waitFor()
@@ -1215,7 +1214,7 @@ try {
   await workbenchLink.click()
   await workbench.waitFor()
   assert.equal(await workbenchLink.getAttribute('aria-current'), 'page')
-  await drawingLink.click()
+  await page.goto(baseUrl + '/workspace/project-bench?view=drawing&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
   await heading('默认楼层 · 图纸与绘图')
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({
     name: reviewFloorAnalysis.sourceName,
