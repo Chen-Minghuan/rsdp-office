@@ -131,3 +131,12 @@ e2e 模拟复核确认使用共享助手 `frontend/scripts/helpers/review-confir
 - 合并 `origin/main`（`f2011fef`）。冲突：`docs/architecture.md`、`docs/product-requirements.md`、`docs/status.md` 保留双方记录并采用主线单房间入房与允许重叠口径；`SpaceReview.vue` 以主线 PR #106 为基合并本分支设施处理门禁与重叠定位指引。
 - 语义调整：主线已允许跨空间重叠且不再因重叠签发失败或作废凭据，因此本分支不再在推进排版/一键复核/设施处理后以重叠阻断，`modifiedSpacesWithFacilities` 恢复为仅依据服务端 `STALE` 与设施/购物车；重叠定位改为从入房重叠弹窗「返回调整」展开，保留定位双方轮廓与相机框选能力。
 - 验证：`pnpm build`、`test:space-review-facilities`（5 组）、`test-space-review-message.mjs`、`e2e-room-editing`、`e2e-space-review-facilities` 通过（模拟 API）；`mvn -f backend/pom.xml -Djava.awt.headless=true test` 共 948 项，0 失败、0 错误、126 项跳过；`git diff --check` 通过。真实 PostgreSQL 回滚用例、真实后端联调、独立 lint/typecheck、统一 CI 与人工验收未执行。
+
+## 2026-12-16 自动复核仅限空空间
+
+- `SYSTEM_AUTO` 与人工复核分开处理：只有完全为空的空间允许自动复核；非空空间仍可显式单个复核或通过「一键复核」进入既有撤回/清空流程。已有有效 `CONFIRMED` 凭据的空间不再发起自动复核，含家具时也可按原规则进入房间。
+- 空内容判断复用设施汇总口径，覆盖归属空间的全部非 zone 对象、门窗等建筑约束、禁放区、布置区、通道、设施标注及该空间购物车行；`spaceStillHasContent` 也复用同一判断，避免清空核验和自动复核口径分离。
+- 入房兜底复核在组件入口提示并阻止非空空间；store 的单个与批量 `SYSTEM_AUTO` 同步防护，避免其他调用方绕过。保存后的后台队列只处理空空间；全量自动复核队列只要包含非空待复核空间，就不调用会处理全部空间的批量接口，降级为逐个处理符合条件的空空间，其余空间保留人工复核。
+- 验证：`pnpm --dir frontend build`、`pnpm --dir frontend test:space-review-facilities`（5 组）、`e2e:space-review-facilities`、`e2e:room-editing`、`e2e:space-review-race` 均通过。新增浏览器断言覆盖非空空间入房不发送 `SYSTEM_AUTO`、人工复核仍可进入、空空间正常自动复核，以及混合后台队列不调用批量接口且只签空空间；竞态回归继续覆盖保存/复核延迟、后续编辑和切楼层。浏览器均使用模拟 API。
+- 入房专项新增内容空间后，清单会自动优先选择待确认内容空间，测试已显式返回主房间；竞态脚本的「画新空间」旧按钮名更新为现行「新建房间」。两处均为测试适配，未放宽业务断言。生产预览可打开登录页且服务端无错误，未使用真实账号进入业务页。
+- 构建仍有既有重复自动导入、大 chunk 和 Nitro trailing-slash 警告；未运行独立 lint/typecheck。本轮未修改或运行 Java/CAD。旧 `e2e:space-review` 前一轮仍停在已移除的「进入家具排版 →」选择器，本轮未重跑，不能记为通过。真实后端/PostgreSQL、多用户并发和人工业务验收未执行；改动未提交、未推送。

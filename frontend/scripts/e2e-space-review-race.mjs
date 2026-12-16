@@ -86,7 +86,7 @@ try {
   const saveStarted = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/canvas'))
   await page.getByTestId('confirm-all-review').click()
   await saveStarted
-  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  await page.getByRole('button', { name: '新建房间', exact: true }).click()
   await page.getByTestId('sketch-shape-rect').click()
   await draw(0.4, 0.35, 0.7, 0.7)
   assert.equal(await spaceRows.count(), 2)
@@ -110,7 +110,7 @@ try {
   const nextReview = page.waitForRequest(request => request.url().endsWith('/spaces/review-confirm-all'))
   await page.getByTestId('confirm-all-review').click()
   await nextReview
-  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  await page.getByRole('button', { name: '新建房间', exact: true }).click()
   await page.getByTestId('sketch-shape-rect').click()
   await draw(0.45, 0.4, 0.75, 0.75)
   releaseReview()
@@ -129,7 +129,7 @@ try {
   const finalReview = page.waitForRequest(request => request.url().endsWith('/spaces/review-confirm-all'))
   await page.getByTestId('confirm-all-review').click()
   await finalReview
-  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  await page.getByRole('button', { name: '新建房间', exact: true }).click()
   await page.getByTestId('sketch-shape-rect').click()
   await draw(0.4, 0.35, 0.7, 0.7)
   releaseReview()

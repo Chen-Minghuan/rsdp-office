@@ -51,6 +51,11 @@ export function spaceReviewFacilitySummary(zone: ZoneObject, objects: OfficeObje
   }
 }
 
+/** 自动复核与一键复核共用同一份内容口径：任何归属对象、空间内标注或购物车行都视为非空。 */
+export function spaceHasReviewContent(zone: ZoneObject, objects: OfficeObject[], cart: CartItem[]) {
+  return spaceReviewFacilitySummary(zone, objects, cart).groups.length > 0
+}
+
 /** 只有服务端已判定复核失效、且仍含设施或购物车商品的空间才需要额外处理（跨空间重叠不再导致复核失效）。 */
 export function modifiedSpacesWithFacilities(zones: ZoneObject[], objects: OfficeObject[], cart: CartItem[]) {
   return zones.filter(zone => zone.reviewConfirmation?.status === 'STALE')

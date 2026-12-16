@@ -1,3 +1,5 @@
+2026-12-16 [FLOW-004 自动复核仅限空空间](tasks/FLOW-004-review-gate-and-batch-confirm.md#2026-12-16-自动复核仅限空空间) 入房、store 单个/批量及保存后后台队列统一禁止对含家具、建筑约束、布置区、通道、设施、附属对象或购物车行的空间发起 `SYSTEM_AUTO`；混合全量队列降级为只逐签空空间，人工单个/一键复核保持不变。前端构建、设施纯函数 5 组、设施/入房/竞态模拟浏览器专项通过；生产预览无服务端错误。旧空间核对脚本仍有已知过时选择器，未记为通过；真实后端/PostgreSQL、Java/CAD、独立 lint/typecheck 和人工验收本轮未执行，改动未提交、未推送。
+
 2026-12-16 将远程 `origin/main`（`f2011fef`）合入 `zwx/feat-canvas-Spatial-changes`，解决架构、需求、进度与 `SpaceReview.vue` 冲突：接纳主线 PR #106 单房间入房、允许空间重叠及进入前提示，保留本分支设施处理门禁、服务端单次清空事务与重叠定位指引；重叠定位接入主线入房弹窗的「返回调整」，重叠空间不再被排除在设施门禁外。`pnpm build`、`test:space-review-facilities`、`test-space-review-message.mjs`、`e2e:room-editing`、`e2e:space-review-facilities` 通过（模拟 API）；Java 全量 948 项，0 失败、0 错误、126 项跳过；`git diff --check` 通过。真实后端/PostgreSQL、独立 lint/typecheck、统一 CI 与人工业务验收未执行，未推送。
 
 2026-12-16 空间清空改为服务端单次事务：家具、设施与目标空间购物车在同一事务内清空，失败整体回滚；前端不再逐条删除，结果未知时重新读取权威画布与购物车。前端构建、设施与空间核对专项、工作流和冒烟模拟 UI 通过；Java 913 项，0 失败、0 错误、120 项按环境跳过。真实 PostgreSQL 回滚用例因未配置测试库未执行，真实后端联调与人工验收未做。见 [FLOW-004 设施处理](tasks/FLOW-004-review-gate-and-batch-confirm.md#2026-12-16-清空空间改为服务端单次事务)。

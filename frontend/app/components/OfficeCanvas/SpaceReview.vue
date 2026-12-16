@@ -6,7 +6,7 @@ import { productSchemeRoute, projectDrawingRoute } from '~/utils/projectBenchRou
 import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
 import SpaceReviewFacilityDialog from './SpaceReviewFacilityDialog.vue'
 import SpaceReviewOverlapDialog from './SpaceReviewOverlapDialog.vue'
-import { modifiedSpacesWithFacilities, spaceReviewFacilitySummary } from '~/utils/spaceReviewFacilities'
+import { modifiedSpacesWithFacilities, spaceHasReviewContent, spaceReviewFacilitySummary } from '~/utils/spaceReviewFacilities'
 import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneOverlapNames, zoneOverlapPairs, zoneReviewMessage } from '~/utils/spatial/review'
 import type { ZoneOverlapPair } from '~/utils/spatial/review'
 import { formatConfirmAllReviewMessage } from '~/utils/spaceReviewMessage'
@@ -280,6 +280,10 @@ async function proceedEnterRoom(zoneId: string) {
     const targetZone = store.zones.find(zone => zone.id === zoneId)
     if (!targetZone) { notify('空间不存在或已被删除', { type: 'warning' }); return }
     if (targetZone.reviewConfirmation?.status !== 'CONFIRMED' || zoneLayoutProblem(targetZone)) {
+      if (spaceHasReviewContent(targetZone, store.objects, store.cart)) {
+        notify('当前空间仍有设施或购物车商品，不能自动复核；请先人工复核，或使用「一键复核」处理', { type: 'warning' })
+        return
+      }
       const confirmed = await store.confirmSpaceReview(zoneId, 'SYSTEM_AUTO')
       if (context !== reviewContextVersion) return
       if (!confirmed) { notify('画布已有后续编辑，请重新点击进入房间'); return }

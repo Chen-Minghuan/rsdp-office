@@ -34,6 +34,7 @@ try {
   let confirmAllCalls = 0
   let clearCalls = 0
   let forbiddenDeleteCalls = 0
+  const autoReviewRequests = []
   let failNextClear = false
   let loseNextClearResponse = false
   let failNextRevertSave = false
@@ -60,6 +61,14 @@ try {
       const objects = body.objects.map(object => byId.get(object.id) || object)
       serverCanvas = { ...body, projectId: 'OFFICE-PROJECT-001', objects, schemeToken: body.schemeToken ?? null }
       return route.fulfill({ json: { code: 200, data: serverCanvas } })
+    }
+    const singleReview = path.match(/\/spaces\/([^/]+)\/review-confirm$/)
+    if (singleReview && method === 'POST') {
+      const zoneId = decodeURIComponent(singleReview[1])
+      const confirmSource = request.postDataJSON().confirmSource
+      autoReviewRequests.push({ zoneId, confirmSource })
+      return route.fulfill({ json: { code: 200, data: { spaceId: zoneId, status: 'CONFIRMED', confirmSource,
+        canvasRevision: serverCanvas.revision + 1, confirmedCanvasRevision: serverCanvas.revision } } })
     }
     if (path.endsWith('/spaces/review-confirm-all') && method === 'POST') {
       confirmAllCalls++
@@ -302,6 +311,28 @@ try {
   assert.equal(current.cart.some(item => item.zoneId === 'ROOM-A'), false)
   assert.equal(current.objects.some(object => object.id === 'FA-1'), false)
   assert.ok(current.cart.some(item => item.id === 'CART-B-1'), '其他空间购物车不受影响')
+
+  // 后台自动复核：非空空间不得进入批量或单个 SYSTEM_AUTO，只处理完全为空的空间。
+  await seed('STALE')
+  autoReviewRequests.length = 0
+  const autoBatchCalls = confirmAllCalls
+  const emptyAutoReview = page.waitForRequest(request => request.method() === 'POST' && request.url().includes('/spaces/EMPTY/review-confirm'))
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.pendingAutoConfirmAll = true
+    store.schedulePersist()
+  })
+  await emptyAutoReview
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return !store.pendingAutoConfirmAll && store.pendingAutoConfirmZoneIds.length === 0
+  })
+  assert.equal(confirmAllCalls, autoBatchCalls, '有待复核非空空间时不得调用批量自动复核')
+  assert.deepEqual(autoReviewRequests, [{ zoneId: 'EMPTY', confirmSource: 'SYSTEM_AUTO' }], '后台只自动复核空空间')
+  current = await state()
+  assert.equal(current.objects.find(zone => zone.id === 'EMPTY').reviewConfirmation.status, 'CONFIRMED')
+  assert.ok(current.objects.filter(zone => ['ROOM-A', 'ROOM-B'].includes(zone.id))
+    .every(zone => zone.reviewConfirmation.status === 'STALE'), '非空空间保持待人工复核')
   assert.deepEqual(errors, [])
   console.log('e2e-space-review-facilities: all cases passed; screenshots in ' + outDir)
 } finally {

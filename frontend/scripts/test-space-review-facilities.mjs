@@ -18,7 +18,7 @@ async function load(path) {
   return url
 }
 
-const { applyConfirmedSpaceGeometry, modifiedSpacesWithFacilities, spaceReviewFacilitySummary } = await import(await load(new URL('../app/utils/spaceReviewFacilities.ts', import.meta.url)))
+const { applyConfirmedSpaceGeometry, modifiedSpacesWithFacilities, spaceHasReviewContent, spaceReviewFacilitySummary } = await import(await load(new URL('../app/utils/spaceReviewFacilities.ts', import.meta.url)))
 const { zoneOverlapPairs } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
 const zone = (id, status = 'STALE', offset = 0) => ({
   id, kind: 'zone', name: id, x: offset, y: 0, w: 6000, h: 4000,
@@ -36,6 +36,9 @@ const cartLine = (id, zoneId) => ({ id, zoneId, zoneName: zoneId, productId: 'P1
     { id: 'F1', kind: 'furniture', zoneId: 'CONFIRMED', productId: 'P1' },
     { id: 'F2', kind: 'furniture', zoneId: 'BUSY', productId: '' }]
   assert.deepEqual(modifiedSpacesWithFacilities([confirmed, staleEmpty, staleBusy], objects, []).map(item => item.zone.id), ['BUSY'])
+  assert.equal(spaceHasReviewContent(staleEmpty, objects, []), false, '完全为空的空间才允许自动复核')
+  assert.equal(spaceHasReviewContent(staleBusy, objects, []), true)
+  assert.equal(spaceHasReviewContent(confirmed, objects, []), true, '内容判断不依赖空间确认状态')
 }
 
 // 2. 家具、各类障碍、泡泡区、通道、设施标注、附属内容和购物车均完整汇总。

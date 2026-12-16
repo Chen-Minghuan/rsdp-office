@@ -53,7 +53,7 @@ import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { planCartLineReduction } from '~/utils/cartLineReduction'
-import { applyConfirmedSpaceGeometry } from '~/utils/spaceReviewFacilities'
+import { applyConfirmedSpaceGeometry, spaceHasReviewContent } from '~/utils/spaceReviewFacilities'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 
@@ -1742,7 +1742,11 @@ export const useOfficeStore = defineStore('office', {
      * 与排版确认、客户方案确认相互独立；几何失效由服务端在后续保存时比对快照置 STALE。
      */
     async confirmSpaceReview(zoneId: string, source: SpaceReviewSource = 'MANUAL') {
-      if (!this.zones.some(zone => zone.id === zoneId)) throw new Error('空间不存在或已被删除')
+      const target = this.zones.find(zone => zone.id === zoneId)
+      if (!target) throw new Error('空间不存在或已被删除')
+      if (source === 'SYSTEM_AUTO' && spaceHasReviewContent(target, this.objects, this.cart)) {
+        throw new Error('当前空间仍有设施或购物车商品，不能自动复核，请人工复核或使用「一键复核」处理')
+      }
       const context = canvasSyncContext(this)
       const geometry = reviewGeometryKey(this.zones)
       if (!canWriteCanvas(this, context)) return false
@@ -1785,6 +1789,10 @@ export const useOfficeStore = defineStore('office', {
         // 先合并服务端维护的 STALE/CONFIRMED，确认前守卫才能覆盖刚保存的编辑。
         if (saved?.objects) this.mergeServerReviewConfirmations(saved.objects)
         this.saveLocal()
+        if (source === 'SYSTEM_AUTO' && this.zones.some(zone => zone.reviewConfirmation?.status !== 'CONFIRMED'
+          && spaceHasReviewContent(zone, this.objects, this.cart))) {
+          throw new Error('仍有设施或购物车商品的空间不能自动复核，请使用「一键复核」逐项处理')
+        }
         if (beforeConfirm && !beforeConfirm()) return null
         const result = await api.confirmAllSpaceReviews(payload.revision, context.workspaceId, source)
         if (!isCurrent()) return
@@ -1960,11 +1968,7 @@ export const useOfficeStore = defineStore('office', {
 
     spaceStillHasContent(zoneId: string) {
       const zone = this.zones.find(item => item.id === zoneId)
-      if (!zone) return false
-      return this.cart.some(item => item.zoneId === zoneId)
-        || this.objects.some(object => object.kind !== 'zone' && object.zoneId === zoneId)
-        || !!(zone.obstacles?.length || zone.layoutRegions?.length || zone.facilities?.length
-          || zone.layoutPreferences?.channels?.length || zone.layoutPreferences?.exclusions?.length)
+      return !!zone && spaceHasReviewContent(zone, this.objects, this.cart)
     },
 
     /** 保存后把服务端维护的复核确认状态（STALE/CONFIRMED）合并回本地空间。 */
@@ -1981,12 +1985,15 @@ export const useOfficeStore = defineStore('office', {
         && this.canvasMode === 'overview' && this.canvasRevision === revision
       if (!isCurrent()) return revision
       const canConfirm = (zone: ZoneObject) => zone.reviewConfirmation?.status !== 'CONFIRMED' && !zoneLayoutProblem(zone)
+        && !spaceHasReviewContent(zone, this.objects, this.cart)
       const api = useOfficeApi()
       const floorId = context.workspaceId
       try {
         if (this.pendingAutoConfirmAll) {
-          const eligible = this.zones.filter(canConfirm)
-          if (eligible.length && this.zones.every(zone => !zoneLayoutProblem(zone))) {
+          const pending = this.zones.filter(zone => zone.reviewConfirmation?.status !== 'CONFIRMED')
+          const eligible = pending.filter(canConfirm)
+          // 批量接口会处理所有待复核空间；只要任一待复核空间非空，就降级为逐空间处理空空间。
+          if (eligible.length && eligible.length === pending.length && this.zones.every(zone => !zoneLayoutProblem(zone))) {
             const result = await api.confirmAllSpaceReviews(revision, floorId, 'SYSTEM_AUTO')
             if (!isCurrent()) return revision
             this.applySpaceReviewBatch(result, 'SYSTEM_AUTO')
@@ -1995,7 +2002,7 @@ export const useOfficeStore = defineStore('office', {
             this.saveLocal()
             return this.canvasRevision
           }
-          // 部分空间无法通过本地约束核验时，仍可分别处理其余空间。
+          // 非空或局部约束未通过的空间保留人工复核，只自动处理完全为空的空间。
           this.pendingAutoConfirmAll = false
           this.pendingAutoConfirmZoneIds = eligible.map(zone => zone.id)
         }
