@@ -129,24 +129,6 @@ function startConstraint(kind: 'COLUMN' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLAC
   tool.value = 'constraints-' + kind
   openPopover.value = null
 }
-const measureHintVisible = ref(false)
-let measureHintTimer: ReturnType<typeof setTimeout> | undefined
-function showMeasureHint() {
-  measureHintVisible.value = true
-  if (measureHintTimer) clearTimeout(measureHintTimer)
-  measureHintTimer = setTimeout(() => {
-    measureHintVisible.value = false
-    measureHintTimer = undefined
-  }, 3000)
-}
-function toggleMeasureLink() {
-  measureLinkActive.value = !measureLinkActive.value
-  if (measureLinkActive.value) { showUnderlay.value = true; tool.value = 'select' }
-  showMeasureHint()
-}
-onBeforeUnmount(() => {
-  if (measureHintTimer) clearTimeout(measureHintTimer)
-})
 /** GEOM-016 布置区绘制入口：矩形/椭圆拖绘或逐点多边形，绘制提交走 store.saveZoneLayoutRegion。 */
 function startRegionTool(shape: 'rect' | 'ellipse' | 'poly') {
   if (props.readOnly) return
@@ -221,26 +203,7 @@ const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
         <OfficeCanvasSpaceAnnotationPopovers v-if="openPopover === 'channels'" open-popover="channels" :zone="zone" :read-only="props.readOnly" @close="openPopover = null" />
       </template>
       <template #extras>
-        <button type="button" class="flex flex-none flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] leading-[1.2] transition"
-          :class="openPopover === 'floorReferences' ? 'bg-accent-tint text-accent-ink font-semibold' : 'text-[rgb(100,106,115)] hover:bg-accent-tint'"
-          data-testid="toolbar-floor-references" :aria-expanded="openPopover === 'floorReferences'" aria-label="当前楼层参考图列表"
-          @click="togglePopover('floorReferences')">
-          <span>参考图</span>
-          <AppIcon name="reference" size="5" />
-        </button>
-        <button class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': showDimensions }"
-          :aria-pressed="showDimensions" aria-label="尺寸标注" @click="showDimensions = !showDimensions">尺寸</button>
-        <div class="relative">
-          <button class="px-2 py-1.5 rounded-none text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': measureLinkActive }"
-            :aria-pressed="measureLinkActive" :aria-describedby="measureHintVisible ? 'measure-toolbar-hint' : undefined" aria-label="测距" @click="toggleMeasureLink">测距</button>
-          <p v-if="measureHintVisible" id="measure-toolbar-hint" role="tooltip" data-testid="measure-toolbar-hint"
-            class="pointer-events-none absolute right-0 top-full z-40 mt-1 w-72 border border-line bg-white px-2.5 py-2 text-[11px] leading-relaxed text-muted shadow-sm">
-            点两个物体测最短净距，或点底图两点量尺寸；移动时显示轨迹与横纵辅助线，靠近轴线自动吸附；Esc 退出
-          </p>
-        </div>
         <button v-if="!props.previewInFooter" class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
-        <button class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" aria-label="旋转场景视图" title="顺时针旋转视图 90°，不改变排版" @click="emit('rotate', 90)">↻ {{ props.viewRotation || 0 }}°</button>
-        <button v-if="props.viewRotation" class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" aria-label="复位场景视图" @click="emit('rotate', -props.viewRotation)">复位</button>
         <template v-if="!props.previewInFooter">
           <button type="button" class="flex flex-none flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] leading-[1.2] text-[rgb(100,106,115)] hover:bg-accent-tint" @click="emit('whiteModel')"><span>3D 白模</span><AppIcon name="cube" size="5" /></button>
           <button type="button" class="flex flex-none flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] leading-[1.2] text-[rgb(100,106,115)] hover:bg-accent-tint" @click="emit('render')"><span>AI 效果图</span><AppIcon name="reference" size="5" /></button>
