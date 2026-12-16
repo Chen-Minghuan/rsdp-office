@@ -5,8 +5,10 @@ import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { productSchemeRoute, projectDrawingRoute } from '~/utils/projectBenchRoutes'
 import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
 import SpaceReviewFacilityDialog from './SpaceReviewFacilityDialog.vue'
+import SpaceReviewOverlapDialog from './SpaceReviewOverlapDialog.vue'
 import { modifiedSpacesWithFacilities, spaceReviewFacilitySummary } from '~/utils/spaceReviewFacilities'
-import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneReviewMessage } from '~/utils/spatial/review'
+import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneOverlapPairs, zoneReviewMessage } from '~/utils/spatial/review'
+import type { ZoneOverlapPair } from '~/utils/spatial/review'
 import { formatConfirmAllReviewMessage } from '~/utils/spaceReviewMessage'
 import { fitCameraToBoundsBySystem, toScreen } from '~/utils/spatial/camera'
 import { CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
@@ -162,12 +164,50 @@ function onTemplateWorkbench() {
 const advancingLayout = ref(false)
 const confirmingAll = ref(false)
 const confirmingReviewId = ref<string | null>(null)
+const overlapDialogOpen = ref(false)
+const overlapPairs = ref<ZoneOverlapPair[]>([])
+/** 重叠无法通过撤回或清空单个空间的设施消除：先给出定位指引，不进入保存与设施弹窗。 */
+function showOverlapGuidance(pairs = zoneOverlapPairs(store.zones)) {
+  if (!pairs.length) return false
+  overlapPairs.value = pairs
+  overlapDialogOpen.value = true
+  return true
+}
+function closeOverlapGuidance() {
+  overlapDialogOpen.value = false
+  overlapPairs.value = []
+}
+/** 选中目标空间并把相机同时框住重叠双方，关闭弹窗让用户直接调整轮廓。 */
+function locateOverlapSpace(payload: { zoneId: string; otherId: string }) {
+  const target = store.zones.find(zone => zone.id === payload.zoneId)
+  const other = store.zones.find(zone => zone.id === payload.otherId)
+  closeOverlapGuidance()
+  if (!target) return
+  selectedId.value = target.id
+  focusedZoneId.value = null
+  tool.value = 'select'
+  nextTick(() => {
+    const boxes = [target, other].flatMap(zone => zone ? [polygonBounds(geometryForZone(zone))] : [])
+    if (!boxes.length) return
+    const bounds = {
+      minX: Math.min(...boxes.map(box => box.minX)), minY: Math.min(...boxes.map(box => box.minY)),
+      maxX: Math.max(...boxes.map(box => box.maxX)), maxY: Math.max(...boxes.map(box => box.maxY)),
+    }
+    const padding = Math.max(600, Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY) * 0.12)
+    camera.value = fitCameraToBoundsBySystem({ minX: bounds.minX - padding, minY: bounds.minY - padding, maxX: bounds.maxX + padding, maxY: bounds.maxY + padding },
+      viewport.value.width, viewport.value.height, scene.value.workingCoordinateSystem, viewport.value.width > 800 ? 72 : 50)
+    fittedZoom.value = camera.value.zoom
+    cameraTouched.value = true
+  })
+}
 let reviewContextVersion = 0
 watch([() => router.currentRoute.value.fullPath, () => workspace.currentFloorId, () => store.workspaceId, () => store.schemeToken, storageScope, readOnly], () => {
   reviewContextVersion++
   advancingLayout.value = false
   confirmingAll.value = false
   confirmingReviewId.value = null
+  overlapDialogOpen.value = false
+  overlapPairs.value = []
   notifyService.dismissScope('space-review')
 }, { flush: 'sync' })
 onBeforeUnmount(() => {
@@ -192,6 +232,7 @@ async function onAdvanceLayout() {
   if (advancingLayout.value || confirmingAll.value || confirmingReviewId.value) return
   if (advanceBlocker.value) { notify(advanceBlocker.value, { type: 'warning' }); return }
   if (readOnly.value) { advance(); return }
+  if (showOverlapGuidance()) return
 
   const context = reviewContextVersion
   const geometry = advanceGeometrySnapshot()
@@ -304,6 +345,13 @@ function settleFacilityReview(zoneId: string) {
 }
 /** 每个空间处理后重新计算阻断项；全部解决才继续原一键复核请求。 */
 async function continueAfterFacilityAction() {
+  // 撤回快照可能恢复出与邻室的重叠；先回到几何指引，再谈剩余设施。
+  if (showOverlapGuidance()) {
+    facilityReviewOpen.value = false
+    facilityReviewZoneIds.value = []
+    facilityReviewErrors.value = {}
+    return
+  }
   facilityReviewZoneIds.value = modifiedSpacesWithFacilities(store.zones, store.objects, store.cart).map(item => item.zone.id)
   if (facilityReviewZoneIds.value.length) return
   facilityReviewOpen.value = false
@@ -341,6 +389,7 @@ async function clearFacilitySpace(zoneId: string) {
 }
 async function confirmAllReviews() {
   if (readOnly.value || reviewActionBlocked.value) return
+  if (showOverlapGuidance()) return
   const context = reviewContextVersion
   confirmingAll.value = true
   try {
@@ -1251,6 +1300,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
         </div>
       </aside>
     </div>
+    <SpaceReviewOverlapDialog v-if="overlapDialogOpen" :pairs="overlapPairs" @close="closeOverlapGuidance" @locate="locateOverlapSpace" />
     <SpaceReviewFacilityDialog v-if="facilityReviewOpen" :items="facilityReviewItems" :busy-zone-id="facilityReviewBusy"
       :uncertain-zone-ids="facilityReviewUncertain" :errors="facilityReviewErrors"
       @close="closeFacilityReview" @revert="revertFacilitySpace" @clear="clearFacilitySpace" />

@@ -1,5 +1,6 @@
 import type { CartItem, OfficeObject, SpaceReviewGeometrySnapshot, ZoneObject } from '~/types/office'
 import type { SpatialObstacleKind } from '~/types/spatial'
+import { zoneOverlapPairs } from '~/utils/spatial/review'
 
 export interface SpaceReviewFacilityGroup {
   key: string
@@ -51,9 +52,14 @@ export function spaceReviewFacilitySummary(zone: ZoneObject, objects: OfficeObje
   }
 }
 
-/** 只有服务端已判定复核失效、且仍含设施或购物车商品的空间才需要额外处理。 */
+/**
+ * 只有服务端已判定复核失效、且仍含设施或购物车商品的空间才需要额外处理。
+ * 当前仍与其他空间重叠的失效空间不列入：邻室重叠导致其不能通过复核，撤回或清空本空间都不能消除重叠，
+ * 应先由重叠指引调整轮廓；重叠消除后保存时，未改动几何的空间会由服务端自动恢复确认。
+ */
 export function modifiedSpacesWithFacilities(zones: ZoneObject[], objects: OfficeObject[], cart: CartItem[]) {
-  return zones.filter(zone => zone.reviewConfirmation?.status === 'STALE')
+  const overlapping = new Set(zoneOverlapPairs(zones).flatMap(pair => [pair.first.id, pair.second.id]))
+  return zones.filter(zone => zone.reviewConfirmation?.status === 'STALE' && !overlapping.has(zone.id))
     .map(zone => spaceReviewFacilitySummary(zone, objects, cart))
     .filter(summary => summary.groups.length > 0)
 }

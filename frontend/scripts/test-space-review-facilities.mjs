@@ -19,18 +19,19 @@ async function load(path) {
 }
 
 const { applyConfirmedSpaceGeometry, modifiedSpacesWithFacilities, spaceReviewFacilitySummary } = await import(await load(new URL('../app/utils/spaceReviewFacilities.ts', import.meta.url)))
-const zone = (id, status = 'STALE') => ({
-  id, kind: 'zone', name: id, x: 0, y: 0, w: 6000, h: 4000,
-  polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]],
+const { zoneOverlapPairs } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
+const zone = (id, status = 'STALE', offset = 0) => ({
+  id, kind: 'zone', name: id, x: offset, y: 0, w: 6000, h: 4000,
+  polygon: [[offset, 0], [offset + 6000, 0], [offset + 6000, 4000], [offset, 4000]],
   reviewUnit: 'mm', reviewConfirmation: { status, confirmedGeometry: { id } },
 })
 const cartLine = (id, zoneId) => ({ id, zoneId, zoneName: zoneId, productId: 'P1', qty: 2 })
 
 // 1. 只有 STALE 且存在设施才阻断；CONFIRMED 带设施和 STALE 空空间都继续原流程。
 {
-  const confirmed = zone('CONFIRMED', 'CONFIRMED')
-  const staleEmpty = zone('EMPTY')
-  const staleBusy = zone('BUSY')
+  const confirmed = zone('CONFIRMED', 'CONFIRMED', 0)
+  const staleEmpty = zone('EMPTY', 'STALE', 10000)
+  const staleBusy = zone('BUSY', 'STALE', 20000)
   const objects = [confirmed, staleEmpty, staleBusy,
     { id: 'F1', kind: 'furniture', zoneId: 'CONFIRMED', productId: 'P1' },
     { id: 'F2', kind: 'furniture', zoneId: 'BUSY', productId: '' }]
@@ -96,4 +97,24 @@ const cartLine = (id, zoneId) => ({ id, zoneId, zoneName: zoneId, productId: 'P1
   assert.equal(target.facilities[0].facilityId, 'KEEP-FACILITY')
 }
 
-console.log('test-space-review-facilities: all 4 cases passed')
+// 5. 空房间移入有家具的邻室：两边都 STALE，但重叠中的空间不进入设施清单，只给出重叠对；共用边不算重叠。
+{
+  const movedEmpty = zone('A', 'STALE', 31000)
+  const neighbor = zone('B', 'STALE', 34000)
+  const objects = [{ id: 'FB', kind: 'furniture', zoneId: 'B', productId: 'P1' }]
+  const cart = [cartLine('LB', 'B')]
+  assert.deepEqual(zoneOverlapPairs([movedEmpty, neighbor]).map(pair => [pair.first.id, pair.second.id]), [['A', 'B']])
+  assert.deepEqual(modifiedSpacesWithFacilities([movedEmpty, neighbor], objects, cart), [], '重叠导致的失效不得提供清空或撤回')
+
+  // 共用边（零面积交集）和小容差接触都合法，不触发重叠指引。
+  const adjacent = zone('A', 'STALE', 28000)
+  assert.deepEqual(zoneOverlapPairs([adjacent, neighbor]), [])
+  const withinTolerance = zone('A', 'STALE', 28010)
+  assert.deepEqual(zoneOverlapPairs([withinTolerance, neighbor]), [], '1% 容差内的接触不阻断复核')
+  const clearlyOverlapping = zone('A', 'STALE', 28300)
+  assert.equal(zoneOverlapPairs([clearlyOverlapping, neighbor]).length, 1)
+  // 离开重叠后，设施门禁仍只依据服务端给出的 STALE 状态决定是否列出。
+  assert.deepEqual(modifiedSpacesWithFacilities([adjacent, neighbor], objects, cart).map(item => item.zone.id), ['B'])
+}
+
+console.log('test-space-review-facilities: all 5 cases passed')

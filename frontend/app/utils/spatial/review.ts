@@ -133,6 +133,22 @@ export function ringIntersectionArea(a: Array<[number, number]>, b: Array<[numbe
 }
 
 /** Per-space geometry, obstacle, or cross-zone overlap errors (independent of global scale calibration). */
+export interface ZoneOverlapPair {
+  first: ZoneObject
+  second: ZoneObject
+}
+
+/** 当前画布中所有超出容差的跨空间重叠对；服务端仍会在复核签发时重新裁决。 */
+export function zoneOverlapPairs(zones: ZoneObject[]): ZoneOverlapPair[] {
+  const pairs: ZoneOverlapPair[] = []
+  for (let i = 0; i < zones.length; i++) {
+    for (let j = i + 1; j < zones.length; j++) {
+      if (crossZoneOverlapBeyondTolerance(zones[i]!, zones[j]!)) pairs.push({ first: zones[i]!, second: zones[j]! })
+    }
+  }
+  return pairs
+}
+
 export function zoneGeometryProblem(zone: ZoneObject, zones?: ZoneObject[]): string | null {
   const problem = ringProblem(zoneRing(zone))
   if (problem) return problem
