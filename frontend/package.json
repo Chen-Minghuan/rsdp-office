@@ -61,6 +61,7 @@
     "test:layout-channels": "node scripts/test-layout-channels.mjs",
     "test:space-boolean": "node scripts/test-space-boolean.mjs",
     "test:layout-regions": "node scripts/test-layout-regions.mjs",
+    "test:bubble-contour": "node scripts/test-bubble-contour.mjs",
     "test:layout-facilities": "node scripts/test-layout-facilities.mjs",
     "test:obstacle-window": "node scripts/test-obstacle-window.mjs",
     "test:mixed-layout": "node scripts/test-mixed-layout.mjs",

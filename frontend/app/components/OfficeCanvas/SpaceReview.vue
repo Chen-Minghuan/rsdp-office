@@ -11,7 +11,7 @@ import type { SpaceToolbarToolState } from '~/types/spaceToolbar'
 import type { CameraTransform } from '~/utils/spatial/camera'
 import type { FloorPlanDrawingBounds } from '~/types/floorPlan'
 import type { ZoneObject } from '~/types/office'
-import { snapPointToAxisGuides, transformContour } from '~/utils/spatial/contourTransform'
+import { snapPointToAxisGuides, transformContour, scaleRectangleContourUniform } from '~/utils/spatial/contourTransform'
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { ZONE_TYPES } from '~/utils/sample'
@@ -38,7 +38,7 @@ const viewport = ref({ width: 0, height: 0 }), fittedZoom = ref(1)
 const pixelBounds = ref<FloorPlanDrawingBounds | null>(null)
 const calibrating = ref(false), calibrationPoints = ref<Array<{ x: number; y: number }>>([])
 const calibrationLength = ref(1200), calibrationInput = ref<HTMLInputElement | null>(null)
-const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean } | null>(null)
+const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean; uniformScale?: boolean } | null>(null)
 const selectedVertex = ref<{ zoneId: string; index: number } | null>(null)
 const axisGuides = ref<AxisGuides | null>(null)
 const keepAspect = ref(false)
@@ -53,6 +53,8 @@ function onRotateBlur() { rotateDirty.value = false }
 // Stays false while the camera is only auto-fitted; manual pan/zoom disables resize refit.
 const cameraTouched = ref(false)
 const shiftPressed = ref(false)
+const scaleModifierPressed = ref(false)
+const scalePointer = ref<ContourPoint | null>(null)
 const tracing = ref<{ zoneId: string; points: Array<{ x: number; y: number }> } | null>(null)
 const sketching = ref<{ points: Array<{ x: number; y: number }> } | null>(null)
 const renamingId = ref<string | null>(null), renameDraft = ref('')
@@ -415,6 +417,25 @@ const originalGeometries = computed(() => !showOriginal.value ? [] : store.zones
 })))
 const scaleWidth = computed(() => 2000 * camera.value.zoom)
 const zoomPercent = computed(() => Math.round(camera.value.zoom / fittedZoom.value * 100))
+const scaleDragHint = computed(() => {
+  const draft = drag.value
+  if (!draft?.uniformScale || !draft.initial || !scalePointer.value || !calibrated.value) return null
+  const initial = draft.initial, current = draft.polygon
+  if (initial.length !== 4 || current.length !== 4) return null
+  const length = (ring: Array<[number, number]>, index: number) => Math.hypot(ring[(index + 1) % 4]![0] - ring[index]![0], ring[(index + 1) % 4]![1] - ring[index]![1])
+  const initialWidth = length(initial, 0)
+  if (!(initialWidth > 0)) return null
+  const percent = Math.round(length(current, 0) / initialWidth * 100)
+  const screen = toScreen(scalePointer.value, scene.value.workingCoordinateSystem, camera.value)
+  return {
+    text: `等比缩放 ${percent}% · ${Math.round(length(current, 0)).toLocaleString()} × ${Math.round(length(current, 1)).toLocaleString()} mm`,
+    style: {
+      left: Math.max(8, Math.min(screen.x + 16, Math.max(8, viewport.value.width - 270))) + 'px',
+      top: Math.max(8, Math.min(screen.y + 16, Math.max(8, viewport.value.height - 58))) + 'px',
+    },
+  }
+})
+const scaleOriginalRing = computed(() => drag.value?.uniformScale ? drag.value.initial || null : null)
 
 watch(tool, value => {
   labelEditing.value = false
@@ -513,6 +534,7 @@ function cancelBoolean() {
 }
 function exitEditMode() {
   drag.value = null
+  scalePointer.value = null
   selectedVertex.value = null
   axisGuides.value = null
   rotateDirty.value = false
@@ -657,7 +679,10 @@ function applyCalibrationInput() {
 }
 
 function pointerDown(point: { x: number; y: number }) {
-  if (drag.value && !drag.value.operation && drag.value.index >= 0 && !drag.value.start) drag.value.start = { ...point }
+  if (drag.value && !drag.value.operation && drag.value.index >= 0 && !drag.value.start) {
+    drag.value.start = { x: point.x, y: drag.value.uniformScale && calibrated.value ? -point.y : point.y }
+    if (drag.value.uniformScale) scalePointer.value = { ...point }
+  }
   discardRotatePreview()
   labelEditing.value = false
   if (sketching.value && sketchShape.value !== 'poly') {
@@ -670,6 +695,9 @@ function pointerDown(point: { x: number; y: number }) {
     return
   }
   if (calibrating.value && calibrationPoints.value.length < 2) calibrationPoints.value.push(point)
+}
+function blankPointerDown() {
+  if (tool.value === 'edit' && !tracing.value && !drag.value) exitEditMode()
 }
 function startTrace() {
   if (readOnly.value || !selected.value) return
@@ -833,6 +861,7 @@ function insertVertex(zoneId: string, index: number) {
 }
 function traceKey(event: KeyboardEvent) {
   shiftPressed.value = event.shiftKey
+  scaleModifierPressed.value = event.ctrlKey || event.metaKey
   // 模板等弹层打开时不响应画布快捷键，避免在弹层内撤销或删除底层空间。
   if (event.defaultPrevented || document.querySelector('[aria-modal="true"], dialog:modal')) return
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
@@ -862,6 +891,7 @@ function traceKey(event: KeyboardEvent) {
   if (event.key === 'Escape' && drag.value) {
     event.preventDefault()
     drag.value = null
+    scalePointer.value = null
     selectedVertex.value = null
     axisGuides.value = null
     notify('已取消本次轮廓调整')
@@ -880,8 +910,8 @@ function traceKey(event: KeyboardEvent) {
     } else deleteSelectedSpace()
   }
 }
-function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey }
-function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; labelEditing.value = false; shiftPressed.value = false; temporaryPanning.value = false }
+function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey; scaleModifierPressed.value = event.ctrlKey || event.metaKey }
+function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; labelEditing.value = false; shiftPressed.value = false; scaleModifierPressed.value = false; scalePointer.value = null; temporaryPanning.value = false }
 function startTransform(zoneId: string, operation: ContourOperation, point: ContourPoint) {
   if (readOnly.value || calibrating.value || tracing.value || sketching.value) return
   selectedVertex.value = null
@@ -892,7 +922,7 @@ function startTransform(zoneId: string, operation: ContourOperation, point: Cont
   const polygon = zone.polygon.map(([x, y]): [number, number] => [x, y])
   drag.value = { zoneId, index: -1, polygon, initial: polygon, operation, start: { x: point.x, y: calibrated.value ? -point.y : point.y } }
 }
-function selectVertex(zoneId: string, vertexId: string) {
+function selectVertex(zoneId: string, vertexId: string, modifiers?: { uniformScale?: boolean }) {
   if (readOnly.value || calibrating.value || tool.value === 'pan') return
   const zone = store.zones.find(item => item.id === zoneId)
   if (!zone?.polygon) return
@@ -900,7 +930,19 @@ function selectVertex(zoneId: string, vertexId: string) {
   if (index >= 0) {
     selectedVertex.value = { zoneId, index }
     axisGuides.value = null
-    drag.value = { zoneId, index, polygon: zone.polygon.map(([x, y]) => [x, y]) }
+    const polygon = zone.polygon.map(([x, y]): [number, number] => [x, y])
+    if (modifiers?.uniformScale) {
+      const rectangle = scene.value.spaces.find(space => space.spaceId === zoneId)?.rectangleFrame
+      if (!rectangle) {
+        drag.value = null
+        notify('仅矩形角点支持 Ctrl / ⌘ 等比缩放', { type: 'info' })
+        return
+      }
+      drag.value = { zoneId, index, polygon, initial: polygon.map(([x, y]): [number, number] => [x, y]), uniformScale: true }
+      scalePointer.value = null
+      return
+    }
+    drag.value = { zoneId, index, polygon }
   }
 }
 function pointerMove(point: { x: number; y: number }) {
@@ -919,7 +961,11 @@ function pointerMove(point: { x: number; y: number }) {
     }
   }
   let current = { x: point.x, y: calibrated.value ? -point.y : point.y }
-  if (draft.operation && draft.start && draft.initial) {
+  if (draft.uniformScale && draft.start && draft.initial) {
+    scalePointer.value = { ...point }
+    const scaled = scaleRectangleContourUniform(draft.initial, draft.index, draft.start, current)
+    if (scaled) draft.polygon = scaled
+  } else if (draft.operation && draft.start && draft.initial) {
     if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < 3) {
       draft.polygon = draft.initial.map(([x, y]) => [x, y])
     } else draft.polygon = transformContour(draft.initial, draft.operation, draft.start, current, keepAspect.value || shiftPressed.value)
@@ -935,6 +981,7 @@ function pointerMove(point: { x: number; y: number }) {
   }
 }
 function pointerUp() {
+  scalePointer.value = null
   axisGuides.value = null
   if (sketchDrag.value) {
     const draft = sketchDrag.value
@@ -1178,11 +1225,15 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
           </div>
           <span v-if="isExample" class="example-label">界面示例 · 演示几何</span>
           <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :problem-space-ids="problemSpaceIds"
-            :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching" :axis-guides="axisGuides" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview"
+            :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching" :axis-guides="axisGuides" :scale-modifier-active="tool === 'edit' && (scaleModifierPressed || !!drag?.uniformScale)" :contour-original="scaleOriginalRing" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay || comparingOriginal" :show-outline="showOutline && !comparingOriginal"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="comparingOriginal ? [] : originalGeometries"
             @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
-            @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" />
+            @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @blank-pointer-down="blankPointerDown" />
+          <div v-if="scaleDragHint" class="pointer-events-none absolute z-30 border border-line bg-white/95 px-2 py-1.5 text-[11px] text-[#4f493f] shadow-panel" :style="scaleDragHint.style" data-testid="contour-scale-hint">
+            <div>{{ scaleDragHint.text }}</div>
+            <div class="mt-0.5 text-[10px] text-muted">Esc 取消本次拖拽</div>
+          </div>
           <NotifyHost :scope-ids="['space-review']" placement="canvas-center" />
           <div v-if="!imageReady && !sketching && (store.floorPlan || !zones.length)" class="missing-source-note">
             <template v-if="!store.floorPlan">

@@ -29,6 +29,8 @@ const props = withDefaults(defineProps<{
   tracePoints?: Array<{ x: number; y: number }>
   interactionActive?: boolean
   axisGuides?: AxisGuides | null
+  scaleModifierActive?: boolean
+  contourOriginal?: Array<[number, number]> | null
   obstacleEditing?: boolean
   problemSpaceIds?: string[]
 }>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true, problemSpaceIds: () => [] })
@@ -38,7 +40,8 @@ const emit = defineEmits<{
   (e: 'spaceLabel', spaceId: string): void
   (e: 'selectObstacle', id: string | null): void
   (e: 'obstacleTransformStart', id: string, handle: string, point: { x: number; y: number }): void
-  (e: 'selectVertex', spaceId: string, vertexId: string): void
+  (e: 'selectVertex', spaceId: string, vertexId: string, modifiers: { uniformScale: boolean }): void
+  (e: 'blankPointerDown'): void
   (e: 'insertVertex', spaceId: string, edgeIndex: number): void
   (e: 'transformStart', spaceId: string, operation: ContourOperation, point: { x: number; y: number }): void
   (e: 'pointerCancel'): void
@@ -160,11 +163,22 @@ function edgeTransform(space: SpatialSpace, index: number) {
   const point = pointToSvg({ x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 })
   return 'translate(' + point.x + ',' + point.y + ')'
 }
-function originalPath(geometry: SpatialGeometry) {
-  return geometry.outer.map((point, index) => {
+function vertexCursor(space: SpatialSpace, index: number) {
+  if (!props.scaleModifierActive || !space.rectangleFrame || space.designGeometry.outer.length !== 4) return 'move'
+  const point = space.designGeometry.outer[index]!
+  const anchor = space.designGeometry.outer[(index + 2) % 4]!
+  const a = pointToSvg({ x: anchor[0], y: anchor[1] }), b = pointToSvg({ x: point[0], y: point[1] })
+  return (b.x - a.x) * (b.y - a.y) >= 0 ? 'nwse-resize' : 'nesw-resize'
+}
+function ringPath(ring: Array<[number, number]>) {
+  return ring.map((point, index) => {
     const screen = pointToSvg({ x: point[0], y: point[1] })
     return (index ? 'L' : 'M') + screen.x + ',' + screen.y
   }).join(' ') + 'Z'
+}
+const contourOriginalPath = computed(() => props.contourOriginal?.length ? ringPath(props.contourOriginal) : '')
+function originalPath(geometry: SpatialGeometry) {
+  return ringPath(geometry.outer)
 }
 function underlayTransform(): string {
   const underlay = props.scene?.underlays?.[0]
@@ -213,12 +227,13 @@ function onPointerDown(event: PointerEvent) {
     emit('selectSpace', spaceId)
     if (props.tool === 'select') emit('transformStart', spaceId, handle || 'move', svgToPoint(screen))
     else if (props.tool === 'edit') {
-      if (vertexId) emit('selectVertex', spaceId, vertexId)
+      if (vertexId) emit('selectVertex', spaceId, vertexId, { uniformScale: event.ctrlKey || event.metaKey })
       else if (edgeIndex !== null) emit('insertVertex', spaceId, Number(edgeIndex))
       else if (boundaryEdge !== null) emit('transformStart', spaceId, { edge: Number(boundaryEdge) }, svgToPoint(screen))
     }
   }
   emit('pointerDown', svgToPoint(screen))
+  if (!spaceId && !obstacleId && !props.pointerInSourceCoordinates) emit('blankPointerDown')
 }
 function onPointerMove(event: PointerEvent) {
   if (!drag.value || !svgRef.value || drag.value.pointerId !== event.pointerId) return
@@ -351,6 +366,9 @@ onBeforeUnmount(() => {
         <rect v-for="[name, x, y, cursor] in selectionFrame.handles" :key="name" :x="x - 5" :y="y - 5" width="10" height="10" rx="1"
           :data-resize-handle="name" :style="{ cursor }" fill="white" :stroke="isProblemSpace(selected.spaceId) ? SPACE_ERROR_COLOR.stroke : 'var(--color-accent)'" stroke-width="1.8"><title>拖动缩放空间</title></rect>
       </g>
+      <g v-if="contourOriginalPath" data-layer="contour-scale-original" data-testid="contour-scale-original" pointer-events="none">
+        <path :d="contourOriginalPath" fill="none" stroke="#8d8a80" stroke-width="1.5" stroke-dasharray="5 4" />
+      </g>
       <g v-if="axisGuides && (axisGuides.x !== null || axisGuides.y !== null)" data-layer="axis-guides" pointer-events="none" stroke="var(--color-accent)" stroke-width="1" stroke-dasharray="5 4" opacity="0.6">
         <line v-if="axisGuides.x !== null" data-axis-guide="x" :x1="verticalGuideX(axisGuides.x)" :x2="verticalGuideX(axisGuides.x)" y1="-100000" y2="100000" />
         <line v-if="axisGuides.y !== null" data-axis-guide="y" :y1="horizontalGuideY(axisGuides.y)" :y2="horizontalGuideY(axisGuides.y)" x1="-100000" x2="100000" />
@@ -386,7 +404,13 @@ onBeforeUnmount(() => {
         </g>
         <rect v-for="(point, index) in editingSpace.designGeometry.outer" :key="editingSpace.designGeometry.outerVertexIds[index]"
           :x="pointToSvg({ x: point[0], y: point[1] }).x - 4" :y="pointToSvg({ x: point[0], y: point[1] }).y - 4" width="8" height="8"
-          :data-vertex-id="editingSpace.designGeometry.outerVertexIds[index]" :fill="selectedVertexId === editingSpace.designGeometry.outerVertexIds[index] ? 'var(--color-accent)' : '#fff'" stroke="var(--color-accent)" stroke-width="1.8" class="cursor-move" />
+          :data-vertex-id="editingSpace.designGeometry.outerVertexIds[index]"
+          :data-scale-corner="scaleModifierActive && editingSpace.rectangleFrame ? 'true' : undefined"
+          :fill="selectedVertexId === editingSpace.designGeometry.outerVertexIds[index] || (scaleModifierActive && editingSpace.rectangleFrame) ? 'var(--color-accent)' : '#fff'"
+          :fill-opacity="scaleModifierActive && editingSpace.rectangleFrame && selectedVertexId !== editingSpace.designGeometry.outerVertexIds[index] ? 0.35 : 1"
+          stroke="var(--color-accent)" stroke-width="1.8" :style="{ cursor: vertexCursor(editingSpace, index) }">
+          <title>拖动：微调顶点位置&#10;Ctrl + 拖动：等比缩放</title>
+        </rect>
       </g>
       <g v-if="pointerInSourceCoordinates && calibrationPoints?.length">
         <circle v-for="(point, index) in calibrationPoints" :key="index" :cx="pointToSvg(point).x" :cy="pointToSvg(point).y" r="5" fill="#b18452" stroke="#fff" stroke-width="2" />

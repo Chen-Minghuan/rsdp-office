@@ -130,8 +130,8 @@ function startConstraint(kind: 'COLUMN' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLAC
   tool.value = 'constraints-' + kind
   openPopover.value = null
 }
-/** GEOM-016 布置区绘制入口：矩形拖绘或逐点多边形，绘制提交走 store.saveZoneLayoutRegion。 */
-function startRegionTool(shape: 'rect' | 'poly') {
+/** GEOM-016 泡泡图绘制入口：三种标准形状拖绘，多边形沿用逐点取点。 */
+function startRegionTool(shape: 'rect' | 'roundedRect' | 'circle' | 'poly') {
   if (props.readOnly) return
   tool.value = 'region-' + shape
   openPopover.value = null
@@ -299,9 +299,19 @@ const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
     </div>
     <div v-if="openPopover === 'regions' && zone" class="absolute left-56 top-full z-30 w-52 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="region-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">泡泡图</strong>
-      <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="region-tool-rect" @click="startRegionTool('rect')">矩形泡泡图</button>
-      <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="region-tool-poly" @click="startRegionTool('poly')">多边形泡泡图</button>
-      <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">泡泡图用于可视化布置，不限制家具可排范围。多边形逐点绘制，Enter 或双击结束，Esc 取消。列表与开关在画布左下角面板。</p>
+      <button class="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="region-tool-rect" @click="startRegionTool('rect')">
+        <svg viewBox="0 0 20 20" class="h-4 w-4 flex-none" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="5" width="14" height="10" /></svg>矩形
+      </button>
+      <button class="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="region-tool-roundedRect" @click="startRegionTool('roundedRect')">
+        <svg viewBox="0 0 20 20" class="h-4 w-4 flex-none" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="5" width="14" height="10" rx="3" /></svg>圆角矩形
+      </button>
+      <button class="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="region-tool-circle" @click="startRegionTool('circle')">
+        <svg viewBox="0 0 20 20" class="h-4 w-4 flex-none" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10" cy="10" r="6" /></svg>圆形
+      </button>
+      <button class="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="region-tool-poly" @click="startRegionTool('poly')">
+        <svg viewBox="0 0 20 20" class="h-4 w-4 flex-none" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 15 7 5l6 2 4 8Z" /></svg>多边形逐点绘制
+      </button>
+      <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">标准形状拖出范围，圆形始终为正圆。多边形逐点绘制，Enter 或双击结束，Esc 取消。列表与开关在画布左下角面板。</p>
     </div>
     <div v-if="openPopover === 'facilities' && zone" class="absolute left-64 top-full z-30 w-72 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="facility-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">设施 / 点位标注</strong>
