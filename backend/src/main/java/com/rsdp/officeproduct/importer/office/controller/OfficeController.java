@@ -79,6 +79,12 @@ public class OfficeController {
         return Result.ok(officeService.saveCanvas(request));
     }
 
+    @PutMapping("/projects/{projectId}/canvas/cart-transaction")
+    public Result<CanvasCartTransaction.Result> saveCanvasAndCart(@PathVariable String projectId,
+                                                                @RequestBody CanvasCartTransaction request) {
+        return Result.ok(officeService.saveCanvasAndCart(projectId, request));
+    }
+
     @PutMapping("/floors/{floorId}/spaces/{zoneId}/customer-comment")
     public Result<CanvasDto> saveCustomerComment(@PathVariable String floorId, @PathVariable String zoneId,
                                                   @RequestBody SaveCustomerCommentRequest request) {

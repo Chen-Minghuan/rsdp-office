@@ -52,7 +52,7 @@ import { mixedOfficeSeats, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
-import { planCartLineReduction } from '~/utils/cartLineReduction'
+import { planCartLineReduction, planZoneDeletion } from '~/utils/cartLineReduction'
 import { applyConfirmedSpaceGeometry, spaceHasReviewContent } from '~/utils/spaceReviewFacilities'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
@@ -91,6 +91,7 @@ const floorSyncQueues = new Map<string, Promise<void>>()
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 const cartLineIdAliases = new Map<string, string>()
 const catalogRequests = new WeakMap<object, symbol>()
+const canvasCartOperations = new WeakMap<object, Promise<boolean>>()
 
 function cancelScheduledPersist() {
   if (persistTimer) {
@@ -123,9 +124,10 @@ function canEditFloor(floorId: string) {
   return projectPermissionsFor(project, user.value?.userId).includes('EDIT')
 }
 
-function enqueueCartMutation(task: () => Promise<void>) {
-  cartMutationQueue = cartMutationQueue.catch(() => undefined).then(task)
-  return cartMutationQueue
+function enqueueCartMutation<T>(task: () => Promise<T>) {
+  const operation = cartMutationQueue.then(task)
+  cartMutationQueue = operation.then(() => undefined, () => undefined)
+  return operation
 }
 
 function currentCartLineId(id: string) {
@@ -186,6 +188,8 @@ interface OfficeState {
   objects: OfficeObject[]
   blank: boolean
   canvasRevision: number
+  savedCanvasRevision: number
+  canvasCartBusy: boolean
   schemeToken: string | null
   canvasMode: CanvasMode
   designZoneId: string | null
@@ -229,6 +233,8 @@ interface OfficeState {
 type CanvasHistorySnapshot = Pick<OfficeState, 'objects' | 'blank' | 'floorPlan' | 'spaceTemplate' | 'cart'> & {
   traceDrawingId?: string
   trace?: ProjectFile['trace']
+  spaceTemplateDirty?: boolean
+  atomicCart?: boolean
 }
 type CanvasSyncState = Pick<OfficeState, 'workspaceId' | 'schemeToken'>
 type CanvasSyncContext = CanvasSyncState & { storageScope: string }
@@ -265,12 +271,20 @@ function reviewGeometryKey(zones: ZoneObject[]) {
     zone.actualWidthMm, zone.actualDepthMm, zone.polygon, zone.x, zone.y, zone.w, zone.h]))
 }
 
-function pushCanvasHistory(stack: string[], state: OfficeState, traceDrawingId = state.files[0]?.drawingId) {
-  const { objects, blank, floorPlan, spaceTemplate, cart } = state
+function canvasHistorySnapshot(state: OfficeState, traceDrawingId = state.files[0]?.drawingId): CanvasHistorySnapshot {
+  const { objects, blank, floorPlan, spaceTemplate, spaceTemplateDirty, cart } = state
   const trace = state.files[0]?.trace
-  stack.push(JSON.stringify({ objects, blank, floorPlan: trace?.id === floorPlan?.analysisId ? null : floorPlan,
-    spaceTemplate, cart, traceDrawingId, trace }))
+  return { objects, blank, floorPlan: trace?.id === floorPlan?.analysisId ? null : floorPlan,
+    spaceTemplate, spaceTemplateDirty, cart, traceDrawingId, trace }
+}
+
+function pushHistorySnapshot(stack: string[], snapshot: CanvasHistorySnapshot) {
+  stack.push(JSON.stringify(snapshot))
   if (stack.length > CANVAS_HISTORY_LIMIT) stack.shift()
+}
+
+function pushCanvasHistory(stack: string[], state: OfficeState, traceDrawingId = state.files[0]?.drawingId) {
+  pushHistorySnapshot(stack, canvasHistorySnapshot(state, traceDrawingId))
 }
 
 function defaultState(): OfficeState {
@@ -280,6 +294,8 @@ function defaultState(): OfficeState {
     objects: [],
     blank: false,
     canvasRevision: 1,
+    savedCanvasRevision: 1,
+    canvasCartBusy: false,
     schemeToken: null,
     canvasMode: 'overview',
     designZoneId: null,
@@ -472,7 +488,7 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     } else if (workspaceId === LEGACY_WORKSPACE_ID && !authEnabled) {
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
-    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, ...rest } = parsed
+    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, savedCanvasRevision, canvasCartBusy, ...rest } = parsed
     return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, furnitureClipboard: null, channelClipboard: null, channelPlacement: null }
   } catch {
     return {}
@@ -612,6 +628,7 @@ export const useOfficeStore = defineStore('office', {
 
         this.apiReady = canvasResult.available
         const canvas = canvasResult.canvas
+        this.savedCanvasRevision = canvas?.revision ?? 1
         const schemeChanged = canvas != null && canvas.schemeToken !== this.schemeToken
         if (canvas && Array.isArray(canvas.objects) && (schemeChanged || canvas.revision >= this.canvasRevision)) {
           this.objects = canvas.objects
@@ -623,7 +640,7 @@ export const useOfficeStore = defineStore('office', {
           this.blank = canvas.blank
           this.syncState = 'saved'
         }
-        if (cart && (schemeChanged || cart.length || this.files[0]?.trace)) {
+        if (cart && (canvas || cart.length || this.files[0]?.trace)) {
           this.cart = cart
         }
         this.combos = SAMPLE_COMBOS
@@ -729,6 +746,7 @@ export const useOfficeStore = defineStore('office', {
 
     async activateFloor(workspaceId: string) {
       if (this.workspaceId === workspaceId && this.initialized) return
+      await canvasCartOperations.get(this)?.catch(() => undefined)
       const previous = canvasSyncContext(this)
       cancelScheduledPersist()
       this.saveLocal()
@@ -736,7 +754,9 @@ export const useOfficeStore = defineStore('office', {
         try {
           await enqueueFloorSync(floorSyncKey(previous.workspaceId, previous.storageScope), async () => {
             if (!canWriteCanvas(this, previous)) return
-            await useOfficeApi().saveCanvas(canvasSavePayload(this), previous.workspaceId)
+            if (!this.canvasCartBusy) {
+              await useOfficeApi().saveCanvas(canvasSavePayload(this), previous.workspaceId)
+            }
           })
         } catch { /* The floor-scoped local draft remains available when the remote save is unavailable. */ }
       }
@@ -747,7 +767,7 @@ export const useOfficeStore = defineStore('office', {
 
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
-      const { furniturePlacement, furnitureClipboard, channelClipboard, channelPlacement, syncState, syncError, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
+      const { furniturePlacement, furnitureClipboard, channelClipboard, channelPlacement, syncState, syncError, savedCanvasRevision, canvasCartBusy, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
       const trace = this.files[0]?.trace
       const payload = { ...persisted, floorPlan: trace?.id === this.floorPlan?.analysisId ? null : this.floorPlan, undoStack: [] }
       try {
@@ -770,6 +790,7 @@ export const useOfficeStore = defineStore('office', {
         if (!saved || !canWriteCanvas(this, context) || this.canvasRevision !== payload.revision) {
           throw new Error('当前画布已变化，请重试')
         }
+        this.savedCanvasRevision = saved.revision ?? payload.revision
         return { revision: payload.revision, schemeToken: context.schemeToken }
       })
     },
@@ -810,6 +831,7 @@ export const useOfficeStore = defineStore('office', {
           || (saved.revision !== baseCanvasRevision && saved.revision !== baseCanvasRevision + 1)) {
           throw new Error('当前画布已变化，请刷新后重试')
         }
+        this.savedCanvasRevision = saved.revision
         const hasCanvasEdits = hasCanvasDraft || this.canvasRevision !== localRevision || this.syncState !== 'saved'
         const zone = this.zones.find(item => item.id === zoneId)
         if (zone && saved.revision > baseCanvasRevision) {
@@ -835,6 +857,7 @@ export const useOfficeStore = defineStore('office', {
       this.objects = result.canvas.objects
       this.cart = result.cart
       this.canvasRevision = result.canvas.revision
+      this.savedCanvasRevision = result.canvas.revision
       this.schemeToken = result.canvas.schemeToken
       this.undoStack = []
       this.redoStack = []
@@ -873,13 +896,15 @@ export const useOfficeStore = defineStore('office', {
     },
 
     async flushPersistToApi(context: CanvasSyncContext) {
-      if (!canWriteCanvas(this, context)) return
+      if (!canWriteCanvas(this, context) || this.canvasCartBusy) return
       await enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), async () => {
-        if (!canWriteCanvas(this, context)) return
+        if (!canWriteCanvas(this, context) || this.canvasCartBusy) return
         const payload = canvasSavePayload(this)
         try {
           const saved = await useOfficeApi().saveCanvas(payload, context.workspaceId)
-          if (!canWriteCanvas(this, context) || this.canvasRevision !== payload.revision) return
+          if (!canWriteCanvas(this, context)) return
+          if (saved) this.savedCanvasRevision = saved.revision ?? payload.revision
+          if (this.canvasRevision !== payload.revision) return
           if (saved?.objects) {
             this.mergeServerReviewConfirmations(saved.objects)
             this.saveLocal()
@@ -905,7 +930,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     objectUpdate(fn: () => void) {
-      if (!canEditFloor(this.workspaceId)) return
+      if (!canEditFloor(this.workspaceId) || this.canvasCartBusy) return
       this.snapshotUndo()
       fn()
       this.canvasRevision++
@@ -1034,6 +1059,7 @@ export const useOfficeStore = defineStore('office', {
           this.canvasMode = 'overview'
           this.designZoneId = null
           this.canvasRevision = revision
+          this.savedCanvasRevision = revision
           this.schemeToken = saved.schemeToken ?? null
           this.spaceTemplate = null
           this.spaceTemplateDirty = true
@@ -1144,26 +1170,104 @@ export const useOfficeStore = defineStore('office', {
     },
 
     deleteZone(id: string) {
-      const target = this.zones.find(zone => zone.id === id)
-      if (!target) return false
-      const overlapIds = this.overlappingZoneIdsFor(target)
-      this.objectUpdate(() => {
-        const remaining = this.objects.filter(object => object.kind === 'zone' ? object.id !== id : object.zoneId !== id)
-        this.objects = remaining
-        this.cart = this.cart.filter(item => item.zoneId !== id)
-        this.spaceTemplate = null
-        this.spaceTemplateDirty = true
-        // An empty canvas is an intentional user decision. Persist it so a
-        // route carrying analysisId does not silently re-import deleted rooms.
-        this.blank = !remaining.some(object => object.kind === 'zone')
-        if (this.activeZoneId === id) this.activeZoneId = this.zones[0]?.id || null
-        if (this.designZoneId === id) {
-          this.canvasMode = 'overview'
-          this.designZoneId = null
-        }
+      return this.deleteZones([id])
+    },
+
+    /** 批量删除与清单变更共用一次持久化提交和一条历史记录。 */
+    async deleteZones(ids: string[]) {
+      if (!canEditFloor(this.workspaceId) || this.canvasCartBusy) return false
+      const deletedIds = new Set(ids)
+      const targets = this.zones.filter(zone => deletedIds.has(zone.id))
+      if (!targets.length) return false
+      const reviewAll = this.pendingAutoConfirmAll
+      const reviewIds = [...this.pendingAutoConfirmZoneIds, ...targets.flatMap(zone => this.overlappingZoneIdsFor(zone))]
+        .filter(id => !deletedIds.has(id))
+      const deleted = await this.commitCanvasCart(() => {
+        const snapshot = canvasHistorySnapshot(this)
+        const plan = planZoneDeletion(snapshot.objects, snapshot.cart, deletedIds, createUuid)
+        const target = { ...snapshot, ...plan.next, spaceTemplate: null, spaceTemplateDirty: true,
+          blank: !plan.next.objects.some(item => item.kind === 'zone') }
+        return { target, recordHistory: () => {
+          pushHistorySnapshot(this.undoStack, { ...snapshot, ...plan.undo, atomicCart: true })
+          this.redoStack = []
+        } }
       })
-      if (overlapIds.length) this.queueAutoConfirmZones(overlapIds)
-      return true
+      if (deleted && this.canvasMode === 'overview' && (reviewAll || reviewIds.length)) {
+        this.pendingAutoConfirmAll = reviewAll
+        this.queueAutoConfirmZones(reviewIds)
+        const context = canvasSyncContext(this)
+        const revision = this.canvasRevision
+        void enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), () => this.autoConfirmReviewedSpaces(context, revision))
+      }
+      return deleted
+    },
+
+    async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: () => void }) {
+      const context = canvasSyncContext(this)
+      if (this.canvasCartBusy || !canEditFloor(context.workspaceId)) return false
+      if (!canWriteCanvas(this, context)) {
+        this.syncError = '当前无法连接画布服务，请连接后重试'
+        useNotify().notify({ type: 'error', scopeId: 'canvas-cart', message: this.syncError })
+        return false
+      }
+      const notify = useNotify()
+      notify.dismissScope('canvas-cart')
+      this.canvasCartBusy = true
+      this.syncError = null
+      cancelScheduledPersist()
+      const operation = enqueueCartMutation(() => enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), async () => {
+        if (!canWriteCanvas(this, context)) return false
+        const { target, recordHistory } = prepare()
+        const revision = Math.max(this.canvasRevision, this.savedCanvasRevision) + 1
+        const retainRoom = this.canvasMode === 'design' && target.objects.some(item => item.kind === 'zone'
+          && item.id === this.designZoneId && !zoneLayoutProblem(item))
+        const drawing = this.files[0]
+        const files = drawing && target.traceDrawingId && drawing.drawingId === target.traceDrawingId
+          ? [{ ...drawing, trace: target.trace }] : this.files.map(item => ({ ...item }))
+        const mode = retainRoom ? 'design' : 'overview'
+        const designZoneId = retainRoom ? this.designZoneId : null
+        syncDrawingAnalysisId(files, target.floorPlan || tracePlanForFile(files[0]), target.objects.filter(item => item.kind === 'zone'))
+        const result = await useOfficeApi().saveCanvasAndCart(context.workspaceId, {
+          objects: target.objects, files, blank: target.blank, mode, designZoneId,
+          revision, expectedCanvasRevision: this.savedCanvasRevision, schemeToken: context.schemeToken,
+        }, this.cart, target.cart)
+        if (!sameCanvasSyncContext(this, context)) return false
+        if (result.canvas.projectId !== context.workspaceId || result.canvas.revision !== revision || !result.canvas.schemeToken) {
+          throw new Error('无法确认提交结果，请刷新画布后重试')
+        }
+        const comboIds = new Map(target.cart.flatMap(row => row.comboId ? [[row.id, row.comboId] as const] : []))
+        const committedCart = result.cart.map(row => {
+          const comboId = comboIds.get(row.id)
+          return comboId ? { ...row, comboId } : row
+        })
+        recordHistory()
+        this.applyCanvasHistory({ ...target, objects: result.canvas.objects, cart: committedCart })
+        this.files = result.canvas.files
+        this.canvasMode = result.canvas.mode
+        this.designZoneId = result.canvas.designZoneId
+        this.canvasRevision = revision
+        this.savedCanvasRevision = revision
+        this.schemeToken = result.canvas.schemeToken
+        this.syncState = 'saved'
+        this.saveLocal()
+        return true
+      }))
+      canvasCartOperations.set(this, operation)
+      try {
+        return await operation
+      } catch (error) {
+        if (sameCanvasSyncContext(this, context)) {
+          this.syncState = 'error'
+          this.syncError = error instanceof Error ? error.message : '画布和选品保存失败，请重试'
+          notify.notify({ type: 'error', scopeId: 'canvas-cart', message: this.syncError })
+        }
+        return false
+      } finally {
+        if (canvasCartOperations.get(this) === operation) {
+          canvasCartOperations.delete(this)
+          this.canvasCartBusy = false
+        }
+      }
     },
 
     /** GEOM-014 合并空间：dropId 并入 keepId（轮廓取并集）。家具/便签/箭头和障碍（保留稳定 ID）改挂保留空间，
@@ -1565,25 +1669,39 @@ export const useOfficeStore = defineStore('office', {
     },
 
     undo() {
-      const snapshot = this.undoStack.pop()
-      if (snapshot === undefined) return
-      const currentCartLines = this.cart.map(item => ({ ...item }))
-      pushCanvasHistory(this.redoStack, this)
-      this.restoreCanvasHistory(snapshot)
-      void this.syncCartHistoryOnServer(currentCartLines)
+      return this.changeCanvasHistory('undo')
     },
 
     redo() {
-      const snapshot = this.redoStack.pop()
-      if (snapshot === undefined) return
-      const currentCartLines = this.cart.map(item => ({ ...item }))
-      pushCanvasHistory(this.undoStack, this)
-      this.restoreCanvasHistory(snapshot)
-      void this.syncCartHistoryOnServer(currentCartLines)
+      return this.changeCanvasHistory('redo')
     },
 
-    restoreCanvasHistory(snapshot: string) {
-      const state = JSON.parse(snapshot) as CanvasHistorySnapshot
+    changeCanvasHistory(direction: 'undo' | 'redo') {
+      if (this.canvasCartBusy || !canEditFloor(this.workspaceId)) return
+      const from = direction === 'undo' ? this.undoStack : this.redoStack
+      const to = direction === 'undo' ? this.redoStack : this.undoStack
+      const snapshot = from.at(-1)
+      if (!snapshot) return
+      const target = JSON.parse(snapshot) as CanvasHistorySnapshot
+      if (target.atomicCart) {
+        return this.commitCanvasCart(() => {
+          const inverse = canvasHistorySnapshot(this)
+          return { target, recordHistory: () => {
+            from.pop()
+            pushHistorySnapshot(to, { ...inverse, atomicCart: true })
+          } }
+        })
+      }
+      const previousCart = this.cart.map(item => ({ ...item }))
+      from.pop()
+      pushCanvasHistory(to, this)
+      this.applyCanvasHistory(target)
+      this.canvasRevision++
+      this.schedulePersist()
+      void this.syncCartHistoryOnServer(previousCart)
+    },
+
+    applyCanvasHistory(state: CanvasHistorySnapshot) {
       this.pendingAutoConfirmAll = false
       this.pendingAutoConfirmZoneIds = []
       const drawing = this.files[0]
@@ -1592,6 +1710,7 @@ export const useOfficeStore = defineStore('office', {
       this.blank = state.blank
       if ('floorPlan' in state) this.floorPlan = tracePlanForFile(drawing) ?? state.floorPlan
       if ('spaceTemplate' in state) this.spaceTemplate = state.spaceTemplate
+      if ('spaceTemplateDirty' in state) this.spaceTemplateDirty = !!state.spaceTemplateDirty
       if ('cart' in state) this.cart = state.cart.map(item => ({ ...item, id: currentCartLineId(item.id) }))
       this.objects.forEach(object => {
         if (object.kind !== 'furniture' || !object.productSelection?.cartLineId) return
@@ -1602,8 +1721,6 @@ export const useOfficeStore = defineStore('office', {
         this.canvasMode = 'overview'
         this.designZoneId = null
       }
-      this.canvasRevision++
-      this.schedulePersist()
     },
 
     async syncCartHistoryOnServer(previousCart: CartItem[]) {
@@ -1758,8 +1875,11 @@ export const useOfficeStore = defineStore('office', {
         const saved = await api.saveCanvas(payload, context.workspaceId)
         if (!isCurrent()) return false
         if (typeof saved?.revision === 'number' && saved.revision !== payload.revision) throw new Error('画布版本已变化，请重新复核')
+        this.savedCanvasRevision = saved?.revision ?? payload.revision
         const result = await api.confirmSpaceReview(zoneId, payload.revision, context.workspaceId, source)
-        if (!isCurrent() || this.canvasRevision !== payload.revision) return false
+        if (!isCurrent()) return false
+        this.savedCanvasRevision = result.canvasRevision
+        if (this.canvasRevision !== payload.revision) return false
         this.applySpaceReviewResult(result, source)
         this.pendingAutoConfirmZoneIds = this.pendingAutoConfirmZoneIds.filter(id => id !== zoneId)
         this.saveLocal()
@@ -1786,6 +1906,7 @@ export const useOfficeStore = defineStore('office', {
         const saved = await api.saveCanvas(payload, context.workspaceId)
         if (!isCurrent()) return
         if (typeof saved?.revision === 'number' && saved.revision !== payload.revision) throw new Error('画布版本已变化，请重新复核')
+        this.savedCanvasRevision = saved?.revision ?? payload.revision
         // 先合并服务端维护的 STALE/CONFIRMED，确认前守卫才能覆盖刚保存的编辑。
         if (saved?.objects) this.mergeServerReviewConfirmations(saved.objects)
         this.saveLocal()
@@ -1796,6 +1917,7 @@ export const useOfficeStore = defineStore('office', {
         if (beforeConfirm && !beforeConfirm()) return null
         const result = await api.confirmAllSpaceReviews(payload.revision, context.workspaceId, source)
         if (!isCurrent()) return
+        this.savedCanvasRevision = result.canvasRevision
         const canvasChanged = this.canvasRevision !== payload.revision
         if (canvasChanged) return { ...result, canvasChanged }
         this.applySpaceReviewBatch(result, source)
@@ -1809,6 +1931,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     applySpaceReviewResult(item: SpaceReviewResult, source: SpaceReviewSource) {
+      this.savedCanvasRevision = Math.max(this.savedCanvasRevision, item.canvasRevision)
       const zone = this.zones.find(entry => entry.id === item.spaceId)
       if (zone) {
         zone.reviewConfirmation = {
@@ -1826,6 +1949,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     applySpaceReviewBatch(result: SpaceReviewBatchResult, source: SpaceReviewSource) {
+      this.savedCanvasRevision = Math.max(this.savedCanvasRevision, result.canvasRevision)
       for (const item of [...result.confirmed, ...result.alreadyConfirmed]) this.applySpaceReviewResult(item, source)
       for (const item of result.failed) {
         const zone = this.zones.find(entry => entry.id === item.spaceId)

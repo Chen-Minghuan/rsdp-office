@@ -17,6 +17,6 @@ public class SaveCanvasRequest {
     private Boolean blank;
     /** 清空/替换图纸底稿时一并清除该楼层的选品清单。 */
     private Boolean clearCart;
-    /** 图纸底稿切换前的画布版本。普通保存仍兼容不传该字段。 */
+    /** 图纸底稿切换或画布与选品联合提交前的服务端画布版本。普通保存可省略。 */
     private Integer expectedCanvasRevision;
 }
