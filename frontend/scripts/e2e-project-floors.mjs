@@ -459,6 +459,10 @@ try {
   assert.equal(await requirementsPanel.getByTestId('requirements-summary-face').getAttribute('aria-hidden'), 'true', '刷新后仍应默认显示原文')
 
   const navigation = page.getByRole('navigation', { name: '工作区导航' })
+  async function openImportRecords() {
+    await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/products/import-records'))
+    await page.waitForURL(url => url.pathname === '/products/import-records')
+  }
   const mainNav = page.getByRole('navigation', { name: '主导航' })
   const productLibrary = mainNav.getByRole('link', { name: '产品库', exact: true })
   await productLibrary.click()
@@ -475,8 +479,7 @@ try {
   assert.equal(new URL(page.url()).pathname, workbenchPath)
   assert.equal(new URL(page.url()).searchParams.get('floorId'), 'OFLR-2')
 
-  await navigation.getByRole('link', { name: '导入记录', exact: true }).click()
-  await page.waitForURL(url => url.pathname === '/products/import-records')
+  await openImportRecords()
   await page.getByTitle('单击切换楼层，双击修改楼层名称').filter({ hasText: /^2F/ }).click()
   await page.getByRole('heading', { name: '2F · 图纸与绘图', exact: true }).waitFor()
   assert.equal(new URL(page.url()).pathname, workbenchPath)
@@ -604,7 +607,7 @@ try {
       assert.equal(await projectTree.getByRole('button', { name, exact: true }).count(), visible ? 1 : 0, `${label}：${name}按钮应${visible ? '显示' : '隐藏'}`)
     }
     assert.equal(await projectTree.getByTitle('编辑项目名称和楼层名称', { exact: true }).count(), visible ? 1 : 0, `${label}：项目编辑按钮应${visible ? '显示' : '隐藏'}`)
-    assert.equal(await workspaceNavigation.getByRole('link', { name: '导入记录', exact: true }).count(), visible ? 1 : 0, `${label}：导入记录按钮应${visible ? '显示' : '隐藏'}`)
+    assert.equal(await workspaceNavigation.getByRole('link', { name: '导入记录', exact: true }).count(), 0, `${label}：工作区导航不得提供导入记录入口`)
   }
   await assertSidebarActions(true, '图纸上传页')
   const treeColumnCounts = await projectTree.locator(':scope > div.grid, article > div.grid').evaluateAll(elements =>
@@ -851,7 +854,7 @@ try {
 
   const benchLink = mainNav.getByRole('link', { name: '项目工作台', exact: true })
   const overviewStep = mainNav.getByRole('link', { name: '空间编辑', exact: true })
-  const budgetStep = mainNav.getByRole('link', { name: '项目清单', exact: true })
+  const budgetStep = mainNav.getByRole('link', { name: '全案清单', exact: true })
   const budget = page.locator('.proposal-page')
   async function expandProposalNavigation() {
     await page.waitForTimeout(150)
@@ -934,7 +937,7 @@ try {
   await verifyProjectSteps(first, second)
   await expandProposalNavigation()
 
-  // 项目清单左侧空间入口必须进入新版产品选型，不能落到普通设计画布。
+  // 全案清单左侧空间入口必须进入新版产品选型，不能落到普通设计画布。
   const proposalSpaceButton = projectTree.getByRole('button', { name: `选择排版空间 ${first.name}`, exact: true })
   await proposalSpaceButton.waitFor()
   await proposalSpaceButton.click()

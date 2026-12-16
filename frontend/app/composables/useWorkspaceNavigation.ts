@@ -21,15 +21,17 @@ export function useWorkspaceNavigation() {
   const links = computed(() => {
     const floorId = workspace.currentFloorId || undefined
     return [
-      { id: 'workbench', label: '项目工作台', to: floorId ? projectOverviewRoute(floorId) : projectBenchPath },
       { id: 'products', label: '产品库', to: '/products' },
+      { id: 'workbench', label: '项目工作台', to: floorId ? projectOverviewRoute(floorId) : projectBenchPath },
       { id: 'space', label: '空间编辑', to: { path: '/canvas', query: { floorId } } },
-      { id: 'proposal', label: '项目清单', to: { path: '/proposal', query: { floorId } } },
+      { id: 'proposalBook', label: '提案册', to: { path: '/proposal-book', query: { floorId } } },
+      { id: 'proposal', label: '全案清单', to: { path: '/proposal', query: { floorId } } },
     ]
   })
   const activeLink = computed(() => {
     const { name, path } = route.value
     if (isProjectBench.value) return 'workbench'
+    if (name === 'proposal-book' || path === '/proposal-book' || path.startsWith('/proposal-book/')) return 'proposalBook'
     if (String(name).startsWith('products') || path === '/products' || path.startsWith('/products/')) return 'products'
     if (name === 'proposal' || path === '/proposal') return 'proposal'
     if (name === 'canvas' || path === '/canvas' || name === 'agent' || path === '/agent') return 'space'

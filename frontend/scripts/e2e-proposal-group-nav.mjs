@@ -368,9 +368,9 @@ try {
   }), activeFloorBeforeLeave)
   await page.waitForFunction(() => new URL(location.href).pathname === '/proposal')
   await searchInput.waitFor()
-  assert.equal(await searchInput.inputValue(), '洗', '返回项目清单后关键词应保留')
+  assert.equal(await searchInput.inputValue(), '洗', '返回全案清单后关键词应保留')
   await page.waitForTimeout(300)
-  assert.equal(await searchResults.count(), 4, '返回项目清单后已打开搜索必须恢复空间索引和结果')
+  assert.equal(await searchResults.count(), 4, '返回全案清单后已打开搜索必须恢复空间索引和结果')
   await nav.getByTestId('proposal-space-search-close').click()
   canvases.set('FLOOR-NAV-5', { projectId: 'FLOOR-NAV-5', revision: 1, mode: 'design', designZoneId: null,
     objects: [{ id: 'NEW-FIVE', kind: 'zone', x: 0, y: 0, w: 3000, h: 3000, name: '五楼新空间', zoneType: 'OPEN_OFFICE', reviewUnit: 'mm', polygon: [[0,0],[3000,0],[3000,3000],[0,3000]] }], files: [], blank: false, schemeToken: 'TOKEN-5' })
@@ -390,7 +390,7 @@ try {
   await page.waitForFunction(id => new URL(location.href).searchParams.get('floorId') === id, floor3)
   await detail.getByText('3F洗手间需求', { exact: true }).first().waitFor()
   assert.equal(await page.evaluate(element => element === document.querySelector('.proposal-page'), proposalPageNode), true,
-    '切换楼层不得重挂载整个项目清单页面')
+    '切换楼层不得重挂载整个全案清单页面')
   await searchInput.waitFor()
   assert.equal(await searchInput.inputValue(), '洗', '进入空间后必须保留关键词')
   assert.equal(await searchResults.count(), 4, '进入空间后必须保留筛选结果')

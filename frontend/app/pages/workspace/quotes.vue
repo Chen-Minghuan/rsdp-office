@@ -332,7 +332,7 @@ function openConfirmation() {
       throw new Error('出厂价缺失或商品不可用，请补全商品资料后重新试算')
     }
     if (blockedFloors.value.length) {
-      throw new Error(`楼层「${blockedFloors.value.map(floor => floor.floorName).join('、')}」的方案尚未确认或已失效，请先在项目清单页确认当前方案`)
+      throw new Error(`楼层「${blockedFloors.value.map(floor => floor.floorName).join('、')}」的方案尚未确认或已失效，请先在全案清单页确认当前方案`)
     }
     if (!managed.value && (preview.value.pricingMode !== mode.value || Number(preview.value.pricingValue) !== Number(currentPricingValue()))) {
       throw new Error('报价口径已修改，请先重新试算')
@@ -665,11 +665,11 @@ function modeLabel() {
       <p v-if="notice" class="mb-3 border border-line bg-white px-3 py-2 text-xs text-green">{{ notice }}</p>
 
       <div v-if="blockedFloors.length" class="mb-3 border border-line bg-[#faf7f3] px-3 py-2 text-xs" data-testid="quote-confirmation-blockers">
-        <p class="font-semibold text-red-700">以下楼层的方案尚未确认或已失效，确认报价前需要先在项目清单页确认当前方案：</p>
+        <p class="font-semibold text-red-700">以下楼层的方案尚未确认或已失效，确认报价前需要先在全案清单页确认当前方案：</p>
         <ul class="mt-1 space-y-1">
           <li v-for="floor in blockedFloors" :key="floor.floorId" class="flex items-center gap-2">
             <span class="text-ink">{{ floor.floorName }}（{{ floor.needsPreview ? '方案版本已变化或未绑定，请重新试算' : floor.stale ? '方案已失效，需重新确认' : '尚未确认方案' }}）</span>
-            <NuxtLink :to="{ path: '/proposal', query: { floorId: floor.floorId } }" class="font-semibold text-bronze-dark hover:underline">去项目清单确认</NuxtLink>
+            <NuxtLink :to="{ path: '/proposal', query: { floorId: floor.floorId } }" class="font-semibold text-bronze-dark hover:underline">去全案清单确认</NuxtLink>
           </li>
         </ul>
       </div>

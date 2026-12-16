@@ -281,7 +281,7 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
             <OfficeCanvasRenderFurnitureSpacing v-if="measuredSpacing" :spacing="measuredSpacing" data-testid="render-current-spacing" />
             <button v-if="props.canGenerate" class="render-primary" :disabled="!ready || submitting || activeCurrent || !style.trim()" @click="generate">{{ submitting ? '正在理解商品并提交…' : activeCurrent ? '当前布局正在生成…' : props.formal ? '生成方案效果图' : '生成效果预览' }}</button>
             <p v-if="!props.canGenerate" class="render-hint">只读成员可查看生成记录。</p>
-            <p v-else-if="!ready" class="render-hint">{{ props.formal && !props.confirmationId ? '请到项目清单确认当前楼层方案。' : '请先校准当前空间，并摆放家具。' }}</p>
+            <p v-else-if="!ready" class="render-hint">{{ props.formal && !props.confirmationId ? '请到全案清单确认当前楼层方案。' : '请先校准当前空间，并摆放家具。' }}</p>
             <p v-if="props.canGenerate && pending && !submitting" class="render-hint">上次提交结果可能未知。保持参数重试会查询同一生成请求；改动参数会创建新任务。</p>
             <div class="render-history-heading"><strong>生成记录</strong><button :disabled="loading || submitting" @click="load">刷新记录</button></div>
             <p v-if="loading" role="status" class="render-hint">正在读取记录…</p>

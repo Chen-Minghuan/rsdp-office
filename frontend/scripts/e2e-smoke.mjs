@@ -344,11 +344,11 @@ await shot('04-design-with-cart')
 
 // 5. 整体方案
 console.log('Step 5: proposal')
-await page.getByRole('link', { name: '去项目清单确认', exact: true }).click()
+await page.getByRole('link', { name: '去全案清单确认', exact: true }).click()
 if (mockApi) {
   await page.waitForURL(url => url.pathname === '/proposal')
   await page.getByRole('heading', { name: '整体方案与清单' }).waitFor()
-  assert.equal(await page.getByRole('dialog').count(), 0, '项目清单入口直接打开独立页面')
+  assert.equal(await page.getByRole('dialog').count(), 0, '全案清单入口直接打开独立页面')
   // 用演示清单核对有稳定名称的房间和行内详情。
   const previewUrl = new URL('/proposal', baseUrl)
   previewUrl.searchParams.set('preview', '1')

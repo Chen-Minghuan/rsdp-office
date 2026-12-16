@@ -3,7 +3,6 @@ import { authEnabled } from '~/composables/useAuth'
 import { projectBenchPath } from '~/utils/projectBenchRoutes'
 
 const route = useRoute()
-const { isProjectOverview } = useWorkspaceNavigation()
 const auth = useAuth()
 const workspace = useWorkspaceStore()
 const showProjectActivity = computed(() => route.path === projectBenchPath
@@ -115,10 +114,6 @@ onBeforeUnmount(() => {
       <nav class="grid gap-1" aria-label="工作区导航">
         <NuxtLink v-if="auth.isDataEntry.value" to="/products/local" class="flex items-center gap-2 px-2.5 py-2 text-sm text-neutral-700 hover:bg-neutral-100" active-class="font-semibold">
           <AppIcon name="cube" />商品录入
-        </NuxtLink>
-        <NuxtLink v-if="!isProjectOverview" to="/products/import-records" class="flex items-center gap-2 px-2.5 py-2 text-sm text-neutral-700 hover:bg-neutral-100" exact-active-class="font-semibold">
-          <AppIcon name="documentText" />
-          导入记录
         </NuxtLink>
         <NuxtLink v-if="auth.user.value?.role === 'ADMIN'" to="/products/admin"
           class="flex items-center gap-2 px-2.5 py-2 text-sm text-neutral-700 hover:bg-neutral-100" active-class="font-semibold">

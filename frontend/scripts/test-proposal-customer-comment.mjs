@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
 const comment = await import('../app/utils/proposalCustomerComment.ts').catch(() => null)
-assert.ok(comment, '应提供项目清单客户批注数据规则')
+assert.ok(comment, '应提供全案清单客户批注数据规则')
 
 const { hasCustomerComment, customerCommentMentionNumber, normalizeCustomerComment } = comment
 assert.equal(typeof normalizeCustomerComment, 'function')
