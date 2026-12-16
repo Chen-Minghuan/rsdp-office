@@ -42,6 +42,7 @@ export function useFloorDrawingUpload(options: {
   let recognitionPoll: ReturnType<typeof setTimeout> | undefined
   let recognitionQuery: AbortController | null = null
   let disposed = false
+  let autoApplyAnalysisId: string | null = null
 
   const taskStorageKey = () => `rsdp-office-recognition-task-v1:${auth.storageScope.value}:${api.projectId}`
 
@@ -54,6 +55,7 @@ export function useFloorDrawingUpload(options: {
     pageNumber: number
     source: 'cad' | 'vision'
     trackingPaused?: boolean
+    autoApply?: boolean
   }
 
   function revokeLocalPreview() {
@@ -86,6 +88,7 @@ export function useFloorDrawingUpload(options: {
   }
 
   function resetRecognitionView() {
+    autoApplyAnalysisId = null
     state.activeFile = null
     state.recognitionResult = null
     state.recognitionSource = null
@@ -95,6 +98,7 @@ export function useFloorDrawingUpload(options: {
   }
 
   const currentFile = computed(() => store.files[0] ?? null)
+  const readOnly = computed(() => options.auditView.value || !options.canEdit.value)
 
   const hasRunningResult = computed(() => recognitionRunning(state.recognitionResult))
   const hasPendingTask = computed(() => !!state.analysisId && (!state.recognitionResult || hasRunningResult.value))
@@ -130,9 +134,12 @@ export function useFloorDrawingUpload(options: {
     recognitionPoll = undefined
     const floorId = api.projectId
     const generation = auth.sessionGeneration.value
+    const drawing = currentFile.value
+    const readingOnly = readOnly.value
     const isCurrent = () => !disposed && ticket === recognitionSequence && state.analysisId === id
-      && api.projectId === floorId && auth.sessionGeneration.value === generation
-    const auditing = options.auditView.value
+      && api.projectId === floorId && store.workspaceId === floorId && auth.sessionGeneration.value === generation
+      && !auth.sessionChangePending.value && readOnly.value === readingOnly && savedAnalysisId.value === id
+      && (drawing?.drawingId ? currentFile.value?.drawingId === drawing.drawingId : currentFile.value === drawing)
     const controller = new AbortController()
     recognitionQuery = controller
     try {
@@ -145,18 +152,18 @@ export function useFloorDrawingUpload(options: {
       if (detail.status === 'failed') {
         state.parseError = detail.errorMessage || '图纸识别失败'
         state.isParsing = false
-        if (!auditing) sessionStorage.removeItem(taskStorageKey())
+        if (!readingOnly) sessionStorage.removeItem(taskStorageKey())
         return
       }
       if (recognitionRunning(detail)) {
         recognitionPoll = setTimeout(() => pollRecognition(id, ticket), 1000)
       } else {
         state.isParsing = false
-        if (!auditing) {
+        if (!readingOnly) {
           activityVersion.value++
           sessionStorage.removeItem(taskStorageKey())
         }
-        if (options.autoApplyRecognition && !auditing) {
+        if (options.autoApplyRecognition && autoApplyAnalysisId === id && !readingOnly) {
           if (store.objects.length || store.floorPlan || store.blank) {
             state.parseError = '识别已完成；为保护现有设计编辑，未自动应用。请前往图纸与绘图核对后手动应用。'
           } else {
@@ -194,7 +201,7 @@ export function useFloorDrawingUpload(options: {
     void pollRecognition(state.analysisId, recognitionSequence)
   }
 
-  const savedAuditAnalysisId = computed(() => {
+  const savedAnalysisId = computed(() => {
     const drawing = store.files[0]
     if (!drawing) return undefined
     if (drawing.analysisId) return drawing.analysisId
@@ -202,14 +209,21 @@ export function useFloorDrawingUpload(options: {
     if (!drawing.drawingId && plan?.inputMode !== 'manual' && drawingMatchesPlan(drawing, plan)) return plan?.analysisId
   })
 
+  const currentRecognitionResult = computed(() => {
+    const result = state.recognitionResult
+    if (!store.initialized || store.workspaceId !== api.projectId || !result || result.analysisId !== savedAnalysisId.value
+      || (result.projectId && result.projectId !== api.projectId)) return null
+    return result
+  })
+
   onMounted(() => {
-    watch([options.auditView, () => store.initialized, () => api.projectId, savedAuditAnalysisId],
-      ([audit, ready, floorId, id]) => {
-        if (!audit) return
+    watch([readOnly, () => store.initialized, () => api.projectId, savedAnalysisId, () => currentFile.value?.drawingId, auth.sessionGeneration],
+      ([readingOnly, ready, floorId, id]) => {
+        if (!readingOnly) return
         stopRecognitionPolling()
-        state.recognitionResult = null
-        state.parseError = null
+        resetRecognitionView()
         state.isParsing = false
+        state.uploadError = null
         state.analysisId = ready && floorId === store.workspaceId ? id ?? null : null
         if (!state.analysisId) return
         const plan = store.floorPlan
@@ -221,13 +235,13 @@ export function useFloorDrawingUpload(options: {
         resumeRecognition()
       }, { immediate: true })
 
-    watch([() => store.initialized, options.canEdit, () => api.projectId], ([ready, editable]) => {
-      if (options.auditView.value) return
+    watch([() => store.initialized, readOnly, () => api.projectId, auth.sessionGeneration], ([ready, readingOnly]) => {
+      if (readingOnly) return
       stopRecognitionPolling()
       resetRecognitionView()
       state.isParsing = false
       state.uploadError = null
-      if (!ready || !editable) return
+      if (!ready) return
       const drawing = store.files[0]
       const floorId = api.projectId
       if (!drawing || drawing.mock || !floorId || store.workspaceId !== floorId) return
@@ -254,6 +268,7 @@ export function useFloorDrawingUpload(options: {
       state.activeFile = task.name
       state.pdfPages[task.name] = task.pageNumber
       state.analysisId = task.analysisId
+      if (storedMatches && task.autoApply) autoApplyAnalysisId = task.analysisId
       state.recognitionSource = task.source
       state.trackingPaused = task.trackingPaused === true
       const plan = store.floorPlan
@@ -405,12 +420,14 @@ export function useFloorDrawingUpload(options: {
       if (!isCurrent()) return
       state.recognitionSource = isCad ? 'cad' : 'vision'
       state.analysisId = result.analysisId
+      autoApplyAnalysisId = options.autoApplyRecognition ? result.analysisId : null
       store.$patch({ files: store.files.map(drawing => drawing === file || drawing.drawingId && drawing.drawingId === file.drawingId
         ? { ...drawing, analysisId: result.analysisId, analysisPageNumber: pageNumber } : drawing) })
       store.schedulePersist()
       sessionStorage.setItem(taskStorageKey(), JSON.stringify({
         analysisId: result.analysisId, name: file.name, size: file.size,
         drawingId: file.drawingId, projectId: floorId, pageNumber, source: state.recognitionSource,
+        autoApply: options.autoApplyRecognition,
       }))
       await pollRecognition(result.analysisId, ticket)
     } catch (e: any) {
@@ -484,8 +501,10 @@ export function useFloorDrawingUpload(options: {
   }
 
   function recognizedPreviewImage() {
-    if (state.recognitionResult?.previewUrl) return sameOriginAssetUrl(state.recognitionResult.previewUrl)
-    if (state.recognitionResult?.preview?.pngBase64) return `data:image/png;base64,${state.recognitionResult.preview.pngBase64}`
+    if (!store.initialized || store.workspaceId !== api.projectId) return null
+    const detail = currentRecognitionResult.value
+    if (detail?.previewUrl) return sameOriginAssetUrl(detail.previewUrl)
+    if (detail?.preview?.pngBase64) return `data:image/png;base64,${detail.preview.pngBase64}`
     if (currentFile.value && drawingMatchesPlan(currentFile.value, store.floorPlan)) {
       const fallback = store.floorPlan?.previewUrl || store.floorPlan?.referenceImageUrl || store.floorPlan?.imageUrl
       if (fallback) return sameOriginAssetUrl(fallback)
@@ -499,7 +518,7 @@ export function useFloorDrawingUpload(options: {
     isParsing: computed(() => state.isParsing),
     uploadError: computed(() => state.uploadError),
     parseError: computed(() => state.parseError),
-    recognitionResult: computed(() => state.recognitionResult),
+    recognitionResult: currentRecognitionResult,
     activeFile: computed(() => state.activeFile),
     recognitionSource: computed(() => state.recognitionSource),
     analysisId: computed(() => state.analysisId),

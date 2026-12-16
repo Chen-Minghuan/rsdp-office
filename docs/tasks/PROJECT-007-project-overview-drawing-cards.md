@@ -1,7 +1,7 @@
 # PROJECT-007 项目总览图纸卡片与放大预览
 
 状态：已编码待验证（自动化验证完成，真实业务验收未执行）
-更新日期：2026-12-15
+更新日期：2026-12-16
 关联：[WORKSPACE-005](WORKSPACE-005-project-overview-navigation.md)、[PROJECT-005](PROJECT-005-floor-reference-images.md)、[PROJECT-006](PROJECT-006-fixed-project-reference-cover.md)、[TENANT-006](TENANT-006-admin-project-audit.md)
 
 ## 目标与验收
@@ -84,3 +84,17 @@
 ## 交付与下一步
 
 变更集中在 `frontend/app/components/ProjectBenchOverview.vue`、`frontend/app/components/OfficeCanvas/ReviewRoomList.vue`、`frontend/app/components/OfficeCanvas/SpaceReview.vue`、`frontend/app/components/ProjectReferenceImagesEditor.vue`、`frontend/app/components/ImageLightbox.vue`、新增占位图资源及相关 E2E 脚本。与 origin/main 的合并先在 `46083eb0`，2026-12-15 再次同步 `origin/main`（`4bec9861`）并解决冲突；真实环境和人工验收待执行。
+
+
+## 2026-12-16 PR #103 评审修复
+
+- 总览按当前楼层及图纸绑定的 `analysisId` 读取识别状态和底图。图纸页完成识别后返回总览，可查看和放大实际预览，画布仍由用户显式应用。总览发起的识别继续沿用空画布自动应用和已有设计保护。
+- 切换楼层、更换图纸或会话变化时清除旧预览，丢弃过期识别响应。缺少实际预览或图片加载失败时显示占位图。
+- 只读巡查通过带查看图标的「查看图纸」链接进入当前楼层图纸页。上传入口按项目编辑权限显示。
+- 同步 `main` 时保留统一空间编辑工具栏、单房间重叠提示、柱形剔除和测距修复。抽取的空间列表沿用主线的重叠提示及复核规则。
+
+### 验证结果
+
+- `pnpm build` 通过。模拟 API 浏览器专项 `e2e:overview-upload`、`e2e:admin-audit`、`e2e:project-floors`、`e2e:recognition-progress`、`e2e:room-editing`、`e2e:space-cutouts-and-doors` 和 `e2e:review-measure` 通过。新增断言核对放大弹层的图片来源、返回总览后画布仍为空、更换图纸无预览时不可放大、切层后隔离迟到响应，以及只读入口链接到同一楼层。
+- `e2e:workflows`、`MOCK_API=1 pnpm e2e:smoke`、`e2e:drawing-trace`、`e2e:space-review` 和 `e2e:space-review-race` 停在原导航或画布工具栏控件断言；在 `main` 基线 `d15cf1b7` 复现相同失败。
+- `mvn -f backend/pom.xml test` 共 942 项，0 失败、0 错误，122 项按环境跳过。脚本语法与 `git diff --check` 通过。真实识别、真实账号与人工业务验收未执行。

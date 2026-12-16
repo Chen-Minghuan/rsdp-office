@@ -53,7 +53,7 @@ try {
   const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4+vXrfwAJoQPf1gvoUgAAAABJRU5ErkJggg==', 'base64')
   const polygon = [[0, 0], [6000, 0], [6000, 4000], [0, 4000]]
   const analysis = (analysisId, projectId, roomId, label) => ({
-    analysisId, projectId, sourceName: '1.png', status: 'completed', analysisRevision: 1, parseStatus: 'SUCCESS',
+    analysisId, projectId, sourceName: '1.png', status: 'awaiting_confirm', analysisRevision: 1, parseStatus: 'SUCCESS',
     inputMode: 'image', previewUrl: drawingPreviewUrl,
     rooms: [{ roomId, label, roomType: 'MEETING_ROOM', polygon, bboxMm: [0, 0, 6000, 4000] }],
   })
@@ -341,7 +341,18 @@ try {
   assert.equal(await page.getByRole('button', { name: '去校准', exact: true }).count(), 0, '只读待校准空间不得显示校准快捷入口')
 
   for (const [floorId, roomName] of [['OFLR-RECOGNIZED', '已识别新图纸房间'], ['OFLR-UNAPPLIED', '待应用的识别房间']]) {
-    await page.goto(`${baseUrl}/workspace/project-bench?floorId=${floorId}`, { waitUntil: 'networkidle' })
+    await page.goto(`${baseUrl}/workspace/project-bench?view=overview&floorId=${floorId}`, { waitUntil: 'networkidle' })
+    const drawingCard = page.getByTestId('project-overview-drawing')
+    await drawingCard.getByText(floorId === 'OFLR-UNAPPLIED' ? '已识别' : '空间已导入', { exact: true }).waitFor()
+    await drawingCard.getByRole('button', { name: '放大1.png' }).click()
+    const lightbox = page.getByRole('dialog', { name: '1.png放大预览' })
+    const enlarged = lightbox.getByRole('img')
+    assert.equal(new URL(await enlarged.getAttribute('src'), baseUrl).pathname, drawingPreviewUrl, '只读总览弹层读取当前楼层图纸')
+    await lightbox.getByRole('button', { name: '关闭图片预览' }).click()
+    assert.equal(await page.getByRole('button', { name: '上传楼层图纸', exact: true }).count(), 0, '巡查总览只提供查看入口')
+    assert.equal(await page.getByLabel('上传一张办公图纸', { exact: true }).count(), 0)
+    await page.getByRole('link', { name: '查看图纸', exact: true }).click()
+    await page.waitForURL(url => url.searchParams.get('floorId') === floorId && !url.searchParams.has('view'))
     await page.getByRole('heading', { name: '图纸识别结果', exact: true }).waitFor()
     await page.getByText('房间明细', { exact: true }).click()
     await page.getByRole('listitem').filter({ hasText: roomName }).waitFor()
@@ -377,7 +388,7 @@ try {
   await dealerPage.getByTestId('workspace-center-trigger').hover()
   await dealerPage.getByTestId('workspace-center-panel').getByRole('link', { name: '商品报价', exact: true }).click()
   await dealerPage.waitForURL('**/workspace/quotes')
-  const dealerSpaceLink = dealerPage.getByRole('link', { name: '空间设计', exact: true })
+  const dealerSpaceLink = dealerPage.getByRole('link', { name: '空间编辑', exact: true })
   const dealerActiveFloorHref = await dealerSpaceLink.getAttribute('href')
   assert.equal(dealerActiveFloorHref, '/canvas?floorId=OFLR-RECOGNIZED')
   await dealerPage.getByRole('region', { name: '报价条件' }).locator('select').first().selectOption('OPRJ-B')

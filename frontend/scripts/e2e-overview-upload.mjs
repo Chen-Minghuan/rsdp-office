@@ -33,7 +33,7 @@ try {
     leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] },
     collaborators: [], floors: [{ projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '默认楼层', sortOrder: 1 }],
   }
-  const preview = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="50"/>').toString('base64')
+  const previewFor = analysisId => 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="50"><desc>' + analysisId + '</desc></svg>').toString('base64')
   const activityItems = Array.from({ length: 10 }, (_, index) => ({
     id: index + 1, projectId: project.projectId, projectName: project.name, type: 'PROJECT_CREATED',
     actorName: index === 9 ? null : `操作人 ${index + 1}`, floorId: null, floorName: null, detail: null,
@@ -46,6 +46,8 @@ try {
   const analysisRequests = []
   const analysisSources = new Map()
   const recognitionReadIds = []
+  const analysisFloors = new Map()
+  let delayedAnalysisRead
   let failRecognitionReads = false
   const floorCreates = []
   const floorRenames = []
@@ -55,7 +57,7 @@ try {
   let failCoverRead = false
   const coverUploads = []
   const coverReadUserIds = []
-  await context.route('**/api/v1/**', route => {
+  await context.route('**/api/v1/**', async route => {
     const url = new URL(route.request().url())
     const path = url.pathname
     const request = route.request()
@@ -92,17 +94,22 @@ try {
     if (path === '/api/v1/office/projects/OFFICE-PROJECT-001/floors' && request.method() === 'POST') {
       const name = request.postDataJSON().name
       floorCreates.push(name)
-      return respond({ projectId: project.projectId, floorId: 'OFFICE-PROJECT-002', name, sortOrder: 2 })
+      const floor = { projectId: project.projectId, floorId: 'OFFICE-PROJECT-002', name, sortOrder: 2 }
+      project.floors.push(floor)
+      return respond(floor)
     }
     if (path === '/api/v1/office/projects/OFFICE-PROJECT-001/floors/OFFICE-PROJECT-002' && request.method() === 'PATCH') {
       const name = request.postDataJSON().name
       floorRenames.push(name)
-      return respond({ projectId: project.projectId, floorId: 'OFFICE-PROJECT-002', name, sortOrder: 2 })
+      const floor = project.floors.find(floor => floor.floorId === 'OFFICE-PROJECT-002')
+      floor.name = name
+      return respond(floor)
     }
     if (path === '/api/v1/office/projects/OFFICE-PROJECT-001/floors/OFFICE-PROJECT-001' && request.method() === 'PATCH') {
       const name = request.postDataJSON().name
       floorRenames.push(name)
-      return respond({ projectId: project.projectId, floorId: 'OFFICE-PROJECT-001', name, sortOrder: 1 })
+      project.floors[0].name = name
+      return respond(project.floors[0])
     }
     if (path === '/api/v1/floor-plan/analyze') {
       activeAnalysisId = `OVERVIEW-${++analysisSequence}`
@@ -110,6 +117,7 @@ try {
       const sourceName = body.match(/name="sourceName"\r\n\r\n([^\r]+)/)?.[1] || ''
       analysisRequests.push({ analysisId: activeAnalysisId, body })
       analysisSources.set(activeAnalysisId, sourceName)
+      analysisFloors.set(activeAnalysisId, body.match(/name="projectId"\r\n\r\n([^\r]+)/)?.[1])
       return respond({ analysisId: activeAnalysisId })
     }
     const recognitionMatch = path.match(/^\/api\/v1\/floor-plan\/(OVERVIEW-\d+)$/)
@@ -119,15 +127,21 @@ try {
       if (failRecognitionReads) {
         return route.fulfill({ status: 503, json: { code: 503, message: '模拟识别进度查询失败', data: null } })
       }
-      return respond({
-      analysisId, sourceName: analysisSources.get(analysisId), status: complete ? 'awaiting_confirm' : 'analyzing', inputMode: 'image', previewUrl: preview,
-      unitResolution: { canonicalUnit: 'mm', confirmed: true },
-      rooms: complete ? [
-        { roomId: 'ROOM-1', label: '新办公区', roomType: 'OPEN_OFFICE', polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]], geometrySource: 'ai_vision' },
-        { roomId: 'ROOM-2', label: '会议室 B', roomType: 'MEETING_ROOM', polygon: [[5000, 0], [8000, 0], [8000, 3000], [5000, 3000]], geometrySource: 'ai_vision' },
-      ] : [],
-      processing: { stage: complete ? 'DONE' : 'RECOGNIZING' },
-      })
+      const result = {
+        analysisId, projectId: analysisFloors.get(analysisId), sourceName: analysisSources.get(analysisId),
+        status: complete ? 'awaiting_confirm' : 'analyzing', inputMode: 'image', previewUrl: previewFor(analysisId),
+        unitResolution: { canonicalUnit: 'mm', confirmed: true },
+        rooms: complete ? [
+          { roomId: 'ROOM-1', label: '新办公区', roomType: 'OPEN_OFFICE', polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]], geometrySource: 'ai_vision' },
+          { roomId: 'ROOM-2', label: '会议室 B', roomType: 'MEETING_ROOM', polygon: [[5000, 0], [8000, 0], [8000, 3000], [5000, 3000]], geometrySource: 'ai_vision' },
+        ] : [],
+        processing: { stage: complete ? 'DONE' : 'RECOGNIZING' },
+      }
+      if (delayedAnalysisRead?.id === analysisId) {
+        await delayedAnalysisRead.gate
+        return respond(result).catch(() => {})
+      }
+      return respond(result)
     }
     return respond(path.includes('/canvas') || path.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
@@ -378,11 +392,14 @@ try {
 
   await page.goto(overviewUrl, { waitUntil: 'networkidle' })
   await page.getByTestId('project-bench-overview').waitFor()
+  const drawingCard = page.getByTestId('project-overview-drawing')
   const postsBeforePdf = analysisSequence
   complete = false
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'overview.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-overview') })
   const pdfControls = page.getByTestId('overview-pdf-page-controls')
   await pdfControls.waitFor()
+  await drawingCard.getByText('待识别', { exact: true }).waitFor()
+  assert.equal(await drawingCard.getByRole('button', { name: /^放大/ }).count(), 0, '换图后只有占位图时不提供放大入口')
   await page.waitForTimeout(1100)
   assert.equal(analysisSequence, postsBeforePdf, '总览选择 PDF 后不得按默认第一页自动识别')
   await page.getByLabel('overview.pdf 识别页码').fill('3')
@@ -429,6 +446,12 @@ try {
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'switch.png', mimeType: 'image/png', buffer: Buffer.from('switch image') })
   await page.getByTestId('recognition-progress').waitFor()
   const switchingAnalysisId = activeAnalysisId
+  let releaseOldRead
+  delayedAnalysisRead = {
+    id: switchingAnalysisId,
+    gate: new Promise(resolve => { releaseOldRead = resolve }),
+  }
+  await page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/floor-plan/' + switchingAnalysisId)
   await floorNavigation.getByRole('link', { name: '二层', exact: true }).click()
   await page.waitForURL(url => url.searchParams.get('floorId') === 'OFFICE-PROJECT-002')
   await page.getByTestId('project-bench-overview').waitFor()
@@ -443,6 +466,10 @@ try {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return { files: store.files.length, zones: store.zones.length }
   }), { files: 0, zones: 0 }, '旧楼层图纸和空间不得进入新楼层')
+  releaseOldRead()
+  delayedAnalysisRead = undefined
+  await drawingCard.getByRole('img', { name: '尚未上传图纸' }).waitFor()
+  assert.equal(await drawingCard.getByRole('button', { name: /^放大/ }).count(), 0, '旧楼层迟到预览不能进入当前楼层')
   const readsAfterSwitch = recognitionReadIds.length
   await page.waitForTimeout(1100)
   assert.equal(recognitionReadIds.length, readsAfterSwitch, '切层后旧任务不继续轮询')
@@ -453,8 +480,33 @@ try {
   assert.equal(activeAnalysisId, switchingAnalysisId, '返回原楼层恢复同一识别任务')
   assert.equal(analysisSequence, postsBeforePdf + 2, 'PDF 与切层恢复均不得额外创建识别任务')
   assert.ok(recognitionReadIds.slice(readsAfterSwitch).includes(switchingAnalysisId), '返回原楼层后继续查询原任务')
+  const secondFloor = 'OFFICE-PROJECT-002'
+  await page.goto(baseUrl + '/workspace/project-bench?floorId=' + secondFloor)
+  await page.getByTestId('drawing-workbench-floor').waitFor()
+  complete = true
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({
+    name: 'unapplied.png', mimeType: 'image/png', buffer: coverImage,
+  })
+  await page.getByRole('button', { name: '识别图纸', exact: true }).click()
+  const drawingPagePreview = page.getByRole('img', { name: '图纸预览', exact: true })
+  await drawingPagePreview.waitFor()
+  const expectedSrc = previewFor(activeAnalysisId)
+  assert.equal(await drawingPagePreview.getAttribute('src'), expectedSrc)
+
+  await page.getByRole('link', { name: '项目总览', exact: true }).click()
+  await drawingCard.getByText('已识别', { exact: true }).waitFor()
+  const zoom = drawingCard.getByRole('button', { name: '放大unapplied.png' })
+  await zoom.click()
+  const lightbox = page.getByRole('dialog', { name: 'unapplied.png放大预览' })
+  const enlarged = lightbox.getByRole('img', { name: 'unapplied.png' })
+  assert.equal(await enlarged.getAttribute('src'), expectedSrc, '弹层使用当前楼层识别结果的预览地址')
+  assert.ok(await enlarged.evaluate(async img => { await img.decode(); return img.naturalWidth > 0 }))
+  await page.keyboard.press('Escape')
+  await lightbox.waitFor({ state: 'detached' })
+  assert.ok(await zoom.evaluate(el => document.activeElement === el), '关闭弹层后焦点回到图纸卡片')
+  assert.equal(await page.getByRole('table', { name: '当前楼层房间进度' }).count(), 0, '返回总览查看结果不会将图纸应用到空画布')
   assert.deepEqual(errors, [])
-  console.log('项目总览上传 UI 通过：时间线横向翻阅与隐藏恢复；项目参考图上传/回读/失败；页面空白处与按钮拖放上传且不重复创建任务；图片自动识别、PDF 确认页码与失败续查；已有设计防覆盖；空间表格筛选与整层跳转；总览新增/改名楼层；识别中切层清理并返回续查。API 全部模拟。')
+  console.log('项目总览上传 UI 通过：时间线横向翻阅与隐藏恢复；项目参考图上传/回读/失败；页面空白处与按钮拖放上传且不重复创建任务；图片自动识别、PDF 确认页码与失败续查；已有设计防覆盖；空间表格筛选与整层跳转；总览新增/改名楼层；识别中切层清理并返回续查；从图纸页返回总览，显示并放大未应用结果的实际预览。API 全部模拟。')
 } finally {
   await browser?.close()
   if (app.exitCode === null) {

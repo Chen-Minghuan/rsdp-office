@@ -5,8 +5,7 @@ import type { RoomSchemeState } from '~/types/productScheme'
 import projectReferenceCover from '~/assets/project-reference-cover.png'
 import floorPlanPlaceholder from '~/assets/floor-plan-placeholder.svg'
 import { drawingMatchesPlan } from '~/utils/drawingContext'
-import { sameOriginAssetUrl } from '~/utils/apiBase'
-import { projectOverviewRoute } from '~/utils/projectBenchRoutes'
+import { projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
@@ -352,34 +351,28 @@ const budget = computed(() => {
   if (budgetTotal == null || budgetStatus === 'UNAVAILABLE') return '—'
   return money(budgetTotal)
 })
-const drawing = computed(() => store.files[0])
+const drawing = computed(() => store.initialized && store.workspaceId === props.floorId ? store.files[0] : undefined)
 const drawingStatus = computed(() => {
-  if (drawing.value?.mock) return '演示图纸'
-  if (store.floorPlan?.status === 'failed' && drawingMatchesPlan(drawing.value, store.floorPlan)) return '识别失败'
-  if (drawingMatchesPlan(drawing.value, store.floorPlan) && store.zones.length) return '空间已导入'
-  return drawing.value?.analysisId ? '已提交识别' : '待识别'
-})
-
-/** 当前楼层识别结果的预览图；仅在与图纸匹配时作为卡片图片使用。 */
-const floorPlanPreview = computed(() => sameOriginAssetUrl(
-  store.floorPlan?.previewUrl || store.floorPlan?.referenceImageUrl || store.floorPlan?.imageUrl || '',
-))
-
-/** 图纸卡片：仅展示当前楼层的第一张图纸，以图片呈现，无预览时使用占位图。 */
-const drawingCards = computed(() => {
   const file = drawing.value
-  if (!file) return [{ key: 'placeholder', name: '', image: floorPlanPlaceholder, status: '' }]
-  const matchesPlan = drawingMatchesPlan(file, store.floorPlan)
-  return [{
-    key: file.drawingId || file.name,
-    name: file.name,
-    image: matchesPlan && floorPlanPreview.value ? floorPlanPreview.value : floorPlanPlaceholder,
-    status: matchesPlan ? drawingStatus.value : '待识别',
-  }]
+  if (!file) return ''
+  if (file.mock) return '演示图纸'
+  const result = upload.recognitionResult
+  if (result?.status === 'failed') return '识别失败'
+  if (upload.hasRunningResult) return '正在识别'
+  if (drawingMatchesPlan(file, store.floorPlan) && store.zones.length) return '空间已导入'
+  if (result?.status === 'awaiting_confirm' || result?.status === 'confirmed') return '已识别'
+  return file.analysisId ? '已提交识别' : '待识别'
 })
 
-/** 点击图纸卡片后的放大预览。 */
-const previewImage = ref<{ src: string; alt: string } | null>(null)
+const drawingPreview = computed(() => drawing.value ? upload.recognizedPreviewImage() : null)
+const failedDrawingPreview = ref<string | null>(null)
+const visibleDrawingPreview = computed(() => drawingPreview.value !== failedDrawingPreview.value ? drawingPreview.value : null)
+const drawingPreviewOpen = ref(false)
+
+watch([() => props.floorId, storageScope, drawing, drawingPreview], () => {
+  failedDrawingPreview.value = null
+  drawingPreviewOpen.value = false
+})
 
 /** 当前楼层各空间的 Plan A/B 方案状态：与方案确认页共用同一后端状态。 */
 const zoneSchemeStates = reactive<Record<string, RoomSchemeState>>({})
@@ -792,17 +785,17 @@ async function confirmRoomReview(zone: ZoneObject) {
             <div class="min-w-0">
               <h3 class="mb-2 text-sm font-semibold">当前楼层图纸</h3>
               <ul class="media-strip flex min-w-0 gap-3 overflow-x-auto pb-1" data-testid="project-overview-drawing">
-                <li v-for="card in drawingCards" :key="card.key" class="w-44 shrink-0 border border-neutral-200 bg-white">
-                  <button v-if="card.name" type="button" class="block w-full cursor-zoom-in" :aria-label="`放大${card.name}`"
-                    @click="previewImage = { src: card.image, alt: card.name }">
-                    <img :src="card.image" :alt="card.name" loading="lazy"
-                      class="aspect-[4/3] w-full bg-neutral-50 object-contain">
+                <li class="w-44 shrink-0 border border-neutral-200 bg-white">
+                  <button v-if="visibleDrawingPreview && drawing" type="button" class="block w-full cursor-zoom-in"
+                    :aria-label="`放大${drawing.name}`" @click="drawingPreviewOpen = true">
+                    <img :key="visibleDrawingPreview" :src="visibleDrawingPreview" :alt="drawing.name" loading="lazy"
+                      class="aspect-[4/3] w-full bg-neutral-50 object-contain" @error="failedDrawingPreview = visibleDrawingPreview">
                   </button>
-                  <img v-else :src="card.image" alt="尚未上传图纸" loading="lazy"
+                  <img v-else :src="floorPlanPlaceholder" :alt="drawing ? '图纸暂无预览' : '尚未上传图纸'" loading="lazy"
                     class="aspect-[4/3] w-full bg-neutral-50 object-contain">
-                  <div v-if="card.name" class="px-2 py-1 text-xs leading-5">
-                    <p class="truncate text-neutral-900">{{ card.name }}</p>
-                    <p v-if="card.status" class="text-neutral-600">{{ card.status }}</p>
+                  <div v-if="drawing" class="px-2 py-1 text-xs leading-5">
+                    <p class="truncate text-neutral-900">{{ drawing.name }}</p>
+                    <p class="text-neutral-600">{{ drawingStatus }}</p>
                   </div>
                   <p v-else class="px-2 py-1 text-xs leading-5 text-neutral-600">尚未上传图纸</p>
                 </li>
@@ -914,11 +907,11 @@ async function confirmRoomReview(zone: ZoneObject) {
               </tbody>
             </table>
           </div>
-          <p v-else class="preview-message">当前楼层暂无空间。可上传图纸识别，或前往空间设计进行手绘。</p>
+          <p v-else class="preview-message">当前楼层暂无空间。<template v-if="canEditProject">可上传图纸识别，或前往空间设计进行手绘。</template></p>
           </div>
-          <aside class="min-w-0 self-stretch" aria-label="楼层图纸上传">
+          <aside class="min-w-0 self-stretch" :aria-label="canEditProject ? '楼层图纸上传' : '楼层图纸'">
             <div class="rounded-2xl bg-white p-4">
-              <FloorDrawingUploadPanel :upload="upload" :can-edit="canEditProject" :show-recognize-button="false" bar-only>
+              <FloorDrawingUploadPanel v-if="canEditProject" :upload="upload" :can-edit="canEditProject" :show-recognize-button="false" bar-only>
                 <template #trigger="{ openFilePicker, busy, editable, recognizing, progressPercent, progressStage }">
                   <button type="button" aria-label="上传楼层图纸" data-testid="floor-drawing-upload-entry"
                     :disabled="!editable || busy"
@@ -951,6 +944,11 @@ async function confirmRoomReview(zone: ZoneObject) {
                   </button>
                 </template>
               </FloorDrawingUploadPanel>
+              <NuxtLink v-else :to="projectDrawingRoute(floorId)"
+                class="flex min-h-[11rem] w-full flex-col items-center justify-center gap-2 rounded-xl border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-900 hover:border-accent">
+                <AppIcon name="eye" size="6" />
+                查看图纸
+              </NuxtLink>
               <OfficeCanvasReviewRoomList
                 class="mt-3 border-t border-line pt-1"
                 :zones="store.zones"
@@ -978,8 +976,8 @@ async function confirmRoomReview(zone: ZoneObject) {
     </section>
     <ProposalTargetDateDialog v-if="showProposalDate" :date="proposalTargetDate"
       @save="onProposalDateSave" @close="showProposalDate = false" />
-    <ImageLightbox v-if="previewImage" :src="previewImage.src" :alt="previewImage.alt"
-      @close="previewImage = null" />
+    <ImageLightbox v-if="drawingPreviewOpen && visibleDrawingPreview && drawing" :src="visibleDrawingPreview" :alt="drawing.name"
+      @close="drawingPreviewOpen = false" />
     <Teleport to="body">
       <div v-if="floorDrawingDragActive" aria-hidden="true" data-testid="floor-drawing-page-drop-overlay"
         class="pointer-events-none fixed inset-0 z-[90] grid place-items-center bg-[#693299]/10 p-6">

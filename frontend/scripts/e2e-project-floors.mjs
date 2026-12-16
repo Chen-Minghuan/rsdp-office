@@ -784,14 +784,8 @@ try {
   await page.waitForURL(url => url.pathname === workbenchPath && url.searchParams.get('floorId') === 'OFLR-1' && url.searchParams.get('view') === 'overview')
   assert.equal(await page.getByTestId('project-create-sidebar').count(), 0, '项目总览不显示创建侧栏')
   await page.getByTestId('project-overview-drawing').filter({ hasText: 'first.png' }).waitFor()
-  const drawingCard = page.getByRole('button', { name: '放大first.png', exact: true })
-  await drawingCard.click()
-  const drawingLightbox = page.getByRole('dialog', { name: 'first.png放大预览', exact: true })
-  await drawingLightbox.waitFor()
-  await page.keyboard.press('Escape')
-  await drawingLightbox.waitFor({ state: 'detached' })
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '放大first.png',
-    '关闭图纸放大预览后焦点应回到图纸卡片')
+  assert.equal(await page.getByRole('button', { name: '放大first.png', exact: true }).count(), 0,
+    '尚无识别预览的图纸只显示占位图')
   await page.evaluate(async () => {
     const app = document.querySelector('#__nuxt').__vue_app__
     const floorId = new URL(location.href).searchParams.get('floorId') || app.config.globalProperties.$pinia._s.get('workspace').currentFloorId
@@ -856,8 +850,7 @@ try {
   }, [first, floorTreeTarget, second])
 
   const benchLink = mainNav.getByRole('link', { name: '项目工作台', exact: true })
-  const overviewStep = mainNav.getByRole('link', { name: '空间设计', exact: true })
-  const layoutStep = mainNav.getByRole('link', { name: '产品选型', exact: true })
+  const overviewStep = mainNav.getByRole('link', { name: '空间编辑', exact: true })
   const budgetStep = mainNav.getByRole('link', { name: '项目清单', exact: true })
   const budget = page.locator('.proposal-page')
   async function expandProposalNavigation() {
@@ -869,13 +862,13 @@ try {
     }
   }
   async function verifyProjectSteps(active, other) {
-    for (const step of [overviewStep, layoutStep, budgetStep]) {
+    for (const step of [overviewStep, budgetStep]) {
       assert.equal(new URL(await step.getAttribute('href'), baseUrl).searchParams.get('floorId'), active.floorId)
     }
     await overviewStep.click()
-    await page.locator('.review-rooms').getByRole('button', { name: `选择空间 ${active.name}`, exact: true }).waitFor()
+    await page.locator('.review-rooms').getByRole('button', { name: `选择空间 ${active.name}`, exact: true }).click()
     assert.equal(await page.getByText(other.name, { exact: true }).count(), 0)
-    await layoutStep.click()
+    await page.getByTestId('enter-room').click()
     await page.waitForURL(url => url.searchParams.get('mode') === 'design' && url.searchParams.get('zoneId') === active.zoneId && url.searchParams.get('floorId') === active.floorId)
     await page.getByTestId('office-design-canvas').waitFor()
     assert.equal(new URL(page.url()).searchParams.get('view'), 'products')
@@ -951,16 +944,19 @@ try {
     && url.searchParams.get('mode') === 'design'
     && url.searchParams.get('view') === 'products')
   await page.getByTestId('product-scheme').waitFor()
-  await page.getByTestId('product-scheme').getByRole('heading', { name: first.name, exact: true }).waitFor()
+  await page.getByTestId('office-design-canvas').waitFor()
+  await page.waitForFunction(zoneId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').designZoneId === zoneId, first.zoneId)
   await page.getByTestId('tab-product-selection').waitFor()
   assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true', '左侧空间入口应恢复产品选型的选品步骤')
   assert.equal(await page.getByTestId('complete-current-space').count(), 0, '左侧空间入口不能进入普通设计画布')
 
-  // 已在普通设计画布时，点击左侧空间同样要升级到产品选型视图。
+  // 普通设计直达地址仍可打开，退出房间后通过统一空间编辑入口进入选品。
   await page.goto(`${baseUrl}/canvas?floorId=${first.floorId}&mode=design&zoneId=${first.zoneId}`, { waitUntil: 'networkidle' })
   await page.getByTestId('office-design-canvas').waitFor()
   assert.equal(await page.getByTestId('product-scheme').count(), 0, '直达普通设计视图时不应渲染产品选型')
-  await proposalSpaceButton.click()
+  await page.getByTestId('exit-room').click()
+  await page.locator('.review-rooms').getByRole('button', { name: `选择空间 ${first.name}`, exact: true }).click()
+  await page.getByTestId('enter-room').click()
   await page.waitForURL(url => url.pathname === '/canvas'
     && url.searchParams.get('floorId') === first.floorId
     && url.searchParams.get('zoneId') === first.zoneId
