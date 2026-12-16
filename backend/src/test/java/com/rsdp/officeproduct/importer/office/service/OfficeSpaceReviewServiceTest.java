@@ -67,10 +67,15 @@ class OfficeSpaceReviewServiceTest {
     }
 
     private String zone(String id, double origin) {
+        return zone(id, origin, 4000, 3000);
+    }
+
+    private String zone(String id, double origin, double width, double height) {
         return """
-            {"id":"%s","kind":"zone","x":%f,"y":%f,"w":4000,"h":3000,"name":"会议室","zoneType":"MEETING_ROOM",
+            {"id":"%s","kind":"zone","x":%f,"y":%f,"w":%f,"h":%f,"name":"会议室","zoneType":"MEETING_ROOM",
              "reviewUnit":"mm","polygon":[[%f,%f],[%f,%f],[%f,%f],[%f,%f]]}
-            """.formatted(id, origin, origin, origin, origin, origin + 4000, origin, origin + 4000, origin + 3000, origin, origin + 3000);
+            """.formatted(id, origin, origin, width, height, origin, origin,
+            origin + width, origin, origin + width, origin + height, origin, origin + height);
     }
 
     private void seedCanvas(String objectsJson, int revision) {
@@ -232,7 +237,7 @@ class OfficeSpaceReviewServiceTest {
         continueDesign.setMode("design");
         continueDesign.setDesignZoneId("Z1");
         continueDesign.setRevision(5);
-        continueDesign.setObjects(List.of(json.readTree(zone("Z1", 500))));
+        continueDesign.setObjects(List.of(json.readTree(zone("Z1", 0, 4500, 3000))));
         officeService.saveCanvas(continueDesign);
         OfficeCanvas stored = canvases.get(canvases.size() - 1);
         assertEquals("design", stored.getMode());
@@ -261,7 +266,7 @@ class OfficeSpaceReviewServiceTest {
         changeGeometry.setMode("design");
         changeGeometry.setDesignZoneId("Z1");
         changeGeometry.setRevision(5);
-        changeGeometry.setObjects(List.of(json.readTree(zone("Z1", 500))));
+        changeGeometry.setObjects(List.of(json.readTree(zone("Z1", 0, 4500, 3000))));
         officeService.saveCanvas(changeGeometry);
         assertEquals("STALE", json.readTree(canvases.get(canvases.size() - 1).getObjectsJson())
             .get(0).path("reviewConfirmation").path("status").asText());
@@ -273,7 +278,7 @@ class OfficeSpaceReviewServiceTest {
         continueDesign.setMode("design");
         continueDesign.setDesignZoneId("Z1");
         continueDesign.setRevision(6);
-        continueDesign.setObjects(List.of(json.readTree(zone("Z1", 500))));
+        continueDesign.setObjects(List.of(json.readTree(zone("Z1", 0, 4500, 3000))));
         officeService.saveCanvas(continueDesign);
         OfficeCanvas stored = canvases.get(canvases.size() - 1);
         assertEquals("design", stored.getMode());
@@ -361,10 +366,10 @@ class OfficeSpaceReviewServiceTest {
         geometryChange.setProjectId("F1");
         geometryChange.setMode("overview");
         geometryChange.setRevision(6);
-        geometryChange.setObjects(List.of(json.readTree(zone("Z1", 500))));
+        geometryChange.setObjects(List.of(json.readTree(zone("Z1", 0, 4500, 3000))));
         officeService.saveCanvas(geometryChange);
-        JsonNode afterMove = json.readTree(canvases.get(3).getObjectsJson()).get(0);
-        assertEquals("STALE", afterMove.path("reviewConfirmation").path("status").asText());
+        JsonNode afterResize = json.readTree(canvases.get(3).getObjectsJson()).get(0);
+        assertEquals("STALE", afterResize.path("reviewConfirmation").path("status").asText());
 
         var revert = new SaveCanvasRequest();
         revert.setProjectId("F1");
@@ -374,6 +379,39 @@ class OfficeSpaceReviewServiceTest {
         officeService.saveCanvas(revert);
         JsonNode afterRevert = json.readTree(canvases.get(4).getObjectsJson()).get(0);
         assertEquals("CONFIRMED", afterRevert.path("reviewConfirmation").path("status").asText());
+    }
+
+    @Test void pureTranslationKeepsReviewConfirmationAndResizeMarksStale() throws Exception {
+        seedCanvas("[" + zone("Z1", 0) + "]", 3);
+        reviewService.confirm("F1", "Z1", base(3));
+
+        var move = new SaveCanvasRequest();
+        move.setProjectId("F1");
+        move.setMode("overview");
+        move.setRevision(5);
+        move.setObjects(List.of(json.readTree(zone("Z1", 500))));
+        officeService.saveCanvas(move);
+        JsonNode moved = json.readTree(canvases.get(canvases.size() - 1).getObjectsJson()).get(0);
+        assertEquals(500.0, moved.path("x").asDouble());
+        assertEquals("CONFIRMED", moved.path("reviewConfirmation").path("status").asText(), "整体平移不改变边框形状或面积");
+
+        var repeated = reviewService.confirm("F1", "Z1", base(5));
+        assertEquals(5, repeated.getCanvasRevision(), "平移后的重复复核保持幂等，不签发新修订");
+        assertEquals(3, canvases.size());
+
+        var resize = new SaveCanvasRequest();
+        resize.setProjectId("F1");
+        resize.setMode("overview");
+        resize.setRevision(6);
+        resize.setObjects(List.of(json.readTree(zone("Z1", 500, 4500, 3000))));
+        officeService.saveCanvas(resize);
+        JsonNode resized = json.readTree(canvases.get(canvases.size() - 1).getObjectsJson()).get(0);
+        assertEquals("STALE", resized.path("reviewConfirmation").path("status").asText(), "边框和面积变化仍使复核失效");
+
+        assertFalse(OfficeSpaceReviewSupport.reviewGeometryEquivalent(
+            OfficeSpaceReviewSupport.reviewSnapshot(json, json.readTree(zone("Z1", 0))),
+            OfficeSpaceReviewSupport.reviewSnapshot(json, json.readTree(zone("Z1", 0, 8000, 1500)))),
+            "面积相同但边框形状不同仍应判定为变化");
     }
 
     @Test void obstacleChangeDoesNotInvalidateReviewConfirmation() throws Exception {
@@ -454,22 +492,22 @@ class OfficeSpaceReviewServiceTest {
         assertEquals("design", saved.getMode());
     }
 
-    @Test void movingNeighborOnlyInvalidatesMovedSpace() throws Exception {
+    @Test void resizingNeighborOnlyInvalidatesResizedSpace() throws Exception {
         seedCanvas("[" + zone("Z1", 0) + "," + zone("Z2", 10000) + "]", 3);
         reviewService.confirmAll("F1", base(3));
         var change = new SaveCanvasRequest();
         change.setProjectId("F1");
         change.setMode("overview");
         change.setRevision(5);
-        change.setObjects(List.of(json.readTree(zone("Z1", 0)), json.readTree(zone("Z2", 2000))));
+        change.setObjects(List.of(json.readTree(zone("Z1", 0)), json.readTree(zone("Z2", 10000, 4500, 3000))));
         officeService.saveCanvas(change);
         JsonNode savedZones = json.readTree(canvases.get(canvases.size() - 1).getObjectsJson());
-        assertEquals("CONFIRMED", savedZones.get(0).path("reviewConfirmation").path("status").asText(), "未移动的邻室保持有效");
-        assertEquals("STALE", savedZones.get(1).path("reviewConfirmation").path("status").asText(), "移动后的空间失效");
+        assertEquals("CONFIRMED", savedZones.get(0).path("reviewConfirmation").path("status").asText(), "未调整的邻室保持有效");
+        assertEquals("STALE", savedZones.get(1).path("reviewConfirmation").path("status").asText(), "边框和面积变化后的空间失效");
         var reviewed = reviewService.confirmAll("F1", base(5));
         assertEquals(0, reviewed.getFailed().size());
         assertEquals(1, reviewed.getAlreadyConfirmed().size(), "未变更空间保持原凭据");
-        assertEquals(1, reviewed.getConfirmed().size(), "移动后的空间重新复核");
+        assertEquals(1, reviewed.getConfirmed().size(), "调整后的空间重新复核");
     }
 
     @Test void recheckingLegacyNonOverlappingCredentialsStaysIdempotent() throws Exception {

@@ -190,7 +190,7 @@ public class OfficeSpaceReviewService {
 
     private boolean shouldSkipConfirm(JsonNode existing, JsonNode snapshot, String confirmSource) {
         if (!existing.isObject() || !"CONFIRMED".equals(existing.path("status").asText())
-            || !OfficeSpaceReviewSupport.jsonEquivalent(OfficeSpaceReviewSupport.normalizeReviewGeometry(existing.path("confirmedGeometry")), snapshot)) {
+            || !OfficeSpaceReviewSupport.reviewGeometryEquivalent(snapshot, existing.path("confirmedGeometry"))) {
             return false;
         }
         String existingSource = existing.path("confirmSource").asText("MANUAL");

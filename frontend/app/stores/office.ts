@@ -53,7 +53,7 @@ import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { planCartLineReduction, planZoneDeletion } from '~/utils/cartLineReduction'
-import { applyConfirmedSpaceGeometry, spaceHasReviewContent } from '~/utils/spaceReviewFacilities'
+import { applyConfirmedSpaceGeometry, spaceHasReviewContent, zoneReviewGeometryEquivalent } from '~/utils/spaceReviewFacilities'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 
@@ -1133,6 +1133,8 @@ export const useOfficeStore = defineStore('office', {
       if (idx === -1) return
       const target = this.objects[idx]
       const shouldQueueAutoConfirm = this.canvasMode === 'overview' && target.kind === 'zone' && zonePatchHits(patch, ZONE_GEOMETRY_KEYS)
+      const reviewGeometryUnchanged = target.kind === 'zone' && zonePatchHits(patch, ZONE_GEOMETRY_KEYS)
+        && zoneReviewGeometryEquivalent(target as ZoneObject, { ...target, ...patch } as ZoneObject)
       const queuedIds = shouldQueueAutoConfirm ? [id, ...this.overlappingZoneIdsFor(target as ZoneObject)] : []
       this.objectUpdate(() => {
         Object.assign(this.objects[idx], patch)
@@ -1144,7 +1146,7 @@ export const useOfficeStore = defineStore('office', {
           const zone = this.objects[idx] as ZoneObject
           zone.confirmed = false
           zone.confirmedAt = undefined
-          invalidateSpaceReview(zone)
+          if (!reviewGeometryUnchanged) invalidateSpaceReview(zone)
           this.invalidateZoneLayout(id)
           this.zones.filter(other => other.id !== id && ringsOverlap(zoneRing(zone), zoneRing(other))).forEach(other => {
             other.confirmed = false

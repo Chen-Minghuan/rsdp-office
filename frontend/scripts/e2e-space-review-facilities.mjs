@@ -40,6 +40,16 @@ try {
   let failNextRevertSave = false
   const snapshotFields = ['id', 'zoneType', 'reviewUnit', 'mmPerSourceUnit', 'actualWidthMm', 'actualDepthMm', 'polygon', 'x', 'y', 'w', 'h', 'obstacles']
   const snapshotOf = zone => Object.fromEntries(snapshotFields.filter(key => zone[key] !== undefined).map(key => [key, zone[key]]))
+  const reviewShapeOf = zone => {
+    const snapshot = snapshotOf(zone)
+    delete snapshot.x
+    delete snapshot.y
+    if (snapshot.polygon?.length) {
+      const [originX, originY] = snapshot.polygon[0]
+      snapshot.polygon = snapshot.polygon.map(([x, y]) => [x - originX, y - originY])
+    }
+    return snapshot
+  }
   let latestZones = []
   await context.route('**/api/v1/**', async route => {
     const request = route.request(), path = new URL(request.url()).pathname, method = request.method()
@@ -54,7 +64,7 @@ try {
       }
       latestZones = body.objects.filter(object => object.kind === 'zone').map(object => {
         if (!object.reviewConfirmation?.confirmedGeometry) return object
-        object.reviewConfirmation.status = JSON.stringify(snapshotOf(object)) === JSON.stringify(object.reviewConfirmation.confirmedGeometry) ? 'CONFIRMED' : 'STALE'
+        object.reviewConfirmation.status = JSON.stringify(reviewShapeOf(object)) === JSON.stringify(reviewShapeOf(object.reviewConfirmation.confirmedGeometry)) ? 'CONFIRMED' : 'STALE'
         return object
       })
       const byId = new Map(latestZones.map(zone => [zone.id, zone]))
@@ -333,6 +343,45 @@ try {
   assert.equal(current.objects.find(zone => zone.id === 'EMPTY').reviewConfirmation.status, 'CONFIRMED')
   assert.ok(current.objects.filter(zone => ['ROOM-A', 'ROOM-B'].includes(zone.id))
     .every(zone => zone.reviewConfirmation.status === 'STALE'), '非空空间保持待人工复核')
+
+  // 纯平移不拦截；边框/面积改变且空间有内容时才进入设施处理门禁。
+  await seed('CONFIRMED')
+  autoReviewRequests.length = 0
+  await page.evaluate(fields => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    for (const id of ['ROOM-A', 'ROOM-B']) {
+      const zone = store.zones.find(item => item.id === id)
+      zone.reviewConfirmation.confirmedGeometry = Object.fromEntries(fields.filter(key => zone[key] !== undefined).map(key => [key, zone[key]]))
+      zone.reviewConfirmation.status = 'CONFIRMED'
+    }
+  }, snapshotFields)
+  const moveSaved = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/canvas'))
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.moveObject('ROOM-A', 1200, 600)
+  })
+  await moveSaved
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').waitForFloorSync('OFFICE-PROJECT-001'))
+  current = await state()
+  assert.equal(current.objects.find(zone => zone.id === 'ROOM-A').reviewConfirmation.status, 'CONFIRMED', '含家具设施的空间纯平移后仍保持确认')
+  assert.equal(autoReviewRequests.filter(item => item.zoneId === 'ROOM-A').length, 0, '纯平移不触发新的自动复核')
+  const movedReviewResponse = page.waitForResponse(response => response.url().includes('/spaces/review-confirm-all'))
+  await page.getByTestId('confirm-all-review').click()
+  const movedReview = await movedReviewResponse
+  await page.waitForFunction(() => !document.querySelector('[data-testid="confirm-all-review"]')?.disabled)
+  assert.equal(await page.getByTestId('review-facility-dialog').count(), 0, '纯平移不弹设施处理窗口')
+  const movedReviewBody = await movedReview.json()
+  assert.ok(movedReviewBody.data.alreadyConfirmed.some(item => item.spaceId === 'ROOM-A'), '平移空间沿用已有有效凭据')
+
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.updateZonePolygon('ROOM-A', [[1200, 600], [6700, 600], [6700, 4600], [1200, 4600]])
+  })
+  await page.getByTestId('confirm-all-review').click()
+  await page.getByTestId('review-facility-dialog').waitFor()
+  assert.deepEqual(await page.locator('[data-review-facility-zone]').evaluateAll(rows => rows.map(row => row.dataset.reviewFacilityZone)), ['ROOM-A'], '边框和面积变化后仅拦截有内容的变更空间')
+  current = await state()
+  assert.equal(current.objects.find(zone => zone.id === 'ROOM-A').reviewConfirmation.status, 'STALE')
   assert.deepEqual(errors, [])
   console.log('e2e-space-review-facilities: all cases passed; screenshots in ' + outDir)
 } finally {

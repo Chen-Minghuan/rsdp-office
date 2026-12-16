@@ -38,6 +38,10 @@ try {
     const path = new URL(request.url()).pathname
     const respond = data => route.fulfill({ json: { code: 200, data } })
     if (path === '/api/v1/office/projects') return respond([project])
+    if (request.method() === 'PUT' && path.endsWith('/canvas/cart-transaction')) {
+      const body = request.postDataJSON()
+      return respond({ canvas: { ...body.canvas, projectId, schemeToken: body.canvas.schemeToken || 'RACE-SCHEME' }, cart: body.cart })
+    }
     if (request.method() === 'PUT' && path.endsWith('/canvas')) {
       if (saveGate) {
         submitted = request.postDataJSON()
@@ -119,8 +123,11 @@ try {
   assert.match(message, /2 个无法确认/)
   assert.doesNotMatch(message, /3 个无法确认|手动空间 3/)
   // 原始复现：仅一个合法空间，复核请求已到达后再新增重叠空间。
-  const extraNames = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.slice(1).map(zone => zone.name))
-  for (const name of extraNames) await page.locator('.review-rooms').getByRole('button', { name: `删除空间 ${name}`, exact: true }).click()
+  const extraIds = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.slice(1).map(zone => zone.id))
+  await page.getByTestId('batch-space-toggle').click()
+  for (const id of extraIds) await page.getByTestId(`batch-check-${id}`).check()
+  await page.getByTestId('batch-delete-spaces').click()
+  await page.waitForFunction(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.length === 1)
   submitted = await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return JSON.parse(JSON.stringify({ objects: store.objects, revision: store.canvasRevision }))

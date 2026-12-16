@@ -18,7 +18,7 @@ async function load(path) {
   return url
 }
 
-const { applyConfirmedSpaceGeometry, modifiedSpacesWithFacilities, spaceHasReviewContent, spaceReviewFacilitySummary } = await import(await load(new URL('../app/utils/spaceReviewFacilities.ts', import.meta.url)))
+const { applyConfirmedSpaceGeometry, modifiedSpacesWithFacilities, spaceHasReviewContent, spaceReviewFacilitySummary, zoneReviewGeometryEquivalent } = await import(await load(new URL('../app/utils/spaceReviewFacilities.ts', import.meta.url)))
 const { zoneOverlapPairs } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
 const zone = (id, status = 'STALE', offset = 0) => ({
   id, kind: 'zone', name: id, x: offset, y: 0, w: 6000, h: 4000,
@@ -119,4 +119,25 @@ const cartLine = (id, zoneId) => ({ id, zoneId, zoneName: zoneId, productId: 'P1
   assert.deepEqual(modifiedSpacesWithFacilities([adjacent, neighbor], objects, cart).map(item => item.zone.id), ['B'])
 }
 
-console.log('test-space-review-facilities: all 5 cases passed')
+// 6. 整体平移保持复核；轮廓或面积变化仍失效，即使面积不变也不能绕过边框变化判断。
+{
+  const original = zone('MOVE', 'CONFIRMED', 1000)
+  original.zoneType = 'OPEN_OFFICE'
+  original.mmPerSourceUnit = 1
+  original.actualWidthMm = 6000
+  original.actualDepthMm = 4000
+  const moved = { ...original, x: 3500, y: -700,
+    polygon: original.polygon.map(([x, y]) => [x + 2500, y - 700]) }
+  assert.equal(zoneReviewGeometryEquivalent(original, moved), true, '世界坐标整体平移不改变轮廓形状或面积')
+  const resized = { ...moved, w: 6500, actualWidthMm: 6500,
+    polygon: [[3500, -700], [10000, -700], [10000, 3300], [3500, 3300]] }
+  assert.equal(zoneReviewGeometryEquivalent(moved, resized), false, '宽度或面积变化必须重新复核')
+  const sameAreaDifferentBorder = { ...original, w: 12000, h: 2000, actualWidthMm: 12000, actualDepthMm: 2000,
+    polygon: [[1000, 0], [13000, 0], [13000, 2000], [1000, 2000]] }
+  assert.equal(zoneReviewGeometryEquivalent(original, sameAreaDifferentBorder), false, '面积相同但边框改变仍需重新复核')
+  assert.equal(zoneReviewGeometryEquivalent(original, { ...moved, zoneType: 'MEETING_ROOM' }), false, '用途变化沿用原失效规则')
+  const legacy = { ...original, polygon: undefined }
+  assert.equal(zoneReviewGeometryEquivalent(legacy, { ...legacy, x: 9000, y: 800 }), true, '旧矩形空间平移同样豁免')
+}
+
+console.log('test-space-review-facilities: all 6 cases passed')

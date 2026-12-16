@@ -308,7 +308,7 @@ public class OfficeService {
 
     /**
      * 设计复核确认状态由服务端维护：普通保存不得携带伪造的“已确认”；
-     * 与已确认几何快照逐字段比对，变化置 STALE，恢复吻合则回到 CONFIRMED。
+     * 与已确认几何快照比较：整体平移保持确认，轮廓、面积、用途或比例变化置 STALE，恢复吻合则回到 CONFIRMED。
      */
     private void maintainSpaceReviewConfirmations(JsonNode objects, CanvasDto latest, String restoreFloorId) {
         if (objects == null || !objects.isArray()) {
@@ -354,7 +354,7 @@ public class OfficeService {
             JsonNode confirmedGeometry = previousConfirmation.get("confirmedGeometry");
             JsonNode normalized = OfficeSpaceReviewSupport.normalizeReviewGeometry(confirmedGeometry);
             if (normalized != confirmedGeometry) ((ObjectNode) previousConfirmation).set("confirmedGeometry", normalized);
-            boolean unchanged = OfficeSpaceReviewSupport.jsonEquivalent(
+            boolean unchanged = OfficeSpaceReviewSupport.reviewGeometryEquivalent(
                 OfficeSpaceReviewSupport.reviewSnapshot(objectMapper, zone), normalized);
             if (unchanged) {
                 if ("STALE".equals(status)) {
