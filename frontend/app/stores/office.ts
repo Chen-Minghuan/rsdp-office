@@ -1170,7 +1170,7 @@ export const useOfficeStore = defineStore('office', {
       const keep = this.zones.find(zone => zone.id === keepId)
       const drop = this.zones.find(zone => zone.id === dropId)
       if (!keep || !drop || keepId === dropId) return '请选择两个不同的空间'
-      if (keep.reviewUnit !== drop.reviewUnit) return '两个空间的单位基准不一致，请先完成两点校准'
+      if (keep.reviewUnit !== drop.reviewUnit) return '两个空间的单位基准不一致，请先完成尺寸校准'
       const result = unionRings(zoneRing(keep), zoneRing(drop))
       if ('problem' in result) return result.problem
       const ring = result.ring
@@ -1222,7 +1222,7 @@ export const useOfficeStore = defineStore('office', {
       const target = this.zones.find(zone => zone.id === targetId)
       const cutter = this.zones.find(zone => zone.id === cutterId)
       if (!target || !cutter || targetId === cutterId) return '请选择两个不同的空间'
-      if (target.reviewUnit !== cutter.reviewUnit) return '两个空间的单位基准不一致，请先完成两点校准'
+      if (target.reviewUnit !== cutter.reviewUnit) return '两个空间的单位基准不一致，请先完成尺寸校准'
       if (!ringsOverlap(zoneRing(target), zoneRing(cutter))) return '两个空间没有重叠区域，无需剔除'
       const result = subtractRings(zoneRing(target), zoneRing(cutter))
       if ('problem' in result) return result.problem
