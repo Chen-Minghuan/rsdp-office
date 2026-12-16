@@ -56,7 +56,7 @@ function rectangleFrame(ring: Ring, vertexIndex: number): RectangleFrame | null 
 }
 
 /** 以矩形两条局部边为椭圆主轴，生成确定方向的内接 64 边形。 */
-function ellipseRingFromBounds(ring: Ring): Ring | null {
+export function ellipseRingFromBounds(ring: Ring): Ring | null {
   const frame = rectangleFrame(ring, 2)
   if (!frame) return null
   const center: Point = [frame.anchor[0] + (frame.u[0] + frame.v[0]) / 2, frame.anchor[1] + (frame.u[1] + frame.v[1]) / 2]
@@ -367,4 +367,21 @@ export function pointInRing(ring: Ring, x: number, y: number): boolean {
     if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside
   }
   return inside
+}
+
+/** 拖绘矩形/椭圆时，按住 Shift 锁定正方形包围盒（正圆）。 */
+export function constrainSquareEnd(
+  start: { x: number; y: number },
+  current: { x: number; y: number },
+  lockSquare: boolean,
+): { x: number; y: number } {
+  if (!lockSquare) return current
+  const dx = current.x - start.x
+  const dy = current.y - start.y
+  const side = Math.max(Math.abs(dx), Math.abs(dy))
+  if (!side) return current
+  return {
+    x: start.x + (dx >= 0 ? side : -side),
+    y: start.y + (dy >= 0 ? side : -side),
+  }
 }

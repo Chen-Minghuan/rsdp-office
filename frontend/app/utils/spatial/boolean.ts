@@ -8,6 +8,7 @@ import { ringProblem, ringsOverlap } from './review'
  * 输出坐标取整到 0.01（毫米场景即 0.01mm），去掉首尾重复点并过 ringProblem 校验。
  */
 export type RingBooleanResult = { ring: Array<[number, number]> } | { problem: string }
+export type MultiRingBooleanResult = { rings: Array<Array<[number, number]>> } | { problem: string }
 
 type MultiPolygon = Array<Array<Array<[number, number]>>>
 
@@ -35,6 +36,28 @@ function singleRing(result: MultiPolygon, problems: { empty: string; split: stri
   const problem = ringProblem(ring)
   if (problem) return { problem }
   return { ring }
+}
+
+function multiRings(
+  result: MultiPolygon,
+  problems: { hole: string; allowEmpty?: boolean; empty?: string },
+): MultiRingBooleanResult {
+  if (!result.length) {
+    return problems.allowEmpty ? { rings: [] } : { problem: problems.empty || '结果为空' }
+  }
+  const rings: Array<Array<[number, number]>> = []
+  for (const polygon of result) {
+    if (polygon.length > 1) return { problem: problems.hole }
+    const ring = normalizeRing(polygon[0])
+    if (ring.length < 3) continue
+    const problem = ringProblem(ring)
+    if (problem) return { problem }
+    rings.push(ring)
+  }
+  if (!rings.length) {
+    return problems.allowEmpty ? { rings: [] } : { problem: problems.empty || '结果为空' }
+  }
+  return { rings }
 }
 
 /** 两空间轮廓并集：不相连（分离多块）或形成孔洞时拒绝。 */
@@ -87,4 +110,23 @@ export function planColumnCutouts(
     changes.push({ zoneId: zone.id, ring: result.ring })
   }
   return { changes }
+}
+
+/** 两空间轮廓交集：无重叠或产生孔洞时拒绝；允许多个不相连交集块。 */
+export function intersectRings(a: Array<[number, number]>, b: Array<[number, number]>): MultiRingBooleanResult {
+  if (a.length < 3 || b.length < 3) return { problem: '空间缺少可运算轮廓' }
+  return multiRings(polygonClipping.intersection(toMulti(a), toMulti(b)) as MultiPolygon, {
+    allowEmpty: false,
+    empty: '两个空间没有重叠区域，无法取交集',
+    hole: '交集轮廓会形成孔洞，当前空间轮廓不支持孔洞',
+  })
+}
+
+/** 从 a 中减去 b（拆分用）：允许结果为空或分离成多个无孔多边形。 */
+export function differenceRings(a: Array<[number, number]>, b: Array<[number, number]>): MultiRingBooleanResult {
+  if (a.length < 3 || b.length < 3) return { problem: '空间缺少可运算轮廓' }
+  return multiRings(polygonClipping.difference(toMulti(a), toMulti(b)) as MultiPolygon, {
+    allowEmpty: true,
+    hole: '拆分后轮廓会形成孔洞，当前空间轮廓不支持孔洞',
+  })
 }

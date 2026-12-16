@@ -34,7 +34,7 @@ import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { normalizePolygon, polygonBoundsMm, mapRoomType } from '~/utils/floorPlan'
 import { geometryForZone, planScaleMm, ringProblem, ringsOverlap, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } from '~/utils/spatial/geometry'
-import { planColumnCutouts, subtractRings, unionRings } from '~/utils/spatial/boolean'
+import { differenceRings, intersectRings, planColumnCutouts, subtractRings, unionRings } from '~/utils/spatial/boolean'
 import type { SpaceTemplate } from '~/types/spaceTemplate'
 import { captureSpaceTemplate, templateMatches, templateLayoutProblem, zonesFromTemplate, templatePlan } from '~/utils/spatial/spaceTemplate'
 import { applyDesignCorrections } from '~/utils/spatial/designCorrections'
@@ -84,6 +84,50 @@ function invalidateMigratedZoneLayouts(objects: OfficeObject[], zoneIds: string[
     if (object.kind === 'furniture' && zoneIds.includes(object.zoneId)) object.layoutConfirmed = false
   })
 }
+function nextDerivedZoneName(baseName: string, existingNames: Set<string>): string {
+  const clean = baseName.trim() || '空间'
+  let index = 2
+  let candidate = `${clean} ${index}`
+  while (existingNames.has(candidate)) {
+    index++
+    candidate = `${clean} ${index}`
+  }
+  existingNames.add(candidate)
+  return candidate
+}
+
+function buildDerivedZone(template: ZoneObject, ring: Array<[number, number]>, name: string, toneIndex: number): ZoneObject {
+  const bounds = polygonBoundsMm(ring)!
+  const asMm = template.reviewUnit === 'mm'
+  const scale = template.mmPerSourceUnit ?? 1
+  const tone = (['blue', 'green', 'pink', 'yellow', 'purple'] as const)[toneIndex % 5]
+  return {
+    id: uid('zone'),
+    kind: 'zone',
+    x: bounds.minX,
+    y: bounds.minY,
+    w: bounds.maxX - bounds.minX,
+    h: bounds.maxY - bounds.minY,
+    name,
+    zoneType: template.zoneType,
+    seats: 0,
+    note: '',
+    tone,
+    polygon: ring,
+    sourcePolygon: ring.map(([x, y]) => [x / scale, y / scale] as [number, number]),
+    reviewUnit: template.reviewUnit,
+    mmPerSourceUnit: scale,
+    pixelToMeter: asMm ? 0.001 : template.pixelToMeter,
+    actualWidthMm: asMm ? bounds.maxX - bounds.minX : undefined,
+    actualDepthMm: asMm ? bounds.maxY - bounds.minY : undefined,
+    source: 'user_annotation',
+    geometrySource: 'manual_geometry',
+    evidenceKind: 'MANUAL',
+    sourceYAxis: template.sourceYAxis,
+    confirmed: false,
+  }
+}
+
 let cartMutationQueue = Promise.resolve()
 const floorSyncQueues = new Map<string, Promise<void>>()
 let persistTimer: ReturnType<typeof setTimeout> | null = null
@@ -1320,37 +1364,115 @@ export const useOfficeStore = defineStore('office', {
       return null
     },
 
-    /** GEOM-014 剔除：targetId 轮廓减去 cutterId 轮廓（cutter 保持不动）。
-     *  结果必须仍是单环无孔洞，否则拒绝且不改动数据；目标空间确认与排版失效，越界家具由排版校验提示。 */
-    subtractZone(targetId: string, cutterId: string): string | null {
-      const target = this.zones.find(zone => zone.id === targetId)
-      const cutter = this.zones.find(zone => zone.id === cutterId)
-      if (!target || !cutter || targetId === cutterId) return '请选择两个不同的空间'
-      if (target.reviewUnit !== cutter.reviewUnit) return '两个空间的单位基准不一致，请先完成尺寸校准'
-      if (!ringsOverlap(zoneRing(target), zoneRing(cutter))) return '两个空间没有重叠区域，无需剔除'
-      const result = subtractRings(zoneRing(target), zoneRing(cutter))
+    /** 剔除区域：取两空间交集，删除原两个空间，只保留交集生成的新空间。 */
+    subtractZone(firstId: string, secondId: string): string | null {
+      const first = this.zones.find(zone => zone.id === firstId)
+      const second = this.zones.find(zone => zone.id === secondId)
+      if (!first || !second || firstId === secondId) return '请选择两个不同的空间'
+      if (first.reviewUnit !== second.reviewUnit) return '两个空间的单位基准不一致，请先完成尺寸校准'
+      if (!ringsOverlap(zoneRing(first), zoneRing(second))) return '两个空间没有重叠区域，无法取交集'
+      const result = intersectRings(zoneRing(first), zoneRing(second))
       if ('problem' in result) return result.problem
-      const ring = result.ring
-      const bounds = polygonBoundsMm(ring)
-      if (!bounds) return '剔除结果无效'
-      const overlapIds = this.overlappingZoneIdsFor(target)
+      if (!result.rings.length || result.rings.some(ring => !polygonBoundsMm(ring))) return '交集结果无效'
+      const overlapIds = [...this.overlappingZoneIdsFor(first), ...this.overlappingZoneIdsFor(second)]
+      const deletedIds = new Set([firstId, secondId])
+      const created: ZoneObject[] = []
       this.objectUpdate(() => {
-        target.polygon = ring
-        target.x = bounds.minX
-        target.y = bounds.minY
-        target.w = bounds.maxX - bounds.minX
-        target.h = bounds.maxY - bounds.minY
-        target.actualWidthMm = target.reviewUnit === 'mm' ? target.w : undefined
-        target.actualDepthMm = target.reviewUnit === 'mm' ? target.h : undefined
-        target.geometrySource = 'manual_geometry'
-        target.confirmed = false
-        target.confirmedAt = undefined
-        invalidateSpaceReview(target)
+        const usedNames = new Set(this.zones.filter(zone => !deletedIds.has(zone.id)).map(zone => zone.name))
+        const baseName = `${first.name}（交集）`
+        this.objects = this.objects.filter(object => object.kind === 'zone' ? !deletedIds.has(object.id) : !deletedIds.has(object.zoneId || ''))
+        this.cart = this.cart.filter(item => !deletedIds.has(item.zoneId))
+        result.rings.forEach((ring, index) => {
+          const name = index === 0 && !usedNames.has(baseName)
+            ? (usedNames.add(baseName), baseName)
+            : nextDerivedZoneName(baseName, usedNames)
+          const zone = buildDerivedZone(first, ring, name, this.zones.length)
+          this.objects.push(zone)
+          created.push(zone)
+        })
         this.spaceTemplate = null
         this.spaceTemplateDirty = true
-        this.invalidateZoneLayout(targetId)
+        if (!this.activeZoneId || deletedIds.has(this.activeZoneId)) {
+          this.activeZoneId = created[0]?.id || this.zones[0]?.id || null
+        }
+        if (this.designZoneId && deletedIds.has(this.designZoneId)) {
+          this.canvasMode = 'overview'
+          this.designZoneId = null
+        }
       })
-      this.queueAutoConfirmZones([targetId, cutterId, ...overlapIds])
+      if (first.reviewUnit === 'mm' && created.length) {
+        this.queueAutoConfirmZones([...created.map(zone => zone.id), ...overlapIds])
+      }
+      return null
+    },
+
+    /** 拆分空间：去掉两空间相交部分（A - B 与 B - A），多块自动生成新空间，变空则删除。 */
+    splitZones(firstId: string, secondId: string): string | null {
+      const first = this.zones.find(zone => zone.id === firstId)
+      const second = this.zones.find(zone => zone.id === secondId)
+      if (!first || !second || firstId === secondId) return '请选择两个不同的空间'
+      if (first.reviewUnit !== second.reviewUnit) return '两个空间的单位基准不一致，请先完成两点校准'
+      if (!ringsOverlap(zoneRing(first), zoneRing(second))) return '两个空间没有重叠区域，无需拆分'
+      const resA = differenceRings(zoneRing(first), zoneRing(second))
+      if ('problem' in resA) return resA.problem
+      const resB = differenceRings(zoneRing(second), zoneRing(first))
+      if ('problem' in resB) return resB.problem
+      if (!resA.rings.length && !resB.rings.length) return '两个空间完全重合，拆分后不剩任何区域'
+      const overlapIds = [...this.overlappingZoneIdsFor(first), ...this.overlappingZoneIdsFor(second)]
+      const touchedIds: string[] = []
+      const deletedIds = new Set<string>()
+      this.objectUpdate(() => {
+        const usedNames = new Set(this.zones.map(zone => zone.name))
+        const applySide = (zone: ZoneObject, rings: Array<Array<[number, number]>>) => {
+          if (!rings.length) {
+            deletedIds.add(zone.id)
+            return
+          }
+          const mainRing = rings[0]!
+          const bounds = polygonBoundsMm(mainRing)
+          if (!bounds) {
+            deletedIds.add(zone.id)
+            return
+          }
+          zone.polygon = mainRing
+          zone.x = bounds.minX
+          zone.y = bounds.minY
+          zone.w = bounds.maxX - bounds.minX
+          zone.h = bounds.maxY - bounds.minY
+          zone.actualWidthMm = zone.reviewUnit === 'mm' ? zone.w : undefined
+          zone.actualDepthMm = zone.reviewUnit === 'mm' ? zone.h : undefined
+          zone.geometrySource = 'manual_geometry'
+          zone.confirmed = false
+          zone.confirmedAt = undefined
+          invalidateSpaceReview(zone)
+          this.invalidateZoneLayout(zone.id)
+          touchedIds.push(zone.id)
+          for (const extraRing of rings.slice(1)) {
+            if (!polygonBoundsMm(extraRing)) continue
+            const derived = buildDerivedZone(zone, extraRing, nextDerivedZoneName(zone.name, usedNames), this.zones.length)
+            this.objects.push(derived)
+            touchedIds.push(derived.id)
+          }
+        }
+        applySide(first, resA.rings)
+        applySide(second, resB.rings)
+        if (deletedIds.size) {
+          this.objects = this.objects.filter(object => object.kind === 'zone' ? !deletedIds.has(object.id) : !deletedIds.has(object.zoneId || ''))
+          this.cart = this.cart.filter(item => !deletedIds.has(item.zoneId))
+          if (this.designZoneId && deletedIds.has(this.designZoneId)) {
+            this.canvasMode = 'overview'
+            this.designZoneId = null
+          }
+        }
+        this.spaceTemplate = null
+        this.spaceTemplateDirty = true
+        if (!this.activeZoneId || deletedIds.has(this.activeZoneId)) {
+          this.activeZoneId = touchedIds[0] || this.zones[0]?.id || null
+        }
+      })
+      if (first.reviewUnit === 'mm' && touchedIds.length) {
+        this.queueAutoConfirmZones([...touchedIds, ...overlapIds])
+      }
       return null
     },
 
