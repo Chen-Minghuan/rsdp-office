@@ -4,6 +4,7 @@ import type { SpaceReviewFacilitySummary } from '~/utils/spaceReviewFacilities'
 const props = defineProps<{
   items: SpaceReviewFacilitySummary[]
   busyZoneId: string | null
+  uncertainZoneIds: string[]
   errors: Record<string, string>
 }>()
 const emit = defineEmits<{
@@ -40,11 +41,11 @@ function close() {
               </div>
               <div class="flex flex-none gap-2">
                 <button type="button" class="border border-line bg-white px-3 py-1.5 text-xs text-[#655d54] disabled:opacity-45"
-                  :disabled="!!busyZoneId || !item.canRevert" :title="item.canRevert ? '恢复该空间到最近一次已确认状态' : '没有可恢复的最近确认快照'"
+                  :disabled="!!busyZoneId || uncertainZoneIds.includes(item.zone.id) || !item.canRevert" :title="uncertainZoneIds.includes(item.zone.id) ? '上次清空结果尚未确认，请刷新页面核对' : item.canRevert ? '恢复该空间到最近一次已确认状态' : '没有可恢复的最近确认快照'"
                   :data-testid="'review-facility-revert-' + item.zone.id" @click="emit('revert', item.zone.id)">{{ busyZoneId === item.zone.id ? '处理中…' : '撤回' }}</button>
                 <button type="button" class="bg-accent px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-45"
-                  :disabled="!!busyZoneId" title="清空该空间家具、门窗、禁放区、泡泡区、通道、设施标注、附属内容和购物车商品"
-                  :data-testid="'review-facility-clear-' + item.zone.id" @click="emit('clear', item.zone.id)">{{ busyZoneId === item.zone.id ? '清空中…' : '清空' }}</button>
+                  :disabled="!!busyZoneId || uncertainZoneIds.includes(item.zone.id)" title="清空该空间家具、门窗、禁放区、泡泡区、通道、设施标注、附属内容和购物车商品"
+                  :data-testid="'review-facility-clear-' + item.zone.id" @click="emit('clear', item.zone.id)">{{ busyZoneId === item.zone.id ? '清空中…' : uncertainZoneIds.includes(item.zone.id) ? '请先刷新' : '清空' }}</button>
               </div>
             </div>
             <ul class="mt-3 flex flex-wrap gap-1.5" aria-label="空间设施明细">
@@ -54,7 +55,7 @@ function close() {
           </article>
           <p v-if="!items.length" class="py-8 text-center text-xs text-muted">设施已处理完成，正在继续复核…</p>
         </div>
-        <footer class="shrink-0 border-t border-line px-5 py-3 text-[11px] leading-relaxed text-muted">撤回只影响当前空间；清空会同时删除该空间购物车中的全部商品，两种操作均可通过画布「撤销」恢复。</footer>
+        <footer class="shrink-0 border-t border-line px-5 py-3 text-[11px] leading-relaxed text-muted">撤回只影响当前空间；清空会同时删除该空间购物车中的全部商品且不能通过画布撤销恢复。</footer>
       </section>
     </div>
   </Teleport>

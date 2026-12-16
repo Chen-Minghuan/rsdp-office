@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.common.BusinessException;
@@ -216,6 +217,67 @@ public class OfficeService {
         if (clearCart) cartMapper.delete(new QueryWrapper<OfficeCart>().eq("project_id", projectId));
         if (clearCart || latest != null && revision > latest.getRevision()) canvasMapper.retireProposalConfirmations(projectId);
         return toCanvasDto(canvas);
+    }
+
+    /**
+     * 清空空间内的家具、设施和购物车商品。画布修订与购物车删除在同一事务、同一楼层锁内提交，
+     * 任一步失败都整体回滚，避免画布仍引用已经删掉的购物车行。
+     */
+    @Transactional
+    public SpaceContentClearResult clearSpaceContent(String floorId, String zoneId, SpaceContentClearRequest request) {
+        projectService.requireFloor(floorId);
+        accessService.requireFloorPermission(floorId, OfficeProjectPermission.EDIT);
+        workspaceLocks.lockWorkspace(floorId);
+        projectService.requireFloorForWrite(floorId);
+        OfficeCanvas latest = latestCanvas(floorId);
+        if (latest == null) throw new BusinessException("画布尚未保存，请刷新后重试");
+        int currentRevision = latest.getRevision() != null ? latest.getRevision() : 0;
+        if (request == null || request.getBaseCanvasRevision() == null
+            || request.getBaseCanvasRevision().intValue() != currentRevision) {
+            throw new BusinessException("画布已变化，请刷新后重新操作");
+        }
+        if (!Objects.equals(latest.getSchemeToken(), request.getSchemeToken())) {
+            throw new BusinessException("房间方案已变化，请刷新后重试");
+        }
+        JsonNode parsed;
+        try {
+            parsed = objectMapper.readTree(latest.getObjectsJson());
+        } catch (JsonProcessingException e) {
+            throw new BusinessException("画布数据无效，请刷新后重试", e);
+        }
+        if (!(parsed instanceof ArrayNode stored)) {
+            throw new BusinessException("画布数据无效，请刷新后重试");
+        }
+        ArrayNode objects = stored.deepCopy();
+        if (!OfficeSpaceContentClearPolicy.clear(objects, zoneId)) {
+            throw new BusinessException("空间不存在或已被删除，请刷新后重试");
+        }
+
+        OfficeCanvas canvas = new OfficeCanvas();
+        canvas.setProjectId(floorId);
+        canvas.setRevision(currentRevision + 1);
+        canvas.setSchemeToken(latest.getSchemeToken());
+        canvas.setMode("overview");
+        canvas.setDesignZoneId(null);
+        canvas.setObjectsJson(writeJson(objects));
+        canvas.setFilesJson(latest.getFilesJson());
+        canvas.setBlank(latest.getBlank());
+        canvas.setCreatedAt(LocalDateTime.now());
+        canvasMapper.insert(canvas);
+
+        QueryWrapper<OfficeCart> zoneCart = new QueryWrapper<OfficeCart>()
+            .eq("project_id", floorId).eq("zone_id", zoneId);
+        List<String> removedLineIds = cartMapper.selectList(zoneCart).stream()
+            .map(OfficeCart::getLineId).collect(Collectors.toList());
+        cartMapper.delete(new QueryWrapper<OfficeCart>().eq("project_id", floorId).eq("zone_id", zoneId));
+        canvasMapper.retireProposalConfirmations(floorId);
+
+        SpaceContentClearResult result = new SpaceContentClearResult();
+        result.setSpaceId(zoneId);
+        result.setCanvasRevision(currentRevision + 1);
+        result.setCanvas(toCanvasDto(canvas));
+        result.setRemovedCartLineIds(removedLineIds);
+        return result;
     }
 
     /**

@@ -38,6 +38,12 @@ public class OfficeController {
         return Result.ok(spaceReviewService.confirm(floorId, spaceId, request));
     }
 
+    @PostMapping("/floors/{floorId}/spaces/{zoneId}/clear-content")
+    public Result<SpaceContentClearResult> clearSpaceContent(@PathVariable String floorId, @PathVariable String zoneId,
+                                                              @RequestBody SpaceContentClearRequest request) {
+        return Result.ok(officeService.clearSpaceContent(floorId, zoneId, request));
+    }
+
     @PostMapping("/floors/{floorId}/spaces/review-confirm-all")
     public Result<SpaceReviewConfirmAllResult> confirmAllSpaceReviews(@PathVariable String floorId,
                                                                       @RequestBody SpaceReviewConfirmRequest request) {

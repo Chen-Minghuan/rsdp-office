@@ -55,6 +55,12 @@ e2e 模拟复核确认使用共享助手 `frontend/scripts/helpers/review-confir
 - 保留复核状态、旧凭据及两处空间属性编辑的现有回归覆盖；补测大坐标面积与重叠模板。
 - 隔离合并候选通过前端构建、空间核对、空间模板、选品、模块推荐、家具多选、楼层切换与模拟冒烟。几何单测 `test:layout-planning`、`test:space-boolean`、`test:obstacle-window` 通过。Java 全量报告 698 项，0 失败，56 跳过。真实数据库、识别图纸及业务联调未执行。
 
+## 2026-12-16 清空空间改为服务端单次事务
+
+- 清空不再由前端逐条调用购物车删除后再本地过滤。新增 `POST /api/v1/office/floors/{floorId}/spaces/{spaceId}/clear-content`，携带 `baseCanvasRevision` 和 `schemeToken`；服务端在楼层写锁内读取权威画布，清掉目标空间家具、附属对象、障碍、布置区、通道、禁放区和设施标注，保留空间几何与其他空间，追加画布修订、作废旧方案确认，并在同一事务内删除该空间全部购物车行。删除或提交失败时画布与购物车一起回滚。
+- 前端成功后一次采用服务端返回的画布与已删行，并清空会恢复已删购物车引用的本地撤销；不再提供清空后的画布撤销。失败时本地不预先删除，重新获取画布与购物车后再提示；服务端已提交但响应丢失时刷新出已清空结果并继续原复核。刷新也失败时停用该空间继续操作并提示刷新页面。
+- 验证：`pnpm --dir frontend build`、`test-space-review-facilities`、`e2e-space-review-facilities`、`e2e-space-review`、`e2e:workflows`、`MOCK_API=1 e2e:smoke` 通过。专项 UI mocks 覆盖单次清空、显式失败后关闭刷新仍保留两条商品与家具、服务端提交但响应丢失后的权威刷新；不再允许购物车逐条 DELETE。`mvn -f backend/pom.xml test` 共 913 项，0 失败、0 错误、120 项按环境跳过；新增单元测试覆盖清理范围、旧修订/旧令牌/不存在空间不写入。真实 PostgreSQL 回滚用例已添加，但本机未配置 `RSDP_TEST_POSTGRES_URL`，本次跳过；真实数据库事务链与人工验收未执行。
+
 ## 2026-12-12 一键复核设施处理
 
 - 一键复核保存画布并合并服务端返回的 `STALE/CONFIRMED` 后再执行新增守卫，避免刚编辑的空间因本地凭据未刷新而漏判。仅拦截 `STALE` 且仍有设施或空间购物车行的空间；未修改带设施、已修改但无设施的空间继续原流程。

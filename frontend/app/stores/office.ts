@@ -1775,47 +1775,112 @@ export const useOfficeStore = defineStore('office', {
       return this.zones.find(item => item.id === zoneId)?.reviewConfirmation?.status === 'CONFIRMED'
     },
 
-    /** 清空一个空间的全部设施及空间购物车；服务端删除完成后才一次性写入本地撤销历史。 */
+    /**
+     * 清空一个空间的家具、设施与购物车商品：只发一次服务端命令，由服务端在同一事务内完成。
+     * 本地不在结果确认前删除任何内容；失败或结果未知时重新读取服务端状态，不用本地回滚猜测。
+     */
     async clearSpaceFacilitiesForReview(zoneId: string) {
       if (!this.zones.some(item => item.id === zoneId)) throw new Error('空间不存在或已被删除')
-      const workspaceId = this.workspaceId, schemeToken = this.schemeToken
-      const { storageScope } = useAuth()
-      const scope = storageScope.value
-      const isCurrent = () => this.workspaceId === workspaceId && this.schemeToken === schemeToken
-        && storageScope.value === scope && canEditFloor(workspaceId)
-      const lines = this.cart.filter(item => item.zoneId === zoneId)
-      const api = useOfficeApi()
-      await enqueueCartMutation(async () => {
-        if (!isCurrent() || !this.apiReady) throw new Error('当前楼层或编辑权限已变化，请刷新后重试')
-        for (const line of lines) {
-          if (!isCurrent()) throw new Error('当前楼层或房间方案已变化，请刷新后重试')
-          await api.deleteCartItem(currentCartLineId(line.id), workspaceId, schemeToken)
+      const context = canvasSyncContext(this)
+      if (!canWriteCanvas(this, context)) throw new Error('当前楼层画布不可保存，请刷新后重试')
+      const { workspaceId: floorId, schemeToken } = context
+      await cartMutationQueue.catch(() => undefined)
+      return await enqueueFloorSync(floorSyncKey(floorId, context.storageScope), async () => {
+        const isCurrent = () => canWriteCanvas(this, context) && useWorkspaceStore().currentFloorId === floorId
+        if (!isCurrent()) throw new Error('当前楼层或编辑权限已变化，请刷新后重试')
+        const api = useOfficeApi()
+        cancelScheduledPersist()
+        if (this.syncState !== 'saved') {
+          const payload = canvasSavePayload(this)
+          const saved = await api.saveCanvas(payload, floorId)
+          if (!isCurrent() || !saved || saved.revision !== payload.revision) throw new Error('画布已变化，请刷新后重试')
+          if (saved.objects) this.mergeServerReviewConfirmations(saved.objects)
+          this.syncState = 'saved'
+          this.syncError = null
+          this.saveLocal()
         }
-      })
-      if (!isCurrent() || !this.zones.some(item => item.id === zoneId)) throw new Error('空间或楼层已变化，请刷新后重试')
-      this.objectUpdate(() => {
-        const zone = this.zones.find(item => item.id === zoneId)!
-        const hadFurniture = this.furnitureForZone(zoneId).length > 0
-        this.objects = this.objects.filter(object => object.kind === 'zone' || object.zoneId !== zoneId)
-        this.cart = this.cart.filter(item => item.zoneId !== zoneId)
-        zone.obstacles = []
-        zone.layoutRegions = []
-        zone.facilities = []
-        if (zone.layoutPreferences) {
-          zone.layoutPreferences = {
-            ...zone.layoutPreferences,
-            channels: [],
-            ...(zone.layoutPreferences.exclusions ? { exclusions: [] } : {}),
+        const baseRevision = this.canvasRevision
+        const baseObjects = JSON.stringify(this.objects)
+        const baseToken = this.schemeToken
+        let result: Awaited<ReturnType<typeof api.clearSpaceContent>>
+        try {
+          result = await api.clearSpaceContent(floorId, zoneId, { baseCanvasRevision: baseRevision, schemeToken: baseToken })
+          const canvas = result?.canvas
+          if (!canvas || canvas.projectId !== floorId || (canvas.schemeToken ?? null) !== (baseToken ?? null)
+            || canvas.revision !== baseRevision + 1 || result.canvasRevision !== canvas.revision) {
+            throw new Error('服务端返回的画布版本不一致')
           }
+          if (!isCurrent() || this.canvasRevision !== baseRevision || this.schemeToken !== baseToken
+            || JSON.stringify(this.objects) !== baseObjects) {
+            throw new Error('清空期间画布已有新编辑，请刷新后核对')
+          }
+          this.applyClearedSpaceResult(result.canvas, result.removedCartLineIds, zoneId)
+          return true
+        } catch (cause) {
+          // 请求可能已经在服务端提交但响应丢失；必须读取权威状态，不能假定失败就没有删除。
+          const refreshed = await this.reconcileAfterClearFailure(floorId, context, baseRevision, baseObjects, baseToken)
+          if (refreshed && !this.spaceStillHasContent(zoneId)) return true
+          const error = new Error(refreshed
+            ? (cause instanceof Error ? cause.message : '清空未完成，已刷新为最新状态')
+            : '清空结果尚未确认，当前显示可能不是服务端最新状态，请刷新页面核对后再操作')
+          Object.assign(error, { clearUncertain: !refreshed })
+          throw error
         }
-        zone.confirmed = false
-        zone.confirmedAt = undefined
-        this.spaceTemplateDirty = true
-        if (this.furniturePlacement?.zoneId === zoneId) this.furniturePlacement = null
-        if (this.channelPlacement?.zoneId === zoneId) this.channelPlacement = null
-        if (hadFurniture) this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
-        this.invalidateZoneLayout(zoneId)
       })
+    },
+
+    applyClearedSpaceResult(canvas: { objects: OfficeObject[]; revision: number; schemeToken?: string | null; mode: 'overview' | 'design'; designZoneId: string | null }, removedLineIds: string[], zoneId: string) {
+      const removed = new Set(removedLineIds)
+      this.objects = canvas.objects
+      this.cart = this.cart.filter(item => item.zoneId !== zoneId && !removed.has(currentCartLineId(item.id)))
+      this.canvasRevision = canvas.revision
+      this.schemeToken = canvas.schemeToken ?? null
+      this.canvasMode = canvas.mode === 'design' && canvas.designZoneId ? 'design' : 'overview'
+      this.designZoneId = this.canvasMode === 'design' ? canvas.designZoneId : null
+      this.undoStack = []
+      this.redoStack = []
+      this.furniturePlacement = null
+      this.channelPlacement = null
+      this.pendingAutoConfirmAll = false
+      this.pendingAutoConfirmZoneIds = []
+      this.syncState = 'saved'
+      this.syncError = null
+      this.saveLocal()
+    },
+
+    async reconcileAfterClearFailure(floorId: string, context: ReturnType<typeof canvasSyncContext>, baseRevision: number, baseObjects: string, baseToken: string | null) {
+      const api = useOfficeApi()
+      try {
+        const [canvas, cart] = await Promise.all([api.loadCanvas(floorId), api.loadCart(floorId)])
+        if (!canWriteCanvas(this, context) || useWorkspaceStore().currentFloorId !== floorId
+          || this.canvasRevision !== baseRevision || this.schemeToken !== baseToken
+          || JSON.stringify(this.objects) !== baseObjects || !canvas) return false
+        this.objects = canvas.objects
+        this.files = canvas.files
+        this.canvasRevision = canvas.revision
+        this.schemeToken = canvas.schemeToken ?? null
+        this.canvasMode = canvas.mode
+        this.designZoneId = canvas.designZoneId
+        this.blank = canvas.blank
+        this.cart = cart
+        this.undoStack = []
+        this.redoStack = []
+        this.syncState = 'saved'
+        this.syncError = null
+        this.saveLocal()
+        return true
+      } catch {
+        return false
+      }
+    },
+
+    spaceStillHasContent(zoneId: string) {
+      const zone = this.zones.find(item => item.id === zoneId)
+      if (!zone) return false
+      return this.cart.some(item => item.zoneId === zoneId)
+        || this.objects.some(object => object.kind !== 'zone' && object.zoneId === zoneId)
+        || !!(zone.obstacles?.length || zone.layoutRegions?.length || zone.facilities?.length
+          || zone.layoutPreferences?.channels?.length || zone.layoutPreferences?.exclusions?.length)
     },
 
     /** 保存后把服务端维护的复核确认状态（STALE/CONFIRMED）合并回本地空间。 */

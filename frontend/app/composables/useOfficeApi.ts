@@ -41,6 +41,13 @@ function cartItem({ lineId, ...row }: CartDto): CartItem {
   return { id: lineId, ...row }
 }
 
+interface SpaceContentClearResult {
+  spaceId: string
+  canvasRevision: number
+  canvas: CanvasDto
+  removedCartLineIds: string[]
+}
+
 interface SpaceReviewConfirmItem {
   spaceId: string
   canvasRevision: number
@@ -355,8 +362,15 @@ export function useOfficeApi() {
     return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/review-confirm-all`, { baseCanvasRevision, confirmSource }, undefined, 15_000)
   }
 
-  async function loadCart(): Promise<CartItem[]> {
-    const list = await request<CartDto[]>('GET', `/api/v1/office/projects/${requireProjectId()}/cart`)
+  async function clearSpaceContent(floorId: string, zoneId: string, payload: {
+    baseCanvasRevision: number
+    schemeToken: string | null
+  }): Promise<SpaceContentClearResult> {
+    return await request('POST', `/api/v1/office/floors/${encodeURIComponent(floorId)}/spaces/${encodeURIComponent(zoneId)}/clear-content`, payload, undefined, 15_000)
+  }
+
+  async function loadCart(floorId = requireProjectId()): Promise<CartItem[]> {
+    const list = await request<CartDto[]>('GET', `/api/v1/office/projects/${encodeURIComponent(floorId)}/cart`)
     return list.map(cartItem)
   }
 
@@ -798,6 +812,7 @@ export function useOfficeApi() {
     deleteProductBundle,
     confirmSpaceReview,
     confirmAllSpaceReviews,
+    clearSpaceContent,
     loadCart,
     addCartItem,
     updateCartItemQty,

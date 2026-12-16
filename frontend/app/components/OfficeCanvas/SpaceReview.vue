@@ -287,6 +287,7 @@ async function confirmReview(zone: ZoneObject) {
 }
 const facilityReviewOpen = ref(false), facilityReviewZoneIds = ref<string[]>([])
 const facilityReviewBusy = ref<string | null>(null), facilityReviewErrors = ref<Record<string, string>>({})
+const facilityReviewUncertain = ref<string[]>([])
 const facilityReviewItems = computed(() => facilityReviewZoneIds.value.flatMap(zoneId => {
   const zone = store.zones.find(item => item.id === zoneId)
   return zone ? [spaceReviewFacilitySummary(zone, store.objects, store.cart)] : []
@@ -296,6 +297,10 @@ function closeFacilityReview() {
   facilityReviewOpen.value = false
   facilityReviewZoneIds.value = []
   facilityReviewErrors.value = {}
+}
+/** 服务端结果未知且刷新失败时，禁止继续清空，避免在状态不明时重复操作。 */
+function settleFacilityReview(zoneId: string) {
+  facilityReviewUncertain.value = facilityReviewUncertain.value.filter(id => id !== zoneId)
 }
 /** 每个空间处理后重新计算阻断项；全部解决才继续原一键复核请求。 */
 async function continueAfterFacilityAction() {
@@ -308,11 +313,16 @@ async function continueAfterFacilityAction() {
 async function runFacilityAction(zoneId: string, action: () => Promise<void>, fallbackMessage: string) {
   if (facilityReviewBusy.value || confirmingAll.value) return
   facilityReviewBusy.value = zoneId
+  settleFacilityReview(zoneId)
   facilityReviewErrors.value = { ...facilityReviewErrors.value, [zoneId]: '' }
   try {
     await action()
+    facilityReviewUncertain.value = facilityReviewUncertain.value.filter(id => id !== zoneId)
     await continueAfterFacilityAction()
   } catch (cause) {
+    if (cause && typeof cause === 'object' && 'clearUncertain' in cause && cause.clearUncertain) {
+      facilityReviewUncertain.value = [...new Set([...facilityReviewUncertain.value, zoneId])]
+    }
     facilityReviewErrors.value = { ...facilityReviewErrors.value, [zoneId]: cause instanceof Error ? cause.message : fallbackMessage }
   } finally {
     facilityReviewBusy.value = null
@@ -342,6 +352,7 @@ async function confirmAllReviews() {
       if (!blocked.length) return true
       facilityReviewZoneIds.value = blocked.map(item => item.zone.id)
       facilityReviewErrors.value = {}
+      facilityReviewUncertain.value = []
       facilityReviewOpen.value = true
       facilityBlocked = true
       return false
@@ -1240,7 +1251,8 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', traceKey); window.
         </div>
       </aside>
     </div>
-    <SpaceReviewFacilityDialog v-if="facilityReviewOpen" :items="facilityReviewItems" :busy-zone-id="facilityReviewBusy" :errors="facilityReviewErrors"
+    <SpaceReviewFacilityDialog v-if="facilityReviewOpen" :items="facilityReviewItems" :busy-zone-id="facilityReviewBusy"
+      :uncertain-zone-ids="facilityReviewUncertain" :errors="facilityReviewErrors"
       @close="closeFacilityReview" @revert="revertFacilitySpace" @clear="clearFacilitySpace" />
     <SpaceTemplateDialog v-if="showTemplate" @close="showTemplate = false" @locate="locateSpace" @layout="zoneId => router.push(productSchemeRoute(workspace.currentFloorId, zoneId, { renderExperiment: route.query.renderExperiment }))" />
   </div>
