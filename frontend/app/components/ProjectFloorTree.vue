@@ -135,10 +135,17 @@ async function addFloor() {
 }
 
 async function selectSpace(zoneId: string) {
+  actionError.value = ''
   if (isCanvasOverview.value) {
     office.setActiveZone(zoneId)
     return
   }
+  const blocker = office.zoneEntryBlocker(zoneId)
+  if (blocker) {
+    actionError.value = blocker
+    return
+  }
+  if (route.name === 'canvas' && zoneId === office.designZoneId) return
   if (!office.enterDesign(zoneId)) return
   const target = productSchemeRoute(workspace.currentFloorId, zoneId, route.query)
   if (route.name !== 'canvas') await router.push(target)
@@ -148,6 +155,7 @@ async function selectSpace(zoneId: string) {
 
 async function selectFloor(floorId: string) {
   if (workspace.switching) return
+  actionError.value = ''
   await workspace.activateFloor(floorId)
   if (workspace.currentFloorId !== floorId || workspace.error || isProjectOverview.value) return
   if (!office.zones.length || !isProjectWorkflow.value) {

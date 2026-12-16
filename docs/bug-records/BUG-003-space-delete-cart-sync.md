@@ -29,7 +29,8 @@
 - TDD 红灯：新增纯函数测试在旧实现报 `planZoneCartReduction is not a function`；新增 READ 权限 UI 断言在旧生产构建得到 `false !== true`。
 - `pnpm test:cart-line-reduction`：10 项通过，覆盖独占行、共享行、历史手动数量、无家具引用行及其他空间保留。
 - `pnpm build`：通过；保留 Node 22.19.0 版本提示、重复导入、CSS sourcemap 和 chunk 大小警告。
-- `pnpm e2e:space-review`：通过。模拟服务端购物车记录 GET/POST/PUT/DELETE，验证跨空间共享行 2→1、撤销 1→2、整批删除/重做删除、刷新不读回旧选品及 READ 权限禁用。
+- `pnpm e2e:space-review`：合并 main 前通过。模拟服务端购物车记录 GET/POST/PUT/DELETE，验证跨空间共享行 2→1、撤销 1→2、整批删除/重做删除、刷新不读回旧选品及 READ 权限禁用。
+- 合并 `upstream/main`（`7840d88d`）后，`pnpm e2e:batch-delete`：通过，独立覆盖上述批量删除与权限场景。main 的旧 `e2e:space-review` 仍包含已移除的排版入口，本分支保留其主干版本，不声称该旧脚本通过。
 - `pnpm e2e:delete-modules`：通过，既有家具共享行、延迟响应、切楼层和历史恢复行为未回归。
 - `pnpm e2e:project-permissions`：通过，API 全部模拟。
 - 本地免登录开发预览注入两个测试空间：勾选后删除启用，删除只增加一条撤销记录和一次修订，一次撤销恢复两个空间。未执行真实业务删除。
@@ -39,4 +40,4 @@
 
 - 所有购物车接口断言均为模拟 API；真实后端、数据库、多账号 Cookie 和人工业务验收未执行。
 - 购物车同步沿用现有逐行队列和失败告警机制，本次没有改成画布与购物车的跨接口事务。
-- 未提交、未推送、未部署。
+- 功能提交已推送 `hxy/batch-delete`；真实业务验收未完成，未部署。

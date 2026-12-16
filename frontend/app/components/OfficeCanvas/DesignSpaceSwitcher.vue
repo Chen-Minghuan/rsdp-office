@@ -11,7 +11,12 @@ const emit = defineEmits<{ select: [zoneId: string] }>()
 const spaces = computed(() => store.zones.map(zone => {
   const count = store.furnitureForZone(zone.id).length
   const confirmed = count > 0 && store.layoutConfirmedForZone(zone.id)
-  return { id: zone.id, name: zone.name, confirmed, status: confirmed ? `已确认 · ${count} 件` : count ? `待确认 · ${count} 件` : '待排版' }
+  const geometryBlocker = store.zoneLayoutBlocker(zone.id)
+  const entryBlocker = store.zoneEntryBlocker(zone.id)
+  const layoutStatus = confirmed ? `已确认 · ${count} 件` : count ? `待确认 · ${count} 件` : '待排版'
+  const status = geometryBlocker?.includes('待校准') ? '待校准'
+    : geometryBlocker ? '暂不可进入' : entryBlocker ? '待复核' : layoutStatus
+  return { id: zone.id, name: zone.name, confirmed: confirmed && !entryBlocker, status, entryBlocker }
 }))
 const currentIndex = computed(() => spaces.value.findIndex(space => space.id === props.zoneId))
 const completedCount = computed(() => spaces.value.filter(space => space.confirmed).length)
@@ -102,9 +107,9 @@ function commitRoomRename(zoneId: string) {
           :data-space-id="space.id"
           :aria-label="`选择排版空间 ${space.name}`"
           :aria-current="space.id === props.zoneId ? 'page' : undefined"
-          :disabled="!store.canEnterLayout"
-          :title="store.canEnterLayout ? `进入${space.name}排版` : '完成图纸校准后即可进入排版'"
-          class="min-w-0 rounded-none px-1.5 py-1 text-left transition disabled:cursor-not-allowed disabled:opacity-50"
+          :aria-description="space.entryBlocker || undefined"
+          :title="space.entryBlocker || `进入${space.name}排版`"
+          class="min-w-0 rounded-none px-1.5 py-1 text-left transition"
           :class="space.id === props.zoneId ? 'bg-cream font-semibold text-bronze-dark' : 'text-[#5f5b56] hover:bg-cream'"
           @click="emit('select', space.id)"
         >
