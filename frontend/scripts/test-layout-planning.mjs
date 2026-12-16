@@ -104,6 +104,16 @@ const slantedZone = { id: 'SLANTED', reviewUnit: 'mm', polygon: [[0,0],[6000,300
 const slantedDoor = doorOnWall(slantedZone, { x: 2900, y: -1350 }, { x: 3700, y: -950 }, 'SLANTED-DOOR')
 const slantedHinge = slantedDoor.geometry.outer[0], slantedLeaf = slantedDoor.geometry.outer[1]
 assert.ok(Math.abs((slantedLeaf[0] - slantedHinge[0]) * -3000 - (slantedLeaf[1] - slantedHinge[1]) * 6000) < 0.001, 'slanted wall aligns the door leaf')
+const reviewSlope = { id: 'REVIEW-SLOPE', reviewUnit: 'mm', polygon: [[0, 0], [5300, 1370], [5300, 4370], [0, 3000]] }
+const reviewDoor = doorOnWall(reviewSlope, { x: 2320, y: -620 }, { x: 3120, y: -110 }, 'REVIEW-DOOR')
+assert.ok(reviewDoor, 'the reported slanted wall can host an outward door')
+const wallLength = Math.hypot(5300, 1370)
+const offsetOutside = distance => moveObstacle(reviewDoor, distance * 1370 / wallLength, distance * 5300 / wallLength)
+assert.equal(zoneLayoutProblem({ ...reviewSlope, obstacles: [reviewDoor] }), null, 'outward door on the reported slanted wall is valid')
+assert.equal(zoneLayoutProblem({ ...reviewSlope, obstacles: [offsetOutside(0.0005)] }), null, 'sub-tolerance wall projection remains attached without polygon overlap')
+assert.match(zoneLayoutProblem({ ...reviewSlope, obstacles: [offsetOutside(0.01)] }), /未贴附/, 'a door outside the millimetre tolerance is detached')
+const cornerOnly = rectangleObstacle(snapZone.id, 'DOOR_CLEARANCE', { x: 0, y: 0 }, { x: -800, y: 800 }, 'CORNER-ONLY')
+assert.match(zoneLayoutProblem({ ...snapZone, obstacles: [cornerOnly] }), /未贴附/, 'hinge contact alone is insufficient for an external door')
 const resizedWallDoor = resizeDoorClearance(slantedDoor, 500)
 assert.ok(Math.abs(Math.hypot(resizedWallDoor.geometry.outer[1][0] - slantedHinge[0], resizedWallDoor.geometry.outer[1][1] - slantedHinge[1]) - 500) < 0.001, 'radius editing preserves slanted orientation')
 let rotatedWallDoor = slantedDoor

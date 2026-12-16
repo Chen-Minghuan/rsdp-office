@@ -132,23 +132,23 @@ export function ringIntersectionArea(a: Array<[number, number]>, b: Array<[numbe
   return area
 }
 
-function segmentsTouch(a: number[], b: number[], c: number[], d: number[]) {
-  const epsilon = 0.001
-  const on = (p: number[], q: number[], r: number[]) => Math.abs(cross(p, q, r)) <= epsilon
-    && r[0] >= Math.min(p[0], q[0]) - epsilon && r[0] <= Math.max(p[0], q[0]) + epsilon
-    && r[1] >= Math.min(p[1], q[1]) - epsilon && r[1] <= Math.max(p[1], q[1]) + epsilon
-  return (cross(a, b, c) * cross(a, b, d) <= 0 && cross(c, d, a) * cross(c, d, b) <= 0)
-    && (on(a, b, c) || on(a, b, d) || on(c, d, a) || on(c, d, b)
-      || (cross(a, b, c) * cross(a, b, d) < 0 && cross(c, d, a) * cross(c, d, b) < 0))
+/** 贴墙端点容差，单位 mm，用于吸收墙线投影产生的浮点误差。 */
+const DOOR_WALL_TOLERANCE_MM = 0.001
+
+function pointOnWall(point: [number, number], start: [number, number], end: [number, number]) {
+  const dx = end[0] - start[0], dy = end[1] - start[1]
+  const t = Math.max(0, Math.min(1, ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / (dx * dx + dy * dy)))
+  return Math.hypot(point[0] - start[0] - t * dx, point[1] - start[1] - t * dy) <= DOOR_WALL_TOLERANCE_MM
 }
 
-/** 门洞挂在空间边界上：朝内开有面积重叠，朝外开与墙线接触；两者均合法。 */
-export function ringOverlapsOrTouchesBoundary(space: Array<[number, number]>, ring: Array<[number, number]>) {
+/** 兼容有室内占地的旧门洞；纯外开扇形需要一条径向边连续贴附同一墙段。 */
+function doorClearanceAttached(space: Array<[number, number]>, ring: Array<[number, number]>) {
   if (ringsOverlap(space, ring)) return true
-  for (let i = 0; i < space.length; i++) for (let j = 0; j < ring.length; j++) {
-    if (segmentsTouch(space[i]!, space[(i + 1) % space.length]!, ring[j]!, ring[(j + 1) % ring.length]!)) return true
-  }
-  return false
+  const hinge = ring[0]!, first = ring[1]!, last = ring.at(-1)!
+  return space.some((start, index) => {
+    const end = space[(index + 1) % space.length]!
+    return pointOnWall(hinge, start, end) && (pointOnWall(first, start, end) || pointOnWall(last, start, end))
+  })
 }
 
 /** Per-space geometry, obstacle, or cross-zone overlap errors (independent of global scale calibration). */
@@ -161,7 +161,7 @@ export function zoneGeometryProblem(zone: ZoneObject, zones?: ZoneObject[]): str
     if (obstacle.spaceId !== zone.id || obstacle.geometry?.coordinateSystem !== 'WORLD_MM') return '建筑约束归属或坐标无效'
     const ring = obstacleRing(zone, obstacle)
     if (ringProblem(ring)) return '柱或禁放区轮廓无效'
-    const attached = obstacle.kind === 'DOOR_CLEARANCE' ? ringOverlapsOrTouchesBoundary(zoneRing(zone), ring) : ringsOverlap(zoneRing(zone), ring)
+    const attached = obstacle.kind === 'DOOR_CLEARANCE' ? doorClearanceAttached(zoneRing(zone), ring) : ringsOverlap(zoneRing(zone), ring)
     if (!attached) return obstacle.kind === 'DOOR_CLEARANCE' ? '门洞净空未贴附所属空间墙线，请调整' : '柱或禁放区未与所属空间相交，请调整'
   }
   const solid = (zone.obstacles || []).filter(obstacle => obstacle.excludesFloorArea)

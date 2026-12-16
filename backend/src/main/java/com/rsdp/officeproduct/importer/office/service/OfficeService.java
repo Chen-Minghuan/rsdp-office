@@ -254,10 +254,11 @@ public class OfficeService {
                 continue;
             }
             // 建筑约束已移出快照：旧凭据的 confirmedGeometry 可能仍带 obstacles，比对前剥离，避免误置 STALE。
-            JsonNode confirmedGeometry = previousConfirmation.path("confirmedGeometry");
-            if (confirmedGeometry instanceof ObjectNode geometry) geometry.remove("obstacles");
+            JsonNode confirmedGeometry = previousConfirmation.get("confirmedGeometry");
+            JsonNode normalized = OfficeSpaceReviewSupport.normalizeReviewGeometry(confirmedGeometry);
+            if (normalized != confirmedGeometry) ((ObjectNode) previousConfirmation).set("confirmedGeometry", normalized);
             boolean unchanged = OfficeSpaceReviewSupport.jsonEquivalent(
-                OfficeSpaceReviewSupport.snapshot(objectMapper, zone), confirmedGeometry);
+                OfficeSpaceReviewSupport.reviewSnapshot(objectMapper, zone), normalized);
             if (unchanged) {
                 if ("STALE".equals(status)) {
                     ((ObjectNode) previousConfirmation).put("status", "CONFIRMED");

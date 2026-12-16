@@ -59,10 +59,9 @@ const STORAGE_KEY = 'rsdp-office-v01'
 const LEGACY_STORAGE_KEY = 'rsdp-office-demo-v01'
 const LEGACY_WORKSPACE_ID = 'OFFICE-PROJECT-001'
 const CANVAS_HISTORY_LIMIT = 20
-/** 会改变空间几何或语义、必须重新确认排版的字段。 */
-const ZONE_GEOMETRY_KEYS = ['polygon', 'x', 'y', 'w', 'h', 'zoneType', 'pixelToMeter', 'obstacles'] as const
-/** 会改变空间模板指纹的字段：几何字段，外加只影响模板的名称与实测尺寸。 */
-const ZONE_TEMPLATE_KEYS = [...ZONE_GEOMETRY_KEYS, 'name', 'actualWidthMm', 'actualDepthMm'] as const
+/** 会使空间复核失效的轮廓与比例字段。 */
+const ZONE_GEOMETRY_KEYS = ['polygon', 'x', 'y', 'w', 'h', 'zoneType', 'pixelToMeter'] as const
+const ZONE_TEMPLATE_KEYS = [...ZONE_GEOMETRY_KEYS, 'obstacles', 'name', 'actualWidthMm', 'actualDepthMm'] as const
 
 function zonePatchHits(patch: Partial<OfficeObject>, keys: readonly string[]) {
   return keys.some(key => key in patch)
@@ -261,7 +260,7 @@ function invalidateSpaceReview(zone: ZoneObject) {
 /** 取与服务端复核凭据相同的空间字段，等待队列时允许仅确认版本变化。 */
 function reviewGeometryKey(zones: ZoneObject[]) {
   return JSON.stringify(zones.map(zone => [zone.id, zone.zoneType, zone.reviewUnit, zone.mmPerSourceUnit,
-    zone.actualWidthMm, zone.actualDepthMm, zone.polygon, zone.x, zone.y, zone.w, zone.h, zone.obstacles]))
+    zone.actualWidthMm, zone.actualDepthMm, zone.polygon, zone.x, zone.y, zone.w, zone.h]))
 }
 
 function pushCanvasHistory(stack: string[], state: OfficeState, traceDrawingId = state.files[0]?.drawingId) {
@@ -1124,6 +1123,8 @@ export const useOfficeStore = defineStore('office', {
             other.confirmedAt = undefined
             this.invalidateZoneLayout(other.id)
           })
+        } else if (this.objects[idx].kind === 'zone' && 'obstacles' in patch) {
+          this.invalidateZoneLayout(id)
         }
       })
       if (queuedIds.length) this.queueAutoConfirmZones(queuedIds)
@@ -1251,6 +1252,7 @@ export const useOfficeStore = defineStore('office', {
 
     /** 一批柱形可同时作用于多个房间；所有轮廓先在纯函数中校验，再用一个 objectUpdate 原子提交。 */
     cutColumnsFromZones(columns: Array<Array<[number, number]>>): { zoneIds: string[] } | { problem: string } {
+      if (!canEditFloor(this.workspaceId)) return { problem: '当前为只读查看模式' }
       const plan = planColumnCutouts(this.zones, columns)
       if ('problem' in plan) return plan
       if (!plan.changes.length) return { zoneIds: [] }
@@ -1275,18 +1277,15 @@ export const useOfficeStore = defineStore('office', {
           zone.geometrySource = 'manual_geometry'
           zone.confirmed = false
           zone.confirmedAt = undefined
+          invalidateSpaceReview(zone)
           this.invalidateZoneLayout(zone.id)
         }
         this.spaceTemplate = null
         this.spaceTemplateDirty = true
-        const changed = new Set(targets.map(target => target.zoneId))
-        this.zones.filter(zone => !changed.has(zone.id) && targets.some(target => ringsOverlap(target.ring, zoneRing(zone)))).forEach(zone => {
-          zone.confirmed = false
-          zone.confirmedAt = undefined
-          this.invalidateZoneLayout(zone.id)
-        })
       })
-      return { zoneIds: targets.map(target => target.zoneId) }
+      const zoneIds = targets.map(target => target.zoneId)
+      this.queueAutoConfirmZones(zoneIds)
+      return { zoneIds }
     },
 
     deleteFurnitureGroup(ids: string[], zoneId: string) {

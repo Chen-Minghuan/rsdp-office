@@ -1168,12 +1168,16 @@ function resizeSelectedConstraint(key: 'width' | 'depth' | 'radius' | 'length', 
 
 function rotateSelectedConstraintDoor() {
   if (props.readOnly) return
-  const obstacle = selectedConstraint.value
-  if (!obstacle || obstacle.kind !== 'DOOR_CLEARANCE') return
+  const obstacle = selectedConstraint.value, zone = designZone.value
+  if (!zone || !obstacle || obstacle.kind !== 'DOOR_CLEARANCE') return
   const rotated = rotateDoorClearance(obstacle)
   if (!rotated) { report('开启方向无效', 'error'); return }
-  const next = designZone.value ? snapObstacleToZone(designZone.value, rotated, Infinity).obstacle : rotated
-  const problem = store.saveZoneObstacle(obstacle.spaceId!, next)
+  const placement = snapObstacleToZone(zone, rotated, Infinity)
+  if (!placement.snapped) {
+    report('门洞换向后无法贴墙，请先移动铰链或调整开启方向', 'error')
+    return
+  }
+  const problem = store.saveZoneObstacle(zone.id, placement.obstacle)
   report(problem || '门洞开启方向已更新，可撤销', problem ? 'error' : 'success')
 }
 

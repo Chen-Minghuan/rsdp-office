@@ -14,6 +14,7 @@
     "e2e:space-review": "node scripts/e2e-space-review.mjs",
     "e2e:space-review-race": "node scripts/e2e-space-review-race.mjs",
     "e2e:space-obstacles": "node scripts/e2e-space-obstacles.mjs",
+    "e2e:space-cutouts-and-doors": "node scripts/e2e-space-cutouts-and-doors.mjs",
     "e2e:workflows": "node scripts/e2e-workflows.mjs",
     "e2e:product-filters": "node scripts/e2e-product-filters.mjs",
     "e2e:auth-session": "node scripts/e2e-auth-session.mjs",
