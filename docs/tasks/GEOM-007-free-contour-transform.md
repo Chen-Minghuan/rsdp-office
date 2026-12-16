@@ -43,3 +43,8 @@
 - 当前空间的编辑边线、补点按钮及顶点手柄置顶，避免重叠空间抢走点击或尺寸标签遮挡操作；保存继续走 `updateZonePolygon`，保留来源轮廓并使相关确认失效。
 - 修正既有空间回归脚本：取消焦点改为直接 blur，不再点击 `(20,20)` 误触新版首页链接。工作流的 IME 请求计数断言先等待首次管理列表加载完毕，避免把挂载请求当作回车提交。
 - 基于最新远程 `main` 合并后的 `pnpm build`、`e2e:space-review`、`e2e:workflows` 与 `MOCK_API=1 e2e:smoke` 全部通过，均在隔离预览服务使用模拟 API。仅前端及相关文档、回归脚本修改，未重跑 Java/CAD，未进行真实图纸或数据库业务验收。
+
+### 2026-12-16 空间整体移动带动归属内容
+
+- `updateZonePolygon` 对纯平移轮廓调用 `utils/spatial/zoneTranslation.ts`：空间轮廓、家具（含商品引用）、障碍（柱/井道/禁放区/门洞净空/窗）、泡泡布置区（保留墙距量测）、设施、通道（含有限起止端点）、带 `zoneId` 的批注/箭头/参考图及测距自由点在同一 `objectUpdate` 历史记录内按同一位移移动；画布坐标直接平移，WORLD_MM Y 向上几何按 `reviewUnit` 取反 Y 增量，`sourcePolygon` 不变。缩放、顶点/边编辑、重描不触发内容平移。
+- 新增 `pnpm test:zone-translation` 与 `pnpm e2e:zone-move`（模拟 API 下拖动毫米空间并断言全部内容位移及一次撤销整体恢复）。`pnpm test:zone-translation`、`pnpm build`、`pnpm e2e:zone-move` 通过。

@@ -49,6 +49,7 @@ import { facilityCanvasPoints, facilityProblem, migrateLegacyPointOutlets } from
 import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedLayoutWarning } from '~/utils/layoutPlanning'
 import { mixedOfficeSeats, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
+import { detectTranslation, shiftZoneOwnedObjects, translateZonePatch } from '~/utils/spatial/zoneTranslation'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { planCartLineReduction, planZoneDeletion } from '~/utils/cartLineReduction'
@@ -1125,7 +1126,7 @@ export const useOfficeStore = defineStore('office', {
       this.pendingAutoConfirmZoneIds = [...next]
     },
 
-    updateObject(id: string, patch: Partial<OfficeObject>) {
+    updateObject(id: string, patch: Partial<OfficeObject>, mutate?: () => void) {
       if (!canEditFloor(this.workspaceId)) return
       const idx = this.objects.findIndex((o) => o.id === id)
       if (idx === -1) return
@@ -1134,6 +1135,7 @@ export const useOfficeStore = defineStore('office', {
       const queuedIds = shouldQueueAutoConfirm ? [id, ...this.overlappingZoneIdsFor(target as ZoneObject)] : []
       this.objectUpdate(() => {
         Object.assign(this.objects[idx], patch)
+        mutate?.()
         if (this.objects[idx].kind === 'zone' && zonePatchHits(patch, ZONE_TEMPLATE_KEYS)) {
           // 模板尚在恢复中（如刷新后）时也要记录真实修改，避免 enterDesign 复用旧模板 ID。
           this.spaceTemplateDirty = true
@@ -2037,6 +2039,14 @@ export const useOfficeStore = defineStore('office', {
       const zone = this.zones.find(item => item.id === id)
       const bounds = polygonBoundsMm(polygon)
       if (!zone || !bounds || ringProblem(polygon)) return false
+      // 空间整体拖动：轮廓与归属内容（家具/障碍/布置区/设施/通道/批注）在同一次历史记录内一起平移。
+      const translation = detectTranslation(zone.polygon, polygon)
+      if (translation) {
+        this.updateObject(id, translateZonePatch(zone, translation.dx, translation.dy) as Partial<OfficeObject>, () => {
+          this.objects = shiftZoneOwnedObjects(this.objects, id, translation.dx, translation.dy)
+        })
+        return true
+      }
       this.updateObject(id, {
         polygon, x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY,
         actualWidthMm: zone.reviewUnit === 'mm' ? bounds.maxX - bounds.minX : undefined,

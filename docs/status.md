@@ -1328,3 +1328,9 @@ RENDER-011（2026-11-24，实验中）：实现 v9 三图生图输入，F编号�
 - 选品/报价的商品解析统一过滤 `shelf_status='on'`，下架后退出新选品与新报价，已选方案与已确认报价保留。
 - 前端本地商品页新增上架/已下架页签、当前页勾选、单件与批量上下架按钮及确认弹窗。
 - 验证：Java 主/测试编译与 `clean test` 通过，新增 `LocalProductShelfPostgresTest`（Postgres 门控）；前端 `pnpm build` 因沙箱 pnpm 卡死未执行。详见[任务记录](tasks/CAT-023-local-product-shelf.md)。
+
+## 2026-12-16 空间整体移动带动空间内全部内容
+
+- 空间核对页整体拖动空间时，`updateZonePolygon` 识别纯平移并在同一条历史记录/修订内同步移动：家具（含商品引用/旋转/镜像等字段）、柱/井道/禁放区/门洞净空/窗等障碍、泡泡布置区（含椭圆控制框并保留墙距量测）、设施、通道（纵向/横向位置与有限起止端点）、带 `zoneId` 的批注/箭头/参考图及测距自由点；原始识别 `sourcePolygon` 保持不变。缩放、顶点/边编辑与重描不带动内容。
+- 坐标换算集中在新纯函数模块 `app/utils/spatial/zoneTranslation.ts`：画布坐标（轮廓/家具/通道/批注）直接平移，WORLD_MM Y 向上几何（障碍/布置区/设施）按 `reviewUnit` 取反 Y 增量。沿用 `updateObject` 的确认失效、自动复核、持久化与撤销流程，一次撤销同时恢复空间与内容。
+- 验证：`pnpm test:zone-translation`、`pnpm build`、`pnpm e2e:zone-move`（独立预览服务 + 模拟 API，覆盖毫米空间拖动与撤销）通过；`git diff --check` 通过。既有 `e2e:space-review`、`e2e:workflows` 在当前分支均于旧文案「进入家具排版 →」处超时（页面入口已改为「进入房间」），与本次改动无关，未修改历史脚本；未做真实后端/数据库业务验收。
