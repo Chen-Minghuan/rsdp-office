@@ -1,29 +1,22 @@
 <script setup lang="ts">
-import { homepagePath, productSchemeRoute } from '~/utils/projectBenchRoutes'
+import { homepagePath } from '~/utils/projectBenchRoutes'
 const { isDataEntry } = useAuth()
 const { links, activeLink, isDesignWorkflow, floorReady } = useWorkspaceNavigation()
 const visibleLinks = computed(() => isDataEntry.value ? links.value.filter(link => link.id === 'products') : links.value)
 const workspace = useWorkspaceStore()
 const store = useOfficeStore()
 const route = useRoute()
+const { notify } = useNotify()
 const auditProject = computed(() => {
   const quoteProject = route.path === '/workspace/quotes'
     ? workspace.projects.find(project => project.projectId === workspace.quoteProjectId)
     : undefined
   return quoteProject?.auditView ? quoteProject : workspace.currentProject
 })
-const showTemplate = ref(false)
 const sidebarCollapsed = useState('app-sidebar-collapsed', () => false)
 const showDesignContext = computed(() => isDesignWorkflow.value && floorReady.value)
 const isProposalPage = computed(() => route.path === '/proposal')
 const showNavExpand = computed(() => isProposalPage.value && sidebarCollapsed.value)
-watch(showDesignContext, visible => { if (!visible) showTemplate.value = false })
-
-function openTemplateLayout(zoneId: string) {
-  showTemplate.value = false
-  // 模板副本是新空间，不能沿用旧图纸 analysisId，否则刷新会被旧识别结果覆盖；实验参数可保留。
-  return navigateTo(productSchemeRoute(workspace.currentFloorId, zoneId, { renderExperiment: route.query.renderExperiment }))
-}
 </script>
 
 <template>
@@ -32,17 +25,28 @@ function openTemplateLayout(zoneId: string) {
       <span class="text-2xl font-black tracking-tight">RSDP</span>
       <span class="text-[10px] leading-tight text-neutral-600">办公空间<br>智能设计平台</span>
     </NuxtLink>
-    <nav :class="isDataEntry ? 'grid grid-cols-1 items-center gap-1 text-center' : 'grid w-full grid-cols-5 items-center gap-1 text-center md:w-auto md:flex-1'" aria-label="主导航">
-      <NuxtLink
-        v-for="link in visibleLinks"
-        :key="link.id"
-        :to="link.to"
-        :aria-current="activeLink === link.id ? 'page' : undefined"
-        class="topbar-link"
-      >
-        <TopbarNavIcon :name="link.id" />
-        <span>{{ link.label }}</span>
-      </NuxtLink>
+    <nav :class="isDataEntry ? 'grid grid-cols-1 items-center gap-1 text-center' : 'grid w-full grid-cols-6 items-center gap-1 text-center md:w-auto md:flex-1'" aria-label="主导航">
+      <template v-for="link in visibleLinks" :key="link.id">
+        <button
+          v-if="link.pending || !link.to"
+          type="button"
+          class="topbar-link"
+          title="产品画布功能待开发"
+          @click="notify('产品画布功能即将上线，敬请期待', { type: 'info' })"
+        >
+          <TopbarNavIcon :name="link.id" />
+          <span>{{ link.label }}</span>
+        </button>
+        <NuxtLink
+          v-else
+          :to="link.to"
+          :aria-current="activeLink === link.id ? 'page' : undefined"
+          class="topbar-link"
+        >
+          <TopbarNavIcon :name="link.id" />
+          <span>{{ link.label }}</span>
+        </NuxtLink>
+      </template>
     </nav>
     <span v-if="auditProject?.auditView" data-testid="audit-view-badge"
       class="flex items-center gap-2 border border-bronze/40 px-3 py-1 text-[11px] font-semibold text-bronze-dark"
@@ -54,16 +58,8 @@ function openTemplateLayout(zoneId: string) {
       <template v-if="showDesignContext">
         <span data-testid="workspace-topbar-context">{{ workspace.currentProjectName }} / {{ workspace.currentFloorName }}</span>
         <span v-if="store.files[0]" class="hidden max-w-[24rem] truncate sm:inline" :title="store.files[0].name">{{ store.files[0].name }}</span>
-        <button v-if="store.spaceTemplate" type="button" class="text-accent-ink hover:underline" @click="showTemplate = true">
-          查看空间模板<template v-if="!store.spaceTemplateCurrent">（需更新）</template>
-        </button>
       </template>
     </div>
-    <OfficeCanvasSpaceTemplateDialog
-      v-if="showTemplate && showDesignContext"
-      @close="showTemplate = false"
-      @layout="openTemplateLayout"
-    />
   </header>
 </template>
 
