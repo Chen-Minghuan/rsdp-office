@@ -35,6 +35,7 @@ import { normalizePolygon, polygonBoundsMm, mapRoomType } from '~/utils/floorPla
 import { geometryForZone, planScaleMm, ringProblem, ringsOverlap, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } from '~/utils/spatial/geometry'
 import { differenceRings, intersectRings, planColumnCutouts, subtractRings, unionRings } from '~/utils/spatial/boolean'
+import { planSplitReassignment, type SplitPiece } from '~/utils/spatial/splitReassign'
 import type { SpaceTemplate } from '~/types/spaceTemplate'
 import { captureSpaceTemplate, templateMatches, templateLayoutProblem, zonesFromTemplate, templatePlan } from '~/utils/spatial/spaceTemplate'
 import { applyDesignCorrections } from '~/utils/spatial/designCorrections'
@@ -1386,8 +1387,10 @@ export const useOfficeStore = defineStore('office', {
       return null
     },
 
-    /** 剔除区域：取两空间交集，删除原两个空间，只保留交集生成的新空间。 */
-    subtractZone(firstId: string, secondId: string): string | null {
+    /** 剔除区域：取两空间交集，删除原两个空间，只保留交集生成的新空间，并与选品清单原子保存/撤销。 */
+    async subtractZone(firstId: string, secondId: string): Promise<string | null> {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '正在保存画布与选品，请稍候'
       const first = this.zones.find(zone => zone.id === firstId)
       const second = this.zones.find(zone => zone.id === secondId)
       if (!first || !second || firstId === secondId) return '请选择两个不同的空间'
@@ -1398,38 +1401,62 @@ export const useOfficeStore = defineStore('office', {
       if (!result.rings.length || result.rings.some(ring => !polygonBoundsMm(ring))) return '交集结果无效'
       const overlapIds = [...this.overlappingZoneIdsFor(first), ...this.overlappingZoneIdsFor(second)]
       const deletedIds = new Set([firstId, secondId])
-      const created: ZoneObject[] = []
-      this.objectUpdate(() => {
-        const usedNames = new Set(this.zones.filter(zone => !deletedIds.has(zone.id)).map(zone => zone.name))
-        const baseName = `${first.name}（交集）`
-        this.objects = this.objects.filter(object => object.kind === 'zone' ? !deletedIds.has(object.id) : !deletedIds.has(object.zoneId || ''))
-        this.cart = this.cart.filter(item => !deletedIds.has(item.zoneId))
-        result.rings.forEach((ring, index) => {
-          const name = index === 0 && !usedNames.has(baseName)
-            ? (usedNames.add(baseName), baseName)
-            : nextDerivedZoneName(baseName, usedNames)
-          const zone = buildDerivedZone(first, ring, name, this.zones.length)
-          this.objects.push(zone)
-          created.push(zone)
-        })
-        this.spaceTemplate = null
-        this.spaceTemplateDirty = true
-        if (!this.activeZoneId || deletedIds.has(this.activeZoneId)) {
-          this.activeZoneId = created[0]?.id || this.zones[0]?.id || null
+      const usedNames = new Set(this.zones.filter(zone => !deletedIds.has(zone.id)).map(zone => zone.name))
+      const baseName = `${first.name}（交集）`
+      const baseZoneCount = this.zones.length
+      const created = result.rings.map((ring, index) => {
+        const name = index === 0 && !usedNames.has(baseName)
+          ? (usedNames.add(baseName), baseName)
+          : nextDerivedZoneName(baseName, usedNames)
+        return buildDerivedZone(first, ring, name, baseZoneCount + index)
+      })
+      try {
+        planZoneDeletion(this.objects, this.cart, deletedIds, createUuid)
+      } catch (error) {
+        return error instanceof Error ? error.message : '选品清单校验失败，请重试'
+      }
+      const reviewAll = this.pendingAutoConfirmAll
+      const reviewIds = [...this.pendingAutoConfirmZoneIds, ...created.map(zone => zone.id), ...overlapIds]
+        .filter(id => !deletedIds.has(id))
+      const committed = await this.commitCanvasCart(() => {
+        const snapshot = canvasHistorySnapshot(this)
+        const plan = planZoneDeletion(snapshot.objects, snapshot.cart, deletedIds, createUuid)
+        const nextObjects = [...plan.next.objects, ...created]
+        const target = {
+          ...snapshot,
+          objects: nextObjects,
+          cart: plan.next.cart,
+          spaceTemplate: null,
+          spaceTemplateDirty: true,
+          blank: !nextObjects.some(item => item.kind === 'zone'),
         }
-        if (this.designZoneId && deletedIds.has(this.designZoneId)) {
-          this.canvasMode = 'overview'
-          this.designZoneId = null
+        return {
+          target,
+          recordHistory: () => {
+            pushHistorySnapshot(this.undoStack, { ...snapshot, ...plan.undo, atomicCart: true })
+            this.redoStack = []
+          },
         }
       })
-      if (first.reviewUnit === 'mm' && created.length) {
-        this.queueAutoConfirmZones([...created.map(zone => zone.id), ...overlapIds])
+      if (!committed) return this.syncError || '画布和选品保存失败，请重试'
+      if (!this.activeZoneId || deletedIds.has(this.activeZoneId)) {
+        this.activeZoneId = created[0]?.id || this.zones[0]?.id || null
+      }
+      this.saveLocal()
+      if (this.canvasMode === 'overview' && ((first.reviewUnit === 'mm' && created.length) || reviewAll)) {
+        this.pendingAutoConfirmAll = reviewAll
+        this.queueAutoConfirmZones(reviewIds)
+        const context = canvasSyncContext(this)
+        const revision = this.canvasRevision
+        void enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), () => this.autoConfirmReviewedSpaces(context, revision))
       }
       return null
     },
 
-    /** 拆分空间：去掉两空间相交部分（A - B 与 B - A），多块自动生成新空间，变空则删除。 */
-    splitZones(firstId: string, secondId: string): string | null {
+    /** 拆分空间：去掉两空间相交部分（A - B 与 B - A），按实际位置重分配家具/选品/标注并原子保存。 */
+    async splitZones(firstId: string, secondId: string): Promise<string | null> {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '正在保存画布与选品，请稍候'
       const first = this.zones.find(zone => zone.id === firstId)
       const second = this.zones.find(zone => zone.id === secondId)
       if (!first || !second || firstId === secondId) return '请选择两个不同的空间'
@@ -1441,59 +1468,82 @@ export const useOfficeStore = defineStore('office', {
       if ('problem' in resB) return resB.problem
       if (!resA.rings.length && !resB.rings.length) return '两个空间完全重合，拆分后不剩任何区域'
       const overlapIds = [...this.overlappingZoneIdsFor(first), ...this.overlappingZoneIdsFor(second)]
-      const touchedIds: string[] = []
-      const deletedIds = new Set<string>()
-      this.objectUpdate(() => {
-        const usedNames = new Set(this.zones.map(zone => zone.name))
-        const applySide = (zone: ZoneObject, rings: Array<Array<[number, number]>>) => {
-          if (!rings.length) {
-            deletedIds.add(zone.id)
-            return
-          }
-          const mainRing = rings[0]!
-          const bounds = polygonBoundsMm(mainRing)
-          if (!bounds) {
-            deletedIds.add(zone.id)
-            return
-          }
-          zone.polygon = mainRing
-          zone.x = bounds.minX
-          zone.y = bounds.minY
-          zone.w = bounds.maxX - bounds.minX
-          zone.h = bounds.maxY - bounds.minY
-          zone.actualWidthMm = zone.reviewUnit === 'mm' ? zone.w : undefined
-          zone.actualDepthMm = zone.reviewUnit === 'mm' ? zone.h : undefined
-          zone.geometrySource = 'manual_geometry'
-          zone.confirmed = false
-          zone.confirmedAt = undefined
-          invalidateSpaceReview(zone)
-          this.invalidateZoneLayout(zone.id)
-          touchedIds.push(zone.id)
-          for (const extraRing of rings.slice(1)) {
-            if (!polygonBoundsMm(extraRing)) continue
-            const derived = buildDerivedZone(zone, extraRing, nextDerivedZoneName(zone.name, usedNames), this.zones.length)
-            this.objects.push(derived)
-            touchedIds.push(derived.id)
-          }
+      const usedNames = new Set(this.zones.map(zone => zone.name))
+      const baseZoneCount = this.zones.length
+
+      const buildPieces = (zone: ZoneObject, rings: Array<Array<[number, number]>>): SplitPiece[] => {
+        const validRings = rings.filter(ring => !!polygonBoundsMm(ring))
+        if (!validRings.length) return []
+        const mainRing = validRings[0]!
+        const bounds = polygonBoundsMm(mainRing)!
+        const mainZone: ZoneObject = {
+          ...zone,
+          polygon: mainRing,
+          x: bounds.minX,
+          y: bounds.minY,
+          w: bounds.maxX - bounds.minX,
+          h: bounds.maxY - bounds.minY,
+          actualWidthMm: zone.reviewUnit === 'mm' ? bounds.maxX - bounds.minX : undefined,
+          actualDepthMm: zone.reviewUnit === 'mm' ? bounds.maxY - bounds.minY : undefined,
+          geometrySource: 'manual_geometry',
+          confirmed: false,
+          confirmedAt: undefined,
+          reviewConfirmation: zone.reviewConfirmation?.status === 'CONFIRMED'
+            ? { ...zone.reviewConfirmation, status: 'STALE' }
+            : zone.reviewConfirmation,
         }
-        applySide(first, resA.rings)
-        applySide(second, resB.rings)
-        if (deletedIds.size) {
-          this.objects = this.objects.filter(object => object.kind === 'zone' ? !deletedIds.has(object.id) : !deletedIds.has(object.zoneId || ''))
-          this.cart = this.cart.filter(item => !deletedIds.has(item.zoneId))
-          if (this.designZoneId && deletedIds.has(this.designZoneId)) {
-            this.canvasMode = 'overview'
-            this.designZoneId = null
-          }
+        const pieces: SplitPiece[] = [{ zone: mainZone, ring: mainRing }]
+        validRings.slice(1).forEach((extraRing, idx) => {
+          const derived = buildDerivedZone(zone, extraRing, nextDerivedZoneName(zone.name, usedNames), baseZoneCount + idx)
+          pieces.push({ zone: derived, ring: extraRing })
+        })
+        return pieces
+      }
+
+      const sourceSplits = new Map<string, SplitPiece[]>([
+        [first.id, buildPieces(first, resA.rings)],
+        [second.id, buildPieces(second, resB.rings)],
+      ])
+      const previewPlan = planSplitReassignment(this.objects, this.cart, sourceSplits, createUuid)
+      if ('problem' in previewPlan) return previewPlan.problem
+
+      const deletedIds = new Set(previewPlan.deletedZoneIds)
+      const touchedIds = previewPlan.touchedZoneIds
+      const reviewAll = this.pendingAutoConfirmAll
+      const reviewIds = [...this.pendingAutoConfirmZoneIds, ...touchedIds, ...overlapIds]
+        .filter(id => !deletedIds.has(id))
+
+      const committed = await this.commitCanvasCart(() => {
+        const snapshot = canvasHistorySnapshot(this)
+        const plan = planSplitReassignment(snapshot.objects, snapshot.cart, sourceSplits, createUuid)
+        if ('problem' in plan) throw new Error(plan.problem)
+        const target = {
+          ...snapshot,
+          objects: plan.objects,
+          cart: plan.cart,
+          spaceTemplate: null,
+          spaceTemplateDirty: true,
+          blank: !plan.objects.some(item => item.kind === 'zone'),
         }
-        this.spaceTemplate = null
-        this.spaceTemplateDirty = true
-        if (!this.activeZoneId || deletedIds.has(this.activeZoneId)) {
-          this.activeZoneId = touchedIds[0] || this.zones[0]?.id || null
+        return {
+          target,
+          recordHistory: () => {
+            pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
+            this.redoStack = []
+          },
         }
       })
-      if (first.reviewUnit === 'mm' && touchedIds.length) {
-        this.queueAutoConfirmZones([...touchedIds, ...overlapIds])
+      if (!committed) return this.syncError || '画布和选品保存失败，请重试'
+      if (!this.activeZoneId || deletedIds.has(this.activeZoneId)) {
+        this.activeZoneId = touchedIds[0] || this.zones[0]?.id || null
+      }
+      this.saveLocal()
+      if (this.canvasMode === 'overview' && ((first.reviewUnit === 'mm' && touchedIds.length) || reviewAll)) {
+        this.pendingAutoConfirmAll = reviewAll
+        this.queueAutoConfirmZones(reviewIds)
+        const context = canvasSyncContext(this)
+        const revision = this.canvasRevision
+        void enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), () => this.autoConfirmReviewedSpaces(context, revision))
       }
       return null
     },
@@ -1897,7 +1947,10 @@ export const useOfficeStore = defineStore('office', {
         this.updateZonePolygon(id, o.polygon.map(([px, py]) => [px + x - o.x, py + y - o.y]))
         return
       }
-      if (o.kind === 'furniture') this.lastManualFurnitureEdit = { zoneId: o.zoneId, at: Date.now() }
+      if (o.kind === 'furniture') {
+        o.layoutConfirmed = false
+        this.lastManualFurnitureEdit = { zoneId: o.zoneId, at: Date.now() }
+      }
       o.x = x
       o.y = y
       this.canvasRevision++
