@@ -75,11 +75,13 @@ try {
     await editor.waitFor()
   }
   async function reenterDesignAfterObstacleChange() {
+    assert.equal((await zoneState()).reviewConfirmation?.status, 'CONFIRMED', '建筑标注只使排版失效，不重复失效空间轮廓复核')
+    if (!await page.getByRole('img', { name: '空间核对画布', exact: true }).isVisible()) {
+      await page.getByTestId('exit-room').click()
+    }
     await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
-    assert.equal((await zoneState()).reviewConfirmation?.status, 'STALE', '建筑标注变更需要重新复核')
-    assert.equal(await page.getByTestId('design-obstacles').count(), 0, '旧凭据失效后刷新停留在空间核对')
     await confirmAllReviews(page)
-    await page.getByTestId('advance-layout').click()
+    await page.getByTestId('enter-room').click()
     await page.getByTestId('design-obstacles').waitFor()
   }
 
@@ -89,7 +91,7 @@ try {
     assert.equal(await page.getByRole('button', { name: label, exact: true }).count(), 0, '空间总览不再提供' + label)
   }
   await confirmAllReviews(page)
-  await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
+  await page.getByRole('button', { name: '进入房间', exact: true }).click()
   await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   await page.getByTestId('apply-layout').waitFor()
@@ -101,8 +103,8 @@ try {
   await page.getByTestId('design-underlay').waitFor()
   const designCanvas = page.getByTestId('office-design-canvas')
   const canvasBeforeLayers = await designCanvas.boundingBox()
-  const layersButton = page.getByRole('button', { name: '图层与对照', exact: true })
-  const layerControls = page.getByTestId('design-underlay-controls')
+  const layersButton = page.getByRole('button', { name: '设置', exact: true })
+  const layerControls = page.getByTestId('review-underlay-settings')
   async function assertLayersNextToFit() {
     const fitButton = page.getByRole('button', { name: '适屏', exact: true })
     const [fit, layers] = await Promise.all([fitButton.boundingBox(), layersButton.boundingBox()])
@@ -114,34 +116,27 @@ try {
   assert.equal(await layerControls.count(), 0, '图层菜单默认收起')
   await layersButton.click()
   await layerControls.waitFor()
-  assert.equal(await designCanvas.getByTestId('design-underlay-controls').count(), 0, '图层菜单位于画布工具栏')
+  assert.equal(await designCanvas.getByTestId('review-underlay-settings').count(), 0, '图层菜单位于画布工具栏')
   assert.deepEqual(await designCanvas.boundingBox(), canvasBeforeLayers, '展开图层菜单不挤动画布')
-  await page.getByTestId('design-underlay-opacity').evaluate(input => {
+  await page.getByTestId('review-underlay-opacity').evaluate(input => {
     input.value = '35'
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
-  assert.equal(await page.getByTestId('design-underlay-opacity').inputValue(), '35')
+  assert.equal(await page.getByTestId('review-underlay-opacity').inputValue(), '35')
   assert.equal(await page.getByTestId('design-underlay').evaluate(element => element.style.opacity), '0.35')
-  await page.getByTestId('design-underlay-toggle').uncheck()
+  await page.getByTestId('review-underlay-toggle').uncheck()
   assert.equal(await page.getByTestId('design-underlay').count(), 0)
-  await page.getByTestId('design-underlay-toggle').check()
+  await page.getByTestId('review-underlay-toggle').check()
   await page.getByTestId('design-underlay').waitFor()
-  await page.getByText('图层与对照', { exact: true }).waitFor()
-  await page.getByLabel('设计空间轮廓', { exact: true }).uncheck()
+  await page.getByRole('switch', { name: '房间轮廓', exact: true }).uncheck()
   assert.equal(await page.locator('polygon.board-element').count(), 0)
-  await page.getByLabel('设计空间轮廓', { exact: true }).check()
+  await page.getByRole('switch', { name: '房间轮廓', exact: true }).check()
   assert.equal(await page.locator('polygon.board-element').count(), 1)
-  assert.equal(await layerControls.getByText('实际尺寸标注', { exact: true }).count(), 0)
-  const originalOutlineToggle = layerControls.getByRole('switch', { name: '原始识别轮廓', exact: true })
-  await originalOutlineToggle.check()
-  await page.getByTestId('original-recognition').waitFor()
-  await originalOutlineToggle.uncheck()
-  assert.equal(await page.getByTestId('original-recognition').count(), 0)
-  await originalOutlineToggle.press('Escape')
+  await page.getByRole('switch', { name: '房间轮廓', exact: true }).press('Escape')
   await layerControls.waitFor({ state: 'detached' })
   assert.equal(await layersButton.getAttribute('aria-expanded'), 'false')
   await layersButton.click()
-  assert.equal(await page.getByTestId('design-underlay-opacity').inputValue(), '35', '收起和重开保留图层设置')
+  assert.equal(await page.getByTestId('review-underlay-opacity').inputValue(), '35', '收起和重开保留图层设置')
 
   const dimensionsToggle = page.getByRole('button', { name: '尺寸标注', exact: true })
   assert.equal(await dimensionsToggle.getAttribute('aria-pressed'), 'true')
@@ -273,7 +268,7 @@ try {
   await page.getByTestId('design-underlay').waitFor()
 
   // 返回上一级空间核对：建筑标注数据保留，但不跨层显示图形、图例或数量；重新进入设计后仍可见。
-  await page.getByRole('button', { name: '返回空间总览', exact: true }).first().click()
+  await page.getByTestId('exit-room').click()
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   assert.equal(await page.locator('[data-layer="obstacles"] [data-obstacle-id]').count(), 0, '空间核对不显示建筑标注图形')
   assert.equal(await page.getByText('固定障碍', { exact: true }).count(), 0, '空间核对不显示固定障碍图例')
@@ -281,7 +276,7 @@ try {
   assert.equal(await page.locator('.review-canvas-footer').getByText(/处建筑约束/).count(), 0, '空间核对底部不显示建筑约束数量')
   assert.deepEqual((await zoneState()).obstacles, beforeReload, '返回空间核对不删除建筑标注数据')
   await confirmAllReviews(page)
-  await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
+  await page.getByRole('button', { name: '进入房间', exact: true }).click()
   await page.getByTestId('design-obstacles').waitFor()
   assert.equal(await page.locator('[data-testid="design-constraint"]').count(), beforeReload.length, '重新进入空间设计后建筑标注仍显示')
   assert.deepEqual((await zoneState()).obstacles, beforeReload, '重新进入空间设计后建筑标注数据不变')

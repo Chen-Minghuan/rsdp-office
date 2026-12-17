@@ -242,7 +242,7 @@ export function planScaleMm(plan: FloorPlanAnalysisResponse | null | undefined) 
 
 export function reviewScene(zones: ZoneObject[], plan: FloorPlanAnalysisResponse | null, pixelBounds?: FloorPlanDrawingBounds | null): SpatialSceneSnapshot {
   const traceBasis = plan?.traceSourceYAxis
-  const planScale = traceBasis ? planScaleMm(plan) : null
+  const planScale = planScaleMm(plan)
   const calibrated = traceBasis ? planScale !== null : zones.length > 0 && zones.every(zone => zone.reviewUnit === 'mm')
   const rawBounds = validBounds(plan?.previewBounds) ? plan.previewBounds : validBounds(plan?.drawingBounds) ? plan.drawingBounds : pixelBounds
   const sourceYAxis = traceBasis ?? zones[0]?.sourceYAxis
