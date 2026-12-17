@@ -693,6 +693,20 @@ function toggleAllVisibleZones() {
   }
 }
 
+function clearZoneSelection() {
+  if (deletingZones.value) return
+  selectedZoneIds.value = []
+  zoneDeleteError.value = ''
+}
+
+/** 点击整行即切换该空间的复选状态；行内链接、按钮等交互元素保持各自行为。 */
+function onZoneRowClick(event: MouseEvent, zoneId: string) {
+  if (!canEditProject.value) return
+  const target = event.target
+  if (target instanceof Element && target.closest('a, button, input, select, textarea, label')) return
+  toggleZoneSelection(zoneId)
+}
+
 /** 批量删除选中空间及其全部内容（家具、便签、箭头、选品清单等由 deleteZones 一并处理）。 */
 async function deleteSelectedRooms() {
   if (!canEditProject.value || deletingZones.value || reviewActionBlocked.value) return
@@ -885,8 +899,12 @@ async function confirmRoomReview(zone: ZoneObject) {
                   :title="deletingZones ? '正在删除空间' : '删除选中的空间及其全部内容，可通过画布撤销恢复'"
                   class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-60"
                   @click="deleteSelectedRooms">
-                  <AppIcon name="trash" size="3.5" />{{ deletingZones ? '正在删除…' : '删除' }}
+                  <AppIcon name="trash" size="3.5" />{{ deletingZones ? '正在删除…' : '批量删除' }}
                 </button>
+                <button type="button" data-testid="overview-cancel-zone-selection"
+                  :disabled="deletingZones" title="取消选中全部空间"
+                  class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-xs font-semibold text-neutral-700 hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-60"
+                  @click="clearZoneSelection">取消</button>
               </template>
             </div>
             <div class="overflow-x-auto">
@@ -966,15 +984,19 @@ async function confirmRoomReview(zone: ZoneObject) {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="zone in filteredZoneRows" :key="zone.id" class="border-t border-neutral-200">
+                <tr v-for="zone in filteredZoneRows" :key="zone.id"
+                  class="border-t border-neutral-200"
+                  :class="canEditProject ? ['cursor-pointer', { 'bg-neutral-200': selectedZoneIdSet.has(zone.id) }] : ''"
+                  :data-selected="canEditProject && selectedZoneIdSet.has(zone.id) ? 'true' : undefined"
+                  @click="onZoneRowClick($event, zone.id)">
                   <td v-if="canEditProject">
                     <input type="checkbox" class="size-4 cursor-pointer accent-[#693299]" :checked="selectedZoneIdSet.has(zone.id)"
                       :aria-label="`选择空间 ${zone.name}`" :data-testid="`overview-select-zone-${zone.id}`"
-                      @change="toggleZoneSelection(zone.id)">
+                      @click.stop @change="toggleZoneSelection(zone.id)">
                   </td>
-                  <th scope="row" class="wrap-break-word">
-                    <NuxtLink :to="roomRoute(zone.id)" class="font-semibold text-accent-ink hover:underline">{{ zone.name }}</NuxtLink>
-                    <span v-if="zone.demo" class="ml-1 text-xs font-normal text-neutral-600">演示</span>
+                  <th scope="row" class="room-name-cell wrap-break-word">
+                    <NuxtLink :to="roomRoute(zone.id)" class="room-name-link font-semibold text-accent-ink">{{ zone.name }}</NuxtLink>
+                    <span v-if="zone.demo" class="room-name-demo ml-1 text-xs font-normal text-neutral-600">演示</span>
                   </th>
                   <td data-testid="overview-zone-category" class="whitespace-nowrap">{{ zone.category }}</td>
                   <td class="whitespace-nowrap">{{ zone.area }}</td>
@@ -1121,6 +1143,13 @@ async function confirmRoomReview(zone: ZoneObject) {
 .floor-link[aria-current='page'] { background: var(--color-accent); color: white; }
 .preview-message { background: #f5f5f5; color: #525252; padding: 1.1rem; font-size: 0.875rem; }
 th, td { padding: 0.65rem 0.5rem; }
+.room-name-cell { position: relative; transition: background-color 0.15s ease; }
+.room-name-cell:hover { background: var(--color-accent); }
+.room-name-link { position: static; }
+/* 链接伪元素铺满整个房间名称单元格，点击该列任意位置都进入对应空间。 */
+.room-name-link::after { content: ''; position: absolute; inset: 0; cursor: pointer; }
+.room-name-cell:hover .room-name-link,
+.room-name-cell:hover .room-name-demo { color: white; }
 .room-name-filter-input { font-size: inherit; line-height: 1.25; box-sizing: border-box; }
 .media-strip { scrollbar-width: none; -ms-overflow-style: none; }
 .media-strip::-webkit-scrollbar { display: none; width: 0; height: 0; }
