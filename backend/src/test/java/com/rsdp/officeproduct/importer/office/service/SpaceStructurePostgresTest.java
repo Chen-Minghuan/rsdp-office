@@ -1,0 +1,209 @@
+package com.rsdp.officeproduct.importer.office.service;
+
+import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.office.dto.CanvasCartTransaction;
+import com.rsdp.officeproduct.importer.office.dto.CanvasDto;
+import com.rsdp.officeproduct.importer.office.dto.CreateOfficeFloorRequest;
+import com.rsdp.officeproduct.importer.office.dto.CreateOfficeProjectRequest;
+import com.rsdp.officeproduct.importer.office.dto.SaveCanvasRequest;
+import com.rsdp.officeproduct.importer.office.dto.SpaceStructureDto;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.support.EncodedResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.sql.Connection;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "rsdp.auth.enabled=false")
+@EnabledIfEnvironmentVariable(named = "RSDP_TEST_POSTGRES_URL", matches = ".+")
+class SpaceStructurePostgresTest {
+    private static final String SCHEMA = "space_structure_" + UUID.randomUUID().toString().replace("-", "");
+    private static final String URL = System.getenv("RSDP_TEST_POSTGRES_URL");
+    private static final String USER = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_USER", "postgres");
+    private static final String PASSWORD = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_PASSWORD", "");
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        new JdbcTemplate(new DriverManagerDataSource(URL, USER, PASSWORD)).execute("create schema " + SCHEMA);
+        registry.add("spring.datasource.url", () -> URL + (URL.contains("?") ? "&" : "?") + "currentSchema=" + SCHEMA);
+        registry.add("spring.datasource.username", () -> USER);
+        registry.add("spring.datasource.password", () -> PASSWORD);
+    }
+
+    @AfterAll
+    static void removeSchema() {
+        new JdbcTemplate(new DriverManagerDataSource(URL, USER, PASSWORD)).execute("drop schema if exists " + SCHEMA + " cascade");
+    }
+
+    @Autowired private OfficeProjectService projects;
+    @Autowired private OfficeService canvas;
+    @Autowired private SpaceStructureService structure;
+    @Autowired private OfficeWorkspaceLockMapper locks;
+    @Autowired private PlatformTransactionManager transactions;
+    @Autowired private JdbcTemplate jdbc;
+
+    @Test
+    void treeRenameRejectsStaleCanvasAndPreservesGeometry() {
+        Fixture fixture = fixture("空间树改名");
+        CanvasDto base = canvas.saveCanvas(drawing(fixture.floorId(), 1, null, "原名"));
+        var initial = structure.get(fixture.projectId());
+        structure.save(fixture.projectId(), rename(initial, "树内新名称"));
+
+        var stale = drawing(fixture.floorId(), base.getRevision() + 1, base.getSchemeToken(), "原名");
+        assertEquals(409, assertThrows(BusinessException.class, () -> canvas.saveCanvas(stale)).getCode());
+
+        var saved = canvas.getCanvas(fixture.floorId());
+        assertEquals("树内新名称", ((Map<?, ?>) saved.getObjects().getFirst()).get("name"));
+        assertEquals(4000, ((Map<?, ?>) saved.getObjects().getFirst()).get("w"));
+        assertNotEquals(base.getSchemeToken(), saved.getSchemeToken());
+        assertEquals("树内新名称", onlySpace(structure.get(fixture.projectId())).name());
+    }
+
+    @Test
+    void treeWaitsForCanvasBeforeReadingRevisionOrWritingRows() throws Exception {
+        Fixture fixture = fixture("空间并发改名");
+        CanvasDto base = canvas.saveCanvas(drawing(fixture.floorId(), 1, null, "原名"));
+        var initial = structure.get(fixture.projectId());
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var tx = new TransactionTemplate(transactions);
+            var pending = tx.execute(status -> {
+                locks.lockWorkspace(fixture.floorId());
+                jdbc.execute("set local lock_timeout = '5s'");
+                var treeSave = pool.submit(() -> assertThrows(BusinessException.class,
+                    () -> structure.save(fixture.projectId(), rename(initial, "旧树名称"))));
+                awaitTreeWaitingForFloor();
+                canvas.saveCanvas(drawing(fixture.floorId(), 2, base.getSchemeToken(), "画布新名称"));
+                return treeSave;
+            });
+            assertEquals(409, pending.get(8, TimeUnit.SECONDS).getCode());
+        }
+        var latest = structure.get(fixture.projectId());
+        assertTrue(latest.revision() > initial.revision());
+        assertEquals("画布新名称", onlySpace(latest).name());
+    }
+
+    @Test
+    void boundSpaceUsesCanvasDeletionAndUnboundNameCanBeReused() {
+        Fixture fixture = fixture("空间删除");
+        var base = canvas.saveCanvas(drawing(fixture.floorId(), 1, null, "A"));
+        var tree = structure.get(fixture.projectId());
+        var bound = onlySpace(tree);
+        assertEquals(409, assertThrows(BusinessException.class, () -> structure.save(fixture.projectId(),
+            draft(tree, List.of(), List.of(bound.spaceId())))).getCode());
+        assertEquals(bound.spaceId(), onlySpace(structure.get(fixture.projectId())).spaceId());
+
+        var clear = drawing(fixture.floorId(), 2, base.getSchemeToken(), "A");
+        clear.setObjects(List.of());
+        clear.setExpectedCanvasRevision(base.getRevision());
+        canvas.saveCanvasAndCart(fixture.floorId(), new CanvasCartTransaction(clear, List.of(), List.of()));
+        var unbound = structure.get(fixture.projectId());
+        assertNull(onlySpace(unbound).canvasZoneId());
+        var withSecond = structure.save(fixture.projectId(), draft(unbound, List.of(onlySpace(unbound),
+            new SpaceStructureDto.Space(null, "B", 1, null)), List.of()));
+        var second = withSecond.floors().getFirst().ungroupedSpaces().stream()
+            .filter(space -> "B".equals(space.name())).findFirst().orElseThrow();
+        var replaced = structure.save(fixture.projectId(), draft(withSecond,
+            List.of(new SpaceStructureDto.Space(second.spaceId(), "A", 0, null)), List.of(bound.spaceId())));
+        assertEquals("A", onlySpace(replaced).name());
+        assertEquals(second.spaceId(), onlySpace(replaced).spaceId());
+    }
+
+    @Test
+    void rerunningModeMigrationAfterResetPreservesReselection() {
+        Fixture fixture = fixture("重置空间模式");
+        var initial = structure.get(fixture.projectId());
+        structure.save(fixture.projectId(), draft(initial,
+            List.of(new SpaceStructureDto.Space(null, "文档空间", 0, null)), List.of()));
+        assertEquals("DOCUMENT_MANUAL", structure.get(fixture.projectId()).floors().getFirst().spaceMode());
+        canvas.resetProjectData(fixture.floorId());
+
+        jdbc.execute((Connection connection) -> {
+            ScriptUtils.executeSqlScript(connection, new EncodedResource(new ClassPathResource("db/migrations/20261215_floor_space_mode.sql")),
+                false, false, "--", ScriptUtils.EOF_STATEMENT_SEPARATOR, "/*", "*/");
+            return null;
+        });
+        var reset = structure.get(fixture.projectId());
+        assertEquals("UNDECIDED", reset.floors().getFirst().spaceMode());
+        assertEquals("文档空间", onlySpace(reset).name());
+        canvas.saveCanvas(drawing(fixture.floorId(), 1, null, "识别空间"));
+        assertEquals("DRAWING_RECOGNITION", structure.get(fixture.projectId()).floors().getFirst().spaceMode());
+    }
+
+    private void awaitTreeWaitingForFloor() {
+        var observer = new JdbcTemplate(new DriverManagerDataSource(URL, USER, PASSWORD));
+        for (int attempt = 0; attempt < 100; attempt++) {
+            var waiting = observer.queryForObject("""
+                select count(*) from pg_stat_activity
+                where wait_event = 'advisory' and query like 'SELECT 1 FROM pg_advisory_xact_lock(%'
+                """, Integer.class);
+            if (waiting != null && waiting > 0) return;
+            try {
+                Thread.sleep(30);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                fail(error);
+            }
+        }
+        fail("空间树请求未等待楼层锁");
+    }
+
+    private Fixture fixture(String name) {
+        var floor = new CreateOfficeFloorRequest();
+        floor.setName("1F");
+        var create = new CreateOfficeProjectRequest();
+        create.setName(name);
+        create.setFloors(List.of(floor));
+        var project = projects.createProject(create);
+        return new Fixture(project.getProjectId(), project.getFloors().getFirst().getFloorId());
+    }
+
+    private static SaveCanvasRequest drawing(String floorId, int revision, String token, String name) {
+        var save = new SaveCanvasRequest();
+        save.setProjectId(floorId);
+        save.setRevision(revision);
+        save.setSchemeToken(token);
+        save.setMode("overview");
+        save.setFiles(List.of());
+        save.setObjects(List.of(Map.of("id", "CZ-1", "kind", "zone", "name", name,
+            "source", "recognition", "x", 0, "y", 0, "w", 4000, "h", 3000)));
+        return save;
+    }
+
+    private static SpaceStructureDto rename(SpaceStructureDto tree, String name) {
+        var space = onlySpace(tree);
+        return draft(tree, List.of(new SpaceStructureDto.Space(space.spaceId(), name, 0, space.canvasZoneId())), List.of());
+    }
+
+    private static SpaceStructureDto draft(SpaceStructureDto tree, List<SpaceStructureDto.Space> spaces, List<String> deletes) {
+        var floor = tree.floors().getFirst();
+        return new SpaceStructureDto(tree.projectId(), tree.revision(),
+            List.of(new SpaceStructureDto.Floor(floor.floorId(), floor.floorName(), 0, List.of(), spaces)),
+            List.of(), List.of(), deletes);
+    }
+
+    private static SpaceStructureDto.Space onlySpace(SpaceStructureDto tree) {
+        var spaces = tree.floors().getFirst().ungroupedSpaces();
+        assertEquals(1, spaces.size());
+        return spaces.getFirst();
+    }
+
+    private record Fixture(String projectId, String floorId) {}
+}

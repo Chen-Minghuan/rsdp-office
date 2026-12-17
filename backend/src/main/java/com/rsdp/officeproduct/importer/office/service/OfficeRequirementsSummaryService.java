@@ -12,9 +12,11 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeRequirementAttachment
 import com.rsdp.officeproduct.importer.service.RequirementsSummaryClient;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -70,8 +72,33 @@ public class OfficeRequirementsSummaryService {
         }
     }
 
-    private OfficeRequirementsSummaryDto generateAndSave(OfficeDesignProject project, String sourceText,
-                                                          int requirementsRevision) {
+    @Transactional
+    public OfficeRequirementsSummaryDto updatePoint(String projectId, int requirementsRevision, int index, String text) {
+        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
+        OfficeDesignProject project = StringUtils.hasText(projectId) ? projectMapper.selectByIdForUpdate(projectId) : null;
+        if (project == null) throw new BusinessException("项目不存在");
+        if (project.getRequirementsRevision() != requirementsRevision) {
+            throw new BusinessException("项目需求已变化，请刷新后重试");
+        }
+        OfficeRequirementsSummaryDto cached = readCached(project);
+        if (cached == null) throw new BusinessException("请先生成AI需求要点后再编辑，或刷新后重试");
+        if (index < 0 || index >= cached.getKeyPoints().size()) {
+            throw new BusinessException("需求要点不存在，请刷新后重试");
+        }
+        String point = text == null ? "" : text.trim();
+        if (!StringUtils.hasText(point)) throw new BusinessException("需求要点不能为空");
+        if (point.length() > 500) throw new BusinessException("需求要点不能超过 500 个字符");
+        List<String> points = new ArrayList<>(cached.getKeyPoints());
+        points.set(index, point);
+        int updated = projectMapper.saveRequirementsSummary(projectId, requirementsRevision, writeSummary(points),
+            project.getRequirementsSummaryModel(), project.getRequirementsSummaryPromptVersion(), LocalDateTime.now());
+        if (updated != 1) {
+            throw new BusinessException("项目需求已变化，请刷新后重试");
+        }
+        return response(points, requirementsRevision, true);
+    }
+
+    private OfficeRequirementsSummaryDto generateAndSave(OfficeDesignProject project, String sourceText,                                                          int requirementsRevision) {
         List<String> keyPoints = summaryClient.summarize(sourceText);
         String summaryJson = writeSummary(keyPoints);
         int updated = projectMapper.saveRequirementsSummary(project.getProjectId(), requirementsRevision,

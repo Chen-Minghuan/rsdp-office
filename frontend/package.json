@@ -42,6 +42,7 @@
     "test:furniture-snap": "node scripts/test-furniture-snap.mjs",
     "test:product-image-preview": "node scripts/test-product-image-preview.mjs",
     "test:furniture-footprint": "node scripts/test-furniture-footprint.mjs",
+    "test:manual-furniture-growth": "node scripts/test-manual-furniture-growth.mjs",
     "test:cart-line-reduction": "node scripts/test-cart-line-reduction.mjs",
     "test:layout-reference-task": "node scripts/test-layout-reference-task.mjs",
     "e2e:auto-layout": "node scripts/e2e-auto-layout.mjs",
@@ -49,6 +50,7 @@
     "e2e:recognition-paste": "node scripts/e2e-recognition-paste.mjs",
     "e2e:delete-modules": "node scripts/e2e-delete-modules.mjs",
     "e2e:multi-furniture": "node scripts/e2e-multi-furniture.mjs",
+    "e2e:manual-desk-groups": "node scripts/e2e-manual-desk-groups.mjs",
     "e2e:custom-modules": "node scripts/e2e-custom-modules.mjs",
     "e2e:furniture-modules": "node scripts/e2e-furniture-modules.mjs",
     "e2e:furniture-selection-badges": "node scripts/e2e-furniture-selection-badges.mjs",
@@ -105,6 +107,10 @@
     "e2e:project-permissions": "node scripts/e2e-project-permissions.mjs",
     "e2e:admin-audit": "node scripts/e2e-admin-audit.mjs",
     "e2e:channel-copy": "node scripts/e2e-channel-copy.mjs",
+    "test:space-structure": "node scripts/test-space-structure.mjs",
+    "test:requirement-search": "node scripts/test-requirement-search.mjs",
+    "e2e:space-structure": "node scripts/e2e-space-structure.mjs",
+    "e2e:requirements-entry": "node scripts/e2e-requirements-entry.mjs",
     "e2e:reference-measure": "node scripts/e2e-reference-measure.mjs"
   },
   "dependencies": {

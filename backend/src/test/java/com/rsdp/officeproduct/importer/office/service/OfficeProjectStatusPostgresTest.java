@@ -108,6 +108,7 @@ class OfficeProjectStatusPostgresTest {
                 var migration = new ClassPathResource("db/migrations/20261124_project_status.sql");
                 ScriptUtils.executeSqlScript(connection, migration);
                 ScriptUtils.executeSqlScript(connection, migration);
+                ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261216_space_structure_revision.sql"));
             }
             var configuration = new MybatisConfiguration();
             configuration.setMapUnderscoreToCamelCase(true);
@@ -126,9 +127,10 @@ class OfficeProjectStatusPostgresTest {
                 projects.insert(fresh);
                 assertEquals("DESIGNING", projects.selectById("NEW").getStatus());
                 projects.updateStatus("OLD", "DELIVERING", LocalDateTime.now());
-                stale.setName("改名不覆盖阶段");
-                projects.updateById(stale);
+                projects.bumpSpaceStructureRevision("OLD", LocalDateTime.now());
+                projects.updateName("OLD", "改名不覆盖阶段或结构版本", LocalDateTime.now());
                 assertEquals("DELIVERING", projects.selectById("OLD").getStatus());
+                assertEquals(stale.getSpaceStructureRevision() + 1, projects.selectById("OLD").getSpaceStructureRevision());
                 projects.updateStatus("OLD", "COMPLETED", LocalDateTime.now());
                 assertEquals("COMPLETED", projects.selectById("OLD").getStatus());
             }

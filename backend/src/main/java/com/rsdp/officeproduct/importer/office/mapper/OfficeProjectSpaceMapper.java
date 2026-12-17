@@ -1,0 +1,50 @@
+package com.rsdp.officeproduct.importer.office.mapper;
+
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.rsdp.officeproduct.importer.office.entity.OfficeProjectSpace;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Update;
+
+import java.time.LocalDateTime;
+
+@Mapper
+public interface OfficeProjectSpaceMapper extends BaseMapper<OfficeProjectSpace> {
+
+    /** 显式更新可空列（zone_id 允许置空），避免 updateById 忽略 null 字段导致移出分区不生效。 */
+    @Update("""
+        UPDATE office_project_space
+        SET floor_id = #{floorId},
+            zone_id = #{zoneId,jdbcType=VARCHAR},
+            name = #{name},
+            sort_order = #{sortOrder},
+            updated_at = #{updatedAt}
+        WHERE space_id = #{spaceId}
+        """)
+    int updateTreeFields(@Param("spaceId") String spaceId,
+                         @Param("floorId") String floorId,
+                         @Param("zoneId") String zoneId,
+                         @Param("name") String name,
+                         @Param("sortOrder") Integer sortOrder,
+                         @Param("updatedAt") LocalDateTime updatedAt);
+
+    @Update("UPDATE office_project_space SET name = #{name} WHERE space_id = #{spaceId}")
+    int updateName(@Param("spaceId") String spaceId, @Param("name") String name);
+
+    @Update("""
+        UPDATE office_project_space
+        SET canvas_zone_id = NULL,
+            updated_at = #{updatedAt}
+        WHERE space_id = #{spaceId}
+        """)
+    int clearCanvasBinding(@Param("spaceId") String spaceId, @Param("updatedAt") LocalDateTime updatedAt);
+
+    @Update("""
+        UPDATE office_project_space
+        SET canvas_zone_id = NULL,
+            updated_at = #{updatedAt}
+        WHERE floor_id = #{floorId}
+          AND canvas_zone_id IS NOT NULL
+        """)
+    int clearCanvasBindingsByFloor(@Param("floorId") String floorId, @Param("updatedAt") LocalDateTime updatedAt);
+}

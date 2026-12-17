@@ -47,6 +47,7 @@ public class OfficeService {
     private final OfficeCatalogLinks links;
     private final ObjectMapper objectMapper;
     private final LocalOfficeProductCatalog localCatalog;
+    private final SpaceStructureCanvasSynchronizer spaceStructureSynchronizer;
 
     public CanvasDto getCanvas(String projectId) {
         accessService.requireFloorAccess(projectId);
@@ -194,7 +195,7 @@ public class OfficeService {
         int revision = request.getRevision() != null ? request.getRevision() : 1;
         String currentToken = latest == null ? null : latest.getSchemeToken();
         if (!Objects.equals(currentToken, request.getSchemeToken())) {
-            throw new BusinessException("房间方案已变化，请刷新画布后重试");
+            throw new BusinessException(409, "画布或房间方案已变化，请刷新画布后重试");
         }
         if (latest != null && latest.getRevision() != null && revision < latest.getRevision()) {
             throw new BusinessException("画布版本已过期，请刷新后重新操作");
@@ -238,6 +239,7 @@ public class OfficeService {
         canvas.setBlank(request.getBlank() != null ? request.getBlank() : false);
         canvas.setCreatedAt(LocalDateTime.now());
         if (canvasMapper.insert(canvas) != 1 && transaction != null) throw new BusinessException("画布保存失败");
+        spaceStructureSynchronizer.syncFloorFromCanvas(projectId);
         if (clearCart) cartMapper.delete(new QueryWrapper<OfficeCart>().eq("project_id", projectId));
         if (cartChange != null) applyCanvasCartChange(projectId, cartChange);
         if (clearCart || cartChange != null || latest != null && revision > latest.getRevision()) canvasMapper.retireProposalConfirmations(projectId);
@@ -634,6 +636,7 @@ public class OfficeService {
         canvasMapper.retireProposalConfirmations(projectId);
         canvasMapper.delete(new QueryWrapper<OfficeCanvas>().eq("project_id", projectId));
         cartMapper.delete(new QueryWrapper<OfficeCart>().eq("project_id", projectId));
+        spaceStructureSynchronizer.resetFloorForDataClear(projectId);
     }
 
     private CanvasDto toCanvasDto(OfficeCanvas c) {

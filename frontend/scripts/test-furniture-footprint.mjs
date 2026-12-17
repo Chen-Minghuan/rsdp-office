@@ -82,4 +82,11 @@ const rotatedNorthSeat = { ...northSeat, x: 4200, y: 1850 }
 assert.equal(furnitureIntersects({ ...videoTable, rotation: 90 }, rotatedNorthSeat), false)
 assert.equal(furnitureIntersects({ ...videoTable, rotation: 90, mirrorY: true }, rotatedNorthSeat), true, '先沿局部轴镜像，再绕中心旋转')
 
+const yDesk = { ...lDesk, x: 0, y: 0, w: 2312, h: 2010, furnitureTemplateId: 'desk-y-desk-only', rotation: 0 }
+const { furnitureFootprintRings } = await import(await load(new URL('../app/utils/furnitureFootprint.ts', import.meta.url)))
+assert.ok(furnitureFootprintRings(yDesk).length >= 10, 'Y 桌使用实际凹轮廓凸分解')
+assert.equal(footprintsOverlap(yDesk, { ...chair, x: 0, y: 0, w: 80, h: 80 }), false, 'Y 桌外包角部空白不判重叠')
+assert.equal(footprintsOverlap(yDesk, { ...chair, x: 1050, y: 900, w: 120, h: 120 }), true, 'Y 桌中心实体判重叠')
+assert.ok(furnitureFootprintRings({ ...yDesk, rotation: 37 }).length >= 10, '任意角度保留 Y 形轮廓')
+
 console.log('furniture-footprint: all assertions passed')

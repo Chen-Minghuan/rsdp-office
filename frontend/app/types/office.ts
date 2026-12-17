@@ -61,6 +61,8 @@ export interface ZoneObject {
   calibratedWidth?: number
   calibratedHeight?: number
   pixelToMeter?: number
+  /** 文档空间 ID；手画保存时用于明确绑定，不参与名称匹配。 */
+  structureSpaceId?: string
   /** 识别来源多边形（毫米坐标），存在时优先渲染真实轮廓。 */
   polygon?: Array<[number, number]>
   /** 来源：recognition / user_annotation。 */
@@ -140,6 +142,18 @@ export interface FurnitureObject {
   layoutGroupId?: string
   layoutClusterId?: string
   layoutRole?: 'primary' | 'seat'
+  /** Manual workstation growth is independent of replaceable automatic layout groups. */
+  manualGroupId?: string
+  manualUnitId?: string
+  manualUnitIndex?: number
+  manualUnitKind?: 'single' | 'pair'
+  manualPartIndex?: number
+  manualParentId?: string
+  manualParentAnchorId?: string
+  manualDeskRole?: 'main' | 'continuation'
+  manualChainOrder?: number
+  manualFlowAngle?: number
+  manualFlowStepMm?: number
   /** 共享家具模板目录的图例；与实际商品引用分开。 */
   furnitureTemplateId?: string
   /** Immutable definition for a custom instance, independent of local catalog edits. */

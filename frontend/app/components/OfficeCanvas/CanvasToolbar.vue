@@ -5,7 +5,6 @@ import type { SpaceToolbarPointerTool, SpaceToolbarToolState } from '~/types/spa
 import type { AnnotationPopoverKind } from './SpaceAnnotationPopovers.vue'
 
 const store = useOfficeStore()
-const workspace = useWorkspaceStore()
 const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean; readOnly?: boolean; canMirror?: boolean; canRotate?: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const measureLinkActive = defineModel<boolean>('measureLinkActive', { default: false })
@@ -101,7 +100,7 @@ watch(tools, () => {
     tool.value = 'select'
   }
 })
-type ToolbarPopover = 'floorReferences' | 'constraints' | 'regions' | 'facilities' | 'channels' | 'layers'
+type ToolbarPopover = 'constraints' | 'regions' | 'facilities' | 'channels' | 'layers'
 const openPopover = ref<ToolbarPopover | null>(null)
 const layersOpen = computed({
   get: () => openPopover.value === 'layers',
@@ -111,12 +110,6 @@ const layersOpen = computed({
   },
 })
 const selectionHelpDismissed = ref(false)
-/** 楼层参考图列表：数据来自项目总览页上传的楼层参考图，随工作区缓存联动。 */
-const floorReferenceImages = computed(() => workspace.currentFloor?.referenceImages ?? [])
-const floorReferenceMaxHeight = computed(() => {
-  const height = props.canvasHeight || 0
-  return Number.isFinite(height) && height > 0 ? `${Math.floor(height)}px` : undefined
-})
 /** 弹出层互斥：同一时间只展开一个工具面板。 */
 function togglePopover(which: ToolbarPopover) {
   openPopover.value = openPopover.value === which ? null : which
@@ -228,11 +221,6 @@ const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
       <div class="ml-auto flex flex-wrap items-center gap-1 text-sm">
         <button class="flex flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] text-[rgb(100,106,115)] hover:bg-accent-tint disabled:opacity-40 disabled:hover:bg-transparent" aria-label="撤销" title="Ctrl+Z 撤销" :disabled="!store.undoStack.length || historyBlocked" @click="emit('undo')"><AppIcon name="undo" size="5" /></button>
         <button class="flex flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] text-[rgb(100,106,115)] hover:bg-accent-tint disabled:opacity-40 disabled:hover:bg-transparent" aria-label="恢复" title="Ctrl+Y 恢复" :disabled="!store.redoStack.length || historyBlocked" @click="emit('redo')"><AppIcon name="redo" size="5" /></button>
-        <button type="button" class="flex flex-none flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] leading-[1.2] transition"
-          :class="openPopover === 'floorReferences' ? 'bg-accent-tint text-accent-ink font-semibold' : 'text-[rgb(100,106,115)] hover:bg-accent-tint'"
-          data-testid="toolbar-floor-references" :aria-expanded="openPopover === 'floorReferences'" aria-label="当前楼层参考图列表" @click="togglePopover('floorReferences')">
-          <span>参考图</span><AppIcon name="reference" size="5" />
-        </button>
         <OfficeCanvasZoomControl :percent="props.zoomPercent ?? Math.round(store.zoom * 100)" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')" @update:percent="emit('zoomPercent', $event)" @fit="emit('fit')" />
       </div>
     </template>
