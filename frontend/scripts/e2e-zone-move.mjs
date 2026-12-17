@@ -100,6 +100,8 @@ try {
     }
   })
   assert.equal(seeded.reviewUnit, 'mm', '校准后的毫米空间使用 WORLD_MM 换算')
+  await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
+  await page.locator('[data-layer="contour-editor"]').waitFor()
   const moveStart = await sourceScreenPoint([1000, 1000])
   const roomCardState = () => page.locator('.review-room-item', { hasText: '测试会议室' }).evaluate((item) => {
     const card = item.querySelector('.review-room-card')

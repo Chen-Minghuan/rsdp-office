@@ -311,6 +311,7 @@ function onPointerDown(event: PointerEvent) {
       if (vertexId) emit('selectVertex', spaceId, vertexId, { uniformScale: event.ctrlKey || event.metaKey })
       else if (edgeIndex !== null) emit('insertVertex', spaceId, Number(edgeIndex))
       else if (boundaryEdge !== null) emit('transformStart', spaceId, { edge: Number(boundaryEdge) }, svgToPoint(screen))
+      else emit('transformStart', spaceId, 'move', svgToPoint(screen))
     }
   }
   emit('pointerDown', svgToPoint(screen))
@@ -425,7 +426,7 @@ onBeforeUnmount(() => {
             :stroke="spaceStroke(space)"
             :stroke-width="spaceStrokeWidth(space)"
             :stroke-dasharray="spaceStrokeDasharray(space)"
-            :class="drag?.pan || tool === 'pan' || spacePanHeld ? undefined : 'cursor-pointer hover:fill-opacity-45'" />
+            :class="drag?.pan || tool === 'pan' || spacePanHeld ? undefined : tool === 'edit' ? 'cursor-move hover:fill-opacity-45' : 'cursor-pointer hover:fill-opacity-45'" />
           <g v-if="labelPosition(space) && labelVisible(space)" :class="labelClickable(space) ? 'space-label-editable cursor-pointer' : 'pointer-events-none'" :transform="'translate(' + labelPosition(space)!.x + ',' + labelPosition(space)!.y + ')'"
             @pointerdown="labelClickable(space) && $event.button === 0 && $event.stopPropagation()" @click.stop="labelClickable(space) && emit('spaceLabel', space.spaceId)">
             <title v-if="labelClickable(space)">点击修改名称与属性</title>

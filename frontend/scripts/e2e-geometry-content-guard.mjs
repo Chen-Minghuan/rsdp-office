@@ -224,6 +224,11 @@ try {
   const zoneOf = (snap, id) => snap.zones.find(zone => zone.id === id)
   const furnitureOf = (snap, zoneId) => snap.objects.filter(object => object.kind === 'furniture' && object.zoneId === zoneId)
   const choose = name => page.locator('.review-rooms').getByRole('button', { name: '选择空间 ' + name, exact: true }).click()
+  async function openLabelEditor() {
+    const editor = page.locator('[data-layer="contour-editor"]')
+    if (!(await editor.isVisible())) await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
+    await page.locator('.space-label-editable').click()
+  }
   const dialog = () => page.getByTestId('geometry-guard-dialog')
   async function waitDialog() {
     await dialog().waitFor()
@@ -346,7 +351,7 @@ try {
     assert.equal(furnitureOf(baseline, 'A').length, 2)
 
     // 打开数值宽深编辑，弹窗展示空间内容明细。
-    await page.locator('.space-label-editable').click()
+    await openLabelEditor()
     const form = page.locator('[data-testid="label-inline"]')
     await form.waitFor()
     await form.getByLabel('画布空间宽度（毫米）').fill('3500')
@@ -384,7 +389,7 @@ try {
     assert.equal(current.undoCount, beforeUndo, '撤销不新增历史')
 
     // 清空：应用新尺寸并清空该空间结构类对象。
-    await page.locator('.space-label-editable').click()
+    await openLabelEditor()
     await form.waitFor()
     await form.getByLabel('画布空间宽度（毫米）').fill('3500')
     await form.getByRole('button', { name: '保存', exact: true }).click()
@@ -699,7 +704,7 @@ try {
     roomA.layoutPreferences = { targetSeats: 2, exclusions: [{ id: 'LEGACY-EXCLUSION', x: 500, y: 500, w: 400, h: 300 }] }
     await openSavedScenario(() => ({ objects: [roomA], cart: [] }))
     await choose('空间A')
-    await page.locator('.space-label-editable').click()
+    await openLabelEditor()
     const form = page.getByTestId('label-inline')
     await form.getByLabel('画布空间宽度（毫米）').fill('3500')
     await form.getByRole('button', { name: '保存', exact: true }).click()
@@ -718,7 +723,7 @@ try {
     const sharedB = furniture('F-SHARED-B', 'B', 6200, 1200, { productId: 'P-SHARED', productSelection: selection('P-SHARED', 'L-SHARED') })
     await openSavedScenario(() => ({ objects: [roomA, roomB, sharedB], cart: [cartDto('L-SHARED', 'P-SHARED', 1, 'A', '空间A')] }))
     await choose('空间A')
-    await page.locator('.space-label-editable').click()
+    await openLabelEditor()
     const form = page.getByTestId('label-inline')
     await form.getByLabel('画布空间宽度（毫米）').fill('3500')
     await form.getByRole('button', { name: '保存', exact: true }).click()
@@ -879,7 +884,7 @@ try {
     const beforeServerCart = structuredClone(serverCart)
     const beforeServerObjects = structuredClone(canvas.objects)
     const beforeTransactions = cartTransactions.length
-    await page.locator('.space-label-editable').click()
+    await openLabelEditor()
     const form = page.getByTestId('label-inline')
     await form.getByLabel('画布空间名称').fill('未提交的空间名称')
     await form.getByLabel('画布空间宽度（毫米）').fill('1')

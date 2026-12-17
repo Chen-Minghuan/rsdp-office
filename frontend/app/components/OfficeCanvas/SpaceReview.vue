@@ -1682,7 +1682,7 @@ const reviewTools = computed(() => {
 const pointerTools = computed(() => [
   {
     key: 'select', icon: 'cursor', label: '选择', active: !measuring.value && tool.value === 'select' && !temporaryPanning.value,
-    hint: readOnly.value ? '点击选择空间查看尺寸与属性，滚轮缩放画布。' : '左拖移动空间，拉边调整宽深，拉角缩放，滚轮缩放画布。',
+    hint: readOnly.value ? '点击选择空间查看尺寸与属性，滚轮缩放画布。' : '点击选择空间，滚轮缩放画布。进入轮廓编辑后可拖动空间和边角。',
     activate: () => { cancelMeasure(); tool.value = 'select' },
   },
   {
