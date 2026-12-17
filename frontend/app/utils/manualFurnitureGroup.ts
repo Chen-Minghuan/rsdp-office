@@ -164,6 +164,32 @@ function placementDeskSupported(item: FurnitureObject) {
 }
 
 type ContactPoint = [number, number]
+type ContactEdge = [ContactPoint, ContactPoint]
+
+function sharedEdgeContact([a, aNext]: ContactEdge, [b, bNext]: ContactEdge) {
+  const ax = aNext[0] - a[0], ay = aNext[1] - a[1], bx = bNext[0] - b[0], by = bNext[1] - b[1]
+  const aLength = Math.hypot(ax, ay), bLength = Math.hypot(bx, by)
+  if (aLength < 1 || bLength < 1 || Math.abs(ax * by - ay * bx) / (aLength * bLength) > 1e-6) return null
+  const ux = ax / aLength, uy = ay / aLength
+  if (Math.abs((b[0] - a[0]) * uy - (b[1] - a[1]) * ux) > 0.01) return null
+  const t0 = (b[0] - a[0]) * ux + (b[1] - a[1]) * uy, t1 = (bNext[0] - a[0]) * ux + (bNext[1] - a[1]) * uy
+  const lo = Math.max(0, Math.min(t0, t1)), hi = Math.min(aLength, Math.max(t0, t1))
+  if (hi - lo <= 1) return null
+  const middle = (lo + hi) / 2
+  return { point: [a[0] + ux * middle, a[1] + uy * middle] as ContactPoint, length: hi - lo }
+}
+
+function footprintEdges(item: FurnitureObject): ContactEdge[] {
+  return furnitureFootprintRings(item).flatMap(ring => ring.map((point, index) => [point, ring[(index + 1) % ring.length]!]))
+}
+
+function sharedFootprintContacts(first: ContactEdge[], second: ContactEdge[]) {
+  return first.flatMap(a => second.flatMap(b => {
+    const contact = sharedEdgeContact(a, b)
+    return contact ? [contact] : []
+  }))
+}
+
 function pointSegmentDistance(point: ContactPoint, a: ContactPoint, b: ContactPoint) {
   const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy) || 1
   const t = Math.max(0, Math.min(1, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / (length * length)))
@@ -172,29 +198,15 @@ function pointSegmentDistance(point: ContactPoint, a: ContactPoint, b: ContactPo
 
 function sharedEdge(items: FurnitureObject[], candidate: FurnitureObject) {
   let best: { source: FurnitureObject, point: ContactPoint, length: number, anchorId: 'row-left' | 'row-right' } | null = null
-  const candidateRings = furnitureFootprintRings(candidate)
+  const candidateEdges = footprintEdges(candidate)
   for (const source of items) {
     if (!placementDeskSupported(source)) continue
-    for (const aRing of furnitureFootprintRings(source)) for (const bRing of candidateRings) {
-      for (let i = 0; i < aRing.length; i++) for (let j = 0; j < bRing.length; j++) {
-        const a = aRing[i]!, aNext = aRing[(i + 1) % aRing.length]!
-        const b = bRing[j]!, bNext = bRing[(j + 1) % bRing.length]!
-        const ax = aNext[0] - a[0], ay = aNext[1] - a[1], bx = bNext[0] - b[0], by = bNext[1] - b[1]
-        const aLength = Math.hypot(ax, ay), bLength = Math.hypot(bx, by)
-        if (aLength < 1 || bLength < 1 || Math.abs(ax * by - ay * bx) / (aLength * bLength) > 1e-6) continue
-        const ux = ax / aLength, uy = ay / aLength
-        if (Math.abs((b[0] - a[0]) * uy - (b[1] - a[1]) * ux) > 0.01) continue
-        const t0 = (b[0] - a[0]) * ux + (b[1] - a[1]) * uy, t1 = (bNext[0] - a[0]) * ux + (bNext[1] - a[1]) * uy
-        const lo = Math.max(0, Math.min(t0, t1)), hi = Math.min(aLength, Math.max(t0, t1))
-        if (hi - lo <= 1) continue
-        const middle = (lo + hi) / 2, length = hi - lo
-        const point: ContactPoint = [a[0] + ux * middle, a[1] + uy * middle]
-        const left = localSideAt(source, 0), right = localSideAt(source, source.w)
-        const leftDistance = pointSegmentDistance(point, ...left), rightDistance = pointSegmentDistance(point, ...right)
-        if (Math.min(leftDistance, rightDistance) > 0.02) continue
-        const anchorId = leftDistance <= rightDistance ? 'row-left' : 'row-right'
-        if (!best || length > best.length) best = { source, point, length, anchorId }
-      }
+    const left = localSideAt(source, 0), right = localSideAt(source, source.w)
+    for (const { point, length } of sharedFootprintContacts(footprintEdges(source), candidateEdges)) {
+      const leftDistance = pointSegmentDistance(point, ...left), rightDistance = pointSegmentDistance(point, ...right)
+      if (Math.min(leftDistance, rightDistance) > 0.02) continue
+      const anchorId = leftDistance <= rightDistance ? 'row-left' : 'row-right'
+      if (!best || length > best.length) best = { source, point, length, anchorId }
     }
   }
   return best
@@ -212,29 +224,15 @@ function localSideAt(item: FurnitureObject, x: number): [ContactPoint, ContactPo
 
 function sharedPairEdge(items: FurnitureObject[], candidate: FurnitureObject) {
   let best: { source: FurnitureObject, length: number, anchorId: 'pair-back' | 'pair-front' } | null = null
-  const candidateRings = furnitureFootprintRings(candidate)
+  const candidateEdges = footprintEdges(candidate)
   for (const source of items) {
     if (!placementDeskSupported(source) || source.manualUnitKind === 'pair') continue
-    for (const aRing of furnitureFootprintRings(source)) for (const bRing of candidateRings) {
-      for (let i = 0; i < aRing.length; i++) for (let j = 0; j < bRing.length; j++) {
-        const a = aRing[i]!, aNext = aRing[(i + 1) % aRing.length]!
-        const b = bRing[j]!, bNext = bRing[(j + 1) % bRing.length]!
-        const ax = aNext[0] - a[0], ay = aNext[1] - a[1], bx = bNext[0] - b[0], by = bNext[1] - b[1]
-        const aLength = Math.hypot(ax, ay), bLength = Math.hypot(bx, by)
-        if (aLength < 1 || bLength < 1 || Math.abs(ax * by - ay * bx) / (aLength * bLength) > 1e-6) continue
-        const ux = ax / aLength, uy = ay / aLength
-        if (Math.abs((b[0] - a[0]) * uy - (b[1] - a[1]) * ux) > 0.01) continue
-        const t0 = (b[0] - a[0]) * ux + (b[1] - a[1]) * uy, t1 = (bNext[0] - a[0]) * ux + (bNext[1] - a[1]) * uy
-        const lo = Math.max(0, Math.min(t0, t1)), hi = Math.min(aLength, Math.max(t0, t1))
-        if (hi - lo <= 1) continue
-        const middle = (lo + hi) / 2, length = hi - lo
-        const point: ContactPoint = [a[0] + ux * middle, a[1] + uy * middle]
-        const back = localPairSideAt(source, 0), front = localPairSideAt(source, source.h)
-        const backDistance = pointSegmentDistance(point, ...back), frontDistance = pointSegmentDistance(point, ...front)
-        if (Math.min(backDistance, frontDistance) > 0.02) continue
-        const anchorId = backDistance <= frontDistance ? 'pair-back' : 'pair-front'
-        if (!best || length > best.length) best = { source, length, anchorId }
-      }
+    const back = localPairSideAt(source, 0), front = localPairSideAt(source, source.h)
+    for (const { point, length } of sharedFootprintContacts(footprintEdges(source), candidateEdges)) {
+      const backDistance = pointSegmentDistance(point, ...back), frontDistance = pointSegmentDistance(point, ...front)
+      if (Math.min(backDistance, frontDistance) > 0.02) continue
+      const anchorId = backDistance <= frontDistance ? 'pair-back' : 'pair-front'
+      if (!best || length > best.length) best = { source, length, anchorId }
     }
   }
   return best
@@ -289,6 +287,108 @@ export function attachManualFurniturePlacement(
   return result.map(item => normalized.get(item.id) || item)
 }
 
+/** A slide along the original seam is valid while the same footprint edges still overlap. */
+function keepsManualDeskSeam(a: FurnitureObject, b: FurnitureObject, moved: Map<string, FurnitureObject>) {
+  const nextA = moved.get(a.id), nextB = moved.get(b.id)
+  if (!!nextA === !!nextB) return true
+  const dx = (nextB ? nextB.x - b.x : 0) - (nextA ? nextA.x - a.x : 0)
+  const dy = (nextB ? nextB.y - b.y : 0) - (nextA ? nextA.y - a.y : 0)
+  const edges = footprintEdges(a)
+  return footprintEdges(b).some(edge => {
+    const translated: ContactEdge = [[edge[0][0] + dx, edge[0][1] + dy], [edge[1][0] + dx, edge[1][1] + dy]]
+    return edges.some(other => sharedEdgeContact(other, edge) && sharedEdgeContact(other, translated))
+  })
+}
+
+function withoutManualFurnitureGroup(item: FurnitureObject): FurnitureObject {
+  return {
+    ...item, manualGroupId: undefined, manualUnitId: undefined, manualUnitIndex: undefined,
+    manualUnitKind: undefined, manualPartIndex: undefined, manualParentId: undefined,
+    manualParentAnchorId: undefined, manualDeskRole: undefined, manualChainOrder: undefined,
+    manualFlowAngle: undefined, manualFlowStepMm: undefined,
+  }
+}
+
+/** Reconcile only the groups touched by a validated translation. */
+export function reconcileManualFurnitureMove(
+  items: FurnitureObject[], candidates: FurnitureObject[], idFactory: ManualFurnitureIdFactory,
+) {
+  const updates = new Map(candidates.map(item => [item.id, item]))
+  const affected = new Set(candidates.flatMap(item => item.manualGroupId ? [item.manualGroupId] : []))
+  for (const groupId of affected) {
+    const group = items.filter(item => item.manualGroupId === groupId)
+    if (group.length === 1) {
+      const id = group[0]!.id
+      updates.set(id, withoutManualFurnitureGroup(updates.get(id)!))
+      continue
+    }
+    const byId = new Map(group.map(item => [item.id, item]))
+    const nextGroup = group.map(item => ({ ...(updates.get(item.id) || item) }))
+    const links = new Map(group.map(item => [item.id, new Set<string>()]))
+    const pairs = new Map<string, FurnitureObject[]>()
+    const connect = (a: string, b: string) => {
+      links.get(a)!.add(b)
+      links.get(b)!.add(a)
+    }
+    let broken = false
+    for (const item of nextGroup) {
+      if (item.manualParentId) {
+        const parent = byId.get(item.manualParentId)
+        if (parent && keepsManualDeskSeam(parent, byId.get(item.id)!, updates)) connect(item.id, parent.id)
+        else {
+          item.manualParentId = undefined
+          item.manualParentAnchorId = undefined
+          broken = true
+        }
+      }
+      if (item.manualUnitKind === 'pair' && item.manualUnitId) {
+        const pair = pairs.get(item.manualUnitId) || []
+        pair.push(item)
+        pairs.set(item.manualUnitId, pair)
+      }
+    }
+    // A paired unit can have two row parents and no explicit seam between its own desks.
+    for (const [first, second] of pairs.values()) {
+      if (!first || !second) continue
+      if (keepsManualDeskSeam(byId.get(first.id)!, byId.get(second.id)!, updates)) connect(first.id, second.id)
+      else {
+        for (const item of [first, second]) {
+          item.manualUnitId = undefined
+          item.manualUnitKind = 'single'
+          item.manualPartIndex = 0
+        }
+        broken = true
+      }
+    }
+    if (!broken) continue
+
+    const unvisited = new Map(nextGroup.map(item => [item.id, item]))
+    let keepGroupId = true
+    for (const entry of nextGroup) {
+      if (!unvisited.delete(entry.id)) continue
+      const component = [entry]
+      for (const item of component) {
+        for (const id of links.get(item.id)!) {
+          const neighbor = unvisited.get(id)
+          if (neighbor) {
+            unvisited.delete(id)
+            component.push(neighbor)
+          }
+        }
+      }
+      if (component.length === 1) {
+        updates.set(entry.id, withoutManualFurnitureGroup(entry))
+        continue
+      }
+      const componentId = keepGroupId ? groupId : idFactory('mg')
+      keepGroupId = false
+      for (const item of component) item.manualGroupId = componentId
+      for (const item of normalizeManualFurnitureGroups(component)) updates.set(item.id, item)
+    }
+  }
+  return updates
+}
+
 function manualFurniturePivot(items: FurnitureObject[]) {
   const rects = items.flatMap(furnitureFootprintRects)
   const minX = Math.min(...rects.map(rect => rect.x)), maxX = Math.max(...rects.map(rect => rect.x + rect.w))
@@ -329,40 +429,37 @@ export function mirrorManualFurnitureItems(items: FurnitureObject[], axis: 'x' |
   })
 }
 
-/** Remap every persisted relationship when a whole group is duplicated/pasted. */
-export function rekeyManualFurnitureCopies(
-  copies: FurnitureObject[], sourceItems: FurnitureObject[], idFactory: ManualFurnitureIdFactory,
-) {
-  const sourceById = new Map(sourceItems.map(item => [item.id, item]))
+/** Determine completeness against the source room at the time of copying. */
+export function prepareManualFurnitureCopies(copies: FurnitureObject[], sourceItems: FurnitureObject[]) {
   const selectedIds = new Set(copies.map(item => item.id))
+  const groupSizes = new Map<string, number>()
+  const partialGroups = new Set<string>()
+  for (const item of sourceItems) {
+    if (!item.manualGroupId) continue
+    groupSizes.set(item.manualGroupId, (groupSizes.get(item.manualGroupId) || 0) + 1)
+    if (!selectedIds.has(item.id)) partialGroups.add(item.manualGroupId)
+  }
+  return copies.map(copy => copy.manualGroupId && (groupSizes.get(copy.manualGroupId) || 0) > 1
+    && !partialGroups.has(copy.manualGroupId) ? copy : withoutManualFurnitureGroup(copy))
+}
+
+/** Remap every persisted relationship on a prepared copy. */
+export function rekeyManualFurnitureCopies(copies: FurnitureObject[], idFactory: ManualFurnitureIdFactory) {
   const idMap = new Map(copies.map(item => [item.id, idFactory('f')]))
   const groupIds = new Map<string, string>(), unitIds = new Map<string, string>()
-  const fullGroups = new Set<string>()
-  for (const copy of copies) {
-    const groupId = sourceById.get(copy.id)?.manualGroupId
-    if (!groupId) continue
-    const members = sourceItems.filter(item => item.manualGroupId === groupId)
-    if (members.every(item => selectedIds.has(item.id))) fullGroups.add(groupId)
-  }
   return copies.map(copy => {
-    const source = sourceById.get(copy.id) || copy
     const id = idMap.get(copy.id)!
-    if (!source.manualGroupId || !fullGroups.has(source.manualGroupId)) {
-      return {
-        ...copy, id, manualGroupId: undefined, manualUnitId: undefined, manualUnitIndex: undefined,
-        manualUnitKind: undefined, manualPartIndex: undefined, manualParentId: undefined,
-        manualParentAnchorId: undefined, manualDeskRole: undefined, manualChainOrder: undefined,
-        manualFlowAngle: undefined, manualFlowStepMm: undefined,
-      }
-    }
-    if (!groupIds.has(source.manualGroupId)) groupIds.set(source.manualGroupId, idFactory('mg'))
-    if (source.manualUnitId && !unitIds.has(source.manualUnitId)) unitIds.set(source.manualUnitId, idFactory('mu'))
+    if (!copy.manualGroupId) return { ...copy, id }
+    if (!groupIds.has(copy.manualGroupId)) groupIds.set(copy.manualGroupId, idFactory('mg'))
+    if (copy.manualUnitId && !unitIds.has(copy.manualUnitId)) unitIds.set(copy.manualUnitId, idFactory('mu'))
+    const parentId = copy.manualParentId ? idMap.get(copy.manualParentId) : undefined
     return {
       ...copy,
       id,
-      manualGroupId: groupIds.get(source.manualGroupId),
-      manualUnitId: source.manualUnitId ? unitIds.get(source.manualUnitId) : undefined,
-      manualParentId: source.manualParentId ? idMap.get(source.manualParentId) : undefined,
+      manualGroupId: groupIds.get(copy.manualGroupId),
+      manualUnitId: copy.manualUnitId ? unitIds.get(copy.manualUnitId) : undefined,
+      manualParentId: parentId,
+      manualParentAnchorId: parentId ? copy.manualParentAnchorId : undefined,
     }
   })
 }

@@ -302,9 +302,10 @@ try {
   assert.equal(await page.getByText('L 桌组合扩展', { exact: true }).count(), 0, 'L 弹层不显示标题')
   assert.equal(await page.getByText('组合方式', { exact: true }).count(), 0, 'L 弹层不显示字段名')
   await page.setViewportSize({ width: 768, height: 900 })
-  const combinationEditor = await page.getByTestId('manual-growth-editor').boundingBox()
-  assert.ok(combinationEditor && combinationEditor.x >= 0 && combinationEditor.x + combinationEditor.width <= 768
-    && combinationEditor.y >= 0 && combinationEditor.y + combinationEditor.height <= 900, 'L 组合弹层在 768px 内完整可用')
+  await page.waitForFunction(() => {
+    const editor = document.querySelector('[data-testid="manual-growth-editor"]')?.getBoundingClientRect()
+    return editor && editor.left >= 0 && editor.right <= 768 && editor.top >= 0 && editor.bottom <= 900
+  }, null, { timeout: 5000 })
   const quantityBox = await countInput.boundingBox(), submitBox = await page.getByTestId('manual-growth-submit').boundingBox()
   const cancelBox = await page.getByRole('button', { name: '取消', exact: true }).boundingBox()
   assert.ok(quantityBox && submitBox && cancelBox
@@ -364,12 +365,12 @@ try {
   assert.equal(await page.locator('[data-clearance-kind="group"]').count(), 0, '组合选中时不显示桌间距离')
   assert.ok(await page.locator('[data-clearance-kind="wall"]').count() > 0, '组合选中仍保留离墙尺寸')
   const stationary = current[1]
-  await item(stationary.id).click({ modifiers: ['Control'] })
+  await item(stationary.id).click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] })
   const subsetBefore = await items()
   const subsetDragBox = await item('L-SUBSET').boundingBox()
   await page.mouse.move(subsetDragBox.x + subsetDragBox.width / 2, subsetDragBox.y + subsetDragBox.height / 2)
   await page.mouse.down()
-  await page.mouse.move(subsetDragBox.x + subsetDragBox.width / 2, subsetDragBox.y + subsetDragBox.height / 2 - 40, { steps: 8 })
+  await page.mouse.move(subsetDragBox.x + subsetDragBox.width / 2, subsetDragBox.y + subsetDragBox.height / 2 + 40, { steps: 8 })
   await page.mouse.up()
   const subsetAfter = await items()
   assert.equal(subsetAfter.find(entry => entry.id === stationary.id).x, stationary.x, '显式子集拖动不带动未选中的中间件 X')
@@ -521,8 +522,88 @@ try {
   assert.equal(await handle(`${current[0].id}:pair-front`).count(), 0, '已占用对桌方向不重复添加')
   assert.ok(await handle(`${current[0].id}:row-right`).isVisible(), '自动识别的对桌仍可从左右扩展')
 
+  const copyDesk = furniture('COPY', 'desk-straight-desk-only', 3000, 9000, 1200, 600)
+  await reset([zone, copyDesk])
+  await item(copyDesk.id).click()
+  await handle('COPY:row-right').click()
+  const sourceGroup = await items()
+  const continuation = sourceGroup.find(entry => entry.manualDeskRole === 'continuation')
+  await item(continuation.id).dblclick()
+  await page.getByTestId('duplicate-selection').click()
+  const toolbarCopy = (await items()).find(entry => !sourceGroup.some(source => source.id === entry.id))
+  assert.ok(toolbarCopy)
+  assert.deepEqual(Object.keys(toolbarCopy).filter(key => key.startsWith('manual')), [], '按钮只复制续桌时，新桌脱组')
+  await undo.click()
+  await item(continuation.id).dblclick()
+  await page.keyboard.press('ControlOrMeta+c')
+  await page.keyboard.press('ControlOrMeta+v')
+  const keyboardCopy = (await items()).find(entry => !sourceGroup.some(source => source.id === entry.id))
+  assert.ok(keyboardCopy)
+  assert.deepEqual(Object.keys(keyboardCopy).filter(key => key.startsWith('manual')), [], '快捷键只复制续桌时，新桌脱组')
+  await undo.click()
+  assert.deepEqual(await items(), sourceGroup, '两条复制入口均保留原组')
+
+  async function dragSingleDesk(id, dx, dy) {
+    await item(id).dblclick()
+    const box = await item(id).boundingBox()
+    const x = box.x + box.width / 2, y = box.y + box.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + dx, y + dy, { steps: 8 })
+    await page.mouse.up()
+  }
+  await dragSingleDesk(continuation.id, 0, 70)
+  const detachedStraight = (await items()).find(entry => entry.id === continuation.id)
+  assert.notEqual(detachedStraight.y, continuation.y, '实际拖动续桌')
+  assert.equal(detachedStraight.manualDeskRole, undefined)
+  assert.equal(detachedStraight.manualParentId, undefined)
+  await undo.click()
+  assert.deepEqual(await items(), sourceGroup, '一次撤销还原位置、主续及父级')
+  await redo.click()
+  await page.reload({ waitUntil: 'networkidle' })
+  assert.deepEqual((await items()).find(entry => entry.id === continuation.id), detachedStraight, '刷新保留续桌脱组结果')
+
+  const mixedZone = {
+    ...zone,
+    layoutPreferences: { ...zone.layoutPreferences, objective: 'target-seats', targetSeats: 3, mixed: { spacing: { wallMm: 0, gapMm: 0, aisleMm: 0 } } },
+  }
+  const onlyY = { ...furniture('Y-MOVE', 'desk-y-desk-only', 4200, 9000, 2312, 2010), mixedBundleId: 'mixed:workstation:0', layoutConfirmed: false }
+  await reset([mixedZone, onlyY])
+  const confirmation = await page.evaluate(() => {
+    const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const preferences = office.zones.find(entry => entry.id === 'ROOM').layoutPreferences
+    const threeSeats = office.confirmLayout('ROOM')
+    preferences.targetSeats = 4
+    const fourSeats = office.layoutConfirmProblem('ROOM')
+    preferences.objective = 'fixed-quantity'
+    preferences.fixedQuantity = 1
+    const oneUnit = office.layoutConfirmProblem('ROOM')
+    preferences.fixedQuantity = 2
+    const twoUnits = office.layoutConfirmProblem('ROOM')
+    return { threeSeats, fourSeats, oneUnit, twoUnits }
+  })
+  assert.deepEqual(confirmation, {
+    threeSeats: true, fourSeats: '目标 4 人，当前仅 3 个办公工位',
+    oneUnit: null, twoUnits: '目标 2 套，当前仅 1 套',
+  })
+  await item(onlyY.id).click()
+  await handle('Y-MOVE:y-arm:0').click()
+  await page.getByText('Y 型桌', { exact: true }).click()
+  await page.getByTestId('manual-growth-submit').click()
+  const attached = (await items()).find(entry => entry.id !== onlyY.id)
+  assert.equal(attached.manualParentId, onlyY.id)
+  assert.equal(await handle('Y-MOVE:y-arm:0').count(), 0)
+  const attachedBox = await item(attached.id).boundingBox()
+  await dragSingleDesk(attached.id, attachedBox.width * 1.4, 0)
+  await page.reload({ waitUntil: 'networkidle' })
+  const detachedY = (await items()).find(entry => entry.id === attached.id)
+  assert.notEqual(detachedY.x, attached.x, '实际拖动子 Y 桌')
+  assert.equal(detachedY.manualParentId, undefined)
+  await item(onlyY.id).click()
+  assert.ok(await handle('Y-MOVE:y-arm:0').isVisible(), '拖离子桌并刷新后，父桌空出的臂重新显示加号')
+
   assert.deepEqual(errors, [], '画布运行无未捕获异常')
-  console.log('PASS: manual desk catalog, symmetric straight/L pairs and matrices, rigid group rotate/mirror, real Y pair chains, continuous placement roles, quantity keyboard layering, copy/delete/undo, legacy instances')
+  console.log('PASS: manual desk catalog, symmetric pairs, group transforms, Y growth, detached seams after reload, partial and group copies, mixed layout confirmation, legacy instances')
 } finally {
   await browser?.close()
   app.kill()

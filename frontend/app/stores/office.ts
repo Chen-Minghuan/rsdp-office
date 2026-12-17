@@ -47,14 +47,14 @@ import { migrateLegacyDoorClearances, migrateLayoutExclusions, obstacleRing } fr
 import { layoutRegionProblem, layoutRegionRing, measureLayoutRegionWallOffsets, transformLayoutRegionGeometry } from '~/utils/spatial/layoutRegions'
 import { facilityCanvasPoints, facilityProblem, migrateLegacyPointOutlets } from '~/utils/spatial/facilities'
 import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedLayoutWarning } from '~/utils/layoutPlanning'
-import { mixedOfficeSeats, mixedPlacementProblem } from '~/utils/mixedLayout'
+import { mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { planCartLineReduction, planZoneDeletion } from '~/utils/cartLineReduction'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
-import { attachManualFurniturePlacement, canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, mirrorManualFurnitureItems, normalizeManualFurnitureGroups, rekeyManualFurnitureCopies, rotateManualFurnitureItems, withManualFurnitureMain } from '~/utils/manualFurnitureGroup'
+import { attachManualFurniturePlacement, canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, mirrorManualFurnitureItems, normalizeManualFurnitureGroups, prepareManualFurnitureCopies, reconcileManualFurnitureMove, rekeyManualFurnitureCopies, rotateManualFurnitureItems, withManualFurnitureMain } from '~/utils/manualFurnitureGroup'
 import { planManualFurnitureGrowth, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
 
 const STORAGE_KEY = 'rsdp-office-v01'
@@ -1426,10 +1426,14 @@ export const useOfficeStore = defineStore('office', {
       const candidates = items.map(item => ({ ...item, x: item.x + dx, y: item.y + dy }))
       const problem = officeFurnitureMoveProblem(zone, candidates, current)
       if (problem) return problem
+      const updates = reconcileManualFurnitureMove(current, candidates, uid)
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
-        items.forEach(item => { item.x += dx; item.y += dy })
-        this.furnitureForZone(zoneId).forEach(item => { item.layoutConfirmed = false })
+        current.forEach(item => {
+          const next = updates.get(item.id)
+          if (next) Object.assign(item, next)
+          item.layoutConfirmed = false
+        })
       })
       const moveWarning = officeFurnitureMoveWarning(zone, items)
       return moveWarning ? `已移动；提示：${moveWarning}，确认排版时会被拦截` : null
@@ -1657,7 +1661,7 @@ export const useOfficeStore = defineStore('office', {
         while (this.objects.some(object => object.id === id)) id = uid(prefix)
         return id
       }
-      const rekeyed = rekeyManualFurnitureCopies(copies, items, idFactory)
+      const rekeyed = rekeyManualFurnitureCopies(prepareManualFurnitureCopies(copies, current), idFactory)
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
         this.objects.push(...rekeyed)
@@ -1669,9 +1673,11 @@ export const useOfficeStore = defineStore('office', {
 
     copyFurnitureSelection(ids: string[], zoneId: string): boolean {
       const selected = new Set(ids)
-      const items = this.furnitureForZone(zoneId).filter(item => selected.has(item.id))
+      const current = this.furnitureForZone(zoneId)
+      const items = current.filter(item => selected.has(item.id))
       if (!items.length || items.length !== selected.size) return false
-      this.furnitureClipboard = { zoneId, items: JSON.parse(JSON.stringify(items)) as FurnitureObject[] }
+      const copies = prepareManualFurnitureCopies(items, current)
+      this.furnitureClipboard = { zoneId, items: JSON.parse(JSON.stringify(copies)) as FurnitureObject[] }
       this.channelClipboard = null
       this.channelPlacement = null
       return true
@@ -1690,14 +1696,12 @@ export const useOfficeStore = defineStore('office', {
       const current = this.furnitureForZone(zoneId)
       const plan = planFurnitureClipboardPaste(zoneId, this.furnitureClipboard, zone, current)
       if (typeof plan === 'string') return plan
-      const clipboard = this.furnitureClipboard
-      if (!clipboard) return '没有可粘贴的家具'
       const idFactory = (prefix: string) => {
         let id = uid(prefix)
         while (this.objects.some(object => object.id === id)) id = uid(prefix)
         return id
       }
-      const copies = rekeyManualFurnitureCopies(plan.copies, clipboard.items, idFactory)
+      const copies = rekeyManualFurnitureCopies(plan.copies, idFactory)
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
         this.objects.push(...copies)
@@ -2347,7 +2351,7 @@ export const useOfficeStore = defineStore('office', {
       if (mixed) {
         const preferences = zone.layoutPreferences!
         if (preferences.objective === 'fixed-quantity') {
-          const count = mixedOfficeSeats(items.filter(item => item.mixedBundleId))
+          const count = mixedOfficeUnits(items)
           return count < (preferences.fixedQuantity || 0) ? `目标 ${preferences.fixedQuantity} 套，当前仅 ${count} 套` : null
         }
         const count = mixedOfficeSeats(items)

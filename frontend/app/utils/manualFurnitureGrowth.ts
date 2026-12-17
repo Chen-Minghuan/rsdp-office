@@ -143,14 +143,16 @@ export function manualFurnitureHasCombinationOptions(item: FurnitureObject) {
 export function manualFurnitureGrowthHandles(items: FurnitureObject[]): ManualGrowthHandle[] {
   if (!items.length || items.some(item => !supportedKind(item) && !item.manualChainOrder)) return []
   const children = [...items.filter(item => item.manualParentId)]
+  const idsInScope = new Set(items.map(item => item.id))
   const handles: ManualGrowthHandle[] = []
   for (const item of items) {
     if (supportedKind(item) !== 'y') continue
     const geometry = yDeskGeometry(item.w, item.h)
     geometry.arms.forEach((arm, index) => {
       const anchorId = `y-arm-${index}`
+      // The child's arm 0 mates with the port recorded on the parent.
       if (children.some(child => child.manualParentId === item.id && child.manualParentAnchorId === anchorId)
-        || item.manualParentId && item.manualParentAnchorId === anchorId) return
+        || index === 0 && item.manualParentId && idsInScope.has(item.manualParentId)) return
       const world = worldYArm(item, arm)
       const growthTypes: ManualGrowthType[] = []
       if (growthPositionOpen(yStraightPreview(item, world), items)) growthTypes.push('straight')

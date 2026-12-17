@@ -20,7 +20,7 @@ async function load(path) {
 const { furnitureCatalogTemplates, furnitureById, furnitureTemplateShowsSeat } = await import(await load(new URL('../app/utils/manualFurniture.ts', import.meta.url)))
 const { yDeskGeometry } = await import(await load(new URL('../app/utils/yDeskGeometry.ts', import.meta.url)))
 const { manualFurnitureGrowthHandles, planManualFurnitureGrowth } = await import(await load(new URL('../app/utils/manualFurnitureGrowth.ts', import.meta.url)))
-const { attachManualFurniturePlacement, canSetManualFurnitureMain, mirrorManualFurnitureItems, rekeyManualFurnitureCopies, normalizeManualFurnitureGroups, rotateManualFurnitureItems, withManualFurnitureMain } = await import(await load(new URL('../app/utils/manualFurnitureGroup.ts', import.meta.url)))
+const { attachManualFurniturePlacement, canSetManualFurnitureMain, mirrorManualFurnitureItems, prepareManualFurnitureCopies, reconcileManualFurnitureMove, rekeyManualFurnitureCopies, normalizeManualFurnitureGroups, rotateManualFurnitureItems, withManualFurnitureMain } = await import(await load(new URL('../app/utils/manualFurnitureGroup.ts', import.meta.url)))
 const { furnitureIntersects } = await import(await load(new URL('../app/utils/meetingFurnitureCollision.ts', import.meta.url)))
 
 let serial = 0
@@ -341,12 +341,40 @@ const terminal = yTwo.plan.additions.at(-1)
 assert.equal(terminal.manualUnitKind, 'pair')
 assert.equal(grow(yTwo.items, `${terminal.id}:y-chain`, 3).plan.additions.length, 6)
 
-const copies = rekeyManualFurnitureCopies(yExtended.items.map(item => ({ ...item })), yExtended.items, ids)
+const copies = rekeyManualFurnitureCopies(prepareManualFurnitureCopies(yExtended.items, yExtended.items), ids)
 assert.equal(new Set(copies.map(item => item.manualGroupId)).size, 1)
 assert.ok(copies.every(item => item.manualGroupId !== yExtended.items[0].manualGroupId))
 assert.ok(copies.filter(item => item.manualParentId).every(item => copies.some(parent => parent.id === item.manualParentId)))
-const singleCopy = rekeyManualFurnitureCopies([{ ...yExtended.items.at(-1) }], yExtended.items, ids)
-assert.equal(singleCopy[0].manualGroupId, undefined)
+const copiedSource = yExtended.items.at(-1)
+const [singleCopy] = rekeyManualFurnitureCopies(prepareManualFurnitureCopies([copiedSource], yExtended.items), ids)
+assert.deepEqual(Object.keys(singleCopy).filter(key => key.startsWith('manual') && singleCopy[key] != null), [])
+assert.ok(copiedSource.manualGroupId, '部分复制保留原桌所属组')
+
+const move = (items, selected, dx, dy) => {
+  const candidates = items.filter(item => selected.includes(item.id)).map(item => ({ ...item, x: item.x + dx, y: item.y + dy }))
+  const updates = reconcileManualFurnitureMove(items, candidates, ids)
+  return items.map(item => updates.get(item.id) || item)
+}
+const row = grow([desk()], 'A:row-right', 3).items
+const sliding = move(row, [row.at(-1).id], 0, 100)
+assert.equal(sliding.at(-1).manualParentId, row.at(-2).id, '沿原接缝滑动且仍共边时保留连接')
+const split = move(row, row.slice(2).map(item => item.id), 0, 1000)
+assert.equal(split[2].manualParentId, undefined, '清除跨越两组的父级连接')
+assert.equal(split[3].manualParentId, split[2].id, '同移子集保留内部连接')
+assert.notEqual(split[0].manualGroupId, split[2].manualGroupId)
+assert.equal(split[2].manualDeskRole, 'main')
+assert.equal(split[3].manualDeskRole, 'continuation')
+const separatedPair = grow([desk()], 'A:pair-front').items
+assert.ok(move(separatedPair, ['A'], -1800, 0).every(item => !item.manualUnitId && !item.manualGroupId))
+
+const linkedY = grow([yDesk], 'Y:y-arm:1', 1, 'mirror', 'y').items
+const [rootY, childY] = linkedY
+const linkedYHandles = manualFurnitureGrowthHandles(linkedY)
+assert.ok(!linkedYHandles.some(handle => handle.key === `${childY.id}:y-arm:0`))
+assert.ok(linkedYHandles.some(handle => handle.key === `${childY.id}:y-arm:1`), '子桌保留与父桌端口同编号的非连接臂')
+const separatedY = move(linkedY, [childY.id], 4000, 0)
+assert.ok(separatedY.every(item => !item.manualParentId && item.manualDeskRole !== 'continuation'))
+assert.ok(manualFurnitureGrowthHandles(separatedY).some(handle => handle.key === `${rootY.id}:y-arm:1`), '放开旧接缝后重新显示父桌端口')
 
 const mainId = yExtended.items[0].id
 const withoutMain = normalizeManualFurnitureGroups(yExtended.items.filter(item => item.id !== mainId))
