@@ -61,7 +61,7 @@ try {
     id, kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: templateId, productId: '', label: id,
     x, y, w, h, rotation: 0, layoutConfirmed: true, ...(templateId === 'desk-l' ? { wingWidthMm: 550 } : {}),
   })
-  async function reset(objects) {
+  async function reset(objects, productView = false) {
     await page.goto(baseUrl + '/canvas', { waitUntil: 'networkidle' })
     await page.evaluate(({ key, objects }) => {
       const draft = JSON.parse(localStorage.getItem(key)) || {}
@@ -72,7 +72,7 @@ try {
       draft.designZoneId = null
       localStorage.setItem(key, JSON.stringify(draft))
     }, { key: storageKey, objects })
-    await page.goto(baseUrl + '/canvas?mode=design&zoneId=ROOM', { waitUntil: 'networkidle' })
+    await page.goto(baseUrl + '/canvas?mode=design&zoneId=ROOM' + (productView ? '&view=products' : ''), { waitUntil: 'networkidle' })
     await canvas.waitFor()
   }
 
@@ -302,6 +302,7 @@ try {
   assert.equal(await page.getByText('L 桌组合扩展', { exact: true }).count(), 0, 'L 弹层不显示标题')
   assert.equal(await page.getByText('组合方式', { exact: true }).count(), 0, 'L 弹层不显示字段名')
   await page.setViewportSize({ width: 768, height: 900 })
+  await page.getByTestId('manual-growth-editor').scrollIntoViewIfNeeded()
   await page.waitForFunction(() => {
     const editor = document.querySelector('[data-testid="manual-growth-editor"]')?.getBoundingClientRect()
     return editor && editor.left >= 0 && editor.right <= 768 && editor.top >= 0 && editor.bottom <= 900
@@ -602,8 +603,44 @@ try {
   await item(onlyY.id).click()
   assert.ok(await handle('Y-MOVE:y-arm:0').isVisible(), '拖离子桌并刷新后，父桌空出的臂重新显示加号')
 
+  const productViewDesks = [
+    { item: furniture('PRODUCT-STRAIGHT', 'desk-straight-desk-only', 2200, 3200, 1200, 600), key: 'PRODUCT-STRAIGHT:row-right', additions: 1 },
+    { item: furniture('PRODUCT-ARC', 'desk-screen-l-desk-only', 2200, 3200, 1400, 1400), key: 'PRODUCT-ARC:row-right', additions: 1 },
+    { item: furniture('PRODUCT-L', 'desk-l-desk-only', 2200, 3200, 1400, 1400), key: 'PRODUCT-L:row-right', additions: 1 },
+    { item: furniture('PRODUCT-Y', 'desk-y-desk-only', 4200, 6000, 2312, 2010), key: 'PRODUCT-Y:y-arm:0', additions: 2 },
+  ]
+  for (const entry of productViewDesks) {
+    const chair = furniture('PRODUCT-CHAIR', 'chair-office', 700, 700, 500, 500)
+    const selectedItem = {
+      ...entry.item,
+      productId: 'SELECTED-PRODUCT',
+      productSelection: { product: { id: 'SELECTED-PRODUCT' }, cartLineId: 'SELECTED-LINE', sourceCanvasRevision: 1 },
+    }
+    await reset([zone, selectedItem, chair], true)
+    await page.getByTestId('product-scheme').waitFor()
+    await item(entry.item.id).click()
+    assert.equal(await page.getByTestId('manual-growth-handle').count(), 0, `${entry.item.furnitureTemplateId} 已选品后不显示扩展手柄`)
+
+    await reset([zone, entry.item, chair], true)
+    await page.getByTestId('product-scheme').waitFor()
+    await item(entry.item.id).click()
+    assert.ok(await handle(entry.key).isVisible(), `${entry.item.furnitureTemplateId} 未选品时在选品页且房间有椅子也显示加号`)
+    if (entry.item.id === 'PRODUCT-STRAIGHT') await page.screenshot({ path: fileURLToPath(new URL('../test-results/manual-desk-product-selection-growth.png', import.meta.url)), fullPage: true })
+    await handle(entry.key).click()
+    if (await page.getByTestId('manual-growth-editor').count()) await page.getByTestId('manual-growth-submit').click()
+    const expected = 2 + entry.additions
+    await page.waitForFunction(count => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+      .objects.filter(object => object.kind === 'furniture').length === count, expected)
+    current = await items()
+    assert.equal(current.length, expected)
+    assert.ok(current.some(object => object.id === 'PRODUCT-CHAIR'), '扩展不会删除独立椅子')
+    assert.ok(current.filter(object => object.id !== 'PRODUCT-CHAIR').every(object => object.layoutConfirmed === false), '新增后桌椅排版回到待确认')
+    assert.ok(await page.getByTestId('manual-growth-handle').count() > 0, `${entry.item.furnitureTemplateId} 新增后仍可继续扩展`)
+    assert.equal(new URL(page.url()).searchParams.get('view'), 'products', '扩展期间停留在确认选品视图')
+  }
+
   assert.deepEqual(errors, [], '画布运行无未捕获异常')
-  console.log('PASS: manual desk catalog, symmetric pairs, group transforms, Y growth, detached seams after reload, partial and group copies, mixed layout confirmation, legacy instances')
+  console.log('PASS: manual desk catalog, symmetric pairs, group transforms, Y growth, detached seams after reload, partial and group copies, mixed layout confirmation, legacy instances, all four desk types hiding growth after selection and growing before selection in product view with unrelated chairs')
 } finally {
   await browser?.close()
   app.kill()

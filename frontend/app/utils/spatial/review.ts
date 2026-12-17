@@ -157,7 +157,7 @@ export function zoneGeometryProblem(zone: ZoneObject, zones?: ZoneObject[]): str
   if (problem) return problem
   if (zone.reviewUnit !== 'mm') return null
   for (const obstacle of zone.obstacles || []) {
-    if (!['COLUMN', 'SHAFT', 'NO_PLACEMENT', 'DOOR_CLEARANCE', 'WINDOW', 'OTHER'].includes(obstacle.kind)) return '建筑约束类型无效'
+    if (!['COLUMN', 'SHAFT', 'NO_PLACEMENT', 'DOOR_OPENING', 'DOOR_CLEARANCE', 'WINDOW', 'OTHER'].includes(obstacle.kind)) return '建筑约束类型无效'
     if (obstacle.spaceId !== zone.id || obstacle.geometry?.coordinateSystem !== 'WORLD_MM') return '建筑约束归属或坐标无效'
     const ring = obstacleRing(zone, obstacle)
     if (ringProblem(ring)) return '柱或禁放区轮廓无效'
@@ -242,7 +242,7 @@ export function planScaleMm(plan: FloorPlanAnalysisResponse | null | undefined) 
 
 export function reviewScene(zones: ZoneObject[], plan: FloorPlanAnalysisResponse | null, pixelBounds?: FloorPlanDrawingBounds | null): SpatialSceneSnapshot {
   const traceBasis = plan?.traceSourceYAxis
-  const planScale = traceBasis ? planScaleMm(plan) : null
+  const planScale = planScaleMm(plan)
   const calibrated = traceBasis ? planScale !== null : zones.length > 0 && zones.every(zone => zone.reviewUnit === 'mm')
   const rawBounds = validBounds(plan?.previewBounds) ? plan.previewBounds : validBounds(plan?.drawingBounds) ? plan.drawingBounds : pixelBounds
   const sourceYAxis = traceBasis ?? zones[0]?.sourceYAxis
@@ -279,7 +279,7 @@ export function reviewScene(zones: ZoneObject[], plan: FloorPlanAnalysisResponse
       }
     }),
     walls: [], openings: [], obstacles: zones.flatMap(zone => zone.obstacles || []), annotations: [], boundaryRelations: [], issueDispositions: [],
-    layerAvailability: { walls: 'UNKNOWN', openings: zones.some(zone => zone.obstacles?.some(obstacle => obstacle.kind === 'DOOR_CLEARANCE')) ? 'PARTIAL' : 'UNKNOWN', obstacles: zones.some(zone => zone.obstacles?.length) ? 'PARTIAL' : 'UNKNOWN' },
+    layerAvailability: { walls: 'UNKNOWN', openings: zones.some(zone => zone.obstacles?.some(obstacle => obstacle.kind === 'DOOR_CLEARANCE' || obstacle.kind === 'DOOR_OPENING')) ? 'PARTIAL' : 'UNKNOWN', obstacles: zones.some(zone => zone.obstacles?.length) ? 'PARTIAL' : 'UNKNOWN' },
     qualityIssues: [], tombstones: [], confirmedSceneId: null,
   }
 }

@@ -20,6 +20,7 @@ const props = withDefaults(defineProps<{
   contextKey?: string | number
   allowSingleDelete?: boolean
   showSwatches?: boolean
+  suppressWarnings?: boolean
 }>(), {
   selectedId: null,
   readonly: false,
@@ -34,6 +35,7 @@ const props = withDefaults(defineProps<{
   contextKey: '',
   allowSingleDelete: true,
   showSwatches: true,
+  suppressWarnings: false,
 })
 const emit = defineEmits<{
   select: [zoneId: string]
@@ -42,6 +44,7 @@ const emit = defineEmits<{
   deleteMany: [zoneIds: string[]]
   rename: [zoneId: string, name: string]
   renameMany: [items: Array<{ zoneId: string; name: string }>]
+  locked: [zoneId: string]
   sketch: []
 }>()
 
@@ -57,8 +60,8 @@ const canBatchDelete = computed(() => props.canBatchEdit && batchMode.value && c
 const canBatchRename = computed(() => props.canBatchEdit && batchMode.value && checkedZoneIds.value.length > 0 && !props.reviewActionBlocked && !props.readonly)
 const canApplyPrefix = computed(() => canBatchRename.value && !!batchPrefix.value.trim())
 const canApplySuffix = computed(() => canBatchRename.value && !!batchSuffix.value.trim())
-const geometryProblems = computed(() => new Map(props.zones.map(zone => [zone.id, zoneGeometryProblem(zone)])))
-const overlapNamesByZone = computed(() => new Map(props.zones.map(zone => [zone.id, zoneOverlapNames(zone, props.zones)])))
+const geometryProblems = computed(() => new Map(props.suppressWarnings ? [] : props.zones.map(zone => [zone.id, zoneGeometryProblem(zone)])))
+const overlapNamesByZone = computed(() => new Map(props.suppressWarnings ? [] : props.zones.map(zone => [zone.id, zoneOverlapNames(zone, props.zones)])))
 function hasVisualProblem(zoneId: string) {
   return !!geometryProblems.value.get(zoneId) || !!overlapNamesByZone.value.get(zoneId)?.length
 }
@@ -116,6 +119,7 @@ function roomSwatchStyle(zone: ZoneObject) {
 }
 /** 阻断原因（几何/边界重叠）与提示性信息（继承修正/识别来源）共用同一行展示；未校准状态由顶部校准栏统一提示。 */
 function reviewHint(zone: ZoneObject) {
+  if (props.suppressWarnings) return null
   const geomProblem = geometryProblems.value.get(zone.id)
   if (geomProblem) return geomProblem
   if (zone.reviewUnit !== 'mm') return null
@@ -185,6 +189,7 @@ function deleteCheckedSpaces() {
   emit('deleteMany', ids)
 }
 function startRoomRename(zone: ZoneObject) {
+  if (zone.locked) { emit('locked', zone.id); return }
   if (props.readonly || props.renameBlocked || batchMode.value) return
   renamingId.value = zone.id
   renameDraft.value = zone.name
@@ -243,7 +248,8 @@ function commitRoomRename(zoneId: string) {
         <div>
           <span class="review-room-title">
             <i v-if="showSwatches || spaceColors?.has(zone.id)" class="review-room-swatch" :style="roomSwatchStyle(zone)" aria-hidden="true"></i>
-            <strong class="review-room-name" :title="readonly || batchMode ? zone.name : '点击改名：' + zone.name" @click.stop="!readonly && !batchMode && startRoomRename(zone)">{{ zone.name }}</strong>
+            <strong class="review-room-name" :title="zone.locked ? '已锁定，请先解锁' : readonly || batchMode ? zone.name : '点击改名：' + zone.name" @click.stop="!readonly && !batchMode && startRoomRename(zone)">{{ zone.name }}</strong>
+            <span v-if="zone.locked" class="review-room-locked" title="已锁定：可进入查看和复制，修改前请右键解锁" data-testid="room-list-locked">锁定</span>
           </span>
           <span class="review-badge" :class="statusClass(zone)" :data-review-confirm="zone.reviewConfirmation?.status || null" :data-review-source="reviewSource(zone)">{{ status(zone) }}</span>
         </div>
@@ -262,3 +268,6 @@ function commitRoomRename(zoneId: string) {
 </template>
 
 <style src="~/assets/css/space-review.css"></style>
+<style scoped>
+.review-room-locked { flex: none; padding: 1px 4px; border: 1px solid #ddd3bc; border-radius: 3px; background: #faf6eb; color: #806737; font-size: 9px; line-height: 1.4; }
+</style>

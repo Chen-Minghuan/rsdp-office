@@ -182,7 +182,9 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 导入命名空间和未命名空间。CAD 已解析出的门窗、墙体和家具候选按实际能力保留；尚未解析出的内容明确标为未知，不能伪造为空来声称完整。
 既有家具候选与新设计 `Placement` 分开，用户确认复用后才成为设计排版。
 
-空间删除、撤销和重做调用 `PUT /api/v1/office/projects/{projectId}/canvas/cart-transaction`。路径中的 `projectId` 沿用楼层 ID。请求携带目标画布、提交前的选品行和目标选品行。服务端在同一楼层写锁及事务内校验 EDIT 权限、画布基准版本、方案令牌与选品清单，再写入画布、调整选品并使旧方案确认失效。返回新画布版本、方案令牌和选品清单后，前端才更新画布和历史记录。撤销恢复房间时，服务端使用同楼层已保存的复核凭据，并重新比对毫米几何。见 [GEOM-010](tasks/GEOM-010-delete-spaces.md#2026-12-16-pr-108-原子删除与共享选品修复)。
+空间删除、需要清空内容的几何修改及其撤销和重做调用 `PUT /api/v1/office/projects/{projectId}/canvas/cart-transaction`。路径中的 `projectId` 沿用楼层 ID。请求携带目标画布、提交前的选品行和目标选品行。服务端在同一楼层写锁及事务内校验 EDIT 权限、画布基准版本、方案令牌与选品清单，再写入画布、调整选品并使旧方案确认失效。返回新画布版本、方案令牌和选品清单后，前端才更新画布和历史记录。几何校验通过后，在临时副本上同时生成新几何与清空结果，两者随同一请求提交并共用一条撤销历史。提交失败时，原画布、选品与历史保持不变，切换楼层也不会保存失败的几何修改。撤销恢复房间时，服务端使用同楼层已保存的复核凭据，并重新比对毫米几何。见 [GEOM-010](tasks/GEOM-010-delete-spaces.md#2026-12-16-pr-108-原子删除与共享选品修复) 与 [GEOM-021](tasks/GEOM-021-space-geometry-content-guard.md)。
+
+房间家具粘贴使用同一画布与清单事务。服务端按当前目录核验新绑定的规格，已失效的规格从副本和新增清单数量中剔除，家具仍保存。已有历史引用保留，撤销和重做可恢复同一楼层曾保存的家具、房间、规格与清单行绑定。柱形剔除先检查柱形与房间是否有面积交集，涉及锁定房间时整批放弃。见 [LAYOUT-058](tasks/LAYOUT-058-room-context-actions.md#pr-116-合并评审修复)。
 
 ## 4.1 空间模板（当前实现）
 
@@ -352,7 +354,7 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 ### 5.3 房间方案和楼层确认（FLOW-007）
 
-活动房间版本沿用楼层画布和清单。每个房间在 `office_room_scheme` 另存非活动版本的家具、清单与对应的空间快照。切换与清空选品持有同一个楼层事务锁并轮换 `schemeToken`，拒绝计划切换前发出的画布和清单写入。
+活动房间版本沿用楼层画布和清单。每个房间在 `office_room_scheme` 另存非活动版本的家具、清单与对应的空间快照。切换与清空选品持有同一个楼层事务锁并轮换 `schemeToken`，拒绝计划切换前发出的画布和清单写入。 切换到其他槽位前，服务端在楼层写锁内复核当前房间的锁定状态。全案清单禁用锁定房间的方案切换并提示先解锁。
 
 个人商品组合记录主库商品、变体和数量。应用时重新核验可见性、报价、品类与毫米尺寸，只填充已确认的空闲家具模块。正式确认在 `office_proposal_confirmation` 保存楼层修订、空间与选品快照。正式生图记录带 `confirmationId`，输入变化或确认失效后，任务记录保留为历史。
 
@@ -446,6 +448,8 @@ RENDER-009 更新：RenderFurnitureBindings 从后端校验后的scene统一分�
 `experiment/render-product-agent` 在不改变 RenderPreview 三个 API 和手动生成方式的前提下，加入商品视觉档案。`ProductVisualUnderstandingService` 只输出经硬校验的商品可见证据；`RenderReferencePlanner` 决定实际选图；`RenderPromptCompiler` 决定哪些外观描述可以进入最终提示词。档案按商品/变体、原图哈希、视觉模型和协议版本缓存，任务快照保存实际档案和选图。失败回退静态 v6，不自动重试生图。
 
 `RenderArchitecturalOpenings` 是后端唯一门窗贴墙计算，`RenderLayoutContext` 的事实、`RenderSceneGuide` 的洞口和生成后建筑审核共同读取它。门窗高度仍是示意估计，未解析门洞不成为生成事实。详见 [RENDER-010](tasks/RENDER-010-product-visual-agent.md)。
+
+独立门洞 `DOOR_OPENING` 以沿墙中心线的实际毫米长度计量。创建、尺寸编辑、服务端画布写入、白模和效果图清单共用 10 mm 下限，墙端恰好达到下限的开口保留完整长度。已保存的旧短门洞可以读取及修正，渲染时保持未解析。门扇旋转和镜像用原半径校验有限墙段、相邻墙和窗，放不下时保留原几何与排版净空。详见 [PR #117](tasks/GEOM-021-building-component-editing.md#2026-12-17-pr-117-合并修复)。
 
 RENDER-010 2026-11-24 更新：新生图任务的首图、页面核对和生成后审核统一使用带 F 编号的 RenderSceneGuide，商品参考板绘制 P 编号，提示词逐件携带 F→P；平面图仍仅供人工核对。商品理解升级为 product-visual-profile-v2/reference-understanding-v2-target-audit，system 固定“商品构成→目标识别→参考适用性→目标外观”职责，user 携带动态商品记录。套组必须显式报警；可靠目标框经 RenderSubjectCropper 确定性裁剪后才可进入生图，无法可靠定位时阻断，目标裁剪不等于像素级分割且必须保留人工复核提示。原图与生成图摘要、目标框和隔离方式写入 manifest，缓存按新协议失效，历史快照不回填。详见 [RENDER-010](tasks/RENDER-010-product-visual-agent.md#2026-11-24-fp-显式生图与商品目标隔离跟进)。
 
