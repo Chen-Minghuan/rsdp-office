@@ -14,7 +14,7 @@ import java.time.LocalDateTime;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** 单实例项目清单订阅。只传失效信号，浏览器按自己的登录会话重新读取楼层商品。 */
+/** 单实例全案清单订阅。只传失效信号，浏览器按自己的登录会话重新读取楼层商品。 */
 @Component
 @RequiredArgsConstructor
 @Slf4j
@@ -31,7 +31,7 @@ public class OfficePriceStream {
 
     public SseEmitter subscribe(String projectId, String sessionId) {
         String workspaceId = sessionId == null ? null : authorizedWorkspace(projectId, sessionId);
-        if (workspaceId == null) throw new AccessDeniedException("无权订阅该项目清单");
+        if (workspaceId == null) throw new AccessDeniedException("无权订阅该全案清单");
         var emitter = new SseEmitter(30 * 60_000L);
         var subscription = new Subscription(projectId, workspaceId, sessionId, emitter);
         emitter.onCompletion(() -> subscriptions.remove(subscription));

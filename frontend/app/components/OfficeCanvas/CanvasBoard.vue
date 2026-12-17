@@ -14,7 +14,8 @@ import { deleteReferenceSelection, mixedPlacementProblem, referenceFurniture, ro
 import { catalogSelectionSlots, hasSelectedProduct, slotItemBadge } from '~/utils/catalogSelection'
 import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
 import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, canvasWorldToScreen, canvasMirrorAxisForView, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
-import { rectangleObstacle, moveObstacle, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
+import { rectangleObstacle, moveObstacle, moveDoorOnWall, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, doorOnWall, resizeDoorClearance, rotateDoorClearance, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
+import { snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
 import { layoutRegionRing, layoutRegionControlRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionShape, resizeLayoutRegionShapeEdge, resizeLayoutRegionEllipse, changeLayoutRegionShape, replaceLayoutRegionPolygon, layoutRegionColor, layoutRegionFillOpacity, layoutRegionBorderColor, layoutRegionBorderOpacity, layoutRegionBorderStyle, layoutRegionBorderWidth, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
@@ -25,6 +26,12 @@ import { channelRects, channelOffsetRange, channelTravelSpan, channelTravelDelta
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 import type { NotifyType } from '~/composables/useNotify'
 import LayoutRegionToolbar from './LayoutRegionToolbar.vue'
+import type { MeasurementChannelEntry, MeasureKind, MeasureLinkObject } from '~/utils/objectMeasurements'
+import { parseWallEdgeId, pointToSegmentDistanceMm, wallEdgeId } from '~/utils/objectMeasurements'
+import { zoneRing } from '~/utils/spatial/review'
+import { cloneReferenceEditing } from '~/utils/layoutReference'
+import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, rotateManualFurnitureItems } from '~/utils/manualFurnitureGroup'
+import { manualFurnitureGrowthHandles, manualFurnitureHasCombinationOptions, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
 
 const notifyService = useNotify()
 const canvasNotifyScope = 'canvas-board'
@@ -62,6 +69,8 @@ const layoutPreview = defineModel<LayoutPreview | null>('layoutPreview', { defau
 const activePreview = computed(() => layoutPreview.value?.zoneId === store.designZoneId ? layoutPreview.value : null)
 const referenceEditing = defineModel<LayoutReferenceEditing | null>('referenceEditing', { default: null })
 const activeReference = computed(() => referenceEditing.value?.zoneId === store.designZoneId ? referenceEditing.value : null)
+/** 测距期间挂起参考编辑，但保留一份只读快照；退出后恢复，避免识别家具突然消失。 */
+const suspendedReference = ref<LayoutReferenceEditing | null>(null)
 const viewRotation = defineModel<number>('viewRotation', { default: 0 })
 const tool = defineModel<string>('tool', { default: 'select' })
 const selectedId = defineModel<string | null>('selectedId')
@@ -120,7 +129,8 @@ const operationStatus = computed(() => {
   if (liveProblem && !notifyService.items.value.some(item => item.scopeId === canvasNotifyScope && item.message === liveProblem)) return liveProblem
   if (channelPlacing.value) return '点击画布连续放置通道 · Esc 或右键取消'
   if (placing.value) return '点击空间内逐件放置 · 空格旋转 · Esc 或右键结束'
-  if (activeReference.value && tool.value === 'select') return '点击选中参考家具 · 拖动调整位置 · 右键编辑 · 空格旋转 · Delete 删除'
+  if (referenceReadonly.value) return '识别家具已保留为只读测距参考 · Esc 退出测距并恢复参考摆位'
+  if (activeReference.value && tool.value === 'select') return (activeReference.value.placement ? '点击画布放置家具 · 空格旋转 · Esc 或右键取消' : '点击选中参考家具 · 拖动调整位置 · 空格旋转 · Delete 删除')
   if (activePreview.value && tool.value === 'select') return '预览家具可直接拖动调整，应用时按调整后的位置生成 · 空白处框选已排版家具'
   if (isConstraintTool.value) return constraintKind.value === 'WINDOW' ? '沿墙拖出窗线，自动贴墙；拖动端点调整长度，Esc 取消' : constraintKind.value === 'DOOR_CLEARANCE' ? '从门扇铰链角拖向开启区域，Esc 取消' : '在当前空间底图上拖出矩形标注，Esc 取消'
   if (['region-rect', 'region-roundedRect', 'region-circle'].includes(tool.value)) return `在当前空间内拖出${tool.value === 'region-rect' ? '矩形' : tool.value === 'region-roundedRect' ? '圆角矩形' : '正圆'}泡泡图，Esc 取消`
@@ -153,7 +163,8 @@ const designZone = computed(() => zones.value.find((z) => z.id === store.designZ
 const designObstacles = computed(() => designZone.value?.obstacles?.map(obstacle => obstacleExclusion(designZone.value!, obstacle)).filter((area): area is LayoutExclusion => !!area) || [])
 const constraintKind = computed<SpatialObstacleKind>(() => tool.value.startsWith('constraints-') ? tool.value.slice('constraints-'.length) as SpatialObstacleKind : 'NO_PLACEMENT')
 const isConstraintTool = computed(() => tool.value.startsWith('constraints'))
-const selectedConstraintId = ref<string | null>(null)
+const selectedConstraintIds = ref<string[]>([])
+const selectedConstraintId = computed(() => selectedConstraintIds.value.at(-1) ?? null)
 const constraintEditPreview = ref<SpatialObstacle | null>(null)
 const displayedDesignObstacles = computed(() => designObstacles.value.map(area => {
   if (constraintEditPreview.value?.obstacleId !== area.id || !designZone.value) return area
@@ -168,13 +179,15 @@ const isFacilityTool = computed(() => tool.value.startsWith('facility-'))
 const facilityToolKind = computed<SpatialFacilityKind>(() => (isFacilityTool.value ? tool.value.slice('facility-'.length) : 'POWER_OUTLET') as SpatialFacilityKind)
 /** 逐点绘制工具：多边形布置区（踢脚线已改为复用窗的沿墙拖绘）。 */
 const sketchActive = computed(() => tool.value === 'region-poly')
-const selectedRegionId = ref<string | null>(null)
+const selectedRegionIds = ref<string[]>([])
+const selectedRegionId = computed(() => selectedRegionIds.value.at(-1) ?? null)
 const regionEditPreview = ref<LayoutRegion | null>(null)
 /** 标准形状 → 多边形：逐点重绘期间仅隐藏原图，完成才替换，取消立即恢复。 */
 const regionPolygonRedrawId = ref<string | null>(null)
 const regionStylePreview = ref<{ regionId: string; patch: Partial<LayoutRegion> } | null>(null)
 const regionPanel = ref<'shape' | 'fill' | 'border' | null>(null)
-const selectedFacilityId = ref<string | null>(null)
+const selectedFacilityIds = ref<string[]>([])
+const selectedFacilityId = computed(() => selectedFacilityIds.value.at(-1) ?? null)
 const facilityEditPreview = ref<SpatialFacility | null>(null)
 const sketchPoints = ref<Array<[number, number]>>([])
 const sketchHover = ref<[number, number] | null>(null)
@@ -277,7 +290,7 @@ const constraintCreateArea = computed<LayoutExclusion | null>(() => {
   const current = drag.value
   if (current?.mode !== 'constraints' || !['DOOR_CLEARANCE', 'WINDOW'].includes(constraintKind.value) || !designZone.value || current.lastX === undefined || current.lastY === undefined) return null
   const start = { x: current.x || 0, y: -(current.y || 0) }, end = { x: current.lastX, y: -current.lastY }
-  const obstacle = constraintKind.value === 'WINDOW' ? windowOnWall(designZone.value, start, end, 'WINDOW_DRAFT') : rectangleObstacle(designZone.value.id, 'DOOR_CLEARANCE', start, end, 'DOOR_DRAFT')
+  const obstacle = constraintKind.value === 'WINDOW' ? windowOnWall(designZone.value, start, end, 'WINDOW_DRAFT') : doorOnWall(designZone.value, start, end, 'DOOR_DRAFT')
   return obstacle ? obstacleExclusion(designZone.value, obstacle) : null
 })
 function isEditableConstraint(area: LayoutExclusion) {
@@ -301,6 +314,8 @@ const designChannels = computed(() => {
     return segments.map((rect, index) => ({ channel, rect, primary: rect === largest, key: `${channel.id}:${index}` }))
   })
 })
+/** 间距标注只读取当前可见通道条带（含净距与裁剪分段）。 */
+const measureChannels = computed<MeasurementChannelEntry[]>(() => designChannels.value.map(entry => ({ id: entry.channel.id, orientation: entry.channel.orientation, rect: entry.rect })))
 function channelBounds(entry: { channel: LayoutChannel; rect: LayoutBlocker }) {
   const d = drag.value
   const vertical = entry.channel.orientation === 'vertical'
@@ -325,6 +340,7 @@ function channelBounds(entry: { channel: LayoutChannel; rect: LayoutBlocker }) {
 function channelStyle(entry: { channel: LayoutChannel; rect: LayoutBlocker }) {
   const { x, y, w, h } = channelBounds(entry)
   const selected = selectedChannelId.value === entry.channel.id
+  const measureHit = measurementHighlighted('channel', entry.channel.id)
   return {
     left: x + 'px',
     top: y + 'px',
@@ -333,7 +349,7 @@ function channelStyle(entry: { channel: LayoutChannel; rect: LayoutBlocker }) {
     background: selected
       ? 'repeating-linear-gradient(45deg, rgba(48,111,203,0.22) 0 12px, rgba(48,111,203,0.06) 12px 24px)'
       : 'repeating-linear-gradient(45deg, rgba(48,111,203,0.10) 0 12px, rgba(48,111,203,0.02) 12px 24px)',
-    border: `${(selected ? 2.5 : 1.5) / store.zoom}px ${selected ? 'solid' : 'dashed'} var(--color-accent)`,
+    border: measureHit ? `${3 / store.zoom}px solid #16a34a` : `${(selected ? 2.5 : 1.5) / store.zoom}px ${selected ? 'solid' : 'dashed'} var(--color-accent)`,
   }
 }
 /** 条带光标：设了端点留断的有限通道两轴都可拖（位置 + 走向平移）用 move；贯通通道走向无可动空间，保持垂直走向的 resize 光标。 */
@@ -350,7 +366,7 @@ const selectedChannel = computed(() => {
   return (zone.layoutPreferences?.channels || []).find(channel => channel.id === selectedChannelId.value) || null
 })
 watch([designZone, designChannels], () => {
-  if (selectedChannelId.value && !selectedChannel.value) selectedChannelId.value = null
+  if (selectedChannelId.value && !selectedChannel.value) selectedChannelIds.value = []
 })
 function copySelectedChannel() {
   const zone = designZone.value
@@ -369,7 +385,7 @@ function removeSelectedChannel() {
   if (!zone || !selectedChannelId.value) return
   const id = selectedChannelId.value
   store.updateZoneChannels(zone.id, (zone.layoutPreferences?.channels || []).filter(channel => channel.id !== id))
-  selectedChannelId.value = null
+  selectedChannelIds.value = []
 }
 /** 选中通道位置输入的相对基准（与排版面板「距左/距上」一致）。 */
 const designZoneBounds = computed(() => designZone.value ? canvasZoneBounds(designZone.value) : null)
@@ -541,12 +557,14 @@ watch(() => store.channelPlacement, (draft, previous) => {
   if (draft) {
     channelPlacementLastId.value = null
     referenceEditing.value = null
-    tool.value = 'select'; selectedId.value = null; selectedFurnitureIds.value = []; selectedChannelId.value = null
+    tool.value = 'select'; selectedId.value = null; selectedFurnitureIds.value = []; selectedChannelIds.value = []
     canvasWindow.value?.focus({ preventScroll: true })
   } else if (previous) {
     const channels = designZone.value?.layoutPreferences?.channels || []
     const selectedIdAfterPlacement = channelPlacementLastId.value || previous.sourceId
-    selectedChannelId.value = tool.value === 'select' && channels.some(channel => channel.id === selectedIdAfterPlacement) ? selectedIdAfterPlacement : null
+    const restoreEditor = tool.value === 'select' && channels.some(channel => channel.id === selectedIdAfterPlacement)
+    selectedChannelIds.value = restoreEditor ? [selectedIdAfterPlacement] : []
+    channelEditorActive.value = restoreEditor
     channelPlacementLastId.value = null
   }
 })
@@ -566,8 +584,8 @@ watch(() => store.furniturePlacement, draft => {
   placementPointer.value = null
 
   if (draft) {
-    tool.value = 'select'; selectedId.value = null; selectedFurnitureIds.value = []; selectedChannelId.value = null
-    selectedRegionId.value = null
+    tool.value = 'select'; selectedId.value = null; selectedFurnitureIds.value = []; selectedChannelIds.value = []
+    selectedRegionIds.value = []
     regionEditPreview.value = null
     canvasWindow.value?.focus({ preventScroll: true })
   }
@@ -578,14 +596,14 @@ watch(tool, value => {
     regionPolygonRedrawId.value = null
     sketchPoints.value = []
     sketchHover.value = null
-    if (value === 'select') selectedRegionId.value = restoreId
+    if (value === 'select') selectedRegionIds.value = [restoreId]
   }
   selectedFurnitureIds.value = []
-  selectedChannelId.value = null
+  selectedChannelIds.value = []
   if (value !== 'select') {
-    selectedConstraintId.value = null
-    selectedRegionId.value = null
-    selectedFacilityId.value = null
+    selectedConstraintIds.value = []
+    selectedRegionIds.value = []
+    selectedFacilityIds.value = []
     sketchPoints.value = []
     sketchHover.value = null
   }
@@ -822,6 +840,8 @@ interface DragState {
   vertexIndex?: number
   edgeIndex?: number
   referenceMark?: LayoutReferenceMark
+  /** 已选整组上的第二次点击：只有未拖动时才切为单件编辑。 */
+  singleEditId?: string
 }
 
 const drag = ref<DragState | null>(null)
@@ -833,8 +853,238 @@ const objectDragging = computed(() => !!drag.value && drag.value.mode !== 'pan')
 watch(objectDragging, active => emit('dragChange', active))
 const selectedFurniture = computed(() => furniture.value.find(item => item.id === selectedId.value) || null)
 const selectedFurnitureIds = defineModel<string[]>('selectedFurnitureIds', { default: () => [] })
-const selectedChannelId = ref<string | null>(null)
+const selectedChannelIds = ref<string[]>([])
+const selectedChannelId = computed(() => selectedChannelIds.value.at(-1) ?? null)
+const channelEditorActive = ref(false)
+/** 一次性测距：端点自动识别——点对象为对象端点，点底图空白为坐标点；完成后再点开始新一次，Esc 或再点工具按钮退出。 */
+const measureLinkActive = defineModel<boolean>('measureLinkActive', { default: false })
+const linkPending = ref<{ kind: MeasureKind; id: string; point?: [number, number] } | null>(null)
+const measureHover = ref<[number, number] | null>(null)
+const measuredPair = ref<MeasureLinkObject[]>([])
+const visibleReference = computed(() => activeReference.value || (measureLinkActive.value && suspendedReference.value?.zoneId === store.designZoneId ? suspendedReference.value : null))
+const referenceReadonly = computed(() => !!visibleReference.value && !activeReference.value)
+function measurementHighlighted(kind: MeasureKind, id: string): boolean {
+  if (!measureLinkActive.value) return false
+  if (linkPending.value?.kind === kind && linkPending.value.id === id) return true
+  const pair = measuredPair.value[0]
+  return !!pair && (pair.fromKind === kind && pair.fromId === id || pair.toKind === kind && pair.toId === id)
+}
+/** 量底图吸轴：两个坐标点之间接近屏幕水平/垂直时吸附；视图旋转后以屏幕方向为准。 */
+function snapMeasurePoint(start: [number, number], next: { x: number; y: number }): [number, number] {
+  const delta = rotateCanvasVector({ x: next.x - start[0], y: next.y - start[1] }, viewRotation.value)
+  const snapped = snapAxisPoint({ x: 0, y: 0 }, delta, 8 / store.zoom).point
+  const back = rotateCanvasVector(snapped, -viewRotation.value)
+  return [start[0] + back.x, start[1] + back.y]
+}
+function pinMeasureEndpoint(kind: MeasureKind, id: string, endpoint: [number, number] | undefined, e: PointerEvent) {
+  e.preventDefault()
+  measureHover.value = null
+  // 已有读数时再点不清空退出，而是把这次点击作为新一次测量的起点。
+  if (measuredPair.value.length) { measuredPair.value = []; linkPending.value = null }
+  if (!linkPending.value) {
+    linkPending.value = { kind, id, point: endpoint }
+    return
+  }
+  const pending = linkPending.value
+  if (pending.kind === kind && pending.id === id && kind !== 'point') return
+  linkPending.value = null
+  measuredPair.value = [{ id: 'current-measurement', fromKind: pending.kind, fromId: pending.id, toKind: kind, toId: id, fromPoint: pending.point, toPoint: endpoint }]
+}
+function pinMeasureLink(kind: MeasureKind, id: string, e: PointerEvent) {
+  pinMeasureEndpoint(kind, id, undefined, e)
+}
+/** 底图空白取点：两端都是坐标点时第二点对第一点吸轴，量桌椅宽深不用手对齐。 */
+function pinMeasureCanvasPoint(e: PointerEvent) {
+  const p = point(e)
+  const start = linkPending.value?.kind === 'point' ? linkPending.value.point : undefined
+  pinMeasureEndpoint('point', '', start ? snapMeasurePoint(start, p) : [p.x, p.y], e)
+}
+/** 测距墙边吸附：点击点距最近墙边 ≤16 屏幕像素则登记该墙边为端点，返回是否命中。通道/布置区让位给墙，家具/设施/建筑标注仍优先。 */
+function pinMeasureWallNear(e: PointerEvent): boolean {
+  const zone = designZone.value
+  if (!zone) return false
+  const ring = zoneRing(zone)
+  if (ring.length < 2) return false
+  const p = point(e)
+  // point(e) 与 zone.polygon 同属画布渲染坐标系，直接比较，不做 y 轴翻转。
+  const canvasPoint: [number, number] = [p.x, p.y]
+  let edgeIndex = -1
+  let best = Infinity
+  for (let index = 0; index < ring.length; index++) {
+    const distance = pointToSegmentDistanceMm(canvasPoint, ring[index]!, ring[(index + 1) % ring.length]!)
+    if (distance < best) { best = distance; edgeIndex = index }
+  }
+  if (edgeIndex < 0 || best > 16 / store.zoom) return false
+  pinMeasureLink('wall', wallEdgeId(zone.id, edgeIndex), e)
+  return true
+}
+
+/** 测距高亮的墙边（待定端点 + 已测端点），贴合墙线画绿色描边。 */
+const measuredWallEdges = computed<Array<{ id: string; a: [number, number]; b: [number, number] }>>(() => {
+  const zone = designZone.value
+  if (!zone || !measureLinkActive.value) return []
+  const ring = zoneRing(zone)
+  const refs: Array<{ kind: MeasureKind; id: string }> = []
+  if (linkPending.value) refs.push(linkPending.value)
+  const pair = measuredPair.value[0]
+  if (pair) refs.push({ kind: pair.fromKind, id: pair.fromId }, { kind: pair.toKind, id: pair.toId })
+  const edges: Array<{ id: string; a: [number, number]; b: [number, number] }> = []
+  for (const ref of refs) {
+    if (ref.kind !== 'wall') continue
+    const parsed = parseWallEdgeId(ref.id)
+    if (!parsed || parsed.zoneId !== zone.id) continue
+    const a = ring[parsed.edgeIndex]
+    const b = ring[(parsed.edgeIndex + 1) % ring.length]
+    if (a && b) edges.push({ id: ref.id, a, b })
+  }
+  return edges
+})
+
+function clearMeasurement() {
+  linkPending.value = null
+  measureHover.value = null
+  measuredPair.value = []
+}
+watch(measureLinkActive, active => {
+  clearMeasurement()
+  if (!active) {
+    const suspended = suspendedReference.value
+    suspendedReference.value = null
+    // 若用户在测距中主动重新打开参考摆位，保留新状态，不用旧快照覆盖。
+    if (suspended && !referenceEditing.value && suspended.zoneId === store.designZoneId) referenceEditing.value = suspended
+    return
+  }
+  suspendedReference.value = activeReference.value ? cloneReferenceEditing(activeReference.value) : null
+  referenceEditing.value = null
+  store.cancelFurniturePlacement()
+  store.cancelChannelPlacement()
+  selectedChannelIds.value = []
+  selectedConstraintIds.value = []
+  constraintEditPreview.value = null
+  selectedRegionIds.value = []
+  regionEditPreview.value = null
+  selectedFacilityIds.value = []
+  facilityEditPreview.value = null
+  selectedFurnitureIds.value = []
+  selectedId.value = null
+})
+watch(() => store.designZoneId, clearMeasurement)
+
 const selectedFurnitureItems = computed(() => furniture.value.filter(item => selectedFurnitureIds.value.includes(item.id)))
+const selectedWholeManualGroup = computed(() => manualFurnitureWholeGroupSelected(selectedFurnitureIds.value, furniture.value))
+const canSetManualMain = computed(() => !props.readOnly && selectedFurnitureItems.value.length === 1
+  && canSetManualFurnitureMain(furniture.value, selectedFurnitureItems.value[0]!.id))
+
+const growthEditor = ref<{
+  handle: ManualGrowthHandle
+  count: number
+  combination: ManualGrowthCombination
+  combinations: ManualGrowthCombination[]
+  growthType: ManualGrowthType
+  growthTypes: ManualGrowthType[]
+  x: number
+  y: number
+} | null>(null)
+const growthBusy = ref(false)
+let growthOperation = 0
+const growthHandles = computed(() => {
+  if (props.readOnly || props.productMatchActive || mode.value !== 'design' || tool.value !== 'select'
+    || placing.value || channelPlacing.value || activeReference.value || drag.value || growthBusy.value) return []
+  const selected = new Set(selectedFurnitureIds.value)
+  if (!selected.size) return []
+  const selectedUnits = new Set(selectedFurnitureItems.value.map(item => item.manualUnitId).filter(Boolean))
+  return manualFurnitureGrowthHandles(furniture.value).filter(handle => {
+    if (selected.has(handle.sourceId)) return true
+    const source = furniture.value.find(item => item.id === handle.sourceId)
+    return !!source?.manualUnitId && selectedUnits.has(source.manualUnitId)
+  }).map(handle => {
+    const screen = projectOverlayPoint(handle.x, handle.y)
+    const source = furniture.value.find(item => item.id === handle.sourceId)
+    const origin = source ? projectOverlayPoint(source.x + source.w / 2, source.y + source.h / 2) : screen
+    const dx = screen.x - origin.x, dy = screen.y - origin.y
+    const length = Math.hypot(dx, dy) || 1
+    // 固定 24px 手柄不能盖住低缩放家具；沿扩展方向移到轮廓外再留 6px 空隙。
+    return { ...handle, screen: { x: screen.x + dx / length * 18, y: screen.y + dy / length * 18 } }
+  })
+})
+const growthEditorStyle = computed(() => {
+  const editor = growthEditor.value
+  if (!editor) return {}
+  return {
+    left: Math.max(8, Math.min(editor.x + 14, viewportSize.value.width - 238)) + 'px',
+    top: Math.max(8, Math.min(editor.y + 14, viewportSize.value.height - 220)) + 'px',
+  }
+})
+function closeGrowthEditor() {
+  growthEditor.value = null
+}
+function cancelManualGrowth() {
+  growthOperation++
+  growthBusy.value = false
+  closeGrowthEditor()
+}
+function openGrowthEditor(handle: ManualGrowthHandle, event: MouseEvent) {
+  if (growthBusy.value) return
+  commitRotateSelection()
+  const screen = projectOverlayPoint(handle.x, handle.y)
+  const combinations = handle.combinations || []
+  const growthTypes = handle.growthTypes || []
+  growthEditor.value = {
+    handle: { ...handle }, count: 1,
+    combination: combinations.includes('mirror') ? 'mirror' : combinations[0] || 'mirror',
+    combinations,
+    growthType: growthTypes.includes('straight') ? 'straight' : growthTypes[0] || 'straight',
+    growthTypes,
+    x: screen.x, y: screen.y,
+  }
+  event.preventDefault()
+}
+function activateGrowthHandle(handle: ManualGrowthHandle, event: MouseEvent) {
+  const source = furniture.value.find(item => item.id === handle.sourceId)
+  if (source && manualFurnitureHasCombinationOptions(source) || handle.growthTypes?.length) openGrowthEditor(handle, event)
+  else void growFromHandle(handle, 1)
+}
+function growthHandleTitle(handle: ManualGrowthHandle) {
+  if (handle.growthTypes?.length) return '左键选择 Y 型桌或直线对桌；右键填写数量与桌型'
+  const source = furniture.value.find(item => item.id === handle.sourceId)
+  if (source && manualFurnitureHasCombinationOptions(source)) return '左键选择镜像/同向组合；右键填写数量与组合方式'
+  return handle.unitKind === 'pair' ? '左键新增 1 组对桌；右键填写组数' : '左键新增 1 张；右键填写数量'
+}
+async function growFromHandle(handle: ManualGrowthHandle, count: number, combination: ManualGrowthCombination = 'mirror', growthType: ManualGrowthType = 'straight') {
+  const zoneId = store.designZoneId
+  if (!zoneId || growthBusy.value || props.readOnly || !Number.isInteger(count) || count < 1 || count > (handle.maxCount || 50)) return
+  const token = ++growthOperation
+  const context = recognitionGuard.contextKey.value
+  const selection = JSON.stringify(selectedFurnitureIds.value)
+  const handleKey = JSON.stringify([handle.key, handle.sourceId, handle.anchorId, handle.kind, handle.unitKind, handle.armIndex])
+  growthBusy.value = true
+  try {
+    if (!await recognitionGuard.gateFurnitureEdit(zoneId)) return
+    const currentHandle = manualFurnitureGrowthHandles(furniture.value).find(entry => entry.key === handle.key)
+    if (token !== growthOperation || !canvasWindow.value || recognitionGuard.contextKey.value !== context
+      || store.designZoneId !== zoneId || JSON.stringify(selectedFurnitureIds.value) !== selection
+      || !currentHandle || JSON.stringify([currentHandle.key, currentHandle.sourceId, currentHandle.anchorId, currentHandle.kind, currentHandle.unitKind, currentHandle.armIndex]) !== handleKey) return
+    const result = store.growManualFurniture(currentHandle, count, combination, growthType)
+    report(result, result?.startsWith('已新增') ? 'warning' : 'error')
+    if (!result || result.startsWith('已新增')) {
+      closeGrowthEditor()
+      const ids = manualFurnitureGroupIds(furniture.value, currentHandle.sourceId)
+      selectedFurnitureIds.value = ids
+      selectedId.value = ids.length === 1 ? ids[0]! : null
+    }
+  } finally {
+    if (token === growthOperation) growthBusy.value = false
+  }
+}
+function submitGrowthEditor() {
+  const editor = growthEditor.value
+  if (editor) void growFromHandle(editor.handle, Number(editor.count), editor.combination, editor.growthType)
+}
+function setSelectedManualMain() {
+  const item = selectedFurnitureItems.value[0]
+  if (item && store.setManualFurnitureMain(item.id)) report('已设为主桌', 'success')
+}
+watch([mode, () => store.workspaceId, () => store.designZoneId], cancelManualGrowth)
 const moveProblem = ref('')
 /** 任意角度旋转：输入即渲染层预览；Enter 或焦点离开输入框（点击画布/切换选中/其他操作）自动落库；仅 Esc 放弃。 */
 const rotateAngle = ref<number | ''>(45)
@@ -842,6 +1092,7 @@ const rotatePreview = ref<{ ids: string[]; scope: string } | null>(null)
 const { storageScope } = useAuth()
 const rotateScope = computed(() => JSON.stringify([storageScope.value, store.workspaceId, store.designZoneId, store.schemeToken]))
 watch(rotateScope, () => {
+  cancelManualGrowth()
   discardRotatePreview()
   notifyService.dismissScope(canvasNotifyScope)
   furnitureDeletion.value = null
@@ -849,17 +1100,23 @@ watch(rotateScope, () => {
 watch(selectedFurnitureIds, ids => {
   // 底部家具栏可直接改选；清除旧泡泡图选中，避免工具栏残留及 Delete 误删区域。
   if (ids.length) {
-    selectedRegionId.value = null
+    selectedRegionIds.value = []
     regionEditPreview.value = null
   }
   commitRotateSelection()
 })
 const rotatePreviewAngle = computed(() => rotatePreview.value?.scope === rotateScope.value && rotatePreview.value.ids.length && typeof rotateAngle.value === 'number' && Number.isFinite(rotateAngle.value) && rotateAngle.value ? rotateAngle.value : null)
+const manualGroupRotatePreview = computed(() => {
+  if (rotatePreviewAngle.value == null || !selectedWholeManualGroup.value) return null
+  return new Map(rotateManualFurnitureItems(selectedFurnitureItems.value, rotatePreviewAngle.value).map(item => [item.id, item]))
+})
 function rotatePreviewItem(item: FurnitureObject) {
   const sizePreview = props.sizeRotationPreview
   if (sizePreview?.id === item.id && Number.isFinite(sizePreview.angle)) {
     return { ...item, rotation: ((item.rotation + sizePreview.angle) % 360 + 360) % 360 }
   }
+  const groupPreview = manualGroupRotatePreview.value?.get(item.id)
+  if (groupPreview) return groupPreview
   return rotatePreviewAngle.value !== null && rotatePreview.value?.ids.includes(item.id)
     ? { ...item, rotation: ((item.rotation + rotatePreviewAngle.value) % 360 + 360) % 360 }
     : item
@@ -909,13 +1166,14 @@ watch(() => activeReference.value?.zoneId, () => {
   }
 })
 const referenceFurnitureItems = computed(() => {
-  const state = activeReference.value
+  const state = visibleReference.value
   if (!state?.crop) return []
   return state.marks.flatMap((mark, index) => {
     const item = referenceFurniture(mark, state.crop!, state.zoneId, 'reference-' + index)
     return item ? [{ item, index, mark }] : []
   })
 })
+const measurementFurniture = computed(() => [...dimensionFurniture.value, ...referenceFurnitureItems.value.map(entry => entry.item)])
 const selectedReference = computed(() => referenceFurnitureItems.value.find(entry => entry.index === activeReference.value?.selected)?.item)
 const editableFurniture = computed(() => activeReference.value ? referenceFurnitureItems.value.map(entry => entry.item) : furniture.value)
 function dragFurnitureItem(item: FurnitureObject) {
@@ -951,7 +1209,14 @@ const furnitureStatusBadges = computed(() => {
   }
   return displayedFurniture.value.flatMap(item => {
     const state = badges.get(item.id)
-    return state ? [{ item, ...state }] : []
+    const role = item.manualDeskRole === 'main' ? '主桌' : item.manualDeskRole === 'continuation' ? '续桌' : ''
+    if (!state && !role) return []
+    return [{
+      item,
+      badge: [state?.badge, role].filter(Boolean).join(' · '),
+      selected: state?.selected || false,
+      role,
+    }]
   })
 })
 function furnitureStatusBadgeStyle(entry: { item: FurnitureObject; badge: string }) {
@@ -973,7 +1238,7 @@ const dragSnapGuides = ref<{ x: number | null; y: number | null }>({ x: null, y:
 watch(selectedId, id => {
   // 侧栏或右键等其他入口改选对象时，同样取消旧泡泡图选中。
   if (id) {
-    selectedRegionId.value = null
+    selectedRegionIds.value = []
     regionEditPreview.value = null
   }
   if (id && furniture.value.some(item => item.id === id) && !selectedFurnitureIds.value.includes(id)) {
@@ -999,7 +1264,7 @@ function reportFurnitureDeletion(ids: string[]) {
 function deleteSelection() {
   if (props.readOnly) return
   if (activeReference.value) { deleteReferenceSelection(activeReference.value); return }
-  if (mode.value === 'design' && selectedFurnitureIds.value.length > 1 && store.designZoneId) {
+  if (mode.value === 'design' && selectedFurnitureIds.value.length && store.designZoneId) {
     const ids = [...selectedFurnitureIds.value]
     if (store.deleteFurnitureGroup(ids, store.designZoneId)) {
       reportFurnitureDeletion(ids)
@@ -1080,7 +1345,7 @@ function chooseTool(t: string) {
   tool.value = t
   selectedId.value = null
   selectedFurnitureIds.value = []
-  selectedChannelId.value = null
+  selectedChannelIds.value = []
   moveProblem.value = ''
 }
 
@@ -1108,6 +1373,15 @@ function onWheel(e: WheelEvent) {
 
 function onChannelPointerDown(channel: LayoutChannel, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
+  if (measureLinkActive.value) { if (pinMeasureWallNear(e)) return; pinMeasureLink('channel', channel.id, e); return }
+  // Shift+左键 = 加选/取消通道，用于多对象两两测距；不进入拖动。
+  if (e.shiftKey) {
+    const togglingOff = selectedChannelIds.value.includes(channel.id)
+    selectedChannelIds.value = togglingOff ? selectedChannelIds.value.filter(id => id !== channel.id) : [...selectedChannelIds.value, channel.id]
+    channelEditorActive.value = false
+    e.preventDefault()
+    return
+  }
   // Ctrl/Cmd+左键点条带 = 复制并立即连续放置（浮动编辑卡可能被顶部提示遮挡时的可靠入口）。
   if (!props.readOnly && (e.ctrlKey || e.metaKey)) {
     e.preventDefault()
@@ -1120,9 +1394,12 @@ function onChannelPointerDown(channel: LayoutChannel, e: PointerEvent) {
   // 点选条带即选中通道（与家具/对象选中互斥），拖动提交后选中保持。
   selectedId.value = null
   selectedFurnitureIds.value = []
-  selectedRegionId.value = null
-  selectedFacilityId.value = null
-  selectedChannelId.value = channel.id
+  selectedRegionIds.value = []
+  selectedFacilityIds.value = []
+  selectedConstraintIds.value = []
+  constraintEditPreview.value = null
+  selectedChannelIds.value = [channel.id]
+  channelEditorActive.value = true
   if (props.readOnly) return
   const p = point(e)
   drag.value = { mode: 'channel', channelId: channel.id, orientation: channel.orientation, cx: p.x, cy: p.y, ox: channel.offsetMm, dx: 0 }
@@ -1137,7 +1414,7 @@ function onChannelEdgePointerDown(channel: LayoutChannel, edge: 'min' | 'max', e
   const p = point(e)
   selectedId.value = null
   selectedFurnitureIds.value = []
-  selectedChannelId.value = channel.id
+  selectedChannelIds.value = [channel.id]
   drag.value = { mode: 'channel-width', channelId: channel.id, orientation: channel.orientation, edge, cx: p.x, cy: p.y, ox: channel.offsetMm, ow: channel.widthMm, dx: 0 }
   canvasWindow.value.setPointerCapture(e.pointerId)
   e.preventDefault()
@@ -1152,7 +1429,7 @@ function onChannelTravelPointerDown(channel: LayoutChannel, edge: 'min' | 'max',
   const p = point(e)
   selectedId.value = null
   selectedFurnitureIds.value = []
-  selectedChannelId.value = channel.id
+  selectedChannelIds.value = [channel.id]
   const origin = edge === 'min'
     ? (Number.isFinite(channel.startMm) ? channel.startMm! : span.axisMin)
     : (Number.isFinite(channel.endMm) ? channel.endMm! : span.axisMax)
@@ -1162,17 +1439,26 @@ function onChannelTravelPointerDown(channel: LayoutChannel, edge: 'min' | 'max',
 }
 
 function onConstraintPointerDown(area: LayoutExclusion, handle: string, e: PointerEvent) {
-  if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value || !isEditableConstraint(area)) return
+  if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
+  if (measureLinkActive.value) { pinMeasureLink('obstacle', area.id, e); return }
+  if (!isEditableConstraint(area)) return
   const obstacle = designZone.value?.obstacles?.find(item => item.obstacleId === area.id)
   if (!obstacle) return
+  // Shift+左键 = 加选/取消建筑标注，用于多对象两两测距；不进入拖动。
+  if (e.shiftKey) {
+    const togglingOff = selectedConstraintIds.value.includes(area.id)
+    selectedConstraintIds.value = togglingOff ? selectedConstraintIds.value.filter(id => id !== area.id) : [...selectedConstraintIds.value, area.id]
+      constraintEditPreview.value = null
+    e.preventDefault()
+    return
+  }
   const p = point(e)
   selectedId.value = null
   selectedFurnitureIds.value = []
-  selectedChannelId.value = null
-  selectedRegionId.value = null
-  selectedFacilityId.value = null
-  selectedConstraintId.value = area.id
-
+  selectedChannelIds.value = []
+  selectedRegionIds.value = []
+  selectedFacilityIds.value = []
+  selectedConstraintIds.value = [area.id]
   constraintEditPreview.value = JSON.parse(JSON.stringify(obstacle)) as SpatialObstacle
   drag.value = { mode: 'constraint', id: area.id, constraintHandle: handle, cx: p.x, cy: p.y }
   canvasWindow.value.setPointerCapture(e.pointerId)
@@ -1184,7 +1470,7 @@ function removeSelectedConstraint() {
   if (!designZone.value || !selectedConstraintId.value) return
   const label = obstacleLabel(selectedConstraint.value?.kind || 'NO_PLACEMENT')
   if (store.removeZoneObstacle(designZone.value.id, selectedConstraintId.value)) { report(`已删除${label}，可撤销`, 'success') }
-  selectedConstraintId.value = null
+  selectedConstraintIds.value = []
   constraintEditPreview.value = null
 }
 
@@ -1197,33 +1483,33 @@ function resizeSelectedConstraint(key: 'width' | 'depth' | 'radius' | 'length', 
   if (obstacle.kind === 'WINDOW' && designZone.value) {
     next = resizeWindowOnWall(designZone.value, obstacle, value)
   } else if (obstacle.kind === 'DOOR_CLEARANCE') {
-    const hinge = obstacle.geometry.outer[0], first = obstacle.geometry.outer[1], last = obstacle.geometry.outer.at(-1)
-    if (!hinge || !first || !last || key !== 'radius') return
-    next = rectangleObstacle(obstacle.spaceId!, obstacle.kind, { x: hinge[0], y: hinge[1] }, { x: hinge[0] + Math.sign(first[0] - hinge[0]) * value, y: hinge[1] + Math.sign(last[1] - hinge[1]) * value }, obstacle.obstacleId)
+    if (key !== 'radius') return
+    next = resizeDoorClearance(obstacle, value)
   } else {
     const width = key === 'width' ? value : area.w, depth = key === 'depth' ? value : area.h
     const center = { x: area.x + area.w / 2, y: area.y + area.h / 2 }
     next = rectangleObstacle(obstacle.spaceId!, obstacle.kind, { x: center.x - width / 2, y: -center.y - depth / 2 }, { x: center.x + width / 2, y: -center.y + depth / 2 }, obstacle.obstacleId)
   }
   if (!next) { report(obstacle.kind === 'WINDOW' ? '窗长度无效或超过所在墙段长度' : '标注尺寸无效', 'error'); return }
-  const snapped = designZone.value && snapEnabled.value ? snapObstacleToZone(designZone.value, next, Math.min(8 / store.zoom, 20)).obstacle : next
+  const snapped = designZone.value && (obstacle.kind === 'WINDOW' || obstacle.kind === 'DOOR_CLEARANCE')
+    ? snapObstacleToZone(designZone.value, next, Infinity).obstacle
+    : designZone.value && snapEnabled.value ? snapObstacleToZone(designZone.value, next, Math.min(8 / store.zoom, 20)).obstacle : next
   const problem = store.saveZoneObstacle(obstacle.spaceId!, snapped)
   report(problem || '标注尺寸已更新，可撤销', problem ? 'error' : 'success')
 }
 
 function rotateSelectedConstraintDoor() {
   if (props.readOnly) return
-  const obstacle = selectedConstraint.value, area = selectedConstraintArea.value
-  if (!obstacle || obstacle.kind !== 'DOOR_CLEARANCE' || !area) return
-  const hinge = obstacle.geometry.outer[0], first = obstacle.geometry.outer[1], last = obstacle.geometry.outer.at(-1)
-  if (!hinge || !first || !last) return
-  const directions = [[1, 1], [-1, 1], [-1, -1], [1, -1]]
-  const signX = Math.sign(first[0] - hinge[0]), signY = Math.sign(last[1] - hinge[1])
-  const index = directions.findIndex(([x, y]) => x === signX && y === signY), nextDirection = directions[(index + 1) % directions.length]!
-  const radius = Math.max(area.w, area.h)
-  const next = rectangleObstacle(obstacle.spaceId!, obstacle.kind, { x: hinge[0], y: hinge[1] }, { x: hinge[0] + nextDirection[0]! * radius, y: hinge[1] + nextDirection[1]! * radius }, obstacle.obstacleId)
-  if (!next) { report('开启方向无效', 'error'); return }
-  const problem = store.saveZoneObstacle(obstacle.spaceId!, next)
+  const obstacle = selectedConstraint.value, zone = designZone.value
+  if (!zone || !obstacle || obstacle.kind !== 'DOOR_CLEARANCE') return
+  const rotated = rotateDoorClearance(obstacle)
+  if (!rotated) { report('开启方向无效', 'error'); return }
+  const placement = snapObstacleToZone(zone, rotated, Infinity)
+  if (!placement.snapped) {
+    report('门洞换向后无法贴墙，请先移动铰链或调整开启方向', 'error')
+    return
+  }
+  const problem = store.saveZoneObstacle(zone.id, placement.obstacle)
   report(problem || '门洞开启方向已更新，可撤销', problem ? 'error' : 'success')
 }
 
@@ -1261,7 +1547,7 @@ function commitNewLayoutRegion(ring: Array<[number, number]>, shape: 'rect' | 'r
   if (!region) { report('无法生成该泡泡图，请重新拖出有效范围', 'warning'); return }
   const problem = store.saveZoneLayoutRegion(zone.id, region)
   if (problem) { report(problem, 'error'); return }
-  selectedRegionId.value = region.regionId
+  selectedRegionIds.value = [region.regionId]
   tool.value = 'select'
   report(region.isPrimary ? '泡泡图已保存（当前唯一区域，自动设为主泡泡图）' : '泡泡图已保存，可拖动或编辑顶点', 'success')
 }
@@ -1282,7 +1568,7 @@ function commitNewPolygonFacility(ring: Array<[number, number]>) {
   }
   const problem = store.saveZoneFacility(zone.id, facility)
   if (problem) { report(problem, 'error'); return }
-  selectedFacilityId.value = facility.facilityId
+  selectedFacilityIds.value = [facility.facilityId]
   tool.value = 'select'
   report(facilityLabel(kind) + '已保存，可拖动调整', 'success')
 }
@@ -1304,7 +1590,7 @@ function finishSketch() {
     regionPolygonRedrawId.value = null
     sketchPoints.value = []
     sketchHover.value = null
-    selectedRegionId.value = redrawId
+    selectedRegionIds.value = [redrawId]
     tool.value = 'select'
     report('已重新绘制为多边形泡泡图', 'success')
     return
@@ -1314,6 +1600,25 @@ function finishSketch() {
   sketchHover.value = null
 }
 
+/** 画布与列表共用的布置区选中初始化；列表入口只选中，不启动拖动。 */
+function selectRegion(region: LayoutRegion) {
+  selectedId.value = null
+  selectedFurnitureIds.value = []
+  selectedChannelIds.value = []
+  selectedConstraintIds.value = []
+  constraintEditPreview.value = null
+  selectedFacilityIds.value = []
+  facilityEditPreview.value = null
+  selectedRegionIds.value = [region.regionId]
+  regionEditPreview.value = JSON.parse(JSON.stringify(region)) as LayoutRegion
+}
+function selectRegionFromList(region: LayoutRegion) {
+  drag.value = null
+  selectRegion(region)
+  // 列表只定位选中，不保留拖动副本；显隐/启停等修改始终读取最新 store 几何。
+  regionEditPreview.value = null
+}
+
 /** 布置区选中 + 拖动（body 移动）；与家具/通道/建筑标注选中互斥。 */
 function onRegionPointerDown(region: LayoutRegion, e: PointerEvent) {
   // 逐点绘制时泡泡图不拦截取点，事件继续到画布；其他工具沿用原选中/拖拽分派。
@@ -1321,17 +1626,19 @@ function onRegionPointerDown(region: LayoutRegion, e: PointerEvent) {
   e.stopPropagation()
   // 放置家具时把点击交还画布提交，不能让泡泡图的 stop 吞掉新增操作。
   if (placing.value) { onPointerDown(e); return }
-  if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || channelPlacing.value || !canvasWindow.value) return
+  if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
+  if (measureLinkActive.value) { if (pinMeasureWallNear(e)) return; pinMeasureLink('region', region.regionId, e); return }
+  // Shift+左键 = 加选/取消布置区，用于多对象两两测距；不进入拖动。
+  if (e.shiftKey) {
+    const togglingOff = selectedRegionIds.value.includes(region.regionId)
+    selectedRegionIds.value = togglingOff ? selectedRegionIds.value.filter(id => id !== region.regionId) : [...selectedRegionIds.value, region.regionId]
+    regionEditPreview.value = null
+    e.preventDefault()
+    return
+  }
   const p = point(e)
-  selectedId.value = null
-  selectedFurnitureIds.value = []
-  selectedChannelId.value = null
-  selectedConstraintId.value = null
-  selectedFacilityId.value = null
-  selectedRegionId.value = region.regionId
+  selectRegion(region)
   if (props.readOnly) return
-
-  regionEditPreview.value = JSON.parse(JSON.stringify(region)) as LayoutRegion
   drag.value = { mode: 'region', id: region.regionId, cx: p.x, cy: p.y }
   canvasWindow.value.setPointerCapture(e.pointerId)
   e.preventDefault()
@@ -1340,8 +1647,7 @@ function onRegionPointerDown(region: LayoutRegion, e: PointerEvent) {
 function onRegionVertexPointerDown(region: LayoutRegion, vertexIndex: number, e: PointerEvent) {
   if (props.readOnly || e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
   const p = point(e)
-  selectedRegionId.value = region.regionId
-
+  selectedRegionIds.value = [region.regionId]
   regionEditPreview.value = JSON.parse(JSON.stringify(region)) as LayoutRegion
   drag.value = { mode: 'region-vertex', id: region.regionId, vertexIndex, cx: p.x, cy: p.y }
   canvasWindow.value.setPointerCapture(e.pointerId)
@@ -1351,7 +1657,7 @@ function onRegionVertexPointerDown(region: LayoutRegion, vertexIndex: number, e:
 function onRegionEdgePointerDown(region: LayoutRegion, edgeIndex: number, e: PointerEvent) {
   if (props.readOnly || e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value || !regionHasStandardControls(region)) return
   const p = point(e)
-  selectedRegionId.value = region.regionId
+  selectedRegionIds.value = [region.regionId]
   regionEditPreview.value = JSON.parse(JSON.stringify(region)) as LayoutRegion
   drag.value = { mode: 'region-edge', id: region.regionId, edgeIndex, cx: p.x, cy: p.y }
   canvasWindow.value.setPointerCapture(e.pointerId)
@@ -1402,7 +1708,7 @@ function cancelRegionPolygonRedraw() {
   sketchPoints.value = []
   sketchHover.value = null
   tool.value = 'select'
-  selectedRegionId.value = restoreId
+  selectedRegionIds.value = [restoreId]
   canvasWindow.value?.focus({ preventScroll: true })
 }
 
@@ -1439,7 +1745,7 @@ function removeRegion(regionId: string) {
   const problem = store.updateZoneLayoutRegions(zone.id, removeLayoutRegion(designRegions.value, regionId))
   report(problem || '已删除泡泡图，可撤销', problem ? 'error' : 'success')
   if (!problem && selectedRegionId.value === regionId) {
-    selectedRegionId.value = null
+    selectedRegionIds.value = []
     regionEditPreview.value = null
   }
 }
@@ -1452,14 +1758,30 @@ function removeSelectedRegion() {
 /** 设施选中 + 拖动（整体移动）。 */
 function onFacilityPointerDown(facility: SpatialFacility, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
+  if (measureLinkActive.value) { pinMeasureLink('facility', facility.facilityId, e); return }
+  // Shift+左键 = 加选/取消设施，用于多对象两两测距；不进入拖动。
+  if (e.shiftKey) {
+    // 同类设施仍可加选；其他类型的旧编辑目标必须退出，Delete 只作用于当前设施。
+    selectedId.value = null
+    selectedFurnitureIds.value = []
+    selectedChannelIds.value = []
+    selectedConstraintIds.value = []
+    constraintEditPreview.value = null
+    selectedRegionIds.value = []
+    regionEditPreview.value = null
+    const togglingOff = selectedFacilityIds.value.includes(facility.facilityId)
+    selectedFacilityIds.value = togglingOff ? selectedFacilityIds.value.filter(id => id !== facility.facilityId) : [...selectedFacilityIds.value, facility.facilityId]
+      facilityEditPreview.value = null
+    e.preventDefault()
+    return
+  }
   const p = point(e)
   selectedId.value = null
   selectedFurnitureIds.value = []
-  selectedChannelId.value = null
-  selectedConstraintId.value = null
-  selectedRegionId.value = null
-  selectedFacilityId.value = facility.facilityId
-
+  selectedChannelIds.value = []
+  selectedConstraintIds.value = []
+  selectedRegionIds.value = []
+  selectedFacilityIds.value = [facility.facilityId]
   facilityEditPreview.value = JSON.parse(JSON.stringify(facility)) as SpatialFacility
   drag.value = { mode: 'facility', id: facility.facilityId, cx: p.x, cy: p.y }
   canvasWindow.value.setPointerCapture(e.pointerId)
@@ -1469,8 +1791,7 @@ function onFacilityPointerDown(facility: SpatialFacility, e: PointerEvent) {
 function onFacilityVertexPointerDown(facility: SpatialFacility, vertexIndex: number, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || !canvasWindow.value) return
   const p = point(e)
-  selectedFacilityId.value = facility.facilityId
-
+  selectedFacilityIds.value = [facility.facilityId]
   facilityEditPreview.value = JSON.parse(JSON.stringify(facility)) as SpatialFacility
   drag.value = { mode: 'facility-vertex', id: facility.facilityId, vertexIndex, cx: p.x, cy: p.y }
   canvasWindow.value.setPointerCapture(e.pointerId)
@@ -1502,7 +1823,7 @@ function removeSelectedFacility() {
   const zone = designZone.value
   if (!zone || !selectedFacilityId.value) return
   if (store.removeZoneFacility(zone.id, selectedFacilityId.value)) { report('已删除设施标注，可撤销', 'success') }
-  selectedFacilityId.value = null
+  selectedFacilityIds.value = []
   facilityEditPreview.value = null
 }
 
@@ -1522,9 +1843,17 @@ function clampChannelWidthDelta(d: DragState, rawDx: number): number {
     : Math.min(Math.max(rawDx, min + clearance - ox), ow - 1)
 }
 
-/** 组合预览未应用前即可拖动预览家具：拖动过程只改显示，松手一次性写回预览模型，应用时使用调整后的位置。 */
+/** 组合预览未应用前即可拖动预览家具：拖动过程只改显示，松手一次性写回预览模型。 */
 function onPreviewPointerDown(item: FurnitureObject, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || !activePreview.value || !canvasWindow.value) return
+  if (measureLinkActive.value) { pinMeasureLink('furniture', item.id, e); return }
+  selectedChannelIds.value = []
+  selectedConstraintIds.value = []
+  constraintEditPreview.value = null
+  selectedRegionIds.value = []
+  regionEditPreview.value = null
+  selectedFacilityIds.value = []
+  facilityEditPreview.value = null
   e.preventDefault()
   const p = point(e)
   selectedFurnitureIds.value = []
@@ -1544,6 +1873,12 @@ function referenceCenterInRoom(p: { x: number; y: number }) {
 }
 
 function onReferencePointerDown(index: number, e: PointerEvent) {
+  const entry = referenceFurnitureItems.value[index]
+  if (measureLinkActive.value) {
+    if (e.button !== 0 || tool.value !== 'select' || !entry) return
+    pinMeasureLink('furniture', entry.item.id, e)
+    return
+  }
   const state = activeReference.value
   const mark = state?.marks[index]
   if (tool.value === 'pan') { onPointerDown(e); return }
@@ -1555,7 +1890,7 @@ function onReferencePointerDown(index: number, e: PointerEvent) {
   beginFurnitureDrag(e, point(e), ['reference-' + index], { referenceMark: mark })
 }
 
-function beginFurnitureDrag(e: PointerEvent, p: { x: number; y: number }, ids: string[], target: { id: string } | { referenceMark: LayoutReferenceMark }) {
+function beginFurnitureDrag(e: PointerEvent, p: { x: number; y: number }, ids: string[], target: { id: string; singleEditId?: string } | { referenceMark: LayoutReferenceMark }) {
   canvasWindow.value?.focus({ preventScroll: true })
   drag.value = { mode: 'furniture', cx: p.x, cy: p.y, ids, dx: 0, dy: 0, ...target }
   try { canvasWindow.value?.setPointerCapture(e.pointerId) } catch {}
@@ -1683,6 +2018,7 @@ function onFurnitureContextMenu(f: FurnitureObject, event: MouseEvent) {
 
 function onPointerDown(e: PointerEvent) {
   if (e.button !== 0 || !canvasWindow.value) return
+  cancelManualGrowth()
   commitRotateSelection()
   if (tool.value === 'pan' || drag.value?.mode === 'pan') return
   const target = e.target as HTMLElement
@@ -1710,7 +2046,7 @@ function onPointerDown(e: PointerEvent) {
   }
 
   if (!props.readOnly && isConstraintTool.value && designZone.value) {
-    selectedConstraintId.value = null
+    selectedConstraintIds.value = []
     constraintEditPreview.value = null
 
     drag.value = { mode: 'constraints', x: p.x, y: p.y }
@@ -1748,36 +2084,57 @@ function onPointerDown(e: PointerEvent) {
   }
 
   if (tool.value === 'select') {
-    selectedChannelId.value = null
-    selectedConstraintId.value = null
-    constraintEditPreview.value = null
-    selectedRegionId.value = null
-    regionEditPreview.value = null
-    selectedFacilityId.value = null
-    facilityEditPreview.value = null
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey
+    if (measureLinkActive.value && !hit) {
+      // 空白=底图坐标点（近墙仍优先测墙），不再用于退出测距；退出走 Esc 或再点工具按钮。
+      if (!pinMeasureWallNear(e)) pinMeasureCanvasPoint(e)
+      e.preventDefault()
+      return
+    }
+    if (!additive) {
+      selectedChannelIds.value = []
+      selectedConstraintIds.value = []
+      constraintEditPreview.value = null
+      selectedRegionIds.value = []
+      regionEditPreview.value = null
+      selectedFacilityIds.value = []
+      facilityEditPreview.value = null
+    }
     if (hit) {
       const id = hit.dataset.id!
       const o = store.objects.find((x) => x.id === id)!
+      if (measureLinkActive.value) {
+        if (o.kind === 'furniture') pinMeasureLink('furniture', id, e)
+        else if (o.kind === 'zone') { if (!pinMeasureWallNear(e)) pinMeasureCanvasPoint(e) }
+        return
+      }
       if (o.kind === 'furniture' && mode.value === 'design') {
         if (props.productMatchActive) {
           selectedFurnitureIds.value = [id]
           selectedId.value = id
           return
         }
-        if (e.shiftKey || e.ctrlKey || e.metaKey) {
-          selectedFurnitureIds.value = selectedFurnitureIds.value.includes(id)
+        if (additive) {
+          const togglingOff = selectedFurnitureIds.value.includes(id)
+          selectedFurnitureIds.value = togglingOff
             ? selectedFurnitureIds.value.filter(item => item !== id)
             : [...selectedFurnitureIds.value, id]
           selectedId.value = selectedFurnitureIds.value.length === 1 ? selectedFurnitureIds.value[0]! : null
           return
         }
-        const ids = selectedFurnitureIds.value.includes(id) ? [...selectedFurnitureIds.value] : [id]
+        const groupIds = manualFurnitureGroupIds(furniture.value, id)
+        const wholeGroupSelected = groupIds.length > 1 && manualFurnitureWholeGroupSelected(selectedFurnitureIds.value, furniture.value)
+          && groupIds.every(groupId => selectedFurnitureIds.value.includes(groupId))
+        const editingSingle = selectedFurnitureIds.value.length === 1 && selectedFurnitureIds.value[0] === id
+        const selectedSubset = selectedFurnitureIds.value.length > 1 && selectedFurnitureIds.value.includes(id) && !wholeGroupSelected
+        const ids = editingSingle ? [id] : selectedSubset ? [...selectedFurnitureIds.value]
+          : groupIds.length > 1 ? groupIds : selectedFurnitureIds.value.includes(id) ? [...selectedFurnitureIds.value] : [id]
         selectedFurnitureIds.value = ids
         selectedId.value = ids.length === 1 ? id : null
-        if (!props.readOnly) beginFurnitureDrag(e, p, ids, { id })
+        if (!props.readOnly) beginFurnitureDrag(e, p, ids, { id, ...(wholeGroupSelected ? { singleEditId: id } : {}) })
         return
       }
-      selectedFurnitureIds.value = []
+      if (!additive) selectedFurnitureIds.value = []
       moveProblem.value = ''
       selectedId.value = id
       // Confirmed space geometry is edited in the review stage, not while placing furniture.
@@ -1793,7 +2150,7 @@ function onPointerDown(e: PointerEvent) {
     }
     selectedId.value = null
     moveProblem.value = ''
-    if (!e.shiftKey && !e.ctrlKey && !e.metaKey) selectedFurnitureIds.value = []
+    if (!additive) selectedFurnitureIds.value = []
     if (props.productMatchActive) return
     if (mode.value === 'design') {
       e.preventDefault()
@@ -1845,6 +2202,14 @@ function onPointerMove(e: PointerEvent) {
   if (sketchActive.value && sketchPoints.value.length) {
     const hover = point(e)
     sketchHover.value = [hover.x, hover.y]
+  }
+  const pendingMeasure = linkPending.value
+  if (measureLinkActive.value && pendingMeasure && !d) {
+    const hover = point(e)
+    // 两点标尺的预览与第二点点击共用吸轴，对象端点则实时算到悬停点的最短距离。
+    measureHover.value = pendingMeasure.kind === 'point' && pendingMeasure.point
+      ? snapMeasurePoint(pendingMeasure.point, hover)
+      : [hover.x, hover.y]
   }
   if (!d) return
   if (d.mode === 'furniture' && d.ids?.length && designZone.value) {
@@ -1940,10 +2305,12 @@ function onPointerMove(e: PointerEvent) {
       const line = windowLinePoints(original), anchor = line[d.constraintHandle === 'end-0' ? 1 : 0]
       const next = anchor ? windowOnWall(designZone.value, { x: anchor[0], y: anchor[1] }, { x: p.x, y: -p.y }, original.obstacleId) : null
       constraintEditPreview.value = next ? { ...original, geometry: next.geometry, excludesFloorArea: false } : null
+    } else if (original.kind === 'DOOR_CLEARANCE' && d.constraintHandle === 'move') {
+      constraintEditPreview.value = moveDoorOnWall(designZone.value, original, p.x - (d.cx || 0), -(p.y - (d.cy || 0))) || original
     } else constraintEditPreview.value = d.constraintHandle === 'move'
       ? moveObstacle(original, p.x - (d.cx || 0), -(p.y - (d.cy || 0)))
       : reshapeObstacle(original, d.constraintHandle || '', { x: p.x, y: -p.y })
-    if (original.kind === 'WINDOW' && constraintEditPreview.value) {
+    if ((original.kind === 'WINDOW' || (original.kind === 'DOOR_CLEARANCE' && d.constraintHandle !== 'move')) && constraintEditPreview.value) {
       const snapped = snapObstacleToZone(designZone.value, constraintEditPreview.value, Infinity)
       constraintEditPreview.value = snapped.snapped ? snapped.obstacle : original
     }
@@ -2069,12 +2436,12 @@ function onPointerUp(e: PointerEvent) {
     drawPreview.value.style.display = 'none'
     const p = point(e)
     const start = { x: d.x || 0, y: -(d.y || 0) }, end = { x: p.x, y: -p.y }
-    const raw = constraintKind.value === 'WINDOW' ? windowOnWall(designZone.value, start, end) : rectangleObstacle(designZone.value.id, constraintKind.value, start, end)
+    const raw = constraintKind.value === 'WINDOW' ? windowOnWall(designZone.value, start, end) : constraintKind.value === 'DOOR_CLEARANCE' ? doorOnWall(designZone.value, start, end) : rectangleObstacle(designZone.value.id, constraintKind.value, start, end)
     if (!raw) { report(constraintKind.value === 'WINDOW' ? '请沿墙拖出有长度的窗线' : constraintKind.value === 'DOOR_CLEARANCE' ? '请从铰链角拖出清晰的开启区域' : '请拖出清晰的矩形区域', 'warning'); return }
     const obstacle = snapEnabled.value ? snapObstacleToZone(designZone.value, raw, Math.min(8 / store.zoom, 20)).obstacle : raw
     const problem = store.saveZoneObstacle(designZone.value.id, obstacle)
     if (problem) { report(problem, 'error'); return }
-    selectedConstraintId.value = obstacle.obstacleId
+    selectedConstraintIds.value = [obstacle.obstacleId]
     tool.value = 'select'
     report(obstacleLabel(obstacle.kind) + '已保存，可继续拖动或调整尺寸', 'success')
   } else if (d.mode === 'facility-line' && designZone.value) {
@@ -2094,7 +2461,7 @@ function onPointerUp(e: PointerEvent) {
     }
     const problem = store.saveZoneFacility(zone.id, facility)
     if (problem) { report(problem, 'error'); return }
-    selectedFacilityId.value = facility.facilityId
+    selectedFacilityIds.value = [facility.facilityId]
     tool.value = 'select'
     report(facilityLabel(kind) + '已保存，可拖动或编辑端点', 'success')
   } else if (d.mode === 'constraint' && d.id && designZone.value) {
@@ -2103,7 +2470,8 @@ function onPointerUp(e: PointerEvent) {
     if (!next) return
     const original = designZone.value.obstacles?.find(obstacle => obstacle.obstacleId === d.id)
     if (JSON.stringify(original?.geometry) === JSON.stringify(next.geometry)) return
-    const snapped = next.kind === 'WINDOW' ? snapObstacleToZone(designZone.value, next, Infinity).obstacle : snapEnabled.value ? snapObstacleToZone(designZone.value, next, Math.min(8 / store.zoom, 20)).obstacle : next
+    const wallSnapped = next.kind === 'WINDOW' || (next.kind === 'DOOR_CLEARANCE' && d.constraintHandle !== 'move')
+    const snapped = wallSnapped ? snapObstacleToZone(designZone.value, next, Infinity).obstacle : next.kind === 'DOOR_CLEARANCE' ? next : snapEnabled.value ? snapObstacleToZone(designZone.value, next, Math.min(8 / store.zoom, 20)).obstacle : next
     const problem = store.saveZoneObstacle(designZone.value.id, snapped)
     report(problem || obstacleLabel(snapped.kind) + '已更新，可撤销', problem ? 'error' : 'success')
   } else if (d.mode === 'region-draw' && designZone.value) {
@@ -2129,7 +2497,7 @@ function onPointerUp(e: PointerEvent) {
     if (JSON.stringify(original?.polygonMm) === JSON.stringify(next.polygonMm)) return
     const problem = store.saveZoneLayoutRegion(designZone.value.id, next)
     report(problem || '泡泡图已更新，可撤销', problem ? 'error' : 'success')
-    if (problem) selectedRegionId.value = d.id
+    if (problem) selectedRegionIds.value = [d.id]
   } else if ((d.mode === 'facility' || d.mode === 'facility-vertex') && d.id && designZone.value) {
     const next = facilityEditPreview.value
     facilityEditPreview.value = null
@@ -2138,7 +2506,7 @@ function onPointerUp(e: PointerEvent) {
     if (JSON.stringify(original?.pointsMm) === JSON.stringify(next.pointsMm)) return
     const problem = store.saveZoneFacility(designZone.value.id, next)
     report(problem || facilityLabel(next.kind) + '已更新，可撤销', problem ? 'error' : 'success')
-    if (problem) selectedFacilityId.value = d.id
+    if (problem) selectedFacilityIds.value = [d.id]
   } else if (d.mode === 'marquee') {
     drawPreview.value.style.display = 'none'
     if (d.moved) {
@@ -2154,7 +2522,12 @@ function onPointerUp(e: PointerEvent) {
   } else if (d.mode === 'furniture' && d.ids?.length && store.designZoneId) {
     const p = point(e)
     const { dx, dy } = furnitureDragDelta(d, p)
-    if (d.id && p.x === d.cx && p.y === d.cy) emit('editFurniture', d.id, d.ids.length > 1)
+    const clicking = d.id && p.x === d.cx && p.y === d.cy
+    if (clicking && d.singleEditId) {
+      selectedFurnitureIds.value = [d.singleEditId]
+      selectedId.value = d.singleEditId
+    }
+    if (clicking && d.id) emit('editFurniture', d.id, d.ids.length > 1 && !d.singleEditId)
     if (dx || dy) {
       if (d.referenceMark) {
         const state = activeReference.value, mark = d.referenceMark
@@ -2290,6 +2663,7 @@ function onCanvasSpaceUp() {
 function onCanvasPointerLeave() {
   onCanvasLeave()
   placementPointer.value = null
+  measureHover.value = null
 }
 
 function onWindowBlur() {
@@ -2299,9 +2673,19 @@ function onWindowBlur() {
 
 function onKeydown(e: KeyboardEvent) {
   // 弹层打开时画布不处理按键，避免监听器注册顺序影响 Esc 行为。
-  if (props.updatingScheme || document.querySelector('[aria-modal="true"]')) return
+  if (store.canvasCartBusy || props.updatingScheme || document.querySelector('[aria-modal="true"]')) return
   const active = document.activeElement as HTMLElement
   const typing = active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || active.isContentEditable)
+  if (growthEditor.value || growthBusy.value) {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      cancelManualGrowth()
+    } else if (!typing) {
+      if (['Delete', 'Backspace'].includes(e.key)) e.preventDefault()
+      return
+    }
+    return
+  }
   if (e.key === 'Escape' && props.productMatchActive) {
     e.preventDefault()
     emit('productMatchCancel')
@@ -2316,6 +2700,11 @@ function onKeydown(e: KeyboardEvent) {
     referenceEditing.value = null
     return
   }
+  if (measureLinkActive.value && e.key === 'Escape') {
+    e.preventDefault()
+    measureLinkActive.value = false
+    return
+  }
   if (e.key === 'Escape') {
     if (regionPanel.value) { regionPanel.value = null; e.preventDefault(); return }
     store.cancelFurniturePlacement()
@@ -2324,12 +2713,12 @@ function onKeydown(e: KeyboardEvent) {
     if (sketchPoints.value.length) { sketchPoints.value = []; sketchHover.value = null; return }
     selectedId.value = null
     selectedFurnitureIds.value = []
-    selectedChannelId.value = null
-    selectedConstraintId.value = null
+    selectedChannelIds.value = []
+    selectedConstraintIds.value = []
     constraintEditPreview.value = null
-    selectedRegionId.value = null
+    selectedRegionIds.value = []
     regionEditPreview.value = null
-    selectedFacilityId.value = null
+    selectedFacilityIds.value = []
     facilityEditPreview.value = null
     if (isConstraintTool.value || isRegionTool.value || isFacilityTool.value) tool.value = 'select'
     moveProblem.value = ''
@@ -2416,6 +2805,7 @@ onMounted(() => {
   })
 })
 onUnmounted(() => {
+  cancelManualGrowth()
   cancelWheelZoom()
   store.cancelFurniturePlacement()
   store.cancelChannelPlacement()
@@ -2441,12 +2831,12 @@ watch([mode, () => store.workspaceId, () => {
   if (store.channelPlacement && store.channelPlacement.zoneId !== store.designZoneId) store.cancelChannelPlacement()
   selectedId.value = null
   selectedFurnitureIds.value = []
-  selectedConstraintId.value = null
+  selectedConstraintIds.value = []
   constraintEditPreview.value = null
-  selectedRegionId.value = null
+  selectedRegionIds.value = []
   regionPolygonRedrawId.value = null
   regionEditPreview.value = null
-  selectedFacilityId.value = null
+  selectedFacilityIds.value = []
   facilityEditPreview.value = null
   sketchPoints.value = []
   sketchHover.value = null
@@ -2550,7 +2940,10 @@ function furnitureProduct(o: FurnitureObject) {
       <label class="mt-1.5 flex items-center gap-1 text-[10px]"><input :checked="selectedFacility.visible" type="checkbox" data-testid="facility-toggle-visible" aria-label="显示设施标注" @change="patchFacility({ visible: ($event.target as HTMLInputElement).checked })"> 显示</label>
       <p class="mt-1.5 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；需要实际禁放请用建筑标注的禁放区。拖动移动，拖顶点调整，Delete 删除。</p>
     </div>
-    <div v-if="mode === 'design' && props.showDimensions" class="absolute right-3 bottom-12 z-10 rounded-lg border border-[#e8dfd5] bg-white/90 px-2 py-1 text-[10px] text-[#786b5d] pointer-events-none">绿色：离墙 · 棕色：组间净距<br>按家具外包占地测量，椅子为座席示意</div>
+    <div v-if="mode === 'design' && (props.showDimensions || measureLinkActive)" class="absolute right-3 bottom-12 z-10 rounded-lg border border-[#e8dfd5] bg-white/90 px-2 py-1 text-[10px] text-[#786b5d] pointer-events-none">
+      <template v-if="props.showDimensions">绿色：离墙 · 棕色：组间净距<br>按家具外包占地测量，椅子为座席示意<br></template>
+      <template v-if="measureLinkActive">{{ measuredPair.length ? '再次点击开始新一次测量，Esc 退出测距' : linkPending ? '点击第二个物体或底图位置' : '点击第一个物体、墙边或底图位置' }}</template>
+    </div>
     <!-- 候选方案浮层锚点（2026-11-02 用户定稿）：排版面板的候选卡经 Teleport 落到画布右下角，随选随预览 -->
     <div v-if="mode === 'design'" id="layout-candidate-dock" data-testid="layout-candidate-dock" class="pointer-events-none absolute bottom-24 right-3 z-20 flex max-h-[50vh] w-64 flex-col gap-1.5 overflow-y-auto"></div>
     <!-- GEOM-016 泡泡图快捷工具栏：屏幕坐标跟随轮廓，不随画布缩放。 -->
@@ -2581,10 +2974,9 @@ function furnitureProduct(o: FurnitureObject) {
     />
     <!-- 选中通道浮动编辑卡：屏幕坐标系，不随画布缩放；编辑走 updateZoneChannels 同一入口 -->
     <div
-      v-if="selectedChannel && designZoneBounds"
+      v-if="selectedChannel && channelEditorActive && designZoneBounds"
       data-testid="channel-editor"
-      class="absolute z-20 w-64 select-text rounded-xl border border-line bg-white/95 shadow-panel px-3 py-2.5 text-[11px] text-[#5b5751]"
-      :style="channelEditorStyle"
+      class="absolute bottom-12 left-3 z-20 w-64 max-h-[60vh] select-text overflow-y-auto rounded-xl border border-line bg-white/95 shadow-panel px-3 py-2.5 text-[11px] text-[#5b5751]"
       @pointerdown.stop
     >
       <div class="flex items-center justify-between font-semibold">
@@ -2771,17 +3163,19 @@ function furnitureProduct(o: FurnitureObject) {
             :key="area.id"
             :data-obstacle-id="area.id"
             :data-testid="isEditableConstraint(area) ? 'design-constraint' : undefined"
-            :class="isEditableConstraint(area) ? isWindowArea(area) ? 'cursor-move' : 'pointer-events-auto cursor-move' : ''"
+            :class="measureLinkActive ? 'pointer-events-auto cursor-crosshair' : isEditableConstraint(area) ? isWindowArea(area) ? 'cursor-move' : 'pointer-events-auto cursor-move' : ''"
             :style="{ position: 'absolute', left: area.x + 'px', top: area.y + 'px', width: area.w + 'px', height: area.h + 'px' }"
-            @pointerdown.stop="isEditableConstraint(area) && onConstraintPointerDown(area, 'move', $event)"
+            @pointerdown.stop="onConstraintPointerDown(area, 'move', $event)"
           >
             <svg :viewBox="`0 0 ${area.w} ${area.h}`" width="100%" height="100%" style="overflow: visible">
               <template v-if="isWindowArea(area)">
                 <line :x1="windowAreaLine(area)[0][0] - area.x" :y1="windowAreaLine(area)[0][1] - area.y" :x2="windowAreaLine(area)[1][0] - area.x" :y2="windowAreaLine(area)[1][1] - area.y" stroke="transparent" :stroke-width="14 / store.zoom" style="pointer-events: stroke" />
-                <line data-testid="window-line" :x1="windowAreaLine(area)[0][0] - area.x" :y1="windowAreaLine(area)[0][1] - area.y" :x2="windowAreaLine(area)[1][0] - area.x" :y2="windowAreaLine(area)[1][1] - area.y" stroke="#4a7fbf" :stroke-width="(selectedConstraintId === area.id ? 4 : 3) / store.zoom" style="pointer-events: none" />
+                <line data-testid="window-line" :x1="windowAreaLine(area)[0][0] - area.x" :y1="windowAreaLine(area)[0][1] - area.y" :x2="windowAreaLine(area)[1][0] - area.x" :y2="windowAreaLine(area)[1][1] - area.y" :stroke="measurementHighlighted('obstacle', area.id) ? '#16a34a' : '#4a7fbf'" :stroke-width="(selectedConstraintId === area.id || measurementHighlighted('obstacle', area.id) ? 4 : 3) / store.zoom" style="pointer-events: none" />
+                <text data-testid="window-label" :x="(windowAreaLine(area)[0][0] + windowAreaLine(area)[1][0]) / 2 - area.x" :y="(windowAreaLine(area)[0][1] + windowAreaLine(area)[1][1]) / 2 - area.y - 6 / store.zoom" :font-size="11 / store.zoom" fill="#4a7fbf" font-weight="600" text-anchor="middle" style="pointer-events: none">窗</text>
                 <title>窗 · {{ Math.round(windowAreaLength(area)) }} mm</title>
               </template>
-              <polygon v-else :points="obstaclePoints(area)" :fill="area.label === '门洞净空' ? '#2586a022' : '#b44f4522'" :stroke="area.label === '门洞净空' ? '#2586a0' : '#b44f45'" :stroke-width="(selectedConstraintId === area.id ? 3 : 2) / store.zoom" stroke-dasharray="6 3" />
+              <polygon v-else :points="obstaclePoints(area)" :fill="area.label === '门洞净空' ? '#2586a022' : '#b44f4522'" :stroke="measurementHighlighted('obstacle', area.id) ? '#16a34a' : area.label === '门洞净空' ? '#2586a0' : '#b44f45'" :stroke-width="(selectedConstraintId === area.id || measurementHighlighted('obstacle', area.id) ? 3 : 2) / store.zoom" :stroke-dasharray="measurementHighlighted('obstacle', area.id) ? undefined : '6 3'" />
+              <text v-if="!isWindowArea(area)" x="4" y="14" :fill="area.label === '门洞净空' ? '#2586a0' : '#b44f45'" :font-size="11 / store.zoom" font-weight="600">{{ area.label }}</text>
               <template v-if="selectedConstraintId === area.id && isEditableConstraint(area)">
                 <rect
                   v-for="handle in constraintHandles(area)"
@@ -2814,10 +3208,10 @@ function furnitureProduct(o: FurnitureObject) {
               :data-rendered-border-style="selectedRegionId === region.regionId ? 'solid' : layoutRegionBorderStyle(region)"
               :fill="layoutRegionColor(region)"
               :fill-opacity="layoutRegionFillOpacity(region)"
-              :stroke="region.enabled ? layoutRegionBorderColor(region) : '#9aa39a'"
-              :stroke-opacity="layoutRegionBorderOpacity(region)"
-              :stroke-width="(selectedRegionId === region.regionId ? Math.max(3, layoutRegionBorderWidth(region) + 1) : layoutRegionBorderWidth(region)) / store.zoom"
-              :stroke-dasharray="selectedRegionId !== region.regionId && layoutRegionBorderStyle(region) === 'dashed' ? `${layoutRegionBorderWidth(region) * 3 / store.zoom} ${layoutRegionBorderWidth(region) * 2 / store.zoom}` : undefined"
+              :stroke="measurementHighlighted('region', region.regionId) ? '#16a34a' : region.enabled ? layoutRegionBorderColor(region) : '#9aa39a'"
+              :stroke-opacity="measurementHighlighted('region', region.regionId) ? 1 : layoutRegionBorderOpacity(region)"
+              :stroke-width="(selectedRegionId === region.regionId ? Math.max(3, layoutRegionBorderWidth(region) + 1) : measurementHighlighted('region', region.regionId) ? Math.max(3, layoutRegionBorderWidth(region)) : layoutRegionBorderWidth(region)) / store.zoom"
+              :stroke-dasharray="selectedRegionId !== region.regionId && !measurementHighlighted('region', region.regionId) && layoutRegionBorderStyle(region) === 'dashed' ? `${layoutRegionBorderWidth(region) * 3 / store.zoom} ${layoutRegionBorderWidth(region) * 2 / store.zoom}` : undefined"
               :class="sketchActive ? 'pointer-events-auto cursor-pointer' : 'pointer-events-auto cursor-move'"
               pointer-events="all"
               @pointerdown="onRegionPointerDown(region, $event)"
@@ -2866,8 +3260,8 @@ function furnitureProduct(o: FurnitureObject) {
                 :points="facilityRing(facility)!.map(pt => pt.join(',')).join(' ')"
                 :data-facility-id="facility.facilityId"
                 :fill="isOutletKind(facility.kind) ? FACILITY_COLORS[facility.kind] : FACILITY_COLORS[facility.kind] + '22'"
-                :stroke="isOutletKind(facility.kind) ? (selectedFacilityId === facility.facilityId ? '#1f2937' : '#fff') : FACILITY_COLORS[facility.kind]"
-                :stroke-width="(selectedFacilityId === facility.facilityId && !isOutletKind(facility.kind) ? 3 : 1.5) / store.zoom"
+                :stroke="measurementHighlighted('facility', facility.facilityId) ? '#16a34a' : isOutletKind(facility.kind) ? (selectedFacilityId === facility.facilityId ? '#1f2937' : '#fff') : FACILITY_COLORS[facility.kind]"
+                :stroke-width="(selectedFacilityId === facility.facilityId || measurementHighlighted('facility', facility.facilityId) ? 3 : 1.5) / store.zoom"
                 :stroke-dasharray="isOutletKind(facility.kind) ? undefined : `${6 / store.zoom} ${3 / store.zoom}`"
                 class="pointer-events-auto cursor-move"
                 @pointerdown.stop="onFacilityPointerDown(facility, $event)"
@@ -2875,15 +3269,15 @@ function furnitureProduct(o: FurnitureObject) {
             </template>
             <template v-else-if="facility.shape === 'polyline'">
               <polyline :points="facilityPoints(facility).map(pt => pt.join(',')).join(' ')" fill="none" stroke="transparent" :stroke-width="14 / store.zoom" class="pointer-events-auto cursor-move" :data-facility-id="facility.facilityId" @pointerdown.stop="onFacilityPointerDown(facility, $event)" />
-              <polyline :points="facilityPoints(facility).map(pt => pt.join(',')).join(' ')" fill="none" :stroke="FACILITY_COLORS[facility.kind]" :stroke-width="(selectedFacilityId === facility.facilityId ? 8 : 5) / store.zoom" stroke-linecap="round" class="pointer-events-none" />
+              <polyline :points="facilityPoints(facility).map(pt => pt.join(',')).join(' ')" fill="none" :stroke="measurementHighlighted('facility', facility.facilityId) ? '#16a34a' : FACILITY_COLORS[facility.kind]" :stroke-width="(selectedFacilityId === facility.facilityId || measurementHighlighted('facility', facility.facilityId) ? 8 : 5) / store.zoom" stroke-linecap="round" class="pointer-events-none" />
             </template>
             <template v-else-if="facilityRing(facility)">
               <polygon
                 :points="facilityRing(facility)!.map(pt => pt.join(',')).join(' ')"
                 :data-facility-id="facility.facilityId"
                 :fill="FACILITY_COLORS[facility.kind]"
-                :stroke="selectedFacilityId === facility.facilityId ? '#1f2937' : '#fff'"
-                :stroke-width="1.5 / store.zoom"
+                :stroke="measurementHighlighted('facility', facility.facilityId) ? '#16a34a' : selectedFacilityId === facility.facilityId ? '#1f2937' : '#fff'"
+                :stroke-width="(measurementHighlighted('facility', facility.facilityId) ? 3 : 1.5) / store.zoom"
                 class="pointer-events-auto cursor-move"
                 @pointerdown.stop="onFacilityPointerDown(facility, $event)"
               />
@@ -2918,7 +3312,7 @@ function furnitureProduct(o: FurnitureObject) {
             @pointerdown.stop="onChannelPointerDown(entry.channel, $event)"
           >
             <!-- 选中后显示宽度拖柄（恒定屏幕尺寸，挂在最大分段上） -->
-            <template v-if="!props.readOnly && entry.primary && selectedChannelId === entry.channel.id">
+            <template v-if="!props.readOnly && entry.primary && channelEditorActive && selectedChannelId === entry.channel.id">
               <div
                 v-for="edge in (['min', 'max'] as const)"
                 :key="edge"
@@ -2981,7 +3375,7 @@ function furnitureProduct(o: FurnitureObject) {
           :title="`${f.label || furnitureProduct(f)?.name || '家具'} · ${Math.round(f.w)} × ${Math.round(f.h)} mm${productMatchState(f.id) === 'unavailable' ? ' · ' + productMatchById.get(f.id)?.reason : ''}`"
           :class="[
             productMatchActive ? 'cursor-pointer' : 'cursor-move',
-            selectedFurnitureIds.includes(f.id) && !productMatchActive ? 'ring-[3px] ring-accent/30 z-10' : '',
+            (selectedFurnitureIds.includes(f.id) && !productMatchActive) || measurementHighlighted('furniture', f.id) ? 'z-10' : '',
             productMatchState(f.id) === 'match' || productMatchState(f.id) === 'selected' ? 'ring-[3px] ring-[#36836b] bg-[#eef7f2]/40 z-10' : '',
             productMatchState(f.id) === 'unavailable' ? 'ring-[3px] ring-[#9a642c] bg-[#fbf5ec]/50 z-10' : '',
             productMatchActive ? productMatchState(f.id) === 'muted' ? 'opacity-30' : 'opacity-100' : mode === 'overview' ? 'opacity-50' : 'opacity-100',
@@ -2993,8 +3387,9 @@ function furnitureProduct(o: FurnitureObject) {
           <OfficeCanvasFurniturePreview v-if="officeFurnitureTemplateId(f, furnitureProduct(f))"
             :template-id="officeFurnitureTemplateId(f, furnitureProduct(f))!" :width-mm="f.w" :depth-mm="f.h"
             :wing-width-mm="f.wingWidthMm" :show-seat="officeFurnitureShowsSeat(f)"
-            :selected="selectedFurnitureIds.includes(f.id)" :product-selected="hasSelectedProduct(f)" :stroke-scale="1 / store.zoom" />
-          <div v-else class="h-full w-full border border-[#78736d] flex items-center justify-center text-[10px]" :class="hasSelectedProduct(f) ? 'bg-accent-tint' : 'bg-white/90'">{{ f.label || furnitureProduct(f)?.name || '家具' }}</div>
+            :selected="selectedFurnitureIds.includes(f.id) || measurementHighlighted('furniture', f.id)" :product-selected="hasSelectedProduct(f)" :highlight-color="measurementHighlighted('furniture', f.id) ? '#16a34a' : undefined" :stroke-scale="1 / store.zoom" />
+          <div v-else class="h-full w-full border flex items-center justify-center text-[10px]"
+            :class="[hasSelectedProduct(f) ? 'bg-accent-tint' : 'bg-white/90', measurementHighlighted('furniture', f.id) ? 'border-green-600' : selectedFurnitureIds.includes(f.id) && !productMatchActive ? 'border-[#306fcb]' : 'border-[#78736d]']">{{ f.label || furnitureProduct(f)?.name || '家具' }}</div>
         </div>
       </div>
 
@@ -3003,32 +3398,41 @@ function furnitureProduct(o: FurnitureObject) {
           <div v-if="chairActivityRect(previewDragItem(item), activePreview.seatClearanceMm)" :style="{ position: 'absolute', left: chairActivityRect(previewDragItem(item), activePreview.seatClearanceMm)?.x + 'px', top: chairActivityRect(previewDragItem(item), activePreview.seatClearanceMm)?.y + 'px', width: chairActivityRect(previewDragItem(item), activePreview.seatClearanceMm)?.w + 'px', height: chairActivityRect(previewDragItem(item), activePreview.seatClearanceMm)?.h + 'px', border: `${1 / store.zoom}px dotted var(--color-accent)`, opacity: 0.35 }" />
         </template>
         <div v-for="item in activePreview.furniture" :key="item.id" :data-preview-id="item.id"
-          :data-overlap="overlappingIds.has(item.id) || undefined" :data-overlap-focused="focusedOverlapIds.has(item.id) || undefined" class="absolute opacity-50"
-          :class="tool === 'select' ? 'pointer-events-auto cursor-move' : 'pointer-events-none'"
-          :style="{ ...furnitureStyle(previewDragItem(item)), outline: overlapOutline(item.id) || `${1.5 / store.zoom}px dashed ${drag?.mode === 'preview-furniture' && drag.id === item.id && moveProblem ? '#c45c4c' : 'var(--color-accent)'}` }"
+          :data-overlap="overlappingIds.has(item.id) || undefined" :data-overlap-focused="focusedOverlapIds.has(item.id) || undefined" class="absolute"
+          :class="[measurementHighlighted('furniture', item.id) ? 'opacity-100' : 'opacity-50', tool === 'select' ? 'pointer-events-auto cursor-move' : 'pointer-events-none']"
+          :style="{ ...furnitureStyle(previewDragItem(item)), outline: measurementHighlighted('furniture', item.id) ? undefined : overlapOutline(item.id) || `${1.5 / store.zoom}px dashed ${drag?.mode === 'preview-furniture' && drag.id === item.id && moveProblem ? '#c45c4c' : 'var(--color-accent)'}` }"
           @pointerdown.stop="onPreviewPointerDown(item, $event)">
-          <OfficeCanvasFurniturePreview :template-id="officeFurnitureTemplateId(item)!" :width-mm="item.w" :depth-mm="item.h" :wing-width-mm="item.wingWidthMm" :stroke-scale="1 / store.zoom" :show-seat="officeFurnitureShowsSeat(item)" />
+          <OfficeCanvasFurniturePreview :template-id="officeFurnitureTemplateId(item)!" :width-mm="item.w" :depth-mm="item.h" :wing-width-mm="item.wingWidthMm" :selected="measurementHighlighted('furniture', item.id)" :highlight-color="measurementHighlighted('furniture', item.id) ? '#16a34a' : undefined" :stroke-scale="1 / store.zoom" :show-seat="officeFurnitureShowsSeat(item)" />
         </div>
       </div>
 
-      <div v-if="activeReference" class="absolute inset-0 pointer-events-none" data-testid="reference-canvas-layer">
-        <div class="absolute inset-0 pointer-events-auto" :class="tool === 'pan' ? 'cursor-grab' : 'cursor-default'" @pointerdown.stop="onPointerDown" />
+      <div v-if="visibleReference" class="absolute inset-0 pointer-events-none" data-testid="reference-canvas-layer" :data-reference-readonly="referenceReadonly ? 'true' : undefined">
+        <div v-if="activeReference" class="absolute inset-0 pointer-events-auto" :class="activeReference.placement ? 'cursor-crosshair' : tool === 'pan' ? 'cursor-grab' : 'cursor-default'" @pointerdown.stop="onPointerDown" />
         <button v-for="{ item, index, mark } in referenceFurnitureItems" :key="item.id" type="button"
           :data-reference-index="index" :data-reference-confidence="mark.confidence" :aria-label="item.label"
           :data-reference-overlap="referenceOverlappingIds.has(item.id) || undefined"
           :data-reference-outside="referenceOutsideIds.has(item.id) || undefined"
-          :aria-pressed="activeReference.selected === index"
-          class="pointer-events-auto cursor-move border-0 p-0" :class="activeReference.selected === index ? 'bg-green-100/70' : mark.confidence === 'low' ? 'bg-amber-100/70 opacity-80' : 'bg-transparent'"
+          :aria-pressed="activeReference?.selected === index"
+          class="pointer-events-auto border-0 p-0" :class="[activeReference?.selected === index ? 'bg-green-100/70' : mark.confidence === 'low' ? 'bg-amber-100/70 opacity-80' : 'bg-transparent', referenceReadonly ? 'cursor-crosshair' : 'cursor-move']"
           :style="{ ...furnitureStyle(dragFurnitureItem(item)), outline: referenceOutline(item.id) }" @pointerdown.stop="onReferencePointerDown(index, $event)"
-          @contextmenu.prevent.stop="onReferenceContextMenu(index, $event)"
-          @click="$event.detail === 0 && (activeReference.selected = index)">
-          <OfficeCanvasFurniturePreview :template-id="item.furnitureTemplateId!" :width-mm="item.w" :depth-mm="item.h" :stroke-scale="1 / store.zoom" :show-seat="false" :selected="activeReference.selected === index" />
+          @contextmenu.prevent.stop="!referenceReadonly && onReferenceContextMenu(index, $event)"
+          @click="activeReference && $event.detail === 0 && !activeReference.placement && (activeReference.selected = index)">
+          <OfficeCanvasFurniturePreview :template-id="item.furnitureTemplateId!" :width-mm="item.w" :depth-mm="item.h" :stroke-scale="1 / store.zoom" :show-seat="false" :selected="activeReference?.selected === index || measurementHighlighted('furniture', item.id)" :highlight-color="measurementHighlighted('furniture', item.id) ? '#16a34a' : undefined" />
         </button>
       </div>
 
-      <div v-if="visiblePlacement" data-testid="furniture-placement-preview" class="absolute pointer-events-none opacity-60"
-        :data-valid="!visiblePlacementInvalid" :style="{ ...furnitureStyle(visiblePlacement), outline: `${2 / store.zoom}px dashed ${visiblePlacementInvalid ? '#c45c4c' : 'var(--color-accent)'}` }">
-        <OfficeCanvasFurniturePreview :template-id="officeFurnitureTemplateId(visiblePlacement)!" :width-mm="visiblePlacement.w" :depth-mm="visiblePlacement.h" :stroke-scale="1 / store.zoom" />
+      <!-- 测距墙边高亮：点中的墙边贴合墙线画绿色描边 -->
+      <svg v-if="mode === 'design' && designZone && measuredWallEdges.length" :width="worldBounds.width" :height="worldBounds.height" class="absolute inset-0 pointer-events-none overflow-visible" data-testid="measure-wall-highlight">
+        <line v-for="edge in measuredWallEdges" :key="edge.id" :x1="edge.a[0]" :y1="edge.a[1]" :x2="edge.b[0]" :y2="edge.b[1]" stroke="#16a34a" :stroke-width="4 / store.zoom" stroke-linecap="round" />
+      </svg>
+      <OfficeCanvasMeasureLinks v-if="mode === 'design' && designZone && (measuredPair.length || linkPending)"
+        :zone="designZone" :furniture="measurementFurniture" :facilities="displayedFacilities" :obstacles="displayedDesignObstacles"
+        :regions="displayedRegions" :channels="measureChannels" :links="measuredPair" :pending="linkPending" :hover="measureHover" :removable="false"
+        :zoom="store.zoom" :view-rotation="viewRotation" :world="worldBounds" />
+
+      <div v-if="visiblePlacement" :data-testid="referencePlacement ? 'reference-placement-preview' : 'furniture-placement-preview'" class="absolute pointer-events-none opacity-60"
+        :data-valid="!visiblePlacementInvalid" :style="{ ...furnitureStyle(visiblePlacement), outline: referencePlacement && !visiblePlacementInvalid ? undefined : `${2 / store.zoom}px dashed ${visiblePlacementInvalid ? '#c45c4c' : 'var(--color-accent)'}` }">
+        <OfficeCanvasFurniturePreview :template-id="officeFurnitureTemplateId(visiblePlacement)!" :width-mm="visiblePlacement.w" :depth-mm="visiblePlacement.h" :stroke-scale="1 / store.zoom" :show-seat="referencePlacement ? false : undefined" />
       </div>
       <template v-if="mode === 'design'">
         <div v-if="activeSnapGuides.x !== null" data-testid="snap-guide-x" class="absolute pointer-events-none" :style="{ left: activeSnapGuides.x + 'px', top: worldBounds.minY + 'px', height: (worldBounds.maxY - worldBounds.minY) + 'px', width: '0px', borderLeft: `${1.5 / store.zoom}px dashed var(--color-accent)`, opacity: 0.7 }" />
@@ -3091,12 +3495,69 @@ function furnitureProduct(o: FurnitureObject) {
           ]"
           :style="furnitureStatusBadgeStyle(entry)" :data-furniture-id="entry.item.id"
           :data-testid="entry.badge ? 'furniture-group-badge-' + entry.item.id : 'furniture-selection-badge-' + entry.item.id"
-          :title="entry.selected ? '已选品' : '未选品'">
+          :title="[entry.role, entry.selected ? '已选品' : '未选品'].filter(Boolean).join(' · ')">
           <span v-if="entry.badge && entry.selected" class="text-[0.8em]">{{ '✓ ' }}</span>
           <span>{{ entry.badge || '✓' }}</span>
         </span>
       </div>
     </div>
+
+    <div v-if="growthHandles.length" class="pointer-events-none absolute inset-0 z-[12]" data-testid="manual-growth-handles">
+      <div class="absolute inset-0" :style="{ transform: `translate(${store.panX}px, ${store.panY}px)` }">
+        <button v-for="handle in growthHandles" :key="handle.key" type="button"
+          class="pointer-events-auto absolute flex h-6 w-6 items-center justify-center rounded-full border border-white bg-accent text-base font-bold leading-none text-white shadow-panel hover:scale-110"
+          :style="{ left: handle.screen.x + 'px', top: handle.screen.y + 'px', transform: 'translate(-50%, -50%)' }"
+          data-testid="manual-growth-handle" :data-growth-key="handle.key"
+          :title="growthHandleTitle(handle)"
+          :aria-label="'扩展家具 ' + handle.key"
+          @pointerdown.stop @click.stop="activateGrowthHandle(handle, $event)" @contextmenu.prevent.stop="openGrowthEditor(handle, $event)">+</button>
+      </div>
+    </div>
+    <form v-if="growthEditor" class="absolute z-[24] w-56 rounded-lg border border-line bg-white p-3 text-xs shadow-panel"
+      :style="growthEditorStyle" data-testid="manual-growth-editor" @pointerdown.stop @contextmenu.stop @wheel.stop @submit.prevent="submitGrowthEditor" @keydown.esc.stop.prevent="cancelManualGrowth">
+      <div v-if="!growthEditor.combinations.length && !growthEditor.growthTypes.length" class="font-semibold text-[#4f493f]">批量扩展</div>
+      <fieldset v-if="growthEditor.growthTypes.length" class="mt-2" aria-label="添加桌型">
+        <div class="grid grid-cols-2 gap-1 rounded bg-accent-tint p-1">
+          <label class="cursor-pointer rounded px-2 py-1 text-center has-checked:bg-accent has-checked:font-semibold has-checked:text-white"
+            :class="{ 'cursor-not-allowed opacity-40': !growthEditor.growthTypes.includes('straight') }">
+            <input v-model="growthEditor.growthType" class="sr-only" type="radio" value="straight" data-testid="manual-growth-straight"
+              :disabled="!growthEditor.growthTypes.includes('straight')">
+            直线对桌
+          </label>
+          <label class="cursor-pointer rounded px-2 py-1 text-center has-checked:bg-accent has-checked:font-semibold has-checked:text-white"
+            :class="{ 'cursor-not-allowed opacity-40': !growthEditor.growthTypes.includes('y') }">
+            <input v-model="growthEditor.growthType" class="sr-only" type="radio" value="y" data-testid="manual-growth-y"
+              :disabled="!growthEditor.growthTypes.includes('y')">
+            Y 型桌
+          </label>
+        </div>
+      </fieldset>
+      <fieldset v-if="growthEditor.combinations.length" class="mt-2" aria-label="组合方式">
+        <div class="grid grid-cols-2 gap-1 rounded bg-accent-tint p-1">
+          <label class="cursor-pointer rounded px-2 py-1 text-center has-checked:bg-accent has-checked:font-semibold has-checked:text-white"
+            :class="{ 'cursor-not-allowed opacity-40': !growthEditor.combinations.includes('mirror') }">
+            <input v-model="growthEditor.combination" class="sr-only" type="radio" value="mirror" data-testid="manual-growth-mirror"
+              :disabled="!growthEditor.combinations.includes('mirror')">
+            镜像组合
+          </label>
+          <label class="cursor-pointer rounded px-2 py-1 text-center has-checked:bg-accent has-checked:font-semibold has-checked:text-white"
+            :class="{ 'cursor-not-allowed opacity-40': !growthEditor.combinations.includes('same') }">
+            <input v-model="growthEditor.combination" class="sr-only" type="radio" value="same" data-testid="manual-growth-same"
+              :disabled="!growthEditor.combinations.includes('same')">
+            同向组合
+          </label>
+        </div>
+      </fieldset>
+      <div class="mt-3 flex items-center gap-2">
+        <label class="flex min-w-0 flex-1 items-center gap-2">数量
+          <input v-model.number="growthEditor.count" autofocus type="number" min="1" :max="growthEditor.handle.maxCount || 50" step="1"
+            class="min-w-0 flex-1 rounded border border-line px-2 py-1" data-testid="manual-growth-count" aria-label="新增数量"
+            @keydown.esc.stop.prevent="cancelManualGrowth">
+        </label>
+        <button type="button" class="shrink-0 rounded px-2 py-1 hover:bg-[#f3efe9]" :disabled="growthBusy" @click="cancelManualGrowth">取消</button>
+        <button type="submit" class="shrink-0 rounded bg-accent px-3 py-1 font-semibold text-white disabled:opacity-50" :disabled="growthBusy" data-testid="manual-growth-submit">{{ growthBusy ? '等待确认…' : '新增' }}</button>
+      </div>
+    </form>
 
     <div class="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-1.5">
       <div v-if="placing || channelPlacing || selectedFurnitureItems.length || selectedReference" class="flex flex-wrap items-start gap-1.5">
@@ -3115,6 +3576,7 @@ function furnitureProduct(o: FurnitureObject) {
             <form v-if="!selectedReference" class="flex flex-none select-text items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
               旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="家具旋转角度（度，顺时针为正）" class="w-14 rounded border border-line px-1 py-0.5 text-xs" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotateSelection(true)" @keydown.esc.prevent="discardRotatePreview" @blur="commitRotateSelection()"><span>°</span>
             </form>
+            <button v-if="canSetManualMain" type="button" class="flex-none rounded-lg px-2 py-1 text-xs text-[#4a7a46] hover:bg-[#f3efe9]" data-testid="set-manual-main" @click.stop="setSelectedManualMain">设为主桌</button>
             <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="复制选中模块；也可 Ctrl/Cmd+C 后 Ctrl/Cmd+V" data-testid="duplicate-selection" @click.stop="duplicateSelection">复制</button>
             <button class="flex-none rounded-lg px-2 py-1 text-xs text-red-600 hover:bg-red-50" title="Delete / Backspace" @click.stop="deleteSelection">删除选中模块</button>
           </template>
@@ -3146,7 +3608,7 @@ function furnitureProduct(o: FurnitureObject) {
       class="absolute bottom-3 left-3 z-20 rounded-lg border border-line bg-white/95 px-2.5 py-2 text-[11px] text-[#4f493f] shadow-panel hover:bg-accent-tint"
       data-testid="layout-region-hidden-toggle"
       @pointerdown.stop
-      @click="selectedRegionId = hiddenRegions[0]?.regionId || null"
+      @click="hiddenRegions[0] && selectRegionFromList(hiddenRegions[0])"
     >显示隐藏的泡泡图（{{ hiddenRegions.length }}）</button>
     <!-- 仅在选中泡泡图时显示管理面板；建筑/设施编辑卡优先，避免浮层互相遮挡。 -->
     <div v-if="mode === 'design' && selectedRegion && !selectedFacility && !selectedConstraintArea" class="pointer-events-none absolute bottom-3 left-3 z-20">
@@ -3155,10 +3617,10 @@ function furnitureProduct(o: FurnitureObject) {
           <span>泡泡图 · {{ designRegions.length }}</span>
           <div class="flex items-center gap-2">
             <span v-if="designRegions.some(region => region.enabled)" class="text-[9px] font-normal text-[#4a7a46]">已启用 {{ designRegions.filter(region => region.enabled).length }} 个</span>
-            <button class="font-normal text-muted hover:text-[#4f493f]" data-testid="layout-region-panel-close" aria-label="关闭泡泡图面板" @click="selectedRegionId = null; regionEditPreview = null"><AppIcon name="close" size="3.5" /></button>
+            <button class="font-normal text-muted hover:text-[#4f493f]" data-testid="layout-region-panel-close" aria-label="关闭泡泡图面板" @click="selectedRegionIds = []; regionEditPreview = null"><AppIcon name="close" size="3.5" /></button>
           </div>
         </div>
-        <div v-for="region in displayedRegions" :key="region.regionId" :data-region-id="region.regionId" class="mt-2 cursor-pointer border p-2" :class="selectedRegionId === region.regionId ? 'border-[#589153]' : 'border-line'" @click="selectedRegionId = region.regionId">
+        <div v-for="region in displayedRegions" :key="region.regionId" :data-region-id="region.regionId" class="mt-2 cursor-pointer border p-2" :class="selectedRegionId === region.regionId ? 'border-[#589153]' : 'border-line'" @click="selectRegionFromList(region)">
           <div class="flex items-center gap-1.5">
             <input
               :value="region.name"

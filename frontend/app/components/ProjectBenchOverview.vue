@@ -1,61 +1,188 @@
 <script setup lang="ts">
+import type { ZoneObject } from '~/types/office'
 import type { ProjectBudget, ProjectReferenceImage, WorkspaceProject } from '~/types/workspace'
+import type { RoomSchemeState } from '~/types/productScheme'
 import projectReferenceCover from '~/assets/project-reference-cover.png'
+import floorPlanPlaceholder from '~/assets/floor-plan-placeholder.svg'
 import { drawingMatchesPlan } from '~/utils/drawingContext'
 import { projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
+import { ZONE_TYPES } from '~/utils/sample'
 
 const props = defineProps<{ project: WorkspaceProject; floorId: string }>()
 const store = useOfficeStore()
-const showRequirements = ref(false)
+const router = useRouter()
+const officeApi = useOfficeApi()
 const loadedBudget = ref<ProjectBudget>()
 const { storageScope, user } = useAuth()
 const budgetApi = useWorkspaceApi()
-const pricingRevision = ref(0)
 const workspace = useWorkspaceStore()
-const referenceSaveError = ref('')
+const referenceSaver = useFloorReferenceSaver()
+const pricingRevision = ref(0)
 
 /** 仅具有项目 EDIT 权限的成员可上传/删除楼层参考图，只读成员不显示编辑入口。 */
 const canEditProject = computed(() => !props.project.auditView && (!authEnabled || user.value?.role === 'DEALER'
   || projectPermissionsFor(props.project, user.value?.userId).includes('EDIT')))
 
+/** 项目参考图：优先显示后端 uploads/project-cover 按项目 ID 保存的上传图，没有时显示默认参考图。 */
+const referenceImageInput = ref<HTMLInputElement | null>(null)
+const uploadedReferenceImageUrl = ref('')
+const referenceImageError = ref('')
+const referenceImageSrc = computed(() => uploadedReferenceImageUrl.value || projectReferenceCover)
+let referenceImageLoadToken = 0
+
+function referenceImageUploadError(cause: unknown) {
+  const message = (cause as { data?: { message?: string } } | null)?.data?.message
+  if (message) return message
+  return cause instanceof Error && cause.message ? cause.message : '参考图保存失败，请稍后重试'
+}
+
+function chooseReferenceImage() {
+  if (!canEditProject.value) return
+  referenceImageError.value = ''
+  referenceImageInput.value?.click()
+}
+
+async function onReferenceImageSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !/\.(png|jpe?g)$/i.test(file.name) || !['image/png', 'image/jpeg'].includes(file.type)) {
+    if (file) referenceImageError.value = '仅支持上传 JPG、PNG 格式的图片'
+    return
+  }
+  const projectId = props.project.projectId
+  const token = ++referenceImageLoadToken
+  referenceImageError.value = ''
+  try {
+    await officeApi.uploadProjectReferenceImage(projectId, file)
+    if (props.project.projectId !== projectId || token !== referenceImageLoadToken) return
+    const url = URL.createObjectURL(file)
+    if (uploadedReferenceImageUrl.value) URL.revokeObjectURL(uploadedReferenceImageUrl.value)
+    uploadedReferenceImageUrl.value = url
+  } catch (cause) {
+    if (props.project.projectId === projectId && token === referenceImageLoadToken) {
+      referenceImageError.value = referenceImageUploadError(cause)
+    }
+  }
+}
+
+watch([() => props.project.projectId, storageScope], async ([projectId], _, onCleanup) => {
+  let active = true
+  let blobUrl = ''
+  const token = ++referenceImageLoadToken
+  if (uploadedReferenceImageUrl.value) {
+    URL.revokeObjectURL(uploadedReferenceImageUrl.value)
+    uploadedReferenceImageUrl.value = ''
+  }
+  referenceImageError.value = ''
+  onCleanup(() => {
+    active = false
+    if (blobUrl) URL.revokeObjectURL(blobUrl)
+  })
+  try {
+    const blob = await officeApi.getProjectReferenceImage(projectId)
+    if (!active || token !== referenceImageLoadToken) return
+    blobUrl = URL.createObjectURL(blob)
+    uploadedReferenceImageUrl.value = blobUrl
+  } catch (cause) {
+    if (!active || token !== referenceImageLoadToken) return
+    const error = cause as { status?: number; statusCode?: number; response?: { status?: number } }
+    const status = error?.response?.status ?? error?.statusCode ?? error?.status
+    // 只有明确不存在上传图时静默回退；读取失败须与无图片状态区分。
+    if (status !== 404) referenceImageError.value = '项目参考图读取失败，请稍后重试'
+  }
+}, { immediate: true })
+
+onBeforeUnmount(() => {
+  if (uploadedReferenceImageUrl.value) {
+    URL.revokeObjectURL(uploadedReferenceImageUrl.value)
+    uploadedReferenceImageUrl.value = ''
+  }
+})
+const documentManualFloor = computed(() => workspace.currentFloor?.spaceMode === 'DOCUMENT_MANUAL')
+const upload = useFloorDrawingUpload({
+  canEdit: canEditProject,
+  auditView: computed(() => props.project.auditView === true),
+  autoRecognize: true,
+  autoApplyRecognition: true,
+  uploadBlocked: documentManualFloor,
+})
+
+/** 总览内容区均可接收图纸文件；进入子元素时累计层级，避免提示层在元素间移动时闪烁。 */
+const floorDrawingDragActive = ref(false)
+let floorDrawingDragDepth = 0
+
+function hasDraggedFiles(event: DragEvent) {
+  return Array.from(event.dataTransfer?.types ?? []).includes('Files')
+}
+
+function resetFloorDrawingDrag() {
+  floorDrawingDragDepth = 0
+  floorDrawingDragActive.value = false
+}
+
+function onFloorDrawingDragEnter(event: DragEvent) {
+  if (!hasDraggedFiles(event) || !canEditProject.value || upload.busy) return
+  event.preventDefault()
+  floorDrawingDragDepth += 1
+  floorDrawingDragActive.value = true
+}
+
+function onFloorDrawingDragOver(event: DragEvent) {
+  if (!hasDraggedFiles(event)) return
+  // 即使只读或忙碌也阻止浏览器直接打开文件，但不提供上传反馈。
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = canEditProject.value && !upload.busy ? 'copy' : 'none'
+}
+
+function onFloorDrawingDragLeave() {
+  if (!floorDrawingDragDepth) return
+  floorDrawingDragDepth -= 1
+  if (!floorDrawingDragDepth) floorDrawingDragActive.value = false
+}
+
+function onFloorDrawingDrop(event: DragEvent) {
+  resetFloorDrawingDrag()
+  // 按钮自身的上传面板已经处理过的 drop 不再冒泡重复上传。
+  if (event.defaultPrevented || !hasDraggedFiles(event)) return
+  event.preventDefault()
+  if (!canEditProject.value || upload.busy) return
+  void upload.onDrop(event)
+}
+
+watch([() => props.project.projectId, () => props.floorId, storageScope], resetFloorDrawingDrag)
+
+/** 当前楼层已有图纸，或识别成功后，上传按钮改为展示正在使用的图纸名称。 */
+const currentDrawingName = computed(() => upload.currentFile?.name
+  || (upload.recognitionResult && !upload.hasRunningResult && upload.recognitionResult.status !== 'failed'
+    ? upload.recognitionResult.sourceName || '' : ''))
+
 /** 楼层级参考图：按当前项目与楼层区分，整体替换保存，成功后回写工作区缓存。 */
 const floorReferences = computed(() => props.project.floors.find(floor => floor.floorId === props.floorId)?.referenceImages ?? [])
+const referenceSaving = computed(() => referenceSaver.isSaving(props.project.projectId, props.floorId))
+const referenceSaveError = computed(() => referenceSaver.errorFor(props.project.projectId, props.floorId))
 
-/** 各楼层保存请求的单调序号：同一楼层连续保存时仅最后一次响应生效，避免乱序覆盖。 */
-const referenceSaveSeq = new Map<string, number>()
-
-/** 保存中的楼层 key：上一次保存返回前禁用编辑入口，保证同一楼层的保存按顺序到达后端。 */
-const referenceSavingKeys = reactive(new Set<string>())
-const referenceSaving = computed(() => referenceSavingKeys.has(`${props.project.projectId}/${props.floorId}`))
-
-async function saveFloorReferences(images: ProjectReferenceImage[]) {
+function addFloorReferences(images: ProjectReferenceImage[]) {
   if (!canEditProject.value) return
-  // 请求前固定 ID：响应可能到达时已切换楼层，结果仍属于发起时的项目与楼层。
-  const projectId = props.project.projectId
-  const floorId = props.floorId
-  const key = `${projectId}/${floorId}`
-  // 串行保存：上一次保存未返回前不再发新请求，避免旧请求晚到覆盖服务器新列表。
-  if (referenceSavingKeys.has(key)) return
-  const seq = (referenceSaveSeq.get(key) ?? 0) + 1
-  referenceSaveSeq.set(key, seq)
-  referenceSaveError.value = ''
-  referenceSavingKeys.add(key)
-  try {
-    const floor = await budgetApi.updateFloorReferences(projectId, floorId, images)
-    if (referenceSaveSeq.get(key) !== seq) return
-    const target = workspace.projects
-      .find(project => project.projectId === projectId)?.floors
-      .find(item => item.floorId === floorId)
-    if (target) target.referenceImages = floor.referenceImages
-  } catch (cause) {
-    if (referenceSaveSeq.get(key) !== seq || props.floorId !== floorId) return
-    referenceSaveError.value = cause instanceof Error ? cause.message : '楼层参考图保存失败'
-  } finally {
-    referenceSavingKeys.delete(key)
-  }
+  void referenceSaver.addFloorReferences(props.project.projectId, props.floorId, images)
+}
+
+function removeFloorReference(url: string) {
+  if (!canEditProject.value) return
+  void referenceSaver.removeFloorReference(props.project.projectId, props.floorId, url)
+}
+
+function keepOnlyFloorReference(url: string) {
+  if (!canEditProject.value) return
+  void referenceSaver.keepOnlyFloorReference(props.project.projectId, props.floorId, url)
+}
+
+function replaceFloorReferences(images: ProjectReferenceImage[]) {
+  if (!canEditProject.value) return
+  void referenceSaver.saveFloorReferences(props.project.projectId, props.floorId, images)
 }
 
 watch([() => props.project.projectId, storageScope, pricingRevision], async ([projectId], _, onCleanup) => {
@@ -70,6 +197,96 @@ watch([() => props.project.projectId, storageScope, pricingRevision], async ([pr
 }, { immediate: true })
 
 const floors = computed(() => [...props.project.floors].sort((a, b) => a.sortOrder - b.sortOrder))
+
+/** 楼层名称行内编辑与新增楼层状态。 */
+const addingFloor = ref(false)
+const editingFloorId = ref('')
+const editingFloorName = ref('')
+const editingFloorOriginal = ref('')
+const savingFloorName = ref(false)
+const floorActionError = ref('')
+const floorNameInput = ref<HTMLInputElement | HTMLInputElement[] | null>(null)
+
+watch(() => props.project.projectId, () => {
+  editingFloorId.value = ''
+  floorActionError.value = ''
+})
+
+function focusFloorNameInput(select = false) {
+  const input = Array.isArray(floorNameInput.value) ? floorNameInput.value[0] : floorNameInput.value
+  input?.focus()
+  if (select) input?.select()
+}
+
+/** 生成不与现有楼层重名的默认名称，如已存在 3F 则顺延。 */
+function nextFloorName() {
+  const existing = new Set(floors.value.map(floor => floor.floorName.trim().toLowerCase()))
+  let index = floors.value.length + 1
+  let name = `${index}F`
+  while (existing.has(name.toLowerCase())) {
+    index += 1
+    name = `${index}F`
+  }
+  return name
+}
+
+async function addFloor() {
+  if (!canEditProject.value || addingFloor.value) return
+  const projectId = props.project.projectId
+  floorActionError.value = ''
+  addingFloor.value = true
+  try {
+    const floor = await workspace.createFloor(projectId, nextFloorName())
+    if (props.project.projectId !== projectId) return
+    startFloorRename(floor)
+  } catch (cause) {
+    if (props.project.projectId !== projectId) return
+    floorActionError.value = cause instanceof Error ? cause.message : '新增楼层失败'
+  } finally {
+    addingFloor.value = false
+  }
+}
+
+function startFloorRename(floor: { floorId: string; floorName: string }) {
+  if (!canEditProject.value || savingFloorName.value) return
+  floorActionError.value = ''
+  editingFloorId.value = floor.floorId
+  editingFloorName.value = floor.floorName
+  editingFloorOriginal.value = floor.floorName
+  nextTick(() => focusFloorNameInput(true))
+}
+
+function cancelFloorRename() {
+  if (!savingFloorName.value) editingFloorId.value = ''
+}
+
+async function saveFloorName() {
+  if (!editingFloorId.value || savingFloorName.value) return
+  const projectId = props.project.projectId
+  const floorId = editingFloorId.value
+  const name = editingFloorName.value.trim()
+  if (!name) {
+    floorActionError.value = '楼层名称不能为空'
+    nextTick(() => focusFloorNameInput())
+    return
+  }
+  if (name === editingFloorOriginal.value) {
+    editingFloorId.value = ''
+    return
+  }
+  savingFloorName.value = true
+  floorActionError.value = ''
+  try {
+    await workspace.updateFloorName(projectId, floorId, name)
+    if (editingFloorId.value === floorId) editingFloorId.value = ''
+  } catch (cause) {
+    if (props.project.projectId !== projectId) return
+    floorActionError.value = cause instanceof Error ? cause.message : '楼层名称保存失败'
+    nextTick(() => focusFloorNameInput())
+  } finally {
+    savingFloorName.value = false
+  }
+}
 
 const showProposalDate = ref(false)
 const proposalTargetDate = ref('')
@@ -124,13 +341,113 @@ const budget = computed(() => {
   if (budgetTotal == null || budgetStatus === 'UNAVAILABLE') return '—'
   return money(budgetTotal)
 })
-const drawing = computed(() => store.files[0])
+const drawing = computed(() => store.initialized && store.workspaceId === props.floorId ? store.files[0] : undefined)
 const drawingStatus = computed(() => {
-  if (drawing.value?.mock) return '演示图纸'
-  if (store.floorPlan?.status === 'failed' && drawingMatchesPlan(drawing.value, store.floorPlan)) return '识别失败'
-  if (drawingMatchesPlan(drawing.value, store.floorPlan) && store.zones.length) return '空间已导入'
-  return drawing.value?.analysisId ? '已提交识别' : '待识别'
+  const file = drawing.value
+  if (!file) return ''
+  if (file.mock) return '演示图纸'
+  const result = upload.recognitionResult
+  if (result?.status === 'failed') return '识别失败'
+  if (upload.hasRunningResult) return '正在识别'
+  if (drawingMatchesPlan(file, store.floorPlan) && store.zones.length) return '空间已导入'
+  if (result?.status === 'awaiting_confirm' || result?.status === 'confirmed') return '已识别'
+  return file.analysisId ? '已提交识别' : '待识别'
 })
+
+const drawingPreview = computed(() => drawing.value ? upload.recognizedPreviewImage() : null)
+const failedDrawingPreview = ref<string | null>(null)
+const visibleDrawingPreview = computed(() => drawingPreview.value !== failedDrawingPreview.value ? drawingPreview.value : null)
+const drawingPreviewOpen = ref(false)
+
+watch([() => props.floorId, storageScope, drawing, drawingPreview], () => {
+  failedDrawingPreview.value = null
+  drawingPreviewOpen.value = false
+})
+
+/** 当前楼层各空间的 Plan A/B 方案状态：与方案确认页共用同一后端状态。 */
+const zoneSchemeStates = reactive<Record<string, RoomSchemeState>>({})
+const zoneSchemeErrors = reactive<Record<string, string>>({})
+const zoneSchemeRequests = new Map<string, symbol>()
+const zoneIdsKey = computed(() => store.zones.map(zone => zone.id).join('|'))
+
+function clearZoneSchemeReads() {
+  zoneSchemeRequests.clear()
+  for (const key of Object.keys(zoneSchemeStates)) delete zoneSchemeStates[key]
+  for (const key of Object.keys(zoneSchemeErrors)) delete zoneSchemeErrors[key]
+}
+
+async function loadZoneSchemes() {
+  const floorId = props.floorId
+  const projectId = props.project.projectId
+  if (!floorId || !store.apiReady || store.workspaceId !== floorId) return
+  const pendingIds = store.zones
+    .map(zone => zone.id)
+    .filter(id => !Object.hasOwn(zoneSchemeStates, id) && !Object.hasOwn(zoneSchemeErrors, id) && !zoneSchemeRequests.has(id))
+  await Promise.all(pendingIds.map(async (id) => {
+    const request = Symbol()
+    zoneSchemeRequests.set(id, request)
+    const current = () => zoneSchemeRequests.get(id) === request
+      && props.floorId === floorId && props.project.projectId === projectId
+    try {
+      const state = await officeApi.loadRoomScheme(floorId, id)
+      if (!current()) return
+      if (!state || (state.activeSlot !== 'A' && state.activeSlot !== 'B')
+        || (state.confirmedSlot != null && state.confirmedSlot !== 'A' && state.confirmedSlot !== 'B')) {
+        throw new Error('方案状态读取失败')
+      }
+      zoneSchemeStates[id] = {
+        activeSlot: state.activeSlot,
+        alternativeSaved: state.alternativeSaved === true,
+        confirmedSlot: state.confirmedSlot ?? null,
+      }
+    } catch (cause) {
+      if (current()) {
+        zoneSchemeErrors[id] = cause instanceof Error && cause.message ? cause.message : '方案状态读取失败'
+      }
+    } finally {
+      if (zoneSchemeRequests.get(id) === request) zoneSchemeRequests.delete(id)
+    }
+  }))
+}
+
+watch([() => props.floorId, () => props.project.projectId, zoneIdsKey, () => store.apiReady,
+  () => store.workspaceId, storageScope], () => {
+  clearZoneSchemeReads()
+  void loadZoneSchemes()
+}, { immediate: true })
+
+onBeforeUnmount(() => {
+  zoneSchemeRequests.clear()
+})
+
+/**
+ * 客户确认状态：只有 confirmedSlot 非空才表示已确认；
+ * 仅有 Plan A 或已保存 Plan B 但未确认，都显示待确认。
+ */
+function zoneCustomerConfirmStatus(zoneId: string) {
+  if (Object.hasOwn(zoneSchemeErrors, zoneId)) return { label: '—', title: zoneSchemeErrors[zoneId], tone: '' }
+  const state = zoneSchemeStates[zoneId]
+  if (!state) return { label: '—', title: '正在读取方案状态', tone: '' }
+  if (state.confirmedSlot) return { label: `已确认|Plan ${state.confirmedSlot}`, title: '', tone: 'confirmed' }
+  return { label: '待确认', title: '', tone: 'pending' }
+}
+
+/**
+ * 空间方案状态：
+ * 无方案状态或读取失败 → 未完成；仅有 Plan A → Plan A；已保存 Plan B → Plan A | Plan B。
+ */
+function zonePlanStatus(zoneId: string) {
+  if (Object.hasOwn(zoneSchemeErrors, zoneId)) return { label: '未完成', title: zoneSchemeErrors[zoneId] }
+  const state = zoneSchemeStates[zoneId]
+  if (!state) return { label: '未完成', title: '' }
+  if (state.alternativeSaved) return { label: 'Plan A | Plan B', title: '' }
+  return { label: 'Plan A', title: '' }
+}
+
+/** 空间用途标签（开放办公区/会议室等），与空间核对画布下拉一致；未知类型回退原始值。 */
+function zoneUsageLabel(type: string | undefined) {
+  return ZONE_TYPES.find(([value]) => value === type)?.[1] || type || '未设置用途'
+}
 
 const zoneRows = computed(() => {
   const mismatches = new Map(store.proposalFurnitureCartMismatches.map(item => [item.zoneId, item]))
@@ -138,18 +455,181 @@ const zoneRows = computed(() => {
     const modules = store.furnitureForZone(zone.id)
     const missing = mismatches.get(zone.id)?.missing.reduce((total, item) => total + item.quantity, 0) ?? 0
     const area = zone.polygon && !ringProblem(zone.polygon) ? zoneMeasurements(zone).area : null
+    const confirmStatus = zoneCustomerConfirmStatus(zone.id)
+    const planStatus = zonePlanStatus(zone.id)
     return {
       id: zone.id,
       name: zone.name,
+      category: zoneUsageLabel(zone.zoneType),
       demo: zone.evidenceKind === 'DEMO',
       area: area === null ? (zone.reviewUnit === 'mm' ? '待修正' : '待校准') : `${area.toFixed(1)} m²`,
       selectedCount: modules.length - missing,
       moduleCount: modules.length,
-      review: zone.reviewConfirmation?.status,
-      layoutConfirmed: store.layoutConfirmedForZone(zone.id),
+      customerConfirmStatus: confirmStatus.label,
+      customerConfirmTitle: confirmStatus.title,
+      customerConfirmTone: confirmStatus.tone,
+      planStatus: planStatus.label,
+      planTitle: planStatus.title,
     }
   })
 })
+
+type ZoneFilterKind = 'name' | 'category' | 'plan' | 'status'
+
+/** 表头筛选只影响总览展示；用途、方案与状态选项始终来自当前楼层的完整空间列表。 */
+const zoneNameQuery = ref('')
+const zoneCategoryFilter = ref('')
+const zonePlanFilter = ref('')
+const zoneConfirmStatusFilter = ref('')
+const activeZoneFilter = ref<ZoneFilterKind | null>(null)
+const activeZoneFilterTrigger = ref<HTMLButtonElement | null>(null)
+const zoneFilterPanel = ref<HTMLElement | null>(null)
+const zoneNameInput = ref<HTMLInputElement | null>(null)
+const zoneFilterPanelStyle = ref<Record<string, string>>({})
+
+const zoneCategoryOptions = computed(() => [...new Set(zoneRows.value.map(zone => zone.category))])
+const zonePlanOptions = computed(() => [...new Set(zoneRows.value.map(zone => zone.planStatus))])
+const zoneConfirmStatusOptions = computed(() => [...new Set(zoneRows.value.map(zone => zone.customerConfirmStatus))])
+const normalizedZoneNameQuery = computed(() => zoneNameQuery.value.normalize('NFKC').trim().toLocaleLowerCase())
+const filteredZoneRows = computed(() => zoneRows.value.filter((zone) => {
+  const nameMatches = !normalizedZoneNameQuery.value
+    || zone.name.normalize('NFKC').toLocaleLowerCase().includes(normalizedZoneNameQuery.value)
+  return nameMatches
+    && (!zoneCategoryFilter.value || zone.category === zoneCategoryFilter.value)
+    && (!zonePlanFilter.value || zone.planStatus === zonePlanFilter.value)
+    && (!zoneConfirmStatusFilter.value || zone.customerConfirmStatus === zoneConfirmStatusFilter.value)
+}))
+const hasZoneFilters = computed(() => Boolean(
+  normalizedZoneNameQuery.value || zoneCategoryFilter.value || zonePlanFilter.value || zoneConfirmStatusFilter.value,
+))
+const zoneFilterChoices = computed(() => {
+  if (activeZoneFilter.value === 'category') {
+    return [
+      { value: '', label: '全部空间用途' },
+      ...zoneCategoryOptions.value.map(value => ({ value, label: value })),
+    ]
+  }
+  if (activeZoneFilter.value === 'plan') {
+    return [
+      { value: '', label: '全部方案' },
+      ...zonePlanOptions.value.map(value => ({ value, label: value })),
+    ]
+  }
+  if (activeZoneFilter.value === 'status') {
+    return [
+      { value: '', label: '全部确认状态' },
+      ...zoneConfirmStatusOptions.value.map(value => ({ value, label: value })),
+    ]
+  }
+  return []
+})
+const selectedZoneFilterChoice = computed(() => {
+  if (activeZoneFilter.value === 'category') return zoneCategoryFilter.value
+  if (activeZoneFilter.value === 'plan') return zonePlanFilter.value
+  return zoneConfirmStatusFilter.value
+})
+const zoneFilterPanelTitle = computed(() => {
+  if (activeZoneFilter.value === 'category') return '按空间用途筛选'
+  if (activeZoneFilter.value === 'plan') return '按方案筛选'
+  return '按客户确认状态筛选'
+})
+
+function zoneFilterActive(kind: ZoneFilterKind) {
+  if (kind === 'name') return Boolean(normalizedZoneNameQuery.value)
+  if (kind === 'category') return Boolean(zoneCategoryFilter.value)
+  if (kind === 'plan') return Boolean(zonePlanFilter.value)
+  return Boolean(zoneConfirmStatusFilter.value)
+}
+
+function updateZoneFilterPosition() {
+  const trigger = activeZoneFilterTrigger.value
+  if (!trigger || !activeZoneFilter.value) return
+  const rect = trigger.getBoundingClientRect()
+  let width = Math.min(activeZoneFilter.value === 'name' ? 224 : 208, window.innerWidth - 16)
+  let anchorLeft = rect.right - width
+  if (activeZoneFilter.value !== 'name') {
+    // 列表筛选浮层宽度与左边缘均以所在列为准，避免超出当前列覆盖相邻列。
+    const column = trigger.closest('th')?.getBoundingClientRect()
+    if (column) {
+      width = Math.min(column.width, window.innerWidth - 16)
+      anchorLeft = column.left
+    }
+  }
+  const left = Math.max(8, Math.min(anchorLeft, window.innerWidth - width - 8))
+  let top = rect.bottom + 6
+  const panelHeight = zoneFilterPanel.value?.offsetHeight ?? 0
+  if (panelHeight && top + panelHeight > window.innerHeight - 8) {
+    top = Math.max(8, rect.top - panelHeight - 6)
+  }
+  zoneFilterPanelStyle.value = { width: `${width}px`, left: `${left}px`, top: `${top}px` }
+}
+
+function setZoneFilterListeners(listen: boolean) {
+  const method = listen ? 'addEventListener' : 'removeEventListener'
+  window[method]('resize', updateZoneFilterPosition)
+  window[method]('scroll', updateZoneFilterPosition, true)
+  document[method]('pointerdown', onZoneFilterDocumentPointerDown)
+  document[method]('keydown', onZoneFilterDocumentKeydown)
+}
+
+function toggleZoneFilter(kind: ZoneFilterKind, event: Event) {
+  if (activeZoneFilter.value === kind) {
+    closeZoneFilter()
+    return
+  }
+  activeZoneFilterTrigger.value = event.currentTarget as HTMLButtonElement
+  activeZoneFilter.value = kind
+}
+
+function closeZoneFilter(restoreFocus = false) {
+  if (!activeZoneFilter.value) return
+  activeZoneFilter.value = null
+  if (restoreFocus) void nextTick(() => activeZoneFilterTrigger.value?.focus())
+}
+
+function selectZoneFilterChoice(value: string) {
+  if (activeZoneFilter.value === 'category') zoneCategoryFilter.value = value
+  if (activeZoneFilter.value === 'plan') zonePlanFilter.value = value
+  if (activeZoneFilter.value === 'status') zoneConfirmStatusFilter.value = value
+  closeZoneFilter(true)
+}
+
+function resetZoneFilters() {
+  zoneNameQuery.value = ''
+  zoneCategoryFilter.value = ''
+  zonePlanFilter.value = ''
+  zoneConfirmStatusFilter.value = ''
+  closeZoneFilter()
+}
+
+function onZoneFilterDocumentPointerDown(event: PointerEvent) {
+  const target = event.target
+  if (!(target instanceof Element) || !target.closest('[data-zone-filter-root]')) closeZoneFilter()
+}
+
+function onZoneFilterDocumentKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !activeZoneFilter.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  closeZoneFilter(true)
+}
+
+watch(activeZoneFilter, (kind) => {
+  setZoneFilterListeners(Boolean(kind))
+  if (!kind) return
+  void nextTick(() => {
+    if (kind === 'name') {
+      zoneNameInput.value?.focus()
+      return
+    }
+    updateZoneFilterPosition()
+    zoneFilterPanel.value?.querySelector<HTMLButtonElement>('button')?.focus()
+  })
+})
+
+watch([() => props.project.projectId, () => props.floorId, storageScope], resetZoneFilters)
+
+onBeforeUnmount(() => setZoneFilterListeners(false))
 
 function roomRoute(zoneId: string) {
   return {
@@ -157,14 +637,79 @@ function roomRoute(zoneId: string) {
     query: { floorId: props.floorId, zoneId, ...(!store.layoutEntryBlocker ? { mode: 'design', view: 'products' } : {}) },
   }
 }
+
+function openRoom(zoneId: string) {
+  // 空间列表点击进入整层空间核对画布并选中目标空间；不携带 mode=design，避免只渲染当前空间。
+  store.setActiveZone(zoneId)
+  return router.push({ path: '/canvas', query: { floorId: props.floorId } })
+}
+
+function openCanvasEdit() {
+  return router.push({ path: '/canvas', query: { floorId: props.floorId } })
+}
+
+const confirmingReviewId = ref<string | null>(null)
+const spaceActionError = ref('')
+const reviewActionBlocked = computed(() => store.canvasCartBusy || !!confirmingReviewId.value)
+watch([() => props.project.projectId, () => props.floorId, storageScope], () => {
+  confirmingReviewId.value = null
+  spaceActionError.value = ''
+})
+
+function renameRoom(zoneId: string, name: string) {
+  if (!canEditProject.value) return
+  const zone = store.zones.find(item => item.id === zoneId)
+  if (!zone || !name || name === zone.name) return
+  store.updateObject(zone.id, { name } as Partial<ZoneObject>)
+}
+
+function deleteRoom(zoneId: string) {
+  if (!canEditProject.value) return
+  store.deleteZone(zoneId)
+}
+
+async function confirmRoomReview(zone: ZoneObject) {
+  if (!canEditProject.value || reviewActionBlocked.value) return
+  const projectId = props.project.projectId
+  const floorId = props.floorId
+  spaceActionError.value = ''
+  confirmingReviewId.value = zone.id
+  try {
+    const applied = await store.confirmSpaceReview(zone.id)
+    if (props.project.projectId !== projectId || props.floorId !== floorId) return
+    if (!applied) spaceActionError.value = '画布已有后续编辑，请重新复核'
+  } catch (cause) {
+    if (props.project.projectId !== projectId || props.floorId !== floorId) return
+    spaceActionError.value = cause instanceof Error ? cause.message : '复核确认失败，请稍后重试'
+  } finally {
+    if (props.project.projectId === projectId && props.floorId === floorId) confirmingReviewId.value = null
+  }
+}
 </script>
 
 <template>
-  <div class="grid gap-5 text-neutral-900" data-testid="project-bench-overview">
+  <div class="grid gap-5 text-neutral-900" data-testid="project-bench-overview"
+    @dragenter="onFloorDrawingDragEnter" @dragover="onFloorDrawingDragOver"
+    @dragleave="onFloorDrawingDragLeave" @drop="onFloorDrawingDrop">
     <section class="overview-hero grid items-stretch gap-4 border-y border-neutral-200 py-4" aria-label="项目概况">
       <figure class="m-0 min-w-0">
-        <img :src="projectReferenceCover" alt="项目参考图" width="865" height="481" data-testid="project-overview-fixed-image"
-          class="aspect-[865/481] w-full border border-neutral-200 object-cover">
+        <button type="button" :aria-label="uploadedReferenceImageUrl ? '更换项目参考图' : '上传项目参考图'"
+          :disabled="!canEditProject"
+          class="group relative block w-full overflow-hidden border border-neutral-200 disabled:cursor-default"
+          :class="canEditProject ? 'cursor-pointer' : 'cursor-default'"
+          data-testid="project-reference-image-upload" @click="chooseReferenceImage">
+          <img :src="referenceImageSrc" alt="项目参考图" width="865" height="481" data-testid="project-overview-fixed-image"
+            class="aspect-[865/481] w-full object-cover">
+          <span v-if="canEditProject"
+            class="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+            <span class="reference-upload-icon grid size-12 place-items-center bg-white/90 text-neutral-900 shadow">
+              <AppIcon name="upload" size="6" />
+            </span>
+          </span>
+        </button>
+        <input ref="referenceImageInput" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" class="hidden"
+          data-testid="project-reference-image-input" @change="onReferenceImageSelected">
+        <p v-if="referenceImageError" role="alert" class="mt-1 text-xs text-red-700">{{ referenceImageError }}</p>
       </figure>
       <div class="flex min-w-0 flex-col justify-between gap-3">
         <h2 class="wrap-break-word text-xl font-bold leading-tight xl:text-2xl">{{ project.projectName }}</h2>
@@ -199,83 +744,292 @@ function roomRoute(zoneId: string) {
     <section aria-labelledby="planning-heading">
       <div class="flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-neutral-300 pb-3">
         <h2 id="planning-heading" class="text-xl font-semibold">空间规划</h2>
-        <nav class="flex max-w-full flex-wrap gap-2" aria-label="项目总览楼层">
-          <NuxtLink v-for="floor in floors" :key="floor.floorId" :to="projectOverviewRoute(floor.floorId)"
-            :aria-current="floor.floorId === floorId ? 'page' : undefined"
-            class="floor-link px-3 py-1.5 text-sm font-semibold"
-          >{{ floor.floorName }}</NuxtLink>
-        </nav>
+        <div class="flex max-w-full flex-wrap items-center gap-2">
+          <nav class="flex max-w-full flex-wrap gap-2" aria-label="项目总览楼层">
+            <template v-for="floor in floors" :key="floor.floorId">
+              <input v-if="canEditProject && editingFloorId === floor.floorId" ref="floorNameInput" v-model="editingFloorName"
+                maxlength="200" aria-label="编辑楼层名称" :disabled="savingFloorName"
+                class="w-32 border border-accent-line bg-white px-3 py-1.5 text-sm font-semibold text-neutral-900 outline-none focus:border-accent"
+                @keydown.enter.prevent="saveFloorName" @keydown.esc.prevent="cancelFloorRename" @blur="saveFloorName">
+              <NuxtLink v-else :to="projectOverviewRoute(floor.floorId)"
+                :aria-current="floor.floorId === floorId ? 'page' : undefined"
+                :title="canEditProject ? '双击修改楼层名称' : undefined"
+                class="floor-link px-3 py-1.5 text-sm font-semibold"
+                @dblclick.stop.prevent="startFloorRename(floor)"
+              >{{ floor.floorName }}</NuxtLink>
+            </template>
+          </nav>
+          <button v-if="canEditProject" type="button" aria-label="新增楼层" title="新增楼层"
+            class="floor-add-button grid size-8 shrink-0 cursor-pointer place-items-center bg-accent text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="addingFloor || savingFloorName" @click="addFloor">
+            <AppIcon name="plus" size="4" />
+          </button>
+        </div>
+        <p v-if="floorActionError" role="alert" class="w-full text-xs text-red-700">{{ floorActionError }}</p>
       </div>
 
-      <div class="overview-content grid min-w-0 gap-5 pt-4">
-        <div class="min-w-0 space-y-5">
+      <div class="min-w-0 pt-4">
+        <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_24rem]">
+          <div class="min-w-0 space-y-5">
+          <section class="grid gap-5 md:grid-cols-[13rem_minmax(0,1fr)]" aria-label="当前楼层图纸与楼层参考图">
+            <div class="min-w-0">
+              <h3 class="mb-2 text-sm font-semibold">当前楼层图纸</h3>
+              <ul class="media-strip flex min-w-0 gap-3 overflow-x-auto pb-1" data-testid="project-overview-drawing">
+                <li class="w-44 shrink-0 border border-neutral-200 bg-white">
+                  <button v-if="visibleDrawingPreview && drawing" type="button" class="block w-full cursor-zoom-in"
+                    :aria-label="`放大${drawing.name}`" @click="drawingPreviewOpen = true">
+                    <img :key="visibleDrawingPreview" :src="visibleDrawingPreview" :alt="drawing.name" loading="lazy"
+                      class="aspect-[4/3] w-full bg-neutral-50 object-contain" @error="failedDrawingPreview = visibleDrawingPreview">
+                  </button>
+                  <img v-else :src="floorPlanPlaceholder" :alt="drawing ? '图纸暂无预览' : '尚未上传图纸'" loading="lazy"
+                    class="aspect-[4/3] w-full bg-neutral-50 object-contain">
+                  <div v-if="drawing" class="px-2 py-1 text-xs leading-5">
+                    <p class="truncate text-neutral-900">{{ drawing.name }}</p>
+                    <p class="text-neutral-600">{{ drawingStatus }}</p>
+                  </div>
+                  <p v-else class="px-2 py-1 text-xs leading-5 text-neutral-600">尚未上传图纸</p>
+                </li>
+              </ul>
+            </div>
+            <div class="min-w-0 border-neutral-400 text-sm md:border-l-2 md:pl-5">
+              <ProjectReferenceImagesEditor :images="floorReferences" heading="楼层参考图" list-mode="cards"
+                :disabled="!canEditProject || referenceSaving" data-testid="floor-reference-editor"
+                @add-images="addFloorReferences" @remove-image="removeFloorReference"
+                @keep-only-image="keepOnlyFloorReference" @replace-images="replaceFloorReferences" />
+              <p v-if="referenceSaving" class="mt-1 text-xs text-neutral-600">正在保存…</p>
+              <p v-if="referenceSaveError" role="alert" class="mt-1 text-xs text-red-700">{{ referenceSaveError }}</p>
+            </div>
+          </section>
           <div v-if="zoneRows.length" class="overflow-x-auto">
-            <table class="w-full min-w-[29rem] border-collapse text-left text-sm" aria-label="当前楼层房间进度">
+            <table class="w-full min-w-[40rem] table-fixed border-collapse text-left text-sm" aria-label="当前楼层房间进度">
+              <colgroup>
+                <col class="w-[23%]">
+                <col class="w-[13%]">
+                <col class="w-[11%]">
+                <col class="w-[13%]">
+                <col class="w-[19%]">
+                <col class="w-[21%]">
+              </colgroup>
               <thead class="text-neutral-600">
                 <tr>
-                  <th scope="col">房间名称</th><th scope="col">面积</th><th scope="col">已选品</th><th scope="col">排版</th><th scope="col">空间复核</th>
+                  <th scope="col">
+                    <div class="flex min-w-0 items-center overflow-hidden" data-zone-filter-root>
+                      <span class="shrink-0">房间名称</span>
+                      <button type="button" aria-label="筛选房间名称" title="筛选房间名称" aria-controls="zone-table-filter-panel"
+                        :aria-expanded="activeZoneFilter === 'name'" :data-active="zoneFilterActive('name') || undefined"
+                        data-testid="filter-room-name"
+                        class="ml-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-400 hover:bg-accent-tint hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent"
+                        :class="{ 'bg-accent-tint text-accent-ink': activeZoneFilter === 'name' || zoneFilterActive('name') }"
+                        @click="toggleZoneFilter('name', $event)">
+                        <AppIcon name="filter" size="3.5" />
+                      </button>
+                      <input v-if="activeZoneFilter === 'name'" ref="zoneNameInput" v-model="zoneNameQuery" type="search"
+                        maxlength="200" aria-label="搜索房间名称" placeholder="搜索房间名称" data-testid="room-name-filter-input"
+                        class="room-name-filter-input ml-1 w-0 min-w-0 max-w-full flex-1 rounded border border-accent-line bg-white px-1 py-0.5 text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-accent [&::-webkit-search-cancel-button]:hidden">
+                    </div>
+                  </th>
+                  <th scope="col">
+                    <div class="flex min-w-0 items-center">
+                      <span class="shrink-0">空间用途</span>
+                      <button type="button" aria-label="筛选空间用途" title="筛选空间用途" aria-controls="zone-table-filter-panel"
+                        :aria-expanded="activeZoneFilter === 'category'" :data-active="zoneFilterActive('category') || undefined"
+                        data-testid="filter-space-category" data-zone-filter-root
+                        class="ml-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-400 hover:bg-accent-tint hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent"
+                        :class="{ 'bg-accent-tint text-accent-ink': activeZoneFilter === 'category' || zoneFilterActive('category') }"
+                        @click="toggleZoneFilter('category', $event)">
+                        <AppIcon name="filter" size="3.5" />
+                      </button>
+                    </div>
+                  </th>
+                  <th scope="col">面积</th><th scope="col">已选品</th>
+                  <th scope="col">
+                    <div class="flex min-w-0 items-center">
+                      <span class="shrink-0">方案</span>
+                      <button type="button" aria-label="筛选方案" title="筛选方案" aria-controls="zone-table-filter-panel"
+                        :aria-expanded="activeZoneFilter === 'plan'" :data-active="zoneFilterActive('plan') || undefined"
+                        data-testid="filter-plan" data-zone-filter-root
+                        class="ml-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-400 hover:bg-accent-tint hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent"
+                        :class="{ 'bg-accent-tint text-accent-ink': activeZoneFilter === 'plan' || zoneFilterActive('plan') }"
+                        @click="toggleZoneFilter('plan', $event)">
+                        <AppIcon name="filter" size="3.5" />
+                      </button>
+                    </div>
+                  </th>
+                  <th scope="col">
+                    <div class="flex min-w-0 items-center">
+                      <span class="shrink-0">客户确认状态</span>
+                      <button type="button" aria-label="筛选客户确认状态" title="筛选客户确认状态" aria-controls="zone-table-filter-panel"
+                        :aria-expanded="activeZoneFilter === 'status'" :data-active="zoneFilterActive('status') || undefined"
+                        data-testid="filter-confirm-status" data-zone-filter-root
+                        class="ml-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded text-neutral-400 hover:bg-accent-tint hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent"
+                        :class="{ 'bg-accent-tint text-accent-ink': activeZoneFilter === 'status' || zoneFilterActive('status') }"
+                        @click="toggleZoneFilter('status', $event)">
+                        <AppIcon name="filter" size="3.5" />
+                      </button>
+                    </div>
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="zone in zoneRows" :key="zone.id" class="border-t border-neutral-200">
-                  <th scope="row">
+                <tr v-for="zone in filteredZoneRows" :key="zone.id" class="border-t border-neutral-200">
+                  <th scope="row" class="wrap-break-word">
                     <NuxtLink :to="roomRoute(zone.id)" class="font-semibold text-accent-ink hover:underline">{{ zone.name }}</NuxtLink>
                     <span v-if="zone.demo" class="ml-1 text-xs font-normal text-neutral-600">演示</span>
                   </th>
-                  <td>{{ zone.area }}</td>
-                  <td>{{ zone.selectedCount }} / {{ zone.moduleCount }} 件</td>
-                  <td>{{ zone.layoutConfirmed ? '已确认' : zone.moduleCount ? '待确认' : '待排版' }}</td>
-                  <td>{{ zone.review === 'CONFIRMED' ? '已复核' : zone.review === 'STALE' ? '复核失效' : '待复核' }}</td>
+                  <td data-testid="overview-zone-category" class="whitespace-nowrap">{{ zone.category }}</td>
+                  <td class="whitespace-nowrap">{{ zone.area }}</td>
+                  <td class="whitespace-nowrap">{{ zone.selectedCount }} / {{ zone.moduleCount }} 件</td>
+                  <td data-testid="overview-zone-plan" class="whitespace-nowrap" :title="zone.planTitle || undefined">{{ zone.planStatus }}</td>
+                  <td data-testid="overview-zone-customer-confirm" class="whitespace-nowrap" :title="zone.customerConfirmTitle || undefined">
+                    <span class="inline-flex items-center gap-1.5">
+                      <span v-if="zone.customerConfirmTone" aria-hidden="true" data-testid="overview-zone-confirm-dot"
+                        class="status-dot size-2 shrink-0"
+                        :class="zone.customerConfirmTone === 'confirmed' ? 'bg-green-500' : 'bg-orange-500'" />
+                      <span>{{ zone.customerConfirmStatus }}</span>
+                    </span>
+                  </td>
+                </tr>
+                <tr v-if="!filteredZoneRows.length" class="border-t border-neutral-200">
+                  <td colspan="6" class="text-center text-neutral-600">
+                    <p>未找到符合当前筛选条件的空间</p>
+                    <button type="button" class="mt-2 cursor-pointer font-medium text-accent-ink hover:underline"
+                      data-testid="clear-zone-filters" @click="resetZoneFilters">清除筛选</button>
+                  </td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <p v-else class="preview-message">当前楼层暂无空间。可上传图纸识别，或前往空间设计进行手绘。</p>
+          <p v-else class="preview-message">当前楼层暂无空间。<template v-if="canEditProject">可上传图纸识别，或前往空间设计进行手绘。</template></p>
+          </div>
+          <aside class="min-w-0 self-stretch" :aria-label="canEditProject ? '楼层图纸上传' : '楼层图纸'">
+            <div class="rounded-2xl bg-white p-4">
+              <FloorDrawingUploadPanel v-if="canEditProject && !documentManualFloor" :upload="upload" :can-edit="canEditProject" :show-recognize-button="false" bar-only>
+                <template #trigger="{ openFilePicker, busy, editable, recognizing, progressPercent, progressStage }">
+                  <button type="button" aria-label="上传楼层图纸" data-testid="floor-drawing-upload-entry"
+                    :disabled="!editable || busy"
+                    class="drawing-upload-panel group relative flex min-h-[11rem] w-full cursor-pointer flex-col justify-center overflow-hidden rounded-xl border border-neutral-300 bg-white text-center text-neutral-900 transition-colors active:border-[#693299] disabled:cursor-not-allowed disabled:opacity-60"
+                    @click="openFilePicker">
+                    <span v-if="editable && !busy" aria-hidden="true"
+                      class="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                      <span class="drawing-upload-icon grid size-12 place-items-center bg-white/90 text-neutral-900 shadow">
+                        <AppIcon name="upload" size="6" />
+                      </span>
+                    </span>
+                    <span v-if="recognizing" class="flex flex-col items-center px-4 pb-5 pt-5">
+                      <span class="text-2xl font-bold leading-tight tracking-wide">正在识别</span>
+                      <span class="mt-2 text-sm font-bold leading-5">
+                        <span data-testid="overview-recognition-stage">{{ progressStage }}</span>
+                        <span data-testid="overview-recognition-percent" class="ml-1 tabular-nums">{{ progressPercent }}%</span>
+                      </span>
+                    </span>
+                    <span v-else-if="currentDrawingName" class="flex flex-col items-center px-4 pb-5 pt-5">
+                      <span class="text-2xl font-bold leading-tight tracking-wide">当前图纸</span>
+                      <span :title="currentDrawingName" data-testid="overview-current-drawing-name"
+                        class="mx-auto mt-2 block w-full max-w-[12rem] truncate text-sm font-bold leading-5">{{ currentDrawingName }}</span>
+                    </span>
+                    <span v-else class="flex flex-col items-center px-4 pb-5 pt-5">
+                      <span class="text-2xl font-bold leading-tight tracking-wide">平面图</span>
+                      <span class="mt-2 text-sm font-bold leading-5">点击或拖放以更换图纸</span>
+                      <span class="text-xs leading-5">一次只能上传一张图纸（&lt;10mb）</span>
+                      <span class="text-xs leading-5">支持PDF、PNG、JPG、DWG、DXF</span>
+                    </span>
+                  </button>
+                </template>
+              </FloorDrawingUploadPanel>
+              <NuxtLink v-else :to="projectDrawingRoute(floorId)"
+                class="flex min-h-[11rem] w-full flex-col items-center justify-center gap-2 rounded-xl border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-900 hover:border-accent">
+                <AppIcon name="eye" size="6" />
+                查看图纸
+              </NuxtLink>
+              <OfficeCanvasReviewRoomList
+                class="mt-3 border-t border-line pt-1"
+                :zones="store.zones"
+                :readonly="!canEditProject"
+                :confirming-review-id="confirmingReviewId"
+                :review-action-blocked="reviewActionBlocked"
+                @select="openRoom"
+                @rename="renameRoom"
+                @delete="deleteRoom"
+                @confirm="confirmRoomReview"
+              />
+              <button type="button" data-testid="overview-open-canvas-edit"
+                class="canvas-edit-button mt-3 flex w-full cursor-pointer items-center justify-between rounded-full bg-accent-tint py-2 pl-4 pr-2 text-sm font-medium text-neutral-900 transition-opacity hover:opacity-90"
+                @click="openCanvasEdit">
+                <span class="flex-1 text-center">直接跳转到空间编辑</span>
+                <span class="grid size-11 shrink-0 place-items-center rounded-full bg-accent text-white">
+                  <AppIcon name="arrowRight" size="5" />
+                </span>
+              </button>
+              <p v-if="spaceActionError" role="alert" class="mt-1 text-xs text-red-700">{{ spaceActionError }}</p>
+            </div>
+          </aside>
         </div>
-
-        <aside class="overview-files space-y-4" aria-label="楼层图纸与项目需求">
-          <button type="button" class="w-full border border-neutral-300 px-3 py-2 text-left font-semibold text-accent-ink hover:bg-accent-tint" @click="showRequirements = true">{{ canEditProject ? '项目需求录入与更新' : '查看项目需求' }}</button>
-          <div class="space-y-2 text-sm">
-            <h3 class="font-semibold">当前楼层图纸</h3>
-            <template v-if="drawing">
-              <p class="wrap-break-word" data-testid="project-overview-drawing">{{ drawing.name }}</p>
-              <p class="text-xs text-neutral-600">{{ drawingStatus }}</p>
-            </template>
-            <p v-else class="text-neutral-600">尚未上传图纸</p>
-            <NuxtLink :to="projectDrawingRoute(floorId)" class="inline-block font-semibold text-accent-ink hover:underline">{{ canEditProject ? '上传或识别图纸' : '查看图纸' }}</NuxtLink>
-          </div>
-          <div class="text-sm">
-            <ProjectReferenceImagesEditor :images="floorReferences" heading="楼层参考图" list-mode="names"
-              :disabled="!canEditProject || referenceSaving" data-testid="floor-reference-editor" @update:images="saveFloorReferences" />
-            <p v-if="referenceSaving" class="mt-1 text-xs text-neutral-600">正在保存…</p>
-            <p v-if="referenceSaveError" role="alert" class="mt-1 text-xs text-red-700">{{ referenceSaveError }}</p>
-          </div>
-        </aside>
       </div>
     </section>
-    <CustomerRequirementsDialog v-if="showRequirements" :key="project.projectId" :readonly="!canEditProject" @close="showRequirements = false" />
     <ProposalTargetDateDialog v-if="showProposalDate" :date="proposalTargetDate"
       @save="onProposalDateSave" @close="showProposalDate = false" />
+    <ImageLightbox v-if="drawingPreviewOpen && visibleDrawingPreview && drawing" :src="visibleDrawingPreview" :alt="drawing.name"
+      @close="drawingPreviewOpen = false" />
+    <Teleport to="body">
+      <div v-if="floorDrawingDragActive" aria-hidden="true" data-testid="floor-drawing-page-drop-overlay"
+        class="pointer-events-none fixed inset-0 z-[90] grid place-items-center bg-[#693299]/10 p-6">
+        <div class="rounded-2xl border-2 border-dashed border-accent bg-white/95 px-8 py-6 text-center shadow-xl">
+          <AppIcon name="upload" size="8" class="mx-auto text-accent-ink" />
+          <p class="mt-3 text-lg font-semibold text-neutral-900">释放以上传楼层图纸</p>
+          <p class="mt-1 text-xs text-neutral-600">一次一张，支持 PDF、PNG、JPG、DWG、DXF</p>
+        </div>
+      </div>
+      <div v-if="activeZoneFilter && activeZoneFilter !== 'name'" id="zone-table-filter-panel" ref="zoneFilterPanel"
+        class="fixed z-[85] rounded-lg border border-line bg-white p-3 text-sm text-neutral-900 shadow-xl"
+        :style="zoneFilterPanelStyle" role="dialog" aria-modal="false" :aria-label="zoneFilterPanelTitle"
+        data-testid="zone-table-filter-panel" data-zone-filter-root>
+        <div class="mb-2 flex items-center justify-between gap-2">
+          <span class="text-xs font-semibold text-neutral-600">{{ zoneFilterPanelTitle }}</span>
+          <button type="button" aria-label="关闭筛选" title="关闭筛选"
+            class="grid size-6 cursor-pointer place-items-center rounded text-neutral-500 hover:bg-accent-tint hover:text-accent-ink"
+            @click="closeZoneFilter(true)"><AppIcon name="close" size="3.5" /></button>
+        </div>
+        <ul class="max-h-60 overflow-y-auto" :aria-label="zoneFilterPanelTitle">
+          <li v-for="choice in zoneFilterChoices" :key="choice.value || 'all'">
+            <button type="button" :aria-pressed="selectedZoneFilterChoice === choice.value"
+              class="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-2 text-left hover:bg-accent-tint"
+              :class="{ 'bg-accent-tint font-medium text-accent-ink': selectedZoneFilterChoice === choice.value }"
+              data-testid="zone-filter-option" @click="selectZoneFilterChoice(choice.value)">
+              <span class="grid size-4 shrink-0 place-items-center">
+                <AppIcon v-if="selectedZoneFilterChoice === choice.value" name="check" size="3.5" />
+              </span>
+              <span class="min-w-0 flex-1 wrap-break-word">{{ choice.label }}</span>
+            </button>
+          </li>
+        </ul>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
 .overview-hero { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.overview-content { grid-template-columns: minmax(0, 1fr); }
 .floor-link:hover { background: var(--color-accent-tint); color: var(--color-accent-ink); }
+/* 全局样式重置了 border-radius，这里显式覆盖为圆形。 */
+.floor-add-button { border-radius: 9999px !important; }
+.status-dot { border-radius: 9999px !important; }
+.reference-upload-icon,
+.drawing-upload-icon { border-radius: 9999px !important; }
+.canvas-edit-button,
+.canvas-edit-button > span:last-child { border-radius: 9999px !important; }
 .floor-link[aria-current='page'] { background: var(--color-accent); color: white; }
 .preview-message { background: #f5f5f5; color: #525252; padding: 1.1rem; font-size: 0.875rem; }
 th, td { padding: 0.65rem 0.5rem; }
-.overview-files { border-top: 1px solid #d4d4d4; padding-top: 0.75rem; }
+.room-name-filter-input { font-size: inherit; line-height: 1.25; box-sizing: border-box; }
+.media-strip { scrollbar-width: none; -ms-overflow-style: none; }
+.media-strip::-webkit-scrollbar { display: none; width: 0; height: 0; }
 
 @media (max-width: 520px) {
-  table { min-width: 0; font-size: 0.75rem; }
+  table { font-size: 0.75rem; }
   th, td { padding: 0.55rem 0.25rem; }
 }
 
 @media (min-width: 1120px) {
   .overview-hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 1.25fr) minmax(0, 0.8fr); }
-  .overview-content { grid-template-columns: minmax(0, 1fr) minmax(12rem, 22%); }
-  .overview-files { border-top: 0; border-left: 1px solid #d4d4d4; padding: 0 0 0 0.75rem; }
 }
 </style>

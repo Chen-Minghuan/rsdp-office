@@ -282,6 +282,16 @@ export function useOfficeApi() {
     }, undefined, 15_000)
   }
 
+  async function saveCanvasAndCart(floorId: string, canvas: Parameters<typeof saveCanvas>[0],
+    previousCart: CartItem[], cart: CartItem[]) {
+    const toDto = ({ id, productId, zoneId, zoneName, qty }: CartItem): CartDto => ({ lineId: id, productId, zoneId, zoneName, qty })
+    const result = await request<{ canvas: CanvasDto; cart: CartDto[] }>('PUT',
+      `/api/v1/office/projects/${encodeURIComponent(floorId)}/canvas/cart-transaction`, {
+        canvas, previousCart: previousCart.map(toDto), cart: cart.map(toDto),
+      }, undefined, 15_000)
+    return { canvas: result.canvas, cart: result.cart.map(cartItem) }
+  }
+
   function saveCustomerComment(floorId: string, zoneId: string, payload: {
     baseCanvasRevision: number
     schemeToken: string | null
@@ -368,8 +378,8 @@ export function useOfficeApi() {
     return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/review-confirm-all`, { baseCanvasRevision, confirmSource }, undefined, 15_000)
   }
 
-  async function loadCart(): Promise<CartItem[]> {
-    const list = await request<CartDto[]>('GET', `/api/v1/office/projects/${requireProjectId()}/cart`)
+  async function loadCart(floorId = requireProjectId()): Promise<CartItem[]> {
+    const list = await request<CartDto[]>('GET', `/api/v1/office/projects/${encodeURIComponent(floorId)}/cart`)
     return list.map(cartItem)
   }
 
@@ -436,6 +446,21 @@ export function useOfficeApi() {
   function getFloorReferenceImage(floorId: string, url: string) {
     return $fetch<Blob>(`${API_BASE}/api/v1/office/projects/floors/${encodeURIComponent(floorId)}/reference-image`, {
       credentials: 'include', query: { url }, responseType: 'blob', timeout: 10_000, retry: 0,
+    })
+  }
+
+  function uploadProjectReferenceImage(projectId: string, file: File) {
+    const form = new FormData()
+    form.set('file', file)
+    return request<null>('POST', `/api/v1/office/projects/${encodeURIComponent(projectId)}/reference-image`, form, undefined, 20_000)
+  }
+
+  function getProjectReferenceImage(projectId: string) {
+    const auth = import.meta.client && authEnabled ? useAuth() : null
+    const expectedUser = auth?.user.value?.userId
+    return $fetch<Blob>(`${API_BASE}/api/v1/office/projects/${encodeURIComponent(projectId)}/reference-image`, {
+      credentials: 'include', responseType: 'blob', timeout: 10_000, retry: 0,
+      headers: expectedUser ? { 'X-Office-Expected-User': expectedUser } : undefined,
     })
   }
 
@@ -829,6 +854,7 @@ export function useOfficeApi() {
     get projectId() { return selectedProjectId() },
     loadCanvas,
     saveCanvas,
+    saveCanvasAndCart,
     saveCustomerComment,
     loadRoomScheme,
     changeRoomScheme,
@@ -851,6 +877,8 @@ export function useOfficeApi() {
     recommendModule,
     recommendModuleStyles,
     getFloorReferenceImage,
+    uploadProjectReferenceImage,
+    getProjectReferenceImage,
     selectModuleProduct,
     exportProposal,
     previewProposalExport,

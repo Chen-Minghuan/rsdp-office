@@ -1,0 +1,212 @@
+package com.rsdp.officeproduct.importer.office.service;
+
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.office.dto.CanvasCartTransaction;
+import com.rsdp.officeproduct.importer.office.dto.CanvasDto;
+import com.rsdp.officeproduct.importer.office.dto.CartItemDto;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
+import com.rsdp.officeproduct.importer.office.dto.SaveCanvasRequest;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeProposalConfirmationMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeRoomSchemeMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
+import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+@EnabledIfEnvironmentVariable(named = "RSDP_TEST_POSTGRES_URL", matches = ".+")
+class OfficeCanvasCartTransactionPostgresTest {
+    private static final String FLOOR = "FLOOR";
+    private static final String PRODUCT = "OFFICE-LOCAL-VARIANT";
+    private final ObjectMapper json = new ObjectMapper();
+
+    @Test
+    void canvasCartAndProposalStayConsistentThroughDeleteUndoAndRedo() throws Exception {
+        String url = System.getenv("RSDP_TEST_POSTGRES_URL");
+        String user = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_USER", "postgres");
+        String password = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_PASSWORD", "");
+        String schema = "canvas_cart_" + UUID.randomUUID().toString().replace("-", "");
+        var database = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
+        database.execute("create schema " + schema);
+        try {
+            var scoped = new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema, user, password);
+            var jdbc = new JdbcTemplate(scoped);
+            createTables(jdbc);
+            var configuration = new MybatisConfiguration();
+            configuration.setMapUnderscoreToCamelCase(true);
+            configuration.addMapper(OfficeCanvasMapper.class);
+            configuration.addMapper(OfficeCartMapper.class);
+            configuration.addMapper(OfficeWorkspaceLockMapper.class);
+            configuration.addMapper(OfficeProposalConfirmationMapper.class);
+            var factory = new MybatisSqlSessionFactoryBean();
+            factory.setConfiguration(configuration);
+            factory.setDataSource(scoped);
+            factory.afterPropertiesSet();
+            var session = new SqlSessionTemplate(factory.getObject());
+            var locks = session.getMapper(OfficeWorkspaceLockMapper.class);
+            var access = mock(OfficeProjectAccessService.class);
+            var catalog = mock(LocalOfficeProductCatalog.class);
+            when(catalog.variant("OFFICE-LOCAL-PRODUCT", PRODUCT)).thenReturn(new OfficeProductDto());
+            var tx = new DataSourceTransactionManager(scoped);
+            var service = transactional(new OfficeService(locks, mock(OfficeProjectService.class), access,
+                session.getMapper(OfficeCanvasMapper.class), session.getMapper(OfficeCartMapper.class),
+                mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), mock(OfficeCatalogLinks.class),
+                json, catalog, mock(SpaceStructureCanvasSynchronizer.class)), tx);
+            var schemes = mock(OfficeRoomSchemeMapper.class);
+            when(schemes.findUnconfirmedZoneIds(FLOOR)).thenReturn(List.of());
+            var proposals = transactional(new OfficeProposalConfirmationService(service, access, locks,
+                session.getMapper(OfficeProposalConfirmationMapper.class), schemes, json), tx);
+
+            var a = zone("A", 0);
+            var b = zone("B", 6000);
+            var first = furniture("f-a", "A", 500, "shared");
+            var extra = furniture("f-extra", "A", 2000, "single");
+            var second = furniture("f-b", "B", 6500, "shared");
+            jdbc.update("""
+                insert into office_canvas(project_id, revision, scheme_token, objects_json)
+                values (?, 8, 'initial', cast(? as jsonb))
+                """, FLOOR, json.writeValueAsString(List.of(a, b, first, extra, second)));
+            service.addCartItem(FLOOR, row("shared", "A", 2), "initial");
+            service.addCartItem(FLOOR, row("single", "A", 1), "initial");
+            var initial = service.getCanvas(FLOOR);
+            var previous = service.listCart(FLOOR);
+            var remainingCart = List.of(row("shared", "B", 1));
+            var remaining = List.of(b, second);
+
+            var conflict = change(initial, remaining, previous, remainingCart);
+            conflict.canvas().setExpectedCanvasRevision(7);
+            assertThrows(BusinessException.class, () -> service.saveCanvasAndCart(FLOOR, conflict));
+            assertThrows(BusinessException.class, () ->
+                service.saveCanvasAndCart(FLOOR, change(initial, remaining, List.of(row("shared", "A", 1)), remainingCart)));
+            assertThrows(BusinessException.class, () -> service.saveCanvasAndCart(FLOOR,
+                change(initial, remaining, previous, List.of(row("shared", "A", 1)))));
+            assertEquals(previous, service.listCart(FLOOR));
+            assertEquals(initial, service.getCanvas(FLOOR));
+
+            // 先删除 A 的独占行，再故意让共享行改挂 B 失败。两个表的写入都必须回滚。
+            jdbc.execute("alter table office_cart add constraint reject_move_to_b check (zone_id <> 'B')");
+            assertThrows(DataIntegrityViolationException.class, () ->
+                service.saveCanvasAndCart(FLOOR, change(initial, remaining, previous, remainingCart)));
+            assertEquals(previous, service.listCart(FLOOR));
+            assertEquals(initial, service.getCanvas(FLOOR));
+            assertEquals(1, jdbc.queryForObject("select count(*) from office_canvas", Integer.class));
+            jdbc.execute("alter table office_cart drop constraint reject_move_to_b");
+
+            var deleted = service.saveCanvasAndCart(FLOOR, change(initial, remaining, previous, remainingCart));
+            assertEquals(remainingCart, service.listCart(FLOOR));
+            assertNotEquals(initial.getSchemeToken(), deleted.canvas().getSchemeToken());
+            var afterDelete = confirm(proposals, deleted.canvas());
+            assertTrue(afterDelete.current());
+
+            second.withObject("/productSelection").put("cartLineId", "split-b");
+            a.withObject("/reviewConfirmation").put("confirmSource", "CLIENT");
+            var restored = service.saveCanvasAndCart(FLOOR, change(deleted.canvas(), List.of(a, b, first, extra, second),
+                deleted.cart(), List.of(row("shared", "A", 1), row("single", "A", 1), row("split-b", "B", 1))));
+            assertFalse(proposals.latest(FLOOR).current());
+            assertEquals("MANUAL", json.valueToTree(restored.canvas().getObjects()).get(0)
+                .path("reviewConfirmation").path("confirmSource").asText());
+            assertTrue(confirm(proposals, restored.canvas()).current());
+
+            second.withObject("/productSelection").put("cartLineId", "shared");
+            var redone = service.saveCanvasAndCart(FLOOR, change(restored.canvas(), List.of(b, second),
+                restored.cart(), remainingCart));
+            assertEquals(remainingCart, service.listCart(FLOOR));
+            assertTrue(confirm(proposals, redone.canvas()).current());
+        } finally {
+            database.execute("drop schema " + schema + " cascade");
+        }
+    }
+
+    private static void createTables(JdbcTemplate jdbc) {
+        jdbc.execute("""
+            create table office_canvas (
+              canvas_id bigserial primary key, project_id varchar(64) not null, revision int not null,
+              scheme_token varchar(64), mode text default 'overview', design_zone_id varchar(64), objects_json jsonb not null,
+              files_json jsonb, blank boolean default false, created_at timestamp default now())
+            """);
+        jdbc.execute("""
+            create table office_cart (
+              line_id varchar(64) primary key, project_id varchar(64) not null, zone_id varchar(64), zone_name varchar(255),
+              product_id varchar(64) not null, qty int, created_at timestamp default now(), updated_at timestamp default now())
+            """);
+        jdbc.execute("""
+            create table office_proposal_confirmation (
+              confirmation_id varchar(64) primary key, floor_id varchar(64) not null, canvas_revision int not null,
+              fingerprint varchar(64) not null, snapshot_json jsonb not null, confirmed_by varchar(64),
+              confirmed_at timestamp not null, retired boolean not null default false)
+            """);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T transactional(T service, DataSourceTransactionManager tx) {
+        var proxy = new ProxyFactory(service);
+        proxy.setProxyTargetClass(true);
+        proxy.addAdvice(new TransactionInterceptor(tx, new AnnotationTransactionAttributeSource()));
+        return (T) proxy.getProxy();
+    }
+
+    private CanvasCartTransaction change(CanvasDto base, List<ObjectNode> objects, List<CartItemDto> before, List<CartItemDto> after) {
+        var request = new SaveCanvasRequest();
+        request.setExpectedCanvasRevision(base.getRevision());
+        request.setRevision(base.getRevision() + 1);
+        request.setSchemeToken(base.getSchemeToken());
+        request.setMode("overview");
+        request.setObjects(List.copyOf(objects));
+        request.setFiles(List.of());
+        return new CanvasCartTransaction(request, before, after);
+    }
+
+    private ObjectNode zone(String id, int x) {
+        ObjectNode zone = json.valueToTree(java.util.Map.of(
+            "id", id, "kind", "zone", "name", id, "reviewUnit", "mm", "x", x, "y", 0, "w", 4000, "h", 3000,
+            "polygon", List.of(List.of(x, 0), List.of(x + 4000, 0), List.of(x + 4000, 3000), List.of(x, 3000))));
+        zone.putObject("reviewConfirmation").put("status", "CONFIRMED").put("confirmSource", "MANUAL")
+            .set("confirmedGeometry", OfficeSpaceReviewSupport.reviewSnapshot(json, zone));
+        return zone;
+    }
+
+    private ObjectNode furniture(String id, String zoneId, int x, String lineId) {
+        var furniture = json.createObjectNode().put("kind", "furniture").put("id", id).put("zoneId", zoneId)
+            .put("productId", PRODUCT).put("layoutConfirmed", true)
+            .put("x", x).put("y", 1000).put("w", 800).put("h", 600).put("rotation", 0);
+        furniture.putObject("productSelection").put("cartLineId", lineId).putObject("product")
+            .put("id", PRODUCT).put("rspuId", "OFFICE-LOCAL-PRODUCT");
+        return furniture;
+    }
+
+    private static CartItemDto row(String id, String zoneId, int qty) {
+        var row = new CartItemDto();
+        row.setLineId(id);
+        row.setProjectId(FLOOR);
+        row.setZoneId(zoneId);
+        row.setZoneName(zoneId);
+        row.setProductId(PRODUCT);
+        row.setQty(qty);
+        return row;
+    }
+
+    private static OfficeProposalConfirmationService.Status confirm(OfficeProposalConfirmationService service, CanvasDto canvas) {
+        return service.confirm(FLOOR, new OfficeProposalConfirmationService.Request(canvas.getRevision(), canvas.getSchemeToken()));
+    }
+}

@@ -63,7 +63,7 @@ class OfficeSpaceReviewServiceTest {
         OfficeWorkspaceLockMapper locks = mock(OfficeWorkspaceLockMapper.class);
         reviewService = new OfficeSpaceReviewService(projects, access, currentUser, canvasMapper, locks, json);
         officeService = new OfficeService(locks, projects, access, canvasMapper, mock(OfficeCartMapper.class),
-            mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), mock(OfficeCatalogLinks.class), json, mock(LocalOfficeProductCatalog.class));
+            mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), mock(OfficeCatalogLinks.class), json, mock(LocalOfficeProductCatalog.class), mock(SpaceStructureCanvasSynchronizer.class));
     }
 
     private String zone(String id, double origin) {
@@ -244,6 +244,43 @@ class OfficeSpaceReviewServiceTest {
         assertNull(reloaded.getDesignZoneId());
     }
 
+    @Test void designContinuationSaveAfterStalePersistedIsNotGated() throws Exception {
+        seedCanvas("[" + zone("Z1", 0) + "]", 3);
+        reviewService.confirmAll("F1", base(3));
+        var enter = new SaveCanvasRequest();
+        enter.setProjectId("F1");
+        enter.setMode("design");
+        enter.setDesignZoneId("Z1");
+        enter.setRevision(4);
+        enter.setObjects(List.of(json.readTree(zone("Z1", 0))));
+        officeService.saveCanvas(enter);
+
+        // 排版模式内改动几何（如放门洞净空）：保存成功，凭据置 STALE 并落库。
+        var changeGeometry = new SaveCanvasRequest();
+        changeGeometry.setProjectId("F1");
+        changeGeometry.setMode("design");
+        changeGeometry.setDesignZoneId("Z1");
+        changeGeometry.setRevision(5);
+        changeGeometry.setObjects(List.of(json.readTree(zone("Z1", 500))));
+        officeService.saveCanvas(changeGeometry);
+        assertEquals("STALE", json.readTree(canvases.get(canvases.size() - 1).getObjectsJson())
+            .get(0).path("reviewConfirmation").path("status").asText());
+
+        // STALE 落库后的继续保存（排版/选品同步）：不得被进入门禁误拦——
+        // 读取投影会把失效 design 降级为 overview，阶段判断须用库内原始 mode。
+        var continueDesign = new SaveCanvasRequest();
+        continueDesign.setProjectId("F1");
+        continueDesign.setMode("design");
+        continueDesign.setDesignZoneId("Z1");
+        continueDesign.setRevision(6);
+        continueDesign.setObjects(List.of(json.readTree(zone("Z1", 500))));
+        officeService.saveCanvas(continueDesign);
+        OfficeCanvas stored = canvases.get(canvases.size() - 1);
+        assertEquals("design", stored.getMode());
+        JsonNode zoneNode = json.readTree(stored.getObjectsJson()).get(0);
+        assertEquals("STALE", zoneNode.path("reviewConfirmation").path("status").asText());
+    }
+
     @Test void saveCanvasStripsForgedConfirmation() throws Exception {
         var request = new SaveCanvasRequest();
         request.setProjectId("F1");
@@ -337,6 +374,46 @@ class OfficeSpaceReviewServiceTest {
         officeService.saveCanvas(revert);
         JsonNode afterRevert = json.readTree(canvases.get(4).getObjectsJson()).get(0);
         assertEquals("CONFIRMED", afterRevert.path("reviewConfirmation").path("status").asText());
+    }
+
+    @Test void obstacleChangeDoesNotInvalidateReviewConfirmation() throws Exception {
+        seedCanvas("[" + zone("Z1", 0) + "]", 3);
+        reviewService.confirmAll("F1", base(3));
+
+        // 增删改建筑约束（柱/门/窗/禁放区）是设计标注，不应使空间复核失效。
+        var withObstacle = new SaveCanvasRequest();
+        withObstacle.setProjectId("F1");
+        withObstacle.setMode("overview");
+        withObstacle.setRevision(5);
+        String zoneWithColumn = zone("Z1", 0).replace("}",
+            ",\"obstacles\":[{\"obstacleId\":\"C1\",\"kind\":\"COLUMN\",\"spaceId\":\"Z1\",\"excludesFloorArea\":true,"
+            + "\"geometry\":{\"type\":\"POLYGON\",\"coordinateSystem\":\"WORLD_MM\",\"outer\":[[100,-100],[200,-100],[200,-200],[100,-200]],\"holes\":[]}}]}");
+        withObstacle.setObjects(List.of(json.readTree(zoneWithColumn)));
+        officeService.saveCanvas(withObstacle);
+        JsonNode zoneNode = json.readTree(canvases.get(canvases.size() - 1).getObjectsJson()).get(0);
+        assertEquals("CONFIRMED", zoneNode.path("reviewConfirmation").path("status").asText(), "建筑约束变化不使复核失效");
+    }
+
+    @Test void legacyCredentialWithObstacleSnapshotStaysConfirmed() throws Exception {
+        // 旧凭据的 confirmedGeometry 带 obstacles：比对前剥离，几何一致则保持 CONFIRMED 且快照被规范化。
+        var z = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(zone("Z1", 0));
+        var confirmation = json.createObjectNode().put("status", "CONFIRMED");
+        var geometry = OfficeSpaceReviewSupport.snapshot(json, z);
+        geometry.set("obstacles", json.readTree("[{\"kind\":\"DOOR_CLEARANCE\"}]"));
+        confirmation.set("confirmedGeometry", geometry);
+        z.set("reviewConfirmation", confirmation);
+        seedCanvas(json.writeValueAsString(json.createArrayNode().add(z)), 3);
+
+        var save = new SaveCanvasRequest();
+        save.setProjectId("F1");
+        save.setMode("overview");
+        save.setRevision(4);
+        save.setObjects(List.of(json.readTree(zone("Z1", 0))));
+        officeService.saveCanvas(save);
+        JsonNode confirmationNode = json.readTree(canvases.get(canvases.size() - 1).getObjectsJson())
+            .get(0).path("reviewConfirmation");
+        assertEquals("CONFIRMED", confirmationNode.path("status").asText());
+        assertTrue(confirmationNode.path("confirmedGeometry").path("obstacles").isMissingNode(), "比对后快照中的 obstacles 已被剥离");
     }
 
     private JsonNode legacyConfirmedZones(double secondOrigin) throws Exception {

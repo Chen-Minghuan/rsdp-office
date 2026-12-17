@@ -2,6 +2,7 @@
 import { homepagePath, productSchemeRoute } from '~/utils/projectBenchRoutes'
 const { isDataEntry } = useAuth()
 const { links, activeLink, isDesignWorkflow, floorReady } = useWorkspaceNavigation()
+const visibleLinks = computed(() => isDataEntry.value ? links.value.filter(link => link.id === 'products') : links.value)
 const workspace = useWorkspaceStore()
 const store = useOfficeStore()
 const route = useRoute()
@@ -27,22 +28,21 @@ function openTemplateLayout(zoneId: string) {
 
 <template>
   <header class="flex flex-none flex-wrap items-center gap-x-6 border-b border-neutral-300 bg-white px-2 py-2 sm:px-5" data-testid="workspace-topbar">
-    <NuxtLink :to="isDataEntry ? '/products/local' : homepagePath" :aria-label="isDataEntry ? '返回商品录入' : '返回 RSDP 首页'" class="flex items-center gap-2 px-2 py-1 md:min-w-45">
+    <NuxtLink :to="isDataEntry ? '/products' : homepagePath" :aria-label="isDataEntry ? '返回产品库' : '返回 RSDP 首页'" class="flex items-center gap-2 px-2 py-1 md:min-w-45">
       <span class="text-2xl font-black tracking-tight">RSDP</span>
       <span class="text-[10px] leading-tight text-neutral-600">办公空间<br>智能设计平台</span>
     </NuxtLink>
-    <nav v-if="isDataEntry" class="flex items-center gap-3 text-sm font-semibold sm:text-base" aria-label="主导航">
-      <NuxtLink to="/products/local" class="primary-link px-3 py-2">商品录入</NuxtLink>
-      <NuxtLink to="/products" class="primary-link px-3 py-2">产品库</NuxtLink>
-    </nav>
-    <nav v-else class="grid w-full grid-cols-4 items-center gap-1 text-center md:w-auto md:flex-1" aria-label="主导航">
+    <nav :class="isDataEntry ? 'grid grid-cols-1 items-center gap-1 text-center' : 'grid w-full grid-cols-5 items-center gap-1 text-center md:w-auto md:flex-1'" aria-label="主导航">
       <NuxtLink
-        v-for="link in links"
+        v-for="link in visibleLinks"
         :key="link.id"
         :to="link.to"
         :aria-current="activeLink === link.id ? 'page' : undefined"
-        class="primary-link mx-auto px-1 py-2 text-xs font-semibold transition sm:px-3 sm:text-base lg:text-lg"
-      >{{ link.label }}</NuxtLink>
+        class="topbar-link"
+      >
+        <TopbarNavIcon :name="link.id" />
+        <span>{{ link.label }}</span>
+      </NuxtLink>
     </nav>
     <span v-if="auditProject?.auditView" data-testid="audit-view-badge"
       class="flex items-center gap-2 border border-bronze/40 px-3 py-1 text-[11px] font-semibold text-bronze-dark"
@@ -68,9 +68,18 @@ function openTemplateLayout(zoneId: string) {
 </template>
 
 <style scoped>
-.primary-link { border-radius: 0.65rem !important; }
-.primary-link:hover { background: var(--color-accent-tint); color: var(--color-accent-ink); }
-.primary-link[aria-current='page'] { background: var(--color-accent); color: white; }
+.topbar-link { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 6px 2px 7px; border-radius: 0.65rem; color: #262626; font-size: 12px; font-weight: 600; line-height: 1.2; white-space: nowrap; transition: background .16s, color .16s; }
+.topbar-link :deep(.topbar-nav-icon) { color: #4c7ce0; }
+.topbar-link:hover { background: var(--color-accent-tint); color: var(--color-accent-ink); }
+.topbar-link:hover :deep(.topbar-nav-icon) { color: var(--color-accent-ink); }
+.topbar-link[aria-current='page'] { background: var(--color-accent); color: white; }
+.topbar-link[aria-current='page'] :deep(.topbar-nav-icon) { color: white; }
+@media (min-width: 640px) {
+  .topbar-link { gap: 3px; padding: 6px 8px 7px; font-size: 15px; }
+}
+@media (min-width: 1024px) {
+  .topbar-link { padding: 6px 12px 7px; font-size: 16px; }
+}
 .topbar-nav-expand { align-items: center; gap: 6px; height: 24px; padding: 0 9px; border: 1px solid var(--color-accent-line); border-radius: 7px !important; background: #fff; color: var(--color-accent-ink); font-size: 11px; font-weight: 700; white-space: nowrap; }
 .topbar-nav-expand:hover { background: var(--color-accent-tint); }
 </style>

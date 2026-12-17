@@ -67,6 +67,16 @@ rsdp:
     base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
     model: ${RSDP_REQUIREMENTS_SUMMARY_MODEL:qwen3-vl-plus}
     chunk-input-chars: ${RSDP_REQUIREMENTS_SUMMARY_CHUNK_INPUT_CHARS:12000}
+  space-structure:
+    api-key: ${DASHSCOPE_API_KEY:}
+    base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+    model: ${RSDP_SPACE_STRUCTURE_MODEL:qwen3-vl-plus}
+    max-file-bytes: ${RSDP_SPACE_STRUCTURE_MAX_FILE_BYTES:20971520}
+    max-extracted-text-chars: ${RSDP_SPACE_STRUCTURE_MAX_TEXT_CHARS:100000}
+    auto-page-limit: ${RSDP_SPACE_STRUCTURE_AUTO_PAGE_LIMIT:3}
+    max-selectable-pages: ${RSDP_SPACE_STRUCTURE_MAX_SELECTABLE_PAGES:100}
+    max-ocr-pages: ${RSDP_SPACE_STRUCTURE_MAX_OCR_PAGES:10}
+    pdf-dpi: ${RSDP_SPACE_STRUCTURE_PDF_DPI:120}
   requirements-attachments:
     storage-directory: ${RSDP_REQUIREMENTS_ATTACHMENTS_STORAGE_DIRECTORY:private/requirement-attachments}
     max-files-per-project: ${RSDP_REQUIREMENTS_ATTACHMENTS_MAX_FILES_PER_PROJECT:10}

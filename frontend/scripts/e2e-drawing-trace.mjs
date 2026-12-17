@@ -141,6 +141,19 @@ try {
   assert.equal((await readDraft(race.page)).plan, null, '旧预览不能进入第二楼层草稿')
   assert.equal(JSON.stringify(canvases.get(floorB)), originalB)
   assert.deepEqual(writes.filter(write => write.projectId === floorB), [], '迟到的描摹不能向第二楼层发出写请求')
+  await race.page.getByTestId('mode-tab-upload').click()
+  await race.page.getByRole('button', { name: '移除 B.png', exact: true }).click()
+  await selectTrace(race.page)
+  const multipleFiles = await race.page.evaluateHandle(() => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File(['first'], 'first.png', { type: 'image/png' }))
+    transfer.items.add(new File(['second'], 'second.png', { type: 'image/png' }))
+    return transfer
+  })
+  await race.page.getByRole('button', { name: /点击或拖拽上传底图/ }).dispatchEvent('drop', { dataTransfer: multipleFiles })
+  await multipleFiles.dispose()
+  await race.page.getByRole('alert').filter({ hasText: '一次只能上传一张图纸' }).waitFor()
+  assert.equal((await readDraft(race.page)).files.length, 0, '描摹模式拒绝多文件且不写入新图纸')
   await race.context.close()
 
   const { page } = await fixturePage()
@@ -229,7 +242,7 @@ try {
 
   assert.equal(recognitionStarts, 0, '描摹和恢复无需触发新识别')
   assert.deepEqual(errors, [])
-  console.log('垫图描摹 UI 通过：切换楼层隔离、保留原坐标、纯底图校准画区、回工作台再进入、新浏览器恢复和显式应用识别。全部 API 模拟。')
+  console.log('垫图描摹 UI 通过：多文件拖放拒绝、切换楼层隔离、保留原坐标、纯底图校准画区、回工作台再进入、新浏览器恢复和显式应用识别。全部 API 模拟。')
 } finally {
   releaseImage?.()
   try { await browser?.close() } finally {

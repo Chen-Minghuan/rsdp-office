@@ -214,6 +214,7 @@ function clearScheme() {
 }
 const viewRotation = ref(0)
 const showDimensions = ref(true)
+const measureLinkActive = ref(false)
 const snapEnabled = ref(true)
 const showUnderlay = ref(true)
 const defaultUnderlayOpacity = 0.15
@@ -263,6 +264,7 @@ watch(bundles, (current, previous) => {
 watch(tool, value => { if (value.startsWith('constraints')) showUnderlay.value = true })
 watch(() => !!referenceEditing.value, active => {
   if (active) {
+    measureLinkActive.value = false
     tool.value = 'select'
     selectedId.value = null
     selectedFurnitureIds.value = []
@@ -333,7 +335,16 @@ const drawing = computed(() => store.files[0])
 const legacyZoneAnalysisId = computed(() => store.zones.find(zone => zone.sourceAnalysisId)?.sourceAnalysisId)
 const canvasMatchesDrawing = computed(() => drawingMatchesPlan(drawing.value, store.floorPlan)
   || (drawing.value?.mock && !!analysisIdFromQuery.value && analysisIdFromQuery.value === store.floorPlan?.analysisId))
+// 总览重新识别只生成待核对结果；没有显式 analysisId 时，进入画布不得借恢复流程覆盖已有设计。
+const protectedUnappliedDrawing = computed(() => {
+  const current = drawing.value
+  const id = current?.analysisId
+  return !!current?.drawingId && !!id && current.appliedAnalysisId !== id
+    && !analysisIdFromQuery.value && !canvasMatchesDrawing.value
+    && (store.objects.length > 0 || !!store.floorPlan || store.blank)
+})
 const targetAnalysisId = computed(() => {
+  if (protectedUnappliedDrawing.value) return undefined
   if (store.floorPlan?.inputMode === 'manual' && store.floorPlan.analysisId.startsWith('TRACE-') && canvasMatchesDrawing.value) return undefined
   if (drawing.value?.drawingId) {
     if (store.floorPlan?.inputMode === 'manual' && canvasMatchesDrawing.value && !analysisIdFromQuery.value) return undefined
@@ -343,7 +354,8 @@ const targetAnalysisId = computed(() => {
 })
 const entryResult = ref<FloorPlanAnalysisResponse | null>(null)
 const entryLoading = ref(false), entryError = ref(''), entryRetry = ref(0)
-const entryBlocked = computed(() => entryLoading.value || !!entryError.value || !canvasMatchesDrawing.value)
+const entryBlocked = computed(() => entryLoading.value || !!entryError.value
+  || (!canvasMatchesDrawing.value && !protectedUnappliedDrawing.value))
 watch([targetAnalysisId, () => store.initialized, () => drawing.value?.drawingId, entryRetry], ([id, initialized], _, onCleanup) => {
   let cancelled = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -438,6 +450,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
         <OfficeCanvasToolbar
           v-model:tool="tool"
           v-model:show-dimensions="showDimensions"
+          v-model:measure-link-active="measureLinkActive"
           v-model:show-underlay="showUnderlay"
           v-model:underlay-opacity="underlayOpacity"
           v-model:show-outline="showOutline"
@@ -483,7 +496,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
           </div>
         </div>
         <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing"
-          v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled"
+          v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled" v-model:measure-link-active="measureLinkActive"
           :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
           :updating-scheme="schemeBusy" :read-only="canvasReadOnly" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"
@@ -523,7 +536,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
                 :disabled="schemeActionsUnavailable || !schemeState || schemeLocked" @click="switchScheme('B')">新建 Plan B</button>
             </div>
             <button type="button" :disabled="schemeActionsUnavailable || !canClear" @click="clearScheme">清空选品</button>
-            <p v-if="schemeLocked" class="scheme-feedback text-muted">已确认使用 Plan {{ schemeState?.confirmedSlot }}，请在项目清单取消确认后切换。</p>
+            <p v-if="schemeLocked" class="scheme-feedback text-muted">已确认使用 Plan {{ schemeState?.confirmedSlot }}，请在全案清单取消确认后切换。</p>
             <p v-if="(schemeError || schemeMessage) && !productMatch && !applicationDialog" class="scheme-feedback"
               :class="{ 'text-red-700': schemeError }" :role="schemeError ? 'alert' : 'status'">{{ schemeError || schemeMessage }}</p>
           </div>
@@ -560,7 +573,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
         <button type="button" :disabled="!schemeRoom" @click="showWhiteModel = true">3D 白模</button>
         <button v-if="canEditScheme" type="button" @click="openRenderPreview()">AI 效果图</button>
         <button v-if="canEditScheme && currentConfirmation" class="scheme-generate" type="button" @click="openRenderPreview(undefined, true)">生成方案效果图</button>
-        <NuxtLink v-else-if="canEditScheme" class="scheme-generate" :to="proposalRoute">去项目清单确认</NuxtLink>
+        <NuxtLink v-else-if="canEditScheme" class="scheme-generate" :to="proposalRoute">去全案清单确认</NuxtLink>
         <button type="button" @click="openRenderPreview(undefined, true)">生成记录</button>
         <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.style + '效果图'" @click="openRenderPreview(image.previewId, true)">
           <img :src="renderFiles.imageUrl(image.imageUrl)" :alt="image.style" :class="{ 'opacity-50': image.stale }">

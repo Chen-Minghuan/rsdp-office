@@ -10,6 +10,14 @@ const context = await browser.newContext({ viewport: { width: 1440, height: 960 
 const page = await context.newPage()
 const pageErrors = []
 page.on('pageerror', error => pageErrors.push(error.message))
+
+async function openImportRecords() {
+  await page.evaluate(async () => {
+    const router = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router
+    await router.push('/products/import-records')
+  })
+  await page.waitForURL(url => url.pathname === '/products/import-records')
+}
 let retiredProjectImageRequests = 0
 page.on('request', request => {
   if (new URL(request.url()).pathname === '/uploads/images/retired-project-reference.png') retiredProjectImageRequests++
@@ -145,6 +153,9 @@ await context.route('**/api/v1/**', async route => {
   const url = new URL(request.url())
   const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: status === 200 ? '成功' : '服务暂不可用', data }) })
   if (url.pathname === '/api/v1/office/project-activity') return respond({ items: [], nextCursor: null })
+  if (/^\/api\/v1\/office\/projects\/[^/]+\/reference-image$/.test(url.pathname) && request.method() === 'GET') {
+    return route.fulfill({ status: 404, body: '' })
+  }
   const adminCatalog = '/api/v1/office/admin/local-products'
   if (url.pathname === '/api/v1/office/admin/workspaces') return respond([
     { workspaceId: 'WS-A', name: '甲工作区' }, { workspaceId: 'WS-B', name: '乙工作区' },
@@ -497,17 +508,18 @@ try {
   assert.equal(await productsLink.getAttribute('aria-current'), 'page')
   assert.equal(await page.getByTestId('workspace-topbar-context').count(), 0)
   assert.equal(await productCards().count(), 20)
-  const firstRow = await productCards().evaluateAll(cards => cards.slice(0, 5).map(card => {
+  const gridColumnCount = () => page.getByRole('list', { name: '商品卡片列表' }).evaluate(list => getComputedStyle(list).gridTemplateColumns.split(' ').length)
+  const columnsAt1440 = await gridColumnCount()
+  assert.equal(columnsAt1440, 4, '1440px 宽屏在加宽侧栏下保持四列')
+  const firstRow = await productCards().evaluateAll((cards, count) => cards.slice(0, count).map(card => {
     const rect = card.getBoundingClientRect()
     return { x: rect.x, y: rect.y }
-  }))
-  assert.equal(firstRow.length, 5)
-  assert.equal(firstRow.every(rect => Math.abs(rect.y - firstRow[0].y) < 2), true, '前五件商品应位于同一行')
-  assert.equal(firstRow.every((rect, index) => index === 0 || rect.x > firstRow[index - 1].x), true, '前五件商品应从左到右排列')
-  const gridColumnCount = () => page.getByRole('list', { name: '商品卡片列表' }).evaluate(list => getComputedStyle(list).gridTemplateColumns.split(' ').length)
-  assert.equal(await gridColumnCount(), 5, '1440px 宽屏保持五列')
+  }), columnsAt1440)
+  assert.equal(firstRow.length, columnsAt1440)
+  assert.equal(firstRow.every(rect => Math.abs(rect.y - firstRow[0].y) < 2), true, '首行商品应位于同一行')
+  assert.equal(firstRow.every((rect, index) => index === 0 || rect.x > firstRow[index - 1].x), true, '首行商品应从左到右排列')
   await page.setViewportSize({ width: 2306, height: 960 })
-  assert.equal(await gridColumnCount(), 8, '2306px 超宽屏显示八列')
+  assert.equal(await gridColumnCount(), 7, '2306px 超宽屏在加宽侧栏下显示七列')
   await page.setViewportSize({ width: 1440, height: 960 })
   const categoryFilter = page.getByRole('combobox', { name: '筛选产品分类' })
   const colorFilter = page.getByRole('combobox', { name: '筛选商品颜色' })
@@ -1130,8 +1142,11 @@ try {
   await workbenchLink.click()
   const workbench = page.getByTestId('project-bench-overview')
   await workbench.getByRole('heading', { name: '默认办公项目', exact: true }).waitFor()
+  await workbench.getByTestId('project-overview-drawing').getByText('尚未上传图纸', { exact: true }).waitFor()
+  assert.equal(await workbench.getByRole('button', { name: /^放大/ }).count(), 0, '空楼层的占位图不得作为图纸放大')
   assert.equal(await page.getByTestId('project-overview-sidebar').count(), 0, '总览不再显示右侧项目需求栏')
-  await page.getByTestId('app-sidebar').getByTestId('project-requirements-panel').first().waitFor()
+  await page.getByTestId('app-sidebar').getByTestId('spatial-structure-tree').waitFor()
+  await page.getByTestId('app-sidebar').getByTestId('project-requirements-section').waitFor()
   const benchPage = page.getByTestId('project-bench-page')
   const benchPageBox = await benchPage.boundingBox()
   assert.ok(benchPageBox)
@@ -1149,28 +1164,22 @@ try {
   assert.match(fixedCoverSrc, /project-reference-cover.*\.png/)
   assert.equal(retiredProjectImageRequests, 0, '历史项目图片字段不得再触发图片读取')
   assert.equal(await workbench.getByText('暂无项目参考图', { exact: true }).count(), 0)
-  await workbench.getByRole('button', { name: '项目需求录入与更新', exact: true }).click()
-  await heading('客户需求备注')
-  await page.getByPlaceholder('填写客户需求与注意事项').fill('回归测试项目需求')
-  await page.getByRole('button', { name: '保存备注', exact: true }).click()
-  await page.getByText('已保存。既有推荐和方案请结合新需求重新复核。', { exact: true }).waitFor()
-  await page.getByRole('button', { name: '关闭客户需求', exact: true }).click()
-  assert.match(await workbench.getByTestId('project-reference-budget').innerText(), /124,331\.15/)
-  await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
+  assert.equal(await workbench.getByRole('button', { name: '项目需求录入与更新', exact: true }).count(), 0,
+    '空间规划不再提供项目需求录入入口')
+  await page.getByTestId('app-sidebar').getByRole('link', { name: '返回项目列表', exact: true }).click()
   const projectList = page.getByRole('region', { name: '项目列表', exact: true })
   await projectList.getByRole('button', { name: '进入项目 第二个办公项目', exact: true }).click()
   await workbench.getByRole('heading', { name: '第二个办公项目', exact: true }).waitFor()
   assert.equal(await workbench.getByTestId('project-overview-fixed-image').getAttribute('src'), fixedCoverSrc,
     '不同项目始终显示同一张前端固定参考图')
-  await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
+  await page.getByTestId('app-sidebar').getByRole('link', { name: '返回项目列表', exact: true }).click()
   await projectList.getByRole('button', { name: '进入项目 默认办公项目', exact: true }).click()
-  const drawingLink = workbench.getByRole('link', { name: '上传或识别图纸', exact: true })
-  await drawingLink.click()
+  await page.goto(baseUrl + '/workspace/project-bench?view=drawing&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
   await heading('默认楼层 · 图纸与绘图')
   await page.getByTestId('mode-tab-manual').click()
   await page.getByTestId('start-hand-drawing').waitFor()
   assert.equal(await page.getByRole('button', { name: '恢复演示示例', exact: true }).count(), 0, '图纸页不提供恢复演示入口')
-  assert.deepEqual(await mainNav.getByRole('link').allTextContents(), ['项目工作台', '产品库', '空间编辑', '项目清单'])
+  assert.deepEqual(await mainNav.getByRole('link').allTextContents(), ['产品库', '项目工作台', '空间编辑', '提案册', '全案清单'])
   const spaceLink = mainNav.getByRole('link', { name: '空间编辑', exact: true })
   await spaceLink.click()
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
@@ -1185,7 +1194,7 @@ try {
       const { left, right } = element.getBoundingClientRect()
       return { left, right }
     }))
-    assert.equal(links.length, 4)
+    assert.equal(links.length, 5)
     assert.ok(links.every(link => link.left >= bar.x && link.right <= bar.x + bar.width), `navigation fits in topbar at ${width}px`)
     if (width >= 1280) {
       const canvas = await page.locator('.review-canvas-panel').boundingBox()
@@ -1204,7 +1213,7 @@ try {
   await workbenchLink.click()
   await workbench.waitFor()
   assert.equal(await workbenchLink.getAttribute('aria-current'), 'page')
-  await drawingLink.click()
+  await page.goto(baseUrl + '/workspace/project-bench?view=drawing&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
   await heading('默认楼层 · 图纸与绘图')
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({
     name: reviewFloorAnalysis.sourceName,
@@ -1315,7 +1324,6 @@ try {
   await page.getByRole('link', { name: new RegExp(localProduct.name) }).first().waitFor()
   assert.deepEqual(localListQueries.at(-1), { page: 1, search: localProduct.factoryCode })
 
-  const importRecordsLink = page.getByRole('link', { name: '导入记录', exact: true })
   const currentLocalProduct = localList.getByRole('link', { name: new RegExp(localProduct.name) })
   // 详情跳转的编辑入口和导入记录的导入入口都会重新挂载列表组件。
   localListHasMore = true
@@ -1333,7 +1341,7 @@ try {
     assert.deepEqual(localListQueries.at(-1), { page: 2, search: localProduct.factoryCode })
   }
   await assertRestoredLocalQuery()
-  await importRecordsLink.click()
+  await openImportRecords()
   await heading('导入记录')
   await page.getByRole('link', { name: '导入 Excel', exact: true }).click()
   await heading('Excel 商品导入')
@@ -1343,7 +1351,7 @@ try {
   await localList.getByRole('button', { name: '上架（1）', exact: true }).click()
   await currentLocalProduct.waitFor()
 
-  await importRecordsLink.click()
+  await openImportRecords()
   await heading('导入记录')
   refreshedLocalName = `${localProduct.name} 已更新`
   await page.goBack()
@@ -1353,7 +1361,7 @@ try {
 
   // 普通 HTTP 与业务 401 均应在身份核对等待期间清理同账号缓存。
   for (const status of [401, 200]) {
-    await importRecordsLink.click()
+    await openImportRecords()
     await heading('导入记录')
     let releaseList, releaseSessionCheck
     localListDenial = {
@@ -1377,7 +1385,7 @@ try {
     await currentLocalProduct.waitFor()
   }
 
-  await importRecordsLink.click()
+  await openImportRecords()
   await heading('导入记录')
   currentUserId = 'MOCK-USER-B'
   await page.goBack()
@@ -1388,7 +1396,7 @@ try {
   currentUserId = 'MOCK-USER'
   refreshedLocalName = ''
 
-  await page.getByRole('link', { name: '导入记录', exact: true }).click()
+  await openImportRecords()
   await heading('导入记录')
   await page.getByText(localImport.fileName, { exact: true }).waitFor()
   await page.getByText('3.00 MB', { exact: true }).waitFor()
@@ -1683,7 +1691,8 @@ try {
   await catalogFavorites.waitFor()
   assert.equal(await collectionToggle.getAttribute('aria-expanded'), 'true')
   await page.getByRole('button', { name: '项目侧栏', exact: true }).click()
-  await page.getByRole('link', { name: '导入记录', exact: true }).click()
+  assert.equal(await page.getByRole('link', { name: '导入记录', exact: true }).count(), 0, '侧栏不再提供导入记录入口')
+  await openImportRecords()
   await heading('导入记录')
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
 
@@ -1691,7 +1700,9 @@ try {
   assert.equal(await page.getByRole('link', { name: '商品管理', exact: true }).count(), 0)
   currentRole = 'ADMIN'
   await page.reload()
-  await page.getByRole('link', { name: '商品管理', exact: true }).click()
+  await page.getByRole('link', { name: '商品管理', exact: true }).waitFor()
+  assert.equal(await page.getByRole('link', { name: '商品管理', exact: true }).count(), 1, '管理员侧栏保留商品管理入口')
+  await page.goto(`${baseUrl}/products/admin`, { waitUntil: 'networkidle' })
   await heading('商品管理')
   await page.getByRole('link', { name: new RegExp(localProduct.name) }).waitFor()
   const workspaceSelect = page.getByRole('combobox', { name: '工作区' })

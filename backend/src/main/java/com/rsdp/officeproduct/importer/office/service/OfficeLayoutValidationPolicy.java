@@ -52,6 +52,10 @@ public final class OfficeLayoutValidationPolicy {
                 .mapToObj(i -> OfficeMeetingFootprint.parts(furniture.get(i), blocksByFurniture.get(i))).toList();
             var meetingGeometry = furniture.stream().map(OfficeMeetingFootprint::usesMeetingGeometry).toList();
             var oblique = furniture.stream().map(item -> hasObliqueRotation(number(item, "rotation"))).toList();
+            var preciseGeometry = java.util.stream.IntStream.range(0, furniture.size())
+                .mapToObj(i -> meetingGeometry.get(i) || oblique.get(i) || isYDesk(furniture.get(i))).toList();
+            var tolerantGeometry = java.util.stream.IntStream.range(0, furniture.size())
+                .mapToObj(i -> oblique.get(i) || isYDesk(furniture.get(i))).toList();
             List<Area> exclusions = new ArrayList<>();
             JsonNode preferences = zone.path("layoutPreferences");
             for (JsonNode area : preferences.path("exclusions")) exclusions.add(new Area(rectangle(area)));
@@ -73,15 +77,15 @@ public final class OfficeLayoutValidationPolicy {
                 if ("table-conference-racetrack".equals(OfficeMeetingFootprint.glyphId(item)) && item.path("w").asDouble() <= item.path("h").asDouble()) {
                     throw new BusinessException("跑道形环桌的宽度必须大于进深");
                 }
-                // L 型桌保留内角，斜向家具按旋转后的占地多边形核验。
+                // L/Y 型桌保留内凹区域，斜向家具按旋转后的实际占地多边形核验。
                 var paths = pathsByFurniture.get(i);
-                double outsideTolerance = oblique.get(i) ? 1 : 0;
+                double outsideTolerance = tolerantGeometry.get(i) ? 1 : 0;
                 if (outsidePlacement(paths, room, outsideTolerance)) throw new BusinessException("已确认家具超出空间轮廓");
                 // 座椅侧净空与椅子活动区仅作前端复核提示，不阻止确认保存。
-                for (Area area : exclusions) if (blocksIntersectArea(paths, area, oblique.get(i))) throw new BusinessException("已确认家具占用了入口或禁放区");
-                for (Rectangle2D.Double band : channelBands) if (blocksIntersectArea(paths, new Area(band), oblique.get(i))) throw new BusinessException("已确认家具压占通道，请调整家具或通道位置");
+                for (Area area : exclusions) if (blocksIntersectArea(paths, area, tolerantGeometry.get(i))) throw new BusinessException("已确认家具占用了入口或禁放区");
+                for (Rectangle2D.Double band : channelBands) if (blocksIntersectArea(paths, new Area(band), tolerantGeometry.get(i))) throw new BusinessException("已确认家具压占通道，请调整家具或通道位置");
                 for (int j = 0; j < furniture.size(); j++) {
-                    boolean exact = meetingGeometry.get(i) || meetingGeometry.get(j) || oblique.get(i) || oblique.get(j);
+                    boolean exact = preciseGeometry.get(i) || preciseGeometry.get(j);
                     if (i != j && blocksWithinGap(bounds.get(i), bounds.get(j), 0)
                         && (!exact || OfficeMeetingFootprint.intersects(collisionShapes.get(i), collisionShapes.get(j), 0))) {
                         throw new BusinessException(furnitureOverlapMessage(zone, item, furniture.get(j)));
@@ -113,7 +117,8 @@ public final class OfficeLayoutValidationPolicy {
                 boolean fixed = "fixed-quantity".equals(objective);
                 long seats = furniture.stream().filter(item -> (!fixed || !item.path("mixedBundleId").asText().isBlank())
                     && !"seat".equals(item.path("layoutRole").asText())
-                    && (item.path("furnitureTemplateId").asText().startsWith("desk-") || "职员桌".equals(item.path("moduleSnapshot").path("category").asText()))).count();
+                    && (item.path("furnitureTemplateId").asText().startsWith("desk-") || "职员桌".equals(item.path("moduleSnapshot").path("category").asText())))
+                    .mapToLong(item -> fixed ? 1 : officeSeats(item)).sum();
                 if (!"max-capacity".equals(objective) && seats < (fixed ? quantity.asInt() : target)) throw new BusinessException("当前组合的办公工位或套数不足");
             } else if (target > 0 && furniture.stream().allMatch(item -> item.path("layoutConfirmed").asBoolean())) {
                 JsonNode primary = furniture.stream().filter(item -> "primary".equals(item.path("layoutRole").asText())).findFirst().orElse(furniture.get(0));
@@ -121,7 +126,8 @@ public final class OfficeLayoutValidationPolicy {
                 boolean meeting = "meeting".equals(context) || primary.path("furnitureTemplateId").asText().startsWith("table-conference-") || primary.path("furnitureTemplateId").asText().startsWith("table-meeting-");
                 long seats = meeting && !"other".equals(context) ? furniture.stream().mapToInt(OfficeLayoutValidationPolicy::meetingSeats).sum()
                     : furniture.stream().filter(item -> "other".equals(context) ? primary.path("furnitureTemplateId").asText().equals(item.path("furnitureTemplateId").asText())
-                        : item.path("furnitureTemplateId").asText().startsWith("desk-") || "职员桌".equals(item.path("moduleSnapshot").path("category").asText())).count();
+                        : item.path("furnitureTemplateId").asText().startsWith("desk-") || "职员桌".equals(item.path("moduleSnapshot").path("category").asText()))
+                        .mapToLong(item -> "other".equals(context) ? 1 : officeSeats(item)).sum();
                 if (seats < target) throw new BusinessException("当前排版座位不足，请调整方案或目标人数");
             }
         }
@@ -135,6 +141,10 @@ public final class OfficeLayoutValidationPolicy {
             case "chair-meeting-observer" -> 0;
             default -> id.startsWith("chair-") || "chair".equals(item.path("moduleSnapshot").path("kind").asText()) ? 1 : 0;
         };
+    }
+
+    private static int officeSeats(JsonNode item) {
+        return isYDesk(item) ? 3 : 1;
     }
 
     private static boolean blocksWithinGap(List<Rectangle2D> first, List<Rectangle2D> second, double gap) {
@@ -277,10 +287,11 @@ public final class OfficeLayoutValidationPolicy {
         if (path.getBounds2D().getWidth() <= 0 || path.getBounds2D().getHeight() <= 0) throw new BusinessException("建筑约束尺寸无效");
         return new Area(path);
     }
-    /** 与前端一致：L 型桌拆成主台面和侧翼，占地绕家具中心旋转。 */
+    /** 与前端一致：L 型桌拆成主台面和侧翼，Y 型桌使用三臂凹弧轮廓，占地绕家具中心旋转。 */
     private static List<List<Point>> footprints(JsonNode item, double margin) {
         Rectangle2D.Double rect = rectangle(item);
         double angle = number(item, "rotation");
+        if (isYDesk(item)) return yDeskFootprints(item, rect, angle);
         boolean lDesk = L_DESK_KINDS.contains(furnitureKind(item));
         double wing = Math.min(item.path("wingWidthMm").isNumber() ? item.path("wingWidthMm").asDouble() : 550,
             Math.min(rect.width / 2, rect.height / 2));
@@ -307,7 +318,130 @@ public final class OfficeLayoutValidationPolicy {
         String templateId = item.path("furnitureTemplateId").asText("");
         String baseId = templateId.endsWith(DESK_ONLY_SUFFIX)
             ? templateId.substring(0, templateId.length() - DESK_ONLY_SUFFIX.length()) : templateId;
-        return L_DESK_KINDS.contains(baseId) ? "l-desk" : "";
+        return L_DESK_KINDS.contains(baseId) ? "l-desk" : "desk-y".equals(baseId) ? "y-desk" : "";
+    }
+
+    private static boolean isYDesk(JsonNode item) {
+        return "y-desk".equals(furnitureKind(item));
+    }
+
+    private static List<List<Point>> yDeskFootprints(JsonNode item, Rectangle2D.Double rect, double angle) {
+        List<Point> outline = yDeskOutline(rect.width, rect.height);
+        double radians = Math.toRadians(angle);
+        boolean oblique = hasObliqueRotation(angle);
+        double cos = oblique ? Math.cos(radians) : Math.round(Math.cos(radians));
+        double sin = oblique ? Math.sin(radians) : Math.round(Math.sin(radians));
+        int mirrorX = item.path("mirrorX").asBoolean() ? -1 : 1;
+        int mirrorY = item.path("mirrorY").asBoolean() ? -1 : 1;
+        List<Point> transformed = outline.stream().map(point -> {
+            double dx = (point.x() - rect.width / 2) * mirrorX;
+            double dy = (point.y() - rect.height / 2) * mirrorY;
+            return new Point(rect.x + rect.width / 2 + dx * cos - dy * sin,
+                rect.y + rect.height / 2 + dx * sin + dy * cos);
+        }).toList();
+        return triangulateYDesk(transformed);
+    }
+
+    /** Same three 120-degree arms and eight-step quadratic seat arcs as yDeskGeometry.ts. */
+    private static List<Point> yDeskOutline(double width, double height) {
+        final double baseLength = 1000, baseWidth = 1200;
+        double[] angles = {-90, 30, 150};
+        List<Point> first = new ArrayList<>(), second = new ArrayList<>();
+        for (double angle : angles) {
+            double radians = Math.toRadians(angle);
+            double rx = Math.cos(radians), ry = Math.sin(radians);
+            double endX = rx * baseLength, endY = ry * baseLength;
+            double px = -ry, py = rx;
+            first.add(new Point(endX - px * baseWidth / 2, endY - py * baseWidth / 2));
+            second.add(new Point(endX + px * baseWidth / 2, endY + py * baseWidth / 2));
+        }
+        double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE;
+        for (Point point : concat(first, second)) {
+            minX = Math.min(minX, point.x()); maxX = Math.max(maxX, point.x());
+            minY = Math.min(minY, point.y()); maxY = Math.max(maxY, point.y());
+        }
+        double scaleX = width / (maxX - minX), scaleY = height / (maxY - minY);
+        double notchRadius = baseWidth / Math.sqrt(3);
+        double tangentLength = baseWidth / 3;
+        List<Point> outline = new ArrayList<>();
+        for (int index = 0; index < 3; index++) {
+            int next = (index + 1) % 3;
+            Point armFirst = first.get(index), armSecond = second.get(index);
+            outline.add(scaleYPoint(armFirst, minX, minY, scaleX, scaleY));
+            outline.add(scaleYPoint(armSecond, minX, minY, scaleX, scaleY));
+            double angle = Math.toRadians(angles[index] + 60);
+            double controlX = Math.cos(angle) * notchRadius, controlY = Math.sin(angle) * notchRadius;
+            double currentAngle = Math.toRadians(angles[index]), nextAngle = Math.toRadians(angles[next]);
+            double startX = controlX + Math.cos(currentAngle) * tangentLength;
+            double startY = controlY + Math.sin(currentAngle) * tangentLength;
+            double endX = controlX + Math.cos(nextAngle) * tangentLength;
+            double endY = controlY + Math.sin(nextAngle) * tangentLength;
+            // 外臂保留直边；仅在相邻臂之间用二次曲线形成内凹座位边。
+            outline.add(scaleYPoint(new Point(startX, startY), minX, minY, scaleX, scaleY));
+            for (int step = 1; step <= 8; step++) {
+                double t = step / 8.0, u = 1 - t;
+                outline.add(scaleYPoint(new Point(
+                    u * u * startX + 2 * u * t * controlX + t * t * endX,
+                    u * u * startY + 2 * u * t * controlY + t * t * endY),
+                    minX, minY, scaleX, scaleY));
+            }
+        }
+        return outline;
+    }
+
+    private static List<Point> concat(List<Point> first, List<Point> second) {
+        List<Point> result = new ArrayList<>(first);
+        result.addAll(second);
+        return result;
+    }
+
+    private static Point scaleYPoint(Point point, double minX, double minY, double scaleX, double scaleY) {
+        return new Point((point.x() - minX) * scaleX, (point.y() - minY) * scaleY);
+    }
+
+    private static double cross(Point a, Point b, Point c) {
+        return (b.x() - a.x()) * (c.y() - a.y()) - (b.y() - a.y()) * (c.x() - a.x());
+    }
+
+    private static boolean insideTriangle(Point point, Point a, Point b, Point c) {
+        return cross(a, b, point) >= -1e-7 && cross(b, c, point) >= -1e-7 && cross(c, a, point) >= -1e-7;
+    }
+
+    private static List<List<Point>> triangulateYDesk(List<Point> outline) {
+        List<Point> remaining = new ArrayList<>(outline);
+        double twiceArea = 0;
+        for (int i = 0; i < remaining.size(); i++) {
+            Point point = remaining.get(i), next = remaining.get((i + 1) % remaining.size());
+            twiceArea += point.x() * next.y() - next.x() * point.y();
+        }
+        if (twiceArea < 0) java.util.Collections.reverse(remaining);
+        List<List<Point>> triangles = new ArrayList<>();
+        int guard = outline.size() * outline.size();
+        while (remaining.size() > 3 && guard-- > 0) {
+            boolean clipped = false;
+            for (int index = 0; index < remaining.size(); index++) {
+                int previousIndex = (index + remaining.size() - 1) % remaining.size();
+                int nextIndex = (index + 1) % remaining.size();
+                Point previous = remaining.get(previousIndex), current = remaining.get(index), next = remaining.get(nextIndex);
+                if (cross(previous, current, next) <= 1e-7) continue;
+                boolean contains = false;
+                for (int candidate = 0; candidate < remaining.size(); candidate++) {
+                    if (candidate == previousIndex || candidate == index || candidate == nextIndex) continue;
+                    if (insideTriangle(remaining.get(candidate), previous, current, next)) { contains = true; break; }
+                }
+                if (contains) continue;
+                triangles.add(List.of(previous, current, next));
+                remaining.remove(index);
+                clipped = true;
+                break;
+            }
+            if (!clipped) break;
+        }
+        if (remaining.size() == 3 && Math.abs(cross(remaining.get(0), remaining.get(1), remaining.get(2))) > 1e-7) {
+            triangles.add(List.copyOf(remaining));
+        }
+        if (triangles.isEmpty()) throw new BusinessException("Y 型桌占地轮廓无效");
+        return triangles;
     }
 
     private static boolean hasObliqueRotation(double angle) {

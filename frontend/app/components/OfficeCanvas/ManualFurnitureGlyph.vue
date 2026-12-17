@@ -6,8 +6,9 @@ import { workstationSeatGeometry } from '~/utils/furniture3d/workstationSeating'
 import { meetingFurnitureLinework } from '~/utils/meetingFurnitureLinework'
 import { meetingRingLinework } from '~/utils/meetingRingTable'
 import { tableFurnitureLinework } from '~/utils/tableFurnitureLinework'
+import { yDeskGeometry } from '~/utils/yDeskGeometry'
 
-const props = defineProps<{ item: ManualFurnitureItem; selected?: boolean; productSelected?: boolean; invalid?: boolean; strokeScale?: number; showSeat?: boolean }>()
+const props = defineProps<{ item: ManualFurnitureItem; selected?: boolean; productSelected?: boolean; highlightColor?: string; invalid?: boolean; strokeScale?: number; showSeat?: boolean }>()
 const template = computed(() => furnitureById.get(props.item.templateId))
 const deskTemplateId = computed(() => template.value?.seatlessOf || props.item.templateId)
 const w = computed(() => props.item.widthMm)
@@ -45,10 +46,27 @@ const seatRx = computed(() => (seatGeometry.value?.width ?? 0) / 2)
 const seatRy = computed(() => (seatGeometry.value?.depth ?? 0) / 2)
 const isReferenceCabinet = computed(() => ['cabinet-low', 'cabinet-short', 'cabinet-high'].includes(props.item.templateId))
 const cabinetModuleCount = computed(() => Math.max(1, Math.round(w.value / 400)))
+const yDesk = computed(() => template.value?.kind === 'y-desk' ? yDeskGeometry(w.value, d.value) : null)
+const yDeskPath = computed(() => {
+  const points = yDesk.value?.outline || []
+  return points.length ? points.map(([x, y], index) => `${index ? 'L' : 'M'} ${x} ${y}`).join(' ') + ' Z' : ''
+})
+const ySeats = computed(() => {
+  const geometry = yDesk.value
+  if (!geometry) return []
+  const junction = geometry.seams[0]![0]
+  return geometry.arms.map((arm, index) => {
+    const next = geometry.arms[(index + 1) % geometry.arms.length]!
+    const dx = arm.axis[0] + next.axis[0], dy = arm.axis[1] + next.axis[1]
+    const length = Math.hypot(dx, dy) || 1, radius = Math.min(w.value, d.value) * 0.34
+    return { cx: junction[0] + dx / length * radius, cy: junction[1] + dy / length * radius,
+      rx: Math.min(250, w.value * 0.12), ry: Math.min(220, d.value * 0.12) }
+  })
+})
 </script>
 
 <template>
-  <g v-if="template" :transform="transform" class="manual-furniture-glyph" :class="{ selected, 'product-selected': productSelected, invalid }" :style="{ strokeWidth: (selected ? 2 : 1.3) * (strokeScale ?? 1) }">
+  <g v-if="template" :transform="transform" class="manual-furniture-glyph" :class="{ selected, 'product-selected': productSelected, invalid }" :style="{ strokeWidth: (selected ? 2 : 1.3) * (strokeScale ?? 1), stroke: selected && highlightColor ? highlightColor : undefined }">
     <template v-if="ring">
       <path :d="ring.body" fill-rule="evenodd" />
       <path :d="ring.seams" fill="none" />
@@ -65,6 +83,18 @@ const cabinetModuleCount = computed(() => Math.max(1, Math.round(w.value / 400))
       <rect width="100" height="100" fill="transparent" stroke="none" />
       <path v-for="(path, index) in referencePaths" :key="index" :d="path" fill="none" />
     </g>
+    <template v-else-if="yDesk">
+      <path :d="yDeskPath" />
+      <line v-for="(seam, index) in yDesk.seams" :key="'y-seam-' + index"
+        :x1="seam[0][0]" :y1="seam[0][1]" :x2="seam[1][0]" :y2="seam[1][1]"
+        fill="none" stroke-dasharray="70 55" />
+      <g v-if="showSeat" class="layout-seat" fill="none">
+        <g v-for="(seat, index) in ySeats" :key="'y-seat-' + index">
+          <ellipse :cx="seat.cx" :cy="seat.cy" :rx="seat.rx" :ry="seat.ry" />
+          <path :d="`M ${seat.cx - seat.rx * 0.7} ${seat.cy + seat.ry * 0.45} Q ${seat.cx} ${seat.cy + seat.ry} ${seat.cx + seat.rx * 0.7} ${seat.cy + seat.ry * 0.45}`" />
+        </g>
+      </g>
+    </template>
     <template v-else-if="isReferenceStraightDesk">
       <rect x="0" y="0" :width="w" :height="d" />
       <rect v-if="rightPanel" class="reference-guide" :x="w - panelWidth" y="0" :width="panelWidth" :height="d" />

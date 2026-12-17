@@ -35,10 +35,14 @@ const legacyDraft = {
   cart: [], chat: [], undoStack: [],
 }
 
-async function openProject(page, projectName, floorName, drawingAction = '上传或识别图纸') {
+async function openProject(page, projectName, floorName) {
   const projects = page.getByRole('region', { name: '项目列表', exact: true })
   await projects.getByRole('button', { name: `进入项目 ${projectName}`, exact: true }).first().click()
-  await page.getByRole('link', { name: drawingAction, exact: true }).click()
+  await page.evaluate(async () => {
+    const app = document.querySelector('#__nuxt').__vue_app__
+    const floorId = new URL(location.href).searchParams.get('floorId') || app.config.globalProperties.$pinia._s.get('workspace').currentFloorId
+    await app.config.globalProperties.$router.push({ path: '/workspace/project-bench', query: { view: 'drawing', floorId } })
+  })
   await page.getByRole('heading', { name: `${floorName} · 图纸与绘图`, exact: true }).waitFor()
 }
 
@@ -158,7 +162,7 @@ try {
   assert.equal(await catalogCollection.getByRole('button', { name: '个人收藏', exact: true }).getAttribute('aria-pressed'), 'true')
   assert.equal(await page.getByRole('button', { name: '项目收藏独立浏览商品', exact: true }).isDisabled(), true)
   assert.deepEqual(projectFavoriteReads, [], '无项目仍可浏览和读取个人收藏，无需请求项目收藏')
-  await page.getByRole('link', { name: /项目与楼层/ }).click()
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '项目工作台', exact: true }).click()
   await page.getByTestId('project-empty-state').getByText('请联系经销商或项目负责人创建项目并邀请你。', { exact: true }).waitFor()
 
   await logoutAndLogin('creator')
@@ -200,7 +204,7 @@ try {
   }
 
   await logoutAndLogin('collaborator')
-  await openProject(page, '历史项目', '旧楼层', '查看图纸')
+  await openProject(page, '历史项目', '旧楼层')
   assert.equal(await page.getByLabel('上传一张办公图纸', { exact: true }).count(), 0, '只读协作者不能上传图纸')
   await page.getByTestId('workspace-center-trigger').getByText('协作者 C', { exact: true }).waitFor()
   assert.equal(await page.getByRole('button', { name: /新建项目/ }).count(), 0)

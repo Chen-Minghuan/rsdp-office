@@ -5,8 +5,9 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 
 // 楼层参考图上传交互 UI 回归：独立端口 + 模拟 API。
-// 覆盖：上传→保存→刷新恢复；上传及保存期间禁止交错编辑；连续编辑后重读保留最后一次结果；
-// 保存失败显示 role=alert 且恢复后消失；只读成员不显示上传入口；画布工具栏参考图弹层、悬停预览及原链接。
+// 覆盖：项目工作台上传→保存→刷新恢复；上传及保存期间禁止交错编辑；连续编辑后重读保留最后一次结果；
+// 保存失败显示 role=alert 且恢复后消失；只读成员不显示上传入口；
+// 空间设计左侧栏参考图区块：三块均分、缩略图切换大图与滚轮滚动、补传、铅笔删除状态、只读权限、保存失败。
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const reservation = createServer()
 await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
@@ -64,7 +65,7 @@ try {
     }
     return respond(path.endsWith('/canvas') ? null : [])
   })
-  await context.route('**/uploads/images/pop-*.png', route => route.fulfill({ contentType: 'image/png', body: png }))
+  await context.route('**/uploads/images/*.png', route => route.fulfill({ contentType: 'image/png', body: png }))
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
@@ -87,6 +88,14 @@ try {
   assert.equal(putBody.referenceImages[0].url, '/uploads/images/e2e-1.png', '保存应使用上传接口返回的地址')
   assert.equal(putBody.referenceImages[0].name, '风格', '名称应取去扩展名的文件名')
   await names().getByText('风格', { exact: true }).waitFor()
+  const referenceCard = editor.getByRole('button', { name: '放大风格', exact: true })
+  await referenceCard.click()
+  const referenceLightbox = page.getByRole('dialog', { name: '风格放大预览', exact: true })
+  await referenceLightbox.waitFor()
+  await page.keyboard.press('Escape')
+  await referenceLightbox.waitFor({ state: 'detached' })
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '放大风格',
+    '关闭参考图放大预览后焦点应回到参考图卡片')
   await page.reload({ waitUntil: 'networkidle' })
   await names().getByText('风格', { exact: true }).waitFor()
 
@@ -149,7 +158,7 @@ try {
   await page.reload({ waitUntil: 'networkidle' })
   await editor.locator('[data-testid="upload-reference-image"]').waitFor()
 
-  // 场景 5：画布工具栏「参考图」弹层展示当前楼层参考图（工具栏仅在设计模式渲染，需预置已确认空间）
+  // 场景 5：空间设计左侧栏「参考图」区块（画布工具栏入口已移除）
   project.floors[0].referenceImages = Array.from({ length: 6 }, (_, index) => ({
     url: `/uploads/images/pop-${index + 1}.png`, name: `参考图${index + 1}`,
   }))
@@ -165,94 +174,152 @@ try {
     localStorage.setItem(key, JSON.stringify(state))
   }, `rsdp-office-v01:${authUser.userId}:${floorId}`)
   await page.goto(`${baseUrl}/canvas?floorId=${floorId}&mode=design&zoneId=Z1`, { waitUntil: 'networkidle' })
-  await page.locator('[data-testid="toolbar-floor-references"]').click()
-  const popover = page.locator('[data-testid="floor-reference-popover"]')
-  const referenceList = page.locator('[data-testid="floor-reference-list"]')
-  const canvas = page.locator('[data-testid="office-design-canvas"]')
-  await popover.waitFor()
-  assert.match(await popover.textContent(), /楼层参考图 · 6/, '弹层标题应显示参考图数量')
-  assert.equal(await popover.locator('img').count(), 6, '弹层应列出当前楼层全部参考图')
 
-  const referenceTriggers = referenceList.getByTestId('product-image-trigger')
-  const hoverPreview = page.getByTestId('product-hover-preview')
+  assert.equal(await page.locator('[data-testid="toolbar-floor-references"]').count(), 0, '画布工具栏不再保留参考图入口')
+  assert.equal(await page.locator('[data-testid="floor-reference-popover"]').count(), 0, '画布工具栏不再保留参考图弹层')
+
+  const sidebar = page.getByTestId('app-sidebar')
+  const referencesSection = sidebar.getByTestId('floor-references-section')
+  const treeSection = sidebar.getByTestId('spatial-structure-tree')
+  const requirementsSection = sidebar.getByTestId('project-requirements-section')
+  await referencesSection.waitFor()
+  assert.equal(await sidebar.getByTestId('sidebar-split-handle').count(), 0, '空间设计侧栏三块均分，不显示拖拽分隔条')
+  const [treeBox, refBox, reqBox] = await Promise.all([treeSection.boundingBox(), referencesSection.boundingBox(), requirementsSection.boundingBox()])
+  assert.ok(treeBox && refBox && reqBox)
+  assert.ok(treeBox.y < refBox.y && refBox.y < reqBox.y, '侧栏顺序为空间结构树、参考图、项目需求')
+  assert.ok(Math.abs(treeBox.height - refBox.height) <= 4 && Math.abs(refBox.height - reqBox.height) <= 4, '三块高度均分')
+  assert.equal((await referencesSection.locator('.bar-title').textContent()).trim(), '参考图', '标题栏显示参考图')
+
+  const previewImage = referencesSection.getByTestId('floor-reference-preview-image')
+  const thumbs = referencesSection.getByTestId('floor-reference-thumbs')
+  const thumbItems = () => referencesSection.locator('[data-testid^="floor-reference-thumb-"]')
+  const deleteButtons = () => referencesSection.getByTestId('sidebar-remove-reference')
+  await previewImage.waitFor()
   await page.waitForFunction(() => {
-    const images = document.querySelectorAll('[data-testid="floor-reference-list"] [data-testid="product-image-trigger"] img')
-    return images.length === 6 && [...images].slice(0, 2).every(image => image.complete && image.naturalWidth > 0)
+    const image = document.querySelector('[data-testid="floor-reference-preview-image"]')
+    return image && image.complete && image.naturalWidth > 0
   })
-  await referenceTriggers.nth(0).hover()
-  await hoverPreview.waitFor()
-  assert.equal(await hoverPreview.count(), 1, '悬停首张参考图应只显示一个预览')
-  assert.match(await hoverPreview.locator('img').getAttribute('src'), /\/pop-1\.png$/, '预览应使用当前参考图')
-  assert.equal(await referenceTriggers.first().locator('img').evaluate(image => getComputedStyle(image).objectFit), 'contain', '缩略图应完整等比显示，不得裁切')
-  assert.equal(await hoverPreview.locator('img').evaluate(image => getComputedStyle(image).objectFit), 'contain', '悬停大图应完整等比显示')
-  const previewBox = await hoverPreview.boundingBox()
-  assert.ok(previewBox && previewBox.x >= 0 && previewBox.y >= 0
-    && previewBox.x + previewBox.width <= 1600 && previewBox.y + previewBox.height <= 1000,
-  '悬停大图应完整位于当前视口内')
-  await referenceTriggers.nth(1).hover()
-  await page.waitForFunction(() => document.querySelector('[data-testid="product-hover-preview"] img')?.getAttribute('src')?.endsWith('/pop-2.png'))
-  assert.equal(await hoverPreview.count(), 1, '切换参考图时仍应只显示一个预览')
-  await page.locator('[data-testid="toolbar-floor-references"]').hover()
-  await hoverPreview.waitFor({ state: 'detached' })
+  assert.match(await previewImage.getAttribute('src'), /\/pop-1\.png$/, '大预览默认显示第一张参考图')
+  assert.equal(await previewImage.evaluate(image => getComputedStyle(image).objectFit), 'contain', '大图应完整等比显示')
+  assert.equal(await thumbItems().count(), 6, '缩略图区列出当前楼层全部参考图')
 
-  // 合成触摸指针只验证共享组件的触摸分支，不代替真实设备验收。
-  await referenceTriggers.first().dispatchEvent('pointerenter', { pointerType: 'touch' })
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())))
-  assert.equal(await hoverPreview.count(), 0, '触摸指针不应显示鼠标悬停预览')
+  // 点击缩略图切换大预览
+  await referencesSection.getByTestId('floor-reference-thumb-1').click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="floor-reference-preview-image"]')?.getAttribute('src')?.endsWith('/pop-2.png'))
+  assert.equal(await referencesSection.getByTestId('floor-reference-thumb-1').getAttribute('aria-pressed'), 'true')
+  assert.equal(await referencesSection.getByTestId('floor-reference-thumb-0').getAttribute('aria-pressed'), 'false')
 
-  const popupPromise = page.waitForEvent('popup')
-  await referenceTriggers.first().click()
-  const popup = await popupPromise
-  await popup.waitForLoadState()
-  assert.equal(new URL(popup.url()).pathname, '/uploads/images/pop-1.png', '点击参考图仍应在新标签页打开原图')
-  await popup.close()
-  await page.locator('[data-testid="toolbar-floor-references"]').hover()
-  await hoverPreview.waitFor({ state: 'detached' })
+  // 缩略图区域内部可滚动，悬停滚轮即可下滑
+  const scrollInfo = await thumbs.evaluate(element => ({
+    scrollHeight: element.scrollHeight, clientHeight: element.clientHeight, overflowY: getComputedStyle(element).overflowY,
+  }))
+  assert.ok(scrollInfo.scrollHeight > scrollInfo.clientHeight, '缩略图超出区域应形成滚动区')
+  assert.ok(['auto', 'scroll'].includes(scrollInfo.overflowY), '缩略图区应使用纵向滚动')
+  const thumbsBox = await thumbs.boundingBox()
+  await page.mouse.move(thumbsBox.x + thumbsBox.width / 2, thumbsBox.y + thumbsBox.height / 2)
+  await page.mouse.wheel(0, 120)
+  await page.waitForFunction(() => (document.querySelector('[data-testid="floor-reference-thumbs"]')?.scrollTop ?? 0) > 0)
+  assert.ok(await thumbs.evaluate(element => element.scrollTop) > 0, '悬停缩略图区滚轮应能向下滚动')
+  await thumbs.evaluate(element => { element.scrollTop = 0 })
 
-  async function assertReferenceLayout() {
-    await page.waitForFunction(() => {
-      const canvasElement = document.querySelector('[data-testid="office-design-canvas"]')
-      const popoverElement = document.querySelector('[data-testid="floor-reference-popover"]')
-      if (!canvasElement || !popoverElement) return false
-      const maxHeight = Number.parseFloat(getComputedStyle(popoverElement).maxHeight)
-      return Number.isFinite(maxHeight) && Math.abs(maxHeight - canvasElement.clientHeight) <= 1
-    })
-    const canvasHeight = await canvas.evaluate(element => element.clientHeight)
-    const popoverBox = await popover.boundingBox()
-    assert.ok(popoverBox && popoverBox.height <= canvasHeight + 1, '整个弹层高度不得超过画布')
-    assert.ok(popoverBox && Math.abs(popoverBox.height - canvasHeight) <= 1, '多图溢出时弹层应使用画布高度上限')
+  // 左侧栏补传参考图：保存到当前楼层
+  const sidebarUploadInput = referencesSection.locator('input[type="file"]')
+  const sidebarUploadButton = referencesSection.getByTestId('sidebar-upload-reference')
+  const expectedUploadUrl = `/uploads/images/e2e-${uploadCount + 1}.png`
+  const uploadPut = page.waitForRequest(isReferencesPut)
+  await sidebarUploadInput.setInputFiles({ name: '侧栏参考.png', mimeType: 'image/png', buffer: png })
+  const uploadBody = (await uploadPut).postDataJSON()
+  assert.equal(uploadBody.referenceImages.length, 7, '补传后保存全部 7 张参考图')
+  assert.deepEqual(uploadBody.referenceImages[6], { url: expectedUploadUrl, name: '侧栏参考' }, '新补传的参考图追加到末尾并取去扩展名的文件名')
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="floor-reference-thumbs"] [data-testid^="floor-reference-thumb-"]').length === 7)
+  assert.equal(await sidebarUploadButton.isDisabled(), false, '上传保存完成后可继续操作')
 
-    const boxes = await referenceList.locator('a').evaluateAll(links => links.map(link => {
-      const rect = link.getBoundingClientRect()
-      return { x: rect.x, top: rect.top, bottom: rect.bottom }
-    }))
-    assert.equal(boxes.length, 6)
-    boxes.forEach((box, index) => {
-      assert.ok(Math.abs(box.x - boxes[0].x) <= 1, '参考图应按一列对齐')
-      if (index) assert.ok(box.top >= boxes[index - 1].bottom - 1, '后续参考图应排在上一图下方')
-    })
-    const scrolling = await referenceList.evaluate(element => ({
-      scrollHeight: element.scrollHeight, clientHeight: element.clientHeight, overflowY: getComputedStyle(element).overflowY,
-    }))
-    assert.ok(scrolling.scrollHeight > scrolling.clientHeight, '多图应在图片列表内部形成滚动区域')
-    assert.ok(['auto', 'scroll'].includes(scrolling.overflowY))
-    await referenceList.evaluate(element => { element.scrollTop = element.scrollHeight })
-    assert.ok(await referenceList.evaluate(element => element.scrollTop) > 0, '图片列表应可滚动')
-    assert.equal(await popover.evaluate(element => element.scrollTop), 0, '弹层根节点不应代替图片列表滚动')
-    assert.ok(await popover.locator('strong').isVisible(), '滚动后标题应保持可见')
-  }
+  // 铅笔进入删除状态：每张缩略图显示删除按钮，点一下删除并保存，再点铅笔退出
+  assert.equal(await deleteButtons().count(), 0, '默认不显示删除按钮')
+  const toggleDelete = referencesSection.getByTestId('sidebar-toggle-reference-delete')
+  await toggleDelete.click()
+  assert.equal(await deleteButtons().count(), 7, '进入删除状态后每张缩略图显示删除按钮')
+  assert.equal(await toggleDelete.getAttribute('aria-pressed'), 'true')
+  const deletePut = page.waitForRequest(isReferencesPut)
+  await deleteButtons().first().click()
+  const deleteBody = (await deletePut).postDataJSON()
+  assert.equal(deleteBody.referenceImages.length, 6, '删除一张后保存剩余 6 张')
+  assert.equal(deleteBody.referenceImages.some(image => image.url.endsWith('/pop-1.png')), false, '删除的图片不再随保存提交')
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="floor-reference-thumbs"] [data-testid^="floor-reference-thumb-"]').length === 6)
+  assert.equal(await deleteButtons().count(), 6, '删除后保持删除状态')
+  await toggleDelete.click()
+  assert.equal(await deleteButtons().count(), 0, '再次点击铅笔退出删除状态')
+  assert.equal(await toggleDelete.getAttribute('aria-pressed'), 'false')
 
-  await assertReferenceLayout()
-  const initialCanvasHeight = await canvas.evaluate(element => element.clientHeight)
-  await page.setViewportSize({ width: 1600, height: 700 })
-  await page.waitForFunction(previousHeight => {
-    const canvasElement = document.querySelector('[data-testid="office-design-canvas"]')
-    return canvasElement && canvasElement.clientHeight < previousHeight
-  }, initialCanvasHeight)
-  await assertReferenceLayout()
+  // 左侧栏保存失败显示 alert，列表保留；恢复后再次上传成功提示消失
+  putFail = true
+  await toggleDelete.click()
+  const failedPut = page.waitForResponse(response => isReferencesPut(response.request()))
+  await deleteButtons().first().click()
+  await failedPut
+  const sidebarAlert = referencesSection.locator('[role="alert"]', { hasText: '保存失败' })
+  await sidebarAlert.waitFor()
+  assert.equal(await thumbItems().count(), 6, '保存失败后保留原参考图列表')
+  putFail = false
+  const retryPut = page.waitForResponse(response => isReferencesPut(response.request()))
+  await sidebarUploadInput.setInputFiles({ name: '恢复侧栏.png', mimeType: 'image/png', buffer: png })
+  await retryPut
+  await sidebarAlert.waitFor({ state: 'detached' })
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="floor-reference-thumbs"] [data-testid^="floor-reference-thumb-"]').length === 7)
+  await toggleDelete.click()
+
+  // 只读成员在空间设计侧栏看不到上传与铅笔，但仍可点击缩略图查看大图
+  project.leader = { userId: 'OTHER-USER', username: 'leader', displayName: '负责人', role: 'LEADER', permissions: ['READ', 'EDIT'] }
+  project.collaborators = [{ userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'COLLABORATOR', permissions: ['READ'] }]
+  await page.reload({ waitUntil: 'networkidle' })
+  await referencesSection.waitFor()
+  await thumbItems().first().waitFor()
+  assert.equal(await sidebarUploadButton.count(), 0, '只读成员不显示侧栏上传入口')
+  assert.equal(await toggleDelete.count(), 0, '只读成员不显示侧栏删除入口')
+  await referencesSection.getByTestId('floor-reference-thumb-1').click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="floor-reference-preview-image"]')?.getAttribute('src')?.endsWith('/pop-3.png'))
+  project.leader = { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }
+  project.collaborators = []
+  await page.reload({ waitUntil: 'networkidle' })
+  await sidebarUploadButton.waitFor()
+  await toggleDelete.waitFor()
+  await thumbItems().first().waitFor()
+
+  // 场景 6：画布侧栏上传未结束时，在工作台删除同楼层旧图；上传完成只合入新增项，不写回刚删除的旧图。
+  let releaseRaceUpload
+  uploadGate = new Promise(resolve => { releaseRaceUpload = resolve })
+  const raceUploadStarted = page.waitForRequest(request => request.url().includes('/images/upload'))
+  await sidebarUploadInput.setInputFiles({ name: '竞态上传.png', mimeType: 'image/png', buffer: png })
+  await raceUploadStarted
+  await page.evaluate(({ floorId }) => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({
+    path: '/workspace/project-bench', query: { view: 'overview', floorId },
+  }), { floorId })
+  await editor.waitFor()
+  await names().getByText('参考图2', { exact: true }).waitFor()
+  const putsBeforeRaceDelete = referencesPutCount
+  let releaseRaceDeletePut
+  putGate = new Promise(resolve => { releaseRaceDeletePut = resolve })
+  const raceDeleteRequest = page.waitForRequest(isReferencesPut)
+  await editor.getByTestId('remove-reference-image').first().click()
+  await raceDeleteRequest
+  const raceUploadFinished = page.waitForResponse(response => response.url().includes('/images/upload'))
+  releaseRaceUpload()
+  await raceUploadFinished
+  await page.waitForTimeout(100)
+  assert.equal(referencesPutCount, putsBeforeRaceDelete + 1, '上传合入应等待删除保存完成后再提交')
+  const raceAddRequest = page.waitForRequest(isReferencesPut)
+  releaseRaceDeletePut()
+  const raceAddBody = (await raceAddRequest).postDataJSON()
+  assert.ok(!raceAddBody.referenceImages.some(image => image.url.endsWith('/pop-2.png')), '上传完成不能把刚删除的旧图写回')
+  assert.ok(raceAddBody.referenceImages.some(image => image.name === '竞态上传'), '上传完成只合入本次新增参考图')
+  await names().getByText('竞态上传', { exact: true }).waitFor()
+  assert.equal(await names().getByText('参考图2', { exact: true }).count(), 0, '已删除旧图不应重新出现')
+  await page.reload({ waitUntil: 'networkidle' })
+  await names().getByText('竞态上传', { exact: true }).waitFor()
+  assert.equal(await names().getByText('参考图2', { exact: true }).count(), 0, '刷新后仍不出现已删除旧图')
 
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('楼层参考图 UI 通过：上传/保存期间禁用编辑、连续新增及删除后刷新恢复、失败重试、只读权限、工具栏弹层单列与画布高度联动、悬停预览与原图链接。API 和图片来源均为模拟。')
+  console.log('楼层参考图 UI 通过：项目工作台上传/保存期间禁用编辑、连续新增及删除后刷新恢复、失败重试、只读权限；空间设计侧栏参考图三块均分、缩略图切换大图与滚轮滚动、补传、铅笔删除状态、保存失败与只读权限；跨入口上传与删除并发不覆盖。API 和图片来源均为模拟。')
 } finally {
   await browser?.close()
   app.kill()

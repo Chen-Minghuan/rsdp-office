@@ -37,7 +37,7 @@
 | **CAD 几何解析** | `CadFloorPlanParser`、`FloorPlanParserRegistry` | `rsdp-cad-parser`（.NET 7） | **高** |
 | **户型图视觉识别** | `VisionService`、`VisionFloorPlanParser` | — | 中 |
 | **户型/Scene 生命周期** | `FloorPlanService`、`FloorPlanSceneRevisionService` | — | 中 |
-| **空间/房间模型** | `FloorPlanRoom`、`FloorPlanFurniture`、`FloorPlanContextService` | — | 中 |
+| **空间模型** | `FloorPlanRoom`、`FloorPlanFurniture`、`FloorPlanContextService` | — | 中 |
 | **产品主数据** | `ProductService`、`RspuMaster`、`RskuSupply`、`RspuVariant` | — | 低 |
 | **检索/推荐/Agent** | `RetrievalService`、`AiMatchingService`、`AgentStreamService`、`MarketingAgentGraphConfig` | — | 低 |
 | **尺寸规则引擎** | `RoomDimensionRules`、`SizeSpecParser` | — | 中高 |

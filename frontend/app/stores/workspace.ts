@@ -1,10 +1,11 @@
 import { defineStore } from 'pinia'
-import type { CreateProjectRequest, UpdateProjectMembersRequest, WorkspaceProject, WorkspaceRequirementAttachment, WorkspaceRequirementAttachmentChange } from '~/types/workspace'
+import type { CreateProjectRequest, SpaceStructure, UpdateProjectMembersRequest, WorkspaceProject, WorkspaceRequirementAttachment, WorkspaceRequirementAttachmentChange } from '~/types/workspace'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectBenchPath, projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 
 const SELECTION_KEY = 'rsdp-office-workspace-v1'
 let activeFloorTransition: { floorId: string, completion: Promise<void> } | null = null
+let spaceStructureRequestVersion = 0
 // 删除 API 在途期间的楼层 ID：这段时间楼层仍在列表中，但即将移除，新切换不得进入。
 const pendingFloorDeletions = new Set<string>()
 // 项目列表在本地增删改后递增；先于这些修改发出的列表重取响应不得覆盖本地结果。
@@ -42,6 +43,10 @@ export const useWorkspaceStore = defineStore('workspace', {
     collapsedFloorIds: [] as string[],
     statusOverrides: {} as Record<string, { status: import('~/types/workspace').ProjectStatus, at: number }>,
     requirementAttachmentStates: {} as Record<string, RequirementAttachmentState>,
+    spaceStructure: null as SpaceStructure | null,
+    spaceStructureProjectId: '',
+    spaceStructureLoading: false,
+    spaceStructureError: '',
     initialized: false,
     loading: false,
     switching: false,
@@ -225,6 +230,17 @@ export const useWorkspaceStore = defineStore('workspace', {
       await this.activateFloor(floor.floorId, true)
       return floor
     },
+    /** 仅创建楼层并回写项目缓存，不切换当前楼层（供项目总览等页内新增使用）。 */
+    async createFloor(projectId: string, floorName: string) {
+      const floor = await useWorkspaceApi().addFloor(projectId, floorName)
+      const project = this.projects.find(item => item.projectId === projectId)
+      if (project) {
+        project.floors.push(floor)
+        project.floors.sort((a, b) => a.sortOrder - b.sortOrder)
+      }
+      projectListVersion++
+      return floor
+    },
     async updateProjectName(projectId: string, projectName: string) {
       const updated = await useWorkspaceApi().updateProject(projectId, projectName)
       const project = this.projects.find(item => item.projectId === projectId)
@@ -402,6 +418,43 @@ export const useWorkspaceStore = defineStore('workspace', {
         project.canManageStatus = updated.canManageStatus
       }
       return updated
+    },
+    async loadSpaceStructure(projectId: string, force = false) {
+      if (!projectId) return null
+      if (!force && this.spaceStructureProjectId === projectId && this.spaceStructure) return this.spaceStructure
+      const scope = useAuth().storageScope.value
+      const requestVersion = ++spaceStructureRequestVersion
+      this.spaceStructureLoading = true
+      this.spaceStructureError = ''
+      try {
+        const structure = await useWorkspaceApi().getSpaceStructure(projectId)
+        if (requestVersion !== spaceStructureRequestVersion || scope !== useAuth().storageScope.value) return null
+        this.spaceStructure = structure
+        this.spaceStructureProjectId = projectId
+        return structure
+      } catch (error) {
+        if (requestVersion !== spaceStructureRequestVersion) return null
+        if (this.spaceStructureProjectId === projectId) {
+          this.spaceStructure = null
+          this.spaceStructureProjectId = ''
+        }
+        this.spaceStructureError = error instanceof Error ? error.message : '空间结构加载失败'
+        return null
+      } finally {
+        if (requestVersion === spaceStructureRequestVersion) this.spaceStructureLoading = false
+      }
+    },
+    async saveSpaceStructure(projectId: string, structure: SpaceStructure) {
+      const scope = useAuth().storageScope.value
+      const saved = await useWorkspaceApi().saveSpaceStructure(projectId, structure)
+      if (scope === useAuth().storageScope.value && projectId === this.currentProjectId) {
+        spaceStructureRequestVersion++
+        this.spaceStructure = saved
+        this.spaceStructureProjectId = projectId
+        this.spaceStructureLoading = false
+        this.spaceStructureError = ''
+      }
+      return saved
     },
   },
 })

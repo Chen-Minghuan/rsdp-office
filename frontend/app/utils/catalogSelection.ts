@@ -1,6 +1,6 @@
 import type { FurnitureObject, Product } from '~/types/office'
 import { localProductId } from '~/utils/catalogProductReference'
-import { furnitureById } from '~/utils/manualFurniture'
+import { furnitureById, manualFurnitureDisplayName } from '~/utils/manualFurniture'
 
 /** 底部选品栏的一个槽位：同一模块（同名称、尺寸、模板）的所有家具共用一个槽位。 */
 export interface CatalogSelectionSlot {
@@ -76,7 +76,7 @@ export function matchCatalogCategoryOption(requested: string, options: CatalogCa
 
 export function catalogSelectionGroupKey(item: FurnitureObject) {
   return [
-    item.label,
+    manualFurnitureDisplayName(item.label, catalogSelectionCategory(item)),
     item.w,
     item.h,
     item.furnitureTemplateId || '',
@@ -127,7 +127,7 @@ export function catalogSelectionSlots(items: FurnitureObject[], products: Produc
     if (existing) existing.items.push(item)
     else result.push({
       key,
-      label: item.label || '未命名家具',
+      label: manualFurnitureDisplayName(item.label || '未命名家具', catalogSelectionCategory(item)),
       category: catalogSelectionCategory(item),
       widthMm: item.w,
       depthMm: item.h,

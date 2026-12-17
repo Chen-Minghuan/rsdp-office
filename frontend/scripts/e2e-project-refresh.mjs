@@ -142,7 +142,7 @@ try {
   // SPA 返回项目列表的真实路径：项目工作台（总览）→ 返回项目列表，全程不刷新页面
   async function backToProjectList() {
     await nav.getByRole('link', { name: '项目工作台', exact: true }).click()
-    await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
+    await page.getByTestId('app-sidebar').getByRole('link', { name: '返回项目列表', exact: true }).click()
   }
 
   await page.goto(baseUrl + '/workspace/project-bench', { waitUntil: 'networkidle' })
@@ -152,7 +152,7 @@ try {
   assert.equal(await cards.getByRole('button', { name: /设计中/ }).innerText(), '设计中\n1')
 
   // 场景 1：确认方案 → 返回工作台，进度前进 100%；阶段为人工维护，不随确认自动变化
-  await nav.getByRole('link', { name: '项目清单', exact: true }).click()
+  await nav.getByRole('link', { name: '全案清单', exact: true }).click()
   await page.waitForURL(url => url.pathname === '/proposal')
   await page.getByRole('button', { name: '确认方案', exact: true }).click()
   await page.getByText('方案已确认', { exact: true }).waitFor()
@@ -181,11 +181,12 @@ try {
   state.confirmation = { confirmationId: 'PROP-TEST', canvasRevision: state.canvas.revision, confirmedAt: '2026-11-25T12:00:00', current: true }
   await backToProjectList()
   await row().getByText('1/1 区域', { exact: true }).waitFor()
-  await page.getByRole('button', { name: '＋ 添加新楼层', exact: true }).click()
-  await page.getByRole('textbox', { name: '新楼层名称' }).fill('2F')
-  await page.getByRole('button', { name: '添加', exact: true }).click()
+  await page.evaluate(async () => {
+    const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
+    await workspace.addFloor('2F')
+  })
   await page.getByRole('heading', { name: '2F · 图纸与绘图', exact: true }).waitFor()
-  await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
+  await page.getByTestId('app-sidebar').getByRole('link', { name: '返回项目列表', exact: true }).click()
   await row().getByText('设计中', { exact: true }).waitFor()
   assert.ok((await row().innerText()).includes('2'), '新增楼层后列表显示 2 个楼层')
   assert.equal(await cards.getByRole('button', { name: /设计中/ }).innerText(), '设计中\n1')
@@ -196,7 +197,7 @@ try {
   await nav.getByRole('link', { name: '项目工作台', exact: true }).click()
   state.delayNextProjects = true
   state.status = 'DELIVERING'
-  await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
+  await page.getByTestId('app-sidebar').getByRole('link', { name: '返回项目列表', exact: true }).click()
   await row().getByText('设计中', { exact: true }).waitFor()
   assert.equal(await list.getByText('正在加载项目…', { exact: true }).count(), 0, '静默重取不应清空列表')
   await row().getByText('交付中', { exact: true }).waitFor()

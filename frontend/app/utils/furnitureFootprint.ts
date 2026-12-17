@@ -3,6 +3,7 @@ import { furnitureById } from '~/utils/manualFurniture'
 import { rectOverlapsBlocker, rotatedFurnitureFootprint, type LayoutBlocker } from '~/utils/layoutConstraints'
 import { ringIntersectionArea } from './spatial/review'
 import { workstationSeatGeometry } from '~/utils/furniture3d/workstationSeating'
+import { yDeskGeometry } from './yDeskGeometry'
 
 export interface FootprintRect {
   x: number
@@ -31,10 +32,23 @@ export function hasObliqueRotation(item: Pick<FootprintSource, 'rotation'>) {
   return Math.abs(item.rotation - Math.round(item.rotation / 90) * 90) > 1e-8
 }
 
-/** L 型桌保留主台面和侧翼，内角留空。margin 沿家具本地两轴扩展每个占地块。 */
+/** Y 型桌保留三臂和弧形凹口；margin>0 时使用保守外接块做预留。 */
 export function furnitureFootprintRings(item: FootprintSource, margin = 0): Point[][] {
   const { w, h } = item
   const kind = furnitureKind(item)
+  if (kind === 'y-desk' && margin === 0) {
+    const rightAngle = !hasObliqueRotation(item)
+    const radians = item.rotation * Math.PI / 180
+    const cos = rightAngle ? Math.round(Math.cos(radians)) : Math.cos(radians)
+    const sin = rightAngle ? Math.round(Math.sin(radians)) : Math.sin(radians)
+    return yDeskGeometry(w, h).parts.map(part => part.map(([x, y]): Point => {
+      const localX = item.mirrorX ? w - x : x, localY = item.mirrorY ? h - y : y
+      return [
+        item.x + w / 2 + (localX - w / 2) * cos - (localY - h / 2) * sin,
+        item.y + h / 2 + (localX - w / 2) * sin + (localY - h / 2) * cos,
+      ]
+    }))
+  }
   const shape = L_DESK_KINDS.includes(kind) ? workstationSeatGeometry(item as FurnitureObject, kind) : null
   const blocks = shape && shape.wing > 0 && shape.desktopDepth > 0 && shape.desktopDepth < h
     ? [{ x: 0, y: 0, w, h: shape.desktopDepth },
@@ -57,7 +71,7 @@ export function furnitureFootprintRings(item: FootprintSource, margin = 0): Poin
 
 /** 外接矩形用于测量、吸附和自动排版的粗筛。 */
 export function furnitureFootprintRects(item: FootprintSource): FootprintRect[] {
-  if (!L_DESK_KINDS.includes(furnitureKind(item))) return [rotatedFurnitureFootprint(item)]
+  if (!L_DESK_KINDS.includes(furnitureKind(item)) || furnitureKind(item) === 'y-desk') return [rotatedFurnitureFootprint(item)]
   return furnitureFootprintRings(item).map(ring => {
     const xs = ring.map(point => point[0]), ys = ring.map(point => point[1])
     const x = Math.min(...xs), y = Math.min(...ys)
@@ -87,19 +101,23 @@ export function convexPartsOverlap(first: Point[][], second: Point[][], gap = 0)
   return first.some(a => second.some(b => !separated(a, b, gap) && !separated(b, a, gap)))
 }
 
+export function furnitureUsesPolygonFootprint(item: FootprintSource) {
+  return hasObliqueRotation(item) || furnitureKind(item) === 'y-desk'
+}
+
 export function footprintsOverlap(first: FootprintSource, second: FootprintSource, gap = 0): boolean {
   if (!rectsOverlap(furnitureFootprintRects(first), furnitureFootprintRects(second), gap)) return false
-  return !hasObliqueRotation(first) && !hasObliqueRotation(second)
+  return !furnitureUsesPolygonFootprint(first) && !furnitureUsesPolygonFootprint(second)
     || convexPartsOverlap(furnitureFootprintRings(first), furnitureFootprintRings(second), gap)
 }
 
 export function furnitureOverlapsBlocker(item: FootprintSource, blocker: LayoutBlocker): boolean {
-  if (!hasObliqueRotation(item)) return furnitureFootprintRects(item).some(rect => rectOverlapsBlocker(rect, blocker))
+  if (!furnitureUsesPolygonFootprint(item)) return furnitureFootprintRects(item).some(rect => rectOverlapsBlocker(rect, blocker))
   const ring = blocker.polygon?.length ? blocker.polygon : rectRing(blocker)
   return furnitureFootprintRings(item).some(part => ringIntersectionArea(part, ring) > 0.001)
 }
 
 export function rectOverlapsFootprints(rect: FootprintRect, item: FootprintSource, gap = 0): boolean {
-  if (!hasObliqueRotation(item)) return rectsOverlap([rect], furnitureFootprintRects(item), gap)
+  if (!furnitureUsesPolygonFootprint(item)) return rectsOverlap([rect], furnitureFootprintRects(item), gap)
   return convexPartsOverlap([rectRing(rect)], furnitureFootprintRings(item), gap)
 }

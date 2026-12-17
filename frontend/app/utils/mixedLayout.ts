@@ -1,7 +1,7 @@
 import type { FurnitureObject, ZoneObject } from '~/types/office'
 import type { LayoutCandidate, LayoutObjective, LayoutProposal, LayoutReference, LayoutReferenceEditing, LayoutReferenceLegendHint, LayoutReferenceMark, LayoutScoreMode } from '~/types/layoutPlanning'
 import type { OfficeLayoutSpacing } from './officeAutoLayout'
-import { furnitureById } from './manualFurniture'
+import { furnitureById, manualFurnitureSeatCount } from './manualFurniture'
 import { canvasZoneBounds } from './officeCanvasView'
 import { layoutRectInsideRing } from './officeAutoLayout'
 import { zoneLayoutExclusions } from './spatial/obstacles'
@@ -147,8 +147,16 @@ function separation(spacing: OfficeLayoutSpacing, occupied: OccupiedRect) {
   return occupied.mixedBundleId ? spacing.aisleMm : spacing.gapMm
 }
 
+function isMixedOfficeDesk(item: FurnitureObject) {
+  return item.layoutRole !== 'seat' && (item.furnitureTemplateId?.startsWith('desk-') || item.moduleSnapshot?.category === '职员桌')
+}
+
 export function mixedOfficeSeats(items: FurnitureObject[]) {
-  return items.filter(item => item.layoutRole !== 'seat' && (item.furnitureTemplateId?.startsWith('desk-') || item.moduleSnapshot?.category === '职员桌')).length
+  return items.filter(isMixedOfficeDesk).reduce((total, item) => total + manualFurnitureSeatCount(item), 0)
+}
+
+export function mixedOfficeUnits(items: FurnitureObject[]) {
+  return items.filter(item => item.mixedBundleId && isMixedOfficeDesk(item)).length
 }
 
 function mixedGuestSeats(items: FurnitureObject[]) {

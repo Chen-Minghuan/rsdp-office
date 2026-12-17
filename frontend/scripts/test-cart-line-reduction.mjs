@@ -18,7 +18,7 @@ async function load(path) {
   return url
 }
 
-const { planCartLineReduction } = await import(await load(new URL('../app/utils/cartLineReduction.ts', import.meta.url)))
+const { planCartLineReduction, planZoneDeletion } = await import(await load(new URL('../app/utils/cartLineReduction.ts', import.meta.url)))
 
 const furniture = (id, lineId, productId = 'P1') => ({
   id, kind: 'furniture', zoneId: 'Z1', x: 0, y: 0, w: 1200, h: 600,
@@ -86,4 +86,49 @@ const line = (id, qty, productId = 'P1', zoneId = 'Z1') => ({ id, projectId: 'F1
   assert.equal(plan.nextCart[0].qty, 3)
 }
 
-console.log('test-cart-line-reduction: all 6 cases passed')
+const zones = ['Z1', 'Z2', 'Z3'].map(id => ({ id, kind: 'zone', name: id }))
+const inRoom = (id, zoneId) => ({ ...furniture(id, 'L1'), zoneId })
+const deleteFirst = (cart, items) => {
+  let serial = 0
+  return planZoneDeletion([...zones, ...items], cart, new Set(['Z1']), () => 'split-' + ++serial)
+}
+
+// 删除房间自有的手动加购，其他房间的无关行保留。
+{
+  const cart = [line('L1', 3), line('L2', 2, 'P2', 'Z2')]
+  const plan = deleteFirst(cart, [])
+  assert.deepEqual(plan.next.cart, [cart[1]])
+  assert.deepEqual(plan.undo.cart, cart)
+}
+
+// 一行归在待删除房间，另外两个房间各自保留一件。撤销后每间都有独立关联。
+{
+  const items = [inRoom('F-A', 'Z1'), inRoom('F-B', 'Z2'), inRoom('F-C', 'Z3')]
+  const plan = deleteFirst([line('L1', 3)], items)
+  for (const [snapshot, zoneIds] of [[plan.next, ['Z2', 'Z3']], [plan.undo, ['Z1', 'Z2', 'Z3']]]) {
+    assert.deepEqual(snapshot.cart.map(row => [row.zoneId, row.zoneName, row.qty]), zoneIds.map(id => [id, id, 1]))
+    const bound = snapshot.objects.filter(item => item.kind === 'furniture')
+    assert.deepEqual(bound.map(item => item.zoneId), zoneIds)
+    for (const item of bound) {
+      assert.equal(snapshot.cart.find(row => row.id === item.productSelection.cartLineId)?.zoneId, item.zoneId)
+    }
+    assert.equal(new Set(snapshot.cart.map(row => row.id)).size, zoneIds.length)
+  }
+  assert.equal(plan.next.cart[0].id, 'L1')
+  assert.equal(plan.undo.cart[0].id, 'L1')
+}
+
+// 原归属空间没有关联家具时，仍将引用量迁到实际房间。
+{
+  const plan = deleteFirst([line('L1', 5)], [inRoom('F-B', 'Z2')])
+  assert.deepEqual(plan.next.cart, [{ ...line('L1', 1, 'P1', 'Z2'), zoneName: 'Z2' }])
+  assert.equal(plan.undo.cart.find(row => row.zoneId === 'Z1')?.qty, 4)
+}
+
+// 原归属房间保留时，除被删家具引用外，手动数量留在原房间。
+{
+  const plan = deleteFirst([line('L1', 5, 'P1', 'Z2')], [inRoom('F-A', 'Z1'), inRoom('F-B', 'Z2')])
+  assert.deepEqual(plan.next.cart, [{ ...line('L1', 4, 'P1', 'Z2'), zoneName: 'Z2' }])
+}
+
+console.log('test-cart-line-reduction: all 10 cases passed')

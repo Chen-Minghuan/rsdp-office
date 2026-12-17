@@ -117,7 +117,7 @@ function state(key: string): SpaceToolbarToolState {
       <i></i>
       <div class="review-tools" :inert="inert">
         <div v-for="item in pointerTools" :key="item.key" class="review-tool" @mouseenter="dismissedToolHint = null">
-          <button type="button" :class="{ active: item.active }" :aria-label="item.label" :aria-describedby="item.hint ? 'review-' + item.key + '-shortcut' : undefined"
+          <button type="button" :class="{ active: item.active }" :data-testid="item.testId" :aria-pressed="item.pressed" :aria-label="item.label" :aria-describedby="item.hint ? 'review-' + item.key + '-shortcut' : undefined"
             @focus="dismissedToolHint = null" @keydown.esc="dismissedToolHint = item.key" @click="item.activate()">
             <AppIcon :name="item.icon" size="5" :title="item.label" />
           </button>

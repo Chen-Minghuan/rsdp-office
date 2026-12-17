@@ -12,7 +12,7 @@ import { footprintsOverlap, furnitureFootprintRects, rectOverlapsFootprints } fr
 import { channelRects, validateChannels } from './layoutChannels'
 import { zoneNetAreaMm2 } from './layoutWarnings'
 import { furnitureIntersects } from './meetingFurnitureCollision'
-import { furnitureById } from './manualFurniture'
+import { furnitureById, manualFurnitureSeatCount } from './manualFurniture'
 import { meetingReferenceLayout, meetingSeatsForItem } from './meetingReferenceLayout'
 import { RACETRACK_TABLE } from './meetingRingTable'
 
@@ -59,7 +59,8 @@ export function automaticModuleProblem(zone: ZoneObject, request: LayoutRequest)
 
 export function furnitureSeatCount(items: FurnitureObject[], meeting: boolean) {
   if (meeting) return items.reduce((count, item) => count + meetingSeatsForItem(item), 0)
-  return items.filter(item => item.furnitureTemplateId?.startsWith('desk-') || item.moduleSnapshot?.category === '职员桌').length
+  return items.filter(item => item.furnitureTemplateId?.startsWith('desk-') || item.moduleSnapshot?.category === '职员桌')
+    .reduce((count, item) => count + manualFurnitureSeatCount(item), 0)
 }
 
 export function replaceableLayoutIds(zone: ZoneObject, existing: FurnitureObject[], request: LayoutRequest) {

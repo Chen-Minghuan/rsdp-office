@@ -4,10 +4,11 @@ import type { CameraTransform } from '~/utils/spatial/camera'
 import { fromScreen, toScreen } from '~/utils/spatial/camera'
 import { withApiBase } from '~/utils/apiBase'
 import { polygonCentroid, polygonBounds } from '~/utils/spatial/geometry'
+import { measureAxis, measureText } from '~/utils/spatial/reviewMeasure'
 import type { AxisGuides, ContourOperation, ResizeHandle } from '~/utils/spatial/contourTransform'
 import { obstacleLabel, windowLinePoints } from '~/utils/spatial/obstacles'
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
-import { SPACE_ERROR_COLOR, spaceCategoryColor } from '~/utils/spatial/spaceColors'
+import { SPACE_ERROR_COLOR, spaceCategoryColor, type SpaceColorPair } from '~/utils/spatial/spaceColors'
 
 const props = withDefaults(defineProps<{
   scene: SpatialSceneSnapshot | null
@@ -25,14 +26,22 @@ const props = withDefaults(defineProps<{
   underlayOpacity?: number
   tool?: string
   calibrationPoints?: Array<{ x: number; y: number }>
+  measureActive?: boolean
+  measurePoints?: Array<{ x: number; y: number }>
+  measureHover?: { x: number; y: number } | null
   originalGeometries?: SpatialGeometry[]
   tracePoints?: Array<{ x: number; y: number }>
+  traceHoverActive?: boolean
+  traceHover?: { x: number; y: number } | null
+  draftRings?: Array<Array<{ x: number; y: number }>>
   interactionActive?: boolean
   axisGuides?: AxisGuides | null
   scaleModifierActive?: boolean
   contourOriginal?: Array<[number, number]> | null
   obstacleEditing?: boolean
   problemSpaceIds?: string[]
+  spaceColors?: Map<string, SpaceColorPair>
+  traceColor?: SpaceColorPair | null
 }>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true, problemSpaceIds: () => [] })
 
 const emit = defineEmits<{
@@ -45,6 +54,7 @@ const emit = defineEmits<{
   (e: 'insertVertex', spaceId: string, edgeIndex: number): void
   (e: 'transformStart', spaceId: string, operation: ContourOperation, point: { x: number; y: number }): void
   (e: 'pointerCancel'): void
+  (e: 'pointerLeave'): void
   (e: 'pointerDown', p: { x: number; y: number }): void
   (e: 'pointerMove', p: { x: number; y: number }): void
   (e: 'pointerUp', p: { x: number; y: number }): void
@@ -68,7 +78,8 @@ const coordinateSystem = computed(() => props.scene?.workingCoordinateSystem ?? 
 const selected = computed(() => props.scene?.spaces.find(space => space.spaceId === props.selectedSpaceId))
 const problemSpaceIdSet = computed(() => new Set(props.problemSpaceIds || []))
 const isProblemSpace = (spaceId: string) => problemSpaceIdSet.value.has(spaceId)
-const spaceFill = (space: SpatialSpace) => isProblemSpace(space.spaceId) ? SPACE_ERROR_COLOR.fill : spaceCategoryColor(space.category).fill
+const spaceColorsFor = (space: SpatialSpace) => props.spaceColors?.get(space.spaceId) || spaceCategoryColor(space.category)
+const spaceFill = (space: SpatialSpace) => isProblemSpace(space.spaceId) ? SPACE_ERROR_COLOR.fill : spaceColorsFor(space).fill
 const spaceFillOpacity = (space: SpatialSpace) => {
   const selectedMatch = props.selectedSpaceId === space.spaceId
   if (isProblemSpace(space.spaceId)) return selectedMatch ? 0.34 : 0.24
@@ -76,8 +87,11 @@ const spaceFillOpacity = (space: SpatialSpace) => {
 }
 const spaceStroke = (space: SpatialSpace) => {
   if (isProblemSpace(space.spaceId)) return props.selectedSpaceId === space.spaceId ? SPACE_ERROR_COLOR.selectedStroke : SPACE_ERROR_COLOR.stroke
-  return spaceCategoryColor(space.category).stroke
+  return spaceColorsFor(space).stroke
 }
+const traceStroke = computed(() => props.traceColor?.stroke || 'var(--color-accent)')
+const traceFill = computed(() => props.traceColor?.fill || 'var(--color-accent)')
+const traceFillOpacity = computed(() => props.traceColor ? 0.24 : 0.16)
 const spaceStrokeWidth = (space: SpatialSpace) => props.selectedSpaceId === space.spaceId ? 3.5 : isProblemSpace(space.spaceId) ? 2 : 1.5
 const spaceStrokeDasharray = (space: SpatialSpace) => {
   if (isProblemSpace(space.spaceId) || props.selectedSpaceId === space.spaceId || space.confirmation?.status === 'CONFIRMED') return undefined
@@ -156,6 +170,45 @@ function pointToSvg(p: { x: number; y: number }) {
 function svgToPoint(p: { x: number; y: number }) {
   return fromScreen(p, coordinateSystem.value, props.camera)
 }
+/** 逐点重描/柱形共用：上一点到当前吸轴悬停点的实时轨迹与水平/垂直投影。 */
+const tracePreview = computed(() => {
+  const start = props.traceHoverActive ? props.tracePoints?.at(-1) : null
+  const end = props.traceHover
+  if (!start || !end) return null
+  const a = pointToSvg(start), b = pointToSvg(end)
+  const dx = b.x - a.x, dy = b.y - a.y
+  if (Math.hypot(dx, dy) < 1e-6) return null
+  return {
+    a, b,
+    corner: { x: b.x, y: a.y },
+    axis: measureAxis(start, end),
+    horizontal: Math.abs(dx) >= 1e-6,
+    vertical: Math.abs(dy) >= 1e-6,
+  }
+})
+
+/** 与产品选型两点标尺一致：当前轨迹、实时读数及屏幕水平/垂直投影；端点已在 SpaceReview 中完成吸轴。 */
+const measurePreview = computed(() => {
+  const start = props.measurePoints?.length === 1 ? props.measurePoints[0] : null
+  const end = props.measureHover
+  if (!start || !end) return null
+  const a = pointToSvg(start), b = pointToSvg(end)
+  const dx = b.x - a.x, dy = b.y - a.y
+  const length = Math.hypot(dx, dy)
+  if (length < 1e-6) return null
+  const nx = -dy / length, ny = dx / length
+  return {
+    a,
+    b,
+    corner: { x: b.x, y: a.y },
+    axis: measureAxis(start, end),
+    horizontal: Math.abs(dx) >= 1e-6,
+    vertical: Math.abs(dy) >= 1e-6,
+    text: measureText(start, end),
+    distanceMm: Math.hypot(end.x - start.x, end.y - start.y),
+    label: { x: (a.x + b.x) / 2 + nx * 11, y: (a.y + b.y) / 2 + ny * 11 },
+  }
+})
 function verticalGuideX(x: number) { return pointToSvg({ x, y: 0 }).x }
 function horizontalGuideY(y: number) { return pointToSvg({ x: 0, y }).y }
 function polygonPath(space: SpatialSpace): string {
@@ -274,6 +327,10 @@ function onPointerDown(event: PointerEvent) {
   if (!spaceId && !obstacleId && !props.pointerInSourceCoordinates) emit('blankPointerDown')
 }
 function onPointerMove(event: PointerEvent) {
+  if (!drag.value && (props.traceHoverActive || props.measureActive) && svgRef.value) {
+    emit('pointerMove', svgToPoint(screenPoint(event)))
+    return
+  }
   if (!drag.value || !svgRef.value || drag.value.pointerId !== event.pointerId) return
   const screen = screenPoint(event), start = drag.value
   if (start.spacePan) {
@@ -285,6 +342,10 @@ function onPointerMove(event: PointerEvent) {
     return
   }
   emit('pointerMove', svgToPoint(screen))
+}
+function onPointerLeave() {
+  onCanvasLeave()
+  emit('pointerLeave')
 }
 function onPointerUp(event: PointerEvent) {
   if (!svgRef.value || !drag.value || drag.value.pointerId !== event.pointerId) return
@@ -356,7 +417,7 @@ onBeforeUnmount(() => {
 <template>
   <svg ref="svgRef" role="img" aria-label="空间核对画布" tabindex="0" class="absolute inset-0 h-full w-full touch-none select-none"
     :class="drag?.pan ? 'cursor-grabbing' : (tool === 'pan' || spacePanHeld) ? 'cursor-grab' : pointerInSourceCoordinates ? 'cursor-crosshair' : 'cursor-default'"
-    @pointerenter="onCanvasEnter" @pointerleave="onCanvasLeave" @blur="clearSpacePan"
+    @pointerenter="onCanvasEnter" @pointerleave="onPointerLeave" @blur="clearSpacePan"
     @keydown.space="onSpaceDown" @keyup.space="clearSpacePan"
     @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerCancel" @lostpointercapture="onPointerCancel"
     @wheel.prevent="onWheel">
@@ -412,8 +473,19 @@ onBeforeUnmount(() => {
         <line v-if="axisGuides.y !== null" data-axis-guide="y" :y1="horizontalGuideY(axisGuides.y)" :y2="horizontalGuideY(axisGuides.y)" x1="-100000" x2="100000" />
       </g>
       <g v-if="tracePoints?.length" data-layer="trace" pointer-events="none">
-        <path :d="tracePoints.map((p, i) => { const s = pointToSvg(p); return (i ? 'L' : 'M') + s.x + ',' + s.y }).join(' ') + (tracePoints.length > 2 ? 'Z' : '')" fill="var(--color-accent)" fill-opacity="0.16" stroke="var(--color-accent)" stroke-width="2" stroke-dasharray="6 3" />
-        <circle v-for="(point, index) in tracePoints" :key="index" :cx="pointToSvg(point).x" :cy="pointToSvg(point).y" r="4" fill="#fff" stroke="var(--color-accent)" stroke-width="2" />
+        <path :d="tracePoints.map((p, i) => { const s = pointToSvg(p); return (i ? 'L' : 'M') + s.x + ',' + s.y }).join(' ') + (tracePoints.length > 2 ? 'Z' : '')" :fill="traceFill" :fill-opacity="traceFillOpacity" :stroke="traceStroke" stroke-width="2" stroke-dasharray="6 3" />
+        <circle v-for="(point, index) in tracePoints" :key="index" :cx="pointToSvg(point).x" :cy="pointToSvg(point).y" r="4" fill="#fff" :stroke="traceStroke" stroke-width="2" />
+        <g v-if="tracePreview" data-testid="trace-next-preview" :data-snap-axis="tracePreview.axis || ''" fill="none" stroke-linecap="round">
+          <line v-if="tracePreview.horizontal" :x1="tracePreview.a.x" :y1="tracePreview.a.y" :x2="tracePreview.corner.x" :y2="tracePreview.corner.y"
+            :stroke="tracePreview.axis === 'horizontal' ? '#16a34a' : '#94a3b8'" :stroke-width="tracePreview.axis === 'horizontal' ? 2.4 : 1" stroke-dasharray="2 3" data-testid="trace-horizontal-guide" />
+          <line v-if="tracePreview.vertical" :x1="tracePreview.corner.x" :y1="tracePreview.corner.y" :x2="tracePreview.b.x" :y2="tracePreview.b.y"
+            :stroke="tracePreview.axis === 'vertical' ? '#16a34a' : '#94a3b8'" :stroke-width="tracePreview.axis === 'vertical' ? 2.4 : 1" stroke-dasharray="2 3" data-testid="trace-vertical-guide" />
+          <line :x1="tracePreview.a.x" :y1="tracePreview.a.y" :x2="tracePreview.b.x" :y2="tracePreview.b.y" stroke="var(--color-accent)" stroke-width="1.5" stroke-dasharray="4 3" data-testid="trace-next-line" />
+          <circle :cx="tracePreview.b.x" :cy="tracePreview.b.y" r="4" fill="#fff" stroke="var(--color-accent)" stroke-width="1.5" data-testid="trace-next-point" />
+        </g>
+      </g>
+      <g v-if="draftRings?.length" data-layer="column-cutout-drafts" data-testid="column-cutout-drafts" pointer-events="none">
+        <path v-for="(ring, index) in draftRings" :key="index" :d="ring.map((p, i) => { const s = pointToSvg(p); return (i ? 'L' : 'M') + s.x + ',' + s.y }).join(' ') + 'Z'" fill="var(--color-accent)" fill-opacity="0.2" stroke="var(--color-accent)" stroke-width="2" stroke-dasharray="5 3" />
       </g>
       <g v-if="originalGeometries?.length" data-layer="original" fill="none" stroke="#8d8a80" stroke-width="1.5" stroke-dasharray="3 4" pointer-events="none">
         <path v-for="(geometry, index) in originalGeometries" :key="index" :d="originalPath(geometry)" />
@@ -458,6 +530,27 @@ onBeforeUnmount(() => {
           <tspan x="12">拖动：微调顶点位置</tspan>
           <tspan x="12" dy="18">Ctrl / ⌘ + 拖动：等比缩放</tspan>
         </text>
+      </g>
+      <g v-if="pointerInSourceCoordinates && measurePoints?.length" data-layer="measure" data-testid="review-measure" pointer-events="none">
+        <template v-if="measurePoints.length === 2">
+          <line :x1="pointToSvg(measurePoints[0]).x" :y1="pointToSvg(measurePoints[0]).y" :x2="pointToSvg(measurePoints[1]).x" :y2="pointToSvg(measurePoints[1]).y" stroke="#0f766e" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="5 3" />
+          <circle v-for="(point, index) in measurePoints" :key="index" :cx="pointToSvg(point).x" :cy="pointToSvg(point).y" r="3.5" fill="#0f766e" stroke="#fffdf9" stroke-width="1.2" />
+        </template>
+        <template v-else-if="measurePoints.length === 1">
+          <g v-if="measurePreview" data-testid="review-measure-preview" :data-preview-mm="Math.round(measurePreview.distanceMm)" opacity="0.82">
+            <g data-testid="review-measure-axis-guides" :data-snap-axis="measurePreview.axis || ''" fill="none" stroke-linecap="round">
+              <line v-if="measurePreview.horizontal" :x1="measurePreview.a.x" :y1="measurePreview.a.y" :x2="measurePreview.corner.x" :y2="measurePreview.corner.y"
+                :stroke="measurePreview.axis === 'horizontal' ? '#16a34a' : '#94a3b8'" :stroke-width="measurePreview.axis === 'horizontal' ? 2.4 : 1" stroke-dasharray="2 3" data-testid="review-measure-horizontal-guide" />
+              <line v-if="measurePreview.vertical" :x1="measurePreview.corner.x" :y1="measurePreview.corner.y" :x2="measurePreview.b.x" :y2="measurePreview.b.y"
+                :stroke="measurePreview.axis === 'vertical' ? '#16a34a' : '#94a3b8'" :stroke-width="measurePreview.axis === 'vertical' ? 2.4 : 1" stroke-dasharray="2 3" data-testid="review-measure-vertical-guide" />
+            </g>
+            <line :x1="measurePreview.a.x" :y1="measurePreview.a.y" :x2="measurePreview.b.x" :y2="measurePreview.b.y" stroke="#0f766e" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="3 3" data-testid="review-measure-preview-line" />
+            <circle :cx="measurePreview.b.x" :cy="measurePreview.b.y" r="3.5" fill="#0f766e" stroke="#fffdf9" stroke-width="1.2" data-testid="review-measure-preview-point" />
+            <text :x="measurePreview.label.x" :y="measurePreview.label.y" fill="#0f766e" font-size="10" font-family="Arial, 'Microsoft YaHei', sans-serif" text-anchor="middle" dominant-baseline="middle" paint-order="stroke" stroke="#fffdf9" stroke-width="4" stroke-linejoin="round" data-testid="review-measure-preview-text">{{ measurePreview.text }}</text>
+          </g>
+          <!-- 与产品选型一致：第一下点击立即显示起点，未移动时不显示 0mm 假读数。 -->
+          <circle :cx="pointToSvg(measurePoints[0]).x" :cy="pointToSvg(measurePoints[0]).y" r="3.5" fill="#0f766e" stroke="#fffdf9" stroke-width="1.2" data-testid="review-measure-pending-point" />
+        </template>
       </g>
       <g v-if="pointerInSourceCoordinates && calibrationPoints?.length">
         <circle v-for="(point, index) in calibrationPoints" :key="index" :cx="pointToSvg(point).x" :cy="pointToSvg(point).y" r="5" fill="#b18452" stroke="#fff" stroke-width="2" />
