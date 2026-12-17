@@ -5,6 +5,91 @@ import { furnitureById } from '~/utils/manualFurniture'
 
 const store = useOfficeStore()
 const guard = useRecognitionGuard()
+
+/** 侧边栏可横向拖动调宽：上限为当前页面横向宽度的一半。 */
+const ASIDE_MIN_WIDTH = 240
+const ASIDE_NARROW_BREAKPOINT = 1100
+const asideRef = ref<HTMLElement | null>(null)
+const collapsed = ref(false)
+const asideWidth = ref<number | null>(null)
+const resizingAside = ref(false)
+const windowWidth = ref(0)
+const canResizeAside = computed(() => !collapsed.value && windowWidth.value > ASIDE_NARROW_BREAKPOINT)
+let asideResizeStart: {
+  pointerId: number
+  handle: HTMLElement
+  startX: number
+  startWidth: number
+  cursor: string
+  userSelect: string
+} | null = null
+function asideWidthLimit() {
+  return Math.max(ASIDE_MIN_WIDTH, Math.floor((windowWidth.value || window.innerWidth) / 2))
+}
+function clampAsideWidth(width: number) {
+  return Math.min(asideWidthLimit(), Math.max(ASIDE_MIN_WIDTH, Math.round(width)))
+}
+const asideStyle = computed(() => asideWidth.value && canResizeAside.value
+  ? { width: `${asideWidth.value}px` }
+  : undefined)
+function startAsideResize(event: PointerEvent) {
+  const handle = event.currentTarget
+  if (event.button !== 0 || !canResizeAside.value || !asideRef.value || asideResizeStart || !(handle instanceof HTMLElement)) return
+  event.preventDefault()
+  handle.setPointerCapture(event.pointerId)
+  asideResizeStart = {
+    pointerId: event.pointerId,
+    handle,
+    startX: event.clientX,
+    startWidth: asideRef.value.getBoundingClientRect().width,
+    cursor: document.body.style.cursor,
+    userSelect: document.body.style.userSelect,
+  }
+  resizingAside.value = true
+  document.body.style.cursor = 'col-resize'
+  document.body.style.userSelect = 'none'
+}
+function moveAsideResize(event: PointerEvent) {
+  if (!asideResizeStart || event.pointerId !== asideResizeStart.pointerId) return
+  asideWidth.value = clampAsideWidth(asideResizeStart.startWidth + asideResizeStart.startX - event.clientX)
+}
+function endAsideResize(event: PointerEvent) {
+  if (event.pointerId === asideResizeStart?.pointerId) stopAsideResize()
+}
+function stopAsideResize() {
+  const start = asideResizeStart
+  if (!start) return
+  asideResizeStart = null
+  resizingAside.value = false
+  document.body.style.cursor = start.cursor
+  document.body.style.userSelect = start.userSelect
+  if (start.handle.hasPointerCapture(start.pointerId)) start.handle.releasePointerCapture(start.pointerId)
+}
+function onAsideResizerKeydown(event: KeyboardEvent) {
+  const step = event.shiftKey ? 48 : 16
+  const current = asideWidth.value ?? asideRef.value?.getBoundingClientRect().width ?? 0
+  if (event.key === 'ArrowLeft') asideWidth.value = clampAsideWidth(current + step)
+  else if (event.key === 'ArrowRight') asideWidth.value = clampAsideWidth(current - step)
+  else return
+  event.preventDefault()
+}
+function onWindowResize() {
+  windowWidth.value = window.innerWidth
+  if (asideWidth.value) asideWidth.value = clampAsideWidth(asideWidth.value)
+}
+watch(canResizeAside, available => {
+  if (!available) stopAsideResize()
+}, { flush: 'sync' })
+onMounted(() => {
+  windowWidth.value = window.innerWidth
+  window.addEventListener('resize', onWindowResize)
+  window.addEventListener('blur', stopAsideResize)
+})
+onBeforeUnmount(() => {
+  stopAsideResize()
+  window.removeEventListener('resize', onWindowResize)
+  window.removeEventListener('blur', stopAsideResize)
+})
 const selectedId = defineModel<string | null>('selectedId')
 const schemeSource = defineModel<'project' | 'favorites' | 'style'>('schemeSource', { default: 'project' })
 const schemeStep = defineModel<'layout' | 'select'>('schemeStep', { default: 'layout' })
@@ -36,7 +121,7 @@ function openManualLayout() {
   collapsed.value = false
 }
 defineExpose({ openFurniture, openManualLayout, selectModule })
-const collapsed = ref(false), autoLayout = ref<AutoLayoutPanel | null>(null), actionMessage = ref('')
+const autoLayout = ref<AutoLayoutPanel | null>(null), actionMessage = ref('')
 const stepMessage = ref('')
 const pages = computed<Array<{ id: WorkflowPage; label: string; testId: string }>>(() => props.openSelection
   ? [
@@ -169,7 +254,25 @@ async function clearAutomaticLayout() {
 </script>
 
 <template>
-  <aside :class="['flex flex-none flex-col overflow-hidden border-y border-r border-line bg-white', collapsed ? 'w-12' : 'w-[360px]']" data-testid="design-workflow-sidebar">
+  <aside ref="asideRef" :style="asideStyle" :class="['relative flex flex-none flex-col overflow-hidden border-y border-r border-line bg-white', collapsed ? 'w-12' : 'w-[360px]', resizingAside ? 'resizing-aside' : '']" data-testid="design-workflow-sidebar">
+    <div
+      v-if="canResizeAside"
+      class="aside-resizer"
+      :class="{ resizing: resizingAside }"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="拖动调整侧边栏宽度"
+      :aria-valuemin="ASIDE_MIN_WIDTH"
+      :aria-valuemax="asideWidthLimit()"
+      :aria-valuenow="asideWidth ?? undefined"
+      tabindex="0"
+      @pointerdown="startAsideResize"
+      @pointermove="moveAsideResize"
+      @pointerup="endAsideResize"
+      @pointercancel="endAsideResize"
+      @lostpointercapture="endAsideResize"
+      @keydown="onAsideResizerKeydown"
+    />
     <div v-show="!collapsed" class="flex-none border-b border-line px-3 py-2.5">
       <div class="mb-2 flex items-center justify-between gap-2">
         <button v-if="!openSelection" type="button" class="inline-flex items-center gap-1 text-[11px] text-muted hover:text-[#3f7f52]" @click="store.setCanvasMode('overview')">
@@ -271,3 +374,46 @@ async function clearAutomaticLayout() {
     </div>
   </aside>
 </template>
+
+<style scoped>
+.aside-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 20;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.aside-resizer::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  width: 3px;
+  height: 36px;
+  transform: translateY(-50%);
+  border-radius: 2px;
+  background: #d9d6cd;
+  transition: background .15s, height .15s;
+}
+
+.aside-resizer:hover::before,
+.aside-resizer:focus-visible::before,
+.aside-resizer.resizing::before {
+  background: var(--color-accent);
+  height: 56px;
+}
+
+.aside-resizer:focus-visible {
+  outline: 2px solid var(--color-accent-line);
+  outline-offset: -2px;
+}
+
+.resizing-aside {
+  user-select: none;
+}
+</style>

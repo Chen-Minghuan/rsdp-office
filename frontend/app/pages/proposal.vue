@@ -24,6 +24,7 @@ import { productSchemeRoute } from '~/utils/projectBenchRoutes'
 import { zoneLayoutProblem } from '~/utils/spatial/review'
 import { customerCommentMentionNumber, hasCustomerComment, normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { proposalSpaceCategory } from '~/utils/proposalSpaceCategory'
+import { isSchemeSlot, schemeSlotFurniture, schemeStateSlots } from '~/utils/schemeSlots'
 
 
 type ProposalModule = {
@@ -107,12 +108,12 @@ const confirmedSpaceIds = ref<Record<string, boolean>>({})
 const renderReads = createRoomReads<RenderPreview[]>()
 const renderJobs = renderReads.values
 const renderPreviewErrors = renderReads.errors
-// 每个空间（zone）的 Plan A/B 方案状态，切换语义与 canvas 产品方案视图一致。
+// 每个空间（zone）的 Plan A/B/C 方案状态，切换语义与 canvas 产品方案视图一致。
 const schemeReads = createRoomReads<RoomSchemeState>()
 const schemeStates = schemeReads.values
 const schemeStateErrors = schemeReads.errors
 const schemeBusyId = ref<string | null>(null)
-// 有 Plan B 的空间的两个方案家具摘要，用于待确认方案横幅对比。
+// 已创建多种方案的空间需要各方案的家具摘要，用于待确认方案横幅对比。
 const slotReads = createRoomReads<RoomSchemeSlots>()
 const schemeSlots = slotReads.values
 const schemeSlotErrors = slotReads.errors
@@ -453,8 +454,9 @@ function retryRenderPreviews(zoneId: string) {
 function loadSchemeStates(zoneId?: string) {
   return loadRoomRecords(schemeReads, roomIds.value, async (floorId, id) => {
     const state = await catalogApi.loadRoomScheme(floorId, id)
-    if ((state?.activeSlot !== 'A' && state?.activeSlot !== 'B') || typeof state.alternativeSaved !== 'boolean'
-      || (state.confirmedSlot != null && state.confirmedSlot !== 'A' && state.confirmedSlot !== 'B')) {
+    if (!state || !isSchemeSlot(state.activeSlot) || typeof state.alternativeSaved !== 'boolean'
+      || (state.confirmedSlot != null && !isSchemeSlot(state.confirmedSlot))
+      || (state.slots != null && (!Array.isArray(state.slots) || state.slots.some(slot => !isSchemeSlot(slot))))) {
       throw new Error('方案状态读取失败')
     }
     return state
@@ -465,11 +467,14 @@ function retrySchemeState(zoneId: string) {
   void loadSchemeStates(zoneId)
 }
 
-// 有 Plan B 的空间才需要对比两个方案的家具；确认/取消不改变家具内容，切换方案后需重新加载。
+// 已创建多种方案的空间才需要对比各方案的家具；确认/取消不改变家具内容，切换方案后需重新加载。
 function isSchemeSlots(value: unknown): value is RoomSchemeSlots {
   if (!value || typeof value !== 'object') return false
   const slots = value as Partial<RoomSchemeSlots>
-  return (slots.activeSlot === 'A' || slots.activeSlot === 'B') && Array.isArray(slots.active) && Array.isArray(slots.inactive)
+  if (!isSchemeSlot(slots.activeSlot) || !Array.isArray(slots.active) || !Array.isArray(slots.inactive)) return false
+  if (slots.bySlot == null) return true
+  if (typeof slots.bySlot !== 'object') return false
+  return Object.entries(slots.bySlot).every(([slot, items]) => isSchemeSlot(slot) && Array.isArray(items))
 }
 
 function loadSchemeSlots(zoneId?: string) {
@@ -486,7 +491,7 @@ function retrySchemeSlots(zoneId: string) {
 }
 watch(schemeStates, () => { void loadSchemeSlots() })
 
-// 已创建 Plan B 但尚未确认使用哪个方案的空间：阻塞楼层方案确认。
+// 已创建多种方案但尚未确认使用哪个方案的空间：阻塞楼层方案确认。
 const unconfirmedSchemeZones = computed(() => proposalRooms.value.filter((space) => {
   const state = schemeStates.value[space.zoneId]
   return !!state?.alternativeSaved && !state.confirmedSlot
@@ -502,10 +507,16 @@ function schemeLocked(space: ProposalSpace) {
   return !!schemeStates.value[space.zoneId]?.confirmedSlot
 }
 
+function spaceSchemeSlots(space: ProposalSpace) {
+  return schemeStateSlots(schemeStates.value[space.zoneId])
+}
+
+function schemePlanLabel(space: ProposalSpace) {
+  return spaceSchemeSlots(space).map(slot => `Plan ${slot}`).join('、')
+}
+
 function slotFurnitureFor(space: ProposalSpace, slot: SchemeSlot): SchemeSlotFurniture[] | null {
-  const slots = schemeSlots.value[space.zoneId]
-  if (!slots) return null
-  return slots.activeSlot === slot ? slots.active : slots.inactive
+  return schemeSlotFurniture(schemeSlots.value[space.zoneId], slot)
 }
 
 function furnitureSummary(items: SchemeSlotFurniture[]) {
@@ -1095,14 +1106,14 @@ const precheckIssues = computed<PrecheckIssue[]>(() => {
       key: `scheme-${space.zoneId}`,
       kindLabel: '方案选择未确认',
       zoneName: space.name,
-      description: '已创建 Plan B，尚未确认使用 Plan A 还是 Plan B',
+      description: `已创建 ${schemePlanLabel(space)}，尚未确认使用哪一个方案`,
       route: { path: '/proposal', query: { floorId } },
     })),
     ...schemeStateErrorZones.value.map(space => ({
       key: `scheme-error-${space.zoneId}`,
       kindLabel: '方案状态读取失败',
       zoneName: space.name,
-      description: '无法确认该空间是否存在 Plan B，请重试读取方案状态',
+      description: '无法确认该空间的方案状态，请重试读取方案状态',
       route: { path: '/proposal', query: { floorId } },
     })),
   ]
@@ -1292,10 +1303,10 @@ function detailTitle(detail: Detail | null) {
         <li v-for="space in unconfirmedSchemeZones" :key="`scheme-${space.zoneId}`">
           <div class="scheme-choice-space">
             <strong>{{ space.name }}</strong>
-            <div>已创建 Plan B，请确认使用哪个方案</div>
+            <div>已创建 {{ schemePlanLabel(space) }}，请确认使用哪个方案</div>
           </div>
           <div class="scheme-choice-plans">
-            <div v-for="slot in (['A', 'B'] as const)" :key="slot" class="scheme-choice-plan">
+            <div v-for="slot in spaceSchemeSlots(space)" :key="slot" class="scheme-choice-plan">
               <strong>Plan {{ slot }}</strong>
               <template v-if="slotFurnitureFor(space, slot)">
                 <span>{{ slotFurnitureFor(space, slot)!.length }} 件家具</span>
@@ -1344,9 +1355,9 @@ function detailTitle(detail: Detail | null) {
               <div v-if="!activeSpace" class="group-detail-empty">当前分组还没有可展示的空间</div>
               <template v-for="space in (activeSpace ? [activeSpace] : [])" :key="space.zoneId">
                   <section :id="roomDetailId(space)" class="space-detail-board" data-testid="proposal-space-detail" :aria-label="space.name + '详情'">
-                    <div class="space-detail-heading"><div><h3>{{ space.name }}</h3><p>{{ areaText(space.zone, space.preview) }} · {{ space.modules.length }} 类模块</p></div><div class="space-detail-actions"><div v-if="space.zone && !space.preview && canEdit && schemeStates[space.zoneId]?.alternativeSaved" class="proposal-scheme-versions" aria-label="房间方案" data-testid="proposal-scheme-versions"><button v-for="slot in (['A', 'B'] as const)" :key="slot" type="button" :aria-pressed="schemeStates[space.zoneId] ? schemeStates[space.zoneId].activeSlot === slot : undefined" :disabled="schemeBusyId === space.zoneId || !store.apiReady || schemeLocked(space)" @click="switchSpaceScheme(space, slot)">Plan {{ slot }}</button><button v-if="!schemeLocked(space)" type="button" class="scheme-choice-confirm" data-testid="scheme-choice-confirm" :disabled="schemeBusyId === space.zoneId || !store.apiReady" @click="confirmSchemeChoice(space)">确认</button><button v-else type="button" class="scheme-choice-cancel" data-testid="scheme-choice-cancel" :disabled="schemeBusyId === space.zoneId || !store.apiReady" @click="cancelSchemeChoice(space)">取消</button></div><button v-if="space.zone && !space.preview" type="button" class="space-detail-status" data-testid="open-3d-view" @click="openRenderDetail(space, 'model')"><span></span>3D 交互效果</button><button type="button" class="space-detail-status" @click="openDetail({ kind: 'requirement', space: space })"><span></span>{{ space.status }} · 查看需求</button><button type="button" v-if="canEdit" class="space-confirm-button" :disabled="space.status === '已确认'" @click="confirmSpace(space)"><AppIcon name="check" size="3" />{{ space.status === '已确认' ? '空间已确认' : '确认空间' }}</button></div></div>
+                    <div class="space-detail-heading"><div><h3>{{ space.name }}</h3><p>{{ areaText(space.zone, space.preview) }} · {{ space.modules.length }} 类模块</p></div><div class="space-detail-actions"><div v-if="space.zone && !space.preview && canEdit && schemeStates[space.zoneId]?.alternativeSaved" class="proposal-scheme-versions" aria-label="房间方案" data-testid="proposal-scheme-versions"><button v-for="slot in spaceSchemeSlots(space)" :key="slot" type="button" :aria-pressed="schemeStates[space.zoneId] ? schemeStates[space.zoneId].activeSlot === slot : undefined" :disabled="schemeBusyId === space.zoneId || !store.apiReady || schemeLocked(space)" @click="switchSpaceScheme(space, slot)">Plan {{ slot }}</button><button v-if="!schemeLocked(space)" type="button" class="scheme-choice-confirm" data-testid="scheme-choice-confirm" :disabled="schemeBusyId === space.zoneId || !store.apiReady" @click="confirmSchemeChoice(space)">确认</button><button v-else type="button" class="scheme-choice-cancel" data-testid="scheme-choice-cancel" :disabled="schemeBusyId === space.zoneId || !store.apiReady" @click="cancelSchemeChoice(space)">取消</button></div><button v-if="space.zone && !space.preview" type="button" class="space-detail-status" data-testid="open-3d-view" @click="openRenderDetail(space, 'model')"><span></span>3D 交互效果</button><button type="button" class="space-detail-status" @click="openDetail({ kind: 'requirement', space: space })"><span></span>{{ space.status }} · 查看需求</button><button type="button" v-if="canEdit" class="space-confirm-button" :disabled="space.status === '已确认'" @click="confirmSpace(space)"><AppIcon name="check" size="3" />{{ space.status === '已确认' ? '空间已确认' : '确认空间' }}</button></div></div>
                     <div v-if="schemeStateErrors[space.zoneId]" class="proposal-state-error" data-testid="proposal-scheme-state-error" role="alert">
-                      <span>方案状态读取失败，暂时无法判断是否存在 Plan B。</span>
+                      <span>方案状态读取失败，暂时无法判断已创建哪些方案。</span>
                       <button type="button" class="proposal-state-retry" data-testid="proposal-scheme-retry" @click="retrySchemeState(space.zoneId)">重试</button>
                     </div>
                     <div v-if="renderPreviewErrors[space.zoneId]" class="proposal-state-error" data-testid="proposal-render-state-error" role="alert">
@@ -1354,7 +1365,7 @@ function detailTitle(detail: Detail | null) {
                       <button type="button" class="proposal-state-retry" data-testid="proposal-render-retry" @click="retryRenderPreviews(space.zoneId)">重试</button>
                     </div>
                     <div v-if="schemeSlotErrors[space.zoneId]" class="proposal-state-error" data-testid="proposal-scheme-slots-state-error" role="alert">
-                      <span>Plan A/B 家具摘要读取失败，无法可靠比较两个方案。</span>
+                      <span>方案家具摘要读取失败，无法可靠比较各方案。</span>
                       <button type="button" class="proposal-state-retry" data-testid="proposal-scheme-slots-retry" @click="retrySchemeSlots(space.zoneId)">重试</button>
                     </div>
                     <div class="space-modules preset-space-board">
@@ -1763,7 +1774,7 @@ function detailTitle(detail: Detail | null) {
 .precheck-issue-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .precheck-issue-copy strong{font-size:12px;color:#403932;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .precheck-issue-copy small{font-size:10px;color:#958d84}
-/* 空间级 Plan A/B 方案切换：样式对齐 canvas 产品方案视图的 scheme-versions。 */
+/* 空间级 Plan A/B/C 方案切换：样式对齐 canvas 产品方案视图的 scheme-versions。 */
 .proposal-scheme-versions{display:flex;gap:.25rem;align-items:center}
 .proposal-scheme-versions button{border:1px solid var(--color-accent-line);border-radius:8px;background:#fff;color:#72675c;font-size:.72rem;font-weight:600;padding:7px 10px;cursor:pointer}
 .proposal-scheme-versions button[aria-pressed=true]{background:var(--color-accent);border-color:var(--color-accent);color:#fff}
@@ -1773,9 +1784,9 @@ function detailTitle(detail: Detail | null) {
 .proposal-scheme-versions .scheme-choice-confirm{background:var(--color-accent);border-color:var(--color-accent);color:#fff}
 .proposal-scheme-versions .scheme-choice-confirm:disabled{opacity:.45}
 .proposal-scheme-versions .scheme-choice-cancel{border-color:var(--color-line);color:#a3783d}
-/* 待确认方案横幅：Plan A/B 家具对比 */
+/* 待确认方案横幅：Plan A/B/C 家具对比 */
 .scheme-choice-space{min-width:140px}
-.scheme-choice-plans{display:grid;grid-template-columns:repeat(2,minmax(150px,1fr));gap:8px;flex:1;min-width:min(320px,100%)}
+.scheme-choice-plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;flex:1;min-width:min(480px,100%)}
 .scheme-choice-plan{border:1px solid var(--color-line);border-radius:8px;padding:8px 10px;background:var(--color-bg)}
 .scheme-choice-plan>strong{font-size:11px;color:var(--color-accent-ink)}
 .scheme-choice-plan>span{display:block;font-size:10px;color:#958d84;margin-top:2px}

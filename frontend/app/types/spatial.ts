@@ -135,12 +135,24 @@ export interface LayoutRegion {
   spaceId: string
   name: string
   polygonMm: Array<[number, number]>
-  /** 编辑语义：rect=矩形角点缩放；ellipse=内接椭圆；polygon=单顶点编辑。旧数据缺失时按 polygon 处理。 */
-  shape?: 'rect' | 'ellipse' | 'polygon'
-  /** 椭圆的四点矩形控制框（WORLD_MM）：用于四角缩放和精确切回矩形；实际显示轮廓始终是 polygonMm。 */
+  /** 编辑语义：rect=矩形；roundedRect=默认圆角矩形；circle=正圆；polygon=自由顶点。ellipse 仅兼容旧数据。 */
+  shape?: 'rect' | 'roundedRect' | 'circle' | 'ellipse' | 'polygon'
+  /** 标准形状的四点控制框（WORLD_MM）：用于四角缩放和形状切换；实际显示轮廓始终是 polygonMm。 */
+  boundsMm?: Array<[number, number]>
+  /** 旧椭圆控制框，仅用于兼容读取和显式形状转换；新数据使用 boundsMm。 */
   ellipseBoundsMm?: Array<[number, number]>
-  /** 二维画布颜色（#RRGGBB）；缺省使用布置区绿色，不参与几何计算。 */
+  /** 二维画布填充色（#RRGGBB）；缺省使用布置区绿色，不参与几何计算。 */
   color?: string
+  /** 二维填充不透明度（0–1）；缺省沿用主区 0.16、非主区 0.07。 */
+  fillOpacity?: number
+  /** 二维画布边框色（#RRGGBB）；缺省回退填充色。 */
+  borderColor?: string
+  /** 二维边框不透明度（0–1）；缺省 1。 */
+  borderOpacity?: number
+  /** 普通状态边框线型；缺省虚线，选中时临时实线高亮但不改写本字段。 */
+  borderStyle?: 'solid' | 'dashed'
+  /** 屏幕像素描边粗细（1–12）；不随画布缩放改变物理宽度。 */
+  borderWidth?: number
   /** 主布置区只用于高亮/聚焦展示，不影响其他区域或家具布局。 */
   isPrimary: boolean
   /** 显隐只影响是否渲染，不改变泡泡图几何。 */

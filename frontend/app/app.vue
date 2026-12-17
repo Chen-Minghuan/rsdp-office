@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { projectBenchPath } from '~/utils/projectBenchRoutes'
+import { projectPermissionsFor } from '~/utils/projectPermissions'
+import { authEnabled } from '~/composables/useAuth'
 
-const { isDataEntry, storageScope } = useAuth()
+const { isDataEntry, storageScope, user } = useAuth()
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const sidebarCollapsed = useState('app-sidebar-collapsed', () => false)
@@ -27,6 +29,19 @@ async function initializeWorkspace() {
     await store.activateFloor(workspace.currentFloorId)
   }
 }
+// 项目需求一旦可用就提前让 AI 预抽取决策卡答案，进入总览/点击按钮时直接复用后端缓存。
+let decisionWarmupKey = ''
+watchEffect(() => {
+  const project = workspace.currentProject
+  const canEdit = project && !project.auditView && (!authEnabled || user.value?.role === 'DEALER'
+    || projectPermissionsFor(project, user.value?.userId).includes('EDIT'))
+  if (isLoginPage.value || isDataEntry.value || !project?.requirementsRevision || !canEdit) return
+  const { projectId, requirementsRevision: revision } = project
+  const key = `${storageScope.value}:${projectId}:${revision}`
+  if (decisionWarmupKey === key) return
+  decisionWarmupKey = key
+  void useWorkspaceApi().extractDecisionCard(projectId, revision).catch(() => {})
+})
 watch([() => route.value.query.floorId, () => workspace.initialized, () => workspace.switching], ([floorId, initialized, switching]) => {
   if (!initialized || switching || typeof floorId !== 'string') return
   if (floorId === workspace.currentFloorId) return

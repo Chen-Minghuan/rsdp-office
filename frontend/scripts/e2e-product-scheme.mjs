@@ -42,12 +42,16 @@ const legacyPlanBOutlet = {
 const cartLine = { lineId: 'LINE', zoneId: zone.id, zoneName: zone.name, projectId: floorId, productId: product.id, qty: 1 }
 let canvas = { projectId: floorId, revision: 5, mode: 'design', designZoneId: zone.id, objects: [zone, { ...selected, layoutConfirmed: false }], files: [], blank: false }
 let cart = [cartLine]
-let slot = 'A', otherSlot = null, confirmation = null, submitted = null, conceptSubmitted = null
+let slot = 'A', confirmation = null, submitted = null, conceptSubmitted = null
+const inactiveSlots = new Map()
 let canvasSaves = 0
 let legacyPlanBServed = false
 let proposalExportRequests = 0
 let proposalPreviewRequests = 0
 let confirmedSlot = null
+const schemeSlotOrder = ['A', 'B', 'C']
+const createdSchemeSlots = () => schemeSlotOrder.filter(item => item === slot || inactiveSlots.has(item))
+const schemeState = () => ({ activeSlot: slot, alternativeSaved: createdSchemeSlots().length > 1, confirmedSlot, slots: createdSchemeSlots() })
 let bundleApiMissing = true
 const seededBundleId = 'BUNDLE-1'
 const bundles = new Map()
@@ -204,11 +208,17 @@ try {
       return ok({ canvas, cart })
     }
     if (path.endsWith('/cart')) return ok(cart)
-    if (path.endsWith('/room-scheme')) return ok({ activeSlot: slot, alternativeSaved: !!otherSlot, confirmedSlot })
+    if (path.endsWith('/room-scheme')) return ok(schemeState())
     if (path.endsWith('/room-scheme/slots')) {
       const summarize = item => ({ id: item.id, label: item.label ?? null, productName: item.productSelection?.product?.name ?? null, w: item.w, h: item.h })
       const inRoom = item => item.kind === 'furniture' && item.zoneId === zone.id
-      return ok({ activeSlot: slot, active: canvas.objects.filter(inRoom).map(summarize), inactive: (otherSlot?.objects || []).filter(inRoom).map(summarize) })
+      const active = canvas.objects.filter(inRoom).map(summarize)
+      const bySlot = Object.fromEntries(createdSchemeSlots().map(item => [
+        item,
+        (item === slot ? canvas.objects : inactiveSlots.get(item)?.objects || []).filter(inRoom).map(summarize),
+      ]))
+      const inactive = createdSchemeSlots().filter(item => item !== slot).map(item => bySlot[item]).find(Boolean) || []
+      return ok({ activeSlot: slot, active, inactive, bySlot })
     }
     if (path.endsWith('/room-scheme/preview-targets')) {
       const body = request.postDataJSON()
@@ -263,23 +273,30 @@ try {
         confirmation = null
       }
       if (action === 'confirm-choice') {
-        assert.ok(otherSlot, '没有 Plan B 时不能确认方案选择')
+        assert.ok(createdSchemeSlots().length > 1, '没有其他方案时不能确认方案选择')
         confirmedSlot = slot
-        return ok({ activeSlot: slot, alternativeSaved: true, confirmedSlot })
+        return ok(schemeState())
       }
       if (action === 'cancel-choice') {
         confirmedSlot = null
-        return ok({ activeSlot: slot, alternativeSaved: true, confirmedSlot })
+        return ok(schemeState())
       }
       assert.equal(body.revision, canvas.revision)
       assert.equal(body.schemeToken ?? undefined, canvas.schemeToken)
       let objects = canvas.objects
       if (action === 'activate') {
         assert.equal(confirmedSlot, null, '已确认方案选择的空间不能切换')
+        const created = createdSchemeSlots()
+        if (!created.includes(body.targetSlot)) {
+          const next = schemeSlotOrder.find(item => !created.includes(item))
+          assert.equal(body.targetSlot, next, '新方案必须按 A→B→C 顺序创建')
+        }
         const old = { objects, cart }
-        if (otherSlot) ({ objects, cart } = otherSlot)
-        otherSlot = old
+        const incoming = inactiveSlots.get(body.targetSlot) || old
+        inactiveSlots.delete(body.targetSlot)
+        inactiveSlots.set(slot, old)
         slot = body.targetSlot
+        ;({ objects, cart } = incoming)
         if (slot === 'B' && !legacyPlanBServed) {
           objects = objects.map(item => item.id === zone.id
             ? { ...item, facilities: [...(item.facilities || []).filter(facility => facility.facilityId !== legacyPlanBOutlet.facilityId), legacyPlanBOutlet] }
@@ -290,14 +307,14 @@ try {
         objects = [zone, furniture]
         cart = []
       } else {
-        assert.equal(slot, 'B')
+        assert.equal(slot, 'C')
         applyRequests.push(body.items.map(({ rspuId, variantId, quantity }) => ({ rspuId, variantId, quantity })))
         objects = [zone, selected]
         cart = [cartLine]
       }
       canvas = { ...canvas, objects, revision: canvas.revision + 1, schemeToken: 'TOKEN-' + (canvas.revision + 1) }
       confirmation = null
-      return ok({ canvas, cart, scheme: { activeSlot: slot, alternativeSaved: !!otherSlot, confirmedSlot } })
+      return ok({ canvas, cart, scheme: schemeState() })
     }
     if (path.endsWith('/module-products')) {
       const body = request.postDataJSON()
@@ -401,27 +418,24 @@ try {
   } finally {
     releaseCatalog()
   }
-  const schemeBack = page.locator('.scheme-header').getByRole('button', { name: '返回空间总览', exact: true })
-  assert.equal(await schemeBack.count(), 1, '产品选型标题行应提供统一返回入口')
+  const schemeBack = page.getByTestId('exit-room')
+  await schemeBack.waitFor()
   assert.equal(await page.getByTestId('design-workflow-sidebar').getByRole('button', { name: '返回空间总览', exact: true }).count(), 0,
     '产品选型面板打开时不得保留侧栏旧返回入口')
-  assert.equal(await schemeBack.evaluate(element => getComputedStyle(element).borderRadius), '0px', '标题栏返回按钮使用直角样式')
-  assert.equal(await schemeBack.textContent().then(text => text.trim()), '', '返回图标保留无障碍名称，按钮内不显示文字')
   await schemeBack.click()
   await page.getByTestId('product-scheme').waitFor({ state: 'detached' })
   await page.goto(schemeUrl)
   await page.getByTestId('product-scheme').waitFor()
   await page.getByTestId('office-design-canvas').waitFor()
   const schemeZoom = page.getByTestId('canvas-zoom-control')
-  const schemeZoomSlider = schemeZoom.getByRole('slider', { name: '画布缩放百分比' })
-  await schemeZoomSlider.waitFor()
   await schemeZoom.getByRole('button', { name: '适屏', exact: true }).click()
   assert.equal((await schemeZoom.getByRole('status').textContent())?.trim(), '100%', '产品方案适屏后应以 100% 为基准')
-  await schemeZoomSlider.fill('150')
-  assert.equal((await schemeZoom.getByRole('status').textContent())?.trim(), '150%', '产品方案滑块应更新适屏相对倍率')
+  await schemeZoom.getByRole('button', { name: '放大画布', exact: true }).click()
+  assert.ok(parseInt(await schemeZoom.getByRole('status').textContent()) > 100, '放大按钮应提高适屏相对倍率')
+  await schemeZoom.getByRole('button', { name: '适屏', exact: true }).click()
   const schemeCanvasForMax = page.getByTestId('office-design-canvas')
   for (let index = 0; index < 60; index++) await schemeCanvasForMax.dispatchEvent('wheel', { deltaY: -120 })
-  assert.equal((await schemeZoom.getByRole('status').textContent())?.trim(), '500%', '产品方案滚轮放大不超过滑块上限 500%（PR #41 评审）')
+  assert.equal((await schemeZoom.getByRole('status').textContent())?.trim(), '500%', '产品方案滚轮放大不超过缩放上限 500%（PR #41 评审）')
   await schemeZoom.getByRole('button', { name: '适屏', exact: true }).click()
   const schemeCanvas = page.getByTestId('office-design-canvas')
   for (let index = 0; index < 60; index++) await schemeCanvas.dispatchEvent('wheel', { deltaY: 120 })
@@ -729,13 +743,21 @@ try {
   await stepSelect.click()
   await page.getByRole('button', { name: '项目选品库', exact: true }).click()
   const plan = name => page.getByRole('button', { name: `Plan ${name}`, exact: true })
+  const waitForActivePlan = name => page.waitForFunction(expected =>
+    document.querySelector('[aria-label="房间方案"] button[aria-pressed="true"]')?.textContent?.trim() === `Plan ${expected}`, name)
+  async function clearCurrentSelection() {
+    page.once('dialog', dialog => dialog.accept())
+    const response = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/room-scheme/clear-selection'))
+    await page.getByRole('button', { name: '清空选品' }).click()
+    assert.equal((await response).status(), 200)
+  }
   await page.locator('button[aria-pressed=true]').filter({ hasText: 'Plan A' }).waitFor()
   // Plan B 按需创建：初始只有 Plan A 和「+」按钮
   assert.equal(await plan('B').count(), 0)
   const { revision: beforePlanBRevision } = await readLayout()
   const savesBeforePlanB = canvasSaves
   await page.getByRole('button', { name: '新建 Plan B' }).click()
-  await page.getByText('已创建 Plan B', { exact: false }).waitFor()
+  await waitForActivePlan('B')
   await plan('B').waitFor()
   const migratedPlanBOutlet = await page.evaluate(id => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
@@ -752,15 +774,19 @@ try {
   await page.waitForLoadState('networkidle')
   assert.equal(canvasSaves, savesBeforePlanB + 1, '切换前保存一次画布，格式转换不另发保存')
   await page.keyboard.press('Escape')
-  page.once('dialog', dialog => dialog.accept())
-  await page.getByRole('button', { name: '清空选品' }).click()
-  await page.getByText('已清空当前房间选品').waitFor()
+  await clearCurrentSelection()
   await plan('A').click()
-  await page.getByText('已切换至 Plan A', { exact: true }).waitFor()
+  await waitForActivePlan('A')
   assert.equal(cart.length, 1)
   await plan('B').click()
-  await page.getByText('已切换至 Plan B', { exact: true }).waitFor()
+  await waitForActivePlan('B')
   assert.equal(cart.length, 0)
+  // 从当前 Plan B 创建 Plan C，复制其空选品；三种方案齐全后不再显示新增入口
+  await page.getByRole('button', { name: '新建 Plan C', exact: true }).click()
+  await waitForActivePlan('C')
+  for (const name of ['A', 'B', 'C']) assert.equal(await plan(name).count(), 1, `应显示 Plan ${name}`)
+  assert.equal(await page.getByRole('button', { name: /^新建 Plan / }).count(), 0, '创建 Plan C 后隐藏新增按钮')
+  assert.equal(cart.length, 0, 'Plan C 首次创建复制当前 Plan B 的选品')
   assert.equal(await stepSelect.getAttribute('aria-disabled'), 'false', '切回已保存 Plan B 后选品步骤仍应可用')
   await stepSelect.click()
   await page.getByRole('button', { name: '项目选品库', exact: true }).waitFor()
@@ -843,18 +869,16 @@ try {
   assert.equal(await page.getByTestId('furniture-strip-item-DESK').getByText('尺寸在推荐范围内', { exact: true }).count(), 0, '底部选中卡片不重复展示范围提示')
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-product-match.png' })
   await selectedMatchPanel.getByTestId('confirm-match-product').click()
-  await page.getByText('已为 1 件当前家具应用商品，并自动保存', { exact: false }).waitFor()
+  await selectedMatchPanel.waitFor({ state: 'hidden' })
   assert.equal(selectionRequests.at(-1).moduleId, 'DESK', '确认后绑定当前匹配家具')
   assert.deepEqual(selectionRequests.at(-1).targetIds, ['DESK'])
   assert.equal(selectionRequests.at(-1).rspuId, 'RSPU', '确认请求必须携带商品主档 ID')
   await schemeFavorites.getByRole('button', { name: '应用到当前家具', exact: true }).click()
   await selectedMatchPanel.getByText('确认后会替换商品绑定', { exact: false }).waitFor()
   await selectedMatchPanel.getByTestId('confirm-match-product').click()
-  await page.getByText('已为 1 件当前家具应用商品，并自动保存', { exact: false }).waitFor()
+  await selectedMatchPanel.waitFor({ state: 'hidden' })
   assert.equal(selectionRequests.at(-1).applyToSameModules, false, '单件已选替换不得扩大到同组其他家具')
-  page.once('dialog', dialog => dialog.accept())
-  await page.getByRole('button', { name: '清空选品' }).click()
-  await page.getByText('已清空当前房间选品').waitFor()
+  await clearCurrentSelection()
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const desk = store.objects.find(item => item.id === 'DESK')
@@ -938,14 +962,12 @@ try {
   await page.getByTestId('furniture-strip-item-DESK').click()
   await selectedMatchPanel.getByText('办公桌 × 2', { exact: false }).waitFor()
   await selectedMatchPanel.getByTestId('confirm-match-product').click()
-  await page.getByText('已为 2 件当前家具应用商品，并自动保存', { exact: false }).waitFor()
+  await selectedMatchPanel.waitFor({ state: 'hidden' })
   assert.equal(selectionRequests.at(-1).applyToSameModules, true)
   assert.deepEqual(selectionRequests.at(-1).targetIds, ['DESK', 'DESK2'], '底部家具组必须只应用本组待选家具')
   assert.equal(await schemeFavorites.getByText('应用中…', { exact: true }).count(), 0, '应用成功后收藏卡片不得残留应用中')
   await schemeFavorites.getByRole('button', { name: '应用到当前家具', exact: true }).waitFor()
-  page.once('dialog', dialog => dialog.accept())
-  await page.getByRole('button', { name: '清空选品' }).click()
-  await page.getByText('已清空当前房间选品').waitFor()
+  await clearCurrentSelection()
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const desk = store.objects.find(item => item.id === 'DESK')
@@ -955,7 +977,7 @@ try {
   await schemeFavorites.getByRole('button', { name: '应用到当前家具', exact: true }).click()
   await selectedMatchPanel.getByText('尺寸在可应用范围内', { exact: true }).waitFor()
   await selectedMatchPanel.getByTestId('confirm-match-product').click()
-  await page.getByText('已为 1 件当前家具应用商品，并自动保存', { exact: false }).waitFor()
+  await selectedMatchPanel.waitFor({ state: 'hidden' })
   await page.getByTestId('furniture-strip-item-DESK').click()
   await schemeFavorites.getByTestId('scheme-current-furniture').getByText('默认补 1 件待选家具', { exact: false }).waitFor()
   await schemeFavorites.getByRole('button', { name: '应用到当前家具', exact: true }).click()
@@ -964,19 +986,15 @@ try {
   await page.locator('.board-element[data-id="DESK"]').click()
   assert.equal(await page.getByTestId('furniture-strip-item-DESK').getAttribute('data-product-match'), 'selected', '组内单件定向时底部卡片不得误报不可应用')
   await page.keyboard.press('Escape')
-  page.once('dialog', dialog => dialog.accept())
-  await page.getByRole('button', { name: '清空选品' }).click()
-  await page.getByText('已清空当前房间选品').waitFor()
+  await clearCurrentSelection()
   await page.getByRole('button', { name: '项目选品库', exact: true }).click()
   await schemeBundles.waitFor()
   await schemeBundles.getByTestId('bundle-card').filter({ hasText: '主管办公室组合' }).getByRole('button', { name: '展开组合', exact: true }).click()
   await schemeBundles.getByRole('button', { name: '应用到当前家具', exact: true }).click()
   await selectedMatchPanel.getByTestId('confirm-match-product').click()
-  await page.getByText('已为 1 件当前家具应用商品，并自动保存', { exact: false }).waitFor()
+  await selectedMatchPanel.waitFor({ state: 'hidden' })
   assert.equal(selectionRequests.at(-1).productId, 'SKU', '组合明细复用已选规格并经匹配确认后应用')
-  page.once('dialog', dialog => dialog.accept())
-  await page.getByRole('button', { name: '清空选品' }).click()
-  await page.getByText('已清空当前房间选品').waitFor()
+  await clearCurrentSelection()
   // 组合只读展示固定数量，保存完成后可直接应用
   const applyBundleButton = page.getByTestId('apply-bundle')
   assert.equal(await applyBundleButton.isDisabled(), false, '切换来源后组合不应一直禁用应用')
@@ -990,21 +1008,24 @@ try {
   await page.getByText('预览已失效', { exact: false }).waitFor()
   assert.equal(applyRequests.length, applyCount, '组合预览后方案变化不得提交旧分配')
   await applyBundleButton.click()
+  const appliedBundle = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/room-scheme/apply-products'))
   await page.getByTestId('confirm-batch-products').click()
-  await page.getByText('已更新当前房间选品，剩余 0 件家具待选').waitFor()
+  assert.equal((await appliedBundle).status(), 200)
   assert.equal(applyRequests.length, applyCount + 1)
   assert.deepEqual(applyRequests.at(-1), [{ rspuId: 'RSPU', variantId: 'SKU', quantity: 1 }], '应用组合必须按已保存数量选品')
   await page.getByRole('link', { name: '去全案清单确认' }).click()
   const csvExportButton = page.getByRole('button', { name: '导出方案清单 CSV', exact: true })
   await csvExportButton.waitFor()
   assert.equal(await csvExportButton.isDisabled(), true, '方案确认前不得导出全案清单')
-  // 有 Plan B 但未确认方案选择：横幅展示两个方案的家具对比，确认方案被预检查拦截
+  // 已有 Plan A/B/C 但未确认方案选择：横幅展示三个方案的家具对比，确认方案被预检查拦截
   const choiceBanner = page.getByTestId('proposal-scheme-choice-issues')
   await choiceBanner.getByText('1 个空间待确认方案', { exact: true }).waitFor()
   await choiceBanner.locator('summary').click()
   await choiceBanner.getByText('副总办公室', { exact: true }).waitFor()
+  await choiceBanner.getByText('已创建 Plan A、Plan B、Plan C，请确认使用哪个方案', { exact: true }).waitFor()
   await choiceBanner.getByText('1 件家具', { exact: true }).first().waitFor()
-  assert.equal(await choiceBanner.getByText('1 件家具', { exact: true }).count(), 2, 'Plan A/B 应各显示家具件数')
+  assert.equal(await choiceBanner.locator('.scheme-choice-plan').count(), 3, 'Plan A/B/C 应分别显示家具摘要')
+  assert.equal(await choiceBanner.getByText('1 件家具', { exact: true }).count(), 3)
   assert.ok((await choiceBanner.getByText('胡桃木办公桌 × 1', { exact: true }).count()) >= 1)
   await page.getByRole('button', { name: '确认方案', exact: true }).click()
   const precheckModal = page.getByTestId('proposal-precheck-modal')
@@ -1012,20 +1033,19 @@ try {
   await precheckModal.getByText('方案选择未确认', { exact: true }).waitFor()
   await precheckModal.getByText('副总办公室', { exact: true }).click()
   await precheckModal.waitFor({ state: 'hidden' })
-  // 确认使用当前 Plan B：按钮锁定，选中的 Plan B 保持选中样式，Plan A 不可点击
+  // 确认使用当前 Plan C：按钮锁定，选中的 Plan C 保持选中样式，其他方案不可点击
   await page.getByTestId('scheme-choice-confirm').click()
-  await page.getByText('副总办公室 已确认使用 Plan B', { exact: true }).waitFor()
+  await page.getByText('副总办公室 已确认使用 Plan C', { exact: true }).waitFor()
   await choiceBanner.waitFor({ state: 'hidden' })
-  assert.equal(await plan('A').isDisabled(), true, '确认后 Plan A 不可点击')
-  assert.equal(await plan('B').getAttribute('aria-pressed'), 'true', '确认后 Plan B 保持选中')
-  assert.equal(await plan('B').isDisabled(), true, '确认后 Plan B 也不可再切换')
+  for (const name of ['A', 'B', 'C']) assert.equal(await plan(name).isDisabled(), true, `确认后 Plan ${name} 不可点击`)
+  assert.equal(await plan('C').getAttribute('aria-pressed'), 'true', '确认后 Plan C 保持选中')
   // 取消确认恢复切换，横幅重新出现
   await page.getByTestId('scheme-choice-cancel').click()
   await page.getByText('副总办公室 已取消方案确认，可重新切换', { exact: true }).waitFor()
   await choiceBanner.waitFor({ state: 'visible' })
   assert.equal(await plan('A').isDisabled(), false, '取消后恢复切换')
   await page.getByTestId('scheme-choice-confirm').click()
-  await page.getByText('副总办公室 已确认使用 Plan B', { exact: true }).waitFor()
+  await page.getByText('副总办公室 已确认使用 Plan C', { exact: true }).waitFor()
   await page.getByRole('button', { name: '确认方案', exact: true }).click()
   await page.getByText('方案已确认', { exact: true }).waitFor()
   await page.reload()
@@ -1185,7 +1205,7 @@ try {
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-narrow.png' })
 
   assert.deepEqual(pageErrors, [])
-  console.log('Product scheme mock UI passed: bundle, Plan A/B create, choice confirm/cancel lock, clear, confirmation after reload, formal render, narrow layout')
+  console.log('Product scheme mock UI passed: bundle, Plan A/B/C create, choice confirm/cancel lock, clear, confirmation after reload, formal render, narrow layout')
 } finally {
   await browser?.close()
   app?.kill('SIGTERM')

@@ -22,12 +22,16 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
 public class OfficeRoomSchemeService {
+    private static final List<String> SLOT_ORDER = List.of("A", "B", "C");
+
     private final OfficeService office;
     private final OfficeWorkspaceLockMapper locks;
     private final OfficeRoomSchemeMapper schemes;
@@ -45,8 +49,8 @@ public class OfficeRoomSchemeService {
 
     @Transactional
     public OfficeSchemeDtos.Result activate(String floorId, OfficeSchemeDtos.Change change) {
-        if (change == null || (!"A".equals(change.targetSlot()) && !"B".equals(change.targetSlot()))) {
-            throw new BusinessException("请选择 Plan A 或 Plan B");
+        if (change == null || !isSlot(change.targetSlot())) {
+            throw new BusinessException("请选择 Plan A、Plan B 或 Plan C");
         }
         CanvasDto canvas = lockCurrent(floorId, change);
         Room room = room(canvas, change.zoneId());
@@ -58,10 +62,21 @@ public class OfficeRoomSchemeService {
             throw new BusinessException("当前空间已确认使用 Plan " + saved.activeSlot() + "，请先取消确认");
         }
 
+        String currentSlot = saved == null ? "A" : saved.activeSlot();
+        Map<String, Slot> savedSlots = saved == null ? new LinkedHashMap<>() : decodeSlots(saved.inactiveJson(), currentSlot);
+        List<String> existing = SLOT_ORDER.stream()
+            .filter(slot -> slot.equals(currentSlot) || savedSlots.containsKey(slot)).toList();
+        Slot incoming = savedSlots.get(change.targetSlot());
+        if (incoming == null) {
+            // 新方案按 A→B→C 顺序创建，首次进入时复制当前激活方案的内容。
+            String next = SLOT_ORDER.stream().filter(slot -> !existing.contains(slot)).findFirst().orElse(null);
+            if (next == null) throw new BusinessException("最多只能创建 Plan A、Plan B 和 Plan C 三种方案");
+            if (!next.equals(change.targetSlot())) throw new BusinessException("请先创建 Plan " + next);
+        }
         JsonNode geometry = OfficeSpaceReviewSupport.snapshot(json, room.zone());
         Slot outgoing = new Slot(geometry, room.furniture(),
             allCart.stream().filter(line -> change.zoneId().equals(line.getZoneId())).toList());
-        Slot incoming = saved == null ? outgoing : decode(saved.inactiveJson());
+        if (incoming == null) incoming = outgoing;
         ArrayNode next = json.createArrayNode();
         var occupied = new HashSet<String>();
         for (JsonNode item : room.objects()) {
@@ -81,8 +96,12 @@ public class OfficeRoomSchemeService {
         clearRoomCart(floorId, change.zoneId());
         for (CartItemDto line : incoming.cart()) restoreCart(floorId, change.zoneId(), room.zone().path("name").asText(), line);
         CanvasDto updated = persist(canvas, next);
-        schemes.save(floorId, change.zoneId(), change.targetSlot(), encode(outgoing));
-        return new OfficeSchemeDtos.Result(updated, office.listCart(floorId), new OfficeSchemeDtos.State(change.targetSlot(), true, null));
+        Map<String, Slot> nextSlots = new LinkedHashMap<>(savedSlots);
+        nextSlots.put(currentSlot, outgoing);
+        nextSlots.remove(change.targetSlot());
+        schemes.save(floorId, change.zoneId(), change.targetSlot(), encodeSlots(nextSlots));
+        return new OfficeSchemeDtos.Result(updated, office.listCart(floorId),
+            new OfficeSchemeDtos.State(change.targetSlot(), true, null, createdSlots(change.targetSlot(), nextSlots)));
     }
 
     @Transactional
@@ -99,7 +118,7 @@ public class OfficeRoomSchemeService {
     }
 
     /**
-     * 确认使用当前激活的方案（Plan A 或 Plan B）：确认后 activate 被拒绝，须先取消确认。
+     * 确认使用当前激活的方案（Plan A/B/C）：确认后 activate 被拒绝，须先取消确认。
      * 校验用户所见版本及目标槽，不能把旧页面的 A 确认成后台已切换的 B。
      */
     @Transactional
@@ -112,10 +131,10 @@ public class OfficeRoomSchemeService {
         if (saved.confirmedSlot() != null) return state(saved);
         schemes.setConfirmedSlot(floorId, change.zoneId(), saved.activeSlot());
         canvasRecords.retireProposalConfirmations(floorId);
-        return new OfficeSchemeDtos.State(saved.activeSlot(), true, saved.activeSlot());
+        return confirmedState(saved, saved.activeSlot());
     }
 
-    /** 取消方案选择确认，恢复 Plan A/B 切换。 */
+    /** 取消方案选择确认，恢复 Plan A/B/C 切换。 */
     @Transactional
     public OfficeSchemeDtos.State cancelChoice(String floorId, OfficeSchemeDtos.Change change) {
         CanvasDto canvas = lockVersion(floorId, change);
@@ -126,7 +145,7 @@ public class OfficeRoomSchemeService {
         if (saved.confirmedSlot() == null) return state(saved);
         schemes.setConfirmedSlot(floorId, change.zoneId(), null);
         canvasRecords.retireProposalConfirmations(floorId);
-        return new OfficeSchemeDtos.State(saved.activeSlot(), true, null);
+        return confirmedState(saved, null);
     }
 
     private void requireExpectedSlot(OfficeRoomSchemeMapper.Row saved, OfficeSchemeDtos.Change change) {
@@ -135,16 +154,26 @@ public class OfficeRoomSchemeService {
         }
     }
 
-    /** 方案对比：激活槽家具取自画布，另一槽家具取自 inactive_json（无方案行时为空）。 */
+    /** 方案对比：激活槽家具取自画布，其余已创建槽家具取自 inactive_json 映射（无方案行时仅 Plan A）。 */
     public OfficeSchemeDtos.Slots slots(String floorId, String zoneId) {
         CanvasDto canvas = office.getCanvas(floorId);
         Room room = room(canvas, zoneId);
         var saved = schemes.find(floorId, zoneId);
         String activeSlot = saved == null ? "A" : saved.activeSlot();
-        List<OfficeSchemeDtos.SlotFurniture> inactive = saved == null ? List.of()
-            : decode(saved.inactiveJson()).furniture().stream().map(OfficeRoomSchemeService::summarize).toList();
-        return new OfficeSchemeDtos.Slots(activeSlot,
-            room.furniture().stream().map(OfficeRoomSchemeService::summarize).toList(), inactive);
+        List<OfficeSchemeDtos.SlotFurniture> active = room.furniture().stream().map(OfficeRoomSchemeService::summarize).toList();
+        Map<String, Slot> savedSlots = saved == null ? Map.of() : decodeSlots(saved.inactiveJson(), activeSlot);
+        Map<String, List<OfficeSchemeDtos.SlotFurniture>> bySlot = new LinkedHashMap<>();
+        for (String slot : SLOT_ORDER) {
+            if (slot.equals(activeSlot)) {
+                bySlot.put(slot, active);
+            } else if (savedSlots.containsKey(slot)) {
+                bySlot.put(slot, savedSlots.get(slot).furniture().stream().map(OfficeRoomSchemeService::summarize).toList());
+            }
+        }
+        List<OfficeSchemeDtos.SlotFurniture> inactive = bySlot.entrySet().stream()
+            .filter(entry -> !entry.getKey().equals(activeSlot))
+            .map(Map.Entry::getValue).findFirst().orElse(List.of());
+        return new OfficeSchemeDtos.Slots(activeSlot, active, inactive, bySlot);
     }
 
     private static OfficeSchemeDtos.SlotFurniture summarize(JsonNode item) {
@@ -188,8 +217,22 @@ public class OfficeRoomSchemeService {
     }
 
     private OfficeSchemeDtos.State state(OfficeRoomSchemeMapper.Row saved) {
-        return saved == null ? new OfficeSchemeDtos.State("A", false, null)
-            : new OfficeSchemeDtos.State(saved.activeSlot(), true, saved.confirmedSlot());
+        if (saved == null) return new OfficeSchemeDtos.State("A", false, null, List.of("A"));
+        List<String> created = createdSlots(saved.activeSlot(), decodeSlots(saved.inactiveJson(), saved.activeSlot()));
+        return new OfficeSchemeDtos.State(saved.activeSlot(), created.size() > 1, saved.confirmedSlot(), created);
+    }
+
+    private OfficeSchemeDtos.State confirmedState(OfficeRoomSchemeMapper.Row saved, String confirmedSlot) {
+        List<String> created = createdSlots(saved.activeSlot(), decodeSlots(saved.inactiveJson(), saved.activeSlot()));
+        return new OfficeSchemeDtos.State(saved.activeSlot(), created.size() > 1, confirmedSlot, created);
+    }
+
+    private List<String> createdSlots(String activeSlot, Map<String, Slot> savedSlots) {
+        return SLOT_ORDER.stream().filter(slot -> slot.equals(activeSlot) || savedSlots.containsKey(slot)).toList();
+    }
+
+    private static boolean isSlot(String slot) {
+        return slot != null && SLOT_ORDER.contains(slot);
     }
 
     private void clearRoomCart(String floorId, String zoneId) {
@@ -224,13 +267,29 @@ public class OfficeRoomSchemeService {
         return office.replaceSchemeCanvas(save);
     }
 
-    private String encode(Slot slot) {
-        try { return json.writeValueAsString(slot); }
+    private String encodeSlots(Map<String, Slot> slots) {
+        try { return json.writeValueAsString(slots); }
         catch (JsonProcessingException error) { throw new BusinessException("无法保存房间方案"); }
     }
 
-    private Slot decode(String value) {
-        try { return json.readValue(value, Slot.class); }
-        catch (JsonProcessingException error) { throw new BusinessException("无法读取已保存的房间方案"); }
+    /** 读取非激活槽映射；兼容旧版只保存单个非激活槽的 Slot 结构。 */
+    private Map<String, Slot> decodeSlots(String value, String activeSlot) {
+        try {
+            JsonNode node = json.readTree(value);
+            Map<String, Slot> slots = new LinkedHashMap<>();
+            if (node == null || node.isNull() || node.isMissingNode()) return slots;
+            if (node.has("geometry") || node.has("furniture")) {
+                String other = "A".equals(activeSlot) ? "B" : "A";
+                slots.put(other, json.treeToValue(node, Slot.class));
+                return slots;
+            }
+            for (String slot : SLOT_ORDER) {
+                JsonNode entry = node.path(slot);
+                if (!entry.isMissingNode() && !entry.isNull()) slots.put(slot, json.treeToValue(entry, Slot.class));
+            }
+            return slots;
+        } catch (JsonProcessingException error) {
+            throw new BusinessException("无法读取已保存的房间方案");
+        }
     }
 }

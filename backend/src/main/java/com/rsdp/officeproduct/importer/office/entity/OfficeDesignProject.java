@@ -29,6 +29,9 @@ public class OfficeDesignProject {
     private String requirementsSummaryPromptVersion;
     private LocalDateTime requirementsSummaryGeneratedAt;
 
+    @TableField(typeHandler = JsonbTypeHandler.class)
+    private String decisionAnswers;
+
     /** 项目唯一归属的经销商工作区；旧项目为空，补录前保持项目成员判定。 */
     private String workspaceId;
 

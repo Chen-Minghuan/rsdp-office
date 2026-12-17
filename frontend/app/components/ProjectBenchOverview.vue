@@ -9,7 +9,10 @@ import { projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchR
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
+import { isSchemeSlot, schemeStateSlots } from '~/utils/schemeSlots'
 import { ZONE_TYPES } from '~/utils/sample'
+import type { DecisionCategory, DecisionExtractResponse, DecisionProfile, DecisionProjectStats } from '~/utils/decisionCard'
+import { orderedQuestionIds } from '~/utils/decisionCard'
 
 const props = defineProps<{ project: WorkspaceProject; floorId: string }>()
 const store = useOfficeStore()
@@ -364,7 +367,7 @@ watch([() => props.floorId, storageScope, drawing, drawingPreview], () => {
   drawingPreviewOpen.value = false
 })
 
-/** 当前楼层各空间的 Plan A/B 方案状态：与方案确认页共用同一后端状态。 */
+/** 当前楼层各空间的 Plan A/B/C 方案状态：与方案确认页共用同一后端状态。 */
 const zoneSchemeStates = reactive<Record<string, RoomSchemeState>>({})
 const zoneSchemeErrors = reactive<Record<string, string>>({})
 const zoneSchemeRequests = new Map<string, symbol>()
@@ -391,14 +394,16 @@ async function loadZoneSchemes() {
     try {
       const state = await officeApi.loadRoomScheme(floorId, id)
       if (!current()) return
-      if (!state || (state.activeSlot !== 'A' && state.activeSlot !== 'B')
-        || (state.confirmedSlot != null && state.confirmedSlot !== 'A' && state.confirmedSlot !== 'B')) {
+      if (!state || !isSchemeSlot(state.activeSlot)
+        || (state.confirmedSlot != null && !isSchemeSlot(state.confirmedSlot))
+        || (state.slots != null && (!Array.isArray(state.slots) || state.slots.some(slot => !isSchemeSlot(slot))))) {
         throw new Error('方案状态读取失败')
       }
       zoneSchemeStates[id] = {
         activeSlot: state.activeSlot,
         alternativeSaved: state.alternativeSaved === true,
         confirmedSlot: state.confirmedSlot ?? null,
+        slots: state.slots?.filter(isSchemeSlot),
       }
     } catch (cause) {
       if (current()) {
@@ -434,13 +439,13 @@ function zoneCustomerConfirmStatus(zoneId: string) {
 
 /**
  * 空间方案状态：
- * 无方案状态或读取失败 → 未完成；仅有 Plan A → Plan A；已保存 Plan B → Plan A | Plan B。
+ * 无方案状态或读取失败 → 未完成；仅有 Plan A → Plan A；已保存多个方案 → 按 A/B/C 顺序显示。
  */
 function zonePlanStatus(zoneId: string) {
   if (Object.hasOwn(zoneSchemeErrors, zoneId)) return { label: '未完成', title: zoneSchemeErrors[zoneId] }
   const state = zoneSchemeStates[zoneId]
   if (!state) return { label: '未完成', title: '' }
-  if (state.alternativeSaved) return { label: 'Plan A | Plan B', title: '' }
+  if (state.alternativeSaved) return { label: schemeStateSlots(state).map(slot => `Plan ${slot}`).join(' | '), title: '' }
   return { label: 'Plan A', title: '' }
 }
 
@@ -644,16 +649,274 @@ function openRoom(zoneId: string) {
   return router.push({ path: '/canvas', query: { floorId: props.floorId } })
 }
 
-function openCanvasEdit() {
-  return router.push({ path: '/canvas', query: { floorId: props.floorId } })
+interface DecisionPrefetchState {
+  key: string
+  status: 'idle' | 'loading' | 'ready' | 'error'
+  data?: DecisionExtractResponse
+  error?: string
 }
+
+const decisionPrefetch = ref<DecisionPrefetchState>({ key: '', status: 'idle' })
+let decisionPrefetchPromise: Promise<DecisionExtractResponse> | null = null
+let decisionPrefetchToken = 0
+const DECISION_PREFETCH_WAIT_MS = 10_000
+const decisionProceeding = ref(false)
+const decisionWaiting = ref(false)
+const decisionModalOpen = ref(false)
+const overviewModalOpen = computed(() => showProposalDate.value || drawingPreviewOpen.value || decisionModalOpen.value)
+const decisionModalRevision = ref<number | null>(null)
+const decisionModalSteps = ref<DecisionCategory[]>([])
+const decisionContextAnswers = ref<DecisionProfile>({})
+const decisionStats = ref<DecisionProjectStats | null>(null)
+const decisionSaving = ref(false)
+const decisionSaveError = ref('')
+const decisionModalKey = ref(0)
+
+const decisionHasReferenceImages = computed(() =>
+  (props.project.floors.find(floor => floor.floorId === props.floorId)?.referenceImages?.length ?? 0) > 0)
+
+function decisionKey() {
+  return `${props.project.projectId}:${props.project.requirementsRevision}`
+}
+
+function decisionErrorMessage(cause: unknown) {
+  const data = (cause as { data?: { message?: string } } | null)?.data
+  if (data?.message) return data.message
+  return cause instanceof Error && cause.message ? cause.message : '项目需求识别失败，请稍后重试'
+}
+
+function normalizeDecisionProfile(input: DecisionProfile | null | undefined): DecisionProfile {
+  const profile: DecisionProfile = {}
+  if (!input || typeof input !== 'object') return profile
+  for (const category of ['delivery', 'quality', 'budget', 'layout', 'style', 'redlines'] as DecisionCategory[]) {
+    const answer = input[category]
+    if (answer?.value && typeof answer.value === 'object' && Object.keys(answer.value).length) {
+      profile[category] = { value: answer.value, source: answer.source || 'ai' }
+    }
+  }
+  return profile
+}
+
+function startDecisionPrefetch(force = false): Promise<DecisionExtractResponse> {
+  const key = decisionKey()
+  if (!force && decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'ready' && decisionPrefetch.value.data) {
+    return Promise.resolve(decisionPrefetch.value.data)
+  }
+  if (!force && decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'loading' && decisionPrefetchPromise) {
+    return decisionPrefetchPromise
+  }
+  const token = ++decisionPrefetchToken
+  const projectId = props.project.projectId
+  const revision = props.project.requirementsRevision
+  decisionPrefetch.value = { key, status: 'loading' }
+  const promise = budgetApi.extractDecisionCard(projectId, revision).then((data) => {
+    if (token === decisionPrefetchToken && decisionKey() === key) {
+      if (!data || typeof data !== 'object' || !data.answers || !data.stats) {
+        throw new Error('项目需求识别响应无效')
+      }
+      decisionPrefetch.value = { key, status: 'ready', data }
+      decisionPrefetchPromise = null
+    }
+    return data
+  }).catch((cause) => {
+    if (token === decisionPrefetchToken && decisionKey() === key) {
+      decisionPrefetch.value = { key, status: 'error', error: decisionErrorMessage(cause) }
+      decisionPrefetchPromise = null
+    }
+    throw cause
+  })
+  decisionPrefetchPromise = promise
+  return promise
+}
+
+function fallbackDecisionStats(): DecisionProjectStats {
+  return {
+    floorCount: props.project.floors?.length ?? 0,
+    spaceCount: props.project.zoneTotal ?? 0,
+    areaSqm: null,
+  }
+}
+
+async function decisionExtractionWithin(ms: number): Promise<DecisionExtractResponse | null> {
+  const key = decisionKey()
+  if (decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'ready' && decisionPrefetch.value.data) {
+    return decisionPrefetch.value.data
+  }
+  if (decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'error') return null
+  const pending = decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'loading' && decisionPrefetchPromise
+    ? decisionPrefetchPromise
+    : startDecisionPrefetch()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const outcome = await Promise.race([
+      pending.then(data => ({ type: 'data' as const, data })).catch(() => ({ type: 'error' as const })),
+      new Promise<{ type: 'timeout' }>(resolve => { timer = setTimeout(() => resolve({ type: 'timeout' }), ms) }),
+    ])
+    return outcome.type === 'data' ? outcome.data : null
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+watch([() => props.project.projectId, () => props.project.requirementsRevision, canEditProject, storageScope], ([, , canEdit, scope], [, , , previousScope]) => {
+  decisionPrefetchPromise = null
+  if (!canEdit || scope !== previousScope) {
+    decisionPrefetchToken++
+    decisionPrefetch.value = { key: '', status: 'idle' }
+  }
+  if (canEdit) void startDecisionPrefetch().catch(() => {})
+}, { immediate: true })
+
+async function openCanvasEdit() {
+  if (decisionProceeding.value || overviewModalOpen.value) return
+  if (!canEditProject.value) return router.push({ path: '/canvas', query: { floorId: props.floorId } })
+  decisionProceeding.value = true
+  decisionWaiting.value = true
+  const projectId = props.project.projectId
+  const floorId = props.floorId
+  const scope = storageScope.value
+  try {
+    const revision = props.project.requirementsRevision
+    const extracted = await decisionExtractionWithin(DECISION_PREFETCH_WAIT_MS)
+    if (overviewModalOpen.value || props.project.projectId !== projectId || props.floorId !== floorId || scope !== storageScope.value
+      || !canEditProject.value || props.project.requirementsRevision !== revision) return
+    const data = extracted && extracted.sourceRevision === revision ? extracted : null
+    decisionModalRevision.value = revision
+    if (props.project.projectId !== projectId || props.floorId !== floorId) return
+    const profile = data ? normalizeDecisionProfile(data.answers) : {}
+    decisionStats.value = data?.stats ?? fallbackDecisionStats()
+    decisionContextAnswers.value = profile
+    decisionModalSteps.value = orderedQuestionIds(profile, decisionHasReferenceImages.value)
+    decisionSaveError.value = ''
+    decisionModalKey.value++
+    decisionModalOpen.value = true
+  } finally {
+    decisionWaiting.value = false
+    decisionProceeding.value = false
+  }
+}
+
+async function completeDecisionCard(payload: { answers: DecisionProfile }) {
+  const revision = decisionModalRevision.value
+  if (!canEditProject.value || !decisionModalOpen.value || decisionSaving.value || revision === null) return
+  const projectId = props.project.projectId
+  const floorId = props.floorId
+  const scope = storageScope.value
+  decisionSaving.value = true
+  decisionSaveError.value = ''
+  const stillCurrent = () => props.project.projectId === projectId && props.floorId === floorId && scope === storageScope.value
+  try {
+    if (revision !== props.project.requirementsRevision) {
+      decisionSaveError.value = '项目需求已更新，请关闭问答卡后重新打开'
+      return
+    }
+    const saved = await budgetApi.saveDecisionAnswers(projectId, revision, payload.answers)
+    if (!stillCurrent()) return
+    const project = workspace.projects.find(item => item.projectId === projectId)
+    if (project && Number.isInteger(saved?.requirementsRevision) && saved.requirementsRevision >= project.requirementsRevision) {
+      if (typeof saved.customerRequirements === 'string') project.customerRequirements = saved.customerRequirements
+      project.requirementsRevision = saved.requirementsRevision
+    }
+    decisionModalOpen.value = false
+    await router.push({ path: '/canvas', query: { floorId } })
+  } catch (cause) {
+    if (stillCurrent()) {
+      decisionSaveError.value = decisionErrorMessage(cause)
+    }
+  } finally {
+    decisionSaving.value = false
+  }
+}
+
+watch([() => props.project.projectId, () => props.floorId, storageScope, canEditProject], () => {
+  decisionModalOpen.value = false
+  decisionModalRevision.value = null
+})
 
 const confirmingReviewId = ref<string | null>(null)
 const spaceActionError = ref('')
 const reviewActionBlocked = computed(() => store.canvasCartBusy || !!confirmingReviewId.value)
-watch([() => props.project.projectId, () => props.floorId, storageScope], () => {
+
+/** 表格多选：只保留当前楼层仍存在的空间，切换项目、楼层或权限时清空。 */
+const selectedZoneIds = ref<string[]>([])
+const selectedZoneIdSet = computed(() => new Set(selectedZoneIds.value))
+const selectedZoneCount = computed(() => store.zones.filter(zone => selectedZoneIdSet.value.has(zone.id)).length)
+const allVisibleZonesSelected = computed(() => filteredZoneRows.value.length > 0
+  && filteredZoneRows.value.every(zone => selectedZoneIdSet.value.has(zone.id)))
+const someVisibleZonesSelected = computed(() => filteredZoneRows.value.some(zone => selectedZoneIdSet.value.has(zone.id)))
+const deletingZones = ref(false)
+const zoneDeleteError = ref('')
+
+function toggleZoneSelection(zoneId: string) {
+  if (!canEditProject.value) return
+  selectedZoneIds.value = selectedZoneIdSet.value.has(zoneId)
+    ? selectedZoneIds.value.filter(id => id !== zoneId)
+    : [...selectedZoneIds.value, zoneId]
+}
+
+function toggleAllVisibleZones() {
+  if (!canEditProject.value) return
+  const visibleIds = filteredZoneRows.value.map(zone => zone.id)
+  if (allVisibleZonesSelected.value) {
+    const visibleSet = new Set(visibleIds)
+    selectedZoneIds.value = selectedZoneIds.value.filter(id => !visibleSet.has(id))
+  } else {
+    selectedZoneIds.value = [...new Set([...selectedZoneIds.value, ...visibleIds])]
+  }
+}
+
+function clearZoneSelection() {
+  if (deletingZones.value) return
+  selectedZoneIds.value = []
+  zoneDeleteError.value = ''
+}
+
+/** 点击整行即切换该空间的复选状态；行内链接、按钮等交互元素保持各自行为。 */
+function onZoneRowClick(event: MouseEvent, zoneId: string) {
+  if (!canEditProject.value) return
+  const target = event.target
+  if (target instanceof Element && target.closest('a, button, input, select, textarea, label')) return
+  toggleZoneSelection(zoneId)
+}
+
+/** 批量删除选中空间及其全部内容（家具、便签、箭头、选品清单等由 deleteZones 一并处理）。 */
+async function deleteSelectedRooms() {
+  if (!canEditProject.value || deletingZones.value || reviewActionBlocked.value) return
+  const projectId = props.project.projectId
+  const floorId = props.floorId
+  const ids = store.zones.filter(zone => selectedZoneIdSet.value.has(zone.id)).map(zone => zone.id)
+  if (!ids.length) return
+  zoneDeleteError.value = ''
+  deletingZones.value = true
+  try {
+    const deleted = await store.deleteZones(ids)
+    if (props.project.projectId !== projectId || props.floorId !== floorId) return
+    if (deleted) {
+      const removed = new Set(ids)
+      selectedZoneIds.value = selectedZoneIds.value.filter(id => !removed.has(id))
+    } else if (!store.canvasCartBusy) {
+      zoneDeleteError.value = store.syncError || '删除空间失败，请稍后重试'
+    }
+  } catch (cause) {
+    if (props.project.projectId !== projectId || props.floorId !== floorId) return
+    zoneDeleteError.value = cause instanceof Error && cause.message ? cause.message : '删除空间失败，请稍后重试'
+  } finally {
+    if (props.project.projectId === projectId && props.floorId === floorId) deletingZones.value = false
+  }
+}
+
+watch(() => store.zones.map(zone => zone.id).join('|'), () => {
+  const valid = new Set(store.zones.map(zone => zone.id))
+  const retained = selectedZoneIds.value.filter(id => valid.has(id))
+  if (retained.length !== selectedZoneIds.value.length) selectedZoneIds.value = retained
+})
+
+watch([() => props.project.projectId, () => props.floorId, storageScope, canEditProject], () => {
   confirmingReviewId.value = null
   spaceActionError.value = ''
+  selectedZoneIds.value = []
+  deletingZones.value = false
+  zoneDeleteError.value = ''
 })
 
 function renameRoom(zoneId: string, name: string) {
@@ -800,18 +1063,42 @@ async function confirmRoomReview(zone: ZoneObject) {
               <p v-if="referenceSaveError" role="alert" class="mt-1 text-xs text-red-700">{{ referenceSaveError }}</p>
             </div>
           </section>
-          <div v-if="zoneRows.length" class="overflow-x-auto">
+          <div v-if="zoneRows.length" class="min-w-0">
+            <div v-if="zoneDeleteError || (canEditProject && selectedZoneCount)" class="mb-2 flex items-center justify-end gap-3">
+              <p v-if="zoneDeleteError" role="alert" class="mr-auto text-xs text-red-700" data-testid="overview-zone-delete-error">{{ zoneDeleteError }}</p>
+              <template v-if="canEditProject && selectedZoneCount">
+                <span class="text-xs text-neutral-600" data-testid="overview-selected-zone-count">已选 {{ selectedZoneCount }} 个空间</span>
+                <button type="button" data-testid="overview-delete-selected-zones"
+                  :disabled="reviewActionBlocked || deletingZones"
+                  :title="deletingZones ? '正在删除空间' : '删除选中的空间及其全部内容，可通过画布撤销恢复'"
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-60"
+                  @click="deleteSelectedRooms">
+                  <AppIcon name="trash" size="3.5" />{{ deletingZones ? '正在删除…' : '批量删除' }}
+                </button>
+                <button type="button" data-testid="overview-cancel-zone-selection"
+                  :disabled="deletingZones" title="取消选中全部空间"
+                  class="inline-flex cursor-pointer items-center gap-1 rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-xs font-semibold text-neutral-700 hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-60"
+                  @click="clearZoneSelection">取消</button>
+              </template>
+            </div>
+            <div class="overflow-x-auto">
             <table class="w-full min-w-[40rem] table-fixed border-collapse text-left text-sm" aria-label="当前楼层房间进度">
               <colgroup>
-                <col class="w-[23%]">
-                <col class="w-[13%]">
-                <col class="w-[11%]">
-                <col class="w-[13%]">
-                <col class="w-[19%]">
+                <col v-if="canEditProject" class="w-[5%]">
+                <col class="w-[22%]">
+                <col class="w-[12%]">
+                <col class="w-[10%]">
+                <col class="w-[12%]">
+                <col class="w-[18%]">
                 <col class="w-[21%]">
               </colgroup>
               <thead class="text-neutral-600">
                 <tr>
+                  <th v-if="canEditProject" scope="col">
+                    <input type="checkbox" class="size-4 cursor-pointer accent-[#693299]" :checked="allVisibleZonesSelected"
+                      :indeterminate.prop="someVisibleZonesSelected && !allVisibleZonesSelected"
+                      aria-label="全选当前列表空间" data-testid="overview-select-all-zones" @change="toggleAllVisibleZones">
+                  </th>
                   <th scope="col">
                     <div class="flex min-w-0 items-center overflow-hidden" data-zone-filter-root>
                       <span class="shrink-0">房间名称</span>
@@ -871,15 +1158,24 @@ async function confirmRoomReview(zone: ZoneObject) {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="zone in filteredZoneRows" :key="zone.id" class="border-t border-neutral-200">
-                  <th scope="row" class="wrap-break-word">
-                    <NuxtLink :to="roomRoute(zone.id)" class="font-semibold text-accent-ink hover:underline">{{ zone.name }}</NuxtLink>
-                    <span v-if="zone.demo" class="ml-1 text-xs font-normal text-neutral-600">演示</span>
+                <tr v-for="zone in filteredZoneRows" :key="zone.id"
+                  class="border-t border-neutral-200"
+                  :class="canEditProject ? ['cursor-pointer', { 'bg-neutral-200': selectedZoneIdSet.has(zone.id) }] : ''"
+                  :data-selected="canEditProject && selectedZoneIdSet.has(zone.id) ? 'true' : undefined"
+                  @click="onZoneRowClick($event, zone.id)">
+                  <td v-if="canEditProject">
+                    <input type="checkbox" class="size-4 cursor-pointer accent-[#693299]" :checked="selectedZoneIdSet.has(zone.id)"
+                      :aria-label="`选择空间 ${zone.name}`" :data-testid="`overview-select-zone-${zone.id}`"
+                      @click.stop @change="toggleZoneSelection(zone.id)">
+                  </td>
+                  <th scope="row" class="room-name-cell wrap-break-word">
+                    <NuxtLink :to="roomRoute(zone.id)" class="room-name-link font-semibold text-accent-ink">{{ zone.name }}</NuxtLink>
+                    <span v-if="zone.demo" class="room-name-demo ml-1 text-xs font-normal text-neutral-600">演示</span>
                   </th>
                   <td data-testid="overview-zone-category" class="whitespace-nowrap">{{ zone.category }}</td>
                   <td class="whitespace-nowrap">{{ zone.area }}</td>
                   <td class="whitespace-nowrap">{{ zone.selectedCount }} / {{ zone.moduleCount }} 件</td>
-                  <td data-testid="overview-zone-plan" class="whitespace-nowrap" :title="zone.planTitle || undefined">{{ zone.planStatus }}</td>
+                  <td data-testid="overview-zone-plan" class="whitespace-normal" :title="zone.planTitle || undefined">{{ zone.planStatus.replaceAll('Plan ', 'Plan\u00a0') }}</td>
                   <td data-testid="overview-zone-customer-confirm" class="whitespace-nowrap" :title="zone.customerConfirmTitle || undefined">
                     <span class="inline-flex items-center gap-1.5">
                       <span v-if="zone.customerConfirmTone" aria-hidden="true" data-testid="overview-zone-confirm-dot"
@@ -890,7 +1186,7 @@ async function confirmRoomReview(zone: ZoneObject) {
                   </td>
                 </tr>
                 <tr v-if="!filteredZoneRows.length" class="border-t border-neutral-200">
-                  <td colspan="6" class="text-center text-neutral-600">
+                  <td :colspan="canEditProject ? 7 : 6" class="text-center text-neutral-600">
                     <p>未找到符合当前筛选条件的空间</p>
                     <button type="button" class="mt-2 cursor-pointer font-medium text-accent-ink hover:underline"
                       data-testid="clear-zone-filters" @click="resetZoneFilters">清除筛选</button>
@@ -898,6 +1194,7 @@ async function confirmRoomReview(zone: ZoneObject) {
                 </tr>
               </tbody>
             </table>
+            </div>
           </div>
           <p v-else class="preview-message">当前楼层暂无空间。<template v-if="canEditProject">可上传图纸识别，或前往空间设计进行手绘。</template></p>
           </div>
@@ -953,9 +1250,10 @@ async function confirmRoomReview(zone: ZoneObject) {
                 @confirm="confirmRoomReview"
               />
               <button type="button" data-testid="overview-open-canvas-edit"
-                class="canvas-edit-button mt-3 flex w-full cursor-pointer items-center justify-between rounded-full bg-accent-tint py-2 pl-4 pr-2 text-sm font-medium text-neutral-900 transition-opacity hover:opacity-90"
+                :disabled="decisionProceeding || overviewModalOpen"
+                class="canvas-edit-button fixed bottom-6 right-6 z-40 flex min-w-64 cursor-pointer items-center justify-between rounded-full bg-accent-tint py-2 pl-4 pr-2 text-sm font-medium text-neutral-900 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-70"
                 @click="openCanvasEdit">
-                <span class="flex-1 text-center">直接跳转到空间编辑</span>
+                <span class="flex-1 text-center">{{ decisionWaiting ? '正在分析需求…' : '直接跳转到空间编辑' }}</span>
                 <span class="grid size-11 shrink-0 place-items-center rounded-full bg-accent text-white">
                   <AppIcon name="arrowRight" size="5" />
                 </span>
@@ -1004,6 +1302,21 @@ async function confirmRoomReview(zone: ZoneObject) {
         </ul>
       </div>
     </Teleport>
+    <DecisionCardDialog
+      v-if="decisionModalOpen"
+      :key="decisionModalKey"
+      :project-name="project.projectName"
+      :area-sqm="decisionStats?.areaSqm ?? null"
+      :floor-count="decisionStats?.floorCount ?? project.floors?.length ?? 0"
+      :space-count="decisionStats?.spaceCount ?? 0"
+      :has-reference-images="decisionHasReferenceImages"
+      :steps="decisionModalSteps"
+      :context-answers="decisionContextAnswers"
+      :saving="decisionSaving"
+      :save-error="decisionSaveError"
+      @complete="completeDecisionCard"
+      @close="decisionModalOpen = false"
+    />
   </div>
 </template>
 
@@ -1020,6 +1333,13 @@ async function confirmRoomReview(zone: ZoneObject) {
 .floor-link[aria-current='page'] { background: var(--color-accent); color: white; }
 .preview-message { background: #f5f5f5; color: #525252; padding: 1.1rem; font-size: 0.875rem; }
 th, td { padding: 0.65rem 0.5rem; }
+.room-name-cell { position: relative; transition: background-color 0.15s ease; }
+.room-name-cell:hover { background: var(--color-accent); }
+.room-name-link { position: static; }
+/* 链接伪元素铺满整个房间名称单元格，点击该列任意位置都进入对应空间。 */
+.room-name-link::after { content: ''; position: absolute; inset: 0; cursor: pointer; }
+.room-name-cell:hover .room-name-link,
+.room-name-cell:hover .room-name-demo { color: white; }
 .room-name-filter-input { font-size: inherit; line-height: 1.25; box-sizing: border-box; }
 .media-strip { scrollbar-width: none; -ms-overflow-style: none; }
 .media-strip::-webkit-scrollbar { display: none; width: 0; height: 0; }
