@@ -11,6 +11,8 @@ import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
 import { isSchemeSlot, schemeStateSlots } from '~/utils/schemeSlots'
 import { ZONE_TYPES } from '~/utils/sample'
+import type { DecisionCategory, DecisionExtractResponse, DecisionProfile, DecisionProjectStats } from '~/utils/decisionCard'
+import { orderedQuestionIds } from '~/utils/decisionCard'
 
 const props = defineProps<{ project: WorkspaceProject; floorId: string }>()
 const store = useOfficeStore()
@@ -19,9 +21,9 @@ const officeApi = useOfficeApi()
 const loadedBudget = ref<ProjectBudget>()
 const { storageScope, user } = useAuth()
 const budgetApi = useWorkspaceApi()
-const pricingRevision = ref(0)
 const workspace = useWorkspaceStore()
-const referenceSaveError = ref('')
+const referenceSaver = useFloorReferenceSaver()
+const pricingRevision = ref(0)
 
 /** 仅具有项目 EDIT 权限的成员可上传/删除楼层参考图，只读成员不显示编辑入口。 */
 const canEditProject = computed(() => !props.project.auditView && (!authEnabled || user.value?.role === 'DEALER'
@@ -103,11 +105,13 @@ onBeforeUnmount(() => {
     uploadedReferenceImageUrl.value = ''
   }
 })
+const documentManualFloor = computed(() => workspace.currentFloor?.spaceMode === 'DOCUMENT_MANUAL')
 const upload = useFloorDrawingUpload({
   canEdit: canEditProject,
   auditView: computed(() => props.project.auditView === true),
   autoRecognize: true,
   autoApplyRecognition: true,
+  uploadBlocked: documentManualFloor,
 })
 
 /** 总览内容区均可接收图纸文件；进入子元素时累计层级，避免提示层在元素间移动时闪烁。 */
@@ -161,39 +165,27 @@ const currentDrawingName = computed(() => upload.currentFile?.name
 
 /** 楼层级参考图：按当前项目与楼层区分，整体替换保存，成功后回写工作区缓存。 */
 const floorReferences = computed(() => props.project.floors.find(floor => floor.floorId === props.floorId)?.referenceImages ?? [])
+const referenceSaving = computed(() => referenceSaver.isSaving(props.project.projectId, props.floorId))
+const referenceSaveError = computed(() => referenceSaver.errorFor(props.project.projectId, props.floorId))
 
-/** 各楼层保存请求的单调序号：同一楼层连续保存时仅最后一次响应生效，避免乱序覆盖。 */
-const referenceSaveSeq = new Map<string, number>()
-
-/** 保存中的楼层 key：上一次保存返回前禁用编辑入口，保证同一楼层的保存按顺序到达后端。 */
-const referenceSavingKeys = reactive(new Set<string>())
-const referenceSaving = computed(() => referenceSavingKeys.has(`${props.project.projectId}/${props.floorId}`))
-
-async function saveFloorReferences(images: ProjectReferenceImage[]) {
+function addFloorReferences(images: ProjectReferenceImage[]) {
   if (!canEditProject.value) return
-  // 请求前固定 ID：响应可能到达时已切换楼层，结果仍属于发起时的项目与楼层。
-  const projectId = props.project.projectId
-  const floorId = props.floorId
-  const key = `${projectId}/${floorId}`
-  // 串行保存：上一次保存未返回前不再发新请求，避免旧请求晚到覆盖服务器新列表。
-  if (referenceSavingKeys.has(key)) return
-  const seq = (referenceSaveSeq.get(key) ?? 0) + 1
-  referenceSaveSeq.set(key, seq)
-  referenceSaveError.value = ''
-  referenceSavingKeys.add(key)
-  try {
-    const floor = await budgetApi.updateFloorReferences(projectId, floorId, images)
-    if (referenceSaveSeq.get(key) !== seq) return
-    const target = workspace.projects
-      .find(project => project.projectId === projectId)?.floors
-      .find(item => item.floorId === floorId)
-    if (target) target.referenceImages = floor.referenceImages
-  } catch (cause) {
-    if (referenceSaveSeq.get(key) !== seq || props.floorId !== floorId) return
-    referenceSaveError.value = cause instanceof Error ? cause.message : '楼层参考图保存失败'
-  } finally {
-    referenceSavingKeys.delete(key)
-  }
+  void referenceSaver.addFloorReferences(props.project.projectId, props.floorId, images)
+}
+
+function removeFloorReference(url: string) {
+  if (!canEditProject.value) return
+  void referenceSaver.removeFloorReference(props.project.projectId, props.floorId, url)
+}
+
+function keepOnlyFloorReference(url: string) {
+  if (!canEditProject.value) return
+  void referenceSaver.keepOnlyFloorReference(props.project.projectId, props.floorId, url)
+}
+
+function replaceFloorReferences(images: ProjectReferenceImage[]) {
+  if (!canEditProject.value) return
+  void referenceSaver.saveFloorReferences(props.project.projectId, props.floorId, images)
 }
 
 watch([() => props.project.projectId, storageScope, pricingRevision], async ([projectId], _, onCleanup) => {
@@ -657,9 +649,188 @@ function openRoom(zoneId: string) {
   return router.push({ path: '/canvas', query: { floorId: props.floorId } })
 }
 
-function openCanvasEdit() {
-  return router.push({ path: '/canvas', query: { floorId: props.floorId } })
+interface DecisionPrefetchState {
+  key: string
+  status: 'idle' | 'loading' | 'ready' | 'error'
+  data?: DecisionExtractResponse
+  error?: string
 }
+
+const decisionPrefetch = ref<DecisionPrefetchState>({ key: '', status: 'idle' })
+let decisionPrefetchPromise: Promise<DecisionExtractResponse> | null = null
+let decisionPrefetchToken = 0
+const DECISION_PREFETCH_WAIT_MS = 10_000
+const decisionProceeding = ref(false)
+const decisionWaiting = ref(false)
+const decisionModalOpen = ref(false)
+const decisionModalRevision = ref<number | null>(null)
+const decisionModalSteps = ref<DecisionCategory[]>([])
+const decisionContextAnswers = ref<DecisionProfile>({})
+const decisionStats = ref<DecisionProjectStats | null>(null)
+const decisionSaving = ref(false)
+const decisionSaveError = ref('')
+const decisionModalKey = ref(0)
+
+const decisionHasReferenceImages = computed(() =>
+  (props.project.floors.find(floor => floor.floorId === props.floorId)?.referenceImages?.length ?? 0) > 0)
+
+function decisionKey() {
+  return `${props.project.projectId}:${props.project.requirementsRevision}`
+}
+
+function decisionErrorMessage(cause: unknown) {
+  const data = (cause as { data?: { message?: string } } | null)?.data
+  if (data?.message) return data.message
+  return cause instanceof Error && cause.message ? cause.message : '项目需求识别失败，请稍后重试'
+}
+
+function normalizeDecisionProfile(input: DecisionProfile | null | undefined): DecisionProfile {
+  const profile: DecisionProfile = {}
+  if (!input || typeof input !== 'object') return profile
+  for (const category of ['delivery', 'quality', 'budget', 'layout', 'style', 'redlines'] as DecisionCategory[]) {
+    const answer = input[category]
+    if (answer?.value && typeof answer.value === 'object' && Object.keys(answer.value).length) {
+      profile[category] = { value: answer.value, source: answer.source || 'ai' }
+    }
+  }
+  return profile
+}
+
+function startDecisionPrefetch(force = false): Promise<DecisionExtractResponse> {
+  const key = decisionKey()
+  if (!force && decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'ready' && decisionPrefetch.value.data) {
+    return Promise.resolve(decisionPrefetch.value.data)
+  }
+  if (!force && decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'loading' && decisionPrefetchPromise) {
+    return decisionPrefetchPromise
+  }
+  const token = ++decisionPrefetchToken
+  const projectId = props.project.projectId
+  const revision = props.project.requirementsRevision
+  decisionPrefetch.value = { key, status: 'loading' }
+  const promise = budgetApi.extractDecisionCard(projectId, revision).then((data) => {
+    if (token === decisionPrefetchToken && decisionKey() === key) {
+      if (!data || typeof data !== 'object' || !data.answers || !data.stats) {
+        throw new Error('项目需求识别响应无效')
+      }
+      decisionPrefetch.value = { key, status: 'ready', data }
+      decisionPrefetchPromise = null
+    }
+    return data
+  }).catch((cause) => {
+    if (token === decisionPrefetchToken && decisionKey() === key) {
+      decisionPrefetch.value = { key, status: 'error', error: decisionErrorMessage(cause) }
+      decisionPrefetchPromise = null
+    }
+    throw cause
+  })
+  decisionPrefetchPromise = promise
+  return promise
+}
+
+function fallbackDecisionStats(): DecisionProjectStats {
+  return {
+    floorCount: props.project.floors?.length ?? 0,
+    spaceCount: props.project.zoneTotal ?? 0,
+    areaSqm: null,
+  }
+}
+
+async function decisionExtractionWithin(ms: number): Promise<DecisionExtractResponse | null> {
+  const key = decisionKey()
+  if (decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'ready' && decisionPrefetch.value.data) {
+    return decisionPrefetch.value.data
+  }
+  if (decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'error') return null
+  const pending = decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'loading' && decisionPrefetchPromise
+    ? decisionPrefetchPromise
+    : startDecisionPrefetch()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const outcome = await Promise.race([
+      pending.then(data => ({ type: 'data' as const, data })).catch(() => ({ type: 'error' as const })),
+      new Promise<{ type: 'timeout' }>(resolve => { timer = setTimeout(() => resolve({ type: 'timeout' }), ms) }),
+    ])
+    return outcome.type === 'data' ? outcome.data : null
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+watch([() => props.project.projectId, () => props.project.requirementsRevision, canEditProject, storageScope], ([, , canEdit, scope], [, , , previousScope]) => {
+  decisionPrefetchPromise = null
+  if (!canEdit || scope !== previousScope) {
+    decisionPrefetchToken++
+    decisionPrefetch.value = { key: '', status: 'idle' }
+  }
+  if (canEdit) void startDecisionPrefetch().catch(() => {})
+}, { immediate: true })
+
+async function openCanvasEdit() {
+  if (!canEditProject.value) return router.push({ path: '/canvas', query: { floorId: props.floorId } })
+  if (decisionProceeding.value) return
+  decisionProceeding.value = true
+  decisionWaiting.value = true
+  const projectId = props.project.projectId
+  const floorId = props.floorId
+  const scope = storageScope.value
+  try {
+    const revision = props.project.requirementsRevision
+    const extracted = await decisionExtractionWithin(DECISION_PREFETCH_WAIT_MS)
+    if (props.project.projectId !== projectId || props.floorId !== floorId || scope !== storageScope.value
+      || !canEditProject.value || props.project.requirementsRevision !== revision) return
+    const data = extracted && extracted.sourceRevision === revision ? extracted : null
+    decisionModalRevision.value = revision
+    if (props.project.projectId !== projectId || props.floorId !== floorId) return
+    const profile = data ? normalizeDecisionProfile(data.answers) : {}
+    decisionStats.value = data?.stats ?? fallbackDecisionStats()
+    decisionContextAnswers.value = profile
+    decisionModalSteps.value = orderedQuestionIds(profile, decisionHasReferenceImages.value)
+    decisionSaveError.value = ''
+    decisionModalKey.value++
+    decisionModalOpen.value = true
+  } finally {
+    decisionWaiting.value = false
+    decisionProceeding.value = false
+  }
+}
+
+async function completeDecisionCard(payload: { answers: DecisionProfile }) {
+  const revision = decisionModalRevision.value
+  if (!canEditProject.value || !decisionModalOpen.value || decisionSaving.value || revision === null) return
+  const projectId = props.project.projectId
+  const floorId = props.floorId
+  const scope = storageScope.value
+  decisionSaving.value = true
+  decisionSaveError.value = ''
+  const stillCurrent = () => props.project.projectId === projectId && props.floorId === floorId && scope === storageScope.value
+  try {
+    if (revision !== props.project.requirementsRevision) {
+      decisionSaveError.value = '项目需求已更新，请关闭问答卡后重新打开'
+      return
+    }
+    const saved = await budgetApi.saveDecisionAnswers(projectId, revision, payload.answers)
+    if (!stillCurrent()) return
+    const project = workspace.projects.find(item => item.projectId === projectId)
+    if (project && Number.isInteger(saved?.requirementsRevision) && saved.requirementsRevision >= project.requirementsRevision) {
+      if (typeof saved.customerRequirements === 'string') project.customerRequirements = saved.customerRequirements
+      project.requirementsRevision = saved.requirementsRevision
+    }
+    decisionModalOpen.value = false
+    await router.push({ path: '/canvas', query: { floorId } })
+  } catch (cause) {
+    if (stillCurrent()) {
+      decisionSaveError.value = decisionErrorMessage(cause)
+    }
+  } finally {
+    decisionSaving.value = false
+  }
+}
+
+watch([() => props.project.projectId, () => props.floorId, storageScope, canEditProject], () => {
+  decisionModalOpen.value = false
+  decisionModalRevision.value = null
+})
 
 const confirmingReviewId = ref<string | null>(null)
 const spaceActionError = ref('')
@@ -884,7 +1055,9 @@ async function confirmRoomReview(zone: ZoneObject) {
             </div>
             <div class="min-w-0 border-neutral-400 text-sm md:border-l-2 md:pl-5">
               <ProjectReferenceImagesEditor :images="floorReferences" heading="楼层参考图" list-mode="cards"
-                :disabled="!canEditProject || referenceSaving" data-testid="floor-reference-editor" @update:images="saveFloorReferences" />
+                :disabled="!canEditProject || referenceSaving" data-testid="floor-reference-editor"
+                @add-images="addFloorReferences" @remove-image="removeFloorReference"
+                @keep-only-image="keepOnlyFloorReference" @replace-images="replaceFloorReferences" />
               <p v-if="referenceSaving" class="mt-1 text-xs text-neutral-600">正在保存…</p>
               <p v-if="referenceSaveError" role="alert" class="mt-1 text-xs text-red-700">{{ referenceSaveError }}</p>
             </div>
@@ -1026,7 +1199,7 @@ async function confirmRoomReview(zone: ZoneObject) {
           </div>
           <aside class="min-w-0 self-stretch" :aria-label="canEditProject ? '楼层图纸上传' : '楼层图纸'">
             <div class="rounded-2xl bg-white p-4">
-              <FloorDrawingUploadPanel v-if="canEditProject" :upload="upload" :can-edit="canEditProject" :show-recognize-button="false" bar-only>
+              <FloorDrawingUploadPanel v-if="canEditProject && !documentManualFloor" :upload="upload" :can-edit="canEditProject" :show-recognize-button="false" bar-only>
                 <template #trigger="{ openFilePicker, busy, editable, recognizing, progressPercent, progressStage }">
                   <button type="button" aria-label="上传楼层图纸" data-testid="floor-drawing-upload-entry"
                     :disabled="!editable || busy"
@@ -1076,9 +1249,10 @@ async function confirmRoomReview(zone: ZoneObject) {
                 @confirm="confirmRoomReview"
               />
               <button type="button" data-testid="overview-open-canvas-edit"
-                class="canvas-edit-button fixed bottom-6 right-6 z-[80] flex min-w-64 cursor-pointer items-center justify-between rounded-full bg-accent-tint py-2 pl-4 pr-2 text-sm font-medium text-neutral-900 transition-opacity hover:opacity-90"
+                :disabled="decisionProceeding"
+                class="canvas-edit-button fixed bottom-6 right-6 z-[80] flex min-w-64 cursor-pointer items-center justify-between rounded-full bg-accent-tint py-2 pl-4 pr-2 text-sm font-medium text-neutral-900 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-70"
                 @click="openCanvasEdit">
-                <span class="flex-1 text-center">直接跳转到空间编辑</span>
+                <span class="flex-1 text-center">{{ decisionWaiting ? '正在分析需求…' : '直接跳转到空间编辑' }}</span>
                 <span class="grid size-11 shrink-0 place-items-center rounded-full bg-accent text-white">
                   <AppIcon name="arrowRight" size="5" />
                 </span>
@@ -1127,6 +1301,21 @@ async function confirmRoomReview(zone: ZoneObject) {
         </ul>
       </div>
     </Teleport>
+    <DecisionCardDialog
+      v-if="decisionModalOpen"
+      :key="decisionModalKey"
+      :project-name="project.projectName"
+      :area-sqm="decisionStats?.areaSqm ?? null"
+      :floor-count="decisionStats?.floorCount ?? project.floors?.length ?? 0"
+      :space-count="decisionStats?.spaceCount ?? 0"
+      :has-reference-images="decisionHasReferenceImages"
+      :steps="decisionModalSteps"
+      :context-answers="decisionContextAnswers"
+      :saving="decisionSaving"
+      :save-error="decisionSaveError"
+      @complete="completeDecisionCard"
+      @close="decisionModalOpen = false"
+    />
   </div>
 </template>
 

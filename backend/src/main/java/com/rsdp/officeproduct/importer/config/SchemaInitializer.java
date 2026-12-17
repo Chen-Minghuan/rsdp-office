@@ -110,6 +110,11 @@ public class SchemaInitializer {
                 false, false, "--", ScriptUtils.EOF_STATEMENT_SEPARATOR, "/*", "*/");
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261212_dealer_pricing_mode.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261212_office_project_requirement_attachment.sql"));
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261215_office_project_space_structure.sql"));
+            ScriptUtils.executeSqlScript(connection, new EncodedResource(new ClassPathResource("db/migrations/20261215_floor_space_mode.sql")),
+                false, false, "--", ScriptUtils.EOF_STATEMENT_SEPARATOR, "/*", "*/");
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261216_space_structure_revision.sql"));
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261216_office_project_decision_card.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261217_office_room_scheme_plan_c.sql"));
             connection.commit();
             log.info("项目信息表清理完成；设计工作区数据保留");

@@ -2,7 +2,7 @@
 import type { ZoneObject } from '~/types/office'
 import { ZONE_TYPES } from '~/utils/sample'
 import { ringProblem, zoneMeasurements, zoneGeometryProblem, zoneOverlapNames, zoneReviewMessage } from '~/utils/spatial/review'
-import { SPACE_ERROR_COLOR, spaceCategoryColor } from '~/utils/spatial/spaceColors'
+import { SPACE_ERROR_COLOR, spaceCategoryColor, type SpaceColorPair } from '~/utils/spatial/spaceColors'
 
 const props = withDefaults(defineProps<{
   zones: ZoneObject[]
@@ -13,6 +13,7 @@ const props = withDefaults(defineProps<{
   deleteDisabled?: boolean
   renameBlocked?: boolean
   showSketch?: boolean
+  spaceColors?: Map<string, SpaceColorPair>
   batchEnabled?: boolean
   canBatchEdit?: boolean
   completedCount?: number
@@ -99,7 +100,9 @@ function statusClass(zone: ZoneObject) {
   return label === '可用' || label === '系统已核验' ? 'verified' : 'pending'
 }
 function roomSwatchStyle(zone: ZoneObject) {
-  const colors = hasVisualProblem(zone.id) ? SPACE_ERROR_COLOR : spaceCategoryColor(zone.zoneType)
+  const colors = hasVisualProblem(zone.id)
+    ? SPACE_ERROR_COLOR
+    : props.spaceColors?.get(zone.id) || spaceCategoryColor(zone.zoneType)
   return { background: colors.fill, borderColor: colors.stroke }
 }
 /** 阻断原因（几何/边界重叠）与提示性信息（继承修正/识别来源）共用同一行展示；未校准状态由顶部校准栏统一提示。 */
@@ -192,7 +195,7 @@ function commitRoomRename(zoneId: string) {
       <div v-else class="review-room-card" :class="{ selected: zone.id === selectedId, 'batch-checked': batchEnabled && batchMode && checkedZoneIdSet.has(zone.id), 'has-problem': hasVisualProblem(zone.id) }" role="button" tabindex="0" :aria-pressed="zone.id === selectedId" :aria-label="'选择空间 ' + zone.name" @click="emit('select', zone.id)" @keydown.enter.prevent="emit('select', zone.id)" @keydown.space.prevent="emit('select', zone.id)">
         <div>
           <span class="review-room-title">
-            <i v-if="showSwatches" class="review-room-swatch" :style="roomSwatchStyle(zone)" aria-hidden="true"></i>
+            <i v-if="showSwatches || spaceColors?.has(zone.id)" class="review-room-swatch" :style="roomSwatchStyle(zone)" aria-hidden="true"></i>
             <strong class="review-room-name" :title="readonly || batchMode ? zone.name : '点击改名：' + zone.name" @click.stop="!readonly && !batchMode && startRoomRename(zone)">{{ zone.name }}</strong>
           </span>
           <span class="review-badge" :class="statusClass(zone)" :data-review-confirm="zone.reviewConfirmation?.status || null" :data-review-source="reviewSource(zone)">{{ status(zone) }}</span>

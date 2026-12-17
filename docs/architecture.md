@@ -61,6 +61,8 @@ Viewport（平移、缩放）独立于上述物理几何
 
 2026-12-14 项目需求支持多附件与多来源总结。新增 `office_project_requirement_attachment`，保存项目归属、附件 ID、元数据、私有存储键、解析正文与状态。文件存于独立私有目录，附件列表仅提供元数据。 `GET /api/v1/office/projects/{projectId}/requirements/attachments` 沿用项目读权限，在同一数据库快照中返回 `attachments`、`requirementsRevision` 和 `customerRequirements`，系统管理员可只读巡查。上传和删除要求项目 EDIT，成功后原子递增 `requirements_revision`，同项目并发上传用项目行锁串行化数量检查。前端附件操作绑定当前会话，项目内多个面板共享附件状态，迟到的旧修订不能覆盖新状态。总结按稳定顺序组合手工补充和 READY 附件，任何 FAILED 附件阻断；长文档允许中间分块无明确要点，并限制同步分块数量和调用耗时。实现和验证见 [WORKSPACE-007](tasks/WORKSPACE-007-project-requirement-attachments.md)。
 
+2026-12-17 项目需求决策卡写入要求项目 EDIT。保存携带打开答题卡时的 `requirementsRevision`，服务端锁定项目后核验修订，并在同一条 SQL 更新答案 JSON、需求正文及修订。无变化时直接返回当前修订。用户改选的答案用于更新可以明确匹配的需求要点，AI 预填保留来源且优先保留用户已确认的值。详见 [WORKSPACE-011](tasks/WORKSPACE-011-requirements-decision-card.md#2026-12-17-pr-112-合并修复)。
+
 项目工作台用 `GET /api/v1/office/projects?includeBudget=false` 加载项目、楼层和成员，再用 `GET /api/v1/office/projects/budgets` 异步读取以项目 ID 为键的预算。两个接口独立核验当前账号的项目可见范围。预算按可见项目楼层的购物车规格批量取得定价规则，经销区项目按各自系数和出厂价计算单价，按数量汇总并保留 `COMPLETE`、`PENDING_PRICING`、`UNAVAILABLE` 三种状态。`GET /api/v1/office/projects` 默认继续随项目返回预算。报价按选中规格批量读取展示资料，供应商出厂价仍使用原 RSKU 授权。商品库页面用 `GET /api/v1/products/page` 读取服务器过滤后的当前页，页面和预算的可见范围都由 Office 会话决定，RSDP 再按目录账号的上限判定。楼层页面等待画布、购物车和必要的空间模板恢复，设计用商品目录在后台加载。目录响应按当前账号、楼层和请求实例核对，清单参考金额等待目录就绪。后端目录的 30 秒缓存合并同范围的并发冷刷新。见 [PERF-001](tasks/PERF-001-office-read-performance.md)、[PERF-002](tasks/PERF-002-batch-prices-catalog-pagination.md) 和 [PERF-004](tasks/PERF-004-canvas-catalog-loading.md)。
 
 2026-10-29 项目成员（PROJECT-004）：`office_project_member(project_id, user_id, role)` 记录项目成员——每项目恰好一位 `LEADER`（服务层保证至少一位、`role='LEADER'` 偏唯一索引保证至多一位）、零至多位 `COLLABORATOR`（不与负责人重合、不重复、须为有效在用用户）；创建项目单事务写入项目/楼层/成员，成员替换在事务内完成。当前成员增删和授权以 [TENANT-006](tasks/TENANT-006-project-members-and-sales.md) 为准。访问控制集中在 `OfficeProjectAccessService`（楼层→项目→成员解析），仅在 `rsdp.auth.enabled=true` 时强制：非成员访问项目数据返回 `Result.code=403`（`AccessDeniedException`）；关闭时保持开发行为。项目接口：`GET/PUT /api/v1/office/projects/{projectId}/members`、`GET /api/v1/office/users/assignable`（按用户名/显示名模糊搜索在用用户，≤20 条）。画布/选品/消息等既有楼层接口已接入 `requireFloorAccess`；图纸识别、效果图、模板接口的鉴权收口与旧项目成员补录留待后续。见 [PROJECT-004](tasks/PROJECT-004-project-members.md)。
@@ -278,6 +280,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 供应商的包数、CBM 体积和重量原表值分别保存在变体字段，与采购数量、商品尺寸分开；重量源表没有明确单位，不推断为千克。
 渲染输入包含所选商品的真实尺寸、资源、位置与方向；缺少资源的降级及概念图标识由 RENDER-001 明确。
 
+2026-12-17 手动成组拖动在同一次画布提交中写入坐标并复核相对位置发生变化的接缝。沿同一接缝移动且仍共边时保留连接。断开的父级与对桌关系被清理，独立桌脱组，仍相连的桌重新计算主续标记。Y 桌子件以自身 0 号臂连接父件，父件使用记录的端口编号。组合排版的按人数确认和预估共用座位数，固定套数确认沿用组合内的办公家具件数。详见 [PR #111 后续修复](tasks/LAYOUT-057-manual-desk-groups.md#2026-12-17-pr-111-后续修复)。
+
 ### 5.1 分组排版与待应用预览（当前实现，2026-10-20）
 
 会议线稿以目录稳定 ID、二维矢量图块和毫米规格为输入，组合规划输出独立桌、椅及附件实例。培训拓扑以可选 `layoutPreferences.meetingTrainingArrangement` 保存在现有画布 JSON 中，缺省为单向课堂。环桌分段数为实例宽深的派生值，完整环桌仍按单件保存，可在预览和已排实例查看其组成。前后端对曲线桌外轮廓及斜向座椅相交使用相同几何规则。详见 [LAYOUT-047](tasks/LAYOUT-047-meeting-furniture-reference.md)。
@@ -287,6 +291,10 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 「参考原图」复用图纸分析版本和底图毫米变换。组合布局中的紫色「参考原图摆位」按钮直接读取当前楼层授权底图，按空间外扩 120 mm 裁切并调用 recognize，不要求另选布局类型或家具图例；请求继续携带全量动态图例与裁图/房间毫米尺度。2026-12-11 起提示词要求模型选定一条图例记录后，以该记录固定 widthMm/depthMm 和方向生成 bbox：有有效尺度时按 crop 计算归一化宽深并保持可见中心，同一 templateId 多规格不得混用，不得按绘制大小、遮挡或截断缩放；后端透传 bbox，尺度缺失或校验失败时把置信度降为 low。已有家具须显式确认清空，成功裁图并重新核对画布后才执行。识别任务由 store 跨页面持有，结果仅在空间几何/校准、图纸版本、方案作用域和家具排版签名仍匹配时进入可编辑参考草稿。泡泡图改名、显隐、设主只改变展示信息，可继续恢复草稿。全部有效项（包括 low）先按归一化 bbox 与 crop 换算为草稿家具，不自动写正式画布；low 须逐项确认或删除，确认、拖动、旋转只把实际操作项记为 manual。草稿使用与正式画布相同的占地几何标注重叠双方和空间轮廓越界项，红色虚线随拖动实时更新，但不替代应用校验。用户点击「应用当前方案」后才跨全部功能写入，复用同一排版入口校验真实房间、障碍、通道及实体重叠，失败保留草稿和任务；泡泡图仅用于可视化，不参与边界校验；原图摆位不继承自动组合间距。家具记录源分析、版本及 MANUAL/ESTIMATED 来源。见 [LAYOUT-043](tasks/LAYOUT-043-reference-and-mixed-layout.md) 与 [LAYOUT-055](tasks/LAYOUT-055-direct-reference-recognition.md)。
 
 兼容画布 JSON 的 ZoneObject 增加可选 `layoutPreferences`：策略、明确目标人数、桌长调整/椅子生成、拉椅毫米预留与入口/禁放矩形。FurnitureObject 增加可选 `layoutGroupId` 与 `layoutRole`，新自动组为 `auto:{spaceId}`、角色 primary/seat。未标记手动实例保留；旧自动设置仅在同模块时兼容归组。空间身份、毫米世界坐标和目录快照保持既有契约。
+
+2026-12-16 手动职员桌成组（LAYOUT-057）：`FurnitureObject` 可选 `manualGroupId/manualUnitId/manualUnitIndex/manualUnitKind/manualPartIndex` 记录稳定组合与单桌/对桌单元，`manualParentId/manualParentAnchorId` 记录开放锚点，`manualDeskRole` 仅记录主续标记；Y 链路另存 `manualChainOrder/manualFlowAngle/manualFlowStepMm`。这些字段与 `auto:{spaceId}` 隔离，只在显式编辑时规范化，不在旧数据读取时迁移或自动保存。整组复制重建组、单元、实例和父级 ID；不完整复制清除组合字段。扩展先按整批实际轮廓硬校验，再单次 objectUpdate 写入和撤销。Y 桌图例、碰撞和 3D 共用 `yDeskGeometry.ts`，三臂外端直边及八步二次凹弧经耳切三角剖分；斜臂对桌按非等比缩放后的实际外端边法线延伸，避免把理想径向当成贴合法线。Java 确认端使用同一轮廓采样与三角剖分，Y 一件按三个目标人数、一个固定家具模块计算，不改变选品数量。详见 [LAYOUT-057](tasks/LAYOUT-057-manual-desk-groups.md)。
+
+手动组主续按 `row-left/row-right` 与 Y 臂链路构成共享桌腿连通分量，普通上下对桌不自动并入该分量；上下配对仍由单元 ID 保持，新对桌与旁边桌实际侧贴时补记侧接父级，避免整排各自成为主桌。直线/L 默认最左/最上端为主桌且只允许头尾改标，Y 默认 Y 桌。直线上下及 Y 同组第二件通过旋转与镜像的组合实现沿实际拼缝反射，不能用单纯 180° 中心旋转代替。L 扩展显式传入本次 `mirror/same` 组合方式，默认镜像、同向保持朝向，各方向支持批量逐件接续；手柄分别试算两种方式，且 L 对桌后每件仍按实际凹形轮廓开放后续端口，后续件独立建单元，不套用直线桌禁止三件叠组的限制。Y 臂和直线链末端可选择 `straight/y`，分别生成 N 组双桌或 N 张 Y；新增 Y 以臂 0 对接，批量沿开放臂连接，已连接臂关闭，不提供镜像选项。目录手动放置优先识别左右侧接，再识别上下共边 pair，保留原摆位朝向。L 对桌另为每件试算逐件左右复制，完整单元和单件入口按实际碰撞分别保留。显式多选子集拖动只提交选中 ID，不按手动组重新扩展；桌间净距在选中和未选中状态都不自动显示，离墙尺寸、单件尺寸和主动测距不变。整组旋转/镜像绕共同 pivot 更新所有中心、朝向和 Y 流向；扩展手柄由完整候选实际碰撞试算决定，连续目录放置只在有效左右共边时成组。
 
 `planLayoutProposal` 是候选生成的纯函数；草稿预览通过页面局部状态传给画布，不写入持久化对象。应用检查空间/家具输入 sourceKey，并直接提交当前预览快照（包含手动拖动后的完整家具数据），不再重新求解；提交前对最终几何做硬约束校验，同步替换自动组、保存需求、清除本空间确认及失效选品，单次撤销恢复关联状态。仅改预览不取消当前已保存方案确认。前端与 Java 保存/推荐入口独立检查已确认家具的物理轮廓、冲突、预留及座位条件。未知建筑通道仍需现场核验；详情见 [LAYOUT-014](tasks/LAYOUT-014-layout-planning-review.md) 和 [LAYOUT-042](tasks/LAYOUT-042-apply-edited-preview.md)。
 
@@ -448,3 +456,7 @@ RenderGenerationOptions 显式定义 A/B/C/D/E；缺省使用正式 E（完整�
 2026-11-27 个人组合条目返回明确的 `available`，读取和保存时按当前目录及会话工作区重新核验，不从名称或历史标记推断可用性。失效公共商品保留历史展示信息；不可访问的本地商品仅保留引用及数量，列表和保存响应均隐藏名称、规格和图片地址。旧组合 JSON 兼容读取，新增无效商品仍拒绝。详见 [商品库自选组合](tasks/CAT-011-self-select-combo.md#2026-11-27-合并后修复)。
 
 2026-11-30 [CAT-016 同款覆盖与本地报价](tasks/CAT-016-local-overlap-and-quotation.md)。Office 工作区用 RSDP 审核来源映射隐藏同款公共 RSPU 的所有规格。已确认的规格映射用于定位旧选品的本地对应规格。本地参考价和目录权限开放的非重叠公共商品销售价直接进入预算和试算，确认报价与导出重新核价。方案确认与效果图场景比较忽略选品快照里的价格，兼容旧快照并保留原确认编号。历史成交价沿用确认快照。
+
+2026-12-17 空间结构并发与楼层重置。结构保存持有项目锁，并按 ID 顺序取得已有楼层的画布事务锁，再读取版本和写入节点。`office_design_project.space_structure_revision` 随楼层增删改、结构保存、画布同步引起的树节点或楼层模式变化递增。结构 PUT 仅删除显式标记的节点。单个已绑定空间须先用画布删除流程处理关联几何与选品。结构改名追加完整画布修订并轮换 `schemeToken`，保留几何、复核凭据、模式和图纸引用。提交旧结构版本或旧画布令牌返回业务码 409。清空楼层解除画布绑定并恢复 `UNDECIDED`，只有首次添加 `space_mode` 列时才执行历史回填。详见 [WORKSPACE-009](tasks/WORKSPACE-009-space-structure-tree.md#2026-12-17-pr-107-合并后修复)。
+
+楼层参考图两个入口共享按楼层串行保存队列，基于最新列表合入新增和删除。需求要点按原始行局部更新并区分小数点与列表编号。

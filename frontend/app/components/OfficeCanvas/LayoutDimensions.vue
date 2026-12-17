@@ -15,7 +15,10 @@ const props = defineProps<{
   panY: number
 }>()
 const bounds = computed(() => officeDimensionBounds(props.zone))
-const references = computed(() => officeLayoutClearances(props.zone, props.items))
+const references = computed(() => {
+  // 桌间净距在组合和未选中状态都会遮挡家具，仅保留离墙尺寸；主动测距走独立图层。
+  return officeLayoutClearances(props.zone, props.items).filter(dimension => dimension.kind === 'wall')
+})
 const unit = computed(() => 1 / Math.max(0.00001, props.zoom))
 const selected = computed(() => props.items.filter(item => props.selectedIds.includes(item.id)))
 const showGroupLabels = computed(() => Math.max(bounds.value.width, bounds.value.height) * props.zoom >= 140)

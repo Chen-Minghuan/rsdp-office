@@ -3,8 +3,11 @@ export interface WorkspaceFloor {
   projectId: string
   floorName: string
   sortOrder: number
+  spaceMode?: FloorSpaceMode
   referenceImages: ProjectReferenceImage[]
 }
+
+export type FloorSpaceMode = 'UNDECIDED' | 'DOCUMENT_MANUAL' | 'DRAWING_RECOGNITION'
 
 export interface WorkspaceMember extends AssignableUser {
   role: 'LEADER' | 'COLLABORATOR'
@@ -115,6 +118,51 @@ export interface CreateProjectRequest extends Partial<ProjectTeamAssignment> {
   floors: Array<{ floorName: string; sortOrder: number }>
   leaderUserId?: string
   collaboratorUserIds?: string[]
+}
+
+export interface SpaceStructureSpace {
+  spaceId: string | null
+  name: string
+  sortOrder?: number
+  canvasZoneId?: string | null
+}
+
+export interface SpaceStructureZone {
+  zoneId: string | null
+  name: string
+  color: string
+  sortOrder?: number
+  spaces: SpaceStructureSpace[]
+}
+
+export interface SpaceStructureFloor {
+  floorId: string | null
+  floorName: string
+  sortOrder?: number
+  spaceMode?: FloorSpaceMode
+  zones: SpaceStructureZone[]
+  ungroupedSpaces: SpaceStructureSpace[]
+}
+
+export interface SpaceStructure {
+  projectId?: string
+  revision?: number
+  floors: SpaceStructureFloor[]
+  deletedFloorIds?: string[]
+  deletedZoneIds?: string[]
+  deletedSpaceIds?: string[]
+}
+
+export interface SpaceStructureDraft {
+  floors: Array<{
+    floorName: string
+    zones: Array<{ name: string; color: string | null; spaces: string[] }>
+    ungroupedSpaces: string[]
+  }>
+}
+
+export interface SpaceDocumentInspect {
+  pageCount: number
 }
 
 export const DEFAULT_WORKSPACE_ID = 'OFFICE-PROJECT-001'

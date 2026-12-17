@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCanvas;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -45,6 +46,19 @@ public interface OfficeCanvasMapper extends BaseMapper<OfficeCanvas> {
         </script>
         """)
     List<OfficeCanvas> selectLatestByFloorIds(@Param("floorIds") List<String> floorIds);
+
+    /** 楼层最新一条完整画布，供改名传播等需要保留图纸引用、模式和版本的写路径使用。 */
+    @Select("""
+        SELECT canvas_id, project_id, revision, scheme_token, mode, design_zone_id,
+               objects_json::text AS objects_json, files_json::text AS files_json,
+               blank, created_at
+        FROM office_canvas
+        WHERE project_id = #{floorId}
+        ORDER BY created_at DESC, canvas_id DESC
+        LIMIT 1
+        """)
+    @Options(useCache = false, flushCache = Options.FlushCachePolicy.TRUE)
+    OfficeCanvas selectLatestFullByFloor(@Param("floorId") String floorId);
 
     /** Latest correction per unique label on this exact raster, including older saved analyses. */
     @Select("""

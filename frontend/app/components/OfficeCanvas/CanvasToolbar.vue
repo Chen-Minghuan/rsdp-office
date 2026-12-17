@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import type { LayoutChannel } from '~/types/layoutPlanning'
 import type { SpatialFacilityKind } from '~/types/spatial'
-import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { DEFAULT_CHANNEL_WIDTH_MM } from '~/utils/layoutChannels'
 import { canvasZoneBounds } from '~/utils/officeCanvasView'
 import { uid } from '~/utils/helpers'
 import type { SpaceToolbarPointerTool, SpaceToolbarToolState } from '~/types/spaceToolbar'
 
 const store = useOfficeStore()
-const workspace = useWorkspaceStore()
 const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean; readOnly?: boolean; canMirror?: boolean; canRotate?: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const measureLinkActive = defineModel<boolean>('measureLinkActive', { default: false })
@@ -103,7 +101,7 @@ watch(tools, () => {
     tool.value = 'select'
   }
 })
-type ToolbarPopover = 'floorReferences' | 'constraints' | 'regions' | 'facilities' | 'channels' | 'layers'
+type ToolbarPopover = 'constraints' | 'regions' | 'facilities' | 'channels' | 'layers'
 const openPopover = ref<ToolbarPopover | null>(null)
 const layersOpen = computed({
   get: () => openPopover.value === 'layers',
@@ -113,12 +111,6 @@ const layersOpen = computed({
   },
 })
 const selectionHelpDismissed = ref(false)
-/** 楼层参考图列表：数据来自项目总览页上传的楼层参考图，随工作区缓存联动。 */
-const floorReferenceImages = computed(() => workspace.currentFloor?.referenceImages ?? [])
-const floorReferenceMaxHeight = computed(() => {
-  const height = props.canvasHeight || 0
-  return Number.isFinite(height) && height > 0 ? `${Math.floor(height)}px` : undefined
-})
 /** 弹出层互斥：同一时间只展开一个工具面板。 */
 function togglePopover(which: ToolbarPopover) {
   openPopover.value = openPopover.value === which ? null : which
@@ -258,13 +250,6 @@ const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
       @zoom-percent="emit('zoomPercent', $event)" @fit="emit('fit')" @fit-all="emit('fit')" @mirror="emit('mirror', $event)"
     >
       <template #extras>
-        <button type="button" class="flex flex-none flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] leading-[1.2] transition"
-          :class="openPopover === 'floorReferences' ? 'bg-accent-tint text-accent-ink font-semibold' : 'text-[rgb(100,106,115)] hover:bg-accent-tint'"
-          data-testid="toolbar-floor-references" :aria-expanded="openPopover === 'floorReferences'" aria-label="当前楼层参考图列表"
-          @click="togglePopover('floorReferences')">
-          <span>参考图</span>
-          <AppIcon name="reference" size="5" />
-        </button>
         <button class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': showDimensions }"
           :aria-pressed="showDimensions" aria-label="尺寸标注" @click="showDimensions = !showDimensions">尺寸</button>
         <div class="relative">
@@ -296,26 +281,9 @@ const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
       <div class="ml-auto flex flex-wrap items-center gap-1 text-sm">
         <button class="flex flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] text-[rgb(100,106,115)] hover:bg-accent-tint disabled:opacity-40 disabled:hover:bg-transparent" aria-label="撤销" title="Ctrl+Z 撤销" :disabled="!store.undoStack.length || historyBlocked" @click="emit('undo')"><AppIcon name="undo" size="5" /></button>
         <button class="flex flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] text-[rgb(100,106,115)] hover:bg-accent-tint disabled:opacity-40 disabled:hover:bg-transparent" aria-label="恢复" title="Ctrl+Y 恢复" :disabled="!store.redoStack.length || historyBlocked" @click="emit('redo')"><AppIcon name="redo" size="5" /></button>
-        <button type="button" class="flex flex-none flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] leading-[1.2] transition"
-          :class="openPopover === 'floorReferences' ? 'bg-accent-tint text-accent-ink font-semibold' : 'text-[rgb(100,106,115)] hover:bg-accent-tint'"
-          data-testid="toolbar-floor-references" :aria-expanded="openPopover === 'floorReferences'" aria-label="当前楼层参考图列表" @click="togglePopover('floorReferences')">
-          <span>参考图</span><AppIcon name="reference" size="5" />
-        </button>
         <OfficeCanvasZoomControl :percent="props.zoomPercent ?? Math.round(store.zoom * 100)" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')" @update:percent="emit('zoomPercent', $event)" @fit="emit('fit')" />
       </div>
     </template>
-    <div v-if="openPopover === 'floorReferences'" class="absolute right-2 top-full z-30 flex max-h-72 w-64 flex-col overflow-hidden border border-line bg-white p-2 text-[11px] text-[#5f5b56]" :style="{ maxHeight: floorReferenceMaxHeight }" data-testid="floor-reference-popover" @click.stop>
-      <strong class="block flex-none px-1 pb-1.5 text-xs text-[#4f493f]">楼层参考图 · {{ floorReferenceImages.length }}</strong>
-      <div v-if="floorReferenceImages.length" class="grid min-h-0 grid-cols-1 gap-2 overflow-y-auto" data-testid="floor-reference-list">
-        <a v-for="image in floorReferenceImages" :key="image.url" :href="sameOriginAssetUrl(image.url)" target="_blank" rel="noopener noreferrer" class="grid gap-1 hover:underline">
-          <div class="relative aspect-[1.4] w-full border border-line bg-bg">
-            <ProductImagePreview :src="image.url" :alt="image.name || '楼层参考图'" size="small" />
-          </div>
-          <span class="truncate">{{ image.name || '参考图' }}</span>
-        </a>
-      </div>
-      <p v-else class="px-1 py-2 text-muted">当前楼层暂无参考图，可在项目总览页上传。</p>
-    </div>
     <div v-if="openPopover === 'constraints' && zone" class="absolute left-48 top-full z-30 w-40 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="constraint-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">建筑标注</strong>
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="constraint-tool-COLUMN" @click="startConstraint('COLUMN')">标柱</button>

@@ -30,6 +30,8 @@ import type { MeasurementChannelEntry, MeasureKind, MeasureLinkObject } from '~/
 import { parseWallEdgeId, pointToSegmentDistanceMm, wallEdgeId } from '~/utils/objectMeasurements'
 import { zoneRing } from '~/utils/spatial/review'
 import { cloneReferenceEditing } from '~/utils/layoutReference'
+import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, rotateManualFurnitureItems } from '~/utils/manualFurnitureGroup'
+import { manualFurnitureGrowthHandles, manualFurnitureHasCombinationOptions, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
 
 const notifyService = useNotify()
 const canvasNotifyScope = 'canvas-board'
@@ -762,6 +764,8 @@ interface DragState {
   constraintHandle?: string
   vertexIndex?: number
   referenceMark?: LayoutReferenceMark
+  /** 已选整组上的第二次点击：只有未拖动时才切为单件编辑。 */
+  singleEditId?: string
 }
 
 const drag = ref<DragState | null>(null)
@@ -891,6 +895,120 @@ watch(measureLinkActive, active => {
 watch(() => store.designZoneId, clearMeasurement)
 
 const selectedFurnitureItems = computed(() => furniture.value.filter(item => selectedFurnitureIds.value.includes(item.id)))
+const selectedWholeManualGroup = computed(() => manualFurnitureWholeGroupSelected(selectedFurnitureIds.value, furniture.value))
+const canSetManualMain = computed(() => !props.readOnly && selectedFurnitureItems.value.length === 1
+  && canSetManualFurnitureMain(furniture.value, selectedFurnitureItems.value[0]!.id))
+
+const growthEditor = ref<{
+  handle: ManualGrowthHandle
+  count: number
+  combination: ManualGrowthCombination
+  combinations: ManualGrowthCombination[]
+  growthType: ManualGrowthType
+  growthTypes: ManualGrowthType[]
+  x: number
+  y: number
+} | null>(null)
+const growthBusy = ref(false)
+let growthOperation = 0
+const growthHandles = computed(() => {
+  if (props.readOnly || props.productMatchActive || mode.value !== 'design' || tool.value !== 'select'
+    || placing.value || channelPlacing.value || activeReference.value || drag.value || growthBusy.value) return []
+  const selected = new Set(selectedFurnitureIds.value)
+  if (!selected.size) return []
+  const selectedUnits = new Set(selectedFurnitureItems.value.map(item => item.manualUnitId).filter(Boolean))
+  return manualFurnitureGrowthHandles(furniture.value).filter(handle => {
+    if (selected.has(handle.sourceId)) return true
+    const source = furniture.value.find(item => item.id === handle.sourceId)
+    return !!source?.manualUnitId && selectedUnits.has(source.manualUnitId)
+  }).map(handle => {
+    const screen = projectOverlayPoint(handle.x, handle.y)
+    const source = furniture.value.find(item => item.id === handle.sourceId)
+    const origin = source ? projectOverlayPoint(source.x + source.w / 2, source.y + source.h / 2) : screen
+    const dx = screen.x - origin.x, dy = screen.y - origin.y
+    const length = Math.hypot(dx, dy) || 1
+    // 固定 24px 手柄不能盖住低缩放家具；沿扩展方向移到轮廓外再留 6px 空隙。
+    return { ...handle, screen: { x: screen.x + dx / length * 18, y: screen.y + dy / length * 18 } }
+  })
+})
+const growthEditorStyle = computed(() => {
+  const editor = growthEditor.value
+  if (!editor) return {}
+  return {
+    left: Math.max(8, Math.min(editor.x + 14, viewportSize.value.width - 238)) + 'px',
+    top: Math.max(8, Math.min(editor.y + 14, viewportSize.value.height - 220)) + 'px',
+  }
+})
+function closeGrowthEditor() {
+  growthEditor.value = null
+}
+function cancelManualGrowth() {
+  growthOperation++
+  growthBusy.value = false
+  closeGrowthEditor()
+}
+function openGrowthEditor(handle: ManualGrowthHandle, event: MouseEvent) {
+  if (growthBusy.value) return
+  commitRotateSelection()
+  const screen = projectOverlayPoint(handle.x, handle.y)
+  const combinations = handle.combinations || []
+  const growthTypes = handle.growthTypes || []
+  growthEditor.value = {
+    handle: { ...handle }, count: 1,
+    combination: combinations.includes('mirror') ? 'mirror' : combinations[0] || 'mirror',
+    combinations,
+    growthType: growthTypes.includes('straight') ? 'straight' : growthTypes[0] || 'straight',
+    growthTypes,
+    x: screen.x, y: screen.y,
+  }
+  event.preventDefault()
+}
+function activateGrowthHandle(handle: ManualGrowthHandle, event: MouseEvent) {
+  const source = furniture.value.find(item => item.id === handle.sourceId)
+  if (source && manualFurnitureHasCombinationOptions(source) || handle.growthTypes?.length) openGrowthEditor(handle, event)
+  else void growFromHandle(handle, 1)
+}
+function growthHandleTitle(handle: ManualGrowthHandle) {
+  if (handle.growthTypes?.length) return '左键选择 Y 型桌或直线对桌；右键填写数量与桌型'
+  const source = furniture.value.find(item => item.id === handle.sourceId)
+  if (source && manualFurnitureHasCombinationOptions(source)) return '左键选择镜像/同向组合；右键填写数量与组合方式'
+  return handle.unitKind === 'pair' ? '左键新增 1 组对桌；右键填写组数' : '左键新增 1 张；右键填写数量'
+}
+async function growFromHandle(handle: ManualGrowthHandle, count: number, combination: ManualGrowthCombination = 'mirror', growthType: ManualGrowthType = 'straight') {
+  const zoneId = store.designZoneId
+  if (!zoneId || growthBusy.value || props.readOnly || !Number.isInteger(count) || count < 1 || count > (handle.maxCount || 50)) return
+  const token = ++growthOperation
+  const context = recognitionGuard.contextKey.value
+  const selection = JSON.stringify(selectedFurnitureIds.value)
+  const handleKey = JSON.stringify([handle.key, handle.sourceId, handle.anchorId, handle.kind, handle.unitKind, handle.armIndex])
+  growthBusy.value = true
+  try {
+    if (!await recognitionGuard.gateFurnitureEdit(zoneId)) return
+    const currentHandle = manualFurnitureGrowthHandles(furniture.value).find(entry => entry.key === handle.key)
+    if (token !== growthOperation || !canvasWindow.value || recognitionGuard.contextKey.value !== context
+      || store.designZoneId !== zoneId || JSON.stringify(selectedFurnitureIds.value) !== selection
+      || !currentHandle || JSON.stringify([currentHandle.key, currentHandle.sourceId, currentHandle.anchorId, currentHandle.kind, currentHandle.unitKind, currentHandle.armIndex]) !== handleKey) return
+    const result = store.growManualFurniture(currentHandle, count, combination, growthType)
+    report(result, result?.startsWith('已新增') ? 'warning' : 'error')
+    if (!result || result.startsWith('已新增')) {
+      closeGrowthEditor()
+      const ids = manualFurnitureGroupIds(furniture.value, currentHandle.sourceId)
+      selectedFurnitureIds.value = ids
+      selectedId.value = ids.length === 1 ? ids[0]! : null
+    }
+  } finally {
+    if (token === growthOperation) growthBusy.value = false
+  }
+}
+function submitGrowthEditor() {
+  const editor = growthEditor.value
+  if (editor) void growFromHandle(editor.handle, Number(editor.count), editor.combination, editor.growthType)
+}
+function setSelectedManualMain() {
+  const item = selectedFurnitureItems.value[0]
+  if (item && store.setManualFurnitureMain(item.id)) report('已设为主桌', 'success')
+}
+watch([mode, () => store.workspaceId, () => store.designZoneId], cancelManualGrowth)
 const moveProblem = ref('')
 /** 任意角度旋转：输入即渲染层预览；Enter 或焦点离开输入框（点击画布/切换选中/其他操作）自动落库；仅 Esc 放弃。 */
 const rotateAngle = ref<number | ''>(45)
@@ -898,6 +1016,7 @@ const rotatePreview = ref<{ ids: string[]; scope: string } | null>(null)
 const { storageScope } = useAuth()
 const rotateScope = computed(() => JSON.stringify([storageScope.value, store.workspaceId, store.designZoneId, store.schemeToken]))
 watch(rotateScope, () => {
+  cancelManualGrowth()
   discardRotatePreview()
   notifyService.dismissScope(canvasNotifyScope)
   furnitureDeletion.value = null
@@ -911,11 +1030,17 @@ watch(selectedFurnitureIds, ids => {
   commitRotateSelection()
 })
 const rotatePreviewAngle = computed(() => rotatePreview.value?.scope === rotateScope.value && rotatePreview.value.ids.length && typeof rotateAngle.value === 'number' && Number.isFinite(rotateAngle.value) && rotateAngle.value ? rotateAngle.value : null)
+const manualGroupRotatePreview = computed(() => {
+  if (rotatePreviewAngle.value == null || !selectedWholeManualGroup.value) return null
+  return new Map(rotateManualFurnitureItems(selectedFurnitureItems.value, rotatePreviewAngle.value).map(item => [item.id, item]))
+})
 function rotatePreviewItem(item: FurnitureObject) {
   const sizePreview = props.sizeRotationPreview
   if (sizePreview?.id === item.id && Number.isFinite(sizePreview.angle)) {
     return { ...item, rotation: ((item.rotation + sizePreview.angle) % 360 + 360) % 360 }
   }
+  const groupPreview = manualGroupRotatePreview.value?.get(item.id)
+  if (groupPreview) return groupPreview
   return rotatePreviewAngle.value !== null && rotatePreview.value?.ids.includes(item.id)
     ? { ...item, rotation: ((item.rotation + rotatePreviewAngle.value) % 360 + 360) % 360 }
     : item
@@ -1008,7 +1133,14 @@ const furnitureStatusBadges = computed(() => {
   }
   return displayedFurniture.value.flatMap(item => {
     const state = badges.get(item.id)
-    return state ? [{ item, ...state }] : []
+    const role = item.manualDeskRole === 'main' ? '主桌' : item.manualDeskRole === 'continuation' ? '续桌' : ''
+    if (!state && !role) return []
+    return [{
+      item,
+      badge: [state?.badge, role].filter(Boolean).join(' · '),
+      selected: state?.selected || false,
+      role,
+    }]
   })
 })
 function furnitureStatusBadgeStyle(entry: { item: FurnitureObject; badge: string }) {
@@ -1056,7 +1188,7 @@ function reportFurnitureDeletion(ids: string[]) {
 function deleteSelection() {
   if (props.readOnly) return
   if (activeReference.value) { deleteReferenceSelection(activeReference.value); return }
-  if (mode.value === 'design' && selectedFurnitureIds.value.length > 1 && store.designZoneId) {
+  if (mode.value === 'design' && selectedFurnitureIds.value.length && store.designZoneId) {
     const ids = [...selectedFurnitureIds.value]
     if (store.deleteFurnitureGroup(ids, store.designZoneId)) {
       reportFurnitureDeletion(ids)
@@ -1597,7 +1729,7 @@ function onReferencePointerDown(index: number, e: PointerEvent) {
   beginFurnitureDrag(e, point(e), ['reference-' + index], { referenceMark: mark })
 }
 
-function beginFurnitureDrag(e: PointerEvent, p: { x: number; y: number }, ids: string[], target: { id: string } | { referenceMark: LayoutReferenceMark }) {
+function beginFurnitureDrag(e: PointerEvent, p: { x: number; y: number }, ids: string[], target: { id: string; singleEditId?: string } | { referenceMark: LayoutReferenceMark }) {
   canvasWindow.value?.focus({ preventScroll: true })
   drag.value = { mode: 'furniture', cx: p.x, cy: p.y, ids, dx: 0, dy: 0, ...target }
   try { canvasWindow.value?.setPointerCapture(e.pointerId) } catch {}
@@ -1725,6 +1857,7 @@ function onFurnitureContextMenu(f: FurnitureObject, event: MouseEvent) {
 
 function onPointerDown(e: PointerEvent) {
   if (e.button !== 0 || !canvasWindow.value) return
+  cancelManualGrowth()
   commitRotateSelection()
   if (tool.value === 'pan' || drag.value?.mode === 'pan') return
   const target = e.target as HTMLElement
@@ -1828,10 +1961,16 @@ function onPointerDown(e: PointerEvent) {
           selectedId.value = selectedFurnitureIds.value.length === 1 ? selectedFurnitureIds.value[0]! : null
           return
         }
-        const ids = selectedFurnitureIds.value.includes(id) ? [...selectedFurnitureIds.value] : [id]
+        const groupIds = manualFurnitureGroupIds(furniture.value, id)
+        const wholeGroupSelected = groupIds.length > 1 && manualFurnitureWholeGroupSelected(selectedFurnitureIds.value, furniture.value)
+          && groupIds.every(groupId => selectedFurnitureIds.value.includes(groupId))
+        const editingSingle = selectedFurnitureIds.value.length === 1 && selectedFurnitureIds.value[0] === id
+        const selectedSubset = selectedFurnitureIds.value.length > 1 && selectedFurnitureIds.value.includes(id) && !wholeGroupSelected
+        const ids = editingSingle ? [id] : selectedSubset ? [...selectedFurnitureIds.value]
+          : groupIds.length > 1 ? groupIds : selectedFurnitureIds.value.includes(id) ? [...selectedFurnitureIds.value] : [id]
         selectedFurnitureIds.value = ids
         selectedId.value = ids.length === 1 ? id : null
-        if (!props.readOnly) beginFurnitureDrag(e, p, ids, { id })
+        if (!props.readOnly) beginFurnitureDrag(e, p, ids, { id, ...(wholeGroupSelected ? { singleEditId: id } : {}) })
         return
       }
       if (!additive) selectedFurnitureIds.value = []
@@ -2210,7 +2349,12 @@ function onPointerUp(e: PointerEvent) {
   } else if (d.mode === 'furniture' && d.ids?.length && store.designZoneId) {
     const p = point(e)
     const { dx, dy } = furnitureDragDelta(d, p)
-    if (d.id && p.x === d.cx && p.y === d.cy) emit('editFurniture', d.id, d.ids.length > 1)
+    const clicking = d.id && p.x === d.cx && p.y === d.cy
+    if (clicking && d.singleEditId) {
+      selectedFurnitureIds.value = [d.singleEditId]
+      selectedId.value = d.singleEditId
+    }
+    if (clicking && d.id) emit('editFurniture', d.id, d.ids.length > 1 && !d.singleEditId)
     if (dx || dy) {
       if (d.referenceMark) {
         const state = activeReference.value, mark = d.referenceMark
@@ -2359,6 +2503,16 @@ function onKeydown(e: KeyboardEvent) {
   if (store.canvasCartBusy || props.updatingScheme || document.querySelector('[aria-modal="true"]')) return
   const active = document.activeElement as HTMLElement
   const typing = active && (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || active.isContentEditable)
+  if (growthEditor.value || growthBusy.value) {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      cancelManualGrowth()
+    } else if (!typing) {
+      if (['Delete', 'Backspace'].includes(e.key)) e.preventDefault()
+      return
+    }
+    return
+  }
   if (e.key === 'Escape' && props.productMatchActive) {
     e.preventDefault()
     emit('productMatchCancel')
@@ -2470,6 +2624,7 @@ onMounted(() => {
   })
 })
 onUnmounted(() => {
+  cancelManualGrowth()
   cancelWheelZoom()
   store.cancelFurniturePlacement()
   store.cancelChannelPlacement()
@@ -3015,9 +3170,9 @@ function furnitureProduct(o: FurnitureObject) {
           <OfficeCanvasFurniturePreview v-if="officeFurnitureTemplateId(f, furnitureProduct(f))"
             :template-id="officeFurnitureTemplateId(f, furnitureProduct(f))!" :width-mm="f.w" :depth-mm="f.h"
             :wing-width-mm="f.wingWidthMm" :show-seat="officeFurnitureShowsSeat(f)"
-            :selected="selectedFurnitureIds.includes(f.id) || measurementHighlighted('furniture', f.id)" :product-selected="hasSelectedProduct(f)" :highlight-color="(selectedFurnitureIds.includes(f.id) && !productMatchActive) || measurementHighlighted('furniture', f.id) ? '#16a34a' : undefined" :stroke-scale="1 / store.zoom" />
+            :selected="selectedFurnitureIds.includes(f.id) || measurementHighlighted('furniture', f.id)" :product-selected="hasSelectedProduct(f)" :highlight-color="measurementHighlighted('furniture', f.id) ? '#16a34a' : undefined" :stroke-scale="1 / store.zoom" />
           <div v-else class="h-full w-full border flex items-center justify-center text-[10px]"
-            :class="[hasSelectedProduct(f) ? 'bg-accent-tint' : 'bg-white/90', (selectedFurnitureIds.includes(f.id) && !productMatchActive) || measurementHighlighted('furniture', f.id) ? 'border-green-600' : 'border-[#78736d]']">{{ f.label || furnitureProduct(f)?.name || '家具' }}</div>
+            :class="[hasSelectedProduct(f) ? 'bg-accent-tint' : 'bg-white/90', measurementHighlighted('furniture', f.id) ? 'border-green-600' : selectedFurnitureIds.includes(f.id) && !productMatchActive ? 'border-[#306fcb]' : 'border-[#78736d]']">{{ f.label || furnitureProduct(f)?.name || '家具' }}</div>
         </div>
       </div>
 
@@ -3123,12 +3278,69 @@ function furnitureProduct(o: FurnitureObject) {
           ]"
           :style="furnitureStatusBadgeStyle(entry)" :data-furniture-id="entry.item.id"
           :data-testid="entry.badge ? 'furniture-group-badge-' + entry.item.id : 'furniture-selection-badge-' + entry.item.id"
-          :title="entry.selected ? '已选品' : '未选品'">
+          :title="[entry.role, entry.selected ? '已选品' : '未选品'].filter(Boolean).join(' · ')">
           <span v-if="entry.badge && entry.selected" class="text-[0.8em]">{{ '✓ ' }}</span>
           <span>{{ entry.badge || '✓' }}</span>
         </span>
       </div>
     </div>
+
+    <div v-if="growthHandles.length" class="pointer-events-none absolute inset-0 z-[12]" data-testid="manual-growth-handles">
+      <div class="absolute inset-0" :style="{ transform: `translate(${store.panX}px, ${store.panY}px)` }">
+        <button v-for="handle in growthHandles" :key="handle.key" type="button"
+          class="pointer-events-auto absolute flex h-6 w-6 items-center justify-center rounded-full border border-white bg-accent text-base font-bold leading-none text-white shadow-panel hover:scale-110"
+          :style="{ left: handle.screen.x + 'px', top: handle.screen.y + 'px', transform: 'translate(-50%, -50%)' }"
+          data-testid="manual-growth-handle" :data-growth-key="handle.key"
+          :title="growthHandleTitle(handle)"
+          :aria-label="'扩展家具 ' + handle.key"
+          @pointerdown.stop @click.stop="activateGrowthHandle(handle, $event)" @contextmenu.prevent.stop="openGrowthEditor(handle, $event)">+</button>
+      </div>
+    </div>
+    <form v-if="growthEditor" class="absolute z-[24] w-56 rounded-lg border border-line bg-white p-3 text-xs shadow-panel"
+      :style="growthEditorStyle" data-testid="manual-growth-editor" @pointerdown.stop @contextmenu.stop @wheel.stop @submit.prevent="submitGrowthEditor" @keydown.esc.stop.prevent="cancelManualGrowth">
+      <div v-if="!growthEditor.combinations.length && !growthEditor.growthTypes.length" class="font-semibold text-[#4f493f]">批量扩展</div>
+      <fieldset v-if="growthEditor.growthTypes.length" class="mt-2" aria-label="添加桌型">
+        <div class="grid grid-cols-2 gap-1 rounded bg-accent-tint p-1">
+          <label class="cursor-pointer rounded px-2 py-1 text-center has-checked:bg-accent has-checked:font-semibold has-checked:text-white"
+            :class="{ 'cursor-not-allowed opacity-40': !growthEditor.growthTypes.includes('straight') }">
+            <input v-model="growthEditor.growthType" class="sr-only" type="radio" value="straight" data-testid="manual-growth-straight"
+              :disabled="!growthEditor.growthTypes.includes('straight')">
+            直线对桌
+          </label>
+          <label class="cursor-pointer rounded px-2 py-1 text-center has-checked:bg-accent has-checked:font-semibold has-checked:text-white"
+            :class="{ 'cursor-not-allowed opacity-40': !growthEditor.growthTypes.includes('y') }">
+            <input v-model="growthEditor.growthType" class="sr-only" type="radio" value="y" data-testid="manual-growth-y"
+              :disabled="!growthEditor.growthTypes.includes('y')">
+            Y 型桌
+          </label>
+        </div>
+      </fieldset>
+      <fieldset v-if="growthEditor.combinations.length" class="mt-2" aria-label="组合方式">
+        <div class="grid grid-cols-2 gap-1 rounded bg-accent-tint p-1">
+          <label class="cursor-pointer rounded px-2 py-1 text-center has-checked:bg-accent has-checked:font-semibold has-checked:text-white"
+            :class="{ 'cursor-not-allowed opacity-40': !growthEditor.combinations.includes('mirror') }">
+            <input v-model="growthEditor.combination" class="sr-only" type="radio" value="mirror" data-testid="manual-growth-mirror"
+              :disabled="!growthEditor.combinations.includes('mirror')">
+            镜像组合
+          </label>
+          <label class="cursor-pointer rounded px-2 py-1 text-center has-checked:bg-accent has-checked:font-semibold has-checked:text-white"
+            :class="{ 'cursor-not-allowed opacity-40': !growthEditor.combinations.includes('same') }">
+            <input v-model="growthEditor.combination" class="sr-only" type="radio" value="same" data-testid="manual-growth-same"
+              :disabled="!growthEditor.combinations.includes('same')">
+            同向组合
+          </label>
+        </div>
+      </fieldset>
+      <div class="mt-3 flex items-center gap-2">
+        <label class="flex min-w-0 flex-1 items-center gap-2">数量
+          <input v-model.number="growthEditor.count" autofocus type="number" min="1" :max="growthEditor.handle.maxCount || 50" step="1"
+            class="min-w-0 flex-1 rounded border border-line px-2 py-1" data-testid="manual-growth-count" aria-label="新增数量"
+            @keydown.esc.stop.prevent="cancelManualGrowth">
+        </label>
+        <button type="button" class="shrink-0 rounded px-2 py-1 hover:bg-[#f3efe9]" :disabled="growthBusy" @click="cancelManualGrowth">取消</button>
+        <button type="submit" class="shrink-0 rounded bg-accent px-3 py-1 font-semibold text-white disabled:opacity-50" :disabled="growthBusy" data-testid="manual-growth-submit">{{ growthBusy ? '等待确认…' : '新增' }}</button>
+      </div>
+    </form>
 
     <div class="pointer-events-none absolute inset-x-3 top-3 z-20 flex flex-col gap-1.5">
       <div v-if="placing || channelPlacing || selectedFurnitureItems.length || selectedReference" class="flex flex-wrap items-start gap-1.5">
@@ -3147,6 +3359,7 @@ function furnitureProduct(o: FurnitureObject) {
             <form v-if="!selectedReference" class="flex flex-none select-text items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
               旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="家具旋转角度（度，顺时针为正）" class="w-14 rounded border border-line px-1 py-0.5 text-xs" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotateSelection(true)" @keydown.esc.prevent="discardRotatePreview" @blur="commitRotateSelection()"><span>°</span>
             </form>
+            <button v-if="canSetManualMain" type="button" class="flex-none rounded-lg px-2 py-1 text-xs text-[#4a7a46] hover:bg-[#f3efe9]" data-testid="set-manual-main" @click.stop="setSelectedManualMain">设为主桌</button>
             <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="复制选中模块；也可 Ctrl/Cmd+C 后 Ctrl/Cmd+V" data-testid="duplicate-selection" @click.stop="duplicateSelection">复制</button>
             <button class="flex-none rounded-lg px-2 py-1 text-xs text-red-600 hover:bg-red-50" title="Delete / Backspace" @click.stop="deleteSelection">删除选中模块</button>
           </template>
