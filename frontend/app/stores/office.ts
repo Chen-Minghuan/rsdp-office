@@ -1270,8 +1270,9 @@ export const useOfficeStore = defineStore('office', {
       }
     },
 
-    /** GEOM-014 合并空间：dropId 并入 keepId（轮廓取并集）。家具/便签/箭头和障碍（保留稳定 ID）改挂保留空间，
-     *  选品清单同步改挂；两侧确认与排版失效、模板需更新；一次撤销完整恢复。 */
+    /** GEOM-014 合并空间：dropId 并入 keepId（轮廓取并集）。家具/便签/箭头和障碍（保留稳定 ID）改挂保留空间；
+     *  购物车保持提交前原状，随后按两个来源空间 ID 一起清空，避免原子事务的前置快照与服务端不一致。
+     *  两侧确认与排版失效、模板需更新；一次撤销完整恢复。 */
     mergeZones(keepId: string, dropId: string): string | null {
       const keep = this.zones.find(zone => zone.id === keepId)
       const drop = this.zones.find(zone => zone.id === dropId)
@@ -1306,7 +1307,7 @@ export const useOfficeStore = defineStore('office', {
             if (object.kind === 'furniture') object.layoutConfirmed = false
           }
         })
-        this.cart.forEach(item => { if (item.zoneId === dropId) item.zoneId = keepId })
+        // 不在此提前改挂购物车；合并后的原子清空仍须以服务端的原始购物车作为前置快照。
         this.objects = this.objects.filter(object => !(object.kind === 'zone' && object.id === dropId))
         this.spaceTemplate = null
         this.spaceTemplateDirty = true

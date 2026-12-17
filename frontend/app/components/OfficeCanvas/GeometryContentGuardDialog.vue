@@ -2,11 +2,14 @@
 import type { GeometryGuardDecision, GeometryGuardRow } from '~/utils/spatial/zoneContent'
 import type { SpatialObstacleKind } from '~/types/spatial'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   title: string
   description: string
   rows: GeometryGuardRow[]
-}>()
+  confirmLabel?: string
+}>(), {
+  confirmLabel: '清空',
+})
 
 const emit = defineEmits<{
   resolve: [decisions: Record<string, GeometryGuardDecision>]
@@ -101,7 +104,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
               :data-testid="'geometry-guard-clear-' + row.zoneId"
               :title="'应用本次修改并清空该空间内的结构类对象'"
               @click="decide(row.zoneId, 'clear')"
-            >清空</button>
+            >{{ confirmLabel }}</button>
           </div>
         </div>
       </div>

@@ -55,3 +55,20 @@
 - `git diff --check`：本轮代码阶段通过，仅 Windows 换行提示，无空白错误。
 
 本轮未提交、未推送；模拟验证不等于真实集成或业务验收。
+
+## 2026-12-17 两个空间合并强制清空
+
+- 合并前有结构内容时，弹窗按一行汇总两个空间的家具、已选商品、六类障碍、泡泡区、通道、设施和购物车，确认按钮明确显示「合并并清空」；撤销或取消保持两空间不变，无待清结构内容时直接合并。
+- 合并成功提示明确：两个空间的家具、商品、购物车、障碍、泡泡区、通道和设施均清空，批注、箭头、参考图保留；被并入空间的三类保留对象改挂保留空间。
+- `mergeZones` 不再提前改挂购物车。合并后的清空按保留/被并入两个来源空间 ID 调用，确保 `canvas/cart-transaction` 的 `previousCart` 仍是服务端原始购物车，同时正确删除被并入空间的手动行并处理跨空间共享行。
+- `e2e-geometry-content-guard.mjs` 新增两个空间均含完整结构内容的场景，覆盖汇总数量、撤销、强制清空、三类对象保留、未参与空间、共享购物车、单条撤销历史及一次撤销完整恢复。
+
+### 本轮实际验证
+
+- `pnpm test:zone-content-clear`：通过；`pnpm test:cart-line-reduction`：10 项通过。
+- `pnpm build`：通过；仍有既有重复自动导入和大 chunk 警告。
+- 使用本机 Chrome 执行 `pnpm e2e:geometry-content-guard`：通过（默认 Playwright Chromium 未安装，首次启动失败后显式指定现有浏览器）。
+- 使用本机 Chrome 执行 `pnpm e2e:workflows`：通过。
+- 使用本机 Chrome 执行 `pnpm e2e:space-review`：**未通过**，仍在 `boolean-bar` 的旧文案「第 2/2 步：点击与」断言处超时；本轮未修改该无关旧断言，不记为通过。
+- `git diff --check`：通过。
+- 真实 Java 后端/数据库联调、Java/CAD、独立 lint/typecheck、统一 CI 与人工业务验收未执行；本轮未提交、未推送。

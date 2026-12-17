@@ -200,6 +200,7 @@ interface GeometryGuardPending {
   title: string
   description: string
   rows: GeometryGuardRow[]
+  confirmLabel: string
   resolve: (decisions: Record<string, GeometryGuardDecision> | null) => void
 }
 const geometryGuard = ref<GeometryGuardPending | null>(null)
@@ -231,11 +232,11 @@ function resolveGeometryGuard(decisions: Record<string, GeometryGuardDecision>) 
   geometryGuard.value = null
   pending.resolve(decisions)
 }
-function requestGeometryGuard(title: string, description: string, rows: GeometryGuardRow[]): Promise<Record<string, GeometryGuardDecision> | null> {
+function requestGeometryGuard(title: string, description: string, rows: GeometryGuardRow[], confirmLabel = '清空'): Promise<Record<string, GeometryGuardDecision> | null> {
   if (!rows.length) return Promise.resolve({})
   cancelGeometryGuard()
   return new Promise(resolve => {
-    geometryGuard.value = { title, description, rows, resolve }
+    geometryGuard.value = { title, description, rows, confirmLabel, resolve }
   })
 }
 function zoneGuardRow(zone: ZoneObject, note?: string): GeometryGuardRow | null {
@@ -716,13 +717,14 @@ async function pickBooleanZone(id: string) {
           zoneId: keep.id,
           zoneName: keep.name,
           content,
-          note: drop ? `包含被并入空间「${drop.name}」的结构类对象，合并后一并归入「${keep.name}」` : undefined,
+          note: drop ? `统计包含「${keep.name}」与「${drop.name}」；确认后清空这两个空间的结构类对象，批注、箭头和参考图保留。` : undefined,
         }]
       : []
     const decisions = await requestGeometryGuard(
-      '合并空间会改变空间边框与面积',
-      `合并后「${secondName}」将被删除，其家具、标注、设施与选品会转入「${firstName}」。请选择撤销（取消本次合并，两个空间保持不变）或清空（完成合并并清空合并后空间内的结构类对象）。`,
+      '合并空间将清空两个空间的内容',
+      `合并后仅保留「${firstName}」，「${secondName}」将被删除。确认后会清空合并前两个空间的家具、商品、购物车、障碍、泡泡区、通道和设施；批注、箭头和参考图保留。撤销则两个空间保持不变。`,
       rows,
+      '合并并清空',
     )
     if (context !== reviewContextVersion) return
     if (decisions === null) { booleanPicks.value = []; notify('已取消本次合并，空间与对象保持不变'); return }
@@ -731,10 +733,13 @@ async function pickBooleanZone(id: string) {
     const problem = store.mergeZones(first, id)
     booleanPicks.value = []
     if (problem) { notify('无法合并：' + problem, { type: 'error' }); return }
-    if (decision === 'clear' && !(await clearZoneObjectsWithFeedback(first))) return
+    if (decision === 'clear' && !(await clearZoneObjectsWithFeedback([first, id]))) return
     tool.value = 'select'
     selectedId.value = first
-    notify(`已将「${secondName}」并入「${firstName}」。「${secondName}」已删除，其家具、标注、设施与选品已转入「${firstName}」${decision === 'clear' ? '；已清空合并后空间的结构类对象' : ''}；复核与排版需重新确认，可撤销`, { type: 'success' })
+    const clearedMessage = decision === 'clear'
+      ? '两个空间的家具、商品、购物车、障碍、泡泡区、通道和设施已清空'
+      : '两个空间没有需要清空的结构内容'
+    notify(`已将「${secondName}」并入「${firstName}」，「${secondName}」已删除；${clearedMessage}，批注、箭头和参考图已保留；复核与排版需重新确认，可撤销`, { type: 'success' })
     return
   }
   const target = store.zones.find(zone => zone.id === first)
@@ -1722,6 +1727,6 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
         </div>
       </div>
     </div>
-    <GeometryContentGuardDialog v-if="geometryGuard" :title="geometryGuard.title" :description="geometryGuard.description" :rows="geometryGuard.rows" @resolve="resolveGeometryGuard" @cancel="cancelGeometryGuard" />
+    <GeometryContentGuardDialog v-if="geometryGuard" :title="geometryGuard.title" :description="geometryGuard.description" :rows="geometryGuard.rows" :confirm-label="geometryGuard.confirmLabel" @resolve="resolveGeometryGuard" @cancel="cancelGeometryGuard" />
   </div>
 </template>

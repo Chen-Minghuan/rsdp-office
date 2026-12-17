@@ -722,7 +722,100 @@ try {
     assert.equal(furnitureOf(current, 'B')[0].productSelection.cartLineId, 'L-SHARED')
   }
 
-  // 9. 事务失败：不清空本地对象、不写服务端，也不显示清空成功。
+  // 9. 合并：确认前汇总两个空间，确认后强制清空结构内容并保留批注/箭头/参考图，一次撤销完整恢复。
+  {
+    const roomA = savedRoom('A', '空间A', 0)
+    const roomB = savedRoom('B', '空间B', 4000)
+    const roomC = savedRoom('C', '空间C', 10000)
+    const contentA = richZoneContent(roomA, 'P-A', 'L-A', 'N-A')
+    const contentB = richZoneContent(roomB, 'P-B', 'L-B', 'N-B')
+    const sharedObjects = [
+      furniture('F-SHARED-A', 'A', 1200, 1800, { productId: 'P-SHARED', productSelection: selection('P-SHARED', 'L-SHARED') }),
+      furniture('F-SHARED-B', 'B', 5200, 1800, { productId: 'P-SHARED', productSelection: selection('P-SHARED', 'L-SHARED') }),
+      furniture('F-SHARED-C', 'C', 11200, 1800, { productId: 'P-SHARED', productSelection: selection('P-SHARED', 'L-SHARED') }),
+    ]
+    await openSavedScenario(() => ({
+      objects: [roomA, roomB, roomC, ...contentA.objects, ...contentB.objects, ...sharedObjects],
+      cart: [
+        cartDto('L-SHARED', 'P-SHARED', 3, 'A', '空间A'),
+        ...contentA.cart,
+        ...contentB.cart,
+        cartDto('L-MANUAL', 'P-MANUAL', 2, 'B', '空间B'),
+      ],
+    }))
+    const baseline = await state()
+    const transactionCount = cartTransactions.length
+    async function chooseMerge() {
+      await page.getByTestId('tool-merge').click()
+      await choose('空间A')
+      await choose('空间B')
+      await waitDialog()
+    }
+
+    await chooseMerge()
+    assert.match(await dialog().innerText(), /合并空间将清空两个空间的内容/)
+    assert.equal(await page.getByTestId('geometry-guard-row').count(), 1, '两个合并空间汇总为一行确认')
+    assert.equal(await page.getByTestId('geometry-guard-clear-A').innerText(), '合并并清空')
+    const contentText = await page.getByTestId('geometry-guard-content-A').innerText()
+    for (const expected of ['家具 4 件', '已选商品 4 件', '门洞 2', '窗 2', '禁放区 2', '柱 2', '井道 2', '其他障碍 2', '泡泡区 2', '通道 2', '设施 2', '购物车 4 行']) {
+      assert.ok(contentText.includes(expected), `合并弹窗缺少两空间汇总「${expected}」: ${contentText}`)
+    }
+    assert.deepEqual((await state()).objects, baseline.objects, '合并确认前不改动任何对象')
+    await page.getByTestId('geometry-guard-undo-A').click()
+    await dialogGone()
+    let current = await state()
+    assert.deepEqual(current.objects, baseline.objects, '撤销合并保留两个空间及全部内容')
+    assert.deepEqual(current.cart, baseline.cart, '撤销合并保留购物车')
+    assert.equal(cartTransactions.length, transactionCount, '撤销合并不提交清空事务')
+
+    await chooseMerge()
+    await clearZone('A')
+    current = await state()
+    assert.deepEqual(current.zones.map(zone => zone.id), ['A', 'C'], '合并后仅保留目标空间与未参与空间')
+    const merged = zoneOf(current, 'A')
+    assert.equal(merged.actualWidthMm, 8000, '合并轮廓覆盖原两个空间')
+    assert.deepEqual(merged.obstacles, [], '两个空间的障碍均清空')
+    assert.deepEqual(merged.layoutRegions, [], '两个空间的泡泡区均清空')
+    assert.deepEqual(merged.facilities, [], '两个空间的设施均清空')
+    assert.equal(merged.layoutPreferences.channels, undefined, '两个空间的通道均清空')
+    assert.equal(merged.layoutPreferences.strategy, 'template', '非结构排版偏好保留')
+    assert.deepEqual(merged.measureLinks, zoneOf(baseline, 'A').measureLinks, '保留空间测距连线不受影响')
+    assert.equal(current.objects.filter(object => object.kind === 'furniture').length, 1, '两个合并空间的家具及商品绑定均移除')
+    assert.equal(furnitureOf(current, 'A').length, 0)
+    assert.equal(furnitureOf(current, 'C').length, 1, '未参与空间家具保留')
+    for (const id of ['N-A', 'AR-A', 'REF-A', 'N-B', 'AR-B', 'REF-B']) {
+      assert.ok(current.objects.some(object => object.id === id && object.zoneId === 'A'), `${id} 保留并改挂合并后空间`)
+    }
+    assert.deepEqual(zoneOf(current, 'C').polygon, zoneOf(baseline, 'C').polygon, '未参与空间几何不变')
+    assert.deepEqual(current.cart.map(row => [row.id, row.zoneId, row.qty]), [
+      ['L-SHARED', 'C', 1],
+    ], '两个空间的自有/手动行删除，共享行只为未参与空间保留')
+    assert.equal(furnitureOf(current, 'C')[0].productSelection.cartLineId, 'L-SHARED', '未参与空间商品引用保持有效')
+    assert.deepEqual(serverCart.map(row => [row.lineId, row.zoneId, row.qty]), current.cart.map(row => [row.id, row.zoneId, row.qty]), '合并清空与共享行处理写入同一事务')
+    assert.equal(current.undoCount, baseline.undoCount + 1, '合并与清空共用一条撤销历史')
+    await page.locator('.review-toast').getByText('两个空间的家具、商品、购物车、障碍、泡泡区、通道和设施已清空', { exact: false }).waitFor()
+
+    await transact(() => page.getByRole('button', { name: '撤销', exact: true }).click())
+    current = await state()
+    assert.equal(current.zones.length, 3, '一次撤销恢复合并前两个空间')
+    assert.equal(furnitureOf(current, 'A').length, 2, '一次撤销恢复保留空间家具')
+    assert.equal(furnitureOf(current, 'B').length, 2, '一次撤销恢复被并入空间家具')
+    for (const id of ['A', 'B']) {
+      assert.deepEqual(zoneOf(current, id).polygon, zoneOf(baseline, id).polygon, `${id} 撤销恢复原轮廓`)
+      assert.deepEqual(zoneOf(current, id).obstacles, zoneOf(baseline, id).obstacles, `${id} 撤销恢复障碍`)
+      assert.deepEqual(zoneOf(current, id).layoutRegions, zoneOf(baseline, id).layoutRegions, `${id} 撤销恢复泡泡区`)
+      assert.deepEqual(zoneOf(current, id).facilities, zoneOf(baseline, id).facilities, `${id} 撤销恢复设施`)
+      assert.deepEqual(zoneOf(current, id).layoutPreferences, zoneOf(baseline, id).layoutPreferences, `${id} 撤销恢复通道与排版偏好`)
+    }
+    for (const [id, zoneId] of [['N-A', 'A'], ['AR-A', 'A'], ['REF-A', 'A'], ['N-B', 'B'], ['AR-B', 'B'], ['REF-B', 'B']]) {
+      assert.ok(current.objects.some(object => object.id === id && object.zoneId === zoneId), `${id} 撤销恢复原归属`)
+    }
+    assert.deepEqual(current.cart, baseline.cart, '一次撤销恢复全部购物车行')
+    assert.deepEqual(serverCart.map(row => [row.lineId, row.zoneId, row.qty]), current.cart.map(row => [row.id, row.zoneId, row.qty]), '撤销同步恢复服务端购物车')
+    assert.equal(current.undoCount, baseline.undoCount)
+  }
+
+  // 10. 事务失败：不清空本地对象、不写服务端，也不显示清空成功。
   {
     const roomA = savedRoom('A', '空间A', 0)
     const content = richZoneContent(roomA, 'P-A', 'L-A', 'N-A')
