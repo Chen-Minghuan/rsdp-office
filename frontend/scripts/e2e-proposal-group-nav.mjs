@@ -480,7 +480,7 @@ try {
   await schemeStateError.waitFor({ state: 'detached' })
   const slotStateError = page.getByTestId('proposal-scheme-slots-state-error')
   await slotStateError.waitFor()
-  assert.match(await slotStateError.innerText(), /Plan A\/B 家具摘要读取失败/)
+  assert.match(await slotStateError.innerText(), /方案家具摘要读取失败/)
   failSlotRequests = false
   const slotsRetried = page.waitForResponse(response => response.url().includes('/room-scheme/slots?zoneId=BOSS'))
   await page.getByTestId('proposal-scheme-slots-retry').click()

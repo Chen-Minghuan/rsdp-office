@@ -87,6 +87,47 @@ class OfficeRoomChoiceTest {
         verify(canvasRecords).retireProposalConfirmations("FLOOR");
     }
 
+    @Test void createPlanCOnlyAfterPlanBAndCapAtThree() throws Exception {
+        savedCanvas();
+        var service = roomService();
+        // 只有 Plan A 时不能跳过 Plan B 直接创建 Plan C
+        var skip = assertThrows(BusinessException.class,
+            () -> service.activate("FLOOR", new OfficeSchemeDtos.Change("Z1", 4, "TOKEN-B", "C")));
+        assertTrue(skip.getMessage().contains("Plan B"));
+        verify(schemes, never()).save(anyString(), anyString(), anyString(), anyString());
+
+        // 已有 Plan A/B 时创建 Plan C：复制当前 A 内容，并保留 A/B 两个非激活槽
+        String slotB = "{\"geometry\":{},\"furniture\":[],\"cart\":[]}";
+        when(schemes.find("FLOOR", "Z1")).thenReturn(new OfficeRoomSchemeMapper.Row("A", "{\"B\":" + slotB + "}", null));
+        var result = service.activate("FLOOR", new OfficeSchemeDtos.Change("Z1", 4, "TOKEN-B", "C"));
+        assertEquals("C", result.scheme().activeSlot());
+        assertEquals(List.of("A", "B", "C"), result.scheme().slots());
+        var savedJson = ArgumentCaptor.forClass(String.class);
+        verify(schemes).save(eq("FLOOR"), eq("Z1"), eq("C"), savedJson.capture());
+        var slots = json.readTree(savedJson.getValue());
+        assertTrue(slots.has("A"));
+        assertTrue(slots.has("B"));
+        assertFalse(slots.has("C"));
+        // 三种方案已全部创建：状态返回 A/B/C，且不能再新增
+        when(schemes.find("FLOOR", "Z1")).thenReturn(new OfficeRoomSchemeMapper.Row("C", savedJson.getValue(), null));
+        var state = service.state("FLOOR", "Z1");
+        assertEquals(List.of("A", "B", "C"), state.slots());
+        assertTrue(state.alternativeSaved());
+        assertThrows(BusinessException.class,
+            () -> service.activate("FLOOR", new OfficeSchemeDtos.Change("Z1", 4, "TOKEN-B", "D")));
+    }
+
+    @Test void legacySingleInactiveSlotIsReadAsMap() throws Exception {
+        savedCanvas();
+        String legacy = "{\"geometry\":{},\"furniture\":[],\"cart\":[]}";
+        when(schemes.find("FLOOR", "Z1")).thenReturn(new OfficeRoomSchemeMapper.Row("B", legacy, null));
+        var state = roomService().state("FLOOR", "Z1");
+        assertEquals("B", state.activeSlot());
+        assertEquals(List.of("A", "B"), state.slots());
+        var slots = roomService().slots("FLOOR", "Z1");
+        assertEquals(List.of("A", "B"), List.copyOf(slots.bySlot().keySet()));
+    }
+
     @Test void unconfirmedChoiceInvalidatesLatestEvenWhenCanvasIsUnchanged() throws Exception {
         savedCanvas();
         var service = proposalService();

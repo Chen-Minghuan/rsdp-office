@@ -9,6 +9,7 @@ import { projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchR
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
+import { isSchemeSlot, schemeStateSlots } from '~/utils/schemeSlots'
 import { ZONE_TYPES } from '~/utils/sample'
 
 const props = defineProps<{ project: WorkspaceProject; floorId: string }>()
@@ -374,7 +375,7 @@ watch([() => props.floorId, storageScope, drawing, drawingPreview], () => {
   drawingPreviewOpen.value = false
 })
 
-/** 当前楼层各空间的 Plan A/B 方案状态：与方案确认页共用同一后端状态。 */
+/** 当前楼层各空间的 Plan A/B/C 方案状态：与方案确认页共用同一后端状态。 */
 const zoneSchemeStates = reactive<Record<string, RoomSchemeState>>({})
 const zoneSchemeErrors = reactive<Record<string, string>>({})
 const zoneSchemeRequests = new Map<string, symbol>()
@@ -401,14 +402,16 @@ async function loadZoneSchemes() {
     try {
       const state = await officeApi.loadRoomScheme(floorId, id)
       if (!current()) return
-      if (!state || (state.activeSlot !== 'A' && state.activeSlot !== 'B')
-        || (state.confirmedSlot != null && state.confirmedSlot !== 'A' && state.confirmedSlot !== 'B')) {
+      if (!state || !isSchemeSlot(state.activeSlot)
+        || (state.confirmedSlot != null && !isSchemeSlot(state.confirmedSlot))
+        || (state.slots != null && (!Array.isArray(state.slots) || state.slots.some(slot => !isSchemeSlot(slot))))) {
         throw new Error('方案状态读取失败')
       }
       zoneSchemeStates[id] = {
         activeSlot: state.activeSlot,
         alternativeSaved: state.alternativeSaved === true,
         confirmedSlot: state.confirmedSlot ?? null,
+        slots: state.slots?.filter(isSchemeSlot),
       }
     } catch (cause) {
       if (current()) {
@@ -444,13 +447,13 @@ function zoneCustomerConfirmStatus(zoneId: string) {
 
 /**
  * 空间方案状态：
- * 无方案状态或读取失败 → 未完成；仅有 Plan A → Plan A；已保存 Plan B → Plan A | Plan B。
+ * 无方案状态或读取失败 → 未完成；仅有 Plan A → Plan A；已保存多个方案 → 按 A/B/C 顺序显示。
  */
 function zonePlanStatus(zoneId: string) {
   if (Object.hasOwn(zoneSchemeErrors, zoneId)) return { label: '未完成', title: zoneSchemeErrors[zoneId] }
   const state = zoneSchemeStates[zoneId]
   if (!state) return { label: '未完成', title: '' }
-  if (state.alternativeSaved) return { label: 'Plan A | Plan B', title: '' }
+  if (state.alternativeSaved) return { label: schemeStateSlots(state).map(slot => `Plan ${slot}`).join(' | '), title: '' }
   return { label: 'Plan A', title: '' }
 }
 

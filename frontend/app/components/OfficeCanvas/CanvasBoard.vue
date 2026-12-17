@@ -3213,10 +3213,6 @@ function furnitureProduct(o: FurnitureObject) {
         </div>
       </div>
     </div>
-    <div class="absolute right-3.5 bottom-3.5 bg-white border border-line rounded-lg px-2 py-1.5 text-[#7e7770] text-xs flex items-center gap-2 z-10">
-      <span>⌕</span>
-      <span>{{ mode === 'design' ? '当前空间 · ' + (designZone?.reviewUnit === 'mm' ? '毫米' : '待校准') : '空间总览' }}</span>
-    </div>
     <OfficeCanvasRecognitionGateDialog />
   </div>
 </template>

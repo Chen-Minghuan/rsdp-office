@@ -110,6 +110,7 @@ public class SchemaInitializer {
                 false, false, "--", ScriptUtils.EOF_STATEMENT_SEPARATOR, "/*", "*/");
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261212_dealer_pricing_mode.sql"));
             ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261212_office_project_requirement_attachment.sql"));
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261217_office_room_scheme_plan_c.sql"));
             connection.commit();
             log.info("项目信息表清理完成；设计工作区数据保留");
             log.info("用户认证表迁移完成");

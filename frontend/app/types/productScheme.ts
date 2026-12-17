@@ -1,11 +1,13 @@
 import type { OfficeObject, CartItem } from './office'
 
-export type SchemeSlot = 'A' | 'B'
+export type SchemeSlot = 'A' | 'B' | 'C'
 export interface RoomSchemeState {
   activeSlot: SchemeSlot
   alternativeSaved: boolean
   /** 已确认使用的方案槽；null 表示尚未确认。确认期间切换被后端拒绝。 */
   confirmedSlot: SchemeSlot | null
+  /** 已创建的方案槽（按 A/B/C 顺序）；旧接口未返回时前端按 alternativeSaved 兼容推断。 */
+  slots?: SchemeSlot[]
 }
 
 /** 方案对比用的家具摘要（与后端 OfficeSchemeDtos.SlotFurniture 对齐）。 */
@@ -18,11 +20,12 @@ export interface SchemeSlotFurniture {
   h: number
 }
 
-/** active 为当前激活槽（画布）家具，inactive 为另一槽家具；无 Plan B 时 inactive 为空。 */
+/** active 为当前激活槽（画布）家具，inactive 为旧版单一非激活槽家具；bySlot 包含所有已创建槽。 */
 export interface RoomSchemeSlots {
   activeSlot: SchemeSlot
   active: SchemeSlotFurniture[]
   inactive: SchemeSlotFurniture[]
+  bySlot?: Partial<Record<SchemeSlot, SchemeSlotFurniture[]>>
 }
 
 export interface SchemeVersion {
