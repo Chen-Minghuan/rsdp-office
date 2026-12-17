@@ -173,9 +173,9 @@ function commitRoomRename(zoneId: string) {
       </template>
       <template v-else><h4>识别空间</h4><small>{{ zones.length }} 个</small></template>
     </div>
-    <div v-if="batchEnabled && !readonly && zones.length" v-show="batchMode && checkedZoneIds.length" class="review-room-commandbar">
+    <div v-if="batchEnabled && !readonly && zones.length" class="review-room-commandbar">
       <span v-if="batchMode && checkedZoneIds.length" class="review-batch-selected" data-testid="batch-selected-count">已选 {{ checkedZoneIds.length }} 项</span>
-      <button type="button" class="review-batch-delete" data-testid="batch-delete-spaces" v-show="canBatchEdit && batchMode && checkedZoneIds.length && !reviewActionBlocked" :disabled="!canBatchEdit || !batchMode || !checkedZoneIds.length || reviewActionBlocked" :title="!canBatchEdit ? '当前成员仅有查看权限' : reviewActionBlocked ? '请先完成当前操作' : batchMode ? '删除勾选空间，可一次撤销恢复' : '点击减号进入批量选择后可删除'" @click="deleteCheckedSpaces"><AppIcon name="trash" size="3" />删除</button>
+      <button type="button" class="review-batch-delete" data-testid="batch-delete-spaces" :disabled="!canBatchEdit || !batchMode || !checkedZoneIds.length || reviewActionBlocked" :title="!canBatchEdit ? '当前成员仅有查看权限' : reviewActionBlocked ? '请先完成当前操作' : batchMode ? '删除勾选空间，可一次撤销恢复' : '点击减号进入批量选择后可删除'" @click="deleteCheckedSpaces"><AppIcon name="trash" size="3" />删除</button>
     </div>
     <div v-if="batchEnabled && batchMode" class="review-batch-toolbar">
       <div class="review-batch-filters">

@@ -539,6 +539,8 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
                 :disabled="schemeActionsUnavailable || !schemeState || schemeLocked" @click="switchScheme(nextPlanSlot)">+</button>
             </div>
             <button type="button" :disabled="schemeActionsUnavailable || !canClear" @click="clearScheme">清空选品</button>
+            <p v-if="schemeLocked" class="scheme-feedback text-muted">已确认使用 Plan {{ schemeState?.confirmedSlot }}，请在全案清单取消确认后切换。</p>
+            <p v-if="schemeError && !productMatch && !applicationDialog" class="scheme-feedback text-red-700" role="alert">{{ schemeError }}</p>
           </div>
         </template>
         <template v-if="isProductScheme" #scheme-tools>

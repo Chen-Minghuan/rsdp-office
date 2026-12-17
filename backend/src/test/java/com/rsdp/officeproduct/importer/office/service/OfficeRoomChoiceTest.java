@@ -117,6 +117,27 @@ class OfficeRoomChoiceTest {
             () -> service.activate("FLOOR", new OfficeSchemeDtos.Change("Z1", 4, "TOKEN-B", "D")));
     }
 
+    @Test void planCChoiceCanConfirmAndCancel() throws Exception {
+        savedCanvas();
+        String inactive = "{\"A\":{\"geometry\":{},\"furniture\":[],\"cart\":[]},"
+            + "\"B\":{\"geometry\":{},\"furniture\":[],\"cart\":[]}}";
+        when(schemes.find("FLOOR", "Z1")).thenReturn(
+            new OfficeRoomSchemeMapper.Row("C", inactive, null),
+            new OfficeRoomSchemeMapper.Row("C", inactive, "C"));
+        var service = roomService();
+
+        var confirmed = service.confirmChoice("FLOOR", new OfficeSchemeDtos.Change("Z1", 4, "TOKEN-B", "C"));
+        assertEquals("C", confirmed.confirmedSlot());
+        assertEquals(List.of("A", "B", "C"), confirmed.slots());
+        verify(schemes).setConfirmedSlot("FLOOR", "Z1", "C");
+
+        var cancelled = service.cancelChoice("FLOOR", new OfficeSchemeDtos.Change("Z1", 4, "TOKEN-B", "C"));
+        assertNull(cancelled.confirmedSlot());
+        assertEquals(List.of("A", "B", "C"), cancelled.slots());
+        verify(schemes).setConfirmedSlot("FLOOR", "Z1", null);
+        verify(canvasRecords, times(2)).retireProposalConfirmations("FLOOR");
+    }
+
     @Test void legacySingleInactiveSlotIsReadAsMap() throws Exception {
         savedCanvas();
         String legacy = "{\"geometry\":{},\"furniture\":[],\"cart\":[]}";

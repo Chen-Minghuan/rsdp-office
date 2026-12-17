@@ -19,7 +19,7 @@
 
 Office 到 Office 的商品同步由接收端 Java 后端内置 `ProductSyncService` 执行，默认关闭。服务使用显式配置的源工作区主号，通过已有登录、工作区核对、商品分页/详情和私有图片接口拉取；不直接连接源数据库。每件商品在本机事务内更新主档、有效规格、图片及参考价，保持稳定 ID，使用原商品保存工作区锁及本机修改冲突保护。`office_product_sync_state` 和 `office_product_sync_run` 分别持久化商品版本/冲突及整轮状态/退避时间。只同步商品，不写项目、图纸、画布、排版、确认、清单或审核投递；源缺失整件商品不会自动删除本机副本。`GET /api/v1/office/local-products/sync-status` 按本工作区商品维护权限读取状态。配置、旧 Python 工具退役及验证见 [DEV-001](tasks/DEV-001-test-product-sync.md)。
 
-办公工作区用 `workspaceType` 区分经销商（`DEALER`）和工厂（`FACTORY`）。`GET /api/auth/me` 和登录响应返回账号所属工作区类型，未分配工作区时为 null。系统管理员通过 `POST /api/v1/office/admin/workspaces` 的可选 `workspaceType` 创建，缺省为 `DEALER`。通过 `PATCH /api/v1/office/admin/workspaces/{workspaceId}/type` 提交 `{ workspaceType }` 更新已有工作区并留审计。类型用于工作区和主号展示及开户默认来源，项目访问按工作区和项目成员授权校验。侧栏账号行包含工作区账号和商品报价入口。主号可管理工作区和报价，成员可按获授权限查看已确认的报价。见 [TENANT-001](tasks/TENANT-001-workspace-roles.md#2026-11-19-伟豪账号与工作区)、[TENANT-003](tasks/TENANT-003-workspace-account-center.md)。
+办公工作区用 `workspaceType` 区分经销商（`DEALER`）和工厂（`FACTORY`）。`GET /api/auth/me` 和登录响应返回账号所属工作区类型，未分配工作区时为 null。系统管理员通过 `POST /api/v1/office/admin/workspaces` 的可选 `workspaceType` 创建，缺省为 `DEALER`。通过 `PATCH /api/v1/office/admin/workspaces/{workspaceId}/type` 提交 `{ workspaceType }` 更新已有工作区并留审计。类型用于工作区和主号展示及开户默认来源，项目访问按工作区和项目成员授权校验。顶栏用户信息菜单按权限提供工作区账号和商品报价入口。主号可管理工作区和报价，成员可按获授权限查看已确认的报价。见 [TENANT-001](tasks/TENANT-001-workspace-roles.md#2026-11-19-伟豪账号与工作区)、[TENANT-003](tasks/TENANT-003-workspace-account-center.md)。
 解析算法继续复用已有 CAD 服务。外部响应通过显式适配层进入统一业务模型。
 
 登录后展厅使用独立 Nuxt 页面 `/home`，首次无回跳地址登录进入展厅。工作台和创建项目沿用已有工作区服务。首页默认内容及 AI 示意图随前端发布，`GET /api/v1/office/homepage` 返回共享文案、案例和图片的覆盖项。Java 在 `office_homepage_entry` 按槽位保存覆盖项，逐次写入以版本做并发核对。`/api/v1/office/admin/homepage/**` 的写操作要求真实系统管理员会话。替换图片按 ID 和版本经认证接口读取。恢复默认图片会移除该槽位的覆盖项。
@@ -68,6 +68,10 @@ Viewport（平移、缩放）独立于上述物理几何
 2026-12-10 项目总览固定参考图（PROJECT-006）：所有项目总览直接显示 `frontend/app/assets/project-reference-cover.png`，由 Nuxt/Vite 打包，不上传、不识别、不写入项目数据。项目创建/设置的项目图片入口、前端项目级 `referenceImages` 读写、`PATCH /api/v1/office/projects/{projectId}/references` 及 Java 项目 DTO/实体图片字段已移除。历史 `office_design_project.reference_images` JSONB 列和已上传文件保留，但当前应用不再读写，不做删列或清空迁移。见 [PROJECT-006](tasks/PROJECT-006-fixed-project-reference-cover.md)。
 
 2026-12-15 项目总览参考图支持上传：`POST /api/v1/office/projects/{projectId}/reference-image`（multipart `file`）要求项目 EDIT 权限，仅允许 JPG/PNG 且不超过 10MB，文件写入后端 `uploads/project-cover/`，文件名为“项目 ID + 原格式扩展名”（如 `OPRJ-xxx.png` / `.jpg`），更换格式时清理旧扩展名文件；`GET /api/v1/office/projects/{projectId}/reference-image` 要求项目 READ 权限，无上传文件时返回 404，前端回退固定默认参考图。项目级 `referenceImages` 字段与旧 `PATCH /references` 仍保持退役。
+
+2026-12-16 项目总览房间进度表为具备 EDIT 权限的成员提供逐行/复选框选择、当前筛选结果全选、取消与批量删除。删除复用 `office.deleteZones(ids)` 及画布/选品原子事务，不新增后端接口；项目、楼层、账号作用域或权限变化清空临时选择，失败保留选择并显示原因。房间名链接占满名称单元格，其他行内链接、按钮和输入控件不触发行选择；空间编辑入口固定在视口右下角。见 [PROJECT-008](tasks/PROJECT-008-overview-space-batch-actions.md)。
+
+2026-12-16 空间核对右栏与单空间设计右栏支持指针和键盘拖宽，最小宽度分别为 200px/240px，上限均为视口宽度一半；设计侧栏在 1100px 及以下沿用窄屏布局。拖宽只影响 CSS 显示尺寸，不写业务数据，也不改变世界坐标或毫米几何。见 [UI-002](tasks/UI-002-canvas-panel-resize.md)。
 
 2026-11-25 楼层级参考图（PROJECT-005）：`office_design_floor.reference_images` 为 **text 列**，存同一 `[{url, name}]` JSON 契约，由服务层 Jackson 序列化/解析（解析失败按空列表降级）。`PUT /api/v1/office/projects/{projectId}/floors/{floorId}/references` 整体替换（null/空列表即清空），使用共享参考图校验（≤10 张、仅本站 `/uploads/images/` 前缀、拒绝 `..`、名称 ≤200 字符），要求项目 EDIT 权限并核验楼层归属。前端项目总览页按楼层编辑（无 EDIT 权限不显示入口，后端仍独立鉴权），上传期间禁用重复上传和删除，保存期间禁用编辑；请求前固定项目/楼层 ID、按楼层记录保存状态，成功后回写原楼层缓存；画布工具栏「参考图」弹层只读展示当前楼层参考图。方案页展示“最近确认的楼层商品小计”，取最新 CONFIRMED 报价快照中当前楼层行小计合计（缺价行不计入、红色提示行数），且仅当报价行与页面商品按 productId+数量严格一致时展示。该比较不核验空间或布局版本，小计始终标为历史快照并显示报价版本和确认时间，不含项目级费用、不替代当前方案核价；演示数据不生成历史报价。见 [PROJECT-005](tasks/PROJECT-005-floor-reference-images.md)。
 
@@ -335,6 +339,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 活动房间版本沿用楼层画布和清单。每个房间在 `office_room_scheme` 另存非活动版本的家具、清单与对应的空间快照。切换与清空选品持有同一个楼层事务锁并轮换 `schemeToken`，拒绝计划切换前发出的画布和清单写入。
 
 个人商品组合记录主库商品、变体和数量。应用时重新核验可见性、报价、品类与毫米尺寸，只填充已确认的空闲家具模块。正式确认在 `office_proposal_confirmation` 保存楼层修订、空间与选品快照。正式生图记录带 `confirmationId`，输入变化或确认失效后，任务记录保留为历史。
+
+2026-12-17 房间方案扩展为 Plan A/B/C（FLOW-010）：每个房间仍只有当前激活槽使用楼层画布和清单，`office_room_scheme.inactive_json` 保存其余槽位的 `A/B/C → Slot` 映射；启动迁移把旧版单个非激活 Slot 读取为映射，数据库约束允许 A/B/C。新槽按 A→B→C 顺序创建并复制当时激活方案，切换时保存当前槽、恢复目标槽并轮换方案令牌。`room-scheme` 的 `State.slots` 返回已创建槽位，`room-scheme/slots` 的 `Slots.bySlot` 返回各槽家具摘要；旧 `alternativeSaved`、`active`/`inactive` 字段保留兼容。方案选择确认/取消校验当前激活槽，确认后禁止切换，楼层正式确认门禁不变。见 [FLOW-010](tasks/FLOW-010-plan-c.md)。
 
 2026-12-11 空间的 `note` 仅表示需求描述，可选 `customerComment` 独立表示客户批注。批注使用 `version + blocks` 保存普通文本和商品引用，商品块含稳定 `mentionId`、`productId` 与插入时的 `productName`；显示编号按块顺序派生，不作为商品关联键。批注随画布 `objects_json` 持久化，正式确认另存于 `rooms.{zoneId}.customerComment`，不进入效果图场景；旧画布无该字段时按空批注处理，无需数据库迁移。
 

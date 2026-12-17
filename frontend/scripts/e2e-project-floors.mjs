@@ -219,6 +219,11 @@ try {
       projects[0].floors.push(floor)
       return respond(floor)
     }
+    if (path.endsWith('/canvas/cart-transaction')) {
+      const body = request.postDataJSON()
+      const floorId = decodeURIComponent(path.match(/\/projects\/([^/]+)\/canvas\/cart-transaction/)?.[1] || '')
+      return respond({ canvas: { ...body.canvas, projectId: floorId, schemeToken: `TRANSACTION-${body.canvas.revision}` }, cart: body.cart })
+    }
     if (path.endsWith('/canvas') && request.method() === 'PUT') { saves.push({ path, body: request.postDataJSON() }); return respond(null) }
     return respond(path.endsWith('/canvas') ? null : [])
   })
@@ -907,6 +912,31 @@ try {
   const roomRow = roomTable.getByRole('row').filter({ hasText: first.name })
   await roomRow.getByRole('cell', { name: '11.0 m²', exact: true }).waitFor()
   await roomRow.getByRole('cell', { name: '2 / 2 件', exact: true }).waitFor()
+  const floatingEdit = page.getByTestId('overview-open-canvas-edit')
+  assert.equal(await floatingEdit.evaluate(element => getComputedStyle(element).position), 'fixed', '空间编辑入口固定在视口右下角')
+  const floatingEditBox = await floatingEdit.boundingBox()
+  assert.ok(floatingEditBox.x + floatingEditBox.width <= 1600 && floatingEditBox.y + floatingEditBox.height <= 1000, '悬浮入口不超出当前视口')
+
+  const roomCheckbox = page.getByTestId(`overview-select-zone-${first.zoneId}`)
+  await roomRow.getByTestId('overview-zone-category').click()
+  assert.equal(await roomCheckbox.isChecked(), true, '点击空间行非交互区域切换复选状态')
+  assert.equal(await roomRow.getAttribute('data-selected'), 'true')
+  await page.getByTestId('overview-selected-zone-count').getByText('已选 1 个空间', { exact: true }).waitFor()
+  await page.getByTestId('overview-cancel-zone-selection').click()
+  assert.equal(await roomCheckbox.isChecked(), false, '取消按钮清空全部选中')
+  await roomCheckbox.check()
+  assert.equal(await roomRow.getAttribute('data-selected'), 'true', '复选框保持原有选择行为')
+  await roomCheckbox.uncheck()
+  await page.getByTestId('overview-select-all-zones').check()
+  assert.equal(await roomCheckbox.isChecked(), true, '全选当前列表空间')
+  const deleted = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/canvas/cart-transaction') && response.ok())
+  await page.getByTestId('overview-delete-selected-zones').click()
+  await deleted
+  await roomRow.waitFor({ state: 'detached' })
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
+  await roomRow.waitFor()
+  assert.equal(await roomCheckbox.isChecked(), false, '撤销恢复空间且已删除项不残留勾选')
+
   await assertSidebarActions(false, '项目总览页')
   await projectTree.getByTitle('单击折叠', { exact: true }).filter({ hasText: '总部项目双击' }).dblclick()
   assert.equal(await projectTree.getByRole('textbox', { name: '双击编辑项目名称', exact: true }).count(), 0, '总览双击项目不得进入改名')

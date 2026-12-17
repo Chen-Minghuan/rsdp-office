@@ -27,3 +27,8 @@
 - `AppUserSession.vue` 新增 `topbar` 展示变体：菜单向下并与触发器右对齐，应用只挂载这一处账号菜单；权限门控、菜单内容、徽标加载与退出登录逻辑继续共用，弹层使用唯一 ID 并沿用既有测试标识。
 - `e2e-topbar-nav` 增加账号名、全案清单右侧位置、菜单入口、向下 8px 定位、Esc 焦点归还及 390px 无横向溢出断言；`e2e-account-center` 改用顶栏浮层定位，`e2e-project-floors` 断言侧栏不再显示用户信息。
 - 验证：`pnpm build`、`e2e:topbar-nav`、`e2e:account-center` 与 `e2e:project-floors` 通过（浏览器使用本机 Chrome，API 均为模拟）；`git diff --check` 通过。真实后端、真实账号与人工业务验收未执行。
+
+## 2026-12-17 双轴审查修复
+
+- 顶栏账号迁移时不得删除原设计上下文行。已恢复项目/楼层上下文、图纸文件名、「查看空间模板」入口，以及全案清单侧栏收起后的「项目导航」展开把手；新增顶栏排序下该行使用 `order-5`，不覆盖导航与账号菜单。
+- `e2e:project-floors` 和 `e2e:sidebar-collapse` 修复前分别在 `workspace-topbar-context`、`sidebar-expand-handle` 等待处失败；恢复后两项均通过，`e2e:topbar-nav`、`e2e:account-center` 复测通过。生产构建通过，API 为模拟；真实账号与人工业务验收未执行。

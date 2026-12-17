@@ -111,8 +111,23 @@ try {
   assert.equal(await page.locator('.review-room-delete').count(), 0)
   const toggle = page.getByTestId('batch-space-toggle')
   const remove = page.getByTestId('batch-delete-spaces')
-  assert.equal(await remove.isVisible(), false, '未勾选时隐藏批量删除按钮')
+  assert.equal(await remove.isVisible(), true, '普通模式和零选择时仍显示批量删除按钮')
   assert.equal(await remove.isDisabled(), true)
+
+  const reviewResizer = page.getByRole('separator', { name: '拖动调整右侧空间列表宽度', exact: true })
+  const reviewAside = page.locator('.review-rooms')
+  const initialAsideWidth = (await reviewAside.boundingBox()).width
+  await reviewResizer.focus()
+  await reviewResizer.press('ArrowLeft')
+  assert.equal((await reviewAside.boundingBox()).width, initialAsideWidth + 16, '左方向键增加空间列表宽度')
+  await reviewResizer.press('Shift+ArrowRight')
+  assert.equal((await reviewAside.boundingBox()).width, Math.max(200, initialAsideWidth - 32), 'Shift+右方向键按大步长缩窄')
+  const resizedBox = await reviewResizer.boundingBox()
+  await page.mouse.move(resizedBox.x + resizedBox.width / 2, resizedBox.y + resizedBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(resizedBox.x - 60, resizedBox.y + resizedBox.height / 2)
+  await page.mouse.up()
+  assert.ok((await reviewAside.boundingBox()).width >= initialAsideWidth + 27, '指针向左拖动继续增加空间列表宽度')
 
   const editPermissions = await page.evaluate(() => {
     const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
@@ -129,6 +144,8 @@ try {
   assert.equal(await toggle.isEnabled(), true)
 
   await toggle.click()
+  assert.equal(await remove.isVisible(), true, '批量模式零选择时仍显示删除按钮')
+  assert.equal(await remove.isDisabled(), true, '批量模式零选择时禁用删除按钮')
   await page.getByTestId('batch-select-available').click()
   assert.equal(await page.locator('.review-room-batch-check:checked').count(), 2, '可用包含人工确认和系统已核验')
   await page.getByTestId('batch-select-pending').click()
