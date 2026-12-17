@@ -10,6 +10,8 @@ import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
 import { ZONE_TYPES } from '~/utils/sample'
+import type { DecisionCategory, DecisionExtractResponse, DecisionProfile, DecisionProjectStats } from '~/utils/decisionCard'
+import { composeDecisionSavePayload, orderedQuestionIds } from '~/utils/decisionCard'
 
 const props = defineProps<{ project: WorkspaceProject; floorId: string }>()
 const store = useOfficeStore()
@@ -644,8 +646,169 @@ function openRoom(zoneId: string) {
   return router.push({ path: '/canvas', query: { floorId: props.floorId } })
 }
 
-function openCanvasEdit() {
-  return router.push({ path: '/canvas', query: { floorId: props.floorId } })
+interface DecisionPrefetchState {
+  key: string
+  status: 'idle' | 'loading' | 'ready' | 'error'
+  data?: DecisionExtractResponse
+  error?: string
+}
+
+const decisionPrefetch = ref<DecisionPrefetchState>({ key: '', status: 'idle' })
+let decisionPrefetchPromise: Promise<DecisionExtractResponse> | null = null
+let decisionPrefetchToken = 0
+const DECISION_PREFETCH_WAIT_MS = 10_000
+const decisionProceeding = ref(false)
+const decisionWaiting = ref(false)
+const decisionModalOpen = ref(false)
+const decisionModalSteps = ref<DecisionCategory[]>([])
+const decisionContextAnswers = ref<DecisionProfile>({})
+const decisionStats = ref<DecisionProjectStats | null>(null)
+const decisionSaving = ref(false)
+const decisionSaveError = ref('')
+const decisionModalKey = ref(0)
+
+const decisionHasReferenceImages = computed(() =>
+  (props.project.floors.find(floor => floor.floorId === props.floorId)?.referenceImages?.length ?? 0) > 0)
+
+function decisionKey() {
+  return `${props.project.projectId}:${props.project.requirementsRevision}`
+}
+
+function decisionErrorMessage(cause: unknown) {
+  const data = (cause as { data?: { message?: string } } | null)?.data
+  if (data?.message) return data.message
+  return cause instanceof Error && cause.message ? cause.message : '项目需求识别失败，请稍后重试'
+}
+
+function normalizeDecisionProfile(input: DecisionProfile | null | undefined): DecisionProfile {
+  const profile: DecisionProfile = {}
+  if (!input || typeof input !== 'object') return profile
+  for (const category of ['delivery', 'quality', 'budget', 'layout', 'style', 'redlines'] as DecisionCategory[]) {
+    const answer = input[category]
+    if (answer?.value && typeof answer.value === 'object' && Object.keys(answer.value).length) {
+      profile[category] = { value: answer.value, source: answer.source || 'ai' }
+    }
+  }
+  return profile
+}
+
+function startDecisionPrefetch(force = false): Promise<DecisionExtractResponse> {
+  const key = decisionKey()
+  if (!force && decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'ready' && decisionPrefetch.value.data) {
+    return Promise.resolve(decisionPrefetch.value.data)
+  }
+  if (!force && decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'loading' && decisionPrefetchPromise) {
+    return decisionPrefetchPromise
+  }
+  const token = ++decisionPrefetchToken
+  const projectId = props.project.projectId
+  const revision = props.project.requirementsRevision
+  decisionPrefetch.value = { key, status: 'loading' }
+  const promise = budgetApi.extractDecisionCard(projectId, revision).then((data) => {
+    if (token === decisionPrefetchToken && decisionKey() === key) {
+      if (!data || typeof data !== 'object' || !data.answers || !data.stats) {
+        throw new Error('项目需求识别响应无效')
+      }
+      decisionPrefetch.value = { key, status: 'ready', data }
+      decisionPrefetchPromise = null
+    }
+    return data
+  }).catch((cause) => {
+    if (token === decisionPrefetchToken && decisionKey() === key) {
+      decisionPrefetch.value = { key, status: 'error', error: decisionErrorMessage(cause) }
+      decisionPrefetchPromise = null
+    }
+    throw cause
+  })
+  decisionPrefetchPromise = promise
+  return promise
+}
+
+function fallbackDecisionStats(): DecisionProjectStats {
+  return {
+    floorCount: props.project.floors?.length ?? 0,
+    spaceCount: props.project.zoneTotal ?? 0,
+    areaSqm: null,
+  }
+}
+
+async function decisionExtractionWithin(ms: number): Promise<DecisionExtractResponse | null> {
+  const key = decisionKey()
+  if (decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'ready' && decisionPrefetch.value.data) {
+    return decisionPrefetch.value.data
+  }
+  if (decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'error') return null
+  const pending = decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'loading' && decisionPrefetchPromise
+    ? decisionPrefetchPromise
+    : startDecisionPrefetch()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const outcome = await Promise.race([
+      pending.then(data => ({ type: 'data' as const, data })).catch(() => ({ type: 'error' as const })),
+      new Promise<{ type: 'timeout' }>(resolve => { timer = setTimeout(() => resolve({ type: 'timeout' }), ms) }),
+    ])
+    return outcome.type === 'data' ? outcome.data : null
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+watch([() => props.project.projectId, () => props.project.requirementsRevision], () => {
+  decisionPrefetchPromise = null
+  void startDecisionPrefetch().catch(() => {})
+}, { immediate: true })
+
+async function openCanvasEdit() {
+  if (decisionProceeding.value) return
+  decisionProceeding.value = true
+  decisionWaiting.value = true
+  const projectId = props.project.projectId
+  const floorId = props.floorId
+  try {
+    const revision = props.project.requirementsRevision
+    const extracted = await decisionExtractionWithin(DECISION_PREFETCH_WAIT_MS)
+    if (props.project.projectId !== projectId || props.floorId !== floorId) return
+    const data = extracted && extracted.sourceRevision === revision ? extracted : null
+    if (props.project.projectId !== projectId || props.floorId !== floorId) return
+    const profile = data ? normalizeDecisionProfile(data.answers) : {}
+    decisionStats.value = data?.stats ?? fallbackDecisionStats()
+    decisionContextAnswers.value = profile
+    decisionModalSteps.value = orderedQuestionIds(profile, decisionHasReferenceImages.value)
+    decisionSaveError.value = ''
+    decisionModalKey.value++
+    decisionModalOpen.value = true
+  } finally {
+    decisionWaiting.value = false
+    decisionProceeding.value = false
+  }
+}
+
+async function completeDecisionCard(payload: { answers: DecisionProfile }) {
+  if (decisionSaving.value) return
+  const projectId = props.project.projectId
+  const floorId = props.floorId
+  decisionSaving.value = true
+  decisionSaveError.value = ''
+  try {
+    const finalAnswers = composeDecisionSavePayload(decisionContextAnswers.value, payload.answers)
+    const saved = await budgetApi.saveDecisionAnswers(projectId, finalAnswers)
+    if (props.project.projectId !== projectId || props.floorId !== floorId) return
+    const project = workspace.projects.find(item => item.projectId === projectId)
+    if (project && saved && typeof saved === 'object') {
+      if (typeof saved.customerRequirements === 'string') project.customerRequirements = saved.customerRequirements
+      if (Number.isInteger(saved.requirementsRevision) && saved.requirementsRevision >= project.requirementsRevision) {
+        project.requirementsRevision = saved.requirementsRevision
+      }
+    }
+    decisionModalOpen.value = false
+    await router.push({ path: '/canvas', query: { floorId } })
+  } catch (cause) {
+    if (props.project.projectId === projectId && props.floorId === floorId) {
+      decisionSaveError.value = decisionErrorMessage(cause)
+    }
+  } finally {
+    decisionSaving.value = false
+  }
 }
 
 const confirmingReviewId = ref<string | null>(null)
@@ -953,9 +1116,10 @@ async function confirmRoomReview(zone: ZoneObject) {
                 @confirm="confirmRoomReview"
               />
               <button type="button" data-testid="overview-open-canvas-edit"
-                class="canvas-edit-button mt-3 flex w-full cursor-pointer items-center justify-between rounded-full bg-accent-tint py-2 pl-4 pr-2 text-sm font-medium text-neutral-900 transition-opacity hover:opacity-90"
+                :disabled="decisionProceeding"
+                class="canvas-edit-button mt-3 flex w-full cursor-pointer items-center justify-between rounded-full bg-accent-tint py-2 pl-4 pr-2 text-sm font-medium text-neutral-900 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-70"
                 @click="openCanvasEdit">
-                <span class="flex-1 text-center">直接跳转到空间编辑</span>
+                <span class="flex-1 text-center">{{ decisionWaiting ? '正在分析需求…' : '直接跳转到空间编辑' }}</span>
                 <span class="grid size-11 shrink-0 place-items-center rounded-full bg-accent text-white">
                   <AppIcon name="arrowRight" size="5" />
                 </span>
@@ -1004,6 +1168,21 @@ async function confirmRoomReview(zone: ZoneObject) {
         </ul>
       </div>
     </Teleport>
+    <DecisionCardDialog
+      v-if="decisionModalOpen"
+      :key="decisionModalKey"
+      :project-name="project.projectName"
+      :area-sqm="decisionStats?.areaSqm ?? null"
+      :floor-count="decisionStats?.floorCount ?? project.floors?.length ?? 0"
+      :space-count="decisionStats?.spaceCount ?? 0"
+      :has-reference-images="decisionHasReferenceImages"
+      :steps="decisionModalSteps"
+      :context-answers="decisionContextAnswers"
+      :saving="decisionSaving"
+      :save-error="decisionSaveError"
+      @complete="completeDecisionCard"
+      @close="decisionModalOpen = false"
+    />
   </div>
 </template>
 

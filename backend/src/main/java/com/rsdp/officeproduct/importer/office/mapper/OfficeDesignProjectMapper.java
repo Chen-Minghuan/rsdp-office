@@ -90,4 +90,14 @@ public interface OfficeDesignProjectMapper extends BaseMapper<OfficeDesignProjec
         """)
     int updateName(@Param("projectId") String projectId, @Param("name") String name,
                    @Param("updatedAt") LocalDateTime updatedAt);
+
+    @Update("""
+        UPDATE office_design_project
+        SET decision_answers = CAST(#{answersJson} AS jsonb),
+            updated_at = #{updatedAt}
+        WHERE project_id = #{projectId}
+        """)
+    int saveDecisionAnswers(@Param("projectId") String projectId,
+                            @Param("answersJson") String answersJson,
+                            @Param("updatedAt") LocalDateTime updatedAt);
 }

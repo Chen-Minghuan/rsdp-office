@@ -27,6 +27,15 @@ async function initializeWorkspace() {
     await store.activateFloor(workspace.currentFloorId)
   }
 }
+// 项目需求一旦可用就提前让 AI 预抽取决策卡答案，进入总览/点击按钮时直接复用后端缓存。
+let decisionWarmupKey = ''
+watch([() => workspace.currentProject?.projectId, () => workspace.currentProject?.requirementsRevision, () => isLoginPage.value, () => isDataEntry.value], ([projectId, revision, login, dataEntry]) => {
+  if (login || dataEntry || !projectId || !revision) return
+  const key = `${projectId}:${revision}`
+  if (decisionWarmupKey === key) return
+  decisionWarmupKey = key
+  void useWorkspaceApi().extractDecisionCard(projectId, revision).catch(() => {})
+}, { immediate: true })
 watch([() => route.value.query.floorId, () => workspace.initialized, () => workspace.switching], ([floorId, initialized, switching]) => {
   if (!initialized || switching || typeof floorId !== 'string') return
   if (floorId === workspace.currentFloorId) return
