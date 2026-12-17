@@ -194,6 +194,8 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 当前工作台可生成彩色 SVG 模板预览、保存/读取/导出 JSON，并以模板创建可撤销布局副本。编辑后的几何/名称/用途与模板比较，提示模板过期；排版单元记录 spaceTemplateId/templateSpaceId。直接进入布局自动捕获本地快照，本地与数据库保存状态区分。使用模板后移除旧识别地址，防止刷新重导入原图覆盖模板副本。
 
+空间模板在快照中分别保留标准用途 `category`、可选展示分类 `displayCategory` 和可选分类基色 `displayCategoryColor`。历史模板缺展示字段时沿用标准用途和默认配色。纯展示改动使当前模板待更新，空间复核与家具排版确认按实际标准用途和几何变化失效。
+
 此功能不等于已迁移完整 DesignScene 写队列或建筑约束排版：模板可保留孔洞/建筑层，但兼容 Office Canvas 不能处理这些层时明确阻止使用，不静默丢弃。当前实际编辑稿只含房间轮廓，未提取层仍为 UNKNOWN。完整布局几何/推荐/方案确认快照依既定任务推进。
 
 ## 5. 排版、商品与效果图契约
@@ -448,6 +450,8 @@ RENDER-009 更新：RenderFurnitureBindings 从后端校验后的scene统一分�
 `experiment/render-product-agent` 在不改变 RenderPreview 三个 API 和手动生成方式的前提下，加入商品视觉档案。`ProductVisualUnderstandingService` 只输出经硬校验的商品可见证据；`RenderReferencePlanner` 决定实际选图；`RenderPromptCompiler` 决定哪些外观描述可以进入最终提示词。档案按商品/变体、原图哈希、视觉模型和协议版本缓存，任务快照保存实际档案和选图。失败回退静态 v6，不自动重试生图。
 
 `RenderArchitecturalOpenings` 是后端唯一门窗贴墙计算，`RenderLayoutContext` 的事实、`RenderSceneGuide` 的洞口和生成后建筑审核共同读取它。门窗高度仍是示意估计，未解析门洞不成为生成事实。详见 [RENDER-010](tasks/RENDER-010-product-visual-agent.md)。
+
+白模和效果图结构参考使用房间净高作为墙顶。窗的估算窗台高为 900 mm、窗顶为 2100 mm，门扇和门洞的估算顶高为 2100 mm。开口顶高取估算值和墙顶中的较小值；顶高没有超过底高时跳过开口与对应立体构件，效果图清单保留未解析记录。
 
 独立门洞 `DOOR_OPENING` 以沿墙中心线的实际毫米长度计量。创建、尺寸编辑、服务端画布写入、白模和效果图清单共用 10 mm 下限，墙端恰好达到下限的开口保留完整长度。已保存的旧短门洞可以读取及修正，渲染时保持未解析。门扇旋转和镜像用原半径校验有限墙段、相邻墙和窗，放不下时保留原几何与排版净空。详见 [PR #117](tasks/GEOM-021-building-component-editing.md#2026-12-17-pr-117-合并修复)。
 

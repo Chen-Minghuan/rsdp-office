@@ -1,26 +1,9 @@
 import type { ZoneObject, ZoneType } from '~/types/office'
+import { standardZoneType, ZONE_TYPE_LABELS } from '../zoneTypes.ts'
 import { SPACE_CATEGORY_COLORS, nextUniqueSpaceColor, spaceCategoryColor, type SpaceColorPair } from './spaceColors.ts'
 
 /** 携带展示分类所需的最小房间字段；颜色随分类一起持久化。 */
 export type SpaceCategoryRef = Pick<ZoneObject, 'zoneType' | 'displayCategory' | 'displayCategoryColor'>
-
-/** 历史标准用途文案（与 utils/sample.ts 的 ZONE_TYPES 保持一致）；此处独立成表，避免给纯数据模块引入别名运行时依赖。 */
-const STANDARD_ZONE_TYPE_LABELS: Record<string, string> = {
-  OPEN_OFFICE: '开放办公区',
-  MEETING_ROOM: '会议室',
-  EXECUTIVE_OFFICE: '经理办公室',
-  RECEPTION: '接待区',
-  COLLABORATION: '协作区',
-  TRAINING_ROOM: '培训室',
-  PHONE_BOOTH: '电话间',
-  PANTRY: '茶水间',
-  PRINT_AREA: '打印区',
-  STORAGE: '储藏室',
-  SERVER_ROOM: '机房',
-  CORRIDOR: '走廊通道',
-  BATHROOM: '卫生间',
-  OTHER: '其他区域',
-}
 
 /** 自定义展示分类使用「CUSTOM:名称」编码：名称即稳定标识，跨设备取色结果一致。 */
 export const CUSTOM_DISPLAY_CATEGORY_PREFIX = 'CUSTOM:'
@@ -49,8 +32,6 @@ export const SPACE_DISPLAY_CATEGORIES: SpaceDisplayCategoryOption[] = [
   { value: 'SERVER_ROOM', label: '设备机柜' },
 ]
 
-const STANDARD_ZONE_TYPES = new Set<string>(Object.keys(STANDARD_ZONE_TYPE_LABELS))
-
 export function isCustomDisplayCategory(value?: string | null): boolean {
   return !!value && value.startsWith(CUSTOM_DISPLAY_CATEGORY_PREFIX)
 }
@@ -64,7 +45,8 @@ export function displayCategoryLabel(value?: string | null): string {
   if (isCustomDisplayCategory(value)) return value.slice(CUSTOM_DISPLAY_CATEGORY_PREFIX.length) || '自定义分类'
   const builtin = SPACE_DISPLAY_CATEGORIES.find(option => option.value === value)
   if (builtin) return builtin.label
-  return STANDARD_ZONE_TYPE_LABELS[value] || value
+  const type = standardZoneType(value)
+  return type ? ZONE_TYPE_LABELS[type] : value
 }
 
 /** 展示分类读取回退：旧草稿没有该字段时由标准用途反推，只读推导，不落库、不改复核状态。 */
@@ -94,7 +76,7 @@ export function allocateCustomCategoryColor(zones: SpaceCategoryRef[]): string {
 /** 单向同步：展示分类 → 标准用途。自定义分类没有专属排版语义，落 OTHER。 */
 export function zoneTypeForDisplayCategory(value: string, current: ZoneType): ZoneType {
   if (isCustomDisplayCategory(value)) return 'OTHER'
-  return STANDARD_ZONE_TYPES.has(value) ? value as ZoneType : current
+  return standardZoneType(value) ?? current
 }
 
 /**

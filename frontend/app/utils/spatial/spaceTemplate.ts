@@ -11,6 +11,8 @@ export function templateSignature(scene: SpatialSceneSnapshot) {
   return JSON.stringify({
     spaces: scene.spaces.map(space => ({
       id: space.spaceId, name: space.name, category: space.category,
+      displayCategory: space.displayCategory || space.category,
+      displayCategoryColor: space.displayCategoryColor ?? null,
       geometry: { outer: space.designGeometry.outer, holes: space.designGeometry.holes || [] },
     })).sort((a, b) => a.id.localeCompare(b.id)),
     obstacles: (scene.obstacles || []).map(obstacle => ({ id: obstacle.obstacleId, kind: obstacle.kind, spaceId: obstacle.spaceId, geometry: obstacle.geometry, excludesFloorArea: obstacle.excludesFloorArea })).sort((a, b) => a.id.localeCompare(b.id)),

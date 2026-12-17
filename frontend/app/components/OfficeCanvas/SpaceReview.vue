@@ -18,7 +18,7 @@ import { snapPointToAxisGuides, transformContour, scalePolygonContourUniform, sc
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
-import { ZONE_TYPES } from '~/utils/sample'
+import { standardZoneType, ZONE_TYPES } from '~/utils/zoneTypes'
 import { spaceCategoryColor } from '~/utils/spatial/spaceColors'
 import {
   allocateCustomCategoryColor, clearHeightOrDefault, customDisplayCategory, displayCategoryLabel, displayCategoryOptions,
@@ -1066,9 +1066,11 @@ function category(value: string) {
   const zone = store.zones.find(item => item.id === selectedId.value)
   if (!zone) return
   if (zone.locked) { notify('已锁定，请先解锁后再修改空间用途', { type: 'warning' }); return }
-  const patch: Partial<ZoneObject> = { zoneType: value as ZoneObject['zoneType'] }
-  // 顶部用途与房间设置面板共用同一份分类：自定义展示分类保留，其余随标准用途同步，避免两处显示不一致。
-  if (!isCustomDisplayCategory(zoneDisplayCategory(zone))) patch.displayCategory = value
+  const zoneType = standardZoneType(value)
+  if (!zoneType || zoneType === zone.zoneType) return
+  const patch: Partial<ZoneObject> = { zoneType }
+  // 自定义展示分类保留，其余随标准用途同步。
+  if (!isCustomDisplayCategory(zoneDisplayCategory(zone))) patch.displayCategory = zoneType
   store.updateObject(zone.id, patch)
 }
 function startCalibration() {
@@ -1492,7 +1494,8 @@ async function applyLabelEdit() {
   if (name !== current.name) attributes.name = name
   if (zoneDisplayCategory(current) !== category) {
     attributes.displayCategory = category
-    attributes.zoneType = zoneTypeForDisplayCategory(category, current.zoneType)
+    const zoneType = zoneTypeForDisplayCategory(category, current.zoneType)
+    if (zoneType !== current.zoneType) attributes.zoneType = zoneType
     // 自定义分类持久化基色；切回内置分类时清掉旧基色，避免占用后续分配。
     attributes.displayCategoryColor = isCustomDisplayCategory(category)
       ? labelCategoryColor.value || allocateCustomCategoryColor(store.zones)

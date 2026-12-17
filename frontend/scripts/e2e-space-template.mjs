@@ -35,7 +35,7 @@ try {
     previewUrl: 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1050" height="600"><rect width="1050" height="600" fill="white"/><path d="M0 600H600V200H0Z M650 600H1050V200H850V0H650Z" fill="none" stroke="black" stroke-width="4"/></svg>').toString('base64'),
     rooms: [
       { roomId: 'TPL-A', label: '开放办公区', roomType: 'OPEN_OFFICE', geometrySource: 'cad_geometry', polygon: [[0,0],[6000,0],[6000,4000],[0,4000]] },
-      { roomId: 'TPL-L', label: 'L 形会议区', roomType: 'MEETING_ROOM', geometrySource: 'cad_geometry', polygon: [[6500,0],[10500,0],[10500,4000],[8500,4000],[8500,6000],[6500,6000]] },
+      { roomId: 'TPL-L', label: 'L 形会议区', roomType: 'BATHROOM', geometrySource: 'cad_geometry', polygon: [[6500,0],[10500,0],[10500,4000],[8500,4000],[8500,6000],[6500,6000]] },
     ],
   }
   const reviewMock = createReviewConfirmMock()
@@ -72,13 +72,21 @@ try {
     return respond(path.endsWith('/OFFICE-PROJECT-001') || path.endsWith('/canvas') ? null : [])
   })
   const state = () => page.evaluate(() => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')))
-  const labelResize = async (width) => {
+  const openSettings = async () => {
     await page.locator('.review-rooms').getByRole('button', { name: '选择空间 开放办公区', exact: true }).click()
+    if (await page.getByTestId('edit-bar').count() === 0) await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
     await page.locator('.space-label-editable').click()
-    const form = page.locator('[data-testid="label-inline"]')
-    await form.waitFor()
-    await form.getByTestId('label-width-input').fill(String(width))
+    await page.getByTestId('label-inline').waitFor()
+    return page.getByTestId('label-inline')
+  }
+  const saveSettings = async form => {
     await form.getByRole('button', { name: '保存', exact: true }).click()
+    await form.waitFor({ state: 'detached' })
+  }
+  const labelResize = async (width) => {
+    const form = await openSettings()
+    await form.getByTestId('label-width-input').fill(String(width))
+    await saveSettings(form)
   }
   const room = async () => (await state()).objects.find(room => room.id === 'TPL-A')
   const open = () => page.getByRole('button', { name: /^(生成空间模板|查看空间模板)$/ }).click()
@@ -87,6 +95,14 @@ try {
   const close = () => dialog().getByRole('button', { name: '关闭空间模板', exact: true }).click()
   await page.goto(baseUrl + '/canvas?analysisId=TEMPLATE-TEST', { waitUntil: 'networkidle' })
   await page.locator('.review-rooms').getByRole('button', { name: '选择空间 开放办公区', exact: true }).waitFor()
+  const settings = await openSettings()
+  await settings.getByTestId('label-category-trigger').click()
+  await settings.getByTestId('label-custom-category-add').click()
+  await settings.getByTestId('label-custom-category-input').fill('跨楼层协作')
+  await settings.getByTestId('label-custom-category-confirm').click()
+  await saveSettings(settings)
+  const customColor = (await room()).displayCategoryColor
+  assert.ok(customColor)
   const initial = (await state()).objects
   await open()
   await dialog().waitFor()
@@ -118,21 +134,29 @@ try {
   assert.equal(requests[0].clientChangeId, requests[1].clientChangeId, '失败重试保留幂等 ID')
   assert.equal((await state()).spaceTemplate.templateId, 'STPL-MOCK-1')
   assert.deepEqual((await state()).objects, initial)
+  assert.equal(saved[0].scene.spaces.find(space => space.spaceId === 'TPL-A').displayCategory, 'CUSTOM:跨楼层协作')
+  assert.equal(saved[0].scene.spaces.find(space => space.spaceId === 'TPL-A').displayCategoryColor, customColor)
   const downloadEvent = page.waitForEvent('download')
   await dialog().getByRole('button', { name: '导出模板 JSON', exact: true }).click()
   assert.match((await downloadEvent).suggestedFilename(), /总部一层空间模板.*json/)
   await close()
   await labelResize(5000)
+  const changedSettings = await openSettings()
+  await changedSettings.getByTestId('label-category-trigger').click()
+  await changedSettings.getByTestId('label-category-option-OPEN_OFFICE').click()
+  await saveSettings(changedSettings)
   // 「模板需更新」独立提示条已随右栏面板移除，现由模板对话框的「此模板与当前草稿不同」表达（下方断言）
   assert.equal((await room()).actualWidthMm, 5000)
   assert.equal(saved[0].scene.spaces[0].designGeometry.outer[1][0], 6000, '编辑草稿不能修改已保存模板')
   await open()
+  const templateRead = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/space-templates/STPL-MOCK-1') && response.ok())
   await dialog().getByLabel('选择已保存空间模板').selectOption('STPL-MOCK-1')
+  await templateRead
   await dialog().getByText('此模板与当前草稿不同。', { exact: false }).waitFor()
   await dialog().getByRole('button', { name: '用此模板新建布局 →', exact: true }).click()
   // 模板副本是新的未复核空间，先被门禁拦回总览，一键复核后才能进入排版
   await confirmAllReviews(page)
-  await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
+  await page.getByTestId('enter-room').click()
   await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   await page.getByTestId('apply-layout').waitFor()
@@ -141,8 +165,12 @@ try {
   assert.equal((await room()).actualWidthMm, 6000)
   assert.equal((await room()).confirmed, false)
   assert.equal((await room()).spaceTemplateId, 'STPL-MOCK-1')
+  assert.equal((await room()).displayCategory, 'CUSTOM:跨楼层协作')
+  assert.equal((await room()).displayCategoryColor, customColor)
+  assert.equal((await room()).zoneType, 'OTHER')
+  assert.equal((await state()).objects.find(room => room.id === 'TPL-L').zoneType, 'BATHROOM')
   assert.equal((await state()).objects.find(room => room.id === 'TPL-L').polygon.length, 6)
-  await page.getByRole('button', { name: '返回空间总览', exact: true }).first().click()
+  await page.getByTestId('exit-room').click()
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.equal((await room()).actualWidthMm, 5000, '使用模板可撤销恢复此前编辑')
@@ -150,7 +178,7 @@ try {
   await dialog().getByLabel('选择已保存空间模板').selectOption('STPL-MOCK-1')
   await dialog().getByRole('button', { name: '用此模板新建布局 →', exact: true }).click()
   await confirmAllReviews(page)
-  await page.getByRole('button', { name: '进入家具排版 →', exact: true }).click()
+  await page.getByTestId('enter-room').click()
   await page.getByTestId('tab-auto-layout').click()
   await page.getByTestId('functional-category-workstation').click()
   await page.getByTestId('apply-layout').waitFor()
@@ -160,7 +188,7 @@ try {
   await page.getByTestId('apply-layout').waitFor()
   assert.equal((await room()).actualWidthMm, 6000)
   assert.equal((await state()).spaceTemplate.templateId, 'STPL-MOCK-1')
-  await page.getByRole('button', { name: '返回空间总览', exact: true }).first().click()
+  await page.getByTestId('exit-room').click()
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   await labelResize(5000)
   await open()

@@ -168,6 +168,32 @@ try {
   assert.equal(await canvasFill('SET-SECOND'), customFill, '整层同一展示分类使用一致色块')
   assert.equal((await storedZone('SET-SECOND')).displayCategoryColor, customized.displayCategoryColor, '同分类房间复用同一持久化基色')
 
+  // 标准用途已为 OTHER 时，改展示分类保留同一份已确认排版与复核凭据。
+  await page.evaluate(() => {
+    const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = office.zones.find(item => item.id === 'SET-RECT')
+    zone.reviewConfirmation = { status: 'CONFIRMED', confirmSource: 'MANUAL', confirmedCanvasRevision: office.canvasRevision }
+    office.addObject({
+      id: 'CONFIRMED-SET-DESK', kind: 'furniture', zoneId: zone.id, x: zone.x + 1000, y: zone.y + 1000,
+      w: 1200, h: 600, rotation: 0, label: '办公桌', furnitureTemplateId: 'desk-straight', layoutConfirmed: true,
+    })
+  })
+  const beforeDisplayEdit = await storedZone('SET-RECT')
+  assert.equal((await storedZone('CONFIRMED-SET-DESK')).layoutConfirmed, true)
+  await openPanel('开放办公区')
+  await form.getByTestId('label-category-trigger').click()
+  await form.getByTestId('label-custom-category-add').click()
+  await form.getByTestId('label-custom-category-input').fill('安静工作区')
+  await form.getByTestId('label-custom-category-confirm').click()
+  await save()
+  await form.waitFor({ state: 'detached' })
+  const displayEdited = await storedZone('SET-RECT')
+  assert.equal(displayEdited.displayCategory, 'CUSTOM:安静工作区')
+  assert.equal(displayEdited.zoneType, 'OTHER')
+  assert.deepEqual(displayEdited.polygon, beforeDisplayEdit.polygon)
+  assert.deepEqual(displayEdited.reviewConfirmation, beforeDisplayEdit.reviewConfirmation, '只改展示分类保留复核凭据')
+  assert.equal((await storedZone('CONFIRMED-SET-DESK')).layoutConfirmed, true, '只改展示分类保留已确认排版')
+
   // 三档窗口：面板不被画布边缘裁切（真实鼠标打开，非设值）
   for (const width of [768, 1024, 1600]) {
     await page.setViewportSize({ width, height: 900 })
@@ -187,6 +213,15 @@ try {
   assert.match(await form.locator('.label-inline-hint').innerText(), /异形空间/, '异形空间给出参考值说明')
   assert.equal(await form.getByTestId('label-height-input').isDisabled(), false, '异形空间仍可填写净高度')
   await cancel()
+
+  await openPanel('L 形会议区')
+  await pickCategory('BATHROOM')
+  await save()
+  await form.waitFor({ state: 'detached' })
+  const standardUse = page.getByTestId('canvas-space-category')
+  assert.equal(await standardUse.inputValue(), 'BATHROOM')
+  assert.equal(await standardUse.locator('option:checked').innerText(), '卫生洁具')
+  assert.equal((await storedZone('SET-L')).zoneType, 'BATHROOM')
 
   // 未校准：尺寸禁用且不把源单位当毫米
   await page.goto(baseUrl + '/canvas?analysisId=SETTINGS-UNC', { waitUntil: 'networkidle' })

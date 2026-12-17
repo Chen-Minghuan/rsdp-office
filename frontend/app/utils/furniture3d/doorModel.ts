@@ -5,7 +5,7 @@ import type { WhiteModelDoor } from '~/utils/whiteModel'
 export function buildDoorModel(door: WhiteModelDoor): THREE.Group {
   const group = new THREE.Group()
   const { widthMm: width, heightMm: height, opensTo } = door
-  const frame = Math.min(55, width / 8), depth = door.wallThicknessMm + 24
+  const frame = Math.min(55, width / 8, height / 8), depth = door.wallThicknessMm + 24
   const trim = new THREE.MeshStandardMaterial({ color: 0xe5dfd3, roughness: 0.6 })
   const wood = new THREE.MeshStandardMaterial({ color: 0xbb8d5c, roughness: 0.48 })
   const panel = new THREE.MeshStandardMaterial({ color: 0xcda77b, roughness: 0.55 })
@@ -22,12 +22,16 @@ export function buildDoorModel(door: WhiteModelDoor): THREE.Group {
   for (const x of [frame / 2, width - frame / 2]) add(group, frame, height, depth, x, height / 2, 0, trim, 'frame')
   add(group, width - 2 * frame, frame, depth, width / 2, height - frame / 2, 0, trim, 'frame')
   // 门套压边在墙两面，底部不加横框，门洞直接通到地面。
+  const trimHeight = Math.min(height + 13, door.wallHeightMm)
+  const headerTrimHeight = Math.min(frame + 13, trimHeight)
+  const headerTrimCenter = Math.min(height - frame / 2, trimHeight - headerTrimHeight / 2)
   for (const z of [-depth / 2, depth / 2]) {
-    for (const x of [frame / 2, width - frame / 2]) add(group, frame + 26, height + 13, 12, x, (height + 13) / 2, z, trim, 'trim')
-    add(group, width + 26, frame + 13, 12, width / 2, height - frame / 2, z, trim, 'trim')
+    for (const x of [frame / 2, width - frame / 2]) add(group, frame + 26, trimHeight, 12, x, trimHeight / 2, z, trim, 'trim')
+    add(group, width + 26, headerTrimHeight, 12, width / 2, headerTrimCenter, z, trim, 'trim')
   }
-  const leaf = new THREE.Group(), leafWidth = width - 2 * frame - 6, leafHeight = height - frame - 12, thickness = 42
-  leaf.position.set(frame + 3, 6, opensTo * (thickness / 2 + 2))
+  const leafInset = Math.min(6, height / 8)
+  const leaf = new THREE.Group(), leafWidth = width - 2 * frame - 6, leafHeight = height - frame - leafInset * 2, thickness = 42
+  leaf.position.set(frame + 3, leafInset, opensTo * (thickness / 2 + 2))
   leaf.rotation.y = -opensTo * Math.PI / 2
   leaf.userData.doorPart = 'leaf'
   group.add(leaf)
@@ -38,12 +42,15 @@ export function buildDoorModel(door: WhiteModelDoor): THREE.Group {
       add(leaf, leafWidth * 0.76, h!, 5, leafWidth / 2, y!, sign * (thickness / 2 + 1), panel, 'panel')
     }
     const handleX = leafWidth * 0.88, handleY = Math.min(1000, leafHeight * 0.52)
-    add(leaf, 30, 150, 8, handleX, handleY, sign * (thickness / 2 + 6), metal, 'lock')
-    add(leaf, 16, 16, 38, handleX, handleY + 28, sign * (thickness / 2 + 20), metal, 'handle')
-    add(leaf, Math.min(110, leafWidth * 0.2), 16, 16, handleX - Math.min(45, leafWidth * 0.08), handleY + 28, sign * (thickness / 2 + 39), metal, 'handle')
+    const lockHeight = Math.min(150, leafHeight * 0.3)
+    const handleHeight = Math.min(16, leafHeight * 0.08)
+    const gripY = handleY + Math.min(28, leafHeight * 0.1)
+    add(leaf, 30, lockHeight, 8, handleX, handleY, sign * (thickness / 2 + 6), metal, 'lock')
+    add(leaf, 16, handleHeight, 38, handleX, gripY, sign * (thickness / 2 + 20), metal, 'handle')
+    add(leaf, Math.min(110, leafWidth * 0.2), handleHeight, 16, handleX - Math.min(45, leafWidth * 0.08), gripY, sign * (thickness / 2 + 39), metal, 'handle')
   }
   for (const fraction of [0.15, 0.5, 0.85]) {
-    const hinge = new THREE.Mesh(new THREE.CylinderGeometry(9, 9, 100, 12), metal)
+    const hinge = new THREE.Mesh(new THREE.CylinderGeometry(9, 9, Math.min(100, height * 0.3), 12), metal)
     hinge.position.set(frame + 3, height * fraction, opensTo * (thickness / 2 + 2))
     hinge.castShadow = true
     hinge.userData.doorPart = 'hinge'

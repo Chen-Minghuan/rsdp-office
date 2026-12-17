@@ -15,8 +15,9 @@ const manualLayoutGeometry = await moduleUrl('../app/utils/manualLayoutGeometry.
 const meetingCatalog = await moduleUrl('../app/utils/meetingFurnitureCatalog.ts')
 const manualFurniture = await moduleUrl('../app/utils/manualFurniture.ts', { '~/utils/manualLayoutGeometry': manualLayoutGeometry, './meetingFurnitureCatalog': meetingCatalog })
 const workstationSeating = await moduleUrl('../app/utils/furniture3d/workstationSeating.ts', { '~/utils/manualFurniture': manualFurniture })
+const zoneTypes = await moduleUrl('../app/utils/zoneTypes.ts')
 const spaceColors = await moduleUrl('../app/utils/spatial/spaceColors.ts')
-const spaceCategories = await moduleUrl('../app/utils/spatial/spaceCategories.ts', { './spaceColors.ts': spaceColors })
+const spaceCategories = await moduleUrl('../app/utils/spatial/spaceCategories.ts', { './spaceColors.ts': spaceColors, '../zoneTypes.ts': zoneTypes })
 const white = await import(await moduleUrl('../app/utils/whiteModel.ts', { '~/utils/spatial/obstacles': obstacles, '~/utils/manualFurniture': manualFurniture, '~/utils/furniture3d/workstationSeating': workstationSeating, '~/utils/spatial/spaceCategories': spaceCategories }))
 const { buildWhiteModelScene, furnitureHeightMm, obstacleVolumeStyle, facilityKindLabel } = white
 
@@ -114,6 +115,23 @@ for (const [index, item] of doorCases.entries()) {
   assert.equal(doorScene.volumes.length, 0, '立体门不重复叠加原蓝色净空块')
   assert.equal(JSON.stringify(obstacle), before, '门洞仅派生渲染，不改净空及排版约束')
 }
+// 同一净高限制独立门洞、门扇、窗洞及窗模型使用的高度。
+const shortWallObstacles = [
+  windowLineObstacle(doorZone.id, { x: 1000, y: 0 }, { x: 2200, y: 0 }, 'LOW-WINDOW'),
+  doorOpeningOnWall({ ...doorZone, polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]] }, { x: 2600, y: 0 }, { x: 3500, y: 0 }, 'LOW-OPENING'),
+  doorClearanceObstacle(doorZone.id, { x: 3800, y: 0 }, { x: 4700, y: -900 }, 'LOW-DOOR'),
+]
+const lowRoom = buildWhiteModelScene({ ...doorZone, clearHeightMm: 1950, obstacles: shortWallObstacles }, [])
+assert.deepEqual(lowRoom.walls[0].openings.map(({ bottomMm, topMm }) => [bottomMm, topMm]), [[900, 1950], [0, 1950], [0, 1950]])
+assert.equal(lowRoom.windows[0].heightMm, 1050)
+assert.equal(lowRoom.doors[0].heightMm, 1950)
+assert.equal(lowRoom.doors[0].wallHeightMm, 1950)
+for (const clearHeightMm of [900, 850]) {
+  const room = buildWhiteModelScene({ ...doorZone, clearHeightMm, obstacles: shortWallObstacles }, [])
+  assert.equal(room.windows.length, 0, '净高低于或等于窗台时省略窗和窗洞')
+  assert.deepEqual(room.walls[0].openings.map(({ bottomMm, topMm }) => [bottomMm, topMm]), [[0, clearHeightMm], [0, clearHeightMm]])
+}
+
 const freeDoor = doorClearanceObstacle(doorZone.id, { x: 2200, y: -1600 }, { x: 3100, y: -2500 }, 'FREE')
 const freeDoorScene = buildWhiteModelScene({ ...doorZone, obstacles: [freeDoor] }, [])
 assert.equal(freeDoorScene.doors.length, 0, '离墙净空不在远处墙面生成虚构门洞')

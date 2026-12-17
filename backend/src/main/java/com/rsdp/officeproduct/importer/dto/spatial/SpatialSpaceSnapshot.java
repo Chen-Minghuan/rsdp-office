@@ -1,5 +1,6 @@
 package com.rsdp.officeproduct.importer.dto.spatial;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Data;
 
 import java.math.BigDecimal;
@@ -22,6 +23,10 @@ public class SpatialSpaceSnapshot {
     private String parentSpaceId;
     private String name;
     private String category;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String displayCategory;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String displayCategoryColor;
     private Boolean includedInDesign;
     private String exclusionReason;
     private String boundaryBasis;

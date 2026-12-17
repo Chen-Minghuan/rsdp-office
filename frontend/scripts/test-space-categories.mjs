@@ -8,8 +8,9 @@ async function moduleUrl(path, dependencies = {}) {
   for (const [alias, url] of Object.entries(dependencies)) source = source.replaceAll(`'${alias}'`, `'${url}'`)
   return 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
 }
+const zoneTypes = await moduleUrl('../app/utils/zoneTypes.ts')
 const colorsUrl = await moduleUrl('../app/utils/spatial/spaceColors.ts')
-const categories = await import(await moduleUrl('../app/utils/spatial/spaceCategories.ts', { './spaceColors.ts': colorsUrl }))
+const categories = await import(await moduleUrl('../app/utils/spatial/spaceCategories.ts', { './spaceColors.ts': colorsUrl, '../zoneTypes.ts': zoneTypes }))
 const colors = await import(colorsUrl)
 const {
   SPACE_DISPLAY_CATEGORIES, displayCategoryLabel, displayCategoryOptions, customDisplayCategory,
@@ -29,6 +30,11 @@ assert.equal(legacy.displayCategory, undefined, '读取回退不修改原对象'
 assert.equal(displayCategoryLabel('MEETING_ROOM'), '会议')
 assert.equal(displayCategoryLabel('TRAINING_ROOM'), '培训室', '历史分类保留既有文案')
 assert.equal(displayCategoryLabel(customDisplayCategory(' 贵宾接待 ')), '贵宾接待', '自定义分类名去首尾空白')
+
+const { ZONE_TYPES, standardZoneType } = await import(zoneTypes)
+assert.deepEqual(ZONE_TYPES.find(([value]) => value === 'BATHROOM'), ['BATHROOM', '卫生洁具'])
+assert.equal(standardZoneType('BATHROOM'), 'BATHROOM')
+assert.equal(standardZoneType('CUSTOM:贵宾接待'), undefined)
 
 // 单向同步：展示分类 → 标准用途
 assert.equal(zoneTypeForDisplayCategory('MEETING_ROOM', 'OPEN_OFFICE'), 'MEETING_ROOM')

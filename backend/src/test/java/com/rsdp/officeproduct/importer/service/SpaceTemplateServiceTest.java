@@ -1,6 +1,7 @@
 package com.rsdp.officeproduct.importer.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.dto.request.SpaceTemplateCreateRequest;
 import com.rsdp.officeproduct.importer.dto.spatial.*;
@@ -87,6 +88,22 @@ class SpaceTemplateServiceTest {
         assertThrows(BusinessException.class,()->service.create("P",outside));
         assertThrows(BusinessException.class,()->service.list("../P"));
     }
+    @Test void displayCategoryAndColorSurviveTemplateCreateAndRead() throws Exception {
+        ObjectNode payload = json.valueToTree(request());
+        var room = (ObjectNode) payload.at("/scene/spaces/0");
+        room.put("category", "OTHER").put("displayCategory", "CUSTOM:贵宾接待").put("displayCategoryColor", "#B26A37");
+        var created = service.create("P", json.treeToValue(payload, SpaceTemplateCreateRequest.class));
+        when(mapper.get("P", created.getTemplateId())).thenReturn(saved.get());
+
+        var storedRoom = json.readTree(saved.get().getSceneJson()).at("/spaces/0");
+        assertEquals("CUSTOM:贵宾接待", storedRoom.path("displayCategory").asText());
+        assertEquals("#B26A37", storedRoom.path("displayCategoryColor").asText());
+        var read = service.get("P", created.getTemplateId()).getScene().getSpaces().get(0);
+        assertEquals("OTHER", read.getCategory());
+        assertEquals("CUSTOM:贵宾接待", read.getDisplayCategory());
+        assertEquals("#B26A37", read.getDisplayCategoryColor());
+    }
+
     @Test void readsAreScopedToTheProjectAndListDoesNotNeedScenePayload() {
         var response=service.create("P",request());
         when(mapper.get("P",response.getTemplateId())).thenReturn(saved.get());

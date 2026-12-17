@@ -90,7 +90,7 @@ public final class RenderSceneGuide {
         for(var wall:walls) {
             boolean cutaway=wall.center().x+wall.center().y>cutawayDepth;
             var openings=wall.openings().stream().sorted(Comparator.comparingDouble(RenderArchitecturalOpenings.Opening::startMm)).toList();
-            double cursor=0,fullHeight=cutaway?120:wallHeight;
+            double cursor=0,fullHeight=cutaway?Math.min(120,wallHeight):wallHeight;
             for(var opening:openings) {
                 wallRange(g,wall,cursor,opening.startMm(),0,fullHeight,tilt,cutaway);
                 if(!cutaway) {

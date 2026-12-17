@@ -38,45 +38,54 @@ public final class RenderArchitecturalOpenings {
             Point2D.Double pa=new Point2D.Double(a.get(0).asDouble(),a.get(1).asDouble()),pb=new Point2D.Double(b.get(0).asDouble(),b.get(1).asDouble());
             if(pa.distance(pb)>=1) walls.add(new Wall(walls.size(),pa,pb,pa.distance(pb),new ArrayList<>()));
         }
+        double wallHeight = wallHeightMm(scene);
         ArrayNode unresolved=JsonNodeFactory.instance.arrayNode();
         for(JsonNode obstacle:scene.path("zone").path("obstacles")) {
             String kind=obstacle.path("kind").asText(),id=obstacle.path("obstacleId").asText();
             if(!"WINDOW".equals(kind) && !"DOOR_CLEARANCE".equals(kind) && !"DOOR_OPENING".equals(kind)) continue;
-            boolean resolved="WINDOW".equals(kind)?window(walls,obstacle,id):"DOOR_OPENING".equals(kind)?doorOpening(walls,obstacle,id):door(walls,obstacle,id);
+            boolean resolved="WINDOW".equals(kind)?window(walls,obstacle,id,wallHeight):"DOOR_OPENING".equals(kind)?doorOpening(walls,obstacle,id,wallHeight):door(walls,obstacle,id,wallHeight);
             if(!resolved) unresolved.add(id);
         }
         ArrayNode manifest=JsonNodeFactory.instance.arrayNode();
         for(Wall wall:walls) for(Opening opening:wall.openings()) {
             manifest.addObject().put("obstacleId",opening.obstacleId()).put("kind",opening.kind()).put("wallIndex",wall.index())
                 .put("startMm",Math.round(opening.startMm())).put("endMm",Math.round(opening.endMm())).put("widthMm",Math.round(opening.endMm()-opening.startMm()))
-                .put("bottomMm",Math.round(opening.bottomMm())).put("topMm",Math.round(opening.topMm())).put("heightSource","ESTIMATED").put("geometrySource","MANUAL");
+                .put("bottomMm",opening.bottomMm()).put("topMm",opening.topMm()).put("heightSource","ESTIMATED").put("geometrySource","MANUAL");
         }
-        return new Result(walls,manifest,unresolved,wallHeightMm(scene));
+        return new Result(walls,manifest,unresolved,wallHeight);
     }
 
-    private static boolean window(List<Wall> walls,JsonNode obstacle,String id) {
+    private static boolean window(List<Wall> walls,JsonNode obstacle,String id,double wallHeight) {
         List<Point2D.Double> line=OfficeOpeningGeometry.wallLine(obstacle.path("geometry").path("outer"));if(line.isEmpty()) return false;
         Choice choice=choices(walls,line,"WINDOW").stream().min(Comparator.comparingDouble(Choice::distance)).orElse(null);
         if(choice==null) return false;
         double start=Math.max(.1,choice.start()),end=Math.min(choice.wall().length()-.1,choice.end());if(end-start<10) return false;
-        choice.wall().openings().add(new Opening(id,"WINDOW",start,end,WINDOW_BASE_MM,WINDOW_BASE_MM+WINDOW_HEIGHT_MM));return true;
+        return addOpening(choice.wall(), id, "WINDOW", start, end, WINDOW_BASE_MM, WINDOW_HEIGHT_MM, wallHeight);
     }
 
-    private static boolean doorOpening(List<Wall> walls,JsonNode obstacle,String id) {
+    private static boolean doorOpening(List<Wall> walls,JsonNode obstacle,String id,double wallHeight) {
         List<Point2D.Double> line=OfficeOpeningGeometry.wallLine(obstacle.path("geometry").path("outer"));if(line.isEmpty()) return false;
         Choice choice=choices(walls,line,"DOOR_OPENING").stream().min(Comparator.comparingDouble(Choice::distance)).orElse(null);
         if(choice==null) return false;
-        choice.wall().openings().add(new Opening(id,"DOOR_OPENING",choice.start(),choice.end(),0,DOOR_HEIGHT_MM));return true;
+        return addOpening(choice.wall(), id, "DOOR_OPENING", choice.start(), choice.end(), 0, DOOR_HEIGHT_MM, wallHeight);
     }
 
-    private static boolean door(List<Wall> walls,JsonNode obstacle,String id) {
+    private static boolean door(List<Wall> walls,JsonNode obstacle,String id,double wallHeight) {
         List<Point2D.Double> ring=points(obstacle.path("geometry").path("outer"));if(ring.size()<5) return false;
         Point2D.Double hinge=ring.get(0);List<Point2D.Double> ends=List.of(ring.get(1),ring.get(ring.size()-1));
         List<Choice> choices=new ArrayList<>();
         for(Point2D.Double end:ends) choices.addAll(choices(walls,List.of(hinge,end),"DOOR_CLEARANCE"));
         Choice choice=choices.stream().min(Comparator.comparingDouble(Choice::distance)).orElse(null);
         if(choice==null) return false;
-        choice.wall().openings().add(new Opening(id,"DOOR_CLEARANCE",choice.start(),choice.end(),0,DOOR_HEIGHT_MM));return true;
+        return addOpening(choice.wall(), id, "DOOR_CLEARANCE", choice.start(), choice.end(), 0, DOOR_HEIGHT_MM, wallHeight);
+    }
+
+    private static boolean addOpening(Wall wall, String id, String kind, double start, double end,
+                                      double bottom, double estimatedHeight, double wallHeight) {
+        double top = Math.min(wallHeight, bottom + estimatedHeight);
+        if (top <= bottom) return false;
+        wall.openings().add(new Opening(id, kind, start, end, bottom, top));
+        return true;
     }
 
     private static List<Choice> choices(List<Wall> walls,List<Point2D.Double> line,String kind) {
