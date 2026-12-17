@@ -20,7 +20,7 @@ import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import { doorClearanceObstacle, lineOnZoneWall, obstacleLabel, rectangleObstacle, windowOnWall } from '~/utils/spatial/obstacles'
 import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
-import { facilityLabel } from '~/utils/spatial/facilities'
+import { FIRE_FACILITY_DEFAULT_CLEARANCE_MM, facilityLabel, fixedFacilityRingMm, isFixedIconFacility, snapPointToNearestZoneWall } from '~/utils/spatial/facilities'
 import { uid } from '~/utils/helpers'
 import { ZONE_TYPES } from '~/utils/sample'
 import type { SketchShapeKind } from '~/utils/spatial/geometry'
@@ -149,13 +149,24 @@ const annotationDrag = ref<{ zoneId: string; start: { x: number; y: number }; cu
 const annotationPolyPoints = ref<Array<{ x: number; y: number }>>([])
 const isAnnotationTool = computed(() => tool.value.startsWith('constraints-') || tool.value.startsWith('region-') || tool.value.startsWith('facility-'))
 const activeConstraintKind = computed<SpatialObstacleKind>(() => tool.value.startsWith('constraints-') ? tool.value.slice('constraints-'.length) as SpatialObstacleKind : 'NO_PLACEMENT')
-const activeFacilityKind = computed<SpatialFacilityKind>(() => (tool.value.startsWith('facility-') ? tool.value.slice('facility-'.length) : 'POWER_OUTLET') as SpatialFacilityKind)
+const activeFacilityKind = computed<SpatialFacilityKind>(() => {
+  if (!tool.value.startsWith('facility-')) return 'POWER_OUTLET'
+  return tool.value.slice('facility-'.length).split(':')[0] as SpatialFacilityKind
+})
+const activeFacilitySubKind = computed<'floor' | 'wall' | undefined>(() => {
+  if (!tool.value.startsWith('facility-')) return undefined
+  const sub = tool.value.slice('facility-'.length).split(':')[1]
+  return sub === 'floor' || sub === 'wall' ? sub : undefined
+})
 const annotationFacilityColors: Record<SpatialFacilityKind, string> = {
-  FIRE_FACILITY: '#dc2626',
+  FIRE_FACILITY: '#e5534b',
   ELECTRICAL_BOX: '#d97706',
   SKIRTING: '#7c3aed',
   POWER_OUTLET: '#2563eb',
   DATA_OUTLET: '#0891b2',
+  LIGHTING_POINT: '#d97706',
+  PLUMBING: '#0284c7',
+  ACCESS_PANEL: '#64748b',
 }
 const obstacleDraftPreview = computed(() => {
   if (!annotationDrag.value || !tool.value.startsWith('constraints-')) return null
@@ -190,9 +201,10 @@ const annotationBarHint = computed(() => {
   if (tool.value.startsWith('constraints-')) return `在「${selected.value?.name || '当前空间'}」底图上拖出「${obstacleLabel(activeConstraintKind.value)}」，Esc 取消。`
   if (tool.value.startsWith('facility-')) {
     const kind = activeFacilityKind.value
-    return kind === 'SKIRTING'
-      ? `沿「${selected.value?.name || '当前空间'}」墙边拖出踢脚线，自动贴墙，Esc 取消。`
-      : `在「${selected.value?.name || '当前空间'}」内拖出「${facilityLabel(kind)}」标记，Esc 取消。`
+    const label = facilityLabel(kind, activeFacilitySubKind.value)
+    if (kind === 'SKIRTING') return `沿「${selected.value?.name || '当前空间'}」墙边拖出踢脚线，自动贴墙，Esc 取消。`
+    if (isFixedIconFacility(kind)) return `在「${selected.value?.name || '当前空间'}」内点击放置「${label}」，Esc 取消。`
+    return `在「${selected.value?.name || '当前空间'}」内拖出「${label}」标记，Esc 取消。`
   }
   return ''
 })
@@ -227,7 +239,7 @@ function toggleAnnotationPopover(kind: AnnotationPopoverKind) {
   if (!calibrated.value) { notify('请先完成尺寸校准后再进行标注', { type: 'warning' }); return }
   openAnnotationPopover.value = openAnnotationPopover.value === kind ? null : kind
 }
-function startAnnotationConstraint(kind: 'COLUMN' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
+function startAnnotationConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
   if (readOnly.value || !selected.value || !calibrated.value) return
   cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
   drag.value = null; annotationDrag.value = null; annotationPolyPoints.value = []
@@ -243,13 +255,19 @@ function startAnnotationRegion(shape: 'rect' | 'ellipse' | 'poly') {
   openAnnotationPopover.value = null
   tool.value = 'region-' + shape
 }
-function startAnnotationFacility(kind: SpatialFacilityKind) {
+const showCeilingHeightDialog = ref(false)
+function openCeilingHeight() {
+  if (readOnly.value || !selected.value) return
+  openAnnotationPopover.value = null
+  showCeilingHeightDialog.value = true
+}
+function startAnnotationFacility(kind: SpatialFacilityKind, subKind?: 'floor' | 'wall') {
   if (readOnly.value || !selected.value || !calibrated.value) return
   cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
   drag.value = null; annotationDrag.value = null; annotationPolyPoints.value = []
   openSketchPopover.value = false
   openAnnotationPopover.value = null
-  tool.value = 'facility-' + kind
+  tool.value = subKind ? `facility-${kind}:${subKind}` : `facility-${kind}`
 }
 function commitAnnotationPolyRegion() {
   const zone = selected.value
@@ -971,6 +989,30 @@ function pointerDown(point: { x: number; y: number }) {
     if (tool.value === 'region-poly') {
       const prev = annotationPolyPoints.value.at(-1)
       if (!prev || Math.hypot(point.x - prev.x, point.y - prev.y) * camera.value.zoom > 3) annotationPolyPoints.value.push(point)
+    } else if (tool.value.startsWith('facility-') && isFixedIconFacility(activeFacilityKind.value)) {
+      const zone = selected.value
+      const kind = activeFacilityKind.value
+      const subKind = activeFacilitySubKind.value
+      let centerMm = { x: point.x, y: point.y }
+      if (kind === 'POWER_OUTLET' && subKind === 'wall') {
+        const snapped = snapPointToNearestZoneWall(zone, { x: point.x, y: calibrated.value ? -point.y : point.y })
+        centerMm = { x: snapped.x, y: calibrated.value ? -snapped.y : snapped.y }
+      }
+      const facility: SpatialFacility = {
+        facilityId: uid('fa'),
+        kind,
+        subKind: kind === 'POWER_OUTLET' ? (subKind || 'floor') : undefined,
+        spaceId: zone.id,
+        shape: 'polygon',
+        pointsMm: fixedFacilityRingMm(centerMm, kind),
+        clearanceMm: kind === 'FIRE_FACILITY' ? FIRE_FACILITY_DEFAULT_CLEARANCE_MM : undefined,
+        visible: true,
+        source: 'MANUAL',
+      }
+      const problem = store.saveZoneFacility(zone.id, facility)
+      if (problem) { notify(problem, { type: 'error' }); return }
+      cancelAnnotationTool()
+      notify(facilityLabel(kind, facility.subKind) + '已保存，可在进入房间后拖动调整', { type: 'success' })
     } else {
       annotationDrag.value = { zoneId: selected.value.id, start: point, current: point }
     }
@@ -1538,7 +1580,7 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
               <OfficeCanvasSpaceAnnotationPopovers v-if="openAnnotationPopover === 'constraints'" open-popover="constraints" :zone="selected" :read-only="readOnly" :allow-channel-placement="false" @close="openAnnotationPopover = null" @start-constraint="startAnnotationConstraint" />
             </template>
             <template #popover-facilities>
-              <OfficeCanvasSpaceAnnotationPopovers v-if="openAnnotationPopover === 'facilities'" open-popover="facilities" :zone="selected" :read-only="readOnly" :allow-channel-placement="false" @close="openAnnotationPopover = null" @start-facility="startAnnotationFacility" />
+              <OfficeCanvasSpaceAnnotationPopovers v-if="openAnnotationPopover === 'facilities'" open-popover="facilities" :zone="selected" :read-only="readOnly" :allow-channel-placement="false" @close="openAnnotationPopover = null" @start-facility="startAnnotationFacility" @open-ceiling-height="openCeilingHeight" />
             </template>
             <template #popover-channels>
               <OfficeCanvasSpaceAnnotationPopovers v-if="openAnnotationPopover === 'channels'" open-popover="channels" :zone="selected" :read-only="readOnly" :allow-channel-placement="false" @close="openAnnotationPopover = null" />
@@ -1756,5 +1798,6 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
         </div>
       </div>
     </div>
+    <OfficeCanvasCeilingHeightDialog :open="showCeilingHeightDialog" :zone="selected" @close="showCeilingHeightDialog = false" />
   </div>
 </template>

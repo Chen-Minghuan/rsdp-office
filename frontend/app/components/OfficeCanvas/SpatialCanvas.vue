@@ -193,7 +193,7 @@ function geometryPath(geometry: SpatialGeometry): string {
   }).join(' ') + 'Z').join(' ')
 }
 function obstacleColor(kind: SpatialObstacleKind) {
-  return kind === 'DOOR_CLEARANCE' ? '#2586a0' : kind === 'NO_PLACEMENT' ? '#b07b38' : kind === 'WINDOW' ? '#4a7fbf' : '#b44f45'
+  return kind === 'DOOR_CLEARANCE' ? '#2586a0' : kind === 'DOOR_OPENING' ? '#b4653d' : kind === 'NO_PLACEMENT' ? '#b07b38' : kind === 'WINDOW' ? '#4a7fbf' : '#b44f45'
 }
 function obstacleSize(geometry: SpatialGeometry, kind?: SpatialObstacleKind) {
   if (kind === 'WINDOW') {
@@ -221,11 +221,14 @@ function originalPath(geometry: SpatialGeometry) {
 }
 const isAnnotationDrawingTool = computed(() => props.tool.startsWith('constraints-') || props.tool.startsWith('region-') || props.tool.startsWith('facility-'))
 const facilityColors: Record<SpatialFacilityKind, string> = {
-  FIRE_FACILITY: '#dc2626',
+  FIRE_FACILITY: '#e5534b',
   ELECTRICAL_BOX: '#d97706',
   SKIRTING: '#7c3aed',
   POWER_OUTLET: '#2563eb',
   DATA_OUTLET: '#0891b2',
+  LIGHTING_POINT: '#d97706',
+  PLUMBING: '#0284c7',
+  ACCESS_PANEL: '#64748b',
 }
 function worldPointsPath(points: Array<[number, number]>, close = true): string {
   if (!points.length) return ''
@@ -443,7 +446,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-for="facility in facilitiesForZone(zone)" :key="'fa-' + facility.facilityId">
             <template v-if="facility.visible !== false">
-              <path v-if="facility.shape === 'polygon' && facility.pointsMm.length >= 3" :d="worldPointsPath(facility.pointsMm)" :fill="facilityColors[facility.kind]" fill-opacity="0.2" :stroke="facilityColors[facility.kind]" stroke-width="1.8" />
+              <path v-if="facility.shape === 'polygon' && facility.pointsMm.length >= 3" :d="worldPointsPath(facility.pointsMm)" :fill="facilityColors[facility.kind]" :fill-opacity="facility.kind === 'FIRE_FACILITY' ? 0.85 : 0.2" :stroke="facilityColors[facility.kind]" stroke-width="1.8" />
               <path v-else-if="facility.shape === 'polyline' && facility.pointsMm.length >= 2" :d="worldPointsPath(facility.pointsMm, false)" fill="none" :stroke="facilityColors[facility.kind]" stroke-width="3" stroke-linecap="round" />
               <path v-else-if="facility.shape === 'point' && facility.pointsMm.length >= 1" :d="worldPointsPath(facilityPointWorldRing(facility.pointsMm[0]!, facility.sizeMm))" :fill="facilityColors[facility.kind]" fill-opacity="0.24" :stroke="facilityColors[facility.kind]" stroke-width="1.8" />
             </template>

@@ -14,12 +14,12 @@ import { deleteReferenceSelection, mixedPlacementProblem, referenceFurniture, ro
 import { catalogSelectionSlots, hasSelectedProduct, slotItemBadge } from '~/utils/catalogSelection'
 import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
 import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, canvasWorldToScreen, canvasMirrorAxisForView, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
-import { rectangleObstacle, moveObstacle, moveDoorOnWall, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, doorOnWall, resizeDoorClearance, rotateDoorClearance, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
+import { rectangleObstacle, moveObstacle, moveDoorOnWall, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, doorOnWall, resizeDoorClearance, rotateDoorClearance, mirrorDoorClearance, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import { snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
 import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionRing, layoutRegionControlRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionEllipse, toggleLayoutRegionShape, layoutRegionColor, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
-import { facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, isOutletKind, scaleOutletRectMm } from '~/utils/spatial/facilities'
+import { FIRE_FACILITY_DEFAULT_CLEARANCE_MM, facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, isOutletKind, scaleOutletRectMm, resizeFacilityRectMm, isFixedIconFacility, fixedFacilityRingMm, facilityWallGuides, snapPointToNearestZoneWall, facilityLayoutHints } from '~/utils/spatial/facilities'
 import type { LayoutChannel, LayoutExclusion, LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { LayoutBlocker } from '~/utils/layoutConstraints'
 import { channelRects, channelOffsetRange, channelTravelSpan, channelTravelDeltaRange, shiftChannelTravel, clampChannelTravelEndpoint, channelPlacementAt, duplicateChannelPlacement, CHANNEL_WIDTH_HINT_MM } from '~/utils/layoutChannels'
@@ -134,9 +134,11 @@ const operationStatus = computed(() => {
   if (tool.value === 'region-rect' || tool.value === 'region-ellipse') return ''
   if (tool.value === 'region-poly') return sketchPoints.value.length ? `已选 ${sketchPoints.value.length} 点 · Enter/双击完成` : '逐点绘制泡泡图，Enter 或双击完成，Esc 取消'
   if (isFacilityTool.value) {
-    const shape = facilityShape(facilityToolKind.value)
-    if (shape === 'polyline') return `沿墙拖出${facilityLabel(facilityToolKind.value)}，自动贴墙，Esc 取消`
-    return `拖出${facilityLabel(facilityToolKind.value)}占地矩形，Esc 取消`
+    const kind = facilityToolKind.value
+    const label = facilityLabel(kind, facilityToolSubKind.value)
+    if (kind === 'SKIRTING') return `沿墙拖出${label}，自动贴墙，Esc 取消`
+    if (isFixedIconFacility(kind)) return `点击画布放置${label}，Esc 取消`
+    return `拖出${label}占地矩形，Esc 取消`
   }
   const map: Record<string, string> = {
     pan: '按住并拖动画布，也可以使用滚轮缩放',
@@ -172,7 +174,15 @@ const selectedConstraintArea = computed(() => displayedDesignObstacles.value.fin
 // GEOM-016 布置区 / GEOM-018 设施标注：工具状态与画布数据
 const isRegionTool = computed(() => tool.value === 'region-rect' || tool.value === 'region-ellipse' || tool.value === 'region-poly')
 const isFacilityTool = computed(() => tool.value.startsWith('facility-'))
-const facilityToolKind = computed<SpatialFacilityKind>(() => (isFacilityTool.value ? tool.value.slice('facility-'.length) : 'POWER_OUTLET') as SpatialFacilityKind)
+const facilityToolKind = computed<SpatialFacilityKind>(() => {
+  if (!isFacilityTool.value) return 'POWER_OUTLET'
+  return tool.value.slice('facility-'.length).split(':')[0] as SpatialFacilityKind
+})
+const facilityToolSubKind = computed<'floor' | 'wall' | undefined>(() => {
+  if (!isFacilityTool.value) return undefined
+  const sub = tool.value.slice('facility-'.length).split(':')[1]
+  return sub === 'floor' || sub === 'wall' ? sub : undefined
+})
 /** 逐点绘制工具：多边形布置区（踢脚线已改为复用窗的沿墙拖绘）。 */
 const sketchActive = computed(() => tool.value === 'region-poly')
 const selectedRegionIds = ref<string[]>([])
@@ -235,12 +245,26 @@ function facilityRing(facility: SpatialFacility): Array<[number, number]> | null
 function facilityClearance(facility: SpatialFacility): Array<[number, number]> | null {
   return designZone.value ? facilityClearanceRing(designZone.value, facility) : null
 }
+const hoveredFireFacilityId = ref<string | null>(null)
+function isFireFacilityRangeVisible(facility: SpatialFacility) {
+  if (facility.kind !== 'FIRE_FACILITY') return true
+  return selectedFacilityId.value === facility.facilityId
+    || hoveredFireFacilityId.value === facility.facilityId
+    || drag.value?.mode === 'furniture'
+}
+const selectedOutletWallGuides = computed(() => {
+  if (!designZone.value || !selectedFacility.value || selectedFacility.value.kind !== 'POWER_OUTLET') return []
+  return facilityWallGuides(designZone.value, selectedFacility.value)
+})
 const FACILITY_COLORS: Record<SpatialFacilityKind, string> = {
-  FIRE_FACILITY: '#c2410c',
-  ELECTRICAL_BOX: '#b45309',
+  FIRE_FACILITY: '#e5534b',
+  ELECTRICAL_BOX: '#d97706',
   SKIRTING: '#8b5a2b',
-  POWER_OUTLET: '#d97706',
-  DATA_OUTLET: '#2563eb',
+  POWER_OUTLET: '#2563eb',
+  DATA_OUTLET: '#0891b2',
+  LIGHTING_POINT: '#d97706',
+  PLUMBING: '#0284c7',
+  ACCESS_PANEL: '#64748b',
 }
 const sketchColor = computed(() => tool.value === 'region-poly' ? '#589153' : FACILITY_COLORS[facilityToolKind.value])
 /** 画布 → 世界毫米的 Y 换算（与 obstacleRing 同一约定）。 */
@@ -378,6 +402,9 @@ function obstaclePoints(area: LayoutExclusion) {
   const polygon = area.polygon || [[area.x, area.y], [area.x + area.w, area.y], [area.x + area.w, area.y + area.h], [area.x, area.y + area.h]]
   return polygon.map(([x, y]) => `${x - area.x},${y - area.y}`).join(' ')
 }
+function obstacleAreaKind(area: LayoutExclusion): SpatialObstacleKind | undefined {
+  return designZone.value?.obstacles?.find(item => item.obstacleId === area.id)?.kind
+}
 function isWindowArea(area: LayoutExclusion) {
   return area.id === 'WINDOW_DRAFT' || designZone.value?.obstacles?.some(item => item.obstacleId === area.id && item.kind === 'WINDOW')
 }
@@ -387,6 +414,23 @@ function windowAreaLine(area: LayoutExclusion) {
 function windowAreaLength(area: LayoutExclusion) {
   const line = windowAreaLine(area)
   return line.length === 2 ? Math.hypot(line[1][0] - line[0][0], line[1][1] - line[0][1]) : 0
+}
+function obstacleLabelCenter(area: LayoutExclusion): { x: number; y: number } {
+  const pts = area.polygon
+  if (!pts || pts.length < 3) return { x: area.w / 2, y: area.h / 2 }
+  let twiceArea = 0
+  let cx = 0
+  let cy = 0
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [x0, y0] = pts[j]!
+    const [x1, y1] = pts[i]!
+    const cross = x0 * y1 - x1 * y0
+    twiceArea += cross
+    cx += (x0 + x1) * cross
+    cy += (y0 + y1) * cross
+  }
+  if (Math.abs(twiceArea) < 1e-6) return { x: area.w / 2, y: area.h / 2 }
+  return { x: cx / (3 * twiceArea) - area.x, y: cy / (3 * twiceArea) - area.y }
 }
 function constraintHandles(area: LayoutExclusion) {
   const polygon = area.polygon || []
@@ -608,21 +652,6 @@ type CanvasLabel = {
 const canvasLabels = computed(() => {
   if (mode.value !== 'design' || !designZone.value) return []
   const labels: CanvasLabel[] = []
-  for (const area of displayedDesignObstacles.value) {
-    if (isWindowArea(area)) {
-      const [a, b] = windowAreaLine(area)
-      labels.push({
-        id: 'obstacle-' + area.id, obstacleId: area.id, testId: 'window-label',
-        x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, offset: { x: 0, y: -6 },
-        text: '窗', color: '#4a7fbf', size: 11, weight: 600,
-      })
-    } else {
-      labels.push({
-        id: 'obstacle-' + area.id, x: area.x, y: area.y, offset: { x: 4, y: 14 },
-        text: area.label, color: area.label === '门洞净空' ? '#2586a0' : '#b44f45', size: 11, weight: 600, align: 'start',
-      })
-    }
-  }
   for (const region of displayedRegions.value) {
     if (!region.visible) continue
     const center = ringCenter(regionCanvasRing(region))
@@ -643,7 +672,7 @@ const canvasLabels = computed(() => {
     labels.push({
       id: 'facility-' + facility.facilityId, testId: 'facility-label-' + facility.facilityId,
       x: anchor[0], y: anchor[1], offset: { x: 0, y: -12 },
-      text: facility.name || facilityLabel(facility.kind), color: FACILITY_COLORS[facility.kind], size: 10,
+      text: facility.name || facilityLabel(facility.kind, facility.subKind), color: FACILITY_COLORS[facility.kind], size: 10,
     })
   }
   for (const entry of designChannels.value) {
@@ -1110,9 +1139,46 @@ function duplicateSelection() {
   if (!result || result.startsWith('已复制')) selectCopiedFurniture(before)
 }
 
+const facilityClipboard = ref<SpatialFacility | null>(null)
+const lastCopiedKind = ref<'furniture' | 'facility' | null>(null)
+
 function copySelection() {
   if (props.readOnly || mode.value !== 'design' || !store.designZoneId || !selectedFurnitureIds.value.length) return
-  if (store.copyFurnitureSelection(selectedFurnitureIds.value, store.designZoneId)) notifyService.dismissScope(canvasNotifyScope)
+  if (store.copyFurnitureSelection(selectedFurnitureIds.value, store.designZoneId)) {
+    lastCopiedKind.value = 'furniture'
+    notifyService.dismissScope(canvasNotifyScope)
+  }
+}
+
+function copySelectedFacility() {
+  if (props.readOnly || mode.value !== 'design' || !selectedFacility.value) return
+  facilityClipboard.value = JSON.parse(JSON.stringify(selectedFacility.value)) as SpatialFacility
+  lastCopiedKind.value = 'facility'
+  report(`已复制${facilityLabel(selectedFacility.value.kind, selectedFacility.value.subKind)}，按 Ctrl+V 粘贴`, 'success')
+}
+
+function pasteFacility() {
+  if (props.readOnly || mode.value !== 'design' || !designZone.value || !facilityClipboard.value) return
+  const zone = designZone.value
+  const src = facilityClipboard.value
+  const offsets: Array<[number, number]> = [[200, -200], [-200, 200], [200, 200], [0, 0]]
+  for (const [dx, dy] of offsets) {
+    const candidate: SpatialFacility = {
+      ...JSON.parse(JSON.stringify(src)) as SpatialFacility,
+      facilityId: uid('fa'),
+      spaceId: zone.id,
+      pointsMm: src.pointsMm.map(([x, y]): [number, number] => [x + dx, y + dy]),
+    }
+    const problem = store.saveZoneFacility(zone.id, candidate)
+    if (!problem) {
+      selectedFacilityIds.value = [candidate.facilityId]
+      facilityClipboard.value = JSON.parse(JSON.stringify(candidate)) as SpatialFacility
+      lastCopiedKind.value = 'facility'
+      report(`已粘贴${facilityLabel(candidate.kind, candidate.subKind)}，可拖动或缩放调整`, 'success')
+      return
+    }
+  }
+  report('当前空间内暂无合适位置粘贴该标注', 'warning')
 }
 
 function canPasteFurniture() {
@@ -1257,6 +1323,11 @@ function onConstraintPointerDown(area: LayoutExclusion, handle: string, e: Point
   selectedRegionIds.value = []
   selectedFacilityIds.value = []
   selectedConstraintIds.value = [area.id]
+  if (obstacle.kind === 'DOOR_OPENING' && handle === 'move') {
+    constraintEditPreview.value = null
+    e.preventDefault()
+    return
+  }
   constraintEditPreview.value = JSON.parse(JSON.stringify(obstacle)) as SpatialObstacle
   drag.value = { mode: 'constraint', id: area.id, constraintHandle: handle, cx: p.x, cy: p.y }
   canvasWindow.value.setPointerCapture(e.pointerId)
@@ -1308,7 +1379,34 @@ function rotateSelectedConstraintDoor() {
     return
   }
   const problem = store.saveZoneObstacle(zone.id, placement.obstacle)
-  report(problem || '门洞开启方向已更新，可撤销', problem ? 'error' : 'success')
+  report(problem || '门开启方向已更新，可撤销', problem ? 'error' : 'success')
+}
+
+function stepSelectedDoorSize(delta: number) {
+  if (props.readOnly) return
+  const area = selectedConstraintArea.value, obstacle = selectedConstraint.value, zone = designZone.value
+  if (!area || !zone || !obstacle || obstacle.kind !== 'DOOR_CLEARANCE') return
+  const nextRadius = Math.max(100, Math.round(Math.max(area.w, area.h) + delta))
+  const resized = resizeDoorClearance(obstacle, nextRadius)
+  if (!resized) return
+  const snapped = snapObstacleToZone(zone, resized, Infinity).obstacle
+  const problem = store.saveZoneObstacle(zone.id, snapped)
+  report(problem || '门尺寸已更新，可撤销', problem ? 'error' : 'success')
+}
+
+function mirrorSelectedConstraintDoor(axis: 'x' | 'y') {
+  if (props.readOnly) return
+  const obstacle = selectedConstraint.value, zone = designZone.value
+  if (!zone || !obstacle || obstacle.kind !== 'DOOR_CLEARANCE') return
+  const mirrored = mirrorDoorClearance(obstacle, canvasMirrorAxisForView(axis, viewRotation.value))
+  if (!mirrored) { report('开启方向无效', 'error'); return }
+  const placement = snapObstacleToZone(zone, mirrored, Infinity)
+  if (!placement.snapped) {
+    report('门镜像后无法贴墙，请调整位置', 'error')
+    return
+  }
+  const problem = store.saveZoneObstacle(zone.id, placement.obstacle)
+  report(problem || '门镜像方向已更新，可撤销', problem ? 'error' : 'success')
 }
 
 /** GEOM-016：拖出矩形生成布置区/占用型设施的画布环（标准化角点顺序）。 */
@@ -1550,6 +1648,35 @@ function removeSelectedFacility() {
   facilityEditPreview.value = null
 }
 
+const selectedFacilitySize = computed(() => {
+  const facility = selectedFacility.value
+  if (!facility || facility.shape !== 'polygon' || facility.pointsMm.length < 3) return null
+  const xs = facility.pointsMm.map(p => p[0])
+  const ys = facility.pointsMm.map(p => p[1])
+  return { width: Math.round(Math.max(...xs) - Math.min(...xs)), depth: Math.round(Math.max(...ys) - Math.min(...ys)) }
+})
+
+function resizeSelectedFacility(axis: 'width' | 'depth', event: Event) {
+  if (props.readOnly) return
+  const zone = designZone.value
+  const facility = designFacilities.value.find(item => item.facilityId === selectedFacilityId.value)
+  if (!zone || !facility || facility.shape !== 'polygon' || facility.pointsMm.length < 3) return
+  const raw = Number((event.target as HTMLInputElement).value)
+  if (!Number.isFinite(raw) || raw < 50) return
+  const target = Math.max(50, Math.round(raw))
+  const xs = facility.pointsMm.map(p => p[0])
+  const ys = facility.pointsMm.map(p => p[1])
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2
+  const cy = (Math.min(...ys) + Math.max(...ys)) / 2
+  const curW = Math.max(1, Math.max(...xs) - Math.min(...xs))
+  const curD = Math.max(1, Math.max(...ys) - Math.min(...ys))
+  const sx = axis === 'width' ? target / curW : 1
+  const sy = axis === 'depth' ? target / curD : 1
+  const nextPoints = facility.pointsMm.map(([x, y]): [number, number] => [cx + (x - cx) * sx, cy + (y - cy) * sy])
+  const problem = store.saveZoneFacility(zone.id, { ...facility, pointsMm: nextPoints })
+  report(problem || '设施尺寸已更新，可撤销', problem ? 'error' : 'success')
+}
+
 function clampChannelWidthDelta(d: DragState, rawDx: number): number {
   const zone = designZone.value
   if (!zone) return rawDx
@@ -1774,6 +1901,32 @@ function onPointerDown(e: PointerEvent) {
     drag.value = { mode: 'constraints', x: p.x, y: p.y }
     canvasWindow.value.setPointerCapture(e.pointerId)
     if (drawPreview.value) { drawPreview.value.style.display = 'block'; updatePreview(p, p) }
+    e.preventDefault()
+    return
+  }
+
+  if (!props.readOnly && isFacilityTool.value && isFixedIconFacility(facilityToolKind.value) && designZone.value) {
+    const zone = designZone.value
+    const kind = facilityToolKind.value
+    const subKind = facilityToolSubKind.value
+    const canvasCenter = kind === 'POWER_OUTLET' && subKind === 'wall' ? snapPointToNearestZoneWall(zone, p) : p
+    const centerMm = { x: canvasCenter.x, y: canvasCenter.y * yFactor.value }
+    const facility: SpatialFacility = {
+      facilityId: uid('fa'),
+      kind,
+      subKind: kind === 'POWER_OUTLET' ? (subKind || 'floor') : undefined,
+      spaceId: zone.id,
+      shape: 'polygon',
+      pointsMm: fixedFacilityRingMm(centerMm, kind),
+      clearanceMm: kind === 'FIRE_FACILITY' ? FIRE_FACILITY_DEFAULT_CLEARANCE_MM : undefined,
+      visible: true,
+      source: 'MANUAL',
+    }
+    const problem = store.saveZoneFacility(zone.id, facility)
+    if (problem) { report(problem, 'error'); return }
+    selectedFacilityIds.value = [facility.facilityId]
+    tool.value = 'select'
+    report(facilityLabel(kind, facility.subKind) + '已放置，可拖动调整位置', 'success')
     e.preventDefault()
     return
   }
@@ -2065,11 +2218,30 @@ function onPointerMove(e: PointerEvent) {
     const original = designFacilities.value.find(facility => facility.facilityId === d.id)
     if (!original) return
     const p = point(e)
+    if (d.mode === 'facility' && original.kind === 'POWER_OUTLET' && original.subKind === 'wall') {
+      const origRing = facilityRing(original)
+      if (origRing?.length) {
+        const cx = origRing.reduce((s, pt) => s + pt[0], 0) / origRing.length
+        const cy = origRing.reduce((s, pt) => s + pt[1], 0) / origRing.length
+        const snapped = snapPointToNearestZoneWall(designZone.value, { x: cx + p.x - (d.cx || 0), y: cy + p.y - (d.cy || 0) })
+        const dxMm = snapped.x - cx
+        const dyMm = (snapped.y - cy) * yFactor.value
+        facilityEditPreview.value = {
+          ...original,
+          pointsMm: original.pointsMm.map(([x, y]): [number, number] => [x + dxMm, y + dyMm]),
+        }
+        return
+      }
+    }
     if (d.mode === 'facility-vertex' && isOutletKind(original.kind)) {
-      // 电源/弱电：角点拖动为等比缩放（锚定对角，边长钳制 50–600mm）。
+      // 弱电：角点拖动为等比缩放（锚定对角，边长钳制 50–600mm）。
       const scaled = scaleOutletRectMm(original.pointsMm, d.vertexIndex || 0, [p.x, p.y * yFactor.value])
       if (scaled) facilityEditPreview.value = { ...original, pointsMm: scaled }
       return
+    }
+    if (d.mode === 'facility-vertex' && original.shape === 'polygon' && original.pointsMm.length === 4) {
+      const resized = resizeFacilityRectMm(original.pointsMm, d.vertexIndex || 0, [p.x, p.y * yFactor.value])
+      if (resized) { facilityEditPreview.value = { ...original, pointsMm: resized }; return }
     }
     facilityEditPreview.value = d.mode === 'facility'
       ? { ...original, pointsMm: original.pointsMm.map(([x, y]): [number, number] => [x + p.x - (d.cx || 0), y + (p.y - (d.cy || 0)) * yFactor.value]) }
@@ -2204,7 +2376,7 @@ function onPointerUp(e: PointerEvent) {
     const p = point(e)
     const w = Math.abs(p.x - (d.x || 0)), h = Math.abs(p.y - (d.y || 0))
     if (w > 50 && h > 50) commitNewPolygonFacility(rectCanvasRing({ x: d.x || 0, y: d.y || 0 }, p))
-    else { report('请拖出清晰的占地矩形', 'warning') }
+    else commitNewPolygonFacility(rectCanvasRing({ x: (d.x || 0) - 120, y: (d.y || 0) - 90 }, { x: (d.x || 0) + 120, y: (d.y || 0) + 90 }))
   } else if ((d.mode === 'region' || d.mode === 'region-vertex') && d.id && designZone.value) {
     // 移动/顶点编辑提交：完整校验（含须在空间净轮廓内），失败仅提示并回退显示。
     const next = regionEditPreview.value
@@ -2252,7 +2424,18 @@ function onPointerUp(e: PointerEvent) {
         }
       } else {
         const result = store.moveFurnitureGroup(d.ids, store.designZoneId, dx, dy)
-        report(result, result?.startsWith('已移动') ? 'warning' : 'error')
+        if (result) {
+          report(result, result.startsWith('已移动') ? 'warning' : 'error')
+        } else if (designZone.value) {
+          const movedTargets = furniture.value
+            .filter(item => d.ids?.includes(item.id))
+            .map(item => {
+              const r = officeFurnitureFootprint(item)
+              return { id: item.id, label: item.name, ring: [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]] as Array<[number, number]> }
+            })
+          const fireHint = facilityLayoutHints(designZone.value, movedTargets).find(hint => hint.kind === 'FIRE_FACILITY')
+          if (fireHint) report(fireHint.message, 'warning')
+        }
       }
     }
   } else if (d.mode === 'preview-furniture' && d.id && activePreview.value) {
@@ -2370,6 +2553,7 @@ function onCanvasSpaceUp() {
   if (!releaseSpace() || drag.value || tool.value !== 'select') return
   if (placing.value) rotatePlacement()
   else if (selectedFurnitureIds.value.length || selectedReference.value) rotateSelection()
+  else if (selectedConstraint.value?.kind === 'DOOR_CLEARANCE') rotateSelectedConstraintDoor()
 }
 
 function onCanvasPointerLeave() {
@@ -2437,6 +2621,18 @@ function onKeydown(e: KeyboardEvent) {
       copySelection()
       return
     }
+    if (key === 'c' && selectedFacility.value && !placing.value && !drag.value && !activeReference.value) {
+      if (e.defaultPrevented || document.getSelection()?.isCollapsed === false) return
+      e.preventDefault()
+      copySelectedFacility()
+      return
+    }
+    if (key === 'v' && facilityClipboard.value && (lastCopiedKind.value === 'facility' || !store.furnitureClipboard) && !placing.value && !channelPlacing.value && !drag.value && !activeReference.value) {
+      if (e.defaultPrevented) return
+      e.preventDefault()
+      pasteFacility()
+      return
+    }
     if (key === 'v' && store.furnitureClipboard && canPasteFurniture()) {
       if (e.defaultPrevented) return
       e.preventDefault()
@@ -2453,10 +2649,11 @@ function onKeydown(e: KeyboardEvent) {
   if ((e.code === 'Space' || e.key === ' ') && active !== canvasWindow.value && !e.defaultPrevented
     && !drag.value && !e.ctrlKey && !e.metaKey && !e.altKey
     && !active?.closest('button, a, [role="button"]')
-    && (placementActive || mode.value === 'design' && (selectedFurnitureIds.value.length || selectedReference.value))) {
+    && (placementActive || mode.value === 'design' && (selectedFurnitureIds.value.length || selectedReference.value || selectedConstraint.value?.kind === 'DOOR_CLEARANCE'))) {
     e.preventDefault()
     if (!e.repeat) {
       if (placementActive) rotatePlacement()
+      else if (selectedConstraint.value?.kind === 'DOOR_CLEARANCE') rotateSelectedConstraintDoor()
       else rotateSelection()
     }
     return
@@ -2606,33 +2803,64 @@ function furnitureProduct(o: FurnitureObject) {
     @blur="clearSpacePan"
     @dblclick="onDoubleClick"
   >
-    <div v-if="selectedConstraintArea" class="absolute bottom-12 left-3 z-20 w-56 select-text border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="design-constraint-editor" @pointerdown.stop>
-      <div class="mb-2 flex items-center justify-between"><strong>{{ obstacleLabel(selectedConstraint?.kind || 'NO_PLACEMENT') }}</strong><button v-if="!props.readOnly" class="text-[#a65e4c]" :aria-label="'删除' + obstacleLabel(selectedConstraint?.kind || 'NO_PLACEMENT')" @click="removeSelectedConstraint">删除</button></div>
-      <label v-if="selectedConstraint?.kind === 'DOOR_CLEARANCE'" class="block text-[10px] text-muted">半径 mm<input :value="Math.round(Math.max(selectedConstraintArea.w, selectedConstraintArea.h))" aria-label="门洞半径（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('radius', $event)"></label>
-      <label v-else-if="selectedConstraint?.kind === 'WINDOW'" class="block text-[10px] text-muted">长度 mm<input :value="Math.round(windowAreaLength(selectedConstraintArea))" aria-label="窗长度（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('length', $event)"></label>
-      <div v-else class="grid grid-cols-2 gap-2">
-        <label class="text-[10px] text-muted">宽度 mm<input :value="Math.round(selectedConstraintArea.w)" aria-label="标注宽度（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('width', $event)"></label>
-        <label class="text-[10px] text-muted">深度 mm<input :value="Math.round(selectedConstraintArea.h)" aria-label="标注深度（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('depth', $event)"></label>
-      </div>
-      <div class="mt-1.5 flex items-center justify-between text-[10px] text-muted">
-        <button v-if="selectedConstraint?.kind === 'DOOR_CLEARANCE'" class="text-[#596252]" @click="rotateSelectedConstraintDoor">换向</button>
-        <span v-if="selectedConstraint?.kind === 'WINDOW'" class="text-muted">沿墙吸附 · 拖动两端调整长度</span>
-        <label v-if="['COLUMN', 'SHAFT'].includes(selectedConstraint?.kind || '')"><input v-model="snapEnabled" type="checkbox" aria-label="建筑标注贴墙吸附"> 贴墙吸附</label>
-      </div>
-      <p class="mt-1.5 text-[9px] text-muted">拖动移动，拖角点或弧线手柄调整，Delete 删除。</p>
+    <div v-if="selectedConstraintArea" class="absolute bottom-12 left-3 z-20 select-text border border-line bg-white/95 text-[11px] text-[#5b5751]" :class="selectedConstraint?.kind === 'DOOR_CLEARANCE' ? 'w-64 rounded-md px-3 py-2.5 shadow-sm' : 'w-56 p-2.5'" data-testid="design-constraint-editor" @pointerdown.stop>
+      <template v-if="selectedConstraint?.kind === 'DOOR_CLEARANCE'">
+        <div class="flex items-center justify-end">
+          <button type="button" class="text-xs leading-none text-muted hover:text-[#333]" aria-label="关闭门编辑" @click="selectedConstraintIds = []">×</button>
+        </div>
+        <div class="mt-1 flex items-center gap-2">
+          <span class="flex-none text-xs text-muted">尺寸</span>
+          <input :value="Math.round(Math.max(selectedConstraintArea.w, selectedConstraintArea.h))" aria-label="门尺寸（毫米）" type="number" min="1" step="50" class="w-24 rounded border border-line bg-white px-2 py-1 text-sm text-[#333]" @change="resizeSelectedConstraint('radius', $event)">
+          <div class="flex flex-col leading-none">
+            <button type="button" class="px-0.5 text-[10px] text-[#5b5751] hover:text-accent-ink" aria-label="增大门尺寸" @click="stepSelectedDoorSize(50)">▲</button>
+            <button type="button" class="px-0.5 text-[10px] text-[#5b5751] hover:text-accent-ink" aria-label="减小门尺寸" @click="stepSelectedDoorSize(-50)">▼</button>
+          </div>
+          <span class="text-xs text-muted">mm</span>
+          <div class="ml-auto flex items-center gap-1">
+            <button type="button" class="rounded p-1 text-[#5b5751] hover:bg-accent-tint hover:text-accent-ink" title="水平镜像" aria-label="水平镜像门" @click="mirrorSelectedConstraintDoor('x')">
+              <OfficeCanvasSpaceToolbarIcon name="mirrorH" :size="16" />
+            </button>
+            <button type="button" class="rounded p-1 text-[#5b5751] hover:bg-accent-tint hover:text-accent-ink" title="垂直镜像" aria-label="垂直镜像门" @click="mirrorSelectedConstraintDoor('y')">
+              <OfficeCanvasSpaceToolbarIcon name="mirrorV" :size="16" />
+            </button>
+          </div>
+        </div>
+        <div class="mt-2 flex items-center justify-between text-[10px] text-muted">
+          <span>空格旋转 · 拖弧线缩放</span>
+          <button v-if="!props.readOnly" type="button" class="text-[#a65e4c] hover:underline" aria-label="删除门" @click="removeSelectedConstraint">删除</button>
+        </div>
+      </template>
+      <template v-else>
+        <div class="mb-2 flex items-center justify-between"><strong>{{ obstacleLabel(selectedConstraint?.kind || 'NO_PLACEMENT') }}</strong><button v-if="!props.readOnly" class="text-[#a65e4c]" :aria-label="'删除' + obstacleLabel(selectedConstraint?.kind || 'NO_PLACEMENT')" @click="removeSelectedConstraint">删除</button></div>
+        <label v-if="selectedConstraint?.kind === 'WINDOW'" class="block text-[10px] text-muted">长度 mm<input :value="Math.round(windowAreaLength(selectedConstraintArea))" aria-label="窗长度（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('length', $event)"></label>
+        <div v-else class="grid grid-cols-2 gap-2">
+          <label class="text-[10px] text-muted">宽度 mm<input :value="Math.round(selectedConstraintArea.w)" aria-label="标注宽度（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('width', $event)"></label>
+          <label class="text-[10px] text-muted">深度 mm<input :value="Math.round(selectedConstraintArea.h)" aria-label="标注深度（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('depth', $event)"></label>
+        </div>
+        <div class="mt-1.5 flex items-center justify-between text-[10px] text-muted">
+          <span v-if="selectedConstraint?.kind === 'WINDOW'" class="text-muted">沿墙吸附 · 拖动两端调整长度</span>
+          <label v-if="['COLUMN', 'SHAFT'].includes(selectedConstraint?.kind || '')"><input v-model="snapEnabled" type="checkbox" aria-label="建筑标注贴墙吸附"> 贴墙吸附</label>
+        </div>
+        <p class="mt-1.5 text-[9px] text-muted">{{ selectedConstraint?.kind === 'DOOR_OPENING' ? '拖角点或输入尺寸缩放，Delete 删除。' : '拖动移动，拖角点或弧线手柄调整，Delete 删除。' }}</p>
+      </template>
     </div>
     <!-- GEOM-018 设施编辑卡：提示型标注，不阻断排版、不扣净面积 -->
     <div v-if="selectedFacility" class="absolute bottom-12 left-3 z-20 w-60 select-text border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="facility-editor" @pointerdown.stop>
       <div class="mb-2 flex items-center justify-between">
-        <strong>{{ facilityLabel(selectedFacility.kind) }}</strong>
-        <button v-if="!props.readOnly" class="text-[#a65e4c]" data-testid="facility-delete" :aria-label="'删除' + facilityLabel(selectedFacility.kind)" @click="removeSelectedFacility">删除</button>
+        <strong>{{ facilityLabel(selectedFacility.kind, selectedFacility.subKind) }}</strong>
+        <button v-if="!props.readOnly" class="text-[#a65e4c]" data-testid="facility-delete" :aria-label="'删除' + facilityLabel(selectedFacility.kind, selectedFacility.subKind)" @click="removeSelectedFacility">删除</button>
       </div>
       <label class="block text-[10px] text-muted">名称<input :value="selectedFacility.name || ''" data-testid="facility-name" aria-label="设施名称" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacility({ name: ($event.target as HTMLInputElement).value || undefined })"></label>
       <label class="mt-1.5 block text-[10px] text-muted">备注<input :value="selectedFacility.note || ''" data-testid="facility-note" aria-label="设施备注" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacility({ note: ($event.target as HTMLInputElement).value || undefined })"></label>
+      <div v-if="selectedFacilitySize" class="mt-1.5 grid grid-cols-2 gap-2">
+        <label class="text-[10px] text-muted">宽度 mm<input :value="selectedFacilitySize.width" aria-label="设施宽度（毫米）" type="number" min="50" step="20" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedFacility('width', $event)"></label>
+        <label class="text-[10px] text-muted">深度 mm<input :value="selectedFacilitySize.depth" aria-label="设施深度（毫米）" type="number" min="50" step="20" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedFacility('depth', $event)"></label>
+      </div>
       <label class="mt-1.5 flex items-center gap-1 text-[10px]"><input :checked="selectedFacility.visible" type="checkbox" data-testid="facility-toggle-visible" aria-label="显示设施标注" @change="patchFacility({ visible: ($event.target as HTMLInputElement).checked })"> 显示</label>
-      <p class="mt-1.5 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；需要实际禁放请用建筑标注的禁放区。拖动移动，拖顶点调整，Delete 删除。</p>
+      <p class="mt-1.5 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；拖动移动，拖角点缩放，Ctrl+C/V 复制粘贴，Delete 删除。</p>
     </div>
-    <div v-if="mode === 'design' && (props.showDimensions || measureLinkActive)" class="absolute right-3 bottom-12 z-10 rounded-lg border border-[#e8dfd5] bg-white/90 px-2 py-1 text-[10px] text-[#786b5d] pointer-events-none">
+    <div v-if="mode === 'design' && (props.showDimensions || measureLinkActive || designZone?.ceilingHeightMm)" class="absolute right-3 bottom-12 z-10 rounded-lg border border-[#e8dfd5] bg-white/90 px-2 py-1 text-[10px] text-[#786b5d] pointer-events-none">
+      <div v-if="designZone?.ceilingHeightMm" data-testid="ceiling-height-badge" class="font-medium text-[#5b5751]">层高 {{ designZone.ceilingHeightMm }} mm</div>
       <template v-if="props.showDimensions">绿色：离墙 · 棕色：组间净距<br>按家具外包占地测量，椅子为座席示意<br></template>
       <template v-if="measureLinkActive">{{ measuredPair.length ? '再次点击开始新一次测量，Esc 退出测距' : linkPending ? '点击第二个物体或底图位置' : '点击第一个物体、墙边或底图位置' }}</template>
     </div>
@@ -2843,7 +3071,7 @@ function furnitureProduct(o: FurnitureObject) {
             :key="area.id"
             :data-obstacle-id="area.id"
             :data-testid="isEditableConstraint(area) ? 'design-constraint' : undefined"
-            :class="measureLinkActive ? 'pointer-events-auto cursor-crosshair' : isEditableConstraint(area) ? isWindowArea(area) ? 'cursor-move' : 'pointer-events-auto cursor-move' : ''"
+            :class="measureLinkActive ? 'pointer-events-auto cursor-crosshair' : isEditableConstraint(area) ? isWindowArea(area) ? 'cursor-move' : obstacleAreaKind(area) === 'DOOR_OPENING' ? 'pointer-events-auto cursor-pointer' : 'pointer-events-auto cursor-move' : ''"
             :style="{ position: 'absolute', left: area.x + 'px', top: area.y + 'px', width: area.w + 'px', height: area.h + 'px' }"
             @pointerdown.stop="onConstraintPointerDown(area, 'move', $event)"
           >
@@ -2854,8 +3082,8 @@ function furnitureProduct(o: FurnitureObject) {
                 <text data-testid="window-label" :x="(windowAreaLine(area)[0][0] + windowAreaLine(area)[1][0]) / 2 - area.x" :y="(windowAreaLine(area)[0][1] + windowAreaLine(area)[1][1]) / 2 - area.y - 6 / store.zoom" :font-size="11 / store.zoom" fill="#4a7fbf" font-weight="600" text-anchor="middle" style="pointer-events: none">窗</text>
                 <title>窗 · {{ Math.round(windowAreaLength(area)) }} mm</title>
               </template>
-              <polygon v-else :points="obstaclePoints(area)" :fill="area.label === '门洞净空' ? '#2586a022' : '#b44f4522'" :stroke="measurementHighlighted('obstacle', area.id) ? '#16a34a' : area.label === '门洞净空' ? '#2586a0' : '#b44f45'" :stroke-width="(selectedConstraintId === area.id || measurementHighlighted('obstacle', area.id) ? 3 : 2) / store.zoom" :stroke-dasharray="measurementHighlighted('obstacle', area.id) ? undefined : '6 3'" />
-              <text v-if="!isWindowArea(area)" x="4" y="14" :fill="area.label === '门洞净空' ? '#2586a0' : '#b44f45'" :font-size="11 / store.zoom" font-weight="600">{{ area.label }}</text>
+              <polygon v-else :points="obstaclePoints(area)" :fill="obstacleAreaKind(area) === 'DOOR_CLEARANCE' ? '#2586a022' : obstacleAreaKind(area) === 'DOOR_OPENING' ? '#b4653d22' : '#b44f4522'" :stroke="measurementHighlighted('obstacle', area.id) ? '#16a34a' : obstacleAreaKind(area) === 'DOOR_CLEARANCE' ? '#2586a0' : obstacleAreaKind(area) === 'DOOR_OPENING' ? '#b4653d' : '#b44f45'" :stroke-width="(selectedConstraintId === area.id || measurementHighlighted('obstacle', area.id) ? 3 : 2) / store.zoom" :stroke-dasharray="measurementHighlighted('obstacle', area.id) ? undefined : '6 3'" />
+              <text v-if="!isWindowArea(area)" :x="obstacleLabelCenter(area).x" :y="obstacleLabelCenter(area).y" text-anchor="middle" dominant-baseline="central" :fill="obstacleAreaKind(area) === 'DOOR_CLEARANCE' ? '#2586a0' : obstacleAreaKind(area) === 'DOOR_OPENING' ? '#b4653d' : '#b44f45'" :font-size="11 / store.zoom" font-weight="600" style="pointer-events: none">{{ area.label }}</text>
               <template v-if="selectedConstraintId === area.id && isEditableConstraint(area)">
                 <rect
                   v-for="handle in constraintHandles(area)"
@@ -2907,21 +3135,31 @@ function furnitureProduct(o: FurnitureObject) {
               />
             </template>
           </g>
+          <g v-if="selectedOutletWallGuides.length" data-testid="outlet-wall-guides" class="pointer-events-none">
+            <template v-for="(guide, gIdx) in selectedOutletWallGuides" :key="'owg-' + gIdx">
+              <line :x1="guide.x1" :y1="guide.y1" :x2="guide.x2" :y2="guide.y2" stroke="#2563eb" :stroke-width="1.4 / store.zoom" :stroke-dasharray="`${4 / store.zoom} ${3 / store.zoom}`" />
+              <text :x="(guide.x1 + guide.x2) / 2" :y="(guide.y1 + guide.y2) / 2 - 4 / store.zoom" text-anchor="middle" fill="#1d4ed8" :font-size="10 / store.zoom" font-weight="600">{{ guide.distanceMm }} mm</text>
+            </template>
+          </g>
         </svg>
 
         <!-- GEOM-018 设施/点位图层：点型标记、线型踢脚线、占用型占地 + 人工净空（点线外扩） -->
         <svg v-if="mode === 'design' && designZone && displayedFacilities.some(facility => facility.visible)" :width="worldBounds.width" :height="worldBounds.height" class="absolute inset-0 pointer-events-none overflow-visible" data-testid="spatial-facilities">
           <g v-for="facility in displayedFacilities.filter(facility => facility.visible)" :key="facility.facilityId">
             <template v-if="facility.shape === 'polygon' && facilityRing(facility)">
-              <polygon v-if="facilityClearance(facility)" :points="facilityClearance(facility)!.map(pt => pt.join(',')).join(' ')" fill="none" :stroke="FACILITY_COLORS[facility.kind]" :stroke-width="1.5 / store.zoom" :stroke-dasharray="`${3 / store.zoom} ${4 / store.zoom}`" class="pointer-events-none" />
+              <polygon v-if="facilityClearance(facility) && isFireFacilityRangeVisible(facility)" :points="facilityClearance(facility)!.map(pt => pt.join(',')).join(' ')" fill="#e5534b" fill-opacity="0.08" :stroke="FACILITY_COLORS[facility.kind]" :stroke-width="1.5 / store.zoom" :stroke-dasharray="`${4 / store.zoom} ${4 / store.zoom}`" class="pointer-events-none" />
               <polygon
                 :points="facilityRing(facility)!.map(pt => pt.join(',')).join(' ')"
                 :data-facility-id="facility.facilityId"
-                :fill="isOutletKind(facility.kind) ? FACILITY_COLORS[facility.kind] : FACILITY_COLORS[facility.kind] + '22'"
-                :stroke="measurementHighlighted('facility', facility.facilityId) ? '#16a34a' : isOutletKind(facility.kind) ? (selectedFacilityId === facility.facilityId ? '#1f2937' : '#fff') : FACILITY_COLORS[facility.kind]"
+                :fill="facility.kind === 'FIRE_FACILITY' ? '#e5534b' : isOutletKind(facility.kind) ? FACILITY_COLORS[facility.kind] : FACILITY_COLORS[facility.kind] + '22'"
+                :fill-opacity="facility.kind === 'FIRE_FACILITY' ? 0.9 : 1"
+                :stroke="measurementHighlighted('facility', facility.facilityId) ? '#16a34a' : facility.kind === 'FIRE_FACILITY' || isOutletKind(facility.kind) ? (selectedFacilityId === facility.facilityId ? '#1f2937' : '#fff') : FACILITY_COLORS[facility.kind]"
                 :stroke-width="(selectedFacilityId === facility.facilityId || measurementHighlighted('facility', facility.facilityId) ? 3 : 1.5) / store.zoom"
-                :stroke-dasharray="isOutletKind(facility.kind) ? undefined : `${6 / store.zoom} ${3 / store.zoom}`"
+                :stroke-linejoin="facility.kind === 'FIRE_FACILITY' ? 'round' : undefined"
+                :stroke-dasharray="facility.kind === 'FIRE_FACILITY' || isOutletKind(facility.kind) ? undefined : `${6 / store.zoom} ${3 / store.zoom}`"
                 class="pointer-events-auto cursor-move"
+                @pointerenter="facility.kind === 'FIRE_FACILITY' && (hoveredFireFacilityId = facility.facilityId)"
+                @pointerleave="facility.kind === 'FIRE_FACILITY' && hoveredFireFacilityId === facility.facilityId && (hoveredFireFacilityId = null)"
                 @pointerdown.stop="onFacilityPointerDown(facility, $event)"
               />
             </template>
@@ -2954,6 +3192,12 @@ function furnitureProduct(o: FurnitureObject) {
                 class="pointer-events-auto cursor-nwse-resize"
                 @pointerdown.stop="onFacilityVertexPointerDown(facility, index, $event)"
               />
+            </template>
+          </g>
+          <g v-if="selectedOutletWallGuides.length" data-testid="outlet-wall-guides" class="pointer-events-none">
+            <template v-for="(guide, gIdx) in selectedOutletWallGuides" :key="'owg-' + gIdx">
+              <line :x1="guide.x1" :y1="guide.y1" :x2="guide.x2" :y2="guide.y2" stroke="#2563eb" :stroke-width="1.4 / store.zoom" :stroke-dasharray="`${4 / store.zoom} ${3 / store.zoom}`" />
+              <text :x="(guide.x1 + guide.x2) / 2" :y="(guide.y1 + guide.y2) / 2 - 4 / store.zoom" text-anchor="middle" fill="#1d4ed8" :font-size="10 / store.zoom" font-weight="600">{{ guide.distanceMm }} mm</text>
             </template>
           </g>
         </svg>
