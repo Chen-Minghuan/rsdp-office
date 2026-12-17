@@ -2,7 +2,7 @@ import type { FurnitureObject, ZoneObject } from '~/types/office'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
 import type { OfficeLayoutSpacing } from '~/utils/officeAutoLayout'
 import { layoutRectInsideRing, seatSideRect } from '~/utils/officeAutoLayout'
-import { furnitureById } from '~/utils/manualFurniture'
+import { furnitureById, manualFurnitureDisplayName } from '~/utils/manualFurniture'
 import { uid } from '~/utils/helpers'
 import { zoneLayoutExclusions } from './spatial/obstacles'
 import { ringWithinPlacementAreas } from './spatial/layoutRegions'
@@ -10,7 +10,7 @@ import { rotatedFurnitureFootprint as officeFurnitureFootprint, type LayoutBlock
 import { channelRects } from './layoutChannels'
 import { furnitureIntersects } from './meetingFurnitureCollision'
 import { RACETRACK_TABLE } from './meetingRingTable'
-import { furnitureFootprintRings, furnitureOverlapsBlocker, hasObliqueRotation, rectRing } from './furnitureFootprint'
+import { furnitureFootprintRings, furnitureOverlapsBlocker, furnitureUsesPolygonFootprint, hasObliqueRotation, rectRing } from './furnitureFootprint'
 
 export const OFFICE_MODULE_DRAG_TYPE = 'application/x-rsdp-office-module'
 
@@ -26,7 +26,9 @@ export interface OfficeFurniturePlacement {
 export { rotatedFurnitureFootprint as officeFurnitureFootprint } from './layoutConstraints'
 
 export function layoutFurnitureName(item: FurnitureObject) {
-  return item.label?.trim() || item.moduleSnapshot?.name || furnitureById.get(item.furnitureTemplateId || '')?.name || '家具'
+  const template = furnitureById.get(item.moduleSnapshot?.glyphTemplateId || item.furnitureTemplateId || '')
+  return manualFurnitureDisplayName(item.label?.trim() || item.moduleSnapshot?.name || template?.name || '家具',
+    item.moduleSnapshot?.category || template?.category)
 }
 
 export function manualOfficeFurniture(draft: OfficeFurniturePlacement, xMm: number, yMm: number): FurnitureObject {
@@ -42,7 +44,7 @@ export function manualOfficeFurniture(draft: OfficeFurniturePlacement, xMm: numb
 /** 返回完全落在空间内的占地多边形，供草稿提示和正式放置共用。 */
 export function officeFurnitureFootprintWithinRoom(candidate: FurnitureObject, room: Array<[number, number]>) {
   if (room.length < 3) return null
-  if (!hasObliqueRotation(candidate)) {
+  if (!furnitureUsesPolygonFootprint(candidate)) {
     const footprint = officeFurnitureFootprint(candidate)
     return layoutRectInsideRing(footprint, room) ? [rectRing(footprint)] : null
   }

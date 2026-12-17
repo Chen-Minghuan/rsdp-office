@@ -284,6 +284,10 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 兼容画布 JSON 的 ZoneObject 增加可选 `layoutPreferences`：策略、明确目标人数、桌长调整/椅子生成、拉椅毫米预留与入口/禁放矩形。FurnitureObject 增加可选 `layoutGroupId` 与 `layoutRole`，新自动组为 `auto:{spaceId}`、角色 primary/seat。未标记手动实例保留；旧自动设置仅在同模块时兼容归组。空间身份、毫米世界坐标和目录快照保持既有契约。
 
+2026-12-16 手动职员桌成组（LAYOUT-057）：`FurnitureObject` 可选 `manualGroupId/manualUnitId/manualUnitIndex/manualUnitKind/manualPartIndex` 记录稳定组合与单桌/对桌单元，`manualParentId/manualParentAnchorId` 记录开放锚点，`manualDeskRole` 仅记录主续标记；Y 链路另存 `manualChainOrder/manualFlowAngle/manualFlowStepMm`。这些字段与 `auto:{spaceId}` 隔离，只在显式编辑时规范化，不在旧数据读取时迁移或自动保存。整组复制重建组、单元、实例和父级 ID；不完整复制清除组合字段。扩展先按整批实际轮廓硬校验，再单次 objectUpdate 写入和撤销。Y 桌图例、碰撞和 3D 共用 `yDeskGeometry.ts`，三臂外端直边及八步二次凹弧经耳切三角剖分；斜臂对桌按非等比缩放后的实际外端边法线延伸，避免把理想径向当成贴合法线。Java 确认端使用同一轮廓采样与三角剖分，Y 一件按三个目标人数、一个固定家具模块计算，不改变选品数量。详见 [LAYOUT-057](tasks/LAYOUT-057-manual-desk-groups.md)。
+
+手动组主续按 `row-left/row-right` 与 Y 臂链路构成共享桌腿连通分量，普通上下对桌不自动并入该分量；上下配对仍由单元 ID 保持，新对桌与旁边桌实际侧贴时补记侧接父级，避免整排各自成为主桌。直线/L 默认最左/最上端为主桌且只允许头尾改标，Y 默认 Y 桌。直线上下及 Y 同组第二件通过旋转与镜像的组合实现沿实际拼缝反射，不能用单纯 180° 中心旋转代替。L 扩展显式传入本次 `mirror/same` 组合方式，默认镜像、同向保持朝向，各方向支持批量逐件接续；手柄分别试算两种方式，且 L 对桌后每件仍按实际凹形轮廓开放后续端口，后续件独立建单元，不套用直线桌禁止三件叠组的限制。Y 臂和直线链末端可选择 `straight/y`，分别生成 N 组双桌或 N 张 Y；新增 Y 以臂 0 对接，批量沿开放臂连接，已连接臂关闭，不提供镜像选项。目录手动放置优先识别左右侧接，再识别上下共边 pair，保留原摆位朝向。L 对桌另为每件试算逐件左右复制，完整单元和单件入口按实际碰撞分别保留。显式多选子集拖动只提交选中 ID，不按手动组重新扩展；桌间净距在选中和未选中状态都不自动显示，离墙尺寸、单件尺寸和主动测距不变。整组旋转/镜像绕共同 pivot 更新所有中心、朝向和 Y 流向；扩展手柄由完整候选实际碰撞试算决定，连续目录放置只在有效左右共边时成组。
+
 `planLayoutProposal` 是候选生成的纯函数；草稿预览通过页面局部状态传给画布，不写入持久化对象。应用检查空间/家具输入 sourceKey，并直接提交当前预览快照（包含手动拖动后的完整家具数据），不再重新求解；提交前对最终几何做硬约束校验，同步替换自动组、保存需求、清除本空间确认及失效选品，单次撤销恢复关联状态。仅改预览不取消当前已保存方案确认。前端与 Java 保存/推荐入口独立检查已确认家具的物理轮廓、冲突、预留及座位条件。未知建筑通道仍需现场核验；详情见 [LAYOUT-014](tasks/LAYOUT-014-layout-planning-review.md) 和 [LAYOUT-042](tasks/LAYOUT-042-apply-edited-preview.md)。
 
 自动布局入口在打开款式推荐前复核当前排版约束，已有有效确认时跳过重复保存。白模鼠标拖动和二维画布提交使用同一 `moveFurnitureGroup` 动作，落位后记录撤销并使当前空间排版确认失效。见 [PR #95 合并修复](tasks/LAYOUT-042-apply-edited-preview.md#2026-12-14-pr-95-自动布局入口合并修复)。

@@ -14,7 +14,7 @@ const selection = await import(await moduleUrl('../app/utils/furniture3d/selecti
 const { furnitureKeyboardDelta } = await import(await moduleUrl('../app/utils/furniture3d/keyboard.ts'))
 const threeUrl = new URL('../node_modules/three/build/three.module.js', import.meta.url).href
 const roundedBoxUrl = new URL('../node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js', import.meta.url).href
-const procedural = await import(await moduleUrl('../app/utils/furniture3d/procedural.ts', { 'three/addons/geometries/RoundedBoxGeometry.js': roundedBoxUrl, three: threeUrl }))
+const procedural = await import(await moduleUrl('../app/utils/furniture3d/procedural.ts', { 'three/addons/geometries/RoundedBoxGeometry.js': roundedBoxUrl, three: threeUrl, '../yDeskGeometry': await moduleUrl('../app/utils/yDeskGeometry.ts') }))
 const THREE = await import(threeUrl)
 const { buildWindowModel } = await import(await moduleUrl('../app/utils/furniture3d/windowModel.ts', { three: threeUrl }))
 const { buildDoorModel } = await import(await moduleUrl('../app/utils/furniture3d/doorModel.ts', { three: threeUrl }))
@@ -122,7 +122,7 @@ for (const mirrorX of [false, true]) {
   assert.equal(hits.length, 0, '目录 L 桌按 2D 轮廓留出配椅缺口，镜像后也不把椅放进侧翼')
 }
 
-for (const [kind, w, d, h] of [['table', 2800, 1200, 750], ['oval-table', 2800, 1200, 750], ['round-table', 1000, 1000, 750], ['sofa', 1600, 850, 720], ['cabinet', 1200, 450, 900], ['counter', 2200, 700, 1050], ['plant', 500, 500, 1300], ['wall', 1800, 100, 1600], ['u-desk', 2000, 1600, 750]]) {
+for (const [kind, w, d, h] of [['table', 2800, 1200, 750], ['oval-table', 2800, 1200, 750], ['round-table', 1000, 1000, 750], ['sofa', 1600, 850, 720], ['cabinet', 1200, 450, 900], ['counter', 2200, 700, 1050], ['plant', 500, 500, 1300], ['wall', 1800, 100, 1600], ['u-desk', 2000, 1600, 750], ['y-desk', 2312, 2010, 750]]) {
   const model = buildProceduralFurniture({ kind, w, d, heightMm: h })
   assert.ok(model, `${kind} 应有示意模型`)
   const f = footprintOf(model)
