@@ -21,6 +21,14 @@ const pageErrors = []
 page.on('pageerror', error => pageErrors.push(error.message))
 page.on('console', message => { if (message.type() === 'error') console.error('CONSOLE:', message.text().slice(0, 300)) })
 
+async function openImportRecords() {
+  await page.evaluate(async () => {
+    const router = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router
+    await router.push('/products/import-records')
+  })
+  await page.waitForURL(url => url.pathname === '/products/import-records')
+}
+
 const SPACE_RULES = [['职员台', 'STAFF'], ['主管台', 'MANAGER'], ['高管台', 'SENIOR_MANAGER'], ['总裁台', 'PRESIDENT'],
   ['会议台', 'MEETING'], ['洽谈台', 'NEGOTIATION'], ['前台', 'RECEPTION'], ['茶台', 'PANTRY'], ['茶水柜', 'PANTRY']]
 const STORAGE_RULES = [['活动小柜', 'MOBILE_SMALL_CABINET'], ['长副柜', 'LONG_SIDE_CABINET'], ['高柜', 'HIGH_CABINET'],

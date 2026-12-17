@@ -20,6 +20,7 @@ public class OfficeDesignProject {
     private String status;
     private String customerRequirements;
     private Integer requirementsRevision;
+    private Integer spaceStructureRevision;
 
     @TableField(typeHandler = JsonbTypeHandler.class)
     private String requirementsSummary;

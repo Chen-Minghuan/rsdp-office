@@ -107,6 +107,10 @@
     "e2e:project-permissions": "node scripts/e2e-project-permissions.mjs",
     "e2e:admin-audit": "node scripts/e2e-admin-audit.mjs",
     "e2e:channel-copy": "node scripts/e2e-channel-copy.mjs",
+    "test:space-structure": "node scripts/test-space-structure.mjs",
+    "test:requirement-search": "node scripts/test-requirement-search.mjs",
+    "e2e:space-structure": "node scripts/e2e-space-structure.mjs",
+    "e2e:requirements-entry": "node scripts/e2e-requirements-entry.mjs",
     "e2e:reference-measure": "node scripts/e2e-reference-measure.mjs"
   },
   "dependencies": {

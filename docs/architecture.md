@@ -446,3 +446,5 @@ RenderGenerationOptions 显式定义 A/B/C/D/E；缺省使用正式 E（完整�
 2026-11-27 个人组合条目返回明确的 `available`，读取和保存时按当前目录及会话工作区重新核验，不从名称或历史标记推断可用性。失效公共商品保留历史展示信息；不可访问的本地商品仅保留引用及数量，列表和保存响应均隐藏名称、规格和图片地址。旧组合 JSON 兼容读取，新增无效商品仍拒绝。详见 [商品库自选组合](tasks/CAT-011-self-select-combo.md#2026-11-27-合并后修复)。
 
 2026-11-30 [CAT-016 同款覆盖与本地报价](tasks/CAT-016-local-overlap-and-quotation.md)。Office 工作区用 RSDP 审核来源映射隐藏同款公共 RSPU 的所有规格。已确认的规格映射用于定位旧选品的本地对应规格。本地参考价和目录权限开放的非重叠公共商品销售价直接进入预算和试算，确认报价与导出重新核价。方案确认与效果图场景比较忽略选品快照里的价格，兼容旧快照并保留原确认编号。历史成交价沿用确认快照。
+
+2026-12-16 空间结构并发与楼层重置：`office_design_project.space_structure_revision`（迁移 `20261216_space_structure_revision.sql`，默认 0）随结构保存及楼层增删改递增；`SpaceStructureDto` 返回/接收 `revision` 与 `deletedFloorIds/deletedZoneIds/deletedSpaceIds`，保存时在项目锁内校验版本，过期返回 409「空间结构已更新，请刷新后重试」，且仅删除显式提交的节点，未提交节点保留。已绑定画布的空间改名传播在楼层锁内读取完整最新画布，递增 revision 并保留 schemeToken、mode、designZoneId、filesJson、blank。清空楼层数据（`resetProjectData`）解除该楼层空间 `canvas_zone_id` 并恢复 `space_mode=UNDECIDED`，允许重新选择文档手画或图纸识别。楼层参考图前端两个入口共享按楼层串行保存队列，基于最新列表合入新增/删除。需求要点按原始行局部更新并区分小数点与列表编号。

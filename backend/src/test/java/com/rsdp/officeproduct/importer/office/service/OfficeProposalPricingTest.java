@@ -49,7 +49,7 @@ class OfficeProposalPricingTest {
     private final OfficeCatalogLinks links = mock(OfficeCatalogLinks.class);
     private final OfficeProjectService projects = mock(OfficeProjectService.class);
     private final OfficeService office = new OfficeService(locks, projects, access, canvases, carts,
-        gateway, visibility, links, json, locals);
+        gateway, visibility, links, json, locals, mock(SpaceStructureCanvasSynchronizer.class));
     private final OfficeProposalConfirmationService proposals = new OfficeProposalConfirmationService(office, access, locks,
         confirmations, mock(OfficeRoomSchemeMapper.class), json);
     private final OfficeProposalConfirmationService.Request request = new OfficeProposalConfirmationService.Request(7, "TOKEN");

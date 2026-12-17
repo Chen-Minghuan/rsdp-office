@@ -2,7 +2,7 @@
 import type { ZoneObject } from '~/types/office'
 import { ZONE_TYPES } from '~/utils/sample'
 import { ringProblem, zoneMeasurements, zoneGeometryProblem, zoneOverlapNames, zoneReviewMessage } from '~/utils/spatial/review'
-import { SPACE_ERROR_COLOR, spaceCategoryColor } from '~/utils/spatial/spaceColors'
+import { SPACE_ERROR_COLOR, spaceCategoryColor, type SpaceColorPair } from '~/utils/spatial/spaceColors'
 
 const props = withDefaults(defineProps<{
   zones: ZoneObject[]
@@ -13,6 +13,7 @@ const props = withDefaults(defineProps<{
   deleteDisabled?: boolean
   renameBlocked?: boolean
   showSketch?: boolean
+  spaceColors?: Map<string, SpaceColorPair>
   batchEnabled?: boolean
   canBatchEdit?: boolean
   completedCount?: number
@@ -99,7 +100,9 @@ function statusClass(zone: ZoneObject) {
   return label === '可用' || label === '系统已核验' ? 'verified' : 'pending'
 }
 function roomSwatchStyle(zone: ZoneObject) {
-  const colors = hasVisualProblem(zone.id) ? SPACE_ERROR_COLOR : spaceCategoryColor(zone.zoneType)
+  const colors = hasVisualProblem(zone.id)
+    ? SPACE_ERROR_COLOR
+    : props.spaceColors?.get(zone.id) || spaceCategoryColor(zone.zoneType)
   return { background: colors.fill, borderColor: colors.stroke }
 }
 /** 阻断原因（几何/边界重叠）与提示性信息（继承修正/识别来源）共用同一行展示；未校准状态由顶部校准栏统一提示。 */

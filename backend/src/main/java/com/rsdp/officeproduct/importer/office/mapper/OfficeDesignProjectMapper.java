@@ -70,4 +70,23 @@ public interface OfficeDesignProjectMapper extends BaseMapper<OfficeDesignProjec
                                 @Param("model") String model,
                                 @Param("promptVersion") String promptVersion,
                                 @Param("generatedAt") LocalDateTime generatedAt);
+
+    @Update("""
+        UPDATE office_design_project
+        SET space_structure_revision = COALESCE(space_structure_revision, 0) + 1,
+            updated_at = #{updatedAt}
+        WHERE project_id = #{projectId}
+        """)
+    int bumpSpaceStructureRevision(@Param("projectId") String projectId,
+                                   @Param("updatedAt") LocalDateTime updatedAt);
+
+    @Update("""
+        UPDATE office_design_project
+        SET space_structure_revision = #{revision},
+            updated_at = #{updatedAt}
+        WHERE project_id = #{projectId}
+        """)
+    int setSpaceStructureRevision(@Param("projectId") String projectId,
+                                  @Param("revision") int revision,
+                                  @Param("updatedAt") LocalDateTime updatedAt);
 }

@@ -55,6 +55,8 @@
 | [项目阶段与工作台分类](tasks/WORKSPACE-006-project-status.md) | 阶段按方案确认派生、只读展示：设计中/交付中计数、筛选与进度列（人工修改已移除） |
 | [项目需求 AI 总结](tasks/WORKSPACE-004-project-requirements-ai-summary.md) | 原文/总结双面翻转、事实抽取、版本复核、持久化缓存与真实模型验证 |
 | [项目需求多附件与多来源总结](tasks/WORKSPACE-007-project-requirement-attachments.md) | 文字型 PDF/DOC/DOCX 上传、私有存储、手工补充与多来源 AI 总结、总结态隐藏附件 |
+| [空间结构树编辑与文档 AI 解析](tasks/WORKSPACE-009-space-structure-tree.md) | 铅笔弹窗编辑楼层/功能分区/空间树、文档解析预览与合并保存、画布空间按名称绑定同步、左侧树颜色圆点 |
+| [项目需求录入弹窗与搜索高亮定位](tasks/WORKSPACE-010-project-requirements-entry.md) | 上传按钮打开项目需求录入弹窗、文件暂存与保存、AI 解析预览、需求备注保存、搜索高亮与上下循环定位 |
 | [工作区与经销商角色](tasks/TENANT-001-workspace-roles.md) | 经销商工作区隔离、主号开户、项目成员收紧与审计 |
 | [工作区账号中心](tasks/TENANT-003-workspace-account-center.md) | 账号行悬停菜单、报价/账号直达与经销商角色隔离；收藏入口由 CAT-010 扩展为全角色 |
 | [系统管理员跨工作区项目巡查](tasks/TENANT-006-admin-project-audit.md) | 管理员只读查看全部工作区项目与金额；工作区筛选、列表/详情标识与读写权限边界 |

@@ -303,6 +303,7 @@ public class OfficeProjectService {
         project.setStatus("DESIGNING");
         project.setCustomerRequirements(request.getCustomerRequirements() == null ? "" : request.getCustomerRequirements());
         project.setRequirementsRevision(1);
+        project.setSpaceStructureRevision(0);
         project.setWorkspaceId(workspaceId);
         project.setCreatedAt(now);
         project.setUpdatedAt(now);
@@ -327,6 +328,7 @@ public class OfficeProjectService {
     public OfficeFloorDto addFloor(String projectId, CreateOfficeFloorRequest request) {
         accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
         requireProject(projectId);
+        workspaceLocks.lockProject(projectId);
         if (request == null) {
             throw new BusinessException("楼层参数不能为空");
         }
@@ -339,6 +341,7 @@ public class OfficeProjectService {
         } catch (DuplicateKeyException e) {
             throw new BusinessException("楼层名称不能重复");
         }
+        bumpSpaceStructureRevision(projectId);
         return toFloorDto(floor);
     }
 
@@ -374,6 +377,7 @@ public class OfficeProjectService {
     public OfficeFloorDto updateFloor(String projectId, String floorId, CreateOfficeFloorRequest request) {
         accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
         requireProject(projectId);
+        workspaceLocks.lockProject(projectId);
         OfficeDesignFloor floor = StringUtils.hasText(floorId) ? floorMapper.selectById(floorId) : null;
         if (floor == null || !projectId.equals(floor.getProjectId())) {
             throw new BusinessException("楼层不存在");
@@ -391,6 +395,7 @@ public class OfficeProjectService {
         } catch (DuplicateKeyException e) {
             throw new BusinessException("楼层名称不能重复");
         }
+        bumpSpaceStructureRevision(projectId);
         return toFloorDto(floor);
     }
 
@@ -466,7 +471,12 @@ public class OfficeProjectService {
         confirmationMapper.deleteByFloor(floorId);
 
         floorMapper.deleteById(floorId);
+        bumpSpaceStructureRevision(projectId);
         auditService.record("FLOOR_DELETED", "PROJECT", projectId, "floorId=" + floorId + "; name=" + floor.getName());
+    }
+
+    private void bumpSpaceStructureRevision(String projectId) {
+        projectMapper.bumpSpaceStructureRevision(projectId, LocalDateTime.now());
     }
 
     @Transactional
@@ -1062,6 +1072,7 @@ public class OfficeProjectService {
         dto.setProjectId(floor.getProjectId());
         dto.setName(floor.getName());
         dto.setSortOrder(floor.getSortOrder());
+        dto.setSpaceMode(floor.getSpaceMode());
         dto.setReferenceImages(readReferenceImages(floor.getReferenceImages()));
         dto.setCreatedAt(floor.getCreatedAt());
         dto.setUpdatedAt(floor.getUpdatedAt());

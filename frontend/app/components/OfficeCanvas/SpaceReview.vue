@@ -17,6 +17,7 @@ import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import { ZONE_TYPES } from '~/utils/sample'
+import { spaceStructureColors } from '~/utils/spaceStructureDraft'
 import type { SketchShapeKind } from '~/utils/spatial/geometry'
 import type { NotifyDisplayPlacement, NotifyType } from '~/composables/useNotify'
 import { authEnabled } from '~/composables/useAuth'
@@ -28,6 +29,10 @@ const store = useOfficeStore(), router = useRouter(), route = useRoute()
 const workspace = useWorkspaceStore()
 const auth = useAuth()
 const { storageScope } = auth
+const structureFloor = computed(() => workspace.spaceStructureProjectId === workspace.currentProjectId
+  ? workspace.spaceStructure?.floors.find(floor => floor.floorId === workspace.currentFloorId) || null
+  : null)
+const structureColors = computed(() => spaceStructureColors(structureFloor.value, store.zones))
 const selectedId = ref<string | null>(store.activeZoneId)
 const focusedZoneId = ref<string | null>(null)
 const tool = ref('select'), temporaryPanning = ref(false)
@@ -74,6 +79,23 @@ const labelWidth = ref<number | null>(null), labelDepth = ref<number | null>(nul
 const sketchShape = ref<SketchShapeKind | 'poly'>('rect')
 const sketchAngle = ref(0)
 const sketchDrag = ref<{ start: { x: number; y: number }; current: { x: number; y: number } } | null>(null)
+const sketchTargetSpaceId = ref<string | null>(null)
+const sketchTarget = computed(() => {
+  const spaceId = sketchTargetSpaceId.value
+  if (!spaceId) return null
+  const floor = structureFloor.value
+  if (!floor || floor.spaceMode !== 'DOCUMENT_MANUAL') return null
+  for (const zone of floor.zones) {
+    const space = zone.spaces.find(space => space.spaceId === spaceId && !space.canvasZoneId)
+    if (space) return { spaceId, name: space.name }
+  }
+  const space = floor.ungroupedSpaces.find(space => space.spaceId === spaceId && !space.canvasZoneId)
+  return space ? { spaceId, name: space.name } : null
+})
+const sketchTargetColor = computed(() => {
+  const target = sketchTarget.value
+  return target ? structureColors.value.bySpaceId.get(target.spaceId) || null : null
+})
 type ReviewPoint = { x: number; y: number }
 const columnDrafts = ref<Array<Array<ReviewPoint>>>([])
 const columnDraftRedo = ref<Array<Array<ReviewPoint>>>([])
@@ -135,6 +157,11 @@ const sketchPreview = computed(() => {
     return ring ? ring.map(([x, y]) => ({ x, y })) : sketching.value?.points
   }
   return sketching.value?.points
+})
+const traceColor = computed(() => {
+  if (sketching.value) return sketchTargetColor.value
+  if (tracing.value) return structureColors.value.byCanvasZoneId.get(tracing.value.zoneId) || null
+  return null
 })
 const calibrated = computed(() => scene.value.workingCoordinateSystem === 'WORLD_MM')
 /** 画布采点期间（逐点描、重描、校准、合并剔除）收起浮层，避免遮挡画布点击。 */
@@ -903,6 +930,10 @@ function applyTrace() {
 }
 function startSketch() {
   if (readOnly.value) return
+  if (workspace.currentFloor?.spaceMode === 'DOCUMENT_MANUAL' && !sketchTarget.value) {
+    notify('请从左侧空间树选择要手画的文档空间', { type: 'error' })
+    return
+  }
   selectedVertex.value = null
   axisGuides.value = null
   notifyService.dismissScope('space-review')
@@ -913,6 +944,12 @@ function startSketch() {
   tool.value = 'draw-space'
   sketching.value = { points: [] }
 }
+watch(() => route.query.drawSpaceId, value => {
+  sketchTargetSpaceId.value = typeof value === 'string' ? value : null
+}, { immediate: true })
+watch(sketchTarget, target => {
+  if (target && !sketching.value) startSketch()
+}, { immediate: true })
 function cancelSketch() {
   sketching.value = null
   sketchDrag.value = null
@@ -928,8 +965,13 @@ function saveSketchRing(raw: Array<[number, number]>, snapMm: boolean) {
   if (ring.length > 3 && Math.hypot(ring[0]![0] - ring.at(-1)![0], ring[0]![1] - ring.at(-1)![1]) < 0.01) ring.pop()
   const problem = ringProblem(ring)
   if (problem) { notify(problem + '，请调整后再保存', { type: 'error' }); return }
-  const zone = store.addDrawnZone(ring, asMm)
+  const target = sketchTarget.value
+  const zone = store.addDrawnZone(ring, asMm, target ? { structureSpaceId: target.spaceId, name: target.name } : undefined)
   if (!zone) { notify('空间未保存，请重新绘制', { type: 'error' }); return }
+  if (target) {
+    sketchTargetSpaceId.value = null
+    if (route.query.drawSpaceId) router.replace({ query: { ...route.query, drawSpaceId: undefined } })
+  }
   cancelSketch()
   selectedId.value = zone.id
   if (store.zones.length === 1) nextTick(fit)
@@ -1405,7 +1447,7 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
             </div>
           </div>
           <span v-if="isExample" class="example-label">界面示例 · 演示几何</span>
-          <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :problem-space-ids="problemSpaceIds"
+          <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :problem-space-ids="problemSpaceIds" :space-colors="structureColors.byCanvasZoneId" :trace-color="traceColor"
             :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching || columnCutting || measuring" :measure-active="measuring" :measure-points="measurePoints" :measure-hover="measureHover" :axis-guides="axisGuides" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview || columnPoints" :trace-hover-active="!!tracing || columnCutting" :trace-hover="pointHover" :draft-rings="columnDrafts"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay || comparingOriginal" :show-outline="showOutline && !comparingOriginal"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="comparingOriginal ? [] : originalGeometries"
@@ -1458,7 +1500,7 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
       <aside class="review-rooms review-panel">
         <div class="review-requirements"><CustomerRequirementsBlock /></div>
         <ReviewRoomList :zones="zones" :selected-id="selectedId" :readonly="readOnly" :confirming-review-id="confirmingReviewId"
-          :review-action-blocked="reviewActionBlocked" :rename-blocked="!!tracing || calibrating || sketching"
+          :space-colors="structureColors.byCanvasZoneId" :review-action-blocked="reviewActionBlocked" :rename-blocked="!!tracing || calibrating || sketching"
           :delete-disabled="!!tracing || calibrating" show-sketch batch-enabled :can-batch-edit="canBatchEdit"
           :completed-count="completedReviewCount" :context-key="reviewContextVersion" :allow-single-delete="false" :show-swatches="false"
           @select="selectSpace" @confirm="confirmReview" @delete="deleteSpace" @delete-many="deleteCheckedSpaces" @rename="renameRoom" @sketch="startSketch" />

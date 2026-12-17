@@ -62,11 +62,19 @@ try {
         permissions: body.permissions?.[id] ?? old.find(u => u.userId === id)?.permissions ?? ['READ'] }))
       return respond(view())
     }
+    if (path.endsWith('/space-structure') && request.method() === 'GET') {
+      const targetId = path.split('/')[5]
+      return respond({
+        projectId: targetId,
+        floors: view().floors.map(floor => ({
+          floorId: floor.floorId, floorName: floor.name, sortOrder: floor.sortOrder, zones: [], ungroupedSpaces: [],
+        })),
+      })
+    }
     return respond(path.endsWith('/canvas') ? null : [])
   })
   const url = `${baseUrl}/workspace/project-bench?view=drawing&floorId=${floorId}`
-  const tree = page.locator('section[aria-label="项目与楼层"]')
-  const settings = tree.locator('button[title="编辑项目名称和楼层名称"], button[title="管理项目成员"]')
+  const sidebar = page.getByTestId('app-sidebar')
   const editor = page.getByTestId('project-member-editor')
   const leader = editor.getByTestId('leader-select')
   const tag = name => editor.getByTestId('collaborator-tag').filter({ hasText: name })
@@ -74,28 +82,20 @@ try {
   const toggle = editor.getByRole('button', { name: '按小组指派' })
   const first = editor.getByLabel('指派小组 设计一组')
   const second = editor.getByLabel('指派小组 设计二组')
-  const openSettings = async () => {
-    await settings.click()
-    await editor.waitFor()
-  }
-  const save = async () => {
-    const previous = changes.length
-    await page.getByRole('button', { name: '保存修改', exact: true }).click()
-    await editor.waitFor({ state: 'detached' })
-    assert.equal(changes.length, previous + 1)
-    return changes.at(-1)
-  }
 
-  await page.goto(url, { waitUntil: 'networkidle' })
-  await tree.getByRole('button', { name: /新建项目/ }).click()
-  await page.getByPlaceholder('例如：深圳 XX 集团总部办公').fill('按组创建')
+  await page.goto(`${baseUrl}/workspace/project-bench`, { waitUntil: 'networkidle' })
+  const restore = page.getByTestId('project-create-restore')
+  if (await restore.count()) await restore.click()
+  const create = page.getByTestId('project-create-sidebar')
+  await create.waitFor()
+  await create.getByPlaceholder('例如：深圳 XX 集团总部办公').fill('按组创建')
   await add('手动添加')
   await toggle.click()
   await first.check()
   assert.equal(await leader.inputValue(), '', '选组后应独立指定负责人')
-  const create = page.getByRole('button', { name: '创建项目', exact: true })
-  await create.click()
-  await page.getByRole('alert').filter({ hasText: '请选择项目负责人' }).waitFor()
+  const createButton = create.getByRole('button', { name: '创建项目', exact: true })
+  await createButton.click()
+  await create.getByRole('alert').filter({ hasText: '请选择项目负责人' }).waitFor()
   assert.equal(creates.length, 0)
   await second.check()
   assert.equal(await tag('两组成员').count(), 1)
@@ -113,8 +113,8 @@ try {
   await page.setViewportSize({ width: 390, height: 840 })
   assert.ok(await editor.evaluate(element => element.scrollWidth <= element.clientWidth + 1), '小组指派在窄屏不横向溢出')
   await page.setViewportSize({ width: 1440, height: 940 })
-  await create.click()
-  await editor.waitFor({ state: 'detached' })
+  await createButton.click()
+  await create.waitFor({ state: 'detached' })
   assert.equal(creates.length, 1)
   assert.equal(creates[0].leaderUserId, 'other')
   assert.deepEqual(creates[0].teamIds.sort(), ['AA', 'BB'])
@@ -122,55 +122,18 @@ try {
   assert.deepEqual(creates[0].collaboratorUserIds.sort(), ['a', 'b', 'common', 'manual', 'sales'])
 
   await page.goto(url, { waitUntil: 'networkidle' })
-  await openSettings()
-  await toggle.click()
-  assert.ok(await first.isChecked())
-  assert.equal(await tag('手动添加').count(), 0, '已指派小组不自动同步新组员')
-  await second.check()
-  assert.equal(await leader.inputValue(), 'other')
-  const linked = await save()
-  assert.deepEqual(linked.expectedTeamIds, ['AA'])
-  assert.deepEqual(linked.teamVersions, { BB: 8 })
-  assert.deepEqual(linked.permissions.common, [], '随组加入不能自动恢复已撤销的查看权')
-  assert.deepEqual(linked.collaboratorUserIds.sort(), ['a', 'b', 'common'])
-
-  await openSettings()
-  await toggle.click()
-  assert.ok(await second.isChecked(), '保存后应立即回显小组关联')
-  await second.uncheck()
-  const unlinked = await save()
-  assert.deepEqual(unlinked.expectedTeamIds, ['AA', 'BB'])
-  assert.deepEqual(unlinked.teamIds, ['AA'])
-  assert.deepEqual(unlinked.collaboratorUserIds.sort(), ['a', 'b', 'common'], '取消指派不应移出已有项目成员')
-
-  await openSettings()
-  await leader.selectOption('boss')
-  const handoff = page.getByText(/主号接手后，项目将清除单独设置/)
-  await handoff.waitFor()
-  await leader.selectOption('other')
-  assert.equal(await handoff.count(), 0)
-  await leader.selectOption('boss')
-  await page.evaluate(() => window.addEventListener('office:pricing-changed', () => {
-    document.body.dataset.priceRefresh = 'yes'
-  }, { once: true }))
-  assert.equal((await save()).leaderUserId, 'boss')
-  assert.equal(await page.locator('body').getAttribute('data-price-refresh'), 'yes', '主号接手后刷新价格')
-
-  const previousReads = teamReads
-  current = users.a
-  await page.reload({ waitUntil: 'networkidle' })
-  await openSettings()
-  await editor.getByText('设计一组', { exact: true }).waitFor()
-  assert.equal(await toggle.count(), 0)
-  assert.ok(await leader.isDisabled(), '组长不能更换项目负责人')
-  assert.equal(await editor.getByRole('button', { name: /移出成员/ }).count(), 0)
-  await add('跨组新成员')
-  const added = await save()
-  assert.ok(added.collaboratorUserIds.includes('extra'))
-  assert.ok(!('teamIds' in added) && !('permissions' in added))
-  assert.equal(teamReads, previousReads, '跨组逐人添加无需获取其他小组名单')
+  const settings = sidebar.getByRole('button', { name: '编辑项目设置', exact: true })
+  await settings.click()
+  const dialog = page.getByTestId('space-structure-dialog')
+  await dialog.waitFor()
+  await dialog.getByRole('heading', { name: '编辑项目与楼层', exact: true }).waitFor()
+  assert.equal(await dialog.getByTestId('project-member-editor').count(), 0, '项目设置弹窗不再包含成员编辑区')
+  assert.equal(await dialog.getByText('项目成员与权限', { exact: true }).count(), 0, '项目设置弹窗不再显示成员权限区')
+  assert.equal(await dialog.getByRole('button', { name: '保存', exact: true }).isDisabled(), false)
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
   assert.deepEqual(errors, [])
-  console.log('项目按组指派、负责人独立选择、多组去重、取消指派、存量权限与跨组邀请通过（模拟 API）。')
+  console.log('项目创建按组指派、负责人独立选择、多组去重与弹窗移除成员区回归通过（模拟 API）。')
 } finally {
   await browser.close()
 }
