@@ -2177,7 +2177,7 @@ export const useOfficeStore = defineStore('office', {
         if (!ring) return obstacle
         return { ...obstacle, geometry: { ...obstacle.geometry, outer: ring.map(([x, y]): [number, number] => [x, y * factor]) } }
       })
-      // 布置区实际轮廓与椭圆控制框共用同一质心点变换，避免旋转后漂移。
+      // 泡泡图实际轮廓、标准形状控制框与旧椭圆控制框共用同一质心点变换，避免旋转后漂移。
       const rad = angleDeg * Math.PI / 180, cos = Math.cos(rad), sin = Math.sin(rad)
       const layoutRegions = (zone.layoutRegions || []).map(region => {
         const ring = layoutRegionRing(zone, region)
