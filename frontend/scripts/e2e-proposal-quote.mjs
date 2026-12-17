@@ -212,7 +212,7 @@ try {
       path: '/proposal', query: { floorId },
     }), otherFloorId)
     await aside.getByText('方案摘要', { exact: true }).waitFor()
-    await page.getByText('报价展示项目 / 2F', { exact: true }).waitFor()
+    await page.locator(`[data-testid="proposal-floor-select"][data-floor-id="${otherFloorId}"]`).waitFor()
     await reference.getByText('¥1,999', { exact: true }).waitFor()
     const oldResponse = page.waitForResponse(catalogUrl)
     releaseOldCatalog()
@@ -366,7 +366,7 @@ try {
     const floorSelect = page.getByTestId('proposal-floor-select')
     await floorSelect.click()
     await page.getByTestId('proposal-floor-option').filter({ hasText: '2F' }).click()
-    await page.getByTestId('workspace-topbar-context').filter({ hasText: '/ 2F' }).waitFor()
+    await page.locator(`[data-testid="proposal-floor-select"][data-floor-id="${otherFloorId}"]`).waitFor()
     const staleResponse = page.waitForResponse(previewPattern)
     releasePreview()
     await (await staleResponse).finished()

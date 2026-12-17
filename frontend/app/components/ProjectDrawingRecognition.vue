@@ -15,10 +15,14 @@ const auth = useAuth()
 const auditView = computed(() => workspace.currentProject?.auditView === true)
 const canEdit = computed(() => !auditView.value && (!authEnabled || auth.user.value?.role === 'DEALER'
   || projectPermissionsFor(workspace.currentProject, auth.user.value?.userId).includes('EDIT')))
-const upload = useFloorDrawingUpload({ canEdit, auditView })
+const isDocumentManualFloor = computed(() => workspace.currentFloor?.spaceMode === 'DOCUMENT_MANUAL')
+const upload = useFloorDrawingUpload({ canEdit, auditView, uploadBlocked: isDocumentManualFloor })
 const currentFile = computed(() => upload.currentFile)
 
 const activeTab = ref<'upload' | 'manual'>('upload')
+watch(isDocumentManualFloor, manual => {
+  if (manual) activeTab.value = 'manual'
+}, { immediate: true })
 const manualMode = ref<'blank' | 'trace'>('blank')
 const traceKeepExisting = ref(true)
 const previewZoom = ref(100)
@@ -283,11 +287,13 @@ function onPreviewPointerUp(e: PointerEvent) {
           role="tab"
           data-testid="mode-tab-upload"
           :aria-selected="activeTab === 'upload'"
+          :disabled="isDocumentManualFloor"
+          :title="isDocumentManualFloor ? '当前楼层已选择文档手画空间，不能上传图纸' : undefined"
           class="flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold transition"
           :class="activeTab === 'upload'
             ? 'bg-accent text-white shadow-xs'
             : 'text-muted hover:bg-[#f8f7fa] hover:text-ink'"
-          @click="activeTab = 'upload'"
+          @click="!isDocumentManualFloor && (activeTab = 'upload')"
         >
           <AppIcon name="upload" size="4" />
           <span>上传图纸</span>
@@ -307,6 +313,7 @@ function onPreviewPointerUp(e: PointerEvent) {
           <span>手动画图</span>
         </button>
       </div>
+      <p v-if="isDocumentManualFloor" class="text-xs text-muted">当前楼层已选择文档手画空间，不能上传图纸；如需识别，请清空楼层数据后重选。</p>
     </div>
 
     <!-- 2. 主体两栏：左窄通高一体卡片 + 右宽展示区 -->

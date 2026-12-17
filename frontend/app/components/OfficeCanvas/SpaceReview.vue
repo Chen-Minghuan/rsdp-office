@@ -13,11 +13,12 @@ import type { SpaceToolbarToolState } from '~/types/spaceToolbar'
 import type { CameraTransform } from '~/utils/spatial/camera'
 import type { FloorPlanDrawingBounds } from '~/types/floorPlan'
 import type { ZoneObject } from '~/types/office'
-import { snapPointToAxisGuides, transformContour } from '~/utils/spatial/contourTransform'
+import { snapPointToAxisGuides, transformContour, scalePolygonContourUniform, scaleRectangleContourUniform } from '~/utils/spatial/contourTransform'
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import { ZONE_TYPES } from '~/utils/sample'
+import { spaceStructureColors } from '~/utils/spaceStructureDraft'
 import type { SketchShapeKind } from '~/utils/spatial/geometry'
 import type { NotifyDisplayPlacement, NotifyType } from '~/composables/useNotify'
 import { authEnabled } from '~/composables/useAuth'
@@ -27,12 +28,69 @@ import { hasStructuralContent, zoneStructuralContent } from '~/utils/spatial/zon
 import type { GeometryGuardDecision, GeometryGuardRow, GeometryGuardVariant } from '~/utils/spatial/zoneContent'
 import { planColumnCutouts, unionRings } from '~/utils/spatial/boolean'
 
+const CONTOUR_DRAG_THRESHOLD_PX = 3
 const notifyService = useNotify()
+
+/** 右侧空间列表可拖拽调宽：上限为当前页面横向宽度的一半。 */
+const columnsRef = ref<HTMLElement | null>(null)
+const roomsRef = ref<HTMLElement | null>(null)
+const asideWidth = ref<number | null>(null)
+const resizingAside = ref(false)
+const ASIDE_MIN_WIDTH = 200
+let asideResizeStart: { pointerId: number; startX: number; startWidth: number } | null = null
+function asideWidthLimit() {
+  return Math.max(ASIDE_MIN_WIDTH, Math.floor(window.innerWidth / 2))
+}
+function clampAsideWidth(width: number) {
+  return Math.min(asideWidthLimit(), Math.max(ASIDE_MIN_WIDTH, Math.round(width)))
+}
+const columnsStyle = computed(() => asideWidth.value ? { '--review-aside-width': `${asideWidth.value}px` } : undefined)
+function startAsideResize(event: PointerEvent) {
+  if (event.button !== 0 || !roomsRef.value) return
+  event.preventDefault()
+  asideResizeStart = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startWidth: roomsRef.value.getBoundingClientRect().width,
+  }
+  resizingAside.value = true
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+  document.body.style.cursor = 'col-resize'
+  document.body.style.userSelect = 'none'
+}
+function moveAsideResize(event: PointerEvent) {
+  if (!asideResizeStart || event.pointerId !== asideResizeStart.pointerId) return
+  asideWidth.value = clampAsideWidth(asideResizeStart.startWidth + asideResizeStart.startX - event.clientX)
+}
+function endAsideResize(event: PointerEvent) {
+  if (!asideResizeStart || event.pointerId !== asideResizeStart.pointerId) return
+  asideResizeStart = null
+  resizingAside.value = false
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
+  const target = event.currentTarget as HTMLElement
+  if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId)
+}
+function onAsideResizerKeydown(event: KeyboardEvent) {
+  const step = event.shiftKey ? 48 : 16
+  const current = asideWidth.value ?? roomsRef.value?.getBoundingClientRect().width ?? 0
+  if (event.key === 'ArrowLeft') asideWidth.value = clampAsideWidth(current + step)
+  else if (event.key === 'ArrowRight') asideWidth.value = clampAsideWidth(current - step)
+  else return
+  event.preventDefault()
+}
+function clampAsideOnWindowResize() {
+  if (asideWidth.value) asideWidth.value = clampAsideWidth(asideWidth.value)
+}
 
 const store = useOfficeStore(), router = useRouter(), route = useRoute()
 const workspace = useWorkspaceStore()
 const auth = useAuth()
 const { storageScope } = auth
+const structureFloor = computed(() => workspace.spaceStructureProjectId === workspace.currentProjectId
+  ? workspace.spaceStructure?.floors.find(floor => floor.floorId === workspace.currentFloorId) || null
+  : null)
+const structureColors = computed(() => spaceStructureColors(structureFloor.value, store.zones))
 const selectedId = ref<string | null>(store.activeZoneId)
 const focusedZoneId = ref<string | null>(null)
 const tool = ref('select'), temporaryPanning = ref(false)
@@ -56,7 +114,7 @@ const measureError = ref('')
 const measureResume = ref(false)
 let measureErrorTimer: ReturnType<typeof setTimeout> | null = null
 const calibrationLength = ref(1200), calibrationInput = ref<HTMLInputElement | null>(null)
-const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean } | null>(null)
+const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean; uniformScale?: boolean; uniformScaleInvalid?: boolean } | null>(null)
 const selectedVertex = ref<{ zoneId: string; index: number } | null>(null)
 const axisGuides = ref<AxisGuides | null>(null)
 const keepAspect = ref(false)
@@ -71,6 +129,8 @@ function onRotateBlur() { rotateDirty.value = false }
 // Stays false while the camera is only auto-fitted; manual pan/zoom disables resize refit.
 const cameraTouched = ref(false)
 const shiftPressed = ref(false)
+const scaleModifierPressed = ref(false)
+const scalePointer = ref<ContourPoint | null>(null)
 const tracing = ref<{ zoneId: string; points: Array<{ x: number; y: number }> } | null>(null)
 const sketching = ref<{ points: Array<{ x: number; y: number }> } | null>(null)
 const labelEditing = ref(false)
@@ -79,6 +139,23 @@ const labelWidth = ref<number | null>(null), labelDepth = ref<number | null>(nul
 const sketchShape = ref<SketchShapeKind | 'poly'>('rect')
 const sketchAngle = ref(0)
 const sketchDrag = ref<{ start: { x: number; y: number }; current: { x: number; y: number } } | null>(null)
+const sketchTargetSpaceId = ref<string | null>(null)
+const sketchTarget = computed(() => {
+  const spaceId = sketchTargetSpaceId.value
+  if (!spaceId) return null
+  const floor = structureFloor.value
+  if (!floor || floor.spaceMode !== 'DOCUMENT_MANUAL') return null
+  for (const zone of floor.zones) {
+    const space = zone.spaces.find(space => space.spaceId === spaceId && !space.canvasZoneId)
+    if (space) return { spaceId, name: space.name }
+  }
+  const space = floor.ungroupedSpaces.find(space => space.spaceId === spaceId && !space.canvasZoneId)
+  return space ? { spaceId, name: space.name } : null
+})
+const sketchTargetColor = computed(() => {
+  const target = sketchTarget.value
+  return target ? structureColors.value.bySpaceId.get(target.spaceId) || null : null
+})
 type ReviewPoint = { x: number; y: number }
 /** 整体拖动有内容空间时，空间内容在松手提交时才随轮廓移动；拖动期间空间列表不显示临时相交/越界警告，松手后再按提交后的几何检查。 */
 const suppressListWarnings = computed(() => {
@@ -147,6 +224,11 @@ const sketchPreview = computed(() => {
     return ring ? ring.map(([x, y]) => ({ x, y })) : sketching.value?.points
   }
   return sketching.value?.points
+})
+const traceColor = computed(() => {
+  if (sketching.value) return sketchTargetColor.value
+  if (tracing.value) return structureColors.value.byCanvasZoneId.get(tracing.value.zoneId) || null
+  return null
 })
 const calibrated = computed(() => scene.value.workingCoordinateSystem === 'WORLD_MM')
 /** 画布采点期间（逐点描、重描、校准、合并剔除）收起浮层，避免遮挡画布点击。 */
@@ -459,6 +541,32 @@ const originalGeometries = computed(() => !showOriginal.value ? [] : store.zones
 })))
 const scaleWidth = computed(() => 2000 * camera.value.zoom)
 const zoomPercent = computed(() => Math.round(camera.value.zoom / fittedZoom.value * 100))
+const scaleDragHint = computed(() => {
+  const draft = drag.value
+  if (!draft?.uniformScale || !draft.initial || !scalePointer.value || !calibrated.value) return null
+  const initial = draft.initial, current = draft.polygon
+  if (initial.length < 3 || current.length !== initial.length) return null
+  const rectangle = initial.length === 4 && !!scene.value.spaces.find(space => space.spaceId === draft.zoneId)?.rectangleFrame
+  const length = (ring: Array<[number, number]>, index: number) => Math.hypot(ring[(index + 1) % ring.length]![0] - ring[index]![0], ring[(index + 1) % ring.length]![1] - ring[index]![1])
+  const bounds = (ring: Array<[number, number]>) => {
+    const xs = ring.map(point => point[0]), ys = ring.map(point => point[1])
+    return { width: Math.max(...xs) - Math.min(...xs), depth: Math.max(...ys) - Math.min(...ys) }
+  }
+  const initialBounds = bounds(initial), currentBounds = bounds(current)
+  if (!(initialBounds.width > 0) || !(initialBounds.depth > 0)) return null
+  const percent = Math.round(currentBounds.width / initialBounds.width * 100)
+  const width = rectangle ? length(current, 0) : currentBounds.width
+  const depth = rectangle ? length(current, 1) : currentBounds.depth
+  const screen = toScreen(scalePointer.value, scene.value.workingCoordinateSystem, camera.value)
+  return {
+    text: `等比缩放 ${percent}% · ${Math.round(width).toLocaleString()} × ${Math.round(depth).toLocaleString()} mm`,
+    style: {
+      left: Math.max(8, Math.min(screen.x + 16, Math.max(8, viewport.value.width - 270))) + 'px',
+      top: Math.max(8, Math.min(screen.y + 16, Math.max(8, viewport.value.height - 58))) + 'px',
+    },
+  }
+})
+const scaleOriginalRing = computed(() => drag.value?.uniformScale && scalePointer.value ? drag.value.initial || null : null)
 
 watch(tool, (value, previous) => {
   labelEditing.value = false
@@ -575,6 +683,7 @@ function cancelBoolean() {
 }
 function exitEditMode() {
   drag.value = null
+  scalePointer.value = null
   selectedVertex.value = null
   axisGuides.value = null
   rotateDirty.value = false
@@ -978,7 +1087,9 @@ function startCalibrationForMeasure() {
 
 function pointerDown(point: { x: number; y: number }) {
   pointHover.value = null
-  if (drag.value && !drag.value.operation && drag.value.index >= 0 && !drag.value.start) drag.value.start = { ...point }
+  if (drag.value && !drag.value.operation && drag.value.index >= 0 && !drag.value.start) {
+    drag.value.start = { x: point.x, y: drag.value.uniformScale && calibrated.value ? -point.y : point.y }
+  }
   discardRotatePreview()
   labelEditing.value = false
   if (measuring.value) {
@@ -1011,6 +1122,9 @@ function pointerDown(point: { x: number; y: number }) {
     return
   }
   if (calibrating.value && calibrationPoints.value.length < 2) calibrationPoints.value.push(point)
+}
+function blankPointerDown() {
+  if (tool.value === 'edit' && !tracing.value && !drag.value) exitEditMode()
 }
 function startTrace() {
   if (readOnly.value || !selected.value) return
@@ -1096,6 +1210,10 @@ async function applyTrace() {
 }
 function startSketch() {
   if (readOnly.value) return
+  if (workspace.currentFloor?.spaceMode === 'DOCUMENT_MANUAL' && !sketchTarget.value) {
+    notify('请从左侧空间树选择要手画的文档空间', { type: 'error' })
+    return
+  }
   selectedVertex.value = null
   axisGuides.value = null
   notifyService.dismissScope('space-review')
@@ -1106,6 +1224,12 @@ function startSketch() {
   tool.value = 'draw-space'
   sketching.value = { points: [] }
 }
+watch(() => route.query.drawSpaceId, value => {
+  sketchTargetSpaceId.value = typeof value === 'string' ? value : null
+}, { immediate: true })
+watch(sketchTarget, target => {
+  if (target && !sketching.value) startSketch()
+}, { immediate: true })
 function cancelSketch() {
   sketching.value = null
   sketchDrag.value = null
@@ -1121,8 +1245,13 @@ function saveSketchRing(raw: Array<[number, number]>, snapMm: boolean) {
   if (ring.length > 3 && Math.hypot(ring[0]![0] - ring.at(-1)![0], ring[0]![1] - ring.at(-1)![1]) < 0.01) ring.pop()
   const problem = ringProblem(ring)
   if (problem) { notify(problem + '，请调整后再保存', { type: 'error' }); return }
-  const zone = store.addDrawnZone(ring, asMm)
+  const target = sketchTarget.value
+  const zone = store.addDrawnZone(ring, asMm, target ? { structureSpaceId: target.spaceId, name: target.name } : undefined)
   if (!zone) { notify('空间未保存，请重新绘制', { type: 'error' }); return }
+  if (target) {
+    sketchTargetSpaceId.value = null
+    if (route.query.drawSpaceId) router.replace({ query: { ...route.query, drawSpaceId: undefined } })
+  }
   cancelSketch()
   selectedId.value = zone.id
   if (store.zones.length === 1) nextTick(fit)
@@ -1229,6 +1358,7 @@ function insertVertex(zoneId: string, index: number) {
 function traceKey(event: KeyboardEvent) {
   if (store.canvasCartBusy) return
   shiftPressed.value = event.shiftKey
+  scaleModifierPressed.value = event.ctrlKey || event.metaKey
   // 模板等弹层打开时不响应画布快捷键，避免在弹层内撤销或删除底层空间。
   if (event.defaultPrevented || document.querySelector('[aria-modal="true"], dialog:modal')) return
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
@@ -1277,6 +1407,7 @@ function traceKey(event: KeyboardEvent) {
   if (event.key === 'Escape' && drag.value) {
     event.preventDefault()
     drag.value = null
+    scalePointer.value = null
     selectedVertex.value = null
     axisGuides.value = null
     notify('已取消本次轮廓调整')
@@ -1302,8 +1433,8 @@ function traceKey(event: KeyboardEvent) {
     } else deleteSelectedSpace()
   }
 }
-function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey }
-function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; labelEditing.value = false; shiftPressed.value = false; temporaryPanning.value = false }
+function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey; scaleModifierPressed.value = event.ctrlKey || event.metaKey }
+function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; labelEditing.value = false; shiftPressed.value = false; scaleModifierPressed.value = false; scalePointer.value = null; temporaryPanning.value = false }
 function startTransform(zoneId: string, operation: ContourOperation, point: ContourPoint) {
   if (readOnly.value || calibrating.value || tracing.value || sketching.value) return
   selectedVertex.value = null
@@ -1314,7 +1445,7 @@ function startTransform(zoneId: string, operation: ContourOperation, point: Cont
   const polygon = zone.polygon.map(([x, y]): [number, number] => [x, y])
   drag.value = { zoneId, index: -1, polygon, initial: polygon, operation, start: { x: point.x, y: calibrated.value ? -point.y : point.y } }
 }
-function selectVertex(zoneId: string, vertexId: string) {
+function selectVertex(zoneId: string, vertexId: string, modifiers?: { uniformScale?: boolean }) {
   if (readOnly.value || calibrating.value || tool.value === 'pan') return
   const zone = store.zones.find(item => item.id === zoneId)
   if (!zone?.polygon) return
@@ -1322,7 +1453,13 @@ function selectVertex(zoneId: string, vertexId: string) {
   if (index >= 0) {
     selectedVertex.value = { zoneId, index }
     axisGuides.value = null
-    drag.value = { zoneId, index, polygon: zone.polygon.map(([x, y]) => [x, y]) }
+    const polygon = zone.polygon.map(([x, y]): [number, number] => [x, y])
+    if (modifiers?.uniformScale) {
+      drag.value = { zoneId, index, polygon, initial: polygon.map(([x, y]): [number, number] => [x, y]), uniformScale: true }
+      scalePointer.value = null
+      return
+    }
+    drag.value = { zoneId, index, polygon }
   }
 }
 function pointerMove(point: { x: number; y: number }) {
@@ -1342,9 +1479,9 @@ function pointerMove(point: { x: number; y: number }) {
   if (sketchDrag.value) { sketchDrag.value.current = point; return }
   if (!drag.value) return
   const draft = drag.value
-  if (!draft.operation && draft.index >= 0 && draft.start) {
+  if (!draft.uniformScale && !draft.operation && draft.index >= 0 && draft.start) {
     const distance = Math.hypot(point.x - draft.start.x, point.y - draft.start.y) * camera.value.zoom
-    if (distance < 3) {
+    if (distance < CONTOUR_DRAG_THRESHOLD_PX) {
       if (!draft.inserted) {
         const original = store.zones.find(zone => zone.id === draft.zoneId)?.polygon?.[draft.index]
         if (original) draft.polygon[draft.index] = [original[0], original[1]]
@@ -1353,8 +1490,23 @@ function pointerMove(point: { x: number; y: number }) {
     }
   }
   let current = { x: point.x, y: calibrated.value ? -point.y : point.y }
-  if (draft.operation && draft.start && draft.initial) {
-    if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < 3) {
+  if (draft.uniformScale && draft.start && draft.initial) {
+    // start 与 current 同属轮廓坐标，先判定位移，避免点击或拖回时重建原轮廓。
+    if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < CONTOUR_DRAG_THRESHOLD_PX) {
+      draft.polygon = draft.initial
+      draft.uniformScaleInvalid = false
+      scalePointer.value = null
+      return
+    }
+    scalePointer.value = { ...point }
+    const rectangle = scene.value.spaces.find(space => space.spaceId === draft.zoneId)?.rectangleFrame
+    const scaled = rectangle && draft.initial.length === 4
+      ? scaleRectangleContourUniform(draft.initial, draft.index, draft.start, current)
+      : scalePolygonContourUniform(draft.initial, draft.index, draft.start, current)
+    if (scaled) { draft.polygon = scaled; draft.uniformScaleInvalid = false }
+    else draft.uniformScaleInvalid = true
+  } else if (draft.operation && draft.start && draft.initial) {
+    if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < CONTOUR_DRAG_THRESHOLD_PX) {
       draft.polygon = draft.initial.map(([x, y]) => [x, y])
     } else draft.polygon = transformContour(draft.initial, draft.operation, draft.start, current, keepAspect.value || shiftPressed.value)
   } else {
@@ -1369,6 +1521,7 @@ function pointerMove(point: { x: number; y: number }) {
   }
 }
 async function pointerUp() {
+  scalePointer.value = null
   axisGuides.value = null
   if (sketchDrag.value) {
     const draft = sketchDrag.value
@@ -1383,6 +1536,11 @@ async function pointerUp() {
   if (!draft) return
   const zone = store.zones.find(item => item.id === draft.zoneId)
   const before = zone?.polygon
+  if (draft.uniformScale && draft.uniformScaleInvalid) {
+    // 零缩放、翻转或非法指针终点：放弃本次手势，不保存最后一个有效预览。
+    drag.value = null
+    return
+  }
   if (!zone || !before || JSON.stringify(before) === JSON.stringify(draft.polygon)) {
     drag.value = null
     return
@@ -1497,6 +1655,7 @@ onMounted(() => {
   window.addEventListener('keydown', traceKey)
   window.addEventListener('keyup', keyUp)
   window.addEventListener('blur', cancelInteraction)
+  window.addEventListener('resize', clampAsideOnWindowResize)
   nextTick(() => {
     if (readOnly.value) return
     if (entryMode.value === 'blank' && store.zones.length === 0 && !store.floorPlan) {
@@ -1509,7 +1668,15 @@ onMounted(() => {
     }
   })
 })
-onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); window.removeEventListener('keydown', traceKey); window.removeEventListener('keyup', keyUp); window.removeEventListener('blur', cancelInteraction) })
+onBeforeUnmount(() => {
+  if (measureErrorTimer) clearTimeout(measureErrorTimer)
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
+  window.removeEventListener('keydown', traceKey)
+  window.removeEventListener('keyup', keyUp)
+  window.removeEventListener('blur', cancelInteraction)
+  window.removeEventListener('resize', clampAsideOnWindowResize)
+})
 </script>
 
 <template>
@@ -1518,7 +1685,23 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
     <div v-if="readOnly" class="flex-none border-b border-bronze/40 bg-cream px-4 py-1 text-[11px] font-semibold text-bronze-dark" data-testid="space-review-audit-badge">
       只读查看：{{ workspace.currentProject?.workspaceName || '未归属工作区' }} · 管理员巡查视图，空间核对不可编辑。
     </div>
-    <div class="review-columns">
+    <div ref="columnsRef" class="review-columns" :class="{ 'resizing-aside': resizingAside }" :style="columnsStyle">
+      <div
+        class="review-aside-resizer"
+        :class="{ resizing: resizingAside }"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖动调整右侧空间列表宽度"
+        :aria-valuemin="ASIDE_MIN_WIDTH"
+        :aria-valuemax="asideWidthLimit()"
+        :aria-valuenow="asideWidth ?? undefined"
+        tabindex="0"
+        @pointerdown="startAsideResize"
+        @pointermove="moveAsideResize"
+        @pointerup="endAsideResize"
+        @pointercancel="endAsideResize"
+        @keydown="onAsideResizerKeydown"
+      />
       <section class="review-canvas-panel review-panel">
         <OfficeCanvasSpaceToolbar
           v-model:settings-open="layerMenuOpen" v-model:show-dimensions="showDimensions" v-model:show-outline="showOutline"
@@ -1644,11 +1827,6 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
         </div>
         <div class="review-canvas">
           <div class="review-canvas-top">
-            <div class="review-alignment-status">
-              <b :class="{ unknown: !calibrated }"></b><span>{{ calibrated ? '比例已校准' : '实际尺寸待校准' }}</span>
-              <button v-if="!readOnly && !calibrated && !pointCollecting && !drag && imageReady" type="button" class="review-calibrate-shortcut" @click="startCalibration">去校准</button>
-              <i></i><span>{{ imageReady ? '底图与轮廓共用坐标' : '底图定位待补充' }}</span>
-            </div>
             <div v-if="selectedSpace && !pointCollecting" class="canvas-space-props" data-testid="canvas-space-props">
               <strong :title="selectedSpace.name">{{ selectedSpace.name }}</strong>
               <label>用途
@@ -1659,12 +1837,16 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
             </div>
           </div>
           <span v-if="isExample" class="example-label">界面示例 · 演示几何</span>
-          <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :problem-space-ids="problemSpaceIds"
-            :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching || columnCutting || measuring" :measure-active="measuring" :measure-points="measurePoints" :measure-hover="measureHover" :axis-guides="axisGuides" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview || columnPoints" :trace-hover-active="!!tracing || columnCutting" :trace-hover="pointHover" :draft-rings="columnDrafts"
+          <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :problem-space-ids="problemSpaceIds" :space-colors="structureColors.byCanvasZoneId" :trace-color="traceColor"
+            :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching || columnCutting || measuring" :measure-active="measuring" :measure-points="measurePoints" :measure-hover="measureHover" :axis-guides="axisGuides" :scale-modifier-active="tool === 'edit' && (scaleModifierPressed || !!drag?.uniformScale)" :contour-original="scaleOriginalRing" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview || columnPoints" :trace-hover-active="!!tracing || columnCutting" :trace-hover="pointHover" :draft-rings="columnDrafts"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay || comparingOriginal" :show-outline="showOutline && !comparingOriginal"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="comparingOriginal ? [] : originalGeometries"
             @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
-            @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointHover = null; measureHover = null" />
+            @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointHover = null; measureHover = null" @blank-pointer-down="blankPointerDown" />
+          <div v-if="scaleDragHint" class="pointer-events-none absolute z-30 border border-line bg-white/95 px-2 py-1.5 text-[11px] text-[#4f493f] shadow-panel" :style="scaleDragHint.style" data-testid="contour-scale-hint">
+            <div>{{ scaleDragHint.text }}</div>
+            <div class="mt-0.5 text-[10px] text-muted">Esc 取消本次拖拽</div>
+          </div>
           <NotifyHost :scope-ids="['space-review']" placement="canvas-center" />
           <div v-if="!imageReady && !sketching && (store.floorPlan || !zones.length)" class="missing-source-note">
             <template v-if="!store.floorPlan">
@@ -1709,10 +1891,10 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
           <button type="button" data-testid="enter-product-canvas" @click="onEnterProductCanvas">进入产品画布</button>
         </footer>
       </section>
-      <aside class="review-rooms review-panel">
+      <aside ref="roomsRef" class="review-rooms review-panel">
         <div class="review-requirements"><CustomerRequirementsBlock /></div>
         <ReviewRoomList :zones="zones" :selected-id="selectedId" :readonly="readOnly" :confirming-review-id="confirmingReviewId"
-          :review-action-blocked="reviewActionBlocked" :rename-blocked="!!tracing || calibrating || sketching" :suppress-warnings="suppressListWarnings"
+          :space-colors="structureColors.byCanvasZoneId" :review-action-blocked="reviewActionBlocked" :rename-blocked="!!tracing || calibrating || sketching" :suppress-warnings="suppressListWarnings"
           :delete-disabled="!!tracing || calibrating" show-sketch batch-enabled :can-batch-edit="canBatchEdit"
           :completed-count="completedReviewCount" :context-key="reviewContextVersion" :allow-single-delete="false" :show-swatches="false"
           @select="selectSpace" @confirm="confirmReview" @delete="deleteSpace" @delete-many="deleteCheckedSpaces" @rename="renameRoom" @sketch="startSketch" />

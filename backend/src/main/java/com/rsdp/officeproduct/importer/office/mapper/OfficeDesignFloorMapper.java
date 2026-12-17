@@ -45,4 +45,15 @@ public interface OfficeDesignFloorMapper extends BaseMapper<OfficeDesignFloor> {
     int updateReferenceImages(@Param("floorId") String floorId,
                               @Param("referenceImages") String referenceImages,
                               @Param("updatedAt") LocalDateTime updatedAt);
+
+    /** 只写楼层空间模式列，避免整行更新覆盖并发保存的其它列。 */
+    @Update("""
+        UPDATE office_design_floor
+        SET space_mode = #{spaceMode},
+            updated_at = #{updatedAt}
+        WHERE floor_id = #{floorId}
+        """)
+    int updateSpaceMode(@Param("floorId") String floorId,
+                        @Param("spaceMode") String spaceMode,
+                        @Param("updatedAt") LocalDateTime updatedAt);
 }

@@ -68,6 +68,58 @@ class OfficeLayoutValidationPolicyTest {
         assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
     }
 
+    @Test void yDeskUsesConcaveOutlineForCollisionAtAnyAngle() throws Exception {
+        ArrayNode objects = scene();
+        objects.remove(1);
+        ObjectNode desk = objects.addObject().put("id", "Y").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 1000).put("y", 1000).put("w", 2312).put("h", 2010)
+            .put("rotation", 0).put("furnitureTemplateId", "desk-y-desk-only").put("layoutRole", "primary");
+        ObjectNode chair = objects.addObject().put("id", "C").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 1000).put("y", 1000).put("w", 80).put("h", 80)
+            .put("rotation", 0).put("furnitureTemplateId", "chair-office").put("layoutRole", "seat");
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects), "外包矩形角部不是 Y 桌实体");
+        placeChairAtYLocal(chair, desk, 1680, 120);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects),
+            "Y 桌外臂从外端开始保持直边，直边范围内必须是实体");
+        chair.put("x", 2050).put("y", 1900);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects), "中心实体必须判重叠");
+
+        desk.put("rotation", 37);
+        placeChairAtYLocal(chair, desk, 40, 40);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects), "任意角旋转后仍保留角部空白");
+        placeChairAtYLocal(chair, desk, 1110, 960);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+    }
+
+    private void placeChairAtYLocal(ObjectNode chair, ObjectNode desk, double localX, double localY) {
+        double w = desk.path("w").asDouble(), h = desk.path("h").asDouble();
+        double radians = Math.toRadians(desk.path("rotation").asDouble());
+        double dx = localX - w / 2, dy = localY - h / 2;
+        double centerX = desk.path("x").asDouble() + w / 2 + dx * Math.cos(radians) - dy * Math.sin(radians);
+        double centerY = desk.path("y").asDouble() + h / 2 + dx * Math.sin(radians) + dy * Math.cos(radians);
+        chair.put("x", centerX - chair.path("w").asDouble() / 2).put("y", centerY - chair.path("h").asDouble() / 2);
+    }
+
+    @Test void yDeskCountsThreePeopleButOneFixedFurnitureModule() throws Exception {
+        ArrayNode objects = scene();
+        objects.remove(1);
+        ObjectNode desk = objects.addObject().put("id", "Y").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 1000).put("y", 1000).put("w", 2312).put("h", 2010)
+            .put("rotation", 0).put("furnitureTemplateId", "desk-y-desk-only").put("layoutRole", "primary");
+        ObjectNode preferences = (ObjectNode) objects.get(0).path("layoutPreferences");
+        preferences.put("targetSeats", 3);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        preferences.put("targetSeats", 4);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+
+        preferences.put("targetSeats", 0).put("objective", "fixed-quantity").put("fixedQuantity", 1);
+        preferences.putObject("mixed").putObject("spacing").put("wallMm", 0).put("gapMm", 0).put("aisleMm", 0);
+        desk.put("mixedBundleId", "office");
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects), "固定套数仍是一件 Y 桌模块");
+        preferences.put("fixedQuantity", 2);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+    }
+
     @Test void mirroredLDeskConfirmationUsesTheSameInnerCornerAsTheFrontend() throws Exception {
         ArrayNode objects = scene();
         objects.remove(1);

@@ -15,6 +15,7 @@ export function useFloorDrawingUpload(options: {
   auditView: Ref<boolean>
   autoRecognize?: boolean
   autoApplyRecognition?: boolean
+  uploadBlocked?: Ref<boolean>
 }) {
   const store = useOfficeStore()
   const api = useOfficeApi()
@@ -304,6 +305,10 @@ export function useFloorDrawingUpload(options: {
   })
 
   async function acceptDrawing(list: FileList | null) {
+    if (options.uploadBlocked?.value) {
+      state.uploadError = '当前楼层已选择文档手画空间，不能再上传图纸；如需识别，请清空楼层数据后重选'
+      return
+    }
     if (!options.canEdit.value || !list?.length || busy.value) return
     state.uploadError = null
     if (list.length !== 1) {
@@ -365,6 +370,10 @@ export function useFloorDrawingUpload(options: {
   }
 
   async function recognizeFile(file: ProjectFile) {
+    if (options.uploadBlocked?.value) {
+      state.parseError = '当前楼层已选择文档手画空间，不能再上传图纸；如需识别，请清空楼层数据后重选'
+      return
+    }
     if (!options.canEdit.value || busy.value || hasPendingTask.value) return
     if (auth.sessionChangePending.value) {
       state.parseError = '正在核对登录账号，请稍候重试。'

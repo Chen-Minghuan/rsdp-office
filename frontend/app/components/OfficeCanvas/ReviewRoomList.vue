@@ -2,7 +2,7 @@
 import type { ZoneObject } from '~/types/office'
 import { ZONE_TYPES } from '~/utils/sample'
 import { ringProblem, zoneMeasurements, zoneGeometryProblem, zoneOverlapNames, zoneReviewMessage } from '~/utils/spatial/review'
-import { SPACE_ERROR_COLOR, spaceCategoryColor } from '~/utils/spatial/spaceColors'
+import { SPACE_ERROR_COLOR, spaceCategoryColor, type SpaceColorPair } from '~/utils/spatial/spaceColors'
 
 const props = withDefaults(defineProps<{
   zones: ZoneObject[]
@@ -13,6 +13,7 @@ const props = withDefaults(defineProps<{
   deleteDisabled?: boolean
   renameBlocked?: boolean
   showSketch?: boolean
+  spaceColors?: Map<string, SpaceColorPair>
   batchEnabled?: boolean
   canBatchEdit?: boolean
   completedCount?: number
@@ -52,6 +53,7 @@ const batchMode = ref(false), checkedZoneIds = ref<string[]>([])
 const displayedZones = computed(() => props.batchEnabled || showAllSpaces.value ? props.zones : props.zones.slice(0, 6))
 const checkedZoneIdSet = computed(() => new Set(checkedZoneIds.value))
 const allZonesChecked = computed(() => props.zones.length > 0 && props.zones.every(zone => checkedZoneIdSet.value.has(zone.id)))
+const canBatchDelete = computed(() => props.canBatchEdit && batchMode.value && checkedZoneIds.value.length > 0 && !props.reviewActionBlocked)
 const geometryProblems = computed(() => new Map(props.suppressWarnings ? [] : props.zones.map(zone => [zone.id, zoneGeometryProblem(zone)])))
 const overlapNamesByZone = computed(() => new Map(props.suppressWarnings ? [] : props.zones.map(zone => [zone.id, zoneOverlapNames(zone, props.zones)])))
 function hasVisualProblem(zoneId: string) {
@@ -101,7 +103,9 @@ function statusClass(zone: ZoneObject) {
   return label === '可用' || label === '系统已核验' ? 'verified' : 'pending'
 }
 function roomSwatchStyle(zone: ZoneObject) {
-  const colors = hasVisualProblem(zone.id) ? SPACE_ERROR_COLOR : spaceCategoryColor(zone.zoneType)
+  const colors = hasVisualProblem(zone.id)
+    ? SPACE_ERROR_COLOR
+    : props.spaceColors?.get(zone.id) || spaceCategoryColor(zone.zoneType)
   return { background: colors.fill, borderColor: colors.stroke }
 }
 /** 阻断原因（几何/边界重叠）与提示性信息（继承修正/识别来源）共用同一行展示；未校准状态由顶部校准栏统一提示。 */
@@ -170,15 +174,15 @@ function commitRoomRename(zoneId: string) {
   <div class="review-room-list">
     <div class="section-heading" :class="{ 'review-room-heading': batchEnabled }">
       <template v-if="batchEnabled">
+        <button v-if="!readonly && zones.length" type="button" class="review-batch-toggle" :class="{ active: batchMode }" data-testid="batch-space-toggle" :disabled="!canBatchEdit" :aria-label="batchMode ? '退出批量选择' : '进入批量选择'" :aria-expanded="batchMode" :title="!canBatchEdit ? '当前成员仅有查看权限' : batchMode ? '退出批量选择并清空勾选' : '批量选择空间'" @click="toggleBatchMode"><AppIcon name="minus" size="3.5" /></button>
         <h4>房间信息</h4>
         <small data-testid="review-completion-count">完成空间：<b>{{ completedCount }}</b> / {{ zones.length }}</small>
       </template>
       <template v-else><h4>识别空间</h4><small>{{ zones.length }} 个</small></template>
     </div>
-    <div v-if="batchEnabled && !readonly && zones.length" class="review-room-commandbar">
-      <button type="button" class="review-batch-toggle" :class="{ active: batchMode }" data-testid="batch-space-toggle" :disabled="!canBatchEdit" :aria-label="batchMode ? '退出批量选择' : '进入批量选择'" :aria-expanded="batchMode" :title="!canBatchEdit ? '当前成员仅有查看权限' : batchMode ? '退出批量选择并清空勾选' : '批量选择空间'" @click="toggleBatchMode"><AppIcon name="minus" size="3.5" /></button>
+    <div v-if="batchEnabled && !readonly && zones.length" v-show="canBatchDelete" class="review-room-commandbar">
       <span v-if="batchMode && checkedZoneIds.length" class="review-batch-selected" data-testid="batch-selected-count">已选 {{ checkedZoneIds.length }} 项</span>
-      <button type="button" class="review-batch-delete" data-testid="batch-delete-spaces" :disabled="!canBatchEdit || !batchMode || !checkedZoneIds.length || reviewActionBlocked" :title="!canBatchEdit ? '当前成员仅有查看权限' : reviewActionBlocked ? '请先完成当前操作' : batchMode ? '删除勾选空间，可一次撤销恢复' : '点击减号进入批量选择后可删除'" @click="deleteCheckedSpaces"><AppIcon name="trash" size="3" />删除</button>
+      <button v-show="canBatchDelete" type="button" class="review-batch-delete" data-testid="batch-delete-spaces" title="删除勾选空间，可一次撤销恢复" @click="deleteCheckedSpaces"><AppIcon name="trash" size="3" />删除</button>
     </div>
     <div v-if="batchEnabled && batchMode" class="review-batch-toolbar">
       <div class="review-batch-filters">
@@ -195,7 +199,7 @@ function commitRoomRename(zoneId: string) {
       <div v-else class="review-room-card" :class="{ selected: zone.id === selectedId, 'batch-checked': batchEnabled && batchMode && checkedZoneIdSet.has(zone.id), 'has-problem': hasVisualProblem(zone.id) }" role="button" tabindex="0" :aria-pressed="zone.id === selectedId" :aria-label="'选择空间 ' + zone.name" @click="emit('select', zone.id)" @keydown.enter.prevent="emit('select', zone.id)" @keydown.space.prevent="emit('select', zone.id)">
         <div>
           <span class="review-room-title">
-            <i v-if="showSwatches" class="review-room-swatch" :style="roomSwatchStyle(zone)" aria-hidden="true"></i>
+            <i v-if="showSwatches || spaceColors?.has(zone.id)" class="review-room-swatch" :style="roomSwatchStyle(zone)" aria-hidden="true"></i>
             <strong class="review-room-name" :title="readonly || batchMode ? zone.name : '点击改名：' + zone.name" @click.stop="!readonly && !batchMode && startRoomRename(zone)">{{ zone.name }}</strong>
           </span>
           <span class="review-badge" :class="statusClass(zone)" :data-review-confirm="zone.reviewConfirmation?.status || null" :data-review-source="reviewSource(zone)">{{ status(zone) }}</span>

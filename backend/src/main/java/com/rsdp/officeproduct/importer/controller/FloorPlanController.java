@@ -7,6 +7,7 @@ import com.rsdp.officeproduct.importer.service.FloorPlanService;
 import com.rsdp.officeproduct.importer.service.FloorPlanDimensionService;
 import com.rsdp.officeproduct.importer.service.FloorPlanJobService;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
+import com.rsdp.officeproduct.importer.office.service.SpaceFloorModeService;
 import com.rsdp.officeproduct.importer.dto.response.DimensionCalibrationReport;
 import com.rsdp.officeproduct.importer.dto.request.DimensionCalibrationConfirmRequest;
 import jakarta.validation.constraints.Min;
@@ -40,6 +41,7 @@ public class FloorPlanController {
     private final FloorPlanDimensionService floorPlanDimensionService;
     private final FloorPlanJobService floorPlanJobService;
     private final VisionProperties visionProperties;
+    private final SpaceFloorModeService spaceFloorModeService;
 
     /**
      * 上传户型图并创建分析任务。
@@ -63,6 +65,7 @@ public class FloorPlanController {
         HttpServletRequest request) {
         String baseUrl = ServletUriComponentsBuilder.fromRequestUri(request)
             .replacePath("").toUriString();
+        spaceFloorModeService.requireDrawingAllowed(projectId);
         if (background && (cad == null || cad.isEmpty()) && !org.springframework.util.StringUtils.hasText(visionProperties.getUrl())) {
             return Result.ok(floorPlanJobService.start(image, projectId, sourceName, baseUrl, pageNumber));
         }

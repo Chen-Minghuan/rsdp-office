@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ProjectReferenceImage } from '~/types/workspace'
+import { FLOOR_REFERENCE_ACCEPT, FLOOR_REFERENCE_MAX, floorReferenceFromUpload } from '~/utils/floorReferences'
 
 const props = withDefaults(defineProps<{
   images: ProjectReferenceImage[]
@@ -9,9 +10,15 @@ const props = withDefaults(defineProps<{
   itemLabel?: string
   hint?: string
   listMode?: 'grid' | 'cards' | 'names' | 'hidden'
-}>(), { disabled: false, max: 10, heading: '参考图片', itemLabel: '参考图片', hint: '', listMode: 'grid' })
+}>(), { disabled: false, max: FLOOR_REFERENCE_MAX, heading: '参考图片', itemLabel: '参考图片', hint: '', listMode: 'grid' })
 
-const emit = defineEmits<{ 'update:images': [ProjectReferenceImage[]]; 'uploading-change': [boolean] }>()
+const emit = defineEmits<{
+  'add-images': [ProjectReferenceImage[]]
+  'remove-image': [string]
+  'keep-only-image': [string]
+  'replace-images': [ProjectReferenceImage[]]
+  'uploading-change': [boolean]
+}>()
 
 const officeApi = useOfficeApi()
 const uploading = ref(false)
@@ -57,8 +64,9 @@ async function pickFiles(event: Event) {
   setUploading(true)
   try {
     const urls = await officeApi.uploadImages(files)
-    const added = urls.map((url, index) => ({ url: toRelativeUploadPath(url), name: files[index]?.name?.replace(/\.[^.]+$/, '') || '' }))
-    emit('update:images', props.max === 1 ? added : [...props.images, ...added])
+    const added = urls.map((url, index) => floorReferenceFromUpload(url, files[index]))
+    if (props.max === 1) emit('replace-images', added)
+    else emit('add-images', added)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '图片上传失败'
   } finally {
@@ -69,9 +77,8 @@ async function pickFiles(event: Event) {
 function removeImage(index: number) {
   // 上传完成前保留原列表，避免删除保存与上传结果同时提交。
   if (props.disabled || uploading.value) return
-  const next = [...props.images]
-  next.splice(index, 1)
-  emit('update:images', next)
+  const target = props.images[index]
+  if (target) emit('remove-image', target.url)
 }
 
 function keepOnlyImage(index: number) {
@@ -79,7 +86,7 @@ function keepOnlyImage(index: number) {
   const target = props.images[index]
   if (!target) return
   error.value = ''
-  emit('update:images', [target])
+  emit('keep-only-image', target.url)
 }
 </script>
 
@@ -91,7 +98,7 @@ function keepOnlyImage(index: number) {
         :disabled="uploading" data-testid="upload-reference-image" @click="fileInput?.click()">
         <AppIcon v-if="listMode !== 'names'" name="photo" size="4" />{{ uploadButtonLabel }}
       </button>
-      <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" :multiple="max > 1" class="hidden" @change="pickFiles">
+      <input ref="fileInput" type="file" :accept="FLOOR_REFERENCE_ACCEPT" :multiple="max > 1" class="hidden" @change="pickFiles">
     </div>
     <p v-if="hasOverflow" data-testid="reference-image-overflow-hint"
       class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
@@ -141,6 +148,7 @@ function keepOnlyImage(index: number) {
         @click="fileInput?.click()">
         <AppIcon name="plus" size="7" />
       </button>
+
     </div>
     <ul v-if="images.length && listMode === 'names'" data-testid="reference-image-names"
       class="grid gap-1 text-sm">

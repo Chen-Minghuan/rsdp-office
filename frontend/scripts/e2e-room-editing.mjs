@@ -94,20 +94,37 @@ try {
   await page.getByTestId('overlap-enter-confirm').click()
   await page.getByTestId('product-scheme').waitFor()
 
+  const designResizer = page.getByRole('separator', { name: '拖动调整侧边栏宽度', exact: true })
+  const designSidebar = page.getByTestId('design-workflow-sidebar')
+  const initialSidebarWidth = (await designSidebar.boundingBox()).width
+  await designResizer.focus()
+  await designResizer.press('ArrowLeft')
+  assert.equal((await designSidebar.boundingBox()).width, initialSidebarWidth + 16, '左方向键增加设计侧栏宽度')
+  const resizerBox = await designResizer.boundingBox()
+  const resizeStartX = resizerBox.x + resizerBox.width / 2
+  const resizeEndX = resizerBox.x - 60
+  await page.mouse.move(resizeStartX, resizerBox.y + resizerBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(resizeEndX, resizerBox.y + resizerBox.height / 2)
+  await page.mouse.up()
+  assert.equal((await designSidebar.boundingBox()).width, initialSidebarWidth + 16 + Math.round(resizeStartX - resizeEndX), '指针拖动与键盘调整共用同一侧栏宽度')
+
   const create = page.getByRole('button', { name: '新建 Plan B' })
   await create.click()
   await page.getByRole('alert').getByText('方案已更新，请重试', { exact: true }).waitFor()
   await create.click()
-  await page.getByText('已创建 Plan B，内容与 Plan A 一致', { exact: true }).waitFor()
-  assert.equal(await page.getByRole('button', { name: 'Plan B', exact: true }).getAttribute('aria-pressed'), 'true')
+  const planB = page.getByRole('button', { name: 'Plan B', exact: true })
+  await planB.waitFor()
+  await page.waitForFunction(() => document.querySelector('[aria-label="房间方案"] button[aria-pressed="true"]')?.textContent?.trim() === 'Plan B')
 
   const planA = page.getByRole('button', { name: 'Plan A', exact: true })
   await planA.click()
-  await page.getByText('已切换至 Plan A', { exact: true }).waitFor()
+  await page.waitForFunction(() => document.querySelector('[aria-label="房间方案"] button[aria-pressed="true"]')?.textContent?.trim() === 'Plan A')
 
   page.once('dialog', dialog => dialog.accept())
+  const cleared = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/room-scheme/clear-selection') && response.ok())
   await page.getByRole('button', { name: '清空选品', exact: true }).click()
-  await page.getByText('已清空当前房间选品', { exact: true }).waitFor()
+  await cleared
   await page.locator('.board-element[data-id="DESK"]').waitFor()
   assert.equal(canvas.objects.find(item => item.id === furniture.id).layoutConfirmed, true)
 

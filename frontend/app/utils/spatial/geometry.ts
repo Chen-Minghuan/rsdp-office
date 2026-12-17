@@ -90,13 +90,13 @@ export function inferRectangleFrame(geometry: SpatialGeometry): RectangleFrame |
 
   const eps = 1e-6
   const parallel = (a: number, b: number) => Math.abs(normAngle(a - b)) < eps
-  const perpendicular = (a: number, b: number) => {
-    const d = Math.abs(normAngle(a - b))
-    return Math.abs(d - Math.PI / 2) < eps
-  }
+  // 边方向归一化会把 ±90° 折叠成 0°，轴对齐矩形因此会被误判为非矩形；
+  // 直接用相邻边单位向量点积判断正交，同时覆盖轴对齐与旋转矩形。
+  const perpendicular = (a: (typeof edges)[number], b: (typeof edges)[number]) =>
+    Math.abs(a.dx * b.dx + a.dy * b.dy) / (a.len * b.len) < eps
 
   if (!parallel(edges[0].ang, edges[2].ang) || !parallel(edges[1].ang, edges[3].ang)) return null
-  if (!perpendicular(edges[0].ang, edges[1].ang)) return null
+  if (!perpendicular(edges[0], edges[1])) return null
   if (Math.abs(edges[0].len - edges[2].len) > 0.01 || Math.abs(edges[1].len - edges[3].len) > 0.01) return null
 
   let uDir = normAngle(edges[0].ang)

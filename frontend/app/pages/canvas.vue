@@ -3,7 +3,7 @@ import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
 import type { LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { FurnitureObject } from '~/types/office'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
-import type { ProductBundle, SchemeFurnitureTarget } from '~/types/productScheme'
+import type { ProductBundle, SchemeFurnitureTarget, SchemeSlot } from '~/types/productScheme'
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { projectDrawingRoute } from '~/utils/projectBenchRoutes'
@@ -11,6 +11,7 @@ import { furnitureById } from '~/utils/manualFurniture'
 import { catalogSelectionQuery, catalogSelectionSlots, slotItemBadge } from '~/utils/catalogSelection'
 import { isMeetingAutoLayoutPrimary } from '~/utils/autoLayoutPrimary'
 import { referenceFurniture } from '~/utils/mixedLayout'
+import { nextSchemeSlot, schemeStateSlots } from '~/utils/schemeSlots'
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const route = useRoute()
@@ -194,13 +195,14 @@ function goToSingleSelection() {
   }) })
 }
 const proposalRoute = computed(() => ({ path: '/proposal', query: { floorId: workspace.currentFloorId } }))
-// Plan B 按需创建：后端 alternativeSaved=true 表示另一方案槽已有保存内容（即 Plan B 已存在）
-const hasPlanB = computed(() => !!schemeState.value?.alternativeSaved)
+// 方案槽按需创建：后端 State.slots 返回已创建的 Plan A/B/C，最多三种
+const createdSlots = computed(() => schemeStateSlots(schemeState.value))
+const nextPlanSlot = computed(() => nextSchemeSlot(createdSlots.value))
 // 在方案确认页确认使用某个 Plan 后锁定切换，需先取消确认（后端同样拒绝 activate）
 const schemeLocked = computed(() => !!schemeState.value?.confirmedSlot)
 const schemeActionsUnavailable = computed(() => canvasReadOnly.value || !canEditScheme.value || !store.canEditCurrentFloor
   || schemeBusy.value || applicationBusy.value || !store.apiReady || !schemeRoom.value)
-async function switchScheme(targetSlot: 'A' | 'B') {
+async function switchScheme(targetSlot: SchemeSlot) {
   if (schemeActionsUnavailable.value || !schemeState.value || schemeLocked.value || !await changeScheme('activate', { targetSlot })) return
   layoutPreview.value = null
   referenceEditing.value = null
@@ -501,7 +503,6 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
           :updating-scheme="schemeBusy" :read-only="canvasReadOnly" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"
           @product-match-cancel="cancelProductMatch" @pan-change="temporaryPanning = $event" @drag-change="boardDragging = $event" @viewport="onCanvasViewport"
-          @add-furniture="workflowRef?.openManualLayout()"
           @edit-furniture="onEditFurniture"
           @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)"
           @edit-reference-size="openReferenceSizeDialog" />
@@ -531,15 +532,14 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
             <div role="group" aria-label="房间方案" class="scheme-sources">
               <button type="button" :aria-pressed="schemeState?.activeSlot === 'A'"
                 :disabled="schemeActionsUnavailable || !schemeState || schemeLocked" @click="switchScheme('A')">Plan A</button>
-              <button v-if="hasPlanB" type="button" :aria-pressed="schemeState?.activeSlot === 'B'"
-                :disabled="schemeActionsUnavailable || schemeLocked" @click="switchScheme('B')">Plan B</button>
-              <button v-else type="button" title="以 Plan A 为起点创建 Plan B"
-                :disabled="schemeActionsUnavailable || !schemeState || schemeLocked" @click="switchScheme('B')">新建 Plan B</button>
+              <button v-for="slot in createdSlots.filter(item => item !== 'A')" :key="slot" type="button" :aria-pressed="schemeState?.activeSlot === slot"
+                :disabled="schemeActionsUnavailable || schemeLocked" @click="switchScheme(slot)">Plan {{ slot }}</button>
+              <button v-if="nextPlanSlot" type="button" class="scheme-add-plan" :title="`以 Plan ${schemeState?.activeSlot || 'A'} 为起点创建 Plan ${nextPlanSlot}`" :aria-label="`新建 Plan ${nextPlanSlot}`"
+                :disabled="schemeActionsUnavailable || !schemeState || schemeLocked" @click="switchScheme(nextPlanSlot)">+</button>
             </div>
             <button type="button" :disabled="schemeActionsUnavailable || !canClear" @click="clearScheme">清空选品</button>
             <p v-if="schemeLocked" class="scheme-feedback text-muted">已确认使用 Plan {{ schemeState?.confirmedSlot }}，请在全案清单取消确认后切换。</p>
-            <p v-if="(schemeError || schemeMessage) && !productMatch && !applicationDialog" class="scheme-feedback"
-              :class="{ 'text-red-700': schemeError }" :role="schemeError ? 'alert' : 'status'">{{ schemeError || schemeMessage }}</p>
+            <p v-if="schemeError && !productMatch && !applicationDialog" class="scheme-feedback text-red-700" role="alert">{{ schemeError }}</p>
           </div>
         </template>
         <template v-if="isProductScheme" #scheme-tools>
@@ -678,6 +678,13 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
 
 .scheme-sources button {
   flex: 1 1 auto;
+}
+
+.scheme-sources .scheme-add-plan {
+  flex: none;
+  min-width: 1.75rem;
+  padding: .37rem .45rem;
+  font-weight: 700;
 }
 
 .scheme-bundle select {

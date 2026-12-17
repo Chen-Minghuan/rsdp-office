@@ -378,8 +378,8 @@ export function useOfficeApi() {
     return await request('POST', `/api/v1/office/floors/${encodeURIComponent(targetFloorId)}/spaces/review-confirm-all`, { baseCanvasRevision, confirmSource }, undefined, 15_000)
   }
 
-  async function loadCart(): Promise<CartItem[]> {
-    const list = await request<CartDto[]>('GET', `/api/v1/office/projects/${requireProjectId()}/cart`)
+  async function loadCart(floorId = requireProjectId()): Promise<CartItem[]> {
+    const list = await request<CartDto[]>('GET', `/api/v1/office/projects/${encodeURIComponent(floorId)}/cart`)
     return list.map(cartItem)
   }
 

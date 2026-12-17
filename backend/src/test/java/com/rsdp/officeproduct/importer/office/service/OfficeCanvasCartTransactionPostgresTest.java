@@ -72,7 +72,7 @@ class OfficeCanvasCartTransactionPostgresTest {
             var service = transactional(new OfficeService(locks, mock(OfficeProjectService.class), access,
                 session.getMapper(OfficeCanvasMapper.class), session.getMapper(OfficeCartMapper.class),
                 mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), mock(OfficeCatalogLinks.class),
-                json, catalog), tx);
+                json, catalog, mock(SpaceStructureCanvasSynchronizer.class)), tx);
             var schemes = mock(OfficeRoomSchemeMapper.class);
             when(schemes.findUnconfirmedZoneIds(FLOOR)).thenReturn(List.of());
             var proposals = transactional(new OfficeProposalConfirmationService(service, access, locks,

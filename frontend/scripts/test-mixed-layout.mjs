@@ -27,6 +27,7 @@ const footprintUrl = await moduleUrl('../app/utils/furnitureFootprint.ts', {
   '~/utils/layoutConstraints': constraintsUrl,
   './spatial/review': reviewUrl,
   '~/utils/furniture3d/workstationSeating': workstationSeatingUrl,
+  './yDeskGeometry': await moduleUrl('../app/utils/yDeskGeometry.ts'),
 })
 const regionsUrl = await moduleUrl('../app/utils/spatial/layoutRegions.ts', { 'polygon-clipping': new URL('../node_modules/polygon-clipping/dist/polygon-clipping.esm.js', import.meta.url).href, './review': reviewUrl })
 const helpersUrl = await moduleUrl('../app/utils/helpers.ts')
@@ -41,7 +42,7 @@ const { officeFurnitureFootprintWithinRoom, officePlacementHardProblem } = await
 }))
 const facilitiesUrl = await moduleUrl('../app/utils/spatial/facilities.ts', { './review': reviewUrl })
 const scoringUrl = await moduleUrl('../app/utils/layoutScoring.ts', { './spatial/layoutRegions': regionsUrl, './spatial/obstacles': obstaclesUrl })
-const { planMixedLayout, referenceLayoutSnapshot, referenceFurniture, mixedPlacementProblem, rotateReferenceSelection, deleteReferenceSelection, resizeReferenceSelection, replaceReferenceSelection, mirrorReferenceSelection, duplicateReferenceSelection } = await import(await moduleUrl('../app/utils/mixedLayout.ts', {
+const { planMixedLayout, referenceLayoutSnapshot, referenceFurniture, mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem, rotateReferenceSelection, deleteReferenceSelection, resizeReferenceSelection, replaceReferenceSelection, mirrorReferenceSelection, duplicateReferenceSelection } = await import(await moduleUrl('../app/utils/mixedLayout.ts', {
   './manualFurniture': manualUrl,
   './meetingReferenceLayout': meetingLayoutUrl,
   './furnitureFootprint': footprintUrl,
@@ -57,6 +58,14 @@ const { planMixedLayout, referenceLayoutSnapshot, referenceFurniture, mixedPlace
 }))
 const spacing = { wallMm: 0, aisleMm: 900, gapMm: 300 }
 const zone = { id: 'MIXED', kind: 'zone', name: '组合空间', x: 0, y: 0, w: 12000, h: 8000, reviewUnit: 'mm', polygon: [[0,0],[12000,0],[12000,8000],[0,8000]] }
+const yDesk = { id: 'Y', kind: 'furniture', zoneId: zone.id, furnitureTemplateId: 'desk-y-desk-only', x: 4800, y: 3100, w: 2312, h: 2010, rotation: 0 }
+const mixedY = { ...yDesk, mixedBundleId: 'mixed:workstation:0' }
+assert.equal(mixedOfficeSeats([yDesk]), 3)
+assert.equal(mixedOfficeSeats([mixedY, { ...mixedY, layoutRole: 'seat' }]), 3, '组合附属座椅不计入办公工位')
+assert.equal(mixedOfficeUnits([mixedY, yDesk]), 1, '固定套数只计组合内家具件数')
+const withRetainedY = planMixedLayout(zone, [yDesk], ['workstation', 'sofa'], spacing, 3)
+assert.equal(withRetainedY.shortfall, 0)
+assert.ok(withRetainedY.furniture.every(item => item.furnitureTemplateId !== 'desk-straight'), '保留的三人位 Y 桌已满足目标，无需再补桌')
 const combined = planMixedLayout(zone, [], ['workstation', 'sofa'], spacing)
 assert.equal(combined.furniture.length, 4, '办公桌椅与沙发茶几只生成各自一套，不追求排满')
 assert.deepEqual(combined.furniture.map(item => item.furnitureTemplateId).sort(), ['chair-office', 'coffee-round', 'desk-straight', 'sofa-double'].sort())

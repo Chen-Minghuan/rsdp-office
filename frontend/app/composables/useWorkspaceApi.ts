@@ -1,6 +1,7 @@
-import type { AssignableUser, CreateProjectRequest, ProjectBudget, ProjectReferenceImage, UpdateProjectMembersRequest, WorkspaceFloor, WorkspaceProject, WorkspaceRequirementAttachmentChange, WorkspaceRequirementsSnapshot, WorkspaceRequirementsSummary } from '~/types/workspace'
+import type { AssignableUser, CreateProjectRequest, ProjectBudget, ProjectReferenceImage, SpaceDocumentInspect, SpaceStructure, SpaceStructureDraft, UpdateProjectMembersRequest, WorkspaceFloor, WorkspaceProject, WorkspaceRequirementAttachmentChange, WorkspaceRequirementsSnapshot, WorkspaceRequirementsSummary } from '~/types/workspace'
 import { requestOfficeApi } from '~/composables/useOfficeApi'
 import { apiBase } from '~/utils/apiBase'
+import type { DecisionExtractResponse, DecisionProfile, DecisionSaveResponse } from '~/utils/decisionCard'
 
 interface ApiResponse<T> {
   code: number
@@ -65,6 +66,7 @@ export function useWorkspaceApi() {
   }
 
   const requirementsPath = (projectId: string) => `/api/v1/office/projects/${encodeURIComponent(projectId)}/requirements`
+  const spaceStructurePath = (projectId: string) => `/api/v1/office/projects/${encodeURIComponent(projectId)}/space-structure`
   return {
     listProjects: async () => (await request<ProjectDto[]>('GET', '/api/v1/office/projects?includeBudget=false')).map(projectFromDto),
     listProjectBudgets: () => request<Record<string, ProjectBudget>>('GET', '/api/v1/office/projects/budgets'),
@@ -88,6 +90,14 @@ export function useWorkspaceApi() {
       projectFromDto(await requestOfficeApi<ProjectDto>('PATCH', requirementsPath(projectId), { body: { customerRequirements } })),
     summarizeRequirements: (projectId: string, requirementsRevision: number) =>
       requestOfficeApi<WorkspaceRequirementsSummary>('POST', `${requirementsPath(projectId)}/summary`, { body: { requirementsRevision } }),
+    updateRequirementSummaryPoint: (projectId: string, requirementsRevision: number, index: number, text: string) =>
+      requestOfficeApi<WorkspaceRequirementsSummary>('PATCH', `${requirementsPath(projectId)}/summary`, {
+        body: { requirementsRevision, index, text },
+      }),
+    extractDecisionCard: (projectId: string, requirementsRevision: number) =>
+      requestOfficeApi<DecisionExtractResponse>('POST', `${requirementsPath(projectId)}/decision-card/extract`, { body: { requirementsRevision } }),
+    saveDecisionAnswers: (projectId: string, requirementsRevision: number, answers: DecisionProfile) =>
+      requestOfficeApi<DecisionSaveResponse>('PUT', `${requirementsPath(projectId)}/decision-card/answers`, { body: { requirementsRevision, answers } }),
     listRequirementAttachments: async (projectId: string) => {
       const snapshot = await requestOfficeApi<WorkspaceRequirementsSnapshot>('GET', `${requirementsPath(projectId)}/attachments`)
       if (!Array.isArray(snapshot?.attachments) || !Number.isInteger(snapshot.requirementsRevision)
@@ -101,6 +111,39 @@ export function useWorkspaceApi() {
     },
     deleteRequirementAttachment: (projectId: string, attachmentId: string) =>
       requestOfficeApi<WorkspaceRequirementAttachmentChange>('DELETE', `${requirementsPath(projectId)}/attachments/${encodeURIComponent(attachmentId)}`),
+    analyzeRequirementAttachments: async (projectId: string, files: File[], attachmentIds: string[]) => {
+      const body = new FormData()
+      for (const file of files) body.append('files', file)
+      for (const attachmentId of attachmentIds) body.append('attachmentIds', attachmentId)
+      const result = await requestOfficeApi<{ conclusion: string }>('POST', `${requirementsPath(projectId)}/analyze`, { body })
+      if (!result || typeof result.conclusion !== 'string') throw new Error('需求解析结果无效')
+      return result
+    },
+    getSpaceStructure: async (projectId: string) => {
+      const structure = await requestOfficeApi<SpaceStructure>('GET', spaceStructurePath(projectId))
+      if (!structure || !Array.isArray(structure.floors)) throw new Error('空间结构响应无效')
+      return structure
+    },
+    saveSpaceStructure: async (projectId: string, structure: SpaceStructure) => {
+      const saved = await requestOfficeApi<SpaceStructure>('PUT', spaceStructurePath(projectId), { body: structure })
+      if (!saved || !Array.isArray(saved.floors)) throw new Error('空间结构响应无效')
+      return saved
+    },
+    inspectSpaceDocument: async (projectId: string, file: File) => {
+      const body = new FormData()
+      body.append('file', file)
+      const result = await requestOfficeApi<SpaceDocumentInspect>('POST', `${spaceStructurePath(projectId)}/inspect`, { body })
+      if (!result || !Number.isInteger(result.pageCount)) throw new Error('文档页数响应无效')
+      return result
+    },
+    parseSpaceDocument: async (projectId: string, file: File, pages?: string) => {
+      const body = new FormData()
+      body.append('file', file)
+      const query = pages ? `?pages=${encodeURIComponent(pages)}` : ''
+      const draft = await requestOfficeApi<SpaceStructureDraft>('POST', `${spaceStructurePath(projectId)}/parse${query}`, { body })
+      if (!draft || !Array.isArray(draft.floors)) throw new Error('解析结果响应无效')
+      return draft
+    },
     listAssignableUsers: (keyword?: string, projectId?: string) => {
       const query = new URLSearchParams()
       if (keyword) query.set('keyword', keyword)

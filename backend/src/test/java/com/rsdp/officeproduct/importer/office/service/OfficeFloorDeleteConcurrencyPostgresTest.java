@@ -76,7 +76,8 @@ class OfficeFloorDeleteConcurrencyPostgresTest {
                 statement.execute("""
                     create table office_design_floor (
                         floor_id varchar(64) primary key, project_id varchar(64) not null,
-                        name text not null, sort_order int default 0, reference_images text,
+                        name text not null, sort_order int default 0,
+                        space_mode varchar(32) not null default 'UNDECIDED', reference_images text,
                         created_at timestamp default now(), updated_at timestamp default now())
                     """);
                 statement.execute("create table floor_plan_analysis (analysis_id varchar(64) primary key, project_id varchar(64), deleted_at timestamp)");
