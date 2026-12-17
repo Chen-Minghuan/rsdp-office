@@ -146,7 +146,7 @@ function addUngroupedSpace(floor: DraftFloor) {
 }
 
 function removeSpace(list: DraftSpace[], space: DraftSpace) {
-  if (!props.canEdit || props.saving) return
+  if (!props.canEdit || props.saving || space.canvasZoneId) return
   const index = list.findIndex(item => item.key === space.key)
   if (index >= 0) list.splice(index, 1)
 }
@@ -237,7 +237,7 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
                   <option value="">未分区</option>
                 </select>
                 <span class="dot" :style="{ backgroundColor: zone.color }" data-testid="draft-space-dot"></span>
-                <button type="button" class="icon-btn" :disabled="!canEdit || saving" :aria-label="`删除空间 ${space.name}`" @click="removeSpace(zone.spaces, space)">
+                <button type="button" class="icon-btn" :disabled="!canEdit || saving || !!space.canvasZoneId" :title="space.canvasZoneId ? '请先在画布中删除该空间' : undefined" :aria-label="`删除空间 ${space.name}`" @click="removeSpace(zone.spaces, space)">
                   <AppIcon name="trash" size="4" />
                 </button>
               </div>
@@ -253,7 +253,7 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
               <option v-for="option in floor.zones" :key="option.key" :value="option.key">{{ option.name || '未命名功能分区' }}</option>
             </select>
             <span class="dot" :style="{ backgroundColor: NEUTRAL_SPACE_COLOR }" data-testid="draft-space-dot"></span>
-            <button type="button" class="icon-btn" :disabled="!canEdit || saving" :aria-label="`删除空间 ${space.name}`" @click="removeSpace(floor.ungroupedSpaces, space)">
+            <button type="button" class="icon-btn" :disabled="!canEdit || saving || !!space.canvasZoneId" :title="space.canvasZoneId ? '请先在画布中删除该空间' : undefined" :aria-label="`删除空间 ${space.name}`" @click="removeSpace(floor.ungroupedSpaces, space)">
               <AppIcon name="trash" size="4" />
             </button>
           </div>

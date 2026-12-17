@@ -58,11 +58,28 @@ try {
   let spaceSeq = 0
   const putBodies = []
   const canvasPutBodies = []
+  let currentCanvas = null
   let parsePages = null
   let inspectCount = 0
   let structureGetCount = 0
 
   function applyStructureSave(body) {
+    const bindingOf = new Map(structure.floors.flatMap(floor =>
+      [...floor.ungroupedSpaces, ...floor.zones.flatMap(zone => zone.spaces)].map(space => [space.spaceId, space.canvasZoneId])))
+    for (const floor of body.floors) {
+      for (const space of [...floor.ungroupedSpaces, ...floor.zones.flatMap(zone => zone.spaces)]) {
+        space.canvasZoneId = bindingOf.get(space.spaceId) ?? null
+      }
+    }
+    const activeFloor = body.floors.find(floor => floor.floorId === 'OFLR-1')
+    const activeSpaces = [...(activeFloor?.ungroupedSpaces ?? []), ...(activeFloor?.zones.flatMap(zone => zone.spaces) ?? [])]
+    const renamed = activeSpaces.find(space => space.canvasZoneId && currentCanvas?.objects.some(
+      object => object.id === space.canvasZoneId && object.name !== space.name))
+    if (renamed) {
+      currentCanvas.objects.find(object => object.id === renamed.canvasZoneId).name = renamed.name
+      currentCanvas.revision++
+      currentCanvas.schemeToken = 'TREE-RENAME'
+    }
     for (const floor of body.floors) {
       let target = floor.floorId ? project.floors.find(item => item.floorId === floor.floorId) : null
       if (!target) {
@@ -163,11 +180,13 @@ try {
           for (const space of floor.ungroupedSpaces) if (space.spaceId === boundZone.structureSpaceId) space.canvasZoneId = boundZone.id
         }
       }
-      return respond({
+      currentCanvas = {
         projectId: 'OFLR-1', revision: body.revision, schemeToken: body.schemeToken, mode: body.mode,
         designZoneId: body.designZoneId, objects: body.objects, files: body.files, blank: false,
-      })
+      }
+      return respond(currentCanvas)
     }
+    if (path === '/api/v1/office/projects/OFLR-1/canvas' && method === 'GET') return respond(currentCanvas)
     if (path.endsWith('/canvas')) return respond(null)
     return respond([])
   })
@@ -229,8 +248,8 @@ try {
   assert.equal(await dialog.getByText('项目成员与权限', { exact: true }).count(), 0, '弹窗不再显示项目成员与权限区块')
   assert.equal(await dialog.locator('table[aria-label="项目成员权限"]').count(), 0, '弹窗不再渲染成员权限矩阵')
   assert.equal(await dialog.getByText('空间/房间', { exact: true }).count(), 0, '空间行标签已改为空间')
-  assert.ok(await dialog.getByText('空间', { exact: true }).count() > 0, '空间行使用空间标签')
   await dialog.getByLabel('编辑空间名称 会议区 1').waitFor()
+  assert.ok(await dialog.getByText('空间', { exact: true }).count() > 0, '空间行使用空间标签')
   assert.equal(await dialog.getByLabel('编辑空间名称 会议区 1').inputValue(), '洽谈室')
   const expandedFloorChevron = dialog.getByRole('button', { name: '收起楼层 1F', exact: true }).locator('.chevron')
   assert.equal(await expandedFloorChevron.getAttribute('data-direction'), 'down', '展开的楼层箭头朝下')
@@ -397,6 +416,18 @@ try {
   await tree.getByText('画布新名称', { exact: true }).waitFor()
   assert.ok(structureGetCount > structureReadsBeforeEdit, '画布保存完成后应重新读取空间结构')
   assert.equal(await rows.filter({ hasText: '画布新名称' }).locator('[data-testid="sidebar-space-dot"]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(196, 196, 196)', '文档手画未分区空间色块保持灰色')
+
+  // 画布已保存时，树内改名同步加载新画布和令牌。绑定节点的删除按钮指引用户先到画布处理。
+  await pencil.click()
+  const boundRow = dialog.getByTestId('draft-space').filter({ has: page.getByRole('button', { name: '删除空间 画布新名称', exact: true }) })
+  await boundRow.waitFor()
+  assert.equal(await boundRow.getByRole('button', { name: '删除空间 画布新名称' }).isDisabled(), true)
+  await boundRow.getByRole('textbox').fill('树内新画布名称')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  await page.locator('.review-rooms').getByRole('button', { name: '选择空间 树内新画布名称', exact: true }).waitFor()
+  const activeToken = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').schemeToken)
+  assert.equal(activeToken, 'TREE-RENAME')
 
   // 只读成员：仍可打开弹窗查看，但不可编辑/上传/保存
   Object.assign(project, { canAddMembers: false, canRemoveMembers: false, canGrantPermissions: false })

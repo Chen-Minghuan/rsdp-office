@@ -195,7 +195,7 @@ function commitRoomRename(zoneId: string) {
       <div v-else class="review-room-card" :class="{ selected: zone.id === selectedId, 'batch-checked': batchEnabled && batchMode && checkedZoneIdSet.has(zone.id), 'has-problem': hasVisualProblem(zone.id) }" role="button" tabindex="0" :aria-pressed="zone.id === selectedId" :aria-label="'选择空间 ' + zone.name" @click="emit('select', zone.id)" @keydown.enter.prevent="emit('select', zone.id)" @keydown.space.prevent="emit('select', zone.id)">
         <div>
           <span class="review-room-title">
-            <i v-if="showSwatches" class="review-room-swatch" :style="roomSwatchStyle(zone)" aria-hidden="true"></i>
+            <i v-if="showSwatches || spaceColors?.has(zone.id)" class="review-room-swatch" :style="roomSwatchStyle(zone)" aria-hidden="true"></i>
             <strong class="review-room-name" :title="readonly || batchMode ? zone.name : '点击改名：' + zone.name" @click.stop="!readonly && !batchMode && startRoomRename(zone)">{{ zone.name }}</strong>
           </span>
           <span class="review-badge" :class="statusClass(zone)" :data-review-confirm="zone.reviewConfirmation?.status || null" :data-review-source="reviewSource(zone)">{{ status(zone) }}</span>

@@ -141,10 +141,11 @@ class OfficeProjectServiceTest {
             project.setSpaceStructureRevision((project.getSpaceStructureRevision() == null ? 0 : project.getSpaceStructureRevision()) + 1);
             return 1;
         });
-        when(projectMapper.setSpaceStructureRevision(anyString(), anyInt(), any())).thenAnswer(call -> {
+        when(projectMapper.updateName(anyString(), anyString(), any())).thenAnswer(call -> {
             OfficeDesignProject project = projects.get(call.getArgument(0));
             if (project == null) return 0;
-            project.setSpaceStructureRevision(call.getArgument(1));
+            project.setName(call.getArgument(1));
+            project.setUpdatedAt(call.getArgument(2));
             return 1;
         });
         when(projectMapper.selectList(any())).thenAnswer(call -> new ArrayList<>(projects.values()));

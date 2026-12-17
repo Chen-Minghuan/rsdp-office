@@ -15,6 +15,7 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectSpaceMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectSpaceZoneMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
 import com.rsdp.officeproduct.importer.util.IdGenerator;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -29,6 +30,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 @Service
@@ -80,14 +82,16 @@ public class SpaceStructureService {
     @Transactional
     public SpaceStructureDto save(String projectId, SpaceStructureDto request) {
         accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
-        requireProject(projectId);
-        workspaceLocks.lockProject(projectId);
-        OfficeDesignProject lockedProject = requireProject(projectId);
         if (request == null) {
             throw new BusinessException("空间结构参数不能为空");
         }
-        int currentRevision = lockedProject.getSpaceStructureRevision() == null ? 0 : lockedProject.getSpaceStructureRevision();
-        if (request.revision() == null || request.revision() != currentRevision) {
+        workspaceLocks.lockProject(projectId);
+        // 在读修订和修改任何行之前取得所有已有楼层锁，避免与画布的「楼层锁 → 行锁」互等。
+        loadFloors(projectId).stream().map(OfficeDesignFloor::getFloorId).sorted()
+            .forEach(workspaceLocks::lockWorkspace);
+        Integer currentRevision = projectMapper.readSpaceStructureRevision(projectId);
+        if (currentRevision == null) throw new BusinessException("项目不存在");
+        if (!currentRevision.equals(request.revision())) {
             throw new BusinessException(409, "空间结构已更新，请刷新后重试");
         }
 
@@ -107,18 +111,67 @@ public class SpaceStructureService {
         Set<String> requestSpaceIds = new HashSet<>();
         for (SpaceStructureDto.Floor floor : normalizedFloors) {
             if (floor.floorId() != null) requestFloorIds.add(floor.floorId());
-            for (SpaceStructureDto.Zone zone : floor.zones() == null ? List.<SpaceStructureDto.Zone>of() : floor.zones()) {
+            for (SpaceStructureDto.Zone zone : floor.zones()) {
                 if (zone.zoneId() != null) requestZoneIds.add(zone.zoneId());
-                for (SpaceStructureDto.Space space : zone.spaces() == null ? List.<SpaceStructureDto.Space>of() : zone.spaces()) {
+                for (SpaceStructureDto.Space space : zone.spaces()) {
                     if (space.spaceId() != null) requestSpaceIds.add(space.spaceId());
                 }
             }
-            for (SpaceStructureDto.Space space : floor.ungroupedSpaces() == null ? List.<SpaceStructureDto.Space>of() : floor.ungroupedSpaces()) {
+            for (SpaceStructureDto.Space space : floor.ungroupedSpaces()) {
                 if (space.spaceId() != null) requestSpaceIds.add(space.spaceId());
             }
         }
         if (intersects(requestFloorIds, deleteFloorIds) || intersects(requestZoneIds, deleteZoneIds) || intersects(requestSpaceIds, deleteSpaceIds)) {
             throw new BusinessException("同一节点不能同时保存和删除");
+        }
+
+        for (OfficeProjectSpace existing : existingSpaces) {
+            if (!deleteSpaceIds.contains(existing.getSpaceId()) || deleteFloorIds.contains(existing.getFloorId())) continue;
+            if (StringUtils.hasText(existing.getCanvasZoneId())) {
+                throw new BusinessException(409, "空间「" + existing.getName() + "」已绑定画布，请先在画布中删除该空间");
+            }
+        }
+        try {
+            applyChanges(projectId, normalizedFloors, floorById, zoneById, spaceById, deleteFloorIds, deleteZoneIds, deleteSpaceIds);
+        } catch (DuplicateKeyException error) {
+            throw new BusinessException("楼层、功能分区或空间名称与保留节点重复，请刷新后检查名称", error);
+        }
+        projectMapper.bumpSpaceStructureRevision(projectId, LocalDateTime.now());
+        return get(projectId);
+    }
+
+    private void applyChanges(String projectId, List<SpaceStructureDto.Floor> normalizedFloors,
+                              Map<String, OfficeDesignFloor> floorById, Map<String, OfficeProjectSpaceZone> zoneById,
+                              Map<String, OfficeProjectSpace> spaceById, Set<String> deleteFloorIds,
+                              Set<String> deleteZoneIds, Set<String> deleteSpaceIds) {
+        LocalDateTime now = LocalDateTime.now();
+        // 先释放要删除或改名的名称，允许同一份合法草稿复用旧名称或交换两个节点的名称。
+        for (OfficeProjectSpace existing : spaceById.values()) {
+            if (deleteSpaceIds.contains(existing.getSpaceId()) && !deleteFloorIds.contains(existing.getFloorId())) {
+                spaceMapper.deleteById(existing.getSpaceId());
+            }
+        }
+        for (OfficeProjectSpaceZone existing : zoneById.values()) {
+            if (deleteZoneIds.contains(existing.getZoneId()) && !deleteFloorIds.contains(existing.getFloorId())) {
+                zoneMapper.deleteById(existing.getZoneId());
+            }
+        }
+        for (OfficeDesignFloor existing : floorById.values()) {
+            if (deleteFloorIds.contains(existing.getFloorId())) {
+                floorMapper.updateName(existing.getFloorId(), temporaryName(), now);
+            }
+        }
+        for (SpaceStructureDto.Floor floor : normalizedFloors) {
+            if (floor.floorId() != null && nameChanged(floorById.get(floor.floorId()).getName(), floor.floorName())) {
+                floorMapper.updateName(floor.floorId(), temporaryName(), now);
+            }
+            for (SpaceStructureDto.Zone zone : floor.zones()) {
+                if (zone.zoneId() != null && nameChanged(zoneById.get(zone.zoneId()).getName(), zone.name())) {
+                    zoneMapper.updateName(zone.zoneId(), temporaryName());
+                }
+                stageSpaceRenames(zone.spaces(), spaceById);
+            }
+            stageSpaceRenames(floor.ungroupedSpaces(), spaceById);
         }
 
         List<String> resolvedFloorIds = new ArrayList<>();
@@ -138,22 +191,15 @@ public class SpaceStructureService {
                 resolvedFloorIds.add(created.getFloorId());
             }
         }
-        Set<String> keptFloorIds = new HashSet<>(resolvedFloorIds);
-        for (OfficeDesignFloor existing : existingFloors) {
-            if (deleteFloorIds.contains(existing.getFloorId()) && !keptFloorIds.contains(existing.getFloorId())) {
-                projectService.deleteFloor(projectId, existing.getFloorId());
-            }
+        for (String floorId : floorById.keySet().stream().sorted().toList()) {
+            if (deleteFloorIds.contains(floorId)) projectService.deleteFloor(projectId, floorId);
         }
-
-        LocalDateTime now = LocalDateTime.now();
-        Set<String> keptZoneIds = new HashSet<>();
-        Set<String> keptSpaceIds = new HashSet<>();
         Map<String, Map<String, String>> canvasRenamesByFloor = new HashMap<>();
         for (int floorIndex = 0; floorIndex < normalizedFloors.size(); floorIndex++) {
             SpaceStructureDto.Floor floor = normalizedFloors.get(floorIndex);
             String floorId = resolvedFloorIds.get(floorIndex);
             int spaceSort = 0;
-            List<SpaceStructureDto.Zone> zones = floor.zones() == null ? List.of() : floor.zones();
+            List<SpaceStructureDto.Zone> zones = floor.zones();
             for (int zoneIndex = 0; zoneIndex < zones.size(); zoneIndex++) {
                 SpaceStructureDto.Zone zone = zones.get(zoneIndex);
                 String zoneId;
@@ -179,58 +225,56 @@ public class SpaceStructureService {
                     zoneMapper.insert(created);
                     zoneId = created.getZoneId();
                 }
-                keptZoneIds.add(zoneId);
-                List<SpaceStructureDto.Space> zoneSpaces = zone.spaces() == null ? List.of() : zone.spaces();
+                List<SpaceStructureDto.Space> zoneSpaces = zone.spaces();
                 for (SpaceStructureDto.Space space : zoneSpaces) {
                     upsertSpace(projectId, floorId, zoneId, space, spaceSort++, now, spaceById,
-                        keptSpaceIds, canvasRenamesByFloor);
+                        canvasRenamesByFloor);
                 }
             }
-            List<SpaceStructureDto.Space> ungrouped = floor.ungroupedSpaces() == null ? List.of() : floor.ungroupedSpaces();
+            List<SpaceStructureDto.Space> ungrouped = floor.ungroupedSpaces();
             for (SpaceStructureDto.Space space : ungrouped) {
                 upsertSpace(projectId, floorId, null, space, spaceSort++, now, spaceById,
-                    keptSpaceIds, canvasRenamesByFloor);
+                    canvasRenamesByFloor);
             }
         }
-        // 只删除客户端明确提交的删除项；旧表单漏传的节点保持不动，避免误删他人新增内容。
-        for (OfficeProjectSpace existing : existingSpaces) {
-            if (!keptSpaceIds.contains(existing.getSpaceId()) && deleteSpaceIds.contains(existing.getSpaceId())) {
-                spaceMapper.deleteById(existing.getSpaceId());
-            }
-        }
-        for (OfficeProjectSpaceZone existing : existingZones) {
-            if (!keptZoneIds.contains(existing.getZoneId()) && deleteZoneIds.contains(existing.getZoneId())) {
-                zoneMapper.deleteById(existing.getZoneId());
-            }
-        }
-        for (var entry : canvasRenamesByFloor.entrySet()) {
-            if (!entry.getValue().isEmpty()) {
-                canvasSynchronizer.propagateZoneRenamesToCanvas(entry.getKey(), entry.getValue(), now);
-            }
-        }
+        canvasRenamesByFloor.forEach((floorId, renames) -> canvasSynchronizer.propagateZoneRenamesToCanvas(floorId, renames, now));
         for (int index = 0; index < normalizedFloors.size(); index++) {
             SpaceStructureDto.Floor floor = normalizedFloors.get(index);
             String floorId = resolvedFloorIds.get(index);
-            boolean hasStructure = (floor.zones() != null && !floor.zones().isEmpty())
-                || (floor.ungroupedSpaces() != null && !floor.ungroupedSpaces().isEmpty());
-            if (hasStructure) {
+            if (!floor.zones().isEmpty() || !floor.ungroupedSpaces().isEmpty()) {
                 floorModeService.markDocumentManual(floorId);
             } else {
                 OfficeDesignFloor existing = floorById.get(floorId);
-                if (existing != null && SpaceFloorModeService.DOCUMENT_MANUAL.equals(existing.getSpaceMode())) {
+                if (existing != null && SpaceFloorModeService.DOCUMENT_MANUAL.equals(existing.getSpaceMode())
+                    && zoneById.values().stream().noneMatch(zone -> floorId.equals(zone.getFloorId()) && !deleteZoneIds.contains(zone.getZoneId()))
+                    && spaceById.values().stream().noneMatch(space -> floorId.equals(space.getFloorId()) && !deleteSpaceIds.contains(space.getSpaceId()))) {
                     floorModeService.resetMode(floorId);
                 }
             }
         }
         for (String floorId : resolvedFloorIds) {
-            canvasSynchronizer.syncFloorFromCanvas(floorId);
+            canvasSynchronizer.syncFloorFromCanvas(floorId, false);
         }
-        projectMapper.setSpaceStructureRevision(projectId, currentRevision + 1, now);
-        return get(projectId);
+    }
+
+    private static String temporaryName() {
+        return "__space_structure_" + UUID.randomUUID();
+    }
+
+    private static boolean nameChanged(String oldName, String newName) {
+        return !nameKey(oldName).equals(nameKey(newName));
+    }
+
+    private void stageSpaceRenames(List<SpaceStructureDto.Space> spaces, Map<String, OfficeProjectSpace> spaceById) {
+        for (SpaceStructureDto.Space space : spaces) {
+            if (space.spaceId() != null && nameChanged(spaceById.get(space.spaceId()).getName(), space.name())) {
+                spaceMapper.updateName(space.spaceId(), temporaryName());
+            }
+        }
     }
 
     private void upsertSpace(String projectId, String floorId, String zoneId, SpaceStructureDto.Space space, int sortOrder,
-                             LocalDateTime now, Map<String, OfficeProjectSpace> spaceById, Set<String> keptSpaceIds,
+                             LocalDateTime now, Map<String, OfficeProjectSpace> spaceById,
                              Map<String, Map<String, String>> canvasRenamesByFloor) {
         if (space.spaceId() != null) {
             OfficeProjectSpace existing = spaceById.get(space.spaceId());
@@ -244,7 +288,6 @@ public class SpaceStructureService {
             existing.setSortOrder(sortOrder);
             existing.setUpdatedAt(now);
             spaceMapper.updateTreeFields(existing.getSpaceId(), floorId, zoneId, space.name(), sortOrder, now);
-            keptSpaceIds.add(existing.getSpaceId());
         } else {
             OfficeProjectSpace created = new OfficeProjectSpace();
             created.setSpaceId(IdGenerator.spatialId("OSP"));
@@ -256,7 +299,6 @@ public class SpaceStructureService {
             created.setCreatedAt(now);
             created.setUpdatedAt(now);
             spaceMapper.insert(created);
-            keptSpaceIds.add(created.getSpaceId());
         }
     }
 
@@ -306,7 +348,10 @@ public class SpaceStructureService {
                 if (!zoneNames.add(nameKey(zoneName))) throw new BusinessException("功能分区名称不能重复");
                 String zoneId = cleanId(zone.zoneId());
                 if (zoneId != null) {
-                    if (!zoneById.containsKey(zoneId)) throw new BusinessException("功能分区不存在");
+                    OfficeProjectSpaceZone existing = zoneById.get(zoneId);
+                    if (existing == null || !existing.getFloorId().equals(floorId)) {
+                        throw new BusinessException("功能分区不属于当前楼层");
+                    }
                     if (!seenZoneIds.add(zoneId)) throw new BusinessException("功能分区不能重复");
                 }
                 String color = normalizeColor(zone.color(), zoneIndex, zoneColors);
@@ -314,26 +359,29 @@ public class SpaceStructureService {
                 List<SpaceStructureDto.Space> normalizedSpaces = new ArrayList<>();
                 List<SpaceStructureDto.Space> spaces = zone.spaces() == null ? List.of() : zone.spaces();
                 for (SpaceStructureDto.Space space : spaces) {
-                    normalizedSpaces.add(validateSpace(space, zoneIndex - 1, spaceNames, spaceById, seenSpaceIds));
+                    normalizedSpaces.add(validateSpace(space, floorId, zoneIndex - 1, spaceNames, spaceById, seenSpaceIds));
                 }
                 normalizedZones.add(new SpaceStructureDto.Zone(zoneId, zoneName, color, zoneIndex - 1, normalizedSpaces));
             }
             for (SpaceStructureDto.Space space : ungroupedSpaces) {
-                ungrouped.add(validateSpace(space, zoneIndex, spaceNames, spaceById, seenSpaceIds));
+                ungrouped.add(validateSpace(space, floorId, zoneIndex, spaceNames, spaceById, seenSpaceIds));
             }
             result.add(new SpaceStructureDto.Floor(floorId, floorName, null, normalizedZones, ungrouped));
         }
         return result;
     }
 
-    private SpaceStructureDto.Space validateSpace(SpaceStructureDto.Space space, int sortOrder, Set<String> spaceNames,
+    private SpaceStructureDto.Space validateSpace(SpaceStructureDto.Space space, String floorId, int sortOrder, Set<String> spaceNames,
                                                   Map<String, OfficeProjectSpace> spaceById, Set<String> seenSpaceIds) {
         if (space == null) throw new BusinessException("空间参数不能为空");
         String name = requiredName(space.name(), "空间名称");
         if (!spaceNames.add(nameKey(name))) throw new BusinessException("空间名称不能重复");
         String spaceId = cleanId(space.spaceId());
         if (spaceId != null) {
-            if (!spaceById.containsKey(spaceId)) throw new BusinessException("空间不存在");
+            OfficeProjectSpace existing = spaceById.get(spaceId);
+            if (existing == null || !existing.getFloorId().equals(floorId)) {
+                throw new BusinessException("空间不属于当前楼层");
+            }
             if (!seenSpaceIds.add(spaceId)) throw new BusinessException("空间不能重复");
         }
         return new SpaceStructureDto.Space(spaceId, name, sortOrder, null);

@@ -23,6 +23,10 @@ class SpaceFloorModeServiceTest {
         floor.setFloorId("OFLR-1");
         floor.setSpaceMode("UNDECIDED");
         when(floorMapper.selectById("OFLR-1")).thenReturn(floor);
+        when(floorMapper.updateSpaceMode(eq("OFLR-1"), anyString(), any())).thenAnswer(call -> {
+            floor.setSpaceMode(call.getArgument(1));
+            return 1;
+        });
     }
 
     @Test

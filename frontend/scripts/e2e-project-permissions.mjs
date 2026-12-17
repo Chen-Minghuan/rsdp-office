@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 
 // 项目权限 UI 回归：独立端口 + 模拟 API。
-// 覆盖：项目设置弹窗不再展示项目成员与权限区；只读协作者不可编辑/保存且不请求成员候选；
+// 覆盖：单独的成员管理入口与授权保存；只读协作者不可编辑项目与楼层；
 // 报价查看与导出分离、授权负责人的商品毛利合计、方案页无导出/确认入口、工厂主号不能新建项目。
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const reservation = createServer()
@@ -46,6 +46,7 @@ try {
     floors: [{ floorId, projectId, name: '1F', sortOrder: 0, referenceImages: [] }],
   }
   let assignableRequests = 0
+  const memberWrites = []
   let canvasDto = null
   let cartLines = []
   // 报价回读不传原价或计价参数，只有授权负责人能收到商品毛利合计。
@@ -63,6 +64,13 @@ try {
     const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: '成功', data }) })
     if (path === '/api/v1/office/projects' && request.method() === 'GET') return respond([project])
     if (path === '/api/v1/office/projects/budgets') return respond({})
+    if (path === `/api/v1/office/projects/${projectId}/members` && request.method() === 'PUT') {
+      const payload = request.postDataJSON()
+      memberWrites.push(payload)
+      project.leader.permissions = payload.permissions[project.leader.userId]
+      for (const member of project.collaborators) member.permissions = payload.permissions[member.userId]
+      return respond(project)
+    }
     if (path === '/api/v1/office/users/assignable') {
       assignableRequests++
       return respond(Object.values(directory))
@@ -109,6 +117,17 @@ try {
   await dialog.getByRole('button', { name: '关闭', exact: true }).click()
   await dialog.waitFor({ state: 'detached' })
 
+  const membersEntry = tree.getByRole('button', { name: '管理项目成员', exact: true })
+  await membersEntry.click()
+  const membersDialog = page.getByRole('dialog', { name: '管理项目成员' })
+  await membersDialog.getByRole('table', { name: '项目成员权限' }).waitFor()
+  await membersDialog.getByLabel('协作甲的项目编辑').check()
+  await membersDialog.getByRole('button', { name: '保存修改' }).click()
+  await membersDialog.waitFor({ state: 'detached' })
+  assert.equal(memberWrites.length, 1)
+  assert.deepEqual(memberWrites[0].permissions['COLLAB-1'], ['READ', 'EDIT'])
+  assert.deepEqual(memberWrites[0].expectedMemberIds, ['LEAD-1', 'COLLAB-1'])
+
   // 场景 2（仅 READ 协作者，兼容旧 DTO）：可打开只读弹窗，编辑/报价/导出入口关闭。
   authUser = collaboratorAccount
   project.collaborators[0].permissions = ['READ']
@@ -122,9 +141,17 @@ try {
   assert.equal(await dialog.getByText('项目成员与权限', { exact: true }).count(), 0)
   assert.equal(await dialog.getByLabel('编辑项目名称').isDisabled(), true, '无编辑权限不可改项目名')
   assert.equal(await dialog.getByRole('button', { name: '保存', exact: true }).isDisabled(), true, '无编辑权限不可保存')
-  assert.equal(assignableRequests, 0, '只读弹窗不请求可添加成员')
+  const requestsBeforeInviteDialog = assignableRequests
   await dialog.getByRole('button', { name: '关闭', exact: true }).click()
   await dialog.waitFor({ state: 'detached' })
+  const inviteCandidates = page.waitForResponse(response => response.url().includes('/users/assignable'))
+  await membersEntry.click()
+  await membersDialog.getByTestId('project-member-editor').waitFor()
+  assert.equal(await membersDialog.getByRole('table', { name: '项目成员权限' }).count(), 0, '仅可邀请的协作者无授权矩阵')
+  await inviteCandidates
+  assert.ok(assignableRequests > requestsBeforeInviteDialog)
+  await membersDialog.getByRole('button', { name: '关闭成员管理' }).click()
+  await membersDialog.waitFor({ state: 'detached' })
   await sidebar.locator('.sidebar-head strong').filter({ hasText: '权限测试项目' }).dblclick()
   assert.equal(await page.locator('input[aria-label="双击编辑项目名称"]').count(), 0, '侧栏项目名不提供双击改名')
   await page.locator('[data-testid="workspace-center-trigger"]').hover()
@@ -189,7 +216,7 @@ try {
   assert.equal(await page.getByRole('button', { name: /新建项目/ }).count(), 0)
 
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('项目权限与弹窗回归通过：弹窗移除成员权限区、只读协作者限制、报价与导出、毛利合计、方案页入口和工厂主号限制。API 全部模拟。')
+  console.log('项目权限与弹窗回归通过：独立成员入口与主号授权、只读协作者限制、报价与导出、毛利合计、方案页入口和工厂主号限制。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill()

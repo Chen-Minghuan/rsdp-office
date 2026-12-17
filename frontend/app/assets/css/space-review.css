@@ -67,6 +67,7 @@
 .review-room-card>div+div { margin-top:8px; color:#95998e; }
 .review-room-card strong { font-size:12px; font-weight:650; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .review-room-title { display:flex; align-items:center; gap:6px; min-width:0; flex:1; }
+.review-room-swatch { width:9px; height:9px; flex:none; border:1px solid; border-radius:2px; }
 .review-room-name { cursor:text; border-bottom:1px dashed transparent; }
 .review-room-name:hover { color:#4b6b8c; border-bottom-color:#b9cadd; }
 .review-room-card small { font-size:10px; }

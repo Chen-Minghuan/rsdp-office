@@ -445,10 +445,15 @@ export const useWorkspaceStore = defineStore('workspace', {
       }
     },
     async saveSpaceStructure(projectId: string, structure: SpaceStructure) {
+      const scope = useAuth().storageScope.value
       const saved = await useWorkspaceApi().saveSpaceStructure(projectId, structure)
-      this.spaceStructure = saved
-      this.spaceStructureProjectId = projectId
-      this.spaceStructureError = ''
+      if (scope === useAuth().storageScope.value && projectId === this.currentProjectId) {
+        spaceStructureRequestVersion++
+        this.spaceStructure = saved
+        this.spaceStructureProjectId = projectId
+        this.spaceStructureLoading = false
+        this.spaceStructureError = ''
+      }
       return saved
     },
   },

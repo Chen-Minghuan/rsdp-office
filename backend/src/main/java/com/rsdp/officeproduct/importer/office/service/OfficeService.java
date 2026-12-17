@@ -195,7 +195,7 @@ public class OfficeService {
         int revision = request.getRevision() != null ? request.getRevision() : 1;
         String currentToken = latest == null ? null : latest.getSchemeToken();
         if (!Objects.equals(currentToken, request.getSchemeToken())) {
-            throw new BusinessException("房间方案已变化，请刷新画布后重试");
+            throw new BusinessException(409, "画布或房间方案已变化，请刷新画布后重试");
         }
         if (latest != null && latest.getRevision() != null && revision < latest.getRevision()) {
             throw new BusinessException("画布版本已过期，请刷新后重新操作");

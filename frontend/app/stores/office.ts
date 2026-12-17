@@ -744,6 +744,26 @@ export const useOfficeStore = defineStore('office', {
       return this.loadProductCatalog()
     },
 
+    async refreshCanvasAfterStructureRename(floorId: string) {
+      const context = canvasSyncContext(this)
+      const revision = this.canvasRevision
+      const unchanged = () => sameCanvasSyncContext(this, context) && this.workspaceId === floorId
+        && !this.canvasCartBusy && this.syncState !== 'saving' && this.syncState !== 'error'
+        && this.canvasRevision === revision && this.savedCanvasRevision === revision
+      if (!this.apiReady || !unchanged()) return
+      const api = useOfficeApi()
+      const [canvas, cart] = await Promise.all([
+        api.loadCanvas(floorId).catch(() => null),
+        api.loadCart(floorId).catch(() => null),
+      ])
+      if (!canvas || !unchanged() || canvas.revision <= revision) return
+      this.files = singleDrawing(canvas.files, this.floorPlan?.sourceName)
+      this.canvasMode = canvas.mode
+      this.designZoneId = canvas.designZoneId
+      this.blank = canvas.blank
+      this.applyRoomScheme({ canvas: { ...canvas, projectId: floorId }, cart: cart ?? this.cart, scheme: null }, floorId)
+    },
+
     async activateFloor(workspaceId: string) {
       if (this.workspaceId === workspaceId && this.initialized) return
       await canvasCartOperations.get(this)?.catch(() => undefined)

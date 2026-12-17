@@ -354,7 +354,7 @@ public class OfficeProjectService {
         }
         project.setName(requiredName(request.getName(), "项目名称"));
         project.setUpdatedAt(LocalDateTime.now());
-        projectMapper.updateById(project);
+        projectMapper.updateName(projectId, project.getName(), project.getUpdatedAt());
         List<OfficeDesignFloor> floors = floors(projectId);
         List<OfficeProjectMember> members = members(projectId);
         return toProjectDto(project, floors, members, usersById(members));

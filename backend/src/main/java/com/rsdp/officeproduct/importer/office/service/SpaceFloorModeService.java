@@ -29,15 +29,14 @@ public class SpaceFloorModeService {
         mark(floorId, DOCUMENT_MANUAL);
     }
 
-    public void markDrawingRecognition(String floorId) {
-        mark(floorId, DRAWING_RECOGNITION);
+    public boolean markDrawingRecognition(String floorId) {
+        return mark(floorId, DRAWING_RECOGNITION);
     }
 
     /** 清空楼层数据后恢复为未选择，让用户可重新选择文档手画或图纸识别。 */
-    public void resetMode(String floorId) {
-        OfficeDesignFloor floor = requireFloor(floorId);
-        floor.setSpaceMode(UNDECIDED);
-        floorMapper.updateSpaceMode(floorId, UNDECIDED, LocalDateTime.now());
+    public boolean resetMode(String floorId) {
+        if (UNDECIDED.equals(modeOf(floorId))) return false;
+        return floorMapper.updateSpaceMode(floorId, UNDECIDED, LocalDateTime.now()) == 1;
     }
 
     public void requireDrawingAllowed(String floorId) {
@@ -46,12 +45,12 @@ public class SpaceFloorModeService {
         }
     }
 
-    private void mark(String floorId, String targetMode) {
+    private boolean mark(String floorId, String targetMode) {
         OfficeDesignFloor floor = requireFloor(floorId);
         if (!StringUtils.hasText(floor.getSpaceMode()) || UNDECIDED.equals(floor.getSpaceMode())) {
-            floor.setSpaceMode(targetMode);
-            floorMapper.updateSpaceMode(floorId, targetMode, LocalDateTime.now());
+            return floorMapper.updateSpaceMode(floorId, targetMode, LocalDateTime.now()) == 1;
         }
+        return false;
     }
 
     private OfficeDesignFloor requireFloor(String floorId) {

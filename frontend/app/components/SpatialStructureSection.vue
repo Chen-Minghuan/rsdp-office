@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { productSchemeRoute } from '~/utils/projectBenchRoutes'
 import { countStructureSpaces, NEUTRAL_SPACE_COLOR, sidebarSpacesForFloor } from '~/utils/spaceStructureDraft'
+import { authEnabled, useAuth } from '~/composables/useAuth'
+import { projectSettingsAccess } from '~/utils/projectPermissions'
 import { spaceCategoryColor } from '~/utils/spatial/spaceColors'
 import type { WorkspaceFloor } from '~/types/workspace'
 
@@ -15,6 +17,13 @@ const query = ref('')
 const searchInput = ref<HTMLInputElement | null>(null)
 const searchOpen = ref(false)
 const showSettings = ref(false)
+const showMembers = ref(false)
+const { user, sessionChangePending } = useAuth()
+const canManageMembers = computed(() => {
+  const access = projectSettingsAccess(workspace.currentProject, user.value)
+  return authEnabled && !sessionChangePending.value && !workspace.currentProject?.auditView
+    && (access.canAdd || access.canRemove || access.canGrant)
+})
 const expandedFloorIds = ref<string[] | null>(null)
 
 const keyword = computed(() => query.value.trim().toLowerCase())
@@ -124,6 +133,8 @@ async function selectSpace(space: { id: string, spaceId: string | null, bound: b
         <button type="button" class="bar-icon-btn" :class="{ active: searchOpen }" aria-label="搜索空间" :title="searchOpen ? '关闭空间搜索' : '搜索空间'" :aria-expanded="searchOpen" @click="toggleSearch">
           <svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.2" /><line x1="12.5" y1="12.5" x2="17" y2="17" /></svg>
         </button>
+        <button v-if="canManageMembers" type="button" class="bar-icon-btn" aria-label="管理项目成员"
+          title="管理项目成员" @click="showMembers = true"><AppIcon name="user" size="4" /></button>
         <button type="button" class="bar-icon-btn" aria-label="编辑项目设置" title="编辑项目与楼层" @click="showSettings = true">
           <svg viewBox="0 0 20 20"><path d="M13.8 3.2l3 3L7.5 15.5l-4 1 1-4L13.8 3.2z" /><line x1="12" y1="5" x2="15" y2="8" /></svg>
         </button>
@@ -174,6 +185,7 @@ async function selectSpace(space: { id: string, spaceId: string | null, bound: b
       </div>
     </div>
     <ProjectSettingsDialog v-if="showSettings" @close="showSettings = false" />
+    <ProjectMembersDialog v-if="showMembers && canManageMembers" @close="showMembers = false" />
   </section>
 </template>
 

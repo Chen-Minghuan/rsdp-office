@@ -28,6 +28,9 @@ public interface OfficeProjectSpaceMapper extends BaseMapper<OfficeProjectSpace>
                          @Param("sortOrder") Integer sortOrder,
                          @Param("updatedAt") LocalDateTime updatedAt);
 
+    @Update("UPDATE office_project_space SET name = #{name} WHERE space_id = #{spaceId}")
+    int updateName(@Param("spaceId") String spaceId, @Param("name") String name);
+
     @Update("""
         UPDATE office_project_space
         SET canvas_zone_id = NULL,

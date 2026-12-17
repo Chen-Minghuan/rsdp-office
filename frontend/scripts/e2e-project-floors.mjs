@@ -395,6 +395,7 @@ try {
   await requirementsSection.getByRole('button', { name: '上传需求附件', exact: true }).click()
   const requirementsEntry = page.getByTestId('requirements-entry-dialog')
   await requirementsEntry.waitFor()
+  await requirementsEntry.locator('input[type=file]:enabled').waitFor({ state: 'attached' })
   await requirementsEntry.getByLabel('选择需求文件').setInputFiles([
     { name: '河南项目需求.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-requirements') },
     { name: '办公家具清单.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from('PK-word-requirements') },

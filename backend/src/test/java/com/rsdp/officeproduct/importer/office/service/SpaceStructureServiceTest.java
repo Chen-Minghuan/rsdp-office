@@ -73,14 +73,20 @@ class SpaceStructureServiceTest {
         project.setProjectId(PROJECT_ID);
         project.setSpaceStructureRevision(0);
         when(projectMapper.selectById(PROJECT_ID)).thenReturn(project);
-        when(projectMapper.setSpaceStructureRevision(eq(PROJECT_ID), anyInt(), any())).thenAnswer(call -> {
-            project.setSpaceStructureRevision(call.getArgument(1));
+        when(projectMapper.readSpaceStructureRevision(PROJECT_ID)).thenAnswer(call -> project.getSpaceStructureRevision());
+        when(projectMapper.bumpSpaceStructureRevision(eq(PROJECT_ID), any())).thenAnswer(call -> {
+            project.setSpaceStructureRevision(project.getSpaceStructureRevision() + 1);
             return 1;
         });
 
         when(floorMapper.selectList(any())).thenAnswer(call -> new ArrayList<>(floors));
         when(floorMapper.selectById(any())).thenAnswer(call -> floors.stream()
             .filter(floor -> floor.getFloorId().equals(call.getArgument(0))).findFirst().orElse(null));
+        when(floorMapper.updateSpaceMode(anyString(), anyString(), any())).thenAnswer(call -> {
+            var floor = floors.stream().filter(item -> item.getFloorId().equals(call.getArgument(0))).findFirst().orElseThrow();
+            floor.setSpaceMode(call.getArgument(1));
+            return 1;
+        });
         when(zoneMapper.selectList(any())).thenAnswer(call -> new ArrayList<>(zones));
         when(zoneMapper.insert(any(OfficeProjectSpaceZone.class))).thenAnswer(call -> {
             OfficeProjectSpaceZone zone = call.getArgument(0);
@@ -191,7 +197,7 @@ class SpaceStructureServiceTest {
             return null;
         }).when(projectService).deleteFloor(eq(PROJECT_ID), anyString());
 
-        synchronizer = new SpaceStructureCanvasSynchronizer(floorMapper, spaceMapper, canvasMapper, projectService, locks, mapper,
+        synchronizer = new SpaceStructureCanvasSynchronizer(floorMapper, spaceMapper, projectMapper, canvasMapper, projectService, locks, mapper,
             new SpaceFloorModeService(floorMapper));
         service = new SpaceStructureService(projectMapper, floorMapper, zoneMapper, spaceMapper, synchronizer,
             projectService, access, locks, new SpaceFloorModeService(floorMapper));
@@ -307,7 +313,7 @@ class SpaceStructureServiceTest {
             new SpaceStructureDto(PROJECT_ID, List.of(new SpaceStructureDto.Floor(F1, "1F", 0,
                 List.of(new SpaceStructureDto.Zone("OSZ-FOREIGN", "会议区", "#FACC15", 0, List.of())),
                 List.of())))));
-        assertTrue(foreign.getMessage().contains("功能分区不存在"));
+        assertTrue(foreign.getMessage().contains("功能分区不属于当前楼层"));
     }
 
     @Test
@@ -331,16 +337,16 @@ class SpaceStructureServiceTest {
                 List.of())), List.of(), List.of(), List.of()));
 
         assertEquals(2, canvases.size());
-        InOrder canvasOrder = inOrder(locks, projectService, canvasMapper);
+        InOrder canvasOrder = inOrder(locks, spaceMapper, canvasMapper);
         canvasOrder.verify(locks).lockWorkspace(F1);
-        canvasOrder.verify(projectService).requireFloorForWrite(F1);
+        canvasOrder.verify(spaceMapper).updateName(eq(S1), anyString());
         canvasOrder.verify(canvasMapper).selectLatestFullByFloor(F1);
         OfficeCanvas latest = canvases.get(1);
         assertTrue(latest.getObjectsJson().contains("\"name\":\"洽谈室A\""));
         assertTrue(latest.getObjectsJson().contains("\"x\":10"));
         assertTrue(latest.getObjectsJson().contains("\"w\":30"));
         assertEquals(6, latest.getRevision(), "改名追加新画布版本时递增版本号");
-        assertEquals("token-full", latest.getSchemeToken(), "保留方案 token");
+        assertNotEquals("token-full", latest.getSchemeToken(), "旧画布 token 失效");
         assertEquals("design", latest.getMode(), "保留画布模式");
         assertEquals("CZ-1", latest.getDesignZoneId(), "保留设计空间 ID");
         assertEquals(original.getFilesJson(), latest.getFilesJson(), "保留图纸引用");
@@ -363,7 +369,7 @@ class SpaceStructureServiceTest {
         assertTrue(error.getMessage().contains("刷新"));
         assertTrue(floors.stream().anyMatch(floor -> F2.equals(floor.getFloorId())));
         verify(projectService, never()).deleteFloor(anyString(), anyString());
-        verify(projectMapper, never()).setSpaceStructureRevision(anyString(), anyInt(), any());
+        verify(projectMapper, never()).bumpSpaceStructureRevision(anyString(), any());
     }
 
     @Test
@@ -401,7 +407,7 @@ class SpaceStructureServiceTest {
 
         assertTrue(error.getMessage().contains("不能同时保存和删除"));
         verify(projectService, never()).deleteFloor(anyString(), anyString());
-        verify(projectMapper, never()).setSpaceStructureRevision(anyString(), anyInt(), any());
+        verify(projectMapper, never()).bumpSpaceStructureRevision(anyString(), any());
     }
 
     @Test
@@ -409,10 +415,6 @@ class SpaceStructureServiceTest {
         seedFloor(F1, "1F", 0);
         floors.getFirst().setSpaceMode("DOCUMENT_MANUAL");
         seedSpace(S1, PROJECT_ID, F1, null, "画布空间", 0, "CZ-1");
-        when(floorMapper.updateSpaceMode(anyString(), anyString(), any())).thenAnswer(call -> {
-            floors.getFirst().setSpaceMode(call.getArgument(1));
-            return 1;
-        });
 
         synchronizer.resetFloorForDataClear(F1);
 
@@ -444,6 +446,9 @@ class SpaceStructureServiceTest {
         synchronizer.syncFloorFromCanvas(F1);
 
         assertEquals("DRAWING_RECOGNITION", floors.getFirst().getSpaceMode());
+        assertEquals(1, project.getSpaceStructureRevision());
+        synchronizer.syncFloorFromCanvas(F1);
+        assertEquals(1, project.getSpaceStructureRevision(), "画布重复同步不使树编辑稿失效");
         assertEquals(1, spaces.size());
         assertEquals("CZ-1", spaces.getFirst().getCanvasZoneId());
     }

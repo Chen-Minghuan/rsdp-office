@@ -1,14 +1,17 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCanvas;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignFloor;
 import com.rsdp.officeproduct.importer.office.entity.OfficeProjectSpace;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectSpaceMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
 import com.rsdp.officeproduct.importer.util.IdGenerator;
@@ -26,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 @Slf4j
 @Service
@@ -33,6 +37,7 @@ public class SpaceStructureCanvasSynchronizer {
 
     private final OfficeDesignFloorMapper floorMapper;
     private final OfficeProjectSpaceMapper spaceMapper;
+    private final OfficeDesignProjectMapper projectMapper;
     private final OfficeCanvasMapper canvasMapper;
     private final OfficeProjectService projectService;
     private final OfficeWorkspaceLockMapper workspaceLocks;
@@ -41,6 +46,7 @@ public class SpaceStructureCanvasSynchronizer {
 
     public SpaceStructureCanvasSynchronizer(OfficeDesignFloorMapper floorMapper,
                                             OfficeProjectSpaceMapper spaceMapper,
+                                            OfficeDesignProjectMapper projectMapper,
                                             OfficeCanvasMapper canvasMapper,
                                             OfficeProjectService projectService,
                                             OfficeWorkspaceLockMapper workspaceLocks,
@@ -48,6 +54,7 @@ public class SpaceStructureCanvasSynchronizer {
                                             SpaceFloorModeService floorModeService) {
         this.floorMapper = floorMapper;
         this.spaceMapper = spaceMapper;
+        this.projectMapper = projectMapper;
         this.canvasMapper = canvasMapper;
         this.projectService = projectService;
         this.workspaceLocks = workspaceLocks;
@@ -60,6 +67,11 @@ public class SpaceStructureCanvasSynchronizer {
         if (!StringUtils.hasText(floorId)) return;
         workspaceLocks.lockWorkspace(floorId);
         projectService.requireFloorForWrite(floorId);
+        syncFloorFromCanvas(floorId, true);
+    }
+
+    // 空间结构保存持有项目及楼层锁，统一递增结构修订。
+    void syncFloorFromCanvas(String floorId, boolean bumpRevision) {
         OfficeDesignFloor floor = floorMapper.selectById(floorId);
         if (floor == null) return;
         String projectId = floor.getProjectId();
@@ -68,9 +80,8 @@ public class SpaceStructureCanvasSynchronizer {
         OfficeCanvas latest = latestList.get(0);
         List<CanvasZone> canvasZones = readCanvasZones(latest.getObjectsJson());
         if (canvasZones == null) return;
-        if (canvasZones.stream().anyMatch(CanvasZone::recognized)) {
-            floorModeService.markDrawingRecognition(floorId);
-        }
+        boolean changed = canvasZones.stream().anyMatch(CanvasZone::recognized)
+            && floorModeService.markDrawingRecognition(floorId);
         String floorMode = floorModeService.modeOf(floorId);
 
         List<OfficeProjectSpace> treeSpaces = spaceMapper.selectList(new QueryWrapper<OfficeProjectSpace>()
@@ -99,22 +110,22 @@ public class SpaceStructureCanvasSynchronizer {
                 OfficeProjectSpace target = treeSpaces.stream()
                     .filter(space -> canvasZone.structureSpaceId().equals(space.getSpaceId()))
                     .findFirst().orElse(null);
-                if (target != null && !canvasZone.id().equals(target.getCanvasZoneId())) {
-                    target.setCanvasZoneId(canvasZone.id());
-                    target.setUpdatedAt(now);
-                    spaceMapper.updateById(target);
+                if (target != null) {
+                    if (!canvasZone.id().equals(target.getCanvasZoneId())) {
+                        target.setCanvasZoneId(canvasZone.id());
+                        target.setUpdatedAt(now);
+                        spaceMapper.updateById(target);
+                        changed = true;
+                    } else {
+                        changed |= syncBoundName(target, canvasZone.name(), usedNames, now);
+                    }
                 }
                 continue;
             }
             if (SpaceFloorModeService.DOCUMENT_MANUAL.equals(floorMode)) continue;
             OfficeProjectSpace bound = boundByCanvasId.get(canvasZone.id());
             if (bound != null) {
-                if (!bound.getName().equals(canvasZone.name())
-                    && !nameUsedByOther(treeSpaces, bound, canvasZone.name())) {
-                    bound.setName(canvasZone.name());
-                    bound.setUpdatedAt(now);
-                    spaceMapper.updateById(bound);
-                }
+                changed |= syncBoundName(bound, canvasZone.name(), usedNames, now);
                 continue;
             }
             String key = nameKey(canvasZone.name());
@@ -123,6 +134,7 @@ public class SpaceStructureCanvasSynchronizer {
                 match.setCanvasZoneId(canvasZone.id());
                 match.setUpdatedAt(now);
                 spaceMapper.updateById(match);
+                changed = true;
                 continue;
             }
             String name = canvasZone.name();
@@ -140,19 +152,21 @@ public class SpaceStructureCanvasSynchronizer {
             created.setUpdatedAt(now);
             spaceMapper.insert(created);
             treeSpaces.add(created);
+            changed = true;
         }
         for (OfficeProjectSpace space : treeSpaces) {
             if (StringUtils.hasText(space.getCanvasZoneId()) && !canvasById.containsKey(space.getCanvasZoneId())) {
                 spaceMapper.clearCanvasBinding(space.getSpaceId(), now);
                 space.setCanvasZoneId(null);
                 space.setUpdatedAt(now);
+                changed = true;
             }
         }
+        if (bumpRevision && changed) projectMapper.bumpSpaceStructureRevision(projectId, now);
     }
 
-    public void propagateZoneRenamesToCanvas(String floorId, Map<String, String> renames, LocalDateTime now) {
-        workspaceLocks.lockWorkspace(floorId);
-        projectService.requireFloorForWrite(floorId);
+    // 调用方已取得楼层锁，改名和结构更新使用同一事务。
+    void propagateZoneRenamesToCanvas(String floorId, Map<String, String> renames, LocalDateTime now) {
         OfficeCanvas latest = canvasMapper.selectLatestFullByFloor(floorId);
         if (latest == null || !StringUtils.hasText(latest.getObjectsJson())) return;
         try {
@@ -171,16 +185,17 @@ public class SpaceStructureCanvasSynchronizer {
             OfficeCanvas clone = new OfficeCanvas();
             clone.setProjectId(latest.getProjectId());
             clone.setRevision((latest.getRevision() == null ? 1 : latest.getRevision()) + 1);
-            clone.setSchemeToken(latest.getSchemeToken());
+            clone.setSchemeToken(UUID.randomUUID().toString());
             clone.setMode(latest.getMode());
             clone.setDesignZoneId(latest.getDesignZoneId());
             clone.setObjectsJson(objectMapper.writeValueAsString(root));
             clone.setFilesJson(latest.getFilesJson());
             clone.setBlank(latest.getBlank());
             clone.setCreatedAt(now);
-            canvasMapper.insert(clone);
-        } catch (Exception error) {
-            log.warn("空间结构改名同步到画布失败，floorId={}: {}", floorId, error.getMessage());
+            if (canvasMapper.insert(clone) != 1) throw new BusinessException("空间改名未保存到画布");
+            canvasMapper.retireProposalConfirmations(floorId);
+        } catch (JsonProcessingException error) {
+            throw new BusinessException("空间改名同步到画布失败", error);
         }
     }
 
@@ -190,8 +205,11 @@ public class SpaceStructureCanvasSynchronizer {
         if (!StringUtils.hasText(floorId)) return;
         workspaceLocks.lockWorkspace(floorId);
         projectService.requireFloorForWrite(floorId);
-        spaceMapper.clearCanvasBindingsByFloor(floorId, LocalDateTime.now());
-        floorModeService.resetMode(floorId);
+        OfficeDesignFloor floor = floorMapper.selectById(floorId);
+        LocalDateTime now = LocalDateTime.now();
+        boolean unbound = spaceMapper.clearCanvasBindingsByFloor(floorId, now) > 0;
+        boolean reset = floorModeService.resetMode(floorId);
+        if (floor != null && (unbound || reset)) projectMapper.bumpSpaceStructureRevision(floor.getProjectId(), now);
     }
 
     private List<CanvasZone> readCanvasZones(String objectsJson) {
@@ -218,10 +236,17 @@ public class SpaceStructureCanvasSynchronizer {
         }
     }
 
-    private static boolean nameUsedByOther(List<OfficeProjectSpace> spaces, OfficeProjectSpace self, String name) {
-        String key = nameKey(name);
-        return spaces.stream().anyMatch(space -> space != self && !space.getSpaceId().equals(self.getSpaceId())
-            && nameKey(space.getName()).equals(key));
+    private boolean syncBoundName(OfficeProjectSpace space, String name, Set<String> usedNames, LocalDateTime now) {
+        if (space.getName().equals(name)) return false;
+        String oldKey = nameKey(space.getName());
+        String newKey = nameKey(name);
+        if (!oldKey.equals(newKey) && usedNames.contains(newKey)) return false;
+        usedNames.remove(oldKey);
+        usedNames.add(newKey);
+        space.setName(name);
+        space.setUpdatedAt(now);
+        spaceMapper.updateById(space);
+        return true;
     }
 
     private static String uniqueSpaceName(String base, Set<String> usedNames) {

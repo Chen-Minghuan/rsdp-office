@@ -12,6 +12,7 @@ import {
 
 const emit = defineEmits<{ close: [] }>()
 const workspace = useWorkspaceStore()
+const office = useOfficeStore()
 const { user } = useAuth()
 const project = workspace.currentProject
 const projectName = ref(project?.projectName || '')
@@ -104,8 +105,19 @@ async function save() {
       const payload = toSpaceStructurePayload(draft.value, projectId, structureSaveOptions())
       const signature = JSON.stringify(payload)
       if (signature !== initialStructureSignature.value) {
-        await workspace.saveSpaceStructure(projectId, payload)
-        initialStructureSignature.value = signature
+        const floorId = workspace.currentFloorId
+        const previousFloor = loadedStructure.value?.floors.find(floor => floor.floorId === floorId)
+        const previousSpaces = [...(previousFloor?.ungroupedSpaces ?? []), ...(previousFloor?.zones.flatMap(zone => zone.spaces) ?? [])]
+        const saved = await workspace.saveSpaceStructure(projectId, payload)
+        loadedStructure.value = saved
+        draft.value = toDraftStructure(saved, current.floors)
+        initialStructureSignature.value = JSON.stringify(toSpaceStructurePayload(draft.value, projectId, structureSaveOptions()))
+        const updatedFloor = saved.floors.find(floor => floor.floorId === floorId)
+        const updatedSpaces = [...(updatedFloor?.ungroupedSpaces ?? []), ...(updatedFloor?.zones.flatMap(zone => zone.spaces) ?? [])]
+        const previousNames = new Map(previousSpaces.filter(space => space.canvasZoneId).map(space => [space.spaceId, space.name]))
+        if (updatedSpaces.some(space => previousNames.has(space.spaceId) && previousNames.get(space.spaceId) !== space.name)) {
+          await office.refreshCanvasAfterStructureRename(floorId)
+        }
         await workspace.refreshProjects()
         const floors = workspace.currentProject?.floors ?? []
         if (floors.length && !floors.some(floor => floor.floorId === workspace.currentFloorId)) {

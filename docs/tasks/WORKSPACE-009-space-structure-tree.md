@@ -1,9 +1,9 @@
 # WORKSPACE-009 空间结构树编辑与文档 AI 解析
 
 状态：已编码待验证
-更新日期：2026-12-16
+更新日期：2026-12-17
 负责人：杨雄健
-基线/交付版本：`yxj/spatial-structure-tree` 工作区（未提交）
+基线/交付版本：`main` 合并 PR #107（`493489ef`），修复分支 `codex/fix-pr107-space-structure`
 关联：产品需求「分层上传、识别与空间确认」；数据契约见 `docs/architecture.md`；复用 WORKSPACE-007 的文档解析与 AI 结构化输出经验
 
 ## 目标与验收
@@ -86,3 +86,23 @@
 - 后端：`db/migrations/20261215_office_project_space_structure.sql`、`db/migrations/20261215_floor_space_mode.sql`、`schema.sql`、`SchemaInitializer`、`application.yml`、`SpaceStructureProperties`、`RestTemplateConfig`、`SpaceStructureDocumentTextExtractor`、`SpaceStructureClient`、`SpaceStructureParseService`、`SpaceStructureService`、`SpaceStructureCanvasSynchronizer`、`SpaceFloorModeService`、`OfficeProjectSpaceStructureController`、`FloorPlanController`、实体/Mapper/DTO/提示词。
 - 前端：`types/workspace.ts`、`types/office.ts`、`useWorkspaceApi.ts`、`stores/workspace.ts`、`stores/office.ts`、`utils/spaceStructureDraft.ts`、`ProjectSettingsDialog.vue`、`SpaceStructureUploadPanel.vue`、`SpaceStructureTreeEditor.vue`、`SpatialStructureSection.vue`、`ProjectDrawingRecognition.vue`、`OfficeCanvas/SpaceReview.vue`、创建项目权限提示文案；新增 `test-space-structure.mjs`、`e2e-space-structure.mjs`。
 - 下一步：配置真实 `DASHSCOPE_API_KEY` 后用真实 PDF/Word/扫描 PDF 做端到端验收，并评估真实后端 + PostgreSQL 的保存/同步性能与重名冲突体验。
+
+## 2026-12-17 PR #107 合并后修复
+
+基线为主线合并提交 `493489ef`。修复画布和空间树的双向并发改名、楼层锁顺序、结构删除和同名替换、重启后的模式回填，以及右栏颜色和受影响的回归。
+
+验收覆盖旧画布和旧结构请求返回 409、交错写入不发生死锁、已绑定节点通过画布删除流程安全处理、未绑定节点同次删除与更名、已重置楼层重复启动仍为未选择。分别记录隔离 PostgreSQL 与模拟浏览器结果。
+
+### 修复后的行为
+
+- 结构保存先取得项目锁和按 ID 排序的楼层锁，再校验修订和写库。树内改名更新完整画布、轮换旧令牌并保留空间复核凭据。画布保存改变树中的名称、节点、绑定或模式时递增项目结构修订。
+- 已绑定的单个空间通过画布现有删除事务处理几何和关联选品，解绑后可删除树节点。显式删除及临时名称都在同一事务内处理，支持合法的同名替换或互换。移动分区保留同一楼层和空间 ID。
+- 清空后保留楼层的 `UNDECIDED`。只有首次添加模式列才回填旧楼层，识别判定读取最新画布。
+- 右侧空间列表显示已有空间树映射的颜色。项目成员与权限管理使用独立入口，沿用已有授权。
+
+### 本轮验证
+
+- 隔离 PostgreSQL 16 上执行 `mvn -o -f backend/pom.xml -Djava.awt.headless=true test`，按本机 JVM 配置显式加载 Byte Buddy 代理，999 项通过，0 失败、0 错误、0 跳过。真实 Spring/MyBatis/PostgreSQL 专项覆盖同一楼层并发、旧画布令牌、绑定删除与同名替换、重复执行模式迁移。另用最小旧库表验证首次回填、历史画布与最新画布区分、重置后重复迁移。
+- 前端 `pnpm build`、空间结构和需求搜索纯函数测试通过。空间结构、项目楼层、项目权限、需求录入、楼层参考图、空间批量删除模拟 UI 通过。空间结构专项覆盖画布即时刷新、右侧色块和绑定删除禁用，项目权限专项覆盖独立入口、授权写入和仅可邀请成员。
+- 主工作流与模拟冒烟均在与 `main` 基线相同的旧控件断言处停下，分别为「进入家具排版 →」和「选择 / 缩放」。房间编辑专项在修复前后的「当前空间待复核确认」提示处均超时。真实通义千问、生产账号权限、人工业务验收及 CAD 未执行。
+- 同步主线 `1ce715ac` 后复跑前端生产构建、空间结构、项目权限、项目楼层和空间批量删除模拟回归，均通过。手动家具扩展与混合排版纯函数通过。职员桌成组浏览器专项在修复前后均于 768px 弹层边界断言超时。
