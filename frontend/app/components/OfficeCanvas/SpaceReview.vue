@@ -784,8 +784,8 @@ function applyColumnCutout() {
 function booleanZoneName(id: string) {
   return store.zones.find(zone => zone.id === id)?.name || ''
 }
-function pickBooleanZone(id: string) {
-  if (readOnly.value) return
+async function pickBooleanZone(id: string) {
+  if (readOnly.value || store.canvasCartBusy) return
   const first = booleanPicks.value[0]
   if (!first) {
     booleanPicks.value = [id]
@@ -807,8 +807,8 @@ function pickBooleanZone(id: string) {
   const problem = mode === 'merge'
     ? store.mergeZones(first, id)
     : mode === 'split'
-      ? store.splitZones(first, id)
-      : store.subtractZone(first, id)
+      ? await store.splitZones(first, id)
+      : await store.subtractZone(first, id)
   booleanPicks.value = []
   if (problem) {
     const prefix = mode === 'merge' ? '无法合并：' : mode === 'split' ? '无法拆分：' : '无法剔除：'
@@ -1526,9 +1526,9 @@ const reviewTools = computed(() => {
     },
     {
       key: 'subtract', icon: 'subtractSpace', label: '剔除区域', active: tool.value === 'subtract' && !temporaryPanning.value,
-      disabled: calibrating.value || zones.value.length < 2, testId: 'tool-subtract',
-      hint: '分别点击两个重叠的空间，仅保留它们的相交区域。按 Esc 或点击 × 退出。',
-      activate: () => startBoolean('subtract'),
+      disabled: calibrating.value || !zones.value.length, testId: 'tool-subtract',
+      hint: '支持沿柱边描点「画柱子剔除」，或切换为「两空间取交集」。按 Esc 或点击 × 退出。',
+      activate: () => startColumnCutout(),
     },
     ...roomAnnotationTools,
   ]
@@ -1679,7 +1679,16 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
           </div>
         </div>
         <div v-if="isBooleanTool" class="contour-edit-bar" data-testid="boolean-bar">
-          <span v-if="!booleanPicks.length">{{ tool === 'merge' ? '第 1/2 步：点击最终要保留的空间。第二个点选的空间将被并入并删除。' : tool === 'split' ? '第 1/2 步：点击第一个重叠空间；下一步点击第二个空间，去掉两者相交部分。' : '第 1/2 步：点击第一个空间；下一步点击第二个空间，只保留两者相交区域。' }}</span>
+          <div v-if="tool === 'subtract'" class="sketch-shapes">
+            <button type="button" :class="{ active: columnCutting }" data-testid="subtract-mode-columns" @click="startColumnCutout">画柱子剔除</button>
+            <button type="button" :class="{ active: !columnCutting }" :disabled="zones.length < 2" data-testid="subtract-mode-zones" @click="startBoolean('subtract')">两空间取交集</button>
+          </div>
+          <template v-if="columnCutting">
+            <span data-testid="column-cutout-drafts">沿柱边逐点点击并闭合（Enter 完成当前柱形），可连续画多个柱形；已完成 {{ columnDrafts.length }} 个，当前 {{ columnPoints.length }} 点</span>
+            <button type="button" :disabled="!columnPoints.length && !columnDrafts.length" data-testid="column-cutout-undo-draft" @click="undoColumnDraft">撤回一点 / 柱形</button>
+            <button type="button" :disabled="!columnDrafts.length && columnPoints.length < 3" data-testid="apply-column-cutout" @click="applyColumnCutout">一键剔除（{{ columnDrafts.length + (columnPoints.length >= 3 ? 1 : 0) }}）</button>
+          </template>
+          <span v-else-if="!booleanPicks.length">{{ tool === 'merge' ? '第 1/2 步：点击最终要保留的空间。第二个点选的空间将被并入并删除。' : tool === 'split' ? '第 1/2 步：点击第一个重叠空间；下一步点击第二个空间，去掉两者相交部分。' : '第 1/2 步：点击第一个空间；下一步点击第二个空间，只保留两者相交区域。' }}</span>
           <span v-else-if="tool === 'merge'">第 2/2 步：点击要并入「{{ booleanZoneName(booleanPicks[0]) }}」的空间。该空间将被删除，家具与标注转入「{{ booleanZoneName(booleanPicks[0]) }}」。</span>
           <span v-else-if="tool === 'split'">第 2/2 步：点击与「{{ booleanZoneName(booleanPicks[0]) }}」重叠的另一个空间，去掉相交部分。</span>
           <span v-else>第 2/2 步：点击与「{{ booleanZoneName(booleanPicks[0]) }}」重叠的另一个空间，仅保留相交区域。</span>
