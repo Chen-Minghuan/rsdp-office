@@ -51,6 +51,7 @@ const batchMode = ref(false), checkedZoneIds = ref<string[]>([])
 const displayedZones = computed(() => props.batchEnabled || showAllSpaces.value ? props.zones : props.zones.slice(0, 6))
 const checkedZoneIdSet = computed(() => new Set(checkedZoneIds.value))
 const allZonesChecked = computed(() => props.zones.length > 0 && props.zones.every(zone => checkedZoneIdSet.value.has(zone.id)))
+const canBatchDelete = computed(() => props.canBatchEdit && batchMode.value && checkedZoneIds.value.length > 0 && !props.reviewActionBlocked)
 const geometryProblems = computed(() => new Map(props.zones.map(zone => [zone.id, zoneGeometryProblem(zone)])))
 const overlapNamesByZone = computed(() => new Map(props.zones.map(zone => [zone.id, zoneOverlapNames(zone, props.zones)])))
 function hasVisualProblem(zoneId: string) {
@@ -176,9 +177,9 @@ function commitRoomRename(zoneId: string) {
       </template>
       <template v-else><h4>识别空间</h4><small>{{ zones.length }} 个</small></template>
     </div>
-    <div v-if="batchEnabled && !readonly && zones.length" class="review-room-commandbar">
+    <div v-if="batchEnabled && !readonly && zones.length" v-show="canBatchDelete" class="review-room-commandbar">
       <span v-if="batchMode && checkedZoneIds.length" class="review-batch-selected" data-testid="batch-selected-count">已选 {{ checkedZoneIds.length }} 项</span>
-      <button type="button" class="review-batch-delete" data-testid="batch-delete-spaces" :disabled="!canBatchEdit || !batchMode || !checkedZoneIds.length || reviewActionBlocked" :title="!canBatchEdit ? '当前成员仅有查看权限' : reviewActionBlocked ? '请先完成当前操作' : batchMode ? '删除勾选空间，可一次撤销恢复' : '点击减号进入批量选择后可删除'" @click="deleteCheckedSpaces"><AppIcon name="trash" size="3" />删除</button>
+      <button v-show="canBatchDelete" type="button" class="review-batch-delete" data-testid="batch-delete-spaces" title="删除勾选空间，可一次撤销恢复" @click="deleteCheckedSpaces"><AppIcon name="trash" size="3" />删除</button>
     </div>
     <div v-if="batchEnabled && batchMode" class="review-batch-toolbar">
       <div class="review-batch-filters">

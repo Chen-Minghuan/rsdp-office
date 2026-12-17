@@ -32,3 +32,10 @@
 
 - 顶栏账号迁移时不得删除原设计上下文行。已恢复项目/楼层上下文、图纸文件名、「查看空间模板」入口，以及全案清单侧栏收起后的「项目导航」展开把手；新增顶栏排序下该行使用 `order-5`，不覆盖导航与账号菜单。
 - `e2e:project-floors` 和 `e2e:sidebar-collapse` 修复前分别在 `workspace-topbar-context`、`sidebar-expand-handle` 等待处失败；恢复后两项均通过，`e2e:topbar-nav`、`e2e:account-center` 复测通过。生产构建通过，API 为模拟；真实账号与人工业务验收未执行。
+
+## 2026-12-17 移除顶栏设计上下文行
+
+- 需求：用户手动修改 `AppTopbar.vue`，移除顶栏第五行设计上下文区域，包括项目/楼层上下文、图纸文件名、「查看空间模板」入口，以及全案清单侧栏收起后的「项目导航」展开把手。顶栏仅保留品牌、主导航、用户信息与管理员巡查徽标。
+- 影响：`/proposal` 桌面端进入与刷新仍默认收起侧栏，且不再提供展开入口；空间模板仍可从空间核对右栏「生成空间模板 / 查看空间模板」打开，画布与侧栏内容不受影响。
+- 测试：`e2e-topbar-nav` 与 `e2e-workflows` 改为断言顶栏不存在 `workspace-topbar-context`、模板入口与 `sidebar-expand-handle`；`e2e-proposal-quote` 等待切层改用方案页楼层选择器的 `data-floor-id`；`e2e-sidebar-collapse` 移除展开把手交互断言，改为核对全案清单侧栏保持收起且不渲染展开/收起控件。
+- 验证（2026-12-17，工作区 `zwx/feat-appearance`，前端生产预览 + 模拟 API）：`pnpm build`、`pnpm e2e:topbar-nav`、`pnpm e2e:sidebar-collapse`、`pnpm e2e:proposal-quote`、`pnpm e2e:workflows`、`pnpm e2e:project-floors` 与 `git diff --check` 通过。真实后端联调、真实账号与人工业务验收未执行；未提交。

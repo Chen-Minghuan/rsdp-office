@@ -50,16 +50,6 @@ function openTemplateLayout(zoneId: string) {
       title="系统管理员巡查视图：可查看全部工作区项目，修改和导出不可用">
       {{ auditProject.workspaceName || '未归属工作区' }} · 只读查看
     </span>
-    <div v-if="showDesignContext || showNavExpand" class="order-5 flex min-w-0 basis-full flex-wrap items-center gap-x-3 px-2 pt-1 text-xs text-neutral-600">
-      <button v-if="showNavExpand" type="button" class="topbar-nav-expand hidden md:inline-flex" data-testid="sidebar-expand-handle" aria-label="展开项目导航" title="展开项目导航" @click="sidebarCollapsed = false"><AppIcon name="arrowRight" size="3" /><span>项目导航</span></button>
-      <template v-if="showDesignContext">
-        <span data-testid="workspace-topbar-context">{{ workspace.currentProjectName }} / {{ workspace.currentFloorName }}</span>
-        <span v-if="store.files[0]" class="hidden max-w-[24rem] truncate sm:inline" :title="store.files[0].name">{{ store.files[0].name }}</span>
-        <button v-if="store.spaceTemplate" type="button" class="text-accent-ink hover:underline" @click="showTemplate = true">
-          查看空间模板<template v-if="!store.spaceTemplateCurrent">（需更新）</template>
-        </button>
-      </template>
-    </div>
     <OfficeCanvasSpaceTemplateDialog
       v-if="showTemplate && showDesignContext"
       @close="showTemplate = false"

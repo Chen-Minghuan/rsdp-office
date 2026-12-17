@@ -82,6 +82,10 @@ try {
   }
   const productsLink = nav.getByRole('link', { name: '产品库', exact: true })
   assert.equal(await productsLink.getAttribute('aria-current'), 'page', '产品库页应高亮产品库入口')
+  const topbar = page.getByTestId('workspace-topbar')
+  assert.equal(await page.getByTestId('workspace-topbar-context').count(), 0, '顶栏不显示项目/楼层上下文行')
+  assert.equal(await topbar.getByRole('button', { name: /查看空间模板/ }).count(), 0, '顶栏不提供空间模板入口')
+  assert.equal(await topbar.getByTestId('sidebar-expand-handle').count(), 0, '顶栏不提供项目导航展开按钮')
   assert.equal(await page.getByTestId('app-sidebar').getByRole('link', { name: '导入记录', exact: true }).count(), 0,
     '侧栏不再提供导入记录入口')
   const bookLink = nav.getByRole('link', { name: '提案册', exact: true })

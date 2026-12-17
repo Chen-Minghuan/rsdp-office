@@ -111,8 +111,9 @@ try {
   assert.equal(await page.locator('.review-room-delete').count(), 0)
   const toggle = page.getByTestId('batch-space-toggle')
   const remove = page.getByTestId('batch-delete-spaces')
-  assert.equal(await remove.isVisible(), true, '普通模式和零选择时仍显示批量删除按钮')
-  assert.equal(await remove.isDisabled(), true)
+  const commandbar = page.locator('.review-room-commandbar')
+  assert.equal(await remove.isVisible(), false, '普通模式禁用时隐藏批量删除按钮')
+  assert.equal(await commandbar.isVisible(), false, '删除按钮禁用时隐藏批量删除操作栏')
 
   const reviewResizer = page.getByRole('separator', { name: '拖动调整右侧空间列表宽度', exact: true })
   const reviewAside = page.locator('.review-rooms')
@@ -137,15 +138,15 @@ try {
     return original
   })
   assert.equal(await toggle.isDisabled(), true, 'READ 成员禁用批量选择')
-  assert.equal(await remove.isDisabled(), true, 'READ 成员禁用批量删除')
+  assert.equal(await remove.isVisible(), false, 'READ 成员隐藏批量删除按钮')
   await page.evaluate(permissions => {
     document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace').currentProject.leader.permissions = permissions
   }, editPermissions)
   assert.equal(await toggle.isEnabled(), true)
 
   await toggle.click()
-  assert.equal(await remove.isVisible(), true, '批量模式零选择时仍显示删除按钮')
-  assert.equal(await remove.isDisabled(), true, '批量模式零选择时禁用删除按钮')
+  assert.equal(await remove.isVisible(), false, '批量模式零选择时隐藏删除按钮')
+  assert.equal(await commandbar.isVisible(), false, '批量模式零选择时隐藏批量删除操作栏')
   await page.getByTestId('batch-select-available').click()
   assert.equal(await page.locator('.review-room-batch-check:checked').count(), 2, '可用包含人工确认和系统已核验')
   await page.getByTestId('batch-select-pending').click()
@@ -159,6 +160,7 @@ try {
   await page.getByTestId('batch-check-BATCH-A').check()
   assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').activeZoneId), activeBefore, '勾选不改变画布当前空间')
   assert.equal(await remove.isEnabled(), true)
+  assert.equal(await commandbar.isVisible(), true, '可删除时显示批量删除操作栏')
   for (const rejection of [{ code: 409, message: '画布已变化，请刷新后重试' }, { code: 500, message: '选品写入失败' }]) {
     failure = rejection
     await transact(remove)

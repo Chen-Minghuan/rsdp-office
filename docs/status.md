@@ -1,3 +1,5 @@
+2026-12-17 用户手动精简 `AppTopbar.vue`：移除顶栏设计上下文行（项目/楼层、图纸文件名、「查看空间模板」入口及全案清单侧栏展开把手），顶栏只保留品牌、五项导航、用户信息和管理员巡查徽标；空间模板入口保留在空间核对右栏，全案清单桌面端侧栏进入/刷新默认收起且不再提供展开控件。同步更新 [WORKSPACE-009 顶栏记录](tasks/WORKSPACE-009-overall-plan-topbar.md#2026-12-17-移除顶栏设计上下文行) 与 README 说明，并调整顶栏导航、侧栏折叠、方案报价和主工作流模拟回归断言；`pnpm build`、`e2e:topbar-nav`、`e2e:sidebar-collapse`、`e2e:proposal-quote`、`e2e:workflows`、`e2e:project-floors` 及 `git diff --check` 通过。真实后端联调、真实账号与人工业务验收未执行，未提交。
+
 2026-12-17 将远程 `origin/main`（`5ec5fc90`）合入 `zwx/feat-appearance`，仅 `docs/status.md` 存在冲突（顶部进度条目两侧并存保留）。保留主线泡泡图与轮廓编辑修复（等比点击、正圆圆心、重绘草稿），同时保留当前分支外观功能。前端生产构建通过；`test:bubble-contour` 11 组、`test:layout-regions` 24 组、`test:space-boolean` 10 项纯函数断言通过。UI 模拟回归、Java/CAD 测试与人工验收未执行，未推送。
 
 2026-12-17 [PR #114 泡泡图与轮廓编辑合并修复](tasks/GEOM-016-layout-boundary.md#pr-114-合并修复) Ctrl/Cmd 单击、微动和拖回起点保留轮廓坐标、画布修订、撤销记录及排版确认。正圆拖边与拖角固定圆心，多边形绘制和重绘可用 Backspace 撤回最后一点。前端构建、四组纯函数、空间核对/泡泡图/白模/主工作流模拟回归通过。MOCK 冒烟仍停在主线已有的「选择 / 缩放」控件断言。
