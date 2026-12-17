@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { GeometryGuardDecision, GeometryGuardRow } from '~/utils/spatial/zoneContent'
+import type { GeometryGuardDecision, GeometryGuardRow, GeometryGuardVariant } from '~/utils/spatial/zoneContent'
 import type { SpatialObstacleKind } from '~/types/spatial'
 
 const props = withDefaults(defineProps<{
@@ -7,8 +7,10 @@ const props = withDefaults(defineProps<{
   description: string
   rows: GeometryGuardRow[]
   confirmLabel?: string
+  variant?: GeometryGuardVariant
 }>(), {
   confirmLabel: '清空',
+  variant: 'per-row',
 })
 
 const emit = defineEmits<{
@@ -50,6 +52,13 @@ function decide(zoneId: string, decision: GeometryGuardDecision) {
   if (props.rows.every(row => next[row.zoneId])) emit('resolve', next)
 }
 
+function decideAll(decision: GeometryGuardDecision) {
+  if (!props.rows.length) return
+  const next: Record<string, GeometryGuardDecision> = {}
+  for (const row of props.rows) next[row.zoneId] = decision
+  emit('resolve', next)
+}
+
 function cancel() {
   emit('cancel')
 }
@@ -79,7 +88,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
           <div class="geometry-guard-row-main">
             <div class="geometry-guard-row-title">
               <strong>{{ row.zoneName }}</strong>
-              <span v-if="decisions[row.zoneId]" class="geometry-guard-status" :data-decision="decisions[row.zoneId]">
+              <span v-if="variant !== 'merge' && decisions[row.zoneId]" class="geometry-guard-status" :data-decision="decisions[row.zoneId]">
                 {{ decisions[row.zoneId] === 'undo' ? '已撤销' : '已清空' }}
               </span>
             </div>
@@ -88,7 +97,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
               <span v-for="part in contentParts(row.content)" :key="part">{{ part }}</span>
             </div>
           </div>
-          <div class="geometry-guard-row-actions">
+          <div v-if="variant !== 'merge'" class="geometry-guard-row-actions">
             <button
               type="button"
               class="geometry-guard-undo"
@@ -109,7 +118,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
         </div>
       </div>
       <div class="geometry-guard-foot">
-        <button type="button" class="geometry-guard-cancel" data-testid="geometry-guard-cancel" @click="cancel">取消本次操作</button>
+        <div v-if="variant === 'merge'" class="geometry-guard-merge-actions">
+          <button type="button" class="geometry-guard-undo" data-testid="geometry-guard-merge-undo" @click="decideAll('undo')">撤销</button>
+          <button type="button" class="geometry-guard-clear" data-testid="geometry-guard-merge-clear" @click="decideAll('clear')">{{ confirmLabel }}</button>
+        </div>
+        <button v-else type="button" class="geometry-guard-cancel" data-testid="geometry-guard-cancel" @click="cancel">取消本次操作</button>
       </div>
     </div>
   </div>

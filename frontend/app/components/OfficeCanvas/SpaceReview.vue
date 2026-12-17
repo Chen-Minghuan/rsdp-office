@@ -23,9 +23,9 @@ import type { NotifyDisplayPlacement, NotifyType } from '~/composables/useNotify
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { detectTranslation, zoneHasContent } from '~/utils/spatial/zoneTranslation'
-import { hasStructuralContent, structuralContentForZones, zoneStructuralContent } from '~/utils/spatial/zoneContent'
-import type { GeometryGuardDecision, GeometryGuardRow } from '~/utils/spatial/zoneContent'
-import { planColumnCutouts } from '~/utils/spatial/boolean'
+import { hasStructuralContent, zoneStructuralContent } from '~/utils/spatial/zoneContent'
+import type { GeometryGuardDecision, GeometryGuardRow, GeometryGuardVariant } from '~/utils/spatial/zoneContent'
+import { planColumnCutouts, unionRings } from '~/utils/spatial/boolean'
 
 const notifyService = useNotify()
 
@@ -201,6 +201,7 @@ interface GeometryGuardPending {
   description: string
   rows: GeometryGuardRow[]
   confirmLabel: string
+  variant: GeometryGuardVariant
   resolve: (decisions: Record<string, GeometryGuardDecision> | null) => void
 }
 const geometryGuard = ref<GeometryGuardPending | null>(null)
@@ -232,11 +233,11 @@ function resolveGeometryGuard(decisions: Record<string, GeometryGuardDecision>) 
   geometryGuard.value = null
   pending.resolve(decisions)
 }
-function requestGeometryGuard(title: string, description: string, rows: GeometryGuardRow[], confirmLabel = '清空'): Promise<Record<string, GeometryGuardDecision> | null> {
+function requestGeometryGuard(title: string, description: string, rows: GeometryGuardRow[], confirmLabel = '清空', variant: GeometryGuardVariant = 'per-row'): Promise<Record<string, GeometryGuardDecision> | null> {
   if (!rows.length) return Promise.resolve({})
   cancelGeometryGuard()
   return new Promise(resolve => {
-    geometryGuard.value = { title, description, rows, confirmLabel, resolve }
+    geometryGuard.value = { title, description, rows, confirmLabel, variant, resolve }
   })
 }
 function zoneGuardRow(zone: ZoneObject, note?: string): GeometryGuardRow | null {
@@ -711,32 +712,40 @@ async function pickBooleanZone(id: string) {
   if (merging) {
     const keep = store.zones.find(zone => zone.id === first)
     const drop = store.zones.find(zone => zone.id === id)
-    const content = keep && drop ? structuralContentForZones([keep, drop], store.objects, store.cart) : null
-    const rows: GeometryGuardRow[] = content && hasStructuralContent(content) && keep
-      ? [{
-          zoneId: keep.id,
-          zoneName: keep.name,
-          content,
-          note: drop ? `统计包含「${keep.name}」与「${drop.name}」；确认后清空这两个空间的结构类对象，批注、箭头和参考图保留。` : undefined,
-        }]
-      : []
+    if (!keep || !drop) { booleanPicks.value = []; return }
+    if (keep.reviewUnit !== drop.reviewUnit) {
+      booleanPicks.value = []
+      notify('无法合并：两个空间的单位基准不一致，请先完成尺寸校准', { type: 'error' })
+      return
+    }
+    // 先校验两个空间是否相连且可并成单一轮廓，再检查是否有家具等内容；不相连时不弹出内容弹窗。
+    const merged = unionRings(zoneRing(keep), zoneRing(drop))
+    if ('problem' in merged) {
+      booleanPicks.value = []
+      notify('无法合并：' + merged.problem, { type: 'error' })
+      return
+    }
+    const rows = [keep, drop]
+      .map(zone => zoneGuardRow(zone))
+      .filter((row): row is GeometryGuardRow => !!row)
     const decisions = await requestGeometryGuard(
       '合并空间将清空两个空间的内容',
-      `合并后仅保留「${firstName}」，「${secondName}」将被删除。确认后会清空合并前两个空间的家具、商品、购物车、障碍、泡泡区、通道和设施；批注、箭头和参考图保留。撤销则两个空间保持不变。`,
+      `合并后仅保留「${firstName}」，「${secondName}」将被删除。以下仅列出有待清空内容的空间；点击「清空」将清空这些空间内的家具、商品、购物车、障碍、泡泡区、通道和设施并完成合并，批注、箭头和参考图保留；点击「撤销」则两个空间保持不变。`,
       rows,
-      '合并并清空',
+      '清空',
+      'merge',
     )
     if (context !== reviewContextVersion) return
     if (decisions === null) { booleanPicks.value = []; notify('已取消本次合并，空间与对象保持不变'); return }
-    const decision = keep ? decisions[keep.id] : undefined
-    if (decision === 'undo') { booleanPicks.value = []; notify('已撤销本次合并，空间与对象保持不变'); return }
+    const clearRequested = rows.length > 0 && Object.values(decisions).some(decision => decision === 'clear')
+    if (rows.length && !clearRequested) { booleanPicks.value = []; notify('已撤销本次合并，空间与对象保持不变'); return }
     const problem = store.mergeZones(first, id)
     booleanPicks.value = []
     if (problem) { notify('无法合并：' + problem, { type: 'error' }); return }
-    if (decision === 'clear' && !(await clearZoneObjectsWithFeedback([first, id]))) return
+    if (clearRequested && !(await clearZoneObjectsWithFeedback([first, id]))) return
     tool.value = 'select'
     selectedId.value = first
-    const clearedMessage = decision === 'clear'
+    const clearedMessage = clearRequested
       ? '两个空间的家具、商品、购物车、障碍、泡泡区、通道和设施已清空'
       : '两个空间没有需要清空的结构内容'
     notify(`已将「${secondName}」并入「${firstName}」，「${secondName}」已删除；${clearedMessage}，批注、箭头和参考图已保留；复核与排版需重新确认，可撤销`, { type: 'success' })
@@ -1727,6 +1736,6 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
         </div>
       </div>
     </div>
-    <GeometryContentGuardDialog v-if="geometryGuard" :title="geometryGuard.title" :description="geometryGuard.description" :rows="geometryGuard.rows" :confirm-label="geometryGuard.confirmLabel" @resolve="resolveGeometryGuard" @cancel="cancelGeometryGuard" />
+    <GeometryContentGuardDialog v-if="geometryGuard" :title="geometryGuard.title" :description="geometryGuard.description" :rows="geometryGuard.rows" :confirm-label="geometryGuard.confirmLabel" :variant="geometryGuard.variant" @resolve="resolveGeometryGuard" @cancel="cancelGeometryGuard" />
   </div>
 </template>

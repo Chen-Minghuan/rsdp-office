@@ -72,3 +72,18 @@
 - 使用本机 Chrome 执行 `pnpm e2e:space-review`：**未通过**，仍在 `boolean-bar` 的旧文案「第 2/2 步：点击与」断言处超时；本轮未修改该无关旧断言，不记为通过。
 - `git diff --check`：通过。
 - 真实 Java 后端/数据库联调、Java/CAD、独立 lint/typecheck、统一 CI 与人工业务验收未执行；本轮未提交、未推送。
+
+## 2026-12-17 合并弹窗分空间展示与前置相连校验
+
+- 合并点选第二个空间后，先校验单位基准并用 `unionRings` 判断两个空间是否相连且可并成单一无孔轮廓；不相连或无法合并时直接提示错误、清空点选并保持在合并第 1 步，不再先弹出内容清空弹窗；通过后再统计两个空间各自的结构内容。
+- 合并弹窗按空间分行展示，只列出有家具等内容的空间：只有一个空间有内容时显示一行，两个空间都有内容时显示两行（保留空间在前、被并入空间在后），每行展示对应空间名称与内容明细。
+- `GeometryContentGuardDialog` 新增 `variant: 'per-row' | 'merge'`（其余边框修改仍用逐行按钮）；合并模式隐藏逐行按钮，在弹窗右下角统一显示「撤销」「清空」按钮，撤销保持两个空间不变，清空完成合并并清空两个来源空间的结构内容。
+- `e2e-geometry-content-guard.mjs` 合并场景改为断言两行空间内容、右下角按钮、撤销与清空；新增不相连合并不弹内容弹窗，以及仅一个空间有内容时只显示该空间一行的场景。
+
+### 本轮实际验证
+
+- `pnpm build`：通过；仍有既有重复自动导入和大 chunk 警告。
+- `pnpm test:zone-content-clear`、`pnpm test:space-boolean`：通过。
+- 使用本机 Chrome 执行 `pnpm e2e:geometry-content-guard`：通过。
+- `git diff --check`：通过。
+- 本轮未运行 `e2e:space-review`、`e2e:workflows`、真实 Java 后端/数据库联调、Java/CAD、独立 lint/typecheck 与统一 CI；未提交、未推送。

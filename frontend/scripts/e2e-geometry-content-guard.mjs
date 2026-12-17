@@ -752,16 +752,31 @@ try {
       await waitDialog()
     }
 
+    await page.getByTestId('tool-merge').click()
+    await choose('空间A')
+    await choose('空间C')
+    await page.locator('.review-toast').getByText('两空间不相连', { exact: false }).waitFor()
+    assert.equal(await dialog().count(), 0, '不相连时先提示错误，不弹出内容清空弹窗')
+    assert.deepEqual((await state()).objects, baseline.objects, '不相连校验不改动任何对象')
+
     await chooseMerge()
     assert.match(await dialog().innerText(), /合并空间将清空两个空间的内容/)
-    assert.equal(await page.getByTestId('geometry-guard-row').count(), 1, '两个合并空间汇总为一行确认')
-    assert.equal(await page.getByTestId('geometry-guard-clear-A').innerText(), '合并并清空')
-    const contentText = await page.getByTestId('geometry-guard-content-A').innerText()
-    for (const expected of ['家具 4 件', '已选商品 4 件', '门洞 2', '窗 2', '禁放区 2', '柱 2', '井道 2', '其他障碍 2', '泡泡区 2', '通道 2', '设施 2', '购物车 4 行']) {
-      assert.ok(contentText.includes(expected), `合并弹窗缺少两空间汇总「${expected}」: ${contentText}`)
+    assert.equal(await page.getByTestId('geometry-guard-row').count(), 2, '两个合并空间的内容分开显示为两行')
+    assert.equal(await page.getByTestId('geometry-guard-row').nth(0).getAttribute('data-zone-id'), 'A', '第一行对应保留空间 A')
+    assert.equal(await page.getByTestId('geometry-guard-row').nth(1).getAttribute('data-zone-id'), 'B', '第二行对应被并入空间 B')
+    assert.equal(await page.getByTestId('geometry-guard-clear-A').count(), 0, '合并弹窗不再提供逐行按钮')
+    assert.equal(await page.getByTestId('geometry-guard-merge-clear').innerText(), '清空')
+    assert.equal(await page.getByTestId('geometry-guard-merge-undo').innerText(), '撤销')
+    const contentTextA = await page.getByTestId('geometry-guard-content-A').innerText()
+    for (const expected of ['家具 2 件', '已选商品 2 件', '门洞 1', '窗 1', '禁放区 1', '柱 1', '井道 1', '其他障碍 1', '泡泡区 1', '通道 1', '设施 1', '购物车 2 行']) {
+      assert.ok(contentTextA.includes(expected), `合并弹窗 A 行缺少内容「${expected}」: ${contentTextA}`)
+    }
+    const contentTextB = await page.getByTestId('geometry-guard-content-B').innerText()
+    for (const expected of ['家具 2 件', '已选商品 2 件', '门洞 1', '窗 1', '禁放区 1', '柱 1', '井道 1', '其他障碍 1', '泡泡区 1', '通道 1', '设施 1', '购物车 3 行']) {
+      assert.ok(contentTextB.includes(expected), `合并弹窗 B 行缺少内容「${expected}」: ${contentTextB}`)
     }
     assert.deepEqual((await state()).objects, baseline.objects, '合并确认前不改动任何对象')
-    await page.getByTestId('geometry-guard-undo-A').click()
+    await page.getByTestId('geometry-guard-merge-undo').click()
     await dialogGone()
     let current = await state()
     assert.deepEqual(current.objects, baseline.objects, '撤销合并保留两个空间及全部内容')
@@ -769,7 +784,8 @@ try {
     assert.equal(cartTransactions.length, transactionCount, '撤销合并不提交清空事务')
 
     await chooseMerge()
-    await clearZone('A')
+    await transact(() => page.getByTestId('geometry-guard-merge-clear').click())
+    await dialogGone()
     current = await state()
     assert.deepEqual(current.zones.map(zone => zone.id), ['A', 'C'], '合并后仅保留目标空间与未参与空间')
     const merged = zoneOf(current, 'A')
@@ -813,6 +829,33 @@ try {
     assert.deepEqual(current.cart, baseline.cart, '一次撤销恢复全部购物车行')
     assert.deepEqual(serverCart.map(row => [row.lineId, row.zoneId, row.qty]), current.cart.map(row => [row.id, row.zoneId, row.qty]), '撤销同步恢复服务端购物车')
     assert.equal(current.undoCount, baseline.undoCount)
+  }
+
+  // 9b. 合并时只有一个空间有内容：弹窗只列出该空间一行，右下角统一提供撤销/清空。
+  {
+    const roomA = savedRoom('A', '空间A', 0)
+    const roomB = savedRoom('B', '空间B', 4000)
+    const contentA = richZoneContent(roomA, 'P-A', 'L-A', 'N-A')
+    await openSavedScenario(() => ({
+      objects: [roomA, roomB, ...contentA.objects],
+      cart: [...contentA.cart],
+    }))
+    const baseline = await state()
+    await page.getByTestId('tool-merge').click()
+    await choose('空间A')
+    await choose('空间B')
+    await waitDialog()
+    assert.equal(await page.getByTestId('geometry-guard-row').count(), 1, '仅列出有内容的空间')
+    assert.equal(await page.getByTestId('geometry-guard-row').first().getAttribute('data-zone-id'), 'A')
+    assert.equal(await page.getByTestId('geometry-guard-content-B').count(), 0, '无内容的空间不显示')
+    assert.match(await page.getByTestId('geometry-guard-content-A').innerText(), /家具 1 件/)
+    assert.equal(await page.getByTestId('geometry-guard-merge-clear').innerText(), '清空')
+    assert.equal(await page.getByTestId('geometry-guard-merge-undo').innerText(), '撤销')
+    await page.getByTestId('geometry-guard-merge-undo').click()
+    await dialogGone()
+    const current = await state()
+    assert.deepEqual(current.zones, baseline.zones, '撤销合并保留两个空间')
+    assert.deepEqual(current.objects, baseline.objects, '撤销合并保留全部内容')
   }
 
   // 10. 事务失败：不清空本地对象、不写服务端，也不显示清空成功。
