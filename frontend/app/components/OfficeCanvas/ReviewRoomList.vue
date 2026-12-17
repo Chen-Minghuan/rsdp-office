@@ -167,15 +167,15 @@ function commitRoomRename(zoneId: string) {
   <div class="review-room-list">
     <div class="section-heading" :class="{ 'review-room-heading': batchEnabled }">
       <template v-if="batchEnabled">
+        <button v-if="!readonly && zones.length" type="button" class="review-batch-toggle" :class="{ active: batchMode }" data-testid="batch-space-toggle" :disabled="!canBatchEdit" :aria-label="batchMode ? '退出批量选择' : '进入批量选择'" :aria-expanded="batchMode" :title="!canBatchEdit ? '当前成员仅有查看权限' : batchMode ? '退出批量选择并清空勾选' : '批量选择空间'" @click="toggleBatchMode"><AppIcon name="minus" size="3.5" /></button>
         <h4>房间信息</h4>
         <small data-testid="review-completion-count">完成空间：<b>{{ completedCount }}</b> / {{ zones.length }}</small>
       </template>
       <template v-else><h4>识别空间</h4><small>{{ zones.length }} 个</small></template>
     </div>
-    <div v-if="batchEnabled && !readonly && zones.length" class="review-room-commandbar">
-      <button type="button" class="review-batch-toggle" :class="{ active: batchMode }" data-testid="batch-space-toggle" :disabled="!canBatchEdit" :aria-label="batchMode ? '退出批量选择' : '进入批量选择'" :aria-expanded="batchMode" :title="!canBatchEdit ? '当前成员仅有查看权限' : batchMode ? '退出批量选择并清空勾选' : '批量选择空间'" @click="toggleBatchMode"><AppIcon name="minus" size="3.5" /></button>
+    <div v-if="batchEnabled && !readonly && zones.length" v-show="batchMode && checkedZoneIds.length" class="review-room-commandbar">
       <span v-if="batchMode && checkedZoneIds.length" class="review-batch-selected" data-testid="batch-selected-count">已选 {{ checkedZoneIds.length }} 项</span>
-      <button type="button" class="review-batch-delete" data-testid="batch-delete-spaces" :disabled="!canBatchEdit || !batchMode || !checkedZoneIds.length || reviewActionBlocked" :title="!canBatchEdit ? '当前成员仅有查看权限' : reviewActionBlocked ? '请先完成当前操作' : batchMode ? '删除勾选空间，可一次撤销恢复' : '点击减号进入批量选择后可删除'" @click="deleteCheckedSpaces"><AppIcon name="trash" size="3" />删除</button>
+      <button type="button" class="review-batch-delete" data-testid="batch-delete-spaces" v-show="canBatchEdit && batchMode && checkedZoneIds.length && !reviewActionBlocked" :disabled="!canBatchEdit || !batchMode || !checkedZoneIds.length || reviewActionBlocked" :title="!canBatchEdit ? '当前成员仅有查看权限' : reviewActionBlocked ? '请先完成当前操作' : batchMode ? '删除勾选空间，可一次撤销恢复' : '点击减号进入批量选择后可删除'" @click="deleteCheckedSpaces"><AppIcon name="trash" size="3" />删除</button>
     </div>
     <div v-if="batchEnabled && batchMode" class="review-batch-toolbar">
       <div class="review-batch-filters">

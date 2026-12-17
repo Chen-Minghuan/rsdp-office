@@ -111,7 +111,7 @@ try {
   assert.equal(await page.locator('.review-room-delete').count(), 0)
   const toggle = page.getByTestId('batch-space-toggle')
   const remove = page.getByTestId('batch-delete-spaces')
-  assert.equal(await remove.isVisible(), true)
+  assert.equal(await remove.isVisible(), false, '未勾选时隐藏批量删除按钮')
   assert.equal(await remove.isDisabled(), true)
 
   const editPermissions = await page.evaluate(() => {
