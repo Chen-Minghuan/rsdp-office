@@ -45,6 +45,9 @@ let cart = [
 ]
 const previousCart = () => cart.map(({ projectId, ...row }) => row)
 let failTransaction = false
+let retireNextPaste = false
+let showAlternative = false
+let schemeActivations = 0
 let transactionCount = 0
 let browser
 try {
@@ -81,6 +84,19 @@ try {
       const body = request.postDataJSON()
       assert.equal(body.canvas.expectedCanvasRevision, canvas.revision)
       assert.deepEqual(body.previousCart, previousCart())
+      if (retireNextPaste) {
+        retireNextPaste = false
+        const existingIds = new Set(canvas.objects.map(item => item.id))
+        const removedLines = new Set()
+        for (const item of body.canvas.objects) {
+          if (existingIds.has(item.id) || item.productId !== 'PRODUCT-A') continue
+          removedLines.add(item.productSelection.cartLineId)
+          item.productId = ''
+          delete item.productSelection
+        }
+        assert.equal(removedLines.size, 1)
+        body.cart = body.cart.filter(row => !removedLines.has(row.lineId))
+      }
       canvas = { ...body.canvas, projectId: floorId, schemeToken: `revision-${body.canvas.revision}` }
       cart = body.cart.map(row => ({ ...row, projectId: floorId }))
       return ok({ canvas, cart })
@@ -89,7 +105,9 @@ try {
       if (request.method() === 'PUT') canvas = { ...canvas, ...request.postDataJSON(), projectId: floorId }
       return ok(canvas)
     }
-    if (path.endsWith('/room-scheme')) return ok({ activeSlot: 'A', alternativeSaved: false, confirmedSlot: null })
+    if (path.endsWith('/room-scheme/activate')) schemeActivations++
+    if (path.endsWith('/room-scheme')) return ok({ activeSlot: 'A', alternativeSaved: showAlternative, confirmedSlot: null })
+    if (path.endsWith('/room-scheme/slots')) return ok({ activeSlot: 'A', active: [], inactive: [], bySlot: { A: [], B: [] } })
     return ok([])
   })
   const storeState = () => page.evaluate(() => {
@@ -270,6 +288,39 @@ try {
   await openMenu('SOURCE')
   await page.getByTestId('room-action-more').click({ force: true })
   await page.getByTestId('notify-toast').filter({ hasText: '暂未开放' }).waitFor()
+  // 服务端返回已剥离的副本，页面提示重新选品并采用服务端保存的清单。
+  const beforeRetired = await storeState()
+  const existingIds = new Set(beforeRetired.objects.map(item => item.id))
+  await openMenu('TARGET')
+  await page.getByTestId('room-action-paste').click()
+  await page.getByTestId('layout-plan-preview').waitFor()
+  retireNextPaste = true
+  await previews.first().click({ button: 'right' })
+  await page.getByText('已粘贴 2 件家具；1 件原选品已失效或无法沿用，请重新选品', { exact: true }).waitFor()
+  const afterRetired = await storeState()
+  const unboundCopies = afterRetired.objects.filter(item => !existingIds.has(item.id))
+  assert.equal(unboundCopies.length, 2)
+  assert.ok(unboundCopies.every(item => !item.productId && !item.productSelection))
+  assert.deepEqual(afterRetired.cart, beforeRetired.cart, '已失效的规格不增加目标清单项')
+
+  await page.getByTestId('exit-room').click()
+  await openMenu('TARGET')
+  const lockSave = page.waitForResponse(response => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname.endsWith('/canvas')
+    && response.request().postDataJSON().objects.some(item => item.id === 'TARGET' && item.locked))
+  await page.getByTestId('room-action-lock').click()
+  await lockSave
+  showAlternative = true
+  await page.goto(`${baseUrl}/proposal?floorId=${floorId}`, { waitUntil: 'networkidle' })
+  await page.getByTestId('proposal-space-item').filter({ hasText: '目标房间' }).click()
+  const lockedProposal = page.getByRole('region', { name: '目标房间详情' })
+  await lockedProposal.getByText('房间已锁定，请先解锁后切换方案', { exact: true }).waitFor()
+  const planB = lockedProposal.getByRole('button', { name: 'Plan B', exact: true })
+  await planB.waitFor()
+  assert.equal(await planB.isDisabled(), true)
+  await planB.dispatchEvent('click')
+  assert.equal(schemeActivations, 0, '全案清单不得向服务端发出锁定房间的切换请求')
+
   assert.deepEqual(errors, [])
   console.log('房间右键、选择只读、整组粘贴、报价原子失败/成功、撤销重做、锁定与窄视口回归通过（模拟 API）')
 } finally {

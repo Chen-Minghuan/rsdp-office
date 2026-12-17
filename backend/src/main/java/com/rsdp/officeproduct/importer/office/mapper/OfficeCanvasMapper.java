@@ -27,6 +27,20 @@ public interface OfficeCanvasMapper extends BaseMapper<OfficeCanvas> {
         """)
     String selectLastSavedZone(@Param("floorId") String floorId, @Param("zoneId") String zoneId);
 
+    record HistoricalSelection(String id, String zoneId, String variantId, String lineId) {}
+
+    /** Undo may restore a selection previously saved for the same furniture in the same room. */
+    @Select("""
+        SELECT binding->>'id' AS id, binding->>'zoneId' AS zone_id, binding->>'productId' AS variant_id,
+               binding->'productSelection'->>'cartLineId' AS line_id
+        FROM jsonb_array_elements(CAST(#{bindings} AS jsonb)) binding
+        WHERE EXISTS (
+            SELECT 1 FROM office_canvas c
+            WHERE c.project_id = #{floorId} AND c.objects_json @> jsonb_build_array(binding)
+        )
+        """)
+    List<HistoricalSelection> selectHistoricallySelectedFurniture(@Param("floorId") String floorId, @Param("bindings") String bindings);
+
     @Delete("DELETE FROM office_room_scheme WHERE floor_id=#{floorId}")
     void deleteRoomSchemes(@Param("floorId") String floorId);
 

@@ -1401,7 +1401,6 @@ export const useOfficeStore = defineStore('office', {
     /** 一批柱形可同时作用于多个房间；所有轮廓先在纯函数中校验，再用一个 objectUpdate 原子提交。 */
     cutColumnsFromZones(columns: Array<Array<[number, number]>>): { zoneIds: string[] } | { problem: string } {
       if (!canEditFloor(this.workspaceId)) return { problem: '当前为只读查看模式' }
-      if (this.zones.some(zone => zone.locked)) return { problem: '存在已锁定空间，请先解锁后再批量剔除柱形' }
       const plan = planColumnCutouts(this.zones, columns)
       if ('problem' in plan) return plan
       if (!plan.changes.length) return { zoneIds: [] }
@@ -1782,7 +1781,6 @@ export const useOfficeStore = defineStore('office', {
       const targetZone = this.zones.find(item => item.id === zoneId)
       if (!clipboard || clipboard.floorId !== this.workspaceId || !targetZone) return failure('粘贴内容或目标空间已变化，请重新复制')
       let copiedIds: string[] = []
-      let skippedSelectionCount = 0
       const committed = await this.commitCanvasCart(() => {
         const currentTarget = this.zones.find(item => item.id === zoneId)
         if (!currentTarget || currentTarget.locked || this.roomLayoutClipboard !== clipboard) throw new Error('目标房间或复制内容已变化，请重新粘贴')
@@ -1793,7 +1791,6 @@ export const useOfficeStore = defineStore('office', {
           canvasRevision: revision, idFactory: uid,
         })
         copiedIds = plan.copiedIds
-        skippedSelectionCount = plan.skippedSelectionCount
         return {
           target: { ...snapshot, objects: plan.objects, cart: plan.cart },
           recordHistory: () => {
@@ -1805,11 +1802,15 @@ export const useOfficeStore = defineStore('office', {
       if (!committed) return failure(this.syncError || '家具与选品粘贴失败，请重试')
       this.pendingRoomLayoutPaste = null
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
+      const selectedIds = new Set(this.furnitureForZone(zoneId)
+        .filter(item => item.productSelection?.cartLineId && item.productId).map(item => item.id))
+      const skippedSelectionCount = previewItems.filter(item => (item.productId || item.productSelection)
+        && !selectedIds.has(item.id)).length
       return {
         ok: true,
         copiedIds,
         message: skippedSelectionCount
-          ? `已粘贴 ${copiedIds.length} 件家具；${skippedSelectionCount} 件无效选品已按未选品复制`
+          ? `已粘贴 ${copiedIds.length} 件家具；${skippedSelectionCount} 件原选品已失效或无法沿用，请重新选品`
           : `已粘贴 ${copiedIds.length} 件家具及已有选品，可撤销`,
       }
     },

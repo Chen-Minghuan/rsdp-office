@@ -26,7 +26,7 @@ const room = (id, name, polygon) => {
 }
 const rect = (x, y) => [[x, y], [x + 4000, y], [x + 4000, y + 3000], [x, y + 3000]]
 const target = room('A', '剔除房间', rect(0, 0))
-const neighbor = room('B', '保留房间', rect(3980, 0))
+const neighbor = { ...room('B', '保留房间', rect(3980, 0)), locked: true }
 const slope = room('SLOPE', '斜墙房间', [[0, 5000], [5300, 6370], [5300, 9370], [0, 8000]])
 const corner = room('CORNER', '墙角房间', rect(7000, 5000))
 const cornerDoor = { obstacleId: 'CORNER-DOOR', spaceId: corner.id, kind: 'DOOR_CLEARANCE', excludesFloorArea: false, source: 'MANUAL',
@@ -96,7 +96,7 @@ try {
   await page.getByText('已从 1 个空间剔除相交区域，可撤销或恢复', { exact: true }).waitFor()
   await cutSave
   assert.notDeepEqual((await object('A')).polygon, target.polygon)
-  assert.deepEqual(await object('B'), neighborBefore, '未裁剪邻室的几何与复核凭据保持完整')
+  assert.deepEqual(await object('B'), neighborBefore, '未裁剪的锁定邻室保持锁定、几何与复核凭据')
   assert.equal((await object('DESK-B')).layoutConfirmed, true, '20 mm 容差内重叠的邻室排版保持确认')
 
   const openRoom = async id => {

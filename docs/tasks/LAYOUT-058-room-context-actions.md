@@ -86,4 +86,13 @@ SpatialCanvas contextmenu
 - 桌面预览服务可启动并到达登录页，但未使用用户账号登录；功能截图来自独立 Chromium + 模拟 API 专项，不声称完成真实账号浏览器验收。
 - Obsidian MCP 连接失败（ECONNREFUSED），未写入 Obsidian。
 
-当前未提交、未推送、未部署；保留用户原有 `QwenImageClient.java` 空行改动，未纳入本任务实现。
+原开发验证时未部署。用户原有 `QwenImageClient.java` 空行改动留在原工作区。
+
+## PR #116 合并评审修复
+
+基线为已评审提交 `edb5c174`。验收覆盖失效规格从粘贴副本和新选品行移除、源房间和历史引用保留，已锁定房间的方案切换被页面及服务端拦截，以及柱形剔除只检查实际相交房间并保持整批原子。
+
+- `mvn -f backend/pom.xml test` 在隔离 PostgreSQL 16 上运行 1,035 项，0 失败、0 错误、0 跳过。新增事务用例使用真实数据库和模拟商品目录，覆盖有效与失效选品并存、历史保留和撤销重做。
+- `pnpm build`、`test:room-layout-paste`、`test:space-boolean`、`test:scheme-slots`、`test:manual-furniture-growth`、`test:furniture-footprint`、`test:mixed-layout` 和 `git diff --check` 通过。
+- `e2e:room-context-actions`、`e2e:space-cutouts-and-doors`、`e2e:batch-delete`、`e2e:manual-desk-groups` 和 `e2e:workflows` 通过，均使用模拟 API。
+- `MOCK_API=1 pnpm e2e:smoke` 在等待「选择 / 缩放」按钮时超时，合并前的 `main`（`90cb6291`）在同一断言复现。真实目录端到端验证、CAD 和人工验收未执行。

@@ -58,6 +58,9 @@ public class OfficeRoomSchemeService {
         var currentState = state(saved);
         var allCart = office.listCart(floorId);
         if (currentState.activeSlot().equals(change.targetSlot())) return new OfficeSchemeDtos.Result(canvas, allCart, currentState);
+        if (room.zone().path("locked").asBoolean(false)) {
+            throw new BusinessException(409, "当前房间已锁定，请先解锁后再切换方案");
+        }
         if (saved != null && saved.confirmedSlot() != null) {
             throw new BusinessException("当前空间已确认使用 Plan " + saved.activeSlot() + "，请先取消确认");
         }
