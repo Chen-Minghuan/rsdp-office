@@ -23,6 +23,7 @@ import type { NotifyDisplayPlacement, NotifyType } from '~/composables/useNotify
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 
+const CONTOUR_DRAG_THRESHOLD_PX = 3
 const notifyService = useNotify()
 
 const store = useOfficeStore(), router = useRouter(), route = useRoute()
@@ -458,7 +459,7 @@ const scaleDragHint = computed(() => {
     },
   }
 })
-const scaleOriginalRing = computed(() => drag.value?.uniformScale ? drag.value.initial || null : null)
+const scaleOriginalRing = computed(() => drag.value?.uniformScale && scalePointer.value ? drag.value.initial || null : null)
 
 watch(tool, (value, previous) => {
   labelEditing.value = false
@@ -872,7 +873,6 @@ function pointerDown(point: { x: number; y: number }) {
   pointHover.value = null
   if (drag.value && !drag.value.operation && drag.value.index >= 0 && !drag.value.start) {
     drag.value.start = { x: point.x, y: drag.value.uniformScale && calibrated.value ? -point.y : point.y }
-    if (drag.value.uniformScale) { scalePointer.value = { ...point }; drag.value.uniformScaleInvalid = false }
   }
   discardRotatePreview()
   labelEditing.value = false
@@ -1198,9 +1198,9 @@ function pointerMove(point: { x: number; y: number }) {
   if (sketchDrag.value) { sketchDrag.value.current = point; return }
   if (!drag.value) return
   const draft = drag.value
-  if (!draft.operation && draft.index >= 0 && draft.start) {
+  if (!draft.uniformScale && !draft.operation && draft.index >= 0 && draft.start) {
     const distance = Math.hypot(point.x - draft.start.x, point.y - draft.start.y) * camera.value.zoom
-    if (distance < 3) {
+    if (distance < CONTOUR_DRAG_THRESHOLD_PX) {
       if (!draft.inserted) {
         const original = store.zones.find(zone => zone.id === draft.zoneId)?.polygon?.[draft.index]
         if (original) draft.polygon[draft.index] = [original[0], original[1]]
@@ -1210,6 +1210,13 @@ function pointerMove(point: { x: number; y: number }) {
   }
   let current = { x: point.x, y: calibrated.value ? -point.y : point.y }
   if (draft.uniformScale && draft.start && draft.initial) {
+    // start 与 current 同属轮廓坐标，先判定位移，避免点击或拖回时重建原轮廓。
+    if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < CONTOUR_DRAG_THRESHOLD_PX) {
+      draft.polygon = draft.initial
+      draft.uniformScaleInvalid = false
+      scalePointer.value = null
+      return
+    }
     scalePointer.value = { ...point }
     const rectangle = scene.value.spaces.find(space => space.spaceId === draft.zoneId)?.rectangleFrame
     const scaled = rectangle && draft.initial.length === 4
@@ -1218,7 +1225,7 @@ function pointerMove(point: { x: number; y: number }) {
     if (scaled) { draft.polygon = scaled; draft.uniformScaleInvalid = false }
     else draft.uniformScaleInvalid = true
   } else if (draft.operation && draft.start && draft.initial) {
-    if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < 3) {
+    if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < CONTOUR_DRAG_THRESHOLD_PX) {
       draft.polygon = draft.initial.map(([x, y]) => [x, y])
     } else draft.polygon = transformContour(draft.initial, draft.operation, draft.start, current, keepAspect.value || shiftPressed.value)
   } else {

@@ -438,17 +438,25 @@ function resizeRectangleRing(ring: Ring, vertexIndex: number, targetMm: Point): 
   return ringProblem(polygon) ? null : polygon
 }
 
-/** 正圆控制框只允许固定对角的等比缩放；点积防止跨越固定角翻转。 */
-function resizeSquareRing(ring: Ring, vertexIndex: number, targetMm: Point): Ring | null {
-  const frame = rectangleFrame(ring, vertexIndex)
-  if (!frame || !Number.isFinite(targetMm[0]) || !Number.isFinite(targetMm[1])) return null
-  const dragged = ring[vertexIndex]!
-  const start: Point = [dragged[0] - frame.anchor[0], dragged[1] - frame.anchor[1]]
-  const target: Point = [targetMm[0] - frame.anchor[0], targetMm[1] - frame.anchor[1]]
+function midpoint(a: Point, b: Point): Point {
+  return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+}
+
+function scaleCircleBounds(bounds: Ring, center: Point, scale: number): Ring {
+  return bounds.map(([x, y]): Point => [center[0] + (x - center[0]) * scale, center[1] + (y - center[1]) * scale])
+}
+
+/** 正圆拖角与拖边同样绕圆心缩放；点积防止跨越圆心翻转。 */
+function resizeCircleCorner(bounds: Ring, vertexIndex: number, targetMm: Point): Ring | null {
+  const dragged = bounds[vertexIndex]
+  if (!dragged || !Number.isFinite(targetMm[0]) || !Number.isFinite(targetMm[1])) return null
+  const center = midpoint(bounds[0]!, bounds[2]!)
+  const start: Point = [dragged[0] - center[0], dragged[1] - center[1]]
+  const target: Point = [targetMm[0] - center[0], targetMm[1] - center[1]]
   const startLength = Math.hypot(...start), targetLength = Math.hypot(...target)
   if (!(startLength > 0) || !(targetLength > 0) || start[0] * target[0] + start[1] * target[1] <= 0) return null
   const scale = targetLength / startLength
-  const polygon = ring.map(([x, y]): Point => [frame.anchor[0] + (x - frame.anchor[0]) * scale, frame.anchor[1] + (y - frame.anchor[1]) * scale])
+  const polygon = scaleCircleBounds(bounds, center, scale)
   return ringProblem(polygon) ? null : polygon
 }
 
@@ -501,7 +509,7 @@ export function resizeLayoutRegionShape(region: LayoutRegion, vertexIndex: numbe
   const bounds = standardLayoutRegionBounds(region)
   if (!bounds) return null
   const resizedBounds = region.shape === 'circle'
-    ? resizeSquareRing(bounds, vertexIndex, targetMm)
+    ? resizeCircleCorner(bounds, vertexIndex, targetMm)
     : resizeRectangleRing(bounds, vertexIndex, targetMm)
   if (!resizedBounds) return null
   const polygonMm = standardRingFromBounds(resizedBounds, region.shape)
@@ -516,7 +524,6 @@ export function resizeLayoutRegionShapeEdge(region: LayoutRegion, edgeIndex: num
   if (!bounds || !Number.isInteger(edgeIndex) || edgeIndex < 0 || edgeIndex > 3) return null
   if (![...startMm, ...currentMm].every(Number.isFinite)) return null
   const nextIndex = (edgeIndex + 1) % 4
-  const midpoint = (a: Point, b: Point): Point => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
   let resizedBounds: Ring
   if (region.shape === 'circle') {
     const center = midpoint(bounds[0]!, bounds[2]!)
@@ -528,7 +535,7 @@ export function resizeLayoutRegionShapeEdge(region: LayoutRegion, edgeIndex: num
     if (!(denominator > 0)) return null
     const scale = (target[0] * axis[0] + target[1] * axis[1]) / denominator
     if (!(scale > 0) || !Number.isFinite(scale)) return null
-    resizedBounds = bounds.map(([x, y]): Point => [center[0] + (x - center[0]) * scale, center[1] + (y - center[1]) * scale])
+    resizedBounds = scaleCircleBounds(bounds, center, scale)
   } else {
     const oppositeA = bounds[(edgeIndex + 3) % 4]!, oppositeB = bounds[(edgeIndex + 2) % 4]!
     const fixedCenter = midpoint(oppositeA, oppositeB)

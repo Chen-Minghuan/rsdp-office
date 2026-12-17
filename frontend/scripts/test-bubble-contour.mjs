@@ -94,24 +94,31 @@ const assertSquareBounds = bounds => {
   assert.equal(layoutRegionControlRing(makeZone(rect(0, 0, 9000, 6000)), circle).length, 4)
 }
 
-// 4. 旋转正方形拖角仍是正圆：固定对角、统一比例，禁止翻转和退化。
+// 4. 旋转正方形拖角仍是正圆：固定圆心、统一比例，禁止翻转和退化。
 {
   const anchor = [-2000, 1500], u = [1200, 1600], v = [-1600, 1200]
   const bounds = [anchor, [anchor[0] + u[0], anchor[1] + u[1]], [anchor[0] + u[0] + v[0], anchor[1] + u[1] + v[1]], [anchor[0] + v[0], anchor[1] + v[1]]]
   const circle = changeLayoutRegionShape(makeRegion(rect(0, 0, 10, 10), { shape: 'rect', polygonMm: bounds, boundsMm: bounds }), 'circle')
   assertSquareBounds(circle.boundsMm)
   const start = circle.boundsMm[2]
-  const fixed = circle.boundsMm[0]
-  const target = [fixed[0] + (start[0] - fixed[0]) * 1.4, fixed[1] + (start[1] - fixed[1]) * 1.4]
+  const centerOf = ring => ring[0].map((value, axis) => (value + ring[2][axis]) / 2)
+  const fixed = centerOf(circle.boundsMm)
+  const target = fixed.map((value, axis) => value + (start[axis] - value) * 1.4)
   const resized = resizeLayoutRegionShape(circle, 2, target)
   assert.ok(resized)
-  assertPointClose(resized.boundsMm[0], fixed, '固定对角不动')
+  assertPointClose(centerOf(resized.boundsMm), fixed, '拖角固定圆心')
   assertPointClose(resized.boundsMm[2], target, '等比拖到目标角')
   assertSquareBounds(resized.boundsMm)
   assert.ok(Math.abs(areaOf(resized.polygonMm) - areaOf(circle.polygonMm) * 1.4 ** 2) < 1e-5)
   assert.equal(resizeLayoutRegionShape(circle, 2, fixed), null, '零缩放拒绝')
   const flipped = [fixed[0] - (start[0] - fixed[0]), fixed[1] - (start[1] - fixed[1])]
   assert.equal(resizeLayoutRegionShape(circle, 2, flipped), null, '翻转拒绝')
+
+  const small = changeLayoutRegionShape(makeRegion(rect(0, 0, 1000, 1000), { shape: 'rect' }), 'circle')
+  const doubled = resizeLayoutRegionShape(small, 2, [1500, -1500])
+  assert.ok(doubled)
+  assertPointClose(centerOf(doubled.boundsMm), [500, -500], '直径从 1000 放大至 2000 mm 时圆心不动')
+  assert.equal(distance(doubled.boundsMm[0], doubled.boundsMm[1]), 2000)
 }
 
 // 5. 多边形与标准形状在同一 regionId 原地互切；多边形仍不使用标准四角缩放，共享变换同步 boundsMm。

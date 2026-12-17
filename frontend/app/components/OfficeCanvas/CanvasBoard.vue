@@ -1584,9 +1584,9 @@ function finishSketch() {
     const original = designRegions.value.find(region => region.regionId === redrawId)
     if (!original) { report('原泡泡图已不存在，未保存本次重绘', 'error'); return }
     const replacement = replaceLayoutRegionPolygon(original, layoutRegionWorldRing(zone, points))
-    if (!replacement) { report('重绘轮廓无效，请继续调整或按 Esc 恢复原图', 'warning'); return }
+    if (!replacement) { report('重绘轮廓无效，按 Backspace 撤回最后一点，或按 Esc 恢复原图', 'warning'); return }
     const problem = store.saveZoneLayoutRegion(zone.id, replacement)
-    if (problem) { report(problem + '；可继续调整或按 Esc 恢复原图', 'error'); return }
+    if (problem) { report(problem + '，按 Backspace 撤回最后一点，或按 Esc 恢复原图', 'error'); return }
     regionPolygonRedrawId.value = null
     sketchPoints.value = []
     sketchHover.value = null
@@ -2727,6 +2727,14 @@ function onKeydown(e: KeyboardEvent) {
   if (typing) return
   if (props.readOnly) {
     if (['Delete', 'Backspace'].includes(e.key)) e.preventDefault()
+    return
+  }
+  if (sketchActive.value && e.key === 'Backspace') {
+    e.preventDefault()
+    if (!e.repeat) {
+      sketchPoints.value.pop()
+      sketchHover.value = null
+    }
     return
   }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && designZone.value) {

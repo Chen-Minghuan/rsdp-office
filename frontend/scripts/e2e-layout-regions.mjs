@@ -395,10 +395,12 @@ try {
 
   // 5. 改名 / 停用 / 隐藏
   const third = (await regions())[2]
-  await regionRow(third.regionId).getByTestId('region-name-input').fill('西侧区')
-  await regionRow(third.regionId).getByTestId('region-name-input').press('Enter')
-  assert.equal((await regions())[2].name, '西侧区')
+  const thirdName = regionRow(third.regionId).getByTestId('region-name-input')
+  await thirdName.fill('西侧区')
+  await thirdName.press('Enter')
   assert.equal((await regions()).length, 3, '名称输入框内 Enter 不删除泡泡图')
+  await thirdName.blur()
+  assert.equal((await regions())[2].name, '西侧区')
   await regionRow(third.regionId).getByTestId('region-toggle-enabled').uncheck()
   assert.equal((await regions())[2].enabled, false)
   await regionRow(third.regionId).getByTestId('region-toggle-visible').uncheck()
@@ -561,17 +563,21 @@ try {
   assert.equal(circleRegion.polygonMm.length, 64)
   assert.equal(circleRegion.ellipseBoundsMm, undefined, '新正圆不写旧椭圆字段')
   assert.ok(Math.abs(circleSide(circleRegion.boundsMm[0], circleRegion.boundsMm[1]) - circleSide(circleRegion.boundsMm[1], circleRegion.boundsMm[2])) < 0.01, '切换后两局部轴等长')
+  const circleCenter = region => region.boundsMm[0].map((value, index) => (value + region.boundsMm[2][index]) / 2)
+  const assertSameCircleCenter = (before, after, message) => {
+    assert.ok(circleSide(circleCenter(before), circleCenter(after)) < 1e-6, message)
+    assert.ok(Math.abs(circleSide(before.boundsMm[0], before.boundsMm[1]) - circleSide(after.boundsMm[0], after.boundsMm[1])) > 1, '真实拖动改变直径')
+  }
   const circleVertexIndex = await dragAvailableRegionVertex(4, 12, 9)
   assert.ok(circleVertexIndex >= 0, '应能找到正圆控制角')
   const resizedCircle = (await regions())[0]
-  assert.deepEqual(resizedCircle.boundsMm[(circleVertexIndex + 2) % 4], circleRegion.boundsMm[(circleVertexIndex + 2) % 4], '正圆缩放固定对角')
+  assertSameCircleCenter(circleRegion, resizedCircle, '正圆拖角时两个轴的圆心坐标均保持不变')
   assert.ok(Math.abs(circleSide(resizedCircle.boundsMm[0], resizedCircle.boundsMm[1]) - circleSide(resizedCircle.boundsMm[1], resizedCircle.boundsMm[2])) < 0.01, '拖角后仍为正圆')
   const circleEdgeIndex = await dragAvailableRegionEdge(8, 8)
   assert.ok(circleEdgeIndex >= 0, '正圆边线可拖拽')
   const edgeResizedCircle = (await regions())[0]
   assert.ok(Math.abs(circleSide(edgeResizedCircle.boundsMm[0], edgeResizedCircle.boundsMm[1]) - circleSide(edgeResizedCircle.boundsMm[1], edgeResizedCircle.boundsMm[2])) < 0.01, '拖边后仍为正圆')
-  const circleCenter = region => region.boundsMm[0].map((value, index) => (value + region.boundsMm[2][index]) / 2)
-  assert.deepEqual(circleCenter(edgeResizedCircle), circleCenter(resizedCircle), '正圆拖边圆心不动')
+  assertSameCircleCenter(resizedCircle, edgeResizedCircle, '正圆拖边圆心不动')
 
   // 7. 整体移动：探测未被家具遮挡的边界点后拖动
   const regionId0 = (await regions())[0].regionId
@@ -612,7 +618,19 @@ try {
   await page.getByTestId('region-shape-trigger').waitFor()
   await page.getByTestId('region-shape-trigger').click()
   await page.getByTestId('region-shape-polygon').click()
-  for (const [x, y] of [[0.34, 0.17], [0.58, 0.17], [0.58, 0.47], [0.34, 0.47]]) await clickOnZone(x, y)
+  for (const [x, y] of [[0.34, 0.24], [0.58, 0.24], [0.58, 0.47]]) await clickOnZone(x, y)
+  const redrawPoints = page.getByTestId('sketch-preview').locator('circle')
+  const sketchCoords = () => redrawPoints.evaluateAll(elements => elements.map(el => [el.getAttribute('cx'), el.getAttribute('cy')]))
+  const correctPrefix = await sketchCoords()
+  assert.equal(correctPrefix.length, 3)
+  await clickOnZone(0.34, 0.14)
+  await page.keyboard.press('Enter')
+  await page.getByText(/重绘轮廓无效/).waitFor()
+  assert.equal(await redrawPoints.count(), 4, '自交时保留草稿供修正')
+  assert.deepEqual((await regions()).find(item => item.regionId === restoredRectangle.regionId), restoredRectangle)
+  await page.keyboard.press('Backspace')
+  assert.deepEqual(await sketchCoords(), correctPrefix, '只撤回误点，保留前三个顶点')
+  await clickOnZone(0.34, 0.47)
   await page.keyboard.press('Enter')
   const standardToPolygon = (await regions()).find(item => item.regionId === restoredRectangle.regionId)
   assert.equal(standardToPolygon.shape, 'polygon')

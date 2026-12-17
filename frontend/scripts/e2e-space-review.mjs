@@ -1554,6 +1554,50 @@ try {
   await page.mouse.move(0, 0)
   await deletedMessage.waitFor({ state: 'detached', timeout: 7000 })
   assert.equal(await page.locator('[data-scope="canvas-board"]').count(), 0, '卸载后新消息仍可正常自动消失')
+
+  await page.getByTestId('exit-room').click()
+  await page.locator('.review-rooms').getByRole('button', { name: '选择空间 画布改名区', exact: true }).click()
+  await page.getByLabel('空间旋转角度（度，顺时针为正）').fill('27')
+  await page.getByLabel('空间旋转角度（度，顺时针为正）').press('Enter')
+  await confirmAllReviews(page)
+  await page.evaluate((zoneId) => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = store.zones.find(item => item.id === zoneId)
+    store.addObject({
+      id: 'CONFIRMED-DESK', kind: 'furniture', zoneId, furnitureTemplateId: 'desk-straight', productId: '',
+      label: '已确认桌', x: zone.x + zone.w / 2 - 300, y: zone.y + zone.h / 2 - 200,
+      w: 600, h: 400, rotation: 0, layoutConfirmed: true,
+    })
+  }, edited.id)
+  await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
+  const rotatedCorner = page.locator(`[data-vertex-id="${edited.id}-V-2"]`)
+  const rotatedCornerBox = await rotatedCorner.boundingBox()
+  assert.ok(rotatedCornerBox)
+  const rotatedX = rotatedCornerBox.x + rotatedCornerBox.width / 2, rotatedY = rotatedCornerBox.y + rotatedCornerBox.height / 2
+  const unchangedPolygon = (await stored()).objects.find(object => object.id === edited.id).polygon
+  const unchangedHistory = await outlineHistory()
+  const assertNoScaleCommit = async message => {
+    const objects = (await stored()).objects
+    assert.deepEqual(objects.find(item => item.id === edited.id).polygon, unchangedPolygon, message)
+    assert.equal(objects.find(item => item.id === 'CONFIRMED-DESK').layoutConfirmed, true, message)
+    assert.deepEqual(await outlineHistory(), unchangedHistory, message)
+  }
+  await page.keyboard.down('Meta')
+  await page.mouse.click(rotatedX, rotatedY)
+  await assertNoScaleCommit('Cmd 单击旋转矩形角点保留轮廓、修订、撤销记录与排版确认')
+  await page.mouse.down()
+  await page.mouse.move(rotatedX + 1, rotatedY)
+  await page.mouse.up()
+  await assertNoScaleCommit('未达到屏幕拖动阈值时不提交')
+  await page.mouse.move(rotatedX, rotatedY)
+  await page.mouse.down()
+  await page.mouse.move(rotatedX + 28, rotatedY + 19, { steps: 5 })
+  await page.getByTestId('contour-scale-hint').waitFor()
+  await page.mouse.move(rotatedX, rotatedY, { steps: 5 })
+  await page.mouse.up()
+  await page.keyboard.up('Meta')
+  await assertNoScaleCommit('有效预览后拖回起点也不提交')
+
   assert.ok(profileRequests.every(url => new URL(url).pathname === '/api/v1/office/projects'), '只调用新项目树接口，不调用已删除的项目资料详情接口')
   assert.deepEqual(errors, [])
   console.log('空间核对 UI 回归通过：现行入房与重叠确认、设置菜单、校准、测距、空间树配色、普通顶点/补点/拖边、Ctrl/Cmd 矩形及任意多边形等比缩放（手势锁定、临时提示、Esc、非法终点保护、一次提交）、空白退出、自由变换、手画空间、旋转、合并/剔除、撤销与刷新恢复，以及既有设施/消息清理流程。使用模拟 API。')

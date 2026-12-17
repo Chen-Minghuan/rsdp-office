@@ -35,6 +35,13 @@
 - 转换/替换保留名称、主区、显隐、填充与边框样式。旧区域仅选中或打开菜单不迁移、不增加 revision，只有显式操作才转换或开始重绘。
 - 纯函数与界面新断言先因旧实现的 `null`、缺少形状按钮和 crosshair 光标失败；实现后 `test:bubble-contour` 11 组及完整 `e2e:layout-regions` 通过。实际覆盖多边形→圆角、标准形状→多边形重绘、旧图隐藏、跨泡泡图取点、Esc 恢复、完成替换、无新增、撤销恢复、纯图标和图标一致性。截图：`output/layout-regions/02-shape-switch-icons.png`。缺陷记录见 [BUG-20261217](../bug-records/BUG-20261217-region-shape-redraw.md)。
 
+### PR #114 合并修复
+
+- 正圆拖角与拖边共用控制框圆心。拖角按原圆心到指针的距离比等比缩放，直径变化后圆心和两轴比例保持一致。
+- 逐点绘制或重绘时，Backspace 每次撤回最后一个草稿点。自交或越界提交失败后可撤点继续绘制。Enter 提交通过校验的草稿，Esc 恢复重绘前的泡泡图，撤点期间不保存画布。
+- `pnpm build`、`test:bubble-contour`、`test:layout-regions`、`test:space-boolean` 和 `test:white-model` 通过。模拟 API 的 `e2e:layout-regions`、`e2e:space-review`、`e2e:white-model` 和 `e2e:workflows` 通过。浏览器核对正圆拖角与拖边前后圆心及直径，以及重绘自交后撤回一点再完成。泡泡图改名测试在失焦时核对 `change` 保存，仍验证输入框内 Enter 不删除区域。
+- `MOCK_API=1 e2e:smoke` 停在旧「选择 / 缩放」按钮断言，上一轮主线基准复现同一断言。Java/CAD、真实图纸与实际业务联调未执行。
+
 ## 2026-12-17 九色色板与工具栏精简
 
 - 填充和边框共用黑、白与红/橙/黄/绿/青/蓝/紫彩虹七色，共 9 色一排；删除填充和边框的原生自定义取色器。旧数据中的其他合法颜色继续原样显示，不迁移、不改 revision。
