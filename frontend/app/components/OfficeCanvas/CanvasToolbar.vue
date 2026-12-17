@@ -118,8 +118,11 @@ function togglePopover(which: ToolbarPopover) {
 watch(() => props.hasDrawingUnderlay, available => {
   if (!available && openPopover.value === 'layers') openPopover.value = null
 })
-function startConstraint(kind: 'COLUMN' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
+function startConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
   if (props.readOnly) return
+  store.cancelObstaclePlacement()
+  store.cancelFurniturePlacement()
+  store.cancelChannelPlacement()
   tool.value = 'constraints-' + kind
   openPopover.value = null
 }
@@ -135,7 +138,7 @@ function showMeasureHint() {
 }
 function toggleMeasureLink() {
   measureLinkActive.value = !measureLinkActive.value
-  if (measureLinkActive.value) { showUnderlay.value = true; tool.value = 'select' }
+  if (measureLinkActive.value) { store.cancelObstaclePlacement(); showUnderlay.value = true; tool.value = 'select' }
   showMeasureHint()
 }
 onBeforeUnmount(() => {
@@ -144,12 +147,14 @@ onBeforeUnmount(() => {
 /** GEOM-016 泡泡图绘制入口：三种标准形状拖绘，多边形沿用逐点取点。 */
 function startRegionTool(shape: 'rect' | 'roundedRect' | 'circle' | 'poly') {
   if (props.readOnly) return
+  store.cancelObstaclePlacement()
   tool.value = 'region-' + shape
   openPopover.value = null
 }
 /** GEOM-018 设施标注入口：点型单击、线型逐点、占用型拖绘矩形。 */
 function startFacilityTool(kind: SpatialFacilityKind) {
   if (props.readOnly) return
+  store.cancelObstaclePlacement()
   tool.value = 'facility-' + kind
   openPopover.value = null
 }
@@ -228,7 +233,7 @@ const designToolStates = computed<Record<string, SpaceToolbarToolState>>(() => {
     states[key] = { active: openPopover.value === key, expanded: openPopover.value === key, testId: annotationTestIds[key], activate: () => togglePopover(key) }
   }
   states.mirror = { disabled: !props.canMirror, hint: props.canMirror ? '' : '请先选中家具' }
-  states.rotate = { disabled: !props.canRotate, hint: props.canRotate ? '旋转 90°（空格）' : '请先选中家具', testId: 'rotate-selection', activate: () => emit('rotateFurniture') }
+  states.rotate = { disabled: !props.canRotate, hint: props.canRotate ? '旋转 90°（空格）' : '请先选中家具或门', testId: 'rotate-selection', activate: () => emit('rotateFurniture') }
   return states
 })
 const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
@@ -287,6 +292,7 @@ const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
     <div v-if="openPopover === 'constraints' && zone" class="absolute left-48 top-full z-30 w-40 border border-line bg-white p-2 text-[11px] text-[#5f5b56]" data-testid="constraint-popover" @click.stop>
       <strong class="block px-1 pb-1.5 text-xs text-[#4f493f]">建筑标注</strong>
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="constraint-tool-COLUMN" @click="startConstraint('COLUMN')">标柱</button>
+      <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="constraint-tool-DOOR_OPENING" @click="startConstraint('DOOR_OPENING')">门洞</button>
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="constraint-tool-DOOR_CLEARANCE" @click="startConstraint('DOOR_CLEARANCE')">门洞净空</button>
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="constraint-tool-WINDOW" @click="startConstraint('WINDOW')">窗</button>
       <button class="w-full px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="constraint-tool-NO_PLACEMENT" @click="startConstraint('NO_PLACEMENT')">禁放区</button>

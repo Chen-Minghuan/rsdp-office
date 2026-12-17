@@ -34,8 +34,8 @@ public final class RenderArchitecturalOpenings {
         ArrayNode unresolved=JsonNodeFactory.instance.arrayNode();
         for(JsonNode obstacle:scene.path("zone").path("obstacles")) {
             String kind=obstacle.path("kind").asText(),id=obstacle.path("obstacleId").asText();
-            if(!"WINDOW".equals(kind) && !"DOOR_CLEARANCE".equals(kind)) continue;
-            boolean resolved="WINDOW".equals(kind)?window(walls,obstacle,id):door(walls,obstacle,id);
+            if(!"WINDOW".equals(kind) && !"DOOR_CLEARANCE".equals(kind) && !"DOOR_OPENING".equals(kind)) continue;
+            boolean resolved="WINDOW".equals(kind)?window(walls,obstacle,id):"DOOR_OPENING".equals(kind)?doorOpening(walls,obstacle,id):door(walls,obstacle,id);
             if(!resolved) unresolved.add(id);
         }
         ArrayNode manifest=JsonNodeFactory.instance.arrayNode();
@@ -53,6 +53,14 @@ public final class RenderArchitecturalOpenings {
         if(choice==null) return false;
         double start=Math.max(.1,choice.start()),end=Math.min(choice.wall().length()-.1,choice.end());if(end-start<10) return false;
         choice.wall().openings().add(new Opening(id,"WINDOW",start,end,WINDOW_BASE_MM,WINDOW_BASE_MM+WINDOW_HEIGHT_MM));return true;
+    }
+
+    private static boolean doorOpening(List<Wall> walls,JsonNode obstacle,String id) {
+        List<Point2D.Double> line=windowLine(obstacle.path("geometry").path("outer"));if(line==null) return false;
+        Choice choice=choices(walls,line,false).stream().min(Comparator.comparingDouble(Choice::distance)).orElse(null);
+        if(choice==null) return false;
+        double start=Math.max(.1,choice.start()),end=Math.min(choice.wall().length()-.1,choice.end());if(end-start<10) return false;
+        choice.wall().openings().add(new Opening(id,"DOOR_OPENING",start,end,0,DOOR_HEIGHT_MM));return true;
     }
 
     private static boolean door(List<Wall> walls,JsonNode obstacle,String id) {

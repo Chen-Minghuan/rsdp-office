@@ -113,6 +113,7 @@ export function obstacleVolumeStyle(kind: SpatialObstacle['kind']): { heightMm: 
     case 'COLUMN': case 'SHAFT': return { heightMm: WHITE_MODEL_OBSTACLE_FULL_HEIGHT_MM, baseMm: 0, tone: 'column' }
     case 'NO_PLACEMENT': return { heightMm: 2000, baseMm: 0, tone: 'noPlacement' }
     case 'DOOR_CLEARANCE': return { heightMm: 20, baseMm: 0, tone: 'doorClearance' }
+    case 'DOOR_OPENING': return { heightMm: 2100, baseMm: 0, tone: 'obstacle' }
     case 'WINDOW': return { heightMm: 1200, baseMm: 900, tone: 'window' }
     default: return { heightMm: 2000, baseMm: 0, tone: 'obstacle' }
   }
@@ -127,7 +128,7 @@ export const facilityKindLabel: Record<SpatialFacility['kind'], string> = {
 }
 
 export const obstacleKindLabel: Record<SpatialObstacle['kind'], string> = {
-  COLUMN: '柱子', SHAFT: '井道', NO_PLACEMENT: '禁放区', DOOR_CLEARANCE: '门洞净空', WINDOW: '窗', OTHER: '障碍',
+  COLUMN: '柱子', SHAFT: '井道', NO_PLACEMENT: '禁放区', DOOR_OPENING: '门洞', DOOR_CLEARANCE: '门洞净空', WINDOW: '窗', OTHER: '障碍',
 }
 
 function facilityToCanvas(zone: ZoneObject, facility: SpatialFacility): WhiteModelFacility {
@@ -162,7 +163,7 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
   }))
   const windows: WhiteModelWindow[] = []
   for (const obstacle of zone.obstacles || []) {
-    if (obstacle.kind !== 'WINDOW') continue
+    if (obstacle.kind !== 'WINDOW' && obstacle.kind !== 'DOOR_OPENING') continue
     const factor = zone.reviewUnit === 'mm' ? -1 : 1
     const line = windowLinePoints(obstacle).map(([x, y]) => [x, y * factor])
     if (line.length !== 2) continue
@@ -173,10 +174,11 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
     const match = choices[0]
     if (!match) continue
     const { wall, wallIndex, ux, uy, start, end } = match
-    const style = obstacleVolumeStyle('WINDOW')
+    const isWindow = obstacle.kind === 'WINDOW'
+    const style = obstacleVolumeStyle(obstacle.kind)
     wall.openings ||= []
     wall.openings.push({ startMm: Math.max(0.1, start), endMm: Math.min(match.length - 0.1, end), bottomMm: style.baseMm, topMm: style.baseMm + style.heightMm })
-    windows.push({ id: obstacle.obstacleId, label: obstacle.label || '窗', wallIndex,
+    if (isWindow) windows.push({ id: obstacle.obstacleId, label: obstacle.label || '窗', wallIndex,
       a: [wall.a[0] + start * ux, wall.a[1] + start * uy], b: [wall.a[0] + end * ux, wall.a[1] + end * uy],
       widthMm: end - start, heightMm: style.heightMm, baseMm: style.baseMm, wallThicknessMm: wall.thicknessMm })
   }
@@ -228,7 +230,7 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
     })
   }
   for (const obstacle of zone.obstacles || []) {
-    if (obstacle.kind === 'WINDOW') continue
+    if (obstacle.kind === 'WINDOW' || obstacle.kind === 'DOOR_OPENING') continue
     if (obstacle.kind === 'DOOR_CLEARANCE' && doors.some(door => door.id === obstacle.obstacleId)) continue
     const ring = obstacleRing(zone, obstacle)
     if (!ring.length) continue
