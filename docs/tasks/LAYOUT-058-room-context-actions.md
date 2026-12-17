@@ -56,7 +56,7 @@ SpatialCanvas contextmenu
 
 ## 实现摘要
 
-- `SpatialCanvas.vue`：选择模式不再发出房间 `transformStart`，移除八手柄和名称标签直接编辑；新增房间 `contextmenu`。
+- `SpatialCanvas.vue`：选择模式不再发出房间 `transformStart`，移除八手柄和选择模式名称标签编辑；显式编辑轮廓时保留选中房间标签的名称、用途和数值尺寸入口，并合入主干等比缩放提示。
 - 总览右下角重复的原图对照、当前空间聚焦和显示全部按钮已移除；底图设置、适屏及工具栏显示全部空间入口保留。
 - `RoomActionMenu.vue` / `SpaceReview.vue`：固定房间 ID 的 48px 纯图标竖向菜单，不显示房名和说明文字；图标保留悬停名称及无障碍标签，更多省略号点击仅提示「暂未开放」；入房、编辑、复制、粘贴和锁定/解锁，不提供删除按钮。锁定按状态显示带圆形钥匙孔的闭锁/开锁图标；格式刷/快捷键仅占位。
 - `roomLayoutPaste.ts`：完整家具快照、手动组合重键、选品与报价计划、任意位置粘贴和确认失效；输入不可变。
@@ -71,6 +71,7 @@ SpatialCanvas contextmenu
 - `pnpm test:room-layout-paste`：全部纯函数用例通过。
 - `pnpm build`：生产构建通过。仅有项目既存 Node 22.19.0 版本提示、重复 auto-import、chunk 大小和 css sourcemap 警告。
 - `pnpm e2e:room-context-actions`：通过。覆盖选择只读、纯图标菜单和删除项移除、闭锁/开锁图标、右键复制/粘贴、三档视口、Esc 取消、整组拖动、预览家具及已有家具右键确认、重复右键单事务、事务失败后重试、选品数量、撤销/重做、锁定提示/持久化/查看/复制源和方案切换门禁。
+- 合并最新主干后重新执行 `pnpm build`、`test:manual-furniture-growth`、`test:room-layout-paste`、`test:furniture-footprint`、`test:mixed-layout`、`test:scheme-slots`、`test:bubble-contour`、`test:layout-regions`、`test:space-boolean`，均通过；保留主干 Plan C、轮廓等比缩放、泡泡图和侧栏能力。
 - `pnpm e2e:batch-delete`：通过，既有空间批删与报价原子事务未受本任务影响。
 - `mvn -f backend/pom.xml test`：`Tests run: 1027, Failures: 0, Errors: 0, Skipped: 128`，`BUILD SUCCESS`。PostgreSQL 环境门控用例包含在跳过项中，未声称执行真实数据库事务。
 - `git diff --check`：通过。
@@ -79,7 +80,8 @@ SpatialCanvas contextmenu
 ### 未通过 / 未执行
 
 - `pnpm e2e:room-editing`：停在既有「当前空间待复核确认」提示断言，未计为通过。
-- `pnpm e2e:preview-drag`、`pnpm e2e:space-review`：均停在已移除的「进入家具排版 →」旧按钮断言，未计为通过；当前界面使用「进入房间」。这些旧脚本漂移在主线进度中已有记录，本任务没有把旧脚本失败写成通过。
+- `pnpm e2e:preview-drag`：停在已移除的「进入家具排版 →」旧按钮断言，未计为通过；当前界面使用「进入房间」。
+- 合并 `upstream/main`（`90cb6291`）后，`pnpm e2e:space-review` 已适配选择只读及“编辑轮廓后点标签做数值编辑”，并通过选择只读、编辑等比缩放、数值编辑、撤销和重描等前段场景；随后等待生产代码及 `upstream/main` 均不存在的「去校准」按钮超时，未计为通过，未为该旧脚本新增无关入口。
 - 未执行完整 `pnpm e2e:workflows`、CAD 测试和真实前后端/PostgreSQL 联调。
 - 桌面预览服务可启动并到达登录页，但未使用用户账号登录；功能截图来自独立 Chromium + 模拟 API 专项，不声称完成真实账号浏览器验收。
 - Obsidian MCP 连接失败（ECONNREFUSED），未写入 Obsidian。

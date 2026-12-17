@@ -1,6 +1,7 @@
 import type { BundleItem, ProductBundle, ProposalConfirmation, RoomSchemeState, SchemeApplicationDialog, SchemeFurnitureTarget, SchemeProductMatch, SchemeSlot, SchemeVariantOption } from '~/types/productScheme'
 import type { RenderPreview } from '~/types/renderPreview'
 import { localProductId, localProductReference } from '~/utils/catalogProductReference'
+import { schemeStateSlots } from '~/utils/schemeSlots'
 import { storeToRefs } from 'pinia'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
@@ -144,8 +145,10 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
     const floorId = store.workspaceId, zoneId = store.designZoneId
     if (!canEdit.value || !floorId || !zoneId || !store.apiReady || busy.value) return false
     if (action === 'activate' && state.value?.activeSlot === options.targetSlot) return false
-    // 首次激活 B 槽即创建 Plan B（后端以当前 Plan A 内容为起点），提示文案区分创建与切换
-    const creatingPlanB = action === 'activate' && options.targetSlot === 'B' && !state.value?.alternativeSaved
+    // 首次进入尚未创建的槽位即创建该方案（后端以当前激活方案内容为起点），提示文案区分创建与切换
+    const creatingSlot = action === 'activate' && options.targetSlot
+      && !schemeStateSlots(state.value).includes(options.targetSlot) ? options.targetSlot : null
+    const activeBefore = state.value?.activeSlot || 'A'
     busy.value = true
     error.value = ''
     message.value = ''
@@ -158,7 +161,7 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
       confirmation.value = null
       if (zoneId !== store.designZoneId) return false
       if (result.scheme) state.value = result.scheme
-      message.value = creatingPlanB ? '已创建 Plan B，内容与 Plan A 一致'
+      message.value = creatingSlot ? `已创建 Plan ${creatingSlot}，内容与 Plan ${activeBefore} 一致`
         : action === 'activate' ? `已切换至 Plan ${result.scheme?.activeSlot}`
         : action === 'clear-selection' ? '已清空当前房间选品'
           : `已更新当前房间选品，剩余 ${furniture.value.length - selectedCount.value} 件家具待选`

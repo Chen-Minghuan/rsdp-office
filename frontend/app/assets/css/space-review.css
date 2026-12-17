@@ -22,7 +22,12 @@
 .review-steps .done { color:#57917c; font-weight:600; }
 .review-steps .done b { color:#4c927a; background:#e5f1eb; border-color:#e5f1eb; }
 .review-steps>button:disabled { cursor:not-allowed; }
-.review-columns { display:grid; grid-template-columns:minmax(0,1fr) 260px; gap:16px; padding:0 24px; flex:1; min-height:0; }
+.review-columns { position:relative; --review-aside-width:260px; display:grid; grid-template-columns:minmax(0,1fr) var(--review-aside-width); gap:16px; padding:0 24px; flex:1; min-height:0; }
+.review-aside-resizer { position:absolute; top:0; bottom:0; right:var(--review-aside-width); z-index:8; width:10px; transform:translateX(50%); cursor:col-resize; touch-action:none; background:transparent; }
+.review-aside-resizer::before { content:''; position:absolute; top:50%; left:50%; width:3px; height:36px; transform:translate(-50%,-50%); border-radius:2px; background:#d9d6cd; transition:background .15s, height .15s; }
+.review-aside-resizer:hover::before, .review-aside-resizer:focus-visible::before, .review-aside-resizer.resizing::before { background:var(--color-accent); height:56px; }
+.review-aside-resizer:focus-visible { outline:2px solid var(--color-accent-line); outline-offset:-2px; }
+.review-columns.resizing-aside { cursor:col-resize; user-select:none; }
 .review-panel { background:#fff; border:1px solid var(--color-line); border-radius:15px; min-height:0; overflow:hidden; }
 .review-project { display:flex; flex-direction:column; }
 .review-rooms { display:flex; flex-direction:column; }
@@ -240,7 +245,7 @@
 .missing-source-note a { color:#9e7348; }
 .review-error { padding:10px 30px; background:#fcf1e8; color:#a7754b; font-size:12px; }
 @media(min-width:1700px) {
-  .review-columns { grid-template-columns:minmax(0,1fr) 300px; gap:20px; padding:0 30px; }
+  .review-columns { --review-aside-width:300px; gap:20px; padding:0 30px; }
   .review-intro { min-height:126px; padding:28px 36px; }
   .review-topbar { height:80px; padding:0 36px; }
   .review-room-card { padding:15px 13px; margin-bottom:5px; }
@@ -253,7 +258,7 @@
   .review-steps { gap:17px; font-size:13px; }
 }
 @media(max-width:1350px) {
-  .review-columns { grid-template-columns:minmax(0,1fr) 240px; padding:0 16px; gap:12px; }
+  .review-columns { --review-aside-width:240px; padding:0 16px; gap:12px; }
   .review-intro { padding:20px; }
   .review-intro h1 { font-size:23px; }
   .review-steps { gap:8px; }
@@ -272,6 +277,7 @@
 @media(max-width:1000px) {
   .space-review { overflow:auto; height:100%; min-height:100%; }
   .review-columns { grid-template-columns:minmax(0,1fr); min-height:800px; flex:none; }
+  .review-aside-resizer { display:none; }
   .review-rooms { grid-column:1/-1; max-height:340px; }
   .review-intro { flex-direction:column; align-items:flex-start; }
   .review-canvas { min-height:560px; }

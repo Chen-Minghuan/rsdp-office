@@ -164,9 +164,6 @@ onBeforeUnmount(() => {
             <AppIcon name="cube" />商品录入
           </NuxtLink>
         </nav>
-        <div class="mt-auto border-t border-line pt-2">
-          <AppUserSession />
-        </div>
       </template>
       <template v-else>
         <div v-if="workspace.currentProject" class="sidebar-head flex flex-none items-center justify-between gap-2">
@@ -204,9 +201,6 @@ onBeforeUnmount(() => {
             <ProjectRequirementsSection class="split-pane split-pane-req" />
           </template>
         </div>
-        <div class="sidebar-account flex-none">
-          <AppUserSession />
-        </div>
       </template>
     </div>
     <div
@@ -241,9 +235,6 @@ onBeforeUnmount(() => {
 .split-handle:hover::before,
 .split-handle.is-dragging::before { background: var(--color-accent); }
 
-.sidebar-account { border-top: 1px solid #e5e1e9; }
-.sidebar-account :deep([data-testid="user-session"]) { border-top: 0; padding: 8px 10px; }
-.sidebar-account :deep([data-testid="user-session"] span[aria-hidden="true"]) { border-radius: 9999px !important; }
 .sidebar-admin-nav { gap: 4px 12px; padding: 6px 14px; border-bottom: 1px solid #e8e5e5; }
 .sidebar-admin-nav a { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #5b2a80; }
 .sidebar-admin-nav a:hover { text-decoration: underline; }

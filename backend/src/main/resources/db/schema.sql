@@ -158,9 +158,10 @@ create table if not exists office_cart (
 create table if not exists office_room_scheme (
     floor_id varchar(64) not null references office_design_floor(floor_id),
     zone_id varchar(64) not null,
-    active_slot varchar(1) not null check (active_slot in ('A', 'B')),
+    active_slot varchar(1) not null check (active_slot in ('A', 'B', 'C')),
+    -- 按槽位字母索引的非激活方案映射（Plan A/B/C），不含当前 active_slot。
     inactive_json jsonb not null,
-    confirmed_slot varchar(1) check (confirmed_slot in ('A', 'B')),
+    confirmed_slot varchar(1) check (confirmed_slot in ('A', 'B', 'C')),
     primary key (floor_id, zone_id)
 );
 
