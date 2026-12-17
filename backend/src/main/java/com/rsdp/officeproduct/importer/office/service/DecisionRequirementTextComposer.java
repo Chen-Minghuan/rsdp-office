@@ -4,24 +4,24 @@ import com.rsdp.officeproduct.importer.office.dto.OfficeDecisionAnswerDto;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** 将决策卡最终答案同步生成/更新为项目需求的编号要点（固定顺序）。 */
 final class DecisionRequirementTextComposer {
     private static final List<String> ORDER = List.of("delivery", "quality", "budget", "layout", "style", "redlines");
-    private static final Pattern NUMBER_PREFIX = Pattern.compile("^\\s*\\d+\\s*[.、)）]\\s*");
-    private static final Pattern SENTENCE_SPLIT = Pattern.compile("[。！？!?；;，,\\r\\n]+");
-    private static final Map<String, Pattern> CATEGORY_PATTERNS = Map.of(
-        "delivery", Pattern.compile("交期|交货|工期|供货周期|交付周期|交付时间|供货与安装|交付"),
-        "quality", Pattern.compile("品质|质量档次|档次|等级|A级|B级|S级|品质配比"),
-        "budget", Pattern.compile("预算|造价|采购总价|元/㎡|万元"),
-        "layout", Pattern.compile("布局|排布|工位|对坐|排位|空间规划"),
-        "style", Pattern.compile("风格|调性|极简|商务风|轻奢|创意风"),
-        "redlines", Pattern.compile("合规|限制|招投标|资质|油漆|货梯|私有库|公海库")
+    private static final Pattern NUMBERED_POINT = Pattern.compile("(?m)^\\h*(\\d{1,6})[.、)）]\\h+");
+    private static final String POINT_START = "(?m)(?:^|(?<=[。！？!?；;，]))\\h*(?:\\d+[.、)）]\\h+)?";
+    private static final String POINT_END = "(?=\\h*(?:[。！？!?；;，]|且|并且|$))";
+    private static final String AMOUNT = "(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?";
+    private static final Map<String, String> SIMPLE_POINTS = Map.of(
+        "delivery", "(?:项目)?(?:交期|交付(?:工期|周期|时间)|工期|交货(?:周期|时间)?|供货周期)"
+            + "\\h*(?:为|[:：])?\\h*(?:小于|少于|不超过|≤|<|大于|超过|≥|>)?\\h*"
+            + "\\d+(?:\\h*[~～至到-]\\h*\\d+)?\\h*天(?:以内|之内|以上|内)?",
+        "budget", "(?:家具)?(?:采购)?预算\\h*(?:为|[:：])?\\h*(?:不超过|≤)?\\h*" + AMOUNT
+            + "(?:\\h*[~～至到-]\\h*" + AMOUNT + ")?\\h*(?:万元|元/㎡|元/平方米|元)(?:以内|以上)?"
     );
     private static final Map<String, String> ROOM_SHORT = Map.of(
         "reception", "前台", "executive", "总裁办公室", "boardroom", "大会议室",
@@ -31,73 +31,37 @@ final class DecisionRequirementTextComposer {
     private DecisionRequirementTextComposer() {
     }
 
-    static String merge(String existingText, Map<String, OfficeDecisionAnswerDto> answers) {
-        Map<String, String> generated = generate(answers);
-        if (generated.isEmpty()) return existingText == null ? "" : existingText;
-        List<String> lines = new ArrayList<>();
-        Set<String> used = new LinkedHashSet<>();
-        if (existingText != null && !existingText.isBlank()) {
-            String[] sentences = SENTENCE_SPLIT.split(existingText);
-            for (String raw : sentences) {
-                String sentence = NUMBER_PREFIX.matcher(raw.trim()).replaceFirst("").trim();
-                if (sentence.isEmpty()) continue;
-                String category = detectCategory(sentence);
-                if (category != null && generated.containsKey(category)) {
-                    if (!used.contains(category)) {
-                        lines.add(generated.get(category));
-                        used.add(category);
-                    }
-                } else {
-                    lines.add(sentence);
-                }
+    static String merge(String existingText, Map<String, OfficeDecisionAnswerDto> previous,
+                        Map<String, OfficeDecisionAnswerDto> changes) {
+        String text = existingText == null ? "" : existingText;
+        Map<String, String> oldPoints = generate(previous);
+        for (Map.Entry<String, String> update : generate(changes).entrySet()) {
+            String category = update.getKey();
+            String point = update.getValue();
+            String oldPoint = oldPoints.get(category);
+            Matcher match = oldPoint == null ? null : findPoint(text, Pattern.quote(oldPoint));
+            if (match == null) match = findPoint(text, Pattern.quote(point));
+            if (match == null && SIMPLE_POINTS.containsKey(category)) {
+                match = findPoint(text, SIMPLE_POINTS.get(category));
+            }
+            if (match != null) {
+                text = text.substring(0, match.start(1)) + point + text.substring(match.end(1));
+            } else {
+                Matcher numbered = NUMBERED_POINT.matcher(text);
+                int number = 0;
+                while (numbered.find()) number = Math.max(number, Integer.parseInt(numbered.group(1)));
+                if (!text.isEmpty() && !text.endsWith("\n") && !text.endsWith("\r")) text += "\n";
+                text += (number + 1) + ". " + point;
             }
         }
-        for (String category : ORDER) {
-            String point = generated.get(category);
-            if (point == null || used.contains(category)) continue;
-            lines.add(point);
-            used.add(category);
-        }
-        StringBuilder text = new StringBuilder();
-        for (int i = 0; i < lines.size(); i++) {
-            if (i > 0) text.append('\n');
-            text.append(i + 1).append(". ").append(lines.get(i));
-        }
-        return text.toString();
+        return text;
     }
 
-    private static String detectCategory(String line) {
-        String best = null;
-        int bestLength = 0;
-        for (String category : ORDER) {
-            Pattern pattern = CATEGORY_PATTERNS.get(category);
-            if (pattern != null && pattern.matcher(line).find()) {
-                String keyword = pattern.pattern();
-                int length = matchedKeywordLength(line, category);
-                if (length > bestLength) {
-                    best = category;
-                    bestLength = length;
-                }
-            }
-        }
-        return best;
-    }
-
-    private static int matchedKeywordLength(String line, String category) {
-        return switch (category) {
-            case "delivery" -> containsAny(line, "交货周期", "交付周期", "交付时间", "供货周期", "供货与安装", "交期", "交货", "工期", "交付") ? 4 : 0;
-            case "quality" -> containsAny(line, "品质配比", "质量档次", "品质", "档次", "等级", "A级", "B级", "S级") ? 3 : 0;
-            case "budget" -> containsAny(line, "采购预算", "预算", "造价", "采购总价", "元/㎡", "万元") ? 3 : 0;
-            case "layout" -> containsAny(line, "空间规划", "布局", "排布", "工位", "对坐", "排位") ? 3 : 0;
-            case "style" -> containsAny(line, "风格基调", "风格", "调性", "极简", "商务风", "轻奢", "创意风") ? 3 : 0;
-            case "redlines" -> containsAny(line, "合规与限制", "合规", "限制", "招投标", "资质", "油漆", "货梯", "私有库", "公海库") ? 3 : 0;
-            default -> 0;
-        };
-    }
-
-    private static boolean containsAny(String text, String... keys) {
-        for (String key : keys) if (text.contains(key)) return true;
-        return false;
+    // Match only an exact generated point or a complete, unambiguous legacy value.
+    // Keep punctuation, decimal points and any qualifications outside the matched span.
+    private static Matcher findPoint(String text, String point) {
+        Matcher matcher = Pattern.compile(POINT_START + "(" + point + ")" + POINT_END).matcher(text);
+        return matcher.find() ? matcher : null;
     }
 
     private static Map<String, String> generate(Map<String, OfficeDecisionAnswerDto> answers) {

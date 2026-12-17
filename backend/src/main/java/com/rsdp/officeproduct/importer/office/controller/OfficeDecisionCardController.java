@@ -37,6 +37,9 @@ public class OfficeDecisionCardController {
         if (request == null || request.getAnswers() == null) {
             throw new BusinessException("决策卡答案不能为空");
         }
-        return Result.ok(decisionCardService.saveAnswers(projectId, request.getAnswers()));
+        if (request.getRequirementsRevision() == null) {
+            throw new BusinessException("项目需求版本不能为空");
+        }
+        return Result.ok(decisionCardService.saveAnswers(projectId, request.getRequirementsRevision(), request.getAnswers()));
     }
 }

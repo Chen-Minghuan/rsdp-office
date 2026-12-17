@@ -96,8 +96,8 @@ export function useWorkspaceApi() {
       }),
     extractDecisionCard: (projectId: string, requirementsRevision: number) =>
       requestOfficeApi<DecisionExtractResponse>('POST', `${requirementsPath(projectId)}/decision-card/extract`, { body: { requirementsRevision } }),
-    saveDecisionAnswers: (projectId: string, answers: DecisionProfile) =>
-      requestOfficeApi<DecisionSaveResponse>('PUT', `${requirementsPath(projectId)}/decision-card/answers`, { body: { answers } }),
+    saveDecisionAnswers: (projectId: string, requirementsRevision: number, answers: DecisionProfile) =>
+      requestOfficeApi<DecisionSaveResponse>('PUT', `${requirementsPath(projectId)}/decision-card/answers`, { body: { requirementsRevision, answers } }),
     listRequirementAttachments: async (projectId: string) => {
       const snapshot = await requestOfficeApi<WorkspaceRequirementsSnapshot>('GET', `${requirementsPath(projectId)}/attachments`)
       if (!Array.isArray(snapshot?.attachments) || !Number.isInteger(snapshot.requirementsRevision)

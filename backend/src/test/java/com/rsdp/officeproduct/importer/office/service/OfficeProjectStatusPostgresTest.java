@@ -109,6 +109,7 @@ class OfficeProjectStatusPostgresTest {
                 ScriptUtils.executeSqlScript(connection, migration);
                 ScriptUtils.executeSqlScript(connection, migration);
                 ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261216_space_structure_revision.sql"));
+                ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261216_office_project_decision_card.sql"));
             }
             var configuration = new MybatisConfiguration();
             configuration.setMapUnderscoreToCamelCase(true);

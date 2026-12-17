@@ -1,6 +1,7 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RequirementsSummaryProperties;
 import com.rsdp.officeproduct.importer.office.dto.OfficeDecisionAnswerDto;
@@ -74,7 +75,7 @@ class OfficeDecisionCardServiceTest {
     }
 
     @Test
-    void savedAnswersDoNotAffectPrefillFromCurrentRequirements() throws Exception {
+    void confirmedAnswersTakePriorityOverPrefillFromCurrentRequirements() throws Exception {
         project.setDecisionAnswers(mapper.writeValueAsString(Map.of(
             "delivery", answer(Map.of("tier", "GT_45"), "confirmed"),
             "quality", answer(Map.of("mode", "ALL_B"), "default")
@@ -94,7 +95,7 @@ class OfficeDecisionCardServiceTest {
     }
 
     @Test
-    void savedAnswersAreIgnoredWhenAiReturnsNothing() throws Exception {
+    void confirmedAnswersRemainWhenAiReturnsNothing() throws Exception {
         project.setDecisionAnswers(mapper.writeValueAsString(Map.of(
             "delivery", answer(Map.of("tier", "GT_45"), "confirmed"),
             "style", answer(Map.of("tone", "MODERN_MINIMAL"), "confirmed")
@@ -236,70 +237,106 @@ class OfficeDecisionCardServiceTest {
         project.setDecisionAnswers(mapper.writeValueAsString(Map.of(
             "delivery", answer(Map.of("tier", "GT_45"), "ai"))));
         when(projects.selectByIdForUpdate("OPRJ-1")).thenReturn(project);
-        when(projects.saveDecisionAnswers(anyString(), anyString(), any())).thenReturn(1);
-        when(projects.updateRequirements(anyString(), anyString(), any())).thenReturn(1);
-        when(projects.selectById("OPRJ-1")).thenReturn(project);
+        when(projects.saveDecisionAnswers(anyString(), anyInt(), anyString(), anyString(), any())).thenReturn(1);
 
         Map<String, OfficeDecisionAnswerDto> incoming = new LinkedHashMap<>();
         incoming.put("delivery", answer(Map.of("tier", "30_45"), "confirmed"));
         incoming.put("style", answer(Map.of("tone", "MODERN_MINIMAL"), "confirmed"));
-        var result = service.saveAnswers("OPRJ-1", incoming);
+        var result = service.saveAnswers("OPRJ-1", 1, incoming);
 
         assertEquals("30_45", result.getAnswers().get("delivery").getValue().get("tier"));
         assertEquals("MODERN_MINIMAL", result.getAnswers().get("style").getValue().get("tone"));
         assertTrue(result.getCustomerRequirements().contains("项目交付周期为30~45天"));
         assertTrue(result.getCustomerRequirements().contains("项目整体风格为现代极简/科技互联网风"));
-        verify(projects).saveDecisionAnswers(eq("OPRJ-1"), argThat(json -> json.contains("30_45") && json.contains("MODERN_MINIMAL") && !json.contains("GT_45")), any());
-        verify(projects).updateRequirements(eq("OPRJ-1"), argThat(text -> text.contains("30~45天") && text.contains("900~1500元/㎡")), any());
-        verify(access).requireMember("OPRJ-1");
+        assertEquals(2, result.getRequirementsRevision());
+        verify(projects).saveDecisionAnswers(eq("OPRJ-1"), eq(1),
+            argThat(json -> json.contains("30_45") && json.contains("MODERN_MINIMAL") && !json.contains("GT_45")),
+            argThat(text -> text.contains("30~45天") && text.contains("900~1500元/㎡")), any());
+        verify(access).requirePermission("OPRJ-1", OfficeProjectPermission.EDIT);
     }
 
     @Test
     void saveAnswersCombinesExistingRequirementsAndReplacesOnlyOverlappingSentence() throws Exception {
-        project.setCustomerRequirements("项目位置在苏州。\n交付工期小于10天，要求一个月内完成安装。整体风格简洁明亮，预算按经济实用档控制。");
+        String existing = "项目位置在苏州。\n交付工期小于10天且必须夜间进场，要求一个月内完成安装。\n1.2m净宽保留。预算300,000元。";
+        project.setCustomerRequirements(existing);
         when(projects.selectByIdForUpdate("OPRJ-1")).thenReturn(project);
-        when(projects.saveDecisionAnswers(anyString(), anyString(), any())).thenReturn(1);
-        when(projects.updateRequirements(anyString(), anyString(), any())).thenReturn(1);
-        when(projects.selectById("OPRJ-1")).thenReturn(project);
+        when(projects.saveDecisionAnswers(anyString(), anyInt(), anyString(), anyString(), any())).thenReturn(1);
 
-        var result = service.saveAnswers("OPRJ-1", Map.of(
+        var result = service.saveAnswers("OPRJ-1", 1, Map.of(
             "delivery", answer(Map.of("tier", "30_45"), "confirmed"),
             "quality", answer(Map.of("mode", "ALL_B"), "confirmed")
         ));
 
-        String text = result.getCustomerRequirements();
-        assertTrue(text.contains("项目位置在苏州"));
-        assertTrue(text.contains("项目交付周期为30~45天"));
-        assertTrue(text.contains("要求一个月内完成安装"));
-        assertTrue(text.contains("整体风格简洁明亮"));
-        assertTrue(text.contains("预算按经济实用档控制"));
-        assertTrue(text.contains("家具品质要求为全空间B级"));
-        assertFalse(text.contains("小于10天"));
-        verify(projects).updateRequirements(eq("OPRJ-1"), argThat(value -> !value.contains("小于10天") && value.contains("项目位置在苏州")), any());
+        assertEquals(existing.replace("交付工期小于10天", "项目交付周期为30~45天")
+            + "\n1. 家具品质要求为全空间B级", result.getCustomerRequirements());
     }
 
     @Test
-    void saveBlankSkipSavesNothingAndKeepsRequirementsUnchanged() throws Exception {
+    void replacesTheWholePreviouslyGeneratedPointAndKeepsOtherClauses() {
+        var previous = Map.of("redlines", answer(Map.of("noLacquer", true), "confirmed"));
+        var next = Map.of("redlines", answer(Map.of("catalogLimit", true, "catalogScope", "PRIVATE_ONLY"), "confirmed"));
+        String original = "门洞净宽1.2m，客户自备茶水间冰箱。";
+        String first = DecisionRequirementTextComposer.merge(original, Map.of(), previous);
+
+        assertEquals(first, DecisionRequirementTextComposer.merge(first, previous, previous));
+        assertEquals(original + "\n1. 项目合规与限制要求：仅限本企业私有库货源",
+            DecisionRequirementTextComposer.merge(first, previous, next));
+    }
+
+    @Test
+    void saveBlankSkipSavesNothingAndKeepsRequirementsUnchanged() {
         project.setCustomerRequirements("");
         when(projects.selectByIdForUpdate("OPRJ-1")).thenReturn(project);
-        when(projects.saveDecisionAnswers(anyString(), anyString(), any())).thenReturn(1);
 
-        var result = service.saveAnswers("OPRJ-1", Map.of());
+        var result = service.saveAnswers("OPRJ-1", 1, Map.of());
 
         assertTrue(result.getAnswers().isEmpty());
         assertEquals("", result.getCustomerRequirements());
-        verify(projects, never()).updateRequirements(anyString(), anyString(), any());
+        assertEquals(1, result.getRequirementsRevision());
+        verify(projects, never()).saveDecisionAnswers(anyString(), anyInt(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void saveRefusesReadOnlyMembersBeforeReadingOrWritingAnswers() {
+        doThrow(new AccessDeniedException("只读")).when(access).requirePermission("OPRJ-1", OfficeProjectPermission.EDIT);
+        assertThrows(AccessDeniedException.class, () -> service.saveAnswers("OPRJ-1", 1, Map.of()));
+        verify(projects, never()).selectByIdForUpdate(anyString());
+        verify(projects, never()).saveDecisionAnswers(anyString(), anyInt(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void rejectsStaleSaveAfterAnotherEditorChangedTheRevision() {
+        project.setRequirementsRevision(2);
+        when(projects.selectByIdForUpdate("OPRJ-1")).thenReturn(project);
+        assertThrows(BusinessException.class, () -> service.saveAnswers("OPRJ-1", 1,
+            Map.of("delivery", answer(Map.of("tier", "GT_45"), "confirmed"))));
+        verify(projects, never()).saveDecisionAnswers(anyString(), anyInt(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void savesInferredAnswersWithoutRewritingTextOrOverwritingConfirmedAnswers() throws Exception {
+        var delivery = answer(Map.of("tier", "30_45"), "confirmed");
+        project.setDecisionAnswers(mapper.writeValueAsString(Map.of("delivery", delivery)));
+        when(projects.selectByIdForUpdate("OPRJ-1")).thenReturn(project);
+        when(projects.saveDecisionAnswers(anyString(), anyInt(), anyString(), anyString(), any())).thenReturn(1);
+
+        var result = service.saveAnswers("OPRJ-1", 1, Map.of(
+            "delivery", answer(Map.of("tier", "GT_45"), "ai"),
+            "style", answer(Map.of("tone", "MODERN_MINIMAL"), "ai")));
+
+        assertEquals(delivery, result.getAnswers().get("delivery"));
+        assertEquals("ai", result.getAnswers().get("style").getSource());
+        assertEquals(project.getCustomerRequirements(), result.getCustomerRequirements());
+        assertEquals(2, result.getRequirementsRevision());
     }
 
     @Test
     void saveAnswersRejectsUnknownCategoryOrSource() {
-        when(projects.selectByIdForUpdate("OPRJ-1")).thenReturn(project);
-
         assertThrows(BusinessException.class,
-            () -> service.saveAnswers("OPRJ-1", Map.of("style", answer(Map.of("tone", "MODERN_MINIMAL"), "manual"))));
+            () -> service.saveAnswers("OPRJ-1", 1, Map.of("style", answer(Map.of("tone", "MODERN_MINIMAL"), "manual"))));
         assertThrows(BusinessException.class,
-            () -> service.saveAnswers("OPRJ-1", Map.of("unknown", answer(Map.of("foo", "bar"), "confirmed"))));
-        verify(projects, never()).saveDecisionAnswers(anyString(), anyString(), any());
+            () -> service.saveAnswers("OPRJ-1", 1, Map.of("unknown", answer(Map.of("foo", "bar"), "confirmed"))));
+        verify(projects, never()).saveDecisionAnswers(anyString(), anyInt(), anyString(), anyString(), any());
     }
 
     private OfficeDecisionAnswerDto answer(Map<String, Object> value, String source) {

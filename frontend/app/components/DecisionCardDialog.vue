@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {
   DECISION_ROOMS, DECISION_STYLES, budgetQualityConflict, budgetRangeWan, decisionAnswerFromState,
-  defaultDecisionAnswer, hasDecisionAnswer, initialDecisionState,
+  defaultDecisionAnswer, initialDecisionState,
   type DecisionAnswer, type DecisionCategory, type DecisionProfile,
 } from '~/utils/decisionCard'
 
@@ -27,7 +27,6 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ complete: [payload: { answers: DecisionProfile }]; close: [] }>()
 
 const state = reactive(initialDecisionState())
-const quickRedlines = reactive({ bidding: false, noLacquer: false, elevatorLimit: false })
 applyPrefill(props.contextAnswers)
 const activeCategory = ref<DecisionCategory>(props.steps[0] || 'delivery')
 const activeStep = computed<DecisionCategory>(() => activeCategory.value)
@@ -113,9 +112,6 @@ function applyCategoryValue(category: DecisionCategory, value: Record<string, an
     state.redlines.catalogLimit = !!value.catalogLimit
     state.redlines.catalogScope = value.catalogScope || 'PRIVATE_PLUS_PUBLIC'
     state.redlines.noneExplicit = !!value.noneExplicit
-    quickRedlines.bidding = !!value.bidding
-    quickRedlines.noLacquer = !!value.noLacquer
-    quickRedlines.elevatorLimit = !!value.elevatorLimit
   }
 }
 
@@ -135,6 +131,9 @@ const BRIEF_META: Array<{ id: DecisionCategory; label: string }> = [
   { id: 'style', label: '风格基调' },
   { id: 'redlines', label: '合规与限制' },
 ]
+const initialAnswers = new Map(BRIEF_META.map(({ id }) => [
+  id, decisionAnswerFromState(id, state[id]),
+]))
 const ROOM_SHORT: Record<string, string> = {
   reception: '前台', executive: '总裁', boardroom: '大会议室', meeting_s: '小会议室', open_office: '开放办公区', pantry: '茶水间',
 }
@@ -296,35 +295,18 @@ function toggleBiddingTag(code: string) {
   const list = state.redlines.biddingTags
   state.redlines.biddingTags = list.includes(code) ? list.filter(item => item !== code) : [...list, code]
 }
-function toggleQuickRedline(key: 'bidding' | 'noLacquer' | 'elevatorLimit') {
-  quickRedlines[key] = !quickRedlines[key]
-}
-
 function buildCompleted(): DecisionProfile {
   const completed: DecisionProfile = {}
-  for (const category of props.steps) {
-    const selected = decisionAnswerFromState(category, (state as Record<string, any>)[category])
+  for (const { id: category } of BRIEF_META) {
+    const selected = decisionAnswerFromState(category, state[category])
     if (!selected) continue
-    const prefilled = props.contextAnswers?.[category]
-    completed[category] = prefilled?.value && canonicalValue(selected.value) === canonicalValue(prefilled.value)
-      ? { value: selected.value, source: prefilled.source || 'ai' } : selected
-  }
-  for (const category of ['delivery', 'quality', 'budget', 'layout', 'style', 'redlines'] as DecisionCategory[]) {
-    if (props.steps.includes(category)) continue
-    const selected = decisionAnswerFromState(category, (state as Record<string, any>)[category])
-    if (!selected) continue
-    const prefilled = props.contextAnswers?.[category]
-    if (prefilled?.value && canonicalValue(selected.value) === canonicalValue(prefilled.value)) continue
-    completed[category] = selected
-  }
-  if (props.steps.includes('style') && !hasDecisionAnswer(props.contextAnswers, 'redlines')
-    && (quickRedlines.bidding || quickRedlines.noLacquer || quickRedlines.elevatorLimit)) {
-    const quick = decisionAnswerFromState('redlines', {
-      bidding: quickRedlines.bidding, biddingTags: ['TEN_RING_E0'], noLacquer: quickRedlines.noLacquer,
-      elevatorLimit: quickRedlines.elevatorLimit, elevatorDepth: 'KNOCKDOWN_FIRST',
-      catalogLimit: false, catalogScope: 'PRIVATE_PLUS_PUBLIC', noneExplicit: false,
-    }, 'confirmed')
-    if (quick) completed.redlines = quick
+    const initial = initialAnswers.get(category)
+    if (!initial || canonicalValue(selected.value) !== canonicalValue(initial.value)) {
+      completed[category] = selected
+    } else {
+      const prefilled = props.contextAnswers?.[category]
+      if (prefilled?.source === 'ai') completed[category] = prefilled
+    }
   }
   return completed
 }
@@ -677,9 +659,9 @@ function closeDialog() {
               <div class="decision-quick-redlines">
                 <div class="decision-quick-label">如有“一票否决”的特殊红线可顺手勾选（不占新题，可选）：</div>
                 <div class="decision-chip-group">
-                  <button type="button" class="decision-chip" :class="{ selected: quickRedlines.bidding }" data-testid="decision-quick-bidding" @click="toggleQuickRedline('bidding')">{{ quickRedlines.bidding ? '✓ ' : '' }}政企招投标资质要求</button>
-                  <button type="button" class="decision-chip" :class="{ selected: quickRedlines.noLacquer }" data-testid="decision-quick-noLacquer" @click="toggleQuickRedline('noLacquer')">{{ quickRedlines.noLacquer ? '✓ ' : '' }}禁油漆 / 即装即住</button>
-                  <button type="button" class="decision-chip" :class="{ selected: quickRedlines.elevatorLimit }" data-testid="decision-quick-elevatorLimit" @click="toggleQuickRedline('elevatorLimit')">{{ quickRedlines.elevatorLimit ? '✓ ' : '' }}货梯小需大件拆装</button>
+                  <button type="button" class="decision-chip" :class="{ selected: state.redlines.bidding }" data-testid="decision-quick-bidding" @click="toggleRedline('bidding')">{{ state.redlines.bidding ? '✓ ' : '' }}政企招投标资质要求</button>
+                  <button type="button" class="decision-chip" :class="{ selected: state.redlines.noLacquer }" data-testid="decision-quick-noLacquer" @click="toggleRedline('noLacquer')">{{ state.redlines.noLacquer ? '✓ ' : '' }}禁油漆 / 即装即住</button>
+                  <button type="button" class="decision-chip" :class="{ selected: state.redlines.elevatorLimit }" data-testid="decision-quick-elevatorLimit" @click="toggleRedline('elevatorLimit')">{{ state.redlines.elevatorLimit ? '✓ ' : '' }}货梯小需大件拆装</button>
                 </div>
               </div>
             </template>

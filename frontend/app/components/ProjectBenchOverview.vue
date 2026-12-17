@@ -11,7 +11,7 @@ import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
 import { ZONE_TYPES } from '~/utils/sample'
 import type { DecisionCategory, DecisionExtractResponse, DecisionProfile, DecisionProjectStats } from '~/utils/decisionCard'
-import { composeDecisionSavePayload, orderedQuestionIds } from '~/utils/decisionCard'
+import { orderedQuestionIds } from '~/utils/decisionCard'
 
 const props = defineProps<{ project: WorkspaceProject; floorId: string }>()
 const store = useOfficeStore()
@@ -660,6 +660,7 @@ const DECISION_PREFETCH_WAIT_MS = 10_000
 const decisionProceeding = ref(false)
 const decisionWaiting = ref(false)
 const decisionModalOpen = ref(false)
+const decisionModalRevision = ref<number | null>(null)
 const decisionModalSteps = ref<DecisionCategory[]>([])
 const decisionContextAnswers = ref<DecisionProfile>({})
 const decisionStats = ref<DecisionProjectStats | null>(null)
@@ -753,22 +754,30 @@ async function decisionExtractionWithin(ms: number): Promise<DecisionExtractResp
   }
 }
 
-watch([() => props.project.projectId, () => props.project.requirementsRevision], () => {
+watch([() => props.project.projectId, () => props.project.requirementsRevision, canEditProject, storageScope], ([, , canEdit, scope], [, , , previousScope]) => {
   decisionPrefetchPromise = null
-  void startDecisionPrefetch().catch(() => {})
+  if (!canEdit || scope !== previousScope) {
+    decisionPrefetchToken++
+    decisionPrefetch.value = { key: '', status: 'idle' }
+  }
+  if (canEdit) void startDecisionPrefetch().catch(() => {})
 }, { immediate: true })
 
 async function openCanvasEdit() {
+  if (!canEditProject.value) return router.push({ path: '/canvas', query: { floorId: props.floorId } })
   if (decisionProceeding.value) return
   decisionProceeding.value = true
   decisionWaiting.value = true
   const projectId = props.project.projectId
   const floorId = props.floorId
+  const scope = storageScope.value
   try {
     const revision = props.project.requirementsRevision
     const extracted = await decisionExtractionWithin(DECISION_PREFETCH_WAIT_MS)
-    if (props.project.projectId !== projectId || props.floorId !== floorId) return
+    if (props.project.projectId !== projectId || props.floorId !== floorId || scope !== storageScope.value
+      || !canEditProject.value || props.project.requirementsRevision !== revision) return
     const data = extracted && extracted.sourceRevision === revision ? extracted : null
+    decisionModalRevision.value = revision
     if (props.project.projectId !== projectId || props.floorId !== floorId) return
     const profile = data ? normalizeDecisionProfile(data.answers) : {}
     decisionStats.value = data?.stats ?? fallbackDecisionStats()
@@ -784,32 +793,41 @@ async function openCanvasEdit() {
 }
 
 async function completeDecisionCard(payload: { answers: DecisionProfile }) {
-  if (decisionSaving.value) return
+  const revision = decisionModalRevision.value
+  if (!canEditProject.value || !decisionModalOpen.value || decisionSaving.value || revision === null) return
   const projectId = props.project.projectId
   const floorId = props.floorId
+  const scope = storageScope.value
   decisionSaving.value = true
   decisionSaveError.value = ''
+  const stillCurrent = () => props.project.projectId === projectId && props.floorId === floorId && scope === storageScope.value
   try {
-    const finalAnswers = composeDecisionSavePayload(decisionContextAnswers.value, payload.answers)
-    const saved = await budgetApi.saveDecisionAnswers(projectId, finalAnswers)
-    if (props.project.projectId !== projectId || props.floorId !== floorId) return
+    if (revision !== props.project.requirementsRevision) {
+      decisionSaveError.value = '项目需求已更新，请关闭问答卡后重新打开'
+      return
+    }
+    const saved = await budgetApi.saveDecisionAnswers(projectId, revision, payload.answers)
+    if (!stillCurrent()) return
     const project = workspace.projects.find(item => item.projectId === projectId)
-    if (project && saved && typeof saved === 'object') {
+    if (project && Number.isInteger(saved?.requirementsRevision) && saved.requirementsRevision >= project.requirementsRevision) {
       if (typeof saved.customerRequirements === 'string') project.customerRequirements = saved.customerRequirements
-      if (Number.isInteger(saved.requirementsRevision) && saved.requirementsRevision >= project.requirementsRevision) {
-        project.requirementsRevision = saved.requirementsRevision
-      }
+      project.requirementsRevision = saved.requirementsRevision
     }
     decisionModalOpen.value = false
     await router.push({ path: '/canvas', query: { floorId } })
   } catch (cause) {
-    if (props.project.projectId === projectId && props.floorId === floorId) {
+    if (stillCurrent()) {
       decisionSaveError.value = decisionErrorMessage(cause)
     }
   } finally {
     decisionSaving.value = false
   }
 }
+
+watch([() => props.project.projectId, () => props.floorId, storageScope, canEditProject], () => {
+  decisionModalOpen.value = false
+  decisionModalRevision.value = null
+})
 
 const confirmingReviewId = ref<string | null>(null)
 const spaceActionError = ref('')

@@ -30,17 +30,21 @@ let failExtract = false
 let delayExtractMs = 0
 let currentAnswers = {}
 let emptyRequirements = false
+let readOnly = false
+let serverRevision = 1
 const savePayloads = []
 
 async function mockApi(context) {
   await context.route('**/api/auth/me', route => route.fulfill({ json: {
     code: 200,
-    data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'DEALER' },
+    data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: readOnly ? 'USER' : 'DEALER' },
   } }))
   await context.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname
     const ok = data => route.fulfill({ json: { code: 200, data } })
-    if (path === '/api/v1/office/projects') return ok([project])
+    if (path === '/api/v1/office/projects') {
+      return ok([readOnly ? { ...project, leader: { ...project.leader, permissions: ['READ'] } } : project])
+    }
     if (path === '/api/v1/office/projects/budgets') return ok({})
     if (path.endsWith('/reference-image')) return route.fulfill({ status: 404, json: { code: 404, message: 'not found' } })
     if (path === '/api/v1/office/projects/PROJECT-DC/requirements/decision-card/extract') {
@@ -59,6 +63,9 @@ async function mockApi(context) {
     if (path === '/api/v1/office/projects/PROJECT-DC/requirements/decision-card/answers') {
       const body = route.request().postDataJSON()
       savePayloads.push(body)
+      if (body.requirementsRevision !== serverRevision) {
+        return route.fulfill({ json: { code: 409, message: '项目需求已更新，请关闭问答卡并刷新后重新打开' } })
+      }
       return ok({ answers: body?.answers || {}, customerRequirements: '1. 项目交付周期为30~45天', requirementsRevision: 2 })
     }
     if (path === '/api/v1/office/projects/PROJECT-DC/requirements/attachments') {
@@ -143,6 +150,7 @@ try {
   await page.getByTestId('decision-next').click()
   await page.waitForURL(url => url.pathname === '/canvas')
   assert.equal(savePayloads.length, 1)
+  assert.equal(savePayloads[0].requirementsRevision, 1)
   const saved = savePayloads[0].answers
   assert.equal(saved.delivery.value.tier, 'GT_45')
   assert.equal(saved.delivery.source, 'confirmed', '用户修改预选答案后按确认保存')
@@ -253,8 +261,47 @@ try {
   assert.deepEqual(emptySaved.delivery.value, { tier: '30_45' })
   assert.equal(emptySaved.delivery.source, 'confirmed')
 
+  // The quick selections and the detailed compliance question edit the same answer.
+  project.floors[0].referenceImages = []
+  currentAnswers = { delivery: { value: { tier: '30_45' }, source: 'confirmed' } }
+  await openOverview()
+  await page.getByTestId('overview-open-canvas-edit').click()
+  await page.getByTestId('decision-brief-style').click()
+  await page.getByTestId('decision-quick-noLacquer').click()
+  await page.getByTestId('decision-brief-redlines').click()
+  assert.ok(await page.getByTestId('decision-option-redlines-noLacquer').evaluate(el => el.classList.contains('selected')))
+  await page.getByTestId('decision-option-redlines-catalogLimit').click()
+  await page.getByTestId('decision-scope-PRIVATE_ONLY').click()
+  await page.getByTestId('decision-skip').click()
+  await page.waitForURL(url => url.pathname === '/canvas')
+  const combinedAnswers = savePayloads.at(-1).answers
+  assert.equal(combinedAnswers.redlines.value.noLacquer, true)
+  assert.equal(combinedAnswers.redlines.value.catalogScope, 'PRIVATE_ONLY')
+  assert.equal(combinedAnswers.delivery, undefined, '未改动的确认答案无需重新提交')
+
+  await openOverview()
+  await page.getByTestId('overview-open-canvas-edit').click()
+  await page.getByTestId('decision-brief-delivery').click()
+  await page.getByTestId('decision-option-delivery-GT_45').click()
+  serverRevision = 2
+  await page.getByTestId('decision-skip').click()
+  await page.getByTestId('decision-save-error').waitFor()
+  assert.match(await page.getByTestId('decision-save-error').innerText(), /项目需求已更新/)
+  assert.equal(savePayloads.at(-1).requirementsRevision, 1, '从打开时的修订提交')
+  assert.equal(new URL(page.url()).pathname, '/workspace/project-bench')
+  assert.ok(await page.getByTestId('decision-option-delivery-GT_45').evaluate(el => el.classList.contains('selected')))
+
+  // Read-only members can enter the canvas without generating or saving a decision card.
+  readOnly = true
+  const beforeReadOnly = { extractCalls, saves: savePayloads.length }
+  await openOverview()
+  await page.getByTestId('overview-open-canvas-edit').click()
+  await page.waitForURL(url => url.pathname === '/canvas')
+  assert.equal(await page.getByTestId('decision-card-dialog').count(), 0)
+  assert.deepEqual({ extractCalls, saves: savePayloads.length }, beforeReadOnly)
+
   assert.deepEqual(errors, [])
-  console.log('Decision card e2e passed: all five questions, prefilled after blanks, modify prefill, 10s timeout fallback.')
+  console.log('Decision card e2e passed: five questions, prefills, timeouts, shared compliance selections, stale saves and read-only navigation.')
 } finally {
   await browser?.close()
   app.kill()

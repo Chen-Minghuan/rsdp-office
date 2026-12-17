@@ -150,20 +150,6 @@ export function decisionAnswerFromState(category: DecisionCategory, state: Recor
   return null
 }
 
-export function composeDecisionSavePayload(profile: DecisionProfile | null | undefined, completed: DecisionProfile): DecisionProfile {
-  const merged: DecisionProfile = {}
-  for (const category of ['delivery', 'quality', 'budget', 'layout', 'style', 'redlines'] as DecisionCategory[]) {
-    const existing = profile?.[category]
-    if (existing?.value) merged[category] = existing
-  }
-  for (const category of Object.keys(completed) as DecisionCategory[]) {
-    const answer = completed[category]
-    if (!answer?.value) continue
-    merged[category] = answer
-  }
-  return merged
-}
-
 export function budgetQualityConflict(qualityMode: string | null | undefined, budgetTier: string | null | undefined, customWan: string | number | null | undefined, areaSqm: number | null | undefined) {
   if (qualityMode !== 'ALL_HIGH') return false
   if (budgetTier === 'LE_500') return true

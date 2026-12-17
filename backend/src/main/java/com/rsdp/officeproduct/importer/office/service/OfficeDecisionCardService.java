@@ -1,6 +1,7 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -38,6 +39,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @RequiredArgsConstructor
 public class OfficeDecisionCardService {
     static final String PROMPT_VERSION = "decision-card-v1";
+    private static final String STALE_REQUIREMENTS = "项目需求已更新，请关闭问答卡并刷新后重新打开";
 
     private final OfficeDesignProjectMapper projectMapper;
     private final OfficeRequirementAttachmentMapper attachmentMapper;
@@ -51,7 +53,7 @@ public class OfficeDecisionCardService {
     private final ConcurrentHashMap<String, Map<String, OfficeDecisionAnswerDto>> extractionCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CompletableFuture<Map<String, OfficeDecisionAnswerDto>>> inFlight = new ConcurrentHashMap<>();
 
-    /** 只返回当前项目需求 AI 抽取的结果，用于答题卡预填；上次保存的旧答案不参与预填。 */
+    /** 从当前项目需求提取预填结果，并优先使用用户已确认的答案。 */
     public OfficeDecisionCardExtractDto extractAnswers(String projectId, int requirementsRevision) {
         accessService.requireMember(projectId);
         OfficeDesignProject project = requireProject(projectId);
@@ -135,8 +137,9 @@ public class OfficeDecisionCardService {
 
     /** 保存本次答题卡最终答案；只更新用户选过/已预填的题，并同步更新项目需求文本。 */
     @Transactional
-    public OfficeDecisionCardSaveDto saveAnswers(String projectId, Map<String, OfficeDecisionAnswerDto> incoming) {
-        accessService.requireMember(projectId);
+    public OfficeDecisionCardSaveDto saveAnswers(String projectId, int requirementsRevision,
+                                                Map<String, OfficeDecisionAnswerDto> incoming) {
+        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
         LinkedHashMap<String, OfficeDecisionAnswerDto> normalized = new LinkedHashMap<>();
         if (incoming != null) {
             for (Map.Entry<String, OfficeDecisionAnswerDto> entry : incoming.entrySet()) {
@@ -159,34 +162,36 @@ public class OfficeDecisionCardService {
         }
         OfficeDesignProject project = projectMapper.selectByIdForUpdate(projectId);
         if (project == null) throw new BusinessException("项目不存在");
-        LinkedHashMap<String, OfficeDecisionAnswerDto> finalAnswers = new LinkedHashMap<>();
-        for (Map.Entry<String, OfficeDecisionAnswerDto> entry : readSavedConfirmed(project).entrySet()) {
-            finalAnswers.put(entry.getKey(), copyAnswer(entry.getValue()));
+        if (!Integer.valueOf(requirementsRevision).equals(project.getRequirementsRevision())) {
+            throw new BusinessException(409, STALE_REQUIREMENTS);
         }
+        var previous = readSavedAnswers(project);
+        var finalAnswers = new LinkedHashMap<>(previous);
+        var confirmedChanges = new LinkedHashMap<String, OfficeDecisionAnswerDto>();
         for (Map.Entry<String, OfficeDecisionAnswerDto> entry : normalized.entrySet()) {
-            finalAnswers.put(entry.getKey(), copyAnswer(entry.getValue()));
-        }
-        applyDefaultConflictResolution(finalAnswers);
-        LocalDateTime now = LocalDateTime.now();
-        try {
-            int updated = projectMapper.saveDecisionAnswers(projectId, objectMapper.writeValueAsString(finalAnswers), now);
-            if (updated != 1) throw new BusinessException("决策卡答案保存失败，请重试");
-        } catch (BusinessException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new BusinessException("决策卡答案保存失败", e);
-        }
-        String existingRequirements = project.getCustomerRequirements() == null ? "" : project.getCustomerRequirements();
-        String mergedRequirements = DecisionRequirementTextComposer.merge(existingRequirements, finalAnswers);
-        int revision = project.getRequirementsRevision() == null ? 0 : project.getRequirementsRevision();
-        if (!mergedRequirements.equals(existingRequirements)) {
-            projectMapper.updateRequirements(projectId, mergedRequirements, now);
-            OfficeDesignProject refreshed = projectMapper.selectById(projectId);
-            if (refreshed != null && refreshed.getRequirementsRevision() != null) {
-                revision = refreshed.getRequirementsRevision();
-            } else {
-                revision = revision + 1;
+            String category = entry.getKey();
+            OfficeDecisionAnswerDto before = previous.get(category);
+            OfficeDecisionAnswerDto answer = entry.getValue();
+            if ("confirmed".equals(answer.getSource())) {
+                finalAnswers.put(category, answer);
+                if (!answer.equals(before)) confirmedChanges.put(category, answer);
+            } else if (before == null || !"confirmed".equals(before.getSource())) {
+                finalAnswers.put(category, answer);
             }
+        }
+        if (!normalized.isEmpty()) applyDefaultConflictResolution(finalAnswers);
+        String existingRequirements = project.getCustomerRequirements() == null ? "" : project.getCustomerRequirements();
+        String mergedRequirements = DecisionRequirementTextComposer.merge(existingRequirements, previous, confirmedChanges);
+        int revision = requirementsRevision;
+        if (!finalAnswers.equals(previous) || !mergedRequirements.equals(existingRequirements)) {
+            try {
+                int updated = projectMapper.saveDecisionAnswers(projectId, requirementsRevision,
+                    objectMapper.writeValueAsString(finalAnswers), mergedRequirements, LocalDateTime.now());
+                if (updated != 1) throw new BusinessException(409, STALE_REQUIREMENTS);
+            } catch (JsonProcessingException e) {
+                throw new BusinessException("决策卡答案保存失败", e);
+            }
+            revision++;
         }
         OfficeDecisionCardSaveDto response = new OfficeDecisionCardSaveDto();
         response.setAnswers(finalAnswers);
@@ -196,6 +201,12 @@ public class OfficeDecisionCardService {
     }
 
     private LinkedHashMap<String, OfficeDecisionAnswerDto> readSavedConfirmed(OfficeDesignProject project) {
+        var result = readSavedAnswers(project);
+        result.values().removeIf(answer -> !"confirmed".equals(answer.getSource()));
+        return result;
+    }
+
+    private LinkedHashMap<String, OfficeDecisionAnswerDto> readSavedAnswers(OfficeDesignProject project) {
         LinkedHashMap<String, OfficeDecisionAnswerDto> result = new LinkedHashMap<>();
         if (!StringUtils.hasText(project.getDecisionAnswers())) return result;
         try {
@@ -205,7 +216,7 @@ public class OfficeDecisionCardService {
                 for (Map.Entry<String, OfficeDecisionAnswerDto> entry : parsed.entrySet()) {
                     if (!DecisionCardAnswerValidator.isCategory(entry.getKey())) continue;
                     OfficeDecisionAnswerDto answer = entry.getValue();
-                    if (answer == null || answer.getValue() == null || !"confirmed".equals(answer.getSource())) continue;
+                    if (answer == null || answer.getValue() == null || !DecisionCardAnswerValidator.isValidSource(answer.getSource())) continue;
                     result.put(entry.getKey(), answer);
                 }
             }

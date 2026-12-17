@@ -6,7 +6,7 @@ const source = stripTypeScriptTypes(await readFile(new URL('../app/utils/decisio
 const mod = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
 const {
   activeQuestionIds, pendingQuestionIds, orderedQuestionIds, defaultDecisionAnswer, initialDecisionState,
-  decisionAnswerFromState, composeDecisionSavePayload, budgetQualityConflict, budgetRangeWan,
+  decisionAnswerFromState, budgetQualityConflict, budgetRangeWan,
 } = mod
 
 assert.deepEqual(activeQuestionIds(true), ['delivery', 'quality', 'budget', 'layout', 'redlines'])
@@ -80,18 +80,5 @@ assert.equal(budgetQualityConflict('ALL_HIGH', 'LE_500', '', null), true)
 assert.deepEqual(budgetRangeWan(1000, '500_900', '', 'SPLIT'), [50, 90])
 assert.deepEqual(budgetRangeWan(1000, 'CUSTOM', '80', 'SPLIT'), [72, 84])
 assert.equal(budgetRangeWan(null, '500_900', '', 'SPLIT'), null)
-
-const savedProfile = {
-  delivery: { value: { tier: 'GT_45' }, source: 'ai' },
-  style: { value: { tone: 'MODERN_MINIMAL' }, source: 'confirmed' },
-}
-const completed = {
-  budget: { value: { tier: '500_900' }, source: 'default' },
-  style: { value: { tone: 'BUSINESS_STEADY' }, source: 'confirmed' },
-}
-const payload = composeDecisionSavePayload(savedProfile, completed)
-assert.equal(payload.delivery.value.tier, 'GT_45')
-assert.equal(payload.budget.value.tier, '500_900')
-assert.equal(payload.style.value.tone, 'BUSINESS_STEADY', '本次确认/修改的答案覆盖旧预填值')
 
 console.log('decision-card pure tests passed')
