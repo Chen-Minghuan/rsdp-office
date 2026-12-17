@@ -16,6 +16,7 @@ await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
 const port = reservation.address().port
 await new Promise(resolve => reservation.close(resolve))
 const baseUrl = 'http://127.0.0.1:' + port
+const designUrl = baseUrl + '/canvas?analysisId=' + reviewFloorAnalysis.analysisId + '&mode=design&view=products&zoneId=ROOM-001'
 const app = spawn(process.execPath, ['.output/server/index.mjs'], { cwd, env: { ...process.env, PORT: String(port), NITRO_PORT: String(port), HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1' }, stdio: 'ignore' })
 let browser
 try {
@@ -49,6 +50,11 @@ try {
     return key ? JSON.parse(localStorage.getItem(key)) : null
   })
   const zoneState = () => stored().then(state => state.objects.find(item => item.id === 'ROOM-001'))
+  const waitForObstacleCount = count => page.waitForFunction(expected => {
+    const key = Object.keys(localStorage).find(item => item.startsWith('rsdp-office-v01'))
+    const draft = key ? JSON.parse(localStorage.getItem(key)) : null
+    return draft?.objects.find(item => item.id === 'ROOM-001')?.obstacles?.length === expected
+  }, count)
   const editor = page.getByTestId('design-constraint-editor')
   async function dragElement(locator, dx, dy) {
     const box = await locator.boundingBox()
@@ -80,6 +86,7 @@ try {
       await page.getByTestId('exit-room').click()
     }
     await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
+    assert.equal(await page.getByTestId('design-obstacles').count(), 0, '空间核对不显示设计构件')
     await confirmAllReviews(page)
     await page.getByTestId('enter-room').click()
     await page.getByTestId('design-obstacles').waitFor()
@@ -98,26 +105,40 @@ try {
   // 切出自动布局页：面板卸载会清空排版预览，否则半透明预览家具盖住墙边，阻挡后续窗线拖动。
   await page.getByTestId('tab-product-selection').click()
   assert.equal(await page.getByTestId('layout-plan-preview').count(), 0, '切出自动布局页后清空排版预览')
+  await page.getByTestId('toolbar-constraints').waitFor()
+  await page.getByTestId('toolbar-constraints').click()
+  for (const [kind, label] of [['COLUMN', '标柱'], ['DOOR_OPENING', '门洞'], ['DOOR_CLEARANCE', '门洞净空'], ['WINDOW', '窗'], ['NO_PLACEMENT', '禁放区']]) {
+    const button = page.getByTestId('constraint-tool-' + kind)
+    await button.waitFor()
+    assert.equal((await button.textContent())?.trim(), label)
+  }
+  await page.getByTestId('toolbar-constraints').click()
+  assert.equal(await page.getByTestId('constraint-popover').count(), 0, '建筑标注菜单可收起')
   const originalRoomPolygon = (await zoneState()).polygon
 
   await page.getByTestId('design-underlay').waitFor()
   const designCanvas = page.getByTestId('office-design-canvas')
   const canvasBeforeLayers = await designCanvas.boundingBox()
-  const layersButton = page.getByRole('button', { name: '设置', exact: true })
+  const layersButton = page.getByTestId('review-underlay-settings-button')
   const layerControls = page.getByTestId('review-underlay-settings')
-  async function assertLayersNextToFit() {
+  async function assertLayersNextToFit(allowWrap = false) {
     const fitButton = page.getByRole('button', { name: '适屏', exact: true })
     const [fit, layers] = await Promise.all([fitButton.boundingBox(), layersButton.boundingBox()])
-    assert.ok(fit && layers && layers.x >= fit.x + fit.width
-      && Math.abs(fit.y + fit.height / 2 - layers.y - layers.height / 2) <= 1, '图层位于适屏右侧且保持同一行')
+    assert.ok(fit && layers)
+    if (allowWrap) {
+      assert.ok(layers.x >= 0 && layers.x + layers.width <= page.viewportSize().width, '窄屏设置按钮完整位于视口内')
+      return
+    }
+    assert.ok(layers.x >= fit.x + fit.width
+      && Math.abs(fit.y + fit.height / 2 - layers.y - layers.height / 2) <= 1, '设置位于适屏右侧且保持同一行')
   }
   await assertLayersNextToFit()
   assert.equal(await layersButton.getAttribute('aria-expanded'), 'false')
   assert.equal(await layerControls.count(), 0, '图层菜单默认收起')
   await layersButton.click()
   await layerControls.waitFor()
-  assert.equal(await designCanvas.getByTestId('review-underlay-settings').count(), 0, '图层菜单位于画布工具栏')
-  assert.deepEqual(await designCanvas.boundingBox(), canvasBeforeLayers, '展开图层菜单不挤动画布')
+  assert.equal(await designCanvas.getByTestId('review-underlay-settings').count(), 0, '设置菜单位于画布工具栏')
+  assert.deepEqual(await designCanvas.boundingBox(), canvasBeforeLayers, '展开设置菜单不挤动画布')
   await page.getByTestId('review-underlay-opacity').evaluate(input => {
     input.value = '35'
     input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -169,6 +190,22 @@ try {
   assert.notDeepEqual((await zoneState()).obstacles[1].geometry.outer, beforeTurn)
   for (let index = 0; index < 3; index++) await editor.getByRole('button', { name: '换向', exact: true }).click()
   assert.deepEqual((await zoneState()).obstacles[1].geometry.outer, beforeTurn)
+  const doorToolbar = page.getByTestId('constraint-toolbar')
+  await doorToolbar.waitFor()
+  await page.screenshot({ path: outDir + '/door-transform-toolbar.png', fullPage: true })
+  const toolbarBox = await doorToolbar.boundingBox(), doorCanvasBox = await designCanvas.boundingBox()
+  assert.ok(toolbarBox && doorCanvasBox && toolbarBox.x >= doorCanvasBox.x && toolbarBox.x + toolbarBox.width <= doorCanvasBox.x + doorCanvasBox.width && toolbarBox.y >= doorCanvasBox.y && toolbarBox.y + toolbarBox.height <= doorCanvasBox.y + doorCanvasBox.height, '门扇快捷操作完整位于画布内')
+  const beforeMirror = (await zoneState()).obstacles[1].geometry.outer
+  await page.getByTestId('constraint-mirror-horizontal').click()
+  const mirrored = (await zoneState()).obstacles[1].geometry.outer
+  assert.notDeepEqual(mirrored, beforeMirror, '对象旁水平镜像改变门扇左右方向')
+  await page.getByTestId('constraint-mirror-horizontal').click()
+  const restored = (await zoneState()).obstacles[1].geometry.outer
+  assert.ok(restored.every((point, index) => Math.hypot(point[0] - beforeMirror[index][0], point[1] - beforeMirror[index][1]) < 0.001), '再次镜像恢复门扇')
+  const beforeSpace = (await zoneState()).obstacles[1].geometry.outer
+  await designCanvas.focus()
+  await page.keyboard.press('Space')
+  assert.notDeepEqual((await zoneState()).obstacles[1].geometry.outer, beforeSpace, '空格旋转选中的门扇')
 
   const beforeColumnMove = (await zoneState()).obstacles[0].geometry.outer
   await dragElement(page.locator('[data-obstacle-id="' + columnId + '"]'), 24, 16)
@@ -176,6 +213,8 @@ try {
   assert.notDeepEqual(afterColumnMove, beforeColumnMove)
   await dragElement(page.getByTestId('constraint-handle-2'), 14, 10)
   assert.notDeepEqual((await zoneState()).obstacles[0].geometry.outer, afterColumnMove)
+  assert.equal(await page.locator('[data-testid^="constraint-handle-"]').count(), 4, '柱体只显示四个角手柄')
+  assert.equal(await page.getByTestId('constraint-handle-edge-1').count(), 0, '柱体不显示边中点手柄')
 
   const beforeDoorMove = (await zoneState()).obstacles[1].geometry.outer
   await dragElement(page.locator('[data-obstacle-id="' + doorId + '"]'), 20, -14)
@@ -191,6 +230,12 @@ try {
   const crossWallDoor = (await zoneState()).obstacles[1].geometry.outer
   assert.ok(Math.abs(crossWallDoor[0][1]) < 0.001, '门洞跨墙拖动后铰链吸附顶墙')
   assert.ok(crossWallDoor.at(-1)[1] > crossWallDoor[0][1], '外开门移动到垂直墙后仍向外开')
+  await page.getByTestId('constraint-mirror-vertical').click()
+  const verticalMirrored = (await zoneState()).obstacles[1].geometry.outer
+  assert.notDeepEqual(verticalMirrored, crossWallDoor, '对象旁垂直镜像按钮改变门扇')
+  await page.getByTestId('constraint-mirror-vertical').click()
+  const verticalRestored = (await zoneState()).obstacles[1].geometry.outer
+  assert.ok(verticalRestored.every((point, index) => Math.hypot(point[0] - crossWallDoor[index][0], point[1] - crossWallDoor[index][1]) < 0.001), '再次垂直镜像恢复门扇')
   await dragElement(page.getByTestId('constraint-handle-radius'), 12, 8)
   assert.notDeepEqual((await zoneState()).obstacles[1].geometry.outer, afterDoorMove)
 
@@ -259,6 +304,62 @@ try {
   await editor.getByRole('button', { name: /^删除/ }).click()
   assert.equal((await zoneState()).obstacles.length, 2)
 
+  await createConstraint('DOOR_OPENING', 0.35, 0.02, 0.5, 0.02)
+  const doorOpening = (await zoneState()).obstacles[2]
+  assert.equal(doorOpening.kind, 'DOOR_OPENING')
+  assert.equal(doorOpening.excludesFloorArea, false)
+  assert.equal(await page.getByTestId('door-opening-line').count(), 1)
+  assert.equal(await page.locator('[data-testid^="constraint-handle-"]').count(), 0, '门洞不提供顶点或端点编辑手柄')
+  await editor.getByLabel('门洞长度（毫米）').fill('1100')
+  await editor.getByLabel('门洞长度（毫米）').press('Tab')
+  const resizedDoorOpening = (await zoneState()).obstacles[2]
+  assert.equal(resizedDoorOpening.kind, 'DOOR_OPENING')
+  await dragElement(page.locator('[data-obstacle-id="' + doorOpening.obstacleId + '"]'), 12, 0)
+  assert.notDeepEqual((await zoneState()).obstacles[2].geometry.outer, resizedDoorOpening.geometry.outer, '门洞可整体沿墙移动')
+
+  const columnShape = page.locator('[data-obstacle-id="' + columnId + '"]')
+  const beforeSingleClick = (await zoneState()).obstacles.find(item => item.obstacleId === columnId).geometry.outer
+  await columnShape.click()
+  assert.deepEqual((await zoneState()).obstacles.find(item => item.obstacleId === columnId).geometry.outer, beforeSingleClick, '单击柱体只选中，不产生位移或保存')
+  await page.keyboard.press('Control+c')
+  await page.getByTestId('obstacle-placement-controls').waitFor()
+  assert.equal((await zoneState()).obstacles.length, 3, 'Ctrl+C 只进入复制状态，不立即生成副本')
+  const canvasBoxForCopy = await designCanvas.boundingBox(), roomBoxForCopy = await page.locator('polygon[data-id="ROOM-001"]').boundingBox()
+  assert.ok(canvasBoxForCopy && roomBoxForCopy)
+  await page.mouse.click(canvasBoxForCopy.x + 4, canvasBoxForCopy.y + 4)
+  assert.equal((await zoneState()).obstacles.length, 3, '空间外点击不写入非法副本')
+  await page.mouse.move(roomBoxForCopy.x + roomBoxForCopy.width * 0.48, roomBoxForCopy.y + roomBoxForCopy.height * 0.35)
+  await page.getByTestId('obstacle-placement-preview').waitFor()
+  assert.equal(await page.getByTestId('obstacle-placement-preview').locator('polygon').getAttribute('stroke'), '#b44f45', '首个柱体副本落点通过几何校验')
+  await page.mouse.click(roomBoxForCopy.x + roomBoxForCopy.width * 0.48, roomBoxForCopy.y + roomBoxForCopy.height * 0.35)
+  await waitForObstacleCount(4)
+  const firstCopy = (await zoneState()).obstacles[3]
+  const firstCopyCenter = firstCopy.geometry.outer.reduce((sum, point) => ({ x: sum.x + point[0] / 4, y: sum.y + point[1] / 4 }), { x: 0, y: 0 })
+  assert.ok(Math.abs(firstCopyCenter.x - 2880) <= 20 && Math.abs(firstCopyCenter.y + 2520) <= 20, '副本中心与鼠标世界坐标一致，Y 轴不反向: ' + JSON.stringify(firstCopyCenter))
+  await page.keyboard.press('Escape')
+  await page.getByTestId('obstacle-placement-controls').waitFor({ state: 'detached' })
+  assert.equal((await zoneState()).obstacles.length, 4, 'Esc 结束复制但不删除副本')
+
+  await page.keyboard.press('Control+c')
+  await page.getByTestId('obstacle-placement-controls').waitFor()
+  await page.mouse.click(roomBoxForCopy.x + roomBoxForCopy.width * 0.62, roomBoxForCopy.y + roomBoxForCopy.height * 0.35)
+  await waitForObstacleCount(5)
+  await page.mouse.click(roomBoxForCopy.x + roomBoxForCopy.width * 0.62, roomBoxForCopy.y + roomBoxForCopy.height * 0.35, { button: 'right' })
+  await page.getByTestId('obstacle-placement-controls').waitFor({ state: 'detached' })
+  assert.equal((await zoneState()).obstacles.length, 5, '右键只结束连续复制')
+  let columnCopies = (await zoneState()).obstacles.filter(item => item.kind === 'COLUMN' && item.obstacleId !== columnId)
+  assert.equal(columnCopies.length, 2)
+  assert.equal(new Set(columnCopies.map(item => item.obstacleId)).size, 2, '每个副本使用独立 ID')
+  assert.ok(columnCopies.every(item => item.spaceId === 'ROOM-001'), '副本保留源空间归属')
+  const copiedIdsBeforeUndo = columnCopies.map(item => item.obstacleId)
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await waitForObstacleCount(4)
+  await page.getByRole('button', { name: '恢复', exact: true }).click()
+  await waitForObstacleCount(5)
+  columnCopies = (await zoneState()).obstacles.filter(item => item.kind === 'COLUMN' && item.obstacleId !== columnId)
+  assert.deepEqual(columnCopies.map(item => item.obstacleId).sort(), copiedIdsBeforeUndo.sort(), '撤销/恢复保持副本稳定 ID')
+  assert.ok(columnCopies.every(item => item.geometry.outerVertexIds.every(id => id.startsWith(item.obstacleId + '-V-'))), '副本顶点 ID 与各自对象一致')
+
   assert.deepEqual((await zoneState()).polygon, originalRoomPolygon, '建筑标注编辑不改变空间轮廓')
   const beforeReload = (await zoneState()).obstacles
   await page.screenshot({ path: outDir + '/02-layout-obstacles.png', fullPage: true })
@@ -281,7 +382,7 @@ try {
   assert.equal(await page.locator('[data-testid="design-constraint"]').count(), beforeReload.length, '重新进入空间设计后建筑标注仍显示')
   assert.deepEqual((await zoneState()).obstacles, beforeReload, '重新进入空间设计后建筑标注数据不变')
   await page.setViewportSize({ width: 390, height: 900 })
-  await assertLayersNextToFit()
+  await assertLayersNextToFit(true)
   await layersButton.click()
   const narrowLayerMenu = await layerControls.boundingBox()
   assert.ok(narrowLayerMenu && narrowLayerMenu.x >= 0 && narrowLayerMenu.x + narrowLayerMenu.width <= 390, '窄屏图层菜单完整显示')

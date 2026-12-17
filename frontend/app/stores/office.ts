@@ -226,6 +226,9 @@ interface OfficeState {
   /** Session-only 通道复制快照与连续放置草稿；实际通道仍保存在 zone.layoutPreferences.channels。 */
   channelClipboard: OfficeChannelDraft | null
   channelPlacement: OfficeChannelDraft | null
+  /** Session-only 柱体复制快照与连续放置草稿；实际柱体仍保存在 zone.obstacles。 */
+  obstacleClipboard: { zoneId: string; sourceId: string; obstacle: SpatialObstacle } | null
+  obstaclePlacement: { zoneId: string; sourceId: string; obstacle: SpatialObstacle } | null
   /** Session-only signal: the user manually edited furniture in a zone (delete/clear/move/place); the design sidebar pauses the proposal preview so the canvas shows only what is actually placed. */
   lastManualFurnitureEdit: { zoneId: string; at: number } | null
   /** Session-only：排版面板「返回空间核对标注」携带的待聚焦空间（GEOM-013），SpaceReview 消费后清空，不持久化。 */
@@ -369,6 +372,8 @@ function defaultState(): OfficeState {
     pendingRoomLayoutPaste: null,
     channelClipboard: null,
     channelPlacement: null,
+    obstacleClipboard: null,
+    obstaclePlacement: null,
     lastManualFurnitureEdit: null,
     reviewFocusZoneId: null,
     pendingAutoConfirmAll: false,
@@ -536,7 +541,7 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
     const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, savedCanvasRevision, canvasCartBusy, ...rest } = parsed
-    return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, furnitureClipboard: null, roomLayoutClipboard: null, pendingRoomLayoutPaste: null, channelClipboard: null, channelPlacement: null }
+    return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, furnitureClipboard: null, roomLayoutClipboard: null, pendingRoomLayoutPaste: null, channelClipboard: null, channelPlacement: null, obstacleClipboard: null, obstaclePlacement: null }
   } catch {
     return {}
   }
@@ -2910,11 +2915,36 @@ export const useOfficeStore = defineStore('office', {
       const copied = this.channelClipboard
       if (!copied || copied.zoneId !== zoneId || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterZoneLayout(zoneId)) return false
       this.cancelFurniturePlacement()
+      this.obstaclePlacement = null
       this.channelPlacement = { zoneId, sourceId: copied.sourceId, channel: { ...copied.channel } }
       return true
     },
 
     cancelChannelPlacement() { this.channelPlacement = null },
+
+    copyZoneObstacle(zoneId: string, obstacleId: string): boolean {
+      if (!canEditFloor(this.workspaceId)) return false
+      const zone = this.zones.find(zone => zone.id === zoneId)
+      const source = zone?.obstacles?.find(obstacle => obstacle.obstacleId === obstacleId)
+      if (!zone || !source || source.kind !== 'COLUMN' || zone.locked || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterZoneLayout(zoneId)) return false
+      this.obstacleClipboard = { zoneId, sourceId: source.obstacleId, obstacle: JSON.parse(JSON.stringify(source)) as SpatialObstacle }
+      this.obstaclePlacement = null
+      return true
+    },
+
+    beginObstaclePlacement(zoneId: string): boolean {
+      if (!canEditFloor(this.workspaceId)) return false
+      const copied = this.obstacleClipboard
+      if (!copied || copied.zoneId !== zoneId || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterZoneLayout(zoneId)) return false
+      const zone = this.zones.find(item => item.id === zoneId)
+      if (!zone || zone.locked) return false
+      this.cancelFurniturePlacement()
+      this.cancelChannelPlacement()
+      this.obstaclePlacement = { zoneId, sourceId: copied.sourceId, obstacle: JSON.parse(JSON.stringify(copied.obstacle)) as SpatialObstacle }
+      return true
+    },
+
+    cancelObstaclePlacement() { this.obstaclePlacement = null },
 
     beginFurniturePlacement(zoneId: string, templateId: string, widthMm: number, depthMm: number, spacing: OfficeLayoutSpacing = OFFICE_LAYOUT_SPACING): boolean {
       if (!canEditFloor(this.workspaceId)) return false
@@ -2925,6 +2955,7 @@ export const useOfficeStore = defineStore('office', {
       if (!template) return false
       if (!this.templateGeometryBlocker && !this.spaceTemplateCurrent && !this.enterDesign(zoneId)) return false
       this.channelPlacement = null
+      this.obstaclePlacement = null
       this.furniturePlacement = { zoneId, template: { ...template }, widthMm, depthMm, rotation: 0, spacing: { ...spacing } }
       return true
     },

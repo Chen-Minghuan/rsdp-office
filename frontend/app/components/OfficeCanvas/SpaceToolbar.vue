@@ -99,7 +99,7 @@ function state(key: string): SpaceToolbarToolState {
           </div>
           <div v-else class="review-tool" @mouseenter="dismissedToolHint = null">
             <button type="button" :class="{ active: state(key).active }" :disabled="state(key).disabled" :data-testid="state(key).testId"
-              :aria-expanded="state(key).expanded" :aria-describedby="state(key).hint ? 'review-' + key + '-shortcut' : undefined"
+              :aria-expanded="state(key).expanded" :aria-label="defs[key]!.label" :aria-describedby="state(key).hint ? 'review-' + key + '-shortcut' : undefined"
               @focus="dismissedToolHint = null" @keydown.esc="dismissedToolHint = key" @click="state(key).activate?.()">
               <span>{{ defs[key]!.label }}</span>
               <OfficeCanvasSpaceToolbarIcon :name="defs[key]!.icon" :size="26" />
