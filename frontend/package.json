@@ -86,6 +86,8 @@
     "e2e:overview-upload": "node scripts/e2e-overview-upload.mjs",
     "e2e:product-scheme": "node scripts/e2e-product-scheme.mjs",
     "e2e:room-editing": "node scripts/e2e-room-editing.mjs",
+    "test:room-layout-paste": "node scripts/test-room-layout-paste.mjs",
+    "e2e:room-context-actions": "node scripts/e2e-room-context-actions.mjs",
     "e2e:catalog-selection": "node scripts/e2e-catalog-selection.mjs",
     "e2e:catalog-floor-race": "node scripts/e2e-catalog-floor-race.mjs",
     "e2e:scheme-render-entries": "node scripts/e2e-scheme-render-entries.mjs",

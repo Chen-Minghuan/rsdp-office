@@ -22,6 +22,40 @@ const boardDragging = ref(false)
 const selectedId = ref<string | null>(null)
 const selectedFurnitureIds = ref<string[]>([])
 const layoutPreview = ref<LayoutPreview | null>(null)
+const roomLayoutPasteActive = computed(() => !!layoutPreview.value?.roomLayoutPaste)
+const roomLayoutPasteBusy = ref(false)
+const notifyService = useNotify()
+function notifyCanvas(message: string, type: 'success' | 'error' | 'warning' | 'info' = 'info') {
+  notifyService.notify({ scopeId: 'canvas-board', message, type })
+}
+async function confirmRoomLayoutPaste() {
+  const preview = layoutPreview.value
+  if (!preview?.roomLayoutPaste || roomLayoutPasteBusy.value || store.canvasCartBusy) return
+  roomLayoutPasteBusy.value = true
+  try {
+    const result = await store.pasteRoomLayout(preview.zoneId, preview.furniture)
+    if (result.ok && layoutPreview.value?.roomLayoutPaste && layoutPreview.value.zoneId === preview.zoneId) layoutPreview.value = null
+    else if (!result.ok) notifyService.dismissScope('canvas-cart')
+    notifyCanvas(result.message, result.ok ? 'success' : 'error')
+  } finally {
+    roomLayoutPasteBusy.value = false
+  }
+}
+function cancelRoomLayoutPaste() {
+  if (roomLayoutPasteBusy.value) return
+  layoutPreview.value = null
+  store.cancelRoomLayoutPaste()
+  notifyCanvas('已取消本次粘贴，房间家具和选品未改变')
+}
+function onLayoutPreview(preview: LayoutPreview | null) {
+  if (!roomLayoutPasteActive.value) layoutPreview.value = preview
+}
+const designZoneLocked = computed(() => !!store.zones.find(zone => zone.id === store.designZoneId)?.locked)
+function unlockDesignZone() {
+  if (!store.designZoneId) return
+  const problem = store.setZoneLocked(store.designZoneId, false)
+  notifyCanvas(problem || '已解锁，可继续编辑；本次操作可撤销', problem ? 'warning' : 'success')
+}
 const referenceEditing = ref<LayoutReferenceEditing | null>(null)
 const showRenderPreview = ref(false)
 const showWhiteModel = ref(false)
@@ -96,6 +130,7 @@ const sizeDialogGroupTemplate = computed(() => {
 
 function openSizeDialog(item: FurnitureObject, ids: string[], anchor?: HTMLElement) {
   if (canvasReadOnly.value) return
+  if (designZoneLocked.value) { notifyCanvas('已锁定，请先解锁后再调整家具', 'warning'); return }
   sizeDialogItemId.value = item.id
   sizeDialogReferenceMark.value = null
   sizeDialogItemIds.value = ids
@@ -137,6 +172,7 @@ function openMeetingGroupLayout() {
 }
 function openBulkReplace(item: FurnitureObject, ids: string[]) {
   if (canvasReadOnly.value) return
+  if (designZoneLocked.value) { notifyCanvas('已锁定，请先解锁后再替换商品', 'warning'); return }
   bulkReplaceItem.value = item
   bulkReplaceItemIds.value = ids
   showBulkReplace.value = true
@@ -148,6 +184,7 @@ function onEditFurniture(id: string, fromGroup: boolean) {
     return
   }
   if (canvasReadOnly.value) return
+  if (designZoneLocked.value) { notifyCanvas('已锁定，请先解锁后再编辑家具', 'warning'); return }
   workflowRef.value?.openFurniture(id, fromGroup)
 }
 const canvasReadOnly = computed(() => !!workspace.currentProject?.auditView)
@@ -171,7 +208,7 @@ const {
   applicationDialog, applicationBusy, applyingRspuId, productMatch, applyProduct, changeProductMatchVariant, cancelProductMatch, confirmProductMatch,
   closeApplicationDialog, applyBundle, applyPreviewedProducts,
 } = useProductScheme(isProductScheme, schemeTarget)
-const canApplySingle = computed(() => canEditScheme.value && schemeLayoutReady.value && (!!schemeTarget.value || canApply.value))
+const canApplySingle = computed(() => canEditScheme.value && !designZoneLocked.value && !roomLayoutPasteActive.value && schemeLayoutReady.value && (!!schemeTarget.value || canApply.value))
 watch(showRenderPreview, open => { if (!open && isProductScheme.value) void refreshRenders() })
 const renderStyles = ['现代简约', '暖木自然', '深色商务']
 const renderStyle = ref(renderStyles[0])
@@ -198,7 +235,7 @@ const proposalRoute = computed(() => ({ path: '/proposal', query: { floorId: wor
 const hasPlanB = computed(() => !!schemeState.value?.alternativeSaved)
 // 在方案确认页确认使用某个 Plan 后锁定切换，需先取消确认（后端同样拒绝 activate）
 const schemeLocked = computed(() => !!schemeState.value?.confirmedSlot)
-const schemeActionsUnavailable = computed(() => canvasReadOnly.value || !canEditScheme.value || !store.canEditCurrentFloor
+const schemeActionsUnavailable = computed(() => canvasReadOnly.value || designZoneLocked.value || roomLayoutPasteActive.value || !canEditScheme.value || !store.canEditCurrentFloor
   || schemeBusy.value || applicationBusy.value || !store.apiReady || !schemeRoom.value)
 async function switchScheme(targetSlot: 'A' | 'B') {
   if (schemeActionsUnavailable.value || !schemeState.value || schemeLocked.value || !await changeScheme('activate', { targetSlot })) return
@@ -398,6 +435,7 @@ watch([targetAnalysisId, () => store.initialized, () => drawing.value?.drawingId
 
 watch(() => store.designZoneId, (id, oldId) => {
   if (id === oldId || store.canvasMode !== 'design') return
+  if (layoutPreview.value?.roomLayoutPaste) layoutPreview.value = null
   selectedId.value = null
   tool.value = 'select'
   showRenderPreview.value = false
@@ -410,6 +448,25 @@ watch(() => store.designZoneId, (id, oldId) => {
     router.replace({ path: route.path, query })
   }
 })
+
+// 从总览右键粘贴进入目标房间后，消费一次性会话预览；刷新或其他房间不会误消费。
+watch([() => store.pendingRoomLayoutPaste, () => store.canvasMode, () => store.designZoneId, () => store.initialized], ([pending, canvasMode, zoneId, initialized]) => {
+  if (!initialized || !pending || canvasMode !== 'design' || pending.zoneId !== zoneId || pending.floorId !== store.workspaceId) return
+  const items = store.consumeRoomLayoutPaste(pending.zoneId)
+  if (!items) return
+  selectedId.value = null
+  selectedFurnitureIds.value = []
+  referenceEditing.value = null
+  tool.value = 'select'
+  layoutPreview.value = {
+    zoneId: pending.zoneId,
+    furniture: items,
+    replaceIds: [],
+    seatClearanceMm: store.zones.find(zone => zone.id === pending.zoneId)?.layoutPreferences?.seatClearanceMm || 0,
+    roomLayoutPaste: true,
+  }
+  nextTick(() => boardRef.value?.fitBoard())
+}, { immediate: true, flush: 'post' })
 
 // 3D「定位到 2D」：关闭预览并在无限画布中选中同一家具实例
 function onLocateFrom3d(id: string) {
@@ -464,11 +521,11 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
           :temporary-panning="temporaryPanning"
           :object-dragging="boardDragging"
           :canvas-height="canvasViewportHeight"
-          :read-only="canvasReadOnly"
+          :read-only="canvasReadOnly || designZoneLocked"
           :can-mirror="!canvasReadOnly && !!boardRef?.canMirrorSelection"
           :can-rotate="!canvasReadOnly && !!boardRef?.canRotateSelection"
-          @undo="!canvasReadOnly && store.undo()"
-          @redo="!canvasReadOnly && store.redo()"
+          @undo="!canvasReadOnly && !roomLayoutPasteActive && store.undo()"
+          @redo="!canvasReadOnly && !roomLayoutPasteActive && store.redo()"
           @zoom-in="boardRef?.zoomBy(1.2)"
           @zoom-out="boardRef?.zoomBy(1 / 1.2)"
           @zoom-percent="boardRef?.setZoomPercent($event)"
@@ -495,17 +552,21 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
             <NotifyHost :scope-ids="['canvas-board', 'design-layout', 'mixed-layout']" />
           </div>
         </div>
+        <div v-if="designZoneLocked && mode === 'design' && !roomLayoutPasteActive" class="room-locked-banner" data-testid="room-locked-banner">
+          <span>此房间已锁定：可查看和选中家具，修改、删除与自动排版已暂停。</span>
+          <button v-if="!canvasReadOnly" type="button" data-testid="design-room-unlock" @click="unlockDesignZone">解锁房间</button>
+        </div>
         <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing"
           v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled" v-model:measure-link-active="measureLinkActive"
           :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
           :updating-scheme="schemeBusy" :read-only="canvasReadOnly" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"
-          @product-match-cancel="cancelProductMatch" @pan-change="temporaryPanning = $event" @drag-change="boardDragging = $event" @viewport="onCanvasViewport"
+          @product-match-cancel="cancelProductMatch" @room-layout-paste-confirm="confirmRoomLayoutPaste" @room-layout-paste-cancel="cancelRoomLayoutPaste" @pan-change="temporaryPanning = $event" @drag-change="boardDragging = $event" @viewport="onCanvasViewport"
           @add-furniture="workflowRef?.openManualLayout()"
           @edit-furniture="onEditFurniture"
           @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)"
           @edit-reference-size="openReferenceSizeDialog" />
-        <OfficeCanvasFurnitureStrip v-if="mode === 'design' && !canvasReadOnly && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)">
+        <OfficeCanvasFurnitureStrip v-if="mode === 'design' && !canvasReadOnly && !designZoneLocked && !roomLayoutPasteActive && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)">
           <template v-if="isProductScheme" #actions>
             <div class="canvas-selection-actions" data-testid="canvas-selection-actions">
               <button v-if="inspectedSlot && canEditScheme" type="button" data-testid="single-furniture-selection"
@@ -525,7 +586,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
         </div>
       </div>
       <OfficeCanvasDesignWorkflowSidebar ref="workflowRef" v-model:selected-id="selectedId" v-model:reference-editing="referenceEditing"
-        :current-preview="layoutPreview" :open-selection="isProductScheme" :read-only="canvasReadOnly" v-model:scheme-source="schemeSource" v-model:scheme-step="schemeStep" @preview="layoutPreview = $event">
+        :current-preview="layoutPreview?.roomLayoutPaste ? null : layoutPreview" :open-selection="isProductScheme" :read-only="canvasReadOnly || designZoneLocked || roomLayoutPasteActive" v-model:scheme-source="schemeSource" v-model:scheme-step="schemeStep" @preview="onLayoutPreview">
         <template v-if="isProductScheme" #room-scheme>
           <div class="scheme-versions">
             <div role="group" aria-label="房间方案" class="scheme-sources">
@@ -597,6 +658,8 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
 </template>
 
 <style scoped>
+.room-locked-banner { z-index: 28; display: flex; flex: none; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border-bottom: 1px solid #e2d7bc; background: #fbf7ed; color: #775f34; font-size: 11px; }
+.room-locked-banner button { flex: none; padding: 6px 11px; border: 1px solid #bac8b4; border-radius: 5px; background: #fff; color: #40503f; font-size: 11px; font-weight: 600; }
 .scheme-output {
   display: flex;
   flex-wrap: wrap;
