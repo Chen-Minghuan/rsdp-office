@@ -472,6 +472,11 @@ function renameRoom(zoneId: string, name: string) {
   store.updateObject(zone.id, { name } as Partial<ZoneObject>)
   notify(`已重命名为「${name}」`, { type: 'success' })
 }
+function renameRooms(items: Array<{ zoneId: string; name: string }>) {
+  if (readOnly.value) return
+  const count = store.renameZones(items)
+  if (count) notify(`已批量重命名 ${count} 个空间`, { type: 'success' })
+}
 const pendingCount = computed(() => store.pendingReviewZones.length)
 const manualReviewCount = computed(() => store.zones.filter(zone => reviewSource(zone) !== 'MANUAL'
   || zone.reviewUnit !== 'mm' || geometryProblems.value.get(zone.id)).length)
@@ -1643,7 +1648,7 @@ onBeforeUnmount(() => {
           :space-colors="structureColors.byCanvasZoneId" :review-action-blocked="reviewActionBlocked" :rename-blocked="!!tracing || calibrating || sketching"
           :delete-disabled="!!tracing || calibrating" show-sketch batch-enabled :can-batch-edit="canBatchEdit"
           :completed-count="completedReviewCount" :context-key="reviewContextVersion" :allow-single-delete="false" :show-swatches="false"
-          @select="selectSpace" @confirm="confirmReview" @delete="deleteSpace" @delete-many="deleteCheckedSpaces" @rename="renameRoom" @sketch="startSketch" />
+          @select="selectSpace" @confirm="confirmReview" @delete="deleteSpace" @delete-many="deleteCheckedSpaces" @rename="renameRoom" @rename-many="renameRooms" @sketch="startSketch" />
         <div class="review-room-actions">
           <button v-if="!readOnly || !!store.spaceTemplate" class="template-workbench-button" :aria-disabled="!!templateBlocker" :title="templateBlocker || undefined" data-testid="template-workbench" @click="onTemplateWorkbench">{{ store.spaceTemplate ? '查看空间模板' : '生成空间模板' }}</button>
           <button v-if="!readOnly && manualReviewCount" class="review-all-button" type="button" :disabled="reviewActionBlocked" title="确认已人工核对全层空间；无法确认的空间会列出原因" data-testid="confirm-all-review" @click="confirmAllReviews">{{ confirmingAll ? '复核确认中…' : '一键复核（' + manualReviewCount + '）' }}</button>

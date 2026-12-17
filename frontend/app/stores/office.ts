@@ -1178,6 +1178,27 @@ export const useOfficeStore = defineStore('office', {
       if (queuedIds.length) this.queueAutoConfirmZones(queuedIds)
     },
 
+    /** 批量重命名与清单变更共用一次持久化提交和一条历史记录。 */
+    renameZones(items: Array<{ zoneId: string; name: string }>) {
+      if (!canEditFloor(this.workspaceId) || this.canvasCartBusy) return 0
+      const updates = new Map<string, string>()
+      for (const item of items) {
+        const name = item.name?.trim()
+        if (!name) continue
+        const target = this.objects.find(object => object.id === item.zoneId)
+        if (target?.kind !== 'zone' || target.name === name) continue
+        updates.set(item.zoneId, name)
+      }
+      if (!updates.size) return 0
+      this.objectUpdate(() => {
+        for (const object of this.objects) {
+          if (object.kind === 'zone' && updates.has(object.id)) object.name = updates.get(object.id)!
+        }
+        this.spaceTemplateDirty = true
+      })
+      return updates.size
+    },
+
     deleteObject(id: string) {
       if (!canEditFloor(this.workspaceId)) return false
       const target = this.objects.find(object => object.id === id)
