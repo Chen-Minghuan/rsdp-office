@@ -26,6 +26,58 @@ import { projectPermissionsFor } from '~/utils/projectPermissions'
 const CONTOUR_DRAG_THRESHOLD_PX = 3
 const notifyService = useNotify()
 
+/** 右侧空间列表可拖拽调宽：上限为当前页面横向宽度的一半。 */
+const columnsRef = ref<HTMLElement | null>(null)
+const roomsRef = ref<HTMLElement | null>(null)
+const asideWidth = ref<number | null>(null)
+const resizingAside = ref(false)
+const ASIDE_MIN_WIDTH = 200
+let asideResizeStart: { pointerId: number; startX: number; startWidth: number } | null = null
+function asideWidthLimit() {
+  return Math.max(ASIDE_MIN_WIDTH, Math.floor(window.innerWidth / 2))
+}
+function clampAsideWidth(width: number) {
+  return Math.min(asideWidthLimit(), Math.max(ASIDE_MIN_WIDTH, Math.round(width)))
+}
+const columnsStyle = computed(() => asideWidth.value ? { '--review-aside-width': `${asideWidth.value}px` } : undefined)
+function startAsideResize(event: PointerEvent) {
+  if (event.button !== 0 || !roomsRef.value) return
+  event.preventDefault()
+  asideResizeStart = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startWidth: roomsRef.value.getBoundingClientRect().width,
+  }
+  resizingAside.value = true
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+  document.body.style.cursor = 'col-resize'
+  document.body.style.userSelect = 'none'
+}
+function moveAsideResize(event: PointerEvent) {
+  if (!asideResizeStart || event.pointerId !== asideResizeStart.pointerId) return
+  asideWidth.value = clampAsideWidth(asideResizeStart.startWidth + asideResizeStart.startX - event.clientX)
+}
+function endAsideResize(event: PointerEvent) {
+  if (!asideResizeStart || event.pointerId !== asideResizeStart.pointerId) return
+  asideResizeStart = null
+  resizingAside.value = false
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
+  const target = event.currentTarget as HTMLElement
+  if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId)
+}
+function onAsideResizerKeydown(event: KeyboardEvent) {
+  const step = event.shiftKey ? 48 : 16
+  const current = asideWidth.value ?? roomsRef.value?.getBoundingClientRect().width ?? 0
+  if (event.key === 'ArrowLeft') asideWidth.value = clampAsideWidth(current + step)
+  else if (event.key === 'ArrowRight') asideWidth.value = clampAsideWidth(current - step)
+  else return
+  event.preventDefault()
+}
+function clampAsideOnWindowResize() {
+  if (asideWidth.value) asideWidth.value = clampAsideWidth(asideWidth.value)
+}
+
 const store = useOfficeStore(), router = useRouter(), route = useRoute()
 const workspace = useWorkspaceStore()
 const auth = useAuth()
@@ -1349,6 +1401,7 @@ onMounted(() => {
   window.addEventListener('keydown', traceKey)
   window.addEventListener('keyup', keyUp)
   window.addEventListener('blur', cancelInteraction)
+  window.addEventListener('resize', clampAsideOnWindowResize)
   nextTick(() => {
     if (readOnly.value) return
     if (entryMode.value === 'blank' && store.zones.length === 0 && !store.floorPlan) {
@@ -1361,7 +1414,15 @@ onMounted(() => {
     }
   })
 })
-onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); window.removeEventListener('keydown', traceKey); window.removeEventListener('keyup', keyUp); window.removeEventListener('blur', cancelInteraction) })
+onBeforeUnmount(() => {
+  if (measureErrorTimer) clearTimeout(measureErrorTimer)
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
+  window.removeEventListener('keydown', traceKey)
+  window.removeEventListener('keyup', keyUp)
+  window.removeEventListener('blur', cancelInteraction)
+  window.removeEventListener('resize', clampAsideOnWindowResize)
+})
 </script>
 
 <template>
@@ -1370,7 +1431,23 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
     <div v-if="readOnly" class="flex-none border-b border-bronze/40 bg-cream px-4 py-1 text-[11px] font-semibold text-bronze-dark" data-testid="space-review-audit-badge">
       只读查看：{{ workspace.currentProject?.workspaceName || '未归属工作区' }} · 管理员巡查视图，空间核对不可编辑。
     </div>
-    <div class="review-columns">
+    <div ref="columnsRef" class="review-columns" :class="{ 'resizing-aside': resizingAside }" :style="columnsStyle">
+      <div
+        class="review-aside-resizer"
+        :class="{ resizing: resizingAside }"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖动调整右侧空间列表宽度"
+        :aria-valuemin="ASIDE_MIN_WIDTH"
+        :aria-valuemax="asideWidthLimit()"
+        :aria-valuenow="asideWidth ?? undefined"
+        tabindex="0"
+        @pointerdown="startAsideResize"
+        @pointermove="moveAsideResize"
+        @pointerup="endAsideResize"
+        @pointercancel="endAsideResize"
+        @keydown="onAsideResizerKeydown"
+      />
       <section class="review-canvas-panel review-panel">
         <OfficeCanvasSpaceToolbar
           v-model:settings-open="layerMenuOpen" v-model:show-dimensions="showDimensions" v-model:show-outline="showOutline"
@@ -1496,11 +1573,6 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
         </div>
         <div class="review-canvas">
           <div class="review-canvas-top">
-            <div class="review-alignment-status">
-              <b :class="{ unknown: !calibrated }"></b><span>{{ calibrated ? '比例已校准' : '实际尺寸待校准' }}</span>
-              <button v-if="!readOnly && !calibrated && !pointCollecting && !drag && imageReady" type="button" class="review-calibrate-shortcut" @click="startCalibration">去校准</button>
-              <i></i><span>{{ imageReady ? '底图与轮廓共用坐标' : '底图定位待补充' }}</span>
-            </div>
             <div v-if="selectedSpace && !pointCollecting" class="canvas-space-props" data-testid="canvas-space-props">
               <strong :title="selectedSpace.name">{{ selectedSpace.name }}</strong>
               <label>用途
@@ -1565,7 +1637,7 @@ onBeforeUnmount(() => { if (measureErrorTimer) clearTimeout(measureErrorTimer); 
           <button type="button" data-testid="enter-product-canvas" @click="onEnterProductCanvas">进入产品画布</button>
         </footer>
       </section>
-      <aside class="review-rooms review-panel">
+      <aside ref="roomsRef" class="review-rooms review-panel">
         <div class="review-requirements"><CustomerRequirementsBlock /></div>
         <ReviewRoomList :zones="zones" :selected-id="selectedId" :readonly="readOnly" :confirming-review-id="confirmingReviewId"
           :space-colors="structureColors.byCanvasZoneId" :review-action-blocked="reviewActionBlocked" :rename-blocked="!!tracing || calibrating || sketching"

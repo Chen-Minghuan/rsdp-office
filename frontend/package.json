@@ -91,6 +91,8 @@
     "e2e:catalog-floor-race": "node scripts/e2e-catalog-floor-race.mjs",
     "e2e:scheme-render-entries": "node scripts/e2e-scheme-render-entries.mjs",
     "test:product-scheme-route": "node scripts/test-product-scheme-route.mjs",
+    "test:scheme-slots": "node scripts/test-scheme-slots.mjs",
+    "e2e:scheme-slots": "node scripts/e2e-scheme-slots.mjs",
     "test:product-application-state": "node scripts/test-product-application-state.mjs",
     "test:product-target-groups": "node scripts/test-product-target-groups.mjs",
     "e2e:project-status": "node scripts/e2e-project-status.mjs",

@@ -2949,7 +2949,6 @@ function furnitureProduct(o: FurnitureObject) {
       <p class="mt-1.5 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；需要实际禁放请用建筑标注的禁放区。拖动移动，拖顶点调整，Delete 删除。</p>
     </div>
     <div v-if="mode === 'design' && (props.showDimensions || measureLinkActive)" class="absolute right-3 bottom-12 z-10 rounded-lg border border-[#e8dfd5] bg-white/90 px-2 py-1 text-[10px] text-[#786b5d] pointer-events-none">
-      <template v-if="props.showDimensions">绿色：离墙 · 棕色：组间净距<br>按家具外包占地测量，椅子为座席示意<br></template>
       <template v-if="measureLinkActive">{{ measuredPair.length ? '再次点击开始新一次测量，Esc 退出测距' : linkPending ? '点击第二个物体或底图位置' : '点击第一个物体、墙边或底图位置' }}</template>
     </div>
     <!-- 候选方案浮层锚点（2026-11-02 用户定稿）：排版面板的候选卡经 Teleport 落到画布右下角，随选随预览 -->
@@ -3650,10 +3649,6 @@ function furnitureProduct(o: FurnitureObject) {
           </div>
         </div>
       </div>
-    </div>
-    <div class="absolute right-3.5 bottom-3.5 bg-white border border-line rounded-lg px-2 py-1.5 text-[#7e7770] text-xs flex items-center gap-2 z-10">
-      <span>⌕</span>
-      <span>{{ mode === 'design' ? '当前空间 · ' + (designZone?.reviewUnit === 'mm' ? '毫米' : '待校准') : '空间总览' }}</span>
     </div>
     <OfficeCanvasRecognitionGateDialog />
   </div>

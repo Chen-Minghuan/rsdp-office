@@ -8,6 +8,7 @@ import java.util.List;
 public interface OfficeRoomSchemeMapper {
     record Row(String activeSlot, String inactiveJson, String confirmedSlot) {}
 
+    /** inactive_json 为按槽位字母索引的非激活方案映射（如 {"A":{...},"B":{...}}）。 */
     @Select("SELECT active_slot, inactive_json::text AS inactive_json, confirmed_slot FROM office_room_scheme WHERE floor_id=#{floorId} AND zone_id=#{zoneId}")
     Row find(@Param("floorId") String floorId, @Param("zoneId") String zoneId);
 
@@ -25,7 +26,7 @@ public interface OfficeRoomSchemeMapper {
     int setConfirmedSlot(@Param("floorId") String floorId, @Param("zoneId") String zoneId,
                          @Param("confirmedSlot") String confirmedSlot);
 
-    /** 已创建 Plan B（存在方案行）但尚未确认使用哪个方案的空间。 */
+    /** 已创建 Plan B/Plan C（存在方案行）但尚未确认使用哪个方案的空间。 */
     @Select("SELECT zone_id FROM office_room_scheme WHERE floor_id=#{floorId} AND confirmed_slot IS NULL")
     List<String> findUnconfirmedZoneIds(@Param("floorId") String floorId);
 }

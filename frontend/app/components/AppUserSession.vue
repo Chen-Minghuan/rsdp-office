@@ -5,11 +5,13 @@ import { UserGroupIcon } from '@heroicons/vue/24/outline'
 import { isWorkspaceEmployee } from '~/utils/workspaceType'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 
+const props = withDefaults(defineProps<{ variant?: 'sidebar' | 'topbar' }>(), { variant: 'sidebar' })
 const auth = useAuth()
 const { user } = auth
 const workspace = useWorkspaceStore()
 const api = useOfficeApi()
 const route = useRoute()
+const panelId = useId()
 
 const root = ref<HTMLElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
@@ -51,12 +53,15 @@ function updatePanelPosition() {
   const aside = root.value?.closest('aside')?.getBoundingClientRect()
   const triggerRect = triggerElement.getBoundingClientRect()
   const width = Math.min(192, window.innerWidth - 24)
-  const anchorLeft = aside?.left ?? triggerRect.left
-  const left = Math.max(12, Math.min(anchorLeft + 16, window.innerWidth - width - 12))
+  const isTopbar = props.variant === 'topbar'
+  const preferredLeft = isTopbar ? triggerRect.right - width : (aside?.left ?? triggerRect.left) + 16
+  const left = Math.max(12, Math.min(preferredLeft, window.innerWidth - width - 12))
   panelStyle.value = {
     width: `${width}px`,
     left: `${left}px`,
-    bottom: `${window.innerHeight - triggerRect.top + 8}px`,
+    ...(isTopbar
+      ? { top: `${triggerRect.bottom + 8}px` }
+      : { bottom: `${window.innerHeight - triggerRect.top + 8}px` }),
   }
 }
 
@@ -213,7 +218,8 @@ onBeforeUnmount(() => {
 <template>
   <div
     ref="root"
-    class="relative flex items-center gap-2 border-t border-line px-1 py-3 text-sm text-muted"
+    class="relative flex items-center gap-2 text-sm text-muted"
+    :class="variant === 'topbar' ? 'flex-none py-1' : 'border-t border-line px-1 py-3'"
     data-testid="user-session"
     @pointerenter="handlePointerEnter"
     @pointerleave="handlePointerLeave"
@@ -225,11 +231,11 @@ onBeforeUnmount(() => {
       class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1 py-1 text-left transition hover:bg-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bronze"
       :class="{ 'bg-cream': open }"
       :aria-expanded="open"
-      aria-controls="workspace-account-panel"
+      :aria-controls="panelId"
       data-testid="workspace-center-trigger"
       @click="togglePanel"
     >
-      <span v-if="avatarChar" class="grid h-8 w-8 flex-none place-items-center rounded-full bg-accent-tint text-xs font-semibold text-accent-ink" aria-hidden="true">{{ avatarChar }}</span>
+      <span v-if="avatarChar" class="session-avatar grid h-8 w-8 flex-none place-items-center rounded-full bg-accent-tint text-xs font-semibold text-accent-ink" aria-hidden="true">{{ avatarChar }}</span>
       <span class="min-w-0 flex-1">
         <span class="block truncate text-xs">{{ displayName }}</span>
         <span v-if="user?.factorySales" class="mt-0.5 block text-[10px] text-muted" data-testid="user-session-role">厂家业务员</span>
@@ -239,7 +245,7 @@ onBeforeUnmount(() => {
     <Transition name="workspace-center-panel">
       <div
         v-if="open"
-        id="workspace-account-panel"
+        :id="panelId"
         class="fixed z-[80] max-h-[calc(100dvh-24px)] overflow-y-auto rounded-xl border border-line bg-white text-ink shadow-panel"
         :style="panelStyle"
         role="region"
@@ -325,6 +331,11 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* main.css 全局强制 * { border-radius:0 !important }，头像需要单独恢复圆形 */
+.session-avatar {
+  border-radius: 9999px !important;
+}
+
 .workspace-center-panel-enter-active,
 .workspace-center-panel-leave-active {
   transition: opacity 120ms ease, transform 120ms ease;

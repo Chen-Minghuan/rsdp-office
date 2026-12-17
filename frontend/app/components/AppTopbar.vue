@@ -28,11 +28,11 @@ function openTemplateLayout(zoneId: string) {
 
 <template>
   <header class="flex flex-none flex-wrap items-center gap-x-6 border-b border-neutral-300 bg-white px-2 py-2 sm:px-5" data-testid="workspace-topbar">
-    <NuxtLink :to="isDataEntry ? '/products' : homepagePath" :aria-label="isDataEntry ? '返回产品库' : '返回 RSDP 首页'" class="flex items-center gap-2 px-2 py-1 md:min-w-45">
+    <NuxtLink :to="isDataEntry ? '/products' : homepagePath" :aria-label="isDataEntry ? '返回产品库' : '返回 RSDP 首页'" class="order-1 flex items-center gap-2 px-2 py-1 md:min-w-45">
       <span class="text-2xl font-black tracking-tight">RSDP</span>
       <span class="text-[10px] leading-tight text-neutral-600">办公空间<br>智能设计平台</span>
     </NuxtLink>
-    <nav :class="isDataEntry ? 'grid grid-cols-1 items-center gap-1 text-center' : 'grid w-full grid-cols-5 items-center gap-1 text-center md:w-auto md:flex-1'" aria-label="主导航">
+    <nav :class="isDataEntry ? 'grid order-3 w-full grid-cols-1 items-center gap-1 text-center md:order-2 md:w-auto' : 'grid order-3 w-full grid-cols-5 items-center gap-1 text-center md:order-2 md:w-auto md:flex-1'" aria-label="主导航">
       <NuxtLink
         v-for="link in visibleLinks"
         :key="link.id"
@@ -44,21 +44,12 @@ function openTemplateLayout(zoneId: string) {
         <span>{{ link.label }}</span>
       </NuxtLink>
     </nav>
+    <AppUserSession variant="topbar" class="order-2 ml-auto w-48 sm:w-56 md:order-3 md:w-64" />
     <span v-if="auditProject?.auditView" data-testid="audit-view-badge"
-      class="flex items-center gap-2 border border-bronze/40 px-3 py-1 text-[11px] font-semibold text-bronze-dark"
+      class="order-4 flex items-center gap-2 border border-bronze/40 px-3 py-1 text-[11px] font-semibold text-bronze-dark"
       title="系统管理员巡查视图：可查看全部工作区项目，修改和导出不可用">
       {{ auditProject.workspaceName || '未归属工作区' }} · 只读查看
     </span>
-    <div v-if="showDesignContext || showNavExpand" class="flex min-w-0 basis-full flex-wrap items-center gap-x-3 px-2 pt-1 text-xs text-neutral-600">
-      <button v-if="showNavExpand" type="button" class="topbar-nav-expand hidden md:inline-flex" data-testid="sidebar-expand-handle" aria-label="展开项目导航" title="展开项目导航" @click="sidebarCollapsed = false"><AppIcon name="arrowRight" size="3" /><span>项目导航</span></button>
-      <template v-if="showDesignContext">
-        <span data-testid="workspace-topbar-context">{{ workspace.currentProjectName }} / {{ workspace.currentFloorName }}</span>
-        <span v-if="store.files[0]" class="hidden max-w-[24rem] truncate sm:inline" :title="store.files[0].name">{{ store.files[0].name }}</span>
-        <button v-if="store.spaceTemplate" type="button" class="text-accent-ink hover:underline" @click="showTemplate = true">
-          查看空间模板<template v-if="!store.spaceTemplateCurrent">（需更新）</template>
-        </button>
-      </template>
-    </div>
     <OfficeCanvasSpaceTemplateDialog
       v-if="showTemplate && showDesignContext"
       @close="showTemplate = false"

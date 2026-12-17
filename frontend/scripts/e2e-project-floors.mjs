@@ -174,6 +174,11 @@ try {
       projects[0].floors.push(floor)
       return respond(floor)
     }
+    if (path.endsWith('/canvas/cart-transaction')) {
+      const body = request.postDataJSON()
+      const floorId = decodeURIComponent(path.match(/\/projects\/([^/]+)\/canvas\/cart-transaction/)?.[1] || '')
+      return respond({ canvas: { ...body.canvas, projectId: floorId, schemeToken: `TRANSACTION-${body.canvas.revision}` }, cart: body.cart })
+    }
     if (path === '/api/v1/office/projects/OPRJ-TEST/space-structure' && request.method() === 'GET') {
       return respond(projectStructurePayload())
     }
@@ -338,11 +343,11 @@ try {
   // 导入记录入口已从侧栏删除
   assert.equal(await appSidebar.getByRole('link', { name: '导入记录', exact: true }).count(), 0, '侧栏不再显示导入记录入口')
   assert.equal(await appSidebar.getByRole('navigation', { name: '工作区导航' }).count(), 0, '侧栏不再保留工作区导航区')
-  const userSession = appSidebar.getByTestId('user-session')
+  const userSession = page.getByTestId('workspace-topbar').getByTestId('user-session')
   await userSession.waitFor()
-  const [sessionBox, sidebarBox] = await Promise.all([userSession.boundingBox(), appSidebar.boundingBox()])
-  assert.ok(sessionBox && sidebarBox)
-  assert.ok(sidebarBox.y + sidebarBox.height - sessionBox.y - sessionBox.height <= 24, '用户信息应位于侧栏底部')
+  assert.equal(await appSidebar.getByTestId('user-session').count(), 0, '侧栏不再显示用户信息')
+  assert.equal(await page.locator('header').getByRole('button', { name: '退出登录', exact: true }).count(), 0, '顶栏不常驻退出登录')
+  assert.equal(await appSidebar.getByRole('button', { name: '退出登录', exact: true }).count(), 0, '退出登录收在顶栏账号浮层内')
   await userSession.getByTestId('workspace-center-trigger').hover()
   const userMenu = page.getByTestId('workspace-center-panel')
   await userMenu.waitFor()
@@ -507,7 +512,40 @@ try {
   assert.equal(new URL(page.url()).searchParams.get('floorId'), 'OFLR-1', '展开楼层不切换当前工作楼层')
   assert.equal(await floorButton('OFLR-1').getAttribute('aria-expanded'), 'true', '第一个楼层保持展开')
 
-  // 从产品页经侧栏返回项目列表
+  // 总览保留固定编辑入口、空间多选批删和撤销恢复
+  const first = floorFixtures[0]
+  await page.goto(`${baseUrl}${workbenchPath}?view=overview&floorId=${first.floorId}`, { waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  const roomTable = page.getByRole('table', { name: '当前楼层房间进度' })
+  const roomRow = roomTable.getByRole('row').filter({ hasText: first.name })
+  await roomRow.waitFor()
+  const floatingEdit = page.getByTestId('overview-open-canvas-edit')
+  assert.equal(await floatingEdit.evaluate(element => getComputedStyle(element).position), 'fixed', '空间编辑入口固定在视口右下角')
+  const floatingEditBox = await floatingEdit.boundingBox()
+  assert.ok(floatingEditBox)
+  assert.ok(floatingEditBox.x + floatingEditBox.width <= 1600 && floatingEditBox.y + floatingEditBox.height <= 1000, '悬浮入口不超出当前视口')
+
+  const roomCheckbox = page.getByTestId(`overview-select-zone-${first.zoneId}`)
+  await roomRow.getByTestId('overview-zone-category').click()
+  assert.equal(await roomCheckbox.isChecked(), true, '点击空间行非交互区域切换复选状态')
+  assert.equal(await roomRow.getAttribute('data-selected'), 'true')
+  await page.getByTestId('overview-selected-zone-count').getByText('已选 1 个空间', { exact: true }).waitFor()
+  await page.getByTestId('overview-cancel-zone-selection').click()
+  assert.equal(await roomCheckbox.isChecked(), false, '取消按钮清空全部选中')
+  await roomCheckbox.check()
+  assert.equal(await roomRow.getAttribute('data-selected'), 'true', '复选框保持原有选择行为')
+  await roomCheckbox.uncheck()
+  await page.getByTestId('overview-select-all-zones').check()
+  assert.equal(await roomCheckbox.isChecked(), true, '全选当前列表空间')
+  const deleted = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/canvas/cart-transaction') && response.ok())
+  await page.getByTestId('overview-delete-selected-zones').click()
+  await deleted
+  await roomRow.waitFor({ state: 'detached' })
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
+  await roomRow.waitFor()
+  assert.equal(await roomCheckbox.isChecked(), false, '撤销恢复空间且已删除项不残留勾选')
+
+  // 从总览页经侧栏返回项目列表
   await appSidebar.locator('.sidebar-head').getByRole('link', { name: '返回项目列表', exact: true }).click()
   await page.waitForURL(url => url.pathname === workbenchPath)
   // 项目总览页同样不显示已删除的导入记录入口

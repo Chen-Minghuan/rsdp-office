@@ -109,7 +109,7 @@ public class OfficeProposalConfirmationService {
         }
     }
 
-    /** 已创建 Plan B 的空间必须先确认使用 Plan A 还是 Plan B，才能确认楼层方案。 */
+    /** 已创建 Plan B/Plan C 的空间必须先确认使用哪个方案，才能确认楼层方案。 */
     private void requireSchemeChoicesConfirmed(String floorId, JsonNode objects) {
         var unconfirmed = roomSchemes.findUnconfirmedZoneIds(floorId);
         if (unconfirmed.isEmpty()) return;
@@ -122,7 +122,7 @@ public class OfficeProposalConfirmationService {
             return name == null || name.isBlank() ? id : name;
         }).toList();
         if (labels.isEmpty()) return;
-        throw new BusinessException("还有 " + labels.size() + " 个空间未确认使用 Plan A 或 Plan B：" + String.join("、", labels));
+        throw new BusinessException("还有 " + labels.size() + " 个空间未确认使用哪个方案（Plan A/B/C）：" + String.join("、", labels));
     }
 
     private boolean current(OfficeProposalConfirmationMapper.Row row, Snapshot snapshot) {

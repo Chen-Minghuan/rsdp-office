@@ -50,6 +50,7 @@
 | [移除项目信息](tasks/WORKSPACE-001-remove-project-info.md) | 历史上传页精简、资料接口/表移除、设计数据保留与启动迁移 |
 | [项目创建与多楼层](tasks/WORKSPACE-003-project-floors.md) | 项目/需求/楼层规划、分层上传与工作区隔离、楼层树和需求备注 |
 | [五入口导航与项目总览](tasks/WORKSPACE-005-project-overview-navigation.md) | 工作台总览、固定封面、房间进度、图纸和兼容旧上传地址 |
+| [项目总览空间选择与批删](tasks/PROJECT-008-overview-space-batch-actions.md) | 整行/复选框选择、取消、原子批删与固定空间编辑入口 |
 | [项目总览固定参考图](tasks/PROJECT-006-fixed-project-reference-cover.md) | 项目级图片上传退役、前端固定封面、楼层参考图兼容与验证 |
 | [项目总览图纸卡片与放大预览](tasks/PROJECT-007-project-overview-drawing-cards.md) | 图纸横向卡片、占位图、图片放大预览与焦点归还、楼层参考图卡片模式 |
 | [项目阶段与工作台分类](tasks/WORKSPACE-006-project-status.md) | 阶段按方案确认派生、只读展示：设计中/交付中计数、筛选与进度列（人工修改已移除） |
@@ -95,6 +96,7 @@
 | [单位模块删除](tasks/LAYOUT-006-delete-modules.md) | 画布选中删除、快捷键/撤销、确认失效与目录独立删除 |
 | [家具多选与整组操作](tasks/LAYOUT-008-multi-furniture-selection.md) | Shift/Ctrl 点选、框选、组移/批删及边界与撤销校验 |
 | [空间编辑入房与方案回归](tasks/FLOW-009-room-editing-regressions.md) | 房间方案操作、重叠确认、底图摆位与切换反馈 |
+| [房间方案 Plan C](tasks/FLOW-010-plan-c.md) | 房间 Plan A/B/C 顺序创建、当前方案复制、三槽对比、确认锁定与旧数据兼容 |
 | [楼层树下切换空间](tasks/LAYOUT-009-design-space-switcher.md) | 楼层下空间列表/折叠、前后选择、排版状态、家具保留与单空间隔离 |
 | [自定义模块与逐件添加](tasks/LAYOUT-005-custom-and-manual-modules.md) | 本机自定义目录、尺寸/图例快照、逐件点击与旋转及不覆盖已有家具 |
 | [自动排版入口与结果反馈](tasks/LAYOUT-004-apply-auto-layout.md) | 恢复旧单排后直接自动多排、当前/预估件数与实际应用状态 |
@@ -123,8 +125,9 @@
 | [空间复核确认门禁与一键复核](tasks/FLOW-004-review-gate-and-batch-confirm.md) | 全部空间确认复核才能进入排版、一键复核批量确认、徽标统一 |
 | [空间复核提示规则](tasks/FLOW-002-advisory-space-review.md) | 已被 FLOW-004 取代；未知比例/无效轮廓拦截结论保留 |
 | [空间操作提示与工具退出](tasks/UI-001-nearby-notifications.md) | 画布操作结果、复核失败位置、提示生命周期和校准等工具退出 |
+| [空间核对与设计侧栏拖宽](tasks/UI-002-canvas-panel-resize.md) | 指针/键盘调宽、宽度边界、窄屏行为与几何不变性 |
 | [方案确认服务端购物车数量复核](tasks/FLOW-006-server-proposal-cart-validation.md) | 方案确认时服务端逐空间复核画布家具、购物车数量及选品关联 |
-| [产品方案和确认效果图](tasks/FLOW-007-product-scheme.md) | 商品组合、房间 Plan A/B、楼层确认与效果图快照 |
+| [产品方案和确认效果图](tasks/FLOW-007-product-scheme.md) | 商品组合、房间 Plan A/B/C、楼层确认与效果图快照 |
 | [产品选型入口路由与预览工具归位](tasks/FLOW-008-product-scheme-routing.md) | 统一进入产品选型、预览 footer、概念/正式效果图与 grid 工作区布局 |
 | [商品库底部选品栏](tasks/CAT-013-catalog-selection-tray.md) | 产品选型到商品详情的选品动线、槽位粒度与价格展示 |
 | [工装空间核对工作台](tasks/GEOM-003-space-review-workbench.md) | 原图贴合、毫米编辑、图层对照与进入排版前的复核门禁；本轮实现和模拟验证 |
@@ -159,7 +162,7 @@ pnpm dev --port 3001
 
 ## 页面与流程
 
-顶部导航为「项目工作台、产品库、空间设计、产品选型、项目清单」。工作台进入当前项目总览，可返回列表切换项目。创建项目后进入首层上传与识别。侧栏保留项目与楼层树、导入记录和按权限显示的账号操作，窄屏可折叠。
+顶部导航为「产品库、项目工作台、空间编辑、提案册、全案清单」，右侧为用户信息入口；顶栏不显示项目/楼层上下文、图纸文件名、空间模板入口或项目导航展开按钮。工作台进入当前项目总览，可返回列表切换项目。创建项目后进入首层上传与识别。侧栏保留项目与楼层树、导入记录和按权限显示的账号操作，窄屏可折叠。
 
 | 步骤 | 页面 | 路由 | 说明 |
 |---|---|---|---|
