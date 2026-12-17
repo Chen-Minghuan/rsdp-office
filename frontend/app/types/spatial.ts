@@ -143,10 +143,16 @@ export interface LayoutRegion {
   ellipseBoundsMm?: Array<[number, number]>
   /** 二维画布填充色（#RRGGBB）；缺省使用布置区绿色，不参与几何计算。 */
   color?: string
+  /** 二维填充不透明度（0–1）；缺省沿用主区 0.16、非主区 0.07。 */
+  fillOpacity?: number
   /** 二维画布边框色（#RRGGBB）；缺省回退填充色。 */
   borderColor?: string
+  /** 二维边框不透明度（0–1）；缺省 1。 */
+  borderOpacity?: number
   /** 普通状态边框线型；缺省虚线，选中时临时实线高亮但不改写本字段。 */
   borderStyle?: 'solid' | 'dashed'
+  /** 屏幕像素描边粗细（1–12）；不随画布缩放改变物理宽度。 */
+  borderWidth?: number
   /** 主布置区只用于高亮/聚焦展示，不影响其他区域或家具布局。 */
   isPrimary: boolean
   /** 显隐只影响是否渲染，不改变泡泡图几何。 */

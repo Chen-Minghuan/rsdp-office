@@ -106,6 +106,25 @@ try {
     }
     return -1
   }
+  /** 标准形状边线热区：验证双向 resize 光标并拖动，返回边索引。 */
+  async function dragAvailableRegionEdge(dx, dy) {
+    for (let index = 0; index < 4; index++) {
+      const handle = page.getByTestId('region-edge-' + index)
+      const box = await handle.boundingBox()
+      if (!box) continue
+      const cx = box.x + box.width / 2, cy = box.y + box.height / 2
+      const hit = await page.evaluate(([px, py]) => document.elementFromPoint(px, py)?.getAttribute('data-testid') || '', [cx, cy])
+      if (hit !== 'region-edge-' + index) continue
+      await page.mouse.move(cx, cy)
+      assert.match(await handle.evaluate(element => getComputedStyle(element).cursor), /resize/, '边线悬停显示双向调整光标')
+      await page.mouse.down()
+      await page.mouse.move(cx + dx, cy + dy, { steps: 6 })
+      await page.mouse.up()
+      await page.waitForTimeout(200)
+      return index
+    }
+    return -1
+  }
   /** 布置区多边形可能被家具覆盖：沿实际边中点（向质心内收）探测未被遮挡的屏幕点用于拖动（必须命中目标区域自身）。 */
   async function polygonFreePoint(locator, regionId) {
     const box = await locator.boundingBox()
@@ -243,9 +262,10 @@ try {
   assert.ok(region.wallOffsetsMm?.length === 4, '保存时刷新每条边距墙量测')
   await panel.getByTestId('region-primary-badge').waitFor()
 
-  // 泡泡图快捷栏打开现有家具目录，点击泡泡图空白处新增家具，随后撤销以保持后续夹具。
+  // 移除泡泡图加号后，仍从独立“手动布局”主入口打开家具目录并正常添加家具。
   const beforeModuleIds = (await stored()).objects.filter(item => item.kind === 'furniture').map(item => item.id)
-  await page.getByTestId('region-add-furniture').click()
+  assert.equal(await page.getByTestId('region-add-furniture').count(), 0, '泡泡图快捷栏不再显示添加家具加号')
+  await page.getByTestId('tab-product-selection').click()
   await page.getByTestId('unit-module-catalog').waitFor()
   assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true', '快捷栏应打开手动布局家具目录')
   const meetingCatalog = page.locator('[data-catalog-category="座椅"]')
@@ -290,7 +310,9 @@ try {
 
   // 2. 多边形布置区：逐点绘制 + Enter 结束
   await page.getByTestId('toolbar-regions').click()
+  assert.equal(await page.getByTestId('region-tool-poly').locator('path').getAttribute('d'), 'M2 16H6V4H12V11H18', '多边形创建入口使用阶梯折线图标')
   await page.getByTestId('region-tool-poly').click()
+  assert.equal(await page.getByTestId('office-design-canvas').evaluate(element => getComputedStyle(element).cursor), 'pointer', '顶部逐点绘制同样显示手指光标')
   await clickOnZone(0.68, 0.55)
   await page.getByTestId('sketch-preview').waitFor()
   await clickOnZone(0.88, 0.55)
@@ -303,6 +325,27 @@ try {
   assert.equal(second.polygonMm.length, 4)
   assert.equal(second.shape, 'polygon', '四点矩形轮廓仍保留多边形工具语义')
   assert.equal(second.name, '泡泡图 2')
+
+  // 多边形原地切换圆角矩形：保留 regionId、不新增区域、不启动另一处逐点绘制；撤销恢复原多边形。
+  await page.getByTestId('region-shape-trigger').waitFor()
+  await page.getByTestId('region-shape-trigger').click()
+  const shapeOptions = page.getByTestId('region-shape-panel').locator('button')
+  assert.equal(await shapeOptions.count(), 4)
+  assert.ok((await shapeOptions.allInnerTexts()).every(text => text.trim() === ''), '形状弹层只显示图标，不显示文字')
+  assert.deepEqual(await shapeOptions.evaluateAll(elements => elements.map(element => element.getAttribute('aria-label'))), ['矩形', '圆角矩形', '圆形', '多边形'], '纯图标仍保留可访问名称')
+  assert.equal(await page.getByTestId('region-shape-polygon').locator('path').getAttribute('d'), 'M2 16H6V4H12V11H18', '形状弹层多边形使用同一阶梯折线图标')
+  assert.equal(await page.getByTestId('region-shape-polygon').getAttribute('aria-pressed'), 'true', '当前多边形在形状菜单中选中')
+  await page.screenshot({ path: outDir + '/02-shape-switch-icons.png', fullPage: true })
+  await page.getByTestId('region-shape-roundedRect').click()
+  assert.equal((await regions()).length, 2, '多边形换形状不新增泡泡图')
+  const polygonToRounded = (await regions()).find(item => item.regionId === second.regionId)
+  assert.equal(polygonToRounded.shape, 'roundedRect')
+  assert.equal(polygonToRounded.polygonMm.length, 36)
+  assert.equal(await regionPolygon(second.regionId).getAttribute('data-shape'), 'roundedRect', '旧多边形已被当前形状替换')
+  assert.equal(await page.getByTestId('sketch-preview').count(), 0, '换形状不启动另一处多边形绘制')
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  assert.equal((await regions()).find(item => item.regionId === second.regionId).shape, 'polygon', '撤销原地恢复多边形')
+  assert.equal((await regions()).length, 2)
 
   // 2b. 圆角矩形与正圆创建；Enter/Delete 删除，Esc 后恢复保存的虚线
   await page.getByTestId('toolbar-regions').click()
@@ -407,19 +450,33 @@ try {
   const confirmedBeforeColor = (await stored()).objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.layoutConfirmed])
   await page.getByTestId('region-color-trigger').click()
   await page.getByTestId('region-color-palette').waitFor()
-  await page.locator('[data-testid="region-color-option"][data-color="#DC2626"]').click()
-  assert.equal((await regions())[0].color, '#DC2626')
+  const expectedColors = ['#000000', '#FFFFFF', '#FF0000', '#FF7F00', '#FFFF00', '#008000', '#00FFFF', '#0000FF', '#800080']
+  assert.deepEqual(await page.locator('[data-testid="region-color-option"]').evaluateAll(elements => elements.map(element => element.getAttribute('data-color'))), expectedColors, '填充色板只保留黑白与彩虹七色')
+  assert.equal(await page.getByRole('button', { name: '自定义填充颜色', exact: true }).count(), 0, '填充不提供自定义颜色')
+  assert.equal(await page.locator('input[aria-label="自定义填充颜色"]').count(), 0, '填充自定义取色器已移除')
+  await page.locator('[data-testid="region-color-option"][data-color="#FF0000"]').click()
+  assert.equal((await regions())[0].color, '#FF0000')
   assert.deepEqual((await regions())[0].polygonMm, resizedRegion.polygonMm, '颜色修改不改变几何')
   assert.deepEqual((await stored()).objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.layoutConfirmed]), confirmedBeforeColor, '颜色修改不清除排版确认')
-  assert.equal(await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id="' + resizedRegion.regionId + '"]').getAttribute('fill'), '#DC2626')
-  assert.equal(await page.getByTestId('region-current-color').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(220, 38, 38)', '大色块显示当前颜色')
+  assert.equal(await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id="' + resizedRegion.regionId + '"]').getAttribute('fill'), '#FF0000')
+  assert.equal(await page.getByTestId('region-current-color').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 0, 0)', '大色块显示当前颜色')
+  await page.getByLabel('填充不透明度', { exact: true }).waitFor()
+  const fillOpacity = page.getByTestId('region-fill-opacity')
+  assert.equal(await fillOpacity.inputValue(), '7', '当前非主区缺省填充透明度 7%')
+  await fillOpacity.evaluate(element => { element.value = '32'; element.dispatchEvent(new Event('input', { bubbles: true })); element.dispatchEvent(new Event('change', { bubbles: true })) })
+  assert.equal((await regions())[0].fillOpacity, 0.32)
+  assert.equal(await regionPolygon(resizedRegion.regionId).getAttribute('fill-opacity'), '0.32')
+  assert.deepEqual((await regions())[0].polygonMm, resizedRegion.polygonMm, '透明度修改不改变几何')
+  assert.deepEqual((await stored()).objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.layoutConfirmed]), confirmedBeforeColor, '透明度修改不清除排版确认')
   await page.keyboard.press('Escape')
   assert.equal(await page.getByTestId('region-color-palette').count(), 0, 'Escape 只关闭色板')
   await regionToolbar.waitFor()
   await page.getByRole('button', { name: '撤销', exact: true }).click()
-  assert.equal((await regions())[0].color, undefined, '撤销恢复默认颜色')
+  assert.equal((await regions())[0].fillOpacity, undefined, '第一次撤销只回退透明度')
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  assert.equal((await regions())[0].color, undefined, '再次撤销恢复默认颜色')
   await page.getByTestId('region-color-trigger').click()
-  await page.locator('[data-testid="region-color-option"][data-color="#DC2626"]').click()
+  await page.locator('[data-testid="region-color-option"][data-color="#FF0000"]').click()
   await page.keyboard.press('Escape')
 
   // 6c2. 边框颜色/线型独立于填充，弹层互斥；选中实线只是临时高亮
@@ -427,18 +484,31 @@ try {
   await page.getByTestId('region-border-trigger').click()
   assert.equal(await page.getByTestId('region-color-palette').count(), 0, '打开边框面板时关闭填充色板')
   await page.getByTestId('region-border-panel').waitFor()
-  await page.locator('[data-testid="region-border-color-option"][data-color="#2563EB"]').click()
+  assert.deepEqual(await page.locator('[data-testid="region-border-color-option"]').evaluateAll(elements => elements.map(element => element.getAttribute('data-color'))), expectedColors, '边框色板只保留黑白与彩虹七色')
+  assert.equal(await page.locator('input[aria-label="自定义边框颜色"]').count(), 0, '边框自定义取色器已移除')
+  await page.locator('[data-testid="region-border-color-option"][data-color="#0000FF"]').click()
+  await page.getByLabel('线条不透明度', { exact: true }).waitFor()
   await page.getByTestId('region-border-style-solid').click()
   let bordered = (await regions())[0]
-  assert.equal(bordered.color, '#DC2626')
-  assert.equal(bordered.borderColor, '#2563EB')
+  assert.equal(bordered.color, '#FF0000')
+  assert.equal(bordered.borderColor, '#0000FF')
   assert.equal(bordered.borderStyle, 'solid')
+  const borderWidth = page.getByTestId('region-border-width')
+  await borderWidth.evaluate(element => { element.value = '6'; element.dispatchEvent(new Event('input', { bubbles: true })); element.dispatchEvent(new Event('change', { bubbles: true })) })
+  const borderOpacity = page.getByTestId('region-border-opacity')
+  await borderOpacity.evaluate(element => { element.value = '85'; element.dispatchEvent(new Event('input', { bubbles: true })); element.dispatchEvent(new Event('change', { bubbles: true })) })
+  bordered = (await regions())[0]
+  assert.equal(bordered.borderWidth, 6)
+  assert.equal(bordered.borderOpacity, 0.85)
+  assert.equal(await regionPolygon(resizedRegion.regionId).getAttribute('data-border-width'), '6')
+  assert.equal(await regionPolygon(resizedRegion.regionId).getAttribute('stroke-opacity'), '0.85')
+  assert.equal(bordered.fillOpacity, undefined, '描边透明度与填充透明度独立')
   assert.deepEqual(bordered.polygonMm, resizedRegion.polygonMm, '边框修改不改变几何')
   assert.deepEqual((await stored()).objects.filter(item => item.kind === 'furniture').map(item => [item.id, item.layoutConfirmed]), confirmedBeforeColor, '边框修改不清除排版确认')
   await page.keyboard.press('Escape')
   await regionToolbar.waitFor()
   await page.mouse.click(regionCanvasBlank.x, regionCanvasBlank.y)
-  assert.equal(await regionPolygon(resizedRegion.regionId).getAttribute('stroke'), '#2563EB')
+  assert.equal(await regionPolygon(resizedRegion.regionId).getAttribute('stroke'), '#0000FF')
   assert.equal(await regionPolygon(resizedRegion.regionId).getAttribute('stroke-dasharray'), null, '普通状态按保存的实线显示')
   await selectRegion(resizedRegion.regionId)
   await page.getByTestId('region-border-trigger').click()
@@ -456,8 +526,8 @@ try {
   assert.equal(roundedRegion.shape, 'roundedRect')
   assert.equal(roundedRegion.polygonMm.length, 36)
   assert.deepEqual(roundedRegion.boundsMm, resizedRegion.polygonMm, '圆角矩形沿用矩形控制框')
-  assert.equal(roundedRegion.color, '#DC2626')
-  assert.equal(roundedRegion.borderColor, '#2563EB')
+  assert.equal(roundedRegion.color, '#FF0000')
+  assert.equal(roundedRegion.borderColor, '#0000FF')
   assert.equal(roundedRegion.wallOffsetsMm, undefined, '圆角不保存采样弦量测')
   assert.equal(await page.getByTestId('region-vertex-3').count(), 1)
   assert.equal(await page.getByTestId('region-vertex-4').count(), 0, '圆角矩形只显示四个控制手柄')
@@ -469,6 +539,12 @@ try {
   const roundedAnchorIndex = (roundedVertexIndex + 2) % 4
   assert.deepEqual(resizedRounded.boundsMm[roundedAnchorIndex], roundedRegion.boundsMm[roundedAnchorIndex], '圆角缩放固定对角')
   assert.equal(resizedRounded.polygonMm.length, 36, '圆角缩放后重新采样')
+  const roundedEdgeIndex = await dragAvailableRegionEdge(12, 9)
+  assert.ok(roundedEdgeIndex >= 0, '圆角矩形边线可拖拽并显示 resize 光标')
+  const edgeResizedRounded = (await regions())[0]
+  assert.deepEqual(edgeResizedRounded.boundsMm[(roundedEdgeIndex + 2) % 4], resizedRounded.boundsMm[(roundedEdgeIndex + 2) % 4], '拖边固定对边角')
+  assert.deepEqual(edgeResizedRounded.boundsMm[(roundedEdgeIndex + 3) % 4], resizedRounded.boundsMm[(roundedEdgeIndex + 3) % 4], '拖边固定另一对边角')
+  assert.notDeepEqual(edgeResizedRounded.polygonMm, resizedRounded.polygonMm, '拖边重建实际圆角轮廓')
 
   await page.getByTestId('region-shape-trigger').click()
   await page.getByTestId('region-shape-circle').click()
@@ -482,6 +558,12 @@ try {
   const resizedCircle = (await regions())[0]
   assert.deepEqual(resizedCircle.boundsMm[(circleVertexIndex + 2) % 4], circleRegion.boundsMm[(circleVertexIndex + 2) % 4], '正圆缩放固定对角')
   assert.ok(Math.abs(circleSide(resizedCircle.boundsMm[0], resizedCircle.boundsMm[1]) - circleSide(resizedCircle.boundsMm[1], resizedCircle.boundsMm[2])) < 0.01, '拖角后仍为正圆')
+  const circleEdgeIndex = await dragAvailableRegionEdge(8, 8)
+  assert.ok(circleEdgeIndex >= 0, '正圆边线可拖拽')
+  const edgeResizedCircle = (await regions())[0]
+  assert.ok(Math.abs(circleSide(edgeResizedCircle.boundsMm[0], edgeResizedCircle.boundsMm[1]) - circleSide(edgeResizedCircle.boundsMm[1], edgeResizedCircle.boundsMm[2])) < 0.01, '拖边后仍为正圆')
+  const circleCenter = region => region.boundsMm[0].map((value, index) => (value + region.boundsMm[2][index]) / 2)
+  assert.deepEqual(circleCenter(edgeResizedCircle), circleCenter(resizedCircle), '正圆拖边圆心不动')
 
   // 7. 整体移动：探测未被家具遮挡的边界点后拖动
   const regionId0 = (await regions())[0].regionId
@@ -504,8 +586,36 @@ try {
   assert.equal(restoredRectangle.shape, 'rect')
   assert.deepEqual(restoredRectangle.polygonMm, movedCircle.boundsMm, '切回矩形精确恢复移动缩放后的控制框')
   assert.equal(restoredRectangle.ellipseBoundsMm, undefined)
-  assert.equal(restoredRectangle.color, '#DC2626', '切换形状保留填充色')
-  assert.equal(restoredRectangle.borderColor, '#2563EB', '切换形状保留边框色')
+  assert.equal(restoredRectangle.color, '#FF0000', '切换形状保留填充色')
+  assert.equal(restoredRectangle.borderColor, '#0000FF', '切换形状保留边框色')
+
+  // 标准形状选择多边形：立即隐藏旧图并进入当前 regionId 的逐点替换绘制；Esc 恢复，完成后才替换。
+  await page.getByTestId('region-shape-trigger').click()
+  await page.getByTestId('region-shape-polygon').click()
+  assert.equal((await regions()).find(item => item.regionId === restoredRectangle.regionId).shape, 'rect', '重绘期间不改已保存形状')
+  assert.equal(await regionPolygon(restoredRectangle.regionId).count(), 0, '进入多边形重绘后旧图立即隐藏')
+  assert.equal(await page.getByTestId('office-design-canvas').evaluate(element => getComputedStyle(element).cursor), 'pointer', '多边形重绘显示手指光标')
+  await clickOnZone(0.75, 0.65)
+  await page.getByTestId('sketch-preview').waitFor()
+  await page.keyboard.press('Escape')
+  assert.equal(await regionPolygon(restoredRectangle.regionId).getAttribute('data-shape'), 'rect', 'Esc 取消重绘并恢复旧图')
+  assert.deepEqual((await regions()).find(item => item.regionId === restoredRectangle.regionId).polygonMm, restoredRectangle.polygonMm)
+  assert.equal(await page.getByTestId('sketch-preview').count(), 0)
+  await page.getByTestId('region-shape-trigger').waitFor()
+  await page.getByTestId('region-shape-trigger').click()
+  await page.getByTestId('region-shape-polygon').click()
+  for (const [x, y] of [[0.34, 0.17], [0.58, 0.17], [0.58, 0.47], [0.34, 0.47]]) await clickOnZone(x, y)
+  await page.keyboard.press('Enter')
+  const standardToPolygon = (await regions()).find(item => item.regionId === restoredRectangle.regionId)
+  assert.equal(standardToPolygon.shape, 'polygon')
+  assert.equal(standardToPolygon.polygonMm.length, 4)
+  assert.equal(standardToPolygon.boundsMm, undefined)
+  assert.equal((await regions()).length, 3, '重绘替换不新增泡泡图')
+  assert.equal(await regionPolygon(restoredRectangle.regionId).getAttribute('data-shape'), 'polygon')
+  assert.equal(await page.getByTestId('sketch-preview').count(), 0)
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  assert.equal((await regions()).find(item => item.regionId === restoredRectangle.regionId).shape, 'rect', '撤销恢复重绘前标准形状')
+  assert.equal((await regions()).length, 3)
 
   // 7b. 多边形工具即使画出四点矩形，拖动时仍只修改被拖顶点
   await selectRegion(second.regionId)
@@ -542,10 +652,11 @@ try {
   assert.equal((await regions()).length, 3, '撤销恢复 Enter 删除')
   await selectRegion(second.regionId)
   await page.getByTestId('region-toolbar').waitFor()
-  assert.equal(await page.getByTestId('region-shape-trigger').count(), 0, '多边形不按包围盒静默切换标准形状')
+  await page.getByTestId('region-shape-trigger').waitFor()
+  assert.equal(await page.getByTestId('region-shape-trigger').count(), 1, '多边形也可显式切换形状')
   await page.getByTestId('region-border-trigger').click()
-  await page.locator('[data-testid="region-border-color-option"][data-color="#F97316"]').click()
-  assert.equal((await regions()).find(item => item.regionId === second.regionId).borderColor, '#F97316', '多边形可独立修改边框色')
+  await page.locator('[data-testid="region-border-color-option"][data-color="#FF7F00"]').click()
+  assert.equal((await regions()).find(item => item.regionId === second.regionId).borderColor, '#FF7F00', '多边形可独立修改边框色')
   await page.keyboard.press('Escape')
 
   // 10. GEOM-018 电源点位：复用电箱的占地矩形拖绘（选空闲位置避免落点被家具/布置区拦截），拖角点调大小，名称标注可见
@@ -662,8 +773,8 @@ try {
   await page.getByTestId('region-shape-roundedRect').click()
   const persistedRounded = (await regions()).find(item => item.regionId === restoredRectangle.regionId)
   assert.equal(persistedRounded.shape, 'roundedRect')
-  assert.equal(persistedRounded.color, '#DC2626')
-  assert.equal(persistedRounded.borderColor, '#2563EB')
+  assert.equal(persistedRounded.color, '#FF0000')
+  assert.equal(persistedRounded.borderColor, '#0000FF')
   await page.getByTestId('region-color-trigger').click()
   await page.getByTestId('region-color-palette').waitFor()
   await page.screenshot({ path: outDir + '/01-layout-regions-facilities.png', fullPage: true })
@@ -678,7 +789,7 @@ try {
   await page.getByTestId('region-toolbar').waitFor()
   assert.equal(await page.locator('svg[data-testid="layout-regions"] polygon[data-region-id="' + persistedRounded.regionId + '"]').getAttribute('data-shape'), 'roundedRect')
   await page.getByTestId('region-color-trigger').click()
-  assert.equal(await page.getByTestId('region-current-color').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(220, 38, 38)', '刷新后大色块仍显示持久化颜色')
+  assert.equal(await page.getByTestId('region-current-color').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 0, 0)', '刷新后大色块仍显示持久化颜色')
   await page.keyboard.press('Escape')
   // 17. PR #41 评审：旧版单点点位经读取流程迁移——加载即可编辑、保存并刷新保留
   const revisionBeforeLegacyLoad = (await stored()).canvasRevision
@@ -735,7 +846,11 @@ try {
   assert.equal((await stored()).canvasRevision, legacyRegionRevision, '旧区域加载不增加画布修订')
   await selectRegion('LEGACY-REGION')
   await page.getByTestId('region-toolbar').waitFor()
-  assert.equal(await page.getByTestId('region-shape-trigger').count(), 0, '无 shape 旧区域不提供标准形状切换')
+  await page.getByTestId('region-shape-trigger').waitFor()
+  await page.getByTestId('region-shape-trigger').click()
+  assert.equal((await regions()).find(item => item.regionId === 'LEGACY-REGION').shape, undefined, '旧区域仅打开形状菜单不迁移')
+  assert.equal((await stored()).canvasRevision, legacyRegionRevision, '打开旧区域形状菜单不增加修订')
+  await page.keyboard.press('Escape')
   assert.equal(await page.getByTestId('region-border-trigger').count(), 1, '无 shape 旧区域仍可使用边框工具')
   const legacyVertexIndex = await dragAvailableRegionVertex(legacyRegionBefore.polygonMm.length, 11, 7)
   assert.ok(legacyVertexIndex >= 0, '应能找到旧区域可拖顶点')
@@ -780,13 +895,17 @@ try {
     await selectRegion('LEGACY-ELLIPSE')
     const canvasBox = await page.getByTestId('office-design-canvas').boundingBox()
     assert.ok(canvasBox)
-    for (const [trigger, panelId] of [['region-shape-trigger', 'region-shape-panel'], ['region-border-trigger', 'region-border-panel']]) {
+    for (const [trigger, panelId] of [['region-shape-trigger', 'region-shape-panel'], ['region-color-trigger', 'region-color-palette'], ['region-border-trigger', 'region-border-panel']]) {
       await page.getByTestId(trigger).click()
       const floating = page.getByTestId(panelId)
       await floating.waitFor()
       const box = await floating.boundingBox()
-      assert.ok(box && box.x >= canvasBox.x - 1 && box.x + box.width <= canvasBox.x + canvasBox.width + 1, `${width}px 下 ${panelId} 水平不得被画布裁切`)
-      assert.ok(box && box.y >= canvasBox.y - 1 && box.y + box.height <= canvasBox.y + canvasBox.height + 1, `${width}px 下 ${panelId} 垂直不得被画布裁切`)
+      assert.ok(box && box.x >= canvasBox.x - 1 && box.x + box.width <= canvasBox.x + canvasBox.width + 1, `${width}px 下 ${panelId} 水平不得被画布裁切：${JSON.stringify({ box, canvasBox })}`)
+      assert.ok(box && box.y >= canvasBox.y - 1 && box.y + box.height <= canvasBox.y + canvasBox.height + 1, `${width}px 下 ${panelId} 垂直不得被画布裁切：${JSON.stringify({ box, canvasBox })}`)
+      const lastControl = floating.locator('button, input').last()
+      await lastControl.scrollIntoViewIfNeeded()
+      const controlBox = await lastControl.boundingBox()
+      assert.ok(controlBox && box && controlBox.y >= box.y - 1 && controlBox.y + controlBox.height <= box.y + box.height + 1, `${width}px 下 ${panelId} 最后一个控件应可见或可滚动到达`)
       await page.keyboard.press('Escape')
     }
   }

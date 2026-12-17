@@ -488,7 +488,6 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
           :updating-scheme="schemeBusy" :read-only="canvasReadOnly" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"
           @product-match-cancel="cancelProductMatch" @pan-change="temporaryPanning = $event" @drag-change="boardDragging = $event" @viewport="onCanvasViewport"
-          @add-furniture="workflowRef?.openManualLayout()"
           @edit-furniture="onEditFurniture"
           @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)"
           @edit-reference-size="openReferenceSizeDialog" />

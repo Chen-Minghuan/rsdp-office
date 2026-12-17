@@ -309,7 +309,7 @@ const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
         <svg viewBox="0 0 20 20" class="h-4 w-4 flex-none" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10" cy="10" r="6" /></svg>圆形
       </button>
       <button class="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-accent-tint" data-testid="region-tool-poly" @click="startRegionTool('poly')">
-        <svg viewBox="0 0 20 20" class="h-4 w-4 flex-none" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 15 7 5l6 2 4 8Z" /></svg>多边形逐点绘制
+        <svg viewBox="0 0 20 20" class="h-4 w-4 flex-none" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 16H6V4H12V11H18" stroke-linecap="round" stroke-linejoin="round" /></svg>多边形逐点绘制
       </button>
       <p class="px-2 pt-1 text-[9px] leading-relaxed text-muted">标准形状拖出范围，圆形始终为正圆。多边形逐点绘制，Enter 或双击结束，Esc 取消。列表与开关在画布左下角面板。</p>
     </div>

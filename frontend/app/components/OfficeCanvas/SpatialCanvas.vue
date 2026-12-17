@@ -78,13 +78,38 @@ const spaceStroke = (space: SpatialSpace) => {
   if (isProblemSpace(space.spaceId)) return props.selectedSpaceId === space.spaceId ? SPACE_ERROR_COLOR.selectedStroke : SPACE_ERROR_COLOR.stroke
   return spaceCategoryColor(space.category).stroke
 }
-const spaceStrokeWidth = (space: SpatialSpace) => props.selectedSpaceId === space.spaceId ? 2.5 : isProblemSpace(space.spaceId) ? 2 : 1.5
+const spaceStrokeWidth = (space: SpatialSpace) => props.selectedSpaceId === space.spaceId ? 3.5 : isProblemSpace(space.spaceId) ? 2 : 1.5
 const spaceStrokeDasharray = (space: SpatialSpace) => {
   if (isProblemSpace(space.spaceId) || props.selectedSpaceId === space.spaceId || space.confirmation?.status === 'CONFIRMED') return undefined
   return '5 4'
 }
 // Keep the active contour editor above every room fill so overlapping rooms cannot steal its handles.
 const editingSpace = computed(() => selected.value && props.showOutline && !props.pointerInSourceCoordinates && props.tool === 'edit' ? selected.value : null)
+const hoveredVertex = ref<{ spaceId: string; vertexId: string } | null>(null)
+const vertexTooltip = computed(() => {
+  const hovered = hoveredVertex.value
+  const space = editingSpace.value
+  if (!hovered || !space || hovered.spaceId !== space.spaceId || props.interactionActive) return null
+  const index = space.designGeometry.outerVertexIds.indexOf(hovered.vertexId)
+  const point = space.designGeometry.outer[index]
+  if (!point) return null
+  const screen = pointToSvg({ x: point[0], y: point[1] })
+  const width = 220, height = 48
+  const viewportWidth = svgRef.value?.clientWidth || screen.x + width + 22
+  const viewportHeight = svgRef.value?.clientHeight || screen.y + height + 22
+  return {
+    x: Math.max(8, Math.min(screen.x + 14, Math.max(8, viewportWidth - width - 8))),
+    y: Math.max(8, Math.min(screen.y + 14, Math.max(8, viewportHeight - height - 8))),
+    width,
+    height,
+  }
+})
+function showVertexTooltip(spaceId: string, vertexId: string) {
+  hoveredVertex.value = { spaceId, vertexId }
+}
+function hideVertexTooltip(spaceId: string, vertexId: string) {
+  if (hoveredVertex.value?.spaceId === spaceId && hoveredVertex.value.vertexId === vertexId) hoveredVertex.value = null
+}
 const selectedObstacle = computed(() => props.scene?.obstacles.find(obstacle => obstacle.obstacleId === props.selectedObstacleId))
 const obstacleHandles = computed(() => {
   const obstacle = selectedObstacle.value
@@ -164,10 +189,22 @@ function edgeTransform(space: SpatialSpace, index: number) {
   return 'translate(' + point.x + ',' + point.y + ')'
 }
 function vertexCursor(space: SpatialSpace, index: number) {
-  if (!props.scaleModifierActive || !space.rectangleFrame || space.designGeometry.outer.length !== 4) return 'move'
-  const point = space.designGeometry.outer[index]!
-  const anchor = space.designGeometry.outer[(index + 2) % 4]!
-  const a = pointToSvg({ x: anchor[0], y: anchor[1] }), b = pointToSvg({ x: point[0], y: point[1] })
+  if (!props.scaleModifierActive) return 'move'
+  const ring = space.designGeometry.outer
+  const point = ring[index]
+  if (!point) return 'move'
+  const b = pointToSvg({ x: point[0], y: point[1] })
+  let a: { x: number; y: number }
+  if (space.rectangleFrame && ring.length === 4) {
+    const anchor = ring[(index + 2) % 4]!
+    a = pointToSvg({ x: anchor[0], y: anchor[1] })
+  } else {
+    const corners = ring.map(([x, y]) => pointToSvg({ x, y }))
+    a = {
+      x: (Math.min(...corners.map(corner => corner.x)) + Math.max(...corners.map(corner => corner.x))) / 2,
+      y: (Math.min(...corners.map(corner => corner.y)) + Math.max(...corners.map(corner => corner.y))) / 2,
+    }
+  }
   return (b.x - a.x) * (b.y - a.y) >= 0 ? 'nwse-resize' : 'nesw-resize'
 }
 function ringPath(ring: Array<[number, number]>) {
@@ -205,6 +242,7 @@ function onPointerDown(event: PointerEvent) {
   const temporaryPan = props.tool !== 'pan' && (event.button === 1 || spacePan)
   if (spacePan) event.stopPropagation()
   event.preventDefault()
+  hoveredVertex.value = null
   if (event.pointerType === 'mouse') svgRef.value.focus({ preventScroll: true })
   svgRef.value.setPointerCapture(event.pointerId)
   const screen = screenPoint(event)
@@ -362,9 +400,9 @@ onBeforeUnmount(() => {
           :data-obstacle-id="selectedObstacle.obstacleId" :data-obstacle-handle="handle.handle" fill="#fff" :stroke="obstacleColor(selectedObstacle.kind)" stroke-width="2" class="cursor-move"><title>{{ selectedObstacle.kind === 'DOOR_CLEARANCE' ? '拖动调整门洞半径' : '拖动调整障碍尺寸' }}</title></rect>
       </g>
       <g v-if="selectionFrame && selected" :data-space-id="selected.spaceId" data-layer="selection-frame">
-        <rect :x="selectionFrame.x" :y="selectionFrame.y" :width="selectionFrame.width" :height="selectionFrame.height" fill="none" :stroke="isProblemSpace(selected.spaceId) ? SPACE_ERROR_COLOR.stroke : 'var(--color-accent)'" stroke-width="1" stroke-dasharray="4 3" pointer-events="none" />
+        <rect :x="selectionFrame.x" :y="selectionFrame.y" :width="selectionFrame.width" :height="selectionFrame.height" fill="none" stroke="transparent" stroke-width="1" pointer-events="none" />
         <rect v-for="[name, x, y, cursor] in selectionFrame.handles" :key="name" :x="x - 5" :y="y - 5" width="10" height="10" rx="1"
-          :data-resize-handle="name" :style="{ cursor }" fill="white" :stroke="isProblemSpace(selected.spaceId) ? SPACE_ERROR_COLOR.stroke : 'var(--color-accent)'" stroke-width="1.8"><title>拖动缩放空间</title></rect>
+          :data-resize-handle="name" :style="{ cursor }" fill="transparent" stroke="transparent" stroke-width="1.8"><title>拖动缩放空间</title></rect>
       </g>
       <g v-if="contourOriginalPath" data-layer="contour-scale-original" data-testid="contour-scale-original" pointer-events="none">
         <path :d="contourOriginalPath" fill="none" stroke="#8d8a80" stroke-width="1.5" stroke-dasharray="5 4" />
@@ -405,12 +443,21 @@ onBeforeUnmount(() => {
         <rect v-for="(point, index) in editingSpace.designGeometry.outer" :key="editingSpace.designGeometry.outerVertexIds[index]"
           :x="pointToSvg({ x: point[0], y: point[1] }).x - 4" :y="pointToSvg({ x: point[0], y: point[1] }).y - 4" width="8" height="8"
           :data-vertex-id="editingSpace.designGeometry.outerVertexIds[index]"
-          :data-scale-corner="scaleModifierActive && editingSpace.rectangleFrame ? 'true' : undefined"
-          :fill="selectedVertexId === editingSpace.designGeometry.outerVertexIds[index] || (scaleModifierActive && editingSpace.rectangleFrame) ? 'var(--color-accent)' : '#fff'"
-          :fill-opacity="scaleModifierActive && editingSpace.rectangleFrame && selectedVertexId !== editingSpace.designGeometry.outerVertexIds[index] ? 0.35 : 1"
-          stroke="var(--color-accent)" stroke-width="1.8" :style="{ cursor: vertexCursor(editingSpace, index) }">
-          <title>拖动：微调顶点位置&#10;Ctrl + 拖动：等比缩放</title>
-        </rect>
+          :data-scale-corner="scaleModifierActive ? 'true' : undefined"
+          :fill="selectedVertexId === editingSpace.designGeometry.outerVertexIds[index] || scaleModifierActive ? 'var(--color-accent)' : '#fff'"
+          :fill-opacity="scaleModifierActive && selectedVertexId !== editingSpace.designGeometry.outerVertexIds[index] ? 0.35 : 1"
+          stroke="var(--color-accent)" stroke-width="1.8" :style="{ cursor: vertexCursor(editingSpace, index) }"
+          aria-label="拖动：微调顶点位置；Ctrl / Command + 拖动：等比缩放"
+          @pointerenter="showVertexTooltip(editingSpace.spaceId, editingSpace.designGeometry.outerVertexIds[index]!)"
+          @pointerleave="hideVertexTooltip(editingSpace.spaceId, editingSpace.designGeometry.outerVertexIds[index]!)" />
+      </g>
+      <g v-if="vertexTooltip" data-testid="contour-vertex-tooltip" pointer-events="none"
+        :transform="`translate(${vertexTooltip.x},${vertexTooltip.y})`">
+        <rect :width="vertexTooltip.width" :height="vertexTooltip.height" rx="6" fill="#252b27" fill-opacity="0.94" />
+        <text x="12" y="19" fill="#fff" font-size="12">
+          <tspan x="12">拖动：微调顶点位置</tspan>
+          <tspan x="12" dy="18">Ctrl / ⌘ + 拖动：等比缩放</tspan>
+        </text>
       </g>
       <g v-if="pointerInSourceCoordinates && calibrationPoints?.length">
         <circle v-for="(point, index) in calibrationPoints" :key="index" :cx="pointToSvg(point).x" :cy="pointToSvg(point).y" r="5" fill="#b18452" stroke="#fff" stroke-width="2" />

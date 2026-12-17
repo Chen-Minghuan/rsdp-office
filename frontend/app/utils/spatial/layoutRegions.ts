@@ -42,6 +42,26 @@ export function layoutRegionBorderStyle(region: LayoutRegion): 'solid' | 'dashed
   return region.borderStyle === 'solid' ? 'solid' : 'dashed'
 }
 
+export function normalizeLayoutRegionOpacity(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : undefined
+}
+
+export function normalizeLayoutRegionBorderWidth(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(1, Math.min(12, Math.round(value))) : undefined
+}
+
+export function layoutRegionFillOpacity(region: LayoutRegion): number {
+  return normalizeLayoutRegionOpacity(region.fillOpacity) ?? (region.isPrimary ? 0.16 : 0.07)
+}
+
+export function layoutRegionBorderOpacity(region: LayoutRegion): number {
+  return normalizeLayoutRegionOpacity(region.borderOpacity) ?? 1
+}
+
+export function layoutRegionBorderWidth(region: LayoutRegion): number {
+  return normalizeLayoutRegionBorderWidth(region.borderWidth) ?? 2
+}
+
 interface RectangleFrame {
   anchor: Point
   nextIndex: number
@@ -352,8 +372,11 @@ export function sanitizeLayoutRegions(spaceId: string, raw: unknown): LayoutRegi
       boundsMm: shape === 'rect' || shape === 'roundedRect' || shape === 'circle' ? boundsMm : undefined,
       ellipseBoundsMm: shape === 'ellipse' ? ellipseBoundsMm : undefined,
       color: normalizeLayoutRegionColor(candidate.color),
+      fillOpacity: normalizeLayoutRegionOpacity(candidate.fillOpacity),
       borderColor: normalizeLayoutRegionColor(candidate.borderColor),
+      borderOpacity: normalizeLayoutRegionOpacity(candidate.borderOpacity),
       borderStyle: candidate.borderStyle === 'solid' ? 'solid' : candidate.borderStyle === 'dashed' ? 'dashed' : undefined,
+      borderWidth: normalizeLayoutRegionBorderWidth(candidate.borderWidth),
       isPrimary: candidate.isPrimary === true,
       visible: candidate.visible !== false,
       enabled: candidate.enabled !== false,
@@ -436,9 +459,32 @@ export function resizeLayoutRegionRect(region: LayoutRegion, vertexIndex: number
   return polygonMm ? { ...region, polygonMm, wallOffsetsMm: undefined } : null
 }
 
-/** 标准形状切换：共用四点控制框；切换圆形时先以短边构造正方形，不处理自由多边形。 */
+/** 自由多边形显式转标准形状时，以实际轮廓的轴对齐包围盒构造四点控制框。 */
+function freePolygonBounds(region: LayoutRegion): Ring | null {
+  const ring = region.polygonMm
+  if (ring.length < 3 || ring.some(point => !Number.isFinite(point[0]) || !Number.isFinite(point[1])) || ringProblem(ring)) return null
+  const xs = ring.map(point => point[0]), ys = ring.map(point => point[1])
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys)
+  if (!(maxX > minX) || !(maxY > minY)) return null
+  return [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]]
+}
+
+/** 逐点重绘完成后替换当前区域；保留 regionId 和样式，退化/非法轮廓不生成候选。 */
+export function replaceLayoutRegionPolygon(region: LayoutRegion, polygonMm: Ring): LayoutRegion | null {
+  if (polygonMm.length < 3 || polygonMm.some(point => !Number.isFinite(point[0]) || !Number.isFinite(point[1])) || ringProblem(polygonMm)) return null
+  return {
+    ...region,
+    shape: 'polygon',
+    polygonMm: polygonMm.map(([x, y]): Point => [x, y]),
+    boundsMm: undefined,
+    ellipseBoundsMm: undefined,
+    wallOffsetsMm: undefined,
+  }
+}
+
+/** 切换矩形/圆角矩形/正圆；自由多边形按实际轮廓包围盒显式转换。 */
 export function changeLayoutRegionShape(region: LayoutRegion, targetShape: StandardLayoutRegionShape): LayoutRegion | null {
-  let bounds = standardLayoutRegionBounds(region)
+  let bounds = standardLayoutRegionBounds(region) || freePolygonBounds(region)
   if (!bounds) return null
   if (targetShape === 'circle') {
     bounds = squareBoundsFromRectangle(bounds)
@@ -461,6 +507,46 @@ export function resizeLayoutRegionShape(region: LayoutRegion, vertexIndex: numbe
   const polygonMm = standardRingFromBounds(resizedBounds, region.shape)
   if (!polygonMm) return null
   return { ...region, polygonMm, boundsMm: resizedBounds, ellipseBoundsMm: undefined, wallOffsetsMm: undefined }
+}
+
+/** 标准形状拖边：矩形/圆角固定对边单轴调整；正圆绕原圆心等比调整。 */
+export function resizeLayoutRegionShapeEdge(region: LayoutRegion, edgeIndex: number, startMm: Point, currentMm: Point): LayoutRegion | null {
+  if (region.shape !== 'rect' && region.shape !== 'roundedRect' && region.shape !== 'circle') return null
+  const bounds = standardLayoutRegionBounds(region)
+  if (!bounds || !Number.isInteger(edgeIndex) || edgeIndex < 0 || edgeIndex > 3) return null
+  if (![...startMm, ...currentMm].every(Number.isFinite)) return null
+  const nextIndex = (edgeIndex + 1) % 4
+  const midpoint = (a: Point, b: Point): Point => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+  let resizedBounds: Ring
+  if (region.shape === 'circle') {
+    const center = midpoint(bounds[0]!, bounds[2]!)
+    const edgeCenter = midpoint(bounds[edgeIndex]!, bounds[nextIndex]!)
+    const axis: Point = [edgeCenter[0] - center[0], edgeCenter[1] - center[1]]
+    const original: Point = [startMm[0] - center[0], startMm[1] - center[1]]
+    const target: Point = [currentMm[0] - center[0], currentMm[1] - center[1]]
+    const denominator = original[0] * axis[0] + original[1] * axis[1]
+    if (!(denominator > 0)) return null
+    const scale = (target[0] * axis[0] + target[1] * axis[1]) / denominator
+    if (!(scale > 0) || !Number.isFinite(scale)) return null
+    resizedBounds = bounds.map(([x, y]): Point => [center[0] + (x - center[0]) * scale, center[1] + (y - center[1]) * scale])
+  } else {
+    const oppositeA = bounds[(edgeIndex + 3) % 4]!, oppositeB = bounds[(edgeIndex + 2) % 4]!
+    const fixedCenter = midpoint(oppositeA, oppositeB)
+    const edgeCenter = midpoint(bounds[edgeIndex]!, bounds[nextIndex]!)
+    const axis: Point = [edgeCenter[0] - fixedCenter[0], edgeCenter[1] - fixedCenter[1]]
+    const original: Point = [startMm[0] - fixedCenter[0], startMm[1] - fixedCenter[1]]
+    const target: Point = [currentMm[0] - fixedCenter[0], currentMm[1] - fixedCenter[1]]
+    const denominator = original[0] * axis[0] + original[1] * axis[1]
+    if (!(denominator > 0)) return null
+    const scale = (target[0] * axis[0] + target[1] * axis[1]) / denominator
+    if (!(scale > 0) || !Number.isFinite(scale)) return null
+    resizedBounds = bounds.map(([x, y]): Point => [x, y])
+    resizedBounds[edgeIndex] = [oppositeA[0] + (bounds[edgeIndex]![0] - oppositeA[0]) * scale, oppositeA[1] + (bounds[edgeIndex]![1] - oppositeA[1]) * scale]
+    resizedBounds[nextIndex] = [oppositeB[0] + (bounds[nextIndex]![0] - oppositeB[0]) * scale, oppositeB[1] + (bounds[nextIndex]![1] - oppositeB[1]) * scale]
+  }
+  if (!boundsFrame(resizedBounds)) return null
+  const polygonMm = standardRingFromBounds(resizedBounds, region.shape)
+  return polygonMm ? { ...region, polygonMm, boundsMm: resizedBounds, ellipseBoundsMm: undefined, wallOffsetsMm: undefined } : null
 }
 
 /** 矩形与内接椭圆互换；椭圆保存控制框，因此切回不会丢失原始四角。 */

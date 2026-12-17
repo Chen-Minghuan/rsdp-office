@@ -24,11 +24,12 @@ async function load(path) {
 
 const regions = await import(await load(new URL('../app/utils/spatial/layoutRegions.ts', import.meta.url)))
 const {
-  changeLayoutRegionShape, resizeLayoutRegionShape, sanitizeLayoutRegions,
-  layoutRegionBorderColor, layoutRegionBorderStyle, layoutRegionControlRing,
+  changeLayoutRegionShape, replaceLayoutRegionPolygon, resizeLayoutRegionShape, resizeLayoutRegionShapeEdge, sanitizeLayoutRegions,
+  layoutRegionBorderColor, layoutRegionBorderStyle, layoutRegionFillOpacity,
+  layoutRegionBorderOpacity, layoutRegionBorderWidth, layoutRegionControlRing,
   transformLayoutRegionGeometry, layoutRegionProblem, LAYOUT_REGION_CIRCLE_SEGMENTS,
 } = regions
-const { scaleRectangleContourUniform } = await import(await load(new URL('../app/utils/spatial/contourTransform.ts', import.meta.url)))
+const { scaleRectangleContourUniform, scalePolygonContourUniform } = await import(await load(new URL('../app/utils/spatial/contourTransform.ts', import.meta.url)))
 
 const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
 const world = ring => ring.map(([x, y]) => [x, -y])
@@ -113,15 +114,48 @@ const assertSquareBounds = bounds => {
   assert.equal(resizeLayoutRegionShape(circle, 2, flipped), null, '翻转拒绝')
 }
 
-// 5. 多边形不参与标准形状转换或四角缩放，共享变换同步 boundsMm。
+// 5. 多边形与标准形状在同一 regionId 原地互切；多边形仍不使用标准四角缩放，共享变换同步 boundsMm。
 {
-  const polygon = makeRegion(rect(1000, 1000, 4000, 2000), { shape: 'polygon' })
-  assert.equal(changeLayoutRegionShape(polygon, 'circle'), null)
-  assert.equal(resizeLayoutRegionShape(polygon, 0, [4500, -3000]), null)
-  const rounded = changeLayoutRegionShape(makeRegion(rect(1000, 1000, 4000, 2000), { shape: 'rect' }), 'roundedRect')
-  const transformed = transformLayoutRegionGeometry(rounded, ([x, y]) => [-y * 2, x * 3])
+  const polygon = makeRegion(rect(1000, 1000, 4000, 2000), { shape: 'polygon', color: '#112233', borderOpacity: 0.6 })
+  const snapshot = structuredClone(polygon)
+  const rounded = changeLayoutRegionShape(polygon, 'roundedRect')
+  assert.ok(rounded, '多边形可显式切换为圆角矩形')
+  assert.equal(rounded.regionId, polygon.regionId)
+  assert.equal(rounded.shape, 'roundedRect')
+  const sortRing = ring => [...ring].sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  assert.deepEqual(sortRing(rounded.boundsMm), sortRing(polygon.polygonMm), '多边形按实际轮廓包围框生成标准形状，顶点顺序可规范化')
+  assert.equal(rounded.polygonMm.length, 36)
+  assert.equal(rounded.color, '#112233')
+  assert.equal(rounded.borderOpacity, 0.6)
+  const backToPolygon = replaceLayoutRegionPolygon(rounded, rounded.boundsMm)
+  assert.ok(backToPolygon, '重新逐点绘制完成后可替换为多边形')
+  assert.equal(backToPolygon.regionId, rounded.regionId)
+  assert.equal(backToPolygon.shape, 'polygon')
+  assert.deepEqual(backToPolygon.polygonMm, rounded.boundsMm, '标准形状转多边形使用四点控制框，不暴露采样点')
+  assert.equal(backToPolygon.boundsMm, undefined)
+  assert.equal(backToPolygon.polygonMm.length, 4)
+  assert.equal(replaceLayoutRegionPolygon(rounded, [[0, 0], [100, 0], [200, 0]]), null, '退化重绘轮廓不替换原图')
+  const circle = changeLayoutRegionShape(polygon, 'circle')
+  assert.ok(circle)
+  assert.equal(circle.polygonMm.length, LAYOUT_REGION_CIRCLE_SEGMENTS)
+  assertSquareBounds(circle.boundsMm)
+  const legacy = changeLayoutRegionShape({ ...polygon, shape: undefined }, 'rect')
+  assert.ok(legacy, '无 shape 旧区域只有显式操作才转换')
+  assert.equal(legacy.shape, 'rect')
+  assert.equal(changeLayoutRegionShape(makeRegion([[0, 0], [100, 0], [200, 0]], { shape: 'polygon' }), 'rect'), null, '退化多边形不转换')
+  const concave = makeRegion([[100, 100], [3000, 100], [3000, 900], [900, 900], [900, 2500], [100, 2500]], { shape: 'polygon' })
+  const concaveSnapshot = structuredClone(concave)
+  const concaveToRect = changeLayoutRegionShape(concave, 'rect')
+  assert.ok(concaveToRect)
+  const concaveZone = makeZone([[0, 0], [4000, 0], [4000, 1000], [1000, 1000], [1000, 3000], [0, 3000]])
+  assert.match(layoutRegionProblem(concaveZone, concaveToRect) || '', /超出空间净轮廓/, '凹形包围盒越界时仍由保存校验拒绝')
+  assert.deepEqual(concave, concaveSnapshot, '转换候选不修改原多边形')
+  assert.deepEqual(polygon, snapshot, '双向转换不修改输入')
+  assert.equal(resizeLayoutRegionShape(polygon, 0, [4500, -3000]), null, '多边形继续自由顶点编辑，不使用标准形状缩放')
+  const roundedForTransform = changeLayoutRegionShape(makeRegion(rect(1000, 1000, 4000, 2000), { shape: 'rect' }), 'roundedRect')
+  const transformed = transformLayoutRegionGeometry(roundedForTransform, ([x, y]) => [-y * 2, x * 3])
   for (const key of ['polygonMm', 'boundsMm']) {
-    transformed[key].forEach((point, index) => assert.deepEqual(point, [-rounded[key][index][1] * 2, rounded[key][index][0] * 3]))
+    transformed[key].forEach((point, index) => assert.deepEqual(point, [-roundedForTransform[key][index][1] * 2, roundedForTransform[key][index][0] * 3]))
   }
 }
 
@@ -183,4 +217,60 @@ const assertSquareBounds = bounds => {
   assert.equal(scaleFromArrays(ring, -1, start, target), null)
 }
 
-console.log('bubble-contour: 8 groups of assertions passed')
+// 9. 填充/描边透明度与粗细：旧数据默认值、字段清洗和独立设置。
+{
+  const legacy = makeRegion(rect(0, 0, 100, 100))
+  assert.equal(layoutRegionFillOpacity(legacy), 0.16)
+  assert.equal(layoutRegionFillOpacity({ ...legacy, isPrimary: false }), 0.07)
+  assert.equal(layoutRegionBorderOpacity(legacy), 1)
+  assert.equal(layoutRegionBorderWidth(legacy), 2)
+  const styled = { ...legacy, fillOpacity: 0.32, borderOpacity: 0.85, borderWidth: 6 }
+  assert.equal(layoutRegionFillOpacity(styled), 0.32)
+  assert.equal(layoutRegionBorderOpacity(styled), 0.85)
+  assert.equal(layoutRegionBorderWidth(styled), 6)
+  assert.equal(layoutRegionFillOpacity({ ...legacy, fillOpacity: 0 }), 0, '零透明度是有效值')
+  assert.equal(layoutRegionBorderOpacity({ ...legacy, borderOpacity: 2 }), 1, '超界透明度钳制')
+  assert.equal(layoutRegionBorderWidth({ ...legacy, borderWidth: -4 }), 1, '非法负粗细钳制到下限')
+  const cleaned = sanitizeLayoutRegions('ROOM-1', [{ ...styled, fillOpacity: 0.5, borderOpacity: 0.25, borderWidth: 4 }])
+  assert.equal(cleaned[0].fillOpacity, 0.5)
+  assert.equal(cleaned[0].borderOpacity, 0.25)
+  assert.equal(cleaned[0].borderWidth, 4)
+}
+
+// 10. 标准形状拖边：矩形固定对边单轴改尺寸，正圆绕圆心等比，旋转局部轴不退化。
+{
+  const rounded = changeLayoutRegionShape(makeRegion(rect(1000, 1000, 4000, 2000), { shape: 'rect' }), 'roundedRect')
+  const resized = resizeLayoutRegionShapeEdge(rounded, 0, [3000, -1000], [3000, -500])
+  assert.ok(resized)
+  assert.deepEqual(resized.boundsMm[2], rounded.boundsMm[2], '对边角 2 不动')
+  assert.deepEqual(resized.boundsMm[3], rounded.boundsMm[3], '对边角 3 不动')
+  assertPointClose(resized.boundsMm[0], [1000, -500])
+  assertPointClose(resized.boundsMm[1], [5000, -500])
+  assert.equal(resized.polygonMm.length, 36)
+  assert.equal(resizeLayoutRegionShapeEdge(rounded, 0, [3000, -1000], [3000, -3000]), null, '拖过对边拒绝')
+
+  const circle = changeLayoutRegionShape(makeRegion(rect(0, 0, 2000, 2000), { shape: 'rect' }), 'circle')
+  const circleResized = resizeLayoutRegionShapeEdge(circle, 0, [1000, 0], [1000, 500])
+  assert.ok(circleResized)
+  assertSquareBounds(circleResized.boundsMm)
+  assertPointClose(circleResized.boundsMm[0], [-500, 500], '正圆拖边绕原圆心等比')
+  assert.ok(Math.abs(areaOf(circleResized.polygonMm) - areaOf(circle.polygonMm) * 2.25) < 1e-5)
+}
+
+// 11. 任意凹多边形 Ctrl 等比缩放：包围盒中心固定、顶点数和凹口保持、面积按平方增长。
+{
+  const ring = [[0, 0], [4000, 0], [4000, 1000], [2000, 1000], [2000, 3000], [0, 3000]]
+  const center = [2000, 1500], start = ring[2]
+  const target = [center[0] + (start[0] - center[0]) * 1.25, center[1] + (start[1] - center[1]) * 1.25]
+  const scaled = scalePolygonContourUniform(ring, 2, point(start), point(target))
+  assert.ok(scaled)
+  assert.equal(scaled.length, ring.length)
+  scaled.forEach((p, index) => assertPointClose(p, [center[0] + (ring[index][0] - center[0]) * 1.25, center[1] + (ring[index][1] - center[1]) * 1.25]))
+  assert.ok(Math.abs(areaOf(scaled) - areaOf(ring) * 1.25 ** 2) < 1e-6)
+  assert.equal(scalePolygonContourUniform(ring, 2, point(start), point(center)), null, '零缩放拒绝')
+  const flipped = [center[0] - (start[0] - center[0]), center[1] - (start[1] - center[1])]
+  assert.equal(scalePolygonContourUniform(ring, 2, point(start), point(flipped)), null, '翻转拒绝')
+  assert.equal(scalePolygonContourUniform(ring, -1, point(start), point(target)), null, '非法顶点拒绝')
+}
+
+console.log('bubble-contour: 11 groups of assertions passed')

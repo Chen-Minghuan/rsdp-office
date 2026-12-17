@@ -11,7 +11,7 @@ import type { SpaceToolbarToolState } from '~/types/spaceToolbar'
 import type { CameraTransform } from '~/utils/spatial/camera'
 import type { FloorPlanDrawingBounds } from '~/types/floorPlan'
 import type { ZoneObject } from '~/types/office'
-import { snapPointToAxisGuides, transformContour, scaleRectangleContourUniform } from '~/utils/spatial/contourTransform'
+import { snapPointToAxisGuides, transformContour, scalePolygonContourUniform, scaleRectangleContourUniform } from '~/utils/spatial/contourTransform'
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { ZONE_TYPES } from '~/utils/sample'
@@ -38,7 +38,7 @@ const viewport = ref({ width: 0, height: 0 }), fittedZoom = ref(1)
 const pixelBounds = ref<FloorPlanDrawingBounds | null>(null)
 const calibrating = ref(false), calibrationPoints = ref<Array<{ x: number; y: number }>>([])
 const calibrationLength = ref(1200), calibrationInput = ref<HTMLInputElement | null>(null)
-const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean; uniformScale?: boolean } | null>(null)
+const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean; uniformScale?: boolean; uniformScaleInvalid?: boolean } | null>(null)
 const selectedVertex = ref<{ zoneId: string; index: number } | null>(null)
 const axisGuides = ref<AxisGuides | null>(null)
 const keepAspect = ref(false)
@@ -421,14 +421,21 @@ const scaleDragHint = computed(() => {
   const draft = drag.value
   if (!draft?.uniformScale || !draft.initial || !scalePointer.value || !calibrated.value) return null
   const initial = draft.initial, current = draft.polygon
-  if (initial.length !== 4 || current.length !== 4) return null
-  const length = (ring: Array<[number, number]>, index: number) => Math.hypot(ring[(index + 1) % 4]![0] - ring[index]![0], ring[(index + 1) % 4]![1] - ring[index]![1])
-  const initialWidth = length(initial, 0)
-  if (!(initialWidth > 0)) return null
-  const percent = Math.round(length(current, 0) / initialWidth * 100)
+  if (initial.length < 3 || current.length !== initial.length) return null
+  const rectangle = initial.length === 4 && !!scene.value.spaces.find(space => space.spaceId === draft.zoneId)?.rectangleFrame
+  const length = (ring: Array<[number, number]>, index: number) => Math.hypot(ring[(index + 1) % ring.length]![0] - ring[index]![0], ring[(index + 1) % ring.length]![1] - ring[index]![1])
+  const bounds = (ring: Array<[number, number]>) => {
+    const xs = ring.map(point => point[0]), ys = ring.map(point => point[1])
+    return { width: Math.max(...xs) - Math.min(...xs), depth: Math.max(...ys) - Math.min(...ys) }
+  }
+  const initialBounds = bounds(initial), currentBounds = bounds(current)
+  if (!(initialBounds.width > 0) || !(initialBounds.depth > 0)) return null
+  const percent = Math.round(currentBounds.width / initialBounds.width * 100)
+  const width = rectangle ? length(current, 0) : currentBounds.width
+  const depth = rectangle ? length(current, 1) : currentBounds.depth
   const screen = toScreen(scalePointer.value, scene.value.workingCoordinateSystem, camera.value)
   return {
-    text: `等比缩放 ${percent}% · ${Math.round(length(current, 0)).toLocaleString()} × ${Math.round(length(current, 1)).toLocaleString()} mm`,
+    text: `等比缩放 ${percent}% · ${Math.round(width).toLocaleString()} × ${Math.round(depth).toLocaleString()} mm`,
     style: {
       left: Math.max(8, Math.min(screen.x + 16, Math.max(8, viewport.value.width - 270))) + 'px',
       top: Math.max(8, Math.min(screen.y + 16, Math.max(8, viewport.value.height - 58))) + 'px',
@@ -681,7 +688,7 @@ function applyCalibrationInput() {
 function pointerDown(point: { x: number; y: number }) {
   if (drag.value && !drag.value.operation && drag.value.index >= 0 && !drag.value.start) {
     drag.value.start = { x: point.x, y: drag.value.uniformScale && calibrated.value ? -point.y : point.y }
-    if (drag.value.uniformScale) scalePointer.value = { ...point }
+    if (drag.value.uniformScale) { scalePointer.value = { ...point }; drag.value.uniformScaleInvalid = false }
   }
   discardRotatePreview()
   labelEditing.value = false
@@ -932,12 +939,6 @@ function selectVertex(zoneId: string, vertexId: string, modifiers?: { uniformSca
     axisGuides.value = null
     const polygon = zone.polygon.map(([x, y]): [number, number] => [x, y])
     if (modifiers?.uniformScale) {
-      const rectangle = scene.value.spaces.find(space => space.spaceId === zoneId)?.rectangleFrame
-      if (!rectangle) {
-        drag.value = null
-        notify('仅矩形角点支持 Ctrl / ⌘ 等比缩放', { type: 'info' })
-        return
-      }
       drag.value = { zoneId, index, polygon, initial: polygon.map(([x, y]): [number, number] => [x, y]), uniformScale: true }
       scalePointer.value = null
       return
@@ -963,8 +964,12 @@ function pointerMove(point: { x: number; y: number }) {
   let current = { x: point.x, y: calibrated.value ? -point.y : point.y }
   if (draft.uniformScale && draft.start && draft.initial) {
     scalePointer.value = { ...point }
-    const scaled = scaleRectangleContourUniform(draft.initial, draft.index, draft.start, current)
-    if (scaled) draft.polygon = scaled
+    const rectangle = scene.value.spaces.find(space => space.spaceId === draft.zoneId)?.rectangleFrame
+    const scaled = rectangle && draft.initial.length === 4
+      ? scaleRectangleContourUniform(draft.initial, draft.index, draft.start, current)
+      : scalePolygonContourUniform(draft.initial, draft.index, draft.start, current)
+    if (scaled) { draft.polygon = scaled; draft.uniformScaleInvalid = false }
+    else draft.uniformScaleInvalid = true
   } else if (draft.operation && draft.start && draft.initial) {
     if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < 3) {
       draft.polygon = draft.initial.map(([x, y]) => [x, y])
@@ -995,6 +1000,11 @@ function pointerUp() {
   const draft = drag.value
   if (!draft) return
   const before = store.zones.find(zone => zone.id === draft.zoneId)?.polygon
+  if (draft.uniformScale && draft.uniformScaleInvalid) {
+    // 零缩放、翻转或非法指针终点：放弃本次手势，不保存最后一个有效预览。
+    drag.value = null
+    return
+  }
   if (JSON.stringify(before) !== JSON.stringify(draft.polygon)) {
     const problem = ringProblem(draft.polygon)
     if (problem) notify(problem + '，已恢复拖动前轮廓', { type: 'error' })

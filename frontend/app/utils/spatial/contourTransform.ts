@@ -59,6 +59,19 @@ export function scaleRectangleContourUniform(ring: Ring, vertexIndex: number, st
   return resizeRectangle(geometry, frame, width * scale, depth * scale, geometry.outerVertexIds[anchorIndex]).outer
 }
 
+/** 任意多边形以包围盒中心为固定点做正比例缩放；保留凹口、顶点顺序和顶点数量。 */
+export function scalePolygonContourUniform(ring: Ring, vertexIndex: number, start: ContourPoint, current: ContourPoint): Ring | null {
+  if (ring.length < 3 || !Number.isInteger(vertexIndex) || vertexIndex < 0 || vertexIndex >= ring.length) return null
+  if (![start.x, start.y, current.x, current.y].every(Number.isFinite) || ring.some(point => !Number.isFinite(point[0]) || !Number.isFinite(point[1]))) return null
+  const xs = ring.map(point => point[0]), ys = ring.map(point => point[1])
+  const center = { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }
+  const original = { x: start.x - center.x, y: start.y - center.y }
+  const target = { x: current.x - center.x, y: current.y - center.y }
+  const originalLength = Math.hypot(original.x, original.y), targetLength = Math.hypot(target.x, target.y)
+  if (!(originalLength > 0) || !(targetLength > 0) || original.x * target.x + original.y * target.y <= 0) return null
+  const scale = targetLength / originalLength
+  return ring.map(([x, y]): [number, number] => [center.x + (x - center.x) * scale, center.y + (y - center.y) * scale])
+}
 
 /** Snap a dragged vertex to nearby horizontal/vertical alignment guides. */
 export function snapPointToAxisGuides(point: ContourPoint, anchors: ContourPoint[], tolerance: number): AxisSnap {
