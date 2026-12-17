@@ -126,7 +126,7 @@ export interface SpatialSceneSnapshot {
   confirmedSceneId: string | null
 }
 
-export type SpatialObstacleKind = 'COLUMN' | 'SHAFT' | 'NO_PLACEMENT' | 'DOOR_CLEARANCE' | 'WINDOW' | 'OTHER'
+export type SpatialObstacleKind = 'COLUMN' | 'SHAFT' | 'NO_PLACEMENT' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'WINDOW' | 'OTHER'
 
 /**
  * 正向家具布置区（GEOM-016）：独立于空间轮廓与障碍物（obstacles）的可选对象。

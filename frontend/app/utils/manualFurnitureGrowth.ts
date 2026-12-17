@@ -3,6 +3,7 @@ import { furnitureById } from '~/utils/manualFurniture'
 import { attachManualFurnitureSideContact, normalizeManualFurnitureGroups, type ManualFurnitureIdFactory } from './manualFurnitureGroup'
 import { yDeskGeometry, type YDeskArm } from './yDeskGeometry'
 import { furnitureIntersects } from './meetingFurnitureCollision'
+import { hasSelectedProduct } from './catalogSelection'
 
 export type ManualGrowthCombination = 'mirror' | 'same'
 export type ManualGrowthType = 'straight' | 'y'
@@ -141,12 +142,14 @@ export function manualFurnitureHasCombinationOptions(item: FurnitureObject) {
 }
 
 export function manualFurnitureGrowthHandles(items: FurnitureObject[]): ManualGrowthHandle[] {
-  if (!items.length || items.some(item => !supportedKind(item) && !item.manualChainOrder)) return []
-  const children = [...items.filter(item => item.manualParentId)]
+  // 房间可同时有椅子、沙发等对象：它们参与碰撞，但不能关闭所有职员桌的扩展入口。
+  const growthItems = items.filter(item => supportedKind(item) || item.manualChainOrder)
+  if (!growthItems.length) return []
+  const children = [...growthItems.filter(item => item.manualParentId)]
   const idsInScope = new Set(items.map(item => item.id))
   const handles: ManualGrowthHandle[] = []
-  for (const item of items) {
-    if (supportedKind(item) !== 'y') continue
+  for (const item of growthItems) {
+    if (supportedKind(item) !== 'y' || hasSelectedProduct(item)) continue
     const geometry = yDeskGeometry(item.w, item.h)
     geometry.arms.forEach((arm, index) => {
       const anchorId = `y-arm-${index}`
@@ -162,15 +165,17 @@ export function manualFurnitureGrowthHandles(items: FurnitureObject[]): ManualGr
     })
   }
   for (const unit of unitMap(items).values()) {
-    const ordered = [...unit].sort((a, b) => (a.manualChainOrder ?? a.manualPartIndex ?? 0) - (b.manualChainOrder ?? b.manualPartIndex ?? 0))
-    const primary = ordered[0]!
+    const ordered = unit.filter(item => supportedKind(item) || item.manualChainOrder)
+      .sort((a, b) => (a.manualChainOrder ?? a.manualPartIndex ?? 0) - (b.manualChainOrder ?? b.manualPartIndex ?? 0))
+    const primary = ordered.find(item => !hasSelectedProduct(item))
+    if (!primary) continue
     if (supportedKind(primary) === 'y') continue
     const ids = new Set(unit.map(item => item.id))
     const childAnchors = new Set(children.filter(child => child.manualParentId && ids.has(child.manualParentId) && !ids.has(child.id))
       .map(child => child.manualParentAnchorId))
     const chainItem = ordered[ordered.length - 1]!
     if (chainItem.manualChainOrder != null) {
-      if (childAnchors.has('y-chain')) continue
+      if (hasSelectedProduct(chainItem) || childAnchors.has('y-chain')) continue
       const terminal = worldYChainTerminal(chainItem)
       const growthTypes: ManualGrowthType[] = ['straight']
       if (growthPositionOpen([yDeskAttachment(chainItem, 'preview-y-chain', terminal.anchor, terminal.axis)], items)) growthTypes.push('y')
@@ -222,7 +227,11 @@ export function manualFurnitureGrowthHandles(items: FurnitureObject[]): ManualGr
       }
     }
   }
-  return handles
+  // 已选品桌件仍参与组合结构与碰撞，但不提供扩展源；同组未选品桌件不受连坐。
+  return handles.filter(handle => {
+    const source = items.find(item => item.id === handle.sourceId)
+    return !!source && !hasSelectedProduct(source)
+  })
 }
 
 function clearAutomaticLayout(item: FurnitureObject) {

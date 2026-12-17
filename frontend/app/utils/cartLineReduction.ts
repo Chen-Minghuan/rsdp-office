@@ -1,4 +1,5 @@
-import type { CartItem, FurnitureObject, OfficeObject } from '~/types/office'
+import type { CartItem, FurnitureObject, OfficeObject, ZoneObject } from '~/types/office'
+import { clearZoneStructuralPatch } from './spatial/zoneContent'
 
 export interface CartLineReductionPlan {
   nextCart: CartItem[]
@@ -31,8 +32,14 @@ export function planCartLineReduction(cart: CartItem[], items: FurnitureObject[]
   return { nextCart, toDelete, toUpdate }
 }
 
-/** 删除空间及其选品时，按保留家具的实际房间拆分所有受影响的共享行。 */
-export function planZoneDeletion(objects: OfficeObject[], cart: CartItem[], deletedIds: ReadonlySet<string>, newLineId: () => string) {
+interface ZoneLineContext {
+  furnitureByLine: Map<string, FurnitureObject[]>
+  zones: Map<string, ZoneObject>
+  affectedRows: Map<string, CartItem>
+}
+
+/** 收集家具对购物车行的引用以及受影响行（所属空间或引用家具位于待清理空间）。 */
+function zoneLineContext(objects: OfficeObject[], cart: CartItem[], excludedIds: ReadonlySet<string>): ZoneLineContext {
   const furnitureByLine = new Map<string, FurnitureObject[]>()
   const zones = new Map(objects.filter(object => object.kind === 'zone').map(zone => [zone.id, zone]))
   for (const object of objects) {
@@ -42,43 +49,62 @@ export function planZoneDeletion(objects: OfficeObject[], cart: CartItem[], dele
     items.push(object)
     furnitureByLine.set(id, items)
   }
+  const affectedRows = new Map<string, CartItem>()
+  for (const line of cart) {
+    const ownerAffected = !!line.zoneId && excludedIds.has(line.zoneId)
+    const furnitureAffected = furnitureByLine.get(line.id)?.some(item => item.productId === line.productId && excludedIds.has(item.zoneId))
+    if (ownerAffected || furnitureAffected) affectedRows.set(line.id, line)
+  }
+  return { furnitureByLine, zones, affectedRows }
+}
 
-  const affectedRows = new Set(cart.filter(line => (line.zoneId && deletedIds.has(line.zoneId))
-    || furnitureByLine.get(line.id)?.some(item => item.productId === line.productId && deletedIds.has(item.zoneId))).map(line => line.id))
-
-  function resolve(excluded: ReadonlySet<string>) {
-    const bindings = new Map<string, string>()
-    const nextCart = cart.flatMap(line => {
-      if (!affectedRows.has(line.id)) return [line]
-      const references = (furnitureByLine.get(line.id) || []).filter(item => item.productId === line.productId)
-      const groups = new Map<string, FurnitureObject[]>()
-      let removed = 0
-      for (const item of references) {
-        if (excluded.has(item.zoneId)) { removed++; continue }
-        if (!zones.has(item.zoneId)) continue
-        const items = groups.get(item.zoneId) ?? []
-        items.push(item)
-        groups.set(item.zoneId, items)
-      }
-      const ownerDeleted = !!line.zoneId && excluded.has(line.zoneId)
-      const quantity = Math.max(0, line.qty - removed)
-      if (!groups.size) return !ownerDeleted && quantity > 0 ? [{ ...line, qty: quantity }] : []
-      const linkedCount = [...groups.values()].reduce((sum, items) => sum + items.length, 0)
-      if (quantity < linkedCount) throw new Error('共享选品数量不足，请先核对全案清单')
-      const keepId = line.zoneId && groups.has(line.zoneId) ? line.zoneId : groups.keys().next().value!
-      const next = [...groups].map(([zoneId, items]) => {
-        const id = zoneId === keepId ? line.id : newLineId()
-        for (const item of items) bindings.set(item.id, id)
-        return { ...line, id, zoneId, zoneName: zones.get(zoneId)!.name, qty: items.length }
-      })
-      const surplus = quantity - linkedCount
-      if (!ownerDeleted && surplus) {
-        const ownerRow = next.find(row => row.zoneId === line.zoneId)
-        if (ownerRow) ownerRow.qty += surplus
-        else next.push({ ...line, id: newLineId(), qty: surplus })
-      }
-      return next
+/** 按排除空间拆分/扣减受影响的共享购物车行，并返回保留家具需要重绑的行 ID。 */
+function resolveCartLines(
+  cart: CartItem[],
+  context: ZoneLineContext,
+  excluded: ReadonlySet<string>,
+  newLineId: () => string,
+) {
+  const bindings = new Map<string, string>()
+  const nextCart = cart.flatMap(line => {
+    if (!context.affectedRows.has(line.id)) return [line]
+    const references = (context.furnitureByLine.get(line.id) || []).filter(item => item.productId === line.productId)
+    const groups = new Map<string, FurnitureObject[]>()
+    let removed = 0
+    for (const item of references) {
+      if (excluded.has(item.zoneId)) { removed++; continue }
+      if (!context.zones.has(item.zoneId)) continue
+      const items = groups.get(item.zoneId) ?? []
+      items.push(item)
+      groups.set(item.zoneId, items)
+    }
+    const ownerDeleted = !!line.zoneId && excluded.has(line.zoneId)
+    const quantity = Math.max(0, line.qty - removed)
+    if (!groups.size) return !ownerDeleted && quantity > 0 ? [{ ...line, qty: quantity }] : []
+    const linkedCount = [...groups.values()].reduce((sum, items) => sum + items.length, 0)
+    if (quantity < linkedCount) throw new Error('共享选品数量不足，请先核对全案清单')
+    const keepId = line.zoneId && groups.has(line.zoneId) ? line.zoneId : groups.keys().next().value!
+    const next = [...groups].map(([zoneId, items]) => {
+      const id = zoneId === keepId ? line.id : newLineId()
+      for (const item of items) bindings.set(item.id, id)
+      return { ...line, id, zoneId, zoneName: context.zones.get(zoneId)!.name, qty: items.length }
     })
+    const surplus = quantity - linkedCount
+    if (!ownerDeleted && surplus) {
+      const ownerRow = next.find(row => row.zoneId === line.zoneId)
+      if (ownerRow) ownerRow.qty += surplus
+      else next.push({ ...line, id: newLineId(), qty: surplus })
+    }
+    return next
+  })
+  return { bindings, nextCart }
+}
+
+/** 删除空间及其选品时，按保留家具的实际房间拆分所有受影响的共享行。 */
+export function planZoneDeletion(objects: OfficeObject[], cart: CartItem[], deletedIds: ReadonlySet<string>, newLineId: () => string) {
+  const context = zoneLineContext(objects, cart, deletedIds)
+  function resolve(excluded: ReadonlySet<string>) {
+    const { bindings, nextCart } = resolveCartLines(cart, context, excluded, newLineId)
     const nextObjects = objects.filter(object => !excluded.has(object.kind === 'zone' ? object.id : object.zoneId || ''))
       .map(object => {
         if (object.kind !== 'furniture' || !object.productSelection) return object
@@ -91,4 +117,36 @@ export function planZoneDeletion(objects: OfficeObject[], cart: CartItem[], dele
   }
 
   return { next: resolve(deletedIds), undo: resolve(new Set()) }
+}
+
+/**
+ * 清空空间结构类对象：移除家具、空间自有购物车行，并拆分/扣减共享行；
+ * 空间本身保留但清空障碍/布置区/设施/通道，批注/箭头/参考图/测距不受影响。
+ */
+export function planZoneContentClear(
+  objects: OfficeObject[],
+  cart: CartItem[],
+  zoneIds: ReadonlySet<string> | string[],
+  newLineId: () => string,
+) {
+  const excluded = zoneIds instanceof Set ? zoneIds : new Set(zoneIds)
+  const context = zoneLineContext(objects, cart, excluded)
+  const { bindings, nextCart } = resolveCartLines(cart, context, excluded, newLineId)
+  const removedFurniture: FurnitureObject[] = []
+  const nextObjects: OfficeObject[] = []
+  for (const object of objects) {
+    if (object.kind === 'zone') {
+      nextObjects.push(excluded.has(object.id) ? { ...object, ...clearZoneStructuralPatch(object) } : object)
+    } else if (object.kind === 'furniture' && excluded.has(object.zoneId)) {
+      removedFurniture.push(object)
+    } else if (object.kind === 'furniture' && object.productSelection) {
+      const lineId = bindings.get(object.id)
+      nextObjects.push(lineId && lineId !== object.productSelection.cartLineId
+        ? { ...object, productSelection: { ...object.productSelection, cartLineId: lineId } }
+        : object)
+    } else {
+      nextObjects.push(object)
+    }
+  }
+  return { objects: nextObjects, cart: nextCart, removedFurniture }
 }

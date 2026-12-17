@@ -5,7 +5,7 @@ import { fromScreen, toScreen } from '~/utils/spatial/camera'
 import { withApiBase } from '~/utils/apiBase'
 import { polygonCentroid, polygonBounds } from '~/utils/spatial/geometry'
 import { measureAxis, measureText } from '~/utils/spatial/reviewMeasure'
-import type { AxisGuides, ContourOperation, ResizeHandle } from '~/utils/spatial/contourTransform'
+import type { AxisGuides, ContourOperation } from '~/utils/spatial/contourTransform'
 import { obstacleLabel, windowLinePoints } from '~/utils/spatial/obstacles'
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 import { SPACE_ERROR_COLOR, spaceCategoryColor, type SpaceColorPair } from '~/utils/spatial/spaceColors'
@@ -46,6 +46,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (e: 'selectSpace', id: string): void
+  (e: 'spaceContextMenu', payload: { spaceId: string; clientX: number; clientY: number }): void
   (e: 'spaceLabel', spaceId: string): void
   (e: 'selectObstacle', id: string | null): void
   (e: 'obstacleTransformStart', id: string, handle: string, point: { x: number; y: number }): void
@@ -131,20 +132,6 @@ const obstacleHandles = computed(() => {
   if (obstacle.kind === 'DOOR_CLEARANCE') return [{ handle: 'radius', point: obstacle.geometry.outer[Math.floor(obstacle.geometry.outer.length / 2)] }]
   return obstacle.geometry.outer.slice(0, 4).map((point, index) => ({ handle: String(index), point }))
 })
-const selectionFrame = computed(() => {
-  if (!selected.value || props.selectedObstacleId || props.tool !== 'select' || props.pointerInSourceCoordinates || !props.showOutline) return null
-  const bounds = polygonBounds(selected.value.designGeometry)
-  if (!bounds) return null
-  const corners = selected.value.designGeometry.outer.map(([x, y]) => pointToSvg({ x, y }))
-  const x = Math.min(...corners.map(p => p.x)), y = Math.min(...corners.map(p => p.y))
-  const width = Math.max(...corners.map(p => p.x)) - x, height = Math.max(...corners.map(p => p.y)) - y
-  const positions: Array<[ResizeHandle, number, number, string]> = [
-    ['nw', x, y, 'nwse-resize'], ['n', x + width / 2, y, 'ns-resize'], ['ne', x + width, y, 'nesw-resize'],
-    ['e', x + width, y + height / 2, 'ew-resize'], ['se', x + width, y + height, 'nwse-resize'],
-    ['s', x + width / 2, y + height, 'ns-resize'], ['sw', x, y + height, 'nesw-resize'], ['w', x, y + height / 2, 'ew-resize'],
-  ]
-  return { x, y, width, height, handles: positions }
-})
 const dimensions = computed(() => {
   const space = selected.value
   if (!space || !props.showDimensions || space.designGeometry.coordinateSystem !== 'WORLD_MM') return []
@@ -221,10 +208,10 @@ function geometryPath(geometry: SpatialGeometry): string {
   }).join(' ') + 'Z').join(' ')
 }
 function obstacleColor(kind: SpatialObstacleKind) {
-  return kind === 'DOOR_CLEARANCE' ? '#2586a0' : kind === 'NO_PLACEMENT' ? '#b07b38' : kind === 'WINDOW' ? '#4a7fbf' : '#b44f45'
+  return kind === 'DOOR_CLEARANCE' ? '#2586a0' : kind === 'NO_PLACEMENT' ? '#b07b38' : kind === 'WINDOW' ? '#4a7fbf' : kind === 'DOOR_OPENING' ? '#596252' : '#b44f45'
 }
 function obstacleSize(geometry: SpatialGeometry, kind?: SpatialObstacleKind) {
-  if (kind === 'WINDOW') {
+  if (kind === 'WINDOW' || kind === 'DOOR_OPENING') {
     const line = windowLinePoints({ geometry })
     return line.length === 2 ? Math.round(Math.hypot(line[1][0] - line[0][0], line[1][1] - line[0][1])) + ' mm' : ''
   }
@@ -289,6 +276,10 @@ function screenPoint(event: PointerEvent | WheelEvent) {
 function onSpaceDown(event: KeyboardEvent) {
   holdSpace(event, props.tool === 'select' && !props.interactionActive && !drag.value)
 }
+function onSpaceContextMenu(event: MouseEvent, spaceId: string) {
+  cancelDrag()
+  emit('spaceContextMenu', { spaceId, clientX: event.clientX, clientY: event.clientY })
+}
 function onPointerDown(event: PointerEvent) {
   if (!svgRef.value || drag.value || (event.button !== 0 && event.button !== 1)) return
   const spacePan = props.tool === 'select' && takeSpacePan(event)
@@ -307,7 +298,6 @@ function onPointerDown(event: PointerEvent) {
   const spaceId = element.closest('[data-space-id]')?.getAttribute('data-space-id')
   const vertexId = element.getAttribute('data-vertex-id')
   const edgeIndex = element.getAttribute('data-edge-index')
-  const handle = element.getAttribute('data-resize-handle') as ResizeHandle | null
   const boundaryEdge = element.getAttribute('data-boundary-edge')
   const obstacleId = props.obstacleEditing ? element.closest('[data-obstacle-id]')?.getAttribute('data-obstacle-id') : null
   if (obstacleId) {
@@ -316,11 +306,12 @@ function onPointerDown(event: PointerEvent) {
   } else if (props.tool === 'select') emit('selectObstacle', null)
   if (!props.pointerInSourceCoordinates && spaceId && !obstacleId) {
     emit('selectSpace', spaceId)
-    if (props.tool === 'select') emit('transformStart', spaceId, handle || 'move', svgToPoint(screen))
-    else if (props.tool === 'edit') {
+    // 选择模式只选中；移动、缩放和轮廓操作必须显式进入编辑模式。
+    if (props.tool === 'edit') {
       if (vertexId) emit('selectVertex', spaceId, vertexId, { uniformScale: event.ctrlKey || event.metaKey })
       else if (edgeIndex !== null) emit('insertVertex', spaceId, Number(edgeIndex))
       else if (boundaryEdge !== null) emit('transformStart', spaceId, { edge: Number(boundaryEdge) }, svgToPoint(screen))
+      else emit('transformStart', spaceId, 'move', svgToPoint(screen))
     }
   }
   emit('pointerDown', svgToPoint(screen))
@@ -395,9 +386,9 @@ function labelVisible(space: SpatialSpace) {
   const bounds = polygonBounds(space.designGeometry)
   return bounds && (bounds.maxX - bounds.minX) * props.camera.zoom > 48 && (bounds.maxY - bounds.minY) * props.camera.zoom > 35
 }
-/** 选中空间的名称标签可点击：打开名称/用途/尺寸快捷编辑。 */
+/** 只有显式编辑轮廓时，选中空间的名称标签才可打开属性编辑。 */
 function labelClickable(space: SpatialSpace) {
-  return space.spaceId === props.selectedSpaceId && props.tool === 'select' && !props.pointerInSourceCoordinates
+  return space.spaceId === props.selectedSpaceId && props.tool === 'edit' && !props.pointerInSourceCoordinates
     && !props.interactionActive && !spacePanHeld.value
 }
 onMounted(() => {
@@ -428,15 +419,15 @@ onBeforeUnmount(() => {
           :width="scene.underlays[0].widthPx" :height="scene.underlays[0].heightPx" preserveAspectRatio="none" />
       </g>
       <g v-if="showOutline" data-layer="design">
-        <g v-for="space in scene.spaces" :key="space.spaceId" :data-space-id="space.spaceId" :data-space-problem="isProblemSpace(space.spaceId) ? 'true' : undefined">
+        <g v-for="space in scene.spaces" :key="space.spaceId" :data-space-id="space.spaceId" :data-space-problem="isProblemSpace(space.spaceId) ? 'true' : undefined" @contextmenu.prevent.stop="onSpaceContextMenu($event, space.spaceId)">
           <path :d="polygonPath(space)" fill-rule="evenodd"
             :fill="spaceFill(space)"
             :fill-opacity="spaceFillOpacity(space)"
             :stroke="spaceStroke(space)"
             :stroke-width="spaceStrokeWidth(space)"
             :stroke-dasharray="spaceStrokeDasharray(space)"
-            :class="drag?.pan || tool === 'pan' || spacePanHeld ? undefined : tool === 'select' ? 'cursor-move hover:fill-opacity-45' : 'cursor-pointer hover:fill-opacity-45'" />
-          <g v-if="labelPosition(space) && labelVisible(space)" :class="labelClickable(space) ? 'space-label-editable' : 'pointer-events-none'" :transform="'translate(' + labelPosition(space)!.x + ',' + labelPosition(space)!.y + ')'"
+            :class="drag?.pan || tool === 'pan' || spacePanHeld ? undefined : tool === 'edit' ? 'cursor-move hover:fill-opacity-45' : 'cursor-pointer hover:fill-opacity-45'" />
+          <g v-if="labelPosition(space) && labelVisible(space)" :class="labelClickable(space) ? 'space-label-editable cursor-pointer' : 'pointer-events-none'" :transform="'translate(' + labelPosition(space)!.x + ',' + labelPosition(space)!.y + ')'"
             @pointerdown="labelClickable(space) && $event.button === 0 && $event.stopPropagation()" @click.stop="labelClickable(space) && emit('spaceLabel', space.spaceId)">
             <title v-if="labelClickable(space)">点击修改名称与属性</title>
             <rect x="-52" y="-15" width="104" height="40" rx="4" :fill="isProblemSpace(space.spaceId) ? SPACE_ERROR_COLOR.labelBg : '#fff'" :fill-opacity="isProblemSpace(space.spaceId) ? 0.85 : 0.65" />
@@ -447,7 +438,7 @@ onBeforeUnmount(() => {
       </g>
       <g v-if="scene?.obstacles?.length" data-layer="obstacles">
         <g v-for="obstacle in scene.obstacles" :key="obstacle.obstacleId" :data-obstacle-id="obstacle.obstacleId" :class="obstacleEditing ? 'cursor-pointer' : 'pointer-events-none'">
-          <path v-if="obstacle.kind === 'WINDOW'" :d="windowLinePoints(obstacle).map(([x, y], index) => { const p = pointToSvg({ x, y }); return (index ? 'L' : 'M') + p.x + ',' + p.y }).join(' ')" fill="none" :stroke="obstacleColor(obstacle.kind)" stroke-width="3" />
+          <path v-if="obstacle.kind === 'WINDOW' || obstacle.kind === 'DOOR_OPENING'" :d="windowLinePoints(obstacle).map(([x, y], index) => { const p = pointToSvg({ x, y }); return (index ? 'L' : 'M') + p.x + ',' + p.y }).join(' ')" fill="none" :stroke="obstacleColor(obstacle.kind)" stroke-width="3" />
           <path v-else :d="geometryPath(obstacle.geometry)" :fill="obstacleColor(obstacle.kind)" fill-opacity="0.24" :stroke="obstacleColor(obstacle.kind)" :stroke-width="selectedObstacleId === obstacle.obstacleId ? 3 : 1.8" stroke-dasharray="6 3" />
           <text v-if="obstacleLabelVisible(obstacle.geometry)" :x="pointToSvg(polygonCentroid(obstacle.geometry)!).x" :y="pointToSvg(polygonCentroid(obstacle.geometry)!).y" text-anchor="middle" dominant-baseline="middle" :fill="obstacleColor(obstacle.kind)" font-size="11" font-weight="600" pointer-events="none">{{ obstacleLabel(obstacle.kind) }} · {{ obstacleSize(obstacle.geometry, obstacle.kind) }}</text>
           <title>{{ obstacleLabel(obstacle.kind) }} · {{ obstacleSize(obstacle.geometry, obstacle.kind) }}</title>
@@ -459,11 +450,6 @@ onBeforeUnmount(() => {
       <g v-if="selectedObstacle && obstacleHandles.length" data-layer="obstacle-handles">
         <rect v-for="handle in obstacleHandles" :key="handle.handle" :x="pointToSvg({ x: handle.point[0], y: handle.point[1] }).x - 5" :y="pointToSvg({ x: handle.point[0], y: handle.point[1] }).y - 5" width="10" height="10" rx="2"
           :data-obstacle-id="selectedObstacle.obstacleId" :data-obstacle-handle="handle.handle" fill="#fff" :stroke="obstacleColor(selectedObstacle.kind)" stroke-width="2" class="cursor-move"><title>{{ selectedObstacle.kind === 'DOOR_CLEARANCE' ? '拖动调整门洞半径' : '拖动调整障碍尺寸' }}</title></rect>
-      </g>
-      <g v-if="selectionFrame && selected" :data-space-id="selected.spaceId" data-layer="selection-frame">
-        <rect :x="selectionFrame.x" :y="selectionFrame.y" :width="selectionFrame.width" :height="selectionFrame.height" fill="none" stroke="transparent" stroke-width="1" pointer-events="none" />
-        <rect v-for="[name, x, y, cursor] in selectionFrame.handles" :key="name" :x="x - 5" :y="y - 5" width="10" height="10" rx="1"
-          :data-resize-handle="name" :style="{ cursor }" fill="transparent" stroke="transparent" stroke-width="1.8"><title>拖动缩放空间</title></rect>
       </g>
       <g v-if="contourOriginalPath" data-layer="contour-scale-original" data-testid="contour-scale-original" pointer-events="none">
         <path :d="contourOriginalPath" fill="none" stroke="#8d8a80" stroke-width="1.5" stroke-dasharray="5 4" />

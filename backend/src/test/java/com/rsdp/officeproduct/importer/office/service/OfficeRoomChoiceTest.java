@@ -25,17 +25,21 @@ class OfficeRoomChoiceTest {
     private final OfficeProposalConfirmationMapper confirmations = mock(OfficeProposalConfirmationMapper.class);
 
     private void savedCanvas() throws Exception {
+        savedCanvas(false);
+    }
+
+    private void savedCanvas(boolean locked) throws Exception {
         var canvas = new CanvasDto();
         canvas.setProjectId("FLOOR");
         canvas.setRevision(4);
         canvas.setSchemeToken("TOKEN-B");
         canvas.setObjects(json.readValue("""
             [{"id":"Z1","kind":"zone","name":"保留房间","reviewUnit":"mm",
-              "polygon":[[0,0],[6000,0],[6000,4000],[0,4000]],"reviewConfirmation":{"status":"CONFIRMED"}},
+              "polygon":[[0,0],[6000,0],[6000,4000],[0,4000]],"locked":%s,"reviewConfirmation":{"status":"CONFIRMED"}},
              {"id":"F1","kind":"furniture","zoneId":"Z1","x":1000,"y":1000,"w":1200,"h":600,
               "rotation":0,"layoutConfirmed":true,"productId":"SKU",
               "productSelection":{"product":{"id":"SKU","rspuId":"RSPU","price":100}}}]
-            """, new TypeReference<List<Object>>() {}));
+            """.formatted(locked), new TypeReference<List<Object>>() {}));
         var line = new CartItemDto();
         line.setLineId("LINE");
         line.setZoneId("Z1");
@@ -85,6 +89,25 @@ class OfficeRoomChoiceTest {
         when(schemes.find("FLOOR", "Z1")).thenReturn(new OfficeRoomSchemeMapper.Row("B", "{}", "B"));
         assertNull(roomService().cancelChoice("FLOOR", new OfficeSchemeDtos.Change("Z1", 4, "TOKEN-B", "B")).confirmedSlot());
         verify(canvasRecords).retireProposalConfirmations("FLOOR");
+    }
+
+    @Test void lockedRoomRejectsUnconfirmedPlanSwitchBeforeCartOrCanvasWrites() throws Exception {
+        savedCanvas(true);
+        when(schemes.find("FLOOR", "Z1")).thenReturn(new OfficeRoomSchemeMapper.Row("A",
+            "{\"B\":{\"geometry\":{},\"furniture\":[],\"cart\":[]}}", null));
+        var cart = mock(OfficeCartMapper.class);
+        var service = new OfficeRoomSchemeService(office, locks, schemes, cart, json, canvasRecords);
+
+        var error = assertThrows(BusinessException.class,
+            () -> service.activate("FLOOR", new OfficeSchemeDtos.Change("Z1", 4, "TOKEN-B", "B")));
+        assertEquals(409, error.getCode());
+        assertTrue(error.getMessage().contains("已锁定"));
+        var order = inOrder(locks, office);
+        order.verify(locks).lockWorkspace("FLOOR");
+        order.verify(office).getCanvas("FLOOR");
+        verifyNoInteractions(cart);
+        verify(office, never()).replaceSchemeCanvas(any());
+        verify(schemes, never()).save(anyString(), anyString(), anyString(), anyString());
     }
 
     @Test void createPlanCOnlyAfterPlanBAndCapAtThree() throws Exception {

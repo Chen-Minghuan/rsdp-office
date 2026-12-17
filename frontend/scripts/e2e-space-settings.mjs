@@ -71,6 +71,8 @@ try {
   const form = page.getByTestId('label-inline')
   const openPanel = async name => {
     if (name) await choose(name)
+    // 名称标签只在「编辑轮廓」模式可点；普通选择模式保持只读。
+    if (await page.getByTestId('edit-bar').count() === 0) await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
     await page.locator('.space-label-editable').click()
     await form.waitFor()
   }

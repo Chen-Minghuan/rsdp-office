@@ -41,8 +41,8 @@ public final class RenderArchitecturalOpenings {
         ArrayNode unresolved=JsonNodeFactory.instance.arrayNode();
         for(JsonNode obstacle:scene.path("zone").path("obstacles")) {
             String kind=obstacle.path("kind").asText(),id=obstacle.path("obstacleId").asText();
-            if(!"WINDOW".equals(kind) && !"DOOR_CLEARANCE".equals(kind)) continue;
-            boolean resolved="WINDOW".equals(kind)?window(walls,obstacle,id):door(walls,obstacle,id);
+            if(!"WINDOW".equals(kind) && !"DOOR_CLEARANCE".equals(kind) && !"DOOR_OPENING".equals(kind)) continue;
+            boolean resolved="WINDOW".equals(kind)?window(walls,obstacle,id):"DOOR_OPENING".equals(kind)?doorOpening(walls,obstacle,id):door(walls,obstacle,id);
             if(!resolved) unresolved.add(id);
         }
         ArrayNode manifest=JsonNodeFactory.instance.arrayNode();
@@ -55,24 +55,32 @@ public final class RenderArchitecturalOpenings {
     }
 
     private static boolean window(List<Wall> walls,JsonNode obstacle,String id) {
-        List<Point2D.Double> line=windowLine(obstacle.path("geometry").path("outer"));if(line==null) return false;
-        Choice choice=choices(walls,line,false).stream().min(Comparator.comparingDouble(Choice::distance)).orElse(null);
+        List<Point2D.Double> line=OfficeOpeningGeometry.wallLine(obstacle.path("geometry").path("outer"));if(line.isEmpty()) return false;
+        Choice choice=choices(walls,line,"WINDOW").stream().min(Comparator.comparingDouble(Choice::distance)).orElse(null);
         if(choice==null) return false;
         double start=Math.max(.1,choice.start()),end=Math.min(choice.wall().length()-.1,choice.end());if(end-start<10) return false;
         choice.wall().openings().add(new Opening(id,"WINDOW",start,end,WINDOW_BASE_MM,WINDOW_BASE_MM+WINDOW_HEIGHT_MM));return true;
+    }
+
+    private static boolean doorOpening(List<Wall> walls,JsonNode obstacle,String id) {
+        List<Point2D.Double> line=OfficeOpeningGeometry.wallLine(obstacle.path("geometry").path("outer"));if(line.isEmpty()) return false;
+        Choice choice=choices(walls,line,"DOOR_OPENING").stream().min(Comparator.comparingDouble(Choice::distance)).orElse(null);
+        if(choice==null) return false;
+        choice.wall().openings().add(new Opening(id,"DOOR_OPENING",choice.start(),choice.end(),0,DOOR_HEIGHT_MM));return true;
     }
 
     private static boolean door(List<Wall> walls,JsonNode obstacle,String id) {
         List<Point2D.Double> ring=points(obstacle.path("geometry").path("outer"));if(ring.size()<5) return false;
         Point2D.Double hinge=ring.get(0);List<Point2D.Double> ends=List.of(ring.get(1),ring.get(ring.size()-1));
         List<Choice> choices=new ArrayList<>();
-        for(Point2D.Double end:ends) choices.addAll(choices(walls,List.of(hinge,end),true));
+        for(Point2D.Double end:ends) choices.addAll(choices(walls,List.of(hinge,end),"DOOR_CLEARANCE"));
         Choice choice=choices.stream().min(Comparator.comparingDouble(Choice::distance)).orElse(null);
         if(choice==null) return false;
         choice.wall().openings().add(new Opening(id,"DOOR_CLEARANCE",choice.start(),choice.end(),0,DOOR_HEIGHT_MM));return true;
     }
 
-    private static List<Choice> choices(List<Wall> walls,List<Point2D.Double> line,boolean door) {
+    private static List<Choice> choices(List<Wall> walls,List<Point2D.Double> line,String kind) {
+        boolean door="DOOR_CLEARANCE".equals(kind),doorOpening="DOOR_OPENING".equals(kind);
         List<Choice> result=new ArrayList<>();
         for(Wall wall:walls) {
             double dx=wall.b().x-wall.a().x,dy=wall.b().y-wall.a().y,ux=dx/wall.length(),uy=dy/wall.length();
@@ -82,18 +90,11 @@ public final class RenderArchitecturalOpenings {
                 distances[i]=Math.hypot(p.x-wall.a().x-ts[i]*ux,p.y-wall.a().y-ts[i]*uy);
             }
             double start=Math.min(ts[0],ts[1]),end=Math.max(ts[0],ts[1]),max=Math.max(distances[0],distances[1]);
-            if(end-start>=10 && (!door || max<=WALL_THICKNESS_MM)) result.add(new Choice(wall,start,end,distances[0]+distances[1],max));
+            if((doorOpening ? OfficeOpeningGeometry.validDoorOpeningLength(end-start) : end-start>=10) && (!door || max<=WALL_THICKNESS_MM)) result.add(new Choice(wall,start,end,distances[0]+distances[1],max));
         }
         return result;
     }
 
-    private static List<Point2D.Double> windowLine(JsonNode ring) {
-        if(ring.size()!=4) return null;
-        List<Point2D.Double> p=points(ring);if(p.size()!=4) return null;
-        if(p.get(0).distance(p.get(1))>=p.get(1).distance(p.get(2))) return List.of(mid(p.get(0),p.get(3)),mid(p.get(1),p.get(2)));
-        return List.of(mid(p.get(0),p.get(1)),mid(p.get(3),p.get(2)));
-    }
-    private static Point2D.Double mid(Point2D.Double a,Point2D.Double b) { return new Point2D.Double((a.x+b.x)/2,(a.y+b.y)/2); }
     private static List<Point2D.Double> points(JsonNode input) {
         List<Point2D.Double> result=new ArrayList<>();
         for(JsonNode point:input) if(point.isArray() && point.size()==2) result.add(new Point2D.Double(point.get(0).asDouble(),-point.get(1).asDouble()));

@@ -13,6 +13,7 @@ import com.rsdp.officeproduct.importer.office.dto.*;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCanvas;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCart;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper.HistoricalSelection;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
 import com.rsdp.officeproduct.importer.office.product.LocalOfficeProductCatalog;
@@ -209,6 +210,8 @@ public class OfficeService {
             }
         }
 
+        JsonNode previousObjects = latest == null ? objectMapper.createArrayNode() : objectMapper.valueToTree(latest.getObjects());
+        OfficeOpeningGeometry.requireValidDoorOpeningEdits(previousObjects, objects);
         maintainSpaceReviewConfirmations(objects, latest, transaction == null ? null : projectId);
 
         // 只在「总览 → 排版」的进入转换上要求目标空间已完成复核确认；
@@ -222,9 +225,7 @@ public class OfficeService {
         OfficeCanvasCartPolicy.Change cartChange = null;
         if (transaction != null) {
             if (!objects.isArray()) throw new BusinessException("画布数据无效");
-            JsonNode previousObjects = latest == null ? objectMapper.createArrayNode() : objectMapper.valueToTree(latest.getObjects());
-            cartChange = OfficeCanvasCartPolicy.plan(projectId, readCart(projectId), transaction.previousCart(),
-                transaction.cart(), previousObjects, objects);
+            cartChange = prepareCanvasCart(projectId, transaction, previousObjects, objects);
         }
 
         OfficeCanvas canvas = new OfficeCanvas();
@@ -316,6 +317,85 @@ public class OfficeService {
         List<OfficeCart> list = cartMapper.selectList(
             new QueryWrapper<OfficeCart>().eq("project_id", projectId).orderByAsc("created_at"));
         return list.stream().map(this::toCartItemDto).collect(Collectors.toList());
+    }
+
+    private OfficeCanvasCartPolicy.Change prepareCanvasCart(String floorId, CanvasCartTransaction transaction,
+                                                           JsonNode previousObjects, JsonNode objects) {
+        var persisted = readCart(floorId);
+        var change = OfficeCanvasCartPolicy.plan(floorId, persisted, transaction.previousCart(),
+            transaction.cart(), previousObjects, objects);
+        var previousBindings = new HashSet<FurnitureBinding>();
+        for (JsonNode item : previousObjects) {
+            if (hasCartBinding(item)) previousBindings.add(FurnitureBinding.from(item));
+        }
+        var candidates = new ArrayList<ObjectNode>();
+        var bindings = objectMapper.createArrayNode();
+        for (JsonNode item : objects) {
+            if (!(item instanceof ObjectNode furniture) || !hasCartBinding(furniture)
+                || previousBindings.contains(FurnitureBinding.from(furniture))) continue;
+            candidates.add(furniture);
+            bindings.addObject().put("kind", "furniture").put("id", furniture.path("id").asText())
+                .put("zoneId", furniture.path("zoneId").asText()).put("productId", furniture.path("productId").asText())
+                .putObject("productSelection").put("cartLineId", furniture.path("productSelection").path("cartLineId").asText());
+        }
+        if (candidates.isEmpty()) return change;
+
+        Set<HistoricalSelection> historical = Set.copyOf(canvasMapper.selectHistoricallySelectedFurniture(floorId, writeJson(bindings)));
+        var availability = new HashMap<List<String>, Boolean>();
+        var rejectedByLine = new HashMap<String, Integer>();
+        for (ObjectNode furniture : candidates) {
+            JsonNode selection = furniture.path("productSelection");
+            String variantId = furniture.path("productId").asText();
+            String lineId = selection.path("cartLineId").asText();
+            if (historical.contains(new HistoricalSelection(furniture.path("id").asText(),
+                furniture.path("zoneId").asText(), variantId, lineId))) continue;
+            String rspuId = selection.path("product").path("rspuId").asText("");
+            if (variantId.equals(selection.path("product").path("id").asText(variantId))
+                && availability.computeIfAbsent(List.of(rspuId, variantId), key -> currentSelectionAvailable(key.get(0), key.get(1)))) continue;
+            rejectedByLine.merge(lineId, 1, Integer::sum);
+            furniture.remove("productSelection");
+            furniture.put("productId", "");
+        }
+        if (rejectedByLine.isEmpty()) return change;
+
+        var previousRows = persisted.stream().collect(Collectors.toMap(CartItemDto::getLineId, row -> row));
+        var filtered = new ArrayList<CartItemDto>();
+        for (CartItemDto row : change.cart()) {
+            int rejected = rejectedByLine.getOrDefault(row.getLineId(), 0);
+            if (rejected > 0) {
+                CartItemDto previous = previousRows.get(row.getLineId());
+                int retained = previous != null && Objects.equals(previous.getZoneId(), row.getZoneId())
+                    && Objects.equals(previous.getProductId(), row.getProductId()) ? Objects.requireNonNullElse(previous.getQty(), 0) : 0;
+                row.setQty(Math.max(Math.min(row.getQty(), retained), row.getQty() - rejected));
+                if (row.getQty() == 0) continue;
+            }
+            filtered.add(row);
+        }
+        return OfficeCanvasCartPolicy.plan(floorId, persisted, transaction.previousCart(), filtered, previousObjects, objects);
+    }
+
+    private static boolean hasCartBinding(JsonNode item) {
+        return "furniture".equals(item.path("kind").asText())
+            && StringUtils.hasText(item.path("productSelection").path("cartLineId").asText());
+    }
+
+    private record FurnitureBinding(String id, String zoneId, String variantId) {
+        static FurnitureBinding from(JsonNode furniture) {
+            return new FurnitureBinding(furniture.path("id").asText(), furniture.path("zoneId").asText(),
+                furniture.path("productId").asText());
+        }
+    }
+
+    private boolean currentSelectionAvailable(String rspuId, String variantId) {
+        try {
+            return (!StringUtils.hasText(rspuId) && LocalProductReference.isLocal(variantId)
+                ? currentLocalProductVariant(variantId) : currentProductVariant(rspuId, variantId)) != null;
+        } catch (AccessDeniedException denied) {
+            return false;
+        } catch (BusinessException error) {
+            if (error.getCode() == 404) return false;
+            throw error;
+        }
     }
 
     private void applyCanvasCartChange(String floorId, OfficeCanvasCartPolicy.Change change) {

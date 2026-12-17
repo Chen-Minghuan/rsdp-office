@@ -347,6 +347,17 @@ class OfficeLayoutValidationPolicyTest {
         geometry.withArray("outer").addArray().add(2200).add(-2600);
         assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
     }
+    @Test void acceptsConfirmedFurnitureOverlappingDoorOpeningLine() throws Exception {
+        ArrayNode objects = scene();
+        ObjectNode obstacle = ((ObjectNode) objects.get(0)).putArray("obstacles").addObject();
+        obstacle.put("obstacleId", "OPENING-1").put("kind", "DOOR_OPENING").put("spaceId", "R").put("excludesFloorArea", false);
+        ObjectNode geometry = obstacle.putObject("geometry").put("type", "POLYGON").put("coordinateSystem", "WORLD_MM");
+        geometry.putArray("outer").addArray().add(2200).add(-2200);
+        geometry.withArray("outer").addArray().add(2600).add(-2200);
+        geometry.withArray("outer").addArray().add(2600).add(-2600);
+        geometry.withArray("outer").addArray().add(2200).add(-2600);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+    }
     @Test void acceptsWallAttachedWindowLineAnnotation() throws Exception {
         ArrayNode objects = scene();
         ObjectNode obstacle = ((ObjectNode) objects.get(0)).putArray("obstacles").addObject();
