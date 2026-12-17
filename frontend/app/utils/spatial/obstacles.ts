@@ -5,7 +5,7 @@ import { createUuid } from '~/utils/uuid'
 import { polygonBounds } from './geometry'
 
 export function obstacleLabel(kind: SpatialObstacleKind) {
-  return ({ COLUMN: '柱', SHAFT: '井道', NO_PLACEMENT: '禁放区', DOOR_CLEARANCE: '门洞净空', WINDOW: '窗', OTHER: '固定障碍' } as const)[kind]
+  return ({ COLUMN: '柱体', SHAFT: '井道', NO_PLACEMENT: '禁放区', DOOR_OPENING: '门洞', DOOR_CLEARANCE: '门', WINDOW: '窗', OTHER: '固定障碍' } as const)[kind]
 }
 
 /** 窗的语义是中心线；1mm 标注带仅兼容既有 POLYGON 存储/校验，不代表实际窗厚。 */
@@ -134,6 +134,14 @@ export function rotateDoorClearance(obstacle: SpatialObstacle): SpatialObstacle 
   const parts = doorParts(obstacle)
   const next = parts ? doorSectorObstacle(obstacle.spaceId!, parts.hinge,
     { x: -parts.leaf.y, y: parts.leaf.x }, { x: -parts.opening.y, y: parts.opening.x }, parts.radius, obstacle.obstacleId) : null
+  return next ? { ...obstacle, geometry: next.geometry } : null
+}
+
+export function mirrorDoorClearance(obstacle: SpatialObstacle, axis: 'x' | 'y'): SpatialObstacle | null {
+  const parts = doorParts(obstacle)
+  if (!parts) return null
+  const flip = (v: { x: number; y: number }) => axis === 'x' ? { x: -v.x, y: v.y } : { x: v.x, y: -v.y }
+  const next = doorSectorObstacle(obstacle.spaceId!, parts.hinge, flip(parts.leaf), flip(parts.opening), parts.radius, obstacle.obstacleId)
   return next ? { ...obstacle, geometry: next.geometry } : null
 }
 

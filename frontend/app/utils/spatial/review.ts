@@ -157,7 +157,7 @@ export function zoneGeometryProblem(zone: ZoneObject, zones?: ZoneObject[]): str
   if (problem) return problem
   if (zone.reviewUnit !== 'mm') return null
   for (const obstacle of zone.obstacles || []) {
-    if (!['COLUMN', 'SHAFT', 'NO_PLACEMENT', 'DOOR_CLEARANCE', 'WINDOW', 'OTHER'].includes(obstacle.kind)) return '建筑约束类型无效'
+    if (!['COLUMN', 'SHAFT', 'NO_PLACEMENT', 'DOOR_OPENING', 'DOOR_CLEARANCE', 'WINDOW', 'OTHER'].includes(obstacle.kind)) return '建筑约束类型无效'
     if (obstacle.spaceId !== zone.id || obstacle.geometry?.coordinateSystem !== 'WORLD_MM') return '建筑约束归属或坐标无效'
     const ring = obstacleRing(zone, obstacle)
     if (ringProblem(ring)) return '柱或禁放区轮廓无效'

@@ -122,7 +122,7 @@ export interface SpatialSceneSnapshot {
   confirmedSceneId: string | null
 }
 
-export type SpatialObstacleKind = 'COLUMN' | 'SHAFT' | 'NO_PLACEMENT' | 'DOOR_CLEARANCE' | 'WINDOW' | 'OTHER'
+export type SpatialObstacleKind = 'COLUMN' | 'SHAFT' | 'NO_PLACEMENT' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'WINDOW' | 'OTHER'
 
 /**
  * 正向家具布置区（GEOM-016）：独立于空间轮廓与障碍物（obstacles）的可选对象。
@@ -151,7 +151,15 @@ export interface LayoutRegion {
   wallOffsetsMm?: Array<{ edgeIndex: number; distanceMm: number }>
 }
 
-export type SpatialFacilityKind = 'FIRE_FACILITY' | 'ELECTRICAL_BOX' | 'SKIRTING' | 'POWER_OUTLET' | 'DATA_OUTLET'
+export type SpatialFacilityKind =
+  | 'FIRE_FACILITY'
+  | 'ELECTRICAL_BOX'
+  | 'SKIRTING'
+  | 'POWER_OUTLET'
+  | 'DATA_OUTLET'
+  | 'LIGHTING_POINT'
+  | 'PLUMBING'
+  | 'ACCESS_PANEL'
 
 /**
  * 设施/点位标注（GEOM-018）：与障碍物分开建模——
@@ -165,6 +173,7 @@ export type SpatialFacilityKind = 'FIRE_FACILITY' | 'ELECTRICAL_BOX' | 'SKIRTING
 export interface SpatialFacility {
   facilityId: string
   kind: SpatialFacilityKind
+  subKind?: 'floor' | 'wall'
   spaceId: string
   name?: string
   shape: 'point' | 'polyline' | 'polygon'

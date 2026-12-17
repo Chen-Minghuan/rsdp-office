@@ -112,6 +112,7 @@ export function obstacleVolumeStyle(kind: SpatialObstacle['kind']): { heightMm: 
   switch (kind) {
     case 'COLUMN': case 'SHAFT': return { heightMm: WHITE_MODEL_OBSTACLE_FULL_HEIGHT_MM, baseMm: 0, tone: 'column' }
     case 'NO_PLACEMENT': return { heightMm: 2000, baseMm: 0, tone: 'noPlacement' }
+    case 'DOOR_OPENING':
     case 'DOOR_CLEARANCE': return { heightMm: 20, baseMm: 0, tone: 'doorClearance' }
     case 'WINDOW': return { heightMm: 1200, baseMm: 900, tone: 'window' }
     default: return { heightMm: 2000, baseMm: 0, tone: 'obstacle' }
@@ -119,15 +120,18 @@ export function obstacleVolumeStyle(kind: SpatialObstacle['kind']): { heightMm: 
 }
 
 export const facilityKindLabel: Record<SpatialFacility['kind'], string> = {
-  FIRE_FACILITY: '消防设施',
-  ELECTRICAL_BOX: '配电箱',
+  FIRE_FACILITY: '消防设备',
+  ELECTRICAL_BOX: '强电弱电',
   SKIRTING: '踢脚线',
   POWER_OUTLET: '电源插座',
-  DATA_OUTLET: '网络点位',
+  DATA_OUTLET: '弱电',
+  LIGHTING_POINT: '灯具点位',
+  PLUMBING: '给水排水',
+  ACCESS_PANEL: '检修口',
 }
 
 export const obstacleKindLabel: Record<SpatialObstacle['kind'], string> = {
-  COLUMN: '柱子', SHAFT: '井道', NO_PLACEMENT: '禁放区', DOOR_CLEARANCE: '门洞净空', WINDOW: '窗', OTHER: '障碍',
+  COLUMN: '柱体', SHAFT: '井道', NO_PLACEMENT: '禁放区', DOOR_OPENING: '门洞', DOOR_CLEARANCE: '门', WINDOW: '窗', OTHER: '障碍',
 }
 
 function facilityToCanvas(zone: ZoneObject, facility: SpatialFacility): WhiteModelFacility {
