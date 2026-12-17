@@ -78,7 +78,7 @@ const coordinateSystem = computed(() => props.scene?.workingCoordinateSystem ?? 
 const selected = computed(() => props.scene?.spaces.find(space => space.spaceId === props.selectedSpaceId))
 const problemSpaceIdSet = computed(() => new Set(props.problemSpaceIds || []))
 const isProblemSpace = (spaceId: string) => problemSpaceIdSet.value.has(spaceId)
-const spaceColorsFor = (space: SpatialSpace) => props.spaceColors?.get(space.spaceId) || spaceCategoryColor(space.category)
+const spaceColorsFor = (space: SpatialSpace) => props.spaceColors?.get(space.spaceId) || spaceCategoryColor(space.displayCategory || space.category, space.displayCategoryColor)
 const spaceFill = (space: SpatialSpace) => isProblemSpace(space.spaceId) ? SPACE_ERROR_COLOR.fill : spaceColorsFor(space).fill
 const spaceFillOpacity = (space: SpatialSpace) => {
   const selectedMatch = props.selectedSpaceId === space.spaceId

@@ -15,6 +15,7 @@ export type ZoneType =
   | 'STORAGE'
   | 'SERVER_ROOM'
   | 'CORRIDOR'
+  | 'BATHROOM'
   | 'OTHER'
 
 /** 设计复核确认（SPACE_REVIEW）；凭据由服务端签发，普通保存不能伪造。 */
@@ -79,6 +80,12 @@ export interface ZoneObject {
   actualWidthMm?: number
   /** 实际进深（毫米），用于尺寸双向编辑。 */
   actualDepthMm?: number
+  /** 展示分类（SPACE-001）：决定显示名与色块；缺省时由 zoneType 反推，不写库。 */
+  displayCategory?: string
+  /** 自定义展示分类的基色：创建时分配一次并持久化，整层同分类同色。 */
+  displayCategoryColor?: string
+  /** 净高度（毫米），由设计师填写；缺省使用默认示意高度，不属于识别结果。 */
+  clearHeightMm?: number
   /** Geometry basis of polygon/x/y/w/h. Old px drafts stay uncalibrated. */
   reviewUnit?: 'mm' | 'source'
   sourceAnalysisId?: string

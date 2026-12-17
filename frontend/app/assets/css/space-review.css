@@ -330,8 +330,41 @@
 .contour-edit-bar .sketch-shapes button.active { color:var(--color-accent-ink); border-color:var(--color-accent); background:var(--color-accent-tint); font-weight:600; }
 .contour-edit-bar button:disabled { opacity:0.45; cursor:default; }
 .contour-edit-bar.measure-operation-bar.error { background:#fdf3ee; color:#b04a35; border-color:#e4b7a8; }
-.label-inline { min-width:190px; }
-.label-inline select { border:1px solid #dedfd3; padding:4px; border-radius:5px; background:#fff; font-size:11px; color:#5c6558; }
+.label-inline { width:320px; max-width:calc(100vw - 32px); gap:12px; padding:14px 16px; border:1px solid #e3e0da; border-radius:14px; background:#fbfbfa; box-shadow:0 18px 40px rgba(60,50,40,.18); }
+.label-inline-head { display:flex; align-items:center; justify-content:space-between; }
+.label-inline-head strong { font-size:13px; color:#3f3a33; }
+.label-field { display:flex; align-items:center; gap:10px; }
+.label-field-name { flex:0 0 56px; font-size:12px; color:#5a544b; }
+.label-name-combo, .label-category-select { position:relative; flex:1; min-width:0; }
+.label-inline input { width:100%; font-size:12px; color:#4a463f; }
+.label-name-combo input { padding-right:26px; }
+.label-combo-toggle { position:absolute; right:4px; top:50%; transform:translateY(-50%); border:none; background:transparent; color:#8a8177; cursor:pointer; padding:2px 4px; }
+.label-select-trigger { display:flex; align-items:center; gap:8px; width:100%; border:1px solid #dedfd3; border-radius:5px; background:#fff; padding:6px 8px; font-size:12px; color:#4a463f; cursor:pointer; }
+.label-select-text { flex:1; min-width:0; text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.label-caret { color:#8a8177; }
+.label-swatch { flex:0 0 12px; width:12px; height:12px; border:1px solid transparent; border-radius:3px; display:inline-block; }
+.label-options { position:absolute; z-index:6; top:calc(100% + 4px); left:0; right:0; max-height:220px; overflow:auto; background:#fff; border:1px solid #e3e0da; border-radius:8px; box-shadow:0 10px 24px rgba(60,50,40,.14); padding:4px; display:flex; flex-direction:column; gap:2px; }
+.label-option { display:flex; align-items:center; gap:8px; width:100%; text-align:left; border:none; background:transparent; padding:6px 8px; border-radius:5px; font-size:12px; color:#4a463f; cursor:pointer; }
+.label-option:hover { background:#f4f1ec; }
+.label-option[aria-selected="true"] { background:#efe7f7; color:#5b3b8c; }
+.label-custom-category { display:flex; gap:6px; border-top:1px solid #efece7; padding-top:4px; margin-top:2px; }
+.label-custom-category input { flex:1; min-width:0; }
+.label-custom-add { width:100%; border:none; background:transparent; color:#8a8177; cursor:pointer; padding:4px; font-size:14px; }
+.label-number { display:flex; align-items:center; gap:6px; flex:1; min-width:0; }
+.label-number input { flex:1; min-width:0; }
+/* 原生 spinner 与自定义 ▲▼ 重复，且 min+step 的原生校验会拦截非整十倍数的手动输入；提交统一由 applyLabelEdit 校验。 */
+.label-number input::-webkit-outer-spin-button, .label-number input::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
+.label-number input[type=number] { -moz-appearance:textfield; appearance:textfield; }
+.label-number input:disabled { background:#f1efeb; color:#9a938a; }
+.label-steppers { display:flex; flex-direction:column; }
+.label-steppers button { border:1px solid #dedfd3; background:#fff; color:#7a7268; font-size:8px; line-height:1; padding:3px 5px; cursor:pointer; }
+.label-steppers button:first-child { border-radius:4px 4px 0 0; }
+.label-steppers button:last-child { border-radius:0 0 4px 4px; border-top:none; }
+.label-steppers button:disabled { opacity:.4; cursor:not-allowed; }
+.label-unit { font-size:11px; color:#9a938a; }
+.label-inline-hint { font-size:11px; color:#a38450; line-height:1.5; margin:0; }
+.label-inline-actions { justify-content:flex-end; }
+.calibration-inline-actions .label-save { flex:0 0 auto; min-width:110px; padding:8px 22px; border:none; border-radius:999px; background:#7b3fa0; color:#fff; font-size:12px; cursor:pointer; }
 .space-label-editable { cursor:pointer; }
 .space-label-editable:hover rect { stroke:var(--color-accent); stroke-width:1.2; }
 .contour-edit-bar .sketch-angle { flex:0 0 auto; min-width:0; display:flex; align-items:center; gap:4px; white-space:nowrap; }

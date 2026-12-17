@@ -19,10 +19,17 @@ public final class RenderArchitecturalOpenings {
         public Wall { openings=new ArrayList<>(openings); }
         public Point2D.Double center() { return new Point2D.Double((a.x+b.x)/2,(a.y+b.y)/2); }
     }
-    public record Result(List<Wall> walls,ArrayNode manifest,ArrayNode unresolved) {
+    public record Result(List<Wall> walls,ArrayNode manifest,ArrayNode unresolved,double wallHeightMm) {
         public boolean known() { return !manifest.isEmpty(); }
     }
     private record Choice(Wall wall,double start,double end,double distance,double maxDistance) { }
+
+    /** 净高度由设计师在房间设置中填写；旧快照缺字段时回退默认示意高度。 */
+    public static double wallHeightMm(JsonNode scene) {
+        JsonNode value=scene.path("zone").path("clearHeightMm");
+        double height=value.isNumber()?value.asDouble():WALL_HEIGHT_MM;
+        return Double.isFinite(height) && height>0?height:WALL_HEIGHT_MM;
+    }
 
     public static Result from(JsonNode scene) {
         JsonNode ring=scene.path("zone").path("polygon");List<Wall> walls=new ArrayList<>();
@@ -44,7 +51,7 @@ public final class RenderArchitecturalOpenings {
                 .put("startMm",Math.round(opening.startMm())).put("endMm",Math.round(opening.endMm())).put("widthMm",Math.round(opening.endMm()-opening.startMm()))
                 .put("bottomMm",Math.round(opening.bottomMm())).put("topMm",Math.round(opening.topMm())).put("heightSource","ESTIMATED").put("geometrySource","MANUAL");
         }
-        return new Result(walls,manifest,unresolved);
+        return new Result(walls,manifest,unresolved,wallHeightMm(scene));
     }
 
     private static boolean window(List<Wall> walls,JsonNode obstacle,String id) {
