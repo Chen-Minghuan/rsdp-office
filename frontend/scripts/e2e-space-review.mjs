@@ -105,14 +105,20 @@ try {
     const state = JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001'))
     return state.objects.some(object => object.id === id) === present
   }, { id, present })
-  // 右栏属性面板已移除：选中空间面积读左侧列表（1 位小数），数值尺寸改画布标签内联编辑
+  // 普通选择只读；显式进入编辑轮廓后，可点画布标签做名称、用途和数值尺寸编辑。
   const selectedArea = () => page.locator('.review-room-item.selected .review-room-area').innerText()
-  const labelResize = async (width) => {
+  const openLabelEditor = async () => {
+    if (await page.getByTestId('edit-bar').count() === 0) await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
     await page.locator('.space-label-editable').click()
     const form = page.locator('[data-testid="label-inline"]')
     await form.waitFor()
+    return form
+  }
+  const labelResize = async (width) => {
+    const form = await openLabelEditor()
     await form.getByLabel('画布空间宽度（毫米）').fill(String(width))
     await form.getByRole('button', { name: '保存', exact: true }).click()
+    if (await page.getByTestId('cancel-edit').count()) await page.getByTestId('cancel-edit').click()
   }
   async function assertAlignment(sourcePoint) {
     const coordinates = await page.locator('[data-layer="underlay"]').evaluate((group, sourcePoint) => {
@@ -257,10 +263,8 @@ try {
   const selectedSpaceOutline = page.locator('[data-layer="design"] [data-space-id="ROOM-001"] > path')
   assert.ok(Number(await selectedSpaceOutline.getAttribute('stroke-width')) >= 3.5, '普通选中房间使用加粗实际轮廓')
   assert.equal(await selectedSpaceOutline.getAttribute('stroke-dasharray'), null, '普通选中房间使用实线')
-  const selectionHandles = page.locator('[data-layer="selection-frame"] [data-resize-handle]')
-  assert.equal(await selectionHandles.count(), 8, '普通选中保留既有隐形缩放热区')
-  assert.ok(await selectionHandles.evaluateAll(elements => elements.every(element => element.getAttribute('fill') === 'transparent' && element.getAttribute('stroke') === 'transparent')), '普通选中不显示小方块')
-  assert.equal(await page.locator('[data-layer="selection-frame"] > rect').first().getAttribute('stroke'), 'transparent', '普通选中不显示虚线控制框')
+  assert.equal(await page.locator('[data-layer="selection-frame"]').count(), 0, '普通选择模式不提供隐形缩放热区')
+  assert.equal(await page.locator('.space-label-editable').count(), 0, '普通选择模式不开放标签属性编辑')
   assert.equal(await page.locator('[data-layer="contour-editor"]').count(), 0, '未点击编辑轮廓时不显示顶点与补点层')
   assert.equal(await page.locator('[data-vertex-id], [data-edge-index]').count(), 0, '选择状态不显示顶点或边中点加号')
   await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
@@ -383,7 +387,7 @@ try {
   await layerSwitches.waitFor({ state: 'detached' })
   await layersButton.click()
   assert.equal(await opacitySlider.inputValue(), '35', '重开保留图层设置')
-  // 数值尺寸：点画布标签内联编辑（右栏属性面板已移除）
+  // 数值尺寸：普通选择只读，由 labelResize 显式进入编辑轮廓后点画布标签。
   await page.getByRole('button', { name: '选择', exact: true }).click()
   await layerSwitches.waitFor({ state: 'detached' })
   await labelResize(5000)
@@ -431,8 +435,7 @@ try {
   assert.deepEqual((await stored()).objects, beforeShiftUndo, 'Ctrl+Shift+Z 不触发页面撤销')
   await page.keyboard.press('Control+Shift+y')
   assert.deepEqual((await stored()).objects, beforeShiftUndo, 'Ctrl+Shift+Y 不触发页面恢复')
-  await page.locator('.space-label-editable').click()
-  const inputUndoForm = page.locator('[data-testid="label-inline"]')
+  const inputUndoForm = await openLabelEditor()
   await inputUndoForm.getByLabel('画布空间宽度（毫米）').fill('5100')
   await page.keyboard.press('Control+z')
   assert.deepEqual((await stored()).objects, beforeShiftUndo, '输入框内 Ctrl+Z 保留文本编辑且不撤销空间')
@@ -506,9 +509,7 @@ try {
   // 加宽左侧栏后放大窗口画布宽度增幅约 1.4 倍，仍应明显自动重新适屏
   assert.ok((await designWidth()) > narrowWidth * 1.3, '小窗口初次适屏后放大窗口会自动重新适屏')
   await page.locator('.review-rooms').getByRole('button', { name: '选择空间 测试会议室', exact: true }).waitFor()
-  await page.locator('.space-label-editable').click()
-  const uncalibratedForm = page.locator('[data-testid="label-inline"]')
-  await uncalibratedForm.waitFor()
+  const uncalibratedForm = await openLabelEditor()
   assert.equal(await uncalibratedForm.getByLabel('画布空间宽度（毫米）').count(), 0, '未校准不提供数值尺寸编辑')
   await uncalibratedForm.getByRole('button', { name: '放弃未保存的名称编辑并关闭', exact: true }).click()
   assert.equal(await advance().getAttribute('aria-disabled'), 'true', '未知比例通过 aria-disabled 提示不可进入')
@@ -1512,9 +1513,7 @@ try {
   await page.getByTestId('apply-layout').waitFor()
   await page.getByTestId('exit-room').click()
   await page.locator('.review-rooms').getByRole('button', { name: '选择空间 开放办公区 A', exact: true }).click()
-  await page.locator('.space-label-editable').click()
-  const inline = page.getByTestId('label-inline')
-  await inline.waitFor()
+  const inline = await openLabelEditor()
   await inline.getByLabel('画布空间名称').fill('画布改名区')
   await inline.getByLabel('画布空间用途').selectOption('MEETING_ROOM')
   await inline.getByLabel('画布空间宽度（毫米）').fill('5200')

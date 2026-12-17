@@ -56,7 +56,17 @@ const props = defineProps<{
   productMatchTargets?: SchemeProductTarget[]
   productMatchSelectedIds?: string[]
 }>()
-const emit = defineEmits<{ editFurniture: [id: string, fromGroup: boolean]; editSize: [id: string, anchor?: HTMLElement]; editReferenceSize: [index: number, anchor?: HTMLElement]; panChange: [active: boolean]; dragChange: [active: boolean]; productMatchCancel: []; viewport: [viewport: { width: number; height: number }] }>()
+const emit = defineEmits<{
+  editFurniture: [id: string, fromGroup: boolean]
+  editSize: [id: string, anchor?: HTMLElement]
+  editReferenceSize: [index: number, anchor?: HTMLElement]
+  panChange: [active: boolean]
+  dragChange: [active: boolean]
+  productMatchCancel: []
+  roomLayoutPasteConfirm: []
+  roomLayoutPasteCancel: []
+  viewport: [viewport: { width: number; height: number }]
+}>()
 const productMatchById = computed(() => new Map((props.productMatchTargets || []).map(item => [item.moduleId, item])))
 function productMatchState(id: string) {
   if (!props.productMatchActive) return ''
@@ -131,6 +141,9 @@ const operationStatus = computed(() => {
   if (placing.value) return '点击空间内逐件放置 · 空格旋转 · Esc 或右键结束'
   if (referenceReadonly.value) return '识别家具已保留为只读测距参考 · Esc 退出测距并恢复参考摆位'
   if (activeReference.value && tool.value === 'select') return (activeReference.value.placement ? '点击画布放置家具 · 空格旋转 · Esc 或右键取消' : '点击选中参考家具 · 拖动调整位置 · 空格旋转 · Delete 删除')
+  if (activePreview.value?.roomLayoutPaste && tool.value === 'select') return store.canvasCartBusy
+    ? '正在保存家具与选品…'
+    : '拖动任意预览家具移动整组 · 右键确认粘贴 · Esc 取消 · 确认允许越界或重叠，但不等于确认排版'
   if (activePreview.value && tool.value === 'select') return '预览家具可直接拖动调整，应用时按调整后的位置生成 · 空白处框选已排版家具'
   if (isConstraintTool.value) return constraintKind.value === 'WINDOW' ? '沿墙拖出窗线，自动贴墙；拖动端点调整长度，Esc 取消' : constraintKind.value === 'DOOR_CLEARANCE' ? '从门扇铰链角拖向开启区域，Esc 取消' : '在当前空间底图上拖出矩形标注，Esc 取消'
   if (['region-rect', 'region-roundedRect', 'region-circle'].includes(tool.value)) return `在当前空间内拖出${tool.value === 'region-rect' ? '矩形' : tool.value === 'region-roundedRect' ? '圆角矩形' : '正圆'}泡泡图，Esc 取消`
@@ -482,11 +495,11 @@ const dimensionFurniture = computed(() => {
   const items = drag.value?.mode !== 'furniture' && pending?.furniture.length ? [...furniture.value.filter(item => !pending.replaceIds.includes(item.id)), ...pending.furniture] : furniture.value
   return items.map(item => {
     if (drag.value?.mode === 'furniture' && drag.value.ids?.includes(item.id)) return rotatePreviewItem({ ...item, x: item.x + (drag.value.dx || 0), y: item.y + (drag.value.dy || 0) })
-    if (drag.value?.mode === 'preview-furniture' && drag.value.id === item.id) return { ...item, x: item.x + (drag.value.dx || 0), y: item.y + (drag.value.dy || 0) }
+    if (drag.value?.mode === 'preview-furniture' && (pending?.roomLayoutPaste || drag.value.id === item.id)) return { ...item, x: item.x + (drag.value.dx || 0), y: item.y + (drag.value.dy || 0) }
     return rotatePreviewItem(item)
   })
 })
-const collisionFurniture = computed(() => [...displayedFurniture.value, ...(activePreview.value?.furniture || [])])
+const collisionFurniture = computed(() => [...displayedFurniture.value, ...(activePreview.value?.furniture.map(previewDragItem) || [])])
 const overlaps = computed(() => activeReference.value ? [] : furnitureOverlapPairs(collisionFurniture.value))
 const overlappingIds = computed(() => new Set(overlaps.value.flatMap(pair => pair.map(item => item.id))))
 const focusedOverlap = ref<[string, string] | null>(null)
@@ -989,10 +1002,10 @@ const growthBusy = ref(false)
 let growthOperation = 0
 const growthHandles = computed(() => {
   if (props.readOnly || props.productMatchActive || mode.value !== 'design' || tool.value !== 'select'
-    || placing.value || channelPlacing.value || activeReference.value || drag.value || growthBusy.value) return []
+    || placing.value || channelPlacing.value || activeReference.value || activePreview.value || drag.value || growthBusy.value) return []
   const selected = new Set(selectedFurnitureIds.value)
   if (!selected.size) return []
-  const selectedUnits = new Set(selectedFurnitureItems.value.map(item => item.manualUnitId).filter(Boolean))
+  const selectedUnits = new Set(selectedFurnitureItems.value.filter(item => !hasSelectedProduct(item)).map(item => item.manualUnitId).filter(Boolean))
   return manualFurnitureGrowthHandles(furniture.value).filter(handle => {
     if (selected.has(handle.sourceId)) return true
     const source = furniture.value.find(item => item.id === handle.sourceId)
@@ -1846,6 +1859,7 @@ function clampChannelWidthDelta(d: DragState, rawDx: number): number {
 /** 组合预览未应用前即可拖动预览家具：拖动过程只改显示，松手一次性写回预览模型。 */
 function onPreviewPointerDown(item: FurnitureObject, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || !activePreview.value || !canvasWindow.value) return
+  if (activePreview.value.roomLayoutPaste && store.canvasCartBusy) { e.preventDefault(); return }
   if (measureLinkActive.value) { pinMeasureLink('furniture', item.id, e); return }
   selectedChannelIds.value = []
   selectedConstraintIds.value = []
@@ -1865,7 +1879,7 @@ function onPreviewPointerDown(item: FurnitureObject, e: PointerEvent) {
 
 function previewDragItem(item: FurnitureObject): FurnitureObject {
   const d = drag.value
-  return d?.mode === 'preview-furniture' && d.id === item.id ? { ...item, x: item.x + (d.dx || 0), y: item.y + (d.dy || 0) } : item
+  return d?.mode === 'preview-furniture' && (activePreview.value?.roomLayoutPaste || d.id === item.id) ? { ...item, x: item.x + (d.dx || 0), y: item.y + (d.dy || 0) } : item
 }
 
 function referenceCenterInRoom(p: { x: number; y: number }) {
@@ -2004,6 +2018,11 @@ function onReferenceContextMenu(index: number, event: MouseEvent) {
 }
 
 function onFurnitureContextMenu(f: FurnitureObject, event: MouseEvent) {
+  if (activePreview.value?.roomLayoutPaste) {
+    event.stopPropagation()
+    emit('roomLayoutPasteConfirm')
+    return
+  }
   if (props.readOnly) return
   if (channelPlacing.value) {
     event.stopPropagation()
@@ -2212,6 +2231,12 @@ function onPointerMove(e: PointerEvent) {
       : [hover.x, hover.y]
   }
   if (!d) return
+  if (designZone.value?.locked && d.mode !== 'marquee' && d.mode !== 'pan') {
+    const lockedMessage = '已锁定，请先解锁后再修改房间或家具'
+    if (moveProblem.value !== lockedMessage) report(lockedMessage, 'warning')
+    moveProblem.value = lockedMessage
+    return
+  }
   if (d.mode === 'furniture' && d.ids?.length && designZone.value) {
     const delta = furnitureDragDelta(d, point(e))
     d.dx = delta.dx
@@ -2226,6 +2251,12 @@ function onPointerMove(e: PointerEvent) {
     d.dx = p.x - (d.cx || 0)
     d.dy = p.y - (d.cy || 0)
     const previewAll = activePreview.value.furniture
+    if (activePreview.value.roomLayoutPaste) {
+      // 房间方案作为刚性整组平移：不吸附、不旋转、不缩放，也不以越界/重叠阻止确认。
+      dragSnapGuides.value = { x: null, y: null }
+      moveProblem.value = ''
+      return
+    }
     const anchor = previewAll.find(item => item.id === d.id)
     if (anchor && snapEnabled.value) {
       const fp = officeFurnitureFootprint(anchor)
@@ -2548,7 +2579,7 @@ function onPointerUp(e: PointerEvent) {
     const dx = d.dx || 0, dy = d.dy || 0
     if (dx || dy) {
       const preview = activePreview.value
-      layoutPreview.value = { ...preview, manuallyAdjusted: true, furniture: preview.furniture.map(item => item.id === d.id ? {
+      layoutPreview.value = { ...preview, manuallyAdjusted: true, furniture: preview.furniture.map(item => (preview.roomLayoutPaste || item.id === d.id) ? {
         ...item, x: Math.round(item.x + dx), y: Math.round(item.y + dy),
         ...(item.layoutReference ? { layoutReference: { ...item.layoutReference, adjusted: true } } : {}),
       } : item) }
@@ -2631,6 +2662,11 @@ function stopPlacing() {
 }
 
 function onCanvasContextMenu(e: MouseEvent) {
+  if (activePreview.value?.roomLayoutPaste) {
+    e.preventDefault()
+    emit('roomLayoutPasteConfirm')
+    return
+  }
   // macOS 可能为启动复制的同一次 Ctrl+左键派发右键菜单事件。
   if (channelCopyMayOpenContextMenu && e.ctrlKey) {
     channelCopyMayOpenContextMenu = false
@@ -2684,6 +2720,11 @@ function onKeydown(e: KeyboardEvent) {
       if (['Delete', 'Backspace'].includes(e.key)) e.preventDefault()
       return
     }
+    return
+  }
+  if (e.key === 'Escape' && activePreview.value?.roomLayoutPaste) {
+    e.preventDefault()
+    emit('roomLayoutPasteCancel')
     return
   }
   if (e.key === 'Escape' && props.productMatchActive) {

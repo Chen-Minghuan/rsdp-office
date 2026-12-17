@@ -41,6 +41,7 @@ const emit = defineEmits<{
   delete: [zoneId: string]
   deleteMany: [zoneIds: string[]]
   rename: [zoneId: string, name: string]
+  locked: [zoneId: string]
   sketch: []
 }>()
 
@@ -152,6 +153,7 @@ function deleteCheckedSpaces() {
   emit('deleteMany', ids)
 }
 function startRoomRename(zone: ZoneObject) {
+  if (zone.locked) { emit('locked', zone.id); return }
   if (props.readonly || props.renameBlocked || batchMode.value) return
   renamingId.value = zone.id
   renameDraft.value = zone.name
@@ -197,7 +199,8 @@ function commitRoomRename(zoneId: string) {
         <div>
           <span class="review-room-title">
             <i v-if="showSwatches || spaceColors?.has(zone.id)" class="review-room-swatch" :style="roomSwatchStyle(zone)" aria-hidden="true"></i>
-            <strong class="review-room-name" :title="readonly || batchMode ? zone.name : '点击改名：' + zone.name" @click.stop="!readonly && !batchMode && startRoomRename(zone)">{{ zone.name }}</strong>
+            <strong class="review-room-name" :title="zone.locked ? '已锁定，请先解锁' : readonly || batchMode ? zone.name : '点击改名：' + zone.name" @click.stop="!readonly && !batchMode && startRoomRename(zone)">{{ zone.name }}</strong>
+            <span v-if="zone.locked" class="review-room-locked" title="已锁定：可进入查看和复制，修改前请右键解锁" data-testid="room-list-locked">锁定</span>
           </span>
           <span class="review-badge" :class="statusClass(zone)" :data-review-confirm="zone.reviewConfirmation?.status || null" :data-review-source="reviewSource(zone)">{{ status(zone) }}</span>
         </div>
@@ -216,3 +219,6 @@ function commitRoomRename(zoneId: string) {
 </template>
 
 <style src="~/assets/css/space-review.css"></style>
+<style scoped>
+.review-room-locked { flex: none; padding: 1px 4px; border: 1px solid #ddd3bc; border-radius: 3px; background: #faf6eb; color: #806737; font-size: 9px; line-height: 1.4; }
+</style>

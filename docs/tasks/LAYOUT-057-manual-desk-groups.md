@@ -73,3 +73,11 @@
 前端生产构建及 `test:manual-furniture-growth`、`test:mixed-layout`、`test:layout-planning`、`test:furniture-footprint` 通过。模拟 API 的 `e2e:manual-desk-groups` 覆盖单件拖离、整组拖动、撤销/重做与刷新、Y 臂重新开放、两条复制入口和按人数/套数确认。脚本等待窄屏弹层完成布局，并使用各平台对应的多选与复制快捷键。Java `mvn -f backend/pom.xml -Djava.awt.headless=true -Dtest=OfficeLayoutValidationPolicyTest test` 通过 35 项。真实业务联调与人工验收待执行。
 
 同步 PR #107 后重新构建，四组前端算法和 Java 排版确认 35 项通过。浏览器独立重跑本次新增的确认、拖动及复制场景，均通过。完整专项停在 768px 的 L 桌弹层可见性检查，未应用本修复的主线基准 `493489ef` 同样复现。
+
+## 2026-12-17 确认选品混合家具扩展修复
+
+- 修复房间含独立椅子、沙发等非职员桌对象时，`manualFurnitureGrowthHandles` 全局返回空数组的问题。非职员桌仍参与候选位置碰撞，但不关闭四种职员桌的扩展能力。
+- 最终选品门禁按单件状态而不是页面阶段：四种已选品职员桌均不显示「+」；四种未选品职员桌即使打开 `view=products` 也可实际点击新增。同组「已选＋未选」只关闭已选件，store 同步拦截过期手柄。
+- 未选品桌扩展后独立椅子保留、排版确认失效且开放端口仍可继续扩展；新增家具不继承商品绑定。
+- 旧 768px 弹层断言在检查前补 `scrollIntoViewIfNeeded()`，避免页面纵向布局下画布尚未进入视口造成假失败；没有修改弹层生产样式。
+- 验证与未通过项详见 [BUG-20261217](../bug-records/BUG-20261217-staff-desk-growth-mixed-furniture.md)。
