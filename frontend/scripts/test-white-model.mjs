@@ -79,6 +79,11 @@ assert.equal(openingScene.windows.length, 0)
 assert.equal(openingScene.doors.length, 0, '纯门洞不虚构门扇')
 assert.equal(openingScene.volumes.length, 0, '门洞开口线不生成禁放体积')
 assert.equal(JSON.stringify(opening), openingSnapshot, '门洞渲染不改写原几何')
+const minimumOpening = doorOpeningOnWall(openingZone, { x: 0, y: 0 }, { x: 10, y: 0 }, 'MIN-OPENING')
+const legacyShortOpening = { ...windowLineObstacle(openingZone.id, { x: 1000, y: 0 }, { x: 1005, y: 0 }, 'SHORT'), kind: 'DOOR_OPENING' }
+const minimumScene = buildWhiteModelScene({ ...openingZone, obstacles: [minimumOpening, legacyShortOpening] }, [])
+assert.deepEqual(minimumScene.walls[0].openings, [{ startMm: 0, endMm: 10, bottomMm: 0, topMm: 2100 }],
+  '白模保留墙端完整的 10 mm 开口，旧短门洞不生成开口')
 
 const { doorClearanceObstacle } = await import(obstacles)
 const doorZone = { id: 'DOOR-ROOM', reviewUnit: 'mm', x: 0, y: 0, w: 6000, h: 4000 }

@@ -43,7 +43,7 @@ import { canKeepTraceGeometry, tracePlanForFile, tracePreviewUrl, traceSourceMat
 import { createUuid } from '~/utils/uuid'
 import type { LayoutChannel, LayoutPreferences, LayoutProposal } from '~/types/layoutPlanning'
 import type { LayoutRegion, SpatialFacility, SpatialObstacle } from '~/types/spatial'
-import { migrateLegacyDoorClearances, migrateLayoutExclusions, obstacleRing } from '~/utils/spatial/obstacles'
+import { MIN_DOOR_OPENING_LENGTH_MM, doorOpeningHasMinimumLength, migrateLegacyDoorClearances, migrateLayoutExclusions, obstacleRing } from '~/utils/spatial/obstacles'
 import { layoutRegionProblem, layoutRegionRing, measureLayoutRegionWallOffsets, transformLayoutRegionGeometry } from '~/utils/spatial/layoutRegions'
 import { facilityCanvasPoints, facilityProblem, migrateLegacyPointOutlets } from '~/utils/spatial/facilities'
 import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedLayoutWarning } from '~/utils/layoutPlanning'
@@ -839,7 +839,7 @@ export const useOfficeStore = defineStore('office', {
 
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
-      const { furniturePlacement, furnitureClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, syncState, syncError, savedCanvasRevision, canvasCartBusy, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
+      const { furniturePlacement, furnitureClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, savedCanvasRevision, canvasCartBusy, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
       const trace = this.files[0]?.trace
       const payload = { ...persisted, floorPlan: trace?.id === this.floorPlan?.analysisId ? null : this.floorPlan, undoStack: [] }
       try {
@@ -2436,6 +2436,7 @@ export const useOfficeStore = defineStore('office', {
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || obstacle.spaceId !== zoneId) return '建筑约束归属无效'
       if (zone.locked) return '已锁定，请先解锁后再修改建筑约束'
+      if (obstacle.kind === 'DOOR_OPENING' && !doorOpeningHasMinimumLength(obstacle)) return `门洞长度不能小于 ${MIN_DOOR_OPENING_LENGTH_MM} mm`
       const obstacles = zone.obstacles?.some(item => item.obstacleId === obstacle.obstacleId)
         ? zone.obstacles.map(item => item.obstacleId === obstacle.obstacleId ? obstacle : item)
         : [...(zone.obstacles || []), obstacle]

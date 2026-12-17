@@ -16,7 +16,6 @@ await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
 const port = reservation.address().port
 await new Promise(resolve => reservation.close(resolve))
 const baseUrl = 'http://127.0.0.1:' + port
-const designUrl = baseUrl + '/canvas?analysisId=' + reviewFloorAnalysis.analysisId + '&mode=design&view=products&zoneId=ROOM-001'
 const app = spawn(process.execPath, ['.output/server/index.mjs'], { cwd, env: { ...process.env, PORT: String(port), NITRO_PORT: String(port), HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1' }, stdio: 'ignore' })
 let browser
 try {
@@ -314,6 +313,12 @@ try {
   await editor.getByLabel('门洞长度（毫米）').press('Tab')
   const resizedDoorOpening = (await zoneState()).obstacles[2]
   assert.equal(resizedDoorOpening.kind, 'DOOR_OPENING')
+  const openingLength = editor.getByLabel('门洞长度（毫米）')
+  await openingLength.fill('5')
+  await openingLength.press('Tab')
+  await page.getByText('门洞长度不能小于 10 mm', { exact: true }).waitFor()
+  assert.equal(await openingLength.inputValue(), '1100', '无效长度恢复已保存的值')
+  assert.deepEqual((await zoneState()).obstacles[2], resizedDoorOpening, '短门洞修改不改变几何')
   await dragElement(page.locator('[data-obstacle-id="' + doorOpening.obstacleId + '"]'), 12, 0)
   assert.notDeepEqual((await zoneState()).obstacles[2].geometry.outer, resizedDoorOpening.geometry.outer, '门洞可整体沿墙移动')
 
@@ -321,6 +326,23 @@ try {
   const beforeSingleClick = (await zoneState()).obstacles.find(item => item.obstacleId === columnId).geometry.outer
   await columnShape.click()
   assert.deepEqual((await zoneState()).obstacles.find(item => item.obstacleId === columnId).geometry.outer, beforeSingleClick, '单击柱体只选中，不产生位移或保存')
+  const widthLabel = editor.locator('label').filter({ has: page.getByRole('spinbutton', { name: '标注宽度（毫米）' }) })
+  await widthLabel.evaluate(label => {
+    const range = document.createRange()
+    range.selectNode(label.firstChild)
+    const selection = window.getSelection()
+    selection.removeAllRanges()
+    selection.addRange(range)
+  })
+  await page.keyboard.press('Control+c')
+  assert.equal(await page.getByTestId('obstacle-placement-controls').count(), 0, '存在文本选区时 Ctrl+C 不启动柱体复制')
+  assert.match(await page.evaluate(() => window.getSelection().toString()), /宽度 mm/)
+  await designCanvas.evaluate(element => {
+    window.getSelection().removeAllRanges()
+    element.addEventListener('keydown', event => event.preventDefault(), { once: true })
+    element.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', ctrlKey: true, bubbles: true, cancelable: true }))
+  })
+  assert.equal(await page.getByTestId('obstacle-placement-controls').count(), 0, '已处理的按键不启动柱体复制')
   await page.keyboard.press('Control+c')
   await page.getByTestId('obstacle-placement-controls').waitFor()
   assert.equal((await zoneState()).obstacles.length, 3, 'Ctrl+C 只进入复制状态，不立即生成副本')

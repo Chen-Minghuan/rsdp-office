@@ -449,6 +449,8 @@ RENDER-009 更新：RenderFurnitureBindings 从后端校验后的scene统一分�
 
 `RenderArchitecturalOpenings` 是后端唯一门窗贴墙计算，`RenderLayoutContext` 的事实、`RenderSceneGuide` 的洞口和生成后建筑审核共同读取它。门窗高度仍是示意估计，未解析门洞不成为生成事实。详见 [RENDER-010](tasks/RENDER-010-product-visual-agent.md)。
 
+独立门洞 `DOOR_OPENING` 以沿墙中心线的实际毫米长度计量。创建、尺寸编辑、服务端画布写入、白模和效果图清单共用 10 mm 下限，墙端恰好达到下限的开口保留完整长度。已保存的旧短门洞可以读取及修正，渲染时保持未解析。门扇旋转和镜像用原半径校验有限墙段、相邻墙和窗，放不下时保留原几何与排版净空。详见 [PR #117](tasks/GEOM-021-building-component-editing.md#2026-12-17-pr-117-合并修复)。
+
 RENDER-010 2026-11-24 更新：新生图任务的首图、页面核对和生成后审核统一使用带 F 编号的 RenderSceneGuide，商品参考板绘制 P 编号，提示词逐件携带 F→P；平面图仍仅供人工核对。商品理解升级为 product-visual-profile-v2/reference-understanding-v2-target-audit，system 固定“商品构成→目标识别→参考适用性→目标外观”职责，user 携带动态商品记录。套组必须显式报警；可靠目标框经 RenderSubjectCropper 确定性裁剪后才可进入生图，无法可靠定位时阻断，目标裁剪不等于像素级分割且必须保留人工复核提示。原图与生成图摘要、目标框和隔离方式写入 manifest，缓存按新协议失效，历史快照不回填。详见 [RENDER-010](tasks/RENDER-010-product-visual-agent.md#2026-11-24-fp-显式生图与商品目标隔离跟进)。
 
 ## 三图空间控制与位置几何审核（RENDER-011，实验）

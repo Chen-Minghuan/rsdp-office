@@ -29,20 +29,28 @@ const target = room('A', '剔除房间', rect(0, 0))
 const neighbor = { ...room('B', '保留房间', rect(3980, 0)), locked: true }
 const slope = room('SLOPE', '斜墙房间', [[0, 5000], [5300, 6370], [5300, 9370], [0, 8000]])
 const corner = room('CORNER', '墙角房间', rect(7000, 5000))
-const cornerDoor = { obstacleId: 'CORNER-DOOR', spaceId: corner.id, kind: 'DOOR_CLEARANCE', excludesFloorArea: false, source: 'MANUAL',
-  geometry: { type: 'POLYGON', coordinateSystem: 'WORLD_MM', holes: [], holeVertexIds: [],
-    outer: [[7000, -5000], ...Array.from({ length: 17 }, (_, index) => {
-      const angle = index * Math.PI / 32
-      return [7000 + 800 * Math.cos(angle), -5000 + 800 * Math.sin(angle)]
-    })],
-    outerVertexIds: Array.from({ length: 18 }, (_, index) => 'CORNER-DOOR-V-' + index),
-  },
+function wallDoor(zone, obstacleId, hingeX, radius) {
+  return {
+    obstacleId, spaceId: zone.id, kind: 'DOOR_CLEARANCE', excludesFloorArea: false, source: 'MANUAL',
+    geometry: {
+      type: 'POLYGON', coordinateSystem: 'WORLD_MM', holes: [], holeVertexIds: [],
+      outer: [[hingeX, -zone.y], ...Array.from({ length: 17 }, (_, index) => {
+        const angle = index * Math.PI / 32
+        return [hingeX + radius * Math.cos(angle), -zone.y + radius * Math.sin(angle)]
+      })],
+      outerVertexIds: Array.from({ length: 18 }, (_, index) => obstacleId + '-V-' + index),
+    },
+  }
 }
+const cornerDoor = wallDoor(corner, 'CORNER-DOOR', corner.x, 800)
 corner.obstacles = [cornerDoor]
+const nearEnd = room('NEAR-END', '靠墙端门扇房间', rect(12000, 5000))
+const nearEndDoor = wallDoor(nearEnd, 'NEAR-END-DOOR', nearEnd.x + 300, 900)
+nearEnd.obstacles = [nearEndDoor]
 const desk = zone => ({ id: 'DESK-' + zone.id, zoneId: zone.id, kind: 'furniture', x: zone.x + 1500, y: zone.y + 1300,
   w: 1200, h: 600, rotation: 0, label: '办公桌', furnitureTemplateId: 'desk-straight', layoutConfirmed: true })
 let canvas = { projectId: floorId, revision: 10, mode: 'overview', designZoneId: null, files: [], blank: false,
-  objects: [target, neighbor, slope, corner, desk(target), desk(neighbor)], schemeToken: 'geometry-scheme' }
+  objects: [target, neighbor, slope, corner, nearEnd, desk(target), desk(neighbor)], schemeToken: 'geometry-scheme' }
 let browser
 try {
   for (let attempt = 0; ; attempt++) {
@@ -140,13 +148,26 @@ try {
   await page.locator('[data-obstacle-id="CORNER-DOOR"]').click()
   const revisionBefore = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').canvasRevision)
   await page.getByTestId('design-constraint-editor').getByRole('button', { name: '换向', exact: true }).click()
-  await page.getByText('门洞旋转后无法贴墙，请先移动铰链或调整开启方向', { exact: true }).waitFor()
+  await page.getByText('门洞旋转后无法按原尺寸贴墙，已保留原几何', { exact: true }).waitFor()
   assert.deepEqual((await object('CORNER')).obstacles, [cornerDoor], '换向失败保留原门洞')
   await page.getByTestId('constraint-mirror-horizontal').click()
-  await page.getByText('门水平镜像后无法贴墙，已保留原几何', { exact: true }).waitFor()
+  await page.getByText('门水平镜像后无法按原尺寸贴墙，已保留原几何', { exact: true }).waitFor()
   assert.deepEqual((await object('CORNER')).obstacles, [cornerDoor], '水平镜像失败不写入门洞几何')
   const revisionAfter = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').canvasRevision)
   assert.equal(revisionAfter, revisionBefore, '换向和镜像失败均不提交新的画布修订')
+  await openRoom(nearEnd.id)
+  await page.locator('[data-obstacle-id="NEAR-END-DOOR"]').click()
+  const nearEndRevision = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').canvasRevision)
+  for (const [testId, message] of [
+    ['constraint-mirror-horizontal', '门水平镜像后无法按原尺寸贴墙，已保留原几何'],
+    ['constraint-mirror-horizontal', '门水平镜像后无法按原尺寸贴墙，已保留原几何'],
+    ['constraint-rotate', '门洞旋转后无法按原尺寸贴墙，已保留原几何'],
+  ]) {
+    await page.getByTestId(testId).click()
+    await page.getByText(message, { exact: true }).waitFor()
+    assert.deepEqual((await object(nearEnd.id)).obstacles, [nearEndDoor], '短侧只剩 300 mm，门扇仍保留 900 mm 半径')
+    assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').canvasRevision), nearEndRevision)
+  }
   assert.deepEqual(errors, [])
   console.log('柱形剔除隔离、斜墙外开门保存与墙角换向失败反馈通过（模拟 API）')
 } finally {

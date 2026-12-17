@@ -81,6 +81,10 @@ assert.equal(opening.kind, 'DOOR_OPENING')
 assert.equal(opening.excludesFloorArea, false)
 assert.equal(zoneLayoutProblem({ ...snapZone, obstacles: [opening] }), null, '门洞开口线可保存')
 assert.deepEqual(zoneLayoutExclusions({ ...snapZone, obstacles: [opening] }), [], '门洞不被当作禁放面积')
+assert.equal(doorOpeningOnWall(snapZone, { x: 0, y: 0 }, { x: 5, y: 0 }), null, '门洞创建拒绝短于 10 mm')
+assert.ok(doorOpeningOnWall(snapZone, { x: 0, y: 0 }, { x: 10, y: 0 }), '允许墙端恰好 10 mm 的门洞')
+assert.equal(resizeWindowOnWall(snapZone, opening, 5), null, '门洞编辑拒绝短于 10 mm')
+assert.ok(resizeWindowOnWall(snapZone, opening, 10), '门洞编辑允许 10 mm')
 const resizedOpening = resizeWindowOnWall(snapZone, opening, 1200)
 assert.equal(resizedOpening.kind, 'DOOR_OPENING', '门洞整体缩放保留类型')
 const resizedOpeningLine = windowLinePoints(resizedOpening)
@@ -125,6 +129,17 @@ const endpointDoor = moveDoorOnWall(snapZone, wallDoor, 3000, -7200)
 assert.ok(endpointDoor, '铰链拖到墙段端点时改用墙内有效方向')
 assert.deepEqual(endpointDoor.geometry.outer[0], [6000, -7200])
 assert.ok(endpointDoor.geometry.outer[1][1] > -7200 && endpointDoor.geometry.outer.at(-1)[0] < 6000, '端点门扇两条径向边均朝墙内')
+const nearEndDoor = doorOnWall(snapZone, { x: 300, y: 0 }, { x: 1200, y: 900 }, 'NEAR-END')
+assert.ok(nearEndDoor)
+for (const transformed of [mirrorDoorClearance(nearEndDoor, 'x'), rotateDoorClearance(nearEndDoor)]) {
+  assert.ok(transformed)
+  assert.equal(snapObstacleToZone(snapZone, transformed, Infinity, { preserveDoorRadius: true }).snapped, false,
+    '镜像和换向都拒绝把 900 mm 门扇裁到墙端剩余的 300 mm')
+}
+const blockingWindow = windowLineObstacle(snapZone.id, { x: 2400, y: 0 }, { x: 2700, y: 0 }, 'BLOCKING-WINDOW')
+assert.equal(snapObstacleToZone({ ...snapZone, obstacles: [blockingWindow] }, mirrorDoorClearance(wallDoor, 'x'),
+  Infinity, { preserveDoorRadius: true }).snapped, false, '原尺寸镜像与窗相交时不得缩短绕开')
+
 const horizontalMirroredDoor = mirrorDoorClearance(wallDoor, 'x')
 assert.ok(horizontalMirroredDoor.geometry.outer[1][0] < wallDoor.geometry.outer[0][0], '水平镜像反转门扇左右方向')
 assert.ok(horizontalMirroredDoor.geometry.outer.at(-1)[1] < wallDoor.geometry.outer[0][1], '水平镜像保持原开启侧')

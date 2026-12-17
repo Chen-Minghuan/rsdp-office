@@ -1,6 +1,6 @@
 import type { FurnitureObject, ZoneObject } from '~/types/office'
 import type { SpatialFacility, SpatialObstacle } from '~/types/spatial'
-import { obstacleRing, windowLinePoints } from '~/utils/spatial/obstacles'
+import { obstacleRing, validDoorOpeningLength, windowLinePoints } from '~/utils/spatial/obstacles'
 import { furnitureById } from '~/utils/manualFurniture'
 import { workstationSeats, type WorkstationSeat } from '~/utils/furniture3d/workstationSeating'
 
@@ -164,20 +164,26 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
   const windows: WhiteModelWindow[] = []
   for (const obstacle of zone.obstacles || []) {
     if (obstacle.kind !== 'WINDOW' && obstacle.kind !== 'DOOR_OPENING') continue
+    const isWindow = obstacle.kind === 'WINDOW'
     const factor = zone.reviewUnit === 'mm' ? -1 : 1
     const line = windowLinePoints(obstacle).map(([x, y]) => [x, y * factor])
     if (line.length !== 2) continue
     // 老矩形窗仅在渲染副本投影回墙，不改写原始标注或房间。
     const choices = walls.map((wall, wallIndex) => projectWallLine(wall, wallIndex, line))
-      .filter((choice): choice is NonNullable<typeof choice> => !!choice && choice.end - choice.start >= 10)
+      .filter((choice): choice is NonNullable<typeof choice> => !!choice
+        && (isWindow ? choice.end - choice.start >= 10 : validDoorOpeningLength(choice.end - choice.start)))
       .sort((a, b) => a.distance - b.distance)
     const match = choices[0]
     if (!match) continue
     const { wall, wallIndex, ux, uy, start, end } = match
-    const isWindow = obstacle.kind === 'WINDOW'
     const style = obstacleVolumeStyle(obstacle.kind)
     wall.openings ||= []
-    wall.openings.push({ startMm: Math.max(0.1, start), endMm: Math.min(match.length - 0.1, end), bottomMm: style.baseMm, topMm: style.baseMm + style.heightMm })
+    wall.openings.push({
+      startMm: isWindow ? Math.max(0.1, start) : start,
+      endMm: isWindow ? Math.min(match.length - 0.1, end) : end,
+      bottomMm: style.baseMm,
+      topMm: style.baseMm + style.heightMm,
+    })
     if (isWindow) windows.push({ id: obstacle.obstacleId, label: obstacle.label || '窗', wallIndex,
       a: [wall.a[0] + start * ux, wall.a[1] + start * uy], b: [wall.a[0] + end * ux, wall.a[1] + end * uy],
       widthMm: end - start, heightMm: style.heightMm, baseMm: style.baseMm, wallThicknessMm: wall.thicknessMm })

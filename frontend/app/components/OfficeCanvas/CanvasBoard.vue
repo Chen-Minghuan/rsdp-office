@@ -14,7 +14,7 @@ import { deleteReferenceSelection, mixedPlacementProblem, referenceFurniture, ro
 import { catalogSelectionSlots, hasSelectedProduct, slotItemBadge } from '~/utils/catalogSelection'
 import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
 import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, canvasWorldToScreen, canvasMirrorAxisForView, rotateCanvasVector, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
-import { rectangleObstacle, moveObstacle, moveDoorOnWall, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, doorOpeningOnWall, doorOnWall, resizeDoorClearance, rotateDoorClearance, mirrorDoorClearance, duplicateObstacle, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
+import { MIN_DOOR_OPENING_LENGTH_MM, validDoorOpeningLength, rectangleObstacle, moveObstacle, moveDoorOnWall, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, windowLinePoints, windowOnWall, doorOpeningOnWall, doorOnWall, resizeDoorClearance, rotateDoorClearance, mirrorDoorClearance, duplicateObstacle, resizeWindowOnWall, lineOnZoneWall } from '~/utils/spatial/obstacles'
 import { snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
@@ -1566,8 +1566,15 @@ function removeSelectedConstraint() {
 function resizeSelectedConstraint(key: 'width' | 'depth' | 'radius' | 'length', event: Event) {
   if (props.readOnly) return
   const area = selectedConstraintArea.value, obstacle = selectedConstraint.value
-  const value = Number((event.target as HTMLInputElement).value)
-  if (!area || !obstacle || !Number.isFinite(value) || value < 1) return
+  const input = event.target as HTMLInputElement
+  const value = input.valueAsNumber
+  if (!area || !obstacle) return
+  if (obstacle.kind === 'DOOR_OPENING' && key === 'length' && !validDoorOpeningLength(value)) {
+    input.value = String(Math.round(windowAreaLength(area)))
+    report(`门洞长度不能小于 ${MIN_DOOR_OPENING_LENGTH_MM} mm`, 'error')
+    return
+  }
+  if (!Number.isFinite(value) || value < 1) return
   let next: SpatialObstacle | null = null
   if ((obstacle.kind === 'WINDOW' || obstacle.kind === 'DOOR_OPENING') && designZone.value) {
     if (key !== 'length') return
@@ -1605,10 +1612,10 @@ function transformSelectedConstraintDoor(operation: 'rotate' | 'mirror-x' | 'mir
     : mirrorDoorClearance(obstacle, canvasMirrorAxisForView(mirrorAxis, viewRotation.value))
   if (!transformed) { report('开启方向无效', 'error'); return }
   // 纯函数先生成候选几何；贴墙或保存失败时不得改写当前选中门。
-  const placement = snapObstacleToZone(zone, transformed, Infinity)
+  const placement = snapObstacleToZone(zone, transformed, Infinity, { preserveDoorRadius: true })
   if (!placement.snapped) {
-    report(operation === 'rotate' ? '门洞旋转后无法贴墙，请先移动铰链或调整开启方向'
-      : operation === 'mirror-x' ? '门水平镜像后无法贴墙，已保留原几何' : '门垂直镜像后无法贴墙，已保留原几何', 'error')
+    report(operation === 'rotate' ? '门洞旋转后无法按原尺寸贴墙，已保留原几何'
+      : operation === 'mirror-x' ? '门水平镜像后无法按原尺寸贴墙，已保留原几何' : '门垂直镜像后无法按原尺寸贴墙，已保留原几何', 'error')
     return
   }
   const problem = store.saveZoneObstacle(zone.id, placement.obstacle)
@@ -2606,7 +2613,13 @@ function onPointerUp(e: PointerEvent) {
     const p = point(e)
     const start = { x: d.x || 0, y: -(d.y || 0) }, end = { x: p.x, y: -p.y }
     const raw = constraintKind.value === 'WINDOW' ? windowOnWall(designZone.value, start, end) : constraintKind.value === 'DOOR_OPENING' ? doorOpeningOnWall(designZone.value, start, end) : constraintKind.value === 'DOOR_CLEARANCE' ? doorOnWall(designZone.value, start, end) : rectangleObstacle(designZone.value.id, constraintKind.value, start, end)
-    if (!raw) { report(constraintKind.value === 'WINDOW' || constraintKind.value === 'DOOR_OPENING' ? '请沿墙拖出有长度的开口线' : constraintKind.value === 'DOOR_CLEARANCE' ? '请从铰链角拖出清晰的开启区域' : '请拖出清晰的矩形区域', 'warning'); return }
+    if (!raw) {
+      const message = constraintKind.value === 'DOOR_OPENING' ? `请沿墙拖出至少 ${MIN_DOOR_OPENING_LENGTH_MM} mm 的门洞`
+        : constraintKind.value === 'WINDOW' ? '请沿墙拖出有长度的开口线'
+          : constraintKind.value === 'DOOR_CLEARANCE' ? '请从铰链角拖出清晰的开启区域' : '请拖出清晰的矩形区域'
+      report(message, 'warning')
+      return
+    }
     const obstacle = snapEnabled.value ? snapObstacleToZone(designZone.value, raw, Math.min(8 / store.zoom, 20)).obstacle : raw
     const problem = store.saveZoneObstacle(designZone.value.id, obstacle)
     if (problem) { report(problem, 'error'); return }
@@ -2928,6 +2941,7 @@ function onKeydown(e: KeyboardEvent) {
   }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && designZone.value) {
     const key = e.code === 'KeyC' ? 'c' : e.code === 'KeyV' ? 'v' : e.key.toLowerCase()
+    if (key === 'c' && (e.defaultPrevented || document.getSelection()?.isCollapsed === false)) return
     if (key === 'c' && selectedConstraint.value?.kind === 'COLUMN' && !placing.value && !channelPlacing.value && !obstaclePlacing.value && !drag.value && !activeReference.value) {
       e.preventDefault()
       if (store.copyZoneObstacle(designZone.value.id, selectedConstraint.value.obstacleId) && store.beginObstaclePlacement(designZone.value.id)) {
@@ -2936,7 +2950,6 @@ function onKeydown(e: KeyboardEvent) {
       return
     }
     if (key === 'c' && selectedFurnitureIds.value.length && !placing.value && !drag.value && !activeReference.value) {
-      if (e.defaultPrevented || document.getSelection()?.isCollapsed === false) return
       e.preventDefault()
       copySelection()
       return
@@ -3123,7 +3136,7 @@ function furnitureProduct(o: FurnitureObject) {
     <div v-if="selectedConstraintArea" class="absolute bottom-12 left-3 z-20 w-56 select-text border border-line bg-white/95 p-2.5 text-[11px] text-[#5b5751]" data-testid="design-constraint-editor" @pointerdown.stop>
       <div class="mb-2 flex items-center justify-between"><strong>{{ obstacleLabel(selectedConstraint?.kind || 'NO_PLACEMENT') }}</strong><button v-if="!props.readOnly" class="text-[#a65e4c]" :aria-label="'删除' + obstacleLabel(selectedConstraint?.kind || 'NO_PLACEMENT')" @click="removeSelectedConstraint">删除</button></div>
       <label v-if="selectedConstraint?.kind === 'DOOR_CLEARANCE'" class="block text-[10px] text-muted">半径 mm<input :value="Math.round(Math.max(selectedConstraintArea.w, selectedConstraintArea.h))" aria-label="门洞半径（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('radius', $event)"></label>
-      <label v-else-if="selectedConstraint?.kind === 'WINDOW' || selectedConstraint?.kind === 'DOOR_OPENING'" class="block text-[10px] text-muted">长度 mm<input :value="Math.round(windowAreaLength(selectedConstraintArea))" :aria-label="selectedConstraint.kind === 'WINDOW' ? '窗长度（毫米）' : '门洞长度（毫米）'" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('length', $event)"></label>
+      <label v-else-if="selectedConstraint?.kind === 'WINDOW' || selectedConstraint?.kind === 'DOOR_OPENING'" class="block text-[10px] text-muted">长度 mm<input :value="Math.round(windowAreaLength(selectedConstraintArea))" :aria-label="selectedConstraint.kind === 'WINDOW' ? '窗长度（毫米）' : '门洞长度（毫米）'" type="number" :min="selectedConstraint.kind === 'DOOR_OPENING' ? MIN_DOOR_OPENING_LENGTH_MM : 1" :step="selectedConstraint.kind === 'DOOR_OPENING' ? 'any' : 50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('length', $event)"></label>
       <div v-else class="grid grid-cols-2 gap-2">
         <label class="text-[10px] text-muted">宽度 mm<input :value="Math.round(selectedConstraintArea.w)" aria-label="标注宽度（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('width', $event)"></label>
         <label class="text-[10px] text-muted">深度 mm<input :value="Math.round(selectedConstraintArea.h)" aria-label="标注深度（毫米）" type="number" min="1" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedConstraint('depth', $event)"></label>

@@ -4,6 +4,13 @@ import type { SpatialObstacle, SpatialObstacleKind } from '~/types/spatial'
 import { createUuid } from '~/utils/uuid'
 import { polygonBounds } from './geometry'
 
+// 与 Java OfficeOpeningGeometry 的门洞长度契约一致，容差只吸收坐标投影尾差。
+export const MIN_DOOR_OPENING_LENGTH_MM = 10
+
+export function validDoorOpeningLength(lengthMm: number) {
+  return Number.isFinite(lengthMm) && lengthMm >= MIN_DOOR_OPENING_LENGTH_MM - 1e-6
+}
+
 export function obstacleLabel(kind: SpatialObstacleKind) {
   return ({ COLUMN: '柱', SHAFT: '井道', NO_PLACEMENT: '禁放区', DOOR_OPENING: '门洞', DOOR_CLEARANCE: '门洞净空', WINDOW: '窗', OTHER: '固定障碍' } as const)[kind]
 }
@@ -61,16 +68,22 @@ export function windowOnWall(zone: ZoneObject, start: { x: number; y: number }, 
   return line ? windowLineObstacle(zone.id, { x: line[0][0], y: line[0][1] }, { x: line[1][0], y: line[1][1] }, obstacleId) : null
 }
 
+export function doorOpeningHasMinimumLength(obstacle: SpatialObstacle) {
+  const [a, b] = windowLinePoints(obstacle)
+  return !!a && !!b && validDoorOpeningLength(Math.hypot(b[0] - a[0], b[1] - a[1]))
+}
+
 /** 门洞是墙上有限开口线；1mm 标注带仅兼容 POLYGON 存储，不是避障面积。 */
 export function doorOpeningOnWall(zone: ZoneObject, start: { x: number; y: number }, end: { x: number; y: number }, obstacleId = createUuid()): SpatialObstacle | null {
   const opening = windowOnWall(zone, start, end, obstacleId)
-  return opening ? { ...opening, kind: 'DOOR_OPENING' } : null
+  return opening && doorOpeningHasMinimumLength(opening) ? { ...opening, kind: 'DOOR_OPENING' } : null
 }
 
 export function resizeWindowOnWall(zone: ZoneObject, obstacle: SpatialObstacle, lengthMm: number) {
   if (!['WINDOW', 'DOOR_OPENING'].includes(obstacle.kind)) return null
   const line = windowLinePoints(obstacle)
   if (line.length !== 2 || !Number.isFinite(lengthMm) || lengthMm < 1) return null
+  if (obstacle.kind === 'DOOR_OPENING' && !validDoorOpeningLength(lengthMm)) return null
   const center = { x: (line[0][0] + line[1][0]) / 2, y: (line[0][1] + line[1][1]) / 2 }
   const wall = nearestWindowWall(zone, center)
   if (!wall || lengthMm > wall.length + 0.001) return null
@@ -319,10 +332,11 @@ function doorFitsZone(zone: ZoneObject, obstacle: SpatialObstacle, hostEdgeIndex
   return !(zone.obstacles || []).filter(item => item.kind === 'WINDOW').some(item => ringsConflict(door, item.geometry.outer as RingPoint[]))
 }
 
-function clampedWallDoor(zone: ZoneObject, wall: ReturnType<typeof nearestWindowWall>, hinge: { x: number; y: number }, t: number, leafDirection: number, openingDirection: number, requestedRadius: number, obstacleId: string) {
+function fitWallDoor(zone: ZoneObject, wall: ReturnType<typeof nearestWindowWall>, hinge: { x: number; y: number }, t: number, leafDirection: number, openingDirection: number, requestedRadius: number, obstacleId: string, preserveRadius = false) {
   if (!wall) return null
   const available = leafDirection > 0 ? wall.length - t : t
-  const maximum = Math.min(requestedRadius, available)
+  if (preserveRadius && requestedRadius > available + 1e-6) return null
+  const maximum = preserveRadius ? requestedRadius : Math.min(requestedRadius, available)
   if (maximum < 1) return null
   const normal = { x: -wall.uy, y: wall.ux }
   const create = (radius: number) => doorSectorObstacle(zone.id, hinge,
@@ -330,6 +344,7 @@ function clampedWallDoor(zone: ZoneObject, wall: ReturnType<typeof nearestWindow
     { x: normal.x * openingDirection, y: normal.y * openingDirection }, radius, obstacleId)
   const direct = create(maximum)
   if (direct && doorFitsZone(zone, direct, wall.edgeIndex)) return direct
+  if (preserveRadius) return null
   let low = 0, high = maximum
   for (let iteration = 0; iteration < 24; iteration++) {
     const middle = (low + high) / 2
@@ -352,7 +367,7 @@ export function doorOnWall(zone: ZoneObject, hinge: { x: number; y: number }, en
   const leafDirection = drag.x * wall.ux + drag.y * wall.uy >= 0 ? 1 : -1
   const normal = { x: -wall.uy, y: wall.ux }
   const openingDirection = drag.x * normal.x + drag.y * normal.y >= 0 ? 1 : -1
-  return clampedWallDoor(zone, wall, snapped, t, leafDirection, openingDirection, radius, obstacleId)
+  return fitWallDoor(zone, wall, snapped, t, leafDirection, openingDirection, radius, obstacleId)
 }
 
 /** 移动已有门洞：目标墙可以任意旋转，但“内开/外开”继承旧墙，不能由新旧墙夹角重新猜测。 */
@@ -381,12 +396,12 @@ export function moveDoorOnWall(zone: ZoneObject, obstacle: SpatialObstacle, dx: 
   // 铰链位于墙段端点时，拖动分量可能指向墙外；改用仍有有限长度的另一方向，而不是误报整扇门无法贴墙。
   const preferredAvailable = leafDirection > 0 ? targetWall.length - t : t
   const effectiveLeafDirection = preferredAvailable >= 1 ? leafDirection : -leafDirection
-  const next = clampedWallDoor(zone, targetWall, hinge, t, effectiveLeafDirection, openingDirection, source.radius, obstacle.obstacleId)
+  const next = fitWallDoor(zone, targetWall, hinge, t, effectiveLeafDirection, openingDirection, source.radius, obstacle.obstacleId)
   return next ? { ...obstacle, geometry: next.geometry } : null
 }
 
 /** 门洞贴墙吸附：保留门宽和开启方向，铰链上墙后使一条门边与墙段平行。 */
-function snapDoorToZone(zone: ZoneObject, obstacle: SpatialObstacle, toleranceMm: number) {
+function snapDoorToZone(zone: ZoneObject, obstacle: SpatialObstacle, toleranceMm: number, preserveRadius: boolean) {
   const unchanged = { obstacle, snapped: false, edgeIndex: null as number | null }
   const parts = doorParts(obstacle)
   if (!parts || zone.reviewUnit !== 'mm' || toleranceMm <= 0 || Number.isNaN(toleranceMm)) return unchanged
@@ -401,7 +416,7 @@ function snapDoorToZone(zone: ZoneObject, obstacle: SpatialObstacle, toleranceMm
   const leafDirection = along.x * wall.ux + along.y * wall.uy >= 0 ? 1 : -1
   const normal = { x: -wall.uy, y: wall.ux }
   const openingDirection = across.x * normal.x + across.y * normal.y >= 0 ? 1 : -1
-  const next = clampedWallDoor(zone, wall, hinge, t, leafDirection, openingDirection, parts.radius, obstacle.obstacleId)
+  const next = fitWallDoor(zone, wall, hinge, t, leafDirection, openingDirection, parts.radius, obstacle.obstacleId, preserveRadius)
   if (!next) return unchanged
   return { obstacle: { ...obstacle, geometry: next.geometry }, snapped: true, edgeIndex: wall.edgeIndex }
 }
@@ -417,9 +432,9 @@ export function moveObstacle(obstacle: SpatialObstacle, dx: number, dy: number):
   }
 }
 
-export function snapObstacleToZone(zone: ZoneObject, obstacle: SpatialObstacle, toleranceMm: number) {
+export function snapObstacleToZone(zone: ZoneObject, obstacle: SpatialObstacle, toleranceMm: number, { preserveDoorRadius = false } = {}) {
   if (obstacle.kind === 'WINDOW' || obstacle.kind === 'DOOR_OPENING') return snapWindowToZone(zone, obstacle, toleranceMm)
-  if (obstacle.kind === 'DOOR_CLEARANCE') return snapDoorToZone(zone, obstacle, toleranceMm)
+  if (obstacle.kind === 'DOOR_CLEARANCE') return snapDoorToZone(zone, obstacle, toleranceMm, preserveDoorRadius)
   const unchanged = { obstacle, snapped: false, edgeIndex: null as number | null }
   if (!['COLUMN', 'SHAFT', 'WINDOW'].includes(obstacle.kind) || obstacle.geometry.outer.length !== 4 || zone.reviewUnit !== 'mm' || !Number.isFinite(toleranceMm) || toleranceMm <= 0) return unchanged
   const bounds = polygonBounds(obstacle.geometry), ring = zone.polygon?.map(([x, y]): [number, number] => [x, -y])

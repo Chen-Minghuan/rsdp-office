@@ -210,6 +210,8 @@ public class OfficeService {
             }
         }
 
+        JsonNode previousObjects = latest == null ? objectMapper.createArrayNode() : objectMapper.valueToTree(latest.getObjects());
+        OfficeOpeningGeometry.requireValidDoorOpeningEdits(previousObjects, objects);
         maintainSpaceReviewConfirmations(objects, latest, transaction == null ? null : projectId);
 
         // 只在「总览 → 排版」的进入转换上要求目标空间已完成复核确认；
@@ -223,7 +225,6 @@ public class OfficeService {
         OfficeCanvasCartPolicy.Change cartChange = null;
         if (transaction != null) {
             if (!objects.isArray()) throw new BusinessException("画布数据无效");
-            JsonNode previousObjects = latest == null ? objectMapper.createArrayNode() : objectMapper.valueToTree(latest.getObjects());
             cartChange = prepareCanvasCart(projectId, transaction, previousObjects, objects);
         }
 

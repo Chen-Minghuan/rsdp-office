@@ -360,7 +360,7 @@ try {
     assert.equal(await page.getByTestId('geometry-guard-row').count(), 1, '单空间修改只列出该空间一行')
     assert.equal(await page.getByTestId('geometry-guard-row').first().getAttribute('data-zone-id'), 'A')
     const contentText = await page.getByTestId('geometry-guard-content-A').innerText()
-    for (const expected of ['家具 2 件', '已选商品 2 件', '门洞 1', '窗 1', '禁放区 1', '柱 1', '井道 1', '其他障碍 1', '泡泡区 1', '通道 1', '设施 1', '购物车 3 行']) {
+    for (const expected of ['家具 2 件', '已选商品 2 件', '门洞净空 1', '窗 1', '禁放区 1', '柱 1', '井道 1', '其他障碍 1', '泡泡区 1', '通道 1', '设施 1', '购物车 3 行']) {
       assert.ok(contentText.includes(expected), `弹窗明细缺少「${expected}」: ${contentText}`)
     }
     let current = await state()
@@ -782,11 +782,11 @@ try {
     assert.equal(await page.getByTestId('geometry-guard-merge-clear').innerText(), '清空')
     assert.equal(await page.getByTestId('geometry-guard-merge-undo').innerText(), '撤销')
     const contentTextA = await page.getByTestId('geometry-guard-content-A').innerText()
-    for (const expected of ['家具 2 件', '已选商品 2 件', '门洞 1', '窗 1', '禁放区 1', '柱 1', '井道 1', '其他障碍 1', '泡泡区 1', '通道 1', '设施 1', '购物车 2 行']) {
+    for (const expected of ['家具 2 件', '已选商品 2 件', '门洞净空 1', '窗 1', '禁放区 1', '柱 1', '井道 1', '其他障碍 1', '泡泡区 1', '通道 1', '设施 1', '购物车 2 行']) {
       assert.ok(contentTextA.includes(expected), `合并弹窗 A 行缺少内容「${expected}」: ${contentTextA}`)
     }
     const contentTextB = await page.getByTestId('geometry-guard-content-B').innerText()
-    for (const expected of ['家具 2 件', '已选商品 2 件', '门洞 1', '窗 1', '禁放区 1', '柱 1', '井道 1', '其他障碍 1', '泡泡区 1', '通道 1', '设施 1', '购物车 3 行']) {
+    for (const expected of ['家具 2 件', '已选商品 2 件', '门洞净空 1', '窗 1', '禁放区 1', '柱 1', '井道 1', '其他障碍 1', '泡泡区 1', '通道 1', '设施 1', '购物车 3 行']) {
       assert.ok(contentTextB.includes(expected), `合并弹窗 B 行缺少内容「${expected}」: ${contentTextB}`)
     }
     assert.deepEqual((await state()).objects, baseline.objects, '合并确认前不改动任何对象')

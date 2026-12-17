@@ -21,7 +21,8 @@ const emit = defineEmits<{
 const decisions = ref<Record<string, GeometryGuardDecision>>({})
 
 const OBSTACLE_LABELS: Array<[SpatialObstacleKind, string]> = [
-  ['DOOR_CLEARANCE', '门洞'],
+  ['DOOR_OPENING', '门洞'],
+  ['DOOR_CLEARANCE', '门洞净空'],
   ['WINDOW', '窗'],
   ['NO_PLACEMENT', '禁放区'],
   ['COLUMN', '柱'],
