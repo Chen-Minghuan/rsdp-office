@@ -124,7 +124,7 @@ function togglePopover(which: ToolbarPopover) {
 watch(() => props.hasDrawingUnderlay, available => {
   if (!available && openPopover.value === 'layers') openPopover.value = null
 })
-function startConstraint(kind: 'COLUMN' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
+function startConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
   if (props.readOnly) return
   tool.value = 'constraints-' + kind
   openPopover.value = null
@@ -135,11 +135,17 @@ function startRegionTool(shape: 'rect' | 'ellipse' | 'poly') {
   tool.value = 'region-' + shape
   openPopover.value = null
 }
-/** GEOM-018 设施标注入口：点型单击、线型逐点、占用型拖绘矩形。 */
-function startFacilityTool(kind: SpatialFacilityKind) {
+/** GEOM-018 设施标注入口：固定图标点位直接放置、线型逐点/沿墙、占用型拖绘矩形。 */
+function startFacilityTool(kind: SpatialFacilityKind, subKind?: 'floor' | 'wall') {
   if (props.readOnly) return
-  tool.value = 'facility-' + kind
+  tool.value = subKind ? `facility-${kind}:${subKind}` : `facility-${kind}`
   openPopover.value = null
+}
+const showCeilingHeightDialog = ref(false)
+function openCeilingHeight() {
+  if (props.readOnly || !zone.value) return
+  openPopover.value = null
+  showCeilingHeightDialog.value = true
 }
 const zone = computed(() => store.zones.find(item => item.id === store.designZoneId) || null)
 watch(() => store.designZoneId, () => { openPopover.value = null })
@@ -197,7 +203,7 @@ const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
         <OfficeCanvasSpaceAnnotationPopovers v-if="openPopover === 'constraints'" open-popover="constraints" :zone="zone" :read-only="props.readOnly" @close="openPopover = null" @start-constraint="startConstraint" />
       </template>
       <template #popover-facilities>
-        <OfficeCanvasSpaceAnnotationPopovers v-if="openPopover === 'facilities'" open-popover="facilities" :zone="zone" :read-only="props.readOnly" @close="openPopover = null" @start-facility="startFacilityTool" />
+        <OfficeCanvasSpaceAnnotationPopovers v-if="openPopover === 'facilities'" open-popover="facilities" :zone="zone" :read-only="props.readOnly" @close="openPopover = null" @start-facility="startFacilityTool" @open-ceiling-height="openCeilingHeight" />
       </template>
       <template #popover-channels>
         <OfficeCanvasSpaceAnnotationPopovers v-if="openPopover === 'channels'" open-popover="channels" :zone="zone" :read-only="props.readOnly" @close="openPopover = null" />
@@ -242,5 +248,6 @@ const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
       </div>
       <p v-else class="px-1 py-2 text-muted">当前楼层暂无参考图，可在项目总览页上传。</p>
     </div>
+    <OfficeCanvasCeilingHeightDialog :open="showCeilingHeightDialog" :zone="zone" @close="showCeilingHeightDialog = false" />
   </div>
 </template>
