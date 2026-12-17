@@ -237,7 +237,16 @@ interface OfficeState {
   syncError: string | null
 }
 
-type CanvasHistorySnapshot = Pick<OfficeState, 'objects' | 'blank' | 'floorPlan' | 'spaceTemplate' | 'cart'> & {
+type GeometryCanvas = Pick<OfficeState, 'objects' | 'files' | 'floorPlan' | 'spaceTemplate' | 'spaceTemplateDirty'
+  | 'canvasMode' | 'designZoneId' | 'activeZoneId'>
+type CanvasHistoryState = Pick<GeometryCanvas, 'objects' | 'files' | 'floorPlan' | 'spaceTemplate' | 'spaceTemplateDirty'>
+  & Pick<OfficeState, 'blank' | 'cart'>
+type ReviewGeometryEdit = {
+  clearIds?: string[]
+  reviewIds?: string[]
+  reviewAll?: boolean
+}
+type CanvasHistorySnapshot = Pick<CanvasHistoryState, 'objects' | 'blank' | 'floorPlan' | 'spaceTemplate' | 'cart'> & {
   traceDrawingId?: string
   trace?: ProjectFile['trace']
   spaceTemplateDirty?: boolean
@@ -278,11 +287,40 @@ function reviewGeometryKey(zones: ZoneObject[]) {
     zone.actualWidthMm, zone.actualDepthMm, zone.polygon, zone.x, zone.y, zone.w, zone.h]))
 }
 
-function canvasHistorySnapshot(state: OfficeState, traceDrawingId = state.files[0]?.drawingId): CanvasHistorySnapshot {
+function canvasHistorySnapshot(state: CanvasHistoryState, traceDrawingId = state.files[0]?.drawingId): CanvasHistorySnapshot {
   const { objects, blank, floorPlan, spaceTemplate, spaceTemplateDirty, cart } = state
   const trace = state.files[0]?.trace
   return { objects, blank, floorPlan: trace?.id === floorPlan?.analysisId ? null : floorPlan,
     spaceTemplate, spaceTemplateDirty, cart, traceDrawingId, trace }
+}
+
+function invalidateCanvasZoneLayout(canvas: GeometryCanvas, zoneId: string) {
+  canvas.objects.forEach(object => {
+    if (object.kind === 'furniture' && object.zoneId === zoneId) object.layoutConfirmed = false
+  })
+  canvas.canvasMode = 'overview'
+  canvas.designZoneId = null
+}
+
+function patchCanvasObject(canvas: GeometryCanvas, object: OfficeObject, patch: Partial<OfficeObject>) {
+  Object.assign(object, patch)
+  if (object.kind !== 'zone') return
+  // 真实修改后标记模板过期，包括模板尚在恢复中的情况。
+  if (zonePatchHits(patch, ZONE_TEMPLATE_KEYS)) canvas.spaceTemplateDirty = true
+  if (zonePatchHits(patch, ZONE_GEOMETRY_KEYS)) {
+    object.confirmed = false
+    object.confirmedAt = undefined
+    invalidateSpaceReview(object)
+    invalidateCanvasZoneLayout(canvas, object.id)
+    canvas.objects.forEach(other => {
+      if (other.kind !== 'zone' || other.id === object.id || !ringsOverlap(zoneRing(object), zoneRing(other))) return
+      other.confirmed = false
+      other.confirmedAt = undefined
+      invalidateCanvasZoneLayout(canvas, other.id)
+    })
+  } else if ('obstacles' in patch) {
+    invalidateCanvasZoneLayout(canvas, object.id)
+  }
 }
 
 function pushHistorySnapshot(stack: string[], snapshot: CanvasHistorySnapshot) {
@@ -1160,38 +1198,16 @@ export const useOfficeStore = defineStore('office', {
       this.pendingAutoConfirmZoneIds = [...next]
     },
 
-    updateObject(id: string, patch: Partial<OfficeObject>, mutate?: () => void) {
-      if (!canEditFloor(this.workspaceId)) return
-      const idx = this.objects.findIndex((o) => o.id === id)
-      if (idx === -1) return
-      const target = this.objects[idx]
+    updateObject(id: string, patch: Partial<OfficeObject>) {
+      if (!canEditFloor(this.workspaceId) || this.canvasCartBusy) return
+      const target = this.objects.find(object => object.id === id)
+      if (!target) return
       const lockOnlyPatch = target.kind === 'zone' && Object.keys(patch).length === 1 && 'locked' in patch
       if (!lockOnlyPatch && target.kind === 'zone' && this.zoneLockedProblem(target.id)) return
-      if (!lockOnlyPatch && target.kind === 'furniture' && this.zoneLockedProblem(target.zoneId)) return
-      const shouldQueueAutoConfirm = this.canvasMode === 'overview' && target.kind === 'zone' && zonePatchHits(patch, ZONE_GEOMETRY_KEYS)
-      const queuedIds = shouldQueueAutoConfirm ? [id, ...this.overlappingZoneIdsFor(target as ZoneObject)] : []
-      this.objectUpdate(() => {
-        Object.assign(this.objects[idx], patch)
-        mutate?.()
-        if (this.objects[idx].kind === 'zone' && zonePatchHits(patch, ZONE_TEMPLATE_KEYS)) {
-          // 模板尚在恢复中（如刷新后）时也要记录真实修改，避免 enterDesign 复用旧模板 ID。
-          this.spaceTemplateDirty = true
-        }
-        if (this.objects[idx].kind === 'zone' && zonePatchHits(patch, ZONE_GEOMETRY_KEYS)) {
-          const zone = this.objects[idx] as ZoneObject
-          zone.confirmed = false
-          zone.confirmedAt = undefined
-          invalidateSpaceReview(zone)
-          this.invalidateZoneLayout(id)
-          this.zones.filter(other => other.id !== id && ringsOverlap(zoneRing(zone), zoneRing(other))).forEach(other => {
-            other.confirmed = false
-            other.confirmedAt = undefined
-            this.invalidateZoneLayout(other.id)
-          })
-        } else if (this.objects[idx].kind === 'zone' && 'obstacles' in patch) {
-          this.invalidateZoneLayout(id)
-        }
-      })
+      if (target.kind === 'furniture' && this.zoneLockedProblem(target.zoneId)) return
+      const queuedIds = this.canvasMode === 'overview' && target.kind === 'zone' && zonePatchHits(patch, ZONE_GEOMETRY_KEYS)
+        ? [id, ...this.overlappingZoneIdsFor(target)] : []
+      this.objectUpdate(() => patchCanvasObject(this, target, patch))
       if (queuedIds.length) this.queueAutoConfirmZones(queuedIds)
     },
 
@@ -1312,10 +1328,65 @@ export const useOfficeStore = defineStore('office', {
       }
     },
 
-    /** GEOM-014 合并空间：dropId 并入 keepId（轮廓取并集）。家具/便签/箭头和障碍（保留稳定 ID）改挂保留空间；
-     *  购物车保持提交前原状，随后按两个来源空间 ID 一起清空，避免原子事务的前置快照与服务端不一致。
-     *  两侧确认与排版失效、模板需更新；一次撤销完整恢复。 */
-    mergeZones(keepId: string, dropId: string): string | null {
+    /** 几何和清空计划只在事务草稿上计算，成功后才应用画布、清单与撤销历史。 */
+    async commitReviewGeometry(mutate: (canvas: GeometryCanvas) => void, { clearIds = [], reviewIds = [], reviewAll = false }: ReviewGeometryEdit = {}): Promise<string | null> {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '画布正在保存，请稍后重试'
+      if (!clearIds.length) {
+        this.objectUpdate(() => mutate(this))
+        if (reviewAll) this.pendingAutoConfirmAll = true
+        this.queueAutoConfirmZones(reviewIds)
+        return null
+      }
+
+      const ids = new Set(clearIds)
+      const pendingReviewAll = this.pendingAutoConfirmAll || reviewAll
+      const pendingReviewIds = [...this.pendingAutoConfirmZoneIds, ...reviewIds]
+      let editedZoneId: string | undefined
+      const workspaceId = this.workspaceId
+      const committed = await this.commitCanvasCart(() => {
+        const before = canvasHistorySnapshot(this)
+        const beforeActiveZoneId = this.activeZoneId
+        const draft: GeometryCanvas = {
+          objects: JSON.parse(JSON.stringify(before.objects)) as OfficeObject[],
+          files: this.files.map(file => ({ ...file })),
+          floorPlan: this.floorPlan,
+          spaceTemplate: this.spaceTemplate,
+          spaceTemplateDirty: this.spaceTemplateDirty,
+          canvasMode: this.canvasMode,
+          designZoneId: this.designZoneId,
+          activeZoneId: beforeActiveZoneId,
+        }
+        mutate(draft)
+        const plan = planZoneContentClear(draft.objects, before.cart, ids, createUuid)
+        const target = canvasHistorySnapshot({ ...draft, objects: plan.objects, cart: plan.cart, blank: before.blank })
+        editedZoneId = plan.removedFurniture[0]?.zoneId
+        return { target, recordHistory: () => {
+          if (this.activeZoneId === beforeActiveZoneId) this.activeZoneId = draft.activeZoneId
+          pushHistorySnapshot(this.undoStack, { ...before, atomicCart: true })
+          this.redoStack = []
+        } }
+      })
+      if (!committed) return this.syncError || '画布和选品保存失败，请重试'
+      if (this.workspaceId !== workspaceId) return null
+
+      if (this.furniturePlacement && ids.has(this.furniturePlacement.zoneId)) this.furniturePlacement = null
+      if (this.furnitureClipboard && ids.has(this.furnitureClipboard.zoneId)) this.furnitureClipboard = null
+      if (this.channelPlacement && ids.has(this.channelPlacement.zoneId)) this.channelPlacement = null
+      if (this.channelClipboard && ids.has(this.channelClipboard.zoneId)) this.channelClipboard = null
+      if (editedZoneId) this.lastManualFurnitureEdit = { zoneId: editedZoneId, at: Date.now() }
+      if (this.canvasMode === 'overview' && (pendingReviewAll || pendingReviewIds.length)) {
+        this.pendingAutoConfirmAll = pendingReviewAll
+        this.queueAutoConfirmZones(pendingReviewIds)
+        const context = canvasSyncContext(this)
+        const revision = this.canvasRevision
+        void enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), () => this.autoConfirmReviewedSpaces(context, revision))
+      }
+      return null
+    },
+
+    /** 合并轮廓并将保留对象改挂主空间。需要清空时，两个来源空间在同一次事务处理。 */
+    async mergeZones(keepId: string, dropId: string, clearIds: string[] = []) {
       const keep = this.zones.find(zone => zone.id === keepId)
       const drop = this.zones.find(zone => zone.id === dropId)
       if (!keep || !drop || keepId === dropId) return '请选择两个不同的空间'
@@ -1327,7 +1398,8 @@ export const useOfficeStore = defineStore('office', {
       const bounds = polygonBoundsMm(ring)
       if (!bounds) return '合并结果无效'
       const overlapIds = [...this.overlappingZoneIdsFor(keep), ...this.overlappingZoneIdsFor(drop)]
-      this.objectUpdate(() => {
+      return this.commitReviewGeometry(canvas => {
+        const keep = canvas.objects.find((object): object is ZoneObject => object.kind === 'zone' && object.id === keepId)!
         keep.polygon = ring
         keep.x = bounds.minX
         keep.y = bounds.minY
@@ -1344,31 +1416,29 @@ export const useOfficeStore = defineStore('office', {
         const keepHasPrimary = (keep.layoutRegions || []).some(region => region.isPrimary)
         keep.layoutRegions = [...(keep.layoutRegions || []), ...(drop.layoutRegions || []).map(region => ({ ...region, spaceId: keep.id, isPrimary: keepHasPrimary ? false : region.isPrimary }))]
         keep.facilities = [...(keep.facilities || []), ...(drop.facilities || []).map(facility => ({ ...facility, spaceId: keep.id }))]
-        this.objects.forEach(object => {
+        canvas.objects.forEach(object => {
           if (object.kind !== 'zone' && object.zoneId === dropId) {
             object.zoneId = keepId
             if (object.kind === 'furniture') object.layoutConfirmed = false
           }
         })
-        // 不在此提前改挂购物车；合并后的原子清空仍须以服务端的原始购物车作为前置快照。
-        this.objects = this.objects.filter(object => !(object.kind === 'zone' && object.id === dropId))
-        this.spaceTemplate = null
-        this.spaceTemplateDirty = true
-        if (this.activeZoneId === dropId) this.activeZoneId = keepId
-        this.invalidateZoneLayout(keepId)
-        this.zones.filter(other => other.id !== keepId && ringsOverlap(ring, zoneRing(other))).forEach(other => {
+        canvas.objects = canvas.objects.filter(object => !(object.kind === 'zone' && object.id === dropId))
+        canvas.spaceTemplate = null
+        canvas.spaceTemplateDirty = true
+        if (canvas.activeZoneId === dropId) canvas.activeZoneId = keepId
+        invalidateCanvasZoneLayout(canvas, keepId)
+        canvas.objects.forEach(other => {
+          if (other.kind !== 'zone' || other.id === keepId || !ringsOverlap(ring, zoneRing(other))) return
           other.confirmed = false
           other.confirmedAt = undefined
-          this.invalidateZoneLayout(other.id)
+          invalidateCanvasZoneLayout(canvas, other.id)
         })
-      })
-      this.queueAutoConfirmZones([keepId, ...overlapIds])
-      return null
+      }, { clearIds, reviewIds: [keepId, ...overlapIds.filter(id => id !== dropId)] })
     },
 
     /** GEOM-014 剔除：targetId 轮廓减去 cutterId 轮廓（cutter 保持不动）。
      *  结果必须仍是单环无孔洞，否则拒绝且不改动数据；目标空间确认与排版失效，越界家具由排版校验提示。 */
-    subtractZone(targetId: string, cutterId: string): string | null {
+    async subtractZone(targetId: string, cutterId: string, clearIds: string[] = []) {
       const target = this.zones.find(zone => zone.id === targetId)
       const cutter = this.zones.find(zone => zone.id === cutterId)
       if (!target || !cutter || targetId === cutterId) return '请选择两个不同的空间'
@@ -1381,7 +1451,8 @@ export const useOfficeStore = defineStore('office', {
       const bounds = polygonBoundsMm(ring)
       if (!bounds) return '剔除结果无效'
       const overlapIds = this.overlappingZoneIdsFor(target)
-      this.objectUpdate(() => {
+      return this.commitReviewGeometry(canvas => {
+        const target = canvas.objects.find((object): object is ZoneObject => object.kind === 'zone' && object.id === targetId)!
         target.polygon = ring
         target.x = bounds.minX
         target.y = bounds.minY
@@ -1393,17 +1464,14 @@ export const useOfficeStore = defineStore('office', {
         target.confirmed = false
         target.confirmedAt = undefined
         invalidateSpaceReview(target)
-        this.spaceTemplate = null
-        this.spaceTemplateDirty = true
-        this.invalidateZoneLayout(targetId)
-      })
-      this.queueAutoConfirmZones([targetId, cutterId, ...overlapIds])
-      return null
+        canvas.spaceTemplate = null
+        canvas.spaceTemplateDirty = true
+        invalidateCanvasZoneLayout(canvas, targetId)
+      }, { clearIds, reviewIds: [targetId, cutterId, ...overlapIds] })
     },
 
-    /** 一批柱形可同时作用于多个房间；所有轮廓先在纯函数中校验，再用一个 objectUpdate 原子提交。
-     *  excludedZoneIds 为弹窗中选择「撤销」的空间，跳过其裁剪。 */
-    cutColumnsFromZones(columns: Array<Array<[number, number]>>, excludedZoneIds: string[] = []): { zoneIds: string[] } | { problem: string } {
+    /** 统一校验所有裁剪轮廓，跳过弹窗中选择「撤销」的空间。 */
+    async cutColumnsFromZones(columns: Array<Array<[number, number]>>, excludedZoneIds: string[] = [], clearIds: string[] = []): Promise<{ zoneIds: string[] } | { problem: string }> {
       if (!canEditFloor(this.workspaceId)) return { problem: '当前为只读查看模式' }
       const plan = planColumnCutouts(this.zones, columns)
       if ('problem' in plan) return plan
@@ -1418,9 +1486,11 @@ export const useOfficeStore = defineStore('office', {
       const units = new Set(targets.map(target => `${target.zone.reviewUnit}:${target.zone.mmPerSourceUnit ?? ''}`))
       if (units.size > 1) return { problem: '涉及空间的单位基准不一致，请先完成两点校准' }
       if (targets.some(target => !target.bounds)) return { problem: '剔除结果无效，整批未应用' }
-      this.objectUpdate(() => {
-        for (const target of targets) {
-          const { zone, ring, bounds } = target
+      const zoneIds = targets.map(target => target.zoneId)
+      const affectedIds = new Set(zoneIds)
+      const problem = await this.commitReviewGeometry(canvas => {
+        for (const { zoneId, ring, bounds } of targets) {
+          const zone = canvas.objects.find((object): object is ZoneObject => object.kind === 'zone' && object.id === zoneId)!
           zone.polygon = ring
           zone.x = bounds!.minX
           zone.y = bounds!.minY
@@ -1432,14 +1502,12 @@ export const useOfficeStore = defineStore('office', {
           zone.confirmed = false
           zone.confirmedAt = undefined
           invalidateSpaceReview(zone)
-          this.invalidateZoneLayout(zone.id)
+          invalidateCanvasZoneLayout(canvas, zone.id)
         }
-        this.spaceTemplate = null
-        this.spaceTemplateDirty = true
-      })
-      const zoneIds = targets.map(target => target.zoneId)
-      this.queueAutoConfirmZones(zoneIds)
-      return { zoneIds }
+        canvas.spaceTemplate = null
+        canvas.spaceTemplateDirty = true
+      }, { clearIds: clearIds.filter(id => affectedIds.has(id)), reviewIds: zoneIds })
+      return problem ? { problem } : { zoneIds }
     },
 
     deleteFurnitureGroup(ids: string[], zoneId: string) {
@@ -2251,62 +2319,66 @@ export const useOfficeStore = defineStore('office', {
       this.schedulePersist()
     },
 
-    resizeZoneByMm(id: string, widthMm: number, depthMm: number) {
-      const zone = this.zones.find((z) => z.id === id)
-      if (!zone || !Number.isFinite(widthMm) || !Number.isFinite(depthMm) || widthMm <= 0 || depthMm <= 0) return
+    async resizeZoneByMm(id: string, widthMm: number, depthMm: number, clearIds: string[] = [], attributes: Partial<Pick<ZoneObject, 'name' | 'zoneType'>> = {}) {
+      const zone = this.zones.find(item => item.id === id)
+      if (!zone || !Number.isFinite(widthMm) || !Number.isFinite(depthMm) || widthMm <= 0 || depthMm <= 0) return '请输入有效的空间宽度与进深'
       if (zone.polygon?.length) {
-        if (zone.reviewUnit !== 'mm') return
+        if (zone.reviewUnit !== 'mm') return '请先完成尺寸校准'
         const geometry = geometryForZone(zone)
         const frame = inferRectangleFrame(geometry)
-        if (!frame) return
+        if (!frame) return '当前轮廓不能通过宽度与进深调整'
         const next = resizeRectangle(geometry, frame, widthMm, depthMm)
-        this.updateZonePolygon(id, next.outer.map(([x, y]) => [x, -y]))
-        return
+        return this.updateZonePolygon(id, next.outer.map(([x, y]) => [x, -y]), clearIds, attributes)
       }
       const pxPerMeter = zone.pixelToMeter && zone.pixelToMeter > 0 ? 1 / zone.pixelToMeter : 50
-      const newW = (widthMm / 1000) * pxPerMeter
-      const newH = (depthMm / 1000) * pxPerMeter
-      this.updateObject(id, {
-        w: Math.round(newW),
-        h: Math.round(newH),
+      return this.updateReviewZone(zone, {
+        ...attributes,
+        w: Math.round((widthMm / 1000) * pxPerMeter),
+        h: Math.round((depthMm / 1000) * pxPerMeter),
         actualWidthMm: widthMm,
         actualDepthMm: depthMm,
         confirmed: false,
-      } as Partial<OfficeObject>)
+      }, clearIds)
     },
 
     invalidateZoneLayout(zoneId: string) {
-      this.objects.forEach(object => {
-        if (object.kind === 'furniture' && object.zoneId === zoneId) object.layoutConfirmed = false
-      })
-      this.canvasMode = 'overview'
-      this.designZoneId = null
+      invalidateCanvasZoneLayout(this, zoneId)
     },
 
-    updateZonePolygon(id: string, polygon: Array<[number, number]>) {
+    async updateReviewZone(zone: ZoneObject, patch: Partial<ZoneObject>, clearIds: string[], translation?: { dx: number; dy: number }) {
+      const zoneId = zone.id
+      const lockedProblem = this.zoneLockedProblem(zoneId, '修改轮廓')
+      if (lockedProblem) return lockedProblem
+      const reviewIds = this.canvasMode === 'overview' ? [zoneId, ...this.overlappingZoneIdsFor(zone)] : []
+      return this.commitReviewGeometry(canvas => {
+        const draftZone = canvas.objects.find(object => object.kind === 'zone' && object.id === zoneId)!
+        if (translation) canvas.objects = shiftZoneOwnedObjects(canvas.objects, zoneId, translation.dx, translation.dy)
+        patchCanvasObject(canvas, draftZone, patch)
+      }, { clearIds, reviewIds })
+    },
+
+    async updateZonePolygon(id: string, polygon: Array<[number, number]>, clearIds: string[] = [], attributes: Partial<Pick<ZoneObject, 'name' | 'zoneType'>> = {}) {
       const zone = this.zones.find(item => item.id === id)
-      if (this.zoneLockedProblem(id, '修改轮廓')) return
       const bounds = polygonBoundsMm(polygon)
-      if (!zone || !bounds || ringProblem(polygon)) return false
-      // 空间整体拖动：轮廓与归属内容（家具/障碍/布置区/设施/通道/批注）在同一次历史记录内一起平移。
+      if (!zone || !bounds) return '缺少有效的空间轮廓'
+      const problem = ringProblem(polygon)
+      if (problem) return problem
+      // 整体平移时，轮廓与各对象同时移动。
       const translation = detectTranslation(zone.polygon, polygon)
       if (translation) {
-        this.updateObject(id, translateZonePatch(zone, translation.dx, translation.dy) as Partial<OfficeObject>, () => {
-          this.objects = shiftZoneOwnedObjects(this.objects, id, translation.dx, translation.dy)
-        })
-        return true
+        return this.updateReviewZone(zone, { ...attributes, ...translateZonePatch(zone, translation.dx, translation.dy) }, clearIds, translation)
       }
-      this.updateObject(id, {
+      return this.updateReviewZone(zone, {
+        ...attributes,
         polygon, x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY,
         actualWidthMm: zone.reviewUnit === 'mm' ? bounds.maxX - bounds.minX : undefined,
         actualDepthMm: zone.reviewUnit === 'mm' ? bounds.maxY - bounds.minY : undefined,
         geometrySource: 'manual_geometry',
-      } as Partial<ZoneObject>)
-      return true
+      }, clearIds)
     },
 
     /** 旋转已确认/绘制空间轮廓：绕面积质心，屏幕顺时针为正（存储环 Y 向下，直接按正角旋转即屏幕顺时针）。柱/门洞等建筑约束随轮廓同步旋转，校验失败不落库。 */
-    rotateZone(id: string, angleDeg: number): string | null {
+    async rotateZone(id: string, angleDeg: number, clearIds: string[] = []) {
       const zone = this.zones.find(item => item.id === id)
       if (!zone?.polygon?.length) return '空间缺少可旋转轮廓'
       if (zone.locked) return '已锁定，请先解锁后再旋转空间'
@@ -2346,13 +2418,12 @@ export const useOfficeStore = defineStore('office', {
         if (layoutProblem) return layoutProblem
       }
       const bounds = polygonBoundsMm(polygon)!
-      this.updateObject(id, {
+      return this.updateReviewZone(zone, {
         polygon, obstacles, layoutRegions, facilities, x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY,
         actualWidthMm: zone.reviewUnit === 'mm' ? bounds.maxX - bounds.minX : undefined,
         actualDepthMm: zone.reviewUnit === 'mm' ? bounds.maxY - bounds.minY : undefined,
         geometrySource: 'manual_geometry',
-      } as Partial<ZoneObject>)
-      return null
+      }, clearIds)
     },
 
     saveZoneObstacle(zoneId: string, obstacle: SpatialObstacle) {
@@ -2458,46 +2529,58 @@ export const useOfficeStore = defineStore('office', {
       return true
     },
 
-    calibrateReviewPage(referenceDistance: number, lengthMm: number, excludedZoneIds: string[] = []) {
-      if (!canEditFloor(this.workspaceId) || !Number.isFinite(referenceDistance) || !Number.isFinite(lengthMm)
-        || referenceDistance <= 0 || lengthMm <= 0 || (!this.zones.length && !this.floorPlan)) return false
+    async calibrateReviewPage(referenceDistance: number, lengthMm: number, excludedZoneIds: string[] = [], clearIds: string[] = []) {
+      if (!Number.isFinite(referenceDistance) || !Number.isFinite(lengthMm)
+        || referenceDistance <= 0 || lengthMm <= 0 || (!this.zones.length && !this.floorPlan)) return '校准需要有效的参考点和实际长度'
       const factor = lengthMm / referenceDistance
       const excluded = new Set(excludedZoneIds)
       // 首次校准必须整稿从 SOURCE_PAGE 进入 WORLD_MM，不能留下部分源坐标空间。
-      if (excluded.size && this.zones.some(zone => zone.reviewUnit !== 'mm')) return false
+      if (excluded.size && this.zones.some(zone => zone.reviewUnit !== 'mm')) return '首次校准必须统一应用到全部空间'
       const drawing = this.files[0]
       const trace = drawing?.trace?.id === this.floorPlan?.analysisId ? drawing?.trace : undefined
       const prevScale = trace ? trace.mmPerSourceUnit ?? 1
         : planScaleMm(this.floorPlan) || this.zones[0]?.mmPerSourceUnit || 1
       const nextScale = prevScale * factor
-      if (!Number.isFinite(nextScale) || nextScale <= 0) return false
-      this.objectUpdate(() => {
-        if (trace && drawing) {
-          drawing.trace = { ...trace, mmPerSourceUnit: nextScale }
-          this.floorPlan = tracePlanForFile(drawing)
-        } else if (this.floorPlan) {
-          this.floorPlan = {
-            ...this.floorPlan,
+      if (!Number.isFinite(nextScale) || nextScale <= 0) return '无效的校准比例'
+      const affected = this.zones.filter(zone => !excluded.has(zone.id))
+      const lockedZone = affected.find(zone => zone.locked)
+      if (lockedZone) return `「${lockedZone.name}」已锁定，请先解锁后再校准`
+      const changes = affected.map(zone => {
+        const ring = zoneRing(zone)
+        const oldZoneScale = zone.mmPerSourceUnit || 1
+        const zoneFactor = nextScale / oldZoneScale
+        const polygon = ring.map(([x, y]): [number, number] => [x * zoneFactor, y * zoneFactor])
+        return { id: zone.id, ring, oldZoneScale, zoneFactor, polygon, bounds: polygonBoundsMm(polygon) }
+      })
+      if (changes.some(change => !change.bounds || ringProblem(change.polygon))) return '校准后空间轮廓无效，请调整校准长度'
+      const draftChanges = new Map(changes.map(change => [change.id, change]))
+      return this.commitReviewGeometry(canvas => {
+        const draftDrawing = canvas.files[0]
+        if (trace && draftDrawing) {
+          draftDrawing.trace = { ...trace, mmPerSourceUnit: nextScale }
+          canvas.floorPlan = tracePlanForFile(draftDrawing)
+        } else if (canvas.floorPlan) {
+          canvas.floorPlan = {
+            ...canvas.floorPlan,
             unitResolution: {
-              ...((this.floorPlan.unitResolution as Record<string, unknown>) || {}),
+              ...((canvas.floorPlan.unitResolution as Record<string, unknown>) || {}),
               canonicalUnit: 'mm',
               confirmed: true,
               mmPerUnit: nextScale,
             },
           }
         }
-        this.zones.forEach(zone => {
-          if (excluded.has(zone.id)) return
-          const ring = zoneRing(zone)
-          const oldZoneScale = zone.mmPerSourceUnit || 1
-          const zoneFactor = nextScale / oldZoneScale
+        canvas.objects.forEach(zone => {
+          if (zone.kind !== 'zone') return
+          const change = draftChanges.get(zone.id)
+          if (!change) return
+          const { ring, oldZoneScale, zoneFactor, polygon, bounds } = change
           if (!zone.sourcePolygon) zone.sourcePolygon = ring.map(([x, y]) => [x / oldZoneScale, y / oldZoneScale])
-          zone.polygon = ring.map(([x, y]) => [x * zoneFactor, y * zoneFactor])
+          zone.polygon = polygon
           zone.obstacles?.forEach(obstacle => { obstacle.geometry.outer = obstacle.geometry.outer.map(([x, y]) => [x * zoneFactor, y * zoneFactor]) })
           // 布置区/设施与障碍同比例换算（GEOM-016/018）；旧量测随几何变化清除。
           zone.layoutRegions = zone.layoutRegions?.map(region => transformLayoutRegionGeometry(region, ([x, y]) => [x * zoneFactor, y * zoneFactor]))
           zone.facilities?.forEach(facility => { facility.pointsMm = facility.pointsMm.map(([x, y]) => [x * zoneFactor, y * zoneFactor]) })
-          const bounds = polygonBoundsMm(zone.polygon)
           if (bounds) Object.assign(zone, { x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY, actualWidthMm: bounds.maxX - bounds.minX, actualDepthMm: bounds.maxY - bounds.minY })
           zone.mmPerSourceUnit = nextScale
           zone.reviewUnit = 'mm'
@@ -2505,11 +2588,9 @@ export const useOfficeStore = defineStore('office', {
           zone.confirmed = false
           zone.confirmedAt = undefined
           invalidateSpaceReview(zone)
-          this.invalidateZoneLayout(zone.id)
+          invalidateCanvasZoneLayout(canvas, zone.id)
         })
-      })
-      this.pendingAutoConfirmAll = true
-      return true
+      }, { clearIds: clearIds.filter(id => draftChanges.has(id)), reviewAll: true })
     },
 
     /** 确认排版前的具体阻塞原因（越界/压占通道/目标人数等）；null 表示可确认。 */
@@ -2883,49 +2964,6 @@ export const useOfficeStore = defineStore('office', {
       })
       const placeWarning = officePlacementSoftWarning(zone, placed, draft.spacing)
       return placeWarning ? `已放置；提示：${placeWarning}，确认排版时会被拦截` : null
-    },
-
-    /** 清空空间内的结构类对象（家具/选购行、障碍、布置区、通道、设施），保留批注/参考图等非结构内容。
-     *  与紧随其前的几何修改共用一次画布/购物车事务及一条撤销历史。 */
-    async clearZoneObjects(zoneIds: string | string[]) {
-      if (!canEditFloor(this.workspaceId) || this.canvasCartBusy) return false
-      const ids = new Set(Array.isArray(zoneIds) ? zoneIds : [zoneIds])
-      const targets = this.zones.filter(zone => ids.has(zone.id))
-      if (!targets.length) return false
-      const previousCart = this.cart.map(item => ({ ...item }))
-      const plan = planZoneContentClear(this.objects, this.cart, ids, createUuid)
-      const hasZoneStructure = targets.some(zone =>
-        !!zone.obstacles?.length || !!zone.layoutRegions?.length || !!zone.facilities?.length
-        || !!zone.layoutPreferences?.channels?.length || !!zone.layoutPreferences?.exclusions?.length)
-      const cartChanged = previousCart.length !== plan.cart.length
-        || plan.cart.some((line, index) => line.id !== previousCart[index].id || line.qty !== previousCart[index].qty
-          || line.zoneId !== previousCart[index].zoneId || line.zoneName !== previousCart[index].zoneName)
-      if (!plan.removedFurniture.length && !hasZoneStructure && !cartChanged) return false
-      const previousHistory = this.undoStack.at(-1)
-      let removedFurniture: FurnitureObject[] = []
-      const cleared = await this.commitCanvasCart(() => {
-        const snapshot = canvasHistorySnapshot(this)
-        const next = planZoneContentClear(snapshot.objects, snapshot.cart, ids, createUuid)
-        removedFurniture = next.removedFurniture
-        const target = { ...snapshot, objects: next.objects, cart: next.cart }
-        return { target, recordHistory: () => {
-          if (previousHistory && this.undoStack.at(-1) === previousHistory) {
-            const history = JSON.parse(previousHistory) as CanvasHistorySnapshot
-            this.undoStack[this.undoStack.length - 1] = JSON.stringify({ ...history, atomicCart: true })
-          } else {
-            pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
-          }
-          this.redoStack = []
-        } }
-      })
-      if (!cleared) return false
-      if (this.furniturePlacement && ids.has(this.furniturePlacement.zoneId)) this.furniturePlacement = null
-      if (this.furnitureClipboard && ids.has(this.furnitureClipboard.zoneId)) this.furnitureClipboard = null
-      if (this.channelPlacement && ids.has(this.channelPlacement.zoneId)) this.channelPlacement = null
-      if (this.channelClipboard && ids.has(this.channelClipboard.zoneId)) this.channelClipboard = null
-      const editedZoneId = targets.find(zone => removedFurniture.some(item => item.zoneId === zone.id))?.id
-      if (editedZoneId) this.lastManualFurnitureEdit = { zoneId: editedZoneId, at: Date.now() }
-      return true
     },
 
     clearFurniture(zoneId: string) {

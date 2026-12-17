@@ -20,6 +20,7 @@ const app = spawn(process.execPath, ['.output/server/index.mjs'], {
 
 const projectId = 'GUARD-PROJECT'
 const floorId = 'GUARD-FLOOR'
+const otherFloorId = 'GUARD-OTHER-FLOOR'
 const floorSource = (() => {
   const preview = '<svg xmlns="http://www.w3.org/2000/svg" width="10000" height="7000" viewBox="-500 -500 10000 7000"><rect x="-500" y="-500" width="10000" height="7000" fill="white"/><path d="M0 0H9000V6000H0Z M3000 0V6000 M6000 0V6000" fill="none" stroke="black" stroke-width="40"/></svg>'
   return {
@@ -141,7 +142,10 @@ try {
       return ok([{
         projectId, name: '空间边框拦截回归',
         leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] },
-        floors: [{ projectId, floorId, name: '一层', sortOrder: 1 }],
+        floors: [
+          { projectId, floorId, name: '一层', sortOrder: 1 },
+          { projectId, floorId: otherFloorId, name: '二层', sortOrder: 2 },
+        ],
       }])
     }
     if (path === '/api/v1/floor-plan/' + floorSource.analysisId) return ok(activeFloorSource)
@@ -158,6 +162,10 @@ try {
       serverCart = body.cart.map(row => ({ ...row, projectId: floorId }))
       return ok({ canvas, cart: serverCart })
     }
+    if (path === `/api/v1/office/projects/${otherFloorId}/canvas`) {
+      return ok({ projectId: otherFloorId, objects: [], files: [], revision: 1, blank: true, mode: 'overview', designZoneId: null, schemeToken: 'other' })
+    }
+    if (path === `/api/v1/office/projects/${otherFloorId}/cart`) return ok([])
     if (path.endsWith('/canvas')) {
       if (request.method() === 'PUT') {
         const body = request.postDataJSON()
@@ -208,6 +216,7 @@ try {
       cart: store.cart,
       floorPlan: store.floorPlan,
       syncError: store.syncError,
+      revision: store.canvasRevision,
       undoCount: store.undoStack.length,
       redoCount: store.redoStack.length,
     }))
@@ -858,30 +867,52 @@ try {
     assert.deepEqual(current.objects, baseline.objects, '撤销合并保留全部内容')
   }
 
-  // 10. 事务失败：不清空本地对象、不写服务端，也不显示清空成功。
+  // 10. 无效轮廓不提交；事务失败后切换楼层也不能单独保存几何。
   {
     const roomA = savedRoom('A', '空间A', 0)
     const content = richZoneContent(roomA, 'P-A', 'L-A', 'N-A')
     await openSavedScenario(() => ({ objects: [roomA, ...content.objects], cart: content.cart }))
     await choose('空间A')
+    // 加载旧门洞会触发既有迁移保存，等该保存完成再记录事务基线。
+    await page.waitForFunction(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').syncState === 'saved')
     const baseline = await state()
     const beforeServerCart = structuredClone(serverCart)
     const beforeServerObjects = structuredClone(canvas.objects)
+    const beforeTransactions = cartTransactions.length
     await page.locator('.space-label-editable').click()
     const form = page.getByTestId('label-inline')
+    await form.getByLabel('画布空间名称').fill('未提交的空间名称')
+    await form.getByLabel('画布空间宽度（毫米）').fill('1')
+    await form.getByLabel('画布空间进深（毫米）').fill('1')
+    await form.getByRole('button', { name: '保存', exact: true }).click()
+    await waitDialog()
+    await page.getByTestId('geometry-guard-clear-A').click()
+    await dialogGone()
+    await page.locator('.review-toast').getByText('轮廓面积过小', { exact: false }).waitFor()
+    assert.deepEqual(await state(), baseline, '无效尺寸保留轮廓、名称、内容、修订与历史')
+    assert.equal(cartTransactions.length, beforeTransactions, '无效尺寸不得发送清空事务')
+
     await form.getByLabel('画布空间宽度（毫米）').fill('3500')
+    await form.getByLabel('画布空间进深（毫米）').fill('3000')
     await form.getByRole('button', { name: '保存', exact: true }).click()
     await waitDialog()
     failNextCartTransaction = true
     await clearZone('A')
-    await page.locator('.review-toast').getByText('清空内容未保存', { exact: false }).waitFor()
-    const current = await state()
-    assert.equal(furnitureOf(current, 'A').length, 1, '事务失败不清空本地家具')
-    assert.deepEqual(zoneOf(current, 'A').obstacles, zoneOf(baseline, 'A').obstacles)
-    assert.equal(zoneOf(current, 'A').actualWidthMm, 3500, '几何修改保留为可恢复的本地草稿')
-    assert.ok(current.syncError, '事务失败保留明确保存错误')
+    await page.locator('.review-toast').getByText('空间尺寸未修改', { exact: false }).waitFor()
+    const { syncError, ...current } = await state()
+    assert.ok(syncError, '事务失败保留明确保存错误')
+    assert.deepEqual({ ...current, syncError: baseline.syncError }, baseline, '失败事务保留几何、名称、对象、选品与历史')
+    assert.equal(cartTransactions.length, beforeTransactions + 1)
     assert.deepEqual(serverCart, beforeServerCart, '失败事务不改变服务端购物车')
     assert.deepEqual(canvas.objects, beforeServerObjects, '失败事务不改变服务端画布')
+
+    await page.evaluate(floor => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push({ path: '/canvas', query: { floorId: floor } }), otherFloorId)
+    await page.waitForFunction(floor => {
+      const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+      return store.workspaceId === floor && store.initialized
+    }, otherFloorId)
+    assert.deepEqual(canvas.objects, beforeServerObjects, '切换楼层不应将失败事务中的几何单独写入服务端')
+    assert.deepEqual(serverCart, beforeServerCart, '切换楼层仍保留原选品')
   }
 
   assert.deepEqual(pageErrors, [], '拦截流程无页面异常')

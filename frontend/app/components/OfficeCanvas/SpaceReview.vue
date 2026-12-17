@@ -330,11 +330,6 @@ function zoneGuardRow(zone: ZoneObject, note?: string): GeometryGuardRow | null 
 function guardDecisionsBy(decisions: Record<string, GeometryGuardDecision>, decision: GeometryGuardDecision) {
   return Object.entries(decisions).filter(([, value]) => value === decision).map(([id]) => id)
 }
-async function clearZoneObjectsWithFeedback(zoneIds: string | string[]) {
-  const cleared = await store.clearZoneObjects(zoneIds)
-  if (!cleared) notify('清空内容未保存；本次几何修改仅保留为本地草稿，请重试', { type: 'error' })
-  return cleared
-}
 
 function submittedReviewProblems() {
   const submittedZones = store.zones
@@ -818,7 +813,7 @@ function redoColumnDraft() {
   if (point) columnPoints.value.push(point)
 }
 async function applyColumnCutout() {
-  if (readOnly.value || geometryGuard.value) return
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) return
   if (columnPoints.value.length && !finishColumnDraft()) return
   if (!columnDrafts.value.length) return
   const columns = columnDrafts.value.map(ring => ring.map((point): [number, number] => [point.x, calibrated.value ? -point.y : point.y]))
@@ -840,9 +835,8 @@ async function applyColumnCutout() {
   if (decisions === null) { notify('已取消本次柱形剔除，空间与对象保持不变'); return }
   const excluded = guardDecisionsBy(decisions, 'undo')
   const clearIds = guardDecisionsBy(decisions, 'clear')
-  const result = store.cutColumnsFromZones(columns, excluded)
-  if ('problem' in result) { notify('剔除未应用：' + result.problem); return }
-  if (clearIds.length && !(await clearZoneObjectsWithFeedback(clearIds))) return
+  const result = await store.cutColumnsFromZones(columns, excluded, clearIds)
+  if ('problem' in result) { notify('剔除未应用：' + result.problem, { type: 'error' }); return }
   const zoneCount = result.zoneIds.length
   const undoCount = excluded.length
   cancelColumnCutout()
@@ -860,7 +854,7 @@ function booleanZoneName(id: string) {
   return store.zones.find(zone => zone.id === id)?.name || ''
 }
 async function pickBooleanZone(id: string) {
-  if (readOnly.value || geometryGuard.value) return
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) return
   const first = booleanPicks.value[0]
   if (!first) {
     booleanPicks.value = [id]
@@ -908,10 +902,9 @@ async function pickBooleanZone(id: string) {
     if (decisions === null) { booleanPicks.value = []; notify('已取消本次合并，空间与对象保持不变'); return }
     const clearRequested = rows.length > 0 && Object.values(decisions).some(decision => decision === 'clear')
     if (rows.length && !clearRequested) { booleanPicks.value = []; notify('已撤销本次合并，空间与对象保持不变'); return }
-    const problem = store.mergeZones(first, id)
+    const problem = await store.mergeZones(first, id, clearRequested ? [first, id] : [])
     booleanPicks.value = []
     if (problem) { notify('无法合并：' + problem, { type: 'error' }); return }
-    if (clearRequested && !(await clearZoneObjectsWithFeedback([first, id]))) return
     tool.value = 'select'
     selectedId.value = first
     const clearedMessage = clearRequested
@@ -931,10 +924,9 @@ async function pickBooleanZone(id: string) {
   if (decisions === null) { booleanPicks.value = []; notify('已取消本次空间相减，空间与对象保持不变'); return }
   const decision = target ? decisions[target.id] : undefined
   if (decision === 'undo') { booleanPicks.value = []; notify('已撤销本次空间相减，空间与对象保持不变'); return }
-  const problem = store.subtractZone(first, id)
+  const problem = await store.subtractZone(first, id, decision === 'clear' ? [first] : [])
   booleanPicks.value = []
   if (problem) { notify('无法剔除：' + problem, { type: 'error' }); return }
-  if (decision === 'clear' && !(await clearZoneObjectsWithFeedback(first))) return
   tool.value = 'select'
   selectedId.value = first
   notify(`已从「${firstName}」裁掉与「${secondName}」重叠的区域，「${secondName}」保持不变${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}；复核与排版需重新确认，可撤销`, { type: 'success' })
@@ -1039,7 +1031,7 @@ function cancelCalibration() {
   measureResume.value = false
 }
 async function applyCalibration(length: number) {
-  if (readOnly.value || geometryGuard.value) return
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) return
   if (calibrationPoints.value.length !== 2) return
   const [a, b] = calibrationPoints.value
   const distance = Math.hypot(a.x - b.x, a.y - b.y)
@@ -1064,11 +1056,8 @@ async function applyCalibration(length: number) {
     notify('首次校准必须统一应用到全部空间，不能仅撤销部分空间；请改选「清空」或取消本次操作', { type: 'error' })
     return
   }
-  if (!store.calibrateReviewPage(distance, length, excluded)) {
-    notify('参考点不能重合，实际长度必须大于零', { type: 'error' })
-    return
-  }
-  if (clearIds.length && !(await clearZoneObjectsWithFeedback(clearIds))) return
+  const problem = await store.calibrateReviewPage(distance, length, excluded, clearIds)
+  if (problem) { notify('校准未应用：' + problem, { type: 'error' }); return }
   const resumeMeasure = measureResume.value
   cancelCalibration()
   fit()
@@ -1198,7 +1187,7 @@ function startTrace() {
 }
 /** 旋转选中空间：绕质心，屏幕顺时针为正；柱/门洞随轮廓同步旋转，可撤销。 */
 async function rotateSelectedSpace(angle: number) {
-  if (readOnly.value || geometryGuard.value) return
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) return
   const selectedZone = selected.value
   if (!selectedZone?.polygon?.length || !Number.isFinite(angle) || !angle) return
   const zone = store.zones.find(item => item.id === selectedZone.id)
@@ -1218,9 +1207,8 @@ async function rotateSelectedSpace(angle: number) {
   if (decisions === null) { notify('已取消本次旋转，空间与对象保持不变'); return }
   const decision = decisions[zone.id]
   if (decision === 'undo') { rotateDirty.value = false; notify('已撤销本次旋转，空间与对象保持不变'); return }
-  const result = store.rotateZone(zone.id, angle)
+  const result = await store.rotateZone(zone.id, angle, decision === 'clear' ? [zone.id] : [])
   if (result) { notify('旋转未应用：' + result, { type: 'error' }); return }
-  if (decision === 'clear' && !(await clearZoneObjectsWithFeedback(zone.id))) return
   rotateDirty.value = false
   notify(`已绕中心顺时针旋转 ${angle}°，尺寸标注随轮廓更新${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}；可撤销`, { type: 'success' })
 }
@@ -1240,7 +1228,7 @@ function cancelTrace() {
   if (tool.value === 'trace') tool.value = 'edit'
 }
 async function applyTrace() {
-  if (readOnly.value || geometryGuard.value) return
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) return
   const draft = tracing.value
   if (!draft) return
   const polygon: Array<[number, number]> = draft.points.map(point => [point.x, calibrated.value ? -point.y : point.y])
@@ -1260,8 +1248,8 @@ async function applyTrace() {
   if (decisions === null) { notify('已取消本次轮廓重描，空间与对象保持不变'); return }
   const decision = zone ? decisions[zone.id] : undefined
   if (decision === 'undo') { notify('已撤销本次轮廓重描，空间与对象保持不变'); return }
-  if (!store.updateZonePolygon(draft.zoneId, polygon)) { notify('轮廓未保存，请重新选择空间', { type: 'error' }); return }
-  if (decision === 'clear' && !(await clearZoneObjectsWithFeedback(draft.zoneId))) return
+  const saveProblem = await store.updateZonePolygon(draft.zoneId, polygon, decision === 'clear' ? [draft.zoneId] : [])
+  if (saveProblem) { notify('轮廓未保存：' + saveProblem, { type: 'error' }); return }
   cancelTrace()
   notify(`已保存沿墙轮廓，尺寸和面积同步更新${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}；可撤销`, { type: 'success' })
 }
@@ -1337,12 +1325,13 @@ function onSpaceLabel(zoneId: string) {
   labelEditing.value = true
 }
 async function applyLabelEdit() {
-  if (readOnly.value || geometryGuard.value) { if (readOnly.value) labelEditing.value = false; return }
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) { if (readOnly.value) labelEditing.value = false; return }
   const zone = selected.value
   if (!zone) { labelEditing.value = false; return }
   if (zone.locked) { labelEditing.value = false; notify('已锁定，请先解锁', { type: 'warning' }); return }
   const zoneId = zone.id
   const name = labelName.value.trim()
+  const zoneType = labelCategory.value
   const metrics = zoneMeasurements(zone)
   const width = labelWidth.value, depth = labelDepth.value
   const needsResize = !!(selectedSpace.value?.rectangleFrame && calibrated.value && width && depth && width > 0 && depth > 0
@@ -1367,17 +1356,21 @@ async function applyLabelEdit() {
   }
   const current = store.zones.find(item => item.id === zoneId)
   if (!current) { labelEditing.value = false; return }
-  if (name && name !== current.name) store.updateObject(zoneId, { name } as Partial<ZoneObject>)
-  if (labelCategory.value !== current.zoneType) store.updateObject(zoneId, { zoneType: labelCategory.value } as Partial<ZoneObject>)
+  const attributes = {
+    ...(name && name !== current.name ? { name } : {}),
+    ...(zoneType !== current.zoneType ? { zoneType } : {}),
+  }
   if (needsResize) {
-    store.resizeZoneByMm(zoneId, width!, depth!)
-    if (decision === 'clear' && !(await clearZoneObjectsWithFeedback(zoneId))) return
+    const resizeProblem = await store.resizeZoneByMm(zoneId, width!, depth!, decision === 'clear' ? [zoneId] : [], attributes)
+    if (resizeProblem) { notify('空间尺寸未修改：' + resizeProblem, { type: 'error' }); return }
+  } else if (Object.keys(attributes).length) {
+    store.updateObject(zoneId, attributes)
   }
   labelEditing.value = false
   notify(`空间属性已更新，尺寸与面积同步联动${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}`, { type: 'success' })
 }
 async function deleteSelectedVertex() {
-  if (readOnly.value || geometryGuard.value) return
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) return
   const selection = selectedVertex.value
   if (!selection || drag.value) return
   const zone = store.zones.find(item => item.id === selection.zoneId)
@@ -1398,8 +1391,8 @@ async function deleteSelectedVertex() {
   if (decisions === null) { notify('已取消本次顶点删除，空间与对象保持不变'); return }
   const decision = decisions[zone.id]
   if (decision === 'undo') { notify('已撤销本次顶点删除，空间与对象保持不变'); return }
-  if (!store.updateZonePolygon(zone.id, polygon)) { notify('顶点未删除，请重新选择空间'); return }
-  if (decision === 'clear' && !(await clearZoneObjectsWithFeedback(zone.id))) return
+  const saveProblem = await store.updateZonePolygon(zone.id, polygon, decision === 'clear' ? [zone.id] : [])
+  if (saveProblem) { notify('顶点未删除：' + saveProblem, { type: 'error' }); return }
   selectedVertex.value = null
   notify(`已删除顶点${decision === 'clear' ? '并清空该空间的结构类对象' : ''}，可撤销`)
 }
@@ -1613,7 +1606,8 @@ async function pointerUp() {
   if (problem) { notify(problem + '，已恢复拖动前轮廓', { type: 'error' }); return }
   // 纯整体平移沿用归属内容随空间移动，不触发清空拦截。
   if (detectTranslation(before, polygon)) {
-    store.updateZonePolygon(draft.zoneId, polygon)
+    const saveProblem = await store.updateZonePolygon(draft.zoneId, polygon)
+    if (saveProblem) notify('空间未移动：' + saveProblem, { type: 'error' })
     return
   }
   if (geometryGuard.value) return
@@ -1628,11 +1622,9 @@ async function pointerUp() {
   if (decisions === null) { notify('已取消本次轮廓调整，空间与对象保持不变'); return }
   const decision = decisions[zone.id]
   if (decision === 'undo') { notify('已撤销本次轮廓调整，空间与对象保持不变'); return }
-  if (!store.updateZonePolygon(draft.zoneId, polygon)) { notify('轮廓未保存，请重新选择空间', { type: 'error' }); return }
-  if (decision === 'clear') {
-    if (!(await clearZoneObjectsWithFeedback(draft.zoneId))) return
-    notify('轮廓已更新；已清空该空间的结构类对象，可撤销', { type: 'success' })
-  }
+  const saveProblem = await store.updateZonePolygon(draft.zoneId, polygon, decision === 'clear' ? [draft.zoneId] : [])
+  if (saveProblem) { notify('轮廓未保存：' + saveProblem, { type: 'error' }); return }
+  if (decision === 'clear') notify('轮廓已更新；已清空该空间的结构类对象，可撤销', { type: 'success' })
 }
 function advance() {
   if (tracing.value || sketching.value) return
