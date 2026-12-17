@@ -3,6 +3,7 @@ import type { SpatialFacility, SpatialObstacle } from '~/types/spatial'
 import { obstacleRing, validDoorOpeningLength, windowLinePoints } from '~/utils/spatial/obstacles'
 import { furnitureById } from '~/utils/manualFurniture'
 import { workstationSeats, type WorkstationSeat } from '~/utils/furniture3d/workstationSeating'
+import { clearHeightOrDefault } from '~/utils/spatial/spaceCategories'
 
 /**
  * 3D 白模场景数据（纯数据，坐标与 2D 画布一致：毫米、Y 向下）。
@@ -157,9 +158,11 @@ function projectWallLine(wall: WhiteModelWall, wallIndex: number, line: number[]
 
 export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObject[]): WhiteModelScene {
   const floor = zone.polygon?.length ? zone.polygon.map(([x, y]) => [x, y] as [number, number]) : rectRing(zone)
+  // 净高度由设计师按空间填写；旧草稿缺省时沿用默认示意高度，不视为识别结果。
+  const wallHeightMm = clearHeightOrDefault(zone)
   const walls: WhiteModelWall[] = floor.map((a, i) => ({
     a, b: floor[(i + 1) % floor.length]!,
-    heightMm: WHITE_MODEL_WALL_HEIGHT_MM, thicknessMm: WHITE_MODEL_WALL_THICKNESS_MM,
+    heightMm: wallHeightMm, thicknessMm: WHITE_MODEL_WALL_THICKNESS_MM,
   }))
   const windows: WhiteModelWindow[] = []
   for (const obstacle of zone.obstacles || []) {
@@ -242,12 +245,14 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
     if (!ring.length) continue
     const xs = ring.map(p => p[0]), ys = ring.map(p => p[1])
     const style = obstacleVolumeStyle(obstacle.kind)
+    // 通高柱/井道随空间净高收缩，避免净高低于默认示意高度时穿出顶面。
+    const fullHeight = obstacle.kind === 'COLUMN' || obstacle.kind === 'SHAFT'
     volumes.push({
       id: obstacle.obstacleId, source: 'obstacle',
       label: obstacle.label || obstacleKindLabel[obstacle.kind] || '障碍',
       cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2,
       w: Math.max(...xs) - Math.min(...xs), d: Math.max(...ys) - Math.min(...ys),
-      heightMm: style.heightMm, baseMm: style.baseMm, rotDeg: 0, ring, tone: style.tone,
+      heightMm: fullHeight ? Math.min(style.heightMm, wallHeightMm) : style.heightMm, baseMm: style.baseMm, rotDeg: 0, ring, tone: style.tone,
       obstacleKind: obstacle.kind,
     })
   }

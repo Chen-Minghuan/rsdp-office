@@ -15,7 +15,9 @@ const manualLayoutGeometry = await moduleUrl('../app/utils/manualLayoutGeometry.
 const meetingCatalog = await moduleUrl('../app/utils/meetingFurnitureCatalog.ts')
 const manualFurniture = await moduleUrl('../app/utils/manualFurniture.ts', { '~/utils/manualLayoutGeometry': manualLayoutGeometry, './meetingFurnitureCatalog': meetingCatalog })
 const workstationSeating = await moduleUrl('../app/utils/furniture3d/workstationSeating.ts', { '~/utils/manualFurniture': manualFurniture })
-const white = await import(await moduleUrl('../app/utils/whiteModel.ts', { '~/utils/spatial/obstacles': obstacles, '~/utils/manualFurniture': manualFurniture, '~/utils/furniture3d/workstationSeating': workstationSeating }))
+const spaceColors = await moduleUrl('../app/utils/spatial/spaceColors.ts')
+const spaceCategories = await moduleUrl('../app/utils/spatial/spaceCategories.ts', { './spaceColors.ts': spaceColors })
+const white = await import(await moduleUrl('../app/utils/whiteModel.ts', { '~/utils/spatial/obstacles': obstacles, '~/utils/manualFurniture': manualFurniture, '~/utils/furniture3d/workstationSeating': workstationSeating, '~/utils/spatial/spaceCategories': spaceCategories }))
 const { buildWhiteModelScene, furnitureHeightMm, obstacleVolumeStyle, facilityKindLabel } = white
 
 // 家具高度：模板显式高度 > 类别默认 > 750
@@ -208,3 +210,17 @@ const noPoly = buildWhiteModelScene({ id: 'Z2', kind: 'zone', name: 'x', x: 10, 
 assert.deepEqual(noPoly.floor, [[10, 20], [3010, 20], [3010, 2020], [10, 2020]])
 
 console.log('PASS: 白模场景构建（墙体/家具高度/障碍翻转/设施过滤/布置区/退化兜底）')
+
+// SPACE-SETTINGS 净高度：缺省 2800，设计师填写后按空间生效，通高柱随净高收缩
+assert.ok(noPoly.walls.every(wall => wall.heightMm === 2800), '旧空间缺省净高度沿用 2800')
+const raised = buildWhiteModelScene({ ...polyZone, clearHeightMm: 3200 }, [])
+assert.ok(raised.walls.every(wall => wall.heightMm === 3200), '净高度按空间写入墙高')
+const lowered = buildWhiteModelScene({
+  ...polyZone, clearHeightMm: 2400,
+  obstacles: [{ obstacleId: 'COL-1', kind: 'COLUMN', geometry: { type: 'POLYGON', outer: [[0, 0], [200, 0], [200, 200], [0, 200]] } }],
+}, [])
+assert.ok(lowered.walls.every(wall => wall.heightMm === 2400), '净高度可调低')
+assert.equal(lowered.volumes.find(volume => volume.id === 'COL-1')?.heightMm, 2400, '通高柱不超过净高度')
+const invalidHeight = buildWhiteModelScene({ ...polyZone, clearHeightMm: 0 }, [])
+assert.ok(invalidHeight.walls.every(wall => wall.heightMm === 2800), '非法净高度回退默认值')
+console.log('PASS: 净高度驱动白模墙高与通高柱')

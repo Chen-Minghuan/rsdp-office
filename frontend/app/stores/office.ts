@@ -2324,7 +2324,7 @@ export const useOfficeStore = defineStore('office', {
       this.schedulePersist()
     },
 
-    async resizeZoneByMm(id: string, widthMm: number, depthMm: number, clearIds: string[] = [], attributes: Partial<Pick<ZoneObject, 'name' | 'zoneType'>> = {}) {
+    async resizeZoneByMm(id: string, widthMm: number, depthMm: number, clearIds: string[] = [], attributes: Partial<Pick<ZoneObject, 'name' | 'zoneType' | 'displayCategory' | 'displayCategoryColor' | 'clearHeightMm'>> = {}) {
       const zone = this.zones.find(item => item.id === id)
       if (!zone || !Number.isFinite(widthMm) || !Number.isFinite(depthMm) || widthMm <= 0 || depthMm <= 0) return '请输入有效的空间宽度与进深'
       if (zone.polygon?.length) {
@@ -2362,7 +2362,7 @@ export const useOfficeStore = defineStore('office', {
       }, { clearIds, reviewIds })
     },
 
-    async updateZonePolygon(id: string, polygon: Array<[number, number]>, clearIds: string[] = [], attributes: Partial<Pick<ZoneObject, 'name' | 'zoneType'>> = {}) {
+    async updateZonePolygon(id: string, polygon: Array<[number, number]>, clearIds: string[] = [], attributes: Partial<Pick<ZoneObject, 'name' | 'zoneType' | 'displayCategory' | 'displayCategoryColor' | 'clearHeightMm'>> = {}) {
       const zone = this.zones.find(item => item.id === id)
       const bounds = polygonBoundsMm(polygon)
       if (!zone || !bounds) return '缺少有效的空间轮廓'

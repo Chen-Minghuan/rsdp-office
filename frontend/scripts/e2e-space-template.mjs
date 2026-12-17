@@ -77,7 +77,7 @@ try {
     await page.locator('.space-label-editable').click()
     const form = page.locator('[data-testid="label-inline"]')
     await form.waitFor()
-    await form.getByLabel('画布空间宽度（毫米）').fill(String(width))
+    await form.getByTestId('label-width-input').fill(String(width))
     await form.getByRole('button', { name: '保存', exact: true }).click()
   }
   const room = async () => (await state()).objects.find(room => room.id === 'TPL-A')

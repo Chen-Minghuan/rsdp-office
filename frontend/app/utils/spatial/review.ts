@@ -3,6 +3,7 @@ import type { FloorPlanAnalysisResponse, FloorPlanDrawingBounds } from '~/types/
 import type { SpatialGeometry, SpatialSceneSnapshot } from '~/types/spatial'
 import { inferRectangleFrame, polygonArea, polygonBounds, ringArea } from '~/utils/spatial/geometry'
 import { obstacleRing } from './obstacles'
+import { zoneDisplayCategory } from './spaceCategories'
 
 export function zoneRing(zone: ZoneObject): Array<[number, number]> {
   return zone.polygon?.length ? zone.polygon : []
@@ -266,6 +267,7 @@ export function reviewScene(zones: ZoneObject[], plan: FloorPlanAnalysisResponse
       const metrics = zoneMeasurements(zone)
       return {
         spaceId: zone.id, kind: 'ROOM', parentSpaceId: null, name: zone.name, category: zone.zoneType,
+        displayCategory: zoneDisplayCategory(zone), displayCategoryColor: zone.displayCategoryColor,
         includedInDesign: true, exclusionReason: null, boundaryBasis: 'INNER_WALL_FACE',
         designGeometry: geometry, rectangleFrame: metrics.frame,
         origin: zone.geometrySource === 'cad_geometry' ? 'CAD' : zone.geometrySource === 'ai_vision' ? 'VISION' : 'MANUAL',
