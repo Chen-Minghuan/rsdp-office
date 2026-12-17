@@ -1,3 +1,5 @@
+2026-12-17 PR #115 合并后修复。总览弹窗打开时禁用固定空间编辑入口，三方案标签可在 1100px 下换行。设计侧栏在跨入窄屏或失去指针捕获时恢复页面样式。前端构建、方案槽位与决策卡纯函数测试、三个模拟浏览器回归通过。房间编辑全套在修复版和主线基线的同一待复核提示断言超时。真实业务验收未执行。详见[总览任务](tasks/PROJECT-008-overview-space-batch-actions.md#2026-12-17-pr-115-合并后修复)和[侧栏任务](tasks/UI-002-canvas-panel-resize.md#2026-12-17-pr-115-合并后修复)。
+
 2026-12-17 用户手动精简 `AppTopbar.vue`：移除顶栏设计上下文行（项目/楼层、图纸文件名、「查看空间模板」入口及全案清单侧栏展开把手），顶栏只保留品牌、五项导航、用户信息和管理员巡查徽标；空间模板入口保留在空间核对右栏，全案清单桌面端侧栏进入/刷新默认收起且不再提供展开控件。同步更新 [WORKSPACE-009 顶栏记录](tasks/WORKSPACE-009-overall-plan-topbar.md#2026-12-17-移除顶栏设计上下文行) 与 README 说明，并调整顶栏导航、侧栏折叠、方案报价和主工作流模拟回归断言；`pnpm build`、`e2e:topbar-nav`、`e2e:sidebar-collapse`、`e2e:proposal-quote`、`e2e:workflows`、`e2e:project-floors` 及 `git diff --check` 通过。真实后端联调、真实账号与人工业务验收未执行，未提交。
 
 2026-12-17 将远程 `origin/main`（`5ec5fc90`）合入 `zwx/feat-appearance`，仅 `docs/status.md` 存在冲突（顶部进度条目两侧并存保留）。保留主线泡泡图与轮廓编辑修复（等比点击、正圆圆心、重绘草稿），同时保留当前分支外观功能。前端生产构建通过；`test:bubble-contour` 11 组、`test:layout-regions` 24 组、`test:space-boolean` 10 项纯函数断言通过。UI 模拟回归、Java/CAD 测试与人工验收未执行，未推送。

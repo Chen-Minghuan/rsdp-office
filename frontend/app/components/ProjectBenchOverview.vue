@@ -663,6 +663,7 @@ const DECISION_PREFETCH_WAIT_MS = 10_000
 const decisionProceeding = ref(false)
 const decisionWaiting = ref(false)
 const decisionModalOpen = ref(false)
+const overviewModalOpen = computed(() => showProposalDate.value || drawingPreviewOpen.value || decisionModalOpen.value)
 const decisionModalRevision = ref<number | null>(null)
 const decisionModalSteps = ref<DecisionCategory[]>([])
 const decisionContextAnswers = ref<DecisionProfile>({})
@@ -767,8 +768,8 @@ watch([() => props.project.projectId, () => props.project.requirementsRevision, 
 }, { immediate: true })
 
 async function openCanvasEdit() {
+  if (decisionProceeding.value || overviewModalOpen.value) return
   if (!canEditProject.value) return router.push({ path: '/canvas', query: { floorId: props.floorId } })
-  if (decisionProceeding.value) return
   decisionProceeding.value = true
   decisionWaiting.value = true
   const projectId = props.project.projectId
@@ -777,7 +778,7 @@ async function openCanvasEdit() {
   try {
     const revision = props.project.requirementsRevision
     const extracted = await decisionExtractionWithin(DECISION_PREFETCH_WAIT_MS)
-    if (props.project.projectId !== projectId || props.floorId !== floorId || scope !== storageScope.value
+    if (overviewModalOpen.value || props.project.projectId !== projectId || props.floorId !== floorId || scope !== storageScope.value
       || !canEditProject.value || props.project.requirementsRevision !== revision) return
     const data = extracted && extracted.sourceRevision === revision ? extracted : null
     decisionModalRevision.value = revision
@@ -1174,7 +1175,7 @@ async function confirmRoomReview(zone: ZoneObject) {
                   <td data-testid="overview-zone-category" class="whitespace-nowrap">{{ zone.category }}</td>
                   <td class="whitespace-nowrap">{{ zone.area }}</td>
                   <td class="whitespace-nowrap">{{ zone.selectedCount }} / {{ zone.moduleCount }} 件</td>
-                  <td data-testid="overview-zone-plan" class="whitespace-nowrap" :title="zone.planTitle || undefined">{{ zone.planStatus }}</td>
+                  <td data-testid="overview-zone-plan" class="whitespace-normal" :title="zone.planTitle || undefined">{{ zone.planStatus.replaceAll('Plan ', 'Plan\u00a0') }}</td>
                   <td data-testid="overview-zone-customer-confirm" class="whitespace-nowrap" :title="zone.customerConfirmTitle || undefined">
                     <span class="inline-flex items-center gap-1.5">
                       <span v-if="zone.customerConfirmTone" aria-hidden="true" data-testid="overview-zone-confirm-dot"
@@ -1249,8 +1250,8 @@ async function confirmRoomReview(zone: ZoneObject) {
                 @confirm="confirmRoomReview"
               />
               <button type="button" data-testid="overview-open-canvas-edit"
-                :disabled="decisionProceeding"
-                class="canvas-edit-button fixed bottom-6 right-6 z-[80] flex min-w-64 cursor-pointer items-center justify-between rounded-full bg-accent-tint py-2 pl-4 pr-2 text-sm font-medium text-neutral-900 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-70"
+                :disabled="decisionProceeding || overviewModalOpen"
+                class="canvas-edit-button fixed bottom-6 right-6 z-40 flex min-w-64 cursor-pointer items-center justify-between rounded-full bg-accent-tint py-2 pl-4 pr-2 text-sm font-medium text-neutral-900 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-70"
                 @click="openCanvasEdit">
                 <span class="flex-1 text-center">{{ decisionWaiting ? '正在分析需求…' : '直接跳转到空间编辑' }}</span>
                 <span class="grid size-11 shrink-0 place-items-center rounded-full bg-accent text-white">

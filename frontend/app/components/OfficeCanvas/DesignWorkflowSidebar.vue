@@ -14,26 +14,38 @@ const collapsed = ref(false)
 const asideWidth = ref<number | null>(null)
 const resizingAside = ref(false)
 const windowWidth = ref(0)
-let asideResizeStart: { pointerId: number; startX: number; startWidth: number } | null = null
+const canResizeAside = computed(() => !collapsed.value && windowWidth.value > ASIDE_NARROW_BREAKPOINT)
+let asideResizeStart: {
+  pointerId: number
+  handle: HTMLElement
+  startX: number
+  startWidth: number
+  cursor: string
+  userSelect: string
+} | null = null
 function asideWidthLimit() {
   return Math.max(ASIDE_MIN_WIDTH, Math.floor((windowWidth.value || window.innerWidth) / 2))
 }
 function clampAsideWidth(width: number) {
   return Math.min(asideWidthLimit(), Math.max(ASIDE_MIN_WIDTH, Math.round(width)))
 }
-const asideStyle = computed(() => asideWidth.value && !collapsed.value && windowWidth.value > ASIDE_NARROW_BREAKPOINT
+const asideStyle = computed(() => asideWidth.value && canResizeAside.value
   ? { width: `${asideWidth.value}px` }
   : undefined)
 function startAsideResize(event: PointerEvent) {
-  if (event.button !== 0 || !asideRef.value) return
+  const handle = event.currentTarget
+  if (event.button !== 0 || !canResizeAside.value || !asideRef.value || asideResizeStart || !(handle instanceof HTMLElement)) return
   event.preventDefault()
+  handle.setPointerCapture(event.pointerId)
   asideResizeStart = {
     pointerId: event.pointerId,
+    handle,
     startX: event.clientX,
     startWidth: asideRef.value.getBoundingClientRect().width,
+    cursor: document.body.style.cursor,
+    userSelect: document.body.style.userSelect,
   }
   resizingAside.value = true
-  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
   document.body.style.cursor = 'col-resize'
   document.body.style.userSelect = 'none'
 }
@@ -42,13 +54,16 @@ function moveAsideResize(event: PointerEvent) {
   asideWidth.value = clampAsideWidth(asideResizeStart.startWidth + asideResizeStart.startX - event.clientX)
 }
 function endAsideResize(event: PointerEvent) {
-  if (!asideResizeStart || event.pointerId !== asideResizeStart.pointerId) return
+  if (event.pointerId === asideResizeStart?.pointerId) stopAsideResize()
+}
+function stopAsideResize() {
+  const start = asideResizeStart
+  if (!start) return
   asideResizeStart = null
   resizingAside.value = false
-  document.body.style.cursor = ''
-  document.body.style.userSelect = ''
-  const target = event.currentTarget as HTMLElement
-  if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId)
+  document.body.style.cursor = start.cursor
+  document.body.style.userSelect = start.userSelect
+  if (start.handle.hasPointerCapture(start.pointerId)) start.handle.releasePointerCapture(start.pointerId)
 }
 function onAsideResizerKeydown(event: KeyboardEvent) {
   const step = event.shiftKey ? 48 : 16
@@ -62,14 +77,18 @@ function onWindowResize() {
   windowWidth.value = window.innerWidth
   if (asideWidth.value) asideWidth.value = clampAsideWidth(asideWidth.value)
 }
+watch(canResizeAside, available => {
+  if (!available) stopAsideResize()
+}, { flush: 'sync' })
 onMounted(() => {
   windowWidth.value = window.innerWidth
   window.addEventListener('resize', onWindowResize)
+  window.addEventListener('blur', stopAsideResize)
 })
 onBeforeUnmount(() => {
-  document.body.style.cursor = ''
-  document.body.style.userSelect = ''
+  stopAsideResize()
   window.removeEventListener('resize', onWindowResize)
+  window.removeEventListener('blur', stopAsideResize)
 })
 const selectedId = defineModel<string | null>('selectedId')
 const schemeSource = defineModel<'project' | 'favorites' | 'style'>('schemeSource', { default: 'project' })
@@ -237,7 +256,7 @@ async function clearAutomaticLayout() {
 <template>
   <aside ref="asideRef" :style="asideStyle" :class="['relative flex flex-none flex-col overflow-hidden border-y border-r border-line bg-white', collapsed ? 'w-12' : 'w-[360px]', resizingAside ? 'resizing-aside' : '']" data-testid="design-workflow-sidebar">
     <div
-      v-if="!collapsed && windowWidth > ASIDE_NARROW_BREAKPOINT"
+      v-if="canResizeAside"
       class="aside-resizer"
       :class="{ resizing: resizingAside }"
       role="separator"
@@ -251,6 +270,7 @@ async function clearAutomaticLayout() {
       @pointermove="moveAsideResize"
       @pointerup="endAsideResize"
       @pointercancel="endAsideResize"
+      @lostpointercapture="endAsideResize"
       @keydown="onAsideResizerKeydown"
     />
     <div v-show="!collapsed" class="flex-none border-b border-line px-3 py-2.5">

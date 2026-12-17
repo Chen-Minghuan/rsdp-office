@@ -97,6 +97,56 @@ try {
 
   await page.goto(`${baseUrl}/canvas?floorId=${floorId}&mode=design&view=products&zoneId=${zone.id}`, { waitUntil: 'networkidle' })
   await page.getByTestId('product-scheme').waitFor()
+  const designResizer = page.getByRole('separator', { name: '拖动调整侧边栏宽度', exact: true })
+  const asideBodyStyles = () => page.evaluate(() => ({
+    cursor: document.body.style.cursor,
+    userSelect: document.body.style.userSelect,
+  }))
+  const initialBodyStyles = await asideBodyStyles()
+  const expectedBodyStyles = { cursor: 'default', userSelect: 'text' }
+  await page.evaluate(styles => Object.assign(document.body.style, styles), expectedBodyStyles)
+
+  async function beginSidebarResize() {
+    const box = await designResizer.boundingBox()
+    assert.ok(box, '设计侧栏拖把手应可定位')
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    assert.deepEqual(await asideBodyStyles(), { cursor: 'col-resize', userSelect: 'none' })
+    return { x, y }
+  }
+
+  const initialViewport = page.viewportSize()
+  const narrowDrag = await beginSidebarResize()
+  await page.mouse.move(narrowDrag.x - 30, narrowDrag.y)
+  await page.setViewportSize({ ...initialViewport, width: 1100 })
+  await designResizer.waitFor({ state: 'detached' })
+  assert.deepEqual(await asideBodyStyles(), expectedBodyStyles, '窄屏卸载拖把手时立即恢复原页面样式')
+  await page.mouse.up()
+  assert.deepEqual(await asideBodyStyles(), expectedBodyStyles, '松手后页面仍可选择文本')
+  await page.setViewportSize(initialViewport)
+  await designResizer.waitFor()
+
+  await designResizer.evaluate(element => {
+    element.addEventListener('gotpointercapture', event => { element.dataset.resizePointerId = String(event.pointerId) }, { once: true })
+  })
+  const captureDrag = await beginSidebarResize()
+  await page.mouse.move(captureDrag.x - 1, captureDrag.y)
+  await page.locator('[data-resize-pointer-id]').waitFor()
+  await designResizer.evaluate(element => {
+    const id = Number(element.dataset.resizePointerId)
+    delete element.dataset.resizePointerId
+    if (!element.hasPointerCapture(id)) throw new Error('拖把手未捕获指针')
+    element.releasePointerCapture(id)
+  })
+  await page.mouse.move(captureDrag.x - 10, captureDrag.y)
+  await page.waitForFunction(styles => document.body.style.cursor === styles.cursor
+    && document.body.style.userSelect === styles.userSelect, expectedBodyStyles)
+  await page.mouse.up()
+  assert.deepEqual(await asideBodyStyles(), expectedBodyStyles, '丢失指针捕获时停止拖宽并恢复文本选择')
+  await page.evaluate(styles => Object.assign(document.body.style, styles), initialBodyStyles)
+
   const plan = name => page.getByRole('button', { name: `Plan ${name}`, exact: true })
   const waitForActive = name => page.waitForFunction(expected =>
     document.querySelector('[aria-label="房间方案"] button[aria-pressed="true"]')?.textContent?.trim() === `Plan ${expected}`, name)

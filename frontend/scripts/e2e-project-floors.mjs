@@ -74,6 +74,9 @@ try {
     const path = new URL(request.url()).pathname
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
     if (request.method() === 'GET' && path.endsWith('/room-scheme')) {
+      if (new URL(request.url()).searchParams.get('zoneId') === 'PROJECT-A-ROOM') {
+        return respond({ activeSlot: 'C', alternativeSaved: true, confirmedSlot: 'C', slots: ['A', 'B', 'C'] })
+      }
       return respond({ activeSlot: 'A', alternativeSaved: false, confirmedSlot: null })
     }
     if (path === '/api/v1/office/projects' && request.method() === 'GET') {
@@ -524,6 +527,42 @@ try {
   const floatingEditBox = await floatingEdit.boundingBox()
   assert.ok(floatingEditBox)
   assert.ok(floatingEditBox.x + floatingEditBox.width <= 1600 && floatingEditBox.y + floatingEditBox.height <= 1000, '悬浮入口不超出当前视口')
+
+  const overviewUrl = page.url()
+  await page.getByRole('button', { name: '设置汇报提案日期' }).click()
+  const dateDialog = page.getByRole('dialog', { name: '汇报提案日期' })
+  await dateDialog.waitFor()
+  assert.equal(await floatingEdit.isDisabled(), true, '打开日期弹窗时禁用空间编辑入口')
+  await floatingEdit.dispatchEvent('click')
+  assert.equal(await page.getByTestId('decision-card-dialog').count(), 0, '弹窗期间的点击事件不能打开问答卡')
+  const editX = floatingEditBox.x + floatingEditBox.width / 2, editY = floatingEditBox.y + floatingEditBox.height / 2
+  assert.ok(await dateDialog.evaluate((element, [x, y]) => element.contains(document.elementFromPoint(x, y)), [editX, editY]),
+    '悬浮入口所在位置应由日期遮罩命中')
+  await page.mouse.click(editX, editY)
+  await dateDialog.waitFor({ state: 'detached' })
+  assert.equal(page.url(), overviewUrl, '点击遮罩不跳转画布')
+  assert.equal(await page.getByTestId('decision-card-dialog').count(), 0)
+  assert.equal(await floatingEdit.isEnabled(), true, '关闭日期弹窗后恢复空间编辑入口')
+
+  await page.setViewportSize({ width: 1100, height: 1000 })
+  await roomRow.getByTestId('overview-zone-customer-confirm').getByText('已确认|Plan C', { exact: true }).waitFor()
+  const planCell = roomRow.getByTestId('overview-zone-plan')
+  assert.equal((await planCell.innerText()).replace(/\s+/g, ' ').trim(), 'Plan A | Plan B | Plan C')
+  const planLayout = await roomRow.evaluate((row) => {
+    const plan = row.querySelector('[data-testid="overview-zone-plan"]')
+    const confirmed = row.querySelector('[data-testid="overview-zone-customer-confirm"]')
+    const range = document.createRange()
+    range.selectNodeContents(plan)
+    const boxes = [...range.getClientRects()]
+    return {
+      lines: new Set(boxes.map(box => box.top)).size,
+      planTextRight: Math.max(...boxes.map(box => box.right)),
+      confirmedLeft: confirmed.getBoundingClientRect().left,
+    }
+  })
+  assert.ok(planLayout.lines > 1, '1100px 下三种方案名称可换行')
+  assert.ok(planLayout.planTextRight <= planLayout.confirmedLeft + 0.5, '三方案文字不盖住相邻客户确认状态')
+  await page.setViewportSize({ width: 1600, height: 1000 })
 
   const roomCheckbox = page.getByTestId(`overview-select-zone-${first.zoneId}`)
   await roomRow.getByTestId('overview-zone-category').click()

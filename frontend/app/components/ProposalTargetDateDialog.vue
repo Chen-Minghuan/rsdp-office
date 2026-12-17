@@ -10,11 +10,12 @@ function save() {
 
 <template>
   <Teleport to="body">
-    <div class="fixed inset-0 z-50 grid place-items-center bg-black/30 p-4" @click.self="emit('close')">
+    <div class="fixed inset-0 z-50 grid place-items-center bg-black/30 p-4" role="dialog" aria-modal="true"
+      aria-labelledby="proposal-target-date-title" @click.self="emit('close')">
       <form class="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl" @submit.prevent="save">
         <div class="mb-5 flex items-start justify-between">
           <div>
-            <h2 class="text-lg font-bold">汇报提案日期</h2>
+            <h2 id="proposal-target-date-title" class="text-lg font-bold">汇报提案日期</h2>
             <p class="mt-1 text-xs text-neutral-600">用于项目总览页的「距离汇报提案」倒计时</p>
           </div>
           <button type="button" class="rounded-lg p-2 text-neutral-600 hover:bg-cream" aria-label="关闭日期设置" @click="emit('close')"><AppIcon name="close" /></button>
