@@ -211,6 +211,7 @@ public class OfficeService {
         }
 
         JsonNode previousObjects = latest == null ? objectMapper.createArrayNode() : objectMapper.valueToTree(latest.getObjects());
+        Set<String> renamedZones = SpaceStructureCanvasSynchronizer.changedZoneNames(previousObjects, objects);
         OfficeOpeningGeometry.requireValidDoorOpeningEdits(previousObjects, objects);
         maintainSpaceReviewConfirmations(objects, latest, transaction == null ? null : projectId);
 
@@ -240,7 +241,7 @@ public class OfficeService {
         canvas.setBlank(request.getBlank() != null ? request.getBlank() : false);
         canvas.setCreatedAt(LocalDateTime.now());
         if (canvasMapper.insert(canvas) != 1 && transaction != null) throw new BusinessException("画布保存失败");
-        spaceStructureSynchronizer.syncFloorFromCanvas(projectId);
+        spaceStructureSynchronizer.syncFloorFromCanvas(projectId, renamedZones);
         if (clearCart) cartMapper.delete(new QueryWrapper<OfficeCart>().eq("project_id", projectId));
         if (cartChange != null) applyCanvasCartChange(projectId, cartChange);
         if (clearCart || cartChange != null || latest != null && revision > latest.getRevision()) canvasMapper.retireProposalConfirmations(projectId);

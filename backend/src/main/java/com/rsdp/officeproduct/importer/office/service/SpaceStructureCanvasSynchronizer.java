@@ -34,6 +34,7 @@ import java.util.UUID;
 @Slf4j
 @Service
 public class SpaceStructureCanvasSynchronizer {
+    private static final int MAX_SPACE_NAME_LENGTH = 200;
 
     private final OfficeDesignFloorMapper floorMapper;
     private final OfficeProjectSpaceMapper spaceMapper;
@@ -63,15 +64,19 @@ public class SpaceStructureCanvasSynchronizer {
     }
 
     @Transactional
-    public void syncFloorFromCanvas(String floorId) {
+    public void syncFloorFromCanvas(String floorId, Set<String> renamedZones) {
         if (!StringUtils.hasText(floorId)) return;
         workspaceLocks.lockWorkspace(floorId);
         projectService.requireFloorForWrite(floorId);
-        syncFloorFromCanvas(floorId, true);
+        syncFloorFromCanvas(floorId, true, renamedZones);
     }
 
     // 空间结构保存持有项目及楼层锁，统一递增结构修订。
     void syncFloorFromCanvas(String floorId, boolean bumpRevision) {
+        syncFloorFromCanvas(floorId, bumpRevision, Set.of());
+    }
+
+    private void syncFloorFromCanvas(String floorId, boolean bumpRevision, Set<String> renamedZones) {
         OfficeDesignFloor floor = floorMapper.selectById(floorId);
         if (floor == null) return;
         String projectId = floor.getProjectId();
@@ -105,6 +110,20 @@ public class SpaceStructureCanvasSynchronizer {
             }
         }
         LocalDateTime now = LocalDateTime.now();
+        List<BoundRename> renames = new ArrayList<>();
+        for (CanvasZone zone : canvasById.values()) {
+            if (!renamedZones.contains(zone.id())) continue;
+            OfficeProjectSpace bound = boundByCanvasId.get(zone.id());
+            if (bound == null || bound.getName().equals(zone.name())) continue;
+            if (StringUtils.hasText(zone.structureSpaceId())) {
+                if (!zone.structureSpaceId().equals(bound.getSpaceId())) continue;
+            } else if (SpaceFloorModeService.DOCUMENT_MANUAL.equals(floorMode)) continue;
+            renames.add(new BoundRename(bound, zone.name()));
+        }
+        if (!renames.isEmpty()) {
+            renameBoundSpaces(renames, usedNames, now);
+            changed = true;
+        }
         for (CanvasZone canvasZone : canvasById.values()) {
             if (StringUtils.hasText(canvasZone.structureSpaceId())) {
                 OfficeProjectSpace target = treeSpaces.stream()
@@ -116,18 +135,12 @@ public class SpaceStructureCanvasSynchronizer {
                         target.setUpdatedAt(now);
                         spaceMapper.updateById(target);
                         changed = true;
-                    } else {
-                        changed |= syncBoundName(target, canvasZone.name(), usedNames, now);
                     }
                 }
                 continue;
             }
             if (SpaceFloorModeService.DOCUMENT_MANUAL.equals(floorMode)) continue;
-            OfficeProjectSpace bound = boundByCanvasId.get(canvasZone.id());
-            if (bound != null) {
-                changed |= syncBoundName(bound, canvasZone.name(), usedNames, now);
-                continue;
-            }
+            if (boundByCanvasId.containsKey(canvasZone.id())) continue;
             String key = nameKey(canvasZone.name());
             OfficeProjectSpace match = unboundByName.remove(key);
             if (match != null) {
@@ -236,23 +249,54 @@ public class SpaceStructureCanvasSynchronizer {
         }
     }
 
-    private boolean syncBoundName(OfficeProjectSpace space, String name, Set<String> usedNames, LocalDateTime now) {
-        if (space.getName().equals(name)) return false;
-        String oldKey = nameKey(space.getName());
-        String newKey = nameKey(name);
-        if (!oldKey.equals(newKey) && usedNames.contains(newKey)) return false;
-        usedNames.remove(oldKey);
-        usedNames.add(newKey);
-        space.setName(name);
-        space.setUpdatedAt(now);
-        spaceMapper.updateById(space);
-        return true;
+    static Set<String> changedZoneNames(JsonNode previous, JsonNode objects) {
+        Map<String, String> previousNames = new HashMap<>();
+        for (JsonNode zone : previous) {
+            if ("zone".equals(zone.path("kind").asText())) {
+                previousNames.put(zone.path("id").asText(), zone.path("name").asText("").trim());
+            }
+        }
+        Set<String> renamed = new HashSet<>();
+        for (JsonNode zone : objects) {
+            if (!"zone".equals(zone.path("kind").asText())) continue;
+            String id = zone.path("id").asText();
+            String name = zone.path("name").asText("").trim();
+            if (name.equals(previousNames.get(id))) continue;
+            if (name.codePointCount(0, name.length()) > MAX_SPACE_NAME_LENGTH) {
+                throw new BusinessException("完整空间名称不能超过 " + MAX_SPACE_NAME_LENGTH + " 个字符");
+            }
+            if (previousNames.containsKey(id)) renamed.add(id);
+        }
+        return renamed;
+    }
+
+    private void renameBoundSpaces(List<BoundRename> renames, Set<String> usedNames, LocalDateTime now) {
+        // 先验证整批最终名称，未改名的空间仍占用原名。
+        for (BoundRename rename : renames) usedNames.remove(nameKey(rename.space().getName()));
+        for (BoundRename rename : renames) {
+            if (!usedNames.add(nameKey(rename.name()))) {
+                throw new BusinessException(409, "空间名称「" + rename.name() + "」已存在，请修改后重试");
+            }
+        }
+        // 唯一索引逐行生效，先腾出旧名称再写入最终名称，支持名称链和互换。
+        for (BoundRename rename : renames) {
+            if (!nameKey(rename.space().getName()).equals(nameKey(rename.name()))) {
+                spaceMapper.updateName(rename.space().getSpaceId(), SpaceStructureService.temporaryName());
+            }
+        }
+        for (BoundRename rename : renames) {
+            rename.space().setName(rename.name());
+            rename.space().setUpdatedAt(now);
+            spaceMapper.updateById(rename.space());
+        }
     }
 
     private static String uniqueSpaceName(String base, Set<String> usedNames) {
         int suffix = 2;
         while (true) {
-            String candidate = base + " (" + suffix + ")";
+            String ending = " (" + suffix + ")";
+            int prefixLength = Math.min(base.codePointCount(0, base.length()), MAX_SPACE_NAME_LENGTH - ending.length());
+            String candidate = base.substring(0, base.offsetByCodePoints(0, prefixLength)) + ending;
             if (!usedNames.contains(nameKey(candidate))) return candidate;
             suffix++;
         }
@@ -261,6 +305,8 @@ public class SpaceStructureCanvasSynchronizer {
     private static String nameKey(String name) {
         return name == null ? "" : name.trim().toLowerCase(Locale.ROOT);
     }
+
+    private record BoundRename(OfficeProjectSpace space, String name) {}
 
     private record CanvasZone(String id, String name, String structureSpaceId, String sourceAnalysisId,
                               String source, String geometrySource) {

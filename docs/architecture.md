@@ -77,6 +77,8 @@ Viewport（平移、缩放）独立于上述物理几何
 
 2026-12-16 空间核对右栏与单空间设计右栏支持指针和键盘拖宽，最小宽度分别为 200px/240px，上限均为视口宽度一半；设计侧栏在 1100px 及以下沿用窄屏布局。拖宽只影响 CSS 显示尺寸，不写业务数据，也不改变世界坐标或毫米几何。见 [UI-002](tasks/UI-002-canvas-panel-resize.md)。
 
+2026-12-18 空间核对画布在选择工具下从空白处左键拖框，也可按住 Shift 从房间内拖框。直接拖动房间可移动。选框先裁剪到可见画布，再按同一相机变换与真实外轮廓计算相交，锁定房间跳过。隐藏房间轮廓时停止框选并清空选择，Esc 释放正在拖框的指针捕获。框选独立于右栏勾选。至少框选两个可操作空间时显示「批量删除」，删除复用 `office.deleteZones(ids)` 原子事务与一条撤销记录。见 [GEOM-010](tasks/GEOM-010-delete-spaces.md#pr-120-合并评审修复)。
+
 2026-11-25 楼层级参考图（PROJECT-005）：`office_design_floor.reference_images` 为 **text 列**，存同一 `[{url, name}]` JSON 契约，由服务层 Jackson 序列化/解析（解析失败按空列表降级）。`PUT /api/v1/office/projects/{projectId}/floors/{floorId}/references` 整体替换（null/空列表即清空），使用共享参考图校验（≤10 张、仅本站 `/uploads/images/` 前缀、拒绝 `..`、名称 ≤200 字符），要求项目 EDIT 权限并核验楼层归属。前端项目总览页按楼层编辑（无 EDIT 权限不显示入口，后端仍独立鉴权），上传期间禁用重复上传和删除，保存期间禁用编辑；请求前固定项目/楼层 ID、按楼层记录保存状态，成功后回写原楼层缓存；画布工具栏「参考图」弹层只读展示当前楼层参考图。方案页展示“最近确认的楼层商品小计”，取最新 CONFIRMED 报价快照中当前楼层行小计合计（缺价行不计入、红色提示行数），且仅当报价行与页面商品按 productId+数量严格一致时展示。该比较不核验空间或布局版本，小计始终标为历史快照并显示报价版本和确认时间，不含项目级费用、不替代当前方案核价；演示数据不生成历史报价。见 [PROJECT-005](tasks/PROJECT-005-floor-reference-images.md)。
 
 2026-11-28 楼层删除（WORKSPACE-007）：`DELETE /api/v1/office/projects/{projectId}/floors/{floorId}` 要求项目 EDIT 权限并核验楼层归属，项目仅剩一个楼层时拒绝（项目至少保留一个楼层）。删除在单事务内按子表→父表清理以楼层 ID 为 `project_id` 隔离键的全部数据：识别批次（`floor_plan_analysis` 及 `floor_plan_room`/`floor_plan_scene_revision`）、遗留空间链路（`floor_plan_document`→`page`→`source_scene` 与 `floor_plan_design_scene`→`operation_receipt`/`confirmation`/`calibration`/`design_revision`）、`office_canvas`、`office_cart`、`office_room_scheme`、`office_proposal_confirmation`（沿用 `resetProjectData` 惯例先置 `retired` 再硬删，解决其到 `office_design_floor` 的无级联 FK）、`office_render_preview`、`office_space_template`，最后删除 `office_design_floor` 行并审计 `FLOOR_DELETED`；历史报价单（`office_quotation`/`office_quotation_line` 快照）与 `image_assets`/`/uploads` 文件保留。前端删除立即执行（不并入设置弹窗保存批处理），删除激活楼层时重置画布并切换到同项目剩余楼层，清理该楼层 localStorage 草稿与 IndexedDB 图纸缓存。见 [WORKSPACE-007](tasks/WORKSPACE-007-floor-delete.md)。
@@ -474,6 +476,8 @@ RenderGenerationOptions 显式定义 A/B/C/D/E；缺省使用正式 E（完整�
 2026-11-27 个人组合条目返回明确的 `available`，读取和保存时按当前目录及会话工作区重新核验，不从名称或历史标记推断可用性。失效公共商品保留历史展示信息；不可访问的本地商品仅保留引用及数量，列表和保存响应均隐藏名称、规格和图片地址。旧组合 JSON 兼容读取，新增无效商品仍拒绝。详见 [商品库自选组合](tasks/CAT-011-self-select-combo.md#2026-11-27-合并后修复)。
 
 2026-11-30 [CAT-016 同款覆盖与本地报价](tasks/CAT-016-local-overlap-and-quotation.md)。Office 工作区用 RSDP 审核来源映射隐藏同款公共 RSPU 的所有规格。已确认的规格映射用于定位旧选品的本地对应规格。本地参考价和目录权限开放的非重叠公共商品销售价直接进入预算和试算，确认报价与导出重新核价。方案确认与效果图场景比较忽略选品快照里的价格，兼容旧快照并保留原确认编号。历史成交价沿用确认快照。
+
+2026-12-18 画布批量改名调用现有画布事务。完整名称按 200 个字符校验，楼层写锁内按空间结构树的最终名称检查冲突。名称互换或借用同批旧名时，先在事务内暂移旧名，再更新目标名称及结构修订。画布和结构提交成功后，前端才更新名称和撤销历史。见 [GEOM-022](tasks/GEOM-022-space-batch-rename.md#pr-120-合并评审修复)。
 
 2026-12-17 空间结构并发与楼层重置。结构保存持有项目锁，并按 ID 顺序取得已有楼层的画布事务锁，再读取版本和写入节点。`office_design_project.space_structure_revision` 随楼层增删改、结构保存、画布同步引起的树节点或楼层模式变化递增。结构 PUT 仅删除显式标记的节点。单个已绑定空间须先用画布删除流程处理关联几何与选品。结构改名追加完整画布修订并轮换 `schemeToken`，保留几何、复核凭据、模式和图纸引用。提交旧结构版本或旧画布令牌返回业务码 409。清空楼层解除画布绑定并恢复 `UNDECIDED`，只有首次添加 `space_mode` 列时才执行历史回填。详见 [WORKSPACE-009](tasks/WORKSPACE-009-space-structure-tree.md#2026-12-17-pr-107-合并后修复)。
 

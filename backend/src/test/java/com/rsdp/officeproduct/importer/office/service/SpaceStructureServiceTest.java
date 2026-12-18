@@ -431,7 +431,7 @@ class SpaceStructureServiceTest {
         seedCanvas(F1, "[]", "[{\"id\":\"CZ-1\",\"kind\":\"zone\",\"name\":\"会议室\"},"
             + "{\"id\":\"CZ-2\",\"kind\":\"zone\",\"name\":\"会议室\",\"structureSpaceId\":\"" + S1 + "\"}]");
 
-        synchronizer.syncFloorFromCanvas(F1);
+        synchronizer.syncFloorFromCanvas(F1, java.util.Set.of());
 
         assertEquals("CZ-2", space(S1).getCanvasZoneId());
         assertEquals(1, spaces.size(), "文档手画楼层不按同名绑定或补入其他画布空间");
@@ -443,11 +443,11 @@ class SpaceStructureServiceTest {
         seedCanvas(F1, "{\"updatedAt\":1}",
             "[{\"id\":\"CZ-1\",\"kind\":\"zone\",\"name\":\"会议室\",\"sourceAnalysisId\":\"FPA-1\"}]");
 
-        synchronizer.syncFloorFromCanvas(F1);
+        synchronizer.syncFloorFromCanvas(F1, java.util.Set.of());
 
         assertEquals("DRAWING_RECOGNITION", floors.getFirst().getSpaceMode());
         assertEquals(1, project.getSpaceStructureRevision());
-        synchronizer.syncFloorFromCanvas(F1);
+        synchronizer.syncFloorFromCanvas(F1, java.util.Set.of());
         assertEquals(1, project.getSpaceStructureRevision(), "画布重复同步不使树编辑稿失效");
         assertEquals(1, spaces.size());
         assertEquals("CZ-1", spaces.getFirst().getCanvasZoneId());
@@ -465,7 +465,7 @@ class SpaceStructureServiceTest {
                 + "{\"id\":\"CZ-2\",\"kind\":\"zone\",\"name\":\"开放办公区\"},"
                 + "{\"id\":\"CZ-3\",\"kind\":\"zone\",\"name\":\"储物间\"}]");
 
-        synchronizer.syncFloorFromCanvas(F1);
+        synchronizer.syncFloorFromCanvas(F1, java.util.Set.of("CZ-1"));
 
         OfficeProjectSpace bound = space(S1);
         assertEquals("会议室", bound.getName());

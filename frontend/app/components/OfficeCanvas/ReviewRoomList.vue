@@ -4,6 +4,7 @@ import { ZONE_TYPES } from '~/utils/sample'
 import { ringProblem, zoneMeasurements, zoneGeometryProblem, zoneOverlapNames, zoneReviewMessage } from '~/utils/spatial/review'
 import { SPACE_ERROR_COLOR, type SpaceColorPair } from '~/utils/spatial/spaceColors'
 import { zoneSpaceColor } from '~/utils/spatial/spaceCategories'
+import { composeBatchRenameItems, type BatchRenameKind, type ZoneRenameItem } from '~/utils/spatial/spaceBatchRename'
 
 const props = withDefaults(defineProps<{
   zones: ZoneObject[]
@@ -22,6 +23,7 @@ const props = withDefaults(defineProps<{
   allowSingleDelete?: boolean
   showSwatches?: boolean
   suppressWarnings?: boolean
+  renameMany?: (items: ZoneRenameItem[]) => Promise<boolean>
 }>(), {
   selectedId: null,
   readonly: false,
@@ -52,11 +54,16 @@ const showAllSpaces = ref(false)
 const renamingId = ref<string | null>(null)
 const renameDraft = ref('')
 const batchMode = ref(false), checkedZoneIds = ref<string[]>([])
+const showBatchRename = ref(false), batchPrefix = ref(''), batchSuffix = ref('')
 const displayedZones = computed(() => props.batchEnabled || showAllSpaces.value ? props.zones : props.zones.slice(0, 6))
 const selectableZones = computed(() => props.zones.filter(zone => !zone.locked))
 const checkedZoneIdSet = computed(() => new Set(checkedZoneIds.value))
 const allZonesChecked = computed(() => selectableZones.value.length > 0 && selectableZones.value.every(zone => checkedZoneIdSet.value.has(zone.id)))
 const canBatchDelete = computed(() => props.canBatchEdit && batchMode.value && checkedZoneIds.value.length > 0 && !props.reviewActionBlocked)
+const hasBatchRename = computed(() => !!props.renameMany && props.canBatchEdit && batchMode.value && checkedZoneIds.value.length > 0 && !props.readonly)
+const canBatchRename = computed(() => hasBatchRename.value && !props.reviewActionBlocked)
+const canApplyPrefix = computed(() => canBatchRename.value && !!batchPrefix.value.trim())
+const canApplySuffix = computed(() => canBatchRename.value && !!batchSuffix.value.trim())
 const geometryProblems = computed(() => new Map(props.suppressWarnings ? [] : props.zones.map(zone => [zone.id, zoneGeometryProblem(zone)])))
 const overlapNamesByZone = computed(() => new Map(props.suppressWarnings ? [] : props.zones.map(zone => [zone.id, zoneOverlapNames(zone, props.zones)])))
 function hasVisualProblem(zoneId: string) {
@@ -79,6 +86,9 @@ watch(() => props.zones.filter(zone => zone.locked).map(zone => zone.id).join(',
   const lockedIds = new Set(props.zones.filter(zone => zone.locked).map(zone => zone.id))
   const retained = checkedZoneIds.value.filter(id => !lockedIds.has(id))
   if (checkedZoneIds.value.length !== retained.length) checkedZoneIds.value = retained
+})
+watch(checkedZoneIds, ids => {
+  if (!ids.length) resetBatchRename()
 })
 
 /** 用途区域标签（开放办公区/会议室等），未知类型回退原始值。 */
@@ -134,15 +144,42 @@ function reviewActionLabel(zone: ZoneObject) {
   if (reviewSource(zone) === 'SYSTEM_AUTO') return `人工确认复核 ${zone.name}`
   return `${zone.reviewConfirmation?.status === 'STALE' ? '重新确认复核' : '确认复核'} ${zone.name}`
 }
+function resetBatchRename() {
+  showBatchRename.value = false
+  batchPrefix.value = ''
+  batchSuffix.value = ''
+}
 function clearBatchSelection() {
   batchMode.value = false
   checkedZoneIds.value = []
+  resetBatchRename()
 }
 function toggleBatchMode() {
   if (!props.canBatchEdit) return
   if (batchMode.value) { clearBatchSelection(); return }
   renamingId.value = null
+  resetBatchRename()
   batchMode.value = true
+}
+function toggleBatchRename() {
+  if (!canBatchRename.value) return
+  if (showBatchRename.value) { resetBatchRename(); return }
+  batchPrefix.value = ''
+  batchSuffix.value = ''
+  showBatchRename.value = true
+}
+async function applyBatchRename(kind: BatchRenameKind) {
+  if (!canBatchRename.value || !props.renameMany) return
+  const draft = kind === 'prefix' ? batchPrefix : batchSuffix
+  const submitted = draft.value
+  const items = composeBatchRenameItems(
+    props.zones,
+    checkedZoneIdSet.value,
+    kind,
+    submitted,
+  )
+  if (!items.length) return
+  if (await props.renameMany(items) && draft.value === submitted) draft.value = ''
 }
 function toggleZoneChecked(zoneId: string, event?: Event) {
   if (!props.canBatchEdit) return
@@ -202,7 +239,20 @@ function commitRoomRename(zoneId: string) {
     </div>
     <div v-if="batchEnabled && !readonly && zones.length" v-show="canBatchDelete" class="review-room-commandbar">
       <span v-if="batchMode && checkedZoneIds.length" class="review-batch-selected" data-testid="batch-selected-count">已选 {{ checkedZoneIds.length }} 项</span>
+      <button type="button" class="review-batch-rename" :class="{ active: showBatchRename }" data-testid="batch-rename-spaces" :aria-expanded="showBatchRename" title="为勾选空间批量添加前缀或后缀" @click="toggleBatchRename"><AppIcon name="pencil" size="3" />重命名</button>
       <button v-show="canBatchDelete" type="button" class="review-batch-delete" data-testid="batch-delete-spaces" title="删除勾选空间，可一次撤销恢复" @click="deleteCheckedSpaces"><AppIcon name="trash" size="3" />删除</button>
+    </div>
+    <div v-if="showBatchRename && hasBatchRename" class="review-batch-rename-panel" data-testid="batch-rename-panel">
+      <form class="review-batch-rename-row" @submit.prevent="applyBatchRename('prefix')">
+        <span>前缀</span>
+        <input v-model="batchPrefix" type="text" maxlength="40" placeholder="输入前缀" aria-label="批量重命名前缀" data-testid="batch-rename-prefix">
+        <button type="submit" :disabled="!canApplyPrefix" data-testid="batch-rename-prefix-confirm">确认</button>
+      </form>
+      <form class="review-batch-rename-row" @submit.prevent="applyBatchRename('suffix')">
+        <span>后缀</span>
+        <input v-model="batchSuffix" type="text" maxlength="40" placeholder="输入后缀" aria-label="批量重命名后缀" data-testid="batch-rename-suffix">
+        <button type="submit" :disabled="!canApplySuffix" data-testid="batch-rename-suffix-confirm">确认</button>
+      </form>
     </div>
     <div v-if="batchEnabled && batchMode" class="review-batch-toolbar">
       <div class="review-batch-filters">

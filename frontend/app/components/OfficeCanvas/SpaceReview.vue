@@ -98,6 +98,12 @@ const structureFloor = computed(() => workspace.spaceStructureProjectId === work
   : null)
 const structureColors = computed(() => spaceStructureColors(structureFloor.value, store.zones))
 const selectedId = ref<string | null>(store.activeZoneId)
+/** 画布框选得到的空间集合，独立于右栏列表的批量勾选与当前单选。 */
+const marqueeSelectedIds = ref<string[]>([])
+const spatialCanvas = ref<{ cancelMarquee: () => boolean } | null>(null)
+function clearMarqueeSelection() {
+  marqueeSelectedIds.value = []
+}
 const focusedZoneId = ref<string | null>(null)
 const tool = ref('select'), temporaryPanning = ref(false)
 const subtractMode = ref<'columns' | 'zones'>('columns')
@@ -105,6 +111,7 @@ const columnCutting = computed(() => tool.value === 'subtract' && subtractMode.v
 /** GEOM-014 合并/剔除两步点选：第一项为保留/被裁剪空间。 */
 const booleanPicks = ref<string[]>([])
 const showUnderlay = ref(true), showOutline = ref(true), showDimensions = ref(true), showOriginal = ref(false)
+watch(showOutline, visible => { if (!visible) clearMarqueeSelection() })
 const underlayOpacity = ref(0.75)
 const layerMenuOpen = ref(false)
 const camera = ref<CameraTransform>({ zoom: 1, panX: 0, panY: 0 })
@@ -263,7 +270,12 @@ watch(readOnly, value => {
   cancelInteraction()
   tool.value = 'select'
 })
-watch(pointCollecting, collecting => { if (collecting) layerMenuOpen.value = false })
+watch(pointCollecting, collecting => {
+  if (collecting) {
+    layerMenuOpen.value = false
+    clearMarqueeSelection()
+  }
+})
 // 顶部只保留校准步骤；长度输入跟随两点中点，避免遮挡其他画布区域。
 const calibrationInputAnchor = computed(() => {
   if (!calibrating.value || calibrationPoints.value.length !== 2 || !viewport.value.width || !viewport.value.height) return null
@@ -349,6 +361,8 @@ watch([() => router.currentRoute.value.fullPath, () => workspace.currentFloorId,
   confirmingReviewId.value = null
   overlapEnterDialog.value = null
   roomActionMenu.value = null
+  spatialCanvas.value?.cancelMarquee()
+  clearMarqueeSelection()
   notifyService.dismissScope('space-review')
 }, { flush: 'sync' })
 onBeforeUnmount(() => {
@@ -405,6 +419,7 @@ const roomActionMenu = ref<{ zoneId: string; x: number; y: number } | null>(null
 const roomActionZone = computed(() => store.zones.find(zone => zone.id === roomActionMenu.value?.zoneId) || null)
 function onSpaceContextMenu(payload: { spaceId: string; clientX: number; clientY: number }) {
   if (!store.zones.some(zone => zone.id === payload.spaceId)) return
+  clearMarqueeSelection()
   selectedId.value = payload.spaceId
   labelEditing.value = false
   roomActionMenu.value = { zoneId: payload.spaceId, x: payload.clientX, y: payload.clientY }
@@ -572,6 +587,8 @@ function reviewSource(zone: ZoneObject) {
   return zone.reviewConfirmation?.status === 'CONFIRMED' ? zone.reviewConfirmation.confirmSource || 'MANUAL' : null
 }
 const reviewActionBlocked = computed(() => store.canvasCartBusy || !!confirmingReviewId.value || confirmingAll.value || advancingLayout.value || !!interactionBlocker.value)
+const toolbarBatchDeleteCount = computed(() => showOutline.value && !readOnly.value && canBatchEdit.value && marqueeSelectedIds.value.length >= 2 ? marqueeSelectedIds.value.length : 0)
+const toolbarBatchDeleteDisabled = computed(() => reviewActionBlocked.value || !canBatchEdit.value)
 async function confirmReview(zone: ZoneObject) {
   if (readOnly.value || reviewActionBlocked.value) return
   const context = reviewContextVersion
@@ -630,6 +647,18 @@ function renameRoom(zoneId: string, name: string) {
   store.updateObject(zone.id, { name } as Partial<ZoneObject>)
   notify(`已重命名为「${name}」`, { type: 'success' })
 }
+async function renameRooms(items: Array<{ zoneId: string; name: string }>) {
+  if (readOnly.value || reviewActionBlocked.value) return false
+  const context = batchSelectionContext.value
+  const { renamed, skippedLocked, problem } = await store.renameZones(items)
+  if (context !== batchSelectionContext.value) return false
+  if (problem) { notifyReviewFailure(problem); return false }
+  if (renamed && skippedLocked) notify(`已批量重命名 ${renamed} 个空间，跳过 ${skippedLocked} 个锁定空间`, { type: 'warning' })
+  else if (renamed) notify(`已批量重命名 ${renamed} 个空间`, { type: 'success' })
+  else if (skippedLocked) notify('已锁定，请先解锁后再重命名空间', { type: 'warning' })
+  return renamed > 0
+}
+const batchSelectionContext = computed(() => JSON.stringify([route.fullPath, workspace.currentFloorId, store.workspaceId, storageScope.value]))
 const pendingCount = computed(() => store.pendingReviewZones.length)
 const manualReviewCount = computed(() => store.zones.filter(zone => reviewSource(zone) !== 'MANUAL'
   || zone.reviewUnit !== 'mm' || geometryProblems.value.get(zone.id)).length)
@@ -672,6 +701,7 @@ const scaleDragHint = computed(() => {
 const scaleOriginalRing = computed(() => drag.value?.uniformScale && scalePointer.value ? drag.value.initial || null : null)
 
 watch(tool, (value, previous) => {
+  if (value !== 'select') clearMarqueeSelection()
   if (value === 'edit' && selected.value?.locked) {
     tool.value = 'select'
     notify('已锁定，请先解锁后再编辑轮廓', { type: 'warning' })
@@ -695,8 +725,13 @@ watch(selectedId, id => {
 watch(() => store.activeZoneId, id => {
   if (id && id !== selectedId.value && store.zones.some(zone => zone.id === id)) selectSpace(id)
 })
-watch(() => store.zones.map(zone => zone.id).join(','), () => {
+watch(() => store.zones.map(zone => `${zone.id}:${!!zone.locked}`).join(','), () => {
   if (!store.zones.some(zone => zone.id === selectedId.value)) selectedId.value = store.zones.find(zone => zone.id === store.activeZoneId)?.id || store.zones[0]?.id || null
+  if (marqueeSelectedIds.value.length) {
+    const validIds = new Set(store.zones.filter(zone => !zone.locked).map(zone => zone.id))
+    const retained = marqueeSelectedIds.value.filter(id => validIds.has(id))
+    if (retained.length !== marqueeSelectedIds.value.length) marqueeSelectedIds.value = retained
+  }
   if (focusedZoneId.value && !store.zones.some(zone => zone.id === focusedZoneId.value)) focusedZoneId.value = null
   if (tracing.value && !store.zones.some(zone => zone.id === tracing.value?.zoneId)) cancelTrace()
 }, { immediate: true })
@@ -760,8 +795,21 @@ function setZoomPercent(percent: number) {
 function selectSpace(id: string) {
   if (tracing.value || columnCutting.value) return
   if (tool.value === 'merge' || tool.value === 'subtract') { pickBooleanZone(id); return }
+  clearMarqueeSelection()
   discardRotatePreview()
   selectedId.value = id
+}
+/** 画布拖框松手：只接受仍存在且未锁定的空间。 */
+function onMarqueeSelect(ids: string[]) {
+  if (!showOutline.value || tracing.value || columnCutting.value) return
+  const enclosed = new Set(ids)
+  const selected = store.zones.filter(zone => !zone.locked && enclosed.has(zone.id)).map(zone => zone.id)
+  const skipped = store.zones.filter(zone => zone.locked && enclosed.has(zone.id)).length
+  marqueeSelectedIds.value = selected
+  closeLabelEdit()
+  discardRotatePreview()
+  selectedId.value = selected.length === 1 ? selected[0]! : null
+  if (skipped && !readOnly.value) notify(`框选已跳过 ${skipped} 个锁定空间`, { type: 'warning' })
 }
 /** 合并与“空间相减”沿用两次点选；逐点柱形剔除在同一入口内作为另一种操作。 */
 function startBoolean(mode: 'merge' | 'subtract') {
@@ -986,6 +1034,7 @@ async function pickBooleanZone(id: string) {
 }
 function focusSelectedSpace() {
   if (!selectedId.value) return
+  clearMarqueeSelection()
   focusedZoneId.value = focusedZoneId.value ? null : selectedId.value
   tool.value = 'select'
   cameraTouched.value = false
@@ -1031,6 +1080,7 @@ async function deleteSpace(zoneId: string) {
   const zone = store.zones.find(item => item.id === zoneId)
   if (zone?.locked) { notify('已锁定，请先解锁后再删除', { type: 'warning' }); return }
   if (!zone || !await store.deleteZone(zone.id)) return
+  marqueeSelectedIds.value = marqueeSelectedIds.value.filter(id => id !== zone.id)
   if (selectedVertex.value?.zoneId === zoneId) selectedVertex.value = null
   if (selectedId.value === zone.id) selectedId.value = store.zones[0]?.id || null
   if (focusedZoneId.value === zone.id) focusedZoneId.value = null
@@ -1043,10 +1093,15 @@ async function deleteCheckedSpaces(zoneIds: string[]) {
   if (!targets.length) return
   const deletedIds = new Set(targets.map(zone => zone.id))
   if (!await store.deleteZones([...deletedIds])) return
+  marqueeSelectedIds.value = marqueeSelectedIds.value.filter(id => !deletedIds.has(id))
   if (selectedVertex.value && deletedIds.has(selectedVertex.value.zoneId)) selectedVertex.value = null
   if (selectedId.value && deletedIds.has(selectedId.value)) selectedId.value = store.zones[0]?.id || null
   if (focusedZoneId.value && deletedIds.has(focusedZoneId.value)) focusedZoneId.value = null
   notify(`已删除 ${targets.length} 个空间，可点击“撤销”恢复`, { type: 'success' })
+}
+function deleteMarqueeSelectedSpaces() {
+  if (!toolbarBatchDeleteCount.value || reviewActionBlocked.value) return
+  void deleteCheckedSpaces([...marqueeSelectedIds.value])
 }
 function deleteSelectedSpace() {
   if (selectedId.value) deleteSpace(selectedId.value)
@@ -1229,6 +1284,7 @@ function pointerDown(point: { x: number; y: number }) {
   if (calibrating.value && calibrationPoints.value.length < 2) calibrationPoints.value.push(point)
 }
 function blankPointerDown() {
+  clearMarqueeSelection()
   if (tool.value === 'edit' && !tracing.value && !drag.value) exitEditMode()
 }
 function startTrace() {
@@ -1612,6 +1668,11 @@ function traceKey(event: KeyboardEvent) {
   if (event.key === 'Escape' && calibrating.value) { event.preventDefault(); cancelCalibration(); return }
   if (event.key === 'Escape' && (tool.value === 'merge' || tool.value === 'subtract')) { event.preventDefault(); cancelBoolean(); return }
   if (event.key === 'Escape' && tool.value === 'edit') { event.preventDefault(); exitEditMode(); return }
+  if (event.key === 'Escape' && (spatialCanvas.value?.cancelMarquee() || marqueeSelectedIds.value.length)) {
+    event.preventDefault()
+    clearMarqueeSelection()
+    return
+  }
   if ((event.key === 'Delete' || event.key === 'Backspace') && measuring.value && !event.repeat) {
     const target = event.target as HTMLElement | null
     if (target?.closest('input, textarea, select, [contenteditable]')) return
@@ -1825,7 +1886,7 @@ const reviewTools = computed(() => {
 const pointerTools = computed(() => [
   {
     key: 'select', icon: 'cursor', label: '选择', active: !measuring.value && tool.value === 'select' && !temporaryPanning.value,
-    hint: readOnly.value ? '点击选择空间查看尺寸与属性，滚轮缩放画布。' : '点击选择空间，滚轮缩放画布。进入轮廓编辑后可拖动空间和边角。',
+    hint: readOnly.value ? '点击选择空间查看尺寸与属性，滚轮缩放画布。' : '拖动房间可移动。从空白处拖动可框选，也可按住 Shift 从房间内拖动。',
     activate: () => { cancelMeasure(); tool.value = 'select' },
   },
   {
@@ -1906,8 +1967,8 @@ onBeforeUnmount(() => {
           :primary="{ label: '进入房间', icon: 'enterRoom', testId: 'enter-room', disabled: !selectedId || reviewActionBlocked, ariaDisabled: !selectedId || !!enterRoomBlocker || reviewActionBlocked, title: enterRoomBlocker || '进入选中房间的家具排版与选品' }"
           :tools="toolStates" :pointer-tools="pointerTools" :zoom-percent="zoomPercent" :inert="!!tracing || !!sketching"
           :hide-history="readOnly" :history-blocked="historyBlocked" :undo-disabled="undoDisabled" :redo-disabled="redoDisabled"
-          :hide-settings="pointCollecting"
-          @primary="onEnterRoom" @undo="undoEdit()" @redo="redoEdit()" @zoom-out="zoom(1 / 1.2)" @zoom-in="zoom(1.2)"
+          :hide-settings="pointCollecting" :batch-delete-count="toolbarBatchDeleteCount" :batch-delete-disabled="toolbarBatchDeleteDisabled"
+          @primary="onEnterRoom" @undo="undoEdit()" @redo="redoEdit()" @batch-delete="deleteMarqueeSelectedSpaces" @zoom-out="zoom(1 / 1.2)" @zoom-in="zoom(1.2)"
           @zoom-percent="setZoomPercent" @fit="fit()" @fit-all="fit(true)"
         />
         <div v-if="showTraceGuide" data-testid="trace-guide-bar" class="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-accent-tint/60 px-3 py-2 text-xs">
@@ -2034,11 +2095,11 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <span v-if="isExample" class="example-label">界面示例 · 演示几何</span>
-          <SpatialCanvas :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :problem-space-ids="problemSpaceIds" :space-colors="structureColors.byCanvasZoneId" :trace-color="traceColor"
+          <SpatialCanvas ref="spatialCanvas" :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-space-ids="marqueeSelectedIds" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :problem-space-ids="problemSpaceIds" :space-colors="structureColors.byCanvasZoneId" :trace-color="traceColor"
             :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching || columnCutting || measuring" :measure-active="measuring" :measure-points="measurePoints" :measure-hover="measureHover" :axis-guides="axisGuides" :scale-modifier-active="tool === 'edit' && (scaleModifierPressed || !!drag?.uniformScale)" :contour-original="scaleOriginalRing" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview || columnPoints" :trace-hover-active="!!tracing || columnCutting" :trace-hover="pointHover" :draft-rings="columnDrafts"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay" :show-outline="showOutline"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="originalGeometries"
-            @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @space-context-menu="onSpaceContextMenu" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
+            @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @marquee-select="onMarqueeSelect" @space-context-menu="onSpaceContextMenu" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
             @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointHover = null; measureHover = null" @blank-pointer-down="blankPointerDown" />
           <div v-if="scaleDragHint" class="pointer-events-none absolute z-30 border border-line bg-white/95 px-2 py-1.5 text-[11px] text-[#4f493f] shadow-panel" :style="scaleDragHint.style" data-testid="contour-scale-hint">
             <div>{{ scaleDragHint.text }}</div>
@@ -2155,7 +2216,7 @@ onBeforeUnmount(() => {
         <ReviewRoomList :zones="zones" :selected-id="selectedId" :readonly="readOnly" :confirming-review-id="confirmingReviewId"
           :space-colors="structureColors.byCanvasZoneId" :review-action-blocked="reviewActionBlocked" :rename-blocked="!!tracing || calibrating || sketching" :suppress-warnings="suppressListWarnings"
           :delete-disabled="!!tracing || calibrating" show-sketch batch-enabled :can-batch-edit="canBatchEdit"
-          :completed-count="completedReviewCount" :context-key="reviewContextVersion" :allow-single-delete="false" :show-swatches="false"
+          :completed-count="completedReviewCount" :context-key="batchSelectionContext" :allow-single-delete="false" :show-swatches="false" :rename-many="renameRooms"
           @select="selectSpace" @confirm="confirmReview" @delete="deleteSpace" @delete-many="deleteCheckedSpaces" @rename="renameRoom" @locked="notify('已锁定，请先解锁', { type: 'warning' })" @sketch="startSketch" />
         <div class="review-room-actions">
           <button v-if="!readOnly || !!store.spaceTemplate" class="template-workbench-button" :aria-disabled="!!templateBlocker" :title="templateBlocker || undefined" data-testid="template-workbench" @click="onTemplateWorkbench">{{ store.spaceTemplate ? '查看空间模板' : '生成空间模板' }}</button>
