@@ -42,6 +42,7 @@ import { detectTranslation, zoneHasContent } from '~/utils/spatial/zoneTranslati
 import { hasStructuralContent, zoneStructuralContent } from '~/utils/spatial/zoneContent'
 import type { GeometryGuardDecision, GeometryGuardRow, GeometryGuardVariant } from '~/utils/spatial/zoneContent'
 import { intersectRings, planColumnCutouts, unionRings } from '~/utils/spatial/boolean'
+import { planSplitGeometry } from '~/utils/spatial/splitReassign'
 
 const CONTOUR_DRAG_THRESHOLD_PX = 3
 const notifyService = useNotify()
@@ -1311,21 +1312,50 @@ async function pickBooleanZone(id: string) {
     if (context !== reviewContextVersion) return
     if (!decisions || !Object.values(decisions).includes('clear')) { booleanPicks.value = []; return }
   }
-  const problem = mode === 'split'
-    ? await store.splitZones(first, id)
-    : await store.subtractZone(first, id)
+  if (mode === 'split') {
+    const splitFirst = store.zones.find(zone => zone.id === first)
+    const splitSecond = store.zones.find(zone => zone.id === id)
+    if (!splitFirst || !splitSecond) { booleanPicks.value = []; return }
+    const lockedProblem = store.zoneLockedProblem(splitFirst.id, '拆分空间') || store.zoneLockedProblem(splitSecond.id, '拆分空间')
+    if (lockedProblem) { booleanPicks.value = []; notify('无法拆分：' + lockedProblem, { type: 'error' }); return }
+    const geometry = planSplitGeometry(splitFirst, splitSecond)
+    if ('problem' in geometry) { booleanPicks.value = []; notify('无法拆分：' + geometry.problem, { type: 'error' }); return }
+    // 任一空间有结构内容时先确认清空；两个空间都无结构内容时直接拆分。
+    const rows = [splitFirst, splitSecond]
+      .map(zone => zoneGuardRow(zone))
+      .filter((row): row is GeometryGuardRow => !!row)
+    let clearIds: string[] = []
+    if (rows.length) {
+      const decisions = await requestGeometryGuard(
+        '拆分空间将清空空间内容',
+        '以下空间已有家具、商品、购物车、障碍、泡泡区、通道或设施。点击「清空」将清空这些空间内的家具、商品、购物车、障碍、泡泡区、通道和设施并完成拆分，批注、箭头和参考图保留；点击「取消」则两个空间保持不变。',
+        rows,
+        '清空',
+        'confirm',
+      )
+      if (context !== reviewContextVersion) return
+      if (decisions === null) { booleanPicks.value = []; notify('已取消本次拆分，空间与对象保持不变'); return }
+      if (!Object.values(decisions).includes('clear')) { booleanPicks.value = []; return }
+      clearIds = rows.map(row => row.zoneId)
+    }
+    const splitProblem = await store.splitZones(first, id, clearIds)
+    booleanPicks.value = []
+    if (splitProblem) { notify('无法拆分：' + splitProblem, { type: 'error' }); return }
+    tool.value = 'select'
+    selectedId.value = store.activeZoneId || store.zones[0]?.id || null
+    const clearedSuffix = clearIds.length ? '；已清空空间内的家具、商品、购物车、障碍、泡泡区、通道和设施' : ''
+    notify(`已拆分「${firstName}」与「${secondName}」的重叠部分${clearedSuffix}，可撤销`, { type: 'success' })
+    return
+  }
+  const problem = await store.subtractZone(first, id)
   booleanPicks.value = []
   if (problem) {
-    const prefix = mode === 'split' ? '无法拆分：' : '无法剔除：'
-    notify(prefix + problem, { type: 'error' })
+    notify('无法剔除：' + problem, { type: 'error' })
     return
   }
   tool.value = 'select'
   selectedId.value = store.activeZoneId || store.zones[0]?.id || null
-  const successMsg = mode === 'split'
-    ? `已拆分「${firstName}」与「${secondName}」的重叠部分，可撤销`
-    : `已保留「${firstName}」与「${secondName}」的相交区域并生成新空间，原两个空间已删除，可撤销`
-  notify(successMsg, { type: 'success' })
+  notify(`已保留「${firstName}」与「${secondName}」的相交区域并生成新空间，原两个空间已删除，可撤销`, { type: 'success' })
 }
 function focusSelectedSpace() {
   if (!selectedId.value) return

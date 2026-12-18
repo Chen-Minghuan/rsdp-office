@@ -1,6 +1,6 @@
 # GEOM-021 空间边框/面积修改的内容拦截弹窗
 
-日期：2026-12-16。状态：已实现；本轮 Standards/Spec 评审发现的问题已修复，下列纯函数、前端构建与模拟 API 专项按实际结果记录。`e2e:space-review` 仍有未完成的旧交互断言，真实后端联调与人工业务验收未执行。
+日期：2026-12-16。状态：已实现（2026-12-18 拆分空间前内容清空确认已编码并通过模拟 UI/纯函数验证）；以下按轮记录实际执行的纯函数、前端构建与模拟 API 专项。`e2e:space-review`、`e2e:geometry-content-guard` 与 `e2e:smoke` 仍停在既有脚本断言，真实后端联调与人工业务验收未执行。
 
 ## 目标
 
@@ -95,3 +95,38 @@
 - 合并时保留 PR #116 的只读选择和房间锁定规则。进入「编辑轮廓」后可拖动空间内部来整体平移，边角仍用于轮廓调整。
 - 前端构建、五组纯函数与 `git diff --check` 通过。生产构建上的模拟 API 回归通过几何内容拦截、空间移动、柱形门洞、房间右键操作、项目楼层、主工作流与冒烟。几何专项补充 1×1 mm 无效尺寸和事务失败后切层的断言。
 - 完整空间核对与建筑标注回归在修复版和 PR 合并预览基线上分别停在「去校准」按钮与 390px 图层位置断言。真实后端、Java/CAD 与人工业务验收未执行。
+
+## 2026-12-18 拆分空间前的内容清空确认
+
+- 拆分点选第二个空间后先做几何校验（锁定、单位基准、重叠、差集结果、完全重合无剩余区域）；不满足时直接提示「无法拆分：…」，不弹内容弹窗。
+- 任一待拆空间存在家具、已选商品、购物车行、障碍、泡泡区、通道、旧禁放区或设施时，复用内容拦截弹窗并以只读 `confirm` 模式按有内容的空间列出明细，底部统一提供「取消」「清空」；两个空间均无结构内容时保持直接拆分的原流程与原成功提示。
+- `GeometryContentGuardDialog` 新增 `confirm` 变体（隐藏逐行按钮，底部「取消」「清空」），`Esc`、遮罩、关闭、取消均取消本次拆分且不改动几何、家具或内容。
+- `store.splitZones(firstId, secondId, clearIds)` 在同一画布/购物车事务内先用 `planZoneContentClear` 清空来源空间结构内容与对应购物车行，再执行 `planSplitReassignment`；单条撤销可一次恢复几何、家具、障碍、泡泡区、设施和购物车。批注、箭头、参考图继续按原拆分规则重分配或跨边界提示。
+- `splitReassign.ts` 新增 `planSplitGeometry`，由页面预检与 store 共用。
+
+### 本轮实际验证
+
+- `pnpm test:split-reassign`：通过，新增拆分工况前置校验（正常重叠、无重叠、单位不一致、完全重合）及先清空横跨家具/设施/障碍/购物车后再成功拆分的用例；`pnpm test:zone-content-clear`：通过。
+- `pnpm build`：通过，仍有既有重复自动导入与大 chunk 警告。
+- `pnpm e2e:space-cutouts-and-doors`：通过（模拟 API），覆盖仅有单侧内容时只列有内容空间、两个空间都有内容时各列一行、弹窗明细、取消不改几何与家具、清空后完成拆分并移除家具、一次撤销恢复，以及无内容空间直接拆分不弹窗。
+- `pnpm e2e:geometry-content-guard`：**未通过**，停在既有第二次尺寸校准断言“此前撤销空间按自身旧比例换算到新全局比例”（`e2e-geometry-content-guard.mjs:659`），与本轮拆分/弹窗变体路径无关，未修改该校准断言。
+- `git diff --check`：通过，无空白错误。
+- 本轮未执行真实 Java 后端、Java/CAD、独立 lint/typecheck 与统一 CI；该改动已提交为 `d4ea3dfb`，下述评审补测改动未提交、未推送。
+
+### 2026-12-18 评审补测与修复
+
+- `store.splitZones` 的预览清空计划捕获 `planZoneContentClear` 抛出的共享行数量不足错误并返回可读提示，避免清空预览产生未处理异常；预览与提交共用同一清空/重分配计划函数，避免两处逻辑漂移。
+- `SpaceReview.vue` 拆分分支拆分锁定与几何预检判断，提示文案不变；修正 `planSplitGeometry` 注释，明确页面与 store 各自调用同一校验。
+- `test-split-reassign.mjs` 补充：仅清空一侧来源空间时保留另一侧障碍与共享购物车行改挂重绑；清空后批注保留且横跨界线的批注仍阻断拆分；共享行数量不足时抛出明确错误。
+- `e2e-space-cutouts-and-doors.mjs` 模拟接口改为回传提交后的购物车、维护服务端购物车并支持注入事务失败；拆分场景补充 Esc、右上角关闭、遮罩、取消按钮四条取消路径，弹窗明细包含家具/购物车/障碍/泡泡区/通道/设施，清空后移除结构内容并移除购物车、保留批注与其他布局偏好，一次撤销恢复几何、家具、障碍、泡泡区、设施、通道与购物车；新增事务保存失败、共享行数量不足、不相连空间不弹窗前置报错，以及两空间均有内容时一次撤销恢复。以上均为模拟 API，不包含真实后端或人工验收。
+
+#### 本轮实际验证
+
+- `pnpm test:split-reassign`、`pnpm test:zone-content-clear`、`pnpm test:cart-line-reduction`、`pnpm test:zone-translation`、`pnpm test:space-boolean`：通过。
+- `pnpm build`：通过，仍有既有重复自动导入与大 chunk 警告。
+- `pnpm e2e:space-cutouts-and-doors`：通过（模拟 API，含本轮新增取消路径、清空/撤销内容与失败场景）。
+- `pnpm e2e:workflows`、`pnpm e2e:zone-move`：通过（模拟 API）。
+- `pnpm e2e:geometry-content-guard`：**未通过**，仍停在既有第二次尺寸校准断言（`e2e-geometry-content-guard.mjs:659`），与本轮拆分改动无关，未修改该校准断言。
+- `MOCK_API=1 pnpm e2e:smoke`：**未通过**，停在既有工具栏提示文案断言（`e2e-smoke.mjs:99`，当前提示为「拖动房间可移动…」）；更新该断言后又在「绘制新空间期间撤销禁用」（`e2e-smoke.mjs:199`）失败，属主线既有界面变更导致的旧断言，本轮未修改并已还原冒烟脚本。
+- `git diff --check`：通过。
+- 真实 Java 后端/数据库联调、Java/CAD、独立 lint/typecheck 与统一 CI 未执行；模拟 API 结果不代表真实集成或人工业务验收。
