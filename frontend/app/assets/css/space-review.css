@@ -159,6 +159,9 @@
 .review-zoom { display:flex; align-items:center; gap:0; margin-left:auto; flex:none; font-size:11px; color:var(--color-muted); }
 .review-history { display:flex; align-items:stretch; gap:4px; flex:none; }
 .review-toolbar .review-history > button { flex-direction:column; justify-content:flex-start; gap:3px; padding:7px 8px; }
+.review-toolbar .review-history > .review-history-delete { color:#b91c1c; background:#fff5f5; border:1px solid #e5bcbc; border-radius:6px; }
+.review-toolbar .review-history > .review-history-delete:hover:not(:disabled) { color:#991b1b; background:#fdeeee; border-color:#d89898; }
+.review-toolbar .review-history > .review-history-delete:disabled { opacity:.45; }
 .review-zoom-controls { display:flex; align-items:center; }
 .review-zoom-controls button { padding:8px; }
 .review-canvas { position:relative; flex:1; min-height:0; overflow:hidden; background:var(--color-bg) radial-gradient(var(--workspace-grid-dot) .7px,transparent .7px) 0 0/20px 20px; }

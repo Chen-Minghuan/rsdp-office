@@ -54,3 +54,13 @@
 - `e2e:batch-delete` 增加可见且禁用断言并通过；同脚本覆盖空间核对右栏键盘与指针拖宽。拖宽行为见 [UI-002](UI-002-canvas-panel-resize.md)。
 - 项目总览新增的多选、整行切换、取消和批删沿用同一个 `office.deleteZones(ids)` 原子事务，不另建删除接口；记录见 [PROJECT-008](PROJECT-008-overview-space-batch-actions.md)。
 - 本轮仍为 mock API 验证，未新增真实 PostgreSQL 删除联调或人工业务验收。
+
+## 2026-12-18 画布框选空间与工具栏批量删除
+
+`/canvas?floorId=<楼层ID>` 的全层空间核对页在选择工具下支持左键拖框：拖动超过 4px 后绘制选框，松手按空间真实外轮廓（凹多边形按实际轮廓，包围盒仅作快速排除）计算与选框相交的空间并高亮；中键、空格临时平移、平移工具、编辑轮廓/采点模式不触发框选，普通单击与列表选择保持原行为。空白单击、普通单击、Esc、切换工具、切到采点/编辑、路由/楼层/权限/只读上下文变化以及删除成功后都会清空框选；右侧列表原有批量勾选和删除流程保持不变。
+
+框选集合达到 2 个及以上且账号可编辑时，共用 `SpaceToolbar` 在撤销按钮左侧显示红色「批量删除 (N)」按钮，并带垃圾桶图标与可访问名称；框选 0 个或 1 个、只读或 READ 权限时不显示，忙碌时禁用。点击后复用 `deleteCheckedSpaces` → `store.deleteZones(ids)` 的画布/选品原子事务，整批只生成一次撤销记录并同步清理关联对象与选品；版本冲突、写入失败或含锁定空间时保留框选、画布与历史并显示原因。
+
+- 新增 `frontend/app/utils/spatial/marqueeSelection.ts`、`frontend/scripts/test-space-marquee.mjs`（`pnpm test:space-marquee`）与 `frontend/scripts/e2e-space-marquee-delete.mjs`（`pnpm e2e:space-marquee`）。
+- 实际验证：`pnpm test:space-marquee` 12 项通过；`pnpm build` 通过；`pnpm e2e:space-marquee` 通过，覆盖单选不显示、多选高亮与按钮位于撤销左侧且为红色、普通单击/空白/Esc/权限变化清空、删除失败保留选择、原子删除与撤销恢复、空格平移不触发框选；`pnpm e2e:batch-delete` 回归通过；`git diff --check` 通过。
+- 全部 UI 验证使用 mock API；真实后端/数据库联调与人工业务验收未执行，未提交、未推送。
