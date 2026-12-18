@@ -1,17 +1,67 @@
 package com.rsdp.officeproduct.importer.office.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.rsdp.officeproduct.importer.office.dto.OfficeSpaceCategory;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignFloor;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Mapper
 public interface OfficeDesignFloorMapper extends BaseMapper<OfficeDesignFloor> {
+
+    @Select("""
+        SELECT r.name, r.generation, r.available, NULL::varchar AS color
+        FROM office_space_category_rule r
+        WHERE r.project_id = #{projectId}
+        """)
+    List<OfficeSpaceCategory> listSpaceCategoryRules(@Param("projectId") String projectId);
+
+    @Select("""
+        SELECT r.name, r.generation, r.available, NULL::varchar AS color
+        FROM office_design_floor f JOIN office_space_category_rule r ON r.project_id = f.project_id
+        WHERE f.floor_id = #{floorId}
+        """)
+    List<OfficeSpaceCategory> spaceCategoryRulesForFloor(@Param("floorId") String floorId);
+
+    @Select("""
+        SELECT DISTINCT category.name, category.generation, true AS available, category.color
+        FROM office_design_floor f
+        CROSS JOIN LATERAL (
+            SELECT objects_json FROM office_canvas WHERE project_id = f.floor_id
+            ORDER BY created_at DESC, canvas_id DESC LIMIT 1
+        ) canvas
+        CROSS JOIN LATERAL jsonb_array_elements(
+            CASE WHEN jsonb_typeof(canvas.objects_json) = 'array' THEN canvas.objects_json ELSE '[]'::jsonb END
+        ) zone
+        CROSS JOIN LATERAL (SELECT substring(zone->>'displayCategory' FROM 8) AS name,
+            zone->>'displayCategoryGeneration' AS generation, zone->>'displayCategoryColor' AS color) category
+        WHERE f.project_id = #{projectId} AND zone->>'kind' = 'zone' AND zone->>'displayCategory' LIKE 'CUSTOM:%'
+        ORDER BY category.name, category.generation, category.color
+        """)
+    List<OfficeSpaceCategory> listUsedSpaceCategories(@Param("projectId") String projectId);
+
+    @Insert("""
+        INSERT INTO office_space_category_rule (project_id, name, generation, available)
+        VALUES (#{projectId}, #{name}, NULL, true)
+        ON CONFLICT (project_id, name) DO UPDATE SET available = true
+        """)
+    int activateSpaceCategory(@Param("projectId") String projectId, @Param("name") String name);
+
+    @Insert("""
+        INSERT INTO office_space_category_rule (project_id, name, generation, available)
+        VALUES (#{projectId}, #{name}, #{generation}, false)
+        ON CONFLICT (project_id, name) DO UPDATE SET generation = EXCLUDED.generation, available = false
+        WHERE office_space_category_rule.available
+        """)
+    int archiveSpaceCategory(@Param("projectId") String projectId, @Param("name") String name,
+                             @Param("generation") String generation);
 
     @Select("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM office_design_floor WHERE project_id = #{projectId}")
     int nextSortOrder(@Param("projectId") String projectId);

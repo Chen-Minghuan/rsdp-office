@@ -58,6 +58,7 @@ export interface SpatialSpace {
   displayCategory?: string
   /** 自定义展示分类的持久化基色。 */
   displayCategoryColor?: string
+  displayCategoryGeneration?: string
   includedInDesign: boolean
   exclusionReason: string | null
   boundaryBasis: 'INNER_WALL_FACE' | 'FUNCTIONAL_DIVISION' | 'UNRESOLVED'

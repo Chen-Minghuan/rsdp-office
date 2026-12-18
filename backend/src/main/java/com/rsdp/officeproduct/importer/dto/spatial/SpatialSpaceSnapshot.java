@@ -27,6 +27,8 @@ public class SpatialSpaceSnapshot {
     private String displayCategory;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String displayCategoryColor;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String displayCategoryGeneration;
     private Boolean includedInDesign;
     private String exclusionReason;
     private String boundaryBasis;
