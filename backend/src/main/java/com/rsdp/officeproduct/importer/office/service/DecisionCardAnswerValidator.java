@@ -198,7 +198,7 @@ final class DecisionCardAnswerValidator {
         for (Object item : list) {
             if (item instanceof String id && ROOM_IDS.contains(id)) result.add(id);
         }
-        if (result.isEmpty()) return new ArrayList<>(defaults);
+        if (result.isEmpty()) throw new BusinessException(label + "至少选择一项");
         return new ArrayList<>(result);
     }
 
@@ -212,7 +212,7 @@ final class DecisionCardAnswerValidator {
             }
             result.add(code);
         }
-        if (result.isEmpty()) return new ArrayList<>(defaults);
+        if (result.isEmpty()) throw new BusinessException(label + "至少选择一项");
         return new ArrayList<>(result);
     }
 

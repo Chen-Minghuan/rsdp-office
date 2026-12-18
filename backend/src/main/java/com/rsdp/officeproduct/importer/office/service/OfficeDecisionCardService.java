@@ -2,7 +2,6 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
@@ -207,23 +206,8 @@ public class OfficeDecisionCardService {
     }
 
     private LinkedHashMap<String, OfficeDecisionAnswerDto> readSavedAnswers(OfficeDesignProject project) {
-        LinkedHashMap<String, OfficeDecisionAnswerDto> result = new LinkedHashMap<>();
-        if (!StringUtils.hasText(project.getDecisionAnswers())) return result;
-        try {
-            Map<String, OfficeDecisionAnswerDto> parsed = objectMapper.readValue(project.getDecisionAnswers(),
-                new TypeReference<LinkedHashMap<String, OfficeDecisionAnswerDto>>() {});
-            if (parsed != null) {
-                for (Map.Entry<String, OfficeDecisionAnswerDto> entry : parsed.entrySet()) {
-                    if (!DecisionCardAnswerValidator.isCategory(entry.getKey())) continue;
-                    OfficeDecisionAnswerDto answer = entry.getValue();
-                    if (answer == null || answer.getValue() == null || !DecisionCardAnswerValidator.isValidSource(answer.getSource())) continue;
-                    result.put(entry.getKey(), answer);
-                }
-            }
-        } catch (Exception e) {
-            log.warn("项目决策卡答案解析失败，按空处理: {}", e.getMessage());
-        }
-        return result;
+        if (!StringUtils.hasText(project.getDecisionAnswers())) return new LinkedHashMap<>();
+        return new LinkedHashMap<>(DecisionRequirementTextComposer.parseAnswers(objectMapper, project.getDecisionAnswers()));
     }
 
     private void applyDefaultConflictResolution(Map<String, OfficeDecisionAnswerDto> answers) {

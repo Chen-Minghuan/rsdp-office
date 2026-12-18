@@ -1,5 +1,6 @@
 package com.rsdp.officeproduct.importer.office.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.OfficeRequirementAnalysisDto;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
@@ -28,6 +29,7 @@ class OfficeRequirementPreviewServiceTest {
     private OfficeRequirementAttachmentService attachmentService;
     private RequirementsSummaryClient summaryClient;
     private OfficeRequirementPreviewService service;
+    private OfficeDesignProject project;
 
     @BeforeEach
     void setup() {
@@ -36,10 +38,10 @@ class OfficeRequirementPreviewServiceTest {
         attachments = mock(OfficeRequirementAttachmentMapper.class);
         attachmentService = mock(OfficeRequirementAttachmentService.class);
         summaryClient = mock(RequirementsSummaryClient.class);
-        OfficeDesignProject project = new OfficeDesignProject();
+        project = new OfficeDesignProject();
         project.setProjectId(PROJECT_ID);
         when(projects.selectById(PROJECT_ID)).thenReturn(project);
-        service = new OfficeRequirementPreviewService(access, projects, attachments, attachmentService, summaryClient);
+        service = new OfficeRequirementPreviewService(access, projects, attachments, attachmentService, summaryClient, new ObjectMapper());
     }
 
     @Test
@@ -60,11 +62,44 @@ class OfficeRequirementPreviewServiceTest {
         OfficeRequirementAnalysisDto result = service.analyze(PROJECT_ID, List.of(file), List.of("OPRA-1"));
 
         verify(access).requirePermission(PROJECT_ID, OfficeProjectPermission.EDIT);
-        assertEquals("1、开放办公区 60 工位\n2、会议室配长桌", result.getConclusion());
+        assertEquals("1. 开放办公区 60 工位\n2. 会议室配长桌", result.getConclusion());
         verify(summaryClient, times(1)).summarize(anyString());
         verify(attachmentService, never()).upload(anyString(), any());
         verify(attachmentService, never()).delete(anyString(), anyString());
         verify(projects, never()).updateById(any(OfficeDesignProject.class));
+    }
+
+    @Test
+    void analyzeCombinesDecisionCardPriorityWithAiExtrasAndIsIdempotent() {
+        project.setCustomerRequirements("1、交付周期为10天。\n2、项目整体风格为现代极简/科技互联网风");
+        project.setDecisionAnswers("""
+            {
+              "delivery": {"value":{"tier":"30_45"},"source":"confirmed"},
+              "layout": {"value":{"pattern":"COMPACT_120","targetSeats":"120","compactPref":"EXACT_SEATS"},"source":"confirmed"},
+              "style": {"value":{"tone":"MODERN_MINIMAL"},"source":"confirmed"}
+            }
+            """);
+        MockMultipartFile file = new MockMultipartFile("files", "需求.docx", "application/octet-stream", "PK-new".getBytes(StandardCharsets.UTF_8));
+        when(attachmentService.extractForPreview(file)).thenReturn("需求附件");
+        List<String> keyPoints = List.of(
+            "交期需要在10天以内",
+            "项目整体风格为稳重商务",
+            "开放办公区需要120个工位",
+            "预算控制在80万元以内",
+            "会议室配长桌");
+        when(summaryClient.summarize("需求附件")).thenReturn(keyPoints);
+
+        String first = service.analyze(PROJECT_ID, List.of(file), List.of()).getConclusion();
+
+        assertEquals("""
+            1. 项目交付周期为30~45天。
+            2. 项目整体风格为现代极简/科技互联网风
+            3. 开放办公区采用1.2m紧凑型对坐排布，目标至少120个工位
+            4. 预算控制在80万元以内
+            5. 会议室配长桌""", first);
+        project.setCustomerRequirements(first);
+        String second = service.analyze(PROJECT_ID, List.of(file), List.of()).getConclusion();
+        assertEquals(first, second, "重复 AI 解析不能重复追加");
     }
 
     @Test

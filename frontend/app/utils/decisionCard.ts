@@ -24,8 +24,8 @@ export const DECISION_STYLES = [
   { code: 'LUXURY_FLAGSHIP', key: 'D', title: '轻奢高端 / 总部旗舰风', sub: '岩板 + 拉丝金属 + 头层皮、S/A 级高定套系', swatches: ['#1C1917', '#A8A29E', '#B48A5A', '#F5F5F4'] },
 ] as const
 
-export function activeQuestionIds(hasReferenceImages: boolean): DecisionCategory[] {
-  return ['delivery', 'quality', 'budget', 'layout', hasReferenceImages ? 'redlines' : 'style']
+export function activeQuestionIds(): DecisionCategory[] {
+  return ['delivery', 'quality', 'budget', 'layout', 'style', 'redlines']
 }
 
 export function hasDecisionAnswer(profile: DecisionProfile | null | undefined, category: DecisionCategory) {
@@ -33,13 +33,13 @@ export function hasDecisionAnswer(profile: DecisionProfile | null | undefined, c
   return !!answer && !!answer.value && Object.keys(answer.value).length > 0
 }
 
-export function pendingQuestionIds(profile: DecisionProfile | null | undefined, hasReferenceImages: boolean) {
-  return activeQuestionIds(hasReferenceImages).filter(category => !hasDecisionAnswer(profile, category))
+export function pendingQuestionIds(profile: DecisionProfile | null | undefined) {
+  return activeQuestionIds().filter(category => !hasDecisionAnswer(profile, category))
 }
 
-/** 5 题始终全部出现：先排项目需求里没有答案的题，再排已有答案（待预填）的题。 */
-export function orderedQuestionIds(profile: DecisionProfile | null | undefined, hasReferenceImages: boolean) {
-  const active = activeQuestionIds(hasReferenceImages)
+/** 6 题始终全部出现：先排项目需求里没有答案的题，再排已有答案（待预填）的题。 */
+export function orderedQuestionIds(profile: DecisionProfile | null | undefined) {
+  const active = activeQuestionIds()
   const unanswered = active.filter(category => !hasDecisionAnswer(profile, category))
   const answered = active.filter(category => hasDecisionAnswer(profile, category))
   return [...unanswered, ...answered]
@@ -145,6 +145,21 @@ export function decisionAnswerFromState(category: DecisionCategory, state: Recor
         noneExplicit,
       },
       source,
+    }
+  }
+  return null
+}
+
+export function decisionStepError(category: DecisionCategory, state: Record<string, any>): string | null {
+  if (category === 'budget' && state.tier === 'CUSTOM') {
+    const raw = String(state.customWan ?? '').trim()
+    const amount = Number(raw)
+    if (!raw || !Number.isFinite(amount) || amount <= 0) return '请填写大于 0 的明确预算总金额'
+  }
+  if (category === 'layout' && state.pattern === 'COMPACT_120') {
+    const raw = String(state.targetSeats ?? '').trim()
+    if (raw && (!/^\d+$/.test(raw) || Number(raw) <= 0 || Number(raw) > 2147483647)) {
+      return '目标工位数必须为正整数'
     }
   }
   return null
