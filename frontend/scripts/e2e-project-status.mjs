@@ -18,6 +18,18 @@ async function scenario(role, canManageStatus) {
   let rejectUpdate = false
   let delayNextProjects = false
   const mutations = []
+  const activityLimits = []
+  const activityItems = Array.from({ length: 8 }, (_, index) => ({
+    id: index + 1,
+    projectId: 'P1',
+    projectName: '总部办公',
+    type: 'PROJECT_CREATED',
+    actorName: `成员${index + 1}`,
+    floorId: null,
+    floorName: null,
+    detail: null,
+    occurredAt: new Date(Date.now() - index * 60_000).toISOString(),
+  }))
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'LEAD', username: 'lead', displayName: '开发账号', role } } }))
   await context.route('**/api/v1/**', route => {
     const request = route.request(), path = new URL(request.url()).pathname
@@ -32,6 +44,10 @@ async function scenario(role, canManageStatus) {
       return respond(projects)
     }
     if (path === '/api/v1/office/projects/budgets') return respond({})
+    if (path === '/api/v1/office/project-activity') {
+      activityLimits.push(new URL(request.url()).searchParams.get('limit'))
+      return respond({ items: activityItems, nextCursor: null })
+    }
     const match = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/status$/)
     if (match && request.method() === 'PATCH') {
       mutations.push(request.postDataJSON())
@@ -46,7 +62,7 @@ async function scenario(role, canManageStatus) {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(baseUrl + '/workspace/project-bench', { waitUntil: 'networkidle' })
-  return { page, context, projects, mutations, errors, reject: () => { rejectUpdate = true }, accept: () => { rejectUpdate = false }, delayNextList: () => { delayNextProjects = true } }
+  return { page, context, projects, mutations, errors, activityLimits, reject: () => { rejectUpdate = true }, accept: () => { rejectUpdate = false }, delayNextList: () => { delayNextProjects = true } }
 }
 
 try {
@@ -58,7 +74,20 @@ try {
   assert.equal(await sidebarHead.getByRole('link', { name: '返回项目列表', exact: true }).count(), 0, '项目列表页隐藏侧栏返回项目列表按钮')
   const activitySection = sidebar.getByRole('region', { name: '最近项目动态' })
   await activitySection.waitFor()
-  assert.equal(await activitySection.evaluate(element => getComputedStyle(element).maxHeight), '260px', '项目动态区域已向上拉长')
+  const activityItemElements = activitySection.getByTestId('project-activity-item')
+  await activityItemElements.first().waitFor()
+  assert.equal(await activityItemElements.count(), 5, '项目动态固定展示五条')
+  assert.equal(owner.activityLimits[0], '5', '项目动态按最新五条请求')
+  const activityTexts = await activityItemElements.allInnerTexts()
+  for (const actor of ['成员1', '成员2', '成员3', '成员4', '成员5']) assert.ok(activityTexts.some(text => text.includes(actor)), `项目动态展示${actor}`)
+  for (const actor of ['成员6', '成员7', '成员8']) assert.ok(!activityTexts.some(text => text.includes(actor)), `项目动态不展示${actor}`)
+  const activityLayout = await activitySection.evaluate(element => {
+    const style = getComputedStyle(element)
+    return { maxHeight: style.maxHeight, overflowY: style.overflowY, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight }
+  })
+  assert.equal(activityLayout.maxHeight, 'none', '项目动态取消固定高度')
+  assert.ok(!['auto', 'scroll'].includes(activityLayout.overflowY), '项目动态不出现内部滚动条')
+  assert.ok(activityLayout.scrollHeight <= activityLayout.clientHeight + 1, '五条动态完整展示无需滚动')
   await sidebar.getByTestId('spatial-structure-tree').waitFor()
   await sidebar.getByTestId('project-requirements-section').waitFor()
   const sidebarTop = await sidebar.evaluate(element => {

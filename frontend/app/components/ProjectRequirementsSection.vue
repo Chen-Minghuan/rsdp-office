@@ -5,6 +5,8 @@ import { cycleMatchIndex, matchingRequirementIndexes, parseRequirementPoints, re
 
 const workspace = useWorkspaceStore()
 const auth = useAuth()
+const { isCollapsed, togglePanel } = useSidebarPanels()
+const requirementsCollapsed = computed(() => isCollapsed('requirements'))
 const canEdit = computed(() => !workspace.currentProject?.auditView && (!authEnabled || auth.user.value?.role === 'DEALER'
   || projectPermissionsFor(workspace.currentProject, auth.user.value?.userId).includes('EDIT')))
 const canChange = computed(() => canEdit.value && !auth.sessionChangePending.value)
@@ -178,6 +180,7 @@ function openEntry() {
         <button type="button" class="bar-icon-btn" aria-label="上传需求附件" title="项目需求录入（上传文件并AI解析）" :disabled="!canChange || attachmentBusy" @click="openEntry">
           <svg viewBox="0 0 20 20"><path d="M15.4 6.9A6.3 6.3 0 1 1 4.6 6.9" /><line x1="10" y1="14.2" x2="10" y2="4.2" /><path d="M6.9 7.1L10 4l3.1 3.1" /></svg>
         </button>
+        <SidebarPanelToggle :collapsed="requirementsCollapsed" label="项目需求" :has-actions="true" @toggle="togglePanel('requirements')" />
       </span>
     </div>
     <label v-if="searchOpen" class="req-search flex flex-none items-center">
@@ -243,6 +246,8 @@ function openEntry() {
 
 <style scoped>
 .req-section { background: #f9f6f6; }
+.req-section.is-collapsed > :not(.bar) { display: none; }
+.req-section.is-collapsed .bar-icon-btn { display: none; }
 .bar { height: 36px; padding: 0 12px 0 15px; background: #7733a2; }
 .req-bar { height: 34px; padding: 0 10px 0 15px; }
 .bar-title { color: #fff; font-size: 18px; font-weight: 700; letter-spacing: .6px; line-height: 1; }

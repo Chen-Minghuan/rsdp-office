@@ -85,6 +85,29 @@ class SpaceStructureClientTest {
     }
 
     @Test
+    void includesExistingProjectFloorsAndZonesAsNamingReference() throws Exception {
+        var existing = new SpaceStructureClient.ExistingStructure(List.of(
+            new SpaceStructureClient.ExistingFloor("1F", List.of("会议区", " 接待区 ", "会议区")),
+            new SpaceStructureClient.ExistingFloor("2F", List.of())));
+        server.expect(requestTo("https://ai.example.test/v1/chat/completions"))
+            .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("不可信")))
+            .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("项目已有楼层与功能分区")))
+            .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("- 1F：会议区、接待区")))
+            .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("- 2F")))
+            .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("优先沿用已有")))
+            .andExpect(jsonPath("$.messages[1].content").value("一楼 会议空间 洽谈室"))
+            .andRespond(withSuccess(completion(Map.of("floors", List.of(
+                Map.of("floorName", "1F", "zones", List.of(Map.of("name", "会议区", "spaces", List.of("洽谈室"))),
+                    "ungroupedSpaces", List.of())))), MediaType.APPLICATION_JSON));
+
+        var draft = client.parseStructure("一楼 会议空间 洽谈室", existing);
+
+        assertEquals("1F", draft.floors().get(0).floorName());
+        assertEquals("会议区", draft.floors().get(0).zones().get(0).name());
+        server.verify();
+    }
+
+    @Test
     void rejectsInvalidOrEmptyStructuredOutput() throws Exception {
         server.expect(requestTo("https://ai.example.test/v1/chat/completions"))
             .andRespond(withSuccess(completion(Map.of("floors", List.of())), MediaType.APPLICATION_JSON));
