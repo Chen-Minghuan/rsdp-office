@@ -50,6 +50,7 @@ import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedL
 import { mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { detectTranslation, shiftZoneOwnedObjects, translateZonePatch } from '~/utils/spatial/zoneTranslation'
+import { planZoneRenames } from '~/utils/spatial/spaceBatchRename'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { planCartLineReduction, planZoneContentClear, planZoneDeletion } from '~/utils/cartLineReduction'
@@ -1218,29 +1219,18 @@ export const useOfficeStore = defineStore('office', {
       if (queuedIds.length) this.queueAutoConfirmZones(queuedIds)
     },
 
-    /** 批量重命名与清单变更共用一次持久化提交和一条历史记录。 */
+    /** 批量重命名与清单变更共用一次持久化提交和一条历史记录；锁定空间跳过并返回数量供界面提示。 */
     renameZones(items: Array<{ zoneId: string; name: string }>) {
-      if (!canEditFloor(this.workspaceId) || this.canvasCartBusy) return 0
-      const updates = new Map<string, string>()
-      let skippedLocked = false
-      for (const item of items) {
-        const name = item.name?.trim()
-        if (!name) continue
-        const target = this.objects.find(object => object.id === item.zoneId)
-        if (target?.kind !== 'zone') continue
-        if (target.locked) { skippedLocked = true; continue }
-        if (target.name === name) continue
-        updates.set(item.zoneId, name)
-      }
-      if (skippedLocked) useNotify().notify({ type: 'warning', scopeId: 'space-review', message: '已锁定，请先解锁后再重命名空间' })
-      if (!updates.size) return 0
+      if (!canEditFloor(this.workspaceId) || this.canvasCartBusy) return { renamed: 0, skippedLocked: 0 }
+      const { updates, skippedLocked } = planZoneRenames(this.objects, items)
+      if (!updates.size) return { renamed: 0, skippedLocked }
       this.objectUpdate(() => {
         for (const object of this.objects) {
           if (object.kind === 'zone' && updates.has(object.id)) object.name = updates.get(object.id)!
         }
         this.spaceTemplateDirty = true
       })
-      return updates.size
+      return { renamed: updates.size, skippedLocked }
     },
 
     deleteObject(id: string) {

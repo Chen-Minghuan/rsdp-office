@@ -1,3 +1,7 @@
+2026-12-18 [GEOM-022 空间批量重命名](tasks/GEOM-022-space-batch-rename.md) 空间核对右栏批量模式新增前缀/后缀批量重命名：仅勾选空间生效，名称组成与更新规划抽到 `spaceBatchRename.ts`，复用 `office.renameZones` / `objectUpdate` 的整批单次持久化与一条撤销记录；锁定空间跳过并提示，修复混合选择时锁定警告被同 scope 成功提示覆盖的问题；清空勾选或上下文/权限变化关闭面板并丢弃草稿，READ 禁用入口。新增 `test:space-batch-rename`（12 项）与 `e2e:space-batch-rename`；前端构建、两项纯函数、`e2e:space-batch-rename`、`e2e:batch-delete`、`e2e:space-marquee` 与 `git diff --check` 通过，真实后端/PostgreSQL、真实账号与人工验收未执行。
+
+2026-12-18 [UI-003 设计画布背景与空间内部填充](tasks/UI-003-canvas-zone-fill.md) 单空间设计画布背景改为深灰 `#7B8088`，新增位于底图/轮廓之前的浅灰 `#E0E1E3` 内部填充层（`design-zone-fill`，不拦截指针），轮廓层仅保留描边。新增 `e2e:canvas-zone-fill` 模拟回归；前端构建与 `e2e:delete-modules` 通过，`e2e:room-editing` 停在既有「当前空间待复核确认」提示超时，`e2e:single-space` 停在刷新后设计空间切换器可见性断言（第 144 行）；真实底图视觉与人工验收未执行。
+
 2026-12-18 空间核对画布支持鼠标拖框多选空间：`/canvas?floorId=<楼层ID>` 在选择工具下左键拖出选框，按真实轮廓命中空间并高亮，空白单击/普通单击/Esc/切换工具或楼层/权限变化会清空框选。仅框选至少 2 个空间时，在 `SpaceToolbar` 撤销按钮左侧显示红色「批量删除」按钮，点击复用 `deleteZones` 原子事务删除全部选中空间并支持一次撤销；失败保留选择。新增框选几何纯函数与 `e2e:space-marquee` 模拟回归，前端构建、`test:space-marquee`、`e2e:batch-delete` 通过；真实后端/数据库与人工验收未执行。
 
 2026-12-17 [PR #118 合并修复](tasks/SPACE-001-room-settings-panel.md#2026-12-17-pr-118-合并修复)。纯展示分类修改保留排版确认，保存后重读模板保留分类与基色，卫生洁具保持 BATHROOM 标准用途。白模和效果图清单都将开口和门窗限制在房间净高内。前端构建、八组纯函数、九套模拟浏览器回归通过，Java 全量重跑 1,037 项、0 失败、129 跳过。完整空间核对在基线同处超时。

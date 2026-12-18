@@ -646,8 +646,10 @@ function renameRoom(zoneId: string, name: string) {
 }
 function renameRooms(items: Array<{ zoneId: string; name: string }>) {
   if (readOnly.value) return
-  const count = store.renameZones(items)
-  if (count) notify(`已批量重命名 ${count} 个空间`, { type: 'success' })
+  const { renamed, skippedLocked } = store.renameZones(items)
+  if (renamed && skippedLocked) notify(`已批量重命名 ${renamed} 个空间，跳过 ${skippedLocked} 个锁定空间`, { type: 'warning' })
+  else if (renamed) notify(`已批量重命名 ${renamed} 个空间`, { type: 'success' })
+  else if (skippedLocked) notify('已锁定，请先解锁后再重命名空间', { type: 'warning' })
 }
 const pendingCount = computed(() => store.pendingReviewZones.length)
 const manualReviewCount = computed(() => store.zones.filter(zone => reviewSource(zone) !== 'MANUAL'

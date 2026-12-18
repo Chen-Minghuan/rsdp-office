@@ -4,6 +4,7 @@ import { ZONE_TYPES } from '~/utils/sample'
 import { ringProblem, zoneMeasurements, zoneGeometryProblem, zoneOverlapNames, zoneReviewMessage } from '~/utils/spatial/review'
 import { SPACE_ERROR_COLOR, type SpaceColorPair } from '~/utils/spatial/spaceColors'
 import { zoneSpaceColor } from '~/utils/spatial/spaceCategories'
+import { composeBatchRenameItems, type BatchRenameKind } from '~/utils/spatial/spaceBatchRename'
 
 const props = withDefaults(defineProps<{
   zones: ZoneObject[]
@@ -159,12 +160,14 @@ function toggleBatchRename() {
   batchSuffix.value = ''
   showBatchRename.value = true
 }
-function applyBatchRename(kind: 'prefix' | 'suffix') {
-  const value = (kind === 'prefix' ? batchPrefix.value : batchSuffix.value).trim()
-  if (!value || !canBatchRename.value) return
-  const items = props.zones
-    .filter(zone => checkedZoneIdSet.value.has(zone.id))
-    .map(zone => ({ zoneId: zone.id, name: kind === 'prefix' ? `${value}-${zone.name}` : `${zone.name}-${value}` }))
+function applyBatchRename(kind: BatchRenameKind) {
+  if (!canBatchRename.value) return
+  const items = composeBatchRenameItems(
+    props.zones,
+    checkedZoneIdSet.value,
+    kind,
+    kind === 'prefix' ? batchPrefix.value : batchSuffix.value,
+  )
   if (!items.length) return
   emit('renameMany', items)
   if (kind === 'prefix') batchPrefix.value = ''
