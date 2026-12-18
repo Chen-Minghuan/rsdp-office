@@ -14,7 +14,11 @@ const selection = await import(await moduleUrl('../app/utils/furniture3d/selecti
 const { furnitureKeyboardDelta } = await import(await moduleUrl('../app/utils/furniture3d/keyboard.ts'))
 const threeUrl = new URL('../node_modules/three/build/three.module.js', import.meta.url).href
 const roundedBoxUrl = new URL('../node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js', import.meta.url).href
-const procedural = await import(await moduleUrl('../app/utils/furniture3d/procedural.ts', { 'three/addons/geometries/RoundedBoxGeometry.js': roundedBoxUrl, three: threeUrl, '../yDeskGeometry': await moduleUrl('../app/utils/yDeskGeometry.ts') }))
+const procedural = await import(await moduleUrl('../app/utils/furniture3d/procedural.ts', {
+  'three/addons/geometries/RoundedBoxGeometry.js': roundedBoxUrl, three: threeUrl,
+  '../yDeskGeometry': await moduleUrl('../app/utils/yDeskGeometry.ts'),
+  '../lPairDeskGeometry': await moduleUrl('../app/utils/lPairDeskGeometry.ts'),
+}))
 const THREE = await import(threeUrl)
 const { buildWindowModel } = await import(await moduleUrl('../app/utils/furniture3d/windowModel.ts', { three: threeUrl }))
 const { buildDoorModel } = await import(await moduleUrl('../app/utils/furniture3d/doorModel.ts', { three: threeUrl }))
@@ -134,6 +138,14 @@ const lPairModel = buildProceduralFurniture({ kind: 'pair-desk', templateId: 'de
 assert.ok(lPairModel, '职员L型对桌应有示意模型')
 const lpf = footprintOf(lPairModel)
 assert.ok(lpf.w <= 1400.01 && lpf.d <= 2800.01 && lpf.minY >= -0.01, '职员L型对桌模型占地不得超出业务尺寸且底面落地')
+for (const [wingWidthMm, wing] of [[550, 400], [300, 300]]) {
+  const resized = buildProceduralFurniture({ kind: 'pair-desk', templateId: 'desk-l-pair', w: 1400, d: 1600, heightMm: 750, wingWidthMm })
+  resized.updateMatrixWorld(true)
+  const hitTop = x => new THREE.Raycaster(new THREE.Vector3(x - 700, 1600, 700), new THREE.Vector3(0, -1, 0))
+    .intersectObject(resized, true).length > 0
+  assert.equal(hitTop(wing - 1), true, '白模有侧翼边内的台面')
+  assert.equal(hitTop(wing + 1), false, '白模侧翼边外留空，与碰撞边界一致')
+}
 const lPairRowModel = buildProceduralFurniture({ kind: 'pair-desk', templateId: 'desk-l-pair', w: 2800, d: 1400, heightMm: 750 })
 assert.ok(lPairRowModel, '横向职员L型对桌应有示意模型')
 const lprf = footprintOf(lPairRowModel)

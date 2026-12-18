@@ -1,5 +1,6 @@
 import type { FurnitureObject } from '~/types/office'
 import { furnitureById } from '~/utils/manualFurniture'
+import { lPairDeskGeometry } from '../lPairDeskGeometry'
 
 export interface WorkstationSeat {
   deskId: string
@@ -57,9 +58,8 @@ export function workstationSeatGeometries(item: Pick<FurnitureObject, 'w' | 'h' 
     const w = item.w, d = item.h
     if (![w, d].every(value => Number.isFinite(value) && value > 0)) return []
     if ((item.furnitureTemplateId || '').replace(/-desk-only$/, '') === 'desk-l-pair') {
-      if (w > d) {
-        const wing = Math.min(item.wingWidthMm ?? 550, w / 4, d / 2)
-        const desktopDepth = Math.min(d * 0.48, 650)
+      const { horizontal, wing, desktopDepth } = lPairDeskGeometry(w, d, item.wingWidthMm)
+      if (horizontal) {
         const half = w / 2
         const width = Math.min(440, (half - wing) * 0.48), depth = Math.min(440, (d - desktopDepth) * 0.52)
         const cx = (half - wing) * 0.42, cy = (d + desktopDepth) / 2
@@ -69,8 +69,6 @@ export function workstationSeatGeometries(item: Pick<FurnitureObject, 'w' | 'h' 
         ]
       }
       const half = d / 2
-      const wing = Math.min(item.wingWidthMm ?? 550, w / 2, d / 4)
-      const desktopDepth = Math.min(half * 0.48, 650)
       const width = Math.min(440, (w - wing) * 0.48), depth = Math.min(440, (half - desktopDepth) * 0.52)
       const cx = w - (w - wing) * 0.42, cy = (half - desktopDepth) / 2
       return [
@@ -100,7 +98,7 @@ export function workstationSeats(furniture: FurnitureObject[]): WorkstationSeat[
     if (template?.seatlessOf) continue
     const category = desk.moduleSnapshot?.category || template?.category
     if (!category || !['职员桌', '主管桌', '高管桌'].includes(category)) continue
-    const geometries = workstationSeatGeometries(desk, kindOf(desk) || '')
+    const geometries = workstationSeatGeometries({ ...desk, furnitureTemplateId: desk.moduleSnapshot?.glyphTemplateId || desk.furnitureTemplateId }, kindOf(desk) || '')
     for (const geometry of geometries) {
       if (geometry.width < 100 || geometry.depth < 100) continue
       const mirrorY = geometry.mirrorY == null ? !!desk.mirrorY : geometry.mirrorY !== !!desk.mirrorY

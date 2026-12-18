@@ -248,6 +248,53 @@ try {
   await undo.click()
   assert.deepEqual(await items(), beforeGroupMirror, '整件镜像一次撤销完整恢复')
 
+  const customDesk = {
+    ...furniture('CUSTOM-DESK', 'custom-staff-desk', 2400, 3600, 1320, 670), label: '自定义高桌', heightMm: 900,
+    moduleSnapshot: { id: 'custom-staff-desk', custom: true, name: '自定义高桌', category: '职员桌', kind: 'desk',
+      glyphTemplateId: 'desk-straight-desk-only', widthMm: 1320, depthMm: 670, heightMm: 900 },
+  }
+  await reset([zone, customDesk])
+  await item(customDesk.id).click()
+  await handle(`${customDesk.id}:pair-front`).click()
+  current = await items()
+  assert.equal(current.length, 2, '自定义直线桌扩展后保留两件原规格模块')
+  assert.equal(new Set(current.map(entry => entry.manualUnitId)).size, 1)
+  for (const entry of current) {
+    assert.equal(entry.manualUnitKind, 'pair')
+    assert.deepEqual([entry.furnitureTemplateId, entry.label, entry.w, entry.h, entry.heightMm],
+      [customDesk.furnitureTemplateId, customDesk.label, customDesk.w, customDesk.h, customDesk.heightMm])
+    assert.deepEqual(entry.moduleSnapshot, customDesk.moduleSnapshot)
+  }
+  await undo.click()
+  assert.equal((await items()).length, 1)
+  assert.deepEqual((await items())[0].moduleSnapshot, customDesk.moduleSnapshot)
+  await redo.click()
+  assert.deepEqual(await items(), current, '重做仍保持两件自定义桌和完整规格')
+
+  await reset([zone, furniture('RESIZED-PAIR', 'desk-l-pair-desk-only', 2400, 3600, 1400, 2800)])
+  await item('RESIZED-PAIR').click({ button: 'right' })
+  const pairSize = page.getByTestId('furniture-size-dialog')
+  await pairSize.getByLabel('深度 mm').fill('1600')
+  await pairSize.getByRole('button', { name: '应用尺寸', exact: true }).click()
+  await pairSize.waitFor({ state: 'hidden' })
+  const resizedPair = (await items())[0]
+  assert.deepEqual([resizedPair.w, resizedPair.h], [1400, 1600])
+  const fill = await item('RESIZED-PAIR').locator('.manual-furniture-glyph path').evaluate(path =>
+    [399, 401, 420].map(x => path.isPointInFill(new DOMPoint(x, 100))))
+  assert.deepEqual(fill, [true, false, false], '图例的通长侧翼收窄到 400 mm')
+  const placement = await page.evaluate(({ id, x, y }) => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const started = store.beginFurniturePlacement(id, 'cabinet-low', 250, 200, { wallMm: 0, gapMm: 0, aisleMm: 0 })
+    const blocked = store.placeFurnitureAt(x + 399 + 125, y + 200)
+    const accepted = store.placeFurnitureAt(x + 400 + 125, y + 200)
+    return { started, blocked, accepted }
+  }, { id: zone.id, x: resizedPair.x, y: resizedPair.y })
+  assert.equal(placement.started, true)
+  assert.match(placement.blocked, /占地重叠/, '柜体越过画出的侧翼边缘时拦截')
+  assert.equal(placement.accepted, null, '柜体贴着图例边缘时可以放置')
+  assert.equal((await items()).length, 2)
+  assert.equal((await items()).find(entry => entry.id !== resizedPair.id).x, resizedPair.x + 400)
+
   await reset([zone, furniture('LP', 'desk-l-pair-desk-only', 2400, 3600, 1400, 2800)])
   const lPairGlyph = item('LP').locator('.manual-furniture-glyph')
   assert.equal(await lPairGlyph.locator('path').count(), 1, '职员L型对桌使用拼合轮廓')

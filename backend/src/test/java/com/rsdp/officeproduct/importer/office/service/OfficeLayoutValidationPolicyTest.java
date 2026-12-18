@@ -199,6 +199,23 @@ class OfficeLayoutValidationPolicyTest {
         assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
     }
 
+    @Test void resizedVerticalLPairMatchesGuideAndAllowsOnlyTouchingCabinet() throws Exception {
+        ArrayNode objects = scene();
+        objects.remove(1);
+        ObjectNode desk = objects.addObject().put("id", "LP").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 1000).put("y", 1000).put("w", 1400).put("h", 1600)
+            .put("rotation", 0).put("wingWidthMm", 550).put("furnitureTemplateId", "desk-l-pair-desk-only");
+        ObjectNode cabinet = objects.addObject().put("id", "C").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 1400).put("y", 1100).put("w", 250).put("h", 200)
+            .put("rotation", 0).put("furnitureTemplateId", "cabinet-low");
+        var guide = RenderPreviewScene.furnitureShape(desk);
+        assertTrue(guide.contains(1399, 1100));
+        assertFalse(guide.contains(1401, 1100));
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        cabinet.put("x", 1399);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+    }
+
     @Test void mirroredLDeskConfirmationUsesTheSameInnerCornerAsTheFrontend() throws Exception {
         ArrayNode objects = scene();
         objects.remove(1);

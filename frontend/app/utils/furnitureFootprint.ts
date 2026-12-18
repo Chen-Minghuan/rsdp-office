@@ -3,6 +3,7 @@ import { furnitureById } from '~/utils/manualFurniture'
 import { rectOverlapsBlocker, rotatedFurnitureFootprint, type LayoutBlocker } from '~/utils/layoutConstraints'
 import { ringIntersectionArea } from './spatial/review'
 import { workstationSeatGeometry } from '~/utils/furniture3d/workstationSeating'
+import { lPairDeskGeometry } from './lPairDeskGeometry'
 import { yDeskGeometry } from './yDeskGeometry'
 
 export interface FootprintRect {
@@ -61,21 +62,7 @@ export function furnitureFootprintRings(item: FootprintSource, margin = 0): Poin
   const shape = L_DESK_KINDS.includes(kind) ? workstationSeatGeometry(item as FurnitureObject, kind) : null
   let blocks: Array<{ x: number, y: number, w: number, h: number }>
   if (isLPairDesk(item)) {
-    if (w > h) {
-      const wing = Math.min(item.wingWidthMm ?? 550, w / 4, h / 2)
-      const desktopDepth = Math.min(h * 0.48, 650)
-      blocks = wing > 0 && desktopDepth > 0 && desktopDepth < h
-        ? [{ x: 0, y: 0, w, h: desktopDepth },
-            { x: w / 2 - wing, y: desktopDepth, w: wing * 2, h: h - desktopDepth }]
-        : [{ x: 0, y: 0, w, h }]
-    } else {
-      const wing = Math.min(item.wingWidthMm ?? 550, w / 2, h / 4)
-      const desktopDepth = Math.min((h / 2) * 0.48, 650)
-      blocks = wing > 0 && desktopDepth > 0 && desktopDepth < h / 2
-        ? [{ x: 0, y: 0, w: wing, h },
-            { x: wing, y: h / 2 - desktopDepth, w: w - wing, h: desktopDepth * 2 }]
-        : [{ x: 0, y: 0, w, h }]
-    }
+    blocks = lPairDeskGeometry(w, h, item.wingWidthMm).blocks
   } else {
     blocks = shape && shape.wing > 0 && shape.desktopDepth > 0 && shape.desktopDepth < h
       ? [{ x: 0, y: 0, w, h: shape.desktopDepth },

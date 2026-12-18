@@ -299,6 +299,15 @@ assert.equal(manualPairPlacement[0].h, 1200)
 assert.equal(manualPairPlacement[0].y, 4000, '向下合并后保持原桌上边')
 assert.equal(manualPairPlacement[0].manualGroupId, undefined, '合并后的独立对桌不带组角标')
 assert.ok(manualFurnitureGrowthHandles(manualPairPlacement).some(entry => entry.kind === 'row-right'), '合并后的对桌可从左右扩展')
+const customPlaced = { ...desk('CUSTOM-PLACED', 'custom-raised-desk'), label: '900 mm 定制桌', y: 4600, heightMm: 900,
+  moduleSnapshot: { id: 'custom-raised-desk', name: '900 mm 定制桌', glyphTemplateId: 'desk-straight-desk-only', kind: 'desk', heightMm: 900, custom: true } }
+const customContact = attachManualFurniturePlacement([desk('STOCK')], customPlaced, ids)
+assert.equal(customContact.length, 2, '从目录将定制桌贴边到内置桌时，两张桌都保留')
+assert.equal(new Set(customContact.map(item => item.manualUnitId)).size, 1)
+assert.deepEqual(customContact.find(item => item.id === customPlaced.id).moduleSnapshot, customPlaced.moduleSnapshot)
+const raisedStock = { ...desk('RAISED'), heightMm: 900 }
+const raisedPair = grow([raisedStock], 'RAISED:pair-back').items
+assert.deepEqual(raisedPair.map(item => item.heightMm), [900, 900], '改过高度的内置桌也保留实例规格')
 const selectedSourcePlacement = attachManualFurniturePlacement([{ ...desk('SELECTED-SRC'), productId: 'P' }],
   { ...desk('SELECTED-NEW'), y: 4600 }, ids)
 assert.equal(selectedSourcePlacement.length, 2, '已选品直线桌贴边不合并，避免改变已绑定商品')

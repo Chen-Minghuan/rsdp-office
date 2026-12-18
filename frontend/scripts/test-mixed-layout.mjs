@@ -24,12 +24,16 @@ const spaceColorsUrl = await moduleUrl('../app/utils/spatial/spaceColors.ts')
 const spaceCategoriesUrl = await moduleUrl('../app/utils/spatial/spaceCategories.ts', { './spaceColors.ts': spaceColorsUrl, '../zoneTypes.ts': zoneTypes })
 const reviewUrl = await moduleUrl('../app/utils/spatial/review.ts', { '~/utils/spatial/geometry': geometryUrl, './obstacles': obstaclesUrl, './spaceCategories': spaceCategoriesUrl })
 const constraintsUrl = await moduleUrl('../app/utils/layoutConstraints.ts', { './spatial/review': reviewUrl })
-const workstationSeatingUrl = await moduleUrl('../app/utils/furniture3d/workstationSeating.ts', { '~/utils/manualFurniture': manualUrl })
+const lPairGeometryUrl = await moduleUrl('../app/utils/lPairDeskGeometry.ts')
+const workstationSeatingUrl = await moduleUrl('../app/utils/furniture3d/workstationSeating.ts', {
+  '~/utils/manualFurniture': manualUrl, '../lPairDeskGeometry': lPairGeometryUrl,
+})
 const footprintUrl = await moduleUrl('../app/utils/furnitureFootprint.ts', {
   '~/utils/manualFurniture': manualUrl,
   '~/utils/layoutConstraints': constraintsUrl,
   './spatial/review': reviewUrl,
   '~/utils/furniture3d/workstationSeating': workstationSeatingUrl,
+  './lPairDeskGeometry': lPairGeometryUrl,
   './yDeskGeometry': await moduleUrl('../app/utils/yDeskGeometry.ts'),
 })
 const regionsUrl = await moduleUrl('../app/utils/spatial/layoutRegions.ts', { 'polygon-clipping': new URL('../node_modules/polygon-clipping/dist/polygon-clipping.esm.js', import.meta.url).href, './review': reviewUrl })

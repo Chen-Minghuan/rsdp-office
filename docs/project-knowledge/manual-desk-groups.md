@@ -11,6 +11,7 @@
 
 ## 持久化字段
 
+- 对桌合并只在内置对桌能保留实例规格时执行。包含自定义模块快照、已选品或高度与内置对桌不同的桌件，贴边或扩展时保留各自实例，按两件对桌单元处理。
 - 组：`manualGroupId`；单元：`manualUnitId/manualUnitIndex/manualUnitKind`；件序：`manualPartIndex`。
 - 锚点：`manualParentId/manualParentAnchorId`；主续：`manualDeskRole`。
 - Y 链路：`manualChainOrder/manualFlowAngle/manualFlowStepMm`。

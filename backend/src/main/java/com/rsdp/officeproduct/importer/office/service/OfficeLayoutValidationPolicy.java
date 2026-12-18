@@ -295,34 +295,14 @@ public final class OfficeLayoutValidationPolicy {
         Rectangle2D.Double rect = rectangle(item);
         double angle = number(item, "rotation");
         if (isYDesk(item)) return yDeskFootprints(item, rect, angle);
-        if (isLPairDesk(item)) {
-            double rawWing = item.path("wingWidthMm").isNumber() ? item.path("wingWidthMm").asDouble() : 550;
+        if (LPairDeskGeometry.matches(item)) {
             boolean mirrorX = item.path("mirrorX").asBoolean(false);
-            if (rect.width > rect.height) {
-                double wing = Math.min(rawWing, Math.min(rect.width / 4, rect.height / 2));
-                double desktopDepth = Math.min(rect.height * 0.48, 650);
-                if (wing > 0 && desktopDepth > 0 && desktopDepth < rect.height) {
-                    boolean mirrorY = item.path("mirrorY").asBoolean(false);
-                    double barY = mirrorY ? rect.height - desktopDepth : 0;
-                    double stemY = mirrorY ? 0 : desktopDepth;
-                    return List.of(
-                        rotatedBlock(rect, angle, 0, barY, rect.width, desktopDepth, margin),
-                        rotatedBlock(rect, angle, rect.width / 2 - wing, stemY, wing * 2, rect.height - desktopDepth, margin));
-                }
-                return List.of(rotatedBlock(rect, angle, 0, 0, rect.width, rect.height, margin));
-            }
-            double wing = Math.min(rawWing, Math.min(rect.width / 2, rect.height / 4));
-            double half = rect.height / 2;
-            double desktopDepth = Math.min(half * 0.48, 650);
-            if (wing > 0 && desktopDepth > 0 && desktopDepth < half) {
-                double barX = mirrorX ? rect.width - wing : 0;
-                double armX = mirrorX ? 0 : wing;
-                double armY = half - desktopDepth;
-                return List.of(
-                    rotatedBlock(rect, angle, barX, 0, wing, rect.height, margin),
-                    rotatedBlock(rect, angle, armX, armY, rect.width - wing, desktopDepth * 2, margin));
-            }
-            return List.of(rotatedBlock(rect, angle, 0, 0, rect.width, rect.height, margin));
+            boolean mirrorY = item.path("mirrorY").asBoolean(false);
+            return LPairDeskGeometry.blocks(item, rect.width, rect.height).stream().map(block -> {
+                double x = mirrorX ? rect.width - block.x - block.width : block.x;
+                double y = mirrorY ? rect.height - block.y - block.height : block.y;
+                return rotatedBlock(rect, angle, x, y, block.width, block.height, margin);
+            }).toList();
         }
         boolean lDesk = L_DESK_KINDS.contains(furnitureKind(item));
         double wing = Math.min(item.path("wingWidthMm").isNumber() ? item.path("wingWidthMm").asDouble() : 550,
@@ -356,12 +336,6 @@ public final class OfficeLayoutValidationPolicy {
 
     private static boolean isYDesk(JsonNode item) {
         return "y-desk".equals(furnitureKind(item));
-    }
-
-    private static boolean isLPairDesk(JsonNode item) {
-        String templateId = item.path("moduleSnapshot").path("glyphTemplateId").asText(item.path("furnitureTemplateId").asText(""));
-        if (templateId.endsWith(DESK_ONLY_SUFFIX)) templateId = templateId.substring(0, templateId.length() - DESK_ONLY_SUFFIX.length());
-        return "desk-l-pair".equals(templateId);
     }
 
     private static boolean isFourDesk(JsonNode item) {

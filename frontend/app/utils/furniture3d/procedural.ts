@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { yDeskGeometry } from '../yDeskGeometry'
+import { lPairDeskGeometry } from '../lPairDeskGeometry'
 
 /**
  * 类别默认示意模型（RENDER-004 P2）：按家具类别用参数化几何体拼装的轻量模型，
@@ -36,6 +37,8 @@ export interface ProceduralFurnitureParams {
   seed?: number
   /** 目录 L 型桌的真实线稿轮廓参数；缺省保留通用左翼模型。 */
   referenceL?: { wing: number; desktopDepth: number }
+  /** L 型对桌实例保存的侧翼宽度。 */
+  wingWidthMm?: number
 }
 
 /** 由稳定实例 ID 生成配色种子。 */
@@ -430,18 +433,10 @@ function buildLPairDesk(p: ProceduralFurnitureParams): THREE.Group {
   const g = new THREE.Group()
   const top = Math.min(p.heightMm, 760)
   const wood = tint(COLORS.wood, p.seed)
-  if (p.w > p.d) {
-    const wing = Math.min(p.referenceL?.wing ?? 550, p.w / 4, p.d / 2)
-    const desktopDepth = Math.min(p.d * 0.48, 650)
-    deskSlab(g, p.w, desktopDepth, top, wood, 0, p.d / 2 - desktopDepth / 2)
-    deskSlab(g, wing * 2, p.d - desktopDepth, top, wood, 0, -(desktopDepth / 2))
-    return g
+  for (const block of lPairDeskGeometry(p.w, p.d, p.wingWidthMm ?? p.referenceL?.wing).blocks) {
+    const centerX = block.x + block.w / 2 - p.w / 2
+    deskSlab(g, block.w, block.h, top, wood, p.mirrorX ? -centerX : centerX, p.d / 2 - block.y - block.h / 2)
   }
-  const wing = Math.min(p.referenceL?.wing ?? 550, p.w / 2, p.d / 4)
-  const desktopDepth = Math.min((p.d / 2) * 0.48, 650)
-  const mirrorX = !!p.mirrorX
-  deskSlab(g, wing, p.d, top, wood, (mirrorX ? 1 : -1) * (p.w / 2 - wing / 2), 0)
-  deskSlab(g, p.w - wing, desktopDepth * 2, top, wood, (mirrorX ? -1 : 1) * (wing / 2), 0)
   return g
 }
 

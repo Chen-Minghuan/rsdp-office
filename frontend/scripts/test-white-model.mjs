@@ -14,7 +14,9 @@ const obstacles = await moduleUrl('../app/utils/spatial/obstacles.ts', { '~/util
 const manualLayoutGeometry = await moduleUrl('../app/utils/manualLayoutGeometry.ts')
 const meetingCatalog = await moduleUrl('../app/utils/meetingFurnitureCatalog.ts')
 const manualFurniture = await moduleUrl('../app/utils/manualFurniture.ts', { '~/utils/manualLayoutGeometry': manualLayoutGeometry, './meetingFurnitureCatalog': meetingCatalog })
-const workstationSeating = await moduleUrl('../app/utils/furniture3d/workstationSeating.ts', { '~/utils/manualFurniture': manualFurniture })
+const workstationSeating = await moduleUrl('../app/utils/furniture3d/workstationSeating.ts', {
+  '~/utils/manualFurniture': manualFurniture, '../lPairDeskGeometry': await moduleUrl('../app/utils/lPairDeskGeometry.ts'),
+})
 const zoneTypes = await moduleUrl('../app/utils/zoneTypes.ts')
 const spaceColors = await moduleUrl('../app/utils/spatial/spaceColors.ts')
 const spaceCategories = await moduleUrl('../app/utils/spatial/spaceCategories.ts', { './spaceColors.ts': spaceColors, '../zoneTypes.ts': zoneTypes })

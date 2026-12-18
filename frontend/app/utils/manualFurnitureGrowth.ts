@@ -255,8 +255,8 @@ export function manualFurnitureGrowthHandles(items: FurnitureObject[]): ManualGr
     if (['straight', 'l'].includes(kind) && (!pair || kind === 'l')) for (const member of pair ? ordered : [primary]) {
       for (const anchorId of ['pair-back', 'pair-front'] as const) {
         const direction = anchorId === 'pair-back' ? -1 : 1
-        if (supportedKind(member) === 'straight') {
-          const merged = straightPairMerge(member, direction)
+        const merged = supportedKind(member) === 'straight' ? straightPairMerge(member, direction) : null
+        if (merged) {
           if (!items.every(item => item.id === member.id || !furnitureIntersects(merged, item))) continue
           handles.push(handle(member, anchorId, anchorId, 'single', localPoint(member, 0, direction * member.h / 2)))
           continue
@@ -361,8 +361,8 @@ export function planManualFurnitureGrowth(
 
   if (current.kind === 'pair-back' || current.kind === 'pair-front') {
     const direction = current.kind === 'pair-back' ? -1 : 1
-    if (supportedKind(source) === 'straight') {
-      const merged = straightPairMerge(source, direction)
+    const merged = supportedKind(source) === 'straight' ? straightPairMerge(source, direction) : null
+    if (merged) {
       const standalone = !source.manualGroupId && !source.manualUnitId && !source.manualParentId
       patch(standalone
         ? {

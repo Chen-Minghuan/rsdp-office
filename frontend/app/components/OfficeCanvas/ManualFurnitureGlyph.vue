@@ -6,6 +6,7 @@ import { workstationSeatGeometry } from '~/utils/furniture3d/workstationSeating'
 import { meetingFurnitureLinework } from '~/utils/meetingFurnitureLinework'
 import { meetingRingLinework } from '~/utils/meetingRingTable'
 import { tableFurnitureLinework } from '~/utils/tableFurnitureLinework'
+import { lPairDeskGeometry } from '~/utils/lPairDeskGeometry'
 import { yDeskGeometry } from '~/utils/yDeskGeometry'
 
 const props = defineProps<{ item: ManualFurnitureItem; selected?: boolean; productSelected?: boolean; highlightColor?: string; invalid?: boolean; strokeScale?: number; showSeat?: boolean }>()
@@ -53,15 +54,13 @@ const yDeskPath = computed(() => {
 })
 const centerCabinetHidden = computed(() => deskTemplateId.value === 'desk-four-hidden')
 const lPairDesk = computed(() => deskTemplateId.value === 'desk-l-pair')
-const lPairHorizontal = computed(() => w.value > d.value)
+const lPairGeometry = computed(() => lPairDeskGeometry(w.value, d.value, props.item.wingWidthMm))
+const lPairHorizontal = computed(() => lPairGeometry.value.horizontal)
 const lPairHalf = computed(() => d.value / 2)
-const lPairWing = computed(() => lPairHorizontal.value
-  ? Math.min(props.item.wingWidthMm ?? 550, w.value / 4, d.value / 2)
-  : Math.min(props.item.wingWidthMm ?? 550, w.value / 2, lPairHalf.value))
-const lPairDesktopDepth = computed(() => lPairHorizontal.value
-  ? Math.min(d.value * 0.48, 650)
-  : Math.min(lPairHalf.value * 0.48, 650))
+const lPairWing = computed(() => lPairGeometry.value.wing)
+const lPairDesktopDepth = computed(() => lPairGeometry.value.desktopDepth)
 const lPairPath = computed(() => {
+  if (lPairGeometry.value.blocks.length === 1) return `M 0 0 H ${w.value} V ${d.value} H 0 Z`
   const arm = lPairDesktopDepth.value, wing = lPairWing.value
   if (lPairHorizontal.value) {
     const halfWidth = w.value / 2

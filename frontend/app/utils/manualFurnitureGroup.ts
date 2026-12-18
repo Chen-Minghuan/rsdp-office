@@ -187,9 +187,14 @@ export function continuationPairTemplate(source: FurnitureObject) {
   return furnitureById.get(seatless ? 'desk-pair-desk-only' : 'desk-pair') || furnitureById.get('desk-pair')!
 }
 
+function canRepresentDeskAsPair(item: FurnitureObject, pairHeight?: number) {
+  return !item.moduleSnapshot && !hasBoundProduct(item) && (item.heightMm == null || item.heightMm === pairHeight)
+}
+
 /** 直线桌上下对桌直接合并为一张 2 人位对桌模块（宽不变、进深加倍）。 */
-export function straightPairMerge(source: FurnitureObject, direction: -1 | 1): FurnitureObject {
+export function straightPairMerge(source: FurnitureObject, direction: -1 | 1): FurnitureObject | null {
   const template = continuationPairTemplate(source)
+  if (!canRepresentDeskAsPair(source, template.heightMm)) return null
   const w = source.w, h = source.h * 2
   const cx = source.x + source.w / 2, cy = source.y + source.h / 2
   const radians = source.rotation * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians)
@@ -227,7 +232,9 @@ function ringSetIntersectionArea(first: Array<Array<[number, number]>>, second: 
 export function lPairMergeFromDesks(source: FurnitureObject, other: FurnitureObject): FurnitureObject | null {
   const family = deskFamilyId(source)
   if (family !== 'desk-l') return null
-  if (deskFamilyId(other) !== family || hasBoundProduct(source) || hasBoundProduct(other)) return null
+  if (deskFamilyId(other) !== family) return null
+  const template = lPairTemplate(source)
+  if (!canRepresentDeskAsPair(source, template.heightMm) || !canRepresentDeskAsPair(other, template.heightMm)) return null
   if (source.manualUnitKind === 'pair' || other.manualUnitKind === 'pair') return null
   if (Math.abs(source.w - other.w) > 0.01 || Math.abs(source.h - other.h) > 0.01) return null
   if (Math.abs((source.wingWidthMm ?? 550) - (other.wingWidthMm ?? 550)) > 0.01) return null
@@ -235,7 +242,6 @@ export function lPairMergeFromDesks(source: FurnitureObject, other: FurnitureObj
   const sourceRings = furnitureFootprintRings(source), otherRings = furnitureFootprintRings(other)
   const sourceArea = ringSetArea(sourceRings), otherArea = ringSetArea(otherRings)
   if (sourceArea <= 0 || otherArea <= 0) return null
-  const template = lPairTemplate(source)
   const centerX = (source.x + source.w / 2 + other.x + other.w / 2) / 2
   const centerY = (source.y + source.h / 2 + other.y + other.h / 2) / 2
   const rotations = [...new Set([normalizedAngle(source.rotation), normalizedAngle(source.rotation + 180)])]
@@ -272,7 +278,7 @@ export function lPairMergeFromDesks(source: FurnitureObject, other: FurnitureObj
 
 function straightPairDirection(source: FurnitureObject, candidate: FurnitureObject): -1 | 1 | null {
   if (deskFamilyId(source) !== 'desk-straight' || deskFamilyId(candidate) !== 'desk-straight') return null
-  if (hasBoundProduct(source) || hasBoundProduct(candidate)) return null
+  if (!canRepresentDeskAsPair(candidate, continuationPairTemplate(source).heightMm)) return null
   if (Math.abs(source.w - candidate.w) > 0.01 || Math.abs(source.h - candidate.h) > 0.01) return null
   if (Math.abs(((((source.rotation - candidate.rotation) % 180) + 180) % 180)) > 0.01) return null
   if (source.mirrorX || source.mirrorY || candidate.mirrorX || candidate.mirrorY) return null

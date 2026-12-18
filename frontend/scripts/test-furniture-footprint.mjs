@@ -119,6 +119,11 @@ const lPairSeats = workstationSeatGeometries({ w: 1400, h: 2800, furnitureTempla
 assert.equal(lPairSeats.length, 2, 'L 型对桌配 2 把椅')
 assert.deepEqual(lPairSeats.map(seat => seat.cy), [375, 2425], 'L 型对桌上下两把椅分别落在右上/右下缺口')
 assert.deepEqual(lPairSeats.map(seat => seat.mirrorY), [true, false], 'L 型对桌上下椅朝向相反')
+const resizedLPair = { ...lPairDesk, h: 1600 }
+const edgeCabinet = { ...chair, furnitureTemplateId: 'cabinet-low', x: 400, y: 100, w: 250, h: 200 }
+assert.equal(footprintsOverlap(resizedLPair, edgeCabinet), false, '改尺寸后允许柜体贴 400 mm 侧翼边缘')
+assert.equal(footprintsOverlap(resizedLPair, { ...edgeCabinet, x: 399 }), true, '改尺寸后拒绝柜体进入 1 mm')
+assert.deepEqual(workstationSeatGeometries(resizedLPair, 'pair-desk').map(seat => seat.wing), [400, 400])
 const lPairRowDesk = { ...lPairDesk, w: 2800, h: 1400 }
 const lPairRowRings = furnitureFootprintRings(lPairRowDesk)
 assert.equal(lPairRowRings.length, 2, '横向 L 型对桌按顶部通长 + 中央翼板两块判定')
