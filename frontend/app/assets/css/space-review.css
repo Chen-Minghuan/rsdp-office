@@ -106,11 +106,11 @@
 .review-room-actions { display:flex; gap:8px; padding:12px 10px; border-top:1px solid var(--color-line); flex:none; overflow:visible; }
 .review-room-actions>button { flex:1; padding:9px 6px; border-radius:8px; background:var(--color-accent); color:#fff; font-size:11px; white-space:nowrap; }
 .review-room-actions>button:disabled, .review-room-actions>button[aria-disabled="true"] { cursor:not-allowed; background:#e9e6df; color:#b2b1a4; }
-.review-room-actions>button.enter-product-canvas-button { position:relative; display:flex; align-items:center; justify-content:center; width:100%; height:36px; padding:0 46px; border-radius:999px !important; background:var(--color-accent-tint); color:#262626; font-size:13px; font-weight:600; transition:background .15s; }
-.review-room-actions>button.enter-product-canvas-button:hover:not(:disabled) { background:var(--color-accent-line); }
-.review-room-actions>button.enter-product-canvas-button:disabled { background:#efedf2; color:#a7a5ad; cursor:not-allowed; }
+button.enter-product-canvas-button { position:relative; display:flex; align-items:center; justify-content:center; width:100%; height:36px; padding:0 46px; border-radius:999px !important; background:var(--color-accent-tint); color:#262626; font-size:13px; font-weight:600; transition:background .15s; }
+button.enter-product-canvas-button:hover:not(:disabled) { background:var(--color-accent-line); }
+button.enter-product-canvas-button:disabled { background:#efedf2; color:#a7a5ad; cursor:not-allowed; }
 .enter-product-canvas-arrow { position:absolute; right:0; top:50%; transform:translateY(-50%); width:44px; height:44px; border-radius:50% !important; display:grid; place-items:center; background:var(--color-accent); color:#fff; flex:none; }
-.review-room-actions>button.enter-product-canvas-button:disabled .enter-product-canvas-arrow { background:#c9c4d1; }
+button.enter-product-canvas-button:disabled .enter-product-canvas-arrow { background:#c9c4d1; }
 .review-badge { padding:3px 6px; border-radius:4px; white-space:nowrap; font-size:10px; line-height:1.2; }
 .review-confirm-button { position:absolute; right:8px; top:calc(50% - 24px); width:22px; height:22px; display:grid; place-items:center; border:1px solid #d8e3d4; border-radius:7px; color:#4c7a63; background:#fff; opacity:0; transition:opacity .15s, color .15s, background .15s, border-color .15s; box-shadow:0 1px 4px rgba(80,80,60,.14); cursor:pointer; }
 .review-room-item:hover .review-confirm-button, .review-room-item:focus-within .review-confirm-button, .review-confirm-button:disabled { opacity:1; }
