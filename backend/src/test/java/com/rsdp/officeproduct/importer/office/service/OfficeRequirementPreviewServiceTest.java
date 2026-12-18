@@ -103,6 +103,64 @@ class OfficeRequirementPreviewServiceTest {
     }
 
     @Test
+    void preservesManuallyRevisedBudgetWhenDecisionCardBudgetWasOnlyPrefilled() {
+        project.setCustomerRequirements("1. 家具采购预算为6万元");
+        project.setDecisionAnswers("""
+            {"budget":{"value":{"tier":"CUSTOM","customWan":4},"source":"ai"}}
+            """);
+
+        assertEquals("1. 家具采购预算为6万元\n2. 会议室须配白板",
+            analyzePoints("会议室须配白板"));
+    }
+
+    @Test
+    void keepsIndependentComplianceAndWiringRequirementsFromSameClauses() {
+        project.setCustomerRequirements("1. 会议室配长桌");
+        project.setDecisionAnswers("""
+            {
+              "layout":{"value":{"pattern":"COMPACT_120","targetSeats":"120"},"source":"confirmed"},
+              "redlines":{"value":{"noLacquer":true},"source":"confirmed"}
+            }
+            """);
+
+        assertEquals("""
+            1. 会议室配长桌
+            2. 开放办公区采用1.2m紧凑型对坐排布，目标至少120个工位
+            3. 项目合规与限制要求：禁用油漆工艺，需环保快入驻
+            4. 办公椅须通过 BIFMA 检测
+            5. 工位旁须预留双网口""",
+            analyzePoints("禁用油漆，办公椅须通过 BIFMA 检测", "开放办公区需要120个工位；工位旁须预留双网口"));
+    }
+
+    @Test
+    void ignoresConflictingGroupedBudgetWithoutLeavingAnAmountFragment() {
+        project.setDecisionAnswers("""
+            {"budget":{"value":{"tier":"CUSTOM","customWan":5},"source":"confirmed"}}
+            """);
+
+        assertEquals("1. 家具采购预算为5万元\n2. 会议室须配白板",
+            analyzePoints("采购预算40,000元，会议室须配白板"));
+    }
+
+    @Test
+    void preservesAndDeduplicatesGroupedAmountsWithoutAConfirmedBudget() {
+        project.setCustomerRequirements("1. 会议室须配白板");
+
+        String first = analyzePoints("采购预算40,000元", "安装预算10，000.50元");
+        assertEquals("1. 会议室须配白板\n2. 采购预算40,000元\n3. 安装预算10，000.50元", first);
+
+        project.setCustomerRequirements(first);
+        assertEquals(first, analyzePoints("采购预算40,000元", "采购预算40000元", "安装预算10,000.50元"));
+    }
+
+    private String analyzePoints(String... points) {
+        MockMultipartFile file = new MockMultipartFile("files", "需求.docx", "application/octet-stream", new byte[]{1});
+        when(attachmentService.extractForPreview(file)).thenReturn("需求附件");
+        when(summaryClient.summarize("需求附件")).thenReturn(List.of(points));
+        return service.analyze(PROJECT_ID, List.of(file), List.of()).getConclusion();
+    }
+
+    @Test
     void rejectsEmptySourceAndFailedAttachments() {
         BusinessException empty = assertThrows(BusinessException.class,
             () -> service.analyze(PROJECT_ID, List.of(), List.of()));

@@ -63,6 +63,8 @@ Viewport（平移、缩放）独立于上述物理几何
 
 2026-12-17 项目需求决策卡写入要求项目 EDIT。保存携带打开答题卡时的 `requirementsRevision`，服务端锁定项目后核验修订，并在同一条 SQL 更新答案 JSON、需求正文及修订。无变化时直接返回当前修订。用户改选的答案用于更新可以明确匹配的需求要点，AI 预填保留来源且优先保留用户已确认的值。详见 [WORKSPACE-011](tasks/WORKSPACE-011-requirements-decision-card.md#2026-12-17-pr-112-合并修复)。
 
+2026-12-18 需求附件 AI 解析预览读取当前已保存的需求正文。只有来源为 `confirmed` 的决策卡答案可覆盖明确对应的要点。独立的附件条件去重后追加，金额中的千位分隔符保留在预览文案中。预览仅返回结论，由用户确认保存。
+
 项目工作台用 `GET /api/v1/office/projects?includeBudget=false` 加载项目、楼层和成员，再用 `GET /api/v1/office/projects/budgets` 异步读取以项目 ID 为键的预算。两个接口独立核验当前账号的项目可见范围。预算按可见项目楼层的购物车规格批量取得定价规则，经销区项目按各自系数和出厂价计算单价，按数量汇总并保留 `COMPLETE`、`PENDING_PRICING`、`UNAVAILABLE` 三种状态。`GET /api/v1/office/projects` 默认继续随项目返回预算。报价按选中规格批量读取展示资料，供应商出厂价仍使用原 RSKU 授权。商品库页面用 `GET /api/v1/products/page` 读取服务器过滤后的当前页，页面和预算的可见范围都由 Office 会话决定，RSDP 再按目录账号的上限判定。楼层页面等待画布、购物车和必要的空间模板恢复，设计用商品目录在后台加载。目录响应按当前账号、楼层和请求实例核对，清单参考金额等待目录就绪。后端目录的 30 秒缓存合并同范围的并发冷刷新。见 [PERF-001](tasks/PERF-001-office-read-performance.md)、[PERF-002](tasks/PERF-002-batch-prices-catalog-pagination.md) 和 [PERF-004](tasks/PERF-004-canvas-catalog-loading.md)。
 
 2026-10-29 项目成员（PROJECT-004）：`office_project_member(project_id, user_id, role)` 记录项目成员——每项目恰好一位 `LEADER`（服务层保证至少一位、`role='LEADER'` 偏唯一索引保证至多一位）、零至多位 `COLLABORATOR`（不与负责人重合、不重复、须为有效在用用户）；创建项目单事务写入项目/楼层/成员，成员替换在事务内完成。当前成员增删和授权以 [TENANT-006](tasks/TENANT-006-project-members-and-sales.md) 为准。访问控制集中在 `OfficeProjectAccessService`（楼层→项目→成员解析），仅在 `rsdp.auth.enabled=true` 时强制：非成员访问项目数据返回 `Result.code=403`（`AccessDeniedException`）；关闭时保持开发行为。项目接口：`GET/PUT /api/v1/office/projects/{projectId}/members`、`GET /api/v1/office/users/assignable`（按用户名/显示名模糊搜索在用用户，≤20 条）。画布/选品/消息等既有楼层接口已接入 `requireFloorAccess`；图纸识别、效果图、模板接口的鉴权收口与旧项目成员补录留待后续。见 [PROJECT-004](tasks/PROJECT-004-project-members.md)。

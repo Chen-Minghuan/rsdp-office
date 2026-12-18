@@ -8,7 +8,6 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -24,22 +23,22 @@ final class DecisionRequirementTextComposer {
     private static final Pattern POINT_NUMBER_PREFIX = Pattern.compile("^\\h*\\d{1,6}\\h*(?:[、)）]\\h*|\\.\\h+)");
     private static final String POINT_START = "(?m)(?:^|(?<=[。！？!?；;，]))\\h*(?:\\d{1,6}\\h*(?:[、)）]\\h*|\\.\\h+))?";
     private static final String POINT_END = "(?=\\h*(?:[。！？!?；;，]|且|并且|$))";
-    private static final String AMOUNT = "(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?";
+    private static final String AMOUNT = "(?:\\d{1,3}(?:[,，]\\d{3})+|\\d+)(?:\\.\\d+)?";
     private static final Map<String, String> SIMPLE_POINTS = Map.of(
         "delivery", "(?:项目)?(?:交期|交付(?:工期|周期|时间)|工期|交货(?:周期|时间)?|供货周期)"
-            + "\\h*(?:为|[:：])?\\h*(?:小于|少于|不超过|≤|<|大于|超过|≥|>)?\\h*"
+            + "\\h*(?:为|[:：]|(?:需要|需|应|须)?在)?\\h*(?:小于|少于|不超过|≤|<|大于|超过|≥|>)?\\h*"
             + "\\d+(?:\\h*[~～至到-]\\h*\\d+)?\\h*天(?:以内|之内|以上|内)?",
-        "budget", "(?:家具)?(?:采购)?预算\\h*(?:为|[:：])?\\h*(?:不超过|≤)?\\h*" + AMOUNT
+        "budget", "(?:家具)?(?:采购)?预算\\h*(?:为|[:：]|控制在)?\\h*(?:不超过|≤)?\\h*" + AMOUNT
             + "(?:\\h*[~～至到-]\\h*" + AMOUNT + ")?\\h*(?:万元|元/㎡|元/平方米|元)(?:以内|以上)?"
     );
-    private static final Map<String, Pattern> TOPIC_PATTERNS = Map.of(
-        "delivery", Pattern.compile("(?i)交期|交付|工期|交货|供货周期|到货周期|到货时间"),
-        "quality", Pattern.compile("(?i)品质|质量要求|质量标准|质量等级|档次|家具等级|板材等级|环保等级|[SAB]\\s*级"),
-        "budget", Pattern.compile("预算|总价|采购金额|投入|万元|元/㎡|元/平方米|元每平|元/平方米"),
-        "layout", Pattern.compile("(?i)布局|排布|排桌|工位|对坐|Y\\s*型|主管岛|屏风|侧柜|桌型"),
-        "style", Pattern.compile("风格|调性|极简|简约|现代|商务|政企|轻奢|高端|旗舰|人文|创意|科技"),
-        "redlines", Pattern.compile("(?i)招投标|投标|合规|红线|限制要求|特殊限制|禁用油漆|油漆|免漆|环保快入驻|货梯|门洞|拆装|货源|私有库|公海|阻燃|十环|BIFMA|EN1335|资质")
-    );
+    private static final String GROUPED_NUMBER_SEPARATOR = "(?<=\\d)[,，](?=\\d{3}(?!\\d))";
+    private static final Pattern THOUSANDS_SEPARATOR = Pattern.compile(GROUPED_NUMBER_SEPARATOR);
+    private static final Pattern CLAUSE_SEPARATOR = Pattern.compile("[；;。！？!?]|(?!" + GROUPED_NUMBER_SEPARATOR + ")[,，]");
+    private static final Pattern OVERALL_STYLE = Pattern.compile("(?:项目)?整体(?:风格|调性)(?:为|[:：])?"
+        + "(?:现代极简(?:/科技互联网风)?|稳重商务(?:/金融政企风)?|温暖人文(?:/创意设计风)?|轻奢高端(?:/总部旗舰风)?)");
+    private static final Pattern OPEN_OFFICE_SEAT_TARGET = Pattern.compile(
+        "(?:开放办公区(?:需要|需|要求|计划|配置|设置|目标至少|至少)?|目标至少)\\d+个?工位");
+    private static final Pattern NO_LACQUER = Pattern.compile("(?:家具)?(?:禁用|禁止使用|不得使用)油漆(?:工艺)?");
     private static final Map<String, String> ROOM_SHORT = Map.of(
         "reception", "前台", "executive", "总裁办公室", "boardroom", "大会议室",
         "meeting_s", "小会议室", "open_office", "开放办公区", "pantry", "茶水休闲区"
@@ -70,24 +69,35 @@ final class DecisionRequirementTextComposer {
         return text;
     }
 
-    /** AI 解析保存时与已有需求合并：决策卡题目以决策卡为准，其余 AI 要点去重后追加。 */
+    /** 仅用人工确认的答案更新正文，附件中独立的要求去重后追加。 */
     static String combineWithDecisionAnswers(String existingText, String aiConclusion, Map<String, OfficeDecisionAnswerDto> answers) {
         String base = normalizeNumbering(existingText);
         String conclusion = normalizeNumbering(aiConclusion);
-        Map<String, String> decisionPoints = generate(answers);
+        Map<String, OfficeDecisionAnswerDto> confirmed = new LinkedHashMap<>();
+        if (answers != null) answers.forEach((category, answer) -> {
+            if (answer != null && "confirmed".equals(answer.getSource()) && answer.getValue() != null) {
+                confirmed.put(category, answer);
+            }
+        });
+        Map<String, String> decisionPoints = generate(confirmed);
         if (base.isBlank() && decisionPoints.isEmpty()) return conclusion;
-        String text = decisionPoints.isEmpty() ? base : merge(base, answers, answers);
+        String text = decisionPoints.isEmpty() ? base : merge(base, confirmed, confirmed);
         Set<String> existingKeys = pointKeys(text);
-        Set<String> coveredCategories = new LinkedHashSet<>(decisionPoints.keySet());
+        Set<String> coveredClauses = new HashSet<>();
+        decisionPoints.forEach((category, point) -> {
+            String details = "redlines".equals(category)
+                ? point.replaceFirst("^项目合规与限制要求：", "").replace('、', '，') : point;
+            for (String clause : CLAUSE_SEPARATOR.split(details)) coveredClauses.add(normalizePoint(clause));
+        });
+        List<Pattern> coveredValues = coveredValuePatterns(confirmed, decisionPoints);
         for (String line : conclusion.split("\\r?\\n")) {
             String point = POINT_NUMBER_PREFIX.matcher(line.trim()).replaceFirst("").trim();
-            if (point.isEmpty()) continue;
-            String candidate = keepUncoveredClauses(point, coveredCategories);
-            if (candidate == null || candidate.isEmpty()) continue;
+            // A repeated model result may already be present in its original wording.
+            if (point.isEmpty() || existingKeys.contains(normalizePoint(point))) continue;
+            String candidate = keepUncoveredClauses(point, coveredClauses, coveredValues);
             String key = normalizePoint(candidate);
-            if (key.isEmpty() || existingKeys.contains(key)) continue;
+            if (key.isEmpty() || !existingKeys.add(key)) continue;
             text = appendPoint(text, candidate);
-            existingKeys.add(key);
         }
         return text;
     }
@@ -126,24 +136,41 @@ final class DecisionRequirementTextComposer {
         return result;
     }
 
-    private static String keepUncoveredClauses(String point, Set<String> coveredCategories) {
-        List<String> kept = new ArrayList<>();
-        for (String clause : point.split("[，,；;]")) {
-            String trimmed = clause.trim();
-            if (trimmed.isEmpty()) continue;
-            Set<String> matched = matchedCategories(trimmed);
-            boolean covered = !matched.isEmpty() && coveredCategories.containsAll(matched);
-            if (!covered) kept.add(trimmed);
+    private static List<Pattern> coveredValuePatterns(Map<String, OfficeDecisionAnswerDto> confirmed,
+                                                      Map<String, String> decisionPoints) {
+        List<Pattern> patterns = new ArrayList<>();
+        for (String category : SIMPLE_POINTS.keySet()) {
+            if (decisionPoints.containsKey(category) && !"UNKNOWN".equals(confirmed.get(category).getValue().get("tier"))) {
+                patterns.add(Pattern.compile(SIMPLE_POINTS.get(category)));
+            }
         }
-        return kept.isEmpty() ? null : String.join("，", kept);
+        if (decisionPoints.containsKey("style") && !"UNKNOWN".equals(confirmed.get("style").getValue().get("tone"))) {
+            patterns.add(OVERALL_STYLE);
+        }
+        var layout = confirmed.get("layout");
+        if (layout != null && "COMPACT_120".equals(layout.getValue().get("pattern"))
+            && layout.getValue().get("targetSeats") != null) {
+            patterns.add(OPEN_OFFICE_SEAT_TARGET);
+        }
+        var redlines = confirmed.get("redlines");
+        if (redlines != null && Boolean.TRUE.equals(redlines.getValue().get("noLacquer"))) {
+            patterns.add(NO_LACQUER);
+        }
+        return patterns;
     }
 
-    private static Set<String> matchedCategories(String text) {
-        Set<String> matched = new LinkedHashSet<>();
-        for (Map.Entry<String, Pattern> entry : TOPIC_PATTERNS.entrySet()) {
-            if (entry.getValue().matcher(text).find()) matched.add(entry.getKey());
+    private static String keepUncoveredClauses(String point, Set<String> coveredClauses, List<Pattern> coveredValues) {
+        List<String> kept = new ArrayList<>();
+        boolean removed = false;
+        for (String clause : CLAUSE_SEPARATOR.split(point)) {
+            String key = normalizePoint(clause);
+            if (coveredClauses.contains(key) || coveredValues.stream().anyMatch(pattern -> pattern.matcher(key).matches())) {
+                removed = true;
+            } else if (!key.isEmpty()) {
+                kept.add(clause.trim());
+            }
         }
-        return matched;
+        return removed ? String.join("，", kept) : point;
     }
 
     private static Set<String> pointKeys(String text) {
@@ -156,8 +183,8 @@ final class DecisionRequirementTextComposer {
     }
 
     private static String normalizePoint(String point) {
-        String stripped = POINT_NUMBER_PREFIX.matcher(point).replaceFirst("");
-        return stripped.replaceAll("\\s+", "").replaceAll("[。；;，,：:]+$", "");
+        String stripped = POINT_NUMBER_PREFIX.matcher(point.trim()).replaceFirst("").replaceAll("\\s+", "");
+        return THOUSANDS_SEPARATOR.matcher(stripped).replaceAll("").replaceAll("[。；;，,：:！？!?]+$", "");
     }
 
     private static String appendPoint(String text, String point) {
