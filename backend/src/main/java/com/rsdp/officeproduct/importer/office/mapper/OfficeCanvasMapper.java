@@ -27,16 +27,21 @@ public interface OfficeCanvasMapper extends BaseMapper<OfficeCanvas> {
         """)
     String selectLastSavedZone(@Param("floorId") String floorId, @Param("zoneId") String zoneId);
 
-    record HistoricalSelection(String id, String zoneId, String variantId, String lineId) {}
+    record HistoricalSelection(String id, String zoneId, String variantId) {}
 
-    /** Undo may restore a selection previously saved for the same furniture in the same room. */
+    /** 购物车行拆分后 ID 会变，历史选品仍用楼层、家具、空间和规格识别。 */
     @Select("""
-        SELECT binding->>'id' AS id, binding->>'zoneId' AS zone_id, binding->>'productId' AS variant_id,
-               binding->'productSelection'->>'cartLineId' AS line_id
+        SELECT binding->>'id' AS id, binding->>'zoneId' AS zone_id, binding->>'productId' AS variant_id
         FROM jsonb_array_elements(CAST(#{bindings} AS jsonb)) binding
         WHERE EXISTS (
             SELECT 1 FROM office_canvas c
             WHERE c.project_id = #{floorId} AND c.objects_json @> jsonb_build_array(binding)
+              AND EXISTS (
+                SELECT 1 FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(c.objects_json) = 'array' THEN c.objects_json ELSE '[]'::jsonb END
+                ) item
+                WHERE item @> binding AND btrim(item->'productSelection'->>'cartLineId') <> ''
+              )
         )
         """)
     List<HistoricalSelection> selectHistoricallySelectedFurniture(@Param("floorId") String floorId, @Param("bindings") String bindings);

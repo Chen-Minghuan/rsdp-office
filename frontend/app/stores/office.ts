@@ -55,7 +55,7 @@ import { MAX_SPACE_NAME_LENGTH, planZoneRenames } from '~/utils/spatial/spaceBat
 import { clearDisplayCategory, isCustomDisplayCategory } from '~/utils/spatial/spaceCategories'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
-import { planCartLineReduction, planZoneContentClear, planZoneDeletion } from '~/utils/cartLineReduction'
+import { planCartLineReduction, planZoneCartRestore, planZoneContentClear, planZoneDeletion } from '~/utils/cartLineReduction'
 import { clearZoneStructuralPatch } from '~/utils/spatial/zoneContent'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
@@ -1644,6 +1644,9 @@ export const useOfficeStore = defineStore('office', {
       const baseZoneCount = this.zones.length
 
       const clearSet = new Set(clearSourceIds)
+      const revision = this.canvasRevision
+      const objects = this.objects
+      const cart = this.cart
       const splitTemplate = (zone: ZoneObject) => clearSet.has(zone.id) ? { ...zone, ...clearZoneStructuralPatch(zone) } : zone
       const buildPieces = (zone: ZoneObject, rings: Array<Array<[number, number]>>): SplitPiece[] => {
         const validRings = rings.filter(ring => !!polygonBoundsMm(ring))
@@ -1700,9 +1703,13 @@ export const useOfficeStore = defineStore('office', {
         .filter(id => !deletedIds.has(id))
 
       const committed = await this.commitCanvasCart(() => {
+        if (this.canvasRevision !== revision || this.objects !== objects || this.cart !== cart) {
+          throw new Error('画布内容已更新，请重新确认拆分')
+        }
         const snapshot = canvasHistorySnapshot(this)
         const plan = planSplit(snapshot.objects, snapshot.cart)
         if ('problem' in plan) throw new Error(plan.problem)
+        const undo = clearSet.size ? planZoneCartRestore(snapshot.objects, snapshot.cart, clearSet, createUuid) : {}
         const target = {
           ...snapshot,
           objects: plan.objects,
@@ -1714,7 +1721,7 @@ export const useOfficeStore = defineStore('office', {
         return {
           target,
           recordHistory: () => {
-            pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
+            pushHistorySnapshot(this.undoStack, { ...snapshot, ...undo, atomicCart: true })
             this.redoStack = []
           },
         }

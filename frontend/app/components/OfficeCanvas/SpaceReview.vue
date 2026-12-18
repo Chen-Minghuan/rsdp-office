@@ -416,7 +416,7 @@ const pointCollecting = computed(() => measuring.value || !!tracing.value || !!s
 const readOnly = computed(() => !!workspace.currentProject?.auditView)
 const canBatchEdit = computed(() => !readOnly.value && (!authEnabled || auth.user.value?.role === 'DEALER'
   || projectPermissionsFor(workspace.currentProject, auth.user.value?.userId).includes('EDIT')))
-const historyBlocked = computed(() => store.canvasCartBusy || readOnly.value || !!drag.value || !!tracing.value || !!sketching.value)
+const historyBlocked = computed(() => store.canvasCartBusy || readOnly.value || !!geometryGuard.value || !!drag.value || !!tracing.value || !!sketching.value)
 const undoDisabled = computed(() => historyBlocked.value || (columnCutting.value ? !columnPoints.value.length && !columnDrafts.value.length && !store.undoStack.length : !store.undoStack.length))
 const redoDisabled = computed(() => historyBlocked.value || (columnCutting.value ? !columnPointRedo.value.length && !columnDraftRedo.value.length && !store.redoStack.length : !store.redoStack.length))
 watch(readOnly, value => {
@@ -660,7 +660,7 @@ function resolveGeometryGuard(decisions: Record<string, GeometryGuardDecision>) 
   pending.resolve(decisions)
 }
 function requestGeometryGuard(title: string, description: string, rows: GeometryGuardRow[], confirmLabel = '清空', variant: GeometryGuardVariant = 'per-row'): Promise<Record<string, GeometryGuardDecision> | null> {
-  if (!rows.length) return Promise.resolve({})
+  if (!rows.length && variant !== 'confirm') return Promise.resolve({})
   cancelGeometryGuard()
   return new Promise(resolve => {
     geometryGuard.value = { title, description, rows, confirmLabel, variant, resolve }
@@ -1313,30 +1313,39 @@ async function pickBooleanZone(id: string) {
     if (!decisions || !Object.values(decisions).includes('clear')) { booleanPicks.value = []; return }
   }
   if (mode === 'split') {
-    const splitFirst = store.zones.find(zone => zone.id === first)
-    const splitSecond = store.zones.find(zone => zone.id === id)
-    if (!splitFirst || !splitSecond) { booleanPicks.value = []; return }
-    const lockedProblem = store.zoneLockedProblem(splitFirst.id, '拆分空间') || store.zoneLockedProblem(splitSecond.id, '拆分空间')
-    if (lockedProblem) { booleanPicks.value = []; notify('无法拆分：' + lockedProblem, { type: 'error' }); return }
-    const geometry = planSplitGeometry(splitFirst, splitSecond)
-    if ('problem' in geometry) { booleanPicks.value = []; notify('无法拆分：' + geometry.problem, { type: 'error' }); return }
-    // 任一空间有结构内容时先确认清空；两个空间都无结构内容时直接拆分。
-    const rows = [splitFirst, splitSecond]
-      .map(zone => zoneGuardRow(zone))
-      .filter((row): row is GeometryGuardRow => !!row)
     let clearIds: string[] = []
-    if (rows.length) {
+    let refreshed = false
+    while (true) {
+      const splitFirst = store.zones.find(zone => zone.id === first)
+      const splitSecond = store.zones.find(zone => zone.id === id)
+      if (!splitFirst || !splitSecond) { booleanPicks.value = []; notify('待拆分的空间已变化，请重新选择', { type: 'warning' }); return }
+      const lockedProblem = store.zoneLockedProblem(splitFirst.id, '拆分空间') || store.zoneLockedProblem(splitSecond.id, '拆分空间')
+      if (lockedProblem) { booleanPicks.value = []; notify('无法拆分：' + lockedProblem, { type: 'error' }); return }
+      const geometry = planSplitGeometry(splitFirst, splitSecond)
+      if ('problem' in geometry) { booleanPicks.value = []; notify('无法拆分：' + geometry.problem, { type: 'error' }); return }
+      const rows = [splitFirst, splitSecond].map(zone => zoneGuardRow(zone)).filter((row): row is GeometryGuardRow => !!row)
+      if (!rows.length && !refreshed) break
+      const revision = store.canvasRevision
+      const objects = store.objects
+      const cart = store.cart
+      const description = rows.length
+        ? '点击「清空」将清空以下空间的结构类内容并完成拆分，批注、箭头和参考图保留。'
+        : '两个空间当前没有需要清空的结构内容。请确认是否继续拆分。'
       const decisions = await requestGeometryGuard(
-        '拆分空间将清空空间内容',
-        '以下空间已有家具、商品、购物车、障碍、泡泡区、通道或设施。点击「清空」将清空这些空间内的家具、商品、购物车、障碍、泡泡区、通道和设施并完成拆分，批注、箭头和参考图保留；点击「取消」则两个空间保持不变。',
+        rows.length ? '拆分空间将清空空间内容' : '确认拆分空间',
+        refreshed ? '画布内容已更新，请核对最新明细。' + description : description,
         rows,
-        '清空',
+        rows.length ? '清空' : '继续拆分',
         'confirm',
       )
       if (context !== reviewContextVersion) return
       if (decisions === null) { booleanPicks.value = []; notify('已取消本次拆分，空间与对象保持不变'); return }
-      if (!Object.values(decisions).includes('clear')) { booleanPicks.value = []; return }
+      if (store.canvasRevision !== revision || store.objects !== objects || store.cart !== cart) {
+        refreshed = true
+        continue
+      }
       clearIds = rows.map(row => row.zoneId)
+      break
     }
     const splitProblem = await store.splitZones(first, id, clearIds)
     booleanPicks.value = []
@@ -1372,7 +1381,7 @@ function showEverySpace() {
   nextTick(fit)
 }
 function undoEdit() {
-  if (readOnly.value) return
+  if (historyBlocked.value) return
 
   if (columnCutting.value && (columnPoints.value.length || columnDrafts.value.length)) { undoColumnDraft(); return }
   columnDraftRedo.value = []
@@ -1382,7 +1391,7 @@ function undoEdit() {
   store.undo()
 }
 function redoEdit() {
-  if (readOnly.value) return
+  if (historyBlocked.value) return
 
   if (columnCutting.value && (columnPointRedo.value.length || columnDraftRedo.value.length)) { redoColumnDraft(); return }
   drag.value = null

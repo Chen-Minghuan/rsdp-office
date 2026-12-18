@@ -504,7 +504,8 @@
 .review-toolbar.hide-labels .review-tool-mirror { gap:0; padding-top:4px; padding-bottom:4px; }
 .review-toolbar.hide-labels .review-history > button { justify-content:center; padding-top:4px; padding-bottom:4px; }
 
-.geometry-guard-backdrop { position:fixed; inset:0; z-index:60; display:grid; place-items:center; padding:16px; background:rgba(28,24,36,.36); }
+.geometry-guard-backdrop[open] { position:fixed; inset:0; display:grid; place-items:center; margin:0; width:100%; height:100%; max-width:none; max-height:none; padding:16px; border:0; background:transparent; }
+.geometry-guard-backdrop::backdrop { background:rgba(28,24,36,.36); }
 .geometry-guard-dialog { display:flex; flex-direction:column; width:min(620px, 100%); max-height:min(82vh, 640px); padding:20px; border:1px solid var(--color-line); border-radius:12px; background:#fff; box-shadow:0 16px 40px rgba(24,18,36,.16); }
 .geometry-guard-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
 .geometry-guard-head h3 { margin:0 0 8px; font-size:15px; font-weight:700; color:#27202e; }

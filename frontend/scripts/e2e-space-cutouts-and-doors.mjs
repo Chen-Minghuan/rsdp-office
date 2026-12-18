@@ -53,6 +53,7 @@ let canvas = { projectId: floorId, revision: 10, mode: 'overview', designZoneId:
   objects: [target, neighbor, slope, corner, nearEnd, desk(target), desk(neighbor)], schemeToken: 'geometry-scheme' }
 let serverCart = []
 let failNextTransaction = false
+let canvasCartRequests = 0
 let browser
 try {
   for (let attempt = 0; ; attempt++) {
@@ -69,11 +70,25 @@ try {
     const ok = data => route.fulfill({ json: { code: 200, data } })
     if (path === '/api/v1/office/projects') return ok([{ projectId, name: '建筑几何回归', floors: [{ projectId, floorId, name: '1F' }] }])
     if (path.endsWith('/canvas/cart-transaction') && request.method() === 'PUT') {
+      canvasCartRequests++
       if (failNextTransaction) {
         failNextTransaction = false
         return route.fulfill({ status: 500, json: { code: 500, message: '模拟事务保存失败' } })
       }
       const body = request.postDataJSON()
+      if (canvas.schemeToken === 'shared-cart-split-fixture') {
+        const lines = new Map(body.cart.map(row => [row.lineId, row]))
+        const used = new Map()
+        for (const item of body.canvas.objects.filter(item => item.productSelection?.cartLineId)) {
+          const id = item.productSelection.cartLineId
+          const line = lines.get(id)
+          const qty = (used.get(id) ?? 0) + 1
+          if (line?.zoneId !== item.zoneId || line.productId !== item.productId || qty > line.qty) {
+            return route.fulfill({ status: 400, json: { code: 400, message: '保留家具与选品清单不一致，请重新操作' } })
+          }
+          used.set(id, qty)
+        }
+      }
       canvas = { ...body.canvas, projectId: floorId, schemeToken: body.canvas.schemeToken || 'geometry-scheme' }
       serverCart = (body.cart || []).map(row => ({ ...row }))
       return ok({ canvas, cart: serverCart })
@@ -289,6 +304,86 @@ try {
   assert.equal(undoneA.layoutPreferences.channels.length, 1, '一次撤销恢复通道')
   assert.ok(await object(splitA.note.id), '一次撤销保留批注')
 
+  // 来自重叠区域的旧选品与第三个空间共用一行，撤销必须恢复两间房各自合法的家具引用。
+  const shared = makeSplitFixture('SHARED-CART', '共享清单')
+  const third = room('SHARED-CART-C', '共享清单 C', rect(9000, 0))
+  shared.deskA.x = 3450
+  shared.deskA.w = 400
+  const thirdDesk = { ...desk(third), productId: shared.deskA.productId, productSelection: { ...shared.deskA.productSelection } }
+  canvas = { ...canvas, revision: canvas.revision + 100, mode: 'overview', designZoneId: null,
+    schemeToken: 'shared-cart-split-fixture', objects: [...shared.objects, third, thirdDesk] }
+  serverCart = shared.cart.map(line => ({ ...line, zoneId: third.id, zoneName: third.name, qty: 2 }))
+  await page.goto(root)
+  await boundary(shared.roomA.id).waitFor()
+  await page.getByTestId('tool-split').click()
+  await openSplitDialog(shared.roomA.id, shared.roomB.id)
+  await page.getByTestId('geometry-guard-confirm-clear').click()
+  await page.getByText(/已拆分「共享清单 A」/).waitFor()
+  assert.equal(await object(shared.deskA.id), undefined, '拆分清空位于重叠区的家具')
+  assert.deepEqual(await cartLines(), [{ id: shared.cart[0].lineId, zoneId: third.id, qty: 1 }])
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.waitForFunction(id => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.zones.find(zone => zone.id === id)?.w === 4000 && !store.canvasCartBusy
+  }, shared.roomA.id)
+  for (const [item, zone] of [[shared.deskA, shared.roomA], [thirdDesk, third]]) {
+    const restored = await object(item.id)
+    const savedLine = serverCart.find(row => row.lineId === restored?.productSelection?.cartLineId)
+    assert.equal(savedLine?.zoneId, zone.id, '恢复的家具引用归属同一房间')
+    assert.equal(savedLine.qty, 1)
+  }
+  assert.equal((await object(shared.roomB.id)).w, 4000)
+  await page.getByRole('button', { name: '恢复', exact: true }).click()
+  await page.waitForFunction(id => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return !store.objects.some(item => item.id === id) && !store.canvasCartBusy
+  }, shared.deskA.id)
+  assert.equal(serverCart.length, 1, '重做恢复拆分后的清单')
+
+  // 模拟确认期间画布被更新；第一下确认只能刷新明细，第二下确认才提交。
+  const stale = makeSplitFixture('STALE-DETAIL', '明细变化')
+  const restoredColumn = stale.roomA.obstacles[0]
+  canvas = { ...canvas, revision: canvas.revision + 100, mode: 'overview', designZoneId: null,
+    schemeToken: 'stale-detail-split-fixture', objects: stale.objects }
+  serverCart = stale.cart
+  await page.goto(root)
+  await boundary(stale.roomA.id).waitFor()
+  await page.evaluate(zoneId => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.updateObject(zoneId, { obstacles: [] })
+  }, stale.roomA.id)
+  const backgroundUndo = page.locator('.review-history button[aria-label="撤销"]')
+  assert.equal(await backgroundUndo.isEnabled(), true, '确认前可以撤销删除柱')
+  await page.getByTestId('tool-split').click()
+  await openSplitDialog(stale.roomA.id, stale.roomB.id)
+  const dialogContent = page.getByTestId('geometry-guard-content-' + stale.roomA.id)
+  assert.doesNotMatch(await dialogContent.innerText(), /柱 1/)
+  assert.equal(await backgroundUndo.isDisabled(), true, '确认期间禁用底层撤销按钮')
+  assert.equal(await page.getByTestId('geometry-guard-close').evaluate(button => document.activeElement === button), true)
+  for (const key of ['Shift+Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'Shift+Tab']) {
+    await page.keyboard.press(key)
+    assert.equal(await page.getByTestId('geometry-guard-dialog').evaluate(panel => panel.contains(document.activeElement)), true,
+      `${key} 后焦点留在确认弹窗内`)
+  }
+  await page.getByTestId('geometry-guard-confirm-clear').focus()
+  await page.keyboard.press('Control+z')
+  assert.equal((await object(stale.roomA.id)).obstacles?.length || 0, 0)
+  const requestsBeforeRefresh = canvasCartRequests
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.undo()
+  })
+  assert.equal((await object(stale.roomA.id)).obstacles[0].obstacleId, restoredColumn.obstacleId)
+  await page.getByTestId('geometry-guard-confirm-clear').click()
+  await page.getByText(/画布内容已更新，请核对最新明细/).waitFor()
+  assert.match(await dialogContent.innerText(), /柱 1/, '重新确认展示新加入的柱')
+  assert.equal(canvasCartRequests, requestsBeforeRefresh, '旧明细的确认没有发起清空事务')
+  assert.equal((await object(stale.roomA.id)).w, 4000)
+  assert.equal((await object(stale.roomA.id)).obstacles[0].obstacleId, restoredColumn.obstacleId)
+  await page.getByTestId('geometry-guard-confirm-clear').click()
+  await page.getByText(/已拆分「明细变化 A」/).waitFor()
+  assert.deepEqual((await object(stale.roomA.id)).obstacles, [])
+
   // 事务保存失败：不清空本地家具/购物车，几何保持原样，提示明确错误。
   const failureFixture = makeSplitFixture('FAIL', '失败')
   canvas = { ...canvas, revision: canvas.revision + 100, mode: 'overview', designZoneId: null,
@@ -431,7 +526,7 @@ try {
   assert.equal((await object(cleanA.id)).w, 3000)
   assert.equal((await object(cleanB.id)).w, 3000)
   assert.deepEqual(errors, [])
-  console.log('柱形剔除、门洞、全层通道、空间拆分和交集剔除回归通过（模拟 API）')
+  console.log('柱形剔除、门洞、全层通道、交集剔除及空间拆分回归通过，覆盖共享选品撤销重做、弹窗焦点和明细过期（模拟 API）')
 } finally {
   await browser?.close()
   app.kill()
