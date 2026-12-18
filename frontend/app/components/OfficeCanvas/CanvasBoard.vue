@@ -387,11 +387,13 @@ watch([designZone, designChannels], () => {
   if (selectedChannelId.value && !selectedChannel.value) selectedChannelIds.value = []
 })
 function copySelectedChannel() {
+  if (annotationInteractionBlocked()) return
   const zone = designZone.value
   if (zone && selectedChannel.value && store.copyZoneChannel(zone.id, selectedChannel.value.id)) store.beginChannelPlacement(zone.id)
 }
 function updateSelectedChannel(patch: Partial<LayoutChannel>) {
   if (props.readOnly) return
+  if (annotationInteractionBlocked()) return
   const zone = designZone.value
   if (!zone || !selectedChannelId.value) return
   const id = selectedChannelId.value
@@ -399,6 +401,7 @@ function updateSelectedChannel(patch: Partial<LayoutChannel>) {
 }
 function removeSelectedChannel() {
   if (props.readOnly) return
+  if (annotationInteractionBlocked()) return
   const zone = designZone.value
   if (!zone || !selectedChannelId.value) return
   const id = selectedChannelId.value
@@ -1578,6 +1581,7 @@ function onConstraintPointerDown(area: LayoutExclusion, handle: string, e: Point
 
 function removeSelectedConstraint() {
   if (props.readOnly) return
+  if (annotationInteractionBlocked()) return
   if (!designZone.value || !selectedConstraintId.value) return
   const label = obstacleLabel(selectedConstraint.value?.kind || 'NO_PLACEMENT')
   if (store.removeZoneObstacle(designZone.value.id, selectedConstraintId.value)) { report(`已删除${label}，可撤销`, 'success') }
@@ -1587,6 +1591,7 @@ function removeSelectedConstraint() {
 
 function resizeSelectedConstraint(key: 'width' | 'depth' | 'radius' | 'length', event: Event) {
   if (props.readOnly) return
+  if (annotationInteractionBlocked()) return
   const area = selectedConstraintArea.value, obstacle = selectedConstraint.value
   const input = event.target as HTMLInputElement
   const value = input.valueAsNumber
@@ -1627,6 +1632,7 @@ function mirrorSelectedConstraintDoor(axis: 'x' | 'y') {
 
 function transformSelectedConstraintDoor(operation: 'rotate' | 'mirror-x' | 'mirror-y') {
   if (props.readOnly) return
+  if (annotationInteractionBlocked()) return
   const obstacle = selectedConstraint.value, zone = designZone.value
   if (!zone || !obstacle || obstacle.kind !== 'DOOR_CLEARANCE' || drag.value) return
   const mirrorAxis = operation === 'mirror-x' ? 'x' : 'y'
@@ -1802,6 +1808,7 @@ function onRegionEdgePointerDown(region: LayoutRegion, edgeIndex: number, e: Poi
 /** 布置区列表操作（改名/设主/启用/显隐/删除）：走 store 统一入口与失效规则。 */
 function patchRegion(regionId: string, patch: Partial<LayoutRegion>) {
   if (props.readOnly) return
+  if (annotationInteractionBlocked()) return
   const zone = designZone.value
   if (!zone) return
   report(store.updateZoneLayoutRegions(zone.id, designRegions.value.map(region => region.regionId === regionId ? { ...region, ...patch } : region)) || '', 'error')
@@ -1809,6 +1816,7 @@ function patchRegion(regionId: string, patch: Partial<LayoutRegion>) {
 
 function changeSelectedRegionShape(shape: 'rect' | 'roundedRect' | 'circle' | 'polygon') {
   if (props.readOnly) return
+  if (annotationInteractionBlocked()) return
   const zone = designZone.value, region = selectedRegion.value
   if (!zone || !region) { regionPanel.value = null; return }
   if (shape === 'polygon') {
@@ -1868,6 +1876,7 @@ function commitSelectedRegionStyle(patch: Partial<LayoutRegion>) {
 
 function setPrimaryRegion(regionId: string) {
   if (props.readOnly) return
+  if (annotationInteractionBlocked()) return
   const zone = designZone.value
   if (!zone) return
   report(store.updateZoneLayoutRegions(zone.id, setPrimaryLayoutRegion(designRegions.value, regionId)) || '', 'error')
@@ -1875,6 +1884,7 @@ function setPrimaryRegion(regionId: string) {
 
 function removeRegion(regionId: string) {
   if (props.readOnly) return
+  if (annotationInteractionBlocked()) return
   const zone = designZone.value
   if (!zone) return
   const problem = store.updateZoneLayoutRegions(zone.id, removeLayoutRegion(designRegions.value, regionId))
@@ -1948,6 +1958,7 @@ function facilityLabelAnchor(facility: SpatialFacility): [number, number] | null
 /** 设施编辑卡更新（名称/净空/显隐/备注）：校验通过才落库，失败仅提示。 */
 function patchFacility(patch: Partial<SpatialFacility>) {
   if (props.readOnly) return
+  if (annotationInteractionBlocked()) return
   const zone = designZone.value
   const facility = designFacilities.value.find(item => item.facilityId === selectedFacilityId.value)
   if (!zone || !facility) return
@@ -1957,6 +1968,7 @@ function patchFacility(patch: Partial<SpatialFacility>) {
 
 function removeSelectedFacility() {
   if (props.readOnly) return
+  if (annotationInteractionBlocked()) return
   const zone = designZone.value
   if (!zone || !selectedFacilityId.value) return
   if (store.removeZoneFacility(zone.id, selectedFacilityId.value)) { report('已删除设施标注，可撤销', 'success') }
@@ -2969,7 +2981,7 @@ function onKeydown(e: KeyboardEvent) {
   if ((e.ctrlKey || e.metaKey) && !e.altKey && designZone.value) {
     const key = e.code === 'KeyC' ? 'c' : e.code === 'KeyV' ? 'v' : e.key.toLowerCase()
     if (key === 'c' && (e.defaultPrevented || document.getSelection()?.isCollapsed === false)) return
-    if (key === 'c' && selectedConstraint.value?.kind === 'COLUMN' && !placing.value && !channelPlacing.value && !obstaclePlacing.value && !drag.value && !activeReference.value) {
+    if (key === 'c' && !annotationLocked.value && selectedConstraint.value?.kind === 'COLUMN' && !placing.value && !channelPlacing.value && !obstaclePlacing.value && !drag.value && !activeReference.value) {
       e.preventDefault()
       if (store.copyZoneObstacle(designZone.value.id, selectedConstraint.value.obstacleId) && store.beginObstaclePlacement(designZone.value.id)) {
         notifyService.dismissScope(canvasNotifyScope)

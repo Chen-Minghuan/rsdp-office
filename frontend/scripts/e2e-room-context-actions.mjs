@@ -287,6 +287,11 @@ try {
   await page.getByTestId('room-action-enter').click()
   await page.getByTestId('room-locked-banner').waitFor()
   assert.equal(await page.getByRole('button', { name: '新建 Plan B', exact: true }).isDisabled(), true, '锁定房间禁止切换方案')
+  // 房间锁定：顶部工具栏的标注/旋转/镜像工具保持可见但禁用，不被巡查只读逻辑隐藏。
+  for (const id of ['toolbar-regions', 'toolbar-constraints', 'toolbar-facilities', 'toolbar-channels', 'rotate-selection', 'mirror-selection', 'mirror-y-selection']) {
+    assert.equal(await page.getByTestId(id).count(), 1, `锁定房间工具栏保留 ${id}`)
+    assert.equal(await page.getByTestId(id).isDisabled(), true, `锁定房间工具栏禁用 ${id}`)
+  }
   await capture('room-locked')
   await page.getByTestId('design-room-unlock').click()
   await page.getByTestId('room-locked-banner').waitFor({ state: 'hidden' })

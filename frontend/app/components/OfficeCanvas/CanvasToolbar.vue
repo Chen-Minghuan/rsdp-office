@@ -7,7 +7,7 @@ import { uid } from '~/utils/helpers'
 import type { SpaceToolbarPointerTool, SpaceToolbarToolState } from '~/types/spaceToolbar'
 
 const store = useOfficeStore()
-const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean; readOnly?: boolean; canMirror?: boolean; canRotate?: boolean }>()
+const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean; readOnly?: boolean; locked?: boolean; canMirror?: boolean; canRotate?: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const measureLinkActive = defineModel<boolean>('measureLinkActive', { default: false })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
@@ -239,6 +239,15 @@ const designToolStates = computed<Record<string, SpaceToolbarToolState>>(() => {
   if (props.readOnly) {
     states.mirror = { hidden: true }
     states.rotate = { hidden: true }
+    return states
+  }
+  // 房间锁定：工具保持可见但禁用，提示先解锁（区别于巡查只读的隐藏入口）。
+  if (props.locked) {
+    for (const key of annotationKeys) {
+      states[key] = { disabled: true, hint: '已锁定，请先解锁', testId: annotationTestIds[key] }
+    }
+    states.mirror = { disabled: true, hint: '已锁定，请先解锁' }
+    states.rotate = { disabled: true, hint: '已锁定，请先解锁', testId: 'rotate-selection' }
     return states
   }
   for (const key of annotationKeys) {
