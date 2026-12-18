@@ -83,6 +83,9 @@ const canvas = {
   ],
 }
 
+const firstStructureResponse = Promise.withResolvers()
+let failStructure = true
+const canvasWrites = []
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
 try {
   const context = await browser.newContext({ viewport: { width: 1600, height: 900 } })
@@ -94,8 +97,16 @@ try {
     if (path === '/api/v1/office/projects') return respond([project])
     if (path === '/api/v1/office/projects/budgets') return respond({ [projectId]: { budgetTotal: 0, budgetStatus: 'PENDING_PRICING' } })
     if (path === '/api/v1/office/projects/activity' || path === '/api/v1/office/project-activity') return respond({ items: [], nextCursor: null })
-    if (path === `/api/v1/office/projects/${projectId}/space-structure`) return respond(structure)
-    if (path === `/api/v1/office/projects/${floorId}/canvas`) return respond(request.method() === 'PUT' ? canvas : canvas)
+    if (path === `/api/v1/office/projects/${projectId}/space-structure`) {
+      if (!failStructure) return respond(structure)
+      return firstStructureResponse.promise.then(() => route.fulfill({ status: 503, json: { code: 503, message: '空间结构暂不可用' } }))
+    }
+    if (path === `/api/v1/office/projects/${floorId}/canvas`) {
+      if (request.method() !== 'PUT') return respond(canvas)
+      const payload = request.postDataJSON()
+      canvasWrites.push(payload)
+      return respond({ ...canvas, ...payload })
+    }
     if (path === `/api/v1/office/projects/${floorId}/cart`) return respond([])
     if (path === '/api/v1/office/products') return respond([])
     if (path.endsWith('/room-scheme/slots')) return respond({ activeSlot: 'A', active: [], inactive: [] })
@@ -108,13 +119,30 @@ try {
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
-  await page.goto(baseUrl + '/proposal?floorId=' + floorId, { waitUntil: 'networkidle' })
+  await page.goto(baseUrl + '/proposal?floorId=' + floorId, { waitUntil: 'domcontentloaded' })
   const nav = page.getByTestId('proposal-group-nav')
   await nav.waitFor()
   const groupList = nav.getByTestId('proposal-group-list')
   await groupList.waitFor()
   const groupItems = nav.getByTestId('proposal-group')
   await groupItems.first().waitFor()
+
+  const groupSummary = page.getByTestId('proposal-active-group')
+  const confirmArea = groupSummary.getByRole('button', { name: '确认区域', exact: true })
+  assert.equal(await groupSummary.getByRole('heading').innerText(), '未分区')
+  assert.equal(await confirmArea.isDisabled(), true, '分区仍在读取时不可确认占位的未分区')
+  await confirmArea.dispatchEvent('click')
+  assert.equal(await groupSummary.locator('.group-status').innerText(), '待确认', '事件入口也必须保护临时分组')
+  firstStructureResponse.resolve()
+  const retry = groupSummary.getByRole('button', { name: '重试加载空间结构', exact: true })
+  await retry.waitFor()
+  assert.equal(await confirmArea.isDisabled(), true, '读取失败时仍禁止确认区域')
+  await confirmArea.dispatchEvent('click')
+  assert.equal(await groupSummary.locator('.group-status').innerText(), '待确认', '失败状态不会修改空间')
+  assert.equal(canvasWrites.length, 0, '加载与失败期间没有画布写请求')
+  failStructure = false
+  await retry.click()
+  await groupItems.nth(3).waitFor()
 
   const groupNames = await groupItems.locator('.group-copy strong').allInnerTexts()
   assert.deepEqual(groupNames, ['办公区', '休闲区', '公共区', '未分区'],
@@ -202,8 +230,20 @@ try {
   await nav.getByTestId('proposal-space-search-input').fill('茶')
   await nav.getByTestId('proposal-space-search-result').filter({ hasText: '茶馆' }).waitFor()
 
+  // 结构恢复后，未分区确认只修改真正未分区的空间。
+  await page.keyboard.press('Escape')
+  await groupItems.nth(3).getByTestId('proposal-group-item').click()
+  const saved = page.waitForResponse(response => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname === `/api/v1/office/projects/${floorId}/canvas`)
+  await confirmArea.click()
+  await saved
+  assert.equal(canvasWrites.length, 1)
+  const confirmedIds = canvasWrites[0].objects.filter(item => item.kind === 'zone' && item.confirmed).map(item => item.id)
+  assert.deepEqual(confirmedIds, ['CZ-ZJYB', 'CZ-ZJEB', 'CZ-CG', 'CZ-QTS', 'CZ-SFZT', 'CZ-MANUAL', 'CZ-U'])
+
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('全案清单功能分区分组通过：按结构树功能分区分组、未分区兜底、空分区隐藏、橙/绿状态且全确认才绿、搜索分组同步。API 全部模拟。')
+  console.log('全案清单功能分区分组通过：按结构树功能分区分组、未分区兜底、空分区隐藏、橙/绿状态且全确认才绿、搜索分组同步、慢读与失败时禁止区域确认、重试后仅确认实际区域。API 全部模拟。')
 } finally {
+  firstStructureResponse.resolve()
   await browser.close()
 }

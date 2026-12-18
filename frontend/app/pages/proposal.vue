@@ -119,10 +119,18 @@ const schemeSlots = slotReads.values
 const schemeSlotErrors = slotReads.errors
 
 const previewMode = computed(() => route.query.preview === '1')
+const currentProjectStructure = computed(() => {
+  const projectId = workspace.currentProjectId
+  const structure = workspace.spaceStructure
+  if (!projectId || workspace.spaceStructureProjectId !== projectId || !structure) return null
+  return Array.isArray(structure.floors) && (!structure.projectId || structure.projectId === projectId) ? structure : null
+})
+const groupStructureReady = computed(() => previewMode.value || (!!currentProjectStructure.value && !workspace.spaceStructureLoading))
+const groupConfirmationReady = computed(() => groupStructureReady.value && (previewMode.value
+  || (!workspace.switching && store.initialized && store.workspaceId === workspace.currentFloorId)))
 const currentStructureFloor = computed(() => {
-  const project = workspace.currentProject
-  const structure = project && workspace.spaceStructureProjectId === project.projectId ? workspace.spaceStructure : null
-  if (!structure?.floors?.length) return null
+  const structure = currentProjectStructure.value
+  if (!structure?.floors.length) return null
   return structure.floors.find(floor => floor.floorId && floor.floorId === workspace.currentFloorId)
     || structure.floors.find(floor => floor.floorName === workspace.currentFloorName)
     || null
@@ -130,6 +138,12 @@ const currentStructureFloor = computed(() => {
 watch([() => workspace.currentProjectId, previewMode], ([projectId, preview]) => {
   if (!preview && projectId) void workspace.loadSpaceStructure(projectId)
 }, { immediate: true })
+
+function retryGroupStructure() {
+  const projectId = workspace.currentProjectId
+  if (projectId && !previewMode.value && !workspace.spaceStructureLoading) void workspace.loadSpaceStructure(projectId, true)
+}
+
 useProjectPriceStream(previewMode)
 const selectionIssues = computed(() => previewMode.value ? [] : store.proposalFurnitureCartMismatches)
 // 方案确认前置条件：空间复核确认（服务端签发）与排版确认（逐家具 layoutConfirmed）。
@@ -1067,6 +1081,7 @@ function confirmSpace(space: ProposalSpace) {
 }
 
 function confirmGroup(group: ProposalGroup) {
+  if (!canEdit.value || !groupConfirmationReady.value || activeGroup.value !== group) return
   const pending = group.spaces.filter(space => space.status !== '已确认')
   if (!pending.length) return
   const failed: { space: ProposalSpace; reason: string | null }[] = []
@@ -1388,7 +1403,19 @@ function detailTitle(detail: Detail | null) {
                 <div><h2>{{ activeGroup.name }}</h2><p>{{ groupArea(activeGroup) }} · {{ referenceAmount(groupTotal(activeGroup), groupModules(activeGroup) > 0) }} · {{ groupModules(activeGroup) }} 件商品 · {{ activeGroup.spaces.length }} 个空间</p></div>
                 <div class="active-group-actions">
                   <span class="group-status" :class="activeGroup.spaces.every(space => space.status === '已确认') ? 'is-confirmed' : 'is-pending'"><span></span>{{ activeGroup.spaces.every(space => space.status === '已确认') ? '已确认' : '待确认' }}</span>
-                  <button v-if="canEdit" type="button" class="group-confirm-button" :class="activeGroup.spaces.every(space => space.status === '已确认') ? 'is-confirmed' : 'is-pending'" :disabled="activeGroup.spaces.every(space => space.status === '已确认')" @click="confirmGroup(activeGroup)"><AppIcon name="check" size="3" />{{ activeGroup.spaces.every(space => space.status === '已确认') ? '区域已确认' : '确认区域' }}</button>
+                  <template v-if="canEdit">
+                    <span v-if="!groupStructureReady" role="status" class="text-[11px] text-muted">
+                      {{ workspace.spaceStructureLoading ? '正在加载空间结构…' : '空间结构加载失败，重试后可确认区域' }}
+                    </span>
+                    <button v-if="!groupStructureReady && !workspace.spaceStructureLoading" type="button" class="group-confirm-button" @click="retryGroupStructure">重试加载空间结构</button>
+                    <button
+                      type="button"
+                      class="group-confirm-button"
+                      :class="activeGroup.spaces.every(space => space.status === '已确认') ? 'is-confirmed' : 'is-pending'"
+                      :disabled="!groupConfirmationReady || activeGroup.spaces.every(space => space.status === '已确认')"
+                      @click="confirmGroup(activeGroup)"
+                    ><AppIcon name="check" size="3" />{{ activeGroup.spaces.every(space => space.status === '已确认') ? '区域已确认' : '确认区域' }}</button>
+                  </template>
                 </div>
               </div>
               <div v-if="!activeSpace" class="group-detail-empty">当前分组还没有可展示的空间</div>
@@ -1783,9 +1810,10 @@ function detailTitle(detail: Detail | null) {
 .group-confirm-button{align-self:center;margin:0 12px 0 4px;padding:7px 10px}
 .space-detail-actions{display:flex;align-items:center;gap:7px}
 .space-confirm-button{padding:7px 10px;background:var(--color-accent);border-color:var(--color-accent);color:#fff}
-.group-confirm-button:hover,.space-confirm-button:hover{background:var(--color-accent-ink);border-color:var(--color-accent-ink);color:#fff}
+.group-confirm-button:not(:disabled):hover,.space-confirm-button:hover{background:var(--color-accent-ink);border-color:var(--color-accent-ink);color:#fff}
 .group-confirm-button.is-confirmed,.space-confirm-button:disabled{background:#eef8f1;border-color:#cfe6d8;color:#438064;cursor:default}
-.group-confirm-button:disabled{opacity:1}
+.group-confirm-button:disabled{cursor:default}
+.group-confirm-button.is-pending:disabled{opacity:.55}
 .detail-backdrop{align-items:center;justify-content:center;padding:24px;background:rgba(44,36,28,.38);backdrop-filter:blur(2px)}
 .detail-drawer{width:min(560px,calc(100vw - 48px));height:auto;max-height:calc(100dvh - 48px);overflow:auto;border-radius:18px;padding:22px;box-shadow:0 24px 70px rgba(44,36,28,.24)}
 @media(max-width:700px){.group-header-row{grid-template-columns:minmax(0,1fr)}.group-confirm-button{margin:0 12px 10px;min-height:32px}.space-detail-heading{flex-direction:column}.space-detail-actions{width:100%;justify-content:flex-start;flex-wrap:wrap}.detail-backdrop{padding:12px}.detail-drawer{width:calc(100vw - 24px);max-height:calc(100dvh - 24px);padding:18px}}
