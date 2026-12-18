@@ -5,7 +5,14 @@ import { deleteFloorFile, loadFloorFile, persistFloorFile } from '~/utils/floorF
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { clearRecognitionTask, recognitionTaskStorageKey, type StoredRecognitionTask } from '~/utils/recognitionTask'
+import { canvasSnapshotFingerprint } from '~/utils/overwriteGuard'
 import { createUuid } from '~/utils/uuid'
+
+const OVERWRITE_CONFLICT_MESSAGE = '画布已被其他成员修改，请核对最新画布后重新确认是否覆盖'
+
+type OverwriteGuardResult =
+  | { ok: true; expectedCanvasRevision: number }
+  | { ok: false; conflict: boolean; error: string; remoteBaseline?: string }
 
 /**
  * 当前楼层的图纸上传与识别流程，供项目总览使用。
@@ -42,6 +49,8 @@ export function useFloorDrawingUpload(options: {
     zoneOverwriteError: null as string | null,
     zoneOverwriteTargetDrawingId: null as string | null,
     overwriteZonesConfirmed: false,
+    /** 用户确认覆盖时的画布内容指纹；远端内容变化时须重新确认。 */
+    overwriteBaseline: null as string | null,
     recognitionPreviousAnalysisId: undefined as string | undefined,
     recognitionPreviousAnalysisPageNumber: undefined as number | undefined,
   })
@@ -56,6 +65,32 @@ export function useFloorDrawingUpload(options: {
   const taskStorageKey = () => recognitionTaskStorageKey(auth.storageScope.value, api.projectId)
 
   type RecognitionTask = StoredRecognitionTask
+
+  function localCanvasFingerprint() {
+    return canvasSnapshotFingerprint({
+      objects: store.objects,
+      cart: store.cart,
+      files: store.files,
+      blank: store.blank,
+    })
+  }
+
+  function patchStoredTask(patch: Partial<RecognitionTask>) {
+    try {
+      const key = taskStorageKey()
+      const raw = sessionStorage.getItem(key)
+      if (!raw) return
+      const stored = JSON.parse(raw) as RecognitionTask | null
+      if (!stored || stored.analysisId !== state.analysisId || stored.projectId !== api.projectId) return
+      sessionStorage.setItem(key, JSON.stringify({ ...stored, ...patch }))
+    } catch { /* 当前会话内仍保留内存中的覆盖基线。 */ }
+  }
+
+  function ensureOverwriteBaseline() {
+    if (state.overwriteBaseline) return
+    state.overwriteBaseline = localCanvasFingerprint()
+    patchStoredTask({ overwriteBaseline: state.overwriteBaseline })
+  }
 
   function revokeLocalPreview() {
     if (state.localPreviewUrl) {
@@ -102,6 +137,7 @@ export function useFloorDrawingUpload(options: {
     state.parseError = null
     state.trackingPaused = false
     state.overwriteZonesConfirmed = false
+    state.overwriteBaseline = null
     resetZoneOverwriteDialog()
     state.recognitionPreviousAnalysisId = undefined
     state.recognitionPreviousAnalysisPageNumber = undefined
@@ -173,6 +209,7 @@ export function useFloorDrawingUpload(options: {
             } else {
               // 识别完成但未事先确认覆盖：等待用户确认，取消时丢弃结果并恢复原识别绑定。
               keepTask = true
+              ensureOverwriteBaseline()
               state.zoneOverwriteError = null
               state.zoneOverwritePhase = 'after'
               state.zoneOverwriteTargetDrawingId = drawing.drawingId || null
@@ -284,7 +321,9 @@ export function useFloorDrawingUpload(options: {
       state.pdfPages[task.name] = task.pageNumber
       state.analysisId = task.analysisId
       if (storedMatches && task.autoApply) autoApplyAnalysisId = task.analysisId
-      state.overwriteZonesConfirmed = storedMatches && task.overwriteZones === true
+      state.overwriteBaseline = storedMatches && typeof task.overwriteBaseline === 'string' && task.overwriteBaseline
+        ? task.overwriteBaseline : null
+      state.overwriteZonesConfirmed = storedMatches && task.overwriteZones === true && !!state.overwriteBaseline
       state.recognitionSource = task.source
       state.trackingPaused = task.trackingPaused === true
       state.recognitionPreviousAnalysisId = storedMatches ? task.previousAnalysisId : undefined
@@ -451,6 +490,7 @@ export function useFloorDrawingUpload(options: {
     state.analysisId = null
     resetZoneOverwriteDialog()
     state.overwriteZonesConfirmed = recognizeOptions.overwriteZones === true && store.zones.length > 0
+    state.overwriteBaseline = state.overwriteZonesConfirmed ? localCanvasFingerprint() : null
     state.recognitionPreviousAnalysisId = file.analysisId
     state.recognitionPreviousAnalysisPageNumber = file.analysisPageNumber
 
@@ -497,7 +537,10 @@ export function useFloorDrawingUpload(options: {
         analysisId: result.analysisId, name: file.name, size: file.size,
         drawingId: file.drawingId, projectId: floorId, pageNumber, source: state.recognitionSource,
         autoApply: options.autoApplyRecognition,
-        ...(state.overwriteZonesConfirmed ? { overwriteZones: true } : {}),
+        ...(state.overwriteZonesConfirmed ? {
+          overwriteZones: true,
+          ...(state.overwriteBaseline ? { overwriteBaseline: state.overwriteBaseline } : {}),
+        } : {}),
         ...(state.recognitionPreviousAnalysisId ? { previousAnalysisId: state.recognitionPreviousAnalysisId } : {}),
         ...(state.recognitionPreviousAnalysisPageNumber !== undefined ? { previousAnalysisPageNumber: state.recognitionPreviousAnalysisPageNumber } : {}),
       }))
@@ -559,26 +602,103 @@ export function useFloorDrawingUpload(options: {
     }
   }
 
-  /** 校验识别结果归属后清空当前楼层并应用；失败抛出可直接展示的原因。 */
+  type OverwriteCommitResult =
+    | { ok: true }
+    | { ok: false; conflict: boolean; error: string; remoteBaseline?: string }
+
+  /** 将本地待保存画布落盘后，用最新远端画布内容核对用户确认时的基线。 */
+  async function verifyOverwriteBaseline(floorId: string): Promise<OverwriteGuardResult> {
+    if (!state.overwriteBaseline) {
+      return { ok: false, conflict: true, error: OVERWRITE_CONFLICT_MESSAGE }
+    }
+    if (!await store.flushPendingCanvasSave()) {
+      return { ok: false, conflict: false, error: '本地画布尚未保存成功，请稍后重试' }
+    }
+    let remote: Awaited<ReturnType<typeof api.loadCanvas>>
+    let cart: Awaited<ReturnType<typeof api.loadCart>>
+    try {
+      [remote, cart] = await Promise.all([api.loadCanvas(floorId), api.loadCart(floorId)])
+    } catch (error) {
+      return { ok: false, conflict: false, error: error instanceof Error && error.message ? error.message : '无法核对最新画布，请稍后重试' }
+    }
+    // 远端尚无画布时不存在他人内容可被覆盖；提交仍受服务端最新修订校验约束。
+    if (!remote) return { ok: true, expectedCanvasRevision: 1 }
+    const remoteBaseline = canvasSnapshotFingerprint({
+      objects: remote.objects,
+      cart,
+      files: remote.files,
+      blank: remote.blank,
+    })
+    if (remoteBaseline !== state.overwriteBaseline) {
+      return { ok: false, conflict: true, error: OVERWRITE_CONFLICT_MESSAGE, remoteBaseline }
+    }
+    store.adoptRemoteCanvasContext(floorId, { revision: remote.revision, schemeToken: remote.schemeToken ?? null })
+    return { ok: true, expectedCanvasRevision: remote.revision }
+  }
+
+  /** 冲突时停止自动覆盖、保留旧设计，并切回阶段后确认让用户显式再次确认。 */
+  async function resolveOverwriteConflict(floorId: string, isCurrent: () => boolean, remoteBaseline?: string) {
+    if (!isCurrent()) return
+    state.overwriteZonesConfirmed = false
+    state.parseError = null
+    state.zoneOverwriteError = OVERWRITE_CONFLICT_MESSAGE
+    state.zoneOverwritePhase = 'after'
+    state.zoneOverwriteTargetDrawingId = store.files[0]?.drawingId || null
+    state.zoneOverwritePending = true
+    let baseline = remoteBaseline ?? state.overwriteBaseline ?? null
+    patchStoredTask({ overwriteZones: false })
+    if (!remoteBaseline) {
+      try {
+        const [remote, cart] = await Promise.all([api.loadCanvas(floorId), api.loadCart(floorId)])
+        if (!isCurrent()) return
+        if (remote) {
+          baseline = canvasSnapshotFingerprint({
+            objects: remote.objects,
+            cart,
+            files: remote.files,
+            blank: remote.blank,
+          })
+        }
+      } catch { /* 保留已有基线；用户再次确认前仍会重新校验远端。 */ }
+    }
+    if (!isCurrent()) return
+    if (baseline) state.overwriteBaseline = baseline
+    patchStoredTask({
+      overwriteZones: false,
+      ...(baseline ? { overwriteBaseline: baseline } : {}),
+    })
+  }
+
+  /** 校验识别结果归属与画布基线后清空当前楼层并应用；失败返回可直接展示的原因。 */
   async function commitRecognitionOverwrite(
     id: string,
     detail: FloorPlanAnalysisResponse,
     drawing: ProjectFile,
     floorId: string,
-  ) {
-    if (store.files[0] !== drawing) throw new Error('当前图纸已变更，请重新识别')
-    if (detail.analysisId !== id) throw new Error('识别结果与当前图纸任务不一致，请重新识别')
-    if (detail.projectId && detail.projectId !== floorId) throw new Error('识别结果不属于当前楼层')
-    if (recognitionRunning(detail) || detail.status === 'failed') throw new Error('空间识别尚未完成，请稍后再应用')
-    if (!detail.rooms?.length) throw new Error('当前图纸未识别出可用空间，请重新识别')
-    const result = await store.replaceFloorWithRecognition({ ...detail, sourceDrawingId: drawing.drawingId }, floorId)
-    if (!result.ok) throw new Error(result.error || '清空空间并应用识别结果失败，请稍后重试')
+  ): Promise<OverwriteCommitResult> {
+    if (store.files[0] !== drawing) return { ok: false, conflict: false, error: '当前图纸已变更，请重新识别' }
+    if (detail.analysisId !== id) return { ok: false, conflict: false, error: '识别结果与当前图纸任务不一致，请重新识别' }
+    if (detail.projectId && detail.projectId !== floorId) return { ok: false, conflict: false, error: '识别结果不属于当前楼层' }
+    if (recognitionRunning(detail) || detail.status === 'failed') return { ok: false, conflict: false, error: '空间识别尚未完成，请稍后再应用' }
+    if (!detail.rooms?.length) return { ok: false, conflict: false, error: '当前图纸未识别出可用空间，请重新识别' }
+    const guard = await verifyOverwriteBaseline(floorId)
+    if (!guard.ok) return guard
+    const result = await store.replaceFloorWithRecognition(
+      { ...detail, sourceDrawingId: drawing.drawingId },
+      floorId,
+      { expectedCanvasRevision: guard.expectedCanvasRevision },
+    )
+    if (!result.ok) {
+      return { ok: false, conflict: result.conflict === true, error: result.error || '清空空间并应用识别结果失败，请稍后重试' }
+    }
+    return { ok: true }
   }
 
   function finishOverwriteRecognition(detail: FloorPlanAnalysisResponse, floorId: string) {
     clearRecognitionTask(auth.storageScope.value, floorId)
     autoApplyAnalysisId = null
     state.overwriteZonesConfirmed = false
+    state.overwriteBaseline = null
     state.recognitionPreviousAnalysisId = undefined
     state.recognitionPreviousAnalysisPageNumber = undefined
     state.parseError = null
@@ -601,10 +721,18 @@ export function useFloorDrawingUpload(options: {
     state.isApplying = true
     try {
       if (!sameContext() || !drawing) return false
-      await commitRecognitionOverwrite(id, detail, drawing, floorId)
+      const result = await commitRecognitionOverwrite(id, detail, drawing, floorId)
       if (!sameContext()) return false
-      finishOverwriteRecognition(detail, floorId)
-      return true
+      if (result.ok) {
+        finishOverwriteRecognition(detail, floorId)
+        return true
+      }
+      if (result.conflict) {
+        await resolveOverwriteConflict(floorId, sameContext, result.remoteBaseline)
+        return false
+      }
+      state.parseError = result.error
+      return false
     } catch (error) {
       if (sameContext()) {
         state.parseError = error instanceof Error && error.message ? error.message : '清空空间并应用识别结果失败，请稍后重试'
@@ -656,10 +784,16 @@ export function useFloorDrawingUpload(options: {
     try {
       const detail = await floorPlanApi.getFloorPlan(id)
       if (!isCurrent()) return
-      await commitRecognitionOverwrite(id, detail, drawing, floorId)
+      const result = await commitRecognitionOverwrite(id, detail, drawing, floorId)
       if (!sameContext()) return
-      finishOverwriteRecognition(detail, floorId)
-      resetZoneOverwriteDialog()
+      if (result.ok) {
+        finishOverwriteRecognition(detail, floorId)
+        resetZoneOverwriteDialog()
+      } else if (result.conflict) {
+        await resolveOverwriteConflict(floorId, sameContext, result.remoteBaseline)
+      } else {
+        state.zoneOverwriteError = result.error
+      }
     } catch (error) {
       if (sameContext()) {
         state.zoneOverwriteError = error instanceof Error && error.message ? error.message : '清空空间并应用识别结果失败，请稍后重试'

@@ -327,6 +327,13 @@ function canWriteCanvas(state: OfficeState, context: CanvasSyncContext) {
   return !!context.workspaceId && state.apiReady && sameCanvasSyncContext(state, context) && canEditFloor(context.workspaceId)
 }
 
+function isCanvasConflictError(error: unknown) {
+  const candidate = error as { statusCode?: number; status?: number; data?: { code?: number; message?: string }; message?: string } | null
+  if (candidate?.statusCode === 409 || candidate?.status === 409 || candidate?.data?.code === 409) return true
+  const message = typeof candidate?.data?.message === 'string' ? candidate.data.message : candidate?.message || ''
+  return /画布已变化|画布或房间方案已变化|画布版本已过期/.test(message)
+}
+
 function canvasSavePayload(state: OfficeState) {
   const { objects, files, canvasMode: mode, designZoneId, canvasRevision: revision, schemeToken, blank } = state
   return { objects, files, mode, designZoneId, revision, schemeToken, blank }
@@ -1056,16 +1063,16 @@ export const useOfficeStore = defineStore('office', {
       await floorSyncQueues.get(floorSyncKey(floorId, useAuth().storageScope.value))
     },
 
-    async flushPersistToApi(context: CanvasSyncContext) {
-      if (!canWriteCanvas(this, context) || this.canvasCartBusy) return
-      await enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), async () => {
-        if (!canWriteCanvas(this, context) || this.canvasCartBusy) return
+    async flushPersistToApi(context: CanvasSyncContext): Promise<boolean> {
+      if (!canWriteCanvas(this, context) || this.canvasCartBusy) return false
+      return await enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), async () => {
+        if (!canWriteCanvas(this, context) || this.canvasCartBusy) return false
         const payload = canvasSavePayload(this)
         try {
           const saved = await useOfficeApi().saveCanvas(payload, context.workspaceId)
-          if (!canWriteCanvas(this, context)) return
+          if (!canWriteCanvas(this, context)) return false
           if (saved) this.savedCanvasRevision = saved.revision ?? payload.revision
-          if (this.canvasRevision !== payload.revision) return
+          if (this.canvasRevision !== payload.revision) return false
           if (saved?.objects) {
             this.mergeServerReviewConfirmations(saved.objects)
             this.saveLocal()
@@ -1076,13 +1083,34 @@ export const useOfficeStore = defineStore('office', {
             this.syncState = 'saved'
             this.syncError = null
           }
+          return true
         } catch (e) {
-          if (!canWriteCanvas(this, context) || this.canvasRevision !== payload.revision) return
+          if (!canWriteCanvas(this, context) || this.canvasRevision !== payload.revision) return false
           this.syncState = 'error'
           this.syncError = e instanceof Error ? e.message : '远端保存失败'
           console.warn('同步到后端失败', e)
+          return false
         }
       })
+    },
+
+    /** 覆盖重试前先把本地防抖中的画布保存落盘，避免自身未保存编辑被误判为他人修改。 */
+    async flushPendingCanvasSave(): Promise<boolean> {
+      const context = canvasSyncContext(this)
+      if (!canWriteCanvas(this, context)) return false
+      if (persistTimer) {
+        cancelScheduledPersist()
+        return await this.flushPersistToApi(context)
+      }
+      await this.waitForFloorSync(context.workspaceId)
+      return true
+    },
+
+    /** 内容已核对一致后同步远端画布上下文，供覆盖事务携带最新 schemeToken 与修订号。 */
+    adoptRemoteCanvasContext(floorId: string, canvas: { revision: number; schemeToken: string | null }) {
+      if (this.workspaceId !== floorId) return
+      if (Number.isFinite(canvas.revision) && canvas.revision > 0) this.savedCanvasRevision = canvas.revision
+      this.schemeToken = canvas.schemeToken
     },
 
     snapshotUndo(traceDrawingId?: string) {
@@ -1339,7 +1367,8 @@ export const useOfficeStore = defineStore('office', {
     },
 
     /** 清空当前楼层全部空间及其内容（家具、泡泡图、设施、购物车等），并一次性应用最新识别结果。 */
-    async replaceFloorWithRecognition(source: FloorPlanAnalysisResponse, floorId: string): Promise<{ ok: boolean; error?: string }> {
+    async replaceFloorWithRecognition(source: FloorPlanAnalysisResponse, floorId: string,
+      options: { expectedCanvasRevision?: number } = {}): Promise<{ ok: boolean; error?: string; conflict?: boolean }> {
       if (!canEditFloor(this.workspaceId) || this.workspaceId !== floorId) return { ok: false, error: '当前楼层不支持编辑' }
       if (this.canvasCartBusy) return { ok: false, error: '画布正在保存，请稍后重试' }
       const drawing = this.files[0]
@@ -1354,6 +1383,7 @@ export const useOfficeStore = defineStore('office', {
       if (this.zones.some(zone => zone.locked)) return { ok: false, error: '存在已锁定空间，请先解锁后再清空' }
       const plan = { ...source, sourceDrawingId: source.sourceDrawingId || drawing.drawingId }
       const newZones = recognizedZones(plan)
+      let commitError: unknown
       const applied = await this.commitCanvasCart(() => {
         const snapshot = canvasHistorySnapshot(this)
         const existingZoneIds = new Set(snapshot.objects
@@ -1377,8 +1407,18 @@ export const useOfficeStore = defineStore('office', {
           pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
           this.redoStack = []
         } }
-      }, { forceOverview: true })
-      if (!applied) return { ok: false, error: this.syncError || '清空空间并应用识别结果失败，请稍后重试' }
+      }, {
+        forceOverview: true,
+        expectedCanvasRevision: options.expectedCanvasRevision,
+        onError: (error) => { commitError = error },
+      })
+      if (!applied) {
+        return {
+          ok: false,
+          conflict: isCanvasConflictError(commitError),
+          error: this.syncError || '清空空间并应用识别结果失败，请稍后重试',
+        }
+      }
       this.floorPlanError = null
       this.activeZoneId = null
       const nextDrawing = this.files[0]
@@ -1390,7 +1430,11 @@ export const useOfficeStore = defineStore('office', {
     },
 
     async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: () => void } | null,
-      options: { forceOverview?: boolean } = {}) {
+      options: {
+        forceOverview?: boolean
+        expectedCanvasRevision?: number
+        onError?: (error: unknown) => void
+      } = {}) {
       const context = canvasSyncContext(this)
       if (this.canvasCartBusy || !canEditFloor(context.workspaceId)) return false
       if (!canWriteCanvas(this, context)) {
@@ -1408,7 +1452,8 @@ export const useOfficeStore = defineStore('office', {
         const prepared = prepare()
         if (!prepared) return false
         const { target, recordHistory } = prepared
-        const revision = Math.max(this.canvasRevision, this.savedCanvasRevision) + 1
+        const expectedCanvasRevision = options.expectedCanvasRevision ?? this.savedCanvasRevision
+        const revision = Math.max(this.canvasRevision, this.savedCanvasRevision, expectedCanvasRevision) + 1
         const retainRoom = !options.forceOverview && this.canvasMode === 'design' && target.objects.some(item => item.kind === 'zone'
           && item.id === this.designZoneId && !zoneLayoutProblem(item))
         const drawing = this.files[0]
@@ -1419,7 +1464,7 @@ export const useOfficeStore = defineStore('office', {
         syncDrawingAnalysisId(files, target.floorPlan || tracePlanForFile(files[0]), target.objects.filter(item => item.kind === 'zone'))
         const result = await useOfficeApi().saveCanvasAndCart(context.workspaceId, {
           objects: target.objects, files, blank: target.blank, mode, designZoneId,
-          revision, expectedCanvasRevision: this.savedCanvasRevision, schemeToken: context.schemeToken,
+          revision, expectedCanvasRevision, schemeToken: context.schemeToken,
         }, this.cart, target.cart)
         if (!sameCanvasSyncContext(this, context)) return false
         if (result.canvas.projectId !== context.workspaceId || result.canvas.revision !== revision || !result.canvas.schemeToken) {
@@ -1446,6 +1491,7 @@ export const useOfficeStore = defineStore('office', {
       try {
         return await operation
       } catch (error) {
+        options.onError?.(error)
         if (sameCanvasSyncContext(this, context)) {
           this.syncState = 'error'
           this.syncError = error instanceof Error ? error.message : '画布和选品保存失败，请重试'

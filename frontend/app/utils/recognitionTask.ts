@@ -9,6 +9,8 @@ export interface StoredRecognitionTask {
   trackingPaused?: boolean
   autoApply?: boolean
   overwriteZones?: boolean
+  /** 用户确认覆盖时的画布内容指纹；期间远端内容变化时须重新确认。 */
+  overwriteBaseline?: string
   previousAnalysisId?: string
   previousAnalysisPageNumber?: number
 }

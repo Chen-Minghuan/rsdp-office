@@ -45,6 +45,8 @@ try {
     floors: [
       { projectId: 'OFFICE-PROJECT-001', floorId: 'OFFICE-PROJECT-001', name: '1F', sortOrder: 1 },
       { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-B', name: '2F', sortOrder: 2 },
+      { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-C', name: '3F', sortOrder: 3 },
+      { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-D', name: '4F', sortOrder: 4 },
     ],
   }
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=', 'base64')
@@ -56,6 +58,7 @@ try {
   let analysisSequence = 0
   let failCartTransaction = false
   let cartTransactions = 0
+  const cartTransactionExpected = []
   await context.route('**/api/v1/**', async route => {
     const request = route.request()
     const url = new URL(request.url())
@@ -72,6 +75,11 @@ try {
           return route.fulfill({ json: { code: 500, message: '模拟清空覆盖保存失败', data: null } })
         }
         const body = request.postDataJSON()
+        const currentRevision = canvasRecords.get(floorId)?.revision ?? 1
+        cartTransactionExpected.push(body.canvas.expectedCanvasRevision)
+        if (body.canvas.expectedCanvasRevision !== currentRevision) {
+          return route.fulfill({ status: 409, json: { code: 409, message: '画布已变化，请刷新后重试', data: null } })
+        }
         const canvas = {
           projectId: floorId, revision: body.canvas.revision, schemeToken: `revision-${body.canvas.revision}`,
           files: body.canvas.files, mode: body.canvas.mode, designZoneId: body.canvas.designZoneId,
@@ -328,8 +336,145 @@ try {
   const finishedState = await storeState()
   assert.equal(finishedState.files[0]?.analysisId, thirdAnalysisId)
   assert.equal(finishedState.task, null, '自动应用后清除识别任务')
+
+  // 阶段 D：覆盖保存失败后同事新增房间，刷新不得自动删除同事内容，须重新确认。
+  await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFLR-C', { waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  await waitUntil(async () => (await storeState()).workspaceId === 'OFLR-C', '未切换到楼层 C')
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'c.png', mimeType: 'image/png', buffer: png })
+  await page.getByTestId('floor-drawing-upload-entry').getByText('c.png', { exact: true }).waitFor()
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.importFloorPlanToZones({
+      analysisId: 'OLD-C', projectId: 'OFLR-C', sourceName: 'c.png', status: 'awaiting_confirm',
+      inputMode: 'image', unitResolution: { canonicalUnit: 'mm', confirmed: true },
+      rooms: [{
+        roomId: 'OLD-C-ROOM', label: 'C旧会议室', roomType: 'MEETING_ROOM',
+        polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]], geometrySource: 'ai_vision',
+      }],
+    })
+    const zone = store.zones[0]
+    store.objects.push({ id: 'C-FURNITURE', kind: 'furniture', zoneId: zone.id, x: 0, y: 0, w: 1200, h: 600, rotation: 0, productId: 'PRODUCT-1', label: 'C旧家具' })
+    store.cart.push({ id: 'CART-C-OLD', productId: 'PRODUCT-1', zoneId: zone.id, zoneName: zone.name, qty: 1 })
+    store.canvasRevision += 1
+    store.schedulePersist()
+  })
+  cartLines.set('OFLR-C', [{ lineId: 'CART-C-OLD', productId: 'PRODUCT-1', zoneId: 'OLD-C-ROOM', zoneName: 'C旧会议室', qty: 1 }])
+  await page.waitForTimeout(1000)
+  await page.getByTestId('overview-recognize-drawing').click()
+  await overwriteDialog.waitFor()
+  failCartTransaction = true
+  const cAnalyze = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/floor-plan/analyze')
+  await overwriteDialog.getByTestId('overwrite-zones-confirm').click()
+  await overwriteDialog.waitFor({ state: 'hidden' })
+  await cAnalyze
+  const cAnalysisId = analyzeRequests.at(-1).analysisId
+  analyses.get(cAnalysisId).complete = true
+  await page.getByTestId('project-bench-overview').getByRole('alert').filter({ hasText: '模拟清空覆盖保存失败' }).waitFor()
+  await page.waitForTimeout(1000)
+  const transactionsBeforeConflict = cartTransactions
+  const currentCRecord = canvasRecords.get('OFLR-C')
+  assert.ok(currentCRecord, '楼层 C 应有远端画布')
+  const colleagueCRecord = {
+    ...currentCRecord,
+    revision: (currentCRecord.revision ?? 1) + 1,
+    schemeToken: `colleague-c-rev-${(currentCRecord.revision ?? 1) + 1}`,
+    objects: [
+      ...currentCRecord.objects,
+      {
+        id: 'COLLEAGUE-C-ZONE', kind: 'zone', x: 8000, y: 0, w: 3000, h: 2000, name: '同事新房间',
+        zoneType: 'MEETING_ROOM', seats: 0, note: '', tone: 'green', reviewUnit: 'mm',
+        polygon: [[8000, 0], [11000, 0], [11000, 2000], [8000, 2000]],
+        evidenceKind: 'MANUAL', geometrySource: 'manual_geometry', confirmed: false,
+      },
+    ],
+  }
+  canvasRecords.set('OFLR-C', colleagueCRecord)
+  cartLines.set('OFLR-C', [
+    ...(cartLines.get('OFLR-C') || []),
+    { lineId: 'CART-C-B', productId: 'PRODUCT-1', zoneId: 'COLLEAGUE-C-ZONE', zoneName: '同事新房间', qty: 1 },
+  ])
+  failCartTransaction = false
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  await overwriteDialog.waitFor()
+  await overwriteDialog.getByTestId('overwrite-zones-error').filter({ hasText: '画布已被其他成员修改' }).waitFor()
+  assert.equal(cartTransactions, transactionsBeforeConflict, '刷新后检测到远端变化不得自动发起覆盖事务')
+  const conflictState = await storeState()
+  assert.ok(conflictState.zones.some(zone => zone.name === '同事新房间'), '冲突提示期间保留同事新房间')
+  assert.equal(conflictState.task?.overwriteZones, false, '冲突后任务退出自动覆盖')
+  assert.ok(conflictState.task?.overwriteBaseline, '冲突后保留最新远端基线')
+  assert.equal(canvasRecords.get('OFLR-C')?.revision, colleagueCRecord.revision, '冲突提示期间远端未被修改')
+  await overwriteDialog.getByTestId('overwrite-zones-confirm').click()
+  await overwriteDialog.waitFor({ state: 'hidden' })
+  await waitUntil(async () => {
+    const state = await storeState()
+    return state.zones.length === 2 && state.zones.every(zone => zone.sourceAnalysisId === cAnalysisId) && state.task === null
+  }, '重新确认后未应用覆盖识别结果')
+  assert.equal(cartTransactions, transactionsBeforeConflict + 1, '显式再次确认后只提交一次覆盖事务')
+  assert.equal(cartTransactionExpected.at(-1), colleagueCRecord.revision, '重新确认使用最新远端修订号做 CAS')
+  const confirmedState = await storeState()
+  assert.ok(!confirmedState.zones.some(zone => zone.name === '同事新房间'), '重新确认后才清空含同事房间的旧画布')
+  assert.deepEqual(confirmedState.cart, [], '重新确认后购物车清空')
+
+  // 阶段 E：识别完成后确认弹窗期间远端被修改，第一次点击只提示冲突，第二次点击才覆盖。
+  await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFLR-D', { waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  await waitUntil(async () => (await storeState()).workspaceId === 'OFLR-D', '未切换到楼层 D')
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'd.png', mimeType: 'image/png', buffer: png })
+  await page.getByTestId('floor-drawing-upload-entry').getByText('d.png', { exact: true }).waitFor()
+  await page.waitForTimeout(1000)
+  const dAnalyze = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/floor-plan/analyze')
+  await page.getByTestId('overview-recognize-drawing').click()
+  await dAnalyze
+  const dAnalysisId = analyzeRequests.at(-1).analysisId
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.push({
+      id: 'LATE-D-ZONE', kind: 'zone', x: 0, y: 0, w: 4000, h: 3000, name: 'D临时空间', zoneType: 'MEETING_ROOM',
+      seats: 0, note: '', tone: 'blue', reviewUnit: 'mm',
+      reviewConfirmation: { status: 'CONFIRMED' }, evidenceKind: 'MANUAL', geometrySource: 'manual_geometry',
+      polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]],
+    })
+    store.canvasRevision += 1
+    store.schedulePersist()
+  })
+  await page.waitForTimeout(1000)
+  analyses.get(dAnalysisId).complete = true
+  await overwriteDialog.waitFor()
+  const currentDRecord = canvasRecords.get('OFLR-D')
+  assert.ok(currentDRecord, '楼层 D 应有远端画布')
+  const colleagueDRecord = {
+    ...currentDRecord,
+    revision: (currentDRecord.revision ?? 1) + 1,
+    schemeToken: `colleague-d-rev-${(currentDRecord.revision ?? 1) + 1}`,
+    objects: [
+      ...currentDRecord.objects,
+      {
+        id: 'COLLEAGUE-D-ZONE', kind: 'zone', x: 6000, y: 0, w: 3000, h: 2000, name: 'D同事新房间',
+        zoneType: 'MEETING_ROOM', seats: 0, note: '', tone: 'green', reviewUnit: 'mm',
+        polygon: [[6000, 0], [9000, 0], [9000, 2000], [6000, 2000]],
+        evidenceKind: 'MANUAL', geometrySource: 'manual_geometry', confirmed: false,
+      },
+    ],
+  }
+  canvasRecords.set('OFLR-D', colleagueDRecord)
+  const transactionsBeforeDConfirm = cartTransactions
+  await overwriteDialog.getByTestId('overwrite-zones-confirm').click()
+  await overwriteDialog.getByTestId('overwrite-zones-error').filter({ hasText: '画布已被其他成员修改' }).waitFor()
+  assert.equal(cartTransactions, transactionsBeforeDConfirm, '阶段后确认首次发现远端变化不得提交事务')
+  assert.equal(await overwriteDialog.count(), 1, '冲突后覆盖确认弹窗保持打开')
+  assert.equal(canvasRecords.get('OFLR-D')?.revision, colleagueDRecord.revision, '首次点击未修改远端画布')
+  await overwriteDialog.getByTestId('overwrite-zones-confirm').click()
+  await overwriteDialog.waitFor({ state: 'hidden' })
+  await waitUntil(async () => {
+    const state = await storeState()
+    return state.zones.length === 2 && state.zones.every(zone => zone.sourceAnalysisId === dAnalysisId) && state.task === null
+  }, '阶段后再次确认未应用覆盖识别结果')
+  assert.equal(cartTransactions, transactionsBeforeDConfirm + 1, '阶段后再次确认只提交一次覆盖事务')
+  assert.equal(cartTransactionExpected.at(-1), colleagueDRecord.revision, '阶段后再次确认使用最新远端修订号')
   assert.deepEqual(errors, [])
-  console.log('覆盖识别边界回归通过：锁定拒绝；保存失败保留旧设计与任务；刷新自动重试并保留楼层级对象与撤销快照；完成后确认刷新恢复、取消还原绑定；旧分析绑定下画布页仅显示识别状态并在完成后应用。API 全部模拟。')
+  console.log('覆盖识别边界回归通过：锁定拒绝；保存失败保留旧设计与任务；刷新自动重试并保留楼层级对象与撤销快照；完成后确认刷新恢复、取消还原绑定；旧分析绑定下画布页仅显示识别状态并在完成后应用；同事保存新房间后刷新不自动覆盖并须重新确认；阶段后确认期间远端变化首次点击只提示冲突。API 全部模拟。')
 } finally {
   await browser?.close()
   if (app.exitCode === null) {
