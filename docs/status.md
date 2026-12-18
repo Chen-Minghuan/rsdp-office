@@ -1,3 +1,9 @@
+2026-12-18 [UPLOAD-006 创建项目进入总览并下线旧图纸识别页](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md)。创建项目成功后进入首个楼层的 `?view=overview&floorId=…` 项目总览；删除旧 `?floorId=…` / `?view=drawing` 图纸识别页及无调用方法，旧地址重定向到同楼层总览或项目列表。前端构建、新增 `e2e:project-create-overview` 与 `e2e:overview-upload` 通过；`e2e:project-floors` 停在既有已移除「客户需求」输入框断言，真实后端与人工验收未执行。
+
+2026-12-18 [UPLOAD-005 未识别上传图片的画布底图](tasks/UPLOAD-005-canvas-local-underlay.md)。已识别/描摹沿用方案底图；仅上传图片未识别时画布读取 IndexedDB 本地上传原图作底图并可继续画区；未上传图片不显示底图。前端构建与扩展后的 `e2e:canvas-entry-guard` 通过，未执行真实后端联调与人工验收。
+
+2026-12-18 [UPLOAD-004 仅上传未识别时的画布入口与楼层匹配](tasks/UPLOAD-004-canvas-entry-guard.md)。上传新图纸推进本地画布修订并阻止未同步的本地图纸被旧远端画布覆盖；仅上传未识别时直接显示画布并保留已有空间与方案编辑；`/canvas` 增加 `floorId` 与当前楼层一致性校验，避免任意楼层值在加载或重定向期间渲染画布。前端构建、新增 `e2e:canvas-entry-guard`、`git diff --check` 通过；既有图纸入口、上传、楼层、复核竞态、审计脚本因当前分支 UI 文案/结构差异停在无关的旧断言或选择器。真实后端联调与人工验收未执行。
+
 2026-12-17 [PR #118 合并修复](tasks/SPACE-001-room-settings-panel.md#2026-12-17-pr-118-合并修复)。纯展示分类修改保留排版确认，保存后重读模板保留分类与基色，卫生洁具保持 BATHROOM 标准用途。白模和效果图清单都将开口和门窗限制在房间净高内。前端构建、八组纯函数、九套模拟浏览器回归通过，Java 全量重跑 1,037 项、0 失败、129 跳过。完整空间核对在基线同处超时。
 
 2026-12-17 [SPACE-001 房间设置面板](tasks/SPACE-001-room-settings-panel.md) 在 worktree `rsdp-office-space-settings` 的 `hxy/space-settings-panel` 分支实施。画布名称标签升级为「房间设置」：名称可输入下拉（候选取当前楼层已有名称，输入才过滤）、9 项展示分类 +「+」自定义（新增 `displayCategory`，保存时单向同步 `zoneType`，自定义落 `OTHER`）、开间/进深/净高度 mm 输入与 10 mm 步进（不取整、取消不落库）、净高度驱动前端白模与后端效果图引导图墙高。画布、列表、空间树与模板统一按展示分类着色，自定义分类复用功能分区的唯一色分配算法并在创建时把基色持久化到 `displayCategoryColor`（不撞色、不随增删房间变色），待复核红色覆盖与恢复不变；已加入功能分区的房间仍按既有契约优先使用分区色，面板给出提示；旧草稿缺字段只读回退，不自动保存、不改复核状态。前端构建、7 项纯逻辑测试、新增 `e2e:space-settings`（含 768/1024/1600 三档窗口与异形/未校准降级）及 `e2e:white-model` 通过，后端 `RenderPreview*`/`OfficeSpaceReview*` 测试退出码 0。`e2e:space-review` 与 dev/hxy 基线同样停在「去校准」可见性断言，`e2e:templates` 等待主线已删除的「进入家具排版 →」按钮，均为基线既有问题；本次自引入的原生 step 校验拦截保存已修复，见 [BUG-20261217](bug-records/BUG-20261217-room-settings-native-step-validation.md)。真实后端/PostgreSQL 与人工业务验收未执行，未提交、未推送，等待用户实测。

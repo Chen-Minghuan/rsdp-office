@@ -7,7 +7,7 @@ import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { createUuid } from '~/utils/uuid'
 
 /**
- * 当前楼层的图纸上传与识别流程，项目总览和「图纸与绘图」页共用。
+ * 当前楼层的图纸上传与识别流程，供项目总览使用。
  * 原图保存在当前楼层的 IndexedDB 中，识别任务可在页面切换或刷新后通过 sessionStorage 恢复。
  */
 export function useFloorDrawingUpload(options: {
@@ -119,17 +119,6 @@ export function useFloorDrawingUpload(options: {
       && drawingMatchesPlan(store.files[0], plan)
   })
 
-  const canOpenCurrentDrawing = computed(() => {
-    const drawing = store.files[0]
-    if (options.auditView.value) return store.initialized && drawingMatchesPlan(drawing, store.floorPlan)
-    return !state.isUploading && !state.isApplying && (!state.isParsing || !!state.analysisId)
-      && (!!drawing?.analysisId || drawingMatchesPlan(drawing, store.floorPlan))
-  })
-
-  const canApplyRecognition = computed(() => options.canEdit.value && !!currentFile.value?.analysisId
-    && currentFile.value.analysisId === state.analysisId && !!state.recognitionResult
-    && !hasRunningResult.value && state.recognitionResult.status !== 'failed' && !state.isApplying)
-
   async function pollRecognition(id: string, ticket: number) {
     if (disposed || ticket !== recognitionSequence || state.analysisId !== id) return
     recognitionPoll = undefined
@@ -166,7 +155,7 @@ export function useFloorDrawingUpload(options: {
         }
         if (options.autoApplyRecognition && autoApplyAnalysisId === id && !readingOnly) {
           if (store.objects.length || store.floorPlan || store.blank) {
-            state.parseError = '识别已完成；为保护现有设计编辑，未自动应用。请前往图纸与绘图核对后手动应用。'
+            state.parseError = '识别已完成；为保护现有设计编辑，未自动应用。'
           } else {
             void applyRecognitionToCanvas()
           }
@@ -324,7 +313,8 @@ export function useFloorDrawingUpload(options: {
     try {
       drawing = drawingFileDescriptor(file)
       forgetRecognitionTask()
-      store.$patch({ files: [drawing] })
+      // 替换图纸属于一次明确的画布变更：推进本地修订，避免整页刷新时被旧远端画布回覆盖。
+      store.$patch({ files: [drawing], canvasRevision: store.canvasRevision + 1 })
       store.schedulePersist()
       fileMap.clear()
       fileMap.set(file.name, file)
@@ -496,19 +486,6 @@ export function useFloorDrawingUpload(options: {
     }
   }
 
-  /** 手动画图前清除识别状态与本地原图；返回清除前的图纸信息，由页面完成并发保护与画布重置。 */
-  async function clearForBlankCanvas(floorId: string, scope: string) {
-    forgetRecognitionTask()
-    const current = store.files[0]
-    fileMap.clear()
-    revokeLocalPreview()
-    resetRecognitionView()
-    state.uploadError = null
-    for (const name of Object.keys(state.pdfPages)) delete state.pdfPages[name]
-    if (current) await deleteFloorFile(current.name, scope, floorId, current.drawingId)
-    return current
-  }
-
   function recognizedPreviewImage() {
     if (!store.initialized || store.workspaceId !== api.projectId) return null
     const detail = currentRecognitionResult.value
@@ -542,8 +519,6 @@ export function useFloorDrawingUpload(options: {
     canResumeTracking,
     totalRecognizedRooms,
     activeTrace,
-    canOpenCurrentDrawing,
-    canApplyRecognition,
     acceptDrawing,
     onDrop,
     removeFile,
@@ -551,7 +526,6 @@ export function useFloorDrawingUpload(options: {
     resumeRecognition,
     stopTracking,
     applyRecognitionToCanvas,
-    clearForBlankCanvas,
     recognizedPreviewImage,
     revokeLocalPreview,
   })

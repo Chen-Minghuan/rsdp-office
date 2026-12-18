@@ -1,0 +1,28 @@
+# UPLOAD-004 仅上传未识别时的画布入口与楼层匹配
+
+## 目标
+
+仅上传图纸、尚未进行空间识别时，进入 `/canvas?floorId=<楼层>` 应与已识别状态一样正常显示画布，并保留已有空间与图纸编辑，而不是停留在「请先识别当前图纸，再进入空间」。地址中的 `floorId` 必须对应实际楼层：不存在的楼层不能借用其他楼层数据显示画布，其他有效楼层只显示自己的数据。
+
+## 原因
+
+1. 上传新图纸只更新 `files`，未推进本地 `canvasRevision`。整页进入画布时，远端已有的旧画布（修订号不小于本地）会覆盖本地 `files`；随后画布入口又把「有图纸但无匹配识别方案」判为未就绪，显示识别提示页而非画布。
+2. `canvas.vue` 原先未校验地址 `floorId` 是否等于当前已加载楼层。无效 `floorId` 在跳转完成前、或楼层切换响应返回前，可能先用首个/上一个楼层的数据渲染画布。
+
+## 改动
+
+- `frontend/app/composables/useFloorDrawingUpload.ts`：确认新图纸时递增 `canvasRevision`，作为明确的本地画布变更。
+- `frontend/app/stores/office.ts`：初始化应用远端画布前，如果本地存在带 `drawingId` 且远端还没有的图纸（上传尚未同步），跳过旧远端画布覆盖，保留本地上传记录与已有设计。
+- `frontend/app/utils/drawingContext.ts`：新增 `drawingNotYetRecognized`，识别未发起（无 `analysisId`）与已发起识别的入口处理区分开。
+- `frontend/app/pages/canvas.vue`：仅上传未识别时允许直接显示画布并保留已有空间/方案编辑；仍保留进行中/失败识别的进度与错误提示。新增 `entryFloorMismatch`，地址 `floorId` 与当前加载楼层不一致时只显示加载占位；不存在的 `floorId` 由既有路由逻辑跳回项目工作台。
+- `frontend/scripts/e2e-canvas-entry-guard.mjs` 与 `frontend/package.json`：新增 `e2e:canvas-entry-guard` 回归。
+
+## 验证
+
+执行环境：`frontend/`，模拟 API，Chromium headless。
+
+- `pnpm build`：通过。
+- `pnpm e2e:canvas-entry-guard`：通过。先建立「旧会议室」及旧方案，再上传 `1.png` 不识别；整页访问 `/canvas?floorId=OFLR-EB1403C1` 显示画布（`.space-review`），保留 `1.png` 上传记录、「旧会议室」空间与 `OLD-ANALYSIS` 方案，不再显示识别提示页。`/canvas?floorId=ARBITRARY-ID` 跳回 `/workspace/project-bench` 且不显示画布；`/canvas?floorId=OFLR-OTHER-0001` 正常显示空白画布且不携带上传楼层图纸与空间。
+- `git diff --check`：通过。
+- 当前分支既有 UI 回归脚本与最新界面文案/结构不一致，仍失败于本次未改动的旧断言或选择器：`e2e:drawing-entry`、`e2e:space-review-race` 等待旧按钮「画新空间」；`e2e:overview-upload` 方案列非断行空格断言；`e2e:project-floors`、`e2e:admin-audit` 等待旧需求面板文案/标签。未修改这些无关脚本。
+- 未执行真实后端/PostgreSQL 联调与人工浏览器验收；未识别上传图片的底图显示见 [UPLOAD-005](UPLOAD-005-canvas-local-underlay.md)。

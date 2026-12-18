@@ -47,6 +47,8 @@
 | [单张图纸上传](tasks/UPLOAD-001-single-drawing.md) | 单图选择/拖放、更换与旧识别预览清理 |
 | [当前图纸进入对应空间](tasks/UPLOAD-002-drawing-canvas-handoff.md) | 上传 ID/识别绑定、后台空间入口、旧底图/模板/家具隔离与空稿恢复 |
 | [图纸工作台与垫图描摹](tasks/UPLOAD-003-drawing-workbench-redesign.md) | 上传与手绘入口、描摹坐标与保存、识别进度续查 |
+| [仅上传未识别的画布入口与楼层匹配](tasks/UPLOAD-004-canvas-entry-guard.md) | 未识别时正常显示画布并保留编辑、楼层匹配与旧远端画布覆盖 |
+| [未识别上传图片的画布底图](tasks/UPLOAD-005-canvas-local-underlay.md) | 已识别沿用方案底图、未识别展示本地上传图片、无图片不显示底图 |
 | [移除项目信息](tasks/WORKSPACE-001-remove-project-info.md) | 历史上传页精简、资料接口/表移除、设计数据保留与启动迁移 |
 | [项目创建与多楼层](tasks/WORKSPACE-003-project-floors.md) | 项目/需求/楼层规划、分层上传与工作区隔离、楼层树和需求备注 |
 | [五入口导航与项目总览](tasks/WORKSPACE-005-project-overview-navigation.md) | 工作台总览、固定封面、房间进度、图纸和兼容旧上传地址 |
@@ -163,16 +165,16 @@ pnpm dev --port 3001
 
 ## 页面与流程
 
-顶部导航为「产品库、项目工作台、空间编辑、提案册、全案清单」，右侧为用户信息入口；顶栏不显示项目/楼层上下文、图纸文件名、空间模板入口或项目导航展开按钮。工作台进入当前项目总览，可返回列表切换项目。创建项目后进入首层上传与识别。侧栏保留项目与楼层树、导入记录和按权限显示的账号操作，窄屏可折叠。
+顶部导航为「产品库、项目工作台、空间编辑、提案册、全案清单」，右侧为用户信息入口；顶栏不显示项目/楼层上下文、图纸文件名、空间模板入口或项目导航展开按钮。工作台进入当前项目总览，可返回列表切换项目。创建项目后进入首层项目总览并上传识别图纸。侧栏保留项目与楼层树、导入记录和按权限显示的账号操作，窄屏可折叠。
 
 | 步骤 | 页面 | 路由 | 说明 |
 |---|---|---|---|
-| 1 | 项目工作台 | `/workspace/project-bench`、`?view=overview&floorId=…`、`?floorId=…` | 分别进入项目列表、当前楼层总览和图纸识别。CAD/PDF/PNG 仍逐层上传，PDF 可选页 |
+| 1 | 项目工作台 | `/workspace/project-bench`、`?view=overview&floorId=…` | 分别进入项目列表和当前楼层总览；旧 `?floorId=…`、`?view=drawing` 地址重定向到对应楼层总览。CAD/PDF/PNG 仍逐层上传，PDF 可选页 |
 | 2 | 空间设计 | `/canvas?floorId=…` | 空间核对、毫米编辑、比例校准、空间模板及排版入口 |
 | 3 | 产品选型 | `/canvas?mode=design&view=products&floorId=…&zoneId=…` | 通过复核门禁后复用设计画布，已确认排版打开款式推荐，其余打开产品选型 |
 | 4 | 项目清单 | `/proposal?floorId=…` | 查看当前楼层的家具配置、数量与报价，核对选品后确认方案 |
 
-旧上传地址 `/` 会跳转到项目工作台的上传界面，保留链接中的楼层 ID。空间总览与布局选品共用 `pages/canvas.vue`，通过 `mode` 查询参数切换工作模式。旧 `/spatial-canvas` 地址转到 `/canvas`。
+旧地址 `/` 会跳转到项目工作台项目列表；携带 `floorId` 时进入对应楼层总览。空间总览与布局选品共用 `pages/canvas.vue`，通过 `mode` 查询参数切换工作模式。旧 `/spatial-canvas` 地址转到 `/canvas`。
 
 切换项目或楼层后，顶部三个设计入口使用新楼层 ID。界面在新楼层加载完成后显示空间和清单。旧的无 `floorId` 地址继续使用当前选中楼层。
 

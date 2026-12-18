@@ -248,8 +248,12 @@ try {
   await planningHeading.dispatchEvent('drop', { dataTransfer: pageDropTransfer })
   await pageDropTransfer.dispose()
   await pageDropOverlay.waitFor({ state: 'hidden' })
+  await page.getByTestId('floor-drawing-upload-entry').getByText('7.png', { exact: true }).waitFor()
+  await page.waitForTimeout(1100)
+  assert.equal(analysisSequence, 0, '总览上传图纸完成后不得自动识别')
+  await page.getByTestId('overview-recognize-drawing').click()
   await page.getByTestId('recognition-progress').waitFor()
-  assert.equal(analysisSequence, 1, '从总览空白区域拖入图纸只创建一个识别任务')
+  assert.equal(analysisSequence, 1, '从总览空白区域拖入图纸并点击识别后只创建一个识别任务')
   assert.equal(analysisSources.get(activeAnalysisId), '7.png', '总览页面拖放复用当前楼层上传与识别流程')
   assert.equal(await page.getByText('手动画图 / 图纸与绘图', { exact: true }).count(), 0, '上传按钮下方不再显示手动画图入口')
   const gap = await page.evaluate(() => {
@@ -271,7 +275,7 @@ try {
   })
   assert.equal(page.url(), overviewUrl, '自动应用后停留在项目总览')
   assert.equal(await page.getByRole('button', { name: '应用识别结果', exact: true }).count(), 0, '总览不显示应用识别结果按钮')
-  assert.equal(await page.getByRole('button', { name: '识别图纸', exact: true }).count(), 0, '总览不显示识别图纸按钮')
+  assert.equal(await page.getByRole('button', { name: '识别图纸', exact: true }).count(), 1, '总览上传按钮下方显示识别图纸按钮')
   const uploadAside = page.getByRole('complementary', { name: '楼层图纸上传' })
   assert.equal(await uploadAside.getByText('识别空间', { exact: true }).count(), 1, '仅空间列表显示识别空间标题，上传面板不显示识别结果统计')
   assert.match(await page.getByTestId('floor-drawing-upload-entry').innerText(), /当前图纸\s*\n?\s*7\.png/, '识别成功后按钮显示当前图纸名称')
@@ -294,7 +298,7 @@ try {
   const roomRows = roomTable.locator('tbody tr')
   const filterPanel = page.getByTestId('zone-table-filter-panel')
   await roomTable.getByText('已确认|Plan B', { exact: true }).waitFor()
-  assert.deepEqual(await roomTable.getByTestId('overview-zone-plan').allTextContents(),
+  assert.deepEqual((await roomTable.getByTestId('overview-zone-plan').allTextContents()).map(text => text.replace(/\u00a0/g, ' ')),
     ['Plan A', 'Plan A | Plan B'], '方案列按 Plan A / Plan A | Plan B 显示当前楼层各空间方案')
   assert.equal(await roomRows.count(), 2, '筛选前显示全部空间')
 
@@ -369,7 +373,10 @@ try {
   const postsBeforeButtonDrop = analysisSequence
   await page.getByTestId('floor-drawing-upload-entry').dispatchEvent('drop', { dataTransfer: buttonDropTransfer })
   await buttonDropTransfer.dispose()
-  await page.getByText('识别已完成；为保护现有设计编辑，未自动应用。请前往图纸与绘图核对后手动应用。', { exact: true }).waitFor()
+  await page.getByTestId('floor-drawing-upload-entry').getByText('replacement.png', { exact: true }).waitFor()
+  assert.equal(analysisSequence, postsBeforeButtonDrop, '替换图纸上传完成后不自动识别')
+  await page.getByTestId('overview-recognize-drawing').click()
+  await page.getByText('识别已完成；为保护现有设计编辑，未自动应用。', { exact: true }).waitFor()
   assert.equal(analysisSequence, postsBeforeButtonDrop + 1, '按钮原有拖放区域不得与页面拖放重复上传')
   assert.equal(analysisSources.get(activeAnalysisId), 'replacement.png')
   const zonesAfterReplacement = await page.evaluate(() => {
@@ -417,7 +424,7 @@ try {
   assert.equal(analysisSequence, postsBeforePdf + 1, '查询失败后续查同一任务，不重新识别')
   assert.equal(activeAnalysisId, pdfAnalysisId)
   complete = true
-  await page.getByText('识别已完成；为保护现有设计编辑，未自动应用。请前往图纸与绘图核对后手动应用。', { exact: true }).waitFor()
+  await page.getByText('识别已完成；为保护现有设计编辑，未自动应用。', { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return JSON.stringify(store.zones)
@@ -444,6 +451,8 @@ try {
 
   complete = false
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'switch.png', mimeType: 'image/png', buffer: Buffer.from('switch image') })
+  await page.getByTestId('floor-drawing-upload-entry').getByText('switch.png', { exact: true }).waitFor()
+  await page.getByTestId('overview-recognize-drawing').click()
   await page.getByTestId('recognition-progress').waitFor()
   const switchingAnalysisId = activeAnalysisId
   let releaseOldRead
@@ -482,31 +491,12 @@ try {
   assert.ok(recognitionReadIds.slice(readsAfterSwitch).includes(switchingAnalysisId), '返回原楼层后继续查询原任务')
   const secondFloor = 'OFFICE-PROJECT-002'
   await page.goto(baseUrl + '/workspace/project-bench?floorId=' + secondFloor)
-  await page.getByTestId('drawing-workbench-floor').waitFor()
-  complete = true
-  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({
-    name: 'unapplied.png', mimeType: 'image/png', buffer: coverImage,
-  })
-  await page.getByRole('button', { name: '识别图纸', exact: true }).click()
-  const drawingPagePreview = page.getByRole('img', { name: '图纸预览', exact: true })
-  await drawingPagePreview.waitFor()
-  const expectedSrc = previewFor(activeAnalysisId)
-  assert.equal(await drawingPagePreview.getAttribute('src'), expectedSrc)
-
-  await page.getByRole('link', { name: '项目总览', exact: true }).click()
-  await drawingCard.getByText('已识别', { exact: true }).waitFor()
-  const zoom = drawingCard.getByRole('button', { name: '放大unapplied.png' })
-  await zoom.click()
-  const lightbox = page.getByRole('dialog', { name: 'unapplied.png放大预览' })
-  const enlarged = lightbox.getByRole('img', { name: 'unapplied.png' })
-  assert.equal(await enlarged.getAttribute('src'), expectedSrc, '弹层使用当前楼层识别结果的预览地址')
-  assert.ok(await enlarged.evaluate(async img => { await img.decode(); return img.naturalWidth > 0 }))
-  await page.keyboard.press('Escape')
-  await lightbox.waitFor({ state: 'detached' })
-  assert.ok(await zoom.evaluate(el => document.activeElement === el), '关闭弹层后焦点回到图纸卡片')
-  assert.equal(await page.getByRole('table', { name: '当前楼层房间进度' }).count(), 0, '返回总览查看结果不会将图纸应用到空画布')
+  await page.waitForURL(url => url.pathname === '/workspace/project-bench'
+    && url.searchParams.get('floorId') === secondFloor && url.searchParams.get('view') === 'overview')
+  await page.getByTestId('project-bench-overview').waitFor()
+  assert.equal(await page.getByTestId('drawing-workbench-floor').count(), 0, '旧图纸识别页已下线')
   assert.deepEqual(errors, [])
-  console.log('项目总览上传 UI 通过：时间线横向翻阅与隐藏恢复；项目参考图上传/回读/失败；页面空白处与按钮拖放上传且不重复创建任务；图片自动识别、PDF 确认页码与失败续查；已有设计防覆盖；空间表格筛选与整层跳转；总览新增/改名楼层；识别中切层清理并返回续查；从图纸页返回总览，显示并放大未应用结果的实际预览。API 全部模拟。')
+  console.log('项目总览上传 UI 通过：时间线横向翻阅与隐藏恢复；项目参考图上传/回读/失败；页面空白处与按钮拖放上传且不重复创建任务；图片上传后手动点击识别、PDF 确认页码与失败续查；已有设计防覆盖；空间表格筛选与整层跳转；总览新增/改名楼层；识别中切层清理并返回续查；旧图纸地址重定向到总览。API 全部模拟。')
 } finally {
   await browser?.close()
   if (app.exitCode === null) {

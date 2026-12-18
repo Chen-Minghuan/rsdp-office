@@ -3,7 +3,7 @@ import SpatialCanvas from './SpatialCanvas.vue'
 import RoomActionMenu from './RoomActionMenu.vue'
 import ReviewRoomList from './ReviewRoomList.vue'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
-import { productSchemeRoute, projectDrawingRoute } from '~/utils/projectBenchRoutes'
+import { productSchemeRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
 import GeometryContentGuardDialog from './GeometryContentGuardDialog.vue'
 import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneOverlapNames, zoneRing } from '~/utils/spatial/review'
@@ -36,6 +36,8 @@ import { planColumnCutouts, unionRings } from '~/utils/spatial/boolean'
 
 const CONTOUR_DRAG_THRESHOLD_PX = 3
 const notifyService = useNotify()
+const props = defineProps<{ localUnderlayUrl?: string }>()
+const usingLocalUnderlay = computed(() => !!props.localUnderlayUrl)
 
 /** 右侧空间列表可拖拽调宽：上限为当前页面横向宽度的一半。 */
 const columnsRef = ref<HTMLElement | null>(null)
@@ -213,7 +215,7 @@ const zones = computed(() => store.zones.map(zone => {
   if (rotatePreviewRing.value && zone.id === selectedId.value) return { ...zone, polygon: rotatePreviewRing.value }
   return zone
 }))
-const scene = computed(() => reviewScene(zones.value, store.floorPlan, pixelBounds.value))
+const scene = computed(() => reviewScene(zones.value, usingLocalUnderlay.value ? null : store.floorPlan, pixelBounds.value))
 const selected = computed(() => zones.value.find(zone => zone.id === selectedId.value) || null)
 const selectedSpace = computed(() => scene.value.spaces.find(space => space.spaceId === selectedId.value) || null)
 /** 空间核对只展示空间轮廓；建筑标注保留在 zone 数据中，仅在单空间设计画布展示与编辑。 */
@@ -633,7 +635,7 @@ function renameRoom(zoneId: string, name: string) {
 const pendingCount = computed(() => store.pendingReviewZones.length)
 const manualReviewCount = computed(() => store.zones.filter(zone => reviewSource(zone) !== 'MANUAL'
   || zone.reviewUnit !== 'mm' || geometryProblems.value.get(zone.id)).length)
-const imageUrl = computed(() => sameOriginAssetUrl(store.floorPlan?.previewUrl || store.floorPlan?.referenceImageUrl || store.floorPlan?.imageUrl || ''))
+const imageUrl = computed(() => props.localUnderlayUrl || sameOriginAssetUrl(store.floorPlan?.previewUrl || store.floorPlan?.referenceImageUrl || store.floorPlan?.imageUrl || ''))
 const isExample = computed(() => store.zones.some(zone => zone.evidenceKind === 'DEMO'))
 
 
@@ -711,9 +713,9 @@ watch(imageUrl, (url) => {
   const image = new Image()
   image.onload = () => {
     if (url !== imageUrl.value) return
-    // Pixel fallback is only safe for an explicitly pixel-based source.
+    // Pixel fallback is only safe for an explicitly pixel-based source, or a local uploaded image without a plan.
     const unit = store.floorPlan?.unitResolution as { canonicalUnit?: string } | null
-    if (unit?.canonicalUnit === 'px') pixelBounds.value = { minX: 0, minY: 0, maxX: image.naturalWidth, maxY: image.naturalHeight }
+    if (usingLocalUnderlay.value || unit?.canonicalUnit === 'px') pixelBounds.value = { minX: 0, minY: 0, maxX: image.naturalWidth, maxY: image.naturalHeight }
     nextTick(fit)
   }
   image.src = url
@@ -723,7 +725,7 @@ function fit(showAll = false) {
   if (!viewport.value.width || !viewport.value.height) return
   const selectedBounds = !showAll && focusedZoneId.value && selectedSpace.value ? polygonBounds(selectedSpace.value.designGeometry) : null
   const padding = selectedBounds ? Math.max(600, Math.max(selectedBounds.maxX - selectedBounds.minX, selectedBounds.maxY - selectedBounds.minY) * 0.12) : 0
-  const blankManual = !store.floorPlan && !store.zones.length
+  const blankManual = !store.floorPlan && !zones.value.length && !scene.value.underlays.length
   const bounds = selectedBounds ? { minX: selectedBounds.minX - padding, minY: selectedBounds.minY - padding, maxX: selectedBounds.maxX + padding, maxY: selectedBounds.maxY + padding } : blankManual ? { minX: 0, minY: 0, maxX: 12000, maxY: 8000 } : reviewSceneBounds(scene.value)
   camera.value = fitCameraToBoundsBySystem(bounds, viewport.value.width, viewport.value.height, scene.value.workingCoordinateSystem, viewport.value.width > 800 ? 72 : 50)
   fittedZoom.value = camera.value.zoom
@@ -2045,15 +2047,15 @@ onBeforeUnmount(() => {
             <div class="mt-0.5 text-[10px] text-muted">Esc 取消本次拖拽</div>
           </div>
           <NotifyHost :scope-ids="['space-review']" placement="canvas-center" />
-          <div v-if="!imageReady && !sketching && (store.floorPlan || !zones.length)" class="missing-source-note">
+          <div v-if="!imageReady && !sketching && !usingLocalUnderlay && (store.floorPlan || !zones.length)" class="missing-source-note">
             <template v-if="!store.floorPlan">
               <strong>空白手动画布</strong>
-              <p>无需图纸：点击「画新空间」逐点描出房间轮廓，单位为毫米；也可以返回上传图纸识别。</p>
+              <p>无需图纸：点击「画新空间」逐点描出房间轮廓，单位为毫米；也可以返回项目总览上传图纸识别。</p>
               <button v-if="!readOnly" type="button" data-testid="sketch-start-overlay" @click="startSketch">开始画空间</button>
-              <NuxtLink :to="projectDrawingRoute(workspace.currentFloorId)">返回图纸识别 →</NuxtLink>
+              <NuxtLink :to="projectOverviewRoute(workspace.currentFloorId)">返回项目总览 →</NuxtLink>
             </template>
             <template v-else>
-              <strong>{{ imageUrl ? '底图定位信息待补充' : '当前草稿未关联可对照底图' }}</strong><p>请重新应用带原图与轮廓的识别结果；原草稿保留，可撤销编辑。</p><NuxtLink :to="projectDrawingRoute(workspace.currentFloorId)">返回图纸识别 →</NuxtLink>
+              <strong>{{ imageUrl ? '底图定位信息待补充' : '当前草稿未关联可对照底图' }}</strong><p>请重新应用带原图与轮廓的识别结果；原草稿保留，可撤销编辑。</p><NuxtLink :to="projectOverviewRoute(workspace.currentFloorId)">返回项目总览 →</NuxtLink>
             </template>
           </div>
           <div v-if="measureReadout && measureLabelAnchor" class="measure-readout" data-testid="measure-readout" :style="{ left: measureLabelAnchor.x + 'px', top: measureLabelAnchor.y + 'px' }">{{ measureReadout }}</div>

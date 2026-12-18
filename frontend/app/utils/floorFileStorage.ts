@@ -1,7 +1,7 @@
 /**
  * 图纸原图的 IndexedDB 共享缓存：库名、版本、建表与索引的唯一入口。
  * 记录键为 `storageScope:floorId:drawingId/name`（旧键无 scope 前缀，保留只读兼容），
- * 上传/恢复/单条删除由 ProjectDrawingRecognition.vue 调用，楼层删除时按主键前缀批量清理。
+ * 上传/恢复/单条删除由楼层图纸上传流程调用，楼层删除时按主键前缀批量清理。
  */
 const DB_NAME = 'rsdp-office-files'
 const DB_STORE = 'floorFiles'

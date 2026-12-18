@@ -5,7 +5,8 @@ import type { RoomSchemeState } from '~/types/productScheme'
 import projectReferenceCover from '~/assets/project-reference-cover.png'
 import floorPlanPlaceholder from '~/assets/floor-plan-placeholder.svg'
 import { drawingMatchesPlan } from '~/utils/drawingContext'
-import { projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
+import { isRecognizableDrawing } from '~/utils/drawingUpload'
+import { projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
@@ -19,7 +20,7 @@ const store = useOfficeStore()
 const router = useRouter()
 const officeApi = useOfficeApi()
 const loadedBudget = ref<ProjectBudget>()
-const { storageScope, user } = useAuth()
+const { storageScope, user, sessionChangePending } = useAuth()
 const budgetApi = useWorkspaceApi()
 const workspace = useWorkspaceStore()
 const referenceSaver = useFloorReferenceSaver()
@@ -109,9 +110,17 @@ const documentManualFloor = computed(() => workspace.currentFloor?.spaceMode ===
 const upload = useFloorDrawingUpload({
   canEdit: canEditProject,
   auditView: computed(() => props.project.auditView === true),
-  autoRecognize: true,
+  autoRecognize: false,
   autoApplyRecognition: true,
   uploadBlocked: documentManualFloor,
+})
+
+/** 上传完成后不自动识别，由上传按钮下方的「识别图纸」按钮复用同一识别流程。 */
+const recognizeDrawingDisabled = computed(() => upload.busy || upload.hasPendingTask || sessionChangePending.value
+  || !upload.currentFile || !isRecognizableDrawing(upload.currentFile.name))
+const recognizeDrawingLabel = computed(() => {
+  if (upload.isParsing) return upload.activeFile === upload.currentFile?.name ? '识别中…' : '处理中…'
+  return '识别图纸'
 })
 
 /** 总览内容区均可接收图纸文件；进入子元素时累计层级，避免提示层在元素间移动时闪烁。 */
@@ -1233,12 +1242,17 @@ async function confirmRoomReview(zone: ZoneObject) {
                     </span>
                   </button>
                 </template>
+                <template #result-actions>
+                  <button type="button" data-testid="overview-recognize-drawing"
+                    :disabled="recognizeDrawingDisabled"
+                    :title="upload.currentFile?.mock ? '演示文件无法识别，请重新上传真实文件' : ''"
+                    class="recognize-drawing-button flex w-full cursor-pointer items-center justify-center gap-2 bg-accent px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-ink disabled:cursor-not-allowed disabled:opacity-50"
+                    @click="upload.currentFile && upload.recognizeFile(upload.currentFile)">
+                    <AppIcon name="fitScreen" size="4" />
+                    <span>{{ recognizeDrawingLabel }}</span>
+                  </button>
+                </template>
               </FloorDrawingUploadPanel>
-              <NuxtLink v-else :to="projectDrawingRoute(floorId)"
-                class="flex min-h-[11rem] w-full flex-col items-center justify-center gap-2 rounded-xl border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-900 hover:border-accent">
-                <AppIcon name="eye" size="6" />
-                查看图纸
-              </NuxtLink>
               <OfficeCanvasReviewRoomList
                 class="mt-3 border-t border-line pt-1"
                 :zones="store.zones"
@@ -1331,6 +1345,8 @@ async function confirmRoomReview(zone: ZoneObject) {
 .drawing-upload-icon { border-radius: 9999px !important; }
 .canvas-edit-button,
 .canvas-edit-button > span:last-child { border-radius: 9999px !important; }
+/* 识别图纸按钮保持直角，显式覆盖全局圆角重置。 */
+.recognize-drawing-button { border-radius: 0 !important; }
 .floor-link[aria-current='page'] { background: var(--color-accent); color: white; }
 .preview-message { background: #f5f5f5; color: #525252; padding: 1.1rem; font-size: 0.875rem; }
 th, td { padding: 0.65rem 0.5rem; }

@@ -284,14 +284,16 @@ try {
   await createSidebar.getByRole('button', { name: '创建中…', exact: true }).waitFor()
   releaseCreate()
   createGate = null
-  await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
-  assert.equal(await createSidebar.count(), 0, '进入图纸页后不再显示创建侧栏')
+  await page.getByTestId('project-bench-overview').waitFor()
+  assert.equal(await createSidebar.count(), 0, '进入项目总览后不再显示创建侧栏')
   assert.equal(createRequestCount, 2, '创建请求失败后重试成功')
   assert.equal(createBodies.length, 1)
   assert.deepEqual(createBodies[0].collaboratorUserIds, ['USER-COLLABORATOR'])
   assert.equal(Object.hasOwn(createBodies[0], 'referenceImages'), false, '创建项目请求不再携带项目图片')
-  assert.equal(new URL(page.url()).pathname, workbenchPath)
-  assert.match(page.url(), /floorId=OFLR-1/)
+  const createdUrl = new URL(page.url())
+  assert.equal(createdUrl.pathname, workbenchPath)
+  assert.equal(createdUrl.searchParams.get('view'), 'overview', '创建项目后进入楼层项目总览')
+  assert.equal(createdUrl.searchParams.get('floorId'), 'OFLR-1', '总览 floorId 为当前创建的首个楼层')
 
   // 新侧栏结构：头部项目名 + 返回项目列表；空间结构树 / 项目需求上下对半分
   const treeSection = appSidebar.getByTestId('spatial-structure-tree')
@@ -433,7 +435,7 @@ try {
   projectDetailsGate = null
   await page.getByRole('heading', { name: '编辑项目与楼层', exact: true }).waitFor({ state: 'hidden' })
   assert.equal(projectDetailsCount, detailsBeforeSave + 1, '修改项目与楼层名称发送一次保存请求')
-  await page.getByRole('heading', { name: '首层 · 图纸与绘图', exact: true }).waitFor()
+  await page.getByRole('navigation', { name: '项目总览楼层' }).getByRole('link', { name: '首层', exact: true }).waitFor()
   assert.equal((await headName.textContent()).trim(), '总部办公项目（已编辑）', '侧栏项目名随改名更新')
   await floorButton('OFLR-1').waitFor()
   assert.match(await floorButton('OFLR-1').innerText(), /首层/, '楼层树显示新楼层名')
@@ -444,7 +446,8 @@ try {
     const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
     await workspace.addFloor('3F')
   })
-  await page.getByRole('heading', { name: '3F · 图纸与绘图', exact: true }).waitFor()
+  await page.waitForURL(url => url.searchParams.get('floorId') === 'OFLR-3' && url.searchParams.get('view') === 'overview')
+  await page.getByTestId('project-bench-overview').waitFor()
   await floorButton('OFLR-3').waitFor()
   const threeFloorNode = floorButton('OFLR-3').locator('..')
   const threeFloorSpaceHint = threeFloorNode.getByText('当前楼层暂无空间', { exact: true })
@@ -456,13 +459,13 @@ try {
   assert.equal(await floorButton('OFLR-3').getAttribute('aria-expanded'), 'false', '再次点击可收起空间')
   await floorButton('OFLR-3').click()
   await threeFloorSpaceHint.waitFor()
-  // 从图纸页切回首层（测试准备直接切换工作楼层）
+  // 从项目总览切回首层（测试准备直接切换工作楼层）
   await page.evaluate(async () => {
     const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
     await workspace.activateFloor('OFLR-1')
   })
-  await page.getByRole('heading', { name: '首层 · 图纸与绘图', exact: true }).waitFor()
-  await page.waitForURL(/floorId=OFLR-1/)
+  await page.waitForURL(url => url.searchParams.get('floorId') === 'OFLR-1' && url.searchParams.get('view') === 'overview')
+  await page.getByTestId('project-bench-overview').waitFor()
 
   // 为楼层写入空间数据，验证树的搜索与点击空间跳转
   const floorFixtures = [

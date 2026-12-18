@@ -4,9 +4,11 @@ import type { LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from 
 import type { FurnitureObject } from '~/types/office'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
 import type { ProductBundle, SchemeFurnitureTarget, SchemeSlot } from '~/types/productScheme'
-import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
+import { drawingMatchesPlan, drawingNotYetRecognized, recognitionRunning } from '~/utils/drawingContext'
+import { drawingFileKind } from '~/utils/drawingUpload'
+import { loadFloorFile } from '~/utils/floorFileStorage'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
-import { projectDrawingRoute } from '~/utils/projectBenchRoutes'
+import { projectBenchPath, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import { furnitureById } from '~/utils/manualFurniture'
 import { catalogSelectionQuery, catalogSelectionSlots, slotItemBadge } from '~/utils/catalogSelection'
 import { isMeetingAutoLayoutPrimary } from '~/utils/autoLayoutPrimary'
@@ -374,6 +376,38 @@ const drawing = computed(() => store.files[0])
 const legacyZoneAnalysisId = computed(() => store.zones.find(zone => zone.sourceAnalysisId)?.sourceAnalysisId)
 const canvasMatchesDrawing = computed(() => drawingMatchesPlan(drawing.value, store.floorPlan)
   || (drawing.value?.mock && !!analysisIdFromQuery.value && analysisIdFromQuery.value === store.floorPlan?.analysisId))
+// 仅上传图片未识别时，画布用本地上传原图作底图；已识别/描摹沿用方案底图，未上传则不显示底图。
+const auth = useAuth()
+const localUnderlayUrl = ref('')
+let localUnderlayObjectUrl: string | null = null
+function revokeLocalUnderlay() {
+  if (localUnderlayObjectUrl) URL.revokeObjectURL(localUnderlayObjectUrl)
+  localUnderlayObjectUrl = null
+  localUnderlayUrl.value = ''
+}
+const localUnderlayCandidate = computed(() => {
+  const file = drawing.value
+  if (!import.meta.client || !file || !drawingNotYetRecognized(file) || canvasMatchesDrawing.value) return null
+  if (drawingFileKind(file.name) !== 'IMAGE') return null
+  const floorId = workspace.currentFloorId || store.workspaceId
+  if (!floorId || store.workspaceId !== floorId) return null
+  return { name: file.name, drawingId: file.drawingId, floorId, scope: auth.storageScope.value }
+})
+watch(localUnderlayCandidate, async (candidate, _, onCleanup) => {
+  let cancelled = false
+  onCleanup(() => { cancelled = true })
+  revokeLocalUnderlay()
+  if (!candidate) return
+  const restored = await loadFloorFile(candidate.name, candidate.scope, candidate.floorId, candidate.drawingId)
+  if (cancelled || !restored) return
+  const current = localUnderlayCandidate.value
+  if (!current || current.name !== candidate.name || current.drawingId !== candidate.drawingId
+    || current.floorId !== candidate.floorId || current.scope !== candidate.scope) return
+  const url = URL.createObjectURL(restored)
+  localUnderlayObjectUrl = url
+  localUnderlayUrl.value = url
+}, { immediate: true })
+onBeforeUnmount(revokeLocalUnderlay)
 // 总览重新识别只生成待核对结果；没有显式 analysisId 时，进入画布不得借恢复流程覆盖已有设计。
 const protectedUnappliedDrawing = computed(() => {
   const current = drawing.value
@@ -393,8 +427,14 @@ const targetAnalysisId = computed(() => {
 })
 const entryResult = ref<FloorPlanAnalysisResponse | null>(null)
 const entryLoading = ref(false), entryError = ref(''), entryRetry = ref(0)
+const requestedFloorId = computed(() => typeof route.query.floorId === 'string' ? route.query.floorId : undefined)
+// 地址中的 floorId 必须就是当前已加载的楼层，楼层切换完成前不得渲染画布或误用其他楼层数据。
+const entryFloorMismatch = computed(() => !!requestedFloorId.value && (
+  workspace.loading || workspace.switching || !store.initialized
+  || workspace.currentFloorId !== requestedFloorId.value || store.workspaceId !== requestedFloorId.value
+))
 const entryBlocked = computed(() => entryLoading.value || !!entryError.value
-  || (!canvasMatchesDrawing.value && !protectedUnappliedDrawing.value))
+  || (!drawingNotYetRecognized(drawing.value) && !canvasMatchesDrawing.value && !protectedUnappliedDrawing.value))
 watch([targetAnalysisId, () => store.initialized, () => drawing.value?.drawingId, entryRetry], ([id, initialized], _, onCleanup) => {
   let cancelled = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -487,7 +527,11 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
 </script>
 
 <template>
-  <section v-if="entryBlocked" class="flex h-full flex-col gap-4 overflow-auto rounded-none border border-line bg-white p-6" data-testid="drawing-entry">
+  <section v-if="entryFloorMismatch" class="flex h-full flex-col gap-4 overflow-auto rounded-none border border-line bg-white p-6" data-testid="canvas-floor-pending">
+    <p class="text-sm text-muted">正在加载当前楼层画布，请稍候。</p>
+    <NuxtLink :to="projectBenchPath" class="w-fit rounded-none border border-line px-4 py-2 text-sm">返回项目工作台</NuxtLink>
+  </section>
+  <section v-else-if="entryBlocked" class="flex h-full flex-col gap-4 overflow-auto rounded-none border border-line bg-white p-6" data-testid="drawing-entry">
     <h1 class="text-xl font-bold">当前图纸：{{ drawing?.name || entryResult?.sourceName || '图纸' }}</h1>
     <p v-if="entryError" role="alert" class="text-sm text-red-700">{{ entryError }}</p>
     <p v-else-if="entryLoading" class="text-sm text-muted">正在准备当前图纸的空间，识别完成后进入编辑。</p>
@@ -495,11 +539,11 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
     <RecognitionProgress v-if="entryLoading || entryResult?.processing" :progress="entryResult?.processing" :pending="entryLoading" />
     <img v-if="entryResult?.previewUrl" :src="sameOriginAssetUrl(entryResult.previewUrl)" alt="当前图纸预览" class="min-h-0 max-h-[60vh] w-full object-contain">
     <div class="flex gap-3">
-      <NuxtLink :to="projectDrawingRoute(workspace.currentFloorId)" class="rounded-none border border-line px-4 py-2 text-sm">返回图纸识别</NuxtLink>
+      <NuxtLink :to="projectOverviewRoute(workspace.currentFloorId)" class="rounded-none border border-line px-4 py-2 text-sm">返回项目总览</NuxtLink>
       <button v-if="entryError && targetAnalysisId" class="rounded-none border border-line px-4 py-2 text-sm" @click="entryRetry++">重试查询当前图纸</button>
     </div>
   </section>
-  <OfficeCanvasSpaceReview v-else-if="mode === 'overview'" />
+  <OfficeCanvasSpaceReview v-else-if="mode === 'overview'" :local-underlay-url="localUnderlayUrl" />
   <div v-else class="flex h-full min-w-0 flex-col" :data-testid="isProductScheme ? 'product-scheme' : undefined">
     <div v-if="workspace.currentProject?.auditView" class="flex-none border-b border-bronze/40 bg-cream px-4 py-1 text-[11px] font-semibold text-bronze-dark" data-testid="canvas-audit-badge">
       只读查看：{{ workspace.currentProject.workspaceName || '未归属工作区' }} · 管理员巡查视图，画布修改不会保存。

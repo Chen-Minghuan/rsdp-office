@@ -13,7 +13,7 @@ import type {
   ProductCombo,
   CustomerComment,
 } from '~/types/office'
-import type { FloorPlanAnalysisResponse, FloorPlanDrawingBounds } from '~/types/floorPlan'
+import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
 import { useFloorPlanApi } from '~/composables/useFloorPlanApi'
 import {
   PRODUCTS as SAMPLE_PRODUCTS,
@@ -39,7 +39,7 @@ import type { SpaceTemplate } from '~/types/spaceTemplate'
 import { captureSpaceTemplate, templateMatches, templateLayoutProblem, zonesFromTemplate, templatePlan } from '~/utils/spatial/spaceTemplate'
 import { applyDesignCorrections } from '~/utils/spatial/designCorrections'
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
-import { canKeepTraceGeometry, tracePlanForFile, tracePreviewUrl, traceSourceMatches, validTraceBounds } from '~/utils/drawingTrace'
+import { tracePlanForFile } from '~/utils/drawingTrace'
 import { createUuid } from '~/utils/uuid'
 import type { LayoutChannel, LayoutPreferences, LayoutProposal } from '~/types/layoutPlanning'
 import type { LayoutRegion, SpatialFacility, SpatialObstacle } from '~/types/spatial'
@@ -683,10 +683,16 @@ export const useOfficeStore = defineStore('office', {
         this.apiReady = canvasResult.available
         const canvas = canvasResult.canvas
         this.savedCanvasRevision = canvas?.revision ?? 1
+        const remoteFiles = canvas ? singleDrawing(canvas.files, this.floorPlan?.sourceName) : []
+        const localDrawing = this.files[0]
+        // 上传后尚未同步到远端的当前图纸不能被旧画布覆盖，否则会丢失“已上传、待识别”的拦截依据。
+        const localDrawingUnsynced = !!localDrawing?.drawingId
+          && !remoteFiles.some(file => file.drawingId === localDrawing.drawingId)
         const schemeChanged = canvas != null && canvas.schemeToken !== this.schemeToken
-        if (canvas && Array.isArray(canvas.objects) && (schemeChanged || canvas.revision >= this.canvasRevision)) {
+        if (canvas && Array.isArray(canvas.objects) && !localDrawingUnsynced
+          && (schemeChanged || canvas.revision >= this.canvasRevision)) {
           this.objects = canvas.objects
-          this.files = singleDrawing(canvas.files, this.floorPlan?.sourceName)
+          this.files = remoteFiles
           this.canvasMode = canvas.mode
           this.designZoneId = canvas.designZoneId
           this.canvasRevision = canvas.revision
@@ -1030,55 +1036,6 @@ export const useOfficeStore = defineStore('office', {
       this.objects = []
       this.canvasRevision++
       this.schedulePersist()
-    },
-
-    /** 上传页手动画图入口：清空图纸、识别结果与空间，从空白毫米画布开始手绘。空间/确认等可通过撤销恢复，图纸需重新上传。 */
-    startHandDrawing() {
-      this.snapshotUndo()
-      this.files = []
-      this.objects = []
-      this.floorPlan = null
-      this.floorPlanError = null
-      this.spaceTemplate = null
-      this.spaceTemplateDirty = true
-      this.cart = []
-      this.activeZoneId = null
-      this.blank = true
-      this.canvasMode = 'overview'
-      this.designZoneId = null
-      this.canvasRevision++
-      this.schedulePersist()
-    },
-
-    /** 以当前上传的底图创建可跨设备读取的描摹草稿。 */
-    async startUnderlayTracing(params: {
-      floorId: string
-      drawing: ProjectFile
-      previewUrl: string
-      previewBounds: FloorPlanDrawingBounds
-      sourcePlan?: FloorPlanAnalysisResponse | null
-      keepExistingZones: boolean
-    }) {
-      const { drawing, floorId, previewBounds, sourcePlan } = params
-      if (this.workspaceId !== floorId || useWorkspaceStore().currentFloorId !== floorId || this.files[0] !== drawing) return false
-      const previewUrl = tracePreviewUrl(params.previewUrl)
-      if (!previewUrl || !validTraceBounds(previewBounds)) throw new Error('描摹底图格式、尺寸或大小不可用')
-      const keepExisting = params.keepExistingZones && this.objects.length > 0
-      if (keepExisting && !canKeepTraceGeometry(drawing, this.floorPlan, sourcePlan, previewBounds, previewUrl)) {
-        throw new Error('新底图与当前空间的来源或坐标不一致，无法保留现有空间')
-      }
-      const matchedPlan = traceSourceMatches(drawing, sourcePlan, previewBounds, previewUrl) ? sourcePlan : null
-      const sourceYAxis = matchedPlan?.traceSourceYAxis
-        ?? (matchedPlan?.inputMode === 'cad' || matchedPlan?.geometrySource === 'cad_geometry' ? 'up' : 'down')
-      const scale = keepExisting && this.zones.length
-        ? (this.zones.every(zone => zone.reviewUnit === 'mm') ? this.zones[0]?.mmPerSourceUnit || 1 : null)
-        : planScaleMm(matchedPlan)
-      const nextDrawing: ProjectFile = { ...drawing, drawingId: drawing.drawingId || createUuid(), trace: {
-        version: 1, id: uid('TRACE'), previewUrl, previewBounds, sourceYAxis,
-        mmPerSourceUnit: scale != null && Number.isFinite(scale) && scale > 0 ? scale : undefined,
-      } }
-      return await this.saveDrawingTransition(drawing, floorId, nextDrawing, tracePlanForFile(nextDrawing)!,
-        keepExisting ? this.objects : [], !params.keepExistingZones || (!keepExisting && this.cart.length > 0))
     },
 
     /** Only an explicit replacement may retire a saved trace and its old room selection. */
