@@ -62,28 +62,44 @@ async function reloadStructure() {
   }
 }
 
-onMounted(() => {
-  void reloadStructure()
-  window.addEventListener('keydown', onWindowEnterKeydown)
-})
-onBeforeUnmount(() => window.removeEventListener('keydown', onWindowEnterKeydown))
+onMounted(() => { void reloadStructure() })
 
-function onFormEnterKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return
-  const target = event.target
-  if (!(target instanceof HTMLInputElement)) return
-  event.preventDefault()
-  target.blur()
+let enterSaveArmed = false
+function resetEnterSave() {
+  enterSaveArmed = false
 }
 
-function onWindowEnterKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
-  if (saving.value || loading.value || uploadBusy.value || !canEdit.value) return
-  if (document.querySelector('dialog[open]')) return
-  const target = event.target as HTMLElement | null
-  if (target?.closest('input, textarea, select, button, a, [contenteditable="true"], [role="button"]')) return
-  event.preventDefault()
-  void save()
+function onFormKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) {
+    resetEnterSave()
+    return
+  }
+  if (event.defaultPrevented) return
+  if (event.repeat) {
+    event.preventDefault()
+    return
+  }
+
+  const form = event.currentTarget as HTMLFormElement
+  const target = event.target
+  const canSave = canEdit.value && !busy.value && !loading.value
+  if (target instanceof HTMLInputElement) {
+    event.preventDefault()
+    resetEnterSave()
+    if (canSave && target.hasAttribute('data-draft-key')) {
+      // 结束名称编辑后，把下一次保存按键留在当前弹窗内。
+      form.focus({ preventScroll: true })
+      enterSaveArmed = document.activeElement === form
+    } else {
+      target.blur()
+    }
+    return
+  }
+
+  const shouldSave = enterSaveArmed && target === form && canSave
+  resetEnterSave()
+  if (target === form) event.preventDefault()
+  if (shouldSave) void save()
 }
 
 function closeDialog() {
@@ -158,8 +174,8 @@ async function save() {
 
 <template>
   <Teleport to="body">
-    <div class="space-dialog-backdrop" data-testid="space-structure-dialog-backdrop" @click.self="closeDialog">
-      <form class="space-dialog" data-testid="space-structure-dialog" @submit.prevent="save" @keydown="onFormEnterKeydown">
+    <div class="space-dialog-backdrop" data-testid="space-structure-dialog-backdrop" @pointerdown.capture="resetEnterSave" @click.self="closeDialog">
+      <form class="space-dialog" data-testid="space-structure-dialog" tabindex="-1" @blur.self="resetEnterSave" @submit.prevent="save" @keydown="onFormKeydown">
         <header class="dialog-head">
           <h2>{{ canEdit ? '编辑项目与楼层' : '查看项目与楼层' }}</h2>
           <button type="button" class="head-close" aria-label="关闭项目编辑" :disabled="busy" @click="closeDialog">
