@@ -940,9 +940,27 @@ const objectDragging = computed(() => !!drag.value && drag.value.mode !== 'pan')
 watch(objectDragging, active => emit('dragChange', active))
 const selectedFurniture = computed(() => furniture.value.find(item => item.id === selectedId.value) || null)
 const selectedFurnitureIds = defineModel<string[]>('selectedFurnitureIds', { default: () => [] })
+const annotationLocked = defineModel<boolean>('annotationLocked', { default: false })
 const selectedChannelIds = ref<string[]>([])
 const selectedChannelId = computed(() => selectedChannelIds.value.at(-1) ?? null)
 const channelEditorActive = ref(false)
+/** 锁定标注时拦截四类标注的选中/拖动/删除等交互；返回 true 表示已拦截并提示。 */
+function annotationInteractionBlocked(): boolean {
+  if (!annotationLocked.value) return false
+  report('已锁定标注，请先开锁', 'warning')
+  return true
+}
+// 锁定标注时清空当前标注选中与编辑预览，避免残留选中项仍可删除/编辑。
+watch(annotationLocked, locked => {
+  if (!locked) return
+  selectedChannelIds.value = []
+  selectedConstraintIds.value = []
+  constraintEditPreview.value = null
+  selectedRegionIds.value = []
+  regionEditPreview.value = null
+  selectedFacilityIds.value = []
+  facilityEditPreview.value = null
+})
 /** 一次性测距：端点自动识别——点对象为对象端点，点底图空白为坐标点；完成后再点开始新一次，Esc 或再点工具按钮退出。 */
 const measureLinkActive = defineModel<boolean>('measureLinkActive', { default: false })
 const linkPending = ref<{ kind: MeasureKind; id: string; point?: [number, number] } | null>(null)
@@ -1461,6 +1479,7 @@ function onWheel(e: WheelEvent) {
 
 function onChannelPointerDown(channel: LayoutChannel, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || obstaclePlacing.value || !canvasWindow.value) return
+  if (annotationInteractionBlocked()) return
   if (measureLinkActive.value) { if (pinMeasureWallNear(e)) return; pinMeasureLink('channel', channel.id, e); return }
   // Shift+左键 = 加选/取消通道，用于多对象两两测距；不进入拖动。
   if (e.shiftKey) {
@@ -1499,6 +1518,7 @@ function onChannelPointerDown(channel: LayoutChannel, e: PointerEvent) {
 function onChannelEdgePointerDown(channel: LayoutChannel, edge: 'min' | 'max', e: PointerEvent) {
   if (props.readOnly) return
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || obstaclePlacing.value || !canvasWindow.value) return
+  if (annotationInteractionBlocked()) return
   const p = point(e)
   selectedId.value = null
   selectedFurnitureIds.value = []
@@ -1512,6 +1532,7 @@ function onChannelEdgePointerDown(channel: LayoutChannel, edge: 'min' | 'max', e
 function onChannelTravelPointerDown(channel: LayoutChannel, edge: 'min' | 'max', e: PointerEvent) {
   if (props.readOnly) return
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || obstaclePlacing.value || !canvasWindow.value || !designZone.value) return
+  if (annotationInteractionBlocked()) return
   const span = channelTravelSpan(designZone.value, channel)
   if (!span) return
   const p = point(e)
@@ -1528,6 +1549,7 @@ function onChannelTravelPointerDown(channel: LayoutChannel, edge: 'min' | 'max',
 
 function onConstraintPointerDown(area: LayoutExclusion, handle: string, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || obstaclePlacing.value || !canvasWindow.value) return
+  if (annotationInteractionBlocked()) return
   if (measureLinkActive.value) { pinMeasureLink('obstacle', area.id, e); return }
   if (!isEditableConstraint(area)) return
   const obstacle = designZone.value?.obstacles?.find(item => item.obstacleId === area.id)
@@ -1737,6 +1759,7 @@ function onRegionPointerDown(region: LayoutRegion, e: PointerEvent) {
   // 放置家具时把点击交还画布提交，不能让泡泡图的 stop 吞掉新增操作。
   if (placing.value) { onPointerDown(e); return }
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || obstaclePlacing.value || !canvasWindow.value) return
+  if (annotationInteractionBlocked()) return
   if (measureLinkActive.value) { if (pinMeasureWallNear(e)) return; pinMeasureLink('region', region.regionId, e); return }
   // Shift+左键 = 加选/取消布置区，用于多对象两两测距；不进入拖动。
   if (e.shiftKey) {
@@ -1756,6 +1779,7 @@ function onRegionPointerDown(region: LayoutRegion, e: PointerEvent) {
 
 function onRegionVertexPointerDown(region: LayoutRegion, vertexIndex: number, e: PointerEvent) {
   if (props.readOnly || e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || obstaclePlacing.value || !canvasWindow.value) return
+  if (annotationInteractionBlocked()) return
   const p = point(e)
   selectedRegionIds.value = [region.regionId]
   regionEditPreview.value = JSON.parse(JSON.stringify(region)) as LayoutRegion
@@ -1766,6 +1790,7 @@ function onRegionVertexPointerDown(region: LayoutRegion, vertexIndex: number, e:
 
 function onRegionEdgePointerDown(region: LayoutRegion, edgeIndex: number, e: PointerEvent) {
   if (props.readOnly || e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || obstaclePlacing.value || !canvasWindow.value || !regionHasStandardControls(region)) return
+  if (annotationInteractionBlocked()) return
   const p = point(e)
   selectedRegionIds.value = [region.regionId]
   regionEditPreview.value = JSON.parse(JSON.stringify(region)) as LayoutRegion
@@ -1868,6 +1893,7 @@ function removeSelectedRegion() {
 /** 设施选中 + 拖动（整体移动）。 */
 function onFacilityPointerDown(facility: SpatialFacility, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || obstaclePlacing.value || !canvasWindow.value) return
+  if (annotationInteractionBlocked()) return
   if (measureLinkActive.value) { pinMeasureLink('facility', facility.facilityId, e); return }
   // Shift+左键 = 加选/取消设施，用于多对象两两测距；不进入拖动。
   if (e.shiftKey) {
@@ -1900,6 +1926,7 @@ function onFacilityPointerDown(facility: SpatialFacility, e: PointerEvent) {
 
 function onFacilityVertexPointerDown(facility: SpatialFacility, vertexIndex: number, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || placing.value || channelPlacing.value || obstaclePlacing.value || !canvasWindow.value) return
+  if (annotationInteractionBlocked()) return
   const p = point(e)
   selectedFacilityIds.value = [facility.facilityId]
   facilityEditPreview.value = JSON.parse(JSON.stringify(facility)) as SpatialFacility
@@ -2169,13 +2196,13 @@ function onPointerDown(e: PointerEvent) {
   const hit = target.closest('.board-element') as HTMLElement | null
   const p = point(e)
 
-  if (!props.readOnly && obstaclePlacing.value) {
+  if (!props.readOnly && !annotationLocked.value && obstaclePlacing.value) {
     e.preventDefault()
     placeCurrentObstacle(p)
     return
   }
 
-  if (!props.readOnly && channelPlacing.value) {
+  if (!props.readOnly && !annotationLocked.value && channelPlacing.value) {
     e.preventDefault()
     placeCurrentChannel(p)
     return
@@ -2195,7 +2222,7 @@ function onPointerDown(e: PointerEvent) {
     return
   }
 
-  if (!props.readOnly && isConstraintTool.value && designZone.value) {
+  if (!props.readOnly && !annotationLocked.value && isConstraintTool.value && designZone.value) {
     selectedConstraintIds.value = []
     constraintEditPreview.value = null
 
@@ -2207,7 +2234,7 @@ function onPointerDown(e: PointerEvent) {
   }
 
   // GEOM-016 标准形状 / GEOM-018 占用型设施：拖绘控制框。
-  if (!props.readOnly && (['region-rect', 'region-roundedRect', 'region-circle'].includes(tool.value) || (isFacilityTool.value && facilityShape(facilityToolKind.value) === 'polygon')) && designZone.value) {
+  if (!props.readOnly && !annotationLocked.value && (['region-rect', 'region-roundedRect', 'region-circle'].includes(tool.value) || (isFacilityTool.value && facilityShape(facilityToolKind.value) === 'polygon')) && designZone.value) {
 
     drag.value = { mode: tool.value.startsWith('region-') ? 'region-draw' : 'facility-draw', x: p.x, y: p.y }
     canvasWindow.value.setPointerCapture(e.pointerId)
@@ -2217,7 +2244,7 @@ function onPointerDown(e: PointerEvent) {
   }
 
   // GEOM-016 多边形布置区：逐点取点，Enter 或双击结束（与上一点 ≤3mm 视为重复不加，双击同点不会产生多余点）。
-  if (!props.readOnly && sketchActive.value && designZone.value) {
+  if (!props.readOnly && !annotationLocked.value && sketchActive.value && designZone.value) {
     const last = sketchPoints.value[sketchPoints.value.length - 1]
     if (!last || Math.hypot(p.x - last[0], p.y - last[1]) > 3) sketchPoints.value = [...sketchPoints.value, [p.x, p.y]]
     e.preventDefault()
@@ -2225,7 +2252,7 @@ function onPointerDown(e: PointerEvent) {
   }
 
   // GEOM-018 踢脚线：复用画窗的沿墙拖绘，起点选最近墙、终点投影到同一有限墙段，松开即保存。
-  if (!props.readOnly && isFacilityTool.value && facilityShape(facilityToolKind.value) === 'polyline' && designZone.value) {
+  if (!props.readOnly && !annotationLocked.value && isFacilityTool.value && facilityShape(facilityToolKind.value) === 'polyline' && designZone.value) {
 
     drag.value = { mode: 'facility-line', x: p.x, y: p.y }
     canvasWindow.value.setPointerCapture(e.pointerId)
@@ -2960,7 +2987,7 @@ function onKeydown(e: KeyboardEvent) {
       void pasteSelection()
       return
     }
-    if (key === 'v' && !activeReference.value && !channelPlacing.value && store.channelClipboard?.zoneId === designZone.value.id && store.beginChannelPlacement(designZone.value.id)) {
+    if (key === 'v' && !annotationLocked.value && !activeReference.value && !channelPlacing.value && store.channelClipboard?.zoneId === designZone.value.id && store.beginChannelPlacement(designZone.value.id)) {
       e.preventDefault()
       return
     }
@@ -2980,7 +3007,7 @@ function onKeydown(e: KeyboardEvent) {
   }
   if (e.key === 'Enter' && sketchPoints.value.length) { e.preventDefault(); finishSketch(); return }
   if (placing.value || obstaclePlacing.value) return
-  if (e.key === 'Enter' && selectedRegionId.value && !sketchActive.value && !drag.value && !e.repeat
+  if (e.key === 'Enter' && !annotationLocked.value && selectedRegionId.value && !sketchActive.value && !drag.value && !e.repeat
     && !active?.closest('button, a, [role="button"]')) {
     e.preventDefault()
     removeSelectedRegion()
@@ -2988,6 +3015,10 @@ function onKeydown(e: KeyboardEvent) {
   }
   if (!drag.value && ['Delete', 'Backspace'].includes(e.key) && (selectedReference.value || selectedId.value || selectedFurnitureIds.value.length || selectedChannelId.value || selectedConstraintId.value || selectedRegionId.value || selectedFacilityId.value)) {
     e.preventDefault()
+    if (annotationLocked.value && (selectedChannelId.value || selectedConstraintId.value || selectedRegionId.value || selectedFacilityId.value)) {
+      report('已锁定标注，请先开锁', 'warning')
+      return
+    }
     if (activeReference.value) deleteSelection()
     else if (selectedConstraintId.value) removeSelectedConstraint()
     else if (selectedChannelId.value) removeSelectedChannel()

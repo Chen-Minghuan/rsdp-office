@@ -48,7 +48,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h6M9 3h6v4H9z" /><path d="M7 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" /><path d="M8 13h8M8 17h5" /></svg>
       </button>
       <button type="button" role="menuitem" :aria-label="locked ? '解锁房间' : '锁定房间'" :title="locked ? '解锁房间' : '锁定房间'" data-testid="room-action-lock" @click="choose('lock')">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2" /><path v-if="locked" d="M8 10V7a4 4 0 0 1 7.5-2" /><path v-else d="M8 10V7a4 4 0 0 1 8 0v3" /><circle cx="12" cy="14.5" r="1.4" /><line x1="12" y1="16" x2="12" y2="18" /></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2" /><path v-if="locked" d="M8 10V7a4 4 0 0 1 8 0v3" /><path v-else d="M8 10V7a4 4 0 0 1 7.5-2" /><circle cx="12" cy="14.5" r="1.4" /><line x1="12" y1="16" x2="12" y2="18" /></svg>
       </button>
       <button type="button" role="menuitem" aria-disabled="true" aria-label="格式刷（暂未开放）" title="格式刷（暂未开放）" class="room-menu-placeholder" @click="choose('placeholder')">
         <SpaceToolbarIcon name="brush" :size="20" />

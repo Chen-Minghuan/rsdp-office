@@ -73,6 +73,12 @@ watch(() => props.zones.map(zone => zone.id).join(','), () => {
   else checkedZoneIds.value = retained
   if (renamingId.value && !validIds.has(renamingId.value)) renamingId.value = null
 })
+// 锁定后立即移出勾选，避免锁定房间残留于批量删除选择。
+watch(() => props.zones.filter(zone => zone.locked).map(zone => zone.id).join(','), () => {
+  const lockedIds = new Set(props.zones.filter(zone => zone.locked).map(zone => zone.id))
+  const retained = checkedZoneIds.value.filter(id => !lockedIds.has(id))
+  if (checkedZoneIds.value.length !== retained.length) checkedZoneIds.value = retained
+})
 
 /** 用途区域标签（开放办公区/会议室等），未知类型回退原始值。 */
 function zoneTypeLabel(type: string | undefined) {
@@ -137,22 +143,32 @@ function toggleBatchMode() {
   renamingId.value = null
   batchMode.value = true
 }
-function toggleZoneChecked(zoneId: string) {
+function toggleZoneChecked(zoneId: string, event?: Event) {
   if (!props.canBatchEdit) return
+  const zone = props.zones.find(item => item.id === zoneId)
+  if (zone?.locked) {
+    // 恢复浏览器原生切换，锁定房间只提示不勾选。
+    if (event?.target instanceof HTMLInputElement) event.target.checked = checkedZoneIdSet.value.has(zoneId)
+    emit('locked', zoneId)
+    return
+  }
   checkedZoneIds.value = checkedZoneIdSet.value.has(zoneId)
     ? checkedZoneIds.value.filter(id => id !== zoneId)
     : [...checkedZoneIds.value, zoneId]
 }
 function selectAllZones() {
-  checkedZoneIds.value = allZonesChecked.value ? [] : props.zones.map(zone => zone.id)
+  checkedZoneIds.value = allZonesChecked.value ? [] : props.zones.filter(zone => !zone.locked).map(zone => zone.id)
 }
 function selectZonesByStatus(label: '可用' | '待复核') {
   const completedLabels = new Set(['可用', '系统已核验'])
-  checkedZoneIds.value = props.zones.filter(zone => completedLabels.has(status(zone)) === (label === '可用')).map(zone => zone.id)
+  checkedZoneIds.value = props.zones.filter(zone => !zone.locked && completedLabels.has(status(zone)) === (label === '可用')).map(zone => zone.id)
 }
 function deleteCheckedSpaces() {
   if (!props.canBatchEdit || props.reviewActionBlocked) return
-  const ids = props.zones.filter(zone => checkedZoneIdSet.value.has(zone.id)).map(zone => zone.id)
+  const checked = props.zones.filter(zone => checkedZoneIdSet.value.has(zone.id))
+  const lockedZone = checked.find(zone => zone.locked)
+  if (lockedZone) { emit('locked', lockedZone.id); return }
+  const ids = checked.map(zone => zone.id)
   if (!ids.length) return
   emit('deleteMany', ids)
 }
@@ -195,7 +211,7 @@ function commitRoomRename(zoneId: string) {
       </div>
     </div>
     <div v-for="zone in displayedZones" :key="zone.id" class="review-room-item" :class="{ selected: zone.id === selectedId, 'batch-mode': batchEnabled && batchMode, 'batch-checked': batchEnabled && batchMode && checkedZoneIdSet.has(zone.id) }">
-      <input v-if="batchEnabled && batchMode" class="review-room-batch-check" type="checkbox" :checked="checkedZoneIdSet.has(zone.id)" :aria-label="'批量选择 ' + zone.name" :data-testid="'batch-check-' + zone.id" @click.stop @change="toggleZoneChecked(zone.id)">
+      <input v-if="batchEnabled && batchMode" class="review-room-batch-check" :class="{ 'cursor-not-allowed opacity-40': zone.locked }" type="checkbox" :checked="checkedZoneIdSet.has(zone.id)" :aria-label="'批量选择 ' + zone.name" :data-testid="'batch-check-' + zone.id" :title="zone.locked ? '已锁定，请先解锁' : undefined" @click.stop @change="toggleZoneChecked(zone.id, $event)">
       <form v-if="renamingId === zone.id" class="review-room-rename-form" @submit.prevent="commitRoomRename(zone.id)">
         <input v-model="renameDraft" :aria-label="'重命名空间 ' + zone.name" maxlength="40" @blur="commitRoomRename(zone.id)" @keydown.esc.prevent="renamingId = null">
       </form>
