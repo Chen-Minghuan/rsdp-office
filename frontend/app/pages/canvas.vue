@@ -14,6 +14,7 @@ import { catalogSelectionQuery, catalogSelectionSlots, slotItemBadge } from '~/u
 import { isMeetingAutoLayoutPrimary } from '~/utils/autoLayoutPrimary'
 import { referenceFurniture } from '~/utils/mixedLayout'
 import { nextSchemeSlot, schemeStateSlots } from '~/utils/schemeSlots'
+import { clearRecognitionTask, readRecognitionTask } from '~/utils/recognitionTask'
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const route = useRoute()
@@ -373,11 +374,30 @@ watch(() => store.canvasMode, (m, oldM) => {
 // 从 URL 加载户型图分析结果
 const analysisIdFromQuery = computed(() => route.query.analysisId as string | undefined)
 const drawing = computed(() => store.files[0])
+const auth = useAuth()
+// 识别任务在分析发起后写入 sessionStorage；本地文件缓存落后时仍据此识别当前图纸正在识别。
+const recognitionTask = computed(() => {
+  const current = drawing.value
+  const floorId = workspace.currentFloorId || store.workspaceId
+  if (!current || current.mock || !floorId || store.workspaceId !== floorId) return null
+  const task = readRecognitionTask(auth.storageScope.value, floorId)
+  if (!task) return null
+  if (task.drawingId && current.drawingId && task.drawingId !== current.drawingId) return null
+  if (task.name !== current.name) return null
+  if (current.analysisId && current.analysisId !== task.analysisId) return null
+  return task
+})
+const effectiveDrawing = computed(() => {
+  const current = drawing.value
+  if (!current) return undefined
+  const task = recognitionTask.value
+  if (!task || current.analysisId) return current
+  return { ...current, analysisId: task.analysisId }
+})
 const legacyZoneAnalysisId = computed(() => store.zones.find(zone => zone.sourceAnalysisId)?.sourceAnalysisId)
-const canvasMatchesDrawing = computed(() => drawingMatchesPlan(drawing.value, store.floorPlan)
+const canvasMatchesDrawing = computed(() => drawingMatchesPlan(effectiveDrawing.value, store.floorPlan)
   || (drawing.value?.mock && !!analysisIdFromQuery.value && analysisIdFromQuery.value === store.floorPlan?.analysisId))
 // 仅上传图片未识别时，画布用本地上传原图作底图；已识别/描摹沿用方案底图，未上传则不显示底图。
-const auth = useAuth()
 const localUnderlayUrl = ref('')
 let localUnderlayObjectUrl: string | null = null
 function revokeLocalUnderlay() {
@@ -387,7 +407,7 @@ function revokeLocalUnderlay() {
 }
 const localUnderlayCandidate = computed(() => {
   const file = drawing.value
-  if (!import.meta.client || !file || !drawingNotYetRecognized(file) || canvasMatchesDrawing.value) return null
+  if (!import.meta.client || !file || !drawingNotYetRecognized(file) || recognitionTask.value || canvasMatchesDrawing.value) return null
   if (drawingFileKind(file.name) !== 'IMAGE') return null
   const floorId = workspace.currentFloorId || store.workspaceId
   if (!floorId || store.workspaceId !== floorId) return null
@@ -409,21 +429,21 @@ watch(localUnderlayCandidate, async (candidate, _, onCleanup) => {
 }, { immediate: true })
 onBeforeUnmount(revokeLocalUnderlay)
 // 总览重新识别只生成待核对结果；没有显式 analysisId 时，进入画布不得借恢复流程覆盖已有设计。
+// 但识别进行中必须停留在识别状态页，不能提前显示旧画布。
 const protectedUnappliedDrawing = computed(() => {
-  const current = drawing.value
+  const current = effectiveDrawing.value
   const id = current?.analysisId
   return !!current?.drawingId && !!id && current.appliedAnalysisId !== id
     && !analysisIdFromQuery.value && !canvasMatchesDrawing.value
     && (store.objects.length > 0 || !!store.floorPlan || store.blank)
 })
 const targetAnalysisId = computed(() => {
-  if (protectedUnappliedDrawing.value) return undefined
   if (store.floorPlan?.inputMode === 'manual' && store.floorPlan.analysisId.startsWith('TRACE-') && canvasMatchesDrawing.value) return undefined
-  if (drawing.value?.drawingId) {
+  if (effectiveDrawing.value?.drawingId) {
     if (store.floorPlan?.inputMode === 'manual' && canvasMatchesDrawing.value && !analysisIdFromQuery.value) return undefined
-    return drawing.value.analysisId
+    return effectiveDrawing.value.analysisId
   }
-  return analysisIdFromQuery.value || (!canvasMatchesDrawing.value ? (drawing.value?.analysisId || legacyZoneAnalysisId.value) : undefined)
+  return analysisIdFromQuery.value || (!canvasMatchesDrawing.value ? (effectiveDrawing.value?.analysisId || legacyZoneAnalysisId.value) : undefined)
 })
 const entryResult = ref<FloorPlanAnalysisResponse | null>(null)
 const entryLoading = ref(false), entryError = ref(''), entryRetry = ref(0)
@@ -433,9 +453,20 @@ const entryFloorMismatch = computed(() => !!requestedFloorId.value && (
   workspace.loading || workspace.switching || !store.initialized
   || workspace.currentFloorId !== requestedFloorId.value || store.workspaceId !== requestedFloorId.value
 ))
+const entryDrawingUnrecognizedUpload = computed(() => !!drawing.value && !effectiveDrawing.value?.analysisId)
+/** 本地文件缓存缺失识别标识但 sessionStorage 任务仍在时，绑定回当前图纸，供应用/覆盖校验使用。 */
+function bindDrawingAnalysisId(id: string) {
+  const current = drawing.value
+  if (!current || current.analysisId === id) return
+  store.$patch({ files: store.files.map(item => item === current ? { ...item, analysisId: id } : item) })
+  store.schedulePersist()
+}
 const entryBlocked = computed(() => entryLoading.value || !!entryError.value
-  || (!drawingNotYetRecognized(drawing.value) && !canvasMatchesDrawing.value && !protectedUnappliedDrawing.value))
-watch([targetAnalysisId, () => store.initialized, () => drawing.value?.drawingId, entryRetry], ([id, initialized], _, onCleanup) => {
+  || (!entryDrawingUnrecognizedUpload.value && !canvasMatchesDrawing.value && !protectedUnappliedDrawing.value))
+watch([
+  targetAnalysisId, () => store.initialized, () => drawing.value?.drawingId, () => effectiveDrawing.value?.analysisId,
+  protectedUnappliedDrawing, entryRetry,
+], ([id, initialized], _, onCleanup) => {
   let cancelled = false
   let timer: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => { cancelled = true; clearTimeout(timer) })
@@ -443,6 +474,7 @@ watch([targetAnalysisId, () => store.initialized, () => drawing.value?.drawingId
   entryError.value = ''
   entryLoading.value = false
   if (!initialized || !id || store.floorPlan?.analysisId === id && canvasMatchesDrawing.value) return
+  const protectedOnly = protectedUnappliedDrawing.value
   entryLoading.value = true
   async function load() {
     try {
@@ -454,21 +486,58 @@ watch([targetAnalysisId, () => store.initialized, () => drawing.value?.drawingId
         throw new Error('当前识别结果不属于 ' + drawing.value.name + '，请返回上传页识别当前图纸')
       }
       entryResult.value = snapshot
-      if (snapshot.status === 'failed') throw new Error(snapshot.errorMessage || '当前图纸识别失败，请返回上传页重新识别')
+      if (snapshot.status === 'failed') {
+        if (protectedOnly) {
+          const floorId = workspace.currentFloorId || store.workspaceId
+          if (floorId) clearRecognitionTask(auth.storageScope.value, floorId)
+          entryLoading.value = false
+          return
+        }
+        throw new Error(snapshot.errorMessage || '当前图纸识别失败，请返回上传页重新识别')
+      }
       if (recognitionRunning(snapshot)) { timer = setTimeout(load, 1000); return }
+      if (protectedOnly) {
+        // 识别中已确认覆盖清空时，完成后直接应用新结果；否则保留已有设计，由总览确认后再应用。
+        const floorId = workspace.currentFloorId || store.workspaceId
+        const task = recognitionTask.value
+        if (snapshot.rooms?.length && task?.overwriteZones && floorId && effectiveDrawing.value?.drawingId) {
+          try {
+            bindDrawingAnalysisId(id)
+            const result = await store.replaceFloorWithRecognition({ ...snapshot, sourceDrawingId: effectiveDrawing.value.drawingId }, floorId)
+            if (cancelled) return
+            if (result.ok) {
+              clearRecognitionTask(auth.storageScope.value, floorId)
+              entryResult.value = null
+              entryLoading.value = false
+              return
+            }
+            notifyCanvas(result.error || '清空空间并应用识别结果失败，请稍后重试', 'error')
+          } catch (error) {
+            if (cancelled) return
+            notifyCanvas(error instanceof Error ? error.message : '清空空间并应用识别结果失败，请稍后重试', 'error')
+          }
+        }
+        if (cancelled) return
+        entryLoading.value = false
+        return
+      }
       if (!snapshot.rooms?.length) throw new Error('当前图纸未识别出可用空间，请返回上传页重新识别')
       if (canvasReadOnly.value) throw new Error('当前图纸尚未应用到空间，可返回图纸页查看识别结果')
+      bindDrawingAnalysisId(id)
       // Preserve intentionally empty legacy drafts; a newly selected drawing is an explicit new import.
-      if (!store.blank || store.zones.length || drawing.value?.analysisId === id && drawing.value.appliedAnalysisId !== id) {
-        store.importFloorPlanToZones({ ...snapshot, sourceDrawingId: drawing.value?.analysisId === id ? drawing.value.drawingId : undefined })
+      if (!store.blank || store.zones.length || effectiveDrawing.value?.analysisId === id && effectiveDrawing.value.appliedAnalysisId !== id) {
+        store.importFloorPlanToZones({ ...snapshot, sourceDrawingId: effectiveDrawing.value?.analysisId === id ? effectiveDrawing.value.drawingId : undefined })
       } else {
-        store.setFloorPlan({ ...snapshot, sourceDrawingId: drawing.value?.drawingId })
+        store.setFloorPlan({ ...snapshot, sourceDrawingId: effectiveDrawing.value?.drawingId })
         store.saveLocal()
       }
+      const floorId = workspace.currentFloorId || store.workspaceId
+      if (floorId && recognitionTask.value) clearRecognitionTask(auth.storageScope.value, floorId)
       entryLoading.value = false
     } catch (error) {
       if (cancelled) return
       entryLoading.value = false
+      if (protectedOnly && !recognitionTask.value) return
       entryError.value = error instanceof Error ? error.message : '当前图纸加载失败'
     }
   }

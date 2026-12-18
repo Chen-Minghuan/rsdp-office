@@ -1263,7 +1263,7 @@ async function confirmRoomReview(zone: ZoneObject) {
                     :disabled="recognizeDrawingDisabled"
                     :title="upload.currentFile?.mock ? '演示文件无法识别，请重新上传真实文件' : ''"
                     class="recognize-drawing-button flex w-full cursor-pointer items-center justify-center gap-2 bg-accent px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-ink disabled:cursor-not-allowed disabled:opacity-50"
-                    @click="upload.currentFile && upload.recognizeFile(upload.currentFile)">
+                    @click="upload.currentFile && upload.requestRecognition(upload.currentFile)">
                     <AppIcon name="fitScreen" size="4" />
                     <span>{{ recognizeDrawingLabel }}</span>
                   </button>

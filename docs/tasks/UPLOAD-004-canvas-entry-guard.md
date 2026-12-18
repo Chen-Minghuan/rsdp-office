@@ -26,3 +26,21 @@
 - `git diff --check`：通过。
 - 当前分支既有 UI 回归脚本与最新界面文案/结构不一致，仍失败于本次未改动的旧断言或选择器：`e2e:drawing-entry`、`e2e:space-review-race` 等待旧按钮「画新空间」；`e2e:overview-upload` 方案列非断行空格断言；`e2e:project-floors`、`e2e:admin-audit` 等待旧需求面板文案/标签。未修改这些无关脚本。上述陈旧断言随后在本分支 UPLOAD-006 与测试补全中同步修正（其中 `e2e:project-floors` 侧栏客户需求输入由本分支前序提交 `79dff65d` 移除，`e2e:overview-upload` 方案列断言随总览列渲染改动更新）。
 - 未执行真实后端/PostgreSQL 联调与人工浏览器验收；未识别上传图片的底图显示见 [UPLOAD-005](UPLOAD-005-canvas-local-underlay.md)。
+
+## 2026-12-18 识别进行中入口恢复
+
+### 问题
+
+`protectedUnappliedDrawing` 原本用于阻止重新识别结果覆盖已有设计，但当前楼层已有空间/方案时，它会直接放行画布，导致图片识别进行中进入 `/canvas?floorId=…` 仍渲染旧画布，而不是像此前一样显示当前图纸识别状态。
+
+### 改动
+
+- `frontend/app/pages/canvas.vue`：`protectedUnappliedDrawing` 不再跳过识别状态查询。当前图纸存在已发起但未应用的 `analysisId` 时，先查询 `/api/v1/floor-plan/{analysisId}`；识别进行中（`status` 为 `pending`/`analyzing` 或 `processing.stage` 未完成）保持 `entryLoading` 并每秒继续查询，只渲染 `drawing-entry` 与 `RecognitionProgress`，不显示 `.space-review`。识别完成后，未确认覆盖的受保护图纸恢复显示原画布；已确认覆盖清空的任务直接调用 `replaceFloorWithRecognition` 应用新结果。
+- `frontend/app/utils/recognitionTask.ts` 与 `canvas.vue`：识别任务进行中写入 sessionStorage；本地文件缓存缺少 `analysisId` 时，画布入口按当前楼层/图纸匹配任务回填识别标识，并在需要时绑定回 `store.files`，避免整页刷新竞态让画布提前显示本地底图或旧画布。
+
+### 验证
+
+- `pnpm build`：通过。
+- `pnpm e2e:canvas-entry-guard`：通过。
+- `pnpm e2e:overview-upload`：通过。PDF 识别进行中整页进入 `/canvas?floorId=OFFICE-PROJECT-001` 显示 `drawing-entry` 与 `recognition-progress`、显示当前图纸 `overview.pdf`，且 `.space-review` 数量为 0、已有空间不变；返回总览后恢复任务并完成覆盖应用。
+- 未执行真实后端/PostgreSQL 联调与人工浏览器验收。

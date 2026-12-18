@@ -4,6 +4,7 @@ import { drawingFileDescriptor, drawingFileKind } from '~/utils/drawingUpload'
 import { deleteFloorFile, loadFloorFile, persistFloorFile } from '~/utils/floorFileStorage'
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
+import { clearRecognitionTask, recognitionTaskStorageKey, type StoredRecognitionTask } from '~/utils/recognitionTask'
 import { createUuid } from '~/utils/uuid'
 
 /**
@@ -37,7 +38,10 @@ export function useFloorDrawingUpload(options: {
     trackingPaused: false,
     localPreviewUrl: null as string | null,
     zoneOverwritePending: false,
+    zoneOverwritePhase: null as 'before' | 'after' | null,
     zoneOverwriteError: null as string | null,
+    zoneOverwriteTargetDrawingId: null as string | null,
+    overwriteZonesConfirmed: false,
     recognitionPreviousAnalysisId: undefined as string | undefined,
   })
 
@@ -48,19 +52,9 @@ export function useFloorDrawingUpload(options: {
   let disposed = false
   let autoApplyAnalysisId: string | null = null
 
-  const taskStorageKey = () => `rsdp-office-recognition-task-v1:${auth.storageScope.value}:${api.projectId}`
+  const taskStorageKey = () => recognitionTaskStorageKey(auth.storageScope.value, api.projectId)
 
-  type RecognitionTask = {
-    analysisId: string
-    name: string
-    size: number
-    drawingId?: string
-    projectId: string
-    pageNumber: number
-    source: 'cad' | 'vision'
-    trackingPaused?: boolean
-    autoApply?: boolean
-  }
+  type RecognitionTask = StoredRecognitionTask
 
   function revokeLocalPreview() {
     if (state.localPreviewUrl) {
@@ -88,7 +82,14 @@ export function useFloorDrawingUpload(options: {
   function forgetRecognitionTask() {
     stopRecognitionPolling()
     state.trackingPaused = false
-    sessionStorage.removeItem(taskStorageKey())
+    clearRecognitionTask(auth.storageScope.value, api.projectId)
+  }
+
+  function resetZoneOverwriteDialog() {
+    state.zoneOverwritePending = false
+    state.zoneOverwritePhase = null
+    state.zoneOverwriteError = null
+    state.zoneOverwriteTargetDrawingId = null
   }
 
   function resetRecognitionView() {
@@ -99,8 +100,8 @@ export function useFloorDrawingUpload(options: {
     state.analysisId = null
     state.parseError = null
     state.trackingPaused = false
-    state.zoneOverwritePending = false
-    state.zoneOverwriteError = null
+    state.overwriteZonesConfirmed = false
+    resetZoneOverwriteDialog()
     state.recognitionPreviousAnalysisId = undefined
   }
 
@@ -148,7 +149,7 @@ export function useFloorDrawingUpload(options: {
       if (detail.status === 'failed') {
         state.parseError = detail.errorMessage || '图纸识别失败'
         state.isParsing = false
-        if (!readingOnly) sessionStorage.removeItem(taskStorageKey())
+        if (!readingOnly) clearRecognitionTask(auth.storageScope.value, floorId)
         return
       }
       if (recognitionRunning(detail)) {
@@ -157,15 +158,19 @@ export function useFloorDrawingUpload(options: {
         state.isParsing = false
         if (!readingOnly) {
           activityVersion.value++
-          sessionStorage.removeItem(taskStorageKey())
+          clearRecognitionTask(auth.storageScope.value, floorId)
         }
         if (options.autoApplyRecognition && autoApplyAnalysisId === id && !readingOnly) {
           if (store.zones.length) {
-            if (detail.rooms?.length) {
-              state.zoneOverwriteError = null
-              state.zoneOverwritePending = true
-            } else {
+            if (!detail.rooms?.length) {
               state.parseError = '当前图纸未识别出可用空间，请重新识别'
+            } else if (state.overwriteZonesConfirmed) {
+              void applyOverwriteRecognition(id, detail, drawing, ticket, floorId, generation)
+            } else {
+              state.zoneOverwriteError = null
+              state.zoneOverwritePhase = 'after'
+              state.zoneOverwriteTargetDrawingId = drawing.drawingId || null
+              state.zoneOverwritePending = true
             }
           } else if (store.objects.length || store.floorPlan || store.blank) {
             state.parseError = '识别已完成；为保护现有设计编辑，未自动应用。'
@@ -272,6 +277,7 @@ export function useFloorDrawingUpload(options: {
       state.pdfPages[task.name] = task.pageNumber
       state.analysisId = task.analysisId
       if (storedMatches && task.autoApply) autoApplyAnalysisId = task.analysisId
+      state.overwriteZonesConfirmed = storedMatches && task.overwriteZones === true
       state.recognitionSource = task.source
       state.trackingPaused = task.trackingPaused === true
       const plan = store.floorPlan
@@ -372,7 +378,33 @@ export function useFloorDrawingUpload(options: {
     }
   }
 
-  async function recognizeFile(file: ProjectFile) {
+  /** 已有空间时先确认覆盖，再开始识别；无空间时直接开始。 */
+  function requestRecognition(file: ProjectFile) {
+    if (options.uploadBlocked?.value) {
+      state.parseError = '当前楼层已选择文档手画空间，不能再上传图纸；如需识别，请清空楼层数据后重选'
+      return
+    }
+    if (!options.canEdit.value || busy.value || hasPendingTask.value) return
+    if (auth.sessionChangePending.value) {
+      state.parseError = '正在核对登录账号，请稍候重试。'
+      return
+    }
+    if (!api.projectId) {
+      state.parseError = '请先选择项目和楼层，再识别图纸'
+      return
+    }
+    if (store.zones.length) {
+      state.parseError = null
+      state.zoneOverwriteError = null
+      state.zoneOverwritePhase = 'before'
+      state.zoneOverwriteTargetDrawingId = file.drawingId || null
+      state.zoneOverwritePending = true
+      return
+    }
+    void recognizeFile(file)
+  }
+
+  async function recognizeFile(file: ProjectFile, recognizeOptions: { overwriteZones?: boolean } = {}) {
     if (options.uploadBlocked?.value) {
       state.parseError = '当前楼层已选择文档手画空间，不能再上传图纸；如需识别，请清空楼层数据后重选'
       return
@@ -400,8 +432,8 @@ export function useFloorDrawingUpload(options: {
     state.recognitionResult = null
     state.recognitionSource = null
     state.analysisId = null
-    state.zoneOverwritePending = false
-    state.zoneOverwriteError = null
+    resetZoneOverwriteDialog()
+    state.overwriteZonesConfirmed = recognizeOptions.overwriteZones === true && store.zones.length > 0
     state.recognitionPreviousAnalysisId = file.analysisId
 
     try {
@@ -443,6 +475,7 @@ export function useFloorDrawingUpload(options: {
         analysisId: result.analysisId, name: file.name, size: file.size,
         drawingId: file.drawingId, projectId: floorId, pageNumber, source: state.recognitionSource,
         autoApply: options.autoApplyRecognition,
+        ...(state.overwriteZonesConfirmed ? { overwriteZones: true } : {}),
       }))
       await pollRecognition(result.analysisId, ticket)
     } catch (e: any) {
@@ -502,9 +535,63 @@ export function useFloorDrawingUpload(options: {
     }
   }
 
-  /** 确认清空当前楼层全部空间及其内容后应用最新识别结果。 */
+  /** 识别完成且已确认覆盖时，清空当前楼层空间与内容并应用最新识别结果。 */
+  async function applyOverwriteRecognition(
+    id: string,
+    detail: FloorPlanAnalysisResponse,
+    drawing: ProjectFile | undefined,
+    ticket: number,
+    floorId: string,
+    generation: string,
+  ) {
+    const scope = auth.storageScope.value
+    const sameContext = () => !disposed && options.canEdit.value && ticket === recognitionSequence
+      && api.projectId === floorId && store.workspaceId === floorId && auth.storageScope.value === scope
+      && auth.sessionGeneration.value === generation && !auth.sessionChangePending.value
+    state.isApplying = true
+    try {
+      if (!sameContext() || !drawing) return false
+      if (store.files[0] !== drawing) throw new Error('当前图纸已变更，请重新识别')
+      if (detail.analysisId !== id) throw new Error('识别结果与当前图纸任务不一致，请重新识别')
+      if (detail.projectId && detail.projectId !== floorId) throw new Error('识别结果不属于当前楼层')
+      if (recognitionRunning(detail) || detail.status === 'failed') throw new Error('空间识别尚未完成，请稍后再应用')
+      if (!detail.rooms?.length) throw new Error('当前图纸未识别出可用空间，请重新识别')
+      const result = await store.replaceFloorWithRecognition({ ...detail, sourceDrawingId: drawing.drawingId }, floorId)
+      if (!sameContext()) return false
+      if (!result.ok) throw new Error(result.error || '清空空间并应用识别结果失败，请稍后重试')
+      autoApplyAnalysisId = null
+      state.overwriteZonesConfirmed = false
+      state.parseError = null
+      state.recognitionResult = detail
+      return true
+    } catch (error) {
+      if (sameContext()) {
+        state.parseError = error instanceof Error && error.message ? error.message : '清空空间并应用识别结果失败，请稍后重试'
+      }
+      return false
+    } finally {
+      state.isApplying = false
+    }
+  }
+
+  /** 确认覆盖：开始识别前确认时启动识别并保留覆盖意图；识别完成后确认时清空并应用结果。 */
   async function confirmZoneOverwrite() {
     if (!options.canEdit.value || !state.zoneOverwritePending || state.isApplying) return
+    if (state.zoneOverwritePhase === 'before') {
+      const file = store.files[0]
+      const targetId = state.zoneOverwriteTargetDrawingId
+      if (!file || (targetId && file.drawingId !== targetId)) {
+        state.zoneOverwriteError = '图纸已变更，请关闭弹窗后重新识别'
+        return
+      }
+      if (busy.value || hasPendingTask.value) {
+        state.zoneOverwriteError = '当前正在处理识别任务，请稍候重试'
+        return
+      }
+      resetZoneOverwriteDialog()
+      await recognizeFile(file, { overwriteZones: true })
+      return
+    }
     const id = state.analysisId
     const drawing = store.files[0]
     const floorId = api.projectId
@@ -532,8 +619,8 @@ export function useFloorDrawingUpload(options: {
       if (!sameContext()) return
       if (!result.ok) throw new Error(result.error || '清空空间并应用识别结果失败，请稍后重试')
       autoApplyAnalysisId = null
-      state.zoneOverwritePending = false
-      state.zoneOverwriteError = null
+      state.overwriteZonesConfirmed = false
+      resetZoneOverwriteDialog()
       state.parseError = null
       state.recognitionResult = detail
     } catch (error) {
@@ -545,9 +632,13 @@ export function useFloorDrawingUpload(options: {
     }
   }
 
-  /** 取消本次覆盖：丢弃当前识别结果，不改动画布上的空间与内容。 */
+  /** 取消覆盖：识别开始前取消则不启动识别；识别完成后取消则丢弃本次结果且不改动画布。 */
   function cancelZoneOverwrite() {
     if (state.isApplying) return
+    if (state.zoneOverwritePhase === 'before') {
+      resetZoneOverwriteDialog()
+      return
+    }
     const id = state.analysisId
     const previousAnalysisId = state.recognitionPreviousAnalysisId
     const drawing = store.files[0]
@@ -599,6 +690,7 @@ export function useFloorDrawingUpload(options: {
     acceptDrawing,
     onDrop,
     removeFile,
+    requestRecognition,
     recognizeFile,
     resumeRecognition,
     stopTracking,

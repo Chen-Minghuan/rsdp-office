@@ -47,10 +47,10 @@
 | [单张图纸上传](tasks/UPLOAD-001-single-drawing.md) | 单图选择/拖放、更换与旧识别预览清理 |
 | [当前图纸进入对应空间](tasks/UPLOAD-002-drawing-canvas-handoff.md) | 上传 ID/识别绑定、后台空间入口、旧底图/模板/家具隔离与空稿恢复 |
 | [图纸工作台与垫图描摹](tasks/UPLOAD-003-drawing-workbench-redesign.md) | 上传与手绘入口、描摹坐标与保存、识别进度续查 |
-| [仅上传未识别的画布入口与楼层匹配](tasks/UPLOAD-004-canvas-entry-guard.md) | 未识别时正常显示画布并保留编辑、楼层匹配与旧远端画布覆盖 |
+| [仅上传未识别的画布入口与楼层匹配](tasks/UPLOAD-004-canvas-entry-guard.md) | 未识别时正常显示画布并保留编辑、楼层匹配、旧远端画布覆盖与识别中入口状态页 |
 | [未识别上传图片的画布底图](tasks/UPLOAD-005-canvas-local-underlay.md) | 已识别沿用方案底图、未识别展示本地上传图片、无图片不显示底图 |
 | [创建项目进入总览并下线旧图纸识别页](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md) | 旧图纸识别页退役、旧地址重定向、总览内上传与手动识别、楼层参考图空状态与新建侧栏调整 |
-| [识别图纸覆盖已有空间确认](tasks/UPLOAD-007-overwrite-zones-on-recognition.md) | 已有空间时识别完成弹窗确认，清空全部空间及家具/泡泡图/设施/购物车后应用识别结果，取消丢弃本次结果 |
+| [识别图纸覆盖已有空间确认](tasks/UPLOAD-007-overwrite-zones-on-recognition.md) | 已有空间时识别开始前弹窗确认，确认后识别并清空全部空间及家具/泡泡图/设施/购物车再应用结果，取消不开始识别；识别中画布页只显示识别状态 |
 | [移除项目信息](tasks/WORKSPACE-001-remove-project-info.md) | 历史上传页精简、资料接口/表移除、设计数据保留与启动迁移 |
 | [项目创建与多楼层](tasks/WORKSPACE-003-project-floors.md) | 项目/需求/楼层规划、分层上传与工作区隔离、楼层树和需求备注 |
 | [五入口导航与项目总览](tasks/WORKSPACE-005-project-overview-navigation.md) | 工作台总览、固定封面、房间进度、图纸和兼容旧上传地址 |
@@ -172,7 +172,7 @@ pnpm dev --port 3001
 | 步骤 | 页面 | 路由 | 说明 |
 |---|---|---|---|
 | 1 | 项目工作台 | `/workspace/project-bench`、`?view=overview&floorId=…` | 分别进入项目列表和当前楼层总览；带楼层 `floorId` 的旧 `?floorId=…`、`?view=drawing` 地址重定向到对应楼层总览，仅 `?view=drawing` 回到项目列表。CAD/PDF/PNG 在总览逐层上传，默认手动点击「识别图纸」，PDF 可选页 |
-| 2 | 空间编辑 | `/canvas?floorId=…` | 空间核对、毫米编辑、比例校准、空间模板及排版入口；产品选型复用 `/canvas?mode=design&view=products&floorId=…&zoneId=…` |
+| 2 | 空间编辑 | `/canvas?floorId=…` | 空间核对、毫米编辑、比例校准、空间模板及排版入口；楼层图纸识别进行中只显示识别状态，不显示画布；产品选型复用 `/canvas?mode=design&view=products&floorId=…&zoneId=…` |
 | 3 | 提案册 | `/proposal-book?floorId=…` | 查看当前楼层方案与提案内容 |
 | 4 | 全案清单 | `/proposal?floorId=…` | 查看当前楼层的家具配置、数量与报价，核对选品后确认方案 |
 
@@ -249,7 +249,7 @@ pnpm e2e:dimensions
 pnpm e2e:vision
 ```
 
-覆盖单图选择、批量拖放拒绝、格式校验、换图/刷新与 IndexedDB 持久化、PDF 指定页码、识别结果自动应用及识别失败反馈；不调用真实百炼。
+覆盖单图选择、批量拖放拒绝、格式校验、换图/刷新与 IndexedDB 持久化、PDF 指定页码、已有空间识别前覆盖确认/取消、识别结果应用及识别失败反馈；不调用真实百炼。
 
 构建：
 

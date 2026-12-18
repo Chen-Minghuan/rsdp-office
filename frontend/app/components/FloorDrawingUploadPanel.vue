@@ -158,7 +158,7 @@ async function confirmStopRecognitionTracking() {
           class="flex flex-1 items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-ink disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="upload.busy || upload.hasPendingTask || auth.sessionChangePending.value || !upload.currentFile || !isRecognizableDrawing(upload.currentFile.name)"
           :title="upload.currentFile?.mock ? '演示文件无法识别，请重新上传真实文件' : ''"
-          @click="upload.currentFile && upload.recognizeFile(upload.currentFile)"
+          @click="upload.currentFile && upload.requestRecognition(upload.currentFile)"
         >
           <AppIcon name="fitScreen" size="4" />
           <span v-if="upload.isParsing">{{ upload.activeFile === upload.currentFile?.name ? '识别中…' : '处理中…' }}</span>
@@ -266,7 +266,7 @@ async function confirmStopRecognitionTracking() {
         </label>
         <button type="button" class="rounded bg-accent px-3 py-1.5 font-semibold text-white disabled:opacity-50"
           :disabled="upload.busy || upload.hasPendingTask || auth.sessionChangePending.value"
-          @click="upload.currentFile && upload.recognizeFile(upload.currentFile)">确认页码并识别</button>
+          @click="upload.currentFile && upload.requestRecognition(upload.currentFile)">确认页码并识别</button>
       </div>
       <div v-if="upload.uploadError" role="alert" class="rounded-xl border border-[#f5d8d8] bg-[#fff5f5] p-2.5 text-xs text-[#9e3a3a]">
         {{ upload.uploadError }}

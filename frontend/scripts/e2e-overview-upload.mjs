@@ -392,15 +392,14 @@ try {
   const overwriteDialog = page.getByTestId('overwrite-zones-dialog')
   await overwriteDialog.waitFor()
   assert.match(await overwriteDialog.innerText(), /当前画布上已有空间，是否全部删除并使用最新识别结果/)
-  assert.equal(analysisSequence, postsBeforeButtonDrop + 1, '按钮原有拖放区域不得与页面拖放重复上传')
-  assert.equal(analysisSources.get(activeAnalysisId), 'replacement.png')
-  const zonesAfterReplacement = await page.evaluate(() => {
+  assert.equal(analysisSequence, postsBeforeButtonDrop, '已有空间时识别开始前先确认覆盖，不创建识别任务')
+  assert.equal(await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return JSON.stringify(store.zones)
-  })
-  assert.equal(zonesAfterReplacement, zonesBeforeReplacement, '再次识别不得自动覆盖已有空间编辑')
+  }), zonesBeforeReplacement, '识别开始前不得改动已有空间编辑')
   await page.getByTestId('overwrite-zones-cancel').click()
   await overwriteDialog.waitFor({ state: 'hidden' })
+  assert.equal(analysisSequence, postsBeforeButtonDrop, '取消覆盖不开始识别任务')
   assert.equal(await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return JSON.stringify(store.zones)
@@ -408,7 +407,7 @@ try {
   assert.equal(await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return store.files[0]?.analysisId || ''
-  }), '', '取消覆盖丢弃本次识别结果')
+  }), '', '取消覆盖不登记本次识别结果')
 
   await spaceButton.click()
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('floorId') === 'OFFICE-PROJECT-001' && !url.searchParams.has('zoneId'), { timeout: 10000 })
@@ -437,6 +436,10 @@ try {
   await page.getByLabel('overview.pdf 识别页码').fill('3')
   failRecognitionReads = true
   await pdfControls.getByRole('button', { name: '确认页码并识别', exact: true }).click()
+  await overwriteDialog.waitFor()
+  assert.equal(analysisSequence, postsBeforePdf, 'PDF 已有空间时确认覆盖前不创建识别任务')
+  await page.getByTestId('overwrite-zones-confirm').click()
+  await overwriteDialog.waitFor({ state: 'hidden' })
   await page.getByRole('alert').filter({ hasText: '可继续查询，无需重新识别' }).waitFor()
   const resumeRecognition = page.getByTestId('resume-recognition-tracking')
   await resumeRecognition.waitFor()
@@ -448,12 +451,21 @@ try {
   await page.getByTestId('recognition-progress').waitFor()
   assert.equal(analysisSequence, postsBeforePdf + 1, '查询失败后续查同一任务，不重新识别')
   assert.equal(activeAnalysisId, pdfAnalysisId)
-  complete = true
-  await overwriteDialog.waitFor()
+
+  // 识别进行中进入画布页必须显示识别状态，不得渲染旧画布或改动已有空间。
+  await page.goto(baseUrl + '/canvas?floorId=OFFICE-PROJECT-001', { waitUntil: 'domcontentloaded' })
+  await page.getByTestId('drawing-entry').waitFor()
+  await page.getByTestId('recognition-progress').waitFor()
+  assert.match(await page.getByTestId('drawing-entry').innerText(), /overview\.pdf/, '画布页识别状态显示当前图纸')
+  assert.equal(await page.locator('.space-review').count(), 0, '识别进行中画布页不得显示画布')
   assert.equal(await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return JSON.stringify(store.zones)
-  }), zonesBeforeReplacement, 'PDF 续查完成也不得覆盖已有空间')
+  }), zonesBeforeReplacement, '画布页识别状态不改变已有空间')
+
+  await page.goto(overviewUrl, { waitUntil: 'domcontentloaded' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  await page.getByTestId('recognition-progress').waitFor()
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const zone = store.zones[0]
@@ -466,9 +478,13 @@ try {
     store.cart.push({ id: 'CART-1', productId: 'PRODUCT-1', zoneId: zone.id, zoneName: zone.name, qty: 1 })
   })
   const overwriteResponse = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/canvas/cart-transaction'))
-  await page.getByTestId('overwrite-zones-confirm').click()
+  complete = true
   await overwriteResponse
-  await overwriteDialog.waitFor({ state: 'hidden' })
+  await page.waitForFunction(id => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.zones.length === 2 && store.zones.every(zone => zone.sourceAnalysisId === id)
+  }, pdfAnalysisId)
+  assert.equal(await overwriteDialog.count(), 0, '已确认覆盖后识别完成直接应用，不再重复弹窗')
   assert.equal(cartTransactions.length, 1, '清空覆盖只提交一次画布与选品事务')
   const clearedRequest = cartTransactions[0]
   assert.equal(clearedRequest.canvas.mode, 'overview')
@@ -512,14 +528,21 @@ try {
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'switch.png', mimeType: 'image/png', buffer: Buffer.from('switch image') })
   await page.getByTestId('floor-drawing-upload-entry').getByText('switch.png', { exact: true }).waitFor()
   await page.getByTestId('overview-recognize-drawing').click()
-  await page.getByTestId('recognition-progress').waitFor()
-  const switchingAnalysisId = activeAnalysisId
+  await overwriteDialog.waitFor()
+  const switchingAnalysisId = `OVERVIEW-${analysisSequence + 1}`
   let releaseOldRead
   delayedAnalysisRead = {
     id: switchingAnalysisId,
     gate: new Promise(resolve => { releaseOldRead = resolve }),
   }
-  await page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/floor-plan/' + switchingAnalysisId)
+  const switchAnalyzeResponse = page.waitForResponse(result => new URL(result.url()).pathname === '/api/v1/floor-plan/analyze')
+  const switchFloorPlanRequest = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/floor-plan/' + switchingAnalysisId)
+  await page.getByTestId('overwrite-zones-confirm').click()
+  await overwriteDialog.waitFor({ state: 'hidden' })
+  await switchAnalyzeResponse
+  await page.getByTestId('recognition-progress').waitFor()
+  assert.equal(activeAnalysisId, switchingAnalysisId)
+  await switchFloorPlanRequest
   await floorNavigation.getByRole('link', { name: '二层', exact: true }).click()
   await page.waitForURL(url => url.searchParams.get('floorId') === 'OFFICE-PROJECT-002')
   await page.getByTestId('project-bench-overview').waitFor()
@@ -555,7 +578,7 @@ try {
   await page.getByTestId('project-bench-overview').waitFor()
   assert.equal(await page.getByTestId('drawing-workbench-floor').count(), 0, '旧图纸识别页已下线')
   assert.deepEqual(errors, [])
-  console.log('项目总览上传 UI 通过：时间线横向翻阅与隐藏恢复；项目参考图上传/回读/失败；页面空白处与按钮拖放上传且不重复创建任务；图片上传后手动点击识别、PDF 确认页码与失败续查；已有设计防覆盖；空间表格筛选与整层跳转；总览新增/改名楼层；识别中切层清理并返回续查；旧图纸地址重定向到总览。API 全部模拟。')
+  console.log('项目总览上传 UI 通过：时间线横向翻阅与隐藏恢复；项目参考图上传/回读/失败；页面空白处与按钮拖放上传且不重复创建任务；图片上传后手动点击识别、PDF 确认页码与失败续查；已有空间识别前确认覆盖、取消不开始识别；识别中进入画布页只显示识别状态；清空覆盖删除旧内容并应用最新结果；空间表格筛选与整层跳转；总览新增/改名楼层；识别中切层清理并返回续查；旧图纸地址重定向到总览。API 全部模拟。')
 } finally {
   await browser?.close()
   if (app.exitCode === null) {
