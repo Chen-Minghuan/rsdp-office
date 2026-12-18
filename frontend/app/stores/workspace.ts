@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import type { CreateProjectRequest, SpaceStructure, UpdateProjectMembersRequest, WorkspaceProject, WorkspaceRequirementAttachment, WorkspaceRequirementAttachmentChange } from '~/types/workspace'
 import { authEnabled, useAuth } from '~/composables/useAuth'
-import { projectBenchPath, projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
+import { projectBenchPath, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 
 const SELECTION_KEY = 'rsdp-office-workspace-v1'
 let activeFloorTransition: { floorId: string, completion: Promise<void> } | null = null
@@ -152,20 +152,20 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.currentProjectId = floor.projectId
       this.rememberSelection()
     },
-    async activateFloor(floorId: string, openDrawing = false) {
+    async activateFloor(floorId: string, openOverview = false) {
       const floor = this.projects.flatMap(project => project.floors).find(item => item.floorId === floorId)
       if (!floor || pendingFloorDeletions.has(floorId)) return
       const router = useRouter()
       const sourceRoute = router.currentRoute.value
       const office = useOfficeStore()
       if (floorId === this.currentFloorId && office.initialized && office.workspaceId === floorId) {
-        if (openDrawing) await router.push(projectDrawingRoute(floorId))
+        if (openOverview) await router.push(projectOverviewRoute(floorId))
         return
       }
       // 同一楼层的重复请求等待当前加载结束，避免同时切换画布和清单。
       if (this.switching) {
         if (activeFloorTransition?.floorId === floorId) await activeFloorTransition.completion
-        if (openDrawing && floorId === this.currentFloorId && office.initialized && office.workspaceId === floorId) await router.push(projectDrawingRoute(floorId))
+        if (openOverview && floorId === this.currentFloorId && office.initialized && office.workspaceId === floorId) await router.push(projectOverviewRoute(floorId))
         return
       }
       let finishTransition!: () => void
@@ -178,7 +178,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         this.currentProjectId = floor.projectId
         this.rememberSelection()
         await office.activateFloor(floor.floorId)
-        if (openDrawing) await router.push(projectDrawingRoute(floorId))
+        if (openOverview) await router.push(projectOverviewRoute(floorId))
         else if (router.currentRoute.value === sourceRoute && sourceRoute.query.floorId !== floorId) {
           const { name, path, query } = router.currentRoute.value
           // 楼层数据就绪后同步地址。

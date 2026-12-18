@@ -38,12 +38,9 @@ const legacyDraft = {
 async function openProject(page, projectName, floorName) {
   const projects = page.getByRole('region', { name: '项目列表', exact: true })
   await projects.getByRole('button', { name: `进入项目 ${projectName}`, exact: true }).first().click()
-  await page.evaluate(async () => {
-    const app = document.querySelector('#__nuxt').__vue_app__
-    const floorId = new URL(location.href).searchParams.get('floorId') || app.config.globalProperties.$pinia._s.get('workspace').currentFloorId
-    await app.config.globalProperties.$router.push({ path: '/workspace/project-bench', query: { view: 'drawing', floorId } })
-  })
-  await page.getByRole('heading', { name: `${floorName} · 图纸与绘图`, exact: true }).waitFor()
+  await page.getByTestId('project-bench-overview').waitFor()
+  await page.getByRole('heading', { name: projectName, exact: true }).waitFor()
+  await page.getByRole('navigation', { name: '项目总览楼层' }).getByRole('link', { name: floorName, exact: true }).waitFor()
 }
 
 let browser
@@ -172,7 +169,8 @@ try {
   await createSidebar.waitFor()
   await createSidebar.getByPlaceholder('例如：深圳 XX 集团总部办公').fill('账号 A 的项目')
   await createSidebar.getByRole('button', { name: '创建项目', exact: true }).click()
-  await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
+  await page.getByTestId('project-bench-overview').waitFor()
+  await page.getByRole('navigation', { name: '项目总览楼层' }).getByRole('link', { name: '1F', exact: true }).waitFor()
   await page.getByTestId('workspace-center-trigger').getByText('经销商 A', { exact: true }).waitFor()
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: Buffer.from('account-a-file') })
   await page.getByText('a.png', { exact: true }).last().waitFor()
@@ -201,6 +199,8 @@ try {
     await page.getByRole('button', { name: '登录', exact: true }).click()
     await page.waitForURL(url => url.pathname === '/home')
     await page.getByRole('link', { name: '项目工作台', exact: true }).first().click()
+    await page.mouse.move(5, 5)
+    await page.getByTestId('workspace-center-panel').waitFor({ state: 'hidden' })
   }
 
   await logoutAndLogin('collaborator')
@@ -285,7 +285,8 @@ try {
   await openProject(stalePage, '历史项目', '旧楼层')
   releaseStale()
   await stalePage.waitForTimeout(300)
-  await stalePage.getByRole('heading', { name: '旧楼层 · 图纸与绘图', exact: true }).waitFor()
+  await stalePage.getByTestId('project-bench-overview').waitFor()
+  await stalePage.getByRole('navigation', { name: '项目总览楼层' }).getByRole('link', { name: '旧楼层', exact: true }).waitFor()
   assert.equal(await stalePage.getByRole('heading', { name: '暂无可访问项目', exact: true }).count(), 0)
   await staleContext.close()
 

@@ -1180,10 +1180,12 @@ try {
   await page.getByTestId('app-sidebar').getByRole('link', { name: '返回项目列表', exact: true }).click()
   await projectList.getByRole('button', { name: '进入项目 默认办公项目', exact: true }).click()
   await page.goto(baseUrl + '/workspace/project-bench?view=drawing&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
-  await heading('默认楼层 · 图纸与绘图')
-  await page.getByTestId('mode-tab-manual').click()
-  await page.getByTestId('start-hand-drawing').waitFor()
-  assert.equal(await page.getByRole('button', { name: '恢复演示示例', exact: true }).count(), 0, '图纸页不提供恢复演示入口')
+  await page.waitForURL(url => url.pathname === '/workspace/project-bench' && url.searchParams.get('view') === 'overview'
+    && url.searchParams.get('floorId') === 'OFFICE-PROJECT-001', { timeout: 10000 })
+  await workbench.waitFor()
+  assert.equal(await page.getByTestId('mode-tab-manual').count(), 0, '旧图纸与绘图页入口已下线')
+  assert.equal(await page.getByTestId('start-hand-drawing').count(), 0, '不再提供手动绘图入口')
+  assert.equal(await page.getByRole('button', { name: '恢复演示示例', exact: true }).count(), 0, '不再提供恢复演示入口')
   assert.deepEqual(await mainNav.getByRole('link').allTextContents(), ['产品库', '项目工作台', '空间编辑', '提案册', '全案清单'])
   const spaceLink = mainNav.getByRole('link', { name: '空间编辑', exact: true })
   await spaceLink.click()
@@ -1218,15 +1220,31 @@ try {
   await workbenchLink.click()
   await workbench.waitFor()
   assert.equal(await workbenchLink.getAttribute('aria-current'), 'page')
-  await page.goto(baseUrl + '/workspace/project-bench?view=drawing&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
-  await heading('默认楼层 · 图纸与绘图')
+  await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  await workbench.waitFor()
+  const overviewRecognize = page.getByTestId('overview-recognize-drawing')
+  assert.equal(await overviewRecognize.isDisabled(), true, '未上传图纸时总览识别按钮禁用')
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({
     name: reviewFloorAnalysis.sourceName,
     mimeType: 'image/png',
     buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=', 'base64'),
   })
-  await page.getByRole('button', { name: '识别图纸', exact: true }).click()
-  await page.getByTestId('enter-space-design').click()
+  await page.getByTestId('floor-drawing-upload-entry').getByText(reviewFloorAnalysis.sourceName, { exact: true }).waitFor()
+  await page.waitForFunction(() => {
+    const button = document.querySelector('[data-testid="overview-recognize-drawing"]')
+    return button && !button.disabled
+  })
+  const zoneCanvasSaved = page.waitForRequest(request => request.method() === 'PUT'
+    && request.url().endsWith('/api/v1/office/projects/OFFICE-PROJECT-001/canvas')
+    && request.postDataJSON().objects?.some(object => object.kind === 'zone'))
+  await overviewRecognize.click()
+  await zoneCanvasSaved
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.zones.length === 2
+  })
+  await spaceLink.click()
+  await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   await page.locator('[data-review-space-id]').first().waitFor()
   const enterLayout = page.getByTestId('enter-room')
   await confirmAllReviews(page)

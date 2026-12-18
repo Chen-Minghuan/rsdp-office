@@ -6,11 +6,8 @@ export function useWorkspaceNavigation() {
   const workspace = useWorkspaceStore()
   const isProjectBench = computed(() => route.value.name === 'workspace-project-bench' || route.value.path.replace(/\/$/, '') === projectBenchPath)
   const isProjectOverview = computed(() => isProjectBench.value && route.value.query.view === 'overview')
-  const isProjectDrawing = computed(() => isProjectBench.value
-    && !isProjectOverview.value
-    && (typeof route.value.query.floorId === 'string' || route.value.query.view === 'drawing'))
   const isDesignWorkflow = computed(() => ['canvas', 'proposal', 'agent'].includes(String(route.value.name)) || ['/canvas', '/proposal', '/agent'].includes(route.value.path))
-  const isProjectWorkflow = computed(() => isProjectOverview.value || isProjectDrawing.value || isDesignWorkflow.value)
+  const isProjectWorkflow = computed(() => isProjectOverview.value || isDesignWorkflow.value)
   const floorReady = computed(() => {
     const floorId = workspace.currentFloorId
     const requestedFloorId = route.value.query.floorId
@@ -38,5 +35,5 @@ export function useWorkspaceNavigation() {
     if (name === 'canvas' || path === '/canvas' || name === 'agent' || path === '/agent') return 'space'
   })
 
-  return { isProjectBench, isProjectDrawing, isProjectOverview, isDesignWorkflow, isProjectWorkflow, floorReady, links, activeLink }
+  return { isProjectBench, isProjectOverview, isDesignWorkflow, isProjectWorkflow, floorReady, links, activeLink }
 }
