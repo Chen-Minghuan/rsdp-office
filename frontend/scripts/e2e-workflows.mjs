@@ -1127,7 +1127,12 @@ try {
   assert.equal(detailRequests.filter(path => path === detailPath).length, 1, '直达商品详情只加载一次')
   assert.ok(!detailRequests.some(path => path === '/api/v1/office/products' || /\/(?:canvas|cart|budgets)$/.test(path)), '商品详情无需加载楼层数据或项目预算')
 
-  await page.getByRole('link', { name: '返回商品库' }).click()
+  const detailBack = page.getByRole('link', { name: '返回商品库' })
+  const detailBackBox = await detailBack.boundingBox()
+  const detailBackRadius = Number.parseFloat(await detailBack.evaluate(element => getComputedStyle(element).borderRadius))
+  assert.ok(detailBackBox && Math.abs(detailBackBox.width - detailBackBox.height) <= 1, '商品详情返回按钮应为等宽高')
+  assert.ok(detailBackRadius >= detailBackBox.width / 2 - 1, '商品详情返回按钮应为圆形')
+  await detailBack.click()
   await page.getByLabel('搜索商品名称或编码').fill('不存在的商品')
   await page.getByLabel('搜索商品名称或编码').press('Enter')
   await heading('没有找到匹配的商品')

@@ -47,7 +47,7 @@ const statusCards = computed(() => [
     </div>
 
     <header v-else-if="isProjectDrawing" class="flex flex-none flex-wrap items-center justify-between gap-3">
-      <NuxtLink :to="projectBenchPath" aria-label="返回项目列表" title="返回项目列表" class="project-bench-back inline-flex size-8 items-center justify-center rounded-full border border-accent-line bg-accent-tint text-accent-ink hover:bg-accent-line">
+      <NuxtLink :to="projectBenchPath" aria-label="返回项目列表" title="返回项目列表" class="project-bench-back project-bench-drawing-back inline-flex size-8 items-center justify-center rounded-full border border-accent-line bg-accent-tint text-accent-ink hover:bg-accent-line">
         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true" data-slot="icon" class="shrink-0" style="width: 14px; height: 14px; min-width: 14px; min-height: 14px;"><path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18"></path></svg>
       </NuxtLink>
       <NuxtLink v-if="workspace.currentFloorId" :to="projectOverviewRoute(workspace.currentFloorId)" class="border border-accent-line px-3 py-1 text-sm font-semibold text-accent-ink hover:bg-accent-tint">项目总览</NuxtLink>
@@ -79,6 +79,11 @@ const statusCards = computed(() => [
 /* 全局重置了 border-radius，这里显式覆盖为圆形。 */
 .project-bench-back {
   border-radius: 9999px !important;
+}
+
+.project-bench-drawing-back {
+  position: relative;
+  top: -6px;
 }
 
 .project-bench-scroll {
