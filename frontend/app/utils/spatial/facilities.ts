@@ -15,8 +15,40 @@ import { ringProblem, ringsOverlap, zoneRing } from './review'
  * 坐标约定与障碍物一致：pointsMm 为世界毫米、Y 向上；画布坐标按 zone.reviewUnit 取反 Y。
  */
 
-export function facilityLabel(kind: SpatialFacilityKind): string {
-  return ({ FIRE_FACILITY: '消防设施', ELECTRICAL_BOX: '电箱', SKIRTING: '踢脚线', POWER_OUTLET: '电源', DATA_OUTLET: '弱电' } as const)[kind]
+export const FIRE_FACILITY_DEFAULT_CLEARANCE_MM = 300
+export const FIRE_FACILITY_ICON_SIZE_MM = { widthMm: 260, depthMm: 160 }
+export const POINT_FACILITY_ICON_SIZE_MM = 180
+
+export function facilityLabel(kind: SpatialFacilityKind, subKind?: 'floor' | 'wall'): string {
+  if (kind === 'POWER_OUTLET') {
+    if (subKind === 'wall') return '墙插'
+    if (subKind === 'floor') return '地插'
+  }
+  return ({
+    FIRE_FACILITY: '消防设备',
+    ELECTRICAL_BOX: '强电弱电',
+    SKIRTING: '踢脚线',
+    POWER_OUTLET: '电源插座',
+    DATA_OUTLET: '弱电',
+    LIGHTING_POINT: '灯具点位',
+    PLUMBING: '给水排水',
+    ACCESS_PANEL: '检修口',
+  } as const)[kind]
+}
+
+export function isFixedIconFacility(kind: SpatialFacilityKind): boolean {
+  return kind === 'FIRE_FACILITY' || kind === 'POWER_OUTLET' || kind === 'LIGHTING_POINT' || kind === 'PLUMBING'
+}
+
+export function fixedFacilityRingMm(centerMm: { x: number; y: number }, kind: SpatialFacilityKind): Array<[number, number]> {
+  const halfW = (kind === 'FIRE_FACILITY' ? FIRE_FACILITY_ICON_SIZE_MM.widthMm : POINT_FACILITY_ICON_SIZE_MM) / 2
+  const halfD = (kind === 'FIRE_FACILITY' ? FIRE_FACILITY_ICON_SIZE_MM.depthMm : POINT_FACILITY_ICON_SIZE_MM) / 2
+  return [
+    [centerMm.x - halfW, centerMm.y - halfD],
+    [centerMm.x + halfW, centerMm.y - halfD],
+    [centerMm.x + halfW, centerMm.y + halfD],
+    [centerMm.x - halfW, centerMm.y + halfD],
+  ]
 }
 
 export function facilityShape(kind: SpatialFacilityKind): SpatialFacility['shape'] {
@@ -24,7 +56,7 @@ export function facilityShape(kind: SpatialFacilityKind): SpatialFacility['shape
   return 'polygon'
 }
 
-/** 电源/弱电判定：占地矩形渲染、等比缩放与边长限制只对这两类生效。 */
+/** 电源/弱电判定：占地矩形渲染、等比缩放与边长限制只对这两类生效（固定图标电源插座除外）。 */
 export function isOutletKind(kind: SpatialFacilityKind): boolean {
   return kind === 'POWER_OUTLET' || kind === 'DATA_OUTLET'
 }
@@ -55,6 +87,35 @@ export function scaleOutletRectMm(pointsMm: Array<[number, number]>, vertexIndex
   const maxScale = FACILITY_POINT_MARKER_MAX_MM / Math.max(edgeA, edgeB)
   const clamped = Math.min(Math.max(scale, minScale), maxScale)
   return pointsMm.map(([x, y]): [number, number] => [anchor[0] + (x - anchor[0]) * clamped, anchor[1] + (y - anchor[1]) * clamped])
+}
+
+/** 4 顶点矩形设施角点缩放：锚定对角点，沿两条局部邻边独立调整宽深（保持矩形不变形）。 */
+export function resizeFacilityRectMm(
+  pointsMm: Array<[number, number]>,
+  vertexIndex: number,
+  targetMm: [number, number],
+  minEdgeMm = 50,
+): Array<[number, number]> | null {
+  if (pointsMm.length !== 4 || vertexIndex < 0 || vertexIndex > 3) return null
+  const anchorIndex = (vertexIndex + 2) % 4
+  const nextIndex = (anchorIndex + 1) % 4
+  const prevIndex = (anchorIndex + 3) % 4
+  const anchor = pointsMm[anchorIndex]!
+  const u: [number, number] = [pointsMm[nextIndex]![0] - anchor[0], pointsMm[nextIndex]![1] - anchor[1]]
+  const v: [number, number] = [pointsMm[prevIndex]![0] - anchor[0], pointsMm[prevIndex]![1] - anchor[1]]
+  const uLen = Math.hypot(u[0], u[1])
+  const vLen = Math.hypot(v[0], v[1])
+  if (uLen < 1e-6 || vLen < 1e-6) return null
+  const ux = u[0] / uLen, uy = u[1] / uLen
+  const vx = v[0] / vLen, vy = v[1] / vLen
+  const dx = targetMm[0] - anchor[0], dy = targetMm[1] - anchor[1]
+  const nextW = Math.max(minEdgeMm, dx * ux + dy * uy)
+  const nextD = Math.max(minEdgeMm, dx * vx + dy * vy)
+  const nextPoints = pointsMm.map(([x, y]): [number, number] => [x, y])
+  nextPoints[nextIndex] = [anchor[0] + ux * nextW, anchor[1] + uy * nextW]
+  nextPoints[prevIndex] = [anchor[0] + vx * nextD, anchor[1] + vy * nextD]
+  nextPoints[vertexIndex] = [anchor[0] + ux * nextW + vx * nextD, anchor[1] + uy * nextW + vy * nextD]
+  return nextPoints
 }
 
 /** 电源/弱电占地标记的默认边长（毫米，仅画布标记，不代表实际设备尺寸）；也用于旧单点数据迁移。 */
@@ -92,18 +153,114 @@ export function facilityFootprintRing(zone: ZoneObject, facility: SpatialFacilit
 }
 
 /**
- * 操作净空环（画布坐标）：仅占用型且人工标注了 clearanceMm > 0 时存在，
- * 为占地包围盒四周外扩 clearanceMm（诚实标注为包围盒外扩，不假装精确多边形偏移）。
+ * 操作净空环（画布坐标）：消防设备缺省使用 300mm 提示范围，其余占用型仅在人工标注 clearanceMm > 0 时存在。
  */
 export function facilityClearanceRing(zone: ZoneObject, facility: SpatialFacility): Array<[number, number]> | null {
-  if (facility.shape !== 'polygon' || !Number.isFinite(facility.clearanceMm) || !(facility.clearanceMm! > 0)) return null
+  const clearance = Number.isFinite(facility.clearanceMm) && facility.clearanceMm! > 0
+    ? facility.clearanceMm!
+    : facility.kind === 'FIRE_FACILITY' ? FIRE_FACILITY_DEFAULT_CLEARANCE_MM : 0
+  if (facility.shape !== 'polygon' || clearance <= 0) return null
   const footprint = facilityFootprintRing(zone, facility)
   if (!footprint) return null
   const xs = footprint.map(point => point[0]), ys = footprint.map(point => point[1])
-  const clearance = facility.clearanceMm!
   const minX = Math.min(...xs) - clearance, maxX = Math.max(...xs) + clearance
   const minY = Math.min(...ys) - clearance, maxY = Math.max(...ys) + clearance
   return [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]]
+}
+
+export interface WallGuideLine {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+  distanceMm: number
+}
+
+/** 任意画布点到最近水平墙面与垂直墙面的两条正交净距辅助线，并在斜墙/缺墙时给出可解释说明。 */
+export function pointWallGuides(
+  zone: ZoneObject,
+  cx: number,
+  cy: number,
+): { guides: WallGuideLine[]; note?: string } {
+  const space = zoneRing(zone)
+  if (space.length < 3) return { guides: [], note: '当前空间缺少有效墙面轮廓' }
+  let leftHit: { coord: number; slanted: boolean } | null = null
+  let rightHit: { coord: number; slanted: boolean } | null = null
+  let topHit: { coord: number; slanted: boolean } | null = null
+  let bottomHit: { coord: number; slanted: boolean } | null = null
+  for (let i = 0; i < space.length; i++) {
+    const [x1, y1] = space[i]!, [x2, y2] = space[(i + 1) % space.length]!
+    const isHorizontal = Math.abs(y2 - y1) <= 1e-2
+    const isVertical = Math.abs(x2 - x1) <= 1e-2
+    const slanted = !isHorizontal && !isVertical
+    if ((y1 <= cy && y2 >= cy) || (y2 <= cy && y1 >= cy)) {
+      if (Math.abs(y2 - y1) > 1e-6) {
+        const ix = x1 + ((cy - y1) / (y2 - y1)) * (x2 - x1)
+        if (ix <= cx && (!leftHit || ix > leftHit.coord)) leftHit = { coord: ix, slanted }
+        if (ix >= cx && (!rightHit || ix < rightHit.coord)) rightHit = { coord: ix, slanted }
+      }
+    }
+    if ((x1 <= cx && x2 >= cx) || (x2 <= cx && x1 >= cx)) {
+      if (Math.abs(x2 - x1) > 1e-6) {
+        const iy = y1 + ((cx - x1) / (x2 - x1)) * (y2 - y1)
+        if (iy <= cy && (!topHit || iy > topHit.coord)) topHit = { coord: iy, slanted }
+        if (iy >= cy && (!bottomHit || iy < bottomHit.coord)) bottomHit = { coord: iy, slanted }
+      }
+    }
+  }
+  const guides: WallGuideLine[] = []
+  let hitSlanted = false
+  const hTarget = leftHit && rightHit
+    ? (cx - leftHit.coord <= rightHit.coord - cx ? leftHit : rightHit)
+    : leftHit ?? rightHit
+  if (hTarget) {
+    if (hTarget.slanted) hitSlanted = true
+    guides.push({ x1: cx, y1: cy, x2: hTarget.coord, y2: cy, distanceMm: Math.round(Math.abs(cx - hTarget.coord)) })
+  }
+  const vTarget = topHit && bottomHit
+    ? (cy - topHit.coord <= bottomHit.coord - cy ? topHit : bottomHit)
+    : topHit ?? bottomHit
+  if (vTarget) {
+    if (vTarget.slanted) hitSlanted = true
+    guides.push({ x1: cx, y1: cy, x2: cx, y2: vTarget.coord, distanceMm: Math.round(Math.abs(cy - vTarget.coord)) })
+  }
+  if (!guides.length) return { guides, note: '当前位置无有效正交参照墙面' }
+  if (guides.length === 1 || hitSlanted) return { guides, note: '附近包含斜墙或缺少正交墙面，仅显示可用方向净距' }
+  return { guides }
+}
+
+/** 电源插座（及点位）到最近水平墙面与垂直墙面的两条正交净距辅助线及说明（画布坐标）。 */
+export function facilityWallGuideInfo(zone: ZoneObject, facility: SpatialFacility): { guides: WallGuideLine[]; note?: string } {
+  const ring = facilityFootprintRing(zone, facility)
+  if (!ring?.length) return { guides: [] }
+  const xs = ring.map(p => p[0]), ys = ring.map(p => p[1])
+  return pointWallGuides(zone, (Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2)
+}
+
+/** 电源插座（及点位）到最近水平墙面与垂直墙面的两条正交净距辅助线（画布坐标）。 */
+export function facilityWallGuides(zone: ZoneObject, facility: SpatialFacility): WallGuideLine[] {
+  return facilityWallGuideInfo(zone, facility).guides
+}
+
+/** 墙插吸附：将画布点投影到最近的空间墙边上。 */
+export function snapPointToNearestZoneWall(zone: ZoneObject, pointCanvas: { x: number; y: number }): { x: number; y: number } {
+  const space = zoneRing(zone)
+  if (space.length < 2) return pointCanvas
+  let best = pointCanvas
+  let bestDist = Infinity
+  for (let i = 0; i < space.length; i++) {
+    const [ax, ay] = space[i]!, [bx, by] = space[(i + 1) % space.length]!
+    const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy
+    if (len2 < 1e-6) continue
+    const t = Math.max(0, Math.min(1, ((pointCanvas.x - ax) * dx + (pointCanvas.y - ay) * dy) / len2))
+    const px = ax + t * dx, py = ay + t * dy
+    const dist = Math.hypot(pointCanvas.x - px, pointCanvas.y - py)
+    if (dist < bestDist) {
+      bestDist = dist
+      best = { x: px, y: py }
+    }
+  }
+  return best
 }
 
 /** 点位提示环：电源/弱电附近需要预留接线时的提示范围（取占地环，仅提示用）。 */
@@ -155,7 +312,7 @@ export interface FacilityLayoutHint {
  * - 点位型：家具压住点位 → 提示接线/检修位置被遮挡；
  * - 线型（踢脚线）：不参与逐件提示（靠墙安装的全局提醒由 UI 文案承担）。
  */
-export function facilityLayoutHints(zone: ZoneObject, targets: Array<{ id: string; label?: string; ring: Array<[number, number]> }>): FacilityLayoutHint[] {
+export function facilityLayoutHints(zone: ZoneObject, targets: Array<{ id: string; label?: string; ring: Array<[number, number]>; role?: 'primary' | 'seat'; movable?: boolean }>): FacilityLayoutHint[] {
   const hints: FacilityLayoutHint[] = []
   for (const facility of facilitiesForZone(zone)) {
     if (facility.visible === false) continue
@@ -164,8 +321,14 @@ export function facilityLayoutHints(zone: ZoneObject, targets: Array<{ id: strin
     if (!notice) continue
     for (const target of targets) {
       if (target.ring.length < 3 || !ringsOverlap(notice, target.ring)) continue
+      if (facility.kind === 'FIRE_FACILITY' && (target.role === 'seat' || target.movable)) continue
       const name = target.label || target.id
-      if (facility.shape === 'point' || isOutletKind(facility.kind)) {
+      if (facility.kind === 'FIRE_FACILITY') {
+        const manual = Number.isFinite(facility.clearanceMm) && facility.clearanceMm! > 0
+        const range = manual ? facility.clearanceMm! : FIRE_FACILITY_DEFAULT_CLEARANCE_MM
+        const source = manual ? '标注净空' : '默认参考范围'
+        hints.push({ facilityId: facility.facilityId, kind: facility.kind, targetId: target.id, message: `家具「${name}」进入${label}的${source} ${Math.round(range)}mm，请现场复核或调整` })
+      } else if (facility.shape === 'point' || isOutletKind(facility.kind)) {
         hints.push({ facilityId: facility.facilityId, kind: facility.kind, targetId: target.id, message: `家具「${name}」压住了${label}，接线或检修位置被遮挡，请现场复核` })
       } else {
         const clearance = Number.isFinite(facility.clearanceMm) && facility.clearanceMm! > 0 ? `（含人工标注操作净空 ${Math.round(facility.clearanceMm!)}mm）` : '（未标注操作净空，仅提示）'
@@ -202,7 +365,7 @@ export function sanitizeFacilities(spaceId: string, raw: unknown): SpatialFacili
     if (!item || typeof item !== 'object') continue
     const candidate = item as Record<string, unknown>
     const facilityId = typeof candidate.facilityId === 'string' && candidate.facilityId ? candidate.facilityId : null
-    const kind = typeof candidate.kind === 'string' && ['FIRE_FACILITY', 'ELECTRICAL_BOX', 'SKIRTING', 'POWER_OUTLET', 'DATA_OUTLET'].includes(candidate.kind) ? candidate.kind as SpatialFacilityKind : null
+    const kind = typeof candidate.kind === 'string' && ['FIRE_FACILITY', 'ELECTRICAL_BOX', 'SKIRTING', 'POWER_OUTLET', 'DATA_OUTLET', 'LIGHTING_POINT', 'PLUMBING', 'ACCESS_PANEL'].includes(candidate.kind) ? candidate.kind as SpatialFacilityKind : null
     const points = Array.isArray(candidate.pointsMm)
       ? (candidate.pointsMm as unknown[]).filter((point): point is [number, number] => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite))
       : []
@@ -223,6 +386,7 @@ export function sanitizeFacilities(spaceId: string, raw: unknown): SpatialFacili
     facilities.push({
       facilityId,
       kind,
+      subKind: candidate.subKind === 'floor' || candidate.subKind === 'wall' ? candidate.subKind : undefined,
       spaceId,
       shape,
       pointsMm: ring,

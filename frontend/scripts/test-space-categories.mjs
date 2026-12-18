@@ -39,7 +39,7 @@ assert.equal(standardZoneType('CUSTOM:贵宾接待'), undefined)
 // 单向同步：展示分类 → 标准用途
 assert.equal(zoneTypeForDisplayCategory('MEETING_ROOM', 'OPEN_OFFICE'), 'MEETING_ROOM')
 assert.equal(zoneTypeForDisplayCategory('BATHROOM', 'OPEN_OFFICE'), 'BATHROOM')
-assert.equal(zoneTypeForDisplayCategory(customDisplayCategory('贵宾接待'), 'MEETING_ROOM'), 'OTHER', '自定义分类不改变排版语义')
+assert.equal(zoneTypeForDisplayCategory(customDisplayCategory('贵宾接待'), 'MEETING_ROOM'), 'MEETING_ROOM', '自定义分类保留房间标准用途')
 assert.equal(zoneTypeForDisplayCategory('NOT-A-TYPE', 'MEETING_ROOM'), 'MEETING_ROOM', '未知值保留原标准用途')
 
 // 候选：9 项内置 + 楼层内自定义分类 + 当前历史分类

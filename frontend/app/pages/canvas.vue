@@ -271,6 +271,7 @@ const floorPlanImageUrl = computed(() => {
 })
 const boardRef = ref<{
   fitBoard: () => void
+  fitAllBoard: () => void
   rotateView: (degrees: number) => void
   zoomBy: (factor: number) => void
   setZoomPercent: (percent: number) => void
@@ -487,6 +488,10 @@ function fitBoard() {
   boardRef.value?.fitBoard()
 }
 
+function fitAllBoard() {
+  boardRef.value?.fitAllBoard()
+}
+
 watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), (confirmed) => {
   if (!confirmed && store.canvasMode === 'design') store.setCanvasMode('overview')
 })
@@ -541,6 +546,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
           @zoom-out="boardRef?.zoomBy(1 / 1.2)"
           @zoom-percent="boardRef?.setZoomPercent($event)"
           @fit="fitBoard"
+          @fit-all="fitAllBoard"
           @render="openRenderPreview()"
           @white-model="showWhiteModel = true"
           @rotate="boardRef?.rotateView($event)"

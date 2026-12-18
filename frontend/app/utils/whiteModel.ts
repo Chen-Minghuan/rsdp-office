@@ -122,11 +122,14 @@ export function obstacleVolumeStyle(kind: SpatialObstacle['kind']): { heightMm: 
 }
 
 export const facilityKindLabel: Record<SpatialFacility['kind'], string> = {
-  FIRE_FACILITY: '消防设施',
-  ELECTRICAL_BOX: '配电箱',
+  FIRE_FACILITY: '消防设备',
+  ELECTRICAL_BOX: '强电弱电',
   SKIRTING: '踢脚线',
   POWER_OUTLET: '电源插座',
-  DATA_OUTLET: '网络点位',
+  DATA_OUTLET: '弱电',
+  LIGHTING_POINT: '灯具点位',
+  PLUMBING: '给水排水',
+  ACCESS_PANEL: '检修口',
 }
 
 export const obstacleKindLabel: Record<SpatialObstacle['kind'], string> = {

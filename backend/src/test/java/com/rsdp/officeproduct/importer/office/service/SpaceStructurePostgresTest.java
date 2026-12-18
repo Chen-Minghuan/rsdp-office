@@ -24,6 +24,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Connection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -115,6 +116,44 @@ class SpaceStructurePostgresTest {
         String atLimit = "北".repeat(19) + "-" + original;
         var accepted = saveBatch(fixture, base, atLimit, "北-会议室");
         assertRoomNames(fixture, accepted, atLimit, "北-会议室");
+    }
+
+    @Test
+    void projectCategoriesArchiveAcrossFloorsAndRejectOldAssignmentsAfterRecreation() {
+        var project = fixture("自定义分类跨楼层");
+        var other = fixture("独立项目");
+        var floor = new CreateOfficeFloorRequest();
+        floor.setName("2F");
+        String secondFloor = projects.addFloor(project.projectId(), floor).getFloorId();
+        String name = "灵活协作区";
+        var original = canvas.saveCanvas(categorizedRoom(project.floorId(), 1, name, null));
+        canvas.saveCanvas(categorizedRoom(secondFloor, 1, name, null));
+        canvas.saveCanvas(categorizedRoom(other.floorId(), 1, name, null));
+        var available = projects.listSpaceCategories(project.projectId());
+        assertEquals(1, available.size());
+        assertEquals(name, available.getFirst().name());
+        assertEquals("#506AC0", available.getFirst().color());
+
+        var archived = projects.setSpaceCategoryAvailable(project.projectId(), name, false);
+        assertFalse(archived.available());
+        assertNotNull(archived.generation());
+        assertEquals(archived, projects.setSpaceCategoryAvailable(project.projectId(), name, false));
+        var displayed = canvas.getCanvas(project.floorId());
+        assertEquals(original.getRevision(), displayed.getRevision());
+        assertEquals("MEETING_ROOM", firstRoom(displayed).get("zoneType"));
+        assertEquals(4000, firstRoom(displayed).get("w"));
+        assertNull(firstRoom(displayed).get("displayCategory"));
+        assertNull(firstRoom(canvas.getCanvas(secondFloor)).get("displayCategory"));
+        assertEquals("CUSTOM:" + name, firstRoom(canvas.getCanvas(other.floorId())).get("displayCategory"));
+        assertEquals("CUSTOM:" + name, jdbc.queryForObject(
+            "SELECT objects_json->0->>'displayCategory' FROM office_canvas WHERE project_id = ?", String.class, project.floorId()));
+
+        var recreated = projects.setSpaceCategoryAvailable(project.projectId(), name, true);
+        assertTrue(recreated.available());
+        assertEquals(archived.generation(), recreated.generation());
+        assertNull(firstRoom(canvas.saveCanvas(categorizedRoom(project.floorId(), 2, name, null))).get("displayCategory"));
+        assertEquals("CUSTOM:" + name, firstRoom(canvas.saveCanvas(categorizedRoom(project.floorId(), 3, name, recreated.generation()))).get("displayCategory"));
+        assertNull(firstRoom(canvas.getCanvas(secondFloor)).get("displayCategory"));
     }
 
     @Test
@@ -232,6 +271,22 @@ class SpaceStructurePostgresTest {
         request.setObjects(List.of(request.getObjects().getFirst(), Map.of("id", "CZ-2", "kind", "zone", "name", second,
             "source", "recognition", "x", 5000, "y", 0, "w", 4000, "h", 3000)));
         return request;
+    }
+
+    private static SaveCanvasRequest categorizedRoom(String floorId, int revision, String name, String generation) {
+        var request = drawing(floorId, revision, null, "样本会议室");
+        var room = new HashMap<String, Object>();
+        ((Map<?, ?>) request.getObjects().getFirst()).forEach((key, value) -> room.put((String) key, value));
+        room.put("zoneType", "MEETING_ROOM");
+        room.put("displayCategory", "CUSTOM:" + name);
+        room.put("displayCategoryColor", "#506AC0");
+        if (generation != null) room.put("displayCategoryGeneration", generation);
+        request.setObjects(List.of(room));
+        return request;
+    }
+
+    private static Map<?, ?> firstRoom(CanvasDto canvas) {
+        return (Map<?, ?>) canvas.getObjects().getFirst();
     }
 
     private CanvasDto saveBatch(Fixture fixture, CanvasDto base, String first, String second) {

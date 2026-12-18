@@ -86,6 +86,7 @@ export interface ZoneObject {
   displayCategory?: string
   /** 自定义展示分类的基色：创建时分配一次并持久化，整层同分类同色。 */
   displayCategoryColor?: string
+  displayCategoryGeneration?: string
   /** 净高度（毫米），由设计师填写；缺省使用默认示意高度，不属于识别结果。 */
   clearHeightMm?: number
   /** Geometry basis of polygon/x/y/w/h. Old px drafts stay uncalibrated. */
@@ -107,6 +108,8 @@ export interface ZoneObject {
   layoutRegions?: import('./spatial').LayoutRegion[]
   /** 设施/点位标注（GEOM-018）；提示用途，不参与硬校验与净面积。 */
   facilities?: import('./spatial').SpatialFacility[]
+  /** 空间层高（毫米），仅作空间附属属性记录。 */
+  ceilingHeightMm?: number
   layoutPreferences?: import('./layoutPlanning').LayoutPreferences
   /** 兼容曾保存的连线标注。当前测距读数仅在页面内保留。 */
   measureLinks?: import('~/utils/objectMeasurements').MeasureLinkObject[]

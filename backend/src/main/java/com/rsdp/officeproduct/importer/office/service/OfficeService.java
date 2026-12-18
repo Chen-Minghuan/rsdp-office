@@ -189,6 +189,7 @@ public class OfficeService {
         accessService.requireFloorPermission(projectId, OfficeProjectPermission.EDIT);
         workspaceLocks.lockWorkspace(projectId);
         projectService.requireFloorForWrite(projectId);
+        projectService.filterArchivedSpaceCategories(projectId, objects);
         // 阶段判断必须用库内原始 mode：读取投影会把失效 design 降级为 overview，
         // 用降级值会把"已在排版模式内的继续保存"误判为进入转换而误拦。
         OfficeCanvas latestRow = latestCanvas(projectId);
@@ -739,6 +740,7 @@ public class OfficeService {
         var objects = readJsonList(c.getObjectsJson());
         if (projectForRead) {
             JsonNode displayObjects = objectMapper.valueToTree(objects);
+            projectService.filterArchivedSpaceCategories(c.getProjectId(), displayObjects);
             // 快照可能来自旧系数或其他身份。只在响应副本中去价，前端从楼层选品接口取得当前价格。
             if (accessService.enforcementEnabled() || OfficeProjectAccessService.isFactorySales(accessService.currentUserOrNull())) {
                 RenderPreviewScene.removeSelectionPrices(displayObjects);

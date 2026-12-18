@@ -268,6 +268,7 @@ export function reviewScene(zones: ZoneObject[], plan: FloorPlanAnalysisResponse
       return {
         spaceId: zone.id, kind: 'ROOM', parentSpaceId: null, name: zone.name, category: zone.zoneType,
         displayCategory: zoneDisplayCategory(zone), displayCategoryColor: zone.displayCategoryColor,
+        displayCategoryGeneration: zone.displayCategoryGeneration,
         includedInDesign: true, exclusionReason: null, boundaryBasis: 'INNER_WALL_FACE',
         designGeometry: geometry, rectangleFrame: metrics.frame,
         origin: zone.geometrySource === 'cad_geometry' ? 'CAD' : zone.geometrySource === 'ai_vision' ? 'VISION' : 'MANUAL',

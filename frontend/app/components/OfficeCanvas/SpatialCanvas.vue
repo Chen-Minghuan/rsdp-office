@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import type { SpatialGeometry, SpatialObstacleKind, SpatialSceneSnapshot, SpatialSpace } from '~/types/spatial'
+import type { SpatialFacility, SpatialFacilityKind, SpatialGeometry, SpatialObstacleKind, SpatialSceneSnapshot, SpatialSpace } from '~/types/spatial'
+import FacilityGlyph from './FacilityGlyph.vue'
+import type { ZoneObject } from '~/types/office'
 import type { CameraTransform } from '~/utils/spatial/camera'
 import { fromScreen, toScreen } from '~/utils/spatial/camera'
 import { withApiBase } from '~/utils/apiBase'
@@ -7,6 +9,9 @@ import { polygonCentroid, polygonBounds } from '~/utils/spatial/geometry'
 import { measureAxis, measureText } from '~/utils/spatial/reviewMeasure'
 import type { AxisGuides, ContourOperation } from '~/utils/spatial/contourTransform'
 import { obstacleLabel, windowLinePoints } from '~/utils/spatial/obstacles'
+import { layoutRegionColor, layoutRegionsForZone } from '~/utils/spatial/layoutRegions'
+import { FACILITY_POINT_MARKER_MM, facilitiesForZone } from '~/utils/spatial/facilities'
+import { channelRects } from '~/utils/layoutChannels'
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 import { SPACE_ERROR_COLOR, spaceCategoryColor, type SpaceColorPair } from '~/utils/spatial/spaceColors'
 import { clipMarquee, marqueeRect, polygonIntersectsMarquee } from '~/utils/spatial/marqueeSelection'
@@ -42,9 +47,11 @@ const props = withDefaults(defineProps<{
   contourOriginal?: Array<[number, number]> | null
   obstacleEditing?: boolean
   problemSpaceIds?: string[]
+  annotationZones?: ZoneObject[]
+  annotationDraft?: { shape: 'rect' | 'ellipse' | 'line' | 'poly'; points: Array<{ x: number; y: number }>; color: string } | null
   spaceColors?: Map<string, SpaceColorPair>
   traceColor?: SpaceColorPair | null
-}>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true, problemSpaceIds: () => [], selectedSpaceIds: () => [] })
+}>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true, problemSpaceIds: () => [], selectedSpaceIds: () => [], annotationZones: () => [], annotationDraft: null })
 
 const emit = defineEmits<{
   (e: 'selectSpace', id: string): void
@@ -272,6 +279,68 @@ function ringPath(ring: Array<[number, number]>) {
     return (index ? 'L' : 'M') + screen.x + ',' + screen.y
   }).join(' ') + 'Z'
 }
+const isAnnotationDrawingTool = computed(() => props.tool.startsWith('constraints-') || props.tool.startsWith('region-') || props.tool.startsWith('facility-'))
+const facilityColors: Record<SpatialFacilityKind, string> = {
+  FIRE_FACILITY: '#e5534b',
+  ELECTRICAL_BOX: '#d97706',
+  SKIRTING: '#8b5a2b',
+  POWER_OUTLET: '#2563eb',
+  DATA_OUTLET: '#0891b2',
+  LIGHTING_POINT: '#eab308',
+  PLUMBING: '#0284c7',
+  ACCESS_PANEL: '#64748b',
+}
+function worldPointsPath(points: Array<[number, number]>, close = true): string {
+  if (!points.length) return ''
+  return points.map(([x, y], index) => {
+    const screen = pointToSvg({ x, y })
+    return (index ? 'L' : 'M') + screen.x + ',' + screen.y
+  }).join(' ') + (close ? 'Z' : '')
+}
+function worldPointsCenter(points: Array<[number, number]>) {
+  if (!points.length) return null
+  const xs = points.map(point => point[0]), ys = points.map(point => point[1])
+  return pointToSvg({ x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 })
+}
+function channelWorldRing(rect: { x: number; y: number; w: number; h: number }): Array<[number, number]> {
+  const minX = rect.x, maxX = rect.x + rect.w
+  const worldMinY = -(rect.y + rect.h), worldMaxY = -rect.y
+  return [[minX, worldMinY], [maxX, worldMinY], [maxX, worldMaxY], [minX, worldMaxY]]
+}
+function facilityPointWorldRing(point: [number, number], sizeMm?: { widthMm: number; depthMm: number }): Array<[number, number]> {
+  const halfW = (sizeMm?.widthMm || FACILITY_POINT_MARKER_MM) / 2
+  const halfD = (sizeMm?.depthMm || FACILITY_POINT_MARKER_MM) / 2
+  return [[point[0] - halfW, point[1] - halfD], [point[0] + halfW, point[1] - halfD], [point[0] + halfW, point[1] + halfD], [point[0] - halfW, point[1] + halfD]]
+}
+function facilityIconBox(facility: SpatialFacility) {
+  if (facility.shape === 'polyline') return null
+  const pts = facility.shape === 'point' && facility.pointsMm.length
+    ? facilityPointWorldRing(facility.pointsMm[0]!, facility.sizeMm)
+    : facility.pointsMm
+  if (pts.length < 3) return null
+  const screen = pts.map(([x, y]) => pointToSvg({ x, y }))
+  const xs = screen.map(p => p.x), ys = screen.map(p => p.y)
+  const minX = Math.min(...xs), maxX = Math.max(...xs)
+  const minY = Math.min(...ys), maxY = Math.max(...ys)
+  const size = Math.min((maxX - minX) * 0.66, (maxY - minY) * 0.66, 22)
+  if (size < 9) return null
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2
+  const color = facility.kind === 'FIRE_FACILITY'
+    ? '#ffffff'
+    : facility.kind === 'LIGHTING_POINT'
+      ? '#a16207'
+      : facilityColors[facility.kind]
+  return { x: cx - size / 2, y: cy - size / 2, size, color }
+}
+function annotationDraftPath(draft: NonNullable<typeof props.annotationDraft>): string {
+  const pts = draft.points
+  if (!pts.length) return ''
+  if (draft.shape === 'rect' && pts.length >= 2) {
+    const a = pts[0]!, b = pts[1]!
+    return worldPointsPath([[a.x, a.y], [b.x, a.y], [b.x, b.y], [a.x, b.y]], true)
+  }
+  return worldPointsPath(pts.map(point => [point.x, point.y]), draft.shape === 'poly' && pts.length >= 3)
+}
 const contourOriginalPath = computed(() => props.contourOriginal?.length ? ringPath(props.contourOriginal) : '')
 function originalPath(geometry: SpatialGeometry) {
   return ringPath(geometry.outer)
@@ -466,7 +535,7 @@ onBeforeUnmount(() => {
 
 <template>
   <svg ref="svgRef" role="img" aria-label="空间核对画布" tabindex="0" class="absolute inset-0 h-full w-full touch-none select-none"
-    :class="drag?.pan ? 'cursor-grabbing' : (tool === 'pan' || spacePanHeld) ? 'cursor-grab' : pointerInSourceCoordinates ? 'cursor-crosshair' : 'cursor-default'"
+    :class="drag?.pan ? 'cursor-grabbing' : (tool === 'pan' || spacePanHeld) ? 'cursor-grab' : (pointerInSourceCoordinates || isAnnotationDrawingTool) ? 'cursor-crosshair' : 'cursor-default'"
     @pointerenter="onCanvasEnter" @pointerleave="onPointerLeave" @blur="clearSpacePan"
     @keydown.space="onSpaceDown" @keyup.space="clearSpacePan"
     @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerCancel" @lostpointercapture="onPointerCancel"
@@ -495,6 +564,34 @@ onBeforeUnmount(() => {
           </g>
         </g>
       </g>
+      <g v-if="coordinateSystem === 'WORLD_MM' && annotationZones?.length" data-layer="annotations" pointer-events="none">
+        <template v-for="zone in annotationZones" :key="'ann-' + zone.id">
+          <path v-for="(rect, cIndex) in channelRects(zone, zone.layoutPreferences?.channels || [])" :key="'ch-' + zone.id + '-' + cIndex"
+            :d="worldPointsPath(channelWorldRing(rect))" fill="#3b82f6" fill-opacity="0.16" stroke="#3b82f6" stroke-width="1.5" stroke-dasharray="6 3" />
+          <template v-for="region in layoutRegionsForZone(zone)" :key="'rg-' + region.regionId">
+            <template v-if="region.visible !== false && region.polygonMm?.length >= 3">
+              <path :d="worldPointsPath(region.polygonMm)" :fill="layoutRegionColor(region)" fill-opacity="0.16" :stroke="layoutRegionColor(region)" stroke-width="1.8" stroke-dasharray="6 3" />
+              <text v-if="worldPointsCenter(region.polygonMm)" :x="worldPointsCenter(region.polygonMm)!.x" :y="worldPointsCenter(region.polygonMm)!.y" text-anchor="middle" dominant-baseline="middle" :fill="layoutRegionColor(region)" font-size="11" font-weight="600">{{ region.name }}</text>
+            </template>
+          </template>
+          <template v-for="facility in facilitiesForZone(zone)" :key="'fa-' + facility.facilityId">
+            <template v-if="facility.visible !== false">
+              <path v-if="facility.shape === 'polygon' && facility.pointsMm.length >= 3" :d="worldPointsPath(facility.pointsMm)" :fill="facilityColors[facility.kind]" :fill-opacity="facility.kind === 'FIRE_FACILITY' ? 0.85 : 0.2" :stroke="facilityColors[facility.kind]" stroke-width="1.8" />
+              <path v-else-if="facility.shape === 'polyline' && facility.pointsMm.length >= 2" :d="worldPointsPath(facility.pointsMm, false)" fill="none" :stroke="facilityColors[facility.kind]" stroke-width="3" stroke-linecap="round" />
+              <path v-else-if="facility.shape === 'point' && facility.pointsMm.length >= 1" :d="worldPointsPath(facilityPointWorldRing(facility.pointsMm[0]!, facility.sizeMm))" :fill="facilityColors[facility.kind]" fill-opacity="0.24" :stroke="facilityColors[facility.kind]" stroke-width="1.8" />
+              <FacilityGlyph
+                v-if="facilityIconBox(facility)"
+                :kind="facility.kind"
+                :sub-kind="facility.subKind"
+                :x="facilityIconBox(facility)!.x"
+                :y="facilityIconBox(facility)!.y"
+                :size="facilityIconBox(facility)!.size"
+                :color="facilityIconBox(facility)!.color"
+              />
+            </template>
+          </template>
+        </template>
+      </g>
       <g v-if="scene?.obstacles?.length" data-layer="obstacles">
         <g v-for="obstacle in scene.obstacles" :key="obstacle.obstacleId" :data-obstacle-id="obstacle.obstacleId" :class="obstacleEditing ? 'cursor-pointer' : 'pointer-events-none'">
           <path v-if="obstacle.kind === 'WINDOW' || obstacle.kind === 'DOOR_OPENING'" :d="windowLinePoints(obstacle).map(([x, y], index) => { const p = pointToSvg({ x, y }); return (index ? 'L' : 'M') + p.x + ',' + p.y }).join(' ')" fill="none" :stroke="obstacleColor(obstacle.kind)" stroke-width="3" />
@@ -505,6 +602,18 @@ onBeforeUnmount(() => {
       </g>
       <g v-if="obstacleDraft" data-layer="obstacle-draft" pointer-events="none">
         <path :d="geometryPath(obstacleDraft)" :fill="obstacleColor(obstacleDraftKind || 'COLUMN')" fill-opacity="0.18" :stroke="obstacleColor(obstacleDraftKind || 'COLUMN')" stroke-width="2" stroke-dasharray="5 3" />
+      </g>
+      <g v-if="annotationDraft?.points.length" data-layer="annotation-draft" pointer-events="none">
+        <ellipse v-if="annotationDraft.shape === 'ellipse' && annotationDraft.points.length >= 2"
+          :cx="(pointToSvg(annotationDraft.points[0]!).x + pointToSvg(annotationDraft.points[1]!).x) / 2"
+          :cy="(pointToSvg(annotationDraft.points[0]!).y + pointToSvg(annotationDraft.points[1]!).y) / 2"
+          :rx="Math.abs(pointToSvg(annotationDraft.points[1]!).x - pointToSvg(annotationDraft.points[0]!).x) / 2"
+          :ry="Math.abs(pointToSvg(annotationDraft.points[1]!).y - pointToSvg(annotationDraft.points[0]!).y) / 2"
+          :fill="annotationDraft.color" fill-opacity="0.18" :stroke="annotationDraft.color" stroke-width="2" stroke-dasharray="5 3" />
+        <path v-else :d="annotationDraftPath(annotationDraft)" :fill="annotationDraft.shape === 'line' ? 'none' : annotationDraft.color" fill-opacity="0.18" :stroke="annotationDraft.color" stroke-width="2" stroke-dasharray="5 3" />
+        <template v-if="annotationDraft.shape === 'poly'">
+          <circle v-for="(pt, idx) in annotationDraft.points" :key="'ann-pt-' + idx" :cx="pointToSvg(pt).x" :cy="pointToSvg(pt).y" r="4" fill="#fff" :stroke="annotationDraft.color" stroke-width="2" />
+        </template>
       </g>
       <g v-if="selectedObstacle && obstacleHandles.length" data-layer="obstacle-handles">
         <rect v-for="handle in obstacleHandles" :key="handle.handle" :x="pointToSvg({ x: handle.point[0], y: handle.point[1] }).x - 5" :y="pointToSvg({ x: handle.point[0], y: handle.point[1] }).y - 5" width="10" height="10" rx="2"
