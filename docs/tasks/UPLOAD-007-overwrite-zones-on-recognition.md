@@ -17,12 +17,14 @@
 - [x] 存在已锁定空间时在发起识别前（按钮/入口与 `recognizeFile`/`confirmZoneOverwrite` 守卫）拒绝清空并提示「存在已锁定空间，请先解锁后再清空并识别」，不调用分析接口、不改绑定。验证：`pnpm e2e:overwrite-recognition`。
 - [x] 无预先覆盖确认的任务（如其他入口恢复或识别期间新画空间）在完成后发现已有空间时仍弹窗确认；取消清除任务并恢复图纸原有 `analysisId` 与 `analysisPageNumber`，且刷新前后均保留任务与旧绑定。验证：`pnpm e2e:overwrite-recognition`。
 - [x] 识别进行中访问 `/canvas?floorId=…`：即使本地缓存或远端画布仍持有旧分析标识/旧画布，也只显示 `drawing-entry` 与 `RecognitionProgress`，不渲染旧画布；识别完成后未确认覆盖保留原设计，已确认覆盖自动应用并清除任务。验证：`pnpm e2e:overview-upload`、`pnpm e2e:overwrite-recognition`。
+- [x] 覆盖撤销与重做同时恢复图纸识别绑定（`analysisId`、`appliedAnalysisId`、页码）、旧识别记录、空间、家具、备注与选品，并同步保存到远端画布；撤销后重新进入画布或刷新不会再次导入新识别结果。替换上传的旧图纸原图移入撤销备份，覆盖成功后恢复，未覆盖或删除楼层时清理。验证：`pnpm e2e:overwrite-recognition`、`pnpm e2e:vision`、`pnpm e2e:canvas-entry-guard`。
 
 ## 现状与依赖
 
-- 识别任务存 `sessionStorage`（`frontend/app/utils/recognitionTask.ts`），含图纸标识、分析标识、页码、`overwriteZones`、覆盖确认基线 `overwriteBaseline` 及本轮的 `previousAnalysisId`/`previousAnalysisPageNumber`。
+- 识别任务存 `sessionStorage`（`frontend/app/utils/recognitionTask.ts`），含图纸标识、分析标识、页码、`overwriteZones`、覆盖确认基线 `overwriteBaseline`、`previousAnalysisId`/`previousAnalysisPageNumber` 及覆盖前图纸绑定快照 `previousFiles`。
 - 画布内容基线指纹由 `frontend/app/utils/overwriteGuard.ts` 计算（剔除服务端维护的 `reviewConfirmation` 与识别绑定字段）；覆盖提交前调用 `store.flushPendingCanvasSave()` 落盘本地待存改动，再读取最新远端画布与购物车比对，并用最新远端修订号作为 `expectedCanvasRevision`。
-- 画布与选品使用 `office` store 的 `replaceFloorWithRecognition` 事务提交，保留撤销快照。
+- 画布与选品使用 `office` store 的 `replaceFloorWithRecognition` 事务提交，保留撤销快照；快照包含空间/家具/选品、`floorPlan` 与图纸绑定 `files`，撤销/重做事务将对应 `files` 与远端一起保存恢复。
+- 替换上传的旧图纸原图暂存于 IndexedDB `floorFileBackups` 备份表（库版本 3），避免混入当前楼层 `floorFiles`；覆盖成功后转回 `floorFiles` 供撤销后恢复原图，删除楼层时一并清理。
 - 本地图纸与远端画布合并遵循 [UPLOAD-004](UPLOAD-004-canvas-entry-guard.md)。
 
 ## 实施步骤
@@ -37,6 +39,9 @@
 - [x] `useFloorDrawingUpload.ts`：确认覆盖时记录基线并随任务持久化；提交前校验 `flushPendingCanvasSave` 后远端画布内容与基线，一致则采用最新远端修订号提交；不一致或 409 冲突时停止自动覆盖、保留任务旧绑定并切回阶段后确认弹窗提示；用户再次确认前更新基线，远端再变仍会继续拦截。
 - [x] `office.ts`：`replaceFloorWithRecognition`/`commitCanvasCart` 支持显式 `expectedCanvasRevision` 并回传冲突标记；新增 `flushPendingCanvasSave` 与 `adoptRemoteCanvasContext`；`flushPersistToApi` 返回保存结果。
 - [x] `e2e-overwrite-recognition.mjs`：mock 事务校验 `expectedCanvasRevision`；新增同事保存新房间后刷新不自动覆盖、重新确认后应用，以及阶段后确认期间远端变化首次点击仅提示冲突的场景。
+- [x] `office.ts`：`CanvasHistorySnapshot` 增加 `files` 图纸绑定快照，`replaceFloorWithRecognition` 记录覆盖前图纸绑定与新 `appliedAnalysisId`；`commitCanvasCart` 按目标快照构造并保存 `files`，`applyCanvasHistory` 恢复 `files`，撤销/重做同步恢复远端图纸绑定与旧识别记录。
+- [x] `useFloorDrawingUpload.ts`、`recognitionTask.ts`、`canvas.vue`：上传替换或重新识别前捕获覆盖前图纸绑定并随任务持久化，提交覆盖时传入；替换旧图纸原图时备份后移出当前文件表，覆盖成功后由 store 恢复备份。
+- [x] `floorFileStorage.ts`：数据库升级到版本 3，新增 `floorFileBackups` 备份表与备份/恢复函数，清理楼层时同时清理备份。
 
 ## 决策与过程
 
@@ -50,6 +55,8 @@
 | 2026-12-18 | 覆盖重试以确认时画布内容指纹而非单一修订号做基线 | 识别绑定保存会推进修订号，后端普通保存也允许相等修订覆盖；仅比修订号可能漏掉同事新增房间 | 刷新/重试前比对远端最新画布内容，变化即停止自动覆盖并要求重新确认 |
 | 2026-12-18 | 比对通过后仍用最新远端修订号做 `expectedCanvasRevision` | 内容核对与提交之间仍可能发生并发保存 | 服务端事务 CAS 拒绝并发覆盖并转回重新确认 |
 | 2026-12-18 | 普通自动保存的相等修订覆盖问题不在本次扩大修改 | 涉及运行时/保存队列整体语义，本次聚焦覆盖重试误删 | 记为既有并发边界，覆盖流程由内容基线兜底 |
+| 2026-12-18 | 撤销快照同时保存图纸绑定 `files`，撤销/重做与远端画布一并提交 | 原快照只保存空间/家具/选品与 `floorPlan`，撤销后图纸仍是新 `analysisId`，重新进入画布会把它当作待导入结果再次导入 | 撤销恢复旧识别记录与旧设计一致，画布入口不再请求或导入新结果 |
+| 2026-12-18 | 旧图纸原图备份到独立 `floorFileBackups` 表，覆盖成功后再转回 `floorFiles` | 替换上传需立即从当前文件表移除旧图（保持单文件缓存语义），但撤销恢复旧图纸仍需可读取原图 | 当前文件表保持只含当前图纸，撤销后可恢复旧原图，删除楼层清空备份 |
 
 ## 验证记录
 
@@ -63,8 +70,12 @@
 | 2026-12-18 | `frontend/`，Node v24.20.0 / pnpm 12.11.2 | `pnpm build` | 通过 | 不代表 lint/typecheck |
 | 2026-12-18 | 模拟 API，Chromium headless | `pnpm e2e:overwrite-recognition` | 通过：原场景全部保持；新增同事保存新房间后刷新不自动发起事务、保留同事房间与任务、提示冲突，重新确认后才应用并使用最新远端修订号；阶段后确认期间远端变化首次点击仅提示冲突，第二次点击才应用 | 全部 API 模拟 |
 | 2026-12-18 | 模拟 API，Chromium headless | `pnpm e2e:overview-upload`、`pnpm e2e:vision`、`pnpm e2e:canvas-entry-guard` | 通过 | 模拟 API |
+| 2026-12-18 | `frontend/`，Node v24.20.0 / pnpm 12.11.2 | `pnpm build` | 通过 | 不代表 lint/typecheck |
+| 2026-12-18 | 模拟 API，Chromium headless | `pnpm e2e:overwrite-recognition` | 通过：新增撤销/重做校验图纸 `analysisId`/`appliedAnalysisId` 与旧识别记录同步本地和远端，重新进入画布与刷新不再请求/导入新结果且保留旧家具与选品；新增替换上传旧图纸覆盖后撤销，恢复旧图纸身份与原图、旧绑定、旧空间/家具/选品/备注，当前文件表在上传后只含新图、撤销后旧原图可读取 | 全部 API 模拟 |
+| 2026-12-18 | 模拟 API，Chromium headless | `pnpm e2e:vision`、`pnpm e2e:canvas-entry-guard`、`pnpm e2e:overview-upload`、`pnpm e2e:workflows` | 通过：换图后当前文件表仍只保留当前图纸；画布入口保护与总览上传流程未受影响 | 模拟 API |
+| 2026-12-18 | 工作区 | `git diff --check` | 通过 | — |
 
 ## 交付与下一步
 
-- 变更：`frontend/app/composables/useFloorDrawingUpload.ts`、`frontend/app/components/ProjectBenchOverview.vue`、`frontend/app/components/FloorDrawingUploadPanel.vue`、`frontend/app/pages/canvas.vue`、`frontend/app/utils/recognitionTask.ts`、`frontend/app/utils/overwriteGuard.ts`、`frontend/app/stores/office.ts`、`frontend/app/components/OfficeCanvas/SpaceReview.vue`、新增 `frontend/scripts/e2e-overwrite-recognition.mjs`、`frontend/package.json` 及相关文档。
+- 变更：`frontend/app/composables/useFloorDrawingUpload.ts`、`frontend/app/components/ProjectBenchOverview.vue`、`frontend/app/components/FloorDrawingUploadPanel.vue`、`frontend/app/pages/canvas.vue`、`frontend/app/utils/recognitionTask.ts`、`frontend/app/utils/overwriteGuard.ts`、`frontend/app/utils/floorFileStorage.ts`、`frontend/app/stores/office.ts`、`frontend/app/components/OfficeCanvas/SpaceReview.vue`、新增 `frontend/scripts/e2e-overwrite-recognition.mjs`、`frontend/package.json` 及相关文档。
 - 剩余限制：所有验证均为模拟 API，未执行真实后端/数据库联调、真实识别样本与人工业务验收；未执行独立 lint/typecheck 或统一 CI；普通自动保存允许相等修订覆盖属于既有并发限制，本次未改。

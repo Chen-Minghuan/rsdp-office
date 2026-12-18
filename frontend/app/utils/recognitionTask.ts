@@ -1,3 +1,5 @@
+import type { ProjectFile } from '~/types/office'
+
 export interface StoredRecognitionTask {
   analysisId: string
   name: string
@@ -13,6 +15,8 @@ export interface StoredRecognitionTask {
   overwriteBaseline?: string
   previousAnalysisId?: string
   previousAnalysisPageNumber?: number
+  /** 覆盖前画布图纸绑定快照，覆盖成功后用于撤销恢复图纸与识别记录。 */
+  previousFiles?: ProjectFile[]
 }
 
 export function recognitionTaskStorageKey(storageScope: string, floorId: string) {

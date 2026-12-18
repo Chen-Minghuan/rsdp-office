@@ -1,7 +1,7 @@
 import type { ProjectFile } from '~/types/office'
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
 import { drawingFileDescriptor, drawingFileKind, isRecognizableDrawing } from '~/utils/drawingUpload'
-import { deleteFloorFile, loadFloorFile, persistFloorFile } from '~/utils/floorFileStorage'
+import { backupFloorFile, deleteFloorFile, loadFloorFile, persistFloorFile } from '~/utils/floorFileStorage'
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { clearRecognitionTask, recognitionTaskStorageKey, type StoredRecognitionTask } from '~/utils/recognitionTask'
@@ -53,6 +53,8 @@ export function useFloorDrawingUpload(options: {
     overwriteBaseline: null as string | null,
     recognitionPreviousAnalysisId: undefined as string | undefined,
     recognitionPreviousAnalysisPageNumber: undefined as number | undefined,
+    /** 覆盖前画布所绑定图纸的快照，用于覆盖被撤销后恢复图纸、识别记录与画布的一致性。 */
+    designFilesBeforeOverwrite: null as ProjectFile[] | null,
   })
 
   const fileMap = new Map<string, File>()
@@ -65,6 +67,30 @@ export function useFloorDrawingUpload(options: {
   const taskStorageKey = () => recognitionTaskStorageKey(auth.storageScope.value, api.projectId)
 
   type RecognitionTask = StoredRecognitionTask
+
+  function cloneDrawingFiles(files: ProjectFile[]): ProjectFile[] {
+    return files.map(file => ({ ...file, ...(file.trace ? { trace: { ...file.trace } } : {}) }))
+  }
+
+  function sameDrawingFile(left: ProjectFile, right: ProjectFile) {
+    return left.drawingId && right.drawingId
+      ? left.drawingId === right.drawingId
+      : left.name === right.name && left.size === right.size
+  }
+
+  function drawingBelongsToCurrentCanvas(file: ProjectFile) {
+    const plan = store.floorPlan
+    if (!plan) return false
+    if (plan.sourceDrawingId && file.drawingId) return plan.sourceDrawingId === file.drawingId
+    if (plan.analysisId && (file.analysisId === plan.analysisId || file.appliedAnalysisId === plan.analysisId)) return true
+    return drawingMatchesPlan(file, plan)
+  }
+
+  function captureDesignFilesBeforeOverwrite() {
+    if (state.designFilesBeforeOverwrite?.length) return
+    if (!store.floorPlan && !store.zones.length) return
+    state.designFilesBeforeOverwrite = cloneDrawingFiles(store.files)
+  }
 
   function localCanvasFingerprint() {
     return canvasSnapshotFingerprint({
@@ -269,6 +295,9 @@ export function useFloorDrawingUpload(options: {
   })
 
   onMounted(() => {
+    watch([() => api.projectId, () => auth.storageScope.value, () => auth.sessionGeneration.value], () => {
+      state.designFilesBeforeOverwrite = null
+    }, { immediate: true })
     watch([readOnly, () => store.initialized, () => api.projectId, savedAnalysisId, () => currentFile.value?.drawingId, auth.sessionGeneration],
       ([readingOnly, ready, floorId, id]) => {
         if (!readingOnly) return
@@ -328,6 +357,9 @@ export function useFloorDrawingUpload(options: {
       state.trackingPaused = task.trackingPaused === true
       state.recognitionPreviousAnalysisId = storedMatches ? task.previousAnalysisId : undefined
       state.recognitionPreviousAnalysisPageNumber = storedMatches ? task.previousAnalysisPageNumber : undefined
+      state.designFilesBeforeOverwrite = storedMatches && Array.isArray(task.previousFiles) && task.previousFiles.length
+        ? cloneDrawingFiles(task.previousFiles)
+        : null
       const plan = store.floorPlan
       if (!storedMatches && plan?.analysisId === task.analysisId && !recognitionRunning(plan) && plan.status !== 'failed') {
         state.recognitionResult = plan
@@ -375,6 +407,11 @@ export function useFloorDrawingUpload(options: {
     const previousDrawing = store.files[0]
     const floorId = api.projectId
     const scope = auth.storageScope.value
+    if (previousDrawing && !state.designFilesBeforeOverwrite?.length && drawingBelongsToCurrentCanvas(previousDrawing)) {
+      state.designFilesBeforeOverwrite = cloneDrawingFiles(store.files)
+    }
+    const retainPreviousFile = !!previousDrawing
+      && !!state.designFilesBeforeOverwrite?.some(file => sameDrawingFile(file, previousDrawing))
     state.isUploading = true
     let drawing: ProjectFile | undefined
     try {
@@ -389,7 +426,14 @@ export function useFloorDrawingUpload(options: {
       resetRecognitionView()
       for (const name of Object.keys(state.pdfPages)) delete state.pdfPages[name]
       await persistFloorFile(file, scope, floorId, drawing.drawingId)
-      if (previousDrawing && (previousDrawing.drawingId !== drawing.drawingId || previousDrawing.name !== drawing.name)) {
+      if (previousDrawing && !retainPreviousFile
+        && (previousDrawing.drawingId !== drawing.drawingId || previousDrawing.name !== drawing.name)) {
+        await deleteFloorFile(previousDrawing.name, scope, floorId, previousDrawing.drawingId)
+      }
+      if (previousDrawing && retainPreviousFile
+        && (previousDrawing.drawingId !== drawing.drawingId || previousDrawing.name !== drawing.name)) {
+        const previousRaw = await loadFloorFile(previousDrawing.name, scope, floorId, previousDrawing.drawingId)
+        if (previousRaw) await backupFloorFile(previousRaw, scope, floorId, previousDrawing.drawingId)
         await deleteFloorFile(previousDrawing.name, scope, floorId, previousDrawing.drawingId)
       }
     } catch (error) {
@@ -493,6 +537,7 @@ export function useFloorDrawingUpload(options: {
     state.overwriteBaseline = state.overwriteZonesConfirmed ? localCanvasFingerprint() : null
     state.recognitionPreviousAnalysisId = file.analysisId
     state.recognitionPreviousAnalysisPageNumber = file.analysisPageNumber
+    captureDesignFilesBeforeOverwrite()
 
     try {
       let rawFile = fileMap.get(file.name)
@@ -543,6 +588,7 @@ export function useFloorDrawingUpload(options: {
         } : {}),
         ...(state.recognitionPreviousAnalysisId ? { previousAnalysisId: state.recognitionPreviousAnalysisId } : {}),
         ...(state.recognitionPreviousAnalysisPageNumber !== undefined ? { previousAnalysisPageNumber: state.recognitionPreviousAnalysisPageNumber } : {}),
+        ...(state.designFilesBeforeOverwrite?.length ? { previousFiles: cloneDrawingFiles(state.designFilesBeforeOverwrite) } : {}),
       }))
       await pollRecognition(result.analysisId, ticket)
     } catch (e: any) {
@@ -593,6 +639,7 @@ export function useFloorDrawingUpload(options: {
       } else {
         store.importFloorPlanToZones({ ...detail, sourceDrawingId: drawing.drawingId })
       }
+      state.designFilesBeforeOverwrite = null
       return true
     } catch (error) {
       if (isCurrent()) state.parseError = error instanceof Error ? error.message : '导入空间失败'
@@ -686,7 +733,10 @@ export function useFloorDrawingUpload(options: {
     const result = await store.replaceFloorWithRecognition(
       { ...detail, sourceDrawingId: drawing.drawingId },
       floorId,
-      { expectedCanvasRevision: guard.expectedCanvasRevision },
+      {
+        expectedCanvasRevision: guard.expectedCanvasRevision,
+        ...(state.designFilesBeforeOverwrite?.length ? { previousFiles: cloneDrawingFiles(state.designFilesBeforeOverwrite) } : {}),
+      },
     )
     if (!result.ok) {
       return { ok: false, conflict: result.conflict === true, error: result.error || '清空空间并应用识别结果失败，请稍后重试' }
@@ -701,6 +751,7 @@ export function useFloorDrawingUpload(options: {
     state.overwriteBaseline = null
     state.recognitionPreviousAnalysisId = undefined
     state.recognitionPreviousAnalysisPageNumber = undefined
+    state.designFilesBeforeOverwrite = null
     state.parseError = null
     state.recognitionResult = detail
   }

@@ -510,7 +510,8 @@ watch([
         if (snapshot.rooms?.length && task?.overwriteZones && floorId && effectiveDrawing.value?.drawingId) {
           try {
             bindDrawingAnalysisId(id)
-            const result = await store.replaceFloorWithRecognition({ ...snapshot, sourceDrawingId: effectiveDrawing.value.drawingId }, floorId)
+            const result = await store.replaceFloorWithRecognition({ ...snapshot, sourceDrawingId: effectiveDrawing.value.drawingId }, floorId,
+              { previousFiles: task.previousFiles })
             if (result.ok) {
               // 应用成功会改变图纸 appliedAnalysisId 并触发本 watch 重跑，必须无条件清理已完成任务。
               clearRecognitionTask(auth.storageScope.value, floorId)

@@ -23,6 +23,7 @@ import {
 import { uid, money } from '~/utils/helpers'
 import { createFurnitureObjects } from '~/utils/layout'
 import type { OfficeLayoutMode, OfficeLayoutSpacing } from '~/utils/officeAutoLayout'
+import { restoreBackedUpFloorFile } from '~/utils/floorFileStorage'
 import { furnitureById } from '~/utils/manualFurniture'
 import { createTemplateFurniture } from '~/utils/officeFurniture'
 import type { CustomOfficeModule, OfficeModuleInput } from '~/types/officeModule'
@@ -302,6 +303,7 @@ type ReviewGeometryEdit = {
   reviewAll?: boolean
 }
 type CanvasHistorySnapshot = Pick<CanvasHistoryState, 'objects' | 'blank' | 'floorPlan' | 'spaceTemplate' | 'cart'> & {
+  files?: ProjectFile[]
   traceDrawingId?: string
   trace?: ProjectFile['trace']
   spaceTemplateDirty?: boolean
@@ -349,10 +351,24 @@ function reviewGeometryKey(zones: ZoneObject[]) {
     zone.actualWidthMm, zone.actualDepthMm, zone.polygon, zone.x, zone.y, zone.w, zone.h]))
 }
 
+function cloneProjectFiles(files: ProjectFile[]): ProjectFile[] {
+  return files.map(file => ({ ...file, ...(file.trace ? { trace: { ...file.trace } } : {}) }))
+}
+
+/** 将图纸绑定还原为指定识别结果，避免撤销后旧画布再次被新识别结果导入覆盖。 */
+function restoreDrawingFiles(files: ProjectFile[], floorPlan: FloorPlanAnalysisResponse | null): ProjectFile[] {
+  const restored = cloneProjectFiles(files)
+  if (!floorPlan?.analysisId) return restored
+  return restored.map((file) => {
+    if (floorPlan.sourceDrawingId && file.drawingId && floorPlan.sourceDrawingId !== file.drawingId) return file
+    return { ...file, analysisId: floorPlan.analysisId, appliedAnalysisId: floorPlan.analysisId }
+  })
+}
+
 function canvasHistorySnapshot(state: CanvasHistoryState, traceDrawingId = state.files[0]?.drawingId): CanvasHistorySnapshot {
-  const { objects, blank, floorPlan, spaceTemplate, spaceTemplateDirty, cart } = state
-  const trace = state.files[0]?.trace
-  return { objects, blank, floorPlan: trace?.id === floorPlan?.analysisId ? null : floorPlan,
+  const { objects, files, blank, floorPlan, spaceTemplate, spaceTemplateDirty, cart } = state
+  const trace = files[0]?.trace
+  return { objects, files: cloneProjectFiles(files), blank, floorPlan: trace?.id === floorPlan?.analysisId ? null : floorPlan,
     spaceTemplate, spaceTemplateDirty, cart, traceDrawingId, trace }
 }
 
@@ -1368,7 +1384,7 @@ export const useOfficeStore = defineStore('office', {
 
     /** 清空当前楼层全部空间及其内容（家具、泡泡图、设施、购物车等），并一次性应用最新识别结果。 */
     async replaceFloorWithRecognition(source: FloorPlanAnalysisResponse, floorId: string,
-      options: { expectedCanvasRevision?: number } = {}): Promise<{ ok: boolean; error?: string; conflict?: boolean }> {
+      options: { expectedCanvasRevision?: number; previousFiles?: ProjectFile[] } = {}): Promise<{ ok: boolean; error?: string; conflict?: boolean }> {
       if (!canEditFloor(this.workspaceId) || this.workspaceId !== floorId) return { ok: false, error: '当前楼层不支持编辑' }
       if (this.canvasCartBusy) return { ok: false, error: '画布正在保存，请稍后重试' }
       const drawing = this.files[0]
@@ -1384,8 +1400,24 @@ export const useOfficeStore = defineStore('office', {
       const plan = { ...source, sourceDrawingId: source.sourceDrawingId || drawing.drawingId }
       const newZones = recognizedZones(plan)
       let commitError: unknown
+      let restoreFiles: ProjectFile[] = []
       const applied = await this.commitCanvasCart(() => {
         const snapshot = canvasHistorySnapshot(this)
+        const previousFiles = restoreDrawingFiles(options.previousFiles?.length ? options.previousFiles : this.files, this.floorPlan)
+        restoreFiles = previousFiles
+        const historySnapshot: CanvasHistorySnapshot = {
+          ...snapshot,
+          files: previousFiles,
+          traceDrawingId: previousFiles[0]?.drawingId,
+          trace: previousFiles[0]?.trace,
+        }
+        const currentDrawingId = drawing.drawingId
+        const nextFiles = cloneProjectFiles(this.files).map(file => {
+          const isCurrent = currentDrawingId
+            ? file.drawingId === currentDrawingId
+            : file.name === drawing.name && file.size === drawing.size
+          return isCurrent ? { ...file, analysisId: plan.analysisId, appliedAnalysisId: plan.analysisId } : file
+        })
         const existingZoneIds = new Set(snapshot.objects
           .filter((object): object is ZoneObject => object.kind === 'zone')
           .map(zone => zone.id))
@@ -1396,6 +1428,7 @@ export const useOfficeStore = defineStore('office', {
         })
         const target: CanvasHistorySnapshot = {
           ...snapshot,
+          files: nextFiles,
           objects: [...retainedObjects, ...newZones],
           blank: false,
           floorPlan: plan,
@@ -1404,7 +1437,7 @@ export const useOfficeStore = defineStore('office', {
           cart: [],
         }
         return { target, recordHistory: () => {
-          pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
+          pushHistorySnapshot(this.undoStack, { ...historySnapshot, atomicCart: true })
           this.redoStack = []
         } }
       }, {
@@ -1421,8 +1454,11 @@ export const useOfficeStore = defineStore('office', {
       }
       this.floorPlanError = null
       this.activeZoneId = null
+      const storageScope = useAuth().storageScope.value
+      await Promise.all(restoreFiles.map(file =>
+        restoreBackedUpFloorFile(file.name, storageScope, floorId, file.drawingId)))
       const nextDrawing = this.files[0]
-      if (nextDrawing && nextDrawing.analysisId === plan.analysisId) {
+      if (nextDrawing && nextDrawing.analysisId === plan.analysisId && nextDrawing.appliedAnalysisId !== plan.analysisId) {
         nextDrawing.appliedAnalysisId = plan.analysisId
         this.saveLocal()
       }
@@ -1456,9 +1492,10 @@ export const useOfficeStore = defineStore('office', {
         const revision = Math.max(this.canvasRevision, this.savedCanvasRevision, expectedCanvasRevision) + 1
         const retainRoom = !options.forceOverview && this.canvasMode === 'design' && target.objects.some(item => item.kind === 'zone'
           && item.id === this.designZoneId && !zoneLayoutProblem(item))
-        const drawing = this.files[0]
+        const baseFiles = Array.isArray(target.files) ? cloneProjectFiles(target.files) : cloneProjectFiles(this.files)
+        const drawing = baseFiles[0]
         const files = drawing && target.traceDrawingId && drawing.drawingId === target.traceDrawingId
-          ? [{ ...drawing, trace: target.trace }] : this.files.map(item => ({ ...item }))
+          ? [{ ...drawing, trace: target.trace }, ...baseFiles.slice(1)] : baseFiles
         const mode = retainRoom ? 'design' : 'overview'
         const designZoneId = retainRoom ? this.designZoneId : null
         syncDrawingAnalysisId(files, target.floorPlan || tracePlanForFile(files[0]), target.objects.filter(item => item.kind === 'zone'))
@@ -2332,6 +2369,7 @@ export const useOfficeStore = defineStore('office', {
     applyCanvasHistory(state: CanvasHistorySnapshot) {
       this.pendingAutoConfirmAll = false
       this.pendingAutoConfirmZoneIds = []
+      if (Array.isArray(state.files)) this.files = cloneProjectFiles(state.files)
       const drawing = this.files[0]
       if (drawing && state.traceDrawingId && drawing.drawingId === state.traceDrawingId) drawing.trace = state.trace
       this.objects = state.objects

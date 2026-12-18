@@ -47,6 +47,7 @@ try {
       { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-B', name: '2F', sortOrder: 2 },
       { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-C', name: '3F', sortOrder: 3 },
       { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-D', name: '4F', sortOrder: 4 },
+      { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-E', name: '5F', sortOrder: 5 },
     ],
   }
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=', 'base64')
@@ -55,6 +56,7 @@ try {
   const cartLines = new Map()
   const analyses = new Map()
   const analyzeRequests = []
+  const recognitionGets = []
   let analysisSequence = 0
   let failCartTransaction = false
   let cartTransactions = 0
@@ -111,9 +113,17 @@ try {
       analyzeRequests.push({ analysisId, sourceName, floorId })
       return respond({ analysisId })
     }
+    if (path === '/api/v1/floor-plan/OLD-E') {
+      return respond({
+        analysisId: 'OLD-E', projectId: 'OFLR-E', sourceName: 'old-e.png', status: 'awaiting_confirm',
+        inputMode: 'image', previewUrl: previewFor('OLD-E'), unitResolution: { canonicalUnit: 'mm', confirmed: true },
+        rooms: [{ roomId: 'OLD-E-ROOM', label: '旧E会议室', roomType: 'MEETING_ROOM', polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]], geometrySource: 'ai_vision' }],
+      })
+    }
     const recognitionMatch = path.match(/^\/api\/v1\/floor-plan\/(OVERWRITE-\d+)$/)
     if (recognitionMatch) {
       const analysisId = recognitionMatch[1]
+      if (request.method() === 'GET') recognitionGets.push(analysisId)
       const entry = analyses.get(analysisId)
       if (!entry) return route.fulfill({ status: 404, json: { code: 404, message: '任务不存在', data: null } })
       return respond({
@@ -150,6 +160,17 @@ try {
       })(),
     }
   })
+  const indexedFloorFileNames = () => page.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('rsdp-office-files')
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const db = request.result
+      if (!db.objectStoreNames.contains('floorFiles')) { db.close(); resolve([]); return }
+      const all = db.transaction('floorFiles', 'readonly').objectStore('floorFiles').getAll()
+      all.onsuccess = () => { db.close(); resolve(all.result.map(record => record.name)) }
+      all.onerror = () => { db.close(); reject(all.error) }
+    }
+  }))
 
   // 阶段 A：已有空间、家具、泡泡图、设施、购物车与楼层级备注。
   await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
@@ -240,11 +261,36 @@ try {
   const undoneState = await storeState()
   assert.deepEqual(undoneState.furniture, ['OLD-FURNITURE'], '撤销恢复覆盖前家具')
   assert.deepEqual(undoneState.cart, ['CART-OLD'], '撤销恢复覆盖前购物车')
+  assert.equal(undoneState.floorPlanAnalysisId, 'OLD-ANALYSIS', '撤销恢复旧识别记录')
+  assert.equal(undoneState.files[0]?.analysisId, 'OLD-ANALYSIS', '撤销恢复旧图纸识别绑定')
+  assert.equal(undoneState.files[0]?.appliedAnalysisId, 'OLD-ANALYSIS', '撤销恢复旧图纸已应用绑定')
+  assert.equal(canvasRecords.get('OFFICE-PROJECT-001')?.files?.[0]?.analysisId, 'OLD-ANALYSIS', '撤销同步远端旧识别绑定')
+  assert.equal(canvasRecords.get('OFFICE-PROJECT-001')?.files?.[0]?.appliedAnalysisId, 'OLD-ANALYSIS', '撤销同步远端旧已应用绑定')
   await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').redo())
   await waitUntil(async () => {
     const state = await storeState()
     return state.zones.length === 2 && state.zones.every(zone => zone.sourceAnalysisId === firstAnalysisId)
   }, '重做未恢复覆盖后的空间')
+  const redoneState = await storeState()
+  assert.equal(redoneState.files[0]?.analysisId, firstAnalysisId, '重做恢复新识别绑定')
+  assert.equal(redoneState.files[0]?.appliedAnalysisId, firstAnalysisId, '重做恢复新已应用绑定')
+  assert.equal(redoneState.floorPlanAnalysisId, firstAnalysisId, '重做恢复新识别记录')
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
+  await waitUntil(async () => {
+    const state = await storeState()
+    return state.zones.some(zone => zone.name === '旧会议室') && state.files[0]?.analysisId === 'OLD-ANALYSIS'
+  }, '再次撤销未恢复旧设计')
+  const recognitionGetsBeforeReenter = recognitionGets.length
+  await page.goto(baseUrl + '/canvas?floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  await page.locator('.space-review').waitFor()
+  await page.waitForTimeout(500)
+  const reenteredState = await storeState()
+  assert.deepEqual(reenteredState.zones.map(zone => zone.name), ['旧会议室'], '撤销后重新进入画布不得再次导入新识别结果')
+  assert.deepEqual(reenteredState.furniture, ['OLD-FURNITURE'], '重新进入画布保留旧家具')
+  assert.deepEqual(reenteredState.cart, ['CART-OLD'], '重新进入画布保留旧选品')
+  assert.equal(reenteredState.floorPlanAnalysisId, 'OLD-ANALYSIS')
+  assert.equal(reenteredState.files[0]?.analysisId, 'OLD-ANALYSIS')
+  assert.equal(recognitionGets.length, recognitionGetsBeforeReenter, '撤销后重新进入画布不得重新请求新识别结果')
 
   // 阶段 B：识别完成后才确认的覆盖，刷新保留弹窗与旧识别绑定，取消恢复原绑定。
   await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFLR-B', { waitUntil: 'networkidle' })
@@ -473,8 +519,89 @@ try {
   }, '阶段后再次确认未应用覆盖识别结果')
   assert.equal(cartTransactions, transactionsBeforeDConfirm + 1, '阶段后再次确认只提交一次覆盖事务')
   assert.equal(cartTransactionExpected.at(-1), colleagueDRecord.revision, '阶段后再次确认使用最新远端修订号')
+
+  // 阶段 F：上传替换旧图纸后覆盖识别，撤销同时恢复旧图纸原图、识别绑定与旧设计，重新进入画布不再导入新结果。
+  await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFLR-E', { waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  await waitUntil(async () => (await storeState()).workspaceId === 'OFLR-E', '未切换到楼层 E')
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'old-e.png', mimeType: 'image/png', buffer: png })
+  await page.getByTestId('floor-drawing-upload-entry').getByText('old-e.png', { exact: true }).waitFor()
+  const oldEDrawingId = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const drawingId = store.files[0].drawingId
+    store.$patch({ files: [{ ...store.files[0], analysisId: 'OLD-E', appliedAnalysisId: 'OLD-E', analysisPageNumber: 1 }] })
+    store.importFloorPlanToZones({
+      analysisId: 'OLD-E', projectId: 'OFLR-E', sourceName: 'old-e.png', sourceDrawingId: drawingId,
+      status: 'awaiting_confirm', inputMode: 'image', unitResolution: { canonicalUnit: 'mm', confirmed: true },
+      rooms: [{
+        roomId: 'OLD-E-ROOM', label: '旧E会议室', roomType: 'MEETING_ROOM',
+        polygon: [[0, 0], [6000, 0], [6000, 4000], [0, 4000]], geometrySource: 'ai_vision',
+      }],
+    })
+    const zone = store.zones[0]
+    store.objects.push({ id: 'OLD-E-FURNITURE', kind: 'furniture', zoneId: zone.id, x: 0, y: 0, w: 1200, h: 600, rotation: 0, productId: 'PRODUCT-1', label: '旧E家具' })
+    store.objects.push({ id: 'FLOOR-NOTE-E', kind: 'note', x: 100, y: 100, text: '楼层E备注' })
+    store.cart.push({ id: 'CART-E-OLD', productId: 'PRODUCT-1', zoneId: zone.id, zoneName: zone.name, qty: 1 })
+    store.canvasRevision += 1
+    store.schedulePersist()
+    return drawingId
+  })
+  cartLines.set('OFLR-E', [{ lineId: 'CART-E-OLD', productId: 'PRODUCT-1', zoneId: 'OLD-E-ROOM', zoneName: '旧E会议室', qty: 1 }])
+  await page.waitForTimeout(1000)
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'new-e.png', mimeType: 'image/png', buffer: png })
+  await page.getByTestId('floor-drawing-upload-entry').getByText('new-e.png', { exact: true }).waitFor()
+  await page.waitForTimeout(1000)
+  assert.ok(!(await indexedFloorFileNames()).includes('old-e.png'), '替换上传后旧图纸从当前楼层文件表移除')
+  await page.getByTestId('overview-recognize-drawing').click()
+  await overwriteDialog.waitFor()
+  const eAnalyze = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/floor-plan/analyze')
+  await overwriteDialog.getByTestId('overwrite-zones-confirm').click()
+  await overwriteDialog.waitFor({ state: 'hidden' })
+  await eAnalyze
+  const eAnalysisId = analyzeRequests.at(-1).analysisId
+  analyses.get(eAnalysisId).complete = true
+  await waitUntil(async () => {
+    const state = await storeState()
+    return state.zones.length === 2 && state.zones.every(zone => zone.sourceAnalysisId === eAnalysisId) && state.task === null
+  }, '楼层 E 覆盖识别未应用')
+  const appliedE = await storeState()
+  assert.equal(appliedE.files[0]?.name, 'new-e.png')
+  assert.equal(appliedE.files[0]?.appliedAnalysisId, eAnalysisId)
+  assert.deepEqual(appliedE.furniture, [])
+  await page.evaluate(async () => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    await store.undo()
+  })
+  await waitUntil(async () => {
+    const state = await storeState()
+    return state.zones.some(zone => zone.name === '旧E会议室') && state.files[0]?.name === 'old-e.png'
+  }, '楼层 E 撤销未恢复旧图纸与空间')
+  const undoneE = await storeState()
+  assert.equal(undoneE.files[0]?.drawingId, oldEDrawingId, '撤销恢复旧图纸身份')
+  assert.equal(undoneE.files[0]?.analysisId, 'OLD-E', '撤销恢复旧图纸识别绑定')
+  assert.equal(undoneE.files[0]?.appliedAnalysisId, 'OLD-E', '撤销恢复旧图纸已应用绑定')
+  assert.equal(undoneE.floorPlanAnalysisId, 'OLD-E')
+  assert.deepEqual(undoneE.furniture, ['OLD-E-FURNITURE'])
+  assert.deepEqual(undoneE.cart, ['CART-E-OLD'])
+  assert.deepEqual(undoneE.notes, ['FLOOR-NOTE-E'])
+  const remoteE = canvasRecords.get('OFLR-E')
+  assert.equal(remoteE?.files?.[0]?.name, 'old-e.png')
+  assert.equal(remoteE?.files?.[0]?.analysisId, 'OLD-E')
+  assert.equal(remoteE?.files?.[0]?.appliedAnalysisId, 'OLD-E')
+  assert.ok((await indexedFloorFileNames()).includes('old-e.png'), '撤销后旧图纸原图仍可从本地读取')
+  const recognitionGetsBeforeE = recognitionGets.length
+  await page.goto(baseUrl + '/canvas?floorId=OFLR-E', { waitUntil: 'networkidle' })
+  await page.locator('.space-review').waitFor()
+  await page.waitForTimeout(500)
+  const reenteredE = await storeState()
+  assert.deepEqual(reenteredE.zones.map(zone => zone.name), ['旧E会议室'], '撤销后重新进入画布不得再次导入新识别结果')
+  assert.deepEqual(reenteredE.furniture, ['OLD-E-FURNITURE'], '重新进入画布保留旧家具')
+  assert.deepEqual(reenteredE.cart, ['CART-E-OLD'], '重新进入画布保留旧选品')
+  assert.equal(reenteredE.floorPlanAnalysisId, 'OLD-E')
+  assert.equal(reenteredE.files[0]?.analysisId, 'OLD-E')
+  assert.equal(recognitionGets.length, recognitionGetsBeforeE, '撤销后重新进入画布不得重新请求新识别结果')
   assert.deepEqual(errors, [])
-  console.log('覆盖识别边界回归通过：锁定拒绝；保存失败保留旧设计与任务；刷新自动重试并保留楼层级对象与撤销快照；完成后确认刷新恢复、取消还原绑定；旧分析绑定下画布页仅显示识别状态并在完成后应用；同事保存新房间后刷新不自动覆盖并须重新确认；阶段后确认期间远端变化首次点击只提示冲突。API 全部模拟。')
+  console.log('覆盖识别边界回归通过：锁定拒绝；保存失败保留旧设计与任务；刷新自动重试并保留楼层级对象与撤销快照（含图纸识别绑定）；完成后确认刷新恢复、取消还原绑定；旧分析绑定下画布页仅显示识别状态并在完成后应用；同事保存新房间后刷新不自动覆盖并须重新确认；阶段后确认期间远端变化首次点击只提示冲突；替换旧图纸后覆盖撤销恢复旧原图、识别绑定与旧设计，重新进入画布不再重复导入新结果。API 全部模拟。')
 } finally {
   await browser?.close()
   if (app.exitCode === null) {
