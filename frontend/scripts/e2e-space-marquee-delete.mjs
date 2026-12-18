@@ -4,6 +4,7 @@ import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
+import { createReviewConfirmMock } from './helpers/review-confirm-mock.mjs'
 
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const reservation = createServer()
@@ -38,9 +39,15 @@ try {
     objects: [zone('MARQUEE-A', '框选空间 A', 0), zone('MARQUEE-B', '框选空间 B', 6000), zone('MARQUEE-C', '框选空间 C', 12000)],
   }
   let failure
+  const reviewMock = createReviewConfirmMock()
   await context.route('**/api/v1/**', route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
+    const review = reviewMock.handle(request)
+    if (review) {
+      if (!review.__status) savedCanvas.revision = review.canvasRevision
+      return route.fulfill({ json: { code: review.__status || 200, data: review, message: review.message } })
+    }
     if (path === '/api/v1/office/projects' && request.method() === 'GET') {
       return route.fulfill({ json: { code: 200, data: [{
         projectId: 'OFFICE-PROJECT-001', name: '空间框选批量删除测试',

@@ -63,3 +63,7 @@
 前缀或后缀加到原名之后，按完整名称的 200 字符上限校验。任一可改房间超长时保留输入和本批原名。前端复用画布版本化事务，收到服务端成功回执才更新名称、登记撤销历史并清空已提交的输入。提交失败可以直接修改原输入重试。
 
 后端在楼层写锁下根据整批最终名称验证空间树唯一性，先腾出变动的旧名称，再写入最终名称。画布与结构树一起提交，已绑定空间保留节点与房间 ID。未参与改名的树节点仍占用其原名，发生重名时整批回滚。画布与空间树的撤销、重做沿用同一事务。
+
+- 隔离 PostgreSQL 16 上的 `mvn -f backend/pom.xml test` 运行 1,050 项，0 失败、0 错误、0 跳过。空间结构专项覆盖批量借用旧名、名称互换、撤销、真实重名及超长整批回滚，以及恰好 200 字符时保存。
+- `pnpm build`、`test:space-batch-rename`、`test:space-marquee`、`e2e:space-batch-rename`、`e2e:space-marquee`、`e2e:canvas-zone-fill`、`e2e:batch-delete`、`e2e:space-structure`、`e2e:room-context-actions` 和 `e2e:workflows` 通过。浏览器回归使用模拟 API，真实账号与人工业务验收未执行。
+- 补跑 `e2e:layout-regions` 未通过。等待地插改名标注时超时，`main@0ee9548f` 在同一断言复现。再次运行通过该断言，在后续灭火器标注断言失败。
