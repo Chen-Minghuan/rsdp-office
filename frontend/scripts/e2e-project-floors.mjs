@@ -308,10 +308,10 @@ try {
   const headName = appSidebar.locator('.sidebar-head strong')
   assert.equal((await headName.textContent()).trim(), '总部办公大楼', '侧栏头部显示当前项目名')
   assert.equal(await appSidebar.locator('.sidebar-head').getByRole('link', { name: '返回项目列表', exact: true }).count(), 1, '侧栏头部提供返回项目列表入口')
-  const drawingBack = page.getByTestId('project-bench-page').locator('.project-bench-back')
-  const drawingHeading = page.getByTestId('drawing-workbench-floor')
-  const [drawingBackBox, drawingHeadingBox] = await Promise.all([drawingBack.boundingBox(), drawingHeading.boundingBox()])
-  assert.ok(drawingBackBox && drawingHeadingBox && drawingBackBox.y + drawingBackBox.height <= drawingHeadingBox.y - 5, '图纸页返回按钮应上移并与楼层标题保持间距')
+  const overviewBack = page.getByTestId('project-bench-page').locator('.project-bench-back')
+  const overviewContent = page.getByTestId('project-bench-overview')
+  const [overviewBackBox, overviewContentBox] = await Promise.all([overviewBack.boundingBox(), overviewContent.boundingBox()])
+  assert.ok(overviewBackBox && overviewContentBox && overviewBackBox.y + overviewBackBox.height <= overviewContentBox.y - 5, '总览返回按钮应上移并与总览内容保持间距')
   const splitHandle = appSidebar.getByTestId('sidebar-split-handle')
   assert.equal(await splitHandle.count(), 1, '两个区块之间提供拖拽分隔条')
   const [initialTreeBox, initialReqBox] = await Promise.all([treeSection.boundingBox(), requirementsSection.boundingBox()])
@@ -379,7 +379,7 @@ try {
   await checklistItems.first().waitFor()
   assert.equal(summaryRequests.length, 0, '进入页面不自动请求需求总结')
   assert.equal(await checklistItems.count(), 1, '已保存备注按行展示为需求要点')
-  assert.match(await checklistItems.first().innerText(), /^1、保留开放办公区，控制预算$/, '清单带编号')
+  assert.match(await checklistItems.first().innerText(), /^1\. 保留开放办公区，控制预算$/, '清单带编号')
   assert.equal(await requirementsSection.getByRole('checkbox').count(), 0, '清单不再提供勾选按钮')
   assert.equal(await checklistItems.first().locator('.box').count(), 0)
   // 需求搜索高亮与循环定位
@@ -389,7 +389,7 @@ try {
   assert.equal(await checklistItems.count(), 1, '搜索时保留全部需求条目')
   assert.equal(await requirementsSection.locator('mark.req-highlight').count(), 1, '命中关键词高亮显示')
   assert.equal(await checklistItems.nth(0).evaluate(el => el.classList.contains('current-match')), true, '自动定位到命中的需求')
-  assert.match(await checklistItems.nth(0).innerText(), /^1、保留开放办公区，控制预算$/, '高亮不改变原编号文本')
+  assert.match(await checklistItems.nth(0).innerText(), /^1\. 保留开放办公区，控制预算$/, '高亮不改变原编号文本')
   await reqSearch.fill('不存在的需求')
   assert.equal(await checklistItems.count(), 1, '无匹配时仍保留全部条目')
   await requirementsSection.getByTestId('requirement-search-empty').waitFor()
@@ -412,7 +412,7 @@ try {
   await editDialog.waitFor({ state: 'hidden' })
   await checklistItems.first().waitFor()
   assert.equal(await checklistItems.count(), 1)
-  assert.match(await checklistItems.first().innerText(), /^1、新增20个工位，保留会议室$/, '保存备注后直接显示新内容')
+  assert.match(await checklistItems.first().innerText(), /^1\. 新增20个工位，保留会议室$/, '保存备注后直接显示新内容')
   assert.equal(summaryRequests.length, 0, '修改备注不调用百炼生成要点')
 
   // 项目需求录入弹窗：多个文件保存时一并落库
@@ -429,7 +429,7 @@ try {
   assert.equal(requirementAttachments.length, 2, '保存弹窗时上传全部暂存文件')
   await checklistItems.first().waitFor()
   assert.equal(await checklistItems.count(), 1)
-  assert.match(await checklistItems.first().innerText(), /^1、新增20个工位，保留会议室$/)
+  assert.match(await checklistItems.first().innerText(), /^1\. 新增20个工位，保留会议室$/)
   assert.equal(summaryRequests.length, 0, '保存附件不改需求文本且不触发模型总结')
 
   // 铅笔编辑项目设置：改名（项目与楼层）

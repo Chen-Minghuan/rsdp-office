@@ -69,6 +69,7 @@
     "e2e:templates": "node scripts/e2e-space-template.mjs",
     "e2e:module-recommendations": "node scripts/e2e-module-recommendations.mjs",
     "e2e:canvas-entry-guard": "node scripts/e2e-canvas-entry-guard.mjs",
+    "e2e:overwrite-recognition": "node scripts/e2e-overwrite-recognition.mjs",
     "test:layout-planning": "node scripts/test-layout-planning.mjs",
     "test:layout-channels": "node scripts/test-layout-channels.mjs",
     "test:space-boolean": "node scripts/test-space-boolean.mjs",

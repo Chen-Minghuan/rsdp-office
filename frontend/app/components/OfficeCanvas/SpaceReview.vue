@@ -2439,7 +2439,7 @@ onBeforeUnmount(() => {
           <div v-if="!imageReady && !sketching && !usingLocalUnderlay && (store.floorPlan || !zones.length)" class="missing-source-note">
             <template v-if="!store.floorPlan">
               <strong>空白手动画布</strong>
-              <p>无需图纸：点击「画新空间」逐点描出房间轮廓，单位为毫米；也可以返回项目总览上传图纸识别。</p>
+              <p>无需图纸：点击「新建房间」逐点描出房间轮廓，单位为毫米；也可以返回项目总览上传图纸识别。</p>
               <button v-if="!readOnly" type="button" data-testid="sketch-start-overlay" @click="startSketch">开始画空间</button>
               <NuxtLink :to="projectOverviewRoute(workspace.currentFloorId)">返回项目总览 →</NuxtLink>
             </template>

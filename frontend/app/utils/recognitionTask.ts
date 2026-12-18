@@ -9,6 +9,8 @@ export interface StoredRecognitionTask {
   trackingPaused?: boolean
   autoApply?: boolean
   overwriteZones?: boolean
+  previousAnalysisId?: string
+  previousAnalysisPageNumber?: number
 }
 
 export function recognitionTaskStorageKey(storageScope: string, floorId: string) {

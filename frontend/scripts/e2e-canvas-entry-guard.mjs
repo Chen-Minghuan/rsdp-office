@@ -143,6 +143,7 @@ try {
 
   // 带底图的画布仍可正常画区。
   await page.getByRole('button', { name: '新建房间', exact: true }).click()
+  await page.getByTestId('sketch-shape-rect').click()
   const boardBox = await page.locator('.space-review svg[aria-label="空间核对画布"]').first().boundingBox()
   await page.mouse.move(boardBox.x + boardBox.width * 0.15, boardBox.y + boardBox.height * 0.2)
   await page.mouse.down()

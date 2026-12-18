@@ -1,6 +1,6 @@
 import type { ProjectFile } from '~/types/office'
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
-import { drawingFileDescriptor, drawingFileKind } from '~/utils/drawingUpload'
+import { drawingFileDescriptor, drawingFileKind, isRecognizableDrawing } from '~/utils/drawingUpload'
 import { deleteFloorFile, loadFloorFile, persistFloorFile } from '~/utils/floorFileStorage'
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
@@ -43,6 +43,7 @@ export function useFloorDrawingUpload(options: {
     zoneOverwriteTargetDrawingId: null as string | null,
     overwriteZonesConfirmed: false,
     recognitionPreviousAnalysisId: undefined as string | undefined,
+    recognitionPreviousAnalysisPageNumber: undefined as number | undefined,
   })
 
   const fileMap = new Map<string, File>()
@@ -103,6 +104,7 @@ export function useFloorDrawingUpload(options: {
     state.overwriteZonesConfirmed = false
     resetZoneOverwriteDialog()
     state.recognitionPreviousAnalysisId = undefined
+    state.recognitionPreviousAnalysisPageNumber = undefined
   }
 
   const currentFile = computed(() => store.files[0] ?? null)
@@ -114,6 +116,8 @@ export function useFloorDrawingUpload(options: {
   const canResumeTracking = computed(() => !state.isParsing && hasPendingTask.value
     && (state.trackingPaused || !!state.parseError))
   const busy = computed(() => state.isParsing || state.isUploading || state.isApplying)
+  const recognizeDisabled = computed(() => busy.value || hasPendingTask.value || auth.sessionChangePending.value
+    || !currentFile.value || !isRecognizableDrawing(currentFile.value.name))
 
   const totalRecognizedRooms = computed(() => {
     if (!state.recognitionResult || hasRunningResult.value || state.recognitionResult.status === 'failed') return 0
@@ -156,17 +160,19 @@ export function useFloorDrawingUpload(options: {
         recognitionPoll = setTimeout(() => pollRecognition(id, ticket), 1000)
       } else {
         state.isParsing = false
-        if (!readingOnly) {
-          activityVersion.value++
-          clearRecognitionTask(auth.storageScope.value, floorId)
-        }
+        if (!readingOnly) activityVersion.value++
+        let keepTask = false
         if (options.autoApplyRecognition && autoApplyAnalysisId === id && !readingOnly) {
           if (store.zones.length) {
             if (!detail.rooms?.length) {
               state.parseError = '当前图纸未识别出可用空间，请重新识别'
             } else if (state.overwriteZonesConfirmed) {
+              // 覆盖任务保留到真实应用成功；保存失败或刷新后可继续应用同一结果。
+              keepTask = true
               void applyOverwriteRecognition(id, detail, drawing, ticket, floorId, generation)
             } else {
+              // 识别完成但未事先确认覆盖：等待用户确认，取消时丢弃结果并恢复原识别绑定。
+              keepTask = true
               state.zoneOverwriteError = null
               state.zoneOverwritePhase = 'after'
               state.zoneOverwriteTargetDrawingId = drawing.drawingId || null
@@ -178,6 +184,7 @@ export function useFloorDrawingUpload(options: {
             void applyRecognitionToCanvas()
           }
         }
+        if (!readingOnly && !keepTask) clearRecognitionTask(auth.storageScope.value, floorId)
       }
     } catch (error) {
       if (!isCurrent()) return
@@ -269,7 +276,7 @@ export function useFloorDrawingUpload(options: {
       if (!task) return
       if (storedMatches && (!drawing.drawingId || drawing.analysisId !== task.analysisId)) {
         const bound = { ...drawing, drawingId: drawing.drawingId || createUuid(), analysisId: task.analysisId, analysisPageNumber: task.pageNumber }
-        store.$patch({ files: [bound] })
+        store.$patch({ files: [bound], canvasRevision: store.canvasRevision + 1 })
         store.schedulePersist()
         task.drawingId = bound.drawingId
       }
@@ -280,6 +287,8 @@ export function useFloorDrawingUpload(options: {
       state.overwriteZonesConfirmed = storedMatches && task.overwriteZones === true
       state.recognitionSource = task.source
       state.trackingPaused = task.trackingPaused === true
+      state.recognitionPreviousAnalysisId = storedMatches ? task.previousAnalysisId : undefined
+      state.recognitionPreviousAnalysisPageNumber = storedMatches ? task.previousAnalysisPageNumber : undefined
       const plan = store.floorPlan
       if (!storedMatches && plan?.analysisId === task.analysisId && !recognitionRunning(plan) && plan.status !== 'failed') {
         state.recognitionResult = plan
@@ -393,6 +402,10 @@ export function useFloorDrawingUpload(options: {
       state.parseError = '请先选择项目和楼层，再识别图纸'
       return
     }
+    if (store.zones.some(zone => zone.locked)) {
+      state.parseError = '存在已锁定空间，请先解锁后再清空并识别'
+      return
+    }
     if (store.zones.length) {
       state.parseError = null
       state.zoneOverwriteError = null
@@ -421,6 +434,10 @@ export function useFloorDrawingUpload(options: {
       state.parseError = '请先选择项目和楼层，再识别图纸'
       return
     }
+    if (recognizeOptions.overwriteZones && store.zones.some(zone => zone.locked)) {
+      state.parseError = '存在已锁定空间，请先解锁后再清空并识别'
+      return
+    }
     forgetRecognitionTask()
     const ticket = recognitionSequence
     const isCurrent = () => !disposed && options.canEdit.value && ticket === recognitionSequence
@@ -435,6 +452,7 @@ export function useFloorDrawingUpload(options: {
     resetZoneOverwriteDialog()
     state.overwriteZonesConfirmed = recognizeOptions.overwriteZones === true && store.zones.length > 0
     state.recognitionPreviousAnalysisId = file.analysisId
+    state.recognitionPreviousAnalysisPageNumber = file.analysisPageNumber
 
     try {
       let rawFile = fileMap.get(file.name)
@@ -468,14 +486,20 @@ export function useFloorDrawingUpload(options: {
       state.recognitionSource = isCad ? 'cad' : 'vision'
       state.analysisId = result.analysisId
       autoApplyAnalysisId = options.autoApplyRecognition ? result.analysisId : null
-      store.$patch({ files: store.files.map(drawing => drawing === file || drawing.drawingId && drawing.drawingId === file.drawingId
-        ? { ...drawing, analysisId: result.analysisId, analysisPageNumber: pageNumber } : drawing) })
+      // 识别开始即绑定新分析标识并推进本地修订，避免刷新后被旧远端画布覆盖或忽略进行中的任务。
+      store.$patch({
+        files: store.files.map(drawing => drawing === file || drawing.drawingId && drawing.drawingId === file.drawingId
+          ? { ...drawing, analysisId: result.analysisId, analysisPageNumber: pageNumber } : drawing),
+        canvasRevision: store.canvasRevision + 1,
+      })
       store.schedulePersist()
       sessionStorage.setItem(taskStorageKey(), JSON.stringify({
         analysisId: result.analysisId, name: file.name, size: file.size,
         drawingId: file.drawingId, projectId: floorId, pageNumber, source: state.recognitionSource,
         autoApply: options.autoApplyRecognition,
         ...(state.overwriteZonesConfirmed ? { overwriteZones: true } : {}),
+        ...(state.recognitionPreviousAnalysisId ? { previousAnalysisId: state.recognitionPreviousAnalysisId } : {}),
+        ...(state.recognitionPreviousAnalysisPageNumber !== undefined ? { previousAnalysisPageNumber: state.recognitionPreviousAnalysisPageNumber } : {}),
       }))
       await pollRecognition(result.analysisId, ticket)
     } catch (e: any) {
@@ -535,6 +559,32 @@ export function useFloorDrawingUpload(options: {
     }
   }
 
+  /** 校验识别结果归属后清空当前楼层并应用；失败抛出可直接展示的原因。 */
+  async function commitRecognitionOverwrite(
+    id: string,
+    detail: FloorPlanAnalysisResponse,
+    drawing: ProjectFile,
+    floorId: string,
+  ) {
+    if (store.files[0] !== drawing) throw new Error('当前图纸已变更，请重新识别')
+    if (detail.analysisId !== id) throw new Error('识别结果与当前图纸任务不一致，请重新识别')
+    if (detail.projectId && detail.projectId !== floorId) throw new Error('识别结果不属于当前楼层')
+    if (recognitionRunning(detail) || detail.status === 'failed') throw new Error('空间识别尚未完成，请稍后再应用')
+    if (!detail.rooms?.length) throw new Error('当前图纸未识别出可用空间，请重新识别')
+    const result = await store.replaceFloorWithRecognition({ ...detail, sourceDrawingId: drawing.drawingId }, floorId)
+    if (!result.ok) throw new Error(result.error || '清空空间并应用识别结果失败，请稍后重试')
+  }
+
+  function finishOverwriteRecognition(detail: FloorPlanAnalysisResponse, floorId: string) {
+    clearRecognitionTask(auth.storageScope.value, floorId)
+    autoApplyAnalysisId = null
+    state.overwriteZonesConfirmed = false
+    state.recognitionPreviousAnalysisId = undefined
+    state.recognitionPreviousAnalysisPageNumber = undefined
+    state.parseError = null
+    state.recognitionResult = detail
+  }
+
   /** 识别完成且已确认覆盖时，清空当前楼层空间与内容并应用最新识别结果。 */
   async function applyOverwriteRecognition(
     id: string,
@@ -551,18 +601,9 @@ export function useFloorDrawingUpload(options: {
     state.isApplying = true
     try {
       if (!sameContext() || !drawing) return false
-      if (store.files[0] !== drawing) throw new Error('当前图纸已变更，请重新识别')
-      if (detail.analysisId !== id) throw new Error('识别结果与当前图纸任务不一致，请重新识别')
-      if (detail.projectId && detail.projectId !== floorId) throw new Error('识别结果不属于当前楼层')
-      if (recognitionRunning(detail) || detail.status === 'failed') throw new Error('空间识别尚未完成，请稍后再应用')
-      if (!detail.rooms?.length) throw new Error('当前图纸未识别出可用空间，请重新识别')
-      const result = await store.replaceFloorWithRecognition({ ...detail, sourceDrawingId: drawing.drawingId }, floorId)
+      await commitRecognitionOverwrite(id, detail, drawing, floorId)
       if (!sameContext()) return false
-      if (!result.ok) throw new Error(result.error || '清空空间并应用识别结果失败，请稍后重试')
-      autoApplyAnalysisId = null
-      state.overwriteZonesConfirmed = false
-      state.parseError = null
-      state.recognitionResult = detail
+      finishOverwriteRecognition(detail, floorId)
       return true
     } catch (error) {
       if (sameContext()) {
@@ -582,6 +623,10 @@ export function useFloorDrawingUpload(options: {
       const targetId = state.zoneOverwriteTargetDrawingId
       if (!file || (targetId && file.drawingId !== targetId)) {
         state.zoneOverwriteError = '图纸已变更，请关闭弹窗后重新识别'
+        return
+      }
+      if (store.zones.some(zone => zone.locked)) {
+        state.zoneOverwriteError = '存在已锁定空间，请先解锁后再清空并识别'
         return
       }
       if (busy.value || hasPendingTask.value) {
@@ -611,18 +656,10 @@ export function useFloorDrawingUpload(options: {
     try {
       const detail = await floorPlanApi.getFloorPlan(id)
       if (!isCurrent()) return
-      if (detail.analysisId !== id) throw new Error('识别结果与当前图纸任务不一致，请重新识别')
-      if (detail.projectId && detail.projectId !== floorId) throw new Error('识别结果不属于当前楼层')
-      if (recognitionRunning(detail) || detail.status === 'failed') throw new Error('空间识别尚未完成，请稍后再应用')
-      if (!detail.rooms?.length) throw new Error('当前图纸未识别出可用空间，请重新识别')
-      const result = await store.replaceFloorWithRecognition({ ...detail, sourceDrawingId: drawing.drawingId }, floorId)
+      await commitRecognitionOverwrite(id, detail, drawing, floorId)
       if (!sameContext()) return
-      if (!result.ok) throw new Error(result.error || '清空空间并应用识别结果失败，请稍后重试')
-      autoApplyAnalysisId = null
-      state.overwriteZonesConfirmed = false
+      finishOverwriteRecognition(detail, floorId)
       resetZoneOverwriteDialog()
-      state.parseError = null
-      state.recognitionResult = detail
     } catch (error) {
       if (sameContext()) {
         state.zoneOverwriteError = error instanceof Error && error.message ? error.message : '清空空间并应用识别结果失败，请稍后重试'
@@ -641,6 +678,7 @@ export function useFloorDrawingUpload(options: {
     }
     const id = state.analysisId
     const previousAnalysisId = state.recognitionPreviousAnalysisId
+    const previousPageNumber = state.recognitionPreviousAnalysisPageNumber
     const drawing = store.files[0]
     forgetRecognitionTask()
     resetRecognitionView()
@@ -648,7 +686,15 @@ export function useFloorDrawingUpload(options: {
     if (drawing && id && drawing.analysisId === id && drawing.appliedAnalysisId !== id) {
       const restoreAnalysisId = previousAnalysisId ?? drawing.appliedAnalysisId
       store.$patch({
-        files: store.files.map(item => item === drawing ? { ...item, analysisId: restoreAnalysisId } : item),
+        files: store.files.map(item => {
+          if (item !== drawing) return item
+          const next = { ...item }
+          if (restoreAnalysisId) next.analysisId = restoreAnalysisId
+          else delete next.analysisId
+          if (previousPageNumber !== undefined) next.analysisPageNumber = previousPageNumber
+          else delete next.analysisPageNumber
+          return next
+        }),
       })
       store.schedulePersist()
     }
@@ -681,6 +727,7 @@ export function useFloorDrawingUpload(options: {
     localPreviewUrl: computed(() => state.localPreviewUrl),
     currentFile,
     busy,
+    recognizeDisabled,
     hasRunningResult,
     hasPendingTask,
     canStopTracking,

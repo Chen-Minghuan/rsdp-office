@@ -5,7 +5,6 @@ import type { RoomSchemeState } from '~/types/productScheme'
 import projectReferenceCover from '~/assets/project-reference-cover.png'
 import floorPlanPlaceholder from '~/assets/floor-plan-placeholder.svg'
 import { drawingMatchesPlan } from '~/utils/drawingContext'
-import { isRecognizableDrawing } from '~/utils/drawingUpload'
 import { projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
@@ -20,7 +19,7 @@ const store = useOfficeStore()
 const router = useRouter()
 const officeApi = useOfficeApi()
 const loadedBudget = ref<ProjectBudget>()
-const { storageScope, user, sessionChangePending } = useAuth()
+const { storageScope, user } = useAuth()
 const budgetApi = useWorkspaceApi()
 const workspace = useWorkspaceStore()
 const referenceSaver = useFloorReferenceSaver()
@@ -116,8 +115,6 @@ const upload = useFloorDrawingUpload({
 })
 
 /** 上传完成后不自动识别，由上传按钮下方的「识别图纸」按钮复用同一识别流程。 */
-const recognizeDrawingDisabled = computed(() => upload.busy || upload.hasPendingTask || sessionChangePending.value
-  || !upload.currentFile || !isRecognizableDrawing(upload.currentFile.name))
 const recognizeDrawingLabel = computed(() => {
   if (upload.isParsing) return upload.activeFile === upload.currentFile?.name ? '识别中…' : '处理中…'
   return '识别图纸'
@@ -319,18 +316,10 @@ function onProposalDateSave(date: string) {
 const todayStamp = ref(new Date().toDateString())
 function refreshToday() { todayStamp.value = new Date().toDateString() }
 function refreshBudget() { pricingRevision.value++ }
-function confirmZoneOverwrite() {
-  if (upload.isApplying) return
-  void upload.confirmZoneOverwrite()
-}
-function cancelZoneOverwrite() {
-  if (upload.isApplying) return
-  upload.cancelZoneOverwrite()
-}
 function onZoneOverwriteKeydown(event: KeyboardEvent) {
   if (event.key !== 'Escape' || !upload.zoneOverwritePending || upload.isApplying) return
   event.preventDefault()
-  cancelZoneOverwrite()
+  upload.cancelZoneOverwrite()
 }
 let todayTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
@@ -1259,7 +1248,7 @@ async function confirmRoomReview(zone: ZoneObject) {
                 </template>
                 <template #result-actions>
                   <button type="button" data-testid="overview-recognize-drawing"
-                    :disabled="recognizeDrawingDisabled"
+                    :disabled="upload.recognizeDisabled"
                     :title="upload.currentFile?.mock ? '演示文件无法识别，请重新上传真实文件' : ''"
                     class="recognize-drawing-button flex w-full cursor-pointer items-center justify-center gap-2 bg-accent px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-ink disabled:cursor-not-allowed disabled:opacity-50"
                     @click="upload.currentFile && upload.requestRecognition(upload.currentFile)">
@@ -1350,7 +1339,7 @@ async function confirmRoomReview(zone: ZoneObject) {
     <Teleport to="body">
       <div v-if="upload.zoneOverwritePending" data-testid="overwrite-zones-dialog"
         class="fixed inset-0 z-[95] grid place-items-center bg-black/35 p-4"
-        role="dialog" aria-modal="true" aria-labelledby="overwrite-zones-title" @click.self="cancelZoneOverwrite">
+        role="dialog" aria-modal="true" aria-labelledby="overwrite-zones-title" @click.self="upload.cancelZoneOverwrite">
         <div class="w-full max-w-md rounded-2xl bg-white p-6 text-neutral-900 shadow-2xl">
           <div class="flex items-start justify-between gap-3">
             <div>
@@ -1359,7 +1348,7 @@ async function confirmRoomReview(zone: ZoneObject) {
             </div>
             <button type="button" aria-label="关闭" :disabled="upload.isApplying"
               class="rounded-lg p-2 text-neutral-500 hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-50"
-              @click="cancelZoneOverwrite"><AppIcon name="close" /></button>
+              @click="upload.cancelZoneOverwrite"><AppIcon name="close" /></button>
           </div>
           <p class="mt-3 rounded-xl bg-red-50 px-4 py-3 text-xs leading-5 text-red-700">
             清空后将删除当前楼层的全部空间及其中内容，包括家具、泡泡图、设施和购物车，并应用最新识别结果。
@@ -1369,10 +1358,10 @@ async function confirmRoomReview(zone: ZoneObject) {
           <div class="mt-5 flex justify-end gap-3">
             <button type="button" data-testid="overwrite-zones-cancel" :disabled="upload.isApplying"
               class="rounded-xl border border-line px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
-              @click="cancelZoneOverwrite">取消</button>
+              @click="upload.cancelZoneOverwrite">取消</button>
             <button type="button" data-testid="overwrite-zones-confirm" :disabled="upload.isApplying"
               class="rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
-              @click="confirmZoneOverwrite">{{ upload.isApplying ? '清空中…' : '清空' }}</button>
+              @click="upload.confirmZoneOverwrite">{{ upload.isApplying ? '清空中…' : '清空' }}</button>
           </div>
         </div>
       </div>
