@@ -944,6 +944,7 @@ watch(objectDragging, active => emit('dragChange', active))
 const selectedFurniture = computed(() => furniture.value.find(item => item.id === selectedId.value) || null)
 const selectedFurnitureIds = defineModel<string[]>('selectedFurnitureIds', { default: () => [] })
 const annotationLocked = defineModel<boolean>('annotationLocked', { default: false })
+const regionEditBlocked = computed(() => props.readOnly || annotationLocked.value)
 const selectedChannelIds = ref<string[]>([])
 const selectedChannelId = computed(() => selectedChannelIds.value.at(-1) ?? null)
 const channelEditorActive = ref(false)
@@ -1865,7 +1866,7 @@ function updateSelectedRegionBorderStyle(borderStyle: 'solid' | 'dashed') {
   if (selectedRegion.value) patchRegion(selectedRegion.value.regionId, { borderStyle })
 }
 function previewSelectedRegionStyle(patch: Partial<LayoutRegion>) {
-  if (props.readOnly || !selectedRegionId.value) return
+  if (regionEditBlocked.value || !selectedRegionId.value) return
   regionStylePreview.value = { regionId: selectedRegionId.value, patch: { ...regionStylePreview.value?.patch, ...patch } }
 }
 function commitSelectedRegionStyle(patch: Partial<LayoutRegion>) {
@@ -3217,7 +3218,7 @@ function furnitureProduct(o: FurnitureObject) {
     </div>
     <!-- GEOM-016 泡泡图快捷工具栏：屏幕坐标跟随轮廓，不随画布缩放。 -->
     <LayoutRegionToolbar
-      v-if="selectedRegion && regionToolbarLayout"
+      v-if="selectedRegion && regionToolbarLayout && !regionEditBlocked"
       :region-id="selectedRegion.regionId"
       :shape="selectedRegion.shape || 'polygon'"
       :color="layoutRegionColor(selectedRegion)"
@@ -3485,7 +3486,7 @@ function furnitureProduct(o: FurnitureObject) {
               pointer-events="all"
               @pointerdown="onRegionPointerDown(region, $event)"
             />
-            <template v-if="!props.readOnly && selectedRegionId === region.regionId && regionHasStandardControls(region)">
+            <template v-if="!regionEditBlocked && selectedRegionId === region.regionId && regionHasStandardControls(region)">
               <line
                 v-for="edge in regionControlEdges(region)"
                 :key="'edge-' + edge.index"
@@ -3501,7 +3502,7 @@ function furnitureProduct(o: FurnitureObject) {
                 @pointerdown.stop="onRegionEdgePointerDown(region, edge.index, $event)"
               ><title>{{ regionEdgeHint(region) }}</title></line>
             </template>
-            <template v-if="!props.readOnly && selectedRegionId === region.regionId">
+            <template v-if="!regionEditBlocked && selectedRegionId === region.regionId">
               <circle
                 v-for="(pt, index) in regionControlCanvasRing(region)"
                 :key="'vertex-' + index"
@@ -3894,6 +3895,7 @@ function furnitureProduct(o: FurnitureObject) {
         <div class="flex items-center justify-between text-xs font-semibold text-[#4f493f]">
           <span>泡泡图 · {{ designRegions.length }}</span>
           <div class="flex items-center gap-2">
+            <span v-if="annotationLocked" class="text-[9px] font-normal text-muted">标注已锁定</span>
             <span v-if="designRegions.some(region => region.enabled)" class="text-[9px] font-normal text-[#4a7a46]">已启用 {{ designRegions.filter(region => region.enabled).length }} 个</span>
             <button class="font-normal text-muted hover:text-[#4f493f]" data-testid="layout-region-panel-close" aria-label="关闭泡泡图面板" @click="selectedRegionIds = []; regionEditPreview = null"><AppIcon name="close" size="3.5" /></button>
           </div>
@@ -3904,7 +3906,7 @@ function furnitureProduct(o: FurnitureObject) {
               :value="region.name"
               data-testid="region-name-input"
               aria-label="泡泡图名称"
-              :disabled="props.readOnly"
+              :disabled="regionEditBlocked"
               class="w-full border border-line bg-white px-1 py-0.5 text-[11px] disabled:opacity-70"
               @change="patchRegion(region.regionId, { name: ($event.target as HTMLInputElement).value })"
               @pointerdown.stop
@@ -3912,12 +3914,12 @@ function furnitureProduct(o: FurnitureObject) {
             <span v-if="region.isPrimary" class="flex-none rounded bg-[#e6f0e3] px-1 py-0.5 text-[9px] text-[#4a7a46]" data-testid="region-primary-badge">主</span>
             <span v-if="regionProblems.get(region.regionId)" class="flex-none rounded bg-[#f7e4e0] px-1 py-0.5 text-[9px] text-[#a6483d]" data-testid="region-needs-repair" :title="regionProblems.get(region.regionId)">需修复</span>
           </div>
-          <div v-if="!props.readOnly" class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px]">
+          <fieldset v-if="!props.readOnly" :disabled="regionEditBlocked" class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 border-0 p-0 text-[10px] disabled:opacity-60">
             <button v-if="!region.isPrimary" class="text-[#5d7f4c] underline" data-testid="region-set-primary" :aria-label="'设为主泡泡图' + region.name" @click="setPrimaryRegion(region.regionId)">设为主泡泡图</button>
             <label class="flex items-center gap-0.5"><input :checked="region.enabled" type="checkbox" data-testid="region-toggle-enabled" aria-label="启用泡泡图" @change="patchRegion(region.regionId, { enabled: ($event.target as HTMLInputElement).checked })">启用</label>
             <label class="flex items-center gap-0.5"><input :checked="region.visible" type="checkbox" data-testid="region-toggle-visible" aria-label="显示泡泡图" @change="patchRegion(region.regionId, { visible: ($event.target as HTMLInputElement).checked })">显示</label>
             <button class="text-[#a65e4c]" data-testid="region-delete" :aria-label="'删除泡泡图' + region.name" @click="removeRegion(region.regionId)">删除</button>
-          </div>
+          </fieldset>
         </div>
       </div>
     </div>

@@ -196,6 +196,8 @@ interface OfficeState {
   schemeToken: string | null
   canvasMode: CanvasMode
   designZoneId: string | null
+  /** 当前房间的会话标注锁，不写入草稿或历史快照。 */
+  annotationLockedZoneId: string | null
   cart: CartItem[]
   activeZoneId: string | null
   undoStack: string[]
@@ -297,6 +299,25 @@ function canvasHistorySnapshot(state: CanvasHistoryState, traceDrawingId = state
     spaceTemplate, spaceTemplateDirty, cart, traceDrawingId, trace }
 }
 
+type HistoryDirection = 'undo' | 'redo'
+
+function roomAnnotationsKey(objects: OfficeObject[], zoneId: string) {
+  const zone = objects.find((object): object is ZoneObject => object.kind === 'zone' && object.id === zoneId)
+  return zone ? JSON.stringify([
+    zone.obstacles ?? [],
+    zone.layoutRegions ?? [],
+    zone.facilities ?? [],
+    zone.layoutPreferences?.channels ?? [],
+    zone.layoutPreferences?.exclusions ?? [],
+  ]) : null
+}
+
+function changesLockedAnnotations(state: OfficeState, target: CanvasHistorySnapshot) {
+  const zoneId = state.designZoneId
+  return !!zoneId && state.annotationLockedZoneId === zoneId && state.canvasMode === 'design'
+    && roomAnnotationsKey(state.objects, zoneId) !== roomAnnotationsKey(target.objects, zoneId)
+}
+
 function invalidateCanvasZoneLayout(canvas: GeometryCanvas, zoneId: string) {
   canvas.objects.forEach(object => {
     if (object.kind === 'furniture' && object.zoneId === zoneId) object.layoutConfirmed = false
@@ -349,6 +370,7 @@ function defaultState(): OfficeState {
     schemeToken: null,
     canvasMode: 'overview',
     designZoneId: null,
+    annotationLockedZoneId: null,
     cart: [],
     activeZoneId: null,
     undoStack: [],
@@ -542,7 +564,7 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     } else if (workspaceId === LEGACY_WORKSPACE_ID && !authEnabled) {
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
-    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, savedCanvasRevision, canvasCartBusy, ...rest } = parsed
+    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, savedCanvasRevision, canvasCartBusy, annotationLockedZoneId, ...rest } = parsed
     return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, furnitureClipboard: null, roomLayoutClipboard: null, pendingRoomLayoutPaste: null, channelClipboard: null, channelPlacement: null, obstacleClipboard: null, obstaclePlacement: null }
   } catch {
     return {}
@@ -563,6 +585,13 @@ export const useOfficeStore = defineStore('office', {
   getters: {
     drawingName: (state): string => state.files[0]?.name || state.floorPlan?.sourceName || '办公空间',
     canEditCurrentFloor: (state): boolean => canEditFloor(state.workspaceId),
+    annotationsLockedForZone: state => (zoneId: string) =>
+      state.annotationLockedZoneId === zoneId && state.canvasMode === 'design' && state.designZoneId === zoneId,
+    canvasHistoryAvailable: state => (direction: HistoryDirection) => {
+      const snapshot = (direction === 'undo' ? state.undoStack : state.redoStack).at(-1)
+      if (!snapshot) return false
+      return !state.annotationLockedZoneId || !changesLockedAnnotations(state, JSON.parse(snapshot) as CanvasHistorySnapshot)
+    },
     zones: (state): ZoneObject[] => state.objects.filter((o) => o.kind === 'zone') as ZoneObject[],
     activeZone: (state): ZoneObject | null => {
       const list = (state.objects.filter((o) => o.kind === 'zone') as ZoneObject[])
@@ -841,7 +870,7 @@ export const useOfficeStore = defineStore('office', {
 
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
-      const { furniturePlacement, furnitureClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, savedCanvasRevision, canvasCartBusy, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
+      const { furniturePlacement, furnitureClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, savedCanvasRevision, canvasCartBusy, annotationLockedZoneId, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
       const trace = this.files[0]?.trace
       const payload = { ...persisted, floorPlan: trace?.id === this.floorPlan?.analysisId ? null : this.floorPlan, undoStack: [] }
       try {
@@ -1267,7 +1296,7 @@ export const useOfficeStore = defineStore('office', {
       return deleted
     },
 
-    async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: () => void }) {
+    async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: () => void } | null) {
       const context = canvasSyncContext(this)
       if (this.canvasCartBusy || !canEditFloor(context.workspaceId)) return false
       if (!canWriteCanvas(this, context)) {
@@ -1282,7 +1311,9 @@ export const useOfficeStore = defineStore('office', {
       cancelScheduledPersist()
       const operation = enqueueCartMutation(() => enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), async () => {
         if (!canWriteCanvas(this, context)) return false
-        const { target, recordHistory } = prepare()
+        const prepared = prepare()
+        if (!prepared) return false
+        const { target, recordHistory } = prepared
         const revision = Math.max(this.canvasRevision, this.savedCanvasRevision) + 1
         const retainRoom = this.canvasMode === 'design' && target.objects.some(item => item.kind === 'zone'
           && item.id === this.designZoneId && !zoneLayoutProblem(item))
@@ -1999,15 +2030,17 @@ export const useOfficeStore = defineStore('office', {
       return this.changeCanvasHistory('redo')
     },
 
-    changeCanvasHistory(direction: 'undo' | 'redo') {
+    changeCanvasHistory(direction: HistoryDirection) {
       if (this.canvasCartBusy || !canEditFloor(this.workspaceId)) return
       const from = direction === 'undo' ? this.undoStack : this.redoStack
       const to = direction === 'undo' ? this.redoStack : this.undoStack
       const snapshot = from.at(-1)
       if (!snapshot) return
       const target = JSON.parse(snapshot) as CanvasHistorySnapshot
+      if (changesLockedAnnotations(this, target)) return
       if (target.atomicCart) {
         return this.commitCanvasCart(() => {
+          if (changesLockedAnnotations(this, target)) return null
           const inverse = canvasHistorySnapshot(this)
           return { target, recordHistory: () => {
             from.pop()
@@ -2435,6 +2468,7 @@ export const useOfficeStore = defineStore('office', {
 
     saveZoneObstacle(zoneId: string, obstacle: SpatialObstacle) {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.annotationsLockedForZone(zoneId)) return '已锁定标注，请先开锁'
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || obstacle.spaceId !== zoneId) return '建筑约束归属无效'
       if (zone.locked) return '已锁定，请先解锁后再修改建筑约束'
@@ -2454,7 +2488,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     removeZoneObstacle(zoneId: string, obstacleId: string) {
-      if (!canEditFloor(this.workspaceId)) return false
+      if (!canEditFloor(this.workspaceId) || this.annotationsLockedForZone(zoneId)) return false
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || !zone.obstacles?.some(item => item.obstacleId === obstacleId)) return false
       if (zone.locked) return false
@@ -2477,6 +2511,7 @@ export const useOfficeStore = defineStore('office', {
     /** GEOM-016 保存/更新单个布置区（绘制、拖动、顶点编辑提交）：完整校验（含须在空间净轮廓内）后落库。 */
     saveZoneLayoutRegion(zoneId: string, region: LayoutRegion): string | null {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.annotationsLockedForZone(zoneId)) return '已锁定标注，请先开锁'
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || region.spaceId !== zoneId) return '布置区归属无效'
       if (zone.locked) return '已锁定，请先解锁后再修改布置区'
@@ -2498,6 +2533,7 @@ export const useOfficeStore = defineStore('office', {
      */
     updateZoneLayoutRegions(zoneId: string, layoutRegions: LayoutRegion[]): string | null {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.annotationsLockedForZone(zoneId)) return '已锁定标注，请先开锁'
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone) return '空间不存在'
       if (zone.locked) return '已锁定，请先解锁后再修改布置区'
@@ -2516,6 +2552,7 @@ export const useOfficeStore = defineStore('office', {
     /** GEOM-018 保存/更新设施标注（校验通过才落库）；提示型对象，不使排版确认失效。 */
     saveZoneFacility(zoneId: string, facility: SpatialFacility): string | null {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.annotationsLockedForZone(zoneId)) return '已锁定标注，请先开锁'
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || facility.spaceId !== zoneId) return '设施标注归属无效'
       if (zone.locked) return '已锁定，请先解锁后再修改设施标注'
@@ -2529,7 +2566,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     removeZoneFacility(zoneId: string, facilityId: string): boolean {
-      if (!canEditFloor(this.workspaceId)) return false
+      if (!canEditFloor(this.workspaceId) || this.annotationsLockedForZone(zoneId)) return false
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || !zone.facilities?.some(item => item.facilityId === facilityId)) return false
       if (zone.locked) return false
@@ -3016,7 +3053,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     updateZoneChannels(zoneId: string, channels: LayoutChannel[]) {
-      if (!canEditFloor(this.workspaceId)) return false
+      if (!canEditFloor(this.workspaceId) || this.annotationsLockedForZone(zoneId)) return false
       const zone = this.zones.find(zone => zone.id === zoneId)
       if (!zone || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterZoneLayout(zoneId)) return false
       if (zone.locked) return false

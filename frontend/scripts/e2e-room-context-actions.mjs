@@ -210,7 +210,9 @@ try {
   assert.equal(pasted.objects.find(item => item.id === 'TARGET-ORIGINAL').productSelection.cartLineId, 'CART-B')
   assert.ok(pasted.issues.every(issue => issue.cartExcessQuantity === 0 && issue.missing.every(item => item.name === 'SOURCE-EMPTY')), '仅未选品家具列入待选，不产生报价错配')
 
-  // 一次撤销/重做同时恢复家具、报价与确认状态。
+  // 标注锁定时，纯家具粘贴仍可原子撤销/重做家具、报价与确认状态。
+  const annotationLock = page.getByTestId('annotation-lock-toggle')
+  await annotationLock.click()
   await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
   await page.waitForFunction(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects.length === 5)
   const undone = await storeState()
@@ -222,11 +224,14 @@ try {
   const redone = await storeState()
   assert.equal(redone.cart.length, 3)
   assert.equal(redone.objects.find(item => item.id === 'TARGET-ORIGINAL').layoutConfirmed, false)
+  assert.equal(await annotationLock.getAttribute('aria-pressed'), 'true')
+  await annotationLock.click()
 
   await page.getByTestId('exit-room').click()
   await page.getByTestId('enter-room').waitFor()
 
   // 选择模式允许整间拖动移动，但不渲染缩放热区，也不打开标签属性编辑。
+  await page.getByTestId('fit-all-spaces').click()
   const beforeSelectionDrag = await storeState()
   const beforeSourcePolygon = beforeSelectionDrag.objects.find(item => item.id === 'SOURCE').polygon
   const sourcePath = page.locator('[data-space-id="SOURCE"] > path').first()
@@ -272,6 +277,15 @@ try {
   await page.getByTestId('batch-check-TARGET').click()
   await page.getByTestId('notify-toast').filter({ hasText: '已锁定，请先解锁' }).waitFor()
   assert.equal(await page.getByTestId('batch-check-TARGET').isChecked(), false, '锁定房间无法批量勾选')
+  const batchSelectAll = page.getByTestId('batch-select-all')
+  assert.equal(await batchSelectAll.textContent(), '全选')
+  await batchSelectAll.click()
+  assert.equal(await page.getByTestId('batch-check-SOURCE').isChecked(), true)
+  assert.equal(await page.getByTestId('batch-check-TARGET').isChecked(), false)
+  assert.equal(await batchSelectAll.textContent(), '清空', '勾选全部未锁定房间后切换为清空')
+  await batchSelectAll.click()
+  assert.equal(await page.getByTestId('batch-check-SOURCE').isChecked(), false)
+  assert.equal(await batchSelectAll.textContent(), '全选')
   await page.getByTestId('batch-check-SOURCE').click()
   await page.getByTestId('batch-delete-spaces').click()
   await page.waitForFunction(() => !document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.some(zone => zone.id === 'SOURCE'))

@@ -22,7 +22,11 @@ const temporaryPanning = ref(false)
 const boardDragging = ref(false)
 const selectedId = ref<string | null>(null)
 const selectedFurnitureIds = ref<string[]>([])
-const annotationLocked = ref(false)
+const annotationLocked = computed({
+  get: () => !!store.designZoneId && store.annotationsLockedForZone(store.designZoneId),
+  set: locked => { store.annotationLockedZoneId = locked ? store.designZoneId : null },
+})
+onBeforeUnmount(() => { store.annotationLockedZoneId = null })
 const layoutPreview = ref<LayoutPreview | null>(null)
 const roomLayoutPasteActive = computed(() => !!layoutPreview.value?.roomLayoutPaste)
 const roomLayoutPasteBusy = ref(false)
@@ -437,11 +441,12 @@ watch([targetAnalysisId, () => store.initialized, () => drawing.value?.drawingId
 }, { immediate: true })
 
 watch(() => store.designZoneId, (id, oldId) => {
-  if (id === oldId || store.canvasMode !== 'design') return
+  if (id === oldId) return
+  store.annotationLockedZoneId = null
+  if (store.canvasMode !== 'design') return
   if (layoutPreview.value?.roomLayoutPaste) layoutPreview.value = null
   selectedId.value = null
   tool.value = 'select'
-  annotationLocked.value = false
   showRenderPreview.value = false
   showWhiteModel.value = false
   store.cancelFurniturePlacement()

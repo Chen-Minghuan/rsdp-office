@@ -49,6 +49,8 @@ const emit = defineEmits<{
 const rootElement = ref<HTMLElement | null>(null)
 /** 拖动对象期间历史快照与拖动中的引用不一致；按钮与 Ctrl+Z/Ctrl+Y 共用此禁用条件。 */
 const historyBlocked = computed(() => store.canvasCartBusy || !!props.objectDragging || !!props.readOnly)
+const undoDisabled = computed(() => historyBlocked.value || !store.canvasHistoryAvailable('undo'))
+const redoDisabled = computed(() => historyBlocked.value || !store.canvasHistoryAvailable('redo'))
 
 /** 撤销/恢复快捷键：与工具栏按钮同条件；对应历史为空（按钮禁用）时不响应。 */
 function onHistoryShortcut(event: KeyboardEvent) {
@@ -62,17 +64,10 @@ function onHistoryShortcut(event: KeyboardEvent) {
   if (document.querySelector('[aria-modal="true"], dialog:modal, [data-testid="white-model-preview"]')) return
   // 方案保存等忙碌态用 inert 禁用工具栏按钮，窗口级快捷键也要同样停用。
   if (rootElement.value?.closest('[inert]')) return
-  // 拖动中不响应撤销/恢复，与按钮禁用保持一致；不拦截事件本身。
-  if (historyBlocked.value) return
-  if (key === 'z') {
-    if (!store.undoStack.length) return
-    event.preventDefault()
-    emit('undo')
-  } else {
-    if (!store.redoStack.length) return
-    event.preventDefault()
-    emit('redo')
-  }
+  if (key === 'z' ? undoDisabled.value : redoDisabled.value) return
+  event.preventDefault()
+  if (key === 'z') emit('undo')
+  else emit('redo')
 }
 /** 点击工具栏外（画布等）时关闭的弹层；通道与参考图弹层有自己的交互，不在此列。 */
 const canvasDismissedPopovers = new Set<ToolbarPopover>(['constraints', 'regions', 'facilities'])
@@ -215,6 +210,7 @@ function removeChannel(id: string) {
 
 /** 锁定标注：锁定时四类标注不可新建/修改/移动，仅家具可操作；切换后关闭标注弹层并退出标注绘制。 */
 function toggleAnnotationLock() {
+  if (historyBlocked.value) return
   annotationLocked.value = !annotationLocked.value
   if (annotationLocked.value) {
     openPopover.value = null
@@ -274,8 +270,8 @@ const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
       v-model:settings-open="layersOpen" v-model:show-dimensions="showDimensions" v-model:show-outline="showOutline"
       v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity"
       :primary="{ label: '退出房间', icon: 'exitRoom', testId: 'exit-room', title: '退出房间，返回全层空间视图' }"
-      :tools="designToolStates" :pointer-tools="designPointerTools" :zoom-percent="props.zoomPercent ?? Math.round(store.zoom * 100)" :annotation-lock="{ locked: annotationLocked }"
-      :history-blocked="historyBlocked" :undo-disabled="!store.undoStack.length || historyBlocked" :redo-disabled="!store.redoStack.length || historyBlocked"
+      :tools="designToolStates" :pointer-tools="designPointerTools" :zoom-percent="props.zoomPercent ?? Math.round(store.zoom * 100)" :annotation-lock="{ locked: annotationLocked, disabled: historyBlocked }"
+      :history-blocked="historyBlocked" :undo-disabled="undoDisabled" :redo-disabled="redoDisabled"
       @primary="emit('exitRoom')" @undo="emit('undo')" @redo="emit('redo')" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')"
       @zoom-percent="emit('zoomPercent', $event)" @fit="emit('fit')" @fit-all="emit('fit')" @mirror="emit('mirror', $event)" @annotation-lock-toggle="toggleAnnotationLock"
     >
@@ -309,8 +305,8 @@ const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
         </button>
       </div>
       <div class="ml-auto flex flex-wrap items-center gap-1 text-sm">
-        <button class="flex flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] text-[rgb(100,106,115)] hover:bg-accent-tint disabled:opacity-40 disabled:hover:bg-transparent" aria-label="撤销" title="Ctrl+Z 撤销" :disabled="!store.undoStack.length || historyBlocked" @click="emit('undo')"><AppIcon name="undo" size="5" /></button>
-        <button class="flex flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] text-[rgb(100,106,115)] hover:bg-accent-tint disabled:opacity-40 disabled:hover:bg-transparent" aria-label="恢复" title="Ctrl+Y 恢复" :disabled="!store.redoStack.length || historyBlocked" @click="emit('redo')"><AppIcon name="redo" size="5" /></button>
+        <button class="flex flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] text-[rgb(100,106,115)] hover:bg-accent-tint disabled:opacity-40 disabled:hover:bg-transparent" aria-label="撤销" title="Ctrl+Z 撤销" :disabled="undoDisabled" @click="emit('undo')"><AppIcon name="undo" size="5" /></button>
+        <button class="flex flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] text-[rgb(100,106,115)] hover:bg-accent-tint disabled:opacity-40 disabled:hover:bg-transparent" aria-label="恢复" title="Ctrl+Y 恢复" :disabled="redoDisabled" @click="emit('redo')"><AppIcon name="redo" size="5" /></button>
         <OfficeCanvasZoomControl :percent="props.zoomPercent ?? Math.round(store.zoom * 100)" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')" @update:percent="emit('zoomPercent', $event)" @fit="emit('fit')" />
       </div>
     </template>

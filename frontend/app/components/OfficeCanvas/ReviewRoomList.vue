@@ -53,8 +53,9 @@ const renamingId = ref<string | null>(null)
 const renameDraft = ref('')
 const batchMode = ref(false), checkedZoneIds = ref<string[]>([])
 const displayedZones = computed(() => props.batchEnabled || showAllSpaces.value ? props.zones : props.zones.slice(0, 6))
+const selectableZones = computed(() => props.zones.filter(zone => !zone.locked))
 const checkedZoneIdSet = computed(() => new Set(checkedZoneIds.value))
-const allZonesChecked = computed(() => props.zones.length > 0 && props.zones.every(zone => checkedZoneIdSet.value.has(zone.id)))
+const allZonesChecked = computed(() => selectableZones.value.length > 0 && selectableZones.value.every(zone => checkedZoneIdSet.value.has(zone.id)))
 const canBatchDelete = computed(() => props.canBatchEdit && batchMode.value && checkedZoneIds.value.length > 0 && !props.reviewActionBlocked)
 const geometryProblems = computed(() => new Map(props.suppressWarnings ? [] : props.zones.map(zone => [zone.id, zoneGeometryProblem(zone)])))
 const overlapNamesByZone = computed(() => new Map(props.suppressWarnings ? [] : props.zones.map(zone => [zone.id, zoneOverlapNames(zone, props.zones)])))
@@ -157,11 +158,11 @@ function toggleZoneChecked(zoneId: string, event?: Event) {
     : [...checkedZoneIds.value, zoneId]
 }
 function selectAllZones() {
-  checkedZoneIds.value = allZonesChecked.value ? [] : props.zones.filter(zone => !zone.locked).map(zone => zone.id)
+  checkedZoneIds.value = allZonesChecked.value ? [] : selectableZones.value.map(zone => zone.id)
 }
 function selectZonesByStatus(label: '可用' | '待复核') {
   const completedLabels = new Set(['可用', '系统已核验'])
-  checkedZoneIds.value = props.zones.filter(zone => !zone.locked && completedLabels.has(status(zone)) === (label === '可用')).map(zone => zone.id)
+  checkedZoneIds.value = selectableZones.value.filter(zone => completedLabels.has(status(zone)) === (label === '可用')).map(zone => zone.id)
 }
 function deleteCheckedSpaces() {
   if (!props.canBatchEdit || props.reviewActionBlocked) return
@@ -205,7 +206,7 @@ function commitRoomRename(zoneId: string) {
     </div>
     <div v-if="batchEnabled && batchMode" class="review-batch-toolbar">
       <div class="review-batch-filters">
-        <button type="button" data-testid="batch-select-all" aria-label="全选空间" @click="selectAllZones">{{ allZonesChecked ? '清空' : '全选' }}</button>
+        <button type="button" data-testid="batch-select-all" :aria-label="allZonesChecked ? '清空空间选择' : '全选空间'" :disabled="!selectableZones.length" @click="selectAllZones">{{ allZonesChecked ? '清空' : '全选' }}</button>
         <button type="button" data-testid="batch-select-available" @click="selectZonesByStatus('可用')">可用</button>
         <button type="button" data-testid="batch-select-pending" @click="selectZonesByStatus('待复核')">待复核</button>
       </div>

@@ -54,6 +54,10 @@ try {
   const zoneState = () => stored().then(state => state.objects.find(item => item.id === 'ROOM-001'))
   const regions = () => zoneState().then(zone => zone.layoutRegions || [])
   const facilities = () => zoneState().then(zone => zone.facilities || [])
+  const historyState = () => page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return { revision: store.canvasRevision, undo: [...store.undoStack], redo: [...store.redoStack] }
+  })
   const regionRow = id => page.locator('[data-testid="layout-region-panel"] [data-region-id="' + id + '"]')
   const regionPolygon = id => page.locator('svg[data-testid="layout-regions"] polygon[data-region-id="' + id + '"]')
   const panel = page.getByTestId('layout-region-panel')
@@ -305,8 +309,42 @@ try {
   await selectRegion(region.regionId)
   await page.getByTestId('region-toolbar').waitFor()
 
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  const annotationLock = page.getByTestId('annotation-lock-toggle')
+  const undo = page.getByRole('button', { name: '撤销', exact: true })
+  const redo = page.getByRole('button', { name: '恢复', exact: true })
+  const regionsBeforeHistory = await regions()
+  await annotationLock.click()
+  await undo.click()
   assert.equal((await stored()).objects.filter(item => item.kind === 'furniture').length, beforeModuleIds.length, '新增家具可撤销')
+  await page.keyboard.press('Control+y')
+  assert.ok((await stored()).objects.some(item => item.id === addedModule.id), '锁定标注后快捷键仍可恢复家具')
+  await page.keyboard.press('Control+z')
+  assert.ok(!(await stored()).objects.some(item => item.id === addedModule.id), '锁定标注后快捷键仍可撤销家具')
+  assert.deepEqual(await regions(), regionsBeforeHistory, '家具撤销和恢复保留标注')
+
+  async function assertAnnotationHistoryBlocked(direction, button, shortcut) {
+    const before = await historyState()
+    assert.ok(before[direction].length, '标注操作已进入对应历史栈')
+    assert.equal(await button.isDisabled(), true, '锁定时禁用会修改标注的历史按钮')
+    await button.dispatchEvent('click')
+    await page.keyboard.press(shortcut)
+    await page.evaluate(action => {
+      const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+      return store[action]()
+    }, direction)
+    assert.deepEqual(await historyState(), before, '拦截历史操作时保留画布修订和历史栈')
+  }
+  await assertAnnotationHistoryBlocked('undo', undo, 'Control+z')
+  assert.deepEqual(await regions(), regionsBeforeHistory)
+  await annotationLock.click()
+  await undo.click()
+  assert.equal((await regions()).length, 0, '开锁后可撤销泡泡图创建')
+  await annotationLock.click()
+  await assertAnnotationHistoryBlocked('redo', redo, 'Control+y')
+  assert.equal((await regions()).length, 0)
+  await annotationLock.click()
+  await redo.click()
+  assert.deepEqual(await regions(), regionsBeforeHistory, '开锁后可恢复泡泡图')
 
   // 2. 多边形布置区：逐点绘制 + Enter 结束
   await page.getByTestId('toolbar-regions').click()
@@ -409,8 +447,33 @@ try {
   assert.equal(await page.getByTestId('region-toolbar').count(), 0, '隐藏区域不显示快捷工具栏')
   await page.getByTestId('layout-region-panel-close').click()
   assert.equal(await panel.count(), 0, '隐藏后仍可关闭管理面板')
+  const beforeLockedPanel = await regions()
+  const beforeLockedPanelHistory = await historyState()
+  await annotationLock.click()
   await page.getByTestId('layout-region-hidden-toggle').click()
   await panel.waitFor()
+  await panel.getByText('标注已锁定', { exact: true }).waitFor()
+  assert.equal(await thirdName.inputValue(), '西侧区', '锁定标注后仍可查看隐藏泡泡图名称')
+  for (const id of ['region-name-input', 'region-toggle-enabled', 'region-toggle-visible', 'region-set-primary', 'region-delete']) {
+    assert.equal(await regionRow(third.regionId).getByTestId(id).isDisabled(), true, '锁定标注后禁用 ' + id)
+  }
+  await thirdName.evaluate(input => {
+    input.value = '锁定时改名'
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await regionRow(third.regionId).getByTestId('region-delete').dispatchEvent('click')
+  await regionRow(beforeLockedPanel[0].regionId).click()
+  assert.equal(await page.getByTestId('region-toolbar').count(), 0, '锁定时从列表选中可见泡泡图不打开编辑工具栏')
+  await page.keyboard.press('Delete')
+  const blockedWrite = await page.evaluate(regionId => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = store.zones.find(item => item.id === store.designZoneId)
+    return store.updateZoneLayoutRegions(zone.id, zone.layoutRegions.map(item => item.regionId === regionId ? { ...item, name: '锁定时改名' } : item))
+  }, third.regionId)
+  assert.match(blockedWrite, /已锁定标注/)
+  assert.deepEqual(await regions(), beforeLockedPanel)
+  assert.deepEqual(await historyState(), beforeLockedPanelHistory)
+  await annotationLock.click()
   await regionRow(third.regionId).getByTestId('region-toggle-visible').check()
   assert.equal((await regions())[2].visible, true)
   assert.deepEqual((await regions())[2].polygonMm, third.polygonMm, '显隐不改变几何')
@@ -950,7 +1013,7 @@ try {
     }
   }
   assert.deepEqual(errors, [])
-  console.log('泡泡图/设施标注 UI 通过：四种创建、标准形状切换、正圆与圆角控制框、独立填充/边框、默认虚线与选中实线、只显示名称、Enter/Delete 删除、Esc/点空白退出、多边形工具栏、旧多边形与旧椭圆兼容、移动、撤销和刷新持久化；设施既有流程回归。使用模拟 API。')
+  console.log('泡泡图/设施标注 UI 通过：四种创建、标准形状切换、正圆与圆角控制框、独立填充/边框、默认虚线与选中实线、只显示名称、Enter/Delete 删除、Esc/点空白退出、多边形工具栏、旧多边形与旧椭圆兼容、移动、撤销和刷新持久化；锁定时只读查看隐藏泡泡图并拦截标注历史，家具撤销和恢复仍可用；设施既有流程回归。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

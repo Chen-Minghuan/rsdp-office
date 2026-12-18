@@ -1,3 +1,5 @@
+2026-12-18 [PR #121 标注锁定与全选修复](bug-records/BUG-20261218-space-review-lock-delete-move.md#pr-121-合并后修复)。标注锁定时可查看隐藏泡泡图，编辑和会改动标注的历史操作被拦截，家具与报价仍可撤销和恢复。「全选」按可选房间切换为「清空」。前端构建、布置区纯函数以及泡泡图、房间右键、批量删除、通道复制和主工作流模拟回归通过。多选家具在基线与修复版均停在「拖动」文案断言。
+
 2026-12-18 [PR #122 合并与附件预览修复](tasks/WORKSPACE-011-requirements-decision-card.md#2026-12-18-pr-122-合并与附件预览修复)。附件预览保留手工预算及独立的合规、布线要求，金额千位分隔符在预览中保持原样并支持去重。四个新增回归、前端构建及两项模拟 UI 通过。Java 全量重跑 1,045 项、0 失败、129 项跳过。真实模型与人工业务验收未执行。
 
 2026-12-18 [空间编辑锁定删除、选择模式移动与标注锁定](bug-records/BUG-20261218-space-review-lock-delete-move.md) 修复锁定房间仍可被批量删除：`1e514785` 加锁定时遗漏 `ReviewRoomList.vue` 批量勾选/全选/按状态选择/批量删除的锁定守卫，本次补齐并提示、锁定后移出勾选；`SpatialCanvas.vue` 选择模式恢复整间拖动移动（禁缩放不变）；`RoomActionMenu.vue` 锁图标改为状态语义。复查又修两处：`canvas.vue`/`CanvasToolbar.vue` 拆分巡查只读与房间锁定，锁定房间进入后顶部工具栏工具保持可见但禁用（不再消失）；`CanvasBoard.vue` 12 处标注写入函数入口加 `annotationLocked` 守卫，不再依赖清空选中兜底。`pnpm build`、`pnpm e2e:room-context-actions`、`pnpm e2e:batch-delete` 通过；真实账号/后端与人工业务验收待执行，本轮增量未提交。
