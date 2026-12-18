@@ -306,8 +306,10 @@ function onPointerDown(event: PointerEvent) {
   } else if (props.tool === 'select') emit('selectObstacle', null)
   if (!props.pointerInSourceCoordinates && spaceId && !obstacleId) {
     emit('selectSpace', spaceId)
-    // 选择模式只选中；移动、缩放和轮廓操作必须显式进入编辑模式。
-    if (props.tool === 'edit') {
+    // 选择模式允许整间拖动移动，但不提供缩放；顶点与轮廓编辑仍须显式进入编辑模式。
+    if (props.tool === 'select') {
+      emit('transformStart', spaceId, 'move', svgToPoint(screen))
+    } else if (props.tool === 'edit') {
       if (vertexId) emit('selectVertex', spaceId, vertexId, { uniformScale: event.ctrlKey || event.metaKey })
       else if (edgeIndex !== null) emit('insertVertex', spaceId, Number(edgeIndex))
       else if (boundaryEdge !== null) emit('transformStart', spaceId, { edge: Number(boundaryEdge) }, svgToPoint(screen))

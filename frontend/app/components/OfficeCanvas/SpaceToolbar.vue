@@ -18,6 +18,7 @@ const props = withDefaults(defineProps<{
   undoDisabled?: boolean
   redoDisabled?: boolean
   hideSettings?: boolean
+  annotationLock?: { locked: boolean }
 }>(), {})
 
 const emit = defineEmits<{
@@ -30,6 +31,7 @@ const emit = defineEmits<{
   fit: []
   fitAll: []
   mirror: [axis: 'x' | 'y']
+  annotationLockToggle: []
 }>()
 
 const settingsOpen = defineModel<boolean>('settingsOpen', { default: false })
@@ -107,6 +109,15 @@ function state(key: string): SpaceToolbarToolState {
             <span v-if="state(key).hint" v-show="dismissedToolHint !== key" :id="'review-' + key + '-shortcut'" class="review-tool-shortcut" role="tooltip">{{ state(key).hint }}</span>
           </div>
         </template>
+        <div v-if="annotationLock && keys.includes('channels')" class="review-tool" @mouseenter="dismissedToolHint = null">
+          <button type="button" class="review-annotation-lock" :class="{ active: annotationLock.locked }" :aria-pressed="annotationLock.locked" :aria-label="annotationLock.locked ? '开锁标注' : '锁定标注'" :title="annotationLock.locked ? '已锁定标注，仅可操作家具；点击开锁' : '锁定标注，只操作家具有关的内容'" data-testid="annotation-lock-toggle" @click="emit('annotationLockToggle')">
+            <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="5" y="10" width="14" height="10" rx="2" />
+              <path v-if="annotationLock.locked" d="M8 10V7a4 4 0 0 1 8 0v3" />
+              <path v-else d="M8 10V7a4 4 0 0 1 7.5-2" />
+            </svg>
+          </button>
+        </div>
       </template>
     </div>
     <div class="review-zoom">

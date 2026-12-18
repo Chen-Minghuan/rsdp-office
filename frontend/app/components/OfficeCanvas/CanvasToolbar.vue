@@ -7,11 +7,12 @@ import { uid } from '~/utils/helpers'
 import type { SpaceToolbarPointerTool, SpaceToolbarToolState } from '~/types/spaceToolbar'
 
 const store = useOfficeStore()
-const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean; readOnly?: boolean; canMirror?: boolean; canRotate?: boolean }>()
+const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean; readOnly?: boolean; locked?: boolean; canMirror?: boolean; canRotate?: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const measureLinkActive = defineModel<boolean>('measureLinkActive', { default: false })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
 const tool = defineModel<string>('tool', { default: 'select' })
+const annotationLocked = defineModel<boolean>('annotationLocked', { default: false })
 const mode = defineModel<'overview' | 'design'>('mode', { default: 'overview' })
 const showUnderlay = defineModel<boolean>('showUnderlay', { required: true })
 const underlayOpacity = defineModel<number>('underlayOpacity', { required: true })
@@ -212,6 +213,17 @@ function removeChannel(id: string) {
   if (expandedChannelId.value === id) expandedChannelId.value = null
 }
 
+/** 锁定标注：锁定时四类标注不可新建/修改/移动，仅家具可操作；切换后关闭标注弹层并退出标注绘制。 */
+function toggleAnnotationLock() {
+  annotationLocked.value = !annotationLocked.value
+  if (annotationLocked.value) {
+    openPopover.value = null
+    store.cancelObstaclePlacement()
+    store.cancelChannelPlacement()
+    if (tool.value.startsWith('constraints-') || tool.value.startsWith('region-') || tool.value.startsWith('facility-')) tool.value = 'select'
+  }
+}
+
 /** 房间排版页的按钮状态：与空间核对页共用同一个工具栏，仅按页面能力置灰。 */
 const designToolStates = computed<Record<string, SpaceToolbarToolState>>(() => {
   const exitHint = '退出房间后可用'
@@ -229,8 +241,21 @@ const designToolStates = computed<Record<string, SpaceToolbarToolState>>(() => {
     states.rotate = { hidden: true }
     return states
   }
+  // 房间锁定：工具保持可见但禁用，提示先解锁（区别于巡查只读的隐藏入口）。
+  if (props.locked) {
+    for (const key of annotationKeys) {
+      states[key] = { disabled: true, hint: '已锁定，请先解锁', testId: annotationTestIds[key] }
+    }
+    states.mirror = { disabled: true, hint: '已锁定，请先解锁' }
+    states.rotate = { disabled: true, hint: '已锁定，请先解锁', testId: 'rotate-selection' }
+    return states
+  }
   for (const key of annotationKeys) {
-    states[key] = { active: openPopover.value === key, expanded: openPopover.value === key, testId: annotationTestIds[key], activate: () => togglePopover(key) }
+    if (annotationLocked.value) {
+      states[key] = { disabled: true, hint: '已锁定标注，请先开锁' }
+    } else {
+      states[key] = { active: openPopover.value === key, expanded: openPopover.value === key, testId: annotationTestIds[key], activate: () => togglePopover(key) }
+    }
   }
   states.mirror = { disabled: !props.canMirror, hint: props.canMirror ? '' : '请先选中家具' }
   states.rotate = { disabled: !props.canRotate, hint: props.canRotate ? '旋转 90°（空格）' : '请先选中家具或门', testId: 'rotate-selection', activate: () => emit('rotateFurniture') }
@@ -249,10 +274,10 @@ const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
       v-model:settings-open="layersOpen" v-model:show-dimensions="showDimensions" v-model:show-outline="showOutline"
       v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity"
       :primary="{ label: '退出房间', icon: 'exitRoom', testId: 'exit-room', title: '退出房间，返回全层空间视图' }"
-      :tools="designToolStates" :pointer-tools="designPointerTools" :zoom-percent="props.zoomPercent ?? Math.round(store.zoom * 100)"
+      :tools="designToolStates" :pointer-tools="designPointerTools" :zoom-percent="props.zoomPercent ?? Math.round(store.zoom * 100)" :annotation-lock="{ locked: annotationLocked }"
       :history-blocked="historyBlocked" :undo-disabled="!store.undoStack.length || historyBlocked" :redo-disabled="!store.redoStack.length || historyBlocked"
       @primary="emit('exitRoom')" @undo="emit('undo')" @redo="emit('redo')" @zoom-out="emit('zoomOut')" @zoom-in="emit('zoomIn')"
-      @zoom-percent="emit('zoomPercent', $event)" @fit="emit('fit')" @fit-all="emit('fit')" @mirror="emit('mirror', $event)"
+      @zoom-percent="emit('zoomPercent', $event)" @fit="emit('fit')" @fit-all="emit('fit')" @mirror="emit('mirror', $event)" @annotation-lock-toggle="toggleAnnotationLock"
     >
       <template #extras>
         <button class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" :class="{ 'bg-accent-tint text-accent-ink': showDimensions }"

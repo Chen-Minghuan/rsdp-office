@@ -22,6 +22,7 @@ const temporaryPanning = ref(false)
 const boardDragging = ref(false)
 const selectedId = ref<string | null>(null)
 const selectedFurnitureIds = ref<string[]>([])
+const annotationLocked = ref(false)
 const layoutPreview = ref<LayoutPreview | null>(null)
 const roomLayoutPasteActive = computed(() => !!layoutPreview.value?.roomLayoutPaste)
 const roomLayoutPasteBusy = ref(false)
@@ -440,6 +441,7 @@ watch(() => store.designZoneId, (id, oldId) => {
   if (layoutPreview.value?.roomLayoutPaste) layoutPreview.value = null
   selectedId.value = null
   tool.value = 'select'
+  annotationLocked.value = false
   showRenderPreview.value = false
   showWhiteModel.value = false
   store.cancelFurniturePlacement()
@@ -508,6 +510,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
       <div class="flex-1 min-w-0 flex flex-col overflow-hidden border-y border-r border-line bg-white" :class="{ 'scheme-board': isProductScheme }">
         <OfficeCanvasToolbar
           v-model:tool="tool"
+          v-model:annotation-locked="annotationLocked"
           v-model:show-dimensions="showDimensions"
           v-model:measure-link-active="measureLinkActive"
           v-model:show-underlay="showUnderlay"
@@ -523,9 +526,10 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
           :temporary-panning="temporaryPanning"
           :object-dragging="boardDragging"
           :canvas-height="canvasViewportHeight"
-          :read-only="canvasReadOnly || designZoneLocked"
-          :can-mirror="!canvasReadOnly && !!boardRef?.canMirrorSelection"
-          :can-rotate="!canvasReadOnly && !!boardRef?.canRotateSelection"
+          :read-only="canvasReadOnly"
+          :locked="designZoneLocked"
+          :can-mirror="!canvasReadOnly && !designZoneLocked && !!boardRef?.canMirrorSelection"
+          :can-rotate="!canvasReadOnly && !designZoneLocked && !!boardRef?.canRotateSelection"
           @undo="!canvasReadOnly && !roomLayoutPasteActive && store.undo()"
           @redo="!canvasReadOnly && !roomLayoutPasteActive && store.redo()"
           @zoom-in="boardRef?.zoomBy(1.2)"
@@ -560,6 +564,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
         </div>
         <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing"
           v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled" v-model:measure-link-active="measureLinkActive"
+          v-model:annotation-locked="annotationLocked"
           :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
           :updating-scheme="schemeBusy" :read-only="canvasReadOnly" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"

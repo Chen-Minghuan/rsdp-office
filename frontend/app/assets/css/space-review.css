@@ -130,6 +130,7 @@
 .review-toolbar .review-tool > button > svg, .review-tool-mirror svg { color:inherit; }
 .review-enter-room > svg { color:var(--color-accent-ink); }
 .review-toolbar .review-tool > button { min-width:48px; }
+.review-toolbar .review-tool > button.review-annotation-lock { min-width:0; padding:5px 6px; }
 .review-tool-shortcut {
   position:absolute; top:100%; left:0; z-index:30; width:max-content; max-width:14rem; visibility:hidden; pointer-events:none;
   border:1px solid var(--color-line); background:white; padding:8px 10px; color:var(--color-muted); font-size:11px; line-height:1.5;

@@ -125,23 +125,11 @@ try {
   assert.ok(await page.getByTestId('review-underlay-settings-button').isVisible(), '底图设置入口保留')
   assert.ok(await page.getByTestId('fit-all-spaces').isVisible(), '工具栏显示全部空间入口保留')
 
-  // 选择模式只允许选中：拖动来源房间不改变任何几何，也不再渲染八手柄。
-  const beforeSelectionDrag = await storeState()
-  const sourcePath = page.locator('[data-space-id="SOURCE"] > path').first()
-  const sourceBox = await sourcePath.boundingBox()
-  await page.mouse.move(sourceBox.x + 24, sourceBox.y + 24)
-  await page.mouse.down()
-  await page.mouse.move(sourceBox.x + 124, sourceBox.y + 64, { steps: 5 })
-  await page.mouse.up()
-  assert.deepEqual((await storeState()).objects, beforeSelectionDrag.objects)
-  assert.equal(await page.locator('[data-layer="selection-frame"]').count(), 0)
-  assert.equal(await page.locator('.space-label-editable').count(), 0, '选择模式标签不再打开属性编辑')
-
   await openMenu('SOURCE')
   assert.equal((await page.getByTestId('room-action-menu').innerText()).trim(), '', '房间菜单只显示图标')
   assert.ok((await page.getByTestId('room-action-menu').boundingBox()).width <= 50)
   assert.equal(await page.getByTestId('room-action-delete').count(), 0, '房间右键菜单不再提供删除入口')
-  assert.equal(await page.getByTestId('room-action-lock').locator('path').getAttribute('d'), 'M8 10V7a4 4 0 0 1 8 0v3', '未锁定房间显示闭合锁图标')
+  assert.equal(await page.getByTestId('room-action-lock').locator('path').getAttribute('d'), 'M8 10V7a4 4 0 0 1 7.5-2', '未锁定房间显示开锁图标')
   assert.equal(await page.getByTestId('room-action-lock').locator('circle').count(), 1, '锁图标带圆形钥匙孔')
   await capture('room-action-menu')
   await page.getByTestId('room-action-copy').click()
@@ -237,6 +225,24 @@ try {
 
   await page.getByTestId('exit-room').click()
   await page.getByTestId('enter-room').waitFor()
+
+  // 选择模式允许整间拖动移动，但不渲染缩放热区，也不打开标签属性编辑。
+  const beforeSelectionDrag = await storeState()
+  const beforeSourcePolygon = beforeSelectionDrag.objects.find(item => item.id === 'SOURCE').polygon
+  const sourcePath = page.locator('[data-space-id="SOURCE"] > path').first()
+  const sourceBox = await sourcePath.boundingBox()
+  await page.mouse.move(sourceBox.x + 24, sourceBox.y + 24)
+  await page.mouse.down()
+  await page.mouse.move(sourceBox.x + 124, sourceBox.y + 64, { steps: 5 })
+  await page.mouse.up()
+  const movedSource = (await storeState()).objects.find(item => item.id === 'SOURCE')
+  assert.notDeepEqual(movedSource.polygon, beforeSourcePolygon, '选择模式拖动会移动房间轮廓')
+  assert.equal(await page.locator('[data-layer="selection-frame"]').count(), 0, '选择模式不渲染缩放热区')
+  assert.equal(await page.locator('.space-label-editable').count(), 0, '选择模式标签不打开属性编辑')
+  // 撤销移动，恢复原始位置。
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
+  assert.deepEqual((await storeState()).objects.find(item => item.id === 'SOURCE').polygon, beforeSourcePolygon, '移动可撤销恢复')
+
   await openMenu('TARGET')
   await page.getByTestId('room-action-lock').click()
   await page.getByTestId('room-list-locked').first().waitFor()
@@ -246,14 +252,33 @@ try {
   await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').redo())
   assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.find(zone => zone.id === 'TARGET').locked), true)
 
+  // 键盘 Delete / Backspace 不能删除锁定房间，且有提示。
+  await page.locator('[data-space-id="TARGET"] > path').first().click()
+  await page.keyboard.press('Delete')
+  await page.getByTestId('notify-toast').filter({ hasText: '已锁定，请先解锁后再删除' }).waitFor()
+  assert.ok((await storeState()).objects.some(item => item.id === 'TARGET'), '键盘 Delete 不能删除锁定房间')
+
   await openMenu('TARGET')
-  assert.equal(await page.getByTestId('room-action-lock').locator('path').getAttribute('d'), 'M8 10V7a4 4 0 0 1 7.5-2', '已锁定房间显示开锁图标')
+  assert.equal(await page.getByTestId('room-action-lock').locator('path').getAttribute('d'), 'M8 10V7a4 4 0 0 1 8 0v3', '已锁定房间显示闭合锁图标')
   await page.getByTestId('room-action-paste').click({ force: true })
   await page.getByTestId('notify-toast').filter({ hasText: '已锁定，请先解锁' }).waitFor()
   assert.equal(new URL(page.url()).searchParams.get('mode'), null)
   await openMenu('TARGET')
   assert.equal(await page.getByTestId('room-action-delete').count(), 0, '锁定状态下也不恢复删除入口')
   await page.keyboard.press('Escape')
+
+  // 锁定房间不可批量勾选，批量删除只作用于未锁定房间。
+  await page.getByTestId('batch-space-toggle').click()
+  await page.getByTestId('batch-check-TARGET').click()
+  await page.getByTestId('notify-toast').filter({ hasText: '已锁定，请先解锁' }).waitFor()
+  assert.equal(await page.getByTestId('batch-check-TARGET').isChecked(), false, '锁定房间无法批量勾选')
+  await page.getByTestId('batch-check-SOURCE').click()
+  await page.getByTestId('batch-delete-spaces').click()
+  await page.waitForFunction(() => !document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.some(zone => zone.id === 'SOURCE'))
+  assert.ok((await storeState()).objects.some(item => item.id === 'TARGET'), '批量删除保留锁定房间')
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
+  await page.waitForFunction(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.some(zone => zone.id === 'SOURCE'))
+  await page.getByTestId('batch-space-toggle').click()
 
   await page.reload({ waitUntil: 'networkidle' })
   await page.getByTestId('room-list-locked').first().waitFor()
@@ -262,6 +287,11 @@ try {
   await page.getByTestId('room-action-enter').click()
   await page.getByTestId('room-locked-banner').waitFor()
   assert.equal(await page.getByRole('button', { name: '新建 Plan B', exact: true }).isDisabled(), true, '锁定房间禁止切换方案')
+  // 房间锁定：顶部工具栏的标注/旋转/镜像工具保持可见但禁用，不被巡查只读逻辑隐藏。
+  for (const id of ['toolbar-regions', 'toolbar-constraints', 'toolbar-facilities', 'toolbar-channels', 'rotate-selection', 'mirror-selection', 'mirror-y-selection']) {
+    assert.equal(await page.getByTestId(id).count(), 1, `锁定房间工具栏保留 ${id}`)
+    assert.equal(await page.getByTestId(id).isDisabled(), true, `锁定房间工具栏禁用 ${id}`)
+  }
   await capture('room-locked')
   await page.getByTestId('design-room-unlock').click()
   await page.getByTestId('room-locked-banner').waitFor({ state: 'hidden' })
