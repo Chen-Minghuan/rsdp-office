@@ -679,7 +679,8 @@ function closeOverlapEnterDialog() {
   store.cancelRoomLayoutPaste()
 }
 function onEnterProductCanvas() {
-  notify('产品画布功能即将上线，敬请期待', { type: 'info' })
+  const floorId = workspace.currentFloorId
+  router.push({ path: '/product-canvas', query: floorId ? { floorId } : {} })
 }
 
 async function onAdvanceLayout() {
