@@ -1054,8 +1054,9 @@ async function confirmRoomReview(zone: ZoneObject) {
                 </li>
               </ul>
             </div>
-            <div class="min-w-0 border-neutral-400 text-sm md:border-l-2 md:pl-5">
+            <div class="floor-reference-panel min-w-0 border-neutral-400 text-sm md:border-l-2 md:pl-5">
               <ProjectReferenceImagesEditor :images="floorReferences" heading="楼层参考图" list-mode="cards"
+                class="floor-reference-editor" :class="{ 'floor-reference-editor-empty': !floorReferences.length }"
                 :disabled="!canEditProject || referenceSaving" data-testid="floor-reference-editor"
                 @add-images="addFloorReferences" @remove-image="removeFloorReference"
                 @keep-only-image="keepOnlyFloorReference" @replace-images="replaceFloorReferences" />
@@ -1343,6 +1344,10 @@ th, td { padding: 0.65rem 0.5rem; }
 .room-name-filter-input { font-size: inherit; line-height: 1.25; box-sizing: border-box; }
 .media-strip { scrollbar-width: none; -ms-overflow-style: none; }
 .media-strip::-webkit-scrollbar { display: none; width: 0; height: 0; }
+/* 参考图列表为空时，让上传按钮所在的列表区域撑满右侧栏剩余高度并纵向居中。 */
+.floor-reference-panel { display: flex; flex-direction: column; }
+.floor-reference-panel :deep(.floor-reference-editor) { flex: 1 1 auto; }
+.floor-reference-panel :deep(.floor-reference-editor-empty) { grid-template-rows: auto minmax(0, 1fr); }
 
 @media (max-width: 520px) {
   table { font-size: 0.75rem; }
