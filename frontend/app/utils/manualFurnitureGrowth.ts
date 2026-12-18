@@ -3,7 +3,6 @@ import { furnitureById } from '~/utils/manualFurniture'
 import { attachManualFurnitureSideContact, continuationPairTemplate, lPairMergeFromDesks, normalizeManualFurnitureGroups, straightPairMerge, type ManualFurnitureIdFactory } from './manualFurnitureGroup'
 import { yDeskGeometry, type YDeskArm } from './yDeskGeometry'
 import { furnitureIntersects } from './meetingFurnitureCollision'
-import { rotatedFurnitureFootprint } from './layoutConstraints'
 import { hasSelectedProduct } from './catalogSelection'
 
 export type ManualGrowthCombination = 'mirror' | 'same'
@@ -77,22 +76,10 @@ function unitMap(items: FurnitureObject[]) {
   return result
 }
 
-/*** 行/对桌扩展加号固定在家具旋转后外接框的上/下/左/右中点，不随家具角度歪斜。 */
-function fixedHandlePoint(source: FurnitureObject, kind: ManualGrowthAnchor, fallback: { x: number, y: number }) {
-  if (!['row-left', 'row-right', 'pair-back', 'pair-front'].includes(kind)) return fallback
-  const rect = rotatedFurnitureFootprint(source)
-  const centerX = rect.x + rect.w / 2, centerY = rect.y + rect.h / 2
-  if (kind === 'row-left') return { x: rect.x, y: centerY }
-  if (kind === 'row-right') return { x: rect.x + rect.w, y: centerY }
-  if (kind === 'pair-back') return { x: centerX, y: rect.y }
-  return { x: centerX, y: rect.y + rect.h }
-}
-
 function handle(source: FurnitureObject, anchorId: string, kind: ManualGrowthAnchor, unitKind: 'single' | 'pair', point: { x: number, y: number }, armIndex?: number): ManualGrowthHandle {
-  const fixed = fixedHandlePoint(source, kind, point)
   return {
     key: kind === 'y-arm' ? `${source.id}:y-arm:${armIndex}` : `${source.id}:${anchorId}`,
-    sourceId: source.id, anchorId, kind, unitKind, x: fixed.x, y: fixed.y,
+    sourceId: source.id, anchorId, kind, unitKind, x: point.x, y: point.y,
     ...(kind === 'pair-back' || kind === 'pair-front' ? { maxCount: supportedKind(source) === 'l' ? undefined : 1 } : {}),
     ...(armIndex == null ? {} : { armIndex }),
   }

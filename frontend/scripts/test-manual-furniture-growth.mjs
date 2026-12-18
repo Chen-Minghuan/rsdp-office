@@ -317,12 +317,13 @@ assert.equal(dualBoth.find(item => item.id === 'DUAL-BOTTOM').manualDeskRole, 'c
 assert.equal(dualBoth.find(item => item.id === 'DUAL-BOTTOM').manualParentId, 'DUAL-BASE-BOTTOM')
 
 const lDesk = { ...desk('L', 'desk-l-desk-only'), w: 1400, h: 1400, wingWidthMm: 550 }
-const fixedHandles = manualFurnitureGrowthHandles([{ ...desk('ROTATED-HANDLES'), rotation: 90 }])
-const fixedPoint = key => fixedHandles.find(entry => entry.key === key)
-assert.deepEqual([fixedPoint('ROTATED-HANDLES:row-left').x, fixedPoint('ROTATED-HANDLES:row-left').y], [4300, 4300], '旋转后左侧加号固定在外接框左边中点')
-assert.deepEqual([fixedPoint('ROTATED-HANDLES:row-right').x, fixedPoint('ROTATED-HANDLES:row-right').y], [4900, 4300], '旋转后右侧加号固定在外接框右边中点')
-assert.deepEqual([fixedPoint('ROTATED-HANDLES:pair-back').x, fixedPoint('ROTATED-HANDLES:pair-back').y], [4600, 3700], '旋转后上侧加号固定在外接框上边中点')
-assert.deepEqual([fixedPoint('ROTATED-HANDLES:pair-front').x, fixedPoint('ROTATED-HANDLES:pair-front').y], [4600, 4900], '旋转后下侧加号固定在外接框下边中点')
+const rotatedHandleItems = [{ ...desk('ROTATED-HANDLES'), rotation: 90 }]
+const rotatedHandles = manualFurnitureGrowthHandles(rotatedHandleItems)
+const rotatedPoint = key => rotatedHandles.find(entry => entry.key === key)
+assert.deepEqual([rotatedPoint('ROTATED-HANDLES:row-left').x, rotatedPoint('ROTATED-HANDLES:row-left').y], [4600, 3700], '旋转后左侧加号跟随实际添加入口定位')
+assert.deepEqual([rotatedPoint('ROTATED-HANDLES:row-right').x, rotatedPoint('ROTATED-HANDLES:row-right').y], [4600, 4900], '旋转后右侧加号跟随实际添加入口定位')
+assert.deepEqual([rotatedPoint('ROTATED-HANDLES:pair-back').x, rotatedPoint('ROTATED-HANDLES:pair-back').y], [4900, 4300], '旋转后上侧加号跟随实际添加入口定位')
+assert.deepEqual([rotatedPoint('ROTATED-HANDLES:pair-front').x, rotatedPoint('ROTATED-HANDLES:pair-front').y], [4300, 4300], '旋转后下侧加号跟随实际添加入口定位')
 const lPair = grow([lDesk], 'L:pair-back')
 assert.equal(lPair.plan.additions.length, 0, 'L桌上下镜像拼合直接合并为一张职员L型对桌')
 assert.equal(lPair.items.length, 1, '合并后不再保留两张独立 L 桌')
