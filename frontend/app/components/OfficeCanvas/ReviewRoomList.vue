@@ -2,7 +2,8 @@
 import type { ZoneObject } from '~/types/office'
 import { ZONE_TYPES } from '~/utils/sample'
 import { ringProblem, zoneMeasurements, zoneGeometryProblem, zoneOverlapNames, zoneReviewMessage } from '~/utils/spatial/review'
-import { SPACE_ERROR_COLOR, spaceCategoryColor, type SpaceColorPair } from '~/utils/spatial/spaceColors'
+import { SPACE_ERROR_COLOR, type SpaceColorPair } from '~/utils/spatial/spaceColors'
+import { zoneSpaceColor } from '~/utils/spatial/spaceCategories'
 
 const props = withDefaults(defineProps<{
   zones: ZoneObject[]
@@ -106,7 +107,7 @@ function statusClass(zone: ZoneObject) {
 function roomSwatchStyle(zone: ZoneObject) {
   const colors = hasVisualProblem(zone.id)
     ? SPACE_ERROR_COLOR
-    : props.spaceColors?.get(zone.id) || spaceCategoryColor(zone.zoneType)
+    : props.spaceColors?.get(zone.id) || zoneSpaceColor(zone)
   return { background: colors.fill, borderColor: colors.stroke }
 }
 /** 阻断原因（几何/边界重叠）与提示性信息（继承修正/识别来源）共用同一行展示；未校准状态由顶部校准栏统一提示。 */

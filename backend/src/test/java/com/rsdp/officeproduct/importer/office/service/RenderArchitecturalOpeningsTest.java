@@ -85,6 +85,33 @@ class RenderArchitecturalOpeningsTest {
         assertEquals("OPENING-1", shortOpening.unresolved().get(0).asText());
     }
 
+    @Test void clipsWindowDoorAndOpeningToClearHeightAndSkipsWindowAtSill() {
+        var scene = scene();
+        var zone = (ObjectNode) scene.path("zone");
+        window(scene);
+        doorOpening(scene);
+        door(scene, 0, 1000);
+
+        zone.put("clearHeightMm", 1950);
+        var clipped = RenderArchitecturalOpenings.from(scene);
+        assertEquals(3, clipped.manifest().size());
+        assertEquals(0, clipped.unresolved().size());
+        clipped.manifest().forEach(opening -> assertEquals(1950, opening.path("topMm").asDouble()));
+        assertEquals(3, RenderLayoutContext.measure(scene).path("openings").size());
+
+        for (double height : new double[]{900, 850, 900.6}) {
+            zone.put("clearHeightMm", height);
+            var result = RenderArchitecturalOpenings.from(scene);
+            assertEquals(height, result.wallHeightMm());
+            assertEquals(height > 900 ? 3 : 2, result.manifest().size());
+            result.manifest().forEach(opening -> {
+                assertEquals(height, opening.path("topMm").asDouble());
+                assertTrue(opening.path("bottomMm").asDouble() < height);
+            });
+            if (height <= 900) assertEquals("W1", result.unresolved().get(0).asText());
+        }
+    }
+
     @Test void doesNotInventDoorOnArbitraryWallForUnresolvedClearance() {
         var scene=scene();door(scene,2000,1500);var result=RenderArchitecturalOpenings.from(scene);
         assertFalse(result.known());assertEquals("D1",result.unresolved().get(0).asText());assertEquals(1,result.unresolved().size());

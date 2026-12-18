@@ -49,7 +49,7 @@ public final class RenderSpatialControl {
         for(Point2D.Double point:room) guideExtent.add(project(point,0,tilt));
         var architecture=RenderArchitecturalOpenings.from(scene);
         for(var wall:architecture.walls()) {
-            guideExtent.add(project(wall.a(),RenderArchitecturalOpenings.WALL_HEIGHT_MM,tilt));guideExtent.add(project(wall.b(),RenderArchitecturalOpenings.WALL_HEIGHT_MM,tilt));
+            guideExtent.add(project(wall.a(),architecture.wallHeightMm(),tilt));guideExtent.add(project(wall.b(),architecture.wallHeightMm(),tilt));
         }
         List<Pending> pending=new ArrayList<>();
         for(JsonNode item:scene.path("furniture")) {

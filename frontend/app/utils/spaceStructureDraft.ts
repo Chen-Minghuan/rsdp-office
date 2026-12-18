@@ -1,11 +1,9 @@
 import type { SpaceStructure, SpaceStructureDraft, SpaceStructureFloor, SpaceStructureSpace, WorkspaceFloor } from '~/types/workspace'
 import type { ZoneObject } from '~/types/office'
-import { spaceCategoryColor, type SpaceColorPair } from './spatial/spaceColors.ts'
+import { nextUniqueSpaceColor, SPACE_COLOR_PALETTE, type SpaceColorPair } from './spatial/spaceColors.ts'
+import { zoneSpaceColor } from './spatial/spaceCategories.ts'
 
-export const SPACE_STRUCTURE_PALETTE = [
-  '#FACC15', '#22C55E', '#3B82F6', '#EC4899', '#F97316', '#8B5CF6',
-  '#14B8A6', '#EF4444', '#6366F1', '#84CC16', '#06B6D4', '#D946EF',
-]
+export const SPACE_STRUCTURE_PALETTE = SPACE_COLOR_PALETTE
 export const NEUTRAL_SPACE_COLOR = '#C4C4C4'
 
 export interface DraftSpace {
@@ -47,32 +45,8 @@ function normalizeName(value: string | null | undefined) {
 }
 
 export function nextZoneColor(floorZones: Array<{ color: string }>) {
-  const used = new Set(floorZones.map(zone => zone.color.toUpperCase()))
-  const paletteColor = SPACE_STRUCTURE_PALETTE.find(color => !used.has(color))
-  if (paletteColor) return paletteColor
-  const index = floorZones.length
-  for (let attempt = 0; attempt < 1000; attempt++) {
-    const hue = ((index * 137.508 + attempt * 47) % 360) / 360
-    const saturation = Math.min(0.62 + (attempt % 2) * 0.08, 1)
-    const value = Math.min(0.78 + (attempt % 3) * 0.07, 1)
-    const color = hsvToHex(hue, saturation, value)
-    if (!used.has(color)) return color
-  }
-  throw new Error('无法分配唯一的功能分区颜色')
-}
-
-function hsvToHex(hue: number, saturation: number, value: number) {
-  const sector = Math.floor(hue * 6)
-  const fraction = hue * 6 - sector
-  const p = value * (1 - saturation)
-  const q = value * (1 - fraction * saturation)
-  const t = value * (1 - (1 - fraction) * saturation)
-  const [red, green, blue] = [
-    [value, t, p], [q, value, p], [p, value, t],
-    [p, q, value], [t, p, value], [value, p, q],
-  ][sector % 6]!
-  const channel = (input: number) => Math.round(input * 255).toString(16).padStart(2, '0')
-  return `#${channel(red)}${channel(green)}${channel(blue)}`.toUpperCase()
+  // 算法与自定义展示分类共用，见 spaceColors.nextUniqueSpaceColor。
+  return nextUniqueSpaceColor(floorZones.map(zone => zone.color), floorZones.length)
 }
 
 export function toDraftStructure(structure: SpaceStructure | null | undefined, fallbackFloors: WorkspaceFloor[] = []): DraftStructure {
@@ -299,7 +273,7 @@ export interface SidebarSpaceItem {
   pendingManual: boolean
 }
 
-export type CanvasZoneColorRef = Pick<ZoneObject, 'id' | 'zoneType' | 'structureSpaceId'>
+export type CanvasZoneColorRef = Pick<ZoneObject, 'id' | 'zoneType' | 'displayCategory' | 'displayCategoryColor' | 'structureSpaceId'>
 
 export interface SpaceStructureColorIndex {
   bySpaceId: Map<string, SpaceColorPair>
@@ -333,7 +307,7 @@ export function spaceStructureColors(
   for (const space of floor.ungroupedSpaces ?? []) {
     const canvasZone = canvasZoneBySpaceId.get(space.spaceId)
       || (space.canvasZoneId ? canvasZoneById.get(space.canvasZoneId) : undefined)
-    const colors = !manualFloor && canvasZone ? spaceCategoryColor(canvasZone.zoneType) : neutral
+    const colors = !manualFloor && canvasZone ? zoneSpaceColor(canvasZone) : neutral
     bind(space, colors)
   }
   return { bySpaceId, byCanvasZoneId }

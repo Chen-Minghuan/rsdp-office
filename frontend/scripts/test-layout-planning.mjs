@@ -29,7 +29,7 @@ const { rectOverlapsBlocker } = await import(await load(new URL('../app/utils/la
 const { furnitureChannelProblem, savedFurnitureChannelBlockers } = await import(await load(new URL('../app/utils/officeManualPlacement.ts', import.meta.url)))
 const { zoneMeasurements, reviewScene, zoneLayoutProblem } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
 const { canKeepTraceGeometry, tracePlanForFile } = await import(await load(new URL('../app/utils/drawingTrace.ts', import.meta.url)))
-const { captureSpaceTemplate, templateLayoutProblem, zonesFromTemplate } = await import(await load(new URL('../app/utils/spatial/spaceTemplate.ts', import.meta.url)))
+const { captureSpaceTemplate, templateLayoutProblem, templateMatches, zonesFromTemplate } = await import(await load(new URL('../app/utils/spatial/spaceTemplate.ts', import.meta.url)))
 const { subtractColumnsFromRing, planColumnCutouts } = await import(await load(new URL('../app/utils/spatial/boolean.ts', import.meta.url)))
 const { snapAxisPoint, measureAxis } = await import(await load(new URL('../app/utils/spatial/reviewMeasure.ts', import.meta.url)))
 const axisStart = { x: 1000, y: 2000 }
@@ -288,6 +288,23 @@ assert.equal(zoneMeasurements(constrainedZone).area, 95.84)
 assert.equal(reviewScene([constrainedZone], null).obstacles.length, 2)
 const constrainedTemplate = captureSpaceTemplate([constrainedZone], null, 2, '约束测试')
 assert.equal(zonesFromTemplate(constrainedTemplate)[0].obstacles.length, 2)
+// SPACE-001 保存分类和基色；模板恢复采用同一套标准用途。
+const customZone = { ...zone, displayCategory: 'CUSTOM:贵宾接待', displayCategoryColor: '#B26A37' }
+const displayTemplate = captureSpaceTemplate([customZone], null, 3, '展示分类')
+assert.equal(displayTemplate.scene.spaces[0].displayCategory, customZone.displayCategory)
+assert.equal(zonesFromTemplate(displayTemplate)[0].displayCategory, customZone.displayCategory, '应用模板恢复展示分类')
+assert.equal(zonesFromTemplate(displayTemplate)[0].displayCategoryColor, customZone.displayCategoryColor, '应用模板恢复分类基色')
+assert.equal(zonesFromTemplate(displayTemplate)[0].zoneType, zone.zoneType, '展示分类不改变标准用途')
+assert.ok(templateMatches(displayTemplate, [customZone], null))
+assert.equal(templateMatches(displayTemplate, [{ ...customZone, displayCategoryColor: '#112233' }], null), false)
+assert.equal(templateMatches(displayTemplate, [{ ...customZone, displayCategory: 'CUSTOM:洽谈间' }], null), false)
+const bathroomZone = { ...zone, zoneType: 'BATHROOM', displayCategory: 'BATHROOM' }
+const bathroomTemplate = captureSpaceTemplate([bathroomZone], null, 4, '卫生洁具模板')
+assert.equal(zonesFromTemplate(bathroomTemplate)[0].displayCategory, 'BATHROOM')
+assert.equal(zonesFromTemplate(bathroomTemplate)[0].zoneType, 'BATHROOM', '卫生洁具标准用途往返')
+const legacyTemplate = captureSpaceTemplate([zone], null, 3, '旧模板')
+delete legacyTemplate.scene.spaces[0].displayCategory
+assert.equal(zonesFromTemplate(legacyTemplate)[0].displayCategory, zone.zoneType, '旧模板缺字段时回退标准用途')
 assert.ok(plan(constrainedZone, [], request).problem, 'meeting table must avoid the reviewed column')
 const meeting = plan(zone, [], request)
 assert.equal(meeting.problem, null)

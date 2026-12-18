@@ -85,16 +85,17 @@ public final class RenderSceneGuide {
     }
     private static void drawArchitecture(Graphics2D g,RenderArchitecturalOpenings.Result architecture,double tilt,double cutawayDepth) {
         List<RenderArchitecturalOpenings.Wall> walls=new ArrayList<>(architecture.walls());
+        double wallHeight=architecture.wallHeightMm();
         walls.sort(Comparator.comparingDouble(wall->wall.center().x+wall.center().y));
         for(var wall:walls) {
             boolean cutaway=wall.center().x+wall.center().y>cutawayDepth;
             var openings=wall.openings().stream().sorted(Comparator.comparingDouble(RenderArchitecturalOpenings.Opening::startMm)).toList();
-            double cursor=0,fullHeight=cutaway?120:RenderArchitecturalOpenings.WALL_HEIGHT_MM;
+            double cursor=0,fullHeight=cutaway?Math.min(120,wallHeight):wallHeight;
             for(var opening:openings) {
                 wallRange(g,wall,cursor,opening.startMm(),0,fullHeight,tilt,cutaway);
                 if(!cutaway) {
                     wallRange(g,wall,opening.startMm(),opening.endMm(),0,opening.bottomMm(),tilt,false);
-                    wallRange(g,wall,opening.startMm(),opening.endMm(),opening.topMm(),RenderArchitecturalOpenings.WALL_HEIGHT_MM,tilt,false);
+                    wallRange(g,wall,opening.startMm(),opening.endMm(),opening.topMm(),wallHeight,tilt,false);
                 }
                 opening(g,wall,opening,tilt);cursor=Math.max(cursor,opening.endMm());
             }

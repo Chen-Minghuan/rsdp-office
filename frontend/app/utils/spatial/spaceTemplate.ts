@@ -11,6 +11,8 @@ export function templateSignature(scene: SpatialSceneSnapshot) {
   return JSON.stringify({
     spaces: scene.spaces.map(space => ({
       id: space.spaceId, name: space.name, category: space.category,
+      displayCategory: space.displayCategory || space.category,
+      displayCategoryColor: space.displayCategoryColor ?? null,
       geometry: { outer: space.designGeometry.outer, holes: space.designGeometry.holes || [] },
     })).sort((a, b) => a.id.localeCompare(b.id)),
     obstacles: (scene.obstacles || []).map(obstacle => ({ id: obstacle.obstacleId, kind: obstacle.kind, spaceId: obstacle.spaceId, geometry: obstacle.geometry, excludesFloorArea: obstacle.excludesFloorArea })).sort((a, b) => a.id.localeCompare(b.id)),
@@ -55,6 +57,8 @@ export function zonesFromTemplate(template: SpaceTemplate): ZoneObject[] {
     return {
       id: space.spaceId, kind: 'zone', x: bounds.minX, y: -bounds.maxY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY,
       name: space.name, zoneType: mapRoomType(space.category), seats: 0, note: '', tone: (['blue', 'green', 'pink', 'yellow', 'purple'] as const)[index % 5] as ZoneObject['tone'],
+      displayCategory: space.displayCategory || space.category,
+      displayCategoryColor: space.displayCategoryColor,
       polygon, sourcePolygon: polygon.map(([x, y]) => [x, y]), reviewUnit: 'mm', mmPerSourceUnit: 1, pixelToMeter: 0.001,
       actualWidthMm: space.derived.rectangleDimensions?.widthMm, actualDepthMm: space.derived.rectangleDimensions?.depthMm,
       source: 'recognition', geometrySource: space.origin === 'VISION' ? 'ai_vision' : space.origin === 'CAD' ? 'cad_geometry' : 'manual_geometry',
