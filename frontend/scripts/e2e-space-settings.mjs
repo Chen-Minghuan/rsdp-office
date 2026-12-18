@@ -46,6 +46,8 @@ try {
     unitResolution: { canonicalUnit: 'px', confirmed: false },
     rooms: [{ roomId: 'UNC-1', label: '待校准房间', roomType: 'OPEN_OFFICE', polygon: [[100, 100], [700, 100], [700, 500], [100, 500]], geometrySource: 'ai_vision' }],
   }
+  const categoryRules = new Map([['展陈区', { name: '展陈区', available: true, generation: null, color: '#3D6E86' }]])
+  let categoryGeneration = 0
   await context.route('**/api/v1/**', route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/v1/office/projects') return route.fulfill({ json: { code: 200, data: [{
@@ -55,6 +57,17 @@ try {
     }] } })
     if (path === '/api/v1/floor-plan/SETTINGS-CAD') return route.fulfill({ json: { code: 200, data: cadSource } })
     if (path === '/api/v1/floor-plan/SETTINGS-UNC') return route.fulfill({ json: { code: 200, data: uncalibratedSource } })
+    if (path.endsWith('/space-categories') && route.request().method() === 'GET') {
+      return route.fulfill({ json: { code: 200, data: [...categoryRules.values()] } })
+    }
+    if (path.endsWith('/space-categories') || path.endsWith('/space-categories/remove')) {
+      const { name } = route.request().postDataJSON()
+      const available = !path.endsWith('/remove')
+      const generation = available ? categoryRules.get(name)?.generation ?? null : 'category-' + ++categoryGeneration
+      const rule = { name, available, generation }
+      categoryRules.set(name, rule)
+      return route.fulfill({ json: { code: 200, data: rule } })
+    }
     if (path.endsWith('/canvas/cart-transaction') && route.request().method() === 'PUT') {
       const body = route.request().postDataJSON()
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data: {
@@ -136,9 +149,10 @@ try {
   await form.getByTestId('label-custom-category-input').fill('贵宾接待')
   await form.getByTestId('label-custom-category-confirm').click()
   await save()
+  await form.waitFor({ state: 'detached' })
   const customized = await storedZone('SET-RECT')
   assert.equal(customized.displayCategory, 'CUSTOM:贵宾接待', '自定义展示分类已保存')
-  assert.equal(customized.zoneType, 'OTHER', '自定义分类标准用途落 OTHER')
+  assert.equal(customized.zoneType, 'MEETING_ROOM', '自定义分类保留原标准用途')
   assert.equal(customized.clearHeightMm, 3200, '净高度按空间保存')
   assert.ok(customized.displayCategoryColor, '自定义分类保存创建时分配的基色')
   assert.equal(customized.actualWidthMm, 5000, '净高度与分类不改变平面尺寸')
@@ -168,7 +182,7 @@ try {
   assert.equal(await canvasFill('SET-SECOND'), customFill, '整层同一展示分类使用一致色块')
   assert.equal((await storedZone('SET-SECOND')).displayCategoryColor, customized.displayCategoryColor, '同分类房间复用同一持久化基色')
 
-  // 标准用途已为 OTHER 时，改展示分类保留同一份已确认排版与复核凭据。
+  // 改展示分类时保留标准用途、已确认排版与复核凭据。
   await page.evaluate(() => {
     const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const zone = office.zones.find(item => item.id === 'SET-RECT')
@@ -189,10 +203,32 @@ try {
   await form.waitFor({ state: 'detached' })
   const displayEdited = await storedZone('SET-RECT')
   assert.equal(displayEdited.displayCategory, 'CUSTOM:安静工作区')
-  assert.equal(displayEdited.zoneType, 'OTHER')
+  assert.equal(displayEdited.zoneType, 'MEETING_ROOM')
   assert.deepEqual(displayEdited.polygon, beforeDisplayEdit.polygon)
   assert.deepEqual(displayEdited.reviewConfirmation, beforeDisplayEdit.reviewConfirmation, '只改展示分类保留复核凭据')
   assert.equal((await storedZone('CONFIRMED-SET-DESK')).layoutConfirmed, true, '只改展示分类保留已确认排版')
+
+  const category = page.getByLabel('自定义分类', { exact: true })
+  assert.equal(await category.locator('optgroup[label="项目自定义"] option', { hasText: '展陈区' }).count(), 1, '可使用项目其他楼层的分类')
+  await page.getByRole('button', { name: '管理分类', exact: true }).click()
+  const manager = page.getByRole('dialog', { name: '管理自定义分类' })
+  await manager.getByLabel('要删除的分类').selectOption('安静工作区')
+  await manager.getByRole('button', { name: '删除分类', exact: true }).click()
+  await manager.waitFor({ state: 'hidden' })
+  const archived = await storedZone('SET-RECT')
+  assert.equal(await category.inputValue(), 'original')
+  assert.equal(archived.zoneType, 'MEETING_ROOM')
+  assert.equal(archived.displayCategory, undefined)
+  assert.deepEqual(archived.polygon, displayEdited.polygon)
+  assert.deepEqual(archived.reviewConfirmation, displayEdited.reviewConfirmation)
+  assert.equal((await storedZone('CONFIRMED-SET-DESK')).layoutConfirmed, true)
+  assert.equal(await category.locator('option', { hasText: '安静工作区' }).count(), 0)
+  await category.selectOption('new')
+  await form.getByTestId('label-custom-category-input').fill('安静工作区')
+  await form.getByTestId('label-custom-category-confirm').click()
+  await save()
+  await form.waitFor({ state: 'detached' })
+  assert.equal((await storedZone('SET-RECT')).displayCategoryGeneration, 'category-1', '同名重建采用新代次')
 
   // 三档窗口：面板不被画布边缘裁切（真实鼠标打开，非设值）
   for (const width of [768, 1024, 1600]) {
@@ -235,7 +271,7 @@ try {
   assert.equal((await storedZone('UNC-1')).clearHeightMm, 3000, '未校准空间也可保存净高度')
 
   assert.deepEqual(errors, [], '页面无运行错误')
-  console.log('房间设置面板 UI 回归通过：字段默认值、名称候选、10mm 步进、取消不落库、分类同步、自定义分类、净高度、刷新保留、色块区分、异形与未校准降级。使用模拟 API。')
+  console.log('房间设置与项目分类管理 UI 回归通过，覆盖保存回读、跨楼层候选、删除回退、同名重建、配色、几何与确认状态。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

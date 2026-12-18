@@ -52,6 +52,7 @@ import { mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem } from '~/uti
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { detectTranslation, shiftZoneOwnedObjects, translateZonePatch } from '~/utils/spatial/zoneTranslation'
 import { MAX_SPACE_NAME_LENGTH, planZoneRenames } from '~/utils/spatial/spaceBatchRename'
+import { clearDisplayCategory, isCustomDisplayCategory } from '~/utils/spatial/spaceCategories'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { planCartLineReduction, planZoneContentClear, planZoneDeletion } from '~/utils/cartLineReduction'
@@ -2521,9 +2522,16 @@ export const useOfficeStore = defineStore('office', {
 
     /** 保存后把服务端维护的复核确认状态（STALE/CONFIRMED）合并回本地空间。 */
     mergeServerReviewConfirmations(objects: OfficeObject[]) {
-      const confirmations = new Map(objects.filter(item => item.kind === 'zone').map(item => [item.id, item.reviewConfirmation]))
+      const savedZones = new Map(objects.filter(item => item.kind === 'zone').map(item => [item.id, item]))
       this.objects.forEach(item => {
-        if (item.kind === 'zone' && confirmations.has(item.id)) item.reviewConfirmation = confirmations.get(item.id)
+        if (item.kind !== 'zone') return
+        const saved = savedZones.get(item.id)
+        if (!saved) return
+        item.reviewConfirmation = saved.reviewConfirmation
+        if (isCustomDisplayCategory(item.displayCategory) && !saved.displayCategory) {
+          clearDisplayCategory(item)
+          this.spaceTemplateDirty = true
+        }
       })
     },
 
@@ -2576,7 +2584,7 @@ export const useOfficeStore = defineStore('office', {
       this.schedulePersist()
     },
 
-    async resizeZoneByMm(id: string, widthMm: number, depthMm: number, clearIds: string[] = [], attributes: Partial<Pick<ZoneObject, 'name' | 'zoneType' | 'displayCategory' | 'displayCategoryColor' | 'clearHeightMm'>> = {}) {
+    async resizeZoneByMm(id: string, widthMm: number, depthMm: number, clearIds: string[] = [], attributes: Partial<Pick<ZoneObject, 'name' | 'zoneType' | 'displayCategory' | 'displayCategoryColor' | 'displayCategoryGeneration' | 'clearHeightMm'>> = {}) {
       const zone = this.zones.find(item => item.id === id)
       if (!zone || !Number.isFinite(widthMm) || !Number.isFinite(depthMm) || widthMm <= 0 || depthMm <= 0) return '请输入有效的空间宽度与进深'
       if (zone.polygon?.length) {
@@ -2614,7 +2622,7 @@ export const useOfficeStore = defineStore('office', {
       }, { clearIds, reviewIds })
     },
 
-    async updateZonePolygon(id: string, polygon: Array<[number, number]>, clearIds: string[] = [], attributes: Partial<Pick<ZoneObject, 'name' | 'zoneType' | 'displayCategory' | 'displayCategoryColor' | 'clearHeightMm'>> = {}) {
+    async updateZonePolygon(id: string, polygon: Array<[number, number]>, clearIds: string[] = [], attributes: Partial<Pick<ZoneObject, 'name' | 'zoneType' | 'displayCategory' | 'displayCategoryColor' | 'displayCategoryGeneration' | 'clearHeightMm'>> = {}) {
       const zone = this.zones.find(item => item.id === id)
       const bounds = polygonBoundsMm(polygon)
       if (!zone || !bounds) return '缺少有效的空间轮廓'

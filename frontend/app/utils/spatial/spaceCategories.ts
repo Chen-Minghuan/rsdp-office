@@ -7,7 +7,17 @@ export type SpaceCategoryRef = Pick<ZoneObject, 'zoneType' | 'displayCategory' |
 
 /** 自定义展示分类使用「CUSTOM:名称」编码：名称即稳定标识，跨设备取色结果一致。 */
 export const CUSTOM_DISPLAY_CATEGORY_PREFIX = 'CUSTOM:'
+export const ORIGINAL_DISPLAY_CATEGORY = 'original'
+export const ADD_DISPLAY_CATEGORY = 'new'
+export const MAX_DISPLAY_CATEGORY_NAME_LENGTH = 40
 export const DEFAULT_CLEAR_HEIGHT_MM = 2800
+
+export interface ProjectSpaceCategory {
+  name: string
+  generation?: string | null
+  available: boolean
+  color?: string | null
+}
 
 export interface SpaceDisplayCategoryOption {
   value: string
@@ -49,6 +59,16 @@ export function displayCategoryLabel(value?: string | null): string {
   return type ? ZONE_TYPE_LABELS[type] : value
 }
 
+export function assignedDisplayCategory(zone: ZoneObject): string {
+  return zone.displayCategory || ORIGINAL_DISPLAY_CATEGORY
+}
+
+export function clearDisplayCategory(zone: ZoneObject) {
+  delete zone.displayCategory
+  delete zone.displayCategoryColor
+  delete zone.displayCategoryGeneration
+}
+
 /** 展示分类读取回退：旧草稿没有该字段时由标准用途反推，只读推导，不落库、不改复核状态。 */
 export function zoneDisplayCategory(zone: Pick<ZoneObject, 'zoneType' | 'displayCategory'>): string {
   return zone.displayCategory || zone.zoneType || 'OTHER'
@@ -73,9 +93,9 @@ export function allocateCustomCategoryColor(zones: SpaceCategoryRef[]): string {
   return nextUniqueSpaceColor(used, zones.length)
 }
 
-/** 单向同步：展示分类 → 标准用途。自定义分类没有专属排版语义，落 OTHER。 */
+/** 内置分类可以更新标准用途，自定义分类保留房间原有的排版语义。 */
 export function zoneTypeForDisplayCategory(value: string, current: ZoneType): ZoneType {
-  if (isCustomDisplayCategory(value)) return 'OTHER'
+  if (isCustomDisplayCategory(value)) return current
   return standardZoneType(value) ?? current
 }
 
