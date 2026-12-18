@@ -174,6 +174,8 @@ export interface LayoutPreview {
   seatClearanceMm: number
   manuallyAdjusted?: boolean
   mixedSpacing?: OfficeLayoutSpacing
+  /** 房间方案粘贴：整组自由拖动、无吸附、任意位置可确认，不影响自动布局预览。 */
+  roomLayoutPaste?: boolean
 }
 
 export interface LayoutProposal {

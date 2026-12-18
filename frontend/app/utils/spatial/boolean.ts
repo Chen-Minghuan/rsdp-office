@@ -96,7 +96,7 @@ export function subtractColumnsFromRing(source: Array<[number, number]>, columns
 
 /** 多房间共享同一批柱形：无交集一律忽略；没有实际变化返回空修改集，有效房间任一项失败则整批不修改。 */
 export function planColumnCutouts(
-  zones: Array<{ id: string, name: string, polygon?: Array<[number, number]> }>,
+  zones: Array<{ id: string, name: string, polygon?: Array<[number, number]>, locked?: boolean }>,
   columns: Array<Array<[number, number]>>,
 ): { changes: Array<{ zoneId: string, ring: Array<[number, number]> }> } | { problem: string } {
   if (!columns.length) return { problem: '请先绘制要剔除的柱形' }
@@ -105,6 +105,7 @@ export function planColumnCutouts(
     if (!zone.polygon?.length) continue
     const overlapping = columns.filter(column => ringsOverlap(zone.polygon!, column))
     if (!overlapping.length) continue
+    if (zone.locked) return { problem: `「${zone.name}」已锁定，请先解锁后再剔除柱形` }
     const result = subtractColumnsFromRing(zone.polygon, overlapping)
     if ('problem' in result) return { problem: `「${zone.name}」${result.problem}` }
     changes.push({ zoneId: zone.id, ring: result.ring })

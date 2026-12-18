@@ -119,18 +119,41 @@ watch(() => props.hasDrawingUnderlay, available => {
 })
 function startConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
   if (props.readOnly) return
+  store.cancelObstaclePlacement()
+  store.cancelFurniturePlacement()
+  store.cancelChannelPlacement()
   tool.value = 'constraints-' + kind
   openPopover.value = null
 }
+const measureHintVisible = ref(false)
+let measureHintTimer: ReturnType<typeof setTimeout> | undefined
+function showMeasureHint() {
+  measureHintVisible.value = true
+  if (measureHintTimer) clearTimeout(measureHintTimer)
+  measureHintTimer = setTimeout(() => {
+    measureHintVisible.value = false
+    measureHintTimer = undefined
+  }, 3000)
+}
+function toggleMeasureLink() {
+  measureLinkActive.value = !measureLinkActive.value
+  if (measureLinkActive.value) { store.cancelObstaclePlacement(); showUnderlay.value = true; tool.value = 'select' }
+  showMeasureHint()
+}
+onBeforeUnmount(() => {
+  if (measureHintTimer) clearTimeout(measureHintTimer)
+})
 /** GEOM-016 布置区绘制入口：矩形/椭圆拖绘或逐点多边形，绘制提交走 store.saveZoneLayoutRegion。 */
 function startRegionTool(shape: 'rect' | 'ellipse' | 'poly') {
   if (props.readOnly) return
+  store.cancelObstaclePlacement()
   tool.value = 'region-' + shape
   openPopover.value = null
 }
 /** GEOM-018 设施标注入口：固定图标点位直接放置、线型逐点/沿墙、占用型拖绘矩形。 */
 function startFacilityTool(kind: SpatialFacilityKind, subKind?: 'floor' | 'wall') {
   if (props.readOnly) return
+  store.cancelObstaclePlacement()
   tool.value = subKind ? `facility-${kind}:${subKind}` : `facility-${kind}`
   openPopover.value = null
 }
@@ -168,7 +191,7 @@ const designToolStates = computed<Record<string, SpaceToolbarToolState>>(() => {
     states[key] = { active: openPopover.value === key, expanded: openPopover.value === key, testId: annotationTestIds[key], activate: () => togglePopover(key) }
   }
   states.mirror = { disabled: !props.canMirror, hint: props.canMirror ? '' : '请先选中家具' }
-  states.rotate = { disabled: !props.canRotate, hint: props.canRotate ? '旋转 90°（空格）' : '请先选中家具', testId: 'rotate-selection', activate: () => emit('rotateFurniture') }
+  states.rotate = { disabled: !props.canRotate, hint: props.canRotate ? '旋转 90°（空格）' : '请先选中家具或门', testId: 'rotate-selection', activate: () => emit('rotateFurniture') }
   return states
 })
 const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [

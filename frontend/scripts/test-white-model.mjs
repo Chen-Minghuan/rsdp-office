@@ -30,6 +30,7 @@ assert.equal(furnitureHeightMm('no-such'), 750)
 assert.deepEqual(obstacleVolumeStyle('COLUMN'), { heightMm: 2800, baseMm: 0, tone: 'column' })
 assert.deepEqual(obstacleVolumeStyle('WINDOW'), { heightMm: 1200, baseMm: 900, tone: 'window' })
 assert.equal(obstacleVolumeStyle('DOOR_CLEARANCE').heightMm, 20)
+assert.deepEqual(obstacleVolumeStyle('DOOR_OPENING'), { heightMm: 2100, baseMm: 0, tone: 'obstacle' })
 assert.equal(facilityKindLabel.POWER_OUTLET, '电源插座')
 
 // 旧矩形窗派生为嵌墙窗洞，不把标注带深度当成窗厚或改写原始标注。
@@ -47,7 +48,7 @@ assert.deepEqual(windowScene.walls.map(w => w.heightMm), noWindowScene.walls.map
 assert.ok(windowScene.walls[0].heightMm > windowScene.walls[0].openings[0].topMm, '窗洞保持在墙体内部')
 assert.equal(JSON.stringify(legacyWindow), legacySnapshot, '投影仅用于 3D 渲染，不修改原标注')
 
-const { windowLineObstacle } = await import(obstacles)
+const { windowLineObstacle, doorOpeningOnWall } = await import(obstacles)
 const win = (a, b, id) => windowLineObstacle('POLY', { x: a[0], y: -a[1] }, { x: b[0], y: -b[1] }, id)
 const polyZone = { id: 'POLY', reviewUnit: 'mm', polygon: [[-2000, -1000], [4000, -1000], [4000, 3000], [0, 6000], [-2000, 3000]], obstacles: [
   win([-1000, -1000], [0, -1000], 'H1'), win([500, -1000], [1500, -1000], 'H2'),
@@ -69,6 +70,21 @@ assert.equal(overlapScene.walls[0].openings.length, 1, '重叠标注只生成一
 assert.deepEqual(overlapScene.walls[0].openings[0], { startMm: 1000, endMm: 3500, bottomMm: 900, topMm: 2100 })
 
 // 门洞从扇形铰链与两条径向边匹配墙，不把整块净空外接矩形当门宽。
+const openingZone = { id: 'OPENING-ROOM', reviewUnit: 'mm', polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]] }
+const opening = doorOpeningOnWall(openingZone, { x: 1000, y: 100 }, { x: 2200, y: 100 }, 'OPENING')
+const openingSnapshot = JSON.stringify(opening)
+const openingScene = buildWhiteModelScene({ ...openingZone, obstacles: [opening] }, [])
+assert.deepEqual(openingScene.walls[0].openings, [{ startMm: 1000, endMm: 2200, bottomMm: 0, topMm: 2100 }], '独立门洞生成落地开口')
+assert.equal(openingScene.windows.length, 0)
+assert.equal(openingScene.doors.length, 0, '纯门洞不虚构门扇')
+assert.equal(openingScene.volumes.length, 0, '门洞开口线不生成禁放体积')
+assert.equal(JSON.stringify(opening), openingSnapshot, '门洞渲染不改写原几何')
+const minimumOpening = doorOpeningOnWall(openingZone, { x: 0, y: 0 }, { x: 10, y: 0 }, 'MIN-OPENING')
+const legacyShortOpening = { ...windowLineObstacle(openingZone.id, { x: 1000, y: 0 }, { x: 1005, y: 0 }, 'SHORT'), kind: 'DOOR_OPENING' }
+const minimumScene = buildWhiteModelScene({ ...openingZone, obstacles: [minimumOpening, legacyShortOpening] }, [])
+assert.deepEqual(minimumScene.walls[0].openings, [{ startMm: 0, endMm: 10, bottomMm: 0, topMm: 2100 }],
+  '白模保留墙端完整的 10 mm 开口，旧短门洞不生成开口')
+
 const { doorClearanceObstacle } = await import(obstacles)
 const doorZone = { id: 'DOOR-ROOM', reviewUnit: 'mm', x: 0, y: 0, w: 6000, h: 4000 }
 const doorCases = [

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import SpatialCanvas from './SpatialCanvas.vue'
+import RoomActionMenu from './RoomActionMenu.vue'
 import ReviewRoomList from './ReviewRoomList.vue'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { productSchemeRoute, projectDrawingRoute } from '~/utils/projectBenchRoutes'
-import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneOverlapNames, zoneReviewMessage } from '~/utils/spatial/review'
+import GeometryContentGuardDialog from './GeometryContentGuardDialog.vue'
+import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneOverlapNames, zoneReviewMessage, zoneRing } from '~/utils/spatial/review'
 import { formatConfirmAllReviewMessage } from '~/utils/spaceReviewMessage'
 import { fitCameraToBoundsBySystem, toScreen } from '~/utils/spatial/camera'
 import { CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
@@ -28,6 +30,10 @@ import type { SketchShapeKind } from '~/utils/spatial/geometry'
 import type { NotifyDisplayPlacement, NotifyType } from '~/composables/useNotify'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
+import { detectTranslation, zoneHasContent } from '~/utils/spatial/zoneTranslation'
+import { hasStructuralContent, zoneStructuralContent } from '~/utils/spatial/zoneContent'
+import type { GeometryGuardDecision, GeometryGuardRow, GeometryGuardVariant } from '~/utils/spatial/zoneContent'
+import { planColumnCutouts, unionRings } from '~/utils/spatial/boolean'
 
 const CONTOUR_DRAG_THRESHOLD_PX = 3
 const notifyService = useNotify()
@@ -100,7 +106,6 @@ const columnCutting = computed(() => tool.value === 'subtract' && subtractMode.v
 /** GEOM-014 合并/剔除两步点选：第一项为保留/被裁剪空间。 */
 const booleanPicks = ref<string[]>([])
 const showUnderlay = ref(true), showOutline = ref(true), showDimensions = ref(true), showOriginal = ref(false)
-const comparingOriginal = ref(false)
 const underlayOpacity = ref(0.75)
 const layerMenuOpen = ref(false)
 const camera = ref<CameraTransform>({ zoom: 1, panX: 0, panY: 0 })
@@ -158,6 +163,13 @@ const sketchTargetColor = computed(() => {
   return target ? structureColors.value.bySpaceId.get(target.spaceId) || null : null
 })
 type ReviewPoint = { x: number; y: number }
+/** 整体拖动有内容空间时，空间内容在松手提交时才随轮廓移动；拖动期间空间列表不显示临时相交/越界警告，松手后再按提交后的几何检查。 */
+const suppressListWarnings = computed(() => {
+  const current = drag.value
+  if (!current || current.operation !== 'move') return false
+  const zone = store.zones.find(item => item.id === current.zoneId)
+  return !!zone && zoneHasContent(zone, store.objects)
+})
 const columnDrafts = ref<Array<Array<ReviewPoint>>>([])
 const columnDraftRedo = ref<Array<Array<ReviewPoint>>>([])
 const columnPoints = ref<ReviewPoint[]>([])
@@ -415,19 +427,58 @@ const advancingLayout = ref(false)
 const confirmingAll = ref(false)
 const confirmingReviewId = ref<string | null>(null)
 const overlapEnterDialog = ref<{ zoneId: string; zoneName: string; overlapNames: string[] } | null>(null)
+interface GeometryGuardPending {
+  title: string
+  description: string
+  rows: GeometryGuardRow[]
+  confirmLabel: string
+  variant: GeometryGuardVariant
+  resolve: (decisions: Record<string, GeometryGuardDecision> | null) => void
+}
+const geometryGuard = ref<GeometryGuardPending | null>(null)
 let reviewContextVersion = 0
 watch([() => router.currentRoute.value.fullPath, () => workspace.currentFloorId, () => store.workspaceId, () => store.schemeToken, storageScope, readOnly, canBatchEdit], () => {
   reviewContextVersion++
+  cancelGeometryGuard()
   advancingLayout.value = false
   confirmingAll.value = false
   confirmingReviewId.value = null
   overlapEnterDialog.value = null
+  roomActionMenu.value = null
   notifyService.dismissScope('space-review')
 }, { flush: 'sync' })
 onBeforeUnmount(() => {
   reviewContextVersion++
+  cancelGeometryGuard()
   notifyService.dismissScope('space-review')
 })
+
+function cancelGeometryGuard() {
+  const pending = geometryGuard.value
+  if (!pending) return
+  geometryGuard.value = null
+  pending.resolve(null)
+}
+function resolveGeometryGuard(decisions: Record<string, GeometryGuardDecision>) {
+  const pending = geometryGuard.value
+  if (!pending) return
+  geometryGuard.value = null
+  pending.resolve(decisions)
+}
+function requestGeometryGuard(title: string, description: string, rows: GeometryGuardRow[], confirmLabel = '清空', variant: GeometryGuardVariant = 'per-row'): Promise<Record<string, GeometryGuardDecision> | null> {
+  if (!rows.length) return Promise.resolve({})
+  cancelGeometryGuard()
+  return new Promise(resolve => {
+    geometryGuard.value = { title, description, rows, confirmLabel, variant, resolve }
+  })
+}
+function zoneGuardRow(zone: ZoneObject, note?: string): GeometryGuardRow | null {
+  const content = zoneStructuralContent(zone, store.objects, store.cart)
+  return hasStructuralContent(content) ? { zoneId: zone.id, zoneName: zone.name, content, note } : null
+}
+function guardDecisionsBy(decisions: Record<string, GeometryGuardDecision>, decision: GeometryGuardDecision) {
+  return Object.entries(decisions).filter(([, value]) => value === decision).map(([id]) => id)
+}
 
 function submittedReviewProblems() {
   const submittedZones = store.zones
@@ -442,19 +493,64 @@ function advanceGeometrySnapshot() {
   return JSON.stringify(store.zones.map(({ reviewConfirmation, confirmed, confirmedAt, ...geometry }) => geometry))
 }
 
-const enterRoomBlocker = computed(() => {
-  if (interactionBlocker.value) return interactionBlocker.value
-  if (!selectedId.value) return '请先在画布或右侧列表中选择一个空间'
-  return withCalibrationHint(store.zoneLayoutBlocker(selectedId.value))
-})
+const enterRoomBlocker = computed(() => selectedId.value ? enterRoomBlockerFor(selectedId.value) : '请先在画布或右侧列表中选择一个空间')
+function enterRoomBlockerFor(zoneId: string) {
+  return interactionBlocker.value || withCalibrationHint(store.zoneLayoutBlocker(zoneId))
+}
+const roomActionMenu = ref<{ zoneId: string; x: number; y: number } | null>(null)
+const roomActionZone = computed(() => store.zones.find(zone => zone.id === roomActionMenu.value?.zoneId) || null)
+function onSpaceContextMenu(payload: { spaceId: string; clientX: number; clientY: number }) {
+  if (!store.zones.some(zone => zone.id === payload.spaceId)) return
+  selectedId.value = payload.spaceId
+  labelEditing.value = false
+  roomActionMenu.value = { zoneId: payload.spaceId, x: payload.clientX, y: payload.clientY }
+}
+async function onRoomAction(action: 'enter' | 'edit' | 'copy' | 'paste' | 'lock' | 'placeholder') {
+  const zoneId = roomActionMenu.value?.zoneId
+  const zone = roomActionZone.value
+  roomActionMenu.value = null
+  if (!zoneId || !zone) return
+  if ((action === 'edit' || action === 'paste') && zone.locked) {
+    notify('已锁定，请先解锁', { type: 'warning' })
+    return
+  }
+  if (action === 'enter') { await onEnterRoomById(zoneId); return }
+  if (action === 'edit') {
+    if (readOnly.value) { notify('当前为只读查看模式', { type: 'warning' }); return }
+    selectedId.value = zoneId
+    cancelMeasure()
+    cancelCalibration()
+    tool.value = 'edit'
+    return
+  }
+  if (action === 'copy') {
+    const problem = store.copyRoomLayout(zoneId)
+    notify(problem || `已复制「${zone.name}」的整组家具、相对排版和已有选品；右键目标房间即可粘贴`, { type: problem ? 'warning' : 'success' })
+    return
+  }
+  if (action === 'paste') {
+    const previousRoute = router.currentRoute.value.fullPath
+    const problem = store.beginRoomLayoutPaste(zoneId)
+    if (problem) { notify(problem, { type: 'warning' }); return }
+    await onEnterRoomById(zoneId)
+    if (router.currentRoute.value.fullPath === previousRoute && !overlapEnterDialog.value) store.cancelRoomLayoutPaste()
+    return
+  }
+  if (action === 'lock') {
+    const problem = store.setZoneLocked(zoneId, !zone.locked)
+    notify(problem || `${zone.locked ? '已解锁' : '已锁定'}「${zone.name}」，可撤销`, { type: problem ? 'warning' : 'success' })
+    return
+  }
+  notify('暂未开放', { type: 'info' })
+}
 
 async function proceedEnterRoom(zoneId: string) {
   if (!zoneId || advancingLayout.value || confirmingAll.value || confirmingReviewId.value) return
-  if (enterRoomBlocker.value) { notify(enterRoomBlocker.value, { type: 'warning' }); return }
+  if (enterRoomBlockerFor(zoneId)) { notify(enterRoomBlockerFor(zoneId)!, { type: 'warning' }); return }
   if (readOnly.value) {
     const entryBlocker = store.zoneEntryBlocker(zoneId)
     if (entryBlocker) { notify(withCalibrationHint(entryBlocker) || entryBlocker, { type: 'warning' }); return }
-    router.push(productSchemeRoute(workspace.currentFloorId, zoneId, route.query))
+    await router.push(productSchemeRoute(workspace.currentFloorId, zoneId, route.query))
     return
   }
 
@@ -464,7 +560,7 @@ async function proceedEnterRoom(zoneId: string) {
   try {
     await store.waitForFloorSync(store.workspaceId)
     if (context !== reviewContextVersion) return
-    const currentBlocker = enterRoomBlocker.value
+    const currentBlocker = enterRoomBlockerFor(zoneId)
     if (currentBlocker) { notify(currentBlocker, { type: 'warning' }); return }
     if (advanceGeometrySnapshot() !== geometry) { notify('画布已有后续编辑，请重新点击进入房间'); return }
     const targetZone = store.zones.find(zone => zone.id === zoneId)
@@ -478,7 +574,7 @@ async function proceedEnterRoom(zoneId: string) {
       notify(withCalibrationHint(store.zoneEntryBlocker(zoneId)) || '当前空间暂不可进入房间', { type: 'warning' })
       return
     }
-    router.push(productSchemeRoute(workspace.currentFloorId, zoneId, route.query))
+    await router.push(productSchemeRoute(workspace.currentFloorId, zoneId, route.query))
   } catch (cause) {
     if (context === reviewContextVersion) notifyReviewFailure(cause instanceof Error ? cause.message : '进入房间核验失败，请稍后重试')
   } finally {
@@ -487,9 +583,13 @@ async function proceedEnterRoom(zoneId: string) {
 }
 
 async function onEnterRoom() {
-  const zoneId = selectedId.value
+  if (selectedId.value) await onEnterRoomById(selectedId.value)
+}
+
+async function onEnterRoomById(zoneId: string) {
   if (!zoneId || advancingLayout.value || confirmingAll.value || confirmingReviewId.value) return
-  if (enterRoomBlocker.value) { notify(enterRoomBlocker.value, { type: 'warning' }); return }
+  const blocker = enterRoomBlockerFor(zoneId)
+  if (blocker) { notify(blocker, { type: 'warning' }); return }
   const overlapNames = overlapNamesByZone.value.get(zoneId) || []
   if (overlapNames.length) {
     const zone = zones.value.find(item => item.id === zoneId)
@@ -505,6 +605,10 @@ async function confirmEnterOverlappingRoom() {
   if (pending) await proceedEnterRoom(pending.zoneId)
 }
 
+function closeOverlapEnterDialog() {
+  overlapEnterDialog.value = null
+  store.cancelRoomLayoutPaste()
+}
 function onEnterProductCanvas() {
   notify('产品画布功能即将上线，敬请期待', { type: 'info' })
 }
@@ -616,6 +720,7 @@ function showReviewSummary(
 function renameRoom(zoneId: string, name: string) {
   if (readOnly.value) return
   const zone = store.zones.find(item => item.id === zoneId)
+  if (zone?.locked) { notify('已锁定，请先解锁后再重命名', { type: 'warning' }); return }
   if (!zone || !name || name === zone.name) return
   store.updateObject(zone.id, { name } as Partial<ZoneObject>)
   notify(`已重命名为「${name}」`, { type: 'success' })
@@ -662,6 +767,11 @@ const scaleDragHint = computed(() => {
 const scaleOriginalRing = computed(() => drag.value?.uniformScale && scalePointer.value ? drag.value.initial || null : null)
 
 watch(tool, (value, previous) => {
+  if (value === 'edit' && selected.value?.locked) {
+    tool.value = 'select'
+    notify('已锁定，请先解锁后再编辑轮廓', { type: 'warning' })
+    return
+  }
   labelEditing.value = false
   pointHover.value = null
   booleanPicks.value = []
@@ -853,21 +963,49 @@ function redoColumnDraft() {
   const point = columnPointRedo.value.pop()
   if (point) columnPoints.value.push(point)
 }
-function applyColumnCutout() {
+async function applyColumnCutout() {
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) return
   if (columnPoints.value.length && !finishColumnDraft()) return
   if (!columnDrafts.value.length) return
   const columns = columnDrafts.value.map(ring => ring.map((point): [number, number] => [point.x, calibrated.value ? -point.y : point.y]))
-  const result = store.cutColumnsFromZones(columns)
-  if ('problem' in result) { notify('剔除未应用：' + result.problem); return }
+  const plan = planColumnCutouts(store.zones, columns)
+  if ('problem' in plan) { notify('剔除未应用：' + plan.problem); return }
+  const affected = plan.changes
+    .map(change => store.zones.find(zone => zone.id === change.zoneId))
+    .filter((zone): zone is ZoneObject => !!zone)
+  const rows = affected
+    .map(zone => zoneGuardRow(zone))
+    .filter((row): row is GeometryGuardRow => !!row)
+  const context = reviewContextVersion
+  const decisions = await requestGeometryGuard(
+    '柱形剔除会改变空间面积',
+    '以下空间位于柱形剔除范围内且已有结构类对象。请为每个空间选择「撤销」（保持原轮廓与对象）或「清空」（应用剔除并清空该空间的结构类对象）；未列出的空间将自动完成剔除。',
+    rows,
+  )
+  if (context !== reviewContextVersion) return
+  if (decisions === null) { notify('已取消本次柱形剔除，空间与对象保持不变'); return }
+  const excluded = guardDecisionsBy(decisions, 'undo')
+  const clearIds = guardDecisionsBy(decisions, 'clear')
+  const result = await store.cutColumnsFromZones(columns, excluded, clearIds)
+  if ('problem' in result) { notify('剔除未应用：' + result.problem, { type: 'error' }); return }
   const zoneCount = result.zoneIds.length
+  const undoCount = excluded.length
   cancelColumnCutout()
-  if (zoneCount) notify(`已从 ${zoneCount} 个空间剔除相交区域，可撤销或恢复`)
+  if (zoneCount || undoCount) {
+    const suffix = [
+      undoCount ? `已保留 ${undoCount} 个空间原轮廓与对象` : '',
+      clearIds.length ? `已清空 ${clearIds.length} 个空间的结构类对象` : '',
+    ].filter(Boolean).join('，')
+    notify(zoneCount
+      ? `已从 ${zoneCount} 个空间剔除相交区域${suffix ? '；' + suffix : ''}，可撤销或恢复`
+      : `已撤销 ${undoCount} 个空间的柱形剔除，原轮廓与对象保持不变`)
+  }
 }
 function booleanZoneName(id: string) {
   return store.zones.find(zone => zone.id === id)?.name || ''
 }
 async function pickBooleanZone(id: string) {
-  if (readOnly.value || store.canvasCartBusy) return
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) return
   const first = booleanPicks.value[0]
   if (!first) {
     booleanPicks.value = [id]
@@ -886,24 +1024,62 @@ async function pickBooleanZone(id: string) {
     return
   }
   const secondName = booleanZoneName(id)
-  const problem = mode === 'merge'
-    ? store.mergeZones(first, id)
-    : mode === 'split'
-      ? await store.splitZones(first, id)
-      : await store.subtractZone(first, id)
+  const context = reviewContextVersion
+  if (mode === 'merge') {
+    const keep = store.zones.find(zone => zone.id === first)
+    const drop = store.zones.find(zone => zone.id === id)
+    if (!keep || !drop) { booleanPicks.value = []; return }
+    if (keep.reviewUnit !== drop.reviewUnit) {
+      booleanPicks.value = []
+      notify('无法合并：两个空间的单位基准不一致，请先完成尺寸校准', { type: 'error' })
+      return
+    }
+    // 先校验两个空间是否相连且可并成单一轮廓，再检查是否有家具等内容；不相连时不弹出内容弹窗。
+    const merged = unionRings(zoneRing(keep), zoneRing(drop))
+    if ('problem' in merged) {
+      booleanPicks.value = []
+      notify('无法合并：' + merged.problem, { type: 'error' })
+      return
+    }
+    const rows = [keep, drop]
+      .map(zone => zoneGuardRow(zone))
+      .filter((row): row is GeometryGuardRow => !!row)
+    const decisions = await requestGeometryGuard(
+      '合并空间将清空两个空间的内容',
+      `合并后仅保留「${firstName}」，「${secondName}」将被删除。以下仅列出有待清空内容的空间；点击「清空」将清空这些空间内的家具、商品、购物车、障碍、泡泡区、通道和设施并完成合并，批注、箭头和参考图保留；点击「撤销」则两个空间保持不变。`,
+      rows,
+      '清空',
+      'merge',
+    )
+    if (context !== reviewContextVersion) return
+    if (decisions === null) { booleanPicks.value = []; notify('已取消本次合并，空间与对象保持不变'); return }
+    const clearRequested = rows.length > 0 && Object.values(decisions).some(decision => decision === 'clear')
+    if (rows.length && !clearRequested) { booleanPicks.value = []; notify('已撤销本次合并，空间与对象保持不变'); return }
+    const problem = await store.mergeZones(first, id, clearRequested ? [first, id] : [])
+    booleanPicks.value = []
+    if (problem) { notify('无法合并：' + problem, { type: 'error' }); return }
+    tool.value = 'select'
+    selectedId.value = first
+    const clearedMessage = clearRequested
+      ? '两个空间的家具、商品、购物车、障碍、泡泡区、通道和设施已清空'
+      : '两个空间没有需要清空的结构内容'
+    notify(`已将「${secondName}」并入「${firstName}」，「${secondName}」已删除；${clearedMessage}，批注、箭头和参考图已保留；复核与排版需重新确认，可撤销`, { type: 'success' })
+    return
+  }
+  const problem = mode === 'split'
+    ? await store.splitZones(first, id)
+    : await store.subtractZone(first, id)
   booleanPicks.value = []
   if (problem) {
-    const prefix = mode === 'merge' ? '无法合并：' : mode === 'split' ? '无法拆分：' : '无法剔除：'
+    const prefix = mode === 'split' ? '无法拆分：' : '无法剔除：'
     notify(prefix + problem, { type: 'error' })
     return
   }
   tool.value = 'select'
   selectedId.value = store.activeZoneId || store.zones[0]?.id || null
-  const successMsg = mode === 'merge'
-    ? `已将「${secondName}」并入「${firstName}」。「${secondName}」已删除，其家具、标注、设施与选品已转入「${firstName}」；复核与排版需重新确认，可撤销`
-    : mode === 'split'
-      ? `已拆分「${firstName}」与「${secondName}」的重叠部分，可撤销`
-      : `已保留「${firstName}」与「${secondName}」的相交区域并生成新空间，原两个空间已删除，可撤销`
+  const successMsg = mode === 'split'
+    ? `已拆分「${firstName}」与「${secondName}」的重叠部分，可撤销`
+    : `已保留「${firstName}」与「${secondName}」的相交区域并生成新空间，原两个空间已删除，可撤销`
   notify(successMsg, { type: 'success' })
 }
 function focusSelectedSpace() {
@@ -941,6 +1117,7 @@ function redoEdit() {
 async function deleteSpace(zoneId: string) {
   if (readOnly.value || tracing.value || calibrating.value || measuring.value || drag.value) return
   const zone = store.zones.find(item => item.id === zoneId)
+  if (zone?.locked) { notify('已锁定，请先解锁后再删除', { type: 'warning' }); return }
   if (!zone || !await store.deleteZone(zone.id)) return
   if (selectedVertex.value?.zoneId === zoneId) selectedVertex.value = null
   if (selectedId.value === zone.id) selectedId.value = store.zones[0]?.id || null
@@ -974,6 +1151,7 @@ function notify(value: string, opts?: { type?: NotifyType; duration?: number; pl
 }
 function category(value: string) {
   if (readOnly.value) return
+  if (selectedId.value && selected.value?.locked) { notify('已锁定，请先解锁后再修改空间用途', { type: 'warning' }); return }
   if (selectedId.value) store.updateObject(selectedId.value, { zoneType: value as ZoneObject['zoneType'] })
 }
 function startCalibration() {
@@ -993,22 +1171,46 @@ function cancelCalibration() {
   calibrationPoints.value = []
   measureResume.value = false
 }
-function applyCalibration(length: number) {
-  if (readOnly.value) return
+async function applyCalibration(length: number) {
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) return
   if (calibrationPoints.value.length !== 2) return
   const [a, b] = calibrationPoints.value
-  if (!store.calibrateReviewPage(Math.hypot(a.x - b.x, a.y - b.y), length)) {
+  const distance = Math.hypot(a.x - b.x, a.y - b.y)
+  if (!Number.isFinite(distance) || !Number.isFinite(length) || distance <= 0 || length <= 0) {
     notify('参考点不能重合，实际长度必须大于零', { type: 'error' })
     return
   }
+  const rows = store.zones
+    .map(zone => zoneGuardRow(zone))
+    .filter((row): row is GeometryGuardRow => !!row)
+  const context = reviewContextVersion
+  const decisions = await requestGeometryGuard(
+    '尺寸校准会改变空间面积',
+    '尺寸校准将按新比例调整图纸与全部空间，未列出的空间会自动完成校准。以下空间已有结构类对象，请为每个空间选择「撤销」（保持原几何与对象不变）或「清空」（应用校准并清空该空间的结构类对象）。',
+    rows,
+  )
+  if (context !== reviewContextVersion) return
+  if (decisions === null) { notify('已取消尺寸校准，空间与对象保持不变'); return }
+  const excluded = guardDecisionsBy(decisions, 'undo')
+  const clearIds = guardDecisionsBy(decisions, 'clear')
+  if (excluded.length && store.zones.some(zone => zone.reviewUnit !== 'mm')) {
+    notify('首次校准必须统一应用到全部空间，不能仅撤销部分空间；请改选「清空」或取消本次操作', { type: 'error' })
+    return
+  }
+  const problem = await store.calibrateReviewPage(distance, length, excluded, clearIds)
+  if (problem) { notify('校准未应用：' + problem, { type: 'error' }); return }
   const resumeMeasure = measureResume.value
   cancelCalibration()
   fit()
+  const suffix = [
+    excluded.length ? `已保留 ${excluded.length} 个空间原尺寸与对象` : '',
+    clearIds.length ? `已清空 ${clearIds.length} 个空间的结构类对象` : '',
+  ].filter(Boolean).join('，')
   if (!resumeMeasure && entryMode.value === 'trace') {
     startSketch()
-    notify('比例已校准，现在可直接沿底图框选或逐点描摹房间', { type: 'success' })
+    notify(`比例已校准，现在可直接沿底图框选或逐点描摹房间${suffix ? '；' + suffix : ''}`, { type: 'success' })
   } else {
-    notify('图纸比例已更新，可直接进入家具排版', { type: 'success' })
+    notify(`图纸比例已更新，可直接进入家具排版${suffix ? '；' + suffix : ''}`, { type: 'success' })
   }
   if (resumeMeasure) startMeasure()
 }
@@ -1147,6 +1349,7 @@ function blankPointerDown() {
 }
 function startTrace() {
   if (readOnly.value || !selected.value) return
+  if (selected.value.locked) { notify('已锁定，请先解锁后再重描轮廓', { type: 'warning' }); return }
   selectedVertex.value = null
   axisGuides.value = null
   notifyService.dismissScope('space-review')
@@ -1159,25 +1362,40 @@ function startTrace() {
   tracing.value = { zoneId: selected.value.id, points: [] }
 }
 /** 旋转选中空间：绕质心，屏幕顺时针为正；柱/门洞随轮廓同步旋转，可撤销。 */
-function applyRotate() {
-  if (readOnly.value) return
-  const zone = selected.value
-  if (!zone?.polygon?.length || !Number.isFinite(rotateAngle.value) || !rotateAngle.value) return
-  const problem = store.rotateZone(zone.id, rotateAngle.value)
+async function rotateSelectedSpace(angle: number) {
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) return
+  const selectedZone = selected.value
+  if (!selectedZone?.polygon?.length || !Number.isFinite(angle) || !angle) return
+  const zone = store.zones.find(item => item.id === selectedZone.id)
+  if (!zone?.polygon?.length) return
+  const rotated = rotateRing(zoneRing(zone), angle)
+  if (!rotated) { notify('旋转未应用：轮廓退化，无法旋转', { type: 'error' }); return }
+  const problem = ringProblem(rotated)
   if (problem) { notify('旋转未应用：' + problem, { type: 'error' }); return }
+  const row = zoneGuardRow(zone)
+  const context = reviewContextVersion
+  const decisions = await requestGeometryGuard(
+    '旋转空间会改变空间边框与面积',
+    '旋转将改变该空间的边框方向与尺寸标注位置。请选择撤销（保持原轮廓与对象不变）或清空（应用旋转并清空该空间的结构类对象）。',
+    row ? [row] : [],
+  )
+  if (context !== reviewContextVersion) return
+  if (decisions === null) { notify('已取消本次旋转，空间与对象保持不变'); return }
+  const decision = decisions[zone.id]
+  if (decision === 'undo') { rotateDirty.value = false; notify('已撤销本次旋转，空间与对象保持不变'); return }
+  const result = await store.rotateZone(zone.id, angle, decision === 'clear' ? [zone.id] : [])
+  if (result) { notify('旋转未应用：' + result, { type: 'error' }); return }
   rotateDirty.value = false
-  notify(`已绕中心顺时针旋转 ${rotateAngle.value}°，尺寸标注随轮廓更新；可撤销`, { type: 'success' })
+  notify(`已绕中心顺时针旋转 ${angle}°，尺寸标注随轮廓更新${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}；可撤销`, { type: 'success' })
+}
+function applyRotate() {
+  return rotateSelectedSpace(rotateAngle.value)
 }
 
 /** 一键顺时针 90°：显式按钮动作，点击即应用（丢弃未提交的角度预览）。 */
 function rotate90() {
-  if (readOnly.value) return
-  const zone = selected.value
-  if (!zone?.polygon?.length) return
   rotateDirty.value = false
-  const problem = store.rotateZone(zone.id, 90)
-  if (problem) { notify('旋转未应用：' + problem, { type: 'error' }); return }
-  notify('已绕中心顺时针旋转 90°，尺寸标注随轮廓更新；可撤销', { type: 'success' })
+  return rotateSelectedSpace(90)
 }
 
 function cancelTrace() {
@@ -1185,8 +1403,8 @@ function cancelTrace() {
   pointHover.value = null
   if (tool.value === 'trace') tool.value = 'edit'
 }
-function applyTrace() {
-  if (readOnly.value) return
+async function applyTrace() {
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) return
   const draft = tracing.value
   if (!draft) return
   const polygon: Array<[number, number]> = draft.points.map(point => [point.x, calibrated.value ? -point.y : point.y])
@@ -1194,9 +1412,22 @@ function applyTrace() {
   if (polygon.length > 3 && Math.hypot(polygon[0][0] - polygon.at(-1)![0], polygon[0][1] - polygon.at(-1)![1]) * camera.value.zoom < 8) polygon.pop()
   const problem = ringProblem(polygon)
   if (problem) { notify(problem + '，请调整描点后再保存', { type: 'error' }); return }
-  if (!store.updateZonePolygon(draft.zoneId, polygon)) { notify('轮廓未保存，请重新选择空间', { type: 'error' }); return }
+  const zone = store.zones.find(item => item.id === draft.zoneId)
+  const row = zone ? zoneGuardRow(zone) : null
+  const context = reviewContextVersion
+  const decisions = await requestGeometryGuard(
+    '重描轮廓会改变空间边框与面积',
+    '重描将替换该空间轮廓并重新计算面积。请选择撤销（保持原轮廓与对象不变）或清空（应用新轮廓并清空该空间的结构类对象）。',
+    row ? [row] : [],
+  )
+  if (context !== reviewContextVersion) return
+  if (decisions === null) { notify('已取消本次轮廓重描，空间与对象保持不变'); return }
+  const decision = zone ? decisions[zone.id] : undefined
+  if (decision === 'undo') { notify('已撤销本次轮廓重描，空间与对象保持不变'); return }
+  const saveProblem = await store.updateZonePolygon(draft.zoneId, polygon, decision === 'clear' ? [draft.zoneId] : [])
+  if (saveProblem) { notify('轮廓未保存：' + saveProblem, { type: 'error' }); return }
   cancelTrace()
-  notify('已保存沿墙轮廓，尺寸和面积同步更新；可撤销', { type: 'success' })
+  notify(`已保存沿墙轮廓，尺寸和面积同步更新${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}；可撤销`, { type: 'success' })
 }
 function startSketch() {
   if (readOnly.value) return
@@ -1257,11 +1488,12 @@ function applySketch() {
   if (points.length > 3 && Math.hypot(points[0]!.x - points.at(-1)!.x, points[0]!.y - points.at(-1)!.y) * camera.value.zoom < 8) points.pop()
   saveSketchRing(points.map((point): [number, number] => [point.x, point.y]), false)
 }
-/** 点画布上选中空间的名称标签：就地改名称、用途与矩形尺寸。 */
+/** 显式编辑轮廓时点名称标签：就地改名称、用途与矩形尺寸；普通选择模式保持只读。 */
 function onSpaceLabel(zoneId: string) {
-  if (readOnly.value || tool.value !== 'select' || tracing.value || sketching.value || calibrating.value || drag.value) return
+  if (readOnly.value || tool.value !== 'edit' || tracing.value || sketching.value || calibrating.value || drag.value) return
   const zone = store.zones.find(item => item.id === zoneId)
   if (!zone) return
+  if (zone.locked) { notify('已锁定，请先解锁后再修改空间属性', { type: 'warning' }); return }
   selectedId.value = zoneId
   labelName.value = zone.name
   labelCategory.value = zone.zoneType
@@ -1270,23 +1502,53 @@ function onSpaceLabel(zoneId: string) {
   labelDepth.value = metrics.depth != null ? Math.round(metrics.depth) : null
   labelEditing.value = true
 }
-function applyLabelEdit() {
-  if (readOnly.value) { labelEditing.value = false; return }
+async function applyLabelEdit() {
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) { if (readOnly.value) labelEditing.value = false; return }
   const zone = selected.value
   if (!zone) { labelEditing.value = false; return }
+  if (zone.locked) { labelEditing.value = false; notify('已锁定，请先解锁', { type: 'warning' }); return }
+  const zoneId = zone.id
   const name = labelName.value.trim()
-  if (name && name !== zone.name) store.updateObject(zone.id, { name } as Partial<ZoneObject>)
-  if (labelCategory.value !== zone.zoneType) store.updateObject(zone.id, { zoneType: labelCategory.value } as Partial<ZoneObject>)
+  const zoneType = labelCategory.value
   const metrics = zoneMeasurements(zone)
-  if (selectedSpace.value?.rectangleFrame && calibrated.value && labelWidth.value && labelDepth.value && labelWidth.value > 0 && labelDepth.value > 0
-    && (Math.round(metrics.width || 0) !== labelWidth.value || Math.round(metrics.depth || 0) !== labelDepth.value)) {
-    store.resizeZoneByMm(zone.id, labelWidth.value, labelDepth.value)
+  const width = labelWidth.value, depth = labelDepth.value
+  const needsResize = !!(selectedSpace.value?.rectangleFrame && calibrated.value && width && depth && width > 0 && depth > 0
+    && (Math.round(metrics.width || 0) !== width || Math.round(metrics.depth || 0) !== depth))
+  let decision: GeometryGuardDecision | undefined
+  if (needsResize) {
+    const row = zoneGuardRow(zone)
+    const context = reviewContextVersion
+    const decisions = await requestGeometryGuard(
+      '修改空间尺寸会改变空间面积',
+      '修改宽深将调整该空间边框与面积。请选择撤销（保持原尺寸与对象不变）或清空（应用新尺寸并清空该空间的结构类对象）。',
+      row ? [row] : [],
+    )
+    if (context !== reviewContextVersion) return
+    if (decisions === null) { notify('已取消本次空间尺寸修改，空间与对象保持不变'); return }
+    decision = decisions[zoneId]
+    if (decision === 'undo') {
+      labelEditing.value = false
+      notify('已撤销本次空间尺寸修改，空间与对象保持不变')
+      return
+    }
+  }
+  const current = store.zones.find(item => item.id === zoneId)
+  if (!current) { labelEditing.value = false; return }
+  const attributes = {
+    ...(name && name !== current.name ? { name } : {}),
+    ...(zoneType !== current.zoneType ? { zoneType } : {}),
+  }
+  if (needsResize) {
+    const resizeProblem = await store.resizeZoneByMm(zoneId, width!, depth!, decision === 'clear' ? [zoneId] : [], attributes)
+    if (resizeProblem) { notify('空间尺寸未修改：' + resizeProblem, { type: 'error' }); return }
+  } else if (Object.keys(attributes).length) {
+    store.updateObject(zoneId, attributes)
   }
   labelEditing.value = false
-  notify('空间属性已更新，尺寸与面积同步联动', { type: 'success' })
+  notify(`空间属性已更新，尺寸与面积同步联动${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}`, { type: 'success' })
 }
-function deleteSelectedVertex() {
-  if (readOnly.value) return
+async function deleteSelectedVertex() {
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) return
   const selection = selectedVertex.value
   if (!selection || drag.value) return
   const zone = store.zones.find(item => item.id === selection.zoneId)
@@ -1296,13 +1558,26 @@ function deleteSelectedVertex() {
   polygon.splice(selection.index, 1)
   const problem = ringProblem(polygon)
   if (problem) { notify('顶点未删除：' + problem); return }
-  if (!store.updateZonePolygon(zone.id, polygon)) { notify('顶点未删除，请重新选择空间'); return }
+  const row = zoneGuardRow(zone)
+  const context = reviewContextVersion
+  const decisions = await requestGeometryGuard(
+    '删除顶点会改变空间边框与面积',
+    '删除顶点将改变该空间轮廓与面积。请选择撤销（保持原轮廓与对象不变）或清空（应用新轮廓并清空该空间的结构类对象）。',
+    row ? [row] : [],
+  )
+  if (context !== reviewContextVersion) return
+  if (decisions === null) { notify('已取消本次顶点删除，空间与对象保持不变'); return }
+  const decision = decisions[zone.id]
+  if (decision === 'undo') { notify('已撤销本次顶点删除，空间与对象保持不变'); return }
+  const saveProblem = await store.updateZonePolygon(zone.id, polygon, decision === 'clear' ? [zone.id] : [])
+  if (saveProblem) { notify('顶点未删除：' + saveProblem, { type: 'error' }); return }
   selectedVertex.value = null
-  notify('已删除顶点，可撤销')
+  notify(`已删除顶点${decision === 'clear' ? '并清空该空间的结构类对象' : ''}，可撤销`)
 }
 function insertVertex(zoneId: string, index: number) {
   if (readOnly.value) return
   const zone = store.zones.find(item => item.id === zoneId)
+  if (zone?.locked) { notify('已锁定，请先解锁后再编辑轮廓', { type: 'warning' }); return }
   if (!zone?.polygon || tracing.value || calibrating.value) return
   const polygon = zone.polygon.map(([x, y]): [number, number] => [x, y])
   const a = polygon[index], b = polygon[(index + 1) % polygon.length]
@@ -1404,6 +1679,7 @@ function startTransform(zoneId: string, operation: ContourOperation, point: Cont
   axisGuides.value = null
   discardRotatePreview()
   const zone = store.zones.find(item => item.id === zoneId)
+  if (zone?.locked) { notify('已锁定，请先解锁后再编辑轮廓', { type: 'warning' }); return }
   if (!zone?.polygon) return
   const polygon = zone.polygon.map(([x, y]): [number, number] => [x, y])
   drag.value = { zoneId, index: -1, polygon, initial: polygon, operation, start: { x: point.x, y: calibrated.value ? -point.y : point.y } }
@@ -1411,6 +1687,7 @@ function startTransform(zoneId: string, operation: ContourOperation, point: Cont
 function selectVertex(zoneId: string, vertexId: string, modifiers?: { uniformScale?: boolean }) {
   if (readOnly.value || calibrating.value || tool.value === 'pan') return
   const zone = store.zones.find(item => item.id === zoneId)
+  if (zone?.locked) { notify('已锁定，请先解锁后再编辑轮廓', { type: 'warning' }); return }
   if (!zone?.polygon) return
   const index = geometryForZone(zone).outerVertexIds.indexOf(vertexId)
   if (index >= 0) {
@@ -1484,7 +1761,7 @@ function pointerMove(point: { x: number; y: number }) {
     draft.polygon[draft.index] = [current.x, current.y]
   }
 }
-function pointerUp() {
+async function pointerUp() {
   scalePointer.value = null
   axisGuides.value = null
   if (annotationDrag.value) {
@@ -1584,18 +1861,42 @@ function pointerUp() {
   }
   const draft = drag.value
   if (!draft) return
-  const before = store.zones.find(zone => zone.id === draft.zoneId)?.polygon
+  const zone = store.zones.find(item => item.id === draft.zoneId)
+  const before = zone?.polygon
   if (draft.uniformScale && draft.uniformScaleInvalid) {
     // 零缩放、翻转或非法指针终点：放弃本次手势，不保存最后一个有效预览。
     drag.value = null
     return
   }
-  if (JSON.stringify(before) !== JSON.stringify(draft.polygon)) {
-    const problem = ringProblem(draft.polygon)
-    if (problem) notify(problem + '，已恢复拖动前轮廓', { type: 'error' })
-    else store.updateZonePolygon(draft.zoneId, draft.polygon)
+  if (!zone || !before || JSON.stringify(before) === JSON.stringify(draft.polygon)) {
+    drag.value = null
+    return
   }
+  const polygon = draft.polygon.map(([x, y]): [number, number] => [x, y])
   drag.value = null
+  const problem = ringProblem(polygon)
+  if (problem) { notify(problem + '，已恢复拖动前轮廓', { type: 'error' }); return }
+  // 纯整体平移沿用归属内容随空间移动，不触发清空拦截。
+  if (detectTranslation(before, polygon)) {
+    const saveProblem = await store.updateZonePolygon(draft.zoneId, polygon)
+    if (saveProblem) notify('空间未移动：' + saveProblem, { type: 'error' })
+    return
+  }
+  if (geometryGuard.value) return
+  const row = zoneGuardRow(zone)
+  const context = reviewContextVersion
+  const decisions = await requestGeometryGuard(
+    '调整轮廓会改变空间边框与面积',
+    '',
+    row ? [row] : [],
+  )
+  if (context !== reviewContextVersion) return
+  if (decisions === null) { notify('已取消本次轮廓调整，空间与对象保持不变'); return }
+  const decision = decisions[zone.id]
+  if (decision === 'undo') { notify('已撤销本次轮廓调整，空间与对象保持不变'); return }
+  const saveProblem = await store.updateZonePolygon(draft.zoneId, polygon, decision === 'clear' ? [draft.zoneId] : [])
+  if (saveProblem) { notify('轮廓未保存：' + saveProblem, { type: 'error' }); return }
+  if (decision === 'clear') notify('轮廓已更新；已清空该空间的结构类对象，可撤销', { type: 'success' })
 }
 function advance() {
   if (tracing.value || sketching.value) return
@@ -1653,7 +1954,7 @@ const reviewTools = computed(() => {
 const pointerTools = computed(() => [
   {
     key: 'select', icon: 'cursor', label: '选择', active: !measuring.value && tool.value === 'select' && !temporaryPanning.value,
-    hint: readOnly.value ? '点击选择空间查看尺寸与属性，滚轮缩放画布。' : '左拖移动空间，拉边调整宽深，拉角缩放，滚轮缩放画布。',
+    hint: readOnly.value ? '点击选择空间查看尺寸与属性，滚轮缩放画布。' : '点击选择空间，滚轮缩放画布。进入轮廓编辑后可拖动空间和边角。',
     activate: () => { cancelMeasure(); tool.value = 'select' },
   },
   {
@@ -1902,7 +2203,7 @@ onBeforeUnmount(() => {
             :annotation-zones="focusedZoneId ? zones.filter(z => z.id === focusedZoneId) : zones" :annotation-draft="annotationDraftPreview" :obstacle-draft="obstacleDraftPreview" :obstacle-draft-kind="activeConstraintKind"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay || comparingOriginal" :show-outline="showOutline && !comparingOriginal"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="comparingOriginal ? [] : originalGeometries"
-            @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
+            @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @space-context-menu="onSpaceContextMenu" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
             @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointHover = null; measureHover = null" @blank-pointer-down="blankPointerDown" />
           <div v-if="scaleDragHint" class="pointer-events-none absolute z-30 border border-line bg-white/95 px-2 py-1.5 text-[11px] text-[#4f493f] shadow-panel" :style="scaleDragHint.style" data-testid="contour-scale-hint">
             <div>{{ scaleDragHint.text }}</div>
@@ -1939,9 +2240,6 @@ onBeforeUnmount(() => {
           </form>
           <div class="review-legend"><span><i class="category-swatch"></i>空间用途分区</span><span><i class="problem"></i>需修正 / 不可用</span><span><i class="selected"></i>当前选中</span></div>
           <div class="review-scale" v-if="calibrated && scaleWidth > 20 && scaleWidth < viewport.width / 2" :style="{ width: scaleWidth + 'px' }"><span>0</span><span>2 m</span><i :style="{ width: scaleWidth + 'px' }"></i></div>
-          <div class="review-canvas-bottom">
-            <div v-if="!tracing && !columnCutting" class="review-canvas-actions"><button @pointerdown="comparingOriginal = true" @pointerup="comparingOriginal = false" @pointerleave="comparingOriginal = false" @pointercancel="comparingOriginal = false" @keydown.space.prevent="comparingOriginal = true" @keyup.space="comparingOriginal = false" @blur="comparingOriginal = false">{{ store.floorPlan?.inputMode === 'manual' ? '按住对照模板' : '按住对照原图' }}</button><button v-if="!focusedZoneId" :disabled="!selectedId" @click="focusSelectedSpace">放大核对当前空间</button><button @click="showEverySpace">显示全部空间</button></div>
-          </div>
         </div>
         <footer class="review-canvas-footer">
           <div>
@@ -1954,10 +2252,10 @@ onBeforeUnmount(() => {
       <aside ref="roomsRef" class="review-rooms review-panel">
         <div class="review-requirements"><CustomerRequirementsBlock /></div>
         <ReviewRoomList :zones="zones" :selected-id="selectedId" :readonly="readOnly" :confirming-review-id="confirmingReviewId"
-          :space-colors="structureColors.byCanvasZoneId" :review-action-blocked="reviewActionBlocked" :rename-blocked="!!tracing || calibrating || sketching"
+          :space-colors="structureColors.byCanvasZoneId" :review-action-blocked="reviewActionBlocked" :rename-blocked="!!tracing || calibrating || sketching" :suppress-warnings="suppressListWarnings"
           :delete-disabled="!!tracing || calibrating" show-sketch batch-enabled :can-batch-edit="canBatchEdit"
           :completed-count="completedReviewCount" :context-key="reviewContextVersion" :allow-single-delete="false" :show-swatches="false"
-          @select="selectSpace" @confirm="confirmReview" @delete="deleteSpace" @delete-many="deleteCheckedSpaces" @rename="renameRoom" @sketch="startSketch" />
+          @select="selectSpace" @confirm="confirmReview" @delete="deleteSpace" @delete-many="deleteCheckedSpaces" @rename="renameRoom" @locked="notify('已锁定，请先解锁', { type: 'warning' })" @sketch="startSketch" />
         <div class="review-room-actions">
           <button v-if="!readOnly && manualReviewCount" class="review-all-button" type="button" :disabled="reviewActionBlocked" title="确认已人工核对全层空间；无法确认的空间会列出原因" data-testid="confirm-all-review" @click="confirmAllReviews">{{ confirmingAll ? '复核确认中…' : '一键复核（' + manualReviewCount + '）' }}</button>
           <button
@@ -1977,7 +2275,8 @@ onBeforeUnmount(() => {
         </div>
       </aside>
     </div>
-    <div v-if="overlapEnterDialog" class="review-overlap-backdrop" role="presentation" @click.self="overlapEnterDialog = null" @keydown.esc.window="overlapEnterDialog = null">
+    <RoomActionMenu v-if="roomActionMenu && roomActionZone" :x="roomActionMenu.x" :y="roomActionMenu.y" :locked="roomActionZone.locked" :has-furniture="store.furnitureForZone(roomActionZone.id).length > 0" :has-clipboard="!!store.roomLayoutClipboard" :busy="advancingLayout || store.canvasCartBusy" @close="roomActionMenu = null" @action="onRoomAction" />
+    <div v-if="overlapEnterDialog" class="review-overlap-backdrop" role="presentation" @click.self="closeOverlapEnterDialog" @keydown.esc.window="closeOverlapEnterDialog">
       <div class="review-overlap-dialog" role="dialog" aria-modal="true" aria-labelledby="overlap-enter-title" data-testid="overlap-enter-dialog">
         <h3 id="overlap-enter-title">检测到空间重叠</h3>
         <p class="review-overlap-desc">
@@ -1985,11 +2284,12 @@ onBeforeUnmount(() => {
           各空间画布相互隔离，互不影响各自的家具摆放，您可以直接忽略并进入家具摆放，或返回调整轮廓。
         </p>
         <div class="review-overlap-actions">
-          <button type="button" class="review-overlap-cancel" data-testid="overlap-enter-cancel" @click="overlapEnterDialog = null">返回调整</button>
+          <button type="button" class="review-overlap-cancel" data-testid="overlap-enter-cancel" @click="closeOverlapEnterDialog">返回调整</button>
           <button type="button" class="review-overlap-confirm" data-testid="overlap-enter-confirm" @click="confirmEnterOverlappingRoom">忽略并进入家具摆放</button>
         </div>
       </div>
     </div>
     <OfficeCanvasCeilingHeightDialog :open="showCeilingHeightDialog" :zone="selected" @close="showCeilingHeightDialog = false" />
+    <GeometryContentGuardDialog v-if="geometryGuard" :title="geometryGuard.title" :description="geometryGuard.description" :rows="geometryGuard.rows" :confirm-label="geometryGuard.confirmLabel" :variant="geometryGuard.variant" @resolve="resolveGeometryGuard" @cancel="cancelGeometryGuard" />
   </div>
 </template>

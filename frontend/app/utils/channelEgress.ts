@@ -77,7 +77,7 @@ export function channelEgressIssues(zone: ZoneObject, channels: LayoutChannel[],
   const blockers: Rect[] = [
     ...furniture.map(item => officeFurnitureFootprint(item)),
     ...(zone.layoutPreferences?.exclusions || []).map(area => ({ x: area.x, y: area.y, w: area.w, h: area.h })),
-    ...(zone.obstacles || []).filter(obstacle => obstacle.kind !== 'DOOR_CLEARANCE' && obstacle.kind !== 'WINDOW')
+    ...(zone.obstacles || []).filter(obstacle => !['DOOR_CLEARANCE', 'DOOR_OPENING', 'WINDOW'].includes(obstacle.kind))
       .map(obstacle => obstacleExclusion(zone, obstacle)).filter((area): area is NonNullable<typeof area> => !!area)
       .map(area => ({ x: area.x, y: area.y, w: area.w, h: area.h })),
   ]

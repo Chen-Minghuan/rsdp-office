@@ -72,6 +72,34 @@ assert.deepEqual(furnitureCatalogTemplates.filter(template => template.category 
 assert.ok(furnitureById.has('desk-screen-straight-desk-only'), '旧屏风卡位实例仍可解析')
 assert.equal(furnitureById.get('desk-y').seatCount, 3)
 
+const unselectedStaffDesks = [
+  { ...desk('MIX-STRAIGHT'), layoutConfirmed: true },
+  { ...desk('MIX-ARC', 'desk-screen-l-desk-only'), w: 1400, h: 1400, layoutConfirmed: true },
+  { ...desk('MIX-L', 'desk-l-desk-only'), w: 1400, h: 1400, wingWidthMm: 550, layoutConfirmed: true },
+  { ...desk('MIX-Y', 'desk-y-desk-only'), w: 2312, h: 2010, layoutConfirmed: true },
+]
+const unrelatedChair = () => ({ id: 'CHAIR', kind: 'furniture', zoneId: 'R', furnitureTemplateId: 'chair-office', productId: '', x: 100, y: 100, w: 500, h: 500, rotation: 0, layoutConfirmed: true })
+for (const staffDesk of unselectedStaffDesks) {
+  const handles = manualFurnitureGrowthHandles([staffDesk, unrelatedChair()])
+  assert.ok(handles.some(handle => handle.sourceId === staffDesk.id), `${staffDesk.furnitureTemplateId} 未选品时即使排版已确认且房间有独立椅子，仍应显示加号`)
+  const selectedDesk = { ...staffDesk, productId: 'P', productSelection: { product: { id: 'P' }, cartLineId: 'LINE', sourceCanvasRevision: 1 } }
+  assert.equal(manualFurnitureGrowthHandles([selectedDesk, unrelatedChair()]).filter(handle => handle.sourceId === staffDesk.id).length, 0,
+    `${staffDesk.furnitureTemplateId} 已选品后不得显示加号`)
+}
+const combinedStaffDesks = unselectedStaffDesks.map((item, index) => ({ ...item, x: 2000 + index * 4000, y: 3000 }))
+const combinedHandles = manualFurnitureGrowthHandles([...combinedStaffDesks, unrelatedChair()])
+for (const staffDesk of combinedStaffDesks) assert.ok(combinedHandles.some(handle => handle.sourceId === staffDesk.id), `混合四种未选品职员桌时保留 ${staffDesk.id} 的扩展入口`)
+for (const selectedDesk of [
+  { ...desk('SELECTED-ID'), productId: 'P' },
+  { ...desk('SELECTED-SNAPSHOT'), productSelection: { product: { id: 'P' }, cartLineId: 'LINE', sourceCanvasRevision: 1 } },
+]) {
+  assert.equal(manualFurnitureGrowthHandles([selectedDesk]).length, 0, 'productId 或有效选品快照任一存在都按已选品处理')
+  assert.equal(typeof planManualFurnitureGrowth([selectedDesk], { key: `${selectedDesk.id}:row-right`, sourceId: selectedDesk.id }, 1, ids), 'string', '过期手柄或直接调用也不能绕过已选品门禁')
+}
+const blockedDesk = desk('BLOCKED')
+const blockingChair = { ...unrelatedChair(), id: 'BLOCKING-CHAIR', x: 5200, y: 4000 }
+assert.ok(!manualFurnitureGrowthHandles([blockedDesk, blockingChair]).some(handle => handle.key === 'BLOCKED:row-right'), '非职员桌家具仍参与扩展位置碰撞校验')
+
 const geometry = yDeskGeometry(2312, 2010)
 assert.equal(geometry.arms.length, 3)
 assert.ok(geometry.parts.length >= 10, '凹轮廓已三角剖分')
@@ -118,6 +146,12 @@ assert.equal(result.plan.additions[0].y, 3400)
 assert.ok(result.items.every(item => item.manualDeskRole === 'main'), '上下对桌不能共用侧接桌腿，两件都是独立主桌')
 items = result.items
 assert.deepEqual(manualFurnitureGrowthHandles(items).map(entry => entry.key).sort(), ['A:row-left', 'A:row-right'])
+const mixedSelectionPair = items.map((item, index) => index === 0 ? {
+  ...item, productId: 'P', productSelection: { product: { id: 'P' }, cartLineId: 'LINE', sourceCanvasRevision: 1 },
+} : item)
+const mixedSelectionHandles = manualFurnitureGrowthHandles(mixedSelectionPair)
+assert.ok(!mixedSelectionHandles.some(handle => handle.sourceId === 'A'), '对桌中已选品桌件不显示手柄')
+assert.ok(mixedSelectionHandles.some(handle => handle.sourceId !== 'A'), '对桌中未选品桌件仍可继续扩展')
 result = grow(items, 'A:row-right', 3)
 assert.equal(result.plan.additions.length, 6, '对桌填 3 新增三组六张')
 assert.equal(new Set(result.plan.additions.map(item => item.manualUnitId)).size, 3)

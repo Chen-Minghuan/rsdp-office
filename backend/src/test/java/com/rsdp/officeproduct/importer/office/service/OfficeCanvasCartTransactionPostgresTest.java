@@ -2,6 +2,7 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
@@ -43,41 +44,7 @@ class OfficeCanvasCartTransactionPostgresTest {
 
     @Test
     void canvasCartAndProposalStayConsistentThroughDeleteUndoAndRedo() throws Exception {
-        String url = System.getenv("RSDP_TEST_POSTGRES_URL");
-        String user = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_USER", "postgres");
-        String password = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_PASSWORD", "");
-        String schema = "canvas_cart_" + UUID.randomUUID().toString().replace("-", "");
-        var database = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
-        database.execute("create schema " + schema);
-        try {
-            var scoped = new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema, user, password);
-            var jdbc = new JdbcTemplate(scoped);
-            createTables(jdbc);
-            var configuration = new MybatisConfiguration();
-            configuration.setMapUnderscoreToCamelCase(true);
-            configuration.addMapper(OfficeCanvasMapper.class);
-            configuration.addMapper(OfficeCartMapper.class);
-            configuration.addMapper(OfficeWorkspaceLockMapper.class);
-            configuration.addMapper(OfficeProposalConfirmationMapper.class);
-            var factory = new MybatisSqlSessionFactoryBean();
-            factory.setConfiguration(configuration);
-            factory.setDataSource(scoped);
-            factory.afterPropertiesSet();
-            var session = new SqlSessionTemplate(factory.getObject());
-            var locks = session.getMapper(OfficeWorkspaceLockMapper.class);
-            var access = mock(OfficeProjectAccessService.class);
-            var catalog = mock(LocalOfficeProductCatalog.class);
-            when(catalog.variant("OFFICE-LOCAL-PRODUCT", PRODUCT)).thenReturn(new OfficeProductDto());
-            var tx = new DataSourceTransactionManager(scoped);
-            var service = transactional(new OfficeService(locks, mock(OfficeProjectService.class), access,
-                session.getMapper(OfficeCanvasMapper.class), session.getMapper(OfficeCartMapper.class),
-                mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), mock(OfficeCatalogLinks.class),
-                json, catalog, mock(SpaceStructureCanvasSynchronizer.class)), tx);
-            var schemes = mock(OfficeRoomSchemeMapper.class);
-            when(schemes.findUnconfirmedZoneIds(FLOOR)).thenReturn(List.of());
-            var proposals = transactional(new OfficeProposalConfirmationService(service, access, locks,
-                session.getMapper(OfficeProposalConfirmationMapper.class), schemes, json), tx);
-
+        withDatabase((jdbc, service, catalog, proposals) -> {
             var a = zone("A", 0);
             var b = zone("B", 6000);
             var first = furniture("f-a", "A", 500, "shared");
@@ -133,6 +100,119 @@ class OfficeCanvasCartTransactionPostgresTest {
                 restored.cart(), remainingCart));
             assertEquals(remainingCart, service.listCart(FLOOR));
             assertTrue(confirm(proposals, redone.canvas()).current());
+        });
+    }
+
+    @Test
+    void pasteStripsUnavailableNewSelectionButKeepsFurnitureAndHistoricBindings() throws Exception {
+        withDatabase((jdbc, service, catalog, proposals) -> {
+            String available = "OFFICE-LOCAL-AVAILABLE";
+            when(catalog.variant("OFFICE-LOCAL-PRODUCT", PRODUCT)).thenReturn(null);
+            when(catalog.variant("OFFICE-LOCAL-PRODUCT", available)).thenReturn(new OfficeProductDto());
+            var a = zone("A", 0);
+            var b = zone("B", 6000);
+            var discontinued = furniture("old-in-a", "A", 500, "old-line");
+            var current = furniture("current-in-a", "A", 1800, "current-line");
+            setVariant(current, available);
+            var initialObjects = List.of(a, b, discontinued, current);
+            jdbc.update("""
+                insert into office_canvas(project_id, revision, scheme_token, objects_json)
+                values (?, 8, 'initial', cast(? as jsonb))
+                """, FLOOR, json.writeValueAsString(initialObjects));
+            var currentLine = row("current-line", "A", 1);
+            currentLine.setProductId(available);
+            service.addCartItem(FLOOR, row("old-line", "A", 1), "initial");
+            service.addCartItem(FLOOR, currentLine, "initial");
+            var initial = service.getCanvas(FLOOR);
+            var previous = service.listCart(FLOOR);
+            var unavailableCopy = furniture("old-copy", "B", 6500, "old-copy-line").put("layoutConfirmed", false);
+            var availableCopy = furniture("new-copy", "B", 7800, "new-copy-line").put("layoutConfirmed", false);
+            setVariant(availableCopy, available);
+            var availableCopyLine = row("new-copy-line", "B", 1);
+            availableCopyLine.setProductId(available);
+            var pasteRows = new java.util.ArrayList<>(previous);
+            pasteRows.add(row("old-copy-line", "B", 1));
+            pasteRows.add(availableCopyLine);
+
+            var pasted = service.saveCanvasAndCart(FLOOR, change(initial,
+                List.of(a, b, discontinued, current, unavailableCopy, availableCopy), previous, pasteRows));
+            var unavailable = savedObject(pasted.canvas(), "old-copy");
+            assertEquals(6500, unavailable.path("x").asInt());
+            assertEquals("", unavailable.path("productId").asText());
+            assertFalse(unavailable.has("productSelection"));
+            assertFalse(unavailable.path("layoutConfirmed").asBoolean());
+            assertEquals(PRODUCT, savedObject(pasted.canvas(), "old-in-a").path("productId").asText());
+            assertEquals(available, savedObject(pasted.canvas(), "new-copy").path("productId").asText());
+            assertEquals(3, pasted.cart().size());
+            assertTrue(service.listCart(FLOOR).stream().anyMatch(row -> "old-line".equals(row.getLineId())));
+            assertFalse(service.listCart(FLOOR).stream().anyMatch(row -> "old-copy-line".equals(row.getLineId())));
+            assertTrue(service.listCart(FLOOR).stream().anyMatch(row -> "new-copy-line".equals(row.getLineId())));
+
+            // After it was saved, undo/redo retains the exact historical selection even if it has since gone off sale.
+            var undone = service.saveCanvasAndCart(FLOOR, change(pasted.canvas(), initialObjects, pasted.cart(), previous));
+            when(catalog.variant("OFFICE-LOCAL-PRODUCT", available)).thenReturn(null);
+            var cleanCopy = unavailableCopy.deepCopy().put("productId", "");
+            cleanCopy.remove("productSelection");
+            var redone = service.saveCanvasAndCart(FLOOR, change(undone.canvas(),
+                List.of(a, b, discontinued, current, cleanCopy, availableCopy), undone.cart(), pasted.cart()));
+            assertEquals(available, savedObject(redone.canvas(), "new-copy").path("productId").asText());
+            assertEquals(3, service.listCart(FLOOR).size());
+        });
+    }
+
+    private JsonNode savedObject(CanvasDto canvas, String id) {
+        JsonNode objects = json.valueToTree(canvas.getObjects());
+        for (JsonNode item : objects) if (id.equals(item.path("id").asText())) return item;
+        throw new AssertionError("未保存对象 " + id);
+    }
+
+    private void setVariant(ObjectNode furniture, String variantId) {
+        furniture.put("productId", variantId);
+        furniture.withObject("/productSelection/product").put("id", variantId);
+    }
+
+    private interface DatabaseCheck {
+        void run(JdbcTemplate jdbc, OfficeService service, LocalOfficeProductCatalog catalog,
+                 OfficeProposalConfirmationService proposals) throws Exception;
+    }
+
+    private void withDatabase(DatabaseCheck check) throws Exception {
+        String url = System.getenv("RSDP_TEST_POSTGRES_URL");
+        String user = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_USER", "postgres");
+        String password = System.getenv().getOrDefault("RSDP_TEST_POSTGRES_PASSWORD", "");
+        String schema = "canvas_cart_" + UUID.randomUUID().toString().replace("-", "");
+        var database = new JdbcTemplate(new DriverManagerDataSource(url, user, password));
+        database.execute("create schema " + schema);
+        try {
+            var scoped = new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema, user, password);
+            var jdbc = new JdbcTemplate(scoped);
+            createTables(jdbc);
+            var configuration = new MybatisConfiguration();
+            configuration.setMapUnderscoreToCamelCase(true);
+            configuration.addMapper(OfficeCanvasMapper.class);
+            configuration.addMapper(OfficeCartMapper.class);
+            configuration.addMapper(OfficeWorkspaceLockMapper.class);
+            configuration.addMapper(OfficeProposalConfirmationMapper.class);
+            var factory = new MybatisSqlSessionFactoryBean();
+            factory.setConfiguration(configuration);
+            factory.setDataSource(scoped);
+            factory.afterPropertiesSet();
+            var session = new SqlSessionTemplate(factory.getObject());
+            var locks = session.getMapper(OfficeWorkspaceLockMapper.class);
+            var access = mock(OfficeProjectAccessService.class);
+            var catalog = mock(LocalOfficeProductCatalog.class);
+            when(catalog.variant("OFFICE-LOCAL-PRODUCT", PRODUCT)).thenReturn(new OfficeProductDto());
+            var tx = new DataSourceTransactionManager(scoped);
+            var service = transactional(new OfficeService(locks, mock(OfficeProjectService.class), access,
+                session.getMapper(OfficeCanvasMapper.class), session.getMapper(OfficeCartMapper.class),
+                mock(RsdpCatalogGateway.class), mock(SharedCatalogService.class), mock(OfficeCatalogLinks.class),
+                json, catalog, mock(SpaceStructureCanvasSynchronizer.class)), tx);
+            var schemes = mock(OfficeRoomSchemeMapper.class);
+            when(schemes.findUnconfirmedZoneIds(FLOOR)).thenReturn(List.of());
+            var proposals = transactional(new OfficeProposalConfirmationService(service, access, locks,
+                session.getMapper(OfficeProposalConfirmationMapper.class), schemes, json), tx);
+
+            check.run(jdbc, service, catalog, proposals);
         } finally {
             database.execute("drop schema " + schema + " cascade");
         }

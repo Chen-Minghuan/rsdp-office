@@ -20,7 +20,7 @@ async function load(path) {
   cache.set(path.href, url)
   return url
 }
-const { unionRings, subtractRings } = await import(await load(new URL('../app/utils/spatial/boolean.ts', import.meta.url)))
+const { unionRings, subtractRings, planColumnCutouts } = await import(await load(new URL('../app/utils/spatial/boolean.ts', import.meta.url)))
 const { ringArea } = await import(await load(new URL('../app/utils/spatial/geometry.ts', import.meta.url)))
 
 const area = (ring) => Math.abs(ringArea(ring))
@@ -84,4 +84,16 @@ const bounds = (ring) => ({ minX: Math.min(...ring.map(p => p[0])), maxX: Math.m
 // 退化输入。
 assert.ok('problem' in unionRings([[0, 0], [1, 1]], rect(0, 0, 100, 100)), 'degenerate ring refused')
 
-console.log('test-space-boolean: 10 assertions passed')
+// 无关锁定房间不影响剔除，接触边界也不算修改。修改锁定房间时整批拒绝。
+{
+  const unlocked = { id: 'A', name: '可编辑房间', polygon: rect(0, 0, 6000, 4000) }
+  const locked = { id: 'B', name: '锁定房间', locked: true, polygon: rect(7000, 0, 6000, 4000) }
+  const edge = rect(5000, -500, 2000, 5000)
+  const plan = planColumnCutouts([unlocked, locked], [edge])
+  assert.deepEqual(plan.changes?.map(change => change.zoneId), ['A'])
+  assert.equal(area(plan.changes[0].ring), 5000 * 4000)
+  assert.match(planColumnCutouts([unlocked, locked], [edge, rect(12000, -500, 2000, 5000)]).problem, /锁定房间.*已锁定/)
+  assert.equal(area(unlocked.polygon), 6000 * 4000)
+}
+
+console.log('test-space-boolean: all assertions passed')
