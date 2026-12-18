@@ -62,7 +62,29 @@ async function reloadStructure() {
   }
 }
 
-onMounted(() => { void reloadStructure() })
+onMounted(() => {
+  void reloadStructure()
+  window.addEventListener('keydown', onWindowEnterKeydown)
+})
+onBeforeUnmount(() => window.removeEventListener('keydown', onWindowEnterKeydown))
+
+function onFormEnterKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return
+  const target = event.target
+  if (!(target instanceof HTMLInputElement)) return
+  event.preventDefault()
+  target.blur()
+}
+
+function onWindowEnterKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
+  if (saving.value || loading.value || uploadBusy.value || !canEdit.value) return
+  if (document.querySelector('dialog[open]')) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('input, textarea, select, button, a, [contenteditable="true"], [role="button"]')) return
+  event.preventDefault()
+  void save()
+}
 
 function closeDialog() {
   if (busy.value) return
@@ -137,7 +159,7 @@ async function save() {
 <template>
   <Teleport to="body">
     <div class="space-dialog-backdrop" data-testid="space-structure-dialog-backdrop" @click.self="closeDialog">
-      <form class="space-dialog" data-testid="space-structure-dialog" @submit.prevent="save">
+      <form class="space-dialog" data-testid="space-structure-dialog" @submit.prevent="save" @keydown="onFormEnterKeydown">
         <header class="dialog-head">
           <h2>{{ canEdit ? '编辑项目与楼层' : '查看项目与楼层' }}</h2>
           <button type="button" class="head-close" aria-label="关闭项目编辑" :disabled="busy" @click="closeDialog">

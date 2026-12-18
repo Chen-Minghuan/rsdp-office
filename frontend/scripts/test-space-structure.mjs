@@ -49,6 +49,40 @@ assert.equal(merged.floors[0].zones[1].spaces[0].spaceId, null)
 assert.deepEqual(merged.floors[0].ungroupedSpaces.map(space => space.name), ['储物间', '打印区'])
 assert.equal(merged.floors[1].zones[0].spaces[0].name, '开放办公区')
 assert.equal(merged.floors[1].zones[0].color, '#3B82F6')
+
+// 楼层别名：1F 与 一楼 等写法视为同一楼层，保留原楼层 ID/分区/空间，并用解析名称替换旧名称
+const aliasMerged = mergeParsedDraft(toDraftStructure(structure), {
+  floors: [
+    {
+      floorName: '一楼',
+      zones: [{ name: '会议区', color: '#000000', spaces: ['会议室', '新空间'] }],
+      ungroupedSpaces: ['储物间', '打印区'],
+    },
+    { floorName: '二楼', zones: [{ name: '办公区', color: '#3B82F6', spaces: ['开放办公区'] }], ungroupedSpaces: [] },
+  ],
+})
+assert.equal(aliasMerged.floors.length, 2, '别名相同的楼层应合并，只有真正新楼层才追加')
+assert.equal(aliasMerged.floors[0].floorId, 'OFLR-1')
+assert.equal(aliasMerged.floors[0].floorName, '一楼', '合并后用解析出的楼层名替换旧名')
+assert.equal(aliasMerged.floors[0].zones[0].zoneId, 'OSZ-1', '合并楼层保留原分区 ID')
+assert.deepEqual(aliasMerged.floors[0].zones[0].spaces.map(space => space.name), ['会议室', '新空间'])
+assert.deepEqual(aliasMerged.floors[0].ungroupedSpaces.map(space => space.name), ['储物间', '打印区'])
+assert.equal(aliasMerged.floors[1].floorName, '二楼')
+
+for (const [existingName, parsedName] of [
+  ['1F', '一层'], ['1F', '1楼'], ['1F', '第一层'], ['2F', '二层'], ['3F', '三楼'], ['B1', '地下一层'], ['1F', '1F'],
+]) {
+  const base = toDraftStructure({
+    floors: [{ floorId: 'F-' + existingName, floorName: existingName, sortOrder: 0, zones: [], ungroupedSpaces: [] }],
+  })
+  const result = mergeParsedDraft(base, {
+    floors: [{ floorName: parsedName, zones: [{ name: '办公区', color: '#22C55E', spaces: ['开放办公区'] }], ungroupedSpaces: [] }],
+  })
+  assert.equal(result.floors.length, 1, `${existingName} 与 ${parsedName} 应视为同一楼层`)
+  assert.equal(result.floors[0].floorId, 'F-' + existingName, `${existingName} 与 ${parsedName} 合并应保留原楼层`)
+  assert.equal(result.floors[0].floorName, parsedName, `${existingName} 合并后使用解析楼层名 ${parsedName}`)
+  assert.equal(result.floors[0].zones[0].spaces[0].name, '开放办公区')
+}
 assert.equal(draft.floors.length, 1, '合并不得修改原草稿')
 
 // 校验：重名/空名

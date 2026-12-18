@@ -141,7 +141,7 @@ try {
       return respond({
         floors: [
           {
-            floorName: '1F',
+            floorName: '一楼',
             zones: [
               { name: '会议区', color: '#FACC15', spaces: ['洽谈室', '大会议室'] },
               { name: '接待区', color: '#22C55E', spaces: ['前台'] },
@@ -298,7 +298,7 @@ try {
   assert.equal(await dialog.getByLabel('编辑空间名称 会议区 1').inputValue(), '洽谈室')
   assert.equal(await dialog.getByLabel('编辑空间名称 会议区 2').inputValue(), '大会议室')
   assert.equal(await dialog.getByLabel('编辑空间名称 接待区 1').inputValue(), '前台')
-  assert.equal(await dialog.getByLabel('编辑未分区空间名称 1F 1').inputValue(), '储物间')
+  assert.equal(await dialog.getByLabel('编辑未分区空间名称 一楼 1').inputValue(), '储物间', '解析的一楼合并进原 1F 楼层并替换名称')
   assert.equal(await dialog.getByLabel('编辑未分区空间名称 2F 1').inputValue(), '办公室1')
   assert.equal(await dialog.getByLabel('编辑空间名称 研发区 1').count(), 0, '解析新增的非首层默认折叠')
   await dialog.getByRole('button', { name: '展开楼层 3F', exact: true }).click()
@@ -334,6 +334,7 @@ try {
   assert.equal(saved.floors[0].zones[0].spaces[2].name, '储物间', '移入分区的空间保存到新分区')
   assert.equal(saved.floors[0].zones[1].color, '#FF0000', '自定义分区颜色随保存提交')
   assert.equal(saved.floors[2].floorId, null, '项目里没有的楼层以新楼层保存')
+  assert.equal(saved.floors[0].floorName, '一楼', '保存时使用解析楼层名替换原 1F')
   assert.equal(saved.floors[2].floorName, '3F')
 
   await tree.getByText('3F', { exact: true }).waitFor()
@@ -356,7 +357,7 @@ try {
   await activePendingRow.waitFor()
   assert.ok(await activePendingRow.evaluate(el => el.classList.contains('active')), '点击未编辑空间后左侧行明显高亮')
   assert.equal(await activePendingRow.locator('span.truncate').evaluate(el => getComputedStyle(el).color), 'rgb(91, 42, 128)', '未编辑行选中高亮文字清晰可见')
-  await page.getByTestId('sketch-bar').waitFor()
+  await page.locator('[data-testid="tool-sketch"].active').waitFor()
   const sketchCanvas = page.getByRole('img', { name: '空间核对画布', exact: true })
   const sketchBox = await sketchCanvas.boundingBox()
   await page.mouse.move(sketchBox.x + sketchBox.width * 0.3, sketchBox.y + sketchBox.height * 0.25)
@@ -392,6 +393,7 @@ try {
   assert.equal(await roomSwatch.evaluate(el => getComputedStyle(el).borderColor), 'rgb(250, 204, 21)', '右侧识别空间色块边框与空间树颜色一致')
   await page.screenshot({ path: 'screenshots/space-structure/hand-drawn.png' })
   await page.getByRole('button', { name: '新建房间', exact: true }).click()
+  await page.getByTestId('sketch-shape-rect').click()
   await page.getByText('请从左侧空间树选择要手画的文档空间', { exact: true }).waitFor()
   assert.equal(await page.getByTestId('sketch-bar').count(), 0, '文档手画楼层只能从工作树选择空间手画')
   assert.equal(await tree.getByText('接待区', { exact: true }).count(), 0, '左侧树不展示功能分区层级')

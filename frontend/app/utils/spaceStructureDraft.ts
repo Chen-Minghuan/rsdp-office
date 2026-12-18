@@ -44,6 +44,48 @@ function normalizeName(value: string | null | undefined) {
   return (value || '').trim().toLowerCase()
 }
 
+const FLOOR_CHINESE_DIGITS: Record<string, number> = {
+  零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
+}
+
+function chineseFloorNumber(value: string): number | null {
+  if (!value) return null
+  if (value === '十') return 10
+  const tenIndex = value.indexOf('十')
+  if (tenIndex >= 0) {
+    if (value.indexOf('十', tenIndex + 1) >= 0) return null
+    const tensText = value.slice(0, tenIndex)
+    const onesText = value.slice(tenIndex + 1)
+    if (tensText.length > 1 || onesText.length > 1) return null
+    const tens = tensText ? FLOOR_CHINESE_DIGITS[tensText] : 1
+    const ones = onesText ? FLOOR_CHINESE_DIGITS[onesText] : 0
+    if (tens === undefined || ones === undefined || tens <= 0) return null
+    return tens * 10 + ones
+  }
+  return value.length === 1 ? FLOOR_CHINESE_DIGITS[value] ?? null : null
+}
+
+function floorAlias(value: string | null | undefined): string | null {
+  if (!value) return null
+  let text = value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, '')
+  if (!text) return null
+  if (text === '首层' || text === '首楼') return 'F1'
+  const englishBasement = text.match(/^b(\d+)(?:层|楼)?$/)
+  if (englishBasement) return `B${Number(englishBasement[1])}`
+  const englishFloor = text.match(/^f(\d+)(?:层|楼)?$/)
+  if (englishFloor) return `F${Number(englishFloor[1])}`
+  let basement = false
+  const basementPrefix = text.match(/^(?:地下|负)(.+)$/)
+  if (basementPrefix) {
+    basement = true
+    text = basementPrefix[1]!
+  }
+  text = text.replace(/^第/, '').replace(/(?:层|楼|f|floor)$/, '')
+  const number = /^\d+$/.test(text) ? Number(text) : chineseFloorNumber(text)
+  if (number === null || !Number.isInteger(number) || number <= 0) return null
+  return `${basement ? 'B' : 'F'}${number}`
+}
+
 export function nextZoneColor(floorZones: Array<{ color: string }>) {
   // 算法与自定义展示分类共用，见 spaceColors.nextUniqueSpaceColor。
   return nextUniqueSpaceColor(floorZones.map(zone => zone.color), floorZones.length)
@@ -98,6 +140,16 @@ export function mergeParsedDraft(current: DraftStructure, parsed: SpaceStructure
     const floorName = (parsedFloor.floorName || '').trim()
     if (!floorName) continue
     let floor = floors.find(item => normalizeName(item.floorName) === normalizeName(floorName))
+    if (!floor) {
+      const alias = floorAlias(floorName)
+      if (alias) {
+        const aliasFloor = floors.find(item => floorAlias(item.floorName) === alias)
+        if (aliasFloor) {
+          floor = aliasFloor
+          floor.floorName = floorName
+        }
+      }
+    }
     if (!floor) {
       floor = { key: nextDraftKey('floor'), floorId: null, floorName, zones: [], ungroupedSpaces: [] }
       floors.push(floor)

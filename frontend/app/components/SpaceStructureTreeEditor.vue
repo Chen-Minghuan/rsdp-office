@@ -14,6 +14,7 @@ const props = defineProps<{
   saving: boolean
 }>()
 const draft = defineModel<DraftStructure>('draft', { required: true })
+const treeRoot = ref<HTMLElement | null>(null)
 const deleteDialog = ref<HTMLDialogElement | null>(null)
 const deletingFloor = ref<DraftFloor | null>(null)
 const expandedFloorKeys = ref<Set<string>>(new Set())
@@ -75,6 +76,14 @@ watch(
   { immediate: true },
 )
 
+async function focusNewInput(key: string) {
+  await nextTick()
+  const input = treeRoot.value?.querySelector<HTMLInputElement>(`input[data-draft-key="${key}"]`)
+  if (!input) return
+  input.focus()
+  input.select()
+}
+
 function addFloor() {
   if (!props.canEdit || props.saving) return
   const floor: DraftFloor = {
@@ -86,6 +95,7 @@ function addFloor() {
   }
   draft.value.floors.push(floor)
   expandedFloorKeys.value = new Set(expandedFloorKeys.value).add(floor.key)
+  void focusNewInput(floor.key)
 }
 
 function removeFloor(floor: DraftFloor) {
@@ -126,6 +136,7 @@ function addZone(floor: DraftFloor) {
   }
   floor.zones.push(zone)
   expandedZoneKeys.value = new Set(expandedZoneKeys.value).add(zone.key)
+  void focusNewInput(zone.key)
 }
 
 function removeZone(floor: DraftFloor, zone: DraftZone) {
@@ -137,12 +148,16 @@ function removeZone(floor: DraftFloor, zone: DraftZone) {
 
 function addSpace(zone: DraftZone) {
   if (!props.canEdit || props.saving) return
-  zone.spaces.push({ key: nextDraftKey('space'), spaceId: null, name: '新空间', canvasZoneId: null })
+  const space: DraftSpace = { key: nextDraftKey('space'), spaceId: null, name: '新空间', canvasZoneId: null }
+  zone.spaces.push(space)
+  void focusNewInput(space.key)
 }
 
 function addUngroupedSpace(floor: DraftFloor) {
   if (!props.canEdit || props.saving) return
-  floor.ungroupedSpaces.push({ key: nextDraftKey('space'), spaceId: null, name: '新空间', canvasZoneId: null })
+  const space: DraftSpace = { key: nextDraftKey('space'), spaceId: null, name: '新空间', canvasZoneId: null }
+  floor.ungroupedSpaces.push(space)
+  void focusNewInput(space.key)
 }
 
 function removeSpace(list: DraftSpace[], space: DraftSpace) {
@@ -181,7 +196,7 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
 </script>
 
 <template>
-  <section class="tree-section">
+  <section ref="treeRoot" class="tree-section">
     <div class="tree-head">
       <h3>楼层名称</h3>
       <button type="button" class="add-btn" :disabled="!canEdit || saving" @click="addFloor">＋ 新增楼层</button>
@@ -200,7 +215,7 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
             <span class="chevron" :data-direction="isFloorExpanded(floor) ? 'down' : 'right'"><AppIcon :name="isFloorExpanded(floor) ? 'chevronDown' : 'chevronRight'" size="4" /></span>
           </button>
           <span class="row-label">楼层{{ floorIndex + 1 }}</span>
-          <input v-model="floor.floorName" :disabled="!canEdit || saving" maxlength="200" class="row-input floor-name" :aria-label="`编辑楼层名称 ${floorIndex + 1}`">
+          <input v-model="floor.floorName" :disabled="!canEdit || saving" maxlength="200" class="row-input floor-name" :data-draft-key="floor.key" :aria-label="`编辑楼层名称 ${floorIndex + 1}`">
           <button type="button" class="icon-btn" :disabled="!canEdit || saving || draft.floors.length <= 1" :title="draft.floors.length <= 1 ? '项目至少需要保留一个楼层' : '删除楼层'" :aria-label="`删除楼层 ${floor.floorName}`" @click="askDeleteFloor(floor)">
             <AppIcon name="trash" size="4" />
           </button>
@@ -219,7 +234,7 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
                 <span class="chevron" :data-direction="isZoneExpanded(zone) ? 'down' : 'right'"><AppIcon :name="isZoneExpanded(zone) ? 'chevronDown' : 'chevronRight'" size="4" /></span>
               </button>
               <span class="row-label">功能分区</span>
-              <input v-model="zone.name" :disabled="!canEdit || saving" maxlength="200" class="row-input" :aria-label="`编辑功能分区名称 ${floor.floorName} ${zoneIndex + 1}`">
+              <input v-model="zone.name" :disabled="!canEdit || saving" maxlength="200" class="row-input" :data-draft-key="zone.key" :aria-label="`编辑功能分区名称 ${floor.floorName} ${zoneIndex + 1}`">
               <label class="color-picker" title="自定义分区颜色">
                 <input type="color" :value="zone.color" :disabled="!canEdit || saving" :aria-label="`功能分区颜色 ${zone.name}`" @input="zone.color = ($event.target as HTMLInputElement).value.toUpperCase()">
                 <span class="dot" :style="{ backgroundColor: zone.color }"></span>
@@ -231,7 +246,7 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
             <div v-if="isZoneExpanded(zone)" class="zone-children">
               <div v-for="(space, spaceIndex) in zone.spaces" :key="space.key" class="space-row" data-testid="draft-space">
                 <span class="row-label">空间</span>
-                <input v-model="space.name" :disabled="!canEdit || saving" maxlength="200" class="row-input" :aria-label="`编辑空间名称 ${zone.name} ${spaceIndex + 1}`">
+                <input v-model="space.name" :disabled="!canEdit || saving" maxlength="200" class="row-input" :data-draft-key="space.key" :aria-label="`编辑空间名称 ${zone.name} ${spaceIndex + 1}`">
                 <select class="zone-select" :value="zone.key" :disabled="!canEdit || saving" :aria-label="`所属功能分区 ${space.name}`" @change="moveSpace(floor, zone, space, $event)">
                   <option v-for="option in floor.zones" :key="option.key" :value="option.key">{{ option.name || '未命名功能分区' }}</option>
                   <option value="">未分区</option>
@@ -247,7 +262,7 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
 
           <div v-for="(space, spaceIndex) in floor.ungroupedSpaces" :key="space.key" class="space-row ungrouped" data-testid="draft-space">
             <span class="row-label">空间</span>
-            <input v-model="space.name" :disabled="!canEdit || saving" maxlength="200" class="row-input" :aria-label="`编辑未分区空间名称 ${floor.floorName} ${spaceIndex + 1}`">
+            <input v-model="space.name" :disabled="!canEdit || saving" maxlength="200" class="row-input" :data-draft-key="space.key" :aria-label="`编辑未分区空间名称 ${floor.floorName} ${spaceIndex + 1}`">
             <select class="zone-select" value="" :disabled="!canEdit || saving || !floor.zones.length" :aria-label="`所属功能分区 ${space.name}`" @change="moveUngroupedSpace(floor, space, $event)">
               <option value="">未分区</option>
               <option v-for="option in floor.zones" :key="option.key" :value="option.key">{{ option.name || '未命名功能分区' }}</option>
@@ -290,7 +305,7 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
 .tree-head h3 { margin: 0; font-size: 16px; font-weight: 700; }
 .add-btn, .add-link { border: 0; background: transparent; color: #6b3d92; font: inherit; cursor: pointer; }
 .add-btn { padding: 5px 10px; border: 1px solid #d9c6e7; border-radius: 6px; font-size: 12px; }
-.add-link { padding: 4px 6px; font-size: 12px; text-align: left; }
+.add-link { align-self: flex-start; width: fit-content; padding: 4px 6px; font-size: 12px; text-align: left; }
 .tree-hint { margin: 0; padding: 16px 4px; color: #8d8a8a; font-size: 12px; }
 .tree-scroll { display: flex; flex-direction: column; gap: 14px; }
 .floor-block { display: flex; flex-direction: column; gap: 6px; }

@@ -81,6 +81,20 @@ try {
       collaborators: [], referenceImages: [], floors: [{ projectId, floorId, name: '1F', sortOrder: 1 }],
     }])
     if (path === '/api/v1/office/projects/budgets') return ok({ [projectId]: { budgetTotal: 0, budgetStatus: 'PENDING_PRICING' } })
+    if (path === `/api/v1/office/projects/${projectId}/space-structure`) return ok({
+      projectId, revision: 1,
+      floors: [{
+        floorId, floorName: '1F', sortOrder: 1,
+        zones: [{
+          zoneId: 'ZONE-OFFICE', name: '办公区', color: '#FACC15', sortOrder: 0,
+          spaces: [
+            { spaceId: 'SPACE-BOSS', name: '总经办二', sortOrder: 0, canvasZoneId: 'BOSS' },
+            { spaceId: 'SPACE-OPEN', name: '开放办公区', sortOrder: 1, canvasZoneId: 'OPEN' },
+          ],
+        }],
+        ungroupedSpaces: [],
+      }],
+    })
     if (path === '/api/v1/office/products') return ok(products)
     if (path === `/api/v1/office/projects/${floorId}/canvas`) {
       if (method === 'PUT') {
@@ -364,7 +378,7 @@ try {
   assert.equal(await editor.getAttribute('contenteditable'), 'false', '保存请求未返回时原编辑器必须锁定')
   await closeComment.click()
   const nav = page.getByTestId('proposal-group-nav')
-  const officeGroup = nav.getByTestId('proposal-group').filter({ hasText: '办公空间' })
+  const officeGroup = nav.getByTestId('proposal-group').filter({ hasText: '办公区' })
   const openOfficeSpace = async () => {
     await officeGroup.waitFor()
     if (await officeGroup.getByTestId('proposal-space-item').count() === 0) await officeGroup.getByTestId('proposal-group-item').click()

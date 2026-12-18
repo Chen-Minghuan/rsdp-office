@@ -10,6 +10,8 @@ const workspace = useWorkspaceStore()
 const office = useOfficeStore()
 const route = useRoute()
 const router = useRouter()
+const { isCollapsed, togglePanel } = useSidebarPanels()
+const structureCollapsed = computed(() => isCollapsed('structure'))
 const { floorReady } = useWorkspaceNavigation()
 const isCanvasOverview = computed(() => route.name === 'canvas' && office.canvasMode === 'overview')
 
@@ -138,6 +140,7 @@ async function selectSpace(space: { id: string, spaceId: string | null, bound: b
         <button type="button" class="bar-icon-btn" aria-label="编辑项目设置" title="编辑项目与楼层" @click="showSettings = true">
           <svg viewBox="0 0 20 20"><path d="M13.8 3.2l3 3L7.5 15.5l-4 1 1-4L13.8 3.2z" /><line x1="12" y1="5" x2="15" y2="8" /></svg>
         </button>
+        <SidebarPanelToggle :collapsed="structureCollapsed" label="空间结构树" :has-actions="true" @toggle="togglePanel('structure')" />
       </span>
     </div>
     <label v-if="searchOpen" class="space-search flex flex-none items-center">
@@ -191,6 +194,8 @@ async function selectSpace(space: { id: string, spaceId: string | null, bound: b
 
 <style scoped>
 .spatial-section { background: #f9f6f6; }
+.spatial-section.is-collapsed > :not(.bar) { display: none; }
+.spatial-section.is-collapsed .bar-icon-btn { display: none; }
 .bar { height: 36px; padding: 0 12px 0 15px; background: #7733a2; }
 .bar-title { color: #fff; font-size: 19px; font-weight: 700; letter-spacing: .6px; line-height: 1; }
 .bar-icons { display: flex; align-items: center; gap: 9px; }

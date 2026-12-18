@@ -13,7 +13,6 @@ import { buildProposalCsvTable, formatDemoProposalCsv } from '~/utils/proposalCs
 import type { ProposalCsvTable } from '~/utils/proposalCsv'
 import {
   normalizeProposalSelection,
-  orderProposalGroupsByContent,
   rememberProposalGroupSelection,
   rememberProposalSpaceSelection,
   resolveProposalEntrySelection,
@@ -24,6 +23,7 @@ import { productSchemeRoute } from '~/utils/projectBenchRoutes'
 import { zoneLayoutProblem } from '~/utils/spatial/review'
 import { customerCommentMentionNumber, hasCustomerComment, normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { proposalSpaceCategory } from '~/utils/proposalSpaceCategory'
+import { buildProposalZoneGrouping, orderProposalZoneGroupsByContent, PROPOSAL_UNZONED_GROUP_ID, PROPOSAL_UNZONED_GROUP_NAME } from '~/utils/proposalZoneGrouping'
 import { isSchemeSlot, schemeSlotFurniture, schemeStateSlots } from '~/utils/schemeSlots'
 
 
@@ -119,6 +119,17 @@ const schemeSlots = slotReads.values
 const schemeSlotErrors = slotReads.errors
 
 const previewMode = computed(() => route.query.preview === '1')
+const currentStructureFloor = computed(() => {
+  const project = workspace.currentProject
+  const structure = project && workspace.spaceStructureProjectId === project.projectId ? workspace.spaceStructure : null
+  if (!structure?.floors?.length) return null
+  return structure.floors.find(floor => floor.floorId && floor.floorId === workspace.currentFloorId)
+    || structure.floors.find(floor => floor.floorName === workspace.currentFloorName)
+    || null
+})
+watch([() => workspace.currentProjectId, previewMode], ([projectId, preview]) => {
+  if (!preview && projectId) void workspace.loadSpaceStructure(projectId)
+}, { immediate: true })
 useProjectPriceStream(previewMode)
 const selectionIssues = computed(() => previewMode.value ? [] : store.proposalFurnitureCartMismatches)
 // 方案确认前置条件：空间复核确认（服务端签发）与排版确认（逐家具 layoutConfirmed）。
@@ -619,14 +630,30 @@ watch([() => store.initialized, () => store.apiReady, () => store.workspaceId, (
 
 const groups = computed<ProposalGroup[]>(() => {
   const floor = floorLabel()
-  const map = new Map<string, ProposalGroup>()
-  for (const space of spaces.value) {
-    const id = `${floor}-${space.category}`
-    const existing = map.get(id)
-    if (existing) existing.spaces.push(space)
-    else map.set(id, { id, floorLabel: floor, name: `${floor}${space.category}`, spaces: [space] })
+  if (previewMode.value) {
+    const map = new Map<string, ProposalGroup>()
+    for (const space of spaces.value) {
+      const id = `${floor}-${space.category}`
+      const existing = map.get(id)
+      if (existing) existing.spaces.push(space)
+      else map.set(id, { id, floorLabel: floor, name: `${floor}${space.category}`, spaces: [space] })
+    }
+    return Array.from(map.values())
   }
-  return Array.from(map.values())
+  const grouping = buildProposalZoneGrouping(
+    currentStructureFloor.value,
+    store.zones.map(zone => ({ id: zone.id, structureSpaceId: zone.structureSpaceId })),
+  )
+  const zonedGroups = new Map(grouping.groups.map(group => [group.id, { id: group.id, floorLabel: floor, name: group.name, spaces: [] as ProposalSpace[] }]))
+  const unzonedGroup: ProposalGroup = { id: PROPOSAL_UNZONED_GROUP_ID, floorLabel: floor, name: PROPOSAL_UNZONED_GROUP_NAME, spaces: [] }
+  for (const space of spaces.value) {
+    const groupId = grouping.groupIdByCanvasZoneId.get(space.zoneId)
+    const group = (groupId && zonedGroups.get(groupId)) || unzonedGroup
+    group.spaces.push(space)
+  }
+  const result = [...zonedGroups.values()].filter(group => group.spaces.length > 0)
+  if (unzonedGroup.spaces.length) result.push(unzonedGroup)
+  return result
 })
 
 function isContentSpace(space: ProposalSpace) {
@@ -639,7 +666,7 @@ const priorityGroups = computed(() => groups.value.map(group => ({
   ...group,
   spaces: group.spaces.map(space => ({ ...space, hasContent: isContentSpace(space) })),
 })))
-const orderedPriorityGroups = computed(() => orderProposalGroupsByContent(priorityGroups.value))
+const orderedPriorityGroups = computed(() => orderProposalZoneGroupsByContent(priorityGroups.value))
 
 const proposalSelections = useState<ProposalSelectionByFloor>('proposal-group-selection', () => ({}))
 const activeSelection = computed(() => normalizeProposalSelection(groups.value, proposalSelections.value[workspace.currentFloorId]))
@@ -735,9 +762,11 @@ let spaceSearchLoadedKey = ''
 let spaceSearchLoadVersion = 0
 const spaceSearchIndexKey = computed(() => {
   const project = workspace.currentProject
+  const structure = project && workspace.spaceStructureProjectId === project.projectId ? workspace.spaceStructure : null
   return project && !previewMode.value
     ? JSON.stringify([storageScope.value, project.projectId,
-      project.floors.map(floor => [floor.floorId, floor.floorName, floor.sortOrder])])
+      project.floors.map(floor => [floor.floorId, floor.floorName, floor.sortOrder]),
+      structure ? (structure.revision ?? 0) : null])
     : ''
 })
 watch(spaceSearchIndexKey, () => {
@@ -753,6 +782,7 @@ async function loadSpaceSearchIndex() {
   const indexKey = spaceSearchIndexKey.value
   if (!project || !indexKey || spaceSearchLoading.value || spaceSearchLoadedKey === indexKey) return
   const floors = [...project.floors].sort((left, right) => left.sortOrder - right.sortOrder)
+  const structureFloors = workspace.spaceStructureProjectId === project.projectId ? workspace.spaceStructure?.floors ?? [] : []
   const loadVersion = ++spaceSearchLoadVersion
   spaceSearchLoading.value = true
   spaceSearchError.value = ''
@@ -762,15 +792,22 @@ async function loadSpaceSearchIndex() {
         ? store.zones
         : (await catalogApi.loadCanvas(floor.floorId))?.objects || []
       const zones = objects.filter((object): object is ZoneObject => object.kind === 'zone')
-      return zones.map((zone, spaceOrder) => ({
-        floorId: floor.floorId,
-        floorName: floor.floorName,
-        floorOrder: floor.sortOrder,
-        spaceOrder,
-        zoneId: zone.id,
-        name: zone.name,
-        groupName: `${floor.floorName}${categoryFor(zone, zone.name)}`,
-      }))
+      const floorStructure = structureFloors.find(item => item.floorId && item.floorId === floor.floorId)
+        || structureFloors.find(item => item.floorName === floor.floorName)
+      const grouping = buildProposalZoneGrouping(floorStructure, zones)
+      const groupNameById = new Map(grouping.groups.map(group => [group.id, group.name]))
+      return zones.map((zone, spaceOrder) => {
+        const groupId = grouping.groupIdByCanvasZoneId.get(zone.id)
+        return {
+          floorId: floor.floorId,
+          floorName: floor.floorName,
+          floorOrder: floor.sortOrder,
+          spaceOrder,
+          zoneId: zone.id,
+          name: zone.name,
+          groupName: (groupId && groupNameById.get(groupId)) || PROPOSAL_UNZONED_GROUP_NAME,
+        }
+      })
     }))
     if (loadVersion !== spaceSearchLoadVersion) return
     spaceSearchEntries.value = entries.flat()
