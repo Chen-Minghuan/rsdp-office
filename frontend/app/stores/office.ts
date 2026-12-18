@@ -34,8 +34,8 @@ import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { normalizePolygon, polygonBoundsMm, mapRoomType } from '~/utils/floorPlan'
 import { geometryForZone, planScaleMm, ringProblem, ringsOverlap, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } from '~/utils/spatial/geometry'
-import { differenceRings, intersectRings, planColumnCutouts, subtractRings, unionRings } from '~/utils/spatial/boolean'
-import { planSplitReassignment, type SplitPiece } from '~/utils/spatial/splitReassign'
+import { intersectRings, planColumnCutouts, subtractRings, unionRings } from '~/utils/spatial/boolean'
+import { planSplitGeometry, planSplitReassignment, type SplitPiece } from '~/utils/spatial/splitReassign'
 import type { SpaceTemplate } from '~/types/spaceTemplate'
 import { captureSpaceTemplate, templateMatches, templateLayoutProblem, zonesFromTemplate, templatePlan } from '~/utils/spatial/spaceTemplate'
 import { applyDesignCorrections } from '~/utils/spatial/designCorrections'
@@ -55,6 +55,7 @@ import { MAX_SPACE_NAME_LENGTH, planZoneRenames } from '~/utils/spatial/spaceBat
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { planCartLineReduction, planZoneContentClear, planZoneDeletion } from '~/utils/cartLineReduction'
+import { clearZoneStructuralPatch } from '~/utils/spatial/zoneContent'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { attachManualFurniturePlacement, canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, mirrorManualFurnitureItems, normalizeManualFurnitureGroups, prepareManualFurnitureCopies, reconcileManualFurnitureMove, rekeyManualFurnitureCopies, rotateManualFurnitureItems, withManualFurnitureMain } from '~/utils/manualFurnitureGroup'
@@ -1626,25 +1627,23 @@ export const useOfficeStore = defineStore('office', {
       return null
     },
 
-    /** 拆分空间：去掉两空间相交部分（A - B 与 B - A），按实际位置重分配家具/选品/标注并原子保存。 */
-    async splitZones(firstId: string, secondId: string): Promise<string | null> {
+    /** 拆分空间：去掉两空间相交部分（A - B 与 B - A）；clearIds 内的来源空间先清空结构内容，再拆分并原子保存/撤销。 */
+    async splitZones(firstId: string, secondId: string, clearIds: string[] = []): Promise<string | null> {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
       if (this.canvasCartBusy) return '正在保存画布与选品，请稍候'
       const first = this.zones.find(zone => zone.id === firstId)
       const second = this.zones.find(zone => zone.id === secondId)
       if (!first || !second || firstId === secondId) return '请选择两个不同的空间'
       if (first.locked || second.locked) return '已锁定，请先解锁后再拆分空间'
-      if (first.reviewUnit !== second.reviewUnit) return '两个空间的单位基准不一致，请先完成两点校准'
-      if (!ringsOverlap(zoneRing(first), zoneRing(second))) return '两个空间没有重叠区域，无需拆分'
-      const resA = differenceRings(zoneRing(first), zoneRing(second))
-      if ('problem' in resA) return resA.problem
-      const resB = differenceRings(zoneRing(second), zoneRing(first))
-      if ('problem' in resB) return resB.problem
-      if (!resA.rings.length && !resB.rings.length) return '两个空间完全重合，拆分后不剩任何区域'
+      const geometry = planSplitGeometry(first, second)
+      if ('problem' in geometry) return geometry.problem
+      const clearSourceIds = clearIds.filter(id => id === firstId || id === secondId)
       const overlapIds = [...this.overlappingZoneIdsFor(first), ...this.overlappingZoneIdsFor(second)]
       const usedNames = new Set(this.zones.map(zone => zone.name))
       const baseZoneCount = this.zones.length
 
+      const clearSet = new Set(clearSourceIds)
+      const splitTemplate = (zone: ZoneObject) => clearSet.has(zone.id) ? { ...zone, ...clearZoneStructuralPatch(zone) } : zone
       const buildPieces = (zone: ZoneObject, rings: Array<Array<[number, number]>>): SplitPiece[] => {
         const validRings = rings.filter(ring => !!polygonBoundsMm(ring))
         if (!validRings.length) return []
@@ -1675,10 +1674,13 @@ export const useOfficeStore = defineStore('office', {
       }
 
       const sourceSplits = new Map<string, SplitPiece[]>([
-        [first.id, buildPieces(first, resA.rings)],
-        [second.id, buildPieces(second, resB.rings)],
+        [first.id, buildPieces(splitTemplate(first), geometry.firstRings)],
+        [second.id, buildPieces(splitTemplate(second), geometry.secondRings)],
       ])
-      const previewPlan = planSplitReassignment(this.objects, this.cart, sourceSplits, createUuid)
+      const previewBase = clearSourceIds.length
+        ? planZoneContentClear(this.objects, this.cart, clearSourceIds, createUuid)
+        : { objects: this.objects, cart: this.cart }
+      const previewPlan = planSplitReassignment(previewBase.objects, previewBase.cart, sourceSplits, createUuid)
       if ('problem' in previewPlan) return previewPlan.problem
 
       const deletedIds = new Set(previewPlan.deletedZoneIds)
@@ -1689,7 +1691,10 @@ export const useOfficeStore = defineStore('office', {
 
       const committed = await this.commitCanvasCart(() => {
         const snapshot = canvasHistorySnapshot(this)
-        const plan = planSplitReassignment(snapshot.objects, snapshot.cart, sourceSplits, createUuid)
+        const base = clearSourceIds.length
+          ? planZoneContentClear(snapshot.objects, snapshot.cart, clearSourceIds, createUuid)
+          : { objects: snapshot.objects, cart: snapshot.cart }
+        const plan = planSplitReassignment(base.objects, base.cart, sourceSplits, createUuid)
         if ('problem' in plan) throw new Error(plan.problem)
         const target = {
           ...snapshot,

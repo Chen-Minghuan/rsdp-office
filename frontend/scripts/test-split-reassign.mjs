@@ -22,8 +22,8 @@ async function load(path) {
   return url
 }
 
-const { planSplitReassignment } = await import(await load(new URL('../app/utils/spatial/splitReassign.ts', import.meta.url)))
-const { planZoneDeletion } = await import(await load(new URL('../app/utils/cartLineReduction.ts', import.meta.url)))
+const { planSplitReassignment, planSplitGeometry } = await import(await load(new URL('../app/utils/spatial/splitReassign.ts', import.meta.url)))
+const { planZoneDeletion, planZoneContentClear } = await import(await load(new URL('../app/utils/cartLineReduction.ts', import.meta.url)))
 
 let uuidCounter = 0
 const newId = () => `line-new-${++uuidCounter}`
@@ -145,6 +145,70 @@ const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
   const plan = planZoneDeletion([zoneA, zoneB, zoneC, deskA, deskC], cart, new Set(['Z-A', 'Z-B']), newId)
   assert.deepEqual(plan.next.cart.map(c => c.id), ['L-C'])
   assert.deepEqual(plan.undo.cart.map(c => c.id), ['L-A', 'L-C'])
+}
+
+// 4. 拆分几何前置校验与页面/Store 共用结果
+{
+  const base = { id: 'Z-A', kind: 'zone', name: 'A', zoneType: 'OPEN_OFFICE', x: 0, y: 0, w: 4000, h: 4000, polygon: rect(0, 0, 4000, 4000), reviewUnit: 'mm', seats: 0, note: '', tone: 'blue' }
+  const overlap = { ...base, id: 'Z-B', name: 'B', polygon: rect(3000, 0, 4000, 4000) }
+  const valid = planSplitGeometry(base, overlap)
+  assert.ok(!('problem' in valid), 'overlapping rooms pass geometry precheck')
+  assert.equal(valid.firstRings.length, 1)
+  assert.equal(valid.secondRings.length, 1)
+
+  const apart = planSplitGeometry(base, { ...base, id: 'Z-C', polygon: rect(5000, 0, 4000, 4000) })
+  assert.ok('problem' in apart && apart.problem.includes('没有重叠'), 'disjoint rooms fail precheck')
+
+  const mismatch = planSplitGeometry(base, { ...overlap, reviewUnit: 'source' })
+  assert.ok('problem' in mismatch && mismatch.problem.includes('单位基准'), 'mixed review units fail precheck')
+
+  const same = planSplitGeometry(base, { ...base, id: 'Z-D' })
+  assert.ok('problem' in same && same.problem.includes('完全重合'), 'identical rooms fail precheck')
+}
+
+// 5. 先按空间清空结构内容，再拆分可移除横跨家具、设施、障碍与购物车并成功生成拆分结果
+{
+  const zoneA = {
+    id: 'Z-A', kind: 'zone', name: 'A区', zoneType: 'OPEN_OFFICE',
+    x: 0, y: 0, w: 6000, h: 4000, polygon: rect(0, 0, 6000, 4000),
+    reviewUnit: 'mm', seats: 0, note: '', tone: 'blue',
+    obstacles: [{ obstacleId: 'OBS-1', kind: 'COLUMN', spaceId: 'Z-A', geometry: { outer: rect(4500, -500, 500, 500) } }],
+    layoutRegions: [{ regionId: 'REG-1', spaceId: 'Z-A', name: '泡泡', polygonMm: rect(4200, -2500, 1200, 1000), isPrimary: true, visible: true, enabled: true }],
+    facilities: [{ facilityId: 'FAC-1', kind: 'POWER_OUTLET', shape: 'polygon', spaceId: 'Z-A', pointsMm: rect(4300, -3200, 180, 180) }],
+  }
+  const zoneB = {
+    id: 'Z-B', kind: 'zone', name: 'B区', zoneType: 'CORRIDOR',
+    x: 2000, y: 0, w: 2000, h: 4000, polygon: rect(2000, 0, 2000, 4000),
+    reviewUnit: 'mm', seats: 0, note: '', tone: 'green',
+  }
+  const straddleDesk = {
+    id: 'F-STRADDLE', kind: 'furniture', zoneId: 'Z-A', productId: 'P-1', label: '会议大桌',
+    x: 1800, y: 500, w: 1200, h: 800, rotation: 0, layoutConfirmed: true,
+    productSelection: { productId: 'P-1', cartLineId: 'LINE-1' },
+  }
+  const note = { id: 'N-LEFT', kind: 'note', zoneId: 'Z-A', x: 500, y: 500, text: '保留批注' }
+  const objects = [zoneA, zoneB, straddleDesk, note]
+  const cart = [{ id: 'LINE-1', productId: 'P-1', zoneId: 'Z-A', zoneName: 'A区', qty: 1 }]
+  const splits = new Map([
+    ['Z-A', [
+      { zone: { ...zoneA, polygon: rect(0, 0, 2000, 4000) }, ring: rect(0, 0, 2000, 4000) },
+      { zone: { ...zoneA, id: 'Z-A-2', name: 'A区 2', polygon: rect(4000, 0, 2000, 4000) }, ring: rect(4000, 0, 2000, 4000) },
+    ]],
+    ['Z-B', []],
+  ])
+  const cleared = planZoneContentClear(objects, cart, ['Z-A', 'Z-B'], newId)
+  assert.equal(cleared.objects.some(o => o.id === 'F-STRADDLE'), false, 'clear removes furniture before split')
+  assert.equal(cleared.cart.length, 0, 'clear removes owned cart line')
+  assert.ok(cleared.objects.some(o => o.id === 'N-LEFT'), 'non-structural note is preserved')
+  const res = planSplitReassignment(cleared.objects, cleared.cart, splits, newId)
+  assert.ok(!('problem' in res), 'split succeeds after clearing straddling content: ' + JSON.stringify(res))
+  assert.equal(res.objects.some(o => o.id === 'F-STRADDLE'), false)
+  assert.equal(res.cart.length, 0)
+  const left = res.objects.find(o => o.id === 'Z-A')
+  assert.deepEqual(left.obstacles, [], 'cleared obstacle not redistributed')
+  assert.deepEqual(left.layoutRegions, [], 'cleared bubble region not redistributed')
+  assert.deepEqual(left.facilities, [], 'cleared facility not redistributed')
+  assert.equal(res.objects.find(o => o.id === 'N-LEFT').zoneId, 'Z-A', 'note reassigned normally')
 }
 
 console.log('test-split-reassign: all assertions passed')

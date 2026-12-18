@@ -185,15 +185,29 @@ try {
   await page.getByTestId('tool-split').click()
   await chooseRoom(roomA.id, 0.25)
   await chooseRoom(roomB.id, 0.75)
-  await page.getByText('已拆分「相交 A」与「相交 B」的重叠部分，可撤销', { exact: true }).waitFor()
+  await page.getByTestId('geometry-guard-dialog').waitFor()
+  assert.equal(await page.getByTestId('geometry-guard-row').count(), 1, '仅列出有家具内容的相交 A')
+  assert.equal(await page.getByTestId('geometry-guard-row').first().getAttribute('data-zone-id'), roomA.id)
+  assert.ok((await page.getByTestId('geometry-guard-content-' + roomA.id).innerText()).includes('家具 1 件'), '弹窗显示空间内容明细')
+  await page.getByTestId('geometry-guard-confirm-cancel').click()
+  await page.getByText('已取消本次拆分，空间与对象保持不变', { exact: true }).waitFor()
+  assert.equal(await page.getByTestId('geometry-guard-dialog').count(), 0, '取消后关闭弹窗')
+  assert.equal((await object(roomA.id)).w, 4000, '取消拆分不改几何')
+  assert.ok(await object('DESK-' + roomA.id), '取消拆分保留家具')
+  await chooseRoom(roomA.id, 0.25)
+  await chooseRoom(roomB.id, 0.75)
+  await page.getByTestId('geometry-guard-dialog').waitFor()
+  await page.getByTestId('geometry-guard-confirm-clear').click()
+  await page.getByText('已拆分「相交 A」与「相交 B」的重叠部分；已清空空间内的家具、商品、购物车、障碍、泡泡区、通道和设施，可撤销', { exact: true }).waitFor()
   assert.equal((await object(roomA.id)).w, 3000)
   assert.equal((await object(roomB.id)).w, 3000)
-  assert.equal((await object('DESK-' + roomA.id)).zoneId, roomA.id, '拆分按实际位置保留家具归属')
+  assert.equal(await object('DESK-' + roomA.id), undefined, '清空后拆除家具并完成拆分')
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   await page.waitForFunction(id => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return store.zones.find(zone => zone.id === id)?.w === 4000 && !store.canvasCartBusy
   }, roomA.id)
+  assert.ok(await object('DESK-' + roomA.id), '一次撤销恢复几何与家具')
 
   await chooseRoom(roomA.id, 0.25)
   await page.getByTestId('toolbar-channels').click()
@@ -220,6 +234,40 @@ try {
   const remaining = canvas.objects.filter(item => item.kind === 'zone')
   assert.equal(remaining.length, 1)
   assert.equal(remaining[0].w, 1000, '新空间只保留交集')
+
+  const bothA = room('BOTH-A', '双内容 A', rect(0, 0))
+  const bothB = room('BOTH-B', '双内容 B', rect(3000, 0))
+  canvas = { ...canvas, revision: canvas.revision + 100, mode: 'overview', designZoneId: null,
+    schemeToken: 'both-content-split-fixture', objects: [bothA, bothB, desk(bothA), desk(bothB)] }
+  await page.goto(root)
+  await boundary(bothA.id).waitFor()
+  await page.getByTestId('tool-split').click()
+  await chooseRoom(bothA.id, 0.25)
+  await chooseRoom(bothB.id, 0.75)
+  await page.getByTestId('geometry-guard-dialog').waitFor()
+  assert.equal(await page.getByTestId('geometry-guard-row').count(), 2, '两个空间都有内容时各列一行')
+  assert.deepEqual(
+    await page.getByTestId('geometry-guard-row').evaluateAll(rows => rows.map(row => row.getAttribute('data-zone-id'))),
+    [bothA.id, bothB.id],
+  )
+  await page.getByTestId('geometry-guard-confirm-clear').click()
+  await page.getByText('已拆分「双内容 A」与「双内容 B」的重叠部分；已清空空间内的家具、商品、购物车、障碍、泡泡区、通道和设施，可撤销', { exact: true }).waitFor()
+  assert.equal(await object('DESK-' + bothA.id), undefined)
+  assert.equal(await object('DESK-' + bothB.id), undefined)
+
+  const cleanA = room('CLEAN-A', '空空间 A', rect(0, 0))
+  const cleanB = room('CLEAN-B', '空空间 B', rect(3000, 0))
+  canvas = { ...canvas, revision: canvas.revision + 100, mode: 'overview', designZoneId: null,
+    schemeToken: 'clean-split-fixture', objects: [cleanA, cleanB] }
+  await page.goto(root)
+  await boundary(cleanA.id).waitFor()
+  await page.getByTestId('tool-split').click()
+  await chooseRoom(cleanA.id, 0.25)
+  await chooseRoom(cleanB.id, 0.75)
+  await page.getByText('已拆分「空空间 A」与「空空间 B」的重叠部分，可撤销', { exact: true }).waitFor()
+  assert.equal(await page.getByTestId('geometry-guard-dialog').count(), 0, '两个空间均无内容时不弹窗')
+  assert.equal((await object(cleanA.id)).w, 3000)
+  assert.equal((await object(cleanB.id)).w, 3000)
   assert.deepEqual(errors, [])
   console.log('柱形剔除、门洞、全层通道、空间拆分和交集剔除回归通过（模拟 API）')
 } finally {

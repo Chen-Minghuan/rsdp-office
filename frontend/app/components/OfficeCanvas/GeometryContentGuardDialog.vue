@@ -89,7 +89,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
           <div class="geometry-guard-row-main">
             <div class="geometry-guard-row-title">
               <strong>{{ row.zoneName }}</strong>
-              <span v-if="variant !== 'merge' && decisions[row.zoneId]" class="geometry-guard-status" :data-decision="decisions[row.zoneId]">
+              <span v-if="variant === 'per-row' && decisions[row.zoneId]" class="geometry-guard-status" :data-decision="decisions[row.zoneId]">
                 {{ decisions[row.zoneId] === 'undo' ? '已撤销' : '已清空' }}
               </span>
             </div>
@@ -98,7 +98,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
               <span v-for="part in contentParts(row.content)" :key="part">{{ part }}</span>
             </div>
           </div>
-          <div v-if="variant !== 'merge'" class="geometry-guard-row-actions">
+          <div v-if="variant === 'per-row'" class="geometry-guard-row-actions">
             <button
               type="button"
               class="geometry-guard-undo"
@@ -122,6 +122,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
         <div v-if="variant === 'merge'" class="geometry-guard-merge-actions">
           <button type="button" class="geometry-guard-undo" data-testid="geometry-guard-merge-undo" @click="decideAll('undo')">撤销</button>
           <button type="button" class="geometry-guard-clear" data-testid="geometry-guard-merge-clear" @click="decideAll('clear')">{{ confirmLabel }}</button>
+        </div>
+        <div v-else-if="variant === 'confirm'" class="geometry-guard-merge-actions">
+          <button type="button" class="geometry-guard-undo" data-testid="geometry-guard-confirm-cancel" @click="cancel">取消</button>
+          <button type="button" class="geometry-guard-clear" data-testid="geometry-guard-confirm-clear" @click="decideAll('clear')">{{ confirmLabel }}</button>
         </div>
         <button v-else type="button" class="geometry-guard-cancel" data-testid="geometry-guard-cancel" @click="cancel">取消本次操作</button>
       </div>

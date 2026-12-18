@@ -7,7 +7,8 @@ import { ringArea } from './geometry'
 import { pointInRing } from './layoutRegions'
 import { obstacleLabel, windowLinePoints } from './obstacles'
 import { polygonBoundsMm } from '~/utils/floorPlan'
-import { ringIntersectionArea, zoneRing } from './review'
+import { differenceRings } from './boolean'
+import { ringIntersectionArea, ringsOverlap, zoneRing } from './review'
 
 export interface SplitPiece {
   zone: ZoneObject
@@ -140,6 +141,21 @@ function formatBlockersError(blockers: string[]): string {
   const preview = unique.slice(0, 5).join('、')
   const suffix = unique.length > 5 ? ` 等 ${unique.length} 项` : ''
   return `以下对象横跨拆分边界或位于被剔除的重叠区域，请先移动或删除后再拆分：${preview}${suffix}`
+}
+
+/**
+ * 拆分几何前置校验与轮廓计算（A - B 与 B - A）。
+ * 页面先调用本函数决定是否弹出内容清空确认，store 复用同一结果避免重复运算与提示不一致。
+ */
+export function planSplitGeometry(first: ZoneObject, second: ZoneObject): { firstRings: Ring[]; secondRings: Ring[] } | { problem: string } {
+  if (first.reviewUnit !== second.reviewUnit) return { problem: '两个空间的单位基准不一致，请先完成两点校准' }
+  if (!ringsOverlap(zoneRing(first), zoneRing(second))) return { problem: '两个空间没有重叠区域，无需拆分' }
+  const resA = differenceRings(zoneRing(first), zoneRing(second))
+  if ('problem' in resA) return { problem: resA.problem }
+  const resB = differenceRings(zoneRing(second), zoneRing(first))
+  if ('problem' in resB) return { problem: resB.problem }
+  if (!resA.rings.length && !resB.rings.length) return { problem: '两个空间完全重合，拆分后不剩任何区域' }
+  return { firstRings: resA.rings, secondRings: resB.rings }
 }
 
 /**
