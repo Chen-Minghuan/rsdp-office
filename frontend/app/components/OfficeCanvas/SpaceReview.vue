@@ -228,7 +228,8 @@ const zones = computed(() => store.zones.map(zone => {
   if (rotatePreviewRing.value && zone.id === selectedId.value) return { ...zone, polygon: rotatePreviewRing.value }
   return zone
 }))
-const scene = computed(() => reviewScene(zones.value, usingLocalUnderlay.value ? null : store.floorPlan, pixelBounds.value))
+const scene = computed(() => reviewScene(zones.value, usingLocalUnderlay.value ? null : store.floorPlan, pixelBounds.value,
+  store.files[0] ?? null))
 const selected = computed(() => zones.value.find(zone => zone.id === selectedId.value) || null)
 const selectedSpace = computed(() => scene.value.spaces.find(space => space.spaceId === selectedId.value) || null)
 /** 空间核对展示空间轮廓与各空间标注（建筑、泡泡、设施、通道）。 */
@@ -1343,9 +1344,11 @@ async function applyCalibration(length: number) {
     excluded.length ? `已保留 ${excluded.length} 个空间原尺寸与对象` : '',
     clearIds.length ? `已清空 ${clearIds.length} 个空间的结构类对象` : '',
   ].filter(Boolean).join('，')
-  if (!resumeMeasure && entryMode.value === 'trace') {
+  if (!resumeMeasure && entryMode.value === 'trace' && store.zones.length) {
     startSketch()
     notify(`比例已校准，现在可直接沿底图框选或逐点描摹房间${suffix ? '；' + suffix : ''}`, { type: 'success' })
+  } else if (!store.zones.length) {
+    notify('底图比例已校准，现在可沿底图描摹房间', { type: 'success' })
   } else {
     notify(`图纸比例已更新，可直接进入家具排版${suffix ? '；' + suffix : ''}`, { type: 'success' })
   }
@@ -1599,7 +1602,7 @@ function cancelSketch() {
 /** 形状模块/逐点描共用的落库：毫米场景自动取整到 100mm，源单位保留两位小数。 */
 function saveSketchRing(raw: Array<[number, number]>, snapMm: boolean) {
   if (readOnly.value) return
-  const asMm = calibrated.value || !store.floorPlan
+  const asMm = calibrated.value
   const snap = (v: number) => asMm && snapMm ? Math.round(v / 100) * 100 : Math.round(v * 100) / 100
   let ring = raw.map(([px, py]): [number, number] => [snap(px), snap(calibrated.value ? -py : py)])
   ring = ring.filter((point, index) => index === 0 || Math.hypot(point[0] - ring[index - 1]![0], point[1] - ring[index - 1]![1]) > 0.01)

@@ -33,7 +33,7 @@ import { furnitureChannelProblem, identifyManualFurniture, manualOfficeFurniture
 import type { OfficeFurniturePlacement } from '~/utils/officeManualPlacement'
 import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { normalizePolygon, polygonBoundsMm, mapRoomType } from '~/utils/floorPlan'
-import { geometryForZone, planScaleMm, ringProblem, ringsOverlap, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
+import { geometryForZone, resolveReviewDrawingBasis, ringProblem, ringsOverlap, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } from '~/utils/spatial/geometry'
 import { differenceRings, intersectRings, planColumnCutouts, subtractRings, unionRings } from '~/utils/spatial/boolean'
 import { planSplitReassignment, type SplitPiece } from '~/utils/spatial/splitReassign'
@@ -42,6 +42,7 @@ import { captureSpaceTemplate, templateMatches, templateLayoutProblem, zonesFrom
 import { applyDesignCorrections } from '~/utils/spatial/designCorrections'
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
 import { tracePlanForFile } from '~/utils/drawingTrace'
+import { drawingFileKind } from '~/utils/drawingUpload'
 import { createUuid } from '~/utils/uuid'
 import type { LayoutChannel, LayoutPreferences, LayoutProposal } from '~/types/layoutPlanning'
 import type { LayoutRegion, SpatialFacility, SpatialObstacle } from '~/types/spatial'
@@ -1251,8 +1252,8 @@ export const useOfficeStore = defineStore('office', {
       if (!bounds || ringProblem(polygon)) return null
       const count = this.zones.length
       const tone = (['blue', 'green', 'pink', 'yellow', 'purple'] as const)[count % 5]
-      const traceScale = this.floorPlan?.traceSourceYAxis ? planScaleMm(this.floorPlan) : null
-      const inheritedScale = asMm ? traceScale ?? this.zones[0]?.mmPerSourceUnit ?? 1 : 1
+      const basis = resolveReviewDrawingBasis(this.files[0], this.floorPlan)
+      const inheritedScale = asMm ? basis.mmPerSourceUnit : 1
       const zone: ZoneObject = {
         id: uid('zone'), kind: 'zone',
         x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY,
@@ -2886,15 +2887,21 @@ export const useOfficeStore = defineStore('office', {
 
     async calibrateReviewPage(referenceDistance: number, lengthMm: number, excludedZoneIds: string[] = [], clearIds: string[] = []) {
       if (!Number.isFinite(referenceDistance) || !Number.isFinite(lengthMm)
-        || referenceDistance <= 0 || lengthMm <= 0 || (!this.zones.length && !this.floorPlan)) return '校准需要有效的参考点和实际长度'
+        || referenceDistance <= 0 || lengthMm <= 0) return '校准需要有效的参考点和实际长度'
+      const drawing = this.files[0]
+      if (!drawing) return '当前楼层没有可校准的底图'
+      const planMatchesDrawing = !!this.floorPlan && drawingMatchesPlan(drawing, this.floorPlan)
+      if (drawingFileKind(drawing.name) !== 'IMAGE' && !planMatchesDrawing) {
+        return '当前楼层没有可校准的底图'
+      }
+      if (!drawing.drawingId && !planMatchesDrawing) return '底图缺少标识，无法保存校准，请重新上传'
+      const basis = resolveReviewDrawingBasis(drawing, planMatchesDrawing ? this.floorPlan : null)
       const factor = lengthMm / referenceDistance
       const excluded = new Set(excludedZoneIds)
-      // 首次校准必须整稿从 SOURCE_PAGE 进入 WORLD_MM，不能留下部分源坐标空间。
-      if (excluded.size && this.zones.some(zone => zone.reviewUnit !== 'mm')) return '首次校准必须统一应用到全部空间'
-      const drawing = this.files[0]
-      const trace = drawing?.trace?.id === this.floorPlan?.analysisId ? drawing?.trace : undefined
-      const prevScale = trace ? trace.mmPerSourceUnit ?? 1
-        : planScaleMm(this.floorPlan) || this.zones[0]?.mmPerSourceUnit || 1
+      // 首次校准必须整稿从源像素进入毫米，不能留下部分源坐标空间，也不能沿用此前误当毫米保存的轮廓。
+      if (!basis.calibrated && excluded.size) return '首次校准必须统一应用到全部空间'
+      const trace = drawing.trace?.id === this.floorPlan?.analysisId ? drawing.trace : undefined
+      const prevScale = basis.mmPerSourceUnit
       const nextScale = prevScale * factor
       if (!Number.isFinite(nextScale) || nextScale <= 0) return '无效的校准比例'
       const affected = this.zones.filter(zone => !excluded.has(zone.id))
@@ -2902,7 +2909,7 @@ export const useOfficeStore = defineStore('office', {
       if (lockedZone) return `「${lockedZone.name}」已锁定，请先解锁后再校准`
       const changes = affected.map(zone => {
         const ring = zoneRing(zone)
-        const oldZoneScale = zone.mmPerSourceUnit || 1
+        const oldZoneScale = basis.calibrated ? prevScale : 1
         const zoneFactor = nextScale / oldZoneScale
         const polygon = ring.map(([x, y]): [number, number] => [x * zoneFactor, y * zoneFactor])
         return { id: zone.id, ring, oldZoneScale, zoneFactor, polygon, bounds: polygonBoundsMm(polygon) }
@@ -2911,18 +2918,26 @@ export const useOfficeStore = defineStore('office', {
       const draftChanges = new Map(changes.map(change => [change.id, change]))
       return this.commitReviewGeometry(canvas => {
         const draftDrawing = canvas.files[0]
-        if (trace && draftDrawing) {
-          draftDrawing.trace = { ...trace, mmPerSourceUnit: nextScale }
-          canvas.floorPlan = tracePlanForFile(draftDrawing)
-        } else if (canvas.floorPlan) {
-          canvas.floorPlan = {
-            ...canvas.floorPlan,
-            unitResolution: {
-              ...((canvas.floorPlan.unitResolution as Record<string, unknown>) || {}),
-              canonicalUnit: 'mm',
-              confirmed: true,
-              mmPerUnit: nextScale,
-            },
+        const tracePlan = trace && draftDrawing ? tracePlanForFile({ ...draftDrawing, trace: { ...trace, mmPerSourceUnit: nextScale } }) : null
+        if (draftDrawing) {
+          canvas.files = canvas.files.map((file, index) => index === 0
+            ? {
+                ...file,
+                trace: trace ? { ...trace, mmPerSourceUnit: nextScale } : file.trace,
+                reviewCalibration: file.drawingId ? { version: 1 as const, drawingId: file.drawingId, mmPerSourceUnit: nextScale } : file.reviewCalibration,
+              }
+            : file)
+          if (tracePlan) canvas.floorPlan = tracePlan
+          else if (canvas.floorPlan) {
+            canvas.floorPlan = {
+              ...canvas.floorPlan,
+              unitResolution: {
+                ...((canvas.floorPlan.unitResolution as Record<string, unknown>) || {}),
+                canonicalUnit: 'mm',
+                confirmed: true,
+                mmPerUnit: nextScale,
+              },
+            }
           }
         }
         canvas.objects.forEach(zone => {
@@ -2945,7 +2960,7 @@ export const useOfficeStore = defineStore('office', {
           invalidateSpaceReview(zone)
           invalidateCanvasZoneLayout(canvas, zone.id)
         })
-      }, { clearIds: clearIds.filter(id => draftChanges.has(id)), reviewAll: true })
+      }, { clearIds: clearIds.filter(id => draftChanges.has(id)), reviewAll: changes.length > 0 })
     },
 
     /** 确认排版前的具体阻塞原因（越界/压占通道/目标人数等）；null 表示可确认。 */

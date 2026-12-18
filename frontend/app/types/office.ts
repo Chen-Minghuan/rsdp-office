@@ -224,6 +224,13 @@ export interface DrawingTrace {
   mmPerSourceUnit?: number
 }
 
+/** 底图像素与毫米之间的已确认比例；绑定具体上传，换图后不会被沿用。 */
+export interface DrawingCalibration {
+  version: 1
+  drawingId: string
+  mmPerSourceUnit: number
+}
+
 export interface ProjectFile {
   /** Stable identity for this upload; replacing a same-named file creates a new identity. */
   drawingId?: string
@@ -231,6 +238,7 @@ export interface ProjectFile {
   appliedAnalysisId?: string
   analysisPageNumber?: number
   trace?: DrawingTrace
+  reviewCalibration?: DrawingCalibration
   name: string
   size: number
   type: string

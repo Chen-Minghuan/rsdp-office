@@ -27,7 +27,7 @@ const { furnitureById } = await import(await load(new URL('../app/utils/manualFu
 const { rectangleObstacle, zoneLayoutExclusions, migrateLegacyDoorClearances, migrateLayoutExclusions, moveObstacle, moveDoorOnWall, reshapeObstacle, snapObstacleToZone, doorOnWall, doorOpeningOnWall, resizeDoorClearance, rotateDoorClearance, mirrorDoorClearance, duplicateObstacle, resizeWindowOnWall, windowLineObstacle, windowLinePoints } = await import(await load(new URL('../app/utils/spatial/obstacles.ts', import.meta.url)))
 const { rectOverlapsBlocker } = await import(await load(new URL('../app/utils/layoutConstraints.ts', import.meta.url)))
 const { furnitureChannelProblem, savedFurnitureChannelBlockers } = await import(await load(new URL('../app/utils/officeManualPlacement.ts', import.meta.url)))
-const { zoneMeasurements, reviewScene, zoneLayoutProblem } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
+const { zoneMeasurements, reviewScene, resolveReviewDrawingBasis, zoneLayoutProblem } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
 const { canKeepTraceGeometry, tracePlanForFile } = await import(await load(new URL('../app/utils/drawingTrace.ts', import.meta.url)))
 const { captureSpaceTemplate, templateLayoutProblem, templateMatches, zonesFromTemplate } = await import(await load(new URL('../app/utils/spatial/spaceTemplate.ts', import.meta.url)))
 const { subtractColumnsFromRing, planColumnCutouts } = await import(await load(new URL('../app/utils/spatial/boolean.ts', import.meta.url)))
@@ -52,6 +52,16 @@ assert.equal(reviewScene([zone], uncalibratedTrace).calibration.status, 'UNKNOWN
 const savedTrace = tracePlanForFile({ ...cadFile, trace: { ...trace, mmPerSourceUnit: 2 } })
 assert.equal(reviewScene([], savedTrace).calibration.status, 'CONFIRMED', '空空间仍恢复已校准底图')
 assert.deepEqual(reviewScene([], savedTrace).underlays[0].imagePixelToWorld, [2, 0, 0, -2, 200, 1200], '保持 CAD 源坐标原点和 Y 轴')
+const rawDrawing = { drawingId: 'UPLOAD-RAW', name: '平面图.png' }
+assert.deepEqual(resolveReviewDrawingBasis(rawDrawing, null), { calibrated: false, mmPerSourceUnit: 1, source: 'pixel' }, '只有未识别底图时按像素保存')
+assert.equal(reviewScene([], null, { minX: 0, minY: 0, maxX: 800, maxY: 600 }, rawDrawing).workingCoordinateSystem, 'SOURCE_PAGE')
+const pixelRoom = { id: 'PIXEL-ROOM', kind: 'zone', zoneType: 'OPEN_OFFICE', reviewUnit: 'mm', polygon: [[0, 0], [400, 0], [400, 300], [0, 300]] }
+assert.deepEqual(reviewScene([pixelRoom], null, { minX: 0, minY: 0, maxX: 800, maxY: 600 }, rawDrawing).spaces[0].designGeometry.outer[1], [400, 0], '未校准楼层上被判为毫米的旧轮廓仍按底图像素显示，不翻转')
+const calibratedDrawing = { ...rawDrawing, reviewCalibration: { version: 1, drawingId: rawDrawing.drawingId, mmPerSourceUnit: 15 } }
+assert.deepEqual(resolveReviewDrawingBasis(calibratedDrawing, null), { calibrated: true, mmPerSourceUnit: 15, source: 'calibration' }, '空空间也能保存并恢复底图校准')
+assert.deepEqual(reviewScene([], null, { minX: 0, minY: 0, maxX: 800, maxY: 600 }, calibratedDrawing).underlays[0].imagePixelToWorld, [15, 0, 0, -15, 0, -0])
+assert.equal(resolveReviewDrawingBasis({ ...calibratedDrawing, drawingId: 'UPLOAD-NEW' }, null).calibrated, false, '换图后旧校准不会沿用')
+assert.equal(resolveReviewDrawingBasis(null, null).calibrated, true, '没有底图的空白楼层直接按毫米绘制')
 const request = { module: furnitureById.get('table-conference-rect'), widthMm: 2800, depthMm: 1200, spacing: { wallMm: 300, aisleMm: 900, gapMm: 0 }, productStyleId: 'meeting-table', presetId: 'meeting-center', preferences: { ...defaults(), targetSeats: 8 } }
 const before = JSON.stringify([zone, request])
 const column = rectangleObstacle(zone.id, 'COLUMN', { x: -6200, y: 3800 }, { x: -5800, y: 4200 }, 'COL-1')
