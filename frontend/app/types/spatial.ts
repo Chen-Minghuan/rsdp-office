@@ -54,6 +54,10 @@ export interface SpatialSpace {
   parentSpaceId: string | null
   name: string
   category: string
+  /** 展示分类（显示名与色块）；缺省回退 category。不参与排版语义与模板签名。 */
+  displayCategory?: string
+  /** 自定义展示分类的持久化基色。 */
+  displayCategoryColor?: string
   includedInDesign: boolean
   exclusionReason: string | null
   boundaryBasis: 'INNER_WALL_FACE' | 'FUNCTIONAL_DIVISION' | 'UNRESOLVED'

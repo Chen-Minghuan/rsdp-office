@@ -3,7 +3,7 @@ import { productSchemeRoute } from '~/utils/projectBenchRoutes'
 import { countStructureSpaces, NEUTRAL_SPACE_COLOR, sidebarSpacesForFloor } from '~/utils/spaceStructureDraft'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectSettingsAccess } from '~/utils/projectPermissions'
-import { spaceCategoryColor } from '~/utils/spatial/spaceColors'
+import { zoneSpaceColor } from '~/utils/spatial/spaceCategories'
 import type { WorkspaceFloor } from '~/types/workspace'
 
 const workspace = useWorkspaceStore()
@@ -35,7 +35,7 @@ const expandedFloorIdList = computed(() => expandedFloorIds.value ?? (floors.val
 const fallbackCurrentSpaces = computed(() => {
   if (!floorReady.value) return []
   return office.zones.map(zone => {
-    const palette = spaceCategoryColor(zone.zoneType)
+    const palette = zoneSpaceColor(zone)
     return { id: zone.id, spaceId: null, name: zone.name, color: palette.fill, strokeColor: palette.stroke, bound: true, pendingManual: false }
   })
 })

@@ -7,21 +7,7 @@ export const TONES = {
   purple: { stroke: '#b39de4', fill: '#ae9ce648' },
   pink: { stroke: '#e8a4b8', fill: '#edb8c44f' },
 }
-export const ZONE_TYPES: [string, string][] = [
-  ['OPEN_OFFICE', '开放办公区'],
-  ['MEETING_ROOM', '会议室'],
-  ['EXECUTIVE_OFFICE', '经理办公室'],
-  ['RECEPTION', '接待区'],
-  ['COLLABORATION', '协作区'],
-  ['TRAINING_ROOM', '培训室'],
-  ['PHONE_BOOTH', '电话间'],
-  ['PANTRY', '茶水间'],
-  ['PRINT_AREA', '打印区'],
-  ['STORAGE', '储藏室'],
-  ['SERVER_ROOM', '机房'],
-  ['CORRIDOR', '走廊通道'],
-  ['OTHER', '其他区域'],
-]
+export { ZONE_TYPES } from './zoneTypes'
 
 export const PRODUCTS: Product[] = [
   { id: 'SAMPLE-OF-01', name: '四人工位组合', desc: '浅木桌面 / 白色金属框架', variant: '1400mm / 四人组合', price: 5600, kind: 'workstation', uses: ['OPEN_OFFICE', 'OTHER', 'COLLABORATION'], widthCm: 280, depthCm: 140 },

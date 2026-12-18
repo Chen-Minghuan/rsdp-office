@@ -185,6 +185,10 @@ const paneBottom = windowModel.localToWorld(new THREE.Vector3(-1500, 0, 0))
 const paneTop = windowModel.localToWorld(new THREE.Vector3(1500, 1200, 0))
 assert.ok(paneBottom.distanceTo(new THREE.Vector3(1000, 900, -2000)) < 1e-8, '斜墙窗起点与窗台高度正确')
 assert.ok(paneTop.distanceTo(new THREE.Vector3(2800, 2100, -4400)) < 1e-8, '斜墙窗末端与洞顶对齐')
+for (const heightMm of [1050, 0.5]) {
+  const clipped = buildWindowModel({ ...windowDescriptor, heightMm })
+  assert.ok(new THREE.Box3().setFromObject(clipped).max.y <= windowDescriptor.baseMm + heightMm + 0.01, '缩短后窗框、窗扇及把手均位于洞顶以下')
+}
 
 // 门洞与窗孔可在同墙相交；落地通行空间无残留薄墙，门楣与分离墙垛保留。
 const doorWall = { ...windowWall, openings: [
@@ -198,8 +202,13 @@ assert.equal(hitsDoorWall(2200, 1200), 0, '门窗相交处不生成破面或残�
 assert.ok(hitsDoorWall(2700, 2500) > 0, '门楣保留')
 assert.ok(hitsDoorWall(3200, 1200) > 0, '门与第二窗之间墙垛保留')
 assert.ok(hitsDoorWall(1500, 400) > 0, '门旁窗下墙保留')
+const lowWallDoor = { ...windowWall, heightMm: 1950, openings: [{ startMm: 1900, endMm: 3000, bottomMm: 0, topMm: 1950 }] }
+const lowWallMesh = new THREE.Mesh(buildWallGeometry(lowWallDoor), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }))
+const lowWallHits = x => new THREE.Raycaster(new THREE.Vector3(x, 1949, 1000), new THREE.Vector3(0, 0, -1)).intersectObject(lowWallMesh).length
+assert.equal(lowWallHits(2700), 0, '门洞与墙同高时上沿不会留下薄墙')
+assert.ok(lowWallHits(3200) > 0, '通高门洞仍保留侧墙')
 for (const opensTo of [-1, 1]) {
-  const door = { id: 'D', label: '门', wallIndex: 0, a: [1000, 2000], b: [1540, 2720], widthMm: 900, heightMm: 2100, wallThicknessMm: 120, opensTo }
+  const door = { id: 'D', label: '门', wallIndex: 0, a: [1000, 2000], b: [1540, 2720], widthMm: 900, heightMm: 2100, wallThicknessMm: 120, wallHeightMm: 2800, opensTo }
   const model = buildDoorModel(door)
   model.updateMatrixWorld(true)
   const leaf = model.children.find(child => child.userData.doorPart === 'leaf')
@@ -210,5 +219,10 @@ for (const opensTo of [-1, 1]) {
   const direction = end.sub(start).normalize()
   assert.ok(direction.distanceTo(new THREE.Vector3(0.8 * opensTo, 0, 0.6 * opensTo)) < 1e-8, '斜墙门扇开启到墙的正确一侧')
   assert.ok(new THREE.Box3().setFromObject(model).min.y >= -0.01, '门框落地，不穿入地板')
+  for (const heightMm of [1950, 0.5]) {
+    const clipped = buildDoorModel({ ...door, heightMm, wallHeightMm: heightMm })
+    const bounds = new THREE.Box3().setFromObject(clipped)
+    assert.ok(bounds.min.y >= -0.01 && bounds.max.y <= heightMm + 0.01, '缩短后门套与五金均位于墙顶以下')
+  }
 }
 console.log('PASS: 家具 3D 模型注册/解析回退/缩放 + 选中/拖动 + 示意模型占地/朝向/提亮 + 窗洞贯通/墙垛/窗楣/立体窗斜墙对齐')

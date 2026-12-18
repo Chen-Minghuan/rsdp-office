@@ -24,7 +24,7 @@ export function buildWindowModel(window: WhiteModelWindow): THREE.Group {
     add(width - 2 * frame, frame, depth, 0, sign < 0 ? frame / 2 : height - frame / 2, 0, metal, 'frame')
   }
   const panes = Math.max(1, Math.min(4, Math.ceil(width / 1400)))
-  const clearWidth = width - 2 * frame, paneWidth = clearWidth / panes, sashWidth = Math.min(24, paneWidth / 8)
+  const clearWidth = width - 2 * frame, paneWidth = clearWidth / panes, sashWidth = Math.min(24, paneWidth / 8, height / 8)
   for (let index = 0; index < panes; index++) {
     const center = -clearWidth / 2 + paneWidth * (index + 0.5), paneHeight = height - 2 * frame
     for (const sign of [-1, 1]) {
@@ -34,8 +34,9 @@ export function buildWindowModel(window: WhiteModelWindow): THREE.Group {
     add(paneWidth - 2 * sashWidth, paneHeight - 2 * sashWidth, 6, center, height / 2, 6, glass, 'glass')
     if (paneWidth > 280) {
       const handleX = center + paneWidth / 2 - sashWidth / 2
-      add(12, 110, 14, handleX, height * 0.47, depth / 2 + 8, metal, 'handle')
-      add(12, 110, 14, handleX, height * 0.47, -depth / 2 - 8, metal, 'handle')
+      const handleHeight = Math.min(110, height / 4)
+      add(12, handleHeight, 14, handleX, height * 0.47, depth / 2 + 8, metal, 'handle')
+      add(12, handleHeight, 14, handleX, height * 0.47, -depth / 2 - 8, metal, 'handle')
     }
   }
   add(width + 100, 35, window.wallThicknessMm + 90, 0, -17.5, 0, stone, 'sill')

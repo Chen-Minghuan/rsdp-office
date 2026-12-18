@@ -22,7 +22,7 @@ const bounds = computed(() => {
 })
 const padding = computed(() => Math.max(bounds.value.width, bounds.value.height) * 0.065)
 const viewBox = computed(() => [bounds.value.minX - padding.value, bounds.value.minY - padding.value, bounds.value.width + padding.value * 2, bounds.value.height + padding.value * 2].join(' '))
-const color = (space: SpatialSpace) => spaceCategoryFill(space.category)
+const color = (space: SpatialSpace) => spaceCategoryFill(space.displayCategory || space.category, space.displayCategoryColor)
 function path(space: SpatialSpace) {
   return [space.designGeometry.outer, ...(space.designGeometry.holes || [])].map(ring => ring.map(([x, y], index) => (index ? 'L' : 'M') + x + ',' + -y).join(' ') + 'Z').join(' ')
 }

@@ -6,7 +6,8 @@ async function moduleUrl(path, deps = {}) {
   for (const [key, url] of Object.entries(deps)) code = code.replaceAll(`'${key}'`, `'${url}'`)
   return 'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
 }
-const bounds = await moduleUrl('../app/utils/floorPlan.ts')
+const zoneTypes = await moduleUrl('../app/utils/zoneTypes.ts')
+const bounds = await moduleUrl('../app/utils/floorPlan.ts', { './zoneTypes': zoneTypes })
 const geometry = await moduleUrl('../app/utils/spatial/geometry.ts')
 const canvasView = await moduleUrl('../app/utils/officeCanvasView.ts', { '~/utils/floorPlan': bounds })
 const channels = await moduleUrl('../app/utils/layoutChannels.ts', { '~/utils/officeCanvasView': canvasView, '~/utils/spatial/geometry': geometry })

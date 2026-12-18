@@ -8,7 +8,8 @@ async function moduleUrl(path, dependencies = {}) {
   for (const [alias, url] of Object.entries(dependencies)) source = source.replaceAll(`'${alias}'`, `'${url}'`)
   return 'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
 }
-const boundsUrl = await moduleUrl('../app/utils/floorPlan.ts')
+const zoneTypes = await moduleUrl('../app/utils/zoneTypes.ts')
+const boundsUrl = await moduleUrl('../app/utils/floorPlan.ts', { './zoneTypes': zoneTypes })
 const geometryUrl = await moduleUrl('../app/utils/spatial/geometry.ts')
 const canvasViewUrl = await moduleUrl('../app/utils/officeCanvasView.ts', { '~/utils/floorPlan': boundsUrl })
 const channelsUrl = await moduleUrl('../app/utils/layoutChannels.ts', { '~/utils/officeCanvasView': canvasViewUrl, '~/utils/spatial/geometry': geometryUrl })

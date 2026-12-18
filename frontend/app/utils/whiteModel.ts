@@ -3,13 +3,14 @@ import type { SpatialFacility, SpatialObstacle } from '~/types/spatial'
 import { obstacleRing, validDoorOpeningLength, windowLinePoints } from '~/utils/spatial/obstacles'
 import { furnitureById } from '~/utils/manualFurniture'
 import { workstationSeats, type WorkstationSeat } from '~/utils/furniture3d/workstationSeating'
+import { clearHeightOrDefault, DEFAULT_CLEAR_HEIGHT_MM } from '~/utils/spatial/spaceCategories'
 
 /**
  * 3D 白模场景数据（纯数据，坐标与 2D 画布一致：毫米、Y 向下）。
  * 组件层只负责把这份数据映射进 three.js（canvas (x,y) → (x, -y) 竖直为 Y）。
  */
 
-export const WHITE_MODEL_WALL_HEIGHT_MM = 2800 // 所有墙体统一使用完整示意高度，不因窗户改变墙高
+export const WHITE_MODEL_WALL_HEIGHT_MM = DEFAULT_CLEAR_HEIGHT_MM
 export const WHITE_MODEL_WALL_THICKNESS_MM = 120
 export const WHITE_MODEL_FLOOR_THICKNESS_MM = 100
 /** 柱子/井道等实体障碍与墙体同高。 */
@@ -46,6 +47,7 @@ export interface WhiteModelDoor {
   widthMm: number
   heightMm: number
   wallThicknessMm: number
+  wallHeightMm: number
   opensTo: 1 | -1
 }
 
@@ -155,11 +157,19 @@ function projectWallLine(wall: WhiteModelWall, wallIndex: number, line: number[]
     distance: distances.reduce((sum, value) => sum + value, 0), maxDistance: Math.max(...distances) }
 }
 
+/** 门窗使用估算尺寸，开口和立体构件共用受净高限制的纵向范围。 */
+function clippedOpeningTop(wallHeightMm: number, bottomMm: number, estimatedHeightMm: number) {
+  const topMm = Math.min(wallHeightMm, bottomMm + estimatedHeightMm)
+  return topMm > bottomMm ? topMm : null
+}
+
 export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObject[]): WhiteModelScene {
   const floor = zone.polygon?.length ? zone.polygon.map(([x, y]) => [x, y] as [number, number]) : rectRing(zone)
+  // 净高度由设计师按空间填写；旧草稿缺省时沿用默认示意高度，不视为识别结果。
+  const wallHeightMm = clearHeightOrDefault(zone)
   const walls: WhiteModelWall[] = floor.map((a, i) => ({
     a, b: floor[(i + 1) % floor.length]!,
-    heightMm: WHITE_MODEL_WALL_HEIGHT_MM, thicknessMm: WHITE_MODEL_WALL_THICKNESS_MM,
+    heightMm: wallHeightMm, thicknessMm: WHITE_MODEL_WALL_THICKNESS_MM,
   }))
   const windows: WhiteModelWindow[] = []
   for (const obstacle of zone.obstacles || []) {
@@ -177,16 +187,18 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
     if (!match) continue
     const { wall, wallIndex, ux, uy, start, end } = match
     const style = obstacleVolumeStyle(obstacle.kind)
+    const topMm = clippedOpeningTop(wall.heightMm, style.baseMm, style.heightMm)
+    if (topMm === null) continue
     wall.openings ||= []
     wall.openings.push({
       startMm: isWindow ? Math.max(0.1, start) : start,
       endMm: isWindow ? Math.min(match.length - 0.1, end) : end,
       bottomMm: style.baseMm,
-      topMm: style.baseMm + style.heightMm,
+      topMm,
     })
     if (isWindow) windows.push({ id: obstacle.obstacleId, label: obstacle.label || '窗', wallIndex,
       a: [wall.a[0] + start * ux, wall.a[1] + start * uy], b: [wall.a[0] + end * ux, wall.a[1] + end * uy],
-      widthMm: end - start, heightMm: style.heightMm, baseMm: style.baseMm, wallThicknessMm: wall.thicknessMm })
+      widthMm: end - start, heightMm: topMm - style.baseMm, baseMm: style.baseMm, wallThicknessMm: wall.thicknessMm })
   }
   const doors: WhiteModelDoor[] = []
   for (const obstacle of zone.obstacles || []) {
@@ -208,11 +220,12 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
     const dx = b[0] - a[0], dy = b[1] - a[1], width = Math.hypot(dx, dy)
     const other = ends[1 - radialIndex]!
     const opensTo = (other[0] - hinge[0]) * dy / width - (other[1] - hinge[1]) * dx / width >= 0 ? 1 : -1
-    const height = 2100 // 门高尚无实测字段，仅示意；不改变整圈墙高。
+    const height = clippedOpeningTop(wall.heightMm, 0, obstacleVolumeStyle('DOOR_OPENING').heightMm)
+    if (height === null) continue
     wall.openings ||= []
     wall.openings.push({ startMm: start, endMm: end, bottomMm: 0, topMm: height })
     doors.push({ id: obstacle.obstacleId, label: obstacle.label || '门', wallIndex, a, b, widthMm: width,
-      heightMm: height, wallThicknessMm: wall.thicknessMm, opensTo })
+      heightMm: height, wallThicknessMm: wall.thicknessMm, wallHeightMm: wall.heightMm, opensTo })
   }
   // 同竖向范围的重叠/相邻开口合并；门窗交叠由渲染层布尔扣除处理。
   for (const wall of walls) {
@@ -242,12 +255,14 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
     if (!ring.length) continue
     const xs = ring.map(p => p[0]), ys = ring.map(p => p[1])
     const style = obstacleVolumeStyle(obstacle.kind)
+    // 通高柱/井道随空间净高收缩，避免净高低于默认示意高度时穿出顶面。
+    const fullHeight = obstacle.kind === 'COLUMN' || obstacle.kind === 'SHAFT'
     volumes.push({
       id: obstacle.obstacleId, source: 'obstacle',
       label: obstacle.label || obstacleKindLabel[obstacle.kind] || '障碍',
       cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2,
       w: Math.max(...xs) - Math.min(...xs), d: Math.max(...ys) - Math.min(...ys),
-      heightMm: style.heightMm, baseMm: style.baseMm, rotDeg: 0, ring, tone: style.tone,
+      heightMm: fullHeight ? Math.min(style.heightMm, wallHeightMm) : style.heightMm, baseMm: style.baseMm, rotDeg: 0, ring, tone: style.tone,
       obstacleKind: obstacle.kind,
     })
   }

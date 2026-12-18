@@ -1,3 +1,4 @@
+import { standardZoneType } from './zoneTypes'
 import type { ZoneType } from '~/types/office'
 import type { FloorPlanRoom } from '~/types/floorPlan'
 
@@ -45,25 +46,8 @@ export function polygonBoundsMm(polygon: Array<[number, number]> | undefined): {
 
 /** 将 RSDP 户型空间类型映射为 rsdp-office 的 ZoneType。 */
 export function mapRoomType(roomType: string): ZoneType {
-  const map: Record<string, ZoneType> = {
-    OPEN_OFFICE: 'OPEN_OFFICE',
-    MEETING_ROOM: 'MEETING_ROOM',
-    EXECUTIVE_OFFICE: 'EXECUTIVE_OFFICE',
-    RECEPTION: 'RECEPTION',
-    COLLABORATION: 'COLLABORATION',
-    LOUNGE: 'COLLABORATION',
-    TRAINING_ROOM: 'TRAINING_ROOM',
-    PHONE_BOOTH: 'PHONE_BOOTH',
-    PANTRY: 'PANTRY',
-    KITCHEN: 'PANTRY',
-    PRINT_AREA: 'PRINT_AREA',
-    STORAGE: 'STORAGE',
-    SERVER_ROOM: 'SERVER_ROOM',
-    CORRIDOR: 'CORRIDOR',
-    HALLWAY: 'CORRIDOR',
-    OTHER: 'OTHER',
-  }
-  return map[roomType] || 'OTHER'
+  const aliases: Partial<Record<string, ZoneType>> = { LOUNGE: 'COLLABORATION', KITCHEN: 'PANTRY', HALLWAY: 'CORRIDOR' }
+  return standardZoneType(roomType) ?? (Object.hasOwn(aliases, roomType) ? aliases[roomType] : undefined) ?? 'OTHER'
 }
 
 /** 计算一组多边形的包围盒（毫米）。 */

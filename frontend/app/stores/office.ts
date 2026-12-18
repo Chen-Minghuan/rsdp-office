@@ -66,10 +66,10 @@ const LEGACY_WORKSPACE_ID = 'OFFICE-PROJECT-001'
 const CANVAS_HISTORY_LIMIT = 20
 /** 会使空间复核失效的轮廓与比例字段。 */
 const ZONE_GEOMETRY_KEYS = ['polygon', 'x', 'y', 'w', 'h', 'zoneType', 'pixelToMeter'] as const
-const ZONE_TEMPLATE_KEYS = [...ZONE_GEOMETRY_KEYS, 'obstacles', 'name', 'actualWidthMm', 'actualDepthMm'] as const
+const ZONE_TEMPLATE_KEYS = [...ZONE_GEOMETRY_KEYS, 'obstacles', 'name', 'actualWidthMm', 'actualDepthMm', 'displayCategory', 'displayCategoryColor'] as const
 
-function zonePatchHits(patch: Partial<OfficeObject>, keys: readonly string[]) {
-  return keys.some(key => key in patch)
+function zonePatchHits(zone: ZoneObject, patch: Partial<OfficeObject>, keys: readonly string[]) {
+  return keys.some(key => key in patch && (key !== 'zoneType' || ('zoneType' in patch && patch.zoneType !== zone.zoneType)))
 }
 
 /** 规范化旧画布数据，返回建筑约束发生变化、需重新确认排版的空间。 */
@@ -306,11 +306,13 @@ function invalidateCanvasZoneLayout(canvas: GeometryCanvas, zoneId: string) {
 }
 
 function patchCanvasObject(canvas: GeometryCanvas, object: OfficeObject, patch: Partial<OfficeObject>) {
+  const geometryChanged = object.kind === 'zone' && zonePatchHits(object, patch, ZONE_GEOMETRY_KEYS)
+  const templateChanged = object.kind === 'zone' && zonePatchHits(object, patch, ZONE_TEMPLATE_KEYS)
   Object.assign(object, patch)
   if (object.kind !== 'zone') return
   // 真实修改后标记模板过期，包括模板尚在恢复中的情况。
-  if (zonePatchHits(patch, ZONE_TEMPLATE_KEYS)) canvas.spaceTemplateDirty = true
-  if (zonePatchHits(patch, ZONE_GEOMETRY_KEYS)) {
+  if (templateChanged) canvas.spaceTemplateDirty = true
+  if (geometryChanged) {
     object.confirmed = false
     object.confirmedAt = undefined
     invalidateSpaceReview(object)
@@ -1210,7 +1212,7 @@ export const useOfficeStore = defineStore('office', {
       const lockOnlyPatch = target.kind === 'zone' && Object.keys(patch).length === 1 && 'locked' in patch
       if (!lockOnlyPatch && target.kind === 'zone' && this.zoneLockedProblem(target.id)) return
       if (target.kind === 'furniture' && this.zoneLockedProblem(target.zoneId)) return
-      const queuedIds = this.canvasMode === 'overview' && target.kind === 'zone' && zonePatchHits(patch, ZONE_GEOMETRY_KEYS)
+      const queuedIds = this.canvasMode === 'overview' && target.kind === 'zone' && zonePatchHits(target, patch, ZONE_GEOMETRY_KEYS)
         ? [id, ...this.overlappingZoneIdsFor(target)] : []
       this.objectUpdate(() => patchCanvasObject(this, target, patch))
       if (queuedIds.length) this.queueAutoConfirmZones(queuedIds)
@@ -2349,7 +2351,7 @@ export const useOfficeStore = defineStore('office', {
       this.schedulePersist()
     },
 
-    async resizeZoneByMm(id: string, widthMm: number, depthMm: number, clearIds: string[] = [], attributes: Partial<Pick<ZoneObject, 'name' | 'zoneType'>> = {}) {
+    async resizeZoneByMm(id: string, widthMm: number, depthMm: number, clearIds: string[] = [], attributes: Partial<Pick<ZoneObject, 'name' | 'zoneType' | 'displayCategory' | 'displayCategoryColor' | 'clearHeightMm'>> = {}) {
       const zone = this.zones.find(item => item.id === id)
       if (!zone || !Number.isFinite(widthMm) || !Number.isFinite(depthMm) || widthMm <= 0 || depthMm <= 0) return '请输入有效的空间宽度与进深'
       if (zone.polygon?.length) {
@@ -2387,7 +2389,7 @@ export const useOfficeStore = defineStore('office', {
       }, { clearIds, reviewIds })
     },
 
-    async updateZonePolygon(id: string, polygon: Array<[number, number]>, clearIds: string[] = [], attributes: Partial<Pick<ZoneObject, 'name' | 'zoneType'>> = {}) {
+    async updateZonePolygon(id: string, polygon: Array<[number, number]>, clearIds: string[] = [], attributes: Partial<Pick<ZoneObject, 'name' | 'zoneType' | 'displayCategory' | 'displayCategoryColor' | 'clearHeightMm'>> = {}) {
       const zone = this.zones.find(item => item.id === id)
       const bounds = polygonBoundsMm(polygon)
       if (!zone || !bounds) return '缺少有效的空间轮廓'

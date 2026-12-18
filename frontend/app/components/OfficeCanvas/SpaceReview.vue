@@ -18,7 +18,12 @@ import { snapPointToAxisGuides, transformContour, scalePolygonContourUniform, sc
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
-import { ZONE_TYPES } from '~/utils/sample'
+import { standardZoneType, ZONE_TYPES } from '~/utils/zoneTypes'
+import { spaceCategoryColor } from '~/utils/spatial/spaceColors'
+import {
+  allocateCustomCategoryColor, clearHeightOrDefault, customDisplayCategory, displayCategoryLabel, displayCategoryOptions,
+  isCustomDisplayCategory, savedCustomCategoryColor, zoneDisplayCategory, zoneTypeForDisplayCategory,
+} from '~/utils/spatial/spaceCategories'
 import { spaceStructureColors } from '~/utils/spaceStructureDraft'
 import type { SketchShapeKind } from '~/utils/spatial/geometry'
 import type { NotifyDisplayPlacement, NotifyType } from '~/composables/useNotify'
@@ -134,8 +139,17 @@ const scalePointer = ref<ContourPoint | null>(null)
 const tracing = ref<{ zoneId: string; points: Array<{ x: number; y: number }> } | null>(null)
 const sketching = ref<{ points: Array<{ x: number; y: number }> } | null>(null)
 const labelEditing = ref(false)
-const labelName = ref(''), labelCategory = ref<ZoneObject['zoneType']>('OPEN_OFFICE')
+/** 面板始终按打开时的空间保存，编辑期间切换选中不串数据。 */
+const labelZoneId = ref<string | null>(null)
+const labelName = ref(''), labelCategory = ref<string>('OPEN_OFFICE')
 const labelWidth = ref<number | null>(null), labelDepth = ref<number | null>(null)
+const labelHeight = ref<number | null>(null)
+const labelNameOpen = ref(false), labelCategoryOpen = ref(false)
+/** 只有用户真正输入时才按关键字过滤；聚焦/展开候选时显示全部已有名称。 */
+const labelNameFilter = ref('')
+const labelCustomAdding = ref(false), labelCustomName = ref('')
+/** 自定义分类的持久化基色；新建时用功能分区同款算法分配一次。 */
+const labelCategoryColor = ref<string | null>(null)
 const sketchShape = ref<SketchShapeKind | 'poly'>('rect')
 const sketchAngle = ref(0)
 const sketchDrag = ref<{ start: { x: number; y: number }; current: { x: number; y: number } } | null>(null)
@@ -260,14 +274,53 @@ const calibrationInputAnchor = computed(() => {
     y: Math.max(8, Math.min(screen.y, Math.max(8, viewport.value.height - 120))),
   }
 })
+const labelTargetSpace = computed(() => scene.value.spaces.find(space => space.spaceId === labelZoneId.value) || null)
+/** 仅已校准的矩形空间允许数值缩放；异形轮廓不能用外接矩形代替真实形状。 */
+const labelDimensionEditable = computed(() => !!labelTargetSpace.value?.rectangleFrame && calibrated.value && !readOnly.value)
+const labelDimensionHint = computed(() => {
+  if (!calibrated.value) return '实际尺寸待校准：完成两点校准后可按毫米编辑开间与进深'
+  if (!labelTargetSpace.value?.rectangleFrame) return '异形空间：开间与进深为包围盒参考值，请通过「编辑轮廓」调整真实形状'
+  return ''
+})
+const labelNameSuggestions = computed(() => {
+  const keyword = labelNameFilter.value.trim()
+  const names = new Set<string>()
+  for (const zone of store.zones) {
+    const name = zone.name?.trim()
+    if (name && (!keyword || name.includes(keyword))) names.add(name)
+  }
+  return [...names].slice(0, 8)
+})
+const labelCategoryOptions = computed(() => displayCategoryOptions(store.zones, labelCategory.value))
+function labelSwatchStyle(value: string) {
+  const base = isCustomDisplayCategory(value)
+    ? (value === labelCategory.value ? labelCategoryColor.value : null) || savedCustomCategoryColor(value, store.zones) || null
+    : null
+  const colors = spaceCategoryColor(value, base)
+  return { background: colors.fill, borderColor: colors.stroke }
+}
+/** 已加入功能分区的房间，画布与列表按既有契约优先使用分区色，需在面板明确提示。 */
+const labelStructureZoneName = computed(() => {
+  const floor = structureFloor.value
+  const zoneId = labelZoneId.value
+  if (!floor || !zoneId) return null
+  const zone = store.zones.find(item => item.id === zoneId)
+  for (const group of floor.zones ?? []) {
+    const hit = (group.spaces ?? []).some(space => space.canvasZoneId === zoneId
+      || (!!zone?.structureSpaceId && space.spaceId === zone.structureSpaceId))
+    if (hit) return group.name || '未命名分区'
+  }
+  return null
+})
 const labelEditAnchor = computed(() => {
-  if (!labelEditing.value || !selectedSpace.value) return null
-  const center = polygonCentroid(selectedSpace.value.designGeometry)
+  if (!labelEditing.value || !labelTargetSpace.value) return null
+  const center = polygonCentroid(labelTargetSpace.value.designGeometry)
   if (!center) return null
   const screen = toScreen(center, scene.value.workingCoordinateSystem, camera.value)
+  // 面板较原标签浮层更大：按面板半宽/高度钳制，避免贴近画布边缘时被裁切。
   return {
-    x: Math.max(140, Math.min(screen.x, Math.max(140, viewport.value.width - 140))),
-    y: Math.max(8, Math.min(screen.y, Math.max(8, viewport.value.height - 170))),
+    x: Math.max(170, Math.min(screen.x, Math.max(170, viewport.value.width - 170))),
+    y: Math.max(8, Math.min(screen.y, Math.max(8, viewport.value.height - 380))),
   }
 })
 function onTemplateWorkbench() {
@@ -629,7 +682,7 @@ watch(tool, (value, previous) => {
     notify('已锁定，请先解锁后再编辑轮廓', { type: 'warning' })
     return
   }
-  labelEditing.value = false
+  closeLabelEdit()
   pointHover.value = null
   booleanPicks.value = []
   if (previous === 'subtract' && value !== 'subtract') {
@@ -641,7 +694,7 @@ watch(tool, (value, previous) => {
   if (value !== 'edit') { selectedVertex.value = null; axisGuides.value = null }
 })
 watch(selectedId, id => {
-  labelEditing.value = false
+  closeLabelEdit()
   if (id && store.activeZoneId !== id) store.setActiveZone(id)
 })
 watch(() => store.activeZoneId, id => {
@@ -683,7 +736,7 @@ function fit(showAll = false) {
 }
 function onCameraUpdate(value: CameraTransform) {
   cameraTouched.value = true
-  labelEditing.value = false
+  closeLabelEdit()
   camera.value = value
 }
 function onViewport(size: { width: number; height: number }) {
@@ -697,7 +750,7 @@ function onViewport(size: { width: number; height: number }) {
 }
 function zoom(factor: number) {
   if (drag.value) return
-  labelEditing.value = false
+  closeLabelEdit()
   cameraTouched.value = true
   const center = { x: viewport.value.width / 2, y: viewport.value.height / 2 }
   // 缩放范围与共享滑块统一：适屏倍率的 10%–500%（PR #41 评审）
@@ -1014,9 +1067,16 @@ function notify(value: string, opts?: { type?: NotifyType; duration?: number; pl
   })
 }
 function category(value: string) {
-  if (readOnly.value) return
-  if (selectedId.value && selected.value?.locked) { notify('已锁定，请先解锁后再修改空间用途', { type: 'warning' }); return }
-  if (selectedId.value) store.updateObject(selectedId.value, { zoneType: value as ZoneObject['zoneType'] })
+  if (readOnly.value || !selectedId.value) return
+  const zone = store.zones.find(item => item.id === selectedId.value)
+  if (!zone) return
+  if (zone.locked) { notify('已锁定，请先解锁后再修改空间用途', { type: 'warning' }); return }
+  const zoneType = standardZoneType(value)
+  if (!zoneType || zoneType === zone.zoneType) return
+  const patch: Partial<ZoneObject> = { zoneType }
+  // 自定义展示分类保留，其余随标准用途同步。
+  if (!isCustomDisplayCategory(zoneDisplayCategory(zone))) patch.displayCategory = zoneType
+  store.updateObject(zone.id, patch)
 }
 function startCalibration() {
   if (readOnly.value) return
@@ -1141,7 +1201,7 @@ function pointerDown(point: { x: number; y: number }) {
     drag.value.start = { x: point.x, y: drag.value.uniformScale && calibrated.value ? -point.y : point.y }
   }
   discardRotatePreview()
-  labelEditing.value = false
+  closeLabelEdit()
   if (measuring.value) {
     // 未校准只有源像素比例未知，采点给不出真实尺寸：保留引导，不收集点。
     if (measureNeedsCalibration.value) return
@@ -1315,32 +1375,103 @@ function applySketch() {
   if (points.length > 3 && Math.hypot(points[0]!.x - points.at(-1)!.x, points[0]!.y - points.at(-1)!.y) * camera.value.zoom < 8) points.pop()
   saveSketchRing(points.map((point): [number, number] => [point.x, point.y]), false)
 }
-/** 显式编辑轮廓时点名称标签：就地改名称、用途与矩形尺寸；普通选择模式保持只读。 */
+/** 显式编辑轮廓时点名称标签：打开「房间设置」面板，就地改名称、分类、尺寸与净高度；普通选择模式保持只读。 */
 function onSpaceLabel(zoneId: string) {
   if (readOnly.value || tool.value !== 'edit' || tracing.value || sketching.value || calibrating.value || drag.value) return
   const zone = store.zones.find(item => item.id === zoneId)
   if (!zone) return
   if (zone.locked) { notify('已锁定，请先解锁后再修改空间属性', { type: 'warning' }); return }
   selectedId.value = zoneId
+  labelZoneId.value = zoneId
   labelName.value = zone.name
-  labelCategory.value = zone.zoneType
+  labelCategory.value = zoneDisplayCategory(zone)
+  labelCategoryColor.value = zone.displayCategoryColor || null
   const metrics = zoneMeasurements(zone)
-  labelWidth.value = metrics.width != null ? Math.round(metrics.width) : null
-  labelDepth.value = metrics.depth != null ? Math.round(metrics.depth) : null
+  // 未校准时尺寸是源单位，不作为毫米填入；异形空间填充包围盒参考值（只读展示）。
+  labelWidth.value = calibrated.value && metrics.width != null ? Math.round(metrics.width) : null
+  labelDepth.value = calibrated.value && metrics.depth != null ? Math.round(metrics.depth) : null
+  labelHeight.value = clearHeightOrDefault(zone)
+  labelNameOpen.value = false
+  labelNameFilter.value = ''
+  labelCategoryOpen.value = false
+  labelCustomAdding.value = false
+  labelCustomName.value = ''
   labelEditing.value = true
 }
+function closeLabelEdit() {
+  labelEditing.value = false
+  labelZoneId.value = null
+  labelCategoryColor.value = null
+  labelNameOpen.value = false
+  labelNameFilter.value = ''
+  labelCategoryOpen.value = false
+  labelCustomAdding.value = false
+  labelCustomName.value = ''
+}
+function chooseLabelName(name: string) {
+  labelName.value = name
+  labelNameFilter.value = ''
+  labelNameOpen.value = false
+}
+function chooseLabelCategory(value: string) {
+  labelCategory.value = value
+  labelCategoryColor.value = savedCustomCategoryColor(value, store.zones) || null
+  labelCategoryOpen.value = false
+  labelCustomAdding.value = false
+  labelCustomName.value = ''
+}
+function confirmCustomCategory() {
+  const name = labelCustomName.value.trim()
+  if (!name) { notify('请输入自定义分类名称', { type: 'warning' }); return }
+  const duplicate = labelCategoryOptions.value.some(option => option.label === name)
+  if (duplicate) { notify(`分类「${name}」已存在，请直接选择`, { type: 'warning' }); return }
+  labelCategory.value = customDisplayCategory(name)
+  labelCategoryColor.value = allocateCustomCategoryColor(store.zones)
+  labelCustomName.value = ''
+  labelCustomAdding.value = false
+  labelCategoryOpen.value = false
+}
+function labelPanelPointerDown(event: PointerEvent) {
+  const target = event.target as HTMLElement | null
+  if (!target?.closest('.label-name-combo')) labelNameOpen.value = false
+  if (!target?.closest('.label-category-select')) labelCategoryOpen.value = false
+}
+function stepLabelDimension(field: 'width' | 'depth' | 'height', delta: number) {
+  if (!labelDimensionEditable.value && field !== 'height') return
+  if (readOnly.value) return
+  const current = field === 'width' ? labelWidth.value : field === 'depth' ? labelDepth.value : labelHeight.value
+  const base = Number.isFinite(current) && (current as number) > 0 ? current as number : 0
+  const next = Math.round((base + delta) * 100) / 100
+  if (!Number.isFinite(next) || next <= 0) { notify('数值需为大于 0 的毫米数', { type: 'warning' }); return }
+  if (field === 'width') labelWidth.value = next
+  else if (field === 'depth') labelDepth.value = next
+  else labelHeight.value = next
+}
 async function applyLabelEdit() {
-  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) { if (readOnly.value) labelEditing.value = false; return }
-  const zone = selected.value
-  if (!zone) { labelEditing.value = false; return }
-  if (zone.locked) { labelEditing.value = false; notify('已锁定，请先解锁', { type: 'warning' }); return }
-  const zoneId = zone.id
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) { if (readOnly.value) closeLabelEdit(); return }
+  const zoneId = labelZoneId.value
+  const zone = zoneId ? store.zones.find(item => item.id === zoneId) : undefined
+  if (!zone) { closeLabelEdit(); return }
+  if (zone.locked) { closeLabelEdit(); notify('已锁定，请先解锁', { type: 'warning' }); return }
   const name = labelName.value.trim()
-  const zoneType = labelCategory.value
+  if (!name) { notify('房间名称不能为空', { type: 'warning' }); return }
+
+  // 尺寸与净高度统一校验后再写入，避免部分生效。
+  if (labelDimensionEditable.value) {
+    if (labelWidth.value == null || labelDepth.value == null || !Number.isFinite(labelWidth.value) || !Number.isFinite(labelDepth.value)
+      || labelWidth.value <= 0 || labelDepth.value <= 0) {
+      notify('开间与进深需为大于 0 的毫米数', { type: 'warning' }); return
+    }
+  }
+  if (labelHeight.value == null || !Number.isFinite(labelHeight.value) || labelHeight.value <= 0) {
+    notify('净高度需为大于 0 的毫米数', { type: 'warning' }); return
+  }
+
   const metrics = zoneMeasurements(zone)
   const width = labelWidth.value, depth = labelDepth.value
   const needsResize = !!(selectedSpace.value?.rectangleFrame && calibrated.value && width && depth && width > 0 && depth > 0
     && (Math.round(metrics.width || 0) !== width || Math.round(metrics.depth || 0) !== depth))
+
   let decision: GeometryGuardDecision | undefined
   if (needsResize) {
     const row = zoneGuardRow(zone)
@@ -1350,28 +1481,40 @@ async function applyLabelEdit() {
       '修改宽深将调整该空间边框与面积。请选择撤销（保持原尺寸与对象不变）或清空（应用新尺寸并清空该空间的结构类对象）。',
       row ? [row] : [],
     )
-    if (context !== reviewContextVersion) return
+    if (context !== reviewContextVersion) { closeLabelEdit(); return }
     if (decisions === null) { notify('已取消本次空间尺寸修改，空间与对象保持不变'); return }
     decision = decisions[zoneId]
     if (decision === 'undo') {
-      labelEditing.value = false
+      closeLabelEdit()
       notify('已撤销本次空间尺寸修改，空间与对象保持不变')
       return
     }
   }
+
   const current = store.zones.find(item => item.id === zoneId)
-  if (!current) { labelEditing.value = false; return }
-  const attributes = {
-    ...(name && name !== current.name ? { name } : {}),
-    ...(zoneType !== current.zoneType ? { zoneType } : {}),
+  if (!current) { closeLabelEdit(); return }
+
+  const category = labelCategory.value
+  const attributes: Partial<ZoneObject> = {}
+  if (name !== current.name) attributes.name = name
+  if (zoneDisplayCategory(current) !== category) {
+    attributes.displayCategory = category
+    const zoneType = zoneTypeForDisplayCategory(category, current.zoneType)
+    if (zoneType !== current.zoneType) attributes.zoneType = zoneType
+    // 自定义分类持久化基色；切回内置分类时清掉旧基色，避免占用后续分配。
+    attributes.displayCategoryColor = isCustomDisplayCategory(category)
+      ? labelCategoryColor.value || allocateCustomCategoryColor(store.zones)
+      : undefined
   }
+  if (labelHeight.value !== clearHeightOrDefault(current)) attributes.clearHeightMm = labelHeight.value
+
   if (needsResize) {
     const resizeProblem = await store.resizeZoneByMm(zoneId, width!, depth!, decision === 'clear' ? [zoneId] : [], attributes)
     if (resizeProblem) { notify('空间尺寸未修改：' + resizeProblem, { type: 'error' }); return }
   } else if (Object.keys(attributes).length) {
     store.updateObject(zoneId, attributes)
   }
-  labelEditing.value = false
+  closeLabelEdit()
   notify(`空间属性已更新，尺寸与面积同步联动${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}`, { type: 'success' })
 }
 async function deleteSelectedVertex() {
@@ -1461,7 +1604,7 @@ function traceKey(event: KeyboardEvent) {
     const target = event.target as HTMLElement | null
     if (!target?.closest('input, textarea, select, [contenteditable]')) { event.preventDefault(); applySketch() }
   }
-  if (event.key === 'Escape' && labelEditing.value) { event.preventDefault(); labelEditing.value = false; return }
+  if (event.key === 'Escape' && labelEditing.value) { event.preventDefault(); event.stopPropagation(); closeLabelEdit(); return }
   if (event.key === 'Escape' && drag.value) {
     event.preventDefault()
     drag.value = null
@@ -1492,7 +1635,7 @@ function traceKey(event: KeyboardEvent) {
   }
 }
 function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey; scaleModifierPressed.value = event.ctrlKey || event.metaKey }
-function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; labelEditing.value = false; shiftPressed.value = false; scaleModifierPressed.value = false; scalePointer.value = null; temporaryPanning.value = false }
+function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; closeLabelEdit(); shiftPressed.value = false; scaleModifierPressed.value = false; scalePointer.value = null; temporaryPanning.value = false }
 function startTransform(zoneId: string, operation: ContourOperation, point: ContourPoint) {
   if (readOnly.value || calibrating.value || tracing.value || sketching.value) return
   selectedVertex.value = null
@@ -1926,14 +2069,79 @@ onBeforeUnmount(() => {
               <button type="button" class="review-cancel-x" title="放弃未保存的校准内容并退出校准" aria-label="放弃未保存的校准内容并退出校准" @click="cancelCalibration">×</button>
             </div>
           </form>
-          <form v-if="labelEditAnchor" class="calibration-inline label-inline" :style="{ left: labelEditAnchor.x + 'px', top: labelEditAnchor.y + 'px' }" data-testid="label-inline" @submit.prevent="applyLabelEdit">
-            <label>名称<input v-model="labelName" aria-label="画布空间名称" maxlength="40"></label>
-            <label>用途<select v-model="labelCategory" aria-label="画布空间用途"><option v-for="[value, text] in ZONE_TYPES" :key="value" :value="value">{{ text }}</option></select></label>
-            <template v-if="selectedSpace?.rectangleFrame && calibrated">
-              <label>宽度<input v-model.number="labelWidth" aria-label="画布空间宽度（毫米）" type="number" min="1" step="any"><span>mm</span></label>
-              <label>进深<input v-model.number="labelDepth" aria-label="画布空间进深（毫米）" type="number" min="1" step="any"><span>mm</span></label>
-            </template>
-            <div class="calibration-inline-actions"><button type="submit" :disabled="!labelName.trim()">保存</button><button type="button" class="review-cancel-x" title="放弃未保存的名称编辑并关闭" aria-label="放弃未保存的名称编辑并关闭" @click="labelEditing = false">×</button></div>
+          <form v-if="labelEditAnchor" class="calibration-inline label-inline" novalidate :style="{ left: labelEditAnchor.x + 'px', top: labelEditAnchor.y + 'px' }" data-testid="label-inline" @submit.prevent="applyLabelEdit" @pointerdown="labelPanelPointerDown">
+            <header class="label-inline-head">
+              <strong>房间设置</strong>
+              <button type="button" class="review-cancel-x" title="放弃未保存的名称编辑并关闭" aria-label="放弃未保存的名称编辑并关闭" @click="closeLabelEdit">×</button>
+            </header>
+            <div class="label-field">
+              <span class="label-field-name">房间名称</span>
+              <div class="label-name-combo">
+                <input v-model="labelName" role="combobox" :aria-expanded="labelNameOpen" aria-label="画布空间名称" data-testid="label-name-input" maxlength="40" autocomplete="off"
+                  @focus="labelNameOpen = true" @input="labelNameOpen = true; labelNameFilter = labelName" @keydown.down.prevent="labelNameOpen = true">
+                <button type="button" class="label-combo-toggle" aria-label="展开房间名称候选" data-testid="label-name-toggle" @click="labelNameOpen = !labelNameOpen">▾</button>
+                <div v-if="labelNameOpen && labelNameSuggestions.length" class="label-options" data-testid="label-name-options" role="listbox">
+                  <button v-for="name in labelNameSuggestions" :key="name" type="button" class="label-option" role="option" :aria-selected="name === labelName" @click="chooseLabelName(name)">{{ name }}</button>
+                </div>
+              </div>
+            </div>
+            <div class="label-field">
+              <span class="label-field-name">空间分类</span>
+              <div class="label-category-select">
+                <button type="button" class="label-select-trigger" data-testid="label-category-trigger" aria-label="画布空间分类" :aria-expanded="labelCategoryOpen" @click="labelCategoryOpen = !labelCategoryOpen">
+                  <i class="label-swatch" :style="labelSwatchStyle(labelCategory)"></i>
+                  <span class="label-select-text">{{ displayCategoryLabel(labelCategory) }}</span><span class="label-caret">▾</span>
+                </button>
+                <div v-if="labelCategoryOpen" class="label-options" data-testid="label-category-options" role="listbox">
+                  <button v-for="option in labelCategoryOptions" :key="option.value" type="button" class="label-option" role="option" :aria-selected="option.value === labelCategory" :data-testid="'label-category-option-' + option.value" @click="chooseLabelCategory(option.value)">
+                    <i class="label-swatch" :style="labelSwatchStyle(option.value)"></i><span>{{ option.label }}</span>
+                  </button>
+                  <div class="label-custom-category">
+                    <template v-if="labelCustomAdding">
+                      <input v-model="labelCustomName" data-testid="label-custom-category-input" aria-label="自定义分类名称" maxlength="20" placeholder="新分类名称" @keydown.enter.prevent="confirmCustomCategory">
+                      <button type="button" data-testid="label-custom-category-confirm" @click="confirmCustomCategory">确定</button>
+                    </template>
+                    <button v-else type="button" class="label-custom-add" data-testid="label-custom-category-add" aria-label="新增自定义分类" @click="labelCustomAdding = true">+</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="label-field">
+              <span class="label-field-name">开间</span>
+              <div class="label-number">
+                <input v-model.number="labelWidth" type="number" min="1" step="10" aria-label="画布空间开间（毫米）" data-testid="label-width-input" :disabled="!labelDimensionEditable" :placeholder="calibrated ? '' : '待校准'">
+                <span class="label-steppers">
+                  <button type="button" data-testid="label-width-up" aria-label="开间增加 10 毫米" :disabled="!labelDimensionEditable" @pointerdown.stop @click="stepLabelDimension('width', 10)">▲</button>
+                  <button type="button" data-testid="label-width-down" aria-label="开间减少 10 毫米" :disabled="!labelDimensionEditable" @pointerdown.stop @click="stepLabelDimension('width', -10)">▼</button>
+                </span>
+                <span class="label-unit">mm</span>
+              </div>
+            </div>
+            <div class="label-field">
+              <span class="label-field-name">进深</span>
+              <div class="label-number">
+                <input v-model.number="labelDepth" type="number" min="1" step="10" aria-label="画布空间进深（毫米）" data-testid="label-depth-input" :disabled="!labelDimensionEditable" :placeholder="calibrated ? '' : '待校准'">
+                <span class="label-steppers">
+                  <button type="button" data-testid="label-depth-up" aria-label="进深增加 10 毫米" :disabled="!labelDimensionEditable" @pointerdown.stop @click="stepLabelDimension('depth', 10)">▲</button>
+                  <button type="button" data-testid="label-depth-down" aria-label="进深减少 10 毫米" :disabled="!labelDimensionEditable" @pointerdown.stop @click="stepLabelDimension('depth', -10)">▼</button>
+                </span>
+                <span class="label-unit">mm</span>
+              </div>
+            </div>
+            <div class="label-field">
+              <span class="label-field-name">净高度</span>
+              <div class="label-number">
+                <input v-model.number="labelHeight" type="number" min="1" step="10" aria-label="画布空间净高度（毫米）" data-testid="label-height-input" :disabled="readOnly">
+                <span class="label-steppers">
+                  <button type="button" data-testid="label-height-up" aria-label="净高度增加 10 毫米" :disabled="readOnly" @pointerdown.stop @click="stepLabelDimension('height', 10)">▲</button>
+                  <button type="button" data-testid="label-height-down" aria-label="净高度减少 10 毫米" :disabled="readOnly" @pointerdown.stop @click="stepLabelDimension('height', -10)">▼</button>
+                </span>
+                <span class="label-unit">mm</span>
+              </div>
+            </div>
+            <p v-if="labelStructureZoneName" class="label-inline-hint">该房间已加入功能分区「{{ labelStructureZoneName }}」，画布与列表按分区颜色展示。</p>
+            <p v-if="labelDimensionHint" class="label-inline-hint">{{ labelDimensionHint }}</p>
+            <div class="calibration-inline-actions label-inline-actions"><button type="submit" class="label-save" data-testid="label-save" :disabled="!labelName.trim()">保存</button></div>
           </form>
           <div class="review-legend"><span><i class="category-swatch"></i>空间用途分区</span><span><i class="problem"></i>需修正 / 不可用</span><span><i class="selected"></i>当前选中</span></div>
           <div class="review-scale" v-if="calibrated && scaleWidth > 20 && scaleWidth < viewport.width / 2" :style="{ width: scaleWidth + 'px' }"><span>0</span><span>2 m</span><i :style="{ width: scaleWidth + 'px' }"></i></div>
