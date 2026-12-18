@@ -1191,10 +1191,10 @@ async function pickBooleanZone(id: string) {
     const splitFirst = store.zones.find(zone => zone.id === first)
     const splitSecond = store.zones.find(zone => zone.id === id)
     if (!splitFirst || !splitSecond) { booleanPicks.value = []; return }
-    const blocked = store.zoneLockedProblem(splitFirst.id, '拆分空间') || store.zoneLockedProblem(splitSecond.id, '拆分空间')
-    const geometry = blocked ? null : planSplitGeometry(splitFirst, splitSecond)
-    const problem = blocked || (geometry && 'problem' in geometry ? geometry.problem : null)
-    if (problem) { booleanPicks.value = []; notify('无法拆分：' + problem, { type: 'error' }); return }
+    const lockedProblem = store.zoneLockedProblem(splitFirst.id, '拆分空间') || store.zoneLockedProblem(splitSecond.id, '拆分空间')
+    if (lockedProblem) { booleanPicks.value = []; notify('无法拆分：' + lockedProblem, { type: 'error' }); return }
+    const geometry = planSplitGeometry(splitFirst, splitSecond)
+    if ('problem' in geometry) { booleanPicks.value = []; notify('无法拆分：' + geometry.problem, { type: 'error' }); return }
     // 任一空间有结构内容时先确认清空；两个空间都无结构内容时直接拆分。
     const rows = [splitFirst, splitSecond]
       .map(zone => zoneGuardRow(zone))

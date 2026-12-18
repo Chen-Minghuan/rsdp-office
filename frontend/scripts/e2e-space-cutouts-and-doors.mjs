@@ -51,6 +51,8 @@ const desk = zone => ({ id: 'DESK-' + zone.id, zoneId: zone.id, kind: 'furniture
   w: 1200, h: 600, rotation: 0, label: '办公桌', furnitureTemplateId: 'desk-straight', layoutConfirmed: true })
 let canvas = { projectId: floorId, revision: 10, mode: 'overview', designZoneId: null, files: [], blank: false,
   objects: [target, neighbor, slope, corner, nearEnd, desk(target), desk(neighbor)], schemeToken: 'geometry-scheme' }
+let serverCart = []
+let failNextTransaction = false
 let browser
 try {
   for (let attempt = 0; ; attempt++) {
@@ -67,10 +69,16 @@ try {
     const ok = data => route.fulfill({ json: { code: 200, data } })
     if (path === '/api/v1/office/projects') return ok([{ projectId, name: '建筑几何回归', floors: [{ projectId, floorId, name: '1F' }] }])
     if (path.endsWith('/canvas/cart-transaction') && request.method() === 'PUT') {
+      if (failNextTransaction) {
+        failNextTransaction = false
+        return route.fulfill({ status: 500, json: { code: 500, message: '模拟事务保存失败' } })
+      }
       const body = request.postDataJSON()
       canvas = { ...body.canvas, projectId: floorId, schemeToken: body.canvas.schemeToken || 'geometry-scheme' }
-      return ok({ canvas, cart: [] })
+      serverCart = (body.cart || []).map(row => ({ ...row }))
+      return ok({ canvas, cart: serverCart })
     }
+    if (path === `/api/v1/office/projects/${floorId}/cart` && request.method() === 'GET') return ok(serverCart)
     if (path.endsWith('/canvas')) {
       if (request.method() === 'PUT') canvas = { ...canvas, ...request.postDataJSON() }
       return ok(canvas)
@@ -170,10 +178,43 @@ try {
     assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').canvasRevision), nearEndRevision)
   }
 
-  const roomA = room('INTERSECTION-A', '相交 A', rect(0, 0))
-  const roomB = room('INTERSECTION-B', '相交 B', rect(3000, 0))
+  const cartLines = () => page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').cart.map(row => ({ id: row.id, zoneId: row.zoneId, qty: row.qty })))
+  const makeSplitFixture = (idPrefix, namePrefix) => {
+    const roomA = room(idPrefix + '-A', namePrefix + ' A', rect(0, 0))
+    const roomB = room(idPrefix + '-B', namePrefix + ' B', rect(3000, 0))
+    roomA.obstacles = [{
+      obstacleId: idPrefix + '-COLUMN', spaceId: roomA.id, kind: 'COLUMN', excludesFloorArea: false, source: 'MANUAL',
+      geometry: { type: 'POLYGON', coordinateSystem: 'WORLD_MM', outer: [[500, -500], [800, -500], [800, -800], [500, -800]], outerVertexIds: [], holes: [], holeVertexIds: [] },
+    }]
+    roomA.layoutRegions = [{
+      regionId: idPrefix + '-REGION', spaceId: roomA.id, name: '泡泡图 1', shape: 'ellipse',
+      polygonMm: [[1000, -1000], [2000, -1000], [2000, -1800], [1000, -1800]],
+      ellipseBoundsMm: [[1000, -1000], [2000, -1000], [2000, -1800], [1000, -1800]],
+      isPrimary: true, visible: true, enabled: true, wallOffsetsMm: [],
+    }]
+    roomA.facilities = [{
+      facilityId: idPrefix + '-FAC', kind: 'POWER_OUTLET', spaceId: roomA.id, shape: 'polygon',
+      pointsMm: [[1500, -1500], [1650, -1500], [1650, -1650], [1500, -1650]], visible: true,
+    }]
+    roomA.layoutPreferences = {
+      strategy: 'template', targetSeats: 4, includeChairs: false, resizeMeetingTable: false, seatClearanceMm: 560,
+      channels: [{ id: idPrefix + '-CH', orientation: 'vertical', offsetMm: 2000, widthMm: 600, startMm: 500, endMm: 2500 }],
+    }
+    const lineId = 'L-' + idPrefix
+    const deskA = { ...desk(roomA), productId: 'P-SPLIT', productSelection: { productId: 'P-SPLIT', cartLineId: lineId } }
+    const note = { id: 'NOTE-' + idPrefix, kind: 'note', zoneId: roomA.id, x: roomA.x + 400, y: roomA.y + 400, text: '保留批注' }
+    return {
+      roomA, roomB, deskA, note,
+      objects: [roomA, roomB, deskA, note],
+      cart: [{ lineId, projectId: floorId, productId: 'P-SPLIT', zoneId: roomA.id, zoneName: roomA.name, qty: 1 }],
+    }
+  }
+  const splitA = makeSplitFixture('INTERSECTION', '相交')
+  const roomA = splitA.roomA
+  const roomB = splitA.roomB
   canvas = { ...canvas, revision: canvas.revision + 100, mode: 'overview', designZoneId: null,
-    schemeToken: 'intersection-fixture', objects: [roomA, roomB, desk(roomA)] }
+    schemeToken: 'split-content-fixture', objects: splitA.objects }
+  serverCart = splitA.cart
   await page.goto(root)
   const boundary = id => overview.locator(`[data-layer="design"] [data-space-id="${id}"] path`).first()
   await boundary(roomA.id).waitFor()
@@ -182,37 +223,140 @@ try {
     assert.ok(box)
     await page.mouse.click(box.x + box.width * fraction, box.y + box.height / 2)
   }
+  const openSplitDialog = async (first, second) => {
+    await chooseRoom(first, 0.25)
+    await chooseRoom(second, 0.75)
+    await page.getByTestId('geometry-guard-dialog').waitFor()
+  }
   await page.getByTestId('tool-split').click()
-  await chooseRoom(roomA.id, 0.25)
-  await chooseRoom(roomB.id, 0.75)
-  await page.getByTestId('geometry-guard-dialog').waitFor()
+  await openSplitDialog(roomA.id, roomB.id)
   assert.equal(await page.getByTestId('geometry-guard-row').count(), 1, '仅列出有家具内容的相交 A')
   assert.equal(await page.getByTestId('geometry-guard-row').first().getAttribute('data-zone-id'), roomA.id)
-  assert.ok((await page.getByTestId('geometry-guard-content-' + roomA.id).innerText()).includes('家具 1 件'), '弹窗显示空间内容明细')
-  await page.getByTestId('geometry-guard-confirm-cancel').click()
+  const splitContent = await page.getByTestId('geometry-guard-content-' + roomA.id).innerText()
+  for (const part of ['家具 1 件', '购物车 1 行', '柱 1', '泡泡区 1', '通道 1', '设施 1']) {
+    assert.ok(splitContent.includes(part), '弹窗显示空间内容明细：' + part + '；实际：' + splitContent)
+  }
+  // 取消路径：Esc、右上角关闭、遮罩与「取消」按钮均不改几何、对象与购物车。
+  const panelCancel = async (trigger) => {
+    await trigger()
+    await page.getByTestId('geometry-guard-dialog').waitFor({ state: 'detached' })
+    assert.equal(await page.getByTestId('geometry-guard-dialog').count(), 0, '取消后关闭弹窗')
+  }
+  await panelCancel(() => page.keyboard.press('Escape'))
   await page.getByText('已取消本次拆分，空间与对象保持不变', { exact: true }).waitFor()
-  assert.equal(await page.getByTestId('geometry-guard-dialog').count(), 0, '取消后关闭弹窗')
-  assert.equal((await object(roomA.id)).w, 4000, '取消拆分不改几何')
-  assert.ok(await object('DESK-' + roomA.id), '取消拆分保留家具')
-  await chooseRoom(roomA.id, 0.25)
-  await chooseRoom(roomB.id, 0.75)
-  await page.getByTestId('geometry-guard-dialog').waitFor()
+  assert.equal((await object(roomA.id)).w, 4000, 'Esc 取消不改几何')
+  assert.ok(await object('DESK-' + roomA.id), 'Esc 取消保留家具')
+  assert.deepEqual(await cartLines(), splitA.cart.map(row => ({ id: row.lineId, zoneId: row.zoneId, qty: row.qty })), 'Esc 取消保留购物车')
+  await openSplitDialog(roomA.id, roomB.id)
+  await panelCancel(() => page.getByTestId('geometry-guard-close').click())
+  assert.equal((await object(roomA.id)).w, 4000, '关闭按钮取消不改几何')
+  await openSplitDialog(roomA.id, roomB.id)
+  await panelCancel(async () => {
+    const box = await page.locator('.geometry-guard-backdrop').boundingBox()
+    assert.ok(box)
+    await page.mouse.click(box.x + 5, box.y + 5)
+  })
+  assert.ok(await object('DESK-' + roomA.id), '遮罩取消保留家具')
+  await openSplitDialog(roomA.id, roomB.id)
+  await panelCancel(() => page.getByTestId('geometry-guard-confirm-cancel').click())
+  assert.equal((await object(roomA.id)).w, 4000, '取消按钮不改几何')
+  assert.ok(await object('DESK-' + roomA.id), '取消按钮保留家具')
+  await openSplitDialog(roomA.id, roomB.id)
   await page.getByTestId('geometry-guard-confirm-clear').click()
   await page.getByText('已拆分「相交 A」与「相交 B」的重叠部分；已清空空间内的家具、商品、购物车、障碍、泡泡区、通道和设施，可撤销', { exact: true }).waitFor()
   assert.equal((await object(roomA.id)).w, 3000)
   assert.equal((await object(roomB.id)).w, 3000)
   assert.equal(await object('DESK-' + roomA.id), undefined, '清空后拆除家具并完成拆分')
+  assert.deepEqual(await cartLines(), [], '清空后移除来源空间购物车行')
+  const clearedA = await object(roomA.id)
+  assert.deepEqual(clearedA.obstacles, [], '清空障碍')
+  assert.deepEqual(clearedA.layoutRegions, [], '清空泡泡区')
+  assert.deepEqual(clearedA.facilities, [], '清空设施')
+  assert.equal(clearedA.layoutPreferences.channels, undefined, '清空通道')
+  assert.equal(clearedA.layoutPreferences.targetSeats, 4, '保留其他布局偏好')
+  assert.equal((await object(splitA.note.id)).zoneId, roomA.id, '批注保留并按原拆分规则归属')
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   await page.waitForFunction(id => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return store.zones.find(zone => zone.id === id)?.w === 4000 && !store.canvasCartBusy
   }, roomA.id)
   assert.ok(await object('DESK-' + roomA.id), '一次撤销恢复几何与家具')
+  assert.deepEqual(await cartLines(), splitA.cart.map(row => ({ id: row.lineId, zoneId: row.zoneId, qty: row.qty })), '一次撤销恢复购物车行')
+  const undoneA = await object(roomA.id)
+  assert.deepEqual(undoneA.obstacles.map(item => item.obstacleId), ['INTERSECTION-COLUMN'], '一次撤销恢复障碍')
+  assert.equal(undoneA.layoutRegions.length, 1, '一次撤销恢复泡泡区')
+  assert.equal(undoneA.facilities.length, 1, '一次撤销恢复设施')
+  assert.equal(undoneA.layoutPreferences.channels.length, 1, '一次撤销恢复通道')
+  assert.ok(await object(splitA.note.id), '一次撤销保留批注')
 
+  // 事务保存失败：不清空本地家具/购物车，几何保持原样，提示明确错误。
+  const failureFixture = makeSplitFixture('FAIL', '失败')
+  canvas = { ...canvas, revision: canvas.revision + 100, mode: 'overview', designZoneId: null,
+    schemeToken: 'failure-split-fixture', objects: failureFixture.objects }
+  serverCart = failureFixture.cart
+  await page.goto(root)
+  await boundary(failureFixture.roomA.id).waitFor()
+  await page.getByTestId('tool-split').click()
+  await openSplitDialog(failureFixture.roomA.id, failureFixture.roomB.id)
+  failNextTransaction = true
+  await page.getByTestId('geometry-guard-confirm-clear').click()
+  await page.getByTestId('geometry-guard-dialog').waitFor({ state: 'detached' })
+  await page.locator('.review-toast').filter({ hasText: '无法拆分：' }).last().waitFor()
+  const syncError = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').syncError)
+  assert.ok(syncError, '保存失败保留明确保存错误')
+  assert.equal((await object(failureFixture.roomA.id)).w, 4000, '保存失败保留原几何')
+  assert.ok(await object('DESK-' + failureFixture.roomA.id), '保存失败保留家具')
+  assert.deepEqual(await cartLines(), failureFixture.cart.map(row => ({ id: row.lineId, zoneId: row.zoneId, qty: row.qty })), '保存失败保留购物车')
+  assert.equal(serverCart.length, 1, '保存失败不改服务端购物车')
+  assert.ok(canvas.objects.some(item => item.id === failureFixture.roomA.id), '保存失败不改服务端画布')
+
+  // 共享购物车行数量与引用不一致时，预览清空计划抛出明确提示，不产生未处理异常且不修改数据。
+  const badA = room('BAD-CART-A', '异常清单 A', rect(0, 0))
+  const badB = room('BAD-CART-B', '异常清单 B', rect(3000, 0))
+  const badC = room('BAD-CART-C', '异常清单 C', rect(9000, 0))
+  const badDeskA = { ...desk(badA), productId: 'P-BAD', productSelection: { productId: 'P-BAD', cartLineId: 'L-BAD' } }
+  const badDeskC1 = { ...desk(badC), productId: 'P-BAD', productSelection: { productId: 'P-BAD', cartLineId: 'L-BAD' } }
+  const badDeskC2 = { ...desk(badC), id: 'DESK-BAD-C2', productId: 'P-BAD', productSelection: { productId: 'P-BAD', cartLineId: 'L-BAD' } }
+  canvas = { ...canvas, revision: canvas.revision + 100, mode: 'overview', designZoneId: null,
+    schemeToken: 'bad-cart-split-fixture', objects: [badA, badB, badC, badDeskA, badDeskC1, badDeskC2] }
+  serverCart = [{ lineId: 'L-BAD', projectId: floorId, productId: 'P-BAD', zoneId: badA.id, zoneName: badA.name, qty: 1 }]
+  await page.goto(root)
+  await boundary(badA.id).waitFor()
+  await page.getByTestId('tool-split').click()
+  await openSplitDialog(badA.id, badB.id)
+  await page.getByTestId('geometry-guard-confirm-clear').click()
+  await page.getByTestId('geometry-guard-dialog').waitFor({ state: 'detached' })
+  await page.locator('.review-toast').filter({ hasText: '无法拆分：共享选品数量不足，请先核对全案清单' }).waitFor()
+  assert.equal((await object(badA.id)).w, 4000, '异常共享行不改几何')
+  assert.ok(await object('DESK-' + badA.id), '异常共享行保留来源空间家具')
+  assert.equal(serverCart.length, 1, '异常共享行不改服务端购物车')
+
+  // 几何前置校验：不相连的两个空间直接报错，不弹出内容确认。
+  const apartA = room('APART-A', '分离 A', rect(0, 0))
+  const apartB = room('APART-B', '分离 B', rect(5000, 0))
+  canvas = { ...canvas, revision: canvas.revision + 100, mode: 'overview', designZoneId: null,
+    schemeToken: 'apart-split-fixture', objects: [apartA, apartB, desk(apartA)] }
+  serverCart = []
+  await page.goto(root)
+  await boundary(apartA.id).waitFor()
+  await page.getByTestId('tool-split').click()
+  await chooseRoom(apartA.id, 0.25)
+  await chooseRoom(apartB.id, 0.75)
+  await page.getByText('无法拆分：两个空间没有重叠区域，无需拆分', { exact: true }).waitFor()
+  assert.equal(await page.getByTestId('geometry-guard-dialog').count(), 0, '不相连空间不弹内容确认')
+  assert.equal((await object(apartA.id)).w, 4000, '前置校验失败不修改几何')
+  assert.ok(await object('DESK-' + apartA.id), '前置校验失败保留家具')
+
+  canvas = { ...canvas, revision: canvas.revision + 100, mode: 'overview', designZoneId: null,
+    schemeToken: 'restored-split-content-fixture', objects: splitA.objects }
+  serverCart = splitA.cart
+  await page.goto(root)
+  await boundary(roomA.id).waitFor()
   await chooseRoom(roomA.id, 0.25)
+  const channelsBefore = ((await object(roomA.id)).layoutPreferences?.channels || []).length
   await page.getByTestId('toolbar-channels').click()
   await page.getByTestId('add-channel-vertical').click()
-  assert.equal((await object(roomA.id)).layoutPreferences.channels.length, 1, '全层态能保存通道标注')
+  assert.equal((await object(roomA.id)).layoutPreferences.channels.length, channelsBefore + 1, '全层态能保存通道标注')
   const confirmIntersection = async () => {
     await page.getByTestId('tool-subtract').click()
     await page.getByTestId('subtract-mode-zones').click()
@@ -237,8 +381,15 @@ try {
 
   const bothA = room('BOTH-A', '双内容 A', rect(0, 0))
   const bothB = room('BOTH-B', '双内容 B', rect(3000, 0))
+  const bothDeskA = { ...desk(bothA), productId: 'P-BOTH-A', productSelection: { productId: 'P-BOTH-A', cartLineId: 'L-BOTH-A' } }
+  const bothDeskB = { ...desk(bothB), productId: 'P-BOTH-B', productSelection: { productId: 'P-BOTH-B', cartLineId: 'L-BOTH-B' } }
+  const bothCart = [
+    { lineId: 'L-BOTH-A', projectId: floorId, productId: 'P-BOTH-A', zoneId: bothA.id, zoneName: bothA.name, qty: 1 },
+    { lineId: 'L-BOTH-B', projectId: floorId, productId: 'P-BOTH-B', zoneId: bothB.id, zoneName: bothB.name, qty: 1 },
+  ]
   canvas = { ...canvas, revision: canvas.revision + 100, mode: 'overview', designZoneId: null,
-    schemeToken: 'both-content-split-fixture', objects: [bothA, bothB, desk(bothA), desk(bothB)] }
+    schemeToken: 'both-content-split-fixture', objects: [bothA, bothB, bothDeskA, bothDeskB] }
+  serverCart = bothCart
   await page.goto(root)
   await boundary(bothA.id).waitFor()
   await page.getByTestId('tool-split').click()
@@ -254,11 +405,22 @@ try {
   await page.getByText('已拆分「双内容 A」与「双内容 B」的重叠部分；已清空空间内的家具、商品、购物车、障碍、泡泡区、通道和设施，可撤销', { exact: true }).waitFor()
   assert.equal(await object('DESK-' + bothA.id), undefined)
   assert.equal(await object('DESK-' + bothB.id), undefined)
+  assert.deepEqual(await cartLines(), [], '两个来源空间的购物车行均已清空')
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.waitForFunction(([first, second]) => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.zones.find(zone => zone.id === first)?.w === 4000
+      && store.zones.find(zone => zone.id === second)?.w === 4000 && !store.canvasCartBusy
+  }, [bothA.id, bothB.id])
+  assert.ok(await object('DESK-' + bothA.id), '一次撤销恢复两个空间全部家具')
+  assert.ok(await object('DESK-' + bothB.id))
+  assert.equal((await cartLines()).length, 2, '一次撤销恢复两个空间购物车行')
 
   const cleanA = room('CLEAN-A', '空空间 A', rect(0, 0))
   const cleanB = room('CLEAN-B', '空空间 B', rect(3000, 0))
   canvas = { ...canvas, revision: canvas.revision + 100, mode: 'overview', designZoneId: null,
     schemeToken: 'clean-split-fixture', objects: [cleanA, cleanB] }
+  serverCart = []
   await page.goto(root)
   await boundary(cleanA.id).waitFor()
   await page.getByTestId('tool-split').click()

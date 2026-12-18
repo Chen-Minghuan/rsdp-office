@@ -1,3 +1,5 @@
+2026-12-18 [GEOM-021 拆分空间前内容清空确认](tasks/GEOM-021-space-geometry-content-guard.md#2026-12-18-拆分空间前的内容清空确认) 拆分点选第二个空间后先校验锁定、单位基准、重叠与差集结果，不满足直接提示「无法拆分：…」；任一空间有结构内容时弹确认弹窗按空间列出家具/购物车/障碍/泡泡区/通道/旧禁放区/设施，清空与拆分在同一次画布/购物车事务内完成并支持一次撤销，无内容保持直接拆分。修复共享行数量不足时清空预览未捕获异常。实际通过 `test:split-reassign`、`test:zone-content-clear`、`test:cart-line-reduction`、`test:zone-translation`、`test:space-boolean`、`pnpm build`、`e2e:space-cutouts-and-doors`、`e2e:workflows`、`e2e:zone-move`；`e2e:geometry-content-guard` 与 `e2e:smoke` 仍停在既有脚本断言。真实后端/数据库、Java/CAD、独立 lint/typecheck、统一 CI 与人工业务验收未执行。
+
 2026-12-18 [PR #110 空间工具栏与拆分剔除](tasks/GEOM-014-space-merge-subtract.md#pr-110-合并与验证)。整合全层标注、紧凑工具栏和空间布尔操作。拆分按实际几何重新归属内容，交集剔除在确认后原子保存。保留主线的框选删除、批量改名、标注锁定及通道编辑。产品画布仍为占位入口。
 
 2026-12-18 [PR #120 合并评审修复](tasks/GEOM-022-space-batch-rename.md#pr-120-合并评审修复)。批量改名先校验完整名称，画布与空间树按最终名称原子更新，成功后才显示结果。框选限制在可见画布内，隐藏轮廓时停用，Esc 取消并释放指针。保留 PR #121 直接拖动房间的行为，可从空白处或按住 Shift 从房间内开始框选。

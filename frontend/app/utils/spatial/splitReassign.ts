@@ -145,7 +145,7 @@ function formatBlockersError(blockers: string[]): string {
 
 /**
  * 拆分几何前置校验与轮廓计算（A - B 与 B - A）。
- * 页面先调用本函数决定是否弹出内容清空确认，store 复用同一结果避免重复运算与提示不一致。
+ * 页面先调用本函数决定是否弹出内容清空确认；store 拆分时再次调用，共用同一校验与轮廓计算。
  */
 export function planSplitGeometry(first: ZoneObject, second: ZoneObject): { firstRings: Ring[]; secondRings: Ring[] } | { problem: string } {
   if (first.reviewUnit !== second.reviewUnit) return { problem: '两个空间的单位基准不一致，请先完成两点校准' }

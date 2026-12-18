@@ -1677,10 +1677,19 @@ export const useOfficeStore = defineStore('office', {
         [first.id, buildPieces(splitTemplate(first), geometry.firstRings)],
         [second.id, buildPieces(splitTemplate(second), geometry.secondRings)],
       ])
-      const previewBase = clearSourceIds.length
-        ? planZoneContentClear(this.objects, this.cart, clearSourceIds, createUuid)
-        : { objects: this.objects, cart: this.cart }
-      const previewPlan = planSplitReassignment(previewBase.objects, previewBase.cart, sourceSplits, createUuid)
+      // 预览与提交共用同一清空/重分配流程；提交阶段在 commitCanvasCart 内重新计算以匹配服务端快照。
+      const planSplit = (objects: OfficeObject[], cart: CartItem[]) => {
+        const base = clearSourceIds.length
+          ? planZoneContentClear(objects, cart, clearSourceIds, createUuid)
+          : { objects, cart }
+        return planSplitReassignment(base.objects, base.cart, sourceSplits, createUuid)
+      }
+      let previewPlan: ReturnType<typeof planSplit>
+      try {
+        previewPlan = planSplit(this.objects, this.cart)
+      } catch (error) {
+        return error instanceof Error ? error.message : '清空空间内容失败，请重试'
+      }
       if ('problem' in previewPlan) return previewPlan.problem
 
       const deletedIds = new Set(previewPlan.deletedZoneIds)
@@ -1691,10 +1700,7 @@ export const useOfficeStore = defineStore('office', {
 
       const committed = await this.commitCanvasCart(() => {
         const snapshot = canvasHistorySnapshot(this)
-        const base = clearSourceIds.length
-          ? planZoneContentClear(snapshot.objects, snapshot.cart, clearSourceIds, createUuid)
-          : { objects: snapshot.objects, cart: snapshot.cart }
-        const plan = planSplitReassignment(base.objects, base.cart, sourceSplits, createUuid)
+        const plan = planSplit(snapshot.objects, snapshot.cart)
         if ('problem' in plan) throw new Error(plan.problem)
         const target = {
           ...snapshot,
