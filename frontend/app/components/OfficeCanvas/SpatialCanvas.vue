@@ -9,11 +9,13 @@ import type { AxisGuides, ContourOperation } from '~/utils/spatial/contourTransf
 import { obstacleLabel, windowLinePoints } from '~/utils/spatial/obstacles'
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 import { SPACE_ERROR_COLOR, spaceCategoryColor, type SpaceColorPair } from '~/utils/spatial/spaceColors'
+import { marqueeRect, polygonIntersectsMarquee } from '~/utils/spatial/marqueeSelection'
 
 const props = withDefaults(defineProps<{
   scene: SpatialSceneSnapshot | null
   camera: CameraTransform
   selectedSpaceId?: string | null
+  selectedSpaceIds?: string[]
   selectedVertexId?: string | null
   selectedObstacleId?: string | null
   obstacleDraft?: SpatialGeometry | null
@@ -42,10 +44,11 @@ const props = withDefaults(defineProps<{
   problemSpaceIds?: string[]
   spaceColors?: Map<string, SpaceColorPair>
   traceColor?: SpaceColorPair | null
-}>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true, problemSpaceIds: () => [] })
+}>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true, problemSpaceIds: () => [], selectedSpaceIds: () => [] })
 
 const emit = defineEmits<{
   (e: 'selectSpace', id: string): void
+  (e: 'marqueeSelect', ids: string[]): void
   (e: 'spaceContextMenu', payload: { spaceId: string; clientX: number; clientY: number }): void
   (e: 'spaceLabel', spaceId: string): void
   (e: 'selectObstacle', id: string | null): void
@@ -73,29 +76,43 @@ const drag = ref<{
   pan: boolean
   temporaryPan: boolean
   spacePan: boolean
+  marquee?: { start: { x: number; y: number }; current: { x: number; y: number }; moved: boolean }
 } | null>(null)
+const MARQUEE_DRAG_THRESHOLD_PX = 4
 let observer: ResizeObserver | null = null
 const coordinateSystem = computed(() => props.scene?.workingCoordinateSystem ?? 'SOURCE_PAGE')
 const selected = computed(() => props.scene?.spaces.find(space => space.spaceId === props.selectedSpaceId))
+const multiSelectedSpaceIds = computed(() => new Set(props.selectedSpaceIds || []))
+const isSelectedSpace = (spaceId: string) => props.selectedSpaceId === spaceId || multiSelectedSpaceIds.value.has(spaceId)
+const marqueeBox = computed(() => {
+  const marquee = drag.value?.marquee
+  if (!marquee?.moved) return null
+  return {
+    x: Math.min(marquee.start.x, marquee.current.x),
+    y: Math.min(marquee.start.y, marquee.current.y),
+    width: Math.abs(marquee.current.x - marquee.start.x),
+    height: Math.abs(marquee.current.y - marquee.start.y),
+  }
+})
 const problemSpaceIdSet = computed(() => new Set(props.problemSpaceIds || []))
 const isProblemSpace = (spaceId: string) => problemSpaceIdSet.value.has(spaceId)
 const spaceColorsFor = (space: SpatialSpace) => props.spaceColors?.get(space.spaceId) || spaceCategoryColor(space.displayCategory || space.category, space.displayCategoryColor)
 const spaceFill = (space: SpatialSpace) => isProblemSpace(space.spaceId) ? SPACE_ERROR_COLOR.fill : spaceColorsFor(space).fill
 const spaceFillOpacity = (space: SpatialSpace) => {
-  const selectedMatch = props.selectedSpaceId === space.spaceId
+  const selectedMatch = isSelectedSpace(space.spaceId)
   if (isProblemSpace(space.spaceId)) return selectedMatch ? 0.34 : 0.24
   return selectedMatch ? 0.42 : 0.28
 }
 const spaceStroke = (space: SpatialSpace) => {
-  if (isProblemSpace(space.spaceId)) return props.selectedSpaceId === space.spaceId ? SPACE_ERROR_COLOR.selectedStroke : SPACE_ERROR_COLOR.stroke
+  if (isProblemSpace(space.spaceId)) return isSelectedSpace(space.spaceId) ? SPACE_ERROR_COLOR.selectedStroke : SPACE_ERROR_COLOR.stroke
   return spaceColorsFor(space).stroke
 }
 const traceStroke = computed(() => props.traceColor?.stroke || 'var(--color-accent)')
 const traceFill = computed(() => props.traceColor?.fill || 'var(--color-accent)')
 const traceFillOpacity = computed(() => props.traceColor ? 0.24 : 0.16)
-const spaceStrokeWidth = (space: SpatialSpace) => props.selectedSpaceId === space.spaceId ? 3.5 : isProblemSpace(space.spaceId) ? 2 : 1.5
+const spaceStrokeWidth = (space: SpatialSpace) => isSelectedSpace(space.spaceId) ? 3.5 : isProblemSpace(space.spaceId) ? 2 : 1.5
 const spaceStrokeDasharray = (space: SpatialSpace) => {
-  if (isProblemSpace(space.spaceId) || props.selectedSpaceId === space.spaceId || space.confirmation?.status === 'CONFIRMED') return undefined
+  if (isProblemSpace(space.spaceId) || isSelectedSpace(space.spaceId) || space.confirmation?.status === 'CONFIRMED') return undefined
   return '5 4'
 }
 // Keep the active contour editor above every room fill so overlapping rooms cannot steal its handles.
@@ -318,6 +335,9 @@ function onPointerDown(event: PointerEvent) {
   }
   emit('pointerDown', svgToPoint(screen))
   if (!spaceId && !obstacleId && !props.pointerInSourceCoordinates) emit('blankPointerDown')
+  if (props.tool === 'select' && event.button === 0 && !props.pointerInSourceCoordinates && !props.interactionActive && !obstacleId) {
+    drag.value.marquee = { start: screen, current: screen, moved: false }
+  }
 }
 function onPointerMove(event: PointerEvent) {
   if (!drag.value && (props.traceHoverActive || props.measureActive) && svgRef.value) {
@@ -334,6 +354,10 @@ function onPointerMove(event: PointerEvent) {
     emit('updateCamera', { ...start.camera, panX: start.camera.panX + screen.x - start.screen.x, panY: start.camera.panY + screen.y - start.screen.y })
     return
   }
+  if (start.marquee) {
+    start.marquee.current = screen
+    if (Math.hypot(screen.x - start.marquee.start.x, screen.y - start.marquee.start.y) >= MARQUEE_DRAG_THRESHOLD_PX) start.marquee.moved = true
+  }
   emit('pointerMove', svgToPoint(screen))
 }
 function onPointerLeave() {
@@ -348,9 +372,17 @@ function onPointerUp(event: PointerEvent) {
     event.stopPropagation()
   }
   if (!start.pan) {
-    const point = svgToPoint(screenPoint(event))
+    const screen = screenPoint(event)
+    const point = svgToPoint(screen)
     emit('pointerMove', point)
     emit('pointerUp', point)
+    if (start.marquee?.moved) {
+      const rect = marqueeRect(svgToPoint(start.marquee.start), svgToPoint(screen))
+      const ids = (props.scene?.spaces || [])
+        .filter(space => polygonIntersectsMarquee(space.designGeometry, rect))
+        .map(space => space.spaceId)
+      emit('marqueeSelect', ids)
+    }
   }
   drag.value = null
   if (start.temporaryPan) emit('panChange', false)
@@ -421,7 +453,7 @@ onBeforeUnmount(() => {
           :width="scene.underlays[0].widthPx" :height="scene.underlays[0].heightPx" preserveAspectRatio="none" />
       </g>
       <g v-if="showOutline" data-layer="design">
-        <g v-for="space in scene.spaces" :key="space.spaceId" :data-space-id="space.spaceId" :data-space-problem="isProblemSpace(space.spaceId) ? 'true' : undefined" @contextmenu.prevent.stop="onSpaceContextMenu($event, space.spaceId)">
+        <g v-for="space in scene.spaces" :key="space.spaceId" :data-space-id="space.spaceId" :data-space-problem="isProblemSpace(space.spaceId) ? 'true' : undefined" :data-selected="isSelectedSpace(space.spaceId) ? 'true' : undefined" @contextmenu.prevent.stop="onSpaceContextMenu($event, space.spaceId)">
           <path :d="polygonPath(space)" fill-rule="evenodd"
             :fill="spaceFill(space)"
             :fill-opacity="spaceFillOpacity(space)"
@@ -545,6 +577,10 @@ onBeforeUnmount(() => {
         <line v-if="calibrationPoints.length === 2" :x1="pointToSvg(calibrationPoints[0]).x" :y1="pointToSvg(calibrationPoints[0]).y" :x2="pointToSvg(calibrationPoints[1]).x" :y2="pointToSvg(calibrationPoints[1]).y" stroke="#b18452" stroke-width="2" stroke-dasharray="5 4" />
       </g>
 
+      <g v-if="marqueeBox" data-layer="marquee" data-testid="space-marquee-box" pointer-events="none">
+        <rect :x="marqueeBox.x" :y="marqueeBox.y" :width="marqueeBox.width" :height="marqueeBox.height"
+          fill="var(--color-accent)" fill-opacity="0.12" stroke="var(--color-accent)" stroke-width="1.5" stroke-dasharray="5 3" />
+      </g>
     </g>
   </svg>
 </template>

@@ -19,12 +19,15 @@ const props = withDefaults(defineProps<{
   redoDisabled?: boolean
   hideSettings?: boolean
   annotationLock?: { locked: boolean }
+  batchDeleteCount?: number
+  batchDeleteDisabled?: boolean
 }>(), {})
 
 const emit = defineEmits<{
   primary: []
   undo: []
   redo: []
+  batchDelete: []
   zoomIn: []
   zoomOut: []
   zoomPercent: [percent: number]
@@ -41,6 +44,7 @@ const showUnderlay = defineModel<boolean>('showUnderlay', { required: true })
 const underlayOpacity = defineModel<number>('underlayOpacity', { required: true })
 
 const dismissedToolHint = ref<string | null>(null)
+const showBatchDelete = computed(() => (props.batchDeleteCount || 0) >= 2)
 
 const defs: Record<string, { label: string; icon: string }> = {
   calibration: { label: '尺寸校准', icon: 'calibrate' },
@@ -122,6 +126,11 @@ function state(key: string): SpaceToolbarToolState {
     </div>
     <div class="review-zoom">
       <div v-if="!hideHistory" class="review-history" :inert="historyBlocked">
+        <button v-if="showBatchDelete" type="button" class="review-history-delete" data-testid="toolbar-batch-delete-spaces"
+          :disabled="batchDeleteDisabled" :aria-label="`批量删除选中的 ${batchDeleteCount} 个空间`"
+          :title="`删除框选的 ${batchDeleteCount} 个空间，可一次撤销恢复`" @click="emit('batchDelete')">
+          <AppIcon name="trash" size="5" /><span>批量删除 ({{ batchDeleteCount }})</span>
+        </button>
         <button type="button" :disabled="undoDisabled" aria-label="撤销" title="Ctrl+Z 撤销" @click="emit('undo')"><AppIcon name="undo" size="5" /></button>
         <button type="button" :disabled="redoDisabled" aria-label="恢复" title="Ctrl+Y 恢复" @click="emit('redo')"><AppIcon name="redo" size="5" /></button>
       </div>

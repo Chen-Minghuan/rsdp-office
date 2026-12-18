@@ -3156,7 +3156,7 @@ function furnitureProduct(o: FurnitureObject) {
     ref="canvasWindow"
     tabindex="-1"
     data-testid="office-design-canvas"
-    class="relative min-h-0 flex-1 overflow-hidden bg-[#faf9f7] touch-none select-none"
+    class="relative min-h-0 flex-1 overflow-hidden bg-[#7B8088FF] touch-none select-none"
     :class="drag?.mode === 'pan' ? 'cursor-grabbing' : tool === 'pan' || spacePanHeld ? 'cursor-grab' : tool === 'region-poly' ? 'cursor-pointer' : 'cursor-crosshair'"
     style="background-image: radial-gradient(var(--workspace-grid-dot) 1px, transparent 1px); background-size: 18px 18px; contain: layout paint style; isolation: isolate;"
     @wheel.prevent="onWheel"
@@ -3278,6 +3278,10 @@ function furnitureProduct(o: FurnitureObject) {
       }"
     >
       <div class="absolute inset-0" :style="{ transform: `translate(${-worldBounds.minX}px, ${-worldBounds.minY}px)` }">
+      <!-- 空间内部填充：位于户型底图下方，不遮挡底图 -->
+      <svg v-if="canonicalPlan && showOutline" :width="worldBounds.width" :height="worldBounds.height" class="absolute inset-0 pointer-events-none overflow-visible" data-testid="design-zone-fill">
+        <polygon v-for="zone in visibleZones" :key="zone.id" :points="zone.polygon?.map(point => point.join(',')).join(' ')" fill="#E0E1E3FF" />
+      </svg>
       <!-- Floor plan SVG -->
       <div
         v-if="mode !== 'design' || (showUnderlay && floorPlanImageUrl)"
@@ -3352,7 +3356,7 @@ function furnitureProduct(o: FurnitureObject) {
       <svg v-if="canonicalPlan && showOutline" :width="worldBounds.width" :height="worldBounds.height" class="absolute inset-0 pointer-events-none overflow-visible">
         <g v-for="zone in visibleZones" :key="zone.id">
           <polygon :points="zone.polygon?.map(point => point.join(',')).join(' ')" :data-id="zone.id"
-            class="board-element pointer-events-auto cursor-pointer" fill="#79ac94" fill-opacity="0.07" stroke="#749c86" :stroke-width="1.5 / store.zoom" @pointerdown.stop="onPointerDown" />
+            class="board-element pointer-events-auto cursor-pointer" fill="transparent" stroke="#749c86" :stroke-width="1.5 / store.zoom" @pointerdown.stop="onPointerDown" />
         </g>
       </svg>
       <svg v-if="canonicalPlan && showOriginal" :width="worldBounds.width" :height="worldBounds.height" class="absolute inset-0 pointer-events-none overflow-visible" data-testid="original-recognition">
