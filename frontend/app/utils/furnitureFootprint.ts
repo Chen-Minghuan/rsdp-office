@@ -15,6 +15,15 @@ export interface FootprintRect {
 const EPSILON = 0.001
 const L_DESK_KINDS = ['l-desk', 'rounded-l-desk']
 
+function baseTemplateId(item: Pick<FootprintSource, 'furnitureTemplateId' | 'moduleSnapshot'>) {
+  const id = item.moduleSnapshot?.glyphTemplateId || item.furnitureTemplateId || ''
+  return id.endsWith('-desk-only') ? id.slice(0, -'-desk-only'.length) : id
+}
+
+function isLPairDesk(item: Pick<FootprintSource, 'furnitureTemplateId' | 'moduleSnapshot'>) {
+  return baseTemplateId(item) === 'desk-l-pair'
+}
+
 type FootprintSource = Pick<FurnitureObject, 'x' | 'y' | 'w' | 'h' | 'rotation' | 'mirrorX' | 'mirrorY'
   | 'wingWidthMm' | 'furnitureTemplateId' | 'moduleSnapshot'>
 
@@ -50,10 +59,29 @@ export function furnitureFootprintRings(item: FootprintSource, margin = 0): Poin
     }))
   }
   const shape = L_DESK_KINDS.includes(kind) ? workstationSeatGeometry(item as FurnitureObject, kind) : null
-  const blocks = shape && shape.wing > 0 && shape.desktopDepth > 0 && shape.desktopDepth < h
-    ? [{ x: 0, y: 0, w, h: shape.desktopDepth },
-        { x: w - shape.wing, y: shape.desktopDepth, w: shape.wing, h: h - shape.desktopDepth }]
-    : [{ x: 0, y: 0, w, h }]
+  let blocks: Array<{ x: number, y: number, w: number, h: number }>
+  if (isLPairDesk(item)) {
+    if (w > h) {
+      const wing = Math.min(item.wingWidthMm ?? 550, w / 4, h / 2)
+      const desktopDepth = Math.min(h * 0.48, 650)
+      blocks = wing > 0 && desktopDepth > 0 && desktopDepth < h
+        ? [{ x: 0, y: 0, w, h: desktopDepth },
+            { x: w / 2 - wing, y: desktopDepth, w: wing * 2, h: h - desktopDepth }]
+        : [{ x: 0, y: 0, w, h }]
+    } else {
+      const wing = Math.min(item.wingWidthMm ?? 550, w / 2, h / 4)
+      const desktopDepth = Math.min((h / 2) * 0.48, 650)
+      blocks = wing > 0 && desktopDepth > 0 && desktopDepth < h / 2
+        ? [{ x: 0, y: 0, w: wing, h },
+            { x: wing, y: h / 2 - desktopDepth, w: w - wing, h: desktopDepth * 2 }]
+        : [{ x: 0, y: 0, w, h }]
+    }
+  } else {
+    blocks = shape && shape.wing > 0 && shape.desktopDepth > 0 && shape.desktopDepth < h
+      ? [{ x: 0, y: 0, w, h: shape.desktopDepth },
+          { x: w - shape.wing, y: shape.desktopDepth, w: shape.wing, h: h - shape.desktopDepth }]
+      : [{ x: 0, y: 0, w, h }]
+  }
   const rightAngle = !hasObliqueRotation(item)
   const radians = item.rotation * Math.PI / 180
   const cos = rightAngle ? Math.round(Math.cos(radians)) : Math.cos(radians)
@@ -71,7 +99,7 @@ export function furnitureFootprintRings(item: FootprintSource, margin = 0): Poin
 
 /** 外接矩形用于测量、吸附和自动排版的粗筛。 */
 export function furnitureFootprintRects(item: FootprintSource): FootprintRect[] {
-  if (!L_DESK_KINDS.includes(furnitureKind(item)) || furnitureKind(item) === 'y-desk') return [rotatedFurnitureFootprint(item)]
+  if ((!L_DESK_KINDS.includes(furnitureKind(item)) && !isLPairDesk(item)) || furnitureKind(item) === 'y-desk') return [rotatedFurnitureFootprint(item)]
   return furnitureFootprintRings(item).map(ring => {
     const xs = ring.map(point => point[0]), ys = ring.map(point => point[1])
     const x = Math.min(...xs), y = Math.min(...ys)

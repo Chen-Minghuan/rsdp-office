@@ -120,6 +120,85 @@ class OfficeLayoutValidationPolicyTest {
         assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
     }
 
+    @Test void fourDeskCountsFourPeopleButOneFixedFurnitureModule() throws Exception {
+        ArrayNode objects = scene();
+        objects.remove(1);
+        objects.addObject().put("id", "F").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 1000).put("y", 1000).put("w", 2800).put("h", 1200)
+            .put("rotation", 0).put("furnitureTemplateId", "desk-four-open-desk-only").put("layoutRole", "primary");
+        ObjectNode preferences = (ObjectNode) objects.get(0).path("layoutPreferences");
+        preferences.put("targetSeats", 4);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        preferences.put("targetSeats", 5);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+
+        preferences.put("targetSeats", 0).put("objective", "fixed-quantity").put("fixedQuantity", 1);
+        preferences.putObject("mixed").putObject("spacing").put("wallMm", 0).put("gapMm", 0).put("aisleMm", 0);
+        ((ObjectNode) objects.get(1)).put("mixedBundleId", "office");
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects), "固定套数仍是一件四人桌模块");
+        preferences.put("fixedQuantity", 2);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+    }
+
+    @Test void pairDeskCountsTwoPeople() throws Exception {
+        ArrayNode objects = scene();
+        objects.remove(1);
+        objects.addObject().put("id", "P").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 1000).put("y", 1000).put("w", 1200).put("h", 1200)
+            .put("rotation", 0).put("furnitureTemplateId", "desk-pair-desk-only").put("layoutRole", "primary");
+        ObjectNode preferences = (ObjectNode) objects.get(0).path("layoutPreferences");
+        preferences.put("targetSeats", 2);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        preferences.put("targetSeats", 3);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+    }
+
+    @Test void lPairDeskCountsTwoSeatsAndKeepsConcaveCutouts() throws Exception {
+        ArrayNode objects = scene();
+        objects.remove(1);
+        objects.addObject().put("id", "LP").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 1000).put("y", 1000).put("w", 1400).put("h", 2800)
+            .put("rotation", 0).put("wingWidthMm", 550).put("furnitureTemplateId", "desk-l-pair-desk-only")
+            .put("layoutRole", "primary");
+        ObjectNode preferences = (ObjectNode) objects.get(0).path("layoutPreferences");
+        preferences.put("targetSeats", 2);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        preferences.put("targetSeats", 3);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+
+        preferences.put("targetSeats", 0);
+        ObjectNode chair = objects.addObject().put("id", "C").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 1800).put("y", 1100).put("w", 200).put("h", 200)
+            .put("rotation", 0).put("furnitureTemplateId", "chair-office").put("layoutRole", "seat");
+        // 左通长台面 + 右侧中段台面：右上缺口可放椅
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        chair.put("y", 1800);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+    }
+
+    @Test void horizontalLPairDeskCountsTwoSeatsAndKeepsSideCutouts() throws Exception {
+        ArrayNode objects = scene();
+        objects.remove(1);
+        objects.addObject().put("id", "LP").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 1000).put("y", 1000).put("w", 2800).put("h", 1400)
+            .put("rotation", 0).put("wingWidthMm", 550).put("furnitureTemplateId", "desk-l-pair-desk-only")
+            .put("layoutRole", "primary");
+        ObjectNode preferences = (ObjectNode) objects.get(0).path("layoutPreferences");
+        preferences.put("targetSeats", 2);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        preferences.put("targetSeats", 3);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+
+        preferences.put("targetSeats", 0);
+        ObjectNode chair = objects.addObject().put("id", "C").put("kind", "furniture").put("zoneId", "R")
+            .put("layoutConfirmed", true).put("x", 1100).put("y", 1900).put("w", 200).put("h", 200)
+            .put("rotation", 0).put("furnitureTemplateId", "chair-office").put("layoutRole", "seat");
+        // 顶部通长台面 + 中央翼板：左下缺口可放椅
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        chair.put("x", 2200);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+    }
+
     @Test void mirroredLDeskConfirmationUsesTheSameInnerCornerAsTheFrontend() throws Exception {
         ArrayNode objects = scene();
         objects.remove(1);

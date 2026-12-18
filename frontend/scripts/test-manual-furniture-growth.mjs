@@ -17,11 +17,12 @@ async function load(path) {
   return url
 }
 
-const { furnitureCatalogTemplates, furnitureById, furnitureTemplateShowsSeat } = await import(await load(new URL('../app/utils/manualFurniture.ts', import.meta.url)))
+const { furnitureCatalogTemplates, furnitureById, furnitureTemplateShowsSeat, manualFurnitureDisplayName, manualFurnitureSeatCount } = await import(await load(new URL('../app/utils/manualFurniture.ts', import.meta.url)))
 const { yDeskGeometry } = await import(await load(new URL('../app/utils/yDeskGeometry.ts', import.meta.url)))
 const { manualFurnitureGrowthHandles, planManualFurnitureGrowth } = await import(await load(new URL('../app/utils/manualFurnitureGrowth.ts', import.meta.url)))
 const { attachManualFurniturePlacement, canSetManualFurnitureMain, mirrorManualFurnitureItems, prepareManualFurnitureCopies, reconcileManualFurnitureMove, rekeyManualFurnitureCopies, normalizeManualFurnitureGroups, rotateManualFurnitureItems, withManualFurnitureMain } = await import(await load(new URL('../app/utils/manualFurnitureGroup.ts', import.meta.url)))
 const { furnitureIntersects } = await import(await load(new URL('../app/utils/meetingFurnitureCollision.ts', import.meta.url)))
+const { catalogSelectionGroupKey, catalogSelectionSlots, catalogSelectionTemplateId } = await import(await load(new URL('../app/utils/catalogSelection.ts', import.meta.url)))
 
 let serial = 0
 const ids = prefix => `${prefix}-${++serial}`
@@ -67,10 +68,45 @@ const assertYPairReflection = (first, second, message) => {
     { x: seam.x + Math.cos(radians), y: seam.y + Math.sin(radians) }), message)
 }
 
-assert.deepEqual(furnitureCatalogTemplates.filter(template => template.category === '职员桌' && !furnitureTemplateShowsSeat(template)).map(template => template.name),
-  ['职员直线桌', '弧形职员L桌', '职员 L 桌', '职员 Y 桌'])
+assert.deepEqual(furnitureCatalogTemplates.filter(template => template.category === '职员桌' && !furnitureTemplateShowsSeat(template) && !template.manualCatalogHidden).map(template => template.name),
+  ['职员直线桌', '职员L桌', '职员 Y 桌', '职员直线对桌', '职员L型对桌', '职员四人桌'])
+assert.equal(furnitureById.get('desk-four-hidden').name, '职员四人桌')
+assert.equal(furnitureById.get('desk-four-open').manualCatalogHidden, true, '旧不隐藏柜四人桌模板保留兼容但不重复出现在目录')
+assert.equal(furnitureById.get('desk-pair').name, '职员直线对桌')
+assert.equal(manualFurnitureDisplayName('四人桌（隐藏柜）', '职员桌'), '职员四人桌')
+assert.equal(manualFurnitureDisplayName('四人桌（不隐藏柜）', '职员桌'), '职员四人桌')
+assert.equal(manualFurnitureDisplayName('对桌', '职员桌'), '职员直线对桌')
+assert.equal(furnitureById.has('desk-screen-l-desk-only'), true, '弧形 L 桌旧模板仍保留用于兼容')
+assert.equal(furnitureById.get('desk-screen-l').manualCatalogHidden, true, '弧形 L 桌不再出现在手动目录')
 assert.ok(furnitureById.has('desk-screen-straight-desk-only'), '旧屏风卡位实例仍可解析')
 assert.equal(furnitureById.get('desk-y').seatCount, 3)
+assert.equal(furnitureById.get('desk-four-hidden').widthMm, 2400)
+assert.equal(furnitureById.get('desk-four-hidden').depthMm, 1200)
+assert.equal(furnitureById.get('desk-four-open').widthMm, 2800)
+assert.equal(furnitureById.get('desk-four-open').depthMm, 1200)
+assert.equal(furnitureById.get('desk-four-hidden').seatCount, 4)
+assert.equal(furnitureById.get('desk-four-open').seatCount, 4)
+assert.equal(manualFurnitureSeatCount({ furnitureTemplateId: 'desk-four-hidden-desk-only' }), 4, '四人桌单桌变体仍按 4 工位计')
+assert.equal(manualFurnitureSeatCount({ furnitureTemplateId: 'desk-four-open-desk-only' }), 4, '四人桌单桌变体仍按 4 工位计')
+assert.equal(furnitureById.get('desk-pair').widthMm, 1200)
+assert.equal(furnitureById.get('desk-pair').depthMm, 1200)
+assert.equal(furnitureById.get('desk-pair').seatCount, 2)
+assert.equal(manualFurnitureSeatCount({ furnitureTemplateId: 'desk-pair-desk-only' }), 2, '对桌单桌变体仍按 2 工位计')
+assert.equal(furnitureById.get('desk-l-pair').widthMm, 1400)
+assert.equal(furnitureById.get('desk-l-pair').depthMm, 2800)
+assert.equal(furnitureById.get('desk-l-pair').seatCount, 2)
+assert.equal(furnitureById.get('desk-l-pair').kind, 'pair-desk', 'L 型对桌复用对桌类型')
+assert.equal(manualFurnitureSeatCount({ furnitureTemplateId: 'desk-l-pair-desk-only' }), 2, 'L 型对桌单桌变体仍按 2 工位计')
+assert.equal(catalogSelectionTemplateId('desk-screen-l'), 'desk-l')
+assert.equal(catalogSelectionTemplateId('desk-l-rounded'), 'desk-l')
+assert.equal(catalogSelectionTemplateId('desk-screen-l-desk-only'), 'desk-l-desk-only')
+const legacyArcL = { ...desk('LEGACY-ARC', 'desk-screen-l-desk-only'), w: 1400, h: 1400, label: '弧形职员L桌' }
+const plainL = { ...desk('PLAIN-L', 'desk-l-desk-only'), w: 1400, h: 1400, label: '职员 L 桌' }
+assert.equal(catalogSelectionGroupKey(legacyArcL), catalogSelectionGroupKey(plainL), '弧形 L 桌与职员L桌选品归为同一槽位')
+const groupedLSlots = catalogSelectionSlots([legacyArcL, plainL])
+assert.equal(groupedLSlots.length, 1)
+assert.equal(groupedLSlots[0].label, '职员L桌')
+assert.equal(groupedLSlots[0].items.length, 2)
 
 const unselectedStaffDesks = [
   { ...desk('MIX-STRAIGHT'), layoutConfirmed: true },
@@ -135,45 +171,76 @@ assert.equal(verticalRow.find(item => item.manualDeskRole === 'main').id, 'VERT'
 
 items = [desk()]
 result = grow(items, 'A:pair-back')
-assert.equal(result.plan.additions.length, 1)
-assert.equal(result.plan.additions[0].rotation, 180)
-assert.equal(result.plan.additions[0].mirrorX, true, '直线桌上下对桌沿拼缝镜像，不再只做中心旋转')
-assert.equal(result.plan.additions[0].mirrorY, undefined)
-assertPointNear(panelPoint(result.plan.additions[0]),
-  reflectedPoint(panelPoint(result.items[0]), worldPoint(result.items[0], 0, 0), worldPoint(result.items[0], result.items[0].w, 0)),
-  '直线桌柜脚关于上侧拼缝对称')
-assert.equal(result.plan.additions[0].y, 3400)
-assert.ok(result.items.every(item => item.manualDeskRole === 'main'), '上下对桌不能共用侧接桌腿，两件都是独立主桌')
+assert.equal(result.plan.additions.length, 0, '直线桌上下对桌直接合并为一张对桌模块，不再新增第二件')
+assert.equal(result.items.length, 1)
+const mergedBack = result.items[0]
+assert.equal(mergedBack.id, 'A')
+assert.equal(mergedBack.furnitureTemplateId, 'desk-pair-desk-only', '合并后使用对桌模板')
+assert.equal(mergedBack.label, '职员直线对桌')
+assert.equal(mergedBack.w, 1200)
+assert.equal(mergedBack.h, 1200, '上下对桌进深加倍')
+assert.equal(mergedBack.y, 3400, '向上扩展后仍以原上边为顶边')
+assert.equal(mergedBack.rotation, 0)
+assert.equal(mergedBack.manualGroupId, undefined, '独立直线桌合并后是独立对桌模块，不带组角标')
+assert.equal(mergedBack.manualDeskRole, undefined)
 items = result.items
 assert.deepEqual(manualFurnitureGrowthHandles(items).map(entry => entry.key).sort(), ['A:row-left', 'A:row-right'])
-const mixedSelectionPair = items.map((item, index) => index === 0 ? {
-  ...item, productId: 'P', productSelection: { product: { id: 'P' }, cartLineId: 'LINE', sourceCanvasRevision: 1 },
-} : item)
-const mixedSelectionHandles = manualFurnitureGrowthHandles(mixedSelectionPair)
-assert.ok(!mixedSelectionHandles.some(handle => handle.sourceId === 'A'), '对桌中已选品桌件不显示手柄')
-assert.ok(mixedSelectionHandles.some(handle => handle.sourceId !== 'A'), '对桌中未选品桌件仍可继续扩展')
+const selectedMergedPair = [{ ...mergedBack, productId: 'P', productSelection: { product: { id: 'P' }, cartLineId: 'LINE', sourceCanvasRevision: 1 } }]
+assert.equal(manualFurnitureGrowthHandles(selectedMergedPair).length, 0, '已选品对桌不显示手柄')
 result = grow(items, 'A:row-right', 3)
-assert.equal(result.plan.additions.length, 6, '对桌填 3 新增三组六张')
+assert.equal(result.plan.additions.length, 3, '对桌填 3 新增三张对桌续桌')
+assert.ok(result.plan.additions.every(item => item.furnitureTemplateId === 'desk-pair-desk-only' && item.w === 1200 && item.h === 1200))
 assert.equal(new Set(result.plan.additions.map(item => item.manualUnitId)).size, 3)
-assert.equal(result.items.filter(item => item.manualDeskRole === 'main').length, 2, '两排侧接链各保留一张主桌')
-assert.equal(result.items.length, 8)
-assert.equal(result.items.filter(item => item.manualDeskRole === 'continuation').length, 6)
+assert.equal(result.items.length, 4)
+assert.equal(result.items.filter(item => item.manualDeskRole === 'main').length, 1)
+assert.equal(result.items.filter(item => item.manualDeskRole === 'continuation').length, 3)
 const matrixHandles = manualFurnitureGrowthHandles(result.items)
 const terminalUnitIndex = Math.max(...result.items.map(item => item.manualUnitIndex ?? 0))
 const terminalPrimary = result.items.find(item => item.manualUnitIndex === terminalUnitIndex && item.manualPartIndex === 0)
 assert.deepEqual(matrixHandles.filter(entry => entry.kind === 'row-left' || entry.kind === 'row-right').map(entry => entry.key).sort(),
-  ['A:row-left', `${terminalPrimary.id}:row-right`].sort(), '对桌矩阵只显示真实开放的左右两端，中间不显示无效加号')
+  ['A:row-left', `${terminalPrimary.id}:row-right`].sort(), '对桌行只显示真实开放的左右两端，中间不显示无效加号')
+
+const lPairModule = { ...desk('L-PAIR-MOD', 'desk-l-pair-desk-only'), w: 1400, h: 2800, wingWidthMm: 550, label: '职员L型对桌', y: 3000 }
+assert.deepEqual(manualFurnitureGrowthHandles([lPairModule]).map(entry => entry.kind).sort(),
+  ['pair-back', 'pair-front', 'row-left', 'row-right'], '职员L型对桌沿用职员L桌的上下左右添加规则')
+assert.ok(manualFurnitureGrowthHandles([lPairModule]).every(entry => entry.combinations?.join(',') === 'mirror,same'),
+  '职员L型对桌四个方向都提供镜像/同向组合')
+const lPairBack = grow([lPairModule], 'L-PAIR-MOD:pair-back', 1, 'mirror')
+assert.equal(lPairBack.plan.additions.length, 1)
+assert.equal(lPairBack.plan.additions[0].furnitureTemplateId, 'desk-l-pair-desk-only')
+assert.equal(lPairBack.plan.additions[0].w, 1400)
+assert.equal(lPairBack.plan.additions[0].h, 2800)
+assert.equal(lPairBack.plan.additions[0].rotation, 180, '职员L型对桌镜像组合沿用L桌翻转规则')
+assert.equal(lPairBack.plan.additions[0].mirrorX, true)
+const lPairSame = grow([lPairModule], 'L-PAIR-MOD:pair-front', 1, 'same')
+assert.equal(lPairSame.plan.additions[0].rotation, 0, '职员L型对桌同向组合同向放置')
+assert.equal(lPairSame.plan.additions[0].mirrorX, undefined)
+const lPairRow = grow([lPairModule], 'L-PAIR-MOD:row-right', 2)
+assert.equal(lPairRow.plan.additions.length, 2)
+assert.ok(lPairRow.plan.additions.every(item => item.furnitureTemplateId === 'desk-l-pair-desk-only'
+  && item.w === 1400 && item.h === 2800 && item.manualUnitKind === 'single'))
+assert.deepEqual(lPairRow.plan.additions.map(item => item.x), [5400, 6800], '镜像续桌沿固定方向依次外推，不叠回源桌')
+assert.ok(lPairRow.items.every((item, index) => lPairRow.items.slice(index + 1).every(other => !furnitureIntersects(item, other))),
+  '职员L型对桌批量左右扩展互不重叠')
+assert.equal(lPairRow.items.find(item => item.id === 'L-PAIR-MOD').manualDeskRole, 'main')
+assert.ok(lPairRow.items.filter(item => item.id !== 'L-PAIR-MOD').every(item => item.manualDeskRole === 'continuation'))
+const lPairRowFocus = grow([lPairModule], 'L-PAIR-MOD:row-right', 1).plan.additions[0]
+const lPairRowSelected = [{ ...lPairModule, productId: 'P' }, lPairRowFocus]
+assert.ok(manualFurnitureGrowthHandles(lPairRowSelected).every(entry => entry.sourceId !== lPairModule.id), '已选品的职员L型对桌不提供扩展源')
 
 const frontPair = grow([desk('F')], 'F:pair-front')
-assert.equal(frontPair.plan.additions[0].y, 4600, '下方向对桌与原桌 0mm 贴合')
-assert.equal(frontPair.plan.additions[0].rotation, 180)
-assert.equal(frontPair.plan.additions[0].mirrorX, true)
+const mergedFront = frontPair.plan.updates.find(item => item.id === 'F')
+assert.equal(mergedFront.y, 4000, '向下合并后保持原上边')
+assert.equal(mergedFront.h, 1200)
+assert.equal(mergedFront.furnitureTemplateId, 'desk-pair-desk-only')
+assert.equal(frontPair.plan.additions.length, 0)
 const angledSource = { ...desk('ANGLED'), rotation: 37, mirrorX: true, mirrorY: true }
 const angledPair = grow([angledSource], 'ANGLED:pair-front')
-const angledChild = angledPair.plan.additions[0]
-assertPointNear(panelPoint(angledChild), reflectedPoint(panelPoint(angledSource),
-  worldPoint(angledSource, 0, angledSource.h), worldPoint(angledSource, angledSource.w, angledSource.h)),
-'已有旋转和镜像的直线桌仍严格关于实际拼缝对称')
+const angledMerged = angledPair.plan.updates.find(item => item.id === 'ANGLED')
+assert.equal(angledMerged.rotation, 37, '旋转后的直线桌合并保留朝向')
+assert.equal(angledMerged.w, 1200)
+assert.equal(angledMerged.h, 1200)
+assert.equal(angledMerged.furnitureTemplateId, 'desk-pair-desk-only')
 assert.deepEqual(manualFurnitureGrowthHandles(frontPair.items).map(entry => entry.key).sort(), ['F:row-left', 'F:row-right'])
 
 let matrixFromSingles = grow([desk('MATRIX-1')], 'MATRIX-1:row-right', 2).items
@@ -181,27 +248,26 @@ const matrixLowerIds = matrixFromSingles.map(item => item.id)
 for (const sourceId of matrixLowerIds) {
   matrixFromSingles = grow(matrixFromSingles, `${sourceId}:pair-back`).items
 }
-const matrixUpper = matrixFromSingles.filter(item => item.y < 4000)
-const matrixLower = matrixFromSingles.filter(item => item.y >= 4000)
-assert.equal(matrixUpper.length, 3)
-assert.equal(matrixUpper.filter(item => item.manualDeskRole === 'main').length, 1,
-  '逐张向上形成对桌矩阵时，上排左右贴边后也只能保留一个主桌')
-assert.equal(matrixUpper.filter(item => item.manualDeskRole === 'continuation').length, 2)
-assert.equal(matrixLower.filter(item => item.manualDeskRole === 'main').length, 1)
-assert.equal(matrixLower.filter(item => item.manualDeskRole === 'continuation').length, 2)
+assert.equal(matrixFromSingles.length, 3, '三张同排直线桌逐张上加号后各自合并为对桌')
+assert.ok(matrixFromSingles.every(item => item.furnitureTemplateId === 'desk-pair-desk-only' && item.w === 1200 && item.h === 1200 && item.y === 3400))
+assert.equal(matrixFromSingles.filter(item => item.manualDeskRole === 'main').length, 1,
+  '逐张向上合并成对桌后，同排侧接仍只保留一个主桌')
+assert.equal(matrixFromSingles.filter(item => item.manualDeskRole === 'continuation').length, 2)
 
 const rowAndPair = grow([desk('R')], 'R:row-right', 2)
 const lastRowItem = rowAndPair.plan.additions.at(-1)
 const withPair = grow(rowAndPair.items, `${lastRowItem.id}:pair-back`)
 assert.equal(withPair.items.find(item => item.id === 'R').manualDeskRole, 'main')
 assert.equal(withPair.items.find(item => item.id === lastRowItem.id).manualDeskRole, 'continuation')
-assert.equal(withPair.plan.additions[0].manualDeskRole, 'main', '排尾新增的对桌独立保留桌腿，应为主桌')
+assert.equal(withPair.items.find(item => item.id === lastRowItem.id).furnitureTemplateId, 'desk-pair-desk-only', '排尾直线桌合并为对桌')
 assert.ok(manualFurnitureGrowthHandles(withPair.items).some(entry => entry.key === 'R:row-left'), '图五首件仍可从左端扩展')
 assert.ok(manualFurnitureGrowthHandles(withPair.items).some(entry => entry.key === 'R:pair-back'), '图五首件仍可向上扩展')
 const reassigned = withManualFurnitureMain(withPair.items, lastRowItem.id)
 assert.equal(reassigned.find(item => item.id === lastRowItem.id).manualDeskRole, 'main')
 assert.equal(reassigned.find(item => item.id === 'R').manualDeskRole, 'continuation', '更换主桌只影响同一侧接链')
-assert.equal(reassigned.find(item => item.id === withPair.plan.additions[0].id).manualDeskRole, 'main', '对桌独立主桌不受改标影响')
+const mergedRowPieces = reassigned.filter(item => item.furnitureTemplateId === 'desk-pair-desk-only')
+assert.equal(mergedRowPieces.length, 1)
+assert.equal(mergedRowPieces[0].manualDeskRole, 'main')
 
 const rotatedGroup = rotateManualFurnitureItems(withPair.items, 90)
 const beforeFirst = withPair.items[0], beforeSecond = withPair.items[1]
@@ -224,41 +290,148 @@ assert.equal(attachedPlacement[1].manualDeskRole, 'continuation', '连续放置�
 assert.equal(attachedPlacement[1].manualParentAnchorId, 'row-right')
 const manualPairPlacement = attachManualFurniturePlacement([desk('PAIR-MANUAL-1')],
   { ...desk('PAIR-MANUAL-2'), y: 4600 }, ids)
-assert.equal(new Set(manualPairPlacement.map(item => item.manualGroupId)).size, 1, '目录上下贴边放置自动识别为同组对桌')
-assert.ok(manualPairPlacement.every(item => item.manualGroupId && item.manualUnitId))
-assert.equal(new Set(manualPairPlacement.map(item => item.manualUnitId)).size, 1)
-assert.ok(manualPairPlacement.every(item => item.manualUnitKind === 'pair'))
-assert.deepEqual(manualPairPlacement.map(item => item.manualPartIndex), [0, 1])
-assert.equal(manualPairPlacement[1].manualParentAnchorId, 'pair-front')
-assert.ok(manualPairPlacement.every(item => item.manualDeskRole === 'main'), '手动对桌仍各自保留主桌')
-assert.ok(!manualFurnitureGrowthHandles(manualPairPlacement).some(entry => entry.kind === 'pair-back' || entry.kind === 'pair-front'),
-  '已识别对桌后不再重复添加同方向对桌')
-assert.ok(manualFurnitureGrowthHandles(manualPairPlacement).some(entry => entry.kind === 'row-right'), '手动对桌仍可从左右扩展完整单元')
+assert.equal(manualPairPlacement.length, 1, '目录上下贴边放置直接合并为一张对桌模块')
+assert.equal(manualPairPlacement[0].id, 'PAIR-MANUAL-1')
+assert.equal(manualPairPlacement[0].furnitureTemplateId, 'desk-pair-desk-only')
+assert.equal(manualPairPlacement[0].label, '职员直线对桌')
+assert.equal(manualPairPlacement[0].w, 1200)
+assert.equal(manualPairPlacement[0].h, 1200)
+assert.equal(manualPairPlacement[0].y, 4000, '向下合并后保持原桌上边')
+assert.equal(manualPairPlacement[0].manualGroupId, undefined, '合并后的独立对桌不带组角标')
+assert.ok(manualFurnitureGrowthHandles(manualPairPlacement).some(entry => entry.kind === 'row-right'), '合并后的对桌可从左右扩展')
+const selectedSourcePlacement = attachManualFurniturePlacement([{ ...desk('SELECTED-SRC'), productId: 'P' }],
+  { ...desk('SELECTED-NEW'), y: 4600 }, ids)
+assert.equal(selectedSourcePlacement.length, 2, '已选品直线桌贴边不合并，避免改变已绑定商品')
+assert.ok(selectedSourcePlacement.every(item => item.manualUnitKind === 'pair'))
 const separatePlacement = attachManualFurniturePlacement([desk('SEPARATE-1')], { ...desk('SEPARATE-2'), x: 6000 }, ids)
 assert.ok(separatePlacement.every(item => !item.manualGroupId), '未贴边的目录放置保持独立')
-const dualBase = grow([desk('DUAL-A')], 'DUAL-A:pair-front').items
-const dualBottomMain = dualBase.find(item => item.id !== 'DUAL-A')
-const dualTop = attachManualFurniturePlacement(dualBase, { ...desk('DUAL-TOP'), x: 5200, y: 4000 }, ids)
-const dualBoth = attachManualFurniturePlacement(dualTop, { ...desk('DUAL-BOTTOM'), x: 5200, y: 4600 }, ids)
-assert.equal(dualBoth.find(item => item.id === dualBottomMain.id).manualDeskRole, 'main')
+const legacyPairItems = [
+  { ...desk('DUAL-A'), y: 3400, manualGroupId: 'mg-legacy', manualUnitId: 'mu-legacy', manualUnitIndex: 0, manualUnitKind: 'pair', manualPartIndex: 0, manualDeskRole: 'main' },
+  { ...desk('DUAL-BASE-BOTTOM'), y: 4000, manualGroupId: 'mg-legacy', manualUnitId: 'mu-legacy', manualUnitIndex: 0, manualUnitKind: 'pair', manualPartIndex: 1, manualParentId: 'DUAL-A', manualParentAnchorId: 'pair-front', manualDeskRole: 'main' },
+]
+const dualTop = attachManualFurniturePlacement(legacyPairItems, { ...desk('DUAL-TOP'), x: 5200, y: 3400 }, ids)
+const dualBoth = attachManualFurniturePlacement(dualTop, { ...desk('DUAL-BOTTOM'), x: 5200, y: 4000 }, ids)
+assert.equal(dualBoth.find(item => item.id === 'DUAL-BASE-BOTTOM').manualDeskRole, 'main')
 assert.equal(dualBoth.find(item => item.id === 'DUAL-BOTTOM').manualDeskRole, 'continuation',
   '同时贴到上桌和左桌时仍选择有效左右侧接，1-5 应为 1-4 的续桌')
-assert.equal(dualBoth.find(item => item.id === 'DUAL-BOTTOM').manualParentId, dualBottomMain.id)
+assert.equal(dualBoth.find(item => item.id === 'DUAL-BOTTOM').manualParentId, 'DUAL-BASE-BOTTOM')
 
 const lDesk = { ...desk('L', 'desk-l-desk-only'), w: 1400, h: 1400, wingWidthMm: 550 }
+const rotatedHandleItems = [{ ...desk('ROTATED-HANDLES'), rotation: 90 }]
+const rotatedHandles = manualFurnitureGrowthHandles(rotatedHandleItems)
+const rotatedPoint = key => rotatedHandles.find(entry => entry.key === key)
+assert.deepEqual([rotatedPoint('ROTATED-HANDLES:row-left').x, rotatedPoint('ROTATED-HANDLES:row-left').y], [4600, 3700], '旋转后左侧加号跟随实际添加入口定位')
+assert.deepEqual([rotatedPoint('ROTATED-HANDLES:row-right').x, rotatedPoint('ROTATED-HANDLES:row-right').y], [4600, 4900], '旋转后右侧加号跟随实际添加入口定位')
+assert.deepEqual([rotatedPoint('ROTATED-HANDLES:pair-back').x, rotatedPoint('ROTATED-HANDLES:pair-back').y], [4900, 4300], '旋转后上侧加号跟随实际添加入口定位')
+assert.deepEqual([rotatedPoint('ROTATED-HANDLES:pair-front').x, rotatedPoint('ROTATED-HANDLES:pair-front').y], [4300, 4300], '旋转后下侧加号跟随实际添加入口定位')
 const lPair = grow([lDesk], 'L:pair-back')
-assert.equal(lPair.plan.additions[0].w, 1400)
-assert.equal(lPair.plan.additions[0].mirrorX, true)
-const lPairContinuationHandles = manualFurnitureGrowthHandles(lPair.items).filter(entry => entry.kind === 'pair-back' || entry.kind === 'pair-front')
-assert.ok(lPairContinuationHandles.some(entry => entry.sourceId === 'L'), 'L 成为对桌后仍保留原桌另一側扩展')
-assert.ok(lPairContinuationHandles.some(entry => entry.sourceId === lPair.plan.additions[0].id), 'L 对桌第二件也保留继续扩展入口')
-for (const member of lPair.items) {
-  const rowKinds = manualFurnitureGrowthHandles(lPair.items).filter(entry => entry.sourceId === member.id
-    && (entry.kind === 'row-left' || entry.kind === 'row-right')).map(entry => entry.kind).sort()
-  assert.deepEqual(rowKinds, ['row-left', 'row-right'], `L 对桌每件都覆盖左右逐件复制入口：${member.id}`)
-}
-const lThird = grow(lPair.items, 'L:pair-front')
-assert.equal(lThird.items.length, 3, 'L 对桌后可继续在实际开放方向添加')
+assert.equal(lPair.plan.additions.length, 0, 'L桌上下镜像拼合直接合并为一张职员L型对桌')
+assert.equal(lPair.items.length, 1, '合并后不再保留两张独立 L 桌')
+const mergedLPair = lPair.items[0]
+assert.equal(mergedLPair.id, 'L')
+assert.equal(mergedLPair.furnitureTemplateId, 'desk-l-pair-desk-only')
+assert.equal(mergedLPair.label, '职员L型对桌')
+assert.equal(mergedLPair.w, 1400)
+assert.equal(mergedLPair.h, 2800)
+assert.equal(mergedLPair.x, 4000)
+assert.equal(mergedLPair.y, 2600, '向上合并保持原下桌上边位置')
+assert.equal(mergedLPair.rotation, 0)
+assert.equal(mergedLPair.mirrorX, true)
+assert.equal(mergedLPair.manualGroupId, undefined, '独立L桌合并后为独立对桌模块')
+assert.equal(mergedLPair.manualUnitId, undefined)
+const mergedLPairHandles = manualFurnitureGrowthHandles(lPair.items)
+assert.deepEqual(mergedLPairHandles.map(entry => entry.kind).sort(),
+  ['pair-back', 'pair-front', 'row-left', 'row-right'], '合并后的职员L型对桌沿用L桌四向扩展')
+const lFront = grow([lDesk], 'L:pair-front')
+assert.equal(lFront.plan.additions.length, 1, '向下默认镜像是外侧横条轮廓，不强行改成中间横臂对桌')
+assert.equal(lFront.items.length, 2)
+const lDeskTop = { ...lDesk, id: 'L-TOP', y: 2600, rotation: 180, mirrorX: true }
+const placedLPair = attachManualFurniturePlacement([lDesk], lDeskTop, ids)
+assert.equal(placedLPair.length, 1, '上下贴边的两张L桌直接合并为职员L型对桌')
+assert.equal(placedLPair[0].id, 'L')
+assert.equal(placedLPair[0].furnitureTemplateId, 'desk-l-pair-desk-only')
+assert.equal(placedLPair[0].y, 2600)
+const sameStacked = attachManualFurniturePlacement([lDesk], { ...lDesk, id: 'L-SAME-STACK', y: 2600 }, ids)
+assert.equal(sameStacked.length, 2, '同向叠放 L 桌轮廓不是职员L型对桌，不合并改变占地')
+const movedBack = reconcileManualFurnitureMove(
+  [lDesk, { ...lDeskTop, id: 'L-MOVED', y: 900 }],
+  [{ ...lDeskTop, id: 'L-MOVED', y: 2600 }],
+  ids,
+)
+assert.deepEqual(movedBack.removedIds, ['L-MOVED'], '移动 L 桌贴回另一张 L 桌后合并为对桌')
+assert.equal(movedBack.updates.get('L')?.furnitureTemplateId, 'desk-l-pair-desk-only')
+assert.equal(movedBack.updates.get('L')?.w, 1400)
+assert.equal(movedBack.updates.get('L')?.h, 2800)
+const lRowMirror = grow([lDesk], 'L:row-right', 1, 'mirror')
+assert.equal(lRowMirror.plan.additions.length, 0, 'L桌左右镜像拼合直接合并为一张职员L型对桌')
+assert.equal(lRowMirror.items.length, 1)
+assert.equal(lRowMirror.items[0].furnitureTemplateId, 'desk-l-pair-desk-only')
+assert.equal(lRowMirror.items[0].label, '职员L型对桌')
+assert.equal(lRowMirror.items[0].w, 2800)
+assert.equal(lRowMirror.items[0].h, 1400)
+assert.equal(lRowMirror.items[0].x, 4000)
+assert.equal(lRowMirror.items[0].y, 4000)
+assert.equal(lRowMirror.items[0].mirrorX, undefined)
+assert.equal(lRowMirror.items[0].manualGroupId, undefined)
+assert.deepEqual(manualFurnitureGrowthHandles(lRowMirror.items).map(entry => entry.kind).sort(),
+  ['pair-back', 'pair-front', 'row-left', 'row-right'])
+const lRowMirrorBatch = grow([lDesk], 'L:row-right', 3, 'mirror')
+assert.equal(lRowMirrorBatch.items.length, 2, 'L 桌镜像批量填 3 后相邻成对桌合并为两张对桌模块')
+assert.ok(lRowMirrorBatch.items.every(item => item.furnitureTemplateId === 'desk-l-pair-desk-only'))
+assert.ok(lRowMirrorBatch.items.every(item => item.w === 2800 && item.h === 1400))
+assert.deepEqual(lRowMirrorBatch.items.map(item => [item.x, item.y]), [[4000, 4000], [6800, 4000]], '两对模块依次衔接且不重叠')
+assert.equal(lRowMirrorBatch.items[0].id, 'L', '首对沿用源桌 ID')
+assert.equal(lRowMirrorBatch.plan.additions.length, 1)
+assert.equal(new Set(lRowMirrorBatch.items.map(item => item.manualGroupId)).size, 1, '批量形成的多对模块保持同一行组')
+assert.equal(lRowMirrorBatch.items.filter(item => item.manualDeskRole === 'main').length, 1)
+assert.equal(lRowMirrorBatch.items.filter(item => item.manualDeskRole === 'continuation').length, 1)
+assert.equal(lRowMirrorBatch.items[1].manualParentId, lRowMirrorBatch.items[0].id)
+assert.ok(!furnitureIntersects(lRowMirrorBatch.items[0], lRowMirrorBatch.items[1]), '成对模块之间不重叠')
+assert.ok(manualFurnitureGrowthHandles(lRowMirrorBatch.items).some(entry => entry.kind === 'row-right'), '批量合并后仍可继续行扩展')
+const lRowMirrorBatch2 = grow([lDesk], 'L:row-right', 2, 'mirror')
+assert.equal(lRowMirrorBatch2.items.length, 2, 'L 镜像批量填 2 合并首对并保留末尾单桌')
+assert.equal(lRowMirrorBatch2.items[0].furnitureTemplateId, 'desk-l-pair-desk-only')
+assert.equal(lRowMirrorBatch2.items[1].furnitureTemplateId, 'desk-l-desk-only')
+assert.equal(lRowMirrorBatch2.items[1].x, 6800, '剩余单桌接在对桌模块右侧')
+const lRowMirrorBatch4 = grow([lDesk], 'L:row-right', 4, 'mirror')
+assert.equal(lRowMirrorBatch4.items.length, 3, 'L 镜像批量填 4 合并前两对并保留末尾单桌')
+assert.deepEqual(lRowMirrorBatch4.items.map(item => item.furnitureTemplateId),
+  ['desk-l-pair-desk-only', 'desk-l-pair-desk-only', 'desk-l-desk-only'])
+const rotatedBatchPair = rotateManualFurnitureItems(lRowMirrorBatch.items, 90)
+assert.ok(rotatedBatchPair.every(item => item.furnitureTemplateId === 'desk-l-pair-desk-only'), '批量合并的对桌可整组旋转')
+const mirroredBatchPair = mirrorManualFurnitureItems(lRowMirrorBatch.items, 'x')
+assert.ok(mirroredBatchPair.every(item => item.furnitureTemplateId === 'desk-l-pair-desk-only' && item.mirrorX === true), '批量合并的对桌可整组镜像')
+const copiedBatchPair = rekeyManualFurnitureCopies(prepareManualFurnitureCopies(lRowMirrorBatch.items, lRowMirrorBatch.items), ids)
+assert.equal(copiedBatchPair.length, 2, '批量合并的对桌行可整组复制')
+assert.equal(new Set(copiedBatchPair.map(item => item.manualGroupId)).size, 1)
+assert.ok(copiedBatchPair.every(item => item.furnitureTemplateId === 'desk-l-pair-desk-only' && item.w === 2800 && item.h === 1400))
+const lRowSame = grow([lDesk], 'L:row-right', 1, 'same')
+assert.equal(lRowSame.plan.additions.length, 1, 'L桌同向并排仍是主续桌，不合并')
+assert.equal(lRowSame.items.length, 2)
+const placedRowLPair = attachManualFurniturePlacement([lDesk],
+  { ...lDesk, id: 'L-MIRROR-R', x: lDesk.x + lDesk.w, mirrorX: true }, ids)
+assert.equal(placedRowLPair.length, 1, '左右镜像贴边的两张L桌直接合并为横向职员L型对桌')
+assert.equal(placedRowLPair[0].id, 'L')
+assert.equal(placedRowLPair[0].furnitureTemplateId, 'desk-l-pair-desk-only')
+assert.equal(placedRowLPair[0].w, 2800)
+assert.equal(placedRowLPair[0].h, 1400)
+const movedRowBack = reconcileManualFurnitureMove(
+  [lDesk, { ...lDesk, id: 'L-MIRROR-R', x: 9000, mirrorX: true }],
+  [{ ...lDesk, id: 'L-MIRROR-R', x: lDesk.x + lDesk.w, mirrorX: true }],
+  ids,
+)
+assert.deepEqual(movedRowBack.removedIds, ['L-MIRROR-R'], '移动镜像 L 桌横向贴回后合并为对桌')
+assert.equal(movedRowBack.updates.get('L')?.furnitureTemplateId, 'desk-l-pair-desk-only')
+assert.equal(movedRowBack.updates.get('L')?.w, 2800)
+assert.equal(movedRowBack.updates.get('L')?.h, 1400)
+const legacyLPairItems = [
+  { ...lDesk, id: 'L', manualGroupId: 'mg-l', manualUnitId: 'mu-l', manualUnitIndex: 0, manualUnitKind: 'pair', manualPartIndex: 0, manualDeskRole: 'main' },
+  { ...lDesk, id: 'L-LEGACY-TOP', y: 2600, rotation: 180, mirrorX: true,
+    manualGroupId: 'mg-l', manualUnitId: 'mu-l', manualUnitIndex: 0, manualUnitKind: 'pair', manualPartIndex: 1,
+    manualParentId: 'L', manualParentAnchorId: 'pair-back', manualDeskRole: 'main' },
+]
+const lThird = grow(legacyLPairItems, 'L:pair-front')
+assert.equal(lThird.items.length, 3, '旧版 L 两桌对桌单元仍可继续添加')
 assert.equal(lThird.plan.additions[0].manualUnitKind, 'single', '后续 L 新桌建立独立单元')
 assert.equal(Math.max(...[...new Set(lThird.items.map(item => item.manualUnitId))].map(unitId => lThird.items.filter(item => item.manualUnitId === unitId).length)), 2,
   'L 后续扩展不会形成三件伪装成对桌的单元')
@@ -266,18 +439,23 @@ const lPairDirectionBatch = grow([lDesk], 'L:pair-front', 2)
 assert.equal(lPairDirectionBatch.plan.additions.length, 2, 'L 对桌方向也允许填写数量')
 assert.equal(lPairDirectionBatch.plan.additions[0].manualUnitKind, 'pair')
 assert.equal(lPairDirectionBatch.plan.additions[1].manualUnitKind, 'single', '批量后续件独立建单元')
-const lExistingPairBatch = grow(lPair.items, 'L:pair-front', 2)
-assert.equal(lExistingPairBatch.plan.additions.length, 2, '已成 L 对桌后每个方向仍可批量添加')
+const lExistingPairBatch = grow(legacyLPairItems, 'L:pair-front', 2)
+assert.equal(lExistingPairBatch.plan.additions.length, 2, '旧版 L 对桌后每个方向仍可批量添加')
 assert.ok(lExistingPairBatch.plan.additions.every(item => item.manualUnitKind === 'single'))
-const lRow = grow(lPair.items, 'L:row-left', 2)
+const lRow = grow(legacyLPairItems, 'L:row-left', 2)
 assert.equal(lRow.plan.additions.length, 4)
 assert.deepEqual(lRow.plan.additions.map(item => !!item.mirrorX), [true, false, false, true], 'L 桌左右扩展按拼接边逐次镜像')
 const lSamePair = grow([lDesk], 'L:pair-back', 1, 'same')
+assert.equal(lSamePair.plan.additions.length, 1, 'L 同向上下组合保持两张 L 桌')
+assert.equal(lSamePair.plan.additions[0].furnitureTemplateId, 'desk-l-desk-only')
 assert.equal(lSamePair.plan.additions[0].rotation, lDesk.rotation, 'L 同向对桌保持原旋转角')
 assert.equal(lSamePair.plan.additions[0].mirrorX, lDesk.mirrorX, 'L 同向对桌不再强制镜像')
 for (const rotation of [0, 90, 180, 270]) for (const mirrorX of [false, true]) {
   const id = `L-OPEN-${rotation}-${mirrorX}`
   const source = { ...lDesk, id, rotation, mirrorX }
+  const merged = grow([source], `${id}:pair-back`, 1, 'mirror')
+  assert.equal(merged.plan.additions.length, 0, `旋转镜像 L 桌上下镜像仍合并：rotation=${rotation}, mirrorX=${mirrorX}`)
+  assert.equal(merged.items[0].furnitureTemplateId, 'desk-l-pair-desk-only')
   for (const combination of ['mirror', 'same']) {
     const paired = grow([source], `${id}:pair-back`, 1, combination).items
     const rowHandles = manualFurnitureGrowthHandles(paired).filter(entry => entry.sourceId === id
@@ -286,13 +464,28 @@ for (const rotation of [0, 90, 180, 270]) for (const mirrorX of [false, true]) {
       `L 对桌后仍保留左右扩展：rotation=${rotation}, mirrorX=${mirrorX}, combination=${combination}`)
   }
 }
+const lRowMerge = grow([lDesk], 'L:row-right', 1, 'same')
+const lRowSource = lRowMerge.items.find(item => item.id === 'L')
+const lRowChildAbove = grow(lRowMerge.items, `${lRowSource.id}:pair-back`)
+const lRowMerged = lRowChildAbove.items.find(item => item.id === lRowSource.id)
+assert.equal(lRowChildAbove.items.filter(item => item.furnitureTemplateId === 'desk-l-pair-desk-only').length, 1,
+  '同排中的 L 桌向上合并为对桌模块')
+assert.equal(lRowMerged.manualGroupId, lRowMerge.items[0].manualGroupId, '行内合并保留原组')
+assert.equal(lRowMerged.w, 1400)
+assert.equal(lRowMerged.h, 2800)
 const lSameRow = grow([lDesk], 'L:row-right', 2, 'same')
 assert.deepEqual(lSameRow.plan.additions.map(item => item.rotation), [0, 0])
 assert.deepEqual(lSameRow.plan.additions.map(item => !!item.mirrorX), [false, false], 'L 同向批量扩展全部保持原朝向')
 assert.equal(lSameRow.items.filter(item => item.manualDeskRole === 'main').length, 1, '同向侧接仍只保留一个主桌')
 assert.equal(lSameRow.items.filter(item => item.manualDeskRole === 'continuation').length, 2)
 const lMixed = grow(lSameRow.items, `${lSameRow.plan.additions.at(-1).id}:row-right`, 1, 'mirror')
-assert.equal(lMixed.plan.additions[0].mirrorX, true, '同向组合之后仍可逐次选择镜像组合')
+assert.equal(lMixed.plan.additions.length, 0, '同向行末尾切回镜像组合时直接合并为横向对桌')
+const mixedPair = lMixed.items.find(item => item.id === lSameRow.plan.additions.at(-1).id)
+assert.equal(mixedPair?.furnitureTemplateId, 'desk-l-pair-desk-only')
+assert.equal(mixedPair?.w, 2800)
+assert.equal(mixedPair?.h, 1400)
+assert.equal(mixedPair?.manualGroupId, lSameRow.items[0].manualGroupId, '同向行合并保留原组')
+assert.equal(lMixed.items.length, lSameRow.items.length, '合并用新对桌替换末尾 L 桌')
 const straightSameRequest = grow([desk('STRAIGHT-SAME')], 'STRAIGHT-SAME:row-right', 1, 'same')
 assert.equal(straightSameRequest.plan.additions[0].mirrorX, undefined, '组合方式参数不改变直线桌规则')
 
@@ -314,45 +507,47 @@ assert.ok(!firstYTypeHandles.some(entry => entry.armIndex === 1), '用于接续�
 assert.ok(firstYTypeHandles.some(entry => entry.armIndex === 2), '新 Y 未使用的臂继续开放')
 assert.equal(yTypeResult.items.filter(item => item.manualDeskRole === 'main').length, 1, '连续 Y 组仍只保留一个主桌')
 let yResult = grow([yDesk], 'Y:y-arm:0')
-assert.equal(yResult.plan.additions.length, 2, 'Y 臂左键新增一整套两张直线对桌')
-assert.ok(yResult.plan.additions.every(item => item.furnitureTemplateId === 'desk-straight-desk-only'))
-assert.ok(yResult.plan.additions.every(item => item.w === 1200 && item.h === 600))
-const [yFirst, ySecond] = yResult.plan.additions
-const yDx = ySecond.x - yFirst.x, yDy = ySecond.y - yFirst.y, yRadians = yFirst.manualFlowAngle * Math.PI / 180
-assert.ok(Math.abs(yDx * Math.cos(yRadians) + yDy * Math.sin(yRadians)) < 0.01, 'Y 两张续桌沿径向中心相同，不是前后首尾排列')
-assert.ok(Math.abs(-yDx * Math.sin(yRadians) + yDy * Math.cos(yRadians) - 600) < 0.01, 'Y 两张横桌沿端口上下叠放并形成径向对桌缝')
+assert.equal(yResult.plan.additions.length, 1, 'Y 臂左键新增一张对桌模块')
+assert.ok(yResult.plan.additions.every(item => item.furnitureTemplateId === 'desk-pair-desk-only'))
+assert.ok(yResult.plan.additions.every(item => item.w === 1200 && item.h === 1200), 'Y 续桌使用 1200×1200 对桌尺寸')
+const [yFirst] = yResult.plan.additions
+assert.equal(yFirst.label, '职员直线对桌')
 assert.equal(yFirst.rotation, (yFirst.manualFlowAngle + 360) % 360)
-assert.equal(ySecond.rotation, (yFirst.manualFlowAngle + 180 + 360) % 360)
-assert.equal(!!yFirst.mirrorX, false)
-assert.equal(ySecond.mirrorX, true, 'Y 同组第二件沿径向拼缝镜像，不再只旋转 180°')
-assertYPairReflection(yFirst, ySecond, 'Y 对桌柜脚关于径向拼缝对称')
-assert.equal(new Set(yResult.plan.additions.map(item => item.manualUnitId)).size, 1)
-assert.ok(yResult.plan.additions.every(item => item.manualUnitKind === 'pair'))
-assert.ok(yResult.plan.additions.every(item => furnitureIntersects(item, yDesk) === false), 'Y 第 1 臂对桌不得压占 Y 桌')
-assert.equal(furnitureIntersects(yResult.plan.additions[0], yResult.plan.additions[1]), false, 'Y 对桌之间允许 0mm 接触但不重叠')
+assert.equal(yFirst.manualFlowStepMm, 1200)
+assert.equal(yFirst.manualChainOrder, 1)
+assert.equal(yFirst.manualParentId, 'Y')
+assert.equal(yFirst.manualParentAnchorId, 'y-arm-0')
+assert.ok(furnitureIntersects(yFirst, yDesk) === false, 'Y 第 1 臂对桌不得压占 Y 桌')
 assert.equal(yResult.items.find(item => item.id === 'Y').manualDeskRole, 'main')
-assert.ok(yResult.plan.additions.every(item => item.manualDeskRole === 'continuation'), 'Y 臂及后续连接省桌腿，沿链路标为续桌')
+assert.equal(yFirst.manualDeskRole, 'continuation', 'Y 臂续桌沿链路标为续桌')
+assert.equal(yFirst.manualUnitKind, 'single')
+assert.ok(manualFurnitureGrowthHandles(yResult.items).some(entry => entry.key === `${yFirst.id}:y-chain`))
 assert.equal(manualFurnitureGrowthHandles(yResult.items).filter(entry => entry.kind === 'y-arm').length, 2)
 for (const armIndex of [1, 2]) {
   const next = grow(yResult.items, `Y:y-arm:${armIndex}`)
-  assert.equal(next.plan.additions.length, 2)
+  assert.equal(next.plan.additions.length, 1)
   for (const added of next.plan.additions) {
+    assert.equal(added.furnitureTemplateId, 'desk-pair-desk-only')
     assert.equal(furnitureIntersects(added, yDesk), false, `Y 第 ${armIndex + 1} 臂对桌不得压占 Y 桌`)
   }
   yResult = next
 }
-assert.equal(yResult.items.length, 7, '三个 Y 臂各独立添加两张对桌')
+assert.equal(yResult.items.length, 4, '三个 Y 臂各独立添加一张对桌模块')
 const firstChain = yResult.items.find(item => item.manualParentAnchorId === 'y-arm-0')
-const chainTerminal = yResult.items.find(item => item.manualParentId === firstChain.id)
+const chainTerminal = firstChain
 const chainKey = `${chainTerminal.id}:y-chain`
-assert.ok(manualFurnitureGrowthHandles(yResult.items).some(entry => entry.key === chainKey))
 const yExtended = grow(yResult.items, chainKey, 3)
-assert.equal(yExtended.plan.additions.length, 6, 'Y 对桌末端填 3 新增六张')
-assert.deepEqual(yExtended.plan.additions.map(item => item.manualChainOrder), [3, 4, 5, 6, 7, 8])
-for (const order of [3, 5, 7]) {
-  const first = yExtended.plan.additions.find(item => item.manualChainOrder === order)
-  const second = yExtended.plan.additions.find(item => item.manualChainOrder === order + 1)
-  assertYPairReflection(first, second, `Y 后续第 ${(order + 1) / 2} 组仍关于径向拼缝对称`)
+assert.equal(yExtended.plan.additions.length, 3, 'Y 对桌末端填 3 新增三张对桌模块')
+assert.deepEqual(yExtended.plan.additions.map(item => item.manualChainOrder), [2, 3, 4])
+assert.ok(yExtended.plan.additions.every(item => item.furnitureTemplateId === 'desk-pair-desk-only' && item.w === 1200 && item.h === 1200))
+assert.equal(yExtended.plan.additions[0].manualParentId, chainTerminal.id)
+assert.equal(yExtended.plan.additions[1].manualParentId, yExtended.plan.additions[0].id)
+const radialAngle = chainTerminal.manualFlowAngle * Math.PI / 180
+for (const [previous, current] of [[chainTerminal, yExtended.plan.additions[0]], [yExtended.plan.additions[0], yExtended.plan.additions[1]], [yExtended.plan.additions[1], yExtended.plan.additions[2]]]) {
+  const dx = (current.x + current.w / 2) - (previous.x + previous.w / 2)
+  const dy = (current.y + current.h / 2) - (previous.y + previous.h / 2)
+  assert.ok(Math.abs(dx * Math.cos(radialAngle) + dy * Math.sin(radialAngle) - 1200) < 0.01, 'Y 链路对桌沿径向依次贴边')
+  assert.ok(Math.abs(-dx * Math.sin(radialAngle) + dy * Math.cos(radialAngle)) < 0.01, 'Y 链路对桌中心保持在同一条径向线上')
 }
 for (const added of yExtended.plan.additions) {
   const blockers = yExtended.items.filter(item => item.id !== added.id)
@@ -360,9 +555,8 @@ for (const added of yExtended.plan.additions) {
 }
 for (const transformed of [rotateManualFurnitureItems(yResult.items, 37), mirrorManualFurnitureItems(yResult.items, 'x')]) {
   const continued = grow(transformed, chainKey, 1)
-  assert.equal(continued.plan.additions.length, 2)
-  assertYPairReflection(continued.plan.additions[0], continued.plan.additions[1],
-    '整组旋转/镜像后继续扩展的 Y 对桌仍关于实际拼缝对称')
+  assert.equal(continued.plan.additions.length, 1)
+  assert.equal(continued.plan.additions[0].furnitureTemplateId, 'desk-pair-desk-only')
   for (const added of continued.plan.additions) {
     const blockers = continued.items.filter(item => item.id !== added.id)
     assert.equal(blockers.some(item => furnitureIntersects(added, item)), false, '整组旋转/镜像后的 Y 链路仍按实际桌边扩展')
@@ -370,10 +564,44 @@ for (const transformed of [rotateManualFurnitureItems(yResult.items, 37), mirror
 }
 
 const yTwo = grow([{ ...yDesk }], 'Y:y-arm:0', 2)
-assert.equal(yTwo.plan.additions.length, 4, 'Y 对桌状态填 2 新增两组四张')
+assert.equal(yTwo.plan.additions.length, 2, 'Y 对桌状态填 2 新增两张对桌模块')
 const terminal = yTwo.plan.additions.at(-1)
-assert.equal(terminal.manualUnitKind, 'pair')
-assert.equal(grow(yTwo.items, `${terminal.id}:y-chain`, 3).plan.additions.length, 6)
+assert.equal(terminal.manualUnitKind, 'single')
+assert.equal(terminal.manualChainOrder, 2)
+assert.equal(grow(yTwo.items, `${terminal.id}:y-chain`, 3).plan.additions.length, 3)
+
+// 旧版 Y 链路：每对是两张分开的直线桌（chainOrder 1/2 共用 pair 单元），继续加应生成新的单张对桌模块。
+const legacyY = { ...desk('OLD-Y', 'desk-y-desk-only'), x: 1000, y: 1000, w: 2312, h: 2010, manualGroupId: 'mg-old-y', manualDeskRole: 'main' }
+const legacyPairFirst = {
+  ...desk('OLD-Y-1', 'desk-straight-desk-only'), x: 2600, y: 1700, w: 1200, h: 600,
+  manualGroupId: 'mg-old-y', manualUnitId: 'mu-old', manualUnitIndex: 1, manualUnitKind: 'pair', manualPartIndex: 0,
+  manualChainOrder: 1, manualFlowAngle: 0, manualFlowStepMm: 1200,
+  manualParentId: 'OLD-Y', manualParentAnchorId: 'y-arm-0', manualDeskRole: 'continuation',
+}
+const legacyPairSecond = {
+  ...desk('OLD-Y-2', 'desk-straight-desk-only'), x: 2600, y: 2300, w: 1200, h: 600, rotation: 180, mirrorX: true,
+  manualGroupId: 'mg-old-y', manualUnitId: 'mu-old', manualUnitIndex: 1, manualUnitKind: 'pair', manualPartIndex: 1,
+  manualChainOrder: 2, manualFlowAngle: 0, manualFlowStepMm: 1200,
+  manualParentId: 'OLD-Y-1', manualParentAnchorId: 'y-chain', manualDeskRole: 'continuation',
+}
+const legacyYItems = [legacyY, legacyPairFirst, legacyPairSecond]
+const legacyHandle = manualFurnitureGrowthHandles(legacyYItems).find(entry => entry.key === 'OLD-Y-2:y-chain')
+assert.ok(legacyHandle, '旧版 Y 两张直线桌链路保留末端续桌加号')
+assert.equal(legacyHandle.x, 3800, '旧链路末端加号仍在两张桌组成的对桌中心线末端')
+assert.equal(legacyHandle.y, 2300)
+const legacyExtended = grow(legacyYItems, 'OLD-Y-2:y-chain', 1)
+assert.equal(legacyExtended.plan.additions.length, 1, '旧链路继续扩展新增一张对桌模块')
+const legacyNewPair = legacyExtended.plan.additions[0]
+assert.equal(legacyNewPair.furnitureTemplateId, 'desk-pair-desk-only')
+assert.equal(legacyNewPair.w, 1200)
+assert.equal(legacyNewPair.h, 1200)
+assert.equal(legacyNewPair.x + legacyNewPair.w / 2, 4400, '旧链路新对桌中心接在对桌中心线径向 1200mm 处')
+assert.equal(legacyNewPair.y + legacyNewPair.h / 2, 2300)
+assert.equal(legacyNewPair.manualParentId, 'OLD-Y-2')
+assert.equal(legacyNewPair.manualParentAnchorId, 'y-chain')
+assert.equal(legacyNewPair.manualChainOrder, 3)
+assert.equal(legacyExtended.items.find(item => item.id === 'OLD-Y').manualDeskRole, 'main')
+assert.ok(legacyExtended.items.filter(item => item.id !== 'OLD-Y').every(item => item.manualDeskRole === 'continuation'))
 
 const copies = rekeyManualFurnitureCopies(prepareManualFurnitureCopies(yExtended.items, yExtended.items), ids)
 assert.equal(new Set(copies.map(item => item.manualGroupId)).size, 1)
@@ -386,8 +614,8 @@ assert.ok(copiedSource.manualGroupId, '部分复制保留原桌所属组')
 
 const move = (items, selected, dx, dy) => {
   const candidates = items.filter(item => selected.includes(item.id)).map(item => ({ ...item, x: item.x + dx, y: item.y + dy }))
-  const updates = reconcileManualFurnitureMove(items, candidates, ids)
-  return items.map(item => updates.get(item.id) || item)
+  const { updates, removedIds } = reconcileManualFurnitureMove(items, candidates, ids)
+  return items.filter(item => !removedIds.includes(item.id)).map(item => updates.get(item.id) || item)
 }
 const row = grow([desk()], 'A:row-right', 3).items
 const sliding = move(row, [row.at(-1).id], 0, 100)
@@ -398,8 +626,24 @@ assert.equal(split[3].manualParentId, split[2].id, '同移子集保留内部连�
 assert.notEqual(split[0].manualGroupId, split[2].manualGroupId)
 assert.equal(split[2].manualDeskRole, 'main')
 assert.equal(split[3].manualDeskRole, 'continuation')
+const moveItems = [desk('MOVE-SRC'), { ...desk('MOVE-CAND'), y: 8000 }]
+const movedCand = { ...moveItems[1], y: 4600 }
+const movedMerge = reconcileManualFurnitureMove(moveItems, [movedCand], ids)
+assert.deepEqual(movedMerge.removedIds, ['MOVE-CAND'], '拖动直线桌贴到另一张直线桌上下时合并，被移动件不再单独保留')
+assert.equal(movedMerge.updates.get('MOVE-SRC').furnitureTemplateId, 'desk-pair-desk-only')
+assert.equal(movedMerge.updates.get('MOVE-SRC').h, 1200)
+assert.equal(movedMerge.updates.get('MOVE-SRC').y, 4000)
+assert.equal(movedMerge.updates.has('MOVE-CAND'), false)
+const selectedMoveItems = [{ ...desk('MOVE-PROD-SRC'), productId: 'P' }, { ...desk('MOVE-PROD-CAND'), y: 8000 }]
+const selectedMovedCand = { ...selectedMoveItems[1], y: 4600 }
+const selectedMoved = reconcileManualFurnitureMove(selectedMoveItems, [selectedMovedCand], ids)
+assert.deepEqual(selectedMoved.removedIds, [], '已选品直线桌拖动贴边不合并')
+assert.equal(selectedMoved.updates.get('MOVE-PROD-CAND').manualUnitKind, 'pair')
+
 const separatedPair = grow([desk()], 'A:pair-front').items
-assert.ok(move(separatedPair, ['A'], -1800, 0).every(item => !item.manualUnitId && !item.manualGroupId))
+assert.equal(separatedPair.length, 1)
+assert.equal(separatedPair[0].furnitureTemplateId, 'desk-pair-desk-only')
+assert.ok(move(separatedPair, ['A'], -1800, 0).every(item => !item.manualGroupId && !item.manualUnitId))
 
 const linkedY = grow([yDesk], 'Y:y-arm:1', 1, 'mirror', 'y').items
 const [rootY, childY] = linkedY
@@ -413,5 +657,71 @@ assert.ok(manualFurnitureGrowthHandles(separatedY).some(handle => handle.key ===
 const mainId = yExtended.items[0].id
 const withoutMain = normalizeManualFurnitureGroups(yExtended.items.filter(item => item.id !== mainId))
 assert.ok(withoutMain.some(item => item.manualDeskRole === 'main'), '删除主桌后自动顺延')
+
+const fourHidden = { ...desk('FOUR-H', 'desk-four-hidden-desk-only'), w: 2400, h: 1200, label: '四人桌（隐藏柜）' }
+const fourOpen = { ...desk('FOUR-O', 'desk-four-open-desk-only'), w: 2800, h: 1200, label: '四人桌（不隐藏柜）' }
+const pair = { ...desk('PAIR', 'desk-pair-desk-only'), w: 1200, h: 1200, label: '对桌' }
+assert.deepEqual(manualFurnitureGrowthHandles([fourHidden]).map(entry => entry.key), ['FOUR-H:row-left', 'FOUR-H:row-right'], '四人桌只有左右加号')
+assert.deepEqual(manualFurnitureGrowthHandles([pair]).map(entry => entry.key), ['PAIR:row-left', 'PAIR:row-right'], '对桌只有左右加号')
+const fourRight = grow([fourHidden], 'FOUR-H:row-right', 2)
+assert.equal(fourRight.plan.additions.length, 2)
+const [fourPair1, fourPair2] = fourRight.plan.additions
+assert.ok(fourRight.plan.additions.every(item => item.furnitureTemplateId === 'desk-pair-desk-only' && item.w === 1200 && item.h === 1200))
+assert.equal(fourPair1.x, fourHidden.x + fourHidden.w, '四人桌右侧续桌贴边')
+assert.equal(fourPair1.y, fourHidden.y)
+assert.equal(fourPair1.manualParentId, 'FOUR-H')
+assert.equal(fourPair1.manualParentAnchorId, 'row-right')
+assert.equal(fourPair2.x, fourPair1.x + 1200, '连续续桌依次向右')
+assert.equal(fourPair2.manualParentId, fourPair1.id)
+const fourRightItems = fourRight.items
+assert.equal(fourRightItems.find(item => item.id === 'FOUR-H').manualDeskRole, 'main', '左端四人桌为主桌')
+assert.ok(fourRightItems.filter(item => item.id !== 'FOUR-H').every(item => item.manualDeskRole === 'continuation'), '续桌标记为 continuation')
+assert.deepEqual(manualFurnitureGrowthHandles(fourRightItems).map(entry => entry.key).sort(),
+  ['FOUR-H:row-left', `${fourPair2.id}:row-right`].sort(), '只有组两端保留加号')
+const fourLeft = grow([fourHidden], 'FOUR-H:row-left')
+const [leftPair] = fourLeft.plan.additions
+assert.equal(leftPair.x + leftPair.w, fourHidden.x, '四人桌左侧续桌贴边')
+assert.equal(leftPair.manualParentAnchorId, 'row-left')
+assert.deepEqual(manualFurnitureGrowthHandles(fourLeft.items).map(entry => entry.key).sort(),
+  [`${leftPair.id}:row-left`, 'FOUR-H:row-right'].sort(), '左侧续桌后左端续桌可继续加续桌')
+const pairRight = grow([pair], 'PAIR:row-right', 2)
+assert.equal(pairRight.plan.additions.length, 2)
+assert.ok(pairRight.plan.additions.every(item => item.furnitureTemplateId === 'desk-pair-desk-only' && item.w === 1200 && item.h === 1200))
+assert.deepEqual(pairRight.plan.additions.map(item => item.x), [pair.x + 1200, pair.x + 2400], '对桌自己的续桌依次向右')
+assert.equal(pairRight.items.filter(item => item.manualDeskRole === 'main').length, 1)
+assert.equal(pairRight.items.filter(item => item.manualDeskRole === 'continuation').length, 2)
+const fourPairContinued = grow(fourRightItems, `${fourPair2.id}:row-right`)
+assert.equal(fourPairContinued.plan.additions.length, 1)
+assert.equal(fourPairContinued.plan.additions[0].furnitureTemplateId, 'desk-pair-desk-only')
+assert.equal(fourPairContinued.plan.additions[0].x, fourPair2.x + fourPair2.w, '续桌末端继续添加续桌')
+const fullFour = { ...fourOpen, id: 'FOUR-FULL', furnitureTemplateId: 'desk-four-open' }
+assert.equal(grow([fullFour], 'FOUR-FULL:row-right').plan.additions[0].furnitureTemplateId, 'desk-pair', '完整模板四人桌生成完整对桌模板')
+const rotatedFour = { ...fourHidden, id: 'FOUR-ROT', rotation: 90 }
+const rotatedFourGrow = grow([rotatedFour], 'FOUR-ROT:row-right')
+assert.equal(rotatedFourGrow.plan.additions[0].rotation, 90)
+assert.equal(furnitureIntersects(rotatedFourGrow.plan.additions[0], rotatedFour), false, '旋转后右侧续桌沿实际边贴边')
+assert.equal(canSetManualFurnitureMain(fourRightItems, fourPair2.id), true, '对桌续桌可作为端点改选主桌')
+
+const fourOne = grow([fourHidden], 'FOUR-H:row-right', 1).items
+const [fourMain, fourExtension] = fourOne
+const pulledApart = move(fourOne, [fourExtension.id], 0, 5000)
+assert.ok(pulledApart.every(item => !item.manualGroupId && !item.manualDeskRole), '拉开后续桌脱组')
+const pushedBack = move(pulledApart, [fourExtension.id], 0, -5000)
+const backMain = pushedBack.find(item => item.id === fourMain.id)
+const backExtension = pushedBack.find(item => item.id === fourExtension.id)
+assert.ok(backMain.manualGroupId && backMain.manualGroupId === backExtension.manualGroupId, '贴回后重新编入同一组')
+assert.equal(backMain.manualDeskRole, 'main')
+assert.equal(backExtension.manualDeskRole, 'continuation', '贴回后重新识别主桌与续桌')
+assert.equal(backExtension.manualParentId, backMain.id)
+assert.equal(backExtension.manualParentAnchorId, 'row-right')
+const pairOwnAway = grow([{ ...pair, id: 'PAIR-A' }], 'PAIR-A:row-right', 1)
+const pairAwayItems = pairOwnAway.items
+assert.deepEqual(manualFurnitureGrowthHandles(pairAwayItems).map(entry => entry.key).sort(),
+  ['PAIR-A:row-left', `${pairOwnAway.plan.additions[0].id}:row-right`].sort(), '对桌与其续桌两端保留加号')
+const pairSeparated = move(pairAwayItems, [pairOwnAway.plan.additions[0].id], 0, -5000)
+assert.ok(pairSeparated.every(item => !item.manualGroupId), '对桌续桌拉开后脱组')
+const pairRejoined = move(pairSeparated, [pairOwnAway.plan.additions[0].id], 0, 5000)
+assert.equal(pairRejoined.filter(item => item.manualDeskRole === 'main').length, 1, '贴回后重新识别主续')
+assert.equal(pairRejoined.filter(item => item.manualDeskRole === 'continuation').length, 1)
 
 console.log('manual-furniture-growth: all assertions passed')

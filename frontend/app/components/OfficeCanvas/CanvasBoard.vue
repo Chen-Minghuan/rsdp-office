@@ -1181,7 +1181,8 @@ const growthBusy = ref(false)
 let growthOperation = 0
 const growthHandles = computed(() => {
   if (props.readOnly || props.productMatchActive || mode.value !== 'design' || tool.value !== 'select'
-    || placing.value || channelPlacing.value || obstaclePlacing.value || activeReference.value || activePreview.value || drag.value || growthBusy.value) return []
+    || placing.value || channelPlacing.value || obstaclePlacing.value || activeReference.value || activePreview.value || drag.value || growthBusy.value
+    || rotatePreview.value != null || props.sizeRotationPreview != null) return []
   const selected = new Set(selectedFurnitureIds.value)
   if (!selected.size) return []
   const selectedUnits = new Set(selectedFurnitureItems.value.filter(item => !hasSelectedProduct(item)).map(item => item.manualUnitId).filter(Boolean))
@@ -1236,12 +1237,6 @@ function activateGrowthHandle(handle: ManualGrowthHandle, event: MouseEvent) {
   if (source && manualFurnitureHasCombinationOptions(source) || handle.growthTypes?.length) openGrowthEditor(handle, event)
   else void growFromHandle(handle, 1)
 }
-function growthHandleTitle(handle: ManualGrowthHandle) {
-  if (handle.growthTypes?.length) return '左键选择 Y 型桌或直线对桌；右键填写数量与桌型'
-  const source = furniture.value.find(item => item.id === handle.sourceId)
-  if (source && manualFurnitureHasCombinationOptions(source)) return '左键选择镜像/同向组合；右键填写数量与组合方式'
-  return handle.unitKind === 'pair' ? '左键新增 1 组对桌；右键填写组数' : '左键新增 1 张；右键填写数量'
-}
 async function growFromHandle(handle: ManualGrowthHandle, count: number, combination: ManualGrowthCombination = 'mirror', growthType: ManualGrowthType = 'straight') {
   const zoneId = store.designZoneId
   if (!zoneId || growthBusy.value || props.readOnly || !Number.isInteger(count) || count < 1 || count > (handle.maxCount || 50)) return
@@ -1257,8 +1252,9 @@ async function growFromHandle(handle: ManualGrowthHandle, count: number, combina
       || store.designZoneId !== zoneId || JSON.stringify(selectedFurnitureIds.value) !== selection
       || !currentHandle || JSON.stringify([currentHandle.key, currentHandle.sourceId, currentHandle.anchorId, currentHandle.kind, currentHandle.unitKind, currentHandle.armIndex]) !== handleKey) return
     const result = store.growManualFurniture(currentHandle, count, combination, growthType)
-    report(result, result?.startsWith('已新增') ? 'warning' : 'error')
-    if (!result || result.startsWith('已新增')) {
+    const succeeded = !result || result.startsWith('已新增') || result.startsWith('已合并为对桌')
+    report(result, result?.startsWith('已新增') || result?.startsWith('已合并为对桌') ? 'warning' : 'error')
+    if (succeeded) {
       closeGrowthEditor()
       const ids = manualFurnitureGroupIds(furniture.value, currentHandle.sourceId)
       selectedFurnitureIds.value = ids
@@ -1317,6 +1313,7 @@ function rotatePreviewItem(item: FurnitureObject) {
 const rotateProblem = ref('')
 function onRotateAngleInput() {
   rotateProblem.value = ''
+  if (growthEditor.value) cancelManualGrowth()
   if (!rotatePreview.value) rotatePreview.value = { ids: [...selectedFurnitureIds.value], scope: rotateScope.value }
 }
 function discardRotatePreview() {
@@ -3078,9 +3075,11 @@ function onPointerUp(e: PointerEvent) {
         }
       } else {
         const result = store.moveFurnitureGroup(d.ids, store.designZoneId, dx, dy)
-        if (result) {
-          report(result, result.startsWith('已移动') ? 'warning' : 'error')
-        } else if (designZone.value) {
+        const remainingIds = new Set(store.objects.map(object => object.id))
+        selectedFurnitureIds.value = selectedFurnitureIds.value.filter(id => remainingIds.has(id))
+        if (selectedId.value && !remainingIds.has(selectedId.value)) selectedId.value = null
+        report(result, result?.startsWith('已移动') ? 'warning' : 'error')
+        if (!result && designZone.value) {
           const movedTargets = furniture.value
             .filter(item => d.ids?.includes(item.id))
             .map(item => {
@@ -4223,7 +4222,6 @@ function furnitureProduct(o: FurnitureObject) {
           class="pointer-events-auto absolute flex h-6 w-6 items-center justify-center rounded-full border border-white bg-accent text-base font-bold leading-none text-white shadow-panel hover:scale-110"
           :style="{ left: handle.screen.x + 'px', top: handle.screen.y + 'px', transform: 'translate(-50%, -50%)' }"
           data-testid="manual-growth-handle" :data-growth-key="handle.key"
-          :title="growthHandleTitle(handle)"
           :aria-label="'扩展家具 ' + handle.key"
           @pointerdown.stop @click.stop="activateGrowthHandle(handle, $event)" @contextmenu.prevent.stop="openGrowthEditor(handle, $event)">+</button>
       </div>
@@ -4237,7 +4235,7 @@ function furnitureProduct(o: FurnitureObject) {
             :class="{ 'cursor-not-allowed opacity-40': !growthEditor.growthTypes.includes('straight') }">
             <input v-model="growthEditor.growthType" class="sr-only" type="radio" value="straight" data-testid="manual-growth-straight"
               :disabled="!growthEditor.growthTypes.includes('straight')">
-            直线对桌
+            职员直线对桌
           </label>
           <label class="cursor-pointer rounded px-2 py-1 text-center has-checked:bg-accent has-checked:font-semibold has-checked:text-white"
             :class="{ 'cursor-not-allowed opacity-40': !growthEditor.growthTypes.includes('y') }">

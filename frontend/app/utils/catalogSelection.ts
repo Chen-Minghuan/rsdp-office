@@ -74,12 +74,21 @@ export function matchCatalogCategoryOption(requested: string, options: CatalogCa
   return best?.option ?? null
 }
 
+/** L 桌不分弧形/圆角，选品与批量替换统一按同一类桌面模块处理。 */
+export function catalogSelectionTemplateId(templateId: string | undefined) {
+  const id = templateId || ''
+  const deskOnly = id.endsWith('-desk-only')
+  const base = deskOnly ? id.slice(0, -'-desk-only'.length) : id
+  const normalized = ['desk-screen-l', 'desk-l-rounded'].includes(base) ? 'desk-l' : base
+  return deskOnly ? normalized + '-desk-only' : normalized
+}
+
 export function catalogSelectionGroupKey(item: FurnitureObject) {
   return [
     manualFurnitureDisplayName(item.label, catalogSelectionCategory(item)),
     item.w,
     item.h,
-    item.furnitureTemplateId || '',
+    catalogSelectionTemplateId(item.furnitureTemplateId),
     item.heightMm ?? '',
     JSON.stringify(item.moduleSnapshot || null),
   ].join('\u0000')

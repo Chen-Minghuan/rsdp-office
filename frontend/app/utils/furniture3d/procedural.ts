@@ -425,6 +425,45 @@ function buildYDesk(p: ProceduralFurnitureParams): THREE.Group {
   return group
 }
 
+/** L 型对桌：竖向为左侧通长台面 + 中部右侧横向台面，横向镜像为顶部通长台面 + 中部向下翼板。 */
+function buildLPairDesk(p: ProceduralFurnitureParams): THREE.Group {
+  const g = new THREE.Group()
+  const top = Math.min(p.heightMm, 760)
+  const wood = tint(COLORS.wood, p.seed)
+  if (p.w > p.d) {
+    const wing = Math.min(p.referenceL?.wing ?? 550, p.w / 4, p.d / 2)
+    const desktopDepth = Math.min(p.d * 0.48, 650)
+    deskSlab(g, p.w, desktopDepth, top, wood, 0, p.d / 2 - desktopDepth / 2)
+    deskSlab(g, wing * 2, p.d - desktopDepth, top, wood, 0, -(desktopDepth / 2))
+    return g
+  }
+  const wing = Math.min(p.referenceL?.wing ?? 550, p.w / 2, p.d / 4)
+  const desktopDepth = Math.min((p.d / 2) * 0.48, 650)
+  const mirrorX = !!p.mirrorX
+  deskSlab(g, wing, p.d, top, wood, (mirrorX ? 1 : -1) * (p.w / 2 - wing / 2), 0)
+  deskSlab(g, p.w - wing, desktopDepth * 2, top, wood, (mirrorX ? -1 : 1) * (wing / 2), 0)
+  return g
+}
+
+/** 四人桌：隐藏柜为整块台面（柜在桌下），不隐藏柜为左右两块 1200 台面夹中间 400 柜体。 */
+function buildFourDesk(p: ProceduralFurnitureParams): THREE.Group {
+  const g = new THREE.Group()
+  const top = Math.min(p.heightMm, 760)
+  const wood = tint(COLORS.wood, p.seed)
+  const visibleCabinet = p.kind === 'four-desk' && (p.w >= 2800 || (p.templateId || '').startsWith('desk-four-open'))
+  if (visibleCabinet) {
+    const blockWidth = Math.max(400, (p.w - 400) / 2)
+    const offset = p.w / 2 - blockWidth / 2
+    deskSlab(g, blockWidth, p.d, top, wood, -offset, 0)
+    deskSlab(g, blockWidth, p.d, top, wood, offset, 0)
+    g.add(box(400, top - 44, p.d, tint(COLORS.cabinet, p.seed), 0, (top - 44) / 2, 0, { roughness: 0.7, radius: 8 }))
+  } else {
+    deskSlab(g, p.w, p.d, top, wood)
+    g.add(box(400, top - 44, p.d * 0.8, tint(COLORS.cabinet, p.seed), 0, (top - 44) / 2, 0, { roughness: 0.7, radius: 8 }))
+  }
+  return g
+}
+
 function buildWallPanel(p: ProceduralFurnitureParams): THREE.Group {
   const g = new THREE.Group()
   const h = Math.max(p.heightMm, 1200)
@@ -444,6 +483,9 @@ export function buildProceduralFurniture(p: ProceduralFurnitureParams): THREE.Gr
     case 'l-desk': case 'rounded-l-desk': model = buildLDesk(p); break
     case 'u-desk': model = buildUDesk(p); break
     case 'y-desk': model = buildYDesk(p); break
+    case 'four-desk': model = buildFourDesk(p); break
+    case 'pair-desk': model = (p.templateId || '').replace(/-desk-only$/, '') === 'desk-l-pair'
+      ? buildLPairDesk(p) : buildFourDesk(p); break
     case 'chair': model = buildChair(p); break
     case 'table': case 'round-table': case 'oval-table': model = buildTable(p); break
     case 'sofa': model = buildSofa(p); break

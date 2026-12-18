@@ -26,6 +26,8 @@ const viewBox = computed(() => {
   const { widthMm: w, depthMm: d } = item.value
   const padding = props.thumbnail ? Math.max(w, d) * 0.09 : 0
   if (props.thumbnail && seatVisible.value && template.value?.kind === 'desk') return `${-padding} ${-padding} ${w + padding * 2} ${d + 540 + padding * 2}`
+  if (props.thumbnail && seatVisible.value && ['four-desk', 'pair-desk'].includes(template.value?.kind || '')
+    && !(template.value?.id || '').startsWith('desk-l-pair')) return `${-padding} ${-540 - padding} ${w + padding * 2} ${d + 1080 + padding * 2}`
   return `${-padding} ${-padding} ${w + padding * 2} ${d + padding * 2}`
 })
 </script>

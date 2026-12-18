@@ -110,10 +110,27 @@ public final class RenderPreviewScene {
     public static Shape furnitureShape(JsonNode item) {
         double x=item.path("x").asDouble(), y=item.path("y").asDouble(), w=item.path("w").asDouble(), h=item.path("h").asDouble();
         String template=item.path("moduleSnapshot").path("glyphTemplateId").asText(item.path("furnitureTemplateId").asText());
+        String baseTemplate=template.endsWith("-desk-only")?template.substring(0,template.length()-"-desk-only".length()):template;
         String kind=item.path("moduleSnapshot").path("kind").asText("");
         boolean lDesk=List.of("desk-l","desk-l-rounded","desk-screen-l","desk-manager-l","desk-executive-l").contains(template)||List.of("l-desk","rounded-l-desk").contains(kind);
+        boolean lPairDesk="desk-l-pair".equals(baseTemplate);
         Path2D.Double local=new Path2D.Double();
-        if(lDesk) {
+        if(lPairDesk) {
+            double rawWing=item.path("wingWidthMm").asDouble(550);
+            if(w>h) {
+                double wing=Math.min(rawWing,Math.min(w/4,h/2)),depth=Math.min(h*.48,650);
+                if(wing>0&&depth>0&&depth<h) {
+                    local.moveTo(0,0);local.lineTo(w,0);local.lineTo(w,depth);local.lineTo(w/2+wing,depth);
+                    local.lineTo(w/2+wing,h);local.lineTo(w/2-wing,h);local.lineTo(w/2-wing,depth);local.lineTo(0,depth);
+                } else { local.moveTo(0,0);local.lineTo(w,0);local.lineTo(w,h);local.lineTo(0,h); }
+            } else {
+                double half=h/2,wing=Math.min(rawWing,Math.min(w/2,h/4)),depth=Math.min(half*.48,650);
+                if(wing>0&&depth>0&&depth<half) {
+                    local.moveTo(0,0);local.lineTo(wing,0);local.lineTo(wing,h);local.lineTo(0,h);local.closePath();
+                    local.moveTo(wing,half-depth);local.lineTo(w,half-depth);local.lineTo(w,half+depth);local.lineTo(wing,half+depth);local.closePath();
+                } else { local.moveTo(0,0);local.lineTo(w,0);local.lineTo(w,h);local.lineTo(0,h); }
+            }
+        } else if(lDesk) {
             double wing=Math.min(item.path("wingWidthMm").asDouble(550),Math.min(w/2,h/2)),depth=Math.min(h*.48,template.startsWith("desk-executive")?800:650);
             local.moveTo(0,0);local.lineTo(w,0);local.lineTo(w,h);local.lineTo(w-wing,h);local.lineTo(w-wing,depth);local.lineTo(0,depth);
         } else {

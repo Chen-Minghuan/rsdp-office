@@ -51,6 +51,61 @@ const yDeskPath = computed(() => {
   const points = yDesk.value?.outline || []
   return points.length ? points.map(([x, y], index) => `${index ? 'L' : 'M'} ${x} ${y}`).join(' ') + ' Z' : ''
 })
+const centerCabinetHidden = computed(() => deskTemplateId.value === 'desk-four-hidden')
+const lPairDesk = computed(() => deskTemplateId.value === 'desk-l-pair')
+const lPairHorizontal = computed(() => w.value > d.value)
+const lPairHalf = computed(() => d.value / 2)
+const lPairWing = computed(() => lPairHorizontal.value
+  ? Math.min(props.item.wingWidthMm ?? 550, w.value / 4, d.value / 2)
+  : Math.min(props.item.wingWidthMm ?? 550, w.value / 2, lPairHalf.value))
+const lPairDesktopDepth = computed(() => lPairHorizontal.value
+  ? Math.min(d.value * 0.48, 650)
+  : Math.min(lPairHalf.value * 0.48, 650))
+const lPairPath = computed(() => {
+  const arm = lPairDesktopDepth.value, wing = lPairWing.value
+  if (lPairHorizontal.value) {
+    const halfWidth = w.value / 2
+    return `M 0 0 H ${w.value} V ${arm} H ${halfWidth + wing} V ${d.value} H ${halfWidth - wing} V ${arm} H 0 Z`
+  }
+  const half = lPairHalf.value
+  return `M 0 0 H ${wing} V ${half - arm} H ${w.value} V ${half + arm} H ${wing} V ${d.value} H 0 Z`
+})
+const centerCabinetWidth = computed(() => Math.min(400, w.value * 0.4))
+const centerCabinetX = computed(() => (w.value - centerCabinetWidth.value) / 2)
+// 对桌不分隐藏柜与否，统一使用右侧柜体条 + 折线柜子符号；柜体条宽度沿用职员直线桌的柜体比例。
+const pairCabinetWidth = computed(() => Math.min(w.value * 0.24, 340))
+const pairCabinetX = computed(() => w.value - pairCabinetWidth.value)
+// 前后对坐：四人桌左右两块 1200 台面各一前一后，对桌为单个 1200 台面一前一后。
+const centerCabinetSeats = computed(() => {
+  const kind = template.value?.kind
+  if (kind !== 'four-desk' && kind !== 'pair-desk') return []
+  if (kind === 'pair-desk' && lPairDesk.value) {
+    const wing = lPairWing.value, desktopDepth = lPairDesktopDepth.value
+    if (lPairHorizontal.value) {
+      const half = w.value / 2
+      const width = Math.min(440, (half - wing) * 0.48), depth = Math.min(440, (d.value - desktopDepth) * 0.52)
+      const cx = (half - wing) * 0.42, cy = (d.value + desktopDepth) / 2
+      return [
+        { cx, cy, rx: width / 2, ry: depth / 2, top: false },
+        { cx: w.value - cx, cy, rx: width / 2, ry: depth / 2, top: false },
+      ]
+    }
+    const half = lPairHalf.value
+    const width = Math.min(440, (w.value - wing) * 0.48), depth = Math.min(440, (half - desktopDepth) * 0.52)
+    const cx = w.value - (w.value - wing) * 0.42, cy = (half - desktopDepth) / 2
+    return [
+      { cx, cy, rx: width / 2, ry: depth / 2, top: true },
+      { cx, cy: d.value - cy, rx: width / 2, ry: depth / 2, top: false },
+    ]
+  }
+  const centers = kind === 'pair-desk' ? [(w.value - pairCabinetWidth.value) / 2]
+    : w.value >= 2800 ? [600, w.value - 600] : [w.value * 0.25, w.value * 0.75]
+  const rx = kind === 'pair-desk' ? Math.min(200, (w.value - pairCabinetWidth.value) * 0.28) : Math.min(210, w.value * 0.075), ry = 195
+  return centers.flatMap(cx => [
+    { cx, cy: -290, rx, ry, top: true },
+    { cx, cy: d.value + 290, rx, ry, top: false },
+  ])
+})
 const ySeats = computed(() => {
   const geometry = yDesk.value
   if (!geometry) return []
@@ -92,6 +147,59 @@ const ySeats = computed(() => {
         <g v-for="(seat, index) in ySeats" :key="'y-seat-' + index">
           <ellipse :cx="seat.cx" :cy="seat.cy" :rx="seat.rx" :ry="seat.ry" />
           <path :d="`M ${seat.cx - seat.rx * 0.7} ${seat.cy + seat.ry * 0.45} Q ${seat.cx} ${seat.cy + seat.ry} ${seat.cx + seat.rx * 0.7} ${seat.cy + seat.ry * 0.45}`" />
+        </g>
+      </g>
+    </template>
+    <template v-else-if="template.kind === 'pair-desk'">
+      <template v-if="lPairDesk">
+        <path :d="lPairPath" />
+        <g fill="none" stroke-dasharray="70 55">
+          <line v-if="lPairHorizontal" :x1="w / 2" y1="0" :x2="w / 2" :y2="d" />
+          <line v-else x1="0" :y1="lPairHalf" :x2="w" :y2="lPairHalf" />
+        </g>
+        <rect v-if="lPairHorizontal" class="reference-guide" :x="w / 2 - lPairWing" y="0" :width="lPairWing * 2" :height="d" />
+        <rect v-else class="reference-guide" x="0" :y="lPairHalf - lPairDesktopDepth" :width="panelWidth" :height="lPairDesktopDepth * 2" />
+      </template>
+      <template v-else>
+        <rect x="0" y="0" :width="w" :height="d" />
+        <g fill="none" stroke-dasharray="70 55">
+          <line :x1="0" :y1="d / 2" :x2="pairCabinetX" :y2="d / 2" />
+        </g>
+        <g class="pair-desk-cabinet" fill="none">
+          <line :x1="pairCabinetX" y1="0" :x2="pairCabinetX" :y2="d" />
+          <line :x1="w" y1="0" :x2="pairCabinetX" :y2="d / 2" />
+          <line :x1="w" :y1="d" :x2="pairCabinetX" :y2="d / 2" />
+        </g>
+      </template>
+      <g v-if="showSeat" class="layout-seat" fill="none">
+        <g v-for="(seat, index) in centerCabinetSeats" :key="'pair-seat-' + index">
+          <ellipse :cx="seat.cx" :cy="seat.cy" :rx="seat.rx" :ry="seat.ry" />
+          <path v-if="seat.top"
+            :d="`M ${seat.cx - seat.rx * 0.7} ${seat.cy - seat.ry * 0.45} Q ${seat.cx} ${seat.cy - seat.ry} ${seat.cx + seat.rx * 0.7} ${seat.cy - seat.ry * 0.45}`" />
+          <path v-else
+            :d="`M ${seat.cx - seat.rx * 0.7} ${seat.cy + seat.ry * 0.45} Q ${seat.cx} ${seat.cy + seat.ry} ${seat.cx + seat.rx * 0.7} ${seat.cy + seat.ry * 0.45}`" />
+        </g>
+      </g>
+    </template>
+    <template v-else-if="template.kind === 'four-desk'">
+      <rect x="0" y="0" :width="w" :height="d" />
+      <g fill="none" stroke-dasharray="70 55">
+        <line :x1="0" :y1="d / 2" :x2="centerCabinetX" :y2="d / 2" />
+        <line :x1="centerCabinetX + centerCabinetWidth" :y1="d / 2" :x2="w" :y2="d / 2" />
+      </g>
+      <g :class="centerCabinetHidden ? 'four-desk-hidden-cabinet' : 'four-desk-cabinet'" fill="none">
+        <line :x1="centerCabinetX" y1="0" :x2="centerCabinetX" :y2="d" />
+        <line :x1="centerCabinetX + centerCabinetWidth" y1="0" :x2="centerCabinetX + centerCabinetWidth" :y2="d" />
+        <line :x1="centerCabinetX + centerCabinetWidth" y1="0" :x2="centerCabinetX" :y2="d / 2" />
+        <line :x1="centerCabinetX + centerCabinetWidth" :y1="d" :x2="centerCabinetX" :y2="d / 2" />
+      </g>
+      <g v-if="showSeat" class="layout-seat" fill="none">
+        <g v-for="(seat, index) in centerCabinetSeats" :key="'row-seat-' + index">
+          <ellipse :cx="seat.cx" :cy="seat.cy" :rx="seat.rx" :ry="seat.ry" />
+          <path v-if="seat.top"
+            :d="`M ${seat.cx - seat.rx * 0.7} ${seat.cy - seat.ry * 0.45} Q ${seat.cx} ${seat.cy - seat.ry} ${seat.cx + seat.rx * 0.7} ${seat.cy - seat.ry * 0.45}`" />
+          <path v-else
+            :d="`M ${seat.cx - seat.rx * 0.7} ${seat.cy + seat.ry * 0.45} Q ${seat.cx} ${seat.cy + seat.ry} ${seat.cx + seat.rx * 0.7} ${seat.cy + seat.ry * 0.45}`" />
         </g>
       </g>
     </template>
@@ -231,6 +339,9 @@ const ySeats = computed(() => {
 .manual-furniture-glyph { fill: #fff; stroke: #78736d; stroke-width: 1.3; stroke-linejoin: round; vector-effect: non-scaling-stroke; cursor: move; }
 .manual-furniture-glyph :is(rect, path, ellipse, line, circle) { vector-effect: non-scaling-stroke; }
 .manual-furniture-glyph .reference-guide { fill: none; stroke-dasharray: 4 3; }
+.manual-furniture-glyph .four-desk-cabinet { fill: none; }
+.manual-furniture-glyph .four-desk-hidden-cabinet { fill: none; stroke-dasharray: 70 45; }
+.manual-furniture-glyph .pair-desk-cabinet { fill: none; stroke-dasharray: 70 45; }
 .manual-furniture-glyph .table-feature { fill: none; stroke-opacity: 0.85; stroke-linecap: round; }
 .manual-furniture-glyph .table-support { fill: none; stroke-opacity: 0.6; stroke-dasharray: 3 2; }
 .manual-furniture-glyph.product-selected { fill: var(--color-accent-tint); fill-opacity: 1; }

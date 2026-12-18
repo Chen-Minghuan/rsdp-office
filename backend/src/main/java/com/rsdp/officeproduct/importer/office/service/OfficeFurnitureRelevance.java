@@ -79,8 +79,8 @@ public final class OfficeFurnitureRelevance {
     private static Type template(String id) {
         String base = id.endsWith("-desk-only") ? id.substring(0, id.length() - "-desk-only".length()) : id;
         return switch (base) {
-            case "desk-straight", "desk-l", "desk-l-rounded", "desk-u" -> Type.OFFICE_DESK;
-            case "desk-screen-l", "desk-screen-straight" -> Type.WORKSTATION;
+            case "desk-straight", "desk-l", "desk-l-rounded", "desk-screen-l", "desk-u", "desk-four-hidden", "desk-four-open", "desk-pair", "desk-l-pair" -> Type.OFFICE_DESK;
+            case "desk-screen-straight" -> Type.WORKSTATION;
             case "desk-manager", "desk-manager-double", "desk-manager-l", "desk-executive", "desk-executive-l" -> Type.EXECUTIVE_DESK;
             case "coffee-rect", "coffee-round", "coffee-meeting-side" -> Type.COFFEE_TABLE;
             case "table-conference-rect", "table-conference-oval", "table-meeting-round", "table-meeting-square" -> Type.MEETING_TABLE;
@@ -104,6 +104,18 @@ public final class OfficeFurnitureRelevance {
             default -> base.startsWith("table-conference-") || base.startsWith("table-meeting-") ? Type.MEETING_TABLE
                 : base.startsWith("chair-meeting-") ? Type.MEETING_CHAIR : null;
         };
+    }
+
+    /** L 桌不分弧形/圆角，选品归组与批量替换统一按同一模板处理。 */
+    public static String selectionTemplateId(String id) {
+        if (id == null) return "";
+        boolean deskOnly = id.endsWith("-desk-only");
+        String base = deskOnly ? id.substring(0, id.length() - "-desk-only".length()) : id;
+        String normalized = switch (base) {
+            case "desk-screen-l", "desk-l-rounded" -> "desk-l";
+            default -> base;
+        };
+        return deskOnly ? normalized + "-desk-only" : normalized;
     }
 
     public static boolean needsTags(OfficeProductDto product) {

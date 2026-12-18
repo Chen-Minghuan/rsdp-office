@@ -93,7 +93,7 @@ export type FurnitureCategory = '职员桌' | '主管桌' | '高管桌' | '前�
 
 /** 家具几何种类。 */
 export type FurnitureKind =
-  | 'desk' | 'l-desk' | 'rounded-l-desk' | 'u-desk' | 'y-desk' | 'chair' | 'round-table' | 'oval-table'
+  | 'desk' | 'l-desk' | 'rounded-l-desk' | 'u-desk' | 'y-desk' | 'four-desk' | 'pair-desk' | 'chair' | 'round-table' | 'oval-table'
   | 'table' | 'cabinet' | 'sofa' | 'counter' | 'device' | 'plant' | 'wall'
 
 /** 家具模板。 */
@@ -111,6 +111,8 @@ export interface FurnitureTemplate {
   /** Desk-only preset sharing the dimensions and desk geometry of this built-in template. */
   seatlessOf?: string
   catalogHidden?: true
+  /** 仅从手动家具目录隐藏，仍供自动布局等旧入口使用。 */
+  manualCatalogHidden?: true
   reference?: { code: string; sizeSource: '原表' | '区间取值' | '试排' }
   /** Physical seats represented by one furniture module; independent of product quantity. */
   seatCount?: number
