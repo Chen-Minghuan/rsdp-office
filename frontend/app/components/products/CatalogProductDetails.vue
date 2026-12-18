@@ -18,7 +18,7 @@ defineEmits<{ retry: [] }>()
     <div class="catalog-detail mx-auto w-full max-w-[1280px] space-y-5 sm:space-y-6">
       <header class="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-4 sm:pb-5">
         <div class="min-w-0">
-          <NuxtLink :to="backTo" :aria-label="backLabel || '返回商品库'" :title="backLabel || '返回商品库'" class="mb-3 inline-flex items-center border border-accent-line bg-accent-tint px-2.5 py-1.5 text-accent-ink hover:bg-accent-line">
+          <NuxtLink :to="backTo" :aria-label="backLabel || '返回商品库'" :title="backLabel || '返回商品库'" class="catalog-detail-back mb-3 inline-flex size-8 items-center justify-center rounded-full border border-accent-line bg-accent-tint text-accent-ink hover:bg-accent-line">
             <AppIcon name="arrowLeft" size="3.5" aria-hidden="true" />
           </NuxtLink>
           <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -60,6 +60,11 @@ defineEmits<{ retry: [] }>()
 </template>
 
 <style scoped>
+/* 全局重置了 border-radius，这里显式覆盖为圆形。 */
+.catalog-detail-back {
+  border-radius: 9999px !important;
+}
+
 .catalog-detail {
   container-type: inline-size;
 }
